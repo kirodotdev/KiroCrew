@@ -18,16 +18,18 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from .denied_rules_catalog import BUILTIN_DENIED_RULES
+from .denied_rules_catalog import BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
 
 if TYPE_CHECKING:
     from .denied_rules_catalog import DeniedCommandRule
 
 
-_RULES_BY_ID: dict[str, DeniedCommandRule] = {r.id: r for r in BUILTIN_DENIED_RULES}
+_RULES_BY_ID: dict[str, DeniedCommandRule] = {
+    r.id: r for r in (*BUILTIN_DENIED_RULES, *PIN_ONLY_DENIED_RULES)
+}
 
-# Reverse map (pattern → rule id) for SEL audit enrichment on a regex-tier match.
-_RULE_ID_BY_PATTERN: dict[str, str] = {r.pattern: r.id for r in BUILTIN_DENIED_RULES}
+# Reverse map includes pin-only rows for persisted governance and SEL enrichment.
+_RULE_ID_BY_PATTERN: dict[str, str] = {r.pattern: r.id for r in _RULES_BY_ID.values()}
 
 
 # ── Git-publish rule patterns are NOT evaluated in the Python regex tier ──
@@ -150,6 +152,7 @@ _SELF_PROTECTION_FLOOR_RULE_IDS: frozenset[str] = frozenset(
         "self-protection-kill",
         "self-protection-dev-mode-out-of-root-confirm",
         "sandbox-escape-ssh-self",
+        "sandbox-escape-git-tar-self",
     }
 )
 _SELF_PROTECTION_FLOOR_BY_ID: dict[str, str] = {
@@ -157,8 +160,9 @@ _SELF_PROTECTION_FLOOR_BY_ID: dict[str, str] = {
 }
 _SELF_PROTECTION_FLOOR_PATTERNS: frozenset[str] = frozenset(_SELF_PROTECTION_FLOOR_BY_ID.values())
 
-# The self-management SUBCOMMAND floors named in this set -- restart, update, file-delivery
-# approve, gateway restart, cloud <destructive> -- have NO catalog row and NO opt-out.  A regex
+# The self-management SUBCOMMAND floors named in this set -- restart, update,
+# gateway restart, cloud <destructive>, skills authority-retire, cron remove -- have NO
+# catalog row and NO opt-out.  A regex
 # row (``.*kiro.?crew ... restart.*`` and siblings) opening with an unbounded any-run would
 # match the product name in a worktree path plus the verb word later, denying
 # ``ls ~/kirocrew-wt/restart.log``, and adds nothing to the structural predicate, which requires
@@ -173,9 +177,14 @@ _SELF_PROTECTION_UNGATED_FLOOR_IDS: frozenset[str] = frozenset(
     {
         "self-protection-restart",
         "self-protection-update",
-        "self-protection-file-delivery",
         "self-protection-gateway-restart",
+        "self-protection-stop",
+        "self-protection-service-uninstall",
+        "self-protection-service-manager",
         "self-protection-cloud",
+        "self-protection-skills-authority-retire",
+        "self-protection-cron-remove",
+        "self-protection-grants-approve",
     }
 )
 
@@ -223,23 +232,58 @@ _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
         "program and its leading subcommand self-updates this gateway. This floor has "
         "no catalog row and no opt-out."
     ),
-    "self-protection-file-delivery": (
-        "Matched structurally on the command's argv: the product CLI is the argv's own "
-        "program and its leading subcommands are 'file-delivery approve', which would "
-        "complete a flagged-file delivery consent step-up. This floor has no catalog row "
-        "and no opt-out. The read-only forms that dispatch nothing -- 'file-delivery' "
-        "with no verb, and 'file-delivery --help' -- are not refused, so the usage this "
-        "command family is quoted from stays reachable."
-    ),
     "self-protection-gateway-restart": (
         "Matched structurally on the command's argv: the product CLI is the argv's own "
         "program and its leading subcommands restart the gateway server. This floor has "
         "no catalog row and no opt-out."
     ),
+    "self-protection-stop": (
+        "Matched structurally on the command's argv: the product CLI is the argv's own "
+        "program and its leading subcommand stops this gateway. This floor has no catalog "
+        "row and no opt-out. A person can stop the gateway themselves: Quit in the Kiro "
+        "Crew desktop app, or run the stop command of the kirocrew CLI in their own "
+        "terminal."
+    ),
+    "self-protection-service-uninstall": (
+        "Matched structurally on the command's argv: the product CLI is the argv's own "
+        "program and its leading subcommands stop and remove this gateway's service. This "
+        "floor has no catalog row and no opt-out. A person can stop the gateway "
+        "themselves: Quit in the Kiro Crew desktop app, or run the stop command of the "
+        "kirocrew CLI in their own terminal."
+    ),
+    "self-protection-service-manager": (
+        "Matched structurally on the command's argv: a service manager (systemctl or "
+        "launchctl) is asked to stop, restart or remove this gateway's own service. This "
+        "floor has no catalog row and no opt-out. A person can stop the gateway "
+        "themselves: Quit in the Kiro Crew desktop app, or run the stop command of the "
+        "kirocrew CLI in their own terminal."
+    ),
     "self-protection-cloud": (
         "Matched structurally on the command's argv: the product CLI is the argv's own "
         "program and its leading subcommand is a destructive cloud lifecycle operation. "
         "This floor has no catalog row and no opt-out."
+    ),
+    "self-protection-skills-authority-retire": (
+        "Matched structurally on the command's argv: the product CLI is the argv's own "
+        "program and its leading subcommands retire the auto-skill authority. This "
+        "stopped-installation recovery must run from the operator's own terminal, so "
+        "this floor has no catalog row and no opt-out."
+    ),
+    "self-protection-cron-remove": (
+        "Matched structurally on the command's argv: the product CLI is the argv's own "
+        "program and its leading subcommands remove a scheduled job. The CLI removes any "
+        "chat's job, so an agent's shell may not run it: remove a job this chat owns with "
+        "the cron_remove or cron_remove_all tool, and any other job from the dashboard "
+        "Schedule page or the user's own terminal. This floor has no catalog row and no "
+        "opt-out."
+    ),
+    "self-protection-grants-approve": (
+        "Matched structurally on the command's argv: the product CLI is the argv's own "
+        "program and its leading subcommands approve an app's grant request (which "
+        "creates a credential for that app) or resume a paused grant. Those are the "
+        "machine owner's decisions, so an agent's shell may not run them or their help: "
+        "tell the user the exact command to run in their own terminal. Reading, showing "
+        "and denying requests stay allowed. This floor has no catalog row and no opt-out."
     ),
     "self-protection-dev-mode-out-of-root-confirm": (
         "Matched structurally on the command's argv, not by the pattern text above: "
@@ -270,22 +314,227 @@ _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
         "port: the "
         "port is part of the target, so a forwarded port on a loopback address (a container "
         "or VM behind `ssh -p 2222 localhost`) is denied like the host, since sshd here "
-        "could listen on that port too. Operator recourse for container/VM workflows is "
-        "the per-rule toggle in Settings until a port-scoped exemption ships."
+        "could listen on that port too. When that port is a tunnel the machine's owner "
+        "holds open to another machine (a container, a VM, or a remote dev box behind a "
+        "port forward), the owner, not the agent, can list it from their own terminal with "
+        "`kirocrew security ssh-ports add <port>`; a listed port is allowed only on "
+        "localhost, 127.0.0.1 or ::1 and only when the command names it explicitly (-p, "
+        "-P, -o Port=, or rsync -e 'ssh -F none -p') and passes -F none (or -F /dev/null), "
+        "since an ssh config file can send localhost to this machine's sshd; an ssh://, scp://, sftp:// or rsync:// URL "
+        "stays refused whatever its port, and port 22 cannot be listed. (4) WILDCARD: "
+        "a `*` word can be read as a possible ssh, and a later word that names this machine, "
+        "such as a bare `0` (0.0.0.0, read as this machine), as its target. A backtick span "
+        "is read this way even inside single quotes, so a cron schedule such as `0 3 * * 0` "
+        "in backticks is refused; in a schedule, write Sunday as `7`."
+    ),
+    "sandbox-escape-git-tar-self": (
+        "Matched structurally on the command's argv, not by the pattern text above: a git "
+        "or tar command opens an ssh transport to THIS machine or runs a command that dials "
+        "this host in place of the transport, which would re-enter the host outside the agent "
+        "sandbox the way `ssh localhost` does. Refused forms: a scp-like `host:path`, an "
+        "ssh/git+ssh/ssh+git URL, or (tar) a `host:file` whose host is this machine; and, "
+        "whose value dials this host, `git clone ext::<command>`, a `-c core.sshCommand=` "
+        "config or a `GIT_SSH`/`GIT_SSH_COMMAND` environment override, `tar --rsh-command`, "
+        "or an `--upload-pack`/`--receive-pack` program. Only this host's literal names and "
+        "addresses are refused, as a remote or as a host in one of those command values "
+        "(localhost, 127.0.0.0/8, ::1, and this host's own cached names/FQDN; an unquoted "
+        "glob host such as `local*` counts when it can match one, while a quoted glob, "
+        "`github*` or a refspec such as `*:*` is not a host); there is no "
+        "DNS lookup and no pending refusal, so a dotted remote such as github.com or a "
+        "ProxyJump bastion is never refused by this floor and retrying the same command "
+        "does not change the answer. "
+        "Local use is allowed: git add/commit/status/log/diff, git clone of a local path or "
+        "an http(s) URL, git fetch of a remote that is not this host, and tar of a local "
+        "archive."
     ),
 }
 
-# The two INTERPRETER-payload rules.  They are ordinary regex-tier rules, but an
+# The INTERPRETER-payload rules.  They are ordinary regex-tier rules, but an
 # interpreter CONCATENATES adjacent string literals, so they are additionally matched
 # against a copy of the text with those joins collapsed.
 _INTERPRETER_RULE_IDS: frozenset[str] = frozenset(
-    {"credential-exfil-kirocrew-token-argv", "self-protection-kill-interpreter"}
+    {
+        "credential-exfil-kirocrew-token-argv",
+        "self-protection-kill-interpreter",
+        "self-protection-grants-approve-argv",
+    }
 )
 _INTERPRETER_RULE_PATTERNS: frozenset[str] = frozenset(
     r.pattern for r in BUILTIN_DENIED_RULES if r.id in _INTERPRETER_RULE_IDS
 )
 # ``'p' + 'kill'`` is ONE string by the time the interpreter runs it.
 _LITERAL_CONCAT_RE = re.compile(r"""['"]\s*\+\s*['"]""")
+
+# ``self-protection-grants-approve-argv`` is matched in code, not by a regex: its two
+# alternatives as regexes had two and three unbounded gaps and backtracked
+# polynomially on a long run of their own words, and a length cap on a gap let a
+# padded payload through. Its catalog pattern never matches and is only its identity;
+# ``_DenyMatcher`` and the interpreter copy in ``deny_gate`` call ``_grants_argv_hit``.
+_GRANTS_ARGV_PATTERN = next(
+    r.pattern for r in BUILTIN_DENIED_RULES if r.id == "self-protection-grants-approve-argv"
+)
+_QUOTE_RE = re.compile(r"""['"]""")
+# A quoted name is ``[\w.:/\\-]*kiro[-._]?crew[\w.]*``, read in parts (``_is_quoted_name``).
+_GRANTS_NAME_HEAD_RE = re.compile(r"[\w.:/\\-]*")
+_GRANTS_NAME_CORE_RE = re.compile(r"kiro[-._]?crew", re.IGNORECASE)
+_GRANTS_NAME_TAIL_RE = re.compile(r"[\w.]")
+_GRANTS_WORD_RE = re.compile("grants", re.IGNORECASE)
+_GRANTS_VERB_RE = re.compile("approve|resume", re.IGNORECASE)
+_GRANTS_GAP_RE = re.compile(r"[\s,\[\]\(\)+*'\"=\w-]*", re.IGNORECASE)
+# A call that executes a string: the sink list of ``credential-exfil-kirocrew-token-argv``,
+# then ``\s*\(?\s*[a-z]{0,2}`` and the string's opening quote. Read backwards from each
+# quote, never as one forward regex: ``spawn\w*`` and its kin rescan a long word run
+# from every start in it, which is quadratic. Every sink ends in a word character, so
+# it ends exactly where the run of spaces and ``(`` before the quote begins.
+# No letter or digit stands before a sink, so the tail of a longer word
+# (``subsystem's``, ``recall(``) is not one. An underscore may: ``_run(``, ``my_system(``.
+_GRANTS_SINK_FIXED_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:os\.system|os\.popen|check_call|check_output|popen\d?|getoutput"
+    r"|getstatusoutput|commands\.getoutput|system|shell_exec|passthru|proc_open"
+    r"|kernel\.system|io\.popen)\Z",
+    re.IGNORECASE,
+)
+# ``run`` and ``call`` are also plain English: "run 'kirocrew grants approve'" in a
+# commit message tells the owner what to type. They count as a sink only with their
+# ``(``. ``call <command>`` as a cmd.exe line is a real run of the product, which the
+# argv floor refuses.
+_GRANTS_SINK_PAREN_RE = re.compile(r"(?<![A-Za-z0-9])(?:run|call)\Z", re.IGNORECASE)
+_GRANTS_SINK_FIXED_MAX = len("commands.getoutput")
+_GRANTS_LETTER_RE = re.compile(r"[a-z]", re.IGNORECASE)
+_GRANTS_WORD_CHAR_RE = re.compile(r"\w")
+_GRANTS_SPACE_RE = re.compile(r"\s")
+_GRANTS_EXEC_RE = re.compile("exec", re.IGNORECASE)
+_GRANTS_SPAWN_RE = re.compile("spawn|create_subprocess_", re.IGNORECASE)
+_GRANTS_SYNC_RE = re.compile(r"sync\Z", re.IGNORECASE)
+_GRANTS_EXEC_OWNER_RE = re.compile(r"(?:os|child_process)\.\Z", re.IGNORECASE)
+_GRANTS_SINK_NAME_RE = re.compile(r"\b(?:kiro[-._]?crew|irocrew)\b", re.IGNORECASE)
+_GRANTS_SINK_WORD_RE = re.compile(r"\bgrants\b", re.IGNORECASE)
+_GRANTS_SINK_VERB_RE = re.compile(r"\b(?:approve|resume)\b", re.IGNORECASE)
+
+
+def _is_quoted_name(inner: str) -> bool:
+    r"""``[\w.:/\\-]*kiro[-._]?crew[\w.]*`` over all of *inner*, in linear time.
+
+    As one regex, the leading class backtracks over a long word and retries the tail
+    from each place, which is quadratic. The name's own characters are all in the
+    leading class, so a name fits when it lies before the first character outside that
+    class and reaches the run of ``[\w.]`` that closes *inner*. Two names never
+    overlap (only the first letter is ``k``), so ``finditer`` sees every one.
+    """
+    lead = _GRANTS_NAME_HEAD_RE.match(inner)
+    head = lead.end() if lead else 0
+    tail = len(inner)
+    while tail > 0 and _GRANTS_NAME_TAIL_RE.match(inner, tail - 1):
+        tail -= 1
+    return any(m.end() >= tail for m in _GRANTS_NAME_CORE_RE.finditer(inner, 0, head))
+
+
+def _grants_argv_literal_hit(text: str) -> bool:
+    r"""Whether *text* holds the name, ``grants`` and the verb as adjacent quoted words.
+
+    It is the regex
+      Q [\w.:/\\-]*kiro[-._]?crew[\w.]* Q  GAP*  Q grants Q  GAP*  Q (approve|resume) Q
+    (Q a quote, GAP the separator class) read over the text between consecutive quote
+    characters: each quoted word is such a span, and a gap is quotes plus spans made of
+    GAP characters only. One pass over those spans, so the cost is linear in *text*
+    with no length cutoff. The earliest name and the earliest ``grants`` after it are
+    kept: a later one can only match where the earlier one already does. A word needs
+    its own two quotes, so the next word starts two spans on.
+    """
+    quotes = [m.start() for m in _QUOTE_RE.finditer(text)]
+    name = word = -1
+    for span in range(len(quotes) - 1):
+        inner = text[quotes[span] + 1 : quotes[span + 1]]
+        if word >= 0 and span >= word + 2 and _GRANTS_VERB_RE.fullmatch(inner):
+            return True
+        if name >= 0 and word < 0 and span >= name + 2 and _GRANTS_WORD_RE.fullmatch(inner):
+            word = span
+        if not _GRANTS_GAP_RE.fullmatch(inner):
+            name = word = -1
+        if name < 0 and _is_quoted_name(inner):
+            name = span
+    return False
+
+
+def _sink_ends_at(text: str, end: int, paren: bool) -> bool:
+    """Whether one of the sinks ends at *end* (a word run's end, or a fixed name).
+
+    *paren* says a ``(`` follows; ``run`` and ``call`` are sinks only then.
+    """
+    start = max(0, end - _GRANTS_SINK_FIXED_MAX)
+    if _GRANTS_SINK_FIXED_RE.search(text, start, end):
+        return True
+    if paren and _GRANTS_SINK_PAREN_RE.search(text, start, end):
+        return True
+    run = end
+    while run > 0 and _GRANTS_WORD_CHAR_RE.match(text, run - 1):
+        run -= 1
+    # ``spawn\w*`` and ``create_subprocess_\w*``: the name anywhere in the word run.
+    if _GRANTS_SPAWN_RE.search(text, run, end):
+        return True
+    # ``exec\w*sync``: ``exec``, then ``sync`` closing the run.
+    if _GRANTS_SYNC_RE.search(text, run, end) and _GRANTS_EXEC_RE.search(text, run, end - 4):
+        return True
+    # ``os.exec\w*`` and ``child_process.exec\w*``: the run opens with ``exec``.
+    return bool(
+        _GRANTS_EXEC_RE.match(text, run, end)
+        and _GRANTS_EXEC_OWNER_RE.search(text, max(0, run - len("child_process.")), run)
+    )
+
+
+def _sink_opens(text: str, quote: int) -> bool:
+    r"""Whether ``SINK \s*\(?\s*[a-z]{0,2}`` ends right before the quote at *quote*."""
+    for letters in range(3):
+        cut = quote - letters
+        if cut < 0 or (letters and not _GRANTS_LETTER_RE.match(text, cut)):
+            return False
+        end, parens = cut, 0
+        while end > 0 and (text[end - 1] == "(" or _GRANTS_SPACE_RE.match(text, end - 1)):
+            parens += text[end - 1] == "("
+            end -= 1
+        if parens <= 1 and _sink_ends_at(text, end, parens == 1):
+            return True
+    return False
+
+
+def _grants_sink_string_hit(text: str) -> bool:
+    r"""Whether a quoted string handed to an executing call names ``<name> grants <verb>``.
+
+    It is the regex ``SINK \s*\(?\s*[a-z]{0,2} Q [^Q]* name [^Q]* grants [^Q]* verb``
+    with each word bounded by ``\b``. Each quote is tested once for a sink before it,
+    and each string such a quote opens, up to the next quote, is read with one forward
+    search per word from where the last one ended: the earliest match of each word
+    ends no later than any other, so it never loses a match. Linear, no cutoff.
+
+    A string ends at the next quote of its own character that no backslash precedes,
+    so the verb in inner quotes (``"kirocrew grants \"approve\" x"``,
+    ``'kirocrew grants "approve" x'``) is still read. Only a quote with a sink before
+    it is read to its end; such strings of one quote character never overlap, so no
+    character is read more than twice.
+    """
+    quotes = [m.start() for m in _QUOTE_RE.finditer(text)]
+    closes: dict[str, int] = {}
+    ends = []
+    for quote in reversed(quotes):
+        ends.append(closes.get(text[quote], len(text)))
+        if quote == 0 or text[quote - 1] != "\\":
+            closes[text[quote]] = quote
+    for quote, end in zip(quotes, reversed(ends)):
+        if not _sink_opens(text, quote):
+            continue
+        found = _GRANTS_SINK_NAME_RE.search(text, quote + 1, end)
+        if found:
+            found = _GRANTS_SINK_WORD_RE.search(text, found.end(), end)
+        if found:
+            found = _GRANTS_SINK_VERB_RE.search(text, found.end(), end)
+        if found:
+            return True
+    return False
+
+
+def _grants_argv_hit(text: str) -> bool:
+    """``self-protection-grants-approve-argv``: either alternative, each linear."""
+    return _grants_argv_literal_hit(text) or _grants_sink_string_hit(text)
 
 
 # ── Back-compat alias ──

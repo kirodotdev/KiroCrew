@@ -10,6 +10,8 @@ import {
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { isLookPreviewFrame } from '../utils/lookPreview'
+import { followsStoredTheme } from './themeFollowsStorage'
+import { useThemeSheetsPrewarm } from './themeSheetsPrewarm'
 // Leaf modules, deliberately not `../api/client`: that module is mocked with a
 // bare factory across most of the test corpus, and the replay path below must
 // not depend on exports those mocks never define.
@@ -17,13 +19,29 @@ import { ApiError } from '../api/apiError'
 import { pendingRefresh } from '../api/refreshOnce'
 import { retryDelayPolicy, retryPolicy } from '../api/queryClient'
 import { reportSeamCollision } from '../apps/seamCollision'
-import { safeSetItem } from '../utils/safeStorage'
+import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import {
+  normalizeThemeSchedule,
+  readStoredThemeSchedule,
+  scheduledMode,
+  type ThemeSchedule,
+} from '../utils/themeSchedule'
+import { useThemeSchedule } from './useThemeSchedule'
+import { useThemeModeOverride } from './themeModeOverride'
+import { HIGH_CONTRAST_THEME, contrastActive } from '../utils/contrastPreference'
+import { useContrastPreference } from './useContrastPreference'
+import {
+  adoptServerLiquidGlass,
+  readLiquidGlass,
+  type TranslucentPanelsStored,
+} from '../utils/liquidGlass'
 import {
   clearCachedThemeData,
   readCachedThemeData,
   renderCacheProjection,
   writeCachedThemeData,
 } from './themeRenderCache'
+import { reportThemeSplash } from './themeSplash'
 // Every stylesheet TEXT this hook injects is built there, so the i18n gate does
 // not read CSS as user-visible copy. The DOM side (which <style> tag, when, and
 // when to revert it) stays here, as does every string this file SHOWS a user —
@@ -37,12 +55,14 @@ import {
   safeAssetPath,
   safeSlug,
   scopeOverridesCss,
+  themeFontFamilies,
 } from './themeCss'
 
 import { i18nT } from '../i18n/t'
 import type { ThemeLoaderIconName } from '../themeLoaderIcons'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
-export type ModePreference = 'dark' | 'light' | 'system'
+export type ModePreference = 'dark' | 'light' | 'system' | 'schedule'
 export type ResolvedMode = 'dark' | 'light'
 export type ColorTheme = string  // built-in slug or 'custom-{slug}'
 
@@ -52,6 +72,13 @@ export interface ThemeEntry {
   custom?: boolean
   /** True for themes installed from a folder/GitHub (read-only), vs editor-created customs. */
   installed?: boolean
+  /**
+   * True when `label` came from the catalog (`THEME_LABEL_KEY`). Every other name
+   * is a verbatim proper noun, so a picker marks it `translate="no"` and
+   * `data-i18n-opaque` and neither a browser translator nor the render gate
+   * treats it as copy.
+   */
+  translated?: boolean
 }
 
 export interface ThemeFontFace {
@@ -72,6 +99,10 @@ export interface ThemeBranding {
   logo?: string
   favicon?: string
   wordmark?: string
+  /** Welcome-screen hero mark (`branding/welcome.*`), shown in place of the logo there. */
+  welcome?: string
+  /** Desktop boot-splash art (`branding/splash.*`), handed to the shell by `reportThemeSplash`. */
+  splash?: string
 }
 
 /** Closed enum of overlay placements (mirrors backend `_THEME_OVERLAY_POSITIONS`). */
@@ -101,6 +132,8 @@ export interface ThemeOverlayDecl {
   position: ThemeOverlayPosition
   zIndex: number
   pointerEvents: boolean
+  /** `behind` paints under the nav/content (always click-through); `above` is the default. */
+  layer: 'above' | 'behind'
   animation: ThemeOverlayAnimation
   trigger: string
 }
@@ -145,6 +178,8 @@ export interface ThemeAssets {
   /** Pack-supplied raster loader artwork (Level 1): relative asset paths
    *  (`loader/<file>.png`), cycled by the stock carousel as <img>s. */
   loaderImages?: string[]
+  /** Shiki scheme names for the code and diff views, per mode (`pierreThemesFor`). */
+  codeTheme?: { dark?: string; light?: string }
   // L2 assets: overlays, topbar, audio, persona.
   overlays?: ThemeOverlayDecl[]
   topbar?: ThemeTopbar
@@ -178,8 +213,10 @@ function getSystemMode(): ResolvedMode {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
-function resolveMode(pref: ModePreference): ResolvedMode {
-  return pref === 'system' ? getSystemMode() : pref
+function resolveMode(pref: ModePreference, schedule: ThemeSchedule = readStoredThemeSchedule()): ResolvedMode {
+  if (pref === 'system') return getSystemMode()
+  if (pref === 'schedule') return scheduledMode(schedule)
+  return pref
 }
 
 /**
@@ -194,9 +231,16 @@ export function themeDataAttribute(colorTheme: ColorTheme, mode: ResolvedMode): 
   return colorTheme === 'emerald' ? mode : `${colorTheme}-${mode}`
 }
 
-function applyTheme(colorTheme: ColorTheme, mode: ResolvedMode, pref: ModePreference) {
+function applyTheme(
+  colorTheme: ColorTheme,
+  mode: ResolvedMode,
+  pref: ModePreference,
+  highContrast: boolean = contrastActive(),
+) {
   const el = document.documentElement
-  el.dataset.theme = themeDataAttribute(colorTheme, mode)
+  // The Contrast setting swaps the painted palette only; `colorTheme` (the
+  // user's pick) is untouched, so turning the setting off restores it.
+  el.dataset.theme = themeDataAttribute(highContrast ? HIGH_CONTRAST_THEME : colorTheme, mode)
   el.dataset.mode = mode
   // The PREFERENCE, exposed separately from the resolved mode because the two
   // mean different things to the Electron shell. `data-mode` is what to paint;
@@ -207,19 +251,33 @@ function applyTheme(colorTheme: ColorTheme, mode: ResolvedMode, pref: ModePrefer
   el.dataset.modePref = pref
 }
 
+/** Put `css` in the document head as `<style id>`. A sheet that already holds
+ *  exactly this text is left alone (swapping in an identical sheet still makes
+ *  the browser restyle and lay out the whole page), and a parked one is turned
+ *  on by dropping its `media`. `parked` adds the sheet parsed but off
+ *  (`media="not all"` matches none of its rules), so a later switch to it does
+ *  not parse it; an existing sheet is never parked. */
+function setHeadStyle(id: string, css: string, parked = false) {
+  const held = document.getElementById(id)
+  if (held instanceof HTMLStyleElement && held.textContent === css) {
+    if (!parked && held.getAttribute('media') === 'not all') held.removeAttribute('media')
+    return
+  }
+  if (parked && held) return
+  held?.remove()
+  const style = document.createElement('style')
+  style.id = id
+  if (parked) style.setAttribute('media', 'not all')
+  style.textContent = css
+  document.head.appendChild(style)
+}
+
 /** Inject a custom theme's CSS variables as a <style> tag in the document head. */
-function injectCustomThemeCSS(theme: CustomThemeData) {
+function injectCustomThemeCSS(theme: CustomThemeData, parked = false) {
   // Validate slug is safe for use in CSS selector
   const slug = safeSlug(theme.slug)
   if (!slug) return
-
-  const id = `mc-custom-theme-${slug}`
-  document.getElementById(id)?.remove()
-
-  const style = document.createElement('style')
-  style.id = id
-  style.textContent = buildCustomThemeCss(slug, theme)
-  document.head.appendChild(style)
+  setHeadStyle(`mc-custom-theme-${slug}`, buildCustomThemeCss(slug, theme), parked)
 }
 
 /** Remove injected CSS for a custom theme. */
@@ -231,9 +289,10 @@ function removeCustomThemeCSS(slug: string) {
 
 // ── Level 1 (branded) asset application ──
 //
-// Fonts are injected once per installed theme, scoped to that theme's
-// data-theme selectors, so they only take effect when the theme is active
-// (the browser lazy-loads a @font-face only when a matching element uses it).
+// Fonts are injected for the selected installed theme (and for every pack once
+// a theme picker's page is idle, see `prewarmThemeSheets`), scoped to that
+// theme's data-theme selectors, and stay in the page after a switch away (the
+// browser lazy-loads a @font-face only when a matching element uses it).
 // Branding (favicon / logo / bot-name) and overrides.css are *lifecycle*
 // scoped: applied only while the theme is the active selection and reverted on
 // switch-away. On top of the install-time denylist, overrides.css is also
@@ -245,17 +304,42 @@ function removeCustomThemeCSS(slug: string) {
 // file keeps the DOM side (which tag, when, and when to revert it).
 
 /** Inject @font-face rules + the --theme-font-sans / --theme-font-mono role tokens. */
-function injectThemeFonts(theme: CustomThemeData) {
+function injectThemeFonts(theme: CustomThemeData, parked = false) {
   const slug = safeSlug(theme.slug)
   if (!slug) return
   const id = `mc-theme-fonts-${slug}`
-  document.getElementById(id)?.remove()
   const css = buildThemeFontCss(slug, theme)
-  if (!css) return
-  const style = document.createElement('style')
-  style.id = id
-  style.textContent = css
-  document.head.appendChild(style)
+  if (!css) {
+    if (!parked) document.getElementById(id)?.remove()
+    return
+  }
+  setHeadStyle(id, css, parked)
+}
+
+/** A font family name as CSS matches it: unquoted, case-insensitive. */
+const familyKey = (name: string) => name.trim().replace(/^["']|["']$/g, '').toLowerCase()
+
+/** The font families the page uses now: those its faces declare, and those its
+ *  font stacks name, which covers a local or system font with no face of its own
+ *  (a Custom font family, for one). */
+function pageFontFamilies(): Set<string> {
+  const used = new Set<string>()
+  const add = (name: string) => { const key = familyKey(name); if (key) used.add(key) }
+  document.fonts?.forEach((face) => add(face.family))
+  const root = getComputedStyle(document.documentElement)
+  for (const stack of [root.getPropertyValue('--font-body'), root.getPropertyValue('--mono'), root.fontFamily]) {
+    stack.split(',').forEach(add)
+  }
+  return used
+}
+
+/** Build a pack's two stylesheets without putting them in the page: throws
+ *  where `injectCustomThemeCSS` / `injectThemeFonts` would. */
+function checkThemeSheets(theme: CustomThemeData) {
+  const slug = safeSlug(theme.slug)
+  if (!slug) return
+  buildCustomThemeCss(slug, theme)
+  buildThemeFontCss(slug, theme)
 }
 
 const _OVERRIDES_ID = 'mc-theme-overrides'
@@ -284,6 +368,7 @@ export interface OverridesDropReport {
 function applyThemeOverrides(theme: CustomThemeData | undefined): Promise<OverridesDropReport | null> {
   const myToken = ++_overridesToken
   document.getElementById(_OVERRIDES_ID)?.remove()
+  _overridesEl = null
   const slug = theme ? safeSlug(theme.slug) : ''
   if (!theme?.assets?.hasOverrides || !slug) return Promise.resolve(null)
   if (typeof fetch !== 'function') return Promise.resolve(null)
@@ -312,7 +397,8 @@ function applyThemeOverrides(theme: CustomThemeData | undefined): Promise<Overri
       const style = document.createElement('style')
       style.id = _OVERRIDES_ID
       style.textContent = scoped
-      document.head.appendChild(style)
+      _overridesEl = style
+      if (!_overridesSuspended) document.head.appendChild(style)
       return report
     })
     .catch(() => {
@@ -321,9 +407,27 @@ function applyThemeOverrides(theme: CustomThemeData | undefined): Promise<Overri
     })
 }
 
+/**
+ * While the High Contrast palette is painted, an installed pack's overrides.css
+ * must not apply: its allowed `body` rules can set the colour tokens below the
+ * root palette and undo the setting. The scoped style element is kept out of the
+ * document meanwhile and put back when contrast is no longer wanted, so
+ * switching needs no refetch.
+ */
+let _overridesSuspended = false
+let _overridesEl: HTMLStyleElement | null = null
+
+function suspendThemeOverrides(suspended: boolean) {
+  _overridesSuspended = suspended
+  if (suspended) _overridesEl?.remove()
+  else if (_overridesEl && !_overridesEl.isConnected) document.head.appendChild(_overridesEl)
+}
+
 interface ResolvedThemeBranding {
   logo: string | null
   favicon: string | null
+  welcome: string | null
+  splash: string | null
 }
 
 /** Apply/revert an installed theme's branding and return shell-safe asset URLs. */
@@ -333,7 +437,7 @@ function applyThemeBranding(theme: CustomThemeData | undefined): ResolvedThemeBr
   root.style.removeProperty('--theme-logo')
   const b = theme?.assets?.branding
   const slug = theme ? safeSlug(theme.slug) : ''
-  if (!b || !slug) return { logo: null, favicon: null }
+  if (!b || !slug) return { logo: null, favicon: null, welcome: null, splash: null }
 
   const fav = b.favicon ? safeAssetPath(b.favicon) : ''
   const favicon = fav ? `${assetBase(slug)}/${fav}` : null
@@ -350,7 +454,11 @@ function applyThemeBranding(theme: CustomThemeData | undefined): ResolvedThemeBr
   if (logoPath) {
     root.style.setProperty('--theme-logo', assetUrlValue(slug, logoPath))
   }
-  return { logo, favicon }
+  const welcomePath = b.welcome ? safeAssetPath(b.welcome) : ''
+  const welcome = welcomePath ? `${assetBase(slug)}/${welcomePath}` : null
+  const splashPath = b.splash ? safeAssetPath(b.splash) : ''
+  const splash = splashPath ? `${assetBase(slug)}/${splashPath}` : null
+  return { logo, favicon, welcome, splash }
 }
 
 /**
@@ -366,13 +474,13 @@ function applyThemeBranding(theme: CustomThemeData | undefined): ResolvedThemeBr
  * installed pack or a `registerTheme()` caller supplies.
  *
  * Two kinds of entry live here:
- * - `High Contrast` names a rendering PROPERTY (the accessibility palette)
- *   rather than a palette identity, so it is copy in the same sense as every
- *   other settings label and each locale translates it.
- * - A proper-noun theme added after the strict i18n gate (Nu Disco). The gate
- *   refuses a new literal display string, so the name goes through the catalog
- *   and is pinned verbatim in every locale by its `glossary.json` do-not-translate
- *   entry, which `glossary.test.ts` enforces.
+ * - `High Contrast` and `Color-blind safe` name a rendering PROPERTY (an
+ *   accessibility palette) rather than a palette identity, so they are copy in
+ *   the same sense as every other settings label and each locale translates them.
+ * - A proper-noun theme added after the strict i18n gate (Nu Disco, Amethyst
+ *   OLED). The gate refuses a new literal display string, so the name goes
+ *   through the catalog and is pinned verbatim in every locale by its
+ *   `glossary.json` do-not-translate entry, which `glossary.test.ts` enforces.
  *
  * Keys, not strings: `THEMES` is evaluated at module load, so an `i18nT()` call
  * there would freeze whatever language was active at boot. The lookup happens in
@@ -383,6 +491,8 @@ function applyThemeBranding(theme: CustomThemeData | undefined): ResolvedThemeBr
 export const THEME_LABEL_KEY: Record<string, string> = {
   highcontrast: 'hooks.theme.high_contrast',
   'nu-disco': 'hooks.theme.nu_disco',
+  'amethyst-oled': 'hooks.theme.amethyst_oled',
+  colorblind: 'hooks.theme.color_blind_safe',
 }
 
 export const THEMES: ThemeEntry[] = [
@@ -412,6 +522,12 @@ export const THEMES: ThemeEntry[] = [
   // Catalog-keyed like `highcontrast`: glyph-only fallback, full name in
   // `hooks.theme.nu_disco`.
   { value: 'nu-disco', label: '🪩' },
+  // Catalog-keyed: full name in `hooks.theme.amethyst_oled`.
+  { value: 'amethyst-oled', label: '💜' },
+  // Catalog-keyed like `highcontrast`, and for the same reason: it names an
+  // accessibility property, so each locale translates it. Full name in
+  // `hooks.theme.color_blind_safe`.
+  { value: 'colorblind', label: '👁️' },
 ]
 
 /**
@@ -429,7 +545,7 @@ function builtinThemes(): ThemeEntry[] {
     // would otherwise resolve to an inherited Object.prototype member and hand a
     // function to i18next.
     Object.prototype.hasOwnProperty.call(THEME_LABEL_KEY, t.value)
-      ? { ...t, label: i18nT(THEME_LABEL_KEY[t.value]) }
+      ? { ...t, label: i18nT(THEME_LABEL_KEY[t.value]), translated: true }
       : t,
   )
 }
@@ -477,6 +593,16 @@ export function getRegisteredThemes(): readonly ThemeEntry[] {
   return REGISTERED_THEMES
 }
 
+/** The themes an edition registered when its modules loaded: what the first
+ *  reset sees, since a test file imports every module before its first test. */
+let loadedThemes: ThemeEntry[] | null = null
+/** Test seam: back to the themes registered at load, dropping any a test added. */
+function __resetRegisteredThemesForTests(): void {
+  loadedThemes ??= [...REGISTERED_THEMES]
+  REGISTERED_THEMES.splice(0, REGISTERED_THEMES.length, ...loadedThemes)
+}
+registerModuleStateReset(__resetRegisteredThemesForTests)
+
 const SYNC_EVENT = 'mc-theme-sync'
 export const CUSTOM_THEMES_CHANGED_EVENT = 'mc-custom-themes-changed'
 
@@ -494,7 +620,22 @@ export interface ThemeContextValue {
   preference: ModePreference
   cycle: () => void
   setTheme: (pref: ModePreference) => void
+  /** The times Scheduled mode switches at, in the device's time zone. */
+  schedule: ThemeSchedule
+  setSchedule: (schedule: ThemeSchedule) => void
+  /** The sunrise and sunset method and its location, kept in this browser only. */
+  setSunSchedule: (sun: Pick<ThemeSchedule, 'method' | 'latitude' | 'longitude'>) => void
+  /** The last `setSchedule` save was refused; this device still uses those times. */
+  scheduleSaveFailed: boolean
   colorTheme: ColorTheme
+  /**
+   * The theme the shell paints: `HIGH_CONTRAST_THEME` while the Contrast setting
+   * wants it, otherwise `colorTheme`. Every reader that DRAWS from an installed
+   * pack (its code theme, overlays, top-bar strip) reads this, so the pack's
+   * own colour sources cannot undo the setting; a reader that edits or sends
+   * the user's pick (settings, consent, the chat wire) keeps `colorTheme`.
+   */
+  paintedTheme: ColorTheme
   setColorTheme: (t: ColorTheme) => void
   /**
    * True while an *installed* theme's async assets (branding + runtime-scoped
@@ -542,27 +683,21 @@ export interface ThemeContextValue {
   brandLogo: string | null
   /** Active installed theme's browser favicon URL, or null for built-ins / L0. */
   brandFavicon: string | null
+  /** Active installed theme's welcome-screen image URL, or null when it ships none. */
+  brandWelcome: string | null
   customThemes: ThemeEntry[]
   customThemeDataMap: Map<string, CustomThemeData>
+  /** Ready every installed pack's sheets for a first switch. A theme picker
+   *  calls it once its page is idle (see `useThemeSheetsPrewarm`). */
+  prewarmThemeSheets: () => void
   themeVersion: number
   onboarded: boolean
   importOnboarded: boolean
-  /**
-   * Has the user seen the mandatory first-run Privacy chapter?
-   *
-   * Server-backed like `onboarded` / `importOnboarded`, because the GATEWAY reads
-   * it: the boot-time heartbeat withholds its first send until this is true, and
-   * the gateway cannot see localStorage. A browser-local-only flag would leave
-   * the beacon waiting forever on a signal that never reaches it.
-   *
-   * localStorage stays as the render cache so first run does not flash the
-   * chapter while the boot fetch is in flight.
-   */
-  privacyAcked: boolean
   themeBootReady: boolean
+  /** The boot read answered. `themeBootReady` also turns true when it failed. */
+  themeBootRead: boolean
   markOnboarded: () => void
   markImportOnboarded: () => void
-  markPrivacyAcked: () => void
   addCustomTheme: (data: Omit<CustomThemeData, 'slug'> & { slug?: string }) => Promise<CustomThemeData>
   deleteCustomTheme: (slug: string) => Promise<void>
   /** Refetch the installed-theme catalog once; `true` when it now reflects the
@@ -645,6 +780,19 @@ const CATALOG_QUERY_KEY = ['custom-themes-catalog'] as const
 interface CatalogSnapshot {
   themes: ThemeEntry[]
   dataMap: Map<string, CustomThemeData>
+}
+
+/** True when installing `next` over `held` changes nothing: the same slugs, each with
+ *  data that serializes alike. The values are plain API JSON, so comparing their
+ *  serialization is exact, and a difference in key order reads as a change. */
+function sameThemeData(held: Map<string, CustomThemeData>, next: Map<string, CustomThemeData>): boolean {
+  if (held.size !== next.size) return false
+  for (const [slug, data] of next) {
+    const heldData = held.get(slug)
+    if (heldData === undefined) return false
+    if (heldData !== data && JSON.stringify(heldData) !== JSON.stringify(data)) return false
+  }
+  return true
 }
 
 /** What a catalog fetch needs from the provider that owns it. */
@@ -779,13 +927,22 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
     await awaitRefreshOrThrow(denied.reason)
     return fetchCatalog(hooks, true)
   }
+  // Only the selected pack's sheets go into the page here: each new sheet
+  // restyles the whole page, and the other packs' rules match nothing. A theme
+  // picker readies them (`prewarmThemeSheets`); the apply effect adds or turns
+  // on a pack's sheets when it is selected.
+  const activeSlug = hooks.activeSlug()
   for (const r of results) {
     if (r.status !== 'rejected') {
       // A throw while building one pack's CSS leaves only that pack unstyled
       // (and out of the map, so it is reported), never the whole catalog.
       try {
-        injectCustomThemeCSS(r.value)
-        injectThemeFonts(r.value)
+        if (r.value.slug === activeSlug) {
+          injectCustomThemeCSS(r.value)
+          injectThemeFonts(r.value)
+        } else {
+          checkThemeSheets(r.value)
+        }
         dataMap.set(r.value.slug, r.value)
       } catch {
         // Left out of the map on purpose; see above.
@@ -815,10 +972,10 @@ const EMPTY_THEMES: ThemeEntry[] = []
  */
 function useThemeState(): ThemeContextValue {
   const [mode, setMode] = useState<ModePreference>(
-    () => (localStorage.getItem('mc-theme') as ModePreference) || 'system'
+    () => (safeGetItem('mc-theme') as ModePreference) || 'system'
   )
   const [colorTheme, setColorThemeState] = useState<ColorTheme>(
-    () => (localStorage.getItem('mc-color-theme') as ColorTheme) || DEFAULT_COLOR_THEME
+    () => (safeGetItem('mc-color-theme') as ColorTheme) || DEFAULT_COLOR_THEME
   )
   const [resolved, setResolved] = useState<ResolvedMode>(() => resolveMode(mode))
   // The per-slug detail the hook applies. Seeded from the render cache so a
@@ -836,34 +993,57 @@ function useThemeState(): ThemeContextValue {
   // themeEditor dispatches CUSTOM_THEMES_CHANGED_EVENT.
   const [themeVersion, setThemeVersion] = useState(0)
   const bumpThemeVersion = useCallback(() => setThemeVersion(v => v + 1), [])
-  const [onboarded, setOnboarded] = useState(() => !!localStorage.getItem('mc-onboarded'))
+  // The detail map as last written, pending writes included, so a write is judged
+  // against what is already held rather than against what React has committed.
+  const dataMapRef = useRef(customThemeDataMap)
+  // Every write to the detail map goes through here. Installing data equal to what is
+  // held changes nothing, but it is not free: it hands React a new Map, which
+  // re-renders the provider and re-runs the apply effect, and under test the catalog
+  // lands after the test's act() scope, so each such write is an act() warning.
+  // `skipEqual` drops it, and the caller then skips its version bump too. Returns
+  // whether it wrote.
+  const writeDataMap = useCallback((next: Map<string, CustomThemeData>, skipEqual: boolean): boolean => {
+    if (skipEqual && sameThemeData(dataMapRef.current, next)) return false
+    dataMapRef.current = next
+    setCustomThemeDataMap(next)
+    return true
+  }, [])
+  const [onboarded, setOnboarded] = useState(() => !!safeGetItem('mc-onboarded'))
   // Active installed theme's branding for shell text, left-rail logo, and favicon.
   const [brandName, setBrandName] = useState<string | null>(null)
   const [brandLogo, setBrandLogo] = useState<string | null>(null)
   const [brandFavicon, setBrandFavicon] = useState<string | null>(null)
+  const [brandWelcome, setBrandWelcome] = useState<string | null>(null)
   // Lightweight "Applying…" indicator: true only while an INSTALLED theme's
   // async assets settle after a switch (built-ins/editor-customs are instant).
   const [themeSwitching, setThemeSwitching] = useState(false)
   const [overridesDropReport, setOverridesDropReport] = useState<OverridesDropReport | null>(null)
   // Timestamp of the current switch, for the ~150ms minimum-visible guard.
   const switchStartRef = useRef(0)
+  // The two values above as last written, so the overrides settle writes only a
+  // change. A same-value write is not free: React 18 skips it only while the
+  // fiber and its alternate have no pending work, so the settle's unconditional
+  // `null` / `false` re-rendered the provider just after mount.
+  const switchingRef = useRef(false)
+  const dropReportRef = useRef<OverridesDropReport | null>(null)
   // Current colorTheme, read synchronously in setColorTheme (via a ref so its
-  // identity stays stable) to no-op a same-value re-select.
+  // identity stays stable) to no-op a same-value re-select, and by setMode_ to
+  // broadcast the colour it leaves unchanged.
   const colorThemeRef = useRef(colorTheme)
   useEffect(() => {
     colorThemeRef.current = colorTheme
   }, [colorTheme])
+  // Current mode, which setColorTheme broadcasts unchanged: storage may be
+  // blocked, and a default broadcast would reset the appearance.
+  const modeRef = useRef(mode)
+  useEffect(() => {
+    modeRef.current = mode
+  }, [mode])
   const [importOnboarded, setImportOnboarded] = useState(
-    () => !!localStorage.getItem('mc-import-onboarded') || !!localStorage.getItem('mc-onboarded'),
-  )
-  // Seeded from `mc-onboarded` as well as its own flag: a user who finished
-  // first run before this chapter existed (or on another machine) has no reason
-  // to be shown it now.
-  const [privacyAcked, setPrivacyAcked] = useState(
-    () => !!localStorage.getItem('mc-privacy-acked') || !!localStorage.getItem('mc-onboarded'),
+    () => !!safeGetItem('mc-import-onboarded') || !!safeGetItem('mc-onboarded'),
   )
   const legacyOnboardedRef = useRef(
-    !!localStorage.getItem('mc-onboarded') && !localStorage.getItem('mc-import-onboarded'),
+    !!safeGetItem('mc-onboarded') && !safeGetItem('mc-import-onboarded'),
   )
   const legacyMigrationStartedRef = useRef(false)
   const [themeBootReady, setThemeBootReady] = useState(false)
@@ -896,33 +1076,35 @@ function useThemeState(): ThemeContextValue {
   const runCatalogFetch = useCallback(async (signal?: AbortSignal): Promise<CatalogSnapshot> => {
     const generation = ++loadGenerationRef.current
     if (generation > 1) appliedActiveRef.current = null
+    // Only the provider's first load may skip a write that installs data the map
+    // already holds (the render-cache seed, an empty catalog): the apply effect's
+    // guard matches it, so the write would only re-render. A reload has just reset
+    // that guard, and its equal write is what re-applies a reinstalled pack, so a
+    // reload always writes.
+    const skipEqual = generation === 1
     const superseded = () => signal?.aborted === true || loadGenerationRef.current !== generation
     const snapshot = await fetchCatalog({
       superseded,
       activeSlug: () => activeCustomSlug(colorThemeRef.current),
       onActiveDetail: (d) => {
-        setCustomThemeDataMap((prev) => new Map(prev).set(d.slug, d))
-        // An injection and its version bump are inseparable: consumers that
-        // snapshot the computed vars (widget/app frames, artifact previews)
-        // re-read on this counter, and the catalog pass may never reach its
-        // own bump if /api/themes fails.
-        bumpThemeVersion()
+        // An injection that changes the held detail and its version bump are
+        // inseparable: consumers that snapshot the computed vars (widget/app
+        // frames, artifact previews) re-read on this counter, and the catalog
+        // pass may never reach its own bump if /api/themes fails.
+        if (writeDataMap(new Map(dataMapRef.current).set(d.slug, d), skipEqual)) bumpThemeVersion()
       },
     })
     if (superseded()) throw supersededError()
     const currentSlug = activeCustomSlug(colorThemeRef.current)
     const listed = new Set(snapshot.themes.map((t) => t.value.slice('custom-'.length)))
-    setCustomThemeDataMap((prev) => {
-      const next = new Map(snapshot.dataMap)
-      if (currentSlug && listed.has(currentSlug) && !next.has(currentSlug)) {
-        const kept = prev.get(currentSlug)
-        if (kept) next.set(currentSlug, kept)
-      }
-      return next
-    })
-    bumpThemeVersion()
+    const next = new Map(snapshot.dataMap)
+    if (currentSlug && listed.has(currentSlug) && !next.has(currentSlug)) {
+      const kept = dataMapRef.current.get(currentSlug)
+      if (kept) next.set(currentSlug, kept)
+    }
+    if (writeDataMap(next, skipEqual)) bumpThemeVersion()
     return snapshot
-  }, [bumpThemeVersion])
+  }, [bumpThemeVersion, writeDataMap])
 
   // The installed-theme catalog is a query, so the app's existing recovery
   // paths own it: the token-paste sign-in invalidates every errored, data-less
@@ -1021,8 +1203,8 @@ function useThemeState(): ThemeContextValue {
   // errored queries with NO data, so a catalog that already held a snapshot
   // when its refresh met a terminal auth denial would keep that stale
   // snapshot (a deleted pack still listed) until something else invalidated
-  // it. `mc-auth-recovered` fires only on a 2xx or an accepted token paste,
-  // never on the banner's X.
+  // it. `mc-auth-recovered` fires only on a 2xx, an accepted token paste or
+  // the desktop app's accepted sign-in, never on the banner's X.
   useEffect(() => {
     const handler = () => {
       void queryClient
@@ -1046,11 +1228,16 @@ function useThemeState(): ThemeContextValue {
     mutationFn: (body: {
       mode?: string
       color?: string
+      translucent_panels?: TranslucentPanelsStored
       onboarded?: boolean
       import_onboarded?: boolean
-      privacy_acked?: boolean
     }) => api.updateThemeConfig(body),
   })
+  // Its own observer: a mode or colour write right after would drop this save's onError.
+  const { mutate: persistSchedule } = useMutation({
+    mutationFn: (body: { schedule_light: string; schedule_dark: string }) => api.updateThemeConfig(body),
+  })
+  const { schedule, setSchedule, setSunSchedule, adoptSchedule, saveFailed: scheduleSaveFailed } = useThemeSchedule(mode, setResolved, persistSchedule)
 
   // Fetch workspace theme config from server on boot.
   // Server is the source of truth; localStorage is a render cache.
@@ -1060,74 +1247,115 @@ function useThemeState(): ThemeContextValue {
     staleTime: Infinity,  // only need it once on mount
     retry: false,         // if server unavailable, fall back to localStorage silently
   })
+  // A read that failed has nothing to apply, so the boot is done the moment it
+  // settles. Set the flag while rendering (React re-runs this component before it
+  // commits) instead of from the effect below, a second commit that changed nothing.
+  if (themeBootFetched && !bootData && !themeBootReady) setThemeBootReady(true)
+
+  // A read that returned data is applied the same way: the state it sets (mode,
+  // colour, the first-run flags) and `themeBootReady` are all updated while
+  // rendering, the first time this data is seen, so the commit that carries the
+  // data already carries its effect. From an effect that was a second commit. The
+  // flags and `themeBootReady` still change together, which the first-run effects
+  // that key on `themeBootReady` rely on. What stays in the effect below reaches
+  // outside React: localStorage, the workspace, the glass switch.
+  //
+  // `bootApplied` records the data that was applied and what rendering decided
+  // about it. By the time the effect runs the state already holds the data's
+  // values, so the effect could not tell that the mode or colour changed, or
+  // which first-run branch applies; it carries out the record instead of
+  // deciding again.
+  const [bootApplied, setBootApplied] = useState<{
+    data: NonNullable<typeof bootData>
+    modeChanged: boolean
+    colorChanged: boolean
+    // 'migrate': a browser that finished first run before the server tracked it
+    // publishes that. 'adopt': the server's flags win. 'keep': an earlier read
+    // already started the migration, so a later read leaves the flags alone.
+    onboarding: 'migrate' | 'adopt' | 'keep'
+  } | null>(null)
+  if (themeBootFetched && bootData && bootData !== bootApplied?.data) {
+    const modeChanged = !!bootData.mode && bootData.mode !== mode
+    const colorChanged = !!bootData.color && bootData.color !== colorTheme
+    const hasOnboardingState =
+      typeof bootData.onboarded === 'boolean'
+      && typeof bootData.import_onboarded === 'boolean'
+    const needsLegacyMigration =
+      hasOnboardingState
+      && legacyOnboardedRef.current
+      && (!bootData.onboarded || !bootData.import_onboarded)
+    // Both refs are written only after a commit (by the effect below and its
+    // mutation's callback), so reading them while rendering sees what an earlier
+    // read left.
+    const onboarding = legacyMigrationStartedRef.current
+      ? 'keep'
+      : needsLegacyMigration ? 'migrate' : 'adopt'
+    // Saved as a pair; a workspace that never saved one keeps this browser's.
+    // Merged, so this browser keeps its own sunrise and sunset method and location.
+    const servedSchedule = bootData.schedule_light || bootData.schedule_dark
+      ? { ...schedule, ...normalizeThemeSchedule(bootData.schedule_light, bootData.schedule_dark) }
+      : null
+    if (servedSchedule) adoptSchedule(servedSchedule)
+    if (modeChanged) {
+      setMode(bootData.mode as ModePreference)
+      setResolved(resolveMode(bootData.mode as ModePreference, servedSchedule ?? schedule))
+    }
+    if (colorChanged) setColorThemeState(bootData.color)
+    if (onboarding === 'migrate') {
+      setOnboarded(true)
+      setImportOnboarded(true)
+    } else if (onboarding === 'adopt') {
+      if (typeof bootData.onboarded === 'boolean') setOnboarded(bootData.onboarded)
+      if (typeof bootData.import_onboarded === 'boolean') setImportOnboarded(bootData.import_onboarded)
+    }
+    if (!themeBootReady) setThemeBootReady(true)
+    setBootApplied({ data: bootData, modeChanged, colorChanged, onboarding })
+  }
 
   useEffect(() => {
-    if (!themeBootFetched) return
-    if (bootData) {
-      if (bootData.mode && bootData.mode !== mode) {
-        safeSetItem('mc-theme', bootData.mode)
-        setMode(bootData.mode as ModePreference)
-        setResolved(resolveMode(bootData.mode as ModePreference))
-      }
-      if (bootData.color && bootData.color !== colorTheme) {
-        safeSetItem('mc-color-theme', bootData.color)
-        setColorThemeState(bootData.color)
-      }
-      const hasOnboardingState =
-        typeof bootData.onboarded === 'boolean'
-        && typeof bootData.import_onboarded === 'boolean'
-      const needsLegacyMigration =
-        hasOnboardingState
-        && legacyOnboardedRef.current
-        && (!bootData.onboarded || !bootData.import_onboarded)
-      if (needsLegacyMigration && !legacyMigrationStartedRef.current) {
-        legacyMigrationStartedRef.current = true
-        setOnboarded(true)
-        setImportOnboarded(true)
-        setPrivacyAcked(true)
-        safeSetItem('mc-privacy-acked', '1')
-        persistTheme(
-          { onboarded: true, import_onboarded: true, privacy_acked: true },
-          {
-            onSuccess: () => {
-              safeSetItem('mc-import-onboarded', '1')
-              legacyOnboardedRef.current = false
-            },
-          },
-        )
-      } else if (!legacyMigrationStartedRef.current) {
-        if (typeof bootData.onboarded === 'boolean') {
-          setOnboarded(bootData.onboarded)
-          if (bootData.onboarded) {
-            safeSetItem('mc-onboarded', '1')
-            // A completed first run passed through the Privacy chapter (or
-            // predates it) — the server flag is the durable record of both.
-            safeSetItem('mc-privacy-acked', '1')
-            setPrivacyAcked(true)
-          } else {
-            localStorage.removeItem('mc-onboarded')
-          }
-        }
-        // Server value wins so a second machine does not re-show a chapter this
-        // user already passed. Only ever set forward from the server: clearing it
-        // locally would re-open the chapter mid-session on a stale read.
-        if (bootData.privacy_acked === true) {
-          setPrivacyAcked(true)
-          safeSetItem('mc-privacy-acked', '1')
-        }
-        if (typeof bootData.import_onboarded === 'boolean') {
-          setImportOnboarded(bootData.import_onboarded)
-          if (bootData.import_onboarded) {
+    if (!bootApplied) return
+    const { data, modeChanged, colorChanged, onboarding } = bootApplied
+    if (modeChanged) safeSetItem('mc-theme', data.mode)
+    if (colorChanged) safeSetItem('mc-color-theme', data.color)
+    // The Translucent panels switch, workspace-backed the same way. '' is a
+    // workspace that predates the key: the browser copy is then the only
+    // record of the choice, so an ON copy is published once, after which the
+    // workspace value is the one every browser adopts. The absent (off)
+    // copy is not published: it is also what a fresh browser holds.
+    if (data.translucent_panels === '' && readLiquidGlass()) {
+      persistTheme({ translucent_panels: 'on' })
+    } else {
+      adoptServerLiquidGlass(data.translucent_panels)
+    }
+    if (onboarding === 'migrate') {
+      legacyMigrationStartedRef.current = true
+      persistTheme(
+        { onboarded: true, import_onboarded: true },
+        {
+          onSuccess: () => {
             safeSetItem('mc-import-onboarded', '1')
-          } else {
-            localStorage.removeItem('mc-import-onboarded')
-          }
+            legacyOnboardedRef.current = false
+          },
+        },
+      )
+    } else if (onboarding === 'adopt') {
+      if (typeof data.onboarded === 'boolean') {
+        if (data.onboarded) {
+          safeSetItem('mc-onboarded', '1')
+        } else {
+          safeRemoveItem('mc-onboarded')
+        }
+      }
+      if (typeof data.import_onboarded === 'boolean') {
+        if (data.import_onboarded) {
+          safeSetItem('mc-import-onboarded', '1')
+        } else {
+          safeRemoveItem('mc-import-onboarded')
         }
       }
     }
-    setThemeBootReady(true)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bootData, themeBootFetched])
+  }, [bootApplied])
 
   // Derived, not stored: a flag set inside `loadCustomThemes` and reset on a
   // selection change went stale the moment the picker moved to a LISTED pack
@@ -1136,6 +1364,7 @@ function useThemeState(): ThemeContextValue {
   // Computed from the same inputs on every render, it is right for the current
   // selection whenever the catalog or the detail map changes. False until the
   // catalog has loaded so an uncached cold load keeps its custom attribute.
+  const { active: highContrast } = useContrastPreference()
   const activeSlugForFailure = activeCustomSlug(colorTheme)
   const installedThemeLoadFailed =
     customThemesLoaded
@@ -1143,6 +1372,10 @@ function useThemeState(): ThemeContextValue {
     && customThemes.some((t) => t.value === colorTheme)
     && !customThemeDataMap.has(activeSlugForFailure)
 
+  // A relay Crew in front paints its own mode over this one, unsaved (themeModeOverride.ts).
+  const modeOverride = useThemeModeOverride()
+  // What is painted, and what every reader of the context's `theme` gets (top-bar art).
+  const painted = modeOverride ?? resolved
   useEffect(() => {
     // A kept custom selection whose pack is listed but whose detail failed has
     // no injected `[data-theme="custom-<slug>-<mode>"]` block to match, so the
@@ -1153,40 +1386,59 @@ function useThemeState(): ThemeContextValue {
     // A pack whose detail is merely pending (no error yet) keeps its custom
     // attribute, as does the render-cache seed path.
     const unstyledFailure = installedThemeLoadFailed
-    applyTheme(unstyledFailure ? DEFAULT_COLOR_THEME : colorTheme, resolved, mode)
+    // The shell reads `data-mode` for a Scheduled preference (`data-mode-pref`), so while a
+    // borrowed mode is painted it is handed the person's own resolved mode as the preference:
+    // the process-wide native theme never takes the borrowed one.
+    const shellPref = modeOverride !== null && mode === 'schedule' ? resolved : mode
+    applyTheme(unstyledFailure ? DEFAULT_COLOR_THEME : colorTheme, painted, shellPref, highContrast)
     bumpThemeVersion()
-  }, [resolved, colorTheme, mode, bumpThemeVersion, installedThemeLoadFailed])
+  }, [painted, modeOverride, resolved, colorTheme, mode, bumpThemeVersion, installedThemeLoadFailed, highContrast])
 
   // Tell the Electron shell which mode PREFERENCE is active, so it can set
   // `nativeTheme.themeSource` to match ('system' under Auto). Pushed on change
   // rather than only pulled on window focus so switching Dark → Auto un-pins
   // `prefers-color-scheme` immediately; Chromium then fires a change event on
   // the media query below if the effective value moved. No-op in a browser.
+  // Scheduled has no OS-side equivalent, so the shell is pinned to what it resolved to.
   useEffect(() => {
     const bridge = window.electronAPI
-    bridge?.setThemeMode?.(mode)
-  }, [mode])
+    bridge?.setThemeMode?.(mode === 'schedule' ? resolved : mode)
+  }, [mode, resolved, modeOverride])
 
-  // Sync the Windows titleBarOverlay colors whenever the resolved dark/light
+  // Sync the Windows titleBarOverlay colors whenever the painted dark/light
   // mode changes. The overlay strip must match the dashboard chrome at all
-  // times; sending on `resolved` (not `mode`) handles Auto switching correctly.
+  // times, a Remote Crew's lent mode included; the shell stores it on this
+  // window only, so no other window and no native theme takes it.
   useEffect(() => {
     const bridge = window.electronAPI
-    bridge?.setTitleBarOverlayTheme?.(resolved)
-  }, [resolved])
+    bridge?.setTitleBarOverlayTheme?.(painted)
+  }, [painted])
+
+  // Read the target token, not body.backgroundColor: the body's colour
+  // transition can still be between palettes when this frame runs.
+  useEffect(() => {
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+    if (!meta) return
+    const id = requestAnimationFrame(() => {
+      const background = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()
+      if (background) meta.content = background
+    })
+    return () => cancelAnimationFrame(id)
+  }, [resolved, colorTheme, themeVersion])
 
   // Report the resolved accent to the Electron shell (if present) so the NEXT
   // launch's boot splash (loading.html) paints in the user's chosen colour.
-  // Reads the computed --accent after paint; a no-op in a plain browser.
+  // Reads the computed --accent after paint; a no-op in a plain browser. Not while a
+  // relay Crew's mode is painted over the person's own: the shell saves this one.
   useEffect(() => {
     const bridge = window.electronAPI
-    if (!bridge?.setThemeAccent) return
+    if (!bridge?.setThemeAccent || modeOverride !== null) return
     const id = requestAnimationFrame(() => {
       const hex = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
       if (hex) bridge.setThemeAccent!(hex)
     })
     return () => cancelAnimationFrame(id)
-  }, [resolved, colorTheme, themeVersion])
+  }, [resolved, colorTheme, themeVersion, modeOverride])
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -1199,12 +1451,11 @@ function useThemeState(): ThemeContextValue {
     return () => window.removeEventListener(SYNC_EVENT, handler)
   }, [])
 
-  // The look-preview frame (utils/lookPreview.ts) mirrors the parent document's
-  // picks: the parent writes `mc-theme` / `mc-color-theme` as the user chooses,
-  // and `storage` delivers each write here. Only in that frame -- an ordinary
-  // tab keeps the gateway as its source of truth.
+  // The documents that follow another document's picks (themeFollowsStorage.ts):
+  // the picker writes `mc-theme` / `mc-color-theme`, and `storage` delivers
+  // each write here. An ordinary tab keeps the gateway as its source of truth.
   useEffect(() => {
-    if (!isLookPreviewFrame()) return
+    if (!followsStoredTheme()) return
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'mc-theme' || e.key === null) {
         const m = (localStorage.getItem('mc-theme') as ModePreference) || 'system'
@@ -1231,15 +1482,18 @@ function useThemeState(): ThemeContextValue {
     safeSetItem('mc-theme', pref)
     setMode(pref)
     setResolved(resolveMode(pref))
-    const ct = (localStorage.getItem('mc-color-theme') as ColorTheme) || DEFAULT_COLOR_THEME
-    broadcast(pref, ct)
+    broadcast(pref, colorThemeRef.current)
     persistTheme({ mode: pref })
   }, [persistTheme])
 
+  // From Scheduled, a toggle is a manual pick of the other appearance: a hop to
+  // Auto would often change nothing on screen.
   const cycleMode = useCallback(() => {
-    const next: ModePreference = mode === 'system' ? 'light' : mode === 'light' ? 'dark' : 'system'
+    const next: ModePreference = mode === 'schedule'
+      ? (resolved === 'dark' ? 'light' : 'dark')
+      : mode === 'system' ? 'light' : mode === 'light' ? 'dark' : 'system'
     setMode_(next)
-  }, [mode, setMode_])
+  }, [mode, resolved, setMode_])
 
   const setColorTheme = useCallback((t: ColorTheme) => {
     // No-op a same-value re-select: nothing changes, and flipping themeSwitching
@@ -1260,16 +1514,16 @@ function useThemeState(): ThemeContextValue {
     )
     if (installed) {
       switchStartRef.current = Date.now()
+      switchingRef.current = true
       setThemeSwitching(true)
     }
     setColorThemeState(t)
-    const m = (localStorage.getItem('mc-theme') as ModePreference) || 'system'
-    broadcast(m, t)
+    broadcast(modeRef.current, t)
     persistTheme({ color: t })
   }, [persistTheme, queryClient])
 
   // Apply the active installed theme's branding + scoped overrides.css; revert
-  // for built-ins / L0. (Fonts are injected at load, scoped by data-theme.)
+  // for built-ins / L0. The pack's own CSS and fonts are injected here too.
   // When a switch flipped `themeSwitching` on, clear it once the async
   // overrides fetch settles — held for a ~150ms minimum so it doesn't flicker.
   // The active pack's detail as last applied, serialized. A re-run that carries
@@ -1280,6 +1534,9 @@ function useThemeState(): ThemeContextValue {
   // the previous cleanup even when the new run is skipped — a flag there would
   // orphan the in-flight settle and wedge the "Applying…" indicator.
   const applyGenerationRef = useRef(0)
+  useEffect(() => {
+    suspendThemeOverrides(highContrast)
+  }, [highContrast])
   useEffect(() => {
     const active = colorTheme.startsWith('custom-')
       ? customThemeDataMap.get(colorTheme.slice('custom-'.length))
@@ -1296,6 +1553,18 @@ function useThemeState(): ThemeContextValue {
     if (active) writeCachedThemeData(active)
     else if (!colorTheme.startsWith('custom-')) clearCachedThemeData()
     appliedActiveRef.current = serialized
+    // The catalog puts only the pack selected at load into the page, so a pack
+    // selected later gets its sheets here: a parked sheet is turned on, a
+    // missing one is added, and an unchanged one is left as it is.
+    if (active) {
+      try {
+        injectCustomThemeCSS(active)
+        injectThemeFonts(active)
+      } catch {
+        // The catalog already built these sheets, so this does not throw for a
+        // listed pack; a throw keeps the page on the sheets it has.
+      }
+    }
     const generation = ++applyGenerationRef.current
     const superseded = () => applyGenerationRef.current !== generation
     try {
@@ -1303,28 +1572,65 @@ function useThemeState(): ThemeContextValue {
       setBrandName(active?.assets?.branding?.botName ?? null)
       setBrandLogo(appliedBranding.logo)
       setBrandFavicon(appliedBranding.favicon)
+      setBrandWelcome(appliedBranding.welcome)
+      // A custom selection with no data yet keeps the shell's art, as it keeps the cache.
+      if (active || !colorTheme.startsWith('custom-')) reportThemeSplash(appliedBranding.splash, superseded)
     } catch {
       // A branding-application throw must not skip the overrides settle below,
       // which is what clears the "Applying…" indicator — otherwise it wedges.
       setBrandName(null)
       setBrandLogo(null)
       setBrandFavicon(null)
+      setBrandWelcome(null)
     }
     applyThemeOverrides(active)
       .then((report) => {
         // Publish (or clear) the drop report for the ACTIVE theme only — a
         // resolve from a superseded switch is filtered by the generation check,
         // and applyThemeOverrides itself returns null for a superseded token.
-        if (!superseded()) setOverridesDropReport(report)
+        if (superseded() || (report === null && dropReportRef.current === null)) return
+        dropReportRef.current = report
+        setOverridesDropReport(report)
       })
       .finally(() => {
-        if (superseded()) return
+        if (superseded() || !switchingRef.current) return
         const remaining = Math.max(0, 150 - (Date.now() - switchStartRef.current))
         window.setTimeout(() => {
-          if (!superseded()) setThemeSwitching(false)
+          if (superseded()) return
+          switchingRef.current = false
+          setThemeSwitching(false)
         }, remaining)
       })
   }, [colorTheme, customThemeDataMap])
+
+  // Readies every installed pack for its first switch: its CSS goes in parked
+  // (parsed, matching nothing) and its fonts go in on. Adding @font-face rules
+  // makes the browser lay out all text on the page again, so a theme picker
+  // calls this once its page is idle, where there is little text, instead of
+  // the switch (or the dashboard's load) paying for it. A pack whose font
+  // family a face in the page already uses gets its fonts parked instead, so
+  // an unselected pack never changes the font of the theme on screen.
+  const prewarmThemeSheets = useCallback(() => {
+    // @font-face rules apply to the whole document: turning on a face whose
+    // family is already in use would change the font of whatever draws with it.
+    const used = pageFontFamilies()
+    for (const theme of customThemeDataMap.values()) {
+      try {
+        injectCustomThemeCSS(theme, true)
+        const families = themeFontFamilies(theme).map(familyKey)
+        const clash = families.some((family) => used.has(family))
+        injectThemeFonts(theme, clash)
+        if (!clash) families.forEach((family) => used.add(family))
+      } catch {
+        // The catalog already built these sheets, so this does not throw for
+        // a listed pack; a throw leaves the pack to its switch.
+      }
+    }
+  }, [customThemeDataMap])
+
+  // The look preview frame follows the parent's picks (see the storage listener
+  // below), so it readies the installed packs too, once it is idle.
+  useThemeSheetsPrewarm(isLookPreviewFrame() ? prewarmThemeSheets : undefined)
 
   // Self-repair: a persisted selection that is no longer listed falls back to
   // the default built-in — a quick pre-apply validity check at boot (and after
@@ -1374,7 +1680,7 @@ function useThemeState(): ThemeContextValue {
   /** Add a new custom theme via API, inject CSS, and select it. */
   const addCustomTheme = useCallback(async (data: Omit<CustomThemeData, 'slug'> & { slug?: string }) => {
     const res = await api.createTheme(data)
-    if (!res.ok) throw new Error(res.error || 'Failed to create theme')
+    if (!res.ok) throw new Error(res.error || i18nT('components.themeEditor.failed_to_save_theme'))
     const theme: CustomThemeData = res.theme
     injectCustomThemeCSS(theme)
     if (!(await loadCustomThemes())) {
@@ -1396,12 +1702,12 @@ function useThemeState(): ThemeContextValue {
           dataMap: new Map(old.dataMap).set(theme.slug, theme),
         }
       })
-      setCustomThemeDataMap((prev) => new Map(prev).set(theme.slug, theme))
+      writeDataMap(new Map(dataMapRef.current).set(theme.slug, theme), false)
     }
     setColorTheme(`custom-${theme.slug}`)
     broadcastCustomThemesChanged()
     return theme
-  }, [loadCustomThemes, queryClient, setColorTheme])
+  }, [loadCustomThemes, queryClient, setColorTheme, writeDataMap])
 
   /**
    * Delete a custom theme via API. The render cache holds one pack, the
@@ -1459,21 +1765,17 @@ function useThemeState(): ThemeContextValue {
     setImportOnboarded(true)
   }, [])
 
-  // Persisted server-side as well as locally: the gateway gates the first
-  // heartbeat on `dashboard.privacy_acked`, so a local-only mark would leave the
-  // beacon permanently withheld on an install whose user did pass the chapter.
-  const markPrivacyAcked = useCallback(() => {
-    safeSetItem('mc-privacy-acked', '1')
-    setPrivacyAcked(true)
-    persistTheme({ privacy_acked: true })
-  }, [persistTheme])
-
   return {
-    theme: resolved,
+    theme: painted,
     preference: mode,
     cycle: cycleMode,
     setTheme: setMode_,
+    schedule,
+    setSchedule,
+    setSunSchedule,
+    scheduleSaveFailed,
     colorTheme,
+    paintedTheme: highContrast ? HIGH_CONTRAST_THEME : colorTheme,
     setColorTheme,
     themeSwitching,
     overridesDropReport,
@@ -1485,16 +1787,17 @@ function useThemeState(): ThemeContextValue {
     brandName,
     brandLogo,
     brandFavicon,
+    brandWelcome,
     customThemes,
     customThemeDataMap,
+    prewarmThemeSheets,
     themeVersion,
     onboarded,
     importOnboarded,
-    privacyAcked,
     themeBootReady,
+    themeBootRead: !!bootData,
     markOnboarded,
     markImportOnboarded,
-    markPrivacyAcked,
     addCustomTheme,
     deleteCustomTheme,
     loadCustomThemes,

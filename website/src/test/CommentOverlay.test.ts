@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, it, expect } from 'vitest'
-import { formatCommentsMessage, type Comment } from '../components/CommentOverlay'
+import { formatArtifactCommentsMessage, formatCommentsMessage, type Comment } from '../components/CommentOverlay'
 import { findCoords, resolveSourcePos } from '../components/MarkdownPanel'
+import { findUniqueCoords } from '../components/markdownPanelSourcePos'
 
 describe('formatCommentsMessage', () => {
   it('omits location when not provided (legacy behavior)', () => {
@@ -28,6 +29,45 @@ describe('formatCommentsMessage', () => {
     const cs: Comment[] = [{ id: '1', anchor, text: 't', line: 1, column: 1 }]
     const out = formatCommentsMessage('f', cs)
     expect(out).toContain('line 1, col 1, "' + 'x'.repeat(80) + '…"')
+  })
+
+  // A lone surrogate is not valid Unicode: sent to the agent it wedged the turn
+  // at "Thinking..." (reported on a markdown file with emojis in it).
+  const hasLoneSurrogate = (s: string) => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s)
+
+  it('never cuts an anchor through an emoji', () => {
+    const anchor = 'x'.repeat(79) + '😀' + 'y'.repeat(20)
+    const out = formatCommentsMessage('f', [{ id: '1', anchor, text: 't' }])
+    expect(hasLoneSurrogate(out)).toBe(false)
+    expect(out).toContain('"' + 'x'.repeat(79) + '…"')
+  })
+
+  it('never cuts the context snippet through an emoji', () => {
+    // The 'q' spacers put both ±20 window edges mid-pair.
+    const content = '😀'.repeat(15) + 'qtargetq' + '😀'.repeat(15)
+    const cs: Comment[] = [{ id: '1', anchor: 'target', text: 't', line: 1, column: 32 }]
+    const out = formatCommentsMessage('f.md', cs, content)
+    expect(out).toContain('target')
+    expect(hasLoneSurrogate(out)).toBe(false)
+  })
+
+  it('never cuts an artifact comment quote through an emoji', () => {
+    const quote = 'x'.repeat(79) + '😀' + 'y'.repeat(20)
+    const out = formatArtifactCommentsMessage('s', 'n', [{ body: 'b', anchor: { quote } }])
+    expect(hasLoneSurrogate(out)).toBe(false)
+    expect(out).toContain('"' + 'x'.repeat(79) + '…": ')
+  })
+
+  it('never puts a comment an app wrote into the message sent as the user', () => {
+    const out = formatArtifactCommentsMessage('s', 'n', [
+      { body: 'the user note' },
+      { body: 'from the app', from_app: true },
+      { body: 'from the agent', is_agent: true },
+    ])
+    expect(out).toContain('the user note')
+    expect(out).not.toContain('from the app')
+    expect(out).not.toContain('from the agent')
+    expect(out).toContain('1 comment]')
   })
 
   it('includes a surrounding-context snippet when content is provided', () => {
@@ -227,6 +267,67 @@ describe('findCoords', () => {
     // Triple-click / multi-line drag: selection spans multiple lines. We
     // anchor at the start, which is still a useful coord for the agent.
     expect(findCoords('alpha\nbeta\ngamma', 'beta\ngamma')).toEqual({ line: 2, column: 1 })
+  })
+})
+
+describe('findUniqueCoords', () => {
+  const SOURCE = 'a\n  foo\nb'
+
+  it('reports the first visible character of an indented selection', () => {
+    expect(findUniqueCoords(SOURCE, '  foo')).toEqual({ line: 2, column: 3 })
+  })
+
+  it('reports the line of the first visible character when the selection starts on a newline', () => {
+    expect(findUniqueCoords(SOURCE, '\n  foo')).toEqual({ line: 2, column: 3 })
+  })
+
+  it('leaves the position alone for the newline a drag to the end of the line picks up', () => {
+    expect(findUniqueCoords(SOURCE, 'foo\n')).toEqual({ line: 2, column: 3 })
+  })
+
+  it('has no position for text it cannot tell apart, or does not find', () => {
+    expect(findUniqueCoords('foo\nfoo', 'foo')).toBeUndefined()
+    expect(findUniqueCoords(SOURCE, 'bar')).toBeUndefined()
+  })
+
+  it('looks up the first row of a selection that spans rows', () => {
+    expect(findUniqueCoords('a\n  foo\n  bar\nb', '  foo\n  bar')).toEqual({ line: 2, column: 3 })
+  })
+
+  it('finds a selection that spans rows in a file with CRLF line endings', () => {
+    expect(findUniqueCoords('a\r\n  foo\r\n  bar\r\nb', '  foo\n  bar')).toEqual({ line: 2, column: 3 })
+    expect(findUniqueCoords('a\r\n  foo\r\nb', '\n  foo')).toEqual({ line: 2, column: 3 })
+  })
+
+  it('finds a block nested in a list or a quote, whose source rows carry a prefix the rendered rows do not', () => {
+    expect(findUniqueCoords('1. Steps:\n   ```bash\n   ls -la\n   mycli rm NAME\n   ```\n', 'ls -la\nmycli rm NAME')).toEqual({ line: 3, column: 4 })
+    expect(findUniqueCoords('> ```bash\n> ls -la\n> mycli rm NAME\n> ```\n', 'ls -la\nmycli rm NAME')).toEqual({ line: 2, column: 3 })
+  })
+
+  it('has no position for a first row another copy shares, whatever follows it', () => {
+    const nested = '1. Clean up:\n   ```bash\n   ls\n   mycli rm NAME\n   ```\n\n```bash\nmycli rm NAME --force\n```\n'
+    expect(findUniqueCoords(nested, '\nmycli rm NAME')).toBeUndefined()
+    expect(findUniqueCoords(nested, 'mycli rm NAME')).toBeUndefined()
+  })
+
+  // A tab-prefixed block and a space-indented block can render the same row, so neither copy gets a line.
+  it.each([
+    ['an indented fence', '  ```sh\n\tfoo\n\tbar\n  ```\n\n```sh\n  foo\n  baz\n```\n'],
+    ['a list item', '- step\n  ```sh\n\tfoo\n\tbar\n  ```\n\n```sh\n  foo\n  baz\n```\n'],
+    ['a quote', '> ```sh\n>\tfoo\n>\tbar\n> ```\n\n```sh\n  foo\n  baz\n```\n'],
+  ])('has no position for rows a tab-indented block in %s shares with a space-indented one', (_name, source) => {
+    expect(findUniqueCoords(source, '  foo\n  bar')).toBeUndefined()
+  })
+
+  it.each([
+    ['a code block', '> ```\n>\t>\n>\tbar\n> ```\n\n```\n  > baz\n```\n'],
+    ['prose', '> ```\n>\t>\n>\tbar\n> ```\n\n- item\n  > note\n'],
+  ])('has no position for a first row that is only the quote marker, beside %s', (_name, source) => {
+    expect(findUniqueCoords(source, '  >\n  bar')).toBeUndefined()
+  })
+
+  it('still places a tab-indented row that occurs once', () => {
+    expect(findUniqueCoords('a\n\tfoo()\n\tbar()\nb', '\tfoo()\n\tbar()')).toEqual({ line: 2, column: 2 })
   })
 })
 

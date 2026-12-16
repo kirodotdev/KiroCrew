@@ -14,8 +14,10 @@ answers with a reason rather than raising into a background thread.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
+import logging
 import os
 import stat
 import sys
@@ -23,6 +25,7 @@ import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 
+import aiohttp
 import pytest
 from _clock_isolation import assert_clock_is_private
 
@@ -79,8 +82,12 @@ def _fake_urlopen(
     honour_range: bool = True,
     fail_first: bool = False,
     endless: bool = False,
+    refuse_range_at_end: bool = False,
 ):
     """Build a ``build_opener`` replacement, plus a state object recording what it saw.
+
+    *refuse_range_at_end* answers a range starting at or past the payload's end
+    with HTTP 416, the way S3 and CloudFront do.
 
     *endless* streams forever, which is how the disk-fill ceiling is tested: there
     is no other way to reach it, since a bounded payload always ends first.
@@ -98,6 +105,10 @@ def _fake_urlopen(
             return _EndlessResponse()
         if rng and honour_range:
             offset = int(str(rng).split("=", 1)[1].rstrip("-"))
+            if refuse_range_at_end and offset >= len(payload):
+                raise urllib.error.HTTPError(
+                    request.full_url, 416, "Range Not Satisfiable", {}, None  # type: ignore[arg-type]
+                )
             return _FakeResponse(payload[offset:], status=206, total=len(payload) - offset)
         return _FakeResponse(payload, status=200, total=len(payload))
 
@@ -287,6 +298,26 @@ class TestResume:
         assert ok is False
         assert part.is_file() and part.stat().st_size == 1000
 
+    def test_a_complete_partial_refused_with_416_is_discarded_so_the_next_attempt_installs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A size-less payload (a poster) whose partial already holds every byte.
+
+        The resumed request asks for a range at the end, which the server refuses
+        with 416. Keeping that partial would send the same range forever.
+        """
+        open_fn, state = _fake_urlopen(refuse_range_at_end=True)
+        monkeypatch.setattr("kiro_crew.asset_downloader.build_opener", lambda *a, **k: open_fn)
+        target = tmp_path / "poster.jpg"
+        part = self._part(target, len(_PAYLOAD))
+        first = dl.download_to(target, _URL, sha256=_SHA, max_bytes=8 * 1024 * 1024, resume=True)
+        assert first[0] is False
+        assert not part.exists(), "the 416-refused partial must not be kept"
+        second = dl.download_to(target, _URL, sha256=_SHA, max_bytes=8 * 1024 * 1024, resume=True)
+        assert second == (True, "")
+        assert target.read_bytes() == _PAYLOAD
+        assert state.ranges == [f"bytes={len(_PAYLOAD)}-", None]
+
     def test_a_corrupt_partial_fails_verification_rather_than_installing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -389,7 +420,7 @@ class TestRedaction:
     def test_returned_reason_never_carries_the_credentialed_url(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_exc
     ) -> None:
-        """The returned reason reaches the Papyrus and PPTX Maker install state on the dashboard.
+        """The returned reason can reach an app's install state on the dashboard.
 
         It names the exception type and the host, and no credential the url carries.
         """
@@ -409,6 +440,133 @@ class TestRedaction:
             assert secret not in reason
         assert type(exc).__name__ in reason
         assert "mirror.example" in reason
+
+    def test_an_unreachable_host_is_named_with_the_cause(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def _open(request, timeout=None):  # noqa: ANN001 - OpenerDirector.open signature
+            raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+
+        monkeypatch.setattr(
+            "kiro_crew.asset_downloader.build_opener",
+            lambda *a, **k: SimpleNamespace(open=_open),
+        )
+        url = "https://user:sup3rsecret@mirror.example/a.bin"
+        with caplog.at_level(logging.WARNING, logger=dl.logger.name):
+            ok, reason = dl.download_to(tmp_path / "a.bin", url, sha256="0" * 64)
+        assert ok is False
+        assert reason == f"HTTPS download failed from {dl.redact_url(url)}: connection refused"
+        assert "sup3rsecret" not in reason
+        assert [r for r in caplog.records if r.name == dl.logger.name] == []
+
+
+class TestInstallRenameFailure:
+    """A refused install rename is logged with its step and numbers, not blamed on the host."""
+
+    def _records(self, caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+        return [
+            r for r in caplog.records if r.name == dl.logger.name and r.levelno >= logging.WARNING
+        ]
+
+    def test_a_held_destination_logs_the_step_errno_and_winerror(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        open_fn, _state = _fake_urlopen()
+        monkeypatch.setattr("kiro_crew.asset_downloader.build_opener", lambda *a, **k: open_fn)
+        refused = PermissionError(errno.EACCES, "Access is denied: secret-detail")
+        refused.winerror = 5  # type: ignore[attr-defined]
+
+        def _refuse(self, src: str, dst: str) -> None:  # noqa: ANN001 - method stand-in
+            raise refused
+
+        monkeypatch.setattr(dl.TargetDir, "replace", _refuse)
+        url = "https://user:sup3rsecret@mirror.example/a.bin"
+        with caplog.at_level(logging.WARNING, logger=dl.logger.name):
+            ok, reason = dl.download_to(tmp_path / "clip.mp4", url, sha256=_SHA, label="clip")
+        assert ok is False
+        assert reason == f"HTTPS download failed: PermissionError from {dl.redact_url(url)}"
+        [record] = self._records(caplog)
+        message = record.getMessage()
+        assert message == (
+            f"clip install rename failed (errno={errno.EACCES} winerror=5 type=PermissionError) "
+            f"for {dl.redact_url(url)}"
+        )
+        assert record.exc_info is None
+        assert "secret-detail" not in message and "sup3rsecret" not in message
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.skipif(sys.platform.startswith("win"), reason="POSIX: rename onto a directory")
+    def test_a_directory_at_the_destination_logs_the_same_step(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        open_fn, _state = _fake_urlopen()
+        monkeypatch.setattr("kiro_crew.asset_downloader.build_opener", lambda *a, **k: open_fn)
+        target = tmp_path / "clip.mp4"
+        target.mkdir()
+        with caplog.at_level(logging.WARNING, logger=dl.logger.name):
+            ok, reason = dl.download_to(target, _URL, sha256=_SHA, label="clip")
+        assert ok is False
+        assert reason.startswith("HTTPS download failed: ")
+        [record] = self._records(caplog)
+        message = record.getMessage()
+        assert message.startswith("clip install rename failed (errno=")
+        assert f"errno={errno.EACCES} " not in message
+        assert "winerror=None" in message
+
+
+class TestTransferFailure:
+    """A refused transfer is logged with its step, apart from a refused install rename."""
+
+    def test_a_refused_body_read_logs_the_transfer_step(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        class _RefusedRead(_FakeResponse):
+            def read(self, n: int) -> bytes:
+                raise PermissionError(errno.EACCES, "Access is denied: secret-detail")
+
+        def _open(request, timeout=None):  # noqa: ANN001 - OpenerDirector.open signature
+            return _RefusedRead(_PAYLOAD, status=200, total=len(_PAYLOAD))
+
+        monkeypatch.setattr(
+            "kiro_crew.asset_downloader.build_opener",
+            lambda *a, **k: SimpleNamespace(open=_open),
+        )
+        url = "https://user:sup3rsecret@mirror.example/a.bin"
+        with caplog.at_level(logging.WARNING, logger=dl.logger.name):
+            ok, reason = dl.download_to(tmp_path / "clip.mp4", url, sha256=_SHA, label="clip")
+        assert ok is False
+        assert reason == f"HTTPS download failed: PermissionError from {dl.redact_url(url)}"
+        [record] = [r for r in caplog.records if r.name == dl.logger.name]
+        assert record.levelno == logging.WARNING
+        assert record.getMessage() == (
+            f"clip transfer failed (errno={errno.EACCES} winerror=None type=PermissionError) "
+            f"for {dl.redact_url(url)}"
+        )
+        assert record.exc_info is None
+
+
+class TestNetworkFailureCause:
+    """A reset, an abort and an unreachable host or network each read as a plain cause,
+    from the errno alone; on Windows the ``errno`` names hold the Winsock numbers."""
+
+    @pytest.mark.parametrize(
+        ("exc", "cause"),
+        [
+            (ConnectionResetError(errno.ECONNRESET, "reset"), "the connection was reset"),
+            (urllib.error.URLError(OSError(errno.ECONNRESET, "x")), "the connection was reset"),
+            (aiohttp.ClientOSError(errno.ECONNRESET, "reset"), "the connection was reset"),
+            (ConnectionAbortedError(errno.ECONNABORTED, "aborted"), "the connection was closed"),
+            (OSError(errno.EHOSTUNREACH, "no route"), "the host is unreachable"),
+            (urllib.error.URLError(OSError(errno.EHOSTUNREACH, "x")), "the host is unreachable"),
+            (OSError(errno.ENETUNREACH, "unreachable"), "the network is unreachable"),
+            (urllib.error.URLError(OSError(errno.ENETUNREACH, "x")), "the network is unreachable"),
+            (http.client.RemoteDisconnected("closed without an answer"), ""),
+            (OSError(errno.EACCES, "denied"), ""),
+            (urllib.error.URLError("no socket error"), ""),
+        ],
+    )
+    def test_each_failure_reads_as_its_cause(self, exc: OSError, cause: str) -> None:
+        assert dl.network_failure_cause(exc) == cause
 
 
 class TestSameHostRedirects:
@@ -917,7 +1075,7 @@ class TestPinnedTargetDir:
             pinned.write_text("note.txt", "hello")
         assert (ok, err) == (True, "")
         assert (cache / "clip.mp4").read_bytes() == _PAYLOAD
-        assert (cache / "note.txt").read_text() == "hello"
+        assert (cache / "note.txt").read_text(encoding="utf-8") == "hello"
 
     def test_a_staging_file_elsewhere_is_refused_up_front(self, tmp_path: Path) -> None:
         """The staging file is addressed through the target's directory, so it must be there."""
@@ -926,3 +1084,28 @@ class TestPinnedTargetDir:
         )
         assert ok is False
         assert "beside" in err
+
+
+def test_the_install_rename_waits_out_a_brief_windows_hold(tmp_path, monkeypatch):
+    """A file held for a moment on Windows does not cost the verified download."""
+    import kiro_crew.atomic_write as aw
+    from kiro_crew import platform_compat
+
+    (tmp_path / "asset.part").write_bytes(b"verified")
+    real_replace = os.replace
+    held = {"left": 1}
+
+    def held_once(src, dst, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        if held["left"]:
+            held["left"] -= 1
+            raise PermissionError(32, "sharing violation")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0.0)
+    monkeypatch.setattr(os, "replace", held_once)
+
+    dl.TargetDir(tmp_path).replace("asset.part", "asset")
+
+    assert (tmp_path / "asset").read_bytes() == b"verified"
+    assert not (tmp_path / "asset.part").exists()

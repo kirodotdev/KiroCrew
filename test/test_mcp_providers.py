@@ -24,9 +24,7 @@ from kiro_crew.mcp_providers.official import (
     translate_install_plan,
 )
 
-# ---------------------------------------------------------------------------
 # Fixture documents — official registry response shapes
-# ---------------------------------------------------------------------------
 
 # Newer v0.1 shape: each item wraps the server doc + registry _meta.
 _WRAPPED_ENTRY = {
@@ -100,9 +98,7 @@ def _patch_fetch(monkeypatch, data, urls: list[str] | None = None):
     monkeypatch.setattr(official_mod, "_fetch_json", fake)
 
 
-# ---------------------------------------------------------------------------
 # Official provider — search parsing
-# ---------------------------------------------------------------------------
 
 
 class TestOfficialSearch:
@@ -191,9 +187,7 @@ class TestOfficialSearch:
         assert len(results) == 3
 
 
-# ---------------------------------------------------------------------------
 # Official provider — detail + spec translation
-# ---------------------------------------------------------------------------
 
 
 class TestOfficialDetail:
@@ -302,9 +296,9 @@ class TestSpecTranslation:
         )
 
     def test_runtime_args_precede_target_package_args_follow(self):
-        """Regression (review finding): runtime args fed to npx/uvx must come
-        BEFORE the package target and package args AFTER it — the v0 merge
-        passed runtime flags to the package and persisted the broken spec."""
+        """Runtime args fed to npx/uvx must come BEFORE the package target and
+        package args AFTER it — otherwise runtime flags reach the package and
+        the broken spec is persisted."""
         server = {
             "packages": [
                 {
@@ -369,9 +363,7 @@ class TestSpecTranslation:
         assert required == ["REQ_SNAKE"]
 
 
-# ---------------------------------------------------------------------------
 # Transport failures
-# ---------------------------------------------------------------------------
 
 
 class TestOfficialTransport:
@@ -385,9 +377,7 @@ class TestOfficialTransport:
             await OfficialRegistryProvider().fetch_detail("io.github.acme/weather")
 
 
-# ---------------------------------------------------------------------------
 # Response reading — _fetch_json streams the body to EOF
-# ---------------------------------------------------------------------------
 
 
 class _FakeContent:
@@ -527,6 +517,26 @@ class TestFetchJsonRead:
             await official_mod._fetch_json("https://registry.example/v0.1/servers")
 
     @pytest.mark.asyncio
+    async def test_non_utf8_body_surfaces_as_provider_unavailable(self, monkeypatch):
+        """A 200 body that is not UTF-8 is a provider failure, not a crash.
+
+        A captive portal or proxy interstitial in a legacy code page answers
+        200 with bytes that fail to decode. UnicodeDecodeError is a
+        ValueError, not a JSONDecodeError, so without its own clause it
+        escapes the callers, which catch only ProviderUnavailableError.
+        """
+        _serve(monkeypatch, b"<html>caf\xe9 portal</html>")
+
+        try:
+            await official_mod._fetch_json("https://registry.example/v0.1/servers")
+        except ProviderUnavailableError as exc:
+            assert isinstance(exc.__cause__, UnicodeDecodeError)
+        except Exception as exc:  # noqa: BLE001 - the escape is the bug under test
+            pytest.fail(f"undecodable body escaped as {exc!r}")
+        else:
+            pytest.fail("undecodable body was returned as a document")
+
+    @pytest.mark.asyncio
     async def test_env_proxy_is_passed_to_request(self, monkeypatch):
         """Behind an HTTP(S) proxy, the request is sent through it.
 
@@ -537,8 +547,7 @@ class TestFetchJsonRead:
         raw = json.dumps({"servers": []}).encode("utf-8")
         response = _serve(monkeypatch, raw)
         monkeypatch.setattr(
-            http_proxy.urllib.request,
-            "getproxies",
+            "kiro_crew.http_proxy._system_proxies",
             lambda: {"https": "http://proxy.example:3128"},
         )
         # Pinned so a bypass list on the host running the test cannot decide it.
@@ -588,20 +597,38 @@ class TestFetchJsonRead:
         assert response.sessions[0].get_kwargs["proxy"] == expected
 
     @pytest.mark.asyncio
+    async def test_schemeless_all_proxy_with_userinfo_is_refused_without_the_password(
+        self, monkeypatch
+    ):
+        """aiohttp would reject the value with an InvalidURL that repeats it, password
+        included, and the registry error carries that text into the gateway log."""
+        for name in ("http_proxy", "https_proxy", "no_proxy", "all_proxy"):
+            monkeypatch.delenv(name, raising=False)
+            monkeypatch.delenv(name.upper(), raising=False)
+        monkeypatch.setenv("ALL_PROXY", "alice:secret@proxy.example:3128")
+        monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass", lambda _host: False)
+        raw = json.dumps({"servers": []}).encode("utf-8")
+        _serve(monkeypatch, raw)
+
+        with pytest.raises(ProviderUnavailableError) as caught:
+            await official_mod._fetch_json("https://registry.example/v0.1/servers")
+
+        assert "alice:secret" not in str(caught.value)
+        assert "<unparseable proxy>" in str(caught.value)
+
+    @pytest.mark.asyncio
     async def test_no_env_proxy_passes_none(self, monkeypatch):
         """With no proxy configured, nothing changes — a direct request."""
         raw = json.dumps({"servers": []}).encode("utf-8")
         response = _serve(monkeypatch, raw)
-        monkeypatch.setattr(http_proxy.urllib.request, "getproxies", lambda: {})
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", lambda: {})
 
         await official_mod._fetch_json("https://registry.example/v0.1/servers")
 
         assert response.sessions[0].get_kwargs["proxy"] is None
 
 
-# ---------------------------------------------------------------------------
 # Registry fan-out
-# ---------------------------------------------------------------------------
 
 
 class _StubProvider:
@@ -711,10 +738,70 @@ class TestRegistryFanOut:
             ("ok", "ok"),
         ]
 
+    @pytest.mark.asyncio
+    async def test_unavailable_provider_with_a_reason_is_reported_after_the_searched_ones(self):
+        class _Unready(_StubProvider):
+            def unavailable_reason(self):
+                return "  Install the package CLI first.  "
 
-# ---------------------------------------------------------------------------
+        registry = ProviderRegistry()
+        registry.register(_Unready("pkg", [_result("pkg", "p1")], available=False))
+        registry.register(_StubProvider("on", [_result("on", "y")]))
+
+        response = await registry.search_with_outcomes("query")
+
+        assert [r.id for r in response.results] == ["y"]
+        assert [(o.name, o.status, o.message) for o in response.provider_outcomes] == [
+            ("on", "ok", ""),
+            ("pkg", "unavailable", "Install the package CLI first."),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_unavailable_provider_without_a_reason_gets_no_outcome(self):
+        class _RaisingReason(_StubProvider):
+            def unavailable_reason(self):
+                raise RuntimeError("no context")
+
+        registry = ProviderRegistry()
+        registry.register(_StubProvider("silent", available=False))
+        registry.register(_RaisingReason("raising", available=False))
+
+        response = await registry.search_with_outcomes("query")
+
+        assert response.results == []
+        assert response.provider_outcomes == []
+
+    @pytest.mark.asyncio
+    async def test_provider_filter_on_an_unready_provider_reports_its_reason(self):
+        class _Unready(_StubProvider):
+            def unavailable_reason(self):
+                return "Not installed."
+
+        registry = ProviderRegistry()
+        registry.register(_Unready("pkg", available=False))
+
+        response = await registry.search_with_outcomes("query", provider="pkg")
+
+        assert [(o.name, o.status, o.message) for o in response.provider_outcomes] == [
+            ("pkg", "unavailable", "Not installed.")
+        ]
+        assert (
+            await registry.search_with_outcomes("query", provider="nope")
+        ).provider_outcomes == []
+
+    @pytest.mark.asyncio
+    async def test_a_provider_that_becomes_available_is_searched_on_the_next_request(self):
+        provider = _StubProvider("late", [_result("late", "l1")], available=False)
+        registry = ProviderRegistry()
+        registry.register(provider)
+        assert (await registry.search_with_outcomes("query")).results == []
+
+        provider._available = True
+
+        assert [r.id for r in (await registry.search_with_outcomes("query")).results] == ["l1"]
+
+
 # Capability-seam provider
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 class _FakeManager:
@@ -772,6 +859,59 @@ class TestCapabilityProvider:
         results = await provider.search("mcp")
         # The idless and non-dict rows never surface.
         assert {r.id for r in results} == {"InternalMCP", "OtherMCP"}
+
+    def test_unavailable_reason_comes_from_the_manager_without_reprobing(self):
+        """The registry asks only after ``is_available()`` returned False, so the
+        provider reads the manager's op and never probes ``available()`` again."""
+
+        class _Reasoned(_FakeManager):
+            probes = 0
+
+            def available(self):
+                self.probes += 1
+                return super().available()
+
+            def unavailable_reason(self):
+                return "Install the package CLI."
+
+        manager = _Reasoned([], available=False)
+        provider = CapabilityProvider(lambda: manager)
+        assert provider.unavailable_reason() == "Install the package CLI."
+        assert manager.probes == 0
+
+    def test_unavailable_reason_is_empty_when_the_manager_says_nothing(self):
+        class _NotText(_FakeManager):
+            def unavailable_reason(self):
+                return 42
+
+        def boom():
+            raise RuntimeError("no context installed")
+
+        assert (
+            CapabilityProvider(lambda: _FakeManager([], available=False)).unavailable_reason() == ""
+        )
+        assert CapabilityProvider(lambda: _NotText([], available=False)).unavailable_reason() == ""
+        assert CapabilityProvider(boom).unavailable_reason() == ""
+
+    def test_the_bounded_manager_passes_the_reason_through(self):
+        from kiro_crew.platform.capability_bound import bind_capability_manager
+        from kiro_crew.platform.defaults import DefaultCapabilityManager
+
+        class _Reasoned(_FakeManager):
+            def unavailable_reason(self):
+                return "Install the package CLI."
+
+        assert bind_capability_manager(_Reasoned([], available=False)).unavailable_reason() == (
+            "Install the package CLI."
+        )
+        # The public Default has no such op: it says nothing.
+        assert bind_capability_manager(DefaultCapabilityManager()).unavailable_reason() == ""
+        assert (
+            CapabilityProvider(
+                lambda: bind_capability_manager(DefaultCapabilityManager())
+            ).unavailable_reason()
+            == ""
+        )
 
     @pytest.mark.asyncio
     async def test_unavailable_manager_raises(self):

@@ -13,9 +13,11 @@ import { useTranslation } from 'react-i18next'
 import { type MemberRosterRow } from '../../api/client'
 import { isAssistantMember, pendingMate } from '../../lib/assistantMember'
 import { type ProfileTab } from './CrewProfilePanel'
-import { SIDE_PANEL_MIN_W, SIDE_PANEL_RESERVED_W, type SidePanelWithholdable } from '../chat/SidePanel'
+import { SIDE_PANEL_MIN_W, SIDE_PANEL_RESERVED_W } from '../chat/LazySidePanel'
+import type { SidePanelWithholdable } from '../chat/SidePanel'
 import { CHAT_TRANSCRIPT_VIEWS, VIEW_DATA_SOURCE, type ViewKind } from '../../hooks/usePanelTabs'
 import { loadColumnWidth } from '../../lib/columnWidth'
+import { storeDisplayName } from '../overview/MemoryStoreCard'
 
 /** The open member rides the URL (`?member=<name>`) so a reload keeps it
  *  and a link lands on one. Switching members REPLACES the entry — the page
@@ -69,13 +71,24 @@ export function resolveMateLanding(rows: readonly MemberRosterRow[]): MemberRost
 
 type MemberMemoryDisplay = 'global' | 'legacy' | 'private' | 'ownership_mismatch' | 'unavailable'
 
-/** Full catalog keys for the Profile Memory tile, one per `memberMemoryDisplay` answer. */
-export const PROFILE_MEMORY_KEYS: Record<MemberMemoryDisplay, string> = {
+/** Full catalog keys for the Profile Memory tile, for the answers that do not
+ *  name a store. */
+export const PROFILE_MEMORY_KEYS: Record<Exclude<MemberMemoryDisplay, 'global' | 'legacy'>, string> = {
   private: 'pages.membersPage.profile_memory_private',
-  global: 'pages.membersPage.profile_memory_global',
-  legacy: 'pages.membersPage.profile_memory_legacy',
   ownership_mismatch: 'pages.membersPage.profile_memory_ownership_mismatch',
   unavailable: 'pages.membersPage.profile_memory_unavailable',
+}
+
+/** The Profile Memory tile's text. A bot that uses a store it does not own
+ *  (Global memory, or a hand-declared store) reads that store's name, named by
+ *  the same helper as the Memory page. */
+export function profileMemoryLabel(row: MemberRosterRow, t: TFn): string {
+  const display = memberMemoryDisplay(row)
+  if (display === 'global' || display === 'legacy') {
+    const name = row.memory_store || 'default'
+    return storeDisplayName({ name, is_default: name === 'default' })
+  }
+  return t(PROFILE_MEMORY_KEYS[display])
 }
 
 export function memberMemoryDisplay(row: MemberRosterRow): MemberMemoryDisplay {
@@ -93,9 +106,11 @@ export const ROSTER_MAX = 420
 const ROSTER_DEFAULT = 264
 export const ROSTER_WIDTH_KEY = 'mc-members-roster-width'
 export const CREW_DASHBOARD_TAB_ID = 'crew-dashboard'
-/** Standing host tabs in SidePanel. Files comes from the pinned view block;
- * Dashboard is the one host-owned leading tab. Profile is a sibling surface. */
-export const CREW_PANEL_TAB_IDS: readonly string[] = [CREW_DASHBOARD_TAB_ID]
+export const CREW_SESSIONS_TAB_ID = 'crew-sessions'
+/** Standing host tabs in SidePanel, in strip order. Files comes from the pinned
+ * view block; Dashboard and Sessions are host-owned leading tabs. Dashboard is
+ * first, so it is the strip's fallback focus. Profile is a sibling surface. */
+export const CREW_PANEL_TAB_IDS: readonly string[] = [CREW_DASHBOARD_TAB_ID, CREW_SESSIONS_TAB_ID]
 /** Chat-panel views this page withholds from the strip and the + menu
  *  (`SidePanel.hiddenViews`). The unfed half is DERIVED, not enumerated: every
  *  view `VIEW_DATA_SOURCE` classifies as `chat-transcript` (Changes / Issues /
@@ -107,15 +122,17 @@ export const CREW_PANEL_TAB_IDS: readonly string[] = [CREW_DASHBOARD_TAB_ID]
  *  generic chat session summary would be a third, unrelated summary. Exported so the test pins the set. */
 export const MEMBERS_UNFED_VIEWS: readonly ViewKind[] = [...CHAT_TRANSCRIPT_VIEWS, 'summary']
 /** Everything this page withholds once the thread is confirmed. The rule: the
- *  STANDING tabs here are Dashboard (the host-owned leading tab) and Files (the
- *  one pinned view this page keeps); everything the chat page reaches through
- *  the + menu stays reachable through the + menu here too (Side Chat, Terminal,
- *  Browser, Git, Subagents, Workflows, the Developer-Mode views and any
+ *  STANDING tabs here are Dashboard and Sessions (the host-owned leading tabs) and Files (the
+ *  one pinned view this page keeps, labelled Workspace here); the + menu offers
+ *  the views a mate's owner works in (Side Chat, Terminal, Browser and any
  *  app-contributed tab), bound to the member's own slot. Withheld, then: the
- *  unfed views above, the chat page's Command Center (the task dashboard lives
+ *  unfed views above, Subagents, Workflows and Git (a mate hands work to
+ *  workers; the Dashboard is where a mate's owner follows it), the diagnostics group
+ *  (Logs, Context, Crew log), the chat page's Command Center (the task
+ *  dashboard lives
  *  in the permanent Dashboard tab, not a second chat view) and Artifacts — a
  *  PINNED standing tab on the chat page, and this page's standing set is
- *  Dashboard + Files, so it is the one withdrawal versus the plain chat panel.
+ *  Dashboard, Sessions + Files, so it is the one withdrawal versus the plain chat panel.
  *  Withdrawing the Artifacts LIST does not withdraw an artifact DOCUMENT: a
  *  `/artifacts/<slug>` link in a crewmate's reply opens its own tab here
  *  (`onArtifactOpen` → `openArtifactGuarded`), and `SidePanel.isWithheld`
@@ -125,7 +142,9 @@ export const MEMBERS_UNFED_VIEWS: readonly ViewKind[] = [...CHAT_TRANSCRIPT_VIEW
  *  on a tab or member switch loses nothing, and the selection toolbar's "Ask
  *  about this" needs the tab as its landing (`openMemberSideChat`); it stays
  *  dynamic, never standing. Exported so the test pins the set. */
-export const MEMBERS_WITHHELD_VIEWS: readonly SidePanelWithholdable[] = [...MEMBERS_UNFED_VIEWS, 'command-center', 'artifacts']
+export const MEMBERS_WITHHELD_VIEWS: readonly SidePanelWithholdable[] = [
+  ...MEMBERS_UNFED_VIEWS, 'command-center', 'artifacts', 'subagents', 'workflows', 'git', 'logs', 'context', 'crewlog',
+]
 /** Everything the panel withholds while the thread is UNCONFIRMED: every
  *  classified view, plus Terminal and app tabs. Derived from
  *  `VIEW_DATA_SOURCE` (the exhaustive `Record<ViewKind, …>`) rather than
@@ -158,7 +177,8 @@ export function panelSitsBeside({ winW, rosterW, isMobile }: { winW: number; ros
  *  the two answers the placement and the two visibility flags decide together.
  *
  *  Each placement reads its OWN flag: the docked column reads the persisted
- *  `dockedOpen`, the overlay reads the per-visit `overlayOpen`. The opener
+ *  `dockedOpen`, the overlay reads `overlayOpen` (remembered on a desktop
+ *  window, per visit on a phone; see useMembersPageLayout). The opener
  *  disappears while the docked column is open, because the open panel's own
  *  strip carries the close control there — the chat page's split of the gesture
  *  across the two halves. As an overlay the opener always stays, since a
@@ -175,8 +195,6 @@ export function panelChrome({ beside, dockedOpen, overlayOpen }: {
     showOpener: !beside || !dockedOpen,
   }
 }
-/** Driving-sessions rows shown before the list folds behind "Show all". */
-export const DRIVING_VISIBLE = 5
 // Module-level so the resize hook's memoised resolver isn't invalidated every render.
 export const loadRosterWidth = () => loadColumnWidth(ROSTER_WIDTH_KEY, ROSTER_MIN, ROSTER_MAX, ROSTER_DEFAULT)
 

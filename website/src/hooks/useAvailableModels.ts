@@ -1,11 +1,13 @@
+import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
+import { api } from '../api/client'
 import { useProvider } from '../providers'
-import { modelListRefetchInterval, useModelsDegraded } from '../providers/modelListHealth'
+import { modelHealthKey, modelListRefetchInterval, useModelsDegraded } from '../providers/modelListHealth'
 import { withAutoFirst } from '../providers/modelList'
 import type { ModelInfo } from '../providers/types'
 
-/** Auto-only list used before the first fetch resolves.
+/** Auto-only list used before the first fetch resolves when no saved list is usable.
  *
  *  `description: ''` for the same reason as `withAutoFirst`: Auto's short label
  *  is a catalog key resolved where it renders, not an English literal living in
@@ -42,19 +44,62 @@ const PLACEHOLDER: ModelInfo[] = [{ name: 'auto', description: '' }]
  * `false` until its panel opens so merely rendering the sidebar does not spawn
  * kiro-cli. Other mounted observers still fetch normally — `enabled` gates who
  * *triggers* a fetch, not what lands in the cache.
+ *
+ * `backend` is the `models_backend` the server names for a session or crew on
+ * another harness than the configured one: that harness's list gets its own key,
+ * so it never replaces the configured list the other pickers read.
  */
-type AvailableModelsOptions = { enabled?: boolean }
+type AvailableModelsOptions = { enabled?: boolean; backend?: string }
 
-export function useAvailableModelsQuery({ enabled }: AvailableModelsOptions = {}) {
+/** The cache key of the configured list, or of `backend`'s own list. */
+export function modelsQueryKey(providerId: string, backend?: string): readonly unknown[] {
+  return backend === undefined ? ['available-models', providerId] : ['available-models', providerId, backend]
+}
+
+export function useAvailableModelsQuery({ enabled, backend }: AvailableModelsOptions = {}) {
   const provider = useProvider()
-  const isDegraded = useModelsDegraded(provider.id)
+  const isDegraded = useModelsDegraded(modelHealthKey(provider.id, backend))
+  // The harness and engine the configured list answers for; the saved list is
+  // keyed by them. The entry every settings surface reads, so no extra request.
+  const config = useQuery({
+    queryKey: ['kirocrewConfig'],
+    queryFn: () => api.kirocrewConfig(),
+    enabled: backend === undefined,
+  }).data
+  useEffect(() => {
+    if (backend === undefined && config !== undefined) provider.noteModelsConfig?.(config)
+  }, [provider, backend, config])
   const query = useQuery({
-    queryKey: ['available-models', provider.id],
-    queryFn: async () => withAutoFirst(await provider.fetchAvailableModels()),
+    queryKey: modelsQueryKey(provider.id, backend),
+    queryFn: async () => withAutoFirst(await provider.fetchAvailableModels(backend)),
+    // Until the first answer, the configured list this browser saved last time
+    // under the same harness and engine, so a slow /api/models does not leave
+    // the picker on `auto` alone. The live fetch still runs and replaces it; a
+    // placeholder is never cached.
+    placeholderData: () => {
+      // Before the config answers, the route this browser's config last named.
+      const saved = backend === undefined ? provider.savedAvailableModels?.(config) : null
+      return saved ? withAutoFirst(saved) : undefined
+    },
     refetchInterval: modelListRefetchInterval,
     ...(enabled === undefined ? {} : { enabled }),
   })
-  return { ...query, data: query.data ?? PLACEHOLDER, isDegraded }
+  return {
+    // Getters, not a `...query` spread. React Query re-renders an observer
+    // only for the result fields it read, and a spread reads every field, so
+    // each fetch's `isFetching`/`fetchStatus`/`dataUpdatedAt` flips re-rendered
+    // ChatPage and every split pane even when the model list was unchanged.
+    // A getter reads its field only when the caller does.
+    get data() { return query.data ?? PLACEHOLDER },
+    get error() { return query.error },
+    get isError() { return query.isError },
+    get isFetching() { return query.isFetching },
+    // The saved list shown before the first answer is not an answer: a caller
+    // that writes from the list waits for the live one, as it did before.
+    get isSuccess() { return query.isSuccess && !query.isPlaceholderData },
+    refetch: query.refetch,
+    isDegraded,
+  }
 }
 
 export function useAvailableModels(options: AvailableModelsOptions = {}): ModelInfo[] {

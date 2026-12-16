@@ -58,6 +58,7 @@ _OMISSION_NOTES: dict[str, str] = {
     _omissions.BACKGROUND: "Background sections the admission pool had no room for.",
     _omissions.MEMBER_BRIEFING: "A member briefing cut at its character cap.",
     _omissions.FOLDER_STEERING: "Folder steering documents a collection or size ceiling left out.",
+    _omissions.MEMBER_GUIDES: "A member's guide documents left out whole at the essential-context cap.",
 }
 _OMISSION_KINDS: tuple[tuple[str, str], ...] = tuple(
     (kind, _OMISSION_NOTES[kind]) for kind in _omissions.KINDS
@@ -203,6 +204,110 @@ TYPES: tuple[EntryType, ...] = (
         ),
     ),
     EntryType(
+        "context/measured",
+        "What the agent engine measured of a turn: its last request by category, and TTFT.",
+        (
+            _turn(),
+            Field("turn_id", JSON_STRING, note="The engine's turn id; repeats on a duplicate."),
+            Field(
+                "breakdown",
+                JSON_OBJECT,
+                fields=(
+                    Field("schema", JSON_INT, required=True, note="The engine's schema number."),
+                    Field(
+                        "categories",
+                        JSON_OBJECT,
+                        required=True,
+                        note=(
+                            "Category name to characters, for the turn's LAST model "
+                            "request. Every category the engine sent is kept, including "
+                            "ones this build does not know."
+                        ),
+                    ),
+                    Field("model_calls", JSON_INT, note="Model requests the turn made."),
+                    Field("total_chars", JSON_INT, note="Characters in the last request."),
+                    Field("compacted", JSON_BOOL, note="True when a compaction ran mid-turn."),
+                    Field(
+                        "history",
+                        JSON_OBJECT,
+                        fields=tuple(
+                            Field(name, JSON_INT, note=note)
+                            for name, note in (
+                                ("user", "User-role text, every turn still in context."),
+                                ("assistant", "Assistant text."),
+                                ("thinking", "Reasoning text."),
+                                ("compaction_summary", "The compaction summary."),
+                            )
+                        ),
+                        note="The history category's own split.",
+                    ),
+                    Field(
+                        "percent",
+                        JSON_OBJECT,
+                        note="Category name to the engine's own share of the total, in tenths of a percent.",
+                    ),
+                    Field(
+                        "counts",
+                        JSON_OBJECT,
+                        note="Entries in the agents, skills and powers lists, by category name.",
+                    ),
+                    Field(
+                        "parts",
+                        JSON_OBJECT,
+                        note=(
+                            "Sub-fields that split a category, as category.part to characters: "
+                            "toolIO input/output, workspace and memory splits."
+                        ),
+                    ),
+                    Field(
+                        "window",
+                        JSON_OBJECT,
+                        fields=(
+                            Field(
+                                "size_tokens", JSON_INT, note="The model's input window, in tokens."
+                            ),
+                            Field(
+                                "usage_milli",
+                                JSON_INT,
+                                note="The backend's usage of that window, in thousandths of a percent.",
+                            ),
+                        ),
+                        note="The model's window and how full the backend said it was.",
+                    ),
+                    Field(
+                        "media",
+                        JSON_OBJECT,
+                        fields=tuple(
+                            Field(name, JSON_INT, note=note)
+                            for name, note in (
+                                ("images", "Images the request carried."),
+                                ("image_bytes", "Their decoded size."),
+                                ("documents", "Documents the request carried."),
+                                ("document_bytes", "Their decoded size."),
+                            )
+                        ),
+                        note="Images and documents, counted outside total_chars.",
+                    ),
+                ),
+                note="Absent when the engine sent no breakdown for the turn.",
+            ),
+            Field(
+                "ttft",
+                JSON_OBJECT,
+                fields=(
+                    Field("total_ms", JSON_INT, required=True, note="Turn start to first output."),
+                    Field("setup_ms", JSON_INT, note="Turn start to first model request."),
+                    Field("model_ms", JSON_INT, note="First request to first model content."),
+                ),
+                note="Absent when the turn showed no text or reasoning.",
+            ),
+        ),
+        note=(
+            "Characters, never tokens. Written only when breakdown or ttft is present, "
+            "just before the turn's turn/completed."
+        ),
+    ),
+    EntryType(
         "step/started",
         "Opens one model call inside a turn.",
         (_turn(), Field("step", JSON_INT, required=True, note="Model call ordinal, from 1.")),
@@ -296,6 +401,35 @@ TYPES: tuple[EntryType, ...] = (
                 note="Written only for a host-made decision; absent for a person's answer.",
             ),
             Field("cause", JSON_STRING, note="Host's reason code for an auto-decline."),
+        ),
+    ),
+    EntryType(
+        "approval/bridged",
+        "An action on an approval, taken from a chat app through the notification bridge.",
+        (
+            Field("turn", JSON_INT, note="The turn that asked; absent when unknown."),
+            Field("approval_id", JSON_STRING, required=True, note="Same id as the request."),
+            Field("transport", JSON_STRING, required=True, note="Chat transport id."),
+            Field(
+                "outcome",
+                JSON_STRING,
+                required=True,
+                enum=("approved", "denied", "expired", "refused"),
+                note="What the action did; approved and denied resolved the decision.",
+            ),
+            Field(
+                "reason",
+                JSON_STRING,
+                enum=("already_answered", "expired", "not_owner", "invalid_choice", "unknown"),
+                note="Why the action was not admitted; absent when it was.",
+            ),
+            Field("channel", JSON_STRING, note="Source notification channel, when known."),
+            Field("actor", JSON_STRING, note="Who took the action, on the transport."),
+            Field("owner", JSON_STRING, note="The verified owner the prompt was bridged to."),
+        ),
+        note=(
+            "Additive: an admitted action resolves the decision future, and the waiter "
+            "writes approval/decided as it does for any surface."
         ),
     ),
     # -- model, compaction, plan -------------------------------------------- #

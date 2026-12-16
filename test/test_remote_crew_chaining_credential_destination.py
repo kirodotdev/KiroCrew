@@ -39,6 +39,7 @@ import json
 import socket
 
 import pytest
+from closed_peer_helpers import real_peer_connects, refused_peer_connects  # noqa: F401
 from remote_crew_chaining_helpers import (
     VIA_ID,
     _fake_base_port,
@@ -49,6 +50,8 @@ from remote_crew_chaining_helpers import (
     _no_cookie_header,
     _relay_mint,
 )
+
+pytestmark = pytest.mark.usefixtures("refused_peer_connects")
 
 # ── gateway identity ─────────────────────────────────────────────────────
 
@@ -122,7 +125,7 @@ class TestForgedHostIsNeverDialled:
         src = (
             _p.Path(__file__).resolve().parents[1]
             / "src/kiro_crew/instances/ssh_tunnel_manager_transport.py"
-        ).read_text()
+        ).read_text(encoding="utf-8")
         fn = next(
             n
             for n in ast.walk(ast.parse(src))
@@ -408,15 +411,17 @@ class TestAPeerRequestRefusesAForwardThatMovedUnderIt:
         lines = source.splitlines()
         resolvers = [n for n, line in enumerate(lines, 1) if resolve in line]
         guarded = [n for n, line in enumerate(lines, 1) if helper in line]
-        # Six resolvers, and every one awaits before spending a credential: the
-        # five carriers, and `_prime_peer_session`, whose header build awaits the
-        # far-end probe ahead of the exchange.
-        assert len(resolvers) == 6, (
+        # Seven resolvers, and every one awaits before spending a credential: the
+        # five chat/proxy carriers, `_prime_peer_session` (whose header build awaits
+        # the far-end probe ahead of the exchange), and `proxy_websocket` (the pane
+        # relay's WebSocket carrier, which resolves the target then awaits
+        # `_peer_headers_for` before dialing the upstream socket).
+        assert len(resolvers) == 7, (
             f"the peer-target resolvers moved ({resolvers}); re-derive which of them "
             f"awaits before spending a credential rather than editing this number"
         )
-        assert len(guarded) == 6, (
-            f"{len(guarded)} of the six peer-target resolvers revalidate the forward "
+        assert len(guarded) == 7, (
+            f"{len(guarded)} of the seven peer-target resolvers revalidate the forward "
             f"they resolved: {guarded}"
         )
 
@@ -836,6 +841,7 @@ class TestTheIdentityProbeCrossesARelayedChain:
         server = await asyncio.start_server(handle, "127.0.0.1", 0)
         return server, server.sockets[0].getsockname()[1]
 
+    @pytest.mark.usefixtures("real_peer_connects")
     def test_the_crews_id_comes_back_through_two_hops(self, tmp_path, monkeypatch):
         from aiohttp import web
 
@@ -1024,6 +1030,7 @@ class TestTheIdentityReplyIsReadThreeWays:
         assert asyncio.run(mgr._peer_identity(1)) == expected
         assert asyncio.run(mgr._peer_gateway_id(1)) == (expected or "")
 
+    @pytest.mark.usefixtures("real_peer_connects")
     def test_an_unreachable_port_is_no_answer(self, tmp_path, monkeypatch):
         _reg, mgr = _mgr(tmp_path, monkeypatch, real_identity=True)
         with socket.socket() as s:

@@ -63,7 +63,7 @@ class TestFileReadResolve:
 
         with patch.dict(os.environ, {"KIROCREW_PROJECT_DIR": "/wrong/dir"}):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/file-read?path={f}&resolve=1")
+                resp = await client.get("/api/file-read", params={"path": str(f), "resolve": "1"})
                 assert resp.status == 200
                 text = await resp.text()
                 assert "absolute" in text
@@ -90,8 +90,8 @@ class TestFileReadResolve:
                 resp = await client.get("/api/file-read?path=test.txt&resolve=1")
                 assert resp.status == 200
                 # Verify the resolved path (not "test.txt") was logged
-                calls = [str(c) for c in mock_sel.log_tool_invocation.call_args_list]
-                assert any(str(proj) in c for c in calls)
+                logged = [c.kwargs.get("resources") for c in mock_sel.log_tool_invocation.call_args_list]
+                assert any(str(proj) in str(r) for r in logged if r)
 
     @pytest.mark.asyncio
     async def test_resolve_rejects_traversal(self, tmp_path, mock_sel, home_patch):
@@ -108,7 +108,7 @@ class TestFileReadResolve:
         f.write_text("content")
 
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.head(f"/api/file-read?path={f}")
+            resp = await client.head("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             body = await resp.read()
             assert body == b""
@@ -116,7 +116,7 @@ class TestFileReadResolve:
     @pytest.mark.asyncio
     async def test_head_returns_404_for_missing_file(self, tmp_path, mock_sel, home_patch):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.head(f"/api/file-read?path={tmp_path}/nope.txt")
+            resp = await client.head("/api/file-read", params={"path": f"{tmp_path}/nope.txt"})
             assert resp.status == 404
 
     @pytest.mark.asyncio
@@ -125,7 +125,7 @@ class TestFileReadResolve:
         f.write_text("data")
 
         async with TestClient(TestServer(_make_app())) as client:
-            await client.head(f"/api/file-read?path={f}")
+            await client.head("/api/file-read", params={"path": str(f)})
             mock_sel.log_tool_invocation.assert_called_with(
                 session_key="dashboard", tool_name="file_read", outcome="success", resources=str(f)
             )

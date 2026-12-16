@@ -7,6 +7,7 @@ False only on evidence the process is gone.
 
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Any
 from unittest.mock import AsyncMock, call, patch
@@ -27,7 +28,7 @@ from cron_reaper_helpers import (
 
 from kiro_crew import platform_compat
 from kiro_crew.cron import _JOB_TIMEOUT_SECS, CronService
-from kiro_crew.process_identity import ProcessHandle, process_survived
+from kiro_crew.process_identity import ProcessHandle, failure_name, process_survived
 
 #: Every cron reaper suite pins a healthy free-memory reading (see
 #: ``ample_host_free_memory``): ``test_cron_reaper.py`` fires cron jobs through the
@@ -49,12 +50,9 @@ def _child_helpers() -> Any:
 class TestAGoneWindowsRootDrainsItsPendingTreeCleanup:
     """Windows: a root that exited is not a tree that finished.
 
-    The spawn reserves an exact-handle cleanup for the tree; when the root exits
-    but descendants (or cleanup debt) outlive it, the pin for the root's identity
-    stays pending. A gone root with a pin pending is drained through
-    ``kill_process_tree_pinned`` (off the loop), and only a completed drain is a
-    kill; no pin pending is nothing this code can reach. ``IS_WINDOWS`` pinned;
-    the platform primitives are stubbed, so this runs on every runner.
+    A gone root whose cleanup pin is still pending is drained through
+    ``kill_process_tree_pinned`` off the loop, and only a completed drain is a kill.
+    ``IS_WINDOWS`` is pinned and the primitives stubbed, so this runs everywhere.
     """
 
     def _windows_gone_root(
@@ -212,17 +210,10 @@ class TestAGoneWindowsRootDrainsItsPendingTreeCleanup:
 class TestALiveWindowsRootIsKilledThroughItsPinnedHandle:
     """Windows: a live root's tree is terminated through a handle pinned on its creation time, never by pid.
 
-    ``taskkill /T /PID`` resolves the pid by number when ``taskkill.exe`` runs --
-    an executor hop and a process spawn after the identity read that found the
-    root alive -- so a pid recycled in that window hands a stranger's tree to
-    the kill. The live root goes through ``kill_process_tree_pinned``: the
-    process object is opened only when its creation time matches the recorded
-    start id and held across the terminate, the descendants are terminated
-    through their own verified handles, and only a completed drain is the kill.
-    A root whose identity cannot be pinned any more is gone (its pending cleanup
-    pin decides, as on POSIX the retained group does), and a drain that raises
-    is a failure with no root-only fallback. ``IS_WINDOWS`` pinned, the platform
-    primitives stubbed, so this runs on every runner.
+    ``taskkill /T /PID`` resolves the pid later, so a recycled pid would hand a
+    stranger's tree to the kill. ``kill_process_tree_pinned`` holds a handle whose
+    creation time matches the start id; an unpinnable root is gone, and a drain
+    that raises is a failure with no root-only fallback. Runs on every runner.
     """
 
     def _windows_live_root(
@@ -354,6 +345,69 @@ class TestALiveWindowsRootIsKilledThroughItsPinnedHandle:
         ) in (job.last_error or "")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("drain", "root", "errors"),
+        [
+            pytest.param(
+                [platform_compat.WindowsTreeDrainPending(root_pid=9292, pending=3)],
+                "pid 9292",
+                0,
+                id="live-root-pending",
+            ),
+            pytest.param(
+                [False, platform_compat.WindowsTreeDrainPending(root_pid=9292, pending=3)],
+                "exited pid 9292",
+                0,
+                id="exited-root-pending",
+            ),
+            # Any other drain failure keeps both ERROR lines: the drain's and the kill's.
+            pytest.param([OSError("Access is denied")], "pid 9292", 2, id="any-other-drain-error"),
+        ],
+    )
+    async def test_a_pending_drain_is_one_warning_and_still_a_failed_kill(
+        self,
+        drain: list[Any],
+        root: str,
+        errors: int,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A pending drain is one WARNING and no ERROR, any other drain failure stays two ERRORs, and the failure is unchanged."""
+        svc = CronService(base_dir=None, on_job=AsyncMock())
+        svc._sessions = _mock_sessions()
+        self._windows_live_root(svc, "cron:win-live6", 9292, monkeypatch)
+        children, start_id, sweep = _kill_path_stubs()
+
+        with (
+            caplog.at_level(logging.WARNING, logger="kiro_crew.process_identity"),
+            children,
+            start_id,
+            sweep,
+            patch("kiro_crew.platform_compat.windows_tree_cleanup_pending", return_value=True),
+            patch("kiro_crew.platform_compat.kill_process_tree_pinned", side_effect=drain),
+        ):
+            failure = await svc._sigkill_session(
+                "cron:win-live6", _handle_of(svc, "cron:win-live6")
+            )
+
+        assert failure == f"Windows tree cleanup incomplete for {root}: {failure_name(drain[-1])}"
+        records = [r for r in caplog.records if r.name == "kiro_crew.process_identity"]
+        assert sum(r.levelno >= logging.ERROR for r in records) == errors
+        pending = [(r.levelno, r.getMessage()) for r in records if "drain pass" in r.getMessage()]
+        assert pending == (
+            [
+                (
+                    logging.WARNING,
+                    f"Reaper: Windows tree of {root} did not finish one bounded drain pass for "
+                    "cron:win-live6 (3 member(s) pending cleanup); its handles stay pinned and "
+                    "the cleanup sweep keeps reaping it",
+                )
+            ]
+            if errors == 0
+            else []
+        )
+
+    @pytest.mark.asyncio
     async def test_the_pinned_drain_runs_off_the_event_loop(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -420,12 +474,9 @@ class TestProcessSurvived:
     ) -> None:
         """Identity is not liveness.
 
-        On win32 the creation FILETIME reads back through a query handle for as
-        long as any handle to the exited process object is still held (the
-        Proactor transport's, until GC), so a just-exited child answers the
-        recorded start id while ``pid_exists`` -- which confirms the exit code --
-        says gone: not a survivor. Same rule on linux, where a dead pid has no
-        readable start id to begin with.
+        On win32 a just-exited child still reads back its start id while any handle
+        is held (the Proactor transport's, until GC); ``pid_exists`` checks the exit
+        code and says gone.
         """
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
         with (

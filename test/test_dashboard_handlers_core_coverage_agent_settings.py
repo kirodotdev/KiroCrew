@@ -4,18 +4,14 @@ The agent-settings PUT (``/api/config/kirocrew``) validators, the PATCH validato
 editable-field table does not reach, and the session sub-agent list / result routes
 with their path-id validation.
 
-Style and isolation follow ``test_dashboard_handlers_core_coverage.py``: direct
-handler calls against a ``MagicMock(spec=web.Request)``, a real aiohttp ``TestClient``
-where the handler needs a genuine request body or streaming response, and every write
-under the autouse-isolated ``KIROCREW_HOME`` from ``conftest.py``; nothing here touches
-the network, downloads a model, or spawns a process. Shared stubs and fixtures come
-from ``dashboard_handlers_core_coverage_helpers.py``.
+Shared stubs and fixtures come from ``dashboard_handlers_core_coverage_helpers.py``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -81,7 +77,9 @@ class TestAgentSettingsPut:
         async with TestClient(TestServer(_agent_cfg_app())) as client:
             resp = await _put_agent(client, {"subagent_max_turns": 5})
             assert resp.status == 500
-            assert (await resp.json())["error"] == "config.json is corrupt"
+            answer = await resp.json()
+            assert answer["error"] == "failed to read config file"
+            assert answer["code"] == "config_unreadable"
         assert seeded_config.read_text(encoding="utf-8") == "<<not json>>"
 
     @pytest.mark.asyncio
@@ -244,13 +242,9 @@ class TestAgentSettingsPut:
 
 
 class TestAgentSettingsPutLockOffload:
-    """Regression tests for the locked + offloaded read-modify-write path.
+    """The PUT write goes through ``update_config_locked`` under ``_get_config_lock``.
 
-    Before the fix the PUT handler called ``path.read_text`` / ``os.replace``
-    directly on the event loop, racing concurrent writers (lost-write) and
-    blocking the loop.  After the fix the write goes through
-    ``update_config_locked`` under ``_get_config_lock``, making two
-    concurrent PUTs serialize rather than clobber each other.
+    Off the event loop, so two concurrent PUTs serialize rather than lose a write.
     """
 
     @pytest.mark.asyncio
@@ -362,21 +356,19 @@ class TestFallbackModelPatch:
         )
 
     @pytest.mark.asyncio
-    async def test_accepts_auto(self, seeded_config, fake_sel) -> None:
-        # "auto" always allows — _validate_role_model's defer-to-default case.
+    @pytest.mark.parametrize(
+        "value",
+        [
+            # "auto" always allows: _validate_role_model's defer-to-default case
+            pytest.param("auto", id="auto"),
+            pytest.param("", id="empty_feature_off"),
+        ],
+    )
+    async def test_accepts(self, seeded_config, fake_sel, value) -> None:
         async with TestClient(TestServer(self._app())) as client:
             resp = await client.patch(
                 "/api/config/kirocrew",
-                json={"path": "agent.fallback_model", "value": "auto"},
-            )
-            assert resp.status == 200
-
-    @pytest.mark.asyncio
-    async def test_accepts_empty_feature_off(self, seeded_config, fake_sel) -> None:
-        async with TestClient(TestServer(self._app())) as client:
-            resp = await client.patch(
-                "/api/config/kirocrew",
-                json={"path": "agent.fallback_model", "value": ""},
+                json={"path": "agent.fallback_model", "value": value},
             )
             assert resp.status == 200
 
@@ -623,13 +615,11 @@ class TestSessionAgentRoutes:
     async def test_stream_stops_when_the_client_disconnects(self, monkeypatch, fake_sel) -> None:
         """A reset peer must end the loop, not spin for the full 20 minutes."""
 
-        def _reset(**_k):
+        def _reset(_self):
             raise ConnectionResetError("peer went away")
 
-        monkeypatch.setattr(
-            "kiro_crew.session_workspace.result_path",
-            lambda *_a: SimpleNamespace(exists=lambda: True, read_text=_reset),
-        )
+        monkeypatch.setattr("kiro_crew.session_workspace.result_path", lambda *_a: Path("unused"))
+        monkeypatch.setattr("kiro_crew.session_workspace_tail.ResultTail.read_new", _reset)
         app = web.Application()
         app["state"] = SimpleNamespace(subagents=None)
         app.router.add_get(
@@ -644,21 +634,15 @@ class TestSessionAgentRoutes:
 class TestSessionAgentPathIdValidation:
     """A malformed path id must answer 400, not crash with a 500.
 
-    ``session_workspace`` validates both ids with ``_validate_id``, which RAISES
-    ``ValueError``. These three handlers called into it with no ``try``, so an id
-    outside ``^[a-zA-Z0-9_.:-]+$`` -- or the literal ``..`` -- escaped as an
-    unhandled exception. Every other test in this file monkeypatches
-    ``list_results`` / ``read_result`` / ``result_path``, so the real validator
-    never ran and the gap stayed invisible; nothing here patches them.
-
-    ``messaging.py`` is the in-tree pattern for the same seam: ``read_state``
-    wraps ``_agent_dir`` in ``try/except ValueError`` and answers ``None``.
+    ``_validate_id`` raises ``ValueError`` for ids outside ``^[a-zA-Z0-9_.:-]+$`` or ``..``.
+    Nothing here patches ``list_results`` / ``read_result`` / ``result_path``, so the real
+    validator runs.
     """
 
-    #: Rejected by ``_validate_id``: a space is outside the charset, and ``..``
-    #: is refused by name. Both survive aiohttp routing -- the default pattern
-    #: for ``{id}`` is ``[^{}/]+``, which admits a space and admits ``..``.
-    BAD_IDS = ("bad id", "..", "a\\b", "a%b")
+    #: Rejected by ``_validate_id``: a space is outside the charset, ``..`` is
+    #: refused by name, and ``D:x`` names another drive on Windows. All survive
+    #: aiohttp routing -- the default pattern for ``{id}`` is ``[^{}/]+``.
+    BAD_IDS = ("bad id", "..", "a\\b", "a%b", "D:x")
 
     @pytest.mark.parametrize("bad", BAD_IDS)
     @pytest.mark.asyncio

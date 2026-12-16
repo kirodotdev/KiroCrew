@@ -13,6 +13,7 @@ import ast
 import asyncio
 import contextlib
 import logging
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -20,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from slack_gateway_helpers import _restore_update_check_cache  # noqa: F401
 from slack_gateway_helpers import (
+    _HungUpTerminal,
     _make_orchestrator,
 )
 
@@ -32,15 +34,9 @@ from kiro_crew.testing.wait import await_until
 class TestInboundReplayResolvesItsSpoolWhenScheduled:
     """The detached replay pass reads the spool THIS boot resolved, not a later one.
 
-    ``_start_channel_transports`` schedules ``_replay_spooled_inbound`` as a detached
-    task, and the pass reads the spool on a worker thread (``asyncio.to_thread``).
-    Resolving ``spool_path()`` there means resolving the data home at whatever
-    moment the thread runs -- under the suite, after the starting test's
-    ``KIROCREW_HOME`` pin is gone. Five full runs left
-    ``~/.kiro/crew/inbound-spool/refused.jsonl.lock`` in the operator's REAL data
-    home exactly this way. The scheduler now resolves the path on the loop as it
-    creates the task; this pins that the path the pass receives is the one in
-    force at schedule time.
+    The pass reads the spool on a worker thread, which may run after the test's
+    ``KIROCREW_HOME`` pin is gone and write a lock into the REAL data home. So
+    ``spool_path()`` is resolved on the loop when ``_replay_spooled_inbound`` is scheduled.
     """
 
     @pytest.mark.asyncio
@@ -110,6 +106,37 @@ class TestInboundReplayResolvesItsSpoolWhenScheduled:
             "teams": teams
         }, "Slack replay must not widen the ordinary shared send registry"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("enabled", [True, False])
+    async def test_replay_notifies_a_listed_shared_user_while_sharing_is_on(
+        self, monkeypatch, tmp_path, enabled
+    ):
+        # A shared user (slack.shared_access) whose message the restart refused is
+        # owed its notice while the owner still lists them; never once switched off.
+        from kiro_crew.config.sections_slack import SlackSharedAccessConfig
+        from kiro_crew.messaging import inbound_spool
+
+        seen: list[dict[str, object]] = []
+
+        async def _record(*, transports, path=None, now=None):
+            seen.append(dict(transports))
+            return inbound_spool.ReplayReport()
+
+        monkeypatch.setattr(inbound_spool, "replay_spooled", _record)
+        orch = _make_orchestrator(slack_enabled=True, owner_id="U_OWNER")
+        orch._cfg.slack.shared_access = SlackSharedAccessConfig(
+            enabled=enabled, user_ids=["U_FRIEND"]
+        )
+        orch.slack = MagicMock()
+        orch.dashboard_state = SimpleNamespace(channel_transports={})
+
+        await orch._replay_spooled_inbound(spool=tmp_path / "refused.jsonl")
+
+        slack = seen[0]["slack"]
+        assert slack.may_send_to("C1", "1700.0", principal="U_OWNER") is True
+        assert slack.may_send_to("C1", "1700.0", principal="U_FRIEND") is enabled
+        assert slack.may_send_to("C1", "1700.0", principal="U_OTHER") is False
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Tests: _connect_slack resilience (Slack connect must never crash the gateway)
@@ -145,6 +172,25 @@ class TestConnectSlackResilience:
         assert "dashboard-only" in capsys.readouterr().out
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("connects", [True, False], ids=["connects", "fails"])
+    async def test_a_hung_up_terminal_leaves_the_connect_answer_alone(self, monkeypatch, connects):
+        """A gateway whose terminal has closed fails every write to stdout. Neither
+        line may change the answer: a connect that worked is still connected, with
+        no error recorded, and one that failed still falls back to dashboard-only."""
+        orch = _make_orchestrator()
+        orch._socket_client = MagicMock()
+        orch._socket_client.connect = AsyncMock(
+            side_effect=None if connects else asyncio.TimeoutError
+        )
+        monkeypatch.setattr(sys, "stdout", _HungUpTerminal())
+        try:
+            connected = await orch._connect_slack()
+        except OSError as exc:
+            pytest.fail(f"a connect line print escaped the Slack connect: {exc}")
+        assert connected is connects
+        assert getattr(orch, "_slack_connect_error", "") == ("" if connects else "TimeoutError")
+
+    @pytest.mark.asyncio
     async def test_cancelled_error_propagates(self):
         # CancelledError is BaseException, not Exception — real cancellation
         # must still propagate (we only swallow ordinary connect failures).
@@ -158,11 +204,9 @@ class TestConnectSlackResilience:
 class TestUnreadyChannelBadge:
     """An ENABLED channel that cannot start owes the operator a reason.
 
-    Its factory returns None silently, so ``channel_status`` reported
-    ``{connected: False, error: ""}``, byte-identical to a channel nobody
-    configured, which System > Services deliberately filters out. The badge is what
-    makes the two distinguishable, and it names the missing credential rather than
-    only producing a row.
+    Its factory returns None silently, so without the badge ``channel_status`` matches
+    a channel nobody configured, which System > Services filters out. The badge names
+    the missing credential.
     """
 
     def _orch_with(self, **sections):
@@ -174,7 +218,7 @@ class TestUnreadyChannelBadge:
             section = getattr(orch._cfg, name)
             for key, value in values.items():
                 object.__setattr__(section, key, value)
-        orch._cfg.load_credentials = lambda: {}
+        orch._cfg.load_credentials = lambda **kw: {}
         boot = tuple(ChannelDescriptor(channel_type=name, start=AsyncMock()) for name in sections)
         return orch, boot
 
@@ -187,16 +231,18 @@ class TestUnreadyChannelBadge:
         # guessing which of several a channel needs.
         assert "TELEGRAM_BOT_TOKEN" in error
 
-    def test_a_disabled_channel_is_not_badged(self):
-        """It has nothing to report, and a row for it would be the noise the
-        Services filter exists to remove."""
-        orch, boot = self._orch_with(telegram={"enabled": False, "bot_token": ""})
-        orch._badge_unready_channels(boot)
-        assert not isinstance(orch.dashboard_state.telegram_connect_error, str)
-
-    def test_a_ready_channel_is_not_badged(self):
-        """A credentialed channel is the gateway's own outcome to report."""
-        orch, boot = self._orch_with(telegram={"enabled": True, "bot_token": "12345:AA"})
+    @pytest.mark.parametrize(
+        ("enabled", "bot_token"),
+        [
+            # A disabled channel has nothing to report, and a row for it would be
+            # the noise the Services filter exists to remove.
+            pytest.param(False, "", id="test_a_disabled_channel_is_not_badged"),
+            # A credentialed channel is the gateway's own outcome to report.
+            pytest.param(True, "12345:AA", id="test_a_ready_channel_is_not_badged"),
+        ],
+    )
+    def test_channel_is_not_badged(self, enabled: bool, bot_token: str):
+        orch, boot = self._orch_with(telegram={"enabled": enabled, "bot_token": bot_token})
         orch._badge_unready_channels(boot)
         assert not isinstance(orch.dashboard_state.telegram_connect_error, str)
 
@@ -210,12 +256,19 @@ class TestUnreadyChannelBadge:
         """Best-effort by construction: a diagnostic must not stop a transport."""
         orch, boot = self._orch_with(telegram={"enabled": True, "bot_token": ""})
         orch._cfg.load_credentials = MagicMock(side_effect=RuntimeError("cred store down"))
-        orch._badge_unready_channels(boot)  # must not raise
+        orch._badge_unready_channels(boot)
+        # propagate=False: a post-boot read must not re-seed os.environ with a
+        # credential the live .env watcher just removed.
+        orch._cfg.load_credentials.assert_called_once_with(propagate=False)
+        assert not isinstance(orch.dashboard_state.telegram_connect_error, str)
 
     def test_no_dashboard_state_is_tolerated(self):
         orch, boot = self._orch_with(telegram={"enabled": True, "bot_token": ""})
         orch.dashboard_state = None
-        orch._badge_unready_channels(boot)  # must not raise
+        orch._cfg.load_credentials = MagicMock(return_value={})
+        orch._badge_unready_channels(boot)
+        # The missing dashboard is the gate: the credential store is never read.
+        orch._cfg.load_credentials.assert_not_called()
 
 
 class TestChannelTransportStartGate:
@@ -314,10 +367,16 @@ class TestChannelTransportStartGate:
         self._install_policy(None)
         orch = _make_orchestrator()
         self._enable_all_transports(orch)
+        names = ("wecom", "telegram", "discord", "webex")
+        clients = {name: MagicMock(name=f"{name}_client") for name in names}
         with contextlib.ExitStack() as stack:
             mocks = self._patch_starts(stack)
+            for name, client in clients.items():
+                mocks[name].return_value = client
             await orch._start_channel_transports(descriptors=self._descriptors)
 
+        # Every started transport's client is held as a live handle.
+        assert orch._channel_handles == clients
         mocks["wecom"].assert_awaited_once()
         mocks["telegram"].assert_awaited_once()
         mocks["discord"].assert_awaited_once()
@@ -409,10 +468,10 @@ class TestChannelTransportStartGate:
 
     @pytest.mark.asyncio
     async def test_slack_connect_denied_by_policy_drops_socket_client(self):
-        # BLOCKING (GPT #593): Slack is a GOVERNED transport like every other
-        # channel. A `channels` policy that denies `slack` must stop it from
-        # CONNECTING — not merely drop its inbound messages — and must drop the
-        # socket client so nothing can reconnect it later.
+        # Slack is a GOVERNED transport like every other channel. A `channels`
+        # policy that denies `slack` must stop it from CONNECTING — not merely
+        # drop its inbound messages — and must drop the socket client so nothing
+        # can reconnect it later.
         self._install_policy(
             {
                 "version": 1,
@@ -689,27 +748,13 @@ _UNCREDENTIALED_CHANNEL_TYPES = (
 class TestChannelSkipReasonAtTransportStart:
     """The enabled-but-uncredentialed WARNING must fire on the real start path.
 
-    The channel registry's enabled-only gate never calls a channel factory
-    when ``_<channel>_enabled`` is False — for a disabled AND for an
-    enabled-but-uncredentialed channel alike — so a factory-level log can
-    never be reached in production. The skip reason is therefore logged by
-    ``_start_channel_transports`` at the decision point, which runs AFTER
-    ``KIROCREW_READY`` (outside the boot-path window), via the seven-channel
-    table feeding ``warn_if_channel_uncredentialed``. These pin that wiring
-    for every collapsed-flag channel, generalizing the WeCom-only
-    class; the helper's message contract is
-    pinned in ``test_wecom_gateway.py``.
+    The registry never calls a factory when ``_<channel>_enabled`` is False, so the
+    reason is logged by ``_start_channel_transports`` via
+    ``warn_if_channel_uncredentialed``; its message is pinned in ``test_wecom_gateway.py``.
 
-    Rows that make a ``_<channel>_enabled`` flag True (fully-credentialed
-    cases) stub the governance gate to deny, so ``registry.start_channels``
-    skips every factory and no transport or network is ever touched; the
-    WARNING under test fires before either.
-
-    Capture is scoped to WARNING+: the wiring contract here is the
-    warning-level diagnostic (exactly one, or none), so an unrelated DEBUG/INFO
-    line some channel module may grow on the skip path must not flake these.
-    Helper-level COMPLETE silence (no records at any level) stays pinned in
-    ``test_wecom_gateway.py``.
+    Fully-credentialed rows stub the governance gate to deny, so no transport or
+    network is touched; the WARNING fires before that. Capture is WARNING+ so an
+    unrelated DEBUG/INFO line on the skip path cannot flake these.
     """
 
     def _build(

@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -177,6 +178,27 @@ class TestApiSpawn:
         # Prose still travels for the model to read and self-correct from.
         assert "available: scout" in body["error"]
 
+    def test_a_row_stopped_before_its_claim_is_not_answered_spawned(self) -> None:
+        """The refused-claim placeholder: accepted, then stopped while it
+        waited. Nothing runs, so the caller gets a typed 409, still ``counted``."""
+        mgr = _mgr()
+        mgr.spawn.return_value = _info(id="q3", queued=True, done=True, user_stopped=True)
+        resp = _run(mod.api_spawn, _Req(_state(subagents=mgr), {"task": "x"}))
+        assert resp.status == 409
+        body = _payload(resp)
+        assert body["code"] == mod.STOPPED_BEFORE_START_CODE == "stopped_before_start"
+        assert body["counted"] is True
+        assert "status" not in body
+
+    def test_a_run_stopped_after_it_started_keeps_its_spawned_answer(self) -> None:
+        """A registered run stopped during the start's last await is ``done`` and
+        ``user_stopped`` but not ``queued``: it ran, so its id is still returned."""
+        mgr = _mgr()
+        mgr.spawn.return_value = _info(id="r4", queued=False, done=True, user_stopped=True)
+        resp = _run(mod.api_spawn, _Req(_state(subagents=mgr), {"task": "x"}))
+        assert resp.status == 200
+        assert _payload(resp)["id"] == "r4"
+
     def test_success_coerces_string_flags_and_bounds_batch_total(self) -> None:
         mgr = _mgr()
         mgr.spawn.return_value = _info(id="a9")
@@ -291,6 +313,15 @@ class TestApiSpawn:
 
             monkeypatch.setattr("kiro_crew.execution_context.read_session_execution", inherited)
 
+        # Shared Crew fair admission reads its own config off-loop too; this test
+        # counts only the memory lookups, so admission answers pass-through.
+        from kiro_crew.shared_crew import admission_entry
+        from kiro_crew.shared_crew.admission_gate import Admission
+
+        async def _passthrough(*_a, **_kw):
+            return Admission(None, "passthrough")
+
+        monkeypatch.setattr(admission_entry, "admit_subagent", _passthrough)
         response = _run(mod.api_spawn, _Req(state, body))
 
         # A parent's privacy admission reads its execution before spawn derives
@@ -366,6 +397,15 @@ class TestApiSpawnContinue:
         resp = _run(mod.api_spawn_continue, self._req(mgr, {"task": "x"}))
         assert resp.status == status
         assert _payload(resp)["code"] == code
+
+    def test_a_continuation_stopped_before_its_claim_is_not_answered_spawned(self) -> None:
+        mgr = _mgr()
+        mgr.continue_conversation.return_value = _info(
+            id="run3", queued=True, done=True, user_stopped=True
+        )
+        resp = _run(mod.api_spawn_continue, self._req(mgr, {"task": "x"}))
+        assert resp.status == 409
+        assert _payload(resp)["code"] == "stopped_before_start"
 
     def test_success_clamps_max_turns_and_echoes_conversation(self) -> None:
         mgr = _mgr()
@@ -546,17 +586,56 @@ class TestApiSpawnMarkCollected:
         assert _payload(_run(mod.api_spawn_mark_collected, req)) == {"status": "no_slot"}
 
     def test_records_ids_bounded_and_skips_non_strings(self) -> None:
+        from kiro_crew.parent_turns import ParentTurnLedger
+
         slot = SimpleNamespace(_subagents_inline_collected=set(), _queue=[])
-        state = _state()
+        ledger = ParentTurnLedger()
+        token = ("dashboard:chat-1", object(), 1)
+        children: dict[str, Any] = {}
+
+        def _child(aid: str) -> Any:
+            return children.setdefault(
+                aid,
+                SimpleNamespace(
+                    parent_session_key="dashboard:chat-1",
+                    _spawned_under=token,
+                    _seen_done_under=token,
+                ),
+            )
+
+        state = _state(subagents=_mgr())
+        state.sessions = SimpleNamespace(
+            parent_turns=ledger, turn_token=lambda _key, open_attempt=True: token
+        )
+        state.subagents.get.side_effect = _child
         state.get_slot.return_value = slot
         ids: list[Any] = [f"a{i}" for i in range(250)] + ["", 7]
-        req = _Req(state, {"ids": ids, "parent_session": "dashboard:chat-1"})
-        resp = _run(mod.api_spawn_mark_collected, req)
+        body = {"ids": ids, "parent_session": "dashboard:chat-1", "written": True}
+        resp = _run(mod.api_spawn_mark_collected, _Req(state, body))
         assert _payload(resp) == {"status": "ok", "marked": len(ids)}
-        assert len(slot._subagents_inline_collected) == 200
+        flagged = [c for c in children.values() if getattr(c, "_collected_inline", False)]
+        assert len(flagged) == 200
+        assert {c._inline_state for c in flagged} == {"pending"}
+        assert ledger.pending(token)
+        # A dashboard tab's own mark is pending too: nothing settles on the slot
+        # until the turn that received the reply lands.
+        assert slot._subagents_inline_collected == set()
 
 
 # ── result paging helpers ──
+
+
+@pytest.fixture
+def in_process_grep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the grep filter in-process, so a filtering test starts no child interpreter."""
+    monkeypatch.setattr(
+        mod,
+        "grep_line_indexes",
+        lambda pattern, lines: (
+            [i for i, s in enumerate(lines) if re.search(pattern, s, re.IGNORECASE)],
+            "",
+        ),
+    )
 
 
 class TestSpawnResultView:
@@ -571,7 +650,7 @@ class TestSpawnResultView:
             "has_more": True,
         }
 
-    def test_grep_filters_then_slices(self) -> None:
+    def test_grep_filters_then_slices(self, in_process_grep: None) -> None:
         text = "alpha\nBETA\ngamma\nbeta-two"
         view, meta = mod._spawn_result_view(text, 0, 0, "beta")
         assert view.splitlines() == ["BETA", "beta-two"]
@@ -654,6 +733,35 @@ class TestApiSpawnStatus:
         assert data["done"] is True
         assert data["result"].strip() == "all good"
         assert "orphaned by restart" in data["error"]
+
+    @pytest.mark.parametrize("stale", [95.0, None, "95"])
+    def test_disk_fallback_keeps_the_watchdog_warning(
+        self, monkeypatch, tmp_path: Path, stale
+    ) -> None:
+        agent_dir = tmp_path / "a1"
+        agent_dir.mkdir()
+        (agent_dir / "result.txt").write_text("Work in progress\n", encoding="utf-8")
+        (agent_dir / "tombstone.json").write_text(
+            json.dumps({"cause": "gateway_restart", "recovery_action": "delivered"}),
+            encoding="utf-8",
+        )
+        state = {"task": "t", "started": 1.0, "result_complete": True}
+        if stale is not None:
+            state["stale_idle_secs"] = stale
+        mgr = _mgr()
+        mgr.get.return_value = None
+        monkeypatch.setattr(mod, "read_state", lambda aid: state)
+        monkeypatch.setattr(mod, "_agent_dir", lambda aid: agent_dir)
+        req = _Req(_state(subagents=mgr), None, match_info={"agent_id": "a1"})
+        data = _payload(_run(mod.api_spawn_status, req))
+        assert data["done"] is True
+        if stale == 95.0:
+            assert data["stale_turn_end"] == (
+                "stopped producing output for 95 seconds, so the watchdog ended the turn. "
+                "Any file or step still in progress may be incomplete; verify the artifact."
+            )
+        else:
+            assert "stale_turn_end" not in data
 
     def test_disk_fallback_reads_tombstone_off_event_loop(
         self, monkeypatch, tmp_path: Path
@@ -881,6 +989,40 @@ class TestApiSpawnRetry:
         mgr.get.return_value = None
         assert _run(mod.api_spawn_retry, self._req(mgr)).status == 404
 
+    def test_404_when_the_run_has_no_record_and_no_folder(self, monkeypatch) -> None:
+        mgr = _mgr()
+        mgr.get.return_value = None
+        monkeypatch.setattr(mod, "read_state", lambda aid: None)
+        resp = _run(mod.api_spawn_retry, self._req(mgr))
+        assert resp.status == 404
+        assert _payload(resp) == {"error": "not found"}
+
+    def test_a_run_only_on_disk_is_refused_retry_unavailable(self, monkeypatch) -> None:
+        """A folder holds the redacted task only, so it is never replayed."""
+        mgr = _mgr()
+        mgr.get.return_value = None
+        monkeypatch.setattr(mod, "read_state", lambda aid: {"id": aid, "task": "t"})
+        resp = _run(mod.api_spawn_retry, self._req(mgr))
+        assert resp.status == 409
+        body = _payload(resp)
+        assert body["code"] == "retry_unavailable"
+        assert "spawn_continue" in body["error"]
+        mgr.spawn.assert_not_called()
+        mgr.claim_retry.assert_not_called()
+
+    def test_a_run_registered_during_the_queue_lookup_is_retried(self) -> None:
+        """The registry is read again after the queue lookup awaits."""
+        mgr = _mgr()
+        old = _info(done=True, outcome="failed", _raw_task="t")
+        mgr.get.return_value = old
+        req = self._req(mgr)
+        mgr.get.side_effect = [None, old]
+        mgr.claim_retry.return_value = ""
+        mgr.spawn.return_value = _info(id="new")
+        resp = _run(mod.api_spawn_retry, req)
+        assert resp.status == 200
+        assert _payload(resp)["retried_from"] == "a1"
+
     def test_409_while_running(self) -> None:
         mgr = _mgr()
         mgr.get.return_value = _info(done=False)
@@ -970,6 +1112,26 @@ class TestApiSpawnRetry:
         assert mgr.settle_retry.call_args_list == [((old, None),)]
         mgr.spawn.assert_not_called()
 
+    def test_an_admission_that_raises_releases_the_claim(self) -> None:
+        """An unreadable task store during admission started nothing."""
+        from kiro_crew.shared_crew import admission_entry
+
+        mgr = _mgr()
+        old = _info(done=True, outcome="failed", _raw_task="t")
+        mgr.get.return_value = old
+        mgr.claim_retry.return_value = ""
+        with (
+            patch.object(
+                admission_entry,
+                "admit_subagent",
+                AsyncMock(side_effect=RuntimeError("task store unavailable")),
+            ),
+            pytest.raises(RuntimeError),
+        ):
+            _run(mod.api_spawn_retry, self._req(mgr))
+        assert mgr.settle_retry.call_args_list == [((old, None),)]
+        mgr.spawn.assert_not_called()
+
     def test_a_refused_start_releases_the_claim(self) -> None:
         mgr = _mgr()
         old = _info(done=True, outcome="failed", _raw_task="t")
@@ -977,6 +1139,19 @@ class TestApiSpawnRetry:
         mgr.claim_retry.return_value = ""
         mgr.spawn.return_value = None
         assert _run(mod.api_spawn_retry, self._req(mgr)).status == 429
+        assert mgr.settle_retry.call_args_list == [((old, None),)]
+
+    def test_a_retry_stopped_before_its_claim_releases_the_claim(self) -> None:
+        """No ``spawned`` answer for a retry that never ran, and the failed run
+        stays retryable: its claim is released, not settled with the dead id."""
+        mgr = _mgr()
+        old = _info(done=True, outcome="failed", _raw_task="t")
+        mgr.get.return_value = old
+        mgr.claim_retry.return_value = ""
+        mgr.spawn.return_value = _info(id="new", queued=True, done=True, user_stopped=True)
+        resp = _run(mod.api_spawn_retry, self._req(mgr))
+        assert resp.status == 409
+        assert _payload(resp)["code"] == "stopped_before_start"
         assert mgr.settle_retry.call_args_list == [((old, None),)]
 
     def test_falls_back_to_redacted_task_when_raw_is_empty(self) -> None:
@@ -1008,8 +1183,11 @@ class TestApiSpawnRetry:
 
 class TestApiSpawnDelete:
     def test_404_for_unknown_native_card(self) -> None:
-        req = _Req(_state(), None, match_info={"agent_id": "native:gone"})
+        state = _state()
+        state.dismiss_native_subagent.return_value = False
+        req = _Req(state, None, match_info={"agent_id": "native:gone"})
         assert _run(mod.api_spawn_delete, req).status == 404
+        state.dismiss_native_subagent.assert_called_once_with("native:gone")
 
     def test_native_cancel_marks_tracker_and_broadcasts(self) -> None:
         record: dict[str, Any] = {"done": False}
@@ -1082,6 +1260,25 @@ class TestApiSpawnDelete:
         mgr.settle_before_delete.assert_awaited_once_with("a1")
 
 
+class TestApiSpawnDeleteUntrackedRun:
+    def test_an_app_token_is_told_to_dismiss_the_card_from_the_dashboard(self) -> None:
+        """A run with no manager entry is a card only the dashboard dismisses."""
+        req = _Req(_state(), match_info={"agent_id": "run-1"}, extra={"app": "caller-app"})
+        # The app's own finished run: a run of anyone else's answers 404 first.
+        record = {"parent_session": "", "execution_context": {"app": "caller-app"}}
+
+        with patch.object(mod, "read_state", return_value=record):
+            resp = _run(mod.api_spawn_delete, req)
+
+        assert resp.status == 403
+        body = _payload(resp)
+        assert body["code"] == "app_token_forbidden"
+        assert body["error"].startswith(
+            "App tokens cannot dismiss a finished subagent run the gateway no longer tracks,"
+        )
+        assert body["error"].endswith("Dismiss the run's card from the dashboard instead.")
+
+
 class TestApiSpawnStopAll:
     def test_requires_manager(self) -> None:
         resp = _run(mod.api_spawn_stop_all, _Req(_state(), {"slot": "chat-1"}))
@@ -1128,6 +1325,7 @@ class TestApiSpawnStopAll:
 
         assert resp.status == 403
         assert _payload(resp)["code"] == "app_token_forbidden"
+        assert "no permission in app.json lets an app token do this" in _payload(resp)["error"]
         state.get_slot.assert_not_called()
         mgr.cancel_for_parent.assert_not_awaited()
 

@@ -14,11 +14,12 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 from kiro_crew.acp._dispatch import build_permission_event, parse_session_update
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.hook_runtime.tool_identity import hook_gate_kwargs
-from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, HookManager, HooksConfig
+from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
 from kiro_crew.security import MAX_SCANNABLE_COMMAND_CHARS, is_denied
 
 PROTECTED_PUSH = "git push --dry-run origin main"
@@ -74,7 +75,7 @@ def _permission_event(raw_input: dict[str, Any], *, kind: str = "other", meta: d
 
 
 def _gate(event):
-    return HookManager(HooksConfig()).on_tool_call(event.title, **hook_gate_kwargs(event))
+    return manager_with_builtins_on().on_tool_call(event.title, **hook_gate_kwargs(event))
 
 
 def test_precondition_the_floor_denies_the_push_text():
@@ -100,7 +101,7 @@ def test_non_execute_shell_tool_is_denied_on_its_raw_command(key):
 )
 def test_non_execute_shell_tool_meets_the_shell_checks(key, payload):
     # Same verdict and reason the ``execute`` path gives the same command.
-    executed = HookManager(HooksConfig()).on_tool_call("bash", command=payload, is_shell=True)
+    executed = manager_with_builtins_on().on_tool_call("bash", command=payload, is_shell=True)
     assert executed.action == TOOL_DENY
     event = _permission_event({key: payload})
     assert event.is_shell is False
@@ -159,7 +160,7 @@ def test_mcp_tool_command_argument_is_not_read_as_shell_text(payload):
 
 
 def test_execute_path_is_unchanged():
-    mgr = HookManager(HooksConfig())
+    mgr = manager_with_builtins_on()
     denied = mgr.on_tool_call("bash", command=PROTECTED_PUSH, is_shell=True)
     assert denied.action == TOOL_DENY
     assert PUSH_RULE in (denied.reason or "")

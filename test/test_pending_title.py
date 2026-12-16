@@ -11,10 +11,13 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+from user_rate_limit_helpers import _start_rate_limit_minute
+
 from kiro_crew.dashboard.chat_title import (
     _fallback_title_from_messages,
 )
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE, _ChatSlot
+from kiro_crew.mrkdwn_title import SLACK_TEXT_META_KEY
 
 
 def _fake_state(*slots):
@@ -111,6 +114,55 @@ class TestFallbackTitle:
 
     def test_no_user_text_returns_label(self):
         assert _fallback_title_from_messages([]) == NEW_SESSION_TITLE
+
+
+class TestFallbackTitleCodeFences:
+    def test_fenced_message_is_titled_by_its_code(self):
+        content = "```python\nclass Solution:\n    def twoSum(self, nums, target):\n        return []\n```"
+        msgs = [{"role": "user", "content": content}]
+        assert (
+            _fallback_title_from_messages(msgs)
+            == "class Solution: def twoSum(self, nums, target): return []"
+        )
+
+    def test_fence_without_language_is_dropped(self):
+        msgs = [{"role": "user", "content": "~~~\nSELECT * FROM users\n~~~"}]
+        assert _fallback_title_from_messages(msgs) == "SELECT * FROM users"
+
+    def test_prose_before_fence_leads_the_title(self):
+        msgs = [{"role": "user", "content": "why does this fail?\n```\nx = 1 / 0\n```"}]
+        assert _fallback_title_from_messages(msgs) == "why does this fail? x = 1 / 0"
+
+    def test_prose_and_inline_code_are_unchanged(self):
+        msgs = [{"role": "user", "content": "rename ```foo``` to bar\nthen run the tests"}]
+        assert _fallback_title_from_messages(msgs) == "rename ```foo``` to bar then run the tests"
+
+    def test_shorter_fence_line_inside_longer_fence_is_kept(self):
+        msgs = [{"role": "user", "content": "````markdown\n```\n````"}]
+        assert _fallback_title_from_messages(msgs) == "```"
+
+    def test_unclosed_fence_keeps_its_code(self):
+        msgs = [{"role": "user", "content": "```python\nprint('hi')\n```js"}]
+        assert _fallback_title_from_messages(msgs) == "print('hi') ```js"
+
+    def test_slack_conversation_keeps_code_on_the_opener_line(self):
+        msgs = [{"role": "user", "content": "```npm install fails with EACCES\nsudo npm i```"}]
+        assert (
+            _fallback_title_from_messages(msgs, slack=True)
+            == "```npm install fails with EACCES sudo npm i```"
+        )
+
+    def test_slack_copied_row_keeps_code_on_the_opener_line(self):
+        msgs = [
+            {
+                "role": "user",
+                "content": "```npm install fails with EACCES\nsudo npm i```",
+                "meta": {SLACK_TEXT_META_KEY: True},
+            }
+        ]
+        assert (
+            _fallback_title_from_messages(msgs) == "```npm install fails with EACCES sudo npm i```"
+        )
 
 
 class TestManualTitleFallback:
@@ -333,6 +385,8 @@ class TestSkipFallbackBranch:
 
         assert slot._titled is False
         assert slot.title == "something vague"  # short enough, no ellipsis
+        # Saved unlocked, it still reloads as titled: it must read as auto.
+        assert slot._title_origin == "auto"
 
     def test_skip_after_response_falls_back_to_truncation(self):
         # Assistant has responded and the LLM still SKIP'd — definitive failure.
@@ -344,6 +398,113 @@ class TestSkipFallbackBranch:
 
         assert slot._titled is True
         assert slot.title == "a fairly vague opening question here"  # short enough, no ellipsis
+
+    def test_failed_call_falls_back_unlocked_and_the_next_turn_titles(self, monkeypatch):
+        # A throttle that outlasted the one-liner's retries is no verdict on the
+        # title: the fallback shows at once and the next user turn asks again.
+        import asyncio
+
+        from kiro_crew.dashboard import chat_title
+
+        slot = _ChatSlot("chat-9-3")
+        state = _fake_state(slot)
+        slot.messages.append({"role": "user", "content": "debug my flaky test"})
+        slot.messages.append({"role": "assistant", "content": "some reply"})
+        replies: list[str | Exception] = [RuntimeError("throttled"), "Debug flaky test"]
+
+        async def _generate(*_a, **_k):
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        async def _noop(*_a, **_k):
+            return None
+
+        monkeypatch.setattr(chat_title, "_generate_title_via_kiro", _generate)
+        monkeypatch.setattr(chat_title, "_reveal_title", _noop)
+        monkeypatch.setattr(chat_title, "maybe_suggest_folder", _noop)
+        asyncio.run(chat_title._maybe_auto_title(state, slot))
+
+        assert slot.title == "debug my flaky test"
+        assert slot._titled is False
+        # A reload restores the saved title as titled: it must come back as a
+        # refreshable auto echo, not a final user rename.
+        assert slot._title_origin == "auto"
+        assert slot._title_low_signal is True
+
+        slot.messages.append({"role": "user", "content": "and the second test too"})
+        asyncio.run(chat_title._maybe_auto_title(state, slot))
+
+        assert slot.title == "Debug flaky test"
+        assert slot._titled is True
+
+
+class TestUserRateLimitPause:
+    """For the minute after Kiro's per-user rate limit, the automatic title sends
+    nothing and takes the failed-call path; a click on "Regenerate title" still asks."""
+
+    def _paused(self, monkeypatch, slot):
+        now = _start_rate_limit_minute(monkeypatch)
+        state = _fake_state(slot)
+        state.sessions._configured_bg_backend_raw = lambda: "kas"
+        return state, now
+
+    def _generator(self, monkeypatch, reply):
+        from kiro_crew.dashboard import chat_title
+
+        calls: list[int] = []
+
+        async def _generate(*_a, **_k):
+            calls.append(1)
+            return reply
+
+        async def _noop(*_a, **_k):
+            return None
+
+        monkeypatch.setattr(chat_title, "_generate_title_via_kiro", _generate)
+        monkeypatch.setattr(chat_title, "_reveal_title", _noop)
+        monkeypatch.setattr(chat_title, "maybe_suggest_folder", _noop)
+        return calls
+
+    def test_a_paused_attempt_sends_nothing_and_leaves_the_fallback_unlocked(self, monkeypatch):
+        import asyncio
+
+        from kiro_crew.dashboard import chat_title
+
+        slot = _ChatSlot("chat-9-7")
+        slot.messages.append({"role": "user", "content": "debug my flaky test"})
+        slot.messages.append({"role": "assistant", "content": "some reply"})
+        state, now = self._paused(monkeypatch, slot)
+        calls = self._generator(monkeypatch, "Debug flaky test")
+
+        asyncio.run(chat_title._maybe_auto_title(state, slot))
+
+        assert calls == []
+        assert slot.title == "debug my flaky test"
+        assert slot._titled is False  # a SKIP after the answer would lock it
+        assert slot._title_in_flight is False
+
+        now[0] += 60.0  # the minute is over
+        asyncio.run(chat_title._maybe_auto_title(state, slot))
+
+        assert calls == [1]
+        assert slot.title == "Debug flaky test"
+        assert slot._titled is True
+
+    def test_a_click_on_regenerate_title_still_asks(self, monkeypatch):
+        import asyncio
+
+        from kiro_crew.dashboard import chat_title
+
+        slot = _ChatSlot("chat-9-8")
+        slot.messages.append({"role": "user", "content": "debug my flaky test"})
+        slot.messages.append({"role": "assistant", "content": "some reply"})
+        state, _ = self._paused(monkeypatch, slot)
+        calls = self._generator(monkeypatch, "Debug flaky test")
+
+        assert asyncio.run(chat_title.generate_manual_title(state, slot)) == "Debug flaky test"
+        assert calls == [1]
 
 
 class TestAutoTitleRunsForEveryMemoryMode:

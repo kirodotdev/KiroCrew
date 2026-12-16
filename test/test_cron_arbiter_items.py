@@ -1,31 +1,19 @@
-"""Regression tests for the three Arbiter BLOCK items in cron locking.
+"""Cron locking: the CronSDK sync contract, atomic remove_all, and loop safety.
 
-Item 1 — the app-facing ``CronSDK`` mutation API stays **sync-callable** with
-         its published contract; a prior revision flipped
-         ``add_job``/``remove_job``/``update_job``/``remove_all`` to ``async def``
-         with no shim, silently turning ``ctx.cron.add_job(...)`` into an
-         un-awaited coroutine (data-losing break). Separately-named ``*_async``
-         siblings serve loop-native callers.
-
-Item 2 — ``CronSDK.remove_all`` removes every owned job in ONE atomic
-         ``CronService`` batch transaction and PROPAGATES ``CronStoreBusy``: a
-         contended store removes them all or none (never a partial removal that
-         orphans still-ENABLED jobs) and the failure is surfaced, not masked as
-         a successful ``0``. The owned set is SELECTED inside the same locked
-         transaction (against the reloaded on-disk state), not from a cache-only
-         id snapshot, so a job the app created in another process since the last
-         cache refresh is still removed — no cross-process orphan window.
-
-Item 3 — the store lock's loop-safety invariant is MACHINE-ENFORCED:
-         ``_file_lock`` raises ``CronLoopSafetyError`` on a running event loop
-         under strict mode, while the sanctioned async / offloaded-sync paths
-         do NOT trip it. Runs in CI, so a future writer that reintroduces an
-         on-loop sync-mutator call on a sanctioned path is caught.
+1. ``CronSDK`` ``add_job``/``remove_job``/``update_job``/``remove_all`` stay sync: as
+   ``async def`` an app's ``ctx.cron.add_job(...)`` is an un-awaited coroutine.
+   ``*_async`` siblings serve loop-native callers.
+2. ``remove_all`` removes all owned jobs or none in one batch, raises
+   ``CronStoreBusy``, and selects the owned set inside the lock from disk, so a job
+   another process created is not orphaned.
+3. ``_file_lock`` raises ``CronLoopSafetyError`` on a running loop in strict mode;
+   the async and offloaded-sync paths do not trip it.
 """
 from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 from pathlib import Path
 
 import pytest
@@ -33,6 +21,7 @@ import pytest
 from kiro_crew.apps import bridges
 from kiro_crew.apps.cron_sdk import CronSDK, CronSyncOnLoopError
 from kiro_crew.cron import CronLoopSafetyError, CronService, CronStoreBusy
+from kiro_crew.cron_service.store import cron_store_lock
 
 STRICT = "KIROCREW_STRICT_LOOP_SAFETY"
 
@@ -59,7 +48,7 @@ class TestSdkSyncContract:
     def test_sync_add_job_creates_and_persists_loopless(self, tmp_path: Path) -> None:
         svc = CronService(base_dir=tmp_path)
         sdk = CronSDK("myapp", svc)
-        job = sdk.add_job("j", "hello", every_secs=3600)
+        job = sdk.add_job("j", "hello", every_secs=3600, agent="app-agent")
         # Actually executed synchronously — not an un-awaited coroutine.
         assert not asyncio.iscoroutine(job)
         assert job.created_by == "app:myapp"
@@ -71,7 +60,7 @@ class TestSdkSyncContract:
     def test_sync_update_and_remove_loopless(self, tmp_path: Path) -> None:
         svc = CronService(base_dir=tmp_path)
         sdk = CronSDK("myapp", svc)
-        job = sdk.add_job("j", "hello", every_secs=3600)
+        job = sdk.add_job("j", "hello", every_secs=3600, agent="app-agent")
         updated = sdk.update_job(job.id, message="changed")
         assert updated is not None and updated.message == "changed"
         assert sdk.remove_job(job.id) is True
@@ -79,7 +68,7 @@ class TestSdkSyncContract:
 
     def test_sync_ownership_is_enforced(self, tmp_path: Path) -> None:
         svc = CronService(base_dir=tmp_path)
-        other = CronSDK("other", svc).add_job("x", "m", every_secs=3600)
+        other = CronSDK("other", svc).add_job("x", "m", every_secs=3600, agent="app-agent")
         mine = CronSDK("mine", svc)
         with pytest.raises(PermissionError):
             mine.remove_job(other.id)
@@ -88,7 +77,7 @@ class TestSdkSyncContract:
     async def test_async_variants_create_update_remove(self, tmp_path: Path) -> None:
         svc = await CronService.create(base_dir=tmp_path)
         sdk = CronSDK("myapp", svc)
-        job = await sdk.add_job_async("j", "hello", every_secs=3600)
+        job = await sdk.add_job_async("j", "hello", every_secs=3600, agent="app-agent")
         assert job.created_by == "app:myapp"
         assert await sdk.update_job_async(job.id, message="x") is not None
         assert await sdk.remove_job_async(job.id) is True
@@ -105,7 +94,7 @@ class TestRemoveAllAtomic:
         svc = CronService(base_dir=tmp_path)
         sdk = CronSDK("app1", svc)
         for i in range(3):
-            sdk.add_job(f"j{i}", "m", every_secs=3600)
+            sdk.add_job(f"j{i}", "m", every_secs=3600, agent="app-agent")
 
         calls = {"owner": 0, "batch": 0, "single": 0}
         orig_owner = svc.remove_jobs_by_owner_sync
@@ -138,19 +127,13 @@ class TestRemoveAllAtomic:
     def test_remove_all_removes_job_present_on_disk_but_absent_from_cache(
         self, tmp_path: Path
     ) -> None:
-        """Cross-process regression: a job this app created in ANOTHER process
-        after our cache was populated must still be removed on uninstall.
+        """A job this app created in ANOTHER process after our cache filled is still removed.
 
-        Because this PR made ``list_jobs()`` cache-only (no filesystem read),
-        computing the owned-id set from the cache before the lock would MISS
-        the externally-added job; the locked removal would then delete only the
-        stale ids, report success, and uninstall would proceed to delete the
-        app — leaving an ENABLED orphan cron with no owning app. The fix selects
-        the owned set INSIDE the locked transaction against the reloaded on-disk
-        state, so the externally-added job is seen and removed."""
+        ``list_jobs()`` is cache-only, so the owned set is selected inside the lock from
+        the reloaded disk state; otherwise uninstall leaves an ENABLED orphan cron."""
         svc = CronService(base_dir=tmp_path)
         sdk = CronSDK("app1", svc)
-        cached = sdk.add_job("cached", "m", every_secs=3600)
+        cached = sdk.add_job("cached", "m", every_secs=3600, agent="app-agent")
 
         # Populate the in-memory cache/list (simulating a live gateway that has
         # not re-read the store since).
@@ -160,7 +143,8 @@ class TestRemoveAllAtomic:
         # job owned by the SAME app. Our svc's cache does not know about it.
         other_proc = CronService(base_dir=tmp_path)
         sneaky = CronSDK("app1", other_proc).add_job(
-            "sneaky", "m", every_secs=3600
+            "sneaky", "m", every_secs=3600,
+            agent="app-agent",
         )
         # Confirm the setup: our svc's cache still reflects only the first job,
         # yet the store on disk now holds BOTH owned jobs.
@@ -185,7 +169,7 @@ class TestRemoveAllAtomic:
         failure — not remove a subset and report success/``0``."""
         svc = CronService(base_dir=tmp_path)
         sdk = CronSDK("app1", svc)
-        ids = [sdk.add_job(f"j{i}", "m", every_secs=3600).id for i in range(3)]
+        ids = [sdk.add_job(f"j{i}", "m", every_secs=3600, agent="app-agent").id for i in range(3)]
 
         def busy(owner):  # type: ignore[no-untyped-def]
             raise CronStoreBusy("store busy")
@@ -210,7 +194,7 @@ class TestRemoveAllAtomic:
         return ``0`` while owned jobs stay enabled."""
         svc = await CronService.create(base_dir=tmp_path)
         sdk = CronSDK("app1", svc)
-        await sdk.add_job_async("j", "m", every_secs=3600)
+        await sdk.add_job_async("j", "m", every_secs=3600, agent="app-agent")
 
         async def busy(owner):  # type: ignore[no-untyped-def]
             raise CronStoreBusy("store busy")
@@ -229,9 +213,12 @@ class TestLoopSafetyGuard:
     ) -> None:
         monkeypatch.setenv(STRICT, "1")
         svc = CronService(base_dir=tmp_path)
-        # No running loop on this thread → the intended sync path → guard passes.
+        # No running loop on this thread → the intended sync path → guard passes,
+        # and the store lock is really held: a second opener cannot take it.
         with svc._file_lock():
-            pass
+            with pytest.raises(CronStoreBusy):
+                with cron_store_lock(svc._dir, timeout=0.0, poll=0.0):
+                    pass  # pragma: no cover
 
     @pytest.mark.asyncio
     async def test_file_lock_raises_on_running_loop_under_strict(
@@ -245,15 +232,21 @@ class TestLoopSafetyGuard:
 
     @pytest.mark.asyncio
     async def test_file_lock_warns_not_raises_by_default(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         monkeypatch.delenv(STRICT, raising=False)
+        # The warning is once per process; reset it so this test sees it
+        # whichever test on the worker tripped the guard first.
+        monkeypatch.setattr("kiro_crew.cron._loop_safety_warned", False)
         svc = CronService(base_dir=tmp_path)
         # Default (non-strict) degrades to a warning — must NOT raise, so the
         # many existing tests that seed jobs via sync mutators from an async
         # body keep working.
-        with svc._file_lock():
-            pass
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.cron"):
+            with svc._file_lock():
+                pass
+        warnings = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.cron"]
+        assert any("acquired on the event loop thread" in m for m in warnings), warnings
 
     @pytest.mark.asyncio
     async def test_async_mutator_does_not_trip_guard_under_strict(
@@ -264,7 +257,7 @@ class TestLoopSafetyGuard:
         sdk = CronSDK("app1", svc)
         # add_job_async offloads the lock to a worker thread (no running loop
         # there) → guard passes even under strict.
-        job = await sdk.add_job_async("j", "m", every_secs=3600)
+        job = await sdk.add_job_async("j", "m", every_secs=3600, agent="app-agent")
         assert job.id
 
     @pytest.mark.asyncio
@@ -282,9 +275,9 @@ class TestLoopSafetyGuard:
         sdk = CronSDK("app1", svc)
         # An owned job so remove/update reach the mutator (ownership is vetted
         # first and would otherwise raise PermissionError).
-        owned = await sdk.add_job_async("j", "m", every_secs=3600)
+        owned = await sdk.add_job_async("j", "m", every_secs=3600, agent="app-agent")
         for call, sibling in (
-            (lambda: sdk.add_job("j2", "m", every_secs=3600), "add_job_async"),
+            (lambda: sdk.add_job("j2", "m", every_secs=3600, agent="app-agent"), "add_job_async"),
             (lambda: sdk.remove_job(owned.id), "remove_job_async"),
             (lambda: sdk.update_job(owned.id, message="m2"), "update_job_async"),
         ):
@@ -303,14 +296,8 @@ class TestLoopSafetyGuard:
     ) -> None:
         """The refusal must be the CHEAP answer, so no disk work may precede it.
 
-        The sibling test above passes whether the refusal lands before or after
-        vetting, because it only observes the exception -- so it cannot see this.
-        `_vet_command_script` is blocking: it stats the script, reads its body for
-        the content scan, and on an SDK instance's first call walks the builtin
-        manifest sources for the bundle root. Doing any of that on the loop before
-        producing a refusal defeats the point of failing fast, which is why the
-        refusal is asserted at the sync entry point rather than only at the
-        mutator it eventually reaches.
+        `_vet_command_script` is blocking disk I/O, so the refusal is asserted at the sync
+        entry point; the sibling above sees only the exception, not its timing.
         """
         svc = await CronService.create(base_dir=tmp_path)
         sdk = CronSDK("app1", svc)
@@ -337,7 +324,7 @@ class TestLoopSafetyGuard:
         anything — a half-applied cleanup would orphan still-ENABLED jobs."""
         svc = await CronService.create(base_dir=tmp_path)
         sdk = CronSDK("app1", svc)
-        job = await sdk.add_job_async("j", "m", every_secs=3600)
+        job = await sdk.add_job_async("j", "m", every_secs=3600, agent="app-agent")
         with pytest.raises(CronSyncOnLoopError) as ei:
             sdk.remove_all()
         assert "remove_all_async" in str(ei.value)
@@ -349,7 +336,7 @@ class TestLoopSafetyGuard:
         is what third-party App Kit apps overwhelmingly use."""
         svc = CronService(base_dir=tmp_path)
         sdk = CronSDK("app1", svc)
-        job = sdk.add_job("j", "m", every_secs=3600)
+        job = sdk.add_job("j", "m", every_secs=3600, agent="app-agent")
         assert not asyncio.iscoroutine(job)
         assert job.created_by == "app:app1"
         assert [j.id for j in sdk.list_jobs()] == [job.id]

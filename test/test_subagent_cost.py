@@ -130,6 +130,69 @@ def test_auto_cap_prices_slots_at_a_typical_run(
     assert subagent.compute_max_subagents(cfg) == AgentConfig().subagent_auto_max == 32
 
 
+def _floor_off_cfg() -> types.SimpleNamespace:
+    return types.SimpleNamespace(
+        agent=types.SimpleNamespace(
+            max_subagents=0,
+            subagent_mem_buffer_pct=20,
+            subagent_cost_gb=0.315,
+            subagent_auto_max=AgentConfig().subagent_auto_max,
+            # The memory terms size the subagent cap only with the spawn floor
+            # off; with it on the cap is the ceiling whatever the terms say.
+            spawn_min_memory_gb=0,
+        ),
+        session=types.SimpleNamespace(pool_size=2),
+    )
+
+
+def test_one_huge_whole_run_peak_does_not_pin_the_cap(cost_log, monkeypatch):
+    # A 132.3 GB whole-subtree peak (a run that launched a test suite) on a
+    # host with 93 GB free. With the spawn floor off, the subagent cap prices
+    # from the runtime's own settled size, so the build's peak does not count.
+    # The TaskRunner's figure keeps the whole-run reserve: nothing re-checks
+    # memory when one of its steps starts.
+    import time
+
+    ts = time.time()
+    recs = [
+        {"agent": "kirocrew", "mem_gb": 2.0, "settled_gb": 0.9, "cpu_cores": 0.5, "ts": ts}
+        for _ in range(9)
+    ]
+    recs.append(
+        {"agent": "kirocrew", "mem_gb": 132.3, "settled_gb": 1.0, "cpu_cores": 4.0, "ts": ts}
+    )
+    # Old-shape heavy runs with no settled reading, and shared-run readings, are
+    # not the agent's own runtime and must not price a slot either.
+    recs += [{"agent": "builder", "mem_gb": 132.3, "cpu_cores": 4.0, "ts": ts} for _ in range(5)]
+    recs += [
+        {"agent": "shared", "mem_gb": 132.3, "settled_gb": 60.0, "shared": True, "ts": ts}
+        for _ in range(5)
+    ]
+    _seed(cost_log, recs)
+    monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 93.0)
+    cfg = _floor_off_cfg()
+    # floor((93 * 0.8 - 2 * 0.9 - 0.91) / 0.9) = 79: p50 0.9, p90 0.91
+    assert subagent._host_mem_term(cfg, settled=True) == 79
+    assert subagent.compute_memory_sized_parallel_cap(cfg, settled=True) == 32
+    assert subagent.compute_max_subagents(cfg) == 32
+    # The TaskRunner's figure still reserves the 132.3 GB whole-run peak.
+    _mem_typical, mem_peak = sc.read_cap_costs("mem_gb")
+    assert mem_peak == pytest.approx(132.3)
+    assert subagent._host_mem_term(cfg) < 3
+    assert subagent.compute_memory_sized_parallel_cap(cfg) == 3
+
+
+def test_settled_cap_cost_ages_out_like_the_spawn_floor(cost_log, monkeypatch):
+    # A bucket whose newest settled reading is past the horizon stops pricing
+    # slots; with none left the configured cost applies.
+    old = 1_000.0
+    _seed(cost_log, [{"agent": "kirocrew", "settled_gb": 9.0, "ts": old} for _ in range(5)])
+    monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 93.0)
+    assert sc.read_cap_costs("settled_gb") == (pytest.approx(9.0), pytest.approx(9.0))
+    # floor((93 * 0.8 - 2 * 0.315) / 0.315) = 234, the configured-cost fallback.
+    assert subagent._host_mem_term(_floor_off_cfg(), settled=True) == 234
+
+
 def test_typical_cost_counts_every_agent_past_the_bucket_cap(cost_log):
     # More qualifying agents than the held-bucket cap: the light majority still
     # sets the median, it is not dropped in favour of the heaviest buckets.
@@ -201,6 +264,55 @@ def test_compaction_per_agent_independent(cost_log):
     assert sum(1 for r in lines if r["agent"] == "b") == 5
 
 
+_BAD_TS = ["yesterday", None, [1], {"a": 1}, float("nan"), 10**400]
+_BAD_TS_IDS = ["str", "none", "list", "dict", "nan", "huge-int"]
+
+
+@pytest.mark.parametrize("bad_ts", _BAD_TS, ids=_BAD_TS_IDS)
+def test_compaction_survives_a_ts_that_is_not_a_number(cost_log, bad_ts):
+    rows = [{"agent": "a", "mem_gb": 1.0, "cpu_cores": 1.0, "ts": 1000 + i} for i in range(30)]
+    rows.append({"agent": "a", "mem_gb": 1.0, "cpu_cores": 1.0, "ts": bad_ts})
+    _seed(cost_log, rows)
+    sc.compact_cost_log(window=10)
+    assert len(cost_log.read_text(encoding="utf-8").splitlines()) == 10
+
+
+def test_compaction_orders_by_finite_stamps_and_reads_the_rest_as_zero(cost_log):
+    rows = [{"agent": "a", "mem_gb": 1.0, "cpu_cores": 1.0, "ts": 50 + i} for i in range(5)]
+    rows.append({"agent": "a", "mem_gb": 2.0, "cpu_cores": 1.0, "ts": "yesterday"})
+    rows.append({"agent": "a", "mem_gb": 3.0, "cpu_cores": 1.0})
+    rows.append({"agent": "a", "mem_gb": 4.0, "cpu_cores": 1.0, "ts": True})
+    _seed(cost_log, rows)
+    sc.compact_cost_log(window=8)  # every record fits: nothing is rewritten
+    assert len(cost_log.read_text(encoding="utf-8").splitlines()) == 8
+    sc.compact_cost_log(window=7)
+    kept = [json.loads(x) for x in cost_log.read_text(encoding="utf-8").splitlines()]
+    # The oldest record is dropped by the window; the survivors sort by stamp, and
+    # a record with no usable stamp reads as 0 and keeps its read order.
+    assert [r["mem_gb"] for r in kept] == [2.0, 3.0, 4.0, 1.0, 1.0, 1.0, 1.0]
+    assert [r.get("ts") for r in kept[:3]] == ["yesterday", None, True]
+
+
+def test_compaction_sorts_int_and_float_stamps_together_and_stably(cost_log):
+    def row(agent: str, mem: float, ts) -> dict:
+        return {"agent": agent, "mem_gb": mem, "cpu_cores": 1.0, "ts": ts}
+
+    rows = [
+        row("a", 8.0, 0),
+        row("a", 1.0, 7),
+        row("a", 2.0, 7),
+        row("a", 3.0, 30.5),
+        row("a", 4.0, 10**400),
+        row("b", 5.0, 10),
+        row("b", 6.0, 10),
+        row("b", 7.0, 25.0),
+    ]
+    _seed(cost_log, rows)
+    sc.compact_cost_log(window=4)
+    kept = [json.loads(x) for x in cost_log.read_text(encoding="utf-8").splitlines()]
+    assert [r["mem_gb"] for r in kept] == [1.0, 2.0, 5.0, 6.0, 7.0, 3.0, 4.0]
+
+
 class TestOverCapRecordDoesNotLoseData:
     """Compaction REPLACES the log with what it parsed.
 
@@ -212,9 +324,9 @@ class TestOverCapRecordDoesNotLoseData:
 
     @pytest.fixture(autouse=True)
     def _small_cap(self, monkeypatch):
-        # raising=False so this file also RUNS against a pre-fix source, where
-        # the attribute does not exist: the test then fails on behaviour (the
-        # record compaction deleted) rather than erroring on a missing name.
+        # raising=False so this file also RUNS against a source without the
+        # attribute: the test then fails on behaviour (the record compaction
+        # deleted) rather than erroring on a missing name.
         monkeypatch.setattr(sc, "_RECORD_CAP", 200, raising=False)
 
     def test_compaction_refuses_to_run_on_an_incomplete_read(self, cost_log):

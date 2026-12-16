@@ -44,6 +44,7 @@ from kiro_crew.kiro_prerequisite import (
     ProcessResult,
     _run_process,
 )
+from kiro_crew.testing.wait import await_until, finished
 
 
 class TestKiroPrerequisiteHandlers:
@@ -692,6 +693,10 @@ class TestKiroPrerequisiteHandlers:
             # because the hazard the comment above names is not hypothetical -- this
             # branch is hand-built, so the key has to be added by hand with it.
             assert body["probe_timed_out"] is False
+            # Whether the host has unzip is host state too, redacted the same way.
+            assert body["unzip_missing"] is False
+            # So is how the host is deployed (a workload identity).
+            assert body["container_boundary_hint"] is False
             # The pre-upgrade-tab shim is served to every caller, so the payload
             # shape does not vary by who asks.
             assert body["operation"]["status"] == "idle"
@@ -945,16 +950,16 @@ class TestKiroCrewNeverSetsUpKiroCli:
         clock["now"] += prerequisite_module._FORCED_PROBE_FLOOR_SECS + 1
         slow["active"] = True
         in_flight = asyncio.create_task(service.snapshot(force=True, coalesce=True))
-        await asyncio.wait_for(probe_entered.wait(), timeout=2)
+        await await_until(probe_entered, what="the slow probe entering whoami")
 
         # Machine polls answer promptly from the latch, spawning nothing.
         spawns_before = len(calls)
-        polled = await asyncio.wait_for(service.snapshot(force=True, coalesce=True), timeout=1)
+        polled = await finished(service.snapshot(force=True, coalesce=True), "the latched poll")
         assert polled["ready"] is True
         assert len(calls) == spawns_before
 
         release_probe.set()
-        await asyncio.wait_for(in_flight, timeout=2)
+        await await_until(in_flight, what="the released probe finishing")
 
     @pytest.mark.asyncio
     async def test_auto_poll_is_coalesced_but_check_again_always_probes(
@@ -1057,7 +1062,7 @@ class TestKiroCrewNeverSetsUpKiroCli:
         self,
         tmp_path: Path,
     ) -> None:
-        # No operation exists any more, but a dashboard loaded BEFORE this change
+        # No operation is reported, but a dashboard tab loaded from an older build
         # reads status.operation.status unconditionally (its optional chain guards
         # `status`, not `operation`) in a callback that runs for EVERY user. A tab
         # open across a gateway upgrade must not throw on its next poll, so the
@@ -1108,8 +1113,7 @@ class TestKiroCrewNeverSetsUpKiroCli:
         # SERVES for the user to type, which is a display string that is never
         # executed -- so matching it would forbid naming the flag while leaving
         # the actual "what gets spawned" question untested. The behavioral
-        # guarantee is pinned separately by the argv-equality assertion in
-        # test_repeated_forced_snapshots_probe_once.
+        # guarantee needs an argv-equality assertion, not this source scan.
         assert '"--use-device-flow"' not in source
         assert '"login"' not in source
 

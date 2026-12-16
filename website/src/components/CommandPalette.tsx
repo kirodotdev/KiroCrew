@@ -4,6 +4,8 @@ import { Search, X, Pin, MessageSquare, Clock, Plus, RotateCw } from 'lucide-rea
 import { useQuery } from '@tanstack/react-query'
 
 import { useAppSelector } from '../store'
+import { selectSlotsWithLiveLastTs } from '../store/slotLastTs'
+import { selectSlotStreamState } from '../store/chatSlice'
 import { useListKeyboardNav } from '../hooks/useListKeyboardNav'
 import { useSimplifiedToolNames } from '../hooks/useSimplifiedToolNames'
 import type { Result, ResourceProvider } from './commandPalette/types'
@@ -29,6 +31,7 @@ import ErrorNotice from './ErrorNotice'
 import { i18nT } from '../i18n/t'
 import { useVisualViewport } from '../hooks/useVisualViewport'
 import { focusComposerNow } from '../pages/chat/composerFocus'
+import { isQuickSearchToggleEvent } from '../lib/quickSearchShortcut'
 /**
  * Search Everywhere command palette.
  *
@@ -90,6 +93,13 @@ export interface CommandPaletteProps {
    * Optional — when omitted, ⌘Enter on a session falls back to plain open.
    */
   openInSplit?: (ref: SessionRef) => void
+  /**
+   * The query the palette opens with: keys the host caught before the palette
+   * mounted, as when a contributed overlay's chunk failed to load. Read at mount
+   * only. A host that keeps the palette mounted across opens passes none, so its
+   * every open starts empty.
+   */
+  initialQuery?: string
 }
 
 /** Stable no-op so `useActionsProvider` always gets a defined callback. */
@@ -114,17 +124,22 @@ export default function CommandPalette({
   onClose,
   openShortcuts,
   openInSplit,
+  initialQuery = '',
 }: CommandPaletteProps) {
   const vv = useVisualViewport()
   // P0 providers. Each is memoized inside its hook, so identities are stable.
   const all = useAllAggregator()
-  const sessions = useSessionsProvider({ openInSplit })
+  const slots = useAppSelector(selectSlotsWithLiveLastTs)
+  // The sessions open right now, as a stable string. The server marks which hits
+  // they own, so a change here must not reuse a cached search reply.
+  const openSessionsKey = useMemo(() => slots.map(slot => slot.key).sort().join('\u0000'), [slots])
+  const sessions = useSessionsProvider({ openInSplit, openSessionsKey })
   const pages = usePagesProvider()
   const actions = useActionsProvider({ openShortcuts: openShortcuts ?? NOOP })
 
   // Live chat-store/router actions backing the Enter matrix. `usePaletteActions`
-  // exposes the same composer-insert (`setPendingInput`) and new-session
-  // (`createSlot` + `setPendingInput`) paths the inline `$`/`@` pickers use, plus
+  // exposes a composer insert that joins the active chat's draft
+  // (`keepInComposer`) and the new-session (`createSlot` + `setPendingInput`) path, plus
   // the context-aware `enterInsertOrNewSession` helper (insert into the active
   // chat, else open a new seeded session). Token resolution stays server-side on
   // submit (input validation) — the palette only ever emits a plain `$skill` / `@prompt` /
@@ -166,10 +181,11 @@ export default function CommandPalette({
   // corpus. Apps sits next to Pages because both are pure navigation targets.
   //
   // Folders are deliberately ABSENT. Reaching a session folder by name is a
-  // Command Bar feature, and it lives in that app (`apps/command-bar/`) the way
+  // Command Bar feature, and it lives there (`components/commandBar/`) the way
   // session and artifact search reach their corpora there: one row you enter,
   // then a list that narrows. Registering a second folder surface here would make
-  // the host own a copy of a feature the app already owns, and the two would drift.
+  // the palette own a copy of a feature the Command Bar already owns, and the two
+  // would drift.
   const tabs = useMemo<ResourceProvider[]>(
     () => [all, sessions, knowledge, skills, prompts, artifacts, apps, pages, actions, settings],
     [all, sessions, knowledge, skills, prompts, artifacts, apps, pages, actions, settings],
@@ -197,11 +213,14 @@ export default function CommandPalette({
     registerProvider(settings)
   }, [sessions, prompts, artifacts, apps, pages, actions, settings])
 
-  const [query, setQuery] = useState('')
+  // The opening query, fixed at mount so a later prop change cannot rewrite what the
+  // reader is typing. Each open starts from it.
+  const [mountQuery] = useState(initialQuery)
+  const [query, setQuery] = useState(mountQuery)
   const [scope, setScope] = useState<string | null>(null)
   // Debounced query drives the actual fetch so we don't hit the network (and,
   // for artifacts/sessions, re-scan content server-side) on every keystroke.
-  const [debouncedQuery, setDebouncedQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState(mountQuery)
   const resultsRef = useRef<Result[]>([])
 
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -350,8 +369,8 @@ export default function CommandPalette({
   // unread / pin / recency), but React Query only re-invokes search() on a KEY
   // change — a re-memoized provider identity alone does nothing. Fold a
   // fingerprint of that live state into the key so status dots and MRU order
-  // update while the palette is open instead of freezing at open-time.
-  const slots = useAppSelector((s) => s.dashboard.slots)
+  // update while the palette is open instead of freezing at open-time. `slots`
+  // is read at the top of the component.
   const unreadSlots = useAppSelector((s) => s.dashboard.unreadSlots)
   const slotStatusDetail = useAppSelector((s) => s.chat.slotStatusDetail ?? {})
   // Rows render a tool status through toolStatusLabel, so the purpose-vs-raw-title
@@ -359,28 +378,34 @@ export default function CommandPalette({
   // the setting between two opens leaves a running row on its pre-toggle label until
   // the next status tick or staleTime expiry.
   const simplifiedToolNames = useSimplifiedToolNames()
+  // A running row says "Compacting…" from the slot's run state, which a compaction
+  // changes without touching the status detail, so the key has to carry it too.
+  const compactingKeys = useAppSelector((st) =>
+    slots.filter((s) => selectSlotStreamState(st, s.key) === 'compacting').map((s) => s.key).join(','),
+  )
   const liveFingerprint = useMemo(
     () =>
       activeProvider.id === 'recents'
         ? slots
             .map((s) => {
-              const detail = slotStatusDetail[s.key]
-              // The status string that can change under a stable `kind`: a tool
-              // phase's agent-written purpose, any other phase's label. Only a
-              // fingerprint input — the row itself renders via toolStatusLabel.
-              const detailText = detail?.kind === 'tool' ? detail.purpose ?? '' : detail?.label ?? ''
+              // Every status field, not just `kind`: the row renders through
+              // toolStatusLabel, which reads the purpose, the raw tool name, the
+              // derived title or action and a phase's label, and any of them
+              // can change under a stable `kind`.
+              const detail = JSON.stringify(slotStatusDetail[s.key] ?? null)
               return `${s.key}:${s.running ? 1 : 0}${s.pending_approval ? 1 : 0}${
                 s.pinned ? 1 : 0
-              }:${slotRecency(s).timestamp ?? ''}:${
-                detail?.kind ?? ''
-              }:${detailText}:${detail?.ts ?? ''}`
+              }:${slotRecency(s).timestamp ?? ''}:${detail}`
             })
-            .join('|') + `#${unreadSlots.join(',')}#${simplifiedToolNames ? 1 : 0}`
+            .join('|') + `#${unreadSlots.join(',')}#${simplifiedToolNames ? 1 : 0}#${compactingKeys}`
         : '',
-    [activeProvider.id, slots, unreadSlots, slotStatusDetail, simplifiedToolNames],
+    [activeProvider.id, slots, unreadSlots, slotStatusDetail, simplifiedToolNames, compactingKeys],
   )
+  // The Sessions and All tabs rank open tabs first from the server's `open`
+  // flag, so a tab opening or closing must re-run their search too.
+  const openTabsKey = activeProvider.id === 'sessions' || activeProvider.id === 'all' ? openSessionsKey : ''
   const { data: results = [], isLoading: loading, isError, refetch } = useQuery({
-    queryKey: ['palette', 'search', activeProvider.id, debouncedQuery, liveFingerprint],
+    queryKey: ['palette', 'search', activeProvider.id, debouncedQuery, liveFingerprint, openTabsKey, activeProvider.scope ?? ''],
     queryFn: () => Promise.resolve(activeProvider.search(debouncedQuery)),
     enabled: open,
     placeholderData: (prev) => prev ?? [],
@@ -418,7 +443,7 @@ export default function CommandPalette({
     [dispatchEnter],
   )
 
-  const { selected, setSelected, selectedRef, itemRefs, claimKey } = useListKeyboardNav({
+  const { selected, setSelected, selectedRef, itemRefs, claimKey, hoverSelect } = useListKeyboardNav({
     open,
     count: results.length,
     wrap: true,
@@ -432,9 +457,9 @@ export default function CommandPalette({
   // Reset query + scope each time the palette (re)opens, and focus input.
   useEffect(() => {
     if (!open) return
-    setQuery('')
+    setQuery(mountQuery)
     setScope(null)
-    setDebouncedQuery('')
+    setDebouncedQuery(mountQuery)
     const prev = document.activeElement
     restoreFocusRef.current = prev instanceof HTMLElement && prev !== document.body ? prev : null
     const id = requestAnimationFrame(() => inputRef.current?.focus())
@@ -447,7 +472,7 @@ export default function CommandPalette({
       if (back.isConnected) back.focus()
       else focusComposerNow()
     }
-  }, [open])
+  }, [open, mountQuery])
 
   // Window-capture listener for the two keys the shared hook doesn't own the
   // way the palette needs: Tab (cycle category) and ⌥/Alt+Enter (preview).
@@ -576,11 +601,18 @@ export default function CommandPalette({
       role="dialog"
       aria-modal="true"
       aria-label={i18nT('components.commandPalette.search_everywhere')}
-      onMouseDown={onClose}
+      // The press's own default action would clear the focus this close gives back.
+      onMouseDown={e => { e.preventDefault(); onClose() }}
     >
-      {/* Containment only: the panel's onMouseDown performs no action, it just
-          keeps a press inside the panel from reaching the backdrop's dismiss.
-          Every control in here is a real input or button. */}
+      {/* Containment only: the panel's handlers perform no action. onMouseDown
+          keeps a press inside the panel from reaching the backdrop's dismiss;
+          onKeyDown keeps a key pressed inside it from reaching the page's
+          global shortcuts (bubble-phase `document` listeners such as the
+          Settings chord), as the shared `Modal` does for its panel. The
+          palette's own keys are handled by capture-phase listeners before they
+          bubble here. The one key let through is the quick-search gesture,
+          whose `window` listener toggles the palette shut. Every control in
+          here is a real input or button. */}
       {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- stopPropagation barrier, not an activatable control; there is no behaviour for a keyboard to be given */}
       <div
         className="w-full max-w-xl mx-4 bg-card border border-border rounded-xl shadow-xl overflow-hidden flex flex-col"
@@ -592,6 +624,9 @@ export default function CommandPalette({
         // so the at-rest panel is unchanged.
         style={{ marginTop: Math.round(vv.height * 0.12), maxHeight: Math.round(vv.height * 0.70) }}
         onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (!isQuickSearchToggleEvent(e.nativeEvent)) e.stopPropagation()
+        }}
       >
         {/* Search input */}
         <div className="flex items-center gap-2 px-4 py-3 border-b border-border">
@@ -707,7 +742,7 @@ export default function CommandPalette({
                         isRecents ? '' : 'flex items-start gap-3'
                       }`}
                       title={r.subtitle || r.title}
-                      onMouseEnter={() => setSelected(i)}
+                      onMouseMove={e => hoverSelect(i, e)}
                       onMouseDown={(e) => {
                         e.preventDefault()
                         dispatchEnter(r, e.metaKey || e.ctrlKey)
@@ -760,8 +795,8 @@ export default function CommandPalette({
                               r.statusStyle === 'pill' ? (
                                 <div className="text-[12px] leading-snug truncate mt-0.5 flex items-center gap-1.5 min-w-0">
                                   <span
-                                    className="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold text-white"
-                                    style={{ backgroundColor: `var(${r.statusColorVar})` }}
+                                    className="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                                    style={{ backgroundColor: `var(${r.statusColorVar})`, color: `var(${r.statusColorVar}-fg)` }}
                                   >
                                     {r.statusLabel}
                                   </span>
@@ -809,6 +844,11 @@ export default function CommandPalette({
                               <span className="truncate">
                                 <Highlighted text={r.title} indices={r.indices} />
                               </span>
+                              {r.badge && (
+                                <span className="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-muted bg-bg-hover" data-testid="palette-result-badge">
+                                  {r.badge}
+                                </span>
+                              )}
                               {r.folder && (
                                 <span className="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-normal text-muted bg-bg-hover">
                                   {r.folder}

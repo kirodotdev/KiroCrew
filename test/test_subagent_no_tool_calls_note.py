@@ -17,9 +17,14 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from idle_tab_drain_helpers import (  # noqa: F401 -- the autouse fixture registers by import
+    _idle_tab_drains_head_as_turn,
+    open_idle_tab,
+)
 
 from kiro_crew.constants import NO_TOOL_CALLS_NOTE
 from kiro_crew.subagent import SubagentInfo
+from kiro_crew.testing.wait import async_wait_until
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory")
 
@@ -89,6 +94,13 @@ class TestSpawnSubAgentsResultNote:
     def test_a_result_from_a_run_that_called_tools_has_none(self):
         assert "unverified" not in self._collect({"made_no_tool_calls": False})
 
+    def test_a_watchdog_warning_reaches_the_blocking_result(self):
+        record = self._collect({"stale_turn_end": "stopped producing output for 95 seconds."})
+        assert record["stale_turn_end"] == "This agent stopped producing output for 95 seconds."
+
+    def test_a_normal_blocking_result_has_no_watchdog_warning(self):
+        assert "stale_turn_end" not in self._collect({})
+
     @pytest.mark.parametrize(
         "status", [{}, {"made_no_tool_calls": None}, {"made_no_tool_calls": 1}]
     )
@@ -115,6 +127,36 @@ class TestSpawnStatusSaysWhetherToolsWereCalled:
         for k, v in kw.items():
             setattr(info, k, v)
         return info
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kw", "outcome", "stopped"),
+        [
+            ({}, "completed", False),
+            ({"user_stopped": True}, "stopped", True),
+            ({"error": "boom"}, "failed", False),
+        ],
+    )
+    async def test_live_done_payload_carries_terminal_outcome(self, kw, outcome, stopped):
+        payload = await self._status(self._done(**kw))
+        assert payload["done"] is True
+        assert payload["result"] == "done"
+        assert payload["outcome"] == outcome
+        assert payload["stopped"] is stopped
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("idle_secs", [None, 95.0])
+    async def test_status_carries_the_watchdog_warning_only_when_set(self, idle_secs):
+        info = self._done()
+        info.stale_idle_secs = idle_secs
+        payload = await self._status(info)
+        if idle_secs is None:
+            assert "stale_turn_end" not in payload
+        else:
+            assert payload["stale_turn_end"] == (
+                "stopped producing output for 95 seconds, so the watchdog ended the turn. "
+                "Any file or step still in progress may be incomplete; verify the artifact."
+            )
 
     @pytest.mark.asyncio
     async def test_a_completed_run_with_no_tool_call_says_so(self):
@@ -149,6 +191,7 @@ def _dashboard_state() -> MagicMock:
     ds.close_all_ws = AsyncMock()
     ds._background_tasks = set()
     slot = MagicMock()
+    open_idle_tab(slot)
     slot.mode = "chat"
     slot.running = False
     slot.task = None
@@ -201,19 +244,18 @@ class TestCompletionEventNote:
             injected.append(text)
 
         with (
-            patch("kiro_crew.slack.gateway._run_chat", side_effect=_fake_run_chat),
+            patch("kiro_crew.dashboard.chat_runner._run_chat", side_effect=_fake_run_chat),
             patch("kiro_crew.subagent_persistence.mark_delivered"),
         ):
             for n, info in enumerate(infos):
                 mgr.batch_members_pending = MagicMock(return_value=n != len(infos) - 1)
                 await on_done(info)
                 await asyncio.sleep(0)
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + 5.0
-            while not injected:
-                if loop.time() >= deadline:
-                    raise AssertionError("the completion event was never injected")
-                await asyncio.sleep(0.02)
+            await async_wait_until(
+                lambda: injected,
+                timeout=5.0,
+                describe=lambda: "the completion event was never injected",
+            )
             pending = [t for t in orch.dashboard_state._background_tasks if not t.done()]
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
@@ -223,7 +265,37 @@ class TestCompletionEventNote:
     async def test_a_lone_run_with_no_tool_call_carries_the_note_in_its_completion_event(self):
         (event,) = await self._deliver([self._info("a1", 0)])
         assert event.startswith("[Subagent completion event]")
-        assert event.rstrip().endswith(f"⚠ Agent `a1` {NO_TOOL_CALLS_NOTE}")
+        assert event.rstrip().endswith(f"Warning: Agent `a1` {NO_TOOL_CALLS_NOTE}")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool_count, turns", [(0, 0), (4, 0), (0, 2)])
+    async def test_watchdog_warning_reaches_the_parent(self, tool_count, turns):
+        info = self._info("a1", tool_count, turns=turns)
+        info.stale_idle_secs = 95.0
+        (event,) = await self._deliver([info])
+        assert "completed" in event
+        assert event.rstrip().endswith(
+            "Warning: Agent `a1` stopped producing output for 95 seconds, "
+            "so the watchdog ended the turn. Any file or step still in progress "
+            "may be incomplete; verify the artifact."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_normal_completion_has_no_watchdog_warning(self):
+        (event,) = await self._deliver([self._info("a1", 4)])
+        assert "completed" in event
+        assert "watchdog" not in event
+
+    @pytest.mark.asyncio
+    async def test_a_wave_keeps_each_members_watchdog_warning(self):
+        wave = {"batch_id": "w", "batch_total": 2}
+        first, second = self._info("m0", 4, **wave), self._info("m1", 2, **wave)
+        first.stale_idle_secs = 95.0
+        (event,) = await self._deliver([first, second])
+        assert event.startswith("[Subagent batch completion event]")
+        assert "Warning: Agent `m0` stopped producing output for 95 seconds" in event
+        assert "Any file or step still in progress may be incomplete; verify the artifact." in event
+        assert event.count("watchdog") == 1
 
     @pytest.mark.asyncio
     async def test_a_lone_run_that_called_tools_carries_no_note(self):
@@ -255,5 +327,5 @@ class TestCompletionEventNote:
         (digest,) = await self._deliver([self._info("m0", 0, **wave), self._info("m1", 2, **wave)])
         assert digest.startswith("[Subagent batch completion event]")
         assert digest.count(NO_TOOL_CALLS_NOTE) == 1
-        assert f"⚠ Agent `m0` {NO_TOOL_CALLS_NOTE}" in digest
+        assert f"Warning: Agent `m0` {NO_TOOL_CALLS_NOTE}" in digest
         assert "Agent `m1`" not in digest

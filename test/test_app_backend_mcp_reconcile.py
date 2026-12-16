@@ -8,10 +8,13 @@ Fakes come from ``app_backend_helpers.py``.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from app_backend_helpers import _FakeHealthResp, _FakeProc, _probe_outcome
 
 from kiro_crew.apps.backend import AppProcess
+from kiro_crew.testing.wait import default_timeout
 
 
 def _reconcile_lock_held() -> bool:
@@ -34,8 +37,8 @@ def _reconcile_lock_held() -> bool:
 
     t = threading.Thread(target=_probe)
     t.start()
-    # flake-ok: joins a probe thread that only makes one non-blocking acquire; moved verbatim, tracked for a de-flake pass
-    t.join()
+    t.join(timeout=default_timeout())
+    assert not t.is_alive(), "the lock probe thread never finished its one non-blocking acquire"
     return result[0]
 
 
@@ -47,7 +50,6 @@ class TestHealthGatedMcpRegistration:
     a dead-URL entry (the kiro-cli outage shape)."""
 
     def _fast_health(self, bmod, monkeypatch):
-        # Make the loop iterate instantly.
         monkeypatch.setattr(bmod, "_HEALTH_CHECK_INTERVAL", 0)
         monkeypatch.setattr(bmod, "_HEALTH_CHECK_RETRIES", 3)
 
@@ -135,13 +137,10 @@ class TestHealthGatedMcpRegistration:
 
 
 class TestMcpReconcileHonoursRecordIdentity:
-    """A stale watcher must not move the SUCCESSOR's MCP entry (review finding).
+    """A stale watcher must not move the SUCCESSOR's MCP entry.
 
-    The MCP writers key on the app NAME, not on the record: `_deregister_mcp_servers`
-    removes every `<app>:` entry. So the identity guard has to stay effective through
-    the reconcile, not merely alongside the flag write — otherwise a demotion decided
-    about a retired record scrubs the live successor's servers, and a stale promotion
-    republishes the predecessor's dead port.
+    The MCP writers key on the app NAME (`_deregister_mcp_servers` removes every `<app>:`
+    entry), so the identity guard must hold through the reconcile itself.
     """
 
     @pytest.fixture
@@ -242,10 +241,10 @@ class TestMcpReconcileHonoursRecordIdentity:
 
 
 class TestFailedMcpReconcileIsRetried:
-    """A reconcile that did not land must be retried (review finding).
+    """A reconcile that did not land must be retried.
 
     The health FLAG moves whether or not mcp.json could be written. Gating the
-    reconcile on the health *transition* alone therefore stranded a failed write until
+    reconcile on the health *transition* alone would strand a failed write until
     the next transition — which, for a backend that then stays put, never comes: a dead
     URL kiro-cli dials on every session, or a live backend with no MCP entry at all.
     """
@@ -336,12 +335,12 @@ class TestFailedMcpReconcileIsRetried:
 
 
 class TestTerminalScrubIsRetriedUntilItLands:
-    """The exit path may not leave the dead URL behind (review finding).
+    """The exit path may not leave the dead URL behind.
 
     This is the one place where giving up is permanent: nothing revisits an exited
     backend, so a scrub that did not land stays unlanded and kiro-cli keeps dialing the
-    dead url every session. The retry the watch does elsewhere was useless here, because
-    the terminal path returned before it could run.
+    dead url every session. The terminal path must retry itself, because it returns
+    before the watch's own retry could run.
     """
 
     @pytest.fixture
@@ -435,7 +434,7 @@ class TestTerminalScrubIsRetriedUntilItLands:
 
 
 class TestTeardownParticipatesInTheReconcileSerialization:
-    """stop_app_backend takes the reconcile lock (review finding).
+    """stop_app_backend takes the reconcile lock.
 
     A watcher that had already passed its identity check could still be inside
     `_gate_mcp_registration` when the caller's `deregister_app` scrubs — its write would
@@ -478,8 +477,30 @@ class TestTeardownParticipatesInTheReconcileSerialization:
         assert held and held[0] is True, held
 
 
+def _require_recorded_spawn(monkeypatch):
+    """Turn the ``agent.apps_never_adopt_backend_listener`` opt-in on, config readable."""
+    from types import SimpleNamespace
+
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = SimpleNamespace(
+        agent=SimpleNamespace(apps_never_adopt_backend_listener=True),
+    )
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+
+
+def _capture_sel(monkeypatch) -> list[dict]:
+    """Collect the SEL rows the supervisor writes."""
+    import kiro_crew.apps.backend_runtime.supervision as supervision
+
+    rows: list[dict] = []
+    sink = SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
+    monkeypatch.setattr(supervision, "sel", lambda: sink)
+    return rows
+
+
 class TestAdoptedRecoveryRebindsOwnership:
-    """An adopted recovery must re-bind its owning PIDs (review finding).
+    """An adopted recovery must re-bind its owning PIDs.
 
     `adopted_pids` is what `stop_app_backend` signals and what uninstall acts behind. A
     recovery means the EXTERNAL supervisor put something back, possibly a different
@@ -554,6 +575,129 @@ class TestAdoptedRecoveryRebindsOwnership:
         assert ap.adopted_pids == [111]  # untouched, not silently half-updated
         assert bmod.get_app_backend_port("ad") is None
 
+    def test_a_listener_this_run_did_not_start_is_not_rebound_when_required(
+        self, monkeypatch, watched
+    ):
+        # With apps_never_adopt_backend_listener on: the adopted backend exited and a
+        # process this run did not start now answers the same port, so the sweep must
+        # neither bind nor promote it.
+        _require_recorded_spawn(monkeypatch)
+        events = _capture_sel(monkeypatch)
+        bmod, ap, probes = watched
+        monkeypatch.setattr(
+            bmod,
+            "_capture_adopted_owners",
+            lambda name, port, path: ([333], {333: "other"}),
+        )
+        probes.append(True)
+
+        bmod._watch_backend_health(ap, "/health")
+
+        assert ap.healthy is False
+        assert ap.adopted_pids == [111]
+        assert bmod.get_app_backend_port("ad") is None
+        assert [e["outcome"] for e in events] == ["refused_not_spawned_this_run"]
+        assert events[0]["operation"] == "app_backend_adopt"
+
+    @pytest.mark.parametrize(
+        ("setting", "outcome"), [(False, "adopted"), (True, "refused_not_spawned_this_run")]
+    )
+    def test_a_recovery_rebind_audits_one_row_whichever_way_it_decides(
+        self, monkeypatch, watched, setting, outcome
+    ):
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = SimpleNamespace(agent=SimpleNamespace(apps_never_adopt_backend_listener=setting))
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+        events = _capture_sel(monkeypatch)
+        bmod, ap, probes = watched
+        monkeypatch.setattr(
+            bmod, "_capture_adopted_owners", lambda name, port, path: ([333], {333: "other"})
+        )
+        probes.append(True)
+
+        bmod._watch_backend_health(ap, "/health")
+
+        assert [e["outcome"] for e in events] == [outcome]
+        assert events[0]["operation"] == "app_backend_adopt"
+
+    def test_the_ceiling_retry_rebinds_a_listener_this_run_did_not_start_so_it_can_be_stopped(
+        self, monkeypatch, watched
+    ):
+        # Attribution is for promotion only: a revoked backend must always be re-bindable.
+        _require_recorded_spawn(monkeypatch)
+        bmod, ap, _probes = watched
+        monkeypatch.setattr(
+            bmod, "_capture_adopted_owners", lambda name, port, path: ([333], {333: "other"})
+        )
+
+        assert bmod._rebind_adopted_owners(ap, "/health") is True
+        assert ap.adopted_pids == [333]
+        ap.adopted_pids = [111]
+        assert bmod._rebind_adopted_owners(ap, "/health", require_attribution=True) is False
+        assert ap.adopted_pids == [111]
+
+    def test_a_config_that_fails_to_load_adopts_as_when_the_setting_is_off(
+        self, monkeypatch, watched, caplog
+    ):
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        bmod, ap, _probes = watched
+
+        def _load(cls, *a, **k):
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(_load))
+        with caplog.at_level("WARNING"):
+            assert bmod._adoption_allowed() is True
+        assert any("adopting, as when the setting is off" in r.message for r in caplog.records)
+
+    def test_a_true_setting_in_a_readable_config_survives_an_invalid_overlay(
+        self, tmp_path, watched
+    ):
+        import json
+        from unittest.mock import patch
+
+        bmod, ap, _probes = watched
+        config_dir = tmp_path / ".kirocrew"
+        config_dir.mkdir()
+        (config_dir / "config.json").write_text(
+            json.dumps({"agent": {"apps_never_adopt_backend_listener": True}})
+        )
+        (config_dir / "config.local.json").write_text("not valid json {{{")
+        with patch("kiro_crew.config.loader.config_dir", return_value=config_dir):
+            assert bmod._adoption_allowed() is False
+
+    def test_a_repaired_agent_section_with_the_setting_on_refuses_adoption(self, watched):
+        # A malformed agent section stays in the process-wide degraded set after the file is
+        # repaired; the setting must still be read from the load that parsed it.
+        import unittest.mock
+
+        from config_loader_helpers import _load_from_dict
+
+        bmod, ap, _probes = watched
+        broken = _load_from_dict({"agent": "oops"})
+        assert "agent" in broken.degraded_sections
+        repaired = _load_from_dict({"agent": {"apps_never_adopt_backend_listener": True}})
+        assert "agent" in repaired.degraded_sections
+        with unittest.mock.patch(
+            "kiro_crew.config.loader.KiroCrewConfig.load", return_value=repaired
+        ):
+            assert bmod._adoption_allowed() is False
+
+    @pytest.mark.parametrize("setting", [False, True])
+    def test_the_setting_alone_decides_whether_a_listener_may_be_adopted(
+        self, monkeypatch, watched, setting
+    ):
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        bmod, ap, _probes = watched
+        cfg = SimpleNamespace(
+            agent=SimpleNamespace(apps_never_adopt_backend_listener=setting),
+        )
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+        assert bmod._adoption_allowed() is (not setting)
+
     def test_a_spawned_backend_does_not_pay_the_recapture(self, monkeypatch, watched):
         # Only the adopted shape has external ownership to re-bind; a spawned backend
         # holds its own Popen and must not take this path.
@@ -574,11 +718,11 @@ class TestAdoptedRecoveryRebindsOwnership:
 
 
 class TestUnknownMcpStateStillGetsScrubbed:
-    """`mcp_healthy` is tri-state; only False means confirmed-scrubbed (review finding).
+    """`mcp_healthy` is tri-state; only False means confirmed-scrubbed.
 
     A startup reconcile that failed leaves `healthy=True, mcp_healthy=None` — the entry
     may well be on disk, and None records only that we never confirmed a write. Treating
-    that as "nothing was ever registered" abandoned precisely the entry most in need of
+    that as "nothing was ever registered" would abandon precisely the entry most in need of
     removal, one sweep after the process exited.
     """
 
@@ -655,13 +799,11 @@ class TestUnknownMcpStateStillGetsScrubbed:
 
 
 class TestScrubAlsoRefreshesMaterializedAgents:
-    """Removing a server from the global map is only half the removal (review finding).
+    """Removing a server from the global map is only half the removal.
 
-    An app's materialized agent JSONs COPY the server's launch spec, and the agent config
-    is what kiro-cli actually loads — so scrubbing `mcp.json` alone leaves the agents
-    still naming the dead url. The refresh goes through `bridges.refresh_app_agents`,
-    which already carries the guards this path must honour: a `resources="app"` app
-    publishes its own agents, and a denied app's are scrubbed rather than rewritten.
+    Agent JSONs copy the launch spec and are what kiro-cli loads, so they are refreshed
+    through `bridges.refresh_app_agents`, which carries the `resources="app"` and denial
+    guards.
     """
 
     def test_an_unhealthy_reconcile_refreshes_the_apps_agents(self, monkeypatch):
@@ -744,12 +886,12 @@ class TestScrubAlsoRefreshesMaterializedAgents:
 
 
 class TestRegistrationReportsAgentIoFailuresToo:
-    """The healthy branch owes the same guarantee as the scrub (review finding).
+    """The healthy branch owes the same guarantee as the scrub.
 
     Both directions write the agent JSONs, and both let `mcp_healthy` advance on success.
     Reporting a failed agent write as landed on RECOVERY strands the app's agent without
-    its MCP tools exactly as reporting one on demotion stranded the dead url — the same
-    defect, mirrored, and fixing only one half was an oversight rather than a decision.
+    its MCP tools exactly as reporting one on demotion strands the dead url — the same
+    defect, mirrored.
     """
 
     def test_a_failed_agent_write_on_recovery_is_unlanded(self, monkeypatch):

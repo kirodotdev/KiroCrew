@@ -8,7 +8,7 @@ Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_dismissed_hydrated``, ``_dismissed_source_links``, ``_dismissed_txn_depth``,
 ``_dismissed_txn_pending``, ``_projection``, ``_source_links_cache``,
-``_source_links_revision``.
+``_source_links_off_hydrated``, ``_source_links_revision``, ``source_links_off``.
 
 Instance fields of ``DashboardState`` this module reads and writes:
 
@@ -235,10 +235,12 @@ def _project_source_links(
 # link. Kept in step with ws_event_scope._SOURCE_LINK_STATUS_KEYS (the app-token
 # strip) and the frontend SidebarSourceLink type; a field absent here is never
 # emitted, so widening the cache cannot leak a new field into any frame.
-_CHIP_STATUS_KEYS = ("ci", "state", "mergeable", "mergeStateStatus")
+_CHIP_STATUS_KEYS = ("ci", "ciPending", "state", "mergeable", "mergeStateStatus")
 
 
-_NON_DURABLE_SOURCE_LINK_ROLES = frozenset({"chunk", "done", "streaming", "queued", "permission"})
+_NON_DURABLE_SOURCE_LINK_ROLES = frozenset(
+    {"chunk", "done", "streaming", "queued", "permission", "elicitation"}
+)
 
 
 def init_source_links_fields(self: _ChatSlot) -> None:
@@ -283,11 +285,33 @@ def init_source_links_fields(self: _ChatSlot) -> None:
     # showing a chip disk still records. Cleared for the key when the
     # transaction commits (durable) or rolls back (removed from the set).
     self._dismissed_txn_pending = set()
+    # The user's per-session switch from the session menu: while True this
+    # session serializes no chips and feeds no chip URL to the status refresh,
+    # whatever the transcript mentions, exactly as the global
+    # ``dashboard.session_card_source_links`` switch does for every session.
+    # Durable like ``muted``; never set by an agent.
+    self.source_links_off = False
+    # False marks a slot re-bound to a transcript whose line it has not read
+    # back yet (the cron, channel and workflow binders): its saves then write
+    # the stored ``source_links_off`` back instead of this slot's default, so a
+    # stored True survives until a readable read restores it.
+    self._source_links_off_hydrated = True
 
 
 def invalidate_source_links(self: _ChatSlot) -> None:
     """Mark cached sidebar PR/MR/issue links stale after message-content mutation."""
     self._source_links_revision += 1
+
+
+def _dismissed_identity_keys(self: _ChatSlot) -> set[str]:
+    """This slot's dismissed keys, each folded the way ``SourceRef.identity`` is.
+
+    A key restored from disk can name a GitHub object in a mixed-case spelling;
+    folded, it matches the identity the derivation and the unlink route use.
+    """
+    from kiro_crew.dashboard.source_providers.contract import canonical_source_identity_key
+
+    return {canonical_source_identity_key(key) for key in self._dismissed_source_links}
 
 
 def dismiss_source_link(self: _ChatSlot, identity_key: str) -> bool:
@@ -301,7 +325,7 @@ def dismiss_source_link(self: _ChatSlot, identity_key: str) -> bool:
     a pull request. Returns ``True`` when the key was newly added, ``False``
     when it was already dismissed (an idempotent repeat).
     """
-    if identity_key in self._dismissed_source_links:
+    if identity_key in _dismissed_identity_keys(self):
         return False
     if len(self._dismissed_source_links) >= _MAX_DISMISSED_SOURCE_LINKS:
         # At the named ceiling: refuse to grow the retained set (and the
@@ -393,12 +417,15 @@ def _summary_source_links(self: _ChatSlot) -> list[dict]:
     # under a per-call parse budget, and paying for a payload nothing renders
     # is the cost this switch exists to remove. The getter is a cache-only
     # snapshot lookup -- it never touches config, which is what makes it safe
-    # to call from this synchronous per-slot path on the event loop.
+    # to call from this synchronous per-slot path on the event loop. The
+    # session's own switch is read the same way, off the slot.
     from kiro_crew.dashboard.handlers.source_providers import (
         session_card_source_links_enabled,
     )
 
-    return self._pr_source_links() if session_card_source_links_enabled() else []
+    if self.source_links_off or not session_card_source_links_enabled():
+        return []
+    return self._pr_source_links()
 
 
 def source_links_view(
@@ -451,7 +478,14 @@ def source_link_urls(self: DashboardState) -> list[str]:
 
 
 def _slot_chip_urls(slot: _ChatSlot) -> list[str]:
-    """The PR/MR chip URLs one slot serializes (sidebar budget, no issues)."""
+    """The PR/MR chip URLs one slot serializes (sidebar budget, no issues).
+
+    Empty while the session's own chips are off. Every status-refresh feed
+    (the periodic round, its idle tier and the turn boundary) reads a slot's
+    URLs through here, so that session spends no provider call on them.
+    """
+    if slot.source_links_off:
+        return []
     return [
         link["url"]
         for link in _budgeted_source_links(slot._pr_source_links())
@@ -569,26 +603,35 @@ def refresh_slot_source_status(self: DashboardState, key: str) -> None:
         return
     try:
         urls = self.source_link_urls_for_slot(key)
-        if not urls:
-            return
-        from kiro_crew.dashboard.handlers.source_providers import (
-            request_check_refresh_now,
-            schedule_visibility_refresh,
-        )
-
-        request_check_refresh_now(urls, self.push_slots_update)
-        # force=True: the status read above bypasses the TTL, so visibility
-        # MUST be revalidated in lockstep — otherwise fresh (now-private)
-        # status could be projected against a still-cached-public visibility
-        # entry, leaking private status to a non-owner. Runs
-        # AFTER the status schedule: both are fire-and-forget schedulers, and
-        # ordering the status call first preserves the turn-boundary contract
-        # while the downstream render gate (`_project_source_links` ->
-        # is_repo_public) is what actually withholds status until visibility
-        # reconfirms.
-        schedule_visibility_refresh(urls, self.push_slots_update, force=True)
+        if urls:
+            self.refresh_source_status_now(urls)
     except Exception:
         logger.debug("turn-boundary source status refresh failed", exc_info=True)
+
+
+def refresh_source_status_now(self: DashboardState, urls: list[str]) -> list[str]:
+    """Force a PR/MR status read for these chip URLs, past the chip TTL.
+
+    The one forced path, shared by the turn boundary and the owner's
+    "refresh link status" request. Returns the URLs expected to change shortly.
+    """
+    from kiro_crew.dashboard.handlers.source_providers import (
+        request_check_refresh_now,
+        schedule_visibility_refresh,
+    )
+
+    refreshing = request_check_refresh_now(urls, self.push_slots_update)
+    # force=True: the status read above bypasses the TTL, so visibility
+    # MUST be revalidated in lockstep — otherwise fresh (now-private)
+    # status could be projected against a still-cached-public visibility
+    # entry, leaking private status to a non-owner. Runs
+    # AFTER the status schedule: both are fire-and-forget schedulers, and
+    # ordering the status call first preserves the turn-boundary contract
+    # while the downstream render gate (`_project_source_links` ->
+    # is_repo_public) is what actually withholds status until visibility
+    # reconfirms.
+    schedule_visibility_refresh(urls, self.push_slots_update, force=True)
+    return refreshing
 
 
 def _cached_check_status(url: str) -> dict | None:

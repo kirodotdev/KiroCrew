@@ -1,31 +1,23 @@
 """Typed Jev questions and answers.
 
-Three question types, matching the provider's three: ``Choice`` picks one of the
+Four question types, matching the provider's own: ``Choice`` picks one of the
 declared options, ``Noul`` asks a yes/no question and gets back the probability
-of yes, and ``Score`` rates the state along an ordered list of levels and gets
-back a probability-weighted level. The gate checks every answer's identifier and
+of yes, ``Score`` rates the state along an ordered list of levels and gets
+back a probability-weighted level, and ``Box`` locates one thing on an image the
+request carries. The gate checks every answer's identifier and
 its type's own domain before a response is consumed. Probability metadata is not
 a guarantee of correctness or a selection threshold.
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Union
 
-#: The one shape a provider model id may take on the wire. ``provider.model``
-#: lives in the agent-writable ``config.json`` and ``_to_wire`` sends it verbatim,
-#: so without a bound it is a channel for anything an agent can write into that
-#: file -- a credential it read, a message it wants to exfiltrate. A model id is a
-#: short word of letters, digits, dots, dashes and underscores; nothing else is
-#: sent, and the gate scrubs the word like the rest of the request besides.
-MODEL_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
-
-
-def is_model_id(value: object) -> bool:
-    """Whether *value* is a string :data:`MODEL_ID_RE` accepts."""
-    return isinstance(value, str) and MODEL_ID_RE.fullmatch(value) is not None
+# The one shape a provider model id may take on the wire, and its check. They live
+# in a leaf module so that boot can hold an edition's entry to the same rule without
+# loading this package (``decision_models.validate_registry``).
+from kiro_crew.decision_model_id import MODEL_ID_RE, is_model_id  # noqa: F401
 
 
 @dataclass
@@ -82,7 +74,39 @@ class Score:
     levels: list[str] = field(default_factory=list)
 
 
-Question = Union[Choice, Noul, Score]
+@dataclass
+class Box:
+    """Locate one thing on an image the request carries. Image-only.
+
+    The answer's ``value`` is ``{"left", "top", "right", "bottom"}``, each a
+    fraction 0..1 of the image's width or height with ``left < right`` and
+    ``top < bottom``; ``p`` is the provider's confidence. A Box always travels with
+    a Noul that asks whether the thing is there at all, because a box is drawn
+    even when it is not.
+    """
+
+    id: str
+    prompt: str
+
+
+Question = Union[Choice, Noul, Score, Box]
+
+#: Image formats a request may carry, and the largest one image may be.
+IMAGE_FORMATS = frozenset({"png", "jpeg"})
+IMAGE_MAX_BYTES = 16 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class ImageAsset:
+    """One image a request carries, referenced from the state by its asset id.
+
+    Images cannot be scrubbed like text, so the gate sends one only for a request
+    whose caller named an image scope the owner granted, and only to a provider
+    whose registry entry declares ``image`` support.
+    """
+
+    data: bytes
+    format: str = "png"
 
 
 def question_texts(question: object) -> list[str]:

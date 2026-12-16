@@ -37,7 +37,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.dashboard.conditional_get import conditional_response, weak_content_etag
 from kiro_crew.dashboard.theme_validate import (
     _THEME_ASSET_CSP,
@@ -65,6 +65,7 @@ from kiro_crew.dashboard.theme_validate import (
     _validate_theme_data,
     _validate_theme_dir,
 )
+from kiro_crew.dashboard.theme_zip import THEME_ZIP_MAX_UPLOAD_BYTES, extract_theme_zip
 from kiro_crew.executors import discovery_executor
 from kiro_crew.hooks import (
     FileTooLargeError,
@@ -86,14 +87,44 @@ from kiro_crew.sandbox import (
     sandboxed_spawn_argv,
 )
 from kiro_crew.security import (
-    is_sensitive_path,
+    is_sensitive_canonical_path,
     redact_and_truncate,
 )
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
 
 _THEME_GIT_SANDBOX_UNAVAILABLE = "theme install sandbox is unavailable on this server"
+
+
+def _read_listed_theme(path: Path, slug: str) -> Any:
+    """Parse one theme file for the list, or ``None`` to skip it.
+
+    On Windows a read that lands while a save or reinstall replaces the file
+    fails with ``PermissionError`` (a sharing violation). That is a valid theme
+    mid-write, not a corrupt one, so the read retries through
+    :func:`read_bytes_with_retry` (the list already runs off-loop). A file still
+    locked after that budget is skipped with a WARNING naming the slug. A
+    missing, undecodable or unparseable file keeps the silent skip.
+    """
+    try:
+        return loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
+    except PermissionError:
+        logger.warning("theme %r left out of the list: %s could not be read", slug, path.name)
+        return None
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        return None
+
+
+def _created_key(theme: dict[str, Any]) -> str:
+    """Sort key for the list: ``created_at`` when it is a non-empty string, else last.
+
+    The value is read as written from a file a person can edit, so a number, a
+    ``null``, a list or an object must sort like a missing stamp, not raise.
+    """
+    created = theme.get("created_at")
+    return created if isinstance(created, str) and created else "9999"
 
 
 def _list_themes_sync() -> list[dict[str, Any]]:
@@ -102,32 +133,32 @@ def _list_themes_sync() -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     if themes_path.is_dir():
         for f in themes_path.glob("*.json"):
-            try:
-                data = json.loads(f.read_text(encoding="utf-8"))
-                result.append(
-                    {
-                        "slug": f.stem,
-                        "name": data.get("name", f.stem),
-                        "emoji": data.get("emoji", "🎨"),
-                        "created_at": data.get("created_at", ""),
-                    }
-                )
-            except (json.JSONDecodeError, OSError):
+            data = _read_listed_theme(f, f.stem)
+            # Valid JSON that is not an object (a list, a number) is skipped
+            # like a corrupt file, so one bad file never fails the whole list.
+            if not isinstance(data, dict):
                 continue
+            result.append(
+                {
+                    "slug": f.stem,
+                    "name": data.get("name", f.stem),
+                    "emoji": data.get("emoji", "🎨"),
+                    "created_at": data.get("created_at", ""),
+                }
+            )
         # Installed themes are directories (<slug>/) carrying a theme.json.
         # Dot-prefixed dirs are transient install staging/backup snapshots
         # (.install-staging-*, .<slug>.old-*) — never valid slugs, never listed.
         for d in sorted(
             p
             for p in themes_path.iterdir()
-            if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")
+            if p.is_dir() and not is_link_or_junction(p) and not p.name.startswith(".")
         ):
             mpath = d / "theme.json"
             if not mpath.is_file():
                 continue
-            try:
-                m = json.loads(mpath.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
+            m = _read_listed_theme(mpath, d.name)
+            if not isinstance(m, dict):
                 continue
             result.append(
                 {
@@ -140,8 +171,19 @@ def _list_themes_sync() -> list[dict[str, Any]]:
                 }
             )
     # Sort by created_at (oldest first), falling back to name
-    result.sort(key=lambda t: t.get("created_at") or "9999")
+    result.sort(key=_created_key)
     return result
+
+
+async def _theme_write_refusal(request: web.Request, operation: str) -> web.Response | None:
+    """The owner gate for a theme write: the owner or a teammate, never another session.
+
+    Reads and asset serving stay open, since every dashboard renders a theme.
+    Imported in the body: ``_shared`` reaches back into sibling handler modules.
+    """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    return await require_owner_for_dashboard_caller(request, operation)
 
 
 async def api_themes(request: web.Request) -> web.Response:
@@ -154,10 +196,13 @@ async def api_themes(request: web.Request) -> web.Response:
 
 async def api_themes_create(request: web.Request) -> web.Response:
     """POST /api/themes — create a new custom theme."""
+    denied = await _theme_write_refusal(request, "themes.create")
+    if denied is not None:
+        return denied
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
 
     err = _validate_theme_data(body)
     if err:
@@ -216,7 +261,10 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     """Resolve a user-supplied local folder path to an existing directory."""
     if not isinstance(path_str, str) or not path_str.strip():
         return None, "local 'path' is required"
-    p = Path(path_str).expanduser()
+    try:
+        p = Path(path_str).expanduser()
+    except ValueError:  # a NUL byte or a lone surrogate in the path
+        return None, f"not a directory: {path_str}"
     # EVERY filesystem call below is too late for these two, so both are screened
     # first. `expanduser` only reads the environment and touches nothing.
     #
@@ -241,7 +289,7 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
         # connection this screen exists to prevent. Windows-only on purpose:
         # the harm here is that the PROBE is the attack, which is a UNC
         # property. On POSIX, stat-ing through a symlink is harmless and the
-        # real guard is `is_sensitive_path` on the RESOLVED path below -- so
+        # real guard is the sensitive-path gate on the RESOLVED path below -- so
         # gating this keeps macOS installs from `/tmp` and `/var` (symlinks to
         # `/private/*`) working, which an unconditional walk would refuse.
         # The shared screen rewrites a local linked prefix to its vetted target
@@ -265,8 +313,9 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     # path expression", agents.py). Block credential / trust-root locations at
     # the source so a theme install can never read them — defense-in-depth on
     # top of the downstream allowlist, which already drops non-theme files.
-    # Same guard used for the other user-path surfaces in this module.
-    if is_sensitive_path(str(resolved)):
+    # The canonical gate, as this runs on the discovery pool on a path it just
+    # resolved: a resolver stall cooldown cannot refuse a healthy folder.
+    if is_sensitive_canonical_path(str(resolved)):
         return None, "local path is not an allowed location"
     return resolved, None
 
@@ -376,7 +425,7 @@ def _copy_installed_theme(src: Path, dst: Path) -> None:
                 raise ValueError(
                     f"theme exceeds the maximum install size ({budget} bytes) at: {rel}"
                 )
-            data = safe_read_file_bytes_nolink(spath, within_root=src_root)
+            data = safe_read_file_bytes_nolink(spath, within_root=src_root, canonical_gate=True)
             if data is None:
                 raise ValueError(f"refusing to install unreadable/unsafe file: {rel}")
             # Post-read bound: the file may have been swapped for a bigger
@@ -508,7 +557,7 @@ def _installed_theme_identity(slug: str) -> str | None:
     if raw is None:
         return None
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = loads_user_json(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
     if not isinstance(data, dict):
@@ -791,14 +840,8 @@ def _audit_theme_install_governance(
         pass
 
 
-async def api_themes_install(request: web.Request) -> web.Response:
-    """POST /api/themes/install — install a Level-0 theme directory.
-
-    Body: ``{"source": {"type": "local", "path": "..."}}`` or
-    ``{"source": {"type": "github", "url": "https://github.com/..."}}``.
-    Fetch/move -> validate (data + structure) -> register as
-    ``_themes_dir()/<slug>/``.
-    """
+def _theme_install_admission() -> web.Response | None:
+    """The governance refusal for a theme install, or ``None`` when permitted."""
     # Governance admission gate: installing a pack ingests third-party content
     # (local move or server-side git clone) and serves sandboxed JS into the
     # dashboard, so an enterprise POLICY must be able to ban it wholesale
@@ -826,11 +869,41 @@ async def api_themes_install(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "theme installation blocked (governance unavailable)"}, status=403
         )
+    return None
+
+
+def _install_response(
+    theme: dict[str, Any] | None, err: str | None, status: int, code: str | None = None
+) -> web.Response:
+    if err or theme is None:
+        payload = {"error": err or "install failed"}
+        if err == _THEME_GIT_SANDBOX_UNAVAILABLE:
+            payload["code"] = "theme_install_sandbox_unavailable"
+        elif code:
+            payload["code"] = code
+        return web.json_response(payload, status=status)
+    return web.json_response({"ok": True, "slug": theme["slug"], "theme": theme})
+
+
+async def api_themes_install(request: web.Request) -> web.Response:
+    """POST /api/themes/install — install a Level-0 theme directory.
+
+    Body: ``{"source": {"type": "local", "path": "..."}}`` or
+    ``{"source": {"type": "github", "url": "https://github.com/..."}}``.
+    Fetch/move -> validate (data + structure) -> register as
+    ``_themes_dir()/<slug>/``.
+    """
+    denied = await _theme_write_refusal(request, "themes.install")
+    if denied is not None:
+        return denied
+    refused = _theme_install_admission()
+    if refused is not None:
+        return refused
 
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     source = body.get("source") if isinstance(body, dict) else None
     if not isinstance(source, dict):
         return web.json_response({"error": "missing 'source' object"}, status=400)
@@ -843,17 +916,69 @@ async def api_themes_install(request: web.Request) -> web.Response:
     theme, err, status = await asyncio.get_running_loop().run_in_executor(
         discovery_executor(), _do_install, stype, source
     )
-    if err or theme is None:
-        payload = {"error": err or "install failed"}
-        if err == _THEME_GIT_SANDBOX_UNAVAILABLE:
-            payload["code"] = "theme_install_sandbox_unavailable"
-        return web.json_response(payload, status=status)
+    return _install_response(theme, err, status)
 
-    return web.json_response({"ok": True, "slug": theme["slug"], "theme": theme})
+
+def _do_install_zip(
+    data: bytes,
+) -> tuple[dict[str, Any] | None, str | None, int, str | None]:
+    """Unpack an uploaded archive privately, then run the local install on it.
+
+    The fourth element is the error ``code`` for an archive the unpacker refused.
+    """
+    tmp_root = Path(tempfile.mkdtemp(prefix="theme-zip-"))
+    try:
+        unpacked = tmp_root / "pack"
+        unpacked.mkdir()
+        try:
+            root = extract_theme_zip(data, unpacked)
+        except ValueError as exc:
+            return None, str(exc), 400, "theme_zip_invalid"
+        theme, err, status = _do_install("local", {"path": str(root)})
+        return theme, err, status, None
+    finally:
+        rmtree_force(tmp_root)
+
+
+async def api_themes_install_zip(request: web.Request) -> web.Response:
+    """POST /api/themes/install-zip — install a theme from an uploaded ``.zip``.
+
+    The body is the archive itself (``Content-Type: application/zip``). This is
+    the install path for a browser that is not on the gateway host, which the
+    folder-path source cannot serve. The archive is unpacked into a private
+    temporary directory and installed through the same stage -> validate ->
+    promote pipeline as a local folder.
+    """
+    denied = await _theme_write_refusal(request, "themes.install_zip")
+    if denied is not None:
+        return denied
+    refused = _theme_install_admission()
+    if refused is not None:
+        return refused
+    from kiro_crew.dashboard.handlers._shared import read_capped_body
+
+    data = await read_capped_body(request, THEME_ZIP_MAX_UPLOAD_BYTES)
+    if data is None:
+        return web.json_response(
+            {"error": "the theme archive is too large", "code": "theme_zip_too_large"},
+            status=413,
+        )
+    if not data:
+        return web.json_response(
+            {"error": "no theme archive was uploaded", "code": "theme_zip_empty"}, status=400
+        )
+    theme, err, status, code = await asyncio.get_running_loop().run_in_executor(
+        discovery_executor(), _do_install_zip, data
+    )
+    return _install_response(theme, err, status, code)
 
 
 async def api_theme_detail(request: web.Request) -> web.Response:
     """GET/PUT/DELETE /api/themes/{slug} — get, update, or delete a custom theme."""
+    if request.method not in ("GET", "HEAD"):
+        denied = await _theme_write_refusal(request, f"themes.{request.method.lower()}")
+        if denied is not None:
+            return denied
     slug = request.match_info["slug"]
     # Sanitize slug to prevent path traversal
     safe_slug = re.sub(r"[^a-z0-9\-]", "", slug)
@@ -892,12 +1017,26 @@ async def api_theme_detail(request: web.Request) -> web.Response:
             # Acquire the per-slug install lock (same key _do_install stages/swaps
             # under) so we never rmtree mid-reinstall and race its stage→rename;
             # re-check is_dir() under the lock in case a reinstall just replaced it.
-            def _locked_remove() -> None:
+            # ``rmtree_force`` answers whether the folder is gone: a file another
+            # process holds open (a Windows lock) can survive it, and a partly
+            # removed pack reports an error instead of a false success that
+            # later lists as an invalid installed theme.
+            def _locked_remove() -> bool:
                 with _theme_install_lock(safe_slug):
-                    if dir_target.is_dir():
-                        shutil.rmtree(dir_target, ignore_errors=True)
+                    if not dir_target.is_dir():
+                        return True
+                    return rmtree_force(dir_target)
 
-            await loop.run_in_executor(discovery_executor(), _locked_remove)
+            removed = await loop.run_in_executor(discovery_executor(), _locked_remove)
+            if not removed:
+                return web.json_response(
+                    {
+                        "error": "the theme folder could not be fully removed; "
+                        "close any program using its files and try again",
+                        "code": "theme_delete_incomplete",
+                    },
+                    status=500,
+                )
             return web.json_response({"ok": True})
         return web.json_response({"error": "not found"}, status=404)
 
@@ -912,7 +1051,7 @@ async def api_theme_detail(request: web.Request) -> web.Response:
         try:
             body = await request.json()
         except Exception:
-            return web.json_response({"error": "invalid JSON"}, status=400)
+            return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
         err = _validate_theme_data(body)
         if err:
             return web.json_response({"error": err}, status=400)
@@ -928,8 +1067,10 @@ async def api_theme_detail(request: web.Request) -> web.Response:
         def _update_locked() -> dict:
             with _theme_install_lock(safe_slug):
                 try:
-                    existing = json.loads(target.read_text("utf-8"))
-                except (json.JSONDecodeError, OSError):
+                    existing = loads_user_json(target.read_text("utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+                    existing = {}
+                if not isinstance(existing, dict):
                     existing = {}
                 td = {
                     "name": name,
@@ -955,8 +1096,8 @@ async def api_theme_detail(request: web.Request) -> web.Response:
             raw = await loop.run_in_executor(
                 discovery_executor(), target.read_text, "utf-8"
             )
-            data = json.loads(raw)
-        except (json.JSONDecodeError, OSError):
+            data = loads_user_json(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
             return web.json_response({"error": "failed to read theme"}, status=500)
         return web.json_response(data)
     if dir_is_dir:

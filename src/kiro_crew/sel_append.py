@@ -12,7 +12,7 @@ and a patch of the method on the class or on an instance reaches every caller. M
 names this code reads are patched through ``kiro_crew.sel``, which reaches every member
 of the family that binds them (``kiro_crew._facade_mirror``).
 
-Instance fields written: ``_last_hash``, ``_live_seen``.
+Instance fields written: ``_last_hash``, ``_live_seen``, ``_tip_unknown``.
 
 Instance fields read: ``_path``.
 """
@@ -27,6 +27,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew import platform_compat
+from kiro_crew.atomic_write import _write_all, text_bytes
 from kiro_crew.sel_chain_lock import _on_event_loop
 
 if TYPE_CHECKING:
@@ -40,9 +42,7 @@ class _ChainTipBeyondBound(OSError):
     """The chain tip lies past a bounded tail read.
 
     An OSError subclass so the append path's existing fail-closed handling
-    covers it, but a distinct type so _read_last_hash's fail-soft ``except
-    OSError`` (which exists for genuine read errors and returns "") cannot
-    swallow it and hand back a genesis tip.
+    covers it, like any other tip read that fails.
     """
 
 
@@ -114,6 +114,22 @@ def _live_log_moved_on(previous: tuple[int, int, int], current: tuple[int, int, 
     return prev_size != cur_size
 
 
+def _live_log_replaced(previous: tuple[int, int, int], current: tuple[int, int, int]) -> bool:
+    """Whether a move :func:`_live_log_moved_on` reports was a replacement, not an append.
+
+    It only picks a log line. Every process sharing the data home appends to this
+    log, so a foreign append is the routine case and is not logged. A replaced file
+    (a new inode, or a smaller size: the log is append-only) is what a rotation
+    leaves, and is logged. shortcut: where the filesystem reports inode 0, a
+    replacement that already grew past ``previous`` reads as an append.
+    """
+    prev_dev, prev_ino, prev_size = previous
+    cur_dev, cur_ino, cur_size = current
+    if prev_ino and cur_ino and (prev_ino, prev_dev) != (cur_ino, cur_dev):
+        return True
+    return cur_size < prev_size
+
+
 def _identity_changed(expect: tuple[int, int, int], actual: os.stat_result) -> bool:
     """Whether an opened fd has diverged from the file+position *expect* describes.
 
@@ -159,6 +175,8 @@ def _append_chained_locked(self: SecurityEventLog, events: list[SecurityEvent]) 
     to audit, and the background writer treats it exactly as it already treats
     a full disk.
     """
+    if self._tip_unknown:
+        self._reanchor_now()  # construction could not read the tip; raises if it still cannot
     for attempt in range(_APPEND_RETRIES + 1):
         prev_last_hash = self._last_hash
         lines = self._chain_locked(events)
@@ -171,12 +189,17 @@ def _append_chained_locked(self: SecurityEventLog, events: list[SecurityEvent]) 
             # re-anchor UNCONDITIONALLY -- the question the predicate would ask
             # has already been answered by the collision itself.
             self._last_hash = prev_last_hash
-            logger.info(
-                "SEL live log moved on mid-append; re-chaining this batch (attempt %d of %d)",
-                attempt + 1,
-                _APPEND_RETRIES + 1,
-            )
+            seen = self._live_seen
             self._reanchor_now()
+            current = self._live_seen
+            # A sibling's append between our chaining and our open is routine;
+            # only a replaced file earns the line (see _live_log_replaced).
+            if seen is None or current is None or _live_log_replaced(seen, current):
+                logger.info(
+                    "SEL live log moved on mid-append; re-chaining this batch (attempt %d of %d)",
+                    attempt + 1,
+                    _APPEND_RETRIES + 1,
+                )
         except OSError:
             self._last_hash = prev_last_hash  # nothing persisted — roll back
             raise
@@ -230,11 +253,35 @@ def _append_lines_locked(
     # from reading the security audit log.
     fd = os.open(
         self._path,
-        os.O_CREAT | os.O_APPEND | os.O_WRONLY,
+        # O_BINARY: the bytes below already carry os.linesep (text_bytes).
+        os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, "O_BINARY", 0),
         0o600,
     )
-    with os.fdopen(fd, "a", encoding="utf-8") as f:
-        actual = os.fstat(f.fileno())
+    # Owner-only before any byte is written, re-asserted on every append so a log
+    # that pre-existed with a wider mode or DACL is repaired too. Calling-thread
+    # rule of ``write_config_atomically``: on the event loop on Windows a
+    # non-local volume skips the DACL, as the write would stall on SMB.
+    lock_down = True
+    if not platform_compat.IS_POSIX and _on_event_loop():
+        try:
+            lock_down = platform_compat.windows_acl.volume_is_local(self._path)
+        except Exception:  # noqa: BLE001 - an unknown volume is not a local one
+            lock_down = False
+        if not lock_down:
+            logger.warning(
+                "SEL audit log %s is on a non-local volume and this append ran on "
+                "the event loop, so the owner-only DACL was skipped",
+                self._path,
+            )
+    if lock_down:
+        try:
+            platform_compat.restrict_to_owner(self._path)
+        except OSError:
+            logger.warning(
+                "SECURITY: Failed to make SEL audit log %s owner-only", self._path, exc_info=True
+            )
+    try:
+        actual = os.fstat(fd)
         if expect is not None and _identity_changed(expect, actual):
             raise _LiveLogReplaced("live log was replaced between chaining and appending")
         # If a crash mid-append left a truncated tail line WITHOUT a
@@ -249,34 +296,38 @@ def _append_lines_locked(
         # truncate the corrupt fragment: the SEL log is append-only
         # forensic evidence, and the fragment is preserved as its
         # own (skipped) line.
+        text = "".join(lines)
         if self._ends_without_newline():
-            f.write("\n")
-        f.write("".join(lines))
-        f.flush()
+            text = "\n" + text
+        # A full disk keeps the bytes a failed write already accepted, and the
+        # caller reports the batch as failed (critical deny / best-effort drop).
+        # Left in place, that fragment is an unparseable line that makes every
+        # later ``security verify`` answer COMPROMISED for a cause that is not
+        # tampering. So take back exactly the bytes THIS call wrote: ``size`` is
+        # read after the fd is open, so a fragment a crash left before this
+        # append is kept. The truncate is safe because the caller holds the
+        # cross-process chain lock, so no sibling appended after ``size``. The
+        # bytes are the ones the text-mode open this replaced wrote (UTF-8,
+        # ``\n`` as ``os.linesep``); raw ``os.write`` avoids a buffered wrapper
+        # whose close retries a failed flush after we would have truncated.
+        size = actual.st_size
+        try:
+            _write_all(fd, text_bytes(text), self._path)
+        except BaseException:
+            try:
+                os.ftruncate(fd, size)
+            except OSError:
+                logger.warning(
+                    "SEL could not take back a failed append to %s", self._path, exc_info=True
+                )
+            raise
         # Record what we wrote to from the FD, not the path: if a rotation
         # renames the path immediately after this write, the file we actually
         # appended to is the one we must remember, so the NEXT append's guard
         # can see that it has moved on.
-        written = os.fstat(f.fileno())
-    # Ensure permissions are correct even if file pre-existed with
-    # wrong mode (e.g. created by an older version). POSIX repair only,
-    # deliberately still NOT ``platform_compat.restrict_to_owner``: on POSIX
-    # that helper IS this exact call, so a swap would add only the Windows
-    # owner-only DACL — and this append path can run inline on a caller's
-    # thread that may be the asyncio event loop (the ``critical=True``
-    # audit-or-deny write, and the fallback taken when the writer thread
-    # cannot start, see ``_may_rotate``), where a DACL write to a UNC or
-    # mapped-drive path costs an unbounded SMB round-trip. Adopting the
-    # helper here therefore means first deciding what a non-local volume
-    # gets, the way ``write_config_atomically`` gates its own lockdown on
-    # ``windows_acl.volume_is_local``; until that is settled the log keeps
-    # whatever DACL it inherits on Windows.
-    try:
-        os.chmod(self._path, 0o600)  # lockdown-ok: unbounded SMB round-trip on the loop
-    except OSError:
-        logger.warning(
-            "Failed to enforce 0o600 permissions on SEL audit log %s", self._path, exc_info=True
-        )
+        written = os.fstat(fd)
+    finally:
+        os.close(fd)
     self._live_seen = (written.st_dev, written.st_ino, written.st_size)
 
 
@@ -335,12 +386,12 @@ def _reanchor_if_replaced(self: SecurityEventLog) -> int:
     """
     identity = self._live_identity()
     previous = self._live_seen
-    self._live_seen = identity
     if previous is not None and _live_log_moved_on(previous, identity):
-        logger.info(
-            "SEL live log moved on since our last write (another process "
-            "rotated or appended); re-reading the chain tip before appending"
-        )
+        if _live_log_replaced(previous, identity):
+            logger.info(
+                "SEL live log moved on since our last write (the file was "
+                "replaced, as a rotation does); re-reading the chain tip before appending"
+            )
         # Bounded on the event-loop thread for the same reason as
         # _reanchor_now: only an already-corrupt multi-kilobyte tail needs
         # more than one tail chunk, and scanning it under a loop-side
@@ -348,11 +399,14 @@ def _reanchor_if_replaced(self: SecurityEventLog) -> int:
         # Exhausting the bound raises (an OSError), failing the audit
         # closed instead of chaining from a guessed tip.
         self._last_hash = self._read_last_hash(max_chunks=1 if _on_event_loop() else None)
+    # Only after the read: one that raised keeps the old identity, so the next
+    # append still sees the move and reads the tip again.
+    self._live_seen = identity
     return identity[2]
 
 
 def _reanchor_now(self: SecurityEventLog) -> None:
-    """Re-read the chain tip and the live log's identity, unconditionally.
+    """Re-read the chain tip and the live log's identity unconditionally; clear ``_tip_unknown``.
 
     For the collision path, where the append guard has ALREADY proved the file
     moved on. There is nothing left to decide there, so this must not route
@@ -362,7 +416,7 @@ def _reanchor_now(self: SecurityEventLog) -> None:
     retry re-chained from the same tip the collision had just invalidated and
     wrote it. Both now share one predicate, and this path skips it entirely.
     """
-    self._live_seen = self._live_identity()
+    identity = self._live_identity()
     # Bounded on the event-loop thread: a normal log yields the tip from a
     # single tail read, so only an already-corrupt multi-kilobyte tail could
     # walk further, and an unbounded backward scan there would stall chat and
@@ -371,6 +425,10 @@ def _reanchor_now(self: SecurityEventLog) -> None:
     # closed instead of chaining from a guessed tip; callers off the loop
     # recover as far back as needed.
     self._last_hash = self._read_last_hash(max_chunks=1 if _on_event_loop() else None)
+    # Only after the read: one that raised keeps the old identity, so the next
+    # append's guard still sees the move and re-anchors again.
+    self._live_seen = identity
+    self._tip_unknown = False
 
 
 def _ends_without_newline(self: SecurityEventLog) -> bool:
@@ -412,6 +470,10 @@ def _read_last_hash(
     we only return "" when the log is genuinely empty/absent or contains no
     parseable record at all (nothing to chain from). Skipped corrupt tail
     lines are logged so the integrity concern is surfaced, not hidden.
+
+    A log that is present but cannot be read raises ``OSError``: its tip is
+    unknown, not genesis, and chaining from "" would put a genesis link in the
+    middle of the file.
     """
     target = path or self._path
     if not target.exists():
@@ -497,10 +559,5 @@ def _read_last_hash(
                     return data.get("entry_hash", "")
         # No parseable record anywhere in the file — nothing to chain from.
         return ""
-    except _ChainTipBeyondBound:
-        # Not a read failure: the bound was deliberately hit. Propagate so
-        # the caller fails closed rather than chaining from genesis.
-        raise
-    except OSError:
-        logger.warning("SEL: failed to read chain tip from %s", target, exc_info=True)
-        return ""
+    except FileNotFoundError:
+        return ""  # removed after the exists() check: an absent log is genesis

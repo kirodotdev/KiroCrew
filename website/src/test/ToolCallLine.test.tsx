@@ -2,11 +2,12 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
 import ToolCallLine from '../pages/chat/ToolCallLine'
-import { resolveByApprovalId, sseToolResult } from '../store/chatSlice'
+import { resolveApprovalRow, sseToolResult } from '../store/chatSlice'
 import type { RootState } from '../store'
 import type { ChatMessage } from '../types'
 import { __resetPathKindCache } from '../hooks/usePathKind'
-import { stubPathKinds } from './pathKindStub'
+import { probedPaths, stubPathKinds } from './pathKindStub'
+import { ChatProjectDirCtx } from '../components/markdown/contexts'
 
 type ChatState = RootState['chat']
 
@@ -39,6 +40,15 @@ function toolMsg(overrides: Partial<ChatMessage> = {}): ChatMessage {
 }
 
 describe('ToolCallLine simplifiedToolNames', () => {
+  it('isolates Hebrew purpose labels from the English tool controls', () => {
+    localStorage.setItem(LS_KEY, JSON.stringify({ simplifiedToolNames: true }))
+    const message = toolMsg({ meta: { tool_call_id: 'tc_he', purpose: 'בדיקת AWS (123)' } })
+    const store = createTestStore({ chat: { messages: [message], toolLog: [], slotRunning: false } as unknown as ChatState })
+    renderWithProviders(<ToolCallLine message={message} />, { store })
+    expect(screen.getByTestId('tool-pill-label')).toHaveAttribute('dir', 'auto')
+    expect(screen.getByTestId('tool-pill-label')).toHaveTextContent('בדיקת AWS (123)')
+  })
+
   it('shows purpose text when simplifiedToolNames is enabled', () => {
     localStorage.setItem(LS_KEY, JSON.stringify({ simplifiedToolNames: true }))
     const store = createTestStore({
@@ -48,7 +58,7 @@ describe('ToolCallLine simplifiedToolNames', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={toolMsg()} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={toolMsg()} />, { store })
     expect(screen.getByText('Say hello')).toBeTruthy()
   })
 
@@ -61,7 +71,7 @@ describe('ToolCallLine simplifiedToolNames', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={toolMsg()} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={toolMsg()} />, { store })
     expect(screen.getByText('Running: echo hello')).toBeTruthy()
   })
 
@@ -75,7 +85,7 @@ describe('ToolCallLine simplifiedToolNames', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     // A lone `echo` is the Print action (utils/toolCallTitle); the raw command
     // stays reachable from the pill's tooltip and the expanded chip.
     expect(screen.getByText('Print')).toBeTruthy()
@@ -97,7 +107,7 @@ describe('ToolCallLine simplifiedToolNames', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     expect(screen.getByText('cat → /tmp/desc.md')).toBeTruthy()
     expect(screen.queryByText(/body line two/)).toBeNull()
   })
@@ -115,7 +125,7 @@ describe('ToolCallLine simplifiedToolNames', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     expect(screen.getByText(loop)).toBeTruthy()
     expect(screen.queryByText('wc')).toBeNull()
   })
@@ -139,8 +149,8 @@ describe('ToolCallLine simplifiedToolNames', () => {
     })
     renderWithProviders(
       <>
-        <ToolCallLine message={verbatim} running={false} />
-        <ToolCallLine message={derived} running={false} />
+        <ToolCallLine message={verbatim} />
+        <ToolCallLine message={derived} />
       </>,
       { store },
     )
@@ -158,7 +168,7 @@ describe('ToolCallLine simplifiedToolNames', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     expect(screen.getByText('Git status')).toBeTruthy()
   })
 
@@ -172,7 +182,7 @@ describe('ToolCallLine simplifiedToolNames', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     expect(screen.getByText('Running: git status')).toBeTruthy()
   })
 
@@ -182,7 +192,7 @@ describe('ToolCallLine simplifiedToolNames', () => {
     const store = createTestStore({
       chat: { messages: [msg], toolLog: [], slotRunning: false } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     expect(screen.getByText('List files in src')).toBeTruthy()
   })
 
@@ -206,7 +216,7 @@ describe('ToolCallLine simplifiedToolNames', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     expect(screen.getByText(cmd).className).toContain('font-mono')
     expect(screen.queryByText(/--title, Three/)).toBeNull()
   })
@@ -228,7 +238,7 @@ describe('ToolCallLine simplifiedToolNames', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     const pill = screen.getByText(/^python3 ledger\.py ticket-log --text "x+…$/)
     expect(pill.textContent?.length).toBeLessThanOrEqual(81)
     expect(pillTipText()).toBe(cmd)
@@ -249,7 +259,7 @@ describe('ToolCallLine simplifiedToolNames', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     expect(screen.getByText('Log the root cause to the ticket ledger')).toBeTruthy()
   })
 })
@@ -263,7 +273,7 @@ describe('ToolCallLine inline expansion', () => {
         slotRunning: true,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={toolMsg()} running />, { store })
+    renderWithProviders(<ToolCallLine message={toolMsg()} />, { store })
     expect(screen.getByText(/Running ·/)).toBeTruthy()
     expect(screen.getByLabelText('Show details for tool: Running: echo hello')).toBeTruthy()
   })
@@ -276,7 +286,7 @@ describe('ToolCallLine inline expansion', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={toolMsg()} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={toolMsg()} />, { store })
     // Collapsed: output content not yet rendered
     expect(screen.queryByText('hi-output-content')).toBeNull()
     // aria-expanded reflects collapsed state
@@ -298,9 +308,28 @@ describe('ToolCallLine inline expansion', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={toolMsg()} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={toolMsg()} />, { store })
     fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
     expect(screen.getByText('only-output')).toBeTruthy()
+  })
+
+  it('shows the persisted progress of a call that still runs when its log entry has no output', () => {
+    // The tab did not watch the slot: `tool_status` seeded an entry with no
+    // output and the watch-ack catch-up put the progress on the persisted row.
+    const msg = toolMsg({ meta: { tool_call_id: 'tc_1', purpose: 'Say hello', output: 'progress-so-far' } })
+    const store = createTestStore({
+      chat: {
+        messages: [msg],
+        toolLog: [{ type: 'tool', text: 'echo hello', purpose: 'Say hello', tool_call_id: 'tc_1', is_shell: true, ts: 1 }],
+        slotRunning: true,
+      } as unknown as ChatState,
+    })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
+    const btn = screen.getByRole('button', { name: /Show details/i })
+    fireEvent.click(btn)
+    expect(screen.getByText('progress-so-far')).toBeTruthy()
+    // The row's output does not mark the call returned.
+    expect(screen.getByText(/Running ·/)).toBeTruthy()
   })
 
   it('labels the one available section instead of offering a dead segment', () => {
@@ -314,7 +343,7 @@ describe('ToolCallLine inline expansion', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={toolMsg()} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={toolMsg()} />, { store })
     fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
     expect(screen.queryByRole('radio', { name: 'Input' })).toBeNull()
     expect(screen.queryByRole('radio', { name: 'Output' })).toBeNull()
@@ -331,10 +360,10 @@ describe('ToolCallLine inline expansion', () => {
     const store = createTestStore({
       chat: { messages: [msg], toolLog: [], slotRunning: false } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
     expect(screen.getByText('echo hello')).toBeTruthy()
-    expect(screen.queryByText('Details unavailable for historical tool calls.')).toBeNull()
+    expect(screen.queryByText("This earlier call's details weren't saved. Ask in the chat what it did.")).toBeNull()
   })
 
   it('shows the historical-message hint when the pill already shows the only detail', () => {
@@ -344,9 +373,9 @@ describe('ToolCallLine inline expansion', () => {
     const store = createTestStore({
       chat: { messages: [msg], toolLog: [], slotRunning: false } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
-    expect(screen.getByText('Details unavailable for historical tool calls.')).toBeTruthy()
+    expect(screen.getByText("This earlier call's details weren't saved. Ask in the chat what it did.")).toBeTruthy()
   })
 
   it('falls back to message meta purpose for historical tool calls (raw-label mode)', () => {
@@ -356,7 +385,7 @@ describe('ToolCallLine inline expansion', () => {
     const store = createTestStore({
       chat: { messages: [msg], toolLog: [], slotRunning: false } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
     expect(screen.getByText('→ Said hello earlier')).toBeTruthy()
   })
@@ -375,7 +404,7 @@ describe('ToolCallLine inline expansion', () => {
     const store = createTestStore({
       chat: { messages: [msg], toolLog: [], slotRunning: false } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
     // Default segment is Output → output content visible
     expect(await screen.findByText(/127\.0\.0\.1 localhost/)).toBeTruthy()
@@ -395,7 +424,7 @@ describe('ToolCallLine inline expansion', () => {
     const store = createTestStore({
       chat: { messages: [msg], toolLog: [], slotRunning: false } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     fireEvent.click(screen.getByRole('button', { name: /Show details/i }))
     expect(screen.queryByText('→ Said hello earlier')).toBeNull()
     // The pill itself still shows the purpose label (verifies the user isn't losing info)
@@ -413,7 +442,7 @@ describe('ToolCallLine inline expansion', () => {
         focusToolCallId: 'tc_1',
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={toolMsg()} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={toolMsg()} />, { store })
     // Auto-expanded → default Output section content visible
     expect(screen.getByText('auto-output-content')).toBeTruthy()
     // Focus consumed: redux state cleared
@@ -430,7 +459,7 @@ describe('ToolCallLine inline expansion', () => {
         focusToolCallId: 'tc_OTHER',
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={toolMsg()} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={toolMsg()} />, { store })
     expect(screen.queryByText('should-not-show')).toBeNull()
     // Focus is preserved for the other pill that owns it
     expect(store.getState().chat.focusToolCallId).toBe('tc_OTHER')
@@ -440,7 +469,7 @@ describe('ToolCallLine inline expansion', () => {
     const msg = toolMsg()
     const pendingPerm: ChatMessage = {
       role: 'permission', content: 'Approve?', cls: '',
-      meta: { tool_call_id: 'tc_1', approval_id: 'app-1' },
+      meta: { tool_call_id: 'tc_1', approval_id: 'app-1', mid: 'm-app-1' },
     }
     const store = createTestStore({
       chat: {
@@ -450,13 +479,13 @@ describe('ToolCallLine inline expansion', () => {
         activeSlot: 'A',
       } as unknown as ChatState,
     })
-    const { rerender } = renderWithProviders(<ToolCallLine message={msg} running={true} />, { store })
+    const { rerender } = renderWithProviders(<ToolCallLine message={msg} />, { store })
     // Pending → locked open with "Awaiting approval" aria-label
     let btn = screen.getByRole('button', { name: /Awaiting approval/i })
     expect(btn.getAttribute('aria-expanded')).toBe('true')
     // Approval resolves through the proper redux action so the selector picks it up
-    store.dispatch(resolveByApprovalId({ id: 'app-1', slot: 'A', decision: 'approved' }))
-    rerender(<ToolCallLine message={msg} running={true} />)
+    act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'app-1', slot: 'A', mid: 'm-app-1' }, decision: 'approved' })) })
+    rerender(<ToolCallLine message={msg} />)
     // Auto-collapse on resolve is rAF-deferred — wait for the next frame to flush.
     await waitFor(() => {
       btn = screen.getByRole('button', { name: /(Show|Hide) details/i })
@@ -477,7 +506,7 @@ describe('ToolCallLine inline expansion', () => {
         slotRunning: true,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={true} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     const btn = screen.getByRole('button', { name: /Awaiting approval/i })
     expect(btn.getAttribute('aria-expanded')).toBe('true')
     // User can't collapse a pending pill — the input being approved must stay
@@ -511,13 +540,13 @@ describe('ToolCallLine file-open icon', () => {
 
   it('renders the open-in-side-panel icon for a file-read tool when onFileOpen is provided and file exists', async () => {
     const store = fileStore('{"path":"/etc/hosts"}')
-    renderWithProviders(<ToolCallLine message={fileMsg()} running={false} onFileOpen={vi.fn()} />, { store })
+    renderWithProviders(<ToolCallLine message={fileMsg()} onFileOpen={vi.fn()} />, { store })
     await waitFor(() => expect(screen.getByTitle('Open /etc/hosts in side panel')).toBeTruthy())
   })
 
   it('shows the basename chip and strips the redundant raw path from the label', async () => {
     const store = fileStore('{"path":"/etc/hosts"}')
-    renderWithProviders(<ToolCallLine message={fileMsg()} running={false} onFileOpen={vi.fn()} />, { store })
+    renderWithProviders(<ToolCallLine message={fileMsg()} onFileOpen={vi.fn()} />, { store })
     // The chip (inside the open button) carries the basename.
     const openBtn = await screen.findByTitle('Open /etc/hosts in side panel')
     expect(openBtn.textContent).toContain('hosts')
@@ -531,7 +560,7 @@ describe('ToolCallLine file-open icon', () => {
   it('clicking the icon calls onFileOpen with the path and does NOT toggle expand', async () => {
     const onFileOpen = vi.fn()
     const store = fileStore('{"path":"/etc/hosts"}')
-    renderWithProviders(<ToolCallLine message={fileMsg()} running={false} onFileOpen={onFileOpen} />, { store })
+    renderWithProviders(<ToolCallLine message={fileMsg()} onFileOpen={onFileOpen} />, { store })
     const pill = screen.getByRole('button', { name: /Show details/i })
     expect(pill.getAttribute('aria-expanded')).toBe('false')
     const icon = await screen.findByTitle('Open /etc/hosts in side panel')
@@ -541,9 +570,43 @@ describe('ToolCallLine file-open icon', () => {
     expect(pill.getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('probes and opens a relative tool path inside the chat project', async () => {
+    const fetchMock = stubPathKinds(p => (p === '/home/user/proj/src/a.ts' ? 'file' : null))
+    const onFileOpen = vi.fn()
+    const store = fileStore('{"path":"src/a.ts"}')
+    renderWithProviders(
+      <ChatProjectDirCtx.Provider value="/home/user/proj">
+        <ToolCallLine message={fileMsg()} onFileOpen={onFileOpen} />
+      </ChatProjectDirCtx.Provider>,
+      { store },
+    )
+    const icon = await screen.findByTitle('Open /home/user/proj/src/a.ts in side panel')
+    expect(probedPaths(fetchMock)).toEqual(['/home/user/proj/src/a.ts'])
+    fireEvent.click(icon)
+    expect(onFileOpen).toHaveBeenCalledWith('/home/user/proj/src/a.ts')
+  })
+
+  it('does not join a relative tool path to a project the transcript did not confirm', async () => {
+    // The slot row names a project, but the transcript provides none (a remote
+    // chat's project is a folder on another machine), so the raw path is sent.
+    const fetchMock = stubPathKinds(() => 'file')
+    const store = createTestStore({
+      chat: {
+        messages: [fileMsg()],
+        toolLog: [{ type: 'tool', text: 'Read src/a.ts', purpose: 'Read a file', tool_call_id: 'tc_file', input: '{"path":"src/a.ts"}', output: 'ok', ts: 1 }],
+        slotRunning: false,
+        activeSlot: 'chat-remote',
+      } as unknown as ChatState,
+      dashboard: { slots: [{ key: 'chat-remote', project: '/work/repo', executor: 'remote' }] } as unknown as RootState['dashboard'],
+    })
+    renderWithProviders(<ToolCallLine message={fileMsg()} onFileOpen={vi.fn()} />, { store })
+    await screen.findByTitle('Open src/a.ts in side panel')
+    expect(probedPaths(fetchMock)).toEqual(['src/a.ts'])
+  })
+
   it('does not render the icon for a non-file tool (bash)', async () => {
     const store = fileStore('{"command":"echo hi"}')
-    renderWithProviders(<ToolCallLine message={fileMsg()} running={false} onFileOpen={vi.fn()} />, { store })
+    renderWithProviders(<ToolCallLine message={fileMsg()} onFileOpen={vi.fn()} />, { store })
     // Give the (short-circuited) probe effect a chance to run.
     await waitFor(() => expect(screen.getByRole('button', { name: /Show details/i })).toBeTruthy())
     expect(screen.queryByTitle(/in side panel$/)).toBeNull()
@@ -551,7 +614,7 @@ describe('ToolCallLine file-open icon', () => {
 
   it('does not render the icon when onFileOpen is absent', async () => {
     const store = fileStore('{"path":"/etc/hosts"}')
-    renderWithProviders(<ToolCallLine message={fileMsg()} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={fileMsg()} />, { store })
     await waitFor(() => expect(screen.getByRole('button', { name: /Show details/i })).toBeTruthy())
     expect(screen.queryByTitle(/in side panel$/)).toBeNull()
   })
@@ -559,9 +622,33 @@ describe('ToolCallLine file-open icon', () => {
   it('does not render the icon when the file does not exist', async () => {
     stubPathKinds(() => null)
     const store = fileStore('{"path":"/etc/hosts"}')
-    renderWithProviders(<ToolCallLine message={fileMsg()} running={false} onFileOpen={vi.fn()} />, { store })
+    renderWithProviders(<ToolCallLine message={fileMsg()} onFileOpen={vi.fn()} />, { store })
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
     expect(screen.queryByTitle(/in side panel$/)).toBeNull()
+  })
+
+  it('does not probe a running write tool path until the call returns', async () => {
+    // Probed while the write is still running, the path reads `missing`, and
+    // that verdict is shared with every chip that names the same path.
+    let written = false
+    const fetchMock = stubPathKinds(() => (written ? 'file' : null))
+    const msg = fileMsg({ content: '🔧 Write /x/new.md', meta: { tool_call_id: 'tc_write', purpose: 'Write a file' } })
+    const store = createTestStore({
+      chat: {
+        activeSlot: 'S',
+        messages: [msg],
+        toolLog: [{ type: 'tool', text: 'Write /x/new.md', purpose: 'Write a file', tool_call_id: 'tc_write', input: '{"path":"/x/new.md"}', ts: 1 }],
+        slotRunning: true,
+      } as unknown as ChatState,
+    })
+    renderWithProviders(<ToolCallLine message={msg} onFileOpen={vi.fn()} />, { store })
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    expect(probedPaths(fetchMock)).toEqual([])
+
+    written = true
+    act(() => { store.dispatch(sseToolResult({ slot: 'S', output: 'ok', tool_call_id: 'tc_write' })) })
+    await screen.findByTitle('Open /x/new.md in side panel')
+    expect(probedPaths(fetchMock)).toEqual(['/x/new.md'])
   })
 })
 
@@ -580,7 +667,7 @@ describe('ToolCallLine entrance reveal', () => {
       } as unknown as ChatState,
     })
     const { container } = renderWithProviders(
-      <ToolCallLine message={toolMsg({ meta: { tool_call_id: 'tc_reveal' } })} running={false} />,
+      <ToolCallLine message={toolMsg({ meta: { tool_call_id: 'tc_reveal' } })} />,
       { store },
     )
     const row = container.firstElementChild as HTMLElement
@@ -599,7 +686,7 @@ describe('ToolCallLine entrance reveal', () => {
       } as unknown as ChatState,
     })
     const { container } = renderWithProviders(
-      <ToolCallLine message={toolMsg({ meta: { tool_call_id: 'tc_nested' } })} running={false} />,
+      <ToolCallLine message={toolMsg({ meta: { tool_call_id: 'tc_nested' } })} />,
       { store },
     )
     const row = container.firstElementChild as HTMLElement
@@ -628,7 +715,7 @@ describe('ToolCallLine row slide', () => {
         slotRunning: true,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     expect(screen.getByText(/Running ·/)).toBeTruthy()
 
     // The tool result lands — the status line no longer applies.
@@ -652,7 +739,7 @@ describe('ToolCallLine row slide', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const first = renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    const first = renderWithProviders(<ToolCallLine message={msg} />, { store })
     const row = first.container.firstElementChild as HTMLElement
     expect(row.style.height).toBe('0px')
     expect(row.style.overflow).toBe('hidden')
@@ -672,7 +759,7 @@ describe('ToolCallLine row slide', () => {
     // A remount is not a first appearance (turn promotion, virtualizer
     // recycling): replaying the grow there would slide every previously-shown
     // row again whenever the turn advances.
-    const second = renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    const second = renderWithProviders(<ToolCallLine message={msg} />, { store })
     const again = second.container.firstElementChild as HTMLElement
     expect(again.style.height).not.toMatch(/px$/)
     expect(again.style.overflow).not.toBe('hidden')
@@ -690,7 +777,7 @@ describe('ToolCallLine row slide', () => {
     const store = createTestStore({
       chat: { messages: [msg], toolLog: [], slotRunning: false } as unknown as ChatState,
     })
-    const { container } = renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={msg} />, { store })
     const row = container.firstElementChild as HTMLElement
     expect(row.style.height).not.toMatch(/px$/)
     expect(row.style.overflow).not.toBe('hidden')
@@ -715,7 +802,7 @@ describe('ToolCallLine — pill follows the Font Family setting, path chip stays
     const store = createTestStore({
       chat: { messages: [msg], toolLog: [], slotRunning: false } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     const pill = screen.getByLabelText(/details for tool/)
     expect(pill.className).not.toContain('font-mono')
     // The label itself still renders — guards against asserting on an empty pill.
@@ -731,7 +818,7 @@ describe('ToolCallLine — pill follows the Font Family setting, path chip stays
       chat: { messages: [msg], toolLog: [], slotRunning: false } as unknown as ChatState,
     })
     const { container } = renderWithProviders(
-      <ToolCallLine message={msg} running={false} onFileOpen={() => {}} />, { store },
+      <ToolCallLine message={msg} onFileOpen={() => {}} />, { store },
     )
     const chip = [...container.querySelectorAll('button')]
       .find(b => b !== screen.getByLabelText(/details for tool/) && /tailwind\.config\.js/.test(b.textContent || ''))
@@ -758,7 +845,7 @@ describe('ToolCallLine MCP app side-panel placeholder', () => {
 
   it('renders the placeholder as an interactive control, not static text', () => {
     renderWithProviders(
-      <ToolCallLine message={toolMsg()} running={false} appInPanel onOpenApp={() => {}} />,
+      <ToolCallLine message={toolMsg()} appInPanel onOpenApp={() => {}} />,
       { store: appStore() },
     )
     // Must be a real button: keyboard-reachable and announced as actionable.
@@ -769,7 +856,7 @@ describe('ToolCallLine MCP app side-panel placeholder', () => {
   it('clicking it asks to reopen the app, passing the tool-call id', () => {
     const onOpenApp = vi.fn()
     renderWithProviders(
-      <ToolCallLine message={toolMsg()} running={false} appInPanel onOpenApp={onOpenApp} />,
+      <ToolCallLine message={toolMsg()} appInPanel onOpenApp={onOpenApp} />,
       { store: appStore() },
     )
     fireEvent.click(screen.getByRole('button', { name: /side.?panel/i }))
@@ -780,7 +867,7 @@ describe('ToolCallLine MCP app side-panel placeholder', () => {
   // instead, which held before this change too.
   it('renders the inline frame, not the placeholder, when the panel flag is off', () => {
     renderWithProviders(
-      <ToolCallLine message={toolMsg()} running={false} onOpenApp={() => {}} />,
+      <ToolCallLine message={toolMsg()} onOpenApp={() => {}} />,
       { store: appStore() },
     )
     expect(screen.queryByRole('button', { name: /side.?panel/i })).toBeNull()
@@ -807,7 +894,7 @@ describe('ToolCallLine auto-denied detection', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const { container } = renderWithProviders(<ToolCallLine message={pill} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={pill} />, { store })
     // Amber slash icon, not the green success dot
     expect(container.querySelector('.text-warn')).toBeTruthy()
     expect(container.querySelector('.text-ok')).toBeFalsy()
@@ -850,7 +937,7 @@ describe('ToolCallLine auto-denied detection', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const { container } = renderWithProviders(<ToolCallLine message={pill} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={pill} />, { store })
     // Still the amber auto-denied tone: the host refused the call.
     expect(container.querySelector('.text-warn')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /show details/i }))
@@ -880,7 +967,7 @@ describe('ToolCallLine auto-denied detection', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const { container } = renderWithProviders(<ToolCallLine message={pill} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={pill} />, { store })
     expect(container.querySelector('.text-warn')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /show details/i }))
     expect(screen.getByText(/blocked the call|blocked by security policy/i)).toBeTruthy()
@@ -896,7 +983,7 @@ describe('ToolCallLine auto-denied detection', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const { container } = renderWithProviders(<ToolCallLine message={toolMsg()} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={toolMsg()} />, { store })
     expect(container.querySelector('.text-ok')).toBeTruthy()
     expect(container.querySelector('.text-warn')).toBeFalsy()
   })
@@ -922,7 +1009,7 @@ describe('ToolCallLine auto-denied detection', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const { container } = renderWithProviders(<ToolCallLine message={pill} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={pill} />, { store })
     expect(container.querySelector('.text-danger')).toBeTruthy()
     expect(container.querySelector('.text-warn')).toBeFalsy()
   })
@@ -956,7 +1043,7 @@ describe('ToolCallLine auto-denied detection', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const { container } = renderWithProviders(<ToolCallLine message={pill} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={pill} />, { store })
     expect(container.querySelector('.text-danger')).toBeTruthy()
     expect(container.querySelector('.text-warn')).toBeFalsy()
   })
@@ -973,14 +1060,14 @@ describe('ToolCallLine elapsed timer survives remount', () => {
         slotRunning: true,
       } as unknown as ChatState,
     })
-    const { unmount } = renderWithProviders(<ToolCallLine message={toolMsg()} running />, { store })
+    const { unmount } = renderWithProviders(<ToolCallLine message={toolMsg()} />, { store })
     // Should show ~30s, not 0s — proving the timer uses the persisted ts
     const statusText = screen.getByText(/Running ·/)
     expect(statusText.textContent).toMatch(/30|29|31/)
 
     // Unmount and remount (simulates navigating away and back)
     unmount()
-    renderWithProviders(<ToolCallLine message={toolMsg()} running />, { store })
+    renderWithProviders(<ToolCallLine message={toolMsg()} />, { store })
     const afterRemount = screen.getByText(/Running ·/)
     // Still shows ~30s, NOT reset to 0s
     expect(afterRemount.textContent).toMatch(/30|29|31/)
@@ -1000,7 +1087,7 @@ describe('ToolCallLine ask_question answers card', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
   }
 
   // ToolCallLine lazily imports AskAnswersCard, so chip queries wait explicitly for that chunk.
@@ -1026,8 +1113,8 @@ describe('ToolCallLine ask_question answers card', () => {
     })
     renderWithProviders(
       <>
-        <div data-testid="row-evil"><ToolCallLine message={evil} running={false} /></div>
-        <div data-testid="row-ok"><ToolCallLine message={ok} running={false} /></div>
+        <div data-testid="row-evil"><ToolCallLine message={evil} /></div>
+        <div data-testid="row-ok"><ToolCallLine message={ok} /></div>
       </>,
       { store },
     )
@@ -1049,8 +1136,8 @@ describe('ToolCallLine ask_question answers card', () => {
     })
     renderWithProviders(
       <>
-        <div data-testid="row-older"><ToolCallLine message={older} running={false} /></div>
-        <div data-testid="row-newer"><ToolCallLine message={newer} running={false} /></div>
+        <div data-testid="row-older"><ToolCallLine message={older} /></div>
+        <div data-testid="row-newer"><ToolCallLine message={newer} /></div>
       </>,
       { store },
     )

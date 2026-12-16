@@ -311,14 +311,20 @@ class TestTeardownTouchesNothingItDoesNotHold:
         assert not sp._sidecar_path().exists()
         assert not (tmp_path / ".claude").exists()
 
-    def test_a_sibling_teardown_does_not_release_the_owners_claim(self, tmp_path):
+    def test_a_sibling_teardown_does_not_release_the_owners_claim(self, tmp_path, monkeypatch):
+        # Another settings source defines availableModels, so the warm cache is written.
+        monkeypatch.setattr(
+            "kiro_crew.acp.client_claude_seed.other_sources_define_available_models",
+            lambda *a, **k: True,
+        )
         owner = _client(tmp_path, model=_SERVED[0])
         owner._write_claude_local_settings()
         path = _settings(tmp_path)
         key = os.fspath(path)
 
-        # A sibling that was refused the seed holds nothing on this path.
-        refused = _client(tmp_path)
+        # A sibling that was refused the seed (another permission mode) holds
+        # nothing on this path.
+        refused = _client(tmp_path, permission_mode="acceptEdits")
         refused._write_claude_local_settings()
         assert refused._claude_settings_authored is False
         assert refused._claude_settings_shared is False

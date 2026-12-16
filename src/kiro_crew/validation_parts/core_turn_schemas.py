@@ -1,7 +1,7 @@
 """``kirocrew-core`` tool schemas a turn uses on its own conversation and workspace.
 
-Message edits, the skill catalog, ``kiro_cli_logs``, ``set_project``,
-``reset_conversation``, ``chat_tag``, ``suggest_followup`` with its git branch
+Message edits, the skill catalog, the App Store search, ``kiro_cli_logs``, ``set_project``,
+``reset_conversation``, ``chat_tag``, ``chat_rename``, ``suggest_followup`` with its git branch
 grammar, ``nothing_to_do`` and the ``workflow_*`` tools.
 
 Callers import these names from :mod:`kiro_crew.validation`, which serves them; this
@@ -21,6 +21,13 @@ from kiro_crew.validation_parts.input_bounds import (
     MAX_SKILL_KEY_CHARS,
 )
 from kiro_crew.validation_parts.text_sanitizer import sanitize_string
+
+# The fallback-slot title cap lives in workflows.registry and is the ONE source
+# of that bound; importing it here ties WORKFLOW_RUN_SCHEMA's ``title`` max_len
+# to the run handle's retention cap and the injector's cleaner, so they cannot
+# drift (``a-bound-bounds-every-field-it-retains``). registry imports nothing
+# from validation, so this is acyclic.
+from kiro_crew.workflows.registry import FALLBACK_TITLE_MAX
 
 # delete_message reads args["channel"] and args["ts"] by subscript. Without a
 # schema, a call omitting either key raised KeyError, which is NOT caught by
@@ -78,6 +85,14 @@ SKILL_FETCH_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("id", str, required=True, max_len=MAX_SHORT_STRING),
         FieldSpec("provider", str, max_len=MAX_SHORT_STRING),
+    ],
+)
+
+APP_STORE_SEARCH_SCHEMA = ToolSchema(
+    tool_name="app_store_search",
+    fields=[
+        FieldSpec("query", str, required=True, max_len=MAX_SHORT_STRING),
+        FieldSpec("limit", int),
     ],
 )
 
@@ -158,6 +173,38 @@ def _validate_chat_tag(cleaned: dict[str, Any]) -> None:
 # a name like "Needs: review" is valid vocabulary — a charset gate here would
 # refuse handles the resolver could match, while admitting nothing an
 # attacker needs (authorization lives in the grants store, not the argv).
+# request_server names a server and where it comes from, or carries a page
+# server's whole entry; the gateway resolves the rest and judges each combination.
+# Bounded here so a malformed call is a clean ValidationError. Declares every
+# property of the advertised inputSchema (``mcp_tools.catalog.server_request``):
+# ``source`` is for action 'add' only, so it is not required.
+REQUEST_SERVER_SCHEMA = ToolSchema(
+    tool_name="request_server",
+    fields=[
+        FieldSpec("server", str, max_len=128),
+        FieldSpec("action", str, allowed=frozenset({"add", "change", "remove"})),
+        FieldSpec("source", str, max_len=16),
+        FieldSpec("entry", dict),
+        FieldSpec("registry_id", str, max_len=200),
+        FieldSpec("uses_chat_folder", bool),
+        FieldSpec("target", str, allowed=frozenset({"crew", "kiro-cli", "project"})),
+        FieldSpec("reason", str, max_len=500),
+    ],
+)
+
+# propose_hook names the hook; the gateway offers the scope and the card shows it.
+PROPOSE_HOOK_SCHEMA = ToolSchema(
+    tool_name="propose_hook",
+    fields=[
+        FieldSpec("name", str, required=True, max_len=200),
+        FieldSpec("does", str, required=True, max_len=200),
+        FieldSpec("matcher", str, max_len=500),
+        FieldSpec("command", str, required=True, max_len=2000),
+        FieldSpec("block_message", str, required=True, max_len=2000),
+        FieldSpec("reason", str, required=True, max_len=500),
+    ],
+)
+
 CHAT_TAG_SCHEMA = ToolSchema(
     tool_name="chat_tag",
     fields=[
@@ -179,6 +226,77 @@ CHAT_TAG_SCHEMA = ToolSchema(
     ],
     custom_validator=_validate_chat_tag,
 )
+
+# chat_rename renames the calling session's own sidebar title. A transport bound
+# only, as SESSION_RENAME_SCHEMA's: the 200-character title rule is applied by the
+# applier AFTER surrounding whitespace is stripped
+# (``session_control._clean_rename_title``). Every title that rule accepts fits
+# the directive marker, even at six escaped characters per non-ASCII character;
+# a longer one is refused by ``session_directive.encode`` before any marker is made.
+CHAT_RENAME_SCHEMA = ToolSchema(
+    tool_name="chat_rename",
+    fields=[
+        FieldSpec("title", str, required=True, max_len=MAX_SHORT_STRING),
+    ],
+)
+
+# section_marker draws a labelled rule at the seam between two units of work in
+# the calling session's transcript. The label is capped hard at 120 chars: it is
+# a chapter heading, and a structural row must not become a smuggling route for
+# a paragraph of prose. The one field is optional — a caller with nothing
+# meaningful to say still gets a plain break.
+#
+# The ``pattern`` is what keeps a crafted label from breaking the row's own
+# rendering, and it is NOT redundant with the shared hidden-category sweep every
+# string field gets. Measured: that sweep STRIPS hidden-category characters (a
+# zero-width space is silently removed) but passes ``\n``, ``\r`` and ``\t``
+# through verbatim, because they are legitimate whitespace almost everywhere
+# else. Here they are not: the label is drawn as a ONE-LINE rule caption by both
+# renderers and persisted to the session jsonl, so a newline in it splits the
+# caption. Rejected at the schema rather than stripped at the applier, so the
+# caller learns the label was invalid instead of silently getting a different one.
+#
+# No collapse field: Phase 1 is "the event and the rule (no collapse)". A flag
+# recorded on every row with nothing reading it is Phase 2's surface, and Phase 2
+# can add it treating an absent key as true — byte-compatible with every row
+# written here.
+# U+2028/U+2029 are Zl/Zp, so the shared Cc/Cf/Cs sweep leaves them intact, and a
+# browser honours both as forced line breaks.
+_SECTION_LABEL_FORBIDDEN = frozenset("\n\r\t\u2028\u2029")
+
+
+def _validate_section_label(cleaned: dict[str, Any]) -> None:
+    """Reject a label that would break the one-line caption."""
+    label = cleaned.get("label")
+    if isinstance(label, str) and any(ch in _SECTION_LABEL_FORBIDDEN for ch in label):
+        raise ValidationError("label", "a section label must be a single line")
+
+
+SECTION_MARKER_SCHEMA = ToolSchema(
+    tool_name="section_marker",
+    fields=[FieldSpec("label", str, max_len=120)],
+    custom_validator=_validate_section_label,
+)
+
+
+def max_section_label() -> int:
+    """Hard cap on a section label, read off :data:`SECTION_MARKER_SCHEMA`.
+
+    Lives here, beside the schema, because three consumers need it — the applier,
+    the transfer bundle validator and the deferred-hold restore. Each re-checks the
+    cap rather than trusting an upstream validator, and none may re-SPELL the
+    number: a second literal is a second source of truth, and the first time either
+    moved the belt would silently stop matching the schema with no failure at the
+    moment of divergence. Resolved through the module global at CALL time, so a test
+    that patches the schema is observed.
+    """
+    for spec in SECTION_MARKER_SCHEMA.fields:
+        if spec.name == "label":
+            return spec.max_len
+    # Loud rather than a fallback literal: no ``label`` field means the schema and
+    # its readers have diverged, which is the one thing this function prevents.
+    raise AssertionError("SECTION_MARKER_SCHEMA declares no 'label' field")
+
 
 # suggest_followup renders an agent-authored follow-up card in the calling
 # dashboard slot. Every string below is LLM-authored and lands in the DOM and
@@ -333,6 +451,12 @@ WORKFLOW_RUN_SCHEMA = ToolSchema(
         FieldSpec("name", str, max_len=MAX_SHORT_STRING),
         FieldSpec("args", dict),
         FieldSpec("budget_total", int, min_val=0, max_val=100_000_000),
+        # Opt-in titling/filing for the fallback ``workflow-<run_id>`` slot a run
+        # gets when its originating session is gone (e.g. a webhook turn). With
+        # neither given the fallback keeps its default ``Workflow: <name>`` title,
+        # unfiled. A live originating session is never touched.
+        FieldSpec("title", str, max_len=FALLBACK_TITLE_MAX),
+        FieldSpec("folder", str, max_len=MAX_SHORT_STRING),
     ],
 )
 

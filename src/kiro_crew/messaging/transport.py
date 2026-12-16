@@ -1,15 +1,21 @@
 """Layer 1 -- the ``MessagingTransport`` contract and value objects.
 
-Depends only on the standard library so the package stays channel-neutral
-and cycle-free.
+Depends only on the standard library (and ``redaction_seams``, a stdlib-only leaf)
+so the package stays channel-neutral and cycle-free.
 """
 
 from __future__ import annotations
 
+import inspect
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from kiro_crew import redaction_seams
+
+if TYPE_CHECKING:
+    from kiro_crew.messaging.outbound_files import ExtractLimits, OutboundFile
 
 #: The ``configured_targets()`` prefix every transport gives a DIRECT (1:1)
 #: conversation: ``user:<identity>``. A ``thread:`` or room target is a different
@@ -21,12 +27,19 @@ DM_TARGET_PREFIX = "user:"
 
 @dataclass(frozen=True)
 class ConfiguredChannelTarget:
-    """A user-configured destination exposed to the dashboard."""
+    """A user-configured destination exposed to the dashboard.
+
+    ``learned`` marks a destination the transport added from inbound traffic rather
+    than from anything the user configured (a WeCom peer who messaged the bot under
+    ``wecom.allow_all_users``). It may still be offered and sent to, but it never
+    names the channel's owner: :func:`sole_direct_target` skips it.
+    """
 
     target_id: str
     label: str
     available: bool = True
     unavailable_reason: str = ""
+    learned: bool = False
 
     def to_dict(self, channel_type: str) -> dict[str, Any]:
         return {
@@ -39,16 +52,19 @@ class ConfiguredChannelTarget:
 
 
 def sole_direct_target(targets: Iterable[Any]) -> str:
-    """The ONE available direct target id among *targets*, or ``""``.
+    """The ONE configured direct target id among *targets*, if available, or ``""``.
 
-    The single rule by which a channel NAMES its owner. No channel carries an
-    owner field the way Slack's ``owner_id`` does, and an allow-list is a list of
+    The single rule by which a channel INFERS its owner, for a channel with no
+    owner field the way Slack's ``owner_id`` is one (a channel that has one names
+    its owner through :func:`owner_direct_target`). An allow-list is a list of
     people permitted to talk to the agent rather than a claim that any of them is
     the operator — so an owner can only be inferred, and this refuses to infer one
     from an ambiguous list: a target is returned only when the channel advertises
-    exactly one available ``user:`` target. Unavailable targets (WeCom may only
-    reply to an inbound message) and thread or room targets (a wider audience than
-    a DM) are not candidates.
+    exactly one ``user:`` target and that target is available. An unavailable
+    target still counts: WeCom and Teams reach only someone who has written to
+    the bot, so skipping a configured person who has not would name the other
+    one the owner. Thread or room targets (a wider audience than a DM) and
+    ``learned`` targets (someone who merely messaged the bot) are not counted.
 
     Shared by the proactive owner DM (``send_message``'s channel ``session``) and
     by session control's owner-DM audience predicate, so the two cannot disagree
@@ -57,12 +73,51 @@ def sole_direct_target(targets: Iterable[Any]) -> str:
     duck-typed equivalent.
     """
     direct = [
-        str(getattr(target, "target_id", "") or "")
+        target
         for target in targets
         if str(getattr(target, "target_id", "") or "").startswith(DM_TARGET_PREFIX)
-        and getattr(target, "available", False)
+        and not getattr(target, "learned", False)
     ]
-    return direct[0] if len(direct) == 1 else ""
+    if len(direct) != 1 or not getattr(direct[0], "available", False):
+        return ""
+    return str(getattr(direct[0], "target_id", "") or "")
+
+
+def explicit_owner(transport: Any) -> str | None:
+    """*transport*'s ``explicit_owner_target()``, or ``None`` when it has no owner setting.
+
+    ``None`` for a transport without the hook or one answering anything but a
+    string, so a reader treats it as a channel with no owner setting.
+    """
+    hook = getattr(transport, "explicit_owner_target", None)
+    named = hook() if callable(hook) else None
+    return named if isinstance(named, str) else None
+
+
+def owner_direct_target(transport: Any, targets: Iterable[Any]) -> str:
+    """The direct target *transport* names as its owner among *targets*, or ``""``.
+
+    The owner rule every reader applies to a channel: an explicit owner setting
+    (``transport.explicit_owner_target()``) wins when the channel has one, and
+    only as one of *targets*' configured, available direct targets. With no
+    setting the owner is inferred by :func:`sole_direct_target`, unchanged. A
+    transport without the hook, or one answering anything but a string, has no
+    setting.
+    """
+    targets = list(targets)
+    named = explicit_owner(transport)
+    if named is None:
+        return sole_direct_target(targets)
+    for target in targets:
+        if (
+            named
+            and str(getattr(target, "target_id", "") or "") == named
+            and named.startswith(DM_TARGET_PREFIX)
+            and not getattr(target, "learned", False)
+            and getattr(target, "available", False)
+        ):
+            return named
+    return ""
 
 
 @dataclass
@@ -144,8 +199,7 @@ class TransportCapabilities:
       channel declaring ``False`` keeps printing the markdown path (the honest
       degradation) instead of silently dropping the picture. Split from
       ``files_inbound`` because one boolean was undecidable: the two directions
-      land per channel and in different changes — Weixin ingests CDN media
-      today with no upload half written.
+      land per channel and in different changes.
 
     * ``table_mode`` — the per-target table presentation policy: ``off`` /
       ``cards`` / ``grid`` / ``native`` / ``auto``. Renderers read this field
@@ -297,6 +351,11 @@ class InboundMessage:
         }
 
 
+#: The outbound methods of :class:`MessagingTransport` a subclass's posts go through.
+_CHANNEL_SENDS = ("send_message", "send_markdown", "send_outbound_image")
+_CHANNEL_SEND_MARK = "_kirocrew_channel_send"
+
+
 class MessagingTransport(ABC):
     """Channel-neutral inbound/outbound contract for a messaging channel.
 
@@ -306,6 +365,22 @@ class MessagingTransport(ABC):
 
     channel_type: str = ""
     capabilities: TransportCapabilities
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Run each send a transport defines inside ``output_seam(CHANNELS)``.
+
+        A post reaches channel members, so it never stands down whatever seam its
+        caller is in: the dashboard's chat turn mirrors its reply and its prompt
+        from inside the CHAT seam, and a transport's own rendering and redaction
+        run in that call. A sender that named the owner's DM keeps it.
+        """
+        super().__init_subclass__(**kwargs)
+        for name in _CHANNEL_SENDS:
+            send = cls.__dict__.get(name)
+            if inspect.isfunction(send) and not getattr(send, _CHANNEL_SEND_MARK, False):
+                wrapped = redaction_seams.in_seam(redaction_seams.CHANNELS)(send)
+                setattr(wrapped, _CHANNEL_SEND_MARK, True)
+                setattr(cls, name, wrapped)
 
     @property
     def dispatcher(self) -> Any:
@@ -318,6 +393,39 @@ class MessagingTransport(ABC):
         self, conversation_id: str, content: str, thread_id: str | None = None
     ) -> str:
         """Send ``content`` to a conversation; return a platform message id."""
+
+    async def send_markdown(
+        self, conversation_id: str, content: str, thread_id: str | None = None
+    ) -> str:
+        """Send markdown ``content`` rendered; the default sends it as written.
+
+        A channel whose plain send shows markdown literally overrides this.
+        """
+        return await self.send_message(conversation_id, content, thread_id=thread_id)
+
+    # -- Optional: a picture the dashboard mirror sends -----------------------
+    async def outbound_image_limits(
+        self, conversation_id: str, thread_id: str | None = None
+    ) -> ExtractLimits | None:
+        """The budgets a local image bound for this conversation is extracted under.
+
+        Asked by the dashboard -> channel reply mirror BEFORE it extracts. A
+        channel answers its own renderer's budgets where its renderer would upload
+        a picture to this conversation, and ``None`` where it would not (a room
+        its renderer keeps DM-only, or no picture-send path at all). The default
+        is ``None``: the mirror then names the picture instead of printing a path.
+        """
+        return None
+
+    async def send_outbound_image(
+        self, conversation_id: str, file: OutboundFile, *, thread_id: str | None = None
+    ) -> bool:
+        """Send one extracted image as its own message. True only when it landed.
+
+        *file* carries the bytes extraction validated; the path is provenance and
+        is never re-opened. The default sends nothing.
+        """
+        return False
 
     @abstractmethod
     async def resolve_conversation(self, user_id: str) -> str:
@@ -348,7 +456,8 @@ class MessagingTransport(ABC):
         return []
 
     async def resolve_configured_target(self, target_id: str) -> tuple[str, str | None] | None:
-        """Resolve an advertised target to ``(conversation_id, thread_id)``."""
+        """Resolve a target id to ``(conversation_id, thread_id)``: one
+        :meth:`configured_targets` advertises, or a spelling the transport documents."""
         return None
 
     # -- Outbound authorization --------------------------------------------
@@ -450,6 +559,19 @@ class MessagingTransport(ABC):
         a transport that does not override it confirms nothing.
         """
         return ""
+
+    def explicit_owner_target(self) -> str | None:
+        """The ``user:`` target an explicit owner setting names, or ``None`` for no setting.
+
+        For a channel that carries an owner field the way Slack's ``owner_id`` does
+        (Discord's ``discord.owner_id``). ``None`` means the channel has no such
+        setting, or it is empty, and :func:`owner_direct_target` infers the owner
+        with :func:`sole_direct_target`. A string is the configured owner's
+        target; ``""`` means an owner is configured but this transport cannot name
+        it (not on its roster), and nobody is the owner. Synchronous and in memory,
+        like :meth:`direct_peer_of`. Default ``None``.
+        """
+        return None
 
     # -- Inbound adapter ----------------------------------------------------
     @abstractmethod

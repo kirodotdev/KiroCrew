@@ -22,6 +22,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
+from git_maintenance_helpers import git_maintenance_off_entries
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard import git_repo_touches as touches
 from kiro_crew.dashboard.chat_runner import _flush_file_changes
@@ -42,7 +44,7 @@ from kiro_crew.providers.base import (
     EVENT_TOOL_RESULT,
     LLMEvent,
 )
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 
 @pytest.fixture(autouse=True)
@@ -60,12 +62,15 @@ def mock_sel():
 
 def _init_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    env.update(git_maintenance_off_entries(env))
     subprocess.run(
         ["git", "init", "-q", "-b", "trunk"],
         cwd=root,
         check=True,
         capture_output=True,
-        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull},
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return root
 
@@ -276,7 +281,7 @@ class TestResolveRepoRoots:
         at_limit = "/" + "a" * (touches.MAX_REPO_PATH_CHARS - 1)
         oversized = at_limit + "b"
         monkeypatch.setattr(touches, "find_git_root", lambda path: path)
-        monkeypatch.setattr(touches, "is_sensitive_path", lambda path: False)
+        monkeypatch.setattr(touches, "is_sensitive_canonical_path", lambda path: False)
         realpath = touches.os.path.realpath
         first = str(tmp_path / "first")
         second = str(tmp_path / "second")
@@ -303,10 +308,106 @@ class TestResolveRepoRoots:
         assert roots == [_real(repo)]
 
     def test_linked_worktree_dot_git_file_counts(self, tmp_path):
+        admin = tmp_path / "main" / ".git" / "worktrees" / "wt"
+        admin.mkdir(parents=True)
         wt = tmp_path / "wt"
         wt.mkdir()
-        (wt / ".git").write_text("gitdir: /elsewhere/.git/worktrees/wt\n")
+        (wt / ".git").write_text(f"gitdir: {admin}\n")
         assert touches.resolve_repo_roots([str(wt / "x.py")]) == [_real(wt)]
+
+    def test_a_relative_gitdir_resolves_against_its_folder(self, tmp_path):
+        """A submodule's pointer is relative to the folder holding the ``.git`` file."""
+        (tmp_path / "super" / ".git" / "modules" / "sub").mkdir(parents=True)
+        sub = tmp_path / "super" / "sub"
+        sub.mkdir()
+        (sub / ".git").write_text("gitdir: ../.git/modules/sub\n")
+        assert touches.find_git_root(str(sub)) == str(sub)
+
+    @pytest.mark.parametrize(
+        "pointer",
+        [
+            pytest.param("gitdir: {gone}\n", id="target_missing"),
+            pytest.param("gitdir: ../gone/.git\n", id="relative_target_missing"),
+            pytest.param("gitdir:\n", id="no_path"),
+            pytest.param("not a gitdir line\n", id="not_a_pointer"),
+        ],
+    )
+    def test_a_broken_dot_git_file_is_no_repository(self, tmp_path, pointer):
+        """git cannot open a folder whose ``.git`` file names no git directory
+        ("not a git repository: <path>"), so it is not listed and the follow-up
+        card's branch probe does not offer a worktree there."""
+        broken = tmp_path / "broken"
+        broken.mkdir()
+        gone = tmp_path / "gone" / ".git" / "worktrees" / "broken"
+        (broken / ".git").write_text(pointer.format(gone=gone))
+        assert touches.find_git_root(str(broken)) is None
+        assert touches.resolve_repo_roots([str(broken / "x.py")]) == []
+
+    def test_a_broken_dot_git_file_stops_the_walk(self, tmp_path):
+        """git ends discovery at a broken ``.git`` file instead of climbing on, so a
+        folder carrying one inside a repository is not that repository either."""
+        outer = _init_repo(tmp_path / "outer")
+        vendored = outer / "vendored"
+        vendored.mkdir()
+        (vendored / ".git").write_text("gitdir: ../missing/.git\n")
+        assert touches.find_git_root(str(vendored / "pkg")) is None
+        assert _project_git_branch(_real(vendored)) == {"repo": False}
+
+    @pytest.mark.parametrize(
+        "main, leaf",
+        [
+            pytest.param(b"main-\xff", b"wt", id="non_utf8_byte"),
+            pytest.param(b"main-\nrepo", b"wt", id="embedded_newline"),
+            pytest.param("main-\u2028repo".encode(), b"wt", id="unicode_line_separator"),
+            pytest.param(b"main", b"wt ", id="trailing_space"),
+        ],
+    )
+    def test_a_gitdir_target_keeps_its_filesystem_bytes(self, tmp_path, main, leaf):
+        """git takes everything after ``gitdir: `` up to the final line ending as the
+        path, byte for byte, so a main repository whose path holds a byte that is not
+        UTF-8 or a line break, or a worktree whose name ends in a space, still names
+        an existing git directory, and the linked worktree is a repository."""
+        admin = os.path.join(os.fsencode(tmp_path), main, b".git", b"worktrees", leaf)
+        try:
+            os.makedirs(admin)
+        except (OSError, ValueError) as exc:
+            pytest.skip(f"this filesystem refuses the name {main + leaf!r}: {exc}")
+        wt = tmp_path / "wt"
+        wt.mkdir()
+        (wt / ".git").write_bytes(b"gitdir: " + admin + b"\n")
+        assert touches.find_git_root(str(wt)) == str(wt)
+        assert _project_git_branch(str(wt))["repo"] is True
+
+    @pytest.mark.parametrize(
+        "pointer, opens",
+        [
+            pytest.param(b"gitdir: <admin>\r\n", True, id="crlf"),
+            pytest.param(b"gitdir: <admin>\n\n\r\n", True, id="trailing_blank_lines"),
+            pytest.param(b"gitdir: <admin>\0junk\n", True, id="ends_at_nul"),
+            pytest.param(b"gitdir:<admin>\n", False, id="no_space"),
+            pytest.param(b"gitdir:  <admin>\n", False, id="two_spaces"),
+            pytest.param(b"gitdir: <admin>\nextra\n", False, id="second_line_is_path"),
+            pytest.param(b"gitdir: \0<admin>\n", False, id="empty_before_nul"),
+        ],
+    )
+    def test_the_pointer_is_framed_as_git_frames_it(self, tmp_path, pointer, opens):
+        """git opens a ``.git`` file only after exactly ``gitdir: `` and strips
+        nothing from its path but the trailing line endings, so the same existing
+        directory opens under one framing and not another, both ways."""
+        admin = tmp_path / "main" / ".git" / "worktrees" / "wt"
+        admin.mkdir(parents=True)
+        wt = tmp_path / "wt"
+        wt.mkdir()
+        (wt / ".git").write_bytes(pointer.replace(b"<admin>", os.fsencode(admin)))
+        assert touches.find_git_root(str(wt)) == (str(wt) if opens else None)
+
+    def test_a_dot_git_file_longer_than_the_read_is_not_judged(self, tmp_path):
+        """A pointer not read whole cannot be judged, so the file counts, as an
+        unreadable one does, and git decides when it runs."""
+        wt = tmp_path / "wt"
+        wt.mkdir()
+        (wt / ".git").write_bytes(b"gitdir: /gone/" + b"x" * touches._GITFILE_READ_LIMIT)
+        assert touches.find_git_root(str(wt)) == str(wt)
 
     def test_outside_any_repo_is_dropped(self, tmp_path):
         plain = tmp_path / "plain"
@@ -350,7 +451,7 @@ class TestResolveRepoRoots:
 
     def test_sensitive_root_is_dropped(self, tmp_path, monkeypatch):
         repo = _init_repo(tmp_path / "repo")
-        monkeypatch.setattr(touches, "is_sensitive_path", lambda p: p == _real(repo))
+        monkeypatch.setattr(touches, "is_sensitive_canonical_path", lambda p: p == _real(repo))
         assert touches.resolve_repo_roots([str(repo / "x")]) == []
 
     def test_distinct_roots_take_their_latest_position(self, tmp_path):
@@ -912,6 +1013,40 @@ class TestReposRoute:
         ]
 
     @pytest.mark.asyncio
+    async def test_a_remote_session_lists_no_gateway_repository(
+        self, tmp_path, mock_sel, monkeypatch
+    ):
+        from kiro_crew.dashboard.handlers import files
+
+        proj = _init_repo(tmp_path / "proj")
+        state = _State(s=_Slot(project=str(proj), repos=[_real(proj)]))
+        monkeypatch.setattr(files, "session_runs_remotely", lambda key: True)
+        async with TestClient(TestServer(_app(state))) as client:
+            resp = await client.get("/api/project/git/repos?slot=s")
+            assert resp.status == 200
+            body = await resp.json()
+        assert body["repos"] == []
+
+    @pytest.mark.asyncio
+    async def test_the_placement_read_runs_off_the_event_loop(
+        self, tmp_path, mock_sel, monkeypatch
+    ):
+        from kiro_crew.dashboard.handlers import files
+
+        loop_thread = threading.get_ident()
+        threads: list[int] = []
+
+        def placement(key):
+            threads.append(threading.get_ident())
+            return False
+
+        monkeypatch.setattr(files, "session_runs_remotely", placement)
+        state = _State(s=_Slot(project="", repos=[]))
+        async with TestClient(TestServer(_app(state))) as client:
+            assert (await client.get("/api/project/git/repos?slot=s")).status == 200
+        assert threads and loop_thread not in threads
+
+    @pytest.mark.asyncio
     async def test_project_outside_a_repo_is_not_listed(self, tmp_path, mock_sel):
         plain = tmp_path / "workspace"
         plain.mkdir()
@@ -958,8 +1093,8 @@ class TestReposRoute:
         """A masked path is not one the status and log routes accept, so its row
         would only ever show an error. It is left out, out of ``listed``, and the
         listing says it is incomplete."""
-        # Shaped like an access key id, so the credential redactor masks it.
-        credential_shaped = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+        # A GitHub token with a valid checksum, so the credential redactor masks it.
+        credential_shaped = github_classic(seed=23)
         plain = _init_repo(tmp_path / "plain")
         secretish = _init_repo(tmp_path / credential_shaped)
         if masked == "agent":
@@ -1115,7 +1250,7 @@ class TestStatusAdmitsTouchedRoots:
         (repo / "new.txt").write_text("x\n")
         state = _State(s=_Slot(project=str(tmp_path), repos=[_real(repo)]))
         async with TestClient(TestServer(_app(state))) as client:
-            resp = await client.get(f"/api/project/git/status?path={_real(repo)}")
+            resp = await client.get("/api/project/git/status", params={"path": _real(repo)})
             assert resp.status == 200
             body = await resp.json()
         assert body["repo"] is True
@@ -1140,16 +1275,22 @@ class TestStatusAdmitsTouchedRoots:
         )
         async with TestClient(TestServer(_app(_State(s=slot)))) as client:
             for route in ("status", "log"):
-                resp = await client.get(f"/api/project/git/{route}?path={_real(forged_repo)}")
+                resp = await client.get(
+                    f"/api/project/git/{route}", params={"path": _real(forged_repo)}
+                )
                 assert resp.status == 403
             body = await (await client.get("/api/project/git/repos?slot=s")).json()
             assert body["repos"] == [{"path": _real(agent_repo), "source": "agent"}]
             assert slot._git_repos == [_real(agent_repo)]
             for route in ("status", "log"):
-                resp = await client.get(f"/api/project/git/{route}?path={_real(forged_repo)}")
+                resp = await client.get(
+                    f"/api/project/git/{route}", params={"path": _real(forged_repo)}
+                )
                 assert resp.status == 403
                 assert (await resp.json())["code"] == "unknown_project_dir"
-                resp = await client.get(f"/api/project/git/{route}?path={_real(agent_repo)}")
+                resp = await client.get(
+                    f"/api/project/git/{route}", params={"path": _real(agent_repo)}
+                )
                 assert resp.status == 200
                 assert (await resp.json())["repo"] is True
 
@@ -1158,7 +1299,7 @@ class TestStatusAdmitsTouchedRoots:
         repo = _init_repo(tmp_path / "repo")
         state = _State(s=_Slot(project=str(tmp_path)))
         async with TestClient(TestServer(_app(state))) as client:
-            resp = await client.get(f"/api/project/git/status?path={_real(repo)}")
+            resp = await client.get("/api/project/git/status", params={"path": _real(repo)})
             assert resp.status == 403
 
     @pytest.mark.asyncio
@@ -1166,7 +1307,7 @@ class TestStatusAdmitsTouchedRoots:
         repo = _init_repo(tmp_path / "repo")
         state = _State(s=_Slot(app="other-app", repos=[_real(repo)]))
         async with TestClient(TestServer(_app(state, request_app="some-app"))) as client:
-            resp = await client.get(f"/api/project/git/status?path={_real(repo)}")
+            resp = await client.get("/api/project/git/status", params={"path": _real(repo)})
             assert resp.status == 403
 
     @pytest.mark.asyncio
@@ -1174,7 +1315,7 @@ class TestStatusAdmitsTouchedRoots:
         repo = _init_repo(tmp_path / "repo")
         state = _State(s=_Slot(app="some-app", repos=[_real(repo)]))
         async with TestClient(TestServer(_app(state, request_app="some-app"))) as client:
-            resp = await client.get(f"/api/project/git/status?path={_real(repo)}")
+            resp = await client.get("/api/project/git/status", params={"path": _real(repo)})
             assert resp.status == 200
 
 
@@ -1208,19 +1349,34 @@ class TestExecutedToolTouches:
         client.available_models = MagicMock(return_value=[])
         client.client.pop_pending_oauth_requests = MagicMock(return_value=[])
 
+        # _run_chat reports an exception from the stream as a failed turn and logs it,
+        # so a check inside `stream` would fail the test only when that error path
+        # happens to raise as well. Keep the stream's own exception and raise it here.
+        stream_errors: list[Exception] = []
+
         async def run_stream(msg):
-            async for event in stream(slot):
-                if event.kind == EVENT_COMPLETE:
-                    yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Done.")
-                yield event
+            try:
+                async for event in stream(slot):
+                    if event.kind == EVENT_COMPLETE:
+                        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Done.")
+                    yield event
+            except Exception as exc:
+                stream_errors.append(exc)
+                raise
 
         client.stream = run_stream
         state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
-        await await_until(
-            asyncio.ensure_future(_run_chat(state, slot, "hello")),
-            what="the tool-touch regression turn completing",
-        )
+        try:
+            await await_until(
+                asyncio.ensure_future(_run_chat(state, slot, "hello")),
+                what="the tool-touch regression turn completing",
+            )
+        except Exception:
+            if not stream_errors:
+                raise
         await TestExecutedToolTouches._walked(slot)
+        if stream_errors:
+            raise stream_errors[0]
         return slot
 
     @staticmethod
@@ -1263,7 +1419,9 @@ class TestExecutedToolTouches:
             body = await (await client.get("/api/project/git/repos?slot=s")).json()
             assert body["repos"] == []
             for route in ("status", "log"):
-                response = await client.get(f"/api/project/git/{route}?path={_real(repo)}")
+                response = await client.get(
+                    f"/api/project/git/{route}", params={"path": _real(repo)}
+                )
                 assert response.status == 403
                 assert (await response.json())["code"] == "unknown_project_dir"
 
@@ -1290,6 +1448,15 @@ class TestExecutedToolTouches:
 
         slot = await self._run(tmp_path, monkeypatch, stream)
         assert slot._git_repos == [_real(repo)]
+
+    @pytest.mark.asyncio
+    async def test_a_check_inside_stream_fails_the_test_itself(self, tmp_path, monkeypatch):
+        async def stream(slot):
+            yield self._proposal("checked", tmp_path / "checked")
+            raise AssertionError("checked inside stream")
+
+        with pytest.raises(AssertionError, match="checked inside stream"):
+            await self._run(tmp_path, monkeypatch, stream)
 
     @pytest.mark.asyncio
     async def test_two_completed_calls_preserve_completion_order(self, tmp_path, monkeypatch):

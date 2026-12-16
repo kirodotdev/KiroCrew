@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
-import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,10 +14,14 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
         _MAX_RECENT_PROJECTS,
         _favorite_projects_lock,
+        _recent_projects_lock,
+        atomic_write,
         config_dir,
         deny_non_dashboard_caller,
+        is_sensitive_canonical_path,
         is_sensitive_path,
         read_bounded_json,
+        read_bytes_with_retry,
         sel,
     )
 
@@ -28,44 +30,81 @@ def _recent_projects_path() -> Path:
     return config_dir() / "recent_projects.json"
 
 
+def _load_recent_projects() -> list:
+    """The stored recents payload, for the save to edit; the caller holds the lock.
+
+    An absent file is an empty list, and so is a file that is not valid UTF-8 JSON: the
+    recents window rebuilds as the user switches projects, so a damaged file is
+    replaced rather than refused. Any other `OSError` propagates. That is a file that
+    exists but could not be read, such as the Windows sharing violation that outlasts
+    `read_bytes_with_retry`, and writing back an empty snapshot then would replace
+    the whole stored list with one entry.
+    """
+
+    fp = _recent_projects_path()
+    try:
+        raw = read_bytes_with_retry(fp)
+    except FileNotFoundError:
+        return []
+    try:
+        stored = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return []
+    return stored if isinstance(stored, list) else []
+
+
 def _save_recent_project(path: str) -> None:
-    """Prepend path to recent projects list (deduped, capped)."""
+    """Prepend path to recent projects list (deduped, capped).
+
+    The read-modify-write runs under `_recent_projects_lock`, and the file is
+    replaced through the shared `atomic_write`, whose rename retries the Windows
+    sharing-violation window a handle from outside this process can open. A read
+    that fails raises to the caller and leaves the stored list as it was.
+    """
 
     fp = _recent_projects_path()
     fp.parent.mkdir(parents=True, exist_ok=True)
+    with _recent_projects_lock:
+        existing = [p for p in _load_recent_projects() if p != path]
+        existing.insert(0, path)
+        atomic_write(fp, json.dumps(existing[:_MAX_RECENT_PROJECTS]), mode=0o600)
+
+
+def _hidden_from_display(d: str) -> bool:
+    """Whether the recents and favourites lists withhold stored entry `d`; worker only.
+
+    An entry stored in its canonical spelling, as the favourites add, the project pick
+    and the `set_project` directive write it, is judged by the canonical gate, which
+    answers inline here, so a resolver stall cooldown cannot hide a healthy directory.
+    Any other spelling, and an entry whose `realpath` fails, keeps the bounded gate,
+    which also judges the spelling as written: an entry spelled under a protected
+    folder stays hidden wherever it links.
+    """
+
     try:
-        existing = json.loads(fp.read_text(encoding="utf-8")) if fp.is_file() else []
-    except (json.JSONDecodeError, OSError):
-        existing = []
-    if not isinstance(existing, list):
-        existing = []
-    existing = [p for p in existing if p != path]
-    existing.insert(0, path)
-    existing = existing[:_MAX_RECENT_PROJECTS]
-    fd, tmp = tempfile.mkstemp(dir=fp.parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as tmp_fh:
-            tmp_fh.write(json.dumps(existing))
-        os.replace(tmp, fp)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+        canonical = os.path.realpath(d) == d
+    except OSError:
+        canonical = False
+    return is_sensitive_canonical_path(d) if canonical else is_sensitive_path(d)
 
 
 async def api_recent_projects(request: web.Request) -> web.Response:
     """GET /api/recent-projects — list recently used project directories."""
 
     def _read_recent_projects() -> list[str]:
-        fp = _recent_projects_path()
+        # The file loads under the lock the save holds, so no read in this process is
+        # open while a save renames its new list into place. The filesystem probes run
+        # after the lock is released: they can stall on a network mount and must not
+        # hold up a save.
         try:
-            dirs = json.loads(fp.read_text(encoding="utf-8")) if fp.is_file() else []
-        except Exception:
-            dirs = []
-        if not isinstance(dirs, list):
+            with _recent_projects_lock:
+                dirs = _load_recent_projects()
+        except OSError:
             dirs = []
         return [
-            d for d in dirs if isinstance(d, str) and os.path.isdir(d) and not is_sensitive_path(d)
+            d
+            for d in dirs
+            if isinstance(d, str) and os.path.isdir(d) and not _hidden_from_display(d)
         ]
 
     dirs = await asyncio.to_thread(_read_recent_projects)
@@ -100,13 +139,18 @@ def _load_favorite_projects(*, strict: bool = False) -> list[str]:
     DISPLAY, but `strict=True` raises `FavoritesUnreadable` instead: the write paths
     pass it, because writing back an empty snapshot would silently replace the
     user's whole list, which unlike the recents window cannot be rebuilt.
+
+    The read goes through `read_bytes_with_retry`, as the recents load does, so a
+    Windows sharing violation from a handle outside this process (an indexer or an
+    AV scanner on the file a write just renamed into place) is retried rather than
+    read as an unreadable list.
     """
 
     fp = _favorite_projects_path()
     if not fp.is_file():
         return []
     try:
-        stored = json.loads(fp.read_text(encoding="utf-8"))
+        stored = json.loads(read_bytes_with_retry(fp).decode("utf-8"))
     except Exception as exc:
         if strict:
             raise FavoritesUnreadable(str(exc)) from exc
@@ -130,25 +174,31 @@ def _read_favorite_projects() -> list[str]:
     filter matches the recents read: a path that became sensitive after it was
     favourited is withheld from the response, and removing it stays possible because
     the delete path reads `_load_favorite_projects` instead of this.
+
+    The file is loaded under `_favorite_projects_lock`, the lock the write transaction
+    holds. On Windows a rename cannot replace a file another handle has open, so a
+    read open while an add or remove renamed its new list into place failed that
+    write with `PermissionError` and lost its change. The filesystem probes run after
+    the lock is released: they can stall on a network mount and must not hold up a
+    write.
     """
 
-    return [d for d in _load_favorite_projects() if os.path.isdir(d) and not is_sensitive_path(d)]
+    with _favorite_projects_lock:
+        stored = _load_favorite_projects()
+    return [d for d in stored if os.path.isdir(d) and not _hidden_from_display(d)]
 
 
 def _write_favorite_projects(paths: list[str]) -> None:
-    """Replace the favourites file atomically (same temp-file dance as the recents write)."""
+    """Replace the favourites file atomically.
 
-    fp = _favorite_projects_path()
-    fp.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=fp.parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as tmp_fh:
-            tmp_fh.write(json.dumps(paths))
-        os.replace(tmp, fp)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    Through the shared `atomic_write`: a unique temp, the temp removed on any exit,
+    and a rename that retries the Windows sharing-violation window a handle from
+    outside this process (an indexer, an AV scanner) can open on either path. The
+    explicit owner-only mode is the one the hand-rolled `mkstemp` write always
+    published, kept wherever the file lives.
+    """
+
+    atomic_write(_favorite_projects_path(), json.dumps(paths), mode=0o600)
 
 
 def _probe_favorite_candidate(path: str) -> tuple[str, bool, bool]:
@@ -157,10 +207,18 @@ def _probe_favorite_candidate(path: str) -> tuple[str, bool, bool]:
     One function so the add handler can hand every filesystem probe to a worker thread
     in a single call: `realpath` walks the symlink chain and the sensitivity check
     resolves too, and on a stalled network mount either would freeze the event loop.
+
+    The path is already canonical here, so the sensitivity check is the canonical-path
+    gate: off the loop it answers inline with the same gate list, where
+    `is_sensitive_path` would resolve again on the resolver pool and read a stall
+    cooldown over a healthy directory as a match.
     """
 
-    resolved = os.path.realpath(os.path.expanduser(path))
-    return resolved, os.path.isdir(resolved), is_sensitive_path(resolved)
+    try:
+        resolved = os.path.realpath(os.path.expanduser(path))
+    except ValueError:  # a NUL byte or a lone surrogate in the path
+        return path, False, False
+    return resolved, os.path.isdir(resolved), is_sensitive_canonical_path(resolved)
 
 
 def _add_favorite_project(path: str) -> list[str]:
@@ -189,7 +247,10 @@ def _remove_favorite_project(path: str) -> list[str]:
     spelling would leave a row the user cannot get rid of. Missing is a no-op.
     """
 
-    resolved = os.path.realpath(os.path.expanduser(path))
+    try:
+        resolved = os.path.realpath(os.path.expanduser(path))
+    except ValueError:  # a NUL byte or a lone surrogate in the path
+        resolved = path
     with _favorite_projects_lock:
         stored = _load_favorite_projects(strict=True)
         kept = [p for p in stored if p != path and p != resolved]
@@ -256,8 +317,8 @@ async def api_favorite_project_add(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "path must be a string", "code": "path_not_a_string"}, status=400
         )
-    path = path.strip()
-    if not path:
+    # Kept as sent: a folder name can end in a space.
+    if not path.strip():
         return web.json_response({"error": "path is required", "code": "path_required"}, status=400)
     path, is_dir, sensitive = await asyncio.to_thread(_probe_favorite_candidate, path)
     if not is_dir:
@@ -308,8 +369,8 @@ async def api_favorite_project_remove(request: web.Request) -> web.Response:
     denied = deny_non_dashboard_caller(request, "favorite_project_remove")
     if denied is not None:
         return denied
-    path = (request.query.get("path") or "").strip()
-    if not path:
+    path = request.query.get("path") or ""
+    if not path.strip():
         return web.json_response({"error": "path is required", "code": "path_required"}, status=400)
     try:
         dirs = await asyncio.to_thread(_remove_favorite_project, path)

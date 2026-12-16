@@ -2,9 +2,11 @@
 
 Embeddings run in-process via the vendored llama-cpp-python runtime
 (``kiro_crew/_vendor``) — no external Ollama server, no HTTP hop, no
-runtime pip install. The Qwen3-Embedding-0.6B GGUF model is downloaded in
-the background (sha256-verified, with retries) and installed persistently
-to ``~/.kiro/crew/models/``. Sources are tried in order: a byte-identical
+runtime pip install — unless ``memory.embedding_provider`` selects the
+opt-in Ollama server backend (``embeddings_ollama``). The
+Qwen3-Embedding-0.6B GGUF model is downloaded in the background
+(sha256-verified, with retries) and installed persistently to
+``~/.kiro/crew/models/``. Sources are tried in order: a byte-identical
 blob salvaged from a legacy Ollama install, then the public CloudFront CDN
 (plain HTTPS — no git access, no cloud SDK). ``KIROCREW_EMBED_MODEL_URL``
 (or the ``memory.embed_model_url`` config knob) overrides the CDN URL for
@@ -43,6 +45,7 @@ from kiro_crew import _facade_mirror
 #   ``embeddings_gguf`` -- GGUF embedding metadata and the context a model loads with.
 #   ``embeddings_model`` -- The active model file: bundled path, custom model, identity.
 #   ``embeddings_llama`` -- ``EmbeddingBackend`` and the in-process ``LlamaCppEmbedder``.
+#   ``embeddings_ollama`` -- ``OllamaHttpEmbedder``, the backend served by an Ollama server.
 #   ``embeddings_shared`` -- The shared embedder, its embedding space, the sync embed cache.
 #   ``embeddings_download`` -- Downloading the bundled model in the background.
 
@@ -53,6 +56,7 @@ _OWNERS = (
     "kiro_crew.embeddings_gguf",
     "kiro_crew.embeddings_model",
     "kiro_crew.embeddings_llama",
+    "kiro_crew.embeddings_ollama",
     "kiro_crew.embeddings_shared",
     "kiro_crew.embeddings_download",
 )
@@ -84,16 +88,21 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _DECODER_CONTEXT_POLICY,
         _GGUF_CAUSAL_SUFFIX,
         _GGUF_CONTEXT_LENGTH_SUFFIX,
+        _GGUF_I32,
         _GGUF_MAX_ARRAY_ITEMS,
         _GGUF_MAX_DECODED_STRING_BYTES,
         _GGUF_MAX_METADATA_ITEMS,
         _GGUF_POOLING_TYPE_SUFFIX,
+        _GGUF_READ_CHUNK_BYTES,
         _GGUF_SCALAR_BYTES,
         _GGUF_TYPE_ARRAY,
         _GGUF_TYPE_BOOL,
         _GGUF_TYPE_INT32,
         _GGUF_TYPE_STRING,
         _GGUF_TYPE_UINT32,
+        _GGUF_U8,
+        _GGUF_U32,
+        _GGUF_U64,
         _ContextPolicy,
         _GGUFEmbeddingMetadata,
         _model_context_policy,
@@ -102,21 +111,28 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         gguf_declared_pooling,
     )
     from kiro_crew.embeddings_llama import (  # noqa: F401
+        _STOPPED,
         EmbeddingBackend,
         LlamaCppEmbedder,
         _caller_may_wait_for_load,
         _chars_bucket,
+        _construct_llama,
         _emit_embed_timing,
         _free_llama,
         _InferJob,
         _install_bounded_decode,
         _install_metadata_kv_clear,
+        _person_waiting,
+        _Preemptible,
+        _retry_class,
+        _runtime_has_blas,
         _trim_native_heap,
     )
     from kiro_crew.embeddings_model import (  # noqa: F401
         _CUSTOM_LABEL,
         _POOLING_SUFFIX_SEPARATOR,
         LEGACY_EMBEDDING_WARNING,
+        QWEN3_QUERY_TASK,
         CustomModelSpec,
         _custom_model_id,
         _is_sensitive_model_path,
@@ -144,27 +160,75 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         model_file_present,
         model_pooling_type,
         models_dir,
+        query_instruction_applies,
+        query_instruction_text,
         resolve_custom_model,
         validate_custom_model_path,
     )
     from kiro_crew.embeddings_native import (  # noqa: F401
         _LIB_PATH_SEAM,
+        _LINUX_AARCH64_DOTPROD_DIRNAME,
         _LINUX_CPUINFO_PATH,
         _LINUX_X86_64_REQUIRED_CPU_FLAGS,
         _VENDOR_DIR,
         _WINDOWS_MSVC_RUNTIME_DLLS,
-        _harden_llama_null_streams,
+        _WINDOWS_X86_64_CPU_FEATURE_IDS,
         _install_diskcache_stub,
+        _linux_aarch64_cpu_features,
+        _linux_aarch64_has_dotprod,
+        _linux_aarch64_libs_dir,
         _linux_x86_64_cpu_flags,
         _load_llama_class,
         _log_dropped_inherited_lib_path,
         _macos_x86_64_missing_cpu_flags,
         _missing_windows_msvc_runtime,
+        _native_quiet_enter,
+        _native_quiet_exit,
+        _NativeQuiet,
         _platform_libs_dirname,
         _publish_lib_path_for_import,
+        _quiet_native_log_without_redirect,
+        _windows_x86_64_missing_cpu_flags,
         verify_vendored_libs,
     )
+    from kiro_crew.embeddings_ollama import (  # noqa: F401
+        _AUTH_REJECTED,
+        _AWS_NAME,
+        _BATCH_SIZE,
+        _DEFAULT_PORTS,
+        _MAX_RESPONSE_BYTES,
+        _PROBE_TIMEOUT_SECS,
+        _READY_TTL_FAIL_SECS,
+        _READY_TTL_OK_SECS,
+        _REQUEST_TIMEOUT_SECS,
+        OllamaHttpEmbedder,
+        OllamaSettings,
+        _auth_settings,
+        _AuthSettings,
+        _build_opener,
+        _finite_vector,
+        _host_header,
+        _is_loopback_host,
+        _raw_str,
+        _RefuseRedirects,
+        _SigningError,
+        _SigV4Signer,
+        _tls_available,
+        _url_error,
+        build_ollama_backend,
+        egress_url,
+        ollama_backend_selected,
+        resolve_ollama_settings,
+    )
     from kiro_crew.embeddings_settings import (  # noqa: F401
+        _BACKLOG_BULK_DUTY,
+        _CHILD_CALL_BASE_SECS,
+        _CHILD_CALL_SECS_PER_TEXT,
+        _CHILD_LOAD_TIMEOUT_SECS,
+        _CHILD_NICE,
+        _CHILD_RESPAWN_BASE_SECS,
+        _CHILD_RESPAWN_CAP_SECS,
+        _CHILD_STABLE_SECS,
         _COLD_LOAD_WAIT_SECS,
         _DEFAULT_BULK_DUTY,
         _DEFAULT_BULK_THREADS,
@@ -184,10 +248,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GGUF_SHA256,
         _HTTP_CHUNK_BYTES,
         _HTTP_TIMEOUT_SECS,
+        _IDLE_REST_SECS,
         _INFER_STOP_TIMEOUT_SECS,
         _INTERACTIVE_QUEUE_RESERVE,
+        _LARGE_HOST_EMBED_THREADS,
+        _LARGE_HOST_MIN_CORES,
         _LLM_LOAD_RETRY_SECS,
         _MAX_BULK_PACE_SLEEP,
+        _MAX_BULK_PREEMPTS,
         _MAX_EMBED_BATCH_TEXTS,
         _MAX_EMBED_CHARS,
         _MAX_PENDING_EMBEDS,
@@ -204,28 +272,51 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROGRESS_EVERY_BYTES,
         _REJECTED_MODEL_SENTINEL,
         _SKIP_DOWNLOAD_ENV,
+        _SMALL_HOST_IDLE_EVICT_SECS,
+        _SMALL_HOST_MAX_MIB,
         DOWNLOAD_ATTEMPTS_INTERACTIVE,
+        EMBED_ROLE_DOCUMENT,
+        EMBED_ROLE_QUERY,
         PRIORITY_BULK,
         PRIORITY_INTERACTIVE,
         PRIORITY_NORMAL,
+        SCAN_CHECK_ROWS,
+        SESSION_QUERY_INSTRUCTION,
         EmbeddingWork,
+        ScanAbandoned,
+        _backlog_boost,
+        _backlog_boost_allowed,
         _embed_threads,
         _read_memory_config,
+        _small_host_cache,
         _work_for_priority,
+        bulk_backlog_boost,
         bulk_duty_cycle,
         bulk_embed_threads,
         bulk_pace_delay,
+        embedding_child_process_enabled,
         embedding_idle_evict_secs,
+        embedding_weight_repack,
         embedding_work,
+        enter_work_phase,
+        small_memory_host,
+        stop_if_abandoned,
+        work_phase,
     )
     from kiro_crew.embeddings_shared import (  # noqa: F401
+        _B,
         _EMBED_CACHE_MAX,
         ReembedProgress,
         _align_store_embedding_space,
         _AlignableStore,
         _backend_factory,
+        _cached_after_policy_check,
+        _custom_backend,
+        _drop_if_policy_changed,
         _embedding_alignment_lock,
         _EmbedFlight,
+        _policy_allows,
+        _policy_answer_changed,
         _ReconcilableStore,
         _reembed_progress,
         _retire_backend,
@@ -237,6 +328,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sync_embed_cache_lock,
         _sync_embed_flights,
         _sync_embed_stripes,
+        _with_policy_tag,
         activate_shared_embedder,
         active_embedding_space_signature,
         align_store_embedding_space,
@@ -258,6 +350,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         register_embedding_backend,
         reset_shared_embedder,
         store_embedding_space_is_stale,
+        wait_for_cold_shared_embedder,
+        warm_embedder_for_person,
+        warm_embedder_for_person_soon,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
@@ -271,15 +366,49 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         consume_dropped_inherited_lib_path,
         operator_lib_path_override,
     )
+    from kiro_crew.atomic_write import (  # noqa: F401
+        replace_with_retry,
+    )
     from kiro_crew.config.loader import (  # noqa: F401
+        config_local_path,
         config_path,
         read_config_text,
+        read_merged_config_files,
+    )
+    from kiro_crew.config.memory_sections import (  # noqa: F401
+        OLLAMA_AUTH_SCHEMES,
+        OLLAMA_DEFAULT_AWS_SERVICE,
+        OLLAMA_DEFAULT_URL,
+        OLLAMA_HTTP_PROVIDER,
     )
     from kiro_crew.config.paths import (  # noqa: F401
         config_dir,
     )
+    from kiro_crew.constants import (  # noqa: F401
+        AWS_PROFILE_NAME_RE,
+    )
     from kiro_crew.cpu_affinity import (  # noqa: F401
         affinity_cpu_count,
+    )
+    from kiro_crew.embeddings_blas import (  # noqa: F401
+        blas_safe_ubatch,
+        runtime_has_blas_backend,
+    )
+    from kiro_crew.embeddings_child import (  # noqa: F401
+        ChildLlama,
+        is_vendored_llama_class,
+    )
+    from kiro_crew.embeddings_preempt import (  # noqa: F401
+        PreemptFlag,
+        install_preempt_flag,
+    )
+    from kiro_crew.embeddings_prefix import (  # noqa: F401
+        install_query_prefix_cache,
+    )
+    from kiro_crew.embeddings_rest import (  # noqa: F401
+        populate_weight_pages,
+        rest_if_idle,
+        wake_embedder,
     )
     from kiro_crew.metrics.provider import (  # noqa: F401
         get_recorder,

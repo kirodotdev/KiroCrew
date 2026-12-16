@@ -65,6 +65,7 @@ _INCOGNITO_ALIASES = frozenset({"/incognito"})
 # the message reaches the model as chat text, which reads as "the feature isn't
 # installed" rather than "you typed it wrong".
 _AGENT_ALIASES = frozenset(("/agent", "/agents"))
+_BOT_ALIASES = frozenset(("/bots", "/bot"))
 _STATUS_ALIASES = frozenset(("/status",))
 # Liveness shortcut, matching the Slack transport path's bare ``ping``.
 _PING_ALIASES = frozenset(("/ping",))
@@ -90,27 +91,14 @@ def _strip_bot_mention(cmd: str, bot_username: str) -> str:
     """Strip a trailing ``@BotUsername`` from a command token -- but ONLY when
     it names *this* bot.
 
-    Telegram's own clients (mobile/desktop) append ``@BotUsername`` to a slash
-    command in any chat with more than one participant/bot -- e.g.
-    ``/new@KiroCrewBot`` instead of bare ``/new``. This is standard,
-    documented Bot API client behavior triggered by registering a command
-    menu (``set_my_commands``, called at gateway startup), not something this
-    codebase's UI controls. Every alias set in this module is defined without
-    the suffix, so without any stripping every command silently fell through
-    to being sent to the LLM as ordinary chat text in exactly the multi-user
-    surface (a Telegram forum-topic supergroup) this integration exists to
-    support.
+    Telegram clients append ``@BotUsername`` to slash commands in multi-member
+    chats once a command menu is registered (``/new@KiroCrewBot``), and the alias
+    sets carry no suffix, so unstripped commands would reach the LLM as chat.
 
-    Telegram delivers a command addressed to another bot in the same group to
-    every bot present in it (Bot API convention: a bot ignores what is not
-    addressed to it). Stripping any mention unconditionally would let a
-    command meant for a DIFFERENT bot -- e.g. ``/yolo@OtherBot on`` -- match
-    this bot's own alias set and execute here instead of being ignored. The
-    mention is stripped only when it case-insensitively matches
-    *bot_username*; any other mention (or no *bot_username*, e.g. before
-    ``getMe`` has resolved at startup) is left attached, so the token fails
-    every alias match and falls through as an ordinary, unrecognized message
-    rather than being guessed at.
+    A command for ANOTHER bot is delivered to every bot in the group, so
+    stripping unconditionally would run ``/yolo@OtherBot on`` here. Only a
+    case-insensitive match on *bot_username* is stripped; any other mention, or
+    no username yet (before ``getMe``), stays attached and fails every alias.
     """
     m = _BOT_MENTION_RE.search(cmd)
     if not m or not bot_username or m.group(1).lower() != bot_username.lower():
@@ -150,6 +138,8 @@ def parse_command(text: str, bot_username: str = "") -> str | None:
         return "incognito"
     if cmd in _AGENT_ALIASES:
         return "agent"
+    if cmd in _BOT_ALIASES:
+        return "bot"
     if cmd in _STATUS_ALIASES:
         return "status"
     if cmd in _PING_ALIASES:
@@ -241,6 +231,28 @@ def is_bare_mid_turn_override(text: str, bot_username: str = "") -> bool:
     )
 
 
+def command_after_leading_mention(text: str, bot_username: str = "") -> str:
+    """*text* without a leading ``@ThisBot`` when what follows is a command.
+
+    In a forum Topic served in ``mention`` mode the typed handle is how a person
+    addresses the bot, so ``@ThisBot /stop`` is how they stop a reply there. Only
+    this bot's own handle (case-blind), only one leading token, and only when the
+    rest is a command or a ``/queue`` / ``/steer`` directive (a bare one included,
+    so it gets its usage reply); any other message is returned as written.
+    """
+    parts = text.split(None, 1)
+    if not bot_username or len(parts) != 2 or parts[0].lower() != f"@{bot_username.lower()}":
+        return text
+    rest = parts[1]
+    if (
+        parse_command(rest, bot_username) is None
+        and parse_mid_turn_override(rest, bot_username)[0] is None
+        and not is_bare_mid_turn_override(rest, bot_username)
+    ):
+        return text
+    return rest
+
+
 # ── Command catalogue (help card + Bot API menu) ──
 
 #: Ordered ``(command, description)`` rows rendered by BOTH ``/help`` and the
@@ -256,6 +268,7 @@ COMMAND_SPEC: tuple[tuple[str, str], ...] = (
     ("compact", "Compress the context when it gets long"),
     ("model", "Choose the model from a list"),
     ("agent", "Choose the agent from a list"),
+    ("bots", "Run this chat or Topic as one of your bots"),
     ("status", "Show runtime stats"),
     ("session", "Find and resume a conversation"),
     ("cron", "Manage scheduled jobs (list / pause / resume / remove)"),

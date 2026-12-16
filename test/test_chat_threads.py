@@ -13,7 +13,6 @@ import json
 import os
 import pathlib
 import threading
-import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -21,8 +20,9 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
+from redaction_structured_cases import github_classic
 
-from kiro_crew import history_projection, pinned_fs, platform_compat
+from kiro_crew import history_projection, name_grant, pinned_fs, platform_compat, session_directive
 from kiro_crew.acp_backends import ACP_BACKEND_KIRO
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_threads, ws
@@ -43,6 +43,7 @@ from kiro_crew.dashboard.side_readonly_spec import PublishedSpec, ReadOnlySpecEr
 from kiro_crew.dashboard.ws import broadcast_thread_reply
 from kiro_crew.history import ThreadStoreUnreadable
 from kiro_crew.members import DM_SLOT_MODE
+from kiro_crew.name_grant_refusals import Refusal
 
 _MEMBER_SLOT = "member-radar"
 _ANSWER = "Five are covered by open PRs, three are queued."
@@ -228,14 +229,10 @@ def test_the_flag_is_off_by_default_and_editable_from_the_dashboard():
 
 
 def _stub_turn(monkeypatch, *, hold: asyncio.Event | None = None):
-    """Replace the background turn with a no-op that only clears the in-flight
-    mark, as the real turn's ``finally`` does.
+    """Replace the background turn with a no-op that only clears the in-flight mark.
 
-    Pass *hold* when a test needs the reservation to still be held while it makes
-    its next request: the fake turn then waits on that event before clearing the
-    mark, so the test decides when the turn ends instead of the event loop. The
-    call is recorded before the wait, so a caller counting turns sees it either
-    way.
+    With *hold*, the fake waits on that event before clearing, so the test decides when
+    the turn ends. The call is recorded before the wait.
     """
     calls: list[dict[str, Any]] = []
 
@@ -399,7 +396,9 @@ async def test_a_chat_replaced_between_lookup_and_write_is_refused(tmp_path, mon
         rows = await real_transcript(state_, slot_)
         assert log.delete_session(key)
         log.append(key, "user", "a new chat under the same key")
-        log.update_metadata(key, {"created_at": "2026-09-22T08:00:00+00:00"})
+        await asyncio.to_thread(
+            log.update_metadata, key, {"created_at": "2026-09-22T08:00:00+00:00"}
+        )
         return rows
 
     monkeypatch.setattr(chat_threads, "_transcript", _replace_then_lookup)
@@ -740,12 +739,8 @@ def test_a_leftover_staged_sidecar_is_never_written_over(tmp_path, monkeypatch):
 def _descriptors_pointing_at(directory: pathlib.Path) -> int | None:
     """How many open descriptors of THIS process refer to *directory*.
 
-    Each descriptor's target is resolved through the kernel (``/proc/self/fd``
-    on Linux, ``F_GETPATH`` on macOS, both behind ``pinned_fs.fd_real_path``),
-    so unrelated handles a shared xdist worker opens and closes on its own
-    schedule are never counted. ``None`` when this host cannot enumerate or
-    resolve descriptors at all -- a whole-process count is not a substitute,
-    it drifts by a few on a loaded macOS runner.
+    Targets resolve through ``pinned_fs.fd_real_path`` so other xdist handles are not
+    counted. ``None`` when the host cannot resolve them; a whole-process count drifts.
     """
     want = os.path.realpath(directory)
     for fd_dir in ("/proc/self/fd", "/dev/fd"):
@@ -1110,16 +1105,10 @@ async def test_second_reply_while_the_crewmate_is_replying_is_refused(tmp_path, 
 
 @pytest.mark.asyncio
 async def test_two_replies_racing_through_the_store_write_run_one_turn(tmp_path, monkeypatch):
-    """The reservation is taken before the store write suspends, so a
-    double-click cannot start two turns on one thread.
+    """The reservation precedes the store write, so a double-click runs one turn.
 
-    The winner's turn is held open for the whole gather. Without that, the loser's
-    409 is a scheduling accident: the winner's turn can clear the mark before the
-    loser reaches the check, and two replies that never overlapped both answer 202
-    -- which is correct behaviour, not the defect this test names. Holding the turn
-    is how the file's other in-flight test pins the same thing, and it also makes
-    the losing status a statement about the reservation rather than about how the
-    loop happened to interleave two sockets on the machine that ran it.
+    The winner's turn is held open for the whole gather; otherwise it could finish before
+    the loser checks, and both would rightly answer 202.
     """
     state = _make_state(tmp_path)
     slot, mid = _member_slot(state)
@@ -1392,9 +1381,9 @@ def test_a_credential_straddling_the_line_cap_is_scrubbed_before_the_cut():
     """The envelope leaves the dashboard's storage, so a crewmate row is redacted on
     the way out -- and BEFORE the per-line cap, or a secret straddling the cap would
     be cut to a fragment the redactor cannot recognise and leave as plain text."""
-    secret = "AKIA" + "Q" * 16
-    prefix = "x" * 30
-    cap = len(prefix) + 12  # the cut lands inside the key
+    secret = github_classic(seed=81)
+    prefix = "x" * 29 + " "  # a blank: a token glued to a letter is no token by its format
+    cap = len(prefix) + 12  # the cut lands inside the token
     line = chat_threads._line(chat_threads.ROLE_ASSISTANT, prefix + secret, cap)
     assert secret not in line and secret[:12] not in line
     assert len(line) <= len("You: ") + cap
@@ -1485,6 +1474,68 @@ async def test_turn_without_tools_uses_reject_all_and_the_no_tools_boundary(tmp_
 
 
 @pytest.mark.asyncio
+async def test_a_thread_reply_drops_a_quoted_directive_marker_line(tmp_path, monkeypatch):
+    """A REJECT_ALL thread runs the slot's own spec, which can pre-grant a directive
+    tool, so the reply may quote its marker line: protocol, kept out of the reply."""
+    quoted = session_directive.encode("autonudge_stop", {"reason": "done"}, "Stop REQUESTED.")
+    state = _make_state(tmp_path)
+    events = _capture_broadcasts(state)
+    slot, mid = _member_slot(state)
+    _arm_turn(state, monkeypatch, answer=f"Result:\n{quoted}\nDone.", backend="other-harness")
+    assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
+    await _run_thread_turn(
+        state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
+    )
+    assert _finals(events)[-1]["content"] == "Result:\nStop REQUESTED.\nDone."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["closed", "closed-no-folder", "archived"])
+async def test_a_reply_starting_after_its_bot_workers_close_starts_no_session(
+    tmp_path, monkeypatch, how
+):
+    """Sent while the chat was open, started once it was closed.
+
+    The close's cleanup may have removed the worktree the project names, and
+    settling for the closed slot would make it again with nothing to clean it up:
+    the reply starts no session, ends on one final note, and frees the thread. A
+    worker with no folder of its own loses nothing on a close, and an idle archive
+    removes nothing, so there the reply is answered as usual.
+    """
+    from kiro_crew.dashboard import crewmate_worktree_scope as scope
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    state = _make_state(tmp_path)
+    events = _capture_broadcasts(state)
+    slot, mid = _member_slot(state)
+    slot.agent = MATE_WORKER_AGENT
+    calls = _arm_turn(state, monkeypatch, answer="answered")
+    assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
+    flight = f"{slot.key}:{mid}"
+    chat_threads._in_flight.add(flight)
+    identity = _identity(state, slot)
+    monkeypatch.setattr(scope, "_worker_has_own_folder", lambda *_args: how == "closed")
+    reply = asyncio.create_task(
+        _run_thread_turn(state, slot, mid, "run-1", "hi", _parent(), [], flight, identity)
+    )
+    state._slots.pop(slot.key)  # the close, before the reply's body runs, as close_slot pops it
+    if how == "archived":
+        scope.note_worker_exit(state, slot)
+    else:
+        place = scope.reserve_worker_cleanup(state, slot)
+        scope.release_closed_worker(state, slot, f"dashboard:{slot.key}", place)
+
+    await asyncio.wait_for(reply, 60)
+
+    answers = [f["content"] for f in _finals(events)]
+    if how == "closed":
+        assert calls == [] and answers == [chat_threads._CLOSED_WORKER_FALLBACK]
+    else:
+        assert calls and chat_threads._CLOSED_WORKER_FALLBACK not in answers
+    assert flight not in chat_threads._in_flight
+
+
+@pytest.mark.asyncio
 async def test_a_claude_turn_runs_read_only_on_a_confined_session(tmp_path, monkeypatch):
     """On claude the thread gets the Side Chat's claude shape: the base agent's
     session requested with ``side_read_only``, READ_ONLY, and a boundary that
@@ -1524,6 +1575,70 @@ async def test_a_goose_turn_runs_read_only_on_its_own_goose_home(tmp_path, monke
     assert acquired["side_read_only"] is True
     assert streamed["approval_policy"] == chat_threads.ToolApprovalPolicy.READ_ONLY
     assert chat_threads.THREAD_BOUNDARY_PROMPT_LISTING in streamed["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_kiro_turn_names_no_shell_where_every_program_name_is_refused(
+    tmp_path, monkeypatch
+):
+    """Where the environment refuses every program name each shell read is
+    declined and a thread has no card to fall back to, so the boundary is the
+    no-shell one: it names neither the shell reads nor the shell fallback."""
+    state = _make_state(tmp_path)
+    slot, mid = _member_slot(state)
+    calls = _arm_turn(state, monkeypatch, answer="ok")
+    monkeypatch.setattr(
+        name_grant,
+        "environment_refusal",
+        lambda: Refusal(name_grant.AMBIGUOUS_ENV, "BASH_ENV is set in the inherited environment"),
+    )
+    assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
+    await _run_thread_turn(
+        state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
+    )
+    streamed = next(c for c in calls if "message" in c)
+    assert streamed["approval_policy"] == chat_threads.ToolApprovalPolicy.READ_ONLY
+    assert chat_threads.THREAD_BOUNDARY_PROMPT_NO_SHELL in streamed["message"]
+    assert THREAD_BOUNDARY_PROMPT not in streamed["message"]
+    assert "(cat, grep, ls) instead" not in streamed["message"]
+    assert "read-only shell commands" not in streamed["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_kiro_turn_keeps_the_shell_boundary_where_names_can_be_vouched_for(
+    tmp_path, monkeypatch
+):
+    state = _make_state(tmp_path)
+    slot, mid = _member_slot(state)
+    calls = _arm_turn(state, monkeypatch, answer="ok")
+    monkeypatch.setattr(name_grant, "environment_refusal", lambda: None)
+    assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
+    await _run_thread_turn(
+        state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
+    )
+    streamed = next(c for c in calls if "message" in c)
+    assert THREAD_BOUNDARY_PROMPT in streamed["message"]
+    assert chat_threads.THREAD_BOUNDARY_PROMPT_NO_SHELL not in streamed["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_strands_turn_runs_read_only_with_file_reads_alone(tmp_path, monkeypatch):
+    """On Strands the thread gets the Side Chat's Strands shape: the base agent's
+    session requested with ``side_read_only``, READ_ONLY, and a boundary that names
+    file reads alone, with no shell, search or web tool."""
+    state = _make_state(tmp_path)
+    slot, mid = _member_slot(state)
+    calls = _arm_turn(state, monkeypatch, answer="ok", backend="strands")
+    assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
+    await _run_thread_turn(
+        state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
+    )
+    acquired = next(c for c in calls if "key" in c)
+    streamed = next(c for c in calls if "message" in c)
+    assert acquired["agent"] == "kirocrew"
+    assert acquired["side_read_only"] is True
+    assert streamed["approval_policy"] == chat_threads.ToolApprovalPolicy.READ_ONLY
+    assert chat_threads.THREAD_BOUNDARY_PROMPT_FILE_READS in streamed["message"]
 
 
 @pytest.mark.asyncio
@@ -1571,6 +1686,32 @@ async def test_empty_answer_becomes_the_visible_boundary_line(tmp_path, monkeypa
     final = _finals(events)[-1]
     assert "read-only" in final["content"]
     assert "main chat" in final["content"]
+    assert "is_error" not in final
+    stored = _threads(state, slot)[mid]
+    assert stored[-1]["role"] == "assistant" and stored[-1]["content"] == final["content"]
+
+
+@pytest.mark.asyncio
+async def test_empty_answer_after_text_streamed_still_becomes_the_boundary_line(
+    tmp_path, monkeypatch
+):
+    # A prompt-busy retry starts its text over: chunks from the abandoned attempt
+    # reached on_chunk, but the answer it returns is the last attempt's, here empty.
+    state = _make_state(tmp_path)
+    events = _capture_broadcasts(state)
+    slot, mid = _member_slot(state)
+    _arm_turn(state, monkeypatch, answer="")
+
+    async def _retried_to_nothing(provider, message, *, on_chunk=None, **kwargs):
+        on_chunk("Let me look that up")
+        return ""
+
+    monkeypatch.setattr(chat_threads, "stream_and_collect", _retried_to_nothing)
+    await _run_thread_turn(
+        state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
+    )
+    final = _finals(events)[-1]
+    assert "read-only" in final["content"]
     assert "is_error" not in final
     stored = _threads(state, slot)[mid]
     assert stored[-1]["role"] == "assistant" and stored[-1]["content"] == final["content"]
@@ -1731,8 +1872,14 @@ async def test_a_cancel_landing_on_the_committed_answer_writes_no_interruption_r
 
     def _cancel_then_commit(*args, **kwargs):
         # From the worker thread: cancel the awaiting task, then commit anyway.
-        loop.call_soon_threadsafe(holder["task"].cancel)
-        time.sleep(0.05)
+        cancelled = threading.Event()
+
+        def _cancel() -> None:
+            holder["task"].cancel()
+            cancelled.set()
+
+        loop.call_soon_threadsafe(_cancel)
+        assert cancelled.wait(30), "the loop never ran the cancel"
         return real_append(*args, **kwargs)
 
     monkeypatch.setattr(log, "append_thread_reply", _cancel_then_commit)
@@ -1775,6 +1922,37 @@ async def test_a_crewmate_that_no_longer_resolves_gets_no_substitute_answer(tmp_
     assert final["content"] == chat_threads._CREWMATE_GONE_FALLBACK
     assert not any("message" in c for c in calls), "no turn ran under the substituted agent"
     assert _threads(state, slot) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_crewmate_written_after_the_snapshot_warmed_answers_after_one_rescan(
+    tmp_path, monkeypatch
+):
+    """A spec written by hand or by kiro-cli after the agent snapshot warmed is
+    missing from it while its file is on disk. The thread refreshes the snapshot
+    once and resolves again before refusing, so the crewmate answers."""
+    from kiro_crew.config import loader
+
+    state = _make_state(tmp_path)
+    slot, mid = _member_slot(state)
+    _arm_turn(state, monkeypatch, answer=_ANSWER)
+    found = iter([False, True])
+    monkeypatch.setattr(
+        chat_threads,
+        "resolve_agent_bindings",
+        lambda cfg, agent, project, **kw: MagicMock(
+            kiro_agent="radar", requested_resolved=next(found)
+        ),
+    )
+    refreshes = MagicMock(return_value=True)
+    monkeypatch.setattr(loader, "refresh_materialized_agents", refreshes)
+    assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
+    await _run_thread_turn(
+        state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
+    )
+    refreshes.assert_called_once()
+    rows = [r for r in _threads(state, slot)[mid] if r["role"] == "assistant"]
+    assert [r["content"] for r in rows] == [_ANSWER]
 
 
 @pytest.mark.asyncio

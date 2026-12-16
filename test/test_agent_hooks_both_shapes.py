@@ -1,14 +1,8 @@
 """A spec's ``hooks`` field accepts Crew's object form and KAS's array form.
 
-Four properties are pinned here:
-
-* an array-form ``hooks`` value round-trips through the shared normalizer, with
-  the fields kiro-cli cannot express still present in the stored spec;
-* an object-form value serializes for kiro-cli byte for byte as it does without
-  the array form existing, and does not go through the new normalizer at all;
-* the same defect expressed in either shape is rejected by the same error path,
-  with the same SEL reason;
-* every guard the array form adds has a test that fails once that guard is gone.
+The array form round-trips through the shared normalizer keeping fields kiro-cli
+cannot express; the object form serializes byte for byte without that normalizer; and
+one defect in either shape takes the same error path and SEL reason.
 """
 
 from __future__ import annotations
@@ -19,6 +13,11 @@ import os
 from pathlib import Path
 
 import pytest
+from hook_root_helpers import (  # noqa: F401
+    admitted_tmp_path_fixture,
+    hook_plant_root_fixture,
+    no_git_bash_fixture,
+)
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent import (
@@ -55,13 +54,17 @@ def _apply(kiro_hooks: object, *, bundled: dict | None = None) -> dict:
 
 @pytest.fixture()
 def sel_calls(monkeypatch) -> list[tuple[str, str, str]]:
-    """Capture every ``_sel_hook_rejected`` call as ``(event, command, reason)``."""
+    """Capture every ``_sel_hook_rejected`` call as ``(event, value, reason)``.
+
+    *value* is the refused value: a document row's ``value``, else ``command``.
+    """
     calls: list[tuple[str, str, str]] = []
-    monkeypatch.setattr(
-        agent_mod,
-        "_sel_hook_rejected",
-        lambda event, command, reason: calls.append((event, command, reason)),
-    )
+
+    def _record(event: str, command: str, reason: str, **kwargs: str | None) -> None:
+        value = kwargs.get("value", "") if kwargs.get("field") else command
+        calls.append((event, str(value), reason))
+
+    monkeypatch.setattr(agent_mod, "_sel_hook_rejected", _record)
     return calls
 
 
@@ -157,6 +160,12 @@ class TestArrayFormRoundTrip:
             "fileDeleted",
             "Manual",
             "userTriggered",
+            "PreCompact",
+            "preCompact",
+            "PostCompact",
+            "postCompact",
+            "SubagentStop",
+            "subagentStop",
         ],
     )
     def test_triggers_kiro_cli_cannot_name_are_dropped_on_emission_only(
@@ -214,7 +223,9 @@ class TestTheTriggerVocabularyMatchesKiroAgent:
     Transcribed from `packages/kiro-agent/src/hooks/trigger-names.ts` at blob
     `2d4a3127e32e5e81e68d5c2ea406a6a5728f6d78`. The table there is
     case-sensitive; Crew lowercases the key, so it accepts every spelling
-    kiro-agent does plus casings of them.
+    kiro-agent does plus casings of them. The four compaction rows are read from
+    the same table in engine 0.66.117's published bundle, and the SubagentStop row
+    from engine 0.66.127's.
     """
 
     ALIAS_TABLE = {
@@ -245,6 +256,11 @@ class TestTheTriggerVocabularyMatchesKiroAgent:
         "stop": "Stop",
         "userPromptSubmit": "UserPromptSubmit",
         "AfterFileEdit": "PostFileSave",
+        "PreCompact": "PreCompact",
+        "PostCompact": "PostCompact",
+        "preCompact": "PreCompact",
+        "postCompact": "PostCompact",
+        "SubagentStop": "SubagentStop",
     }
 
     def test_every_spelling_normalizes_to_its_canonical_trigger(self) -> None:
@@ -260,7 +276,7 @@ class TestTheTriggerVocabularyMatchesKiroAgent:
             )
             assert doc["trigger"] == canonical, spelling
 
-    def test_the_twelve_canonical_triggers_are_all_reachable(self) -> None:
+    def test_the_fifteen_canonical_triggers_are_all_reachable(self) -> None:
         assert set(self.ALIAS_TABLE.values()) == {
             "SessionStart",
             "SessionEnd",
@@ -274,9 +290,12 @@ class TestTheTriggerVocabularyMatchesKiroAgent:
             "PostFileSave",
             "PostFileDelete",
             "Manual",
+            "PreCompact",
+            "PostCompact",
+            "SubagentStop",
         }
 
-    def test_five_of_the_twelve_reach_kiro_cli(self) -> None:
+    def test_five_of_the_fifteen_reach_kiro_cli(self) -> None:
         emitted = {}
         for canonical in set(self.ALIAS_TABLE.values()):
             document = {
@@ -722,11 +741,8 @@ class TestOffStaysOffThroughAutoimport:
     def _on_windows_without_consent(monkeypatch) -> None:
         """Arm the platform and consent terms of the share gate.
 
-        The gate is ``IS_WINDOWS and is_unc_shape(x) and not unc_probe_allowed(x)``
-        — the spelling every UNC gate in this tree uses. A test that leaves the
-        first two terms to the host would pass on Linux for an unrelated reason
-        (the POSIX command allowlist rejects a backslash, and a share path does
-        not exist), and so would still pass with the gate deleted.
+        The gate is ``IS_WINDOWS and is_unc_shape(x) and not unc_probe_allowed(x)``. Left
+        to the host, Linux would reject the backslash path for an unrelated reason.
         """
         monkeypatch.setattr(agent_mod.platform_compat, "IS_WINDOWS", True)
         monkeypatch.setattr(agent_mod, "unc_probe_allowed", lambda raw: False)
@@ -755,7 +771,7 @@ class TestOffStaysOffThroughAutoimport:
             "enabled": False,
             "action": {"type": "command", "command": command},
         }
-        # The suppression read is the one place this PR resolves a command the
+        # The suppression read is the one place the code resolves a command the
         # author wrote, so it is the one place the gate belongs.
         assert hook_documents_suppressed_commands([document]) == {}
 
@@ -777,11 +793,8 @@ class TestOffStaysOffThroughAutoimport:
     ) -> None:
         """`_validate_hook_command` is the object form's and autoimport's path.
 
-        Both reach it having already resolved, or intending to resolve, a path
-        the user chose: autoimport hands it an entry it resolved and stat-ed, so
-        no probe is left to prevent, and a Windows host whose hooks directory
-        lives on a share would have every hook refused. The gate is the new
-        pre-resolution read's, and only its.
+        Autoimport has already resolved and stat-ed its entry, so gating here would refuse
+        every hook in a hooks dir on a share. The gate belongs to the pre-resolution read.
         """
         monkeypatch.setattr(agent_mod, "_hook_command_reaches_a_share", lambda command: True)
         script = str(self._script(tmp_path))
@@ -1098,13 +1111,8 @@ class TestDiagnosticsCarryNoSecret:
     ) -> None:
         """The scan quotes a filename an author controls, so it escapes it too.
 
-        The rule stated above this module's ``_hook_diagnostic`` covers the whole
-        hook path, and the scan is on it: a file in the hooks directory is named
-        by whoever can write there, and a newline in that name would close the
-        record and write a second one that reads like a real gateway line.
-
-        The escape itself is unconditional; only this test is POSIX-only, because
-        a filename is the one hook-path value Windows cannot carry a newline in.
+        A newline in a hooks-dir filename would close the record and forge a gateway line.
+        Only the test is POSIX-only: Windows filenames cannot hold a newline.
         """
         hooks_dir = tmp_path / "hooks"
         hooks_dir.mkdir()
@@ -1166,11 +1174,8 @@ class TestDiagnosticsCarryNoSecret:
     def test_a_redaction_policy_failure_does_not_lose_the_audit(self, monkeypatch, caplog) -> None:
         """The audit's own argument cannot be built by something that refuses.
 
-        `_sel_hook_rejected` exists to write the rejection record, so composing
-        its `resources` with the egress redactor made the record the first thing
-        lost on a host whose policy cannot be composed. The log-only spelling
-        withholds the quoted value instead — never emits it raw — so the record is
-        still written and still carries its reason.
+        With the egress redactor, an uncomposable policy would lose the record. The
+        log-only spelling withholds the value instead, so the record keeps its reason.
         """
         from kiro_crew.platform.context import LOG_WITHHELD_PLACEHOLDER
 
@@ -1195,7 +1200,7 @@ class TestDiagnosticsCarryNoSecret:
         # is which: one substitution over the interpolated field would lose the
         # shape as well as both values.
         assert all(
-            value.startswith("event=") and " command=" in value for value in resources
+            value.startswith("event=") and " value=" in value for value in resources
         ), resources
 
     def test_the_audit_value_is_passed_whole(self, sel_calls) -> None:
@@ -1230,48 +1235,35 @@ class TestArrayFormGuards:
         assert normalize_spec_hooks(["/bin/true"]) == []
         assert [c[2] for c in sel_calls] == ["hook document is not an object"]
 
-    def test_trigger_must_be_known(self, sel_calls) -> None:
-        assert (
-            normalize_spec_hooks(
-                [
-                    {
-                        "name": "h",
-                        "trigger": "WheneverIFeelLikeIt",
-                        "action": {"type": "command", "command": "/bin/true"},
-                    }
-                ]
-            )
-            == []
-        )
-        assert [c[2] for c in sel_calls] == ["unknown trigger"]
-
-    def test_trigger_must_be_a_string(self, sel_calls) -> None:
-        assert (
-            normalize_spec_hooks(
-                [{"name": "h", "trigger": 7, "action": {"type": "command", "command": "/bin/true"}}]
-            )
-            == []
-        )
-        assert [c[2] for c in sel_calls] == ["unknown trigger"]
+    @pytest.mark.parametrize(
+        ("trigger", "action_type", "reason"),
+        [
+            pytest.param(
+                "WheneverIFeelLikeIt",
+                "command",
+                "unknown trigger",
+                id="test_trigger_must_be_known",
+            ),
+            pytest.param(7, "command", "unknown trigger", id="test_trigger_must_be_a_string"),
+            pytest.param(
+                "Stop", "eval", "unknown action type", id="test_action_type_must_be_known"
+            ),
+        ],
+    )
+    def test_trigger_and_action_type_must_be_known(
+        self, sel_calls, trigger: object, action_type: str, reason: str
+    ) -> None:
+        hook = {
+            "name": "h",
+            "trigger": trigger,
+            "action": {"type": action_type, "command": "/bin/true"},
+        }
+        assert normalize_spec_hooks([hook]) == []
+        assert [c[2] for c in sel_calls] == [reason]
 
     def test_action_must_be_an_object(self, sel_calls) -> None:
         assert normalize_spec_hooks([{"name": "h", "trigger": "Stop", "action": "/bin/true"}]) == []
         assert [c[2] for c in sel_calls] == ["action is not an object"]
-
-    def test_action_type_must_be_known(self, sel_calls) -> None:
-        assert (
-            normalize_spec_hooks(
-                [
-                    {
-                        "name": "h",
-                        "trigger": "Stop",
-                        "action": {"type": "eval", "command": "/bin/true"},
-                    }
-                ]
-            )
-            == []
-        )
-        assert [c[2] for c in sel_calls] == ["unknown action type"]
 
     @pytest.mark.parametrize("command", [None, "", 7, ["/bin/true"]])
     def test_command_action_needs_a_command(self, sel_calls, command: object) -> None:

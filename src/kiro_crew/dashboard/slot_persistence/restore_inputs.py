@@ -3,10 +3,11 @@
 Most of this is disk work or a pure screen that touches no slot state, which is
 what lets the async restore drivers run it on a worker thread: the agent-to-model
 map, the restore config, the open-tab snapshot and its key screen, the committed
-agent choice, the delete-during-read witness, the app-owned channel-row screen and
-the recent-session key map. The MCP-app claim recovery pairs its spool read with
-the in-memory apply that follows a build. The drivers, the prefetch helpers and the
-slot builders stay in ``chat_persistence_parts``.
+agent choice, the delete-during-read witness, the app-owned channel-row screen, the
+crew-log fold a restored ``created_by`` is checked against and the recent-session key
+map. The MCP-app claim recovery pairs its spool read with the in-memory apply that
+follows a build. The drivers, the prefetch helpers and the slot builders stay in
+``chat_persistence_parts``.
 
 New restore-time reads and screens belong here.
 """
@@ -175,6 +176,35 @@ def read_open_slot_keys(config_dir: "Path") -> "tuple[list[object], bool]":
     return previous, current_known
 
 
+def read_open_slot_focus(config_dir: "Path") -> "tuple[str, list[str]]":
+    """The focused key and the visible keys ``open_slots.json`` recorded, or empty.
+
+    Only orders the restore, so any damage (absent file, bad JSON, wrong types, a
+    file written by an older build with neither field) answers empty and the order
+    falls back to transcript recency. Entries are UNVALIDATED -- see
+    :func:`_sanitize_open_slot_key`.
+    """
+    try:
+        data = json.loads((config_dir / OPEN_SLOTS_FILE).read_text(encoding="utf-8"))
+    except Exception:
+        return "", []
+    if not isinstance(data, dict):
+        return "", []
+    focus = data.get("focus")
+    visible = data.get("visible")
+    return (
+        focus if isinstance(focus, str) else "",
+        [k for k in visible if isinstance(k, str)] if isinstance(visible, list) else [],
+    )
+
+
+def _read_open_slot_focus() -> "tuple[str, list[str]]":
+    """:func:`read_open_slot_focus` for the live config directory."""
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    return read_open_slot_focus(cp.config_dir())
+
+
 def _build_kiro_model_map() -> dict[str, str]:
     """Map kiro-agent name/stem -> configured model, for legacy sessions.
 
@@ -299,7 +329,82 @@ def _restored_agent_name(session_key: str, meta: dict) -> str:
         logger.warning("Could not read restored agent selection for %s", session_key, exc_info=True)
         selected = None
     agent = meta.get("agent")
+    if selected and isinstance(agent, str) and agent and agent != selected:
+        if _member_record_runs_another_template(session_key, agent):
+            return agent
+        # The record is canonical and the line is editable by the session's own
+        # file tools, so the record still wins; say so instead of choosing silently.
+        logger.warning(
+            "Session %s: saved agent %r disagrees with its recorded selection %r; "
+            "restoring the recorded selection",
+            session_key,
+            agent,
+            selected,
+        )
     return selected or (agent if isinstance(agent, str) else "")
+
+
+def _seed_session_tree(meta: dict) -> None:
+    """Fold the crew log before a restore checks *meta*'s ``created_by``. Blocking.
+
+    The restore reads that claim against the crew log's creation records with no
+    I/O, and a tree not folded yet confirms nothing, so a worker restored at boot
+    would come back with no creator. Idempotent and cheap after the first fold;
+    never raises, so a fold that fails leaves the claim unconfirmed.
+    """
+    if not meta.get("created_by"):
+        return
+    try:
+        from kiro_crew.crew_log import emit as crew_log_emit
+
+        if not crew_log_emit.enabled():
+            return
+        from kiro_crew.crew_log.session_tree_projection import projection
+
+        projection().ensure_seeded()
+    except Exception:
+        logger.debug("session tree could not be folded for a restore", exc_info=True)
+
+
+def _member_record_runs_another_template(session_key: str, agent: str) -> bool:
+    """Whether *agent* names an id-less member worker's committed template.
+
+    ``session_create`` keeps an id-less creator's member selection and gives
+    its worker a different ``template_id``. The transcript agent is used only
+    when it resolves to that recorded template; an interrupted switch can leave
+    a provisional agent on the transcript even for an existing worker. Any read
+    or resolve failure keeps the record's selection and member identity intact.
+    """
+    from kiro_crew.config.loader import member_template_id, resolve_agent_bindings
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+    from kiro_crew.execution_context import _same_agent
+
+    try:
+        execution = cp.read_session_execution(session_key)
+        if (
+            execution is None
+            or execution.member_id is not None
+            or execution.selection_kind != "member"
+            or not execution.selection_name
+        ):
+            return False
+        cfg = KiroCrewConfig.load()
+        member = cfg.agents.get(execution.selection_name)
+        if member is None or _same_agent(member_template_id(member), execution.template_id):
+            return False
+        if _same_agent(agent, execution.template_id):
+            return True
+        alias = cfg.agents.get(agent)
+        if alias is not None and _same_agent(member_template_id(alias), execution.template_id):
+            return True
+        bindings = resolve_agent_bindings(
+            cfg, agent, selection_kind="template", validate_memory_files=False
+        )
+        return bindings.requested_resolved and _same_agent(
+            bindings.kiro_agent, execution.template_id
+        )
+    except (UnknownMemoryStore, LookupError, StopIteration, ValueError, OSError):
+        return False
 
 
 def _deletion_during_read(
@@ -460,6 +565,28 @@ def _is_app_owned_channel_row(meta: dict, history_key: str) -> bool:
         )
         return True
     return False
+
+
+def is_cron_link(link: str) -> bool:
+    """Whether a tab's own *link* is a ``cron:`` key: a job's tab, never a channel's.
+
+    The open-tab restore and the History reopen both read it. Such a tab is never
+    channel-origin, even when its line says so: the flag is a once-flag every save
+    keeps, so a cron tab's line can carry it from a wrong earlier read, and the chat
+    list and the channel checks would then treat the job's tab as a channel's for
+    good.
+    """
+    return link.startswith("cron:")
+
+
+def is_task_review_link(link: str) -> bool:
+    """Whether a tab's own *link* is a ``taskrunner:`` key: a task's review tab, never a channel's.
+
+    The History reopen reads it beside :func:`is_cron_link`. A review tab links the
+    session minted for it, so a reopen finds a link on the line that names no
+    channel's conversation.
+    """
+    return link.startswith("taskrunner:")
 
 
 def _recent_session_slot_name(key: str) -> str | None:

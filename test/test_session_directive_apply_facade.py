@@ -9,10 +9,10 @@ only because the mirror writes it into every module holding the name.
 ``test/test_facade_mirror_guards.py`` holds every mirrored facade to the shared rules.
 These tests pin what is particular to this facade: every name the test trees patch
 through it reaches every module holding it; the owners are exactly the ``session_directive_apply_*.py``
-siblings, loaded lowest layer first; the code the facade keeps stays bound on it; the
-names it serves from outside the family are visible to type checkers; the family logs
-under the facade's name; the moved classes keep the facade's module; and the facade
-still runs as ``python -m``.
+siblings, loaded lowest layer first; no module outside the family imports an owner; the
+code the facade keeps stays bound on it; the names it serves from outside the family are
+visible to type checkers; the family logs under the facade's name; the moved classes keep
+the facade's module; and the facade still runs as ``python -m``.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -35,6 +36,10 @@ from kiro_crew.dashboard import session_directive_apply
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_session_directive_apply_facade")
+
+#: Checks ``test_facade_shared_checks.py`` runs against this module's helpers; each is
+#: the same for every facade, so it is written once there and parametrized per module.
+SHARED_FACADE_CHECKS = ("known_seams", "corpus_gate")
 
 FACADE = "kiro_crew.dashboard.session_directive_apply"
 OWNER_PREFIX = "kiro_crew.dashboard.session_directive_apply_"
@@ -108,11 +113,6 @@ def _corpus_patched_names() -> frozenset[str]:
     return frozenset(found)
 
 
-def test_the_patch_scan_finds_every_known_seam() -> None:
-    """Non-vacuity: a scan that finds nothing would pass the reach test over nothing."""
-    assert sorted(_KNOWN_SEAMS - _corpus_patched_names()) == []
-
-
 def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() -> None:
     """The reach the unsplit module had: a write to ``session_directive_apply.<name>`` was what every
     reader of that name read. Each module of the family that binds a patched name must
@@ -158,6 +158,24 @@ def test_the_owners_are_every_session_directive_apply_sibling_in_layer_order() -
         if later:
             late[owner] = later
     assert late == {}
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # An owner importing a lower owner proves the scan reads real imports.
+    assert "dashboard/session_directive_apply_monitor.py" in importers
+    assert importers - family == set()
 
 
 def test_the_facade_keeps_the_default_read_path_and_forwards_no_table() -> None:
@@ -263,13 +281,3 @@ def test_the_test_tree_walk_reaches_this_file() -> None:
     walked = {path.resolve() for path in _test_tree_files()}
     assert _THIS_FILE in walked
     assert source_corpus.repo_root() / "test" / "test_monitor_directive_apply.py" in walked
-
-
-def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """It reads the whole test tree, so a leaf-only diff must still run it."""
-    root = source_corpus.repo_root()
-    monkeypatch.syspath_prepend(str(root / "scripts"))
-    leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert _THIS_FILE.relative_to(root).as_posix() in leaf_test_scope.corpus_gates(root)

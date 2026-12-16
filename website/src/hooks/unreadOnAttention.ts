@@ -7,6 +7,7 @@
  * (every message badges) stays the default.
  */
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export const UNREAD_ON_ATTENTION_KEY = 'mc-unread-on-attention'
 
@@ -22,14 +23,24 @@ export function saveUnreadOnAttention(on: boolean): boolean {
  *  session (`wire_session_recycle_callback` in `dashboard/state.py`). */
 const SESSION_RECYCLED_NOTICE = 'session_recycled'
 
+/** `meta.kind` of the two `system` rows a boot leaves about a chat's Trust or
+ *  Reads (`dashboard/chat_trust_restart.py`): turned off, or kept. Twin of
+ *  `system_notices.RESTART_NOTICE_KINDS`, which keeps the slot row's
+ *  `unread_ts` and `last_activity_ts` off them too. */
+const RESTART_NOTICE_KINDS: ReadonlySet<string> = new Set(['trust_reset_notice', 'trust_kept_notice'])
+
 /** Whether a `chat_message` row badges its session. With the opt-in on, only
  *  a `permission` row does: the turn is parked on the user's approval. The
  *  finished turn (`chat_done`) and a question card badge on their own paths.
  *  A recycle notice never does: it lands in a session that is not running
- *  and has nothing new to read, so the badge would point at nothing. */
-export function chatMessageMarksUnread(role: string | undefined, notice?: unknown): boolean {
+ *  and has nothing new to read, so the badge would point at nothing. Nor does
+ *  a boot's Trust row (`kind`): it reports on the chat while nobody wrote in it. */
+export function chatMessageMarksUnread(role: string | undefined, notice?: unknown, kind?: unknown): boolean {
   if (notice === SESSION_RECYCLED_NOTICE) return false
-  return !loadUnreadOnAttention() || role === 'permission'
+  if (role === 'system' && typeof kind === 'string' && RESTART_NOTICE_KINDS.has(kind)) return false
+  // An MCP server's elicitation is the same kind of wait: the tool is parked
+  // on the person until the card is answered.
+  return !loadUnreadOnAttention() || role === 'permission' || role === 'elicitation'
 }
 
 /** The rows a crewmate writes TO the user. A member DM thread is a
@@ -37,11 +48,11 @@ export function chatMessageMarksUnread(role: string | undefined, notice?: unknow
  *  something to you", never "they ran a tool": a crewmate working through a
  *  long patrol would otherwise light the Crewmates rail on every tool call and
  *  the user would open the thread to find nothing addressed to them. */
-const MEMBER_MESSAGE_ROLES: ReadonlySet<string> = new Set(['assistant', 'permission'])
+const MEMBER_MESSAGE_ROLES: ReadonlySet<string> = new Set(['assistant', 'permission', 'elicitation'])
 
 /** Whether a `chat_message` row badges a member DM thread (`slot.mode ===
  *  'member'`). Narrower than `chatMessageMarksUnread`, never wider: only an
- *  `assistant` or `permission` row qualifies, and the opt-in still applies on
+ *  `assistant`, `permission` or `elicitation` row qualifies, and the opt-in still applies on
  *  top (with it on, an `assistant` row stays quiet here too). A recycle
  *  notice never badges here either, through `chatMessageMarksUnread`. */
 export function memberThreadRowMarksUnread(role: string | undefined, notice?: unknown): boolean {
@@ -74,6 +85,7 @@ export function takeMemberThreadSpoke(slotKey: string): boolean {
 export function _resetMemberThreadTurnsForTest(): void {
   memberTurnsThatSpoke.clear()
 }
+registerModuleStateReset(_resetMemberThreadTurnsForTest)
 
 /** The server reserves the `member-` key prefix for member DM slots
  *  (`slot_registry.py` refuses any other mode under it), so the prefix alone
@@ -87,10 +99,21 @@ export function isMemberThreadSlot(slotKey: string, slots: ReadonlyArray<{ key: 
   return entry ? entry.mode === 'member' : slotKey.startsWith(MEMBER_SLOT_KEY_PREFIX)
 }
 
+/**
+ * A crewmate thread's slot key (`member-<slug>`, or `member-<slug>.memory-<store>`
+ * once the crewmate has a private memory store) -> that slug; anything else
+ * -> null. Mirrors the gateway's `member_slot_key` (members.py): the prefix,
+ * the slug pattern, and the store suffix that belongs to the SLOT, not the slug.
+ */
+const MEMBER_SLOT_KEY = /^member-([a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?)(?:\.memory-.+)?$/
+export function memberSlugOfSlot(slotKey: string): string | null {
+  return MEMBER_SLOT_KEY.exec(slotKey)?.[1] ?? null
+}
+
 /** Roles the gateway never saves to disk (`_TRANSIENT_ROLES` in
  *  `dashboard/state_parts/transcript_rows.py`). A gateway restart drops these rows, so the slot's
  *  `last_ts` never again reaches their timestamps. */
-const UNSAVED_ROLES: ReadonlySet<string> = new Set(['chunk', 'done', 'streaming', 'queued', 'permission'])
+const UNSAVED_ROLES: ReadonlySet<string> = new Set(['chunk', 'done', 'streaming', 'queued', 'permission', 'elicitation'])
 
 /** The unread watermark a `chat_message` row may record: its own server ts,
  *  unless the row is one the gateway never saves. A watermark taken from an

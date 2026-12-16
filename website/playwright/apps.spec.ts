@@ -14,10 +14,17 @@
  *   published catalog and no per-row manifest clone. Discover renders catalog
  *   rows only, never the wheel's installed builtins, so no builtin appears
  *   here; the Updates tab is therefore always all-current.
- * - Task Runner (name: "projects") is installed and enabled
+ * - Every shipped built-in is registered, so the sample built-in below is
+ *   installed (default-disabled, which Library still lists)
  */
 
 import { test, expect, type Page } from '@playwright/test'
+
+/**
+ * The sample built-in: a wheel copy that still ships, with no backend process
+ * of its own, whose page route is its own name (`/auto-improvement`).
+ */
+const BUILTIN = { name: 'auto-improvement', displayName: 'Auto-Improvement' }
 
 /**
  * Catalog cards. The same aria-label is emitted by FeaturedSpotlight AND
@@ -31,11 +38,10 @@ function browseCards(page: Page) {
 /**
  * An installed app in the Library launchpad grid. Each app renders as a
  * LaunchpadTile whose root carries `data-testid="launchpad-tile-<name>"`
- * (the app NAME, e.g. "projects" -- not the display name). Anchoring on the
- * testid also keeps the lookup unambiguous: the tile's pin badge and
- * overflow trigger are buttons whose accessible names CONTAIN the display
- * name ("Pin Task Runner to the sidebar", "More actions for Task Runner"),
- * and an installed builtin also appears in the nav rail.
+ * (the app NAME, e.g. "auto-improvement" -- not the display name). Anchoring
+ * on the testid also keeps the lookup unambiguous: the tile's overflow trigger is
+ * a button whose accessible name CONTAINS the display name ("More actions for
+ * Auto-Improvement"), and an enabled builtin also appears in the nav rail.
  */
 function launchpadTile(page: Page, appName: string) {
   return page.getByTestId(`launchpad-tile-${appName}`)
@@ -122,23 +128,23 @@ test.describe('Discover Page — /apps', () => {
 })
 
 test.describe('Library Page — /apps/library', () => {
-  test('lists the installed Task Runner app as a launchpad tile', async ({ page }) => {
+  test('lists an installed built-in as a launchpad tile', async ({ page }) => {
     await gotoLibrary(page)
-    await expect(launchpadTile(page, 'projects')).toBeVisible({ timeout: 10000 })
-    await expect(tileFace(page, 'projects', 'Task Runner')).toBeVisible()
+    await expect(launchpadTile(page, BUILTIN.name)).toBeVisible({ timeout: 10000 })
+    await expect(tileFace(page, BUILTIN.name, BUILTIN.displayName)).toBeVisible()
   })
 
   test('search narrows to matching installed apps', async ({ page }) => {
     await gotoLibrary(page)
-    await expect(tileFace(page, 'projects', 'Task Runner')).toBeVisible({ timeout: 10000 })
+    await expect(tileFace(page, BUILTIN.name, BUILTIN.displayName)).toBeVisible({ timeout: 10000 })
 
     const search = page.getByRole('textbox', { name: 'Search library' })
     await search.fill('zzz_no_match_xyz')
     await expect(page.getByTestId('empty-state-title')).toHaveText('No matching apps', { timeout: 5000 })
-    await expect(launchpadTile(page, 'projects')).toHaveCount(0)
+    await expect(launchpadTile(page, BUILTIN.name)).toHaveCount(0)
 
     await search.clear()
-    await expect(tileFace(page, 'projects', 'Task Runner')).toBeVisible({ timeout: 5000 })
+    await expect(tileFace(page, BUILTIN.name, BUILTIN.displayName)).toBeVisible({ timeout: 5000 })
   })
 
   test('page round-trip: Library and Discover are independently routable', async ({ page }) => {
@@ -146,7 +152,7 @@ test.describe('Library Page — /apps/library', () => {
     await expect(page.getByRole('heading', { name: 'All apps' })).toBeVisible({ timeout: 5000 })
 
     await gotoLibrary(page)
-    await expect(tileFace(page, 'projects', 'Task Runner')).toBeVisible({ timeout: 10000 })
+    await expect(tileFace(page, BUILTIN.name, BUILTIN.displayName)).toBeVisible({ timeout: 10000 })
     await expect(page.getByRole('heading', { name: 'All apps' })).toHaveCount(0)
 
     await gotoDiscover(page)
@@ -155,10 +161,10 @@ test.describe('Library Page — /apps/library', () => {
 })
 
 test.describe('App Detail Page — /apps/detail/:name', () => {
-  test('renders detail view for Task Runner', async ({ page }) => {
-    await gotoDetail(page, 'projects')
+  test('renders detail view for a built-in', async ({ page }) => {
+    await gotoDetail(page, BUILTIN.name)
     // The detail page shows the display name
-    await expect(page.locator('text=Task Runner').first()).toBeVisible({ timeout: 10000 })
+    await expect(page.locator(`text=${BUILTIN.displayName}`).first()).toBeVisible({ timeout: 10000 })
     await expect(page.getByRole('button', { name: 'Back to Apps' })).toBeVisible()
   })
 
@@ -179,8 +185,8 @@ test.describe('App Detail Page — /apps/detail/:name', () => {
   })
 
   test('detail page shows Details metadata card', async ({ page }) => {
-    await gotoDetail(page, 'projects')
-    await expect(page.locator('text=Task Runner').first()).toBeVisible({ timeout: 10000 })
+    await gotoDetail(page, BUILTIN.name)
+    await expect(page.locator(`text=${BUILTIN.displayName}`).first()).toBeVisible({ timeout: 10000 })
     // The Details card heading
     await expect(page.locator('text=Details').first()).toBeVisible({ timeout: 5000 })
   })
@@ -188,16 +194,15 @@ test.describe('App Detail Page — /apps/detail/:name', () => {
 
 test.describe('App Page — /apps/:name', () => {
   test('builtin app with native route redirects to its page', async ({ page }) => {
-    // Task Runner (name: "projects") has route /projects — navigate to /apps/projects
-    await page.goto('/apps/projects', { waitUntil: 'domcontentloaded' })
-    // Should redirect to the native route /projects
-    await page.waitForURL('**/projects', { timeout: 10000 })
+    // The sample's page route is /<name>, so /apps/<name> redirects to it.
+    await page.goto(`/apps/${BUILTIN.name}`, { waitUntil: 'domcontentloaded' })
+    await page.waitForURL(`**/${BUILTIN.name}`, { timeout: 10000 })
   })
 
   test('nonexistent app shows not-found state via AppHost', async ({ page }) => {
     await page.goto('/apps/this-definitely-does-not-exist-zyx', { waitUntil: 'domcontentloaded' })
-    // AppHost renders AppNotFound with subtitle containing "is not installed"
-    await expect(page.locator('text=is not installed')).toBeVisible({ timeout: 10000 })
+    // AppHost renders AppNotFound titled "<requested name> isn't installed"
+    await expect(page.getByText("this-definitely-does-not-exist-zyx isn't installed")).toBeVisible({ timeout: 10000 })
   })
 
   test('/apps/:name does NOT collide with /:builtinApp catch-all', async ({ page }) => {
@@ -205,7 +210,7 @@ test.describe('App Page — /apps/:name', () => {
     // (single segment), so there is no precedence conflict.
     await page.goto('/apps/fake-precedence-test', { waitUntil: 'domcontentloaded' })
     // Wait for AppPage to finish loading — renders not-found for unknown apps
-    await expect(page.locator('text=is not installed')).toBeVisible({ timeout: 10000 })
+    await expect(page.getByText("fake-precedence-test isn't installed")).toBeVisible({ timeout: 10000 })
     const url = page.url()
     expect(url).not.toContain('/chat')
   })

@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 import kiro_crew
+from kiro_crew.testing.module_table import load_private_copy
 
 
 def test_shutdown_event_importable_without_running_loop() -> None:
@@ -69,18 +72,19 @@ def test_shutdown_event_survives_multiple_asyncio_runs() -> None:
 
 
 def test_shutdown_event_wait_for_timeout() -> None:
-    """``asyncio.wait_for(shutdown_event.wait(), timeout=...)`` must work."""
+    """``asyncio.wait_for(shutdown_event.wait(), timeout=...)`` must work.
+
+    The timeout IS the assertion: the event is never set, so the proxy's ``wait()``
+    must be a real awaitable that ``wait_for`` can abandon at its deadline.
+    """
     kiro_crew.shutdown_event.clear()
 
-    async def main() -> str:
-        try:
+    async def main() -> None:
+        with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(kiro_crew.shutdown_event.wait(), timeout=0.05)
-        except asyncio.TimeoutError:
-            return "timed_out"
-        return "set"
 
-    result = asyncio.run(main())
-    assert result == "timed_out"
+    asyncio.run(main())
+    assert not kiro_crew.shutdown_event.is_set()
 
 
 def test_shutdown_event_does_not_bind_to_default_loop_via_get_event_loop() -> None:
@@ -144,3 +148,19 @@ def test_shutdown_event_get_raises_without_loop() -> None:
         assert "without a running event loop" in str(e)
     finally:
         kiro_crew.shutdown_event.clear()
+
+
+def test_a_reload_keeps_the_event_earlier_importers_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``importlib.reload(kiro_crew)`` (the auto-update) must not split the signal.
+
+    Re-runs a private copy of the package body in its own namespace, which is what
+    a reload does, so the shared ``kiro_crew`` module is never rebound.
+    """
+    module = load_private_copy("kiro_crew", "_kiro_crew_reload_probe", monkeypatch)
+    held = module.shutdown_event
+
+    module.__spec__.loader.exec_module(module)
+    held.set()
+
+    assert module.shutdown_event is held
+    assert module.shutdown_event.is_set()

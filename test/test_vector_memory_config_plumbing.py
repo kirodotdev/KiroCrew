@@ -149,28 +149,30 @@ class TestEmbeddingDimPlumbing:
 class TestMemoryTuningPlumbing:
     """Configured ``memory.*`` tuning must reach every store that consumes it.
 
-    ``VectorMemoryStore.reconfigure(cfg)`` applies every tunable the class copies
-    out of config, and the live reload path already uses it. Each plumbed site
-    passes its loaded config as ``config=``, which the constructor applies through
-    ``reconfigure`` before subscribing to the watcher, so boot and reload apply the
-    same values by construction, not by a hand-copied keyword list that can drop a
-    key.
+    Each site passes ``config=``, which the constructor applies via ``reconfigure``
+    (the live reload path), so boot and reload apply the same values.
     """
 
     # Production stores on the live install whose episodic reads or writes reach
     # the similarity, cap-eviction or keyword-fallback paths. The cap check runs on
-    # deferred writes too, so the ops-mission-control ledger indexer and lesson
-    # recall are listed, as are the CLI's lesson, carve and import/migrate stores.
+    # deferred writes too, so lesson recall is listed, as are the CLI's lesson,
+    # carve and import/migrate stores.
     _PLUMBED_SITES = (
         "slack/gateway_runtime/service_boot.py",
         "cli_server.py",
         "cli_commands_learn.py",
         "cli_commands_memory.py",
+        "memory_import_text.py",
+        # `kirocrew consolidate` hands its pass the default store.
+        "cli_knowledge.py",
         "dashboard/handlers/memory_services.py",
-        "apps/builtins/ops_mission_control/backend/dispatch.py",
-        "apps/builtins/ops_mission_control/backend/routes.py",
         # Named stores, through declared_store.
         "context.py",
+        # The consolidation write child opens the gateway's store file with the
+        # loaded config, at the gateway store's own embedding width.
+        "consolidation_write_child.py",
+        # `kirocrew memory restore --merge-from` opens the live member store.
+        "member_memory_merge.py",
     )
     # Every other file that constructs a store, with the reason the AST guard does
     # not check it. The inventory test fails on a new construction site that is in
@@ -187,6 +189,10 @@ class TestMemoryTuningPlumbing:
         "eval/bench/member_v2.py": "bench V2 member database",
         # The lesson recall bench writes its golden rules into a throwaway store.
         "eval/bench/lesson_recall.py": "bench lesson recall store",
+        # The lesson budget bench seeds made-up lessons into a throwaway store.
+        "eval/bench/lesson_budget.py": "bench lesson budget store",
+        # Reads a snapshot copy of the owner's store for a benchmark eval set.
+        "eval/bench/own_memory.py": "bench own-memory snapshot copy",
         # Scenario workspaces are throwaway stores, not the install's memory.
         "eval/runner.py": "eval scenario workspace",
         # Read-only injection audit; it never writes an episode.
@@ -250,15 +256,10 @@ class TestMemoryTuningPlumbing:
     def _find_unplumbed_sites(tree, where: str = "") -> list[str]:
         """Report every store construction that does not take ``config=``.
 
-        Each ``VectorMemoryStore(...)``, and each ``open_member_database(...)`` or
-        ``declared_store(...)`` (each constructs one), must pass the loaded config as ``config=``: the
-        constructor applies it through ``reconfigure`` before it subscribes to
-        the live watcher, so a reload landing during construction is never
-        overwritten by the caller's older snapshot. Checked per call, so each
-        branch that builds a store carries its own ``config=``. A literal value
-        is flagged (``config=None`` is the defaults), and so is a tuning keyword:
-        ``reconfigure`` is the one source, and a second copy is how boot and
-        reload drift apart.
+        Covers ``VectorMemoryStore(...)``, ``open_member_database(...)`` and
+        ``declared_store(...)``, checked per call. Applying config before the watcher
+        subscribes keeps a mid-construction reload. A literal ``config=`` or a tuning
+        keyword is flagged: ``reconfigure`` is the one source.
         """
         import ast
 
@@ -390,11 +391,8 @@ class TestMemoryTuningPlumbing:
 class TestDedupThresholdLoaderValidation:
     """The loader must normalize `memory.episodic_dedup_threshold` like its siblings.
 
-    A bare `memory_data.get(..., 0.88)` lets a string
-    typo in config.json survive to the store, where
-    `cosine_sim > self._dedup_threshold` raises TypeError and aborts the
-    episodic write. Sibling numeric fields (`embedding_bulk_duty`) already
-    route through `_safe_float`; this class pins the same guard here.
+    A string typo would reach the store, where `cosine_sim > self._dedup_threshold`
+    raises TypeError and aborts the episodic write.
     """
 
     def _memory_section(self, tmp_path: Path, monkeypatch, raw_value: object):

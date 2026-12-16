@@ -10,7 +10,7 @@
  *      would leave the whole feature unreachable with no test failing.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, act } from '@testing-library/react'
+import { render, screen, act, fireEvent } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -36,10 +36,11 @@ vi.mock('../pages/chat/composerFocus', async (importOriginal) => {
   return { ...actual, focusComposer: focusComposerMock }
 })
 
-const sidebarProps: Array<{ onOpenSlotInNewTab?: (key: string) => void }> = []
+type OpenInTab = (key: string, opts?: { background?: boolean; requestSeq?: number }) => void
+const sidebarProps: Array<{ onOpenSlotInNewTab?: OpenInTab; onSelectSlot?: (key: string) => void }> = []
 vi.mock('../pages/ChatSidebar', () => ({
-  default: (props: { onOpenSlotInNewTab?: (key: string) => void }) => {
-    sidebarProps.push({ onOpenSlotInNewTab: props.onOpenSlotInNewTab })
+  default: (props: { onOpenSlotInNewTab?: OpenInTab; onSelectSlot?: (key: string) => void }) => {
+    sidebarProps.push({ onOpenSlotInNewTab: props.onOpenSlotInNewTab, onSelectSlot: props.onSelectSlot })
     return null
   },
   SIDEBAR_MIN: 200,
@@ -61,8 +62,11 @@ vi.mock('../pages/chat/CollapsibleToolGroup', () => ({ default: () => null }))
 vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
 vi.mock('../pages/chat/SessionColorPicker', () => ({ default: () => null }))
 vi.mock('../pages/chat', () => ({ ChatFooter: () => null, AssistantMessage: () => null, McpInfoButton: () => null }))
+// What the mocked `loadChatConfig` adds on top of its defaults, so a test can
+// opt into a chat setting.
+const chatConfigState = vi.hoisted(() => ({ value: {} as Record<string, unknown> }))
 vi.mock('../pages/chat/ChatSettings', () => ({
-  loadChatConfig: () => ({ contentWidth: 'compact' }),
+  loadChatConfig: () => ({ contentWidth: 'compact', ...chatConfigState.value }),
   CONTENT_WIDTH: { compact: { messages: '900px', input: '916px' }, comfortable: { messages: '84%', input: '85%' }, full: { messages: '92%', input: '93%' } },
 }))
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
@@ -96,6 +100,9 @@ Object.defineProperty(window, 'matchMedia', {
 globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) }) as never
 
 import ChatPage from '../pages/ChatPage'
+// `switchSlot.pending` moves `activeSlot` synchronously; `setActiveSlot` is that
+// one move, without the fetch bookkeeping this file's hand-built state lacks.
+import { captureForkOrigin, createSlot, setActiveSlot } from '../store/chatSlice'
 
 const SLOTS = [
   { key: 'chat-1', title: 'First', messages: 1, running: false, mode: '', created: '', last_ts: '' },
@@ -103,7 +110,7 @@ const SLOTS = [
   { key: 'chat-3', title: 'Third', messages: 1, running: false, mode: '', created: '', last_ts: '' },
 ]
 
-function renderChatPage(props: { embedded?: boolean; embedMode?: 'chat' | 'sessions'; connected?: boolean } = {}) {
+async function renderChatPage(props: { embedded?: boolean; embedMode?: 'chat' | 'sessions'; connected?: boolean } = {}) {
   apiMocks.chatSlots = vi.fn().mockResolvedValue(SLOTS)
   const store = createTestStore({
     dashboard: {
@@ -124,7 +131,11 @@ function renderChatPage(props: { embedded?: boolean; embedMode?: 'chat' | 'sessi
     } as never,
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const rendered = render(
+  let rendered!: ReturnType<typeof render>
+  // Async act: the ChatPage and ThemeProvider boot queries resolve on microtasks
+  // after the first render, so they must land inside this barrier.
+  await act(async () => {
+  rendered = render(
     <QueryClientProvider client={qc}>
       <Provider store={store}>
         <ThemeProvider>
@@ -137,6 +148,7 @@ function renderChatPage(props: { embedded?: boolean; embedMode?: 'chat' | 'sessi
       </Provider>
     </QueryClientProvider>,
   )
+  })
   return { store, ...rendered }
 }
 
@@ -146,19 +158,19 @@ describe('ChatPage – session tab strip', () => {
     localStorage.clear()
   })
 
-  it('does NOT mount the strip on a normal visit', () => {
-    renderChatPage()
+  it('does NOT mount the strip on a normal visit', async () => {
+    await renderChatPage()
     expect(screen.queryByTestId('session-tab-strip')).toBeNull()
     expect(screen.queryByRole('tablist')).toBeNull()
   })
 
-  it('hands the sidebar a usable open-in-new-tab callback', () => {
-    renderChatPage()
+  it('hands the sidebar a usable open-in-new-tab callback', async () => {
+    await renderChatPage()
     expect(typeof sidebarProps.at(-1)?.onOpenSlotInNewTab).toBe('function')
   })
 
-  it('shows the strip once a second session is opened as a tab', () => {
-    renderChatPage()
+  it('shows the strip once a second session is opened as a tab', async () => {
+    await renderChatPage()
     const open = sidebarProps.at(-1)?.onOpenSlotInNewTab
     act(() => open?.('chat-2'))
     expect(screen.getByTestId('session-tab-strip')).toBeTruthy()
@@ -166,10 +178,10 @@ describe('ChatPage – session tab strip', () => {
     expect(screen.getByTestId('session-tab-chat-2')).toBeTruthy()
   })
 
-  it('a BACKGROUND open queues the tab without moving the user', () => {
+  it('a BACKGROUND open queues the tab without moving the user', async () => {
     // What the pointer gestures mean: middle-clicking three rows queues three
     // sessions, and the transcript stays where it was.
-    renderChatPage()
+    await renderChatPage()
     switchSlotMock.mockClear()
     const open = sidebarProps.at(-1)?.onOpenSlotInNewTab
     act(() => open?.('chat-2', { background: true }))
@@ -179,12 +191,12 @@ describe('ChatPage – session tab strip', () => {
     expect(switchSlotMock).not.toHaveBeenCalled()
   })
 
-  it('withholds every tab-driven switch while the gateway is offline', () => {
+  it('withholds every tab-driven switch while the gateway is offline', async () => {
     // Same lock as the sidebar row's own click: an offline switchSlot never
     // resolves, switchSlot.rejected clears messages to [], and the user is left
     // on the WelcomeView where their transcript was.
     localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2', 'chat-3']))
-    renderChatPage({ connected: false })
+    await renderChatPage({ connected: false })
     switchSlotMock.mockClear()
     act(() => { screen.getByTestId('session-tab-chat-2').click() })
     const open = sidebarProps.at(-1)?.onOpenSlotInNewTab
@@ -193,69 +205,191 @@ describe('ChatPage – session tab strip', () => {
     expect(switchSlotMock).not.toHaveBeenCalled()
   })
 
-  it('a FOREGROUND open (the menu item) activates the session', () => {
-    renderChatPage()
+  it('a FOREGROUND open (the menu item) activates the session', async () => {
+    await renderChatPage()
     switchSlotMock.mockClear()
     const open = sidebarProps.at(-1)?.onOpenSlotInNewTab
     act(() => open?.('chat-2'))
     // Foreground open is a user gesture on a session reference: it dispatches
     // the ANNOUNCED form, so a deleted session explains itself (#6372).
-    expect(switchSlotMock).toHaveBeenCalledWith({ key: 'chat-2', announceOnMissing: true })
+    expect(switchSlotMock).toHaveBeenCalledWith({ key: 'chat-2', announceOnMissing: true, gesture: true })
   })
 
-  it('restores a persisted working set on the next visit', () => {
+  // #23564: a create opening the session it just made (the sidebar's "New
+  // chat in tab", carrying the create's `requestSeq`) is the page landing a
+  // request, not the user opening a chat, so it is not a gesture and records
+  // no user open.
+  it('a create opening its new tab is not a gesture', async () => {
+    await renderChatPage()
+    switchSlotMock.mockClear()
+    const open = sidebarProps.at(-1)?.onOpenSlotInNewTab
+    act(() => open?.('chat-2', { background: false, requestSeq: 4 }))
+    expect(switchSlotMock).toHaveBeenCalledWith({ key: 'chat-2', announceOnMissing: true, requestSeq: 4 })
+  })
+
+  it('restores a persisted working set on the next visit', async () => {
     localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
-    renderChatPage()
+    await renderChatPage()
     expect(screen.getByTestId('session-tab-strip')).toBeTruthy()
     expect(screen.getAllByRole('tab')).toHaveLength(2)
   })
 
-  it('hides the strip again when the set drops back to one tab', () => {
+  it('hides the strip again when the set drops back to one tab', async () => {
     localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
-    renderChatPage()
+    await renderChatPage()
     act(() => { screen.getByLabelText('Close tab Second').click() })
     expect(screen.queryByTestId('session-tab-strip')).toBeNull()
   })
 
-  it('focuses the composer when the closing tab takes the strip with it', () => {
+  it('focuses the composer when the closing tab takes the strip with it', async () => {
     // The strip unmounts below two tabs, so it cannot hand focus to a tab of its
     // own; without this the keyboard user is left on document.body.
     localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
-    renderChatPage()
+    await renderChatPage()
     focusComposerMock.mockClear()
     act(() => { screen.getByLabelText('Close tab Second').click() })
     expect(focusComposerMock).toHaveBeenCalled()
   })
 
-  it('does NOT steal focus when the strip survives the close', () => {
+  it('does NOT steal focus when the strip survives the close', async () => {
     localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2', 'chat-3']))
-    renderChatPage()
+    await renderChatPage()
     focusComposerMock.mockClear()
     act(() => { screen.getByLabelText('Close tab Third').click() })
     expect(focusComposerMock).not.toHaveBeenCalled()
   })
 
-  // An EMBEDDED ChatPage — popped-out window, artifact companion panel, Papyrus
-  // co-author panel, app-SDK chat panel — must neither draw the strip nor touch
+  // An EMBEDDED ChatPage — popped-out window, artifact companion panel, app-SDK
+  // chat panel — must neither draw the strip nor touch
   // the persisted set: it runs on the dashboard's origin and would otherwise
   // reconcile the same localStorage key against its own active session.
-  it('draws no strip on an embedded host, even with a persisted set', () => {
+  it('draws no strip on an embedded host, even with a persisted set', async () => {
     localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
-    renderChatPage({ embedded: true })
+    await renderChatPage({ embedded: true })
     expect(screen.queryByTestId('session-tab-strip')).toBeNull()
   })
 
-  it('leaves the persisted set untouched from an embedded host', () => {
+  it('leaves the persisted set untouched from an embedded host', async () => {
     localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
-    renderChatPage({ embedded: true, embedMode: 'chat' })
+    await renderChatPage({ embedded: true, embedMode: 'chat' })
     expect(localStorage.getItem('mc-session-tabs-chat')).toBe('["chat-1","chat-2"]')
   })
 
-  it('offers no open-in-new-tab gesture from an embedded host', () => {
+  it('offers no open-in-new-tab gesture from an embedded host', async () => {
     // The sidebar would otherwise bind a middle-click that writes into a set
     // this surface cannot show.
     sidebarProps.length = 0
-    renderChatPage({ embedded: true })
+    await renderChatPage({ embedded: true })
     if (sidebarProps.length) expect(sidebarProps.at(-1)?.onOpenSlotInNewTab).toBeUndefined()
+  })
+})
+
+/** What a sidebar row's plain click does, in its order: the switch moves
+ *  `activeSlot` at once, then the row calls `onSelectSlot`. */
+function sidebarClick(store: ReturnType<typeof createTestStore>, key: string) {
+  act(() => {
+    store.dispatch(setActiveSlot(key))
+    sidebarProps.at(-1)?.onSelectSlot?.(key)
+  })
+}
+
+/** The strip's tabs, left to right, as session keys. */
+function tabOrder(): string[] {
+  return screen.getAllByRole('tab').map(tab => (tab.getAttribute('data-testid') ?? '').replace('session-tab-', ''))
+}
+
+describe('ChatPage – "Open Sessions in Their Own Tab"', () => {
+  beforeEach(() => {
+    sidebarProps.length = 0
+    localStorage.clear()
+    chatConfigState.value = {}
+  })
+
+  it('off (the default), a sidebar click still replaces the active tab\'s session', async () => {
+    // The replace keeps the strip hidden for a user who never opens a second
+    // tab, so leaving the setting off must not change it.
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage()
+    sidebarClick(store, 'chat-3')
+    expect(tabOrder()).toEqual(['chat-3', 'chat-2'])
+  })
+
+  it('on, a sidebar click gives the session its own tab beside the active one', async () => {
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage()
+    sidebarClick(store, 'chat-3')
+    // chat-1 keeps its session; chat-3 lands right after it, where the row
+    // menu's "Open in a session tab" puts it. The switch lands first here, so
+    // this also pins `openInNewTab` reading the active session when called:
+    // read later, it is already chat-3 and the tab goes to the end.
+    expect(tabOrder()).toEqual(['chat-1', 'chat-3', 'chat-2'])
+  })
+
+  it('on, the first sidebar click brings up the strip', async () => {
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    const { store } = await renderChatPage()
+    expect(screen.queryByTestId('session-tab-strip')).toBeNull()
+    sidebarClick(store, 'chat-2')
+    expect(tabOrder()).toEqual(['chat-1', 'chat-2'])
+  })
+
+  it('on, a click on a session that already has a tab only selects it, with no cue', async () => {
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage()
+    sidebarClick(store, 'chat-2')
+    expect(tabOrder()).toEqual(['chat-1', 'chat-2'])
+    // The switch is the response. The row menu's open would cue this tab.
+    expect(screen.getByTestId('session-tab-chat-2')).not.toHaveAttribute('data-cued')
+  })
+
+  it('on, a pick from the collapsed sidebar\'s recents flyout gets its own tab too', async () => {
+    // The flyout is the sidebar's list while the sidebar is collapsed.
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    await renderChatPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide sessions sidebar' }))
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Show sessions sidebar' }), { key: 'ArrowDown' })
+    const menu = await screen.findByRole('menu')
+    fireEvent.click(menu.querySelector('[data-slot-key="chat-3"]')!)
+    expect(tabOrder()).toEqual(['chat-1', 'chat-3'])
+  })
+
+  // ⌘N, + New and the palette all settle through this one action, so the
+  // tests drive it directly.
+  function newChat(store: ReturnType<typeof createTestStore>, key: string, requestId: string, activate = true) {
+    act(() => {
+      const arg = activate ? undefined : { activate: false }
+      store.dispatch(createSlot.pending(requestId, arg as never))
+      const o = captureForkOrigin(store.getState() as never)
+      store.dispatch(createSlot.fulfilled({ key, title: 'New', messages: 0, running: false } as never, requestId, arg as never, {
+        originActiveSlot: o.activeSlot, originActiveSlotMoves: o.moves, originActiveSlotAutoMoves: o.autoMoves, originActiveSlotRequestMoves: o.requestMoves, originRequestSeq: o.seq, activate,
+      } as never))
+    })
+  }
+
+  it('on, a new chat opens in its own tab beside the active one', async () => {
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage()
+    newChat(store, 'chat-new', 'create-1')
+    expect(store.getState().chat.activeSlot).toBe('chat-new')
+    expect(tabOrder()).toEqual(['chat-1', 'chat-new', 'chat-2'])
+  })
+
+  it('off (the default), a new chat still replaces the active tab\'s session', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage()
+    newChat(store, 'chat-new', 'create-1')
+    expect(tabOrder()).toEqual(['chat-new', 'chat-2'])
+  })
+
+  it('on, a background create opens no tab and leaves the user where they are', async () => {
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage()
+    newChat(store, 'chat-new', 'create-1', false)
+    expect(store.getState().chat.activeSlot).toBe('chat-1')
+    expect(tabOrder()).toEqual(['chat-1', 'chat-2'])
   })
 })

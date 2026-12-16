@@ -20,9 +20,11 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 import pytest
 from link_unfurl_helpers import _isolate  # noqa: F401
 from link_unfurl_helpers import _public, _set_enabled
+from unread_future_helpers import unread_failures
 
 from kiro_crew import link_unfurl as lu
 from kiro_crew.dashboard.handlers import link_meta as lm
+from kiro_crew.testing.wait import await_until
 
 
 def _run(coro):
@@ -219,6 +221,37 @@ def test_malformed_url_returns_coded_400_not_500(monkeypatch, url: str) -> None:
     assert (status, body) == (400, {"code": "invalid_url"})
     assert transport.fetch_count == 0
     assert list(lm._CACHE) == [] and list(lm._INFLIGHT) == []
+
+
+@pytest.mark.asyncio
+async def test_an_unfurl_cancelled_with_no_one_joined_leaves_no_unread_failure(monkeypatch) -> None:
+    """The owner of an in-flight unfurl hands its failure to the shared future.
+
+    That is how a caller joined on the fetch hears it, but with no caller joined
+    nobody awaits the future. The owner is cancelled mid-fetch, and the failure it
+    set must have been read, or asyncio reports it as never retrieved once the
+    future is collected.
+    """
+    fetching = asyncio.Event()
+
+    async def _fetch_until_cancelled(url: str) -> Dict[str, Any]:
+        del url
+        fetching.set()
+        await asyncio.Event().wait()
+        raise AssertionError("the parked fetch was resumed")
+
+    monkeypatch.setattr(lm, "_build_payload", _fetch_until_cancelled)
+    key = "https://example.com/parked"
+    with unread_failures() as unread:
+        owner = asyncio.ensure_future(lm._resolve_entry(key, key))
+        await await_until(fetching, what="the unfurl to start its fetch")
+        unread.watch(lm._INFLIGHT[key])
+        owner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await await_until(owner, what="the cancelled unfurl to unwind")
+        del owner
+        assert unread.collect() == []
+    assert key not in lm._INFLIGHT
 
 
 def test_missing_url_returns_400(monkeypatch) -> None:
@@ -1130,6 +1163,99 @@ def test_an_ip_literal_records_its_canonical_form_as_the_only_address() -> None:
     assert vetted.ip == "93.184.216.34"
 
 
+def test_allow_any_port_admits_a_public_host_on_a_nonstandard_port() -> None:
+    """A PUBLIC host on a non-web port passes when the caller lifts the port
+    allowlist (the remote MCP probe does; MCP servers use :8443 / :8000 / :3000).
+    Only the port rule is relaxed -- the address is still vetted."""
+    vetted = lu.vet_unfurl_url(
+        "https://mcp.example.com:8443/mcp", resolve=_public, allow_any_port=True
+    )
+    assert vetted.port == 8443
+    assert vetted.addresses == ("93.184.216.34",)
+
+
+def test_the_port_allowlist_still_applies_by_default() -> None:
+    """Without the opt-in, a non-80/443 port is refused, as every other caller
+    (link preview, calendar, WeCom, OAuth discovery) relies on."""
+    with pytest.raises(lu.UnfurlRejected) as exc:
+        lu.vet_unfurl_url("https://mcp.example.com:8443/mcp", resolve=_public)
+    assert exc.value.code == "blocked_url"
+
+
+@pytest.mark.parametrize(
+    "url,answer",
+    [
+        ("http://127.0.0.1:9100/mcp", None),  # loopback literal
+        ("http://[::1]/mcp", None),
+        ("http://10.0.0.5:8000/mcp", None),  # RFC1918 literal
+        ("http://100.64.0.7/mcp", None),  # shared address space (a tailnet)
+        ("http://[fd12:3456::1]/mcp", None),  # ULA other than the metadata endpoint
+        ("http://devbox.internal.example/mcp", "192.168.1.20"),  # private DNS answer
+        ("http://printer.local/mcp", "192.168.1.30"),  # mDNS name
+    ],
+)
+def test_allow_private_admits_loopback_and_private_targets(url: str, answer: str | None) -> None:
+    """The MCP probe's opt-in: a local or LAN target passes, and the resolved
+    addresses still come back for the pin."""
+    vetted = lu.vet_unfurl_url(
+        url, resolve=lambda _h, _p: [answer or "unused"], allow_private=True, allow_any_port=True
+    )
+    assert vetted.addresses
+    if answer:
+        assert vetted.addresses == (answer,)
+
+
+@pytest.mark.parametrize(
+    "url,answer",
+    [
+        ("http://169.254.169.254/latest/meta-data/", None),  # cloud metadata
+        ("http://169.254.170.2/v2/credentials", None),  # container metadata
+        ("http://[fd00:ec2::254]/latest/meta-data/", None),  # IPv6 cloud metadata
+        ("http://[fe80::1]/mcp", None),  # IPv6 link-local
+        ("http://[::ffff:169.254.169.254]/", None),  # IPv4-mapped spelling
+        ("http://[2002:a9fe:a9fe::1]/", None),  # 6to4 spelling
+        ("http://[fd00:ec2::254%0]/", None),  # scoped IPv6 metadata (numeric zone)
+        ("http://[fd00:ec2::254%25eth0]/", None),  # scoped IPv6 metadata (RFC 6874 %25)
+        ("http://[fe80::1%0]/", None),  # scoped IPv6 link-local
+        ("http://2852039166/", None),  # decimal spelling
+        ("http://metadata.example/", "169.254.169.254"),  # a name answering metadata
+        ("http://rebind.example/", "10.0.0.5,169.254.169.254"),  # one bad answer of two
+    ],
+)
+def test_allow_private_still_refuses_link_local_and_metadata(url: str, answer: str | None) -> None:
+    """Only the address rule narrows: link-local and the metadata endpoint are
+    refused by literal, by encoding and by DNS answer, on any port."""
+    with pytest.raises(lu.UnfurlRejected) as exc:
+        lu.vet_unfurl_url(
+            url,
+            resolve=lambda _h, _p: (answer or "93.184.216.34").split(","),
+            allow_private=True,
+            allow_any_port=True,
+        )
+    assert exc.value.code == "blocked_url"
+
+
+def test_allow_private_is_off_by_default() -> None:
+    """Every other caller keeps the public-only rule: loopback and ``.local``
+    are refused without the opt-in."""
+    for url in ("http://127.0.0.1/", "http://printer.local/"):
+        with pytest.raises(lu.UnfurlRejected):
+            lu.vet_unfurl_url(url, resolve=lambda _h, _p: ["192.168.1.30"])
+
+
+def test_allow_any_port_still_refuses_a_non_public_address() -> None:
+    """Lifting the port rule does NOT touch the address rules: an internal
+    target is refused on any port, by literal and by DNS answer alike."""
+    with pytest.raises(lu.UnfurlRejected):
+        lu.vet_unfurl_url("http://169.254.169.254:8443/x", allow_any_port=True)
+    with pytest.raises(lu.UnfurlRejected):
+        lu.vet_unfurl_url(
+            "https://internal.example:8000/mcp",
+            resolve=lambda _h, _p: ["10.0.0.5"],
+            allow_any_port=True,
+        )
+
+
 # --- PinnedResolver: the other half of the vet -------------------------------
 #
 # The vet resolves the host and approves an address; this is what makes the socket
@@ -1451,17 +1577,14 @@ def test_endpoint_decodes_html_entities_once(monkeypatch, title_source):
     assert transport.fetch_count == 2
 
 
-def test_a_url_the_redactors_would_change_is_never_previewed(monkeypatch) -> None:
-    """A preview is a fetch nobody clicked, so a link whose query the exfil check
-    blocks is refused even when a reader allowed its host for opening: it is
-    neither fetched nor cached."""
-    from kiro_crew.security.exfil import scoped_exempt_hosts
-
+def test_a_url_the_exfil_scan_flags_is_never_previewed(monkeypatch) -> None:
+    """A preview is a fetch nobody clicked, so a link whose query the exfil scan
+    flags is refused, though no redactor replaces it on display: it is neither
+    fetched nor cached."""
     _set_enabled(monkeypatch, True)
     transport = _install(monkeypatch, {})
     long_query = "https://reviews.corp.example/r?filter=" + "a" * 260
-    with scoped_exempt_hosts(frozenset({"reviews.corp.example"})):
-        status, body = _run(_call(long_query))
+    status, body = _run(_call(long_query))
     assert status == 400
     assert body == {"code": "blocked_url"}
     assert transport.fetch_count == 0

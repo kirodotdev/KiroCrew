@@ -38,6 +38,14 @@ export type WakaTimeStats = {
   }
 }
 
+/** WakaTime OAuth connection state (GET /api/wakatime/oauth/status). `connected`
+ *  gates the Disconnect control; `client_configured` tells the UI whether an
+ *  OAuth app client id is set so it can prompt for setup before offering Connect. */
+export type WakaTimeOauthStatus = {
+  connected: boolean
+  client_configured: boolean
+}
+
 /** Stacking dimensions `GET /api/usage/series` accepts. */
 export type UsageSeriesDimension = 'channel' | 'agent' | 'model' | 'cohort'
 
@@ -53,6 +61,10 @@ export type UsageSeriesLayer = {
   members?: number
 }
 
+/** What the series stacks: each turn's credits (kiro-cli, KAS) or its dollar
+ *  cost (a harness that bills in dollars, such as Claude Code). */
+export type UsageSeriesMetric = 'credits' | 'cost'
+
 /** Dense local-day axis plus layers in stack order, bottom first. `truncated`
  *  says the window held more turns than the server retains; `dropped_rows` is
  *  how many of the oldest it left out and `complete_from` the first day it kept
@@ -60,6 +72,8 @@ export type UsageSeriesLayer = {
  *  shortened window as the whole one. */
 export type UsageSeriesPayload = {
   dates: string[]
+  /** The value stacked; a server that predates the field stacks credits. */
+  metric?: UsageSeriesMetric
   series: UsageSeriesLayer[]
   total: number
   truncated: boolean
@@ -67,8 +81,53 @@ export type UsageSeriesPayload = {
   complete_from: string | null
 }
 
+/** The agent-rendered controls a click can be reported for. Mirrors
+ *  `UI_CONTROL_VALUES` in `src/kiro_crew/metrics/feature_usage.py`; the server
+ *  counts any other value as `other`. */
+export type UiControl =
+  | 'option_chip'
+  | 'question_card_answer'
+  | 'question_card_freetext'
+  | 'followup_start_worktree'
+  | 'followup_start_chat'
+  | 'followup_add_session'
+  | 'followup_skip'
+
+/** The first-run steps the dashboard reports, and how each can end. Mirrors
+ *  `ONBOARDING_REPORTED_STEP_VALUES` and `ONBOARDING_ACTION_VALUES` in
+ *  `src/kiro_crew/metrics/feature_usage.py`; the server counts any other value
+ *  as `other`. */
+export type OnboardingStepReport =
+  | { step: 'start'; action: 'sign_in' | 'kiro_cli' | 'own_harness' | 'skip' }
+  | { step: 'import' | 'tour'; action: 'done' | 'skip' }
+
+/** One app view the dashboard reports (POST /api/telemetry/app-view). The server
+ *  resolves the app's public id and version from `app` itself and counts any
+ *  other `surface` as `other`; mirrors `APP_OPENED_SURFACE_VALUES` and
+ *  `APP_FOREGROUND_SURFACE_VALUES` in `src/kiro_crew/metrics/feature_usage.py`,
+ *  less `shortcut`, which only the desktop shell sends (`electron/app-window-host.js`). */
+export type AppViewReport =
+  | { app: string; surface: 'page' | 'popout' | 'desktop'; event: 'opened' }
+  | { app: string; surface: 'page' | 'popout'; event: 'foreground'; seconds: number }
+
 export function createTelemetryEndpoints({ get, post, j, jfetch: fetch }: ClientTransport) {
   const usageReadouts = {
+    /** Count one click on an agent-rendered control (POST
+     *  /api/telemetry/ui-control, 204). Only the control's kind is sent. */
+    reportUiControlClick: (control: UiControl) => post('/api/telemetry/ui-control', { control }),
+    /** Count one finished first-run step (POST /api/telemetry/onboarding-step,
+     *  owner only, 204). Only the step and how it ended are sent. */
+    reportOnboardingStep: (report: OnboardingStepReport) => post('/api/telemetry/onboarding-step', report),
+    /** Count one app open or one foreground span (POST /api/telemetry/app-view,
+     *  owner only, 204). `keepalive`, so a span sent from `pagehide` outlives the
+     *  page; the body is well under the browser's keepalive cap. */
+    reportAppView: (report: AppViewReport) =>
+      fetch('/api/telemetry/app-view', {
+        method: 'POST',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json', 'X-Session-Key': 'dashboard:ui' },
+        body: JSON.stringify(report),
+      }),
     /** The five session folds of a crew log, keyed by name, in ONE request.
      *
      *  The batch route is what makes the answer coherent: it resolves the session
@@ -129,6 +188,17 @@ export function createTelemetryEndpoints({ get, post, j, jfetch: fetch }: Client
     // telemetry main switch: the usage rows it reads are always written.
     telemetryContextTrace: (slot: string) =>
       fetch('/api/telemetry/context-trace?slot=' + encodeURIComponent(slot)).then(j),
+    /** One kept turn's whole panel, read when the Context panel picks a past turn:
+     *  the trace carries only the chart's numbers per turn. 404 once the turn has
+     *  left the 30 kept turns. */
+    telemetryContextTurn: (slot: string, turn: number) =>
+      fetch('/api/telemetry/context-trace?slot=' + encodeURIComponent(slot) + '&turn=' + encodeURIComponent(String(turn))).then(j),
+    /** The text one turn sent the agent, secrets masked; the dashboard owner only.
+     *  403 `owner_only` for anyone else, 404 `not_kept` once the gateway no longer
+     *  holds it (newest turns only, in memory, none for a restricted chat), 404
+     *  `too_long` when the prompt was over the gateway's size cap and never kept. */
+    telemetryPromptAsSent: (slot: string, turn: number): Promise<{ text: string }> =>
+      fetch('/api/telemetry/prompt-as-sent?slot=' + encodeURIComponent(slot) + '&turn=' + encodeURIComponent(String(turn))).then(j),
     /** Per-turn usage rows for one session — the Spend table's drill-down.
      *  Same always-written row store as the context trace; the dashboard reads
      *  every row (the endpoint's app-ownership filter applies to app callers).
@@ -138,8 +208,8 @@ export function createTelemetryEndpoints({ get, post, j, jfetch: fetch }: Client
     /** The Usage tab's stacked spend-over-time series: whole-install credits by
      *  one dimension; the same always-written row store as `usageTurns`, with no
      *  slot filter, which is why the route refuses app tokens. */
-    usageSeries: (by: UsageSeriesDimension) =>
-      get(`/api/usage/series?by=${encodeURIComponent(by)}`).then(j) as Promise<UsageSeriesPayload>,
+    usageSeries: (by: UsageSeriesDimension, metric: UsageSeriesMetric = 'credits') =>
+      get(`/api/usage/series?by=${encodeURIComponent(by)}${metric === 'credits' ? '' : `&metric=${metric}`}`).then(j) as Promise<UsageSeriesPayload>,
     /** WakaTime coding stats for a named range. Returns { configured: false }
      *  when the integration is off; a 502 body carries { code: 'upstream_unavailable' }. */
     wakatimeStats: (range: string) =>
@@ -148,6 +218,16 @@ export function createTelemetryEndpoints({ get, post, j, jfetch: fetch }: Client
      *  the CSV/JSON arrives via the endpoint's own Content-Disposition. */
     wakatimeExportUrl: (start: string, end: string, format: 'csv' | 'json') =>
       `/api/wakatime/export?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}&format=${format}`,
+    /** OAuth connection state for the settings Connect/Disconnect control. */
+    wakatimeOauthStatus: () =>
+      fetch('/api/wakatime/oauth/status').then(j) as Promise<WakaTimeOauthStatus>,
+    /** Start the OAuth read-auth flow. Returns the WakaTime authorize URL the
+     *  browser navigates to; the backend sets the CSRF state cookie on this call. */
+    wakatimeOauthAuthorize: () =>
+      post('/api/wakatime/oauth/authorize').then(j) as Promise<{ authorize_url: string }>,
+    /** Revoke and clear the stored tokens, returning the integration to API-key auth. */
+    wakatimeOauthDisconnect: () =>
+      post('/api/wakatime/oauth/disconnect').then(j) as Promise<{ disconnected: boolean }>,
   }
 
   const privacyPosture = {
@@ -158,7 +238,8 @@ export function createTelemetryEndpoints({ get, post, j, jfetch: fetch }: Client
   }
 
   const creditUsage = {
-    sessionsUsage: () => fetch('/api/sessions/usage').then(j) as Promise<{ usage?: KiroUsagePayload }>,
+    /** `account` is an opaque tag of the signed-in account (absent when unknown). */
+    sessionsUsage: () => fetch('/api/sessions/usage').then(j) as Promise<{ usage?: KiroUsagePayload; account?: string }>,
     /**
      * Refresh the credit reading now (the account modal's Refresh button). Same
      * `{usage}` envelope as `sessionsUsage`, so `parseKiroUsagePayload` reads
@@ -176,6 +257,8 @@ export function createTelemetryEndpoints({ get, post, j, jfetch: fetch }: Client
     // A graceful no-op on a public install, where Kiro usage is stubbed; the
     // panels render empty when the feature is absent.
     kiroUsage: () => fetch('/api/usage/kiro').then(j),
+    /** One calendar year's totals for the Wrapped story and share images. */
+    usageWrapped: (year: number) => fetch(`/api/usage/wrapped?year=${year}`).then(j),
   }
 
   return { usageReadouts, privacyPosture, creditUsage, kiroUsage }

@@ -20,16 +20,14 @@ from prepare_pr_status_helpers import (
     _pr_payload,
 )
 
-# ---------------------------------------------------------------------------
 # The disposition gate -- one lane, one rationale per finding.
 # The computation is pinned byte-identical to pr_findings.py's copy by
 # test_prepare_pr_findings.py; these tests cover the GATING half.
-# ---------------------------------------------------------------------------
 
 
 def _gpt_finding_comment(module: ModuleType) -> tuple[dict, str]:
     """A trusted GPT-lane comment with one advisory finding for the head."""
-    span = module.span_hash("src/x.py", "gpt/FINDING")
+    span = module.span_hash("src/x.py", "gpt/BLOCKING")
     comment = {
         # Real comments carry a node id; without one the supersession reader
         # cannot address the stored history and fails closed.
@@ -37,7 +35,7 @@ def _gpt_finding_comment(module: ModuleType) -> tuple[dict, str]:
         "user": {"type": "Bot", "login": "github-actions[bot]"},
         "body": (
             "<!-- codex-ai-review -->\n"
-            "FINDING -- src/x.py:10 -- tighten -> Fix: x\n"
+            "BLOCKING -- src/x.py:10 -- tighten -> Fix: x\n"
             "[GPT-REVIEWED] " + "f" * 40
         ),
     }
@@ -210,7 +208,7 @@ def test_prior_head_record_still_blocks_after_the_fix_push(capsys) -> None:
     module = _load_script()
     prior = "f" * 40
     current = "e" * 40
-    span = module.span_hash("src/x.py", "gpt/FINDING")
+    span = module.span_hash("src/x.py", "gpt/BLOCKING")
     bot_comment = {
         # Real comments carry a node id; without one the supersession reader
         # cannot address the stored history and fails closed.
@@ -218,7 +216,7 @@ def test_prior_head_record_still_blocks_after_the_fix_push(capsys) -> None:
         "user": {"type": "Bot", "login": "github-actions[bot]"},
         "body": (
             "<!-- codex-ai-review -->\n"
-            "FINDING -- src/x.py:10 -- tighten -> Fix: x\n"
+            "BLOCKING -- src/x.py:10 -- tighten -> Fix: x\n"
             "[GPT-REVIEWED] " + prior
         ),
     }
@@ -247,12 +245,10 @@ def test_prior_head_record_still_blocks_after_the_fix_push(capsys) -> None:
     assert "cross-lane" in status
 
 
-# ---------------------------------------------------------------------------
 # The disposition rule is enforced server-side, in pr-readiness.yml,
 # by calling THIS script's --disposition-gate mode -- so the rule keeps one
 # definition instead of gaining a workflow-side copy of the grammar. These pin
 # the JSON contract that workflow step parses.
-# ---------------------------------------------------------------------------
 
 
 def test_disposition_gate_reports_a_blanket_record_as_a_violation(capsys) -> None:
@@ -285,7 +281,7 @@ def test_disposition_gate_reports_a_blanket_record_as_a_violation(capsys) -> Non
 
 def test_disposition_gate_is_clean_when_the_record_claims_one_span(capsys) -> None:
     module = _load_script()
-    span = module.span_hash("src/x.py", "gpt/FINDING")
+    span = module.span_hash("src/x.py", "gpt/BLOCKING")
     ruling = {
         "id": 901,
         "user": {"type": "User", "login": "alice"},
@@ -351,6 +347,7 @@ def test_disposition_gate_reports_unreadable_comments_as_not_ok(capsys) -> None:
         raise AssertionError("unexpected command: {}".format(args))
 
     module.run = failing_run
+    module._GATE_READ_BACKOFF_SECS = (0, 0)
 
     assert module.main(_gate_argv()) == 0
 
@@ -370,7 +367,7 @@ def test_disposition_gate_reads_the_comment_pages_once(capsys) -> None:
     the last page, and that each page is requested exactly once.
     """
     module = _load_script()
-    span = module.span_hash("src/x.py", "gpt/FINDING")
+    span = module.span_hash("src/x.py", "gpt/BLOCKING")
     ruling = {
         "id": 903,
         "user": {"type": "User", "login": "alice"},
@@ -440,7 +437,6 @@ def test_disposition_gate_flattens_newlines_out_of_each_violation(capsys) -> Non
     forge an extra blocker line. Flattening is what makes that unrepresentable."""
     module = _load_script()
     module.fetch_issue_comments = lambda *_a, **_k: []
-    module.writer_disposition_records = lambda *_a: []
     module.disposition_violations = lambda *_a: ["first\nsecond   third"]
 
     assert module.main(_gate_argv()) == 0
@@ -449,13 +445,11 @@ def test_disposition_gate_flattens_newlines_out_of_each_violation(capsys) -> Non
     assert report["violations"] == ["first second third"]
 
 
-# ---------------------------------------------------------------------------
 # An INDETERMINATE writer lookup must not read as "not a
 # writer". The adjudication ledger makes the identical lookup at review time, so
 # it can have admitted a record whose later verification here fails transiently
 # -- dropping it would leave the record's downgrade power intact while the
 # required status published success.
-# ---------------------------------------------------------------------------
 
 
 def _verdict_module(rc: int, out: str, err: str) -> ModuleType:
@@ -568,6 +562,7 @@ def test_the_gate_reports_an_indeterminate_permission_as_not_ok(capsys) -> None:
         raise AssertionError("unexpected command: {}".format(args))
 
     module.run = flaky_run
+    module._GATE_READ_BACKOFF_SECS = (0, 0)
 
     assert module.main(_gate_argv()) == 0
 

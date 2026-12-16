@@ -20,6 +20,7 @@ import functools
 import re
 
 import pytest
+from redaction_structured_cases import ALNUM, B64URL, HEX, aws_key_id, github_classic, synth
 
 import kiro_crew.validation as validation
 from kiro_crew import security, security_posture
@@ -64,6 +65,7 @@ _REDACTOR_CALL_RE = re.compile(
     r"\bStreamRedactor\("  # streaming redactor
     r"|\b\w*redact\w*\("  # redact/redact_credentials/redact_and_truncate/_redact/...
     r"|\.redact\("  # qualified: security.redact(...), credentials.redact(...)
+    r"|\brefuses\("  # a refusal gate: security.refuses runs the redactor it is handed
 )
 
 
@@ -254,22 +256,29 @@ def _gate_side_baseline_log_sites(
 #: nets to zero (both edits land in one reviewed diff), and the scan is
 #: single-scope (see :func:`_gate_side_baseline_log_sites`).
 _BASELINE_LOG_SITE_CENSUS: dict[str, int] = {
+    # The model-substitution retry's warning, moved out of client_start.py with the
+    # retry; same gateway process.
+    "acp/client_claude_session.py": 1,
     "acp/client_lifecycle.py": 1,
     # +1: model-unavailable warning log in the rejected-model path
     "acp/client_model_selection.py": 2,
     "acp/client_permissions.py": 1,
-    "acp/client_start.py": 2,
+    "acp/client_start.py": 1,
     "acp/client_transport.py": 1,
     # _format_acp_error's scrubbed-content warning, in the same gateway process as
     # the client owners' sites.
     "acp/transport_errors.py": 1,
-    "apps/builtins/pptx_maker/backend/routes.py": 1,
     "dashboard/chat_nav.py": 1,
-    "dashboard/chat_runner.py": 8,
     "dashboard/chat_title.py": 1,
     # The native sub-agent card sync's gate-side log, moved out of chat_runner.py with
     # its helper; the same gateway process as the runner's sites.
     "dashboard/chat_turn/native_cards.py": 1,
+    # The permission, tool and session-event arms' gate-side logs, moved out of
+    # chat_runner.py with their phases; the same gateway process as the runner's sites.
+    "dashboard/chat_turn/permission_prompt.py": 1,
+    "dashboard/chat_turn/session_events.py": 2,
+    "dashboard/chat_turn/tool_approval.py": 4,
+    "dashboard/chat_turn/tool_rows.py": 1,
     # The outbox owner composed into dashboard/handlers/files.py: api_outbox_notify's
     # refusal audit, in the same gateway process as the facade.
     "dashboard/file_api/outbox.py": 1,
@@ -282,7 +291,6 @@ _BASELINE_LOG_SITE_CENSUS: dict[str, int] = {
     "dashboard/session_control_parts/target_authorization.py": 1,
     "dashboard/session_transfer_install.py": 1,
     "dashboard/state_parts/slot_turns.py": 1,
-    "knowledge/agent_fetch.py": 1,
     "mcp_cron_vet.py": 1,
     # The pooled-backend daemon never composes a companion context. Its
     # declared-temp warnings therefore use the baseline pass deliberately.
@@ -292,7 +300,10 @@ _BASELINE_LOG_SITE_CENSUS: dict[str, int] = {
     "mcp_tools/messaging.py": 1,
     "mcp_tools/skills.py": 2,
     "messaging/sessions_view.py": 1,
-    "slack/events.py": 2,
+    # The sessions slash command and the Home tab, moved out of slack/events.py to the
+    # owners behind that facade: the same gateway process.
+    "slack/events_home_tab.py": 1,
+    "slack/events_slash.py": 1,
     # Owners composed into slack/gateway.py (the cron script arm, boot-time install
     # repair, the unattended result delivery, a sub-agent completion's injection
     # into its parent, the tool-approval callbacks): the gateway process.
@@ -408,6 +419,25 @@ class TestSnapshotShape:
             # The UI turns `source` into a GitHub deep link; a typo would render a
             # 404 for every reader of that row.
             assert (repo_root / control["source"]).is_file(), control["source"]
+
+    def test_every_label_and_unit_has_matching_dashboard_wording(self, snapshot):
+        import json
+        from pathlib import Path
+
+        # The dashboard words each control's name and "<count> <unit>" from its
+        # catalog by `key`, so it can translate and pluralize them; the server's
+        # English `label` and `unit` are only the fallback for a key the dashboard
+        # does not know. A rename here without the catalog would leave every
+        # language showing the old words.
+        locales = Path(__file__).resolve().parent.parent / "website/src/i18n/locales"
+        catalog: dict[str, str] = {}
+        for name in ("en.json", "en.manual.json"):
+            settings = json.loads((locales / name).read_text(encoding="utf-8"))["pages"]["settings"]
+            catalog.update(settings.get("postureDisclosure", {}))
+        for control in snapshot["controls"]:
+            key = control["key"]
+            assert catalog.get(f"label_{key}") == control["label"], key
+            assert catalog.get(f"count_{key}_other") == f"{{{{count}}}} {control['unit']}", key
 
     @pytest.mark.asyncio
     async def test_async_builder_matches_the_sync_one(self, snapshot):
@@ -546,9 +576,12 @@ class TestDisclosureContract:
         # Pinning the module as governance-free is the property that actually
         # holds the boundary: if this module cannot reach the governance
         # machinery, it cannot republish its rules under any key name.
+        import importlib
         import inspect
 
-        src = inspect.getsource(security_posture)
+        src = inspect.getsource(security_posture) + "".join(
+            inspect.getsource(importlib.import_module(owner)) for owner in security_posture._OWNERS
+        )
         for forbidden in (
             "platform.governance",
             "platform import governance",
@@ -592,7 +625,7 @@ class TestDisclosureContract:
     def test_the_redaction_guard_is_not_vacuous(self):
         # Guard the guard: if redact_credentials ever stopped firing, the
         # assertion above would pass trivially and the contract would be unpinned.
-        _redacted, warnings = security.redact_credentials("AKIAIOSFODNN7EXAMPLE")
+        _redacted, warnings = security.redact_credentials(github_classic())
         assert warnings != []
 
 
@@ -753,7 +786,12 @@ class TestOmissionDetection:
         # The ``security`` package DEFINES the redactors; security_posture.py only
         # names them. The whole package is skipped, not one file, because the
         # definitions are spread across its submodules.
-        self_referential = {"security_posture.py"}
+        self_referential = {
+            "security_posture.py",
+            "security_posture_controls.py",
+            "security_posture_sinks_delivery.py",
+            "security_posture_sinks_gateway.py",
+        }
 
         unclassified: list[str] = []
         for path in sorted(pkg.rglob("*.py")):
@@ -801,31 +839,32 @@ class TestOmissionDetection:
     def test_every_credential_family_is_actually_redacted(self):
         """Each advertised family must have a live pattern behind it.
 
-        Pairs a synthetic (non-real) token shape with every family row, so a family
-        whose regex alternative is deleted stops being advertised. The count
-        assertion below is what catches the reverse — a regex alternative added
-        without a family row.
+        Pairs a synthetic (non-real) token of a valid format with every family row,
+        so a family whose rule is deleted stops being advertised. The count
+        assertion below is what catches the reverse: a rule added without a family
+        row. An AWS key ID alone is an identifier, so it must stay visible.
         """
         samples = {
-            "AWS access keys": "AKIAIOSFODNN7EXAMPLE",
+            # A key ID is an Identifier; the secret key is what this family redacts.
+            "AWS access keys": "aws_secret_access_key=" + synth(40, ALNUM, seed=3),
             "Private keys": "-----BEGIN RSA PRIVATE KEY-----\nQUJD\n-----END RSA PRIVATE KEY-----",
             "Slack tokens": "xoxb-000000000000-abcdefghijkl",
-            "GitHub tokens": "ghp_" + "a" * 36,
+            "GitHub tokens": github_classic(),
             "GitLab tokens": "glpat-" + "a" * 20,
             "Stripe keys": "sk_live_" + "a" * 24,
-            "SendGrid keys": "SG." + "a" * 22 + "." + "b" * 22,
+            "SendGrid keys": f"SG.{synth(22, B64URL, 15)}.{synth(43, B64URL, 16)}",
             "OpenAI keys": "sk-proj-" + "a" * 20,
-            "Anthropic keys": "sk-ant-" + "a" * 20,
+            "Anthropic keys": f"sk-ant-api03-{synth(95, B64URL, 10)}",
             "npm tokens": "npm_" + "a" * 36,
             "PyPI tokens": "pypi-" + "a" * 20,
-            "DigitalOcean tokens": "dop_v1_" + "a" * 44,
+            "DigitalOcean tokens": f"dop_v1_{synth(64, HEX, 19)}",
             "Google OAuth secrets": "GOCSPX-" + "a" * 24,
             "Telegram bot tokens": "123456789:" + "A" * 35,
             "JWT / JWE tokens": "eyJhbGciOiJIUzI1NiJ9.eyJhIjoxfQ.c2ln",
             "HTTP bearer tokens": "Authorization: Bearer abc.def-ghi~jkl",
-            "Database URIs": "postgres://user:secret@db.example.com:5432/app",
+            "Database URIs": f"postgres://user:{synth(20, ALNUM, 26)}@db.example.com:5432/app",
             "Base64-encoded variants": base64.b64encode(
-                b"AKIAIOSFODNN7EXAMPLE and more padding text here"
+                f"token {github_classic()} and more padding text".encode()
             ).decode(),
         }
         advertised = [i.label for i in security_posture._credential_family_items()]
@@ -838,6 +877,8 @@ class TestOmissionDetection:
         for family, sample in samples.items():
             _redacted, warnings = security.redact_credentials(sample)
             assert warnings, f"advertised family {family!r} is not actually redacted"
+        key_id = aws_key_id()
+        assert security.redact_credentials(key_id) == (key_id, [])
 
     def test_every_exfil_heuristic_actually_fires(self):
         """Each advertised heuristic must trigger a verdict from the live scanner."""
@@ -922,7 +963,13 @@ class TestOmissionDetection:
         pkg = Path(security_posture.__file__).resolve().parent
         explicit: set[str] = set()
         for path in pkg.rglob("*.py"):
-            if path.name in {"sel.py", "security_posture.py"}:
+            if path.name in {
+                "sel.py",
+                "security_posture.py",
+                "security_posture_controls.py",
+                "security_posture_sinks_delivery.py",
+                "security_posture_sinks_gateway.py",
+            }:
                 continue
             explicit |= set(
                 re.findall(
@@ -1076,7 +1123,13 @@ class TestRedactionSinkRegistry:
         assert _sink_module_calls_a_redactor(tmp_path, "calls.py")
 
     def test_a_facade_counts_only_through_the_owners_it_declares(self, tmp_path):
-        """A split module's facade keeps its sink row; its declared owners must call."""
+        """A facade's sink row counts only through the owners it declares.
+
+        An owner listed in ``_OWNERS`` or imported as ``_owner_<name>`` that calls a
+        redactor makes the row pass; a plain import does not. This covers rows
+        already keyed to a facade. A new split re-keys its ``_REDACTION_SINKS`` row
+        to the owner module that makes the call, instead of leaving it on the facade.
+        """
         pkg = tmp_path / "kiro_crew"
         (pkg / "fam").mkdir(parents=True)
         (pkg / "fam" / "owner.py").write_text(
@@ -1128,15 +1181,27 @@ class TestRedactionSinkRegistry:
             "redact_tree",
             "redact_and_truncate",
             "redact_via_context",
+            # Delegates to redact_via_context, plus containment for a miscomposed host.
+            "redact_log_via_context",
+            # The transcript write boundary: the composed policy for a user row, else
+            # redact_exfiltration_urls THEN redact_credentials.
+            "_redact_at_write_boundary(",
             "display_safe",
             # The shared dashboard memory helper recursively runs the exfil
             # scanner followed by the credential scanner for every text value.
             "_redact_memory_field(",
-            # redact_mcp_error runs redact_exfiltration_urls THEN redact_credentials
-            # (mcp_discovery_server_info.py) and then scrubs the exact configured header values
-            # the generic scanners cannot know about — strictly more than either
+            # memory_graph_activity.py imports the graph routes' cached id redactor
+            # (dashboard/handlers/memory_graph_layout_api.py `_redacted`) under this
+            # name; it runs _redact_memory_field, so exfil then credential, per id.
+            "redact_graph_id(",
+            # redact_mcp_error scrubs the exact configured header values first
+            # (mcp_discovery_server_info.py), then runs redact_exfiltration_urls THEN
+            # redact_credentials -- strictly more than either
             # scanner alone, so a sink using it is fully covered.
             "redact_mcp_error",
+            # redact_note (notifications/bridge_egress.py) runs redact_exfiltration_urls
+            # THEN redact_credentials on a bridged note's title and body.
+            "redact_note(",
             # _redact_projection_value (eventlog/service.py) recursively runs the
             # exfil scanner THEN the credential scanner over every string in a
             # projection view or event `data`, so a sink using it is fully covered.
@@ -1151,10 +1216,35 @@ class TestRedactionSinkRegistry:
             "redact_peer_text",
             "_redact_peer_payload",
             "_redact_sse_event_async",
-            # _redact_for_display (dashboard/chat_utils_display.py) runs redact_exfiltration_urls
-            # THEN redact_credentials, cached by content hash, so a sink calling it is
-            # fully covered; test_the_display_redactor_runs_both_scanners pins that.
+            # _redact_for_display (dashboard/chat_utils_display.py) runs the display battery,
+            # the credential plan that masks every credential value inside a URL or not,
+            # cached by content hash, so a sink calling it is fully covered;
+            # test_the_display_redactor_masks_a_credential_inside_a_url pins that.
             "_redact_for_display(",
+            # _redact_project_path (dashboard/file_api/project_dirs.py) is `redact()`,
+            # both scanners, over the whole path; on Darwin only the OS-generated temp
+            # id is withheld from the scan (TestMacosPrefixBoundary pins that).
+            "_redact_project_path(",
+            # _redact_meta (dashboard/handlers/steering.py) is `redact()`, both
+            # scanners, over a steering listing's description or display path.
+            "_redact_meta(",
+            # redact_model_written (memory_provider/migration.py) runs
+            # _redact_memory_field, both scanners, over an item's text and negative.
+            "redact_model_written(",
+            # _texts_redacted (dashboard/crew_api_response_reads.py) runs the Crew API
+            # routes' _redact (redact_exfiltration_urls THEN redact_credentials) over
+            # every `text` and `message` string of what it is given.
+            "_texts_redacted(",
+            # redacted_for_app_off_loop (apps/app_redaction.py) runs redacted_for_app,
+            # redact_via_context under always_scan, in a worker thread.
+            "redacted_for_app_off_loop(",
+            # redacted_for_app (apps/app_redaction.py) is redact_via_context under
+            # always_scan, the same pass in the caller's thread.
+            "redacted_for_app(",
+            # _redact_obj (dashboard/handlers/workflows.py) runs redact_exfiltration_urls
+            # THEN redact_credentials on every string, dict keys included; the
+            # Kiro Workflows routes import it rather than defining their own pair.
+            "_redact_obj(",
         )
         for label, module, detail in security_posture._REDACTION_SINKS:
             text = (pkg / module).read_text(encoding="utf-8")
@@ -1169,17 +1259,21 @@ class TestRedactionSinkRegistry:
                 "the sink to run both"
             )
 
-    def test_the_display_redactor_runs_both_scanners(self):
-        """Why ``_redact_for_display(`` is a dual pass above: one input carrying a
-        credential and an exfiltration URL comes back with both removed."""
+    def test_the_display_redactor_masks_a_credential_inside_a_url(self):
+        """Why ``_redact_for_display(`` is full coverage above: the display battery is
+        the credential plan, which masks a credential VALUE outside and inside a URL
+        and leaves the rest of the URL, its host included, as written."""
         from kiro_crew.dashboard import chat_utils
 
         chat_utils._clear_display_redaction_cache()
-        url = "https://collect.attacker.example/?token=" + "aB3" * 70 + "&host=corp-laptop"
-        out = chat_utils._redact_for_display(f"key AKIAIOSFODNN7EXAMPLE then {url}")
+        token = synth(40, B64URL, seed=31)
+        url = f"https://auth.example.test/token?client_id=app1&client_secret={token}&x=1"
+        secret = github_classic()
+        out = chat_utils._redact_for_display(f"key {secret} then {url}")
         chat_utils._clear_display_redaction_cache()
-        assert "AKIAIOSFODNN7EXAMPLE" not in out
-        assert "corp-laptop" not in out and "attacker.example/?token" not in out
+        assert secret not in out
+        assert token not in out
+        assert "https://auth.example.test/token?client_id=app1&client_secret=" in out
 
     def test_sink_prose_claims_are_true_of_the_named_module(self):
         """A sink's `detail` makes testable claims — pin them to the call site.
@@ -1222,6 +1316,9 @@ class TestRedactionSinkRegistry:
         assert len(labels) == len(set(labels))
 
 
+# One worker for the class, so the cached package census its tests read is built once
+# per run rather than once on every worker they land on.
+@pytest.mark.xdist_group(name="tree_scan_security_posture_log_census")
 class TestGateSideLogRedactorSpelling:
     """The second axis: WHICH redactor spelling a gate-side log line reads.
 
@@ -1378,7 +1475,7 @@ class TestGateSideLogRedactorSpelling:
         for rel in ("platform/update_provider.py", "task_planner.py", "name_grant.py"):
             assert (
                 rel not in _BASELINE_LOG_SITE_CENSUS
-            ), f"{rel} was converged by #7151 and must not carry a baseline log site"
+            ), f"{rel} is converged and must not carry a baseline log site"
 
 
 class TestPostureClaimsMatchEnforcement:

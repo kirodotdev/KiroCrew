@@ -15,6 +15,8 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
+from kiro_crew.testing.wait import async_wait_until
+
 
 @pytest.mark.asyncio
 async def test_fork_sees_the_tail_when_a_flush_clears_dirty_mid_read(tmp_path, monkeypatch):
@@ -62,10 +64,7 @@ async def test_fork_sees_the_tail_when_a_flush_clears_dirty_mid_read(tmp_path, m
     monkeypatch.setattr(log, "read_messages_chained", racing_read)
 
     async def racer():
-        for _ in range(200):
-            if read_entered.is_set():
-                break
-            await asyncio.sleep(0.01)
+        await async_wait_until(read_entered.is_set)
         # Exactly what the flush executor does: persist the tail, then clear _dirty.
         original(key)  # touch, mirroring the flush's own read path
         log.append(key, "user", "tail-prompt")
@@ -135,11 +134,8 @@ async def test_a_reread_does_not_duplicate_a_tail_the_flush_already_persisted(
     monkeypatch.setattr(log, "read_messages_chained", racing_read)
 
     async def _await_gate(ev):
-        for _ in range(300):
-            if ev.is_set():
-                return True
-            await asyncio.sleep(0.01)
-        return False
+        await async_wait_until(ev.is_set)
+        return True
 
     async def racer():
         # While read 1 is parked: the flush persists the tail and clears _dirty,
@@ -222,11 +218,8 @@ async def test_fork_does_not_duplicate_when_an_append_re_dirties_during_the_read
     monkeypatch.setattr(log, "read_messages_chained", racing_read)
 
     async def _await_gate(ev):
-        for _ in range(300):
-            if ev.is_set():
-                return True
-            await asyncio.sleep(0.01)
-        return False
+        await async_wait_until(ev.is_set)
+        return True
 
     async def racer():
         assert await _await_gate(entered), "read 1 never entered"
@@ -371,7 +364,7 @@ async def test_a_capped_restore_boundary_is_merged_not_flushed(tmp_path, monkeyp
     slot.drain()
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     on_disk_before = len(state.conversation_log.read_messages_chained(key))
     assert on_disk_before == 250, f"fixture expected 250 on disk, got {on_disk_before}"
 
@@ -549,11 +542,7 @@ async def test_a_pending_rewrite_arriving_during_the_read_forces_a_retry(tmp_pat
     monkeypatch.setattr(log, "read_messages_chained", racing_read)
 
     async def racer():
-        for _ in range(300):
-            if entered.is_set():
-                break
-            await asyncio.sleep(0.01)
-        assert entered.is_set(), "read 1 never entered"
+        await async_wait_until(entered.is_set, describe=lambda: "read 1 never entered")
         # A failed in-place rewrite: the flag is set and NOTHING else moves, so the
         # counter equality check below cannot detect it.
         slot._pending_rewrite = True
@@ -621,7 +610,7 @@ async def test_the_fork_does_not_mutate_the_shared_message_cache(tmp_path, monke
     slot.drain()
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
 
     on_disk_before = len(_raw_disk_rows(log, key))
     assert on_disk_before == 250, f"fixture expected 250 rows on disk, got {on_disk_before}"
@@ -724,8 +713,8 @@ async def test_a_tid_session_whose_index_resolves_is_unaffected(tmp_path, monkey
     slot.drain()
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
-    log.update_metadata(key, {"tab_id": "abc123def456"})
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    await asyncio.to_thread(log.update_metadata, key, {"tab_id": "abc123def456"})
     assert log.get_metadata(key).get("tab_id"), "fixture expected a tab_id"
     # Resolve the tid to keys directly. A tab_id alone is NOT enough: when the
     # index resolves to nothing, ``read_messages_chained`` falls back to the
@@ -775,7 +764,7 @@ async def test_a_slot_that_legitimately_saves_still_reaches_disk(tmp_path, monke
     slot.drain()
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     before = len(_raw_disk_rows(log, key))
 
     slot.append("user", "SAVED-TAIL", "msg")
@@ -834,7 +823,7 @@ async def test_a_rewind_landing_during_the_pending_rewrite_save_is_not_erased(
     from kiro_crew.dashboard import chat_fork as chat_fork_mod
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     assert len(_raw_disk_rows(log, key)) == 10, "fixture expected 10 rows persisted"
 
     # A first rewind already happened and its rewrite has not been written yet.
@@ -917,7 +906,7 @@ async def test_a_pending_rewrite_fork_without_a_concurrent_rewind_still_succeeds
     slot.drain()
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     slot._pending_rewrite = True
     slot._dirty = True
     gen_before = slot._dirty_gen
@@ -963,7 +952,7 @@ async def test_the_pending_rewrite_flush_pins_its_slot_identity(tmp_path, monkey
     slot.drain()
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     slot._pending_rewrite = True
     slot._dirty = True
 
@@ -1004,7 +993,7 @@ async def test_a_fork_with_no_pending_rewrite_is_untouched(tmp_path, monkeypatch
     slot.drain()
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     assert slot._pending_rewrite is False, "fixture expects NO pending rewrite"
 
     async with TestClient(TestServer(_make_app(state))) as client:
@@ -1079,7 +1068,7 @@ async def test_the_pending_rewrite_retry_still_archives_the_discarded_turns(tmp_
     from kiro_crew.dashboard import chat_fork as chat_fork_mod
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     assert len(_raw_disk_rows(log, key)) == 10, "fixture expected 10 rows persisted"
     assert _archived_contents(log) == [], "fixture expected an empty archive to start"
 
@@ -1153,7 +1142,7 @@ async def test_a_first_entry_pending_rewrite_save_archives_as_before(tmp_path, m
     slot.drain()
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     assert len(_raw_disk_rows(log, key)) == 8, "fixture expected 8 rows persisted"
 
     # A rewind whose rewrite has NOT been written: exactly the state the arm is for.
@@ -1205,7 +1194,7 @@ async def test_a_save_completing_mid_read_does_not_fork_a_superseded_variant(tmp
     slot.drain()
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
 
     # Steady state: the boundary is a usable index and claims everything persisted,
     # so the tail slice the fork takes below is empty.

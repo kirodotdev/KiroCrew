@@ -1,4 +1,5 @@
-/** Streaming playback of the active slot's spoken reply.
+/** Streaming playback of the on-screen slot's spoken reply (`storeFocusedSlot`:
+ *  a mounted crewmate thread, else the active chat).
  *
  *  Owns the synthesis request chain, the PCM player and the media-element
  *  queue, the per-message speech progress, the auto-speak preference, and the
@@ -6,17 +7,77 @@
  *  transcript's stream and turn boundaries here. */
 import { useMemo, useRef } from 'react'
 import { store, type AppDispatch } from '../../store'
-import { setVoicePlaying, setVoicePreparing, setVoiceAudio } from '../../store/chatSlice'
+import { setVoicePlaying, setVoicePreparing, setVoicePaused, setVoiceAudio, selectSlotMessages } from '../../store/chatSlice'
 import { api } from '../../api/client'
 import { VoicePcmPlayer, voiceBoundary, createVoiceRequestId } from '../../lib/voicePlayback'
 import { reportVoiceFailure } from '../../lib/voiceFailure'
+import { voiceSpeedMultiplier } from '../../lib/voiceSpeed'
+import { speakOnClient, stopClientSpeech, pauseClientSpeech, resumeClientSpeech, clientSpeechAvailable } from '../../lib/clientSpeech'
+import { opensTurn } from '../../pages/chat/RecoveryCard'
 import type { ChatMessage } from '../../types'
 import type { FrameData } from './frames'
+import { storeFocusedSlot } from '../../lib/storeFocusedSlot'
+import { getMountedMemberThreadSlot } from '../../lib/mountedMemberThread'
+import { isCrewmateSpeech } from '../../components/chat/crewmateBubbles'
+import { isHiddenReplyAt } from '../../app-sdk/turnPolicyBlock'
+import { wasDictatedSend } from '../../chat-core/composer/dictationProvenance'
+import { rowSendIds } from '../../utils/rowSendIds'
 
 type VoiceProgress = {
   slot: string
   messageId: string
   spokenLen: number
+}
+
+/** One synthesis request of the current playback context, kept so Restart can
+ *  speak the context again from its first sentence. `clientFallback` marks a
+ *  manual Read aloud that may be spoken on the client when the gateway cannot
+ *  synthesize. */
+type VoiceRequest = {
+  slot: string
+  text: string
+  request_id: string
+  clientFallback: boolean
+}
+
+type LastTurnReply = (m: ChatMessage, index: number, messages: readonly ChatMessage[]) => boolean
+
+/** The newest reply of the turn that just ended, or null when that turn
+ *  produced none (it failed before any reply text). `isReply` says which rows
+ *  count as the reply; the default is a Sessions-chat assistant row that is
+ *  actually drawn, while a crewmate thread passes `isCrewmateSpeech`, so a
+ *  status row it hides (a compaction notice) is never read aloud. The walk
+ *  stops at the turn's opener (`opensTurn`) over the unfiltered rows, so an
+ *  earlier turn's reply is never read aloud again for a turn that said nothing. */
+export function replyOfLastTurn(
+  msgs: readonly ChatMessage[],
+  isReply?: LastTurnReply,
+): ChatMessage | null {
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i]
+    const reply = isReply ? isReply(m, i, msgs) : m.role === 'assistant' && !isHiddenReplyAt(m, msgs, i)
+    if (reply) return m
+    if (opensTurn(m)) return null
+  }
+  return null
+}
+
+/** Whether the newest turn holds a message this tab sent from dictation: its
+ *  opener (every send a merged queue row stands for) or a steer into it. Walks
+ *  back to the opener like `replyOfLastTurn`, so an earlier turn's dictation
+ *  never counts. A steer of any role stays inside the running turn, and a
+ *  crewmate send counts whether it opened its turn or was steered into one. A
+ *  send still waiting is a `queued` row, which the walk passes; one parked
+ *  behind the running turn with its row already written (`queuedEntryId`) is
+ *  read as the newest turn's opener, so it decides the rest of the running
+ *  reply as well as its own: the live tab sees no turn end between the two. */
+export function turnWasDictated(msgs: readonly ChatMessage[]): boolean {
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i]
+    if (m.role === 'user' && rowSendIds(m.meta).some(wasDictatedSend)) return true
+    if (!m.meta?.steer && opensTurn(m)) return false
+  }
+  return false
 }
 
 function voiceMessageId(message: ChatMessage): string {
@@ -32,9 +93,9 @@ export interface VoicePlayback {
   releaseVoiceOnSocketLoss(): void
   /** Re-read the auto-speak preference from the server. */
   refreshAutoSpeak(): void
-  /** After a chunk flush landed text in the active slot: speak the sentences
-   *  it completed. */
-  speakStreamedDelta(activeSlot: string): void
+  /** After a chunk flush landed text in the on-screen slot (`storeFocusedSlot`):
+   *  speak the sentences it completed. */
+  speakStreamedDelta(slot: string): void
   /** `chat_segment`: speak the rest of the streaming message. */
   speakSegmentTail(slot: string): void
   /** `chat_done`: speak the rest of the finished message. */
@@ -59,19 +120,40 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
   const pcmPlayerRef = useRef<VoicePcmPlayer | null>(null)
   const voiceEpochRef = useRef(0)
   const voiceRequestsRef = useRef(new Map<string, string>())
+  // Requests started by the manual Read aloud with a client-speech fallback
+  // allowed. Keyed by request id, each entry pins the playback epoch at start
+  // and the text to speak. The playback owner consults this to decide a
+  // `voice_unavailable` outcome — speak on the client vs show the failure
+  // notice — from whichever signal arrives first (the WS `voice_error` frame or
+  // the HTTP failure), and a stale epoch (Stop / new turn bumped it) is rejected.
+  const fallbackRef = useRef(new Map<string, { epoch: number; slot: string; text: string }>())
+  // True while client-side fallback speech is the thing playing. It does NOT
+  // depend on the socket, so a socket drop must not report it as a failure or
+  // stop it — unlike gateway audio, which a lost socket genuinely ends.
+  const clientSpeakingRef = useRef(false)
   // Active-slot requests that have not delivered audio yet, behind `voicePreparing`.
   const awaitingAudioRef = useRef(new Set<string>())
-  const pendingVoiceRef = useRef<{ slot: string; text: string; request_id: string } | null>(null)
+  const pendingVoiceRef = useRef<VoiceRequest | null>(null)
   const activeAudioRef = useRef<HTMLAudioElement | null>(null)
+  const playAttemptRef = useRef(0)
   const autoSpeakRef = useRef(false)
+  // `voice_reply.auto_speak_after_dictation`: auto-speak only a turn the user dictated.
+  const afterDictationRef = useRef(false)
+  const speechRateRef = useRef<string | undefined>(undefined)
   // Speech offsets belong to one concrete message. A segment for another slot
   // must not reset the active message, and a new post-tool segment must start
   // from zero even while the previous message remains in the transcript.
   const voiceProgressRef = useRef<VoiceProgress | null>(null)
   const voiceMutedRef = useRef(false)  // suppress incoming chunks after interrupt
+  // The requests of the current playback context in the order they were
+  // spoken, for Restart. A new context (Stop, a new turn, a new manual Read
+  // aloud, a slot change) empties it through `stopVoice`.
+  const spokenRef = useRef<VoiceRequest[]>([])
   const synthChainRef = useRef<Promise<unknown>>(Promise.resolve())  // serialize TTS calls
 
   return useMemo<VoicePlayback>(() => {
+    const isVoicePaused = () => store.getState().chat.voicePaused
+
     const awaitAudio = (requestId: string) => {
       const wasPreparing = awaitingAudioRef.current.size > 0
       awaitingAudioRef.current.add(requestId)
@@ -83,13 +165,67 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       }
     }
 
-    const stopVoice = () => {
+    // When the gateway reports it cannot synthesize at all (`voice_unavailable`,
+    // or Polly rejecting the voice/engine/region as `voice_polly_rejected`)
+    // for a manual Read aloud that allowed a fallback, speak the reply on the
+    // client with the webview's own engine instead of showing the failure
+    // notice. Returns whether it OWNED this outcome, so the caller skips
+    // `reportVoiceFailure`. Rejects a stale request — Stop or a new turn bumped
+    // the epoch — so a cancelled reply never starts speaking late, and only
+    // fires when client speech is actually available (else the notice stands).
+    const tryClientFallback = (requestId: string, slot: string, code: string | undefined, speakable?: string, wasPaused = false): boolean => {
+      if (code !== 'voice_unavailable' && code !== 'voice_polly_rejected') return false
+      const entry = fallbackRef.current.get(requestId)
+      fallbackRef.current.delete(requestId)
+      if (!entry) return false
+      if (
+        entry.epoch !== voiceEpochRef.current ||
+        voiceMutedRef.current ||
+        slot !== storeFocusedSlot() ||
+        !clientSpeechAvailable()
+      ) {
+        return false
+      }
+      // Prefer the gateway's own strip_markdown output (`speakable`) so code
+      // blocks, tables, widget markup and inline paths are voiced as
+      // placeholders, exactly as the gateway path would — falling back to the
+      // raw text only if the gateway sent none.
+      const spoken = (typeof speakable === 'string' && speakable.trim()) ? speakable : entry.text
+      const started = speakOnClient(spoken, {
+        onPlaying: playing => {
+          clientSpeakingRef.current = playing
+          dispatch(setVoicePlaying(playing))
+        },
+        onError: failCode => reportVoiceFailure({ slot, code: failCode }),
+        rate: voiceSpeedMultiplier(speechRateRef.current),
+      })
+      if (started) {
+        clientSpeakingRef.current = true
+        // Settling the failed request can clear the pause (nothing left to
+        // resume), so the caller reports whether the listener had paused.
+        if (wasPaused || isVoicePaused()) {
+          dispatch(setVoicePaused(true))
+          pauseClientSpeech()
+        }
+      }
+      return started
+    }
+
+    // Tears down all output and in-flight requests, leaving the playback
+    // context (spoken requests, speech progress) intact.
+    const silenceVoice = () => {
       voiceMutedRef.current = true
       voiceEpochRef.current++
+      playAttemptRef.current++
+      // Any client-side fallback speech shares the one output channel, so Stop,
+      // a new manual request, and a new turn must silence it too.
+      stopClientSpeech()
+      clientSpeakingRef.current = false
       for (const [requestId, slot] of voiceRequestsRef.current) {
         void api.voiceCancel?.(slot, requestId).catch(() => {})
       }
       voiceRequestsRef.current.clear()
+      fallbackRef.current.clear()
       if (awaitingAudioRef.current.size) {
         awaitingAudioRef.current.clear()
         dispatch(setVoicePreparing(false))
@@ -110,10 +246,20 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       dispatch(setVoicePlaying(false))
     }
 
+    const stopVoice = () => {
+      silenceVoice()
+      spokenRef.current = []
+    }
+
     const releaseVoiceOnSocketLoss = () => {
+      // Client-side fallback speech does not use the socket — a dropped socket
+      // (common on the remote SSH gateways this fallback targets) must not cut
+      // it off or raise a false "Read aloud failed". When it is the only thing
+      // playing, leave it running and report nothing.
+      if (clientSpeakingRef.current && !voiceRequestsRef.current.size && !voicePlayingRef.current) return
       if (!voiceRequestsRef.current.size && !voicePlayingRef.current && !store.getState().chat.voicePlaying) return
       reportVoiceFailure({
-        slot: store.getState().chat.activeSlot, code: 'voice_playback_failed',
+        slot: storeFocusedSlot(), code: 'voice_playback_failed',
       })
       // Audio frames have no reconnect replay, so release the incomplete stream.
       stopVoice()
@@ -123,11 +269,12 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       pcmPlayerRef.current ??= new VoicePcmPlayer(
         playing => dispatch(setVoicePlaying(playing)),
         code => {
-          reportVoiceFailure({ slot: store.getState().chat.activeSlot, code })
+          reportVoiceFailure({ slot: storeFocusedSlot(), code })
           // A playback failure affects the stream, not just one 200 ms chunk.
           // Cancel synthesis so later chunks cannot repeatedly raise the same error.
           stopVoice()
         },
+        isVoicePaused,
       )
       return pcmPlayerRef.current
     }
@@ -144,33 +291,51 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       return current
     }
 
-    const enqueueVoiceSynthesis = (slot: string, text: string) => {
+    // `replay` re-submits a saved request on its own, keeping the request
+    // boundaries it was first spoken with.
+    const enqueueVoiceSynthesis = (slot: string, text: string, replay?: { clientFallback: boolean }) => {
       // The first sentence starts immediately. While it synthesizes, combine
       // completed sentences into the next request to amortize local model startup.
       const pending = pendingVoiceRef.current
-      if (pending?.slot === slot && pending.text.length + text.length < 4000) {
+      if (!replay && pending && !pending.clientFallback && pending.slot === slot && pending.text.length + text.length < 4000) {
         pending.text += '\n' + text
         return
       }
       const epoch = voiceEpochRef.current
       const request_id = createVoiceRequestId()
-      const request = { slot, text, request_id }
+      const clientFallback = replay?.clientFallback ?? false
+      const request = { slot, text, request_id, clientFallback }
       pendingVoiceRef.current = request
+      spokenRef.current.push(request)
       voiceRequestsRef.current.set(request_id, slot)
       awaitAudio(request_id)
       synthChainRef.current = synthChainRef.current.then(async () => {
         if (pendingVoiceRef.current === request) pendingVoiceRef.current = null
         if (epoch !== voiceEpochRef.current || voiceMutedRef.current) return
         try {
-          await api.voiceSynthesize(slot, request.text, { request_id })
+          await api.voiceSynthesize(slot, request.text, { request_id, clientFallback })
         } catch {
           if (!voiceRequestsRef.current.delete(request_id)) return
           audioSettled(request_id)
-          if (epoch === voiceEpochRef.current && slot === store.getState().chat.activeSlot) {
+          if (epoch === voiceEpochRef.current && slot === storeFocusedSlot()) {
             reportVoiceFailure({ slot, request_id, code: 'voice_synthesis_failed' })
           }
         }
       })
+    }
+
+    // Speaks the current playback context again from its first sentence. The
+    // speech progress stays, so a reply that is still streaming under
+    // auto-speak continues after the replayed sentences.
+    const restartVoice = () => {
+      const saved = spokenRef.current.filter(request => request.slot === storeFocusedSlot())
+      if (!saved.length) return
+      silenceVoice()
+      voiceMutedRef.current = false
+      spokenRef.current = []
+      for (const { slot, text, clientFallback } of saved) {
+        enqueueVoiceSynthesis(slot, text, { clientFallback })
+      }
     }
 
     const flushVoiceTail = (slot: string, message: ChatMessage) => {
@@ -183,8 +348,20 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       if (remaining) enqueueVoiceSynthesis(slot, remaining)
     }
 
+    const playActiveAudio = (audio: HTMLAudioElement) => {
+      const attempt = ++playAttemptRef.current
+      audio.play().catch(error => {
+        if (activeAudioRef.current !== audio || attempt !== playAttemptRef.current) return
+        reportVoiceFailure({
+          slot: storeFocusedSlot(),
+          code: error?.name === 'NotAllowedError' ? 'voice_playback_blocked' : 'voice_playback_failed',
+        })
+        stopVoice()
+      })
+    }
+
     const playNextVoiceChunk = () => {
-      if (voicePlayingRef.current || voiceQueueRef.current.length === 0) return
+      if (isVoicePaused() || voicePlayingRef.current || voiceQueueRef.current.length === 0) return
       voicePlayingRef.current = true
       const url = voiceQueueRef.current.shift()!
       const audio = new Audio(url)
@@ -202,35 +379,56 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       audio.onended = finished
       audio.onerror = () => {
         if (activeAudioRef.current !== audio) return
-        reportVoiceFailure({ slot: store.getState().chat.activeSlot, code: 'voice_playback_failed' })
+        reportVoiceFailure({ slot: storeFocusedSlot(), code: 'voice_playback_failed' })
         stopVoice()
       }
-      audio.play().catch(error => {
-        if (activeAudioRef.current !== audio) return
-        reportVoiceFailure({
-          slot: store.getState().chat.activeSlot,
-          code: error?.name === 'NotAllowedError' ? 'voice_playback_blocked' : 'voice_playback_failed',
-        })
-        stopVoice()
-      })
+      playActiveAudio(audio)
     }
 
+    const pauseVoice = () => {
+      const { voicePlaying, voicePreparing } = store.getState().chat
+      if ((!voicePlaying && !voicePreparing) || isVoicePaused()) return
+      dispatch(setVoicePaused(true))
+      pcmPlayerRef.current?.pause()
+      playAttemptRef.current++
+      activeAudioRef.current?.pause()
+      pauseClientSpeech()
+    }
+
+    const resumeVoice = () => {
+      if (!isVoicePaused()) return
+      dispatch(setVoicePaused(false))
+      pcmPlayerRef.current?.resume()
+      if (activeAudioRef.current) playActiveAudio(activeAudioRef.current)
+      else playNextVoiceChunk()
+      resumeClientSpeech()
+    }
+
+    // Auto-speak is on for the slot's newest turn.
+    const autoSpeaks = (slot: string) => autoSpeakRef.current
+      && (!afterDictationRef.current || turnWasDictated(selectSlotMessages(store.getState(), slot)))
+
     const refreshAutoSpeak = () => {
-      api.voiceConfig().then(c => { autoSpeakRef.current = !!c.autoSpeak }).catch(() => {})
+      api.voiceConfig().then(c => {
+        autoSpeakRef.current = !!c.autoSpeak
+        afterDictationRef.current = !!c.autoSpeakAfterDictation
+        speechRateRef.current = c.rate
+      }).catch(() => {})
     }
 
     return {
       releaseVoiceOnSocketLoss,
       refreshAutoSpeak,
-      speakStreamedDelta(activeSlot) {
-        // Auto-speak the active slot's newly-streamed sentences once per flush,
-        // after the batched content has landed in the store, so the scan reads
-        // the post-dispatch streaming content.
-        if (!autoSpeakRef.current) return
-        const msgs = store.getState().chat.messages
+      speakStreamedDelta(slot) {
+        // Auto-speak the on-screen slot's newly-streamed sentences once per
+        // flush, after the batched content has landed in the store, so the scan
+        // reads the post-dispatch streaming content. A crewmate thread's rows
+        // live in its own slot list, not `chat.messages`.
+        if (!autoSpeaks(slot)) return
+        const msgs = selectSlotMessages(store.getState(), slot)
         const streaming = [...msgs].reverse().find(m => m.role === 'streaming')
         if (streaming) {
-          const progress = voiceProgressFor(activeSlot, streaming)
+          const progress = voiceProgressFor(slot, streaming)
           if (!progress) return
           if (voiceMutedRef.current) return
           const full = streaming.content
@@ -238,28 +436,29 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
           if (lastBound > progress.spokenLen) {
             const newText = full.slice(progress.spokenLen, lastBound).trim()
             progress.spokenLen = lastBound
-            if (newText) enqueueVoiceSynthesis(activeSlot, newText)
+            if (newText) enqueueVoiceSynthesis(slot, newText)
           }
         }
       },
       speakSegmentTail(slot) {
-        if (autoSpeakRef.current && !voiceMutedRef.current && slot === store.getState().chat.activeSlot) {
-          const streaming = [...store.getState().chat.messages].reverse().find(m => m.role === 'streaming')
+        if (autoSpeaks(slot) && !voiceMutedRef.current && slot === storeFocusedSlot()) {
+          const streaming = [...selectSlotMessages(store.getState(), slot)].reverse().find(m => m.role === 'streaming')
           if (streaming) flushVoiceTail(slot, streaming)
         }
       },
       speakTurnTail(slot) {
         // Consume the tail while the streaming row still carries the same
         // identity used by sentence-boundary progress tracking.
-        if (autoSpeakRef.current && !voiceMutedRef.current && slot === store.getState().chat.activeSlot) {
-          const msgs = store.getState().chat.messages
+        if (autoSpeaks(slot) && !voiceMutedRef.current && slot === storeFocusedSlot()) {
+          const msgs = selectSlotMessages(store.getState(), slot)
+          const crewmate = slot === getMountedMemberThreadSlot()
           const last = [...msgs].reverse().find(m => m.role === 'streaming')
-            ?? [...msgs].reverse().find(m => m.role === 'assistant')
+            ?? replyOfLastTurn(msgs, crewmate ? isCrewmateSpeech : undefined)
           if (last) flushVoiceTail(slot, last)
         }
       },
       refreshAutoSpeakIfSilent(slot) {
-        if ((!autoSpeakRef.current || voiceMutedRef.current) && slot === store.getState().chat.activeSlot) {
+        if ((!autoSpeakRef.current || voiceMutedRef.current) && slot === storeFocusedSlot()) {
           // Re-check config in case it changed
           refreshAutoSpeak()
         }
@@ -270,7 +469,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         voiceProgressRef.current = null
       },
       onVoiceChunk(data) {
-        if (voiceMutedRef.current || data.slot !== store.getState().chat.activeSlot) return
+        if (voiceMutedRef.current || data.slot !== storeFocusedSlot()) return
         const { audio: b64, audioMime, request_id } = data as { audio: string; audioMime?: string; request_id?: string }
         if (!request_id || voiceRequestsRef.current.get(request_id) !== data.slot) return
         if (b64) {
@@ -293,16 +492,23 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       },
       onVoiceComplete(data) {
         const { audio: b64, request_id } = data as { audio?: string; request_id?: string }
-        if (voiceMutedRef.current || data.slot !== store.getState().chat.activeSlot) return
+        if (voiceMutedRef.current || data.slot !== storeFocusedSlot()) return
         if (!request_id || !voiceRequestsRef.current.delete(request_id)) return
         audioSettled(request_id)
         if (b64) dispatch(setVoiceAudio(b64))
       },
       onVoiceError(data) {
-        const { request_id, code } = data as { request_id?: string; code?: string }
+        const { request_id, code, speakable } = data as { request_id?: string; code?: string; speakable?: string }
         if (!request_id || !voiceRequestsRef.current.delete(request_id)) return
+        const wasPaused = isVoicePaused()
         audioSettled(request_id)
-        if (voiceMutedRef.current || data.slot !== store.getState().chat.activeSlot || code === 'voice_cancelled') return
+        if (voiceMutedRef.current || data.slot !== storeFocusedSlot() || code === 'voice_cancelled') return
+        // A gateway that cannot synthesize at all: speak on the client instead
+        // of surfacing the notice, when this request allowed it. This frame is
+        // broadcast BEFORE the HTTP 502 reaches the client, so owning the
+        // outcome here is what stops a "Read aloud failed" notice showing while
+        // the reply plays locally. `speakable` is the gateway's cleaned text.
+        if (tryClientFallback(request_id, data.slot, code, speakable, wasPaused)) return
         reportVoiceFailure({ slot: data.slot, request_id, code: code || 'voice_synthesis_failed' })
       },
       attachWindowEvents() {
@@ -310,34 +516,64 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
           stopVoice()
           if (autoSpeakRef.current && typeof AudioContext !== 'undefined') getPcmPlayer().unlock()
         }
+        const onVoiceRestart = () => {
+          restartVoice()
+          if (typeof AudioContext !== 'undefined') getPcmPlayer().unlock()
+        }
         const onVoiceStart = (event: Event) => {
-          const { slot, request_id } = (event as CustomEvent<{ slot: string; request_id: string }>).detail
+          const { slot, request_id, clientFallback, text } = (event as CustomEvent<{ slot: string; request_id: string; clientFallback?: boolean; text?: string }>).detail
+          const requestedHere = voiceRequestsRef.current.has(request_id)
           voiceRequestsRef.current.set(request_id, slot)
-          if (slot === store.getState().chat.activeSlot) {
+          if (slot === storeFocusedSlot()) {
             voiceMutedRef.current = false
+            // A request this hook did not submit is a manual Read aloud.
+            if (!requestedHere && typeof text === 'string') {
+              spokenRef.current.push({ slot, text, request_id, clientFallback: !!clientFallback })
+            }
+            // Pin the fallback eligibility and the current epoch now, so a later
+            // Stop / new turn (which bumps the epoch) invalidates it and a
+            // cancelled reply cannot start speaking on the client afterwards.
+            if (clientFallback && typeof text === 'string') {
+              fallbackRef.current.set(request_id, { epoch: voiceEpochRef.current, slot, text })
+            }
             awaitAudio(request_id)
             if (typeof AudioContext !== 'undefined') getPcmPlayer().unlock()
           }
         }
         const onVoiceFailed = (event: Event) => {
-          const detail = (event as CustomEvent<{ slot: string; request_id: string; code: string }>).detail
+          const detail = (event as CustomEvent<{ slot: string; request_id: string; code: string; speakable?: string }>).detail
           if (!voiceRequestsRef.current.delete(detail.request_id)) return
+          const wasPaused = isVoicePaused()
           audioSettled(detail.request_id)
-          if (!voiceMutedRef.current && detail.slot === store.getState().chat.activeSlot) {
+          if (!voiceMutedRef.current && detail.slot === storeFocusedSlot()) {
+            // The HTTP failure can be the first (or only) signal for a path that
+            // does not broadcast a WS voice_error frame, so the same fallback
+            // decision is made here. tryClientFallback deletes the entry, so the
+            // two signals never both speak.
+            if (tryClientFallback(detail.request_id, detail.slot, detail.code, detail.speakable, wasPaused)) return
             reportVoiceFailure(detail)
           }
         }
         const onVoiceConfigChanged = (e: Event) => {
           const detail = (e as CustomEvent).detail
-          autoSpeakRef.current = !!detail?.autoSpeak
+          if (typeof detail?.rate === 'string') speechRateRef.current = detail.rate
+          if (!detail || !('autoSpeak' in detail)) return
+          autoSpeakRef.current = !!detail.autoSpeak
+          afterDictationRef.current = !!detail.autoSpeakAfterDictation
           if (!autoSpeakRef.current) stopVoice()
         }
         window.addEventListener('voice-stop', onVoiceStop)
+        window.addEventListener('voice-pause', pauseVoice)
+        window.addEventListener('voice-resume', resumeVoice)
+        window.addEventListener('voice-restart', onVoiceRestart)
         window.addEventListener('voice-synthesis-start', onVoiceStart)
         window.addEventListener('voice-synthesis-failed', onVoiceFailed)
         window.addEventListener('voice-config-changed', onVoiceConfigChanged)
         return () => {
           window.removeEventListener('voice-stop', onVoiceStop)
+          window.removeEventListener('voice-pause', pauseVoice)
+          window.removeEventListener('voice-resume', resumeVoice)
+          window.removeEventListener('voice-restart', onVoiceRestart)
           window.removeEventListener('voice-synthesis-start', onVoiceStart)
           window.removeEventListener('voice-synthesis-failed', onVoiceFailed)
           window.removeEventListener('voice-config-changed', onVoiceConfigChanged)

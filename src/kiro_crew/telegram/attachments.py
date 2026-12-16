@@ -13,15 +13,18 @@ envelope shape and the download auth differ.
 from __future__ import annotations
 
 import mimetypes
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.messaging.attachments import (
     Attachment,
+    IngestLimits,
     IngestResult,
     append_attachment_context,
     ingest_attachments,
     transcribe_audio_attachments,
 )
+from kiro_crew.telegram.client_http import _DEFAULT_API_BASE, _api_base
 
 if TYPE_CHECKING:
     from kiro_crew.telegram.client import TelegramClient
@@ -38,8 +41,14 @@ __all__ = [
 ]
 
 
+#: The cloud Bot API serves bots files of at most 20 MB through ``getFile``. A
+#: configured ``TELEGRAM_API_BASE_URL`` may be a self-hosted Bot API server,
+#: which has no such limit, so the caps are clamped on the public host only.
+_BOT_API_DOWNLOAD_BYTES = 20 * 1024 * 1024
+
 #: Extensions for the mimetypes Telegram delivers WITHOUT a ``file_name`` --
-#: voice notes and video_notes carry only ``file_id`` + ``mime_type``. Pinned
+#: voice notes carry only ``file_id`` + ``mime_type``, and a video_note carries no
+#: ``mime_type`` either, so ``_build_inbound`` supplies ``video/mp4``. Pinned
 #: rather than left to ``mimetypes.guess_extension`` because that maps
 #: ``audio/ogg`` to ``.oga``, which some transcription backends reject.
 _MIME_EXT_OVERRIDES = {
@@ -87,11 +96,9 @@ def _to_attachment(raw: Any) -> Attachment:
     if isinstance(file_name, str) and file_name:
         name = file_name
     else:
-        # Voice notes and video_notes have NO file_name. A literal "file"
-        # fallback gave the downloaded temp file a ".file" suffix, and the
-        # transcription backend keys off the extension -- so the voice memo was
-        # downloaded, handed over, and then rejected as an unknown format.
-        # Derive the extension from mime_type instead.
+        # Voice notes and video_notes have NO file_name. The transcription
+        # backend keys off the extension, so a bare "file" fallback name would
+        # be rejected as an unknown format; derive the extension from mime_type.
         name = f"file{_ext_for_mime(mimetype)}"
     file_id = raw.get("file_id")
     url = file_id if isinstance(file_id, str) else ""
@@ -114,6 +121,8 @@ def _to_attachment(raw: Any) -> Attachment:
 async def process_telegram_attachments(
     client: "TelegramClient",
     raw_attachments: list[Any],
+    *,
+    limits: IngestLimits | None = None,
 ) -> IngestResult:
     """Ingest Telegram files and transcribe any audio/voice attachments.
 
@@ -127,10 +136,27 @@ async def process_telegram_attachments(
         """Download callback: resolves ``file_id`` via Telegram's getFile."""
         await client.download_file(file_id, dest)
 
+    lim = limits or IngestLimits()
+    # shortcut: a reverse proxy in front of the public host keeps the shared
+    # caps, so it still sees the bare getFile failure; clamp it too if reported.
+    if _api_base() == _DEFAULT_API_BASE:
+        # The platform's own download ceiling, as WECOM_INGEST_LIMITS uses
+        # WeCom's: a larger file fails getFile with no reason, so the shared
+        # ingest refuses it as too large, with its size, before any request.
+        lim = replace(
+            lim,
+            max_image_bytes=min(lim.max_image_bytes, _BOT_API_DOWNLOAD_BYTES),
+            max_text_bytes=min(lim.max_text_bytes, _BOT_API_DOWNLOAD_BYTES),
+            max_document_bytes=min(lim.max_document_bytes, _BOT_API_DOWNLOAD_BYTES),
+            max_audio_bytes=min(lim.max_audio_bytes, _BOT_API_DOWNLOAD_BYTES),
+            max_opaque_bytes=min(lim.max_opaque_bytes, _BOT_API_DOWNLOAD_BYTES),
+        )
+
     result = await ingest_attachments(
         [_to_attachment(raw) for raw in raw_attachments],
         download=_download,
         source="telegram",
+        limits=lim,
         handle_audio=True,
     )
     return await transcribe_audio_attachments(result, "Telegram")

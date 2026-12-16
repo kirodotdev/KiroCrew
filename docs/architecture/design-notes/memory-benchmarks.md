@@ -210,7 +210,9 @@ sdist.
 **What fails the job is the instrument breaking, not the score moving.** A corpus
 checksum mismatch, an embedder that will not load, or a crashed run all exit
 non-zero, because each one means the next measurement would be silently
-meaningless. A recall regression does not fail it — the run pushes a branch carrying
+meaningless. `kirocrew bench` writes each of those `error:`, `refusing to run:`,
+`not saved:` and usage lines to stderr, so a report redirected from stdout never
+holds them. A recall regression does not fail it — the run pushes a branch carrying
 the new numbers and the comparison, and a human decides whether to accept.
 
 Three details that are load-bearing:
@@ -355,12 +357,16 @@ policy.
 smallest and most tempting variant, and its haystack contains *only* evidence
 sessions — verified `set(gold_sessions) == set(all_sessions)` for 500/500 instances.
 Recall against it is trivially 1.0. `corpus_has_distractors()` refuses the run and
-names `longmemeval_s` as the fix.
+names `longmemeval_s` as the fix. The guard skips `unanswerable` queries as
+`BenchQuery.scorable_retrieval` does, so it counts and judges exactly the queries
+retrieval scores: a distractor that only an unscored query sees cannot make an
+evidence-only corpus pass.
 
 **Dedup can eat gold, and does not work the way its config suggests.**
 `write_episodic` rejects any text whose lowercased first 80 characters already
-exist (`LOWER(SUBSTR(text, 1, 80))` in `vector_memory.write_episodic_outcome`,
-which `write_episodic` wraps)
+exist (`episodic_write.duplicate_episode_id`, which `write_episodic_outcome` calls
+and `write_episodic` wraps; a V2 store, or a write passing `exact_text` such as the
+agent import, matches the whole text instead)
 **unconditionally** — `dedup_threshold` is never consulted for that path. The
 cosine near-duplicate check that *does* use the threshold is gated on a live FAISS
 index in the same function, so **on a host without faiss, near-duplicate dedup never

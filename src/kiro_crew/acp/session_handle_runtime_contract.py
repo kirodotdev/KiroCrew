@@ -2,7 +2,8 @@
 
 The ``AcpRuntimeError`` family the handle and ``AcpRuntime`` raise, and ``AcpRuntimeProtocol``,
 the interface the handle needs from the runtime. ``kiro_crew.acp.session_handle`` re-exports
-every name, and ``kiro_crew.acp.runtime`` imports them from there.
+every name but ``AcpResumeNotRestored``, and ``kiro_crew.acp.runtime`` imports them from there;
+``AcpResumeNotRestored`` is imported from here by its raiser and its catcher.
 """
 
 from __future__ import annotations
@@ -12,11 +13,16 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
+    from kiro_crew.acp.harness.base import HarnessAdapter
     from kiro_crew.acp.session_handle import AcpSessionHandle
 
 
 class AcpRuntimeError(Exception):
     """Base error for AcpRuntime operations."""
+
+    #: The JSON-RPC error frame an awaited request was answered with, when the
+    #: error came from the backend (``runtime_reader_loop._runtime_rpc_exception``).
+    rpc_error: object = None
 
 
 class AcpRuntimeDead(AcpRuntimeError):
@@ -52,6 +58,10 @@ class AcpFrameTooLarge(AcpRuntimeError):
     session_start_failed = False
 
 
+class AcpResumeNotRestored(AcpRuntimeError):
+    """A KAS ``session/load`` with ``require_replay`` that replayed no earlier turn."""
+
+
 class AcpModeNotFound(AcpRuntimeError):
     """kiro-cli answered ``Mode '<mode_id>' not found`` to an awaited request.
 
@@ -82,6 +92,33 @@ class AcpAgentUnavailable(AcpRuntimeError):
     def __init__(self, message: str, *, agent: str) -> None:
         super().__init__(message)
         self.agent = agent
+
+
+def host_refused(error: object) -> bool:
+    """Whether *error* is the host's own answer refusing a request: an error reply
+    the reader turned into an exception with its JSON-RPC frame (``rpc_error``).
+
+    Anything raised on this side is not: a frame too large to read, a reply that
+    did not parse, a lost connection, a timeout, a dead runtime. The host may have
+    acted on the request then, so a record of what it might have started stays.
+    """
+    return (
+        isinstance(error, AcpRuntimeError)
+        and getattr(error, "rpc_error", None) is not None
+        and not isinstance(error, (AcpRuntimeDead, AcpRequestTimeout, AcpFrameTooLarge))
+    )
+
+
+def answer_lost(error: object) -> bool:
+    """Whether *error* means a request reached the host and its answer was lost on
+    the way back: a frame too large to read, or the runtime dying under it.
+
+    For a caller that only holds what a whole start raised, where most failures
+    (a refusal this side made before anything was sent, a resume this side would
+    not restore) leave no session: those are not this. A timeout is not either:
+    its late answer has a collector of its own (``StartCollector``).
+    """
+    return isinstance(error, (AcpFrameTooLarge, AcpRuntimeDead)) and not host_refused(error)
 
 
 class AcpRequestTimeout(AcpRuntimeError):
@@ -119,6 +156,12 @@ class AcpRequestTimeout(AcpRuntimeError):
     # the method set it True.
     session_start_failed = False
 
+    # Whether Crew's own managed MCP servers missed the KAS readiness deadline
+    # (``session_handle_mcp._readiness_timeout``, its only raise site). The
+    # dashboard chat reads it to show a plain card; the message stays the row's
+    # English content and the log line.
+    mcp_readiness_timeout = False
+
 
 class AcpRuntimeOverloaded(AcpRequestTimeout):
     """``initialize`` went unanswered while the agents slice was being throttled.
@@ -147,6 +190,20 @@ class AcpRuntimeOverloaded(AcpRequestTimeout):
     transient = False
 
 
+class AcpScopeAdmissionTimeout(AcpRuntimeError):
+    """The user systemd manager did not admit the agent's scope within its bound.
+
+    ``systemd-run --user --scope`` waits for the manager to move its own pid into
+    the new scope before it execs the agent, so while the pid is outside the scope
+    no agent exists and nothing was written to its stdin.
+
+    ``transient = False``: the cause is a manager that is behind, and each retry
+    asks it for one more transient unit, so a retry adds to the queue it waits in.
+    """
+
+    transient = False
+
+
 class AcpRuntimeProtocol(Protocol):
     """Minimal interface that AcpSessionHandle needs from AcpRuntime."""
 
@@ -165,9 +222,42 @@ class AcpRuntimeProtocol(Protocol):
     """
 
     @property
+    def _harness(self) -> HarnessAdapter:
+        """The host this runtime serves. A handle reads its per-session refusals
+        (``permission_refusal``, ``session_update_issue``) only where
+        ``per_session_state`` is True."""
+        ...
+
+    _session_harness_states: dict[str, Any]
+    """What the host prepared for each session, by session id."""
+
+    recording_allowed: bool
+    """Whether agent-supplied text may reach the log. Latched False once anything on
+    the process runs outside persistent memory."""
+
+    @property
     def pid(self) -> int | None:
         """Subprocess pid (sandbox launcher parent under the Linux namespace
         sandbox) — the liveness oracle scans its descendant tree for evidence."""
+        ...
+
+    @property
+    def sandbox_wrapped_by_crew(self) -> bool:
+        """Whether Kiro Crew's own sandbox wrapped the harness this runtime spawned.
+
+        Only the Linux namespace sandbox leaves its launcher at ``pid``, with the
+        harness as that launcher's sole child. macOS Seatbelt execs the harness in
+        place, so ``pid`` is the harness there even when this is True.
+        """
+        ...
+
+    @property
+    def engine_is_child(self) -> bool:
+        """Whether the harness relays to a sole engine child that spawns the tools.
+
+        True on KAS's kiro-cli relay: a shell tool's parent is that engine, one
+        level below the harness, so the stalled-shell cleanup pins one more hop.
+        """
         ...
 
     @property
@@ -226,6 +316,7 @@ class AcpRuntimeProtocol(Protocol):
         params: dict[str, Any],
         *,
         on_reserved: Callable[[int], None] | None = None,
+        before_write: Callable[[], None] | None = None,
     ) -> int: ...
 
     async def probe_advertised_models(
@@ -247,6 +338,7 @@ class AcpRuntimeProtocol(Protocol):
         method: str,
         params: dict[str, Any],
         on_registered: "Callable[[asyncio.Future[dict[str, Any]]], None] | None" = None,
+        on_answered: "Callable[[], None] | None" = None,
     ) -> "asyncio.Future[dict[str, Any]]": ...
 
     def forget_request(self, future: "asyncio.Future[dict[str, Any]]") -> None: ...
@@ -264,15 +356,34 @@ class AcpRuntimeProtocol(Protocol):
 
     def mark_turn_active(self, session_id: str, active: bool) -> None: ...
 
+    def session_tenancy(self, session_id: str) -> int | None:
+        """Count only when *session_id* is registered, no start is pending, no
+        native backend subagent is announced and no teardown went unanswered."""
+        ...
+
     def begin_mcp_sign_in(self, session_id: str, server_name: str) -> bool: ...
 
     def mcp_sign_in_holds(self, session_id: str, server_name: str) -> bool: ...
+
+    def session_activity_at(self, session_id: str) -> float | None: ...
 
     def unregister_session(self, session_id: str) -> None: ...
 
     async def terminate_session(self, session_id: str) -> None: ...
 
+    def can_release(self) -> bool: ...
+
+    async def release_session(self, session_id: str) -> bool: ...
+
     def is_alive(self) -> bool: ...
+
+    async def kill(self, *, expected: bool = False, reason: str = "") -> None:
+        """Kill the process, through the ownership gate (``authorize_runtime_kill``).
+
+        A dead runtime's leases do not hold the gate, so a caller that marked the
+        runtime dead first is let through; a tenant mid-flight still refuses it.
+        """
+        ...
 
     @property
     def stdin_stall_death(self) -> bool:
@@ -322,3 +433,15 @@ AcpModeNotFound.__module__ = "kiro_crew.acp.session_handle"
 AcpAgentUnavailable.__module__ = "kiro_crew.acp.session_handle"
 AcpRequestTimeout.__module__ = "kiro_crew.acp.session_handle"
 AcpRuntimeOverloaded.__module__ = "kiro_crew.acp.session_handle"
+AcpScopeAdmissionTimeout.__module__ = "kiro_crew.acp.session_handle"
+
+
+def host_checks_sessions(runtime: object) -> bool:
+    """Whether *runtime*'s host runs its own per-session refusals.
+
+    Read before every call into them (``HarnessAdapter.per_session_state``), so a
+    host without per-session state, and a runtime stand-in with no harness, makes
+    none. Only a literal ``True`` counts: a stand-in whose attributes answer
+    anything (a ``MagicMock`` runtime) is not a host that checks sessions.
+    """
+    return getattr(getattr(runtime, "_harness", None), "per_session_state", False) is True

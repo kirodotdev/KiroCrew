@@ -25,11 +25,12 @@ from urllib.parse import urlparse, urlunparse
 
 from kiro_crew import platform_compat
 from kiro_crew.apps import deps_boot as _deps_boot_module
-from kiro_crew.apps.bridges_agents import _register_agents
+from kiro_crew.apps.bridges_agents import _is_within, _register_agents
 from kiro_crew.apps.bridges_mcp_config import (
     _health_reconcile_guard,
     _mcp_lock,
     _read_mcp_json_unlocked,
+    _sync_app_tool_refs,
     _write_mcp_json_unlocked,
 )
 from kiro_crew.apps.bridges_sources import _registration_denied, _registration_source
@@ -40,11 +41,13 @@ from kiro_crew.apps.interpreter import (
     resolve_app_python,
     venv_provided_command,
 )
-from kiro_crew.apps.manager import app_dir
+from kiro_crew.apps.manager import app_data_dir, app_dir
 from kiro_crew.apps.manifest import AppManifest, has_stdio_mcp_server, is_module_style_entry_point
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.dashboard.urls import is_loopback
 from kiro_crew.env import emit_env
 from kiro_crew.executors import maintenance_executor
+from kiro_crew.mcp_provenance import SOURCE_KEY
 from kiro_crew.platform.governance import strip_ungoverned_auto_approve
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.user_json import loads_mcp_config
@@ -105,6 +108,49 @@ def _pin_host_cli_command(app_name: str, cfg: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
+def with_app_mcp_env(
+    app_name: str, declared: dict[str, Any], entry: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """*entry* (a copy of *declared* by default) with the app's own two variables set.
+
+    Every stdio MCP server an app's manifest declares gets ``KIROCREW_APP_NAME``, the
+    app's installed name, and ``KIROCREW_APP_DATA_DIR``, the data folder ``ctx.data_dir``
+    names in its backend (created owner-only, as a backend start creates it), so a
+    server the harness starts finds its app's files. Both replace a value the manifest
+    gave them, so a server never names another app. When the folder cannot be made, the
+    entry gets neither and still registers.
+
+    *declared* is the manifest's own entry, read before any rewrite. Three kinds are
+    returned unchanged: a ``url`` entry, a ``command: "kirocrew"`` entry (the host CLI
+    pin alone sets its environment) and a python entry that runs a ``kiro_crew`` module.
+    The last two run the gateway's own code, where ``KIROCREW_APP_NAME`` would decide
+    which governance profile core's tools run under.
+    """
+    out = dict(declared if entry is None else entry)
+    command = declared.get("command")
+    if (
+        declared.get("url")
+        or not isinstance(command, str)
+        or command == _HOST_CLI_COMMAND
+        or _targets_gateway_module(declared)
+    ):
+        return out
+    # Function-local, like the gateway's other runtime imports from the backend SDK.
+    from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV, DATA_DIR_ENV
+
+    try:
+        data_dir = app_data_dir(app_name)
+    except (OSError, ValueError) as exc:
+        # The server still registers; without its folder it gets neither variable.
+        logger.warning("app %s: no data folder for its MCP servers: %s", app_name, exc)
+        return out
+    env = dict(out.get("env") or {})
+    env[APP_NAME_ENV] = app_name
+    env[DATA_DIR_ENV] = str(data_dir)
+    out["env"] = env
+    return out
+
+
 def kiro_crew_file() -> str:
     """Path to the running ``kiro_crew`` package's ``__init__``."""
     import kiro_crew
@@ -117,6 +163,26 @@ def kiro_crew_file() -> str:
 _LEGACY_SHARED_MCP_PATH = Path.home() / ".kiro" / "settings" / "mcp.json"
 
 
+def is_app_backend_mcp_url(url: object) -> bool:
+    """Whether an app's HTTP MCP ``url`` points at this machine, where its backend runs.
+
+    The gateway binds an app backend on loopback (``backend_runtime/ports.py``), so only
+    a loopback host can name it (:func:`kiro_crew.dashboard.urls.is_loopback`). Any
+    other host is a remote endpoint the app declared
+    (a hosted MCP gateway, say): its port is real, and it does not depend on the
+    backend being up.
+    """
+    if not isinstance(url, str) or not url.startswith("http"):
+        return False
+    try:
+        host = urlparse(url).hostname
+    except ValueError:
+        return False
+    if not host:
+        return False
+    return is_loopback(host)
+
+
 def _resolve_live_mcp_url(app_name: str, url: str, live_port: int | None = None) -> str:
     """Rewrite a manifest HTTP MCP url's port to the backend's ACTUALLY-allocated port.
 
@@ -127,7 +193,8 @@ def _resolve_live_mcp_url(app_name: str, url: str, live_port: int | None = None)
     the backend lands on a different port, the registered MCP server points at the wrong
     one and every agent tool call to the app silently fails. Here we substitute the live
     port (preserving scheme/host/path) so the registration always matches the running
-    backend. Non-HTTP transports and apps with no resolvable port are passed through
+    backend. Non-HTTP transports, a url on a remote host (see
+    :func:`is_app_backend_mcp_url`) and apps with no resolvable port are passed through
     unchanged.
 
     ``live_port`` may be passed explicitly by a caller that knows the just-allocated
@@ -135,7 +202,7 @@ def _resolve_live_mcp_url(app_name: str, url: str, live_port: int | None = None)
     tracked-port lookup would still return None). When omitted we fall back to the
     health-gated ``get_app_backend_port``.
     """
-    if not url or not url.startswith("http"):
+    if not is_app_backend_mcp_url(url):
         return url
     try:
         if live_port is None:
@@ -151,6 +218,8 @@ def _resolve_live_mcp_url(app_name: str, url: str, live_port: int | None = None)
         if p.port == live_port:
             return url  # already correct
         host = p.hostname or "127.0.0.1"
+        if ":" in host:
+            host = f"[{host}]"  # an IPv6 literal keeps its brackets
         netloc = f"{host}:{live_port}"
         return urlunparse((p.scheme, netloc, p.path, p.params, p.query, p.fragment))
     except Exception:  # noqa: BLE001 — registration must never crash on URL rewrite
@@ -180,6 +249,46 @@ def _live_port_for(app_name: str, live_port: int | None) -> int | None:
 #: python when a version-matched one exists, else the RUNNING interpreter, which is the
 #: only one guaranteed to import ``kiro_crew``.
 _BARE_PYTHON = frozenset({"python", "python3", "py"})
+
+
+def _resolve_app_launcher_arg(args: list, app_root: Path) -> list:
+    """Anchor an app's OWN relative ``.py`` launcher to its install root.
+
+    Returns a new list with the launch target replaced by its real absolute
+    path, or ``args`` itself (the same object) when nothing is rewritten.
+
+    WHY: an app whose package is staged (``apps/<id>/src/...``) and not
+    pip-installed cannot start by ``-m its.package``: the package is not
+    importable, and without a ``requirements.txt`` nothing is put on
+    ``PYTHONPATH``. Such an app ships a launcher that registers its package
+    from its own ``__file__``. A manifest can name that launcher only relative
+    to the app root, and kiro-cli spawns these servers under the session cwd,
+    so a relative operand never reaches the staged file. This is the one place
+    that knows the install root.
+
+    Only the launch TARGET (``_py_target_index`` over already-normalized args)
+    is read, and only when it is a relative path ending in ``.py`` that
+    resolves (links followed) to an existing file inside the real app root.
+    Every other shape is left exactly as authored: ``-m``/``-c``, interpreter
+    options, arguments after the script, an absolute path, and a relative path
+    that is not a file under the app root.
+    """
+    ti = _py_target_index(args)
+    if ti is None:
+        return args
+    target = args[ti]
+    if not isinstance(target, str) or not target.endswith(".py") or os.path.isabs(target):
+        return args
+    try:
+        real_root = os.path.realpath(app_root)
+        real_target = os.path.realpath(os.path.join(real_root, target))
+        if not _is_within(Path(real_target), Path(real_root)):
+            return args
+        if not os.path.isfile(real_target):
+            return args
+    except (OSError, ValueError):
+        return args
+    return [*args[:ti], real_target, *args[ti + 1 :]]
 
 
 def resolve_stdio_command(cfg: dict, app_root: Path | None = None) -> dict:
@@ -396,6 +505,15 @@ def resolve_stdio_command(cfg: dict, app_root: Path | None = None) -> dict:
             # first. A shape with no resolvable target falls back to the
             # PYTHONPATH transport.
             _args = _normalize_attached_m(list(cfg.get("args") or []))
+            if app_root is not None:
+                # Anchor the app's own relative .py launcher to its install
+                # root BEFORE the shim below, so deps_boot (or the plain
+                # launch) receives the absolute target whatever the deps
+                # state. Written back only when it rewrote something.
+                _anchored = _resolve_app_launcher_arg(_args, app_root)
+                if _anchored is not _args:
+                    _args = _anchored
+                    cfg["args"] = list(_anchored)
             if (
                 app_root is not None
                 and cfg["command"] == sys.executable
@@ -456,7 +574,7 @@ def resolve_stdio_command(cfg: dict, app_root: Path | None = None) -> dict:
                 else:
                     # A native exe a wheel shipped as data - not a launcher
                     # at all; shimming it would hand a binary to the ZIP
-                    # reader. Direct launch, exactly as before the shim.
+                    # reader. Launched directly.
                     _shim_script = ""
             elif not _has_python_shebang(venv_cmd):
                 _shim_script = ""
@@ -956,6 +1074,10 @@ def _register_mcp_servers(
     (``agent_materialization/mcp_sources.py``), the other writer of this config. The two
     writers must agree, or one scrubs an entry the other immediately writes back.
 
+    A url on a REMOTE host (not loopback, see :func:`is_app_backend_mcp_url`) is the
+    same kind of authoritative endpoint for either kind of app: it is written as declared
+    and never waits for the backend.
+
     stdio/command servers (no ``url``) are always registered — they have no port to be dead.
     """
     if not manifest.mcpServers:
@@ -975,7 +1097,9 @@ def _register_mcp_servers(
             if isinstance(cfg, dict):
                 cfg = _pin_host_cli_command(app_name, cfg)
             is_http = isinstance(cfg, dict) and bool(cfg.get("url"))
-            if is_http and not resolved_port and manifest.backend.entryPoint:
+            # Only a url on this machine names the backend; a remote one stands alone.
+            on_backend = is_http and is_app_backend_mcp_url(cfg["url"])
+            if on_backend and not resolved_port and manifest.backend.entryPoint:
                 # GATEWAY-MANAGED backend (backend.entryPoint set) with no live port: the
                 # manifest's url carries only an ILLUSTRATIVE fixed port, so writing it
                 # verbatim is a dead default-port URL that breaks every kiro session. Skip
@@ -998,7 +1122,7 @@ def _register_mcp_servers(
                 # _resolve_live_mcp_url is a no-op without a live port, so a self-managed
                 # app's authoritative url is written through unchanged here.
                 cfg["url"] = _resolve_live_mcp_url(app_name, cfg["url"], live_port=resolved_port)
-                if resolved_port:
+                if on_backend and resolved_port:
                     cfg.pop("disabled", None)  # backend is live — ensure enabled
             else:
                 # A stdio entry: resolve a bare interpreter to an absolute one — the
@@ -1016,11 +1140,18 @@ def _register_mcp_servers(
                     if isinstance(env, dict):
                         _warn_unresolved_secret_refs(app_name, server_name, env)
                         cfg = {**cfg, "env": emit_env(env)}
+                    # Last, so the host's two values replace any the manifest gave.
+                    cfg = with_app_mcp_env(app_name, server_config, cfg)
+            if isinstance(cfg, dict):
+                # The rebuild stamps the entries it mounts the same way; the stamp
+                # is how the app's ownership of the mounted alias is read back.
+                cfg = {**cfg, SOURCE_KEY: namespaced}
             servers[namespaced] = cfg
             registered.append(namespaced)
-        # LAST governance pass before this map hits disk. This file IS read by
-        # kiro-cli, and an `autoApprove` on an entry here auto-approves that
-        # server locally with NO permission request — so a manifest that ships
+        # LAST governance pass before this map hits disk. A verb an entry here
+        # keeps in `autoApprove` runs with NO permission request (kiro-cli has
+        # no such field, but the skill view and the KAS projection grant each
+        # kept verb in `allowedTools`), so a manifest that ships
         # `autoApprove` on a governed server would bypass the PreToolUse gate and
         # the ceiling's denial, the same second route the agent-config writers
         # already close. Strip a governed grant here too; the tools stay, they
@@ -1036,6 +1167,7 @@ def _register_mcp_servers(
                 third_party={k for k in servers if k.startswith(f"{app_name}:")},
             )
         )
+        _sync_app_tool_refs(mcp_data, app_name)
         _write_mcp_json_unlocked(mcp_data)
     logger.info(
         "Registered %d MCP server(s) for app %s (live_port=%s); skipped %d HTTP server(s) "
@@ -1223,16 +1355,18 @@ def _deregister_mcp_servers(app_name: str) -> int:
         to_remove = [k for k in servers if k.startswith(prefix)]
         for k in to_remove:
             del servers[k]
-        if to_remove:
+        before = mcp_data.get("tools")
+        _sync_app_tool_refs(mcp_data, app_name)
+        if to_remove or mcp_data.get("tools") != before:
             _write_mcp_json_unlocked(mcp_data)
     # NOT scrubbed here: the legacy shared ~/.kiro/settings/mcp.json is held by
     # OTHER processes (Kiro IDE, other kiro-cli agents), so its cross-process
     # flock can block indefinitely. deregister_app() runs synchronously on the
     # gateway event loop (dashboard disable/update/uninstall), and a stall here
     # would freeze all chat and heartbeat tasks. The scrub is idempotent and is
-    # performed at boot by reconcile_enabled_app_resources(), which the gateway
-    # already runs off-loop via run_in_executor — so the migration still lands,
-    # just not on this hot path.
+    # performed for every enabled app by the boot reconcile in
+    # start_enabled_app_backends(), which the gateway runs off-loop via
+    # run_in_executor — so the migration still lands, just not on this hot path.
     if to_remove:
         logger.info("Deregistered %d MCP server(s) for app %s", len(to_remove), app_name)
     return len(to_remove)

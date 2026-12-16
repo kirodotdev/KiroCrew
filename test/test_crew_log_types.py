@@ -18,8 +18,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from crew_log_drain import assert_drained
 
 from kiro_crew.crew_log import (
+    CODE_BAD_DATA,
     CODE_BAD_DATA_FIELD,
     SESSION_ENTRY_TYPES,
     CrewLog,
@@ -64,6 +66,12 @@ CANONICAL: dict[str, dict] = {
     },
     "session/class": {"memory": "persistent", "app": "secretary", "channel": True},
     "session/closed": {"reason": "reset"},
+    "session/carried": {
+        "fold": "ledger",
+        "slot": "dashboard:3",
+        "version": 4,
+        "state": '{"goal":"land the projection change","phase":"implementation"}',
+    },
     "session/adopted": {
         "parent": {"slot": "chat-9", "sid": "acp-sess-adopter"},
         "previous_parent": {"slot": "chat-3", "sid": "acp-sess-former"},
@@ -110,6 +118,19 @@ CANONICAL: dict[str, dict] = {
         "tokens": 1000,
         "tokens_estimated": True,
     },
+    "context/measured": {
+        "turn": 3,
+        "turn_id": "e-01",
+        "breakdown": {
+            "schema": 1,
+            "categories": {"history": 4000, "toolSpecs": 2865},
+            "model_calls": 1,
+            "total_chars": 6865,
+            "compacted": True,
+            "history": {"user": 3990, "assistant": 5, "thinking": 5, "compaction_summary": 0},
+        },
+        "ttft": {"total_ms": 2870, "setup_ms": 59, "model_ms": 1534},
+    },
     "step/started": {"turn": 3, "step": 1},
     "step/completed": {"turn": 3, "step": 1, "ms": 900},
     "tool/called": {
@@ -143,6 +164,14 @@ CANONICAL: dict[str, dict] = {
         "decision": "approved",
         "by": "host",
         "cause": "no_budget",
+    },
+    "approval/bridged": {
+        "turn": 3,
+        "approval_id": "a-1",
+        "transport": "slack",
+        "outcome": "approved",
+        "channel": "system.agent",
+        "actor": "U-OWNER",
     },
     "model/selected": {"model": "claude-fallback", "source": "fallback", "turn": 3},
     "compaction/applied": {"pct_before": 82.0, "pct_after": 41.0, "freed_pct": 41.0},
@@ -212,20 +241,6 @@ CANONICAL: dict[str, dict] = {
         "facts_omitted": [],
         "observed_at": 1789000002.5,
     },
-    "radar/recorded": {
-        "crew_id": "c_0a1b2c3d",
-        "owner": "kirodotdev",
-        "repo": "KiroCrew",  # brand-ok: the repository name
-        "number": 2251,
-        "phase": "implementing",
-        "next": "add the Windows branch to _safe_chmod",
-        "tried": {"approach": "hasattr guard", "rejected_because": "loses the ACL"},
-        "branch": "fix/safe-chmod-2251",
-        "pr_number": 2271,
-        "ci_state": {"state": "running", "round": 3},
-        "event": "entered implementing: the test already fails",
-        "event_kind": "implement",
-    },
     "work/recorded": {
         "slot": "dashboard:3",
         "actor": "worker",
@@ -238,6 +253,14 @@ CANONICAL: dict[str, dict] = {
         "pr": 123,
         "event": "progress: scoped tests green",
         "event_kind": "report",
+    },
+    "work/charged": {
+        "slot": "dashboard:3",
+        "by": "dashboard:9",
+        "source": "turn",
+        "closer": "acp-worker:41",
+        "credits": 0.25,
+        "duration_ms": 1200,
     },
     "panel/published": {
         "template": "default",
@@ -294,6 +317,45 @@ CANONICAL: dict[str, dict] = {
         "mid": "m-7f3b",
     },
     "guide/started": {"guide_id": "g_0a1b2c3d4e5f"},
+    "dashboard/goal_recorded": {
+        "goals": [{"text": "Keep the docs current"}],
+        "milestones": [
+            {
+                "text": "Fixes proposed",
+                "target": "3",
+                "current": "4 fixes proposed",
+                "at": "2026-10-18T21:36:00+00:00",
+            }
+        ],
+    },
+    "dashboard/waiting_changed": {
+        "items": [
+            {
+                "kind": "options",
+                "text": "Open a PR for the docs fix?",
+                "options": ["Open the PR", "Not yet"],
+                "asked_at": "2026-10-18T18:40:00+00:00",
+            }
+        ]
+    },
+    "dashboard/custom_value": {
+        "type": "stock_check",
+        "data": {"symbol": "AMZN", "price": 187.4, "checked_at": "2026-10-26T18:00:00+00:00"},
+        "writer": "cron:stock-poll",
+        "member": "trader",
+        "crew_key": "9f2c" + "0" * 60,
+    },
+    "dashboard/custom_failed": {
+        "writer": "cron:stock-poll",
+        "error": "crew_log_append() failed: quota_exceeded",
+        "member": "trader",
+        "crew_key": "9f2c" + "0" * 60,
+    },
+    "dashboard/stale_wake": {
+        "actor": "gateway",
+        "reason": "stale_fields",
+        "fields": ["headline", "open_risks"],
+    },
     "guide/finished": {"guide_id": "g_0a1b2c3d4e5f", "status": "completed"},
     # A whole working set lost at once: of sixteen listed tabs none comes back, and
     # all sixteen stay in the reopen seed. ``kept`` counts the SET rather than this
@@ -320,66 +382,17 @@ def _isolated_home(tmp_path, monkeypatch):
     assert not lease._held, f"a lease outlived its test on this worker: {sorted(lease._held)}"
 
 
-# --- what is declared ------------------------------------------------------
+# what is declared
 
 
 def test_every_type_written_today_is_declared_and_nothing_else_is():
     # The registry declares the types that HAVE a writer. A type nothing writes
     # would declare a shape no site produces, and the first emitter to land would
-    # have to satisfy a contract written without it.
-    #
-    # 23 before this count moved: the six the emitter already wrote and the registry
-    # had never declared -- four subagent/*, background/completed and plan/updated --
-    # joined it. The first five stopped a fold outright; plan/updated was skipped
-    # instead, which the class fold reads as damage.
-    #
-    # The two past those six are the crew-facing boards' own records: the Issue Radar
-    # crew's ``radar/recorded`` and the work ledger's ``work/recorded``. A board's
-    # writes are entries in this log rather than a second record beside it.
-    #
-    # The two past THOSE are the session tree's: ``session/adopted`` and
-    # ``session/released``, which move a session under a new parent and back to a root.
-    # They are declared for the reason everything here is -- ``KNOWN_TYPES`` is derived
-    # from this registry, so an undeclared type in a log stops every later fold of it --
-    # and not because any fold of ONE log branches on them: the session tree is folded
-    # across logs.
-    #
-    # The one past those is the crew webview's ``panel/published``, which joins its
-    # siblings for the same reason they did: a panel is a record whose history matters,
-    # and one overwritable document per crew could hold none of it.
-    #
-    # The one past THAT is ``subagent/dismissed``, for the same reason again: the
-    # Subagents panel's durable half is a fold of this log, so a card the user cleared
-    # has to be recorded here. It was held in a registry keyed on the run's folder, and
-    # when that folder was reclaimed first the dismissed card came back.
-    #
-    # The one past THAT is the dynamic dashboard's ``dashboard/instance_changed``. A
-    # crewmate's dashboard instance is a copy it edits and rolls back, so what a reader
-    # needs is the sequence of changes rather than the current page -- and a sequence is
-    # what only an append-only log holds.
-    #
-    # The two past that are the dynamic dashboard's agentic pair, which join their
-    # siblings for a reason the panel entry's own note gives twice over: an agentic
-    # value's ONLY record is this log (no host Python computes a dashboard value, so
-    # there is no file beside it), and a refused write's whole worth is its history --
-    # a mistake book is a fold over refusals, and one overwritable document could hold
-    # none of it.
-    #
-    # The five past that are the change cards and guide offers: each proposal is
-    # a row of the conversation, and ``card/*`` / ``guide/*`` record the proposal and
-    # every outcome in the same session's history.
-    #
-    # Two past those joined most recently. The session tree's ``session/spawned`` is
-    # written on the CREATOR's log at session_create time so a child's creating edge
-    # survives a restart before the child's first turn writes a log of its own.
-    #
-    # ``session/unrestored`` is the open-tab registry's own record. It joins for the
-    # reason the agentic pair does -- this log is its ONLY record -- and the gap it
-    # covers is the sharpest of the set: a tab the startup restore lists and cannot
-    # show has nothing to show anywhere else. No ``session/closed``, because the
-    # gateway did not stop serving the session; no delete, because nothing was
-    # deleted; and the restore's own warning goes to a gateway log that rotates away.
-    assert len(SESSION_ENTRY_TYPES) == 45
+    # have to satisfy a contract written without it. Each type that joins does so
+    # because KNOWN_TYPES is derived from this registry: an undeclared type in a
+    # log stops every later fold of it. The set equality below pins the membership;
+    # a stored total beside it would only be a line every new writer edits.
+    assert SESSION_ENTRY_TYPES
     # Nine types the vocabulary owns that nothing writes. Declaring one would state
     # a shape no writer produces, and the first emitter to land would have to
     # satisfy a contract written without it. They pass through undeclared instead.
@@ -413,6 +426,19 @@ def test_the_canonical_examples_cover_exactly_the_declared_types():
     assert set(CANONICAL) == set(SESSION_ENTRY_TYPES)
 
 
+def test_a_retired_type_stays_known_to_the_folds_and_is_refused_to_writers():
+    # A log an earlier build wrote holds the retired types, so a folding reader must pass
+    # them by; nothing may append one, so each is undeclared and its domain unowned.
+    from kiro_crew.crew_log.projection_catalogue import KNOWN_TYPES
+    from kiro_crew.crew_log.schema import KIND_SESSION, TYPE_OWNERSHIP
+
+    assert reg.RETIRED_SESSION_ENTRY_TYPES == {"radar/recorded"}
+    for entry_type in reg.RETIRED_SESSION_ENTRY_TYPES:
+        assert entry_type in KNOWN_TYPES
+        assert entry_type not in SESSION_ENTRY_TYPES
+        assert entry_type.split("/", 1)[0] not in TYPE_OWNERSHIP[KIND_SESSION]
+
+
 def test_the_actor_enum_is_the_emitters_own_set():
     # Enforced BECAUSE the emitter clamps to this set: declaring a different one
     # would refuse a value the emitter is willing to write.
@@ -424,12 +450,10 @@ def test_only_a_vocabulary_the_writer_clamps_is_enforced():
     # vocabulary that arrives from a provider, the gateway's teardown reasons or a
     # subagent runtime would turn "the upstream set grew" into a lost entry.
     #
-    # The two actor sets, the ledger's event_kind, the observation's producer, a plan
-    # row's state and the radar ledger's three vocabularies are the only ones a producing
-    # site clamps: a plan row's state is computed as done-or-open from one boolean, so a
-    # third value has no path to the entry, and the crew store refuses an unknown phase
-    # or event kind before anything is appended, and coerces an unknown skip scope to
-    # ``other``, so no value outside these sets ever reaches an entry. A type with no
+    # The two actor sets, the ledger's event_kind, the observation's producer and a plan
+    # row's state are among the ones a producing site clamps: a plan row's state is
+    # computed as done-or-open from one boolean, so a third value has no path to the
+    # entry, and no value outside these sets ever reaches an entry. A type with no
     # producing site cannot qualify, however small its spec vocabulary looks: there
     # is no code enforcing the set, so the first resolver to report a value outside
     # it would have the entry refused rather than recorded.
@@ -445,9 +469,9 @@ def test_only_a_vocabulary_the_writer_clamps_is_enforced():
         ("ledger/recorded", "event_kind"),
         ("object/observed", "producer"),
         ("plan/updated", "state"),
-        ("radar/recorded", "phase"),
-        ("radar/recorded", "scope"),
-        ("radar/recorded", "event_kind"),
+        # The relay sets ``source`` from its own closer-type table, so no other value
+        # can reach the entry.
+        ("work/charged", "source"),
         # The work ledger clamps every one of these before it builds the entry:
         # the vocabularies are declared beside the type and the writer imports
         # them, so the closed enum and the writer's refusal are one set.
@@ -496,6 +520,11 @@ _EMIT_PRIMITIVES: dict[str, int] = {
     # and the dashboard disagreeing. Its two callers pass the type as a LITERAL so
     # this extractor can still read the vocabulary off the syntax.
     "_append_dashboard": 1,
+    # The pending-open append: replays entries held for the unit, then appends this one.
+    "write_when_opened": 1,
+    # The work ledger's slot-lane append (``ledger/recorded``): one job decides the unit,
+    # appends and publishes the order. Its caller passes a LITERAL type.
+    "_record_on_slot_lane": 1,
 }
 
 
@@ -570,11 +599,13 @@ def _types_the_writers_append() -> dict[str, bool]:
 
 def _writer_files():
     """The writers' source files: the emitter facade with its ``emit_*.py`` owners, its
-    durable writer, and the store facade with its ``store_*.py`` owners, where the
-    crash-repair closer lives."""
-    emit_files = sorted(Path(emit.__file__).parent.glob("emit*.py"))
+    durable writer, the work relay that appends copies into a board's log, and the store
+    facade with its ``store_*.py`` owners, where the crash-repair closer lives."""
+    crew_log_dir = Path(emit.__file__).parent
+    emit_files = sorted(crew_log_dir.glob("emit*.py"))
     store_files = sorted(Path(store_mod.__file__).parent.glob("store*.py"))
-    return [*emit_files, Path(writer_mod.__file__), *store_files]
+    relay = crew_log_dir / "work_relay.py"
+    return [*emit_files, Path(writer_mod.__file__), relay, *store_files]
 
 
 def _walk(fields):
@@ -655,7 +686,7 @@ def test_the_sampled_types_are_the_ignorable_ones():
     }
 
 
-# --- the canonical examples validate --------------------------------------
+# the canonical examples validate
 
 
 @pytest.mark.parametrize("entry_type", sorted(CANONICAL))
@@ -811,21 +842,30 @@ def test_a_bad_value_is_refused_at_the_path_that_holds_it(entry_type, payload, p
 def test_an_open_enum_accepts_a_value_it_does_not_list():
     # `stop_reason` is the provider's own terminal reason, so the registry lists
     # what it knows and enforces nothing: an unlisted reason is a record to keep.
-    validate_data("session", "turn/completed", {"turn": 1, "stop_reason": "max_tokens"})
-    validate_data("session", "session/closed", {"reason": "evicted"})
-    validate_data(
-        "session", "tool/completed", CANONICAL["tool/completed"] | {"status": "cancelled"}
-    )
+    unlisted = [
+        ("turn/completed", {"turn": 1, "stop_reason": "max_tokens"}),
+        ("session/closed", {"reason": "evicted"}),
+        ("tool/completed", CANONICAL["tool/completed"] | {"status": "cancelled"}),
+    ]
+    led = _fresh()
+    for entry_type, payload in unlisted:
+        validate_data("session", entry_type, payload)
+        led.append(entry_type, payload, src="gateway")
+    del led
+    assert [(e["type"], e["data"]) for e in _entries()[1:]] == unlisted
 
 
 def test_a_token_mapping_is_required_whole_but_only_once_it_is_there():
     # The parent field stays optional: a nested requirement is checked once its
     # object is present, which is what lets the crash-repair closer write a
     # turn/completed with no tokens at all.
-    validate_data("session", "turn/completed", {"turn": 1, "stop_reason": "interrupted"})
+    payload = {"turn": 1, "stop_reason": "interrupted"}
+    validate_data("session", "turn/completed", payload)
+    _fresh().append("turn/completed", payload, src="gateway")
+    assert [e["data"] for e in _entries()[1:]] == [payload]
 
 
-# --- what is not declared passes through ---------------------------------
+# what is not declared passes through
 
 
 @pytest.mark.parametrize(
@@ -860,9 +900,16 @@ def test_a_non_mapping_payload_is_left_to_require_data():
     # `bad_data` already owns "data is not an object". Two codes for one fact
     # would make a caller branch twice on the same refusal.
     validate_data("session", "turn/started", ["not", "a", "dict"])
+    led = _fresh()
+    with pytest.raises(CrewLogError) as caught:
+        led.append("turn/started", ["not", "a", "dict"], src="gateway")  # type: ignore[arg-type]
+    code, field = caught.value.code, caught.value.field
+    # The record's traceback holds this frame, and so ``led`` and its write lease.
+    del caught, led
+    assert (code, field) == (CODE_BAD_DATA, "data")
 
 
-# --- the append path enforces it -----------------------------------------
+# the append path enforces it
 
 
 def _entries(session_id: str = SESSION) -> list[dict]:
@@ -943,7 +990,7 @@ def test_an_undeclared_crew_append_is_untouched_by_the_registry():
     assert crew.last_seq == 2
 
 
-# --- the real writers satisfy the registry -------------------------------
+# the real writers satisfy the registry
 
 
 def test_every_entry_a_real_turn_produces_validates():
@@ -1034,7 +1081,7 @@ def test_every_entry_a_real_turn_produces_validates():
         context_window=200_000,
     )
     emit.on_session_closed(SESSION, "reset")
-    assert emit.flush(timeout=5.0)
+    assert_drained()
     assert emit.dropped_writes() == 0
     body = _entries()[1:]
     assert body, "the emitter wrote nothing"
@@ -1064,7 +1111,7 @@ def test_every_entry_a_real_turn_produces_validates():
 def test_an_oversize_body_and_its_chunk_group_validate():
     emit.on_session_opened(SESSION, agent="kirocrew", owner="default")
     emit.on_message_sent(SESSION, 1, step=1, text="x" * 200_000)
-    assert emit.flush(timeout=5.0)
+    assert_drained()
     body = _entries()[1:]
     kinds = [entry["type"] for entry in body]
     assert "message/chunk" in kinds and "message/sent" in kinds
@@ -1103,7 +1150,7 @@ def test_the_failed_turn_closer_validates_without_credits_or_tokens():
     emit.on_session_opened(SESSION, agent="kirocrew", owner="default")
     emit.on_turn_started(SESSION, 1, "user")
     emit.on_turn_failed(SESSION, 1, error="AcpError", duration_ms=12, model="c", provider="kiro")
-    assert emit.flush(timeout=5.0)
+    assert_drained()
     closer = [e for e in _entries()[1:] if e["type"] == "turn/completed"][-1]
     assert "credits" not in closer["data"] and "tokens" not in closer["data"]
     validate_data("session", "turn/completed", closer["data"])
@@ -1128,7 +1175,7 @@ def test_the_measured_turn_closer_validates_with_credits_and_no_tokens():
         model="c",
         provider="kiro",
     )
-    assert emit.flush(timeout=5.0)
+    assert_drained()
     closer = [e for e in _entries()[1:] if e["type"] == "turn/completed"][-1]
     assert closer["data"]["credits"] == 0.42
     assert "tokens" not in closer["data"]
@@ -1171,7 +1218,7 @@ def test_a_repaired_log_reopens_with_its_closers_on_disk():
         validate_data("session", entry["type"], entry["data"])
 
 
-# --- the reference tables -------------------------------------------------
+# the reference tables
 
 
 def test_the_markdown_dump_covers_every_type_and_field():
@@ -1238,7 +1285,7 @@ def test_the_module_runs_as_a_command():
     assert "# Declared `session` crew log entry types" in result.stdout
 
 
-# --- the declarations are well formed ------------------------------------
+# the declarations are well formed
 
 
 def test_a_declaration_that_names_an_unknown_json_type_is_a_build_error():

@@ -17,15 +17,20 @@ import logging
 import ntpath
 import os
 import posixpath
+import shutil
 import sys as _sys
 import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror, mcp_quarantine, platform_compat
 from kiro_crew.env import denied_spec_env_keys, emit_env, spec_env_path
+from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 from kiro_crew.mcp_discovery_config import (
+    _declared_type,
     _load_agent_config,
     _load_mcp_json,
     _load_mcp_json_by_source,
@@ -34,8 +39,18 @@ from kiro_crew.mcp_discovery_config import (
     list_servers,
 )
 from kiro_crew.mcp_discovery_probe import _drop_temp_refusals, probe_server
-from kiro_crew.mcp_discovery_probe_state import _prune_unresolvable, _sanitize_probe_error
+from kiro_crew.mcp_discovery_probe_state import (
+    _probe_identity,
+    _prune_unresolvable,
+    _sanitize_probe_error,
+)
 from kiro_crew.mcp_discovery_server_info import _CC_SIDECAR_SURFACE, SCOPE_KIROCREW, McpServerInfo
+from kiro_crew.mcp_oauth_projection import (
+    names_client_secret,
+    oauth_issuer,
+    oauth_withheld,
+    uses_client_credentials,
+)
 from kiro_crew.mcp_provenance import ABSENT, resolve_write
 from kiro_crew.user_json import has_json_comments, loads_user_json
 
@@ -50,8 +65,8 @@ logger = logging.getLogger(__name__)
 _quarantine_warned: set[str] = set()
 
 
-def _spawn_excluded() -> set[str]:
-    """Servers to report from cache without spawning them again.
+def _spawn_excluded(servers: list[McpServerInfo]) -> set[str]:
+    """Names among *servers* to report from cache without spawning them again.
 
     The count comes from ``mcp_quarantine``, not a second counter here: that
     store is already the per-server consecutive-probe-failure ledger, already
@@ -59,13 +74,22 @@ def _spawn_excluded() -> set[str]:
     caller folds each round's verdicts back into it, so this sees the previous
     pass. Reads a file, so callers run it off the loop; an unreadable store
     probes everything, because refusing would make one bad file a fleet outage.
+
+    A server is held back only while its configured launch (``_probe_identity``)
+    is the one its streak failed under. A changed command, args, env or url is a
+    launch that has never failed, so it is probed, and a good handshake clears
+    the record. A record that names no launch matches nothing and is probed too.
     """
     try:
         snap = mcp_quarantine.snapshot()
     except Exception:
         logger.debug("cannot read MCP quarantine state; probing all", exc_info=True)
         return set()
-    excluded = {name for name, st in snap.items() if st.get("failing")}
+    excluded: set[str] = set()
+    for s in servers:
+        st = snap.get(s.name)
+        if st and st.get("failing") and st.get("launch") == _probe_identity(s):
+            excluded.add(s.name)
     _quarantine_warned.intersection_update(excluded)
     for name in sorted(excluded):
         if name in _quarantine_warned:
@@ -73,7 +97,8 @@ def _spawn_excluded() -> set[str]:
         _quarantine_warned.add(name)
         logger.warning(
             "MCP server %s failed %d consecutive probes, so discovery will no longer "
-            "spawn it. Fix it, then clear it from the MCP panel (POST "
+            "spawn it until its command, args, env or url changes. If you fix it "
+            "another way, select Retry server on its row in MCP Servers (POST "
             "/api/mcp/quarantine/clear) — the exclusion outlives a gateway restart; "
             "or set agent.mcp_quarantine_after_failures to 0 to stop quarantining.",
             name,
@@ -90,6 +115,94 @@ PROBE_MAX_CONCURRENCY = 5
 #: Public because the shareability pre-flight bounds its own fan-out by the same
 #: number: those spawns land in this executor too, so two independent caps would
 #: let one pass flood the pool the other is protecting.
+
+
+def _spawn_fingerprint(server: McpServerInfo) -> tuple[str, ...] | None:
+    """The process a local probe of *server* starts, as a key; None when it starts none.
+
+    One server is often configured under several names (an IDE entry, an
+    ``mcp.json`` entry, a renamed copy), and each name is its own row. Probing
+    every name at once starts the same heavy process several times in the same
+    instant, and those copies compete for CPU until each misses the probe
+    timeout -- which the quarantine then counts against a server that works,
+    and a server that allows one copy refuses the second outright. So every
+    check that shares this key waits its turn (:func:`same_process_lock`).
+
+    The key is command plus args, the process that gets started. Env is left out
+    on purpose: two names that differ only in a token still start the same
+    package, and that cost is what this key groups. Each name is still probed
+    with its own env and gets its own verdict; only the timing changes. A
+    remote server opens a connection rather than a process, so it gets no key.
+    """
+    if server.is_remote or not isinstance(server.command, str) or not server.command:
+        return None
+    # ``args`` is unvalidated config JSON, and callers derive this key before
+    # their per-server error handling, so it must not raise: a non-iterable
+    # value keys by its repr.
+    raw_args = server.args or []
+    try:
+        args = tuple(str(a) for a in raw_args)
+    except TypeError:
+        args = (repr(raw_args),)
+    return (_launcher_key(server.command), *args)
+
+
+#: One lock per started process (:func:`_spawn_fingerprint`), shared by every check
+#: this gateway runs on a configured server: ``probe_all``, the shareability
+#: pre-flight, and the per-row Test. It is process-wide, not per call,
+#: because those checks overlap (a Probe press during Measure All, two Probe presses),
+#: and two names of one server must not start together whichever check starts them.
+#: An entry lives only while a task holds or waits on it (the count beside it), so
+#: config edits cannot grow the table.
+_same_process_locks: dict[tuple[str, ...], LoopBoundLock] = {}
+_same_process_users: dict[tuple[str, ...], int] = {}
+
+
+@asynccontextmanager
+async def same_process_lock(server: McpServerInfo) -> AsyncIterator[None]:
+    """Wait until no other name that starts the same process as *server* is running.
+
+    A server that starts no process (remote, or no command) waits for nothing. A
+    caller that also takes a fan-out slot takes this FIRST, so a name waiting on
+    its sibling holds no slot another server could use. Not reentrant: code
+    holding it must not enter another check of a name with the same key.
+
+    Event-loop only. The bookkeeping has no await in it, so it needs no guard.
+    """
+    key = _spawn_fingerprint(server)
+    if key is None:
+        yield
+        return
+    lock = _same_process_locks.get(key)
+    if lock is None:
+        lock = _same_process_locks[key] = LoopBoundLock()
+    _same_process_users[key] = _same_process_users.get(key, 0) + 1
+    try:
+        async with lock:
+            yield
+    finally:
+        remaining = _same_process_users.pop(key) - 1
+        if remaining:
+            _same_process_users[key] = remaining
+        else:
+            del _same_process_locks[key]
+
+
+def _launcher_key(command: str) -> str:
+    """*command* as the program Windows starts, so its spellings share one key.
+
+    Windows ignores case and the ``PATHEXT`` suffix, and a bare name resolves to
+    a file on ``PATH``, so ``npx``, ``npx.cmd`` and ``C:\\nodejs\\NPX.CMD`` are
+    one launcher there (see :func:`_basenames_match`). The key keeps only the
+    folded basename. Two different files that share it are only probed one
+    after another, which is the cost this key exists to pay. POSIX keeps the
+    command as written: case and extension are part of a name there.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return command
+    name = _basename_any(command).casefold()
+    stem, ext = ntpath.splitext(name)
+    return stem if ext and ext in _win_exec_suffixes() else name
 
 
 async def probe_all() -> list[McpServerInfo]:
@@ -138,7 +251,7 @@ async def probe_all() -> list[McpServerInfo]:
     # Per-call semaphore: bounds the fan-out within this discovery pass while
     # binding to the currently-running loop (avoids import-time loop capture).
     sem = asyncio.Semaphore(PROBE_MAX_CONCURRENCY)
-    excluded = await asyncio.to_thread(_spawn_excluded)
+    excluded = await asyncio.to_thread(_spawn_excluded, servers)
 
     async def _guarded(s: McpServerInfo) -> McpServerInfo:
         # Left out of the SPAWN set only, and still returned: callers judge
@@ -159,7 +272,11 @@ async def probe_all() -> list[McpServerInfo]:
             s.error = ""
             _drop_temp_refusals(s)
             return s
-        async with sem:
+        # Names that start the same process run one after another, here and
+        # against every other check (see ``same_process_lock``), while other
+        # servers still run in parallel. Taken BEFORE the semaphore: an alias
+        # waiting on its sibling must not hold one of the shared slots.
+        async with same_process_lock(s), sem:
             return await probe_server(s)
 
     results = await asyncio.gather(
@@ -175,6 +292,10 @@ async def probe_all() -> list[McpServerInfo]:
             out.append(servers[i])
         else:
             out.append(r)  # type: ignore[arg-type]
+    # A row that timed out is kept as it is, not probed again: ``probe_server`` already
+    # gave a local server the longer wait it needs to start (``_get_local_probe_timeout``),
+    # including in the first pass after a gateway start, when up to
+    # PROBE_MAX_CONCURRENCY servers start at once on a busy host.
     for s in out:
         _note_denied_env(s)
     # Same order as ``list_servers`` reported, so the probe response and
@@ -198,7 +319,12 @@ def _note_denied_env(server: McpServerInfo) -> None:
     """
     if server.status != "error" or not server.error:
         return
-    dropped = denied_spec_env_keys(server.env or {})
+    # A non-map env was refused before any spawn, so nothing was dropped from it,
+    # and its own error already says what is wrong. Iterating it here would also
+    # raise on a scalar and fail the whole probe response for every server.
+    if not isinstance(server.env, dict):
+        return
+    dropped = denied_spec_env_keys(server.env)
     if not dropped:
         return
     server.error = (
@@ -222,7 +348,14 @@ def _commands_diverged(source_cmd: str, agent_cmd: str) -> bool:
     after the directory that held it is removed; reporting that pin as unchanged
     leaves the server to fail at spawn time with no earlier warning. A pin that
     does not resolve is therefore divergence.
+
+    *source_cmd* is compared with its home/login names expanded
+    (``env.expand_spec_args``), the form the agent config resolves and stores.
     """
+    from kiro_crew.env import expand_spec_args as _expand
+
+    if isinstance(source_cmd, str):
+        source_cmd = _expand([source_cmd])[0]
     if source_cmd == agent_cmd:
         return False
     # Two RESOLVED paths for one binary, differing only in separator flavour or
@@ -287,28 +420,126 @@ def _pinned_command_missing(cmd: str) -> bool:
     return not (os.path.isfile(cmd) and os.access(cmd, os.X_OK))
 
 
+def _declared_path(env: Any) -> str | None:
+    """*env*'s declared string PATH, home names expanded, or ``None``.
+
+    Read the way :func:`kiro_crew.env.emit_env` reads it: the key through
+    ``spec_path_key`` (any spelling, exact ``PATH`` first) and only a string
+    value, since ``emit_env`` passes a non-string through untouched.
+    """
+    from kiro_crew.env import expand_spec_args as _expand
+    from kiro_crew.env import spec_path_key as _spec_path_key
+
+    key = _spec_path_key(env) if isinstance(env, dict) else None
+    if key is None or not isinstance(env[key], str):
+        return None
+    return _expand([env[key]])[0]
+
+
+def _path_agrees(agent_env: Any, declared: str) -> bool:
+    """True when *agent_env*'s ``PATH`` is what the rebuild emits for *declared*."""
+    current = agent_env.get("PATH") if isinstance(agent_env, dict) else None
+    return current == declared or current == spec_env_path(declared)
+
+
+def _paths_declared_for(name: str) -> list[str]:
+    """Each string PATH the user's MCP files declare for a stdio server *name* (:func:`_declared_path`).
+
+    An entry with no string ``command`` could not have been a fallback, so its PATH is left out.
+    """
+    from kiro_crew.agent import user_mcp_files  # circular import
+    from kiro_crew.user_json import read_user_json_object
+
+    paths = []
+    for path in user_mcp_files():
+        servers = read_user_json_object(path)[0].get("mcpServers")
+        spec = servers.get(name) if isinstance(servers, dict) else None
+        if not (isinstance(spec, dict) and isinstance(spec.get("command"), str)):
+            continue
+        declared = _declared_path(spec.get("env"))
+        if declared is not None:
+            paths.append(declared)
+    return paths
+
+
+def _search_path_moved(
+    source_cmd: Any,
+    source_env: Any,
+    agent_env: Any,
+    name: str | None = None,
+    agent_cmd: Any = None,
+) -> bool:
+    """True when the source declares another ``env.PATH`` than the entry was resolved on.
+
+    A bare *source_cmd* is resolved against the server's own ``env.PATH`` first, so
+    the absolute path the agent entry pins was chosen BY that PATH. Once the source
+    declares another one (``.../node/v18/bin`` -> ``.../node/v22/bin``) the bare name
+    can name another file, which the basename comparison in
+    :func:`_commands_diverged` cannot see. A command with a directory component is
+    not PATH-searched (the resolver's ``os.path.dirname`` test). A source with no
+    declared string PATH (removed, or not a string) moved it when the entry still
+    holds a string ``PATH``: only ``emit_env`` writes one there, from a declared
+    PATH, so a server that never declared one is not moved. With the server's
+    *name*, an entry on the PATH another scope's declaration of it emits is not moved
+    either, unless the source's own search path finds a file other than *agent_cmd*:
+    the entry came from that scope's fallback, not from this source. The PATH is
+    compared as :func:`_envs_agree` compares it.
+    """
+    if not isinstance(source_cmd, str) or not source_cmd:
+        return False
+    if _names_a_location(source_cmd) or os.path.dirname(source_cmd):
+        return False
+    declared = _declared_path(source_env)
+    if declared is None:
+        moved = isinstance(agent_env, dict) and isinstance(agent_env.get("PATH"), str)
+    else:
+        moved = not _path_agrees(agent_env, declared)
+    if not moved or name is None:
+        return moved
+    from kiro_crew.env import expand_spec_args as _expand
+    from kiro_crew.env import mcp_search_path as _search_path
+    from kiro_crew.env import resolved_command_casing as _casing
+
+    # Searched as the rebuild's resolver searches it: a program found there is followed.
+    found = shutil.which(_expand([source_cmd], server=name)[0], path=_search_path(declared or ""))
+    if found and _casing(found) != agent_cmd:
+        return True
+    return not any(_path_agrees(agent_env, path) for path in _paths_declared_for(name))
+
+
 def _envs_agree(agent_env: dict, source_env: dict) -> bool:
     """True when the agent config's ``env`` already carries *source_env*.
 
-    Every source key must be present in the agent entry, EXCEPT that ``PATH`` is
-    compared through :func:`kiro_crew.env.spec_env_path` — the agent config
+    Every source key must be present in the agent entry, EXCEPT a declared string
+    PATH (:func:`_declared_path`), which is compared with the agent's canonical
+    ``PATH`` through :func:`kiro_crew.env.spec_env_path` — the agent config
     stores the expanded effective PATH while mcp.json stores the fragment the
     user authored, exactly as it stores a resolved absolute command against a
-    bare name (see :func:`_commands_diverged`). Comparing the raw strings would
-    read every already-synced server as diverged and re-sync it forever.
+    bare name (see :func:`_commands_diverged`). ``emit_env`` writes it under
+    ``PATH`` whatever its spelling (``Path`` on Windows), expands an empty one
+    too and drops the other spellings, so those spellings are skipped. Comparing
+    the raw strings would read every already-synced server as diverged and
+    re-sync it forever.
 
     A superset is fine: keys the agent entry adds on its own (a managed pin) are
     not the source's business.
+
+    Source values are compared with their home/login names expanded
+    (``env.expand_spec_args``), because that is the form the agent config
+    stores; a ``${HOME}/...`` value would otherwise read as diverged forever.
     """
-    for key, val in source_env.items():
-        current = agent_env.get(key)
-        if key == "PATH" and val:
-            if current == val or current == spec_env_path(val):
-                continue
-            return False
-        if current != val:
-            return False
-    return True
+    from kiro_crew.env import expand_spec_args as _expand
+
+    declared = _declared_path(source_env)
+    if declared is not None and not _path_agrees(agent_env, declared):
+        return False
+    keys = [
+        k
+        for k in source_env
+        if declared is None or not (isinstance(k, str) and k.upper() == "PATH")
+    ]
+    source_env = dict(zip(keys, _expand([source_env[k] for k in keys])))
+    return all(agent_env.get(key) == val for key, val in source_env.items())
 
 
 def _names_a_location(cmd: str) -> bool:
@@ -433,9 +664,14 @@ def discover_servers_to_sync() -> list[McpServerInfo]:
             args=spec.get("args"),
             env=spec.get("env") or {},
             url=spec.get("url", ""),
+            declared_type=_declared_type(spec),
             headers=spec.get("headers") or {},
             scopes=_spec_scopes(spec),
             client_id=_spec_client_id(spec),
+            oauth_withheld=oauth_withheld(spec.get("oauth")),
+            config_client_secret=names_client_secret(spec.get("oauth")),
+            oauth_issuer=oauth_issuer(spec.get("oauth")),
+            oauth_client_credentials=uses_client_credentials(spec.get("oauth")),
             source="discovered",
             source_owned=_declared_source_owned(spec),
         )
@@ -605,8 +841,11 @@ def register_servers_for_cc(
     if mcp_json_path.is_file():
         try:
             text = mcp_json_path.read_text(encoding="utf-8")
-        except OSError:
-            text = ""
+        except (OSError, UnicodeDecodeError):
+            # Unreadable is not empty: writing the discovered servers over it
+            # would replace every entry the user has there.
+            logger.warning("Not registering MCP servers in %s: it cannot be read", mcp_json_path)
+            return False
         if has_json_comments(text):
             # Written back as plain JSON below, which would drop the comments.
             logger.warning(
@@ -615,9 +854,20 @@ def register_servers_for_cc(
             )
             return False
         try:
-            existing = loads_user_json(text)
+            loaded = loads_user_json(text)
         except json.JSONDecodeError:
-            existing = {}
+            loaded = None
+        if not isinstance(loaded, dict) or not isinstance(
+            loaded.setdefault("mcpServers", {}), dict
+        ):
+            # The user's text, not an empty document: refuse rather than
+            # replace it with one holding only the discovered servers.
+            logger.warning(
+                "Not registering MCP servers in %s: it is not an MCP config document",
+                mcp_json_path,
+            )
+            return False
+        existing = loaded
 
     mcp = existing.setdefault("mcpServers", {})
     changed = False
@@ -716,7 +966,9 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.mcp_discovery_config import (  # noqa: F401
         _MALFORMED_TRANSPORT_MAX,
+        _alias_renders_raw,
         _display_transport,
+        _encoding_reason,
         _mcp_names_from_file,
         _server_from_spec,
         configured_mcp_aliases,
@@ -733,16 +985,39 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _managed_tools_in_process,
         _resolved_managed_invocation,
         managed_server_is_session_bound,
+        managed_tool_names_for_policy,
     )
     from kiro_crew.mcp_discovery_probe import (  # noqa: F401
+        _ENV_NOT_A_MAP_ERROR,
+        _EXIT_CODE_WAIT_SECS,
         _MAX_BANNER_LINES,
+        _STDERR_FIRST_WAIT_SECS,
+        _STDERR_QUIET_SECS,
+        _STDERR_READ_BYTES,
+        _STDERR_READS,
+        _STDERR_SHOWN_CHARS,
+        _STDOUT_LINE_HELD_CHARS,
+        _STDOUT_TAIL_LINE_CHARS,
+        _STDOUT_TAIL_LINES,
+        _STDOUT_WITHHELD,
+        _STOPPED_AFTER_LISTING,
+        _handlers_answer,
+        _last_lines,
+        _lists_before_handlers,
         _probe_on_private_loop,
         _read_stdio_jsonrpc_response,
         _redact_temp_refusal_text,
+        _served_by_gateway,
+        _stderr_text,
+        _stopped_or,
         _temp_refusal_records,
+        _with_post_scrub_markers,
+        secret_reference_refusal,
     )
     from kiro_crew.mcp_discovery_probe_state import (  # noqa: F401
         _ISO_DATE,
+        _LOCAL_PROBE_TIMEOUT_FACTOR,
+        _NODE_PROGRAMS,
         _PROBE_ERROR_MAX_CHARS,
         _PROBE_TEARDOWN_WAIT_SECS,
         _PROBE_TIMEOUT_SECS,
@@ -751,11 +1026,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _cache_probe,
         _clear_unresolvable,
         _get_cached,
+        _get_local_probe_timeout,
         _get_probe_timeout,
         _hashable_text,
         _managed_in_process_warned,
+        _node_hint,
         _probe_cache,
-        _probe_identity,
         _probe_sandbox_warned,
         _ProbeResult,
         _unresolvable_warned,
@@ -771,14 +1047,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.mcp_discovery_remote import (  # noqa: F401
         _CHALLENGE_PARAM_RE,
+        _HEADERS_NOT_A_MAP_ERROR,
         _MAX_CHALLENGE_LEN,
+        _MAX_REDIRECT_TARGET_LEN,
         _expand_header_placeholders,
         _header_reference_unresolved,
         _is_bearer_challenge,
         _needs_authorization,
         _probe_remote,
         _read_jsonrpc_response,
+        _record_grant_presence,
+        _redirect_error,
         _runtime_grant_present,
+        advertises_protected_resource,
     )
     from kiro_crew.mcp_discovery_server_info import (  # noqa: F401
         _CORE_SCOPE_ORDER,
@@ -790,6 +1071,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MCP_REDACTED_HEADER_VALUE,
         SCOPE_CC_GLOBAL,
         SCOPE_KIRO_GLOBAL,
+        _configured_value_spans,
         _extra_scope_sources,
         _extra_scopes,
         _mcp_credential_token_pattern,
@@ -805,6 +1087,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         data_home,
         kiro_agents_dir,
     )
+    from kiro_crew.constants import (  # noqa: F401
+        MIN_NODE_VERSION,
+        format_node_version,
+    )
     from kiro_crew.env import (  # noqa: F401
         MCP_PATH_HINT,
         describe_search_path,
@@ -812,6 +1098,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         mcp_search_path,
         resolved_command_casing,
         sanitize_spec_env,
+        saved_command_casing,
         spec_path_key,
     )
     from kiro_crew.executors import (  # noqa: F401
@@ -819,6 +1106,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.hooks import (  # noqa: F401
         safe_read_file,
+        safe_read_file_bytes,
     )
     from kiro_crew.json_line import (  # noqa: F401
         parse_json_object_line,
@@ -828,15 +1116,33 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         mcp_entry_is_registry_governed,
         warn_invalid_disabled,
     )
+    from kiro_crew.mcp_entry import (  # noqa: F401
+        lists_before_handlers,
+    )
+    from kiro_crew.mcp_gateway.apps import (  # noqa: F401
+        strip_model_hidden_tools,
+    )
+    from kiro_crew.mcp_gateway.backend_mcp_apps import (  # noqa: F401
+        _inject_client_extensions,
+    )
     from kiro_crew.mcp_gateway.hashing import (  # noqa: F401
         hash_command,
         hash_effective_env,
+    )
+    from kiro_crew.mcp_gateway.read_limits import (  # noqa: F401
+        resolve_read_buffer_limit,
     )
     from kiro_crew.mcp_gateway.secret_uri import (  # noqa: F401
         remote_header_secret_ref_error,
     )
     from kiro_crew.mcp_grant import (  # noqa: F401
         grant_observed,
+    )
+    from kiro_crew.mcp_grant_kas import (  # noqa: F401
+        kas_grant_observed,
+    )
+    from kiro_crew.mcp_npm_sign_in import (  # noqa: F401
+        npm_sign_in_hint,
     )
     from kiro_crew.mcp_provenance import (  # noqa: F401
         WITHHELD_KEY,
@@ -850,6 +1156,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.sandbox import (  # noqa: F401
         CANONICAL_TEMP_KEYS,
         SandboxUnavailableError,
+        app_backend_secret_mask_targets,
         classify_declared_temp_env,
         classify_declared_temp_path,
         create_subprocess_limited,
@@ -862,6 +1169,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         redact_credentials,
         redact_exfiltration_urls,
     )
+    from kiro_crew.security.redaction import redact_credentials_and_spans  # noqa: F401
     from kiro_crew.user_json import (  # noqa: F401
         loads_user_jsonc,
+        wide_bom_reason,
     )

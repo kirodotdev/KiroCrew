@@ -9,6 +9,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard.chat import _extract_bash_command
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.history import ConversationLog
@@ -60,6 +61,12 @@ def _make_app(state: DashboardState) -> web.Application:
 
 class TestIsReadOnlyBash:
     """Verify bash command classification — deny-by-default."""
+
+    @pytest.fixture(autouse=True)
+    def _off_windows(self, _floor_monkeypatch):
+        """These cases pin the verdicts off Windows, on every host. The Windows
+        arm has its own file, ``test_readonly_bash_windows_shell.py``."""
+        _floor_monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
 
     def test_simple_read_commands(self):
         assert is_read_only_bash("ls -la") is True
@@ -332,6 +339,48 @@ class TestIsReadOnlyBash:
         assert is_read_only_bash("cat f | sort") is True
         assert is_read_only_bash("cat f | sort -u") is True
         assert is_read_only_bash("cat f | uniq -c") is True
+
+    def test_uniq_stdin_dash_is_an_operand_before_the_output_file(self):
+        """A bare `-` names stdin as uniq's INPUT, so the next word is its output."""
+        assert is_read_only_bash("cat f | uniq - /tmp/pwned") is False
+        assert is_read_only_bash("cat f | uniq -c - /tmp/pwned") is False
+        assert is_read_only_bash("cat f | uniq -- - /tmp/pwned") is False
+        assert is_read_only_bash("cat f | uniq -f 1 - /tmp/pwned") is False
+        # An abbreviation is not a value-taking option: `--c` is `--count` on BSD.
+        assert is_read_only_bash("cat f | uniq --c /tmp/in /tmp/pwned") is False
+        assert is_read_only_bash("cat f | uniq --skip-f 1 /tmp/pwned") is False
+        # A glob in a skipped option value can expand into extra operands.
+        assert is_read_only_bash("cat f | uniq -f 1*") is False
+        assert is_read_only_bash("cat f | uniq --skip-fields [0-9]") is False
+        assert is_read_only_bash("cat f | uniq -*") is False
+        assert is_read_only_bash("cat f | uniq --skip-fields 1 - /tmp/pwned") is False
+        assert is_read_only_bash("cat f | sort | uniq - /tmp/pwned | head") is False
+        assert is_read_only_bash("cat f |& uniq - /tmp/pwned") is False
+        # Reads: `-` alone, and the value of a value-taking option.
+        assert is_read_only_bash("cat f | uniq -") is True
+        assert is_read_only_bash("cat f | uniq -f 1 -c") is True
+        assert is_read_only_bash("cat f | uniq --skip-fields=1 -c") is True
+        assert is_read_only_bash("cat f | uniq -c /tmp/in") is True
+        assert is_read_only_bash("cat f | sort | uniq -d") is True
+
+    def test_uniq_option_shaped_word_after_the_input_is_an_operand(self):
+        """BSD uniq stops reading options at the first operand.
+
+        So `uniq in -c` writes a file named `-c` there.
+        """
+        assert is_read_only_bash("cat f | uniq /tmp/in -M") is False
+        assert is_read_only_bash("cat f | uniq - -M") is False
+        assert is_read_only_bash("cat f | uniq /tmp/in -- /tmp/pwned") is False
+        assert is_read_only_bash("cat f | uniq -c -d /tmp/in") is True
+
+    def test_git_blame_may_not_write_via_its_output_flag(self):
+        """`git blame --output=FILE` truncates FILE, like `git log` does."""
+        assert is_read_only_bash("git blame --output=/tmp/pwned f") is False
+        assert is_read_only_bash("git blame --output /tmp/pwned f") is False
+        assert is_read_only_bash("git blame --outp=/tmp/pwned f") is False
+        assert is_read_only_bash("git blame -L 1,2 f") is True
+        # git has no `blame -o`; an `o` in an attached `-L` value is a read.
+        assert is_read_only_bash("git blame -L:open_file f") is True
 
     def test_allowlisted_git_verb_may_not_change_a_ref_or_remote(self):
         """`git branch`/`git tag`/`git remote` have read and write modes.
@@ -875,9 +924,9 @@ class TestIsReadOnlyBash:
         assert is_read_only_bash("date -u") is True
         assert is_read_only_bash("date -Iseconds") is True
         assert is_read_only_bash("date +%Y-%m-%d") is True
-        # `-d` IS on the accept-list. An earlier revision left it off on the belief
-        # that BSD/macOS `date -d` sets the kernel daylight-saving value; that came
-        # from documentation and the implementations say otherwise. See
+        # `-d` IS on the accept-list. The belief that BSD/macOS `date -d` sets the
+        # kernel daylight-saving value comes from documentation; the implementations
+        # say otherwise. See
         # `_DATE_READONLY_SHORT` for the per-project `getopt(3)` strings.
         assert is_read_only_bash("date -d yesterday") is True
         assert is_read_only_bash("date --date=yesterday") is True
@@ -959,9 +1008,9 @@ class TestIsReadOnlyBash:
         assert is_read_only_bash("date --reference /tmp/f") is True
         assert is_read_only_bash("date --file /tmp/dates") is True
         assert is_read_only_bash("date --date=yesterday") is True
-        # `-d` IS on the accept-list. An earlier revision left it off on the belief
-        # that BSD/macOS `date -d` sets the kernel daylight-saving value; that came
-        # from documentation and the implementations say otherwise. See
+        # `-d` IS on the accept-list. The belief that BSD/macOS `date -d` sets the
+        # kernel daylight-saving value comes from documentation; the implementations
+        # say otherwise. See
         # `_DATE_READONLY_SHORT` for the per-project `getopt(3)` strings.
         assert is_read_only_bash("date -d yesterday") is True
         assert is_read_only_bash("date --date=yesterday") is True
@@ -1060,9 +1109,9 @@ class TestIsReadOnlyBash:
         assert is_read_only_bash("date -Iseconds") is True
         assert is_read_only_bash("date -u") is True
         assert is_read_only_bash("date -R") is True
-        # `-d` IS on the accept-list. An earlier revision left it off on the belief
-        # that BSD/macOS `date -d` sets the kernel daylight-saving value; that came
-        # from documentation and the implementations say otherwise. See
+        # `-d` IS on the accept-list. The belief that BSD/macOS `date -d` sets the
+        # kernel daylight-saving value comes from documentation; the implementations
+        # say otherwise. See
         # `_DATE_READONLY_SHORT` for the per-project `getopt(3)` strings.
         assert is_read_only_bash("date -d yesterday") is True
         assert is_read_only_bash("date --date=yesterday") is True
@@ -1656,6 +1705,11 @@ class TestIsReadOnlyBash:
 
 class TestUnsafeBashReason:
     """Verify the rejection-reason helper makes pills specific."""
+
+    @pytest.fixture(autouse=True)
+    def _off_windows(self, _floor_monkeypatch):
+        """These cases pin the verdicts off Windows, on every host."""
+        _floor_monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
 
     def test_read_only_commands_have_no_reason(self):
         # Invariant: empty reason IFF the command is read-only.

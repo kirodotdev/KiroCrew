@@ -3,8 +3,10 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { store } from '../store'
 import { api } from '../api/client'
 import { fileReadUrl } from '../utils/fileReadUrl'
+import { filePopoutSlot } from '../utils/filePopout'
 import { i18nT } from '../i18n/t'
 import { pathBasename } from '../utils/pathBasename'
+import { apiTransport } from '../api/apiTransport'
 
 /**
  * The open file's place in the two libraries, for `MarkdownPanel`: whether it
@@ -73,7 +75,7 @@ export function useFileKnowledgeState(filePath: string, onError: ReportError) {
       // imported bundle and is otherwise only validated as a non-empty string,
       // so an id like `../../../sessions` would otherwise resolve to a
       // different route and land an irreversible DELETE on it.
-      const res = await fetch(`/api/knowledge/sources/${encodeURIComponent(sourceId)}`, { method: 'DELETE' })
+      const res = await apiTransport.request(`/api/knowledge/sources/${encodeURIComponent(sourceId)}`, { method: 'DELETE' })
       // 404 just means the source is already gone — removing an absent thing
       // is success, so the panel falls back to the Add affordance instead of
       // reporting a failure dressed as an error.
@@ -98,7 +100,7 @@ export function useFileKnowledgeState(filePath: string, onError: ReportError) {
   const { mutate: add, isPending: adding, isSuccess: added, data: addResult, reset } = useMutation({
     mutationFn: async () => {
       const name = pathBasename(filePath) || filePath
-      const res = await fetch('/api/knowledge/sources', {
+      const res = await apiTransport.request('/api/knowledge/sources', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, source_type: 'local_file', uri: filePath }),
@@ -143,55 +145,65 @@ export function useFileArtifactState(filePath: string, content: string, onError:
     },
   })
   const existing = data ?? null
-  const { mutate: add, isPending: adding, isSuccess: added, reset: resetAdd } = useMutation({
-    mutationFn: async () => {
-      const name = pathBasename(filePath) || filePath
-      const ext = '.' + (filePath.split('.').pop() || '').toLowerCase()
-      const kind: 'markdown' | 'json' | 'svg' | 'html' | 'text' =
-        ext === '.md' || ext === '.markdown' || ext === '.mdx' ? 'markdown'
-        : ext === '.json' || ext === '.jsonl' ? 'json'
-        : ext === '.svg' ? 'svg'
-        : ext === '.html' || ext === '.htm' ? 'html'
-        : 'text'
-      // Re-read the file rather than promoting the in-memory `content`.
-      // /api/file-read truncates very large files and flags it with
-      // X-Truncated; the panel's copy carries no such marker, so promoting it
-      // would persist a 512 KB prefix AS THOUGH it were the whole document --
-      // and a disposable file is COPIED, so nothing would reference the
-      // original and the loss would be silent and permanent. Reading here also
-      // means the artifact captures the file as it is at promote time.
-      const res = await fetch(fileReadUrl(filePath))
-      if (!res.ok) throw new Error(i18nT('components.markdownPanel.cannot_read_file'))
-      if (res.headers.get('X-Truncated') === 'true') {
-        throw new Error(i18nT('components.markdownPanel.file_too_large_to_add'))
-      }
-      // Same class as the truncation refusal above: the response is not the
-      // document. For a file the read could not decode the body is an envelope
-      // (`{"binary": true, ...}`), so promoting `res.text()` would store that
-      // JSON AS the artifact's content -- and an artifact is COPIED, so nothing
-      // would reference the original and the wrong content would be permanent.
-      // The affordance is hidden for such a file; this is the chokepoint, which
-      // is what covers the fullscreen toolbar's copy of the button and any
-      // later caller.
-      if (res.headers.get('X-File-Binary') === 'true') {
-        throw new Error(i18nT('components.markdownPanel.binary_file_cannot_be_added'))
-      }
-      const fresh = await res.text()
-      // Same slot is passed as the X-Session-Key so the server's
-      // restricted-session gate sees the REAL session. With the transport's
-      // shared `dashboard:ui` placeholder an incognito session could persist a
-      // promoted file its own restriction was meant to refuse.
-      const promoteSlot = store.getState().chat.activeSlot
-      const created = await api.createArtifact({
+  // The promote path, shared by Add and by a COPY's Snapshot. `snap` carries the
+  // token of the read Snapshot just made, so the write refuses (409) any save
+  // that landed after that read instead of overwriting it.
+  const promote = async (snap?: { token?: string }) => {
+    const name = pathBasename(filePath) || filePath
+    const ext = '.' + (filePath.split('.').pop() || '').toLowerCase()
+    const kind: 'markdown' | 'json' | 'svg' | 'html' | 'text' =
+      ext === '.md' || ext === '.markdown' || ext === '.mdx' ? 'markdown'
+      : ext === '.json' || ext === '.jsonl' ? 'json'
+      : ext === '.svg' ? 'svg'
+      : ext === '.html' || ext === '.htm' ? 'html'
+      : 'text'
+    // Re-read the file rather than promoting the in-memory `content`.
+    // /api/file-read truncates very large files and flags it with
+    // X-Truncated; the panel's copy carries no such marker, so promoting it
+    // would persist a 512 KB prefix AS THOUGH it were the whole document --
+    // and a disposable file is COPIED, so nothing would reference the
+    // original and the loss would be silent and permanent. Reading here also
+    // means the artifact captures the file as it is at promote time.
+    const res = await fetch(fileReadUrl(filePath))
+    if (!res.ok) throw new Error(i18nT('components.markdownPanel.cannot_read_file'))
+    if (res.headers.get('X-Truncated') === 'true') {
+      throw new Error(i18nT('components.markdownPanel.file_too_large_to_add'))
+    }
+    // Same class as the truncation refusal above: the response is not the
+    // document. For a file the read could not decode the body is an envelope
+    // (`{"binary": true, ...}`), so promoting `res.text()` would store that
+    // JSON AS the artifact's content -- and an artifact is COPIED, so nothing
+    // would reference the original and the wrong content would be permanent.
+    // The affordance is hidden for such a file; this is the chokepoint, which
+    // is what covers the fullscreen toolbar's copy of the button and any
+    // later caller.
+    if (res.headers.get('X-File-Binary') === 'true') {
+      throw new Error(i18nT('components.markdownPanel.binary_file_cannot_be_added'))
+    }
+    const fresh = await res.text()
+    // Same slot is passed as the X-Session-Key so the server's
+    // restricted-session gate sees the REAL session. With the transport's
+    // shared `dashboard:ui` placeholder an incognito session could persist a
+    // promoted file its own restriction was meant to refuse.
+    const promoteSlot = filePopoutSlot() ?? store.getState().chat.activeSlot
+    // On a snapshot, name, kind and description are left to the existing
+    // artifact: the source_path dedup writes any name it is sent (a rename, or a
+    // name the read served masked, would be overwritten), refuses a differing
+    // kind (409) and would overwrite an edited description.
+    const created = await api.createArtifact({
+      content: fresh,
+      ...(snap ? { expected_token: snap.token } : {
         name,
-        content: fresh,
         kind,
-        source_path: filePath,
         description: i18nT('components.markdownPanel.tracking_description', { path: filePath }),
-        origin_session_key: promoteSlot || undefined,
-      }, promoteSlot ? `dashboard:${promoteSlot}` : undefined)
-      return created as { slug: string; version: number }
-    },
+      }),
+      source_path: filePath,
+      origin_session_key: promoteSlot || undefined,
+    }, promoteSlot ? `dashboard:${promoteSlot}` : undefined)
+    return created as { slug: string; version: number }
+  }
+  const { mutate: add, isPending: adding, isSuccess: added, reset: resetAdd } = useMutation({
+    mutationFn: () => promote(),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['artifact-by-source-path', filePath] })
       queryClient.invalidateQueries({ queryKey: ['artifacts'] })
@@ -201,6 +213,21 @@ export function useFileArtifactState(filePath: string, content: string, onError:
   const { mutate: snapshot, isPending: snapshotting, isSuccess: snapshotted } = useMutation({
     mutationFn: async () => {
       if (!existing) throw new Error('no existing artifact')
+      // A COPY (a file outside a git repo) owns its bytes, so the server's
+      // snapshot re-reads only the stored copy and the file's new text never
+      // arrives. Re-promote instead: the source_path dedup bumps this same
+      // artifact to a new version with bytes the server reads from the file.
+      // Read fresh, not from the panel's cached read: that one falls back to
+      // defaults when the detail read fails, and its live_dirty predates any
+      // autosave since. A failed read here rejects and reaches onError.
+      const live = await api.artifact(existing.slug)
+      if (live.source_copy_only) {
+        // Edits saved on the artifact page without a version live only in its
+        // current.html, which the re-promote overwrites: version them first.
+        if (live.live_dirty) await api.updateArtifact(existing.slug, { snapshot: true })
+        await promote({ token: live.content_token })
+        return
+      }
       await api.updateArtifact(existing.slug, { snapshot: true })
     },
     onSuccess: () => {
@@ -215,7 +242,7 @@ export function useFileArtifactState(filePath: string, content: string, onError:
     mutationFn: async () => {
       // Read the owning slot ONCE, up front: both branches below pass it as the
       // X-Session-Key so a restricted slot is gated on the pin as well as the save.
-      const saveSlot = store.getState().chat.activeSlot
+      const saveSlot = filePopoutSlot() ?? store.getState().chat.activeSlot
       // Saved == pinned (consistent with the Artifacts tab/page + chat bookmark).
       if (existing) {
         await api.setArtifactPinned(

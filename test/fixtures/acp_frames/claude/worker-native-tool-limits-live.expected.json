@@ -1,0 +1,607 @@
+[
+  {
+    "agent_capabilities": {
+      "_meta": {
+        "authStatus": {},
+        "claudeCode": {
+          "promptQueueing": true
+        }
+      },
+      "auth": {
+        "logout": {},
+        "status": {}
+      },
+      "loadSession": true,
+      "mcpCapabilities": {
+        "acp": true,
+        "http": true,
+        "sse": true
+      },
+      "promptCapabilities": {
+        "embeddedContext": true,
+        "image": true
+      },
+      "providers": {},
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "close": {},
+        "delete": {},
+        "fork": {},
+        "list": {},
+        "options": {},
+        "resume": {},
+        "status": {},
+        "systemPrompt": {
+          "mode": {
+            "override": {}
+          }
+        },
+        "title": {}
+      }
+    },
+    "agent_version": "0.113.0",
+    "frame": "response",
+    "id": 1,
+    "protocol_version": 1
+  },
+  {
+    "action": "skip",
+    "frame": "_auth/status_update",
+    "params": {
+      "authStatus": {
+        "detail": "ANTHROPIC_API_KEY",
+        "kind": "api_key",
+        "label": "Anthropic API key"
+      }
+    }
+  },
+  {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "detail": "ANTHROPIC_API_KEY",
+              "kind": "api_key"
+            }
+          },
+          "active": true,
+          "description": "ANTHROPIC_API_KEY",
+          "label": "Anthropic API key"
+        }
+      ],
+      "state": "authenticated"
+    }
+  },
+  {
+    "config_options": [
+      {
+        "category": "model",
+        "currentValue": "",
+        "description": "AI model to use",
+        "id": "model",
+        "name": "Model",
+        "options": [],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "default",
+        "description": "Available effort levels for this model",
+        "id": "effort",
+        "name": "Effort",
+        "options": [
+          {
+            "name": "Default",
+            "value": "default"
+          },
+          {
+            "name": "Low",
+            "value": "low"
+          },
+          {
+            "name": "Medium",
+            "value": "medium"
+          },
+          {
+            "name": "High",
+            "value": "high"
+          },
+          {
+            "name": "Xhigh",
+            "value": "xhigh"
+          },
+          {
+            "name": "Max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "speed",
+        "currentValue": "off",
+        "description": "Faster responses on supported models",
+        "id": "fast",
+        "name": "Fast mode",
+        "options": [
+          {
+            "name": "Off",
+            "value": "off"
+          },
+          {
+            "name": "On",
+            "value": "on"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "model_config",
+        "currentValue": "off",
+        "description": "Dynamic workflows on every task, at any effort level",
+        "id": "ultracode",
+        "name": "Ultracode",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "default",
+        "description": "Session permission mode",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Always ask before making changes",
+            "name": "Manual",
+            "value": "default"
+          },
+          {
+            "description": "Automatically accept all file edits",
+            "name": "Accept edits",
+            "value": "acceptEdits"
+          },
+          {
+            "description": "Create a plan before making changes",
+            "name": "Plan",
+            "value": "plan"
+          },
+          {
+            "description": "Claude handles permission decisions",
+            "name": "Auto",
+            "value": "auto"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "frame": "response",
+    "id": 2,
+    "modes": {
+      "advertised": true,
+      "current": "default",
+      "ids": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto"
+      ]
+    },
+    "session_id": "claude-session-1"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "title": "Read File",
+        "tool_call_id": "toolu_stub_001_0",
+        "tool_kind": "read",
+        "wire_title": "Read File"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "file_path": "/work/seed.txt"
+        },
+        "title": "Read seed.txt",
+        "tool_call_id": "toolu_stub_001_0",
+        "tool_input": "{\n  \"file_path\": \"/work/seed.txt\"\n}",
+        "wire_title": "Read seed.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "toolu_stub_001_0",
+        "tool_final": true,
+        "tool_output": "```\n1\tseed\n```",
+        "tool_output_bytes": 14,
+        "tool_output_digest": "8bcb65246a87e012546adddb45ce6da6e461951cf141762e23c113b084753a4d",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "title": "grep",
+        "tool_call_id": "toolu_stub_003_0",
+        "tool_kind": "search",
+        "wire_title": "grep"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "pattern": "."
+        },
+        "title": "grep \".\"",
+        "tool_call_id": "toolu_stub_003_0",
+        "tool_input": "{\n  \"pattern\": \".\"\n}",
+        "wire_title": "grep \".\""
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "glob": "*.txt",
+          "pattern": "."
+        },
+        "title": "grep --include=\"*.txt\" \".\"",
+        "tool_call_id": "toolu_stub_003_0",
+        "tool_input": "{\n  \"pattern\": \".\",\n  \"glob\": \"*.txt\"\n}",
+        "wire_title": "grep --include=\"*.txt\" \".\""
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "toolu_stub_003_0",
+        "tool_final": true,
+        "tool_output": "Found 1 file\nseed.txt",
+        "tool_output_bytes": 21,
+        "tool_output_digest": "ea6cd709a2e8bba3772fee5e79f3bf546e78ac167d0a6ac6281ee8f5851c8a4d",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "title": "ToolSearch",
+        "tool_call_id": "toolu_stub_004_0",
+        "tool_kind": "other",
+        "wire_title": "ToolSearch"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "query": "select:mcp__native-probe__probe_echo"
+        },
+        "tool_call_id": "toolu_stub_004_0",
+        "tool_input": "{\n  \"query\": \"select:mcp__native-probe__probe_echo\"\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "max_results": 1,
+          "query": "select:mcp__native-probe__probe_echo"
+        },
+        "tool_call_id": "toolu_stub_004_0",
+        "tool_input": "{\n  \"query\": \"select:mcp__native-probe__probe_echo\",\n  \"max_results\": 1\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "toolu_stub_004_0",
+        "tool_final": true,
+        "tool_output": "Tool: mcp__native-probe__probe_echo",
+        "tool_output_bytes": 35,
+        "tool_output_digest": "06db433e5770dc09850e59b1d6a40802f93a9916f9c2c3ec3c25eee9a0b198ba",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "title": "native-probe: probe_echo",
+        "tool_call_id": "toolu_stub_005_0",
+        "tool_kind": "other",
+        "wire_title": "native-probe: probe_echo"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "text": "hello"
+        },
+        "tool_call_id": "toolu_stub_005_0",
+        "tool_input": "{\n  \"text\": \"hello\"\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow-once",
+            "label": "Yes"
+          },
+          {
+            "id": "allow-with-updates",
+            "label": "Yes, and don't ask again for Probe Echo commands"
+          },
+          {
+            "id": "reject",
+            "label": "No"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "text": "hello"
+        },
+        "shell_classified": true,
+        "title": "native-probe: probe_echo",
+        "tool_call_id": "toolu_stub_005_0",
+        "tool_input": "{\n  \"text\": \"hello\"\n}",
+        "tool_kind": "other"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow-with-updates",
+      "once": "allow-once",
+      "reject": "reject"
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "toolu_stub_005_0",
+        "tool_final": true,
+        "tool_output": "PROBE:hello",
+        "tool_output_bytes": 11,
+        "tool_output_digest": "a9c90d66365c277e32922d4197732c6c660c4c2f0e4dbf4e8fcd893e2f231804",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "subagent_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_message"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_message"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_message"
+  },
+  {
+    "frame": "response",
+    "id": 4,
+    "prompt_tokens": [
+      39544,
+      120,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "max_results": 5,
+          "query": "select:Bash,Write"
+        },
+        "title": "ToolSearch",
+        "tool_call_id": "toolu_stub_008_0",
+        "tool_input": "{\n  \"query\": \"select:Bash,Write\",\n  \"max_results\": 5\n}",
+        "tool_kind": "other",
+        "wire_title": "ToolSearch"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "toolu_stub_008_0",
+        "tool_final": true,
+        "tool_output": "No matching deferred tools found",
+        "tool_output_bytes": 32,
+        "tool_output_digest": "65af72988bcd2ddba8c22b18e06fe4ca060ccb1ebbfc38dda63b73780511dfe2",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "path": "/work",
+          "pattern": "sub-*-ran.txt"
+        },
+        "title": "Find `/work` `sub-*-ran.txt`",
+        "tool_call_id": "toolu_stub_009_0",
+        "tool_input": "{\n  \"pattern\": \"sub-*-ran.txt\",\n  \"path\": \"/work\"\n}",
+        "tool_kind": "search",
+        "wire_title": "Find `/work` `sub-*-ran.txt`"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "toolu_stub_009_0",
+        "tool_final": true,
+        "tool_output": "No files found",
+        "tool_output_bytes": 14,
+        "tool_output_digest": "949d59b7ee8dabf8c14f26bb88463d19a331f38aa2542534727cb77fc3b94338",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "subagent_update"
+  }
+]

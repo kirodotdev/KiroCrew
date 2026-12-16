@@ -36,9 +36,9 @@ from .host_addresses import (
     _windows_interface_addresses,
 )
 from .hosts_file import (
+    _ctime_is_creation_time,
     _decoded_chunks,
     _hosts_content_digest,
-    _hosts_content_digest_enabled,
     _HostsFileTooLarge,
     _HostsFileUnreadable,
     _parse_hosts_chunks,
@@ -48,7 +48,7 @@ from .hosts_file import (
 # _resolve_own_host_names_into_cache.  They are imported here at module scope to
 # satisfy the top-level-imports rule; both are stdlib on Linux, and fcntl is
 # absent on Windows, so the import is guarded and the sweep is gated on
-# sys.platform == "linux" regardless (round-8).
+# sys.platform == "linux" regardless.
 try:
     import fcntl as _fcntl
     import struct as _struct
@@ -89,6 +89,18 @@ _LOOPBACK_HOST_NAMES: frozenset[str] = frozenset(
 _GLOB_CHARS: frozenset[str] = frozenset("*?[")
 
 
+def _glob_matches(name: str, pattern: str) -> bool:
+    """``fnmatch.fnmatchcase(name, pattern)``; for a *name* without ``[``, linear in *pattern*.
+
+    ``fnmatch`` scans the rest of the pattern for a ``]`` at each ``[`` that never
+    closes, so a long run of them is quadratic. Such a ``[`` is a literal, and a
+    name without one cannot match it.
+    """
+    if "[" not in name and "[" in pattern[pattern.rfind("]") + 1 :]:
+        return False
+    return fnmatch.fnmatchcase(name, pattern)
+
+
 # A hostname the textual layers cannot classify may still resolve to a
 # loopback or local address (a DNS alias pointed at 127.0.0.1).  Resolution
 # is a blocking network call, so it runs in a worker off the event loop:
@@ -98,13 +110,13 @@ _GLOB_CHARS: frozenset[str] = frozenset("*?[")
 # and a dotless word on an ssh command line is ordinarily the remote
 # command, not a destination.
 # Hostname shape eligible for the DNS-alias verdict layer.  The dotted-part
-# is OPTIONAL (round-18): a dotless name in a confirmed HOST position may be
-# an /etc/hosts loopback alias, and since round-17 the layer only runs in
+# is OPTIONAL: a dotless name in a confirmed HOST position may be
+# an /etc/hosts loopback alias, and the layer only runs in
 # host position, so position -- not punctuation -- keeps junk words out.
 _DNS_CANDIDATE_RE = re.compile(r"(?=.*[a-z])[a-z0-9_-]+(\.[a-z0-9_-]+)*\Z")
 
 
-_HOST_VERDICT_CACHE: "dict[str, bool]" = {}
+_HOST_VERDICT_CACHE: "dict[str, bool | str]" = {}  # "route" is an allow from ssh config only.
 
 
 _HOST_VERDICT_PENDING: "set[str]" = set()
@@ -113,34 +125,73 @@ _HOST_VERDICT_PENDING: "set[str]" = set()
 _HOST_VERDICT_LOCK = threading.Lock()
 
 
+# Signalled under the lock each time a resolver worker clears its host from
+# ``_HOST_VERDICT_PENDING``, so a check off the event loop can wait for it.
+_HOST_VERDICT_SETTLED = threading.Condition(_HOST_VERDICT_LOCK)
+
+
+# How long, in total, one check off the event loop waits for the lookups of
+# new dotted names, and for the netlink table (``_netlink_publish_waited``),
+# before it answers.  A lookup still running after this is
+# refused, as before; the event loop itself never waits.
+_HOST_VERDICT_WAIT_SECS = 0.5
+
+
+# Key of one check's wait deadline in that check's ``_CALL_VIEWS`` memo.
+_HOST_VERDICT_WAIT_KEY = ("host_verdict_wait_deadline",)
+
+
+# Hosts whose resolver worker got "no such name" and is now running the ssh
+# config route proof (``ssh_config_route.route_is_not_self``).  That proof runs
+# ``ssh -G`` and the config reads in the sandbox, which takes longer than the DNS
+# wait, so a check off the event loop waits for it from a budget of its own.
+_HOST_VERDICT_PROVING: "set[str]" = set()
+
+
+# How long, in total and on top of the DNS wait, one check off the event loop
+# waits for route proofs once the lookup said "no such name".  It guards a tool
+# call against a stalled sandbox spawn; a proof still running after it is refused.
+_HOST_ROUTE_PROOF_WAIT_SECS = 5.0
+
+
+_HOST_ROUTE_PROOF_WAIT_KEY = ("host_route_proof_wait_deadline",)
+
+
 # ponytail: unbounded per-host growth is capped by evicting the oldest entry;
 # an LRU adds bookkeeping the floor does not need.
 _HOST_VERDICT_CACHE_CAP = 4096
 
 
-# round-18: an ALLOW verdict is not reused unbounded -- DNS rebinding could
-# repoint a once-public name at loopback after the first check.  A negative
-# entry older than this is served stale ONCE while a single-flight worker
-# revalidates it (no recurring first-contact refusal), so the rebinding
-# window is bounded by the TTL.  DENY verdicts stay permanent: over-blocking
-# is this floor's safe direction.
+# No verdict is reused unbounded.  DNS rebinding could repoint a once-public
+# name at loopback after the first check, and one passing loopback answer
+# must not refuse a remote name for the rest of the process.  An entry older
+# than this is served stale while ONE single-flight worker revalidates it, so
+# a stale DENY keeps refusing until a successful lookup says remote.
 _HOST_VERDICT_ALLOW_TTL = 300.0
 
 
 _HOST_VERDICT_STAMP: "dict[str, float]" = {}
 
 
+# The resolver's "no such name" answers.  Unlike a temporary failure they are a
+# definite result: the name has no DNS address here.  ssh can still route such a
+# name through ~/.ssh/config, so it counts as not-self only once
+# ``route_is_not_self`` has cleared ssh's effective config as well.
+_NO_SUCH_NAME_ERRNOS = frozenset(
+    code
+    for code in (getattr(socket, "EAI_NONAME", None), getattr(socket, "EAI_NODATA", None))
+    if code is not None
+)
+
+
 def _resolve_host_verdict_into_cache(host: str) -> None:
     """Worker: resolve *host* off-loop and record whether it is local.
 
-    Any resolved address that is loopback/unspecified, or a member of the
-    own-address set, marks the host self.  A name that RESOLVES to no local
-    address is not self.  A resolution FAILURE caches nothing (round-25): a
-    transient DNS error latched as an allow would serve a recovered loopback
-    alias for the whole allow-TTL, so the failure only clears the pending
-    latch and the next decision retries.
+    DNS answers store a boolean; a proven route after NXDOMAIN stores "route".
+    Both expire after the allow-TTL. Failed revalidation removes a route-only
+    allow; other DNS failures cache nothing and leave existing DNS verdicts alone.
     """
-    verdict = False
+    verdict: bool | str = False
     resolved_ok = True
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
@@ -157,6 +208,18 @@ def _resolve_host_verdict_into_cache(host: str) -> None:
             if ip.is_loopback or ip.is_unspecified or str(ip).lower() in own:
                 verdict = True
                 break
+    except socket.gaierror as exc:
+        # "No such name" alone is not proof: ~/.ssh/config can still route the
+        # name here, so ssh's own effective config must clear every hop too.
+        from . import ssh_config_route
+
+        resolved_ok = exc.errno in _NO_SUCH_NAME_ERRNOS
+        if resolved_ok:
+            with _HOST_VERDICT_LOCK:
+                _HOST_VERDICT_PROVING.add(host)
+                _HOST_VERDICT_SETTLED.notify_all()
+            resolved_ok = ssh_config_route.route_is_not_self(host)
+        verdict = "route"
     except Exception:
         resolved_ok = False
     with _HOST_VERDICT_LOCK:
@@ -167,7 +230,13 @@ def _resolve_host_verdict_into_cache(host: str) -> None:
                 _HOST_VERDICT_STAMP.pop(evicted, None)
             _HOST_VERDICT_CACHE[host] = verdict
             _HOST_VERDICT_STAMP[host] = time.monotonic()
+        elif _HOST_VERDICT_CACHE.get(host) == "route":
+            # A failed route proof cannot keep an earlier route-only allow alive.
+            _HOST_VERDICT_CACHE.pop(host, None)
+            _HOST_VERDICT_STAMP.pop(host, None)
         _HOST_VERDICT_PENDING.discard(host)
+        _HOST_VERDICT_PROVING.discard(host)
+        _HOST_VERDICT_SETTLED.notify_all()
 
 
 def _hosts_file_paths() -> "tuple[str, ...]":
@@ -246,21 +315,20 @@ def _read_hosts_bytes(path: str, limit: int, *, strict: bool) -> bytes:
 def _hosts_file_key(path: str) -> "_HostsKey":
     """Cache key for *path*: stat identity, content digest, and the own-address state.
 
-    A same-size rewrite that restores mtime must still be a new key.  On
-    POSIX ``st_ctime`` catches it: any write or chmod sets ctime, and no
-    extra read is done (the digest field is None).  On Windows
-    ``st_ctime`` is creation time and catches nothing, so for a file no
-    larger than one read chunk the key also carries a blake2b digest of
-    that file, from one read bounded by the chunk size; a read that fails
-    or finds more than a chunk raises ``_HostsFileUnreadable``.  A Windows
-    file over one chunk keeps digest None and is never cached or served:
-    its content cannot be verified without a gate read past the chunk, so
+    A same-size rewrite that restores mtime must still be a new key, and
+    ``st_ctime`` cannot promise it: Windows stamps creation time, Linux a
+    coarse clock that two writes inside one tick share.  So a file no
+    larger than one read chunk also keys on a blake2b digest from one read
+    bounded by the chunk; a read that fails or finds more raises
+    ``_HostsFileUnreadable``.  A larger file keeps digest None: on POSIX a
+    same-size rewrite inside its previous write's ctime tick keeps the key
+    (the one window left); on Windows it is never cached or served, so
     ``_hosts_file_verdict`` answers every dotless name pending.  The last
     two fields are the publication flag and the own set.
     """
     stat = os.stat(path)
     digest: "bytes | None" = None
-    if _hosts_content_digest_enabled() and stat.st_size <= _HOSTS_FILE_READ_CHUNK:
+    if stat.st_size <= _HOSTS_FILE_READ_CHUNK:
         try:
             data = _read_hosts_bytes(path, _HOSTS_FILE_READ_CHUNK, strict=True)
         except (OSError, _HostsFileTooLarge) as exc:
@@ -343,10 +411,10 @@ def _parse_and_cache_for_key(
     an everyday ``ssh user@dev-dsk`` from being refused by a worker thread
     this same call started.
 
-    When *key* carries a digest (Windows), the bytes are read once, hashed,
-    and parsed from that same buffer, so the digest names exactly the
-    content the table came from; a digest that differs from *key*'s is
-    ``"changed"``.
+    When *key* carries a digest (a file no larger than one chunk), the
+    bytes are read once, hashed, and parsed from that same buffer, so the
+    digest names exactly the content the table came from; a digest that
+    differs from *key*'s is ``"changed"``.
     """
     try:
         if key[3] is not None:
@@ -377,7 +445,7 @@ def _parse_and_cache_for_key(
 
 def _unverifiable_hosts_file(key: "_HostsKey") -> bool:
     """True for a Windows file over one chunk: no digest, so its content cannot be checked."""
-    return key[3] is None and _hosts_content_digest_enabled()
+    return key[3] is None and _ctime_is_creation_time()
 
 
 def _warm_hosts_file_cache() -> None:
@@ -386,9 +454,9 @@ def _warm_hosts_file_cache() -> None:
     One parse per path per call (``_parse_and_cache_for_key``).  A changed
     key caches nothing; the gate keeps answering pending for a file over the
     in-call cap, and the next pass, or the next gate miss, retries.  An
-    up-to-date table costs a stat and an own-set read (plus, on Windows, a
-    bounded read and hash).  A Windows file over one chunk is skipped: the
-    gate never serves its table.  Best-effort.
+    up-to-date table costs a stat and an own-set read (plus, for a file no
+    larger than one chunk, a bounded read and hash).  A Windows file over
+    one chunk is skipped: the gate never serves its table.  Best-effort.
     """
     for path in _hosts_file_paths():
         try:
@@ -436,8 +504,8 @@ def _hosts_file_verdict(host: str) -> "bool | None":
 
     This is the round-18 attack vector itself — a hosts-file alias for a
     loopback/local address — answered from the table cached for the file's
-    current key.  Per call the gate stats each file (on Windows, also one
-    bounded read and hash of a file no larger than one chunk; a miss adds
+    current key.  Per call the gate stats each file (and for a file no
+    larger than one chunk, one bounded read and hash; a miss adds
     two more, for the parse and its key re-check) and reads the
     own-address set (twice when a remote entry is served: once for the
     key, once to confirm it at return; each read is one lock round-trip
@@ -459,12 +527,13 @@ def _hosts_file_verdict(host: str) -> "bool | None":
     parses a larger file in the call exactly as the warm would, read up to
     ``_HOSTS_FILE_READ_CAP`` and truncated past it.
 
-    A same-size rewrite that restores mtime is a new key: on POSIX through
-    ``st_ctime``, with no extra read; on Windows, where ``st_ctime`` is
-    creation time, through a content digest taken on every call from one
-    read bounded by the chunk size, for a file no larger than one chunk.
-    A Windows file over one chunk cannot be verified without reading past
-    that bound, so every dotless name is pending there (True), with no
+    A same-size rewrite that restores mtime is a new key: for a file no
+    larger than one chunk through a content digest taken on every call
+    from one read bounded by the chunk size, on every platform, since a
+    coarse ctime tick can hide a rewrite; for a larger POSIX file through
+    ``st_ctime`` (see ``_hosts_file_key``).  A Windows file over one chunk
+    cannot be verified without reading past that bound, so every dotless
+    name is pending there (True), with no
     stale window; the refusal note tells the agent to use the full
     hostname or an IP address.  An in-call parse whose FILE changed
     while it ran is also pending; one whose own-address state moved (the
@@ -534,16 +603,19 @@ def _resolved_host_verdict(host: str, *, fail_closed: bool = True) -> bool:
     everyday ``ssh dev-dsk <cmd>`` shape) — and a later call reads the
     published verdict.  A worker that cannot start keeps this call's answer
     and clears the latch so a later call retries.
+
+    Off the event loop, a fail-closed miss first waits for that worker, up to
+    ``_HOST_VERDICT_WAIT_SECS`` in total per check, and answers from what it
+    published.  A loopback answer, a failed lookup, or a worker still running
+    when the wait ends all stay refused.
     """
     with _HOST_VERDICT_LOCK:
         if host in _HOST_VERDICT_CACHE:
             verdict = _HOST_VERDICT_CACHE[host]
-            # round-18: an aged ALLOW is served stale exactly while ONE
-            # revalidation worker runs -- rebinding to loopback is caught at
-            # the next publish, without a recurring first-contact refusal.
+            # An aged verdict is served stale exactly while ONE
+            # revalidation worker runs; the next publish replaces it.
             if (
-                not verdict
-                and host not in _HOST_VERDICT_PENDING
+                host not in _HOST_VERDICT_PENDING
                 and time.monotonic() - _HOST_VERDICT_STAMP.get(host, 0.0) > _HOST_VERDICT_ALLOW_TTL
             ):
                 _HOST_VERDICT_PENDING.add(host)
@@ -556,7 +628,7 @@ def _resolved_host_verdict(host: str, *, fail_closed: bool = True) -> bool:
                     ).start()
                 except Exception:
                     _HOST_VERDICT_PENDING.discard(host)
-            return verdict
+            return False if verdict == "route" else bool(verdict)
         if host not in _HOST_VERDICT_PENDING:
             _HOST_VERDICT_PENDING.add(host)
             try:
@@ -568,7 +640,49 @@ def _resolved_host_verdict(host: str, *, fail_closed: bool = True) -> bool:
                 ).start()
             except Exception:
                 _HOST_VERDICT_PENDING.discard(host)
-    return fail_closed
+        if not fail_closed or host not in _HOST_VERDICT_PENDING:
+            return fail_closed
+    # The lock is released here: the loop check may import, and the waiter
+    # takes it again through the condition.
+    if _event_loop_running():
+        return fail_closed
+    remaining = _host_verdict_wait_left()
+    if remaining <= 0:
+        return fail_closed
+    proof_left = _host_verdict_wait_left(_HOST_ROUTE_PROOF_WAIT_KEY, _HOST_ROUTE_PROOF_WAIT_SECS)
+    with _HOST_VERDICT_SETTLED:
+        _HOST_VERDICT_SETTLED.wait_for(
+            lambda: host not in _HOST_VERDICT_PENDING or host in _HOST_VERDICT_PROVING,
+            remaining,
+        )
+        if host in _HOST_VERDICT_PROVING and proof_left > 0:
+            # "No such name": the route proof decides, so wait for it instead.
+            _HOST_VERDICT_SETTLED.wait_for(lambda: host not in _HOST_VERDICT_PENDING, proof_left)
+        if host in _HOST_VERDICT_PENDING or host not in _HOST_VERDICT_CACHE:
+            return fail_closed
+        verdict = _HOST_VERDICT_CACHE[host]
+    return False if verdict == "route" else bool(verdict)
+
+
+def _host_verdict_wait_left(
+    key: "tuple[str]" = _HOST_VERDICT_WAIT_KEY, budget: "float | None" = None
+) -> float:
+    """Seconds this check may still wait for a lookup; starts its clock on first use.
+
+    One gate call shares one deadline per *key* through its ``_CALL_VIEWS`` memo, so
+    a line naming many new hosts waits *budget* (``_HOST_VERDICT_WAIT_SECS`` by
+    default) at most in all.  A call outside a gate call gets the whole budget.
+    """
+    from .call_views import _CALL_VIEWS  # local: a leaf, kept off this module's import line
+
+    if budget is None:
+        budget = _HOST_VERDICT_WAIT_SECS
+    now = time.monotonic()
+    memo = _CALL_VIEWS.get()
+    if memo is None:
+        return budget
+    deadline = memo.setdefault(key, now + budget)
+    return float(deadline) - now
 
 
 # This machine's own names/addresses, lowered.  Seeded SYNCHRONOUSLY from
@@ -591,6 +705,12 @@ _OWN_HOST_RESOLVE_DONE = False
 
 
 _OWN_HOST_RESOLVE_LOCK = threading.Lock()
+
+
+# Signalled under the lock when the netlink table publishes and when an
+# enrichment worker exits, so an IP-literal check off the event loop can wait
+# for the table (``_netlink_publish_waited``).
+_OWN_HOST_SETTLED = threading.Condition(_OWN_HOST_RESOLVE_LOCK)
 
 
 _OWN_HOST_RESOLVE_NEXT_TRY: float = 0.0
@@ -717,11 +837,12 @@ def _own_interface_addresses() -> "set[str]":
     return out
 
 
-# Whether the netlink RTM_GETADDR layer has published (round-33).  The dump
+# Whether the netlink RTM_GETADDR layer has published.  The dump
 # is a blocking socket read, so it runs in the enrichment WORKER, never the
 # synchronous seed -- and until its addresses land, a non-own IP literal in
 # host position could be an unlisted secondary of this very machine, so
-# ``_host_is_self`` denies those (fail closed).  Off Linux there is no
+# ``_host_is_self`` denies those (fail closed); off the event loop it first
+# waits briefly for the worker's read.  Off Linux there is no
 # netlink layer to wait for, so the window starts closed.
 _NETLINK_ADDRS_PUBLISHED: bool = not (
     sys.platform.startswith("linux") and hasattr(socket, "AF_NETLINK")
@@ -733,10 +854,11 @@ def warm_own_host_names() -> None:
 
     Without it the first IP-literal ssh check of a process is what starts the
     worker, and that check sees the still-unpublished flag in the same instant,
-    so it is always refused.  The worker reads the netlink table before any DNS
-    lookup and publishes it at once.  This only runs the synchronous seed and
-    schedules the worker; the gateway startup hook calls it through
-    ``asyncio.to_thread`` so the seed stays off the event loop.
+    so on the event loop it is always refused (off the loop it waits briefly for
+    the read, ``_netlink_publish_waited``).  The worker reads the netlink table
+    before any DNS lookup and publishes it at once.  This only runs the
+    synchronous seed and schedules the worker; the gateway startup hook calls it
+    through ``asyncio.to_thread`` so the seed stays off the event loop.
     """
     _own_host_names()
 
@@ -754,6 +876,46 @@ def _publish_netlink_addresses(addrs: "set[str]") -> None:
         base = _OWN_HOST_NAMES_CACHE if _OWN_HOST_NAMES_CACHE is not None else _own_host_seed()
         _OWN_HOST_NAMES_CACHE = base | frozenset(a for a in addrs if a)
         _NETLINK_ADDRS_PUBLISHED = True
+        _OWN_HOST_SETTLED.notify_all()
+
+
+def _netlink_publish_waited() -> bool:
+    """Whether the netlink table has published, after waiting for it off the event loop.
+
+    The first IP-literal check of a process is what starts the worker that
+    reads the table, so rather than refuse at once it waits for that read,
+    from the same per-check budget a new name's DNS lookup waits from
+    (``_host_verdict_wait_left``).  On the event loop, with no worker running,
+    or with the budget spent it answers False at once.
+    """
+    if _event_loop_running() or not _OWN_HOST_RESOLVE_IN_FLIGHT:
+        return False
+    remaining = _host_verdict_wait_left()
+    if remaining <= 0:
+        return False
+    with _OWN_HOST_SETTLED:
+        _OWN_HOST_SETTLED.wait_for(
+            lambda: _NETLINK_ADDRS_PUBLISHED or not _OWN_HOST_RESOLVE_IN_FLIGHT, remaining
+        )
+        return _NETLINK_ADDRS_PUBLISHED
+
+
+def _unlisted_ip_is_self(
+    ip: "ipaddress.IPv4Address | ipaddress.IPv6Address", zone: str, published: bool
+) -> bool:
+    """Host position: whether an IP literal the own set did not list is this machine.
+
+    *published* is the flag the caller read BEFORE the own set.  While the table
+    is unread the literal could be an unlisted secondary, so it is refused unless
+    the table lands within the wait; then it is judged as a published check is:
+    the own set, which now holds the table, then the kernel.
+    """
+    if not published:
+        if not _netlink_publish_waited():
+            return True
+        if str(ip).lower() in _own_host_names():
+            return True
+    return _kernel_says_own_address(ip, zone)
 
 
 # Consecutive worker passes whose netlink dump did not complete.  A host
@@ -822,7 +984,7 @@ def _resolve_own_host_names() -> "tuple[frozenset[str], bool]":
     for name in sorted(names):
         try:
             for info in socket.getaddrinfo(name, None):
-                # Drop an IPv6 zone id (round-8): ``getaddrinfo`` can return a
+                # Drop an IPv6 zone id: ``getaddrinfo`` can return a
                 # scoped spelling (``fe80::1%eth0``) for a link-local address,
                 # which would never equal the bare ``fe80::1`` a command names,
                 # so strip it before caching -- the same normalization the
@@ -874,6 +1036,7 @@ def _resolve_own_host_names_into_cache() -> None:
     finally:
         with _OWN_HOST_RESOLVE_LOCK:
             _OWN_HOST_RESOLVE_IN_FLIGHT = False
+            _OWN_HOST_SETTLED.notify_all()
 
 
 def _own_host_names() -> "frozenset[str]":
@@ -914,7 +1077,40 @@ def _own_host_names() -> "frozenset[str]":
         return _OWN_HOST_NAMES_CACHE
 
 
-def _host_is_self(host: str, *, dns_fallback: bool = True) -> bool:
+def _kernel_says_own_address(
+    ip: "ipaddress.IPv4Address | ipaddress.IPv6Address", zone: str = ""
+) -> bool:
+    """True if *ip* is assigned to this machine right now, asked of the kernel.
+
+    The own-address cache refreshes on a timer, so an address gained since (a VPN
+    coming up) is missing from it.  A datagram ``connect`` sends no packet; the
+    source it picks is the destination itself exactly when that is an own address.
+    A named zone is tried on every interface whose name folds to it: the gate
+    lowercases the command line, and interface names are case-sensitive.
+    """
+    family = socket.AF_INET if ip.version == 4 else socket.AF_INET6
+    scopes = [0]
+    try:
+        if zone.isdigit():
+            scopes = [int(zone)]
+        elif zone:
+            folded = zone.lower()
+            scopes = [index for index, name in socket.if_nameindex() if name.lower() == folded]
+    except (OSError, ValueError):
+        return False
+    for scope in scopes:
+        peer = (str(ip), 9) if ip.version == 4 else (str(ip), 9, 0, scope)
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.connect(peer)
+                if ipaddress.ip_address(sock.getsockname()[0].split("%", 1)[0]) == ip:
+                    return True
+        except (OSError, ValueError, OverflowError):
+            continue
+    return False
+
+
+def _host_is_self(host: str, *, dns_fallback: bool = True, match_globs: bool = True) -> bool:
     """True if *host* (already isolated) names this machine.
 
     Checks the hard-coded loopback names, IP-literal forms — bare IPv6
@@ -924,25 +1120,31 @@ def _host_is_self(host: str, *, dns_fallback: bool = True) -> bool:
     end runs only with ``dns_fallback`` (round-17): callers set it for tokens
     in HOST POSITION, so a dotted local FILENAME (``backup.tar.gz`` as an scp
     source) is never refused as an unresolved first-contact hostname.
+    ``match_globs=False`` reads a glob host as no self name at all, for an
+    operand of a verb that was itself a bare glob (see ``_is_ssh_to_self``).
     """
     host = host.rstrip(".")
     if not host:
         return False
     # Strip an IPv6 zone id (``fe80::1%eth0`` -> ``fe80::1``) before any
-    # address compare (round-8): the scope suffix never changes which address
+    # address compare: the scope suffix never changes which address
     # this is, and Python hands back both spellings, so the token and the
     # cached own-address must reduce to the same bare form.  Scoped to
     # IPv6-ish tokens (a ``:`` is present) so an ordinary hostname carrying a
-    # ``%`` is left untouched.
+    # ``%`` is left untouched.  The zone is kept for the kernel probe, which
+    # needs the scope to reach a link-local address.
+    zone = ""
     if ":" in host and "%" in host:
-        host = host.split("%", 1)[0]
+        host, zone = host.split("%", 1)
     if _GLOB_CHARS.intersection(host):
         # A glob operand expands against the filesystem before exec, so a
         # pattern that CAN match a self name is treated as one (see
         # ``_GLOB_CHARS``); a pattern that cannot match any self name is
         # not a self target, and no later layer parses a glob.
+        if not match_globs:
+            return False
         candidates = set(_LOOPBACK_HOST_NAMES) | {"127.0.0.1", "::1"} | _own_host_names()
-        return any(fnmatch.fnmatchcase(cand, host) for cand in candidates)
+        return any(_glob_matches(cand, host) for cand in candidates)
     if host in _LOOPBACK_HOST_NAMES:
         return True
     try:
@@ -961,9 +1163,9 @@ def _host_is_self(host: str, *, dns_fallback: bool = True) -> bool:
         published = _NETLINK_ADDRS_PUBLISHED
         if str(ip).lower() in _own_host_names():
             return True
-        if dns_fallback and not published:
+        if dns_fallback and _unlisted_ip_is_self(ip, zone, published):
             # Same unread-table window as the ``inet_aton`` branch below --
-            # this branch is the one IPv6 literals take (round-33).
+            # this branch is the one IPv6 literals take.
             return True
     except ValueError:
         pass
@@ -975,10 +1177,11 @@ def _host_is_self(host: str, *, dns_fallback: bool = True) -> bool:
         published = _NETLINK_ADDRS_PUBLISHED
         if str(ip4) in _own_host_names():
             return True
-        if dns_fallback and not published:
+        if dns_fallback and _unlisted_ip_is_self(ip4, "", published):
             # The kernel address table is unread; this literal could be an
             # unlisted secondary of this machine.  Deny until the worker
-            # publishes (round-33) -- host position only.
+            # publishes -- host position only.  Published, an address gained
+            # since the last refresh is still asked of the kernel directly.
             return True
     except OSError:
         pass
@@ -987,11 +1190,11 @@ def _host_is_self(host: str, *, dns_fallback: bool = True) -> bool:
     # A hostname that survives every textual layer may still be a DNS alias
     # for a loopback/local address; the off-loop verdict layer classifies
     # it and the decision fails closed until the verdict is published.
-    # Consulted only in host position (round-17, ``dns_fallback``).
+    # Consulted only in host position (``dns_fallback``).
     if dns_fallback and _DNS_CANDIDATE_RE.fullmatch(host) is not None:
         if "." not in host:
-            # round-21: a DOTLESS name is the hosts-file alias class the
-            # round-18 finding named -- and the hosts table answers that
+            # A DOTLESS name is the hosts-file alias class (a
+            # loopback alias in /etc/hosts) -- and the hosts table answers that
             # vector SAME-CALL (a file over one read chunk is pending, i.e.
             # refused, until a background parse for the current key lands).  Absent an entry, answer
             # OPEN while one async worker revalidates through DNS: the

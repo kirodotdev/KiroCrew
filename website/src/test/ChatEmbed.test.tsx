@@ -9,35 +9,25 @@ const mockGet = vi.fn()
 const mockPost = vi.fn()
 
 vi.mock('../app-sdk/index', () => ({
-  useAppApi: () => ({ get: mockGet, post: mockPost }),
+  // The question-card poll is answered here so mockGet counts transcript reads only.
+  useAppApi: () => ({ get: (p: string, ...a: unknown[]) => (p.endsWith('/question') ? Promise.resolve({ pending: [] }) : mockGet(p, ...a)), post: mockPost }),
   useAppInfo: () => ({ name: 'test-app', version: '0', permissions: { api: ['/api/chat'], events: [] } }),
 }))
+
+// The pending row the mocked list hands the embed with each press: its
+// `approval_id` and `mid` are the request the card showed.
+const MOCK_ROW_META = { approval_id: 'appr-1', mid: 'm-appr-1' }
 
 interface MockChatMessageListProps {
   messages: unknown[]
   running: boolean
-  onApprove?: (approvalId: string, decision: string) => void
+  onApprove?: (approvalId: string, decision: string, meta?: Record<string, unknown>) => void
   canTrust?: boolean
   /** The virtualized mount's slots: the embed's empty state renders above the rows. */
   transcript?: { aboveRows?: React.ReactNode }
 }
 
-vi.mock('./ChatMessageList', () => ({
-  default: ({ messages, running, onApprove, canTrust, transcript }: MockChatMessageListProps) => (
-    <div data-testid="chat-message-list" data-count={messages.length} data-running={String(running)}
-      data-can-approve={String(!!onApprove)} data-can-trust={String(!!canTrust)}>
-      {transcript?.aboveRows}
-      {onApprove && (
-        <>
-          <button data-testid="mock-approve" onClick={() => onApprove('appr-1', 'approved')}>approve</button>
-          <button data-testid="mock-trust" onClick={() => onApprove('appr-1', 'trust')}>trust</button>
-        </>
-      )}
-    </div>
-  ),
-}))
-
-// Mock ChatMessageList from the correct path (ChatEmbed imports from ./ChatMessageList)
+// ChatEmbed imports ./ChatMessageList, which is ../app-sdk/ChatMessageList from this folder.
 vi.mock('../app-sdk/ChatMessageList', () => ({
   default: ({ messages, running, onApprove, canTrust, transcript }: MockChatMessageListProps) => (
     <div data-testid="chat-message-list" data-count={messages.length} data-running={String(running)}
@@ -45,8 +35,8 @@ vi.mock('../app-sdk/ChatMessageList', () => ({
       {transcript?.aboveRows}
       {onApprove && (
         <>
-          <button data-testid="mock-approve" onClick={() => onApprove('appr-1', 'approved')}>approve</button>
-          <button data-testid="mock-trust" onClick={() => onApprove('appr-1', 'trust')}>trust</button>
+          <button data-testid="mock-approve" onClick={() => onApprove('appr-1', 'approved', MOCK_ROW_META)}>approve</button>
+          <button data-testid="mock-trust" onClick={() => onApprove('appr-1', 'trust', MOCK_ROW_META)}>trust</button>
         </>
       )}
     </div>
@@ -236,6 +226,8 @@ describe('ChatEmbed', () => {
         message: 'hello world',
         slot: 'slot-1',
         agent: 'test-agent',
+        // The host app, which the gateway records on a conversation this send begins.
+        embed_app: 'test-app',
         // Client-minted correlation id, same convention as ChatPage/ChatPane.
         meta: { sendId: expect.stringMatching(/^s-/) },
       })
@@ -334,8 +326,8 @@ describe('ChatEmbed', () => {
     })
 
     it('caps the auto-grow at composerMaxHeight when a fixed-height host passes one', async () => {
-      // A host that boxes the embed at a fixed height (IncidentChat's 420px
-      // panel) cannot afford the shared 240px cap: a maxed-out draft would take
+      // A host that boxes the embed at a fixed height (an incident chat in a
+      // 420px panel) cannot afford the shared 240px cap: a maxed-out draft would take
       // more than half the box. The prop is forwarded to the draft hook as its
       // cap; the resting size is the element's own CSS floor and is not touched.
       await act(async () => {
@@ -385,7 +377,7 @@ describe('ChatEmbed', () => {
         fireEvent.click(screen.getByLabelText('Send message'))
       })
 
-      expect(onSend).toHaveBeenCalledWith('hi')
+      expect(onSend).toHaveBeenCalledWith('hi', { sendId: expect.any(String) })
       expect(mockPost).not.toHaveBeenCalledWith('/api/chat?ws=1', expect.anything())
     })
 
@@ -744,7 +736,7 @@ describe('ChatEmbed approvals', () => {
     expect(screen.getByTestId('chat-message-list')).toHaveAttribute('data-can-approve', 'true')
   })
 
-  it('POSTs the decision to the slot approval endpoint with the request id', async () => {
+  it('POSTs the decision to the slot approval endpoint with the row\'s native target', async () => {
     await act(async () => {
       renderWithProviders(<ChatEmbed slotKey="slot-1" />)
       await vi.advanceTimersByTimeAsync(0)
@@ -755,7 +747,9 @@ describe('ChatEmbed approvals', () => {
     })
     expect(mockPost).toHaveBeenCalledWith('/api/chat/slots/slot-1/approve', {
       action: 'approved',
+      origin: 'native',
       request_id: 'appr-1',
+      request_mid: 'm-appr-1',
     })
   })
 
@@ -778,7 +772,9 @@ describe('ChatEmbed approvals', () => {
     })
     expect(mockPost).toHaveBeenCalledWith('/api/chat/slots/slot-1/approve', {
       action: 'trust',
+      origin: 'native',
       request_id: 'appr-1',
+      request_mid: 'm-appr-1',
     })
     expect(mockPost).not.toHaveBeenCalledWith(expect.stringContaining('/api/approvals/'), expect.anything())
   })

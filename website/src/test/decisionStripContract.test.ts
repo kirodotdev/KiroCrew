@@ -18,7 +18,6 @@
  * in this file would be a second contract, free to drift from the one the
  * backend author reads.
  */
-import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { describe, it, expect } from 'vitest'
@@ -31,6 +30,7 @@ import {
   readModelRecord,
   readSteerRecord,
 } from '../pages/chat/decisionRecord'
+import { readSource } from './readSource'
 
 const SPEC = join(__dirname, '../../../docs/system-specs/modules/decisions.md')
 const SECTION = "## 8. The decision strip's record and feedback"
@@ -42,7 +42,7 @@ const MEMORY_SECTION = '## 13. Recalled memories (`memory.recall`)'
 
 /** The first fenced JSON block inside *section*. */
 function specFixtureIn(section: string): Record<string, unknown> {
-  const text = readFileSync(SPEC, 'utf-8')
+  const text = readSource(SPEC)
   const start = text.indexOf(section)
   if (start < 0) throw new Error(`${section} is gone from ${SPEC} — the contract moved or was deleted`)
   const fence = /```json\n([\s\S]*?)```/.exec(text.slice(start))
@@ -61,7 +61,7 @@ function specFixture(): Record<string, unknown> {
  * body this client sends is the sentence under the record it sends it about.
  */
 function specFeedbackVocabulary(): string {
-  const text = readFileSync(SPEC, 'utf-8')
+  const text = readSource(SPEC)
   const section = text.indexOf(SECTION)
   if (section < 0) throw new Error(`${SECTION} is gone from ${SPEC} — the contract moved or was deleted`)
   const start = text.indexOf('`POST /api/decisions/feedback`', section)
@@ -250,6 +250,7 @@ describe('the recalled-memory fixture in the decisions spec', () => {
       store: 'default',
       baselineKeys: ['mem-a', 'mem-b', 'mem-c'],
       jevKeys: ['mem-a', 'mem-c'],
+      unaskedKeys: [],
       agree: false,
       p: 0.81,
       charsSaved: 2100,
@@ -263,7 +264,7 @@ describe('the recalled-memory fixture in the decisions spec', () => {
 
   it('names every key the reader needs, so a dropped promise is visible here', () => {
     for (const key of [
-      'turn_id', 'point', 'baseline_keys', 'jev_keys', 'p',
+      'turn_id', 'point', 'baseline_keys', 'jev_keys', 'unasked_keys', 'p',
       'chars_saved', 'candidates', 'message_chars', 'latency_ms', 'error',
     ]) {
       expect(Object.keys(fixture), `the spec fixture no longer carries ${key}`).toContain(key)

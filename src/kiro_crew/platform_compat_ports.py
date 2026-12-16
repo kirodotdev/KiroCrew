@@ -27,6 +27,12 @@ from kiro_crew.platform_compat_trust import trusted_system_bin
 # the tests' caplog scopes key on.
 logger = logging.getLogger("kiro_crew.platform_compat")
 
+#: The kernel serves ``/proc/net/tcp{,6}`` a page per read and resumes each page by
+#: position inside a hash bucket, so a socket closing between two reads can make one
+#: pass skip a live row. A lookup whose pass misses the row reads the table again, up
+#: to this many passes in all.
+_PROC_NET_TCP_PASSES = 3
+
 
 def _normalized_tcp_endpoint(endpoint: tuple[str, int]) -> tuple[str, int]:
     address = ipaddress.ip_address(endpoint[0])
@@ -51,21 +57,26 @@ def _linux_tcp_peer_pid(server: tuple[str, int], client: tuple[str, int]) -> int
         return _normalized_tcp_endpoint((str(ipaddress.ip_address(packed)), int(port, 16)))
 
     inodes: set[str] = set()
-    for table in ("tcp", "tcp6"):
-        try:
-            lines = Path(f"/proc/net/{table}").read_text(encoding="ascii").splitlines()[1:]
-        except FileNotFoundError:
-            continue  # IPv6 can be disabled on the host.
-        for line in lines:
-            fields = line.split()
-            if len(fields) < 10 or fields[3] != "01":
-                continue
+    # One pass can skip a live row (``_PROC_NET_TCP_PASSES``): a pass that finds no
+    # matching row reads the table again.
+    for _pass in range(_PROC_NET_TCP_PASSES):
+        if inodes:
+            break
+        for table in ("tcp", "tcp6"):
             try:
-                if endpoint(fields[1]) == client and endpoint(fields[2]) == server:
-                    if fields[9].isdigit() and int(fields[9]) > 0:
-                        inodes.add(fields[9])
-            except ValueError:
-                continue  # Non-loopback rows cannot identify this caller.
+                lines = Path(f"/proc/net/{table}").read_text(encoding="ascii").splitlines()[1:]
+            except FileNotFoundError:
+                continue  # IPv6 can be disabled on the host.
+            for line in lines:
+                fields = line.split()
+                if len(fields) < 10 or fields[3] != "01":
+                    continue
+                try:
+                    if endpoint(fields[1]) == client and endpoint(fields[2]) == server:
+                        if fields[9].isdigit() and int(fields[9]) > 0:
+                            inodes.add(fields[9])
+                except ValueError:
+                    continue  # Non-loopback rows cannot identify this caller.
     if len(inodes) != 1:
         return None
     target = f"socket:[{next(iter(inodes))}]"
@@ -550,14 +561,30 @@ def probe_port_listeners(
     return listeners, True
 
 
-def _linux_loopback_listener_inodes(port: int, proc_root: Path) -> set[str] | None:
+def _linux_loopback_listener_inodes(
+    port: int, proc_root: Path, *, any_address: bool = False
+) -> set[str] | None:
     """LISTEN socket inodes on *port* that can answer IPv4 loopback.
 
     ``/proc/net/tcp`` stores IPv4 addresses little-endian. ``tcp6`` stores each
     32-bit word little-endian. The browser child is asked to bind 127.0.0.1, but
     wildcard and IPv4-mapped wildcard-compatible rows are included because a
-    successful loopback health probe can reach them too.
+    successful loopback health probe can reach them too. *any_address* keeps
+    every LISTEN socket on *port*, whatever address it is bound to.
     """
+    if proc_root == Path("/proc"):
+        # This process's own table: ask the kernel over netlink, which answers in
+        # a fraction of the ~5 ms a /proc/net/tcp read costs on a busy host. The
+        # same four addresses as the rows below; any failure reads /proc.
+        from kiro_crew import sock_diag
+
+        listeners = sock_diag.listen_sockets(port)
+        if listeners is not None:
+            return {
+                str(inode)
+                for address, inode in listeners
+                if any_address or address in ("0.0.0.0", "127.0.0.1", "::", "::ffff:127.0.0.1")
+            }
     v4_addresses = {"00000000", "0100007F"}
     v6_addresses = {
         "0" * 32,
@@ -580,7 +607,7 @@ def _linux_loopback_listener_inodes(port: int, proc_root: Path) -> set[str] | No
                 bound_port = int(port_hex, 16)
             except (ValueError, IndexError):
                 continue
-            if bound_port == port and address.upper() in accepted_addresses:
+            if bound_port == port and (any_address or address.upper() in accepted_addresses):
                 inode = fields[9]
                 if inode.isdigit() and int(inode) > 0:
                     inodes.add(inode)
@@ -616,8 +643,21 @@ def _windows_loopback_listener_owner_pids(port: int) -> set[int] | None:
     return set(loopback_owner_pids(listeners))
 
 
-def process_owns_loopback_listener(
+def process_owns_port_listener(
     pid: int, port: int, *, proc_root: Path | None = None
+) -> bool | None:
+    """Whether *pid* owns any LISTEN socket on *port*, whatever address it is bound to.
+
+    The per-process form of :func:`find_listening_pids`: same answers as
+    :func:`process_owns_loopback_listener`, without the loopback filter, so a
+    gateway bound to one interface address or to ``::1`` alone still proves it
+    holds its port. Windows answers ``None``.
+    """
+    return process_owns_loopback_listener(pid, port, proc_root=proc_root, any_address=True)
+
+
+def process_owns_loopback_listener(
+    pid: int, port: int, *, proc_root: Path | None = None, any_address: bool = False
 ) -> bool | None:
     """Whether *pid* owns a LISTEN socket that can answer 127.0.0.1:*port*.
 
@@ -630,35 +670,45 @@ def process_owns_loopback_listener(
     with lsof scoped by ``-a -p <pid>``. Windows reads the IPv4 and IPv6 owner-PID
     listener tables in-process with ``GetExtendedTcpTable``; it never needs
     ``netstat`` for this per-process decision.
+
+    *any_address* drops the loopback filter: any LISTEN socket *pid* holds on
+    *port* counts (:func:`process_owns_port_listener`).
     """
     if type(pid) is not int or pid <= 0 or type(port) is not int or not 1 <= port <= 65535:
         return None
     if IS_WINDOWS:
+        if any_address:
+            # shortcut: no any-address owner table on Windows; its only caller,
+            # the gateway port proof, is POSIX-only. Build one if a Windows caller appears.
+            return None
         owners = _windows_loopback_listener_owner_pids(port)
         return None if owners is None else pid in owners
     if IS_LINUX:
         root = proc_root if proc_root is not None else Path("/proc")
-        listener_inodes = _linux_loopback_listener_inodes(port, root)
-        if listener_inodes is None:
-            return None
-        if not listener_inodes:
-            return False
-        try:
-            descriptors = list((root / str(pid) / "fd").iterdir())
-        except OSError:
-            return None
-        readable = 0
-        for descriptor in descriptors:
-            try:
-                target = os.readlink(descriptor)
-            except OSError:
+        # One pass can skip a live row (``_PROC_NET_TCP_PASSES``): a pass that finds no
+        # LISTEN socket *pid* holds reads the table again.
+        for _pass in range(_PROC_NET_TCP_PASSES):
+            listener_inodes = _linux_loopback_listener_inodes(port, root, any_address=any_address)
+            if listener_inodes is None:
+                return None
+            if not listener_inodes:
                 continue
-            readable += 1
-            if target.startswith("socket:[") and target.endswith("]"):
-                if target[8:-1] in listener_inodes:
-                    return True
-        if descriptors and readable == 0:
-            return None
+            try:
+                descriptors = list((root / str(pid) / "fd").iterdir())
+            except OSError:
+                return None
+            readable = 0
+            for descriptor in descriptors:
+                try:
+                    target = os.readlink(descriptor)
+                except OSError:
+                    continue
+                readable += 1
+                if target.startswith("socket:[") and target.endswith("]"):
+                    if target[8:-1] in listener_inodes:
+                        return True
+            if descriptors and readable == 0:
+                return None
         return False
 
     if not IS_POSIX:
@@ -666,6 +716,8 @@ def process_owns_loopback_listener(
     listeners, completed = probe_port_listeners(port, process_pid=pid)
     if not completed:
         return None
+    if any_address:
+        return any(listener.pid == pid for listener in listeners)
     return pid in loopback_owner_pids(listeners)
 
 

@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import session_managers
 from kiro_crew.dashboard.chat_folders import _slot_meta_txn_lock, _unhide_folder, note_folder_filed
 from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
 from kiro_crew.dashboard.chat_utils import _history_key_for, slot_history_key
@@ -24,23 +25,32 @@ from kiro_crew.dashboard.session_control_parts.delivery_containment import (
     _has_channel_mirror,
     _probe_channel_mirror_for_key,
 )
-from kiro_crew.dashboard.session_control_parts.session_status import _bounded_status_title
+from kiro_crew.dashboard.session_control_parts.session_status import (
+    _bounded_status_title,
+    _creation_parent,
+)
 from kiro_crew.dashboard.session_control_parts.session_tree import _slot_tree_parent
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _check_caller_slot_fields,
     _deny_factory,
     _live_target_refusal,
     _not_creator_reason,
+    _not_open_reason,
     _resolve_slot,
     refuse_caller_identity,
     refuse_caller_surface,
 )
 from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
-    MAX_SLOTS_PER_CREATOR,
     _normalize_slot_key,
     _safe_folder_tree,
+    bot_member,
+    count_restored_workers,
+    creator_slot_cap_refusal,
+    note_new_worker,
+    read_worker_execution,
 )
+from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal, holds_conducting_kit
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -267,6 +277,71 @@ def _revived_slot_refusal(slot: "_ChatSlot", caller_slot: "_ChatSlot") -> tuple[
     return None
 
 
+#: The creator a revived slot carries when its transcript names one that the creation
+#: records do not confirm. Non-empty, so the slot stays FENCED (an agent made it), and it
+#: contains ``:``, so no slot key and no caller key can ever equal it.
+UNVERIFIED_CREATOR = "unverified:creator"
+
+
+def reconfirm_restored_creators(state: Any) -> int:
+    """Lift the restore fence from live slots whose creator the crew log now confirms.
+
+    On the loop, no I/O. A restart's restore judges each ``created_by`` claim once,
+    against the session tree as it stands then (``metadata_codec._read_created_by``).
+    When the tree does not hold the creation record yet, the worker is fenced as
+    :data:`UNVERIFIED_CREATOR`, and before this nothing judged it again: the Bot that
+    made it could not list, bind or revive it until the next restart. This re-asks the
+    same question on each tree change, with the same evidence (the crew log's creation
+    records, which no sandboxed process can write), so it widens nothing: a claim the
+    tree does not confirm, or names another creator for, stays fenced.
+
+    Only a slot the restore fenced carries a claim (``_unconfirmed_creator``). A slot
+    whose ``_created_by`` was set some other way since is left alone and loses the
+    claim. A lifted fence also gives the slot the thread-born mark the restore would
+    have given it had the tree held the record then (``members.note_worker_lineage``,
+    from the creator the record names). Returns how many fences were lifted.
+    """
+    # Circular at runtime: ``members`` imports this module.
+    from kiro_crew.members import note_worker_lineage
+
+    lifted = 0
+    for slot in list(getattr(state, "_slots", {}).values()):
+        claimed = str(getattr(slot, "_unconfirmed_creator", "") or "")
+        if not claimed:
+            continue
+        if getattr(slot, "_created_by", "") != UNVERIFIED_CREATOR:
+            slot._unconfirmed_creator = ""
+            continue
+        if _creation_parent(slot.key) != claimed:
+            continue
+        slot._created_by = claimed
+        slot._unconfirmed_creator = ""
+        note_worker_lineage(slot.key, claimed)
+        lifted += 1
+        logger.info(
+            "session %s: creator %s confirmed by the session tree after restore", slot.key, claimed
+        )
+    return lifted
+
+
+#: Rebinds started on a cancelled revive, held so the loop does not drop them.
+_PENDING_REBINDS: "set[asyncio.Task[None]]" = set()
+
+
+def _rebind_in_background(slot: Any, meta: "Mapping[str, Any]") -> None:
+    """Finish the manager rebind of a revive whose request was cancelled after commit."""
+    task = asyncio.get_running_loop().create_task(
+        session_managers.rebind_resumed(slot, str(meta.get("tab_id") or ""))
+    )
+    _PENDING_REBINDS.add(task)
+    task.add_done_callback(_PENDING_REBINDS.discard)
+
+
+#: The archived fence's ``not_creator`` wording; :func:`revive_session` puts the caller's
+#: own (:func:`_not_creator_reason`) in its place.
+_ARCHIVED_NOT_CREATOR = "target session was created by another session"
+
+
 def _archived_target_refusal(
     slot_key: str,
     meta: "Mapping[str, Any]",
@@ -294,6 +369,9 @@ def _archived_target_refusal(
     if str(meta.get("memory_mode") or "persistent") != "persistent":
         return "incognito and temporary sessions are not addressable", "ephemeral_target"
     if meta.get("app"):
+        # Even for an app that lets the owner's chats reach its sessions
+        # (``app_reach``): that opt-in covers reading and sending to a LIVE session.
+        # Reviving puts back a session the app archived and does not track.
         return "app-scoped sessions are not addressable", "app_scoped_target"
     if meta.get("linked_session_key") or meta.get("channel_origin") or linked:
         # Both readings: the metadata line AND the gateway-owned session store,
@@ -306,13 +384,34 @@ def _archived_target_refusal(
         # be republishing to a channel the moment it is reopened. Unknown reads
         # as mirrored, the refusal paths' fail-closed direction.
         return "sessions mirrored to a channel are not addressable", "mirrored_target"
+    fence = _archived_fence_refusal(
+        slot_key, meta, caller_key=caller_key, ownership_fenced=ownership_fenced
+    )
     if str(meta.get("workspace") or "default") != caller_workspace:
-        return "target session belongs to a different workspace", "workspace_mismatch"
+        # One refusal names both walls: a workspace fix cannot clear the fence.
+        reason = "target session belongs to a different workspace"
+        if fence is not None:
+            reason += "; also, " + fence[0]
+        return reason, "workspace_mismatch"
+    return fence
+
+
+def _archived_fence_refusal(
+    slot_key: str, meta: "Mapping[str, Any]", *, caller_key: str, ownership_fenced: bool
+) -> tuple[str, str] | None:
+    """The ownership-fence half of :func:`_archived_target_refusal`, or None."""
     if ownership_fenced:
+        if session_managers.recorded_manager(slot_key, str(meta.get("tab_id") or "")) == (
+            caller_key
+        ):
+            # The session was handed to the caller. The managers record is gateway-
+            # written under the fenced crew-log root, so it needs no corroboration,
+            # and it is the record the send fence reads for the live session.
+            return None
         if str(meta.get("created_by") or "") != caller_key:
-            return "target session was created by another session", "not_creator"
-        # The metadata line is a file an agent's file tools can edit
-        # (``chat_persistence`` says so where it restores ``created_by``), so for a
+            return _ARCHIVED_NOT_CREATOR, "not_creator"
+        # The metadata line is a file a sandboxed shell can write
+        # (``metadata_codec._read_created_by`` says so where it restores it), so for a
         # FENCED caller the claim above is only a claim: a caller that rewrote
         # ``created_by`` in an archived transcript would otherwise revive a session
         # it never made and then hold it. The ownership is therefore corroborated
@@ -324,8 +423,7 @@ def _archived_target_refusal(
         # unverifiable ownership is refused, not assumed. A caller that is NOT
         # fenced (the person's own tab) is not gated on ownership at all, so the
         # human recovery this tool exists for is unaffected.
-        tree_known, lineage_parent, _ = _slot_tree_parent(slot_key)
-        if not tree_known or lineage_parent != caller_key:
+        if _creation_parent(slot_key) != caller_key:
             return (
                 "archived session ownership could not be verified from gateway records "
                 "(a fenced caller needs the crew log's session-tree lineage, which is "
@@ -427,13 +525,20 @@ async def revive_session(
         def _store_free() -> "_ChatSlot":
             live = state.get_slot(live_key)
             if live is None:
-                raise deny(f"no open session matches {target!r}", "target_not_found", status=404)
+                raise deny(_not_open_reason(target), "target_not_found", status=404)
             if live.key == caller_key:
                 raise deny("a session cannot control itself", "self_target")
             live_caller = _check_caller_slot_fields(state, caller_key, deny)
+            fenced_out = ownership_fenced and _created_by_other(live, caller_key)
             if (refusal := _revived_slot_refusal(live, live_caller)) is not None:
-                raise deny(refusal[0], refusal[1])
-            if ownership_fenced and _created_by_other(live, caller_key):
+                reason, code = refusal
+                if fenced_out and code == "workspace_mismatch":
+                    # As authorize_target: a workspace fix cannot clear the fence.
+                    reason += "; also, " + _not_creator_reason(
+                        state, caller_key, live_caller, caller_fenced
+                    )
+                raise deny(reason, code)
+            if fenced_out:
                 raise deny(
                     _not_creator_reason(state, caller_key, live_caller, caller_fenced),
                     "not_creator",
@@ -472,8 +577,12 @@ async def revive_session(
     )
     if refusal is not None:
         reason, code = refusal
-        if code == "not_creator":
-            reason = _not_creator_reason(state, caller_key, caller_slot, caller_fenced)
+        if _ARCHIVED_NOT_CREATOR in reason:
+            # The caller's own wording, whether the fence refuses alone or after the workspace.
+            reason = reason.replace(
+                _ARCHIVED_NOT_CREATOR,
+                _not_creator_reason(state, caller_key, caller_slot, caller_fenced),
+            )
         raise deny(reason, code)
 
     if folder_id:
@@ -483,6 +592,22 @@ async def revive_session(
 
         if not await state.read_folders(_exists):
             raise deny("folder not found", "folder_not_found", status=400)
+        # A mate's home takes sessions only from that mate, as in `create_session`,
+        # and a session archived in one leaves it only by that mate.
+        from kiro_crew.dashboard.mate_folders import (
+            MateHomeLockedError,
+            refuse_foreign_home_filing,
+        )
+
+        try:
+            await refuse_foreign_home_filing(
+                state,
+                slot_history_key(caller_slot),
+                folder_id,
+                _bounded_folder_id(meta.get("folder_id")),
+            )
+        except MateHomeLockedError:
+            raise deny("this folder belongs to a Bot", "mate_home_locked", status=403) from None
 
     # A revive materialises the same resource a create does -- a live slot with
     # a hydrated transcript -- so it spends the same budgets: the per-caller
@@ -492,18 +617,16 @@ async def revive_session(
             "too many sessions opened recently; retry shortly", "create_rate_limited", status=429
         )
     if state.live_slot_count() >= MAX_LIVE_SLOTS:
-        raise deny(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", status=429)
-    if state.creator_slot_count(caller_key) >= MAX_SLOTS_PER_CREATOR:
-        raise deny(
-            f"per-caller slot cap reached ({MAX_SLOTS_PER_CREATOR})",
-            "creator_slot_cap_reached",
-            status=429,
-        )
+        raise deny(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", status=409)
+    if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
+        raise deny(cap_reason, "creator_slot_cap_reached", status=409)
 
     def _plain(reason: str, code: str, status: int = 403) -> SessionControlError:
         # A non-auditing denier for the hook: its refusal is audited ONCE, by the
         # ``deny`` that raises it after the resume returns.
         return SessionControlError(reason, status=status, code=code)
+
+    revived_execution: list[Any] = [None]
 
     async def _containment(built: "_ChatSlot") -> ResumeRefusal | None:
         # The LAST gate, on the slot the resume hydrated and before it is
@@ -533,6 +656,11 @@ async def revive_session(
             return ResumeRefusal(
                 "sessions mirrored to a channel are not addressable", "mirrored_target", 403
             )
+        # A revived session that runs as a Bot takes a seat under its `max_workers`:
+        # its saved record is read here, and the seat is checked in `_final_check`.
+        revived_execution[0] = await asyncio.to_thread(read_worker_execution, history_key)
+        if bot_member(revived_execution[0]):
+            await count_restored_workers(state)
         claimed_creator = str(meta.get("created_by") or "")
         if not getattr(built, "_created_by", "") and claimed_creator:
             # Creator attribution restored the way a restart's rehydrate restores
@@ -550,9 +678,20 @@ async def revive_session(
             # matches no caller. Attribution ONLY -- ``_lineage_minted`` stays
             # False, and the reviver is never written here: reviving is not
             # creating.
-            tree_known, lineage_parent, _ = _slot_tree_parent(slot_key)
-            if tree_known and lineage_parent == claimed_creator:
+            # From the CREATION records, never the sidebar parent a handoff moves. A
+            # claim they do not confirm keeps the slot fenced under a creator no
+            # caller matches, rather than blank, which would read as a person's tab.
+            if _creation_parent(slot_key) == claimed_creator:
                 built._created_by = claimed_creator
+            else:
+                built._created_by = UNVERIFIED_CREATOR
+        # The thread-born mark from the same verified creator a restart reads it
+        # from (``metadata_codec._read_created_by``), so a worker the Bot's thread
+        # opened is thread-born again after a revive whether or not the gateway
+        # restarted since it was archived; an unverified claim marks nothing.
+        from kiro_crew.members import note_worker_lineage
+
+        note_worker_lineage(built.key, str(getattr(built, "_created_by", "") or ""))
         # Charge the reviver for this slot under the per-caller cap (see
         # ``creator_slot_count``) without touching its ownership. Set before the
         # ceilings are read so the count includes this slot once published.
@@ -564,13 +703,9 @@ async def revive_session(
         # walks the table only, so the built slot is not in it and the compare
         # is inclusive.
         if state.live_slot_count() > MAX_LIVE_SLOTS:
-            return ResumeRefusal(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", 429)
-        if state.creator_slot_count(caller_key) >= MAX_SLOTS_PER_CREATOR:
-            return ResumeRefusal(
-                f"per-caller slot cap reached ({MAX_SLOTS_PER_CREATOR})",
-                "creator_slot_cap_reached",
-                429,
-            )
+            return ResumeRefusal(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", 409)
+        if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
+            return ResumeRefusal(cap_reason, "creator_slot_cap_reached", 409)
         return None
 
     def _final_check(built: "_ChatSlot") -> ResumeRefusal | None:
@@ -587,13 +722,27 @@ async def revive_session(
         if refusal is not None:
             return ResumeRefusal(refusal[0], refusal[1], 403)
         if state.live_slot_count() > MAX_LIVE_SLOTS:
-            return ResumeRefusal(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", 429)
-        if state.creator_slot_count(caller_key) >= MAX_SLOTS_PER_CREATOR:
-            return ResumeRefusal(
-                f"per-caller slot cap reached ({MAX_SLOTS_PER_CREATOR})",
-                "creator_slot_cap_reached",
-                429,
-            )
+            return ResumeRefusal(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", 409)
+        if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
+            return ResumeRefusal(cap_reason, "creator_slot_cap_reached", 409)
+        # A conducting worker that revives keeps the bound its own start gave it.
+        caller_conducts = holds_conducting_kit(state, live_caller)
+        worker_reason = effective_worker_cap_refusal(state, revived_execution[0], caller_conducts)
+        if worker_reason is not None:
+            return ResumeRefusal(worker_reason, "bot_worker_cap_reached", 409)
+        note_new_worker(built.key, revived_execution[0])
+        from kiro_crew.dashboard.approval_inheritance import (
+            inherit_posture,
+            is_profile_worker,
+        )
+
+        if built._created_by == caller_key and not is_profile_worker(built):
+            # Its verified creator brought it back: it takes the creator's posture
+            # as it is now, as session_create hands it at birth, and follows the
+            # creator's later mode changes (``approval_inheritance``). A crewmate's
+            # own worker is left to its Profile, which its first turn seeds
+            # (``crewmate_approval.seed_for_turn``), as create leaves it.
+            inherit_posture(built, live_caller)
         return None
 
     outcome = await resume_slot_from_history(
@@ -603,6 +752,7 @@ async def revive_session(
         caller_label=f"session:{caller_key}",
         containment=_containment,
         final_check=_final_check,
+        rebind_manager=False,
     )
     if outcome.refusal is not None:
         raise deny(outcome.refusal.error, outcome.refusal.code, status=outcome.refusal.status)
@@ -668,7 +818,11 @@ async def revive_session(
 
                     def _roll_back() -> None:
                         if slot.folder_id == folder_id:
-                            slot.folder_id = previous
+                            # `previous` can be deleted inside the awaits below:
+                            # never put the session back into a folder that is gone.
+                            slot.folder_id = (
+                                previous if any(f["id"] == previous for f in state._folders) else ""
+                            )
                             slot._folder_changed = previous_changed
 
                     try:
@@ -713,10 +867,13 @@ async def revive_session(
                         raise
         except BaseException:
             _audit_allowed(False)
+            _rebind_in_background(slot, meta)
             raise
         state.push_slots_update()
 
     _audit_allowed(filed)
+    # After the audit: the revive is committed, and its allowed row is owed first.
+    await asyncio.shield(session_managers.rebind_resumed(slot, str(meta.get("tab_id") or "")))
     return {
         "ok": True,
         "target": slot.key,
@@ -980,3 +1137,54 @@ def _bounded_folder_id(value: object) -> str:
     """A persisted folder id, or ``""`` when it is longer than any real one."""
     text = str(value or "")
     return text if len(text) <= MAX_HISTORY_FOLDER_ID_CHARS else ""
+
+
+async def revive_own_archived_worker(
+    state: "DashboardState",
+    caller_session_key: str,
+    target: str,
+    *,
+    caller_fenced: bool | None = None,
+) -> str:
+    """*target*, or the live key of the archived worker it names, revived for its crewmate.
+
+    Only for a caller whose attested record is a crewmate's conductor
+    (``mate_worker.is_conductor_execution``) naming a session that is not open.
+    The revive is :func:`revive_session`, whose ownership fence
+    admits a fenced caller only for a session it created AND whose gateway-written
+    lineage names it as parent, so transcript metadata alone revives nothing.
+    *caller_fenced* is the fence the request was admitted under, forwarded so the
+    revive cannot recompute a looser one from config that moved since. Any
+    refusal, and every other caller, keeps *target* as given, so the send answers
+    ``target_not_found`` exactly as before.
+    """
+    from kiro_crew.dashboard.session_control_parts.target_authorization import _resolve_slot
+    from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.mate_worker import is_conductor_execution
+
+    try:
+        if _resolve_slot(state, target) is not None:
+            return target
+    except Exception:  # noqa: BLE001 - an unresolvable target keeps its own answer
+        return target
+
+    def _caller_is_conductor() -> bool:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        execution = read_session_execution(caller_session_key)
+        return is_conductor_execution(execution, KiroCrewConfig.load())
+
+    try:
+        is_conductor = await asyncio.to_thread(_caller_is_conductor)
+    except Exception:  # noqa: BLE001 - an unreadable caller record revives nothing
+        return target
+    if not is_conductor:
+        return target
+    try:
+        revived = await revive_session(
+            state, caller_session_key=caller_session_key, target=target, caller_fenced=caller_fenced
+        )
+    except SessionControlError as exc:
+        logger.info("own-worker revive declined for %r: %s", target, exc.code)
+        return target
+    return str(revived.get("target") or target)

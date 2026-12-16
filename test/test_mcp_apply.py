@@ -44,9 +44,7 @@ def _make_request(body: dict) -> MagicMock:
     return owner_claims(request)
 
 
-# ---------------------------------------------------------------------------
 # Scope helpers: _set_kirocrew_entry, _set_scope_entry, _remove_kirocrew_entry
-# ---------------------------------------------------------------------------
 
 
 class TestSetKirocrewEntry:
@@ -146,9 +144,37 @@ class TestSetScopeEntry:
         assert not kpath.exists()
 
 
-# ---------------------------------------------------------------------------
+# A hand-edited mcp.json saved in a legacy code page (Notepad "ANSI", any
+# latin-1 editor): one accented character is not valid UTF-8.
+_LATIN1_MCP_JSON = '{"mcpServers": {"x": {"command": "caf\xe9"}}}'.encode("latin-1")
+
+
+class TestLoadJsonOrEmptyUndecodable:
+    def test_non_utf8_file_reads_as_empty(self, tmp_path):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        path = tmp_path / "mcp.json"
+        path.write_bytes(_LATIN1_MCP_JSON)
+        try:
+            data = mcp_mod._load_json_or_empty(path)
+        except UnicodeDecodeError as exc:
+            pytest.fail(f"an undecodable config escaped the helper: {exc!r}")
+        assert data == {}
+
+    def test_write_to_non_utf8_file_leaves_it_untouched(self, tmp_path, monkeypatch):
+        """A writer must not replace an undecodable store with just the new
+        entry: the toggle's read refuses it as corrupt, and the user's bytes
+        stay."""
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        path = tmp_path / "mcp.json"
+        path.write_bytes(_LATIN1_MCP_JSON)
+        monkeypatch.setattr(mcp_mod, "_KIROCREW_MCP_JSON", path)
+        assert mcp_mod._set_kirocrew_entry("srv", enabled=True, spec={"command": "c"}) == "corrupt"
+        assert path.read_bytes() == _LATIN1_MCP_JSON
+
+
 # api_mcp_apply: preservation rule + batched writes
-# ---------------------------------------------------------------------------
 
 
 class TestApplyEndpoint:
@@ -589,12 +615,60 @@ class TestApplyEndpoint:
         assert body["applied"] == 1
         assert body["rebuild"] == {"ok": False, "error": AGENT_SPEC_NOT_REWRITTEN}
 
+    @pytest.mark.asyncio
+    async def test_a_composition_refused_rebuild_names_governance(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """The host's enterprise setup could not be built: the save stays answered, and
+        the reason names governance instead of echoing the exception text."""
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+        from kiro_crew.platform import PlatformCompositionError
 
-# ---------------------------------------------------------------------------
+        def _refused():
+            raise PlatformCompositionError("companion missing")
+
+        monkeypatch.setattr(mcp_mod, "_KIROCREW_MCP_JSON", tmp_path / "mc.json")
+        monkeypatch.setattr(mcp_mod, "_GLOBAL_MCP_JSON", tmp_path / "kiro.json")
+        monkeypatch.setattr(mcp_mod, "_extra_mcp_scopes", lambda: [])
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.handlers.mcp.rebuild_agent_config_reporting", _refused
+        )
+
+        class _NoLock:
+            async def __aenter__(self):
+                pass
+
+            async def __aexit__(self, *a):
+                pass
+
+        monkeypatch.setattr(mcp_mod, "_get_mcp_lock", lambda: _NoLock())
+        monkeypatch.setattr(mcp_mod, "_find_server_spec_anywhere", lambda n: {"command": "x"})
+
+        caplog.set_level("ERROR", logger="kiro_crew.dashboard.handlers.mcp")
+        request = _make_request({"changes": [{"name": "a", "kirocrew": True}]})
+        response = await mcp_mod.api_mcp_apply(request)
+        body = json.loads(response.body)
+        assert response.status == 200
+        assert body["applied"] == 1
+        assert body["rebuild"] == {
+            "ok": False,
+            "error": (
+                "saved, but the agent spec was not rewritten: this host's enterprise setup "
+                "could not be built (governance); see the gateway log"
+            ),
+        }
+        errors = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.dashboard.handlers.mcp" and r.levelname == "ERROR"
+        ]
+        assert len(errors) == 1
+        assert "governance" in errors[0].getMessage()
+
+
 # Name validation: malicious / malformed server names are rejected before any
 # scope mutation or subprocess call.  These lock the _is_valid_mcp_name
 # contract in so a future regex change can't silently weaken it.
-# ---------------------------------------------------------------------------
 
 
 class TestHostileNameRejection:
@@ -728,12 +802,10 @@ class TestHostileNameRejection:
         assert "legit-tool" in actions["tools"]
 
 
-# ---------------------------------------------------------------------------
 # _is_valid_mcp_name — the allowlist contract, tested directly.  App-provided
 # servers are keyed ``<app>:<server>`` (enumerated from ~/.kiro/agents/*.json),
 # so the charset must admit a NON-LEADING colon; the leading-char class and the
 # separate ``..`` traversal check must stay intact.
-# ---------------------------------------------------------------------------
 
 
 class TestMcpNameValidator:
@@ -814,10 +886,8 @@ class TestApplyAcceptsAppProvidedName:
         assert "kirocrew" in result["actions"]
 
 
-# ---------------------------------------------------------------------------
 # api_mcp_gateway_set_stub — the endpoint the Pool toggle calls.  App-provided
 # names must clear its gate; a leading colon must still 400.
-# ---------------------------------------------------------------------------
 
 
 def _make_stub_request(body: dict) -> MagicMock:
@@ -826,10 +896,12 @@ def _make_stub_request(body: dict) -> MagicMock:
     ``state`` carries no ``_mcp_gateway_apply_stub`` so the handler persists the
     allowlist without attempting an in-process pool re-apply.
     """
+    from handlers_mcp_coverage_helpers import _with_cwd_answer
+
     state = SimpleNamespace(_mcp_gateway_apply_stub=None)
     request = MagicMock(spec=web.Request)
     request.app = {"state": state}
-    attach_body(request, body)
+    attach_body(request, _with_cwd_answer(body))
     # ``POST /api/mcp-gateway/servers/stub`` is owner-gated
     # (``handlers._shared.require_owner_dashboard_request``). ``state`` declares no
     # ``owner_id``, which the predicate reads as the standalone-local shape, so the
@@ -914,9 +986,7 @@ class TestSetStubNameGate:
         assert _resolve_stub_servers(written) == ["auto-improvement:auto-improvement"]
 
 
-# ---------------------------------------------------------------------------
 # api_mcp_global_scopes — the extra_mcp_scopes() seam surfaced to the UI
-# ---------------------------------------------------------------------------
 
 
 class TestGlobalScopesEndpoint:

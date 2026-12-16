@@ -12,8 +12,11 @@ from __future__ import annotations
 from kiro_crew.sandbox_leaves import (
     _AUTH_STORE_STAGING_LEAF,
     _LIVE_TARGET_STAGING_LEAF,
+    _MD_NOTEBOOK_RETIRED_STATE_LEAVES,
     _MD_NOTEBOOK_STAGING_LEAF,
     _MD_NOTEBOOK_STATE_LEAVES,
+    _SECRET_REQUEST_POLICY_LEAF,
+    _UPDATE_STAGING_LEAF,
     MD_NOTEBOOK_APP_NAME,
 )
 
@@ -31,17 +34,30 @@ from kiro_crew.sandbox_leaves import (
 #:    * ``memory_stores`` — an empty root declares or provisions no store. The
 #:      gateway can later create named stores inside the directory bind; no
 #:      database, member configuration or Global V1 path is created here;
-#:    * ``playwright-cli`` — an empty dir means the launcher is absent,
+#:    * ``browser-harness`` — an empty dir means the engine is not installed,
 #:      exactly as a missing dir does; its directory bind shows a later gateway
 #:      install while withholding every agent-side write;
+#:    * ``computer-use`` — an empty dir means the desktop driver is not installed
+#:      and setup has no progress, exactly as a missing dir does;
 #:    * ``computer_use.json`` — ``computer_use.enable_state.load_state`` reads ``{}``
 #:      as DISABLED, which is what an absent keystone means;
 #:    * ``oauth_endpoints.json`` — ``security._validate_operator_oauth_entries``
 #:      extends trust by nothing for ``{}``;
 #:    * ``aws_service_consent.json`` — ``aws_consent._read_all`` returns ``{}`` for
 #:      both absent and empty, so every service stays unconfirmed;
+#:    * ``denied_commands.json`` — ``hooks.load_denied_commands_state`` returns ``{}``
+#:      for both, so no built-in rule is turned on and only the floors and pins
+#:      apply, the shipped default (criterion 2 is argued at its entry);
 #:    * ``decisions_consent.json`` — ``decisions.consent.load_state`` reads ``{}``
 #:      as NOT CONSENTED, which is what an absent keystone means;
+#:    * ``memory_provider_consent.json`` — ``memory_provider.consent.read_grants``
+#:      reads ``{}`` as no grant, so every remote provider still asks for consent;
+#:    * ``memory_provider_migrations`` — an empty directory holds no move job, so
+#:      there is nothing to resume or roll back;
+#:    * ``memory_provider_bench`` — an empty directory holds no run or eval set, so
+#:      there is nothing to resume or clean up;
+#:    * ``shared_crew_preview.json`` — ``shared_crew.preview.read_stored`` reads
+#:      ``{}`` as OFF, which is what an absent keystone means;
 #:    * ``settings_seeds.json`` — ``acp.seed_provenance._load`` finds no ``seeds``
 #:      mapping in ``{}`` and returns having recorded nothing, so every settings
 #:      path reads as unowned. Identical to absent, and the leaf that most needs
@@ -50,23 +66,23 @@ from kiro_crew.sandbox_leaves import (
 #:      the absent-and-therefore-writable name this list exists to close.
 #:
 #: 2. A STALE read of that empty document must fail toward refusal. The seal is a
-#:    bind mount, which pins the INODE for the sandbox's lifetime, while every
-#:    dashboard writer publishes through ``atomic_write`` (temp + rename), i.e. a NEW
-#:    inode. So a sandboxed reader keeps seeing the empty document even after the
-#:    operator writes the real one. For the three JSON files above that freezes them at
-#:    "disabled" / "no consent" / "no extra endpoints" — narrower than the truth, and
-#:    for ``settings_seeds.json`` at "Crew owns no settings file", so the writer takes
+#:    bind mount of the pre-created inode, so until a host save changes what the name
+#:    holds a sandboxed reader sees the empty document: "disabled" / "no consent" /
+#:    "no extra endpoints" for the JSON files above — narrower than the truth — and
+#:    for ``settings_seeds.json`` "Crew owns no settings file", so the writer takes
 #:    its leave-it-alone branch: the seed is not refreshed, and nothing is overwritten
-#:    or unlinked. The empty ``profiles`` dir is exempt from the concern entirely: a
-#:    directory bind shows live contents, so a profile added later is visible.
+#:    or unlinked. A writer that rewrites in place (``atomic_write.rewrite_in_place``:
+#:    ``decisions_consent.json``, ``shared_crew_preview.json``,
+#:    ``credential_redaction.json``, ``mcp_body_fields.json``,
+#:    ``ssh_auth_sock_consent.json``) keeps the inode, so its reader then sees the
+#:    owner's record under the seal; one that publishes by rename detaches the seal
+#:    in a running sandbox until it respawns (the ``config.json`` residual in
+#:    ``security.md``). The empty ``profiles`` dir is exempt from the concern
+#:    entirely: a directory bind shows live contents, so a profile added later is
+#:    visible.
 #:
-#: DELIBERATELY EXCLUDED, and each for a different one of those two reasons:
+#: DELIBERATELY EXCLUDED:
 #:
-#:   * ``denied_commands.json`` — clears (1) but fails (2), which is the direction
-#:     that matters: in-sandbox ``mcp_cron`` reads it to decide whether a command is
-#:     denied, so a pinned ``{}`` would report "nothing is denied" for the rest of the
-#:     sandbox's life even after the operator denies a command. Sealing it would trade
-#:     an agent-authored deny list for a stale one, so it keeps the pre-existing gap;
 #:   * ``security_policy.json`` — fails (1). ``governance.load_security_policy`` reads
 #:     the file whenever it exists and fails CLOSED on a parse or version mismatch, so
 #:     a ``{}`` stub raises ``PlatformCompositionError`` out of a function that runs at
@@ -82,11 +98,24 @@ from kiro_crew.sandbox_leaves import (
 #: name), and ``_CREW_HIDDEN_LEAVES`` has no reader to prove an empty document is
 #: absent-equivalent, so each leaf needs its own argument.
 _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
+    # The app-agent launch directory. Absent, the seal is skipped and a sandbox could
+    # create it and plant the spec a launch copy's kiro-cli would read; its only
+    # writer (``launch_process_cwd``) accepts the existing empty 0700 directory.
+    "app-agent-launch",
     # Empty roots confer no run authority; directory mounts expose later
     # gateway records without letting a sandbox create the missing root.
     "subagents",
     "member-memory-bindings",
+    # Absent, a sandbox could create the directory and write the identity records the
+    # gateway's session check reads.
+    "session-tokens",
     "memory_stores",
+    # Memory move jobs and ledgers: absent, a sandbox could create the directory and
+    # seed a ledger that a rollback would then delete from.
+    "memory_provider_migrations",
+    # Benchmark runs and ledgers: absent, a sandbox could create the directory and seed
+    # a ledger whose stores a cleanup would then reset.
+    "memory_provider_bench",
     "profiles",
     # The crew webview template directory. A fence only fences an EXISTING path:
     # the Linux launcher skips the read-only mount for an absent target, so on a
@@ -96,8 +125,22 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # read-only listing above exists to deny, so without this entry that listing
     # protects only hosts that happen to have the directory already.
     "panel-templates",
-    "playwright-cli",
-    # The KAS engine bundle root, for the ``playwright-cli`` reason: on an install
+    # The Browser Harness prefix: until the owner presses Install in Settings the
+    # directory is absent, the seal is skipped, and the name is one an agent could
+    # create and fill with an interpreter the gateway later executes. An empty
+    # directory reads as "not installed" to ``browser_harness.install.install_state``
+    # exactly as an absent one does.
+    "browser-harness",
+    # The optional channel SDK root, for the ``browser-harness`` reason: absent until
+    # the owner presses Install, and an absent target is a name the agent may create
+    # and fill with code the gateway later imports. Empty reads as "not installed".
+    "extras",
+    # The computer-use driver runtime, for the ``browser-harness`` reason: absent until
+    # the owner installs the driver, and an empty directory reads as "not installed"
+    # (``driver_runtime.install.install_state``) with no setup progress, exactly as an
+    # absent one does.
+    "computer-use",
+    # The KAS engine bundle root, for the ``browser-harness`` reason: on an install
     # that has never run ``kirocrew kas install`` the directory is absent, and an
     # absent target is a seal skipped and a name the agent may create.
     "engines",
@@ -118,17 +161,59 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # its first download, which is the window a sandboxed shell would use to swap
     # the bytes the loaders verify.
     "models",
+    # The own-``kirocrew`` link directory, on the same argument: an empty directory
+    # is a PATH entry with nothing in it, exactly as an absent one, and the bind is
+    # live, so the link the gateway writes at start is seen. Without this entry the
+    # seal skips the directory until that first write, and a sandboxed shell could
+    # create it and plant the ``kirocrew`` every later PATH lookup finds first.
+    "kirocrew-bin",
+    # The cron store directory. An empty directory reads as a store with no jobs,
+    # exactly as an absent one, and the bind is live, so every save the gateway
+    # makes is seen. Without pre-creation a sandbox could create the name and put
+    # a job in it before the gateway's first save.
+    "cron-store",
     # The redaction allow-list, on the same argument: no file means no host
     # allowed, which is what an empty directory means too, and the bind is live.
     "redaction-allow",
+    # Host-exec authorization grants (``apps/host_exec_grants.py``). Absent until the
+    # first host-exec app is enabled, so without pre-creation the read-only seal is
+    # skipped on every install that has not enabled one -- and a sandboxed shell could
+    # then create the directory and plant its own grant marker, which the pod gate
+    # reads as authorization to run code outside the sandbox. An empty directory reads
+    # as "no app granted", exactly as an absent one does, and the bind is live so a
+    # grant the gateway writes later is seen. Pre-created here as a mount point so it
+    # cannot be renamed around either.
+    "host-exec-grants",
+    # Worktree leftover receipts (``dashboard/handlers/worktree_leftovers``): absent
+    # until a create fails with a held file, so without pre-creation a sandboxed
+    # shell could create the directory and plant a receipt the next create reads
+    # as authorization to delete the directory at the derived path. An empty
+    # directory reads as "no leftover", exactly as an absent one does.
+    "worktree-leftovers",
     # Pi's gate launcher and sealed extension. Materialised here rather than only by
     # the adapter so the directory is a read-only mountpoint before ANY sandbox starts,
     # including the first pi spawn on a fresh install.
     "pi-gate",
+    # KAS MCP launch snapshots: the launcher reads a snapshot by name and refuses a
+    # missing one, so an empty directory means what an absent one does, and the
+    # bind is live, so a snapshot the gateway writes later is seen.
+    "kas-mcp-launch",
+    # Connection bridge snapshots, for the same reasons.
+    "crew-oauth-bridge",
+    # The AWS hand-out helper: an empty directory means no helper, which a session
+    # reads as "no hand-out", and the bind is live, so the helper the gateway writes
+    # at the first wired spawn is seen.
+    "aws-handout",
     # Empty directories are absent-equivalent to the approval and resolution readers.
     # Pre-creation gives Linux concrete bind targets on a fresh install.
     "mcp-launch-approvals",
     "mcp/resolved",
+    # The per-template MCP additions record, on the same argument: an absent record
+    # reads as no additions, so an empty directory is the same answer, and the bind
+    # is live, so the gateway's first write is seen. Without this entry the seal
+    # skips the directory until that write, which is the window a sandboxed shell
+    # would use to plant a record the next rebuild merges.
+    "template-mcp-additions",
     # The skill projection's side files, on the ``profiles`` argument. (1) Every reader
     # resolves a record, a lease or the ledger by name under it and treats a missing
     # one as absent, so an empty directory is no record, no lease and no ledger,
@@ -137,6 +222,25 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # directory on every install until that first spawn, which is the window a
     # sandboxed shell would use to plant the record a later resume resolves through.
     "skill-projection",
+    # The settings-seed provenance directory, on the ``profiles`` argument. (1) Its
+    # reader (``acp.seed_provenance._read_disk_seeds``) reads a missing sidecar file
+    # as no records, exactly as it reads an absent directory. (2) The bind is live,
+    # so every later seed write is seen.
+    # Without this entry the seal skips the directory until the first seed, and the
+    # name is one an agent could create to forge the record.
+    "seed-provenance",
+    # The gateway's config publication record (``config.write_provenance``), on the
+    # ``profiles`` argument. (1) Its reader, the launcher's pin, reads a missing record
+    # as vouching for nothing, exactly as it reads an absent directory: the refusal the
+    # pin always made. (2) The bind is live, so every later config save's record is seen.
+    # Without this entry the name is one an agent could create to forge the record that
+    # lets a changed config.json pass the pin.
+    "config-provenance",
+    # The app checkout root. An empty directory is "no app installed", exactly as an
+    # absent one, and the bind is live, so a checkout the installer adds later is seen.
+    # Without this entry the seal skips the directory on every install that has not
+    # installed an app yet, and a sandboxed shell could create it and plant a checkout.
+    "app-sources",
 )
 #: Read-only directory leaves whose NAME must remain the mounted name. A resolving
 #: symlink is unsafe here: the mount follows its target and leaves the lexical name
@@ -145,17 +249,32 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
 #: its target was sealed instead of the leaf. Every seal here is the load-bearing
 #: half of a control, so none may be satisfied by a link the governed party planted.
 _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
-    "playwright-cli",
+    "app-agent-launch",
+    "browser-harness",
+    "extras",
+    "computer-use",
     "engines",
     "subagents",
     "member-memory-bindings",
+    "session-tokens",
     "decisions",
     "models",
+    "kirocrew-bin",
     "redaction-allow",
+    "cron-store",
+    "host-exec-grants",
+    "worktree-leftovers",
     "pi-gate",
+    "kas-mcp-launch",
+    "crew-oauth-bridge",
+    "aws-handout",
     "mcp-launch-approvals",
     "mcp/resolved",
+    "template-mcp-additions",
     "skill-projection",
+    "seed-provenance",
+    "config-provenance",
+    "app-sources",
 )
 assert set(_CREW_NOFOLLOW_READONLY_DIR_LEAVES) <= set(_CREW_PRECREATE_READONLY_DIR_LEAVES)
 #: Read-only FILE leaves whose NAME must remain the sealed name, for the same reason
@@ -182,9 +301,19 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "the agent could choose the container image a Fargate launch runs, and the task's "
         "execution role delivers the model credential into it",
     ),
-    "playwright-cli": (
-        "sealed browser runtime",
-        "the agent could replace the browser executable the gateway runs",
+    "browser-harness": (
+        "sealed browser engine",
+        "the agent could replace the Browser Harness interpreter or the Chromium the "
+        "gateway runs against the user's own browser",
+    ),
+    "extras": (
+        "sealed channel SDKs",
+        "the agent could replace the channel SDK code the gateway imports",
+    ),
+    "computer-use": (
+        "sealed desktop driver",
+        "the agent could replace the desktop driver the gateway runs against the user's "
+        "own apps, or forge its install record and setup check",
     ),
     "engines": (
         "sealed agent engine",
@@ -204,6 +333,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "the agent could rewrite the app owner a retained V1 run restores its "
         "authorization from",
     ),
+    "session-tokens": (
+        "sealed session identity records",
+        "the agent could write a record that makes a session key attested",
+    ),
     # Sealing the seam that turns the feature on without sealing the record it writes
     # would be half a control: appending one feedback row is enough to put a verdict
     # in the owner's own summary. Every legitimate writer is the gateway, outside the
@@ -218,13 +351,44 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "the agent could swap the weights a digest-pinned loader verifies before it "
         "reopens them by name",
     ),
+    "kirocrew-bin": (
+        "sealed kirocrew link",
+        "the agent could choose the kirocrew every later PATH lookup runs",
+    ),
+    "cron-store": (
+        "sealed cron store",
+        "the agent could schedule work of its own choosing, with its own approval mode",
+    ),
     "redaction-allow": (
         "sealed redaction allow-list",
         "the agent could allow the host it wants to send conversation data to",
     ),
+    "host-exec-grants": (
+        "sealed host-exec grant directory",
+        "the agent could plant a grant that authorizes running a pod's code outside "
+        "the sandbox without an owner enable",
+    ),
+    "worktree-leftovers": (
+        "sealed worktree leftover receipts",
+        "the agent could plant a receipt that authorizes deleting a folder at a "
+        "worktree path the route never made",
+    ),
     "pi-gate": (
         "sealed pi gate runtime",
         "the agent could plant the launcher a later pi session execs out of",
+    ),
+    "kas-mcp-launch": (
+        "sealed KAS MCP launch snapshots",
+        "the agent could choose the command and environment a later MCP server start runs",
+    ),
+    "crew-oauth-bridge": (
+        "sealed Connection bridge snapshots",
+        "the agent could choose the bridge token and port a later Connection bridge uses",
+    ),
+    "aws-handout": (
+        "sealed AWS hand-out helper",
+        "the agent could replace the helper every chat's aws command runs with that "
+        "chat's hand-out bearer",
     ),
     "mcp-launch-approvals": (
         "sealed MCP launch approvals",
@@ -234,10 +398,32 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "sealed resolved MCP launches",
         "the agent could replace the executable the gateway substitutes for an approved launch",
     ),
+    "template-mcp-additions": (
+        "sealed template MCP additions",
+        "the agent could record a server of its choosing that the next rebuild mounts",
+    ),
     "skill-projection": (
         "sealed skill-view records",
         "the agent could forge the record that maps a stored skill-view name to the agent "
         "a later resume runs as",
+    ),
+    "seed-provenance": (
+        "sealed settings-seed record",
+        "the agent could forge the record that lets Kiro Crew overwrite and delete a "
+        "settings.local.json the user wrote",
+    ),
+    "config-provenance": (
+        "sealed config publication record",
+        "the agent could forge the record that lets a substituted config.json pass the "
+        "launcher's identity check",
+    ),
+    "app-agent-launch": (
+        "sealed app-agent launch directory",
+        "the agent could plant the agent spec kiro-cli runs for an app's own agent",
+    ),
+    "app-sources": (
+        "sealed app source checkouts",
+        "the agent could rewrite the code an installed app runs on its next start",
     ),
 }
 assert set(_DELEGATED_OVERLAP_LEAF_REASONS) == set(_CREW_NOFOLLOW_READONLY_FILE_LEAVES) | set(
@@ -270,36 +456,85 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     "computer_use.json",
     "oauth_endpoints.json",
     "aws_service_consent.json",
+    # Absent until the operator first saves a deny setting, and while absent a sandbox
+    # could create it with ``disable_all`` set. Criterion 2 is moot here: the host saves
+    # by rename, which detaches this seal in a running sandbox (the ``config.json``
+    # residual below), so in-sandbox readers see the saved rules, never a pinned ``{}``.
+    "denied_commands.json",
+    # The MCP page's server store, absent until the first server is added: while absent
+    # a sandbox could create it holding a server of its choosing. Every reader answers
+    # ``{}`` as an absent file (no servers), which is criterion 1; a reader frozen at
+    # ``{}`` lists fewer servers than are there, which is criterion 2.
+    "mcp.json",
     "decisions_consent.json",
-    # ``file_delivery_consent._read_all`` returns ``{}`` for both absent and
-    # unreadable, and ``is_granted`` then reports no consent -- so an EMPTY
-    # document means exactly what an ABSENT one means (criterion 1). A stale
-    # sealed read also fails toward refusal: the writer publishes through
-    # ``atomic_write`` (new inode), so a sandboxed reader keeps seeing ``{}`` and
-    # stays frozen at "no consent", which is narrower than the truth
-    # (criterion 2).
-    "file_delivery_consent.json",
-    # Consent to forward SSH_AUTH_SOCK satisfies both criteria the way
-    # ``file_delivery_consent.json`` does: ``ssh_auth_sock_consent.is_granted``
+    # The owner's memory egress consent: absent until the first remote provider is
+    # chosen, and while absent a sandbox could create it holding a grant. Its writer
+    # rewrites in place, so a sandboxed reader sees the owner's record under the seal.
+    "memory_provider_consent.json",
+    # The update armed for the next start: ``update_next_start.read`` answers an
+    # absent, empty and unreadable record alike as nothing armed, so a pre-created
+    # ``{}`` means what an absent file means (criterion 1); the writer publishes
+    # through ``atomic_write`` (new inode), so a sandboxed reader frozen at ``{}``
+    # under-reports the arm, which is narrower than the truth (criterion 2). Without
+    # this entry the mount seal skips the absent leaf, which is the default before
+    # any click, leaving it creatable from inside the sandbox.
+    "update_next_start.json",
+    # The per-chat steering switch-offs: ``steering_off._read_all`` reads an absent
+    # store and a ``{}`` one alike as nothing switched off (an empty or unreadable
+    # one fails closed instead), so a pre-created ``{}`` means exactly what an absent
+    # file means (criterion 1); the writer rewrites the existing record on its inode
+    # (``atomic_write.rewrite_in_place``),
+    # so the read-only mount stays on the same inode, and no in-sandbox code reads the
+    # record anyway -- the gateway reads it outside the sandbox (criterion 2).
+    # Without this entry the Linux mount seal skips the absent leaf, the default
+    # before any switch-off, leaving it creatable from inside.
+    "chat_steering_off.json",
+    # The owner's YOLO confirmation acknowledgement: ``yolo_ack.read_acknowledged``
+    # reads an absent record, ``{}`` and an unreadable one alike as not acknowledged
+    # (criterion 1); the writer rewrites it in place, so the read-only mount stays on
+    # the same inode, and no in-sandbox code reads it (criterion 2).
+    "yolo_ack.json",
+    # The Shared Crew preview switch: ``preview.read_stored`` reads an absent,
+    # empty and unreadable store alike as OFF, so a pre-created ``{}`` means
+    # exactly what an absent file means (criterion 1); the writer rewrites an
+    # existing record in place (``preview.write_stored``), so the read-only mount
+    # stays on the same inode and a sandboxed reader sees the owner's choice,
+    # never a writable copy (criterion 2).
+    "shared_crew_preview.json",
+    # Consent to forward SSH_AUTH_SOCK: ``ssh_auth_sock_consent.is_granted``
     # reports no consent for an absent, empty, AND unreadable store alike, so a
     # pre-created ``{}`` means exactly "not forwarded" (criterion 1); the writer
-    # publishes through ``atomic_write`` (new inode), so a sandboxed reader frozen
-    # at ``{}`` under-reports consent, which is narrower than the truth
-    # (criterion 2). Without this entry the Linux mount seal skips the absent leaf
+    # rewrites an existing record in place (``atomic_write.rewrite_in_place``), so
+    # the read-only mount stays on the same inode and a sandboxed reader sees the
+    # owner's choice, never a writable copy (criterion 2). Without this entry the
+    # Linux mount seal skips the absent leaf
     # -- the DEFAULT before any grant -- leaving it creatable from inside the
     # namespace sandbox.
     "ssh_auth_sock_consent.json",
-    # The credential-redaction switch satisfies both criteria the way
-    # ``file_delivery_consent.json`` does: ``redaction_switch.read_state`` reads
-    # absent, empty and unreadable alike as ENABLED, so a pre-created ``{}``
+    # The project-hooks choice satisfies both criteria the same way:
+    # ``project_hooks_consent`` reads a pre-created ``{}`` as no choice, what an
+    # absent file means (criterion 1); an unreadable record reads as hooks off,
+    # narrower still. The writer rewrites the record IN PLACE (same inode), so the
+    # read-only bind of this name keeps covering it after a save (criterion 2). The
+    # name is on ``_CREW_READONLY_LEAVES`` and ``_CREW_CHILD_WITHHELD_LEAVES``, so no
+    # sandbox mode can write it.
+    "project_hooks_consent.json",
+    # The credential-redaction setting: ``redaction_switch.read_state`` reads an
+    # absent record and an empty one alike as the default, so a pre-created ``{}``
     # means exactly what an absent file means (criterion 1); the writer
-    # publishes through ``atomic_write`` (new inode), so a sandboxed reader
-    # frozen at ``{}`` keeps redacting after the owner switches off, which is
-    # narrower than the truth (criterion 2).
+    # rewrites an existing record in place (``redaction_switch.set_enabled``),
+    # so the read-only mount stays on the same inode and a sandboxed reader
+    # sees the owner's choice, never a writable copy (criterion 2).
     "credential_redaction.json",
+    # The owner's MCP message-body fields: ``mcp_body_fields.owner_rows`` reads an
+    # absent, empty, ``{}`` and unreadable store alike as no rows (criterion 1); the
+    # writer rewrites it in place (``atomic_write.rewrite_in_place``), so the
+    # read-only mount stays on the same inode and a sandboxed reader sees the owner's
+    # rows, never a writable copy; a torn read reads as no rows (criterion 2).
+    "mcp_body_fields.json",
     "settings_seeds.json",
     # The operator's grants of ``owner`` trust to a hand-configured app registry.
-    # Satisfies both criteria the way ``file_delivery_consent.json`` does:
+    # Satisfies both criteria the way ``ssh_auth_sock_consent.json`` does:
     # ``registry._granted_owner_repos`` reads an absent, empty, AND ``{}``-versioned
     # document alike as NO grants (a ``{}`` carries no matching ``version``), so a
     # pre-created ``{}`` means exactly "no registry is owner-trusted" (criterion 1);
@@ -343,7 +578,7 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # reads as unconfigured -- narrower than the truth, never wider.
     "cloud.json",
     # The fork-lineage sidecar satisfies both criteria the way
-    # ``file_delivery_consent.json`` does: ``agent_state._read`` returns ``{}``
+    # ``ssh_auth_sock_consent.json`` does: ``agent_state._read`` returns ``{}``
     # for absent, unreadable, AND an empty document alike, so a pre-created
     # ``{}`` means exactly "no lineage recorded" (criterion 1); the writer
     # publishes through ``atomic_write`` (new inode), so a sandboxed reader
@@ -360,6 +595,13 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # stop. An empty lock file is absent-equivalent by definition: its content
     # is never read, only its identity is locked.
     "agent_model_state.json.lock",
+    # The Connections tool-alias ownership record. Criterion 1: ``alias_record.load_claimed``
+    # reads ``{}`` (no matching ``version``) as no claim, exactly as it reads an absent
+    # file. Criterion 2: a reader frozen at ``{}`` claims nothing, so the rebuild keeps
+    # every alias rather than deleting one, the direction ``alias_record`` invariant 4
+    # already takes. The record is written only when the alias map changes, and only by
+    # the gateway, so the file seal rarely sees a rename.
+    "connections-tool-aliases.json",
 )
 
 #: The one masked leaf that carries its own argument (see the sibling-gap note
@@ -387,16 +629,22 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
 #: existing empty root as usable, and proves the root writable before certifying
 #: any clone, so materialising it early changes nothing it relies on.
 _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
+    "transfer-staging",
+    # The staging leaf the AWS Control app's own copies stage under, made exactly like
+    # the one above so its mask keeps a target, until a later change confirms no host
+    # still holds data under it.
     "aws-control-staging",
-    # Same lazily-created shape as aws-control-staging: the file-delivery step-up
-    # nonce dir is created on demand only when the owner first ARMS a grant
-    # (``file_delivery_consent.arm_grant`` -> ``make_owner_only_dir(path.parent)``).
-    # On a fresh install with no prior arm the leaf is absent at spawn, the
-    # ``isdir``-guarded sensitive_dirs loop skips it, and a later dashboard arm
-    # materialises the nonce INSIDE a running sandbox's view -- where a same-UID
-    # agent reads it and drives the loopback /approve to self-grant. Precreated
-    # (empty, 0o700) before every spawn so the mask always has a name to bind over.
-    "file-delivery-consent-pending",
+    # Kiro Space store sign-ins: the store CLI creates the folder on the first sign-in,
+    # usually while sessions already run, so it is made empty before the first spawn.
+    "market-registries",
+    # Browser Harness's runtime directory and Kiro's Chromium profile. Both are
+    # created on the FIRST connect (``browser_harness.supervisor``), so a sandbox
+    # spawned before the owner's first browse finds them absent, the
+    # ``sensitive_dirs`` loop skips them, and the socket, the Windows IPC token and
+    # the profile's cookies then appear INSIDE that running sandbox. Materialised
+    # empty at 0700 so the bind has a target from the first spawn.
+    "browser-harness-ipc",
+    "browser-profile",
     "appearance-library",
     "quarantined-clones",
     # First created by the first member-born session's vouch, so a sandbox spawned
@@ -417,6 +665,18 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # loop skips it, and the directory the gateway creates later shows up INSIDE that running
     # sandbox -- with the signing-key staging window in it.
     _AUTH_STORE_STAGING_LEAF,
+    # The mediated-secret request directory, by the same rule: the gateway mints its key
+    # (and the owner CLI publishes the policy) after a sandbox may already be running, so
+    # the directory must exist, and be masked, before any namespace starts.
+    _SECRET_REQUEST_POLICY_LEAF,
+    # The self-update wheel staging directory, by the same rule: the engine first creates it
+    # at an update, which can start while a sandbox is already running.
+    _UPDATE_STAGING_LEAF,
+    # The pending update approval, by the same rule: the first arm can come while a sandbox
+    # is already running.
+    "update-approval",
+    # The first dashboard import may start after a sandbox; its mask needs a target now.
+    "import-staging",
     # ``crew-panels`` is the same requirement seen from the mirror side of the
     # ceilings above: a read-only ceiling is materialised so the SEAL can apply,
     # a hidden leaf so the MASK can. The skip lands precisely on a fresh install,
@@ -432,6 +692,12 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # operator's, hiding runs from the panel. Materialising it empty gives the
     # bind a target from first boot.
     "panel-dismissals",
+    # Released-session entries, for the same reason: created on the first release,
+    # and an entry has the gateway delete the record it names.
+    "released-sessions",
+    # The kept-grant records and the user-stop mark, for the same reason: created on
+    # the first grant or stop, and a record is what the next boot restores.
+    "kept-grants",
     # Append-only per-unit crew logs, and the hazard is the sharpest here: the
     # record is the AUTHORITY a reader trusts instead of re-deriving, and the
     # store creates this root on its first write. A sandbox spawned before that
@@ -455,6 +721,10 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # for its lifetime; materialised empty at 0700 so the bind always has a
     # target.
     "crew-teams",
+    # The crewmate records leaf is created by the first rules, goal or DM-binding
+    # write (or by its one-time move from ``trust/``), so it is materialised empty
+    # at 0700 for the same reason: an absent name gets no mask.
+    "member-records",
     # The cross-process work root, and it needs this entry MORE than the stores
     # above rather than less: it is created lazily by the first ``allocate_work``
     # call, so on a fresh home the leaf is absent at every spawn until some job
@@ -482,6 +752,15 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # the spool's own ``restrict_to_owner=True`` writes already require of it; its
     # readers open the leaf inside, so an empty root reads exactly as an absent one.
     "inbound-spool",
+    # The private desktop's root: created by the gateway when it first registers the
+    # desktop, which may be after a sandbox started, so it is made empty at 0700 for the
+    # mask to cover. Every start makes its own directory inside, so an empty root reads
+    # as "never started".
+    "computer-use-desktop",
+    # The resource-subscription store has the same lazy first-write shape. Its
+    # empty directory is absent-equivalent because readers key on subscriptions.json;
+    # precreation gives the hidden mask a target before an agent can plant records.
+    "mcp-resource-subscriptions",
     # The secret vault: the vault key and every stored secret. ``SecretVault`` creates
     # this directory on the owner's FIRST stored secret, so on a home with none yet the
     # ``isdir``-guarded ``sensitive_dirs`` loop skips the name, and the key and ciphertext
@@ -501,6 +780,7 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # list is either here or made at boot.
     "ledger",
     "work-ledger",
+    "browser-recordings",
     "cron-running",
     "workflow_library",
     "routing",
@@ -508,17 +788,26 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     "mcp-apps",
     "whatsapp",
     "backup",
+    # The Web Push stores, written lazily on the first subscribe or key fetch; see
+    # its entry in ``_CREW_HIDDEN_LEAVES``.
+    "web-push",
+    # The governance cache, masked in every tier and lifted READ-ONLY for an LTS
+    # sandbox (``sandbox_tiers.enterprise_policy_cache_view``). Written on the first
+    # successful fetch, so a sandbox spawned before then would find no name to mask or
+    # seal and could create the directory and plant a ceiling there. An empty directory
+    # is no cache to every reader (``read_cache_meta`` finds no document), and
+    # ``make_owner_only_dir`` accepts the existing 0700 directory.
+    "policy_cache",
 )
 
 #: The masked md-notebook leaves materialised before a namespace spawn, and what each
 #: holds. This is the per-leaf argument the sibling-gap note above asks for: ``mount(2)``
 #: cannot mask an absent path and the ``sensitive_files`` loop guards on ``isfile``, so an
 #: ABSENT leaf gets NO mask, and a namespace that outlives the leaf's later creation reads
-#: the real bytes — the PAT among them. That was vacuous while nothing could create these
-#: files on a sandboxed host; the backend carve-out
-#: (:func:`app_backend_visible_targets`) makes creation possible, so the mask has to be
-#: made non-vacuous first. Each document is its reader's absent-equivalent, and the
-#: md-notebook backend is the only reader:
+#: the real bytes — the PAT among them. No spawn gets these names back now (the Notes
+#: state lives in its own declared ``data/state/``), and the stubs keep every mask
+#: non-vacuous for a host still holding the old layout. Each document is its reader's
+#: absent-equivalent, and ``md_notebook_state``'s moves are the only reader:
 #:
 #:   * ``vaults.json`` — ``_read_vaults_sync`` returns ``[]`` for absent (OSError) and
 #:     for ``[]`` alike;
@@ -530,12 +819,26 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
 #: The STALE-read criterion that excludes most hidden leaves does not arise: the agent's
 #: view is the pinned empty MASK file either way, never this document, which is exactly
 #: the mask's intent.
+#:
+#: The files now sit INSIDE the wholly-masked state directory, which gets its own mount
+#: target from :data:`_CREW_PRECREATE_HIDDEN_DIR_LEAVES`. Each still gets a regular-file
+#: stub, so a link or special file at a state name is refused before launch, and the
+#: gateway's legacy move (``md_notebook_state``) treats these exact bytes as "no state".
+#:
+#: The retired bare names get the same stubs, so their masks always mount: an absent bare
+#: name would let an agent create a file or a link there, and a link at a masked leaf
+#: refuses every later spawn. The legacy move skips a stub source, so a stub is never moved.
 _MD_NOTEBOOK_PRECREATE_CONTENT: dict[str, bytes] = {
+    f"{_MD_NOTEBOOK_STAGING_LEAF}/pat": b"",
+    f"{_MD_NOTEBOOK_STAGING_LEAF}/vaults.json": b"[]\n",
+    f"{_MD_NOTEBOOK_STAGING_LEAF}/settings.json": b"{}\n",
     f"workspace/{MD_NOTEBOOK_APP_NAME}/pat": b"",
     f"workspace/{MD_NOTEBOOK_APP_NAME}/vaults.json": b"[]\n",
     f"workspace/{MD_NOTEBOOK_APP_NAME}/settings.json": b"{}\n",
 }
-assert set(_MD_NOTEBOOK_PRECREATE_CONTENT) == set(_MD_NOTEBOOK_STATE_LEAVES)
+assert set(_MD_NOTEBOOK_PRECREATE_CONTENT) == set(_MD_NOTEBOOK_STATE_LEAVES) | set(
+    _MD_NOTEBOOK_RETIRED_STATE_LEAVES
+)
 
 #: The masked live-target pointer materialised before a namespace spawn, and what it
 #: holds. Same gap as :data:`_MD_NOTEBOOK_PRECREATE_CONTENT` closes, arrived at from the

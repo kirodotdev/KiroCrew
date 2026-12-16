@@ -1,10 +1,8 @@
 """Nested shapes for agentic dashboard fields: declared, checked at load, enforced on write.
 
-A field's top-level ``type`` alone let a Needs-you card written as ``{title, detail}``
-land as "an array" while the page, which reads ``text``, dropped every row of it. These
-cases pin the four places that close that gap: the manifest declares the shape, the
-write is checked against it, ``dashboard_fields`` hands the shape and the current value
-back, and the crewmate's turn names the page and its writable fields.
+A top-level ``type`` alone accepts ``{title, detail}`` rows a page reading ``text`` drops.
+Pinned: the manifest declares the shape, writes are checked, ``dashboard_fields`` returns
+shape and value, and the crewmate's turn names the page and its writable fields.
 """
 
 from __future__ import annotations
@@ -19,6 +17,7 @@ import pytest
 from kiro_crew import dashboard_agentic
 from kiro_crew.dashboard_templates.manifest import ManifestError, load_template, parse_manifest
 from kiro_crew.mcp_panel import _render_fields
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 BUILTIN = Path(__file__).resolve().parents[1] / "src/kiro_crew/dashboard_templates/builtin"
 FIXTURES = Path(__file__).resolve().parent / "fixtures/dashboard_templates"
@@ -50,9 +49,7 @@ def _refusal(tid: str, field: str, value: Any) -> dashboard_agentic.WriteRefused
     return caught.value
 
 
-# -------------------------------------------------------------------------- #
 # the manifest declares a shape and the loader checks it
-# -------------------------------------------------------------------------- #
 
 
 class TestTheManifestShape:
@@ -142,9 +139,7 @@ class TestTheManifestShape:
             parse_manifest(raw)
 
 
-# -------------------------------------------------------------------------- #
 # the write is checked against the shape
-# -------------------------------------------------------------------------- #
 
 
 class TestTheWriteChecksTheShape:
@@ -213,14 +208,10 @@ class TestTheWriteChecksTheShape:
     def test_the_shape_is_asked_again_about_the_value_that_actually_lands(self) -> None:
         """The STORED value is the scrubbed one, so the shape has to hold for THAT.
 
-        The shape check runs before the scrub, and the scrub rewrites strings. A choice
-        that is itself credential-shaped therefore passes the check and then becomes a
-        placeholder that is outside the declared choices -- so the cell ends up holding
-        a value the page's own Model says cannot be there, and nothing said so. Asking
-        only whether the cleaned value is still a `string` does not catch it: the
-        placeholder is a perfectly good string.
+        A credential-shaped choice passes the check, then the scrub turns it into a
+        placeholder outside the declared choices; a plain `string` check would miss it.
         """
-        secret = "ghp_" + "A" * 36
+        secret = github_classic(seed=104)
         manifest = parse_manifest(_raw(type="string", enum=[secret, "ok"]))
         instance = dashboard_agentic.Instance(manifest=manifest, instance_version=1)
         with pytest.raises(dashboard_agentic.WriteRefused) as caught:
@@ -240,9 +231,7 @@ class TestTheWriteChecksTheShape:
         assert entry["value"] == {"v": "ok"}
 
 
-# -------------------------------------------------------------------------- #
 # dashboard_fields: the shape, the current value, a summary per fold field
-# -------------------------------------------------------------------------- #
 
 
 class TestWhatDashboardFieldsReturns:
@@ -260,7 +249,9 @@ class TestWhatDashboardFieldsReturns:
 
     def test_every_field_carries_its_full_schema(self) -> None:
         rows = {row["field"]: row for row in self._listing()["fields"]}
-        manifest = json.loads((BUILTIN / "project-report/manifest.json").read_text())
+        manifest = json.loads(
+            (BUILTIN / "project-report/manifest.json").read_text(encoding="utf-8")
+        )
         for name, spec in manifest["fields"].items():
             # `upkeep` is prose for the crewmate's upkeep skill, not part of the shape.
             want = {k: v for k, v in spec.items() if k not in ("source", "upkeep")}
@@ -302,9 +293,7 @@ class TestWhatDashboardFieldsReturns:
         assert "Your mistake book" in text
 
 
-# -------------------------------------------------------------------------- #
 # the [DASHBOARD] block on the crewmate's turn
-# -------------------------------------------------------------------------- #
 
 
 class TestTheTurnBlock:
@@ -323,12 +312,25 @@ class TestTheTurnBlock:
         assert "mistake" not in block.lower(), "the mistake book stays behind dashboard_fields"
         assert len(block.splitlines()) <= 4
 
+    def test_with_the_crew_panel_off_the_block_names_the_page_and_no_field(self) -> None:
+        from kiro_crew.dashboard_templates import instance
+
+        # No Bot chat mounts kirocrew-panel then, so there is no dashboard_write to call.
+        instance.adopt("code-reviewer", "project-report")
+        with patch("kiro_crew.members.crew_panel_enabled", return_value=False):
+            block = dashboard_agentic.turn_block("code-reviewer", "code-reviewer")
+        assert "Your Dashboard tab shows template project-report" in block, block
+        assert "Fields you write" not in block
+        assert "Upkeep:" not in block
+
     def test_an_unadopted_crewmate_is_told_its_tab_shows_the_suggestions_page(self) -> None:
         # The website draws the suggestions page, not the generic default, for a
         # crewmate that adopted nothing; the block must not describe a page nobody sees.
         block = dashboard_agentic.turn_block("code-reviewer")
         assert "shows the suggestions page" in block, block
-        assert "dashboard_apply" in block
+        # The block rides every turn: progress goes on a page, built when there is
+        # work to report.
+        assert "when you have work to report, build your page" in " ".join(block.split())
         # Writes to the default would land on a page nobody sees: no fields, no upkeep.
         assert "Fields you write" not in block
         assert "Upkeep:" not in block

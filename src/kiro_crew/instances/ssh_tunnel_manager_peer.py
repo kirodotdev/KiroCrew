@@ -14,8 +14,8 @@ on the one class.
 
 Instance fields written: ``_peer_sessions``.
 
-Instance fields read: ``_chained_far_end``, ``_tokens``, ``_tunnel_epoch``,
-``_tunnels``.
+Instance fields read: ``_chained_far_end``, ``_chained_hop_port``, ``_tokens``,
+``_tunnel_epoch``, ``_tunnels``.
 """
 
 from __future__ import annotations
@@ -24,12 +24,13 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
+from kiro_crew.apps.version import known_version
 from kiro_crew.instances.constants import CAPABILITY_REPLY_MAX_BYTES as _CAPABILITY_REPLY_MAX_BYTES
 from kiro_crew.instances.constants import (
     DEFAULT_CAPABILITY_PROXY_TIMEOUT_SECS as _CAPABILITY_PROXY_TIMEOUT,
@@ -47,6 +48,7 @@ from kiro_crew.instances.constants import DEFAULT_SEARCH_PROXY_TIMEOUT_SECS as _
 from kiro_crew.instances.constants import DEFAULT_SESSION_TRANSFER_TIMEOUT_SECS as _TRANSFER_TIMEOUT
 from kiro_crew.instances.constants import DEFAULT_TOKEN_PROBE_TIMEOUT_SECS as _TOKEN_PROBE_TIMEOUT
 from kiro_crew.instances.constants import SEARCH_REPLY_MAX_BYTES as _SEARCH_REPLY_MAX_BYTES
+from kiro_crew.instances.constants import SESSION_BUNDLE_CONTEXT_KEYS as _CONTEXT_KEYS
 from kiro_crew.instances.constants import SESSION_IMPORT_MEMORY_WAIT_SECS as _IMPORT_MEMORY_WAIT
 from kiro_crew.instances.constants import (
     SESSION_TRANSFER_REPLY_MAX_BYTES as _TRANSFER_REPLY_MAX_BYTES,
@@ -60,6 +62,48 @@ if TYPE_CHECKING:
 #: The manager's own logger: this code logs under the facade module's name.
 logger = logging.getLogger("kiro_crew.instances.ssh_tunnel_manager")
 
+#: The ONLY request headers ``proxy_request`` lets a caller forward to the remote.
+#: It must stay this small: the credential and the Host/Origin/Cookie are built by
+#: ``_peer_headers_for`` (which owns the manager session), so a header a caller
+#: could set here can never overwrite one of those. Range/If-Range let the relay
+#: pass a browser's media range through for a 206. ``Forwarded`` lets the pane
+#: relay mark its upstream request as RELAYED so the remote's
+#: ``is_direct_local_request`` fails closed (the request rides a forward from
+#: loopback, but it is NOT a direct local owner request): the gate keys on the
+#: presence of a forwarding header, and this is the only safe DIRECTION to move it
+#: -- toward MORE restriction on the remote, never less. Adding anything else
+#: risks letting a caller inject a header the credential path is supposed to own.
+_CALLER_FORWARDABLE_HEADERS = frozenset(
+    {
+        "range",
+        "if-range",
+        "forwarded",
+        # The pane relay's own marker (a capability holder's request): it only
+        # takes the remote owner's redaction bypass away.
+        "x-kirocrew-pane-relay",
+        # SPA application metadata, none a credential (the credential and the
+        # Host/Origin/Cookie are built by ``_peer_headers_for``): the chat slot
+        # caller, the asking tab, the rendered language, a send's retry token and
+        # a steer's target project.
+        "x-session-key",
+        "x-guide-tab",
+        "x-ui-lang",
+        "idempotency-key",
+        "x-steering-project",
+        # A change card's step attribution (``handlers/change_cards.py``): which
+        # card, revision, operation and step a settings write is applying.
+        "x-card-id",
+        "x-card-revision",
+        "x-card-op",
+        "x-card-step",
+        # A guided creation's guide and revision, and the explicit confirmation
+        # an irreversible action (deleting all chat history) carries.
+        "x-guide-id",
+        "x-guide-revision",
+        "x-kirocrew-confirm",
+    }
+)
+
 
 #: Refusal codes an OLDER importer answers when a bundle is past the size
 #: ceilings it enforces. ``send_session_bundle`` resends such a bundle once
@@ -69,6 +113,36 @@ logger = logging.getLogger("kiro_crew.instances.ssh_tunnel_manager")
 _PEER_SIZE_REFUSALS = frozenset({"transfer_layer_b_too_large", "transfer_bundle_too_large"})
 #: Read size for streaming a serialised bundle up the tunnel.
 _UPLOAD_CHUNK_BYTES = 256 * 1024
+#: Methods ``proxy_request`` may redial once when the forward drops the
+#: connection before any response: none of them changes state on the peer.
+_REDIAL_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+#: Pause before that one redial, so it does not land in the same blip.
+_REDIAL_DELAY_SECS = 0.2
+#: The whole body of the 403 a crew's CSRF barrier answers a write it refused
+#: (``dashboard/server_runtime/security_middleware.py``; every release sends
+#: this text). The crew refused the request's ``Origin``, which a fresh
+#: credential does not change, so it is reported as itself, never as a
+#: credential failure, and spends no re-mint.
+_CREW_ORIGIN_REFUSAL = b"CSRF check failed: request origin not allowed."
+_ORIGIN_REFUSED = (
+    "the crew's origin check refused the request, not the credential; "
+    "the crew's gateway log says why"
+)
+
+
+def _dropped_before_response(exc: BaseException) -> bool:
+    """True when the forward took the connection and then lost it.
+
+    ``ServerDisconnectedError`` (closed before a byte) and a reset on an open
+    socket (``ClientOSError``) both mean the dial reached the forward. A
+    refused or unresolvable dial (``ClientConnectorError``, a ``ClientOSError``
+    subclass) means nothing is listening, and a second dial cannot help.
+    """
+    if isinstance(exc, aiohttp.ServerDisconnectedError):
+        return True
+    return isinstance(exc, aiohttp.ClientOSError) and not isinstance(
+        exc, aiohttp.ClientConnectorError
+    )
 
 
 async def _read_transfer_reply(resp: Any) -> Any:
@@ -90,6 +164,26 @@ async def _read_transfer_reply(resp: Any) -> Any:
         return json.loads(b"".join(chunks))
     except Exception:
         return {}
+
+
+async def _origin_refused(resp: Any) -> bool:
+    """Whether *resp* is the crew's CSRF barrier refusing the request's ``Origin``.
+
+    Reads only a 403, and stops as soon as the body is longer than
+    :data:`_CREW_ORIGIN_REFUSAL`. No caller uses a 403's body afterwards, and a
+    body that cannot be read counts as some other 403.
+    """
+    if resp.status != 403:
+        return False
+    body = b""
+    try:
+        async for chunk in resp.content.iter_chunked(len(_CREW_ORIGIN_REFUSAL) + 1):
+            body += chunk
+            if len(body) > len(_CREW_ORIGIN_REFUSAL):
+                return False
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return False
+    return body == _CREW_ORIGIN_REFUSAL
 
 
 async def _upload_chunks(fh: Any, stall: asyncio.Timeout) -> Any:
@@ -123,9 +217,11 @@ async def _upload_chunks(fh: Any, stall: asyncio.Timeout) -> Any:
 #: lives under the same prefix. Adding a row is a security decision — it grants
 #: the local gateway a new read against every connected peer.
 #:
-#: ``/api/status`` is read only by ``api_instances_approval_state``, for exactly
-#: one field, the peer's live YOLO flag, so a crew window's approval-mode picker
-#: shows the mode the peer is really in. That handler forwards nothing else.
+#: ``/api/status`` has two readers, each for exactly one field and each
+#: forwarding nothing: ``api_instances_approval_state`` reads ``yolo``, the
+#: peer's live YOLO flag, so a crew window's approval-mode picker shows the mode
+#: the peer is really in; the remote restart budget reads ``update_armed_at``,
+#: so a restart of a crew with an update armed waits for its boot-time apply.
 _PEER_CAPABILITY_PATHS: frozenset[str] = frozenset(
     {
         "/api/version",
@@ -197,8 +293,9 @@ class _PeerUnavailable(Exception):
     share how a peer target is *resolved* without sharing their error contracts:
     each maps ``kind`` onto its own machine-readable code. Those codes are
     deliberately NOT derived from ``kind`` here — the ``proxy_``/``transfer_``/
-    ``search_`` families belong to three separate route contracts pinned by
-    ``test_error_code_contract.py``, and a reader grepping for one of them must
+    ``search_`` families belong to three separate route contracts
+    (``test_instances_proxy.py``, ``test_session_transfer.py`` and
+    ``test_instances_search_federation.py`` assert them), and a reader grepping for one of them must
     land on the site that returns it.
 
     ``kind`` is ``"not_connected"``, ``"no_credential"`` or
@@ -398,10 +495,27 @@ async def _peer_headers_for(
     reaches this method after the previous attempt's request and its re-mint,
     which is the long await the forward can be torn down inside -- so the
     check before the exchange is not redundant with the caller's capture.
+
+    Every attempt to a top-level crew also sends ``Origin`` naming the
+    peer's OWN loopback origin, ``http://127.0.0.1:<the port the forward
+    dials>``. The peer's CSRF check trusts a write with no ``Origin`` only
+    from a loopback peer, and an SSH server that runs outside the box's
+    container delivers the forwarded connection from a link-local address,
+    so a bare write is refused there. That origin is in the peer's origin
+    floor, which no ``dashboard_origins`` policy is asked about, so it
+    passes on every edition; the forward's local port would not. A chained
+    crew's forward dials its parent's hop, not the crew's own gateway port,
+    so it gets no ``Origin`` and keeps the loopback rule. The header grants
+    nothing on its own: the peer still requires the session cookie.
     """
     self._require_peer_forward(instance_id, stamp)
     headers = await self._peer_cookie_header(instance_id, url, cookie_name)
     self._require_peer_forward(instance_id, stamp)
+    st = self.status(instance_id)
+    # Every chained mint records its hop in ``_chained_hop_port``; a top-level
+    # crew never has an entry there.
+    if st is not None and st.remote_port > 0 and instance_id not in self._chained_hop_port:
+        headers["Origin"] = f"http://{_LOOPBACK}:{int(st.remote_port)}"
     return headers
 
 
@@ -503,6 +617,112 @@ async def _prime_peer_session(self: SshTunnelManager, instance_id: str) -> None:
         return
 
 
+#: Bounds on a relayed pane WebSocket. The pane's live-events / STT / terminal
+#: sockets are small-framed; a large cap would let one socket buffer unbounded hub
+#: memory. The idle timeout closes a socket the remote stopped feeding.
+#: shortcut: 4 MiB per frame, 5 min idle; raise only if a real pane socket needs
+#: a larger frame (the dashboard's own ws uses small JSON frames).
+_WS_MAX_MSG_BYTES = 4 * 1024 * 1024
+_WS_IDLE_TIMEOUT_SECS = 300.0
+
+#: Message carried by the ConnectionError the WebSocket redirect trace raises to
+#: abort a remote's attempt to steer the hub's upstream socket off the loopback
+#: forward (SSRF). A plain built-in, not a new class, so the facade's moved-class
+#: inventory is unchanged; caught by ``proxy_websocket``'s handshake ``except``.
+_WS_REDIRECT_REFUSED = "pane relay: upstream websocket redirect refused"
+
+
+@contextlib.asynccontextmanager
+async def proxy_websocket(
+    self: SshTunnelManager,
+    instance_id: str,
+    path: str,
+    *,
+    protocols: "tuple[str, ...]" = (),
+    params: "list[tuple[str, str]] | None" = None,
+):
+    """Open a WebSocket to a connected peer's gateway over the forward; yield the
+    live upstream client WebSocket.
+
+    Same credential rules as :meth:`proxy_request` -- the target is the loopback
+    end of the already-open forward (never a peer-supplied host), the token
+    travels as the port-scoped cookie and never leaves this object, and the
+    forward is revalidated immediately before the dial. The pane's live-events,
+    STT and terminal sockets ride this. The caller (the relay route) pumps frames
+    between this upstream socket and the browser socket; this method only
+    establishes the authenticated upstream.
+
+    Frame size is capped (``_WS_MAX_MSG_BYTES``) and the dial carries the
+    browser's requested subprotocols so the remote can select one. Failures raise
+    :class:`ProxyRequestError` with a suggested ``http_status``.
+    """
+    try:
+        url, cookie_name = self._peer_target(instance_id, path)
+    except _PeerUnavailable as e:
+        raise _unavailable_ws(e) from None
+    stamp = self._peer_forward_stamp(instance_id)
+    try:
+        headers = await self._peer_headers_for(instance_id, url, cookie_name, stamp)
+    except _PeerUnavailable as e:
+        raise _unavailable_ws(e) from None
+    # Mark the upstream WebSocket as RELAYED (not a direct local owner request) so
+    # the remote's ``is_direct_local_request`` fails closed, the same marker the
+    # HTTP relay path attaches. The gate keys on a forwarding header's presence.
+    headers.setdefault("Forwarded", "for=unknown")
+    # Only the pane relay opens these sockets: mark them as its own, as its HTTP
+    # requests are, so the remote reads the socket redacted.
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+
+    headers.setdefault(PANE_RELAY_MARKER, "1")
+    tmo = aiohttp.ClientTimeout(total=None, sock_connect=_PROXY_CONNECT_TIMEOUT, sock_read=None)
+
+    # SSRF guard: ``ws_connect`` FOLLOWS redirects and offers no flag to disable
+    # it, so a compromised remote could answer the handshake with a 3xx to a
+    # hub-local or internal service and the hub would contact it. The forward's
+    # loopback target is the only legitimate destination; abort on any redirect
+    # BEFORE its target is contacted (``on_request_redirect`` fires pre-dial), the
+    # WebSocket twin of ``proxy_request``'s ``allow_redirects=False``.
+    async def _refuse_redirect(_session: object, _ctx: object, _params: object) -> None:
+        raise ConnectionError(_WS_REDIRECT_REFUSED)
+
+    trace = aiohttp.TraceConfig()
+    trace.on_request_redirect.append(_refuse_redirect)
+    session = aiohttp.ClientSession(timeout=tmo, trace_configs=[trace])
+    try:
+        ws = await session.ws_connect(
+            url,
+            params=params,
+            headers=headers,
+            protocols=protocols,
+            max_msg_size=_WS_MAX_MSG_BYTES,
+            autoping=True,
+            heartbeat=None,
+        )
+    except Exception as e:  # handshake rejected, connection refused, timeout
+        await session.close()
+        logger.info(
+            "proxy_websocket to %s failed to open (%s)",  # never the token or path secret
+            instance_id,
+            type(e).__name__,
+        )
+        raise ProxyRequestError(
+            "proxy_ws_unreachable",
+            f"peer did not accept the websocket ({type(e).__name__})",
+            http_status=502,
+        ) from None
+    try:
+        yield ws
+    finally:
+        await ws.close()
+        await session.close()
+
+
+def _unavailable_ws(exc: _PeerUnavailable) -> ProxyRequestError:
+    if exc.kind == "not_connected":
+        return ProxyRequestError("proxy_peer_not_connected", exc.message, http_status=503)
+    return ProxyRequestError("proxy_no_credential", exc.message, http_status=503)
+
+
 @contextlib.asynccontextmanager
 async def proxy_request(
     self: SshTunnelManager,
@@ -510,18 +730,30 @@ async def proxy_request(
     method: str,
     path: str,
     *,
-    params: "dict[str, str] | None" = None,
-    data: bytes | None = None,
+    params: "dict[str, str] | list[tuple[str, str]] | None" = None,
+    data: "bytes | AsyncIterable[bytes] | None" = None,
     content_type: str = "",
+    extra_request_headers: "dict[str, str] | None" = None,
+    remint_on_auth_failure: bool = True,
 ):
     """Open *path* on a connected peer's gateway; yield the live response.
+
+    ``remint_on_auth_failure`` (default True) keeps the chat proxy's behaviour: a
+    peer 401/403 is read as this hub's credential failing, so the token is
+    re-minted once and a persistent refusal becomes ``proxy_unauthorized`` (502)
+    rather than a bare peer 401. The pane relay passes ``False``: it forwards a
+    whole dashboard SPA, whose routine 401/403 answers (e.g. a feature disabled
+    on the remote) are the remote's own reply the browser must see, not a sign
+    the hub's credential broke -- re-minting there would force a needless SSH
+    re-mint and mask the remote's coded status behind a 502.
 
     The generic carrier for remote-crew chat (design: remote-crew-chat).
     Runs entirely over the already-open forward — **no SSH spawn** — and
     follows :meth:`search_sessions_remote`'s credential rules: the token
     never leaves this object, it travels as the port-scoped cookie so it
     cannot land in the peer's access log, and a 401/403 gets exactly one
-    transparent re-mint retry.
+    transparent re-mint retry, except the crew's Origin refusal
+    (``proxy_origin_refused``), which a credential does not change.
 
     Yields the **un-buffered** ``aiohttp.ClientResponse`` so the caller can
     pump a streaming body (a proxied chat turn streams SSE for minutes);
@@ -534,7 +766,13 @@ async def proxy_request(
     Failures raise :class:`ProxyRequestError` with a machine-readable
     ``code`` and a suggested ``http_status``, so the route handler can
     translate without string-matching.
+
+    *data* may be a chunk stream (the pane relay's large upload) rather than
+    bytes. A stream is sent once and never replayed, so it is refused together
+    with ``remint_on_auth_failure``, whose retry would resend it.
     """
+    if data is not None and not isinstance(data, bytes) and remint_on_auth_failure:
+        raise ValueError("a streamed body cannot be retried; pass remint_on_auth_failure=False")
 
     def _unavailable(exc: _PeerUnavailable) -> ProxyRequestError:
         if exc.kind == "not_connected":
@@ -555,6 +793,7 @@ async def proxy_request(
         sock_read=_PROXY_READ_IDLE_TIMEOUT,
     )
     reminted = False
+    redialled = False
     while True:
         try:
             headers = await self._peer_headers_for(instance_id, url, cookie_name, stamp)
@@ -562,6 +801,15 @@ async def proxy_request(
             raise _unavailable(e) from None
         if content_type:
             headers["Content-Type"] = content_type
+        # Extra request headers the CALLER vouches are safe to forward (the pane
+        # relay forwards the browser's Range so the remote media handler can
+        # answer a 206). These are set AFTER _peer_headers_for, which owns the
+        # credential, so a caller can never use this to overwrite the Host, the
+        # cookie or the Origin -- those names are not accepted here.
+        if extra_request_headers:
+            for _name, _value in extra_request_headers.items():
+                if _name.lower() in _CALLER_FORWARDABLE_HEADERS:
+                    headers[_name] = _value
         session = aiohttp.ClientSession(timeout=tmo)
         try:
             resp = await session.request(
@@ -578,6 +826,26 @@ async def proxy_request(
             )
         except Exception as e:  # timeout, connection refused, etc.
             await session.close()
+            # An SSM port-forward can accept the TCP connection and then drop
+            # the stream before the peer writes a byte: aiohttp reports that as
+            # ServerDisconnectedError on a brand-new connection, and the next
+            # dial over the same forward answers. A read-only method gets ONE
+            # fresh dial for that case; anything that can change state on the
+            # peer does not, because "no response" does not prove the peer
+            # never acted on it. A timeout is not redialled either: it already
+            # spent the connect or read budget.
+            if (
+                not redialled
+                and method.upper() in _REDIAL_SAFE_METHODS
+                and _dropped_before_response(e)
+            ):
+                redialled = True
+                logger.info(
+                    "proxy_request to %s dropped before a response; redialling once",
+                    instance_id,
+                )
+                await asyncio.sleep(_REDIAL_DELAY_SECS)
+                continue
             logger.info(
                 "proxy_request to %s failed before a response (%s)",
                 instance_id,
@@ -588,9 +856,14 @@ async def proxy_request(
                 f"peer did not answer ({type(e).__name__})",
                 http_status=502,
             ) from None
-        if resp.status in (401, 403):
-            resp.release()
-            await session.close()
+        if resp.status in (401, 403) and remint_on_auth_failure:
+            try:
+                origin_refused = await _origin_refused(resp)
+            finally:
+                resp.release()
+                await session.close()
+            if origin_refused:
+                raise ProxyRequestError("proxy_origin_refused", _ORIGIN_REFUSED, http_status=502)
             # One re-mint, then it is a credential failure — never streamed
             # to the caller as a bare peer 401, which would read as "the
             # chat endpoint said no" instead of "the tunnel credential is
@@ -705,6 +978,8 @@ async def send_session_bundle(
                     data=_upload_chunks(body_file, stall),
                     headers={**headers, "Content-Type": "application/json"},
                 ) as resp:
+                    if await _origin_refused(resp):
+                        return False, {"error": _ORIGIN_REFUSED, "code": "transfer_origin_refused"}
                     payload = await _read_transfer_reply(resp)
                     if 200 <= resp.status < 300:
                         return True, payload if isinstance(payload, dict) else {}
@@ -757,7 +1032,7 @@ async def send_session_bundle(
                         and bundle.get("bundle_version") == 2
                     ):
                         downgraded = True
-                        bundle = {k: v for k, v in bundle.items() if k != "layer_b"}
+                        bundle = {k: v for k, v in bundle.items() if k not in _CONTEXT_KEYS}
                         bundle["bundle_version"] = 1
                         logger.info(
                             "Session transfer to %s: peer refused v2; "
@@ -771,9 +1046,13 @@ async def send_session_bundle(
                     # copy rather than fail the transfer. The peer then
                     # answers ``prefix`` and the row reads "Sent (transcript
                     # only)", which is true.
-                    if code in _PEER_SIZE_REFUSALS and not trimmed and "layer_b" in bundle:
+                    if (
+                        code in _PEER_SIZE_REFUSALS
+                        and not trimmed
+                        and any(k in bundle for k in _CONTEXT_KEYS)
+                    ):
                         trimmed = True
-                        bundle = {k: v for k, v in bundle.items() if k != "layer_b"}
+                        bundle = {k: v for k, v in bundle.items() if k not in _CONTEXT_KEYS}
                         logger.info(
                             "Session transfer to %s: peer refused the size (%s); "
                             "retrying without Layer B",
@@ -954,7 +1233,7 @@ async def peer_version(self: SshTunnelManager, instance_id: str) -> tuple[bool, 
         code = payload.get("code", "capability_unreachable") if isinstance(payload, dict) else ""
         return False, str(code)
     version = payload.get("version") if isinstance(payload, dict) else None
-    if not isinstance(version, str) or not version:
+    if not isinstance(version, str) or not known_version(version):
         return False, "capability_malformed_reply"
     return True, version
 

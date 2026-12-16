@@ -15,11 +15,13 @@ dashboard reading the work board on a timer pays it on every cold cell. The valu
 wants is a function of entries this process has just written, so it can be folded then
 -- and the read becomes a memo lookup.
 
-WHAT IS ON THE APPEND PATH. One :meth:`queue.Queue.put_nowait`. Not the slot lookup,
+WHAT IS ON THE APPEND PATH. One :meth:`queue.Queue.put_nowait`, and one
+:func:`~kiro_crew.config.paths.data_home` call to stamp the wake with the committing
+thread's home (a memo hit after the append that resolved it). Not the slot lookup,
 not the fold, not the frame: those are the worker's, because each of them reads a file
 or builds a value and the thread that just committed an entry is either the event loop
 or the one writer thread every session's appends are serialized through. A full queue
-DROPS and counts (:func:`eager_dropped`) rather than waiting, for the reason the
+DROPS and counts (:func:`dropped_wakes`) rather than waiting, for the reason the
 emitter gives about its own buffer: a slow consumer must cost currency, never turn
 latency. Dropping is safe because the fold is not the record -- the log is -- so a
 dropped wake leaves the memo behind the file and the next READ carries it forward,
@@ -36,7 +38,8 @@ eager path stores equal to the one a reader would have folded.
 
 WHAT IT PUBLISHES, AND WHAT MADE THAT POSSIBLE. An advanced fold is published on
 :mod:`kiro_crew.crew_log.bus` as a ``FoldAdvanced(scope, key, fold, revision, value,
-seq)``, one per coalesced batch per fold it moved. Through a bus and not to a named consumer, because this value has
+seq)``, one per coalesced batch per fold it moved (a ``work`` event carries a delta
+and no value; see :func:`_delta_event`). Through a bus and not to a named consumer, because this value has
 several consumers coming and this module must know about none of them; the dashboard's WS
 exporter subscribes where the dashboard state exists, and the conductor pull-forward
 (:mod:`kiro_crew.conductor_wake`) subscribes where the loops it fires exist. The ``work``
@@ -74,14 +77,19 @@ about the same cell.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 import queue
+import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Final, NamedTuple
 
+from kiro_crew.config import paths as _paths
 from kiro_crew.crew_log.errors import CrewLogError
 
 logger = logging.getLogger(__name__)
@@ -104,11 +112,27 @@ _WAKE_TYPES: Final[frozenset[str]] = frozenset(
     {
         _CLOSED_TYPE,
         "work/recorded",
+        # The project report reads the charges the gateway relays into a board's log.
+        "work/charged",
         "panel/published",
         "ledger/recorded",
-        "radar/recorded",
         "dashboard/agentic_value",
         "dashboard/agentic_refused",
+        "dashboard/goal_recorded",
+        "dashboard/waiting_changed",
+        "dashboard/custom_value",
+        "dashboard/custom_failed",
+        # The ``objects`` fold: what gateway code last read about an outside object.
+        "object/observed",
+        # The ``workers`` fold: a crewmate's creates, and each worker's own turns,
+        # replies and end, which it reads from the worker's log and routes to the
+        # crewmate's cell (:func:`_creator_slot`).
+        "session/spawned",
+        "session/released",
+        "session/adopted",
+        "turn/started",
+        "message/received",
+        "message/sent",
         # The project report's fold costs each task by its worker's spend, so it reads
         # the opener that names a unit's session and the three closers that carry a
         # charge. The widest set here, and the reason is that the spend is in the
@@ -120,6 +144,10 @@ _WAKE_TYPES: Final[frozenset[str]] = frozenset(
         "background/completed",
     }
 )
+
+#: The slot fold whose cell lives under the creating session's slot, not the entry's.
+_WORKERS_FOLD: Final[str] = "workers"
+
 
 #: How long the worker waits for a wake before looping, so a stop is noticed.
 _POLL_SECONDS: Final[float] = 0.5
@@ -135,21 +163,32 @@ class _Wake(NamedTuple):
     ``board`` is the slot whose fold this entry belongs to, and it has to be carried
     rather than derived. A unit's HEADER names the slot that unit ran under, which for a
     conductor's own entry is the board -- but a worker's ``work/recorded`` names the
-    CONDUCTOR's board in its own ``slot`` field and reaches that fold only by joining it
-    (``_work_units``). Resolving the header instead advances the worker's own board and
-    leaves the conductor's -- the one a dashboard reads -- exactly as stale as before. The
+    CONDUCTOR's board in its own ``slot`` field, and the gateway writes the board's own
+    copy of it into the conductor's unit. Resolving the header for the worker's copy
+    would advance the worker's own board rather than the one a dashboard reads. The
     emitter holds the entry, so it is the one place the board is free to read; empty means
     "the unit's header names it", which is true of every type that carries no board of its
     own.
 
     ``seq`` is carried so a wake is self-describing in a log line and so the worker can
     tell a wake it has already folded past from one it has not, without opening the file.
+
+    ``home`` is the data home the committing thread resolved. The worker folds the wake
+    with that home pinned (:func:`~kiro_crew.config.paths.run_with_data_home`), so nothing
+    the fold calls reads ``KIROCREW_HOME`` on the worker's thread. It travels with each
+    wake rather than once per thread because the worker outlives any one caller.
     """
 
     unit_id: str
     entry_type: str
     seq: int
     board: str = ""
+    home: "Path | None" = None
+
+
+#: A coalesced wake's key, ``(home, unit, board, type)``, and a closer's, ``(home, unit)``.
+_WakeKey = tuple["Path | None", str, str, str]
+_CloserKey = tuple["Path | None", str]
 
 
 #: Put on the queue by :func:`stop_for_tests` to wake a worker parked in ``get``. A
@@ -251,10 +290,13 @@ def note_commit(unit_id: str, entry_type: str, seq: int, board: str = "") -> Non
     every type that has no board field and wrong for a worker's report, so the emitter
     passes it wherever the entry carries it.
 
-    The ONE call the append path makes, and it is one ``put_nowait`` plus a membership
-    test against a frozen set. It never blocks, never opens a file and never raises: a
-    caller that has just committed an entry has already done the thing that mattered,
-    and a failure to tell a cache about it must not reach that caller.
+    The ONE call the append path makes, and it is one ``put_nowait`` and one
+    ``data_home()`` call for the wake's home. That call is a memo hit after the append
+    that just resolved the home; on a miss it resolves the home as the append did, and
+    if it raises the wake carries no home and the worker folds it under the home its
+    own thread resolves. It never blocks and never raises: a caller that has just
+    committed an entry has already done the thing that mattered, and a failure to tell
+    a cache about it must not reach that caller.
 
     EVERY TYPE WAKES. Two session folds consume the whole vocabulary -- ``status`` counts
     every entry and keeps the newest time, ``class`` records each seq so a gap reads as
@@ -270,7 +312,12 @@ def note_commit(unit_id: str, entry_type: str, seq: int, board: str = "") -> Non
             # against is going away; a wake arriving now is a leak, not a request
             # (:func:`retire_for_tests`).
             return
-        _enqueue(_Wake(unit_id, entry_type, int(seq), board))
+        home: "Path | None"
+        try:
+            home = _paths.data_home()
+        except Exception:  # an unresolvable home must not lose the wake
+            home = None
+        _enqueue(_Wake(unit_id, entry_type, int(seq), board, home))
     except queue.Full:
         _count_drop(unit_id, entry_type)
     except Exception:  # pragma: no cover - the append path must not see this
@@ -315,8 +362,30 @@ def _enqueue(wake: _Wake) -> None:
         _queued += 1
 
 
+def dropped_wakes() -> int:
+    """How many wakes the full queue could not hold since the last reset.
+
+    NOT a hole in any log: a dropped wake leaves one memo behind the file and the
+    next READ carries it forward, so the folds stay correct and a dashboard sees
+    the value later than the entry landed. Read by the telemetry callback that
+    reports ``kirocrew.crew_log.write.lost{cause=wake_dropped}``, which exists so
+    that lateness is visible without this path gaining any work: the count is
+    already kept here, and the callback runs on the metrics reader's own thread.
+    O(1), and the append path is not involved in the read.
+    """
+    with _lock:
+        return _dropped
+
+
 def _count_drop(unit_id: str, entry_type: str) -> None:
-    """Record one dropped wake. Logged at DEBUG: the COUNT is the signal, not the line."""
+    """Record one dropped wake. Logged at DEBUG: the COUNT is the signal, not the line.
+
+    NO METRIC IS RECORDED HERE, deliberately. This runs on the APPEND thread --
+    :func:`note_commit`'s ``queue.Full`` branch is its only caller -- and that
+    path is the one a turn waits on, so it keeps doing what it already did:
+    increment a counter the telemetry side READS later from another thread (see
+    :func:`dropped_wakes`). ``test_crew_log_health_threads.py`` pins it.
+    """
     global _dropped
     with _lock:
         _dropped += 1
@@ -391,6 +460,88 @@ def _ensure_worker() -> "queue.Queue[_Wake]":
         return _queue
 
 
+def _claim_thread_for_metrics() -> None:
+    """Let this thread record the crew log's fold metrics, and only this one.
+
+    ``fold.apply`` and ``fold.start`` count EAGER folding. The same fold code is
+    reached from a dashboard read, a CLI and a test, so the record sites ask
+    whether they are on this thread rather than recording whatever called them --
+    and this is where that answer is installed, once per worker.
+
+    Function-local import and swallowed failure, for the two reasons the rest of
+    this module gives: the import is the boot-path gate (the metrics package
+    reaches the OTEL SDK), and a telemetry package that will not load must cost
+    the fold worker nothing but its metrics.
+    """
+    try:
+        # boot-path import gate: see this module's docstring and ``_projection``.
+        from kiro_crew.metrics.crew_log_health import claim_fold_worker_thread
+
+        claim_fold_worker_thread()
+    except Exception:  # pragma: no cover - a broken install loses the metric only
+        # Through :func:`_log_exc`, never ``exc_info``: this module's rule, and it
+        # binds here for the reason that function gives -- a retained traceback
+        # reaches this frame's CALLERS through ``f_back``, and the fold worker's
+        # stack binds open ``CrewLog`` handles whose leases a finalizer releases.
+        _log_exc(logging.DEBUG, "crew log fold metrics unavailable")
+
+
+def _health() -> Any:
+    """The crew log health metrics module, imported on first use.
+
+    Function-local for the reason :func:`_projection` is: this module is reachable
+    from the gateway's boot path and the metrics package is not.
+    """
+    # boot-path import gate: see this module's docstring and ``_projection``.
+    from kiro_crew.metrics import crew_log_health
+
+    return crew_log_health
+
+
+def _begin_pass() -> "float | None":
+    """Open a fold pass for the metrics side. ``None`` when metrics will not load.
+
+    One ``monotonic()`` on the worker thread, plus clearing the thread's stamps so
+    a pass can only report its own start branch. ``None`` only when the metrics
+    package will not import, and then :func:`_close_pass` records nothing.
+    """
+    try:
+        return _health().begin_fold_pass()
+    except Exception:  # pragma: no cover - a broken install loses the metric only
+        return None
+
+
+def _close_pass(*, slot: bool, folds: "Iterable[str]", started: "float | None") -> None:
+    """Record what the pass that began at *started* started from and applied.
+
+    *slot* picks the scope: ``True`` for a slot fold, ``False`` for a session
+    fold. The scope strings themselves are read from the metrics module, which
+    owns them, so there is one spelling of each.
+
+    Called OUTSIDE the fold's own locks, which is why the fold branches only leave
+    a thread-local mark: a first ``get_recorder()`` builds the telemetry provider
+    synchronously, and doing that under a per-cell fold lock would hold up a
+    dashboard read waiting on the same cell.
+
+    Never raises: a fold must not fail because a counter did.
+    """
+    if started is None:
+        # :func:`_begin_pass` could not load the metrics module, so there is no
+        # pass to close.
+        return
+    try:
+        health = _health()
+        scope = health.SCOPE_SLOT if slot else health.SCOPE_SESSION
+        health.note_fold_pass(scope, folds, started)
+    except Exception:  # pragma: no cover - telemetry must never cost a fold
+        # :func:`_log_exc` rather than ``exc_info``, and here it is load-bearing
+        # rather than stylistic: this runs in ``_advance``'s ``finally``, whose
+        # own frame and whose callees bind open ``CrewLog`` handles, so a record
+        # carrying the traceback would pin those handles -- and their write
+        # leases -- for as long as a record-keeping handler held it.
+        _log_exc(logging.DEBUG, "crew log fold pass metric failed")
+
+
 def _settle(count: int) -> None:
     """Record that *count* more wakes have been folded."""
     global _settled
@@ -408,6 +559,7 @@ def _run() -> None:
     reaches. So a batch is COALESCED -- the newest seq per (unit, board, type) wins -- and
     each affected (slot, fold) is folded once.
     """
+    _claim_thread_for_metrics()
     while not _stopping.is_set():
         first = _await_wake()
         if first is None:
@@ -421,11 +573,32 @@ def _run() -> None:
             # :func:`_publish_fold`'s fan-out, so this loop names none of them.
             with _fold_gate:
                 try:
-                    _fold_batch(batch, closers)
+                    _fold_coalesced(batch, closers)
                 except Exception:  # pragma: no cover - the loop outlives one bad batch
                     _log_exc(logging.WARNING, "crew log eager fold batch failed")
         finally:
             _settle(taken)
+
+
+def _fold_coalesced(batch: "dict[_WakeKey, _Wake]", closers: "dict[_CloserKey, int]") -> None:
+    """Fold what :func:`_coalesce` returned: one :func:`_fold_batch` per home, pinned to it.
+
+    The home is stripped from every key, so :func:`_fold_batch` sees the batch keyed by
+    (unit, board, type) and the closers by unit. Each home's share runs inside
+    :func:`~kiro_crew.config.paths.run_with_data_home`, so the fold never reads
+    ``KIROCREW_HOME`` on this thread. A real gateway has one home, so this is one call.
+    A share that raises is logged and the next home's share still folds.
+    """
+    for home in dict.fromkeys(key[0] for key in batch):
+        share = {key[1:]: wake for key, wake in batch.items() if key[0] == home}
+        shut = {key[1]: seq for key, seq in closers.items() if key[0] == home}
+        try:
+            if home is None:  # the committing thread could not resolve one
+                _fold_batch(share, shut)
+            else:
+                _paths.run_with_data_home(home, _fold_batch, share, shut)
+        except Exception:  # pragma: no cover - one home's failure must not skip the next
+            _log_exc(logging.WARNING, "crew log eager fold batch failed")
 
 
 @contextmanager
@@ -449,9 +622,20 @@ def paused() -> Iterator[bool]:
     else:
         timeout = 0.0
     held = _fold_gate.acquire(timeout=timeout) if timeout > 0 else _fold_gate.acquire(False)
+    # A background prime (``slot_prime``) reads unit files off this worker, under its own
+    # gate so it never holds up a wake: the caller waits for it the same bounded way.
+    primes = sys.modules.get("kiro_crew.crew_log.slot_prime")
+    prime_gate = getattr(primes, "_fold_gate", None)
+    prime_held = False
+    if held and prime_gate is not None:
+        prime_held = (
+            prime_gate.acquire(timeout=timeout) if timeout > 0 else prime_gate.acquire(False)
+        )
     try:
-        yield held
+        yield held and (prime_gate is None or prime_held)
     finally:
+        if prime_held and prime_gate is not None:
+            prime_gate.release()
         if held:
             _fold_gate.release()
 
@@ -475,8 +659,11 @@ def _await_wake() -> "_Wake | None":
 
 def _coalesce(
     first: _Wake,
-) -> "tuple[dict[tuple[str, str, str], _Wake], dict[str, int], int]":
-    """*first* plus everything queued: the newest wake per (unit, board, type), the closers, the count.
+) -> "tuple[dict[_WakeKey, _Wake], dict[_CloserKey, int], int]":
+    """*first* plus everything queued: the newest wake per (home, unit, board, type), the closers, the count.
+
+    Every key leads with the wake's HOME, so wakes committed under two homes never merge;
+    :func:`_fold_coalesced` strips it and folds each home's share pinned to it.
 
     Keyed by TYPE too, because the type is what decides which slot folds a wake moves
     (``touched_by_type``). One wake per (unit, board) would let a ``panel/published``
@@ -486,8 +673,8 @@ def _coalesce(
 
     The CLOSERS ride separately because a closer and a later entry mean opposite things
     about one memo, and an append after a closer is accepted, so the batch has to carry
-    both and let :func:`_fold_batch` apply them in commit order. They are keyed by UNIT
-    alone: closing is a fact about a unit, and the closer's own wake carries no board
+    both and let :func:`_fold_batch` apply them in commit order. They are keyed by
+    (home, unit), never by board: closing is a fact about a unit, and the closer's own wake carries no board
     because its entry type has no board field -- so a closer keyed like the other wakes
     would never be found for the entries it outranks.
 
@@ -495,16 +682,16 @@ def _coalesce(
     into one entry: settling by the batch's length would leave :func:`drain` waiting
     forever for the ones it merged away.
     """
-    # Keyed by (unit, board, type) rather than by unit: one unit can append to more than one
-    # board -- a worker bound to two conductors reports to both -- and collapsing those
-    # onto the unit would fold one board and silently drop the other.
-    batch: dict[tuple[str, str, str], _Wake] = {}
-    closers: dict[str, int] = {}
+    # Keyed by (home, unit, board, type) rather than by unit: one unit can append to more
+    # than one board -- a worker bound to two conductors reports to both -- and collapsing
+    # those onto the unit would fold one board and silently drop the other.
+    batch: dict[_WakeKey, _Wake] = {}
+    closers: dict[_CloserKey, int] = {}
     taken = 1
     pending = _queue
     wake: "_Wake | None" = first
     while wake is not None:
-        slot_key = (wake.unit_id, wake.board, wake.entry_type)
+        slot_key = (wake.home, wake.unit_id, wake.board, wake.entry_type)
         held = batch.get(slot_key)
         if held is None or wake.seq >= held.seq:
             batch[slot_key] = wake
@@ -513,7 +700,8 @@ def _coalesce(
         # closer is accepted, so which applies is decided by commit order in
         # :func:`_fold_batch` and not by which wake won the key here.
         if wake.entry_type == _CLOSED_TYPE:
-            closers[wake.unit_id] = max(closers.get(wake.unit_id, 0), wake.seq)
+            unit_key = (wake.home, wake.unit_id)
+            closers[unit_key] = max(closers.get(unit_key, 0), wake.seq)
         if pending is None:
             break
         try:
@@ -576,24 +764,58 @@ def _fold_batch(
         if _outranked_by_a_closer(wake, slot, closed, own_slots):
             continue
         for name in touches_slot:
+            if name == _WORKERS_FOLD and wake.entry_type != "session/spawned":
+                # Only a create moves the crewmate's own cell. Every other type it reads
+                # is a WORKER's entry, routed to the creator below; advancing every
+                # session's own cell on every turn would fold for nobody.
+                continue
             key = (slot, name)
             work[key] = max(work.get(key, 0), wake.seq)
+        if _WORKERS_FOLD in touches_slot and wake.entry_type != "session/spawned":
+            # A worker's entry is in the WORKER's log, whose header names the worker's
+            # slot -- but the cell a page reads is its creator's. The worker is the
+            # HEADER's slot, never the board: a worker's report names its conductor's
+            # board, and that board's creator is not the worker's.
+            creator = _creator_slot(_slot_of(wake.unit_id))
+            if creator:
+                key = (creator, _WORKERS_FOLD)
+                work[key] = max(work.get(key, 0), wake.seq)
+    for unit_id, seq in closed.items():
+        # A worker closing is a row its creator's page draws (``closed``), and the
+        # closer's own wake skips the routing above. Its creator's cell is not one the
+        # drops below touch, so advancing it after them folds the closer in.
+        creator = _creator_slot(own_slots.get(unit_id, ""))
+        if creator:
+            key = (creator, _WORKERS_FOLD)
+            work[key] = max(work.get(key, 0), seq)
     for slot in closed_slots:
-        # The savepoint story for a slot fold is the memo, so dropping it costs the next
-        # read one cold fold of a unit that has stopped growing -- and holds nothing for
-        # a session that will never append again.
+        # The memo holds nothing for a session that will never append again, so it is
+        # dropped -- after its savepoint is brought up to the closer, so the next read
+        # resumes from disk instead of folding every unit cold.
         #
         # NAMED, one fold at a time. A bare ``slot=`` matches every ``(home, slot, *)``
         # memo, and a ``session/closed`` is not always the end of a board: a slot reset,
         # or one worker unit of a LIVE crew, would take that crew's other cells with it.
         for eager_name in projection.EAGER_SLOT_FOLD_NAMES:
+            # Sealed first: the savepoint written here is what the next read resumes
+            # from, so the drop costs a tail read rather than a cold fold.
+            projection.seal_slot_fold(slot, eager_name)
             projection.forget_slot_folds(slot=slot, name=eager_name)
+        # The memo cell is gone, so the next value is a rebuild: publish it as
+        # ``snapshot_needed`` rather than a delta against a board nobody will extend.
+        _forget_published(slot)
     for slot, name in work:
         if projection.slot_fold_over_ceiling(slot, name):
             # The last pass could not keep this cell -- its charge is above the whole
-            # ceiling (``radar`` at its caps is) -- so advancing it now would fold every
-            # unit the slot ran under and throw the result away. Left to the read path,
-            # which folds it when a reader asks.
+            # ceiling (a ``work`` board holding its full parked set is) -- so advancing it
+            # now would fold every unit the slot ran under and throw the result away. Left
+            # to the read path, which folds it when a reader asks.
+            continue
+        if not _slot_fold_wanted(slot, name):
+            # Nobody subscribes to this cell (the dashboard exporter holds keyed
+            # subscriptions for the boards its tabs watch, and neither
+            # ``conductor_wake`` nor a live page asks for it), so the read and the
+            # render would be for no one. The read path folds it when someone reads.
             continue
         _advance(slot, name)
     # Every woken unit, once: its session folds share one pass over its one file, and
@@ -601,12 +823,59 @@ def _fold_batch(
     for unit_id, seq in newest.items():
         _advance_session(unit_id)
         if closed.get(unit_id, 0) >= seq > 0:
+            # Sealed first, as the slot cells above are: the unit will not append
+            # again, so its savepoint is brought to the closer before the cell goes.
+            projection.seal_session_folds(unit_id)
             projection.forget_session_folds(unit_id)
+            _session_published.pop((str(_paths.data_home()), unit_id), None)
+
+
+def _slot_fold_wanted(slot: str, name: str) -> bool:
+    """Whether a bus subscriber wants *slot*'s *name*; ``True`` unless on-demand mode.
+
+    See :func:`kiro_crew.crew_log.bus.slot_fold_wanted`. Never raises: a failure to
+    ask folds the cell, which is what this path did before it asked.
+    """
+    # boot-path import gate: see this module's docstring and ``_projection``.
+    from kiro_crew.crew_log import bus
+
+    try:
+        return bus.slot_fold_wanted(slot, name)
+    except Exception:  # pragma: no cover - defensive; the bus lookup does not raise
+        return True
+
+
+def _creator_slot(slot: str) -> str:
+    """The slot that created *slot* with ``session_create``, or ``""``. No I/O.
+
+    From the tree's creation records, so a worker its creator let go still moves the
+    creator's ``workers`` cell, which shows it ``released``.
+    """
+    if not slot:
+        return ""
+    from kiro_crew.crew_log import session_tree_projection
+
+    return session_tree_projection.creator_of(slot)
 
 
 def _advance_session(unit_id: str) -> None:
-    """Continue *unit_id*'s session folds, then publish each one that moved."""
+    """Continue *unit_id*'s session folds, then publish each one that moved.
+
+    "Moved" means its revision is above the last one this worker published for the unit,
+    whoever minted it. A reader (``read_projection``, a bus baseline, the panel route)
+    continues the same cell and mints too, and a fold it moved first is not in this
+    pass's ``changed``; publishing only ``changed`` would never send that value.
+
+    The pass is TIMED and each fold in its own ``changed`` is counted
+    (``kirocrew.crew_log.fold.apply``). One pass covers every session fold of the
+    unit in one walk of its file, so the duration is the pass's and is attributed
+    to each fold it changed -- there is no per-fold duration to attribute,
+    because there is no per-fold pass. A pass that changed nothing counts nothing:
+    it applied nothing.
+    """
     projection = _projection()
+    started = _begin_pass()
+    warm = None
     try:
         warm = projection.fold_session_warm(unit_id)
     except CrewLogError as exc:
@@ -615,15 +884,26 @@ def _advance_session(unit_id: str) -> None:
     except Exception:
         _log_exc(logging.WARNING, "crew log eager session fold failed for %s", unit_id)
         return
-    if not warm.changed:
+    finally:
+        # In a ``finally`` so a pass that refused or raised still reports the start
+        # it chose, with no apply. That difference IS the failing-fold signal, and
+        # it would be invisible if the start were recorded only on success.
+        _close_pass(slot=False, folds=getattr(warm, "changed", ()) or (), started=started)
+    key = (str(_paths.data_home()), unit_id)
+    sent = _session_published.pop(key, {})
+    # Re-inserted at the end, so the table drops the unit advanced longest ago first.
+    _session_published[key] = sent
+    while len(_session_published) > _SESSION_PUBLISHED_CAP:
+        _session_published.popitem(last=False)
+    due = [name for name, revision in warm.revisions.items() if revision > sent.get(name, 0)]
+    if not due:
         return
     # boot-path import gate: see this module's docstring and ``_projection``.
     from kiro_crew.crew_log import bus
 
-    for name in warm.changed:
+    for name in due:
         rendered = warm.projection(name)
-        if rendered.revision <= 0:  # pragma: no cover - ``changed`` only names minted ones
-            continue
+        sent[name] = rendered.revision
         bus.publish(
             bus.FOLD_ADVANCED,
             bus.FoldAdvanced(
@@ -669,10 +949,24 @@ def _advance(slot: str, name: str) -> None:
 
     Still on THIS thread and not on the append path. The bus contract says a subscriber
     hands real work to its own loop, exactly as the emitter's growth listener does.
+
+    The pass is TIMED and counted (``kirocrew.crew_log.fold.apply``) once it has
+    folded. A refusal and a failure count nothing: neither applied the fold, and
+    ``fold.start`` above ``fold.apply`` is how that shows up.
     """
     projection = _projection()
+    started = _begin_pass()
+    folded = None
     try:
-        folded = projection.read_slot_projection(slot, name)
+        # Never COLD here: a cell with no warm state and no usable savepoint would fold
+        # every unit the slot ran under on this one worker, stalling every wake behind
+        # it. That fold goes to one background prime per cell, which publishes itself.
+        folded = projection.read_slot_projection(slot, name, cold=False)
+    except projection.SlotFoldNotReady:
+        from kiro_crew.crew_log import slot_prime
+
+        slot_prime.schedule(slot, name)
+        return
     except CrewLogError:
         # A refusal is about the record, not about this path: the read route raises the
         # same thing for the same slot, and inventing a value here would serve one the
@@ -682,6 +976,10 @@ def _advance(slot: str, name: str) -> None:
     except Exception:
         _log_exc(logging.WARNING, "crew log eager fold failed for %s/%s", slot, name)
         return
+    finally:
+        # In a ``finally`` for the reason ``_advance_session`` gives: a refused or
+        # raised pass still reports the start it chose, and no apply.
+        _close_pass(slot=True, folds=(name,) if folded is not None else (), started=started)
     _publish_fold(slot, name, folded)
 
 
@@ -709,19 +1007,207 @@ def _publish_fold(slot: str, name: str, folded: Any) -> None:
     if not isinstance(value, dict):  # pragma: no cover - the read path always renders one
         return
     # boot-path import gate: see this module's docstring and ``_projection``.
-    from kiro_crew.crew_log import bus
+    from kiro_crew.crew_log import bus, fold_delta
 
-    bus.publish(
-        bus.FOLD_ADVANCED,
-        bus.FoldAdvanced(
-            scope=bus.SCOPE_SLOT,
-            key=slot,
-            fold=name,
-            revision=revision,
-            value=value,
-            seq=int(getattr(folded, "seq", 0) or 0),
-        ),
+    seq = int(getattr(folded, "seq", 0) or 0)
+    if name not in fold_delta.DELTA_FOLDS:
+        bus.publish(
+            bus.FOLD_ADVANCED,
+            bus.FoldAdvanced(
+                scope=bus.SCOPE_SLOT, key=slot, fold=name, revision=revision, value=value, seq=seq
+            ),
+        )
+        return
+    # Under the lock from the diff to the publish, so the fold worker and a background
+    # prime publishing the same cell cannot hand a subscriber two deltas off one base.
+    with _published_lock:
+        if not bus.delta_wanted(slot):
+            # No open tab that applies deltas watches this board, so nothing reads a
+            # delta the carried value does not already replace. Hold no base (a whole
+            # board render) and publish the plain value.
+            # When a watcher arrives, the first publish has no base and is
+            # ``snapshot_needed``, which is what that tab starts from anyway.
+            _published.pop((slot, name), None)
+            event = bus.FoldAdvanced(
+                scope=bus.SCOPE_SLOT, key=slot, fold=name, revision=revision, value=value, seq=seq
+            )
+        else:
+            event = _delta_event(slot, name, revision, value, seq)
+        bus.publish(bus.FOLD_ADVANCED, event)
+
+
+#: The last render published per (slot, delta fold), as ``(revision, value)``: the base
+#: the next delta is computed against. Bounded LRU, because each entry holds a whole
+#: board render (up to a few MB on the largest board measured). A board pushed out, or
+#: dropped on its ``session/closed``, gets ``snapshot_needed`` on its next publish, which
+#: is the same answer a fresh process gives -- correct, and one snapshot pull dearer.
+_PUBLISHED_CAP = 64
+_published: "OrderedDict[tuple[str, str], tuple[int, dict[str, Any]]]" = OrderedDict()
+# Re-entrant: a subscriber that publishes the same cell on this thread must not deadlock.
+_published_lock = threading.RLock()
+
+#: The last revision :func:`_advance_session` published per session fold, keyed by
+#: ``(data home, unit)``. Fold worker thread only. Bounded LRU, dropped when the unit closes.
+_SESSION_PUBLISHED_CAP = 1024
+_session_published: "OrderedDict[tuple[str, str], dict[str, int]]" = OrderedDict()
+
+
+def _delta_event(slot: str, name: str, revision: int, value: dict[str, Any], seq: int) -> Any:
+    """The event for one publish of a delta fold, recording *value* as the next base.
+
+    Caller holds ``_published_lock``. A diff that raises falls back to
+    ``snapshot_needed``: a receiver that pulls once is always right, and a wrong delta
+    would draw a wrong board until the next reload.
+    """
+    from kiro_crew.crew_log import bus, fold_delta
+
+    base = _published.get((slot, name))
+    kind = fold_delta.KIND_SNAPSHOT_NEEDED
+    base_revision = 0
+    ops: "dict[str, Any]"
+    if base is None:
+        ops = {"reason": fold_delta.REASON_NO_BASE}
+    elif revision <= base[0]:
+        # An older or repeated revision: a receiver holding the base drops it as a
+        # duplicate. The recorded base stays the newer one.
+        ops = {"reason": fold_delta.REASON_REVISION}
+    else:
+        reason = fold_delta.snapshot_reason(base[1], value)
+        if reason:
+            ops = {"reason": reason}
+        else:
+            try:
+                ops = fold_delta.diff_work(base[1], value)
+                kind = fold_delta.KIND_DELTA
+                base_revision = base[0]
+            except Exception:
+                _log_exc(logging.WARNING, "crew log delta failed for %s/%s", slot, name)
+                ops = {"reason": fold_delta.REASON_SHAPE}
+    if base is None or revision > base[0]:
+        _published[(slot, name)] = (revision, value)
+        _published.move_to_end((slot, name))
+        while len(_published) > _PUBLISHED_CAP:
+            _published.popitem(last=False)
+    # NO WHOLE VALUE on the event: every receiver applies the delta on what it holds or
+    # reads a snapshot. The render stays recorded above as the next base, and a reader
+    # that needs it whole for this exact publish asks :func:`published_value`.
+    return bus.FoldAdvanced(
+        scope=bus.SCOPE_SLOT,
+        key=slot,
+        fold=name,
+        revision=revision,
+        value=None,
+        seq=seq,
+        kind=kind,
+        base_revision=base_revision,
+        delta=ops,
     )
+
+
+def published_value(slot: str, name: str, revision: int) -> "dict[str, Any] | None":
+    """The render last published for *slot*'s delta fold *name*, if it is *revision*'s.
+
+    For the one reader that still needs a ``work`` value whole: the WS exporter, for a
+    tab that cannot apply deltas. It asks from inside the publish of *revision* (the
+    bus calls it synchronously, on this thread, under ``_published_lock``), so the
+    recorded base is exactly that publish's render and no render or read is added.
+    ``None`` when the base recorded is another revision (an older or repeated publish,
+    or one already overtaken). The value is the publisher's own object: read it, never
+    mutate it. No I/O.
+    """
+    with _published_lock:
+        return _published_value_locked(slot, name, revision)
+
+
+def try_published_value(slot: str, name: str, revision: int) -> "dict[str, Any] | None":
+    """:func:`published_value`, but ``None`` at once when another thread holds the lock.
+
+    For a bus subscriber that may be called while it holds its own delivery guard
+    (a held event replayed after a baseline). A publish holds ``_published_lock`` while
+    it waits on that guard, so a blocking acquire here would take the two locks in the
+    opposite order and deadlock. The publishing thread itself always gets in: the lock
+    is re-entrant. A miss means "read a snapshot instead". No I/O.
+    """
+    if not _published_lock.acquire(blocking=False):
+        return None
+    try:
+        return _published_value_locked(slot, name, revision)
+    finally:
+        _published_lock.release()
+
+
+def _published_value_locked(slot: str, name: str, revision: int) -> "dict[str, Any] | None":
+    base = _published.get((slot, name))
+    if base is None or base[0] != int(revision):
+        return None
+    return base[1]
+
+
+def published_revision(slot: str, name: str) -> int:
+    """The revision of the last publish of *slot*'s delta fold *name*, 0 when none.
+
+    The base the next delta applies on. A snapshot labels itself through
+    :func:`read_labelled`, which reads the value and this number under one lock. No I/O.
+    """
+    with _published_lock:
+        base = _published.get((slot, name))
+        return base[0] if base is not None else 0
+
+
+def read_labelled(slot: str, name: str, read: "Callable[[], Any]") -> "tuple[Any, int]":
+    """``(folded, label)``: a snapshot of *slot*'s *name* and the base its next delta uses.
+
+    *read* folds the cell (the caller's own read path, possibly cold) and runs OUTSIDE
+    ``_published_lock``, so a slow fold never stalls a publish of any board. The lock is
+    then taken only to compare the value's revision with the recorded base:
+
+    - equal: the value is the last publish; label it with that revision;
+    - newer: the read folded past the last publish, so that render is PUBLISHED here as
+      a delta on the recorded base (a diff, no read) before the lock is released, and
+      labelled with its own revision. A publish the fold worker read earlier and sends
+      later is then older than the recorded base and goes out as ``snapshot_needed``
+      (reason ``revision_not_rising``), which a receiver holding this snapshot drops as
+      stale -- never a delta applied on a newer value;
+    - older: a publish landed while *read* ran. Read once more (the cell is warm now);
+      if it is still older, label the value with its own revision, so the next delta,
+      whose base is not that revision, reaches the receiver as a gap.
+
+    So the label is always the revision of the value returned (0 when it has none).
+    """
+    from kiro_crew.crew_log import bus, fold_delta
+
+    folded: Any = None
+    revision = 0
+    for _attempt in range(2):
+        folded = read()
+        revision = max(int(getattr(folded, "revision", 0) or 0), 0)
+        value = getattr(folded, "value", None)
+        if name not in fold_delta.DELTA_FOLDS or revision <= 0:
+            return folded, revision
+        with _published_lock:
+            base = _published.get((slot, name))
+            if base is None or revision == base[0]:
+                return folded, revision
+            if revision > base[0]:
+                if isinstance(value, dict) and bus.delta_wanted(slot):
+                    seq = int(getattr(folded, "seq", 0) or 0)
+                    bus.publish(bus.FOLD_ADVANCED, _delta_event(slot, name, revision, value, seq))
+                return folded, revision
+    return folded, revision
+
+
+def _forget_published(slot: str) -> None:
+    """Drop *slot*'s recorded bases; its next publish is ``snapshot_needed``."""
+    with _published_lock:
+        for key in [key for key in _published if key[0] == slot]:
+            del _published[key]
+
+
+def reset_published_for_tests() -> None:
+    """Forget every recorded base and every published session revision."""
+    with _published_lock:
+        _published.clear()
+    _session_published.clear()
 
 
 def _slot_of(unit_id: str) -> str:
@@ -741,26 +1227,35 @@ def _slot_of(unit_id: str) -> str:
 def drain(timeout: float = 5.0) -> bool:
     """Wait until every wake queued so far has been FOLDED. ``True`` when it has.
 
-    Two callers. A test that has just committed an entry and needs the fold to have
-    happened before it reads. And the shutdown barrier (``emit.drain_for_shutdown``),
-    which waits here so nothing is still folding into the data home once it returns. No
-    READ waits for this -- an eager fold is currency, and a reader that arrives first is
-    served by the lazy path. The wait
-    is on the counters rather than on the queue being empty: an empty queue means the
-    worker has TAKEN the last wake, which is not the same as having folded it, and a
-    waiter that stopped there would read a value the fold had not reached yet.
+    Three callers. A test that has just committed an entry and needs the fold to have
+    happened before it reads. The shutdown barrier (``emit.drain_for_shutdown``), which
+    waits here so nothing is still folding into the data home once it returns. And the
+    history-delete funnel, which waits here so the seal a ``session/closed`` woke has let
+    go of the unit's lease before the removal claims it sole. No READ waits for this --
+    an eager fold is currency, and a reader that arrives first is served by the lazy
+    path. The wait is on the counters rather than on the queue being empty: an empty
+    queue means the worker has TAKEN the last wake, which is not the same as having
+    folded it, and a waiter that stopped there would read a value the fold had not
+    reached yet.
     """
-    if _queue is None:
-        return True
     deadline = time.monotonic() + max(timeout, 0.0)
-    with _progress:
-        while True:
-            if _settled >= _queued:
-                return True
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return _settled >= _queued
-            _progress.wait(min(remaining, _POLL_SECONDS))
+    if _queue is not None:
+        with _progress:
+            while _settled < _queued:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                _progress.wait(min(remaining, _POLL_SECONDS))
+    # A wake whose cell was cold handed its fold to a background prime, which also writes
+    # into the data home: the barrier covers it too. Looked up rather than imported, so a
+    # process that never primed loads nothing here. Through ``import_module`` once it is
+    # listed: the worker that loads it may still be running its body, and only the import
+    # machinery waits for that.
+    name = "kiro_crew.crew_log.slot_prime"
+    primes = importlib.import_module(name) if name in sys.modules else None
+    if primes is not None:
+        return bool(primes.drain(max(deadline - time.monotonic(), 0.0)))
+    return True
 
 
 #: How long :func:`stop_for_tests` waits for the worker to leave its batch. Generous
@@ -817,6 +1312,12 @@ def retire_for_tests() -> "BaseException | None":
         stop_for_tests()
     except TimeoutError as exc:
         return exc
+    # A wake or a baseline may have handed a cold fold to a background prime, which
+    # resolves the data home when it folds: wait it out while the pin still holds, and
+    # forget its state so the next test starts with none. Looked up, not imported.
+    primes = sys.modules.get("kiro_crew.crew_log.slot_prime")
+    if primes is not None:
+        primes.reset_for_tests()
     return None
 
 
@@ -878,3 +1379,4 @@ def stop_for_tests() -> None:
         _queued = 0
         _settled = 0
         _progress.notify_all()
+    reset_published_for_tests()

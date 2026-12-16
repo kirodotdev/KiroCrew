@@ -1,27 +1,14 @@
 """`session_status`: the roster, the liveness, and the honesty of a short list.
 
-The verb joins two sources that answer different halves, so the tests are grouped
-by what each source contributes and by what happens when one of them is missing.
+The live slots supply the status, and each value drives a patrol: it waits on
+`working` and `queued`, decides on `idle`, ignores `closed`, and re-dispatches `lost`.
 
-The LIVE slots supply the status, and the values are not decoration — a patrol
-waits on `working` and `queued`, decides on `idle`, ignores `closed`, and
-re-dispatches `lost` — so each one is pinned on its own.
+The crew log supplies the roster, including `closed` and `lost` rows that live slots
+cannot show. The ``session/closed`` edge tells them apart, and a short list under
+`unreadable` is not evidence that nothing was created.
 
-The CREW LOG supplies the roster, and `closed`/`lost` are the rows only it can
-produce. A worker that was closed, or lost with the process that ran it, is absent
-from the live slots entirely: on a live-only list it is indistinguishable from a
-worker that was never dispatched, and those states call for opposite actions. The
-two durable fates are themselves told apart by the ``session/closed`` edge — a
-worker that finished and closed its tab reads `closed` (with `closed_at`), one
-gone without a close reads `lost`. So the tests below assert not only that the row
-appears, but that a caller is TOLD which fate it was, and TOLD when the durable
-read could not be made — a short list under `unreadable` is not evidence that
-nothing was created.
-
-The ownership fence applies to the ROWS and not merely to the verb, because the
-rows carry other sessions' titles. That is asserted here rather than left to the
-gate tests, since the gate cannot see it: a fenced caller passes the caller-side
-gate and the leak would be in the listing.
+The ownership fence applies to the rows, which carry other sessions' titles; the
+caller-side gate cannot see a leak in the listing.
 """
 
 from __future__ import annotations
@@ -29,12 +16,14 @@ from __future__ import annotations
 import asyncio
 import threading
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from chat_test_helpers import _make_state
+from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_app, _make_state
+from overload_fakes import mock_ctx, mock_sessions, settle_depth_emits
 
-from kiro_crew import mcp_dashboard
+from kiro_crew import ledger_wake, mcp_dashboard
 from kiro_crew.crew_log import emit
 from kiro_crew.crew_log import session_tree_projection as stp
 from kiro_crew.crew_log.session_tree import OpenedRecord
@@ -43,6 +32,9 @@ from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.handlers import session_control as handlers_sc
 from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
 from kiro_crew.mcp_tools.table import Caller, ToolContext
+from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.subagent_manager.admission import SpawnAdmissionCoordinator
+from kiro_crew.testing.wait import await_until
 
 
 @pytest.fixture(autouse=True)
@@ -100,24 +92,13 @@ def _emitted(
 ) -> None:
     """Write a REAL session log on disk under *parent*, optionally closed.
 
-    Unlike :func:`_recorded`, which only applies the in-memory tree edge, this
-    writes an announced unit through ``emit.on_session_opened`` -- the gateway's own
-    path, which both advances the projection AND leaves a disk log -- so the
-    slot-keyed status fold the `closed`/`lost` split reads has units to fold. A
-    ``session/closed`` edge is appended when *closed*, which is the one fact that
-    separates a worker that finished from one lost with its process.
+    Unlike :func:`_recorded`, this goes through ``emit.on_session_opened`` so the
+    slot-keyed status fold has units to fold. ``reason`` is the ``session/closed``
+    reason; only ``"removed"`` (the default, a deliberate tab close) reads ``closed``.
 
-    ``reason`` is the ``session/closed`` reason, so a test can write the DELIBERATE
-    tab close (``"removed"``, the default -- what the ``_close_slot`` close path
-    emits) versus a process recycle (``"reset"``) or a ``destroy`` (``"destroyed"``);
-    only ``"removed"`` reads ``closed``. ``open_turn`` leaves a ``turn/started`` with
-    no ``turn/completed`` before the close, which models a session torn down with a
-    turn still in flight -- the projection keeps the open turn set on the close.
-    ``completed_stop_reason`` instead closes that turn with a real
-    ``turn/completed`` carrying that ``stop_reason`` before the ``session/closed``
-    edge -- the shape a deliberate MID-TURN close actually leaves, where cancelling
-    the running task makes its ``finally`` record a non-clean completion that clears
-    ``turn_open``.
+    ``open_turn`` leaves a ``turn/started`` with no ``turn/completed`` before the close.
+    ``completed_stop_reason`` instead completes that turn with that ``stop_reason``, as
+    a deliberate mid-turn close leaves it once the cancelled task's ``finally`` runs.
     """
     emit.on_session_opened(
         f"sid-{parent}", agent="kirocrew", slot=parent, model="m", cwd="/w", owner="o"
@@ -171,6 +152,103 @@ class TestLiveness:
         _busy(_child(state, "chat-2", caller))
         row = _rows(_status(state, caller))["chat-2"]
         assert row["status"] == "working" and row["running"] is True
+        assert row["activity"] == ["turn"]
+
+    def test_turn_admission_is_not_reported_as_a_running_turn(self, tmp_path):
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        child = _child(state, "chat-2", caller)
+        child._turn_admission_reserved = True
+        row = _rows(_status(state, caller))["chat-2"]
+        assert row["status"] == "working"
+        assert row["running"] is True
+        assert row["activity"] == ["admission"]
+
+    def test_an_idle_session_with_running_subagents_is_working(self, tmp_path):
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        child = _child(state, "chat-2", caller)
+        child_key = _key(child)
+        state.subagents = SimpleNamespace(
+            running_agents_for=lambda key: [{"id": "sa-1"}] if key == child_key else [],
+            has_in_memory_pending_work_for=lambda _key: False,
+            published_queued_depths=lambda: {},
+        )
+        row = _rows(_status(state, caller))["chat-2"]
+        assert row["status"] == "working"
+        assert row["running"] is True
+        assert row["activity"] == ["subagents"]
+
+    def test_an_idle_session_with_queued_subagents_is_queued(self, tmp_path):
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        child = _child(state, "chat-2", caller)
+        child_key = _key(child)
+        state.subagents = SimpleNamespace(
+            running_agents_for=lambda _key: [],
+            has_in_memory_pending_work_for=lambda _key: False,
+            published_queued_depths=lambda: {child_key: 2},
+        )
+        row = _rows(_status(state, caller))["chat-2"]
+        assert row["status"] == "queued"
+        assert row["running"] is False
+        assert row["activity"] == ["subagents_queued"]
+
+    def test_an_unreadable_background_probe_is_named_unknown(self, tmp_path):
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        _child(state, "chat-2", caller)
+
+        def unreadable(_key):
+            raise RuntimeError("unreadable")
+
+        state.subagents = SimpleNamespace(running_agents_for=unreadable)
+        row = _rows(_status(state, caller))["chat-2"]
+        assert row["status"] == "working"
+        assert row["running"] is True
+        assert row["activity"] == ["unknown"]
+
+    def test_an_idle_session_with_a_running_workflow_is_working(self, tmp_path):
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        child = _child(state, "chat-2", caller)
+        child_key = _key(child)
+        state.workflow_service = SimpleNamespace(
+            registry=SimpleNamespace(has_pending_work_for=lambda key: key == child_key)
+        )
+        row = _rows(_status(state, caller))["chat-2"]
+        assert row["status"] == "working"
+        assert row["running"] is True
+        assert row["activity"] == ["workflow"]
+
+    @pytest.mark.parametrize(
+        ("field", "kind"),
+        [
+            ("_preparing_count", "preparing"),
+            ("_compacting", "compaction"),
+            ("_pending_synthesis", "synthesis"),
+        ],
+    )
+    def test_background_session_work_is_named(self, tmp_path, field, kind):
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        child = _child(state, "chat-2", caller)
+        setattr(child, field, 1 if field == "_preparing_count" else True)
+        row = _rows(_status(state, caller))["chat-2"]
+        assert row["status"] == "working"
+        assert row["running"] is True
+        assert row["activity"] == [kind]
+
+    def test_an_active_automation_is_named_between_checks(self, tmp_path, monkeypatch):
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        _child(state, "chat-2", caller)
+        monkeypatch.setattr(ledger_wake, "worker_looping", lambda _svc, key: key == "chat-2")
+        row = _rows(_status(state, caller))["chat-2"]
+        assert row["status"] == "idle"
+        assert row["running"] is False
+        assert row["looping"] is True
+        assert row["activity"] == ["automation"]
 
     def test_an_idle_session_with_messages_waiting_is_queued(self, tmp_path):
         """Distinct from `idle` because a steer would land on nothing, and distinct
@@ -181,6 +259,18 @@ class TestLiveness:
         child.queue_append("do this next")
         row = _rows(_status(state, caller))["chat-2"]
         assert row["status"] == "queued" and row["queue_depth"] == 1
+
+    def test_an_idle_session_holding_only_restored_cards_is_idle(self, tmp_path):
+        """A card restored after a restart never runs on its own, so the row asks
+        for a decision instead of telling the patrol to wait for it."""
+        from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
+
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        child = _child(state, "chat-2", caller)
+        child._queue[:] = [{"id": "r1", "content": "restored", RESTORED_QUEUE_KEY: True}]
+        row = _rows(_status(state, caller))["chat-2"]
+        assert row["status"] == "idle" and row["queue_depth"] == 1
 
     def test_a_row_carries_the_title_the_person_sees(self, tmp_path):
         state = _make_state(tmp_path)
@@ -204,21 +294,213 @@ class TestLiveness:
         assert caller.key not in _rows(_status(state, caller))
 
 
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
+@pytest.mark.parametrize(
+    "span",
+    [
+        "outer",
+        "evicted-outer",
+        "report",
+        "queued",
+        "queued-report",
+        "followup",
+        "remote-cleanup",
+        "remote-cleanup-cancel",
+        "late-cleanup",
+        "approval",
+    ],
+)
+async def test_session_activity_tracks_real_subagent_producers(tmp_path, monkeypatch, span):
+    """The run, report and watcher producers own execution beyond ``info.done``."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.context_management import evict_completed_agents
+
+    cfg = KiroCrewConfig()
+    cfg.agent.task_queue_enabled = False
+    monkeypatch.setattr(KiroCrewConfig, "load", lambda: cfg)
+    monkeypatch.setattr(SpawnAdmissionCoordinator, "open_store_off_loop", False)
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    child = _child(state, "chat-2", caller)
+    parent = _key(child)
+    manager = SubagentManager(sessions=mock_sessions(), ctx_builder=mock_ctx())
+    state.subagents = manager
+    gap, release_gap = asyncio.Event(), asyncio.Event()
+    reporting, release_report = asyncio.Event(), asyncio.Event()
+    watching, release_watcher = asyncio.Event(), asyncio.Event()
+    cleaning, release_cleanup = asyncio.Event(), asyncio.Event()
+    approving, release_approval = asyncio.Event(), asyncio.Event()
+
+    async def inner(info, _key):
+        info.done = True
+
+    async def cap_result(_info):
+        gap.set()
+        await await_until(release_gap, what="the outer run's finalization release")
+
+    async def report_terminal(_info, **_kwargs):
+        reporting.set()
+        await await_until(release_report, what="the terminal report's delivery release")
+        return True
+
+    async def deliver_followups(_info):
+        watching.set()
+        await await_until(release_watcher, what="the follow-up watcher's dispatch release")
+
+    async def forget_environment(_key):
+        cleaning.set()
+        await await_until(release_cleanup, what="the remote environment cleanup release")
+
+    await_report = manager._await_report
+
+    async def late_cleanup(report):
+        await await_report(report)
+        cleaning.set()
+        await await_until(release_cleanup, what="the post-report cleanup release")
+
+    async def approve(*_args):
+        approving.set()
+        await await_until(release_approval, what="the spawn approval decision")
+        return True
+
+    monkeypatch.setattr(manager, "_run_inner", inner)
+    monkeypatch.setattr(
+        type(manager._run_events),
+        "_cap_unclaimed_result_impl",
+        lambda _self, info: cap_result(info),
+    )
+    monkeypatch.setattr(manager, "_report_terminal", report_terminal)
+    monkeypatch.setattr(manager, "_deliver_followups", deliver_followups)
+    monkeypatch.setattr(manager, "_record_cost", lambda _info: None)
+    monkeypatch.setattr(manager, "_drain_queue", lambda: None)
+    # No native process exists in this producer fixture.
+    monkeypatch.setattr(manager, "_teardown_run_session", AsyncMock())
+    info = SubagentInfo(id="activity-run", task="t", parent_session_key=parent)
+    if span.startswith("remote-cleanup"):
+        info._remote_workspace = True
+        monkeypatch.setattr(
+            "kiro_crew.coder.session_launch.forget_subagent_environment", forget_environment
+        )
+    if span == "late-cleanup":
+        monkeypatch.setattr(manager, "_await_report", late_cleanup)
+    outer = None
+    try:
+        if span not in {"queued", "followup"}:
+            manager._agents[info.id] = info
+            if span == "approval":
+                monkeypatch.setattr(manager, "_on_spawn_approval", approve)
+                monkeypatch.setattr(
+                    manager, "_admit_released_start", AsyncMock(return_value="admitted")
+                )
+                monkeypatch.setattr(manager, "_log_spawned", lambda _info: None)
+                outer = asyncio.create_task(manager._spawn_with_approval(info))
+            else:
+                outer = asyncio.create_task(manager._run(info))
+            manager._tasks[info.id] = outer
+            if span == "approval":
+                await await_until(approving, what="the spawn approval to park")
+                assert manager.running_agents_for(parent)[0]["awaitingSpawnApproval"] is True
+                assert manager.has_current_execution_for(parent) is False
+                assert not manager._run_task_owners
+                row = _rows(
+                    await sc.created_session_status(state, caller_session_key=_key(caller))
+                )[child.key]
+                assert row["activity"] == [] and row["running"] is False
+                assert row["status"] == "idle"
+                async with TestClient(TestServer(_make_app(state))) as client:
+                    parked = await (await client.get(f"/api/chat/slots/{child.key}")).json()
+                assert parked.get("activity") == [] and parked["running"] is False
+                release_approval.set()
+            await await_until(gap, what="the inner done-to-outer finalization gap")
+            assert info.done and manager.running_agents_for(parent) == []
+            if span == "evicted-outer":
+                assert evict_completed_agents(manager._agents, max_retained=0) == 1
+                assert info.id not in manager._agents
+                assert not manager.has_unfinished_report_for(parent)
+                assert not manager.has_in_memory_pending_work_for(parent)
+                assert not manager.has_in_memory_pending_work_for(parent, exclude_id=info.id)
+            if span in {"report", "queued-report"} or "cleanup" in span:
+                if "cleanup" in span:
+                    release_report.set()
+                release_gap.set()
+                await await_until(reporting, what="the terminal report to start")
+                assert info.id not in manager._tasks
+                assert evict_completed_agents(manager._agents, max_retained=0) == 1
+                if "cleanup" in span:
+                    await await_until(cleaning, what="the outer run's remaining cleanup")
+                    await await_until(
+                        asyncio.gather(*manager._report_tasks), what="the report to settle"
+                    )
+                    assert not manager.has_unfinished_report_for(parent)
+                    assert not outer.done()
+                else:
+                    assert manager.has_unfinished_report_for(parent)
+        if span == "followup":
+            info.done = True
+            manager._arm_followup_watcher(info)
+            await await_until(watching, what="the follow-up watcher to start")
+            assert info.id not in manager._agents
+        if span in {"queued", "queued-report"}:
+            manager._running_count = manager.max_concurrent
+            queued = await manager.spawn_async("queued work", parent_session_key=parent)
+            assert queued is not None and queued.queued
+            await settle_depth_emits(manager)
+            assert manager.published_queued_depths().get(parent) == 1
+
+        row = _rows(await sc.created_session_status(state, caller_session_key=_key(caller)))[
+            child.key
+        ]
+        expected = ["subagents"] if span != "queued" else []
+        if span in {"queued", "queued-report"}:
+            expected.append("subagents_queued")
+        assert row["activity"] == expected
+        assert row["status"] == ("queued" if span == "queued" else "working")
+        assert row["running"] is (span != "queued")
+        read = sc.read_messages(state, caller_session_key=_key(caller), target=child.key)
+        summary = await sc.read_summary(state, caller_session_key=_key(caller), target=child.key)
+        for response in (read, summary):
+            assert response["activity"] == expected
+            assert response["running"] is row["running"]
+        # The slot read an app polls carries the same list while the child's own turn
+        # flag stays down: only ``activity`` says the work is not over.
+        async with TestClient(TestServer(_make_app(state))) as client:
+            detail = await (await client.get(f"/api/chat/slots/{child.key}")).json()
+        assert detail.get("activity") == expected
+        assert detail["running"] is False
+        assert manager.has_current_execution_for("dashboard_other") is False
+    finally:
+        manager._shutting_down = True
+        release_gap.set()
+        release_report.set()
+        release_watcher.set()
+        release_approval.set()
+        if span == "remote-cleanup-cancel" and outer is not None:
+            outer.cancel()
+        release_cleanup.set()
+        if outer is not None:
+            await await_until(
+                asyncio.gather(outer, return_exceptions=True),
+                what="the outer run to settle in cleanup",
+            )
+        await await_until(
+            asyncio.create_task(manager.cancel_all()), what="the activity producers to drain"
+        )
+        manager.close()
+    assert not manager.has_current_execution_for(parent)
+    assert not manager._run_task_owners
+    if span == "remote-cleanup-cancel":
+        assert outer is not None and outer.cancelled()
+
+
 # ── What the crew log contributes ────────────────────────────────────────────
 
 
 class TestTheDurableRoster:
     def test_a_session_the_dashboard_no_longer_holds_without_a_close_is_lost(self, tmp_path):
-        """The row only the durable half can produce, and the reason this verb is
-        not a filter over the live slots.
+        """A tree edge with no ``session/closed`` reads `lost`, which a patrol re-dispatches.
 
-        A tree edge with no recorded ``session/closed`` -- the shape ``_recorded``
-        leaves, and the shape a worker lost with its process leaves -- reads `lost`:
-        the fail-safe reading a patrol re-dispatches.
-
-        Mutation guard: drop the crew-log read and a worker that died vanishes from
-        the list entirely, where it is indistinguishable from one that was never
-        dispatched — and those call for opposite actions.
+        Without the crew-log read, a dead worker would look like one never dispatched.
         """
         state = _make_state(tmp_path)
         caller = _slot(state, "chat-1")
@@ -258,15 +540,10 @@ class TestTheDurableRoster:
         assert "closed_at" not in row
 
     def test_a_worker_reset_then_gone_is_lost_not_closed(self, tmp_path):
-        """A process recycle (idle expiry, RSS recycle, model/provider switch, the
-        watchdogs) writes a ``session/closed`` edge with reason ``reset``, but the
-        tab and conversation survive it — the worker did NOT finish. Reading that
-        close as `closed` is the fail-OPEN harm this split removes: it would tell a
-        conductor a lost worker finished and stop it looking. So a reset-then-gone
-        slot reads `lost`.
+        """A slot closed with reason ``reset`` and then gone reads `lost`.
 
-        Mutation guard: a reader keyed only on ``lifecycle == "closed"`` reads this
-        `closed`; keying on the deliberate close reason keeps it `lost`.
+        A process recycle writes ``session/closed`` but the worker did not finish, so
+        the reader keys on the deliberate close reason, not ``lifecycle == "closed"``.
         """
         state = _make_state(tmp_path)
         caller = _slot(state, "chat-1")
@@ -287,13 +564,7 @@ class TestTheDurableRoster:
         assert "closed_at" not in row
 
     def test_a_worker_closed_with_an_open_turn_is_lost_not_closed(self, tmp_path):
-        """A session cut off with a turn still in flight did not finish, however it
-        was torn down. The projection keeps the open turn set on a close for exactly
-        this reader, so even a deliberate-reason close with ``turn_open`` reads
-        `lost`.
-
-        Mutation guard: dropping the ``turn_open`` check reads this `closed`.
-        """
+        """Even a deliberate-reason close with ``turn_open`` still set reads `lost`."""
         state = _make_state(tmp_path)
         caller = _slot(state, "chat-1")
         _emitted("chat-7", caller.key, closed=True, reason="removed", open_turn=True)
@@ -302,20 +573,11 @@ class TestTheDurableRoster:
         assert "closed_at" not in row
 
     def test_a_worker_closed_mid_turn_is_lost_not_closed(self, tmp_path):
-        """A deliberate tab close WHILE a turn is in flight did not finish the work,
-        so it must read `lost` -- the conductor has something to re-dispatch.
+        """A deliberate tab close while a turn is in flight reads `lost`.
 
-        The real path is subtle and is why the ``turn_open`` guard above is not
-        enough on its own: ``_close_slot`` cancels ``slot.task`` first, and the
-        cancelled turn's ``finally`` records a real ``turn/completed`` (here
-        ``stop_reason="failed"``) that CLEARS ``turn_open`` before the deliberate
-        ``removed`` close is written. So the fold sees ``lifecycle=closed``,
-        ``turn_open=False`` and ``close_reason="removed"`` -- every earlier guard
-        passes -- and only the newest turn's non-clean ``last_stop_reason`` reveals
-        the work was cut off.
-
-        Mutation guard: without the ``last_stop_reason`` check this reads `closed`
-        and the conductor is told there is nothing to re-dispatch.
+        ``_close_slot`` cancels ``slot.task`` first, and its ``finally`` records a
+        ``turn/completed`` that clears ``turn_open`` before the ``removed`` close. Only
+        the non-clean ``last_stop_reason`` shows the work was cut off.
         """
         state = _make_state(tmp_path)
         caller = _slot(state, "chat-1")
@@ -484,16 +746,69 @@ class TestThePersistedBirthRoster:
             }
         }
 
+    def _archived_birth(self, state, caller, monkeypatch) -> str:
+        """A session *caller* opened and that closed before its first turn.
+
+        Its transcript line names *caller*; no creation record exists, because the
+        caller has no ACP session to write one, which is what a forged line looks like.
+        """
+        from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
+
+        monkeypatch.setattr(sc, "_workspace_name_for_dir", lambda cfg, ws_dir: caller.workspace)
+        result = asyncio.run(
+            sc.create_session(state, caller_session_key=_key(caller), title="private work")
+        )
+        slot = state.get_slot(result["target"])
+        assert _save_slot_to_history(state, slot, closed=True, force=True)
+        state._slots.pop(slot.key)
+        return slot.key
+
+    def test_a_fenced_caller_is_not_shown_a_line_no_creation_record_confirms(
+        self, tmp_path, monkeypatch
+    ):
+        """A sandboxed shell can write the line, so for a fenced caller it is only a
+        claim. With no creation record the row could be forged or real, so it is
+        left out and the scan reads as a floor. The person's own tab is not fenced
+        and still sees it."""
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        archived = self._archived_birth(state, caller, monkeypatch)
+
+        unfenced = _status(state, caller, caller_fenced=False)
+        assert set(_rows(unfenced)) == {archived}
+        assert unfenced["history"] == "readable"
+
+        fenced = _status(state, caller, caller_fenced=True)
+        assert _rows(fenced) == {}
+        assert fenced["history"] == "incomplete"
+
+    @pytest.mark.parametrize("recorded_creator", ["caller", "chat-8"])
+    def test_a_fenced_callers_line_follows_the_creation_record(
+        self, tmp_path, monkeypatch, recorded_creator
+    ):
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        archived = self._archived_birth(state, caller, monkeypatch)
+        creator = caller.key if recorded_creator == "caller" else recorded_creator
+        stp.record_spawned(f"sid-{creator}", creator, archived, at=1)
+
+        out = _status(state, caller, caller_fenced=True)
+
+        assert out["history"] == "readable", "the record answered either way"
+        if recorded_creator == "caller":
+            assert _rows(out)[archived]["source"] == "history"
+        else:
+            assert _rows(out) == {}
+
 
 class TestTheDurableReadsQuality:
     def test_an_unreadable_tree_is_said_out_loud_and_the_answer_is_live_only(
         self, tmp_path, monkeypatch
     ):
-        """A short list means opposite things under `readable` and `unreadable`, so
-        the flag is the load-bearing field.
+        """A short list means opposite things under `readable` and `unreadable`.
 
-        Mutation guard: report `readable` unconditionally and a caller reads "you
-        created one worker" from an answer that could not see the other seven.
+        Reporting `readable` regardless would read "one worker" from an answer that
+        could not see the other seven.
         """
         state = _make_state(tmp_path)
         caller = _slot(state, "chat-1")
@@ -563,7 +878,7 @@ class TestTheEventLoopBoundary:
         event_loop_thread = threading.get_ident()
         scan_threads: list[int] = []
 
-        def _history_scan(_state, _caller_key, _caller_workspace):
+        def _history_scan(_state, _caller_key, _caller_workspace, _fenced):
             scan_threads.append(threading.get_ident())
             return {}, "readable", 0
 
@@ -656,6 +971,23 @@ class TestTheMcpQualityCaveats:
 
         assert "may be missing" in rendered
         assert "without a readable count" in rendered
+
+    def test_a_released_worker_says_released_and_a_live_one_does_not(self, monkeypatch):
+        """The row's ``process`` field is what tells a worker the idle sweep
+        released from one whose process still runs; both read ``idle``."""
+        released = self._render(monkeypatch, self._one_row("idle", process="released"))
+        live = self._render(monkeypatch, self._one_row("idle", process="live"))
+
+        assert "released" in released.splitlines()[1]
+        assert "released" not in live
+        assert "released" not in self._render(monkeypatch, self._one_row("idle"))
+
+    def test_a_worker_cold_starting_its_turn_does_not_say_released(self, monkeypatch):
+        """A turn sent to a released worker reads ``working`` before its process
+        exists; that row must not also tell the caller to send a message."""
+        starting = self._one_row("working", process="released", running=True)
+
+        assert "released" not in self._render(monkeypatch, starting)
 
 
 # ── The fence applies to the rows ────────────────────────────────────────────
@@ -907,14 +1239,9 @@ class TestRosterRetentionBounds:
     ):
         """The union cut is its own fact and must not borrow another source's.
 
-        Signalling it as ``history: "incomplete"`` with ``history_omitted`` left
-        alone says two false things at once: it tells a caller a transcript read it
-        completed was faulty, and it reports nothing omitted while rows are dropped.
-        Neither is actionable — re-reading history cannot recover a row the union
-        bound cut.
-
-        The roster here is built from LIVE children only, so the transcript read is
-        genuinely complete and any ``incomplete`` on it is the borrowed reason.
+        ``history: "incomplete"`` would wrongly blame the transcript read and report
+        nothing omitted. The roster is built from live children only, so the
+        transcript read is complete and any ``incomplete`` is borrowed.
         """
         cap = 3
         over = 2
@@ -964,6 +1291,48 @@ class TestRosterRetentionBounds:
         assert detail["history"] == "readable"
         assert detail["history_omitted"] == 0
 
+    @pytest.mark.parametrize("open_workers", [1, 3])
+    def test_the_cut_keeps_every_open_session_ahead_of_closed_ones(
+        self, tmp_path, monkeypatch, open_workers
+    ):
+        """An open worker is the one a patrol waits on; a closed one needs nothing.
+
+        The open keys sort after the closed ones, so a cut in key order alone
+        drops exactly the open workers.
+        """
+        cap = 4
+        monkeypatch.setattr(sc, "MAX_SESSION_STATUS_ROWS", cap, raising=False)
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        closed = [f"chat-1{index}" for index in range(cap)]
+        for key in closed:
+            _emitted(key, caller.key, closed=True)
+        live = [_child(state, f"chat-2{index}", caller).key for index in range(open_workers)]
+
+        out = _status(state, caller)
+        targets = [row["target"] for row in out["sessions"]]
+        rows = _rows(out)
+
+        assert out["roster_omitted"] == open_workers
+        assert [key for key in live if key not in rows] == []
+        assert all(rows[key]["status"] == "idle" for key in live)
+        assert sum(row["status"] == "closed" for row in rows.values()) == cap - open_workers
+        assert targets == sorted(targets), "the kept rows are listed in key order"
+
+    def test_under_the_bound_every_row_is_kept_in_key_order(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sc, "MAX_SESSION_STATUS_ROWS", 8, raising=False)
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        closed = [f"chat-1{index}" for index in range(3)]
+        for key in closed:
+            _emitted(key, caller.key, closed=True)
+        live = _child(state, "chat-20", caller).key
+
+        out = _status(state, caller)
+
+        assert out["roster_omitted"] == 0
+        assert [row["target"] for row in out["sessions"]] == sorted([*closed, live])
+
     def test_a_persisted_title_is_truncated_when_the_row_is_retained(self, tmp_path, monkeypatch):
         from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
 
@@ -990,20 +1359,11 @@ class TestRosterRetentionBounds:
 
 
 class TestTheCallerSurfaceIsRecheckedAfterTheScan:
-    """The roster's rows carry other sessions' TITLES -- the names of the user's
-    private work -- and the caller-surface gate runs BEFORE a disk-bound history
-    scan that suspends. A channel mirror can be bound onto an already-open
-    dashboard session while that scan is on its worker thread, from the channel
-    picker and from the Slack link route, neither of which requires an idle slot.
-    Without a re-check the reply is published past a gate that passed.
+    """The gate is re-checked after each suspension, because rows carry other titles.
 
-    The gone-row lifecycle fold is a SECOND suspension, later still, and the
-    workspace-boundary containment every live row is filtered on is built after
-    it -- so a worker moved across the boundary during that fold is excluded by a
-    containment read as the slots now stand, not admitted on its pre-move
-    workspace. The last two tests pin that: the fold is monkeypatched to move a
-    slot mid-await, the window the synchronous gate and the first re-check both
-    predate.
+    A channel mirror can bind onto the session during the history scan. The
+    workspace containment is built after the gone-row fold, so the last two tests
+    move a slot mid-fold and expect it excluded as the slots now stand.
     """
 
     def test_a_mirror_bound_during_the_scan_refuses_instead_of_replying(
@@ -1015,11 +1375,11 @@ class TestTheCallerSurfaceIsRecheckedAfterTheScan:
         child.title = "acquisition terms Q4"
         real_scan = sc._created_history_roster
 
-        def _scan_then_mirror(state_, caller_key_, workspace_):
+        def _scan_then_mirror(state_, caller_key_, workspace_, fenced_):
             # The mirror lands while the scan is on its worker thread, which is
             # exactly the window the synchronous gate cannot see -- in the store the
             # re-check reads.
-            out = real_scan(state_, caller_key_, workspace_)
+            out = real_scan(state_, caller_key_, workspace_, fenced_)
             state.sessions.set_mirror_link(_key(caller), "C0FFEE", "1758.0004")
             return out
 
@@ -1055,8 +1415,8 @@ class TestTheCallerSurfaceIsRecheckedAfterTheScan:
         _child(state, "chat-2", caller)
         real_scan = sc._created_history_roster
 
-        def _scan_then_move(state_, caller_key_, workspace_):
-            out = real_scan(state_, caller_key_, workspace_)
+        def _scan_then_move(state_, caller_key_, workspace_, fenced_):
+            out = real_scan(state_, caller_key_, workspace_, fenced_)
             caller.workspace = "somewhere-else"
             return out
 
@@ -1127,13 +1487,10 @@ class TestTheCallerSurfaceIsRecheckedAfterTheScan:
     def test_a_live_only_child_gone_during_the_gone_fold_is_dropped_not_a_keyerror(
         self, tmp_path, monkeypatch
     ):
-        """Regression: the gone-row fold is the verb's last suspension, and the
-        creator's live children were read into the roster BEFORE it. A worker the
-        caller created that never took a first turn (no tree edge) and left no
-        history row can have its tab closed WHILE the fold runs. The row loop then
-        reaches it with ``slot is None`` and neither durable source present. Reading
-        ``history_children[key]`` there raised ``KeyError`` and failed the whole
-        roster; the row must simply be dropped instead.
+        """A child closed during the gone-row fold, with no durable row, is dropped.
+
+        Live children are read before the fold, so the row loop meets it with
+        ``slot is None`` and no ``history_children[key]`` to read.
         """
         state = _make_state(tmp_path)
         caller = _slot(state, "chat-1")

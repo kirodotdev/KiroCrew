@@ -19,6 +19,7 @@ TTL_HOURS="72"
 PROFILE=""
 REGION="${AWS_REGION:-us-west-2}"
 ALLOW_FINDINGS=false
+WITHOUT_API=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -27,6 +28,7 @@ while [[ $# -gt 0 ]]; do
     --profile) PROFILE="$2"; shift 2;;
     --region)  REGION="$2"; shift 2;;
     --allow-findings) ALLOW_FINDINGS=true; shift;;
+    --without-api) WITHOUT_API=true; shift;;  # deploy-app.sh: <app_dir>/api/ is the backend
     -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
     -*)        echo "unknown flag: $1" >&2; exit 2;;
     *)         APP_DIR="$1"; shift;;
@@ -115,10 +117,9 @@ if python3 -c "import kiro_crew.security" 2>/dev/null; then
   CRED_HITS=$(python3 - "$SNAPSHOT_DIR" <<'PYEOF'
 import sys, os, re
 from pathlib import Path
-from kiro_crew.security import get_credential_patterns, is_sensitive_path
+from kiro_crew.security import is_sensitive_path, iter_credential_matches
 
 target = Path(sys.argv[1])
-patterns = [p for p in get_credential_patterns()]
 hits = []
 for root, dirs, files in os.walk(target):
     dirs[:] = [d for d in dirs if d != '.git']
@@ -145,10 +146,8 @@ for root, dirs, files in os.walk(target):
             data = fpath.read_text(errors='ignore')
         except (OSError, UnicodeDecodeError):
             continue
-        for pat in patterns:
-            if pat.search(data):
-                hits.append(str(fpath))
-                break
+        if any(iter_credential_matches(data)):
+            hits.append(str(fpath))
 if hits:
     for h in hits:
         print(h)
@@ -245,6 +244,14 @@ read -r BUCKET DIST_ID DOMAIN < <(
   | python3 -c 'import sys,json; o={x["OutputKey"]:x["OutputValue"] for x in json.load(sys.stdin)}; print(o["BucketName"], o["DistributionId"], o["DistributionDomainName"])'
 )
 
+# The template denies CloudFront the code-archive prefixes, but an edge copy
+# cached before that deny was applied would still be served. Purge the whole
+# distribution now, so no such copy outlives this deploy, and wait for the
+# purge before reporting success (below).
+echo ">> invalidating /* ..."
+ARCHIVE_INVALIDATION_ID="$("${AWS[@]}" cloudfront create-invalidation --distribution-id "$DIST_ID" \
+  --paths '/*' --query 'Invalidation.Id' --output text)"
+
 # ── Reaper stack check BEFORE upload (only when TTL is finite) ──
 # Abort BEFORE any s3 cp/sync to avoid publishing content that cannot be
 # automatically reaped — the user must install the reaper first.
@@ -266,6 +273,9 @@ echo ">> uploading $APP_DIR -> s3://$BUCKET/$SLUG/ ..."
 # F2 (R9): TOCTOU defense — snapshot the directory before scan+upload so
 # files added between scan and upload cannot skip scanning.
 
+# An app's api/ folder is its backend, never static content: leave it out of
+# the upload, and --delete removes any copy of it an earlier deploy left.
+[[ "$WITHOUT_API" == "true" ]] && rm -rf "$SNAPSHOT_DIR/api"
 "${AWS[@]}" s3 sync "$SNAPSHOT_DIR" "s3://$BUCKET/$SLUG/" \
   --delete --no-follow-symlinks --only-show-errors \
   --exclude '.git/*' --exclude '.env' --exclude '.env.*' \
@@ -280,7 +290,9 @@ else
 fi
 MANIFEST="$(mktemp)"
 # Build via json.dumps (argv) — a raw heredoc would break on quotes/backslashes
-# in $USER, producing invalid JSON that silently makes the deploy un-reapable.
+# in the account name, producing invalid JSON that silently makes the deploy
+# un-reapable. The owner is read as the dashboard deploy reads it: USER, then
+# USERNAME (Windows sets it instead), then the OS login.
 python3 -c '
 import json, sys
 slug, owner, created, expires, ttl = sys.argv[1:6]
@@ -288,13 +300,16 @@ print(json.dumps({
     "slug": slug, "owner": owner, "created_at": created,
     "expires_at": None if expires == "null" else expires,
     "persistent": expires == "null", "ttl_hours": ttl,
-}))' "$SLUG" "${USER:-unknown}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$EXPIRES_RAW" "$TTL_HOURS" > "$MANIFEST"
+}))' "$SLUG" "${USER:-${USERNAME:-$(id -un 2>/dev/null || echo unknown)}}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$EXPIRES_RAW" "$TTL_HOURS" > "$MANIFEST"
 "${AWS[@]}" s3 cp "$MANIFEST" "s3://$BUCKET/$SLUG/.kirocrew-deploy.json" \
   --content-type application/json --only-show-errors
 rm -f "$MANIFEST"
 
 echo ">> invalidating /$SLUG/* ..."
 "${AWS[@]}" cloudfront create-invalidation --distribution-id "$DIST_ID" --paths "/$SLUG/*" >/dev/null
+
+echo ">> waiting for the /* invalidation to complete ..."
+"${AWS[@]}" cloudfront wait invalidation-completed --distribution-id "$DIST_ID" --id "$ARCHIVE_INVALIDATION_ID"
 
 echo ""
 echo "✅ deployed: https://$DOMAIN/$SLUG/"

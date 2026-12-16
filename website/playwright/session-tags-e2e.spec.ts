@@ -206,13 +206,19 @@ test.describe('E2E: sidebar tag columns', () => {
     const col = await (await request.post('/api/chat/tag-columns', { data: { tag_ids: [done], mode: 'any' } })).json()
     // Simulate the drop via API (HTML5 DnD in playwright is notoriously flaky;
     // we trust the UI-path via the explicit button tests + API contract here).
+    // The column renders before the page's own slot-list read returns. A reply
+    // serialized before the drop but applied after the drop's slots push puts
+    // the pre-drop row back, and nothing pushes again. So the drop waits until
+    // that read has finished, and only the push can then change the row.
+    const slotListRead = page.waitForResponse(r =>
+      r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/slots')
     await page.goto('/chat')
     await page.waitForSelector(`[data-testid="column-${col.id}"]`)
+    await (await slotListRead).finished()
     const res = await (await request.post(`/api/chat/slots/${slotKey}/drop`, { data: { column_id: col.id } })).json()
     expect(res.ok).toBe(true)
     expect(res.tags).toContain(done)
-    // UI refreshes → slot now appears in Done column
-    await page.waitForTimeout(500)
+    // The drop's slots push moves the slot into the Done column.
     await expect(page.locator(`[data-testid="column-${col.id}"] [data-slot-key="${slotKey}"]`)).toBeVisible()
   })
 
@@ -253,10 +259,12 @@ test.describe('E2E: sidebar tag columns', () => {
     const input = page.locator(`[data-testid="tag-create-${col.id}"]`)
     await input.fill(uniq)
     await input.press('Enter')
-    await page.waitForTimeout(400)
-    const tags = await (await request.get('/api/chat/tags')).json()
-    const created = tags.find((t: { name: string }) => t.name === uniq)
-    expect(created).toBeTruthy()
+    const findCreated = async () => {
+      const tags = await (await request.get('/api/chat/tags')).json()
+      return tags.find((t: { name: string }) => t.name === uniq)
+    }
+    await expect.poll(findCreated).toBeTruthy()
+    const created = await findCreated()
     expect(created.status).toBe(false)
     await request.delete(`/api/chat/tags/${created.id}`)
   })
@@ -269,13 +277,17 @@ test.describe('E2E: sidebar tag columns', () => {
     await page.goto('/chat')
     await page.waitForSelector(`[data-testid="column-${col.id}"]`)
     await page.locator(`[data-testid="column-edit-${col.id}"]`).click()
-    await page.locator(`[data-testid="tag-status-${created.id}"]`).click()
+    const statusButton = page.locator(`[data-testid="tag-status-${created.id}"]`)
+    await statusButton.click()
     await expect.poll(async () => {
       const tags = await (await request.get('/api/chat/tags')).json()
       return tags.find((t: { id: string }) => t.id === created.id)?.status
     }).toBe(true)
+    // The API answers with the new status before this page has rendered the
+    // save, so the second click waits until the button shows the first toggle.
+    await expect(statusButton).toHaveAttribute('aria-pressed', 'true')
     // Click again → toggles back to non-status
-    await page.locator(`[data-testid="tag-status-${created.id}"]`).click()
+    await statusButton.click()
     await expect.poll(async () => {
       const tags = await (await request.get('/api/chat/tags')).json()
       return tags.find((t: { id: string }) => t.id === created.id)?.status
@@ -291,8 +303,9 @@ test.describe('E2E: sidebar tag columns', () => {
     await page.goto('/chat')
     await page.waitForSelector(`[data-testid="column-${col.id}"]`)
     await page.locator(`[data-testid="column-edit-${col.id}"]`).click()
-    page.once('dialog', d => d.accept())
     await page.locator(`[data-testid="tag-delete-${created.id}"]`).click()
+    // The in-app dialog asks, not a native one.
+    await page.getByRole('dialog', { name: 'Delete tag' }).locator('[data-guide-confirm]').click()
     await expect.poll(async () => {
       const tags = await (await request.get('/api/chat/tags')).json()
       return tags.find((t: { id: string }) => t.id === created.id)
@@ -425,8 +438,10 @@ test.describe('E2E: sidebar tag columns', () => {
     const col = await (await request.post('/api/chat/tag-columns', { data: { name: 'to-delete', tag_ids: [], mode: 'any' } })).json()
     await page.goto('/chat')
     await page.waitForSelector(`[data-testid="column-${col.id}"]`)
-    page.once('dialog', d => d.accept())
     await page.click(`[data-testid="column-delete-${col.id}"]`)
+    // The in-app dialog asks, not a native one.
+    const ask = page.getByRole('dialog', { name: 'Delete this column?' })
+    await ask.getByRole('button', { name: 'Delete column' }).click()
     await expect(page.locator(`[data-testid="column-${col.id}"]`)).toHaveCount(0)
     const list = await (await request.get('/api/chat/tag-columns')).json()
     expect(list.find((c: { id: string }) => c.id === col.id)).toBeFalsy()
@@ -467,10 +482,17 @@ test.describe('E2E: sidebar tag columns', () => {
     const done = tags.find((t: { name: string }) => t.name === 'Done').id
     const colTodo = await (await request.post('/api/chat/tag-columns', { data: { tag_ids: [todo], mode: 'any' } })).json()
     const colDone = await (await request.post('/api/chat/tag-columns', { data: { tag_ids: [done], mode: 'any' } })).json()
+    // The socket's connect snapshot can render the row before the page's own
+    // slot-list read returns. A reply serialized before the drop but applied
+    // after the drop's slots push puts the pre-drop row back, and nothing
+    // pushes again. So the drag waits until that read has finished (as in 8).
+    const slotListRead = page.waitForResponse(r =>
+      r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/slots')
     await page.goto('/chat')
     await page.waitForSelector(`[data-testid="column-${colDone.id}"]`)
     // Slot row must be present in the ToDo column before we can drag it
     await page.waitForSelector(`[data-testid="column-${colTodo.id}"] [data-slot-key="${slotKey}"]`, { timeout: 10_000 })
+    await (await slotListRead).finished()
 
     await page.evaluate(([sKey, targetColId]) => {
       const source = document.querySelector(`[data-slot-key="${sKey}"]`) as HTMLElement
@@ -735,11 +757,11 @@ test.describe('E2E: sidebar tag columns', () => {
     await page.getByRole('menuitem', { name: /Tags/ }).click()
     const picker = page.locator('[data-testid="slot-tag-picker"]')
     await expect(picker).toBeVisible()
-    await picker.getByRole('menuitemcheckbox', { name: /Review/ }).click()
-    await page.waitForTimeout(400)
-    const updated = await (await request.get('/api/chat/slots')).json()
-    const slot = updated.find((x: { key: string }) => x.key === s.key)
-    expect(slot.tags).toContain('review')
+    await picker.getByRole('option', { name: /Review/ }).click()
+    await expect.poll(async () => {
+      const updated = await (await request.get('/api/chat/slots')).json()
+      return updated.find((x: { key: string }) => x.key === s.key)?.tags ?? []
+    }).toContain('review')
   })
 
   test('17b. right-click on ANOTHER row while the Tags picker is open closes the picker and opens that row\'s menu', async ({ page, request }) => {
@@ -813,7 +835,7 @@ test.describe('E2E: sidebar tag columns', () => {
     await expect(menu).toBeVisible()
     await menu.getByRole('menuitem', { name: /Tags/ }).click()
     await expect(picker).toBeVisible()
-    await picker.getByRole('menuitemcheckbox', { name: /Review/ }).click()
+    await picker.getByRole('option', { name: /Review/ }).click()
     await expect.poll(async () => {
       const slots = await (await request.get('/api/chat/slots')).json()
       return slots.find((x: { key: string }) => x.key === b.key)?.tags ?? []

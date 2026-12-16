@@ -153,15 +153,18 @@ def corpus_has_distractors(corpus: Corpus) -> tuple[bool, str]:
     ``set(gold_sessions) == set(all_sessions)`` for 500 of 500 instances, and it is
     the smallest and therefore most tempting variant to reach for.
 
-    **The test is per QUERY, not per instance.** An earlier version unioned gold
-    across an instance's queries, which is wrong for any multi-query dataset and
-    produced a false refusal on the whole of LoCoMo: each conversation carries ~199
-    questions against 19–32 sessions, so the union of their gold sets covers every
-    session. That means "every session is evidence for *some* question", which says
-    nothing about whether an *individual* question faces distractors — and it does,
-    16–29 of them. The bug also hid itself on small slices, where too few queries
-    were present to cover the haystack, so a subset run passed while the full
-    corpus was refused.
+    **The test is per QUERY, not per instance.** Unioning gold across an instance's
+    queries is wrong for any multi-query dataset and would refuse the whole of LoCoMo:
+    each conversation carries ~199 questions against 19–32 sessions, so the union of
+    their gold sets covers every session. That means "every session is evidence for
+    *some* question", which says nothing about whether an *individual* question faces
+    distractors — and it does, 16–29 of them. A small slice would hide the mistake,
+    because too few queries are present to cover the haystack, so a subset run would
+    pass while the full corpus is refused.
+
+    Unanswerable queries are skipped even when they carry gold, matching
+    ``BenchQuery.scorable_retrieval``: retrieval does not score them, so their
+    distractors cannot make a corpus measurable and they do not enter the count.
 
     Returns the verdict plus a message suitable for a refusal.
     """
@@ -171,7 +174,7 @@ def corpus_has_distractors(corpus: Corpus) -> tuple[bool, str]:
         all_sessions = {s.session_id for s in inst.sessions}
         for query in inst.queries:
             gold = set(query.gold_session_ids)
-            if not gold:
+            if not gold or query.unanswerable:
                 continue
             total += 1
             if all_sessions - gold:
@@ -236,7 +239,6 @@ def retrieve_for_query(
         sid = str(hit.get("conversation_id") or "")
         if sid and sid not in session_order:
             session_order.append(sid)
-        tid = loaded.text_to_turn.get(str(hit.get("text") or ""))
         if not loaded.turn_attribution:
             # Session granularity: the map holds session ids, so there is no turn
             # to attribute to. Leave `turn_order` empty and do NOT count these as
@@ -244,6 +246,7 @@ def retrieve_for_query(
             # than as "this granularity has no turn level". `aggregate` omits the
             # turn block entirely for this run.
             continue
+        tid = loaded.text_to_turn.get(str(hit.get("text") or ""))
         if tid is None:
             # A hit whose text is not in the map is a row this harness did not
             # write, or one whose text the store rewrote. Counted rather than
@@ -426,11 +429,11 @@ def aggregate(
     )
     # Counted over `instances`, NOT over `results`. `retrieve_for_instance` keeps only
     # `scorable_retrieval` queries and that predicate already excludes the unanswerable
-    # ones, so `sum(... for r in results if r.unanswerable)` was structurally always 0:
-    # the whole adversarial population reported as absent, and then folded into
-    # `skipped_unscorable`, whose summary line blames unresolvable gold. On LoCoMo that
-    # mislabelled 446 deliberately-unanswerable questions as a dataset bookkeeping
-    # problem. Both reasons are now counted at the population level and reported apart.
+    # ones, so `sum(... for r in results if r.unanswerable)` is always 0: the whole
+    # adversarial population would read as absent and fold into `skipped_unscorable`,
+    # whose summary line would then blame unresolvable gold (on LoCoMo, for 446
+    # questions that are unanswerable by design). So both reasons are counted over the
+    # population and reported apart.
     excluded = [q for inst in instances for q in inst.queries if not q.scorable_retrieval]
     agg.skipped_unscorable = len(excluded)
     agg.unanswerable_queries = sum(1 for q in excluded if q.unanswerable)

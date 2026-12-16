@@ -31,10 +31,55 @@ export function pathBasename(p: string): string {
   return p.slice(cut + 1)
 }
 
+// How `dashboard/file_api/uploads.py` stores a dashboard upload: `uuid4().hex`
+// (32 hex characters), `_`, then the name it was attached as.
+const STORED_UPLOAD_NAME_RE = /^[0-9a-f]{32}_(.+)$/
+
+/** The name a dashboard upload was attached as, for DISPLAY only:
+ *  `…/uploads/<32 hex>_notes.txt` → `notes.txt`. Null for every other path,
+ *  a `<32 hex>_name` outside an `uploads` folder included. */
+export function uploadDisplayName(p: string): string | null {
+  const parts = p.split(backslashIsSeparator(p) ? /[\\/]/ : '/')
+  if (parts.length < 2 || parts[parts.length - 2] !== 'uploads') return null
+  return STORED_UPLOAD_NAME_RE.exec(parts[parts.length - 1])?.[1] ?? null
+}
+
+/** `pathBasename(p)`, except that a dashboard upload reads as the name it was
+ *  attached as (`uploadDisplayName`). DISPLAY only. */
+export function displayBasename(p: string): string {
+  return uploadDisplayName(p) ?? pathBasename(p)
+}
+
+/** What a tooltip or accessible name calls the file at `p`, whose chip reads
+ *  `label`: the whole path, except for a dashboard upload, which is called by
+ *  its label since its stored path on the host means nothing to the reader. */
+export function shownPath(p: string, label: string): string {
+  return uploadDisplayName(p) === null ? p : label
+}
+
 /** `p` without its trailing separators. For a POSIX path this is exactly
  *  `p.replace(/\/+$/, '')`; a Windows-shaped path also drops trailing `\`. */
 export function stripTrailingSeparators(p: string): string {
   return p.replace(backslashIsSeparator(p) ? /[\\/]+$/ : /\/+$/, '')
+}
+
+/** `p` as a label relative to `root`, for DISPLAY only: `C:\proj\src\a.py`
+ *  under `C:\proj` → `src\a.py`. A Windows-shaped `p` matches `root` with
+ *  either separator and without case, since the backend prints native paths
+ *  while a root may carry another spelling; a POSIX path matches byte for
+ *  byte. `p` comes back whole when it is not under `root`, and `''` when it
+ *  IS `root`. */
+export function relativeToRoot(p: string, root: string): string {
+  if (!root) return p
+  const r = stripTrailingSeparators(root)
+  const win = backslashIsSeparator(p)
+  const fold = (x: string) => (win ? x.replace(/\\/g, '/').toLowerCase() : x)
+  // Folding equal-length slices keeps the cut at `r.length` in `p`'s own text.
+  if (p.length < r.length || fold(p.slice(0, r.length)) !== fold(r)) return p
+  const rest = p.slice(r.length)
+  const sep = win ? /^[\\/]+/ : /^\/+/
+  if (rest !== '' && r !== '' && !sep.test(rest)) return p
+  return rest.replace(sep, '')
 }
 
 // Characters a decoded segment must not gain: controls and bidi overrides would

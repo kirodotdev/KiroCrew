@@ -8,6 +8,7 @@ validation modules.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import logging
 from dataclasses import fields, is_dataclass
 from pathlib import Path
@@ -36,7 +37,7 @@ CONFIG_RESERVED_TOP_KEYS: frozenset = frozenset({"meta", "agent_template_pane", 
 # round-trip instead of being silently dropped.
 #
 # INVARIANT: this set must equal the top-level keys to_dict() emits (guarded by
-# test_config_extra_sections_roundtrip's parity test). It is the *emitted* set,
+# test_known_sections_equals_emitted_sections). It is the *emitted* set,
 # not merely the *parsed* set: a section this core parses into a field must ALSO
 # be emitted by to_dict() to be listed here — otherwise it would be excluded
 # from _extra_sections capture yet dropped by to_dict(), losing it on save().
@@ -67,6 +68,8 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "memory_stores",
         "default_memory_store",
         "apps",
+        "templates",
+        "app_updates",
         "stt",
         "computer_use",
         "aws",
@@ -75,20 +78,27 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "mcp",
         "taskrunner",
         "watchdog",
+        "work_ledger",
+        "power",
         "resource_limits",
         "messaging",
+        "cron",
         "cron_history",
         "decisions",
+        "browser",
         "knowledge",
         "heartbeat",
         "monitoring",
         "skills",
         "session_summary",
+        "session_environments",
         "telemetry",
         "snapshot_dir",
         "timezone",
         "auto_update",
+        "overnight_update",
         "registries",
+        "market_registries",
         "connections_ui",
     }
 )
@@ -122,13 +132,15 @@ _SECTION_KEYS_EMITTED_ELSEWHERE: dict = {
 # Section keys this build deliberately does NOT round-trip. Capture must skip
 # them, because preserving them defeats the decision that removed them.
 #
-# Two reasons land here, and the distinction matters when adding an entry:
-#   * RENAMED — the reader still accepts the old spelling but save() settles on
-#     the canonical one. Pinning the old spelling would make the migration never
-#     finish.
-#   * RETIRED — the feature behind the key is gone. Re-persisting the key would
-#     keep offering a setting with nothing behind it (see
-#     TestSttRemovedFieldsAreInert).
+# Two reasons land here, each in its own map, and an entry must pick one:
+#   * RENAMED (_SECTION_KEYS_RENAMED) — the reader still accepts the old
+#     spelling but save() settles on the canonical one. Pinning the old spelling
+#     would make the migration never finish. Only save() may drop one, because
+#     it writes the canonical key in its place.
+#   * RETIRED (_SECTION_KEYS_RETIRED) — the feature behind the key is gone.
+#     Re-persisting the key would keep offering a setting with nothing behind it
+#     (see TestSttRemovedFieldsAreInert). A raw write drops one too
+#     (drop_retired_section_keys).
 #
 # The failure direction of THIS map is deliberate: forgetting an entry PRESERVES
 # a key that could have been dropped, which is cosmetic. The reverse — dropping a
@@ -137,24 +149,77 @@ _SECTION_KEYS_EMITTED_ELSEWHERE: dict = {
 # down here. (_SECTION_KEYS_EMITTED_ELSEWHERE above does NOT share this safety:
 # forgetting a conditionally-emitted key there resurrects a cleared value, and
 # the default-config drift guard cannot see a key that is empty by default.)
-_SECTION_KEYS_DELIBERATELY_DROPPED: dict = {
+_SECTION_KEYS_RENAMED: dict = {
     # RENAMED: agent.dangerously_skip_permissions is also read as the camelCase
     # `dangerouslySkipPermissions` (the spelling other agent tools use) and the
     # legacy `yolo`; save() writes only the canonical snake_case. Preserving the
     # older spellings would leave two of them in the file at once, so a user who
     # turns the canonical grant OFF could still have an old `yolo: true` sitting
     # beside it — a contradiction in the one key that controls standing,
-    # unattended auto-approval. See sections._read_dangerously_skip_permissions.
+    # unattended auto-approval. See sections_agent._read_skip_permissions.
+    "agent": frozenset({"dangerouslySkipPermissions", "yolo"}),
+    # RENAMED: knowledge.auto_add_documents was auto_ingest_doc_links;
+    # sections._read_auto_add_documents still reads the old spelling.
+    "knowledge": frozenset({"auto_ingest_doc_links"}),
+}
+_SECTION_KEYS_RETIRED: dict = {
     # RETIRED: agent.conductor_skill toggled a generated always-on
     # `conductor/SKILL.md` delegation guide (the dashboard "Orchestrator Mode"
     # switch). Crew routing goes through the `select_crew` / `route_crew` MCP
     # tools, so the flag has nothing behind it and is dropped on save.
-    "agent": frozenset({"dangerouslySkipPermissions", "yolo", "conductor_skill"}),
-    # RENAMED: knowledge.auto_add_documents was auto_ingest_doc_links;
-    # sections._read_auto_add_documents still reads the old spelling.
-    "knowledge": frozenset({"auto_ingest_doc_links"}),
+    # RETIRED: agent.subagent_cpu_cost_cores priced a subagent start in CPU
+    # cores. CPU never sizes subagent concurrency (memory does), so nothing read
+    # it, and every saved config carried its 1.0 default.
+    "agent": frozenset({"conductor_skill", "subagent_cpu_cost_cores"}),
+    # RETIRED: auto_discover_folder, auto_discover_dirname,
+    # auto_ingest_chunk_budget, auto_register_project_docs and max_sources all
+    # configured the automatic folder-registration paths, which are gone, so
+    # nothing reads any of them. They are not renames of a surviving
+    # field, so preserving them keeps dead settings in the file and lets the
+    # close-match warning offer an unrelated field (e.g.
+    # folder_ingest_chunk_budget) as a correction.
+    "knowledge": frozenset(
+        {
+            "auto_discover_folder",
+            "auto_discover_dirname",
+            "auto_ingest_chunk_budget",
+            "auto_register_project_docs",
+            "max_sources",
+        }
+    ),
     # RETIRED: the out-of-band installs the removed local STT providers needed.
     "stt": frozenset({"whisper_path", "mlx_model", "parakeet_model", "device"}),
+    # RETIRED: the built-in browser panel toggle and the browser CLI live-view
+    # port pin went with the agent browser they configured; the browser tool has
+    # one driver now. Named once at load (warn_retired_section_keys) so an
+    # operator who set them learns the setting is gone, then dropped on save.
+    "dashboard": frozenset({"use_builtin_browser", "browser_view_port"}),
+    # RETIRED: the Settings -> Browser first-run step list it hid is gone (the
+    # gateway installs the engine on its own). Only pre-release builds wrote it,
+    # so it is dropped on save without a load-time warning.
+    "browser": frozenset({"first_run_dismissed"}),
+}
+#: Retired ENTRIES of a map-valued section key, as ``{(section, key): names}``.
+#: The loader already reads only the names it knows, so ``save()`` drops these;
+#: a raw write keeps the rest of the map as stored, so it drops these here
+#: (``drop_retired_section_keys``).
+_MAP_ENTRIES_RETIRED: dict = {
+    # RETIRED: the layout_harness preview switch gated nothing;
+    # /developer/layout-editor opens with no switch.
+    ("dashboard", "feature_previews"): frozenset({"layout_harness"}),
+}
+_SECTION_KEYS_DELIBERATELY_DROPPED: dict = {
+    section: _SECTION_KEYS_RENAMED.get(section, frozenset())
+    | _SECTION_KEYS_RETIRED.get(section, frozenset())
+    for section in _SECTION_KEYS_RENAMED.keys() | _SECTION_KEYS_RETIRED.keys()
+}
+
+#: The subset of ``_SECTION_KEYS_RETIRED`` worth ONE load-time warning: keys an
+#: operator set by hand whose feature is gone. Each maps to the default the last
+#: build that modelled it wrote into every config it saved, so a key still at
+#: that value is Kiro Crew's own and is dropped without a notice.
+_RETIRED_SECTION_KEYS_WARNED: dict = {
+    "dashboard": {"use_builtin_browser": True, "browser_view_port": 0},
 }
 
 
@@ -165,7 +230,40 @@ _SECTION_KEYS_DELIBERATELY_DROPPED: dict = {
 #: dropped on save just as ``agent.<key>`` was. Captured one level deeper, as
 #: ``{section: {record_name: {key: value}}}``. ``hooks`` is NOT here: it is
 #: emitted raw (``"hooks": self.hooks``) and round-trips whole.
-_RECORD_MAP_SECTIONS: frozenset = frozenset({"agents", "workspaces", "memory_stores", "apps"})
+_RECORD_MAP_SECTIONS: frozenset = frozenset(
+    {"agents", "workspaces", "memory_stores", "apps", "templates"}
+)
+
+#: A map of named records NESTED in a modelled section, captured like
+#: ``_RECORD_MAP_SECTIONS`` under its dotted path (``slack.channels`` is rebuilt
+#: from ``cfg.slack_channels`` with ``asdict``, so an unmodelled key inside a
+#: channel record was dropped on save). Value: the ``cfg`` attribute holding the
+#: records.
+_NESTED_RECORD_MAPS: dict[str, str] = {"slack.channels": "slack_channels"}
+
+
+def _is_record_map(section: str) -> bool:
+    return section in _RECORD_MAP_SECTIONS or section in _NESTED_RECORD_MAPS
+
+
+def _walk(document: dict, path: str) -> object:
+    """``document[a][b]`` for a dotted *path*, or None when a step is not a dict."""
+    node: object = document
+    for part in path.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node
+
+
+#: Digests of the ``(section, key list)`` pairs :func:`capture_extra_section_keys` has
+#: logged in this process. The gateway rebuilds the config several times a second from
+#: an unchanged file, so each distinct set of unmodelled keys is named once, not on
+#: every load. A config write can carry any key names, so an entry is a 16-byte digest
+#: and the count is bounded: when full the memory is cleared, which costs at most one
+#: repeat of a line that is still true.
+_LOGGED_EXTRA_KEY_SETS_MAX = 256
+_logged_extra_key_sets: set[bytes] = set()
 
 
 def _unknown_keys_of(raw: dict, obj: object, recognized_extra: frozenset) -> dict:
@@ -189,6 +287,8 @@ def capture_extra_section_keys(data: dict, cfg: object) -> dict:
     ``{key: value}``. A map of named records (``_RECORD_MAP_SECTIONS``) yields
     ``{record_name: {key: value}}``, because each record is itself parsed
     field-by-field and would otherwise lose its unmodelled keys the same way.
+    A record map nested inside a section (``_NESTED_RECORD_MAPS``, today only
+    ``slack.channels``) takes the record shape under its dotted path.
     ``hooks`` is neither: it is emitted raw and round-trips whole.
 
     A key is recognized — and so NOT captured — when it is a field of the
@@ -205,19 +305,29 @@ def capture_extra_section_keys(data: dict, cfg: object) -> dict:
     clobber a live value.
     """
     captured = _collect_extra_section_keys(data, cfg)
+    # A key set is remembered only when its line is written, so turning DEBUG on
+    # later still shows it.
+    if not logger.isEnabledFor(logging.DEBUG):
+        return captured
     for section, unknown in captured.items():
-        if section in _RECORD_MAP_SECTIONS:
-            logger.debug(
-                "config: preserving unmodelled %s record key(s) on round-trip: %s",
-                section,
-                ", ".join(f"{n}.{k}" for n, ks in sorted(unknown.items()) for k in ks),
-            )
-        else:
-            logger.debug(
-                "config: preserving unmodelled %s key(s) on round-trip: %s",
-                section,
-                ", ".join(sorted(unknown)),
-            )
+        record_map = _is_record_map(section)
+        names = (
+            ", ".join(f"{n}.{k}" for n, ks in sorted(unknown.items()) for k in ks)
+            if record_map
+            else ", ".join(sorted(unknown))
+        )
+        seen = hashlib.sha256(f"{section}\0{names}".encode("utf-8", "replace")).digest()[:16]
+        if seen in _logged_extra_key_sets:
+            continue
+        if len(_logged_extra_key_sets) >= _LOGGED_EXTRA_KEY_SETS_MAX:
+            _logged_extra_key_sets.clear()
+        _logged_extra_key_sets.add(seen)
+        logger.debug(
+            "config: preserving unmodelled %s %s on round-trip: %s",
+            section,
+            "record key(s)" if record_map else "key(s)",
+            names,
+        )
     return captured
 
 
@@ -242,8 +352,8 @@ def warn_misspelled_section_keys(data: dict, cfg: object) -> None:
     """
     hints: list[str] = []
     for section, unknown in sorted(_collect_extra_section_keys(data, cfg).items()):
-        owner = getattr(cfg, section, None)
-        if section in _RECORD_MAP_SECTIONS:
+        owner = getattr(cfg, _NESTED_RECORD_MAPS.get(section, section), None)
+        if _is_record_map(section):
             for name, keys in sorted(unknown.items()):
                 record = owner.get(name) if isinstance(owner, dict) else None
                 hints.extend(_misspelling_hints(f"{section}.{name}", keys, record))
@@ -255,6 +365,64 @@ def warn_misspelled_section_keys(data: dict, cfg: object) -> None:
             "not in effect: %s",
             "; ".join(hints),
         )
+
+
+def warn_retired_section_keys(data: dict) -> None:
+    """One WARNING naming retired keys the operator changed from their old default.
+
+    The keys are inert (nothing reads them) and the next ``save()`` or locked write
+    to ``config.json`` drops them (:data:`_SECTION_KEYS_DELIBERATELY_DROPPED`); this
+    line is the only notice an operator who set one gets. Silent when none is
+    present, and for a key still at the default an older build wrote into every
+    config it saved.
+    """
+    found: list[str] = []
+    for section, defaults in sorted(_RETIRED_SECTION_KEYS_WARNED.items()):
+        raw = data.get(section)
+        if not isinstance(raw, dict):
+            continue
+        found.extend(
+            f"{section}.{key}"
+            for key, written_default in sorted(defaults.items())
+            if key in raw and raw[key] != written_default
+        )
+    if found:
+        logger.warning(
+            "Config: %s no longer exist and are ignored; they are dropped from "
+            "config.json on the next save",
+            ", ".join(found),
+        )
+
+
+def drop_retired_section_keys(data: dict) -> bool:
+    """Remove the retired keys from a raw config document, in place.
+
+    ``save()`` drops them because it rebuilds the document from the model; a
+    write that edits the raw dict does not, so ``update_config_locked`` calls
+    this for every write to ``config.json``. Only :data:`_SECTION_KEYS_RETIRED`
+    and :data:`_MAP_ENTRIES_RETIRED` are touched: a RENAMED spelling is still
+    read as the live value when the canonical key is absent, so a raw write
+    must keep it. Returns whether anything was removed.
+    """
+    removed = False
+    for section, keys in _SECTION_KEYS_RETIRED.items():
+        raw = data.get(section)
+        if not isinstance(raw, dict):
+            continue
+        for key in keys:
+            if key in raw:
+                del raw[key]
+                removed = True
+    for (section, key), names in _MAP_ENTRIES_RETIRED.items():
+        raw = data.get(section)
+        entries = raw.get(key) if isinstance(raw, dict) else None
+        if not isinstance(entries, dict):
+            continue
+        for name in names:
+            if name in entries:
+                del entries[name]
+                removed = True
+    return removed
 
 
 def _misspelling_hints(prefix: str, keys: dict, obj: object) -> list[str]:
@@ -297,6 +465,23 @@ def _collect_extra_section_keys(data: dict, cfg: object) -> dict:
                 captured[section] = per_record
             continue
 
+        for dotted, attr in _NESTED_RECORD_MAPS.items():
+            head, _, sub = dotted.partition(".")
+            records = getattr(cfg, attr, None)
+            entries = raw.get(sub) if head == section else None
+            if not isinstance(entries, dict) or not isinstance(records, dict):
+                continue
+            per_record = {}
+            for name, entry in entries.items():
+                record = records.get(name)
+                if not isinstance(entry, dict) or record is None or not is_dataclass(record):
+                    continue
+                unknown = _unknown_keys_of(entry, record, frozenset())
+                if unknown:
+                    per_record[name] = unknown
+            if per_record:
+                captured[dotted] = per_record
+
         if section_obj is None or isinstance(section_obj, type) or not is_dataclass(section_obj):
             continue
         unknown = _unknown_keys_of(raw, section_obj, extra)
@@ -315,10 +500,10 @@ def restore_extra_section_keys(emitted: dict, extra_keys: dict) -> None:
     two shapes cannot drift apart.
     """
     for section, unknown in extra_keys.items():
-        node = emitted.get(section)
+        node = _walk(emitted, section)
         if not isinstance(node, dict):
             continue
-        if section in _RECORD_MAP_SECTIONS:
+        if _is_record_map(section):
             for name, record_unknown in unknown.items():
                 record = node.get(name)
                 if not isinstance(record, dict):
@@ -342,10 +527,10 @@ def drop_extra_section_keys(document: dict, extra_keys: dict) -> None:
     shape handling as :func:`restore_extra_section_keys`.
     """
     for section, unknown in extra_keys.items():
-        node = document.get(section)
+        node = _walk(document, section)
         if not isinstance(node, dict):
             continue
-        if section in _RECORD_MAP_SECTIONS:
+        if _is_record_map(section):
             for name, record_unknown in unknown.items():
                 record = node.get(name)
                 if isinstance(record, dict):
@@ -354,6 +539,39 @@ def drop_extra_section_keys(document: dict, extra_keys: dict) -> None:
             continue
         for k in unknown:
             node.pop(k, None)
+
+
+#: Unmodelled keys whose readers merge config.local.json over config.json, so the
+#: overlay's value is the one in effect and ``to_dict(live=True)`` reports it. Every
+#: other unmodelled key's reader takes config.json alone (``connections``,
+#: ``channel_presets``, ``dashboard.export_include_layer_b``), so it is reported as
+#: config.json's copy. ``None`` is a whole section; a set, keys of a modelled one.
+OVERLAY_READ_UNMODELLED_KEYS: dict[str, frozenset[str] | None] = {
+    "voice_reply": None,  # slack/handler_runtime/voice.py::load_voice_reply_config
+    "sel": None,  # sel_rotation.py::_read_operator_keep
+    # dashboard/state_parts/dashboard_services.py::effective_max_background_turns
+    "dashboard": frozenset({"max_background_turns"}),
+}
+
+
+def overlay_read_view(data: dict, base_shadow: dict) -> dict | None:
+    """``build_config``'s ``{**data, **base_shadow}`` with each key above as it loads, or
+    None when config.local.json shadows none of their sections, where the views agree."""
+    shadowed = [s for s in OVERLAY_READ_UNMODELLED_KEYS if s in base_shadow and s in data]
+    if not shadowed:
+        return None
+    view = {**data, **base_shadow}
+    for section in shadowed:
+        keys, merged, base = OVERLAY_READ_UNMODELLED_KEYS[section], data[section], view[section]
+        if keys is None:
+            view[section] = merged
+            continue
+        # Each listed key as the merged document holds it, or absent, as its reader sees it.
+        part = {k: v for k, v in base.items() if k not in keys} if isinstance(base, dict) else {}
+        if isinstance(merged, dict):
+            part.update((k, merged[k]) for k in keys if k in merged)
+        view[section] = part
+    return view
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
@@ -372,25 +590,118 @@ def _deep_merge(base: dict, overlay: dict) -> dict:
     return result
 
 
-def _subtract_overlay(merged: dict, overlay: dict) -> dict:
+#: Renamed keys a reader still accepts, per section: each canonical key and its
+#: older spellings, in the order the reader tries them
+#: (``sections_agent._read_skip_permissions``,
+#: ``memory_sections._read_auto_add_documents``).
+_RENAMED_KEY_SPELLINGS: dict[str, dict[str, tuple[str, ...]]] = {
+    "agent": {"dangerously_skip_permissions": ("dangerouslySkipPermissions", "yolo")},
+    "knowledge": {"auto_add_documents": ("auto_ingest_doc_links",)},
+}
+
+#: Renamed keys whose reader skips any spelling that is not a real bool and
+#: moves on to the next one.
+_RENAMED_KEYS_READ_AS_REAL_BOOL: frozenset[tuple[str, str]] = frozenset(
+    {("agent", "dangerously_skip_permissions")}
+)
+
+
+def _reader_uses(body: dict, spelling: str, real_bool: bool) -> bool:
+    """True when a reader would take *spelling*'s value from *body*."""
+    return spelling in body and (not real_bool or isinstance(body[spelling], bool))
+
+
+def _canonical_renamed_keys(doc: dict) -> dict:
+    """*doc* with each older spelling of a renamed key under its current name.
+
+    ``save()`` emits only the current name, in the form the reader produced, so
+    :func:`_subtract_overlay` can match a renamed key only when the overlay and
+    the stored base carry it the same way. The spelling the reader would use
+    wins, as at load: the first one present, or for a key in
+    :data:`_RENAMED_KEYS_READ_AS_REAL_BOOL` the first one holding a real bool.
+    An older spelling's value is converted as its reader converts it. A current
+    name the reader would use is left alone.
+    """
+    result = dict(doc)
+    for section, renames in _RENAMED_KEY_SPELLINGS.items():
+        body = result.get(section)
+        if not isinstance(body, dict):
+            continue
+        body = dict(body)
+        for canonical, older in renames.items():
+            real_bool = (section, canonical) in _RENAMED_KEYS_READ_AS_REAL_BOOL
+            if _reader_uses(body, canonical, real_bool):
+                continue
+            for spelling in older:
+                if _reader_uses(body, spelling, real_bool):
+                    # The real-bool reader returns the value as is; the other
+                    # reader returns ``bool(value)``.
+                    body[canonical] = body[spelling] if real_bool else bool(body[spelling])
+                    break
+        result[section] = body
+    return result
+
+
+def _restore_stored_renamed_spellings(saved: dict, stored: dict, overlay: dict) -> None:
+    """Put back, under its own spelling, a renamed key the base file stores.
+
+    :func:`_subtract_overlay` drops a renamed key's current name from *saved*
+    when the overlay owns it and *stored* (``config.json``) holds it only under
+    an older spelling. The base value is written back under the spelling the
+    base used, never under the current name: the current name would outrank an
+    older spelling the overlay still uses and flip what loads.
+    """
+    for section, renames in _RENAMED_KEY_SPELLINGS.items():
+        ov_body = overlay.get(section)
+        base_body = stored.get(section)
+        if not isinstance(ov_body, dict) or not isinstance(base_body, dict):
+            continue
+        out = saved.get(section)
+        for canonical, older in renames.items():
+            real_bool = (section, canonical) in _RENAMED_KEYS_READ_AS_REAL_BOOL
+            if canonical not in ov_body or (
+                isinstance(out, dict) and _reader_uses(out, canonical, real_bool)
+            ):
+                continue
+            for spelling in (canonical, *older):
+                if _reader_uses(base_body, spelling, real_bool):
+                    if not isinstance(out, dict):
+                        out = saved[section] = {}
+                    out[spelling] = base_body[spelling]
+                    break
+
+
+def _subtract_overlay(merged: dict, overlay: dict, base: dict | None = None) -> dict:
     """Remove leaf values from *merged* that are owned by the overlay.
 
     For nested dicts, recurse. For leaf keys present in both overlay and
     merged with the same value, remove from the result so they only live
     in config.local.json.
+
+    *base* is what ``config.json`` itself stores. A leaf it holds is the base
+    file's own value, so an overlay-owned leaf goes back to that stored value
+    instead of being removed: the overlay wins at load either way, and dropping
+    the overlay later still finds the base value underneath.
     """
     result = dict(merged)
     for key, ov_value in overlay.items():
         if key not in result:
             continue
+        base_value = base.get(key) if isinstance(base, dict) else None
+        stored = isinstance(base, dict) and key in base
         if isinstance(ov_value, dict) and isinstance(result[key], dict):
-            cleaned = _subtract_overlay(result[key], ov_value)
+            cleaned = _subtract_overlay(
+                result[key], ov_value, base_value if isinstance(base_value, dict) else None
+            )
             if cleaned:
                 result[key] = cleaned
             else:
                 del result[key]
         elif result[key] == ov_value:
-            del result[key]
+            if stored:
+                result[key] = base_value
+            else:
+                del result[key]
     return result
 
 
@@ -478,6 +789,16 @@ def tailnet_effective_allowed_logins(
 _OBSERVED_DEGRADED_SECTIONS: set[str] = set()
 
 
+def observed_degraded_sections() -> frozenset[str]:
+    """Every degradation this process has observed, read-only (see above).
+
+    For a gate whose config snapshot can come from a path that does not carry
+    ``degraded_sections`` along (a live reload that copies fields onto a cached
+    config): the sticky record is the one answer every path agrees on.
+    """
+    return frozenset(_OBSERVED_DEGRADED_SECTIONS)
+
+
 def reset_degraded_observations() -> None:
     """Forget every degradation this process has observed.
 
@@ -527,7 +848,10 @@ def _coerced_section(data: dict, key: str, degraded: set[str]) -> dict:
         return value
     degraded.add(key)
     _OBSERVED_DEGRADED_SECTIONS.add(key)
-    logger.warning(
+    # Once per disk read of the config files: ``load()`` runs this on every call.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    _warn_agent_field_once(
         "config: '%s' section is not a JSON object (got %s) — using defaults; "
         "any setting it carried is NOT in effect",
         key,

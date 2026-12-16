@@ -16,9 +16,17 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from config_pending_helpers import dashboard_refusal_layer, make_config_json_pending
 from dashboard_owner_helpers import as_owner
 
+from kiro_crew.connections.oauth_clients import (
+    client_id_env_name,
+    client_secret_env_name,
+    resolve_oauth_client,
+)
+from kiro_crew.connections.registry import get_preregistered_providers
 from kiro_crew.dashboard.handlers import connections
+from kiro_crew.platform import PlatformCompositionError
 from kiro_crew.secrets import SecretVault
 
 BASE = "/api/connections/oauth-clients"
@@ -40,13 +48,12 @@ def home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     scratch = tmp_path / "home"
     scratch.mkdir()
     monkeypatch.setenv("KIROCREW_HOME", str(scratch))
-    for name in (
-        GITHUB_ENV_ID,
-        GITHUB_ENV_SECRET,
-        "KIROCREW_CONNECTIONS_ASANA_CLIENT_ID",
-        "KIROCREW_CONNECTIONS_ASANA_CLIENT_SECRET",
-    ):
-        monkeypatch.delenv(name, raising=False)
+    # Every pre-registered provider, so an operator's own override for any of
+    # them (Gmail, Drive, ...) cannot turn an "unconfigured" record configured.
+    for provider in get_preregistered_providers():
+        slug = str(provider["slug"])
+        monkeypatch.delenv(client_id_env_name(slug), raising=False)
+        monkeypatch.delenv(client_secret_env_name(slug), raising=False)
     return scratch
 
 
@@ -70,8 +77,8 @@ def refreshed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
-async def _client() -> TestClient:
-    app = web.Application()
+async def _client(*middlewares) -> TestClient:
+    app = web.Application(middlewares=list(middlewares))
     app.router.add_get(BASE, connections.api_connections_oauth_clients)
     app.router.add_put(BASE + "/{slug}", connections.api_connections_oauth_client_put)
     app.router.add_delete(BASE + "/{slug}", connections.api_connections_oauth_client_delete)
@@ -107,8 +114,24 @@ async def test_get_lists_every_preregistered_provider_unconfigured(home):
 
     assert body["schema_version"] == 1
     by_slug = {c["slug"]: c for c in body["clients"]}
-    assert set(by_slug) == {"github", "asana"}
-    for slug, port in (("github", 48101), ("asana", 48102)):
+    shipped = (
+        ("github", 48101),
+        ("asana", 48102),
+        ("google-drive", 48103),
+        ("gmail", 48104),
+        ("google-calendar", 48105),
+        ("google-sheets", 48109),
+        ("google-docs", 48110),
+        ("google-slides", 48111),
+    )
+    # Slack needs its secret too, on a localhost redirect.
+    assert set(by_slug) == {slug for slug, _ in shipped} | {"slack"}
+    slack = by_slug["slack"]
+    assert slack["configured"] is False and slack["confidential"] is True
+    assert slack["redirect_uri"] == "http://localhost:48106/callback"
+    assert slack["registration_guide"] == "oauth-app-registration/slack.md"
+    assert "client_secret" not in slack
+    for slug, port in shipped:
         record = by_slug[slug]
         assert record["configured"] is False
         assert record["confidential"] is True
@@ -117,7 +140,9 @@ async def test_get_lists_every_preregistered_provider_unconfigured(home):
         assert record["client_secret_set"] is False
         assert record["client_secret_source"] is None
         assert record["redirect_uri"] == f"http://127.0.0.1:{port}/callback"
-        assert record["registration_guide"] == f"oauth-app-registration/{slug}.md"
+        # The six Google cards share one app, so they share one guide.
+        guide = "google" if slug == "gmail" or slug.startswith("google-") else slug
+        assert record["registration_guide"] == f"oauth-app-registration/{guide}.md"
         assert "client_secret" not in record
 
 
@@ -616,6 +641,86 @@ async def test_a_failed_client_id_write_removes_a_secret_that_did_not_exist_befo
     assert SecretVault(home).list_names() == []
 
 
+# ── a stored secret that fails to decrypt ──
+
+
+def _seal_under_another_key(home: Path, tmp_path: Path, name: str) -> None:
+    """Put ``name`` into ``home``'s vault as another install's vault sealed it."""
+    other = tmp_path / "other-install"
+    SecretVault(other).set_sync(name, "sealed-elsewhere")
+    foreign = json.loads((other / ".vault" / "secrets.enc").read_text(encoding="utf-8"))
+    store = home / ".vault" / "secrets.enc"
+    envelope = json.loads(store.read_text(encoding="utf-8"))
+    envelope["entries"][name] = foreign["entries"][name]
+    store.write_text(json.dumps(envelope), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_secret_that_fails_to_decrypt_is_replaced_by_a_new_one(home, tmp_path):
+    vault = SecretVault(home)
+    vault.set_sync(ASANA_VAULT_NAME, "asana-s")
+    _seal_under_another_key(home, tmp_path, GITHUB_VAULT_NAME)
+
+    client = await _client()
+    try:
+        resp = await client.put(
+            f"{BASE}/github", json={"client_id": "Iv1.operator", "client_secret": "new-secret"}
+        )
+        assert resp.status == 200
+    finally:
+        await client.close()
+
+    github = next(p for p in get_preregistered_providers() if p["slug"] == "github")
+    resolved = resolve_oauth_client(github, config=_config(home), vault=vault)
+    assert resolved is not None and resolved.client_secret == "new-secret"
+    held = vault.get(ASANA_VAULT_NAME)
+    assert held is not None and held.reveal() == "asana-s"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "body"),
+    [("put", {"client_secret_clear": True}), ("delete", None)],
+    ids=["clear", "remove"],
+)
+async def test_a_secret_that_fails_to_decrypt_can_be_cleared_or_removed(
+    home, tmp_path, method, body
+):
+    vault = SecretVault(home)
+    vault.set_sync(ASANA_VAULT_NAME, "asana-s")
+    _seal_under_another_key(home, tmp_path, GITHUB_VAULT_NAME)
+
+    client = await _client()
+    try:
+        resp = await getattr(client, method)(f"{BASE}/github", json=body)
+        assert resp.status == 200
+    finally:
+        await client.close()
+
+    assert vault.list_names() == [ASANA_VAULT_NAME]
+
+
+@pytest.mark.asyncio
+async def test_a_vault_key_that_opens_no_entry_still_refuses_the_write(home):
+    """A replaced key fails every entry alike: one fault to restore, never a
+    reason to write over an entry the original key still opens."""
+    vault = SecretVault(home)
+    vault.set_sync(ASANA_VAULT_NAME, "asana-s")
+    vault.set_sync(GITHUB_VAULT_NAME, "old-secret")
+    (home / ".vault" / ".vault_key").write_bytes(b"\x01" * 32)
+    store = home / ".vault" / "secrets.enc"
+    before = store.read_bytes()
+
+    client = await _client()
+    try:
+        resp = await client.put(f"{BASE}/github", json={"client_secret": "new-secret"})
+        assert resp.status == 500
+    finally:
+        await client.close()
+
+    assert store.read_bytes() == before
+
+
 # ── the mint route honours the same predicate ──
 
 
@@ -640,6 +745,119 @@ async def test_mint_refuses_an_unconfigured_preregistered_provider(home):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("saved", "missing"),
+    [
+        ("client_id", "(missing: Client secret)"),
+        ("secret", "(missing: Client ID)"),
+        ("nothing", "(missing: Client ID and Client secret)"),
+    ],
+)
+async def test_mint_refusal_names_the_missing_half_of_the_oauth_app(home, saved, missing):
+    """A Client ID saved without its secret, or a secret without its id, is refused
+    like no app at all, so the refusal names the field still empty."""
+    if saved == "client_id":
+        (home / "config.json").write_text(
+            json.dumps({"connections": {"oauth_clients": {"github": {"client_id": "Iv1.cfg"}}}}),
+            encoding="utf-8",
+        )
+    if saved == "secret":
+        SecretVault(home).set_sync(GITHUB_VAULT_NAME, SECRET)
+    app = web.Application()
+    app.router.add_post("/api/connections/mint", connections.api_connections_mint)
+    as_owner(app)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        resp = await client.post("/api/connections/mint", json={"slug": "github"})
+        assert resp.status == 409
+        body = await resp.json()
+    finally:
+        await client.close()
+
+    assert body["code"] == "client_not_configured"
+    assert body["error"].endswith(missing)
+
+
+@pytest.mark.asyncio
+async def test_mint_refuses_slack_while_crew_is_not_doing_the_sign_in(home, monkeypatch):
+    """Slack's client never leaves the vault, so no kiro-cli Connect can present it.
+
+    A Slack app is saved and the preview is off: the mint route answers 409
+    ``crew_sign_in_required`` and starts neither a warm adoption nor a cold mint.
+    """
+    import kiro_crew.connections.warm as warm_mod
+    from kiro_crew.connections import crew_oauth
+
+    (home / "config.json").write_text(
+        json.dumps({"connections": {"oauth_clients": {"slack": {"client_id": "123.456"}}}}),
+        encoding="utf-8",
+    )
+    SecretVault(home).set_sync("CONNECTIONS_SLACK_CLIENT_SECRET", SECRET)
+    monkeypatch.setattr(crew_oauth, "enabled", lambda: False)
+    started: list[str] = []
+
+    async def _cold(slug: str, *args: object, **kwargs: object) -> web.Response:
+        started.append(f"cold:{slug}")
+        return web.json_response({"ok": True})
+
+    async def _adopt(slug: str, *args: object, **kwargs: object) -> None:
+        started.append(f"warm:{slug}")
+        return None
+
+    monkeypatch.setattr(connections, "_start_cold_mint", _cold)
+    monkeypatch.setattr(warm_mod, "adopt_shared_mint", _adopt)
+    app = web.Application()
+    app.router.add_post("/api/connections/mint", connections.api_connections_mint)
+    as_owner(app)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        resp = await client.post("/api/connections/mint", json={"slug": "slack"})
+        assert resp.status == 409
+        body = await resp.json()
+        assert body["code"] == "crew_sign_in_required"
+        assert body["slug"] == "slack"
+    finally:
+        await client.close()
+    assert started == []
+
+
+@pytest.mark.asyncio
+async def test_saving_the_slack_app_forgets_the_owner_grant_the_card_takes_over(home):
+    """Once the app is configured the card owns the owner's ``slack`` entry, not ``Slack``.
+
+    The grant Crew held for that entry under the owner key goes, its client too. A
+    letter-case variant at the card's url keeps its own sign-in, so its grant stays.
+    A client id alone configures nothing, so the card still yields and both stay.
+    """
+    from kiro_crew.connections import crew_oauth, crew_oauth_dcr
+
+    url = "https://mcp.slack.com/mcp"
+    servers = {name: {"url": url} for name in ("slack", "Slack")}
+    (home / "config.json").write_text(
+        json.dumps({"connections": {"owner_mcp_servers": servers}}), encoding="utf-8"
+    )
+    issued = crew_oauth_dcr.Client(
+        "c", None, 0.0, "none", "http://localhost:48106/callback", "", url, "", "", None, False
+    )
+    taken, kept = crew_oauth.custom_key("slack", url), crew_oauth.custom_key("Slack", url)
+    for key in (taken, kept):
+        crew_oauth_dcr.keep_client(key, issued, crew_oauth.Tokens("at", "rt", None, ""))
+    store = crew_oauth.TokenStore()
+    client = await _client()
+    try:
+        assert (await client.put(f"{BASE}/slack", json={"client_id": "123.456"})).status == 200
+        assert store.present(taken)
+        assert (await client.put(f"{BASE}/slack", json={"client_secret": SECRET})).status == 200
+    finally:
+        await client.close()
+
+    assert not store.present(taken) and crew_oauth_dcr.ClientStore().read(taken)[0] is None
+    assert store.present(kept) and crew_oauth_dcr.ClientStore().read(kept)[0] is not None
+
+
+@pytest.mark.asyncio
 async def test_a_failed_projection_refresh_is_reported_not_hidden(home, monkeypatch):
     """The record commits (the vault is the source of truth and reverting it would
     keep the retired credential authoritative), but the response says the agent
@@ -658,12 +876,38 @@ async def test_a_failed_projection_refresh_is_reported_not_hidden(home, monkeypa
         assert body["code"] == "projection_refresh_failed"
         assert body["client"]["client_secret_set"] is True
         assert SECRET not in json.dumps(body)
+        assert "governance" not in body["error"]
     finally:
         await client.close()
 
     # Committed regardless.
     held = SecretVault(home).get(GITHUB_VAULT_NAME)
     assert held is not None and held.reveal() == SECRET
+
+
+@pytest.mark.asyncio
+async def test_a_composition_refused_refresh_names_governance(home, monkeypatch):
+    """The rebuild stopped because this host's enterprise setup could not be built:
+    the same committed-record, stale-projection answer, with a reason naming the cause."""
+
+    async def _refused(slug: str) -> str:
+        return "composition_refused"
+
+    monkeypatch.setattr(connections, "_refresh_client_projections", _refused)
+
+    client = await _client()
+    try:
+        resp = await client.put(f"{BASE}/github", json={"client_secret": SECRET})
+        assert resp.status == 500
+        body = await resp.json()
+        assert body["code"] == "projection_refresh_failed"
+        assert "enterprise setup could not be built (governance)" in body["error"]
+        assert body["client"]["client_secret_set"] is True
+        resp = await client.delete(f"{BASE}/github")
+        assert resp.status == 500
+        assert "(governance)" in (await resp.json())["error"]
+    finally:
+        await client.close()
 
 
 @pytest.mark.asyncio
@@ -688,6 +932,37 @@ async def test_delete_restores_the_secret_when_the_config_drop_fails(home, monke
 
     held = vault.get(GITHUB_VAULT_NAME)
     assert held is not None and held.reveal() == "keep-me"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["put", "delete"])
+async def test_a_pending_config_json_restores_the_secret_and_answers_the_pending_code(
+    home, monkeypatch, method
+):
+    """config.json has a change pending owner review: the config half is refused, the
+    secret goes back to what it was, and the dashboard chain answers 409 with the code
+    the UI translates instead of the route's own 500."""
+    vault = SecretVault(home)
+    vault.set_sync(GITHUB_VAULT_NAME, "old-secret")
+    record = {"connections": {"oauth_clients": {"github": {"client_id": "Iv1.old"}}}}
+    (home / "config.json").write_text(json.dumps(record) + "\n", encoding="utf-8")
+    make_config_json_pending(monkeypatch)
+
+    client = await _client(dashboard_refusal_layer())
+    try:
+        if method == "put":
+            resp = await client.put(
+                f"{BASE}/github", json={"client_id": "Iv1.new", "client_secret": "new-secret"}
+            )
+        else:
+            resp = await client.delete(f"{BASE}/github")
+        assert resp.status == 409
+        assert (await resp.json())["code"] == "file_pending_review"
+    finally:
+        await client.close()
+
+    held = vault.get(GITHUB_VAULT_NAME)
+    assert held is not None and held.reveal() == "old-secret"
 
 
 @pytest.mark.asyncio
@@ -735,6 +1010,11 @@ async def test_rollback_leaves_a_secret_someone_else_wrote_in_between(home, monk
             False,
             id="raised",
         ),
+        pytest.param(
+            lambda **_: (_ for _ in ()).throw(PlatformCompositionError("companion missing")),
+            "composition_refused",
+            id="composition-refused",
+        ),
     ],
 )
 async def test_the_projection_refresh_tells_a_decline_from_a_failure(
@@ -758,7 +1038,7 @@ async def test_the_projection_refresh_tells_a_decline_from_a_failure(
     monkeypatch.setattr(connections, "_get_mcp_lock", _NoLock)
     monkeypatch.setattr(agent_mod, "rebuild_agent_config", rebuild)
 
-    assert await _REAL_REFRESH("github") is expected
+    assert await _REAL_REFRESH("github") == expected
 
 
 @pytest.mark.asyncio
@@ -794,3 +1074,66 @@ async def test_a_declined_rebuild_answers_success_and_says_the_spec_did_not_foll
         "connections_oauth_client_put",
         "connections_oauth_client_delete",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mine",
+    [
+        {"clientId": "mine"},
+        {
+            "clientId": "mine",
+            "clientSecret": "my-own-secret",
+            "redirectUri": "http://localhost:3118/cb",
+        },
+    ],
+    ids=["no-secret", "secret"],
+)
+async def test_saving_the_slack_record_leaves_the_users_own_slack_entries_alone(
+    home, monkeypatch, tmp_path, mine
+):
+    """Saving Slack's OAuth app runs the real scope scrub: it must not rewrite the
+    user's ``slack`` entries, in Kiro Crew's ``mcp.json`` or in the global file a
+    standalone kiro-cli reads."""
+    import kiro_crew.agent as agent_mod
+    import kiro_crew.connections.mint as mint_mod
+    from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+
+    url = "https://mcp.slack.com/mcp"
+    store, kiro_global = tmp_path / "crew-mcp.json", tmp_path / "kiro-mcp.json"
+    for path in (store, kiro_global):
+        path.write_text(
+            json.dumps({"mcpServers": {"slack": {"url": url, "oauth": dict(mine)}}}),
+            encoding="utf-8",
+        )
+    before = {path: path.read_bytes() for path in (store, kiro_global)}
+    monkeypatch.setattr(mcp_handlers, "_kirocrew_mcp_json", lambda: store)
+    monkeypatch.setattr(mcp_handlers, "_GLOBAL_MCP_JSON", kiro_global)
+    monkeypatch.setattr(mcp_handlers, "_extra_mcp_scopes", lambda: [])
+
+    async def _no_mint(slug: str) -> None:
+        return None
+
+    class _NoLock:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *exc):
+            return None
+
+    monkeypatch.setattr(mint_mod, "cancel_mint", _no_mint)
+    monkeypatch.setattr(connections, "_get_mcp_lock", _NoLock)
+    monkeypatch.setattr(agent_mod, "rebuild_agent_config_reporting", lambda: (None, True))
+    monkeypatch.setattr(connections, "_refresh_client_projections", _REAL_REFRESH)
+
+    client = await _client()
+    try:
+        resp = await client.put(
+            f"{BASE}/slack", json={"client_id": "123.456", "client_secret": SECRET}
+        )
+        assert resp.status == 200, await resp.text()
+    finally:
+        await client.close()
+
+    for path, raw in before.items():
+        assert path.read_bytes() == raw, path

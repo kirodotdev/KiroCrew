@@ -26,7 +26,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -42,6 +41,8 @@ from test_cli_manifest_signature import (  # noqa: F401  (fixtures are looked up
     _stage_cdn,
     test_key,
 )
+
+from kiro_crew.testing.wait import wait_until
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "cli.sh"
@@ -69,11 +70,8 @@ NETWORK_LOG = (
     "after connection broken by 'NewConnectionError': /simple/numpy/\n"
     "ERROR: Could not install packages due to an OSError: [Errno 101] Network is unreachable\n"
 )
-# The same two lines when every candidate was dropped before pip built its
-# list: a package whose wheels all target a newer libc or another arch reads
-# exactly like an index that does not carry it (pip counts only candidates
-# that survived its link filter). Under binary-only resolution this IS the
-# ticket's shape for a dependency with no old-glibc wheel at all.
+# The same lines when pip's link filter dropped every candidate: a dependency
+# with no wheel for this libc or arch reads like an index that does not carry it.
 VERSIONS_NONE_LOG = (
     "ERROR: Could not find a version that satisfies the requirement numpy>=1.21,<3 "
     "(from kirocrew) (from versions: none)\n"
@@ -99,20 +97,15 @@ esac
 cp "$FAKE_CDN_ROOT/$rel" "$out"
 """
 
-# Records every argument (one per line) and, when FAKE_PIP_FAIL_WITH names a
-# file, replays that file as pip's output and fails -- the shape of a real pip
-# error reaching the installer's failure branch. Like real pipx: a failed
-# install DELETES the package venv (its install path calls venv.remove_venv()
-# on any exception); a successful --force install writes INTO the existing
-# venv (`--force-reinstall`, no --clear), so whatever else the venv held stays.
-# FAKE_PIPX_STARTED names a file to create when the install begins and
-# FAKE_PIPX_HOLD how long to then sleep -- a slow install a second run can be
-# started against. FAKE_PIPX_WAIT_FOR names a file to wait for before the
-# install proceeds and FAKE_PIPX_DONE one to create once it has finished, so
-# one run's install can be ordered after another's.
+# Records every argument; FAKE_PIP_FAIL_WITH replays a file as pip's output and fails.
+# Like real pipx, a failed install deletes the venv and a --force install writes into it.
+# FAKE_PIPX_STARTED/HOLD/WAIT_FOR/DONE let a test order two concurrent runs.
 _FAKE_PIPX = """#!/bin/sh
 set -eu
 case "$1" in
+  runpip)
+    printf '%s\\n' "$@" > "$FAKE_ARGV_FILE.memory-index"
+    exit "${FAKE_MEMORY_INDEX_EXIT:-0}" ;;
   install)
     printf '%s\\n' "$@" > "$FAKE_ARGV_FILE"
     if [ -n "${FAKE_PIPX_STARTED:-}" ]; then
@@ -156,6 +149,13 @@ set -eu
 case " $* " in
   *" --upgrade pip "*) exit 0 ;;
 esac
+# Nor is the best-effort memory-index extra cli.sh adds after it; it is
+# recorded apart so the install step's argv stays the one the tests read.
+case "$*" in
+  *"[memory-index]")
+    printf '%s\\n' "$@" > "$FAKE_ARGV_FILE.memory-index"
+    exit "${FAKE_MEMORY_INDEX_EXIT:-0}" ;;
+esac
 printf '%s\\n' "$@" > "$FAKE_ARGV_FILE"
 if [ -n "${FAKE_PIP_FAIL_WITH:-}" ]; then cat "$FAKE_PIP_FAIL_WITH" >&2; exit 1; fi
 # A real wheel install lands the console script and an importable package. The
@@ -168,6 +168,7 @@ if [ -z "${FAKE_PIP_INSTALL_EMPTY:-}" ]; then
   printf '#!/bin/sh\\necho kirocrew\\n' > "$_venv_root/bin/kirocrew"
   chmod 755 "$_venv_root/bin/kirocrew"
   : > "$_venv_root/.kiro_crew_installed"
+  mkdir -p "$_venv_root/lib/python3/site-packages"
 fi
 """
 
@@ -257,6 +258,7 @@ def _prepare_installer(
     injected: bool = False,
     runpip_added: bool = False,
     cp_fails: bool = False,
+    wheel_bytes: bytes = b"verified wheel",
 ) -> tuple[list[str], dict[str, str], Path, Path]:
     """Stage one installer run without starting it: returns the argv, its
     environment, the run root (cwd) and the file the fakes record pip's argv
@@ -265,7 +267,7 @@ def _prepare_installer(
         pytest.skip("cli.sh is supported on macOS and Linux only")
     case.mkdir(exist_ok=True)
     wheel = case / WHEEL_NAME
-    wheel.write_bytes(b"verified wheel")
+    wheel.write_bytes(wheel_bytes)
     manifest = _build_manifest(case, key, wheel)
     cdn = _stage_cdn(case, manifest, wheel)
     script = _patched_installer(case, key)
@@ -347,26 +349,29 @@ def _run_installer(
     injected: bool = False,
     runpip_added: bool = False,
     cp_fails: bool = False,
+    wheel_bytes: bytes = b"verified wheel",
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     argv, env, run_root, argv_file = _prepare_installer(
         case,
         key,
         with_pipx=with_pipx,
         fail_with=fail_with,
-        extra_env=extra_env,
+        # These runs prove the pip arguments; the fake pip leaves no kirocrew to
+        # run `kas install`, which a first install fails on
+        # (test_installer_kas_default.py).
+        extra_env={"KIROCREW_INSTALL_KAS": "0", **(extra_env or {})},
         existing_pipx_venv=existing_pipx_venv,
         injected=injected,
         runpip_added=runpip_added,
         cp_fails=cp_fails,
+        wheel_bytes=wheel_bytes,
     )
     result = run_bounded(argv, env, cwd=str(run_root))
     recorded = argv_file.read_text(encoding="utf-8").splitlines() if argv_file.exists() else []
     return result, recorded
 
 
-# ---------------------------------------------------------------------------
 # The invocation: binary-only reaches pip on both install branches
-# ---------------------------------------------------------------------------
 
 
 def test_pipx_branch_forwards_binary_only_to_pip(tmp_path: Path, signing_key: SigningKey) -> None:
@@ -397,6 +402,33 @@ def test_venv_branch_passes_binary_only_before_the_wheel(
 
 
 @pytest.mark.parametrize("with_pipx", [True, False], ids=["pipx", "venv"])
+@pytest.mark.parametrize("extra_exit", ["0", "1"], ids=["wheel", "no-wheel"])
+def test_both_branches_add_the_memory_index_extra_best_effort(
+    tmp_path: Path, signing_key: SigningKey, with_pipx: bool, extra_exit: str
+) -> None:
+    """The extra goes in from wheels only after the install, and a host with no
+    usearch wheel still finishes the install with a note."""
+    case = tmp_path / "case"
+    result, _ = _run_installer(
+        case,
+        signing_key,
+        with_pipx=with_pipx,
+        extra_env={"FAKE_MEMORY_INDEX_EXIT": extra_exit},
+    )
+
+    assert result.returncode == 0, result.stderr
+    extra = (case / "run" / "install-argv.memory-index").read_text(encoding="utf-8").split()
+    assert extra[-1].endswith(f"{WHEEL_NAME}[memory-index]"), extra
+    assert ONLY_BINARY in extra, extra
+    if with_pipx:
+        assert extra[:3] == ["runpip", "kirocrew", "install"], extra
+    if extra_exit == "0":
+        assert "Installed the memory index" in result.stdout
+    else:
+        assert "no memory-index wheel for this host" in result.stderr
+
+
+@pytest.mark.parametrize("with_pipx", [True, False], ids=["pipx", "venv"])
 def test_the_opt_in_restores_the_compile_fallback(
     tmp_path: Path, signing_key: SigningKey, with_pipx: bool
 ) -> None:
@@ -423,9 +455,7 @@ def test_only_the_literal_one_opts_in(tmp_path: Path, signing_key: SigningKey, v
     assert f"--pip-args={ONLY_BINARY}" in argv, argv
 
 
-# ---------------------------------------------------------------------------
 # The failure report: a missing wheel names the platform and the way out
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("with_pipx", [True, False], ids=["pipx", "venv"])
@@ -584,6 +614,149 @@ def test_venv_rebuild_that_lands_a_usable_venv_commits_and_drops_the_backup(
     assert not list(case.glob("run/data-home-venv.pre-rebuild.*"))
 
 
+# A re-run carries the declared optional extras the install being replaced has
+
+#: The stub ``kiro_crew.extras`` an existing install's tree holds: the read runs that
+#: tree's own interpreter and imports its own map.
+_STUB_EXTRAS = (
+    "REQUIREMENTS = {\n"
+    '    "otlp": ("opentelemetry-exporter-otlp-proto-http==1.44.0",),\n'
+    '    "feishu": ("lark-oapi>=1.4,<2",),\n'
+    '    "voice": ("boto3>=1.34,<2", "pywhispercpp>=1.5,<2"),\n'
+    "}\n"
+)
+
+
+def _real_tree(tree: Path, *dists: str) -> None:
+    """A minimal REAL venv at *tree* whose ``bin/python`` runs the base interpreter,
+    holding a stub ``kiro_crew.extras`` and an empty ``.dist-info`` per ``name-version``.
+
+    Its ``pyvenv.cfg`` says ``include-system-site-packages = false`` as every real
+    venv's does: without the key ``site`` reads it as true, and the base
+    interpreter's own packages would count as the tree's."""
+    if os.name == "nt":
+        pytest.skip("cli.sh is supported on macOS and Linux only")
+    base = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
+    (tree / "bin").mkdir(parents=True, exist_ok=True)
+    (tree / "pyvenv.cfg").write_text(
+        f"home = {base.parent}\ninclude-system-site-packages = false\n", encoding="utf-8"
+    )
+    (tree / "bin" / "python").symlink_to(base)
+    (tree / "bin" / "kirocrew").write_text("#!/bin/sh\necho previous\n", encoding="utf-8")
+    (tree / "bin" / "kirocrew").chmod(0o755)
+    site = tree / "lib" / f"python{sys.version_info[0]}.{sys.version_info[1]}" / "site-packages"
+    (site / "kiro_crew").mkdir(parents=True)
+    (site / "kiro_crew" / "__init__.py").write_text("", encoding="utf-8")
+    (site / "kiro_crew" / "extras.py").write_text(_STUB_EXTRAS, encoding="utf-8")
+    for dist in dists:
+        name, version = dist.rsplit("-", 1)
+        info = site / f"{name.replace('-', '_')}-{version}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8"
+        )
+
+
+def _data_home(case: Path) -> Path:
+    data_home = case / "run" / "data-home"
+    data_home.mkdir(parents=True)
+    return data_home
+
+
+def test_venv_rerun_carries_the_extras_the_existing_install_has(
+    tmp_path: Path, signing_key: SigningKey
+) -> None:
+    """The extra rides on the wheel argument of the one pip step, and a package that
+    is not an extra is named with the command that adds it back."""
+    case = tmp_path / "case"
+    _data_home(case)
+    venv = case / "run" / "data-home-venv"
+    _real_tree(venv, "lark-oapi-1.4.0", "faiss-cpu-1.9.0")
+
+    result, argv = _run_installer(case, signing_key, with_pipx=False)
+
+    assert result.returncode == 0, result.stderr
+    assert argv[-2] == ONLY_BINARY, argv
+    assert argv[-1].endswith(f"{WHEEL_NAME}[feishu]"), argv
+    # The fake pip installs nothing, so the note names lark-oapi as well here.
+    note = next((ln for ln in result.stdout.splitlines() if ln.startswith("Note: ")), "")
+    assert "does not carry: faiss-cpu" in note, result.stdout
+    assert "back with: " in note, result.stdout
+    command = note.split("back with: ", 1)[1]
+    words = shlex.split(command)
+    assert words[:5] == [f"{venv}/bin/python", "-m", "pip", "install", "faiss-cpu"], command
+
+
+def test_venv_rerun_reads_the_versioned_tree_the_stable_link_names(
+    tmp_path: Path, signing_key: SigningKey
+) -> None:
+    """After an in-app update the live tree is the versioned sibling behind
+    ``${VENV}-current``, not ``$VENV``: its extras are the ones carried."""
+    case = tmp_path / "case"
+    _data_home(case)
+    venv = case / "run" / "data-home-venv"
+    _real_tree(venv)
+    sibling = case / "run" / "data-home-venv-0.0.2"
+    _real_tree(sibling, "lark-oapi-1.4.0")
+    (case / "run" / "data-home-venv-current").symlink_to(sibling)
+
+    result, argv = _run_installer(case, signing_key, with_pipx=False)
+
+    assert result.returncode == 0, result.stderr
+    assert argv[-1].endswith(f"{WHEEL_NAME}[feishu]"), argv
+
+
+def _wheel_requiring(*requires: str) -> bytes:
+    """A wheel archive whose METADATA declares *requires*."""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as wheel:
+        lines = "".join(f"Requires-Dist: {r}\n" for r in requires)
+        wheel.writestr(
+            "kirocrew-1.2.3.dist-info/METADATA",
+            f"Metadata-Version: 2.1\nName: kirocrew\nVersion: 1.2.3\n{lines}",
+        )
+    return buf.getvalue()
+
+
+def test_venv_rerun_failure_names_the_carried_extra_but_not_a_base_one(
+    tmp_path: Path, signing_key: SigningKey
+) -> None:
+    """A carried extra that cannot be installed fails the re-run and the previous
+    install is restored; the added line names the extra an uninstall stops carrying,
+    and leaves out one whose packages the release requires anyway."""
+    case = tmp_path / "case"
+    _data_home(case)
+    venv = case / "run" / "data-home-venv"
+    _real_tree(venv, "lark-oapi-1.4.0", "opentelemetry-exporter-otlp-proto-http-1.44.0")
+    wheel = _wheel_requiring(
+        "opentelemetry-exporter-otlp-proto-http==1.44.0",
+        'lark-oapi<2,>=1.4; extra == "feishu"',
+        'opentelemetry-exporter-otlp-proto-http==1.44.0; extra == "otlp"',
+    )
+
+    result, argv = _run_installer(
+        case,
+        signing_key,
+        with_pipx=False,
+        fail_with="ERROR: No matching distribution found for lark-oapi<2,>=1.4\n",
+        wheel_bytes=wheel,
+    )
+
+    assert result.returncode == 1
+    assert argv[-1].endswith(f"{WHEEL_NAME}[feishu,otlp]"), argv
+    line = next(
+        (ln for ln in result.stderr.splitlines() if "carries the optional extras" in ln), ""
+    )
+    assert "extras feishu because" in line, result.stderr
+    assert "otlp" not in line
+    assert "stops the installer carrying it" in line
+    assert "The previous install was restored" in result.stderr
+    assert (venv / "bin" / "kirocrew").read_text(encoding="utf-8") == "#!/bin/sh\necho previous\n"
+
+
 def test_venv_rebuild_verifies_before_dropping_the_backup() -> None:
     """The import/console-script check sits inside the transactional span: it
     runs after the wheel install and BEFORE _VENV_MOVED is cleared and the
@@ -716,10 +889,7 @@ def test_pipx_never_inspects_metadata_to_decide_the_rollback() -> None:
 
 
 def _wait_for(path: Path, *, seconds: float) -> None:
-    deadline = time.monotonic() + seconds
-    while not path.exists():
-        assert time.monotonic() < deadline, f"{path} never appeared"
-        time.sleep(0.05)
+    wait_until(path.exists, timeout=seconds, describe=lambda: f"{path} never appeared")
 
 
 def test_pipx_second_run_waits_and_never_restores_a_stale_snapshot(
@@ -855,16 +1025,18 @@ def test_pipx_lock_wait_is_the_kernel_lock_not_a_directory() -> None:
     check = body.index('[ -f "$_PIPX_VENV/pyvenv.cfg" ] && [ ! -L "$_PIPX_VENV" ]')
     release = body.index("exec 9>&-")
     drop = body.index(
-        'rm -rf "$_PIPX_VENV_BACKUP" 2>/dev/null || true\n  fi\n  # The transaction is complete'
+        'rm -rf "$_PIPX_VENV_BACKUP" 2>/dev/null || true\n  fi\n  # `pipx install --force` rebuilt'
     )
+    # The best-effort extra writes into the new venv, so it also runs under the lock.
+    # Into the venv this channel installed (`kirocrew` or `kirocrew-lts`).
+    extra = body.index('_add_memory_index_extra pipx runpip "$_PIPX_PKG"')
+    assert drop < extra < release
     assert take < check < drop < release
     # No mkdir-style lock directory: that shape needs stale-lock reclaim.
     assert "install.lock.d" not in body and 'mkdir "$_PIPX_LOCK"' not in body
 
 
-# ---------------------------------------------------------------------------
 # install.sh: the same policy on the editable install's dependency resolution
-# ---------------------------------------------------------------------------
 
 
 def _install_sh_pip_line() -> str:

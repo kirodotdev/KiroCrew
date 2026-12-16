@@ -54,10 +54,13 @@ _PROBE_CONCURRENCY = 4
 _KIND_SSO_SESSION = "sso_session"
 _KIND_SSO_START_URL = "sso_start_url"
 _KIND_CREDENTIAL_PROCESS = "credential_process"
+#: The line ``aws login`` writes into the profile it signs in.
+_KIND_LOGIN_SESSION = "login_session"
 
 #: Profile auth kinds, in the order the UI cares about them.
 KIND_SSO = "sso"
 KIND_CREDENTIAL_PROCESS = "credential-process"
+KIND_LOGIN = "login"
 KIND_OTHER = "other"
 
 #: LoopBoundLock, not asyncio.Lock: a module-global asyncio primitive binds
@@ -83,10 +86,9 @@ def _safe_field(text: str) -> str:
     those safe without either one repeating the pass. It is allowlisted in
     ``NON_EGRESS_REDACTION_MODULES`` on exactly that ground.
     """
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+    from kiro_crew.security import redact
 
-    text, _ = redact_credentials(text)
-    text, _ = redact_exfiltration_urls(text)
+    text = redact(text)
     return text
 
 
@@ -190,6 +192,9 @@ async def classify_profile(name: str) -> str:
     command line is configuration the user wrote, but the portal only needs
     the SHAPE (which Reconnect path applies), so nothing beyond the kind is
     kept or returned.
+
+    ``login_session`` is read last, so a profile that is ``sso`` or
+    ``credential-process`` today keeps that answer whatever else it holds.
     """
     if not aws_consent._PROFILE_RE.match(name or ""):
         return KIND_OTHER
@@ -197,6 +202,7 @@ async def classify_profile(name: str) -> str:
         (_KIND_SSO_SESSION, KIND_SSO),
         (_KIND_SSO_START_URL, KIND_SSO),
         (_KIND_CREDENTIAL_PROCESS, KIND_CREDENTIAL_PROCESS),
+        (_KIND_LOGIN_SESSION, KIND_LOGIN),
     ):
         try:
             rc, out, _err = await asyncio.to_thread(
@@ -252,6 +258,8 @@ def reconnect_plan(kind: str, name: str) -> dict[str, Any]:
       phase; until that lands, the honest offer is the exact command.
     * ``credential-process`` — the process is the user's own tooling; only
       terminal guidance applies.
+    * ``login`` — an ``aws login`` profile; the sign-in is the user's own step
+      in a terminal, so the offer is the exact command.
     * ``other`` — static keys or an ambient chain; nothing to re-run, point
       at ``aws configure``.
 
@@ -281,6 +289,12 @@ def reconnect_plan(kind: str, name: str) -> dict[str, Any]:
             "kind": kind,
             "command": f"aws sts get-caller-identity --profile {name}",
         }
+    if kind == KIND_LOGIN:
+        return {
+            "method": "terminal",
+            "kind": kind,
+            "command": f"aws login --profile {name}",
+        }
     return {
         "method": "terminal",
         "kind": kind,
@@ -288,11 +302,13 @@ def reconnect_plan(kind: str, name: str) -> dict[str, Any]:
     }
 
 
-async def _fold_profile(entry: dict[str, str], default_name: str) -> ProfileView:
+async def _fold_profile(
+    entry: dict[str, str], default_name: str, *, refresh: bool = False
+) -> ProfileView:
     """Probe + classify one registry entry into its view."""
     name = entry["name"]
     region = entry.get("region") or deploy_profiles.DEFAULT_REGION
-    identity = await aws_consent.probe_identity(name, region)
+    identity = await aws_consent.probe_identity(name, region, use_cache=not refresh)
     kind = await classify_profile(name)
     return ProfileView(
         name=name,
@@ -309,7 +325,7 @@ async def _fold_profile(entry: dict[str, str], default_name: str) -> ProfileView
     )
 
 
-async def _build_snapshot() -> dict[str, Any]:
+async def _build_snapshot(*, refresh: bool = False) -> dict[str, Any]:
     reg = await asyncio.to_thread(deploy_profiles.load_registry)
     default_name = reg.get("default", "")
     entries = reg.get("profiles", [])
@@ -318,7 +334,7 @@ async def _build_snapshot() -> dict[str, Any]:
 
     async def _bounded(entry: dict[str, str]) -> ProfileView:
         async with sem:
-            return await _fold_profile(entry, default_name)
+            return await _fold_profile(entry, default_name, refresh=refresh)
 
     views = list(await asyncio.gather(*(_bounded(e) for e in entries)))
 
@@ -354,7 +370,7 @@ async def list_accounts(*, refresh: bool = False) -> dict[str, Any]:
         if fresh and not refresh:
             assert _snapshot is not None
             return _snapshot
-        snapshot = await _build_snapshot()
+        snapshot = await _build_snapshot(refresh=refresh)
         _snapshot = snapshot
         _snapshot_at = time.monotonic()
         return snapshot

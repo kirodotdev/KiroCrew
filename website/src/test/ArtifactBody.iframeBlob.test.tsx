@@ -27,12 +27,20 @@ vi.mock('../hooks/useCommentBridge', () => ({
 
 const { buildSrcdocSpy } = vi.hoisted(() => ({ buildSrcdocSpy: vi.fn() }))
 vi.mock('../lib/widgetSrcdoc', () => ({
+  AGENT_PAGE_SANDBOX: 'allow-scripts',
   THEME_VAR_NAMES: [] as string[],
   readThemeVars: () => ({}) as Record<string, string>,
   buildSrcdoc: (opts: { html: string }) => {
     buildSrcdocSpy(opts)
     return opts.html
   },
+}))
+
+// The automatic re-mint has its own tests (sandboxFrameSpentUrl.test.tsx); this
+// file pins the manual notice, so the hook stays out of the way.
+vi.mock('../hooks/useFrameAliveRecovery', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../hooks/useFrameAliveRecovery')>()),
+  useFrameAliveRecovery: () => {},
 }))
 
 const mintSpy = vi.fn()
@@ -42,6 +50,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ArtifactBodyIframe } from '../components/ArtifactBody'
+import { FRAME_ALIVE_TIMEOUT_MS } from '../hooks/useFrameAliveRecovery'
 
 /** Follow where the frame is pointed. The first document comes from the `src`
  * attribute; every later one through `location.replace`, so the attribute is
@@ -82,6 +91,28 @@ describe('ArtifactBodyIframe document URL lifecycle', () => {
       expect(frame?.getAttribute('src')).toBe(DOC_URL)
     })
     expect(mintSpy).toHaveBeenCalledWith(HTML_CONTENT)
+  })
+
+  it('carries the wheel relay and its mark only when asked (the side panel)', async () => {
+    buildSrcdocSpy.mockClear()
+    const { unmount } = render(<ArtifactBodyIframe artifact={makeArtifact(HTML_CONTENT)} relayWheel />)
+    const frame = await waitFor(() => {
+      const el = document.querySelector('iframe')
+      if (!el) throw new Error('frame never mounted')
+      return el as HTMLIFrameElement
+    })
+    expect(frame.hasAttribute('data-wheel-relay')).toBe(true)
+    expect(buildSrcdocSpy).toHaveBeenLastCalledWith(expect.objectContaining({ relayWheel: true }))
+    unmount()
+    buildSrcdocSpy.mockClear()
+    render(<ArtifactBodyIframe artifact={makeArtifact(HTML_CONTENT)} />)
+    const plain = await waitFor(() => {
+      const el = document.querySelector('iframe')
+      if (!el) throw new Error('frame never mounted')
+      return el as HTMLIFrameElement
+    })
+    expect(plain.hasAttribute('data-wheel-relay')).toBe(false)
+    expect(buildSrcdocSpy).toHaveBeenLastCalledWith(expect.objectContaining({ relayWheel: false }))
   })
 
   it('does not delegate clipboard-write to agent-authored HTML', async () => {
@@ -194,7 +225,7 @@ describe('ArtifactBodyIframe document URL lifecycle', () => {
     // so a second call to the gateway is the behaviour under test.
     mintSpy.mockResolvedValue({ url: DOC_URL })
     const retry = screen.getByRole('button', { name: /retry/i })
-    retry.click()
+    act(() => { retry.click() })
 
     await waitFor(() => {
       expect(document.querySelector('iframe')?.getAttribute('src')).toBe(DOC_URL)
@@ -389,6 +420,9 @@ describe('ArtifactBodyIframe frame height follows its document', () => {
 // and no way out. Every document this surface builds carries the injected height
 // reporter, so silence is the signal.
 describe('ArtifactBodyIframe surfaces a frame showing something that is not ours', () => {
+  // Past DOC_REPORT_GRACE_MS, which outlasts the alive ping's deadline.
+  const PAST_GRACE_MS = FRAME_ALIVE_TIMEOUT_MS + 2000
+
   beforeEach(() => {
     mintSpy.mockReset()
     mintSpy.mockResolvedValue({ url: DOC_URL })
@@ -423,7 +457,7 @@ describe('ArtifactBodyIframe surfaces a frame showing something that is not ours
     await loadedFrame('<p>silent</p>')
     expect(screen.queryByText(/no longer showing/i)).toBeNull()
 
-    await act(async () => { vi.advanceTimersByTime(4000) })
+    await act(async () => { vi.advanceTimersByTime(PAST_GRACE_MS) })
 
     // Cause-neutral copy: from outside the opaque sandbox a spent-url 404 is
     // indistinguishable from the reader following a link inside the artifact,
@@ -442,7 +476,7 @@ describe('ArtifactBodyIframe surfaces a frame showing something that is not ours
     const frame = await loadedFrame('<p>healthy</p>')
     reportHeight(frame, 420)
 
-    await act(async () => { vi.advanceTimersByTime(4000) })
+    await act(async () => { vi.advanceTimersByTime(PAST_GRACE_MS) })
 
     expect(screen.queryByText(/no longer showing/i)).toBeNull()
     expect(screen.queryByText(/couldn't render this artifact/i)).toBeNull()
@@ -456,13 +490,13 @@ describe('ArtifactBodyIframe surfaces a frame showing something that is not ours
     // previous document's report suppressed the window exactly when it mattered.
     const frame = await loadedFrame('<p>evicted</p>')
     reportHeight(frame, 420)
-    await act(async () => { vi.advanceTimersByTime(4000) })
+    await act(async () => { vi.advanceTimersByTime(PAST_GRACE_MS) })
     expect(screen.queryByText(/no longer showing/i)).toBeNull()
 
     // Same url, second load — nothing reports this time, because what the frame
     // is showing is not ours.
     fireEvent.load(frame)
-    await act(async () => { vi.advanceTimersByTime(4000) })
+    await act(async () => { vi.advanceTimersByTime(PAST_GRACE_MS) })
     expect(screen.getByText(/this artifact is no longer showing/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /show artifact/i })).toBeTruthy()
   })
@@ -471,10 +505,10 @@ describe('ArtifactBodyIframe surfaces a frame showing something that is not ours
     // Re-pointing the frame at the same spent URL recovers nothing — it 404s
     // again. Recovery is a fresh mint.
     const pointedAt = trackNavigation(await loadedFrame('<p>silent</p>'))
-    await act(async () => { vi.advanceTimersByTime(4000) })
+    await act(async () => { vi.advanceTimersByTime(PAST_GRACE_MS) })
 
     mintSpy.mockResolvedValue({ url: '/sandbox-doc/fresh/tok' })
-    screen.getByRole('button', { name: /show artifact/i }).click()
+    act(() => { screen.getByRole('button', { name: /show artifact/i }).click() })
 
     await waitFor(() => {
       expect(pointedAt()).toBe('/sandbox-doc/fresh/tok')
@@ -501,7 +535,7 @@ describe('ArtifactBodyIframe surfaces a frame showing something that is not ours
       return el as HTMLIFrameElement
     })
     fireEvent.load(frame)
-    await act(async () => { vi.advanceTimersByTime(4000) })
+    await act(async () => { vi.advanceTimersByTime(PAST_GRACE_MS) })
     const silentMessage = screen.getByText(/no longer showing/i).textContent
     const silentAction = screen.getByRole('button', { name: /show artifact/i }).textContent
     silent.unmount()
@@ -529,7 +563,7 @@ describe('ArtifactBodyIframe surfaces a frame showing something that is not ours
       return el as HTMLIFrameElement
     })
     fireEvent.load(frame)
-    await act(async () => { vi.advanceTimersByTime(4000) })
+    await act(async () => { vi.advanceTimersByTime(PAST_GRACE_MS) })
     expect(screen.getByText(/no longer showing/i)).toBeTruthy()
 
     mintSpy.mockRejectedValueOnce(new Error('gateway said no'))
@@ -559,7 +593,7 @@ describe('ArtifactBodyIframe surfaces a frame showing something that is not ours
     // acknowledged by disabling the button while the mint is in flight, never
     // by hiding the notice.
     await loadedFrame('<p>silent</p>')
-    await act(async () => { vi.advanceTimersByTime(4000) })
+    await act(async () => { vi.advanceTimersByTime(PAST_GRACE_MS) })
     expect(screen.getByText(/no longer showing/i)).toBeTruthy()
 
     // Same-url outcome under explicit settlement control: the default mock
@@ -568,17 +602,18 @@ describe('ArtifactBodyIframe surfaces a frame showing something that is not ours
     let settle: (v: { url: string }) => void = () => {}
     mintSpy.mockImplementationOnce(() => new Promise((res) => { settle = res }))
     const button = screen.getByRole('button', { name: /show artifact/i }) as HTMLButtonElement
-    button.click()
+    act(() => { button.click() })
     // Flush the passive effect first: the mint (and with it the deferred
     // resolver) does not exist until the [srcdoc, attempt] effect runs.
     await act(async () => { await Promise.resolve() })
     await act(async () => { settle({ url: DOC_URL }); await Promise.resolve() })
-    // The re-enable proves the settle happened (the disabled→enabled
+    // The re-enable proves the settle happened (the aria-disabled→enabled
     // transition itself is pinned by the dedicated test below); if a
     // regression cleared docSilent on a same-url settle, the notice unmounts
-    // and this detached node keeps disabled=true, so this reds rather than
-    // passing on a null query.
-    await waitFor(() => expect(button.disabled).toBe(false))
+    // and this detached node keeps aria-disabled=true, so this reds rather than
+    // passing on a null query. aria-disabled, not native disabled: the busy
+    // button must stay focusable so a keyboard press does not drop focus.
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'))
 
     expect(mintSpy).toHaveBeenCalledTimes(2)
     expect(document.querySelector('iframe')?.getAttribute('src')).toBe(DOC_URL)
@@ -588,26 +623,38 @@ describe('ArtifactBodyIframe surfaces a frame showing something that is not ours
     expect(screen.getByRole('button', { name: /show artifact/i })).toBeTruthy()
   })
 
-  it('disables the action while the re-mint is in flight', async () => {
+  it('marks the action busy while the re-mint is in flight, keeping it focusable', async () => {
     // The acknowledgment for the click: the button visibly cannot be pressed
     // again until the attempt settles, instead of looking inert (or worse,
-    // hiding the notice before anything about the frame has changed).
+    // hiding the notice before anything about the frame has changed). It uses
+    // aria-disabled + aria-busy, NOT native disabled, so a keyboard press does
+    // not drop focus to the page while the re-mint runs.
     await loadedFrame('<p>silent</p>')
-    await act(async () => { vi.advanceTimersByTime(4000) })
+    await act(async () => { vi.advanceTimersByTime(PAST_GRACE_MS) })
 
     let settle: (v: { url: string }) => void = () => {}
     mintSpy.mockImplementationOnce(() => new Promise((res) => { settle = res }))
     const button = screen.getByRole('button', { name: /show artifact/i }) as HTMLButtonElement
-    button.click()
+    button.focus()
+    act(() => { button.click() })
     await act(async () => { await Promise.resolve() })
-    expect(button.disabled).toBe(true)
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    // Not native-disabled, and still holding focus: the focus bug this guards.
+    expect(button.disabled).toBe(false)
+    expect(document.activeElement).toBe(button)
+
+    // A second press while busy is ignored: the guard drops it, so the mint is
+    // not called again by this click.
+    act(() => { button.click() })
+    expect(mintSpy).toHaveBeenCalledTimes(2)
 
     // Settle with the SAME url so the notice stays mounted, and assert the
     // re-enable on the node held from before the click — settling with a fresh
     // url would unmount the notice and let a stuck-pending regression pass on
     // a null query.
     await act(async () => { settle({ url: DOC_URL }); await Promise.resolve() })
-    expect(button.disabled).toBe(false)
+    expect(button).not.toHaveAttribute('aria-disabled')
     expect(screen.getByText(/no longer showing/i)).toBeTruthy()
   })
 })

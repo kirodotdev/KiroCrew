@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 
 import pytest
+from loopback_servers import LoopbackHTTPServer
 
 from kiro_crew.apps import official_catalog as oc
 
@@ -326,6 +327,11 @@ class TestHostileFieldTypes:
     def test_a_hostile_type_never_raises(self, field, bad):
         rows = [{"name": "demo-app", "displayName": "From Manifest"}]
         oc.annotate(rows, [{"name": "demo-app", field: bad}])
+        expected = {"name": "demo-app", "displayName": "From Manifest"}
+        if field == "tags" and bad == ["a"]:
+            # A list of strings is a well-formed tag list, so it lands.
+            expected["tags"] = ["a"]
+        assert rows == [expected]
 
     def test_a_non_list_tags_is_dropped_rather_than_iterated(self):
         """`list(5)` raised TypeError; `list("ab")` silently made two tags."""
@@ -445,6 +451,277 @@ class TestTransportFailuresDegrade:
         assert not issubclass(http.client.HTTPException, OSError)
 
 
+class _CannedResp:
+    """A stand-in for the HTTPResponse the seam returns.
+
+    `read(amt)` is a SIZED read that returns whatever bytes it has -- fewer than
+    ``Content-Length`` when the body was truncated, without raising. That is the
+    silent short read a real relay produces (`HTTPResponse.read(amt)` only
+    raises `IncompleteRead` for a chunked stream that ends mid-chunk).
+    """
+
+    def __init__(self, body: bytes, declared: int | str, status: int = 200):
+        self._body = body
+        self._declared = declared
+        self.status = status
+        self.headers = {"Content-Length": str(self._declared)}
+
+    def read(self, amt: int = -1) -> bytes:
+        if amt is None or amt < 0:
+            return self._body
+        return self._body[:amt]
+
+    def __enter__(self) -> "_CannedResp":
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+class TestTruncatedResponsesAreRetried:
+    """One truncated response is a transient fault, not a catalog outage.
+
+    A relay that drops the tail of the stream as the server closes the
+    connection does it to a sizeable fraction of fetches (observed: 8,463 of a
+    declared 23,349 bytes, no exception). Before the retry, that single bad
+    body was remembered for ``FAILURE_TTL`` -- and, via the failure sentinel,
+    refused explicit installs that never touched the network. A truncated body
+    is detected by LENGTH (against ``Content-Length``), reported as a
+    truncation rather than as "not valid JSON", and retried before the failure
+    becomes final.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _no_sleep(self, _floor_monkeypatch):
+        """The back-off is real in production; the suite should not wait it out.
+
+        Only the module under test's own ``time`` binding is replaced, with a
+        namespace that delegates everything but ``sleep`` to the real module:
+        patching the stdlib ``time`` would hand every thread in the worker an
+        instant sleep while the test runs.
+        """
+        slept: list[float] = []
+
+        class _RecordingTime:
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            @staticmethod
+            def sleep(seconds: float) -> None:
+                slept.append(seconds)
+
+        _floor_monkeypatch.setattr(oc, "time", _RecordingTime())
+        self.slept = slept
+
+    def test_a_short_read_is_detected_and_retried(self, monkeypatch):
+        good = json.dumps(doc()).encode("utf-8")
+        truncated = good[: len(good) // 2]
+        responses = [_CannedResp(truncated, len(good)), _CannedResp(good, len(good))]
+        calls: list[str] = []
+
+        def canned(req):
+            calls.append(str(req.full_url))
+            return responses.pop(0)
+
+        monkeypatch.setattr(oc, "_open_catalog", canned)
+        assert oc._download() == doc()
+        assert len(calls) == 2, "the truncated first response must earn a second attempt"
+
+    def test_a_truncated_response_is_reported_as_a_truncation(self, monkeypatch, caplog):
+        good = json.dumps(doc()).encode("utf-8")
+        monkeypatch.setattr(
+            oc,
+            "_open_catalog",
+            lambda req: _CannedResp(good[: len(good) // 2], len(good)),
+        )
+        with caplog.at_level("WARNING", logger=oc.logger.name):
+            assert oc._download() is None
+        assert "truncated response from" in caplog.text
+        assert f"got {len(good) // 2} of {len(good)} bytes" in caplog.text
+        assert (
+            "not valid JSON" not in caplog.text
+        ), "a length-detected truncation must not be misreported as a JSON error"
+
+    def test_every_attempt_short_degrades_to_none_after_all_attempts(self, monkeypatch):
+        good = json.dumps(doc()).encode("utf-8")
+        calls: list[str] = []
+
+        def always_short(req):
+            calls.append(str(req.full_url))
+            return _CannedResp(good[:-1], len(good))
+
+        monkeypatch.setattr(oc, "_open_catalog", always_short)
+        assert oc._download() is None
+        assert (
+            len(calls) == oc.FETCH_ATTEMPTS
+        ), "a persistently truncated origin is retried to the last attempt, then degrades"
+
+    def test_a_transport_failure_is_retried_before_the_failure_is_final(self, monkeypatch):
+        good = json.dumps(doc()).encode("utf-8")
+        responses: list[object] = [
+            http.client.RemoteDisconnected("relay dropped us"),
+            _CannedResp(good, len(good)),
+        ]
+
+        def canned(req):
+            item = responses.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        monkeypatch.setattr(oc, "_open_catalog", canned)
+        assert oc._download() == doc()
+
+    def test_a_non_200_answer_is_deterministic_and_not_retried(self, monkeypatch):
+        calls: list[str] = []
+        monkeypatch.setattr(
+            oc,
+            "_open_catalog",
+            lambda req: (calls.append(str(req.full_url)), _CannedResp(b"{}", 2, status=503))[1],
+        )
+        assert oc._download() is None
+        assert len(calls) == 1, "a server that answered can only answer the same way again"
+
+    @pytest.mark.parametrize("declared", ["²", "①", " 12", "+12", "nope", ""])
+    def test_an_unparseable_content_length_is_ignored_not_raised(self, monkeypatch, declared):
+        """`str.isdigit` would have accepted `'²'` for `int()` to reject, and the
+        ValueError would have escaped the one contract this function has --
+        "Returns None on any failure" -- all the way past the listing handler's
+        reach. The guard must accept exactly what `int()` does: `str.isdecimal`
+        (every isdecimal string parses; `²`/`①` are digit but not decimal), and
+        anything else reads as "no declared length", like a missing header.
+        `Content-Length` is whatever the origin sent, so a bad value is a
+        degradation, never an exception."""
+        calls: list[str] = []
+        good = json.dumps(doc()).encode("utf-8")
+        monkeypatch.setattr(
+            oc,
+            "_open_catalog",
+            lambda req: (calls.append(str(req.full_url)), _CannedResp(good, declared))[1],
+        )
+        assert oc._download() == doc()
+        assert len(calls) == 1, "a garbage length is not a truncation and earns no retry"
+
+    def test_a_content_length_past_the_int_digit_limit_is_ignored(self, monkeypatch):
+        """A decimal ``Content-Length`` longer than CPython's integer-string
+        limit (4300 digits) passes ``isdecimal`` yet makes ``int()`` raise. It
+        must read as "no declared length", not escape as ``ValueError`` and
+        replace the storefront's offline-seed fallback with a failed request."""
+        good = json.dumps(doc()).encode("utf-8")
+        calls: list[str] = []
+        monkeypatch.setattr(
+            oc,
+            "_open_catalog",
+            lambda req: (calls.append(str(req.full_url)), _CannedResp(good, "9" * 5000))[1],
+        )
+        assert oc._download() == doc()
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize("code", [404, 503])
+    def test_an_http_error_status_is_not_retried(self, monkeypatch, code):
+        """`build_opener` RAISES `HTTPError` for a 4xx/5xx (a `URLError`
+        subclass), so the answer never reaches the status check. A server that
+        answered gets one request."""
+        calls: list[str] = []
+
+        def refuse(req):
+            calls.append(str(req.full_url))
+            raise urllib.error.HTTPError(str(req.full_url), code, "nope", {}, None)
+
+        monkeypatch.setattr(oc, "_open_catalog", refuse)
+        assert oc._download() is None
+        assert len(calls) == 1
+        assert self.slept == []
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            urllib.error.URLError(TimeoutError("timed out")),
+            TimeoutError("read timed out"),
+            urllib.error.URLError(ConnectionRefusedError("refused")),
+            urllib.error.URLError("name resolution failed"),
+        ],
+        ids=["connect-timeout", "read-timeout", "refused", "dns"],
+    )
+    def test_a_dead_origin_costs_one_attempt(self, monkeypatch, exc):
+        """A timeout or refusal is what an OUTAGE looks like. Retrying it would
+        turn one ``FETCH_TIMEOUT`` into several on every store load and install
+        click during the outage, so it fails on the first attempt."""
+        calls: list[str] = []
+
+        def dead(req):
+            calls.append(str(req.full_url))
+            raise exc
+
+        monkeypatch.setattr(oc, "_open_catalog", dead)
+        assert oc._download() is None
+        assert len(calls) == 1
+        assert self.slept == []
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            urllib.error.URLError(ConnectionResetError("reset by peer")),
+            ConnectionResetError("reset during read"),
+            http.client.IncompleteRead(b"partial", 10),
+        ],
+        ids=["wrapped-reset", "read-reset", "incomplete-chunk"],
+    )
+    def test_a_cut_connection_is_retried(self, monkeypatch, exc):
+        good = json.dumps(doc()).encode("utf-8")
+        responses: list[object] = [exc, _CannedResp(good, len(good))]
+
+        def canned(req):
+            item = responses.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            return item
+
+        monkeypatch.setattr(oc, "_open_catalog", canned)
+        assert oc._download() == doc()
+        assert not responses
+
+    def test_an_oversized_document_with_its_true_length_is_not_retried(self, monkeypatch, caplog):
+        """The capped read returns ``MAX_BYTES + 1`` bytes of a larger declared
+        body: shorter than ``Content-Length``, but oversized, not truncated."""
+        big = b"x" * (oc.MAX_BYTES + 10)
+        calls: list[str] = []
+        monkeypatch.setattr(
+            oc,
+            "_open_catalog",
+            lambda req: (calls.append(str(req.full_url)), _CannedResp(big, len(big)))[1],
+        )
+        with caplog.at_level("WARNING", logger=oc.logger.name):
+            assert oc._download() is None
+        assert len(calls) == 1
+        assert "exceeds" in caplog.text
+        assert "truncated response" not in caplog.text
+
+    def test_a_complete_body_is_never_retried(self, monkeypatch):
+        """The retry exists for transient transport faults; a full response that
+        is not JSON would read the same bytes twice for nothing."""
+        calls: list[str] = []
+        monkeypatch.setattr(
+            oc,
+            "_open_catalog",
+            lambda req: (calls.append(str(req.full_url)), _CannedResp(b"{not json", 9))[1],
+        )
+        assert oc._download() is None
+        assert len(calls) == 1
+
+    def test_the_backoff_is_short_and_growing(self, monkeypatch):
+        good = json.dumps(doc()).encode("utf-8")
+        monkeypatch.setattr(
+            oc,
+            "_open_catalog",
+            lambda req: _CannedResp(good[:-1], len(good)),
+        )
+        assert oc._download() is None
+        assert self.slept == [
+            oc.FETCH_RETRY_PAUSE * n for n in range(1, oc.FETCH_ATTEMPTS)
+        ], "attempt n waits FETCH_RETRY_PAUSE * (n - 1), all short next to FETCH_TIMEOUT"
+
+
 class TestVersionIsNotCurated:
     """`version` is a FACT about the app, not curated copy.
 
@@ -529,8 +806,7 @@ class TestSkipFetchSwitch:
 
     def test_the_store_degrades_to_the_seed_and_remembers_it(self):
         assert oc.load_official_catalog() == []
-        cached = oc._read_cache()
-        assert cached is not None and oc._FAILED_KEY in cached
+        assert oc._failed_recently()
 
     def test_the_fresh_inventory_fetch_refuses(self):
         with pytest.raises(oc.CatalogUnavailable):
@@ -594,9 +870,31 @@ class TestFailedFetchIsRemembered:
         real_time = time.time
         monkeypatch.setattr(time, "time", lambda: real_time() + oc.FAILURE_TTL + 5)
         assert oc.load_official_catalog(lambda: doc()) != []
-        # And the document replaced the failure marker rather than sitting beside it.
         monkeypatch.setattr(time, "time", real_time)
-        assert oc._FAILED_KEY not in (oc._read_cache() or {})
+        assert oc._read_cache() == doc()
+
+    def test_a_failed_inventory_fetch_keeps_the_saved_document(self, monkeypatch):
+        """Offline, the store keeps listing a still-fresh saved copy.
+
+        The listing reads the saved document AND makes a fresh inventory fetch.
+        When that fetch fails, its failure memory must not replace the document,
+        or every later listing drops to the seed rows -- and the memory must
+        still spare the next listing another timeout.
+        """
+        oc._write_cache(doc())
+        opened: list[str] = []
+
+        def offline(req):
+            opened.append(req.full_url)
+            raise urllib.error.URLError("offline")
+
+        monkeypatch.setattr(oc, "_open_catalog", offline)
+        with pytest.raises(oc.CatalogUnavailable):
+            oc.fetch_inventory_entries()
+        assert oc.load_official_catalog() == doc()["apps"]
+        with pytest.raises(oc.CatalogUnavailable):
+            oc.fetch_inventory_entries()
+        assert len(opened) == 1, "the second inventory fetch must back off"
 
 
 class TestRedirectsAreRefused:
@@ -625,7 +923,7 @@ class TestRedirectsAreRefused:
         errors elsewhere in the same shard -- which is exactly how this file made
         `Backend Tests (*, 3)` fail on two platforms while passing in isolation.
         """
-        srv = http.server.HTTPServer(("127.0.0.1", 0), handler_cls)
+        srv = LoopbackHTTPServer(("127.0.0.1", 0), handler_cls)
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()
 

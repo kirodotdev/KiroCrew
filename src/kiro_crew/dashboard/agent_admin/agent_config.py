@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +13,7 @@ if TYPE_CHECKING:
         AGENT_FILENAME,
         AppOwnershipUnreadable,
         ConfigReadError,
+        PendingEditBlocksSave,
         _agent_file_lock,
         _drop_unbacked_app_entries,
         _err500,
@@ -295,9 +297,6 @@ async def api_agent_config(request: web.Request) -> web.Response:
     import kiro_crew.dashboard.handlers as _h  # noqa: F811
 
     installed_path = _h._installed_agent_config()
-    defaults_path = _h._find_agent_config()
-    # Prefer installed config (what kiro-cli reads); fall back to defaults
-    agent_config_path = installed_path if installed_path.is_file() else defaults_path
 
     if request.method == "PUT":
         denied = await _require_owner(request, "agent_config.write")
@@ -509,10 +508,17 @@ async def api_agent_config(request: web.Request) -> web.Response:
                         # The unit's FIRST step, so this 500 is exact: no write of
                         # the unit has run and all three targets are unchanged.
                         logger.exception("Refusing to record removedTools: config unreadable")
-                        return web.json_response(
-                            {"error": "failed to read config file", "code": "config_unreadable"},
-                            status=500,
-                        )
+                        changed = None
+            if changed is None:
+                # Rung after both locks are released: the refusal's notice links
+                # this note, so it must be in the bell when the person follows it.
+                from kiro_crew.notifications.config_syntax_note import ring_for_refused_save
+
+                await ring_for_refused_save(request.app.get("state"))
+                return web.json_response(
+                    {"error": "failed to read config file", "code": "config_unreadable"},
+                    status=500,
+                )
             if changed:
                 logger.info(
                     "Stripped Kiro Crew bookkeeping keys from a PUT to agent config for %r",
@@ -521,16 +527,51 @@ async def api_agent_config(request: web.Request) -> web.Response:
             # Restart kiro-cli sessions so new config takes effect
             await _h._reset_all_sessions(request)
             return web.json_response({"ok": True, "applied": True})
+        except PendingEditBlocksSave:
+            # A pending config.json change: the dashboard chain answers it 409.
+            raise
         except Exception as exc:
             return _err500(exc)
-    # GET
+    # GET. The installed spec carries every MCP server's ``env`` and ``headers``
+    # values unmasked: the Agent config tab edits this JSON raw and PUTs it back,
+    # so a redaction marker here would overwrite the real value. Only the owner
+    # and an admitted teammate read it.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "agent_config.read")
+    if denied is not None:
+        return denied
+
+    def _read_agent_config() -> Any:
+        # Prefer installed config (what kiro-cli reads); fall back to defaults.
+        # Runs in a worker thread: the stats (including the one resolving the
+        # defaults path) and the read are filesystem calls, and on the event
+        # loop a slow disk would stall every session. The retrying read rides
+        # out the Windows window in which a writer's ``os.replace`` makes the
+        # open fail with ``PermissionError``; the retry only sleeps off the loop.
+        from kiro_crew.atomic_write import read_bytes_with_retry
+
+        if installed_path.is_file():
+            path = installed_path
+        else:
+            path = _h._find_agent_config()
+        try:
+            return loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
+        except FileNotFoundError:
+            return {}
+
     try:
-        data = loads_user_json(agent_config_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        data = {}
+        data = await asyncio.to_thread(_read_agent_config)
+    except PermissionError:
+        # Still contended after the retry budget, or genuinely unreadable: a
+        # retryable 503 rather than an opaque 500 or a silent empty config.
+        logger.warning("agent config read stayed unreadable after retries", exc_info=True)
+        return web.json_response(
+            {"error": "agent config is busy; retry", "code": "config_busy"}, status=503
+        )
     # A pre-registered Connections client projects its secret into the installed
-    # spec for kiro-cli; this read is not kiro-cli, and any dashboard subject can
-    # make it. Mask the value (the PUT branch restores the marker from disk).
+    # spec for kiro-cli; this read is not kiro-cli, and nothing reading it needs
+    # the value. Mask it (the PUT branch restores the marker from disk).
     from kiro_crew.mcp_utils import redact_oauth_client_secrets
 
     return web.json_response(redact_oauth_client_secrets(data))

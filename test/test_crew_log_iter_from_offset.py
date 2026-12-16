@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from crew_log_drain import assert_drained
 
 from kiro_crew import crew_log as lg
 from kiro_crew.crew_log import CrewLog
@@ -58,9 +59,7 @@ def _isolated_home(tmp_path, _floor_monkeypatch):
     crew_log.forget_slot_folds()
 
 
-# --------------------------------------------------------------------------- #
 # helpers
-# --------------------------------------------------------------------------- #
 
 
 def _unit(unit_id: str, *, slot: str = SLOT) -> None:
@@ -80,7 +79,7 @@ def _entries(unit_id: str, count: int) -> None:
         crew_log_emit.on_ledger_recorded(
             unit_id, {"slot": SLOT, "event": f"e{step}", "event_kind": "progress"}
         )
-        crew_log_emit.flush(timeout=5.0)
+        assert_drained()
 
 
 def _log_lines(unit_id: str) -> "list[bytes]":
@@ -177,9 +176,7 @@ class _Parses:
         self._patch.undo()
 
 
-# --------------------------------------------------------------------------- #
 # reporting a point
-# --------------------------------------------------------------------------- #
 
 
 def test_a_walk_reports_where_the_last_entry_it_yielded_begins():
@@ -310,9 +307,7 @@ def test_a_located_walk_reports_offsets_the_file_agrees_with():
         assert there.seq == entry.seq
 
 
-# --------------------------------------------------------------------------- #
 # resuming at one
-# --------------------------------------------------------------------------- #
 
 
 def test_a_resumed_walk_yields_exactly_what_a_full_walk_yields():
@@ -372,9 +367,7 @@ def test_a_resumed_walk_still_refuses_a_non_advancing_seq_above_the_offset():
     assert refusal.value.code == crew_log_store.CODE_BAD_DATA
 
 
-# --------------------------------------------------------------------------- #
 # every refusal: the point is declined and the full walk answers
-# --------------------------------------------------------------------------- #
 
 
 def test_a_point_whose_cut_count_moved_is_refused():
@@ -463,7 +456,7 @@ def test_a_point_read_while_a_cut_is_in_flight_is_refused():
     assert point.cuts is not None and point.cuts % 2 == 0, "a settled count is even"
 
     crew_log_store._open_cut(_dir(UNIT))
-    raw = (_dir(UNIT) / crew_log_store._CUTS_FILE).read_text().strip()
+    raw = (_dir(UNIT) / crew_log_store._CUTS_FILE).read_text(encoding="utf-8").strip()
     assert int(raw) % 2 == 1, "a cut in flight leaves an odd number on disk"
     assert crew_log_store.read_cuts(_dir(UNIT)) is None, "and it is reported as unproven"
 
@@ -555,9 +548,7 @@ def test_a_nonsense_offset_is_refused(offset):
     assert _resumed_walk(UNIT, replace(point, offset=offset), 1) == _full_walk(UNIT)
 
 
-# --------------------------------------------------------------------------- #
 # the fold's own pairing check, and the trade
-# --------------------------------------------------------------------------- #
 
 
 def test_a_memo_point_ahead_of_what_the_cell_folded_is_not_used():

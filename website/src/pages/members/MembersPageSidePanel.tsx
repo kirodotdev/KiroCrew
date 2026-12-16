@@ -20,7 +20,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
-import { LayoutDashboard } from 'lucide-react'
+import { LayoutDashboard, Route, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { type MemberRosterRow } from '../../api/client'
 import { crewDisplayName } from '../../components/AgentSelector'
@@ -30,26 +30,39 @@ import { threadsApi, threadsQueryKey } from '../../api/threads'
 import ThreadPanel from './ThreadPanel'
 import { useCrewmateThreadsFlag } from '../../hooks/useCrewmateThreadsFlag'
 import CrewDashboardTab from './CrewDashboardTab'
+import { useDashboardPanelLinkOpener } from './dashboardPanelLinks'
+import BotSessionsPanelTab from './BotSessionsPanelTab'
+import BotSessionListSwitches from './BotSessionListSwitches'
 import { isDashboardPreview, withoutDashboardPreview } from './dashboardPreview'
 import { claimDashboardOnLoad } from './dashboardOnLoad'
-import { suggestPaneDraft } from '../../utils/chatPaneDrafts'
+import { appendPaneDraftReply, suggestPaneDraft } from '../../utils/chatPaneDrafts'
+import { sendCardReply } from './sendCardReply'
 import { revealComposer } from '../chat/composerFocus'
 import { sessionTitleRoster } from '../../utils/sessionRoster'
+import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { AnimatePresence, motion } from 'framer-motion'
 import { isSidePanelHidden, shouldMountSidePanel, sidePanelDockMotion } from '../chat/sidePanelMount'
-import SidePanel, { SIDE_PANEL_MIN_W, type SidePanelLeadingTab, type SidePanelWithholdable } from '../chat/SidePanel'
+import { BOTS_SIDE_PANEL_WIDTH_KEY } from '../chat/sidePanelWidth'
+import type { SidePanelLeadingTab, SidePanelWithholdable } from '../chat/SidePanel'
+import SidePanel, { SIDE_PANEL_MIN_W } from '../chat/LazySidePanel'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { useAnyLiveAppTab, usePanelTabs, type ViewKind } from '../../hooks/usePanelTabs'
+import { uiLocation } from '../../uiLocations/uiLocation'
 import { usePanelTabDescriptors } from '../../hooks/panelTabRegistry'
 import { usePanelDocumentActions } from '../../hooks/usePanelDocumentActions'
 import { useMemberDocumentComments } from '../../hooks/useMemberDocumentComments'
 import { useRunInTerminalBridge, useRunInTerminalRefs } from '../../hooks/useRunInTerminalBridge'
+import { browserStageStore, registerBrowserStageHost } from '../../hooks/useBrowserLive.stage'
+import { useSlotRunsHere } from '../../components/sessionEnvironmentHooks'
 import { lastActivityEpoch } from '../chat/sessionOrder'
 import { type ChatSlot } from '../../types'
 import { type MembersPageProfileFlight, type MembersPageProfileState } from './MembersPageProfile'
 import { type MembersPageRosterView } from './MembersPageRoster'
 import { type MembersPageThreadState } from './MembersPageThread'
-import { CREW_DASHBOARD_TAB_ID, CREW_PANEL_TAB_IDS, DRIVING_VISIBLE, MEMBERS_UNCONFIRMED_WITHHELD_VIEWS, MEMBERS_WITHHELD_VIEWS, PANEL_GAPS_W, type ProfileCardOpen } from './membersPageModel'
+import { CREW_HISTORY_SEARCH_TAB_ID, CREW_HISTORY_SEARCH_TAB_IDS, useCrewHistorySearchTab } from './useCrewHistorySearchTab'
+import { historySearchHostMarks } from '../../hooks/useMessageSearch'
+import { CREW_DASHBOARD_TAB_ID, CREW_PANEL_TAB_IDS, CREW_SESSIONS_TAB_ID, MEMBERS_UNCONFIRMED_WITHHELD_VIEWS, MEMBERS_WITHHELD_VIEWS, PANEL_GAPS_W, type ProfileCardOpen } from './membersPageModel'
 import { type MembersPageDrawers } from './useMembersPageDrawers'
 import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
@@ -83,9 +96,9 @@ export function useMembersPageSidePanel({
   layout, profileCard, drawers, rosterView, thread, navigate, location, queryClient, activeName, searchParams,
   setSearchParams, profile, setProfile, liveSlots, slotsLoaded, active, activeMemberName,
 }: MembersPageSidePanelStateOptions) {
-  const { isMobile, winW, beside, setOverlayOpen, setDockedOpen, panelVisible } = layout
+  const { winW, beside, setOverlayOpen, setDockedOpen, panelVisible, isMobile } = layout
   const { openProfile, schedGuardRef, schedAtStakeRef } = profileCard
-  const { sidePanelPhase } = drawers
+  const { sidePanelPhase, panelSlides } = drawers
   const { crewmateLabel } = rosterView
   const { activeSlot, confirmedSlot, connected } = thread
   // Crewmate-panel IA: the right column rests at 60% of the content row (the
@@ -114,8 +127,7 @@ export function useMembersPageSidePanel({
   // on every WS slots frame and `lastActivityEpoch` advances whenever a worker
   // does anything, so sorting per render moves rows under the cursor mid-click —
   // and each row is a jump into a session, so a shifted row navigates into the
-  // WRONG one. It also decides which rows sit behind the DRIVING_VISIBLE fold,
-  // so a live re-sort can pull a row out from under the pointer entirely.
+  // WRONG one.
   // Row CONTENT still updates from every frame (status dot, title, timestamp);
   // only the positions hold, until the driven set changes (a worker opens or
   // closes) or the member does, either of which re-sorts from scratch by
@@ -134,7 +146,7 @@ export function useMembersPageSidePanel({
   // and every slot-bound view is withheld (`hiddenViews` below); the Crew
   // summary needs no slot and stays.
   const panelTabDescriptors = usePanelTabDescriptors()
-  const tabsCtl = usePanelTabs(activeSlot || null, panelTabDescriptors, { leadingIds: CREW_PANEL_TAB_IDS })
+  const tabsCtl = usePanelTabs(activeSlot || null, panelTabDescriptors, { leadingIds: CREW_PANEL_TAB_IDS, keepFocusIds: CREW_HISTORY_SEARCH_TAB_IDS })
   // The member slot's project directory (the WS slots frame carries it) roots
   // the Files tab and is the cwd a Terminal tab spawns in. Only a record from
   // the CURRENT snapshot counts: a reconnect drops `slotsLoaded` but keeps the
@@ -172,7 +184,7 @@ export function useMembersPageSidePanel({
   // Changes chip on the monitoring page would assert "nothing changed" while a
   // member is editing. `summary` is withheld too: Profile Sessions and the generated
   // Dashboard already own the member-level views. So is the pinned Artifacts tab:
-  // this page's standing tabs are Dashboard + Files only, while every + menu view
+  // this page's standing tabs are Dashboard, Sessions + Files only, while every + menu view
   // stays offered (see MEMBERS_WITHHELD_VIEWS). Until the thread is confirmed, EVERY slot-bound view is
   // withheld as well, per the binding rule above — and so is Terminal: while
   // unconfirmed the strip sits in the shared no-slot bucket, so a PTY opened
@@ -223,8 +235,9 @@ export function useMembersPageSidePanel({
   // closes that card exactly like togglePanel's reveal path. A floating Profile
   // stays mounted beside the panel — and so is never asked: the draft question
   // belongs only to an exit that unmounts the card, and a "keep my draft" here
-  // would otherwise block Files for a draft that was never at risk.
-  const openCrewView = useCallback((view: ViewKind) => {
+  // would otherwise block Files for a draft that was never at risk. Resolves
+  // whether the view opened: false when the person kept the draft.
+  const openCrewView = useCallback((view: ViewKind): Promise<boolean> => {
     const unmountsCard = profile?.placement === 'column'
     const focus = () => {
       if (unmountsCard) setProfile(null)
@@ -232,16 +245,43 @@ export function useMembersPageSidePanel({
       if (beside) setDockedOpen(true)
       else setOverlayOpen(true)
     }
+    if (!unmountsCard || !schedAtStakeRef.current()) { focus(); return Promise.resolve(true) }
+    return schedGuardRef.current().then((ok) => { if (ok) focus(); return ok })
+  }, [tabsCtl, beside, setDockedOpen, profile, schedAtStakeRef, schedGuardRef, setOverlayOpen, setProfile])
+  // The session open in the panel's Sessions tab, per Bot (keyed on the Bot's
+  // thread key), so it survives a tab switch and a Bot switch and back. Only the
+  // Sessions tab reads it; the Dashboard tab never does.
+  const [openSessionBy, setOpenSessionBy] = useState<Record<string, string>>({})
+  // The open session's pane holds focus: it then owns the page's one dictation
+  // key, which the Bot thread's composer gives up (MembersPageThread).
+  const [panelSessionFocused, setPanelSessionFocused] = useState(false)
+  const openPanelSession = activeMemberKey ? openSessionBy[activeMemberKey] ?? null : null
+  const setOpenPanelSession = useCallback((key: string | null) => {
+    if (!activeMemberKey) return
+    setOpenSessionBy((prev) => {
+      const next = { ...prev }
+      if (key) next[activeMemberKey] = key
+      else delete next[activeMemberKey]
+      return next
+    })
+  }, [activeMemberKey])
+  // Profile > Sessions: a row click opens that session in the panel's Sessions
+  // tab, revealing the panel. A docked Profile column holds the space the panel
+  // needs, so it closes behind the same draft question as `openCrewView`.
+  const openSessionInPanel = useCallback((key: string) => {
+    const unmountsCard = profile?.placement === 'column'
+    const focus = () => {
+      if (unmountsCard) setProfile(null)
+      // An open reply thread is drawn over the whole panel; it steps aside.
+      setOpenThreadMid(null)
+      setOpenPanelSession(key)
+      tabsCtl.setActive(CREW_SESSIONS_TAB_ID)
+      if (beside) setDockedOpen(true)
+      else setOverlayOpen(true)
+    }
     if (!unmountsCard || !schedAtStakeRef.current()) { focus(); return }
     void schedGuardRef.current().then((ok) => { if (ok) focus() })
-  }, [tabsCtl, beside, setDockedOpen, profile, schedAtStakeRef, schedGuardRef, setOverlayOpen, setProfile])
-  // The spawn_run launch card's "Open Subagents panel" (the one tool row a
-  // crewmate's chat draws, #21138). On the chat page the card drives the chat
-  // store's panel; here the panel is this page's own tab model, so the card
-  // takes this opener — the same reveal-and-focus path the Workspace tile
-  // uses for Files — and never touches `chat.activeSlot`, which this page
-  // deliberately leaves alone.
-  const openSubagentsView = useCallback(() => openCrewView('subagents'), [openCrewView])
+  }, [profile, setProfile, setOpenPanelSession, tabsCtl, beside, setDockedOpen, setOverlayOpen, schedAtStakeRef, schedGuardRef])
   // Session routing inside the DM transcript. A crewmate's prose names sessions
   // constantly -- "picked this up in `chat-2235-…`", a `/chat?sid=…` link to the
   // worker it dispatched -- and until now every one of those was inert here
@@ -254,7 +294,10 @@ export function useMembersPageSidePanel({
   // snapshot has arrived and the socket is up: absent means "this surface does
   // not know which sessions exist", which is the honest answer then, and it
   // leaves the link plain rather than live-looking and dead.
-  const sessionRoster = useMemo(() => sessionTitleRoster(liveSlots), [liveSlots])
+  // Rebuilt on a language switch too: the roster's "Untitled session" label is localized (#23059).
+  const languageGeneration = useLanguageGeneration()
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- languageGeneration is the trigger, not an input
+  const sessionRoster = useMemo(() => sessionTitleRoster(liveSlots), [liveSlots, languageGeneration])
   // A foreign slot is NOT hosted in this page's own pane -- it belongs to the
   // chat page, with its sidebar, its history paging and its composer. Same
   // primitive the Driving-sessions rows use.
@@ -310,19 +353,13 @@ export function useMembersPageSidePanel({
   // in the strip without moving the store, and that tab must load when it is the
   // one on screen.
   const [shownTabId, setShownTabId] = useState<string | null>(null)
-  // Whether the Schedules tab is holding unsaved work. Declared here rather than beside
-  // its own guards because the mount decision below reads it: see `keepMountedForDraft`.
-  const [schedAtStake, setSchedAtStake] = useState(false)
-  // Has the user just accepted a discard? Then retention stands down for that one exit.
-  // A ref, not state: the exit that sets it re-renders the page by itself (it hides the
-  // panel), and the flag must already be true at that render.
-  const schedReleased = useRef(false)
-  // Whether the Schedules section is mounted, readable from the release effect in
-  // MembersPageProfile.tsx without making it depend on a value computed later in
-  // this render (`schedulesMounted`, in MembersPage.tsx).
-  const schedulesMountedRef = useRef(false)
   const activeTabId = shownTabId ?? tabsCtl.activeId
   const dashboardVisible = panelVisible && activeTabId === CREW_DASHBOARD_TAB_ID
+  const historySearch = useCrewHistorySearchTab({
+    activeTabId, setActive: tabsCtl.setActive, fallbackTabId: CREW_DASHBOARD_TAB_ID, isMobile, beside, setDockedOpen, setOverlayOpen, closeReplyThread,
+    panelOpen: panelVisible,
+    panelShown: panelVisible && !(threadsOn && openThreadMid),
+  })
   const [dashboardVisitedFor, setDashboardVisitedFor] = useState<string | null>(null)
   useEffect(() => {
     // Once the Dashboard has been on screen for this crewmate its body stays
@@ -334,18 +371,18 @@ export function useMembersPageSidePanel({
   // Mount continuity — the chat page's rule, verbatim: a live Browser tab (its
   // WebContentsView) or a body-owning app tab (any slot's) cannot survive a
   // remount, so while one exists a closed overlay is kept mounted and hidden
-  // rather than unmounted. There is no find pane on this page.
+  // rather than unmounted.
   const hasLiveAppTab = useAnyLiveAppTab()
   const hasBrowserTab = tabsCtl.tabs.some((tab) => tab.kind === 'browser')
   const hasTaskDashboard = tabsCtl.tabs.some(tab => tab.kind === 'command-center')
-  const mountInput = { activityOpen: panelVisible, hasLiveAppTab, hasBrowserTab, hasTaskDashboard, searchOpen: false }
+  const mountInput = { activityOpen: panelVisible, hasLiveAppTab, hasBrowserTab, hasTaskDashboard }
   const panelMounted = shouldMountSidePanel(mountInput)
   const panelHidden = isSidePanelHidden(mountInput)
-  // Phone: the slide owns the overlay's presence. It stays mounted and shown
-  // while a drag is revealing it or a close is still carrying it out, which
-  // the open flag alone cannot say.
-  const sidePanelOnScreen = isMobile ? panelMounted || sidePanelPhase !== 'closed' : panelMounted
-  const sidePanelHiddenNow = isMobile ? panelHidden && sidePanelPhase === 'closed' : panelHidden
+  // Phone, and a desktop trackpad drag: the slide owns the panel's presence.
+  // It stays mounted and shown while a drag is revealing it or a close is
+  // still carrying it out, which the open flag alone cannot say.
+  const sidePanelOnScreen = panelSlides ? panelMounted || sidePanelPhase !== 'closed' : panelMounted
+  const sidePanelHiddenNow = panelSlides ? panelHidden && sidePanelPhase === 'closed' : panelHidden
   // File / artifact / save for the panel's Files, Artifacts and document tabs —
   // the chat page's own implementation, not a copy. A failed read is reported
   // above the thread; an open reveals whichever placement is live, since the
@@ -365,10 +402,45 @@ export function useMembersPageSidePanel({
     setActionError(message)
     if (!besideRef.current) setOverlayOpen(false)
   }, [setOverlayOpen])
+  // Every caller just opened a tab for the person to look at, so an open reply
+  // thread, drawn opaque over the whole panel, steps aside for it.
   const revealPanelAfterOpen = useCallback(() => {
+    closeReplyThread()
     if (besideRef.current) setDockedOpen(true)
     else setOverlayOpen(true)
-  }, [setDockedOpen, setOverlayOpen])
+  }, [closeReplyThread, setDockedOpen, setOverlayOpen])
+  // A Sessions row's Live shows that worker's browser big in this panel's
+  // Preview tab, as on the chat page. Expand or Replay on the Bot's own browser
+  // card in its thread keeps the full-screen sheet that card hosts: the host
+  // hands the thread's key back to the store as a sheet. The page is the host
+  // only while its thread is confirmed: the Preview tab is withheld otherwise,
+  // and with no host the store opens the sheet, as on a page with no side panel
+  // (the unregister also drops a panel stage, so no card keeps pointing at it).
+  // The callback goes through a ref, so a render does not re-register it. When
+  // the person keeps a docked Profile's schedule draft, the worker's stage is
+  // dropped and an open reply thread stays where it is.
+  const threadKeyRef = useRef(confirmedSlot)
+  threadKeyRef.current = confirmedSlot
+  const openPreviewRef = useRef<(key: string) => void>(() => {})
+  openPreviewRef.current = (key: string) => {
+    if (key === threadKeyRef.current) {
+      const stage = browserStageStore.get(key)
+      if (stage?.surface === 'panel') browserStageStore.open(key, { turnId: stage.turnId, mode: stage.mode, preferSheet: true })
+      return
+    }
+    void openCrewView('browser').then((opened) => {
+      if (opened) { closeReplyThread(); return }
+      if (browserStageStore.get(key)?.surface === 'panel') browserStageStore.close(key)
+    })
+  }
+  useEffect(() => {
+    if (!confirmedSlot) return undefined
+    return registerBrowserStageHost((key) => openPreviewRef.current(key))
+  }, [confirmedSlot])
+  // A Sessions row's Live: that session's browser, live, in the Preview tab.
+  const watchSessionBrowser = useCallback((key: string) => {
+    browserStageStore.open(key, { turnId: null, mode: 'live' })
+  }, [])
   const { openFile, openWorkingTreeDiff, openArtifact, saveFile } = usePanelDocumentActions({
     tabsCtl,
     slotRef: activeSlotRef,
@@ -392,11 +464,20 @@ export function useMembersPageSidePanel({
   const runInTerminalReadyRef = useRef(slotRecordPresent)
   runInTerminalReadyRef.current = slotRecordPresent
   const runInTerminalRefs = useRunInTerminalRefs()
+  // The member chat's placement, as on the chat page: no dock shell here for a
+  // chat that runs in a Session Environment workspace.
+  const runsHere = useSlotRunsHere(confirmedSlot)
+  const runsHereRef = useRef(runsHere)
+  runsHereRef.current = runsHere
+  const runInTerminalSlotRef = useRef(confirmedSlot)
+  runInTerminalSlotRef.current = confirmedSlot
   const runInTerminalScope = useRunInTerminalBridge({
     queryClient,
     showActionError,
     cwdRef: runInTerminalCwdRef,
     readyRef: runInTerminalReadyRef,
+    runsHereRef,
+    slotRef: runInTerminalSlotRef,
     ...runInTerminalRefs,
   })
   // Transcript file links focus a side-panel tab, but the schedule draft now
@@ -405,6 +486,15 @@ export function useMembersPageSidePanel({
   const openFileGuarded = useCallback((...args: Parameters<typeof openFile>) => {
     void openFile(...args)
   }, [openFile])
+  // A folder a crewmate names in its reply opens as the panel's folder tab
+  // against the DM slot, the way the chat page's folder chips do. Without it
+  // the chip fell back to the OS file manager, which a remote or headless
+  // gateway can only answer by copying the path.
+  const { openFolder: openFolderTab } = tabsCtl
+  const openFolderGuarded = useCallback((path: string) => {
+    openFolderTab(path, activeSlotRef.current)
+    revealPanelAfterOpen()
+  }, [openFolderTab, revealPanelAfterOpen])
   // Same shape for an artifact a crewmate names in its reply: the panel's own
   // Artifacts opener (a document tab against the DM slot), fire-and-forget
   // like the file one. Without it the `/artifacts/<slug>` link opened the
@@ -422,7 +512,9 @@ export function useMembersPageSidePanel({
   }, [openSessionOnChatPage, schedAtStakeRef, schedGuardRef])
   const drivingSessions = useMemo(() => {
     if (!activeMemberKey) return []
-    const mine = liveSlots.filter((s) => !!s.created_by && s.created_by === activeMemberKey)
+    // Every session in the mate's tree, by the server's own `mate_root` stamp: an
+    // adopted or released session keeps its birth `created_by` but has left it.
+    const mine = liveSlots.filter((s) => s.key !== activeMemberKey && s.mate_root === activeMemberKey)
     const byKey = new Map(mine.map((s) => [s.key, s]))
     const prev = committedDrivingRef.current
     const sameSet =
@@ -435,12 +527,13 @@ export function useMembersPageSidePanel({
     committedDrivingRef.current = { member: activeMemberKey, keys }
     return keys.map((k) => byKey.get(k)).filter((s): s is (typeof mine)[number] => !!s)
   }, [liveSlots, activeMemberKey])
-  // Collapsed past DRIVING_VISIBLE rows. Keyed to the member: the fold is a
-  // reading position in ONE member's list, so switching members starts the
-  // next list folded rather than inheriting the previous member's expansion.
-  const [drivingExpandedFor, setDrivingExpandedFor] = useState('')
-  const drivingExpanded = drivingExpandedFor === activeMemberKey
-  const visibleDriving = drivingExpanded ? drivingSessions : drivingSessions.slice(0, DRIVING_VISIBLE)
+  // The Preview tab's agent browser follows these sessions too. One array per
+  // set of keys, not per slots frame, so the tab does not re-render on every frame.
+  const drivingKeyList = drivingSessions.map((s) => s.key).join('\n')
+  const browserFollowKeys = useMemo(() => (drivingKeyList ? drivingKeyList.split('\n') : []), [drivingKeyList])
+  // Their titles, so the big view says which worker's browser it shows.
+  const drivingTitles = JSON.stringify(drivingSessions.map((s) => [s.key, sessionDisplayTitle(s)]))
+  const browserFollowTitles = useMemo(() => Object.fromEntries(JSON.parse(drivingTitles) as [string, string][]), [drivingTitles])
   // A PREVIEW LINK -- `?dashboard=preview`, the link `dashboard_preview` hands the
   // crewmate to show the person -- opens the side panel on the Dashboard tab, where
   // the staged page is drawn under its preview label. Once per crewmate and strip
@@ -488,13 +581,16 @@ export function useMembersPageSidePanel({
 
   return {
     panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat,
-    openCrewWorkLog, openCrewView, openSubagentsView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
-    threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId, schedAtStake,
-    setSchedAtStake, schedReleased, schedulesMountedRef, dashboardVisitedFor, closeOverlay, sidePanelOnScreen,
+    activeThreadRunning: activeLiveSlot?.running === true,
+    openCrewWorkLog, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
+    threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId,
+    dashboardVisitedFor, closeOverlay, sidePanelOnScreen,
     sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, revealPanelAfterOpen, openArtifact,
-    openFile, openWorkingTreeDiff, saveFile, submitComments, runInTerminalScope, openFileGuarded, openArtifactGuarded,
-    openSessionGuarded, drivingSessions, setDrivingExpandedFor, drivingExpanded, visibleDriving,
-    dashboardPreviewLink, focusPanelTab, leaveDashboardPreview, requestCloseOverlay,
+    openFile, openWorkingTreeDiff, saveFile, submitComments, runInTerminalScope, openFileGuarded, openFolderGuarded, openArtifactGuarded,
+    openSessionGuarded, drivingSessions, openPanelSession, setOpenPanelSession, openSessionInPanel, slotsLoaded,
+    panelSessionFocused, setPanelSessionFocused, browserFollowKeys, browserFollowTitles, watchSessionBrowser,
+    dashboardPreviewLink, focusPanelTab, leaveDashboardPreview, requestCloseOverlay, activeTabId,
+    ...historySearch,
   }
 }
 
@@ -521,19 +617,38 @@ export function MembersPageSidePanel({
   activeSlug, activeMemberName,
 }: MembersPageSidePanelProps) {
   const { t } = useTranslation()
+  // Files is the mate's own directory here, which its profile card already
+  // calls Workspace; the strip uses the same word.
+  const workspaceLabel = t('pages.membersPage.profile_workspace')
+  const viewTitles = useMemo(() => ({ files: workspaceLabel }), [workspaceLabel])
   const { roster, isMobile, rosterShown, beside, panelFillWidth } = layout
   const { openProfile, schedGuardRef, schedAtStakeRef, closeDocked } = profileCard
-  const { sidePanelX, sidePanelSlideRef } = drawers
+  const { sidePanelX, sidePanelSlideRef, panelSlides } = drawers
   const { activeView, crewmateLabel } = rosterView
   const { activeSlot, activeThreadFailed, confirmedSlot, connected } = thread
   const {
-    panelDefaultW, activeMemberKey, tabsCtl, projectDir, hiddenViews, threadsOn, openThreadMid,
+    panelDefaultW, activeMemberKey, tabsCtl, projectDir, hiddenViews, threadsOn, openThreadMid, activeThreadRunning,
     closeReplyThread, setShownTabId, dashboardVisitedFor, closeOverlay, sidePanelOnScreen, sidePanelHiddenNow,
-    openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview,
-    requestCloseOverlay,
+    openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError,
+    requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
+    setPanelSessionFocused, historySearchOpen, historySearchOnScreen, setHistorySearchHost, openHistorySearch, closeHistorySearch,
+    browserFollowKeys, browserFollowTitles, watchSessionBrowser,
   } = sidePanel
   const { reduceMotion } = profileFlight
   const { openArtifactInPanel } = navigation
+  // A link on the Dashboard tab to a saved artifact or a file in this Bot's
+  // workspace opens here in the panel, the way the same link in its chat does;
+  // any other link opens outside the app as before (dashboardPanelLinks).
+  const openDashboardFile = useCallback((path: string) => { void openFile(path) }, [openFile])
+  const openDashboardLink = useDashboardPanelLinkOpener({
+    workspaceDir: projectDir,
+    slot: confirmedSlot,
+    botId: activeSlug,
+    botName: crewDisplayName(activeView ?? active),
+    openArtifact: openArtifactInPanel,
+    openFile: openDashboardFile,
+    showRefusal: showActionError,
+  })
   // One Dashboard: the existing crew publication is one task view.
   // Preserve its renderer and exact member identity, while the host
   // owns live task summaries, questions and approval controls.
@@ -562,25 +677,53 @@ export function MembersPageSidePanel({
           member={activeMemberName}
           displayName={crewDisplayName(activeView ?? active)}
           avatar={(activeView ?? active)?.avatar}
-          // A needs-you option or a suggested prompt lands in this crewmate's
-          // chat box; the person sends it. The composer is revealed (focused on
-          // desktop) so the result of the click is where the reader looks.
+          // A suggested prompt or a needs-you option lands in this crewmate's chat
+          // box; the person sends it. The composer is revealed (focused on
+          // desktop) so the result of the click is where the reader looks. A
+          // suggested prompt replaces the one before it while untouched...
           onAct={activeSlot ? (text: string) => { suggestPaneDraft(activeSlot, text); revealComposer() } : undefined}
-          // Badge click opens the Profile tab directly so the person can unlock.
+          // ...while a page's reply is added after the others, so several cards are answered in one message.
+          onActKeep={activeSlot ? (text: string) => { appendPaneDraftReply(activeSlot, text); revealComposer() } : undefined}
+          // One click sends it into THIS crewmate's thread, only when the person turned
+          // "Send replies in one click" on for it (off, the default: no send is offered,
+          // so a page's `send` fills the composer exactly as `act` does and nothing
+          // reaches the gateway), and only once the open was confirmed (a send cannot be
+          // recalled by the unbind that follows a refused open); never a target the page
+          // names; a refusal falls back to the line above. The gateway's own
+          // `card_send_off` check stays the enforcement point.
+          onSend={confirmedSlot && active.dashboard_card_send === true
+            ? (text: string) => sendCardReply(confirmedSlot, text)
+            : undefined}
+          // The Dashboard's Refresh shows progress until the turn it sent ends: the
+          // thread's own running flag, not its sub-agents' or dispatched sessions'.
+          running={activeThreadRunning}
+          // Badge click opens the Profile tab, where the one-click-send switch is.
           // Guard against an unsaved schedule form in the already-open card:
           // openProfile() increments the nonce which re-mounts the panel.
+          // As an overlay (a phone, a narrow window) this panel sits above the
+          // thread column the floating card opens in, so it steps aside first;
+          // left up, the tap opened a card nobody could see.
           onOpenProfileTab={() => {
-            if (!schedAtStakeRef.current()) { openProfile('profile'); return }
-            void schedGuardRef.current().then((ok) => { if (ok) openProfile('profile') })
+            const open = () => {
+              if (!beside) requestCloseOverlay()
+              openProfile('profile')
+            }
+            if (!schedAtStakeRef.current()) { open(); return }
+            void schedGuardRef.current().then((ok) => { if (ok) open() })
           }}
+          onOpenLink={openDashboardLink}
           preview={dashboardPreviewLink}
           onLeavePreview={leaveDashboardPreview}
         />
       )}
     </div>
   )
-  // The side panel's host tabs: the dynamic Dashboard only. The Workspace
-  // file browser is the one chat view left unwithheld (see
+  // The Sessions chip counts the sessions waiting on the person (a tool
+  // approval or an open question), read from the open slots the page already
+  // holds: a closed session waits on nobody, so no list read is needed.
+  const needsYou = drivingSessions.filter((s) => s.pending_approval || s.needs_input).length
+  // The side panel's host tabs: the dynamic Dashboard, then the Bot's Sessions.
+  // The Workspace file browser is the one chat view left unwithheld (see
   // MEMBERS_WITHHELD_VIEWS); together they are the whole strip.
   const leadingTabs: SidePanelLeadingTab[] = [
     {
@@ -590,6 +733,43 @@ export function MembersPageSidePanel({
       keepMounted: dashboardVisitedFor === activeMemberKey,
       render: () => dashboardBody,
     },
+    {
+      id: CREW_SESSIONS_TAB_ID,
+      title: t('pages.membersPage.profile_sessions_tab'),
+      icon: <Route className="lucide-inline" aria-hidden="true" />,
+      badge: needsYou > 0 ? needsYou : undefined,
+      render: () => (
+        <BotSessionsPanelTab
+          key={activeMemberKey}
+          root={activeMemberKey}
+          mateName={crewDisplayName(activeView ?? active)}
+          header={(activeView ?? active) && <BotSessionListSwitches member={(activeView ?? active)!} displayName={crewDisplayName(activeView ?? active)} />}
+          liveSlots={drivingSessions}
+          slotsLoaded={slotsLoaded}
+          openKey={openPanelSession}
+          onOpenKey={setOpenPanelSession}
+          onOpenInChat={openSessionGuarded}
+          onPaneFocusChange={setPanelSessionFocused}
+          panelHidden={sidePanelHiddenNow}
+          // Only while the panel can show the Preview tab (the thread is
+          // confirmed), so Live always lands in this panel.
+          onWatchBrowser={confirmedSlot ? watchSessionBrowser : undefined}
+        />
+      ),
+    },
+    // The chat's history search, only while it is open. The bot's ChatPane
+    // owns it and draws it into this body; kept mounted so a switch to another
+    // tab and back keeps the query and the preview. Its close button ends it.
+    ...(historySearchOpen ? [{
+      id: CREW_HISTORY_SEARCH_TAB_ID,
+      title: t('components.chatHistorySearch.title'),
+      icon: <Search className="lucide-inline" aria-hidden="true" />,
+      keepMounted: true,
+      // A phone shows the search full screen with its own Cancel: no tab strip.
+      bare: isMobile,
+      onClose: closeHistorySearch,
+      render: () => <div ref={setHistorySearchHost} {...historySearchHostMarks(historySearchOnScreen)} className="h-full min-h-0 flex flex-col" data-testid="member-history-search-tab" />,
+    }] : []),
   ]
   // Everything both placements share. Two different keys do two
   // different jobs here. `slot` is the IDENTITY of the panel's bodies —
@@ -618,8 +798,17 @@ export function MembersPageSidePanel({
     // its last good key through a refusal, and that key now belongs to
     // another session, whose remembered size a drag here must not take.
     persistSlot: confirmedSlot,
+    // The width, though, is the page's own, whatever thread the bot is on: a
+    // wake or a check-in starts a new thread, and a drag in a Sessions chat
+    // must not resize this panel.
+    widthKey: BOTS_SIDE_PANEL_WIDTH_KEY,
     hiddenViews,
+    viewTitles,
+    browserFollowKeys,
+    browserFollowTitles,
     onActiveTabChange: setShownTabId,
+    // The + menu's Search: the bot chat's own history search.
+    onOpenHistorySearch: openHistorySearch,
     projectDir,
     onFileOpen: openFile,
     onOpenWorkingTreeDiff: openWorkingTreeDiff,
@@ -656,12 +845,26 @@ export function MembersPageSidePanel({
   // which read as a rendering fault) and the inner slides the panel in
   // from the right edge. Both axes are named in every target — see
   // sidePanelDockMotion for why an axis left out of `animate` freezes.
-  const outerMotion = beside
-    ? dockMotion
-    : isMobile
-      // Phone: the inner slide is the whole motion and the panel fills
-      // the window, so the outer neither fades nor dims.
-      ? { initial: false as const, animate: { opacity: 1 }, exit: { opacity: 1 } }
+  // `panelSlides`: the phone, or a desktop trackpad drag in progress. While it
+  // holds, the panel is a sheet on the right edge driven by `sidePanelX` (the
+  // finger's, then the settle's), in either desktop placement; the column takes
+  // it back once the drag has settled open.
+  const deskSlides = panelSlides && !isMobile
+  // The render that hands a settled drag back to its placement must not run the
+  // column's 180ms width reveal: the chat's spacer already stands at that width,
+  // so an animated swap would be the very step the spacer removes.
+  const wasDeskSliding = useRef(false)
+  const instantPlacement = deskSlides || wasDeskSliding.current
+  useEffect(() => { wasDeskSliding.current = deskSlides })
+  const outerMotion = deskSlides
+    // Desktop drag: the docked column's reveal left a px width on this element,
+    // which would pin the sheet to the left edge. Fill the row at once instead.
+    ? { initial: false as const, animate: { opacity: 1, width: '100%', height: '100%' }, exit: { opacity: 1 } }
+    : panelSlides
+    // The inner slide is the whole motion, so the outer neither fades nor dims.
+    ? { initial: false as const, animate: { opacity: 1 }, exit: { opacity: 1 } }
+    : beside
+      ? dockMotion
       : {
         initial: { opacity: 0, width: 'auto', height: '100%' },
         animate: { opacity: 1, width: 'auto', height: '100%' },
@@ -679,8 +882,13 @@ export function MembersPageSidePanel({
                       initial={outerMotion.initial}
                       animate={outerMotion.animate}
                       exit={outerMotion.exit}
-                      transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
-                      className={beside
+                      transition={instantPlacement ? { duration: 0 } : { duration: 0.18, ease: [0.2, 0, 0, 1] }}
+                      className={panelSlides
+                        ? isMobile
+                          ? `fixed ${historySearchOnScreen ? 'top-safe z-[60]' : 'top-safe-offset-[42px] z-40'} bottom-safe left-safe right-safe flex justify-end`
+                          // Desktop drag: no scrim, and the uncovered chat keeps its pointer.
+                          : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-40 flex justify-end pointer-events-none [&>*]:pointer-events-auto'
+                        : beside
                         ? 'h-full overflow-visible flex justify-end shrink-0'
                         /* Both placements are dismissable, and the overlay carries a
                            second dismiss on top of the strip's close: the scrim,
@@ -688,24 +896,35 @@ export function MembersPageSidePanel({
                            handed the window width (`fillWidth`) so it fills the
                            scrim; on a tablet-width window the panel keeps its own
                            (resizable, persisted) width against the dimmed chat. */
-                        : isMobile
-                          ? 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-40 flex justify-end'
-                          : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-40 flex justify-end bg-bg/60 backdrop-blur-xs'}
+                        // The history search in front covers the topbar too on a
+                        // phone, so only its own field and Cancel are at the top.
+                        : isMobile && historySearchOnScreen
+                        ? 'fixed top-safe bottom-safe left-safe right-safe z-[60] flex justify-end bg-bg'
+                        : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-40 flex justify-end bg-bg/60 backdrop-blur-xs'}
                       style={sidePanelHiddenNow ? { display: 'none' } : undefined}
                       // The scrim dismisses only the side panel. The Profile card is a
                       // sibling and stays mounted, including any schedule draft it holds.
-                      onClick={beside ? undefined : (e) => { if (e.target === e.currentTarget) requestCloseOverlay() }}
+                      onClick={beside || (panelSlides && !isMobile) ? undefined : (e) => { if (e.target === e.currentTarget) requestCloseOverlay() }}
                       data-testid="member-side-panel"
                       data-placement={beside ? 'docked' : 'overlay'}
+                      data-sliding={panelSlides && !isMobile ? 'true' : undefined}
+                      // A native Browser view cannot follow a slide that only
+                      // moves the panel: hidden (kept) until it docks.
+                      data-native-overlay={panelSlides && !isMobile ? '' : undefined}
                     >
                       <motion.div
-                        // Phone: the offset is the finger's and the settle's
+                        // Always attached: a motion element binds its ref once, at
+                        // mount, so a ref handed over only when a drag starts on an
+                        // already-mounted overlay never lands, and the drag's travel
+                        // fell back to the window width.
+                        ref={sidePanelSlideRef}
+                        // Sliding: the offset is the finger's and the settle's
                         // (`sidePanelX`), so no enter/exit of its own competes.
-                        {...(isMobile
-                          ? { ref: sidePanelSlideRef, style: { x: sidePanelX } }
+                        {...(panelSlides
+                          ? { style: { x: sidePanelX } }
                           : { initial: innerMotion.initial, animate: innerMotion.animate, exit: innerMotion.exit })}
                         transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
-                        className={beside ? 'h-full flex justify-end relative' : 'h-full flex justify-end max-w-full relative'}
+                        className={beside && !panelSlides ? 'h-full flex justify-end relative' : 'h-full flex justify-end max-w-full relative'}
                         data-testid="member-side-panel-slide"
                       >
                         {/* The open reply thread covers the panel's tabs while it is on
@@ -754,6 +973,8 @@ export function MembersPageSidePanel({
                              window. Off the phone this is undefined and the panel
                              sizes itself. */
                           fillWidth={panelFillWidth}
+                          // The Dashboard chip is a guide target (`members.dashboard-tab`).
+                          segments={[{ key: CREW_DASHBOARD_TAB_ID, label: t('pages.membersPage.dashboard_tab'), ...uiLocation('members.dashboard-tab') }]}
                         />
                       </motion.div>
                     </motion.div>

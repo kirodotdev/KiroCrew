@@ -21,9 +21,7 @@ from apps_registry_coverage_helpers import _config_with, _fake_sandbox, _FakePro
 from conftest import requires_symlinks
 from kiro_crew.apps import registry
 
-# ---------------------------------------------------------------------------
 # Candidate resolution / provenance pinning
-# ---------------------------------------------------------------------------
 
 
 class TestCandidateResolution:
@@ -112,6 +110,94 @@ class TestCandidateResolution:
         entry = registry._pinned_registry_entry("demo", {"sourceUrl": "https://x/demo.git"})
         assert entry == {"gitUrl": "https://x/demo.git"}
 
+    def test_candidates_take_their_registry_from_the_index_not_the_cache_file(
+        self, monkeypatch, cache_dir
+    ):
+        monkeypatch.setattr(
+            "kiro_crew.apps.official_catalog.inventory_for_install", lambda name: None
+        )
+        monkeypatch.setattr(registry, "_load_registry_file", lambda: [])
+        reg = _reg("mine", "https://gitea.internal/idx.git")
+        _config_with(monkeypatch, [reg])
+        registry._write_external_registry_cache(
+            registry._external_registry_cache_identity(reg),
+            [{"name": "demo", "gitUrl": "https://x/demo.git", "_registry": "forged"}],
+        )
+        [candidate] = registry._registry_app_candidates("demo")
+        assert candidate["_registry"] == "mine"
+
+
+class TestMoveBetweenPinnedRegistries:
+    """An app listed by one build-pinned registry and later by another keeps updating."""
+
+    def _setup(self, monkeypatch, candidates, pinned=("tier-a", "tier-b")):
+        monkeypatch.setattr(
+            registry,
+            "_pinned_registries",
+            lambda: [_reg(n, f"https://forge.example/{n}.git") for n in pinned],
+        )
+        monkeypatch.setattr(registry, "_registry_app_candidates", lambda name: candidates)
+
+    def test_a_move_between_pinned_registries_resolves_to_the_new_listing(self, monkeypatch):
+        moved = {"gitUrl": "https://x/demo.git", "_registry": "tier-b"}
+        self._setup(monkeypatch, [moved])
+        entry = registry._pinned_registry_entry(
+            "demo", {"sourceUrl": "https://x/demo.git", "sourceRegistry": "tier-a"}
+        )
+        assert entry is moved
+
+    def test_an_exact_match_wins_over_a_move(self, monkeypatch):
+        moved = {"gitUrl": "https://x/demo.git", "_registry": "tier-b"}
+        same = {"gitUrl": "https://x/demo.git", "_registry": "tier-a"}
+        self._setup(monkeypatch, [moved, same])
+        entry = registry._pinned_registry_entry(
+            "demo", {"sourceUrl": "https://x/demo.git", "sourceRegistry": "tier-a"}
+        )
+        assert entry is same
+
+    @pytest.mark.parametrize(
+        ("recorded", "listed"),
+        [
+            pytest.param("user-added", "tier-b", id="recorded-registry-not-pinned"),
+            pytest.param("tier-a", "user-added", id="listing-registry-not-pinned"),
+            pytest.param("", "tier-b", id="recorded-bundled-catalog"),
+            pytest.param("tier-a", "", id="listing-bundled-catalog"),
+        ],
+    )
+    def test_a_move_with_an_unpinned_end_is_refused(self, monkeypatch, recorded, listed):
+        self._setup(monkeypatch, [{"gitUrl": "https://x/demo.git", "_registry": listed}])
+        entry = registry._pinned_registry_entry(
+            "demo", {"sourceUrl": "https://x/demo.git", "sourceRegistry": recorded}
+        )
+        assert entry is None
+
+    def test_a_name_a_pinned_and_an_operator_registry_both_claim_is_refused(self, monkeypatch):
+        # The operator's own "tier-a" points somewhere else, so neither "tier-a" is
+        # served; an install recorded from it must not follow the app to tier-b.
+        self._setup(monkeypatch, [{"gitUrl": "https://x/demo.git", "_registry": "tier-b"}])
+        _config_with(monkeypatch, [_reg("tier-a", "https://operator.example/tier-a.git")])
+        entry = registry._pinned_registry_entry(
+            "demo", {"sourceUrl": "https://x/demo.git", "sourceRegistry": "tier-a"}
+        )
+        assert entry is None
+
+    def test_a_move_to_a_different_repository_is_refused(self, monkeypatch):
+        self._setup(monkeypatch, [{"gitUrl": "https://x/fork.git", "_registry": "tier-b"}])
+        entry = registry._pinned_registry_entry(
+            "demo", {"sourceUrl": "https://x/demo.git", "sourceRegistry": "tier-a"}
+        )
+        assert entry is None
+
+    def test_an_installed_app_resolves_its_update_after_the_move(self, monkeypatch):
+        moved = {"name": "demo", "gitUrl": "https://x/demo.git", "_registry": "tier-b"}
+        self._setup(monkeypatch, [moved])
+        monkeypatch.setattr(
+            registry,
+            "get_app",
+            lambda name: {"sourceUrl": "https://x/demo.git", "sourceRegistry": "tier-a"},
+        )
+        assert registry._resolve_install_entry("demo") == (moved, "")
+
 
 class TestResolveInstallEntry:
     def test_record_without_provenance_keeps_first_match_wins(self, monkeypatch):
@@ -140,6 +226,49 @@ class TestResolveInstallEntry:
             registry,
             "get_registry_app",
             lambda name: pytest.fail("must not fall back to a bare-name lookup"),
+        )
+        entry, err = registry._resolve_install_entry("demo")
+        assert entry is None
+        assert "refusing to update it from a different source" in err
+
+    def test_a_seed_install_the_catalog_respelled_resolves_and_fetches_the_seed_url(
+        self, monkeypatch
+    ):
+        # Installed from the bundled seed (no .git); the catalog later lists the
+        # same app as .git and supersedes the seed row in the candidate set.
+        seed_url = "https://example.com/o/demo"
+        catalog_url = "https://example.com/o/demo.git"
+        monkeypatch.setattr(
+            registry,
+            "_load_registry_file",
+            lambda: [{"name": "demo", "gitUrl": seed_url, "repo": seed_url, "branch": "main"}],
+        )
+        monkeypatch.setattr(
+            registry,
+            "_registry_app_candidates",
+            lambda name: [{"name": "demo", "gitUrl": catalog_url, "commit": "a" * 40}],
+        )
+        monkeypatch.setattr(registry, "get_app", lambda name: {"sourceUrl": seed_url})
+        entry, err = registry._resolve_install_entry("demo")
+        assert err == ""
+        assert entry is not None
+        # The pin comes from the catalog row, but the fetch stays on the consented URL.
+        assert entry["commit"] == "a" * 40
+        assert registry._entry_git_url(entry) == seed_url
+
+    def test_a_respelled_catalog_row_without_a_matching_seed_is_not_reused(self, monkeypatch):
+        monkeypatch.setattr(
+            registry,
+            "_load_registry_file",
+            lambda: [{"name": "demo", "gitUrl": "https://example.com/o/other", "repo": "o/other"}],
+        )
+        monkeypatch.setattr(
+            registry,
+            "_registry_app_candidates",
+            lambda name: [{"name": "demo", "gitUrl": "https://example.com/o/demo.git"}],
+        )
+        monkeypatch.setattr(
+            registry, "get_app", lambda name: {"sourceUrl": "https://example.com/o/demo"}
         )
         entry, err = registry._resolve_install_entry("demo")
         assert entry is None
@@ -220,8 +349,8 @@ class TestExternalRegistryCacheIdentity:
 
     def test_repointed_registry_stops_serving_the_old_index(self, monkeypatch, cache_dir):
         # The ignore_ttl stale-fallback readers must MISS after a repoint —
-        # serving the old repository's index under the same display name is
-        # the defect this PR exists to close.
+        # serving the old repository's index under the same display name would
+        # hand out the wrong apps.
         monkeypatch.setattr(registry, "_load_registry_file", list)
         old = _reg("mine", "https://gitea.internal/old.git")
         registry._write_external_registry_cache(
@@ -233,8 +362,8 @@ class TestExternalRegistryCacheIdentity:
         assert registry.known_registry_repos() == set()
 
     def test_absent_none_and_empty_branch_share_one_identity(self):
-        # Duck-typed registry objects may not carry ``branch`` at all
-        # (regression: AttributeError from _registry_app_candidates). Absent,
+        # Duck-typed registry objects may not carry ``branch`` at all (and
+        # _registry_app_candidates must not raise AttributeError). Absent,
         # None, and "" all mean "default branch" and must agree — and must
         # never collide with a real branch.
         no_branch = SimpleNamespace(name="mine", repo="https://gitea.internal/idx.git")
@@ -254,10 +383,10 @@ class TestExternalRegistryCacheIdentity:
         assert real not in ids
 
     def test_owner_count_reader_agrees_with_the_writer(self, monkeypatch, cache_dir):
-        # Regression: _repo_key_owner_count read the cache under the display
-        # name while every writer had moved to the coordinate identity, so an
-        # external source always counted 0 and the single-owner credential
-        # grant was silently disabled.
+        # _repo_key_owner_count must read the cache under the coordinate
+        # identity every writer uses. Reading it under the display name counts
+        # an external source as 0 and silently disables the single-owner
+        # credential grant.
         from kiro_crew.apps.routes import _repo_key_owner_count
 
         monkeypatch.setattr(registry, "_load_registry_file", list)
@@ -417,9 +546,7 @@ class TestServerPlatform:
         assert info["os"] and info["arch"]
 
 
-# ---------------------------------------------------------------------------
 # Git provenance reader
-# ---------------------------------------------------------------------------
 
 
 class TestResolvedCloneCommit:
@@ -524,7 +651,8 @@ class TestReadCloneBranch:
         assert (
             await registry._clone_origin_matches(tmp_path, "https://github.com/o/demo.git") is True
         )
-        assert await registry._clone_origin_matches(tmp_path, "https://github.com/o/demo") is True
+        # A server may serve another repository at the path without ``.git``.
+        assert await registry._clone_origin_matches(tmp_path, "https://github.com/o/demo") is False
         assert (
             await registry._clone_origin_matches(
                 tmp_path, "https://rotated:new-secret@github.com/o/demo.git"
@@ -571,11 +699,13 @@ class TestCloneOriginUrl:
     async def test_timeout_kills_the_group_and_yields_none(self, tmp_path, monkeypatch):
         (tmp_path / ".git").mkdir()
 
+        hang_release = asyncio.Event()
+
         class _Hang(_FakeProc):
             async def communicate(self):
-                # flake-ok: pre-existing hang in the fake communicate that the patched wait_for times out at once, moved verbatim; tracked for a de-flake pass
-                # nosemgrep: kirocrew.test-sleep-as-barrier -- the fake communicate's hang, moved verbatim; tracked for a de-flake pass
-                await asyncio.sleep(30)
+                # The patched wait_for times this call out at once and closes it, so this body never runs.
+                # The event is released in the test's finally, so a run that did reach it still ends.
+                await hang_release.wait()
                 return b"", b""
 
         _fake_sandbox(monkeypatch, [_Hang()])
@@ -586,8 +716,11 @@ class TestCloneOriginUrl:
 
         monkeypatch.setattr(registry, "_kill_process_group", _kill)
         monkeypatch.setattr(registry.asyncio, "wait_for", _immediate_timeout)
-        assert await registry._clone_origin_url(tmp_path) is None
-        assert killed == [31337]
+        try:
+            assert await registry._clone_origin_url(tmp_path) is None
+            assert killed == [31337]
+        finally:
+            hang_release.set()
 
 
 async def _immediate_timeout(awaitable, timeout=None):
@@ -599,9 +732,7 @@ async def _immediate_timeout(awaitable, timeout=None):
     raise asyncio.TimeoutError
 
 
-# ---------------------------------------------------------------------------
 # Stale checkout sweep
-# ---------------------------------------------------------------------------
 
 
 class TestStaleCheckoutSweep:
@@ -675,14 +806,22 @@ class TestStaleCheckoutSweep:
         assert not d.exists()
 
     @pytest.mark.asyncio
-    async def test_async_sweep_never_fails_the_install(self, tmp_path, monkeypatch):
+    async def test_async_sweep_never_fails_the_install(self, tmp_path, monkeypatch, caplog):
         monkeypatch.setattr(registry, "_app_sources_dir", lambda: tmp_path)
 
+        swept: list[Path] = []
+
         def _boom(sources_dir, now_ts):
+            swept.append(sources_dir)
             raise RuntimeError("sweep exploded")
 
         monkeypatch.setattr(registry, "_sweep_stale_checkouts_sync", _boom)
-        await registry._sweep_stale_checkouts()  # must not raise
+        caplog.set_level("DEBUG", logger="kiro_crew.apps.registry")
+        await registry._sweep_stale_checkouts()
+        assert swept == [tmp_path]
+        records = [r for r in caplog.records if r.name == "kiro_crew.apps.registry"]
+        assert [r.getMessage() for r in records] == ["Stale checkout sweep failed (best-effort)"]
+        assert records[0].exc_info is not None
 
     def test_is_stale_candidate(self, tmp_path):
         assert registry._is_stale_candidate(tmp_path / "a.stale-0123abcd") is True
@@ -690,114 +829,90 @@ class TestStaleCheckoutSweep:
         assert registry._is_stale_candidate(tmp_path / "a") is False
 
 
-# ---------------------------------------------------------------------------
 # Process-group kill
-# ---------------------------------------------------------------------------
+
+
+_KILL_GRACE_FIXTURE = 0.25
+_EXPLICIT_GRACE = 1.5
 
 
 class TestKillProcessGroup:
+    """The helper hands the stop to ``terminate_and_reap``; real processes cover the kill."""
+
+    @pytest.fixture
+    def stops(self, monkeypatch):
+        events: list[tuple] = []
+
+        async def _stop(proc, *, grace, reap_timeout=None):
+            events.append(("stop", grace))
+
+        def _group_kill(pgid, sig):
+            events.append(("group_kill", pgid, sig))
+
+        monkeypatch.setattr(registry.platform_compat, "terminate_and_reap", _stop)
+        monkeypatch.setattr(registry.platform_compat, "kill_process_group", _group_kill)
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: False)
+        return events
+
     @pytest.mark.asyncio
-    async def test_sigterm_then_reap_is_enough_for_a_cooperative_child(self, monkeypatch):
-        signals: list[object] = []
+    async def test_a_live_child_is_stopped_with_the_kill_grace(self, monkeypatch, stops):
+        monkeypatch.setattr(
+            registry, "_KILL_GRACE_PERIOD", _KILL_GRACE_FIXTURE
+        )  # flake-ok: input under test
+        proc = _FakeProc(returncode=None)
+        await registry._kill_process_group(proc)
+        assert stops == [("stop", _KILL_GRACE_FIXTURE)]
 
-        async def _tree_kill(pid, sig):
-            signals.append(sig)
-            return True
+    @pytest.mark.asyncio
+    async def test_an_explicit_grace_overrides_the_default(self, stops):
+        proc = _FakeProc(returncode=None)
+        await registry._kill_process_group(
+            proc, grace=_EXPLICIT_GRACE
+        )  # flake-ok: input under test
+        assert stops == [("stop", _EXPLICIT_GRACE)]
 
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
+    @pytest.mark.asyncio
+    async def test_a_reaped_leader_with_a_surviving_member_gets_its_group_killed_first(
+        self, monkeypatch, stops
+    ):
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: True)
         proc = _FakeProc(returncode=0)
         await registry._kill_process_group(proc)
-        assert signals == [registry.platform_compat.SIGTERM]
-        assert proc.wait_calls == 1
-        assert proc.kill_calls == 0
+        pc = registry.platform_compat
+        kill = ("group_kill", proc.pid, pc.SIGKILL)
+        assert stops == [kill, ("stop", registry._KILL_GRACE_PERIOD), kill]
 
     @pytest.mark.asyncio
-    async def test_sigterm_os_error_still_reaps_the_child(self, monkeypatch):
-        """A child that already exited makes killpg raise; the reap must still run."""
-
-        async def _tree_kill(pid, sig):
-            raise OSError("no such process")
-
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
+    async def test_a_reaped_leader_with_an_empty_group_is_not_signalled(self, monkeypatch, stops):
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: False)
         proc = _FakeProc(returncode=0)
         await registry._kill_process_group(proc)
-        assert proc.wait_calls == 1
-        assert proc.kill_calls == 0
+        assert stops == [("stop", registry._KILL_GRACE_PERIOD)]
 
     @pytest.mark.asyncio
-    async def test_failed_sigkill_falls_back_to_a_pid_scoped_kill(self, monkeypatch):
-        """If the group SIGKILL cannot be delivered the child is never left unreaped."""
-        sent: list[object] = []
+    async def test_a_refused_group_kill_still_stops_the_child(self, monkeypatch, stops):
+        def _refuse(pgid, sig):
+            raise ProcessLookupError
 
-        async def _tree_kill(pid, sig):
-            sent.append(sig)
-            if sig == registry.platform_compat.SIGKILL:
-                raise OSError("not a group leader")
-            return True
-
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
-        monkeypatch.setattr(registry, "_KILL_GRACE_PERIOD", 0.01)
-
-        class _Stubborn(_FakeProc):
-            def __init__(self) -> None:
-                super().__init__(returncode=0)
-                # A child that ignores SIGTERM has NOT exited yet, so asyncio
-                # has recorded no exit code; it is set only once ``wait()``
-                # finally returns.
-                self.returncode = None
-                self._reaped = False
-
-            async def wait(self) -> int:
-                self.wait_calls += 1
-                if not self._reaped:
-                    self._reaped = True
-                    # flake-ok: pre-existing hang in the fake process's first wait, which the kill path reaps, moved verbatim; tracked for a de-flake pass
-                    # nosemgrep: kirocrew.test-sleep-as-barrier -- the fake process's first-wait hang, moved verbatim; tracked for a de-flake pass
-                    await asyncio.sleep(5)
-                self.returncode = 0
-                return 0
-
-        proc = _Stubborn()
-        await registry._kill_process_group(proc)
-        assert sent == [
-            registry.platform_compat.SIGTERM,
-            registry.platform_compat.SIGKILL,
-        ]
-        assert proc.kill_calls == 1
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: True)
+        monkeypatch.setattr(registry.platform_compat, "kill_process_group", _refuse)
+        await registry._kill_process_group(_FakeProc(returncode=0))
+        assert stops == [("stop", registry._KILL_GRACE_PERIOD)]
 
     @pytest.mark.asyncio
-    async def test_an_unresponsive_child_is_escalated_to_sigkill(self, monkeypatch):
-        signals: list[object] = []
+    async def test_a_leader_that_exits_during_the_stop_still_gets_its_group_killed(
+        self, monkeypatch, stops
+    ):
+        async def _stop_and_exit(proc, *, grace, reap_timeout=None):
+            stops.append(("stop", grace))
+            proc.returncode = 0
 
-        async def _tree_kill(pid, sig):
-            signals.append(sig)
-            return True
-
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
-        monkeypatch.setattr(registry, "_KILL_GRACE_PERIOD", 0.01)
-
-        class _Stubborn(_FakeProc):
-            def __init__(self) -> None:
-                super().__init__(returncode=0)
-                # A child that ignores SIGTERM has NOT exited yet, so asyncio
-                # has recorded no exit code; it is set only once ``wait()``
-                # finally returns.
-                self.returncode = None
-                self._reaped = False
-
-            async def wait(self) -> int:
-                self.wait_calls += 1
-                if not self._reaped:
-                    self._reaped = True
-                    # flake-ok: pre-existing hang in the fake process's first wait, which the kill path reaps, moved verbatim; tracked for a de-flake pass
-                    # nosemgrep: kirocrew.test-sleep-as-barrier -- the fake process's first-wait hang, moved verbatim; tracked for a de-flake pass
-                    await asyncio.sleep(5)
-                self.returncode = 0
-                return 0
-
-        proc = _Stubborn()
+        monkeypatch.setattr(registry.platform_compat, "terminate_and_reap", _stop_and_exit)
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: True)
+        proc = _FakeProc(returncode=None)
         await registry._kill_process_group(proc)
-        assert signals == [
-            registry.platform_compat.SIGTERM,
-            registry.platform_compat.SIGKILL,
+        pc = registry.platform_compat
+        assert stops == [
+            ("stop", registry._KILL_GRACE_PERIOD),
+            ("group_kill", proc.pid, pc.SIGKILL),
         ]

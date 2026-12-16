@@ -15,7 +15,7 @@
  *   the composer; an unknown id changes nothing.
  */
 import { describe, it, expect } from 'vitest'
-import { retireSendTail, type SendTail } from '../app-sdk/embedSendTails'
+import { hostTextDigest, retireSendTail, sendTailProof, type SendTail } from '../app-sdk/embedSendTails'
 import { mergeRecoveredDraft } from '../utils/chatDrafts'
 
 const notice = (sendId: string, restore?: SendTail['restore']): SendTail =>
@@ -99,5 +99,29 @@ describe('retireSendTail', () => {
     const r = retireSendTail([a], 'zzz', 'hello', mergeRecoveredDraft)
     expect(r.tails).toEqual([a])
     expect(r.draft).toBeNull()
+  })
+})
+
+describe('sendTailProof', () => {
+  it('a host row whose stored text differs from the sent text only by edge whitespace still proves the send', () => {
+    const tail = { sendId: 's1', hostProof: { text: 'pasted block\n', slot: 'slot-a', anchor: null } } as Pick<SendTail, 'sendId' | 'hostProof'>
+    const rows = [{ role: 'user', content: 'pasted block', ts: 't1' }] as Parameters<typeof sendTailProof>[1]
+    expect(sendTailProof(tail, rows, 'slot-a')).toBe('text')
+    expect(sendTailProof(tail, [{ role: 'user', content: 'other', ts: 't1' }] as Parameters<typeof sendTailProof>[1], 'slot-a')).toBeNull()
+  })
+
+  it('a digest-form host proof matches the same text after the anchor and nothing else', () => {
+    type Rows = Parameters<typeof sendTailProof>[1]
+    const sent = 'pasted block'
+    const tail = {
+      sendId: 's1',
+      hostProof: { anchor: 't1', slot: 'slot-a', textDigest: hostTextDigest(sent), textLength: sent.length },
+    } as Pick<SendTail, 'sendId' | 'hostProof'>
+    const anchor = { role: 'user', content: 'earlier', ts: 't1' }
+    expect(sendTailProof(tail, [anchor, { role: 'user', content: sent, ts: 't2' }] as Rows, 'slot-a')).toBe('text')
+    expect(sendTailProof(tail, [anchor, { role: 'user', content: `\n ${sent}\t`, ts: 't2' }] as Rows, 'slot-a')).toBe('text')
+    expect(sendTailProof(tail, [anchor, { role: 'user', content: 'pasted blocK', ts: 't2' }] as Rows, 'slot-a')).toBeNull()
+    expect(sendTailProof(tail, [{ role: 'user', content: sent, ts: 't0' }, anchor] as Rows, 'slot-a')).toBeNull()
+    expect(sendTailProof(tail, [{ role: 'user', content: sent, ts: 't1' }] as Rows, 'slot-a')).toBeNull()
   })
 })

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 import os
 import signal
 import subprocess
@@ -223,10 +224,18 @@ class TestRefreshOnlyWalksAVerifiedLiveLeader:
         client = _fake_client(returncode=None)
         with (
             patch("kiro_crew.platform_compat.get_process_start_id", return_value="999"),
-            patch("kiro_crew.acp.runtime_process_tree._get_child_pids") as walk,
+            patch(
+                "kiro_crew.acp.runtime_process_tree._get_child_pids", return_value=[5151]
+            ) as walk,
+            patch(
+                "kiro_crew.acp.runtime_process_tree._capture_child_records",
+                return_value={5151: ("999", b"sleep")},
+            ),
+            patch("kiro_crew.acp.client._replace_child_pids", return_value=True),
         ):
             await client.refresh_process_tree()
         walk.assert_not_called()
+        assert client._child_pids == {}, "a child walked from a recycled pid was recorded"
 
     @pytest.mark.asyncio
     async def test_a_leader_recycled_during_the_walk_records_nothing(self) -> None:
@@ -250,7 +259,10 @@ class TestRefreshOnlyWalksAVerifiedLiveLeader:
 
 
 class TestRefreshDropsAChildWhosePidWasReused:
-    """A descendant that exits between the walk and the capture is never recorded."""
+    """A descendant that exits between the walk and the capture is never recorded.
+
+    These pin the POSIX walk; the Windows walk has its own cases below.
+    """
 
     @staticmethod
     async def _refresh(walks: list[list[int]], child_start: list[str]) -> tuple[AcpClient, Any]:
@@ -258,6 +270,7 @@ class TestRefreshDropsAChildWhosePidWasReused:
         walk_answers = iter(walks)
         child_reads = iter(child_start)
         with (
+            patch.object(platform_compat, "IS_WINDOWS", False),
             patch(
                 "kiro_crew.platform_compat.get_process_start_id",
                 side_effect=lambda pid: "111" if pid == 4242 else next(child_reads),
@@ -308,6 +321,7 @@ class TestRefreshPersistsBeforeItPublishes:
             return True
 
         with (
+            patch.object(platform_compat, "IS_WINDOWS", False),
             patch(
                 "kiro_crew.platform_compat.get_process_start_id",
                 side_effect=lambda pid: "111" if pid == 4242 else "c",
@@ -327,6 +341,7 @@ class TestRefreshPersistsBeforeItPublishes:
         client = _fake_client(returncode=None)
         client._child_pids = {5151: ("old", b"node")}
         with (
+            patch.object(platform_compat, "IS_WINDOWS", False),
             patch(
                 "kiro_crew.platform_compat.get_process_start_id",
                 side_effect=lambda pid: "111" if pid == 4242 else "new",
@@ -344,6 +359,7 @@ class TestRefreshPersistsBeforeItPublishes:
     @staticmethod
     async def _refresh(client: AcpClient, written: bool) -> Any:
         with (
+            patch.object(platform_compat, "IS_WINDOWS", False),
             patch(
                 "kiro_crew.platform_compat.get_process_start_id",
                 side_effect=lambda pid: "111" if pid == 4242 else "c",
@@ -402,10 +418,16 @@ class TestARefreshNeverStallsTeardown:
         assert "refresh" in caplog.text and "failed" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_no_live_session_or_no_client_is_a_quiet_no_op(self) -> None:
+    async def test_no_live_session_or_no_client_is_a_quiet_no_op(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.DEBUG, logger="kiro_crew.process_identity")
         await refresh_live_process_tree(SimpleNamespace(_sessions={}), _KEY)
         await refresh_live_process_tree(SimpleNamespace(), _KEY)
         await refresh_live_process_tree(_sessions_holding(None), _KEY)
+        # Quiet: nothing to walk is not a failed or timed-out refresh.
+        logged = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.process_identity"]
+        assert logged == []
 
 
 class TestTheKiroBackendRefreshReachesTheRuntime:
@@ -431,3 +453,91 @@ class TestTheKiroBackendRefreshReachesTheRuntime:
         assert provider._child_pids == {
             5151: ("c", b"sleep")
         }, "the kiro-backend handle does not carry the runtime's refreshed child"
+
+
+class TestTheWindowsRecordWalksTheAttributedTree:
+    """On Windows the client records through the runtime's walk, with every guard.
+
+    The POSIX walk sees no descendant there, so the client recorded nothing and
+    the dead-parent sweep had no ``child:root:<creation time>`` row to end a
+    leftover tree by.
+    """
+
+    @staticmethod
+    async def _refresh(
+        walks: list[list[int]], child_start: str | None = "c1"
+    ) -> tuple[AcpClient, list[tuple[int, str]]]:
+        client = _fake_client(returncode=None)
+        answers = iter(walks)
+        asked: list[tuple[int, str]] = []
+
+        def _attributed(root_pid: int, root_token: str) -> list[int]:
+            asked.append((root_pid, root_token))
+            return next(answers)
+
+        with (
+            patch.object(platform_compat, "IS_WINDOWS", True),
+            patch(
+                "kiro_crew.platform_compat.get_process_start_id",
+                side_effect=lambda pid: "111" if pid == 4242 else child_start,
+            ),
+            patch("kiro_crew.platform_compat.attributed_descendants", side_effect=_attributed),
+            patch("kiro_crew.acp.runtime_process_tree._get_child_pids") as posix_walk,
+        ):
+            await client.refresh_process_tree()
+        posix_walk.assert_not_called()
+        return client, asked
+
+    @pytest.mark.asyncio
+    async def test_a_confirmed_child_is_written_as_a_child_root_creation_time_row(
+        self, _tracking_file: Path
+    ) -> None:
+        client, asked = await self._refresh([[5151], [5151]])
+
+        assert asked == [(4242, "111"), (4242, "111")], "the walk did not start at the root"
+        assert client._child_pids == {5151: ("c1", None)}
+        tracked = (_tracking_file / "kiro_pids.txt").read_text(encoding="utf-8")
+        assert tracked.splitlines() == ["5151:4242:c1"]
+
+    @pytest.mark.asyncio
+    async def test_a_pid_the_second_walk_no_longer_attributes_is_not_recorded(
+        self, _tracking_file: Path
+    ) -> None:
+        client, _asked = await self._refresh([[5151], []])
+
+        assert client._child_pids == {}, "a pid that left the attributed tree was recorded"
+        assert not (_tracking_file / "kiro_pids.txt").exists()
+
+    @pytest.mark.asyncio
+    async def test_a_child_with_no_readable_identity_is_not_recorded(
+        self, _tracking_file: Path
+    ) -> None:
+        client, _asked = await self._refresh([[5151], [5151]], child_start=None)
+
+        assert client._child_pids == {}, "a child with no identity was recorded"
+        assert not (_tracking_file / "kiro_pids.txt").exists()
+
+    @pytest.mark.asyncio
+    async def test_posix_keeps_its_own_walk(self) -> None:
+        client = _fake_client(returncode=None)
+        with (
+            patch.object(platform_compat, "IS_WINDOWS", False),
+            patch("kiro_crew.platform_compat.get_process_start_id", return_value="111"),
+            patch("kiro_crew.platform_compat.attributed_descendants") as attributed,
+            patch("kiro_crew.acp.runtime_process_tree._get_child_pids", return_value=[]) as walk,
+        ):
+            await client.refresh_process_tree()
+        attributed.assert_not_called()
+        walk.assert_called_once_with(4242)
+
+    @pytest.mark.asyncio
+    async def test_the_session_start_snapshot_runs_the_guarded_pass(self) -> None:
+        client = _fake_client(returncode=None)
+        with (
+            patch.object(platform_compat, "IS_WINDOWS", True),
+            patch.object(AcpClient, "refresh_process_tree") as refresh,
+            patch("kiro_crew.acp.runtime_process_tree._get_child_pids") as posix_walk,
+        ):
+            await client._snapshot_process_tree()
+        refresh.assert_awaited_once_with()
+        posix_walk.assert_not_called()

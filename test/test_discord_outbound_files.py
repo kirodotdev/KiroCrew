@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from image_destination_helpers import md_image_dest
 from test_discord import FakeClient
 
 from kiro_crew.discord.client import (
@@ -22,10 +23,13 @@ from kiro_crew.discord.renderer import _UPLOAD_LIMITS, DiscordRenderer
 from kiro_crew.discord.transport import DISCORD_CAPABILITIES, DiscordTransport
 from kiro_crew.messaging import outbound_files as outbound
 from kiro_crew.messaging.display_safety import canonicalize_display
+from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN, github_classic
 
 _PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 _JPEG = b"\xff\xd8\xff" + b"\x11" * 64
-_KEY = "AKIAIOSFODNN7EXAMPLE"
+# A synthetic Slack bot token: no "/" so it can also be a file name, and no "_" or
+# other display markup, so a reassembled form is the token itself.
+_KEY = SAMPLE_SLACK_BOT_TOKEN
 _TEST_UPLOAD_ROOT = ""
 
 
@@ -139,24 +143,24 @@ def _shrink_file_cap(monkeypatch: pytest.MonkeyPatch, cap: int = 64) -> None:
 class TestSealTimeExtraction:
     @pytest.mark.asyncio
     async def test_one_upload_per_sealed_segment_with_bytes_not_path(self, tmp_path: Path) -> None:
-        cli = await _turn(f"    ![literal]({(path := _png(tmp_path))})\n\nHere is the chart.\n\n![Revenue]({path})\n\nDone.")
+        cli = await _turn(f"    ![literal]({(md_image_dest(path := _png(tmp_path)))})\n\nHere is the chart.\n\n![Revenue]({md_image_dest(path)})\n\nDone.")
         assert [verb for verb, _ in cli.uploads] == ["edit"] and len(cli.uploaded_files) == 1 and (sent := cli.uploaded_files[0]).data == path.read_bytes() and (sent.mime, sent.alt) == ("image/png", "Revenue"), f"expected ONE upload per seal: {cli.final_text()!r}"
-        assert (final := cli.final_text()).count(str(path)) == 1 and "![literal]" in final and "![Revenue]" not in final and "Here is the chart." in final and "Done." in final
+        assert (final := cli.final_text()).count(md_image_dest(path, angle_wrapped=True)) == 1 and "![literal]" in final and "![Revenue]" not in final and "Here is the chart." in final and "Done." in final
 
     @pytest.mark.parametrize("arrived", [True, False])
     @pytest.mark.asyncio
     async def test_live_frames_never_show_image_markup(self, tmp_path: Path, arrived: bool) -> None:
         path, (r, cli) = _png(tmp_path), _renderer()
-        await r.on_text_chunk(f"Building it.\n\n![Revenue]({path}" + (")" if arrived else ""))
+        await r.on_text_chunk(f"Building it.\n\n![Revenue]({md_image_dest(path)}" + (")" if arrived else ""))
         await r.on_tool_call("t1", "shell")  # forces a frame past the 1.2s throttle
         await r.on_text_chunk(("" if arrived else ")") + "\n\nDone.")
         await r.on_done()
         live = [t for t, _ in cli.sent] + [t for _, t, _ in cli.edits[:-1]]
-        assert live and all(str(path) not in frame and "![" not in frame for frame in live)
+        assert live and all(md_image_dest(path, angle_wrapped=True) not in frame and "![" not in frame for frame in live)
 
     @pytest.mark.asyncio
     async def test_image_removal_cannot_reassemble_a_credential(self, tmp_path: Path) -> None:
-        bodies = (f"{_KEY[:4]}![x]({(path := _png(tmp_path))}){_KEY[4:]}", f"[{_KEY[:4]}](![x]({path})https://example.com){_KEY[4:]}")
+        bodies = (f"{_KEY[:4]}![x]({(md_image_dest(path := _png(tmp_path)))}){_KEY[4:]}", f"[{_KEY[:4]}](![x]({md_image_dest(path)})https://example.com){_KEY[4:]}")
         for body in bodies:
             cli = await _turn(body)
             assert cli.uploaded_files and all(_KEY not in canonicalize_display(text) for text in _bodies(cli))
@@ -165,7 +169,7 @@ class TestSealTimeExtraction:
     async def test_image_removal_cannot_reassemble_a_mention(self, tmp_path: Path) -> None:
         mention, literal = "<@123456789012345678>", "@dataclass @media @scope/pkg a@b.com"
         for dest in ("/missing.png", str(_png(tmp_path))):
-            bodies = _bodies(cli := await _turn(f"{literal} <@123456789![x]({dest})012345678>"))
+            bodies = _bodies(cli := await _turn(f"{literal} <@123456789![x]({md_image_dest(dest)})012345678>"))
             assert bodies and all(mention not in text for text in bodies) and literal in cli.final_text()
 
     @pytest.mark.asyncio
@@ -180,9 +184,9 @@ class TestSealTimeExtraction:
     @pytest.mark.asyncio
     async def test_each_rotated_segment_uploads_only_its_own_file(self, tmp_path: Path) -> None:
         (first, second), (r, cli) = (_png(tmp_path, "one.png"), _png(tmp_path, "two.png")), _renderer()
-        await r.on_text_chunk(f"First.\n\n![one]({first})\n")
+        await r.on_text_chunk(f"First.\n\n![one]({md_image_dest(first)})\n")
         await r.on_steer_consumed("go on")
-        await r.on_text_chunk(f"Second.\n\n![two]({second})\n")
+        await r.on_text_chunk(f"Second.\n\n![two]({md_image_dest(second)})\n")
         await r.on_done()
         assert (names := [Path(f.path).name for _v, files in cli.uploads for f in files]) == ["one.png", "two.png"] and [len(files) for _v, files in cli.uploads] == [1, 1], f"a file uploaded twice, or leaked segments: {names}"
 
@@ -190,25 +194,25 @@ class TestSealTimeExtraction:
     @pytest.mark.asyncio
     async def test_fence_survives_rotation(self, tmp_path: Path, fence: str, inner: str) -> None:
         (literal, outside), (r, cli) = (_png(tmp_path, "literal.png"), _png(tmp_path, "outside.png")), _renderer()
-        markup = f"![outside]({outside})"
-        body = f"{fence}{'x' * 300 if fence == '~~~' else 'md'}\n" + "x" * (r._limit() + 20) + f"\n{inner}![literal]({literal})\n{fence}\n" + "y" * (r._limit() - len(markup) // 2) + markup + " tail"
+        markup = f"![outside]({md_image_dest(outside)})"
+        body = f"{fence}{'x' * 300 if fence == '~~~' else 'md'}\n" + "x" * (r._limit() + 20) + f"\n{inner}![literal]({md_image_dest(literal)})\n{fence}\n" + "y" * (r._limit() - len(markup) // 2) + markup + " tail"
         await r.on_text_chunk(body)
         await r.on_done()
         assert [Path(file.path).name for file in cli.uploaded_files] == ["outside.png"]
-        assert any(str(literal) in text for text in _bodies(cli))
-        assert all(str(outside) not in t and len(t) <= DISCORD_MAX_TEXT for t in _bodies(cli))
+        assert any(md_image_dest(literal, angle_wrapped=True) in text for text in _bodies(cli))
+        assert all(md_image_dest(outside, angle_wrapped=True) not in t and len(t) <= DISCORD_MAX_TEXT for t in _bodies(cli))
 
     @pytest.mark.asyncio
     async def test_raw_fence_degradation_keeps_literal_image_markup(self, tmp_path: Path) -> None:
         (fence, path), (r, cli) = ("`" * 500, _png(tmp_path)), _renderer()
-        await r.on_text_chunk(f"{fence}\n{'x' * r._limit()}\n![literal]({path})\n{fence}")
+        await r.on_text_chunk(f"{fence}\n{'x' * r._limit()}\n![literal]({md_image_dest(path)})\n{fence}")
         await r.on_done()
-        assert cli.uploaded_files == [] and any(f"![literal]({path})" in text for text in _bodies(cli))
+        assert cli.uploaded_files == [] and any(f"![literal]({md_image_dest(path)})" in text for text in _bodies(cli))
 
     @pytest.mark.asyncio
     async def test_a_failed_edit_falls_through_to_a_send_with_the_same_bytes(self, tmp_path: Path) -> None:
         path, (r, cli) = _png(tmp_path), _renderer()
-        await r.on_text_chunk(f"![Revenue]({path})\n\nThere it is.")
+        await r.on_text_chunk(f"![Revenue]({md_image_dest(path)})\n\nThere it is.")
         cli.edit_ok = False  # live message deleted mid-turn
         await r.on_done()
         assert [verb for verb, _ in cli.uploads] == ["edit", "send"] and len({id(f) for f in cli.uploaded_files}) == 1, "the fallthrough re-read the file instead of reusing bytes"
@@ -224,7 +228,7 @@ class TestSealTimeExtraction:
         _shrink_file_cap(monkeypatch) if big else None
         name = f"{_KEY[:4]}\u200b{_KEY[4:]}.png" if case == "near_cap" else "chart.png"
         path = tmp_path / "nope.png" if case == "sensitive" else _png(tmp_path, name=name, size=4096 if big else 0)
-        markup, body = (m := f"![Revenue]({path})"), (f"```md\n{m}\n```\n" if case == "fenced" else f"Chart:\n\n{m}\n")
+        markup, body = (m := f"![Revenue]({md_image_dest(path)})"), (f"```md\n{m}\n```\n" if case == "fenced" else f"Chart:\n\n{m}\n")
         caps = replace(DISCORD_CAPABILITIES, files_outbound=False) if case == "no_capability" else None
         root = str(tmp_path / "approved") if case == "sensitive" else str(tmp_path)
         prefix = "y" * 1700 + f"\n\n{_KEY[:4]}**{_KEY[4:]}**\n\n" if case == "near_cap" else ""
@@ -236,14 +240,14 @@ class TestSealTimeExtraction:
         assert cli.uploads == [] and "![Revenue](" in final and (case == "near_cap" or markup in final), "a refused file must retain its markup and never reach the wire"
         reason = {"sensitive": "sensitive", "oversize": "over_file_bytes", "near_cap": "over_file_bytes"}.get(case)
         assert [event["error"] for event in events] == ([reason] if reason else [])
-        assert all(event["outcome"] == "denied" and str(path) not in str(event) for event in events)
+        assert all(event["outcome"] == "denied" and md_image_dest(path, angle_wrapped=True) not in str(event) for event in events)
         assert case != "oversize" or "per-file limit" in final, "the refusal must be stated"
         assert case != "near_cap" or (_KEY not in canonicalize_display(final) and len(final) <= DISCORD_CAPABILITIES.max_message_chars)
 
     @pytest.mark.asyncio
     async def test_image_only_reply_sends_file_without_raw_markup(self, tmp_path: Path) -> None:
-        cli = await _turn(f"![Revenue]({_png(tmp_path)})")
-        assert len(cli.uploaded_files) == 1 and all(str(tmp_path / "chart.png") not in body and "![Revenue]" not in body for body in _bodies(cli))
+        cli = await _turn(f"![Revenue]({md_image_dest(_png(tmp_path))})")
+        assert len(cli.uploaded_files) == 1 and all(md_image_dest(tmp_path / "chart.png", angle_wrapped=True) not in body and "![Revenue]" not in body for body in _bodies(cli))
 
     @pytest.mark.parametrize("mode", ["fail_uploads", "raise_uploads"])
     @pytest.mark.asyncio
@@ -251,16 +255,16 @@ class TestSealTimeExtraction:
         for hidden in (False, True):
             path, (r, cli) = _png(tmp_path), _renderer()
             cli.edit_ok, _ = False, setattr(cli, mode, True)
-            await r.on_text_chunk((f"{_KEY[:4]}**{_KEY[4:]}**\n" if hidden else "Here it is.\n\n") + f"![Revenue]({path})")
+            await r.on_text_chunk((f"{_KEY[:4]}**{_KEY[4:]}**\n" if hidden else "Here it is.\n\n") + f"![Revenue]({md_image_dest(path)})")
             await r.on_done()
             assert cli.uploads, "the upload was never attempted"
             assert (recovered := [t for t, _ in cli.sent]) and all(_KEY not in canonicalize_display(t) for t in recovered)
-            assert hidden or any(f"![Revenue]({path})" in t for t in recovered), f"markup was not restored: {recovered!r}"
+            assert hidden or any(f"![Revenue]({md_image_dest(path)})" in t for t in recovered), f"markup was not restored: {recovered!r}"
 
     @pytest.mark.asyncio
     async def test_the_recovery_post_keeps_every_authored_character(self, tmp_path: Path) -> None:
         path, (r, cli) = _png(tmp_path), _renderer()
-        r._buf, cli.edit_ok, cli.fail_uploads = [body := "```\n" + "z" * (r._limit() - len(markup := f"![Revenue]({path})") - 14) + "\n```\n\nTAIL_MARKER " + markup], False, True
+        r._buf, cli.edit_ok, cli.fail_uploads = [body := "```\n" + "z" * (r._limit() - len(markup := f"![Revenue]({md_image_dest(path)})") - 14) + "\n```\n\nTAIL_MARKER " + markup], False, True
         assert r._limit() < len(body) <= DISCORD_MAX_TEXT, "premise: over _limit(), under the cap"
         await r._seal_current()
         assert (landed := "".join(t for t, _ in cli.sent)) and "TAIL_MARKER" in landed and markup in landed and all(len(t) <= DISCORD_MAX_TEXT for t, _ in cli.sent), f"authored content lost: {landed[-120:]!r}"
@@ -271,7 +275,9 @@ class TestSealTimeExtraction:
         r, _ = _renderer()
         r._buf, components = ["A" * (DISCORD_MAX_TEXT * 2 + 1)], [{"type": 1}]
         r._land_sealed = land = AsyncMock(side_effect=[True, False, True])  # type: ignore[method-assign]
-        await r._seal_current(components=components, extract_uploads=False)
+        landed = await r._seal_current(components=components, extract_uploads=False)
+        # One chunk never reached the reader, so the seal must not report delivery.
+        assert landed is False
         assert land.await_count == 3 and land.await_args_list[-1].args[2] is components
 
 
@@ -350,11 +356,15 @@ class TestRestrictedGate:
 
 
 class TestDescriptionRedaction:
-    @pytest.mark.parametrize("streamed", [f"key AKIA\\{_KEY[4:]} here", f"https://x.example.com/u?k=AKIA\\{_KEY[4:]}", f"{_KEY[:4]}\u200b{_KEY[4:]}"])
+    @pytest.mark.parametrize("streamed", [f"key {_KEY[:4]}\\{_KEY[4:]} here", f"https://x.example.com/u?k={_KEY[:4]}\\{_KEY[4:]}", f"{_KEY[:4]}\u200b{_KEY[4:]}"])
     def test_a_display_reassembled_credential_is_redacted(self, streamed: str) -> None:
         from kiro_crew.messaging.outbound_files import unescape_md
         from kiro_crew.security import redact_credentials
-        assert redact_credentials(streamed)[0] == streamed
+
+        # The byte-level pass reads through an invisible character, so that row is
+        # caught there already; the other rows only the display form rejoins.
+        first = redact_credentials(streamed)[0]
+        assert first == streamed or ("\u200b" in streamed and "[REDACTED" in first)
         alt = unescape_md(streamed)
         assert _KEY in canonicalize_display(alt)
         assert _KEY not in canonicalize_display(_description(alt))
@@ -375,7 +385,7 @@ class TestRotationNeverBisectsMarkup:
     async def test_a_reference_straddling_the_cut_is_held_for_the_semantic_seal(self, tmp_path: Path, stage: str) -> None:
         r, cli = _renderer()
         limit, png = r._limit(), _png(tmp_path)
-        markup = {"closed": f"![Revenue]({png})", "dest_open": f"![Revenue]({png}", "label_open": "![Reve", "open_before_closed": f"![Outer]({png} ![Inner]({png})"}[stage]
+        markup = {"closed": f"![Revenue]({md_image_dest(png)})", "dest_open": f"![Revenue]({md_image_dest(png)}", "label_open": "![Reve", "open_before_closed": f"![Outer]({md_image_dest(png)} ![Inner]({md_image_dest(png)})"}[stage]
         r._buf = ["x" * (limit - len(markup) // 2) + markup + " tail"]
         await r._rotate_on_length()
         assert markup in "".join(r._buf)
@@ -385,12 +395,12 @@ class TestRotationNeverBisectsMarkup:
     async def test_the_image_is_delivered_intact_across_a_rotation(self, tmp_path: Path) -> None:
         path = _png(tmp_path)
         r, _ = _renderer()
-        markup = f"![Revenue]({path})"
+        markup = f"![Revenue]({md_image_dest(path)})"
         cli = await _turn("x" * (r._limit() - len(markup) // 2) + markup + " and then some tail text.")
         assert cli.uploads and len(cli.uploaded_files) == 1
         assert cli.uploaded_files[0].data == path.read_bytes()
         for body in _bodies(cli):
-            assert "![Revenue]" not in body and str(path) not in body and "](" not in body
+            assert "![Revenue]" not in body and md_image_dest(path, angle_wrapped=True) not in body and "](" not in body
 
     @pytest.mark.asyncio
     async def test_a_reference_wider_than_the_streaming_limit_stays_whole(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -403,7 +413,7 @@ class TestRotationNeverBisectsMarkup:
         assert cli.sent == []
 
     def test_inline_code_is_literal_across_shared_scans(self, tmp_path: Path) -> None:
-        inline = "~~~\n`\n~~~\n``example\n" + ("x" * 80 + "\n") * 25 + f"`![a]({_png(tmp_path)})` and ![b]({_png(tmp_path)})\n``"
+        inline = "~~~\n`\n~~~\n``example\n" + ("x" * 80 + "\n") * 25 + f"`![a]({md_image_dest(_png(tmp_path))})` and ![b]({md_image_dest(_png(tmp_path))})\n``"
         assert not (result := outbound.extract_local_refs(inline)).files and result.rewritten_text == inline and not asyncio.run(_turn(inline)).uploaded_files and not asyncio.run(_turn((inline[: inline.index("`![a]")], inline[inline.index("`![a]"):]))).uploaded_files and outbound.hide_local_refs(inline) == inline and outbound.open_ref_start(inline) is None and outbound.protected_ref_spans(inline) == []
 
 
@@ -423,7 +433,7 @@ class TestMultipartWire:
     def test_the_form_carries_bytes_and_never_reopens_the_path(self) -> None:
         assert _fields({"content": ""}, [_file("/nonexistent/dir/chart.png")])[1][2] == _PNG
 
-    @pytest.mark.parametrize("raw,mime,expected", [("/tmp/chart.png", "image/jpeg", "chart.jpg"), ("/tmp/deep/dir/shot.png", "image/png", "shot.png"), ('/tmp/no"quotes.png', "image/png", None), ("/tmp/no\nnewline.png", "image/png", None), ("/tmp/../../etc/passwd.png", "image/png", None), ("/tmp/.hidden.png", "image/png", None), ("/tmp/ghp:" + "a" * 36 + ".png", "image/png", "image_0.png")])
+    @pytest.mark.parametrize("raw,mime,expected", [("/tmp/chart.png", "image/jpeg", "chart.jpg"), ("/tmp/deep/dir/shot.png", "image/png", "shot.png"), ('/tmp/no"quotes.png', "image/png", None), ("/tmp/no\nnewline.png", "image/png", None), ("/tmp/../../etc/passwd.png", "image/png", None), ("/tmp/.hidden.png", "image/png", None), ("/tmp/" + github_classic(seed=126) + ".png", "image/png", "image_0.png")])
     def test_the_upload_filename_is_derived_not_trusted(self, raw: str, mime: str, expected: str | None) -> None:
         name = upload_filename(_file(raw, mime=mime), 0)
         if expected is not None:
@@ -468,16 +478,12 @@ class TestMultipartWire:
 class TestDocumentVerb:
     """The name-preserving document send.
 
-    Separate from ``send_message_with_files`` on purpose: that path's sanitizer
-    is aimed at LLM-authored reference paths and maps every non-raster mime to
-    ``.bin``, so it would deliver ``report.pdf`` as ``report.bin``. These tests
-    pin BOTH halves — the admitted name survives here, and the extraction path's
-    derivation is untouched.
+    ``send_message_with_files`` maps every non-raster mime to ``.bin`` (it sanitizes
+    LLM-authored paths), so ``report.pdf`` would arrive as ``report.bin``.
     """
 
     def test_the_extraction_path_still_derives_the_name(self) -> None:
-        # The guarantee `upload_filename` makes to its existing callers: an
-        # untrusted path, a non-raster mime, `.bin`. Unchanged by this verb.
+        # `upload_filename`: an untrusted path with a non-raster mime becomes `.bin`.
         assert upload_filename(_doc(), 0) == "report.bin"
         fields = _fields({"content": ""}, [_doc()])
         assert json.loads(fields[0][2])["attachments"][0]["filename"] == "report.bin"
@@ -542,43 +548,40 @@ async def _noop_sleep(_seconds: float) -> None:
 class TestDisplayRedactionIsAFloor:
     """Display-form redaction runs on every send, not only the upload path.
 
-    ``TurnDriver`` redacts the LITERAL form of every chunk upstream. The display
-    pass exists for the credential that is invisible until Discord renders the
-    markdown away, so gating it on the upload path left a restricted session, an
-    unset upload root, and every length rotation sending model text that only the
-    literal-form redactor had seen.
+    ``TurnDriver`` redacts only the LITERAL form upstream; the display pass catches a
+    credential that appears once Discord renders the markdown away.
     """
 
     #: A credential split by Markdown that Discord strips when it renders. The
     #: literal bytes carry ``**``, so a literal-form scan does not match; the
     #: rendered form is one contiguous key.
-    SPLIT_SECRET = "AKIA**IOSFODNN7**EXAMPLE"
+    SPLIT_SECRET = f"{_KEY[:4]}**{_KEY[4:13]}**{_KEY[13:]}"
+    SPLIT_MIDDLE = _KEY[4:13]
 
     @pytest.mark.asyncio
     async def test_a_restricted_session_still_gets_the_display_pass(self) -> None:
         cli = await _turn(f"here it is {self.SPLIT_SECRET}", uploads_allowed=False)
         body = cli.final_text()
-        assert "IOSFODNN7" not in body, body
+        assert self.SPLIT_MIDDLE not in body, body
 
     @pytest.mark.asyncio
     async def test_no_upload_root_still_gets_the_display_pass(self) -> None:
         cli = await _turn(f"here it is {self.SPLIT_SECRET}", upload_root="")
-        assert "IOSFODNN7" not in cli.final_text()
+        assert self.SPLIT_MIDDLE not in cli.final_text()
 
     @pytest.mark.asyncio
     async def test_a_channel_without_files_outbound_still_gets_the_display_pass(self) -> None:
         caps = replace(DISCORD_CAPABILITIES, files_outbound=False)
         cli = await _turn(f"here it is {self.SPLIT_SECRET}", capabilities=caps)
-        assert "IOSFODNN7" not in cli.final_text()
+        assert self.SPLIT_MIDDLE not in cli.final_text()
 
     @pytest.mark.asyncio
     async def test_a_length_rotated_segment_still_gets_the_display_pass(self) -> None:
-        """Length seals pass ``extract_uploads=False``, which was the widest of
-        the ungated routes: it is reached on any reply long enough to rotate."""
+        """A length seal passes ``extract_uploads=False``; any long reply reaches it."""
         r, cli = _renderer()
         await r.on_text_chunk("y" * (r._limit() + 50) + f"\n\n{self.SPLIT_SECRET}\n")
         await r.on_done()
-        assert all("IOSFODNN7" not in text for text in _bodies(cli))
+        assert all(self.SPLIT_MIDDLE not in text for text in _bodies(cli))
 
     @pytest.mark.asyncio
     async def test_mentions_are_defanged_on_an_ungated_send_too(self) -> None:
@@ -591,12 +594,8 @@ class TestDisplayRedactionIsAFloor:
 class TestDeliveryAccountingCountsEverySink:
     """`delivery_failed` answers "the user saw NOTHING", so every sink must report.
 
-    The dispatcher records a turn's outcome from what the provider produced, which
-    says nothing about whether anything arrived; `delivery_failed` is the
-    observable that separates them, and a cron turn acts on it (it re-alerts over
-    Slack and refuses to advance its dedup hash). So a sink that delivers without
-    reporting turns a success into a duplicate alert, and a sink that fails
-    without reporting turns a silent turn into a recorded success.
+    A cron turn acts on it (re-alerts over Slack, holds its dedup hash), so an
+    unreported delivery becomes a duplicate alert and an unreported failure a success.
     """
 
     @pytest.mark.asyncio
@@ -604,7 +603,7 @@ class TestDeliveryAccountingCountsEverySink:
         """The upload failed and the seal with it, but the recovery post arrived."""
         path, (r, cli) = _png(tmp_path), _renderer()
         cli.edit_ok, cli.fail_uploads = False, True
-        await r.on_text_chunk(f"Here it is.\n\n![Revenue]({path})")
+        await r.on_text_chunk(f"Here it is.\n\n![Revenue]({md_image_dest(path)})")
         await r.on_done()
         assert cli.uploads, "premise: the upload was attempted"
         assert [t for t, _ in cli.sent], "premise: the recovery post went out"
@@ -614,7 +613,7 @@ class TestDeliveryAccountingCountsEverySink:
     async def test_a_recovery_that_also_fails_is_a_failed_delivery(self, tmp_path: Path) -> None:
         path, (r, cli) = _png(tmp_path), _renderer()
         cli.edit_ok, cli.fail_uploads, cli.fail_sends = False, True, True
-        await r.on_text_chunk(f"Here it is.\n\n![Revenue]({path})")
+        await r.on_text_chunk(f"Here it is.\n\n![Revenue]({md_image_dest(path)})")
         await r.on_done()
         assert r.delivery_failed is True
 

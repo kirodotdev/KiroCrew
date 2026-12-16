@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
-from kiro_crew.kiro_cli import resolve_kiro_cli
+from kiro_crew.kiro_cli import pin_kiro_cli, resolve_kiro_cli
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 logger = logging.getLogger(__name__)
@@ -73,11 +73,19 @@ _CONTROL_OR_SHELL_RE = re.compile(r"[\x00-\x1f\x7f\s\"'`\$\\;&|<>(){}\[\]*?!~#]"
 
 
 class LoginTargetError(ValueError):
-    """The supplied identity target is not one ``kiro-cli login`` can act on."""
+    """The supplied identity target is not one ``kiro-cli login`` can act on.
+
+    ``reason`` names the start-URL rule a refusal broke, so the dashboard can say
+    it in the user's language; a refusal that names no rule leaves it empty.
+    """
+
+    def __init__(self, message: str, *, reason: str = "") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 def normalize_start_url(raw: str) -> str:
-    """Return the canonical ``https://<host>/<path>`` form of a start URL, or raise.
+    """Return the canonical ``https://<host><path>`` form of a start URL, or raise.
 
     Refuses what is UNSAFE, not what is unfamiliar. HTTPS on the default port
     only; no userinfo, query or fragment; a syntactically valid DNS hostname;
@@ -94,7 +102,9 @@ def normalize_start_url(raw: str) -> str:
     if not value:
         raise LoginTargetError("start URL is required for an Identity Center sign-in")
     if _CONTROL_OR_SHELL_RE.search(value):
-        raise LoginTargetError("start URL contains characters that are not allowed")
+        raise LoginTargetError(
+            "the URL contains a space or a symbol that is not allowed", reason="characters"
+        )
     if "://" not in value:
         value = "https://" + value
     # urlsplit and its .port accessor raise bare ValueError on malformed input
@@ -104,19 +114,31 @@ def normalize_start_url(raw: str) -> str:
         parts = urlsplit(value)
         port = parts.port
     except ValueError as exc:
-        raise LoginTargetError("start URL is not a valid URL") from exc
+        raise LoginTargetError("that does not look like a web address", reason="not_a_url") from exc
     if parts.scheme != "https":
-        raise LoginTargetError("start URL must use https")
+        raise LoginTargetError("the URL must begin with https://", reason="not_https")
     if parts.username is not None or parts.password is not None:
-        raise LoginTargetError("start URL must not carry credentials")
+        raise LoginTargetError(
+            "the URL must not include a user name or password", reason="credentials"
+        )
     if port is not None:
-        raise LoginTargetError("start URL must use the default https port")
+        raise LoginTargetError(
+            "the URL must not include a port number (a colon and digits after the site name)",
+            reason="port",
+        )
     if parts.query or parts.fragment:
-        raise LoginTargetError("start URL must not carry a query or fragment")
+        raise LoginTargetError("the URL must not include anything after a ? or #")
     host = (parts.hostname or "").lower()
     if not _HOSTNAME_RE.fullmatch(host):
-        raise LoginTargetError("start URL host must be a valid DNS hostname")
-    path = parts.path.rstrip("/") or "/start"
+        raise LoginTargetError("that does not look like a web address", reason="hostname")
+    # SSO-OIDC takes a classic ``<org>.awsapps.com`` portal only with ``/start``
+    # and an instance-named one (``ssoins-<id>.<region>.portal.amazonaws.com``,
+    # ``ssoins-<id>.portal.<region>.app.aws``) only with no path. So a missing
+    # path becomes ``/start`` on a classic ``.awsapps.com`` or China-partition
+    # ``.awsapps.cn`` host alone, and a typed path is kept.
+    path = parts.path.rstrip("/") or (
+        "/start" if host.endswith((".awsapps.com", ".awsapps.cn")) else ""
+    )
     return f"https://{host}{path}"
 
 
@@ -198,31 +220,32 @@ class KiroLoginTarget:
 
     def login_kwargs(self) -> dict[str, str]:
         """The keyword arguments ``cloud.login`` takes for this target."""
-        return {
-            "identity_provider": self.start_url,
-            "license_": self.license,
-            "idp_region": self.region,
-        }
+        return {"identity_provider": self.start_url, "idp_region": self.region}
 
     def describe(self) -> str:
         if self.is_identity_center:
             return f"IAM Identity Center ({self.start_url}, {self.region})"
         return "Builder ID"
 
+    def login_command(self) -> str:
+        """The ``cloud login`` command for this target: Identity Center flags when pinned."""
+        login_cmd = "kirocrew cloud login"
+        if self.is_identity_center:
+            login_cmd += (
+                f" --identity-provider {self.start_url} --license pro --idp-region {self.region}"
+            )
+        return login_cmd
+
     def recovery_command(self) -> str:
-        """The shell line that signs the wrong session out and the right one in.
+        """The two commands that sign the wrong session out and the right one in.
 
         kiro-cli ignores a login over a live session, so switching identity is
         always logout-then-login. The login half names this target: the
         Identity Center flags for a pinned target, the bare command for the
         Builder ID default.
         """
-        login_cmd = "kirocrew cloud login"
-        if self.is_identity_center:
-            login_cmd += (
-                f" --identity-provider {self.start_url} --license pro --idp-region {self.region}"
-            )
-        return f"kirocrew cloud logout && {login_cmd}"
+        # Two commands, not an `&&` chain: Windows PowerShell 5.1 cannot parse `&&`.
+        return f"`kirocrew cloud logout`, then `{self.login_command()}`"
 
 
 # ── whoami parsing (shared with the dashboard's credit readout) ─────────────
@@ -295,6 +318,74 @@ def target_from_whoami(identity: Mapping[str, Any], *, region: str = "") -> Kiro
         return None
 
 
+def _local_vault_owns_sign_in() -> bool:
+    """Whether THIS machine runs the KAS bundle route (:func:`auth.whoami.vault_owns_sign_in`)."""
+    from kiro_crew.auth.whoami import vault_owns_sign_in
+
+    return vault_owns_sign_in()
+
+
+def local_vault_identity() -> dict[str, str] | None:
+    """The identity Crew's own vault on THIS machine is signed in as.
+
+    Same three answers as the kiro-cli reading: the parsed identity when the vault
+    holds a usable sign-in, ``{}`` when it is proven to hold none (nothing to
+    inherit), and ``None`` when the vault could not be read, or holds an entry that
+    could not be read -- an identity of unknown kind, never Builder ID. The document is the one
+    ``kirocrew kas whoami --format json`` prints
+    (:func:`kiro_crew.auth.whoami.whoami_document`) and it is read through
+    :func:`parse_whoami_output`, so the local and the remote reading share one
+    vocabulary and one parser. ``kiro_crew.auth`` is imported here, at call time:
+    it brings the ``cryptography`` wheel, which is not a price every ``kirocrew
+    cloud`` verb should pay.
+    """
+    from kiro_crew.auth.bridge import default_token_store
+    from kiro_crew.auth.whoami import whoami_document
+
+    try:
+        store = default_token_store()
+        token = store.resolve()
+        if token is None:
+            # `resolve` reports a vault it cannot read or decrypt as empty. Only a
+            # vault PROVEN to hold no entry is "nothing to inherit"; an entry that
+            # would not read is an unknown identity, which the caller must not
+            # resolve to Builder ID (the same rule as a kiro-cli whoami that failed).
+            return {} if store.holds_no_identity() else None
+    except Exception:  # noqa: BLE001 - discovery is best-effort
+        logger.debug("local vault could not be read", exc_info=True)
+        return None
+    if not token.is_usable():
+        return {}
+    return parse_whoami_output(json.dumps(whoami_document(token)))
+
+
+def lapsed_local_vault_sign_in() -> str:
+    """Why :func:`local_vault_identity` found nothing to inherit, when its entry has lapsed.
+
+    An Identity Center entry (the one kind a launch inherits) whose token has expired with
+    nothing to renew it reads as nothing to inherit, and only a log record said why. ``""`` for any
+    other answer. Reads the entry map first (no decrypt), the route only when an entry is
+    stored, and the entry itself only on the vault's own route.
+    """
+    from kiro_crew.auth.bridge import default_token_store
+    from kiro_crew.lts_sign_in import sign_in_hint
+
+    try:
+        store = default_token_store()
+        if store.holds_no_identity() or not _local_vault_owns_sign_in():
+            return ""
+        token = store.resolve()
+        if token is None or token.identity != "identity_center" or token.is_usable():
+            return ""
+        hint = sign_in_hint()
+    except Exception:  # noqa: BLE001 - discovery is best-effort, and so is its reason
+        return ""
+    return (
+        "Kiro Crew's own sign-in on this computer has expired and cannot be renewed, so the "
+        f"crew does not inherit it; sign in again with {hint} to inherit it"
+    )
+
+
 def discover_local_identity(
     kiro_bin: str | None = None, *, timeout: float = 15.0
 ) -> dict[str, str] | None:
@@ -312,8 +403,16 @@ def discover_local_identity(
     Used by the CLI launch paths to inherit the launching machine's identity.
     The dashboard has its own async, sandbox-tiered fetch; this one is the
     plain synchronous form for ``kirocrew setup`` / ``kirocrew cloud launch``.
+
+    On the KAS bundle route (``agent.acp_backend == "kas"`` with
+    ``agent.kas_bundle`` on) this machine's Kiro sign-in is Crew's own vault, not
+    kiro-cli's store -- the route installs no kiro-cli -- so the answer comes from
+    :func:`local_vault_identity`, rendered in the same ``whoami`` document shape
+    and read through the same parser, with the same three answers.
     """
     if kiro_bin is None:
+        if _local_vault_owns_sign_in():
+            return local_vault_identity()
         try:
             kiro_bin = resolve_kiro_cli()
         except Exception:  # noqa: BLE001 - discovery is best-effort
@@ -338,6 +437,66 @@ def discover_local_identity(
         # broken local session, a CLI fault. Nothing is known about the
         # identity, so this is the unknown answer, not "no sign-in to inherit".
         logger.debug("local whoami exited %s without an identity", proc.returncode)
+        return None
+    return identity
+
+
+def whoami_governance() -> bool | None:
+    """Can an admin MCP registry govern the sign-in ``whoami`` reports?
+
+    ``True`` for Identity Center or an API key, ``False`` for Builder ID, a
+    social sign-in or no sign-in at all, and ``None`` when nothing is known
+    (whoami would not run or answer, or named a type this code does not know).
+    Only the account type is read, never a credential.
+    """
+    identity = discover_local_identity()
+    if identity is None:
+        return None
+    account_type = str(identity.get("account_type") or "")
+    if account_type in (ACCOUNT_TYPE_IDENTITY_CENTER, ACCOUNT_TYPE_API_KEY):
+        return True
+    if not account_type or is_personal_account_type(account_type):
+        return False
+    return None
+
+
+def whoami_names_personal_account() -> bool:
+    """True only when ``whoami`` names a Builder ID or social account type.
+
+    Stricter than :func:`whoami_governance`: an answer with no account type (no
+    sign-in, or output this code could not parse) is not proof of a personal
+    account, so a caller that drops a registry marker on this answer keeps it.
+
+    Asks the PINNED kiro-cli (:func:`~kiro_crew.kiro_cli.pin_kiro_cli`) and only
+    it. The caller is unattended, so a binary found on an inherited ``PATH`` an
+    agent can write to is never run; naming the binary also skips the KAS vault
+    branch of :func:`discover_local_identity`, whose sign-in is not the one
+    kiro-cli applies a registry to. The pinned install's own directory can be
+    agent-writable too, so ``whoami`` runs inside the sandbox
+    (``kiro_cli._sandboxed_probe``), as the dashboard's identity fetch runs it.
+    No pinned kiro-cli, or a ``whoami`` that could not run, answers ``False``.
+    """
+    pinned, _unpinned = pin_kiro_cli()
+    if not pinned:
+        return False
+    identity = _sandboxed_whoami(pinned)
+    account_type = str((identity or {}).get("account_type") or "")
+    return bool(account_type) and is_personal_account_type(account_type)
+
+
+def _sandboxed_whoami(kiro_bin: str) -> dict[str, str] | None:
+    """:func:`discover_local_identity`'s answer for *kiro_bin*, with ``whoami`` sandboxed.
+
+    The parsed identity, or ``None`` when nothing is known (the probe could not run,
+    timed out, or exited nonzero without printing an identity).
+    """
+    from kiro_crew.kiro_cli import _probe_ran, _sandboxed_probe  # noqa: PLC0415
+
+    result = _sandboxed_probe(kiro_bin, ["whoami", "--format", "json"], 15.0)
+    if result is None or not _probe_ran(result):
+        return None
+    identity = parse_whoami_output(result.output)
+    if result.returncode != 0 and not identity:
         return None
     return identity
 

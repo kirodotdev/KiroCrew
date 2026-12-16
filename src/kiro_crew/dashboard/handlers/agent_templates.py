@@ -8,19 +8,22 @@ the other half -- managing the shared templates themselves:
 * ``GET /api/agents/templates`` -- every installed global template with the two
   things a management page needs beside the spec's own fields: whether it can be
   edited here (``read_only`` names why not), and what still points at it
-  (``used_by``: crews, the default agent, schedules, chat folders, webhooks,
-  private copies).
+  (``used_by``: crews, the default agent, the conductor-mode agent, schedules,
+  chat folders, webhooks, private copies). Beside it, ``unlisted`` names each spec file the roster
+  cannot show although it still takes its name (``agent_templates_unlisted``).
 * ``POST /api/agents/templates`` -- create a template, blank or as a copy of an
   installed one. Nothing is enrolled as a crewmate.
-* ``DELETE /api/agents/detail/{name}`` -- delete a template the user owns, refused
-  while anything still references it (``409 template_referenced`` lists what).
+* ``DELETE /api/agents/detail/{name}`` -- delete a template the user owns, or a
+  spec file that does not read by its exact stem, refused while anything still
+  references it (``409 template_referenced`` lists what).
 
 What is NOT editable here, and why each is a rule rather than a gap:
 
 * a **package** template (``<Package>-<name>.json``): the package rewrites the
   file on its next install, so an edit would be silently reverted -- duplicate
   it to own a copy;
-* a **runtime** template (``kirocrew*.json`` in ``OWNED_KIRO_AGENT_FILES``): the
+* a **runtime** template (``kirocrew*.json`` in ``OWNED_KIRO_AGENT_FILES``, or a
+  spec Kiro Crew generates for its own use, ``is_internal_agent_spec``): the
   runtime refreshes these; the same reversal applies;
 * a **markdown** spec: one hand-authored document that a JSON round-trip would
   lose fields from (the detail PATCH already refuses it);
@@ -30,10 +33,11 @@ What is NOT editable here, and why each is a rule rather than a gap:
 What the reference guard counts, and the one holder it deliberately does not:
 
 * it counts every CONFIGURATION that names a template -- a crew binding, the
-  default agent, a schedule's ``agent_id``, a chat folder's ``default_agent``, a
-  webhook token's ``agent``, a private copy's ``forked_from`` -- because each
-  silently redirects FUTURE work (a new session, the next cron fire, the next
-  webhook call) onto whatever the missing name falls back to;
+  default agent, the conductor-mode agent (``agent.crew_mode_agent``), a
+  schedule's ``agent_id``, a chat folder's ``default_agent``, a webhook token's
+  ``agent``, a private copy's ``forked_from`` -- because each silently
+  redirects FUTURE work (a new session, the next cron fire, the next webhook
+  call) onto whatever the missing name falls back to;
 * it does NOT count an open chat slot that picked the template (``agent_kind:
   "template"``). A slot is a conversation the user has on screen, not a
   configuration that outlives it: its header names the template, and a delete
@@ -47,15 +51,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
+import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from aiohttp import web
 
 from kiro_crew import agent_state
+from kiro_crew.acp_backends import ACP_BACKENDS_MARKDOWN_AGENT_SPECS
 from kiro_crew.agent import agents_spec_lock, kiro_agents_dir_path
 from kiro_crew.agent_capabilities import CapabilityError, require_unmanaged_template
 from kiro_crew.agent_discovery import (
@@ -63,6 +70,7 @@ from kiro_crew.agent_discovery import (
     _global_agent_info,
     _read_agent_spec,
     clear_list_agents_cache,
+    is_internal_agent_spec,
     iter_agent_spec_files,
     list_agents,
 )
@@ -77,13 +85,26 @@ from kiro_crew.config.loader import (
     update_config_locked,
 )
 from kiro_crew.config.paths import config_dir
+from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, crewmate_pin_for
 from kiro_crew.cron import (
     CronStoreBusy,
     CronStoreUnreadable,
     cron_store_lock,
     dispatched_agents_from_disk,
 )
+from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.chat_utils import drained_to_thread
+from kiro_crew.dashboard.handlers.agent_templates_unlisted import (
+    UNLISTED_UNREADABLE,
+    holds_once_retired,
+    listed_refusal_text,
+    pinned_here,
+    spec_row,
+    unlisted_refusal_text,
+    unlisted_spec_files,
+    unreadable_spec_at,
+)
+from kiro_crew.dashboard.side_readonly_spec import _home_relative, is_readonly_spec_description
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.sel import sel
@@ -104,10 +125,16 @@ MAX_TEMPLATE_TOOLS = 200
 #: tens of characters; the cap keeps the list's total size bounded by count.
 MAX_TEMPLATE_TOOL_CHARS = 256
 
-#: ``(folder_id, folder_name, default_agent)`` for one chat folder, read from
-#: the folder store on the loop (the roster snapshots it; the delete guard
-#: holds the store lock while it checks, see ``api_agent_template_delete``).
-FolderPin = tuple[str, str, str]
+
+class FolderPin(NamedTuple):
+    """One chat folder's agent pin, read from the folder store on the loop (the
+    roster snapshots it; the delete guard holds the store lock while it checks,
+    see ``api_agent_template_delete``)."""
+
+    folder_id: str
+    folder_name: str
+    default_agent: str
+
 
 #: The spec keys the templates tab may write through the detail PATCH, beyond the
 #: ``model`` and ``skills`` the crew pane already writes. ``resources`` and
@@ -117,6 +144,10 @@ FolderPin = tuple[str, str, str]
 #: one ``mcpServers`` write a tools edit makes is the declaration of a Crew
 #: control-plane server the new ``tools`` grants (``control_plane_declarations``).
 TEMPLATE_DEFINITION_KEYS = frozenset({"description", "prompt", "tools", "allowedTools"})
+#: The spec keys the detail PATCH refuses outright (``400
+#: definition_key_read_only``) rather than ignores, for the reasons above: the
+#: tab shows them read-only, and a 200 that dropped them would read as a save.
+TEMPLATE_READ_ONLY_KEYS = frozenset({"mcpServers", "resources"})
 
 _READ_ONLY_PACKAGE = "package"
 _READ_ONLY_RUNTIME = "runtime"
@@ -133,6 +164,8 @@ def template_read_only_reason(info: AgentInfo) -> str | None:
     if info.source == "package":
         return _READ_ONLY_PACKAGE
     if info.kirocrew_owned or info.filename in OWNED_KIRO_AGENT_FILES:
+        return _READ_ONLY_RUNTIME
+    if is_internal_agent_spec(info):  # a side turn's ``<agent>--readonly``, regenerated
         return _READ_ONLY_RUNTIME
     if is_markdown_spec(info.filename):
         return _READ_ONLY_MARKDOWN
@@ -183,7 +216,7 @@ def template_references(
     """Everything that still resolves one of *aliases* (a template's name and stem).
 
     Each row is ``{"kind", "id", "label"}``, ``kind`` one of ``crew``, ``default``,
-    ``schedule``, ``folder``, ``webhook``, ``private_copy``. The list doubles as
+    ``conductor``, ``schedule``, ``folder``, ``webhook``, ``private_copy``. The list doubles as
     the delete guard's evidence and the roster's ``used_by``. A chat folder
     counts because its ``default_agent`` is what every new session filed there
     starts on; a template deleted underneath it would fall through to the
@@ -200,6 +233,12 @@ def template_references(
     # matching the alias here would call a same-named template "the default".
     if cfg.agent.default_agent in aliases:
         refs.append({"kind": "default", "id": "default", "label": "default agent"})
+    # ``agent.crew_mode_agent`` is the template every chat switches to when
+    # conductor mode is turned on. The crew-mode migration checks that name
+    # only when the setting changes, so nothing would notice the template
+    # going away underneath it.
+    if cfg.agent.crew_mode_agent.strip() in aliases:
+        refs.append({"kind": "conductor", "id": "crew_mode_agent", "label": "conductor mode"})
     seen_jobs: set[str] = set()
     for job_id, job_name, agent_id in crons:
         # One row per job, however many of its sequence entries name the template.
@@ -223,7 +262,11 @@ def template_references(
 def _folder_pins_of(folders: list[dict[str, Any]]) -> list[FolderPin]:
     """The agent pins among *folders* (the store's committed list)."""
     return [
-        (str(f.get("id", "")), str(f.get("name", "")), str(f.get("default_agent") or ""))
+        FolderPin(
+            folder_id=str(f.get("id", "")),
+            folder_name=str(f.get("name", "")),
+            default_agent=str(f.get("default_agent") or ""),
+        )
         for f in folders
         if f.get("default_agent")
     ]
@@ -268,6 +311,8 @@ def _spec_file_beneath(agents_dir: Path, filename: str) -> Path | None:
     *agents_dir*. A row's ``filename`` is discovery-supplied -- an edition
     catalog row carries whatever its provider wrote -- so the delete path never
     trusts it as a path: an absolute or traversing value names no template.
+    A symlink loop names none either; Python 3.12's ``Path.resolve`` reports one
+    with ``RuntimeError``, not ``OSError``.
     """
     if not filename or Path(filename).name != filename:
         return None
@@ -275,7 +320,7 @@ def _spec_file_beneath(agents_dir: Path, filename: str) -> Path | None:
     try:
         resolved = candidate.resolve(strict=True)
         root = agents_dir.resolve(strict=True)
-    except OSError:
+    except (OSError, RuntimeError):
         return None
     if resolved.parent != root or not resolved.is_file():
         return None
@@ -289,8 +334,11 @@ def _tombstone(spec_path: Path) -> str:
     The one irreversible action on this tab becomes a rename: discovery reads
     only ``.json`` / ``.md`` suffixes, so the tombstone is invisible to every
     roster, and its shape is one the agents-directory janitor already recognises
-    as an aged backup (swept only when ``agent.sweep_agents_backups`` is on). One
-    deep: repeated create/delete cycles leave one recoverable copy, not a pile.
+    as an aged backup (swept only when ``agent.sweep_agents_backups`` is on). The
+    spec's mtime is stamped first, so that backup window counts from the delete,
+    not from the template's last edit; a spec whose stamp is refused (such as another
+    user's file we cannot write) is renamed untouched and keeps its last-edit age. One deep:
+    repeated create/delete cycles leave one recoverable copy, not a pile.
     Order matters: the rename to a fresh name comes first, and the earlier
     tombstones go only once it has succeeded, so a refused rename (a sharing lock
     on Windows) fails the request with both the live file and the previous
@@ -302,7 +350,23 @@ def _tombstone(spec_path: Path) -> str:
     while grave.exists():  # a second delete of the same name within one second
         grave = spec_path.with_name(f"{spec_path.name}.bak.{stamp}.{n}")
         n += 1
+    # A rename keeps the file's mtime and the janitor ages a backup by mtime, so
+    # without this a template last edited weeks ago would be an aged backup the
+    # moment it is deleted. Stamped before the rename, so a stamped grave never
+    # exists with the old age. Not through a link: the stamp would follow it to
+    # another spec, and the janitor never sweeps a link anyway. A refused stamp
+    # does not stop the delete; that grave keeps its last-edit age.
+    refused: OSError | None = None
+    if not spec_path.is_symlink():
+        try:
+            os.utime(spec_path)
+        except OSError as exc:
+            refused = exc
     spec_path.rename(grave)
+    if refused is not None:
+        logger.warning(
+            "recovery copy %r keeps the template's last-edit age: %s", grave.name, refused
+        )
     # Only a grave of THIS file goes: ``<name>.bak.<epoch>`` or its
     # same-second twin. A glob's ``*`` crosses dots, so ``foo.json.bak.*`` would
     # also match a live template someone named ``foo.json.bak.5`` (a legal name,
@@ -315,8 +379,9 @@ def _tombstone(spec_path: Path) -> str:
     return grave.name
 
 
-def _template_rows(folders: list[FolderPin]) -> list[dict[str, Any]]:
-    """Thread-side: the roster with editability and references attached.
+def _template_rows(folders: list[FolderPin]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Thread-side: the roster with editability and references attached, and
+    the spec files it does not show (``agent_templates_unlisted``).
 
     Every string a spec, a package, a crew record, a schedule, a folder or a
     webhook token can write reaches the browser through ``_roster_mask`` --
@@ -356,7 +421,98 @@ def _template_rows(folders: list[FolderPin]) -> list[dict[str, Any]]:
         )
         rows.append(row)
     rows.sort(key=lambda r: (r["source"] != "builtin" or r["kirocrew_owned"], r["name"].lower()))
-    return rows
+    shown = {row["filename"] for row in rows}
+    return rows, unlisted_spec_files(agents_dir, infos, shown, forks, _roster_mask)
+
+
+def _name_holder(name: str) -> dict[str, Any]:
+    """Thread-side: what the ``409 name_taken`` body adds for *name*, case-folded
+    as the create's taken check is, or ``{}`` to keep the plain refusal.
+
+    A row labelled *name* on the tab keeps the plain refusal: that row holds
+    the name whatever else does, so freeing a hidden file whose stem is *name*
+    would not free it. Otherwise a file the roster does not show whose stem is
+    *name* is named as ``unlisted``. Failing both, an unreadable entry that
+    declares *name* (a file that reads but yields no row still takes the name
+    it declares) is named as ``unlisted``, or else the spec file whose stem is
+    *name* backs a row that carries the name the file declares, and it is
+    named as ``listed`` (``{filename, name}``): a copy saved as
+    ``src-custom.json`` whose ``name`` still says ``src`` is the row ``src``,
+    and it takes ``src-custom``.
+    """
+    # circular import: see api_agent_template_create.
+    from kiro_crew.dashboard.handlers.agents import _roster_mask
+
+    agents_dir = kiro_agents_dir_path()
+    infos = list(list_agents(agents_dir=agents_dir))
+    # Only rows the roster returns: their name and filename passed the mask.
+    shown = [info for info in infos if _masked_row(info, _roster_mask) is not None]
+    key = name.lower()
+    if any(info.name.lower() == key for info in shown):
+        return {}
+    entries = unlisted_spec_files(
+        agents_dir,
+        infos,
+        {info.filename for info in shown},
+        agent_state.all_fork_info(),
+        _roster_mask,
+    )
+    held = next((e for e in entries if e["stem"].lower() == key), None)
+    if held is not None:
+        return {"error": unlisted_refusal_text(name, held, agents_dir), "unlisted": held}
+    held = next(
+        (
+            e
+            for e in entries
+            if e["reason"] == UNLISTED_UNREADABLE and str(e.get("declared_name", "")).lower() == key
+        ),
+        None,
+    )
+    if held is not None:
+        return {"error": unlisted_refusal_text(name, held, agents_dir), "unlisted": held}
+    row = next(
+        (
+            info
+            for info in shown
+            if Path(info.filename).stem.lower() == key
+            and _spec_file_beneath(agents_dir, info.filename) is not None
+        ),
+        None,
+    )
+    if row is None:
+        return {}
+    listed = {"filename": row.filename, "name": row.name}
+    return {"error": listed_refusal_text(name, listed, agents_dir), "listed": listed}
+
+
+async def _name_taken_response(name: str) -> web.Response:
+    """The ``409 name_taken`` refusal. When no row on the tab is labelled with
+    the name, the body names the file holding it (``_name_holder``), so the
+    refusal is not a dead end on a tab with no row of that name."""
+    try:
+        held = await asyncio.get_running_loop().run_in_executor(
+            discovery_executor(), _name_holder, name
+        )
+    except Exception:
+        # The refusal stands without the detail: it only explains a 409.
+        logger.warning("could not name the file holding template name %r", name, exc_info=True)
+        held = {}
+    # One dict-literal body per shape: the error-code contract
+    # (test_error_code_contract.py) reads a ``code`` only off a literal.
+    if "unlisted" in held:
+        return web.json_response(
+            {"error": held["error"], "code": "name_taken", "unlisted": held["unlisted"]},
+            status=409,
+        )
+    if "listed" in held:
+        return web.json_response(
+            {"error": held["error"], "code": "name_taken", "listed": held["listed"]},
+            status=409,
+        )
+    return web.json_response(
+        {"error": f"A template named '{name}' already exists", "code": "name_taken"},
+        status=409,
+    )
 
 
 async def api_agent_templates(request: web.Request) -> web.Response:
@@ -364,12 +520,15 @@ async def api_agent_templates(request: web.Request) -> web.Response:
 
     Global scope only, like ``/api/agents/installed``: a project template is a
     file in that checkout and is edited there, and a management action taken
-    here persists into the global agents directory.
+    here persists into the global agents directory. ``unlisted`` names every
+    spec file the roster does not show although it still takes its name.
+    ``agents_folder`` is that directory as the tab's copy names it: ``KIRO_HOME``
+    and a pod gateway move it away from ``~/.kiro/agents``.
     """
     state: DashboardState = request.app["state"]
     try:
         folders = await _folder_pins(state)
-        rows = await asyncio.get_running_loop().run_in_executor(
+        rows, unlisted = await asyncio.get_running_loop().run_in_executor(
             discovery_executor(), _template_rows, folders
         )
     except Exception:
@@ -381,7 +540,13 @@ async def api_agent_templates(request: web.Request) -> web.Response:
             },
             status=503,
         )
-    return web.json_response({"templates": rows})
+    return web.json_response(
+        {
+            "templates": rows,
+            "unlisted": unlisted,
+            "agents_folder": _home_relative(kiro_agents_dir_path()),
+        }
+    )
 
 
 def _find_infos(name: str) -> list[AgentInfo]:
@@ -397,15 +562,24 @@ def _find_infos(name: str) -> list[AgentInfo]:
     ``foo.json`` declaring ``bar`` -- and a twin -- two files both declaring
     ``bar`` -- instead of unlinking whichever file the scan met first. The
     same walk the definition PATCH resolves against (``_agent_detail_candidates``).
+    A file that does not read, or yields no row (``spec_row``), is skipped as
+    discovery skips it: the delete reaches it by its exact stem alone
+    (``_unreadable_info``). So is one whose read raises (a document nested past
+    the parser's depth raises ``RecursionError``), which ``list_agents`` skips
+    the same way.
     """
     agents_dir = kiro_agents_dir_path()
     forks = agent_state.all_fork_info()
     found: list[AgentInfo] = []
     for f in iter_agent_spec_files(agents_dir, ordered=False):
-        spec = _read_agent_spec(f, operation="api_agent_template_delete", source="dashboard")
-        if spec is None:
+        try:
+            spec = _read_agent_spec(f, operation="api_agent_template_delete", source="dashboard")
+        except Exception:
+            logger.debug("agent spec %r does not read", f, exc_info=True)
+            spec = None
+        info = None if spec is None else spec_row(f, spec)
+        if info is None:
             continue
-        info = _global_agent_info(f, spec)
         if info.name != name and f.stem != name:
             continue
         fork = forks.get(info.name)
@@ -414,6 +588,87 @@ def _find_infos(name: str) -> list[AgentInfo]:
             info.private_to = str(fork.get("private_to", ""))
         found.append(info)
     return found
+
+
+def _every_host_reads_markdown() -> bool:
+    """Thread-side: whether every host the effective config starts sessions on
+    reads the markdown spec form (``ACP_BACKENDS_MARKDOWN_AGENT_SPECS``).
+
+    The hosts are ``agent.acp_backend`` (a new chat, a folder's sessions),
+    ``agent.member_acp_backend`` (a crewmate's chat and its workers) and each
+    crewmate's own harness pin. A pin this gateway cannot start answers
+    ``False``: its host is unknown, so it is not taken to read markdown. A
+    harness one conversation picks for itself (a chat's switch, a sub-agent's
+    backend or its failover hop) is not configuration, and the reference guard
+    counts none, as it counts no open chat slot.
+    """
+    cfg = KiroCrewConfig.load()
+    hosts = {cfg.agent.acp_backend, cfg.agent.member_acp_backend}
+    for crew in cfg.agents:
+        pin = crewmate_pin_for(cfg, crew)
+        if pin is None:
+            continue
+        try:
+            hosts.add(pin.resolve())
+        except CrewmateHarnessUnavailable:
+            return False
+    return hosts <= ACP_BACKENDS_MARKDOWN_AGENT_SPECS
+
+
+def _declared_elsewhere(info: AgentInfo, spec_path: Path) -> bool:
+    """Thread-side: whether a spec file other than *spec_path*, *info*'s own,
+    declares ``info.name`` and still holds it once *spec_path* is retired.
+
+    Then the name stays with that file: a crew, a folder or a schedule naming
+    it still resolves, and the sidecar entry kept under it is that file's. A
+    hidden copy (``atlas_v2.json`` still declaring ``atlas`` beside
+    ``atlas.json``) answers to its own stem alone. A declarer that holds
+    nothing of its own leaves the name with *spec_path*:
+
+    * a symlink that ends where *spec_path* ends reads the retiring file and
+      dangles once it is renamed. When *spec_path* is itself a link, the
+      regular file at its target survives the rename and counts; another link
+      to that target is taken to read through *spec_path*, the side that keeps
+      the guard. A hard link never reads as a declarer at all, since the spec
+      reader refuses a hardlinked inode;
+    * a markdown spec, unless every configured host reads that form
+      (``_every_host_reads_markdown``): the others load JSON specs alone, so
+      the name would reach no spec there.
+
+    A path that does not resolve holds nothing either. Each declarer is judged
+    by ``holds_once_retired``, the rule the roster's ``deletable`` applies to
+    the file it lists for the name.
+    """
+    try:
+        retiring = spec_path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    markdown_holds = functools.cache(_every_host_reads_markdown)
+    return any(
+        holds_once_retired(spec_path.with_name(other.filename), retiring, markdown_holds)
+        for other in _find_infos(info.name)
+        if other.name == info.name and other.filename != spec_path.name
+    )
+
+
+def _unreadable_info(name: str) -> AgentInfo | None:
+    """Thread-side: the unreadable spec file whose stem is exactly *name*
+    (``agent_templates_unlisted.unreadable_spec_at``), as a row the delete can
+    classify, or ``None``.
+
+    It is classified by what is known of it (``spec_identity``): its filename
+    (a runtime file, a markdown spec), the fork sidecar (a private copy) and,
+    when the file reads but yields no row, the name it declares and the
+    package its filename reads from that name. A file that does not read
+    answers to its stem only.
+    """
+    info = unreadable_spec_at(kiro_agents_dir_path(), name)
+    if info is None:
+        return None
+    fork = agent_state.all_fork_info().get(info.name) or {}
+    info.forked_from = str(fork.get("forked_from", ""))
+    info.private_to = str(fork.get("private_to", ""))
+    return info
 
 
 def _blank_spec(name: str, description: str) -> dict[str, Any]:
@@ -533,19 +788,13 @@ async def api_agent_template_create(request: web.Request) -> web.Response:
                 )
         except _AmbiguousTemplateName as exc:
             return web.json_response(
-                {
-                    "error": f"'{exc}' matches more than one template file; rename one first.",
-                    "code": "ambiguous_template_name",
-                },
+                {"error": exc.refusal_text(), "code": "ambiguous_template_name"},
                 status=409,
             )
         # A member of this name would make the new template unreachable by bare
         # name (name-first resolution answers the member) -- refused, like publish.
         if name.lower() in taken:
-            return web.json_response(
-                {"error": f"A template named '{name}' already exists", "code": "name_taken"},
-                status=409,
-            )
+            return await _name_taken_response(name)
 
         def _create() -> Path:
             created: list[Path] = []
@@ -586,14 +835,12 @@ async def api_agent_template_create(request: web.Request) -> web.Response:
                             # copy would carry the wrong definition. Exactly one
                             # file may reach the source name, and it must be the
                             # one the probe chose.
-                            claimants = {
-                                (agents_dir / info.filename).resolve()
-                                for info in _find_infos(source_key)
-                            }
+                            infos = _find_infos(source_key)
+                            claimants = {(agents_dir / info.filename).resolve() for info in infos}
                             if not claimants:
                                 raise FileNotFoundError(source_path)
                             if claimants != {source_path.resolve()}:
-                                raise _AmbiguousOnDisk(source_name)
+                                raise _AmbiguousOnDisk(source_key, _claimant_paths(infos))
                             fresh = _read_agent_spec(
                                 source_path,
                                 operation="api_agent_template_create",
@@ -606,6 +853,11 @@ async def api_agent_template_create(request: web.Request) -> web.Response:
                         data["name"] = name
                         if description or not source:
                             data["description"] = description
+                        elif is_readonly_spec_description(source.get("description")):
+                            # A copy of a generated spec is the user's own
+                            # template: its owner marker would make the copy
+                            # read-only, hidden and refused like the source.
+                            data["description"] = ""
                         dest = agents_dir / f"{name}.json"
                         agent_state.prune(name)
                         agent_state.lift_and_strip_bookkeeping(data, name)
@@ -627,23 +879,17 @@ async def api_agent_template_create(request: web.Request) -> web.Response:
                 status=409,
             )
         except FileExistsError:
-            return web.json_response(
-                {"error": f"A template named '{name}' already exists", "code": "name_taken"},
-                status=409,
-            )
+            return await _name_taken_response(name)
         except FileNotFoundError:
             # The source vanished between the pre-lock probe and the locked read.
             return web.json_response(
                 {"error": f"Template '{source_name}' not found", "code": "template_not_found"},
                 status=404,
             )
-        except _AmbiguousOnDisk:
+        except _AmbiguousOnDisk as exc:
             # A second file reached the source name after the probe.
             return web.json_response(
-                {
-                    "error": f"'{source_name}' matches more than one template file; rename one first.",
-                    "code": "ambiguous_template_name",
-                },
+                {"error": exc.refusal_text(), "code": "ambiguous_template_name"},
                 status=409,
             )
         except Exception:
@@ -660,7 +906,7 @@ async def api_agent_template_create(request: web.Request) -> web.Response:
     # agent, then let the off-loop rescan bring the authoritative view.
     publish_materialized_agents([name])
     schedule_materialized_agents_refresh()
-    state.push_refresh("agents")
+    await agent_folders.announce_written(state)
     # The owner gate logs only its denials; the successful write of a machine-
     # global spec gets its own operation-labelled line beside the middleware's
     # request-level one.
@@ -676,7 +922,32 @@ async def api_agent_template_create(request: web.Request) -> web.Response:
 class _AmbiguousOnDisk(Exception):
     """Under the spec lock, the name resolves to something other than exactly the
     file the pre-lock probe chose -- a second claimant is present, or the file
-    is not the one the probe saw."""
+    is not the one the probe saw.
+
+    ``paths`` lists the claimants only when there are two or more: a lone
+    replacement file is not "more than one", so it keeps the bare sentence.
+    """
+
+    def __init__(self, name: str, paths: tuple[Path, ...] = ()) -> None:
+        super().__init__(name)
+        self.name = name
+        self.paths = paths
+
+    def refusal_text(self) -> str:
+        """The ``409 ambiguous_template_name`` sentence, worded and bounded by
+        ``_AmbiguousTemplateName.refusal_text`` (folder and masked file name)."""
+        # circular import: see api_agent_template_create.
+        from kiro_crew.dashboard.handlers.agents import _AmbiguousTemplateName
+
+        return _AmbiguousTemplateName(self.name, self.paths).refusal_text()
+
+
+def _claimant_paths(infos: list[AgentInfo]) -> tuple[Path, ...]:
+    """The spec files *infos* name in the agents directory they were scanned
+    from, for a refusal -- empty unless two or more."""
+    if len(infos) < 2:
+        return ()
+    return tuple(kiro_agents_dir_path() / info.filename for info in infos)
 
 
 class _ReadOnlyOnDisk(Exception):
@@ -697,9 +968,23 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
 
     Refused with ``409 template_read_only`` for a package, runtime, markdown or
     private-copy spec, and with ``409 template_referenced`` (carrying the list)
-    while a crew, the default agent, a schedule, a chat folder, a webhook or a
+    while a crew, the default agent, the conductor-mode agent
+    (``agent.crew_mode_agent``), a schedule, a chat folder, a webhook or a
     private copy still names it: deleting underneath them would leave sessions
-    that cannot start, or that silently start on the default agent.
+    that cannot start, or that silently start on the default agent. For a file
+    whose declared name another file also declares and still holds once this
+    one goes (a hidden copy beside the listed ``atlas.json``) the guard counts
+    its stem alone and the sidecar entry of that name is kept: the name, and
+    everything naming it, stays with the other file. Saved capabilities, which
+    refuse a delete with ``409 capabilities_editor_required``, are then asked
+    of the stem alone; a delete that takes the name with it is refused over
+    that name's saved capabilities too, checked under the locks. A symlink
+    that reads this file holds nothing once it goes, and neither does a
+    markdown spec while a configured host loads JSON specs alone
+    (``_declared_elsewhere``), so beside either of them the guard counts the
+    name too. So it does when ``agent.spec_pins`` picks this file for that
+    name, by naming it or a symlink that reads it: every session of the name
+    runs it.
 
     The reference check and the unlink are ONE critical section, off the loop,
     under every lock the reference stores' writers take -- the shape
@@ -744,6 +1029,16 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
         matches = await asyncio.get_running_loop().run_in_executor(
             discovery_executor(), _find_infos, name
         )
+        # A spec that does not read is reached by its own stem alone, and only
+        # when no spec that reads answers to the name. The roster lists it
+        # under ``unlisted``; until it goes, its stem stays taken.
+        unreadable = False
+        if not matches:
+            hidden = await asyncio.get_running_loop().run_in_executor(
+                discovery_executor(), _unreadable_info, name
+            )
+            if hidden is not None:
+                matches, unreadable = [hidden], True
         if not matches:
             return web.json_response(
                 {"error": f"Template '{name}' not found", "code": "template_not_found"}, status=404
@@ -754,7 +1049,7 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
             # as create and the definition PATCH already insist.
             return web.json_response(
                 {
-                    "error": f"'{name}' matches more than one template file; rename one first.",
+                    "error": _AmbiguousOnDisk(name, _claimant_paths(matches)).refusal_text(),
                     "code": "ambiguous_template_name",
                 },
                 status=409,
@@ -762,8 +1057,11 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
         found: AgentInfo = matches[0]
         # The row's filename is a discovery string, not a path: only a plain
         # basename resolving to a regular file directly under the agents
-        # directory is a template this handler may unlink.
-        spec_path = _spec_file_beneath(kiro_agents_dir_path(), found.filename)
+        # directory is a template this handler may unlink. Its resolve and
+        # is_file calls run on a worker so a wedged mount cannot stall the loop.
+        spec_path = await asyncio.to_thread(
+            _spec_file_beneath, kiro_agents_dir_path(), found.filename
+        )
         if spec_path is None:
             return web.json_response(
                 {"error": f"Template '{name}' not found", "code": "template_not_found"}, status=404
@@ -778,9 +1076,11 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        # The stem is always this file's. The declared name is checked under
+        # the locks below, once it is known whether that name stays with
+        # another file (``held_elsewhere``).
         try:
-            for identity in dict.fromkeys((Path(found.filename).stem, found.name)):
-                await asyncio.to_thread(require_unmanaged_template, identity)
+            await asyncio.to_thread(require_unmanaged_template, Path(found.filename).stem)
         except CapabilityError as exc:
             return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)
 
@@ -805,36 +1105,48 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
                         # one beneath agents_dir the pre-lock check accepted.
                         if _spec_file_beneath(agents_dir, found.filename) is None:
                             raise FileNotFoundError(found.filename)
-                        # The row paired a name with a filename, and both are
-                        # discovery strings -- an edition catalog row may pair
-                        # them freely. The FILE decides: it is re-read here and
-                        # classified from its own contents, the way discovery
-                        # and the definition PATCH classify a file, so the
-                        # requested name must be one this file answers to (its
-                        # declared name or its stem) and the file itself must be
-                        # deletable from this tab. A row saying ``rogue`` over
-                        # ``victim.json`` unlinks nothing.
-                        fresh = _read_agent_spec(
-                            spec_path,
-                            operation="api_agent_template_delete",
-                            source="dashboard",
-                        )
-                        if not isinstance(fresh, dict):
-                            raise FileNotFoundError(found.filename)
-                        on_disk = _global_agent_info(spec_path, fresh)
-                        if name not in (on_disk.name, spec_path.stem):
-                            raise FileNotFoundError(found.filename)
-                        # The pre-lock ambiguity check is re-run HERE, where it
-                        # decides: a package install landing a second file that
-                        # reaches this name after the probe would otherwise let
-                        # the stale single match unlink the user's own file.
-                        # Exactly one file may reach the name, and it must be
-                        # the one about to go.
-                        claimants = {
-                            (agents_dir / info.filename).resolve() for info in _find_infos(name)
-                        }
-                        if claimants != {spec_path.resolve()}:
-                            raise _AmbiguousOnDisk(name)
+                        if unreadable:
+                            # Still the same file and still unreadable: one
+                            # that now reads, or is gone, is not what the
+                            # request named. A spec that reads and answers to
+                            # the name landing meanwhile makes it two files.
+                            on_disk = _unreadable_info(name)
+                            if on_disk is None or on_disk.filename != found.filename:
+                                raise FileNotFoundError(found.filename)
+                            rivals = _find_infos(name)
+                            if rivals:
+                                raise _AmbiguousOnDisk(name, _claimant_paths([*rivals, on_disk]))
+                        else:
+                            # The row paired a name with a filename, and both
+                            # are discovery strings -- an edition catalog row
+                            # may pair them freely. The FILE decides: it is
+                            # re-read here and classified from its own
+                            # contents, the way discovery and the definition
+                            # PATCH classify a file, so the requested name must
+                            # be one this file answers to (its declared name or
+                            # its stem) and the file itself must be deletable
+                            # from this tab. A row saying ``rogue`` over
+                            # ``victim.json`` unlinks nothing.
+                            fresh = _read_agent_spec(
+                                spec_path,
+                                operation="api_agent_template_delete",
+                                source="dashboard",
+                            )
+                            if not isinstance(fresh, dict):
+                                raise FileNotFoundError(found.filename)
+                            on_disk = _global_agent_info(spec_path, fresh)
+                            if name not in (on_disk.name, spec_path.stem):
+                                raise FileNotFoundError(found.filename)
+                            # The pre-lock ambiguity check is re-run HERE, where
+                            # it decides: a package install landing a second
+                            # file that reaches this name after the probe would
+                            # otherwise let the stale single match unlink the
+                            # user's own file. Exactly one file may reach the
+                            # name, and it must be the one about to go.
+                            infos = _find_infos(name)
+                            claimants = {(agents_dir / info.filename).resolve() for info in infos}
+                            if claimants != {spec_path.resolve()}:
+                                raise _AmbiguousOnDisk(name, _claimant_paths(infos))
                         forks = agent_state.all_fork_info()
                         fork = forks.get(on_disk.name)
                         if fork:
@@ -842,10 +1154,34 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
                         reason = template_read_only_reason(on_disk)
                         if reason is not None:
                             raise _ReadOnlyOnDisk(reason)
+                        # The file's own declared name joins the aliases the
+                        # row supplied, unless another file declares it too and
+                        # still holds it once this one goes
+                        # (``_declared_elsewhere``: not a symlink reading this
+                        # file, nor a markdown spec a configured host cannot
+                        # load) and no spec pin picks this file for it, by
+                        # name or through a symlink that reads it
+                        # (``pinned_here``): then that name stays with that
+                        # file, so what names it is no holder of this one and
+                        # its sidecar entry is not this file's to drop. A
+                        # pinned file is the one every session of the name
+                        # runs, so the name is this file's. The request's name
+                        # and the stem stay either way.
+                        names = aliases | {on_disk.name}
+                        pinned = pinned_here(on_disk.name, spec_path)
+                        held_elsewhere = not pinned and _declared_elsewhere(on_disk, spec_path)
+                        if held_elsewhere:
+                            names = (names - {on_disk.name}) | {name, spec_path.stem}
+                        else:
+                            # The name goes with this file, and so would its
+                            # sidecar entry (``prune`` below): saved
+                            # capabilities of it refuse the delete. Decided
+                            # here, under the spec lock, so a listed file gone
+                            # since the probe cannot let them be dropped.
+                            require_unmanaged_template(on_disk.name)
                         # Both config layers pinned: read the EFFECTIVE config
                         # (base with the overlay merged) and the sidecar that
-                        # its writers update inside this same hold. The file's
-                        # own declared name joins the aliases the row supplied.
+                        # its writers update inside this same hold.
                         # The schedule store is pinned too: its own cross-process
                         # lock is held from the walk that finds no dispatching
                         # job through the rename, so a schedule cannot be saved
@@ -855,7 +1191,7 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
                         with cron_store_lock(config_dir()):
                             refs.extend(
                                 template_references(
-                                    aliases | {on_disk.name},
+                                    names,
                                     KiroCrewConfig.load(),
                                     forks,
                                     _cron_agent_ids(),
@@ -866,8 +1202,9 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
                             if refs:
                                 return None
                             tombstone[0] = _tombstone(spec_path)
-                        with contextlib.suppress(Exception):
-                            agent_state.prune(on_disk.name)
+                        if not held_elsewhere:
+                            with contextlib.suppress(Exception):
+                                agent_state.prune(on_disk.name)
                         # Everything past this line OBSERVES a delete that has
                         # happened; nothing here may turn into a refusal, or
                         # the client hears "failed" about a file that is gone.
@@ -882,7 +1219,7 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
                             late.extend(
                                 ref
                                 for ref in template_references(
-                                    aliases | {on_disk.name},
+                                    names,
                                     KiroCrewConfig.load(),
                                     forks,
                                     _cron_agent_ids(),
@@ -928,14 +1265,15 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
-        except _AmbiguousOnDisk:
+        except _AmbiguousOnDisk as exc:
             return web.json_response(
-                {
-                    "error": f"'{name}' matches more than one template file; rename one first.",
-                    "code": "ambiguous_template_name",
-                },
+                {"error": exc.refusal_text(), "code": "ambiguous_template_name"},
                 status=409,
             )
+        except CapabilityError as exc:
+            # The declared name's saved capabilities, checked under the locks.
+            # Nothing was unlinked.
+            return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)
         except CronStoreUnreadable:
             # Fail CLOSED: a present-but-unreadable crons.json is not "no
             # schedules", and a repaired store brings its jobs back naming
@@ -984,7 +1322,7 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
     await asyncio.get_running_loop().run_in_executor(
         discovery_executor(), refresh_materialized_agents
     )
-    state.push_refresh("agents")
+    await agent_folders.announce_written(state)
     sel().log_api_access(
         caller="dashboard",
         operation="agent_templates.delete",
@@ -1087,7 +1425,12 @@ def control_plane_declarations(tools: Any, servers: Any) -> dict[str, dict[str, 
     answer to the spec as re-read under the spec lock, beside whatever a
     concurrent writer saved to ``mcpServers`` in the meantime.
     """
-    from kiro_crew.agent import _MCP_REGISTRY_TYPE, _mcp_registry_mode, managed_mcp_spec_entry
+    from kiro_crew.agent import (
+        _MCP_REGISTRY_TYPE,
+        _mcp_registry_mode,
+        _registry_marker_for,
+        managed_mcp_spec_entry,
+    )
     from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs
     from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS
 
@@ -1118,7 +1461,7 @@ def control_plane_declarations(tools: Any, servers: Any) -> dict[str, dict[str, 
                 f"Could not add {name}: Kiro Crew cannot find how to start it on this "
                 "install, so the tool would never load. The Logs panel in a chat shows why.",
             )
-        if registry_mode:
+        if _registry_marker_for(name, registry_mode):
             entry["type"] = _MCP_REGISTRY_TYPE
         out[name] = entry
     return out

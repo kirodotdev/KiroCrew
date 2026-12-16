@@ -12,8 +12,8 @@ Instance fields written: ``_awaiting_permission``, ``_consult_future``, ``_crew_
 ``_keepalive_parked``, ``_keepalive_ts``, ``_oracle``, ``_parked_since``,
 ``_parked_total``, ``_watchdog``, ``_working_logged_ts``.
 
-Instance fields read: ``_runtime``, ``_session_id``, ``_tool_output_seen``,
-``_turn_done``, ``last_prompt_stats``.
+Instance fields read: ``_cancel_grace_secs``, ``_first_event_due_since``, ``_queue``, ``_runtime``, ``_session_id``,
+``_tool_output_seen``, ``_turn_done``, ``last_prompt_stats``.
 """
 
 from __future__ import annotations
@@ -25,28 +25,43 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp.client import prompt_timeout_for_ceiling
+from kiro_crew import platform_compat
+from kiro_crew.acp.client import (
+    AcpError,
+    AcpProcessDied,
+    AcpTimeoutError,
+    prompt_timeout_for_ceiling,
+)
+from kiro_crew.acp.client_transport import _starts_agent_turn
 from kiro_crew.acp.liveness import (
     EVIDENCE_ESTABLISHED_FLAT,
     EVIDENCE_MCP_SUBTREE_ACTIVE,
     EVIDENCE_PLATFORM_LIMITED,
     EVIDENCE_REMOTE_FLAT,
     EVIDENCE_SHELL_CHILD_ABSENT,
+    EVIDENCE_WINDOWS_TREE_MOVED,
     INTERACTIVE_NARROWING_RISKS,
     VERDICT_STUCK_INPUT,
     VERDICT_UNKNOWN,
     VERDICT_WORKING,
+    LivenessOracle,
+    ToolCallState,
     _consume_future_exception,
     consult_offloaded,
 )
+from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
+from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
+from kiro_crew.acp.tool_silence import EVIDENCE_SILENCE_TIMER
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     PROGRESS_SOURCE_PROCESS_EVIDENCE,
     STATUS_ORIGIN_LIVENESS_ORACLE,
     STATUS_PHASE_WAITING,
+    STOP_REASON_STALE_RECOVER,
     STOP_REASON_TOOL_STALL,
     WAIT_REASON_INPUT,
     AcpEvent,
+    JsonRpcMessage,
     StructuredStatus,
 )
 from kiro_crew.executors import subprocess_executor
@@ -80,6 +95,13 @@ class WatchdogSettings:
     tool_stall_hard_cap_secs: float = 7200.0
     model_silent_probe_secs: float = 1800.0
     remote_flat_probe_secs: float = 0.0
+    # Per-call silence bounds (``acp.tool_silence``): how long one non-shell call
+    # may go without a frame attributable to it before it is cancelled and the
+    # model told it timed out. 0 turns a class off.
+    builtin_tool_silence_secs: float = 300.0
+    mcp_network_silence_secs: float = 300.0
+    mcp_stdio_silence_secs: float = 1800.0
+    subagent_silence_secs: float = 600.0
     wellness_sample_secs: float = 3.0
     # Whether a per-agent watchdog_tool_stall_* override was applied to this
     # snapshot. Telemetry-only (the kirocrew.watchdog.action attr): a BOOLEAN,
@@ -89,7 +111,8 @@ class WatchdogSettings:
     agent_override: bool = False
     # What the tool branch does when a stall is classified ``waiting_input``
     # (RFC §14.6): ``"cancel"`` — today's non-lethal ``session/cancel`` +
-    # ``STOP_REASON_TOOL_STALL``, preceded by a ``waiting_input``
+    # ``STOP_REASON_TOOL_STALL`` (``STOP_REASON_STALE_RECOVER`` when the
+    # cancel goes unanswered), preceded by a ``waiting_input``
     # ``StructuredStatus`` so a scheduler can release the lane slot; ``"wait"``
     # — emit that status once and keep the turn open for real input, bounded by
     # the turn's own ceiling (the hard cap does NOT cancel a declared input
@@ -116,6 +139,10 @@ _TURN_BOUNDED_WINDOWS = (
     "tool_stall_hard_cap_secs",
     "model_silent_probe_secs",
     "remote_flat_probe_secs",
+    "builtin_tool_silence_secs",
+    "mcp_network_silence_secs",
+    "mcp_stdio_silence_secs",
+    "subagent_silence_secs",
 )
 
 
@@ -262,13 +289,17 @@ def _watchdog_evidence_class(evidence: str) -> str:
     could have started still running), ``shell`` (other shell-child evidence),
     ``remote_flat`` (opaque MCP tool, flat subtree, the tool's own MCP
     server holding an established TCP connection — a tool blocked on its own
-    remote call), ``wait`` (the declared-duration wait tool), ``platform_limited`` (the
+    remote call), ``silence`` (a per-call silence timer ran out: no frame for the
+    call within its class's bound, ``acp.tool_silence``), ``wait`` (the
+    declared-duration wait tool), ``platform_limited`` (the
     oracle had no platform evidence to sharpen the verdict — a live-but-flat
     shell child on macOS, any tree probe on Windows), ``degraded`` (everything
     else: sampling baseline, unreadable /proc, no pid, oracle error — the
     oracle could not attest either way).
     """
     e = evidence or ""
+    if e.startswith(EVIDENCE_SILENCE_TIMER):
+        return "silence"
     if e.startswith(EVIDENCE_ESTABLISHED_FLAT):
         return "established_flat"
     if e.startswith(EVIDENCE_SHELL_CHILD_ABSENT):
@@ -309,7 +340,23 @@ def parked_for_secs(self: AcpSessionHandle) -> float:
         return 0.0
     # Clamped: a monotonic clock cannot go backwards, but a negative duration
     # leaking into a caller's threshold comparison would read as "not parked".
-    return max(0.0, time.monotonic() - since)
+    return max(0.0, platform_compat.awake_now() - since)
+
+
+def first_event_wait_secs(self: AcpSessionHandle) -> float:
+    """Seconds since this turn's prompt went out with no event of its own back; else 0.0.
+
+    The other half of what an outside observer needs. Before the first event
+    the consumer is not parked (nothing was handed to it), so
+    :func:`parked_for_secs` reads 0.0 however long the engine stays silent,
+    and the in-band model-wait arm may defer for up to its hard cap while
+    the oracle reads the runtime as working. The chat shows "Thinking..."
+    all that time.
+    """
+    since = getattr(self, "_first_event_due_since", None)
+    if since is None:
+        return 0.0
+    return max(0.0, platform_compat.awake_now() - since)
 
 
 def _end_human_wait(self: AcpSessionHandle) -> None:
@@ -329,7 +376,7 @@ def _end_human_wait(self: AcpSessionHandle) -> None:
     """
     self._awaiting_permission = False
     if self._parked_since is not None:
-        now = time.monotonic()
+        now = platform_compat.awake_now()
         self._parked_total += max(0.0, now - self._parked_since)
         self._parked_since = now
 
@@ -339,11 +386,13 @@ def note_keepalive(self: AcpSessionHandle) -> None:
 
     A blocking MCP tool on this session (``wait``, ``spawn_sub_agents``)
     sends no frame while it runs, so this is the only sign it is alive.
-    The runtime's ``_last_activity`` is process-wide and the tool-idle clock
-    deliberately ignores it (a co-tenant's traffic must not defer this
-    session's stall), so the touch is stamped here, where the clock reads it.
+    The runtime's ``_last_activity`` is process-wide and both idle clocks
+    deliberately ignore it (a co-tenant's traffic must not defer this
+    session's stall), so the touch is stamped here, where the clocks read it.
     """
-    now = time.monotonic()
+    # On the idle clocks' own clock, which a host sleep does not advance, as the
+    # park baseline beside it is.
+    now = platform_compat.awake_now()
     since = self._parked_since
     self._keepalive_ts = now
     # The park baseline at the touch, including a park still in progress:
@@ -360,8 +409,8 @@ def note_keepalive(self: AcpSessionHandle) -> None:
 def _runtime_idle_secs(self: AcpSessionHandle) -> float:
     """Seconds since the runtime last moved a frame on ANY of its sessions.
 
-    The only place the runtime's activity clock is read outside the dispatch
-    loop's own per-session bookkeeping. A caller must NOT read the result as
+    The only place a session handle reads the runtime's activity clock; the
+    dispatch loop's idle clocks never do. A caller must NOT read the result as
     this session's idleness: on a shared process a co-tenant's traffic keeps
     it near zero while this session has produced nothing.
     """
@@ -494,16 +543,19 @@ async def _consult_oracle_offloaded(self: AcpSessionHandle, *, model_wait: bool)
 def _working_tool_bound_reached(self: AcpSessionHandle, evidence: str, tool_idle: float) -> bool:
     """Whether a tool-branch WORKING reading has run out of forbearance.
 
-    Only the opaque-MCP reading is bounded. It says some process in the
-    runtime's tree moved, which a warm sibling MCP server does too, so a
-    call whose result frame was lost would otherwise hold the turn to its
-    deadline. The bound is ``watchdog.tool_stall_hard_cap_secs``, the same
-    ceiling an UNKNOWN reading gets, measured on the session's own frame
-    clock. A matched shell child, the declared-duration ``wait`` verdict
-    and a kirocrew-core tool that pings the session keepalive
+    Only the readings that cannot be tied to the tool are bounded: the
+    opaque-MCP one, which says some process in the runtime's tree moved
+    (a warm sibling MCP server does too), and the Windows shell-tool one,
+    which says some process started since the dispatch moved (another
+    session's may). Either would otherwise hold a call whose result frame
+    was lost to the turn's deadline. The bound is
+    ``watchdog.tool_stall_hard_cap_secs``, the same ceiling an UNKNOWN
+    reading gets, measured on the session's own frame clock. A matched
+    shell child, the declared-duration ``wait`` verdict and a kirocrew-core
+    tool that pings the session keepalive
     (:meth:`ToolCallState.is_trusted_keepalive_tool`) keep deferring.
     """
-    if not evidence.startswith(EVIDENCE_MCP_SUBTREE_ACTIVE):
+    if not evidence.startswith((EVIDENCE_MCP_SUBTREE_ACTIVE, EVIDENCE_WINDOWS_TREE_MOVED)):
         return False
     tool = self._inflight_tool
     if tool is not None and tool.is_trusted_keepalive_tool():
@@ -563,8 +615,9 @@ def _emit_watchdog_metric(
     shell_child_absent and a prompt-shaped command's platform_limited to the
     ordinary silence window, remote_flat to the opt-in remote-call budget),
     "extended" (model-wait established_flat extends the 600s stale window to the
-    model-silent probe window for a non-streamed server-side think), or
-    "working_cap" (an opaque-MCP WORKING reading ran past the hard cap).
+    model-silent probe window for a non-streamed server-side think),
+    "working_cap" (a WORKING reading ran past the hard cap), or "silence" (a
+    non-shell call's own silence timer ran out, ``acp.tool_silence``).
     ``agent_override`` is the per-agent-override BOOLEAN from the settings
     snapshot — deliberately NOT the agent name (per-agent joins happen via
     the always-on token row store, not OTel attrs). Failures never reach
@@ -601,30 +654,67 @@ def _emit_watchdog_metric(
         logger.debug("watchdog metric emit failed", exc_info=True)
 
 
+def _terminate_stalled_shell_tree(oracle: LivenessOracle, runtime_pid: int) -> int:
+    """Terminate the oracle-matched shell subtree, never the shared runtime."""
+    targets = oracle.stalled_shell_tree(runtime_pid)
+    if not targets:
+        return 0
+    return platform_compat.terminate_pids_pinned(targets, protected_pids=(runtime_pid,))
+
+
+def _drop_stalled_activity(
+    queue: asyncio.Queue[JsonRpcMessage | None], read: list[JsonRpcMessage], backend: str
+) -> None:
+    """Take off *queue* each notification in *read* that reads as agent activity.
+
+    *read* is what the stall's wait put back, all of it read while the stalled
+    prompt was still open, so it is that turn's own tail; once the turn ends,
+    ``_rearm_agent_turn`` would mark it as a turn the agent began. Every other
+    frame stays in its order, and putting it back while the turn reads marks nothing.
+    """
+    tail = {id(frame) for frame in read if frame.id is None and _starts_agent_turn(frame, backend)}
+    kept: list[JsonRpcMessage | None] = []
+    while True:
+        try:
+            frame = queue.get_nowait()
+        except asyncio.QueueEmpty:
+            break
+        if id(frame) not in tail:
+            kept.append(frame)
+    for frame in kept:
+        queue.put_nowait(frame)
+
+
 async def _end_stalled_tool(
     self: AcpSessionHandle,
     verdict: str,
     evidence: str,
     idle: float,
     *,
+    req_id: int,
     status: StructuredStatus | None = None,
+    stalled: ToolCallState | None = None,
 ) -> AsyncIterator[AcpEvent]:
-    """Cancel THIS session and end the turn with the tool-stall stop reason.
+    """Cancel this session, clean its matched shell tree, and end the turn.
 
-    Session-scoped recovery on a SHARED runtime: never kill the process
-    (co-tenant sessions would die) — session/cancel drops only this
-    session's in-flight prompt. Bounded (5s) so an unresponsive runtime
-    can't turn stall recovery into a second stall. The terminal event
-    carries the tool title / redacted command / evidence so chat_runner's
-    dedicated recovery can build a targeted continue-nudge (with log-file
-    hint and, for STUCK_INPUT, the re-run-non-interactively advice)
-    instead of blindly re-running the original user message. ``status`` is
-    the ``waiting_input`` classification when the stall was one (RFC
-    §14.6); it rides the terminal as ``AcpEvent.status`` so a consumer
-    reads ``wait_reason`` / ``safe_retry`` from a typed field instead of
-    parsing the evidence text.
+    The ACP runtime can host co-tenant sessions, so it is never killed.
+    ``session/cancel`` remains session-scoped; after it returns, a shell tool's
+    identity-bound child tree is terminated off-loop with a bounded grace. An
+    MCP stall has no process attribution and therefore sends no signal. The
+    turn then waits the cancel grace for the engine's answer to ``req_id``, the
+    stalled ``session/prompt``, as a Stop and a stale probe do; a turn the agent
+    started sent no prompt, so nothing is waited for. The terminal event carries
+    the cleanup count with the tool title / redacted command / evidence so
+    recovery can say whether the old command is still running. Its stop reason
+    is ``STOP_REASON_TOOL_STALL``, or ``STOP_REASON_STALE_RECOVER`` when the
+    answer never came: the engine still holds that turn open, so the end takes
+    the stale-recover route rather than the tool-stall recovery. ``status`` is
+    the typed ``waiting_input`` classification when the stall was one (RFC
+    §14.6). ``stalled`` is the call that ran out when it is not the judged one
+    (a per-call silence timer names its own call); the event then names it,
+    and a shell tree is cleaned only when that call is a shell.
     """
-    tool = self._inflight_tool
+    tool = stalled if stalled is not None else self._inflight_tool
     logger.warning(
         "Tool stall on session %s (idle %.0fs, verdict=%s: %s) — cancelling "
         "session (runtime kept alive for co-tenants)",
@@ -641,13 +731,70 @@ async def _end_stalled_tool(
             self._session_id,
             exc_info=True,
         )
+
+    terminated = 0
+    runtime_pid = getattr(self._runtime, "pid", None)
+    if tool is not None and tool.is_shell and type(runtime_pid) is int and runtime_pid > 1:
+        try:
+            loop = asyncio.get_running_loop()
+            terminated = await asyncio.wait_for(
+                loop.run_in_executor(
+                    subprocess_executor(),
+                    _terminate_stalled_shell_tree,
+                    self._oracle,
+                    runtime_pid,
+                ),
+                timeout=8.0,
+            )
+        except Exception:
+            logger.debug(
+                "stalled shell tree cleanup failed for session %s",
+                self._session_id,
+                exc_info=True,
+            )
+    if terminated:
+        logger.warning(
+            "Tool stall on session %s: terminated %d matched shell process(es); "
+            "shared runtime pid %d kept alive",
+            self._session_id,
+            terminated,
+            runtime_pid,
+        )
+
+    stop_reason = STOP_REASON_TOOL_STALL
+    if req_id != AGENT_STARTED_REQUEST_ID:
+        read: list[JsonRpcMessage] = []
+        try:
+            await self._wait_for_response(
+                req_id, timeout=self._cancel_grace_secs, observe=read.append
+            )
+        except AcpTimeoutError:
+            logger.warning(
+                "Tool stall on session %s: cancel unanswered after %.1fs — signalling "
+                "auto-recovery",
+                self._session_id,
+                self._cancel_grace_secs,
+            )
+            stop_reason = STOP_REASON_STALE_RECOVER
+        except AcpProcessDied:
+            raise
+        except AcpError:
+            pass  # an error answer ends the stalled prompt too
+        finally:
+            if host_checks_sessions(self._runtime):
+                backend = str(getattr(self._runtime, "acp_backend", "") or "")
+                _drop_stalled_activity(self._queue, read, backend)
+
     self._turn_done.set()
     yield AcpEvent(
         kind=EVENT_COMPLETE,
-        stop_reason=STOP_REASON_TOOL_STALL,
+        stop_reason=stop_reason,
         title=(tool.title if tool else ""),
         tool_input=(tool.command if tool else ""),
-        text=f"verdict={verdict}; idle_secs={int(idle)}; {evidence}",
+        text=(
+            f"verdict={verdict}; idle_secs={int(idle)}; "
+            f"processes_terminated={terminated}; {evidence}"
+        ),
         usage=self.last_prompt_stats.to_turn_usage(),
         status=status,
     )

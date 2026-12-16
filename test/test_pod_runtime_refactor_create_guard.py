@@ -7,19 +7,12 @@ it skips that write and the owner loses the name for every later caller in the
 worker. So such a patch is refused here, by a scan of the test trees, rather than
 emulated in the runtime.
 
-The scan reads every test file that mentions ``patch`` and a package holding a
-binding of the runtime (``pod``, ``dev_fleet``), and resolves each call from its
-syntax tree: which callable is ``mock.patch`` under any import alias, and which module
-and name a target means, through imports, name assignments,
-``importlib.import_module`` and ``pytest.importorskip`` of a known string,
-module-name constants, f-strings and concatenation. The runtime is reached under its
-own name and as the ``rt`` a src module binds it to at module level (the pod CLI's and
-Dev Fleet's), so ``patch.object(pod_cli.rt, ...)`` is the same target. A name is
-first looked up among the enclosing functions' parameters, which are unbound here.
-A target that is a parameter, a call's result, a name bound only from another call
-or subscript, or text it cannot spell is reported as ``<dynamic>`` rather than
-dropped, because a guard that skips what it cannot read passes exactly the patch it
-exists to refuse. A def, a class or a literal is read as not the runtime.
+The scan resolves each ``mock.patch`` call from the syntax tree of test files that
+mention ``patch`` and ``pod``, through import aliases, assignments,
+``importlib.import_module``, ``pytest.importorskip``, constants, f-strings and
+concatenation; ``pod_cli.rt`` counts as the runtime. A target it cannot resolve is
+reported as ``<dynamic>`` rather than dropped, or the guard would pass the very
+patch it exists to refuse.
 """
 
 from __future__ import annotations
@@ -472,16 +465,18 @@ _CASES: list[tuple[str, list[str]]] = [
         + 'mock.patch.object(pod_cli.rt, "stop_pod", create=True)',
         ["stop_pod"],
     ),
+    # a module that binds no runtime: its ``rt`` is not the runtime (an app reaches pods
+    # through ``ctx.pods`` and binds none)
     (
         "from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod\n"
         + _FROM_MOCK
         + 'mock.patch.object(runtime_mod.rt, "stop_pod", create=True)',
-        ["stop_pod"],
+        [],
     ),
     (
         _FROM_MOCK
         + 'mock.patch("kiro_crew.apps.builtins.dev_fleet.runtime.rt.stop_pod", create=True)',
-        ["stop_pod"],
+        [],
     ),
     (
         "from kiro_crew.pod import cli as pod_cli\n"
@@ -575,11 +570,10 @@ def test_the_detector_answers_both_ways(source: str, expected: list[str]) -> Non
 
 
 def test_the_runtime_is_found_under_every_name_src_binds_it_to() -> None:
-    assert {
-        _FACADE,
-        "kiro_crew.pod.cli.rt",
-        "kiro_crew.apps.builtins.dev_fleet.runtime.rt",
-    } <= _FACADE_PATHS
+    assert {_FACADE, "kiro_crew.pod.cli.rt", "kiro_crew.pod.cli_down.rt"} <= _FACADE_PATHS
+    # An app reaches pods through ``ctx.pods``: no app module binds the runtime, so a
+    # binding that appears is one the guard must learn about here.
+    assert not {path for path in _FACADE_PATHS if path.startswith("kiro_crew.apps.")}
 
 
 @pytest.mark.parametrize("split", [False, True], ids=["as-imported", "package-attribute-stale"])
@@ -607,7 +601,7 @@ def test_every_must_flag_case_passes_the_prefilter() -> None:
     also survive the prefilter; and a file that names no such package is skipped."""
     flagged = [source for source, expected in _CASES if expected]
     assert flagged and [source for source in flagged if not _worth_parsing(source)] == []
-    assert _LEAVES == {"pod", "dev_fleet"}
+    assert _LEAVES == {"pod"}
     assert not _worth_parsing("from unittest import mock\nmock.patch.object(json, 'x')\n")
     assert not _worth_parsing("from kiro_crew.pod import runtime as rt\n")
 

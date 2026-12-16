@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew._facade_bindings import own_methods
+from kiro_crew.approval_mode_policy import session_mode_permitted
+from kiro_crew.dashboard import deferred_steer
+from kiro_crew.dashboard import run_clock as _run_clock
+from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
 from kiro_crew.dashboard.recovery_replays import RecoveryReplays
 from kiro_crew.dashboard.side_state import SideState
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
@@ -16,7 +20,6 @@ from kiro_crew.dashboard.slot_queue_repository import (
     durable_queue_view,
     queue_persist_signature,
 )
-from kiro_crew.dashboard.state_parts import own_methods
 from kiro_crew.dashboard.state_parts import slot_ladder as _slot_ladder
 from kiro_crew.dashboard.state_parts import slot_session as _slot_session
 from kiro_crew.dashboard.state_parts import slot_sidebar as _slot_sidebar
@@ -29,12 +32,14 @@ from kiro_crew.dashboard.state_parts.slot_session import (
     NEW_SESSION_TITLE,
     VALID_MEMORY_MODES,
 )
-from kiro_crew.dashboard.state_parts.slot_turns import _log_task_exception
+from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
-    from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
+    from kiro_crew.dashboard.live_thinking import LiveThinking
+    from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
+    from kiro_crew.dashboard.transcript_binding import TranscriptBinding
     from kiro_crew.subagent import SubagentDelivery
     from kiro_crew.trust_patterns import GrantDeadline
 
@@ -52,7 +57,10 @@ class _ChatSlot:
         "_dismissed_hydrated",
         "_dismissed_txn_depth",
         "_dismissed_txn_pending",
+        "source_links_off",
+        "_source_links_off_hydrated",
         "_closing",
+        "_close_recorded",
         "credential_evidence",
         "segment_raw_text",
         "segment_shown_sha",
@@ -60,30 +68,25 @@ class _ChatSlot:
         "segment_message_id",
         "key",
         "title",
-        "agent",
-        "agent_kind",
+        "backend",
+        "trigger_skills",
+        "context_withheld",
         "app_agent_owner",
-        "model",
-        "jev_route",
+        "reply_language",
+        "session_title_notice",
         "_model_withheld",
         "_model_withheld_for",
         "served_model",
+        "_engine_promoted_model",
         "_session_requested_model",
         "_crew_log_previous_sid",
         "_crew_log_previous_undecided",
         "_crew_log_previous_from_mapping",
         "_crew_log_opened_sid",
         "_crew_log_pending_channel",
-        "_reasoning_effort",
-        "_effort_pick_gen",
-        "autocompact_pct",
-        "turn_timeout_secs",
-        "_turn_timeout_hydrated",
         "mode",
-        "workspace",
-        "memory_store",
         "_memory_assignment_from_history",
-        "project",
+        "_binding",
         "created_at",
         "_messages",
         "_lazy_window",
@@ -93,12 +96,28 @@ class _ChatSlot:
         "_task",
         "_turn_admission_reserved",
         "_turn_generation",
+        "_run_started_at",
+        "_run_started_wall",
+        "_run_started_turns",
+        "_task_started_at",
+        "_task_started_wall",
+        "_replaced_turn_started_wall",
+        "_turn_lineage",
+        "_turns_started",
+        "_unstarted_generation",
+        "_background_waits",
+        "_handoff_generation",
+        "_handoff_mark",
+        "_unsent_resends",
         "_wake_starting_task",
+        "_turn_project_pin",
         "_chunk_seq",
         "event",
         "_pending",
         "_pending_consumers",
         "_pending_release_deferred",
+        "_stream_epoch",
+        "_stream_handoffs",
         "_queue",
         "_queue_persisted_sig",
         "_queue_persist_inflight",
@@ -107,12 +126,17 @@ class _ChatSlot:
         "_approval_futures",
         "_approval_instances",
         "_approval_stopped",
-        "_trust",
+        "_rejection_reasons",
+        "_trust_held",
+        "_trust_card_scoped",
+        "_trust_owner_set",
         "_trust_scope",
-        "_trust_reads",
+        "_trust_reads_held",
+        "_posture_inherited",
         "_member_approval_seeded",
         "_trusted_patterns",
         "_trusted_pattern_deadlines",
+        "_deny_waivers",
         "_titled",
         "_title_origin",
         "_title_epoch",
@@ -122,18 +146,30 @@ class _ChatSlot:
         "_title_in_flight",
         "_title_retry_pending",
         "_title_task",
+        "_fork_title_spent",
         "_summary_in_flight",
+        "_summary_pass_owed",
         "_summary_turn_mark",
+        "_summary_turn_generation",
         "_detail_render_lock",
+        "_live_thinking",
         "_last_stop_reason",
         "_created_by",
+        "_attribution",
+        "_participants",
+        "_participants_dropped",
         "_created_by_sid",
+        "_saved_created_by",
+        "_unconfirmed_creator",
         "_lineage_minted",
+        "_reports_to_creator",
+        "_work_aggregate",
         "_revived_by",
         "_artifact",
         "_channel_folder_filed",
         "_resumed_count",
         "_hook_continuation_depth",
+        "_refusal_recovery_depth",
         "_todo",
         "_todo_overrides",
         "_todo_sync_rendered",
@@ -141,6 +177,14 @@ class _ChatSlot:
         "_todo_rebuild_expected",
         "_mcp_report",
         "_mcp_report_session_id",
+        "_tool_row_sessions",
+        "_mcp_banner_shown",
+        "_hidden_scratch_notice_shown",
+        "_mcp_sign_in_notice_shown",
+        "_telemetry_notice_shown",
+        "_project_hook_files_notice_shown",
+        "_session_notice_marks",
+        "_project_hooks_last_shown",
         "_on_message",
         "_on_row",
         "_on_card_event",
@@ -148,18 +192,26 @@ class _ChatSlot:
         "_dashboard_card_exempt",
         "_on_question_retired",
         "_coordinator_approvals",
+        "_full_chat_waits",
+        "_linked_session_busy",
         "_has_reader_flag",
         "_compacting",
+        "_preparing_count",
+        "_preparing_texts",
         "_stop_declined_at",
         "_stop_state_raw",
         "_stop_generation",
         "_stop_event_id",
         "_stop_escalated_card_id",
         "_pending_reset_history_key",
+        "_pending_reset_clears_cwd",
+        "_pending_reset_project_only",
         "_pending_discard_conversation_key",
         "_pending_discard_from_wake",
+        "_pending_discard_drops_plan",
         "_pending_model_pick",
         "_eager_spawn_task",
+        "_eager_spawn_reported_resume",
         "_eager_spawn_failures",
         "_eager_spawn_retry_at",
         "_prefetch_ttl_task",
@@ -167,13 +219,13 @@ class _ChatSlot:
         "_dirty_gen",
         "_metadata_persist_inflight",
         "_guarded_history_writes",
-        "recovery_retrigger_count",
         "_last_turn_auth_required",
         "_cycle_reached_provider",
-        "_recovery_chat_triggered",
+        "_preparing_turn",
         "_slack_linked",
         "_slack_channel",
         "_slack_thread_ts",
+        "_pending_thread_parent",
         "channel_origin",
         "_channel_runtime_origin",
         "folder_id",
@@ -183,14 +235,19 @@ class _ChatSlot:
         "mutes_opened",
         "muted",
         "tags",
+        "_hidden_tag_ids",
         "tags_revision",
         "_pending_subagent_failures",
         "_pending_synthesis",
+        "_synthesis_armers",
         "_synthesis_inflight",
         "_synthesis_recheck",
         "_synthesis_rechecks",
         "_synthesis_completion_turns",
+        "_synthesis_final_turn_ran",
         "_subagent_deliveries_inflight",
+        "_reports_held",
+        "_held_reports",
         "_subagents_inline_collected",
         "_subagent_delivery_pending",
         "_prompt_busy_retries",
@@ -205,11 +262,11 @@ class _ChatSlot:
         "_infra_retries",
         "_fallback_candidate_idx",
         "_fallback_walked",
+        "_fallback_walk_refused",
+        "_fallback_walk_server_error",
         "_active_fallback_model",
         "_fallback_primary_model",
         "_fallback_slot_model",
-        "_model_pick_gen",
-        "_model_runtime_pick_gen",
         "_fallback_pick_gen",
         "_fallback_client_pick_epoch",
         "_refusal_fallback_primary",
@@ -220,6 +277,7 @@ class _ChatSlot:
         "_refusal_client_pick_epoch",
         "replays",
         "_model_access_fallback_used",
+        "_model_access_swap_unserved",
         "_posttoken_retry_used",
         "_last_turn_structural_terminal",
         "_last_turn_structural_terminal_loop_id",
@@ -232,6 +290,9 @@ class _ChatSlot:
         "_empty_response_retries",
         "_empty_episode_productive",
         "_carried_ttft_clock",
+        "_prev_turn_ctx_used",
+        "_prev_turn_ctx_session",
+        "_prev_turn_ended_at",
         "_promise_only_retries",
         "_compaction_continue_retries",
         "_batch_rejected",
@@ -248,26 +309,38 @@ class _ChatSlot:
         "_pending_memory_mode",
         "_ephemeral",
         "_pending_context",
+        "_inflight_merge_contexts",
         "_deferred_notes",
         "_dropped_note_ids",
         "_app",
         "_human_seen",
         "_origin",
         "_pending_variants",
+        "_regenerate_target",
+        "_swap_in_flight",
+        "_window_swap_epoch",
+        "_window_swap_applying",
         "_lock",
         "forked_from",
+        "forked_from_created_at",
+        "fork_point_mid",
+        "fork_point_ts",
+        "fork_direction",
         "_fork_lock",
         "_model_pick_lock",
         "_tab_id",
         "_channel_window_mtime",
         "_disk_older_count",
+        "_disk_older_generation",
         "_disk_older_durable_count",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
         "_disk_meta_created_at",
         "_disk_meta_observed",
+        "_disk_meta_key",
         "_disk_tail_ts",
         "_frozen_prefix_cache",
+        "_append_basis",
         "_foreign_reported",
         "_pending_rewrite",
         "_file_changes",
@@ -282,21 +355,31 @@ class _ChatSlot:
         "_git_repo_walk_pending",
         "_git_repo_walk_task",
         "_turn_reply_mids",
+        "_file_changes_flush",
         "linked_session_key",
         # Relay-archive marker: an older build ran this slot's turns on a peer
         # crew. See ``dashboard/relay_archive.py``.
         "executor",
         "instance_id",
         "remote_slot",
+        # A cron run's transcript reopened from History with nothing to save to.
+        "cron_run_read_only",
         "_turn_in_flight_generation",
         "_turn_in_flight_prompt",
+        "_restored_turn_marker",
         "_active_turn_session_key",
+        "_active_turn_history_key",
         "_responsive",
         "_side",
         "_acp_client",
         "_last_turn_awaiting_permission",
         "_last_turn_children_announced",
+        "_crew_dispatch_notice_turn_gen",
         "_steer_segment_cut",
+        "_notice_segment_cut",
+        "_compact_command_turn",
+        "_owed_segment_cut",
+        "_kas_observing",
         "_native_subagent_tracker",
         "_native_subagent_output",
         "_steer_confirmed",
@@ -305,25 +388,57 @@ class _ChatSlot:
         "_steer_send_ids",
         "_steer_user_origin",
         "_steer_channel_origin",
+        "_steer_owner_origin",
         "_turn_channel_narrowed",
+        "_turn_foreign_steered",
+        "_turn_mode_opener",
+        "_others_wrote",
         "_turn_channel_origin",
+        "_turn_run_from_channel",
         "_turn_user_sent",
+        "_run_automation_started",
+        "_turn_owner_sent",
+        "_turn_agent_started",
+        "_turn_wrote_text",
+        "_turn_row",
         "_steer_admissions",
         "_steer_decision_strips",
         "_steer_possibly_delivered",
         "_steer_rpc_in_flight",
+        "_native_steer_in_flight",
+        "_steer_retract",
+        "_steer_clear",
         "_steer_audience_fences",
         "_steer_audience_fence_holders",
+        "_deferred_steers",
+        "_deferred_steer_receipts",
+        "_deferred_steer_delivered",
+        "_deferred_steer_injected",
+        "_deferred_steer_ended_gen",
+        "_deferred_flush_task",
+        "_deferred_flush_dirty",
         "_steer_attachment_meta",
         "_steer_act_now",
+        "_steer_automation",
         "_wait_state",
         "_end_wait_request",
         "_end_wait_by",
         "_wait_last_ping",
         "_wait_steer_baseline",
+        "_wait_queue_seen",
         "_wait_contested",
         "_question_pending",
+        "_embed_question_polled_at",
         "_welcomed_agent",
+        "_welcome_preview",
+        # Sidebar-row memos (``dashboard/slot_row_memo.py``); ``None`` means no memo.
+        "_row_summary_memo",
+        "_row_redacted_memo",
+        "_row_links_memo",
+        "_slot_links_memo",
+        # A per-slot record kept outside the slot (the code-channel sender record)
+        # holds it weakly, so a closed slot is freed with everything it carries.
+        "__weakref__",
     )
 
     # Initialised by state_parts/source_links.py.
@@ -334,6 +449,13 @@ class _ChatSlot:
     _dismissed_hydrated: bool
     _dismissed_txn_depth: int
     _dismissed_txn_pending: set[str]
+    source_links_off: bool
+    _source_links_off_hydrated: bool
+    # Initialised by state_parts/slot_transcript.py; see dashboard/slot_row_memo.py.
+    _row_summary_memo: tuple[Any, ...] | None
+    _row_redacted_memo: tuple[Any, ...] | None
+    _row_links_memo: tuple[list[dict], list[dict]] | None
+    _slot_links_memo: tuple[Any, ...] | None
 
     # Initialised by state_parts/slot_sidebar.py.
     _artifact: str
@@ -345,6 +467,7 @@ class _ChatSlot:
     mutes_opened: bool
     muted: bool
     tags: list[str]
+    _hidden_tag_ids: list[str]
     tags_revision: str
     color_index: int | None
     color_hex: str | None
@@ -360,10 +483,14 @@ class _ChatSlot:
     _todo_rebuild_expected: bool
 
     # Initialised by state_parts/slot_session.py.
-    agent_kind: str
+    backend: str
+    trigger_skills: tuple[str, ...] | None
+    context_withheld: frozenset[str]
     app_agent_owner: str
+    reply_language: str
+    session_title_notice: dict[str, str] | None
     _welcomed_agent: str
-    jev_route: bool
+    _welcome_preview: tuple[str, str, str, str]
     _model_withheld: bool
     _model_withheld_for: str
     _session_requested_model: str | None
@@ -373,17 +500,13 @@ class _ChatSlot:
     _crew_log_opened_sid: str
     _crew_log_pending_channel: bool
     served_model: str
-    _effort_pick_gen: int
-    _reasoning_effort: str
-    autocompact_pct: float | None
-    turn_timeout_secs: int | None
-    _turn_timeout_hydrated: bool
-    memory_store: str
+    _engine_promoted_model: str
     _memory_assignment_from_history: bool
-    project: str
+    _binding: TranscriptBinding
     executor: str
     instance_id: str
     remote_slot: str
+    cron_run_read_only: bool
     created_at: str
     _titled: bool
     _title_origin: str
@@ -394,36 +517,76 @@ class _ChatSlot:
     _title_in_flight: bool
     _title_task: asyncio.Task[None] | None
     _title_retry_pending: bool
+    _fork_title_spent: bool
     _summary_in_flight: bool
+    _summary_pass_owed: bool
     _detail_render_lock: asyncio.Lock
+    _live_thinking: LiveThinking
     _summary_turn_mark: int
+    _summary_turn_generation: int
     _last_stop_reason: str
     _created_by: str
+    _attribution: Any
+    _participants: list[dict[str, Any]]
+    _participants_dropped: dict[str, Any]
     _created_by_sid: str
+    _saved_created_by: str
+    _unconfirmed_creator: str
     _lineage_minted: bool
+    _reports_to_creator: bool
+    _work_aggregate: dict[str, Any] | None
     _revived_by: str
     _mcp_report: dict[str, Any] | None
     _mcp_report_session_id: str
+    _tool_row_sessions: dict[str, str]
+    _mcp_banner_shown: dict[str, tuple[str, int, str]]
+    # Whether this chat already showed the hidden-scratch-folder start notice in
+    # this gateway run; in memory only, so a restart shows it once more.
+    _hidden_scratch_notice_shown: bool
+    # Whether this chat has shown its "waiting for a sign-in" notice during this
+    # gateway run; in memory only. After a restart a row still among the chat's
+    # restored rows keeps a server it names from being named again here.
+    _mcp_sign_in_notice_shown: bool
+    # A mark of the last KAS telemetry notice this chat showed, "" for none; saved
+    # on the metadata line, so a restart does not show the same notice again.
+    _telemetry_notice_shown: str
+    # A mark of the project folder and hook-file names whose withheld-files notice
+    # this chat last showed, "" for none; saved on the metadata line like the above.
+    _project_hook_files_notice_shown: str
+    # Marks of the session-start spec notices this chat showed, oldest first
+    # (``dashboard.session_notice_marks``); saved on the metadata line.
+    _session_notice_marks: list[str]
+    # Per folder, the project-hooks state this chat last showed, or a click in its
+    # own card (``turn_spec_hooks._surface_kas_project_hooks``); memory only.
+    _project_hooks_last_shown: dict[str, Any]
     _pending_reset_history_key: str | None
+    _pending_reset_clears_cwd: bool
+    _pending_reset_project_only: bool
     _pending_discard_conversation_key: str | None
     _pending_discard_from_wake: bool
+    _pending_discard_drops_plan: bool
     _pending_model_pick: Any
     _eager_spawn_task: asyncio.Task[None] | None
+    _eager_spawn_reported_resume: bool
     _eager_spawn_failures: int
     _eager_spawn_retry_at: float
     _prefetch_ttl_task: asyncio.Task[None] | None
-    _recovery_chat_triggered: bool
-    recovery_retrigger_count: int
     _slack_linked: bool
     _slack_channel: str
     _slack_thread_ts: str
-    _model_pick_gen: int
-    _model_runtime_pick_gen: int | None
+    #: ``(channel, thread_ts, parent text)`` of the Slack thread this new session
+    #: joined (``chat_slack._seed_thread_parent``), handed to each prompt built
+    #: until the session holds a reply, then dropped.
+    _pending_thread_parent: tuple[str, str, str] | None
     _pending_memory_mode: str | None
     _app: str
     _human_seen: bool
     _origin: str
     forked_from: str | None
+    forked_from_created_at: str
+    fork_point_mid: str | None
+    fork_point_ts: str | None
+    fork_direction: str | None
     _fork_lock: asyncio.Lock
     _model_pick_lock: asyncio.Lock
     _tab_id: str
@@ -433,9 +596,13 @@ class _ChatSlot:
     # Initialised by state_parts/slot_turns.py.
     _turn_in_flight_generation: int
     _turn_in_flight_prompt: dict[str, Any] | None
+    # What a restore found in a marker that outlived its process, kept after the
+    # marker itself is cleared (``slot_persistence.turn_marker``); None otherwise.
+    _restored_turn_marker: dict[str, Any] | None
     _buffers: SlotBufferCoordinator
     _queue_repository: SlotQueueRepository
     _closing: int
+    _close_recorded: bool
     credential_evidence: CredentialEvidence
     segment_raw_text: str | None
     segment_shown_sha: Any  # a ``hashlib.sha256()`` object
@@ -444,12 +611,40 @@ class _ChatSlot:
     _task: asyncio.Task[Any] | None
     _turn_admission_reserved: bool
     _turn_generation: int
+    # ``run_clock.now()`` when the first turn of the running run started, or
+    # None between runs; the run's final ``chat_done`` reads and clears it.
+    _run_started_at: float | None
+    # ``run_clock.wall_now()`` read with ``_run_started_at``: the epoch second the
+    # run started, which the row carries as ``run_started_ts``.
+    _run_started_wall: float | None
+    # ``_turns_started`` when ``_run_started_at`` was stamped. While the two are
+    # equal no turn of the run has passed the dispatch gates yet.
+    _run_started_turns: int
+    # ``run_clock.now()`` when the task holding the slot was set, or None.
+    _task_started_at: float | None
+    # ``run_clock.wall_now()`` read with ``_task_started_at``.
+    _task_started_wall: float | None
+    # :meth:`turn_started_wall` of the task the ``task`` setter last replaced: the
+    # start that task's own retry keeps.
+    _replaced_turn_started_wall: float | None
+    # ``(generation, first generation)`` of a dispatch that retried the turn
+    # before it (``queue_drain``); read through :meth:`_turn_lineage_generation`.
+    _turn_lineage: tuple[int, int]
+    _turns_started: int
+    _unstarted_generation: int
+    _background_waits: int
+    _handoff_generation: int
+    _handoff_mark: asyncio.Future[None] | None
+    _unsent_resends: tuple[dict[str, Any], str, dict[str, Any]] | None
     _wake_starting_task: asyncio.Task[Any] | None
+    _turn_project_pin: tuple[int, str, str] | None
     _chunk_seq: int
     event: asyncio.Event
     _pending: list[dict[str, str]]
     _pending_consumers: int
     _pending_release_deferred: bool
+    _stream_epoch: int
+    _stream_handoffs: dict[int, list[dict[str, str]]]
     _queue: list[dict[str, Any]]
     _queue_persisted_sig: str
     _queue_persist_inflight: bool
@@ -458,13 +653,19 @@ class _ChatSlot:
     _approval_futures: dict[str, asyncio.Future[str]]
     _approval_instances: dict[str, tuple[asyncio.Future[str], str]]
     _approval_stopped: set[str]
-    _trust: bool
+    _rejection_reasons: dict[str, tuple[asyncio.Future[str], str]]
+    _trust_held: bool
+    _trust_card_scoped: bool
+    _trust_owner_set: bool
     _trust_scope: str
-    _trust_reads: bool
+    _trust_reads_held: bool
+    _posture_inherited: bool
     _member_approval_seeded: bool
     _trusted_patterns: set[str]
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
+    _deny_waivers: set[str]
     _hook_continuation_depth: int
+    _refusal_recovery_depth: int
     _on_message: object | None
     _on_row: object | None
     _on_card_event: object | None
@@ -472,8 +673,12 @@ class _ChatSlot:
     _dashboard_card_exempt: bool
     _on_question_retired: object | None
     _coordinator_approvals: Callable[[str], list[dict]] | None
+    _full_chat_waits: Callable[[str], bool] | None
+    _linked_session_busy: Callable[[str], bool] | None
     _has_reader_flag: bool
     _compacting: bool
+    _preparing_count: int
+    _preparing_texts: list[tuple[str, str]]
     _stop_declined_at: float
     _stop_state_raw: str
     _stop_generation: int
@@ -481,11 +686,23 @@ class _ChatSlot:
     _stop_escalated_card_id: str | None
     _last_turn_auth_required: bool
     _cycle_reached_provider: bool
+    _preparing_turn: Any
     _subagent_delivery_pending: dict[str, list[SubagentDelivery]]
     _pending_context: list[dict[str, Any]]
+    _inflight_merge_contexts: list[dict[str, Any]]
     _deferred_notes: list[dict[str, Any]]
     _dropped_note_ids: set[str]
     _pending_variants: list[dict]
+    # ``chat_turn.regenerate_swap.RegenerateTarget`` while a Regenerate turn runs.
+    _regenerate_target: Any
+    # Bumped under the transcript lock by each committed Regenerate swap, and
+    # the swap memory does not show yet (``slot_persistence.write_guards``):
+    # a save whose window copy predates the swap re-takes it.
+    _window_swap_epoch: int
+    # A Regenerate swap is between its snapshot and its memory update: the
+    # window's front trim waits (``slot_transcript.append``).
+    _swap_in_flight: bool
+    _window_swap_applying: Any
     _lock: asyncio.Lock
     _file_changes: list[dict[str, Any]]
     _git_repos: list[str]
@@ -499,23 +716,36 @@ class _ChatSlot:
     _git_repo_walk_pending: list[str]
     _git_repo_walk_task: asyncio.Task[None] | None
     _turn_reply_mids: list[str]
+    _file_changes_flush: asyncio.Future[None] | None
     linked_session_key: str
     _active_turn_session_key: str
+    _active_turn_history_key: str
     _responsive: Any
     _side: SideState | None
     _acp_client: None
     _last_turn_awaiting_permission: bool
     _last_turn_children_announced: bool
+    #: The ``_turn_generation`` a Crew Mode dispatch notice was last written for
+    #: (``crew_dispatch_notice``). One notice per person turn: the first
+    #: successful ``session_create`` of a turn stamps this, and the rest of that
+    #: turn's dispatches see the generation already stamped and write nothing.
+    #: ``-1`` means none written yet; in-memory only, so a restart starts fresh.
+    _crew_dispatch_notice_turn_gen: int
     _question_pending: dict[str, dict]
+    _embed_question_polled_at: float | None
 
     # Initialised by state_parts/slot_ladder.py.
     _pending_subagent_failures: list[str]
     _pending_synthesis: bool
+    _synthesis_armers: set[str]
     _synthesis_inflight: bool
     _synthesis_recheck: asyncio.TimerHandle | None
     _synthesis_rechecks: int
     _synthesis_completion_turns: int
+    _synthesis_final_turn_ran: bool
     _subagent_deliveries_inflight: int
+    _reports_held: bool
+    _held_reports: list[dict[str, Any]]
     _subagents_inline_collected: set[str]
     _prompt_busy_retries: int
     _acp_pipe_death_retries: int
@@ -529,6 +759,8 @@ class _ChatSlot:
     _infra_retries: int
     _fallback_candidate_idx: int
     _fallback_walked: list[str]
+    _fallback_walk_refused: bool
+    _fallback_walk_server_error: bool
     _active_fallback_model: str
     _fallback_primary_model: str
     _fallback_slot_model: str
@@ -542,6 +774,7 @@ class _ChatSlot:
     _refusal_client_pick_epoch: int
     replays: RecoveryReplays
     _model_access_fallback_used: bool
+    _model_access_swap_unserved: bool
     _posttoken_retry_used: bool
     _last_turn_structural_terminal: bool
     _last_turn_structural_terminal_loop_id: str
@@ -554,6 +787,9 @@ class _ChatSlot:
     _empty_response_retries: int
     _empty_episode_productive: bool
     _carried_ttft_clock: Any
+    _prev_turn_ctx_used: int
+    _prev_turn_ctx_session: str
+    _prev_turn_ended_at: float
     _promise_only_retries: int
     _compaction_continue_retries: int
     _batch_rejected: bool
@@ -562,6 +798,10 @@ class _ChatSlot:
     _compaction_fail_streak: int
     _compaction_fail_cooldown_until: float
     _steer_segment_cut: Callable[[], None] | None
+    _notice_segment_cut: Callable[[], None] | None
+    _compact_command_turn: bool
+    _owed_segment_cut: Callable[[], None] | None
+    _kas_observing: bool
     _native_subagent_tracker: dict[str, dict[str, Any]]
     _native_subagent_output: dict[str, list[str]]
     _steer_confirmed: set[str]
@@ -570,22 +810,64 @@ class _ChatSlot:
     _steer_send_ids: dict[str, str]
     _steer_user_origin: dict[str, bool]
     _steer_channel_origin: dict[str, bool]
+    _steer_owner_origin: dict[str, bool]
     _turn_channel_narrowed: bool
+    _turn_foreign_steered: bool
+    _turn_mode_opener: bool
+    _others_wrote: bool
     _turn_channel_origin: bool
+    _turn_run_from_channel: bool
     _turn_user_sent: bool
+    # True until a turn or steer not positively established as automation runs.
+    # The final ``chat_done`` reports and resets it as ``automation_started``.
+    _run_automation_started: bool
+    _turn_owner_sent: bool
+    #: The turn running now is one the agent started on its own between prompts
+    #: (``chat_turn.agent_started``); its assistant rows carry ``meta.origin``.
+    _turn_agent_started: bool
+    #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
+    #: ``POST /api/session-directive`` reports it to the directive tool.
+    _turn_wrote_text: bool
+    #: The row the running turn answers (its frozen ``_current_replay_message``);
+    #: ``shared_crew.decisions.running_turn_initiator`` reads it.
+    _turn_row: dict[str, Any] | None
     _steer_admissions: dict[str, dict]
     _steer_decision_strips: dict[str, dict]
     _steer_possibly_delivered: set[str]
     _steer_rpc_in_flight: set[str]
+    #: Native-card ids with a /question/steer delivery in flight (handlers/slot_question).
+    #: A SEPARATE set, never on the card's pending record, so a steer claim is never
+    #: serialized out through GET .../question or a question_card broadcast.
+    _native_steer_in_flight: set[str]
+    _steer_retract: SteerRetract | None
+    _steer_clear: SteerClear | None
     _steer_audience_fences: dict[str, dict]
     _steer_audience_fence_holders: dict[str, int]
+    #: Steers held for the next tool boundary and the receipts of settled ones
+    #: (``dashboard.deferred_steer``).
+    _deferred_steers: list[Any]
+    _deferred_steer_receipts: dict[str, dict[str, Any]]
+    #: Ids of held steers marked delivered before their injection; the teardown
+    #: requeue skips them, so none runs a second time.
+    _deferred_steer_delivered: dict[str, str]
+    #: Id -> text of every held steer injected at a boundary, marked or not, while its
+    #: text may still be pending; a hard stop reads it to tell the sender.
+    _deferred_steer_injected: dict[str, str]
+    #: The turn generation whose hand-off has begun: nothing is held for it any more.
+    _deferred_steer_ended_gen: int
+    #: The one running boundary flush (``dashboard.deferred_steer.schedule_flush``).
+    _deferred_flush_task: Any
+    #: A boundary arrived while that flush ran: it runs one more pass when it finishes.
+    _deferred_flush_dirty: bool
     _steer_attachment_meta: dict[str, dict[str, Any]]
     _steer_act_now: set[str]
+    _steer_automation: dict[str, dict]
     _wait_state: dict | None
     _end_wait_request: str | None
     _end_wait_by: str
     _wait_last_ping: float
     _wait_steer_baseline: float
+    _wait_queue_seen: frozenset[str]
     _wait_contested: bool
 
     # Initialised by state_parts/slot_transcript.py.
@@ -601,11 +883,14 @@ class _ChatSlot:
     _guarded_history_writes: set[Any]
     _channel_window_mtime: float
     _disk_older_count: int
+    _disk_older_generation: int
     _unknown_row_fields_bytes: int
     _disk_older_durable_count: int
     _disk_window_len: int
     _disk_tail_ts: str | None
-    _frozen_prefix_cache: tuple[float, int, int, str, list[str]] | None
+    # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.
+    _frozen_prefix_cache: tuple[float, int, int, str | tuple[int | None, ...], list[str]] | None
+    _append_basis: tuple[str, tuple[int, int, int, int], int, str, list[bytes], int] | None
     _foreign_reported: frozenset[int]
     _pending_rewrite: bool
 
@@ -622,12 +907,12 @@ class _ChatSlot:
     ) -> None:
         self.key = key
         self.title = title or key
-        self.agent = agent
         _slot_session.init_session_fields(self)
-        self.model = model
-        # "" = default chat; app workers may carry their own mode (design-critique)
+        self._binding.agent, self._binding.workspace = agent, workspace
+        # Not through the property: a model a tab is born with is not a choice (``model_set``).
+        self._binding.model = model
+        # "" = default chat; app workers may carry their own mode (apps/seams.py)
         self.mode = mode
-        self.workspace = workspace
         _slot_turns.init_turns_fields(self)
         _slot_transcript.init_transcript_fields(self)
         _source_links.init_source_links_fields(self)
@@ -662,11 +947,138 @@ class _ChatSlot:
         # legacy sessions; the identity COMPARISON still requires a non-empty
         # ``created_at`` on both sides.
         self._disk_meta_observed: bool = False
+        # The transcript key under which the identity above was observed. The
+        # delete witnesses resolve the CURRENT write target with
+        # ``slot_history_key(slot)``, which can drift to a different file than
+        # the one observed (a cron-born slot whose ``linked_session_key``
+        # lapses falls back to the ``dashboard:`` spelling). When this recorded
+        # key differs from the current target, the observed identity
+        # describes a different file, so a ``created_at`` mismatch is "different
+        # file", not "deleted and recreated". Empty means the
+        # observation predates this field; the guards then keep prior behavior.
+        self._disk_meta_key: str = ""
+
+    @property
+    def project(self) -> str:
+        """The session's project directory, held in the binding aliases share.
+
+        Live slots on one transcript run one session with one working directory, so
+        they hold one value: a write on any of them is the group's write
+        (``dashboard/transcript_binding.py``).
+        """
+        return self._binding.project
+
+    @project.setter
+    def project(self, value: str) -> None:
+        from kiro_crew.dashboard.transcript_binding import write_project
+
+        write_project(self._binding, value)
+
+    @property
+    def _project_picked(self) -> bool:
+        """Whether a person picked the project, held in the binding beside it.
+
+        A Bot worker keeps a picked project instead of moving to the Bot's worktree
+        (``crewmate_worktree_scope``). Any write that changes the project clears it.
+        """
+        return self._binding.picked
+
+    @_project_picked.setter
+    def _project_picked(self, value: bool) -> None:
+        self._binding.picked = value
+
+    @property
+    def autocompact_pct(self) -> float | None:
+        """The session's compaction threshold override, held in the binding aliases share."""
+        return self._binding.autocompact_pct
+
+    @autocompact_pct.setter
+    def autocompact_pct(self, value: float | None) -> None:
+        self._binding.autocompact_pct = value
+        self._binding.autocompact_set = True
+
+    @property
+    def turn_timeout_secs(self) -> int | None:
+        """The session's own turn time limit, held in the binding aliases share."""
+        return self._binding.turn_timeout_secs
+
+    @turn_timeout_secs.setter
+    def turn_timeout_secs(self, value: int | None) -> None:
+        self._binding.turn_timeout_secs = value
+        self._binding.turn_timeout_hydrated = True
+
+    @property
+    def _turn_timeout_hydrated(self) -> bool:
+        """False until the shared limit is read from the transcript or set."""
+        return self._binding.turn_timeout_hydrated
+
+    @_turn_timeout_hydrated.setter
+    def _turn_timeout_hydrated(self, value: bool) -> None:
+        self._binding.turn_timeout_hydrated = value
+
+    # The agent unit (``transcript_binding.AGENT_UNIT``), held in the binding aliases share.
+    @property
+    def agent(self) -> str:
+        return self._binding.agent
+
+    @agent.setter
+    def agent(self, value: str) -> None:
+        self._binding.agent = value
+
+    @property
+    def agent_kind(self) -> str:
+        return self._binding.agent_kind
+
+    @agent_kind.setter
+    def agent_kind(self, value: str) -> None:
+        self._binding.agent_kind = value
+
+    @property
+    def crew_mode_agent(self) -> str:
+        return self._binding.crew_mode_agent
+
+    @crew_mode_agent.setter
+    def crew_mode_agent(self, value: str) -> None:
+        self._binding.crew_mode_agent = value
+
+    @property
+    def workspace(self) -> str:
+        return self._binding.workspace
+
+    @workspace.setter
+    def workspace(self, value: str) -> None:
+        self._binding.workspace = value
+
+    @property
+    def memory_store(self) -> str:
+        return self._binding.memory_store
+
+    @memory_store.setter
+    def memory_store(self, value: str) -> None:
+        self._binding.memory_store = value
+
+    # The model unit (``transcript_binding.MODEL_UNIT``), held in the binding aliases
+    # share. A write through any of these marks the unit chosen.
+    @property
+    def model(self) -> str:
+        return self._binding.model
+
+    @model.setter
+    def model(self, value: str) -> None:
+        self._binding.model, self._binding.model_set = value, True
+
+    @property
+    def jev_route(self) -> bool:
+        return self._binding.jev_route
+
+    @jev_route.setter
+    def jev_route(self, value: bool) -> None:
+        self._binding.jev_route, self._binding.model_set = value, True
 
     @property
     def reasoning_effort(self) -> str:
-        """The slot's reasoning effort: "" = provider default, else a level."""
-        return self._reasoning_effort
+        """The session's reasoning effort: "" = provider default, else a level."""
+        return self._binding.reasoning_effort
 
     @reasoning_effort.setter
     def reasoning_effort(self, value: str) -> None:
@@ -677,9 +1089,58 @@ class _ChatSlot:
         # the level it already wrote after awaiting its live push), so it must
         # not drop a pick queued during that await; the route's explicit
         # same-level fast path bumps the generation itself.
-        if value != self._reasoning_effort:
-            self._effort_pick_gen += 1
-        self._reasoning_effort = value
+        binding = self._binding
+        if value != binding.reasoning_effort:
+            binding.effort_pick_gen += 1
+        binding.reasoning_effort, binding.model_set = value, True
+
+    @property
+    def _effort_overlay_clear(self) -> bool:
+        return self._binding.effort_overlay_clear
+
+    @_effort_overlay_clear.setter
+    def _effort_overlay_clear(self, value: bool) -> None:
+        self._binding.effort_overlay_clear, self._binding.model_set = value, True
+
+    @property
+    def _model_pick_gen(self) -> int:
+        return self._binding.model_pick_gen
+
+    @_model_pick_gen.setter
+    def _model_pick_gen(self, value: int) -> None:
+        self._binding.model_pick_gen, self._binding.model_set = value, True
+
+    @property
+    def _effort_pick_gen(self) -> int:
+        return self._binding.effort_pick_gen
+
+    @_effort_pick_gen.setter
+    def _effort_pick_gen(self, value: int) -> None:
+        self._binding.effort_pick_gen, self._binding.model_set = value, True
+
+    @property
+    def _deferred_model_switch_key(self) -> str:
+        return self._binding.deferred_model_switch_key
+
+    @_deferred_model_switch_key.setter
+    def _deferred_model_switch_key(self, value: str) -> None:
+        self._binding.deferred_model_switch_key, self._binding.model_set = value, True
+
+    @property
+    def _turn_pick_gen(self) -> int:
+        return self._binding.turn_pick_gen
+
+    @_turn_pick_gen.setter
+    def _turn_pick_gen(self, value: int) -> None:
+        self._binding.turn_pick_gen, self._binding.model_set = value, True
+
+    @property
+    def _model_runtime_pick_gen(self) -> int | None:
+        return self._binding.model_runtime_pick_gen
+
+    @_model_runtime_pick_gen.setter
+    def _model_runtime_pick_gen(self, value: int | None) -> None:
+        self._binding.model_runtime_pick_gen, self._binding.model_set = value, True
 
     @property
     def is_closing(self) -> bool:
@@ -757,6 +1218,36 @@ class _ChatSlot:
         """True while something can still deliver rows out of the pending queue."""
         return self._buffers.pending_has_consumer(self)
 
+    # ``_trust`` / ``_trust_reads`` read back only what the policy lets a session hold
+    # now (``approval_mode_policy``), so a grant set before a ``permission_mode`` deny
+    # landed is not honoured by any reader: tool approval, inheritance, the stored
+    # session policy and the picker all read these. A write of a denied grant holds
+    # nothing, so a grant committed late (after an await, past the deny teardown)
+    # cannot come back when a later policy allows the mode again.
+    @property
+    def _trust(self) -> bool:
+        return self._trust_held and session_mode_permitted("trust")
+
+    # A change is reported to ``chat_trust_restart``, which records the chats holding a
+    # mode right away, so a grant ended just before a crash is not kept by the next boot.
+    @_trust.setter
+    def _trust(self, value: bool) -> None:
+        was = getattr(self, "_trust_held", False)
+        self._trust_held = bool(value) and session_mode_permitted("trust")
+        if self._trust_held != was:
+            note_trust_changed()
+
+    @property
+    def _trust_reads(self) -> bool:
+        return self._trust_reads_held and session_mode_permitted("trust_reads")
+
+    @_trust_reads.setter
+    def _trust_reads(self, value: bool) -> None:
+        was = getattr(self, "_trust_reads_held", False)
+        self._trust_reads_held = bool(value) and session_mode_permitted("trust_reads")
+        if self._trust_reads_held != was:
+            note_trust_changed()
+
     @property
     def _has_reader(self) -> bool:
         """True while an HTTP SSE stream is draining this slot."""
@@ -769,17 +1260,35 @@ class _ChatSlot:
         if was and not self._has_reader_flag:
             self._retry_deferred_release()
 
+    def durable_source(self) -> list[dict[str, Any]]:
+        """The list the durable queue writer persists from: the held peer steers
+        (``deferred_steer.saved_queue_entries``), then ``_queue``.
+
+        Every check that judges whether a queued prompt is kept
+        (``warn_if_not_durable``, ``refused_durable_ids``) reads this rather than
+        ``_queue`` alone, so a prompt the held steers push past the count cap or
+        the byte budget is reported and marked as one the queue pushes out is.
+        """
+        return deferred_steer.saved_queue_entries(self) + self._queue
+
     def durable_queue_entries(self) -> list[dict[str, Any]]:
-        """The queued user prompts a metadata writer may persist right now."""
-        return durable_queue_entries(self._queue)
+        """The queued user prompts a metadata writer may persist right now.
+
+        The held peer steers come first (``deferred_steer.saved_queue_entries``),
+        each as the queued peer send the turn's end would make of it, so a restart
+        hands it back as a queue card. The drift check reads this too, so a hold
+        or a settle owes a save as a queue change does.
+        """
+        return durable_queue_entries(self.durable_source())
 
     def durable_queue_view(self) -> tuple[list[dict[str, Any]], int]:
         """Persistable queued prompts and the candidate count, from one read.
 
         Used where the two are SUBTRACTED (the save's over-cap report), so the
-        difference describes one observation of the queue rather than two.
+        difference describes one observation of the queue rather than two. The
+        held peer steers lead, as in :meth:`durable_queue_entries`.
         """
-        return durable_queue_view(self._queue)
+        return durable_queue_view(self.durable_source())
 
     @property
     def queue_persist_pending(self) -> bool:
@@ -799,15 +1308,104 @@ class _ChatSlot:
 
     @task.setter
     def task(self, value: asyncio.Task[Any] | None) -> None:
-        if value is not None and value is not self._task:
-            self._turn_generation += 1
+        if value is not self._task:
+            # A stamp is the run's once one of its turns passed the dispatch
+            # gates. Before that it belongs to the task holding the slot, so an
+            # app reservation or a drain that leaves with no such turn takes it
+            # along, and the next run is not measured from it.
+            if self._run_started_turns == self._turns_started:
+                self._run_started_at = None
+                self._run_started_wall = None
+            self._replaced_turn_started_wall = self.turn_started_wall()
+            self._task_started_at = None
+            self._task_started_wall = None
+            if value is not None:
+                self._turn_generation += 1
+                # Every turn starts here, so the earliest turn of a run stamps it
+                # and the run's final ``chat_done`` (``queue_cycle._send_chat_done``)
+                # reports the whole run, whichever window is watching. A person's
+                # message restamps from ``_task_started_at`` at the dispatch gates.
+                now = _run_clock.now()
+                wall = _run_clock.wall_now()
+                self._task_started_at = now
+                self._task_started_wall = wall
+                if self._run_started_at is None:
+                    self.stamp_run_start(now, wall)
         self._task = value
+
+    def stamp_run_start(self, started: float, started_wall: float) -> None:
+        """Stamp the run as started at *started* (``run_clock.now()``) and
+        *started_wall* (``run_clock.wall_now()``, read with it)."""
+        self._run_started_at = started
+        self._run_started_wall = started_wall
+        self._run_started_turns = self._turns_started
+
+    def turn_started_wall(self) -> float | None:
+        """The epoch second (``run_clock.wall_now()``) the running turn started, the
+        start the chat's live clock counts up from; None while no task holds the slot.
+
+        The turn is the task holding the slot, unless that dispatch is an own
+        retry of the turn before it (``_turn_lineage``), which is that turn again
+        and keeps its start. A loop's wake and a person's message are turns of
+        their own, whether their run continues or restarts (``_run_started_at``).
+        """
+        if self._task is None:
+            return None
+        generation, _first = self._turn_lineage
+        if generation == self._turn_generation and self._replaced_turn_started_wall is not None:
+            return self._replaced_turn_started_wall
+        return self._task_started_wall
+
+    def _turn_lineage_generation(self) -> int:
+        """The generation that started the turn of the latest dispatch: that
+        dispatch's own, unless it was the previous turn's own retry."""
+        generation, first = self._turn_lineage
+        return first if generation == self._turn_generation else self._turn_generation
 
     @property
     def turn_running(self) -> bool:
         """Whether an active model turn still owns the slot."""
         task = self.task
         return bool(task is not None and not task.done())
+
+    @property
+    def linked_turn_running(self) -> bool:
+        """Whether a turn this slot did NOT start holds its linked session.
+
+        A channel-born slot is bound to the channel session (``slack:<ts>``)
+        whose turns normally run on the CHANNEL path: the Slack/Discord/...
+        handler holds that session's turn lease (``SessionManager.is_busy``)
+        and writes the user row into the shared transcript, which the
+        reconciler pulls into this window. ``turn_running`` sees only this
+        slot's own task, so without this read the projection summarised that
+        in-flight turn as interrupted. The lease is released when the turn
+        ends, however it ends, and does not survive a restart, so a turn cut
+        short still reads as interrupted once it is gone.
+
+        A cron-born tab is the same shape: the scheduler runs the job on the
+        tab's ``cron:<id>`` session with no task here.
+
+        Unbound slots never consult the probe; a probe that is unwired or
+        raises answers False, leaving the slot's own task as the only signal.
+        Only a CHANNEL or CRON session key is read: those are the bindings whose
+        turns run elsewhere, and the ones whose lease flips push a slots update
+        (``channel_slots._linked_running_flipped``, and the release observer for
+        every linked tab). Other bindings (a workflow
+        slot, a resumed session) hold the same lease for runs of their own.
+        A compaction on the linked session holds it too and reads as running,
+        on purpose: Stop during it is the compaction escape
+        (``stop_slot_turn``'s declined-then-forced press).
+        """
+        key = self.linked_session_key
+        probe = self._linked_session_busy
+        if not key or probe is None:
+            return False
+        if not (is_channel_session_key(key) or key.startswith("cron:")):
+            return False
+        try:
+            return probe(key) is True
+        except Exception:
+            return False
 
     @property
     def running(self) -> bool:
@@ -841,7 +1439,8 @@ class _ChatSlot:
         a re-pin would be a display that names the wrong model, and there are
         too many writers to keep an explicit reset at each one.
 
-        DISPLAY only. This is never a write source: the pin is deliberately
+        Read for display and for the model a turn's usage row names
+        (``turn_stats``). This is never a write source: the pin is deliberately
         KEPT when withheld (it is inert and self-heals on re-upgrade), and the
         pin-to-agent row writes ``slot.model`` itself.
         """
@@ -888,76 +1487,6 @@ class _ChatSlot:
         silently revert to the deny-fast window after every upgrade.
         """
         return bool(self._app) and not self._human_seen
-
-    def enqueue_or_run_prompt(
-        self,
-        prompt: str,
-        run_chat_coro: Callable[[DashboardState, _ChatSlot, str], Coroutine[Any, Any, None]],
-        state: DashboardState,
-        *,
-        extra_meta: dict[str, Any] | None = None,
-    ) -> bool:
-        """Queue *prompt* if busy, otherwise start an agent turn.
-
-        Encapsulates the queue-vs-run decision so callers don't need to
-        touch ``_queue``, ``task``, or ``_background_tasks`` directly.
-        Always registers :func:`_log_task_exception` to prevent silent failures.
-
-        Returns ``True`` if the prompt started an agent turn, ``False`` if
-        it was queued. Lets callers gate UI-visible side-effects (notifications,
-        SSE pushes) on whether the prompt actually ran.
-
-        *extra_meta* is merged onto the queued entry's ``meta`` beside the
-        containment stamp, for a producer that must record something about the
-        ADMISSION for the drain to read later -- ``session_control.send_to_target``
-        stamps the sending session there (``send_origin_meta``) so a drop can be
-        reported back to it. Ignored on the run arm: a prompt that starts its turn
-        immediately has no queue entry and no later drain to tell anything to. The
-        containment keys win a collision, since the drain's own authorization
-        decision must not be overwritable by a caller's extra fields.
-
-        Concurrency: the check (``self.running``) and mutation (``self.task = ...``)
-        run synchronously on the asyncio event loop with no ``await`` between them,
-        so two concurrent callers targeting the same slot cannot both observe
-        ``running == False`` within a single loop iteration.
-        """
-        if self.running:
-            # circular import: session_control imports this module at module level.
-            from kiro_crew.dashboard.chat_delivery import start_queue_persist
-            from kiro_crew.dashboard.session_control import containment_meta
-
-            # Stamp the containment constraints holding at ADMISSION, so the
-            # queue drain can re-assert them at delivery: a target
-            # that gains a channel/mirror link while this prompt waits must not
-            # execute it under the weaker constraints that admitted it.
-            #
-            # *extra_meta* rides alongside, applied FIRST so the containment keys
-            # win a collision: a caller's extra fields are descriptive, and the
-            # drain's authorization input must not be replaceable from here.
-            _meta: dict[str, Any] = dict(extra_meta or {})
-            _meta.update(containment_meta(state, self))
-            self.queue_append(prompt, meta=_meta)
-            # Returning False IS the receipt that the prompt was accepted onto the
-            # queue, and until the drain writes its transcript row the queue is the
-            # prompt's only record -- so a restart inside the periodic flush
-            # interval loses a prompt the caller was told had landed.
-            # ``start_queue_persist``'s own contract is that every place a prompt is
-            # accepted onto a slot queue starts the write that makes it durable,
-            # "a receipt from one path and a write from only the other" being the
-            # asymmetry it exists to prevent. This admission point is one of those
-            # places. Started, not awaited, and self-limiting: it is skipped unless
-            # the slot is dirty or its queue drifted from disk, and it is
-            # single-flight per slot, so a burst of queued prompts is not a burst of
-            # transcript rewrites.
-            start_queue_persist(state, self)
-            return False
-        self.append("user", prompt, "msg msg-u")
-        task = asyncio.create_task(run_chat_coro(state, self, prompt))
-        self.task = task
-        state._background_tasks.add(task)
-        task.add_done_callback(state._background_tasks.discard)
-        task.add_done_callback(_log_task_exception)
-        return True
 
     @property
     def display_title(self) -> str:
@@ -1040,8 +1569,10 @@ class _ChatSlot:
     forget_session_model_state = _slot_session.forget_session_model_state
 
     # state_parts/slot_turns.py
+    enqueue_or_run_prompt = _slot_turns.enqueue_or_run_prompt
     begin_close = _slot_turns.begin_close
     cancel_close = _slot_turns.cancel_close
+    note_close_recorded = _slot_turns.note_close_recorded
     push_wire_frame = _slot_turns.push_wire_frame
     drain = _slot_turns.drain
     _retry_deferred_release = _slot_turns._retry_deferred_release
@@ -1056,10 +1587,13 @@ class _ChatSlot:
     register_approval = _slot_turns.register_approval
     approval_instance = _slot_turns.approval_instance
     unregister_approval = _slot_turns.unregister_approval
+    set_rejection_reason = _slot_turns.set_rejection_reason
+    take_rejection_reason = _slot_turns.take_rejection_reason
     mark_permission_resolved = _slot_turns.mark_permission_resolved
     queue_append = _slot_turns.queue_append
     _note_enqueue = _slot_turns._note_enqueue
     queue_insert = _slot_turns.queue_insert
+    queue_restore = _slot_turns.queue_restore
     queue_pop = _slot_turns.queue_pop
     note_pending_subagent_delivery = _slot_turns.note_pending_subagent_delivery
     owes_subagent_delivery = _slot_turns.owes_subagent_delivery
@@ -1074,8 +1608,23 @@ class _ChatSlot:
     update_message = _slot_transcript.update_message
     load_window = _slot_transcript.load_window
     loaded_messages = _slot_transcript.loaded_messages
+    release_saved_head = _slot_transcript.release_saved_head
+    _fold_head = _slot_transcript._fold_head
     sidebar_messages = _slot_transcript.sidebar_messages
     to_dict = _slot_transcript.to_dict
 
 
-own_methods(_ChatSlot)
+#: The owners whose functions :class:`_ChatSlot` binds as its members, this shell included.
+_MEMBER_OWNERS = frozenset(
+    {
+        "kiro_crew.dashboard.state_parts.chat_slot",
+        "kiro_crew.dashboard.state_parts.slot_session",
+        "kiro_crew.dashboard.state_parts.slot_sidebar",
+        "kiro_crew.dashboard.state_parts.slot_todo",
+        "kiro_crew.dashboard.state_parts.slot_transcript",
+        "kiro_crew.dashboard.state_parts.slot_turns",
+        "kiro_crew.dashboard.state_parts.source_links",
+    }
+)
+
+own_methods(_ChatSlot, _MEMBER_OWNERS)

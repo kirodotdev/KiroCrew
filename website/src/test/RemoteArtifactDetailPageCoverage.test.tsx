@@ -31,6 +31,7 @@ import { namedCeiling } from './namedCeiling'
 import { composerDraftStoreFor } from '../utils/composerDraftStore'
 import { Routes, Route, useNavigate } from 'react-router-dom'
 import RemoteArtifactDetailPage from '../pages/RemoteArtifactDetailPage'
+import { FRAME_PING_MESSAGE_TYPE } from '../lib/widgetSrcdoc'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import type { ArtifactComment } from '../types'
@@ -424,7 +425,24 @@ describe('RemoteArtifactDetailPage', async () => {
       fireEvent.click(btn)
       expect(await screen.findByText('network down')).toBeInTheDocument()
       // `finally` clears the in-flight flag, so a retry is possible.
-      await waitFor(() => expect(screen.getByRole('button', { name: /Fork/ })).not.toBeDisabled())
+      await waitFor(() => expect(screen.getByRole('button', { name: /Fork/ })).not.toHaveAttribute('aria-disabled'))
+    })
+
+    it('keeps keyboard focus on Fork while it runs and ignores a second press', async () => {
+      let reject!: (e: Error) => void
+      vi.mocked(api).forkRemoteArtifact = vi.fn().mockReturnValue(new Promise((_, r) => { reject = r }))
+      renderPage()
+      const btn = await screen.findByRole('button', { name: /Fork/ })
+      btn.focus()
+      fireEvent.click(btn)
+      await waitFor(() => expect(btn).toHaveAttribute('aria-disabled', 'true'))
+      expect(btn).not.toBeDisabled()
+      expect(document.activeElement).toBe(btn)
+      fireEvent.click(btn)
+      expect(vi.mocked(api).forkRemoteArtifact).toHaveBeenCalledTimes(1)
+      reject(new Error('network down'))
+      expect(await screen.findByText('network down')).toBeInTheDocument()
+      expect(document.activeElement).toBe(btn)
     })
   })
 
@@ -795,6 +813,26 @@ describe('RemoteArtifactDetailPage', async () => {
       expect(vi.mocked(api).postRemoteArtifactComment).not.toHaveBeenCalled()
     })
 
+    it('an unsent sidebar comment does not follow a param-only navigation to another artifact', async () => {
+      vi.mocked(api).remoteArtifactDetail = vi.fn((_p: string, id: string) => Promise.resolve(mdDetail({ external_id: id, title: id })))
+      vi.mocked(api).remoteArtifactComments = vi.fn().mockResolvedValue({ comments: [mkComment()] })
+      renderPage(<><SwitchArtifact to="ext-99" label="go to B" /><SwitchArtifact to={EXT_ID} label="go to A" /></>)
+      await screen.findByText(MD_BODY)
+      // Warm B's cache, then come back to A, as above.
+      fireEvent.click(screen.getByRole('button', { name: 'go to B' }))
+      await screen.findByText('ext-99')
+      fireEvent.click(screen.getByRole('button', { name: 'go to A' }))
+      await screen.findByText(EXT_ID)
+      await sidebarRevealed()
+      fireEvent.click(screen.getByRole('button', { name: 'Add comment' }))
+      fireEvent.change(screen.getByPlaceholderText('Add a comment on the whole artifact…'), { target: { value: 'about A, unsent' } })
+      fireEvent.click(screen.getByRole('button', { name: 'go to B' }))
+      await screen.findByText('ext-99')
+      await sidebarRevealed()
+      expect(screen.queryByDisplayValue('about A, unsent')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Add comment' })).toBeInTheDocument()
+    })
+
     it('the "not saved" notice does not follow a param-only navigation to another artifact', async () => {
       // Same reuse: the notice names A's passage and A's draft waits under A's
       // key; over B it would point at text that is not there.
@@ -969,9 +1007,10 @@ describe('RemoteArtifactDetailPage', async () => {
       Object.defineProperty(frame, 'contentWindow', { value: { postMessage: post }, configurable: true })
       fireEvent.click(await screen.findByText('anchored note'))
       // The HTML body lives in a null-origin sandbox, so the scroll request can
-      // only travel by postMessage.
-      await waitFor(() => expect(post).toHaveBeenCalled())
-      expect(post.mock.calls[0][0]).toMatchObject({ id: anchored.id })
+      // only travel by postMessage. The frame's alive ping can reach it first.
+      const sent = () => post.mock.calls.map(([m]) => m).filter((m) => m.type !== FRAME_PING_MESSAGE_TYPE)
+      await waitFor(() => expect(sent()).not.toHaveLength(0))
+      expect(sent()[0]).toMatchObject({ id: anchored.id })
       expect(screen.queryByPlaceholderText('Reply…')).not.toBeInTheDocument()
     })
   })
@@ -995,7 +1034,7 @@ describe('RemoteArtifactDetailPage', async () => {
 
     it('opens the composer for a selection made inside the iframe and posts the anchor', async () => {
       const frame = await renderHtmlPage()
-      postFromIframe(frame, {
+      act(() => postFromIframe(frame, {
         type: 'mc-comment-select',
         quote: 'widget body',
         prefix: 'before ',
@@ -1003,7 +1042,7 @@ describe('RemoteArtifactDetailPage', async () => {
         startOffset: 7,
         endOffset: 18,
         rect: { x: 20, y: 40 },
-      })
+      }))
       fireEvent.change(await screen.findByLabelText(COMPOSER_INPUT), { target: { value: 'from the frame' } })
       fireEvent.click(screen.getByRole('button', { name: 'Add comment' }))
       await waitFor(() => expect(vi.mocked(api).postRemoteArtifactComment).toHaveBeenCalled())
@@ -1022,7 +1061,7 @@ describe('RemoteArtifactDetailPage', async () => {
       vi.mocked(api).remoteArtifactComments = vi.fn().mockResolvedValue({ comments: [mkComment()] })
       const frame = await renderHtmlPage()
       await waitFor(() => expect(commentToggle()).toHaveAttribute('aria-pressed', 'true'))
-      postFromIframe(frame, { type: 'mc-comment-highlight-click', id: 'c1', rect: { x: 1, y: 2, w: 3, h: 4 } })
+      act(() => postFromIframe(frame, { type: 'mc-comment-highlight-click', id: 'c1', rect: { x: 1, y: 2, w: 3, h: 4 } }))
       // The clicked highlight flashes its sidebar row; the row itself stays put.
       expect(await screen.findByText('first review note')).toBeInTheDocument()
     })

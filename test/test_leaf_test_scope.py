@@ -6,10 +6,10 @@ escalation below holds, so each is asserted directly rather than trusted from th
 script's own self-test -- and the self-test is additionally executed here, so
 `--test` rotting is a test failure rather than a silent no-op.
 
-Two of these tests exist because a reviewer found the hole: `test_workflows_presence`
-reaches the `test/` tree via `Path(__file__).resolve().parent` + `.glob(...)` and was
-missed by the first version's `/ "test"` regex, and five files reach a test module
-through `importlib.import_module`, which no import-statement pattern sees.
+Two reach paths need their own tests: `test_workflows_presence` reaches the `test/`
+tree via `Path(__file__).resolve().parent` + `.glob(...)`, which a `/ "test"` regex
+misses, and five files reach a test module through `importlib.import_module`, which
+no import-statement pattern sees.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ def _reason(paths: list[str], code: str = "M") -> str:
 
 @pytest.fixture(scope="module")
 def clean_leaf(all_corpus_gates: list[str]) -> str:
-    """A leaf nothing imports, nothing mentions, and that is not itself a gate.
+    """A leaf nothing imports, mentions or reads by name, and that is not itself a gate.
 
     Discovered rather than hardcoded: naming one in a string literal would make
     `mentions_of` find it (that scan covers `scripts/` and `test/`), so the
@@ -60,6 +60,8 @@ def clean_leaf(all_corpus_gates: list[str]) -> str:
         if mod.importers_of({candidate.stem}, REPO_ROOT):
             continue
         if mod.mentions_of({candidate.stem}, REPO_ROOT):
+            continue
+        if mod.readers_of({candidate.stem}, REPO_ROOT):
             continue
         return rel
     pytest.fail("no clean leaf test file found in this repo")
@@ -104,6 +106,38 @@ def test_a_leaf_mixed_with_source_escalates(clean_leaf: str) -> None:
     assert _resolved([clean_leaf, "src/kiro_crew/agent.py"]) is None
 
 
+@pytest.mark.parametrize(
+    ("path", "printed"),
+    [
+        ("test/test_cr\rname.py", '"test/test_cr\\rname.py"'),
+        ("test/test_nl\nname.py", '"test/test_nl\\nname.py"'),
+        ("scripts/tab\tname.py", '"scripts/tab\\tname.py"'),
+        (".github/workflows/cr\r.yml", '".github/workflows/cr\\r.yml"'),
+        ("scripts/plain name.py", "scripts/plain name.py"),
+    ],
+)
+def test_a_name_in_the_verdict_is_one_line_of_output(path: str, printed: str) -> None:
+    """A control character in a changed name is printed C-quoted, as git quotes it, so a
+    CR cannot send the cursor back over the name; any other name is printed as it is."""
+    reason = _reason([path])
+    assert printed in reason, reason
+    assert not any(ord(c) < 0x20 for c in reason), repr(reason)
+
+
+def test_plan_prints_a_name_holding_a_cr_quoted() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "--plan", "--files", "test/test_cr\rname.py"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == mod.NOT_ELIGIBLE, proc.stderr
+    # Windows text-mode stdout ends each line with CRLF; only a CR inside a name is a defect.
+    stdout = proc.stdout.replace(b"\r\n", b"\n")
+    assert b'"test/test_cr\\rname.py"' in stdout, stdout
+    assert b"\r" not in stdout, stdout
+
+
 # ── shared test input is never a leaf ─────────────────────────────────────────
 
 
@@ -123,6 +157,19 @@ def test_a_leaf_mixed_with_source_escalates(clean_leaf: str) -> None:
 )
 def test_shared_test_input_escalates(path: str) -> None:
     assert _resolved([path]) is None, f"{path} is shared input and must escalate"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows forbids a newline in a file name")
+def test_a_name_ending_in_a_newline_is_not_a_leaf(tmp_path: Path) -> None:
+    """Such a name, taken as a leaf, reaches the one-path-per-line targets list."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    gate = "FILES = sorted(Path(__file__).parent.glob('test_*.py'))\n"
+    test_dir.joinpath("test_gate.py").write_text(gate, encoding="utf-8")
+    test_dir.joinpath("test_x.py\n").write_text("", encoding="utf-8")
+    resolved, reason = mod.classify({"test/test_x.py\n": "M"}, tmp_path)
+    assert resolved is None, reason
+    assert reason.startswith('full suite: "test/test_x.py\\n" is shared test input'), reason
 
 
 def test_every_named_shared_helper_still_exists() -> None:
@@ -171,7 +218,7 @@ def test_reverse_import_scan_finds_a_function_body_import() -> None:
 
 
 def test_a_dynamically_imported_test_module_escalates() -> None:
-    """The gap a reviewer found: `importlib.import_module` on a test module.
+    """`importlib.import_module` on a test module must escalate.
 
     Five files reach `test_slack_golden_transcript` that way. No import-statement
     pattern sees it, so the mention check -- which is spelling-independent -- is
@@ -198,7 +245,7 @@ def test_the_mention_scan_leaves_a_clean_leaf_alone(clean_leaf: str) -> None:
 def _release_the_scripts_corpus_after_module():
     """Drop ``leaf_test_scope``'s tree index once this module is done with it.
 
-    ``_index_tree_cached`` is an unbounded ``lru_cache`` keyed on the scan root.
+    ``_checkout_index`` is an unbounded ``lru_cache`` of the checkout's index.
     It holds only the names the script asks about (which module each file imports,
     which quoted tokens it carries) -- under 20 MiB -- never the files' text: the
     earlier design cached every ``.py`` under ``src/``, ``test/`` and ``scripts/``
@@ -209,7 +256,7 @@ def _release_the_scripts_corpus_after_module():
     here still share it with each other.
     """
     yield
-    mod._index_tree_cached.cache_clear()
+    mod._checkout_index.cache_clear()
 
 
 @pytest.fixture(scope="module")
@@ -248,9 +295,8 @@ def test_known_corpus_gates_are_derived(gate: str, all_corpus_gates: list[str]) 
 def test_the_missed_gate_needs_the_file_relative_rule(clean_leaf: str) -> None:
     """Mutation guard: the `/ "test"` join alone must not be enough to find it.
 
-    This is the regression the reviewer caught. If someone narrows the derivation
-    back to the join spelling, `test_workflows_presence` drops out and a diff that
-    orphans a `workflows/` module merges green.
+    If someone narrows the derivation to the join spelling,
+    `test_workflows_presence` drops out and a diff that orphans a `workflows/` module merges green.
     """
     presence = REPO_ROOT.joinpath("test", "test_workflows_presence.py")
     text = presence.read_text(encoding="utf-8")
@@ -259,6 +305,45 @@ def test_the_missed_gate_needs_the_file_relative_rule(clean_leaf: str) -> None:
         "exercises the file-relative rule -- pick another file-relative gate"
     )
     assert mod._SCANS_A_DIR.search(text) and mod._REACHES_TEST_TREE.search(text)
+
+
+# The fleet-probe suite's two self-scans read every file of the suite through
+# `pipeline_conductor_fleet_probe_helpers.SUITE_FILES`, a glob in the helper.
+_HELPER_GATES = (
+    "test/test_pipeline_conductor_fleet_probe_cycle.py",
+    "test/test_pipeline_conductor_fleet_probe_host_lines.py",
+)
+
+
+@pytest.mark.parametrize("gate", _HELPER_GATES)
+def test_a_gate_that_reads_the_tree_through_a_helper_is_derived(
+    gate: str, all_corpus_gates: list[str]
+) -> None:
+    """Mutation guard: each of these is a gate ONLY through the helper rule.
+
+    Neither file enumerates a directory or joins `/ "test"`, so the per-file rule
+    alone drops them, and a diff to a third file of the suite runs neither scan.
+    """
+    text = REPO_ROOT.joinpath(gate).read_text(encoding="utf-8")
+    assert "SUITE_FILES" in text, f"{gate} no longer reads SUITE_FILES; pick another"
+    scans_itself = mod._SCANS_A_DIR.search(text) or mod._JOINS_TEST_DIR.search(text)
+    assert not scans_itself, f"{gate} now scans the tree itself; pick another helper gate"
+    assert "pipeline_conductor_fleet_probe_helpers" in mod._tree_reading_helpers(TEST_DIR)
+    assert gate in all_corpus_gates
+
+
+def test_an_edit_to_one_suite_file_runs_the_scans_over_the_suite() -> None:
+    """The case that went green: `_argv_row` is read by both self-scans as data.
+
+    A cwd `symlink_to` added there fails `_host_lines`'s scan in the full suite,
+    and before the helper rule the leaf run held neither scan.
+    """
+    part = "test/test_pipeline_conductor_fleet_probe_argv_row.py"
+    assert part not in _HELPER_GATES
+    resolved = _resolved([part])
+    assert isinstance(resolved, tuple), _reason([part])
+    _changed, gates = resolved
+    assert set(_HELPER_GATES) <= set(gates)
 
 
 def test_accepted_run_always_includes_the_corpus_gates(
@@ -276,6 +361,148 @@ def test_a_broken_corpus_scan_forfeits_the_reduction(
     """Mutation guard: if the derivation returns nothing, escalate, never reduce."""
     monkeypatch.setattr(mod, "corpus_gates", lambda root: [])
     assert _resolved([clean_leaf]) is None
+
+
+def test_the_leaf_lane_runs_the_gate_list_the_local_tier_runs(
+    clean_leaf: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``run_scoped_tests.tree_scan_tier`` runs ``gates_for`` before a push, so the lane
+    answers with that function's list too, and the two cannot drift apart."""
+    monkeypatch.setattr(mod, "gates_for", lambda paths, root: ["test/test_stand_in_gate.py"])
+    assert _resolved([clean_leaf]) == ([clean_leaf], ["test/test_stand_in_gate.py"])
+
+
+def test_the_gates_for_a_test_edit_add_only_the_readers_of_its_leaf_modules(
+    tmp_path: Path,
+) -> None:
+    """The local tier passes any ``test/`` path, a helper or a subtree included. Only a
+    leaf module's readers join the corpus gates, and an edited file never runs as a gate."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    files = {
+        "test_gate.py": "FILES = sorted(Path(__file__).parent.glob('test_*.py'))\n",
+        "test_target.py": "def test_kept():\n    pass\n",
+        "test_reader.py": 'SOURCE = Path(__file__).parent / "test_target.py"\n',
+        "test_helper_reader.py": 'SOURCE = Path(__file__).parent / "helper.py"\n',
+        "helper.py": "X = 1\n",
+    }
+    for name, body in files.items():
+        test_dir.joinpath(name).write_text(body, encoding="utf-8")
+
+    edit = ["test/test_target.py", "test/helper.py", "test/fixtures/data.json"]
+    assert mod.gates_for(edit, tmp_path) == ["test/test_gate.py", "test/test_reader.py"]
+    assert mod.gates_for(["test/test_gate.py"], tmp_path) == []
+    test_dir.joinpath("test_gate.py").unlink()
+    assert mod.gates_for(edit, tmp_path) is None
+
+
+def test_an_edit_to_a_file_another_test_reads_by_name_runs_that_test(
+    all_corpus_gates: list[str],
+) -> None:
+    """The case that went green: the reader neither scans, joins, nor is a mention.
+
+    `test_history_locking_remediation` parses `test_member_memory_runtime.py` and
+    fails when a named test function leaves it. Before the reader lookup, a diff
+    renaming that function ran the edited file alone and merged green.
+    """
+    reader = "test/test_history_locking_remediation.py"
+    text = REPO_ROOT.joinpath(reader).read_text(encoding="utf-8")
+    assert '"test_member_memory_runtime.py"' in text, f"{reader} stopped reading it; pick another"
+    scans_itself = (
+        mod._SCANS_A_DIR.search(text) and mod._REACHES_TEST_TREE.search(text)
+    ) or mod._JOINS_TEST_DIR.search(text)
+    assert not scans_itself, f"{reader} now scans the tree itself; pick another reader"
+    assert reader not in all_corpus_gates, "a reader runs for the file it reads, not as a gate"
+
+    resolved = _resolved(["test/test_member_memory_runtime.py"])
+    assert isinstance(resolved, tuple), _reason(["test/test_member_memory_runtime.py"])
+    _changed, gates = resolved
+    assert reader in gates
+
+
+def test_an_edit_to_a_listed_test_runs_the_audit_of_that_list(
+    all_corpus_gates: list[str],
+) -> None:
+    """`test_windows_gap_list` reads every module its list names, through the list.
+
+    Renaming a listed test leaves an entry that names nothing, which the audit
+    fails on. The module picked here is one the audit's own source never names,
+    so only the list connects the two.
+    """
+    audit = "test/test_windows_gap_list.py"
+    text = REPO_ROOT.joinpath(audit).read_text(encoding="utf-8")
+    assert '"windows-expected-failures.txt"' in text, f"{audit} stopped reading the list"
+    assert audit not in all_corpus_gates, f"{audit} became a gate; this no longer tests the list"
+    listing = TEST_DIR.joinpath("windows-expected-failures.txt").read_text(encoding="utf-8")
+    for line in listing.splitlines():
+        module = line.partition("::")[0].strip()
+        stem = Path(module).stem
+        if not (module.startswith("test/") and mod._LEAF_NAME.match(module[len("test/") :])):
+            continue
+        if f"{stem}.py" in text:
+            continue
+        if mod.importers_of({stem}, REPO_ROOT) or mod.mentions_of({stem}, REPO_ROOT):
+            continue
+        break
+    else:
+        pytest.fail("no listed leaf left that only the list names; update this test")
+
+    resolved = _resolved([module])
+    assert isinstance(resolved, tuple), _reason([module])
+    _changed, gates = resolved
+    assert audit in gates
+
+
+def test_a_reader_runs_only_for_a_diff_that_touches_a_file_it_names(tmp_path: Path) -> None:
+    """Every spelling of a read finds its reader, and none runs for another file."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    files = {
+        "test_gate.py": "FILES = sorted(Path(__file__).parent.glob('test_*.py'))\n",
+        "test_target.py": "def test_kept():\n    pass\n",
+        "test_other.py": "def test_unrelated():\n    pass\n",
+        "test_bare.py": 'SOURCE = Path(__file__).parent / "test_target.py"\n',
+        "test_rooted.py": 'SOURCE = ROOT / "test/test_target.py"\n',
+        "test_node_id.py": 'NODE = "test/test_target.py::test_kept"\n',
+        "test_list_audit.py": 'LISTING = Path(__file__).with_name("audit-list.txt")\n',
+        "audit-list.txt": "test/test_target.py::test_kept\n",
+    }
+    for name, body in files.items():
+        test_dir.joinpath(name).write_text(body, encoding="utf-8")
+
+    def gates_for(path: str) -> list[str]:
+        resolved, reason = mod.classify({path: "M"}, tmp_path)
+        assert isinstance(resolved, tuple), reason
+        return resolved[1]
+
+    assert gates_for("test/test_target.py") == [
+        "test/test_bare.py",
+        "test/test_gate.py",
+        "test/test_list_audit.py",
+        "test/test_node_id.py",
+        "test/test_rooted.py",
+    ]
+    assert gates_for("test/test_other.py") == ["test/test_gate.py"]
+
+
+def test_a_second_tree_at_the_same_path_is_indexed_afresh(tmp_path: Path) -> None:
+    """pytest hands a passing test's removed ``tmp_path`` to a later test whose name
+    shares its first 30 characters, so one path holds two trees in one worker. Every
+    reader of the tree index must answer the second tree from its own files."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    test_dir.joinpath("test_target.py").write_text("", encoding="utf-8")
+    reader_text = 'import test_target\nNAME = "test_target"\nFILE = "test_target.py"\n'
+    first = test_dir / "test_reader_one.py"
+    first.write_text(reader_text, encoding="utf-8")
+    assert mod.readers_of({"test_target"}, tmp_path) == ["test/test_reader_one.py"]
+
+    first.unlink()
+    test_dir.joinpath("test_reader_two.py").write_text(reader_text, encoding="utf-8")
+    second = "test/test_reader_two.py"
+    assert mod.importers_of({"test_target"}, tmp_path) == {"test_target": second}
+    assert mod.mentions_of({"test_target"}, tmp_path) == {"test_target": second}
+    assert mod.readers_of({"test_target"}, tmp_path) == [second]
 
 
 # ── the accepted case ─────────────────────────────────────────────────────────
@@ -445,10 +672,10 @@ def test_the_leaf_scope_step_survives_set_u_on_the_full_suite_paths(
 ) -> None:
     """Both full-suite paths skip the assignments, so every var must be pre-set.
 
-    A reviewer caught `gates` unset here: the step runs `set -uo pipefail`, the
-    heredoc expands `$gates` unconditionally, and only the `else` branch assigned
-    it -- so a push to main and every `ci-full-run` PR crashed the `changes` job
-    and took all dependent jobs with it. This runs the REAL step body under the
+    The step runs `set -uo pipefail` and the heredoc expands `$gates`
+    unconditionally, so a var assigned only in the `else` branch crashes the
+    `changes` job on a push to main and every `ci-full-run` PR, and takes all
+    dependent jobs with it. This runs the REAL step body under the
     same shell flags GitHub Actions uses, so any future unbound variable in that
     step fails here instead of in CI.
     """
@@ -491,7 +718,7 @@ def test_ci_keeps_an_escape_hatch_to_the_full_matrix() -> None:
 
 
 def test_the_coverage_jobs_know_about_leaf_runs() -> None:
-    """A reviewer found this: a leaf run uploads no coverage artifacts.
+    """A leaf run uploads no coverage artifacts.
 
     `coverage-combine` is gated on `only_frontend != 'true'`, which is FALSE for a
     leaf diff (it is a backend diff), so without naming the leaf flag the job runs

@@ -20,6 +20,7 @@ from typing import Any
 # live only in that module, so each is read off it at call time and a patch on
 # ``onboarding_import.<name>`` reaches this module too.
 from kiro_crew import onboarding_scan
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.onboarding_plan import (
     _MAX_WORKSPACES,
     _add_db_directive,
@@ -42,6 +43,7 @@ from kiro_crew.onboarding_scan import (
     _parse_configs,
     _read_json,
     _read_text,
+    _refuses_text,
     _sanitize_text,
     _Scan,
 )
@@ -124,7 +126,9 @@ def _scan_lineage_install(scan: _Scan) -> None:
     if not has_memory_db:
         _add_memories(scan, [root / "memory"])
     schedule_paths = [
-        path for path in (root / "crons.json", root / "cron" / "jobs.json") if path.is_file()
+        path
+        for path in (root / _CRONS_FILE, root / "crons.json", root / "cron" / "jobs.json")
+        if path.is_file()
     ]
     _add_json_schedules(scan, schedule_paths, root)
     settings: dict[str, Any] = {}
@@ -140,8 +144,8 @@ def _row_is_workspace_scoped(value: Any) -> bool:
     Kiro Crew's own memory tables have no workspace column, so a genuinely
     workspace-scoped row has no faithful destination and is reported unsupported.
     A SENTINEL value is not scoping, though: a single-workspace install stamps
-    every row with the same placeholder, so reading that as scoped discarded 100%
-    of the store.
+    every row with the same placeholder, so reading that as scoped would discard
+    100% of the store.
     """
     if value is None:
         return False
@@ -183,7 +187,7 @@ def _scan_lineage_memory_db(scan: _Scan) -> bool:
             supported = False
             if "semantic_memory" in tables:
                 columns = table_columns["semantic_memory"]
-                if {"key", "value_json", "confidence", "is_deleted"} <= columns:
+                if required_columns["semantic_memory"] <= columns:
                     supported = True
                     extra_columns = [name for name in ("workspace_id", "kind") if name in columns]
                     selected_columns = ["key", "value_json", "confidence", *extra_columns]
@@ -221,7 +225,7 @@ def _scan_lineage_memory_db(scan: _Scan) -> bool:
                             scan.diagnostic("memories", "unsupported_semantic_memory")
                             continue
                         cleaned = _sanitize_text(value_json, scan)
-                        if cleaned != value_json.strip():
+                        if cleaned != value_json.strip() or _refuses_text(value_json):
                             scan.diagnostic("memories", "credential_bearing_memory")
                             continue
                         if contains_injection(cleaned):
@@ -230,7 +234,7 @@ def _scan_lineage_memory_db(scan: _Scan) -> bool:
                         try:
                             value = json.loads(value_json)
                         except (json.JSONDecodeError, RecursionError):
-                            scan.diagnostic("memories", "invalid_memory_record")
+                            scan.diagnostic("memories", "invalid_memory_record", failed=True)
                             continue
                         if _count_secret_fields(value):
                             scan.diagnostic("memories", "secret_fields_omitted")
@@ -265,7 +269,7 @@ def _scan_lineage_memory_db(scan: _Scan) -> bool:
                     )
             if "episodic_memories" in tables:
                 columns = table_columns["episodic_memories"]
-                if {"id", "text", "importance", "is_deleted"} <= columns:
+                if required_columns["episodic_memories"] <= columns:
                     supported = True
                     extra_columns = [name for name in ("workspace_id", "kind") if name in columns]
                     selected_columns = ["id", "text", "importance", *extra_columns]
@@ -292,7 +296,7 @@ def _scan_lineage_memory_db(scan: _Scan) -> bool:
                             scan.diagnostic("memories", "invalid_memory_record")
                             continue
                         cleaned = _sanitize_text(text, scan)
-                        if cleaned != text.strip():
+                        if cleaned != text.strip() or _refuses_text(text):
                             scan.diagnostic("memories", "credential_bearing_memory")
                             continue
                         if contains_injection(cleaned):

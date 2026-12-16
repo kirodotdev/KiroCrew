@@ -7,7 +7,8 @@ import {
 } from '../store/chatSlice'
 import { isAutomationRunning } from '../monitoring/automation'
 import { hasLiveSessionWork } from '../pages/chat/sessionLane'
-import { normalizeRunSessionKey } from '../apps/workflows/runModel'
+import { normalizeRunSessionKey } from '../components/workflows/runModel'
+import { slotRowByKey } from '../store/slotIndex'
 
 /**
  * One kind of live work a close would stop. The close prompt names each one
@@ -19,6 +20,20 @@ import { normalizeRunSessionKey } from '../apps/workflows/runModel'
  * this gate and the sidebar's Working lane keep reading the same facts.
  */
 export type CloseBusyReason = 'approval' | 'turn' | 'subagents' | 'queue' | 'workflow' | 'goal_loop' | 'monitor' | 'work'
+
+/**
+ * How many open sessions are stamped with `slotKey` as their `crew_root` or
+ * `mate_root`. Zero means a close takes none (the server closes only stamped
+ * sessions); otherwise the real count is the server's (`closeWorkerCount`).
+ * Read raw, not through `crewRootOf`: the server follows its own stamps.
+ */
+export function openWorkerCount(state: RootState, slotKey: string): number {
+  let count = 0
+  for (const s of state.dashboard.slots) {
+    if (s.key !== slotKey && (s.crew_root === slotKey || s.mate_root === slotKey)) count++
+  }
+  return count
+}
 
 /** Reasons that come from a `hasLiveSessionWork` term. */
 const LIVE_WORK_REASONS: ReadonlySet<CloseBusyReason> = new Set(['approval', 'turn', 'subagents', 'queue', 'workflow'])
@@ -45,7 +60,7 @@ const LIVE_WORK_REASONS: ReadonlySet<CloseBusyReason> = new Set(['approval', 'tu
 export function closeBusyReasons(state: RootState, slotKey: string): CloseBusyReason[] {
   const reasons: CloseBusyReason[] = []
   const subagentsQueued = state.chat.subagentQueued?.[slotKey] || 0
-  const slot = state.dashboard.slots.find(s => s.key === slotKey)
+  const slot = slotRowByKey(state.dashboard.slots, slotKey)
   // Queued children are not in `hasLiveSessionWork` (nothing has started), but
   // closing retires them too, so they count even for an unlisted slot.
   if (!slot) return subagentsQueued > 0 ? ['subagents'] : []

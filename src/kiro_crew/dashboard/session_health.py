@@ -159,7 +159,7 @@ _TASK_WAIT_STATES: dict[str, str] = {
 #: than restated there -- two lists that happen to match are how one surface
 #: starts counting a state the other does not. Spelled in literals, because
 #: this module duck-types the store and never imports ``kiro_crew.taskq``
-#: (``test_dashboard_handlers_lazy_tasks.py`` pins that import graph);
+#: (``test_import_floor_claims.py`` pins that import graph);
 #: ``test_api_tasks.py`` pins the spelling against the ``taskq.model``
 #: constants. ``waiting_infra`` is here and not in ``_TASK_WAIT_STATES``: infra
 #: capacity is exactly what the row waits for.
@@ -180,6 +180,11 @@ _PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
     ("prompt_stuck", re.compile(r"ACP error in slot (\S+):.*Prompt already in progress")),
 ]
 _TS_RE = re.compile(r"^(\d{2}):(\d{2}):(\d{2}) ")
+
+#: The label that opens the chat turn's raw-frame record
+#: (``ACP error frame in slot <key>: <frame>``). Text after it is the harness's
+#: own error frame, so a stall signature there is not this gateway's stall line.
+RAW_FRAME_LOG_LABEL = "ACP error frame in slot"
 
 
 def _read_tail(path: Path, nbytes: int) -> str:
@@ -223,9 +228,11 @@ def _is_internal(slot_key: str) -> bool:
 def scan_log_for_stalls(log_path: Path | None = None, now: float | None = None) -> Dict[str, dict]:
     """SECONDARY diagnostic: ``{slot_key: {reason, since_ts}}`` from the log tail.
 
-    The pre-structured detector, unchanged in what it matches. It is consulted
-    only to add evidence to a slot the structured view already shows as
-    running, and as the sole source when no state objects are reachable.
+    The pre-structured detector. It is consulted only to add evidence to a slot
+    the structured view already shows as running, and as the sole source when no
+    state objects are reachable. A signature that follows the raw-frame label
+    (``RAW_FRAME_LOG_LABEL``) is provider text echoed into that record and is
+    not read as a stall.
     """
     if log_path is None:
         log_path = config_dir() / "gateway.log"
@@ -249,6 +256,11 @@ def scan_log_for_stalls(log_path: Path | None = None, now: float | None = None) 
         for reason, pat in _PATTERNS:
             m = pat.search(line)
             if not m:
+                continue
+            # Provider text logged inside a raw-frame record can spell a stall
+            # signature; a match that follows that record's label is the
+            # harness's words, not this gateway's stall line.
+            if RAW_FRAME_LOG_LABEL in line[: m.start()]:
                 continue
             slot = _normalize_slot(m.group(1))
             if _is_internal(slot):
@@ -394,7 +406,12 @@ def snapshot_slot(
         snap.last_message_ts = str(messages[-1].get("ts") or "") if n_messages else ""
     except Exception:
         n_messages = 0
-    handle = _getattr_soft(slot, "_acp_client", None)
+    client = _getattr_soft(slot, "_acp_client", None)
+    # On the runtime path (kiro-cli, KAS, codex) the slot holds the turn's
+    # AcpSessionProvider; the turn's facts live on the AcpSessionHandle behind it.
+    handle = _getattr_soft(client, "_handle", None)
+    if handle is None:
+        handle = client
     ingress = None
     text_chunks = None
     dispatch_ts = None
@@ -475,6 +492,8 @@ def snapshot_state(
     snap = HealthSnapshot(wall_now=wall, mono_now=mono)
     if state is None:
         return snap
+    from kiro_crew.dashboard.chat_utils_slots import session_key_for
+
     subagents = _getattr_soft(state, "subagents", None)
     children = _children_by_parent(subagents) if subagents is not None else {}
     slots = _getattr_soft(state, "_slots", None)
@@ -483,11 +502,10 @@ def snapshot_state(
             skey = str(key)
             if _is_internal(skey):
                 continue
-            kids = children.get(skey, 0)
-            if not kids:
-                # Children are keyed by the EFFECTIVE session key; try it too.
-                eff = _getattr_soft(slot, "linked_session_key", "") or ""
-                kids = children.get(str(eff), 0) if eff else 0
+            # A child records its parent's EFFECTIVE session key: the channel
+            # key for a channel-born slot, else ``dashboard:<slot>``.
+            linked = str(_getattr_soft(slot, "linked_session_key", "") or "")
+            kids = children.get(session_key_for(skey, linked), 0) or children.get(skey, 0)
             try:
                 snap.slots.append(snapshot_slot(slot, children_running=kids, mono_now=mono))
             except Exception:

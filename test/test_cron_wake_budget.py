@@ -1,17 +1,12 @@
 """Tests for the per-wake budget knob (timeout_secs) and cron transient retry.
 
-Phase 1 foundations for perpetual agents (RFC rev 3, items 2 and 3):
-
-- ``timeout_secs`` (the asyncio deadline for one run) was read, clamped and
-  persisted but absent from every public mutation path — a job could only ever
-  carry the creation-time default. These tests pin it reachable through
+- ``timeout_secs`` (the asyncio deadline for one run) is settable through
   ``add_job`` and ``update_job`` with validation.
-- ``timeout`` (script/command subprocess bound) was accepted by MCP
-  ``cron_update`` but silently dropped by ``_update_job_locked``; now consumed.
-- A transient backend error raised OUTSIDE the prompt stream (session acquire /
-  client creation) would go straight to ``record_failure()``, marching a
-  healthy job toward auto-pause on infrastructure weather (Phase 0, Finding 1).
-  The callback now retries with backoff, mirroring the subagent path.
+- ``timeout`` (the script/command subprocess bound) from MCP ``cron_update`` is
+  applied by ``_update_job_locked``.
+- A transient backend error before the prompt stream (session acquire, client
+  creation) retries with backoff, like the subagent path, instead of counting
+  toward auto-pause.
 """
 
 from __future__ import annotations
@@ -25,6 +20,7 @@ import pytest
 
 from kiro_crew.acp.client import AcpError
 from kiro_crew.cron import _JOB_TIMEOUT_SECS, CronJob, CronSchedule, CronService
+from kiro_crew.testing.wait import finished
 
 
 class TestWakeBudgetKnob:
@@ -103,7 +99,7 @@ class TestWakeBudgetKnob:
         svc._on_job = _slow
 
         async def _run() -> None:
-            await asyncio.wait_for(svc._execute_with_timeout(target), timeout=10)
+            await finished(svc._execute_with_timeout(target), "the job's own 2 s timeout firing")
 
         asyncio.run(_run())
         assert target.last_status == "error"
@@ -153,6 +149,7 @@ def gw_and_cb() -> tuple[Any, Callable[[], Any], Callable[..., Any]]:
     gw._owner_id = "U000"
     gw.subagent_mgr = None
     gw._cron_injecting = {}
+    gw._cron_runs_holding = set()
     gw._no_crons = False
     gw._interactive_approval = MagicMock(return_value="interactive_cb")
 
@@ -326,7 +323,7 @@ class TestCronTransientRetry:
         """A transient error AFTER prompt dispatch must not resubmit the turn.
 
         Tools may already have executed; a whole-callback retry would repeat
-        their side effects (GPT review finding on the first revision).
+        their side effects.
         """
         stream_calls = 0
 
@@ -421,14 +418,9 @@ class TestCronTransientRetry:
 class TestCronPostTokenResume:
     """One-shot post-token resume for transient errors inside the prompt stream.
 
-    Closes the seam between the two existing retry layers: a transient error
-    raised AFTER the prompt was dispatched AND after at least one token had
-    streamed would fail the whole cycle (stream_and_collect stops retrying
-    once tokens streamed; the whole-callback retry stops once the prompt is
-    dispatched). The callback now re-prompts the SAME live session ONCE with a
-    continuation instruction, preserving the partial instead of re-running the
-    turn — mirroring chat_runner's ``_posttoken_retry_used`` branch and the
-    subagent's post-activity arm.
+    After dispatch and a first token, neither stream_and_collect's retry nor the
+    whole-callback retry applies, so the callback re-prompts the SAME session ONCE
+    with a continuation, like chat_runner's ``_posttoken_retry_used`` branch.
     """
 
     def _run(

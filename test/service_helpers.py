@@ -10,11 +10,15 @@ use this module and keep their own isolation.
 
 A PLAIN module, not a ``conftest.py``: each suite imports what it uses by name.
 
-Each of those ten suites imports the four autouse fixtures, so they apply to every
+Each of those ten suites imports the five autouse fixtures, so they apply to every
 test in it (their docstrings' "this module" and "here" mean the importing suite).
 They are what keeps a service test off the host running it: ``SUDO_USER`` cleared,
 the system scope's overrides file and both scopes' unit files pointed under
-``tmp_path``, and ``restart()``'s settle window walked on a fake clock.
+``tmp_path``, a POSIX ``$PATH`` on Windows, and ``restart()``'s settle window walked
+on a fake clock. The SELinux and launchd-domain suites import
+``_posix_installer_path`` alone. The suites
+that run the real ``install()`` also import ``_booted_with_systemd``, which answers
+its first question, whether systemd booted this host, from ``tmp_path`` too.
 
 ``durable_dir`` is declared with an explicit ``name=`` so importing it does not
 collide with the test parameter of the same name (flake8 F811). ``_fake_systemctl``
@@ -33,8 +37,7 @@ from kiro_crew.service.common import SERVICE_NAME
 
 
 @pytest.fixture(autouse=True)
-# nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- pre-existing autouse fixture on the shared monkeypatch, moved verbatim; tracked for a de-flake pass
-def _clear_sudo_user(monkeypatch):
+def _clear_sudo_user(_floor_monkeypatch):
     """Keep ``User=`` resolution deterministic across hosts.
 
     ``_current_user()`` prefers ``SUDO_USER`` (so ``sudo … service install``
@@ -43,12 +46,11 @@ def _clear_sudo_user(monkeypatch):
     for every test in this module; tests that exercise the SUDO_USER path set it
     explicitly themselves.
     """
-    monkeypatch.delenv("SUDO_USER", raising=False)
+    _floor_monkeypatch.delenv("SUDO_USER", raising=False)
 
 
 @pytest.fixture(autouse=True)
-# nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- pre-existing autouse fixture on the shared monkeypatch, moved verbatim; tracked for a de-flake pass
-def _no_host_env_file(monkeypatch, tmp_path):
+def _no_host_env_file(_floor_monkeypatch, tmp_path):
     """Keep the system scope's overrides file off the host's ``/etc``.
 
     Uninstall reads ``ENV_FILE_PATH`` directly to decide whether it still holds
@@ -60,8 +62,8 @@ def _no_host_env_file(monkeypatch, tmp_path):
     from kiro_crew.service import linux as svc_linux
 
     env_dir = tmp_path / "absent-etc-kirocrew"
-    monkeypatch.setattr(svc_linux, "ENV_DIR", env_dir)
-    monkeypatch.setattr(svc_linux, "ENV_FILE_PATH", env_dir / "kirocrew.env")
+    _floor_monkeypatch.setattr(svc_linux, "ENV_DIR", env_dir)
+    _floor_monkeypatch.setattr(svc_linux, "ENV_FILE_PATH", env_dir / "kirocrew.env")
 
 
 @pytest.fixture(autouse=True)
@@ -112,6 +114,23 @@ def _no_host_unit_files(_floor_monkeypatch, tmp_path, tmp_path_factory):
         _refuse_real_unit_dirs(name)
 
 
+@pytest.fixture(autouse=True)
+def _booted_with_systemd(_floor_monkeypatch, tmp_path):
+    """Make every ``install()`` here run on a host that systemd booted.
+
+    ``install()`` first refuses a host without ``/run/systemd/system``
+    (``sd_booted(3)``'s test), so on a macOS or Windows runner, or a container
+    whose PID 1 is not systemd, every install test would stop at that refusal
+    and check nothing else. Point the marker at a directory that exists; a test
+    of the refusal re-points it at an absent path with its own ``monkeypatch``.
+    """
+    from kiro_crew.service import linux as svc_linux
+
+    booted = tmp_path / "run-systemd-system"
+    booted.mkdir()
+    _floor_monkeypatch.setattr(svc_linux, "_SYSTEMD_BOOTED_DIR", booted)
+
+
 class _FakeClock:
     """``time`` stand-in for ``linux.restart()``'s settle window.
 
@@ -134,14 +153,39 @@ class _FakeClock:
 
 
 @pytest.fixture(autouse=True)
-# nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- pre-existing autouse fixture on the shared monkeypatch, moved verbatim; tracked for a de-flake pass
-def _restart_settle_without_waiting(monkeypatch):
+def _restart_settle_without_waiting(_floor_monkeypatch):
     """Every ``restart()`` here confirms the unit through a fake clock: the
     window (``_RESTART_SETTLE_SECS``) is still walked, poll by poll, but takes
     no wall time. Tests reach the clock as ``svc_linux.time``."""
     from kiro_crew.service import linux as svc_linux
 
-    monkeypatch.setattr(svc_linux, "time", _FakeClock(), raising=False)
+    _floor_monkeypatch.setattr(svc_linux, "time", _FakeClock(), raising=False)
+
+
+# The installer's ``$PATH`` as a Linux or macOS shell hands it over.
+POSIX_INSTALLER_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+
+def pin_posix_installer_path(monkeypatch) -> None:
+    """On Windows, give ``service_path`` a POSIX ``$PATH`` instead of the host's.
+
+    ``service_path`` renders a systemd unit or a launchd plist, so it splits
+    ``$PATH`` on ``:``. A Windows ``PATH`` split that way yields fragments such
+    as ``\\\\ghcup\\bin;C`` (from the hosted runner's ``C:\\\\ghcup\\bin``), and
+    each fragment is resolved: a UNC path, so an SMB connection the rootdir
+    floor refuses (testing-conventions D10, D13). A POSIX host's ``PATH``
+    already has the shape the product reads, so it is left alone there.
+    """
+    if os.name == "nt":
+        monkeypatch.setenv("PATH", POSIX_INSTALLER_PATH)
+
+
+@pytest.fixture(autouse=True)
+def _posix_installer_path(_floor_monkeypatch):
+    """Every unit or plist rendered here reads a POSIX ``$PATH``
+    (:func:`pin_posix_installer_path`); a test that checks ``PATH`` handling
+    sets its own."""
+    pin_posix_installer_path(_floor_monkeypatch)
 
 
 _UNIT = f"{SERVICE_NAME}.service"
@@ -177,6 +221,8 @@ def _fake_systemctl(
     user_fragment="",
     user_id=_UNIT,
     user_load="loaded",
+    user_unit_file_state="",
+    system_unit_file_state="",
     system_load="loaded",
     system_id=_UNIT,
     system_fragment=None,
@@ -195,7 +241,10 @@ def _fake_systemctl(
     ``FragmentPath`` systemd reports for the user unit, ``user_id`` the canonical
     ``Id`` it resolves the name to (another unit's name when ours is an alias) and
     ``user_load`` / ``system_load`` its ``LoadState`` (``masked`` for a mask, which
-    a running unit keeps running under). ``system_fragment`` is the ``FragmentPath``
+    a running unit keeps running under), and ``user_unit_file_state`` the user unit's
+    ``UnitFileState`` (``enabled`` for a unit the manager starts at login; left out
+    of the answer when empty), ``system_unit_file_state`` the system unit's.
+    ``system_fragment`` is the ``FragmentPath``
     reported for the system unit; ``None`` makes it the module's ``UNIT_PATH`` as
     the test left it (the installer's own path), so a test names another location
     only for a unit the installer did not write. ``overrides`` maps a verb to the
@@ -268,6 +317,9 @@ def _fake_systemctl(
                 )
                 if "Started" in props:
                     body += f"ExecMainStartTimestampMonotonic={props['Started']}\n"
+                unit_file_state = user_unit_file_state if user_scope else system_unit_file_state
+                if unit_file_state:
+                    body += f"UnitFileState={unit_file_state}\n"
             return subprocess.CompletedProcess(tokens, 0, body, "")
         if verb == "is-active":
             state = (props or _DEAD)["ActiveState"]

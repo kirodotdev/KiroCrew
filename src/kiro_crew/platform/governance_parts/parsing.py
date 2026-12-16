@@ -11,9 +11,9 @@ and patch; this module never imports it.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional
 
@@ -25,6 +25,7 @@ from kiro_crew.platform.governance_parts.archetypes import (
     ScopedRuleset,
     _compose_controls,
 )
+from kiro_crew.platform.governance_parts.baseline import BASELINE_CONTROLS, BASELINE_INNER_LISTS
 from kiro_crew.platform.governance_parts.carriers import (
     SIGNATURE_UNCHECKED,
     Bind,
@@ -36,12 +37,14 @@ from kiro_crew.platform.governance_parts.carriers import (
     _apply_agentcore_gateway_url,
     _apply_agentcore_posture,
     _apply_agentcore_workload_name,
+    _apply_telemetry_otlp_endpoint,
     _capability_raw_for_gate,
 )
 from kiro_crew.platform.governance_parts.catalog import (
     _SCOPE_ALIASES,
     CAPABILITY,
     ORDINAL,
+    RETIRED_SCOPES,
     RULESET,
     SCOPE_CATALOG,
     SCOPEDMAP,
@@ -60,6 +63,129 @@ POLICY_VERSION = 1
 _PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
+#: Rulesets an enterprise policy may only write as an allow list. A deny list of
+#: origins misses every other spelling of the same origin; an allow list fails
+#: closed (RFC D3).
+ALLOW_ONLY_IN_LTS = frozenset({"dashboard_origins"})
+
+
+def _refuse_inexact_origin_entries(scope: str, ruleset: ScopedRuleset) -> None:
+    """LTS: every entry must be an exact origin, or the policy is refused.
+
+    Literal lower-case ASCII ``scheme://host[:port]``: no glob (``* ? [ ]``), no
+    non-ASCII (write the ``xn--`` form), no path or trailing ``/``, no userinfo, and
+    no written-out default port. Matching is then exact set membership.
+    """
+    from kiro_crew import edition
+    from kiro_crew.platform.governance_parts.matching import LTS_ORIGIN_ENTRY_RE
+
+    if not edition.is_lts():
+        return
+    for entry in ruleset.allow:
+        default_port = entry.endswith(":80") and entry.startswith("http://")
+        default_port = default_port or (entry.endswith(":443") and entry.startswith("https://"))
+        if default_port or not LTS_ORIGIN_ENTRY_RE.match(entry):
+            raise PlatformCompositionError(
+                f"scope {scope!r} entry {entry!r} is not an exact origin: write a "
+                "lower-case ASCII scheme://host[:port] with no wildcard, path, userinfo "
+                "or default port (use the xn-- form for a non-ASCII host)"
+            )
+        canonical = _browser_serialized_origin(entry)
+        if canonical != entry:
+            usable = f"write it as {canonical!r}" if canonical else "it is not a valid origin"
+            raise PlatformCompositionError(
+                f"scope {scope!r} entry {entry!r} is not in the form a browser sends, "
+                f"so it would never match: {usable}"
+            )
+
+
+def _browser_serialized_origin(entry: str) -> str:
+    """*entry* (already ``LTS_ORIGIN_ENTRY_RE``-shaped) as a browser serializes
+    it, or ``""`` when a browser would reject it.
+
+    Follows the WHATWG URL host rules for the parts that differ from the text: an
+    IPv6 literal is written in its shortest lower-case hex form (``[2001:db8::1]``,
+    ``[::ffff:c000:201]``), and a host ending in a number is an IPv4 address written
+    as four decimal parts (``10.1`` is ``10.0.0.1``). A DNS name and the port are kept
+    as written; a port above 65535 is invalid.
+    """
+    scheme, _, authority = entry.partition("://")
+    port = ""
+    if authority.startswith("["):
+        host, _, rest = authority[1:].partition("]")
+        port = rest[1:] if rest.startswith(":") else ""
+        v6 = _ipv6_or_none(host)
+        if v6 is None:
+            return ""
+        host = f"[{v6}]"
+    else:
+        host, _, port = authority.partition(":")
+        last = host.rsplit(".", 1)[-1]
+        # WHATWG "ends in a number": all decimal digits, or ``0x`` then hex digits.
+        hex_tail = last[2:] if last.startswith("0x") else None
+        if last.isdigit() or (
+            hex_tail is not None and all(c in "0123456789abcdef" for c in hex_tail)
+        ):
+            v4 = _whatwg_ipv4(host)
+            if v4 is None:
+                return ""
+            host = v4
+    if port and int(port) > 65535:
+        return ""
+    return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
+
+
+def _ipv6_or_none(text: str) -> "str | None":
+    """WHATWG IPv6 serialization: eight hex pieces, the first longest run of two or
+    more zero pieces compressed to ``::``, no embedded IPv4 form."""
+    import ipaddress
+
+    try:
+        packed = ipaddress.IPv6Address(text).packed
+    except ValueError:
+        return None
+    pieces = [int.from_bytes(packed[i : i + 2], "big") for i in range(0, 16, 2)]
+    best_start, best_len, start = -1, 1, -1
+    for i, piece in enumerate(pieces + [1]):
+        if piece == 0 and start < 0:
+            start = i
+        elif piece != 0 and start >= 0:
+            if i - start > best_len:
+                best_start, best_len = start, i - start
+            start = -1
+    if best_start < 0:
+        return ":".join(f"{p:x}" for p in pieces)
+    head = ":".join(f"{p:x}" for p in pieces[:best_start])
+    tail = ":".join(f"{p:x}" for p in pieces[best_start + best_len :])
+    return f"{head}::{tail}"
+
+
+def _whatwg_ipv4(host: str) -> "str | None":
+    """WHATWG IPv4 parsing (decimal, ``0x`` hex, leading-``0`` octal, 1 to 4 parts)."""
+    parts = host.split(".")
+    if parts and parts[-1] == "":
+        parts.pop()
+    if not 1 <= len(parts) <= 4:
+        return None
+    numbers: list[int] = []
+    for part in parts:
+        try:
+            if part.startswith("0x"):
+                numbers.append(int(part[2:] or "0", 16))
+            elif len(part) > 1 and part.startswith("0"):
+                numbers.append(int(part[1:], 8))
+            else:
+                numbers.append(int(part, 10))
+        except ValueError:
+            return None
+    if any(n > 255 for n in numbers[:-1]) or numbers[-1] >= 256 ** (5 - len(numbers)):
+        return None
+    value = numbers[-1]
+    for i, n in enumerate(numbers[:-1]):
+        value += n * 256 ** (3 - i)
+    return ".".join(str((value >> s) & 255) for s in (24, 16, 8, 0))
+
+
 def _parse_control(scope: str, spec: ScopeSpec, raw: object, *, is_policy: bool) -> object:
     """Parse one raw JSON control value into its archetype, per the catalog."""
     if not isinstance(raw, dict):
@@ -68,13 +194,24 @@ def _parse_control(scope: str, spec: ScopeSpec, raw: object, *, is_policy: bool)
         raise PlatformCompositionError(f"scope {scope!r} must be an object")
     if spec.kind == RULESET:
         ruleset = ScopedRuleset.from_dict(raw, matcher=spec.matcher, scope=scope)
-        for floor in spec.always_permitted:
-            # An ``always_permitted`` identifier is one this scope may not forbid.
-            # Two reasons qualify, and the catalog entry says which applies: the
-            # scope cannot FUNCTION without it (``approval_modes``' ``normal``, the
-            # interactive floor -- denying it would brick tool approval), or its
-            # enforcement is NOT IMPLEMENTED yet, so accepting a deny would
-            # advertise a control that does not hold. Either way, refuse at parse
+        if is_policy and ruleset.mode != "allow" and scope in ALLOW_ONLY_IN_LTS:
+            from kiro_crew import edition
+
+            if edition.is_lts():
+                raise PlatformCompositionError(
+                    f"scope {scope!r} must use an allow list in the LTS edition "
+                    '("mode": "allow"); a deny list cannot name every spelling of an '
+                    "origin, so it is refused"
+                )
+        if is_policy and scope in ALLOW_ONLY_IN_LTS:
+            _refuse_inexact_origin_entries(scope, ruleset)
+        floors = spec.always_permitted + (() if is_policy else spec.profile_always_permitted)
+        for floor in floors:
+            # An ``always_permitted`` identifier is one this scope may not forbid:
+            # the scope cannot FUNCTION without it (``approval_modes``' ``normal``,
+            # the interactive floor -- denying it would brick tool approval), or its
+            # enforcement is not implemented, so accepting a deny would advertise
+            # a control that does not hold. Either way, refuse at parse
             # time rather than boot into a state the policy misdescribes -- and
             # refuse HERE because the trust-root ``security_policy.json`` is the one
             # file the dashboard may not rewrite to repair itself.
@@ -122,6 +259,10 @@ _STRUCTURAL_KEYS = frozenset(
         "updates",
         "distribution",
         "fallback",
+        "yolo_max_seconds",
+        "mcp_registry_local_control_plane",
+        "mcp_registry_mode",
+        "skill_budgets",
     }
 )
 
@@ -167,6 +308,7 @@ def _parse_controls(
     is_policy: bool,
     unknown_out: Optional[List[str]] = None,
     profile_name: str = "",
+    retired_out: Optional[List[str]] = None,
 ) -> Dict[str, object]:
     """Flatten a policy/profile JSON body into the catalog's dotted-scope map.
 
@@ -247,6 +389,25 @@ def _parse_controls(
         # the policy's filesystem.* ceiling.
         scope = _SCOPE_ALIASES.get(scope, scope)
         spec = SCOPE_CATALOG.get(scope)
+        if spec is None and scope in RETIRED_SCOPES:
+            successor = RETIRED_SCOPES[scope]
+            if retired_out is not None:
+                retired_out.append(scope)
+            if isinstance(raw, dict) and set(raw) == {"enabled"} and raw["enabled"] is True:
+                # A grant of the retired row grants nothing: only its successor can.
+                logger.warning(
+                    "governance: scope %r is retired; its grant is ignored, %r governs it",
+                    scope,
+                    successor,
+                )
+                return
+            # Anything else (a deny, a malformed row) still denies, now through the
+            # successor, so retiring a row never loosens what an administrator set.
+            logger.warning(
+                "governance: scope %r is retired; read as a deny of %r", scope, successor
+            )
+            take(successor, {"enabled": False}, tolerate_unknown=tolerate_unknown)
+            return
         if spec is None:
             # ASYMMETRIC TOLERANCE (profiles only, key-open families only): an
             # unknown child whose payload is EXACTLY ``{"enabled": true}`` is
@@ -297,8 +458,9 @@ def _parse_controls(
     for key, raw in data.items():
         if key in _STRUCTURAL_KEYS:
             continue
-        if key in SCOPE_CATALOG:
-            # A flat top-level scope (e.g. tools, mcp, commands, channels).
+        if key in SCOPE_CATALOG or key in RETIRED_SCOPES:
+            # A flat top-level scope (e.g. tools, mcp, commands, channels), or
+            # a retired row spelled flat, which take() folds into its successor.
             take(key, raw)
         elif key in _KEY_OPEN_NAMESPACES and isinstance(raw, dict):
             # Every child is a catalog scope; an unknown child fails closed in
@@ -357,6 +519,48 @@ def _coerce_boot_flag(
     return closed
 
 
+@lru_cache(maxsize=1)
+def baseline_controls() -> Mapping[str, object]:
+    """The LTS built-in baseline (``baseline.BASELINE_CONTROLS``), parsed.
+
+    Parsed by :func:`_parse_control`, the per-control parser a remote policy goes
+    through, so the baseline obeys the same catalog floors (``always_permitted``).
+    """
+    return {
+        scope: _parse_control(scope, SCOPE_CATALOG[scope], raw, is_policy=True)
+        for scope, raw in BASELINE_CONTROLS.items()
+    }
+
+
+@lru_cache(maxsize=1)
+def baseline_inner_lists() -> Mapping[str, Mapping[str, ScopedRuleset]]:
+    """``baseline.BASELINE_INNER_LISTS``, parsed with each scope's catalog matcher."""
+    parsed: Dict[str, Mapping[str, ScopedRuleset]] = {}
+    for scope, lists in BASELINE_INNER_LISTS.items():
+        matchers = SCOPE_CATALOG[scope].scope_matchers
+        parsed[scope] = {
+            name: ScopedRuleset.from_dict(raw, matcher=matchers[name])
+            for name, raw in lists.items()
+        }
+    return parsed
+
+
+def with_inner_baseline(scope: str, control: object) -> object:
+    """*control* with each ``BASELINE_INNER_LISTS`` list it does not name filled in.
+
+    For a remote policy's control in an LTS build: a policy that names a
+    capability but not one of these inner lists gets the list's baseline, not an
+    open list. Any other control, or one naming every list, is returned as is.
+    """
+    lists = baseline_inner_lists().get(scope)
+    if not lists or not isinstance(control, CapabilityGate):
+        return control
+    missing = {name: rs for name, rs in lists.items() if name not in control.scopes}
+    if not missing:
+        return control
+    return CapabilityGate(enabled=control.enabled, scopes={**control.scopes, **missing})
+
+
 def parse_policy(
     data: Mapping[str, object], *, signature_state: str = SIGNATURE_UNCHECKED
 ) -> GovernanceCeiling:
@@ -381,19 +585,32 @@ def parse_policy(
         raise PlatformCompositionError("security policy requires a 'boot' object")
     boot = BootControls(
         require_sandbox=_coerce_boot_flag(boot_raw, "require_sandbox", default=True, closed=True),
-        allow_terminal=_coerce_boot_flag(boot_raw, "allow_terminal", default=False, closed=False),
+        # Absent: no opinion (None). Stated: only a JSON true leaves the terminal on.
+        allow_terminal=(
+            _coerce_boot_flag(boot_raw, "allow_terminal", default=False, closed=False)
+            if "allow_terminal" in boot_raw
+            else None
+        ),
         fail_closed=_coerce_boot_flag(boot_raw, "fail_closed", default=True, closed=True),
     )
-    controls = _parse_controls(data, is_policy=True)
+    retired: List[str] = []
+    controls = _parse_controls(data, is_policy=True, retired_out=retired)
     composed_posture = _apply_agentcore_posture(data, controls, boot)
     composed_gateway_url = _apply_agentcore_gateway_url(data, controls, boot)
     composed_workload_name = _apply_agentcore_workload_name(data, controls, boot)
+    telemetry_otlp_endpoint = _apply_telemetry_otlp_endpoint(data, boot)
     identity = data.get("identity") or {}
     issuer = str(identity.get("issuer", "")) if isinstance(identity, dict) else ""
     signature = str(identity.get("signature", "")) if isinstance(identity, dict) else ""
     raw_updates = data.get("updates")
     if raw_updates is not None and not isinstance(raw_updates, dict):
         raise PlatformCompositionError("security policy 'updates' must be an object")
+    yolo_max_seconds = _parse_yolo_max_seconds(data.get("yolo_max_seconds"))
+    registry_local_control_plane = _parse_policy_flag(
+        "mcp_registry_local_control_plane", data.get("mcp_registry_local_control_plane")
+    )
+    registry_mode = _parse_policy_flag("mcp_registry_mode", data.get("mcp_registry_mode"))
+    skill_index_chars, skill_project_always_chars = _parse_skill_budgets(data.get("skill_budgets"))
     raw_distribution = data.get("distribution")
     if raw_distribution is not None and not isinstance(raw_distribution, dict):
         raise PlatformCompositionError("security policy 'distribution' must be an object")
@@ -438,7 +655,82 @@ def parse_policy(
         agentcore_identity_posture=composed_posture,
         agentcore_gateway_url=composed_gateway_url,
         agentcore_workload_name=composed_workload_name,
+        telemetry_otlp_endpoint=telemetry_otlp_endpoint,
+        yolo_max_seconds=yolo_max_seconds,
+        mcp_registry_local_control_plane=registry_local_control_plane,
+        mcp_registry_mode=registry_mode,
+        skill_index_budget_chars=skill_index_chars,
+        skill_project_always_budget_chars=skill_project_always_chars,
+        retired_rows=tuple(retired),
     )
+
+
+def _parse_policy_flag(field: str, raw: object) -> bool:
+    """A policy-only top-level switch (*field*): a JSON boolean, or absent (off).
+
+    Fails closed on any other value: a string ``"true"`` or a ``1`` is not an
+    admin's unambiguous choice, and a load that guessed either way would decide
+    the ceiling for them.
+    """
+    if raw is None:
+        return False
+    if not isinstance(raw, bool):
+        raise PlatformCompositionError(
+            f"security policy '{field}' must be true or false, got {raw!r}"
+        )
+    return raw
+
+
+def _parse_yolo_max_seconds(raw: object) -> int:
+    """The policy's ``yolo_max_seconds``: a positive whole number, or absent (0).
+
+    Fails closed on any other value: a ``false``, a string or ``0`` that read as
+    "no cap" would silently lift the bound the policy meant to set.
+    """
+    if raw is None:
+        return 0
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        raise PlatformCompositionError(
+            f"security policy 'yolo_max_seconds' must be a positive integer, got {raw!r}"
+        )
+    return raw
+
+
+_SKILL_BUDGET_KEYS = ("index_budget_chars", "project_always_budget_chars")
+
+
+def _parse_skill_budgets(raw: object) -> tuple[int, int]:
+    """The policy's ``skill_budgets``: ``(index, project always-on)`` characters.
+
+    An object whose only keys are ``index_budget_chars`` and
+    ``project_always_budget_chars``, each a positive whole number; a key left out
+    (or the whole object) is 0, so the host's own config decides it. Fails closed
+    on anything else, like every other policy field: a typo'd key that parsed
+    clean would leave the fleet value unset with a green validation.
+    """
+    if raw is None:
+        return 0, 0
+    if not isinstance(raw, dict):
+        raise PlatformCompositionError("security policy 'skill_budgets' must be an object")
+    unknown = sorted(set(raw) - set(_SKILL_BUDGET_KEYS))
+    if unknown:
+        raise PlatformCompositionError(
+            f"security policy 'skill_budgets' has unknown key(s) {unknown}; "
+            f"expected {list(_SKILL_BUDGET_KEYS)}"
+        )
+    values: List[int] = []
+    for key in _SKILL_BUDGET_KEYS:
+        value = raw.get(key)
+        if value is None:
+            values.append(0)
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise PlatformCompositionError(
+                f"security policy 'skill_budgets.{key}' must be a positive integer, "
+                f"got {value!r}"
+            )
+        values.append(value)
+    return values[0], values[1]
 
 
 def parse_profile(data: Mapping[str, object]) -> Profile:
@@ -485,6 +777,31 @@ def parse_profile(data: Mapping[str, object]) -> Profile:
     # narrower "what an unusable profile falls back to", and a profile declaring its
     # own fallback would be nonsensical. Reject it loudly here (the loader turns this
     # into the deny-all fallback via Validation rule 5).
+    # ``yolo_max_seconds`` is POLICY-ONLY for the mechanical reason ``updates`` is:
+    # it is in _STRUCTURAL_KEYS, so a profile's copy would be skipped in silence.
+    if "yolo_max_seconds" in data:
+        raise PlatformCompositionError(
+            "profiles may not set 'yolo_max_seconds' — the auto-approve cap is policy-only"
+        )
+    # ``mcp_registry_local_control_plane`` is POLICY-ONLY for the same mechanical
+    # reason, and because it widens the host: a profile is narrow-only.
+    if "mcp_registry_local_control_plane" in data:
+        raise PlatformCompositionError(
+            "profiles may not set 'mcp_registry_local_control_plane' — the registry "
+            "opt-in is policy-only (a profile can only narrow the ceiling)"
+        )
+    # ``mcp_registry_mode`` is POLICY-ONLY for the same mechanical reason: it
+    # turns a whole host's mode, not one surface's.
+    if "mcp_registry_mode" in data:
+        raise PlatformCompositionError(
+            "profiles may not set 'mcp_registry_mode' — the fleet's registry mode is policy-only"
+        )
+    # ``skill_budgets`` is POLICY-ONLY for the same mechanical reason: it sizes a
+    # whole host's skill allowances, not one surface's.
+    if "skill_budgets" in data:
+        raise PlatformCompositionError(
+            "profiles may not set 'skill_budgets' — the fleet's skill allowances are " "policy-only"
+        )
     if "fallback" in data:
         raise PlatformCompositionError(
             "profiles may not set 'fallback' — the unusable-profile fallback is "
@@ -515,9 +832,16 @@ def parse_profile(data: Mapping[str, object]) -> Profile:
 
 
 def _read_json_file(path: Path) -> Dict[str, object]:
-    """Read + JSON-parse a governance file.  Raises on any failure (fail-closed)."""
+    """Read + JSON-parse a governance file.  Raises on any failure (fail-closed).
+
+    One leading UTF-8 byte-order mark (Windows editors save "UTF-8 with BOM") is
+    not content and is dropped, as for every hand-edited JSON file. Anything else
+    that is not valid UTF-8 JSON still raises.
+    """
+    from kiro_crew.user_json import loads_user_json
+
     text = path.read_text(encoding="utf-8")
-    data = json.loads(text)
+    data = loads_user_json(text)
     if not isinstance(data, dict):
         raise PlatformCompositionError(f"governance file {path} is not a JSON object")
     return data

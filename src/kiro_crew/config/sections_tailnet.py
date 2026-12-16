@@ -8,11 +8,20 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from kiro_crew.config.fields import _meta, _safe_bool, _safe_dict
+from kiro_crew.config.fields import _meta, _safe_bool, _safe_dict, _safe_int
 from kiro_crew.config.resolution import _OBSERVED_DEGRADED_SECTIONS, DEGRADED_TAILSCALE
 from kiro_crew.config.sections_defaults import SectionReader
 
 logger = logging.getLogger("kiro_crew.config.loader")
+
+#: Every config path whose ``true`` opens the dashboard to the tailnet, so a
+#: ceiling pinning ``capabilities.tailnet_origin`` off refuses that write. One
+#: tuple for every write chokepoint (the dashboard PATCH and ``config set``).
+TAILNET_OPENING_PATHS = (
+    "dashboard.tailscale.enabled",
+    "dashboard.tailscale.trust_identity",
+    "dashboard.shared_crew.tailnet_direct",
+)
 
 
 @dataclass
@@ -55,7 +64,11 @@ class TailscaleConfig:
             "Tailscale logins permitted when trust_identity is on. Mandatory: "
             "a shared tailnet can have hundreds of members, so identity trust "
             "without an allowlist would hand each of them the dashboard. A "
-            "verified peer whose login is not listed is denied.",
+            "verified peer whose login is not listed is denied. Under the Shared "
+            "Crew preview (requires KIROCREW_SHARED_CREW_PREVIEW=1) this list only "
+            "seeds, at the first start, who may get in alongside you and accepted "
+            "Crew invites; after that adding a login admits nobody, and removing "
+            "one removes that person at the next start.",
             restart=True,
         ),
     )
@@ -85,6 +98,18 @@ class TailscaleConfig:
             "refresh cookie renews from any allowed node. Existing chains keep "
             "the binding they were opened with; the change applies to sessions "
             "started after the next gateway start.",
+            restart=True,
+        ),
+    )
+    https_port: int = field(
+        default=443,
+        metadata=_meta(
+            "Tailscale HTTPS Port",
+            "The HTTPS port `tailscale serve` fronts the dashboard on. The trusted "
+            "tailnet origin carries it when it is not 443 (https://<name>:<port>). "
+            "Run `kirocrew tailnet down` before changing it: Kiro Crew manages only "
+            "the port it is set to. A value outside 1-65535 reads as 443. Takes "
+            "effect at the next gateway start.",
             restart=True,
         ),
     )
@@ -146,6 +171,10 @@ def _tailscale_config_from(
     that simply has no tailscale section. Callers that do not know pass nothing
     and get the absent reading, which is what the direct-value tests rely on.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if (key_present and raw is None) or (raw is not None and not isinstance(raw, dict)):
         # Reached only because "dashboard.tailscale" is a fail-closed path in
         # config/validation.py; without that entry the malformed value is
@@ -155,7 +184,7 @@ def _tailscale_config_from(
         if degraded is not None:
             degraded.add(DEGRADED_TAILSCALE)
         _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
-        logger.warning(
+        _warn_agent_field_once(
             "config: 'dashboard.tailscale' is not a JSON object (got %s) — the "
             "tailnet login allowlist is unknown, so tailnet peers are DENIED "
             "until the file is fixed and the gateway restarted",
@@ -182,7 +211,7 @@ def _tailscale_config_from(
         if degraded is not None:
             degraded.add(DEGRADED_TAILSCALE)
         _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
-        logger.warning(
+        _warn_agent_field_once(
             "config: 'dashboard.tailscale.trust_identity' is not a boolean (got "
             "%s) — it is the switch for the tailnet login allowlist, so the "
             "allowlist is enforced as written and every peer it does not name "
@@ -213,7 +242,7 @@ def _tailscale_config_from(
         if degraded is not None:
             degraded.add(DEGRADED_TAILSCALE)
         _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
-        logger.warning(
+        _warn_agent_field_once(
             "config: 'dashboard.tailscale.allowed_logins' is not a list (got "
             "%s) — the tailnet login allowlist is unknown, so tailnet peers "
             "are DENIED until the file is fixed and the gateway restarted",
@@ -227,7 +256,7 @@ def _tailscale_config_from(
         # A LIST whose entries are not usable logins, e.g. [1] or ["a@b", None].
         # The comprehension below silently drops them, so an all-invalid
         # narrowing parses to [] — indistinguishable from "no restriction
-        # configured", which is the exact silent widening this fix exists to
+        # configured", which is the exact silent widening this branch exists to
         # stop, and the same entry-level shape publish.allowed_destinations
         # already handles. An EMPTY list is NOT this case: that is a readable,
         # if mistaken, statement, and the trust_identity rule below already
@@ -244,7 +273,7 @@ def _tailscale_config_from(
         if degraded is not None:
             degraded.add(DEGRADED_TAILSCALE)
         _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
-        logger.warning(
+        _warn_agent_field_once(
             "config: 'dashboard.tailscale.allowed_logins' carries entr(y/ies) "
             "that are not non-empty strings — the tailnet login allowlist is "
             "not what was written, so any peer it does not name is DENIED "
@@ -258,16 +287,25 @@ def _tailscale_config_from(
     raw_pin_scope = str(data.get("pin_scope") or section.default("pin_scope")).strip().lower()
     pin_scope = effective_pin_scope(raw_pin_scope)
     if pin_scope != raw_pin_scope:
-        logger.warning(
+        _warn_agent_field_once(
             "dashboard.tailscale.pin_scope %r is not recognised; falling back to "
             "'node' (the narrower scope)",
             raw_pin_scope,
         )
+    raw_https_port = section.get("https_port")
+    https_port = _safe_int(raw_https_port, 0)
+    if not 0 < https_port <= 65535:
+        _warn_agent_field_once(
+            "dashboard.tailscale.https_port %r is not a port from 1 to 65535; using 443",
+            raw_https_port,
+        )
+        https_port = section.default("https_port")
     if trust_identity and not allowed_logins:
-        logger.error(
+        _warn_agent_field_once(
             "dashboard.tailscale.trust_identity is on but allowed_logins is "
             "empty — identity trust requires an explicit login allowlist and "
-            "stays OFF. Add the Tailscale logins you want to admit."
+            "stays OFF. Add the Tailscale logins you want to admit.",
+            log=logger.error,
         )
         trust_identity = False
     return TailscaleConfig(
@@ -280,5 +318,6 @@ def _tailscale_config_from(
         # only ever leave the binding ON, never silently reopen the replay path
         # the binding closes.
         bind_refresh_chains=_safe_bool(section.get("bind_refresh_chains"), True),
+        https_port=https_port,
         keep_awake=section.read("keep_awake", _safe_bool),
     )

@@ -28,9 +28,7 @@ from kiro_crew.webex.client import WebexInbound
 from kiro_crew.webex.commands import build_help_text, parse_command
 from kiro_crew.webex.transport_dispatch import WebexDispatcher
 
-# ------------------------------------------------------------------
 # /yolo — the global auto-approve grant
-# ------------------------------------------------------------------
 
 
 class TestYolo:
@@ -104,6 +102,27 @@ class TestYolo:
         assert "YOLO OFF" in d.client.sent[-1][1]
 
     @pytest.mark.asyncio
+    async def test_yolo_off_is_confirmed_only_once_its_record_is_off_the_disk(self) -> None:
+        from kiro_crew import kept_grants
+
+        so = self._grant(active=True)
+        d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
+        at_sync: list[tuple[bool, list]] = []
+
+        async def _settled() -> bool:
+            at_sync.append((so.deactivate.called, list(d.client.sent)))
+            return True
+
+        with mock.patch.object(webex_dispatch, "safety_override", return_value=so):
+            with mock.patch.object(kept_grants, "settle", _settled, create=True):
+                await d.handle_message(_inbound("/yolo off"))
+        assert len(at_sync) == 1, "the off was confirmed without waiting for the disk"
+        [(deactivated, sent_then)] = at_sync
+        assert deactivated is True
+        assert not any("YOLO OFF" in str(message) for message in sent_then)
+        assert "YOLO OFF" in d.client.sent[-1][1]
+
+    @pytest.mark.asyncio
     async def test_renewing_an_inactive_grant_says_so(self) -> None:
         so = self._grant()
         so.renew.return_value = SimpleNamespace(renewed=False)
@@ -113,9 +132,7 @@ class TestYolo:
         assert "not active" in d.client.sent[-1][1]
 
 
-# ------------------------------------------------------------------
 # /kirocrew dashboard — presigned login link
-# ------------------------------------------------------------------
 
 
 class TestDashboardLink:
@@ -150,6 +167,28 @@ class TestDashboardLink:
         op = sel_mock.return_value.log_api_access.call_args.kwargs
         assert op["operation"] == "webex.dashboard_token"
         assert op["outcome"] == "ok"
+
+    @pytest.mark.asyncio
+    async def test_the_local_fallback_names_the_held_loopback_literal(self, monkeypatch) -> None:
+        """No ``dashboard.url``: the link falls back to the local port, and while
+        another process holds the loopback family the gateway could not bind, it
+        names the literal the gateway holds. The whole token arrives: the literal
+        origin is the one the redactor treats differently from ``localhost``."""
+        from kiro_crew.dashboard.urls import parse_dashboard_url
+        from kiro_crew.instances import run_marker
+
+        monkeypatch.delenv("KIROCREW_PORT", raising=False)
+        _, port = parse_dashboard_url("")
+        # ``getattr``: prove.py runs this against the base, which has no writer.
+        getattr(run_marker, "write_login_host", lambda *_a: None)(port, "127.0.0.1")
+        d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
+        d.cfg.dashboard = SimpleNamespace(url="")
+
+        with mock.patch("kiro_crew.dashboard.token_auth.generate_token", return_value=self.TOKEN):
+            with mock.patch.object(webex_dispatch, "sel"):
+                await d.handle_message(_inbound("/kirocrew dashboard"))
+
+        assert f"http://127.0.0.1:{port}/?token={self.TOKEN}" in d.client.sent[-1][1]
 
     @pytest.mark.asyncio
     async def test_a_non_direct_room_is_refused(self) -> None:
@@ -221,6 +260,9 @@ class TestDashboardLink:
             await d.handle_message(_inbound(f"/kirocrew {arg}"))
 
         assert gen.call_args.kwargs["ttl_seconds"] == 3600
+        # The user is told the window they actually got.
+        reply = d.client.sent[-1][1]
+        assert "token=TOK" in reply and "(valid 1h)" in reply
 
     def test_the_ttl_is_clamped_to_the_server_maximum(self) -> None:
         # A user-supplied duration must not be able to widen the login window.
@@ -235,9 +277,7 @@ class TestDashboardLink:
         assert webex_dispatch._format_ttl(secs) == shown
 
 
-# ------------------------------------------------------------------
 # Tests: /sessions
-# ------------------------------------------------------------------
 
 
 class FakeListingLog(FakeConvLog):
@@ -247,6 +287,9 @@ class FakeListingLog(FakeConvLog):
 
     def list_sessions(self) -> list[dict]:
         return list(self._rows)
+
+    def list_sessions_indexed(self) -> list[dict]:
+        return self.list_sessions()
 
 
 class TestSessionsCommand:
@@ -348,7 +391,7 @@ class TestSessionsCommand:
     @pytest.mark.asyncio
     async def test_a_listing_failure_is_reported_rather_than_raised(self) -> None:
         class Boom(FakeConvLog):
-            def list_sessions(self):
+            def list_sessions_indexed(self):
                 raise OSError("disk")
 
         d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
@@ -369,9 +412,7 @@ class TestSessionsCommand:
         assert "and 3 older" in d.client.sent[-1][1]
 
 
-# ------------------------------------------------------------------
 # Tests: /model
-# ------------------------------------------------------------------
 
 
 class FakeAcpClient:
@@ -409,6 +450,11 @@ class ModelProvider(FakeProvider):
 
     def available_models(self) -> list[dict]:
         return list(self._models)
+
+    @property
+    def model_pin_refused(self) -> str:
+        # Delegates to the client, as the real ACP provider does.
+        return getattr(self.client, "model_pin_refused", "")
 
 
 class TestModelCommand:
@@ -450,6 +496,14 @@ class TestModelCommand:
         assert "Pick a number" in d.client.sent[-1][1]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("arg", ["²", "١", "1" * 5000])
+    async def test_a_pick_int_cannot_read_is_refused(self, arg: str) -> None:
+        """``"²".isdigit()`` is True but ``int("²")`` raises; reply, never crash."""
+        d = _dispatcher(FakeSessions(ModelProvider()), FakeCtx(), FakeClient())
+        await d.handle_message(_inbound(f"/model {arg}"))
+        assert "Pick a number between 1 and 2" in d.client.sent[-1][1]
+
+    @pytest.mark.asyncio
     async def test_a_pick_switches_the_live_conversation(self) -> None:
         """``session/set_model`` carries the conversation across.
 
@@ -483,6 +537,38 @@ class TestModelCommand:
         assert "a reply is still running" in d.client.sent[-1][1]
 
     @pytest.mark.asyncio
+    async def test_a_session_the_account_check_retires_defers_to_the_next_message(self) -> None:
+        provider = ModelProvider()
+        sessions = FakeSessions(provider, acquire=False)
+        refuse = sessions.try_acquire
+
+        async def _retire_then_refuse(key) -> bool:
+            # The acquire's Kiro account check retired the session: it held another
+            # account, so nothing is live by the time the lease would be taken.
+            sessions._has_session = False
+            return await refuse(key)
+
+        sessions.try_acquire = _retire_then_refuse
+        d = _dispatcher(sessions, FakeCtx(), FakeClient())
+        await d.handle_message(_inbound("/model 2"))
+        assert provider.client.set_calls == []
+        assert "it applies to your next message" in d.client.sent[-1][1]
+        assert "still running" not in d.client.sent[-1][1]
+
+    @pytest.mark.asyncio
+    async def test_a_session_the_account_check_flags_defers_to_the_next_message(self) -> None:
+        # Flagged, not retired (an idle parent the check spared for its running
+        # sub-agents): refused, yet still registered, and no reply is running.
+        provider = ModelProvider()
+        sessions = FakeSessions(provider, acquire=False)
+        sessions.retiring = True
+        d = _dispatcher(sessions, FakeCtx(), FakeClient())
+        await d.handle_message(_inbound("/model 2"))
+        assert provider.client.set_calls == []
+        assert "it applies to your next message" in d.client.sent[-1][1]
+        assert "still running" not in d.client.sent[-1][1]
+
+    @pytest.mark.asyncio
     async def test_a_backend_without_set_model_defers(self) -> None:
         provider = ModelProvider(has_set_model=False)
         d = _dispatcher(FakeSessions(provider), FakeCtx(), FakeClient())
@@ -496,6 +582,22 @@ class TestModelCommand:
         await d.handle_message(_inbound("/model 2"))
         body = d.client.sent[-1][1]
         assert "Couldn't switch" in body and "RuntimeError" in body
+
+    @pytest.mark.asyncio
+    async def test_a_refused_switch_that_raises_nothing_is_reported_honestly(self) -> None:
+        # The shared-runtime handle keeps its old model and records the refused
+        # id instead of raising; claiming "Now using" would be false.
+        provider = ModelProvider()
+
+        async def _refuse(model_id: str) -> None:
+            provider.client.model_pin_refused = model_id
+
+        provider.client.set_model = _refuse
+        d = _dispatcher(FakeSessions(provider), FakeCtx(), FakeClient())
+        await d.handle_message(_inbound("/model 2"))
+        body = d.client.sent[-1][1]
+        assert "Couldn't switch this conversation to **Model One**" in body
+        assert "Now using" not in body
 
     @pytest.mark.asyncio
     async def test_picking_auto_records_without_claiming_a_live_switch(self) -> None:
@@ -532,9 +634,7 @@ class TestModelCommand:
         assert "Auto" in d.client.sent[-1][1]
 
 
-# ------------------------------------------------------------------
 # Tests: /agent (show and switch the conversation's agent)
-# ------------------------------------------------------------------
 
 
 def _agent_roster():

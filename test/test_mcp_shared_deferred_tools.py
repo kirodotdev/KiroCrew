@@ -36,6 +36,7 @@ from kiro_crew.mcp_caller import (
     current_tenant_nonce,
 )
 from kiro_crew.mcp_shared import DeferredTool, ToolCancelled, drive_deferred
+from kiro_crew.testing.wait import wait_until
 
 
 class _Parked(DeferredTool):
@@ -427,8 +428,8 @@ class TestDeferredToolCancellation:
         retained = threading.Event()
         entry_type = mcp_shared._DeferredEntry
 
-        def record_entry(*args):
-            entry = entry_type(*args)
+        def record_entry(*args, **kwargs):
+            entry = entry_type(*args, **kwargs)
             retained.set()
             return entry
 
@@ -706,7 +707,8 @@ class TestLoopSurvivesStepFailures:
             with monkeypatch.context() as mp:
                 mp.setattr(threading.Thread, "start", _no_more_threads)
                 fut = pool.submit(lambda x: x * 2, 21)  # must not raise
-                assert fut.result(timeout=5.0) == 42
+                wait_until(fut.done)
+                assert fut.result() == 42
         finally:
             pool.shutdown()
 
@@ -771,7 +773,9 @@ class TestLoopSurvivesStepFailures:
             gc.collect()
             assert ref() is None, "the cancelled queue item still holds the step's payload"
             hold.set()
-            pool.submit(lambda: None).result(timeout=5.0)  # the worker drained past the shell
+            drained = pool.submit(lambda: None)  # the worker drained past the shell
+            wait_until(drained.done)
+            drained.result()
             assert ran == []
         finally:
             hold.set()
@@ -785,8 +789,9 @@ class TestLoopSurvivesStepFailures:
                 raise ValueError("step failed")
 
             fut = pool.submit(_boom)
+            wait_until(fut.done)
             with pytest.raises(ValueError, match="step failed"):
-                fut.result(timeout=5.0)
+                fut.result()
         finally:
             pool.shutdown()
 
@@ -1532,7 +1537,6 @@ def test_spawn_collection_commit_installs_its_call_identity(monkeypatch):
     monkeypatch.setattr(mcp_core, "_post", post)
     step = _SubAgentsStep(
         sa_ids=["a1"],
-        sa_deferred=set(),
         sa_errors=[],
         parent_session="dashboard:owner",
         max_wait=60,
@@ -1544,17 +1548,19 @@ def test_spawn_collection_commit_installs_its_call_identity(monkeypatch):
     def respond(req_id, result, error=None):
         contexts.append((current_caller(), current_tenant_nonce()))
         harness._record(req_id, result, error)
+        return True  # the whole frame was written
 
     monkeypatch.setattr(mcp_shared, "respond", respond)
     try:
         harness.send(_identity_call(1, "spawn_sub_agents", "dashboard:owner", "owner-nonce"))
-        assert harness.wait_for(lambda: any(r[0] == 1 for r in harness.responses))
-        assert len(calls) == 1
+        assert harness.wait_for(lambda: len(calls) == 1)
         path, body, caller, nonce = calls[0]
         assert path == "/api/spawn/mark-collected"
-        assert body == {"ids": ["a1"], "parent_session": "dashboard:owner"}
+        assert body == {"ids": ["a1"], "parent_session": "dashboard:owner", "written": True}
         assert caller.session_key == "dashboard:owner" and nonce == "owner-nonce"
+        # Answered first, with no identity installed; marked after.
         assert contexts == [(None, "")]
+        assert any(r[0] == 1 for r in harness.responses)
     finally:
         harness.close()
 

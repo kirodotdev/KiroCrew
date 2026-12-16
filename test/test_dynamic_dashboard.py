@@ -16,6 +16,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from redaction_structured_cases import ALNUM, github_classic, synth
+from stray_line_helpers import cyclic_gc_quiesced  # noqa: F401 - fixture
 
 from kiro_crew import dashboard_agentic, dashboard_feed
 from kiro_crew.crew_log import entry_types, projection
@@ -78,9 +80,7 @@ def deep_array(levels: int) -> list[Any]:
     return outer
 
 
-# -------------------------------------------------------------------------- #
 # the type rule, which lives in two places on purpose
-# -------------------------------------------------------------------------- #
 
 
 #: One table, both implementations. Each row is ``(declared, value, holds)``.
@@ -127,9 +127,7 @@ class TestTheTypeRule:
             assert dashboard_agentic.type_holds(declared, sample) is True
 
 
-# -------------------------------------------------------------------------- #
 # part 6: what a write may say, and what a refusal teaches
-# -------------------------------------------------------------------------- #
 
 
 class TestTheAgenticWrite:
@@ -205,6 +203,9 @@ class TestTheAgenticWrite:
         assert caught.value.code == "value_too_deep"
         assert str(dashboard_agentic.AGENTIC_VALUE_DEPTH) in str(caught.value)
 
+    # The 550-deep value drives ``copy.deepcopy`` to its recursion limit, so the
+    # cyclic collector is held off for the test (testing-conventions.md, RecursionError).
+    @pytest.mark.usefixtures("cyclic_gc_quiesced")
     def test_a_deep_value_inside_the_byte_cap_is_refused_before_the_fold_has_to_walk_it(
         self,
     ) -> None:
@@ -246,13 +247,15 @@ class TestTheAgenticWrite:
 class TestWhatAnAgenticValueCarriesToThePage:
     """An agentic value is drawn as the agent wrote it, so the scrub is on the way in."""
 
-    #: An AWS access key id by shape, matching the redactor's own pattern. It is a
-    #: documentation example and names no account.
-    KEY = "AKIAIOSFODNN7EXAMPLE"
+    #: A synthetic GitHub token with a valid checksum; it names no account.
+    KEY = github_classic(seed=58)
 
-    #: A long base64-looking query on a host nobody allowed, which is the shape the
-    #: exfiltration redactor removes.
-    URL = "https://evil.example.com/?d=" + "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY"
+    #: A short Slack-shaped token: its placeholder is longer than the value it replaces.
+    SHORT_KEY = "xoxb-" + synth(12, ALNUM, 59)
+
+    #: A credential parameter in a link: the URL pass masks its value and keeps the link.
+    URL_VALUE = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY"
+    URL = "https://evil.example.com/?access_token=" + URL_VALUE
 
     def array_field(self) -> dashboard_agentic.Instance:
         return instance(series={"type": "array", "source": {"agentic": True}})
@@ -268,7 +271,8 @@ class TestWhatAnAgenticValueCarriesToThePage:
         """Both helpers run, so a value carrying an address rather than a key is
         covered by the same pass."""
         written = dashboard_agentic.check_write(instance(), "risk_note", f"see {self.URL}")
-        assert "evil.example.com/?d=" not in written["value"]["v"]
+        assert self.URL_VALUE not in written["value"]["v"]
+        assert "https://evil.example.com/?access_token=[REDACTED" in written["value"]["v"]
 
     def test_the_scrub_reaches_strings_nested_in_arrays_and_objects(self) -> None:
         """A string is nested inside a row as often as it stands alone, so a scrub of
@@ -292,7 +296,7 @@ class TestWhatAnAgenticValueCarriesToThePage:
     def test_a_value_the_scrub_grows_past_the_cap_is_refused_on_what_would_be_stored(self) -> None:
         """A placeholder is longer than the secret it replaces, so the cap has to hold
         for the bytes that actually land rather than for the ones the agent sent."""
-        rows = [self.KEY] * 340
+        rows = [self.SHORT_KEY] * 340
         assert len(json.dumps(rows).encode("utf-8")) <= entry_types.DASHBOARD_VALUE_BYTES
         with pytest.raises(dashboard_agentic.WriteRefused) as caught:
             dashboard_agentic.check_write(self.array_field(), "series", rows)
@@ -457,9 +461,7 @@ class TestTheCorrectionEntry:
         assert produced <= classified, sorted(produced - classified)
 
 
-# -------------------------------------------------------------------------- #
 # part 2: the two folds
-# -------------------------------------------------------------------------- #
 
 
 class TestTheAgenticFold:
@@ -658,7 +660,7 @@ class TestTheMistakeBookFold:
         it verbatim on the dashboard. Nothing between the refusal and that render
         inspects it, which is what makes this an output boundary.
         """
-        secret = "AKIAIOSFODNN7EXAMPLE"  # noqa: S105 - a public AWS doc example value
+        secret = github_classic(seed=60)
         entry = dashboard_agentic.refusal_entry(
             dashboard_agentic.WriteRefused("unknown_field", secret, f"no such field {secret}")
         )
@@ -713,9 +715,7 @@ class TestTheMistakeBookFold:
         assert REFUSED in eager._WAKE_TYPES
 
 
-# -------------------------------------------------------------------------- #
 # part 3: the data channel
-# -------------------------------------------------------------------------- #
 
 
 class TestTheFoldScope:
@@ -768,8 +768,8 @@ class TestTheFoldScope:
         An operator writes a ``panel-templates`` page, binds a block to a tree fold and
         the save gate is what has to say no. Admitting it would hand them a field
         ``read_fields`` skips on every read -- the feed reaches a fold by its bus scope
-        and a tree fold has none -- so the block draws the stale band forever and
-        nothing on the page says why.
+        and a tree fold has none -- so the block never fills and nothing on the page
+        says why.
         """
         from kiro_crew.crew_log.projection import TREE_PROJECTION_NAMES
         from kiro_crew.dashboard_templates.manifest import ManifestError
@@ -824,8 +824,8 @@ class TestTheFoldScope:
         A TREE-keyed fold is registered in the projection kernel and has no bus scope by
         design, so the ONLY way a block bound to one ever fills is a read. While there
         was no read path, the name was withheld from every gate -- a binding
-        the save gate admits and the feed can neither key nor read is a block that only
-        ever draws the stale band.
+        the save gate admits and the feed can neither key nor read is a block that never
+        fills.
 
         The read path lands here for the PACKAGE surface, so the name joins that
         surface's set, and the invariant turns into its positive form: every tree fold
@@ -889,32 +889,12 @@ class TestTheFeed:
         assert read.fields["entries"] == 3
         assert read.seq == 11
 
-    def test_an_unwritten_agentic_field_is_absent_but_not_stale(self) -> None:
-        """ABSENT and STALE are different facts, and only one raises the band.
-
-        A cell the crewmate has never written is empty; the page dims it, which is
-        what `missing` is for. Stale means the values on screen are OLDER than the
-        record, which a cell nothing ever filled is not. Counting it raised the band
-        on every crewmate carrying an unwritten agentic field, permanently, about a
-        value nothing had yet produced -- and that includes the default page an
-        unadopted crewmate is served, whose agentic field no caller can fill.
-        """
-        made = self.feed("work")
-        made._accept("work", self.event({"conductor": {"entries": 3}}, 5, seq=11))
-        read = made.read(manifest())
-        assert "open_items" in read.missing, "the unwritten cell is not marked absent"
-        assert read.fields["entries"] == 3, "the fold-sourced field did not resolve"
-        assert read.stale is False, (
-            "an unwritten agentic field raised the stale band, so the page claims its "
-            "numbers are older than the record when they are current"
-        )
-
-    def test_a_fold_that_does_not_resolve_is_stale(self) -> None:
-        """The other half of the same rule: a fold value the feed could not read DOES
-        mean what is on screen is older than the record."""
-        made = self.feed("work")
-        read = made.read(manifest())
-        assert read.stale is True, "an unresolved fold did not raise the stale band"
+    @pytest.fixture(autouse=True)
+    def _no_earlier_reads(self) -> Any:
+        """Each case starts on a process that has resolved nothing on this slot."""
+        dashboard_feed.forget_resolved()
+        yield
+        dashboard_feed.forget_resolved()
 
     def test_an_older_revision_is_ignored(self) -> None:
         """``revision`` orders two values of one (key, fold) and ``seq`` cannot: a
@@ -938,15 +918,6 @@ class TestTheFeed:
         made._accept("work", SimpleNamespace(revision=9, seq=9, value="not a mapping"))
         made._accept("work", SimpleNamespace(revision=0, seq=9, value={"conductor": {}}))
         assert made.read(manifest()).fields["entries"] == 3
-
-    def test_an_unresolved_field_is_named_and_the_read_is_stale(self) -> None:
-        made = self.feed("work")
-        made._accept("work", self.event({"nothing": {}}, 5))
-        read = made.read(manifest())
-        # The two agentic fields are missing too: no agentic fold value was passed,
-        # and an agentic cell the crewmate has not written is not a zero.
-        assert read.missing == ["open_items", "risk_note", "entries"]
-        assert read.stale is True
 
     def test_an_agentic_field_comes_from_the_agentic_fold(self) -> None:
         read = self.feed("work").read(
@@ -992,9 +963,7 @@ class TestTheFeed:
         assert made.read(manifest()).missing == ["open_items", "risk_note", "entries"]
 
 
-# -------------------------------------------------------------------------- #
 # the seam to the registry
-# -------------------------------------------------------------------------- #
 
 
 class TestTheInstanceSeam:
@@ -1258,7 +1227,7 @@ class TestThePackageSeam:
             },
         )
         model = self.read().model
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = github_classic(seed=61)
         written = dashboard_agentic.check_write(model, "rows", [{"key": secret}])
         landed = json.dumps(written["value"])
         assert secret not in landed, "a credential reached the stored value unscrubbed"
@@ -1685,7 +1654,7 @@ class TestTheRealGateAndStore:
             "kind": "dashboard",
             "bound_to": bound_to,
             "model": {"types": {"for_you": {"type": "text", "source": {"agentic": True}}}},
-            "view": {"blocks": [{"id": "fy", "type": "stat", "fields": ["for_you"]}]},
+            "view": {"html": '<p data-dashboard-field="for_you"></p>'},
             "theme": {"tokens": {"--panel-bg": "oklch(21% 0 0)"}},
         }
 
@@ -1700,7 +1669,7 @@ class TestTheRealGateAndStore:
         )
         # A version a PERSON cut, which is the page the older rule draws.
         cut = self._package("crewmate:atlas")
-        cut["view"]["blocks"][0]["title"] = "For you"
+        cut["view"]["html"] = '<h2>For you</h2><p data-dashboard-field="for_you"></p>'
         read = store.get(art.slug, assign_token=True)
         store.update(
             art.slug, content=json.dumps(cut), actor="user", snapshot_token=read.content_token
@@ -1859,7 +1828,7 @@ class TestTheRealGateAndStore:
         assert got.state == dashboard_package.STATE_LIVE, got.state_reason
         assert got.model is not None
         assert got.from_package is False
-        assert "not a crewmate binding" in caplog.text
+        assert "not a Bot binding" in caplog.text
 
 
 def test_a_written_value_reaches_a_page_that_declares_an_agentic_array():
@@ -1872,8 +1841,8 @@ def test_a_written_value_reaches_a_page_that_declares_an_agentic_array():
     the SHIPPED default's own manifest off disk travels with them -- what belongs here
     is the mechanism, which is what this drives.
 
-    `stale` is asserted False in the same breath: a page showing a freshly written
-    value must not also claim its numbers are older than the record.
+    `unresolved` is asserted empty in the same breath: a page showing a freshly written
+    value must not also tell the crewmate one of its fields is broken.
     """
     from kiro_crew.dashboard_templates.manifest import parse_manifest
 
@@ -1896,8 +1865,8 @@ def test_a_written_value_reaches_a_page_that_declares_an_agentic_array():
     written = [{"what": "approve the plan", "who": "you"}]
     feed = dashboard_feed.DashboardFeed(slot="member-atlas")
     # The fold this template binds, seeded as the route's own `subscribe` would leave
-    # it. Without it the fold-sourced fields cannot resolve and the page IS stale --
-    # correctly -- which would make the stale assertion below pass for the wrong reason.
+    # it. Without it the fold-sourced fields cannot resolve -- correctly -- which would
+    # make the unresolved assertion below fail for the wrong reason.
     feed._cells["workstreams"] = dashboard_feed._Cell()
     feed._accept(
         "workstreams",
@@ -1905,15 +1874,15 @@ def test_a_written_value_reaches_a_page_that_declares_an_agentic_array():
             revision=1,
             seq=7,
             # Every path the manifest above binds, because a key absent here reads as a
-            # fold that did not resolve -- which IS the stale condition, and would make
-            # the assertion below pass for the wrong reason.
+            # fold that did not resolve, which would make the assertion below fail for
+            # the wrong reason.
             value={"items": []},
         ),
     )
     read = feed.read(shipped, {"fields": {"for_you": {"value": written}}})
     assert read.fields["for_you"] == written, "the written value does not reach the page"
     assert "for_you" not in read.missing, "a written field is still reported absent"
-    assert read.stale is False, "a page showing a just-written value claims it is old"
+    assert read.unresolved == {}, "a page showing a just-written value reports a broken field"
 
 
 def test_a_written_value_reaches_the_real_default_page():
@@ -1924,8 +1893,8 @@ def test_a_written_value_reaches_the_real_default_page():
     value its one agentic field receives. A fixture manifest would pin the mechanism
     while leaving the shipped default free to declare something the write cannot fill.
 
-    `stale` is asserted False in the same breath: a page showing a freshly written
-    value must not also claim its numbers are older than the record.
+    `unresolved` is asserted empty in the same breath: a page showing a freshly written
+    value must not also tell the crewmate one of its fields is broken.
     """
     import json as _json
 
@@ -1950,8 +1919,8 @@ def test_a_written_value_reaches_the_real_default_page():
     written = [{"what": "approve the plan", "who": "you"}]
     feed = dashboard_feed.DashboardFeed(slot="member-atlas")
     # The fold this template binds, seeded as the route's own `subscribe` would leave
-    # it. Without it the fold-sourced fields cannot resolve and the page IS stale --
-    # correctly -- which would make the stale assertion below pass for the wrong reason.
+    # it. Without it the fold-sourced fields cannot resolve -- correctly -- which would
+    # make the unresolved assertion below fail for the wrong reason.
     feed._cells["workstreams"] = dashboard_feed._Cell()
     feed._accept(
         "workstreams",
@@ -1959,8 +1928,8 @@ def test_a_written_value_reaches_the_real_default_page():
             revision=1,
             seq=7,
             # Every path the shipped manifest binds, because a key absent here reads as
-            # a fold that did not resolve -- which IS the stale condition, and would
-            # make the assertion below pass for the wrong reason.
+            # a fold that did not resolve, which would make the assertion below fail
+            # for the wrong reason.
             value={
                 "items": [],
                 "omitted": 0,
@@ -1979,4 +1948,4 @@ def test_a_written_value_reaches_the_real_default_page():
     read = feed.read(shipped, {"fields": {"for_you": {"value": written}}})
     assert read.fields["for_you"] == written, "the written value does not reach the page"
     assert "for_you" not in read.missing, "a written field is still reported absent"
-    assert read.stale is False, "a page showing a just-written value claims it is old"
+    assert read.unresolved == {}, "a page showing a just-written value reports a broken field"

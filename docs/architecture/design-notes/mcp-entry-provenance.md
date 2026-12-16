@@ -97,7 +97,7 @@ fix.
 **Re-establishing management on a legacy entry: Disconnect, then Connect.** The
 delete path removes the name from the shared file outright
 (`handlers/mcp.py`, `api_mcp_remove` / `api_mcp_server_detail`, both
-`data["mcpServers"].pop(name)` then `_write_mcp_json`). That file is the kiro-global
+`data.get("mcpServers", {}).pop(name, None)` then `_write_mcp_json`). That file is the kiro-global
 `~/.kiro/settings/mcp.json`: nothing in Crew removes an entry from the Claude Code
 sidecar `~/.mcp.json` (its registration only adds), so a legacy sidecar entry
 rejoins management only after the user deletes it from that file by hand. The name
@@ -145,8 +145,7 @@ that a field the user set and Kiro Crew never models survives a rebuild. One fie
 in that output is not the user's — the resolved absolute `command`. Reading a
 computed value back as if it were authored is what makes it permanent:
 `_resolve_command` accepts an absolute existing executable without a PATH search,
-so no later change to how commands resolve can rebind one that was stored once
-(#4955).
+so no later change to how commands resolve can rebind one that was stored once.
 
     "x-kirocrew-derived": { "from": "npx", "emitted": "/abs/npx" }
 
@@ -175,7 +174,7 @@ merge picks a winner by which command resolves, then adopts that winner's
 `args`/`env` as a unit. Any pre-resolution guess is wrong in one of two directions:
 scanning per field mixes sources, and taking the first owning scope picks a source
 the merge would not have chosen. That is a merge-precedence question, not a
-provenance one, and it belongs with the ownership work in #6171.
+provenance one, and it is out of scope here.
 
 The ownership test is deliberately conservative and compares by ALIAS, not raw key:
 a scope keys entries by its own raw name while the config's slash-containing keys
@@ -189,6 +188,35 @@ server with no other home the declaration IS the stored value, so narrowing it i
 an edit the ownership guard reads as the user's, and the next emit expands what
 they wrote. `env.PATH` becomes irrevocable only when the declaration lives in a
 different file from the expansion — the scope-owned case above.
+
+## App source in the rendered spec (a fourth key)
+
+The rendered spec also records which app declared an entry:
+
+    "x-kirocrew-app-source": "chorus:team/service"
+
+Its value is the `{app}:{server}` source key. The two writers of app entries, the
+spec rebuild (`merge_mcp_sources`) and the app bridge's registration, stamp it on
+every entry they mount for an app, and it rides to whatever alias the rebuild
+mounts the entry under. It is how the MCP routes read which app owns a mounted
+alias (`_app_owned_mcp_server_apps`): a user's own server never carries it, so
+two servers with the same url or program stay apart. The alias dedupe ignores it
+and keeps it on the surviving alias entry when an equivalent user declaration
+converges onto the app's; sub-agent launch comparisons ignore it
+(`mcp_cleanup.NOT_LAUNCH_KEYS`), as does the per-session identity check
+(`session_mcp._NATIVE_INERT_KEYS`); the dashboard's copy of an entry into the store
+(`_find_server_spec_anywhere`) drops it, since a store entry is not app-sourced.
+Same `x-` namespace argument as the other keys.
+
+## Copy provenance in the rendered spec (a fifth key)
+
+The rendered spec is also rebuilt on top of itself, so an entry copied into it
+from `~/.kiro/settings/mcp.json` would outlive the server once that file renames
+or removes it. `"x-kirocrew-copied": true` records that Kiro Crew made the copy;
+the rebuild removes a stamped entry once no MCP config launches a server for it,
+and never while one of those files cannot be read. It is recorded, never inferred:
+an entry the user wrote carries no stamp and is never removed, which is also why a
+copy an older build made stays. See `docs/architecture/mcp.md`, "Merge order".
 
 ## What this is not
 

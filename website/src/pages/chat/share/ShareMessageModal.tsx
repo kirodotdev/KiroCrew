@@ -1,4 +1,4 @@
-import { downloadBlob } from '../../../utils/download'
+import { saveBlob } from '../../../utils/download'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, Copy, Download, Loader2 } from 'lucide-react'
 import {
@@ -6,13 +6,14 @@ import {
 } from '../../../components/ui/dialog'
 import { Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
+import ShownLink from '../../../components/ShownLink'
 import { i18nT } from '../../../i18n/t'
-import { fmtNumber } from '../../../i18n/format'
+import { fmtList, fmtNumber } from '../../../i18n/format'
 import { copyToClipboard } from '../../../utils/clipboard'
 import ShareCard, { CARD_W } from './ShareCard'
 import {
   SHARE_REPO_URL, X_POST_LIMIT, buildIntentUrl, clampExcerpt, copyImageWithText,
-  scanSensitive, type SensitiveKind,
+  readShareSites, scanSensitive, type IntentSite, type SensitiveKind, type ShareSite,
 } from './shareSupport'
 
 /**
@@ -86,11 +87,32 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
   // the throw became an unhandled rejection and the button merely un-busied,
   // which read as a press that did nothing.
   const [exportError, setExportError] = useState<string | null>(null)
+  // The composer address, shown when no tab could be pre-opened: the later
+  // open runs after awaits, where a popup blocker refuses it, so the person is
+  // left the address itself, as text to copy: never a link, because any open
+  // of it must re-read the site policy, which the Share on buttons do.
+  // Cleared by the next Share on press; leaves with the dialog.
+  const [intentLink, setIntentLink] = useState<string | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   // Latest permission for the async handlers: a click captures the closure's
   // value at click time, but the answer can change while the export awaits.
   const shareEnabledRef = useRef(shareEnabled)
   shareEnabledRef.current = shareEnabled
+  // The policy's `sites` list: only these sites get a button. `null` while the
+  // first read is in flight: both buttons are drawn disabled, so the row keeps
+  // its shape and nothing can be pressed before the server has answered.
+  const [sites, setSites] = useState<readonly ShareSite[] | null>(null)
+  const siteShown = (site: IntentSite) => sites === null || sites.includes(site)
+  const [sitesError, setSitesError] = useState<string | null>(null)
+  const applySites = (read: { sites: ShareSite[]; failed: boolean }) => {
+    setSites(read.sites)
+    setSitesError(read.failed ? i18nT('pages.chat.share.sites_unavailable') : null)
+  }
+  useEffect(() => {
+    let live = true
+    void readShareSites().then((read) => { if (live) applySites(read) })
+    return () => { live = false }
+  }, [shareEnabled])
   const [textCopy, setTextCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
   const captionRef = useRef<HTMLTextAreaElement>(null)
 
@@ -165,7 +187,7 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
   const handleDownload = async () => {
     setBusy('download'); setFeedback(null); setExportError(null)
     try {
-      downloadBlob(await exportBlob(), `kiro-crew-share-${Date.now()}.png`)
+      await saveBlob(await exportBlob(), `kiro-crew-share-${Date.now()}.png`)
     } catch {
       setExportError(i18nT('pages.chat.share.export_failed'))
     } finally { setBusy(null) }
@@ -180,7 +202,7 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
       } else {
         // No clipboard (Firefox, permissions): the image still reaches the
         // user as a download rather than the button silently doing nothing.
-        downloadBlob(blob, `kiro-crew-share-${Date.now()}.png`)
+        await saveBlob(blob, `kiro-crew-share-${Date.now()}.png`)
         setFeedback('copy_unavailable')
       }
     } catch {
@@ -196,17 +218,17 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
    *  navigation), its opener severed, and it is pointed at the composer once
    *  the export has settled. A blocker that still refuses leaves the copy
    *  done and the composer one click away — never data. */
-  const openIntent = async (platform: 'x' | 'linkedin') => {
+  const openIntent = async (platform: IntentSite) => {
     const url = buildIntentUrl(platform, caption)
     const tab = window.open('', '_blank')
     if (tab) tab.opener = null
-    setBusy('intent'); setFeedback(null); setExportError(null)
+    setBusy('intent'); setFeedback(null); setExportError(null); setIntentLink(null)
     try {
       const blob = await exportBlob()
       if (await copyImageWithText(blob, caption)) {
         setFeedback('copied')
       } else {
-        downloadBlob(blob, `kiro-crew-share-${Date.now()}.png`)
+        await saveBlob(blob, `kiro-crew-share-${Date.now()}.png`)
         setFeedback('copy_unavailable')
       }
     } catch {
@@ -226,8 +248,19 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
       tab?.close()
       return
     }
+    // The site list is asked again just before the caption leaves: the list the
+    // buttons were drawn from may be older than the policy now in force.
+    const read = await readShareSites()
+    applySites(read)
+    if (!shareEnabledRef.current || !read.sites.includes(platform)) {
+      tab?.close()
+      return
+    }
     if (tab) tab.location.href = url
-    else window.open(url, '_blank', 'noopener,noreferrer')
+    else {
+      setIntentLink(url)
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
   }
 
   return (
@@ -277,8 +310,8 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
                 <div role="alert" className="flex items-start gap-2 rounded-lg bg-warn-subtle ring-1 ring-inset ring-warn/30 px-3 py-2 text-[12px] leading-5 text-text">
                   <AlertTriangle size={14} className="shrink-0 mt-0.5 text-warn" aria-hidden="true" />
                   <span>
-                    {cardFindings.length > 0 && <span className="block">{i18nT('pages.chat.share.sensitive_in_card', { kinds: cardFindings.map(kindLabel).join(', ') })}</span>}
-                    {captionFindings.length > 0 && <span className="block">{i18nT('pages.chat.share.sensitive_in_caption', { kinds: captionFindings.map(kindLabel).join(', ') })}</span>}
+                    {cardFindings.length > 0 && <span className="block">{i18nT('pages.chat.share.sensitive_in_card', { kinds: fmtList(cardFindings.map(kindLabel)) })}</span>}
+                    {captionFindings.length > 0 && <span className="block">{i18nT('pages.chat.share.sensitive_in_caption', { kinds: fmtList(captionFindings.map(kindLabel)) })}</span>}
                   </span>
                 </div>
               )}
@@ -292,7 +325,8 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
                   <div role="alert" data-testid="share-withdrawn" className="flex items-start gap-2 rounded-lg bg-warn-subtle ring-1 ring-inset ring-warn/30 px-3 py-2 text-[12px] leading-5 text-text">
                     <AlertTriangle size={14} className="shrink-0 mt-0.5 text-warn" aria-hidden="true" />
                     <span className="flex-1">{i18nT('pages.chat.share.withdrawn_by_policy')}</span>
-                    <Btn onClick={copyTextOnly} data-testid="share-copy-text" aria-label={i18nT('pages.chat.share.copy_text_only')}>
+                    {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
+                    <Btn className="border-border-strong bg-bg-elevated" onClick={copyTextOnly} data-testid="share-copy-text" aria-label={i18nT('pages.chat.share.copy_text_only')}>
                       {textCopy === 'copied' ? <Check size={14} className="lucide-inline text-ok" /> : textCopy === 'failed' ? <AlertTriangle size={14} className="lucide-inline text-warn" /> : <Copy size={14} className="lucide-inline" />}
                       {' '}
                       {textCopy === 'copied' ? i18nT('pages.chat.share.copied_text') : textCopy === 'failed' ? i18nT('pages.chat.share.copy_text_failed') : i18nT('pages.chat.share.copy_text_only')}
@@ -312,9 +346,10 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
                 <Btn disabled={busy !== null || !shareEnabled} onClick={handleCopy} data-testid="share-copy">
                   {busy === 'copy' ? <Loader2 size={14} className="animate-spin lucide-inline" /> : feedback === 'copied' ? <Check size={14} className="lucide-inline text-ok" /> : <Copy size={14} className="lucide-inline" />} {i18nT('pages.chat.share.copy_image_text')}
                 </Btn>
-                <Btn disabled={busy !== null || !shareEnabled} onClick={() => openIntent('x')} data-testid="share-x">{i18nT('pages.chat.share.share_on_x')}</Btn>
-                <Btn disabled={busy !== null || !shareEnabled} onClick={() => openIntent('linkedin')} data-testid="share-linkedin">{i18nT('pages.chat.share.share_on_linkedin')}</Btn>
+                {siteShown('x') && <Btn disabled={busy !== null || !shareEnabled || sites === null} onClick={() => openIntent('x')} data-testid="share-x">{i18nT('pages.chat.share.share_on_x')}</Btn>}
+                {siteShown('linkedin') && <Btn disabled={busy !== null || !shareEnabled || sites === null} onClick={() => openIntent('linkedin')} data-testid="share-linkedin">{i18nT('pages.chat.share.share_on_linkedin')}</Btn>}
               </div>
+              {intentLink && shareEnabled ? <ShownLink url={intentLink} plain testId="share-intent-url" /> : null}
 
               {/* No hand-off: the caption textarea and the edited card text
                   (question / excerpt) are unsaved local state — a navigation
@@ -324,6 +359,13 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
                 message={exportError}
                 onDismiss={() => setExportError(null)}
                 testId="share-export-error"
+              />
+              {/* No hand-off either: the same unsaved edits are on screen. */}
+              <ErrorNotice
+                variant="inline"
+                message={sitesError}
+                onDismiss={() => setSitesError(null)}
+                testId="share-sites-error"
               />
 
               {shareEnabled && !exportError && (

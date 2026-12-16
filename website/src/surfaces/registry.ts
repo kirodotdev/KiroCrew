@@ -96,8 +96,17 @@ export interface Surface {
    * slot-bearing path is already memoized via `selectUnreadByMode`.
    */
   unreadSelector?: (state: RootState) => number
-  /** Accessibility label for the badge ("X unread conversations"). */
+  /** The badge's tooltip ("unread conversations"), and its accessible name
+   *  after the count when no `badgeCountKey` is set. */
   badgeLabel?: string
+  /**
+   * Catalog key for the badge label, resolved when the badge renders so it
+   * follows the active language. Wins over `badgeLabel` when both are set.
+   */
+  badgeLabelKey?: string
+  /** Plural catalog key (in `pluralKeys.json`, strings carry `{{count}}`) for
+   *  the badge's accessible name, resolved with the count when it renders. */
+  badgeCountKey?: string
   /**
    * Optional live-activity count, rendered as a small pulsing dot on the rail
    * item rather than folded into the unread badge. Use for "something is
@@ -110,7 +119,8 @@ export interface Surface {
    * `createSelector`.
    */
   activitySelector?: (state: RootState) => number
-  /** Accessibility label for the activity dot ("X subagents running"). */
+  /** The activity readout's tooltip ("subagents in flight"), and its
+   *  accessible name after the count. */
   activityLabel?: string
   /**
    * Mark a surface as registered for badge wiring only — its nav item is
@@ -168,6 +178,30 @@ export interface Surface {
    * Only the rail row is opt-in.
    */
   pinnable?: boolean
+  /**
+   * A dotted `config.json` path that turns this surface on and off. While it
+   * holds a literal `false` the surface has no rail row and no Search Everywhere
+   * result; its route stays registered, so a bookmark still opens the page.
+   * Consumers read it through `surfaceSwitchedOn` with the shared
+   * `['kirocrewConfig']` read, for the reason `previewFlag` is filtered where the
+   * rail lists are built: the value is server state, not something this module
+   * holds.
+   */
+  configSwitch?: string
+  /**
+   * What `configSwitch` reads as while the config holds no boolean for it (not
+   * read yet, or an older gateway): the setting's own default. Omitted means on;
+   * `false` is a surface its user turns on, which shows nothing until the
+   * gateway's value says it is on.
+   */
+  configSwitchDefault?: boolean
+  /**
+   * The built-in app this surface was before it moved into core. The rail's Apps
+   * group lists installed apps in `GET /api/apps` order (by name), so until the
+   * user drags the group into an order of their own, the row stands where that
+   * app's row stood rather than moving to the top of the group.
+   */
+  formerApp?: string
 }
 
 const _builtins: Surface[] = []
@@ -304,7 +338,8 @@ export function filterSlotsBySurface(slots: readonly ChatSlot[], slotMode: strin
  * Note — intentional asymmetry with the nav badge: `countUnreadByMode` in
  * `dashboardSlice.ts` treats orphans as the default chat surface (`''`) so
  * the Chat nav badge doesn't transiently drop while reconciliation is in
- * flight. This helper drops them instead because they can't be displayed
+ * flight. Orphans the next reconcile will not drain (a partial list, or keys
+ * the gateway holds) are left out there too. This helper drops them instead because they can't be displayed
  * in the sidebar regardless, and showing a higher count than visible
  * sessions would be a worse UX than hiding the (about-to-be-drained) item.
  */

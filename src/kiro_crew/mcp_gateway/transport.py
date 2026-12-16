@@ -34,7 +34,7 @@ factory here replaces ``PipeServer._server_pipe_handle`` outright instead of
 post-processing its result: fixing the descriptor after creation would leave a
 window in which the pipe is world-readable.
 
-Two further Windows adjustments ride along in the same replacement:
+Three further Windows adjustments ride along in the same replacement:
 
 * **Byte read mode.** ``asyncio`` creates its pipes
   ``PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE``. In message read mode a
@@ -47,6 +47,11 @@ Two further Windows adjustments ride along in the same replacement:
 * **First-instance exclusivity.** ``FILE_FLAG_FIRST_PIPE_INSTANCE`` on the first
   handle is what stops a second process from serving the same pipe name; it is
   the Windows half of the singleton guarantee and is preserved verbatim.
+* **Local clients only.** Every instance is created with
+  ``PIPE_REJECT_REMOTE_CLIENTS``, so Windows refuses an open that arrives over the
+  network before the DACL is consulted. The stub opens the local pipe name, so no
+  client of the gateway is refused, and ``GetNamedPipeClientProcessId`` keeps
+  reporting a kernel-attested local PID.
 
 ``windows_events.PipeServer._server_pipe_handle`` and its ``_free_instances``
 attribute are the entire private-API surface. Both have been stable since the
@@ -62,14 +67,18 @@ import ctypes
 import hashlib
 import logging
 import os
+import secrets
 import socket as _socket
 import stat
 import sys
+import threading
 from ctypes import wintypes  # type aliases only; imports cleanly on every platform
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, cast
 
 from kiro_crew import platform_compat
+from kiro_crew.atomic_write import atomic_write
+from kiro_crew.gateway_lock import _NO_DIRECTORY_LOCK_ERRNOS
 from kiro_crew.mcp_gateway import socketsec
 
 logger = logging.getLogger(__name__)
@@ -113,6 +122,7 @@ _FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000  # noqa: N806 - Windows API constant
 _PIPE_TYPE_MESSAGE = 0x00000004  # noqa: N806 - Windows API constant
 _PIPE_READMODE_MESSAGE = 0x00000002  # noqa: N806 - Windows API constant
 _PIPE_WAIT = 0x00000000  # noqa: N806 - Windows API constant
+_PIPE_REJECT_REMOTE_CLIENTS = 0x00000008  # noqa: N806 - Windows API constant
 _PIPE_UNLIMITED_INSTANCES = 255  # noqa: N806 - Windows API constant
 _NMPWAIT_WAIT_FOREVER = 0xFFFFFFFF  # noqa: N806 - Windows API constant
 # INVALID_HANDLE_VALUE is ``(HANDLE)-1``. Derived rather than written as -1:
@@ -130,16 +140,50 @@ _ERROR_PIPE_BUSY = 231  # noqa: N806 - Windows API constant
 # state of 0 means "byte read mode, blocking".
 _PIPE_READMODE_BYTE_AND_WAIT = 0
 
-#: Pipe names are machine-global, so the name has to be derived from something
-#: per-installation. The socket path already is: it sits under
-#: ``$KIROCREW_HOME``, which is per-user. Hashing it keeps the name short, legal
-#: (no path separators) and identical for any two processes handed the same
-#: ``--socket`` value, which is how the stub and gatewayd agree without sharing
-#: state. A collision across users still fails closed: the DACL admits only the
-#: creating user and ``FILE_FLAG_FIRST_PIPE_INSTANCE`` refuses a second server.
+#: Pipe names are machine-global, and every local account can create one, so a
+#: name another account can work out is a name it can take first: the daemon's
+#: ``FILE_FLAG_FIRST_PIPE_INSTANCE`` create then fails, and the owner's sessions
+#: fall back to per-session MCP servers. The socket path alone is guessable (the
+#: profile folder names are listable) and so is the owner's SID (any account can
+#: look one up by user name), so neither keeps another account off the name. The
+#: name is therefore a hash of the path AND a random salt the daemon writes,
+#: owner-only, beside the socket (:func:`pipe_salt_path_for`). Hashing keeps the
+#: name short and legal (no path separators); the stub and gatewayd agree by
+#: reading the same file. The DACL, first-instance flag and the client's
+#: ``socketsec.check_server_is_self`` remain the enforcement.
 _PIPE_NAME_PREFIX = r"\\.\pipe\kirocrew-mcp-"
 
+#: Suffix of the file beside the socket that holds the pipe-name salt.
+_PIPE_SALT_SUFFIX = ".pipe-salt"
+
+#: Length in hex characters of a well-formed salt (16 random bytes).
+_PIPE_SALT_HEX_LEN = 32
+
 _SINGLETON_LOCK_SUFFIX = ".lock"
+
+#: Suffix of the singleton's anchor directory: the rendezvous that deleting the
+#: lock file cannot reach. An ``flock`` belongs to the open file
+#: description, so unlinking the lock file releases nothing, but the next daemon
+#: would create a fresh inode under the same name and lock it unopposed. A
+#: directory that holds an entry cannot be unlinked or ``rmdir``-ed, so a lock
+#: on it survives that deletion.
+#:
+#: A DEDICATED directory, not the endpoint's own: the endpoint directory can be
+#: ``KIROCREW_HOME`` itself (the stub's default socket sits there), whose
+#: directory lock the gateway already holds exclusively, and it also carries the
+#: ``.backends`` reap list and the hot-key store.
+_SINGLETON_ANCHOR_SUFFIX = ".lock.d"
+
+#: Entry kept inside the anchor directory so a plain ``rmdir`` refuses it.
+_ANCHOR_KEEP_NAME = "keep"
+
+#: Held lock fd -> (anchor fd, ``(st_dev, st_ino)`` of the lock file it holds).
+#: Keyed by the fd the callers already carry, so the public shape stays an int.
+#: An entry whose lock fd was closed with plain ``os.close`` is found stale (the
+#: fd is gone or names another file) and its anchor released at the next
+#: acquire, so ``os.close`` keeps working as a release in one process.
+_held_anchors: dict[int, tuple[int, tuple[int, int]]] = {}
+_held_anchors_lock = threading.Lock()
 
 #: Set once the server pipe factory has been installed, so repeated ``serve()``
 #: calls in one process do not stack wrappers.
@@ -180,12 +224,47 @@ def resolve_address(socket_path: str | os.PathLike[str]) -> str:
     path would bind and connect to different pipes and never meet. Separator
     folding is already done by ``Path`` (it renders ``/`` as ``\\`` on Windows);
     ``normcase`` additionally lowercases, and covers both in one step.
+
+    On Windows the digest also covers the salt in :func:`pipe_salt_path_for`
+    (see ``_PIPE_NAME_PREFIX``). With no well-formed salt there is no daemon of
+    this build to reach, so this raises ``FileNotFoundError``, the error
+    :func:`connect` already raises when nothing is listening.
     """
     if platform_compat.IS_WINDOWS:
+        salt = _read_pipe_salt(socket_path)
+        if salt is None:
+            raise FileNotFoundError(f"no MCP gateway pipe salt at {pipe_salt_path_for(socket_path)}")
         canonical = os.path.normcase(str(Path(socket_path)))
-        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(f"{salt}\0{canonical}".encode("utf-8")).hexdigest()
         return _PIPE_NAME_PREFIX + digest[:32]
     return str(socket_path)
+
+
+def pipe_salt_path_for(socket_path: str | os.PathLike[str]) -> Path:
+    """Path of the owner-only file holding the Windows pipe-name salt."""
+    p = Path(socket_path)
+    return p.parent / (p.name + _PIPE_SALT_SUFFIX)
+
+
+def _read_pipe_salt(socket_path: str | os.PathLike[str]) -> Optional[str]:
+    """The salt the daemon wrote for ``socket_path``, or ``None`` if absent or malformed."""
+    try:
+        salt = pipe_salt_path_for(socket_path).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if len(salt) != _PIPE_SALT_HEX_LEN or any(c not in "0123456789abcdef" for c in salt):
+        return None
+    return salt
+
+
+def write_pipe_salt(socket_path: str | os.PathLike[str]) -> None:
+    """Write a fresh owner-only salt, so this daemon binds a name no one else knows.
+
+    Called by :func:`serve` on Windows only, after the singleton lock is held,
+    so no second daemon writes it concurrently. A fresh salt per bind also
+    replaces a file someone else planted in a shared custom home.
+    """
+    atomic_write(pipe_salt_path_for(socket_path), secrets.token_hex(16), restrict_to_owner=True)
 
 
 def lock_path_for(socket_path: str | os.PathLike[str]) -> Path:
@@ -198,6 +277,23 @@ def lock_path_for(socket_path: str | os.PathLike[str]) -> Path:
     """
     p = Path(socket_path)
     return p.parent / (p.name + _SINGLETON_LOCK_SUFFIX)
+
+
+def anchor_path_for(socket_path: str | os.PathLike[str]) -> Path:
+    """Directory whose ``flock`` anchors the singleton beside ``socket_path``."""
+    p = Path(socket_path)
+    return p.parent / (p.name + _SINGLETON_ANCHOR_SUFFIX)
+
+
+def singleton_refusal_message(socket_path: str | os.PathLike[str]) -> str:
+    """What an operator should do when the singleton guard turns a daemon away."""
+    return (
+        f"another MCP gateway daemon holds the singleton lock for {socket_path}. "
+        "To replace it, run `kirocrew restart` (it stops the daemon before the "
+        "new gateway starts); `kirocrew doctor` shows which daemon is running. "
+        f"Do not delete {lock_path_for(socket_path)}: the lock is anchored on "
+        f"{anchor_path_for(socket_path)}, so deleting the file frees nothing."
+    )
 
 
 # --- Windows security descriptor ---------------------------------------------
@@ -273,8 +369,8 @@ def _create_server_pipe(address: str, first: bool) -> int:
     Mirrors ``asyncio.windows_events.PipeServer._server_pipe_handle``'s flags
     exactly -- including ``FILE_FLAG_FIRST_PIPE_INSTANCE`` on the first
     instance, which is the Windows half of the singleton guarantee -- and
-    differs only in passing a real security descriptor and flipping the read
-    mode before the handle is ever returned.
+    differs only in passing a real security descriptor, refusing remote
+    clients, and flipping the read mode before the handle is ever returned.
     """
     kernel32 = _ct.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateNamedPipeW.argtypes = [
@@ -297,7 +393,12 @@ def _create_server_pipe(address: str, first: bool) -> int:
         handle = kernel32.CreateNamedPipeW(
             address,
             wintypes.DWORD(open_mode),
-            wintypes.DWORD(_PIPE_TYPE_MESSAGE | _PIPE_READMODE_MESSAGE | _PIPE_WAIT),
+            wintypes.DWORD(
+                _PIPE_TYPE_MESSAGE
+                | _PIPE_READMODE_MESSAGE
+                | _PIPE_WAIT
+                | _PIPE_REJECT_REMOTE_CLIENTS
+            ),
             wintypes.DWORD(_PIPE_UNLIMITED_INSTANCES),
             wintypes.DWORD(_windows_utils.BUFSIZE),
             wintypes.DWORD(_windows_utils.BUFSIZE),
@@ -419,12 +520,14 @@ async def serve(
     ``client_connected_cb`` receives ``(reader, writer)`` per connection, the
     same contract ``asyncio.start_unix_server`` provides.
     """
-    address = resolve_address(socket_path)
     if not platform_compat.IS_WINDOWS:
         server = await asyncio.start_unix_server(
-            client_connected_cb, path=address, limit=limit
+            client_connected_cb, path=resolve_address(socket_path), limit=limit
         )
         return TransportServer(unix_server=server)
+
+    await asyncio.to_thread(write_pipe_salt, socket_path)
+    address = await asyncio.to_thread(resolve_address, socket_path)
 
     loop: Any = asyncio.get_running_loop()
     if not hasattr(loop, "start_serving_pipe"):
@@ -460,9 +563,11 @@ async def connect(
     ``FileNotFoundError`` when nothing is listening, ``ConnectionRefusedError``
     / ``OSError`` otherwise -- so callers keep their existing except clauses.
     """
-    address = resolve_address(socket_path)
     if not platform_compat.IS_WINDOWS:
+        address = resolve_address(socket_path)
         return await asyncio.open_unix_connection(path=address, limit=limit)
+    # The Windows name reads the salt file: off the loop, like every other file touch here.
+    address = await asyncio.to_thread(resolve_address, socket_path)
 
     loop: Any = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=limit, loop=loop)
@@ -526,17 +631,107 @@ def acquire_singleton_lock(socket_path: str | os.PathLike[str]) -> Optional[int]
 
     Returns the held fd, or ``None`` when another live daemon holds it. The
     OS releases the lock on process death, so there is no stale-lock mode.
+    Release with :func:`release_singleton_lock`.
+
+    Two locks, both required: the lock file (what every earlier daemon takes,
+    so a daemon adopted across an upgrade still excludes this one) and, on
+    POSIX, the anchor directory (:func:`anchor_path_for`), which a daemon
+    holding a deleted lock file still holds. Windows takes no anchor: an open
+    Windows lock file cannot be deleted out from under its holder.
     """
+    _drop_stale_anchors()
     lock_file = lock_path_for(socket_path)
     # O_CLOEXEC keeps the fd out of spawned backends. It does not exist on
     # Windows, where PEP 446 already makes every fd Python opens
     # non-inheritable, so the flag is simply absent there.
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(str(lock_file), flags, 0o600)
+    flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
+    fd = platform_compat.open_create_or_existing(str(lock_file), flags, 0o600)
     if not platform_compat.try_acquire_lock(fd, exclusive=True):
         os.close(fd)
         return None
+    try:
+        won, anchor_fd = _acquire_anchor(socket_path)
+        if won and anchor_fd is not None:
+            st = os.fstat(fd)
+            with _held_anchors_lock:
+                _held_anchors[fd] = (anchor_fd, (st.st_dev, st.st_ino))
+    except BaseException:
+        os.close(fd)
+        raise
+    if not won:
+        os.close(fd)
+        return None
     return fd
+
+
+def release_singleton_lock(fd: int) -> None:
+    """Release a lock :func:`acquire_singleton_lock` returned, anchor included."""
+    with _held_anchors_lock:
+        entry = _held_anchors.pop(fd, None)
+    try:
+        os.close(fd)
+    finally:
+        if entry is not None:
+            os.close(entry[0])
+
+
+def _acquire_anchor(socket_path: str | os.PathLike[str]) -> tuple[bool, Optional[int]]:
+    """Take the anchor directory's exclusive ``flock``.
+
+    Returns ``(won, fd)``: ``(False, None)`` when another daemon holds it,
+    ``(True, None)`` on Windows or on a filesystem that positively has no
+    directory locks, ``(True, fd)`` when held. Any other failure raises, so a
+    start never rides on a measurement that did not happen.
+    """
+    if platform_compat.IS_WINDOWS:
+        return True, None
+    anchor = anchor_path_for(socket_path)
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(anchor, 0o700)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    cloexec = getattr(os, "O_CLOEXEC", 0)
+    afd = os.open(anchor, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow | cloexec)
+    try:
+        keep = platform_compat.open_create_or_existing(
+            _ANCHOR_KEEP_NAME, os.O_WRONLY | nofollow | cloexec, 0o600, dir_fd=afd
+        )
+        os.close(keep)
+        platform_compat.fcntl.flock(afd, platform_compat.fcntl.LOCK_EX | platform_compat.fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(afd)
+        return False, None
+    except OSError as exc:
+        os.close(afd)
+        # The gateway home lock's own set, so both singletons agree on when a
+        # start may proceed without a directory lock.
+        if exc.errno in _NO_DIRECTORY_LOCK_ERRNOS:
+            logger.warning(
+                "gatewayd: %s cannot be locked on this filesystem (%s); the singleton "
+                "rests on the lock file alone",
+                anchor,
+                exc,
+            )
+            return True, None
+        raise
+    except BaseException:
+        os.close(afd)
+        raise
+    return True, afd
+
+
+def _drop_stale_anchors() -> None:
+    """Release anchors whose lock fd was closed without :func:`release_singleton_lock`."""
+    with _held_anchors_lock:
+        for lock_fd, (anchor_fd, ident) in list(_held_anchors.items()):
+            try:
+                st = os.fstat(lock_fd)
+                current: Optional[tuple[int, int]] = (st.st_dev, st.st_ino)
+            except OSError:
+                current = None
+            if current != ident:
+                del _held_anchors[lock_fd]
+                with contextlib.suppress(OSError):
+                    os.close(anchor_fd)
 
 
 def probe_live(socket_path: str | os.PathLike[str]) -> bool:
@@ -568,7 +763,11 @@ def probe_live(socket_path: str | os.PathLike[str]) -> bool:
     instead is contract-faithful and covers ``EAGAIN``, ``EINTR`` and a real
     timeout alike, without taking a loaded daemon's socket away.
     """
-    address = resolve_address(socket_path)
+    try:
+        address = resolve_address(socket_path)
+    except FileNotFoundError:
+        # Windows with no salt: no daemon of this build has bound, so nothing is live.
+        return False
     if not platform_compat.IS_WINDOWS:
         s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
         try:
@@ -644,7 +843,7 @@ def singleton_lock_free(socket_path: str | os.PathLike[str]) -> bool:
         return True
     if fd is None:
         return False
-    os.close(fd)
+    release_singleton_lock(fd)
     return True
 
 
@@ -654,12 +853,16 @@ async def remove_stale(socket_path: str | os.PathLike[str]) -> None:
     POSIX only in effect: a Windows named pipe has no persistent name -- the
     kernel drops it when the last handle closes -- so there is nothing to
     clean up and nothing that could block a rebind.
+
+    Every filesystem touch runs in a worker thread: the caller is the
+    gateway's event loop (the manager's respawn) or gatewayd's, and a stat
+    on a slow state directory would stall every session on it.
     """
     if platform_compat.IS_WINDOWS:
         return
     path = Path(socket_path)
     try:
-        st = os.stat(path)
+        st = await asyncio.to_thread(os.stat, path)
     except FileNotFoundError:
         return
     if not stat.S_ISSOCK(st.st_mode):
@@ -677,7 +880,7 @@ async def remove_stale(socket_path: str | os.PathLike[str]) -> None:
         )
         return
     try:
-        path.unlink()
+        await asyncio.to_thread(path.unlink)
     except FileNotFoundError:
         return
     except OSError as exc:

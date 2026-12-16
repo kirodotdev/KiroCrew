@@ -3,7 +3,8 @@
 ``POST /api/knowledge/sources/{id}/sync`` and the work it hands off -- a connector's
 sync, a local file's re-ingest, the artifact source's reconcile, an agent source's
 URL fetch -- with the status writes that must land even when the task is cancelled.
-Also the source-row read and the unique source insert the add and ingest routes share.
+Also the source-row read and the unique source insert the add and ingest routes share,
+and the staged-file removal the ingest routes and the URL fetch share.
 
 Served through :mod:`kiro_crew.dashboard.handlers.knowledge`, which callers and tests import
 and patch; this module never imports it.
@@ -15,28 +16,89 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import tempfile
+import threading
+import uuid
 from pathlib import Path
 
 from aiohttp import web
 
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.dashboard.chat_utils import drained_to_thread
+from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
 from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _run_path_probe
 from kiro_crew.dashboard.handlers.knowledge_access import (
     _pipeline,
-    _require_knowledge_owner,
     _sel_log,
     _store,
     _task_registry,
 )
-from kiro_crew.knowledge.agent_fetch import fetch_url_content
 from kiro_crew.knowledge.agent_source import AGENT_SOURCE_URI
 from kiro_crew.knowledge.artifact_ingest import ARTIFACT_SOURCE_URI, ArtifactKnowledgeSync
-from kiro_crew.knowledge.ingestion import ImportChunkBudgetError, _redact, handoff_gate_context
-from kiro_crew.knowledge.llm_pool import LLMPool
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.knowledge.ingestion import (
+    FileTooLargeError,
+    ImportChunkBudgetError,
+    handoff_gate_context,
+)
+from kiro_crew.knowledge.store import PENDING_REASON_IMPORT_BUDGET, PENDING_REASON_PROP
+from kiro_crew.knowledge.url_fetch import UrlFetchRefused, fetch_page, url_fetch_refusal
+from kiro_crew.security import is_sensitive_path, redact
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
+
+#: Ids of the sources this process has moved into 'syncing'. A row that reads
+#: 'syncing' and is not named here was claimed by a gateway that is gone, which is
+#: how ``_reclaim_interrupted_syncs`` tells a dead claim from a live one without a
+#: claim timestamp. An id stays after its sync settles: only this process can move
+#: the row into 'syncing' again. Guarded by ``_LIVE_SYNC_CLAIMS_LOCK``.
+_LIVE_SYNC_CLAIMS: set[str] = set()
+#: Held by a worker thread across its 'syncing' write and the set change that goes
+#: with it, and by the sweep across its read of the set and its UPDATE, so a claim
+#: lands wholly before the sweep (and is spared) or wholly after it. Taken only in
+#: the synchronous DB workers, never on the event loop.
+_LIVE_SYNC_CLAIMS_LOCK = threading.Lock()
+
+
+class DocIngestHostsUnavailable(RuntimeError):
+    """The host list could not be read, so it is not known what may be fetched."""
+
+
+def _doc_ingest_hosts() -> list[str]:
+    """The hosts Kiro Crew may fetch a URL source from, read fresh each call.
+
+    Blocking (it reads config from disk), so callers run it off the loop. Read
+    at each use rather than cached, so removing a host stops the next fetch.
+
+    Raises :class:`DocIngestHostsUnavailable` when the load could not read a
+    config file whole or the knowledge section: the loader then substitutes
+    defaults, and a default list is not the user's list. A broken overlay could
+    otherwise widen it back to the base file's hosts, and a broken base file
+    would read as "nothing listed" and be reported to the user as such.
+    """
+    cfg = KiroCrewConfig.load()
+    if cfg._base_unreadable or cfg._overlay_unreadable or "knowledge" in cfg.degraded_sections:
+        raise DocIngestHostsUnavailable("knowledge.doc_ingest_hosts could not be read")
+    return list(cfg.knowledge.doc_ingest_hosts)
+
+
+def _url_refusal_response(code: str, message: str) -> web.Response:
+    """The JSON answer to a URL :func:`url_fetch_refusal` refused."""
+    status = 403 if code == "url_host_not_allowed" else 400
+    return web.json_response({"error": message, "code": code}, status=status)
+
+
+def _hosts_unavailable_response() -> web.Response:
+    """The JSON answer when the host list cannot be read: fail closed, and say why."""
+    return web.json_response(
+        {
+            "error": "The list of sites Kiro Crew may fetch could not be read. "
+            "Check config.json and config.local.json.",
+            "code": "doc_ingest_hosts_unavailable",
+        },
+        status=503,
+    )
 
 
 def _source_row(store, source_id: str):
@@ -51,6 +113,22 @@ def _source_row(store, source_id: str):
     return store.db.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
 
 
+def _remove_staged_file(path: str | Path) -> None:
+    """Remove a staged temp file, best effort.
+
+    A missing file is silent. Any other ``OSError`` (on Windows, a scanner or
+    indexer holding the file) is logged and the file left, so a cleanup never
+    replaces the answer or sync status its caller already reached, or a cancel
+    in flight.
+    """
+    try:
+        Path(path).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("Could not remove staged knowledge file %s: %s", path, exc)
+
+
 def _set_sync_status(store, source_id: str, status: str) -> None:
     """Stamp a source's ``sync_status``, in one off-loop take.
 
@@ -59,9 +137,26 @@ def _set_sync_status(store, source_id: str, status: str) -> None:
     and to stay correct if that ever changes. What one take buys is that the
     statements of ONE logical write cannot interleave with another caller's.
     ``store.db`` is thread-local, so the worker gets its own connection.
+
+    A ``'synced'`` is not stamped over a row that reads ``'paused'``: a sync
+    that finishes is not the person's Resume, so a pause clicked while it ran
+    keeps the row reading paused.
     """
-    store.db.execute("UPDATE sources SET sync_status = ? WHERE id = ?", (status, source_id))
-    store.db.commit()
+    if status == "synced":
+        store.db.execute(
+            "UPDATE sources SET sync_status = ? WHERE id = ? AND sync_status IS NOT 'paused'",
+            (status, source_id),
+        )
+        store.db.commit()
+        return
+    if status != "syncing":
+        store.db.execute("UPDATE sources SET sync_status = ? WHERE id = ?", (status, source_id))
+        store.db.commit()
+        return
+    with _LIVE_SYNC_CLAIMS_LOCK:
+        _LIVE_SYNC_CLAIMS.add(source_id)
+        store.db.execute("UPDATE sources SET sync_status = ? WHERE id = ?", (status, source_id))
+        store.db.commit()
 
 
 def _finalize_sync_status_write(
@@ -110,7 +205,9 @@ async def _finalize_sync_status(
         logger.exception("Could not finalize sync_status=%r for source %s", status, source_id)
 
 
-async def _write_status_cancel_safe(store, source_id: str, status: str) -> None:  # type: ignore[no-untyped-def]
+async def _write_status_cancel_safe(  # type: ignore[no-untyped-def]
+    store, source_id: str, status: str, reason: str | None = None
+) -> None:
     """Write *status* so that a cancel cannot strand the row at 'syncing'.
 
     An exception raised INSIDE an ``except`` arm is not caught by its sibling
@@ -120,8 +217,20 @@ async def _write_status_cancel_safe(store, source_id: str, status: str) -> None:
     first; whatever it landed, the CAS finalize then moves only a row still
     'syncing' -- a landed write leaves it nothing to do -- and the cancel is
     re-raised.
+
+    *reason* lands as the row's ``PENDING_REASON_PROP`` in the same take as the
+    status, and ``None`` removes it, so the Sources list never explains this
+    wait with an earlier deferral's reason.
     """
-    write = asyncio.ensure_future(asyncio.to_thread(_set_sync_status, store, source_id, status))
+    write = asyncio.ensure_future(
+        asyncio.to_thread(
+            store.merge_source_properties,
+            source_id,
+            set_keys={PENDING_REASON_PROP: reason} if reason else None,
+            remove_keys=() if reason else (PENDING_REASON_PROP,),
+            sync_status=status,
+        )
+    )
     try:
         await asyncio.shield(write)
     except asyncio.CancelledError:
@@ -141,14 +250,51 @@ def _claim_sync(store, source_id: str) -> bool:
 
     Claimed by the background task rather than the handler, so a client
     disconnect cannot commit 'syncing' and then fail to schedule the work that
-    clears it.
+    clears it. The id joins ``_LIVE_SYNC_CLAIMS`` under the same lock as the
+    UPDATE, so the start-up sweep never resets a claim this process holds.
     """
-    cur = store.db.execute(
-        "UPDATE sources SET sync_status = 'syncing' " "WHERE id = ? AND sync_status <> 'syncing'",
-        (source_id,),
-    )
-    store.db.commit()
-    return cur.rowcount > 0
+    with _LIVE_SYNC_CLAIMS_LOCK:
+        added = source_id not in _LIVE_SYNC_CLAIMS
+        _LIVE_SYNC_CLAIMS.add(source_id)
+        won = False
+        try:
+            cur = store.db.execute(
+                "UPDATE sources SET sync_status = 'syncing' "
+                "WHERE id = ? AND sync_status <> 'syncing'",
+                (source_id,),
+            )
+            store.db.commit()
+            won = cur.rowcount > 0
+        finally:
+            # A claim this call lost is someone else's: a sibling of this
+            # process already named the id, or a dead gateway's, which the
+            # sweep must still see.
+            if not won and added:
+                _LIVE_SYNC_CLAIMS.discard(source_id)
+    return won
+
+
+def _reclaim_interrupted_syncs(store) -> int:  # type: ignore[no-untyped-def]
+    """Move the sources a previous gateway left 'syncing' to 'error'; return how many.
+
+    A claim (``_claim_sync``) is settled by the task that took it on every way
+    out, a cancel included, but a gateway that is killed settles nothing, and the
+    claim then answers every later sync of the source 409. 'error' is where a
+    cancelled sync lands, and a sync from it is allowed again. A row this process
+    moved into 'syncing' is named in ``_LIVE_SYNC_CLAIMS`` and left alone, so no
+    claim timestamp is needed and the sweep can run after the app serves requests.
+    """
+    with _LIVE_SYNC_CLAIMS_LOCK:
+        live = tuple(_LIVE_SYNC_CLAIMS)
+        # shortcut: one bound parameter per claim since boot, a handful when the
+        # sweep runs just after start-up; bind a temp table if it ever runs later.
+        spared = f" AND id NOT IN ({', '.join('?' for _ in live)})" if live else ""
+        cur = store.db.execute(
+            f"UPDATE sources SET sync_status = 'error' WHERE sync_status = 'syncing'{spared}",
+            live,
+        )
+        store.db.commit()
+    return cur.rowcount
 
 
 def _add_source_unique(store, **kwargs) -> tuple[str, bool]:
@@ -170,8 +316,10 @@ def _add_source_unique(store, **kwargs) -> tuple[str, bool]:
 
 
 def _is_syncable(source) -> bool:  # type: ignore[no-untyped-def]
-    """False for the aggregate Auto-added source, whose uri is a control uri."""
-    return source["uri"] != AGENT_SOURCE_URI
+    """False for a row with nothing to re-read: the Auto-added source (a control
+    uri) and an uploaded document (``upload://`` names it; the staged copy is gone)."""
+    uri = source["uri"] or ""
+    return uri != AGENT_SOURCE_URI and not uri.startswith("upload://")
 
 
 async def _claim_sync_for_task(  # type: ignore[no-untyped-def]
@@ -262,7 +410,7 @@ async def _ingest_local_file_task(  # type: ignore[no-untyped-def]
             logger.warning("Sensitive path detected at ingest time: %s", path)
             await asyncio.to_thread(_set_sync_status, store, source_id, "error")
             return
-        await pipeline.ingest_file(path, source_id=source_id)
+        await pipeline.ingest_file(path, source_id=source_id, keep_edited_group=True)
         await asyncio.to_thread(_set_sync_status, store, source_id, "synced")
     except ImportChunkBudgetError as exc:
         # A budget deferral is transient, so it must not land in 'error': sync_all
@@ -272,7 +420,7 @@ async def _ingest_local_file_task(  # type: ignore[no-untyped-def]
         # keeps 'pending' off an upload, whose only copy is the unlinked temp file.
         # SyncScheduler.sync_source treats this exception the same way.
         logger.warning("Ingestion deferred by import budget for %s: %s", path, exc)
-        await _write_status_cancel_safe(store, source_id, "pending")
+        await _write_status_cancel_safe(store, source_id, "pending", PENDING_REASON_IMPORT_BUDGET)
     except BaseException as exc:
         # CancelledError is a BaseException in 3.8+, so an ``except Exception``
         # arm lets a shutdown cancel skip finalization and strand the row at
@@ -285,7 +433,7 @@ async def _ingest_local_file_task(  # type: ignore[no-untyped-def]
         is_cancel = isinstance(exc, asyncio.CancelledError)
         if is_cancel:
             logger.debug("Background ingestion cancelled for %s", path)
-        else:
+        elif not isinstance(exc, FileTooLargeError):  # the pipeline already warned
             logger.exception("Background ingestion failed for %s", path)
         await _finalize_sync_status(store, source_id, "error")
         if is_cancel:
@@ -307,9 +455,10 @@ async def _hand_off_under_gate(  # type: ignore[no-untyped-def]
     task once it holds its own gate. The caller enters the gate BEFORE this
     call so its own lookup is covered too, and the gate's per-task re-entrancy
     makes that outer hold the one that counts. The task is created in a
-    hand-off context: it takes a real hold of its own, admitted past any
-    maintenance window that began waiting while this hold is open, so the
-    wait below cannot deadlock against that window (``handoff_gate_context``).
+    hand-off context: it takes a real hold of its own, admitted past a
+    maintenance window that is still waiting for this or another open hold, so
+    the wait below cannot deadlock against that window (``handoff_gate_context``).
+    A task that takes its hold after every hold is gone waits for the window.
     """
     settled: asyncio.Event = asyncio.Event()
     async with pipeline.ingestion_in_flight():
@@ -325,7 +474,7 @@ async def _hand_off_under_gate(  # type: ignore[no-untyped-def]
 
 async def sync_source(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/sync -- trigger sync for a source."""
-    owner_denied = await _require_knowledge_owner(request, "knowledge.source.sync")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.sync")
     if owner_denied is not None:
         return owner_denied
     pipeline = _pipeline(request)
@@ -362,7 +511,10 @@ async def _sync_source_body(request: web.Request) -> web.Response:
     # The aggregate Auto-added source has nothing to fetch: its documents arrive
     # only when the agent submits text through knowledge_add_document. 'agent://'
     # is a control uri, so the URL-fetch fallback below could only fail and leave
-    # the row in a sticky 'error'. Refuse, and leave the status as it is.
+    # the row in a sticky 'error'. An uploaded document's 'upload://' uri is a
+    # label too: its staged copy is removed when the upload ends, so the
+    # local_file branch below could only fail the same way. Refuse, and leave
+    # the status as it is.
     if not _is_syncable(source):
         return web.json_response(
             {
@@ -400,7 +552,7 @@ async def _sync_source_body(request: web.Request) -> web.Response:
         _sel_log("source.sync.local_file", source_id=source_id)
         return web.json_response({"synced": False, "status": "syncing", "source_id": source_id})
 
-    # Agent-assisted sync: fetch in background, no chat session needed
+    # A web-page source: the gateway fetches it in the background (url_fetch).
     uri = source["uri"] or ""
     props = (
         json.loads(source["properties"] or "{}")
@@ -415,27 +567,25 @@ async def _sync_source_body(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "sync already in progress", "source_id": source_id}, status=409
         )
+    # Refused here so the row keeps its status; the task checks again at
+    # fetch time, against the list as it is then.
+    try:
+        allowed_hosts = await asyncio.to_thread(_doc_ingest_hosts)
+    except DocIngestHostsUnavailable:
+        return _hosts_unavailable_response()
+    refusal = url_fetch_refusal(url, allowed_hosts)
+    if refusal is not None:
+        _sel_log("source.sync_denied", source_id=source_id, reason=refusal[0], outcome="denied")
+        return _url_refusal_response(*refusal)
 
     pipeline = _pipeline(request)
     if not pipeline:
         return web.json_response({"error": "pipeline not configured"}, status=503)
-    pool = request.app.get("knowledge_fetch_pool")
-    if pool is None:
-        # Every production construction site sets knowledge_fetch_pool; a
-        # minimal/hand-built app missing it fails loudly rather than silently
-        # running URL sync through the extraction pool.
-        return web.json_response(
-            {
-                "error": "knowledge_fetch_pool is not configured on this application",
-                "code": "knowledge_fetch_pool_unavailable",
-            },
-            status=503,
-        )
     await _hand_off_under_gate(
         request,
         pipeline,
-        lambda settled: _background_agent_sync(
-            source_id, url, source["name"], store, pipeline, pool, claim_settled=settled
+        lambda settled: _background_url_sync(
+            source_id, url, source["name"], store, pipeline, claim_settled=settled
         ),
     )
     _sel_log("source.sync.agent", source_id=source_id, url=url)
@@ -521,53 +671,77 @@ async def _reconcile_artifact_source_task(  # type: ignore[no-untyped-def]
             raise
 
 
-async def _background_agent_sync(  # type: ignore[no-untyped-def]
+async def _background_url_sync(  # type: ignore[no-untyped-def]
     source_id: str,
     url: str,
     name: str,
     store,
     pipeline,
-    pool: LLMPool,
     *,
     claim_settled: asyncio.Event | None = None,
 ) -> None:
-    """Background task: fetch content via agent, then ingest.
+    """Background task: fetch a web-page source through the gateway, then ingest it.
 
     Claims 'syncing' first, for the reason ``_ingest_local_file_task`` documents:
     the claim is atomic and the task owns both ends of the row's lifecycle.
     *claim_settled* is set once the claim is decided (see that task).
+
+    The host list is read again here, at fetch time, so a host removed after the
+    request was accepted is not fetched; that refusal is audited like the one the
+    request path writes.
     """
     if not await _claim_sync_for_task(store, source_id, claim_settled):
         return
     try:
-        content = await fetch_url_content(url, pool)
-        redacted = _redact(content)
-        content = redacted if redacted is not None else content
-        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".md", prefix="agent_sync_")
+        allowed_hosts = await asyncio.to_thread(_doc_ingest_hosts)
         try:
-            tmp.write(content.encode())
-            tmp.close()
-            await pipeline.ingest_file(tmp.name, original_name=name, source_id=source_id)
+            page = await fetch_page(url, allowed_hosts=allowed_hosts)
+        except UrlFetchRefused as exc:
+            _sel_log("source.sync_denied", source_id=source_id, reason=exc.code, outcome="denied")
+            raise
+        # The page is outside text, so it is scrubbed of credential and
+        # exfiltration shapes before chunking, extraction and storage see it
+        # (ingest_file scrubs only an agent-added document itself). Staged as
+        # UTF-8 under the suffix of its content type, so the file reader parses
+        # HTML as HTML and plain text as text.
+        body = (redact(page.text) or "").encode("utf-8")
+        tempdir = await asyncio.to_thread(tempfile.gettempdir)
+        staged = Path(tempdir) / f"url_sync_{uuid.uuid4().hex}{page.suffix}"
+
+        def _write_tmp() -> None:
+            # O_EXCL refuses a path that already exists, link or not; 0o600
+            # keeps the page as private as NamedTemporaryFile made it.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(staged, flags, 0o600), "wb") as fh:
+                fh.write(body)
+
+        try:
+            # Drained, so a cancel mid-write cannot reach the unlink before
+            # the worker has created the file.
+            await drained_to_thread(_write_tmp)
+            await pipeline.ingest_file(
+                str(staged), original_name=name, source_id=source_id, keep_edited_group=True
+            )
         finally:
-            Path(tmp.name).unlink(missing_ok=True)
+            await asyncio.to_thread(_remove_staged_file, staged)
         await asyncio.to_thread(_set_sync_status, store, source_id, "synced")
-        logger.info("Agent sync complete: source=%s url=%s", source_id, url)
+        logger.info("URL sync complete: source=%s url=%s", source_id, url)
     except ImportChunkBudgetError as exc:
         # Transient, so not 'error': sync_all skips an errored source, which would
-        # quiesce this agent-url source permanently over a window that clears in a
+        # quiesce this web-page source permanently over a window that clears in a
         # minute. The URL is re-fetchable, so a retry has content to act on.
         logger.warning(
-            "Agent sync deferred by import budget: source=%s url=%s: %s", source_id, url, exc
+            "URL sync deferred by import budget: source=%s url=%s: %s", source_id, url, exc
         )
-        await _write_status_cancel_safe(store, source_id, "pending")
+        await _write_status_cancel_safe(store, source_id, "pending", PENDING_REASON_IMPORT_BUDGET)
     except BaseException as exc:
         # ``except BaseException`` for the reason _ingest_local_file_task
         # documents: a cancel must not strand the row at 'syncing'.
         is_cancel = isinstance(exc, asyncio.CancelledError)
         if is_cancel:
-            logger.debug("Agent sync cancelled: source=%s url=%s", source_id, url)
-        else:
-            logger.exception("Agent sync failed: source=%s url=%s", source_id, url)
+            logger.debug("URL sync cancelled: source=%s url=%s", source_id, url)
+        elif not isinstance(exc, FileTooLargeError):  # the pipeline already warned
+            logger.exception("URL sync failed: source=%s url=%s", source_id, url)
         await _finalize_sync_status(store, source_id, "error")
         if is_cancel:
             raise

@@ -19,6 +19,7 @@ import json
 import pytest
 
 import kiro_crew.mcp_shared as mcp_shared
+from kiro_crew.testing.wait import wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -48,6 +49,7 @@ class _LoopHarness:
         list_tools_fn=None,
         *,
         managed: bool = True,
+        server_name: str = "test-server",
     ):
         import os
         import sys
@@ -75,7 +77,7 @@ class _LoopHarness:
         self._os = os
         self._thread = threading.Thread(
             target=mcp_shared.run_mcp_stdio_loop,
-            args=("test-server", "0.0.0", list_tools_fn or (lambda: []), call_tool_fn),
+            args=(server_name, "0.0.0", list_tools_fn or (lambda: []), call_tool_fn),
             kwargs=loop_kwargs or {},
             daemon=True,
         )
@@ -106,17 +108,14 @@ class _LoopHarness:
         writer.join(timeout)
         assert not writer.is_alive(), "the loop stopped reading stdin"
 
-    def wait_for(self, predicate, timeout: float = 5.0) -> bool:
-        import time
-
-        # flake-ok: pre-existing bounded condition poll; the caller asserts what it returns at the deadline; moved verbatim
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if predicate():
-                return True
-            # flake-ok: the 50 ms interval of that bounded poll, which re-reads the state each pass; moved verbatim
-            time.sleep(0.05)
-        return predicate()
+    def wait_for(self, predicate, timeout: float | None = None) -> bool:
+        """Wait until ``predicate`` holds; raises by name, with the responses read so
+        far, when it never does. Returns ``True`` so an ``assert`` at the caller reads
+        as the barrier it is."""
+        wait_until(
+            predicate, timeout=timeout, describe=lambda: f"responses so far: {self.responses!r}"
+        )
+        return True
 
     def close(self) -> None:
         self._os.close(self._wfd)

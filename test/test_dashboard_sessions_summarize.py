@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +21,10 @@ from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK
 from kiro_crew.dashboard.handlers import api_sessions_summarize
 from kiro_crew.dashboard.handlers import sessions as sessions_handlers
 from kiro_crew.history import ConversationLog, HistoryLockTimeout, TranscriptBusy
+
+#: These tests start background helper turns, which are skipped while the host's
+#: memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 
 class _FakeBgSession:
@@ -170,7 +175,7 @@ class TestSessionsSummarizeHandler:
         sig = log.session_mtime("alpha")
         assert sig is not None
         log.set_cached_summary("alpha", "Private cached summary", sig)
-        log.update_metadata("alpha", {"memory_mode": "incognito"})
+        await asyncio.to_thread(log.update_metadata, "alpha", {"memory_mode": "incognito"})
         created: list = []
 
         async with TestClient(TestServer(_make_app(log, "unused", created))) as c:
@@ -227,6 +232,23 @@ class TestSessionsSummarizeHandler:
         )
 
     @pytest.mark.asyncio
+    async def test_the_call_is_stamped_as_a_session_summary(self, tmp_path, monkeypatch):
+        """The call's spend row reads ``bg:session_summary``, the Spend tab's
+        summaries kind, not the default stamp every unlabelled helper shares."""
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("alpha", "user", "help me tune the redis timeout")
+        state = _make_app(log, "unused", [])["state"]
+        seen: dict = {}
+
+        async def _reply(*_args, **kwargs):
+            seen.update(kwargs)
+            return "Tuning redis timeout"
+
+        monkeypatch.setattr(sessions_handlers, "run_bg_oneliner", _reply)
+        assert await sessions_handlers._summarize_one(state, "alpha") == "Tuning redis timeout"
+        assert seen["sel_source"] == "session_summary"
+
+    @pytest.mark.asyncio
     async def test_a_busy_publish_uses_the_busy_arm_and_fails_closed(self, tmp_path, monkeypatch):
         """Busy and Withheld use distinct arms but both fail closed."""
 
@@ -269,6 +291,36 @@ class TestSessionsSummarizeHandler:
             "Discarding summary for alpha: the transcript became restricted during "
             "summarisation" in caplog.text
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("recreate", [False, True], ids=["deleted", "deleted-then-recreated"])
+    async def test_delete_during_model_call_leaves_no_summary(
+        self, tmp_path, monkeypatch, recreate
+    ):
+        """A chat deleted while its summary is generated gets no sidecar back.
+
+        A plain delete also yields "" so the caller falls back to the title, and a
+        same-key chat started in that window gets no sidecar describing the deleted
+        one. Mutation: publish without re-reading the signature in the hold -- red
+        on the sidecar assertion in both cases."""
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("alpha", "user", "help me tune the redis timeout")
+        sig = log.session_mtime("alpha")
+        assert sig is not None
+        state = _make_app(log, "unused", [])["state"]
+
+        async def delete_then_reply(*_args, **_kwargs):
+            assert await asyncio.to_thread(log.delete_session, "alpha")
+            if recreate:
+                await asyncio.to_thread(log.append, "alpha", "user", "an unrelated new chat")
+                await asyncio.to_thread(move_transcript_past, log, "alpha", sig)
+            return "Tuning redis timeout"
+
+        monkeypatch.setattr(sessions_handlers, "run_bg_oneliner", delete_then_reply)
+        result = await sessions_handlers._summarize_one(state, "alpha")
+        assert not log._summary_cache_path("alpha").exists()
+        if not recreate:
+            assert result == ""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -355,3 +407,31 @@ class TestSessionsSummarizeHandler:
             resp = await c.post("/api/sessions/summarize", json={"keys": ["alpha"]})
             assert (await resp.json())["summaries"]["alpha"] == reply
         assert log.get_cached_summary("alpha") == reply
+
+
+class TestSessionsSummarizeTranscriptCheckOffLoop:
+    @pytest.mark.asyncio
+    async def test_transcript_existence_is_checked_off_the_event_loop(self, tmp_path, monkeypatch):
+        """``has_log`` stats the transcript (and a legacy path) for each of up to
+        eight keys, so a dashboard caller's check must run in a worker thread,
+        as the app-caller branch's ownership check already does. A present key
+        is still summarized and a missing one still skipped. Mutation: call
+        ``log.has_log(key)`` inline again -- red on the thread assertion."""
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("alpha", "user", "help me tune the redis timeout")
+        real_has_log = ConversationLog.has_log
+        checked_on: list[tuple[str, int]] = []
+
+        def _recording_has_log(self, key):
+            checked_on.append((key, threading.get_ident()))
+            return real_has_log(self, key)
+
+        monkeypatch.setattr(ConversationLog, "has_log", _recording_has_log)
+        loop_thread = threading.get_ident()
+        async with TestClient(TestServer(_make_app(log, "Tuning redis timeout", []))) as c:
+            resp = await c.post("/api/sessions/summarize", json={"keys": ["alpha", "ghost"]})
+            assert resp.status == 200
+            assert (await resp.json())["summaries"] == {"alpha": "Tuning redis timeout"}
+
+        assert [key for key, _ in checked_on] == ["alpha", "ghost"]
+        assert all(thread != loop_thread for _, thread in checked_on), checked_on

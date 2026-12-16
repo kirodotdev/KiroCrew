@@ -1,23 +1,13 @@
 """``CronStoreUnreadable`` must be TRANSLATED at every user-initiated mutation
 boundary, not propagate raw.
 
-``CronService._save`` refuses to persist after a failed ``_load`` and RAISES
-:exc:`CronStoreUnreadable` so a mutation cannot report success for a write that
-never happened. Raising is only half the contract: the boundaries a user
-actually drives -- the CLI, the dashboard REST API, the MCP tools, Slack -- have
-to turn that into an intelligible failure. Untranslated it surfaces as a CLI
-traceback and a generic dashboard 500, which tells the user nothing about the
-one thing that would fix it (move the unreadable file aside).
+The CLI, REST API, MCP tools and Slack must tell the user to move the unreadable
+file aside, not show a traceback or a generic 500. Tests drive a real
+``CronService`` over a genuinely unreadable ``crons.json``.
 
-Each positive test drives a REAL ``CronService`` over a genuinely unreadable
-``crons.json`` rather than injecting the exception, so it exercises the same
-``_load_failed`` path production does.
-
-The vacuous-pass trap this file exists to avoid: a test that adds a cron over a
-HEALTHY store passes identically with and without the translation. So every
-assertion here is about the shape of the FAILURE, and the two negative controls
-at the bottom prove a legitimate write is still silent and successful -- a guard
-that blocks a fresh install would be worse than the defect it closes.
+A test over a HEALTHY store passes with or without the translation, so every
+assertion is about the shape of the failure; the negative controls prove a
+legitimate write still succeeds silently.
 """
 
 from __future__ import annotations
@@ -35,9 +25,11 @@ from unittest.mock import Mock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from dashboard_owner_helpers import as_owner
 from source_corpus import candidate_sources, src_root
 
 from kiro_crew.cron import CronService, CronStoreBusy, CronStoreUnreadable
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.messaging.commands import cron_remove_all_reply
 
 # One xdist worker for the whole module: the two ratchets at the bottom derive from
@@ -59,7 +51,8 @@ _REMEDIATION = "Move the unreadable file aside"
 
 def _svc_with_unreadable_store(tmp_path: Path) -> CronService:
     """A service whose last load failed, with real records still on disk."""
-    (tmp_path / "crons.json").write_bytes(_UNREADABLE)
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_bytes(_UNREADABLE)
     svc = CronService(base_dir=tmp_path)
     assert svc._load_failed, "fixture precondition: the load must have failed"
     return svc
@@ -72,7 +65,7 @@ def _dashboard_client(svc: CronService) -> TestClient:
     app = web.Application()
     app["state"] = SimpleNamespace(crons=svc, push_refresh=lambda _k: None)
     app.router.add_post("/api/crons", api_crons_create)
-    return TestClient(TestServer(app))
+    return TestClient(TestServer(as_owner(app)))
 
 
 # ── Positive A: the dashboard REST boundary ──
@@ -97,7 +90,7 @@ async def test_dashboard_create_translates_unreadable_store(tmp_path: Path) -> N
         assert _REMEDIATION in body.get("error", ""), body
 
     # The refusal is the point: the pre-existing record is still on disk.
-    assert b'"j-keep"' in (tmp_path / "crons.json").read_bytes()
+    assert b'"j-keep"' in (tmp_path / _CRONS_FILE).read_bytes()
 
 
 @pytest.mark.asyncio
@@ -115,7 +108,7 @@ async def test_dashboard_create_refuses_unavailable_member_without_mutation(
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: config))
     svc = await CronService.create(base_dir=tmp_path)
     keep = await svc.add_job_async("keep", "existing task", every_secs=300)
-    before = (tmp_path / "crons.json").read_bytes()
+    before = (tmp_path / _CRONS_FILE).read_bytes()
     refresh = Mock()
     async with _dashboard_client(svc) as client:
         client.app["state"].push_refresh = refresh
@@ -133,7 +126,7 @@ async def test_dashboard_create_refuses_unavailable_member_without_mutation(
         )
         assert reason in body["error"]
     refresh.assert_not_called()
-    assert (tmp_path / "crons.json").read_bytes() == before
+    assert (tmp_path / _CRONS_FILE).read_bytes() == before
     reloaded = await CronService.create(base_dir=tmp_path)
     assert [job.id for job in reloaded.list_jobs()] == [keep.id]
 
@@ -183,7 +176,8 @@ def test_cli_cron_add_translates_unreadable_store(
 
     import kiro_crew.cli_commands as cc
 
-    (tmp_path / "crons.json").write_bytes(_UNREADABLE)
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_bytes(_UNREADABLE)
     monkeypatch.setattr(cc, "config_dir", lambda: tmp_path)
 
     args = argparse.Namespace(
@@ -205,7 +199,7 @@ def test_cli_cron_add_translates_unreadable_store(
     assert "cron store" in err.lower(), err
     assert _REMEDIATION in err, err
     assert "Traceback" not in err, err
-    assert b'"j-keep"' in (tmp_path / "crons.json").read_bytes()
+    assert b'"j-keep"' in (tmp_path / _CRONS_FILE).read_bytes()
 
 
 # ── Positive C: the MCP tool boundary ──
@@ -222,7 +216,8 @@ def test_mcp_cron_add_translates_unreadable_store(
     """
     import kiro_crew.mcp_cron as mc
 
-    (tmp_path / "crons.json").write_bytes(_UNREADABLE)
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_bytes(_UNREADABLE)
     monkeypatch.setattr("kiro_crew.mcp_cron.config_dir", lambda: tmp_path)
     monkeypatch.setenv("KIROCREW_SESSION_KEY", "dashboard:unreadable-probe")
 
@@ -232,7 +227,7 @@ def test_mcp_cron_add_translates_unreadable_store(
     assert "session" not in out.lower(), f"authz gate fired, test is vacuous: {out}"
     assert "cron store" in out.lower(), out
     assert _REMEDIATION in out, out
-    assert b'"j-keep"' in (tmp_path / "crons.json").read_bytes()
+    assert b'"j-keep"' in (tmp_path / _CRONS_FILE).read_bytes()
 
 
 # ── NEGATIVE CONTROL 2: a legitimate write must stay silent and successful ──
@@ -241,7 +236,7 @@ def test_mcp_cron_add_translates_unreadable_store(
 @pytest.mark.asyncio
 async def test_absent_store_still_creates_silently(tmp_path: Path) -> None:
     """NC2, first half: a fresh install has no crons.json at all."""
-    assert not (tmp_path / "crons.json").exists()
+    assert not (tmp_path / _CRONS_FILE).exists()
     svc = CronService(base_dir=tmp_path)
     assert not svc._load_failed
 
@@ -250,13 +245,14 @@ async def test_absent_store_still_creates_silently(tmp_path: Path) -> None:
         assert resp.status == 200, await resp.text()
         assert (await resp.json())["ok"] is True
 
-    assert b'"fresh"' in (tmp_path / "crons.json").read_bytes()
+    assert b'"fresh"' in (tmp_path / _CRONS_FILE).read_bytes()
 
 
 @pytest.mark.asyncio
 async def test_honestly_empty_store_still_creates_silently(tmp_path: Path) -> None:
     """NC2, second half: an EMPTY job list is not an unreadable one."""
-    (tmp_path / "crons.json").write_text(json.dumps({"version": 2, "jobs": []}), encoding="utf-8")
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_text(json.dumps({"version": 2, "jobs": []}), encoding="utf-8")
     svc = CronService(base_dir=tmp_path)
     assert not svc._load_failed
 
@@ -264,21 +260,15 @@ async def test_honestly_empty_store_still_creates_silently(tmp_path: Path) -> No
         resp = await client.post("/api/crons", json={"name": "empty", "message": "m", "every": 300})
         assert resp.status == 200, await resp.text()
 
-    assert b'"empty"' in (tmp_path / "crons.json").read_bytes()
+    assert b'"empty"' in (tmp_path / _CRONS_FILE).read_bytes()
 
 
 # ── The IN-MEMORY contract: a rejected mutation must leave no trace ──
 #
-# Refusing to write the FILE is only half of a refusal. Both add paths mutate
-# `self._jobs` before reaching `_save()`, so a job the caller was told was
-# rejected (a non-retryable 409) stayed in the in-memory list. `_tick_scan_locked`
-# documents an in-memory-snapshot fallback for a contended lock -- it skips
-# `_sync()` and returns `list(self._jobs)` -- so the due-scan could hand back a
-# job the API had just refused.
-#
-# The vacuous-pass trap specific to these tests: asserting only that the mutator
-# RAISES passes with and without the fix, because `_save()` already raised. Every
-# assertion below is therefore about `self._jobs`, not about the exception.
+# Both add paths mutate `self._jobs` before `_save()`, and `_tick_scan_locked`
+# falls back to `list(self._jobs)` on a contended lock, so a refused job left in
+# memory could still be scanned as due. `_save()` raises either way, so every
+# assertion below is about `self._jobs`, not about the exception.
 
 
 def test_a_rejected_add_leaves_no_job_in_memory(tmp_path: Path) -> None:
@@ -293,7 +283,7 @@ def test_a_rejected_add_leaves_no_job_in_memory(tmp_path: Path) -> None:
         f"write was refused, but the scheduler can still see {[j.name for j in svc._jobs]}"
     )
     # The refusal must still protect the file it could not read.
-    assert b'"j-keep"' in (tmp_path / "crons.json").read_bytes()
+    assert b'"j-keep"' in (tmp_path / _CRONS_FILE).read_bytes()
 
 
 def test_a_rejected_add_if_absent_leaves_no_job_in_memory(tmp_path: Path) -> None:
@@ -359,21 +349,15 @@ def test_a_healthy_store_still_appends_on_both_add_paths(tmp_path: Path) -> None
     )
 
     assert sorted(j.name for j in svc._jobs) == ["healthy-a", "healthy-b"]
-    on_disk = (tmp_path / "crons.json").read_bytes()
+    on_disk = (tmp_path / _CRONS_FILE).read_bytes()
     assert b'"healthy-a"' in on_disk and b'"healthy-b"' in on_disk
 
 
 # ── The refusal must UN-LATCH once the operator follows the remediation ──
 #
-# The message this refusal prints tells the operator to move the unreadable file
-# aside. `_sync` returned early on a missing path without reaching `_load`, which
-# is the only thing that clears the latch -- so on a long-lived gateway every
-# later write kept refusing until a restart, and the printed instruction did
-# nothing. A fresh CLI/MCP process was unaffected because it reconstructs.
-#
-# The vacuous-pass trap here: asserting a mutation RAISES on a corrupt store
-# passes with and without this fix, because `_save` already raised. Every
-# assertion below is about what happens AFTER the store changes on disk.
+# Only `_load` clears the latch, so `_sync` must reach it even when the path is
+# missing; otherwise a long-lived gateway refuses every write until a restart.
+# Every assertion is about what happens AFTER the store changes on disk.
 
 
 def test_removing_the_unreadable_store_unlatches_the_refusal(tmp_path: Path) -> None:
@@ -383,13 +367,13 @@ def test_removing_the_unreadable_store_unlatches_the_refusal(tmp_path: Path) -> 
         svc.add_job(name="refused", message="m", every_secs=3600)
 
     # Exactly what the message instructs, on the same live service object.
-    (tmp_path / "crons.json").unlink()
+    (tmp_path / _CRONS_FILE).unlink()
 
     job = svc.add_job(name="after-remediation", message="m", every_secs=3600)
     assert job.name == "after-remediation"
     assert not svc._load_failed, "the latch must clear once the store is gone"
     assert [j.name for j in svc._jobs] == ["after-remediation"]
-    assert b'"after-remediation"' in (tmp_path / "crons.json").read_bytes()
+    assert b'"after-remediation"' in (tmp_path / _CRONS_FILE).read_bytes()
 
 
 def test_a_still_present_corrupt_store_keeps_refusing(tmp_path: Path) -> None:
@@ -404,22 +388,22 @@ def test_a_still_present_corrupt_store_keeps_refusing(tmp_path: Path) -> None:
         assert svc._load_failed, "the latch must stay set while the file is unreadable"
 
     # The records it could not read are still on disk, unharmed.
-    assert b'"j-keep"' in (tmp_path / "crons.json").read_bytes()
+    assert b'"j-keep"' in (tmp_path / _CRONS_FILE).read_bytes()
 
 
 def test_a_repaired_store_heals_on_the_next_sync(tmp_path: Path) -> None:
-    """The digest path already self-heals, which is why it was left untouched.
+    """A store repaired in place clears the latch through the digest path.
 
     Both `_load` failure paths reset the fingerprint, so the next `_sync` over a
-    file that is still PRESENT cannot match the cleared digest, reloads, and
-    re-evaluates the latch. Only the missing-path early return skipped that.
+    file still present reloads and re-evaluates the latch.
     """
     svc = _svc_with_unreadable_store(tmp_path)
     with pytest.raises(CronStoreUnreadable):
         svc.add_job(name="refused", message="m", every_secs=3600)
 
     # Repaired in place rather than removed -- the digest branch, not the fix's.
-    (tmp_path / "crons.json").write_text(json.dumps({"version": 2, "jobs": []}), encoding="utf-8")
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_text(json.dumps({"version": 2, "jobs": []}), encoding="utf-8")
 
     svc.add_job(name="after-repair", message="m", every_secs=3600)
     assert not svc._load_failed
@@ -427,20 +411,13 @@ def test_a_repaired_store_heals_on_the_next_sync(tmp_path: Path) -> None:
 
 # ── `_sync`'s OWN read branch must latch too, not just `_load`'s parse paths ──
 #
-# `_load` latches on both of its failure paths, but `_sync` reads the file itself
-# first -- to decide whether a reload is even needed -- and its `except OSError`
-# returned bare. So a store that becomes unreadable AT THE OS LEVEL after a
-# successful load (EIO, EACCES, a botched restore) never reaches `_load` at all:
-# `_sync` swallows the read error, `_load_failed` stays clear from the earlier
-# good load, and `_save` -- whose guard is the only thing standing between stale
-# memory and the file -- writes straight over it.
+# `_sync` reads the file itself before deciding to reload, so an OS-level read
+# error (EIO, EACCES) after a good load never reaches `_load`. Unless `_sync`
+# latches too, `_save` writes stale memory straight over the file.
 #
-# Injected at the FILESYSTEM boundary rather than with a genuinely unreadable
-# file, which is the one place this file departs from its own "real store" rule,
-# for a reason: a real EACCES needs a non-root uid and goes vacuous under root,
-# and putting a directory at the path makes the RENAME fail too, masking the very
-# clobber T1 has to observe. `CronStoreUnreadable` itself is never injected -- the
-# real `_sync` -> latch -> `_save` chain runs.
+# The error is injected at the filesystem boundary: a real EACCES is vacuous
+# under root, and a directory at the path also fails the rename, masking the
+# clobber T1 must observe. The real `_sync` -> latch -> `_save` chain still runs.
 
 
 def _loadable_store(tmp_path: Path, name: str) -> str:
@@ -453,7 +430,7 @@ def _loadable_store(tmp_path: Path, name: str) -> str:
     scratch = tmp_path / f"_mk_{name}"
     maker = CronService(base_dir=scratch)
     maker.add_job(name=name, message="m", every_secs=3600)
-    return (scratch / "crons.json").read_text(encoding="utf-8")
+    return (scratch / _CRONS_FILE).read_text(encoding="utf-8")
 
 
 @contextlib.contextmanager
@@ -481,7 +458,8 @@ def test_a_read_failure_latches_so_a_newer_store_is_not_clobbered(tmp_path: Path
     worlds. The assertion carrying the coverage is the FILE -- the externally
     written record has to still be there afterwards.
     """
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     store.write_text(_loadable_store(tmp_path, "old"), encoding="utf-8")
     svc = CronService(base_dir=tmp_path)
     assert not svc._load_failed, "precondition: a healthy store must load cleanly"
@@ -504,14 +482,12 @@ def test_a_read_failure_latches_so_a_newer_store_is_not_clobbered(tmp_path: Path
 def test_a_transient_read_failure_does_not_brick_an_unchanged_store(tmp_path: Path) -> None:
     """POSITIVE 2 (the fingerprint reset): the latch must not outlive the fault.
 
-    Separate assertion from the latch, and it is the one the fingerprint reset
-    carries on its own. The content on disk NEVER changes here, so a latch set
-    without clearing the digest leaves the next `_sync` matching its tracked
-    fingerprint, skipping the reload that is the only thing that clears the
-    latch -- and a perfectly healthy store refuses every write until the process
-    restarts. Clearing the digest is what forces that reload.
+    The bytes on disk never change, so unless the latch also clears the digest the
+    next `_sync` matches its fingerprint, skips the reload that clears the latch,
+    and a healthy store refuses every write until a restart.
     """
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     tracked = _loadable_store(tmp_path, "old")
     store.write_text(tracked, encoding="utf-8")
     svc = CronService(base_dir=tmp_path)
@@ -530,19 +506,33 @@ def test_a_transient_read_failure_does_not_brick_an_unchanged_store(tmp_path: Pa
     assert b'"after-outage"' in store.read_bytes()
 
 
+def test_a_kept_record_does_not_come_back_once_the_unreadable_store_is_moved_aside(
+    tmp_path: Path,
+) -> None:
+    """The kept records came from the store the operator moved aside, like the jobs."""
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
+    document = json.loads(_loadable_store(tmp_path, "old"))
+    document["jobs"].append({"id": "kept", "message": "m", "schedule": {"kind": "every"}})
+    store.write_text(json.dumps(document), encoding="utf-8")
+    svc = CronService(base_dir=tmp_path)
+    assert [j.name for j in svc._jobs] == ["old"], "precondition: the record must LOAD"
+
+    with _read_failures_on(store):
+        with pytest.raises(CronStoreUnreadable):
+            svc.add_job(name="during-outage", message="m", every_secs=3600)
+    store.unlink()
+
+    svc.add_job(name="fresh", message="m", every_secs=3600)
+    assert [rec.get("name") for rec in json.loads(store.read_bytes())["jobs"]] == ["fresh"]
+
+
 # ── The TEARDOWN contract: an empty owned set is not an authoritative one ──
 #
-# `_load` degrades an unreadable store to an empty job list, so "which jobs does
-# this app own?" answers zero for a reason that has nothing to do with ownership.
-# App uninstall reads that zero as authoritative and deletes the app, while the
-# app's still-ENABLED jobs sit on disk and resume the moment the store parses
-# again -- now owned by an app that does not exist.
-#
-# The vacuous-pass trap specific to these tests: asserting `_jobs == []` over an
-# unreadable store passes with AND without the fix, because the empty list is
-# present in both worlds. The defect is that the empty list is TRUSTED. So every
-# assertion below is about the TEARDOWN OUTCOME -- the removal refuses, and the
-# boundary propagates that refusal instead of reporting a successful zero.
+# `_load` degrades an unreadable store to an empty list, so uninstall would read
+# "this app owns zero jobs", delete the app, and leave its ENABLED jobs on disk to
+# resume once the store parses. `_jobs == []` holds either way, so every assertion
+# is about the teardown outcome: the removal refuses and the boundary propagates it.
 
 # An unreadable store whose surviving record is APP-OWNED and ENABLED. That is
 # what makes the refusal load-bearing: a teardown that trusts the empty set
@@ -555,7 +545,8 @@ _UNREADABLE_APP_OWNED = (
 
 def _svc_with_unreadable_app_owned_store(tmp_path: Path) -> CronService:
     """A service whose last load failed over a store holding an app-owned job."""
-    (tmp_path / "crons.json").write_bytes(_UNREADABLE_APP_OWNED)
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_bytes(_UNREADABLE_APP_OWNED)
     svc = CronService(base_dir=tmp_path)
     assert svc._load_failed, "fixture precondition: the load must have failed"
     assert svc._jobs == [], "fixture precondition: the degraded load yields an empty set"
@@ -564,19 +555,17 @@ def _svc_with_unreadable_app_owned_store(tmp_path: Path) -> CronService:
 
 @pytest.mark.asyncio
 async def test_owner_teardown_refuses_over_an_unreadable_store(tmp_path: Path) -> None:
-    """The selection itself must refuse -- returning [] is the defect.
+    """The selection itself must refuse; returning [] would mean "owned nothing".
 
-    `_remove_jobs_by_owner_locked` selects AFTER an in-lock reload. Over an
-    unreadable store that reload yields nothing, so the removal has nothing to
-    mutate, never reaches `_save()` (the only raiser on this path) and returns an
-    empty list indistinguishable from "this app owned nothing".
+    Over an unreadable store the in-lock reload yields nothing, so the removal never
+    reaches `_save()`, the only raiser on this path.
     """
     svc = _svc_with_unreadable_app_owned_store(tmp_path)
     with pytest.raises(CronStoreUnreadable) as exc:
         await svc.remove_jobs_by_owner("app:demo")
     assert _REMEDIATION in str(exc.value)
     # The job the caller was NOT told about is still on disk, unharmed.
-    assert b'"j-app"' in (tmp_path / "crons.json").read_bytes()
+    assert b'"j-app"' in (tmp_path / _CRONS_FILE).read_bytes()
 
 
 @pytest.mark.asyncio
@@ -585,11 +574,9 @@ async def test_app_deregister_propagates_unreadable_rather_than_reporting_zero(
 ) -> None:
     """The boundary must not mask the refusal as a successful zero.
 
-    `deregister_app_crons_from_service` re-raises `CronStoreBusy` for exactly this
-    reason -- its docstring says a contended cleanup must be REPORTED rather than
-    "masked as a successful 0 while owned jobs stay enabled". `CronStoreUnreadable`
-    is a sibling of `CronStoreBusy`, not a subclass, so without its own arm it
-    falls to the generic handler and returns 0.
+    `CronStoreUnreadable` is a sibling of `CronStoreBusy`, not a subclass, so
+    `deregister_app_crons_from_service` needs its own arm or the generic handler
+    returns 0.
     """
     from kiro_crew.apps.bridges import deregister_app_crons_from_service
 
@@ -609,7 +596,7 @@ async def test_absent_store_still_tears_down_cleanly(tmp_path: Path) -> None:
     """
     from kiro_crew.apps.bridges import deregister_app_crons_from_service
 
-    assert not (tmp_path / "crons.json").exists()
+    assert not (tmp_path / _CRONS_FILE).exists()
     svc = CronService(base_dir=tmp_path)
     assert not svc._load_failed
     assert await deregister_app_crons_from_service("demo", svc) == 0
@@ -621,7 +608,8 @@ async def test_honestly_empty_store_still_tears_down_cleanly(tmp_path: Path) -> 
     """NC, second half: an EMPTY job list is not an unreadable one."""
     from kiro_crew.apps.bridges import deregister_app_crons_from_service
 
-    (tmp_path / "crons.json").write_text(json.dumps({"version": 2, "jobs": []}), encoding="utf-8")
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_text(json.dumps({"version": 2, "jobs": []}), encoding="utf-8")
     svc = CronService(base_dir=tmp_path)
     assert not svc._load_failed
     assert await deregister_app_crons_from_service("demo", svc) == 0
@@ -630,15 +618,10 @@ async def test_honestly_empty_store_still_tears_down_cleanly(tmp_path: Path) -> 
 
 # ── The DISABLE path: report the refusal, never crash and never claim success ──
 #
-# `hooks_integration`'s disable hook catches `CronStoreBusy` and records a
-# "failed" cleanup note, because its own comment requires it to "REPORT it
-# (rather than crash the disable or claim a false success)". `CronStoreUnreadable`
-# is a sibling class, so it escaped that arm entirely and would crash the disable
-# -- the exact outcome the comment forbids.
-#
-# The vacuous-pass trap here: asserting the hook "does not report success" passes
-# under the defect too, because a crash also fails to report success. So the
-# assertion is on the REPORTED NOTE, and on the hook returning at all.
+# `hooks_integration`'s disable hook must record a "failed" cleanup note for
+# `CronStoreUnreadable` as it does for its sibling `CronStoreBusy`. A crash also
+# fails to report success, so the assertion is on the reported note and on the
+# hook returning at all.
 
 
 _CRON_APP_INFO = {"manifest": {"permissions": {"cron": True}}}
@@ -679,7 +662,8 @@ async def test_disable_over_a_healthy_store_still_reports_no_failure(
     """
     from kiro_crew.apps import hooks_integration as hi
 
-    (tmp_path / "crons.json").write_text(json.dumps({"version": 2, "jobs": []}), encoding="utf-8")
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_text(json.dumps({"version": 2, "jobs": []}), encoding="utf-8")
     svc = CronService(base_dir=tmp_path)
     assert not svc._load_failed
     monkeypatch.setattr(hi, "_lifecycle_dispatcher", _dispatcher_stub(svc))
@@ -689,28 +673,19 @@ async def test_disable_over_a_healthy_store_still_reports_no_failure(
 
 # ── An unpersisted REMOVAL must stay queued, or the one-shot fires twice ──
 #
-# Two handlers swallow `CronStoreUnreadable` around a removal that has already
-# been applied to the in-memory list. Neither leaves the intent anywhere:
+# The deferred drain claims `_pending_removals` with an atomic swap before the
+# save it might lose, and the run-result merge removes a `delete_after_run` job
+# in memory. Both must requeue on `CronStoreUnreadable`, or the next healthy
+# `_sync` reloads the job and a completed one-shot runs and notifies again.
 #
-#   * the deferred drain CLAIMS `_pending_removals` with an atomic swap BEFORE
-#     the save it might lose, so its own comment ("the deferred delete simply
-#     stays pending until the store is readable again") is not what the code
-#     does -- the set is already empty by then;
-#   * the run-result merge removes a `delete_after_run` job and returns without
-#     queueing it anywhere at all.
-#
-# Either way the next healthy `_sync` reloads the job from the file that still
-# holds it, and a completed one-shot RUNS AND NOTIFIES AGAIN.
-#
-# The vacuous-pass trap: asserting the drain returned `[]`, or that the store
-# still holds the job, passes with AND without the fix -- nothing was persisted
-# in either world. The assertions that carry the coverage are that the intent
-# SURVIVES, and that the delete then actually lands once the store is readable.
+# Nothing is persisted either way, so the assertions are that the intent survives
+# and that the delete lands once the store is readable.
 
 
 def test_a_failed_drain_requeues_so_the_one_shot_is_not_redelivered(tmp_path: Path) -> None:
     """POSITIVE 1: an unpersisted deferred removal must be retried, not dropped."""
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     svc = CronService(base_dir=tmp_path)
     job = svc.add_job(name="one-shot", message="m", every_secs=3600, delete_after_run=True)
     assert b'"one-shot"' in store.read_bytes(), "precondition: the job is on disk"
@@ -734,7 +709,8 @@ def test_a_failed_drain_requeues_so_the_one_shot_is_not_redelivered(tmp_path: Pa
 
 def test_a_failed_result_merge_requeues_the_consumed_one_shot(tmp_path: Path) -> None:
     """POSITIVE 2: the run-result merge must not drop the consume either."""
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     svc = CronService(base_dir=tmp_path)
     job = svc.add_job(name="ran-once", message="m", every_secs=3600, delete_after_run=True)
     job.last_status = "ok"
@@ -751,19 +727,15 @@ def test_a_failed_result_merge_requeues_the_consumed_one_shot(tmp_path: Path) ->
 
 # ── The missing-store remedy must not write back a stale snapshot ──
 #
-# `_load`'s own missing-file branch empties `_jobs`; `_sync`'s does not, it only
-# clears the refusal latch. So a snapshot taken before the store became
-# unreadable survives the remediation and is what the next `_save()` writes --
-# resurrecting whatever another writer had removed in the meantime.
-#
-# The vacuous-pass trap: asserting the latch cleared, or that the new job saved,
-# passes either way. The assertion that carries the coverage is the ABSENCE of
-# the externally-removed job from the file afterwards.
+# `_sync`'s missing-file branch clears the latch; a snapshot from before the store
+# became unreadable must not survive it, or the next `_save()` resurrects jobs
+# another writer removed. The assertion is the removed job's absence from the file.
 
 
 def test_the_missing_store_remedy_does_not_resurrect_a_removed_job(tmp_path: Path) -> None:
     """POSITIVE 3: clearing the latch must not license a stale write."""
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     store.write_text(_loadable_store(tmp_path, "removed-elsewhere"), encoding="utf-8")
     svc = CronService(base_dir=tmp_path)
     assert [j.name for j in svc._jobs] == ["removed-elsewhere"], "precondition: it must LOAD"
@@ -789,25 +761,19 @@ def test_the_missing_store_remedy_does_not_resurrect_a_removed_job(tmp_path: Pat
 
 # ── A consumed one-shot must not re-run when the store was corrupt at merge ──
 #
-# The result merge derives ONE flag from presence (`job.id in by_id`) and used it
-# for two questions with opposite needs: "did I actually remove a present job?"
-# (the audit, which must stay presence-keyed) and "is a delete OWED?" (the
-# deferred queue, which must fire even when the read failed). A corrupt store
-# makes `_load` empty `_jobs` WITHOUT raising, so presence is exactly what is
-# destroyed -- the queue never fired and the next healthy sync restored the
-# one-shot from disk and ran it a SECOND time.
-#
-# The vacuous-pass trap: asserting the merge logs a warning passes under the
-# defect and the fix alike, because the defect path logs too and then silently
-# drops the consumption. The assertion carrying the coverage is the HARM -- once
-# the store is readable again the one-shot must be GONE, not merely mentioned.
+# The result merge answers two questions: "did I remove a present job?" (the
+# audit, keyed on presence) and "is a delete owed?" (the queue, which must fire
+# even when the read failed). A corrupt store empties `_jobs` without raising, so
+# the queue must not be keyed on presence. A logged warning is not enough: once
+# the store is readable again the one-shot must be gone.
 
 
 def test_a_corrupt_store_at_result_merge_does_not_let_the_one_shot_rerun(
     tmp_path: Path,
 ) -> None:
     """POSITIVE: the consume survives a corrupt-store merge and then lands."""
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     svc = CronService(base_dir=tmp_path)
     job = svc.add_job(name="one-shot", message="m", every_secs=3600, delete_after_run=True)
     healthy = store.read_bytes()
@@ -840,11 +806,11 @@ def test_a_corrupt_store_at_result_merge_does_not_let_the_one_shot_rerun(
 def test_a_corrupt_store_at_result_merge_files_no_audit_record(tmp_path: Path) -> None:
     """NEGATIVE: queueing the retry must not also claim a removal happened.
 
-    The audit stays keyed on PRESENCE. Nothing was removed from a store that
-    could not be read, so filing a removal record here would describe a delete
-    that never happened -- the honesty the presence check exists to protect.
+    The audit stays keyed on presence: nothing was removed from a store that could
+    not be read.
     """
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     svc = CronService(base_dir=tmp_path)
     job = svc.add_job(name="one-shot", message="m", every_secs=3600, delete_after_run=True)
     healthy = store.read_bytes()
@@ -860,26 +826,18 @@ def test_a_corrupt_store_at_result_merge_files_no_audit_record(tmp_path: Path) -
 
 # ── A refused mutation must not have already altered live scheduler state ──
 #
-# `_save`'s refusal is the LAST thing on a user-facing write path: the locked core
-# takes the lock, syncs, mutates `self._jobs`, and only then reaches the disk
-# boundary that raises. The caller sees a failure while the cached job carries the
-# mutation -- and the timer reads that cache, so a "failed" resume can still fire.
-#
-# Reachability: it needs a read failure that RETAINS `_jobs`. `_load`'s parse
-# failures empty the list, so the loop finds nothing and never mutates; only
-# `_sync`'s own EIO branch latches with the jobs still in memory. That is the
-# shape driven below.
-#
-# The vacuous-pass trap: asserting the call RAISES passes with and without the
-# fix, because the pre-fix path raises too -- just later. The assertion carrying
-# the coverage is the CACHED STATE afterwards.
+# The refusal must come before `self._jobs` is mutated: the timer reads that
+# cache, so a "failed" resume could still fire. Only `_sync`'s EIO branch latches
+# with the jobs still in memory (parse failures empty the list), so that is the
+# shape driven below. Both orders raise, so the assertion is the cached state.
 
 
 def test_a_read_failure_refuses_resume_without_enabling_the_cached_job(
     tmp_path: Path,
 ) -> None:
     """POSITIVE: a refused resume must leave the in-memory job still paused."""
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     svc = CronService(base_dir=tmp_path)
     job = svc.add_job(name="paused-job", message="m", every_secs=3600)
     svc.enable_job(job.id, enabled=False)
@@ -898,11 +856,11 @@ def test_a_read_failure_refuses_resume_without_enabling_the_cached_job(
 def test_a_read_failure_refuses_an_ack_without_consuming_it(tmp_path: Path) -> None:
     """POSITIVE: the same contract on a second user-facing mutator.
 
-    One test cannot cover seven call sites, but acking is the one whose mutation
-    is not observable from `enabled` -- so it catches a fix applied only to the
-    resume path GPT happened to name.
+    Acking's mutation is not observable from `enabled`, so this catches a fix
+    applied only to the resume path.
     """
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     svc = CronService(base_dir=tmp_path)
     job = svc.add_job(name="ackable", message="m", every_secs=3600)
     assert svc._jobs[0].acked_items == [], "precondition: nothing acked yet"
@@ -915,30 +873,19 @@ def test_a_read_failure_refuses_an_ack_without_consuming_it(tmp_path: Path) -> N
 
 # ── A queued one-shot removal must survive a store that will not PARSE ──
 #
-# The requeue arm added above guards the drain's `_save()`. It cannot cover the
-# earlier exit: the drain CLAIMS `_pending_removals` with the atomic swap, then
-# intersects it with `present` (built from `self._jobs`). A PARSE failure --
-# unlike the EIO failure the test above drives -- makes `_load` set
-# `self._jobs = []`, so `present` is empty, the intersection is empty, and the
-# drain returns at `if not to_remove` having already emptied the queue. The
-# requeue arm is never reached.
+# A PARSE failure (unlike the EIO above) empties `self._jobs`, so the drain's
+# intersection with `present` is empty and it returns at `if not to_remove`
+# before the requeue arm. "Absent means removed elsewhere" holds only after a
+# successful load; under a failed one the list is unknown, not empty.
 #
-# The production rationale -- that an absent id was "already removed elsewhere, so
-# dropping it is correct" -- is what makes this subtle: it is true only when the
-# load SUCCEEDED. Under a failed load, absence means the list is unknown, not
-# empty, and dropping the intent lets the repaired store re-run a completed
-# one-shot and notify a second time.
-#
-# The vacuous-pass trap: `drain() == []` and "the job is still on disk" both hold
-# with and without the fix. The two assertions that carry the coverage are that
-# the intent SURVIVES, and that the delete then actually lands once repaired --
-# and they need separate break-arms, since a fix that requeues but never retries
-# would satisfy the first alone.
+# Assert both that the intent survives and that the delete lands once repaired:
+# a fix that requeues but never retries would satisfy the first alone.
 
 
 def test_a_corrupt_store_does_not_discard_a_queued_one_shot_removal(tmp_path: Path) -> None:
     """POSITIVE: an unparseable store must not consume the deferred-removal queue."""
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     svc = CronService(base_dir=tmp_path)
     job = svc.add_job(name="one-shot", message="m", every_secs=3600, delete_after_run=True)
     healthy = store.read_bytes()
@@ -965,19 +912,15 @@ def test_a_corrupt_store_does_not_discard_a_queued_one_shot_removal(tmp_path: Pa
 
 # ── The probe obligation, pinned ───────────────────────────────────────────
 #
-# `CronService.raise_if_store_unreadable` is a PER-CALLER obligation, not a
-# structural guarantee, and that asymmetry is the whole reason these tests
-# exist. Every WRITE is already guarded (`_sync_for_write` refuses before the
-# mutation), but a READ degrades silently: `_load` empties `_jobs` and latches
-# `_load_failed` WITHOUT raising. So a caller that reads, decides from what it
-# read, and only then writes can find nothing to do, attempt no write, and
-# report success over a corrupt store -- the quiet-versus-broken conflation.
-#
-# A prose note cannot fail, so it cannot stop that being reintroduced by
-# omission. These tests can: they ENUMERATE the read-decide-write callers from
-# source and require each one to either probe or carry a written exemption.
-# The next `apply_tiers`-shaped caller inherits the rule by going red.
+# `CronService.raise_if_store_unreadable` is a per-caller obligation. Writes are
+# guarded by `_sync_for_write`, but a read degrades silently, so a caller that
+# reads, decides and then writes can find nothing to do and report success over
+# a corrupt store. These tests enumerate the read-decide-write callers from
+# source and require each to probe or carry a written exemption.
 _PROBE = "raise_if_store_unreadable"
+
+#: The one module the scan skips: the store service itself (see the scan below).
+_STORE_MODULE = "src/kiro_crew/cron.py"
 
 #: Public reads. A read never raises on an unreadable store -- that IS the hazard.
 _CRON_READS = frozenset(
@@ -1041,10 +984,6 @@ _EXEMPT_READ_DECIDE_WRITE: dict[tuple[str, str], str] = {
         "wrapper already translates the refusal for every verb, including ones "
         "added later."
     ),
-    ("src/kiro_crew/mcp_cron.py", "_call_tool_inner"): (
-        "The same verb-dispatcher shape as `_cron_dispatch` -- one branch per tool, "
-        "so no branch reads and then decides a write."
-    ),
 }
 
 
@@ -1061,11 +1000,8 @@ def _probes_the_store(fn: ast.AST) -> bool:
     """Whether ``fn`` reaches the probe, by either sanctioned spelling.
 
     A direct ``svc.raise_if_store_unreadable()`` is one; the other is
-    ``getattr(svc, "raise_if_store_unreadable", None)``, which the codebase uses
-    where the service is duck-typed (``CronService | Any``) and a fake need not
-    carry every method. Recognising only the direct call would read a real,
-    working guard as absent -- so the enforcement would demand a change that
-    breaks the fakes, which is a fact about this scanner, not about the caller.
+    ``getattr(svc, "raise_if_store_unreadable", None)``, used where the service is
+    duck-typed and a fake need not carry every method.
     """
     if _PROBE in _called_attribute_names(fn):
         return True
@@ -1107,16 +1043,11 @@ def _read_decide_write_callers() -> tuple[tuple[str, str, int, bool], ...]:
     store directly and are guarded by `_sync_for_write`, not by the public probe.
     Tests are excluded because a test may model a bad caller deliberately.
 
-    Cached because two ratchets consume the identical result and the scan is the
-    expensive part of this module; the result is a few tuples, so retaining it
-    costs nothing. Sourced from ``test/source_corpus.py`` rather than a private
-    ``rglob`` + ``read_text``: a match needs a function that calls BOTH a
-    ``_CRON_READS`` name and a ``_CRON_WRITES`` name, so a file whose text lacks
-    either set entirely cannot match and is never a false negative to skip. The
-    corpus NFKC-folds text and needles the way CPython folds identifiers, so a
-    homoglyph spelling of a method is still caught. The corpus reads UTF-8
-    strictly (PEP 3120) and records, rather than swallows, a file it cannot
-    decode, so this scan cannot go blind on one platform's default codec.
+    Cached because two ratchets share the result. Files come from
+    ``test/source_corpus.py``, which NFKC-folds like CPython identifiers (so a
+    homoglyph spelling is still caught) and records undecodable files rather than
+    swallowing them; a file lacking either name set cannot match, so skipping it
+    is safe.
     """
     root = src_root()
     writers = {path for path, _text in candidate_sources(require_any=sorted(_CRON_WRITES))}
@@ -1130,9 +1061,7 @@ def _read_decide_write_callers() -> tuple[tuple[str, str, int, bool], ...]:
         # -- reporting every exempt caller as unprobed and every exemption as stale at
         # once. POSIX is the portable spelling and the one the table is keyed in.
         posix = path.as_posix()
-        # cron_secret_grants.py: its two grant handlers read, decide and write without the
-        # probe, and this skip is what keeps them out of the offenders below.
-        if path.name in ("cron.py", "cron_secret_grants.py") or "__pycache__" in posix:
+        if "__pycache__" in posix:
             continue
         if "/tests/" in posix or path.name.startswith("test_"):
             continue
@@ -1140,6 +1069,11 @@ def _read_decide_write_callers() -> tuple[tuple[str, str, int, bool], ...]:
         # so the exemption keys resolve identically for an editable and an installed
         # package layout.
         rel = "src/kiro_crew/" + path.relative_to(root).as_posix()
+        # Only the store module itself is the service. Matched on the full package
+        # path, not the bare name: a name match also hid the dashboard's own
+        # `handlers/cron.py` and the grant handlers split out of it.
+        if rel == _STORE_MODULE:
+            continue
         callers.extend(_scan_module_for_read_decide_write(text, rel))
     return tuple(callers)
 
@@ -1252,23 +1186,22 @@ def test_no_exemption_outlives_the_caller_it_describes() -> None:
 async def test_remove_all_tells_a_corrupt_store_from_an_empty_one(tmp_path: Path) -> None:
     """The behavioural half of the obligation, for the caller the scan found.
 
-    ``cron remove all`` read the store, saw an empty list, and answered "No cron
-    jobs to remove." -- the SAME sentence an honestly empty store earns. Its
-    ``except CronStoreUnreadable`` could not help, because with no jobs it
-    attempted no removal to raise from. The pairing is the assertion: a corrupt
-    store must say something different, and an empty one must NOT regress into
-    saying the refusal.
+    With no jobs loaded, ``cron remove all`` attempts no removal, so its
+    ``except CronStoreUnreadable`` cannot fire. A corrupt store must not get the
+    empty store's "No cron jobs to remove.", and an empty one must not get the refusal.
     """
     corrupt = tmp_path / "corrupt"
     corrupt.mkdir()
-    (corrupt / "crons.json").write_bytes(b"{not json at all")
+    (corrupt / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (corrupt / _CRONS_FILE).write_bytes(b"{not json at all")
     broken = CronService(base_dir=corrupt)
     assert broken.list_jobs(include_disabled=True) == [], "precondition: reads as empty"
     refusal = await cron_remove_all_reply(broken, source="test", caller="test")
 
     empty = tmp_path / "empty"
     empty.mkdir()
-    (empty / "crons.json").write_text(json.dumps({"jobs": []}))
+    (empty / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (empty / _CRONS_FILE).write_text(json.dumps({"jobs": []}), encoding="utf-8")
     healthy = CronService(base_dir=empty)
     quiet = await cron_remove_all_reply(healthy, source="test", caller="test")
 

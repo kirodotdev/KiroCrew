@@ -31,7 +31,7 @@ const KIROCREW_MODULE_RE = /^(?:kiro_crew|kirocrew_[a-z0-9][a-z0-9_]*)$/;
 // gates `kirocrew stop` on. Without this the module name alone would authorize a
 // SIGKILL of any process that merely imports a `kirocrew_*` module on our port.
 // Both constants are pinned to their Python twins by
-// `test/test_cli.py::TestDesktopGatewayIdentityParity`; change them together.
+// `test/test_cli_stop.py::TestDesktopGatewayIdentityParity`; change them together.
 const KIROCREW_SERVER_SUBCOMMANDS = new Set(["gateway", "dashboard", "start"]);
 
 // The code the updater's pre-swap stop rejects with when a gateway running from
@@ -122,6 +122,9 @@ function executableSelector(tokens) {
  * `current` junction while Windows reports the running process by the
  * directory the junction resolved to. A path the resolver did not select stays
  * foreign, so a matching basename elsewhere can still never authorize a kill.
+ * The one other Windows executable accepted is a venv's base interpreter, and
+ * only in the exact launch shape `trustedVenvLaunches` pins
+ * (`venvBaseInterpreterShape`).
  */
 function isKirocrewCommand(commandLine, options) {
   return kirocrewCommandShape(commandLine, options) !== null;
@@ -142,14 +145,113 @@ function isKirocrewGatewayCommand(commandLine, options) {
 }
 
 /**
+ * The first `count` arguments of a Windows process identity, or null unless
+ * each is unambiguous under the C runtime's argv rules: a plain run of
+ * non-separator, non-quote characters, or one quoted span with no backslash
+ * before its closing quote, every argument followed by a space, a tab or the
+ * end, and no other control or Unicode space anywhere in them.
+ * `commandLineTokens` splits `"a"b` into two tokens where the runtime reads
+ * one argument, so a shape that turns on argument boundaries reads them here.
+ */
+function strictWindowsArguments(commandLine, count) {
+  const input = String(commandLine || "");
+  // The runtime separates arguments on space and tab only. Any other control
+  // or Unicode space is ordinary argument text to it but a separator to a
+  // regex `\s`, so neither reading is trusted.
+  const separator = (char) => char === " " || char === "\t";
+  const unsafe = /[\u0000-\u0008\u000A-\u001F\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]/;
+  const args = [];
+  let index = 0;
+  while (args.length < count) {
+    const runStart = index;
+    while (index < input.length && separator(input[index])) index += 1;
+    // `"<ExecutablePath>" <CommandLine>` is joined by exactly one space; more
+    // means CommandLine itself starts with whitespace, which shifts its argv0.
+    if (args.length === 0 && index !== 0) return null;
+    if (args.length === 1 && input.slice(runStart, index) !== " ") return null;
+    if (index >= input.length) return null;
+    let value;
+    if (input[index] === "\"") {
+      const close = input.indexOf("\"", index + 1);
+      if (close < 0) return null;
+      value = input.slice(index + 1, close);
+      if (value.endsWith("\\")) return null;
+      index = close + 1;
+    } else {
+      const start = index;
+      while (index < input.length && !separator(input[index])) {
+        if (input[index] === "\"") return null;
+        index += 1;
+      }
+      value = input.slice(start, index);
+    }
+    if (index < input.length && !separator(input[index])) return null;
+    if (unsafe.test(value)) return null;
+    args.push(value);
+  }
+  return args;
+}
+
+/**
+ * A Windows command line run by a venv's BASE interpreter, which is ours only
+ * as a launch of that venv's own console launcher (`windows-port.js`
+ * `windowsVenvBaseInterpreterLaunches`). The process identity reads
+ * `"<ExecutablePath>" <CommandLine>`, and the shape is exact, nothing between:
+ * the executable is the interpreter the venv's `pyvenv.cfg` names; argv0 names
+ * that interpreter or the venv's own `Scripts\python.exe` redirector; the
+ * script is exactly the venv's `Scripts\kirocrew.exe`; then a server
+ * subcommand. argv0 is required because the process creator picks it freely:
+ * a launcher spelled as argv0 would leave Python running whatever the next
+ * argument names. An interpreter option, another script, another venv's
+ * launcher, a non-server subcommand or an ambiguous argument boundary stays
+ * foreign: the shared interpreter alone never names a Kiro Crew gateway.
+ *
+ * This is command-line attribution, like every other Windows rule here: a
+ * process of this account that starts the interpreter with this exact command
+ * line and its own environment is not told apart.
+ */
+function venvBaseInterpreterShape(commandLine, observed, launches, canonical) {
+  const spellings = (paths) => {
+    const set = new Set();
+    for (const candidate of paths || []) {
+      const normalized = normalizedWindowsAbsolutePath(candidate);
+      if (!normalized) continue;
+      set.add(normalized);
+      const resolved = canonical(normalized);
+      if (resolved) set.add(resolved);
+    }
+    return set;
+  };
+  const names = (token, set) => {
+    const normalized = normalizedWindowsAbsolutePath(token);
+    if (!normalized) return false;
+    if (set.has(normalized)) return true;
+    const resolved = canonical(normalized);
+    return Boolean(resolved) && set.has(resolved);
+  };
+  const args = strictWindowsArguments(commandLine, 4);
+  if (!args) return null;
+  const [, argv0, script, subcommand] = args;
+  for (const launch of launches) {
+    const interpreters = spellings(launch.interpreters);
+    if (!observed.some((candidate) => candidate && interpreters.has(candidate))) continue;
+    if (!names(argv0, interpreters) && !names(argv0, spellings(launch.venvInterpreters))) continue;
+    if (!names(script, spellings(launch.launchers))) continue;
+    if (KIROCREW_SERVER_SUBCOMMANDS.has(subcommand)) return { serverSubcommand: true };
+  }
+  return null;
+}
+
+/**
  * Classify a command line: `null` when it is not a Kiro Crew command, else
  * `{ serverSubcommand }` -- whether argparse's first positional selects a
  * server subcommand. The `-m <module>` shape only ever matches WITH that
  * subcommand, so it is always `true` there.
  */
+
 function kirocrewCommandShape(
   commandLine,
-  { trustedExecutablePaths = [], canonicalizePath = () => "" } = {}
+  { trustedExecutablePaths = [], trustedVenvLaunches = [], canonicalizePath = () => "" } = {}
 ) {
   const tokens = commandLineTokens(commandLine);
   if (!tokens.length) return null;
@@ -172,7 +274,9 @@ function kirocrewCommandShape(
       if (resolved) trusted.add(resolved);
     }
     const observed = [windowsExecutablePath, canonical(windowsExecutablePath)];
-    if (!observed.some((candidate) => candidate && trusted.has(candidate))) return null;
+    if (!observed.some((candidate) => candidate && trusted.has(candidate))) {
+      return venvBaseInterpreterShape(commandLine, observed, trustedVenvLaunches, canonical);
+    }
   }
 
   const selector = windowsExecutablePath
@@ -217,15 +321,17 @@ function kirocrewCommandShape(
   return { serverSubcommand: KIROCREW_SERVER_SUBCOMMANDS.has(tokens[index + 1]) };
 }
 
-// A gateway whose parent is init (PID 1) is owned by the OS service manager —
-// a launchd LaunchAgent on macOS, a systemd unit on Linux — not by this app.
-// It must never be evicted: launchd's KeepAlive (and systemd's Restart=)
-// respawns it within milliseconds, so a "successful" force-stop frees the port
-// only long enough for our retry's bind to race the respawn and fail with a
-// confusing "address already in use". Reuse is always the correct move there.
+// A gateway whose parent is init (PID 1) may be owned by the OS service manager:
+// a launchd LaunchAgent on macOS, a systemd unit on Linux. Such a gateway must
+// never be evicted: launchd's KeepAlive (and systemd's Restart=) respawns it
+// within milliseconds, so a "successful" force-stop frees the port only long
+// enough for our retry's bind to race the respawn and fail with a confusing
+// "address already in use". Reuse is always the correct move there.
 //
-// A process whose parent shell has exited is also reparented to PID 1. Treating
-// that as non-evictable is equally right: it is not our child either.
+// A gateway whose app or shell has exited is reparented to PID 1 too, and
+// nothing restarts it. On macOS the caller passes `isLaunchdJob`, launchd's own
+// job list, which tells that orphan apart from a service; without a readable
+// answer a PID-1 holder is still read as a service.
 const INIT_PPID = 1;
 
 /**
@@ -253,6 +359,13 @@ async function postShutdown({
   fsMod = fs,
   pathMod = path,
   timeoutMs = 5000,
+  // True for a stop the user chose (Quit). The body then says so, and the gateway
+  // ends the YOLO and chat trust it would keep across any other exit.
+  userStop = false,
+  // True when the app relaunches right after this stop. The gateway then records
+  // the chats it cuts as a planned restart's, so the next start resumes them even
+  // on the same build.
+  restart = false,
 }) {
   const target = dialTarget(backendUrl);
   if (!target || !kirocrewHome) return false;
@@ -270,21 +383,29 @@ async function postShutdown({
   let u;
   try { u = new URL(`${target.origin}/api/shutdown`); } catch { return false; }
 
+  const body = userStop
+    ? JSON.stringify({ user_stop: true })
+    : restart ? JSON.stringify({ restart: true }) : "";
   const attempt = (secret) => new Promise((resolve) => {
+    const headers = { "X-Local-Secret": secret };
+    if (body) {
+      headers["Content-Type"] = "application/json";
+      headers["Content-Length"] = Buffer.byteLength(body);
+    }
     const req = httpMod.request(
       {
         hostname: u.hostname,
         port: u.port,
         path: u.pathname,
         method: "POST",
-        headers: { "X-Local-Secret": secret },
+        headers,
         timeout: timeoutMs,
       },
       (res) => { res.resume(); resolve(res.statusCode === 200); }
     );
     req.on("error", () => resolve(false));
     req.on("timeout", () => { req.destroy(); resolve(false); });
-    req.end();
+    req.end(body || undefined);
   });
 
   return (async () => {
@@ -293,6 +414,140 @@ async function postShutdown({
     }
     return false;
   })();
+}
+
+// The HTTP answers that mean the gateway has no idle check this app can use: an
+// older build without the route (an unknown path answers 404 or an auth
+// refusal, depending on its middleware), one without the committing body (400),
+// or one that runs no orchestrator to ask (503).
+const IDLE_CHECK_UNSUPPORTED = new Set([400, 401, 403, 404, 405, 503]);
+// An idle answer is a few counts; a body past this is not one.
+const IDLE_ANSWER_MAX_BYTES = 64 * 1024;
+// A commit answers only after the gateway paused and drained admission, and
+// the gateway lets that drain run for 30 seconds (_UPDATE_DRAIN_TIMEOUT_SECS).
+// It finishes a commit whose caller hung up, so an ask that gave up sooner
+// would read "no answer" for a hold the gateway takes afterwards.
+const IDLE_COMMIT_TIMEOUT_MS = 40_000;
+
+/**
+ * POST /api/restart/when-idle: whether stopping this gateway now would cut
+ * running work. `commit` makes an idle answer a promise: the gateway pauses
+ * and fences new turns until it stops or `release` reopens them.
+ *
+ * The secret goes in `X-Internal-Secret`, the header that path checks, and is
+ * chosen exactly as postShutdown chooses it: only the entries the gateway
+ * published for the dialed loopback listener, each tried in order, never the
+ * home-wide `.local_secret`.
+ *
+ * Resolves to plain data and never rejects:
+ * `{state: "idle"}`; `{state: "busy", turns, background}`; either with
+ * `heldOff`, the gateway's non-empty `held_off` reason, when it sent one;
+ * an idle answer with `cronClaims`, the gateway's `cron_claims` count, when it
+ * sent one (a commit answer from a gateway that counts them);
+ * `{state: "released", released}` for a release the gateway answered, where
+ * `released` is false when the gateway held no new turns back at that moment;
+ * `{state: "unsupported"}` for a route or body this gateway does not know, or
+ * a plain or release answer it cannot read; `{state: "down"}` when no usable
+ * secret or target exists, no answer came back, or a commit's answer cannot
+ * be read.
+ *
+ * @returns {Promise<{state: string, turns?: number, background?: number, heldOff?: string, released?: boolean}>}
+ */
+async function askGatewayIdle({
+  backendUrl,
+  kirocrewHome,
+  httpMod = http,
+  fsMod = fs,
+  pathMod = path,
+  commit = false,
+  release = false,
+  timeoutMs = commit ? IDLE_COMMIT_TIMEOUT_MS : 5000,
+}) {
+  const down = { state: "down" };
+  const unsupported = { state: "unsupported" };
+  // A 200 the app cannot read: after a commit the gateway may have taken the
+  // hold, so it counts as no answer rather than a refusal.
+  const unreadable = commit ? down : unsupported;
+  try {
+    const target = dialTarget(backendUrl);
+    if (!target || !kirocrewHome) return down;
+    const secretList = listenerSecretsFor({
+      target, home: kirocrewHome, path: pathMod, fs: fsMod,
+    });
+    if (!secretList || !secretList.length) return down;
+    const u = new URL(`${target.origin}/api/restart/when-idle`);
+    const body = JSON.stringify(commit ? { commit: true } : release ? { release: true } : {});
+    const count = (value) => (Number.isInteger(value) && value > 0 ? value : 0);
+    const read = (req, res, resolve) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        resolve(IDLE_CHECK_UNSUPPORTED.has(res.statusCode) ? unsupported : down);
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      res.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > IDLE_ANSWER_MAX_BYTES) { req.destroy(); resolve(unreadable); return; }
+        chunks.push(chunk);
+      });
+      res.on("error", () => resolve(down));
+      res.on("end", () => {
+        let answer = null;
+        try { answer = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { /* unreadable */ }
+        // Why the gateway would refuse a stop right now (a worktree removal
+        // or a cutover); older gateways never send it.
+        const heldOff = typeof answer?.held_off === "string" && answer.held_off ? { heldOff: answer.held_off } : {};
+        // The cron runs `idle` leaves out (claimed, unfinished fires), on a
+        // commit answer from a gateway that counts them; absent on older ones.
+        const cronClaims = Number.isInteger(answer?.cron_claims) && answer.cron_claims >= 0
+          ? { cronClaims: answer.cron_claims } : {};
+        if (release && typeof answer?.released === "boolean") resolve({ state: "released", released: answer.released });
+        else if (answer?.idle === true) resolve({ state: "idle", ...heldOff, ...cronClaims });
+        else if (answer?.idle === false) {
+          resolve({ state: "busy", turns: count(answer.turns), background: count(answer.background), ...heldOff });
+        } else resolve(unreadable);
+      });
+    };
+    const attempt = (secret) => new Promise((resolve) => {
+      const req = httpMod.request(
+        {
+          hostname: u.hostname,
+          port: u.port,
+          path: u.pathname,
+          method: "POST",
+          headers: {
+            "X-Internal-Secret": secret,
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(body),
+          },
+          timeout: timeoutMs,
+        },
+        (res) => {
+          try { read(req, res, resolve); } catch { resolve(down); }
+        },
+      );
+      req.on("error", () => resolve(down));
+      req.on("timeout", () => { req.destroy(); resolve(down); });
+      req.end(body);
+    });
+    // A stale entry is refused like an unknown route, so every candidate is
+    // tried and a readable answer from any of them wins. A candidate that got
+    // no answer may be the live one, so its "down" outranks another's refusal,
+    // and a commit is never sent again under another secret after one.
+    let sawDown = false;
+    for (const secret of secretList) {
+      const answer = await attempt(secret);
+      if (answer.state === "idle" || answer.state === "busy" || answer.state === "released") return answer;
+      if (answer.state === "down") {
+        sawDown = true;
+        if (commit) break;
+      }
+    }
+    return sawDown ? down : unsupported;
+  } catch {
+    return down;
+  }
 }
 
 function pidIsAlive(pid, signalPidFn) {
@@ -356,6 +611,62 @@ async function stopForkedGatewaySurvivors(pids, { deadline, graceMs, getCommandF
 }
 
 /**
+ * Write the user-stop mark a Quit leaves for the gateway's next boot
+ * (`kept_grants.mark_user_stop` on the Python side writes the same file), so the
+ * YOLO and chat trust kept across other exits end even when the gateway never
+ * reads the Quit's `user_stop` body and is signalled instead. Owner-only, never
+ * through a link, written to a temporary name and renamed, and synced, file and
+ * directory, so a power loss right after the Quit still finds it. Returns whether
+ * the mark is on disk; never throws, because a Quit must go ahead without it.
+ */
+function markUserStop({ kirocrewHome, fsMod = fs, pathMod = path } = {}) {
+  if (!kirocrewHome) return false;
+  try {
+    const dir = pathMod.join(kirocrewHome, "kept-grants");
+    try {
+      fsMod.mkdirSync(dir, { mode: 0o700 });
+    } catch (err) {
+      if (!err || err.code !== "EEXIST") return false;
+    }
+    if (!fsMod.lstatSync(dir).isDirectory()) return false;
+    const file = pathMod.join(dir, "user-stop");
+    const tmp = `${file}.${process.pid}.tmp`;
+    const payload = JSON.stringify({ version: 1, via: "desktop", at: Date.now() / 1000 });
+    try { fsMod.unlinkSync(tmp); } catch {}
+    const fd = fsMod.openSync(tmp, "wx", 0o600);
+    try {
+      fsMod.writeFileSync(fd, payload);
+      fsMod.fsyncSync(fd);
+    } finally {
+      fsMod.closeSync(fd);
+    }
+    fsMod.renameSync(tmp, file);
+    syncDir(dir, fsMod);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sync a directory's entries, so a rename in it survives a power loss. Best
+ * effort: the rename already happened, and Windows refuses to sync a directory.
+ */
+function syncDir(dir, fsMod) {
+  let fd;
+  try {
+    fd = fsMod.openSync(dir, "r");
+    fsMod.fsyncSync(fd);
+  } catch {
+    // The mark is in place; only its durability is unproven here.
+  } finally {
+    if (fd !== undefined) {
+      try { fsMod.closeSync(fd); } catch {}
+    }
+  }
+}
+
+/**
  * Stop the gateway child gracefully and await its exit.
  *   1. POST /api/shutdown (clean flush + self-exit)
  *   2. the endpoint didn't take (older gateway / unreachable / wedged loop):
@@ -402,6 +713,8 @@ async function stopForkedGatewaySurvivors(pids, { deadline, graceMs, getCommandF
  *   fit inside this function's deadline — it is awaited, never pre-empted, since
  *   cutting it short would kill the parent alone and orphan the very descendants
  *   it exists to reap.
+ * @param {(line:string) => void} [opts.log] where a rejected tree kill is
+ *   reported, once per rejection, before the single-pid kill it falls back to.
  * @param {(pid:number) => Promise<number[]>} [opts.listDescendantsFn] POSIX:
  *   every live descendant of pid, deepest first. With getCommandFn, turns on
  *   the shim handling above; without either, POSIX signals the child alone.
@@ -435,11 +748,21 @@ async function stopGatewayGracefully(
     listDescendantsFn = null,
     getCommandFn = null,
     signalPidFn = (pid, signal) => process.kill(pid, signal),
+    log = () => {},
     survivorPollMs = 200,
     survivorGraceMs = 10000,
     termGraceMs = survivorGraceMs,
+    // A stop the user chose (Quit): passed to postShutdown, see there.
+    userStop = false,
+    // A stop before the app's own relaunch: passed to postShutdown, see there.
+    restart = false,
   } = {}
 ) {
+  // A Quit marks its stop first, before anything is sent, and also when the child
+  // is already gone (a crash the app has not relaunched yet): the gateway's next
+  // boot must still end the kept grants. The signal fallback below is not read as
+  // a user stop by the gateway, so the mark is what ends them there too.
+  if (userStop) markUserStop({ kirocrewHome, fsMod, pathMod });
   if (!proc || proc.exitCode !== null) return;
   const useTreeKill = platform === "win32" && typeof killTreeFn === "function";
   const listsTree = platform !== "win32"
@@ -483,7 +806,17 @@ async function stopGatewayGracefully(
       const killPid = () => {
         if (proc.exitCode === null) { try { proc.kill(signal); } catch {} }
       };
-      if (useTreeKill) { treeKillInFlight = killTreeFn(proc.pid).catch(killPid); return; }
+      if (useTreeKill) {
+        treeKillInFlight = killTreeFn(proc.pid).catch((err) => {
+          // The code only: an exec error's message carries taskkill's path and
+          // output. A rejection with neither code nor signal was refused before
+          // taskkill ran, as windowsTaskkill's identity check does.
+          const code = (err && (err.code ?? err.signal)) ?? "refused";
+          log(`gateway tree kill failed for pid=${proc.pid}: ${code}; falling back to a single-pid kill`);
+          killPid();
+        });
+        return;
+      }
       if (!listsTree || !proc.pid || signal !== "SIGTERM") { killPid(); return; }
       // List BEFORE signalling: the signal re-parents the tree to init.
       termPending = true;
@@ -523,7 +856,7 @@ async function stopGatewayGracefully(
     armEscalation(deadline);
     proc.once("exit", () => { clearTimeout(killTimer); clearTimeout(hardTimer); });
     // Prefer the clean endpoint; kill only if it didn't take.
-    postShutdownFn({ backendUrl, kirocrewHome, httpMod, fsMod, pathMod }).then((ok) => {
+    postShutdownFn({ backendUrl, kirocrewHome, httpMod, fsMod, pathMod, userStop, restart }).then((ok) => {
       if (ok || proc.exitCode !== null) return;
       killWith("SIGTERM");
     });
@@ -563,6 +896,47 @@ async function stopGatewayGracefully(
   }
 }
 
+// A check that throws cannot vouch for the port, so it counts as "not free".
+async function bindCheckPasses(port, confirmFree, log) {
+  try {
+    return (await confirmFree(port)) === true;
+  } catch (e) {
+    log(`force-stop: bind check failed on :${port} (${e && e.message})`);
+    return false;
+  }
+}
+
+// A refused bind with no listed owner is also what a socket closing on its own
+// looks like (on Windows a listener that served connections can refuse a new
+// bind for a while after it exits), so the check is repeated until it passes or
+// `waitMs` runs out. `onWait` runs once, when the first refusal starts the wait.
+// `isAborted` ends the wait early, with no further bind and no `onWait`, for a
+// caller that no longer owns the port; it reads as "not free".
+const CONFIRM_FREE_POLL_MS = 1000;
+
+async function confirmedFree(port, { confirmFree, waitMs, sleep, onWait, isAborted, log }) {
+  let waited = 0;
+  for (;;) {
+    if (isAborted && isAborted()) {
+      log(`force-stop: bind wait on :${port} abandoned after ${waited}ms`);
+      return false;
+    }
+    if (await bindCheckPasses(port, confirmFree, log)) {
+      if (waited) log(`force-stop: :${port} became bindable after ${waited}ms`);
+      return true;
+    }
+    if (waited >= waitMs) return false;
+    if (!waited) {
+      log(`force-stop: no LISTEN owner on :${port} and a bind is refused; waiting up to ${waitMs}ms for it to free`);
+      if (onWait) {
+        try { onWait(); } catch (e) { log(`force-stop: wait callback failed (${e && e.message})`); }
+      }
+    }
+    await sleep(CONFIRM_FREE_POLL_MS);
+    waited += CONFIRM_FREE_POLL_MS;
+  }
+}
+
 /**
  * Force-stop whatever KiroCrew process is LISTENing on `port`, then VERIFY the
  * port actually freed before reporting success.
@@ -584,6 +958,16 @@ async function stopGatewayGracefully(
  * With `failClosedOnProbeError`, an unavailable owner probe returns
  * `probeFailed:true, freed:false` instead of throwing or claiming the port is
  * free. Windows uses this because netstat failures must block a blind respawn.
+ * With `confirmFree` as well, a failed probe is settled by the same bind wait
+ * as an empty list: a port that binds is free, one still refused is not.
+ * An empty owner list is not proof the port is free: netstat can omit or drop a
+ * held port's row. With `confirmFree`, every empty list that would end in
+ * `freed:true` (the first probe, or the re-probe after a kill) is checked with
+ * a real bind first. A refused (or failed) check is retried every second
+ * for up to `confirmFreeWaitMs`, calling `onConfirmFreeWait`
+ * once when the wait starts, and `isAborted()` can end it early; only a bind
+ * still refused at the end (or an aborted wait) returns
+ * `ownerUnknown:true, freed:false`.
  *
  * All side effects are injected so this is unit-testable without Electron or a
  * real OS process:
@@ -591,8 +975,10 @@ async function stopGatewayGracefully(
  *   - getCommand(pid)     -> Promise<string>     (ps -o command=)
  *   - kill(pid, signal)                          (process.kill; may throw)
  *   - sleep(ms)           -> Promise<void>
+ *   - confirmFree(port)   -> Promise<boolean>   (optional; true = a bind succeeds)
+ *   - getPpid, isLaunchdJob                     (optional; see isServiceManaged)
  *
- * @returns {Promise<{killed:number, freed:boolean, survivors:number[], foreignHolder:boolean, probeFailed?:boolean}>}
+ * @returns {Promise<{killed:number, freed:boolean, survivors:number[], foreignHolder:boolean, probeFailed?:boolean, ownerUnknown?:boolean}>}
  */
 async function forceStopPort(
   port,
@@ -602,25 +988,51 @@ async function forceStopPort(
     kill,
     sleep,
     getPpid = null,
+    isLaunchdJob = null,
     isKirocrew = isKirocrewCommand,
     verifyTimeoutMs = 4000,
     pollIntervalMs = 250,
     failClosedOnProbeError = false,
+    confirmFree = null,
+    confirmFreeWaitMs = 0,
+    onConfirmFreeWait = null,
+    isAborted = null,
     log = () => {},
   }
 ) {
+  const bindWait = {
+    confirmFree, waitMs: confirmFreeWaitMs, sleep, onWait: onConfirmFreeWait, isAborted, log,
+  };
+  // A probe that cannot run (netstat timing out on a busy Windows host) names
+  // no owner, the same unproven answer as an empty list. With `confirmFree`,
+  // a real bind decides, as it does for an empty list; only a bind still
+  // refused at the end of the wait keeps `probeFailed`.
+  const probeError = async (e, what, { killed: k, serviceHolder: s }) => {
+    if (!failClosedOnProbeError) throw e;
+    log(`force-stop: ${what} failed on :${port} (${e && e.message})`);
+    if (confirmFree && (await confirmedFree(port, bindWait))) {
+      log(`force-stop: :${port} binds although the LISTEN probe failed; treating it as free`);
+      return { killed: k, freed: true, survivors: [], foreignHolder: false, serviceHolder: s };
+    }
+    return {
+      killed: k, freed: false, survivors: [], foreignHolder: false,
+      serviceHolder: s, probeFailed: true,
+    };
+  };
   let owners;
   try {
     owners = await getListenPids(port);
   } catch (e) {
-    if (!failClosedOnProbeError) throw e;
-    log(`force-stop: LISTEN probe failed on :${port} (${e && e.message})`);
-    return {
-      killed: 0, freed: false, survivors: [], foreignHolder: false,
-      serviceHolder: false, probeFailed: true,
-    };
+    return probeError(e, "LISTEN probe", { killed: 0, serviceHolder: false });
   }
   if (!owners.length) {
+    if (confirmFree && !(await confirmedFree(port, bindWait))) {
+      log(`force-stop: no LISTEN owner found on :${port} but a bind is refused`);
+      return {
+        killed: 0, freed: false, survivors: [], foreignHolder: false,
+        serviceHolder: false, ownerUnknown: true,
+      };
+    }
     log(`force-stop: no LISTEN owner found on :${port}`);
     return { killed: 0, freed: true, survivors: [], foreignHolder: false, serviceHolder: false };
   }
@@ -636,7 +1048,7 @@ async function forceStopPort(
       // A service-managed gateway is respawned by launchd/systemd the moment we
       // kill it, so evicting it cannot free the port — it only makes the retry
       // race the respawn. Leave it alone and tell the caller why.
-      if (await isServiceManaged(pid, getPpid)) {
+      if (await isServiceManaged(pid, getPpid, isLaunchdJob)) {
         serviceHolder = true;
         log(`force-stop: SKIP pid=${pid} — service-managed KiroCrew gateway (${cmd.slice(0, 80)})`);
         continue;
@@ -667,12 +1079,7 @@ async function forceStopPort(
     try {
       remaining = new Set(await getListenPids(port));
     } catch (e) {
-      if (!failClosedOnProbeError) throw e;
-      log(`force-stop: verify LISTEN probe failed on :${port} (${e && e.message})`);
-      return {
-        killed, freed: false, survivors: [], foreignHolder: false,
-        serviceHolder, probeFailed: true,
-      };
+      return probeError(e, "verify LISTEN probe", { killed, serviceHolder });
     }
     survivors = survivors.filter((pid) => remaining.has(pid));
   }
@@ -684,13 +1091,17 @@ async function forceStopPort(
     try {
       remaining = new Set(await getListenPids(port));
     } catch (e) {
-      if (!failClosedOnProbeError) throw e;
-      log(`force-stop: verify LISTEN probe failed on :${port} (${e && e.message})`);
-      return {
-        killed, freed: false, survivors: [], foreignHolder: false,
-        serviceHolder, probeFailed: true,
-      };
+      return probeError(e, "verify LISTEN probe", { killed, serviceHolder });
     }
+  }
+
+  // An empty re-probe is the same unproven "no owner" as an empty first probe.
+  if (!remaining.size && confirmFree && !(await confirmedFree(port, bindWait))) {
+    log(`force-stop: no LISTEN owner found on :${port} but a bind is refused`);
+    return {
+      killed, freed: false, survivors: [], foreignHolder: false,
+      serviceHolder, ownerUnknown: true,
+    };
   }
 
   // `freed` means the port is genuinely free, NOT just "our targets died". A
@@ -763,15 +1174,28 @@ async function probePortBinding(port, { getListenPids, log = () => {} }) {
  * quit targets a local app that isn't even running). The listening socket's
  * owner is the ground truth the payload lacks — on a tunnel it is `ssh`.
  *
- * Deliberately fail-safe: every outcome except a positively identified local
- * KiroCrew process is a reason NOT to evict.
+ * Deliberately fail-safe: "kirocrew" is the ONLY outcome that may authorise an
+ * eviction. Every other one is a reason not to, "service" included even though
+ * it is equally ours.
  *   "kirocrew" — a local LISTEN owner matching isKirocrewCommand. Only this
  *                value may authorise a takeover.
+ *   "service"  — a local Kiro Crew owner the OS service manager parents. Ours,
+ *                so the app-menu gate accepts it alongside "kirocrew", but
+ *                never evict it: the manager just respawns it.
  *   "foreign"  — a local LISTEN owner exists but is not ours (e.g. `ssh`).
+ *                A holder whose command could not be read is not ours either.
  *   "none"     — nothing is listening locally, yet something answered. A race,
  *                or a socket we cannot see; treat as not ours.
- *   "unknown"  — the probe itself could not run (no lsof / EACCES). Never
- *                mistake "couldn't look" for "safe to kill".
+ *   "unknown"  — the probe itself could not run (no lsof / EACCES), so NOTHING
+ *                is known to hold the port. Never mistake "couldn't look" for
+ *                "safe to kill".
+ *   "unidentified"
+ *              — a holder the probe DID name, whose command line could not be
+ *                read. Something demonstrably holds the port and only its
+ *                identity is missing, which is why it is a separate value from
+ *                "unknown": the app-menu gate wants this ambiguity soft, and
+ *                the adopt path in holder-decision.js needs it hard, because
+ *                adopting posts this machine's `.local_secret`.
  *
  * Side effects are injected so this is unit-testable without Electron or real
  * OS processes (mirrors forceStopPort above).
@@ -780,11 +1204,23 @@ async function probePortBinding(port, { getListenPids, log = () => {} }) {
  * @param {object} deps
  * @param {(port:number)=>Promise<number[]>} deps.getListenPids  lsof -t
  * @param {(pid:number)=>Promise<string>}    deps.getCommand     ps -o command=
- * @returns {Promise<"kirocrew"|"foreign"|"none"|"unknown">}
+ * @param {(pid:number)=>Promise<string>}    [deps.getPpid]      ps -o ppid=; see isServiceManaged
+ * @param {(pid:number)=>Promise<boolean|null>} [deps.isLaunchdJob] macOS only; see isServiceManaged
+ * @param {(pid:number)=>boolean} [deps.isOwnChild]  true when `pid` is the live
+ *        gateway child this app spawned. Such a holder is "kirocrew" without a
+ *        command-line read: the app holds that ChildProcess, which is stronger
+ *        evidence than any command line, and the Windows read can time out.
+ * @param {Array<{pid:number, command:string|null}>} [deps.holders]  on a
+ *        "foreign" verdict, receives every holder found, so a caller can name
+ *        them to the user; `command` is null when it could not be read.
+ * @returns {Promise<"kirocrew"|"service"|"foreign"|"none"|"unknown"|"unidentified">}
  */
 async function classifyPortOwner(
   port,
-  { getListenPids, getCommand, getPpid = null, isKirocrew = isKirocrewCommand, log = () => {} }
+  {
+    getListenPids, getCommand, getPpid = null, isLaunchdJob = null,
+    isKirocrew = isKirocrewCommand, isOwnChild = null, log = () => {}, holders = null,
+  }
 ) {
   let pids;
   try {
@@ -797,42 +1233,100 @@ async function classifyPortOwner(
     log(`port-owner: no local LISTEN owner on :${port}`);
     return "none";
   }
+  // A holder whose command line could not be READ is not a holder proven to
+  // belong to someone else. `windowsProcessCommand` returns an empty string
+  // when the netstat step named a pid but BOTH the PowerShell and WMIC lookups
+  // failed (execution-policy timeout, WMIC absent on current releases), and
+  // calling that `foreign` tells the app-menu gate a foreign process was proven
+  // to hold the port -- which revokes the local user's rows at once, with none
+  // of the grace an inconclusive probe earns. A PROVEN foreign holder still
+  // outranks an unreadable one: a pid positively identified as not ours is
+  // evidence, and must not be softened because a second pid went unread.
+  //
+  // It is `unidentified` and NOT `unknown`, and the distinction is load-bearing
+  // rather than cosmetic. `unknown` above means the probe never ran, so NOTHING
+  // is known to hold the port; `holder-decision.js` fails OPEN on it and adopts,
+  // which is only safe because no holder was found. Here a holder demonstrably
+  // EXISTS -- netstat named its pid -- and only its identity is missing, so
+  // adopting it would post this machine's `.local_secret` to a process we could
+  // not name. Two consumers need opposite answers from the same ambiguity: the
+  // app-menu gate wants it soft (see `INCONCLUSIVE_PORT_OWNERS`), and the adopt
+  // path needs it hard. A separate value is what lets both be right.
+  let anyUnidentifiedHolder = false;
+  let anyProvenForeignHolder = false;
+  const found = [];
   for (const pid of pids) {
+    // The child this app spawned and still holds is ours whatever its command
+    // line reads, and on Windows that read is a PowerShell query a busy host
+    // can push past its budget, with no WMIC behind it on current releases.
+    // Only an exact live-child pid qualifies, so no other holder gains trust.
+    if (isOwnChild && isOwnChild(pid)) {
+      log(`port-owner: :${port} held by this app's own gateway child pid=${pid}`);
+      return "kirocrew";
+    }
     const cmd = (await getCommand(pid)).trim();
+    if (!cmd) {
+      // The command readers answer "" when the read failed or ran out of
+      // time, and when the holder exited between the two probes. None of
+      // those says what the holder is, so it is reported as unread rather
+      // than as a program positively identified as someone else's.
+      anyUnidentifiedHolder = true;
+      log(`port-owner: :${port} held by pid=${pid} whose command line could not be read — owner unidentified, will not evict and will not adopt`);
+      found.push({ pid, command: null });
+      continue;
+    }
     const ours = isKirocrew(cmd);
     if (ours) {
-      if (await isServiceManaged(pid, getPpid)) {
+      if (await isServiceManaged(pid, getPpid, isLaunchdJob)) {
         log(`port-owner: :${port} held by SERVICE-MANAGED KiroCrew pid=${pid} (${cmd.slice(0, 80)}) — reuse, never evict`);
         return "service";
       }
       log(`port-owner: :${port} held by local KiroCrew pid=${pid} (${cmd.slice(0, 80)})`);
       return "kirocrew";
     }
+    anyProvenForeignHolder = true;
     log(`port-owner: :${port} held by NON-KiroCrew pid=${pid} (${cmd.slice(0, 80)})`);
+    found.push({ pid, command: cmd });
   }
+  if (holders) holders.push(...found);
+  if (!anyProvenForeignHolder && anyUnidentifiedHolder) return "unidentified";
   return "foreign";
 }
 
 /**
  * Is `pid` owned by the OS service manager rather than by us? See INIT_PPID.
  *
+ * A PID-1 holder is a service unless `isLaunchdJob(pid)` answers exactly
+ * false: launchd's job list does not hold it, so it is an orphan nothing
+ * restarts. With no `isLaunchdJob` (off macOS), a null answer (the job list
+ * could not be read) or a throw, the holder stays a service.
+ *
  * Fails CLOSED (returns true, i.e. "do not touch") when the parent cannot be
  * determined: mistaking a service for a wedge kills a gateway the OS instantly
  * respawns, while mistaking a wedge for a service only costs an eviction we can
  * still explain to the user.
  */
-async function isServiceManaged(pid, getPpid) {
+async function isServiceManaged(pid, getPpid, isLaunchdJob = null) {
   if (!getPpid) return false; // caller opted out of the probe (e.g. Windows)
   try {
     const ppid = parseInt(String(await getPpid(pid)).trim(), 10);
     if (!Number.isInteger(ppid)) return true;
-    return ppid === INIT_PPID;
+    if (ppid !== INIT_PPID) return false;
+  } catch {
+    return true;
+  }
+  if (!isLaunchdJob) return true;
+  try {
+    return (await isLaunchdJob(pid)) !== false;
   } catch {
     return true;
   }
 }
 
 module.exports = {
+  askGatewayIdle,
+  confirmedFree,
+  markUserStop,
   postShutdown,
   stopGatewayGracefully,
   forceStopPort,

@@ -1,18 +1,13 @@
 """Section values come from the dataclass fields, and the declared departures stay pinned.
 
-Three properties of the config load (``config.md`` "Defaults come from the DTO fields"):
+Per ``config.md`` "Defaults come from the DTO fields":
 
-* Through the read and build stages, a value of the wrong type for any section field
-  builds that field's default, apart from the read-stage repairs the spec declares.
-* Each build-time departure the spec declares builds its declared value, not the
-  field default, when a malformed value reaches the builder.
-* The builders, the DTO normalizers and the readers the section owners share take a
-  default from the field at call time: moving a field's default moves what an
-  omitted key and an unreadable value build. A second spelling of the default would
-  keep the old value, and a home with no ``config.json`` (the bare dataclass) would
-  then disagree with one whose file predates the key. A narrowing or safe value a
-  reader keeps of its own, and the stub roster a legacy ``mcp_gateway`` section
-  migrates to, do not move with it.
+* a wrong-typed value builds the field default, apart from declared read-stage repairs;
+* each declared build-time departure builds its declared value;
+* builders, normalizers and shared readers take the default from the field at call
+  time, so a home with no ``config.json`` agrees with one whose file predates the key.
+  A reader's own narrowing or safe value, and the legacy ``mcp_gateway`` stub roster,
+  do not move with it.
 """
 
 from __future__ import annotations
@@ -26,10 +21,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from named_cases_helpers import named_cases
 from test_config_load_pipeline import _DECLARED_EXCEPTIONS, _document, _section_fields
 
 from kiro_crew.acp_backends import selectable_backends
-from kiro_crew.config import loader, sections, validation
+from kiro_crew.config import loader, sections
 from kiro_crew.instances.constants import DEFAULT_CONNECT_TIMEOUT_SECS, DEFAULT_MINT_TIMEOUT_SECS
 from kiro_crew.monitoring.limits import DEFAULT_RUNTIME_CEILING_SECS
 from kiro_crew.stt import models as stt_models
@@ -44,10 +40,27 @@ _READ_STAGE_DEPARTURES = {
     ("agent", "session_control"): False,
     ("agent", "member_dispatch"): False,
     ("agent", "crew_panel"): False,
+    # Fail closed the same way: a malformed value must not start storing MCP tokens.
+    ("agent", "kas_persist_mcp_sign_in"): False,
+    # Fail closed: a malformed relay switch reads as off, never as unset, so it cannot
+    # let a team key start hosting (``config/section_builders._relay_enabled``).
+    ("tunnel", "relay_enabled"): False,
+    # Fail closed: a wrong-typed Region is kept as text so the relay refuses it,
+    # never repaired to "", which would lease from us-east-1.
+    ("tunnel", "relay_lease_region"): "{'not': 'a string'}",
+    # Fail closed: a malformed value must not auto-approve conductor sends.
+    ("agent", "conductor_own_child_verbs"): False,
+    # Fail closed: a malformed value must not move kiro-cli's KAS extract.
+    ("agent", "kas_repair_kiro_cli_extract"): False,
+    # Fail closed the same way: a malformed value turns the override card off.
+    ("agent", "deny_override"): False,
     # A present but malformed harness choice is an unusable explicit choice, not
     # an absent key: it takes the Kiro CLI floor, never the KAS product default.
     ("agent", "acp_backend"): "",
     ("skills", "project_skills_enabled"): False,
+    # Fail closed: a present non-bool must not ride the on default back into
+    # local recording.
+    ("telemetry", "enabled"): False,
     # Resolved by the loader's own degradation rule before the enum check runs.
     ("stt", "provider"): "off",
     # An unreadable stored choice may have been a privacy choice: Temporary.
@@ -106,12 +119,9 @@ def _build(tmp_path: Path, document: dict) -> loader.KiroCrewConfig:
     return loader.build_config(_document(tmp_path, copy.deepcopy(document)))
 
 
-# ---------------------------------------------------------------------------
 # A wrong-typed value, through the read and build stages.
-# ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not validation._HAS_JSONSCHEMA, reason="jsonschema not installed")
 class TestAWrongTypedValueLoadsTheFieldDefault:
     @pytest.mark.parametrize("section", [name for name, _ in _section_fields()])
     def test_every_field_of_the_section(self, staged_load, section):
@@ -148,9 +158,7 @@ def test_each_read_stage_departure_names_a_field_and_differs_from_its_default():
         assert getattr(getattr(_BARE, section), name) != value, (section, name)
 
 
-# ---------------------------------------------------------------------------
 # The declared build-time departures.
-# ---------------------------------------------------------------------------
 
 
 def _row(
@@ -260,7 +268,6 @@ class TestTheDeclaredDepartures:
         assert read(_build(tmp_path, document)) == built
         assert read(_BARE) != built
 
-    @pytest.mark.skipif(not validation._HAS_JSONSCHEMA, reason="jsonschema not installed")
     @pytest.mark.parametrize(("document", "read", "built", "loaded"), _BUILD_DEPARTURES)
     def test_a_load_reads_the_declared_value_or_the_validated_default(
         self, staged_load, document, read, built, loaded
@@ -269,9 +276,7 @@ class TestTheDeclaredDepartures:
         assert loaded in (built, read(_BARE))
 
 
-# ---------------------------------------------------------------------------
 # Moving a field's default moves what the build reads.
-# ---------------------------------------------------------------------------
 
 
 def _move_default(monkeypatch: pytest.MonkeyPatch, dto: type, name: str, value: object) -> None:
@@ -335,11 +340,15 @@ def _move_cases() -> list:
             [
                 (sections.ChannelConfig, "activation", "always"),
                 (sections.ChannelConfig, "agent", "reviewer"),
+                (sections.ChannelConfig, "bot", "helper"),
                 (sections.ChannelConfig, "thread_follow", False),
+                # Kept only beside the agent it names, so the moved default is that agent.
+                (sections.ChannelConfig, "shared_agent", "reviewer"),
+                (sections.ChannelConfig, "show_thinking", True),
             ],
             {"slack": {"channels": {"C1": {}}}},
             lambda c: dataclasses.astuple(c.slack_channels["C1"]),
-            ("always", "reviewer", False),
+            ("always", "reviewer", "helper", False, "reviewer", True),
         ),
         _case(
             "workspaces.dir-omitted",
@@ -356,11 +365,12 @@ def _move_cases() -> list:
                 (tailscale, "allowed_logins", ["owner@example.com"]),
                 (tailscale, "pin_scope", "login"),
                 (tailscale, "bind_refresh_chains", False),
+                (tailscale, "https_port", 8443),
                 (tailscale, "keep_awake", False),
             ],
             {"dashboard": {"tailscale": {}}},
             lambda c: dataclasses.astuple(c.dashboard.tailscale),
-            (True, True, ["owner@example.com"], "login", False, False),
+            (True, True, ["owner@example.com"], "login", False, 8443, False),
         ),
         _case(
             "dashboard.tailscale.keep_awake-malformed",
@@ -837,13 +847,6 @@ def _own_value_cases() -> list:
             [],
         ),
         _case(
-            "dashboard.browser_view_port-out-of-range",
-            [(sections.DashboardConfig, "browser_view_port", 8080)],
-            {"dashboard": {"browser_view_port": 70000}},
-            lambda c: c.dashboard.browser_view_port,
-            0,
-        ),
-        _case(
             "agents.session_color-malformed",
             [(sections.KiroCrewAgentConfig, "session_color", "#123456")],
             {"agents": {"crew": {"session_color": "not a colour"}}},
@@ -883,7 +886,8 @@ def _stub_roster_migration_cases() -> list:
     the effective set and the configured roster.
     """
     gateway = sections.McpGatewayConfig
-    moves = [(gateway, "enabled", True), (gateway, "stub_servers", ["moved"])]
+    # ``enabled`` defaults on, so the move is to off.
+    moves = [(gateway, "enabled", False), (gateway, "stub_servers", ["moved"])]
 
     def roster(c: loader.KiroCrewConfig) -> tuple[list[str], list[str]]:
         return c.mcp_gateway.stub_servers, c.mcp_gateway.stub_roster
@@ -928,19 +932,22 @@ def _stub_roster_migration_cases() -> list:
 
 
 class TestAMovedFieldDefaultMovesTheBuild:
-    @pytest.mark.parametrize(("moves", "document", "read", "expected"), _move_cases())
-    def test_the_build_follows_the_field(
-        self, tmp_path, monkeypatch, moves, document, read, expected
-    ):
-        for dto, name, value in moves:
-            _move_default(monkeypatch, dto, name, value)
-        assert read(_build(tmp_path, document)) == expected
-
     @pytest.mark.parametrize(
         ("moves", "document", "read", "expected"),
-        [*_own_value_cases(), *_stub_roster_migration_cases()],
+        [
+            *named_cases(
+                "test_the_build_follows_the_field",
+                ("moves", "document", "read", "expected"),
+                _move_cases(),
+            ),
+            *named_cases(
+                "test_a_value_of_its_own_holds_when_the_default_moves",
+                ("moves", "document", "read", "expected"),
+                [*_own_value_cases(), *_stub_roster_migration_cases()],
+            ),
+        ],
     )
-    def test_a_value_of_its_own_holds_when_the_default_moves(
+    def test_a_moved_default_reads_as_expected(
         self, tmp_path, monkeypatch, moves, document, read, expected
     ):
         for dto, name, value in moves:

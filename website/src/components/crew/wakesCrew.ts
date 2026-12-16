@@ -21,8 +21,12 @@ export function wakesCrew(
   isDefaultCrew: boolean,
   memberId: string,
 ): boolean {
-  if (job.script || job.command) return false
+  // `member_id` first: the server stamps it on every job a crewmate creates,
+  // script and command jobs included, so it is an explicit owner. Only the
+  // name-based fallbacks below must skip script and command jobs, which open no
+  // session and so run as no crew.
   if (job.member_id) return job.member_id === memberId
+  if (job.script || job.command) return false
   const seq = (job.agent_sequence || []).map(a => (a || '').trim()).filter(Boolean)
   if (seq.length > 1) return seq.includes(crew)
   const bound = (job.agent || '').trim()
@@ -50,11 +54,45 @@ interface WebhookTokenLike {
   enabled?: boolean
 }
 
-/** Whether `token` is bound to `crew`. Shared for the same reason wakesCrew is:
- *  the rail badge and the webhook pane both answer "whose token is this", and
- *  two spellings of the predicate would drift into disagreeing. */
-export function webhookBoundToCrew(token: WebhookTokenLike, crew: string): boolean {
-  return (token.agent || '') === crew && crew !== ''
+/** The fields of a crew record that decide which tokens can start its turns. */
+export interface CrewBindingLike {
+  name: string
+  kiro_agent: string
+  /** Optional: a caller without it never matches a registered hook. */
+  memory_store?: string
+}
+
+/** A registered hook as the webhooks payload lists it. */
+interface WebhookContextLike {
+  store_id?: string
+}
+
+/** Whether `token` can start turns as `crew`. A token pins an agent template,
+ *  never a crew, so it is listed for every crew that runs the pinned template.
+ *  A crew with its own memory is included on purpose: a hook it registers keeps
+ *  its memory, and a token on its template can deliver to that hook. Once a
+ *  registered hook records the crew's own store, a token pinned to ANY agent can
+ *  deliver to it too, so every pinned token is listed. The crew's own name also
+ *  matches: an older row can store the template's file name (`KiroPkg-captain`)
+ *  that dispatch maps to the name the file declares (`captain`), and that
+ *  declared name is what a token pins.
+ *  shortcut: the crew name stands in for the dispatch-resolved template; when the
+ *  agents payload carries that resolved name, compare it instead.
+ *  The pane may over-list, but it never hides a token with real access. Shared
+ *  for the same reason wakesCrew is: the rail badge and the webhook pane both
+ *  answer "whose token is this", and two spellings of the predicate would drift
+ *  into disagreeing. */
+export function webhookBoundToCrew(
+  token: WebhookTokenLike,
+  crew: CrewBindingLike | undefined,
+  contexts: readonly WebhookContextLike[] | undefined,
+): boolean {
+  const agent = token.agent || ''
+  if (agent === '') return false
+  if (crew?.kiro_agent === agent || crew?.name === agent) return true
+  // The shared `default` store is every Global chat's too, so it names no crew.
+  const store = crew?.memory_store || 'default'
+  return store !== 'default' && (contexts || []).some(c => c.store_id === store)
 }
 
 /** Whether `token` can actually start a turn right now. Two switches silence a

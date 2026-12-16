@@ -1,75 +1,85 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import OnboardingFlow from '../../components/OnboardingFlow'
 import AgentImportFlow from '../../components/AgentImportFlow'
-import PrivacyChapter from '../../components/PrivacyChapter'
 import { OnboardingShellHost } from '../../components/OnboardingChapterShell'
+import ErrorNotice from '../../components/ErrorNotice'
+import { Btn } from '../../components/ui'
+import { OverlayPortal } from '../../components/overlayRoot'
+import { i18nT } from '../../i18n/t'
+import { reportOnboardingStep } from '../../lib/onboardingTelemetry'
+import { safeGetItem } from '../../utils/safeStorage'
 
 /** The completion flags and writers `useTheme` owns, read afresh every render. */
 interface FirstRunFlags {
   onboarded: boolean
   importOnboarded: boolean
-  privacyAcked: boolean
   themeBootReady: boolean
+  /** The host's first-run state could not be read, or this tab may not write it
+   *  (not the owner); nothing may open from this browser's flags. */
+  hostStateUnread?: boolean
+  /** The owner check failed while first run is still owed: say so, with a retry. */
+  ownerCheckFailed?: boolean
+  retryOwnerCheck?: () => void
   markOnboarded: () => void
 }
 
 /**
- * Which first-run chapter is on screen: Import setup, then Privacy, then the
- * Customize tour. Derived from the completion flags on every
- * change, so the hand-offs below and the derive effect cannot disagree.
+ * Which first-run chapter is on screen: Import setup, then the Customize tour.
+ * Derived from the completion flags on every change, so the hand-offs below and
+ * the derive effect cannot disagree.
  */
-export function useFirstRunChapters({ onboarded, importOnboarded, privacyAcked, themeBootReady, markOnboarded }: FirstRunFlags) {
+export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady, hostStateUnread = false, ownerCheckFailed = false, retryOwnerCheck, markOnboarded }: FirstRunFlags) {
   // The E2E Playwright suite depends on this onboarding gate: playwright/auth.setup.ts
   // seeds localStorage['mc-onboarded']='1' so the first-run "Choose your look" modal
   // never overlays the shell and intercepts every spec's interactions. If this flag is
   // renamed or the modal moves off localStorage, update auth.setup.ts to match.
   const locallyImportOnboarded =
-    !!localStorage.getItem('mc-import-onboarded') || !!localStorage.getItem('mc-onboarded')
-  // Mirrors `privacyAcked`'s own seed in useTheme. The tour's seed below MUST
-  // consult it: a tree whose import chapter was completed by a build that
-  // predates the Privacy chapter has `mc-import-onboarded` set and no
-  // `mc-privacy-acked`, and seeding the tour open on that alone would put
-  // Customize on screen ahead of Privacy until theme boot resolves — and its
-  // "Done" would end first run from there. Same formula as the derive effect.
-  const locallyPrivacyAcked =
-    !!localStorage.getItem('mc-privacy-acked') || !!localStorage.getItem('mc-onboarded')
+    !!safeGetItem('mc-import-onboarded') || !!safeGetItem('mc-onboarded')
   const [showAgentImport, setShowAgentImport] = useState(false)
   // Set by a replay of the importer alone, never by first run. First run finishes
   // the chapter by itself when nothing is found to import; a replay shows that
   // result, or the click that asked for it gets no answer.
   const [keepEmptyImport, setKeepEmptyImport] = useState(false)
-  const [showPrivacy, setShowPrivacy] = useState(false)
+  // Never seeded while the host's state is unread or this tab is not yet
+  // confirmed as the owner: the derive below opens it once both answer.
   const [showOnboarding, setShowOnboarding] = useState(
-    () => locallyImportOnboarded && locallyPrivacyAcked && !localStorage.getItem('mc-onboarded'),
+    () => !hostStateUnread && locallyImportOnboarded && !safeGetItem('mc-onboarded'),
   )
+  // Read by the derive effect without being one of its inputs: closing the
+  // importer must not re-run the derive (its onComplete/onSkipAll already set
+  // the next chapter, and a re-derive would close a tour `/onboarding` asked
+  // for). Mirrored in an effect declared before the derive, so the derive in the
+  // same commit reads the current value.
+  const agentImportOpen = useRef(false)
+  useEffect(() => { agentImportOpen.current = showAgentImport }, [showAgentImport])
   const continueTourAfterImport = useRef(false)
-  // Where the mandatory Privacy chapter leads. 'customize' hands off to the
-  // onboarding tour (the normal chapter order); 'finish' ends first run right
-  // there, which is what "Skip all" from Import setup means — the user still has
-  // to pass through Privacy, but nothing follows it.
-  const privacyExit = useRef<'customize' | 'finish'>('customize')
-  // The ONLY way the tour chapter ends first run — deliberately shared by BOTH
-  // its exits ("Done" and every skip: "Skip all", a popover Skip, Escape).
-  // Privacy is mandatory, so no exit may mark onboarding complete while it is
-  // unacknowledged; handing the two props one function is what makes that
-  // symmetric by construction instead of by two closures agreeing. In the normal
-  // chapter order Privacy is already behind the user here and this just ends
-  // first run; the branch is what holds the mandate for a tree whose import
-  // chapter predates the Privacy chapter.
+  // Set when a chapter's exit hands off to the tour (the end of a replay
+  // `/onboarding` asked for, or of first run itself), cleared once it closes.
+  // The derive below opens the tour first run owes and closes one the seed
+  // opened from this browser's flags, but never closes a handed-off one: it
+  // re-runs when a late input answers (the owner check, say), and its false
+  // for an owner who finished first run would shut the tour they asked for.
+  const tourHandedOff = useRef(false)
+  useEffect(() => { if (!showOnboarding) tourHandedOff.current = false }, [showOnboarding])
+  const openTour = useCallback(() => {
+    tourHandedOff.current = true
+    setShowOnboarding(true)
+  }, [])
+  // The ONLY way the tour chapter ends first run, shared by BOTH its exits
+  // ("Done" and every skip: "Skip all", a popover Skip, Escape).
   const endFirstRun = useCallback(() => {
     setShowOnboarding(false)
-    if (!privacyAcked) {
-      privacyExit.current = 'finish'
-      setShowPrivacy(true)
-      return
-    }
     markOnboarded()
-  }, [privacyAcked, markOnboarded])
+  }, [markOnboarded])
   // Dismiss onboarding when server reports user is already onboarded
   // (handles the race: boot fetch completes after useState initializer ran).
   useEffect(() => { if (onboarded) setShowOnboarding(false) }, [onboarded])
-  // Seeds — and re-derives — which first-run chapter is open from the three
-  // completion flags. Chapter order is Import setup → Privacy → Customize/tour,
+  // The tour's seed above reads this browser's flags before the host answers;
+  // when the host cannot be read those flags are all there is, so the seeded
+  // tour closes rather than finish first run from them.
+  useEffect(() => { if (hostStateUnread) setShowOnboarding(false) }, [hostStateUnread])
+  // Seeds — and re-derives — which first-run chapter is open from the two
+  // completion flags. Chapter order is Import setup → Customize/tour,
   // so each chapter opens only once its predecessor is marked done. Runs on
   // every flag change (not just boot) so the hand-offs below and this effect
   // can never disagree about what should be on screen.
@@ -86,9 +96,13 @@ export function useFirstRunChapters({ onboarded, importOnboarded, privacyAcked, 
     // for every case except the one it broke. Same split as the `onboarded`
     // effect above, which only ever closes the tour.
     if (!importOnboarded) setShowAgentImport(true)
-    setShowPrivacy(importOnboarded && !privacyAcked)
-    setShowOnboarding(importOnboarded && privacyAcked && !onboarded)
-  }, [importOnboarded, privacyAcked, onboarded, themeBootReady])
+    // One chapter at a time. A replayed importer is open while the flags still
+    // say a later chapter is due; deriving that chapter now would stack it on
+    // the importer. The importer's own exits open whatever comes next.
+    if (agentImportOpen.current) return
+    const tourOwed = importOnboarded && !onboarded
+    if (tourOwed || !tourHandedOff.current) setShowOnboarding(tourOwed)
+  }, [importOnboarded, onboarded, themeBootReady])
   useEffect(() => {
     const replay = (event: Event) => {
       continueTourAfterImport.current =
@@ -103,26 +117,62 @@ export function useFirstRunChapters({ onboarded, importOnboarded, privacyAcked, 
     return () => window.removeEventListener('mc-start-import', replay)
   }, [])
   return {
-    showAgentImport, setShowAgentImport, keepEmptyImport, showPrivacy, setShowPrivacy, showOnboarding, setShowOnboarding,
-    continueTourAfterImport, privacyExit, endFirstRun,
+    showAgentImport, setShowAgentImport, keepEmptyImport, showOnboarding, setShowOnboarding,
+    continueTourAfterImport, openTour, endFirstRun,
+    ownerCheckFailed, retryOwnerCheck, importOnboarded,
   }
 }
 
-/** The three chapters, inside the one first-run chrome host. */
-export function FirstRunChapters({ firstRun, onboarded, privacyAcked, markOnboarded, markImportOnboarded, markPrivacyAcked }: {
+/** The two chapters, inside the one first-run chrome host. */
+export function FirstRunChapters({ firstRun, onboarded, markOnboarded, markImportOnboarded }: {
   firstRun: ReturnType<typeof useFirstRunChapters>
   onboarded: boolean
-  privacyAcked: boolean
   markOnboarded: () => void
   markImportOnboarded: () => void
-  markPrivacyAcked: () => void
 }) {
   const {
-    showAgentImport, setShowAgentImport, keepEmptyImport, showPrivacy, setShowPrivacy, showOnboarding, setShowOnboarding,
-    continueTourAfterImport, privacyExit, endFirstRun,
+    showAgentImport, setShowAgentImport, keepEmptyImport, showOnboarding, setShowOnboarding,
+    continueTourAfterImport, openTour, endFirstRun,
+    ownerCheckFailed, retryOwnerCheck, importOnboarded,
   } = firstRun
+  // A chapter's exit is counted only while its own completion flag is still
+  // unset: that is first run's one pass through it. A replay (Settings,
+  // `/onboarding`) runs with the flag set and reports nothing.
+  const reportImport = (action: 'done' | 'skip') => {
+    if (!importOnboarded) reportOnboardingStep({ step: 'import', action })
+  }
+  const reportTour = (action: 'done' | 'skip') => {
+    if (!onboarded) reportOnboardingStep({ step: 'tour', action })
+  }
+  // Dismissed for this page load: the notice sits over the composer's corner,
+  // and an outage that outlasts Try again must not keep send out of reach.
+  const [ownerNoticeDismissed, setOwnerNoticeDismissed] = useState(false)
   return (
     <>
+    {/* First run is owed but held: the owner check failed, so no chapter may
+        open. Said, with a retry, instead of a dashboard that looks finished. */}
+    {ownerCheckFailed && !ownerNoticeDismissed && (
+      <OverlayPortal>
+        <div
+          className="fixed bottom-safe-offset-4 right-safe-offset-4 z-[9999] w-[min(360px,calc(100vw-2rem-var(--safe-area-x)-var(--safe-area-x)))] rounded-lg shadow-lg"
+          style={{ background: 'var(--bg)' }}
+          data-testid="first-run-owner-check-error"
+        >
+          <ErrorNotice
+            message={i18nT('components.onboardingChapterShell.owner_check_failed')}
+            impact="partial"
+            askAgent
+            actionPlacement="below"
+            onDismiss={() => setOwnerNoticeDismissed(true)}
+            actions={retryOwnerCheck && (
+              <Btn type="button" onClick={() => { void retryOwnerCheck() }}>
+                {i18nT('components.agentImportFlow.try_again')}
+              </Btn>
+            )}
+          />
+        </div>
+      </OverlayPortal>
+    )}
     {/* First-run modal chrome mounted ONCE (scrim + accent panel + floating
         mascots) so the import→customize hand-off swaps only the right-column
         content — the mascots never remount/replay, killing the transition
@@ -130,61 +180,44 @@ export function FirstRunChapters({ firstRun, onboarded, privacyAcked, markOnboar
         still renders standalone (its own chrome) when used outside a host. */}
     <OnboardingShellHost>
       {/* First-run chapter 1 — import gate. Existing users inherit the old
-          onboarding marker, while new users reach Privacy (and then the
-          feature tour) only after this flow. */}
+          onboarding marker, while new users reach the feature tour only after
+          this flow. */}
       <AgentImportFlow
         initialOpen={showAgentImport}
         keepOpenWhenEmpty={keepEmptyImport}
-        onComplete={() => {
+        onComplete={(exit) => {
+          // `empty` is the chapter passing by itself, not a step the person took.
+          if (exit === 'done' || exit === 'skip') reportImport(exit)
           markImportOnboarded()
           setShowAgentImport(false)
           const wantsTour = !onboarded || continueTourAfterImport.current
           continueTourAfterImport.current = false
-          if (!privacyAcked) {
-            privacyExit.current = wantsTour ? 'customize' : 'finish'
-            setShowPrivacy(true)
-            return
-          }
-          if (wantsTour) setShowOnboarding(true)
+          if (wantsTour) openTour()
         }}
-        onSkipAll={() => {
-          // Skip the rest of first run — but NOT the Privacy chapter, which is
-          // mandatory: show it, and let its Continue mark onboarding done so
-          // the user lands in the product (new chat) straight after it.
+        onDismiss={() => setShowAgentImport(false)}
+        onSkipAll={(exit) => {
+          // Skip the rest of first run: the user lands in the product (new
+          // chat) straight away.
+          if (exit === 'done' || exit === 'skip') {
+            reportImport(exit)
+            reportTour('skip')
+          }
           markImportOnboarded()
           setShowAgentImport(false)
           continueTourAfterImport.current = false
-          if (!privacyAcked) {
-            privacyExit.current = 'finish'
-            setShowPrivacy(true)
-            return
-          }
           markOnboarded()
           setShowOnboarding(false)
         }}
       />
 
-      {/* First-run chapter 2 — Privacy. Mandatory and un-skippable: every path
-          out of chapter 1 (finish, "Skip import", nothing to import, "Skip
-          all") arrives here. */}
-      <PrivacyChapter
-        open={showPrivacy}
-        onContinue={() => {
-          markPrivacyAcked()
-          setShowPrivacy(false)
-          if (privacyExit.current === 'finish') markOnboarded()
-          else setShowOnboarding(true)
-        }}
-      />
-
-      {/* First-run chapter 3 — Customize + feature tour (theme → about you →
+      {/* First-run chapter 2 — Customize + feature tour (theme → about you →
           Schedule → Apps → Sessions). Rendered unconditionally so the
           `/onboarding` slash command can reopen it anytime; internal
           visibility is seeded by `initialOpen`. */}
       <OnboardingFlow
         initialOpen={showOnboarding}
-        onComplete={endFirstRun}
-        onSkipAll={endFirstRun}
+        onComplete={() => { reportTour('done'); endFirstRun() }}
+        onSkipAll={() => { reportTour('skip'); endFirstRun() }}
       />
     </OnboardingShellHost>
     </>

@@ -18,9 +18,7 @@ patched inside the process: the memory bar is set through the operator's own
 
 from __future__ import annotations
 
-import asyncio
 import json
-import time
 from pathlib import Path
 
 import pytest
@@ -29,6 +27,7 @@ from kiro_crew.subagent_wait_reasons import (
     QUEUED_REASON_CONCURRENCY_LIMIT,
     QUEUED_REASON_LOW_MEMORY,
 )
+from kiro_crew.testing.wait import async_wait_until
 
 pytestmark = pytest.mark.integration
 
@@ -131,14 +130,20 @@ def _write_spec(directory: Path, name: str, **extra) -> None:
 
 async def _settled(gw, session: str, spawn_id: str, *, secs: float = 60.0) -> dict:
     """Wait until the run is done so no child outlives the test body."""
-    deadline = time.monotonic() + secs
-    while time.monotonic() < deadline:
+
+    async def _done_entry() -> dict | None:
         listing = await gw.get_json("/api/spawn", headers=gw.mcp_headers(session), auth=False)
         for entry in listing["agents"]:
             if entry["id"] == spawn_id and entry["done"]:
                 return entry
-        await asyncio.sleep(0.2)
-    pytest.fail(f"spawn {spawn_id} did not settle in {secs}s")
+        return None
+
+    return await async_wait_until(
+        _done_entry,
+        timeout=secs,
+        interval=0.2,
+        describe=lambda: f"spawn {spawn_id} did not settle",
+    )
 
 
 #: Where kiro-cli reads the spawn allow-list from an agent spec. A glob list;
@@ -198,9 +203,10 @@ async def test_security_snapshots_are_guarded(gateway_boot) -> None:
 @pytest.mark.asyncio
 async def test_a_fresh_home_ships_the_credential_ceiling_intact(gateway_boot) -> None:
     """What the security surface reports on a home nobody has configured: no
-    opt-out is recorded, every built-in denied rule is on, and the AWS
-    credential directory is among the paths the gate refuses. A report that
-    the agent read ``~/.aws/credentials`` (bug 15) is triaged against this
+    opt-out is recorded, no governance pin exists, every built-in denied rule
+    ships off except the floor-enforced rows (which no file can turn off), and
+    the AWS credential directory is among the paths the gate refuses. A report
+    that the agent read ``~/.aws/credentials`` (bug 15) is triaged against this
     baseline first: if these hold on the reporter's home, the read did not go
     through the gate this snapshot describes.
     """
@@ -210,10 +216,17 @@ async def test_a_fresh_home_ships_the_credential_ceiling_intact(gateway_boot) ->
         assert denied["user_added"] == [], denied
         assert denied["governance_locked"] is False, denied
         builtins = denied["builtins"]
-        assert builtins and all(rule["enabled"] for rule in builtins), [
-            rule["id"] for rule in builtins if not rule["enabled"]
+        assert builtins, denied
+        # Built-in rows ship off: on a fresh home a row is on exactly when an
+        # always-on floor enforces it, and no row carries a governance pin.
+        assert not [rule["id"] for rule in builtins if rule["pinned"]], builtins
+        mismatched = [
+            rule["id"] for rule in builtins if rule["enabled"] != (rule["lock_reason"] == "floor")
         ]
-        assert denied["effective_count"] == len(builtins), denied["effective_count"]
+        assert mismatched == [], mismatched
+        assert any(rule["lock_reason"] == "floor" for rule in builtins), builtins
+        enabled = sum(1 for rule in builtins if rule["enabled"])
+        assert denied["effective_count"] == enabled, denied["effective_count"]
 
         posture = await gw.get_json("/api/security/posture")
         controls = {c["key"]: c for c in posture["controls"]}
@@ -221,7 +234,9 @@ async def test_a_fresh_home_ships_the_credential_ceiling_intact(gateway_boot) ->
         labels = {item["label"] for item in sensitive["items"]}
         assert "~/.aws" in labels, sorted(labels)[:40]
         assert sensitive["count"] == len(sensitive["items"]), sensitive["count"]
-        assert posture["counts"]["denied_commands"] == denied["effective_count"], posture["counts"]
+        # The posture row counts the shipped catalogue, not the enforced set.
+        shipped = sum(1 for rule in builtins if rule["source"] == "builtin")
+        assert posture["counts"]["denied_commands"] == shipped, posture["counts"]
 
         stats = await gw.get_json("/api/security/stats")
         assert stats["denied_commands"] == denied["effective_count"], stats

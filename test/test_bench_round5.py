@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import os
 from pathlib import Path
 
@@ -117,7 +118,7 @@ def _embed(text: str) -> list[float]:
     return [float(len(text) % 7), 0.5]
 
 
-# ── Finding 2: the identity must describe what actually ran ──────────────────
+# ── the identity must describe what actually ran ─────────────────────────────
 
 
 def test_recorded_identity_comes_from_the_live_embedder(monkeypatch) -> None:
@@ -152,7 +153,7 @@ def test_an_unreadable_identity_refuses_rather_than_claiming_the_bundled_one(
     assert "does not report its identity" in str(excinfo.value)
 
 
-# ── Finding 3: a mid-run inference failure must refuse ───────────────────────
+# ── a mid-run inference failure must refuse ──────────────────────────────────
 
 
 def test_a_null_embedding_after_readiness_aborts_the_run(tmp_path: Path) -> None:
@@ -177,8 +178,31 @@ def test_a_null_embedding_after_readiness_aborts_the_run(tmp_path: Path) -> None
     assert calls["n"] >= 2, "the run should have got past the first fragment"
 
 
-def test_a_healthy_run_is_unaffected(tmp_path: Path) -> None:
+@pytest.mark.parametrize("unusable", [[math.nan, 0.2], [0.0, 0.0]], ids=["nan", "zeros"])
+def test_an_unusable_embedding_after_readiness_aborts_the_run(
+    tmp_path: Path, unusable: list[float]
+) -> None:
+    """The store keeps such a vector out (a NULL embedding), so the run refuses as for none."""
+    calls = {"n": 0}
+
+    def flaky(text: str) -> list[float]:
+        calls["n"] += 1
+        return [0.1, 0.2] if calls["n"] == 1 else list(unusable)
+
+    with pytest.raises(IngestError) as excinfo:
+        ingest_instance(
+            _instance(),
+            db_path=tmp_path / "unusable.db",
+            embed_fn=flaky,
+            config=IngestConfig(granularity="turn", timeline="now"),
+        )
+    assert "keyword" in str(excinfo.value)
+
+
+def test_a_healthy_run_is_unaffected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Otherwise the suite could pass by making the harness refuse everything."""
+    # One fake vector for every text trips FAISS's near-duplicate check.
+    monkeypatch.setattr("kiro_crew.vector_memory._HAS_FAISS", False)
     loaded = ingest_instance(
         _instance(),
         db_path=tmp_path / "ok.db",
@@ -192,7 +216,7 @@ def test_a_healthy_run_is_unaffected(tmp_path: Path) -> None:
         loaded.close()
 
 
-# ── Finding 4: session granularity has no turn level ────────────────────────
+# ── session granularity has no turn level ────────────────────────────────────
 
 
 def _one_result() -> list[QueryRetrieval]:
@@ -281,7 +305,7 @@ def test_turn_mode_dropped_gold_is_unchanged(tmp_path: Path) -> None:
         loaded.close()
 
 
-# ── Finding 5: the corpus readers must not follow a final symlink ────────────
+# ── the corpus readers must not follow a final symlink ───────────────────────
 
 
 @posix_symlinks

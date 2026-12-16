@@ -19,6 +19,7 @@ from dashboard_owner_helpers import as_owner
 
 from kiro_crew.dashboard.chat_handlers import _slot_switch_session_lock
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+from kiro_crew.testing.wait import await_until, finished, until_parked
 
 _LINKED_KEY = "slack:8442.001"
 
@@ -33,18 +34,8 @@ def _alias_state(slot_a: _ChatSlot, slot_b: _ChatSlot) -> DashboardState:
 class TestAliasSlotSwitchSerialization:
     """Two alias slots on ONE session must serialize against each other.
 
-    ``effective_session_key`` folds every alias onto the session a slot's
-    turns actually run on, so two slot names can address one live session
-    (a channel- or cron-born slot carries the real key in
-    ``linked_session_key``). The switch handlers serialize on ``slot._lock``
-    and ``slot._model_pick_lock``, both created per ``_ChatSlot`` — so two
-    switches arriving through DIFFERENT aliases take different locks and
-    neither waits for the other: both commit, both reset the shared session,
-    and the two slots' committed settings can disagree with each other and
-    with the live provider. ``_autocompact_txn_locks`` already solved this
-    class for its own endpoint by keying the lock on the shared resource
-    rather than on the slot; these tests pin the same shape for the switch
-    handlers.
+    Per-slot locks would let two aliases of one session both commit and disagree with the
+    live provider, so the lock is keyed on the session, as ``_autocompact_txn_locks`` is.
     """
 
     @pytest.mark.asyncio
@@ -64,8 +55,7 @@ class TestAliasSlotSwitchSerialization:
             seen_at_reset.append((slot_a.model, slot_b.model))
             if len(seen_at_reset) == 1:
                 first_reset_started.set()
-                # flake-ok: pre-existing unbounded wait inside the stub until the test releases it, moved verbatim; tracked for a de-flake pass
-                await release_first_reset.wait()
+                await await_until(release_first_reset, what="the test's release gate")
             return True
 
         state.sessions.reset = AsyncMock(side_effect=_reset)
@@ -73,25 +63,24 @@ class TestAliasSlotSwitchSerialization:
             first = asyncio.create_task(
                 client.post("/api/chat/slots/alias-a/model", json={"model": _MODEL_A})
             )
-            # flake-ok: pre-existing unbounded wait for the stubbed reset to start, moved verbatim; tracked for a de-flake pass
-            await first_reset_started.wait()
-            second = asyncio.create_task(
-                client.post("/api/chat/slots/alias-b/model", json={"model": _MODEL_B})
-            )
-            # Give the second request time to run as far as it can. Per-slot
-            # locks are DISJOINT across aliases, so without a session-keyed
-            # lock it runs to completion right here: it commits its model and
-            # resets the very session the first request is still resetting.
-            # flake-ok: pre-existing 50 ms sleep that lets the racing request reach the held lock, moved verbatim; tracked for a de-flake pass
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-            await asyncio.sleep(0.05)
-            assert slot_b.model == ""
-            assert state.sessions.reset.await_count == 1
-            release_first_reset.set()
-            # flake-ok: pre-existing await of a request task the test has already unblocked, moved verbatim; tracked for a de-flake pass
-            resp1 = await first
-            # flake-ok: pre-existing await of a request task the test has already unblocked, moved verbatim; tracked for a de-flake pass
-            resp2 = await second
+            try:
+                await await_until(first_reset_started, what="the first switch reaching its reset")
+                second = asyncio.create_task(
+                    client.post("/api/chat/slots/alias-b/model", json={"model": _MODEL_B})
+                )
+                # Wait until the second request is queued on the session lock the first
+                # one holds. Per-slot locks are DISJOINT across aliases, so without a
+                # session-keyed lock it never queues: it runs to completion, commits its
+                # model and resets the very session the first request is still resetting.
+                await until_parked(
+                    _slot_switch_session_lock(_LINKED_KEY), describe=lambda: repr(second)
+                )
+                assert slot_b.model == ""
+                assert state.sessions.reset.await_count == 1
+            finally:
+                release_first_reset.set()
+            resp1 = await await_until(first, what="the first alias's model switch")
+            resp2 = await await_until(second, what="the second alias's model switch")
             assert resp1.status == 200
             assert resp2.status == 200
             # Each reset observed exactly the state its own request committed.
@@ -117,18 +106,17 @@ class TestAliasSlotSwitchSerialization:
         state = _mock_state(slot, provider=None)
         state.sessions.reset = AsyncMock(return_value=True)
         state.conversation_log = MagicMock()
+        session_lock = _slot_switch_session_lock(_LINKED_KEY)
         async with TestClient(TestServer(as_owner(_make_app(state)))) as client:
-            async with _slot_switch_session_lock(_LINKED_KEY):
+            async with session_lock:
                 task = asyncio.create_task(
                     client.post("/api/chat/slots/alias-a/agent", json={"agent": "new-agent"})
                 )
-                # flake-ok: pre-existing 50 ms sleep that lets the racing request reach the held lock, moved verbatim; tracked for a de-flake pass
-                # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-                await asyncio.sleep(0.05)
+                # Wait until the racing request is queued on the held lock.
+                await until_parked(session_lock, describe=lambda: repr(task))
                 assert slot.agent == "old-agent"
                 state.sessions.reset.assert_not_awaited()
-            # flake-ok: pre-existing await of a request task the test has already unblocked, moved verbatim; tracked for a de-flake pass
-            resp = await task
+            resp = await await_until(task, what="the agent switch")
             assert resp.status == 200
             assert slot.agent == "new-agent"
 
@@ -139,18 +127,17 @@ class TestAliasSlotSwitchSerialization:
         slot.linked_session_key = _LINKED_KEY
         state = _mock_state(slot, provider=None)
         state.sessions.reset = AsyncMock(return_value=True)
+        session_lock = _slot_switch_session_lock(_LINKED_KEY)
         async with TestClient(TestServer(_make_app(state))) as client:
-            async with _slot_switch_session_lock(_LINKED_KEY):
+            async with session_lock:
                 task = asyncio.create_task(
                     client.post("/api/chat/slots/alias-a/model", json={"model": _MODEL_B})
                 )
-                # flake-ok: pre-existing 50 ms sleep that lets the racing request reach the held lock, moved verbatim; tracked for a de-flake pass
-                # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-                await asyncio.sleep(0.05)
+                # Wait until the racing request is queued on the held lock.
+                await until_parked(session_lock, describe=lambda: repr(task))
                 assert slot.model == _MODEL_A
                 state.sessions.reset.assert_not_awaited()
-            # flake-ok: pre-existing await of a request task the test has already unblocked, moved verbatim; tracked for a de-flake pass
-            resp = await task
+            resp = await await_until(task, what="the model switch")
             assert resp.status == 200
             assert slot.model == _MODEL_B
 
@@ -162,21 +149,20 @@ class TestAliasSlotSwitchSerialization:
         state = _mock_state(slot, provider=None)
         state.sessions.reset = AsyncMock(return_value=True)
         state.conversation_log = MagicMock()
+        session_lock = _slot_switch_session_lock(_LINKED_KEY)
         async with TestClient(TestServer(_make_app(state))) as client:
-            async with _slot_switch_session_lock(_LINKED_KEY):
+            async with session_lock:
                 task = asyncio.create_task(
                     client.post(
                         "/api/chat/slots/alias-a/reasoning-effort",
                         json={"reasoning_effort": "high"},
                     )
                 )
-                # flake-ok: pre-existing 50 ms sleep that lets the racing request reach the held lock, moved verbatim; tracked for a de-flake pass
-                # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-                await asyncio.sleep(0.05)
+                # Wait until the racing request is queued on the held lock.
+                await until_parked(session_lock, describe=lambda: repr(task))
                 assert slot.reasoning_effort == ""
                 state.sessions.reset.assert_not_awaited()
-            # flake-ok: pre-existing await of a request task the test has already unblocked, moved verbatim; tracked for a de-flake pass
-            resp = await task
+            resp = await await_until(task, what="the effort switch")
             assert resp.status == 200
             assert slot.reasoning_effort == "high"
 
@@ -192,18 +178,17 @@ class TestAliasSlotSwitchSerialization:
         slot.linked_session_key = _LINKED_KEY
         state = _mock_state(slot, provider=None)
         state.sessions.reset = AsyncMock(return_value=True)
+        session_lock = _slot_switch_session_lock(_LINKED_KEY)
         async with TestClient(TestServer(_make_app(state))) as client:
-            async with _slot_switch_session_lock(_LINKED_KEY):
+            async with session_lock:
                 task = asyncio.create_task(
                     client.post("/api/chat/slots/alias-a/workspace", json={"workspace": "new-ws"})
                 )
-                # flake-ok: pre-existing 50 ms sleep that lets the racing request reach the held lock, moved verbatim; tracked for a de-flake pass
-                # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-                await asyncio.sleep(0.05)
+                # Wait until the racing request is queued on the held lock.
+                await until_parked(session_lock, describe=lambda: repr(task))
                 assert slot.workspace == "old-ws"
                 state.sessions.reset.assert_not_awaited()
-            # flake-ok: pre-existing await of a request task the test has already unblocked, moved verbatim; tracked for a de-flake pass
-            resp = await task
+            resp = await await_until(task, what="the workspace switch")
             assert resp.status == 200
             assert slot.workspace == "new-ws"
 
@@ -214,18 +199,17 @@ class TestAliasSlotSwitchSerialization:
         slot.linked_session_key = _LINKED_KEY
         state = _mock_state(slot, provider=None)
         state.sessions.reset = AsyncMock(return_value=True)
+        session_lock = _slot_switch_session_lock(_LINKED_KEY)
         async with TestClient(TestServer(_make_app(state))) as client:
-            async with _slot_switch_session_lock(_LINKED_KEY):
+            async with session_lock:
                 task = asyncio.create_task(
                     client.post("/api/chat/slots/model", json={"model": _MODEL_B})
                 )
-                # flake-ok: pre-existing 50 ms sleep that lets the racing request reach the held lock, moved verbatim; tracked for a de-flake pass
-                # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-                await asyncio.sleep(0.05)
+                # Wait until the racing request is queued on the held lock.
+                await until_parked(session_lock, describe=lambda: repr(task))
                 assert slot.model == _MODEL_A
                 state.sessions.reset.assert_not_awaited()
-            # flake-ok: pre-existing await of a request task the test has already unblocked, moved verbatim; tracked for a de-flake pass
-            resp = await task
+            resp = await await_until(task, what="the bulk model switch")
             data = await resp.json()
             assert resp.status == 200
             assert data["switched"] == ["alias-a"]
@@ -233,18 +217,9 @@ class TestAliasSlotSwitchSerialization:
 
     @pytest.mark.asyncio
     async def test_a_rebind_while_queued_locks_the_new_session(self):
-        # The window GPT 5.6 found on the first revision, closed structurally.
-        # A rebind can land while a request queues on slot._lock, which is why
-        # every handler resolves the key INSIDE that lock (pinned by
-        # test_binding_that_lands_while_queued_on_the_lock_is_the_one_switched).
-        # Had the session lock been keyed on any EARLIER read, the handler would
-        # hold the lock for the OLD session while probing and resetting the new
-        # one -- so an alias switching the new session would not be serialized
-        # against it, and the post-await re-checks could not see it because they
-        # compare against session_key, which is already the new key.
-        # Entering the session lock AFTER the in-lock read makes the lock key
-        # and the acted-on key the same value. This pins that: hold the NEW
-        # session's lock, and the handler must wait for it.
+        # A rebind can land while a request queues on slot._lock, so the session lock is
+        # taken AFTER the in-lock key read; an earlier key would lock the OLD session.
+        # Hold the NEW session's lock: the handler must wait for it.
         s2 = "slack:8442.999"
         s2_lock = _slot_switch_session_lock(s2)
         slot = _ChatSlot("alias-a")
@@ -253,31 +228,23 @@ class TestAliasSlotSwitchSerialization:
         state = _mock_state(slot, provider=None)
         state.sessions.reset = AsyncMock(return_value=True)
         async with TestClient(TestServer(_make_app(state))) as client:
-            # flake-ok: pre-existing acquire of a permit no other task holds, so it returns at once; moved verbatim
-            await s2_lock.acquire()
-            try:
+            async with s2_lock:
                 async with slot._lock:
                     task = asyncio.create_task(
                         client.post("/api/chat/slots/alias-a/model", json={"model": _MODEL_B})
                     )
-                    # flake-ok: pre-existing 50 ms sleep that lets the racing request reach the held lock, moved verbatim; tracked for a de-flake pass
-                    # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-                    await asyncio.sleep(0.05)
+                    # Wait until the request is queued on slot._lock.
+                    await until_parked(slot._lock, describe=lambda: repr(task))
                     # Rebind while it is queued on slot._lock.
                     slot.linked_session_key = s2
                 # slot._lock is free now, so the handler resolves s2 and must
                 # queue on L(s2) -- which this test holds. Keyed on the stale
                 # pre-lock read it would instead sail through holding L(S1).
-                # flake-ok: pre-existing 50 ms sleep that lets the racing request reach the held lock, moved verbatim; tracked for a de-flake pass
-                # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-                await asyncio.sleep(0.05)
+                await until_parked(s2_lock, describe=lambda: repr(task))
                 assert not task.done()
                 assert slot.model == _MODEL_A
                 state.sessions.reset.assert_not_awaited()
-            finally:
-                s2_lock.release()
-            # flake-ok: pre-existing await of a request task the test has already unblocked, moved verbatim; tracked for a de-flake pass
-            resp = await task
+            resp = await await_until(task, what="the model switch")
             assert resp.status == 200
             # The binding that landed is still the one switched.
             assert slot.model == _MODEL_B
@@ -300,8 +267,9 @@ class TestAliasSlotSwitchSerialization:
                 # Completes WITHOUT the held lock being released. Bounded so a
                 # regression to ONE global switch lock reddens here promptly
                 # instead of hanging: the correct path takes milliseconds.
-                resp = await asyncio.wait_for(
+                resp = await finished(
                     client.post("/api/chat/slots/other/model", json={"model": _MODEL_B}),
+                    "the unrelated slot's model switch",
                     timeout=5,
                 )
                 assert resp.status == 200
@@ -335,13 +303,10 @@ class TestSlotProjectSwitchAtomicity:
                 task = asyncio.create_task(
                     client.post("/api/chat/slots/test/project", json={"project": new_dir})
                 )
-                # Let the request pass validation and block on the slot lock.
-                # flake-ok: pre-existing 50 ms sleep that lets the racing request reach the held lock, moved verbatim; tracked for a de-flake pass
-                # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-                await asyncio.sleep(0.05)
+                # Wait until the request has passed validation and is queued on the slot lock.
+                await until_parked(slot._lock, describe=lambda: repr(task))
                 assert slot.project == "/workspace/old-ws"
-            # flake-ok: pre-existing await of a request task the test has already unblocked, moved verbatim; tracked for a de-flake pass
-            resp = await task
+            resp = await await_until(task, what="the project set")
             assert resp.status == 200
             assert slot.project == new_dir
 
@@ -360,14 +325,11 @@ class TestBulkModelSwitchAtomicity:
                 task = asyncio.create_task(
                     client.post("/api/chat/slots/model", json={"model": _MODEL_B})
                 )
-                # Let the request reach (and block on) the slot lock.
-                # flake-ok: pre-existing 50 ms sleep that lets the racing request reach the held lock, moved verbatim; tracked for a de-flake pass
-                # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-                await asyncio.sleep(0.05)
+                # Wait until the request has reached (and is queued on) the slot lock.
+                await until_parked(slot._lock, describe=lambda: repr(task))
                 assert slot.model == _MODEL_A
                 state.sessions.reset.assert_not_awaited()
-            # flake-ok: pre-existing await of a request task the test has already unblocked, moved verbatim; tracked for a de-flake pass
-            resp = await task
+            resp = await await_until(task, what="the bulk model switch")
             data = await resp.json()
             assert resp.status == 200
             assert data["switched"] == ["test"]
@@ -388,16 +350,13 @@ class TestBulkModelSwitchAtomicity:
                 task = asyncio.create_task(
                     client.post("/api/chat/slots/model", json={"model": _MODEL_B})
                 )
-                # Let the request pass the unlocked pre-check and block on the
-                # lock, then start a turn before releasing it.
-                # flake-ok: pre-existing 50 ms sleep that lets the racing request reach the held lock, moved verbatim; tracked for a de-flake pass
-                # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-                await asyncio.sleep(0.05)
+                # Wait until the request has passed the unlocked pre-check and is
+                # queued on the lock, then start a turn before releasing it.
+                await until_parked(slot._lock, describe=lambda: repr(task))
                 running_task = MagicMock()
                 running_task.done.return_value = False
                 slot.task = running_task
-            # flake-ok: pre-existing await of a request task the test has already unblocked, moved verbatim; tracked for a de-flake pass
-            resp = await task
+            resp = await await_until(task, what="the bulk model switch")
             data = await resp.json()
             assert resp.status == 200
             assert data["skipped_running"] == ["test"]
@@ -564,7 +523,10 @@ class TestBulkModelSwitchAtomicity:
             assert data["skipped_running"] == ["test"]
             assert data["switched"] == []
             assert slot.model == _MODEL_A
-            assert state.sessions.reset.await_args.kwargs == {"skip_if_busy": True}
+            assert state.sessions.reset.await_args.kwargs == {
+                "skip_if_busy": True,
+                "forget_unused_start": True,
+            }
 
     @pytest.mark.asyncio
     async def test_live_turn_on_effective_session_is_skipped_before_the_reset(self):

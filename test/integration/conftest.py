@@ -133,8 +133,19 @@ cross-home flake three tests later.
      shutdown, which would keep the next boot's writer from starting.
    * ``sandbox._SHIM_ARGV_CACHE`` -- the spawn shim's resolved argv, derived
      from the boot's config and home.
+   * ``apps.credential_masks._cache`` -- the parsed ``credentialMasks`` of
+     every app manifest the boot's spawns read, keyed on the home's paths.
+   * ``apps.manager_records._recorded_names_cache`` -- the apps folder's
+     recorded entry names that a boot's listings reuse, keyed on its path.
+   * ``apps.app_agent_tools._cache`` and ``_third_party_cache`` -- the agent
+     tools the home's installed apps declare (and, for third-party apps, the
+     owner approved), keyed on that home's manifests and approved sets.
+   * ``apps.routes_proxy`` app-secret cache and its invalidation counts -- the
+     secret the reverse proxy signs each app's requests with, keyed by app name
+     only. A later home with an app of the same name would have its requests
+     signed with the earlier home's secret, which its backend refuses.
    * ``config.loader`` materialized-agent snapshot (``_MATERIALIZED_AGENTS``,
-     ``_MATERIALIZED_STEMS``, ``_MATERIALIZED_SEEN``, ``_MATERIALIZED_COMPLETE``,
+     ``_MATERIALIZED_STEMS``, ``_MATERIALIZED_SEEN``, ``_MATERIALIZED_COMPLETE``, ``_MATERIALIZED_MEMO``,
      ``_MATERIALIZED_AGENTS_READY``) -- the declared names, file-name map,
      removal evidence and scan completeness of the home's
      ``kiro/agents`` directory, which the next boot would read as its own until
@@ -143,9 +154,6 @@ cross-home flake three tests later.
      ``auto_update_effect``, read from the boot's install root and policy; a
      stale one is served on the next boot's status frames, and it is also what
      arms the status path's background re-derivation.
-   * ``browser_cli.launch._warned_lifecycle_losses`` -- the warn-once set for
-     browser-socket lifecycle losses; carried across boots it would silence
-     the second boot's first diagnostic.
    * ``sandbox`` cgroup-counter baselines (``_SLICE_THROTTLE_PROBE_SEEN``,
      ``_SLICE_THROTTLE_EDGE_AT``, ``_SLICE_MEMHIGH_EVENTS_SEEN``,
      ``_SLICE_OOM_SEEN``) -- each is "seeded from the first read in this
@@ -167,6 +175,15 @@ cross-home flake three tests later.
      store read. Within that window the next boot would serve the previous
      home's counts; past it, whether the next boot refreshes depends on how
      long the boots took.
+   * ``mcp_gateway.overlay_refresh._refresher`` -- the running broker's
+     overlay-refresh hook, bound to that boot's orchestrator; the broker stop
+     clears it, and this covers a boot whose teardown did not reach the stop.
+   * ``kas_workflows.chat._DASHBOARD_WIRING`` -- the start's KAS workflow
+     hooks install, a task of that boot's event loop that a dashboard chat's
+     session start waits for while it runs. The shutdown ends the task but
+     keeps the handle, and the next boot records its own only after its bind,
+     so a session start in between would read the last boot's; a fresh
+     process has none.
    * ``metrics.inventory_gauges`` TTL cache, loader singletons and
      install-reporter claim, through its own ``reset_for_testing()`` -- the
      cached counts are the home's, and each boot claims the reporter role
@@ -176,9 +193,61 @@ cross-home flake three tests later.
      sample (``DEFAULT_SAMPLE_SECS``) and ``debug_threads mode=now`` takes one
      on request, so whether a boot leaves entries depends on how long it ran;
      a fresh process has none.
+   * ``notifications.resource_pressure``'s published posture, its decline step
+     and the per-session growth marks -- the boot's notifier writes them from
+     live host memory and disk samples, so what a boot leaves depends on the
+     host's load; a fresh process has none.
+   * ``platform.governance._CONFIRM_PATTERNS_MEMO`` -- the ``hooks.confirm_tools``
+     patterns read from the home's config files, keyed on their fingerprint.
+     Grant writers and gate checks fill it whenever no live snapshot is up,
+     so whether a boot leaves one, and from which home, depends on timing; a
+     fresh process has none.
+   * ``recall_pool._settings_cache`` -- the home's ``memory.recall_pool_*``
+     settings with the time they were read, reused for one second. Every
+     recall read refreshes it, so whether a boot leaves one, and how old, depends
+     on timing; a fresh process has none.
+   * ``config.loader_credentials._boot_raw_env`` -- the raw ``.env`` map the
+     first ``load_credentials`` of the process recorded, which the live watcher
+     seeds its credential diff baseline from. It is home-derived and
+     recorded-once, so a fresh boot in a different home must start without the
+     prior home's map; a fresh process has none.
+   * ``config.loader_credentials._env_owned_keys`` -- the keys ``.env``
+     propagation actually wrote into ``os.environ`` (so a live removal pops only
+     what ``.env`` owns, never an inherited value it merely matched). A boot's
+     credential propagation grows it, so a fresh boot in a different home must
+     start with none of the prior home's keys; a fresh process has none.
+   * ``agent._main_spec_unreadable`` and ``agent._main_spec_skip_generation``
+     -- whether the home's ``kirocrew.json`` could not be read, and the
+     governance generation the episode's last sibling pass ran under. Both
+     describe the previous home's spec, whose hold must not carry over to the
+     next home's rebuild; a fresh process has neither. The episode revision and
+     its warning state belong to the same episode and are cleared with it.
+   * ``apps.hidden_sessions`` published sets (``_hiding_apps``, ``_app_ids``),
+     its dashboard bindings and its trust-config subscription handle -- the apps
+     of the home that may hide their chats, and every app id it has seen. A
+     refresh that lands after a boot's snapshot would otherwise publish the
+     previous home's apps into the next boot; the handle would keep the next
+     boot from subscribing again once ``config.live`` dropped the subscription.
+   * ``context._workspace_config_sub`` -- the ``workspaces`` subscription handle
+     that drops a moved workspace's cached stores; held over, it would keep the
+     next boot's ``ContextBuilder`` from subscribing on the new watcher.
+   * ``notifications.resource_pressure._current_posture`` and ``_worsened``
+     -- the host posture the notifier last sampled and its latest step of
+     decline. Every sample replaces them with that moment's reading, so two
+     boots on one runner can leave different values; a fresh process has
+     neither, and the next boot's work-ledger probe must not read the last
+     boot's posture before its own first sample. The rootdir conftest resets
+     them per test; this resets them per boot.
+   * ``memory_graph_service._GRAPHS`` -- one ``StoreGraph`` per store path of
+     the home, with whether its layout build was asked yet and any build child.
+     A boot's repair loop fills it on its first visit after the boot's memory
+     migration ends (not on Windows), so whether a boot leaves one depends on
+     timing; a fresh process has none. Cleared in place through ``forget_graphs()``, which
+     also ends a build still running. The rootdir conftest resets it per test;
+     this resets it per boot.
 
 2. **Snapshot and restore** around the boot by ``booted_gateway``, on every
-   exit: the SIGINT/SIGTERM handlers ``run()`` installs; the event loop's
+   exit: the SIGINT/SIGTERM/SIGHUP handlers ``run()`` installs; the event loop's
    exception handler ``crash_guard.install_loop_handler`` replaces; the
    ``RLIMIT_NOFILE`` soft limit ``raise_nofile_soft_limit`` raises; and the
    ``os.environ`` keys startup writes (``KIROCREW_BOUND_PORT`` /
@@ -186,12 +255,22 @@ cross-home flake three tests later.
 
 3. **Waited for** by ``_teardown_boot``: the memory-preparation worker is a
    THREAD behind a process-wide fence (``kiro_crew.memory_startup``) that
-   ``_shutdown()`` cannot join, so teardown polls until the fence drops.
+   ``_shutdown()`` cannot join, so teardown polls until the fence drops. Each
+   MCP probe runs on a pooled ``mc-mcpprobe`` thread too, which outlives the
+   reap's cancel until the server it spawned has exited. That server got this
+   home as its ``KIROCREW_HOME`` and creates the directory as it starts, so
+   one still starting would put ``<tmp_path>/home`` back after the test
+   removed it; after the reap, teardown shuts that pool down and joins it.
+   The hidden-chat refresh startup asks for runs on the loop's default executor,
+   which nothing joins, so teardown waits until none is queued or running before
+   the reset clears what it publishes. The memory repair loop's graph build pass
+   runs on a pooled ``mc-membg`` thread the same way, so teardown refuses new
+   passes and waits out a running one before the reset forgets the graphs.
 
 4. **Reaped** by ``_teardown_boot``: every asyncio task the boot created that
    ``_shutdown()`` did not end. Production never needs to -- ``os._exit``
-   follows -- so the MCP probe, the terminal-title poller, the browser-snapshot
-   pruner, the follow-up sweep and their kin keep running against a home the
+   follows -- so the MCP probe, the terminal-title poller, the follow-up sweep
+   and their kin keep running against a home the
    test has discarded. Teardown snapshots ``asyncio.all_tasks()`` before the
    boot, cancels every survivor the boot added, and fails the test if one
    refuses to end within ``TASK_REAP_SECS``.
@@ -245,7 +324,7 @@ import re
 import secrets
 import signal
 import sys
-import time
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -254,20 +333,35 @@ from typing import Any, AsyncIterator, Callable, Iterator, NoReturn
 import pytest
 from aiohttp import ClientSession, ClientTimeout
 
+from kiro_crew import agent as agent_mod
 from kiro_crew import (
     autonudge,
+    context,
     crash_guard,
     embeddings,
+    executors,
     github_runner,
+    memory_graph_service,
     memory_startup,
     onboarding_sources,
+    recall_pool,
     safety_override,
     sandbox,
     shutdown_event,
+    update_next_start,
+    vector_memory_member,
 )
 from kiro_crew.acp import client as acp_client
-from kiro_crew.agent_sdk import host_auth
-from kiro_crew.browser_cli import launch as browser_launch
+from kiro_crew.agent_sdk import host_auth, kas_machine
+from kiro_crew.apps import (
+    app_agent_tools,
+    credential_masks,
+    execution,
+    hidden_sessions,
+    manager_records,
+    routes_proxy,
+)
+from kiro_crew.apps.builtin_adoption_pins import HARNESS_PINS_ENV, load_adoption_pins
 from kiro_crew.config import live as config_live
 from kiro_crew.config import loader as config_loader
 from kiro_crew.config.loader import CREDENTIAL_KEYS
@@ -282,11 +376,17 @@ from kiro_crew.dashboard import (
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.dashboard.handlers import updates as dashboard_updates
 from kiro_crew.diag import threads as diag_threads
+from kiro_crew.kas_workflows import chat as kas_chat
+from kiro_crew.mcp_gateway import overlay_refresh
 from kiro_crew.metrics import inventory_gauges
+from kiro_crew.notifications import resource_pressure
 from kiro_crew.platform import bootstrap as platform_bootstrap
 from kiro_crew.platform import context as platform_context
+from kiro_crew.platform import governance
+from kiro_crew.relay_client import provider as relay_provider
 from kiro_crew.security import paths as security_paths
 from kiro_crew.testing import fake_acp_backend
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 try:  # POSIX only; the layer is Linux-only in CI, but keep the import honest.
     import resource as _resource
@@ -694,6 +794,12 @@ class IntegrationGateway:
         return self
 
 
+#: The signals ``run()`` puts a shutdown handler on (SIGHUP only where it exists).
+SHUTDOWN_SIGNALS = tuple(
+    getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)
+)
+
+
 @dataclass
 class _ProcessSnapshot:
     """What ``booted_gateway`` puts back on every exit (docstring, item 2)."""
@@ -706,7 +812,7 @@ class _ProcessSnapshot:
     @classmethod
     def take(cls, loop: asyncio.AbstractEventLoop) -> "_ProcessSnapshot":
         return cls(
-            signals={sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)},
+            signals={sig: signal.getsignal(sig) for sig in SHUTDOWN_SIGNALS},
             environ=dict(os.environ),
             loop_exception_handler=loop.get_exception_handler(),
             nofile_limit=(
@@ -760,9 +866,22 @@ def _reset_home_bound_globals() -> None:
     token_auth._revoked_store_singleton = None
     token_auth._state.clear_all()
     token_auth._app_perms_cache.clear()
+    token_auth._app_perms_denied.clear()
     revocation_gen._gen = None
     crash_guard._CRASH_LOG = None
+    # The machine token fence's config.json read, keyed on the home's file.
+    kas_machine._fence_config = None
     config_live.reset_for_tests()
+    # The once-per-process boot ``.env`` record: a fresh boot in a different
+    # home must not keep the prior home's credential map as its diff baseline,
+    # so the harness forgets it between boots. ``config_live.reset_for_tests``
+    # deliberately leaves it alone (its own docstring explains why), so it is
+    # cleared explicitly here, like every other home-derived boot global.
+    config_loader.reset_boot_raw_env()
+    # The ``.env`` ownership set (which keys .env propagation actually wrote into
+    # os.environ) is grown by every boot's credential propagation, so a fresh
+    # boot in a different home must start with none of the prior home's keys.
+    config_loader.reset_env_owned_keys()
     embeddings.reset_shared_embedder()
     embeddings.reset_download_manager()
     crew_log_emit.reset_caches()
@@ -771,15 +890,53 @@ def _reset_home_bound_globals() -> None:
     sandbox._SLICE_MEMHIGH_EVENTS_SEEN = None
     sandbox._SLICE_OOM_SEEN = None
     sandbox._SHIM_ARGV_CACHE.clear()
+    credential_masks.clear_cache()
+    manager_records._recorded_names_cache.clear()
+    with app_agent_tools._cache_lock:
+        app_agent_tools._cache = None
+        app_agent_tools._third_party_cache = None
+    with routes_proxy._app_secret_lock:
+        routes_proxy._app_secret_cache.clear()
+        routes_proxy._app_secret_generation.clear()
+    execution.invalidate_shipped_builtin_apps()
+    vector_memory_member._IDENTITY_CACHE.clear()
+    # Under the refresh lock, so a refresh still publishing finishes first and
+    # cannot write the old home's sets back after this clears them.
+    with hidden_sessions._refresh_lock:
+        hidden_sessions.bind_listing(None, None)
+        hidden_sessions._hiding_apps = None
+        hidden_sessions._app_ids = frozenset()
+        # ``config_live.reset_for_tests`` above dropped the subscription itself.
+        hidden_sessions._trust_config_sub = None
+    context._workspace_config_sub = None
     config_loader._MATERIALIZED_AGENTS = frozenset()
     config_loader._MATERIALIZED_STEMS.clear()
     config_loader._MATERIALIZED_SEEN.clear()
     config_loader._MATERIALIZED_COMPLETE = False
+    config_loader._MATERIALIZED_MEMO = None
     config_loader._MATERIALIZED_AGENTS_READY = False
+    governance._CONFIRM_PATTERNS_MEMO = None
+    recall_pool._settings_cache = None
+    resource_pressure._current_posture = None
+    resource_pressure._worsened = None
+    # The kept-grant boot state (verdict, recorders, the chats prompt writer): a
+    # second boot reads its own home's records, as a fresh process would.
+    from kiro_crew import kept_grants, kept_yolo
+    from kiro_crew.dashboard import chat_trust_restart
+
+    kept_grants._reset_for_tests()
+    kept_yolo._reset_for_tests()
+    chat_trust_restart._reset_for_tests()
     dashboard_updates._auto_effect = None
     dashboard_updates._auto_effect_task = None
     dashboard_updates._shape_effect = None
-    browser_launch._warned_lifecycle_losses.clear()
+    update_next_start._differs_memo = None
+    # The ingress a boot publishes for the relay provider belongs to that
+    # boot's app; the next boot publishes its own.
+    relay_provider.publish_gateway_ingress(None)
+    # The KAS workflow hooks install a boot's start records is a task of that
+    # boot's event loop; the next boot records its own.
+    kas_chat.note_dashboard_wiring(None)
     # Cleared in place, never rebound: the security facade re-exports
     # ``_path_resolve_degraded`` by identity, and the second-boot witness
     # compares each container's identity.
@@ -791,24 +948,70 @@ def _reset_home_bound_globals() -> None:
     status_counts._counts_cache_ts = float("-inf")
     status_counts._counts_cache_failures = 0
     status_counts._counts_refresh_inflight = False
+    overlay_refresh.set_overlay_refresher(None)
     status_counts._last_counts_warn_monotonic = None
     inventory_gauges.reset_for_testing()
+    # The host posture the resource-pressure notifier publishes on each sample, as
+    # ``test/conftest_resets.py`` drops it per test. Whether a boot's first sample lands
+    # before its teardown is timing, so a boot may or may not leave one set.
+    resource_pressure._current_posture = None
+    resource_pressure._worsened = None
+    resource_pressure._worker_growth.clear()
+    resource_pressure._session_marks.clear()
     with diag_threads._prev_lock:
         diag_threads._prev_reading.clear()
+    resource_pressure._current_posture = None
+    resource_pressure._worsened = None
+    # Cleared in place, never rebound: the second-boot witness compares each
+    # container's identity.
+    resource_pressure._worker_growth.clear()
+    resource_pressure._session_marks.clear()
+    agent_mod._main_spec_unreadable = False
+    agent_mod._main_spec_episode_revision = 0
+    agent_mod._main_spec_skip_generation = None
+    agent_mod._main_spec_warned.clear()
     live_nudge = autonudge._INSTANCE
     if live_nudge is not None:
         with contextlib.suppress(Exception):
             live_nudge.stop()
         autonudge._INSTANCE = None
+    # Shared crew: the tailnet allowlist snapshot, the access set read from the
+    # home, what this boot's tailnet setup resolved to, and the boot's host hooks.
+    from kiro_crew.dashboard import tailnet_live_allowlist
+    from kiro_crew.shared_crew import access as shared_crew_access
+    from kiro_crew.shared_crew import access_set as shared_crew_access_set
+    from kiro_crew.shared_crew import admission_gate as shared_crew_admission
+
+    tailnet_live_allowlist.reset_for_tests()
+    shared_crew_access_set.reset_for_tests()
+    shared_crew_access._reset_setup_paths_for_tests()
+    shared_crew_admission.install_host_hooks(None)
+    # Shared crew: the admission service a boot builds from its home's limits and
+    # work store. Left in place, the next boot on the same loop keeps it (and the
+    # first home's store), and its cancelled ticker is never restarted.
+    ticker = shared_crew_admission._ticker
+    if ticker is not None and not ticker.done():
+        ticker.cancel()
+    shared_crew_admission._ticker = None
+    shared_crew_admission.install_service(None)
+    shared_crew_admission._last_config_at = 0.0
+    shared_crew_admission._SERVICE_LOCK = shared_crew_admission.LoopBoundLock()
+    # Cleared in place, never rebound: the second-boot witness compares the
+    # dict's identity. Last, so a build child that fails to end skips no other reset.
+    memory_graph_service.forget_graphs()
 
 
 def home_bound_globals_are_clear() -> bool:
     """Whether no home-derived module global is currently populated."""
+    from kiro_crew.shared_crew import admission_gate as shared_crew_admission
+
     return (
-        token_secret._SECRET is None
+        shared_crew_admission._SERVICE is None
+        and token_secret._SECRET is None
         and token_auth._revoked_store_singleton is None
         and revocation_gen._gen is None
         and not token_auth._app_perms_cache
+        and not routes_proxy._app_secret_cache
         and crash_guard._CRASH_LOG is None
         and autonudge._INSTANCE is None
         and platform_context._ACTIVE is None
@@ -819,12 +1022,22 @@ def home_bound_globals_are_clear() -> bool:
         and sandbox._SLICE_THROTTLE_EDGE_AT is None
         and not sandbox._SHIM_ARGV_CACHE
         and not config_loader._MATERIALIZED_AGENTS
+        and hidden_sessions._hiding_apps is None
+        and not hidden_sessions._app_ids
         and not config_loader._MATERIALIZED_STEMS
         and not config_loader._MATERIALIZED_SEEN
         and not config_loader._MATERIALIZED_COMPLETE
+        and config_loader._MATERIALIZED_MEMO is None
         and not config_loader._MATERIALIZED_AGENTS_READY
+        and governance._CONFIRM_PATTERNS_MEMO is None
+        and config_loader._boot_raw_env is None
+        and not config_loader._env_owned_keys
         and dashboard_updates._auto_effect is None
-        and not browser_launch._warned_lifecycle_losses
+        and not agent_mod._main_spec_unreadable
+        and agent_mod._main_spec_episode_revision == 0
+        and agent_mod._main_spec_skip_generation is None
+        and not agent_mod._main_spec_warned
+        and not memory_graph_service._GRAPHS
     )
 
 
@@ -845,14 +1058,137 @@ async def _drain_memory_fence() -> None:
     boot on this worker would be refused with "Another gateway is still
     preparing memory" -- rather than being left to surface as that refusal.
     """
-    deadline = time.monotonic() + MEMORY_FENCE_DRAIN_SECS
-    while memory_fence_held() and time.monotonic() < deadline:
-        await asyncio.sleep(0.05)
-    if memory_fence_held():
+    try:
+        await async_wait_until(
+            lambda: not memory_fence_held(),
+            timeout=MEMORY_FENCE_DRAIN_SECS,
+            interval=0.05,
+        )
+    except AssertionError as exc:
         raise RuntimeError(
             "the memory-preparation worker still held its fence "
             f"{MEMORY_FENCE_DRAIN_SECS}s after shutdown; it may still be writing "
             "to the discarded home"
+        ) from exc
+
+
+#: Hidden-chat refreshes inside ``refresh_hiding_apps`` right now, so teardown can
+#: wait for one that has left the queue but not yet published.
+_hiding_refreshes_running = 0
+_hiding_refreshes_lock = threading.Lock()
+_real_refresh_hiding_apps = hidden_sessions.refresh_hiding_apps
+
+
+def _counted_hiding_refresh() -> None:
+    """``refresh_hiding_apps``, counted while it runs; ``_boot`` installs it for the boot.
+
+    The gateway calls the refresh through the module attribute
+    (``slots_push.refresh_app_state``), so this sees every refresh a boot runs.
+    """
+    global _hiding_refreshes_running
+    with _hiding_refreshes_lock:
+        _hiding_refreshes_running += 1
+    try:
+        _real_refresh_hiding_apps()
+    finally:
+        with _hiding_refreshes_lock:
+            _hiding_refreshes_running -= 1
+
+
+async def _drain_hidden_chat_refresh() -> None:
+    """Wait for every hidden-chat refresh the boot asked for to finish publishing.
+
+    ``bind_serving_loop`` asks for one at startup and it runs on the loop's default
+    executor, where nothing joins it. One still queued or running when the reset
+    clears the published sets would write this home's apps back into the next boot.
+    A queued refresh holds ``_refresh_queued`` until it is inside
+    ``refresh_hiding_apps``, where ``_counted_hiding_refresh`` already counts it, so
+    the two together leave no gap. A boot asks for one refresh per built-in app it
+    registers, and they run one at a time. A refresh still pending at the deadline
+    fails the teardown by name.
+    """
+    try:
+        await async_wait_until(
+            lambda: not hidden_sessions._refresh_queued and not _hiding_refreshes_running,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+    except AssertionError as exc:
+        raise RuntimeError(
+            "the hidden-chat refresh the boot queued had not finished "
+            f"{FALLBACK_TIMEOUT_SECS}s after shutdown"
+        ) from exc
+
+
+#: Memory graph build passes inside ``start_due_build`` right now, and whether
+#: teardown has closed the door on new ones, so it can wait out a pass that got
+#: past the repair loop's stop check before the reset forgets the graphs.
+_graph_passes_running = 0
+_graph_passes_closed = False
+_graph_passes_lock = threading.Lock()
+_real_start_due_build = memory_graph_service.start_due_build
+
+
+def _counted_graph_build_pass(*args: Any, **kwargs: Any) -> bool:
+    """``start_due_build``, counted while it runs; ``_boot`` installs it for the boot.
+
+    The repair loop imports it from the module at each call, so this sees every
+    pass a boot runs. Once teardown closes the door a pass does nothing, as the
+    loop's own stop check would have made it do.
+    """
+    global _graph_passes_running
+    with _graph_passes_lock:
+        if _graph_passes_closed:
+            return False
+        _graph_passes_running += 1
+    try:
+        return _real_start_due_build(*args, **kwargs)
+    finally:
+        with _graph_passes_lock:
+            _graph_passes_running -= 1
+
+
+def _open_graph_build_passes() -> None:
+    """Install the counted ``start_due_build`` for a boot, with the door open."""
+    global _graph_passes_closed
+    with _graph_passes_lock:
+        _graph_passes_closed = False
+    memory_graph_service.start_due_build = _counted_graph_build_pass
+
+
+async def _drain_graph_build_passes() -> None:
+    """Refuse new memory graph build passes and wait for the running ones to end.
+
+    The repair loop runs each pass on a pooled ``mc-membg`` thread that the reap's
+    cancel does not stop. A pass that got past the loop's stop check before the
+    stop would put this home's store back into ``memory_graph_service._GRAPHS``
+    after the reset forgot it, and could start a build child nothing ends.
+    ``forget_graphs()`` in the reset then ends any child such a pass started. A
+    pass still running at the deadline fails the teardown by name.
+    """
+    global _graph_passes_closed
+    with _graph_passes_lock:
+        _graph_passes_closed = True
+    try:
+        await async_wait_until(lambda: not _graph_passes_running, timeout=FALLBACK_TIMEOUT_SECS)
+    except AssertionError as exc:
+        raise RuntimeError(
+            "a memory graph build pass had not finished " f"{FALLBACK_TIMEOUT_SECS}s after shutdown"
+        ) from exc
+    finally:
+        memory_graph_service.start_due_build = _real_start_due_build
+
+
+async def _drain_mcp_probes() -> None:
+    """Shut the MCP probe pool down and join its threads (docstring, item 3).
+
+    The next boot's first probe creates a fresh pool.
+    """
+    with executors._lock:
+        pool, executors._mcp_probe_pool = executors._mcp_probe_pool, None
+    if pool is not None:
+        await finished(
+            asyncio.to_thread(pool.shutdown, wait=True, cancel_futures=True),
+            "the MCP probe threads",
         )
 
 
@@ -940,7 +1276,7 @@ async def _teardown_boot(
     runner = getattr(orchestrator, "_dashboard_runner", None)
     if runner is not None:
         with contextlib.suppress(Exception):
-            await asyncio.wait_for(runner.cleanup(), timeout=15)
+            await finished(runner.cleanup(), "the dashboard runner's cleanup", timeout=15)
     try:
         await _drain_memory_fence()
     except BaseException as exc:  # noqa: BLE001 -- re-raised below, after the reset
@@ -949,6 +1285,19 @@ async def _teardown_boot(
         await _reap_boot_tasks(tasks_before)
     except BaseException as exc:  # noqa: BLE001 -- re-raised below, after the reset
         failure = failure or exc
+    try:
+        await _drain_mcp_probes()
+    except BaseException as exc:  # noqa: BLE001 -- re-raised below, after the reset
+        failure = failure or exc
+    try:
+        await _drain_hidden_chat_refresh()
+    except BaseException as exc:  # noqa: BLE001 -- re-raised below, after the reset
+        failure = failure or exc
+    try:
+        await _drain_graph_build_passes()
+    except BaseException as exc:  # noqa: BLE001 -- re-raised below, after the reset
+        failure = failure or exc
+    hidden_sessions.refresh_hiding_apps = _real_refresh_hiding_apps
     _reset_home_bound_globals()
     if failure is not None:
         raise failure
@@ -970,6 +1319,8 @@ async def _boot(home: Path, *, boot_secs: float) -> IntegrationGateway:
 
     shutdown_event.clear()
     _reset_home_bound_globals()
+    hidden_sessions.refresh_hiding_apps = _counted_hiding_refresh
+    _open_graph_build_passes()
     tasks_before = frozenset(_live_tasks())
 
     cfg = KiroCrewConfig.load()
@@ -983,26 +1334,28 @@ async def _boot(home: Path, *, boot_secs: float) -> IntegrationGateway:
     )
     run_task = asyncio.create_task(orchestrator.run(), name="integration-gateway-run")
 
-    deadline = time.monotonic() + boot_secs
     client = ClientSession()
+
+    async def _serving_http() -> bool:
+        if run_task.done():
+            exc = run_task.exception() if not run_task.cancelled() else None
+            raise RuntimeError(f"gateway run() ended during boot: {exc!r}")
+        port = getattr(orchestrator, "_dashboard_port", 0)
+        if not (port and orchestrator.dashboard_state is not None):
+            return False
+        try:
+            async with client.get(
+                f"http://127.0.0.1:{port}/api/health", timeout=ClientTimeout(total=2)
+            ) as resp:
+                return resp.status < 500
+        except Exception:
+            return False
+
     try:
-        while True:
-            if run_task.done():
-                exc = run_task.exception() if not run_task.cancelled() else None
-                raise RuntimeError(f"gateway run() ended during boot: {exc!r}")
-            port = getattr(orchestrator, "_dashboard_port", 0)
-            if port and orchestrator.dashboard_state is not None:
-                try:
-                    async with client.get(
-                        f"http://127.0.0.1:{port}/api/health", timeout=ClientTimeout(total=2)
-                    ) as resp:
-                        if resp.status < 500:
-                            break
-                except Exception:
-                    pass
-            if time.monotonic() > deadline:
-                raise RuntimeError(f"gateway did not serve HTTP within {boot_secs}s")
-            await asyncio.sleep(0.05)
+        try:
+            await async_wait_until(_serving_http, timeout=boot_secs, interval=0.05)
+        except AssertionError as exc:
+            raise RuntimeError(f"gateway did not serve HTTP within {boot_secs}s") from exc
     except BaseException:
         await client.close()
         await _teardown_boot(orchestrator, run_task, tasks_before)
@@ -1205,7 +1558,7 @@ def isolate_credentials(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
 @pytest.fixture
 def integration_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unpinned_agent_spec_home: Any
-) -> Path:
+) -> Iterator[Path]:
     """A fresh, isolated ``KIROCREW_HOME`` with the fake model wired in.
 
     Modelled on ``kiro_crew.testing.harness.spawn_feature_gateway``'s
@@ -1259,9 +1612,19 @@ def integration_home(
     # raise instead of warn, the same discipline the other gateway-booting jobs
     # enforce.
     monkeypatch.setenv("KIROCREW_STRICT_ON_LOOP_PERSIST", "1")
+    # The memory index is on by default; a boot here must not pip-install usearch
+    # into the interpreter running the tests.
+    monkeypatch.setenv("KIROCREW_SKIP_MEMORY_INDEX_INSTALL", "1")
+    # The adoption pin table is this test's own (``harness_environment`` sets the
+    # same name for a subprocess gateway): absent, so empty, unless the test
+    # writes a fixture pin to ``tmp_path / "adoption-pins.json"``. Read once per
+    # process, so the cache is cleared on the way in and on the way out.
+    monkeypatch.setenv(HARNESS_PINS_ENV, str(tmp_path / "adoption-pins.json"))
+    load_adoption_pins.cache_clear()
     # Nor any credential the environment carries (``isolate_credentials``).
     isolate_credentials(monkeypatch, home)
-    return home
+    yield home
+    load_adoption_pins.cache_clear()
 
 
 @pytest.fixture

@@ -23,11 +23,13 @@ from runner_watchdog import (
     _WATCHED_SET,
     ACTIONABLE_CANDIDATE_STATUSES,
     CANDIDATE_STATUSES,
+    EVIDENCE_LISTING_PAGES,
     JOBS_LISTING_MAX_PAGES,
     PAGE_SIZE,
     REPO_LISTING_MAX_PAGES,
     REPO_LISTING_MAX_WINDOWS,
     REPO_LISTING_RESULT_CEILING,
+    UNJUDGED_IDS_NAMED,
     Api,
     ApiError,
     _safe_text,
@@ -57,12 +59,19 @@ def _iter_repo_runs(
     get: Callable[[str], Any] | None = None,
     log: Callable[[str], None] = print,
     created_at_most: str | None = None,
+    created_after: str | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield runs of EVERY workflow with the given status, newest first, across at
     most ``max_pages`` pages of ``PAGE_SIZE``.
 
     ``created_at_most`` narrows the listing to runs created at or before that
-    instant (``created=<=…``); see ``_iter_actionable_runs``.
+    instant (``created=<=…``); see ``_iter_actionable_runs``. ``created_after``
+    narrows it to runs created strictly after one (``created=>…``), the young
+    band ``gather_all_candidate_runs`` reads for evidence. At most one is given.
+    That young-band read is best-effort: its shortfall is logged as a plain line,
+    not a ``::warning::``, because an unread young run hides no orphan and a
+    warning on every busy tick would bury the real truncation warnings. It still
+    lands in ``truncated`` when one is given, so a caller that must know can.
 
     ``GET /repos/{repo}/actions/runs?status=…`` is repo-wide: one paginated call
     returns runs of every workflow, so a single call chain per status covers the
@@ -85,7 +94,9 @@ def _iter_repo_runs(
     and it is logged rather than recorded. Opt-in per call site on purpose:
     truncating the recovery pass is normal and its docstring says so, and a
     ``pending`` listing hides nothing a heal could act on, while an unread tail on an
-    ACTIONABLE status means the tick could not look where orphans are.
+    ACTIONABLE status means the tick could not look where orphans are. A shortfall
+    recorded in ``truncated`` is not warned here: the caller knows whether a later
+    window reads those runs.
     """
     fetch = get or api.get
     page = 1
@@ -99,6 +110,8 @@ def _iter_repo_runs(
         params: dict[str, Any] = {"status": status, "per_page": PAGE_SIZE, "page": page}
         if created_at_most is not None:
             params["created"] = f"<={created_at_most}"
+        elif created_after is not None:
+            params["created"] = f">{created_after}"
         query = urllib.parse.urlencode(params)
         payload = fetch(f"repos/{repo}/actions/runs?{query}")
         batch = (payload or {}).get("workflow_runs") or []
@@ -130,10 +143,16 @@ def _iter_repo_runs(
         f"({page - 1} page(s) read, cap {max_pages}, API ceiling "
         f"{REPO_LISTING_RESULT_CEILING})"
     )
+    if created_after is not None:
+        log(f"{message}; best-effort evidence read, no orphan can sit in the unread runs")
+        if (hit_cap or at_ceiling) and truncated is not None:
+            truncated.append(message)
+        return
     if hit_cap or at_ceiling:
-        log(f"::warning::{message}; the oldest were not read")
         if truncated is not None:
             truncated.append(message)
+            return
+        log(f"::warning::{message}; the oldest were not read")
         return
     log(f"::warning::{message}; the set moved during the walk, and every page was delivered")
 
@@ -188,6 +207,7 @@ def _iter_actionable_runs(
     truncated: list[str],
     get: Callable[[str], Any] | None = None,
     log: Callable[[str], None] = print,
+    initial_upper: str | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield every run of an ACTIONABLE status, reading past the result ceiling.
 
@@ -197,11 +217,18 @@ def _iter_actionable_runs(
     oldest run already read. ``<=`` rather than ``<`` so runs that share that
     second are not skipped; the caller drops the repeats by id.
 
+    When ``initial_upper`` is set (a ``candidate_threshold``), the first window
+    already starts at that timestamp: only runs created at or before it are
+    returned, so orphan-aged runs are on page one however many younger runs sit
+    ahead of them in the unfiltered listing.
+
     Truncation is recorded only for the LAST window, and only when it still hit a
     nameable cause: the window cap ran out, or a full window made no progress
     (every run in it shares one ``created_at``), so narrowing cannot reach further.
+    Only that window's shortfall is warned as unread; an earlier one is logged as a
+    plain line with the narrowing, since the next window reads its older runs.
     """
-    upper: str | None = None
+    upper: str | None = initial_upper
     for window in range(1, REPO_LISTING_MAX_WINDOWS + 1):
         sink: list[str] = []
         oldest: str | None = None
@@ -222,9 +249,12 @@ def _iter_actionable_runs(
         if not sink:
             return
         if oldest is None or oldest == upper or window == REPO_LISTING_MAX_WINDOWS:
+            for message in sink:
+                log(f"::warning::{message}; the oldest were not read")
             truncated.extend(f"{message} after {window} created window(s)" for message in sink)
             return
-        log(f"{status} run listing: narrowing to runs created at or before {oldest}")
+        for message in sink:
+            log(f"{message}; narrowing to runs created at or before {oldest}")
         upper = oldest
 
 
@@ -232,6 +262,9 @@ def gather_all_candidate_runs(
     api: Api,
     repo: str,
     *,
+    candidate_threshold: str | None = None,
+    young_unread: list[str] | None = None,
+    young_band_max_pages: int | None = None,
     get: Callable[[str], Any] | None = None,
     log: Callable[[str], None] = print,
 ) -> tuple[list[dict[str, Any]], ApiError | None, list[str]]:
@@ -250,6 +283,28 @@ def gather_all_candidate_runs(
     the runs being hunted; the page cap bounds the listing cost, and the global
     per-tick heal cap still bounds how many runs are acted on.
 
+    When ``candidate_threshold`` is set (``now - saturation_wait``, on the clock of
+    the sweep or of the pre-cancel re-read), the actionable listing starts at that timestamp through
+    ``_iter_actionable_runs``'s ``initial_upper``, so orphan-aged runs AND the runs
+    able to carry a slow start (age >= ``saturation_wait``) sit on page one however
+    many younger runs precede them. A burst of young runs then no longer pushes an
+    orphan past the windows. ``EVIDENCE_LISTING_PAGES`` pages of the excluded young
+    band (``created=>threshold``) are read too, so the tick still absorbs their
+    prompt CodeBuild starts as dispatch evidence. That read is best-effort: its
+    shortfall is not a tick failure, because a run younger than the line cannot
+    hold the slow start the partial-evidence hold looks for when it is read. It
+    can by the time a later cancel is judged, so the shortfall is appended to
+    ``young_unread`` when given, and the pre-cancel re-read turns it into an
+    unread candidate. Without ``candidate_threshold`` every live run is listed.
+
+    ``young_band_max_pages``, when given, overrides ``EVIDENCE_LISTING_PAGES`` for
+    the young-band read. The pre-cancel re-read passes a larger value here so that
+    it can enumerate the full young band (up to the cap) before deciding whether to
+    hold the cancel. A shortfall after ``young_band_max_pages`` pages is still
+    appended to ``young_unread`` (hold the cancel); an exhausted band with no
+    shortfall leaves ``young_unread`` empty, and ``live_runs_within_read_bound``
+    tracks any listed young watched runs under their real creation time.
+
     An actionable status is read through ``_iter_actionable_runs``, which narrows
     by created window past the result ceiling. The third element names each
     ACTIONABLE status whose listing still did not reach its own ``total_count``. It is a tick-level failure rather than a note, because the
@@ -265,8 +320,35 @@ def gather_all_candidate_runs(
         for status in CANDIDATE_STATUSES:
             if status in ACTIONABLE_CANDIDATE_STATUSES:
                 runs = _iter_actionable_runs(
-                    api, repo, status=status, truncated=truncated, get=get, log=log
+                    api,
+                    repo,
+                    status=status,
+                    truncated=truncated,
+                    get=get,
+                    log=log,
+                    initial_upper=candidate_threshold,
                 )
+                if candidate_threshold is not None:
+                    for run in runs:
+                        if _is_watched(run):
+                            seen.setdefault(int(run["id"]), run)
+                    # The young band the bounded pass left out: never actionable,
+                    # but a prompt start in it is evidence the fleet dispatches.
+                    _ymax = (
+                        young_band_max_pages
+                        if young_band_max_pages is not None
+                        else EVIDENCE_LISTING_PAGES
+                    )
+                    runs = _iter_repo_runs(
+                        api,
+                        repo,
+                        status=status,
+                        max_pages=_ymax,
+                        get=get,
+                        log=log,
+                        created_after=candidate_threshold,
+                        truncated=young_unread,
+                    )
             else:
                 runs = _iter_repo_runs(
                     api, repo, status=status, max_pages=REPO_LISTING_MAX_PAGES, get=get, log=log
@@ -279,16 +361,6 @@ def gather_all_candidate_runs(
             raise
         return sorted(seen.values(), key=lambda run: run["created_at"]), exc, truncated
     return sorted(seen.values(), key=lambda run: run["created_at"]), None, truncated
-
-
-def list_all_candidate_runs(
-    api: Api, repo: str, *, log: Callable[[str], None] = print
-) -> list[dict[str, Any]]:
-    """Live runs of every watched workflow, deduplicated, oldest first."""
-    runs, aborted, _truncated = gather_all_candidate_runs(api, repo, log=log)
-    if aborted is not None:
-        raise aborted
-    return runs
 
 
 def _heal_eligible_shape(run: dict[str, Any], repo: str) -> bool:
@@ -309,6 +381,35 @@ def _heal_eligible_shape(run: dict[str, Any], repo: str) -> bool:
         and not is_fork_run(run, repo)
         and workflow is not None
         and heal_safe_declared(workflow, event)
+    )
+
+
+def _attempt_started(run: dict[str, Any]) -> datetime:
+    """When the run's current attempt began: the newer of ``created_at`` and ``run_started_at``.
+
+    A re-run keeps the ``created_at`` of the run it re-runs and moves ``run_started_at``
+    to the attempt, so the attempt is what a queued job of it has waited since.
+    """
+    created = parse_timestamp(str(run["created_at"]))
+    started_raw = run.get("run_started_at")
+    return max(created, parse_timestamp(str(started_raw))) if started_raw else created
+
+
+def _human_only_shape(run: dict[str, Any], repo: str) -> bool:
+    """Whether a stuck job in this run could only be recovered by a person, from the listing.
+
+    The mirror of ``_heal_eligible_shape`` for the reads ``LIVE_EXEMPT_CLASSIFY_READS``
+    holds, and priority only in the same way: the verdict still comes from the run's
+    jobs. It is the condition ``_mark_heal_exempt`` applies -- a workflow not declared
+    heal-safe for the run's event -- on a run that has jobs at all. A fork's run is left
+    out: no token can re-run it and it is reported as a fork, never as needing a human.
+    """
+    workflow = _workflow_of(run)
+    return (
+        workflow is not None
+        and _may_hold_jobs(run)
+        and not is_fork_run(run, repo)
+        and not heal_safe_declared(workflow, _safe_text(run.get("event")))
     )
 
 
@@ -389,10 +490,7 @@ def drop_ghost_runs(
     ghosts = 0
     oldest: datetime | None = None
     for run in runs:
-        created = parse_timestamp(str(run["created_at"]))
-        started_raw = run.get("run_started_at")
-        started = parse_timestamp(str(started_raw)) if started_raw else created
-        newest = max(created, started)
+        newest = _attempt_started(run)
         if policy.now - newest >= runner_watchdog.GHOST_AFTER:
             ghosts += 1
             oldest = newest if oldest is None or newest < oldest else oldest
@@ -464,6 +562,21 @@ def live_runs_within_read_bound(
     # classifies fewer orphans and leaves more unread capable runs holding the heal.
     oldest = runner_watchdog.LIVE_CLASSIFY_READS - len(reserved)
     banded = sum(1 for run in reserved if _can_carry_a_slow_start(run, policy))
+    # Taken out of the pool before the heal-eligible runs are ranked, so a saturated
+    # fleet cannot spend the whole bound on runs the watchdog could heal while a run
+    # only a person can recover goes unread. `queued` first: no job of that attempt
+    # has started. Then the attempt that started longest ago.
+    human_only = sorted(
+        (
+            run
+            for run in pool
+            if _human_only_shape(run, policy.repo)
+            and policy.now - _attempt_started(run) >= policy.orphan_after
+        ),
+        key=lambda run: (_safe_text(run.get("status")) != "queued", _attempt_started(run)),
+    )[: max(0, min(runner_watchdog.LIVE_EXEMPT_CLASSIFY_READS, oldest))]
+    human_only_ids = {run["id"] for run in human_only}
+    pool = [run for run in pool if run["id"] not in human_only_ids]
     # One line, emitted here rather than before the reserve is computed: the split it
     # names has to be the split this tick actually took. Interpolating the constants
     # earlier printed 40/10 on a tick that then spent 47/3, so the read-budget
@@ -471,7 +584,9 @@ def live_runs_within_read_bound(
     log(
         f"::notice::{len(runs)} live runs reached the per-tick live job-read cap of "
         f"{runner_watchdog.LIVE_CLASSIFY_READS}; the {oldest} classified are drawn actionable-shaped "
-        "first (heal-eligible and past the orphan threshold) then oldest first, and "
+        "first (heal-eligible and past the orphan threshold) then oldest first, "
+        f"{len(human_only)} of them held for runs of a heal-exempt workflow past the "
+        "threshold (queued first, then the oldest attempt), and "
         f"{len(reserved)} reads are reserved for the newest runs able to hold a start "
         f"that waited {_fmt_delta(policy.saturation_wait)} ({banded} of them can), whose "
         "served CodeBuild starts are the dispatch evidence; the rest wait for the next "
@@ -496,7 +611,7 @@ def live_runs_within_read_bound(
 
     eligible = [run for run in pool if actionable_shape(run)]
     rest = [run for run in pool if not actionable_shape(run)]
-    classified = (eligible + rest)[:oldest]
+    classified = human_only + (eligible + rest)[: oldest - len(human_only)]
     # The caller reads jobs in the order given and the sweep's log is read
     # chronologically, so the whole selection is sorted by age. Sorting the classify
     # slice alone was enough only while the reserve was the newest runs outright; the
@@ -528,6 +643,7 @@ def top_up_unread_evidence(
     log: Callable[[str], None] = print,
     *,
     read_jobs: Callable[[int], list[dict[str, Any]]] | None = None,
+    on_read: Callable[[int, list[dict[str, Any]]], None] | None = None,
 ) -> tuple[int, int]:
     """Read the unread runs that hold the partial-evidence hold, when that buys a heal.
 
@@ -546,6 +662,10 @@ def top_up_unread_evidence(
     for no heal. The set is judged at ``policy.now``: a run under the age line at this
     call is not read, and if it crosses the line before a later judgement it turns the
     hold on from that moment, which is the same rule the hold itself follows.
+
+    ``on_read``, when given, receives each run id with the jobs just read for it, so
+    the caller can classify the run from the read this function already paid for: a
+    run read here and not classified is an orphan nobody is told about.
 
     Returns ``(read, unread)``: how many runs were read, and how many capable runs are
     still unread because the set exceeded the bound.
@@ -571,9 +691,68 @@ def top_up_unread_evidence(
         "on the saturation question they hold open"
     )
     for _created, run_id in capable:
-        evidence.absorb(reader(run_id), policy)
+        jobs = reader(run_id)
+        evidence.absorb(jobs, policy)
         evidence.unread_candidates.pop(run_id, None)
+        if on_read is not None:
+            on_read(run_id, jobs)
     return len(capable), 0
+
+
+def unjudged_queued_runs(
+    runs: list[dict[str, Any]], judged: set[int], policy: Policy
+) -> list[dict[str, Any]]:
+    """The listed runs that look stuck and that this tick gave no verdict, oldest attempt first.
+
+    From the listing rows alone, so it costs no read: a live run in status `queued`
+    whose attempt started at least ``orphan_after`` ago has had no job start for that
+    long. What the row cannot say is whether the waiting job is CodeBuild-routed, or
+    lost or merely slow, and a run in status `in_progress` holding one queued job is
+    not seen at all. So this is "not judged", never "orphaned". Ghosts are left out:
+    nothing can be done about them.
+    """
+    live = drop_ghost_runs(runs, policy, lambda _line: None)
+    return sorted(
+        (
+            run
+            for run in live
+            if int(run["id"]) not in judged
+            and _safe_text(run.get("status")) == "queued"
+            and policy.now - _attempt_started(run) >= policy.orphan_after
+        ),
+        key=_attempt_started,
+    )
+
+
+def unjudged_line(unjudged: list[dict[str, Any]], policy: Policy) -> str:
+    """The one log line a tick prints about ``unjudged_queued_runs``, also when there are none.
+
+    Printed on every tick so the count can be read across ticks. The line carries no
+    outcome; ``unjudged_past_cap_note`` is what a tick says when one of them does.
+    """
+    named = ", ".join(str(int(run["id"])) for run in unjudged[:UNJUDGED_IDS_NAMED])
+    more = len(unjudged) - UNJUDGED_IDS_NAMED
+    return (
+        f"unjudged queued runs this tick: {len(unjudged)} listed run(s) in status queued "
+        f"whose attempt started {_fmt_delta(policy.orphan_after)} or more ago got no verdict "
+        "(their jobs were not read, so each may be an orphan or a slow start)"
+        + (f": {named}" if named else "")
+        + (f" and {more} more" if more > 0 else "")
+    )
+
+
+def unjudged_past_cap_note(unjudged: list[dict[str, Any]], policy: Policy) -> str:
+    """What a tick says, as its error, about unjudged runs whose attempt started past the cap."""
+    named = ", ".join(str(int(run["id"])) for run in unjudged[:UNJUDGED_IDS_NAMED])
+    more = len(unjudged) - UNJUDGED_IDS_NAMED
+    return (
+        f"{len(unjudged)} listed run(s) in status queued whose attempt started "
+        f"{_fmt_delta(policy.exempt_saturation_cap)} or more ago got no verdict this tick, "
+        f"because the job-read bound went to other runs: {named}"
+        + (f" and {more} more" if more > 0 else "")
+        + ". Each may be lost, waiting on its concurrency group or only slow; look at it with "
+        "`gh run view <id>`"
+    )
 
 
 def list_recent_cancelled_runs(

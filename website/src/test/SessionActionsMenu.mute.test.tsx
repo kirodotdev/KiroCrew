@@ -26,11 +26,16 @@ vi.mock('../api/client', () => ({
 
 import SessionActionsMenu from '../components/SessionActionsMenu'
 import { store } from '../store'
-import { sseSlots } from '../store/dashboardSlice'
+import { sseSlots, sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { setActiveSlot } from '../store/chatSlice'
+import { openSessionSubmenu } from './helpers'
 
-function renderMenu(muted: boolean) {
+/** Both mute toggles sit in the menu's Mute submenu. */
+const openMute = () => openSessionSubmenu('session-menu-mute')
+
+function renderMenu(muted: boolean, connected = true) {
   // useSessionActions reads the app store directly, so drive that store.
+  store.dispatch(connected ? sseConnected() : sseDisconnected())
   store.dispatch(sseSlots([
     { key: 'chat-active', title: 'Active', messages: 0, running: false },
     { key: 'chat-row', title: 'Row', messages: 0, running: false, muted },
@@ -65,6 +70,7 @@ describe('SessionActionsMenu per-row Mute', () => {
   it('Mute writes the row it was opened on, not the active tab', async () => {
     setSlotMuted.mockResolvedValue({ ok: true, muted: true, changed: true })
     const { rowMuted } = renderMenu(false)
+    await openMute()
     fireEvent.click(await screen.findByText('Mute this session'))
     await waitFor(() => expect(setSlotMuted).toHaveBeenCalledWith('chat-row', true))
     expect(rowMuted()).toBe(true)
@@ -73,6 +79,7 @@ describe('SessionActionsMenu per-row Mute', () => {
   it('a muted row offers Unmute, which clears it', async () => {
     setSlotMuted.mockResolvedValue({ ok: true, muted: false, changed: true })
     const { rowMuted } = renderMenu(true)
+    await openMute()
     fireEvent.click(await screen.findByText('Unmute this session'))
     await waitFor(() => expect(setSlotMuted).toHaveBeenCalledWith('chat-row', false))
     expect(rowMuted()).toBe(false)
@@ -81,6 +88,7 @@ describe('SessionActionsMenu per-row Mute', () => {
   it('a failed write rolls the row back and records the error for the menu', async () => {
     setSlotMuted.mockRejectedValue(new Error('could not persist'))
     const { store, rowMuted } = renderMenu(false)
+    await openMute()
     fireEvent.click(await screen.findByText('Mute this session'))
     await waitFor(() => expect(store.getState().dashboard.slotMuteFlagError?.['muted:chat-row']).toBe('could not persist'))
     expect(rowMuted()).toBe(false)
@@ -89,14 +97,37 @@ describe('SessionActionsMenu per-row Mute', () => {
   it('a failed unmute says the unmute failed, and the two flags keep separate error records', async () => {
     setSlotMuted.mockRejectedValue(new Error('nope'))
     const { rowMuted } = renderMenu(true)
+    await openMute()
     fireEvent.click(await screen.findByText('Unmute this session'))
     await waitFor(() => expect(store.getState().dashboard.slotMuteFlagError?.['muted:chat-row']).toBe('nope'))
     expect(rowMuted()).toBe(true)
     // Selecting closed the menu; reopen it to read the store-backed notice.
     fireEvent.keyDown(screen.getByText('menu'), { key: 'Enter' })
+    await openMute()
     expect(await screen.findByText("Couldn't unmute this session")).toBeTruthy()
     const errors = store.getState().dashboard.slotMuteFlagError
     expect(errors['muted:chat-row']).toBe('nope')
     expect(errors['mutes_opened:chat-row']).toBeUndefined()
+  })
+
+  it('refuses the write while offline, dimmed and named, and writes when connected', async () => {
+    const { rowMuted, unmount } = renderMenu(false, false)
+    await openMute()
+    const row = await screen.findByRole('menuitem', { name: /Mute this session/ })
+    expect(row).toHaveAttribute('aria-disabled', 'true')
+    expect(row.className).toContain('opacity-40')
+    expect(row.title).toMatch(/Gateway offline/)
+    fireEvent.click(row)
+    expect(setSlotMuted).not.toHaveBeenCalled()
+    expect(rowMuted()).toBe(false)
+    unmount()
+
+    // The control: the same click on a live gateway reaches the API, so the
+    // refusal above is the gate and not a broken harness.
+    setSlotMuted.mockResolvedValue({})
+    renderMenu(false, true)
+    await openMute()
+    fireEvent.click(await screen.findByText('Mute this session'))
+    await waitFor(() => expect(setSlotMuted).toHaveBeenCalledWith('chat-row', true))
   })
 })

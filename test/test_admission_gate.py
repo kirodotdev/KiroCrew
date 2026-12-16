@@ -36,11 +36,13 @@ from admission_gate_helpers import (  # noqa: F401 -- the autouse fixture regist
 )
 from overload_fakes import wait_taskq_open
 
+from kiro_crew import platform_compat
 from kiro_crew import resource_status as rs
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS
 from kiro_crew.cron import CronService
 from kiro_crew.subagent import _UNLEARNED_DEDICATED_START_GB
+from kiro_crew.testing.wait import await_until, wait_until
 
 
 def _cfg(pressure: float = 4.0, critical: float = 2.0, gate: bool = True) -> SimpleNamespace:
@@ -114,11 +116,25 @@ async def _retire_real_timer(svc: CronService) -> None:
 class TestAdmissionCheck:
     def test_critical_refuses(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(rs, "_read_available_gb", lambda: 1.0)
+        monkeypatch.setattr(rs, "_read_agent_ceiling", lambda: None, raising=False)
         decision = rs.admission_check(_cfg())
         assert decision.admitted is False
         assert decision.posture == rs.POSTURE_CRITICAL
-        assert "critical" in decision.reason
+        assert decision.reason.startswith("host memory is critical (~1.0 GB free, critical")
         assert "retry" in decision.reason
+
+    def test_a_slice_bound_refusal_names_the_agent_ceiling(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ceiling = rs.AgentCeiling(ceiling_gb=370.0, host_available_gb=165.0, shmem_gb=0.0)
+        monkeypatch.setattr(rs, "_read_available_gb", lambda: 0.0)
+        monkeypatch.setattr(rs, "_read_agent_ceiling", lambda: ceiling)
+        decision = rs.admission_check(_cfg())
+        assert decision.admitted is False
+        assert decision.reason.startswith(
+            "agent memory is critical (~0.0 GB left under the 370 GB agent memory ceiling, "
+            "~165 GB free on the host, critical"
+        )
 
     @pytest.mark.parametrize(
         "avail,posture",
@@ -224,7 +240,7 @@ class TestCronAdmissionDeferral:
         assert run_task is not None
         # The callback precedes finalization, and claim release precedes the
         # result merge. Wait for the whole run before changing its timestamp.
-        await asyncio.wait_for(run_task, timeout=5.0)
+        await await_until(run_task, timeout=5.0)
         await _wait_for(lambda: "gated" in executed)
 
         # A NEW critical episode logs its own INFO line. The run's result merge
@@ -253,7 +269,7 @@ class TestCronAdmissionDeferral:
             await svc._on_timer()
             run_task = svc._claims[job_id].task
         assert run_task is not None
-        await asyncio.wait_for(run_task, timeout=5.0)
+        await await_until(run_task, timeout=5.0)
 
         # Force the next _sync() to reload, the way a failed fingerprint read
         # after a store write does: every job object is replaced.
@@ -423,7 +439,7 @@ class TestSpawnAdmissionGate(_TestSpawnAdmissionGateHarness):
         ],
     )
     def test_the_pending_start_is_priced_at_its_dedicated_projection(
-        self, configured, expected_min_gb
+        self, monkeypatch, configured, expected_min_gb
     ) -> None:
         """A start costs what a runtime settles at, not what a run grew to.
 
@@ -437,6 +453,8 @@ class TestSpawnAdmissionGate(_TestSpawnAdmissionGateHarness):
         """
         from kiro_crew.subagent import SubagentInfo
 
+        # Off macOS: there a settled row keeps owing its price (start_pricing._owes_price_once_settled).
+        monkeypatch.setattr(platform_compat, "IS_MACOS", False)
         mgr = self._mgr()
         mgr._agents["heavy"] = SubagentInfo(
             id="heavy", task="w", peak_rss_gb=7.5, last_rss_gb=1.0, _rss_samples=2, _pid=4242
@@ -482,8 +500,8 @@ class TestSpawnAdmissionGate(_TestSpawnAdmissionGateHarness):
         assert call_kwargs["metadata"]["min_gb"] == pytest.approx(5.0)
         deferred = [e for e in mgr._taskq.events(info.id) if e.kind == "deferred"]
         reason = str(deferred[-1].data.get("reason")) if deferred else ""
-        assert "3.0 GB available" in reason
-        assert "(1.00 GB for this start)" in reason
+        assert "3.0 GB free, needs 5.0 GB" in reason
+        assert reason.endswith("; close other apps to free some")
 
     # ── the deferral reason reaches the UI event and the caller ──────────────
     #
@@ -498,7 +516,7 @@ class TestSpawnAdmissionGate(_TestSpawnAdmissionGateHarness):
         info, events, _sel = self._spawn_capturing_queued(mgr, memory=(False, 3.2))
         assert info is not None and info.queued is True and info.done is False
         assert info.queued_reason == "low_memory"
-        assert "3.2 GB available" in info.queued_reason_detail
+        assert "3.2 GB free" in info.queued_reason_detail
         assert events, "the deferral must still emit the advisory queued count"
         last = events[-1]
         assert last["queued"] == 1
@@ -516,7 +534,7 @@ class TestSpawnAdmissionGate(_TestSpawnAdmissionGateHarness):
         info, events, _sel = self._spawn_capturing_queued(mgr, memory=(False, 3.2))
         assert info is not None and info.queued is True and info.done is False
         assert info.queued_reason == "low_memory"
-        assert "3.2 GB available" in info.queued_reason_detail
+        assert "3.2 GB free" in info.queued_reason_detail
         assert events and events[-1]["reason"] == "low_memory"
         assert events[-1]["available_gb"] == pytest.approx(3.2)
         assert events[-1]["required_gb"] == pytest.approx(5.0)
@@ -569,10 +587,9 @@ class TestCachedAdmissionCheck:
             first = rs.cached_admission_check()
             assert first.admitted  # fail-open before the first refresh lands
             gate.set()
-            for _ in range(200):  # refresh thread publishes shortly after
-                if rs._cached_decision is not None:
-                    break
-                time.sleep(0.01)
+            wait_until(
+                lambda: rs._cached_decision is not None
+            )  # refresh thread publishes shortly after
             assert rs.cached_admission_check() is verdict  # fresh cache served
         finally:
             # A refused verdict left in the module-global cache would poison
@@ -1336,3 +1353,50 @@ def test_the_off_loop_agent_check_keys_on_the_canonical_cwd(
     assert check is not None and check[:2] == ("reviewer", os.path.realpath(real))
     assert info is not None and "cwd" not in (info.error or "")
     assert threads and not any(threads), threads
+
+
+def test_the_off_loop_agent_check_resolves_a_continuations_own_run_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A continuation's own run directory sits under no allowed root. The worker
+    resolves it as the gate does, so a continuation that names an agent is keyed
+    on the same directory and the gate never walks the agents directory on the
+    loop. With no conversation key, or another conversation's, it has no answer."""
+    import os
+
+    import kiro_crew.subagent as subagent_mod
+    from kiro_crew.subagent import SubagentManager
+
+    workspace = tmp_path / "ws"
+    own = workspace / "subagent_abc123"
+    own.mkdir(parents=True)
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    monkeypatch.setenv("KIROCREW_WORKSPACE", str(workspace))
+    threads: list[bool] = []
+
+    def _validate(agent: str, cwd: str = "") -> tuple[str, str, str]:
+        threads.append(threading.current_thread() is threading.main_thread())
+        return agent, "", ""
+
+    monkeypatch.setattr(subagent_mod, "_validate_agent", _validate)
+
+    async def run() -> Any:
+        sessions = MagicMock()
+        sessions.get_agent_selection.return_value = ("template", "")
+        mgr = SubagentManager(
+            sessions=sessions, ctx_builder=MagicMock(), on_done=MagicMock(), max_concurrent=3
+        )
+        with patch("kiro_crew.subagent.KiroCrewConfig") as mock_cfg:
+            mock_cfg.load.return_value.agent.subagent_cwd_allowed_roots = [str(allowed)]
+            answers = [
+                await mgr._check_agent_off_loop("reviewer", str(own), conversation_key=key)
+                for key in ("subagent:abc123", "", "subagent:other9")
+            ]
+        await mgr.cancel_all()
+        return answers
+
+    own_check, no_key, other_key = asyncio.run(run())
+    assert own_check is not None and own_check[:2] == ("reviewer", os.path.realpath(own))
+    assert no_key is None and other_key is None
+    assert threads == [False], threads

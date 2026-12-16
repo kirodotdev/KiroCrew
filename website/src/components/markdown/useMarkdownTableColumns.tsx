@@ -1,4 +1,5 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { afterSlide, forgetAfterSlide, slideHeld } from '../../utils/panelSlide'
 import ColumnResizer from '../ColumnResizer'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 
@@ -118,14 +119,25 @@ export function useMarkdownTableColumns(tableRef: React.RefObject<HTMLTableEleme
         && e.width === next[i].width && e.label === next[i].label)
         ? prev : next))
     }
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
+    // The first measurement comes from the observer below, which delivers once
+    // per target after the browser's own layout. Measuring here read every
+    // header cell's offsets inside the commit that mounted the table, which
+    // forced style and layout of the whole new row mid-scroll.
+    if (typeof ResizeObserver === 'undefined') { measure(); return }
     // Header boxes only: rows streaming into the body resize the TABLE every
     // frame without moving a header edge, so the table itself is not watched.
     // A body cell that does widen a column resizes that column's `th`. Bursts
     // of observer callbacks collapse into one measurement per frame.
     let frame = 0
+    // The observer's first delivery is the first measurement, taken in place:
+    // layout is already done when an observer delivers, so the read is free,
+    // where a frame later the next row's mount may have dirtied it again.
+    let first = true
     const schedule = () => {
+      // A side panel sliding resizes every table on every frame: measure once
+      // when it rests (utils/panelSlide).
+      if (slideHeld()) { afterSlide(measure); return }
+      if (first) { first = false; measure(); return }
       if (frame) return
       frame = requestAnimationFrame(() => { frame = 0; measure() })
     }
@@ -133,7 +145,7 @@ export function useMarkdownTableColumns(tableRef: React.RefObject<HTMLTableEleme
     if (table.tHead) observer.observe(table.tHead)
     for (const th of headerCells(table)) observer.observe(th)
     observeHeader = () => { for (const th of headerCells(table)) observer.observe(th) }
-    return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame) }
+    return () => { observer.disconnect(); forgetAfterSlide(measure); if (frame) cancelAnimationFrame(frame) }
   }, [tableRef])
 
   // A table whose header changed shape (a streamed reply) drops stale widths.

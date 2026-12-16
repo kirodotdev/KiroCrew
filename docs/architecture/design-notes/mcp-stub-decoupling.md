@@ -8,6 +8,13 @@ outside the pooling budget.
 
 ## The config surface
 
+- **Defaults since 0.15.0.** `mcp_gateway.enabled` is on, the gateway start stubs
+  every undecided stdio server through `stub_overrides`
+  (`mcp_gateway/auto_share.py`, `mcp-shareability.md` "Auto-share at gateway
+  start"), and the gateway start records each launch with no review (sharing has
+  no approval step). So the broker runs on a default install with stdio servers,
+  and a shared backend runs a launch outside the session sandbox that nobody
+  looked at. The two decisions below stay separate; only their defaults moved.
 - **`mcp_gateway.stub_servers`** — the stub ROSTER, empty by default. Routing is what
   interposes a stub, so this is the per-server decision and the only thing that can
   grant MCP Apps for that server. It is a layer an edition can own: a distribution
@@ -23,11 +30,11 @@ outside the pooling budget.
   question forever.
 - **Managed followers.** When `kirocrew-core` is stubbed (by the roster or an
   override), Kiro Crew's other caller-aware managed servers are stubbed with it:
-  `MANAGED_STUB_FOLLOWERS` in `config/integration_sections.py` (guide, mate, panel,
-  dashboard, work, crew-log, debug). `_resolve_stub_base` is the roster plus those
-  followers, and it is the layer overrides apply to. `kirocrew-computer` does not
-  follow (tenant-nonce gated), and neither does `kirocrew-cron` (outside what this
-  layer was measured on). The roster on disk never gains the followers. Because
+  `MANAGED_STUB_FOLLOWERS` in `config/integration_sections.py` (cron, guide, mate,
+  panel, dashboard, work, crew-log, debug). `_resolve_stub_base` is the roster plus
+  those followers, and it is the layer overrides apply to. `kirocrew-computer` does
+  not follow (tenant-nonce gated), and neither does `kirocrew-secrets` (opt-in,
+  credential-bearing, outside what this layer was measured on). The roster on disk never gains the followers. Because
   a follower's default moves with the leader, MCP Management always stores a
   follower toggle as an override instead of pruning it, so a later toggle of
   `kirocrew-core` cannot undo it.
@@ -56,9 +63,10 @@ name gatewayd can route a callback back to. Poolability is a **resource** decisi
 may several connections share one backend process. Welding them together has three
 consequences:
 
-- **MCP Apps require the stub.** The render and callback paths live behind it, so a
-  server with no stub cannot host an MCP App at all, however the MCP Apps switch is
-  set.
+- **MCP Apps require the stub.** The gateway's render and callback paths live behind
+  it, so on kiro-cli a server with no stub cannot host an MCP App at all, however the
+  MCP Apps switch is set. On KAS the engine renders apps for the servers it connects
+  itself with no stub (`acp/kas_mcp_apps.py`).
 - **A grant has to be per server.** A single global switch either stubs everything or
   nothing, and neither answers "MCP Apps for this one server".
 - **Wanting isolation must not cost the feature.** An operator who deliberately keeps
@@ -112,18 +120,28 @@ Two paths can emit stubs, and both apply the same explicit
 `mcp_gateway.stub_servers` roster to stdio servers:
 
 - **Agent-declared servers** in `~/.kiro/agents/*.json`, wrapped in that agent's
-  overlay only when the server name is in the roster.
+  overlay only when the server name is in the roster and the agent's `tools`
+  names it. kiro-cli offers a declared server's tools only when `tools` names it,
+  but the session mounts every stub it is sent, so an unnamed server keeps its raw
+  entry. An unnamed one whose env holds a `secret://` reference gets a stub that
+  starts nothing and offers no tools instead, because its raw entry would start it
+  with the literal reference. A server the rebuild withheld for its `secret://`
+  reference is still wrapped once it is routed: the rebuild stripped its refs
+  itself and restores them after that pass.
 - **Global `settings/mcp.json` servers**, injected into each agent's overlay only
   when rostered so the stub carries the right agent identity. The injected stub takes precedence
   over the raw same-named global entry at ACP `session/new`
   (`session_servers.py`), which is what keeps a server from being wrapped twice
   under two identities; no settings overlay is written and the real settings
-  file is never modified (#8111). The roster, not poolability, decides the
+  file is never modified. The roster, not poolability, decides the
   injection: a rostered server that is not shared still gets a stub and a
   callback address, and a server off the roster merges raw with no stub. An
-  agent whose spec sets `includeMcpJson: false` gets no injected stubs: kiro-cli
-  merges nothing from the global file into it, so its overlay mounts only the
-  servers its own spec declares.
+  agent whose spec sets `includeMcpJson: false` (or its deprecated alias
+  `useLegacyMcpJson: false`) gets no injected stubs: kiro-cli merges nothing
+  from the global file into it, so its overlay mounts only the servers its own
+  spec declares. Any other agent gets a stub only for a server its `tools`
+  names, since the session mounts every injected stub whatever `tools` says; a
+  server it does not name is left to kiro-cli's own merge, unpooled.
 
 ## The acquisition path
 
@@ -273,10 +291,18 @@ requires the token that hashes to the name.
   calls serialise. That defect is tracked separately and is not introduced here,
   but the separate stub decision widens the set of paths that can hit it.
 
+- **Per-caller work on a shared backend.** A shared backend runs in the neutral
+  folder, so the gateway scopes each call to its caller instead of adding a pool
+  dimension: relative folder arguments, `roots/list` answered with every attached
+  chat's folder, one `tools/call` at a time for a server with state-changing
+  tools, and a browser tab per caller. Each serialized call waits for the ones
+  ahead of it. Rules: `mcp-shareability.md` ("Serving several chats' folders",
+  "Serialized co-tenancy").
+
 ## Out of scope
 
 - Changing `PoolKey`. It gains no dimension, in this change or any other.
-- `UNPOOLABLE_SERVERS` currently excludes nothing: the set is empty. Kiro
+- `UNPOOLABLE_SERVERS` excludes only the credential vendors. Kiro
   Crew's own MCP servers stay direct only while they are absent from
   `mcp_gateway.stub_servers`; the signed session-token mapping gives them identity
   without requiring a stub.

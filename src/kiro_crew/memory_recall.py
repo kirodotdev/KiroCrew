@@ -35,26 +35,62 @@ _TEXT_FIELDS = (
 )
 
 
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def context_line_head(row: dict, *, episodic: bool) -> str:
+    """The ``[memory:id]`` tag and, when known, the day the row's content was written.
+
+    A fact is dated by ``updated_at`` (when its current value was set), an episode by
+    ``created_at``, so two facts stating one rule with different values read apart.
+    """
+    written = row.get("created_at" if episodic else "updated_at")
+    if isinstance(written, str) and _ISO_DATE.match(written):
+        return f"[memory:{row['id']}] (recorded {written[:10]}) "
+    return f"[memory:{row['id']}] "
+
+
 def recall_terms(text: str) -> frozenset[str]:
     """Reuse memory's CJK/identifier tokenizer without question filler."""
+    return memory_v2.terms(_without_filler(text))
+
+
+def recall_spellings(text: str) -> dict[str, set[str]]:
+    """Each recall term of *text* that ``str.lower()`` spells apart from a word of
+    *text*, with the words that spell it (:func:`memory_v2.spellings`): "Straße" for
+    ``strasse``, "λόγος" for ``λόγοσ``, "ＡＰＩ" for ``api``, "ｶﾀ" for ``カタ``.
+
+    The terms are NFKC + casefold, so a reader that folds stored text another way
+    (``str.lower()``, SQLite ``LIKE`` and ``lower()``, FTS5's unicode61) never meets
+    such a word's term, only the word as typed. The question loses the same filler
+    first, so a word next to it ("ｱ什么") spells the term it is left as. An
+    ASCII word's ``lower()`` is its term.
+    """
+    return memory_v2.spellings(_without_filler(text))
+
+
+def _without_filler(text: str) -> str:
     text = re.sub(
         r"进度|怎么样|怎么|如何|什么|请问|帮我|告诉我|一下|是否|那个|这个|上次|继续", " ", text
     )
-    text = re.sub(
+    return re.sub(
         r"\b(?:which project does|belong to|know about|what is the status of)\b",
         " ",
         text,
         flags=re.IGNORECASE,
     )
-    return memory_v2.terms(text)
 
 
-def v2_operating_point(recorded_signature: str | None, *, embed_fn: object = None) -> dict:
+def v2_operating_point(
+    recorded_signature: str | None, *, embed_fn: object = None, instructed: bool = False
+) -> dict:
     """Qualify the provisional Qwen operating points without changing recall.
 
     The reference is pinned to the experiment's declared id/width, independently
     of future default model changes. A matching signature is not calibration or
     proof of identical weights. No model is constructed or inspected here.
+    *instructed* reports the floors for a query embedded with the model's query
+    instruction, the ones the gate applied.
     """
     reference = embeddings.embedding_space_signature("qwen3-embedding:0.6b", 1024)
     active, source = embeddings.peek_shared_embedding_identity()
@@ -76,8 +112,12 @@ def v2_operating_point(recorded_signature: str | None, *, embed_fn: object = Non
     return {
         "status": "provisional",
         "qualification": qualification,
-        "short_cosine_floor": memory_v2.SHORT_COSINE_FLOOR,
-        "long_cosine_floor": memory_v2.LONG_COSINE_FLOOR,
+        "short_cosine_floor": (
+            memory_v2.INSTRUCTED_SHORT_COSINE_FLOOR if instructed else memory_v2.SHORT_COSINE_FLOOR
+        ),
+        "long_cosine_floor": (
+            memory_v2.INSTRUCTED_LONG_COSINE_FLOOR if instructed else memory_v2.LONG_COSINE_FLOOR
+        ),
         "long_text_chars": memory_v2.LONG_TEXT_CHARS,
         "reference_signature": reference,
         "active_signature": active,
@@ -112,6 +152,7 @@ def recall_evidence(row: dict, snippet: str, *, episodic: bool) -> dict:
             "algorithm",
             "cosine_floor",
             "query_coverage",
+            "weighted_coverage",
             "matched_terms",
             "cosine",
             "keyword_score",
@@ -192,6 +233,20 @@ def _model_recall_payload(payload: dict) -> dict:
     return result
 
 
+def context_line(row: dict, *, episodic: bool) -> str:
+    """One context line of selected evidence, as :func:`bound_recall_payload` renders it.
+
+    A row flagged truncated ends with the ``… [truncated]`` marker unless its body
+    already does. ``recall_once``'s ``fit`` sizes its lines with this, so its
+    budget and the rendered context cannot drift apart.
+    """
+    body = row["text" if episodic else "snippet"]
+    truncated = row.get("text_truncated" if episodic else "snippet_truncated")
+    if truncated and not body.endswith("[truncated]"):
+        body += "… [truncated]"
+    return f"{context_line_head(row, episodic=episodic)}{body}\n"
+
+
 def bound_recall_payload(
     payload: dict,
     *,
@@ -199,12 +254,17 @@ def bound_recall_payload(
     ensure_ascii: bool = False,
     mcp_envelope: bool = False,
     model_facing: bool = False,
+    kept: dict[str, list[int]] | None = None,
 ) -> dict:
     """Account for evidence, previews, metadata and JSON escaping, not just text.
 
     The input evidence has already been projected by ``recall_evidence``.
     If transport overhead exhausts the envelope, omit whole tail records and
     regenerate the matching context; an ID never claims a snippet not included.
+
+    *kept*, when given, receives the input positions of the ``facts`` and
+    ``episodes`` the result still carries, so a caller can name a returned row
+    without matching its (possibly redacted) text.
     """
     if mcp_envelope:
         from kiro_crew.validation import sanitize_string
@@ -216,37 +276,35 @@ def bound_recall_payload(
         result = dict(payload)
     retrieval = dict(result.get("retrieval") or {})
 
-    def unique_evidence(rows: list[dict]) -> list[dict]:
+    def unique_evidence(rows: list[dict]) -> list[int]:
         # Presentation-only deduplication. A stable record identity AND identical
         # evidence are required: equal prose from different sources is not a
         # duplicate, nor are different revisions of one record. Never touch storage.
         seen: set[tuple[str, str]] = set()
         selected = []
-        for row in rows:
+        for index, row in enumerate(rows):
             identity = row.get("id")
             if isinstance(identity, str) and identity:
                 key = (identity, _encoded(row))
                 if key in seen:
                     continue
                 seen.add(key)
-            selected.append(row)
+            selected.append(index)
         return selected
 
-    facts = unique_evidence(list(retrieval.get("facts") or []))
-    episodes = unique_evidence(list(retrieval.get("episodes") or []))
+    fact_rows = list(retrieval.get("facts") or [])
+    episode_rows = list(retrieval.get("episodes") or [])
+    # Input positions of the selected rows; the loop below drops rows only off the tail.
+    fact_positions = unique_evidence(fact_rows)
+    episode_positions = unique_evidence(episode_rows)
+    facts = [fact_rows[i] for i in fact_positions]
+    episodes = [episode_rows[i] for i in episode_positions]
     retrieval.update(facts=facts, episodes=episodes)
     result["retrieval"] = retrieval
     omitted = int(retrieval.get("omitted_for_payload_budget", 0))
 
     def context(rows: list[dict], field: str) -> str:
-        truncated_key = "text_truncated" if field == "text" else "snippet_truncated"
-        lines = []
-        for row in rows:
-            body = row[field]
-            if row.get(truncated_key) and not body.endswith("[truncated]"):
-                body += "… [truncated]"
-            lines.append(f"[memory:{row['id']}] {body}\n")
-        joined = "".join(lines)
+        joined = "".join(context_line(row, episodic=field == "text") for row in rows)
         return _PREFIX + joined + _SUFFIX if joined else ""
 
     # Rebuild from the selected evidence so a shortened snippet is marked in
@@ -276,9 +334,11 @@ def bound_recall_payload(
         # context and may expand again in the MCP JSON wrapper, so shorten the
         # largest snippet before discarding an entire row.
         largest: tuple[int, list[dict], int, str] | None = None
+        rows_left = len(facts) + len(episodes)
         # A lone result can still carry useful text below the normal snippet
-        # floor when the caller requests a small context budget.
-        snippet_floor = 1 if len(facts) + len(episodes) == 1 else 256
+        # floor when the caller requests a small context budget, but only once
+        # the lessons block is gone: a lesson outranks a one-character snippet.
+        snippet_floor = 1 if rows_left == 1 and not result.get("lessons_context") else 256
         for rows, field in ((episodes, "text"), (facts, "snippet")):
             for index, row in enumerate(rows):
                 size = len(row.get(field, ""))
@@ -292,10 +352,10 @@ def bound_recall_payload(
                 rows[index]["text_truncated"] = True
             else:
                 rows[index]["snippet_truncated"] = True
-        elif result.get("lessons_context"):
-            result["lessons_context"] = ""
-            retrieval["lessons_omitted_for_payload_budget"] = True
-        elif facts or episodes:
+        elif rows_left > 1 or (rows_left == 1 and not result.get("lessons_context")):
+            # Tail rows go before the lessons block, which recall reserved its
+            # own share for: the lowest-ranked snippet must not outlive the
+            # best-matching lesson. One row is kept until the lessons are gone.
             # A shared relevance scale is supplied when Markdown is merged.
             # Missing scores retain the store's original ranked selection.
             candidates = [
@@ -304,6 +364,9 @@ def bound_recall_payload(
             _, rows = min(candidates, key=lambda candidate: candidate[0])
             rows.pop()
             omitted += 1
+        elif result.get("lessons_context"):
+            result["lessons_context"] = ""
+            retrieval["lessons_omitted_for_payload_budget"] = True
         else:
             # Defensive refusal for a future caller adding unbounded metadata.
             return {
@@ -324,6 +387,8 @@ def bound_recall_payload(
             episodic_preview=episodic[:500],
         )
         retrieval["omitted_for_payload_budget"] = omitted
+    if kept is not None:
+        kept.update(facts=fact_positions[: len(facts)], episodes=episode_positions[: len(episodes)])
     return output()
 
 

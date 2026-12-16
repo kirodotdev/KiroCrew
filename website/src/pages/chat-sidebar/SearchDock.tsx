@@ -1,49 +1,99 @@
 /** The dock over the lanes. Its field is the search row's controls: the lane
  *  cycle button and the sort and filter menu (status chips with the Recent
- *  window, sort, folder order, dormant collapse, tags, models, folders), with
- *  the label tables its rows and chips name. Its shelf, under the search
- *  capsule, holds the active filter chips (tags, models, status, hides) and the
+ *  window, sort, folder order, dormant collapse, tags, models, "Started by",
+ *  folders), with the label tables its rows and chips name. Its shelf, under the
+ *  search capsule, holds the active filter chips (tags, models, "Started by",
+ *  status, hides) and the
  *  list-level notices (seed, crew names, read failures, close refusal, folder
  *  writes and order, create, rename, title, peer sessions). */
-import { Fragment } from 'react'
+import { Fragment, useId, useLayoutEffect, useRef } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { X, ArrowUpDown, EyeOff, ChevronRight, Clock, Check, List, ListTree, RotateCcw, Server, Pause, Play, WifiOff } from 'lucide-react'
+import { X, ArrowUpDown, TextSearch, EyeOff, ZapOff, ChevronRight, Clock, Check, List, ListTree, Pin, RotateCcw, Rows3, Server, Pause, Play, WifiOff, Loader2 } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
 import FolderGlyph from '../../components/FolderGlyph'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from '../../components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from '../../components/ui/dropdown-menu'
 import { setCloseRefused } from '../../store/chatSlice'
 import { api } from '../../api/client'
+import { isPermissionRefusal } from '../../api/apiError'
 import { isInstancesDisabledError } from '../../utils/instancesDisabled'
 import { errMessage } from '../../utils/thunkError'
 import { Btn, IconButton } from '../../components/ui'
 import SimpleSelect from '../../components/SimpleSelect'
 import { isEmbeddedPane } from '../../lib/embedded'
-import { SearchFilterBar, FilterMenuButton, FilterChip, FILTER_CHIP_ROW_CLS, FilterMenuLabel, FilterMenuContent } from '../../components/SearchFilterBar'
+import { crewModeEnabled } from '../../lib/crewMode'
+import { SearchFilterBar, FilterMenuButton, FilterChip, FILTER_CHIP_ROW_CLS, FilterMenuLabel, FilterMenuContent, type FilterChipPause } from '../../components/SearchFilterBar'
 import { FOLDER_SORT_MODES, folderHasCreatedStamp, type FolderSortMode } from '../../utils/folderTree'
 import { type RecentUnit, RECENT_WINDOW_PRESETS, formatRecentWindow } from '../recentWindow'
 import { STALE_COLLAPSE_PRESETS_MS } from '../staleCollapse'
-import { SORT_LABEL_KEY, type SortKey } from '../chat/sessionOrder'
+import { SORT_LABEL_KEY, staleCollapseApplies, type SortKey } from '../chat/sessionOrder'
 import { i18nT } from '../../i18n/t'
+import { openGlobalChatSearch } from '../../components/globalChatSearch/globalChatSearchStore'
+import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { fmtList } from '../../i18n/format'
 import type { SessionFilterKey } from './types'
 import { SESSION_FILTERS } from './filters'
 import { modelFilterLabel } from './models'
+import { CreatorFilterChip, CreatorFilterSection } from './creatorFilterMenu'
+import { SIDEBAR_SEARCH_INPUT_ID, SIDEBAR_SEARCH_SCOPE_CHIP_ID, sessionSearchPlaceholder } from './searchScope'
 import { DisclosureChevron } from './chrome'
+import { keepRowInMenuView } from '../../lib/menuRowReveal'
+import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
+import { renderResumeAllRow } from './resumeAll'
 import type { SidebarScope } from './scope'
+import RemoveMergedCrChips from './RemoveMergedCrChips'
+
+/** The unread-first toggle's note, which the toggle names as its description. One
+ *  sort menu is open at a time and its content mounts only while open, so one id. */
+const UNREAD_FIRST_NOTE_ID = 'folder-order-unread-first-note'
+/** The sort rows' caption while a search ranks the list, named by each row as its description. */
+const SEARCH_SORT_CAPTION_ID = 'sidebar-search-sort-caption'
+
+/**
+ * The menu's Folders section, its separator included. Opened for it (`reveal`, the board
+ * notice's Show), it takes focus on its heading and stays in view while the menu settles:
+ * it sits last, so a menu taller than the room below the funnel would otherwise open with
+ * it out of sight, and a keyboard reader's first arrow would start from the top. Radix
+ * leaves a focus already inside the menu where it is.
+ */
+function FoldersSection({ reveal, children }: { reveal: boolean; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    const menu = reveal ? el?.closest<HTMLElement>('[role="menu"]') : null
+    if (!menu || !el) return
+    el.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true })
+    return keepRowInMenuView(menu, () => el)
+  }, [reveal])
+  return (
+    <DropdownMenuGroup ref={ref} data-testid="folder-filter-section">
+      <DropdownMenuSeparator />
+      {children}
+    </DropdownMenuGroup>
+  )
+}
 
 /**
  * A pill for one duration choice, shared by the Recent window presets and — on a
  * phone, where those options render inline rather than in a flyout — the
  * dormant-collapse thresholds. One component so the two lists cannot drift, and
  * so the duplicated class/style pair does not read as copy-paste.
+ *
+ * `role="radio"`, not the toggle-button `aria-pressed`: each list is one choice
+ * out of a mutually exclusive set, so a screen reader must hear "which one is in
+ * effect", not "this toggle is on". The caller wraps the chips in the shared
+ * `RadioChipGroup` so the set is one named group, matching the desktop
+ * submenu's `menuitemradio` grammar. The group owns the roving tab stop (the
+ * checked chip, or the first when a custom Recent window matches no preset) and
+ * the arrow keys; `selectOnArrow` keeps #22330's "arrow moves AND selects", since
+ * a duration pick here is cheap and undone by the next arrow.
  */
 function DurationChip({ label, selected, onSelect }: { label: string; selected: boolean; onSelect: () => void }) {
   return (
     <button
       type="button"
-      aria-pressed={selected}
+      {...radioChip(selected)}
       className="px-2 py-0.5 rounded-full text-[11px] cursor-pointer border transition-colors"
       style={selected
         ? { background: 'color-mix(in srgb, var(--ok) 12%, transparent)', color: 'var(--ok)', borderColor: 'color-mix(in srgb, var(--ok) 35%, transparent)' }
@@ -73,13 +123,21 @@ export const FILTER_LABEL_KEY: Record<SessionFilterKey, string> = {
   running: 'pages.chatSidebar.filter_running',
   pinned: 'pages.chatSidebar.filter_pinned',
   recent: 'pages.chatSidebar.filter_recent',
+  cron: 'pages.chatSidebar.filter_cron',
+  crew: 'pages.chatSidebar.filter_crew',
 }
 export const FILTER_DESCRIPTION_KEY: Record<SessionFilterKey, string> = {
   unread: 'pages.chatSidebar.filter_unread_description',
   running: 'pages.chatSidebar.filter_running_description',
   pinned: 'pages.chatSidebar.filter_pinned_description',
   recent: 'pages.chatSidebar.filter_recent_description',
+  cron: 'pages.chatSidebar.filter_cron_description',
+  crew: 'pages.chatSidebar.filter_crew_description',
 }
+
+/** The status chips drawn in a row of their own above the shared status-chip row,
+ *  which holds the first four and must not grow (max-two-buttons-per-row). */
+const OWN_ROW_CHIPS: ReadonlySet<SessionFilterKey> = new Set(['cron', 'crew'])
 
 /** Sort options, in menu order. The label lives in `SORT_LABEL_KEY`. */
 const SORT_OPTIONS: { value: SortKey }[] = [
@@ -92,6 +150,9 @@ const SORT_OPTIONS: { value: SortKey }[] = [
   // The person's own drag order, under Name. A drop between two rows in any
   // sort switches to it, so it is checked whenever the list is in that order.
   { value: 'manual' },
+  // The running sessions on top, the rest newest first. Last, so the rows above
+  // keep the places people know them by.
+  { value: 'active-then-date' },
 ]
 // Kept beside `SortKey`, where the manual order's notice reads it too.
 export { SORT_LABEL_KEY }
@@ -109,10 +170,10 @@ export const FOLDER_SORT_LABEL_KEY: Record<FolderSortMode, string> = {
  *  runs-elsewhere chips, mounted only where InstanceTabBar is not: an embedded pane (the bar never
  *  polls there) and a top-level /embed/* route (that layout has no top bar).
  *  Everywhere else the bar shows the same failure, so a second notice would
- *  duplicate it. Both surfaces stay silent on exactly one denial, decided by
- *  the shared `isInstancesDisabledError`: the gateway's own `instances_disabled`
- *  403 (the feature is simply off). The route's other 403s (non-owner,
- *  Slack-origin) are real authorization failures and show on both. */
+ *  duplicate it. Both stay silent on two denials: `instances_disabled` (the feature
+ *  is off, `isInstancesDisabledError`) and `owner_only` (the list is not this
+ *  person's to read, `isPermissionRefusal`). The route's other 403s
+ *  (Slack-origin) are real authorization failures and show on both. */
 function RemoteCrewNamesError() {
   const { pathname } = useLocation()
   const topBarAbsent = isEmbeddedPane() || pathname.startsWith('/embed/')
@@ -122,7 +183,7 @@ function RemoteCrewNamesError() {
     queryFn: () => api.listInstances(),
     enabled: topBarAbsent,
   })
-  if (!topBarAbsent || !error || isInstancesDisabledError(error)) return null
+  if (!topBarAbsent || !error || isInstancesDisabledError(error) || isPermissionRefusal(error)) return null
   // Lead with what failed in product terms; the server's text follows it.
   const detail = errMessage(error)
   return (
@@ -139,31 +200,92 @@ function RemoteCrewNamesError() {
   )
 }
 
+/** The tag filter's one aggregate chip: every active tag as a swatch plus its name,
+ *  one click clears them all. Not a `FilterChip`, whose label is a string, but it
+ *  wears the same paused look (dashed border, dimmed) with `pausedLabel`, the
+ *  reason the search lifted it, as tooltip and `aria-describedby` text: the person
+ *  did not choose this pause, and focus never shows a native tooltip. */
+function TagFilterChip({ tags, clearLabel, pausedLabel, onClear }: {
+  tags: { id: string; name: string; color: string }[]
+  clearLabel: string
+  pausedLabel?: string
+  onClear: () => void
+}) {
+  const pausedId = useId()
+  return (
+    <button
+      type="button"
+      data-testid="tag-filter-chip"
+      className={`inline-flex items-center gap-1 max-w-full pl-2 pr-1 py-0.5 rounded-full text-[11px] cursor-pointer transition-colors bg-bg-elevated/60 border border-border text-muted hover:text-text${pausedLabel ? ' border-dashed opacity-70' : ''}`}
+      onClick={onClear}
+      // Paused keeps the clear action in the hover text, as `FilterChip` does.
+      title={pausedLabel ? `${pausedLabel} · ${clearLabel}` : clearLabel}
+      aria-label={clearLabel}
+      aria-describedby={pausedLabel ? pausedId : undefined}
+    >
+      {pausedLabel && <span id={pausedId} className="sr-only">{pausedLabel}</span>}
+      {/* Swatch carries the colour, the name stays in body text: a pale
+          tag on this surface can fall near 2:1 contrast at 11px. */}
+      <span className="truncate inline-flex items-center gap-1.5">
+        {tags.map(t => (
+          <span key={t.id} className="inline-flex items-center gap-1">
+            <span
+              aria-hidden="true"
+              className="w-2 h-2 shrink-0 rounded-full border border-border"
+              style={{ background: t.color }}
+            />
+            {t.name}
+          </span>
+        ))}
+      </span>
+      <X size={11} className="shrink-0" />
+    </button>
+  )
+}
+
 /** The dock's two slots, field first, as `ListDock` takes them. */
 export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode; shelf: React.ReactNode } {
   const { activeFilters, activeModelKeys, activeModelRows, activeTagIds, activeTagNames, autoTitleError,
     availableLanes, boardLaneActive, changeRecentUnit, clearHiddenFilters, clearModelFilter, clearTagFilter,
-    closeRefused, columnsError, columnsFailed, commitRecentAmount, conductorView, connected, cycleLane, dismissSortError, dispatch,
-    filterCounts, filterHiddenFolders, filterSortOpen, filtersPaused, flatLaneActive, folderActionError,
-    folderFilterRows, folderOfflineNotice, folderReorderHint, folderReorderHintRef, folderRowsDrawn, folderSortMode,
+    closeRefused, columnsError, columnsFailed, columnsReady, creatorFilter, commitRecentAmount, conductorView, connected, cycleLane, dismissSortError,
+    dismissUnfiledAboveFoldersError, dispatch,
+    filterCounts, filterHiddenFolders, filterSortOpen, filtersPaused, pausedFilters, flatLaneActive, folderActionError, groupByKind, toggleGroupByKind,
+    folderFilterRows, folderOfflineNotice, gatewayConnecting, folderReorderHint, folderReorderHintRef, folderRowsDrawn, folderSortMode,
     folderSortMut, folderSortRead, folders, foldersError, foldersFailed, foldersShelved,
     hasRemoteExecutedRow, hiddenFilters, hiddenFolderCount, instanceSessions, isMobile, lane,
-    laneSwitchLabel, listNarrowed, manualOrderError, modelFilterInverted, modelFilterRows, newChatError, nextLane, pinnedOrderError,
+    laneSwitchLabel, listNarrowed, manualOrderError, modelFilterInverted, modelFilterRows, newChatError, nextLane, pinnedOrderError, prStatusRefreshError,
     recentAmountDraft, recentUnitDraft, recentWindowMs, refetchColumns, refetchFolders, remoteSessionsError,
-    renameError, seedError, seedStateLanesMutation, selectRecentPreset, setAllFiltersPaused,
+    renameError, searchRanked, seedError, seedStateLanesMutation, selectRecentPreset, setAllFiltersPaused, toggleFilterPaused,
     setAutoTitleError, setFilterSortOpen, setFolderActionError, setFolderOfflineNotice, setManualOrderError, setModelFilterExcluded, setNewChatError,
-    setPinnedOrderError, setRecentAmountDraft, setRenameError, setSeedError, setSlotFilter, setSortKey, setStaleCollapseMs,
-    setToggleSaveFailed, showAllFolders, slotFilter, sortError, sortKey, staleCollapseMs, tagFilterRows, toggleFilter,
-    toggleFolderFilter, toggleFoldersShelved, toggleHideFilter, toggleModelFilter, toggleSaveFailed,
-    toggleTagFilter } = shell
+    setPinnedOrderError, setPrStatusRefreshError, setRecentAmountDraft, setRenameError, setSeedError, setSlotFilter, setSortKey, setStaleCollapseMs,
+    setToggleSaveFailed, showAllFolders, slotFilter, slotSearchActive, sortError, sortKey, staleCollapseMs, tagFilterRows, toggleFilter,
+    toggleFolderFilter, toggleFoldersShelved, toggleFoldersUnreadFirst, foldersUnreadFirst, toggleHideFilter, toggleModelFilter, toggleSaveFailed,
+    toggleTagFilter, toggleUnfiledAboveFolders, unfiledAboveFolders, unfiledAboveFoldersError } = shell
+  // The Pinned wording only when pins really follow the other chips; otherwise a plain pause.
+  const pinsFollow = shell.sidebarRows.pinsFollowStatus
+  const pausedSuffix = (key: SessionFilterKey): string => key === 'pinned' && pinsFollow
+    ? i18nT('pages.chatSidebar.pinned_paused_suffix')
+    : i18nT('pages.chatSidebar.filter_paused_suffix')
+  const chipPause = (key: Parameters<typeof toggleFilterPaused>[0], filterLabel: string): FilterChipPause => ({
+    paused: pausedFilters.has(key),
+    onToggle: () => toggleFilterPaused(key),
+    pauseLabel: i18nT('pages.chatSidebar.pause_named_filter', { filter: filterLabel }),
+    resumeLabel: key === 'pinned' && pinsFollow
+      ? i18nT('pages.chatSidebar.paused_pinned_chip_title', { filter: filterLabel })
+      : i18nT('pages.chatSidebar.resume_named_filter', { filter: filterLabel }),
+    pausedText: pausedSuffix(key),
+    pauseHint: i18nT('pages.chatSidebar.filter_chip_pause_hint'),
+    resumeHint: i18nT('pages.chatSidebar.filter_chip_resume_hint'),
+  })
   const field = (
         // Search with inline sort/filter control — the shared list-panel
         // search row (components/SearchFilterBar), also mounted by the Crew
         // Members roster.
       <SearchFilterBar
-        placeholder={i18nT('pages.chatSidebar.search_sessions')}
+        placeholder={sessionSearchPlaceholder(shell.searchScope)}
         clearLabel={i18nT('pages.chatSidebar.clear_search')}
-        value={slotFilter}
+        value={slotFilter} id={SIDEBAR_SEARCH_INPUT_ID}
+        aria-describedby={shell.searchScope.folder ? SIDEBAR_SEARCH_SCOPE_CHIP_ID : undefined}
         onChange={setSlotFilter}
         trailingCount={availableLanes.length > 1 ? 2 : 1}
         trailing={(
@@ -175,19 +297,21 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
              *  Hidden entirely when only the tree is available, which is the
              *  pre-existing "no folders, nothing to flatten" case. */}
             {availableLanes.length > 1 && (
-            <button
-              type="button"
-              className={`relative w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors border-none ${lane !== 'tree' ? 'text-accent bg-accent-subtle' : 'text-muted hover:text-text hover:bg-bg-hover bg-transparent'}`}
+            <IconButton
+              /* This row's 24px box and lane tint, with no press scale, like the funnel beside it. */
+              className={`relative w-6 h-6 p-0 flex items-center justify-center transition-colors active:scale-100 ${lane !== 'tree' ? 'text-accent bg-accent-subtle hover:text-accent hover:bg-accent-subtle' : ''}`}
               onClick={cycleLane}
-              /* Both strings describe the ACTION and are derived from `nextLane`, not
+              /* The name describes the ACTION and is derived from `nextLane`, not
                * from the lane in view: this is the feature's only entry point, so a
                * label naming the current lane tells every user -- and every screen
                * reader -- that the press goes somewhere it does not.
                *
                * With a board configured the toggle flattens INSIDE each column rather
                * than producing the single flat lane, so the copy must not promise
-               * "all chats without folders" (one combined list). */
-              title={laneSwitchLabel}
+               * "all chats without folders" (one combined list).
+               *
+               * No `title`: `IconButton` shows this name as its hint, on hover and
+               * on keyboard focus, where a native tooltip never shows. */
               aria-label={laneSwitchLabel}
               /* NOT `aria-pressed`. This cycles three positions, and a boolean would
                * announce the same "pressed" for conductor and for flat -- two different
@@ -200,7 +324,10 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
               {/* Crossfaded rather than hard-swapped. One persistent button showing two
                 * different drawings on press reads as two different buttons -- a blind
                 * read of this control reported exactly that confusion -- and a short
-                * dissolve is what says "the same button changed" instead. */}
+                * dissolve is what says "the same button changed" instead.
+                *
+                * The icon takes no pointer events, so the node under the cursor is the
+                * button that carries the hint's handlers, never the animated span. */}
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
                   key={conductorView ? 'conductor' : 'list'}
@@ -208,14 +335,15 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.12 }}
-                  className="flex items-center justify-center"
+                  className="flex items-center justify-center pointer-events-none"
+                  data-testid="flat-view-toggle-icon"
                 >
                   {conductorView ? <ListTree size={14} /> : <List size={14} />}
                 </motion.span>
               </AnimatePresence>
-            </button>
+            </IconButton>
             )}
-            <DropdownMenu open={filterSortOpen} onOpenChange={setFilterSortOpen}>
+            <DropdownMenu open={filterSortOpen !== false} onOpenChange={setFilterSortOpen}>
               <DropdownMenuTrigger asChild>
                 {/* The funnel holds the way back, so while a hide withholds rows its
                     title says both that something is withheld and how much.
@@ -241,11 +369,32 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                 />
               </DropdownMenuTrigger>
               <FilterMenuContent align="end">
+                {/* Built only while the menu is open: Radix mounts the content
+                    on open, and this closure runs then. Built inline it ran on
+                    every render of the sidebar, menu closed, and its labels (the
+                    window presets' number formatting among them) were part of the
+                    longest task of opening the chat page. */}
+                <RenderWhenOpen render={() => (<>
+                {/* Search all chats: every matching message across chats (⌘⇧F). */}
+                <DropdownMenuItem onSelect={openGlobalChatSearch} data-testid="search-all-chats">
+                  <TextSearch size={14} className="shrink-0" aria-hidden="true" />
+                  <span className="flex-1 truncate">{i18nT('components.globalChatSearch.title')}</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
                 <FilterMenuLabel>{i18nT('pages.chatSidebar.filter')}</FilterMenuLabel>
                 {SESSION_FILTERS.map(filterDef => {
                   const active = activeFilters.has(filterDef.key)
                   const hidden = hiddenFilters.has(filterDef.key)
                   const slotCount = filterCounts[filterDef.key] ?? 0
+                  // The Crew Mode row is offered once a chat runs on the conductor
+                  // (a row the server stamps `crew_mode_root`), and stays while the
+                  // filter is on. With no such chat, on a gateway without Crew Mode
+                  // included, the menu reads as it does today.
+                  // In a build without conductor mode (LTS) the row is never offered.
+                  // The Scheduled jobs row follows the same rule: offered once a job's
+                  // chat is listed, and kept while its show-only or hide is on.
+                  if (filterDef.key === 'crew' && (!crewModeEnabled() || (!active && !hidden && slotCount === 0))) return null
+                  if (filterDef.key === 'cron' && !active && !hidden && slotCount === 0) return null
                   const isRecent = filterDef.key === 'recent'
                   if (isRecent) {
                     // The window picker is a NESTED FLYOUT on a wide viewport and
@@ -268,8 +417,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                         onMouseDown={e => e.stopPropagation()}
                         onKeyDown={e => e.stopPropagation()}
                       >
-                        <div className="px-1 pb-1 text-[11px] text-muted">{i18nT('pages.chatSidebar.within')}</div>
-                        <div className="flex flex-wrap gap-1 px-1 mb-2">
+                        <RadioChipGroup selectOnArrow ariaLabel={i18nT(FILTER_LABEL_KEY.recent)} className="flex flex-wrap gap-1 px-1 mb-2">
                           {RECENT_WINDOW_PRESETS.map(preset => (
                             <DurationChip
                               key={preset.ms}
@@ -278,7 +426,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                               onSelect={() => selectRecentPreset(preset.ms)}
                             />
                           ))}
-                        </div>
+                        </RadioChipGroup>
                         <div className="px-1 text-[12px] text-muted">
                           <div className="mb-1">{i18nT('pages.chatSidebar.custom')}</div>
                           <div className="flex items-center gap-1.5">
@@ -321,8 +469,9 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                           {i18nT(FILTER_LABEL_KEY[filterDef.key])}
                           <span className="text-muted"> · {formatRecentWindow(recentWindowMs)}</span>
                           {slotCount > 0 ? ` (${slotCount})` : ''}
+                          {active && pausedFilters.has('recent') && <span className="text-muted"> · {i18nT('pages.chatSidebar.filter_paused_suffix')}</span>}
                         </span>
-                        {active && <Check size={14} className="text-accent shrink-0" />}
+                        {active && (pausedFilters.has('recent') ? <Pause size={14} className="text-muted shrink-0" aria-hidden="true" /> : <Check size={14} className="text-accent shrink-0" />)}
                       </>
                     )
                     if (isMobile) {
@@ -339,7 +488,6 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                       return (
                         <Fragment key={filterDef.key}>
                           <DropdownMenuItem
-                            title={i18nT(FILTER_DESCRIPTION_KEY[filterDef.key])}
                             onSelect={e => { e.preventDefault(); toggleFilter('recent') }}
                           >
                             {rowBody}
@@ -361,7 +509,6 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     return (
                       <DropdownMenuSub key={filterDef.key}>
                         <DropdownMenuSubTrigger
-                          title={i18nT(FILTER_DESCRIPTION_KEY[filterDef.key])}
                           onClick={() => toggleFilter('recent')}
                           onKeyDown={e => {
                             if (e.key === 'Enter' || e.key === ' ') {
@@ -384,14 +531,13 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                   const showRow = (
                     <DropdownMenuItem
                       key={filterDef.key}
-                      title={i18nT(FILTER_DESCRIPTION_KEY[filterDef.key])}
                       // Keep the menu open so multiple filters can be toggled.
                       onSelect={e => { e.preventDefault(); toggleFilter(filterDef.key) }}
                       className={canHide ? 'flex-1 min-w-0' : undefined}
                     >
                       {filterDef.icon(active)}
-                      <span className="flex-1 truncate">{filterLabel}{slotCount > 0 ? ` (${slotCount})` : ''}</span>
-                      {active && <Check size={14} className="text-accent shrink-0" />}
+                      <span className="flex-1 truncate">{filterLabel}{slotCount > 0 ? ` (${slotCount})` : ''}{active && pausedFilters.has(filterDef.key) && <span className="text-muted"> · {pausedSuffix(filterDef.key)}</span>}</span>
+                      {active && (pausedFilters.has(filterDef.key) ? <Pause size={14} className="text-muted shrink-0" aria-hidden="true" /> : <Check size={14} className="text-accent shrink-0" />)}
                     </DropdownMenuItem>
                   )
                   if (!canHide) return showRow
@@ -416,44 +562,63 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                   const hideLabel = hidden
                     ? i18nT('pages.chatSidebar.filter_unhide_named', { filter: filterLabel })
                     : i18nT('pages.chatSidebar.filter_hide_named', { filter: filterLabel })
+                  // "In progress" gets a named "Not in progress" row instead of the
+                  // hover-only EyeOff button, so hiding running sessions is discoverable
+                  // without hovering. Unread, Pinned, Scheduled jobs and Conductor mode keep the EyeOff. The row stays
+                  // in the menu while show-only is on, so the menu keeps its shape:
+                  // toggleHideFilter clears show-only and toggleFilter drops the hide,
+                  // so one click moves between the two.
+                  const notRow = filterDef.key === 'running'
                   return (
-                    <div
-                      key={filterDef.key}
-                      role="group"
-                      className="group/filter flex items-center rounded-md transition-colors hover:bg-bg-hover focus-within:bg-bg-hover"
-                    >
-                      {showRow}
-                      {!active && (
-                        <DropdownMenuItem
-                          aria-label={hideLabel}
-                          title={hideLabel}
-                          onSelect={e => { e.preventDefault(); toggleHideFilter(filterDef.key) }}
-                          className="group/hide shrink-0"
-                          data-testid={`filter-hide-${filterDef.key}`}
-                          data-filter-hidden={hidden ? 'true' : undefined}
-                        >
-                          <span
-                            className={hidden
-                              ? 'inline-flex size-3.5 items-center justify-center rounded bg-accent-subtle text-accent ring-4 ring-accent-subtle'
-                              : 'inline-flex size-3.5 items-center justify-center text-muted group-focus/hide:text-text'}
+                    <Fragment key={filterDef.key}>
+                      <div
+                        role="group"
+                        className="group/filter flex items-center rounded-md transition-colors hover:bg-bg-hover focus-within:bg-bg-hover"
+                      >
+                        {showRow}
+                        {!active && !notRow && (
+                          <DropdownMenuItem
+                            aria-label={hideLabel}
+                            title={hideLabel}
+                            onSelect={e => { e.preventDefault(); toggleHideFilter(filterDef.key) }}
+                            className="group/hide shrink-0"
+                            data-testid={`filter-hide-${filterDef.key}`}
+                            data-filter-hidden={hidden ? 'true' : undefined}
                           >
-                            <EyeOff
-                              size={12}
-                              className={hidden ? undefined : 'opacity-0 group-hover/filter:opacity-100 group-focus-within/filter:opacity-100 [@media(hover:none)]:opacity-100'}
-                            />
-                          </span>
+                            <span
+                              className={hidden
+                                ? 'inline-flex size-3.5 items-center justify-center rounded bg-accent-subtle text-accent ring-4 ring-accent-subtle'
+                                : 'inline-flex size-3.5 items-center justify-center text-muted group-focus/hide:text-text'}
+                            >
+                              <EyeOff
+                                size={12}
+                                className={hidden ? undefined : 'opacity-0 group-hover/filter:opacity-100 group-focus-within/filter:opacity-100 [@media(hover:none)]:opacity-100'}
+                              />
+                            </span>
+                          </DropdownMenuItem>
+                        )}
+                      </div>
+                      {notRow && (
+                        <DropdownMenuItem
+                          title={i18nT('pages.chatSidebar.filter_not_running_description')}
+                          onSelect={e => { e.preventDefault(); toggleHideFilter(filterDef.key) }}
+                          data-testid={`filter-not-${filterDef.key}`}
+                          data-filter-hidden={hidden ? 'true' : undefined}
+                          role="menuitemcheckbox"
+                          aria-checked={hidden}
+                        >
+                          <ZapOff size={12} className={hidden ? 'text-[var(--warn)]' : 'text-muted'} />
+                          <span className="flex-1 truncate">{i18nT('pages.chatSidebar.filter_not_running')}</span>
+                          {hidden && <Check size={14} className="text-accent shrink-0" />}
                         </DropdownMenuItem>
                       )}
-                    </div>
+                    </Fragment>
                   )
                 })}
-                {/* Lift every active status filter at once, for a look at the
-                    whole list without losing the filter setup, then put them
-                    back. A menu row, not a third control in the chip row:
-                    AUTOSDE max-two-buttons-per-row grandfathers that row but
-                    forbids growing it, and the chip click keeps its one meaning
-                    (clear this filter). Hidden with no active filter, when
-                    there is nothing to pause. */}
+                {/* Lift every active status filter at once; a chip pauses just
+                    itself. A menu row, not another chip-row control, per AUTOSDE
+                    max-two-buttons-per-row. Reads "Resume all" only once every
+                    filter is paused. Hidden with no active filter. */}
                 {activeFilters.size > 0 && (
                   <DropdownMenuItem
                     data-testid="filter-pause-all"
@@ -464,6 +629,31 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     <span className="flex-1 truncate">{filtersPaused ? i18nT('pages.chatSidebar.resume_all_filters') : i18nT('pages.chatSidebar.pause_all_filters')}</span>
                   </DropdownMenuItem>
                 )}
+                {/* Why a Crew Mode chat's own sessions are not rows here: they are
+                    listed in its side panel. One line, so the absence is explained;
+                    shown with the Crew Mode row, so a list with no such chat says
+                    nothing about one. */}
+                {crewModeEnabled() && ((filterCounts['crew'] ?? 0) > 0 || activeFilters.has('crew')) && (
+                  <p className="px-2 pt-1 pb-1.5 text-[11px] text-muted max-w-[16rem]" data-testid="filter-crew-hint">{i18nT('pages.chatSidebar.filter_crew_hint')}</p>
+                )}
+                {/* A view option, not a filter: it hides nothing and splits each list
+                    into Crew Mode / Normal / From Mates sections (./kindSections).
+                    Not offered on the tag board, whose columns are already the
+                    grouping. */}
+                {!boardLaneActive && (
+                  <DropdownMenuItem
+                    data-testid="filter-group-by-kind"
+                    role="menuitemcheckbox"
+                    aria-checked={groupByKind}
+                    title={i18nT('pages.chatSidebar.group_by_kind_hint')}
+                    // Keep the menu open, like the filter rows above.
+                    onSelect={e => { e.preventDefault(); toggleGroupByKind() }}
+                  >
+                    <Rows3 size={12} className={groupByKind ? 'text-accent' : 'text-muted'} aria-hidden="true" />
+                    <span className="flex-1 truncate">{i18nT('pages.chatSidebar.group_by_kind')}</span>
+                    {groupByKind && <Check size={14} className="text-accent shrink-0" aria-hidden="true" />}
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuSeparator />
                 {/* Names its object: this menu also carries "Folder order" two
                     sections down, and a bare "Sort by" over one list beside an
@@ -471,6 +661,18 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     which list each one changes. The members page keeps the bare
                     key -- it has no second list. */}
                 <FilterMenuLabel>{i18nT('pages.chatSidebar.sort_sessions_by')}</FilterMenuLabel>
+                {/* While a search ranks the list the rows are in the server's order,
+                    best first, and this sort orders only the rows it did not rank. The
+                    saved sort stays checked (still the setting, a pick still saves), so
+                    the menu says what is in effect, as the stale collapse's paused hint
+                    does below. Bounded and wrapping like the other notes (the menu sizes
+                    to its widest child). Each row names it as its description while it
+                    shows: a screen reader in menu mode reads only the focused row. */}
+                {searchRanked && (
+                  <div id={SEARCH_SORT_CAPTION_ID} className="px-2 pt-0.5 pb-1.5 text-[11px] text-muted italic whitespace-normal max-w-[300px]" data-testid="sidebar-search-sort-caption">
+                    {i18nT('pages.chatSidebar.sort_search_ranked_caption')}
+                  </div>
+                )}
                 {/* A switcher over mutually exclusive sorts, so each row is a
                     `menuitemradio` reporting `aria-checked` -- a screen reader
                     says WHICH sort is in effect, which a plain item's check icon
@@ -486,7 +688,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     re-pick of the shown-but-not-yet-saved sort. */}
                 <DropdownMenuRadioGroup value={sortKey}>
                   {SORT_OPTIONS.map(o => (
-                    <DropdownMenuRadioItem key={o.value} value={o.value} onSelect={() => setSortKey(o.value)}>
+                    <DropdownMenuRadioItem key={o.value} value={o.value} onSelect={() => setSortKey(o.value)} aria-describedby={searchRanked ? SEARCH_SORT_CAPTION_ID : undefined}>
                       <span className="flex-1">{i18nT(SORT_LABEL_KEY[o.value])}</span>
                       {sortKey === o.value && <Check size={14} className="text-accent shrink-0" aria-hidden="true" />}
                     </DropdownMenuRadioItem>
@@ -570,6 +772,62 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     {i18nT('pages.chatSidebar.folder_order_unstamped_note')}
                   </div>
                 )}
+                {/* A view over the mode, kept in this browser: folders with an
+                    unread chat are drawn first. Only where folder rows are drawn,
+                    since the flat and conductor lanes show no folder to move.
+                    Below the mode notes and behind a separator, so it does not
+                    read as a fourth mode; its note is its description, so a
+                    screen reader hears why folder drag stopped. */}
+                {folderRowsDrawn && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      role="menuitemcheckbox"
+                      aria-checked={foldersUnreadFirst}
+                      aria-describedby={foldersUnreadFirst ? UNREAD_FIRST_NOTE_ID : undefined}
+                      data-testid="folder-order-unread-first"
+                      onSelect={e => { e.preventDefault(); toggleFoldersUnreadFirst() }}
+                    >
+                      <span className="flex-1">{i18nT('pages.chatSidebar.folder_order_unread_first')}</span>
+                      {foldersUnreadFirst && <Check size={14} className="text-accent shrink-0" aria-hidden="true" />}
+                    </DropdownMenuItem>
+                    {foldersUnreadFirst && (
+                      <div id={UNREAD_FIRST_NOTE_ID} className="px-2 pt-0.5 pb-1.5 text-[11px] text-muted italic whitespace-normal max-w-[300px]" data-testid="folder-order-unread-first-note">
+                        {i18nT('pages.chatSidebar.folder_order_unread_first_note')}
+                      </div>
+                    )}
+                  </>
+                )}
+                {/* Where the sessions filed in no folder sit relative to the folder
+                    list (dashboard.unfiled_sessions_above_folders). Under Folder order
+                    because it is one more fact about how the folder list reads.
+                    The separator above the row sets this layout toggle apart from
+                    the rows above. It renders only with the row. A lane that
+                    hides the row then shows no doubled separator.
+                    Offered in the lanes that draw a folder row (`folderRowsDrawn`,
+                    a lane-mode gate). A tree with no folders yet, or a board whose
+                    filter conceals every folder, still offers it. The setting takes
+                    effect the moment a folder appears. The flat and conductor lanes
+                    draw no folders, so there it would do nothing.
+                    A checkbox row: it reports `aria-checked` and keeps the menu open
+                    on a pick, as the tag and model rows do. The checked state and the
+                    toggle both read the SHOWN value. A second click during an
+                    in-flight save then sends the opposite of the first, not the same
+                    value twice. */}
+                {folderRowsDrawn && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onSelect={e => { e.preventDefault(); toggleUnfiledAboveFolders() }}
+                      data-testid="folder-order-unfiled-above"
+                      role="menuitemcheckbox"
+                      aria-checked={unfiledAboveFolders}
+                    >
+                      <span className="flex-1">{i18nT('pages.chatSidebar.unfiled_sessions_above_folders')}</span>
+                      {unfiledAboveFolders && <Check size={14} className="text-accent shrink-0" aria-hidden="true" />}
+                    </DropdownMenuItem>
+                  </>
+                )}
                 <DropdownMenuSeparator />
                 {/* Stale-session collapse threshold. Lives beside Sort rather than
                     in Settings: it shapes how this list reads, exactly like the
@@ -582,7 +840,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                   // The trigger must not advertise "· 2d" while the collapse
                   // is inert (narrowed list / non-date sort): a control that
                   // displays an active setting while doing nothing is a lie.
-                  const stalePaused = staleCollapseMs > 0 && (listNarrowed || sortKey !== 'date-desc')
+                  const stalePaused = staleCollapseMs > 0 && (listNarrowed || !staleCollapseApplies(sortKey))
                   const staleRowBody = (
                     <>
                       <Clock size={14} className="text-muted shrink-0" />
@@ -624,11 +882,12 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                         <DropdownMenuLabel
                           className="text-[11px] uppercase tracking-[.04em] flex items-center gap-2"
                           data-testid="stale-collapse-menu"
+                          id="stale-collapse-presets-label"
                         >
                           {staleRowBody}
                         </DropdownMenuLabel>
                         {staleCaption}
-                        <div className="flex flex-wrap gap-1 px-2 pb-1.5">
+                        <RadioChipGroup selectOnArrow ariaLabelledBy="stale-collapse-presets-label" className="flex flex-wrap gap-1 px-2 pb-1.5">
                           {STALE_COLLAPSE_PRESETS_MS.map(ms => (
                             <DurationChip
                               key={ms}
@@ -637,7 +896,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                               onSelect={() => setStaleCollapseMs(ms)}
                             />
                           ))}
-                        </div>
+                        </RadioChipGroup>
                       </>
                     )
                   }
@@ -650,15 +909,27 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                   </DropdownMenuSubTrigger>
                   <DropdownMenuSubContent className="min-w-[150px] max-w-[240px]">
                     {staleCaption}
-                    {STALE_COLLAPSE_PRESETS_MS.map(ms => (
-                      <DropdownMenuItem
-                        key={ms}
-                        onSelect={() => setStaleCollapseMs(ms)}
-                      >
-                        <span className="flex-1">{staleLabel(ms)}</span>
-                        {staleCollapseMs === ms && <Check size={14} className="text-accent shrink-0" />}
-                      </DropdownMenuItem>
-                    ))}
+                    {/* A switcher over mutually exclusive thresholds, so each row
+                        is a `menuitemradio` reporting `aria-checked` — a screen
+                        reader says WHICH threshold is in effect, which a plain
+                        item's check icon (kept, sighted-only) cannot convey. The
+                        write stays on each row's `onSelect`, not the group's
+                        `onValueChange`, so a re-pick of the already-active
+                        threshold still fires; the group's `value` is the ms
+                        preset serialized to a string (Radix radio values are
+                        strings). */}
+                    <DropdownMenuRadioGroup value={String(staleCollapseMs)}>
+                      {STALE_COLLAPSE_PRESETS_MS.map(ms => (
+                        <DropdownMenuRadioItem
+                          key={ms}
+                          value={String(ms)}
+                          onSelect={() => setStaleCollapseMs(ms)}
+                        >
+                          <span className="flex-1">{staleLabel(ms)}</span>
+                          {staleCollapseMs === ms && <Check size={14} className="text-accent shrink-0" aria-hidden="true" />}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
                   )
@@ -798,6 +1069,9 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     })}
                   </>
                 )}
+                {/* "Started by", on a Shared Crew only: a session property like the
+                    model, so not gated on the lane either. */}
+                <CreatorFilterSection view={creatorFilter} />
                 {/* Folders sit LAST on purpose: the list grows with the user's
                     folder count, so anything below it would get pushed out of
                     easy reach. Being last, it can simply overflow into the
@@ -811,8 +1085,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     no reveal row either, and without this section the hide would have no
                     way back short of leaving board view. */}
                 {folderFilterRows.length > 0 && (
-                  <>
-                    <DropdownMenuSeparator />
+                    <FoldersSection reveal={filterSortOpen === 'folders'}>
                     {/* The heading doubles as the shelve control: activating it
                         rolls the folder list up or down. It stays a menu item so
                         keyboard users reach it with the same arrow keys as every
@@ -840,75 +1113,116 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                         <span className="flex-1">{i18nT('pages.chatSidebar.show_all_folders')}</span>
                       </DropdownMenuItem>
                     )}
-                    {folderFilterRows.map(({ folder: f, depth, count, hidden, hiddenByAncestor }) => (
-                      <DropdownMenuItem
-                        key={f.id}
-                        style={{ paddingLeft: `${8 + depth * 14}px` }}
-                        title={hiddenByAncestor
-                          ? i18nT('pages.chatSidebar.hidden_because_parent_hidden', { name: f.name })
-                          : hidden ? i18nT('pages.chatSidebar.show_folder') : i18nT('pages.chatSidebar.hide_folder')}
-                        // Keep the menu open so several folders can be toggled.
-                        onSelect={e => { e.preventDefault(); toggleFolderFilter(f.id) }}
-                        data-testid={`folder-filter-${f.id}`}
-                        role="menuitemcheckbox"
-                        aria-checked={!hidden && !hiddenByAncestor}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="w-3.5 h-3.5 shrink-0 rounded-[3px] border flex items-center justify-center"
-                          style={hidden || hiddenByAncestor
-                            ? { borderColor: 'var(--border)', background: 'transparent' }
-                            : { borderColor: 'var(--accent)', background: 'var(--accent)' }}
+                    {folderFilterRows.map(({ folder: f, depth, count, hidden, hiddenByAncestor, pinned, pinnedDescendant }) => {
+                      // A folder under or above a pin reads checked and inert:
+                      // the pin steps over this checkbox, so a tick here would
+                      // change nothing on screen, and the row says why instead
+                      // of offering it. The reason is drawn as a line under the
+                      // row, not only as its title: a disabled item takes no
+                      // pointer events, so a hover tooltip never shows on
+                      // exactly the row that needs explaining.
+                      const inert = pinned || pinnedDescendant !== null
+                      const inertReason = pinned
+                        ? i18nT('pages.chatSidebar.pinned_folder_always_shown', { name: f.name })
+                        : pinnedDescendant !== null
+                          ? i18nT('pages.chatSidebar.holds_pinned_folder', { name: f.name, pinned: pinnedDescendant.name })
+                          : null
+                      return (
+                        <DropdownMenuItem
+                          key={f.id}
+                          style={{ paddingLeft: `${8 + depth * 14}px` }}
+                          // The reason wraps onto its own line under the row; the
+                          // first line keeps the one-row alignment of its neighbours.
+                          className={inert ? 'flex-wrap' : undefined}
+                          title={inertReason
+                            ?? (hiddenByAncestor
+                              ? i18nT('pages.chatSidebar.hidden_because_parent_hidden', { name: f.name })
+                              : hidden ? i18nT('pages.chatSidebar.show_folder') : i18nT('pages.chatSidebar.hide_folder'))}
+                          // Keep the menu open so several folders can be toggled.
+                          onSelect={e => { e.preventDefault(); if (!inert) toggleFolderFilter(f.id) }}
+                          disabled={inert}
+                          data-testid={`folder-filter-${f.id}`}
+                          role="menuitemcheckbox"
+                          aria-checked={inert || (!hidden && !hiddenByAncestor)}
                         >
-                          {!hidden && !hiddenByAncestor && <Check size={10} className="text-accent-fg" strokeWidth={3} />}
-                        </span>
-                        <FolderGlyph color={f.color} icon={f.icon} size={12} className="shrink-0 text-muted" />
-                        <span className={`flex-1 truncate${hiddenByAncestor ? ' opacity-50' : ''}`}>{f.name}</span>
-                        {count > 0 && <span className="text-muted text-[11px] shrink-0">{count}</span>}
-                      </DropdownMenuItem>
-                    ))}
+                          <span
+                            aria-hidden="true"
+                            className="w-3.5 h-3.5 shrink-0 rounded-[3px] border flex items-center justify-center"
+                            style={!inert && (hidden || hiddenByAncestor)
+                              ? { borderColor: 'var(--border)', background: 'transparent' }
+                              : { borderColor: 'var(--accent)', background: 'var(--accent)' }}
+                          >
+                            {/* The pin, not a tick, for an inert row: a checked box that
+                             *  cannot be unchecked would read as an ordinary checked row,
+                             *  which in dark mode is exactly what it looks like, and the
+                             *  pin is the mark the folder header already wears for this
+                             *  state. A lock read as "private" instead. */}
+                            {inert
+                              ? <Pin size={11} className="text-accent-fg" strokeWidth={2.5} data-testid={`folder-filter-lock-${f.id}`} />
+                              : (!hidden && !hiddenByAncestor) && <Check size={10} className="text-accent-fg" strokeWidth={3} />}
+                          </span>
+                          <FolderGlyph color={f.color} icon={f.icon} size={12} className="shrink-0 text-muted" />
+                          <span className={`flex-1 truncate${hiddenByAncestor && !inert ? ' opacity-50' : ''}`}>{f.name}</span>
+                          {count > 0 && <span className="text-muted text-[11px] shrink-0">{count}</span>}
+                          {/* Indented past the checkbox and the glyph (14 + 8 + 12 + 8)
+                              so the reason lines up under the folder name. */}
+                          {inertReason && (
+                            <span className="basis-full pl-[42px] text-[11px] text-muted" data-testid={`folder-filter-reason-${f.id}`}>
+                              <span className="block w-0 min-w-[16rem] whitespace-normal">{inertReason}</span>
+                            </span>
+                          )}
+                        </DropdownMenuItem>
+                      )
+                    })}
                       </>
                     )}
-                  </>
+                    </FoldersSection>
                 )}
+                {/* Opt-in cross-session action: clear the chips for changes that
+                    have merged, in one step, re-reading each change's provider
+                    status rather than trusting the chip's own cached state.
+                    Renders nothing (the component self-hides, its own separator
+                    included) when no session carries an unlinkable change chip,
+                    so the menu is unchanged for a list with none. */}
+                <RemoveMergedCrChips />
+                </>)} />
               </FilterMenuContent>
             </DropdownMenu>
           </>
         )}
       />
   )
+  // The search pause wears the SAME look as a chip's own pause (one vocabulary for
+  // "set but not narrowing"), plus the reason, since the person did not choose
+  // this one. A chip the person already paused owes no explanation: the search is
+  // not what lifted it, and clearing the search would not resume it.
+  const searchPausedLabel = (key: SessionFilterKey): string | undefined => (slotSearchActive && !pausedFilters.has(key)
+    ? i18nT('pages.chatSidebar.filter_paused_while_searching')
+    : undefined)
+  // The on-screen reason for the paused look: one line for the whole shelf, shown
+  // while the search pauses at least one chip. The tooltip still names the click.
+  const searchPausedCaption = slotSearchActive && (
+    activeTagIds.size > 0 || SESSION_FILTERS.some(filterDef => activeFilters.has(filterDef.key) && !pausedFilters.has(filterDef.key))
+  )
   const shelf = (
         <>
+      {/* Resume every interrupted idle session. FIRST in the shelf: after a
+          gateway restart this is the one list-level action the person came to
+          the sidebar for, and the chips below describe a view, not a repair.
+          Absent when nothing is interrupted (see renderResumeAllRow). */}
+      {renderResumeAllRow(shell)}
       {/* One aggregate chip in its OWN row, never per-tag chips in the row below.
           AUTOSDE max-two-buttons-per-row grandfathers that row's existing filter
           chips but forbids growing it, and per-tag chips grow it without bound.
           Tag colours survive as spans inside this single control. */}
       {activeTagIds.size > 0 && (
         <div className="px-3 pb-1">
-          <button
-            type="button"
-            data-testid="tag-filter-chip"
-            className="inline-flex items-center gap-1 max-w-full pl-2 pr-1 py-0.5 rounded-full text-[11px] cursor-pointer transition-colors bg-bg-elevated/60 border border-border text-muted hover:text-text"
-            onClick={clearTagFilter}
-            title={i18nT('pages.chatSidebar.clear_named_filter', { filter: fmtList(activeTagNames, { type: 'disjunction' }) })}
-            aria-label={i18nT('pages.chatSidebar.clear_named_filter', { filter: fmtList(activeTagNames, { type: 'disjunction' }) })}
-          >
-            {/* Swatch carries the colour, the name stays in body text: a pale
-                tag on this surface can fall near 2:1 contrast at 11px. */}
-            <span className="truncate inline-flex items-center gap-1.5">
-              {tagFilterRows.filter(({ tag: t }) => activeTagIds.has(t.id)).map(({ tag: t }) => (
-                <span key={t.id} className="inline-flex items-center gap-1">
-                  <span
-                    aria-hidden="true"
-                    className="w-2 h-2 shrink-0 rounded-full border border-border"
-                    style={{ background: t.color }}
-                  />
-                  {t.name}
-                </span>
-              ))}
-            </span>
-            <X size={11} className="shrink-0" />
-          </button>
+          <TagFilterChip
+            tags={tagFilterRows.filter(({ tag: t }) => activeTagIds.has(t.id)).map(({ tag: t }) => t)}
+            clearLabel={i18nT('pages.chatSidebar.clear_named_filter', { filter: fmtList(activeTagNames, { type: 'disjunction' }) })}
+            pausedLabel={slotSearchActive ? i18nT('pages.chatSidebar.filter_paused_while_searching') : undefined}
+            onClear={clearTagFilter}
+          />
         </div>
       )}
       {/* The model filter's one chip, in its own row for the same AUTOSDE reason
@@ -929,9 +1243,53 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
           </div>
         )
       })()}
-      {activeFilters.size > 0 && (
+      {/* The "Started by" chip, in its own row for the same AUTOSDE reason. */}
+      <CreatorFilterChip view={creatorFilter} />
+      {/* The Crew Mode chip in its own row, above the status chips, for the same
+          AUTOSDE reason as the tag, model and hides chips: the status-chip row
+          below holds the base branch's four filter chips and must not grow
+          (max-two-buttons-per-row), so the fifth filter never joins it. */}
+      {activeFilters.has('crew') && (() => {
+        const slotCount = filterCounts['crew'] ?? 0
+        const filterLabel = i18nT(FILTER_LABEL_KEY['crew'])
+        const pausedLabel = searchPausedLabel('crew')
+        return (
+          <div className="px-3 pb-1">
+            <FilterChip
+              testId="filter-chip-crew"
+              label={`${filterLabel}${slotCount > 0 && !pausedLabel ? ` (${slotCount})` : ''}`}
+              color="var(--accent)"
+              gradient
+              pause={chipPause('crew', filterLabel)}
+              pausedLabel={pausedLabel}
+              clearLabel={i18nT('pages.chatSidebar.clear_named_filter', { filter: filterLabel })}
+              onClear={() => toggleFilter('crew')}
+            />
+          </div>
+        )
+      })()}
+      {/* The Scheduled jobs chip in its own row too, for the same reason. */}
+      {activeFilters.has('cron') && (() => {
+        const slotCount = filterCounts['cron'] ?? 0
+        const filterLabel = i18nT(FILTER_LABEL_KEY['cron'])
+        const pausedLabel = searchPausedLabel('cron')
+        return (
+          <div className="px-3 pb-1">
+            <FilterChip
+              testId="filter-chip-cron"
+              label={`${filterLabel}${slotCount > 0 && !pausedLabel ? ` (${slotCount})` : ''}`}
+              color="var(--info)"
+              pause={chipPause('cron', filterLabel)}
+              pausedLabel={pausedLabel}
+              clearLabel={i18nT('pages.chatSidebar.clear_named_filter', { filter: filterLabel })}
+              onClear={() => toggleFilter('cron')}
+            />
+          </div>
+        )
+      })()}
+      {SESSION_FILTERS.some(filterDef => !OWN_ROW_CHIPS.has(filterDef.key) && activeFilters.has(filterDef.key)) && (
         <div className={FILTER_CHIP_ROW_CLS}>
-          {SESSION_FILTERS.filter(filterDef => activeFilters.has(filterDef.key)).map(filterDef => {
+          {SESSION_FILTERS.filter(filterDef => !OWN_ROW_CHIPS.has(filterDef.key) && activeFilters.has(filterDef.key)).map(filterDef => {
             const slotCount = filterCounts[filterDef.key] ?? 0
             const filterLabel = i18nT(FILTER_LABEL_KEY[filterDef.key])
             // The label goes in as-is. It used to be `.toLowerCase()`d to read as
@@ -939,19 +1297,26 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
             // nouns are capitalised, CJK has no case, and Turkish lowercases `I`
             // to a dotless `ı`.
             const clearLabel = i18nT('pages.chatSidebar.clear_named_filter', { filter: filterLabel })
+            const pausedLabel = searchPausedLabel(filterDef.key)
             return (
               <FilterChip
                 key={filterDef.key}
                 testId={`filter-chip-${filterDef.key}`}
-                label={`${filterLabel}${filterDef.key === 'recent' ? ` · ${formatRecentWindow(recentWindowMs)}` : ''}${slotCount > 0 ? ` (${slotCount})` : ''}`}
+                label={`${filterLabel}${filterDef.key === 'recent' ? ` · ${formatRecentWindow(recentWindowMs)}` : ''}${slotCount > 0 && !pausedLabel ? ` (${slotCount})` : ''}`}
                 color={filterDef.color}
-                paused={filtersPaused}
+                pause={chipPause(filterDef.key, filterLabel)}
+                pausedLabel={pausedLabel}
                 clearLabel={clearLabel}
                 onClear={() => toggleFilter(filterDef.key)}
               />
             )
           })}
         </div>
+      )}
+      {searchPausedCaption && (
+        <p data-testid="filters-paused-caption" className="px-3 pb-1 text-[11px] text-muted">
+          {i18nT('pages.chatSidebar.filter_paused_while_searching')}
+        </p>
       )}
       {/* The hides, as ONE aggregate chip in their own row, for the same reason as
           the tag chip: the row above holds the base branch's filter chips and must
@@ -1001,8 +1366,10 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
            * failure. It must not show under a toggle-SAVE failure: there its
            * "Try again" label would promise to retry the save but instead seed
            * lanes into a board the user never switched to (UX Review). The
-           * save-failure copy already carries its own next step. */}
-          {!toggleSaveFailed && (
+           * save-failure copy already carries its own next step. It also stays
+           * hidden until the columns read succeeds: seeding needs the loaded
+           * list, and while that read has failed its own Retry is the way on. */}
+          {!toggleSaveFailed && columnsReady && (
             <div>
               <Btn
                 type="button"
@@ -1021,8 +1388,11 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
       {/* Read failures for the two lists this pane is built from. Same placement
        *  rationale as the seed banner: a failed folders query means no folder
        *  tree, a failed columns query means no board, so neither branch can host
-       *  its own notice. Both are pure reads — askAgent on, Retry via refetch. */}
-      {foldersFailed && (
+       *  its own notice. Both are pure reads — askAgent on, Retry via refetch.
+       *  A permission refusal (`owner_only`, or the relay's teammate refusal) is
+       *  not a failed read: this caller is not given the list, a Retry cannot
+       *  change that, and the chats still list unfiled, so no notice (#32031). */}
+      {foldersFailed && !isPermissionRefusal(foldersError) && (
         <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0">
           <ErrorNotice
             title={i18nT('pages.chatSidebar.folders_load_failed')}
@@ -1037,7 +1407,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
           </div>
         </div>
       )}
-      {columnsFailed && (
+      {columnsFailed && !isPermissionRefusal(columnsError) && (
         <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0">
           <ErrorNotice
             title={i18nT('pages.chatSidebar.columns_load_failed')}
@@ -1062,7 +1432,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
       <ErrorNotice
         title={i18nT('pages.chatSidebar.close_refused_title')}
         message={closeRefused
-          ? i18nT(closeRefused.reason === 'historyWrite' ? 'pages.chatSidebar.close_refused' : 'pages.chatSidebar.close_refused_other', { title: closeRefused.title })
+          ? i18nT(closeRefused.reason === 'historyWrite' ? 'pages.chatSidebar.close_refused' : 'pages.chatSidebar.close_refused_other', { title: closeRefused.title ?? sessionDisplayTitle({ key: closeRefused.key, title: null }) })
           : null}
         askAgent={closeRefused?.reason === 'failed'}
         onDismiss={() => dispatch(setCloseRefused(null))}
@@ -1074,12 +1444,16 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         *  `role="status"` so it is announced without an alert's interrupt. */}
       {folderOfflineNotice && (
         <div role="status" className="mx-2 mt-2 shrink-0 rounded-lg border border-border bg-bg-elevated px-3 py-2 flex items-start gap-2 text-[13px] text-muted" data-testid="folder-action-offline">
-          <WifiOff size={14} className="mt-[2px] shrink-0" aria-hidden="true" />
+          {/* Refused while the first socket is still opening, it says what the
+            *  top bar says; once that socket fails, the stored outage sentence. */}
+          {gatewayConnecting
+            ? <Loader2 size={14} className="mt-[2px] shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            : <WifiOff size={14} className="mt-[2px] shrink-0" aria-hidden="true" />}
           {/* Same wrapping row as the notice beside it: at sidebar width an
             *  inline dismiss squeezed the sentence to a word per line. */}
           <div className="min-w-0 flex-1 flex flex-wrap items-start gap-x-2 gap-y-1">
             <div className="min-w-0 grow basis-[12rem] whitespace-pre-wrap" style={{ overflowWrap: 'anywhere' }}>
-              {folderOfflineNotice}
+              {gatewayConnecting ? i18nT('app.gateway_connecting') : folderOfflineNotice}
             </div>
           </div>
           <IconButton
@@ -1114,6 +1488,19 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         onDismiss={dismissSortError}
         className="mx-2 mt-2 shrink-0"
         testId="session-sort-error"
+      />
+      {/* An unfiled-sessions toggle the gateway refused. The lane already shows
+          the stored layout again. The title tells the person that nothing
+          changed. The server's text sits under the title as the detail. */}
+      <ErrorNotice
+        title={i18nT('pages.settings.displayPanel.keep_running_when_window_closed_save_failed')}
+        message={unfiledAboveFoldersError}
+        messagePlacement="below"
+        askAgent={connected}
+        actionPlacement="below"
+        onDismiss={dismissUnfiledAboveFoldersError}
+        className="mx-2 mt-2 shrink-0"
+        testId="unfiled-above-folders-error"
       />
       {/* The folder order (dashboard.folder_sort) could not be read AND there is
        *  no body to fall back on: the tree is drawn in the stored order meanwhile
@@ -1205,15 +1592,28 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         className="mx-2 mt-2 shrink-0"
         testId="new-chat-error"
       />
-      {/* A refused rename: the editor is already closed and the title has been
-       *  reverted to the server value by the recovery refetch, so there is no
-       *  unsaved draft left to lose and the hand-off is safe. Dismissable: the
-       *  failure is a moment, not a state. */}
       <ErrorNotice
-        title={i18nT('pages.chatPage.could_not_rename_session')}
-        message={renameError}
+        title={i18nT('pages.chatSidebar.refresh_pr_status_failed')}
+        message={prStatusRefreshError}
+        messagePlacement="below"
         askAgent
-        onDismiss={() => setRenameError('')}
+        actionPlacement="below"
+        onDismiss={() => setPrStatusRefreshError('')}
+        className="mx-2 mt-2 shrink-0"
+        testId="pr-status-refresh-error"
+      />
+      {/* A refused rename: the editor is already closed, so there is no unsaved
+       *  draft left to lose and the hand-off is safe. The lead names the refused
+       *  title and nothing else: when the recovery re-read fails too, the row
+       *  keeps that title, so "the previous title stays" would be false here.
+       *  Dismissable: the failure is a moment, not a state. */}
+      <ErrorNotice
+        title={renameError ? i18nT('pages.chatPage.could_not_rename_session', { title: renameError.refused }) : undefined}
+        message={renameError?.reason}
+        askAgent
+        // Below, not beside: the lead carries a title of any length.
+        actionPlacement="below"
+        onDismiss={() => setRenameError(null)}
         className="mx-2 mt-2 shrink-0"
         testId="rename-error"
       />
@@ -1262,6 +1662,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
           <ErrorNotice
             title={remoteSessionsError.title}
             message={remoteSessionsError.message}
+            report={remoteSessionsError.report}
             askAgent
             actionPlacement="below"
             className="mx-2 mt-2 shrink-0"
@@ -1271,4 +1672,10 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         </>
   )
   return { field, shelf }
+}
+
+/** Runs `render` when React renders this element, which for a child of a closed
+ *  Radix menu content is only once the menu opens. */
+function RenderWhenOpen({ render }: { render: () => React.ReactNode }) {
+  return <>{render()}</>
 }

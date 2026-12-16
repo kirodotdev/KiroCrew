@@ -4,12 +4,14 @@ import asyncio
 import json
 import os
 import sys
+from collections import OrderedDict
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from test_member_essential_context import env as _essential_env
 
+from kiro_crew import prompt_trace
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
@@ -24,7 +26,11 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.member_essential_context import MemberEssentialContextError, documents_for_member
+from kiro_crew.member_essential_context import (
+    ESSENTIAL_MAX_CHARS,
+    MemberEssentialContextError,
+    documents_for_member,
+)
 from kiro_crew.members import (
     member_briefing_path,
     member_briefing_supported,
@@ -179,13 +185,39 @@ async def test_actual_wire_fresh_and_twenty_unchanged_warm_turns(env):
 
 
 @pytest.mark.asyncio
+async def test_prompt_as_sent_is_the_text_the_wire_received(env, monkeypatch):
+    """The Context tab's record is the receipt-swapped text, never the assembled one."""
+    monkeypatch.setattr(prompt_trace, "_sessions", OrderedDict())
+    monkeypatch.setattr(prompt_trace, "_total", 0)
+    target = provider(env.project)
+    await send(target, build(env, target, fresh=True))
+    warm = build(env, target)
+    prompt_trace.expect(target, warm, "unit", 2)
+    await send(target, warm)
+    assert HEADER in warm
+    assert prompt_trace.read("unit", 2) == target.client.messages[-1]
+    assert HEADER not in target.client.messages[-1]
+    # Another stream drops the report, so a later send is never filed as turn 3.
+    later = build(env, target)
+    prompt_trace.expect(target, later, "unit", 3)
+    await send(target, "/context")
+    await send(target, later)
+    assert prompt_trace.read("unit", 3) is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "surface",
     ["dashboard:ordinary", "dashboard:member.writer", "slack:x", "cron:job", "subagent:run"],
 )
 async def test_each_surface_and_minimal_conversation_gets_its_own_receipt(env, surface):
     first, second = provider(env.project), provider(env.project)
-    options = dict(session_key=surface, minimal_context=surface.startswith("cron:"))
+    # Named explicitly: a sub-agent key never adopts the provider cwd as its project.
+    options = dict(
+        session_key=surface,
+        minimal_context=surface.startswith("cron:"),
+        project=str(env.project),
+    )
     await send(first, build(env, first, fresh=True, **options))
     await send(first, build(env, first, **options))
     await send(second, build(env, second, fresh=True, **options))
@@ -211,6 +243,7 @@ async def test_each_surface_and_minimal_conversation_gets_its_own_receipt(env, s
     ],
 )
 async def test_each_changed_source_refreshes_complete_snapshot_once(env, source):
+    """Every source but the briefing re-sends the whole snapshot once."""
     target = provider(env.project)
     await send(target, build(env, target, fresh=True))
     body = "UPDATED_SOURCE_中文"
@@ -253,6 +286,15 @@ async def test_each_changed_source_refreshes_complete_snapshot_once(env, source)
         assert "You are writer." in target.client.messages[0]
         env.forbidden.assert_not_called()
         return
+    if source == "briefing":
+        # The briefing is acknowledged apart from the rest of the snapshot: an
+        # edit sends the [CURRENT ASSIGNMENT] section alone, once.
+        assert [m.count(HEADER) for m in target.client.messages] == [1, 0, 0]
+        assert [m.count(body) for m in target.client.messages] == [0, 1, 0]
+        assert "[CURRENT ASSIGNMENT" in target.client.messages[1]
+        assert "You are writer." not in target.client.messages[1]
+        env.forbidden.assert_not_called()
+        return
     assert [m.count(HEADER) for m in target.client.messages] == [1, 1, 0]
     assert body in target.client.messages[1]
     assert "You are writer." in target.client.messages[1]
@@ -293,7 +335,7 @@ async def test_unreadable_declared_source_still_refuses_on_warm_hit(env):
         {"needs_reinjection": True},
         {"blocks_reads": True},
         {"minimal_context": True},
-        {"model_window": 32_000},
+        {"model_window": 32_000, "window_before": 200_000},
         {"context_groups": frozenset()},
         {"workspace": "another"},
         {"mode": "member"},
@@ -301,7 +343,10 @@ async def test_unreadable_declared_source_still_refuses_on_warm_hit(env):
 )
 async def test_lifecycle_and_scope_changes_refresh_once(env, options):
     target = provider(env.project)
-    await send(target, build(env, target, fresh=True))
+    options = dict(options)
+    # A window known on the first turn, so the second names another known one.
+    before = {"model_window": options.pop("window_before")} if "window_before" in options else {}
+    await send(target, build(env, target, fresh=True, **before))
     await send(target, build(env, target, fresh=bool(options.get("resumed")), **options))
     warm_options = {k: v for k, v in options.items() if k not in {"resumed", "needs_reinjection"}}
     await send(target, build(env, target, **warm_options))
@@ -310,8 +355,44 @@ async def test_lifecycle_and_scope_changes_refresh_once(env, options):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("models", "windows", "sends"),
+    [
+        # Stable model and window: sent once.
+        (["m-one"] * 4, [200_000] * 4, [1, 0, 0, 0]),
+        # ``auto``: model and window unknown on turn 1 and reported from turn 2
+        # on. The same conversation, so nothing is sent again.
+        (["", "m-one", "m-one", "m-one"], [None] * 4, [1, 0, 0, 0]),
+        ([""] * 4, [None, 200_000, 200_000, 200_000], [1, 0, 0, 0]),
+        (["", "m-one", "m-one", "m-one"], [None, 200_000, 200_000, 200_000], [1, 0, 0, 0]),
+        # An unknown reading later changes nothing either.
+        (["m-one", "", "m-one", "m-one"], [200_000, None, 200_000, 200_000], [1, 0, 0, 0]),
+        # A real switch between two known values still sends once.
+        (["m-one", "m-one", "m-two", "m-two"], [200_000] * 4, [1, 0, 1, 0]),
+        (["", "m-one", "m-two", "m-two"], [None] * 4, [1, 0, 1, 0]),
+        ([""] * 4, [None, 200_000, 1_000_000, 1_000_000], [1, 0, 1, 0]),
+    ],
+)
+async def test_first_known_model_or_window_is_not_a_switch(env, models, windows, sends):
+    target = provider(env.project)
+    for turn, (model, window) in enumerate(zip(models, windows)):
+        target.client._resolved_model_id = model
+        await send(target, build(env, target, fresh=turn == 0, model_window=window))
+    assert [m.count(HEADER) for m in target.client.messages] == sends
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "failure",
-    ["exception", "hard_cancel", "cancel", "empty", "synthetic", "notice", "compaction", "clear"],
+    [
+        "exception",
+        "hard_cancel",
+        "silent_cancel",
+        "empty",
+        "synthetic",
+        "notice",
+        "compaction",
+        "clear",
+    ],
 )
 async def test_failed_or_compacted_delivery_retransmits(env, failure):
     target = provider(env.project)
@@ -319,10 +400,8 @@ async def test_failed_or_compacted_delivery_retransmits(env, failure):
     bad = {
         "exception": [RuntimeError("transport failed")],
         "hard_cancel": [asyncio.CancelledError()],
-        "cancel": [
-            AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
-            AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED),
-        ],
+        # Cancelled before the model answered: nothing shows the prompt was read.
+        "silent_cancel": [AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)],
         "empty": [good[-1]],
         "synthetic": [
             good[0],
@@ -346,6 +425,59 @@ async def test_failed_or_compacted_delivery_retransmits(env, failure):
     await send(target, build(env, target))
     await send(target, build(env, target))
     assert [m.count(HEADER) for m in target.client.messages] == [1, 1, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_cancel_after_output_holds_what_it_carried(env):
+    """A cancel the harness keeps (``keeps_history_on_cancel``) leaves the answered
+    prompt in the conversation, so the snapshot it carried is not sent again: the
+    cancel a Bot's responsive steer sends after its grace is one of these."""
+    target = provider(env.project)
+    good = target.client.events
+    target.client.events = [
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
+        AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED),
+    ]
+    await send(target, build(env, target, fresh=True))
+    target.client.events = good
+    await send(target, build(env, target))
+    assert [m.count(HEADER) for m in target.client.messages] == [1, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["error_stop", "exception"])
+@pytest.mark.parametrize(
+    ("backend", "resent"),
+    [
+        # kiro-cli logs a prompt only once it is answered; KAS rewinds an unanswered one.
+        (ACP_BACKEND_KIRO, 0),
+        (ACP_BACKEND_KAS, 0),
+        # Nothing shows this harness keeps the conversation: the failure voids them.
+        (ACP_BACKEND_CLAUDE, 1),
+    ],
+)
+async def test_a_turn_that_fails_before_any_output_keeps_earlier_receipts(
+    env, failure, backend, resent
+):
+    """A failure before the first token (a throttle, a dropped connection) never
+    reached the model. Where the harness keeps the conversation across it
+    (``keeps_history_on_unanswered_failure``), the conversation still holds what
+    earlier turns gave it and the next turn carries no second copy; elsewhere the
+    next turn sends the snapshot again."""
+    target = provider(env.project, backend)
+    good = target.client.events
+    await send(target, build(env, target, fresh=True))
+    target.client.events = {
+        "error_stop": [AcpEvent(kind=EVENT_COMPLETE, stop_reason="error: ModelThrottleError")],
+        "exception": [RuntimeError("connection reset before the first byte")],
+    }[failure]
+    try:
+        await send(target, build(env, target))
+    except RuntimeError:
+        assert failure == "exception"
+    target.client.events = good
+    await send(target, build(env, target))
+    assert [m.count(HEADER) for m in target.client.messages] == [1, 0, resent]
 
 
 @pytest.mark.asyncio
@@ -392,6 +524,26 @@ async def test_native_inputs_and_manual_payload_contain_each_body_once(env, back
     assert "MANUAL_SECRET" not in combined
     assert "MATCH_SECRET" not in combined
     assert "AUTO_SECRET" not in combined
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "backend, carried",
+    [(ACP_BACKEND_KIRO, True), (ACP_BACKEND_CLAUDE, True), (ACP_BACKEND_KAS, False)],
+)
+async def test_global_steering_reaches_kas_only_through_its_own_load(env, backend, carried):
+    """KAS loads ``~/.kiro/steering`` itself, so the essentials send no second copy."""
+    guide = Path.home() / ".kiro" / "steering" / "global.md"
+    guide.parent.mkdir(parents=True, exist_ok=True)
+    guide.write_text("Global guide: GLOBAL_STEERING_BODY", encoding="utf-8")
+    target = provider(env.project, backend)
+    await send(target, build(env, target, fresh=True))
+    sent = target.client.messages[-1]
+    assert HEADER in sent
+    assert (f"[Essential source: {guide}]" in sent) is carried
+    assert ("GLOBAL_STEERING_BODY" in sent) is carried
+    # Only the global tree is the harness's own: the project's guides still ride along.
+    assert "Always guide: explain assumptions." in sent
 
 
 @pytest.mark.asyncio
@@ -499,7 +651,7 @@ async def test_budget_and_source_tails_remain_complete_before_wire_dedup(env):
     await send(target, build(env, target, model_window=32_000))
     assert body in target.client.messages[0]
     assert HEADER not in target.client.messages[1]
-    path.write_text("x" * 64_001, encoding="utf-8")
+    path.write_text("x" * (ESSENTIAL_MAX_CHARS + 1), encoding="utf-8")
     # The budget is still checked on the complete envelope before wire dedup;
     # an over-budget guide now drops out whole and is named, instead of
     # refusing the turn, and the changed snapshot is delivered again.
@@ -507,7 +659,7 @@ async def test_budget_and_source_tails_remain_complete_before_wire_dedup(env):
     assert len(target.client.messages) == 3
     assert "x" * 1_000 not in target.client.messages[2]
     assert "[Essential source: essential-context#omitted]" in target.client.messages[2]
-    assert f"{path} (64,001 characters)" in target.client.messages[2]
+    assert f"{path} ({ESSENTIAL_MAX_CHARS + 1:,} characters)" in target.client.messages[2]
 
 
 @pytest.mark.asyncio
@@ -543,8 +695,10 @@ async def test_startup_captures_native_inputs_after_real_private_binding(env, mo
     from kiro_crew.member_memory_auth import bind_private_session_store
 
     key = "dashboard:native-start"
-    bind_private_session_store(key, env.store)
-    ConversationLog().update_metadata(key, {"memory_store": env.store, "agent": "writer"})
+    await asyncio.to_thread(bind_private_session_store, key, env.store)
+    await asyncio.to_thread(
+        ConversationLog().update_metadata, key, {"memory_store": env.store, "agent": "writer"}
+    )
     target = AcpProvider(
         work_dir=env.project,
         agent="writer-template",
@@ -580,14 +734,16 @@ async def test_existing_receipt_preserves_captured_store_after_legacy_metadata_c
     from kiro_crew.member_memory_auth import bind_private_session_store
 
     key = "dashboard:private"
-    bind_private_session_store(key, env.store)
+    await asyncio.to_thread(bind_private_session_store, key, env.store)
     log = ConversationLog()
-    log.update_metadata(key, {"memory_store": env.store, "agent": "writer"})
+    await asyncio.to_thread(
+        log.update_metadata, key, {"memory_store": env.store, "agent": "writer"}
+    )
     env.builder.conversation_log = log
     execution = read_session_execution(key, required=True)
     target = provider(env.project)
     await send(target, build(env, target, fresh=True, execution_context=execution))
-    log.update_metadata(key, {"memory_store": "default"})
+    await asyncio.to_thread(log.update_metadata, key, {"memory_store": "default"})
     assert await session_store_for_turn(env.builder, key) == env.store
     assert read_session_execution(key, required=True) == execution
     await send(target, build(env, target, execution_context=execution))
@@ -605,6 +761,7 @@ def command_target(env, shared):
         handle = SimpleNamespace(
             prompt=wire.stream_events,
             stream_command=wire.stream_events,
+            command_is_native=lambda _command: True,
             session_id="shared",
             served_model="",
             native_context_documents={},
@@ -993,3 +1150,172 @@ async def test_provider_receipt_wrap_and_history_invalidation_contract(env, adap
     await send(target, build(env, target, project=str(env.project)))
     await send(target, build(env, target, project=str(env.project)))
     assert [message.count(HEADER) for message in wire.messages] == [1, 0, 0, 1, 0]
+
+
+@pytest.mark.parametrize(
+    ("session_key", "adopts_cwd"),
+    [("dashboard:private", True), ("subagent:child-1", False)],
+)
+def test_provider_cwd_stands_in_for_project_except_for_subagents(env, session_key, adopts_cwd):
+    # A sub-agent's provider is bound to its pool scratch directory, which is
+    # not a checkout: with no project named, the child must get none.
+    (env.project / "AGENTS.md").write_text("CWD_PROJECT_GUIDE", encoding="utf-8")
+    target = provider(env.project)
+    message = build(env, target, fresh=True, session_key=session_key)
+    project_line = f"[PROJECT] Active project directory: {env.project}"
+    assert (project_line in message) is adopts_cwd
+    assert ("CWD_PROJECT_GUIDE" in message) is adopts_cwd
+
+
+def test_subagent_without_project_resolves_template_from_provider_cwd_only(env):
+    # The template exists only under the provider cwd's .kiro/agents. It is
+    # resolved there, while the cwd's project guides, steering and declared
+    # resources stay out of the sub-agent's prompt.
+    assert not (Path(os.environ["KIRO_HOME"]) / "agents" / "writer-template.json").exists()
+    target = provider(env.project)
+    message = build(env, target, fresh=True, session_key="subagent:child-1")
+    assert "Bound Soul: preserve the user's voice." in message
+    assert "[PROJECT] Active project directory" not in message
+    for project_text in (
+        "Project rules: run the review checks.",
+        "Project Soul: write with empathy.",
+        "Always guide: explain assumptions.",
+        "Declared guide: examples must be reproducible.",
+    ):
+        assert project_text not in message
+
+
+def test_subagent_without_project_takes_agent_prompt_from_provider_cwd_template(env):
+    # A custom agent whose spec exists only under the provider cwd's
+    # .kiro/agents gets that spec's prompt as its contract, on a harness that
+    # reads the contract from the prompt rather than from the spec.
+    assert not (Path(os.environ["KIRO_HOME"]) / "agents" / "task-template.json").exists()
+    target = provider(env.project)
+    assert target.context_provider_type == "claude_code"
+    message, _ = env.builder.build_message(
+        "CURRENT_REQUEST_中文",
+        True,
+        "subagent:child-1",
+        agent="task-template",
+        context_provider=target,
+    )
+    assert "[AGENT SYSTEM PROMPT]\nExecution task instructions." in message
+    assert "[PROJECT] Active project directory" not in message
+    assert "Project rules: run the review checks." not in message
+
+
+def test_subagent_without_project_resolves_template_from_explicit_template_dir(env, tmp_path):
+    # A cold-started sub-agent's provider is bound to a per-run directory
+    # with no .kiro/agents; the template lives only where the run validated
+    # the agent. template_dir finds it there, and neither directory becomes
+    # the project or contributes project guides.
+    scratch = tmp_path / "per-run-scratch"
+    scratch.mkdir()
+    (scratch / "AGENTS.md").write_text("SCRATCH_PROJECT_GUIDE", encoding="utf-8")
+    target = provider(scratch)
+    message = build(
+        env, target, fresh=True, session_key="subagent:child-1", template_dir=str(env.project)
+    )
+    assert "Bound Soul: preserve the user's voice." in message
+    assert "[PROJECT] Active project directory" not in message
+    for project_text in (
+        "SCRATCH_PROJECT_GUIDE",
+        "Project rules: run the review checks.",
+        "Project Soul: write with empathy.",
+        "Always guide: explain assumptions.",
+        "Declared guide: examples must be reproducible.",
+    ):
+        assert project_text not in message
+
+
+def _absolute_sources_template(env, resources=()):
+    persona = env.project / "personas" / "writer.md"
+    persona.parent.mkdir(exist_ok=True)
+    persona.write_text("ABSOLUTE_PERSONA_BODY", encoding="utf-8")
+    spec = {"name": "writer-template", "prompt": f"file://{persona}"}
+    if resources:
+        spec["resources"] = list(resources)
+    (env.project / ".kiro" / "agents" / "writer-template.json").write_text(
+        json.dumps(spec), encoding="utf-8"
+    )
+    assert not persona.is_relative_to(Path.home())
+
+
+def _subagent_build(env, tmp_path):
+    scratch = tmp_path / "per-run-scratch"
+    scratch.mkdir()
+    return build(
+        env,
+        provider(scratch),
+        fresh=True,
+        session_key="subagent:child-1",
+        template_dir=str(env.project),
+    )
+
+
+def test_subagent_template_dir_contains_an_absolute_persona_outside_home(env, tmp_path):
+    # The template found through template_dir names its persona by absolute
+    # path inside that same tree, which lies outside home: the tree it came
+    # from contains the read, as the project would.
+    _absolute_sources_template(env)
+    message = _subagent_build(env, tmp_path)
+    assert "ABSOLUTE_PERSONA_BODY" in message
+    assert "[PROJECT] Active project directory" not in message
+
+
+def test_subagent_template_dir_admits_no_absolute_declared_resource(env, tmp_path):
+    # Only the persona widens to template_dir. A declared resource there is
+    # held to the no-project root, home, and refused as outside it.
+    resource = env.project / "personas" / "resource.md"
+    resource.parent.mkdir()
+    resource.write_text("ABSOLUTE_RESOURCE_BODY", encoding="utf-8")
+    _absolute_sources_template(env, resources=[f"file://{resource}"])
+    with pytest.raises(MemberEssentialContextError, match="resource.md"):
+        _subagent_build(env, tmp_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("founder,joiner", [(False, True), (True, False)])
+async def test_the_member_projection_follows_the_session_not_the_process(
+    env, monkeypatch, founder, joiner
+):
+    """On a shared KAS runtime the process's member flag is its founder's, so each
+    session states its own: a Bot session on it gets its member resource documents
+    and a plain session on it gets none, whichever session founded the process."""
+    from kiro_crew.acp.runtime import AcpRuntime
+    from kiro_crew.acp.types import METHOD_SESSION_NEW
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    path = env.project / ".kiro/agents/writer-template.json"
+    agents = kiro_agents_dir()
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    rt = AcpRuntime(
+        work_dir=env.project,
+        agent="writer-template",
+        acp_backend=ACP_BACKEND_KAS,
+        member_context=founder,
+    )
+    rt._initialized = True
+    rt._expect_mcp_reports = False
+
+    async def transport(method, params, timeout=None):
+        if method == METHOD_SESSION_NEW:
+            return {
+                "sessionId": "member-flag-proof",
+                "modes": {
+                    "currentModeId": "writer-template",
+                    "availableModes": [{"id": "writer-template", "name": "Writer"}],
+                },
+            }
+        return {}
+
+    monkeypatch.setattr(rt, "_send_and_await", transport)
+    handle = await rt.create_session(
+        cwd=env.project, agent="writer-template", mcp_servers=[], member_context=joiner
+    )
+    try:
+        projected = "\n".join(handle.native_context_documents.values())
+        assert ("Declared guide: examples must be reproducible." in projected) is joiner
+    finally:
+        rt._session_queues.clear()

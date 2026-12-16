@@ -7,7 +7,6 @@ decision model's release.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import sys
 import time
 from typing import TYPE_CHECKING, Any
@@ -168,10 +167,10 @@ async def _stt_startup_prewarm() -> None:
     #
     # Without it a boot warm is a guess about intent that costs whatever the chosen
     # model weighs, on every launch, for `idle_evict_secs`. `large-v3-turbo` measured
-    # 1861 MB peak RSS on a reviewer's Mac -- and on a desktop install the gateway
+    # 1861 MB peak RSS on a Mac -- and on a desktop install the gateway
     # restarts with the app, so an 8 GB machine pays that per launch whether or not
     # its owner ever dictates that session. The pointer-down prewarm still covers the
-    # case, exactly as it did before this task; only the speculative half is skipped.
+    # case; only the speculative half is skipped.
     #
     # The margin is the model's own size again rather than a tuned constant: the
     # resident cost is roughly the weights plus working buffers, so "twice the
@@ -211,7 +210,11 @@ async def _stt_startup_prewarm() -> None:
     # supply bounds is the one that sets them. Booting without them would leave the
     # module defaults in force until some later caller happened to pass the
     # operator's real values.
-    engine.shared_engine(idle_evict_secs=cfg.stt.idle_evict_secs, timeout_secs=cfg.stt.timeout_secs)
+    engine.shared_engine(
+        idle_evict_secs=cfg.stt.idle_evict_secs,
+        timeout_secs=cfg.stt.timeout_secs,
+        threads=cfg.stt.threads,
+    )
     from kiro_crew import stt
 
     started = time.monotonic()
@@ -267,8 +270,13 @@ def _register_stt_hooks(app: web.Application) -> None:
             if task is None:
                 continue
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
+            try:
                 await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
+                # The prewarm's own failure was already logged by its done callback.
+                logger.debug("speech task %s ended with an error", key, exc_info=True)
         # Gated on the engine module having been imported AT ALL, which is the cheap
         # and exact test for "could a model be resident". `stt.close()` resolves
         # through `stt.session`, which imports numpy at module scope and whose
@@ -279,7 +287,10 @@ def _register_stt_hooks(app: web.Application) -> None:
             return
         from kiro_crew import stt
 
-        await stt.close()
+        try:
+            await stt.close()
+        except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
+            logger.warning("Speech model release failed during shutdown", exc_info=True)
 
     app.on_startup.append(_stt_startup)
     app.on_cleanup.append(_stt_shutdown)
@@ -293,6 +304,24 @@ def _register_stt_hooks(app: web.Application) -> None:
             return
         from kiro_crew.decisions import local_runtime
 
-        await asyncio.to_thread(local_runtime.get_runtime().deactivate, wait=True)
+        try:
+            await asyncio.to_thread(local_runtime.get_runtime().deactivate, wait=True)
+        except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
+            logger.warning("Local decision model stop failed during shutdown", exc_info=True)
 
     app.on_cleanup.append(_local_decision_model_shutdown)
+
+    # The decision client keeps one HTTP session alive per event loop so a hosted
+    # provider is not re-handshaken on every decision. Gated on the module having been
+    # imported at all: a gateway that never made a decision has nothing to close.
+    async def _decision_http_shutdown(app_: web.Application) -> None:
+        if "kiro_crew.decisions.impl_systemone" not in sys.modules:
+            return
+        from kiro_crew.decisions import impl_systemone
+
+        try:
+            await impl_systemone.close_sessions()
+        except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
+            logger.warning("Decision HTTP session close failed during shutdown", exc_info=True)
+
+    app.on_cleanup.append(_decision_http_shutdown)

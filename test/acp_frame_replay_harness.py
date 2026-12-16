@@ -1,17 +1,10 @@
 """Replay recorded ACP frames into the events the dispatch layer makes of them.
 
-Shared by ``test/test_acp_frame_replay.py``, which asserts the result against a
-committed snapshot, and ``scripts/update_acp_frame_snapshots.py``, which writes
-that snapshot. The split exists because a test must not create files in the repo
-that outlive the run (AUTOSDE ``no-test-side-effects``), so the WRITER is a
-script and the test stays read-only.
-
-Not named ``test_*``, so pytest does not collect it. It lives under ``test/``
-rather than ``src/kiro_crew/testing/`` on purpose: it imports
-``kiro_crew.acp._dispatch``, and a module under ``src/`` outside ``acp/``,
-``agent_sdk/`` and ``providers/`` doing that adds an edge to the
-``check_agent_sdk_boundary.py`` baseline, which this change is not allowed to
-grow.
+Shared by ``test/test_acp_frame_replay.py`` (read-only) and
+``scripts/update_acp_frame_snapshots.py`` (the writer), since a test must not create
+files in the repo (AUTOSDE ``no-test-side-effects``). It lives under ``test/`` because
+importing ``kiro_crew.acp._dispatch`` from ``src/`` would grow the
+``check_agent_sdk_boundary.py`` baseline.
 """
 
 from __future__ import annotations
@@ -36,6 +29,13 @@ from kiro_crew.acp._dispatch import (
     parse_usage_cost,
     parse_usage_update,
 )
+from kiro_crew.acp.elicitation import ElicitationParseError, parse_elicitation_request
+from kiro_crew.acp.engine_fallback import normalize_kiro_v2
+from kiro_crew.acp.harness.pi_steer import model_error_line, steer_echo_seq
+from kiro_crew.acp.harness_notices import parse_notice
+from kiro_crew.acp.plan_checklist import plan_todo_snapshot
+from kiro_crew.acp.raw_sdk_tasks import METHOD_CLAUDE_SDK_MESSAGE, sdk_message
+from kiro_crew.acp.raw_sdk_workflow_cards import WorkflowRun, merge_rows, roster_rows
 from kiro_crew.acp.types import AcpEvent, JsonRpcMessage
 from kiro_crew.acp_backends import POLICY_ID_BY_BACKEND
 
@@ -43,13 +43,8 @@ from kiro_crew.acp_backends import POLICY_ID_BY_BACKEND
 def fixture_dir_name(backend: str) -> str:
     """Return the corpus directory name for a backend id.
 
-    The kiro-cli backend's id is the empty string, which is not a filename, so
-    the mapping cannot be identity. It reuses ``POLICY_ID_BY_BACKEND`` -- the
-    module that already had to give every backend id a writable wire name --
-    rather than introducing a second table that could disagree with it. Every
-    caller passes an id from ``ACP_BACKENDS_KNOWN``, all of which have an entry,
-    so an unknown id is a programming error and raises ``KeyError`` rather than
-    being mapped to a directory that does not exist.
+    kiro-cli's id is the empty string, so this reuses ``POLICY_ID_BY_BACKEND``
+    rather than a second table. An unknown id raises ``KeyError``.
     """
     return POLICY_ID_BY_BACKEND[backend]
 
@@ -80,6 +75,8 @@ HANDLED_ACTIONS = (
     "mcp_server_init_failure",
     "subagent_list",
     "subagent_activity",
+    "elicitation",
+    "model_fallback",
     "server_request_unknown",
     "skip",
 )
@@ -160,6 +157,9 @@ def event_dict(event: AcpEvent) -> dict[str, Any]:
             continue
         if value == defaults.get(name):
             continue
+        if name == "offered_allow":
+            # The same classification the entry's ``recorded_options`` snapshots.
+            continue
         if value in (None, "", 0, 0.0, False, [], {}):
             continue
         if name == "tool_output_credentials":
@@ -217,26 +217,12 @@ def replay_frames(
 ) -> list[dict[str, Any]]:
     """Turn a raw frame sequence into the snapshot form.
 
-    Mirrors the dispatch the two reader loops perform: classify, then hand the
-    frame to the parser for its action. Caches are per replay, matching the
-    runtime's per-session caches, so a ``tool_call_update`` recovers the input
-    its originating ``tool_call`` recorded.
+    Mirrors the reader loops: classify, then parse. Caches are per replay, so a
+    ``tool_call_update`` recovers its ``tool_call``'s input. ``gate_envelope_nonce`` is
+    the fixture's ``_meta.gate_envelope_nonce``; absent, no frame is an envelope.
 
-    ``gate_envelope_nonce`` is what a session running Kiro Crew's gate extension
-    hands the permission builder; a fixture recorded on such a session declares
-    the value its extension echoed as ``_meta.gate_envelope_nonce`` so the replay
-    reads its permission frames the way the live session did. Absent, as on every
-    other harness, no frame is read as an envelope.
-
-    The crew log flag is forced ON for the replay. The parsers measure a
-    tool result's full byte count and digest only while that flag is set, since
-    the emitter is its only consumer -- so replaying with it off would record a
-    shorter event than any session with the feature enabled produces, and the
-    corpus would stop pinning the shape it exists to pin. Set here rather than in
-    each caller so the snapshot WRITER and the test that checks it against the
-    committed snapshot cannot disagree about which shape is being recorded. It is
-    restored afterwards: this process runs other tests, and leaving the feature on
-    for them would change what they exercise.
+    The crew log flag is forced on (parsers record byte count and digest only then),
+    here so the writer and the test agree, and restored for other tests.
     """
     prior = os.environ.get("KIROCREW_CREW_LOG")
     os.environ["KIROCREW_CREW_LOG"] = "1"
@@ -295,6 +281,18 @@ def _replay(
                     notice = parse_claude_compaction_notice(text)
                     if notice is not None:
                         entry["compaction_notice"] = list(notice)
+                    # pi's gate extension reports a consumed steer as a pi-acp NOTIFY
+                    # chunk; ``acp.pi_steer_turn.echo_event`` reads it with the
+                    # same nonce the permission builder is handed.
+                    pi_acp = (update.get("_meta") or {}).get("piAcp")
+                    if gate_envelope_nonce and isinstance(pi_acp, dict) and "notify" in pi_acp:
+                        seq = steer_echo_seq(text, gate_envelope_nonce)
+                        if seq is not None:
+                            entry["pi_steer_consumed"] = seq
+                        # Its failed-model-call report, which fails the turn.
+                        failure = model_error_line(text, gate_envelope_nonce)
+                        if failure is not None:
+                            entry["pi_model_error"] = failure
             if discriminant == "usage_update":
                 entry["usage"] = list(parse_usage_update(update))
                 entry["usage_cost"] = parse_usage_cost(update)
@@ -304,17 +302,51 @@ def _replay(
                 )
                 if todo is not None:
                     entry["todo"] = todo
+            if discriminant == "plan":
+                # ``AcpClient`` reads this through ``acp.plan_checklist.todo_event``,
+                # gated on ``ACP_BACKENDS_PLAN_CHECKLIST``; the snapshot pins the parse.
+                plan_todo = plan_todo_snapshot(update)
+                if plan_todo is not None:
+                    entry["todo"] = plan_todo
+            if discriminant == "notice":
+                # ``AcpClient`` reads this through ``acp.harness_notices.text_chunk``,
+                # gated on ``ACP_BACKENDS_HARNESS_NOTICES``; the snapshot pins the parse.
+                harness_notice = parse_notice(update)
+                if harness_notice is not None:
+                    entry["harness_notice"] = dataclasses.asdict(harness_notice)
+        elif action == "model_fallback":
+            entry["model_fallback"] = [
+                dataclasses.asdict(notice) for notice in normalize_kiro_v2(update)
+            ]
         elif action == "steer":
             entry["session_update"] = update.get("sessionUpdate", "")
         elif action == "metadata":
             context_pct, credits = parse_metadata(params)
             entry["metadata"] = {"context_pct": context_pct, "credits": credits}
+        elif action == "elicitation":
+            # Both wires (`elicitation/create` flat, `_kiro/mcp/elicitation`
+            # nested) read into the one request the card renders; a shape the
+            # card cannot draw is what the drivers answer `decline` to.
+            try:
+                entry["elicitation"] = parse_elicitation_request(msg).as_dict()
+            except ElicitationParseError as exc:
+                entry["elicitation_refused"] = str(exc)
         else:
             # compaction / clear / agent_switched / mcp_* / subagent_list /
             # server_request_unknown / skip carry no parser in _dispatch; the
             # handlers read params directly, so the params ARE the behaviour.
             if params:
                 entry["params"] = params
+            sdk = sdk_message(params) if msg.method == METHOD_CLAUDE_SDK_MESSAGE else None
+            if sdk is not None:
+                # ``AcpClient`` reads this through ``acp.raw_sdk_tasks``, gated on
+                # ``ACP_BACKENDS_RAW_SDK_TASKS``; the snapshot pins the subtypes it
+                # takes and the cards a Workflow run's rows make.
+                entry["raw_sdk_subtype"] = sdk["subtype"]
+                if isinstance(sdk.get("workflow_progress"), list):
+                    run = WorkflowRun(task_id=str(sdk.get("task_id") or ""))
+                    merge_rows(run, sdk["workflow_progress"])
+                    entry["workflow_cards"] = roster_rows(run)
         out.append(entry)
     return out
 

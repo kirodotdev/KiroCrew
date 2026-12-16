@@ -127,7 +127,21 @@ class _EngineSpy:
         # discovery down this fallback in the first place.
         cf_list_error: str = "",
         cf_tags_error: str = "",
+        # The ONE region the drive's bucket lives in. Empty keeps the legacy model (the
+        # bucket answers in every region but us-east-1). Set it to model an install whose
+        # profile region differs from the region the drive was first built in.
+        bucket_region: str = "",
+        # The DomainName the distribution's one origin reports. ``None`` keeps the
+        # regional form over the drive's own bucket; a test sets it to model an origin
+        # written in another S3 form, or one edited to point at a different bucket.
+        origin_domain: str | None = None,
+        # Complete CloudFront configuration for routing tests. ``None`` builds the usual
+        # one-origin configuration from ``origin_domain``.
+        distribution_config: dict | None = None,
     ):
+        self.bucket_region = bucket_region
+        self.origin_domain = origin_domain
+        self.distribution_config = distribution_config
         self.status = status
         self.enabled = enabled
         self.existing_keys = existing_keys
@@ -153,6 +167,9 @@ class _EngineSpy:
         self.created_site_ids: list[str] = []
         self.created_tags: list[object] = []
         self.tag_queries = 0
+        #: The ``stdin_fd`` each ``s3api put-object`` was handed, in call order. A real
+        #: descriptor here (not ``None``) means the body went through the fd seam.
+        self.put_stdin_fds: list[object] = []
 
     def _tag_payload(self, region: str = "") -> str:
         """Mimic the real tagging API's REGION scoping.
@@ -167,7 +184,8 @@ class _EngineSpy:
         if not self.drive:
             return json.dumps({"ResourceTagMappingList": []})
         rows: list[dict] = []
-        if region != "us-east-1":
+        bucket_here = region == self.bucket_region if self.bucket_region else region != "us-east-1"
+        if bucket_here:
             names = self.buckets if self.buckets is not None else [BUCKET]
             rows += [{"ResourceARN": f"arn:aws:s3:::{n}"} for n in names]
         if region == "us-east-1" and self.cf_tags_visible:
@@ -196,8 +214,12 @@ class _EngineSpy:
         monkeypatch.setattr(pd.engine, "create_oac", _create_oac)
         monkeypatch.setattr(pd.engine, "create_distribution", _create_distribution)
 
-        def _checked(args, profile, action="", timeout=0):
+        def _checked(args, profile, action="", timeout=0, stdin_fd=None, extra_visible_dirs=()):
             self.checked.append(list(args))
+            if args[:2] == ["s3api", "put-object"]:
+                # Record how the body was handed over so a test can assert the upload
+                # went through the descriptor seam rather than by name.
+                self.put_stdin_fds.append(stdin_fd)
             if args[:2] == ["resourcegroupstaggingapi", "get-resources"]:
                 self.tag_queries += 1
                 asked = args[args.index("--region") + 1] if "--region" in args else ""
@@ -256,6 +278,18 @@ class _EngineSpy:
                 )
             if args[:2] == ["cloudfront", "create-response-headers-policy"]:
                 return json.dumps({"ResponseHeadersPolicy": {"Id": POLICY_NEW}})
+            if args[:2] == ["cloudfront", "get-distribution"]:
+                origin_region = self.bucket_region or "us-west-2"
+                origin = f"{BUCKET}.s3.{origin_region}.amazonaws.com"
+                if self.origin_domain is not None:
+                    origin = self.origin_domain
+                config = self.distribution_config
+                if config is None:
+                    config = {
+                        "Origins": {"Items": [{"Id": "drive-origin", "DomainName": origin}]},
+                        "DefaultCacheBehavior": {"TargetOriginId": "drive-origin"},
+                    }
+                return json.dumps({"Distribution": {"DistributionConfig": config}})
             if args[:2] == ["cloudfront", "get-distribution-config"]:
                 attached = self.attached_policy_id
                 if attached is None:

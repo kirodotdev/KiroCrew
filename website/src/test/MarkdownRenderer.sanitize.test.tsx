@@ -1,7 +1,11 @@
-import { describe, it, expect, vi } from 'vitest'
+import { beforeAll, describe, it, expect, vi } from 'vitest'
 import { render, fireEvent, act } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
+import { loadKatex } from '../components/markdown/lazyKatex'
 import MessageErrorBoundary from '../components/MessageErrorBoundary'
+
+// KaTeX loads on demand (lazyKatex.ts); these assertions expect it rendered.
+beforeAll(() => loadKatex())
 
 describe('rehypeSanitize allowlist (React #290 fix)', () => {
   it('renders unknown bare XML tags as escaped literal text', () => {
@@ -236,5 +240,53 @@ describe('MessageErrorBoundary (per-message containment)', () => {
     expect(container.textContent).toContain('recovered body')
     expect(container.textContent).not.toContain('Message failed to render')
     spy.mockRestore()
+  })
+})
+
+describe('a raw <svg> with no width of its own fills its crewmate bubble', () => {
+  const svgFills = (content: string) => {
+    const { container } = render(<MarkdownRenderer content={content} />)
+    return { container, marked: container.querySelectorAll('[data-fills-bubble]') }
+  }
+  const svgMarkup = (attrs: string, inner: string) => `<svg ${attrs}>${inner}</svg>`
+
+  it.each([
+    ['only a viewBox', 'viewBox="0 0 600 120"'],
+    ['a percentage width', 'viewBox="0 0 600 120" width="100%"'],
+    ['a viewBox, a percentage height and no width', 'viewBox="0 0 600 120" height="50%"'],
+  ])('an outermost svg with %s is marked', (_case, attrs) => {
+    const { container, marked } = svgFills(svgMarkup(attrs, '<rect width="600" height="120"/>'))
+    expect(marked).toHaveLength(1)
+    expect(marked[0]).toBe(container.querySelector('svg'))
+  })
+
+  it.each([
+    ['a numeric width', svgMarkup('viewBox="0 0 600 120" width="600" height="120"', '<rect width="600" height="120"/>')],
+    ['neither a width nor a viewBox', svgMarkup('', '<rect width="80" height="40"/>')],
+    ['a height, a viewBox and no width', svgMarkup('height="16" viewBox="0 0 16 16"', '<rect width="16" height="16"/>')],
+    ['a no-width svg nested in a numeric-width one', svgMarkup('width="200" height="80" viewBox="0 0 200 80"', svgMarkup('viewBox="0 0 100 40"', '<rect width="100" height="40"/>'))],
+  ])('%s is not marked', (_case, content) => {
+    const { container, marked } = svgFills(content)
+    expect(container.querySelector('svg')).not.toBeNull()
+    expect(marked).toHaveLength(0)
+  })
+
+  it.each([
+    ['a numeric-width svg', svgMarkup('width="200" height="80" data-fills-bubble=""', '<rect width="200" height="80"/>')],
+    ['a nested svg', svgMarkup('width="200" height="80" viewBox="0 0 200 80"', svgMarkup('viewBox="0 0 100 40" data-fills-bubble=""', '<rect width="100" height="40"/>'))],
+    ['a div', '<div data-fills-bubble="">Wide box</div>'],
+  ])('an authored data-fills-bubble on %s is removed', (_case, content) => {
+    const { container, marked } = svgFills(content)
+    expect(container.textContent + container.innerHTML).toMatch(/Wide box|<svg/)
+    expect(marked).toHaveLength(0)
+  })
+
+  it.each([
+    ['a cancel stroke', 'Strike it: \\(\\cancel{x}\\)'],
+    ['a wide hat', '$$\\widehat{ABC}$$ is 30°'],
+  ])("KaTeX's own full-width svg for %s is never marked", (_case, content) => {
+    const { container, marked } = svgFills(content)
+    expect(container.querySelector('.katex svg')).not.toBeNull()
+    expect(marked).toHaveLength(0)
   })
 })

@@ -53,6 +53,10 @@ lifecycle, so no new teardown/reimport logic is invented here:
 ``on_app_disable`` refuses to tear down while a timed-out ``on_startup`` task is
 still owned (it clears the loaded-signature only past that guard), so the
 reconciler observes the record still present and simply retries next tick.
+
+A load that fails leaves no record, so it is attempted again, but on the backoff
+:mod:`kiro_crew.apps.hook_load_backoff` keeps rather than on every tick: the first
+retry is the next tick and each further failure doubles the wait, up to a cap.
 """
 
 from __future__ import annotations
@@ -62,6 +66,13 @@ import logging
 from functools import partial
 from typing import Any
 
+from kiro_crew.apps import hook_load_backoff
+from kiro_crew.apps.bridges import (
+    deregister_app_crons_reporting_failures,
+    pending_reload_cron_rollback,
+)
+from kiro_crew.apps.builtin_adoption_gate import refresh_gate_app_trust
+from kiro_crew.apps.frame_sources import refresh_frame_sources
 from kiro_crew.apps.hooks_integration import (
     clear_loaded_hook_signature,
     compute_hook_signature,
@@ -145,6 +156,18 @@ def _clear_inflight(app_name: str, task: asyncio.Task) -> None:
         _inflight_app_tasks.pop(app_name, None)
 
 
+def _prune_inflight_from_other_loops(loop: asyncio.AbstractEventLoop) -> None:
+    """Drop per-app tasks bound to a loop other than the running one.
+
+    The registry outlives its loop (a test loop per test). A task whose loop was
+    torn down never finishes and never runs :func:`_clear_inflight`, so its app
+    would be skipped on every tick as still in flight.
+    """
+    for app_name, task in list(_inflight_app_tasks.items()):
+        if task.get_loop() is not loop:
+            del _inflight_app_tasks[app_name]
+
+
 # The gateway services an enable/disable needs, captured at watcher start so the
 # reconciler can build the same AppContext the boot and dashboard paths do.
 _cron_service: Any = None
@@ -152,8 +175,33 @@ _broadcast_fn: Any = None
 _spawn_impl: Any = None
 
 
-async def _disable_loaded(name: str, app_info: dict[str, Any] | None) -> bool:
+async def _disable_loaded(
+    name: str, app_info: dict[str, Any] | None, *, keep_manifest_crons: bool = False
+) -> bool:
+    """:func:`_disable_loaded_in_fence` inside the app's stop fence.
+
+    The fence (``bot_chat_app_tools.app_stop_fence``) spans the whole teardown and the
+    module unload, as it does for the dashboard's disable: a sandboxed child start
+    that read the fence before it opened is refused when it registers, so none
+    registers after this teardown swept the app's children. The CALLER holds
+    ``app_lifecycle_lock(name)``, taken before the fence as the disable route does.
+    """
+    from kiro_crew.bot_chat_app_tools import app_stop_fence
+
+    async with app_stop_fence(name):
+        return await _disable_loaded_in_fence(
+            name, app_info, keep_manifest_crons=keep_manifest_crons
+        )
+
+
+async def _disable_loaded_in_fence(
+    name: str, app_info: dict[str, Any] | None, *, keep_manifest_crons: bool = False
+) -> bool:
     """Drive the in-process teardown for an app whose hooks are currently loaded.
+
+    ``keep_manifest_crons`` is passed through to ``on_app_disable`` by the reload
+    branch only, where the app stays enabled and is re-enabled straight after:
+    its manifest-declared cron jobs keep their run history and enabled state.
 
     The CALLER holds ``app_lifecycle_lock(name)``. Returns True when teardown
     settled — ``on_app_disable`` cleared the shared loaded-signature past its
@@ -204,6 +252,7 @@ async def _disable_loaded(name: str, app_info: dict[str, Any] | None) -> bool:
         app_info,
         run_app_hooks=run_app_hooks,
         bounded_startup_cleanup=True,
+        keep_manifest_crons=keep_manifest_crons,
     )
     if str(result.get("startup_cleanup", "")).startswith("failed:"):
         logger.info("hook reconcile: %s still has a retained startup hook; will retry", name)
@@ -215,6 +264,12 @@ async def _disable_loaded(name: str, app_info: dict[str, Any] | None) -> bool:
     # accepting teardown and letting the worker survive disable/uninstall.
     if result.get("hooks_shutdown") == "failed":
         logger.info("hook reconcile: %s on_shutdown failed; retaining record for retry", name)
+        await record_loaded_hook_signature(name, {"name": name, "manifest": retained or {}})
+        return False
+    # A sandboxed child that did not confirm its stop is the app's code still running,
+    # so this teardown is UNSETTLED in the same way: retained, and retried next tick.
+    if str(result.get("sandboxed_children", "")).startswith("failed:"):
+        logger.info("hook reconcile: %s sandboxed children still running; will retry", name)
         await record_loaded_hook_signature(name, {"name": name, "manifest": retained or {}})
         return False
     # Settled teardown: unload the app's modules so a later reinstall
@@ -284,6 +339,12 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
                 name,
             )
             return
+        # A failed reload whose cron removal also failed: finish the removal before
+        # anything else, so the kept jobs never run beside unloaded hooks and the
+        # retry below registers them fresh. Still owed, so nothing else runs yet.
+        owed = name in pending_reload_cron_rollback
+        if owed and not await _roll_back_crons_after_failed_load(name):
+            return
         turned_off = current is not None and (
             not current.get("enabled") or not manifest_declares_hooks(current)
         )
@@ -324,6 +385,8 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
 
         # --- load / reload branch: enabled hook app whose signature changed ---
         if current is None or not current.get("enabled") or not manifest_declares_hooks(current):
+            # Nothing to load any more, so a failed load's backoff ends with it.
+            hook_load_backoff.forget(name)
             return
         sig = await compute_hook_signature(current)
         if sig == loaded:
@@ -342,6 +405,11 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
             # Now admitted with unchanged hooks -> load them (fall through).
             logger.info("hook reconcile: loading now-admitted app %s", name)
             await _enable_app(name, current)
+            return
+        # An app whose hooks failed to load under these same files waits out its
+        # backoff instead of re-running its on_startup on every tick. A changed
+        # signature makes the load due at once (``load_due`` starts it afresh).
+        if loaded is None and not hook_load_backoff.load_due(name, sig):
             return
         # Re-check admission UNDER the lock before running any app code: an app
         # mid-trust-withdrawal (or already denied) must never be revived here.
@@ -362,24 +430,86 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
                 return
             await _enable_app(name, current)
             return
+        reloaded = False
         if loaded is not None:
             # Reinstall of new code under a still-enabled app: evict the stale
             # module + old startup task BEFORE reimporting, or the new on_startup
             # is refused as a duplicate and the stale module (old .app_secret)
-            # keeps serving. If teardown does not settle, retry next tick.
-            if not await _disable_loaded(name, current):
+            # keeps serving. If teardown does not settle, retry next tick. The
+            # app stays enabled across the swap, so its manifest crons are kept
+            # (a Sync must not wipe their run history or enabled state); if the
+            # enable below fails they are removed again.
+            if not await _disable_loaded(name, current, keep_manifest_crons=True):
                 return
+            reloaded = True
             logger.info("hook reconcile: reloading changed hooks for %s", name)
+        elif hook_load_backoff.failed_loads(name):
+            logger.debug("hook reconcile: retrying the failed hook load of %s", name)
         else:
             logger.info("hook reconcile: loading hooks for newly-enabled %s", name)
         try:
             await _enable_app(name, current)
-        except Exception:
+        except Exception as exc:
             # A reimport failure must not wedge the loop. on_app_enable records
             # the shared signature only on healthy wiring, so leaving it unset
-            # re-attempts next tick; clear defensively against a partial enable.
+            # re-attempts on the backoff; clear defensively against a partial enable.
             clear_loaded_hook_signature(name)
-            logger.exception("hook reconcile: reload failed for %s", name)
+            if hook_load_backoff.repeats_last_error(name, exc):
+                logger.debug("hook reconcile: reload of %s failed again: %r", name, exc)
+            else:
+                logger.exception("hook reconcile: reload failed for %s", name)
+        if loaded_hook_signature(name) is None:
+            # Not loaded: schedule the retry. A repeated error was logged without
+            # its traceback above or by the lifecycle dispatcher, so this one line
+            # is what each further failed attempt adds to the log.
+            failures, delay = hook_load_backoff.record_failed_load(name, sig)
+            logger.warning(
+                "hook reconcile: hooks for %s did not load (attempt %d); next attempt in %.0fs",
+                name,
+                failures,
+                delay,
+            )
+        if reloaded and loaded_hook_signature(name) is None:
+            # Only a reload whose enable failed: its teardown above KEPT the
+            # app's manifest crons, so remove them and leave the app exactly as
+            # a plain disable would. A first load (or the retry after this
+            # removal) is not touched, so a failing load does not delete and
+            # recreate the app's jobs on every tick.
+            await _roll_back_crons_after_failed_load(name)
+
+
+async def _roll_back_crons_after_failed_load(name: str) -> bool:
+    """Remove every cron job the app owns after its hooks failed to load.
+
+    The CALLER holds ``app_lifecycle_lock(name)``. This is the removal a plain
+    disable does, so the failed reload leaves the app's jobs as a disable would;
+    the retry tick's enable registers the manifest crons again from scratch,
+    as it does for any first load. Run history is kept only across a reload
+    whose enable succeeds. A store failure is logged rather than raised, and
+    the app is added to ``pending_reload_cron_rollback`` so the next tick removes
+    the jobs before it retries the enable. Returns True once the removal is done.
+    """
+    if _cron_service is None:
+        pending_reload_cron_rollback.discard(name)
+        return True
+    try:
+        removed = await deregister_app_crons_reporting_failures(name, _cron_service)
+    except Exception:  # noqa: BLE001 - a cron store fault must not wedge the loop
+        pending_reload_cron_rollback.add(name)
+        logger.exception(
+            "hook reconcile: %s failed to load and its cron jobs could not be "
+            "removed; retrying next tick",
+            name,
+        )
+        return False
+    pending_reload_cron_rollback.discard(name)
+    if removed:
+        logger.warning(
+            "hook reconcile: %s failed to load; removed its %d cron job(s) until it loads",
+            name,
+            removed,
+        )
+    return True
 
 
 async def reconcile_once(installed: list[dict[str, Any]]) -> None:
@@ -408,6 +538,12 @@ async def reconcile_once(installed: list[dict[str, Any]]) -> None:
     # whose detached startup task is still live -- they must be torn down when they
     # go away, not orphaned (see app_has_retained_startup / the teardown branch).
     candidates_set.update(apps_with_retained_startup())
+    # And apps still owed a post-reload cron rollback, even once disabled or
+    # uninstalled, so a store that was busy at the rollback is retried.
+    candidates_set.update(pending_reload_cron_rollback)
+    # And apps with a failed load on record, so one that is disabled or
+    # uninstalled while it waits out its backoff has its entry ended.
+    candidates_set.update(hook_load_backoff.backed_off_apps())
     # A stable order so the gather arg list and the result zip below line up.
     candidates = sorted(candidates_set)
     # Reconcile every candidate CONCURRENTLY, isolating each app's failure.
@@ -438,6 +574,7 @@ async def reconcile_once(installed: list[dict[str, Any]]) -> None:
     # task is SKIPPED this tick (it is retried once the straggler finishes and its
     # done-callback clears the entry). At most one reconcile per app is ever live.
     app_tasks: dict[asyncio.Task, str] = {}
+    _prune_inflight_from_other_loops(asyncio.get_running_loop())
     for name in candidates:
         existing = _inflight_app_tasks.get(name)
         if existing is not None and not existing.done():
@@ -457,6 +594,15 @@ async def reconcile_once(installed: list[dict[str, Any]]) -> None:
         return
     done, pending = await asyncio.wait(app_tasks.keys(), timeout=PER_APP_PASS_WATCHDOG_SECS)
     for task in done:
+        if task.cancelled():
+            # An app's own hook can end its task cancelled (an ``on_shutdown`` that
+            # awaits a task it cancelled). ``task.exception()`` raises for such a
+            # task, and that error would leave the pass and end the poll loop.
+            logger.error(
+                "hook reconcile: %s was cancelled this tick; other apps unaffected, will retry",
+                app_tasks[task],
+            )
+            continue
         exc = task.exception()
         if exc is not None:
             logger.error(
@@ -480,9 +626,19 @@ async def _reconcile_loop() -> None:
     global _active_pass
     while True:
         try:
+            # Publish the apps' frame origins for the dashboard CSP: first at once,
+            # off the boot path (this loop is a task started after the boot pass,
+            # and the CSP admits no app origin until then), then every tick, so a
+            # CLI enable/disable or a trust grant edited in config.json lands too.
+            await asyncio.to_thread(refresh_frame_sources)
             await asyncio.sleep(POLL_INTERVAL_SECS)
-            # list_apps walks the apps dir + reads two files per app — off loop.
-            installed = await asyncio.to_thread(list_apps)
+            # The gate's own-server sets, for a CLI install, uninstall or adoption
+            # this process never saw (in-process changes refresh them at once).
+            await asyncio.to_thread(refresh_gate_app_trust)
+            # list_apps walks the apps dir + reads two files per app — off loop. The
+            # pass reads only name, enabled and manifest, so the per-family grant rows
+            # it would discard are left out.
+            installed = await asyncio.to_thread(list_apps, grant_rows=False)
             # Run the pass as a tracked task and await it SHIELDED: if the loop is
             # cancelled (gateway shutdown / in-process restart) while a teardown's
             # async on_shutdown is mid-flight, the shield keeps that pass running
@@ -641,6 +797,7 @@ async def stop_hook_reconciler() -> None:
         # racing the sweep. Not cancelled (a teardown mid-on_shutdown must finish);
         # bounded so a genuine hang cannot exceed the shutdown budget -- process
         # exit reclaims it.
+        _prune_inflight_from_other_loops(asyncio.get_running_loop())
         inflight = [t for t in _inflight_app_tasks.values() if not t.done()]
         if inflight:
             try:
@@ -650,3 +807,6 @@ async def stop_hook_reconciler() -> None:
                 )
             except (asyncio.TimeoutError, Exception):
                 pass
+    # The next start of the gateway in this process loads every app afresh, so no
+    # backoff from this run may delay that load or keep its traceback out of the log.
+    hook_load_backoff.forget_all()

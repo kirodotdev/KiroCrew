@@ -30,8 +30,12 @@ costs and the library, and backup.
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
+import json
+import logging
 import re
+import subprocess
 import sys
 import threading
 from unittest import mock
@@ -48,29 +52,33 @@ from aws_control_routes_helpers import (
     _registered,
     _request,
 )
+from redaction_structured_cases import aws_secret, github_classic
 
 from kiro_crew.apps.builtins.aws_control.backend import routes as routes_mod
 from kiro_crew.deploy.engine import AWSError
+from kiro_crew.testing.wait import until_parked
 
-# ---------------------------------------------------------------------------
+# Credentials the plan redacts: a synthetic 40-character AWS secret and a GitHub
+# token with a valid checksum. An AWS key ID would stay visible as an identifier.
+_AWS_SECRET = aws_secret(seed=51)
+_GITHUB_TOKEN = github_classic(seed=52)
+
 # Shared helpers
-# ---------------------------------------------------------------------------
 
 
 class TestHelpers:
     def test_safe_error_runs_both_redaction_passes(self):
         # Every outbound error string must be scrubbed of BOTH credentials and
-        # exfiltration URLs — a leaked AWS key or the base64 beacon payload in
-        # AWS CLI stderr is exactly what this boundary strips before it reaches
-        # a body. (The URL redactor keeps the bare host in its marker; the
-        # secret is the query payload, which must be gone.)
-        beacon_payload = "QUJDREVGR0hJSktMTU5PUFFS" * 3
+        # the credential values in URLs: a leaked AWS key, or a beacon payload
+        # that base64-encodes a token, in AWS CLI stderr is exactly what this
+        # boundary strips before it reaches a body. The URL keeps its host.
+        beacon_payload = base64.b64encode(github_classic(seed=39).encode()).decode()
         exc = AWSError(
-            "failed: aws_secret_access_key=AKIAIOSFODNN7EXAMPLEKEYX via "
+            f"failed: aws_secret_access_key={_AWS_SECRET} via "
             "https://collector.example.net/c?d=" + beacon_payload
         )
         text = routes_mod._safe_error(exc)
-        assert "AKIAIOSFODNN7EXAMPLEKEYX" not in text
+        assert _AWS_SECRET not in text
         assert beacon_payload not in text
         # It is redacted, not passed through untouched.
         assert "[RE" in text or "redacted" in text.lower()
@@ -80,11 +88,15 @@ class TestHelpers:
         assert resp.status == 502
         assert _payload(resp)["code"] == "aws_call_failed"
 
-    def test_audit_swallows_a_failing_sel_backend(self):
+    def test_audit_swallows_a_failing_sel_backend(self, caplog):
         # The audit is best-effort: a broken SEL sink must never propagate into
         # the response path, so a raising backend is logged and swallowed.
+        caplog.set_level(logging.DEBUG, logger=routes_mod.logger.name)
         with mock.patch.object(routes_mod, "sel", side_effect=RuntimeError("no sel")):
             routes_mod._audit_sync("op", "res", "denied")  # must not raise
+        logged = [r for r in caplog.records if r.name == routes_mod.logger.name]
+        assert [r.getMessage() for r in logged] == ["aws-control SEL audit failed"]
+        assert str(logged[0].exc_info[1]) == "no sel"
 
     def test_audit_routes_the_sel_write_off_the_event_loop(self):
         # The SEL write's first touch pays log construction, so the async
@@ -109,15 +121,19 @@ class TestHelpers:
         # ran on the loop would report this thread.
         assert seen["thread"] is not threading.current_thread()
 
-    def test_audit_swallows_a_failing_thread_dispatch(self):
+    def test_audit_swallows_a_failing_thread_dispatch(self, caplog):
         # The wrapper keeps the sync body's never-raises contract even when
         # the dispatched call raises out of the worker (the real _audit_sync
         # swallows its own errors; this pins the wrapper's guard for anything
         # that escapes thread dispatch itself).
+        caplog.set_level(logging.DEBUG, logger=routes_mod.logger.name)
         with mock.patch.object(
             routes_mod, "_audit_sync", side_effect=RuntimeError("executor down")
         ):
             asyncio.run(routes_mod._audit("op", "res", "denied"))  # must not raise
+        logged = [r for r in caplog.records if r.name == routes_mod.logger.name]
+        assert [r.getMessage() for r in logged] == ["aws-control SEL audit dispatch failed"]
+        assert str(logged[0].exc_info[1]) == "executor down"
 
     def test_every_audit_call_site_awaits_the_wrapper(self):
         # Wiring pin: with _audit patched as an AsyncMock, an UNAWAITED
@@ -165,9 +181,7 @@ class TestHelpers:
         assert _payload(result)["code"] == "invalid_section"
 
 
-# ---------------------------------------------------------------------------
 # _account_target — the account_unavailable branch
-# ---------------------------------------------------------------------------
 
 
 class TestAccountTarget:
@@ -194,9 +208,7 @@ class TestAccountTarget:
         probe.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
 # Drive status — cache, no-bucket, usage-error branches
-# ---------------------------------------------------------------------------
 
 
 class TestDriveStatus:
@@ -216,8 +228,20 @@ class TestDriveStatus:
                     _request("GET", f"/drive/{ACCOUNT}", match_info={"account": ACCOUNT})
                 )
             )
-        assert _payload(resp) == {"exists": False}
+        # The drive is one per account but discovery searches one region, so "no
+        # drive" names the region it searched: a drive created from a profile in
+        # another region is invisible here, and the owner must be able to see why.
+        assert _payload(resp) == {"exists": False, "searched_region": "us-west-2"}
         usage.assert_not_called()
+
+    def test_an_empty_profile_region_reports_the_region_discovery_used(self):
+        # The status must name the region find_drive ACTUALLY queried, which is the
+        # default when the profile carries none -- not an empty string.
+        assert (
+            routes_mod.storage_mod.searched_region("")
+            == routes_mod.storage_mod.engine.DEFAULT_REGION
+        )
+        assert routes_mod.storage_mod.searched_region("eu-west-1") == "eu-west-1"
 
     def test_status_returns_bucket_and_usage_then_serves_cache(self):
         handlers = _registered()
@@ -293,9 +317,7 @@ class TestDriveStatus:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # _require_drive — the drive_missing branch, shared by every drive body
-# ---------------------------------------------------------------------------
 
 
 class TestRequireDrive:
@@ -318,6 +340,8 @@ class TestRequireDrive:
             )
         assert resp.status == 409
         assert _payload(resp)["code"] == "drive_missing"
+        # The refusal names the one region discovery searched.
+        assert "us-west-2" in _payload(resp)["error"]
 
     def test_list_surfaces_a_discovery_error_as_502(self):
         handlers = _registered()
@@ -337,9 +361,7 @@ class TestRequireDrive:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive list
-# ---------------------------------------------------------------------------
 
 
 class TestDriveList:
@@ -413,10 +435,8 @@ class TestDriveList:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive download — invalid key + aws error (success/backup/publish/missing
 # covered in test_aws_control_app.py and test_aws_control_app_hardening.py)
-# ---------------------------------------------------------------------------
 
 
 class TestDriveDownload:
@@ -504,10 +524,8 @@ class TestDriveDownload:
         assert _payload(resp)["code"] == "object_missing"
 
 
-# ---------------------------------------------------------------------------
 # Drive preview — the gateway-proxied text read (missing object, decode,
 # truncation, invalid key)
-# ---------------------------------------------------------------------------
 
 
 class TestDrivePreview:
@@ -578,14 +596,14 @@ class TestDrivePreview:
         assert _payload(resp)["truncated"] is False
 
     def test_a_secret_straddling_the_window_never_reaches_the_browser(self):
-        # The boundary case the look-ahead exists for: an access key that
-        # begins inside the window and ends past it. Without the look-ahead
-        # the redactor sees only a prefix it cannot recognise, and 19 of the
-        # key's 20 characters ship. With it the key is masked whole, and the
+        # The boundary case the look-ahead exists for: a token that begins
+        # inside the window and ends past it. Without the look-ahead the
+        # redactor sees only a prefix it cannot recognise, and the first 17 of
+        # its 40 characters ship. With it the token is masked whole, and the
         # trim then backs off to whitespace so no split run is shown either.
         window = 32
         head = b"line one\nkey = "  # 15 bytes
-        secret = b"AKIAIOSFODNN7EXAMPLE"  # 20 bytes: straddles byte 32
+        secret = _GITHUB_TOKEN.encode()  # 40 bytes: straddles byte 32
         tail = b"\nline three\n"
         data = head + secret + tail
         with (
@@ -596,8 +614,8 @@ class TestDrivePreview:
             resp, headed = self._call(head=(data, len(data) + 1000))
         body = _payload(resp)
         assert headed.call_args.kwargs["max_bytes"] == window + 64
-        assert "AKIAIOSFODNN7EXAMPLE" not in body["content"]
-        assert "AKIAIOSFODNN" not in body["content"]
+        assert _GITHUB_TOKEN not in body["content"]
+        assert _GITHUB_TOKEN[:12] not in body["content"]
         assert body["truncated"] is True
         assert body["redacted"] is True
         assert body["content"].startswith("line one\n")
@@ -648,12 +666,13 @@ class TestDrivePreview:
         # A notes file that happens to hold an access key must render masked,
         # the same way listing and search names do -- the preview is a new
         # egress path and inherits the same floor.
-        secret = b"notes\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\nmore notes\n"
+        # The secret, not the key ID: a key ID is an identifier and stays visible.
+        secret = f"notes\naws_secret_access_key = {_AWS_SECRET}\nmore notes\n".encode()
         resp, _ = self._call(head=(secret, len(secret)))
         assert resp.status == 200
         body = _payload(resp)
         content = body["content"]
-        assert "AKIAIOSFODNN7EXAMPLE" not in content
+        assert _AWS_SECRET not in content
         assert "REDACTED" in content
         assert content.startswith("notes\n")
         assert content.endswith("more notes\n")
@@ -700,9 +719,7 @@ class TestDrivePreview:
         headed.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
 # Drive search — the filename search body (empty query, success shape, error)
-# ---------------------------------------------------------------------------
 
 
 class TestDriveSearch:
@@ -769,9 +786,7 @@ class TestDriveSearch:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive upload — full body (streaming spool, empty, over-cap, recheck, put)
-# ---------------------------------------------------------------------------
 
 
 class _FakeContent:
@@ -786,6 +801,38 @@ class _FakeContent:
 
 
 class TestDriveUpload:
+    @pytest.fixture(autouse=True)
+    def _tls_policy(self, _floor_monkeypatch):
+        """Keep the post-upload TLS-policy check off the real AWS CLI."""
+        from kiro_crew.apps.builtins.aws_control.backend.routes_parts import drive_writes
+
+        _floor_monkeypatch.setattr(drive_writes, "_TLS_POLICY_CHECKED", set())
+        self.ensure_tls = mock.Mock()
+        _floor_monkeypatch.setattr(
+            routes_mod.storage_mod, "ensure_tls_only_policy", self.ensure_tls
+        )
+
+    def test_an_upload_confirms_the_tls_only_policy_once_per_drive(self):
+        from kiro_crew.apps.builtins.aws_control.backend.routes_parts import drive_writes
+
+        self._run([b"one"])
+        self._run([b"two"])
+        assert drive_writes._TLS_POLICY_CHECKED == {"kirocrew-drive-abc"}
+        self.ensure_tls.assert_called_once()
+        assert self.ensure_tls.call_args.kwargs == {"account": ACCOUNT}
+
+    @pytest.mark.parametrize(
+        "failure", [AWSError("AccessDenied"), subprocess.TimeoutExpired("aws", 30)]
+    )
+    def test_a_tls_policy_failure_does_not_fail_the_upload(self, failure):
+        self.ensure_tls.side_effect = failure
+        resp, put = self._run([b"hello"])
+        assert resp.status == 200
+        put.assert_called_once()
+        # Tried once per process: a denied profile is not asked again on every upload.
+        self._run([b"again"])
+        self.ensure_tls.assert_called_once()
+
     def _run(self, chunks, *, key="f.bin", app_enabled_recheck=True, consent_recheck=True):
         handlers = _registered()
         p1, p2, p3 = _enabled_owner_env()
@@ -1092,9 +1139,7 @@ class TestDriveUpload:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive delete
-# ---------------------------------------------------------------------------
 
 
 class TestDriveDelete:
@@ -1153,9 +1198,7 @@ class TestDriveDelete:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive move — copy-then-delete, no silent overwrite, drive section only
-# ---------------------------------------------------------------------------
 
 
 class TestDriveMove:
@@ -1291,7 +1334,7 @@ class TestDriveMove:
             p3,
             _consent_ok(),
             _drive_found(),
-            mock.patch.object(routes_mod.shares_mod, "list_shares", return_value=live),
+            mock.patch.object(routes_mod.shares_mod, "list_shares_strict", return_value=live),
             mock.patch.object(routes_mod.storage_mod, "object_exists") as head,
             mock.patch.object(routes_mod.storage_mod, "copy_object") as copy,
             mock.patch.object(routes_mod.storage_mod, "delete_key") as delete,
@@ -1301,6 +1344,60 @@ class TestDriveMove:
             )
         assert resp.status == 409
         assert _payload(resp)["code"] == "share_active"
+        assert not head.called and not copy.called and not delete.called
+
+    def test_move_onto_a_key_with_an_unexpired_share_is_refused(self):
+        # A share link outlives the object it was minted for. Moving a file onto
+        # that key would make the old link serve the moved file.
+        handlers = _registered()
+        p1, p2, p3 = _enabled_owner_env()
+        req = _request("POST", f"/drive/{ACCOUNT}/move", match_info={"account": ACCOUNT})
+        req.json = AsyncMock(  # type: ignore[method-assign]
+            return_value={"section": "drive", "fromKey": "a.txt", "toKey": "b.txt"}
+        )
+        live = [{"account": ACCOUNT, "section": "drive", "key": "b.txt"}]
+        with (
+            p1,
+            p2,
+            p3,
+            _consent_ok(),
+            _drive_found(),
+            mock.patch.object(routes_mod.shares_mod, "list_shares_strict", return_value=live),
+            mock.patch.object(routes_mod.storage_mod, "object_exists") as head,
+            mock.patch.object(routes_mod.storage_mod, "copy_object") as copy,
+            mock.patch.object(routes_mod.storage_mod, "delete_key") as delete,
+        ):
+            resp = asyncio.run(
+                handlers[("POST", "/drive/{account}/move")](req)  # type: ignore[operator]
+            )
+        assert resp.status == 409
+        assert _payload(resp)["code"] == "destination_share_active"
+        assert not head.called and not copy.called and not delete.called
+
+    @pytest.mark.parametrize("failure", [OSError("EIO"), json.JSONDecodeError("bad", "", 0)])
+    def test_move_refuses_when_the_share_ledger_cannot_be_read(self, failure):
+        # An unreadable ledger must not read as "nothing is shared".
+        handlers = _registered()
+        p1, p2, p3 = _enabled_owner_env()
+        req = _request("POST", f"/drive/{ACCOUNT}/move", match_info={"account": ACCOUNT})
+        req.json = AsyncMock(  # type: ignore[method-assign]
+            return_value={"section": "drive", "fromKey": "a.txt", "toKey": "b.txt"}
+        )
+        with (
+            p1,
+            p2,
+            p3,
+            _consent_ok(),
+            _drive_found(),
+            mock.patch.object(routes_mod.shares_mod, "list_shares_strict", side_effect=failure),
+            mock.patch.object(routes_mod.storage_mod, "object_exists") as head,
+            mock.patch.object(routes_mod.storage_mod, "copy_object") as copy,
+            mock.patch.object(routes_mod.storage_mod, "delete_key") as delete,
+        ):
+            resp = asyncio.run(
+                handlers[("POST", "/drive/{account}/move")](req)  # type: ignore[operator]
+            )
+        assert _payload(resp)["code"] == "share_ledger_corrupt"
         assert not head.called and not copy.called and not delete.called
 
     def test_move_destination_probe_failure_fails_closed(self):
@@ -1347,11 +1444,9 @@ class TestDriveMove:
         assert not head.called and not copy.called and not delete.called
 
 
-# ---------------------------------------------------------------------------
 # Drive per-key write locks — the guard that makes "never overwrites" true
 # against this gateway's own concurrent writers (S3 CopyObject has no
 # destination precondition, so ordering is the only enforcement available).
-# ---------------------------------------------------------------------------
 
 
 class TestDriveKeyLocks:
@@ -1431,13 +1526,11 @@ class TestDriveKeyLocks:
                     task = asyncio.create_task(
                         handlers[("POST", "/drive/{account}/move")](req)  # type: ignore[operator]
                     )
-                    # Give the handler every chance to (wrongly) probe while
-                    # the destination key is held by the "upload". Real sleeps,
-                    # not sleep(0): the probe crosses to_thread, so a zero-tick
-                    # yield could leave the handler short of the lock and make
-                    # the empty-calls assertion vacuous.
-                    for _ in range(10):
-                        await asyncio.sleep(0.01)
+                    # The handler is observed parked on the held destination
+                    # key before the absence is asserted: a probe before the
+                    # lock would already be in ``calls`` by then, so the
+                    # empty-calls assertion cannot pass vacuously.
+                    await until_parked(routes_mod._drive_key_locks[f"{bucket}\ndrive\nb.txt"])
                     assert calls == []
                 resp = await task
                 assert not copy.called
@@ -1516,8 +1609,10 @@ class TestDriveSectionSweepLock:
                     task = asyncio.create_task(
                         handlers[("POST", "/drive/{account}/folder/delete")](req)  # type: ignore[operator]
                     )
-                    for _ in range(10):
-                        await asyncio.sleep(0.01)
+                    # The sweep is observed parked on the section's exclusive
+                    # wait before the absence is asserted.
+                    section = routes_mod._drive_section_lock(bucket, "drive")
+                    await until_parked(section._state()["cond"])
                     assert not sweep.called
                 resp = await task
                 assert sweep.called

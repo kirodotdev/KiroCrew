@@ -17,24 +17,34 @@
  *     with the real text riding Redux `pendingInput`), so honouring one would
  *     spawn a spurious empty session and type the marker into it.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import type { ReactNode } from 'react'
-import { render, act, waitFor, screen, fireEvent } from '@testing-library/react'
+import { render, act, waitFor, screen, fireEvent, cleanup } from '@testing-library/react'
 import { store as singletonStore, type RootState } from '../store'
 import { Provider } from 'react-redux'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
-import { configureStore } from '@reduxjs/toolkit'
+import { configureStore, type Middleware } from '@reduxjs/toolkit'
+import { flushSync } from 'react-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import chatReducer, { switchSlot, endLocalTurn, setQuestionCard, setQuestionDraft, setFolderSuggestion, pendingQuestionFor, resolveQuestionCard } from '../store/chatSlice'
-import dashboardReducer, { updateSlot } from '../store/dashboardSlice'
+import chatReducer, { createSlot, switchSlot, endLocalTurn, setQuestionCard, setQuestionDraft, setFolderSuggestion, pendingQuestionFor, resolveQuestionCard } from '../store/chatSlice'
+import dashboardReducer, { markSlotUnread, sseConnected, sseDisconnected, sseSlots, updateSlot } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
-import { PREFILL_STORAGE_KEY } from '../utils/navIntent'
+import { PREFILL_STORAGE_KEY, applyNavIntentInMain } from '../utils/navIntent'
 import { DRAFTS_KEY, saveDrafts, setDraft, __resetForTests as resetDrafts } from '../utils/chatDrafts'
 import { loadFileDrafts, saveFileDrafts } from '../utils/chatFileDrafts'
 import { loadPasteDrafts, savePasteDrafts, __resetForTests as resetPasteDrafts } from '../utils/chatPasteDrafts'
 import { loadSessionRefDrafts, saveSessionRefDrafts, __resetSessionRefDraftsForTests as resetSessionRefs } from '../utils/chatSessionRefDrafts'
 import { formatToken } from '../utils/pasteTokens'
+import { openPopout, __resetForTests as resetChatPopouts } from '../utils/chatPopout'
+import { performSlotSwitch } from '../lib/slotSwitch'
+import { captureUrlToken } from '../lib/urlToken'
+import { bindSlotReadSender, flushSlotRead, _resetSlotReadRelayForTest } from '../lib/slotReadRelay'
+import { i18nT } from '../i18n/t'
+import i18next from 'i18next'
+import { resetCrewModeCatalog, setCrewModeCatalog } from '../lib/crewMode'
+import * as transport from '../chat-core/transport/sendTurn'
+import * as revisionSeed from '../hooks/sharedCrew/sendRevisionSeed'
 import type { useKnowledgeFetch } from '../pages/chat/useKnowledgeFetch'
 
 let knowledgeInTest: ReturnType<typeof useKnowledgeFetch>
@@ -59,8 +69,13 @@ const sendChat = vi.fn()
 const chatSlotDetail = vi.fn()
 const answerQuestion = vi.fn()
 const cancelQueuedRequest = vi.fn()
+const deleteChatSlot = vi.fn()
+const discardChatSlot = vi.fn()
+const slackLink = vi.fn()
+const chatSlotAgent = vi.fn()
 vi.mock('../api/client', () => ({
   api: {
+    chatSlotAgent: (...a: unknown[]) => chatSlotAgent(...a),
     answerQuestion: (...a: unknown[]) => answerQuestion(...a),
     cancelQueuedMessage: (...a: unknown[]) => cancelQueuedRequest(...a),
     chatSlots: vi.fn().mockResolvedValue([]),
@@ -77,9 +92,11 @@ vi.mock('../api/client', () => ({
     uploadFiles: vi.fn().mockResolvedValue({ paths: [] }),
     screenshot: vi.fn().mockResolvedValue({ path: null }),
     createChatSlot: (...a: unknown[]) => createChatSlot(...a),
-    deleteChatSlot: vi.fn().mockResolvedValue({ ok: true }),
+    deleteChatSlot: (...a: unknown[]) => deleteChatSlot(...a),
+    discardChatSlot: (...a: unknown[]) => discardChatSlot(...a),
     chatSlotContext: vi.fn().mockResolvedValue({ ok: true }),
     suggestions: vi.fn().mockResolvedValue({ suggestions: [] }),
+    slackLink: (...a: unknown[]) => slackLink(...a),
   },
   SEARCH_MIN_CHARS: 2,
 }))
@@ -91,7 +108,7 @@ vi.mock('../components/WelcomeView', () => ({ default: () => null }))
 vi.mock('../components/MarkdownPanel', () => ({ default: () => null }))
 vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
 vi.mock('../components/DetailPanel', () => ({ default: () => null }))
-vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }) }))
+vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }), emitSlotFocused: () => {}, endSplitPaneFocus: () => {} }))
 // The composer's sketch dialog pulls in the excalidraw bundle, which this test
 // never opens and which costs seconds to transform.
 vi.mock('../components/SketchDialog', () => ({ default: () => null }))
@@ -102,15 +119,17 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPage from '../pages/ChatPage'
+import { api } from '../api/client'
 
 const PROMPT = 'Draft the release note for the ACP retry backoff'
 const NEW_SLOT = 'chat-new-1'
 
 /** `activeSlot: null` with one known session — the state a cold `/chat?new=1`
  *  load lands in, and the one where a spurious create would be visible. */
-function makeStore(targetTitle?: string, activeSlot: string | null = null) {
+function makeStore(targetTitle?: string, activeSlot: string | null = null, middleware: Middleware[] = []) {
   return configureStore({
     reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer },
+    middleware: getDefault => getDefault().concat(middleware),
     preloadedState: {
       dashboard: {
         status: null, connected: true, slotsLoaded: true,
@@ -144,8 +163,8 @@ function NavigationProbe() {
   return null
 }
 
-async function renderAt(route: string, targetTitle?: string, activeSlot?: string) {
-  const store = makeStore(targetTitle, activeSlot)
+async function renderAt(route: string, targetTitle?: string, activeSlot?: string, middleware?: Middleware[]) {
+  const store = makeStore(targetTitle, activeSlot, middleware)
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   await act(async () => {
     render(
@@ -177,10 +196,15 @@ beforeEach(() => {
   answerQuestion.mockReset()
   cancelQueuedRequest.mockReset()
   cancelQueuedRequest.mockResolvedValue({ ok: true })
+  deleteChatSlot.mockReset()
+  deleteChatSlot.mockResolvedValue({ ok: true })
+  discardChatSlot.mockReset()
+  discardChatSlot.mockResolvedValue({ ok: true })
   answerQuestion.mockResolvedValue({ ok: true })
   chatSlotDetail.mockResolvedValue({ messages: [], running: false, has_more: false, total: 0 })
   sendChat.mockReset()
   sendChat.mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: true }) })
+  chatSlotAgent.mockReset()
   createChatSlot.mockResolvedValue({ key: NEW_SLOT, title: NEW_SLOT, messages: 0, running: false })
 })
 
@@ -192,6 +216,49 @@ describe('ChatPage — /chat?new=1&prefill= seeds a fresh session', { timeout: 2
     await waitFor(() => expect(composer().value).toBe(PROMPT))
     // The staged value is consumed, not left behind for the next slot switch.
     expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it('seeds the composer when the activation commit runs before the create caller resumes', async () => {
+    // In a browser the create's activation renders, and the slot-restore effect
+    // reads the staged prefill, before the code awaiting the create runs again.
+    // jsdom under act() runs that caller first, so a prompt staged by the caller
+    // would still reach the composer there. Committing the activation inside the
+    // dispatch reproduces the browser order.
+    const stagedAtActivation: (string | null)[] = []
+    const commitActivationNow: Middleware = () => next => action => {
+      if (!createSlot.fulfilled.match(action)) return next(action)
+      stagedAtActivation.push(sessionStorage.getItem(PREFILL_STORAGE_KEY))
+      const result = next(action)
+      flushSync(() => {})
+      return result
+    }
+    const store = await renderAt(`/chat?new=1&prefill=${encodeURIComponent(PROMPT)}`, undefined, undefined, [commitActivationNow])
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+    await waitFor(() => expect(composer().value).toBe(PROMPT))
+    // The seed was staged before the activation that reads it, not after.
+    expect(stagedAtActivation).toHaveLength(1)
+    expect(JSON.parse(stagedAtActivation[0] ?? 'null')).toMatchObject({ slotKey: NEW_SLOT, prompt: PROMPT })
+    expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+    expect(sendChat).not.toHaveBeenCalled()
+  })
+
+  it('still seeds the composer when sessionStorage refuses the staged prompt', async () => {
+    const setItem = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === PREFILL_STORAGE_KEY) throw new DOMException('full', 'QuotaExceededError')
+      return setItem.call(this, key, value)
+    })
+    const commitActivationNow: Middleware = () => next => action => {
+      const result = next(action)
+      if (createSlot.fulfilled.match(action)) flushSync(() => {})
+      return result
+    }
+    const store = await renderAt(`/chat?new=1&prefill=${encodeURIComponent(PROMPT)}`, undefined, undefined, [commitActivationNow])
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+    await waitFor(() => expect(composer().value).toBe(PROMPT))
+    expect(sendChat).not.toHaveBeenCalled()
   })
 
   it('sends nothing — the prompt waits for a human Enter', async () => {
@@ -228,9 +295,109 @@ describe('ChatPage — /chat?new=1&prefill= seeds a fresh session', { timeout: 2
   })
 })
 
+/* `&bot=<name>` and `&conductor=1` choose who answers the session the link
+ * creates; neither sends anything. */
+describe('ChatPage — /chat?new=1 with bot= or conductor=', { timeout: 20_000 }, () => {
+  afterEach(() => { resetCrewModeCatalog() })
+
+  it('creates the session on the named Bot, in the Bot namespace', async () => {
+    const store = await renderAt(`/chat?new=1&bot=my-bot&prefill=${encodeURIComponent(PROMPT)}`)
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+    expect(createChatSlot.mock.calls[0][1]).toBe('my-bot')
+    expect(createChatSlot.mock.calls[0][8]).toBe('member')
+    await waitFor(() => expect(composer().value).toBe(PROMPT))
+    expect(sendChat).not.toHaveBeenCalled()
+    expect(chatSlotAgent).not.toHaveBeenCalled()
+  })
+
+  it('opens the session on the conductor the gateway names, never a fixed agent', async () => {
+    setCrewModeCatalog('next-conductor', ['next-conductor'], 'kirocrew')
+    createChatSlot.mockResolvedValue({ key: NEW_SLOT, title: NEW_SLOT, messages: 0, running: false, agent: 'kirocrew', agent_kind: 'template', memory_mode: 'persistent' })
+    chatSlotAgent.mockResolvedValue({ ok: true, agent: 'next-conductor', agent_kind: 'template' })
+    const store = await renderAt(`/chat?new=1&conductor=1&prefill=${encodeURIComponent(PROMPT)}`)
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+    expect(createChatSlot.mock.calls[0][1]).toBeUndefined()
+    expect(chatSlotAgent).toHaveBeenCalledWith(NEW_SLOT, 'next-conductor', 'template')
+    expect(sendChat).not.toHaveBeenCalled()
+  })
+
+  it('keeps the chat and says so when the conductor switch fails', async () => {
+    setCrewModeCatalog('next-conductor', ['next-conductor'], 'kirocrew')
+    createChatSlot.mockResolvedValue({ key: NEW_SLOT, title: NEW_SLOT, messages: 0, running: false, agent: 'kirocrew', agent_kind: 'template', memory_mode: 'persistent' })
+    chatSlotAgent.mockRejectedValue(Object.assign(new Error('409'), { status: 409 }))
+    const store = await renderAt(`/chat?new=1&conductor=1&prefill=${encodeURIComponent(PROMPT)}`)
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+    expect(await screen.findByText(i18nT('pages.chatPage.conductor_link_not_started'))).toBeTruthy()
+    await waitFor(() => expect(composer().value).toBe(PROMPT))
+    expect(createChatSlot).toHaveBeenCalledTimes(1)
+    expect(sendChat).not.toHaveBeenCalled()
+  })
+
+  async function renderConductorFailure() {
+    setCrewModeCatalog('next-conductor', ['next-conductor'], 'kirocrew')
+    createChatSlot.mockResolvedValue({ key: NEW_SLOT, title: NEW_SLOT, messages: 0, running: false, agent: 'kirocrew', agent_kind: 'template', memory_mode: 'persistent' })
+    chatSlotAgent.mockRejectedValue(Object.assign(new Error('409'), { status: 409 }))
+    const store = await renderAt('/chat?new=1&conductor=1')
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+    expect(await screen.findByText(i18nT('pages.chatPage.conductor_link_not_started'))).toBeTruthy()
+    return store
+  }
+
+  it('drops the conductor notice when another session is opened', async () => {
+    const store = await renderConductorFailure()
+    await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-old'))
+    await waitFor(() => expect(screen.queryByText(i18nT('pages.chatPage.conductor_link_not_started'))).toBeNull())
+  })
+
+  it('drops the conductor notice in the language it was raised in after a language change', async () => {
+    const store = await renderConductorFailure()
+    const raised = i18nT('pages.chatPage.conductor_link_not_started')
+    onTestFinished(async () => { await i18next.changeLanguage('en') })
+    i18next.addResourceBundle('de', 'translation', { pages: { chatPage: { conductor_link_not_started: 'Conductor mode wurde nicht gestartet.' } } }, true, true)
+    await act(async () => { await i18next.changeLanguage('de') })
+    expect(i18nT('pages.chatPage.conductor_link_not_started')).not.toBe(raised)
+    await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-old'))
+    await waitFor(() => expect(screen.queryByText(raised)).toBeNull())
+  })
+
+  it('drops the conductor notice once the new chat runs a conductor', async () => {
+    const store = await renderConductorFailure()
+    await act(async () => { store.dispatch(updateSlot({ key: NEW_SLOT, agent: 'next-conductor', agent_kind: 'template' })) })
+
+    await waitFor(() => expect(screen.queryByText(i18nT('pages.chatPage.conductor_link_not_started'))).toBeNull())
+    expect(store.getState().chat.activeSlot).toBe(NEW_SLOT)
+  })
+
+  it('lets a Bot win over conductor=1', async () => {
+    setCrewModeCatalog('next-conductor', ['next-conductor'], 'kirocrew')
+    const store = await renderAt('/chat?new=1&conductor=1&bot=my-bot')
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+    expect(createChatSlot.mock.calls[0][1]).toBe('my-bot')
+    expect(chatSlotAgent).not.toHaveBeenCalled()
+  })
+
+  it('ignores bot= and conductor= without new=1', async () => {
+    await renderAt('/chat?bot=my-bot&conductor=1')
+
+    await waitFor(() => expect(screen.getByLabelText('Message input')).toBeTruthy())
+    expect(createChatSlot).not.toHaveBeenCalled()
+    expect(chatSlotAgent).not.toHaveBeenCalled()
+  })
+})
+
 
 describe('App SDK chat launch intent', () => {
-  function launch(options: { message: string; slotKey?: string; autoSend?: boolean; agent?: string }) {
+  function launch(options: {
+    message: string; slotKey?: string; autoSend?: boolean; agent?: string; memoryMode?: string; sessionFolder?: boolean
+  }) {
     ;(window as Window & { __mc_chat_launch?: unknown }).__mc_chat_launch = { ...options, ts: Date.now() }
   }
 
@@ -249,6 +416,21 @@ describe('App SDK chat launch intent', () => {
       expect(sendChat).not.toHaveBeenCalled()
     }
     expect(createChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('sends a launch a pop-out forwarded as context, as it sends one staged here', async () => {
+    // The main window's half of a pop-out's forwarded `chatLaunch`: it re-stages the
+    // launch on this window, and the routed chat sends it like any launch.
+    applyNavIntentInMain(
+      { path: '/chat?sid=chat-other', chatLaunch: { message: PROMPT, slotKey: 'chat-other' } },
+      { navigate: () => {}, switchSlot: () => {}, mayLeave: () => true },
+    )
+    await renderAt('/chat?sid=chat-other', 'Target notes', 'chat-old')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(sendChat.mock.calls[0][0]).toBe(PROMPT)
+    expect(sendChat.mock.calls[0][1]).toBe('chat-other')
+    // `launchOrigin` is `api.sendChat`'s last argument.
+    expect(sendChat.mock.calls[0][9]).toBe('software')
   })
 
   it('seeds an existing slot without sending or creating a replacement', async () => {
@@ -303,6 +485,38 @@ describe('App SDK chat launch intent', () => {
     expect(createChatSlot).not.toHaveBeenCalled()
   })
 
+  it('keeps a launched message copyable when Stop cancels it before its POST', async () => {
+    let release: (v: number | undefined) => void = () => {}
+    const wait = vi.spyOn(revisionSeed, 'baseRevisionForPress').mockReturnValue(new Promise((resolve) => { release = resolve }))
+    launch({ message: PROMPT, slotKey: 'chat-old' })
+    await renderAt('/chat?sid=chat-old')
+    await waitFor(() => expect(wait).toHaveBeenCalled())
+    await act(async () => {
+      // The first thing requestStop does, while the send waits for the revision.
+      transport.abortPendingSends('chat-old')
+      release(undefined)
+      await Promise.resolve()
+    })
+    const notice = await screen.findByTestId('action-error')
+    expect(notice.textContent).toContain('Message not sent. Copy it to try again:')
+    expect(notice.textContent).toContain(PROMPT)
+    expect(sendChat).not.toHaveBeenCalled()
+  })
+
+  it('keeps the full resend guidance when a launched send times out, since a launch raises no strip', async () => {
+    sendChat.mockImplementation(async () => { throw new DOMException('aborted', 'AbortError') })
+    launch({ message: PROMPT, slotKey: 'chat-old' })
+    const store = await renderAt('/chat?sid=chat-old')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    const notice = await waitFor(() => {
+      const row = store.getState().chat.messages.find(m => m.role === 'notice' && m.meta?.deliveryNoticeFor)
+      expect(row).toBeDefined()
+      return row!
+    })
+    expect(notice.content).toBe('\u26A0\uFE0F ' + i18nT('pages.chatPage.delivery_unconfirmed_resend_manually'))
+    expect(screen.queryByTestId('delivery-exit-dismiss')).toBeNull()
+  })
+
   it('shows a restored-answer notice on the session page after its question is gone', async () => {
     const slot = 'chat-old'
     const store = await renderAt(`/chat?sid=${slot}`)
@@ -343,6 +557,9 @@ describe('App SDK chat launch intent', () => {
       await act(async () => { fireEvent.keyDown(composer(), { key: 'Enter' }) })
     }
     await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    // Only the launch's text, which no person typed, goes out as context
+    // (`launchOrigin` is `api.sendChat`'s last argument); the typed send carries none.
+    expect(sendChat.mock.calls[0][9]).toBe(isolated ? 'software' : undefined)
     await act(async () => { await Promise.resolve() })
     if (isolated) {
       expect(answerQuestion).not.toHaveBeenCalled()
@@ -537,6 +754,42 @@ describe('App SDK chat launch intent', () => {
     expect(sendChat).not.toHaveBeenCalled()
   })
 
+  // `api.createChatSlot`'s positional arguments the launch shapes.
+  const CREATE_AGENT = 1, CREATE_MEMORY_MODE = 4, CREATE_SKIP_SESSION_FOLDER = 9
+
+  it('creates a new draft session with the launch memory mode and no session folder', async () => {
+    launch({ message: PROMPT, agent: 'example-agent', memoryMode: 'persistent', sessionFolder: false })
+    const store = await renderAt('/chat?new=1')
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+    await waitFor(() => expect(composer().value).toBe(PROMPT))
+    expect(createChatSlot).toHaveBeenCalledTimes(1)
+    const call = createChatSlot.mock.calls[0]
+    expect(call[CREATE_AGENT]).toBe('example-agent')
+    expect(call[CREATE_MEMORY_MODE]).toBe('persistent')
+    expect(call[CREATE_SKIP_SESSION_FOLDER]).toBe(true)
+    // A session-shaping launch is a draft: the message waits for the user.
+    expect(sendChat).not.toHaveBeenCalled()
+    expect((window as Window & { __mc_chat_launch?: unknown }).__mc_chat_launch).toBeUndefined()
+  })
+
+  it('ignores an unknown memory mode and keeps the default', async () => {
+    launch({ message: PROMPT, autoSend: false, memoryMode: 'forever' })
+    const store = await renderAt('/chat?new=1')
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+    expect(createChatSlot).toHaveBeenCalledTimes(1)
+    expect(createChatSlot.mock.calls[0][CREATE_MEMORY_MODE]).not.toBe('forever')
+    expect(createChatSlot.mock.calls[0][CREATE_SKIP_SESSION_FOLDER]).toBe(false)
+  })
+
+  it('does not apply session-shaping options to a targeted launch', async () => {
+    launch({ message: PROMPT, slotKey: 'chat-other', memoryMode: 'incognito', sessionFolder: false })
+    const store = await renderAt('/chat?sid=chat-other', 'Target notes', 'chat-old')
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-other'))
+    // Still the targeted auto-send path: the existing session keeps its mode.
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(createChatSlot).not.toHaveBeenCalled()
+  })
+
   it.each([true, false])('activates another slot on a hot launch (autoSend=%s)', async (autoSend) => {
     const store = await renderAt('/chat?sid=chat-old')
     await waitFor(() => expect(store.getState().chat.slotLoading).toBe(false))
@@ -652,6 +905,102 @@ describe('App SDK chat launch intent', () => {
     expect((window as Window & { __mc_chat_launch?: unknown }).__mc_chat_launch).toBeUndefined()
   })
 
+  describe('into a session the list does not show yet', () => {
+    const FRESH = 'chat-fresh'
+    const listed = [
+      { key: 'chat-other', messages: 2, running: false, mode: '', pending_approval: false, waiting_for_input: false },
+      { key: 'chat-old', messages: 3, running: false, mode: '', pending_approval: false, waiting_for_input: false },
+    ]
+    const withFresh = [...listed, { key: FRESH, messages: 0, running: false, mode: '', pending_approval: false, waiting_for_input: false }]
+
+    it('waits for the create broadcast instead of losing the target to its first 404', async () => {
+      const store = await renderAt('/chat?sid=chat-old')
+      await waitFor(() => expect(store.getState().chat.slotLoading).toBe(false))
+      chatSlotDetail.mockClear()
+      // The fresh slot's detail is not served until the gateway has listed it.
+      chatSlotDetail.mockRejectedValueOnce(Object.assign(new Error('not found'), { status: 404 }))
+      launch({ message: PROMPT, slotKey: FRESH, autoSend: false })
+      await act(async () => { navigateInTest(`/chat?sid=${FRESH}`) })
+      expect(chatSlotDetail).not.toHaveBeenCalled()
+      expect(store.getState().chat.activeSlot).toBe('chat-old')
+      expect(new URLSearchParams(locationInTest.search).get('sid')).toBe(FRESH)
+      chatSlotDetail.mockReset()
+      chatSlotDetail.mockResolvedValue({ messages: [], running: false, has_more: false, total: 0 })
+      await act(async () => { store.dispatch(sseSlots(withFresh as never)) })
+      await waitFor(() => expect(store.getState().chat.activeSlot).toBe(FRESH))
+      expect(chatSlotDetail.mock.calls.map(call => call[0])).toEqual([FRESH])
+      await waitFor(() => expect(composer().value).toBe(PROMPT))
+      expect(new URLSearchParams(locationInTest.search).get('sid')).toBe(FRESH)
+      expect(screen.queryByTestId('sid-error')).toBeNull()
+      expect(sendChat).not.toHaveBeenCalled()
+    })
+
+    it('switches anyway once the wait runs out, and reports a target that never appears', async () => {
+      const store = await renderAt('/chat?sid=chat-old')
+      await waitFor(() => expect(store.getState().chat.slotLoading).toBe(false))
+      chatSlotDetail.mockClear()
+      chatSlotDetail.mockRejectedValueOnce(Object.assign(new Error('not found'), { status: 404 }))
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      try {
+        launch({ message: PROMPT, slotKey: FRESH, autoSend: false })
+        await act(async () => { navigateInTest(`/chat?sid=${FRESH}`) })
+        expect(chatSlotDetail).not.toHaveBeenCalled()
+        await act(async () => { vi.advanceTimersByTime(5_000) })
+      } finally {
+        vi.useRealTimers()
+      }
+      await waitFor(() => expect(screen.getByTestId('sid-error').textContent).toContain('Could not open the target session.'))
+      // The target is tried once; the unwind then reloads the outgoing chat.
+      expect(chatSlotDetail.mock.calls.map(call => call[0])).toEqual([FRESH, 'chat-old'])
+      expect(store.getState().chat.activeSlot).toBe('chat-old')
+      expect(sendChat).not.toHaveBeenCalled()
+    })
+
+    it('gives way to a session the user picks while it waits', async () => {
+      const store = await renderAt('/chat?sid=chat-old')
+      await waitFor(() => expect(store.getState().chat.slotLoading).toBe(false))
+      launch({ message: PROMPT, slotKey: FRESH })
+      await act(async () => { navigateInTest(`/chat?sid=${FRESH}`) })
+      await act(async () => { await store.dispatch(switchSlot('chat-other')) })
+      await waitFor(() => expect(new URLSearchParams(locationInTest.search).get('sid')).toBe('chat-other'))
+      chatSlotDetail.mockClear()
+      await act(async () => { store.dispatch(sseSlots(withFresh as never)) })
+      expect(store.getState().chat.activeSlot).toBe('chat-other')
+      expect(chatSlotDetail).not.toHaveBeenCalled()
+      expect(sendChat).not.toHaveBeenCalled()
+      expect((window as Window & { __mc_chat_launch?: unknown }).__mc_chat_launch).toBeUndefined()
+      // The app's message is not dropped silently: the user gets it back to copy.
+      await waitFor(() => expect(screen.getByTestId('action-error').textContent).toContain('Send cancelled because you switched sessions.'))
+      expect(screen.getByTestId('action-error').textContent).toContain(PROMPT)
+    })
+
+    it('resumes a wait that a disconnect outlasts, and leaves URL sync working', async () => {
+      const store = await renderAt('/chat?sid=chat-old')
+      await waitFor(() => expect(store.getState().chat.slotLoading).toBe(false))
+      chatSlotDetail.mockClear()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      try {
+        launch({ message: PROMPT, slotKey: FRESH, autoSend: false })
+        await act(async () => { navigateInTest(`/chat?sid=${FRESH}`) })
+        await act(async () => { store.dispatch(sseDisconnected()) })
+        // Past the 10s a staged launch stays claimable, before the socket is back.
+        await act(async () => { vi.advanceTimersByTime(11_000) })
+        expect(chatSlotDetail).not.toHaveBeenCalled()
+        // The socket comes back with a slots frame that lists the target.
+        await act(async () => {
+          store.dispatch(sseConnected())
+          store.dispatch(sseSlots(withFresh as never))
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+      await waitFor(() => expect(store.getState().chat.activeSlot).toBe(FRESH))
+      await waitFor(() => expect(composer().value).toBe(PROMPT))
+      await act(async () => { await store.dispatch(switchSlot('chat-other')) })
+      await waitFor(() => expect(new URLSearchParams(locationInTest.search).get('sid')).toBe('chat-other'))
+    })
+  })
+
   it('does not send an intent whose target was not activated', async () => {
     launch({ message: PROMPT, slotKey: 'some-other-slot' })
     const store = await renderAt('/chat?sid=chat-old')
@@ -666,5 +1015,450 @@ describe('App SDK chat launch intent', () => {
     await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
     expect(createChatSlot).toHaveBeenCalledTimes(1)
     expect(sendChat.mock.calls[0]).toContain(NEW_SLOT)
+  })
+
+  // A draft launch creates its session before the user types, so leaving it
+  // unsent must not leave an empty session in the sidebar or History.
+  // The leave check runs in a microtask the leaving commit queues, and the
+  // discard request goes out synchronously inside it, so an awaited act around
+  // the leave is what lets a "no discard" assertion read a settled answer.
+  describe('a draft launch left unsent', () => {
+    afterEach(() => { window.history.replaceState(null, '', '/') })
+
+    const isListed = (store: ReturnType<typeof makeStore>) => store.getState().dashboard.slots.some(s => s.key === NEW_SLOT)
+
+    async function openDraft(options: { memoryMode?: string; autoSend?: boolean }, middleware?: Middleware[]) {
+      launch({ message: PROMPT, ...options })
+      const store = await renderAt('/chat?new=1', undefined, undefined, middleware)
+      await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+      await waitFor(() => expect(composer().value).toBe(PROMPT))
+      return store
+    }
+
+    it.each([
+      ['a memory mode', { memoryMode: 'persistent' }],
+      ['autoSend: false', { autoSend: false }],
+    ])('discards the session when the user opens another one (%s)', async (_label, options) => {
+      const store = await openDraft(options)
+      await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+      await waitFor(() => expect(discardChatSlot).toHaveBeenCalledWith(NEW_SLOT))
+      expect(discardChatSlot).toHaveBeenCalledTimes(1)
+      expect(deleteChatSlot).not.toHaveBeenCalled()
+      expect(isListed(store)).toBe(false)
+      expect(sendChat).not.toHaveBeenCalled()
+    })
+
+    // The discarded session is the active one, and the user is on another page:
+    // no other session is opened in its place, read here or relayed as read.
+    it('discards the session when the user leaves the chat page, opening no other one', async () => {
+      const actions: string[] = []
+      const record: Middleware = () => next => action => {
+        actions.push((action as { type: string }).type)
+        return next(action)
+      }
+      const store = await openDraft({ memoryMode: 'persistent' }, [record])
+      await act(async () => {
+        store.dispatch(markSlotUnread('chat-other'))
+        store.dispatch(markSlotUnread('chat-old'))
+      })
+      // An earlier case's switch can leave a throttled relay pending.
+      _resetSlotReadRelayForTest()
+      const relayed = vi.fn()
+      bindSlotReadSender(relayed)
+      try {
+        actions.length = 0
+        chatSlotDetail.mockClear()
+        window.history.replaceState(null, '', '/apps/papyrus')
+        await act(async () => { cleanup() })
+        await waitFor(() => expect(discardChatSlot).toHaveBeenCalledWith(NEW_SLOT))
+        await waitFor(() => expect(actions).toContain('chat/deleteSlot/fulfilled'))
+        flushSlotRead()
+        expect(deleteChatSlot).not.toHaveBeenCalled()
+        expect(isListed(store)).toBe(false)
+        expect(store.getState().chat.activeSlot).toBeNull()
+        expect(actions.filter(type => type.startsWith('chat/switchSlot') || type === 'dashboard/markSlotRead')).toEqual([])
+        expect(chatSlotDetail).not.toHaveBeenCalled()
+        expect(store.getState().dashboard.unreadSlots).toEqual(expect.arrayContaining(['chat-other', 'chat-old']))
+        expect(relayed).not.toHaveBeenCalled()
+      } finally {
+        bindSlotReadSender(() => {})
+        _resetSlotReadRelayForTest()
+      }
+    })
+
+    it('keeps the session when a fresh chat page is still showing it', async () => {
+      const store = await openDraft({ memoryMode: 'persistent' })
+      window.history.replaceState(null, '', '/chat')
+      await act(async () => { cleanup() })
+      expect(discardChatSlot).not.toHaveBeenCalled()
+      expect(isListed(store)).toBe(true)
+    })
+
+    it('keeps the session once the user has sent in it', async () => {
+      const store = await openDraft({ memoryMode: 'persistent' })
+      await act(async () => { fireEvent.keyDown(composer(), { key: 'Enter', code: 'Enter' }) })
+      await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+      await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+      expect(discardChatSlot).not.toHaveBeenCalled()
+      expect(isListed(store)).toBe(true)
+    })
+
+    it('keeps the session when the user wrote in its composer', async () => {
+      const store = await openDraft({ memoryMode: 'persistent' })
+      await act(async () => { fireEvent.change(composer(), { target: { value: `${PROMPT}\n\nAnd cite the issue` } }) })
+      await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+      expect(discardChatSlot).not.toHaveBeenCalled()
+      expect(isListed(store)).toBe(true)
+    })
+
+    // The composer holds an edit storage refused, so the stored draft still
+    // reads as the launch's message alone.
+    it('keeps the session when the composer could not save the user\'s edit', async () => {
+      const store = await openDraft({ memoryMode: 'persistent' })
+      const setItem = Storage.prototype.setItem
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key === DRAFTS_KEY) throw new DOMException('denied', 'SecurityError')
+        return setItem.call(this, key, value)
+      })
+      await act(async () => { fireEvent.change(composer(), { target: { value: `${PROMPT}\n\nAnd cite the issue` } }) })
+      await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+      expect(discardChatSlot).not.toHaveBeenCalled()
+      expect(isListed(store)).toBe(true)
+    })
+
+    it('keeps the session when the user cleared its composer', async () => {
+      const store = await openDraft({ memoryMode: 'persistent' })
+      await act(async () => { fireEvent.change(composer(), { target: { value: '' } }) })
+      await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+      expect(discardChatSlot).not.toHaveBeenCalled()
+      expect(isListed(store)).toBe(true)
+    })
+
+    it.each([
+      ['renamed', { title: 'Release note notes' }],
+      ['pinned', { pinned: true }],
+      ['filed into a folder', { folder_id: 'folder-1' }],
+      ['recoloured', { color_index: 3 }],
+      ['moved to another model', { model: 'other-model' }],
+      ['set to mute the sessions it opens', { mutes_opened: true }],
+      ['moved in the manual order', { manual_rank: 2 }],
+      // A field no list in the hook names counts as the user's too.
+      ['changed in a field the leave check does not name', { some_future_setting: 'on' }],
+    ])('keeps the session the user %s', async (_label, change) => {
+      const store = await openDraft({ memoryMode: 'persistent' })
+      await act(async () => { store.dispatch(updateSlot({ key: NEW_SLOT, ...change })) })
+      await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+      expect(discardChatSlot).not.toHaveBeenCalled()
+      expect(isListed(store)).toBe(true)
+    })
+
+    // Any act of the user's inside the chat pane keeps the session, whatever it
+    // changed: a key press or a click that leaves no draft or setting behind.
+    it.each([
+      ['pressed a key in', (el: HTMLElement) => fireEvent.keyDown(el, { key: 'ArrowLeft', code: 'ArrowLeft' })],
+      ['clicked in', (el: HTMLElement) => fireEvent.pointerDown(el)],
+    ])('keeps the session once the user %s its chat pane', async (_label, act_) => {
+      const store = await openDraft({ memoryMode: 'persistent' })
+      await act(async () => { act_(composer()) })
+      await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+      expect(discardChatSlot).not.toHaveBeenCalled()
+      expect(isListed(store)).toBe(true)
+    })
+
+    // Leaving through the sidebar is a click outside the pane, which is no act on
+    // the session.
+    it('still discards the session after a click outside its chat pane', async () => {
+      const store = await openDraft({ memoryMode: 'persistent' })
+      await act(async () => { fireEvent.pointerDown(document.body) })
+      await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+      await waitFor(() => expect(discardChatSlot).toHaveBeenCalledWith(NEW_SLOT))
+      expect(isListed(store)).toBe(false)
+    })
+
+    // A model pick reaches the session's row only once its request succeeds; a
+    // shortcut can make one with no event in the pane.
+    it('keeps the session while a model pick for it is still on the wire', async () => {
+      const store = await openDraft({ memoryMode: 'persistent' })
+      let answer: (model: string) => void = () => {}
+      const pick = performSlotSwitch('model', NEW_SLOT, 'other-model', () => new Promise<string>((res) => { answer = res }), () => {})
+      try {
+        await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+        expect(discardChatSlot).not.toHaveBeenCalled()
+        expect(isListed(store)).toBe(true)
+      } finally {
+        answer('other-model')
+        await pick
+      }
+    })
+
+    // A split pane keeps its composer apart from the stored drafts, so what the
+    // user typed there is not what the leave check reads.
+    it('keeps the session once split view has shown it', async () => {
+      vi.mocked(api.dashboardConfig).mockResolvedValue({ session_grid: true })
+      try {
+        const store = await openDraft({ memoryMode: 'persistent' })
+        await waitFor(() => expect(screen.getByLabelText(i18nT('pages.chatPage.enter_split_view'))).toBeTruthy())
+        await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+        await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+        expect(discardChatSlot).not.toHaveBeenCalled()
+        expect(isListed(store)).toBe(true)
+      } finally {
+        vi.mocked(api.dashboardConfig).mockResolvedValue({})
+      }
+    })
+
+    // The session list's own row for the session carries fields the create's
+    // answer does not, and the server fills in what it resolves on its own.
+    it('still discards the session when only the server\'s own fields changed', async () => {
+      const store = await openDraft({ memoryMode: 'persistent' })
+      const listed = store.getState().dashboard.slots
+      await act(async () => {
+        store.dispatch(sseSlots(listed.map(s => s.key !== NEW_SLOT ? s : {
+          ...s, served_model: 'served-1', effective_agent: '', model_withheld: false, row_identity: NEW_SLOT,
+          incarnation: 'inc-1', subagents_running: false, subagents_queued: 0, parent: null,
+          last_activity_ts: '2026-11-09T10:00:00Z', pin_rev: 4, manual_rev: 7, stop_state: 'idle' as const,
+        })))
+      })
+      await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+      await waitFor(() => expect(discardChatSlot).toHaveBeenCalledWith(NEW_SLOT))
+      expect(isListed(store)).toBe(false)
+    })
+
+    // A pop-out window keeps its own staged files and session references, which
+    // this window's stored drafts do not hold.
+    it('keeps the session once it has been popped out', async () => {
+      const popout = { focus: () => {}, close: () => {}, closed: false } as unknown as Window
+      vi.spyOn(window, 'open').mockReturnValue(popout)
+      try {
+        const store = await openDraft({ memoryMode: 'persistent' })
+        await act(async () => { openPopout(NEW_SLOT) })
+        await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+        expect(discardChatSlot).not.toHaveBeenCalled()
+        expect(isListed(store)).toBe(true)
+      } finally {
+        resetChatPopouts()
+      }
+    })
+
+    it('leaves a plain new window alone', async () => {
+      const store = await renderAt('/chat?new=1')
+      await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+      await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+      expect(discardChatSlot).not.toHaveBeenCalled()
+      expect(isListed(store)).toBe(true)
+    })
+  })
+})
+
+
+describe('Signed channel link', () => {
+  /** Hand the boot-time token capture a signed chat link, the shape the channel redirect issues.
+   *  `accepted` is the gateway's answer for that exact token (`/api/auth/me`
+   *  token_accepted): false for a forged or expired one, or a promise the test settles. */
+  function openLink(payload: Record<string, unknown>, accepted: boolean | 'unreachable' | Promise<boolean> = true) {
+    const token = `${btoa(JSON.stringify(payload)).replace(/\+/g, '-').replace(/\//g, '_')}.sig`
+    captureUrlToken({
+      location: { href: `http://localhost/chat?token=${token}` },
+      history: { state: null, replaceState: () => {} },
+    } as unknown as Pick<Window, 'location' | 'history'>, async t => {
+      expect(t).toBe(token)
+      if (accepted === 'unreachable') throw new TypeError('Failed to fetch')
+      return await accepted
+    })
+  }
+
+  beforeEach(() => {
+    slackLink.mockReset()
+    slackLink.mockResolvedValue({ ok: true })
+  })
+
+  it('reconnects a context-only link without sending or overwriting the target draft', async () => {
+    const draft = 'Keep my unsent notes'
+    saveDrafts({ 'chat-old': draft })
+    openLink({ session_key: 'dashboard:chat-old' })
+    const store = await renderAt('/chat', undefined, 'chat-other')
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-old'))
+    await waitFor(() => expect(store.getState().chat.slotLoading).toBe(false))
+    await waitFor(() => expect(composer().value).toBe(draft))
+    expect(chatSlotDetail).toHaveBeenCalledWith('chat-old', 100)
+    expect(createChatSlot).not.toHaveBeenCalled()
+    expect(slackLink).not.toHaveBeenCalled()
+    expect(sendChat).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it.each([undefined, '1700.6'])('creates and links a context-only fresh thread without sending (msg_ts=%s)', async (msgTs) => {
+    openLink({ channel: 'C123', thread_ts: '1700.5', ...(msgTs ? { msg_ts: msgTs } : {}) })
+    const store = await renderAt('/chat', undefined, 'chat-old')
+
+    await waitFor(() => expect(slackLink).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+    await waitFor(() => expect(store.getState().chat.slotLoading).toBe(false))
+    expect(createChatSlot).toHaveBeenCalledTimes(1)
+    expect(slackLink.mock.calls[0]).toEqual([NEW_SLOT, 'C123', '1700.5', ...(msgTs ? [msgTs] : [])])
+    expect(composer().value).toBe('')
+    expect(sendChat).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it.each([false, 'unreachable'] as const)('acts on no claim of a token the gateway did not accept (%s)', async (accepted) => {
+    // Every claim a link can carry: a prompt, a Slack thread and a session.
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5', session_key: 'dashboard:chat-other' }, accepted)
+    const store = await renderAt('/chat?sid=chat-old')
+
+    // Normal URL selection finishing proves that the token guard was released.
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-old'))
+    await waitFor(() => expect(store.getState().chat.slotLoading).toBe(false))
+    expect(chatSlotDetail).not.toHaveBeenCalledWith('chat-other', expect.anything())
+    expect(createChatSlot).not.toHaveBeenCalled()
+    expect(slackLink).not.toHaveBeenCalled()
+    expect(sendChat).not.toHaveBeenCalled()
+    expect(composer().value).toBe('')
+    expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it('opens a chat as usual when the gateway refuses the link after the page has loaded', async () => {
+    let answer: (ok: boolean) => void = () => {}
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5' }, new Promise<boolean>(r => { answer = r }))
+    const store = await renderAt('/chat')
+    // Slots are listed and connected, but the page picks nothing while the link is pending.
+    expect(store.getState().chat.activeSlot).toBeNull()
+
+    await act(async () => { answer(false) })
+    await waitFor(() => expect(store.getState().chat.activeSlot).not.toBeNull())
+    expect(createChatSlot).not.toHaveBeenCalled()
+    expect(slackLink).not.toHaveBeenCalled()
+    expect(sendChat).not.toHaveBeenCalled()
+  })
+
+  it.each([{}, { channel: 'C123' }, { thread_ts: '1700.5' }])('ignores a token without a prompt or usable Slack context (%j)', async (claims) => {
+    openLink({ sub: 'U1', ...claims })
+    const store = await renderAt('/chat?sid=chat-old')
+
+    // Normal URL selection finishing proves that the token guard was released.
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-old'))
+    await waitFor(() => expect(store.getState().chat.slotLoading).toBe(false))
+    expect(createChatSlot).not.toHaveBeenCalled()
+    expect(slackLink).not.toHaveBeenCalled()
+    expect(sendChat).not.toHaveBeenCalled()
+    expect(composer().value).toBe('')
+    expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it('sends the link prompt tagged as already in the channel thread, and nothing after it', async () => {
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5' })
+    await renderAt('/chat')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(slackLink).toHaveBeenCalledWith(NEW_SLOT, 'C123', '1700.5')
+    const [message, slot, , , meta] = sendChat.mock.calls[0]
+    expect(message).toBe(PROMPT)
+    expect(slot).toBe(NEW_SLOT)
+    // The gateway's mirror reads this to skip quoting the person's own message back.
+    expect(meta).toMatchObject({ origin: 'channel_challenge' })
+
+    // The next message is typed in the dashboard, so the thread gets its quote.
+    await act(async () => { fireEvent.change(composer(), { target: { value: PROMPT } }) })
+    await act(async () => { fireEvent.keyDown(composer(), { key: 'Enter', code: 'Enter' }) })
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(2))
+    expect(sendChat.mock.calls[1][4]).not.toHaveProperty('origin')
+  })
+
+  it('empties the composer and drops the seed once the link prompt is sent', async () => {
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5' })
+    await renderAt('/chat')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    // The prompt is in the transcript now; a copy left in the box would be sent twice on Enter.
+    await waitFor(() => expect(composer().value).toBe(''))
+    expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it('leaves the link prompt in the composer exactly once when its send is refused', async () => {
+    sendChat.mockResolvedValueOnce({ ok: false, status: 403, json: async () => ({ ok: false, error: 'refused' }) })
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5' })
+    await renderAt('/chat')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(composer().value).toBe(PROMPT))
+  })
+
+  it('leaves the link prompt in the composer exactly once when its send never reaches the server', async () => {
+    sendChat.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5' })
+    await renderAt('/chat')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(composer().value).toBe(PROMPT))
+  })
+
+  it('empties the composer when the link prompt is queued behind a running turn', async () => {
+    sendChat.mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, queued: true, queue_id: 'q-1' }) })
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5' })
+    await renderAt('/chat')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(composer().value).toBe(''))
+    expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it('empties the composer when tying the chat to the thread answers late', async () => {
+    // The real Slack call takes a network round trip; the fill, the send and the
+    // clear all run after it resolves, in that order.
+    let release: (v: unknown) => void = () => {}
+    slackLink.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5' })
+    await renderAt('/chat')
+    await waitFor(() => expect(slackLink).toHaveBeenCalledTimes(1))
+    expect(sendChat).not.toHaveBeenCalled()
+    await act(async () => { release({ ok: true }) })
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(composer().value).toBe(''))
+    expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it('empties the composer when the link reopens the chat already on screen', async () => {
+    // A reply in an already-tied thread carries that chat's session key. The
+    // composer is already on it, so the prompt is written straight into the box.
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5', session_key: 'dashboard:chat-old' })
+    await renderAt('/chat', undefined, 'chat-old')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(sendChat.mock.calls[0][1]).toBe('chat-old')
+    expect(createChatSlot).not.toHaveBeenCalled()
+    await waitFor(() => expect(composer().value).toBe(''))
+    expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it('empties the composer when the link reopens a chat that was not on screen', async () => {
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5', session_key: 'dashboard:chat-old' })
+    const store = await renderAt('/chat', undefined, 'chat-other')
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-old'))
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(sendChat.mock.calls[0][1]).toBe('chat-old')
+    await waitFor(() => expect(composer().value).toBe(''))
+    expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it('does not bring the sent prompt back after switching away and back', async () => {
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5' })
+    const store = await renderAt('/chat')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(composer().value).toBe(''))
+    await act(async () => { await store.dispatch(switchSlot('chat-other')) })
+    // A marker in the other chat's box, so the return is seen in the DOM, not only in the store.
+    await act(async () => { fireEvent.change(composer(), { target: { value: 'other chat words' } }) })
+    await act(async () => { await store.dispatch(switchSlot(NEW_SLOT)) })
+    await waitFor(() => expect(composer().value).not.toBe('other chat words'))
+    expect(composer().value).toBe('')
+    expect(sendChat).toHaveBeenCalledTimes(1)
+  })
+
+  it('still unstages the files a reopened chat sends with the link prompt', async () => {
+    // A reply in an already-tied thread reopens that chat with its staged chips.
+    // The link's send carries them, so they must not stay staged for the next turn.
+    const files = ['/sample/unsent.txt']
+    saveFileDrafts({ 'chat-old': files })
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5', session_key: 'dashboard:chat-old' })
+    await renderAt('/chat', undefined, 'chat-old')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(sendChat.mock.calls[0][4]).toMatchObject({ files, origin: 'channel_challenge' })
+    await waitFor(() => expect(loadFileDrafts()['chat-old'] ?? []).not.toContain(files[0]))
+    await waitFor(() => expect(composer().value).toBe(''))
   })
 })

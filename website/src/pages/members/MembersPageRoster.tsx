@@ -6,7 +6,9 @@
  * `useMembersPageRosterView` is the state behind it: live presence from the
  * slot frames, the open crewmate's projected record and DM identity, the
  * persisted filters and sort with the question they ask (`rosterFilterQuery`)
- * and the population it lists, starring, and the held display order. The rows
+ * and the population it lists, starring, and the display order: starred rows
+ * first in the dock's order, then the held order (rosterStarOrder.tsx owns the
+ * starred rows' order and their moves). The rows
  * the filters leave (`sortedMembers`) and the filter menu's tallies need the
  * live readings, so `useMembersPageRosterSignals` (useMembersPageRoster.ts)
  * computes them.
@@ -21,7 +23,8 @@
  * change even when every test of the moved code still passes.
  */
 import { Fragment, useCallback, useMemo, useRef, useState } from 'react'
-import { Check, Circle, Goal, MessageCircleQuestionMark, Plus, Star, X, Zap } from 'lucide-react'
+import { SortableContext } from '@dnd-kit/sortable'
+import { Check, Circle, FileUp, MessageCircleQuestionMark, Plus, Radar, Star, X, Zap } from 'lucide-react'
 import { Btn } from '../../components/ui'
 import { CrewMemberMark } from '../../components/CrewMemberMark'
 import { useTranslation } from 'react-i18next'
@@ -29,26 +32,33 @@ import { api, type MemberRosterRow } from '../../api/client'
 import { crewDisplayName } from '../../components/AgentSelector'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
-import { fmtList } from '../../i18n/format'
+import { fmtList, fmtNumber } from '../../i18n/format'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { usePersistedString } from '../../hooks/usePersistedString'
-import { findReport, type ErrorReport } from '../../utils/errorReport'
+import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
+import { findReport, reportForError, type ErrorReport } from '../../utils/errorReport'
 import ErrorNotice from '../../components/ErrorNotice'
 import { SearchFilterBar, FilterMenuButton, FilterChip, FILTER_CHIP_ROW_CLS, FilterMenuLabel, FilterMenuContent } from '../../components/SearchFilterBar'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
 import { hasNoCrewmates, listedByDefault, parseSort, parseSourceFilter, parseStatusFilters, rosterPopulation, sortRoster, SORT_OPTIONS, SOURCE_FILTERS, STATUS_FILTERS, type MemberSort, type MemberSourceFilter, type MemberStatusFilter, type RosterQuery } from './rosterFilter'
+import { StarredReorder, StarredRowsLabel, starredFirst, useRosterStarOrder } from './rosterStarOrder'
+import { useStableCallbackProps } from '../chat/useStableCallbackProps'
 import ResizeHandle from '../../components/ResizeHandle'
 import { LIST_SHELL_CLS, LIST_HEADER_CLS, LIST_TITLE_CLS, LIST_BODY_CLS, ROW_STATUS_CLS } from '../../components/listShell'
 import { ListDock } from '../../components/ListDock'
-import { tabStatus } from '../../lib/sessionTabs'
+import { busySlotKeys, liveMateThreads, mateNeedsYouByKey } from '../../lib/crewMode'
 import TeamGroupHeader from './TeamGroupHeader'
+import CrewmateImportDialog from './CrewmateImportDialog'
 import { useMemberProjection } from '../../state/useMemberProjection'
 import type { RosterView } from '../../state/memberProjectionTypes'
 import type { CrewmateIdentity } from '../chat/CrewmateMessage'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { type ChatSlot } from '../../types'
+import { useAppSelector } from '../../store'
 import { type MembersPageProfileFlight } from './MembersPageProfile'
 import { CrewmateEmptyHero, MemberRow } from './MembersPageRosterRows'
+import OtherCrewsBots from './OtherCrewsBots'
+import CrewBotsPauseMenu from './CrewBotsPauseMenu'
 import { ROSTER_MAX, ROSTER_MIN, type GoneNotice, type PostCreateFailure, type TFn } from './membersPageModel'
 import { type MembersPageDrawers } from './useMembersPageDrawers'
 import { type MembersPageLayout } from './useMembersPageLayout'
@@ -101,7 +111,9 @@ const STATUS_ICON: Record<MemberStatusFilter, (active: boolean) => React.ReactNo
   // unread state whose roster dot reads `var(--ok)` (`MemberRow`, in MembersPageRosterRows.tsx),
   // and for the sidebar chip that was rebound in #10488 (#10479).
   unread: (active) => <Circle size={12} className={active ? 'text-[var(--ok)]' : 'text-muted'} {...(active ? { strokeWidth: 0, fill: 'var(--ok)' } : {})} />,
-  patrolling: (active) => <Goal size={12} className={active ? 'text-accent' : 'text-muted'} />,
+  // Radar, not Goal: the Goal glyph is the roster row's "has a goal" mark
+  // (CrewmateRowBody), and this row filters on watch, a different state.
+  patrolling: (active) => <Radar size={12} className={active ? 'text-accent' : 'text-muted'} />,
 }
 /** The A–Z row reuses the sidebar menu's label. The activity row does NOT
  *  reuse the sidebar's "Newest": on a list of people that reads as "newest
@@ -129,31 +141,26 @@ export function useMembersPageRosterView({
 }: MembersPageRosterViewOptions) {
   const { projectionSlug, members } = rosterRead
   const { teamsQ } = teamsRead
-  const liveRunning = useMemo(() => {
-    const byKey: Record<string, boolean> = {}
-    for (const s of liveSlots) {
-      if (s.mode === 'member') byKey[s.key] = !!(s.running || s.subagents_running)
-    }
-    return byKey
-  }, [liveSlots])
+  // A child queued behind the spawn caps has not started, so `subagents_running`
+  // misses it, yet the gateway still refuses a new turn on that session: the
+  // queued depth counts as busy here as it does in the Command Bar. A session the
+  // mate dispatched counts too, keyed by its `mate_root` whether or not the mate
+  // thread's tab is live.
+  const subagentQueued = useAppSelector((s) => s.chat.subagentQueued)
+  const busyKeys = useMemo(() => busySlotKeys(liveSlots, subagentQueued), [liveSlots, subagentQueued])
+  const liveThreads = useMemo(() => liveMateThreads(liveSlots), [liveSlots])
   const isRunning = useCallback(
     (m: MemberRosterRow) => {
       const key = slotKeyOf(m)
-      return key && key in liveRunning ? liveRunning[key] : m.running
+      if (!key) return m.running
+      if (busyKeys.has(key)) return true
+      return liveThreads.has(key) ? false : m.running
     },
-    [slotKeyOf, liveRunning],
+    [slotKeyOf, busyKeys, liveThreads],
   )
   // A member turn parked on the user — an approval or a question — read off
-  // the same slot frames; `tabStatus` is the shared ranking of those two.
-  const liveNeedsYou = useMemo(() => {
-    const byKey: Record<string, boolean> = {}
-    for (const sl of liveSlots) {
-      if (sl.mode !== 'member') continue
-      const st = tabStatus(sl, [], sl.key)
-      byKey[sl.key] = st === 'permission' || st === 'question'
-    }
-    return byKey
-  }, [liveSlots])
+  // the same slot frames, through the map the dock's mate rows read too.
+  const liveNeedsYou = useMemo(() => mateNeedsYouByKey(liveSlots), [liveSlots])
   // The active member's projected roster view over its server row: the drawer
   // Configuration and header read config fields (kiro_agent/model/workspace/
   // memory_store) and last_active_ts from the projection when present, the row
@@ -184,9 +191,14 @@ export function useMembersPageRosterView({
   const crewmateName = activeView?.name
   const crewmateAvatar = activeView?.avatar
   const crewmateLabel = activeView ? crewDisplayName(activeView) : undefined
+  // The starters ride in the identity too, keyed by their text (a refetched roster
+  // hands a new array each time) so the pane's renderer memo only rebuilds on a real
+  // change. A starter is one line, so a line break is a safe separator.
+  const startersKey = (activeView?.starters ?? []).join('\n')
+  const crewmateStarters = useMemo(() => (startersKey ? startersKey.split('\n') : undefined), [startersKey])
   const crewmateIdentity = useMemo<CrewmateIdentity | undefined>(
-    () => (crewmateName ? { name: crewmateName, avatar: crewmateAvatar, label: crewmateLabel } : undefined),
-    [crewmateName, crewmateAvatar, crewmateLabel],
+    () => (crewmateName ? { name: crewmateName, avatar: crewmateAvatar, label: crewmateLabel, starters: crewmateStarters } : undefined),
+    [crewmateName, crewmateAvatar, crewmateLabel, crewmateStarters],
   )
   // Most-recently-active first (like any IM member list); never-talked
   // members fall to the bottom alphabetically. Sorted from the cached roster,
@@ -254,10 +266,21 @@ export function useMembersPageRosterView({
   // The optimistic flip and its revert are per-ROW functional patches on the
   // roster cache, not a whole-roster snapshot restore: two members starred in
   // quick succession must not have the second's failure undo the first.
+  // An unstar also zeroes `star_order`, as the server does, so the dock order
+  // and its drag writes never read a slot the server has already cleared.
+  // `starOrder` restores the row's slot when a failed unstar is reverted.
   const patchStar = useCallback(
-    (name: string, starred: boolean) =>
+    (name: string, starred: boolean, starOrder?: number) =>
       queryClient.setQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY, (rows) =>
-        rows?.map((r) => (r.name === name ? { ...r, starred } : r)),
+        rows?.map((r) =>
+          r.name !== name
+            ? r
+            : !starred
+              ? { ...r, starred, star_order: 0 }
+              : starOrder === undefined
+                ? { ...r, starred }
+                : { ...r, starred, star_order: starOrder },
+        ),
       ),
     [queryClient],
   )
@@ -287,7 +310,7 @@ export function useMembersPageRosterView({
       // Same reason as onSuccess: a refetch that started after onMutate's
       // cancel must not land its snapshot on top of the final row.
       await queryClient.cancelQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
-      patchStar(m.name, !next)
+      patchStar(m.name, !next, m.star_order)
       // Localized copy, never the raw server text: the client throws the
       // response body (or `HTTP 500`), which is neither translated nor
       // meant for a user. The journaled report is recovered from that
@@ -359,6 +382,13 @@ export function useMembersPageRosterView({
   // Recency-ordered only. Under the by-name sort a recency advance says nothing
   // about where a row belongs, so the lift does not run and the name order
   // stands.
+  //
+  // Starred rows lead, ahead of the held order, in the left dock's `star_order`
+  // (`starredFirst`, rosterStarOrder.tsx), under either sort. That order is the
+  // person's own: only a star, an unstar or a move they make changes it, so it
+  // is not held. The held order covers every row and the starred ones are drawn
+  // out of it, so a star or an unstar re-sorts no other row, and an unstarred
+  // row goes back to its held place.
   const committedOrderRef = useRef<{
     sort: MemberSort
     names: string[]
@@ -384,7 +414,7 @@ export function useMembersPageRosterView({
       names = [activeName, ...names.filter((n) => n !== activeName)]
     }
     committedOrderRef.current = { sort, names, openName: activeName, openTs }
-    return names.map((n) => byName.get(n)).filter((m): m is MemberRosterRow => !!m)
+    return starredFirst(names.map((n) => byName.get(n)).filter((m): m is MemberRosterRow => !!m), members)
   }, [members, sort, activeName])
   // The rows wait for the team read: one team turns the flat list into
   // groups, so a list drawn before it answered reshuffled under team headers
@@ -439,31 +469,82 @@ interface MembersPageRosterColumnProps {
   openQuick: () => void
   postCreateError: PostCreateFailure | null
   createHeld: string | null
+  /** Import from file is the owner's (a relay teammate's view): its doors are hidden. */
+  importHeld: boolean
+  /** The owner check behind `importHeld` failed: said on the roster. */
+  ownerCheckFailed: boolean
   slotKeyOf: (m: MemberRosterRow) => string
+  /** The crewmate whose face is centre stage in the first Mate's entrance
+   *  (#23207), so its row holds the face unpainted until it lands; `''` for none. */
+  faceOnStageFor: string
 }
 
 /** The roster card. On a phone the facade portals it into the roster drawer (`placeRoster`). */
 export function MembersPageRosterColumn({
   rosterRead, teamsRead, layout, drawers, rosterView, rosterSignals, profileFlight, navigation, teamView,
   activeName, scrollActiveRowIntoView, gone, createOpen, openAdvanced, openQuick, postCreateError, createHeld,
-  slotKeyOf,
+  importHeld, ownerCheckFailed, slotKeyOf, faceOnStageFor,
 }: MembersPageRosterColumnProps) {
   const { t } = useTranslation()
+  const [importing, setImporting] = useState(false)
+  const importLayer = useMenuOpensDialog()
   const { rosterQuery, loaded, loadError, collidingSlugs, members } = rosterRead
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, collapsedTeams, toggleTeamCollapsed } = teamsRead
-  const { roster, rosterPinned, rosterFolded, rosterShown, rosterAsideRef, setRosterPin } = layout
+  const { roster, rosterPinned, rosterFolded, rosterShown, rosterAsideRef, setRosterPin, isMobile } = layout
+  // The starred rows' moves: a drag needs a pointer and room, so a phone
+  // keeps the order without the drag, as the dock's phone tiles do.
+  const starOrder = useRosterStarOrder(members)
   const { closeRosterDrawer, rosterDrawerAvailable } = drawers
   const {
-    isRunning, filter, setFilter, filterMenuOpen, setFilterMenuOpen, starredOnly, sourceFilter,
+    filter, setFilter, filterMenuOpen, setFilterMenuOpen, starredOnly, sourceFilter,
     toggleStarredOnly, pickSource, statusFilter, toggleStatus, setRawSort, sort, clearFilters, setStarError,
-    starError, starPending, toggleStar, rowsReady, shownMembers,
+    starError, starPending, toggleStar, rowsReady, shownMembers, orderedMembers,
   } = rosterView
   const {
-    isUnread, patrol, automationOf, isNeedsYou, sortedMembers, filterCounts, narrowed, filteredOut, allHidden,
+    patrol, automationOf, signalsOf, sortedMembers, filterCounts, narrowed, filteredOut, allHidden,
+    hiddenCount, hiddenNames,
   } = rosterSignals
   const { reduceMotion } = profileFlight
   const { openMember, pickFromRosterDrawer } = navigation
   const { openTeam, rosterGroups, grouped } = teamView
+  const countUnknown = !!loadError || postCreateError?.kind === 'roster' || !rowsReady
+  // The pause menu's Bots: the listed ones (`shownMembers`) in the order the list
+  // draws them (team groups, top to bottom), then any a filter keeps off the list,
+  // in the committed order.
+  const pauseMenuBots = useMemo(() => {
+    const listed = new Set(shownMembers.map((m) => m.name))
+    const drawn = rosterGroups.flatMap((g) => g.members).filter((m) => listed.has(m.name))
+    const drawnNames = new Set(drawn.map((m) => m.name))
+    return [...drawn, ...orderedMembers.filter((m) => listed.has(m.name) && !drawnNames.has(m.name))]
+  }, [shownMembers, rosterGroups, orderedMembers])
+  // Where each group's rows start among the drawn list entries, team headers
+  // and Starred labels included, for `MemberRow`'s `place`: a row whose place
+  // changes renders, so framer slides it. The Starred filter lists only
+  // starred rows, so it draws no label.
+  const groupStarts = useMemo(() => {
+    const starts = new Map<string, number>()
+    let next = 0
+    for (const g of rosterGroups) {
+      if (grouped) next += 1
+      const open = !(grouped && collapsedTeams.has(g.id))
+      if (open && !starredOnly && g.members.some((m) => m.starred)) next += 1
+      starts.set(g.id, next)
+      if (open) next += g.members.length
+    }
+    return starts
+  }, [rosterGroups, grouped, collapsedTeams, starredOnly])
+  // Each group's starred names, the same array while the names stay the same,
+  // and one move handler for every starred row: `SortableContext` hands its
+  // `items` to each row's `useSortable`, so a new array or handler on another
+  // Bot's frame would render every memoized `MemberRow` again.
+  const starredKey = JSON.stringify(rosterGroups.map((g) => [g.id, g.members.filter((m) => m.starred).map((m) => m.name)]))
+  const starredByGroup = useMemo(() => new Map(JSON.parse(starredKey) as [string, string[]][]), [starredKey])
+  const { moveStar } = useStableCallbackProps({
+    moveStar: (name: string, delta: -1 | 1) => {
+      const peers = [...starredByGroup.values()].find((names) => names.includes(name))
+      if (peers) starOrder.step(name, delta, peers)
+    },
+  })
   // What the aggregate chip says: each active filter's menu label with its
   // count (Starred (2), In progress (1), Mine (6)) — and the bare names for
   // the chip's accessible "Clear … filter" name.
@@ -564,12 +645,15 @@ export function MembersPageRosterColumn({
                     aria-label={t('pages.membersPage.add_menu')}
                     title={t('pages.membersPage.add_menu')}
                     data-testid="member-add"
+                    onPointerDown={importLayer.rememberOpener}
+                    onKeyDown={importLayer.rememberOpener}
+                    onClick={importLayer.rememberOpener}
                     {...uiLocation('members.add-menu')}
                   >
                     <Plus size={15} />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" data-testid="member-add-menu">
+                <DropdownMenuContent align="end" onCloseAutoFocus={importLayer.onCloseAutoFocus} data-testid="member-add-menu">
                   <DropdownMenuItem
                     onSelect={openQuick}
                     disabled={createHeld !== null}
@@ -589,9 +673,21 @@ export function MembersPageRosterColumn({
                       )}
                     </span>
                   </DropdownMenuItem>
+                  {/* Import from file, the same dialog the switcher opens, so the
+                      phone roster (where the switcher is hidden) reaches it too.
+                      Opened after the menu has closed: a dialog that mounts while
+                      the modal menu still holds the page's click lock puts that
+                      lock back when it closes, and the page takes no click. */}
+                  {createHeld === null && !importHeld && (
+                    <DropdownMenuItem onSelect={() => importLayer.openLayer(() => setImporting(true))} data-testid="member-add-import">
+                      <FileUp size={13} className="lucide-inline text-muted shrink-0" aria-hidden="true" />
+                      <span {...uiLocation('members.add-menu.import')}>{t('pages.membersPage.import_from_file')}</span>
+                    </DropdownMenuItem>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
               )}
+              {importing && <CrewmateImportDialog open onOpenChange={setImporting} onCloseAutoFocus={importLayer.onDialogCloseAutoFocus} />}
               {/* The pinned roster's own way out, beside a thread on desktop — a
                   second close for the pin the switcher's footer action also lifts.
                   Not in a team view: the column stands there on its own, so
@@ -616,7 +712,7 @@ export function MembersPageRosterColumn({
                 count reads as a dash until the retry refreshes the list — the SAME
                 dash a failed arrival read shows: one treatment of "count unknown",
                 not a dash in one case and a vanished line in the other. */}
-            <div className={`px-4 pb-2 ${ROW_STATUS_CLS} text-muted`} data-testid="member-count">
+            <div className={`px-4 pb-2 ${ROW_STATUS_CLS} text-muted flex items-center justify-between gap-2`} data-testid="member-count">
               {/* "N of M" while any filter (not the search) narrows the list, so
                   the header never contradicts a 1-row or empty view below it.
                   With no roster to count (the read failed, or the post-create
@@ -624,14 +720,19 @@ export function MembersPageRosterColumn({
                   load the member roster" would state as fact what is only
                   unknown. The rows waiting on the team read (`rowsReady`) read
                   the same way: "8 crewmates" above an empty list contradicts it. */}
-              {loadError || postCreateError?.kind === 'roster' || !rowsReady
-                ? '\u2014'
-                : narrowed
-                  ? t('pages.membersPage.member_count_filtered', {
-                      shown: sortedMembers.length,
-                      count: shownMembers.length,
-                    })
-                  : t('pages.membersPage.member_count', { count: shownMembers.length })}
+              <span className="shrink-0 whitespace-nowrap">
+                {countUnknown
+                  ? '\u2014'
+                  : narrowed
+                    ? t('pages.membersPage.member_count_filtered', {
+                        shown: fmtNumber(sortedMembers.length),
+                        count: shownMembers.length,
+                        n: fmtNumber(shownMembers.length),
+                      })
+                    : t('pages.membersPage.member_count', { count: shownMembers.length })}
+              </span>
+              {/* Pause or resume several listed Bots at once (the owner's; no trigger while the count is unknown). */}
+              <CrewBotsPauseMenu members={pauseMenuBots} hidden={countUnknown} />
             </div>
             {/* A failed registry read blanks EVERY roster badge at once. That is
                 not "no member has a patrol" — it is a page-level unknown, so it
@@ -652,6 +753,19 @@ export function MembersPageRosterColumn({
             {/* A failed team read renders the roster FLAT, which is not "no teams"
                 -- it is unknown, and said here on the roster the grouping lives
                 on. No draft on this page, so the hand-off is safe. */}
+            {/* The owner check behind Import from file failed, so the door is held:
+                said here, where it would have been, not dropped. No draft on this
+                page, so the hand-off is safe. */}
+            {ownerCheckFailed && (
+              <div className="px-4 pb-2">
+                <ErrorNotice
+                  message={t('pages.membersPage.owner_check_failed')}
+                  variant="inline"
+                  askAgent
+                  testId="member-roster-owner-check-error"
+                />
+              </div>
+            )}
             {teamsNoticeShown && (
               <div className="px-4 pb-2">
                 <ErrorNotice
@@ -673,7 +787,6 @@ export function MembersPageRosterColumn({
               // Menu rows keep the menu open (preventDefault) so several can be
               // toggled in one visit, as the sidebar's do.
             <SearchFilterBar
-              className="px-2"
               placeholder={t('pages.membersPage.search_members')}
               clearLabel={t('pages.chatSidebar.clear_search')}
               value={filter}
@@ -810,6 +923,21 @@ export function MembersPageRosterColumn({
                 />
               </div>
             )}
+            {/* A starred row's move that did not save. The order re-reads from
+                the server either way; the dock's own failure notice uses the
+                same words. No draft here, so the hand-off is safe. */}
+            {starOrder.error && (
+              <div className="px-2">
+                <ErrorNotice
+                  message={t('components.matesDock.reorder_failed')}
+                  report={reportForError(starOrder.error)}
+                  onDismiss={starOrder.reset}
+                  askAgent
+                  actionPlacement="below"
+                  testId="member-reorder-error"
+                />
+              </div>
+            )}
             {gone && gone.shown === '' && (
               /* The roster is the answer surface when there is no thread to stand
                  in the gone member's place: a gone `?member=` with nothing
@@ -823,6 +951,9 @@ export function MembersPageRosterColumn({
             )}
               </>
             )}>
+            {/* Outside the list: the drag surface draws its screen-reader text
+                and live region in place, and a list holds rows only. */}
+            <StarredReorder starOrder={starOrder}>
             <ul
               className={`${LIST_BODY_CLS} list-none m-0`}
               style={{ scrollbarWidth: 'none' }}
@@ -834,7 +965,7 @@ export function MembersPageRosterColumn({
                 // instead (see the DM thread section), so the two panes never
                 // show the same hero twice on a wide viewport.
                 <li className="md:hidden">
-                  <CrewmateEmptyHero onCreate={openQuick} onAdvanced={openAdvanced} held={createHeld} />
+                  <CrewmateEmptyHero onCreate={openQuick} onAdvanced={openAdvanced} held={createHeld} onImport={importHeld ? undefined : () => setImporting(true)} />
                 </li>
               )}
               {loadError && (
@@ -858,7 +989,12 @@ export function MembersPageRosterColumn({
                   />
                   {/* The plain retry first: a failed read is usually transient,
                       and "ask about it" alone reads as the only way out. */}
-                  <Btn onClick={() => void rosterQuery.refetch()} data-testid="member-roster-retry">
+                  <Btn
+                    onClick={() => { if (!rosterQuery.isFetching) void rosterQuery.refetch() }}
+                    aria-disabled={rosterQuery.isFetching || undefined}
+                    className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
+                    data-testid="member-roster-retry"
+                  >
                     {t('pages.membersPage.roster_load_retry')}
                   </Btn>
                 </li>
@@ -885,9 +1021,12 @@ export function MembersPageRosterColumn({
                   crewmates indented under it, the rows no team lists in a trailing
                   muted "No team" group. With no teams the list is flat, as it was
                   before teams -- one anonymous group and no header. A collapsed
-                  group hides its rows; the fold persists per team. */}
+                  group hides its rows; the fold persists per team. A group's
+                  starred rows lead it under a Starred label (none under the
+                  Starred filter) and move among themselves only. */}
               {rowsReady && rosterGroups.map((group) => {
                 const collapsed = grouped && collapsedTeams.has(group.id)
+                const starredNames = starredByGroup.get(group.id) ?? []
                 return (
                   <Fragment key={group.id}>
                     {grouped && (
@@ -904,12 +1043,13 @@ export function MembersPageRosterColumn({
                         onToggle={() => toggleTeamCollapsed(group.id)}
                       />
                     )}
-                    {!collapsed &&
-                      group.members.map((m) => (
+                    {!collapsed && !starredOnly && starredNames.length > 0 && <StarredRowsLabel indented={grouped} />}
+                    {!collapsed && (
+                      <SortableContext id={group.id} items={starredNames}>
+                      {group.members.map((m, i) => (
                         <MemberRow
                           key={m.name}
                           m={m}
-                          t={t}
                           activeName={activeName}
                           // In the drawer a pick closes it first, so the switch
                           // lands on the entry below the drawer's duplicate.
@@ -917,9 +1057,7 @@ export function MembersPageRosterColumn({
                           toggleStar={toggleStar}
                           starPending={starPending}
                           slotKeyOf={slotKeyOf}
-                          isRunning={isRunning}
-                          isUnread={isUnread}
-                          isNeedsYou={isNeedsYou}
+                          signalsOf={signalsOf}
                           automationOf={automationOf}
                           // No layout projection under the drawer's compositor-
                           // driven slide (registerDrawerTargets' precondition).
@@ -927,12 +1065,44 @@ export function MembersPageRosterColumn({
                           scrollActiveRowIntoView={scrollActiveRowIntoView}
                           slugCollides={collidingSlugs.has(m.slug)}
                           indented={grouped}
+                          faceOnStage={faceOnStageFor === m.name}
+                          place={(groupStarts.get(group.id) ?? 0) + i}
+                          reorderable={!isMobile && !!m.starred}
+                          onStarMove={m.starred ? moveStar : undefined}
                         />
                       ))}
+                      </SortableContext>
+                    )}
                   </Fragment>
                 )
               })}
+              {/* The crewmates the listing rule hides, counted at the list's end
+                  (#21852): the count above covers the listed rows only, so
+                  without this a crew of three read as "2 crewmates". */}
+              {rowsReady && hiddenCount > 0 && (
+                <li className="px-4 py-3 text-xs text-muted" data-testid="member-hidden-hint">
+                  {hiddenCount <= hiddenNames.length
+                    ? t('pages.membersPage.hidden_named_hint', {
+                        count: hiddenNames.length,
+                        names: fmtList(hiddenNames),
+                      })
+                    : t('pages.membersPage.hidden_more_hint', {
+                        // "N more bots" is the list's last item, so each language
+                        // places its one conjunction and its own separator.
+                        names: fmtList([
+                          ...hiddenNames,
+                          t('pages.membersPage.hidden_more_count', { count: hiddenCount - hiddenNames.length }),
+                        ]),
+                      })}
+                </li>
+              )}
+              {/* The bots on the user's other crews, in a section of their own
+                  below the local list; nothing when there is no other crew. It
+                  waits for the local rows, and a star, origin or status filter
+                  leaves it out: its rows carry none of those. */}
+              {rowsReady && loaded && !narrowed && <OtherCrewsBots search={filter} />}
             </ul>
+            </StarredReorder>
             </ListDock>
             {/* Window-splitter between roster and thread: the same component as the
                 Sessions sidebar's grip, sitting on the card's right border the same

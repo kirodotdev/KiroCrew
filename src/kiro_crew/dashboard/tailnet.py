@@ -38,8 +38,9 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 
-from kiro_crew import github_runner
-from kiro_crew.dashboard.urls import is_loopback
+from kiro_crew import edition, github_runner
+from kiro_crew.dashboard.tailnet_proxy_proof import loopback_client_is_daemon
+from kiro_crew.dashboard.urls import is_loopback, tailnet_https_origin
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.platform.governance_profiles import (
@@ -49,6 +50,7 @@ from kiro_crew.platform.governance_profiles import (
 )
 from kiro_crew.platform_compat import IS_POSIX
 from kiro_crew.sandbox import scrub_env
+from kiro_crew.shared_crew.preview import preview_enabled
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 if TYPE_CHECKING:
@@ -60,6 +62,11 @@ logger = logging.getLogger(__name__)
 #: waits through — it must be short, and it must be a real timeout rather than a
 #: hope, because `tailscale status` blocks while the daemon is starting up.
 _CLI_TIMEOUT_SECS = 3.0
+
+#: Forces the macOS Tailscale executable to run as the CLI rather than launch
+#: the app; see :func:`_cli_env`.
+_CLI_MODE_ENV_KEY = "TAILSCALE_BE_CLI"
+_CLI_MODE_ENV_VALUE = "1"
 
 #: Background recovery stays cheap even when an explicitly enabled daemon is
 #: unavailable for hours.  The first retry covers the common Windows service /
@@ -84,17 +91,20 @@ _ORIGIN_RUNTIME_STATE_KEY = "tailnet_origin_state"
 #: * ``/opt/homebrew/bin`` — macOS Homebrew on Apple silicon
 #: * the app bundle — the macOS app ships the binary inside and does not always
 #:   symlink it
-#: * ``C:\Program Files\Tailscale`` — the Windows installer
+#: * ``C:\Program Files\Tailscale`` — the Windows installer, the only one kept
+#:   there, since Windows resolves ``/usr/bin/tailscale`` against the current drive
 #:
 #: A non-standard install is not auto-derived. That is the deliberate trade: it
 #: keeps using explicit ``dashboard.url``, which is the path it uses today.
-_CLI_CANDIDATE_PATHS = (
+_CLI_CANDIDATE_PATHS: tuple[str, ...] = (
     "/usr/bin/tailscale",
     "/usr/local/bin/tailscale",
     "/opt/homebrew/bin/tailscale",
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     r"C:\Program Files\Tailscale\tailscale.exe",
 )
+if not IS_POSIX:
+    _CLI_CANDIDATE_PATHS = tuple(p for p in _CLI_CANDIDATE_PATHS if not p.startswith("/"))
 
 #: MagicDNS names are DNS labels joined by dots, all lowercase. Deliberately
 #: strict: no scheme, no port, no path, no userinfo, no whitespace, no trailing
@@ -218,6 +228,28 @@ def _posix_candidate_trusted(candidate: str) -> bool:
     return not (os.access(candidate, os.W_OK) or os.access(directory, os.W_OK))
 
 
+def _cli_env() -> dict[str, str]:
+    """The environment every ``tailscale`` spawn gets: scrubbed, and pinned to CLI mode.
+
+    Defence in depth behind the pinned binary: even a legitimate ``tailscale``
+    has no business reading the gateway's credentials out of the inherited
+    environment, so this starts from the repo's own scrubber rather than a
+    second, narrower allowlist that could drift away from the policy every other
+    spawn follows.
+
+    The CLI-mode pin is what keeps a status read a read. On macOS the CLI is the
+    Tailscale app executable itself, and it decides between running as the CLI
+    and launching the app from the caller's environment (``SHLVL``, ``TERM``,
+    ``TERM_PROGRAM``, ``PS1``). A gateway started by the desktop app has no
+    terminal, and the executable sees this environment whether it is spawned
+    directly or through the ``/usr/local/bin`` launcher, which execs it. Unpinned,
+    such a spawn starts the Tailscale app, and with it the network extension and
+    VPN the user had quit. Tailscale documents ``TAILSCALE_BE_CLI=1`` as the way
+    to force CLI mode.
+    """
+    return {**scrub_env(), _CLI_MODE_ENV_KEY: _CLI_MODE_ENV_VALUE}
+
+
 def _run_json(args: list[str]) -> Any | None:
     """Run the CLI and parse stdout as JSON. ``None`` on ANY failure.
 
@@ -244,19 +276,27 @@ def _run_json_detail(args: list[str]) -> tuple[Any | None, bool]:
     if not cli:
         logger.debug("tailscale CLI not found; skipping tailnet origin derivation")
         return None, False
+    return run_cli_json(cli, args)
+
+
+def run_cli_json(
+    cli: str, args: list[str], *, timeout: float | None = None, max_bytes: int | None = None
+) -> tuple[Any | None, bool]:
+    """Run the vetted *cli* with *args* and parse stdout. ``(parsed, transient)``.
+
+    The one place a ``tailscale`` process is spawned to answer a question, for
+    the serve path here and for :mod:`kiro_crew.dashboard.tailnet_localapi`'s
+    CLI fallback. *cli* must already be vetted by :func:`_trusted_candidate`.
+    An answer longer than *max_bytes* is treated as no answer.
+    """
     try:
         proc = subprocess.run(  # noqa: S603 - vetted absolute binary, fixed argv, no shell
             [cli, *args],
             capture_output=True,
             **UTF8_TEXT,
-            timeout=_CLI_TIMEOUT_SECS,
+            timeout=_CLI_TIMEOUT_SECS if timeout is None else timeout,
             check=False,
-            # Defence in depth behind the pinned binary above: even a legitimate
-            # `tailscale` has no business reading the gateway's credentials out of
-            # the inherited environment. Uses the repo's own scrubber rather than a
-            # second, narrower allowlist, so this spawn cannot drift away from the
-            # policy every other spawn follows — and so it stays cross-OS safe.
-            env=scrub_env(),
+            env=_cli_env(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("tailscale %s failed to run: %s", " ".join(args), exc)
@@ -271,8 +311,12 @@ def _run_json_detail(args: list[str]) -> tuple[Any | None, bool]:
             redact_log_via_context((proc.stderr or "").strip())[-200:],
         )
         return None, False
+    out = proc.stdout or ""
+    if max_bytes is not None and len(out) > max_bytes:
+        logger.debug("tailscale %s answer exceeded %d bytes", " ".join(args), max_bytes)
+        return None, False
     try:
-        return json.loads(proc.stdout or ""), False
+        return json.loads(out), False
     except ValueError as exc:
         logger.debug("tailscale %s produced non-JSON output: %s", " ".join(args), exc)
         return None, False
@@ -332,6 +376,15 @@ def self_dns_name() -> str | None:
     against the tailnet's own suffix.
     """
     status = _run_json(["status", "--json"])
+    return dns_name_from_status(status)
+
+
+def dns_name_from_status(status: object) -> str | None:
+    """``Self.DNSName`` from a daemon ``status`` answer, validated, or ``None``.
+
+    The one parser of this machine's name, shared by the serve path and the
+    direct tailnet listener so both always agree on it.
+    """
     if not isinstance(status, dict):
         return None
     self_node = status.get("Self")
@@ -352,14 +405,13 @@ def self_dns_name() -> str | None:
     return name
 
 
-def tailnet_origin() -> str | None:
-    """The HTTPS origin to trust for this machine's tailnet name, or ``None``.
+def tailnet_origin(https_port: int = 443) -> str | None:
+    """The HTTPS origin for this machine's tailnet name served on *https_port*, or ``None``.
 
-    No port: ``tailscale serve`` fronts the dashboard on 443, so the browser's
-    ``Origin`` carries no port component.
+    Carries the port only when it is not 443 (:func:`urls.tailnet_https_origin`).
     """
     name = self_dns_name()
-    return f"https://{name}" if name else None
+    return tailnet_https_origin(name, https_port) if name else None
 
 
 #: ``BackendState`` values that mean the daemon is running but this machine is
@@ -367,7 +419,7 @@ def tailnet_origin() -> str | None:
 #: not-signed-in half is listed because that is the one an operator fixes by
 #: signing in, and treating an unknown future value as "signed in" would send
 #: them to the wrong remedy.
-_BACKEND_STATES_NEEDING_LOGIN = frozenset({"NeedsLogin", "NoState", "NeedsMachineAuth"})
+_BACKEND_STATES_NEEDING_LOGIN = frozenset({"NeedsLogin", "NoState"})
 
 
 @dataclass(frozen=True)
@@ -387,6 +439,9 @@ class DaemonProbe:
     * ``stopped=True`` — the daemon answers but Tailscale is stopped
       (``BackendState "Stopped"``, e.g. after ``tailscale down``); bring it up.
     * ``logged_in=False`` — signed out; sign in.
+    * ``needs_approval=True`` — signed in, but the tailnet requires device
+      approval and an admin has not approved this machine; another sign-in
+      cannot help. ``logged_in`` stays ``False``: nothing on the tailnet works yet.
     * all true but ``name=""`` — signed in, but MagicDNS is off for the tailnet.
     * ``https_enabled=False`` — the tailnet has not granted certificate
       provisioning for this machine's MagicDNS name yet.
@@ -427,8 +482,10 @@ class DaemonProbe:
     #: field. It must not be treated as ``False``: older clients may still be
     #: able to publish, and the authoritative ``tailscale serve`` write will
     #: report any unmet requirement. ``False`` is reserved for an explicit
-    #: ``CertDomains`` list that does not contain this host.
+    #: ``CertDomains`` (``null`` or a list) that does not contain this host.
     https_enabled: bool | None = None
+    #: ``BackendState "NeedsMachineAuth"``.
+    needs_approval: bool = False
 
 
 def _count_peers(status: dict) -> tuple[int, int]:
@@ -495,6 +552,18 @@ def probe_daemon() -> DaemonProbe:
             detail="Tailscale is stopped, so this machine is not connected to its tailnet.",
             stopped=True,
         )
+    if backend_state == "NeedsMachineAuth":
+        return DaemonProbe(
+            name="",
+            installed=True,
+            reachable=True,
+            logged_in=False,
+            detail=(
+                "This machine is signed in to Tailscale and is waiting for an admin "
+                "to approve it."
+            ),
+            needs_approval=True,
+        )
     logged_in = not (
         isinstance(backend_state, str) and backend_state in _BACKEND_STATES_NEEDING_LOGIN
     )
@@ -525,13 +594,15 @@ def probe_daemon() -> DaemonProbe:
         )
     # Tailscale's public ``ipnstate.Status`` contract defines CertDomains as the
     # DNS names for which the control plane will help provision TLS certificates.
-    # An explicit empty/mismatching list is therefore a reliable first-use HTTPS
-    # prerequisite; an absent or malformed field stays unknown so an older CLI is
-    # allowed to reach the authoritative Serve attempt instead of being blocked
-    # forever by a field it never emitted.
+    # It is a Go slice without ``omitempty``, so a tailnet without HTTPS sends
+    # ``"CertDomains": null``: a present null or a list without this host means
+    # HTTPS is off. An ABSENT or malformed field stays unknown, so an older CLI
+    # that never emitted it still reaches the authoritative Serve write.
     raw_cert_domains = status.get("CertDomains")
     https_enabled: bool | None = None
-    if isinstance(raw_cert_domains, list):
+    if "CertDomains" in status and raw_cert_domains is None:
+        https_enabled = False
+    elif isinstance(raw_cert_domains, list):
         cert_domains = {
             value.strip().rstrip(".").lower()
             for value in raw_cert_domains
@@ -549,6 +620,32 @@ def probe_daemon() -> DaemonProbe:
         peers_online=peers_online,
         https_enabled=https_enabled,
     )
+
+
+#: What every tailnet surface says when an enterprise policy does not turn it on.
+POLICY_OFF_DETAIL = "Tailnet is off by policy."
+
+
+def policy_off(*, audit_tool: str = "") -> bool:
+    """True in an LTS build whose policy does not turn tailnet access on.
+
+    One boolean, ``capabilities.tailnet_origin``, asked of the policy layer alone
+    (``edition_locks.policy_permits``, RFC D3): a policy that permits it turns it on;
+    a silent or denying policy leaves it off. Local config, a local tier and the
+    environment cannot turn it on. No tailnet list and no Tailscale daemon is read
+    here. An ``oss`` build answers ``False`` without reading anything, and its
+    existing pin check (:func:`is_governance_pinned_off`) applies unchanged.
+
+    Pass *audit_tool* from an acting call so the answer is written to SEL; the
+    status card and other pure reads pass nothing. Publishing
+    (``tailnet_serve.publish``), origin derivation (:func:`resolve_tailnet_host`,
+    used by both gateway entry points) and its background recovery all ask here.
+    """
+    if not edition.is_lts():
+        return False
+    from kiro_crew.edition_locks import policy_permits
+
+    return not policy_permits("capabilities.tailnet_origin", audit_tool=audit_tool)
 
 
 def is_governance_pinned_off(*, audit_tool: str = "") -> bool:
@@ -660,6 +757,15 @@ async def resolve_tailnet_host(enabled: bool) -> str:
     """
     if not enabled:
         return ""
+    # Audited (SEL) off the event loop: resolving the ceiling and the SEL write
+    # both touch disk.
+    if await asyncio.to_thread(policy_off, audit_tool="tailnet_origin_resolve"):
+        logger.warning(
+            "dashboard.tailscale.enabled is on, but %s No tailnet origin was "
+            "derived and the Tailscale daemon was not consulted.",
+            POLICY_OFF_DETAIL,
+        )
+        return ""
     # Chokepoint (a) — THE ACTION. A ceiling pinning ``capabilities.tailnet_origin``
     # off stops the derivation itself, ahead of the daemon call: nothing is spawned
     # and no origin is contributed, so the pin closes both halves an administrator
@@ -717,6 +823,8 @@ class TailnetOriginState:
 
     host: str = ""
     resolved_at: int = 0
+    #: The ``dashboard.tailscale.https_port`` read at startup, which the origin carries.
+    https_port: int = 443
     load_enabled: Callable[[], bool] | None = field(
         default=None,
         repr=False,
@@ -747,6 +855,14 @@ def running_tailnet_origin(
     return host, resolved_at
 
 
+def running_tailnet_https_port(app: web.Application | Mapping[str, object]) -> int:
+    """The HTTPS port the running gateway's tailnet origin was built from."""
+    state = app.get(_ORIGIN_RUNTIME_STATE_KEY)
+    if isinstance(state, TailnetOriginState):
+        return state.https_port
+    return 443
+
+
 async def _origin_configured_enabled(load_enabled: Callable[[], bool]) -> bool | None:
     """Read the live opt-in off-loop; ``None`` means fail closed and retry."""
 
@@ -761,6 +877,10 @@ async def _origin_governance_pinned(*, audit_tool: str = "") -> bool:
     """Evaluate the live governance ceiling off-loop, failing closed."""
 
     try:
+        # An enterprise policy that does not turn tailnet on is the same answer:
+        # recovery keeps waiting and adds no origin.
+        if await asyncio.to_thread(policy_off, audit_tool=audit_tool):
+            return True
         return await asyncio.to_thread(
             is_governance_pinned_off,
             audit_tool=audit_tool,
@@ -815,13 +935,13 @@ async def _recover_tailnet_origin(app: web.Application, state: TailnetOriginStat
             )
             return
 
-        allowed_origins.add(f"https://{host}")
+        origin = tailnet_https_origin(host, state.https_port)
+        allowed_origins.add(origin)
         state.host = host
         state.resolved_at = _origin_resolved_now()
         logger.info(
-            "tailnet origin recovered in background: trusting https://%s "
-            "(bind and auth unchanged)",
-            host,
+            "tailnet origin recovered in background: trusting %s (bind and auth unchanged)",
+            origin,
         )
         return
 
@@ -877,6 +997,7 @@ def install_tailnet_origin_recovery(
     enabled: bool,
     initial_host: str,
     load_enabled: Callable[[], bool],
+    https_port: int = 443,
 ) -> None:
     """Seed runtime state and register recovery for an unresolved opt-in."""
 
@@ -889,6 +1010,7 @@ def install_tailnet_origin_recovery(
     state = TailnetOriginState(
         host=initial_host,
         resolved_at=resolved_at,
+        https_port=https_port,
         load_enabled=load_enabled,
     )
     app[_ORIGIN_RUNTIME_STATE_KEY] = state
@@ -1075,6 +1197,23 @@ def _whois_node(addr: str) -> tuple[tuple[str, str] | None, bool]:
     data, transient = _run_json_detail(["whois", "--json", addr])
     if not isinstance(data, dict):
         return None, transient
+    identity = whois_identity(data)
+    if identity is None:
+        logger.debug("tailscale whois for %s returned no usable identity", addr)
+        return None, False
+    return identity, False
+
+
+def whois_identity(data: object) -> tuple[str, str] | None:
+    """``(login, node)`` from a daemon ``whois`` answer, or ``None``.
+
+    The one parser of a peer's login and node name, shared by the serve path
+    and the direct tailnet listener so the same peer always gets the same
+    name: ``Node.Name`` (the MagicDNS FQDN) first, ``ComputedName`` only when
+    it is absent, trailing dot removed.
+    """
+    if not isinstance(data, dict):
+        return None
     profile = data.get("UserProfile")
     node = data.get("Node")
     login = _valid_identity(profile.get("LoginName") if isinstance(profile, dict) else None)
@@ -1083,9 +1222,8 @@ def _whois_node(addr: str) -> tuple[tuple[str, str] | None, bool]:
         name_raw = node.get("Name") or node.get("ComputedName")
     name = _valid_identity(name_raw)
     if login is None or name is None:
-        logger.debug("tailscale whois for %s returned no usable identity", addr)
-        return None, False
-    return (login, name.rstrip(".")), False
+        return None
+    return login, name.rstrip(".")
 
 
 def _whois_cached(addr: str) -> tuple[str, str] | None:
@@ -1115,8 +1253,14 @@ def _forwarded_peer_candidate(request: web.Request, trust: TailnetTrust) -> str 
     """The cheap, synchronous gate: RFC §2 conditions (a)–(d), fail-closed.
 
     Returns the single forwarded tailnet address worth asking the daemon
-    about, or ``None``. No I/O — safe to run inline on the event loop.
+    about, or ``None``. No I/O — safe to run inline on the event loop. A
+    request that arrived on the entry port (``origin.is_entry_request``) is
+    ``None`` whatever headers it carries: the socket decides, not a header.
     """
+    from kiro_crew.dashboard.origin import is_entry_request
+
+    if is_entry_request(request):
+        return None
     # (b) explicit opt-in AND a non-empty allowlist. Identity trust is never
     # inferred, and an empty allowlist means trust was refused at config load.
     # An UNREADABLE policy also enforces: the allowlist is unknown, and
@@ -1173,7 +1317,14 @@ def is_forwarded_tailnet_request(request: web.Request, trust: TailnetTrust) -> b
 
     Synchronous and I/O-free -- the daemon is not consulted, so this is safe to
     ask inline on the event loop.
+
+    A request that arrived on the entry port (``origin.is_entry_request``) is
+    never a forwarded tailnet request, whatever headers it carries.
     """
+    from kiro_crew.dashboard.origin import is_entry_request
+
+    if is_entry_request(request):
+        return False
     # Same opt-in gate _forwarded_peer_candidate applies, repeated rather than
     # inherited: without it an ordinary install (no identity policy at all)
     # would start answering True and make the caller's deny branch reachable.
@@ -1200,11 +1351,12 @@ def is_forwarded_tailnet_request(request: web.Request, trust: TailnetTrust) -> b
 async def resolve_forwarded_peer(request: web.Request, trust: TailnetTrust) -> ForwardedPeer | None:
     """Resolve the daemon-verified peer behind a local proxy, or ``None``.
 
-    ``None`` covers every unresolvable case — trust off, non-loopback peer,
-    zero/multiple forwarded addresses, non-tailnet address, daemon absent or
+    ``None`` covers every unresolvable case — trust off, non-loopback peer, a
+    loopback client the kernel does not prove is ``tailscaled``
+    (:mod:`kiro_crew.dashboard.tailnet_proxy_proof`), zero/multiple forwarded addresses, non-tailnet address, daemon absent or
     down, timeout, malformed output, or a corroborating header that disagrees
-    with the daemon. The caller falls through to the existing token+IP path:
-    fail-closed on identity, fail-open on availability.
+    with the daemon. ``None`` names nobody; whether the request is still
+    admitted is :func:`forwarded_peer_refusal`'s decision, not this one's.
 
     The blocking daemon call is offloaded to a worker thread so it never runs
     on the event loop; the WebSocket path resolves once here at upgrade, never
@@ -1213,14 +1365,22 @@ async def resolve_forwarded_peer(request: web.Request, trust: TailnetTrust) -> F
     addr = _forwarded_peer_candidate(request, trust)
     if addr is None:
         return None
+    loop = asyncio.get_running_loop()
+    if preview_enabled():
+        # (a') loopback names only the host, not the proxy: any local process
+        # holding a token can send the header. Under the preview the kernel must
+        # prove the client end of this socket belongs to the daemon before the
+        # header is read; an unproven one is refused by forwarded_peer_refusal.
+        # Without the preview that refusal does not run, so the proof is
+        # skipped too and the daemon still names the peer for the allowlist deny.
+        if not await _client_is_daemon(request, loop):
+            return None
     # (e) the daemon decides identity. Offloaded onto the DEDICATED subprocess
     # executor, not asyncio.to_thread's shared default pool: waiters can hold a
     # worker for up to the daemon timeout behind _whois_lock, and starving the
     # process-wide default pool with header-driven work would stall unrelated
     # gateway offloads (the cross-starvation subprocess_executor exists to stop).
-    resolved = await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(), _whois_cached, addr
-    )
+    resolved = await loop.run_in_executor(subprocess_executor(), _whois_cached, addr)
     if resolved is None:
         return None
     login, node = resolved
@@ -1235,6 +1395,123 @@ async def resolve_forwarded_peer(request: web.Request, trust: TailnetTrust) -> F
             _USER_LOGIN_HEADER,
             header_login[:64],
         )
+        return None
+    return ForwardedPeer(login=login, node=node, address=addr)
+
+
+async def _client_is_daemon(request: web.Request, loop: asyncio.AbstractEventLoop) -> bool:
+    """Whether the kernel proves this loopback client is ``tailscaled``."""
+    transport = getattr(request, "transport", None)
+    sock_peer = transport.get_extra_info("peername") if transport is not None else None
+    sock_local = transport.get_extra_info("sockname") if transport is not None else None
+    try:
+        proven = await loop.run_in_executor(
+            subprocess_executor(), loopback_client_is_daemon, sock_peer, sock_local
+        )
+    except Exception:  # noqa: BLE001 - a proof that cannot run proves nothing
+        logger.debug("loopback proxy proof failed to run", exc_info=True)
+        proven = False
+    if not proven:
+        logger.debug("forwarded tailnet header from an unproven loopback client; ignoring")
+    return bool(proven)
+
+
+REFUSE_UNATTRIBUTABLE = "forwarded chain cannot be attributed"
+REFUSE_UNRESOLVED = "forwarded address names no tailnet login"
+REFUSE_HEADER_MISMATCH = "login header disagrees with the daemon"
+REFUSE_NOT_ALLOWED = "login not in allowed_logins"
+
+
+async def forwarded_peer_refusal(
+    request: web.Request, trust: TailnetTrust, peer: ForwardedPeer | None
+) -> str | None:
+    """Why a forwarded tailnet request that named nobody must be refused, or ``None``.
+
+    The allowlist fails closed. When :func:`resolve_forwarded_peer` could not
+    name an allowed person (no kernel proof on this host, a proof that failed,
+    the daemon down, a header that disagreed), a forwarded tailnet request is
+    admitted only when the daemon's ``whois`` of its single forwarded address
+    names a login on ``allowed_logins``. Such a request is admitted as Unknown:
+    the name is not proven, so it is never attributed or pinned.
+
+    Reading the header without the proof is safe in this direction only. A
+    forged header can refuse its own request, or admit it as Unknown, which
+    the same caller gets by sending no header at all. It can never name a person.
+
+    ``None`` for a resolved peer (the caller has already checked it against the
+    allowlist) and for every request that is not a forwarded tailnet request,
+    so the local operator is never refused here.
+    """
+    if peer is not None or not is_forwarded_tailnet_request(request, trust):
+        return None
+    addr = _forwarded_peer_candidate(request, trust)
+    if addr is None:
+        return REFUSE_UNATTRIBUTABLE
+    resolved = await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), _whois_cached, addr
+    )
+    if resolved is None:
+        return REFUSE_UNRESOLVED
+    login = resolved[0]
+    header_login = (request.headers.get(_USER_LOGIN_HEADER) or "").strip()
+    if header_login and header_login.lower() != login.lower():
+        return REFUSE_HEADER_MISMATCH
+    if not login_allowed(login, trust.allowed_logins):
+        return REFUSE_NOT_ALLOWED
+    return None
+
+
+def _direct_peer_candidate(request: web.Request, trust: TailnetTrust) -> str | None:
+    """The socket address of a tailnet peer that connected to this gateway directly.
+
+    The counterpart of :func:`_forwarded_peer_candidate` for a gateway bound to
+    its tailnet address with no local proxy in front. The address is the TCP
+    peer itself, never a header, so the only questions are whether identity
+    trust is on, whether the peer is a tailnet address, and whether it carries
+    no forwarding header. A non-loopback peer that sends any forwarding header
+    (``origin.is_proxied_request``) is a proxy on another node: its socket
+    address names the proxy device, not the person behind it, so it is never
+    attributed. No I/O.
+    """
+    from kiro_crew.dashboard.origin import is_proxied_request
+
+    if not trust.enforces_identity:
+        return None
+    remote = request.remote or ""
+    if not remote or is_loopback(remote):
+        return None
+    if is_proxied_request(request):
+        return None
+    try:
+        candidate = ipaddress.ip_address(remote)
+    except ValueError:
+        return None
+    if not any(candidate in net for net in _TAILNET_RANGES):
+        return None
+    return str(candidate)
+
+
+async def resolve_direct_peer(request: web.Request, trust: TailnetTrust) -> ForwardedPeer | None:
+    """Resolve a directly connected tailnet peer through the daemon, or ``None``.
+
+    Attribution only. The result never takes part in the session pin or the
+    login allowlist, which keep their existing behaviour for a direct
+    connection, so resolving it cannot admit or refuse a request. The daemon
+    call shares the forwarded path's cache and executor. A
+    ``Tailscale-User-Login`` header that disagrees with the daemon drops the
+    attribution, the same corroboration rule the forwarded path applies.
+    """
+    addr = _direct_peer_candidate(request, trust)
+    if addr is None:
+        return None
+    resolved = await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), _whois_cached, addr
+    )
+    if resolved is None:
+        return None
+    login, node = resolved
+    header_login = (request.headers.get(_USER_LOGIN_HEADER) or "").strip()
+    if header_login and header_login.lower() != login.lower():
         return None
     return ForwardedPeer(login=login, node=node, address=addr)
 
@@ -1288,11 +1565,20 @@ def login_allowed(login: str, allowed_logins: tuple[str, ...]) -> bool:
     """Whether *login* is on the operator's allowlist. Case-insensitive.
 
     Deny-by-default: an empty allowlist allows no one (and also disables
-    resolution upstream — see :func:`_forwarded_peer_candidate`).
+    resolution upstream — see :func:`_forwarded_peer_candidate`). While the
+    gateway has installed Shared Crew's derived access set
+    (:mod:`kiro_crew.dashboard.tailnet_live_allowlist`), that set decides and
+    *allowed_logins* is not read; a login an in-Crew invite granted or revoked
+    since startup follows the same module.
     """
+    from kiro_crew.dashboard import tailnet_live_allowlist
+
     candidate = login.strip().lower()
     if not candidate:
         return False
+    live = tailnet_live_allowlist.decision(candidate)
+    if live is not None:
+        return live
     return any(candidate == entry.strip().lower() for entry in allowed_logins if entry.strip())
 
 

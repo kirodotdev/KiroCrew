@@ -25,6 +25,7 @@ agent loads only the one it needs.
 | [session-summary.md](session-summary.md) | Intent-level session summaries: the sidecar cache, extraction, and the turn-end pass. |
 | [member-event-log.md](member-event-log.md) | Per-member append-only event log, its four projections, the whole-value push frames, and load-time closers behind the Members page. |
 | [session-work-ledger.md](session-work-ledger.md) | Per-session durable work state (goal, phase, tried, artifacts) on disk, its MCP tools, and monitor-loop snapshot injection. |
+| [shared-crew.md](shared-crew.md) | Multi-person Crews. So far: the `dashboard.shared_crew` config section and its defaults. |
 | [crew-log-core.md](crew-log-core.md) | Append-only per-crew and per-session crew logs: the wire format, type ownership and guest namespacing, the torn-tail rule, and the session-log compatibility rule. |
 | [crew-log-emitter.md](crew-log-emitter.md) | The flag-gated writer that turns the ACP turn lifecycle into an append-only per-session `log.jsonl`: which facts are recorded, from which call site, and which are deliberately not. |
 | [crew-log-projection.md](crew-log-projection.md) | The six session folds (`status`, `usage`, `timeline`, `tools`, `approvals`, `subagents`), their resumable checkpoints, the paged `crew-log` reads with refs resolved, and the `session_projection` push. |
@@ -42,6 +43,7 @@ agent loads only the one it needs.
 | Spec | Subsystem |
 |---|---|
 | [security.md](security.md) | Sensitive paths, denied commands, credential redaction, the sandbox, and the keystone. |
+| [route-access.md](route-access.md) | The action name and stability tier a gateway route can declare: the route table (few entries so far) and the shrink-only baseline of unlabelled routes. |
 | [dashboard-token-auth.md](dashboard-token-auth.md) | Signed, IP-pinned dashboard tokens, session TTLs, and the refresh chain. Owns the mechanism; `security.md` owns the threat model. |
 | [governance.md](governance.md) | The two-level governance model, the scope catalog, and the PreToolUse gate. |
 | [platform-context.md](platform-context.md) | The Composed Platform Providers seam, edition resolution, and signed-plugin admission. |
@@ -61,8 +63,9 @@ agent loads only the one it needs.
 | [task.md](task.md) | Task models and state. |
 | [taskrunner.md](taskrunner.md) | The execution engine that runs a task spec to completion. |
 | [workflows.md](workflows.md) | The dynamic-workflow engine: the frozen `ctx` contract, the event stream, budgets, and the named conformance gates with the test pinning each. |
+| [kas-workflows.md](kas-workflows.md) | Kiro Workflows on Kiro Agent's own engine: the `agent.kas_workflows` gate, the run mirror, the runtime sink, which chats get the surface, the router's launches, observe and reconnect turns, step approvals and questions, which chat a run belongs to, boot recovery from Kiro Agent's run lists and the dashboard's `/api/workflows/kas/*` routes. |
 | [decisions.md](decisions.md) | The Jev decision seam: `decisions.enabled` as the only opt-in, session-key sampling through `decisions.bucket`, the scrub-before-send refusal, `skills.select` as the one integration that consumes an answer (with the word-overlap result as its fallback), and the basic call-metadata log. |
-| [crew-mode.md](crew-mode.md) | Crews: the config record, `select_crew` roster and binding, model and workspace resolution, the Crews UI, and the record of the retired `"crew"` slot mode (Crew Mode). |
+| [crew-mode.md](crew-mode.md) | Crews: the config record, `select_crew` roster and binding, model and workspace resolution, the Crews UI, and the record of the retired `"crew"` slot mode (the old Crew Mode). |
 | [pipeline-conductor.md](pipeline-conductor.md) | The `kirocrew-pipeline-conductor` agent and its skill: the generated spec's permission narrowing, the three deterministic scripts, the patrol cycle, and what the RFC leaves unbuilt. |
 | [persistent-agent-channels.md](persistent-agent-channels.md) | Long-lived channels for multi-agent collaboration. |
 | [channel-history.md](channel-history.md) | The channel history buffer. |
@@ -92,6 +95,7 @@ agent loads only the one it needs.
 |---|---|
 | [app-kit-platform.md](app-kit-platform.md) | App contracts: MCP scoping, agent JSON composition, permissions, and dependencies. |
 | [plugin-import.md](plugin-import.md) | Converting a manifest-declared plugin package into an installable app: manifest discovery, per-kind mapping, root containment, and what is reported instead of converted. |
+| [agent-plugins.md](agent-plugins.md) | Discovering and validating installed Agent Plugins (agent-plugins.org 1.0.0) from the shared `~/.kiro/powers` tree: states, manifest, skills and `mcp.json` rules; the converter; the owner's read-only list, and what is held until the rulings. |
 | [harness-plugin-mapping.md](harness-plugin-mapping.md) | Where other harnesses' plugin contribution kinds land -- an existing extension point, a converter, or nowhere -- and the reason per kind. |
 | [mcp-apps.md](mcp-apps.md) | Apps that surface as MCP servers. |
 | [mcp-shareability.md](mcp-shareability.md) | Predicting which MCP servers can share one backend, from local evidence. |
@@ -101,27 +105,22 @@ agent loads only the one it needs.
 | [app-notifications.md](app-notifications.md) | How an app publishes a notification to the local bus, and the two shipped producers. |
 | [artifacts.md](artifacts.md) | Artifact identity, versioning, and the companion chat panel. |
 | [dashboard-templates.md](dashboard-templates.md) | A dashboard page shipped with its own typed contract, provider and parity gate: the three invariants, the fold menu the numbers come from, and why a publisher writes sentences and never numbers. |
-| [dashboard-instances.md](dashboard-instances.md) | One crewmate's own copy of a template: the registry it adopts from, why a rollback moves the version forward, the four states and why two of them are not one, and the history that is a crew-log fold. |
+| [dashboard-instances.md](dashboard-instances.md) | One Bot's own copy of a template: the registry it adopts from, why a rollback moves the version forward, the four states and why two of them are not one, and the history that is a crew-log fold. |
 | [prompt-optimizer.md](prompt-optimizer.md) | Rewriting a draft prompt on demand, and the paste-forwarding surface. |
 | [steering-viewer.md](steering-viewer.md) | Reading, creating, editing and deleting the steering files a session loads, and the declared-`inclusion` reporting. |
 | [turn-stats-footer.md](turn-stats-footer.md) | The per-turn token and timing footer: capture, persistence, and the frontend render gates. |
 | [workflow-chat-cards.md](workflow-chat-cards.md) | Rendering a workflow run's progress as a chat card. |
 | [themes.md](themes.md) | The theme tier model and the CSS variable contract. |
-| [md-notebook.md](md-notebook.md) | The inline markdown viewer and editor. |
+| [md-notebook.md](md-notebook.md) | The Notes app's state moves and sandbox masks core keeps; the app ships from its own repository. |
 | [side.md](side.md) | The chat side panel. |
-| [browser.md](browser.md) | Website browsing through the native Browser-panel MCP transport, with `playwright-cli` as the fallback path. |
+| [browser.md](browser.md) | The agent's browser: Browser Harness behind a gateway CDP relay, streamed into the chat as a live card the person can take over; the `browser` MCP tool's ops, the Preview tab, and the retired keys. |
 
 ## Built-in apps
 
 | Spec | Subsystem |
 |---|---|
-| [papyrus.md](papyrus.md) | The Papyrus writing app. |
-| [aws-control.md](aws-control.md) | The AWS account portal and S3-backed cloud drive app: accounts, Drive/Library/Backup, consent and confirmation guards, sharing, the crew bundle builder, and the crew container runtime a remote crew runs as. |
-| [command-bar.md](command-bar.md) | The opt-in launcher that replaces quick-search: the overlay seam, the request-free root, ranking and scopes. |
-| [pptx-maker.md](pptx-maker.md) | Deck generation. |
-| [meetings.md](meetings.md) | Meeting capture and summarization. |
-| [issue-radar.md](issue-radar.md) | Issue triage and grouping. |
-| [ops-mission-control.md](ops-mission-control.md) | Autonomous ops first responder: alarms, pages and monitors. |
+| [aws-control.md](aws-control.md) | The AWS account portal and S3-backed cloud drive app: accounts, Drive/Library/Backup, consent and confirmation guards, and sharing. |
+| [command-bar.md](command-bar.md) | The dashboard's quick-search launcher and its on/off setting: the request-free root, ranking, scopes, and the fold of the former Command Bar app. |
 | [mochi.md](mochi.md) | The Mochi app. |
 | [auto-improvement.md](auto-improvement.md) | Measurement-first self-improvement loop: ruler calibration, keep-or-revert cycles, draft PRs, and the integration coverage over its endpoint surface. |
 
@@ -129,12 +128,10 @@ agent loads only the one it needs.
 
 | Spec | Subsystem |
 |---|---|
-| [cloud.md](cloud.md) | Cloud connect and remote gateway login. |
+| [cloud.md](cloud.md) | Cloud connect and remote gateway login, the crew bundle builder, and the crew container runtime a remote crew runs as. |
 | [connections.md](connections.md) | Third-party account connections: provider registry and tiers, the mint endpoints, grant custody at the kiro-cli boundary, warm-table prewarming, owner-only disconnect, and the L0/L1 launch gates. |
-| [connector-capability-manifest.md](connector-capability-manifest.md) | The connector campaign's manifest field schema (one row per required operation) and the `W00`–`W16` work-stream DAG that sequences its provider rounds. |
+| [connector-capability-manifest.md](connector-capability-manifest.md) | The connector campaign's manifest field schema (one row per required operation) and the `W00`–`W16` work-stream DAG that sequences its provider rounds, and who owns each `ConformanceRun` and evidence-receipt conformance responsibility (none is enforced on `main` yet). |
 | [connector-github.md](connector-github.md) | The GitHub connector (`W02`): per-operation instance data and the GitHub-specific wire parsing (pagination, rate-limit signals, status/body-to-error-class mapping, capability-signature resolution). |
 | [microsoft-graph-runtime.md](microsoft-graph-runtime.md) | The shared Microsoft Graph runtime base (`W05`): the resource locator (`/me` vs `/users/{id}`, the app-only `/me` refusal, the required Graph resource shapes), request/response payload shaping, and the `@odata.nextLink` pagination variants. Pure logic; defines no vendor-error taxonomy. |
 | [connector-zoom.md](connector-zoom.md) | The Zoom connector's `W11-A` contract-semantics slice: identity/UUID double-encoding, recurrence-occurrence time semantics, per-endpoint pagination, the AI Companion processing tri-state, and error classification plus credential redaction — pure logic, no network/auth/dispatch. |
-| [connector-conformance.md](connector-conformance.md) | The `W00-S4` conformance foundation: which component owns each `ConformanceRun`/`EvidenceReceipt` conformance responsibility, so none is dropped when the slice-unique validation remainder is empty. Records the `evidence_tier` contract-vs-spec item as pending. |
 | [instances.md](instances.md) | Managing multiple instances over SSH. Sections here are cited by number from `dashboard/handlers_instances.py`, `dashboard/session_transfer.py` and `dashboard/session_transfer_staging.py`, so do not renumber them. |
-| [dev-fleet.md](dev-fleet.md) | Worktree fleet management and pruning. |

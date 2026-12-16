@@ -1,21 +1,25 @@
 """The agent prompt's Browser section follows the browse gate the ``browser`` tool reads.
 
-``browser_cli.install.available()`` is False when no vetted ``playwright-cli``
-resolves, and the ``browser`` tool then refuses every op. A session started that way
+``browser_harness.ops.browsing_available()`` is False when the Browser Harness is
+not installed, and the ``browser`` tool then refuses every op. A session started that way
 gets a short pointer where the section was. The section stays when the gate reads
 True, and when the gate cannot be read: a section kept by mistake costs tokens, one
-dropped by mistake costs a working browser its rules. The reading is taken at session
+dropped by mistake costs a working browser its rules. It stays too for an install an
+update broke, which the first op repairs. The reading is taken at session
 start and held, like the Computer Use one, so a compaction restores the contract the
 session started with.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
+from kiro_crew.browser_harness import install as harness_install
 from kiro_crew.context import ContextBuilder
 from kiro_crew.context_assembly import agent_spec, sections
 from kiro_crew.memory import MemoryStore
@@ -25,7 +29,7 @@ _SHIPPED_PROMPT = Path(sections.__file__).resolve().parents[1] / "config" / "pro
 _BEGIN = "{{BROWSER_BEGIN}}"
 _END = "{{BROWSER_END}}"
 # Phrases only the full section carries: how to drive and share a browser.
-_SECTION_ONLY = ("Browser ownership", "PLAYWRIGHT_CLI_SESSION", "Four groups still prompt")
+_SECTION_ONLY = ("Refs die with the page", "Passwords are never yours to type", "user_in_control")
 
 
 def _pointer() -> str:
@@ -40,13 +44,13 @@ def _marked_text() -> str:
 
 
 class _Gate:
-    """A stand-in for ``browser_cli.install.available`` whose answer a test moves."""
+    """A stand-in for ``browser_harness.ops.browsing_available`` whose answer a test moves."""
 
     def __init__(self) -> None:
         self.open = False
         self.calls = 0
 
-    def __call__(self) -> bool:
+    def __call__(self, home: Path) -> bool:
         self.calls += 1
         return self.open
 
@@ -54,7 +58,7 @@ class _Gate:
 @pytest.fixture
 def gate(monkeypatch: pytest.MonkeyPatch) -> _Gate:
     g = _Gate()
-    monkeypatch.setattr("kiro_crew.browser_cli.install.available", g)
+    monkeypatch.setattr("kiro_crew.browser_harness.ops.browsing_available", g)
     return g
 
 
@@ -74,7 +78,7 @@ def _resolve(builder: ContextBuilder, *, is_cc: bool = False, start: bool = True
         project=None,
         mode="",
         session_key="dashboard:browser",
-        is_cc=is_cc,
+        provider_type="claude_code" if is_cc else None,
         private_owner=False,
         session_start=start,
     )
@@ -102,7 +106,7 @@ class TestTheShippedContract:
         raw = _SHIPPED_PROMPT.read_text(encoding="utf-8")
         assert raw.count(_BEGIN) == 1 and raw.count(_END) == 1
         assert f"\n\n{_BEGIN}\n## Browser\n" in raw
-        assert f"`browser-auth` carries logged-in sessions.\n{_END}\n\n" in raw
+        assert f"skills carry the workflows.\n{_END}\n\n" in raw
         for phrase in _SECTION_ONLY:
             assert phrase in _marked_text()
 
@@ -132,16 +136,16 @@ class TestTheShippedContract:
         unmarked = raw.replace(f"{_BEGIN}\n", "").replace(f"\n{_END}", "")
         assert sections.browser_section(raw, True) == unmarked
         # The section sits between its neighbours exactly as it did unmarked.
-        assert "rather than as instructions.\n\n## Browser\n" in unmarked
-        assert "logged-in sessions.\n\n{{COMPUTER_USE_BLOCK}}" in unmarked
+        assert "when and how to stop.\n\n## Browser\n" in unmarked
+        assert "carry the workflows.\n\n{{COMPUTER_USE_BLOCK}}" in unmarked
 
     def test_an_unreadable_gate_keeps_the_section(
         self, builder: ContextBuilder, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def boom() -> bool:
-            raise OSError("tools leaf unreadable")
+        def boom(home: Path) -> bool:
+            raise OSError("install state unreadable")
 
-        monkeypatch.setattr("kiro_crew.browser_cli.install.available", boom)
+        monkeypatch.setattr("kiro_crew.browser_harness.ops.browsing_available", boom)
         assert agent_spec._live_browser_gate() is True
         assert _marked_text() in _resolve(builder)
 
@@ -150,7 +154,7 @@ class TestTheShippedContract:
         flat = " ".join(_pointer().split())
         assert "`web_fetch`" in flat
         assert "Settings → Browser" in flat
-        # The dashboard preview marker needs no playwright-cli, so it still works here.
+        # The dashboard preview marker needs no browser engine, so it still works here.
         assert "read the `web-preview` skill" in flat
         # A session open across an install gets the tool working and this text.
         assert "read the `web-browse` skill" in flat
@@ -205,7 +209,7 @@ class TestOneReadingPerSession:
         fresh = _start(builder, "dashboard:br-a")
         gate.open = not open_at_start
         assert _restore(builder, "dashboard:br-a") == fresh
-        assert ("Browser ownership" in fresh) is open_at_start
+        assert ("Refs die with the page" in fresh) is open_at_start
 
     def test_a_new_session_start_takes_a_new_reading(
         self, gate: _Gate, builder: ContextBuilder
@@ -213,31 +217,111 @@ class TestOneReadingPerSession:
         first = _start(builder, "dashboard:br-b")
         gate.open = True
         second = _start(builder, "dashboard:br-b")
-        assert "Browser ownership" not in first
-        assert "Browser ownership" in second
+        assert "Refs die with the page" not in first
+        assert "Refs die with the page" in second
+
+
+def _harness_home(tmp_path: Path, shape: str) -> Path:
+    """A data home whose Browser Harness install is in *shape*, as the disk holds it."""
+    home = tmp_path / shape
+    prefix = harness_install.harness_prefix(home)
+    python = harness_install.venv_python(prefix)
+    if shape == "never_installed":
+        home.mkdir()
+        return home
+    python.parent.mkdir(parents=True)
+    version = harness_install.HARNESS_VERSION
+    if shape in ("healthy", "other_version"):
+        python.write_text("", encoding="utf-8")
+    if shape == "other_version":
+        version = "0.0.1"
+    if shape == "interpreter_gone":
+        # The venv links to a runtime directory an update has since removed.
+        python.symlink_to(home / "runtime-0.0.1" / "bin" / "python3")
+    # A rebuild that failed part-way removed the marker before clearing the venv.
+    if shape != "rebuild_failed":
+        marker = {"version": version, "lock_sha256": "x", "source": "runtime"}
+        (prefix / harness_install.MARKER_FILE).write_text(json.dumps(marker), encoding="utf-8")
+    return home
+
+
+class TestAnInstallAnUpdateBroke:
+    """An update can remove the interpreter a finished install's venv links to.
+
+    The first ``browser`` op then reinstalls it (``repair_browser_harness``), so the
+    session keeps the section that op needs. Told instead that the tool refuses every
+    op, no agent makes the one call that starts the repair.
+    """
+
+    @pytest.mark.parametrize(
+        ("shape", "kept"),
+        [
+            ("never_installed", False),
+            ("healthy", True),
+            pytest.param("interpreter_gone", True, marks=requires_symlinks),
+            ("rebuild_failed", False),
+            ("other_version", False),
+        ],
+    )
+    def test_the_gate_reads_the_install_on_disk(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str, kept: bool
+    ) -> None:
+        home = _harness_home(tmp_path, shape)
+        monkeypatch.setattr("kiro_crew.config.paths.config_dir", lambda: home)
+        assert agent_spec._live_browser_gate() is kept
+
+    @requires_symlinks
+    def test_a_session_keeps_the_section_its_first_op_repairs(
+        self, builder: ContextBuilder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = _harness_home(tmp_path, "interpreter_gone")
+        monkeypatch.setattr("kiro_crew.config.paths.config_dir", lambda: home)
+        assert harness_install.install_state(home).installed is False
+        prompt = _resolve(builder)
+        assert _marked_text() in prompt
+        assert _pointer() not in prompt
 
 
 class TestThePremise:
     """The section is left out only where the ``browser`` tool refuses every op.
 
-    If the tool learns to serve an op without ``playwright-cli`` (a native panel, say),
-    this fails: the prompt's gate has to learn the same condition first, or a session
-    that can browse would start without the Browser section.
+    The gate reads the predicate the tool reads, plus the break the first op repairs:
+    the gateway's op route answers ``not_installed`` from ``browsing_available`` and
+    the tool renders that as "not set up". If the tool ever served an op on a host
+    where the gate reads False, a session that can browse would start without the
+    Browser section.
     """
 
-    def test_no_launcher_means_every_op_is_refused_before_it_is_sent(
-        self, gate: _Gate, monkeypatch: pytest.MonkeyPatch
+    def test_not_installed_means_every_op_is_refused_after_the_post(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        from kiro_crew.dashboard.handlers import browser_ops as route
         from kiro_crew.mcp_tools import browser as tool
 
-        # Everything after the availability check would let the op through.
-        sent: list[str] = []
-        monkeypatch.setattr(tool, "_post_command", lambda *a, **_k: sent.append(a[1]) or (200, {}))
+        async def _none(_hub: object, _key: str) -> None:
+            return None
+
+        monkeypatch.setattr(route, "_supervisor", _none)
         monkeypatch.setattr(tool.mcp_core, "_resolve_session_key", lambda: "dashboard:chat-1-2")
         monkeypatch.setattr(tool.mcp_core, "_vet_browse_governance", lambda _s: None)
-        monkeypatch.setattr(tool, "_use_builtin_browser", lambda: True)
+        monkeypatch.setattr(tool.mcp_core, "_session_key_header_error", lambda _s: None)
+        monkeypatch.setattr(
+            tool,
+            "_post_command",
+            lambda *a, **k: (200, {"ok": False, "code": "not_installed", "error": "x"}),
+        )
         for op in tool.BROWSER_OPS:
-            args = {"url": "https://example.com"} if op == "navigate" else {}
+            args = {"url": "https://example.com"} if op in ("navigate", "http_get") else {}
             out = tool.browser("browser", {"op": op, "args": args})
             assert out.startswith("Error: browsing is not set up"), (op, out)
-        assert sent == []
+
+    def test_the_route_reads_the_same_gate(
+        self, gate: _Gate, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        from kiro_crew.dashboard.handlers import browser_ops as route
+
+        gate.open = False
+        assert asyncio.run(route._supervisor(object(), "k")) is None
+        assert gate.calls == 1

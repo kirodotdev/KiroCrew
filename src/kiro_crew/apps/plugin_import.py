@@ -35,7 +35,6 @@ from __future__ import annotations
 import collections
 import json
 import math
-import os
 import re
 import shutil
 import tempfile
@@ -53,8 +52,10 @@ from kiro_crew.apps.manifest import (
     SEMVER_RE,
     AppManifest,
 )
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.platform_compat import first_linked_ancestor, is_link_or_junction
 from kiro_crew.terminal_safe import safe_terminal_line
+from kiro_crew.user_json import loads_user_json
 
 # The manifest file name is the same in both discovery families.
 MANIFEST_FILENAME = "plugin.json"
@@ -358,7 +359,7 @@ def _read_json_object(path: Path, what: str) -> dict[str, Any]:
         # unreadable in the only sense this converter cares about.
         raise PluginImportError("manifest_unreadable", f"{what} is not valid UTF-8: {exc}") from exc
     try:
-        data = json.loads(raw)
+        data = loads_user_json(raw)
     except ValueError as exc:
         # ValueError, not JSONDecodeError. JSONDecodeError SUBCLASSES ValueError, so
         # this arm still answers a syntax error the same way, and it also catches the
@@ -442,7 +443,7 @@ def _is_schema_qualified(path: Path) -> bool:
         # is taken whole in one call, so a check afterwards has already paid for it.
         if path.stat().st_size > MAX_MANIFEST_BYTES:
             return False
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = loads_user_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         # ValueError, not JSONDecodeError, for the reason _read_json_object gives:
         # JSONDecodeError subclasses it, and the parser also raises a PLAIN
@@ -1475,7 +1476,7 @@ def convert_plugin_package(
             if out_dir.exists():
                 out_dir.rmdir()
                 removed_empty_out_dir = True
-            os.replace(staging, out_dir)
+            replace_with_retry(staging, out_dir)
         except OSError as exc:
             if removed_empty_out_dir:
                 # Put it back. A failed import must not consume something that was
@@ -1580,10 +1581,9 @@ def _convert_into(
         emitted["mcpServers"] = mcp_servers
 
     # Bounded HERE, over the assembled dict, rather than at each field as it is
-    # read. Three review rounds found three different unbounded fields in this
-    # same structure -- mcpServers, then the carried block and keywords, then
-    # displayName and description -- because a per-field bound only ever covers
-    # the fields someone remembered, and every one of them is foreign text this
+    # read. A per-field bound only ever covers the fields someone remembered
+    # (mcpServers, the carried block, keywords, displayName, description all
+    # live in this one structure), and every one of them is foreign text this
     # converter WRITES into app.json, which is read on every runtime load. One
     # pass over the finished dict covers a field added later too.
     #

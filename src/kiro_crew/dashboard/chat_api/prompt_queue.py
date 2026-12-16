@@ -1,8 +1,8 @@
-"""The queued-prompt routes: cancel, edit and reorder."""
+"""The waiting-prompt routes: cancel, edit and reorder a queued message, and take
+back a steer the running turn has not read yet."""
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -12,6 +12,7 @@ if TYPE_CHECKING:
         DashboardState,
         _edit_queued_by_id,
         _remove_queued_by_id,
+        _reorder_queued_rows,
         attachment_meta,
         deny_app_slot_access,
         queue_entry_is_user_origin,
@@ -44,7 +45,11 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
     _entry = next((i for i in slot._queue if i["id"] == queue_id), None)
     from kiro_crew.dashboard import responsive_chat
 
-    if _entry is not None and responsive_chat.row_already_written(slot, _entry):
+    if (
+        _entry is not None
+        and responsive_chat.row_already_written(slot, _entry)
+        and not _entry.get(responsive_chat.PUT_BACK_KEY)
+    ):
         # Its user row is already in the transcript: removing only the queue
         # entry would leave the message there and hand the text back to the
         # composer, where sending it again writes a second copy.
@@ -60,6 +65,10 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
     if content is None:
         return web.json_response({"error": "queue item not found"}, status=404)
     _remove_queued_by_id(slot.messages, queue_id)
+    # A requeued steer's row says it runs as its own message; cancelled, it never will.
+    from kiro_crew.dashboard import steer_retract
+
+    steer_retract.settle_cancelled_requeue(state, slot, _entry)
     slot.invalidate_source_links()
     # A cross-session delivery has a sender holding a "queued, will run later"
     # receipt, and the retracted card below is on this session, which the sender
@@ -79,6 +88,11 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
     )
     _redacted = queued_text_for_display(content, user_origin=_user_origin)
     state.broadcast_ws("queue_cancel", {"slot": name, "queue_id": queue_id, "content": _redacted})
+    # A cancelled entry whose editor was open took its hold with it, so the
+    # entries it held may run now.
+    from kiro_crew.dashboard.queue_edit_hold import release_and_drain
+
+    release_and_drain(state, slot, _entry)
     state.push_slots_update()
     sel().log_tool_invocation(
         session_key=f"dashboard:{name}",
@@ -98,6 +112,8 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
     Accepts ``{"content": "new text"}`` and replaces the content of the
     matching queue item in place (order preserved).  Broadcasts a
     ``queue_edit`` WebSocket event so all connected clients update in sync.
+    An optional ``holder`` names the saving editor, whose hold alone the save
+    releases (400 when it is not a string or is too long).
     """
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
@@ -115,6 +131,11 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
     content = body.get("content")
     if not isinstance(content, str) or not content.strip():
         return web.json_response({"error": "content must be a non-empty string"}, status=400)
+    from kiro_crew.dashboard.queue_edit_hold import holder_of, release_and_drain
+
+    holder, holder_err = holder_of(body)
+    if holder_err is not None:
+        return holder_err
     queued = next((i for i in slot._queue if i.get("id") == queue_id), None)
     from kiro_crew.dashboard import responsive_chat
 
@@ -126,10 +147,14 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
             },
             status=409,
         )
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+
     if not slot.queue_edit_by_id(
         queue_id,
         content,
         directive_user_origin=not bool(request.get("app", "")),
+        # The replacement words are the editor's: see ``api_chat``.
+        directive_owner_origin=is_host_owner_dashboard_request(request),
     ):
         return web.json_response({"error": "queue item not found"}, status=404)
     # The stored text is what the edit normalized to (attachment markers are
@@ -154,7 +179,14 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
     _edit_attachments = attachment_meta(entry.get("meta")) if entry is not None else {}
     if _edit_attachments:
         frame["meta"] = _edit_attachments
+    edit_rev = entry.get("edit_rev") if entry is not None else None
+    if isinstance(edit_rev, int):
+        frame["editRev"] = edit_rev
     state.broadcast_ws("queue_edit", frame)
+    # The edit is stored, so the hold its open editor placed can go: a turn
+    # that ended while the person typed starts now, with these words. Only
+    # this editor's hold: another tab may still have the card open.
+    release_and_drain(state, slot, entry, holder)
     state.push_slots_update()
     sel().log_tool_invocation(
         session_key=f"dashboard:{name}",
@@ -190,6 +222,9 @@ async def api_chat_slot_queue_reorder(request: web.Request) -> web.Response:
     order = body.get("order")
     if not isinstance(order, list) or not all(isinstance(x, str) for x in order):
         return web.json_response({"error": "order must be a list of queue id strings"}, status=400)
+    # A repeated id names one entry once, at its first place: kept twice, the
+    # same prompt would run as two turns.
+    order = list(dict.fromkeys(order))
     # Build lookup of current queue items by id
     by_id = {item["id"]: item for item in slot._queue}
     # Validate all ids exist
@@ -199,20 +234,10 @@ async def api_chat_slot_queue_reorder(request: web.Request) -> web.Response:
     # Reorder: place requested ids first in given order, then any remaining
     reordered = [by_id[qid] for qid in order if qid in by_id]
     remaining = [item for item in slot._queue if item["id"] not in set(order)]
-    slot._queue[:] = reordered + remaining
-    # Reorder the queued messages in the messages list to match
-    queued_msgs = [m for m in slot.messages if m.get("role") == "queued"]
-    other_msgs = [m for m in slot.messages if m.get("role") != "queued"]
-    queued_by_id: dict[str | None, dict] = {}
-    for m in queued_msgs:
-        try:
-            cls = json.loads(m.get("cls", "{}"))
-            queued_by_id[cls.get("queue_id")] = m
-        except (json.JSONDecodeError, TypeError):
-            pass
-    reordered_msgs = [queued_by_id[qid] for qid in order if qid in queued_by_id]
-    remaining_msgs = [m for m in queued_msgs if m not in reordered_msgs]
-    slot.messages[:] = other_msgs + reordered_msgs + remaining_msgs
+    from kiro_crew.dashboard.responsive_chat import keep_put_back_groups
+
+    slot._queue[:] = keep_put_back_groups(reordered + remaining, slot._queue)
+    _reorder_queued_rows(slot.messages, [item["id"] for item in slot._queue])
     slot.invalidate_source_links()
     state.broadcast_ws(
         "queue_reorder", {"slot": name, "order": [item["id"] for item in slot._queue]}
@@ -228,3 +253,65 @@ async def api_chat_slot_queue_reorder(request: web.Request) -> web.Response:
         metadata={"slot": name, "order_len": len(order)},
     )
     return web.json_response({"ok": True})
+
+
+async def api_chat_slot_steer_retract(request: web.Request) -> web.Response:
+    """POST /api/chat/slots/{slot}/steers/{mid}/retract — take back a pending steer.
+
+    Body ``{"action": "unsend" | "edit" | "queue"}``. Answers 202 once the take-back
+    is armed. Whether the turn read the steer first is decided afterwards and lands
+    on the steer's own row (``steer_retract``), which is what the dashboard reads.
+    409 when the steer is not pending, another steer or take-back is in
+    flight, or the harness cannot drop a steer. Refused to an app: a take-back
+    is offered only on the session's own human's steer.
+    """
+    state: DashboardState = request.app["state"]
+    name = request.match_info["slot"]
+    mid = request.match_info["mid"]
+    slot = state._slots.get(name)
+    if not slot:
+        return slot_not_found()
+    denied = deny_app_slot_access(request.get("app", ""), slot, name, "slot_steer_retract")
+    if denied is not None:
+        return denied
+    request_app = request.get("app", "")
+    if request_app:
+        reason = "only the person who sent a steer can take it back"
+        sel().log_api_access(
+            caller=request_app,
+            operation="slot_steer_retract",
+            outcome="denied",
+            source="app_isolation",
+            resources=f"slot={name}",
+            error=reason,
+        )
+        return web.json_response({"error": reason, "code": "steer_retract_forbidden"}, status=403)
+    body, body_err = await read_bounded_json(request)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    from kiro_crew.dashboard import steer_retract
+
+    action = body.get("action")
+    if not isinstance(action, str) or action not in steer_retract.RETRACT_ACTIONS:
+        return web.json_response(
+            {
+                "error": "action must be one of: edit, queue, unsend",
+                "code": "steer_retract_bad_action",
+            },
+            status=400,
+        )
+    outcome = await steer_retract.begin(state, slot, mid, action)
+    refusal = steer_retract.REFUSALS.get(outcome)
+    if refusal is not None:
+        return web.json_response({"error": refusal[0], "code": refusal[1]}, status=409)
+    sel().log_tool_invocation(
+        session_key=f"dashboard:{name}",
+        agent="kirocrew",
+        source="dashboard",
+        tool_name="steer_retract",
+        tool_kind="permission",
+        outcome="allowed",
+        metadata={"slot": name, "action": action},
+    )
+    return web.json_response({"ok": True, "pending": True}, status=202)

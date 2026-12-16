@@ -29,15 +29,13 @@
  */
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { MoreHorizontal } from 'lucide-react'
 import { api, type FileMenuContext, type FileMenuSurface } from '../api/client'
 import AppIcon from '../components/AppIcon'
-import {
-  DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
-} from '../components/ui/dropdown-menu'
 import { i18nT } from '../i18n/t'
 import { store } from '../store'
-import { HOVER_NONE_ACTIONS_ROW_CLS } from '../utils/touchActions'
+import { pathBasename } from '../utils/pathBasename'
+import { safeHttpUrl } from '../lib/safeUrl'
+import { filePopoutSlot } from '../utils/filePopout'
 
 /**
  * How a host surface receives a dispatch failure — the same shape `MarkdownPanel`'s
@@ -74,7 +72,7 @@ export interface ContributedFileMenuItem {
    * deceptively, call its row "Download". Without a visible owner the reader cannot
    * tell that clicking it hands the file's path to a third party.
    *
-   * Mirrors `appLabel` in `apps/command-bar/contributedCommands.ts`, whose own note
+   * Mirrors `appLabel` in `components/commandBar/contributedCommands.ts`, whose own note
    * records why this must never degrade to empty: a row with no attribution renders
    * character-for-character like a builtin. So it steps down -- `displayName`, else
    * `name`, else that name clipped to `MAX_LABEL` -- and is always non-empty for a row
@@ -187,7 +185,7 @@ function warnAttributionClipped(appName: string, id: unknown, reason: string): v
  * met the install check. The trailing slash on the prefix is what stops a sibling app
  * (`/api/apps/foobar/x`) from passing `foo`'s allowlist.
  */
-function endpointAllowed(appName: string, endpoint: string): boolean {
+export function endpointAllowed(appName: string, endpoint: string, allowProxyNamespace: boolean): boolean {
   if (!appName || !endpoint) return false
   // A reserved segment is never an app's own namespace, whatever the app is called:
   // `/api/apps/registry/install` is a shared literal route mounted before the
@@ -221,22 +219,18 @@ function endpointAllowed(appName: string, endpoint: string): boolean {
   // routed, so `/api/apps/foo/./uninstall` reads as an app route here and still arrives
   // at core's uninstall handler. The leading empty segment is the path's own root slash.
   if (path.split('/').slice(1).some(seg => seg === '' || seg === '.')) return false
-  // BOTH documented app namespaces, mirroring `app_endpoint_allowed` in
-  // `apps/manifest.py` AS THE FILE-MENU CALLER INVOKES IT
-  // (`allow_proxy_namespace=True`). This mirror has exactly one consumer, so the
-  // per-caller flag the Python side carries would be a parameter with a single value
-  // here; the flag exists there because that check is shared with the publish-provider
-  // registry, which keeps the narrower in-gateway shape.
+  // Mirrors `app_endpoint_allowed` in `apps/manifest.py`, flag included: a file-menu
+  // row passes `allowProxyNamespace: true`, a Sessions New row (`sessionCreateItems`)
+  // passes false and keeps the narrower in-gateway shape.
   //
   // Which namespace an app owns is decided by whether it declares
   // `backend.entryPoint` (its own process, reverse-proxied at `/apps/<app>/api/`) or only
   // `backend.hooks.routes` (in-gateway at `/api/apps/<app>/`), never by the app. The
   // reserved core segments apply to the in-gateway prefix ALONE — the proxy namespace
   // forwards wholesale into the app's process, so core serves nothing under it.
-  for (const [prefix, reserved] of [
-    [`/api/apps/${appName}/`, CORE_APP_ROUTE_SEGMENTS],
-    [`/apps/${appName}/api/`, new Set<string>()],
-  ] as const) {
+  const namespaces: [string, ReadonlySet<string>][] = [[`/api/apps/${appName}/`, CORE_APP_ROUTE_SEGMENTS]]
+  if (allowProxyNamespace) namespaces.push([`/apps/${appName}/api/`, new Set<string>()])
+  for (const [prefix, reserved] of namespaces) {
     if (!(path + '/').startsWith(prefix)) continue
     // First segment below the app's prefix, cut at a query or fragment for the reason the
     // Python mirror gives: the router matches on the path alone, so `/uninstall?x=1` still
@@ -268,7 +262,7 @@ function readItem(app: FileMenuAppRecord, raw: unknown): ContributedFileMenuItem
     return null
   }
   const endpoint = str(obj.endpoint)
-  if (!endpointAllowed(app.name, endpoint)) {
+  if (!endpointAllowed(app.name, endpoint, true)) {
     warnContributionSkipped(app.name, id, `endpoint must route under /api/apps/${app.name}/`)
     return null
   }
@@ -406,7 +400,7 @@ export function fileMenuItemMatches(
   const { extensions, kinds } = item.when
   if (kinds.length && !kinds.includes(node.kind)) return false
   if (extensions.length) {
-    const base = node.path.split('/').pop() ?? ''
+    const base = pathBasename(node.path)
     // A leading-dot name (`.gitignore`) is a name, not an extension.
     const dot = base.lastIndexOf('.')
     if (dot <= 0) return false
@@ -450,12 +444,19 @@ export function invokeFileMenuItem(
   // through. Read HERE, in the one dispatcher all three surfaces call, rather than
   // threaded as a prop through each of them: a surface that forgot the prop would fail
   // OPEN, and silently.
-  const slot = store.getState().chat.activeSlot
+  const slot = filePopoutSlot() ?? store.getState().chat.activeSlot
   void api.invokeFileMenuItem(
     item,
     ctx,
     slot ? `dashboard:${slot}` : undefined,
-  ).catch((err: unknown) => {
+  ).then(result => {
+    if (typeof result?.message !== 'string' || !result.message.trim()) return
+    const url = typeof result.url === 'string' ? safeHttpUrl(result.url) : null
+    // Same host bus as AppHost; no app UI, feed write, or implicit navigation.
+    window.dispatchEvent(new CustomEvent('mc:notify', {
+      detail: { source: 'file-menu', message: result.message, url: url ?? undefined, type: 'success' },
+    }))
+  }).catch((err: unknown) => {
     // The thrown value is an `ApiError` carrying the endpoint's own response text (or
     // `HTTP <status>`), so it is already the most specific thing there is to say; the
     // `String` arm covers a non-Error rejection rather than reporting an empty banner.
@@ -471,88 +472,4 @@ export function invokeFileMenuItem(
 export function FileMenuItemIcon({ name }: { name?: string }) {
   if (!name) return null
   return <AppIcon icon={name} size={14} />
-}
-
-/**
- * Hover-revealed actions for the `folder-row` surface, behind ONE overflow trigger.
- *
- * A row of peer buttons is capped at two (`max-two-buttons-per-row`), and the count here
- * is an app's to choose — three declaring apps would put three unranked icon buttons in a
- * listing row that a sidebar or split pane clips before it degrades. So the rows always
- * collapse into a single kebab, even for one contribution: the trigger is one control
- * whatever it holds, and a row whose control count changes when an app is installed is
- * worse than one that never does.
- *
- * `DropdownMenu` is the row-action overflow the dashboard already uses
- * (`CronRowActions`), which is what supplies the roving focus, Escape-to-close and
- * focus-restore rather than this file re-deriving them.
- */
-export function FolderRowActions({
-  items,
-  node,
-  onError,
-}: {
-  items: readonly ContributedFileMenuItem[]
-  node: FileMenuNode
-  /** Where a dispatch failure goes; the panel renders it through its own ErrorNotice. */
-  onError: ReportFileMenuError
-}) {
-  if (items.length === 0) return null
-  const label = i18nT('components.fileMenuContributions.app_actions')
-  return (
-    // role="presentation" keeps the wrapper out of the accessibility tree while it stops
-    // the interaction from reaching the enclosing row: the row is a `role="button"` with
-    // its own click and Enter/Space handlers, so opening this menu would otherwise also
-    // navigate into the folder or open the file.
-    <span
-      role="presentation"
-      onClick={e => e.stopPropagation()}
-      onKeyDown={e => e.stopPropagation()}
-      // Hover-reveal keeps the row quiet on a pointer device, but on a touch screen
-      // there is no hover and nothing here has been focused yet, so `opacity-0` alone
-      // left the ONLY trigger for these actions permanently invisible. Keyed on hover
-      // CAPABILITY rather than a width breakpoint (`HOVER_NONE_ACTIONS_ROW_CLS`, the
-      // repo's owned constant): a narrow desktop window still hovers, and a wide tablet
-      // still does not.
-      className={`flex items-center opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity ${HOVER_NONE_ACTIONS_ROW_CLS}`}
-    >
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            aria-label={label}
-            title={label}
-            // The row constant above carries `[&_button]:p-3` for the tap target, but
-            // padding cannot grow a box whose width and height are fixed — so the SIZE
-            // is overridden here instead, or the trigger would become visible on touch
-            // and still be a 22px target.
-            className="flex items-center justify-center w-[22px] h-[22px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded text-muted hover:text-text hover:bg-bg-hover bg-transparent border-none cursor-pointer"
-          >
-            <MoreHorizontal size={14} className="lucide-inline" />
-          </button>
-        </DropdownMenuTrigger>
-        {/* Capped like `RejectDropdown`: `KEBAB_RE` bounds an app name's alphabet and not
-            its length, so an unconstrained menu widened past a 320px viewport and pushed
-            its own rows off-screen. `calc(100vw-2rem)` is what keeps it inside the
-            narrowest one. */}
-        <DropdownMenuContent align="end" className="min-w-[180px] max-w-[min(420px,calc(100vw-2rem))]">
-          {items.map(item => (
-            <DropdownMenuItem
-              key={`${item.app}:${item.id}`}
-              onSelect={() =>
-                invokeFileMenuItem(
-                  item,
-                  { surface: 'folder-row', path: node.path, kind: node.kind },
-                  onError,
-                )
-              }
-            >
-              <FileMenuItemIcon name={item.icon} />
-              <FileMenuItemLabel item={item} />
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </span>
-  )
 }

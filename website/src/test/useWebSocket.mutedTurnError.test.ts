@@ -43,11 +43,12 @@ import { store as globalStore } from '../store'
 import { setActiveSlot, clearMessages } from '../store/chatSlice'
 import { markSlotRead, sseSlots } from '../store/dashboardSlice'
 import { _resetSlotReadRelayForTest } from '../lib/slotReadRelay'
-import { MC_NOTIFICATION_EVENT, TURN_DONE_KIND } from '../hooks/notificationEvent'
+import { APPROVAL_KIND, MC_NOTIFICATION_EVENT, TURN_DONE_KIND } from '../hooks/notificationEvent'
 import { _resetTurnErrorsForTest, isTerminalErrorRow } from '../hooks/turnError'
 import { UNREAD_ON_ATTENTION_KEY } from '../hooks/unreadOnAttention'
 
 const CONDUCTOR = 'slot-conductor'
+const FAILED_BODY = 'This turn failed. Open the session to see why.'
 const WORKER = 'slot-worker'
 const WS_INSTANCES: MockWebSocket[] = []
 
@@ -126,13 +127,19 @@ describe('muted worker turn end over the dashboard socket', () => {
   const done = { type: 'chat_done', data: { slot: WORKER, ts: '2026-10-09T00:00:05Z', continuing: false } }
   const unread = () => globalStore.getState().dashboard.unreadSlots
   const turnChimes = () => chimes.filter(k => k === TURN_DONE_KIND).length
+  // A turn that stopped for the user (a question or a terminal error) plays the
+  // approval sound, not the turn sound.
+  const approvalChimes = () => chimes.filter(k => k === APPROVAL_KIND).length
+  const toastBody = () => (postNativeNotification.mock.lastCall?.[1] as { body?: string } | undefined)?.body
 
   it('muted + terminal error: chime, toast and unread all fire', () => {
     const ws = mount(true)
     send(ws, row('error'))
     send(ws, done)
-    expect(turnChimes()).toBe(1)
+    expect(turnChimes()).toBe(0)
+    expect(approvalChimes()).toBe(1)
     expect(postNativeNotification).toHaveBeenCalledTimes(1)
+    expect(toastBody()).toBe(FAILED_BODY)
     expect(unread()).toContain(WORKER)
   })
 
@@ -203,13 +210,56 @@ describe('muted worker turn end over the dashboard socket', () => {
     send(ws, done)
     expect(turnChimes()).toBe(1)
     expect(postNativeNotification).toHaveBeenCalledTimes(1)
+    expect(toastBody()).toBe('Response ready')
     expect(unread()).toContain(WORKER)
     globalStore.dispatch(markSlotRead(WORKER))
     send(ws, row('error'))
     send(ws, { type: 'chat_done', data: { slot: WORKER, ts: '2026-10-09T00:00:09Z', continuing: false } })
-    expect(turnChimes()).toBe(2)
+    expect(turnChimes()).toBe(1)
+    expect(approvalChimes()).toBe(1)
     expect(postNativeNotification).toHaveBeenCalledTimes(2)
+    expect(toastBody()).toBe(FAILED_BODY)
     expect(unread()).toContain(WORKER)
+  })
+
+  // #23084: the turn-done toast names an untitled session (its stored title
+  // can be the raw slot key) "Untitled session"; a titled one keeps its title.
+  it.each([
+    ['an untitled session (title equals the key)', WORKER, 'Untitled session'],
+    ['a titled session', 'Fix the build', 'Fix the build'],
+  ])('the turn-done toast title for %s', (_case, stored, shown) => {
+    const ws = mount(false)
+    globalStore.dispatch(sseSlots([
+      { key: CONDUCTOR, messages: 1, running: false },
+      { key: WORKER, title: stored, messages: 1, running: true, created_by: CONDUCTOR },
+    ]))
+    send(ws, row('assistant'))
+    send(ws, done)
+    expect(postNativeNotification).toHaveBeenCalledTimes(1)
+    expect(postNativeNotification.mock.calls[0][0]).toBe(shown)
+  })
+
+  it('the turn-done toast for a session missing from the slot list keeps its key', () => {
+    const ws = mount(false)
+    globalStore.dispatch(sseSlots([{ key: CONDUCTOR, messages: 1, running: false }]))
+    send(ws, row('assistant'))
+    send(ws, done)
+    expect(postNativeNotification).toHaveBeenCalledTimes(1)
+    expect(postNativeNotification.mock.calls[0][0]).toBe(WORKER)
+  })
+
+  it('a failed turn that also hints needs_input still says it failed', () => {
+    const ws = mount(false)
+    send(ws, row('error'))
+    send(ws, { type: 'chat_done', data: { slot: WORKER, ts: '2026-10-09T00:00:05Z', continuing: false, needs_input: true } })
+    expect(toastBody()).toBe(FAILED_BODY)
+  })
+
+  it('a transient-retry row keeps the routine body', () => {
+    const ws = mount(false)
+    send(ws, row('error', { meta: { kind: 'transient_retry', notice: 'transient_retrying' } }))
+    send(ws, done)
+    expect(toastBody()).toBe('Response ready')
   })
 
   // Per-row mute (`slot.muted`, set from the worker's own kebab menu) gates
@@ -227,7 +277,8 @@ describe('muted worker turn end over the dashboard socket', () => {
     const ws = mount(false, true)
     send(ws, row('assistant'))
     send(ws, { type: 'chat_done', data: { slot: WORKER, ts: '2026-10-09T00:00:05Z', continuing: false, needs_input: true } })
-    expect(turnChimes()).toBe(1)
+    expect(turnChimes()).toBe(0)
+    expect(approvalChimes()).toBe(1)
     expect(postNativeNotification).toHaveBeenCalledTimes(1)
   })
 
@@ -235,8 +286,10 @@ describe('muted worker turn end over the dashboard socket', () => {
     const ws = mount(false, true)
     send(ws, row('error'))
     send(ws, done)
-    expect(turnChimes()).toBe(1)
+    expect(turnChimes()).toBe(0)
+    expect(approvalChimes()).toBe(1)
     expect(postNativeNotification).toHaveBeenCalledTimes(1)
+    expect(toastBody()).toBe(FAILED_BODY)
     expect(unread()).toContain(WORKER)
   })
 })

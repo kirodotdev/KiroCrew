@@ -12,27 +12,50 @@
  * the distinction being locked in, so a revert to the static import fails the
  * "not loaded" case before any assertion about rendering runs.
  */
-import { describe, it, expect, vi } from 'vitest'
-import { render } from '@testing-library/react'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
+import { act, render, waitFor } from '@testing-library/react'
 
-const probe = vi.hoisted(() => ({ loads: 0 }))
-
-vi.mock('mermaid', () => {
-  probe.loads++
-  return {
-    default: {
-      initialize: vi.fn(),
-      render: vi.fn().mockResolvedValue({ svg: '<svg data-testid="diagram"></svg>' }),
+const probe = vi.hoisted(() => {
+  const counter = {
+    loads: 0,
+    mermaidModule: () => {
+      counter.loads++
+      return {
+        default: {
+          initialize: vi.fn(),
+          render: vi.fn().mockResolvedValue({ svg: '<svg data-testid="diagram"></svg>' }),
+        },
+      }
     },
   }
+  return counter
 })
 
-import MarkdownRenderer from '../components/MarkdownRenderer'
+vi.mock('mermaid', () => probe.mermaidModule())
+
+import { namedCeiling } from './namedCeiling'
+// Loaded once while the file is collected, so each case's fresh graph below
+// re-runs it from the transform cache instead of transforming it inside
+// beforeEach's timeout.
+import '../components/MarkdownRenderer'
+
+let MarkdownRenderer: typeof import('../components/MarkdownRenderer').default
+
+// vitest caches a loaded module for the module graph, and keeps a package mock's
+// factory result across vi.resetModules(). Each case imports the renderer into
+// a fresh graph with the mock registered again, so it counts only the loads it
+// causes itself.
+beforeEach(async () => {
+  vi.resetModules()
+  vi.doMock('mermaid', () => probe.mermaidModule())
+  probe.loads = 0
+  ;({ default: MarkdownRenderer } = await import('../components/MarkdownRenderer'))
+})
 
 describe('mermaid is loaded on demand', () => {
   it('is not loaded by importing the renderer', () => {
-    // The import above already ran. A static import would have pulled mermaid
-    // in with it, before any component mounted.
+    // The import in beforeEach already ran. A static import would have pulled
+    // mermaid in with it, before any component mounted.
     expect(probe.loads).toBe(0)
   })
 
@@ -45,10 +68,17 @@ describe('mermaid is loaded on demand', () => {
   it('is loaded exactly once when diagram fences render', async () => {
     // Two fences in one document: the load happens (on demand) and happens
     // ONCE — the cached module promise, and `import()` itself, dedupe it.
-    // Cases above must run first; the cache is module-scoped for the file.
-    render(<MarkdownRenderer content={'```mermaid\ngraph TD;A-->B\n```\n\n```mermaid\ngraph TD;C-->D\n```'} />)
-    await vi.waitFor(() => expect(probe.loads).toBe(1))
-    await Promise.resolve()
+    const { container } = render(<MarkdownRenderer content={'```mermaid\ngraph TD;A-->B\n```\n\n```mermaid\ngraph TD;C-->D\n```'} />)
+    // The load and both draws resolve after render returns. The draw inserts
+    // each SVG and then stores it in state, so waiting for the SVGs inside act
+    // keeps that state update in the same act scope.
+    await act(async () => {
+      // Chain: MermaidBlock.draw() -> dynamic import('mermaid') -> render -> SVG install. Both waits sit behind that
+      // lazy boundary, so each carries an explicit ceiling instead of the 1000 ms default.
+      await vi.waitFor(() => expect(probe.loads).toBe(1), { timeout: 5000 })
+      await waitFor(() => expect(container.querySelectorAll('[data-testid="diagram"]')).toHaveLength(2),
+        namedCeiling('MERMAID_LAZY_DRAWS', 5000))
+    })
     expect(probe.loads).toBe(1)
   })
 })

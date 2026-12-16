@@ -16,50 +16,33 @@ from __future__ import annotations
 import logging
 import re
 
+from kiro_crew.sentence_marks import (
+    LATIN_SENTENCE_ENDS,
+    SPACED_SENTENCE_ENDS,
+    SPACELESS_SENTENCE_ENDS,
+)
+
 logger = logging.getLogger(__name__)
 
-# Hallucination filter — suppress Whisper-family transcription artefacts.
-#
-# Whisper models fed silence or low-energy audio produce two recognisable
-# artefacts, and both are worse than an empty transcript in this app: the text
-# goes to agents, so a hallucinated sign-off becomes a meeting note, and a phrase
-# repeated forty times becomes forty note lines.
+# Whisper models fed silence or low-energy audio produce two artefacts, both worse
+# than an empty transcript because the text goes to agents as notes:
 #
 #  1. One phrase repeating ("Thank you. Thank you. Thank you. …")
-#  2. Boilerplate unrelated to the audio — subtitle credits, sign-offs, stock
-#     phrases memorised from the training set's video captions.
+#  2. Boilerplate unrelated to the audio, such as subtitle credits.
 #
-# Applied to every Whisper-family provider. The repetition collapse below is
-# pure text logic and language-independent; the boilerplate list is English-only
-# and matches nothing in a zh-CN or de-DE transcript, so a non-English recording
-# gets the repetition half of this filter and none of the phrase half.
-# AWS Transcribe uses a different decoder and does not produce these,
-# so it is deliberately excluded rather than filtered "just in case" — running
-# the filter there could only ever delete genuine speech.
-# ---------------------------------------------------------------------------
+# The repetition collapse is language-independent; the boilerplate list is
+# English-only, so other languages get only the repetition half. AWS Transcribe
+# does not produce these artefacts and is excluded: filtering it could only delete
+# genuine speech.
 
 # Boilerplate phrases Whisper hallucinates on silence. Compared case-insensitively.
-# LIST DISCIPLINE: an entry must be a CAPTION ARTEFACT — text that exists because
-# a transcript was produced, not because anyone spoke. "Implausible as dictated
-# speech" was the earlier bar and it was not strict enough: it admitted sign-offs
-# and subscribe CTAs ("thank you for watching", "don't forget to subscribe",
-# "hit the bell", "see you in the next video"), which anyone recording a demo or
-# dictating a video script says out loud. Because the match is whole-sentence and
-# a transcript filtered down to nothing returns None, such an entry can delete the
-# only sentence a recording had — the speaker's own words, unrecoverable. Those
-# entries are gone, along with the ordinary-speech phrases dropped before them
-# ("goodbye", "copyright", "thanks for listening", "thanks for joining", "see you
-# next time", "all rights reserved").
-#
-# What remains is attribution text a caption track carries about itself. Nobody
-# utters "Subtitles by the Amara.org community" into a voice memo, so no reading of
-# these deletes speech.
-#
-# Residual, accepted deliberately: a single un-repeated hallucinated sign-off now
-# survives into the transcript. That is the safe direction of the trade — one stray
-# line a reader can see and ignore, versus silently destroying real speech — and the
-# repetition collapse below still removes the far more common form of this artefact,
-# where the model emits the same sign-off for the rest of the decode window.
+# An entry must be a CAPTION ARTEFACT: text that exists because a transcript was
+# produced, not because anyone spoke. Sign-offs and subscribe CTAs ("thank you for
+# watching", "don't forget to subscribe") do not qualify: people say them out loud,
+# and because the match is whole-sentence and an emptied transcript returns None,
+# such an entry can delete the only sentence a recording had. The accepted cost is
+# that a single un-repeated hallucinated sign-off survives; the repetition collapse
+# still removes the common form, where the model repeats it for the whole window.
 _WHISPER_BOILERPLATE: tuple[str, ...] = (
     "subtitles by",
     "subtitles by amara.org",
@@ -81,23 +64,57 @@ _WHISPER_BOILERPLATE: tuple[str, ...] = (
 # is still far below the artefact and comfortably above plausible emphasis.
 _REPEAT_THRESHOLD = 6
 
-# Boilerplate matches the WHOLE sentence only, never a substring and never a
-# word-count neighbourhood. Anything looser deletes real speech: a bare
-# substring rule drops "Thanks for joining today's standup, let's start", and
-# even a one-word slack drops "Thanks for joining, everyone." — a normal
-# meeting opener. This filter runs on every Whisper-family transcript, so a
-# false positive is silent loss of genuine speech; a false negative is one
-# stray boilerplate line, which the repetition collapse usually removes anyway.
-# Known multi-word artefact shapes ("Subtitles by Amara.org") are covered by
+# Boilerplate matches the WHOLE sentence only, never a substring or a word-count
+# neighbourhood: anything looser deletes real speech ("Thanks for joining,
+# everyone." is a normal meeting opener). Multi-word artefacts are covered by
 # listing the full phrase in _WHISPER_BOILERPLATE, not by loosening the match.
 
 
 def _is_boilerplate_line(line: str) -> bool:
     """Return True if *line* is exactly (case/punctuation aside) known boilerplate."""
-    stripped = line.strip().rstrip(".!?,;:").strip().lower()
+    stripped = (
+        line.strip()
+        .rstrip(f"{LATIN_SENTENCE_ENDS}{SPACED_SENTENCE_ENDS}{SPACELESS_SENTENCE_ENDS},;:")
+        .strip()
+        .lower()
+    )
     if not stripped:
         return False
     return stripped in _WHISPER_BOILERPLATE
+
+
+#: Where a transcript's sentences meet: whitespace after a Latin or spaced mark, as on
+#: an English transcript, right after a run of spaceless marks, with or without
+#: whitespace, so a Chinese or Japanese transcript splits too, and at a line break
+#: after any other text, as every other core text check splits there.
+_SENTENCE_GAP_RE = re.compile(
+    rf"(?<=[{re.escape(LATIN_SENTENCE_ENDS)}{SPACED_SENTENCE_ENDS}])\s+"
+    rf"|(?<=[{SPACELESS_SENTENCE_ENDS}])(?![{SPACELESS_SENTENCE_ENDS}])(?:\s+|(?=\S))"
+    r"|(?<=\S)[^\S\n]*\n\s*"
+)
+_SPACED_GAP_MARKS = LATIN_SENTENCE_ENDS + SPACED_SENTENCE_ENDS
+
+
+def _sentences(text: str) -> list[tuple[str, str]]:
+    """*text*'s ``(sentence, gap)`` pairs; the gap rejoins it to the next sentence.
+
+    After a Latin or spaced mark the gap is one space, as an English transcript is
+    rejoined. After a spaceless mark or at a line break it is the transcript's own
+    whitespace, so a Chinese or Japanese transcript gains no space it did not have
+    and a line with no mark at its end stays a line.
+    """
+    pairs: list[tuple[str, str]] = []
+    start = 0
+    for match in _SENTENCE_GAP_RE.finditer(text):
+        spaced = text[match.start() - 1] in _SPACED_GAP_MARKS
+        pairs.append((text[start : match.start()], " " if spaced else match.group()))
+        start = match.end()
+    pairs.append((text[start:], ""))
+    return pairs
+
+
+def _joined(sentences: list[tuple[str, str]]) -> str:
+    return "".join(sentence + gap for sentence, gap in sentences)
 
 
 def _collapse_repeated_phrases(text: str) -> str:
@@ -107,22 +124,24 @@ def _collapse_repeated_phrases(text: str) -> str:
     Only CONSECUTIVE runs collapse: the same sentence recurring later in a
     meeting is ordinary speech, not an artefact.
     """
-    sentences = re.split(r"(?<=[.!?])\s+", text)
+    sentences = _sentences(text)
     if len(sentences) <= 1:
         return text
-    output: list[str] = []
+    output: list[tuple[str, str]] = []
     i = 0
     while i < len(sentences):
-        current_norm = sentences[i].strip().lower()
+        current_norm = sentences[i][0].strip().lower()
         j = i + 1
-        while j < len(sentences) and sentences[j].strip().lower() == current_norm:
+        while j < len(sentences) and sentences[j][0].strip().lower() == current_norm:
             j += 1
         if j - i >= _REPEAT_THRESHOLD:
-            output.append(sentences[i])
+            # The kept copy takes the gap after the whole run, so what follows
+            # the run is spaced as it was.
+            output.append((sentences[i][0], sentences[j - 1][1]))
         else:
             output.extend(sentences[i:j])
         i = j
-    return " ".join(output)
+    return _joined(output)
 
 
 def filter_hallucinations(text: str) -> str:
@@ -145,15 +164,18 @@ def filter_hallucinations(text: str) -> str:
     """
     if not text:
         return text
-    before = len(re.split(r"(?<=[.!?])\s+", text))
+    before = len(_sentences(text))
     text = _collapse_repeated_phrases(text)
-    sentences = re.split(r"(?<=[.!?])\s+", text)
+    sentences = _sentences(text)
     collapsed = before - len(sentences)
 
-    kept: list[str] = []
+    kept: list[tuple[str, str]] = []
     dropped: list[str] = []
-    for sentence in sentences:
-        (dropped if _is_boilerplate_line(sentence) else kept).append(sentence)
+    for sentence, gap in sentences:
+        if _is_boilerplate_line(sentence):
+            dropped.append(sentence)
+        else:
+            kept.append((sentence, gap))
 
     if collapsed or dropped:
         logger.info(
@@ -164,7 +186,7 @@ def filter_hallucinations(text: str) -> str:
             (": " + "; ".join(sorted(set(dropped)))) if dropped else "",
         )
 
-    result = " ".join(kept).strip()
+    result = _joined(kept).strip()
     if not result:
         logger.warning(
             "stt hallucination filter: discarded the entire transcript as "

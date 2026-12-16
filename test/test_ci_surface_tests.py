@@ -1,31 +1,36 @@
 """Tests for the CI surface-test selector (``scripts/ci-surface-tests.py``).
 
-The selector decides which tests must still run when a diff touches only ONE
-surface. Its contract is **deny-by-default**: it may only skip a file it can
-positively prove is single-surface, so a heuristic miss costs CI time rather
-than silently dropping a cross-surface parity guard.
-
-These tests pin that contract, because the failure mode they guard against is
-invisible: a guard quietly stops running and the drift it protects against
-ships green.
+The selector picks the tests that must still run when a diff touches only ONE
+surface. It is deny-by-default: it skips only a file it can prove is single-surface,
+so a miss costs CI time instead of silently dropping a cross-surface parity guard.
 """
 
 from __future__ import annotations
 
+import fnmatch
+import hashlib
 import importlib.util
 import os
+import random
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 import pytest
+
+from scripts.ci_file_shards import FileShards, read_targets
 
 # One xdist worker for the whole module: every test here derives from ONE module-cached
 # scan of src/ (rglob + ast.parse, ~30s). Under `--dist loadgroup` an unmarked module is
 # spread across workers and each worker re-pays that scan -- measured at 5 workers x 40-75s
 # per full run for this file alone. Grouping keeps the cache single-copy per run.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_test_ci_surface_tests")
+
+#: ``test_posix_scope_is_unfiltered`` collects the backend scope twice, 40 s of CPU
+#: alone on a fast host. Eight times that is over the ``tree_scan`` group default
+#: (``TREE_SCAN_TIMEOUT_SECS`` in ``conftest.py``), so it carries its own budget.
+POSIX_SCOPE_TIMEOUT_SECS = 360
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = _REPO_ROOT / "scripts" / "ci-surface-tests.py"
 
@@ -43,21 +48,20 @@ def _load_selector():
 def selector():
     """The selector module, with ``collect`` memoized for the module's lifetime.
 
-    ``collect`` rglobs and regex-scans every ``test_*.py`` under all three
-    testpath roots -- ~3s a call -- and this module calls it once per parametrized
-    guard over only three distinct answers. The memo key carries ``_is_windows()``
-    because the Windows filter is applied inside ``collect``:
-    ``test_posix_scope_is_unfiltered`` patches that seam between two
-    ``collect("backend")`` calls and must still see two different scopes.
+    ``collect`` costs ~3s a call. The memo key carries ``_is_windows()`` because the
+    Windows filter runs inside ``collect``, and ``test_posix_scope_is_unfiltered``
+    patches that seam between two ``collect("backend")`` calls. ``for_windows``
+    is a key of its own, so the Windows list asked for on a POSIX host is worked
+    out from that argument and never read back from a patched seam.
     """
     module = _load_selector()
-    memo: dict[tuple[str, bool], list[str]] = {}
+    memo: dict[tuple[str, bool, bool], list[str]] = {}
     uncached = module.collect
 
-    def collect(surface: str) -> list[str]:
-        key = (surface, module._is_windows())
+    def collect(surface: str, for_windows: bool = False) -> list[str]:
+        key = (surface, module._is_windows(), for_windows)
         if key not in memo:
-            memo[key] = uncached(surface)
+            memo[key] = uncached(surface, for_windows=for_windows)
         # A copy, so a caller that sorts or filters in place cannot poison the memo.
         return list(memo[key])
 
@@ -82,12 +86,6 @@ _BACKEND_GUARDS = (
     "test/test_artifact_import_parity.py",
     "test/test_knowledge_formats_parity.py",
     "test/test_windows_signing_contract.py",
-    "test/test_meetings_routes.py",
-    # Under the third testpath root -- these were silently unscanned until
-    # src/kiro_crew/apps/builtins was added to _BACKEND_ROOTS.
-    "src/kiro_crew/apps/builtins/design_critique/tests/test_manifest.py",
-    "src/kiro_crew/apps/builtins/crew_companion/tests/test_manifest.py",
-    "src/kiro_crew/apps/builtins/ops_mission_control/tests/test_routes_claim_and_slot.py",
 )
 
 _FRONTEND_GUARDS = (
@@ -132,21 +130,14 @@ def test_frontend_guards_are_never_skipped(selector, guard: str) -> None:
 def test_backend_roots_cover_every_configured_testpath() -> None:
     """Every setup.cfg `testpaths` entry must be a scanned root.
 
-    This is the contract that actually keeps the selector honest. A test file
-    under an unenumerated root is not "unclassified but still running" -- the
-    reduced run passes explicit paths, so it never runs at all. Adding a new
-    testpath without adding it here must fail loudly.
+    The reduced run passes explicit paths, so a test under an unscanned root never
+    runs at all.
     """
     import configparser
 
     parser = configparser.ConfigParser()
-    # `encoding` is not optional here. `ConfigParser.read` opens with no encoding,
-    # which decodes using `locale.getpreferredencoding()` -- UTF-8 on POSIX, but
-    # the legacy ANSI code page on Windows. `setup.cfg` contains non-ASCII (em
-    # dashes in its comments), so on a CJK Windows host this raises
-    # `UnicodeDecodeError` and the contract below is never checked at all. Same
-    # failure class `scripts/check_subprocess_encoding.py` exists for, reached
-    # through a file read rather than a subprocess pipe.
+    # Without `encoding`, the read uses the Windows ANSI code page, and setup.cfg's
+    # non-ASCII bytes raise `UnicodeDecodeError` on a CJK Windows host.
     parser.read(_REPO_ROOT / "setup.cfg", encoding="utf-8")
     configured = parser.get("tool:pytest", "testpaths").split()
     assert configured, "setup.cfg declares no testpaths -- selector cannot be verified"
@@ -161,16 +152,9 @@ def test_backend_roots_cover_every_configured_testpath() -> None:
 def test_setup_cfg_carries_non_ascii_so_its_read_must_pin_utf8() -> None:
     """Pins WHY the read above names an encoding, on hosts that cannot show it.
 
-    The defect is host-conditioned: an unpinned `ConfigParser.read` only
-    misbehaves where `locale.getpreferredencoding()` is not UTF-8, so a UTF-8 CI
-    runner passes either way and cannot exercise it. The two facts that make the
-    encoding load-bearing DO hold everywhere, and this asserts both -- so the
-    guard cannot rot silently on the runners that never feel it.
-
-    Deliberately not a repo-wide "missing encoding=" rule. `cross-platform.yml`
-    documents why it ships none (a line regex breaks on nested and multi-line
-    calls), and an AST version means editing `.github/workflows/**`. This stays
-    the size of the defect.
+    An unpinned read breaks only where `locale.getpreferredencoding()` is not UTF-8,
+    so a UTF-8 runner cannot show it; the two facts that make the encoding matter
+    hold everywhere, and this asserts both.
     """
     import configparser
 
@@ -195,10 +179,8 @@ def test_setup_cfg_carries_non_ascii_so_its_read_must_pin_utf8() -> None:
 def test_frontend_spec_roots_cover_vitest_include(selector) -> None:
     """Every root in vitest's `test.include` must be a scanned frontend root.
 
-    The mirror of the backend contract above. vitest overrides `include` in
-    website/vite.config.ts, so that list -- not the vitest default -- is the
-    authoritative set of specs the frontend job runs. A root missing here is
-    dropped wholesale on a backend-only diff.
+    website/vite.config.ts overrides `include`, so that list is the set of specs the
+    frontend job runs. A root missing here is dropped on a backend-only diff.
     """
     config = (_REPO_ROOT / "website" / "vite.config.ts").read_text(encoding="utf-8")
     # The test-config include is the one listing *.test.* globs (the other
@@ -265,20 +247,9 @@ def test_frontend_escape_patterns_are_detected(selector, tmp_path) -> None:
 def test_backend_owned_config_references_are_cross_surface(selector, tmp_path) -> None:
     """A spec naming a backend-owned config file must stay in the must-run set.
 
-    pyproject.toml, setup.cfg and the other TOML/CFG/YAML configs are all
-    backend-owned (the one exception, website/AUTOSDE.yaml, only makes the
-    match over-broad, which costs CI time), and a spec reaches them through
-    a pre-computed root constant -- no ``../../../`` escape and no
-    ``kiro_crew`` marker on the referencing line:
-
-        const version = readFileSync(join(REPO_ROOT, 'pyproject.toml'), ...)
-
-    With only directory/name/`.py` markers in the pattern, such a spec was
-    classified single-surface and SKIPPED on a backend-only diff -- the
-    exact silent-drop this selector exists to prevent. Measured live guards
-    that this closes: ``releaseVersion.test.ts`` (pins release.yml's version
-    mapping) and ``frontendBlobReconcile.wireFormat.test.ts`` (pins the
-    reconcile script ci.yml runs).
+    A spec reaches TOML/CFG/YAML configs through a root constant, with no
+    ``../../../`` escape and no ``kiro_crew`` marker on the line. Live guards of this
+    shape: ``releaseVersion.test.ts`` and ``frontendBlobReconcile.wireFormat.test.ts``.
     """
     toml = tmp_path / "a.test.ts"
     toml.write_text(
@@ -299,12 +270,8 @@ def test_backend_owned_config_references_are_cross_surface(selector, tmp_path) -
 def test_frontend_owned_config_reference_is_cross_surface(selector, tmp_path) -> None:
     """The mirror: a backend guard naming the frontend's config file by bare name.
 
-    ``tsconfig.json`` lives inside website/, so a realistic reference carries
-    ``website`` in its path -- but a guard that quotes the filename alone
-    (a joined path built from constants, a fixture table of config names)
-    had no marker at all. Bare extensions cannot close this direction the
-    way they close the mirror: the backend owns .toml/.cfg/.yaml/.json
-    configs of its own, so only frontend-owned config NAMES are added here.
+    A guard quoting the filename alone carries no ``website`` marker. Only frontend
+    config NAMES match here, because the backend owns .toml/.cfg/.yaml/.json configs too.
     """
     guard = tmp_path / "test_tsconfig_parity.py"
     guard.write_text(
@@ -317,12 +284,8 @@ def test_frontend_owned_config_reference_is_cross_surface(selector, tmp_path) ->
 def test_own_surface_config_references_stay_single_surface(selector, tmp_path) -> None:
     """The asymmetry is the point: each surface's OWN configs must not trip it.
 
-    A backend test reading pyproject.toml or setup.cfg is reading its own
-    surface, and a frontend spec reading package.json or tsconfig.json is
-    doing the same -- neither is a parity guard. This pins that the new
-    terms went in per-direction, not as bare extensions on both patterns
-    (which would have flooded the must-run set: 51 backend files reference
-    a .yaml of their own).
+    Config terms are per-direction, not bare extensions on both patterns, which would
+    flood the must-run set (51 backend files reference a .yaml of their own).
     """
     backend_own = tmp_path / "test_own_cfg.py"
     backend_own.write_text(
@@ -340,12 +303,10 @@ def test_own_surface_config_references_stay_single_surface(selector, tmp_path) -
     assert selector._is_cross_surface(frontend_own, selector._FRONTEND_FOREIGN) is False
 
 
-# ---------------------------------------------------------------------------
 # Windows: the reduced scope must not name a suite Windows cannot collect
-# ---------------------------------------------------------------------------
 #
 # The reduced target list is passed to pytest as EXPLICIT file arguments, and an
-# explicit argument bypasses conftest's Windows `collect_ignore`. So a POSIX-only
+# explicit argument bypasses conftest's Windows ignore hook. So a POSIX-only
 # suite that reaches this list gets collected on the Windows shards and fails
 # there -- on every diff that takes the reduced scope, which is any
 # frontend-only diff. The suites below are the ones observed failing that way.
@@ -353,7 +314,7 @@ def test_own_surface_config_references_stay_single_surface(selector, tmp_path) -
 _IGNORE_LIST = _REPO_ROOT / "test" / "windows-collect-ignore.txt"
 
 _OBSERVED_WINDOWS_FAILURES = (
-    "test_acp_client.py",
+    "test_acp_client_process_lifecycle.py",
     "test_deploy_web_handlers.py",
     "test_deploy_web_handlers_manifest_reaper.py",
     "test_deploy_web_handlers_webapp.py",
@@ -376,32 +337,15 @@ def test_ignore_list_exists_and_is_non_empty() -> None:
 
 
 def test_ignore_list_matches_the_names_conftest_previously_inlined() -> None:
-    """The extraction into a file must be lossless.
+    """The Windows collect-ignore list is exactly this set.
 
-    conftest's `collect_ignore` branch only executes on Windows, so a parsing
-    typo here would silently re-enable a suite that fails at import on win32 and
-    would not be caught on a POSIX dev machine. Pin the exact set.
+    conftest applies it only on Windows, so a parsing typo would re-enable a suite
+    that fails at import on win32 and no POSIX machine would notice.
 
-    ``test_harness.py`` left this set when the gateway harness became
-    cross-platform (reader thread instead of ``selectors`` on a pipe, tree kill
-    instead of ``terminate_pgid``); it now runs on the Windows shards.
-
-    ``test_pod_windows_boot.py`` is the one entry here for a reason other than a
-    POSIX assumption: it boots a real pod under Task Scheduler, needs a built
-    ``.venv`` inside the checkout that the shards never create, and costs minutes.
-    Its own dedicated ci.yml job names it on the command line, which bypasses this
-    list by design.
-
-    ``test_macos_pool_ceiling_posix.py`` executes the macos-on-demand `decide` job's
-    real bash against a stub ``gh``, so it needs a POSIX shell AND an executable bit
-    that survives. On Windows ``shutil.which("bash")`` resolves the WSL launcher,
-    which cannot read the Windows tmp paths the harness writes, and ``chmod`` is a
-    no-op on NTFS so the stub is never the ``gh`` that resolves. Listing the module
-    is how a POSIX-only-by-design suite is stated here; a class-level ``skipif``
-    would leave a marker that proves nothing on that shard either.
-
-    ``test_ci_fork_windows_scope_posix.py`` is listed for the same reason: it runs
-    ci.yml's fork Windows scope step under bash inside a throwaway git checkout.
+    ``test_pod_windows_boot.py`` is listed because it needs a built ``.venv`` the
+    shards never create; its own ci.yml job names it on the command line. The two
+    ``*_posix.py`` suites run real bash against stub files, which WSL bash and NTFS
+    ``chmod`` cannot support on Windows.
     """
     assert _ignore_names() == {
         "test_ci_fork_windows_scope_posix.py",
@@ -416,13 +360,11 @@ def test_ignore_list_matches_the_names_conftest_previously_inlined() -> None:
         "test_sandbox_md_notebook_carveout.py",
         "test_sandbox_nested_tier.py",
         "test_pid_lifecycle.py",
-        "test_pid_lifecycle_browser_daemon.py",
         "test_pid_lifecycle_orphan_cleanup.py",
         "test_pid_lifecycle_process_sweeps.py",
         "test_pid_lifecycle_provider_tree.py",
         "test_pid_lifecycle_teardown.py",
         "test_pid_lifecycle_tracking_integrity.py",
-        "test_pid_sweep_helpers.py",
         "test_process_tree_kill.py",
         "test_source_providers.py",
         "test_source_providers_app_contributors.py",
@@ -445,54 +387,23 @@ def test_ignore_list_matches_the_names_conftest_previously_inlined() -> None:
         "test_terminal_handler_session_routes.py",
         "test_terminal_handler_session_state.py",
         "test_terminal_handler_ws.py",
-        "test_acp_client.py",
-        "test_acp_client_binary_resolution.py",
-        "test_acp_client_commands.py",
-        "test_acp_client_compaction.py",
-        "test_acp_client_inbound.py",
-        "test_acp_client_model_entitlement.py",
-        "test_acp_client_model_substitution.py",
         "test_acp_client_process_lifecycle.py",
-        "test_acp_client_prompt_turn.py",
-        "test_acp_client_session_setup.py",
-        "test_acp_client_settings_restore.py",
-        "test_acp_client_spawn.py",
-        "test_acp_client_stale_turn.py",
-        "test_acp_client_tool_call_updates.py",
-        "test_acp_client_tool_events.py",
-        "test_acp_client_tool_hooks.py",
-        "test_acp_client_transient_errors.py",
-        "test_stop_kill_cancel.py",
         "test_app_backend_stale_reap.py",
         "test_env.py",
-        "test_outbox_notify_broadcast.py",
-        "test_outbox_binary.py",
         "test_deploy_web_handlers.py",
         "test_deploy_web_handlers_manifest_reaper.py",
         "test_deploy_web_handlers_webapp.py",
         "test_snapshot.py",
         "test_snapshot_notification_copy_branch.py",
         "test_snapshot_notification_merge_branch.py",
-        "test_theme_install.py",
-        "test_theme_install_declarations.py",
-        "test_theme_install_identity.py",
         "test_webapp_preview.py",
-        "test_file_raw.py",
-        "test_file_download.py",
-        "test_file_office_preview.py",
-        "test_dashboard_file_io.py",
         "test_dev_fleet_app.py",
         "test_dev_fleet_app_make_live.py",
         "test_dev_fleet_app_make_live_cutover.py",
         "test_dev_fleet_app_trusted_helpers.py",
         "test_dev_fleet_app_context.py",
-        "test_dev_fleet_app_prune.py",
         "test_dev_fleet_app_fleet_cache.py",
-        "test_dev_fleet_app_teardown.py",
         "test_dev_fleet_app_foreground.py",
-        "test_dev_fleet_app_pull_build.py",
-        "test_dev_fleet_app_worktrees.py",
-        "test_dev_fleet_app_sync.py",
         "test_dev_fleet_app_guards.py",
         "test_pod_windows_boot.py",
     }
@@ -505,11 +416,10 @@ def test_every_ignored_suite_exists() -> None:
 
 
 def test_conftest_and_selector_read_the_same_ignore_list(selector) -> None:
-    """One file, two readers -- so the two cannot drift apart.
+    """One file, two readers, so the two cannot drift apart.
 
-    conftest builds `collect_ignore` from it for the recursive path; the selector
-    filters it out of the explicit-argument path. If a future change re-inlines
-    either copy, this fails.
+    conftest's ignore hook reads it for the recursive path; the selector filters it
+    out of the explicit-argument path.
     """
     assert selector._windows_collect_ignore(_REPO_ROOT) == frozenset(_ignore_names())
 
@@ -531,6 +441,7 @@ def test_windows_scope_names_nothing_on_the_ignore_list(selector, monkeypatch) -
     assert not offenders, f"Windows scope names uncollectable suites: {offenders}"
 
 
+@pytest.mark.timeout(POSIX_SCOPE_TIMEOUT_SECS)
 def test_posix_scope_is_unfiltered(selector, monkeypatch) -> None:
     """The filter is Windows-only -- POSIX coverage must not shrink."""
     monkeypatch.setattr(selector, "_is_windows", lambda: False)
@@ -541,6 +452,103 @@ def test_posix_scope_is_unfiltered(selector, monkeypatch) -> None:
     # The POSIX list must still carry suites the Windows one drops, or the filter
     # is a no-op and this whole guard proves nothing.
     assert posix_selected - win_selected
+
+
+@pytest.mark.timeout(POSIX_SCOPE_TIMEOUT_SECS)
+def test_any_host_can_name_the_list_a_windows_run_gets(selector, monkeypatch, capsys) -> None:
+    """One job names the list every Windows shard of a run must hold."""
+    monkeypatch.setattr(selector, "_is_windows", lambda: True)
+    on_windows = selector.collect("backend")
+    monkeypatch.setattr(selector, "_is_windows", lambda: False)
+    assert selector.collect("backend", for_windows=True) == on_windows
+    assert selector.collect("backend") != on_windows
+    # The command line reaches the same list, and without the flag the host's.
+    assert selector.main(["--surface", "backend", "--for-windows"]) == 0
+    assert capsys.readouterr().out.splitlines() == on_windows
+    assert selector.main(["--surface", "backend"]) == 0
+    assert capsys.readouterr().out.splitlines() == selector.collect("backend")
+
+
+def _glob_ignoring_case(monkeypatch) -> None:
+    """Make ``Path.rglob`` match names whatever their case, as it does on Windows."""
+    strict = Path.rglob
+
+    def loose(self, pattern, **_kwargs):
+        wanted = pattern.lower()
+        return (p for p in strict(self, "*") if fnmatch.fnmatchcase(p.name.lower(), wanted))
+
+    monkeypatch.setattr(Path, "rglob", loose)
+
+
+# Each seed under both glob rules: this test runs on the Windows shards too, where
+# the host's glob ignores case, and no list may follow the host it is computed on.
+@pytest.mark.parametrize("host_glob_ignores_case", [False, True])
+@pytest.mark.parametrize("seed", range(6))
+def test_a_windows_shard_and_the_linux_job_name_one_digest_for_one_commit(
+    tmp_path, monkeypatch, capsys, seed, host_glob_ignores_case
+) -> None:
+    """The Linux job's ``--for-windows`` digest is the one a Windows shard computes.
+
+    One tree is read twice. First as the Linux job reads it: LF files, a POSIX
+    host, ``--for-windows``, and the digest ``LC_ALL=C sort -u | sha256sum``
+    gives (test_ci_shard_list_digest.py runs that pipeline itself). Then as a
+    Windows shard does: every file rewritten with CRLF as ``core.autocrlf``
+    checks it out, the selector on Windows, its output as a CRLF list file, and
+    the pytest plugin's digest of that file, from a Windows-form root too.
+    """
+    rng = random.Random(seed)
+    selector = _load_selector()
+    monkeypatch.setattr(selector, "_repo_root", lambda: tmp_path)
+    if host_glob_ignores_case:
+        _glob_ignoring_case(monkeypatch)
+    guard = "import os\n\n\ndef test_x():\n    assert os.path.isfile('website/src/a.ts')\n"
+    pure = "from kiro_crew import config\n\n\ndef test_x():\n    assert config\n"
+    # Spellings a Windows glob matches and a POSIX one does not, a name whose
+    # sort order depends on the comparison, and a directory with a space.
+    spellings = ("test_{}.py", "Test_{}.py", "TEST_{}.PY", "test_{}.Py", "test_\u00e9{}.py")
+    folders = ("", "sub dir/", "Deep/Er/")
+    written: dict[str, str] = {}
+    for index in range(40):
+        name = rng.choice(spellings).format(index)
+        rel = f"{rng.choice(selector._BACKEND_ROOTS)}/{rng.choice(folders)}{name}"
+        written[rel] = rng.choice((guard, guard, pure))
+    # Files the list must never carry: not a test name, and a listed POSIX-only suite.
+    written["test/helper_0.py"] = guard
+    ignored = [rel for rel in written if rel.startswith("test/") and rel.count("/") == 1][:3]
+    ignore_list = "".join(f"{rel.split('/', 1)[1]}   # POSIX-only\n" for rel in ignored)
+    for rel, text in written.items():
+        _seed(tmp_path / rel, text)
+    _seed(tmp_path / "test" / "windows-collect-ignore.txt", ignore_list)
+
+    monkeypatch.setattr(selector, "_is_windows", lambda: False)
+    named_on_linux = selector.collect("backend", for_windows=True)
+    lines = sorted({name.encode("utf-8") + b"\n" for name in named_on_linux})
+    digest = hashlib.sha256(b"".join(lines)).hexdigest()
+    cased = [name for name in named_on_linux if not Path(name).name.startswith("test_")]
+    assert cased and any(name.endswith((".PY", ".Py")) for name in named_on_linux)
+    assert any("\u00e9" in name for name in named_on_linux)
+    assert not set(ignored) & set(named_on_linux) and "test/helper_0.py" not in named_on_linux
+    # The host's own list is the POSIX one: the case rule is asked for, not inherited.
+    assert not set(cased) & set(selector.collect("backend"))
+
+    # The Windows shard: CRLF working tree, the selector's Windows branch.
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    monkeypatch.setattr(selector, "_is_windows", lambda: True)
+    assert selector.main(["--surface", "backend"]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed == named_on_linux
+    # Its redirected output is CRLF text; a blank line and a repeat change nothing.
+    rng.shuffle(printed)
+    listed = tmp_path / "backend-targets.txt"
+    listed.write_bytes("".join(f"{name}\r\n" for name in [*printed, "", printed[0]]).encode())
+    on_shard = FileShards(tmp_path, 8, 1, None, read_targets(listed, tmp_path), {})
+    assert on_shard.digest == digest
+    # The same list under a Windows root, joined the Windows way.
+    root = PureWindowsPath("D:/a/KiroCrew/KiroCrew")
+    targets = [root / PureWindowsPath(name.replace("/", "\\")) for name in printed]
+    assert FileShards(root, 8, 3, None, targets, {}).digest == digest
 
 
 def test_windows_seam_follows_os_name(selector, monkeypatch) -> None:
@@ -564,10 +572,9 @@ def test_missing_ignore_list_fails_open(selector, tmp_path) -> None:
 def test_explicit_cli_target_bypasses_collect_ignore(tmp_path) -> None:
     """Why the filter lives in the selector and not only in conftest.
 
-    pytest honours `collect_ignore` when it RECURSES into a directory and ignores
-    it when the file is named on the command line. That asymmetry is the entire
-    bug, so pin it: if a future pytest starts honouring `collect_ignore` for
-    explicit arguments, this fails and the selector-side filter can be dropped.
+    pytest honours `collect_ignore` and ``pytest_ignore_collect`` only when it RECURSES
+    into a directory, not for a file named on the command line. If a future pytest
+    honours either for explicit arguments, the selector-side filter can go.
     """
     import os
     import subprocess
@@ -575,21 +582,20 @@ def test_explicit_cli_target_bypasses_collect_ignore(tmp_path) -> None:
 
     suite = tmp_path / "t"
     suite.mkdir()
-    (suite / "conftest.py").write_text('collect_ignore = ["test_boom.py"]\n', encoding="utf-8")
-    (suite / "test_boom.py").write_text(
-        'raise RuntimeError("import-time failure")\n', encoding="utf-8"
+    (suite / "conftest.py").write_text(
+        'collect_ignore = ["test_boom.py"]\n\n\n'
+        "def pytest_ignore_collect(collection_path, config):\n"
+        "    return True if collection_path.name == 'test_boom_hook.py' else None\n",
+        encoding="utf-8",
     )
+    for name in ("test_boom.py", "test_boom_hook.py"):
+        (suite / name).write_text('raise RuntimeError("import-time failure")\n', encoding="utf-8")
     (suite / "test_ok.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
 
     def run(*target: str) -> int:
-        # Strip PYTEST_ADDOPTS so the nested pytest does not inherit the outer
-        # run's options. An inherited `--basetemp` there points at an ancestor of
-        # this child's cwd (its tmp_path), which pytest rejects as a usage error
-        # (exit 4) before it ever evaluates collect_ignore -- turning this
-        # collection-semantics assertion into a spurious failure. The child gets
-        # its own basetemp under this test's tmp_path instead, so it never shares
-        # (or prunes) the per-user `pytest-of-<user>` tree with the outer run's
-        # xdist workers or with another run on the host.
+        # An inherited `--basetemp` from PYTEST_ADDOPTS points at an ancestor of the
+        # child's cwd, which pytest rejects (exit 4) before collect_ignore runs. Its own
+        # basetemp also keeps it off the shared `pytest-of-<user>` tree.
         child_env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
         return subprocess.run(
             [
@@ -612,16 +618,15 @@ def test_explicit_cli_target_bypasses_collect_ignore(tmp_path) -> None:
             encoding="utf-8",
         ).returncode
 
-    assert run(str(suite)) == 0, "recursive collection should honour collect_ignore"
-    assert run(str(suite / "test_boom.py")) != 0, (
-        "explicit argument now honours collect_ignore -- the selector-side "
-        "filter may no longer be required"
-    )
+    assert run(str(suite)) == 0, "recursive collection should honour both ignore forms"
+    for name in ("test_boom.py", "test_boom_hook.py"):
+        assert run(str(suite / name)) != 0, (
+            f"explicit argument {name} is now ignored -- the selector-side "
+            "filter may no longer be required"
+        )
 
 
-# ---------------------------------------------------------------------------
 # The Windows filter must be scoped the way conftest's own exclusion is
-# ---------------------------------------------------------------------------
 
 
 def _seed(path: Path, text: str) -> None:
@@ -632,19 +637,12 @@ def _seed(path: Path, text: str) -> None:
 def test_windows_filter_is_scoped_to_the_test_root(tmp_path, monkeypatch) -> None:
     """The ignore list governs ``test/`` only, so the filter must too.
 
-    The list holds BARE filenames and ``test/conftest.py`` resolves its
-    ``collect_ignore`` entries relative to its own directory -- so the exclusion
-    covers ``test/<name>`` and nothing else. Matching the emitted paths on their
-    basename instead also drops a same-named suite under ``transfer/`` or the
-    apps-builtins tree, which no conftest excludes and Windows collects fine.
-    That is a silently skipped cross-surface guard, which is the one outcome
-    this selector's deny-by-default contract forbids: a heuristic mistake is
-    supposed to cost CI time, never coverage.
+    ``test/conftest.py`` matches a listed bare name only directly under ``test/``.
+    Matching on basename would also drop a same-named suite elsewhere, which Windows
+    collects fine: a silently skipped guard.
 
-    Loads its own selector instance rather than taking the module-scoped
-    ``selector`` fixture, whose ``collect`` memo is keyed only on
-    ``(surface, _is_windows())`` and would otherwise be shared with -- and
-    poisoned by -- this synthetic repo root.
+    Loads its own selector: the fixture's ``collect`` memo would be poisoned by this
+    synthetic repo root.
     """
     selector = _load_selector()
     monkeypatch.setattr(selector, "_repo_root", lambda: tmp_path)
@@ -654,8 +652,7 @@ def test_windows_filter_is_scoped_to_the_test_root(tmp_path, monkeypatch) -> Non
         tmp_path / "test" / "windows-collect-ignore.txt",
         "test_snapshot.py    # POSIX-only replace-while-open semantics\n",
     )
-    # Both name the frontend tree, so both are cross-surface and would other-
-    # wise be must-run: the only difference between them is where they live.
+    # Both are cross-surface; the only difference between them is where they live.
     guard = "assert Path('website/src/utils/sanitize.ts').is_file()\n"
     _seed(tmp_path / "test" / "test_snapshot.py", guard)
     app_suite = "src/kiro_crew/apps/builtins/demo/tests/test_snapshot.py"
@@ -668,46 +665,23 @@ def test_windows_filter_is_scoped_to_the_test_root(tmp_path, monkeypatch) -> Non
     ), "the POSIX-only suite conftest names must still be filtered out"
     assert app_suite in selected, (
         "a same-named suite outside test/ is not covered by conftest's "
-        f"collect_ignore and must keep running on Windows; got {selected}"
+        f"ignore hook and must keep running on Windows; got {selected}"
     )
 
 
-# --- container image test suite: image-only-dependency collection guard ---------
+# container image test suite: image-only-dependency collection guard
 #
-# The crew container image's test suite lives under
-# ``src/kiro_crew/apps/builtins/aws_control/crew/runtime/container_tests`` and is
-# reached by ``setup.cfg``'s ``testpaths = ... src/kiro_crew/apps/builtins``. Four
-# of its modules ``import httpx`` (and one ``fastapi``/``uvicorn``) at module top
-# level -- deps that ``container/requirements.txt`` marks "Container runtime only.
-# These must NOT become dependencies of the Kiro Crew app itself", so the app's own
-# CI env does not carry them. Its conftest therefore sets ``collect_ignore_glob`` to
-# skip the suite when those collection-time deps are absent, rather than raising a
-# ``ModuleNotFoundError`` at collection that cascades every backend shard. These
-# pin that guard: it must skip on a missing dep, and it must NOT skip when all are
-# present (or the whole suite silently stops running everywhere).
+# The suite imports httpx/fastapi/uvicorn at top level, which the app's CI env does
+# not carry. Its conftest sets ``collect_ignore_glob`` when one is absent; it must
+# NOT skip when all are present, or the suite stops running everywhere.
 
 _CONTAINER_CONFTEST = (
-    _REPO_ROOT
-    / "src"
-    / "kiro_crew"
-    / "apps"
-    / "builtins"
-    / "aws_control"
-    / "crew"
-    / "runtime"
-    / "container_tests"
-    / "conftest.py"
+    _REPO_ROOT / "src" / "kiro_crew" / "crew_image" / "runtime" / "container_tests" / "conftest.py"
 )
 
 
 def _run_container_conftest(*, present: set[str], platform: str = "linux"):
-    """Load the container conftest as a module with ``find_spec`` reporting only ``present``.
-
-    Uses the same ``spec_from_file_location`` + ``exec_module`` mechanism as
-    ``_load_selector`` above, so the conftest's module-level guard runs and its
-    ``collect_ignore_glob`` / ``_missing_image_deps`` can be read back. Returns the
-    loaded module.
-    """
+    """Load the container conftest as a module with ``find_spec`` reporting only ``present``."""
     real_find_spec = importlib.util.find_spec
 
     def fake_find_spec(name, *a, **k):
@@ -723,24 +697,10 @@ def _run_container_conftest(*, present: set[str], platform: str = "linux"):
     saved = importlib.util.find_spec
     try:
         importlib.util.find_spec = fake_find_spec  # type: ignore[assignment]
-        # Pin the platform the conftest sees, so what a caller measures is the branch it
-        # asked for. The conftest tests ``sys.platform`` BEFORE it tests the deps, so on a
-        # Windows or macOS runner ``collect_ignore_glob`` is set whatever ``present`` says,
-        # and every dep-branch assertion would be reading the platform branch's answer.
-        # The default is therefore ``linux``, which is the only platform on which the dep
-        # branch is reachable at all.
-        #
-        # Skipping those tests off Linux was the alternative and is worse: the dependency
-        # logic is not platform-specific, so a skip stops checking a live property on two
-        # of the three platforms while still scoring as a pass.
-        #
-        # ``sys.platform`` is a plain string and is safe to patch directly, unlike
-        # ``os.name``: ``pathlib.Path.__new__`` consults ``os.name`` on every
-        # instantiation to pick ``PosixPath`` or ``WindowsPath``, and the conftest calls
-        # ``Path(__file__).resolve()``, so pinning that attribute raises ``cannot
-        # instantiate 'WindowsPath' on your system`` -- in both directions, since a
-        # Windows runner pinned to a POSIX name fails the mirror way. Nothing consults
-        # ``sys.platform`` per-instantiation.
+        # The conftest checks ``sys.platform`` before the deps, so off Linux the dep
+        # branch is unreachable; pin ``linux`` by default so the dep tests run everywhere.
+        # Patch ``sys.platform``, not ``os.name``: ``pathlib.Path`` reads ``os.name`` on
+        # every instantiation and would raise on the conftest's ``Path(__file__)``.
         with mock.patch.object(sys, "platform", platform):
             spec.loader.exec_module(module)
     finally:
@@ -770,16 +730,9 @@ def test_container_suite_runs_when_all_collect_time_deps_present() -> None:
 def test_the_platform_branch_wins_over_the_dep_branch(platform: str) -> None:
     """Off Linux the suite is skipped even with every dep importable.
 
-    The two branches answer different questions -- "can this subject run here at all"
-    and "are its imports satisfied" -- and the platform one has to win, because the
-    image is Linux-only however complete the dev env is. Ordering them the other way
-    would collect the whole Linux-dependent suite on Windows whenever someone had
-    installed ``requirements-dev.txt`` there.
-
-    ``darwin`` is covered beside ``win32`` because it is the case a POSIX test admits
-    and Linux does not: macOS is POSIX, and publication in this package links a
-    descriptor through ``/proc/self/fd``, which Darwin does not have. A gate keyed on
-    POSIX lets every such test through to a guaranteed ``FileNotFoundError``.
+    The image is Linux-only however complete the dev env is. ``darwin`` is covered
+    because a POSIX gate would admit it, and the package uses ``/proc/self/fd``, which
+    Darwin does not have.
     """
     ns = _run_container_conftest(present={"fastapi", "httpx", "uvicorn"}, platform=platform)
     assert ns._missing_image_deps == [], "the dep branch had nothing to complain about"
@@ -799,20 +752,12 @@ def test_boto3_is_not_a_collect_time_gate() -> None:
     assert getattr(ns, "collect_ignore_glob", None) is None
 
 
-# --- container image test suite: the direct-argument twin of the glob guard -----
+# container image test suite: the direct-argument twin of the glob guard
 #
-# ``collect_ignore_glob`` only filters files pytest discovers by WALKING the
-# directory. A file named explicitly on the command line skips that walk, and
-# pytest treats direct arguments as overriding every ignore mechanism (including
-# a ``pytest_ignore_collect`` hook) -- so the conftest also substitutes a
-# declining Module collector in ``pytest_pycollect_makemodule``, the one
-# construction step every path to a test module shares. CI's reduced
-# cross-surface path passes several of this suite's files as explicit arguments
-# on every single-surface diff, which is how a frontend-only PR came to fail
-# ``Backend Tests`` with ``ModuleNotFoundError: No module named 'httpx'``.
-# These pin the hook's decision; the collector construction
-# itself is pytest plumbing, replaced with a sentinel so no live Session is
-# needed.
+# A file named on the command line bypasses ``collect_ignore_glob`` and every ignore
+# hook, and CI's reduced scope passes this suite's files that way. So the conftest
+# also declines in ``pytest_pycollect_makemodule``. A sentinel replaces the collector
+# so no live Session is needed.
 
 
 class _SentinelDeclined:
@@ -869,21 +814,12 @@ def test_the_makemodule_hook_leaves_other_directories_alone() -> None:
     )
 
 
-# --- container image test suite: the collection-completeness checks --------------
+# container image test suite: the collection-completeness checks
 #
-# The conftest's ``pytest_collection_modifyitems`` runs only under
-# ``CREW_CONTAINER_TESTS_REQUIRED`` and answers four questions about a collection
-# that already happened: did every module that defines tests yield an item, did
-# every test name the source declares yield an item, did the total clear the
-# floor, and is the floor still close enough to the real collection to mean
-# anything. The last one exists because the first three cannot see a floor going
-# stale: a suite that grows while the floor stays put reports green on a run that
-# lost every test in the gap.
-#
-# These pin the hook's decisions with fabricated items, so each check is exercised
-# on its own rather than through a real 20-second collection. The reader is pinned
-# separately against synthetic modules, because what it must NOT require is the
-# half that a live tree cannot demonstrate.
+# Under ``CREW_CONTAINER_TESTS_REQUIRED``, ``pytest_collection_modifyitems`` checks
+# every module and declared test name yielded an item, the total cleared the floor,
+# and the floor is not stale (a grown suite hides losses in the gap). Fabricated
+# items exercise each check without a real 20-second collection.
 
 _CONTAINER_SUITE_DIR = _CONTAINER_CONFTEST.parent
 _OMIT = object()
@@ -902,10 +838,8 @@ class _FakeItem:
 def _required_conftest(*, declared: dict[str, set[str]] | None = None, floor: int | None = None):
     """The conftest loaded with the requirement ON, and its reader optionally stubbed.
 
-    ``_REQUIRED`` is read from the environment at import and every test process
-    leaves the variable unset, so the hook would return at its first line. Setting
-    the module global is the same switch the lane flips, and it is read at call
-    time.
+    ``_REQUIRED`` is read from the environment at import, where it is unset; the module
+    global is read at call time.
     """
     ns = _run_container_conftest(present={"fastapi", "httpx", "uvicorn"})
     ns._REQUIRED = True
@@ -928,11 +862,8 @@ def _items(module: str, name: str, count: int) -> list[_FakeItem]:
 def test_the_collection_floor_reds_below_its_value() -> None:
     """One test short of the floor is an error, because the floor IS the collection.
 
-    This is the property the floor's POSITION buys and the reason it is set to the
-    measured collection rather than to the collection less the margin. Set below the
-    collection, the same margin would be spent hiding losses of that size instead:
-    the drain this check exists to catch would pass silently up to ``_FLOOR_MARGIN``
-    cases, while ordinary growth would red on the very first added test.
+    Set below the collection, the margin would hide losses of up to ``_FLOOR_MARGIN``
+    cases.
     """
     ns = _required_conftest(declared={"test_a.py": {"test_one"}}, floor=10)
     with pytest.raises(pytest.UsageError, match="below its floor of 10"):
@@ -955,10 +886,8 @@ def test_the_collection_floor_passes_at_its_own_value() -> None:
 def test_a_floor_left_behind_by_a_growing_suite_is_an_error() -> None:
     """The check that makes the floor's staleness loud instead of silent.
 
-    One side is a hand-written constant and the other is the live collection, so
-    this can fail -- and it does fail on a tree whose suite has outgrown its
-    floor, which is the whole point. A floor that recomputed itself from the
-    collection could never trip and would report green forever.
+    The floor is a hand-written constant; one recomputed from the collection could
+    never trip.
     """
     ns = _required_conftest(declared={"test_a.py": {"test_one"}}, floor=10)
     with pytest.raises(pytest.UsageError, match="the floor stayed behind"):
@@ -973,17 +902,8 @@ def test_the_floor_may_sit_exactly_its_margin_below_the_collection() -> None:
 def test_a_passing_collection_reports_its_count_and_remaining_headroom() -> None:
     """A passing collection reports its count and remaining headroom.
 
-    Every failure check above is silent while the margin is unspent, so on its own a
-    green run says nothing about how close the floor sits to the collection -- the
-    drift the guard bounds is invisible until it trips. The success line closes that
-    gap: a passing collection states the observed count AND the growth headroom still
-    remaining, so the number is read while the margin is unspent rather than only when
-    it is gone.
-
-    Asserted on ``_headroom_report`` directly (the pure line-builder) so the check
-    does not depend on how the line is surfaced, and both numbers are present so a
-    future edit cannot drop the headroom and leave only a count that says nothing
-    about drift.
+    The failure checks are silent while the margin is unspent, so without this line a
+    green run hides how close the floor sits. Asserted on the pure ``_headroom_report``.
     """
     ns = _required_conftest(declared={"test_a.py": {"test_one"}}, floor=10)
     # One test inside the margin window: floor 10, margin 2, so 11 collected leaves
@@ -997,12 +917,8 @@ def test_a_passing_collection_reports_its_count_and_remaining_headroom() -> None
 def test_the_reported_headroom_moves_as_the_collection_changes() -> None:
     """The reported numbers are computed from the live collection, not remembered.
 
-    A signal that did not move with the suite would be another stale constant, the
-    very failure this line-builder exists to avoid. Sitting on the floor spends no headroom
-    (the full margin remains); each test added above the floor spends one; at the
-    ceiling it is zero, and below the floor it clamps at zero, because the failure
-    checks own that state and a positive number would read as headroom that does not
-    exist.
+    Each test above the floor spends one; below the floor it clamps at zero, because
+    the failure checks own that state.
     """
     ns = _required_conftest(declared={"test_a.py": {"test_one"}}, floor=10)
     assert f"headroom {ns._FLOOR_MARGIN} of {ns._FLOOR_MARGIN} remaining" in ns._headroom_report(10)
@@ -1019,11 +935,7 @@ def test_the_reported_headroom_moves_as_the_collection_changes() -> None:
 def test_the_passing_hook_emits_the_headroom_line(capsys) -> None:
     """The line is actually emitted on the pass path, not merely computable.
 
-    The hook is driven with ``config=None`` (no live pytest session), under which
-    the emitter falls back to ``print``, so a captured run can read the number. The
-    property under test is that a green collection produces the line at all -- a
-    guard whose only output is the failure path leaves the drift it bounds invisible
-    on a passing run.
+    With ``config=None`` the emitter falls back to ``print``, so capsys can read it.
     """
     ns = _required_conftest(declared={"test_a.py": {"test_one"}}, floor=10)
     _run_hook(ns, _items("test_a.py", "test_one", 11))
@@ -1036,10 +948,7 @@ def test_the_passing_hook_emits_the_headroom_line(capsys) -> None:
 def test_the_headroom_line_prefers_the_terminal_reporter() -> None:
     """On a real run the line goes to pytest's terminal reporter, not raw stdout.
 
-    ``config=None`` in the pin above proves the fallback; a live run has a
-    ``terminalreporter`` plugin, and the line must land there so it sits in the same
-    summary a human reads rather than in captured output nobody sees. The emitter is
-    driven directly with a fake config exposing that plugin.
+    Captured stdout is hidden on a passing run; the ``terminalreporter`` summary is not.
     """
     ns = _required_conftest(declared={"test_a.py": {"test_one"}}, floor=10)
     written: list[str] = []
@@ -1064,12 +973,8 @@ def test_the_headroom_line_prefers_the_terminal_reporter() -> None:
 def test_the_stale_floor_message_names_both_ways_the_margin_can_be_exceeded() -> None:
     """The message must not send a reader hunting a regression that is not there.
 
-    A margin above zero legalises growth with no floor edit, so two branches may
-    each add up to ``_FLOOR_MARGIN`` tests, clear this bound separately, and compose
-    past it without either one touching the constant. The lane then reds on a commit
-    that did not grow the suite, and a message naming only the same-commit cause
-    misattributes it. Both causes are asserted because naming one is what makes the
-    other invisible.
+    Two branches may each add up to ``_FLOOR_MARGIN`` tests and compose past the bound,
+    so the lane can red on a commit that did not grow the suite.
     """
     ns = _required_conftest(declared={"test_a.py": {"test_one"}}, floor=10)
     collected = 10 + ns._FLOOR_MARGIN + 1
@@ -1078,9 +983,7 @@ def test_the_stale_floor_message_names_both_ways_the_margin_can_be_exceeded() ->
     message = " ".join(str(caught.value).split())
     assert "in the commit that grew the suite" in message, message
     assert "concurrently merged one did" in message, message
-    # The prescribed value is the COLLECTION itself, never the collection less the
-    # margin: prescribing the latter re-pins the floor at maximum staleness, which
-    # spends the margin on hiding losses and leaves growth no headroom at all.
+    # Prescribe the collection itself; less the margin would spend it hiding losses.
     assert f"Raise _MIN_COLLECTED to {collected}" in message, message
     assert f"Raise _MIN_COLLECTED to {collected - ns._FLOOR_MARGIN}" not in message, message
 
@@ -1096,14 +999,9 @@ def test_a_module_that_defines_tests_and_yields_nothing_is_an_error() -> None:
 def test_a_declared_test_that_yields_no_item_is_an_error() -> None:
     """The shape a module-level presence check cannot see.
 
-    The module is collected and contributes items, so the presence check is
-    satisfied; one name the source declares produced nothing. A decorator that
-    returns a non-function is the shape that lands here. The other shapes that
-    silence a test do NOT reach this check: two module-level ``def test_x`` collapse
-    to one name in ``_declared_tests``' set, so shadowing is never seen here, and a
-    class body an import guard emptied puts its methods under an ``ast.If`` that the
-    reader never descends into, because it scans only the direct children of a
-    ``ClassDef`` -- both drain the count instead and are caught by the floor.
+    The module yields items, but one declared name produced nothing, as a decorator
+    returning a non-function does. Shadowed names and import-guarded class bodies do
+    not reach this check; the floor catches them.
     """
     ns = _required_conftest(declared={"test_a.py": {"test_one", "test_swallowed"}}, floor=1)
     with pytest.raises(pytest.UsageError, match=r"test_a\.py::test_swallowed"):
@@ -1147,11 +1045,8 @@ def test_the_hook_is_silent_without_the_requirement() -> None:
 def test_the_reader_excludes_names_pytest_cannot_collect(tmp_path: Path) -> None:
     """What the reader must NOT require, which a live tree cannot demonstrate.
 
-    Requiring an item for a name pytest never collects is a red with nothing
-    wrong behind it, so the scan is scoped to the two places pytest looks: a
-    module-level function, and a method of a class whose name matches
-    ``python_classes``. A helper nested inside another function and a method of a
-    plain helper class are both named ``test*`` and neither is collected.
+    The scan covers only module-level functions and methods of ``python_classes``
+    classes; nested ``test*`` helpers and plain-class methods are never collected.
     """
     (tmp_path / "test_shapes.py").write_text(
         "def test_module_level():\n"
@@ -1196,10 +1091,8 @@ def test_a_module_whose_tests_pytest_cannot_reach_is_still_required_to_yield_one
 ) -> None:
     """Presence stays the loose question even though the names are the strict one.
 
-    A module whose only ``test*`` definition is somewhere pytest does not look has
-    no names to require, and it must still be required to yield SOMETHING -- that
-    is the check that catches a module dropping out of collection entirely, and a
-    module must not escape it by holding its tests in an unusual place.
+    A module with no requirable names must still yield SOMETHING, or a module dropping
+    out of collection would go unseen.
     """
     (tmp_path / "test_odd.py").write_text(
         "def build():\n    def test_nested():\n        pass\n\n    return test_nested\n",
@@ -1218,11 +1111,8 @@ def test_a_module_whose_tests_pytest_cannot_reach_is_still_required_to_yield_one
 def test_the_margin_is_smaller_than_the_smallest_module() -> None:
     """The floor's margin is derived from the tree, not chosen for comfort.
 
-    The margin is growth headroom, so its bound is about what may land WITHOUT the
-    floor being raised. A margin at or above the smallest module's test count would
-    let a whole new module arrive while the constant stays put, and the floor would
-    resume drifting by exactly the mechanism this file exists to stop. Losing tests
-    is not what the margin governs -- a collection below the floor reds at any size.
+    A margin at or above the smallest module's test count would let a whole new
+    module land without raising the floor.
     """
     ns = _run_container_conftest(present={"fastapi", "httpx", "uvicorn"})
     per_module = {name: len(names) for name, names in ns._declared_tests().items() if names}
@@ -1237,10 +1127,7 @@ def test_the_margin_is_smaller_than_the_smallest_module() -> None:
 def test_the_suite_has_a_module_that_declares_no_test() -> None:
     """The reason the presence check is read from source rather than from the glob.
 
-    ``test_supervisor_fakes.py`` matches ``test_*.py`` to sit inside one track's
-    ownership and declares no test. Requiring every matching file to yield an item
-    would fail on the tree as it stands, which is why the check asks the source
-    what it defines.
+    ``test_supervisor_fakes.py`` matches ``test_*.py`` but declares no test.
     """
     ns = _run_container_conftest(present={"fastapi", "httpx", "uvicorn"})
     files = {path.name for path in _CONTAINER_SUITE_DIR.glob("test_*.py")}
@@ -1250,3 +1137,173 @@ def test_the_suite_has_a_module_that_declares_no_test() -> None:
         "yield an item; a tree where every matching file declares a test leaves this "
         "exemption unexercised and the pin stops measuring it"
     )
+
+
+# -- the fast path answers as the pattern does -------------------------------
+
+
+def _reference(selector, text: str) -> bool:
+    """What the rule means: the pattern, searched over the whole text."""
+    return bool(selector._BACKEND_FOREIGN.search(text))
+
+
+def test_every_alternative_starts_with_its_literal_and_the_pattern_is_built_from_them(
+    selector,
+) -> None:
+    parts = selector._BACKEND_FOREIGN_PARTS
+    joined = "|".join(f"(?:{pattern})" for _literal, pattern in parts)
+    assert selector._BACKEND_FOREIGN.pattern == joined
+    assert selector._BACKEND_FOREIGN.flags & re.IGNORECASE
+    for literal, pattern in parts:
+        # Lower-case ASCII, and a match of the alternative on its own.
+        assert literal == literal.lower() and literal.isascii(), literal
+        whole = re.compile(pattern, re.IGNORECASE).fullmatch(literal)
+        assert whole, f"{pattern!r} does not match its own literal {literal!r}"
+        # No way to match without it: optional or alternative leading text would break the
+        # search for places a match can start.
+        stripped = pattern.replace(r"\b", "")
+        assert stripped.startswith(re.escape(literal)), (literal, pattern)
+        assert not re.search(r"[|()\[\]*+{]", stripped[: len(re.escape(literal))]), pattern
+
+
+def test_the_characters_searched_whole_are_all_that_ignorecase_folds_to_ascii(selector) -> None:
+    letters = re.compile("[a-z]", re.IGNORECASE)
+    folds = {
+        chr(point) for point in range(128, sys.maxunicode + 1) if letters.fullmatch(chr(point))
+    }
+    assert folds == set(selector._FOLDS_TO_ASCII)
+    # Lower-casing keeps every other character in its place.
+    grows = {chr(p) for p in range(sys.maxunicode + 1) if len(chr(p).lower()) != 1}
+    assert grows <= set(selector._FOLDS_TO_ASCII)
+
+
+def _texts_around(literal: str) -> list[str]:
+    """`literal` in each case, at each edge, beside word and non-word characters, cut short,
+    doubled, and with each character IGNORECASE folds to an ASCII letter put in."""
+    cases = {literal, literal.upper(), literal.title(), literal.swapcase()}
+    for fold, plain in (("ſ", "s"), ("K", "k"), ("ı", "i"), ("İ", "i")):
+        cases.update(c.replace(plain, fold) for c in list(cases))
+        cases.update(c.replace(plain.upper(), fold) for c in list(cases))
+    edges = ["", " ", "x", "_", "9", ".", "/", "'", "\n", "é", "İ", "s", "x."]
+    texts = []
+    for case in cases:
+        for before in edges:
+            for after in edges:
+                texts.append(f"{before}{case}{after}")
+                texts.append(f"import os\n{before}{case}{after}\nassert 1\n")
+        texts.append(case[:-1])
+        texts.append(case[1:])
+        texts.append(case + case)
+        texts.append(case[:-1] + " " + case)
+        # A place a match cannot start, then one where it can.
+        texts.append(f"x{case}x {case}")
+    return texts
+
+
+def test_the_fast_path_and_the_pattern_agree_on_every_shape_of_a_mention(selector) -> None:
+    disagree = []
+    yes = no = 0
+    for literal, _pattern in selector._BACKEND_FOREIGN_PARTS:
+        for text in _texts_around(literal):
+            want = _reference(selector, text)
+            yes, no = yes + want, no + (not want)
+            if selector._mentions_backend_foreign(text) != want:
+                disagree.append((literal, text))
+    assert not disagree, disagree[:5]
+    # Both answers are exercised: a test of matches alone would pass a path that says yes.
+    assert yes > 1000 and no > 1000
+    for text in ("", "plain python\n", "x" * 5000, "İ" * 3, "WEBſITE", "Kubernetes"):
+        assert selector._mentions_backend_foreign(text) == _reference(selector, text), text
+
+
+def test_the_fast_path_and_the_pattern_agree_on_every_test_file_of_the_tree(selector) -> None:
+    root = selector._repo_root()
+    seen, disagree, must = 0, [], set()
+    for rel_dir in selector._BACKEND_ROOTS:
+        for path in selector._iter_files(root, rel_dir, selector._BACKEND_GLOBS):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            want = _reference(selector, text)
+            seen += 1
+            if want:
+                must.add(path.relative_to(root).as_posix())
+            if selector._mentions_backend_foreign(text) != want:
+                disagree.append(path.name)
+    assert seen > 1000 and 0 < len(must) < seen
+    assert not disagree, disagree[:5]
+    # And so the list every caller gets is the pattern's, file for file.
+    if not selector._is_windows():
+        assert selector.collect("backend") == sorted(must)
+
+
+# One mention of each kind the backend rule keeps running, and near misses it does not.
+_BACKEND_MENTIONS = (
+    "open('website/src/utils/sanitize')",
+    "ELECTRON_RUN_AS_NODE",
+    "Path('packaging') / 'build-desktop.sh'",
+    "node_modules",
+    "the repo-root skills tree",
+    "['docker', 'run']",
+    "sanitize.ts",
+    "App.tsx",
+    "bench-render.mjs",
+    "Info.plist",
+    "tsconfig.json",
+    "entitlements.mac",
+    "['npm', 'ci']",
+    "vitest.config",
+    "Playwright",
+)
+_BACKEND_NEAR_MISSES = (
+    "import os\n",
+    "skillset",
+    "upskills",
+    "dockerfile",
+    "npmrc",
+    "rows.tsv",
+    "a.mjsx",
+    "a.plists",
+)
+
+
+def test_each_kind_of_mention_keeps_a_backend_file_running(selector) -> None:
+    # As many kinds as the rule has alternatives: one that is dropped leaves a mention unmatched.
+    assert len(_BACKEND_MENTIONS) >= len(selector._BACKEND_FOREIGN_PARTS)
+    for text in _BACKEND_MENTIONS:
+        assert _reference(selector, text) and selector._mentions_backend_foreign(text), text
+    for text in _BACKEND_NEAR_MISSES:
+        assert not _reference(selector, text), text
+        assert not selector._mentions_backend_foreign(text), text
+
+
+# Names `read_targets` would cut (`str.splitlines`) or change (its strip); Windows
+# refuses control characters in a file name.
+_UNLISTABLE_STEMS = ("new\nline", "carriage\rreturn", "crlf\r\nname", "nel\x85name", "ls name")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="names Windows refuses")
+@pytest.mark.parametrize("surface", ["backend", "frontend"])
+@pytest.mark.parametrize("stem", _UNLISTABLE_STEMS, ids=ascii)
+def test_a_name_one_line_cannot_carry_leaves_the_run_to_the_full_suite(
+    tmp_path, monkeypatch, capsys, surface, stem
+) -> None:
+    """A must-run file whose name the targets file cannot carry prints no list and
+    exits 3, which every caller in ci.yml reads as "run the full suite"."""
+    selector = _load_selector()
+    monkeypatch.setattr(selector, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(selector, "_is_windows", lambda: False)
+    guard = "import os\n\n\ndef test_x():\n    assert os.path.isfile('website/src/a.ts')\n"
+    if surface == "backend":
+        plain, odd = "test/test_plain.py", f"test/test_{stem}.py"
+        text = guard
+    else:
+        plain, odd = "website/src/plain.test.ts", f"website/src/{stem}.test.ts"
+        text = "import '../../src/kiro_crew/x.py'\nconst p = 'src/kiro_crew/'\n"
+    _seed(tmp_path / plain, text)
+    assert selector.main(["--surface", surface]) == 0
+    assert capsys.readouterr().out.splitlines() == [plain]
+    _seed(tmp_path / odd, text)
+    assert odd in selector.collect(surface)
+    assert selector.main(["--surface", surface]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cannot be listed one per line" in captured.err

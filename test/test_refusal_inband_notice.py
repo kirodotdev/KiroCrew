@@ -19,6 +19,7 @@ import pathlib
 import re
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard.chat_runner import (
     _refined_tool_row_content,
@@ -41,6 +42,8 @@ from kiro_crew.dashboard.state import (
     should_queue_refusal_recovery,
 )
 
+_CREDENTIAL = github_classic(seed=13)
+
 
 class _SteerClient:
     """Minimal permission-answering double recording steer/reject ORDER.
@@ -59,7 +62,7 @@ class _SteerClient:
         self.calls: list[str] = []
         self.steered: list[str] = []
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return self._steer_result
@@ -69,7 +72,7 @@ class _SteerClient:
 
 
 class _RaisingSteerClient(_SteerClient):
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         raise RuntimeError("transport gone")
 
@@ -88,6 +91,7 @@ class _Slot:
 
 class _Event:
     request_id = 7
+    tool_call_id = ""
     title = "bash"
     tool_kind = "execute"
 
@@ -146,7 +150,9 @@ class TestSteerPolicyNotice:
     @pytest.mark.asyncio
     async def test_client_missing_the_attribute_is_treated_as_unsupported(self):
         class _Bare:
-            async def steer(self, message: str) -> bool:  # pragma: no cover - never reached
+            async def steer(
+                self, message: str, *, origin: str = "user"
+            ) -> bool:  # pragma: no cover - never reached
                 raise AssertionError("must not be called")
 
         notices: list[str] = []
@@ -290,7 +296,8 @@ class TestFloorDenialExplainsItself:
 
     def test_regex_tier_denial_carries_no_explanation_line(self):
         # Unchanged for a real pattern match: there the identifier IS accurate.
-        out = self._deny("rm -rf /")
+        # under ``/``, not ``/`` itself: the root-wipe floor is not a regex tier
+        out = self._deny("rm -rf /opt")
         assert out
         assert len(out.splitlines()) == 1
 
@@ -316,13 +323,17 @@ class TestRefusalRowKeepsItsReason:
 
     def test_running_row_is_still_refined(self):
         # The refinement is useful on a live row; only refusals are exempt.
-        assert _refined_tool_row_content("🔧 old title", "new title") == "🔧 new title"
+        assert _refined_tool_row_content("🔧 old title", "new title") == "Tool: new title"
+        assert _refined_tool_row_content("Tool: old title", "new title") == "Tool: new title"
 
     def test_completed_row_is_still_refined(self):
-        assert _refined_tool_row_content("✅ old title", "new title") == "✅ new title"
+        assert _refined_tool_row_content("✅ old title", "new title") == "Approved: new title"
+        assert (
+            _refined_tool_row_content("Approved: old title", "new title") == "Approved: new title"
+        )
 
     def test_unprefixed_row_gets_the_running_icon(self):
-        assert _refined_tool_row_content("bare text", "new title") == "🔧 new title"
+        assert _refined_tool_row_content("bare text", "new title") == "Tool: new title"
 
 
 class TestRecoveryIsNowAFallback:
@@ -455,7 +466,7 @@ class TestCauseSpecificWording:
     def test_policy_wording_is_unchanged_by_default(self):
         # Every pre-existing caller passes no cause; the policy text must be
         # byte-identical to what shipped, or the model's correction changes
-        # meaning on a path this change was not meant to touch.
+        # meaning on a path that passes no cause.
         assert build_refusal_steer_notice("bash", "denied") == build_refusal_steer_notice(
             "bash", "denied", cause=DENY_CAUSE_POLICY
         )
@@ -543,7 +554,7 @@ class TestInvalidNameExplainsItself:
         # The card's always-visible summary is keyed on this token. Without it the
         # card reads "safety policy blocked the call" for a deny no policy judged,
         # sending the reader to audit a rule that does not exist -- the same
-        # cause-blind wording this change removes for the model, left for the human.
+        # cause-blind wording the model is spared, left for the human.
         slot = _Slot()
         await _reject_invalid_tool(
             _SteerClient(),
@@ -626,11 +637,11 @@ class TestHookErrorExplainsItself:
             _Slot(),
             _Event(),
             session_key="s",
-            error="hook saw AKIAIOSFODNN7EXAMPLE",
+            error=f"hook saw {_CREDENTIAL}",
             refusal_notices=notices,
             refusal_reasons=[],
         )
-        assert "AKIAIOSFODNN7EXAMPLE" not in client.steered[0]
+        assert _CREDENTIAL not in client.steered[0]
 
     @pytest.mark.asyncio
     async def test_hook_error_records_a_fallback_entry(self):
@@ -643,12 +654,12 @@ class TestHookErrorExplainsItself:
             _Slot(),
             _Event(),
             session_key="s",
-            error="hook saw AKIAIOSFODNN7EXAMPLE",
+            error=f"hook saw {_CREDENTIAL}",
             refusal_reasons=reasons,
             refusal_notices=None,
         )
         assert reasons
-        assert "AKIAIOSFODNN7EXAMPLE" not in reasons[0][1]
+        assert _CREDENTIAL not in reasons[0][1]
 
 
 class TestEveryHostDenyCallSiteIsWired:
@@ -857,7 +868,7 @@ class TestEveryHostDenyCallSiteIsWired:
             ),
             (
                 "approval timeout",
-                "format_approval_timeout_card(_approval_window)",
+                "format_approval_timeout_card(\n            _approval_window, yolo_covers=",
                 400,
                 "DENY_CAUSE_APPROVAL_TIMEOUT",
             ),
@@ -946,7 +957,7 @@ class TestEveryHostDenyCallSiteIsWired:
     # keyword-only ``attribution`` is required (an omission is a mypy error). So
     # this half only has to be textual: no ``.reject_tool(`` outside those four
     # functions, and every ``_reject_attributed`` call states a real value.
-    # chat_runner.py answers the dashboard's ``session/request_permission``;
+    # chat_turn/tool_approval.py and permission_prompt.py answer ``session/request_permission``;
     # other modules answer their own surfaces and are out of this guard's scope.
     # ------------------------------------------------------------------
 
@@ -1131,3 +1142,43 @@ class TestEveryHostDenyCallSiteIsWired:
             "the reason alongside the notice, or use a local throwaway list when "
             "this deny is answered without a recovery entry"
         )
+
+
+class _MetaSlot(_Slot):
+    """Records each row's meta, the join key the dashboard marks a tool line by."""
+
+    def __init__(self):
+        super().__init__()
+        self.metas: list[object] = []
+
+    def append(self, role, content, cls, **kw):
+        super().append(role, content, cls, **kw)
+        self.metas.append(kw.get("meta"))
+
+
+class _CallEvent(_Event):
+    tool_call_id = "call-9"
+    tool_purpose = ""
+    tool_input = ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deny", ["hook_blocked", "invalid", "hook_error"])
+async def test_every_deny_row_names_its_tool_call(deny):
+    """Without the tool_call_id the blocked row cannot reach the tool's own line,
+    which keeps a green check while the cards below say it was blocked."""
+    slot = _MetaSlot()
+    common = dict(session_key="s", refusal_reasons=[], refusal_notices=None)
+    if deny == "hook_blocked":
+        await _reject_hook_blocked(
+            _SteerClient(), slot, _CallEvent(), pre_hook_results=["BLOCKED: no"], **common
+        )
+    elif deny == "invalid":
+        await _reject_invalid_tool(
+            _SteerClient(), slot, _CallEvent(), error=ValueError("bad name"), **common
+        )
+    else:
+        await _reject_hook_error(_SteerClient(), slot, _CallEvent(), error="boom", **common)
+    assert [m.get("tool_call_id") if isinstance(m, dict) else None for m in slot.metas] == [
+        "call-9"
+    ]

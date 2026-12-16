@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from itertools import batched
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING, Callable, Iterator
 
 if TYPE_CHECKING:
     from kiro_crew.skills import SkillsLoader, _ScopedSkillEntry
@@ -34,6 +34,17 @@ logger = logging.getLogger("kiro_crew.skills")
 @functools.lru_cache(maxsize=256)
 def _warn_unreadable_skill(path: str, fingerprint: str, problem: str) -> None:
     logger.warning("Skipping skill whose SKILL.md could not be read: %s (%s)", path, problem)
+
+
+# ``inclusion: always`` is the steering key: a skill that carries it instead of
+# ``always: true`` stays on demand, so say so once per saved file, bounded as above.
+@functools.lru_cache(maxsize=256)
+def _warn_inclusion_ignored(path: str, fingerprint: str) -> None:
+    logger.warning(
+        "Skill %s sets inclusion: always, which only steering files read; "
+        "add always: true to inject it into every session",
+        path,
+    )
 
 
 def _warning_fingerprint(skill_file: Path, *, within: str | None) -> str:
@@ -76,8 +87,9 @@ def _readable_frontmatter(
     ``_cached_frontmatter`` raises rather than guessing. A reader has the
     opposite duty -- the index it is building, or the turn it is serving, must
     not die on one file -- so every reader on the per-turn path takes its
-    metadata through here: the listing, the trigger matcher, and the two
-    renderers of its matches. A SKILL.md that is not UTF-8 (a UTF-16 file
+    metadata through here: the listing, the trigger matcher, the two
+    renderers of its matches, the always-on lister and the auto-skill dedupe.
+    A SKILL.md that is not UTF-8 (a UTF-16 file
     PowerShell wrote, say) or that cannot be opened costs its own row, with one
     warning naming the file and the problem, and the caller skips it. A
     confined row never raises here (its reader already degrades), so the call
@@ -224,6 +236,42 @@ def list_skills(
     fingerprint_hint = loader._catalog_fingerprint_hint(project_dir)
     scanned = time.monotonic()
 
+    def hinted_fingerprint(skill_file: Path, mapping_root: str | None) -> str | None:
+        # A mapped row's fingerprint carries its mapping root, so the hint
+        # (which records the bare stat) would not match what is stored.
+        return None if mapping_root else fingerprint_hint.get(str(skill_file))
+
+    def stored_metadata(name: str, skill_file: Path, fingerprint: str) -> dict | None:
+        cached = cached_metadata.get(str(skill_file))
+        if cached and cached[0] == fingerprint and cached[1].get("_catalog_key") == name:
+            return cached[1]
+        return None
+
+    def touches_disk(entry: _ScopedSkillEntry) -> bool:
+        """Whether reading this row opens or stats a file.
+
+        A confined row always reads its bytes. An unconfined row needs no
+        syscall when this process's walk fingerprinted it and the stored
+        metadata still carries that fingerprint.
+        """
+        name, skill_file, project_root, mapping_root = entry
+        if project_root is not None:
+            return True
+        hinted = hinted_fingerprint(skill_file, mapping_root)
+        return hinted is None or stored_metadata(name, skill_file, hinted) is None
+
+    def needs_pool() -> bool:
+        """Whether enough rows touch the disk to be worth reading in parallel."""
+        if len(entries) < sk._CATALOG_READ_BATCH:
+            return False
+        touching = 0
+        for entry in entries:
+            if touches_disk(entry):
+                touching += 1
+                if touching >= sk._CATALOG_READ_BATCH:
+                    return True
+        return False
+
     def read_entry(
         entry: _ScopedSkillEntry,
     ) -> tuple[dict[str, str], int, str, tuple[str, str, dict] | None, int] | None:
@@ -248,9 +296,7 @@ def list_skills(
         if project_root is not None:
             meta, size_bytes = loader._confined_frontmatter_and_size(skill_file, project_root)
         else:
-            # A mapped row's fingerprint carries its mapping root, so the hint
-            # (which records the bare stat) would not match what is stored.
-            hinted = None if mapping_root else fingerprint_hint.get(str(skill_file))
+            hinted = hinted_fingerprint(skill_file, mapping_root)
             if hinted is not None:
                 fingerprint = hinted
                 mtime, size_bytes = _fingerprint_mtime_and_size(hinted)
@@ -275,9 +321,9 @@ def list_skills(
                     fingerprint += f":{mapping_root}"
                 mtime = st.st_mtime
                 size_bytes = st.st_size
-            cached = cached_metadata.get(str(skill_file))
-            if cached and cached[0] == fingerprint and cached[1].get("_catalog_key") == name:
-                meta = cached[1]
+            stored = stored_metadata(name, skill_file, fingerprint)
+            if stored is not None:
+                meta = stored
             else:
                 reads += 1
                 loader._fm_cache.pop(str(skill_file), None)
@@ -303,7 +349,7 @@ def list_skills(
             tuple[dict[str, str], int, str, tuple[str, str, dict] | None, int] | None,
         ]
     ]:
-        if len(entries) < sk._CATALOG_READ_BATCH:
+        if not needs_pool():
             for entry in entries:
                 yield entry, read_entry(entry)
             return
@@ -314,6 +360,7 @@ def list_skills(
                 futures = [pool.submit(copy_context().run, read_entry, entry) for entry in batch]
                 yield from zip(batch, (future.result() for future in futures))
 
+    owned_under_root = _owned_checker(loader._dir)
     for entry, read in rows():
         if read is None:
             continue  # one unreadable file, already warned about; the index goes on
@@ -324,6 +371,9 @@ def list_skills(
         skill_reads += reads
         if sk._html_skill_refused(meta, skill_file):
             continue
+        always = meta.get("always", "").strip().lower() == "true"
+        if not always and meta.get("inclusion", "").strip().lower() == "always":
+            _warn_inclusion_ignored(str(skill_file), fingerprint)
         skills.append(
             {
                 # Internal: lets a later re-read (see _rank_key) reuse the root
@@ -335,7 +385,7 @@ def list_skills(
                 "description": meta.get("description", name),
                 "path": str(skill_file),
                 "dir": str(skill_file.parent),
-                "always": meta.get("always", "").strip().lower() == "true",
+                "always": always,
                 # Carried so a caller assembling context can drop a
                 # repo-scoped skill from the INDEX, not just from the
                 # injected body: a summary line the agent is told to read
@@ -356,7 +406,11 @@ def list_skills(
                 "content_digest": (meta.get("_content_digest", "") if project_root is None else ""),
                 "metadata_indexed": project_root is None and bool(fingerprint),
                 **loader._usage_fields(name),
-                "owned": loader._owned_hint(skill_file),
+                # Unix time from the frontmatter's ``created_at`` (auto skills
+                # record it), else ``None``. Never the file's mtime: an edit,
+                # copy or restore moves that, so an old skill would sort as new.
+                "created_at": loader._auto_created_ts(meta) or None,
+                "owned": owned_under_root(skill_file),
             }
         )
     assembled = time.monotonic()
@@ -391,10 +445,48 @@ def _owned_hint(loader: SkillsLoader, skill_file: Path) -> bool:
     here and is still refused there; the failure mode is a toggle that
     reports an error, never an unowned file being rewritten.
     """
-    try:
-        return skill_file.is_relative_to(loader._dir)
-    except (OSError, ValueError):
-        return False
+    return _owned_checker(loader._dir)(skill_file)
+
+
+def _owned_checker(root: Path) -> Callable[[Path], bool]:
+    """A function answering ``path.is_relative_to(root)`` that shares work across paths.
+
+    ``path`` is under ``root`` when it equals it or ``root`` is among its
+    parents; each directory's answer is kept for the checker's lifetime, so
+    the many skills of one tree walk their common ancestors once. Only
+    equality, hashing and ``.parent`` of the paths are used, so the comparison
+    is pathlib's own on every platform (case folding included).
+    """
+    under: dict[Path, bool] = {}
+
+    def directory_under_root(directory: Path) -> bool:
+        pending: list[Path] = []
+        while True:
+            known = under.get(directory)
+            if known is not None:
+                break
+            if directory == root:
+                known = True
+                under[directory] = known
+                break
+            parent = directory.parent
+            if parent == directory:
+                known = False
+                under[directory] = known
+                break
+            pending.append(directory)
+            directory = parent
+        for visited in pending:
+            under[visited] = known
+        return known
+
+    def owned(skill_file: Path) -> bool:
+        try:
+            return skill_file == root or directory_under_root(skill_file.parent)
+        except (OSError, ValueError):
+            return False
+
+    return owned
 
 
 def _usage_fields(loader: SkillsLoader, key: str) -> dict[str, int | float | None]:

@@ -28,11 +28,13 @@ import re
 from types import SimpleNamespace
 
 import pytest
+from redaction_structured_cases import github_classic
 
 import kiro_crew.autonudge_authz as autonudge_authz
 from kiro_crew.autonudge import NudgeAdmissionRefused, binding_key_for
 from kiro_crew.autonudge_authz import authorize_and_add_nudge
 from kiro_crew.monitoring.models import MonitorCreationSurface
+from kiro_crew.testing.wait import async_wait_until
 from kiro_crew.workflows.service import WorkflowService
 
 pytestmark = pytest.mark.asyncio
@@ -55,20 +57,17 @@ def _svc(authorizer=None) -> WorkflowService:
     )
 
 
-async def _wait_terminal(svc: WorkflowService, run_id: str, timeout: float = 3.0) -> dict:
-    t = 0.0
-    while t < timeout:
+async def _wait_terminal(svc: WorkflowService, run_id: str) -> dict:
+    def terminal() -> dict | None:
         snap = svc.status(run_id)
-        if snap and snap["status"] != "running":
-            return snap
-        await asyncio.sleep(0.02)
-        t += 0.02
-    raise AssertionError("run did not finish")
+        return snap if snap and snap["status"] != "running" else None
+
+    return await async_wait_until(
+        terminal, describe=lambda: f"run {run_id} did not finish: {svc.status(run_id)}"
+    )
 
 
-# --------------------------------------------------------------------------- #
 # binding_key_for — single source of truth
-# --------------------------------------------------------------------------- #
 
 
 async def test_binding_key_for_mapping() -> None:
@@ -81,9 +80,7 @@ async def test_binding_key_for_mapping() -> None:
     assert binding_key_for("") is None
 
 
-# --------------------------------------------------------------------------- #
 # _nudge_port — the service bridge (delegates to the injected authorizer)
-# --------------------------------------------------------------------------- #
 
 
 async def test_nudge_port_maps_key_and_calls_authorizer() -> None:
@@ -115,26 +112,26 @@ async def test_nudge_port_noop_when_session_not_nudgeable() -> None:
 
 async def test_nudge_port_noop_when_no_authorizer() -> None:
     # No authorizer wired (e.g. non-dashboard host) → logged no-op, no crash.
-    _svc(None)._nudge_port(
-        run_id="wf_t", session_key="dashboard:chat-1-1", idle_secs=90, message="poke"
-    )
+    svc = _svc(None)
+    svc._nudge_port(run_id="wf_t", session_key="dashboard:chat-1-1", idle_secs=90, message="poke")
     await asyncio.sleep(0)
+    assert svc._nudge_tasks == {}, "no arm task may be scheduled without an authorizer"
 
 
-async def test_nudge_port_swallows_authorizer_failure() -> None:
+async def test_nudge_port_swallows_authorizer_failure(caplog) -> None:
     async def boom(*, slot_key, message, idle_secs, max_cycles):
         raise RuntimeError("authz exploded")
 
     # Arm failure must not propagate out of the fire-and-forget task.
-    _svc(boom)._nudge_port(
-        run_id="wf_t", session_key="dashboard:chat-1-1", idle_secs=90, message="poke"
-    )
-    await asyncio.sleep(0)
+    svc = _svc(boom)
+    caplog.set_level("WARNING", logger="kiro_crew.workflows.service")
+    svc._nudge_port(run_id="wf_t", session_key="dashboard:chat-1-1", idle_secs=90, message="poke")
+    await svc._drain_nudge_tasks("wf_t")
+    messages = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.workflows.service"]
+    assert messages == ["workflow ctx.nudge: failed to arm loop"]
 
 
-# --------------------------------------------------------------------------- #
 # end-to-end: a workflow calling ctx.nudge routes through the authorizer
-# --------------------------------------------------------------------------- #
 
 NUDGE_SCRIPT = (
     'META = {"name": "mon"}\n'
@@ -243,9 +240,7 @@ async def test_slow_nudge_arm_drained_before_terminal() -> None:
     assert out["run_id"] not in svc._nudge_tasks
 
 
-# --------------------------------------------------------------------------- #
 # AutoNudge add() cancellation safety (offloaded persistence)
-# --------------------------------------------------------------------------- #
 
 
 async def test_autonudge_add_survives_caller_cancellation(tmp_path, monkeypatch) -> None:
@@ -260,44 +255,44 @@ async def test_autonudge_add_survives_caller_cancellation(tmp_path, monkeypatch)
     svc = AutoNudgeService(base_dir=tmp_path)
     write_started = threading.Event()
     release_write = threading.Event()
+    write_finished = threading.Event()
     orig_write = svc._write_state
 
     def slow_write(payload):
         write_started.set()
         release_write.wait(timeout=5)
         orig_write(payload)
+        write_finished.set()
 
     monkeypatch.setattr(svc, "_write_state", slow_write)
     task = asyncio.ensure_future(svc.add("chat-cancel-1", "watch"))
-    while not write_started.is_set():
-        await asyncio.sleep(0.01)
+    await async_wait_until(write_started.is_set, describe=lambda: "the state write never started")
     task.cancel()
     release_write.set()
     with pytest.raises(asyncio.CancelledError):
         await task
     # The shielded inner task completes: the loop is registered AND persisted.
-    # Poll for the FILE — the in-memory mutation lands before the offloaded
-    # write, so the file is the true completion signal.
-    for _ in range(150):
-        if (tmp_path / "autonudge.json").exists():
-            break
-        await asyncio.sleep(0.02)
-    assert (
-        tmp_path / "autonudge.json"
-    ).exists(), "shielded add did not persist after caller cancellation"
+    # The signal is the offloaded write RETURNING, not the file existing: the
+    # store file lands by rename before the write compacts the quarantine
+    # sidecar under its lock, and the loop-thread save below takes that lock
+    # in a single attempt.
+    await async_wait_until(
+        write_finished.is_set,
+        describe=lambda: "shielded add did not persist after caller cancellation",
+    )
+    assert (tmp_path / "autonudge.json").exists()
     loop = svc.get_by_slot("chat-cancel-1")
     assert loop is not None
     svc.remove_sync(loop.id)  # cleanup: cancel the armed timer
 
 
-# --------------------------------------------------------------------------- #
 # authorize_and_add_nudge — shared authorization chokepoint (security)
-# --------------------------------------------------------------------------- #
 
 
 class FakeNudgeSvc:
     def __init__(self) -> None:
         self.added: list[tuple] = []
+        self.retired_sentinels: list = []
 
     async def add(
         self,
@@ -312,10 +307,12 @@ class FakeNudgeSvc:
         admission_check=None,
         gate=True,
         creation_surface=MonitorCreationSurface.DASHBOARD,
+        retire_stale_stop_sentinel=None,
     ):
         if admission_check is not None and not admission_check():
             raise NudgeAdmissionRefused("session changed before nudge arm committed")
         self.added.append((slot_key, message, idle_secs, max_cycles, creation_surface))
+        self.retired_sentinels.append(retire_stale_stop_sentinel)
         self.banners: list[str] = getattr(self, "banners", [])
         self.banners.append(banner)
         return SimpleNamespace(
@@ -519,7 +516,8 @@ async def test_authz_redacts_llm_influenced_message(monkeypatch) -> None:
         lambda: SimpleNamespace(log_tool_invocation=lambda **kw: None),
     )
     svc = FakeNudgeSvc()
-    secret = "check AKIA" + "IOSFODNN7EXAMPLE and report"  # AWS access key id shape
+    planted = github_classic(seed=34)
+    secret = f"check {planted} and report"
     loop, error, status = await authorize_and_add_nudge(
         svc=svc,
         state=_state(slots={"chat-1-1": SimpleNamespace(workspace="default", is_closing=False)}),
@@ -529,12 +527,10 @@ async def test_authz_redacts_llm_influenced_message(monkeypatch) -> None:
     )
     assert error is None and status == 200 and loop is not None
     stored_message = svc.added[0][1]
-    assert "AKIAIOSFODNN7EXAMPLE" not in stored_message, stored_message
+    assert planted not in stored_message, stored_message
 
 
-# --------------------------------------------------------------------------- #
 # authoring-prompt ↔ wired-ports parity (closes the advertised-but-unwired class)
-# --------------------------------------------------------------------------- #
 
 # ctx members implemented directly on _RunContext with no host port required.
 _CORE_CTX = {"agent", "parallel", "pipeline", "phase", "log", "budget", "args", "now"}
@@ -632,13 +628,10 @@ async def test_drain_timeout_reports_undetermined_outcome() -> None:
     run record must carry an explicit 'outcome undetermined' event BEFORE the
     drain returns — never a silent post-terminal arm (the underlying shielded
     add stays supervised by AutoNudgeService)."""
-    import threading
-
-    release = threading.Event()  # never set — the authorizer hangs
+    release = asyncio.Event()  # never set — the authorizer hangs
 
     async def hung_authorizer(**kw):
-        while not release.is_set():
-            await asyncio.sleep(0.01)
+        await release.wait()
         return None  # pragma: no cover
 
     svc = _svc(hung_authorizer)

@@ -152,6 +152,7 @@ describe('ChatSidebar – open-as-tab gestures', () => {
     renderSidebar({ onOpenSlotInNewTab: vi.fn() })
     const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1 })
     fireEvent(row('Session 2'), ev)
+    fireEvent.mouseUp(row('Session 2'), { button: 1 })
     expect(ev.defaultPrevented).toBe(true)
   })
 
@@ -159,6 +160,7 @@ describe('ChatSidebar – open-as-tab gestures', () => {
     renderSidebar({ onOpenSlotInNewTab: vi.fn() })
     const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
     fireEvent(row('Session 2'), ev)
+    fireEvent.mouseUp(row('Session 2'), { button: 0 })
     expect(ev.defaultPrevented).toBe(false)
   })
 
@@ -192,7 +194,7 @@ describe('ChatSidebar – open-as-tab gestures', () => {
     renderSidebar({ onOpenSlotInNewTab })
     fireEvent.click(row('Session 2'), { ctrlKey: true })
     expect(onOpenSlotInNewTab).not.toHaveBeenCalled()
-    expect(switchSlotMock).toHaveBeenCalledWith({ key: 's2', announceOnMissing: true })
+    expect(switchSlotMock).toHaveBeenCalledWith({ key: 's2', announceOnMissing: true, gesture: true })
   })
 
   it('Cmd+click opens a tab on macOS only', () => {
@@ -209,7 +211,7 @@ describe('ChatSidebar – open-as-tab gestures', () => {
     renderSidebar({ onOpenSlotInNewTab })
     fireEvent.click(row('Session 2'), { metaKey: true })
     expect(onOpenSlotInNewTab).not.toHaveBeenCalled()
-    expect(switchSlotMock).toHaveBeenCalledWith({ key: 's2', announceOnMissing: true })
+    expect(switchSlotMock).toHaveBeenCalledWith({ key: 's2', announceOnMissing: true, gesture: true })
   })
 
   it('does not claim a modifier-click when Shift or Alt is also held', () => {
@@ -226,7 +228,7 @@ describe('ChatSidebar – open-as-tab gestures', () => {
     const onOpenSlotInNewTab = vi.fn()
     renderSidebar({ onOpenSlotInNewTab })
     fireEvent.click(row('Session 2'))
-    expect(switchSlotMock).toHaveBeenCalledWith({ key: 's2', announceOnMissing: true })
+    expect(switchSlotMock).toHaveBeenCalledWith({ key: 's2', announceOnMissing: true, gesture: true })
     expect(onOpenSlotInNewTab).not.toHaveBeenCalled()
   })
 
@@ -237,6 +239,6 @@ describe('ChatSidebar – open-as-tab gestures', () => {
     auxClick(row('Session 2'), 1)
     expect(switchSlotMock).not.toHaveBeenCalled()
     fireEvent.click(row('Session 2'), { ctrlKey: true })
-    expect(switchSlotMock).toHaveBeenCalledWith({ key: 's2', announceOnMissing: true })
+    expect(switchSlotMock).toHaveBeenCalledWith({ key: 's2', announceOnMissing: true, gesture: true })
   })
 })

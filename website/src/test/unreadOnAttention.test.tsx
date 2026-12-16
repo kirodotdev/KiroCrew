@@ -31,6 +31,7 @@ import {
 } from '../hooks/unreadOnAttention'
 import { NotificationsPanel } from '../pages/settings/NotificationsPanel'
 import en from '../i18n/locales/en.manual.json'
+import { sharedItem } from './unreadStorageTestUtils'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -95,12 +96,21 @@ describe('chatMessageMarksUnread', () => {
   it('still badges the other assistant notices, such as a stuck turn', () => {
     expect(chatMessageMarksUnread('assistant', 'stuck_turn')).toBe(true)
   })
+
+  it.each(['trust_reset_notice', 'trust_kept_notice'])("never badges a boot's Trust row (%s)", (kind) => {
+    expect(chatMessageMarksUnread('system', undefined, kind)).toBe(false)
+  })
+
+  it('still badges any other system row, kind or not', () => {
+    expect(chatMessageMarksUnread('system')).toBe(true)
+    expect(chatMessageMarksUnread('system', undefined, 'skill_load')).toBe(true)
+  })
 })
 
 describe('memberThreadRowMarksUnread', () => {
   beforeEach(() => localStorage.clear())
 
-  it('off: badges only a row the crewmate wrote to the user', () => {
+  it('off: badges only a row the mate wrote to the user', () => {
     expect(memberThreadRowMarksUnread('assistant')).toBe(true)
     expect(memberThreadRowMarksUnread('permission')).toBe(true)
     for (const role of ['tool_call', 'tool_result', 'inject', 'subagent', 'user', 'chunk', 'streaming', undefined]) {
@@ -211,6 +221,16 @@ describe('unread badge over the dashboard socket', () => {
     expect(unread()).not.toContain(BACKGROUND)
   })
 
+  it.each(['trust_kept_notice', 'trust_reset_notice'])("off: a boot's Trust row (%s) leaves a background session unbadged", (kind) => {
+    const ws = mount()
+    send(ws, { type: 'chat_message', data: {
+      slot: BACKGROUND, role: 'system', ts: '2026-09-28T00:00:00Z',
+      content: 'Trust mode is still on: Kiro Crew restarted without being stopped.',
+      meta: { kind, approval_mode: 'trust', mid: 'm-trust' },
+    } })
+    expect(unread()).not.toContain(BACKGROUND)
+  })
+
   it('off: a question card and an approval add no badge of their own', () => {
     const ws = mount()
     send(ws, { type: 'question_card', data: { slot: BACKGROUND, ask_id: 'a1', questions: [{ question: 'Ship?', options: [{ label: 'Yes' }] }] } })
@@ -259,7 +279,7 @@ describe('unread badge over the dashboard socket', () => {
 
   // A crewmate's DM thread: the Crewmates rail dot means "they said something
   // to you". Its tool calls are its own work and never light it.
-  it("member thread: a crewmate's tool call and tool result badge nothing", () => {
+  it("member thread: a mate's tool call and tool result badge nothing", () => {
     const ws = mount()
     globalStore.dispatch(sseSlots([{ key: MEMBER, messages: 1, running: true, mode: 'member', agent: 'ada' }]))
     send(ws, row('tool_call', MEMBER))
@@ -268,7 +288,7 @@ describe('unread badge over the dashboard socket', () => {
     expect(unread()).not.toContain(MEMBER)
   })
 
-  it("member thread: a crewmate's message badges", () => {
+  it("member thread: a mate's message badges", () => {
     const ws = mount()
     globalStore.dispatch(sseSlots([{ key: MEMBER, messages: 1, running: true, mode: 'member', agent: 'ada' }]))
     send(ws, row('assistant', MEMBER))
@@ -376,7 +396,7 @@ describe('unread badge over the dashboard socket', () => {
 
   // The gateway never saves a permission row, so after a restart no slot
   // last_ts reaches its ts. A watermark taken from it could never be covered.
-  const sharedWatermark = () => (JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string>)[BACKGROUND]
+  const sharedWatermark = () => (JSON.parse(sharedItem('mc-unread-shared') ?? '{}') as Record<string, string>)[BACKGROUND]
 
   it.each([false, true])('a permission row records no watermark of its own (opt-in %s)', (optIn) => {
     if (optIn) localStorage.setItem(UNREAD_ON_ATTENTION_KEY, '1')

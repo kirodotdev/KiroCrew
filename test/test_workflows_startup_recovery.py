@@ -9,6 +9,7 @@ import pytest
 
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 from kiro_crew.taskrunner import TaskRunner
+from kiro_crew.testing.wait import await_until
 from kiro_crew.workflows.service import WorkflowService
 from kiro_crew.workflows.store import WorkflowRunStore
 
@@ -42,11 +43,11 @@ async def test_service_restore_yields_until_complete(tmp_path, monkeypatch):
 
     startup = asyncio.create_task(create())
     try:
-        await asyncio.wait_for(entered.wait(), 3)
+        await await_until(entered, what="the restore entering its slow load")
         assert not startup.done(), "Service was published before the loop could run during restore"
     finally:
         release.set()
-        service = await asyncio.wait_for(startup, 3)
+        service = await await_until(startup, what="the service finishing its startup")
     assert observed == [True], "Disk recovery blocked the event loop"
     assert {row["run_id"] for row in service.list_runs()} == {"wf_000001", "wf_000002"}
     assert await service._new_run_id() == "wf_000003"
@@ -205,7 +206,11 @@ def test_legacy_private_reference_is_left_out_and_writes_are_not_fenced(tmp_path
     # Restore itself writes nothing: the registry is rewritten on the next snapshot.
     assert path.read_bytes() == before
     assert set(tmp_path.iterdir()) == {path}
-    warnings = [record for record in caplog.records if record.levelname == "WARNING"]
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == "kiro_crew.taskrunner" and record.levelname == "WARNING"
+    ]
     assert len(warnings) == 1
     assert "member-task" in warnings[0].getMessage()
     assert "cannot resume" in warnings[0].getMessage()
@@ -232,7 +237,11 @@ def test_a_restart_that_finds_the_same_row_again_restores_and_warns_again(tmp_pa
     assert path.read_bytes() == before
     assert set(tmp_path.iterdir()) == {path}
     assert "member-task" in caplog.text
-    assert not [record for record in caplog.records if record.levelname == "ERROR"]
+    assert not [
+        record
+        for record in caplog.records
+        if record.name == "kiro_crew.taskrunner" and record.levelname == "ERROR"
+    ]
 
 
 @pytest.mark.asyncio

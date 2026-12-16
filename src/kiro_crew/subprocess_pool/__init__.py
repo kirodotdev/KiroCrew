@@ -1,7 +1,7 @@
 """Run syscall-shaped work in a separate interpreter, behind an Executor face.
 
 See :mod:`kiro_crew.subprocess_pool.executor` for why a thread pool cannot isolate
-work that is syscall-shaped but Python-paced, and for the three steps to point a
+work that is syscall-shaped but Python-paced, and for the four steps to point a
 second pool at this base.
 """
 
@@ -11,6 +11,7 @@ from kiro_crew.subprocess_pool.executor import (
     OP_REALPATH_MANY,
     OP_REALPATH_SPELLINGS,
     SubprocessPoolExecutor,
+    SubprocessPoolLastChildHeld,
     SubprocessPoolTimeout,
     SubprocessPoolUnavailable,
     pack_strings,
@@ -20,6 +21,7 @@ from kiro_crew.subprocess_pool.executor import (
 __all__ = [
     "OP_REALPATH_MANY",
     "OP_REALPATH_SPELLINGS",
+    "SubprocessPoolLastChildHeld",
     "SubprocessPoolTimeout",
     "SubprocessPoolUnavailable",
     "SubprocessPoolExecutor",

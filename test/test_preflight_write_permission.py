@@ -37,16 +37,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import textwrap
-import time
 from pathlib import Path
 
 import pytest
+from git_maintenance_helpers import GIT_MAINTENANCE_OFF_CONFIG, git_maintenance_off_entries
+from git_repo_templates import copy_repo
+from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PREFLIGHT = str(
@@ -91,6 +95,8 @@ def _fixture_git_env() -> dict[str, str]:
             "GIT_CONFIG_VALUE_0": "",
         }
     )
+    # Last, so the entry lands after the GIT_CONFIG_COUNT this helper set.
+    env.update(git_maintenance_off_entries(env))
     return env
 
 
@@ -104,6 +110,7 @@ def _git(cwd: str, *args: str) -> str:
         encoding="utf-8",
         check=True,
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return proc.stdout.strip()
 
@@ -118,6 +125,9 @@ def _repo_pair_template(tmp_path_factory) -> tuple[str, str]:
     os.makedirs(origin_dir)
     _git(origin_dir, "init", "--bare")
     _git(origin_dir, "symbolic-ref", "HEAD", "refs/heads/main")
+    # A push starts receive-pack here without our env (see git_maintenance_helpers).
+    for key, value in GIT_MAINTENANCE_OFF_CONFIG:
+        _git(origin_dir, "config", key, value)
 
     _git(str(root), "clone", origin_dir, "work")
     _git(clone_dir, "checkout", "-b", "main")
@@ -130,8 +140,32 @@ def _repo_pair_template(tmp_path_factory) -> tuple[str, str]:
     return clone_dir, origin_dir
 
 
+def test_the_template_origin_keeps_auto_maintenance_off(_repo_pair_template) -> None:
+    # A push into a copy starts receive-pack there without the fixture env, so
+    # only the origin's own config keeps it from starting auto maintenance.
+    _, template_origin = _repo_pair_template
+    for key, value in GIT_MAINTENANCE_OFF_CONFIG:
+        assert (key, _git(template_origin, "config", "--local", "--get", key)) == (key, value)
+
+
+@pytest.fixture(scope="session")
+def _feature_clone_template(tmp_path_factory, _repo_pair_template) -> Path:
+    """The ``feature_clone`` pair, built once: the base pair plus the feature commit."""
+    root = tmp_path_factory.mktemp("preflight-perm-feature")
+    copy_repo(Path(_repo_pair_template[0]).parent, root)
+    clone_dir = str(root / "work")
+    _git(clone_dir, "remote", "set-url", "origin", str(root / "origin.git"))
+    _git(clone_dir, "reset", "--hard", "HEAD")
+
+    _git(clone_dir, "checkout", "-b", "feature/perm-check")
+    Path(clone_dir, "fix.py").write_text("# fix\n")
+    _git(clone_dir, "add", "fix.py")
+    _git(clone_dir, "commit", "-m", "fix: the bug")
+    return root
+
+
 @pytest.fixture
-def feature_clone(tmp_path, _repo_pair_template) -> str:
+def feature_clone(tmp_path, _feature_clone_template) -> str:
     """A clone on a feature branch, one commit ahead of a fresh origin/main.
 
     Copied from the session template so every test gets its own origin. The
@@ -139,19 +173,8 @@ def feature_clone(tmp_path, _repo_pair_template) -> str:
     detached-HEAD / protected-branch / stale-base checks all pass and only the
     write-permission gate decides the verdict.
     """
-    template_clone, template_origin = _repo_pair_template
-    origin_dir = str(tmp_path / "origin.git")
-    clone_dir = str(tmp_path / "work")
-    shutil.copytree(template_origin, origin_dir)
-    shutil.copytree(template_clone, clone_dir)
-    _git(clone_dir, "remote", "set-url", "origin", origin_dir)
-    _git(clone_dir, "reset", "--hard", "HEAD")
-
-    _git(clone_dir, "checkout", "-b", "feature/perm-check")
-    Path(clone_dir, "fix.py").write_text("# fix\n")
-    _git(clone_dir, "add", "fix.py")
-    _git(clone_dir, "commit", "-m", "fix: the bug")
-    return clone_dir
+    copy_repo(_feature_clone_template, tmp_path)
+    return str(tmp_path / "work")
 
 
 # Each scenario is a mapping the fake gh consults. Keys describe the gh call:
@@ -471,16 +494,23 @@ class TestPushTransportCorroboration:
                 "gh auth setup-git",
             ),
             ("git@github.com: Permission denied (publickey).", "run ssh-add"),
+            ("git@github.com: Permission denied (keyboard-interactive,publickey).", "run ssh-add"),
+            ("fatal: Authentication failed for 'https://github.com/octo/target.git/'", "ssh-add"),
+            ("remote: HTTP 401 Unauthorized", "ssh-add"),
+            ("remote: Permission to octo/target.git denied to octo.", "create or reuse a fork"),
+            ("remote: HTTP 403 Forbidden", "create or reuse a fork"),
         ],
     )
     def test_definitive_transport_shapes_block(self, feature_clone, tmp_path, shape, remedy):
         """Each definitive denial shape blocks with the remedy that fits it.
 
-        Repository-not-found is a repo-permission face, so the remedy is the
-        fork path. A missing non-interactive credential (`could not read
-        Username` under disabled prompts, `Permission denied (publickey)`
-        under batch mode) blocks with a credential-setup remedy instead - a
-        fork push would ride the same absent credential.
+        Repository-not-found and an HTTP 403 (a credential accepted but
+        without push rights) are repo-permission faces, so the remedy is the
+        fork path. A missing or rejected non-interactive credential (`could
+        not read Username` under disabled prompts, `Permission denied
+        (publickey)` under batch mode, `Authentication failed` / HTTP 401 from
+        a rejected credential) blocks with a credential-setup remedy instead -
+        a fork push would ride the same credential that was absent or refused.
         """
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
@@ -717,18 +747,74 @@ class TestProbeTimeout:
     forever; expiry must be a distinct rc that the verdict logic reads as
     unknown - a WARNING that proceeds - never a hang and never a blocker."""
 
+    @staticmethod
+    def _spy_child_waits(monkeypatch, mod, bound):
+        """Record the waits ``mod.run`` takes on its child and the stop it sends.
+
+        The runner's module (push_guard) gets a ``subprocess`` whose ``Popen`` logs
+        ``("wait", timeout)`` per wait, and a ``_stop`` that logs ``("stop",)``
+        before stopping and reaping the child. A wait is refused on the spot
+        (``AssertionError`` out of ``run``) when it is the call blocking on the
+        child: an unbounded wait on a child no signal was sent to, or, before the
+        stop, a wait longer than *bound* (the bound the call was handed).
+        """
+        events: list = []
+        procs: list = []
+        runner_globals = mod.run_child.__globals__
+        real_stop = runner_globals["_stop"]
+
+        class _SpyPopen(subprocess.Popen):
+            stopping = False
+            signalled = False
+
+            def wait(self, timeout=None):
+                events.append(("wait", timeout))
+                unbounded = timeout is None and not self.signalled
+                if unbounded or not (self.stopping or (timeout or 0) <= bound + 1e-6):
+                    raise AssertionError(
+                        f"run() waited (timeout={timeout!r}) on a live child handed a {bound}s bound"
+                    )
+                return super().wait(timeout=timeout)
+
+            def send_signal(self, sig):
+                self.signalled = True
+                super().send_signal(sig)
+
+            def kill(self):
+                self.signalled = True
+                super().kill()
+
+        def _popen(*args, **kwargs):
+            proc = _SpyPopen(*args, **kwargs)
+            procs.append(proc)
+            return proc
+
+        def _stop(proc):
+            events.append(("stop",))
+            proc.stopping = True
+            real_stop(proc)
+
+        proxy = type(
+            "SubprocessSpy", (), {"__getattr__": lambda _self, name: getattr(subprocess, name)}
+        )()
+        proxy.Popen = _popen
+        monkeypatch.setitem(runner_globals, "subprocess", proxy)
+        monkeypatch.setitem(runner_globals, "_stop", _stop)
+        return events, procs
+
     def test_run_kills_hanging_subprocess_at_timeout(self, tmp_path, monkeypatch):
         """A subprocess that outlives the timeout is killed and reported as
-        rc 124 - the call returns promptly instead of blocking on the child."""
+        rc 124 - the call waits on the child for its timeout only, then stops and
+        reaps it, instead of blocking on the child."""
         monkeypatch.chdir(tmp_path)
         mod = _preflight_module()
         monkeypatch.setattr(mod, "_WORKTREE_ROOT", str(tmp_path))
-        start = time.monotonic()
+        events, procs = self._spy_child_waits(monkeypatch, mod, bound=1)
         rc, out, err = mod.run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=1)
-        elapsed = time.monotonic() - start
         assert rc == 124
         assert "timed out" in err
-        assert elapsed < 15, "run() blocked on the hanging child instead of killing it"
+        assert events[:2] == [("wait", 1), ("stop",)], events
+        assert len(procs) == 1 and procs[0].returncode is not None, "the child was not reaped"
 
     def test_a_call_without_a_bound_gets_the_git_bound(self, tmp_path, monkeypatch):
         """gh auth status, gh pr view and the rev-list pass no timeout; none is unbounded."""
@@ -736,10 +822,11 @@ class TestProbeTimeout:
         mod = _preflight_module()
         monkeypatch.setattr(mod, "_WORKTREE_ROOT", str(tmp_path))
         monkeypatch.setattr(mod, "GIT_TIMEOUT_S", 1)
-        start = time.monotonic()
+        events, procs = self._spy_child_waits(monkeypatch, mod, bound=1)
         rc, _, err = mod.run([sys.executable, "-c", "import time; time.sleep(30)"])
         assert rc == 124 and "timed out" in err
-        assert time.monotonic() - start < 15
+        assert events[:2] == [("wait", 1), ("stop",)], events
+        assert len(procs) == 1 and procs[0].returncode is not None
 
     def test_run_without_timeout_expiry_passes_through(self, tmp_path, monkeypatch):
         """A subprocess that finishes inside the bound is unaffected."""
@@ -972,3 +1059,181 @@ class TestRegressionGuard:
         assert "BLOCKER: gh not authenticated" in stdout
         # The write-access line is not printed when gh is unauthenticated.
         assert "write access:" not in stdout
+
+
+class TestShadowedBase:
+    """Any other ref named ``origin/<base>`` stands in for the remote base wherever a
+    gate or recipe spells it short, so preflight refuses the clone and prints the
+    command that removes each one. The script runs in this process with gh
+    answering "not logged in", so the only children are git's."""
+
+    @classmethod
+    def _main_in(cls, monkeypatch, cwd: str, git_answer=None) -> int:
+        return cls._preflight_in(monkeypatch, cwd, git_answer)._main()
+
+    @staticmethod
+    def _preflight_in(monkeypatch, cwd: str, git_answer=None):
+        """preflight loaded to run from ``cwd`` in the fixture's git environment.
+        ``git_answer(args)`` may return an (rc, out, err) for a git call in place
+        of running it; None runs the real git."""
+        mod = _preflight_module()
+        real_run = mod.run
+
+        def no_gh(args, extra_env=None, timeout=None, stall=None):
+            if args[:1] == ["gh"]:
+                return 1, "", "not logged in"
+            answer = git_answer(args) if git_answer else None
+            if answer is not None:
+                return answer
+            return real_run(args, extra_env=extra_env, timeout=timeout, stall=stall)
+
+        monkeypatch.setattr(mod, "run", no_gh)
+        for name in _GIT_LOCATION_VARS:
+            monkeypatch.delenv(name, raising=False)
+        for name, value in _fixture_git_env().items():
+            if os.environ.get(name) != value:
+                monkeypatch.setenv(name, value)
+        monkeypatch.chdir(cwd)
+        return mod
+
+    @pytest.mark.parametrize(
+        ("make_namesake", "namesake", "remedy"),
+        [
+            (
+                ("branch", "origin/main", "main"),
+                "refs/heads/origin/main",
+                "git branch -m origin/main <new-name>",
+            ),
+            (
+                ("tag", "origin/main", "main"),
+                "refs/tags/origin/main",
+                "git update-ref -d refs/tags/origin/main",
+            ),
+            (
+                ("update-ref", "refs/origin/main", "main"),
+                "refs/origin/main",
+                "git update-ref -d refs/origin/main",
+            ),
+        ],
+        ids=["branch", "tag", "other-ref"],
+    )
+    def test_a_namesake_under_refs_blocks_until_its_printed_remedy_runs(
+        self, feature_clone, monkeypatch, capsys, make_namesake, namesake, remedy
+    ) -> None:
+        _git(feature_clone, *make_namesake)
+
+        assert self._main_in(monkeypatch, feature_clone) == 30
+        out = capsys.readouterr().out
+        assert "BLOCKER: origin/main does not name refs/remotes/origin/main" in out
+        assert "  {}: {}\n".format(namesake, remedy) in out
+
+        _git(feature_clone, *remedy.replace("<new-name>", "renamed").split()[1:])
+        self._main_in(monkeypatch, feature_clone)
+        assert "does not name refs/remotes/origin/main" not in capsys.readouterr().out
+
+    def test_a_namesake_outside_refs_names_the_file_to_delete(
+        self, feature_clone, monkeypatch, capsys
+    ) -> None:
+        # git writes this name as a file in the git dir and refuses to delete it by name.
+        _git(feature_clone, "update-ref", "origin/main", "main")
+
+        assert self._main_in(monkeypatch, feature_clone) == 30
+        out = capsys.readouterr().out
+        printed = re.search(r"^  origin/main: delete the file (.+) \(git refuses", out, re.M)
+        assert printed is not None, out
+        ref_file = printed.group(1)
+        assert os.path.samefile(ref_file, os.path.join(feature_clone, ".git", "origin", "main"))
+
+        os.remove(ref_file)
+        self._main_in(monkeypatch, feature_clone)
+        assert "does not name refs/remotes/origin/main" not in capsys.readouterr().out
+
+    def test_a_clone_without_a_namesake_raises_no_such_blocker(
+        self, feature_clone, monkeypatch, capsys
+    ) -> None:
+        self._main_in(monkeypatch, feature_clone)
+
+        out = capsys.readouterr().out
+        assert "fetch origin:    ok" in out
+        assert "does not name refs/remotes/origin/main" not in out
+
+    def test_a_batch_launcher_git_still_lists_the_namesakes(
+        self, feature_clone, monkeypatch, capsys
+    ) -> None:
+        # A git.cmd or git.bat launcher makes run() refuse any argument holding a
+        # cmd.exe metacharacter, as run_child does, so the listing must carry none.
+        metacharacters = load_skill_script(
+            "preflight_tool_argv_under_test", Path(PREFLIGHT).parent / "_tool_argv.py"
+        ).CMD_META
+
+        def batch_launcher(args):
+            if any(ch in arg for arg in args for ch in metacharacters):
+                return 126, "", "git: refusing a cmd.exe metacharacter"
+            return None
+
+        _git(feature_clone, "branch", "origin/main", "main")
+
+        assert self._main_in(monkeypatch, feature_clone, git_answer=batch_launcher) == 30
+        assert "  refs/heads/origin/main: git branch -m origin/main <new-name>\n" in (
+            capsys.readouterr().out
+        )
+
+    def test_a_listing_git_cannot_run_is_not_reported_as_no_namesake(
+        self, feature_clone, monkeypatch, capsys
+    ) -> None:
+        def no_listing(args):
+            return (1, "", "for-each-ref failed") if "for-each-ref" in args else None
+
+        _git(feature_clone, "branch", "origin/main", "main")
+
+        assert self._main_in(monkeypatch, feature_clone, git_answer=no_listing) == 30
+        out = capsys.readouterr().out
+        assert "  git could not list them; see gitrevisions(7)" in out
+        assert "none found" not in out
+
+    def test_a_working_tree_path_named_like_the_base_is_not_a_namesake(
+        self, feature_clone, monkeypatch, capsys
+    ) -> None:
+        # With no remote ref of that name (the fetch fails), rev-parse would echo a
+        # working-tree path origin/main back as if it named a ref.
+        _git(feature_clone, "update-ref", "-d", "refs/remotes/origin/main")
+        _git(feature_clone, "remote", "set-url", "origin", os.path.join(feature_clone, "gone"))
+        os.makedirs(os.path.join(feature_clone, "origin"))
+        with open(os.path.join(feature_clone, "origin", "main"), "w", encoding="utf-8") as fh:
+            fh.write("a file, not a ref\n")
+
+        assert self._main_in(monkeypatch, feature_clone) == 30
+        out = capsys.readouterr().out
+        assert "BLOCKER: git fetch origin main failed" in out
+        assert "does not name refs/remotes/origin/main" not in out
+
+    def test_a_name_with_shell_characters_is_not_printed_as_a_command(
+        self, feature_clone, monkeypatch
+    ) -> None:
+        # A git-valid name can hold $( ); a remedy pasted into a shell would run it.
+        _git(feature_clone, "branch", "origin/x$(id)", "main")
+        mod = self._preflight_in(monkeypatch, feature_clone)
+
+        assert mod.base_namesakes("x$(id)") == [
+            (
+                "refs/heads/origin/x$(id)",
+                "rename or delete it by hand; its name holds shell characters",
+            )
+        ]
+
+    def test_a_namesake_a_linked_worktree_writes_is_the_common_dirs_file(
+        self, feature_clone, monkeypatch, capsys, tmp_path
+    ) -> None:
+        # git keeps a lower-case name outside refs/ in the COMMON git dir even when a
+        # linked worktree writes it, and never reads the worktree's own git dir for it.
+        linked = str(tmp_path / "linked")
+        _git(feature_clone, "worktree", "add", "-q", linked, "-b", "linked-branch")
+        _git(linked, "update-ref", "origin/main", "main")
+
+        assert self._main_in(monkeypatch, linked) == 30
+        out = capsys.readouterr().out
+        printed = re.search(r"^  origin/main: delete the file (.+) \(git refuses", out, re.M)
+        assert printed is not None, out
+        assert os.path.samefile(
+            printed.group(1), os.path.join(feature_clone, ".git", "origin", "main")
+        )

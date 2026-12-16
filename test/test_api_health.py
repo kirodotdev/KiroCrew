@@ -35,6 +35,15 @@ async def test_health_returns_ok_with_identity() -> None:
     assert body["ok"] is True
     assert body["app"] == "kirocrew"
     assert body["version"] == __version__
+    assert body["edition"] == "oss"
+
+
+@pytest.mark.asyncio
+async def test_health_reports_the_lts_edition(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An LTS desktop shell reads `edition` to refuse adopting an oss gateway."""
+    monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+    body = json.loads((await core_mod.api_health(_probe_req())).body)
+    assert body["edition"] == "lts"
 
 
 @pytest.mark.asyncio
@@ -110,6 +119,38 @@ async def test_the_identity_read_does_not_run_on_the_event_loop() -> None:
     assert json.loads(resp.body)["gateway_id"] == "f" * 32
     assert seen, "the identity was never read, so this test proves nothing"
     assert loop_thread not in seen, "filesystem work ran on the event loop thread"
+
+
+@pytest.mark.asyncio
+async def test_the_probe_answers_while_every_default_worker_is_held() -> None:
+    """The desktop app kills a gateway that misses about a minute of /api/live
+    probes, and the stall watchdog needs minutes to tell a stalled default executor
+    from a busy one. A probe queued behind that executor would kill the gateway
+    before the watchdog writes its stack dump, so once the id is known the probe
+    must not need a worker."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kiro_crew.gateway_identity import gateway_id
+    from kiro_crew.testing.wait import default_timeout
+
+    minted = gateway_id()
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    release = threading.Event()
+    # Parking the only default worker IS the condition under test, and `release` is
+    # set in `finally`, so a regression fails the bounded `wait_for`, not a hang.
+    held = loop.run_in_executor(None, release.wait)  # flake-ok: starving the pool is the test
+    req = _probe_req(headers={"Host": "127.0.0.1:5476"})
+    req.app = {"allowed_origins": {"http://localhost:5476"}}
+    try:
+        resp = await asyncio.wait_for(core_mod.api_live(req), timeout=default_timeout())
+    except TimeoutError:
+        pytest.fail("/api/live waited for a default-executor worker while every one was held")
+    finally:
+        release.set()
+        await held
+    assert json.loads(resp.body)["gateway_id"] == minted
 
 
 @pytest.mark.asyncio
@@ -892,7 +933,7 @@ async def test_the_record_names_the_authenticated_caller_not_the_static_label(
         raise web.HTTPForbidden(text="WebSocket origin not allowed")
 
     for identity, expected in (
-        ({"app": "code-review-sage", "user": "u-1"}, "code-review-sage"),
+        ({"app": "issue-radar", "user": "u-1"}, "issue-radar"),
         ({"app": "", "user": "alice"}, "alice"),
         ({}, "dashboard_user"),
     ):
@@ -1277,3 +1318,26 @@ async def test_a_pre_audit_refusal_names_the_app_once(
     denials = spy.denials()
     assert len(denials) == 1, spy.calls
     assert denials[0]["caller"] == expected
+
+
+@pytest.mark.asyncio
+async def test_direct_local_health_reports_sustained_loop_lag() -> None:
+    """A local probe can tell a slow gateway from a dead one; a remote one cannot."""
+    from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog
+
+    watchdog = LoopStallWatchdog(exit_after=None)
+    watchdog.lagging = True
+    watchdog.sustained_lag_episodes = 2
+    app = {
+        "allowed_origins": {"http://localhost:5476"},
+        "state": SimpleNamespace(_loop_watchdog=watchdog),
+    }
+
+    req = _probe_req(headers={"Host": "127.0.0.1:5476"})
+    req.app = app
+    body = json.loads((await core_mod.api_health(req)).body)
+    assert body["loop"] == {"lagging": True, "sustained_lag_episodes": 2}
+
+    remote = _probe_req("203.0.113.9")
+    remote.app = app
+    assert json.loads((await core_mod.api_health(remote)).body) == {"ok": True}

@@ -56,11 +56,10 @@ def test_set_orch_cfg_auto_speak_defaults_false_when_missing(tmp_path, monkeypat
     assert _vc.auto_speak is False
 
 
-def test_set_orch_cfg_reads_auto_speak_from_raw(tmp_path, monkeypatch):
-    # Ensure disk fallback isn't used when cfg.raw is present.
-    _cfg_file(tmp_path, monkeypatch, {"auto_speak": False})
-    cfg = SimpleNamespace(raw={"voice_reply": {"auto_speak": True}})
-    set_orch_cfg(cfg)
+def test_set_orch_cfg_reads_auto_speak_from_the_files(tmp_path, monkeypatch):
+    # The files are read even when a config object is supplied.
+    _cfg_file(tmp_path, monkeypatch, {"auto_speak": True})
+    set_orch_cfg(SimpleNamespace(to_dict=lambda: {"voice_reply": {"auto_speak": False}}))
     assert _vc.auto_speak is True
 
 
@@ -124,10 +123,13 @@ def test_provider_polly_accepted(tmp_path, monkeypatch):
     assert _vc.provider == "polly"
 
 
-def test_provider_piper_accepted(tmp_path, monkeypatch):
-    _cfg_file(tmp_path, monkeypatch, {"provider": "piper"})
+def test_removed_piper_provider_loads_as_the_local_default(tmp_path, monkeypatch):
+    # A saved Piper config must keep the gateway speaking, not fail to load.
+    monkeypatch.setattr("kiro_crew.voice_reply._warned_removed_providers", set())
+    _cfg_file(tmp_path, monkeypatch, {"provider": "piper", "piper_model": "~/v.onnx"})
     set_orch_cfg(SimpleNamespace())
-    assert _vc.provider == "piper"
+    assert _vc.provider == "system"
+    assert not hasattr(_vc, "piper_model")
 
 
 def test_provider_typo_falls_back_to_local_with_warning(tmp_path, monkeypatch, caplog):
@@ -198,9 +200,6 @@ def test_non_string_path_and_voice_values_normalise_to_unset(tmp_path, monkeypat
         {
             "enabled": True,
             "system_voice": {},
-            "piper_binary": ["/usr/bin/piper"],
-            "piper_model": 42,
-            "piper_model_config": None,
             "voice_id": {},
             "engine": [],
             "rate": {"pct": 100},
@@ -212,9 +211,6 @@ def test_non_string_path_and_voice_values_normalise_to_unset(tmp_path, monkeypat
     load_voice_reply_config()
     # Fields whose "unset" is empty.
     assert _vc.system_voice == ""
-    assert _vc.piper_binary == ""
-    assert _vc.piper_model == ""
-    assert _vc.piper_model_config == ""
     assert _vc.aws_profile == ""
     assert _vc.region == ""
     # Fields with a real documented default fall back to it, not to empty: an
@@ -230,11 +226,11 @@ def test_string_path_and_voice_values_are_preserved(tmp_path, monkeypatch):
     _cfg_file(
         tmp_path,
         monkeypatch,
-        {"enabled": True, "system_voice": "Alex", "piper_binary": "/usr/bin/piper"},
+        {"enabled": True, "system_voice": "Alex", "aws_profile": "work"},
     )
     load_voice_reply_config()
     assert _vc.system_voice == "Alex"
-    assert _vc.piper_binary == "/usr/bin/piper"
+    assert _vc.aws_profile == "work"
 
 
 # ── restore without a Slack orchestrator (dashboard-only gateway) ────────
@@ -243,9 +239,14 @@ def test_string_path_and_voice_values_are_preserved(tmp_path, monkeypatch):
 def test_load_voice_reply_config_restores_from_disk_without_cfg(tmp_path, monkeypatch):
     """A gateway with no Slack tokens never calls set_orch_cfg, so the
     loader must be callable with no config object and fall back to disk."""
-    _cfg_file(tmp_path, monkeypatch, {"enabled": True, "auto_speak": True})
+    _cfg_file(
+        tmp_path,
+        monkeypatch,
+        {"enabled": True, "auto_speak": True, "auto_speak_after_dictation": True},
+    )
     load_voice_reply_config()
     assert _vc.auto_speak is True
+    assert _vc.auto_speak_after_dictation is True
     assert _vc.global_enabled is True
     assert _vc.auto_reply_to_voice is True
 
@@ -254,12 +255,13 @@ def test_load_voice_reply_config_keeps_defaults_when_config_missing(tmp_path, mo
     monkeypatch.setattr(handler_mod, "config_path", lambda: tmp_path / "missing.json")
     load_voice_reply_config()
     assert _vc.auto_speak is False
+    assert _vc.auto_speak_after_dictation is False
     assert _vc.global_enabled is False
 
 
-def test_load_voice_reply_config_prefers_cfg_raw_over_disk(tmp_path, monkeypatch):
-    _cfg_file(tmp_path, monkeypatch, {"auto_speak": False})
-    load_voice_reply_config(SimpleNamespace(raw={"voice_reply": {"auto_speak": True}}))
+def test_load_voice_reply_config_reads_the_files_not_the_config_object(tmp_path, monkeypatch):
+    _cfg_file(tmp_path, monkeypatch, {"auto_speak": True})
+    load_voice_reply_config(SimpleNamespace(to_dict=lambda: {"voice_reply": {"auto_speak": False}}))
     assert _vc.auto_speak is True
 
 

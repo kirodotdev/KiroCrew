@@ -9,6 +9,19 @@
  */
 
 /**
+ * The lines of `text` as a line-oriented diff reads them: a final newline ends
+ * the last line rather than opening another, so `''` is no lines and `'a\nb\n'`
+ * is two, which is how `git diff --numstat` counts. The empty tail would read
+ * a new two-line file as +3 and a cleared one as -3.
+ */
+function linesOf(text: string): string[] {
+  if (!text) return []
+  const lines = text.split('\n')
+  if (lines[lines.length - 1] === '') lines.pop()
+  return lines
+}
+
+/**
  * Line-level diff count via LCS — correctly attributes moves as +N/-N
  * (a moved line shows up as a removal at the old position and an addition
  * at the new). Falls back to a cheap multiset count for huge files to bound
@@ -17,11 +30,14 @@
  */
 export function countLines(before: string, after: string): { added: number; removed: number } {
   if (before === after) return { added: 0, removed: 0 }
-  // Guard empty strings: ''.split('\n') yields [''] (1 phantom line), which would
-  // mis-count a new file as +1/-1 instead of +1, and a fully cleared file as
-  // +1/-2 instead of -2. Treat empty content as zero lines.
-  const a = before ? before.split('\n') : []
-  const b = after ? after.split('\n') : []
+  const a = linesOf(before)
+  const b = linesOf(after)
+  // When only one side ends in a newline, git counts the other side's unterminated last line
+  // as changed, so keep that line distinct (a newline never occurs inside a line).
+  if (a.length && b.length && before.endsWith('\n') !== after.endsWith('\n')) {
+    const open = before.endsWith('\n') ? b : a
+    open[open.length - 1] += '\n'
+  }
   const m = a.length, n = b.length
   // LCS with rolling rows: O(mn) time, O(min(m,n)) space.
   // 1M cell cap = ~1000x1000 lines which covers anything inside our 200KB snapshot cap comfortably.
@@ -141,9 +157,9 @@ export interface PatchSection {
  * never because the hunk's declared counts say it is over, since a hand- or
  * model-written patch gets those counts wrong in both directions and reading
  * a pair as a header on their word turned real changed lines into a fake
- * file. That is the cut `normalizePatchHunks` makes for Pierre before it
- * repairs the counts from the body, so the rows and the bodies under them
- * agree on where each file begins. Lines before the first file's preamble
+ * file. `normalizePatchHunks` cuts Pierre's bodies by the same predicate
+ * (`startsFileHeader`), so the rows and the bodies under them agree on where
+ * each file begins. Lines before the first file's preamble
  * stay with that file.
  *
  * Text with no hunk header at all — a hand-pasted ```diff fence of bare `+`/`-`
@@ -288,7 +304,7 @@ function trimBlankEdges(lines: string[]): string[] {
 const ROW_STATED_META_RE = /^(?:index [0-9a-f]+\.\.[0-9a-f]+|similarity index \d+%|(?:rename|copy) (?:from|to) )/
 
 /** How the positional walk reads one line of a unified diff. */
-type PatchLineKind =
+export type PatchLineKind =
   /** A `diff ` / `Index: ` preamble line: where a file begins. */
   | 'file'
   /** A `--- x` file header: outside a hunk body and paired with a `+++ ` line. */
@@ -307,19 +323,30 @@ type PatchLineKind =
   | 'meta'
 
 /**
+ * Whether a file's `--- `/`+++ ` header pair starts at line `i`: the one
+ * file-boundary rule `walkPatch` and `normalizePatchHunks` share. Inside a hunk
+ * body a deleted `-- x` over an added `++ y` has the same shape, so there the
+ * pair is a header only when a `@@` right below announces it, never on the
+ * hunk's declared counts. Both walks end the body at a `diff ` line.
+ */
+export function startsFileHeader(lines: readonly string[], i: number, inHunkBody: boolean): boolean {
+  if (!(lines[i] ?? '').startsWith('--- ') || !(lines[i + 1] ?? '').startsWith('+++ ')) return false
+  return !inHunkBody || isHunkHeader(lines[i + 2] ?? '')
+}
+
+/**
  * The positional walk `splitPatchSections` reads, so what counts as a header,
  * a hunk line or a preamble is decided once.
  *
  * Every line beginning `@@` is a hunk header — git's `@@ -a,b +c,d @@` and the
  * bare `@@ text @@` a hand-written patch carries (`normalizePatchHunks` feeds
- * Pierre the same reading). Inside a hunk body a `---`/`+++` pair is the next
- * file's header only when a `@@` right below announces it; a `diff ` /
- * `Index: ` line always begins a file. A header's declared counts decide
- * nothing — a hand- or model-written patch gets them wrong in both directions,
- * and `normalizePatchHunks` rewrites them from the body for Pierre — so a
- * `---`/`+++` line that nothing announces is content whatever the counts say.
- * Text with no `@@` at all is read by the prefix rule instead: `+`/`-` lines
- * are content, `---`/`+++` lines are headers.
+ * Pierre the same reading). A `---`/`+++` pair begins a file where
+ * `startsFileHeader` says so; a `diff ` / `Index: ` line always begins a file.
+ * A header's declared counts decide nothing — a hand- or model-written patch
+ * gets them wrong in both directions, and `normalizePatchHunks` rewrites them
+ * from the body for Pierre — so a `---`/`+++` line that nothing announces is
+ * content whatever the counts say. Text with no `@@` at all is read by the
+ * prefix rule instead: `+`/`-` lines are content, `---`/`+++` lines are headers.
  */
 function walkPatch(lines: readonly string[], visit: (kind: PatchLineKind, line: string, index: number) => void): void {
   if (!lines.some(isHunkHeader)) {
@@ -327,9 +354,6 @@ function walkPatch(lines: readonly string[], visit: (kind: PatchLineKind, line: 
     return
   }
   let inHunk = false
-  // A `--- `/`+++ ` pair that a `@@` right below announces as the next file's
-  // header — the one reading of such a pair a hunk body allows.
-  const announcedPair = (i: number) => lines[i].startsWith('--- ') && (lines[i + 1] ?? '').startsWith('+++ ') && isHunkHeader(lines[i + 2] ?? '')
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     if (isHunkHeader(line)) {
@@ -339,16 +363,7 @@ function walkPatch(lines: readonly string[], visit: (kind: PatchLineKind, line: 
     }
     if (inHunk) {
       if (line.startsWith('\\')) { visit('marker', line, i); continue }
-      // Inside a hunk a `---`/`+++` pair is the next file's header only when a
-      // `@@` right below announces it (a `diff ` line above announces it too,
-      // and is read as the preamble it is). Never the counts: a header's
-      // declared counts are the one thing a hand- or model-written patch gets
-      // wrong in both directions, and reading a pair as a header because the
-      // counts say the hunk is over turned a deleted `-- foo` and an added
-      // `++ bar` into a fake file and lost them from every body — the same
-      // rule `normalizePatchHunks` applies before it repairs the counts from
-      // the body for Pierre, so the rows and the bodies agree.
-      if (!announcedPair(i)) {
+      if (!startsFileHeader(lines, i, true)) {
         if (line.startsWith('+')) {
           visit('add', line, i)
           continue
@@ -370,10 +385,18 @@ function walkPatch(lines: readonly string[], visit: (kind: PatchLineKind, line: 
     // Paired with its `+++`, the way a header always is: a lone `--- x`
     // outside a hunk is a stray line, not a file, and cutting a file there
     // would hand the renderer a headless half of it.
-    else if (line.startsWith('--- ') && (lines[i + 1] ?? '').startsWith('+++ ')) visit('old-header', line, i)
-    else if (line.startsWith('+++ ') && (lines[i - 1] ?? '').startsWith('--- ')) visit('new-header', line, i)
+    else if (startsFileHeader(lines, i, false)) visit('old-header', line, i)
+    else if (startsFileHeader(lines, i - 1, false)) visit('new-header', line, i)
     else visit('meta', line, i)
   }
+}
+
+/** Each line's kind under `walkPatch`, index for index, for a surface that
+ *  prints every line itself and only styles it by kind. */
+export function patchLineKinds(lines: readonly string[]): PatchLineKind[] {
+  const kinds = new Array<PatchLineKind>(lines.length)
+  walkPatch(lines, (kind, _line, i) => { kinds[i] = kind })
+  return kinds
 }
 
 /** The prefix rule for text with no hunk header: every `+`/`-` line is content

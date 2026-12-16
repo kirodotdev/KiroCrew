@@ -49,7 +49,7 @@ program = sandbox_launcher_program
 # launcher suites take the same route -- see ``test_sandbox_argv.py``.
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
-    reason="_build_launcher_script uses POSIX-only os.getuid (#2041)",
+    reason="_build_launcher_script uses POSIX-only os.getuid",
 )
 
 #: The stages pin every target through ``O_PATH`` and mount it as ``/proc/self/fd/<n>``,
@@ -188,9 +188,7 @@ def _staged(libc: _Libc, run: program.Launch) -> list[bytes]:
     ]
 
 
-# --------------------------------------------------------------------------
 # Behavioural assertions
-# --------------------------------------------------------------------------
 
 
 @_LINUX_ONLY
@@ -379,9 +377,7 @@ def test_a_window_no_one_vouched_for_is_skipped_not_refused(tmp_path: Path) -> N
     assert message is None, f"an unvouched window was refused: {message}"
 
 
-# --------------------------------------------------------------------------
 # No mount site skips the guard
-# --------------------------------------------------------------------------
 
 
 def _is_mount_call(node: ast.AST) -> bool:
@@ -441,9 +437,14 @@ def _mount_sites(tree: ast.AST) -> tuple[dict[str, int], dict[tuple[str, str], i
 
 
 #: Every raw mount the program may make, by function, each exactly once: the refusing
-#: guard, its degrade-open sibling for the write carve-outs, and the unreadable mask's
-#: private tmpfs.
-_PERMITTED_RAW_MOUNTS = {"_mount_or_die": 1, "_mount_or_warn": 1, "_mount_private_tmpfs": 1}
+#: guard, its degrade-open sibling for the write carve-outs, the unreadable mask's
+#: private tmpfs, and the private tmpfs the stand-ins are staged on.
+_PERMITTED_RAW_MOUNTS = {
+    "_mount_or_die": 1,
+    "_mount_or_warn": 1,
+    "_mount_private_tmpfs": 1,
+    "stage_stand_ins_privately": 1,
+}
 
 #: Each of those calls IS the test of an ``if ... != 0:``, in exactly this form.
 _CHECKED_RAW_MOUNTS = {
@@ -454,15 +455,25 @@ _CHECKED_RAW_MOUNTS = {
         "launch.libc.mount(b'tmpfs', target, b'tmpfs', _MS_NOSUID | _MS_NODEV | _MS_NOEXEC, "
         "b'mode=0700,size=16k') != 0",
     ): 1,
+    (
+        "stage_stand_ins_privately",
+        "launch.libc.mount(b'tmpfs', target, b'tmpfs', _MS_NOSUID | _MS_NODEV, b'mode=0700') != 0",
+    ): 1,
 }
 
 #: The call sites of ``_mount_or_die``: propagation, the read-only bind and its sealing
-#: remount, credential dirs, the read-only seal on a windowless masked directory, the
+#: remount, the read-only remount of each mount below an operator read-only directory,
+#: credential dirs, the read-only seal on a windowless masked directory, the
 #: private window's two -- staging its real contents out before the parent is masked,
-#: then binding them onto the placeholder inside the stand-in -- the nested re-mask that
+#: then binding them onto the placeholder inside the stand-in -- the read-only remount
+#: of a read-only window, the nested re-mask that
 #: re-hides a masked leaf sitting INSIDE such a window, sensitive files and the read-only
-#: seal on an unreadable mask, and ~/.ssh.
-_GUARDED_SITES = 11
+#: seal on an unreadable mask, ~/.ssh, the self-bind that pins a seal's parent, the
+#: recursive bind that puts a sealed root back on top of a mask that contains it, the
+#: read-only bind that closes a sealed root's stand-in entry on a host-visible root, and
+#: the bind that covers a staging mount the container will not detach, and the bind
+#: that hides each session bus socket.
+_GUARDED_SITES = 18
 
 _EXPECTED_SITES = (_PERMITTED_RAW_MOUNTS, _CHECKED_RAW_MOUNTS, _GUARDED_SITES)
 
@@ -537,9 +548,7 @@ def test_break_arm_reintroduce_raw_is_caught_by_the_tier_sweep() -> None:
     assert guarded == _GUARDED_SITES - 1
 
 
-# --------------------------------------------------------------------------
 # Seal before hide: a hidden leaf under a sealed parent
-# --------------------------------------------------------------------------
 
 
 def _nested_pair(tmp_path: Path) -> tuple[str, str]:
@@ -648,9 +657,7 @@ def test_break_arm_hide_before_seal_is_caught(tmp_path: Path) -> None:
     assert hide < self_bind < remount, "the composed stages did not reorder the mounts"
 
 
-# --------------------------------------------------------------------------
 # Write carve-out: the ONE access-WIDENING pair, and it fails OPEN
-# --------------------------------------------------------------------------
 
 
 def _carveout_home(tmp_path: Path) -> str:

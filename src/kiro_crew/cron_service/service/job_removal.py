@@ -3,7 +3,8 @@
 Every removal runs under one store lock, kills the removed jobs' secret grants,
 releases the jobs they own, deletes their run history and is audited after the
 lock; a one-shot that ran is queued by :meth:`~kiro_crew.cron.CronService.defer_removal`
-and removed by the next timer tick's drain.
+before its run's claim goes, and removed by its result merge or the next timer tick's
+drain, whichever takes the store lock first.
 
 Each function here is a :class:`~kiro_crew.cron.CronService` member: the class binds
 it by name, so it reads and writes the service's own state on the instance, and a
@@ -11,7 +12,7 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_jobs``, ``_pending_removals``.
+Instance fields written: ``_fired_schedules``, ``_jobs``, ``_pending_removals``.
 
 Instance fields read: ``_load_failed``.
 """
@@ -20,17 +21,53 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import cron_script
-from kiro_crew.cron_service.model import CronJob
+from kiro_crew.cron_service.model import DENY_ALLOW_EPOCH_PREFIX, DENY_ALLOW_GEN_PREFIX, CronJob
 from kiro_crew.cron_service.store import CronStoreUnreadable
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
+    from kiro_crew.cron_service.model import CronSchedule
 
 #: The cron service's logger: operators filter, and tests ``caplog``, on ``kiro_crew.cron``.
 logger = logging.getLogger("kiro_crew.cron")
+
+
+def _remember_deleted_app_jobs(removed: Iterable[CronJob], *, actor: str) -> None:
+    """Record each removed manifest app job, so app registration does not bring it back.
+
+    *removed* is the rows the removal took out of the store, read under its lock
+    after the reload, so a job another process created since this one last read
+    the store is recorded too. Only a job with a manifest stamp counts: a job the
+    app made at runtime is the app's to remake. A removal the app asked for itself
+    (``actor`` ``app:<name>``) records nothing. A record that cannot be written is
+    logged, never raised: the job is already gone, and the delete must not read as
+    failed.
+    """
+    from kiro_crew.apps.cron_sdk import app_owner_name
+
+    if app_owner_name(actor):
+        return
+    for job in removed:
+        if not job.app_manifest_digest:
+            continue
+        app = app_owner_name(job.created_by)
+        if not app:
+            continue
+        try:
+            from kiro_crew.apps import protected_app_state
+
+            protected_app_state.remember_deleted_app_cron(app, job.name)
+        except (OSError, ValueError):
+            logger.warning(
+                "could not record the deletion of app %s's cron %r; it returns on the next start",
+                app,
+                job.name,
+                exc_info=True,
+            )
 
 
 def remove_job(
@@ -55,8 +92,10 @@ def remove_job(
     surface asked for it. An automated one-shot removal keeps it: the run
     path appends that run's record after the removal.
     """
-    ok = self._remove_job_locked(job_id)
-    if ok and one_shot_path is None:
+    row = self._remove_job_locked(job_id)
+    ok = row is not None
+    if row is not None and one_shot_path is None:
+        _remember_deleted_app_jobs([row], actor=actor)
         self._delete_history_of([job_id])
     self._audit_requested_removal(
         job_id,
@@ -82,8 +121,10 @@ async def remove_job_async(
 
     Raises :class:`CronStoreBusy` (retryable) on sustained contention.
     """
-    ok = await asyncio.to_thread(self._remove_job_locked, job_id)
-    if ok and one_shot_path is None:
+    row = await asyncio.to_thread(self._remove_job_locked, job_id)
+    ok = row is not None
+    if row is not None and one_shot_path is None:
+        await asyncio.to_thread(_remember_deleted_app_jobs, [row], actor=actor)
         await asyncio.to_thread(self._delete_history_of, [job_id])
     self._audit_requested_removal(
         job_id,
@@ -114,10 +155,11 @@ async def remove_job_if_async(
     A removal here is caller-requested, so it deletes the job's run history
     like :meth:`remove_job_async` does.
     """
-    outcome = await asyncio.to_thread(
+    outcome, row = await asyncio.to_thread(
         self._remove_job_if_locked, job_id, expected_revision, revision_of
     )
-    if outcome == "removed":
+    if row is not None:
+        await asyncio.to_thread(_remember_deleted_app_jobs, [row], actor=actor)
         await asyncio.to_thread(self._delete_history_of, [job_id])
     if outcome == "changed":
         self._audit_refused_removal(job_id, actor=actor, source=source)
@@ -146,16 +188,26 @@ def _audit_refused_removal(self: CronService, job_id: str, *, actor: str, source
         logger.warning("SEL audit for cron removal failed (job %s)", job_id, exc_info=True)
 
 
-def defer_removal(self: CronService, job_id: str) -> None:
+def defer_removal(self: CronService, job_id: str, fired: CronSchedule | None = None) -> None:
     """Queue a one-shot job for removal on the next timer tick.
 
-    Called on the event loop when an immediate :meth:`remove_job_async` for
-    a completed ``delete_after_run`` / Done job raised :class:`CronStoreBusy`
-    (the store lock stayed contended past the timeout). There is otherwise
-    no caller to retry a fire-and-forget removal, so without this the
-    finished job would linger ENABLED with its recurring schedule and
-    re-fire on the next tick — duplicate execution and a duplicate
-    user-visible notification.
+    With *fired*, the schedule that fired, it queues a consumed ``delete_after_run``
+    one-shot: the run finalizer (``_run_job_isolated``) calls it on the event loop
+    before it releases the run's claim, and the result merge, under the store lock,
+    for a consume it could not save. The merge that deletes the row first waits for
+    the store lock (and may give up with :class:`CronStoreBusy`), and until a removal
+    lands the finished job is still ENABLED on disk, so a tick that locks first would
+    fire it again — duplicate execution and a duplicate user-visible notification.
+    The consume is the fired schedule's: the drain keeps a row another writer gave a
+    new one since.
+
+    Without *fired* it queues a script's ``Done()``: the gateway calls it on the
+    event loop when an immediate :meth:`remove_job_async` could not reach the store
+    (busy, unreadable or not yet migrated), as nothing retries that fire-and-forget
+    removal. It is the script's own request whatever the schedule, so its entry has
+    no schedule (``None``), replaces a consume's, and is never replaced by one: it
+    outranks a consume queued before or after it, one that lands while a drain runs
+    included.
 
     Two-layer guarantee:
 
@@ -171,6 +223,11 @@ def defer_removal(self: CronService, job_id: str) -> None:
 
     Idempotent and cheap; safe to call for an id already queued.
     """
+    # A queued Done() is an entry of its own, not an absence: a drain claims the
+    # queue before it reads these entries, so a consume that lands in between
+    # finds the id in neither set and would read as the first request for it.
+    if fired is None or self._fired_schedules.get(job_id, fired) is not None:
+        self._fired_schedules[job_id] = fired
     for job in self._jobs:
         if job.id == job_id:
             job.enabled = False
@@ -224,8 +281,24 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
     # two steps would be erased without ever being deleted from disk, so
     # the completed one-shot would re-fire and re-notify.
     pending, self._pending_removals = self._pending_removals, set()
+    # A one-shot's queued ``delete_after_run`` consume belongs to the schedule that
+    # fired (``_fired_schedules``, written by ``defer_removal``), as in the result
+    # merge: a row another writer made recurring since keeps it, enabled as the
+    # store says rather than as ``defer_removal`` left it. A Done() removal's entry
+    # is ``None``: it is the script's own request.
+    for job in self._jobs:
+        fired = self._fired_schedules.get(job.id) if job.id in pending else None
+        if fired is not None and job.schedule != fired:
+            pending.discard(job.id)
+            # Only a drain deletes an entry. A Done() the event loop queued since
+            # the read loses its entry here, but its id is in the fresh queue, and
+            # a queued id with no entry is removed whatever its schedule.
+            del self._fired_schedules[job.id]
+            job.enabled = not (job.user_paused or job.auto_paused)
     present = {j.id for j in self._jobs}
     to_remove = pending & present
+    for jid in pending - to_remove:
+        self._fired_schedules.pop(jid, None)
     if not to_remove:
         return []
     # BACKGROUND tick: a failed epoch bump must not crash the scan, but
@@ -257,8 +330,8 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
         # truth back. The next successful save then persisted the cleared
         # owners -- a silent release nothing asked for, from a removal that
         # never happened.
-        for child, previous_owner in restore:
-            child.session_key = previous_owner
+        for child, previous_owner, previous_origin in restore:
+            child.session_key, child.released_app_origin = previous_owner, previous_origin
         # REQUEUE, or the intent is lost outright. The claim above already
         # emptied the queue, so the comment's promise that the delete "stays
         # pending until the store is readable again" only holds if it is put
@@ -283,6 +356,7 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
         # no-op tick after the disk refused the write.
         raise
     for jid in to_remove:
+        self._fired_schedules.pop(jid, None)
         logger.info("Removed deferred one-shot cron job %s", jid)
     # SEL audit is the CALLER's job (post-lock): this method runs inside
     # the caller's ``_file_lock`` transaction, and the first ``sel()`` of a
@@ -318,9 +392,33 @@ def _bump_grant_epochs_for(self: CronService, removed_ids: set[str]) -> None:
     for j in self._jobs:
         if j.id in removed_ids and (j.secret_env or j.secret_env_pin or j.id in epoch_ids):
             cron_script.bump_grant_epoch(j.id)
+        # The job's allowed deny rules are pinned the same way, under their own key.
+        # A plain bump could land on a minted generation, so it moves to a fresh one.
+        allow_keys = {f"{DENY_ALLOW_EPOCH_PREFIX}{j.id}", f"{DENY_ALLOW_GEN_PREFIX}{j.id}"}
+        if j.id in removed_ids and (j.deny_rule_allows_pin or allow_keys & epoch_ids):
+            from kiro_crew.dashboard.cron_deny_allow import kill_allows
+
+            kill_allows(j.id)
 
 
-def _remove_job_rows(self: CronService, removed_ids: set[str]) -> list[tuple[CronJob, str]]:
+def _stamp_released_app_origin(job: CronJob, maker_jobs: list[CronJob]) -> None:
+    """Record in ``released_app_origin`` the app whose job made *job*, before release.
+
+    Call it while ``job.session_key`` still names the maker. A job with its own
+    ``app:`` stamp keeps that, and a maker chain that ends at a person records
+    nothing. ``created_by`` is never written here, so app cleanup, pause and the
+    app's own listing still select only the jobs the app created.
+    """
+    from kiro_crew.apps.cron_sdk import app_owner_name
+    from kiro_crew.dashboard.token_auth_callers import _cron_job_owner
+
+    if not app_owner_name(job.created_by):
+        app = _cron_job_owner(maker_jobs, job.id)
+        if app:
+            job.released_app_origin = app
+
+
+def _remove_job_rows(self: CronService, removed_ids: set[str]) -> list[tuple[CronJob, str, str]]:
     """Filter ``removed_ids`` out of ``self._jobs`` and cascade the release.
 
     The ONLY sanctioned spelling of a structural remove. Every site that
@@ -333,17 +431,18 @@ def _remove_job_rows(self: CronService, removed_ids: set[str]) -> list[tuple[Cro
 
     Same contract as :meth:`_release_children_of_removed`: IN-LOCK ONLY,
     after ``_sync_for_write()``; the caller must ``_save()`` afterwards and
-    on save failure restore the returned ``(job, previous_owner)`` pairs
+    on save failure restore the returned ``(job, previous_owner, previous_origin)`` triples
     (and reset the fingerprint where its path requires it). Grant-epoch
     bumps read the live rows, so callers bump BEFORE calling this.
     """
-    self._jobs = [j for j in self._jobs if j.id not in removed_ids]
-    return self._release_children_of_removed(removed_ids)
+    maker_jobs = self._jobs
+    self._jobs = [j for j in maker_jobs if j.id not in removed_ids]
+    return self._release_children_of_removed(removed_ids, maker_jobs=maker_jobs)
 
 
 def _release_children_of_removed(
-    self: CronService, removed_ids: set[str]
-) -> list[tuple[CronJob, str]]:
+    self: CronService, removed_ids: set[str], *, maker_jobs: list[CronJob]
+) -> list[tuple[CronJob, str, str]]:
     """Clear ownership on jobs whose cron principal is among ``removed_ids``.
 
     IN-LOCK ONLY: callers must already hold :meth:`_file_lock`, must have
@@ -370,32 +469,35 @@ def _release_children_of_removed(
     Matches through :func:`cron_owner_matches`, the one matcher every release
     path shares, so a child stamped under a longer spelling
     (``cron:<parent>:<run id>``, ``cron:<parent>:<agent>``) is caught too.
-    Returns ``(job, previous_owner)`` pairs so the caller can roll the cache
-    back if its ``_save()`` fails.
+    A released child whose maker chain is an app's keeps that app in
+    ``released_app_origin``; ``maker_jobs`` includes the removed rows so their
+    maker chains can still be resolved. Returns ``(job, previous_owner,
+    previous_origin)`` triples so a failed ``_save()`` can restore both fields.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     if not removed_ids:
         return []
     targets = {f"cron:{job_id}" for job_id in removed_ids if job_id}
-    restore: list[tuple[CronJob, str]] = []
+    restore: list[tuple[CronJob, str, str]] = []
     for job in self._jobs:
         if not job.session_key:
             continue
         if not any(seams.cron_owner_matches(job.session_key, target) for target in targets):
             continue
-        restore.append((job, job.session_key))
+        restore.append((job, job.session_key, job.released_app_origin))
+        _stamp_released_app_origin(job, maker_jobs)
         job.session_key = ""
     if restore:
         logger.info(
             "Released %d cron job(s) whose owning cron was removed: %s",
             len(restore),
-            ", ".join(sorted(job.id for job, _ in restore)),
+            ", ".join(sorted(job.id for job, _, _ in restore)),
         )
     return restore
 
 
-def _remove_jobs_locked(self: CronService, job_ids: list[str]) -> tuple[list[str], list[str]]:
+def _remove_jobs_locked(self: CronService, job_ids: list[str]) -> tuple[list[CronJob], list[str]]:
     """Sync core of :meth:`remove_jobs` — lock/reload/mutate/save only.
 
     Deliberately does NO timer work so it is safe to run in an executor
@@ -403,16 +505,19 @@ def _remove_jobs_locked(self: CronService, job_ids: list[str]) -> tuple[list[str
     every other store mutation also takes ``_file_lock`` — flock on
     separate fds mutually excludes within the process too — so a
     concurrent loop-side mutation blocks until this completes.
+
+    Returns ``(removed_rows, missing_ids)`` in input order; each removed row
+    is the job as the reloaded store held it.
     """
-    removed: list[str] = []
+    removed: list[CronJob] = []
     missing: list[str] = []
     with self._file_lock():
         self._sync_for_write()
-        present = {j.id for j in self._jobs}
+        present = {j.id: j for j in self._jobs}
         targets = set()
         for jid in job_ids:
             if jid in present:
-                removed.append(jid)
+                removed.append(present[jid])
                 targets.add(jid)
             else:
                 missing.append(jid)
@@ -422,8 +527,8 @@ def _remove_jobs_locked(self: CronService, job_ids: list[str]) -> tuple[list[str
             try:
                 self._save()
             except BaseException:
-                for child, previous_owner in restore:
-                    child.session_key = previous_owner
+                for child, previous_owner, previous_origin in restore:
+                    child.session_key, child.released_app_origin = previous_owner, previous_origin
                 # The removed rows are still filtered out of self._jobs and only
                 # a reload can put them back, so drop the fingerprint to force
                 # one. Without it the cache is missing rows that are still on
@@ -454,8 +559,10 @@ async def remove_jobs(
     runs back on the loop, and only when something was actually removed.
     """
     requested = list(job_ids)
-    removed, missing = await asyncio.to_thread(self._remove_jobs_locked, requested)
+    rows, missing = await asyncio.to_thread(self._remove_jobs_locked, requested)
+    removed = [j.id for j in rows]
     if removed:
+        await asyncio.to_thread(_remember_deleted_app_jobs, rows, actor=actor)
         await asyncio.to_thread(self._delete_history_of, removed)
     self._audit_requested_batch_removal(requested, removed, missing, actor=actor, source=source)
     if removed:
@@ -504,8 +611,10 @@ def remove_jobs_sync(
     deletes the removed jobs' run history.
     """
     requested = list(job_ids)
-    removed, missing = self._remove_jobs_locked(requested)
+    rows, missing = self._remove_jobs_locked(requested)
+    removed = [j.id for j in rows]
     if removed:
+        _remember_deleted_app_jobs(rows, actor=actor)
         self._delete_history_of(removed)
     self._audit_requested_batch_removal(requested, removed, missing, actor=actor, source=source)
     if removed:
@@ -513,8 +622,18 @@ def remove_jobs_sync(
     return removed, missing
 
 
-def _remove_jobs_by_owner_locked(self: CronService, owner_prefix: str) -> list[str]:
+def _remove_jobs_by_owner_locked(
+    self: CronService,
+    owner_prefix: str,
+    *,
+    keep: Callable[[CronJob], bool] | None = None,
+) -> list[str]:
     """Select AND remove every job owned by ``owner_prefix`` under ONE lock.
+
+    A job for which ``keep(job)`` is true is left in place: same id, same run
+    history, same enabled state. ``keep`` is called inside the lock on the
+    reloaded jobs, so it judges the same snapshot the removal acts on; it must
+    not touch the store.
 
     Sync core of :meth:`remove_jobs_by_owner` — lock/reload/select/mutate/
     save only, no timer work (so it is safe in an executor thread;
@@ -544,7 +663,11 @@ def _remove_jobs_by_owner_locked(self: CronService, owner_prefix: str) -> list[s
     removed: list[str] = []
     with self._file_lock():
         self._sync_for_write()
-        removed = [j.id for j in self._jobs if getattr(j, "created_by", "") == owner_prefix]
+        removed = [
+            j.id
+            for j in self._jobs
+            if getattr(j, "created_by", "") == owner_prefix and not (keep is not None and keep(j))
+        ]
         if removed:
             targets = set(removed)
             self._bump_grant_epochs_for(targets)
@@ -552,8 +675,8 @@ def _remove_jobs_by_owner_locked(self: CronService, owner_prefix: str) -> list[s
             try:
                 self._save()
             except BaseException:
-                for child, previous_owner in restore:
-                    child.session_key = previous_owner
+                for child, previous_owner, previous_origin in restore:
+                    child.session_key, child.released_app_origin = previous_owner, previous_origin
                 # The removed rows are still filtered out of self._jobs and only
                 # a reload can put them back, so drop the fingerprint to force
                 # one. Without it the cache is missing rows that are still on
@@ -567,9 +690,15 @@ def _remove_jobs_by_owner_locked(self: CronService, owner_prefix: str) -> list[s
     return removed
 
 
-async def remove_jobs_by_owner(self: CronService, owner_prefix: str) -> list[str]:
+async def remove_jobs_by_owner(
+    self: CronService,
+    owner_prefix: str,
+    *,
+    keep: Callable[[CronJob], bool] | None = None,
+) -> list[str]:
     """Remove every job owned by ``owner_prefix`` under ONE lock, off-loop.
 
+    Jobs ``keep`` accepts are kept (see :meth:`_remove_jobs_by_owner_locked`).
     Selects and removes in a SINGLE :meth:`_remove_jobs_by_owner_locked`
     lock/reload/select/save transaction — the owner scan runs against the
     in-lock reloaded on-disk state, so a job another process created for
@@ -579,7 +708,7 @@ async def remove_jobs_by_owner(self: CronService, owner_prefix: str) -> list[str
     worker thread; only ``_arm_timer`` runs back on the loop, and only when
     something was actually removed. Returns the removed ids.
     """
-    removed = await asyncio.to_thread(self._remove_jobs_by_owner_locked, owner_prefix)
+    removed = await asyncio.to_thread(self._remove_jobs_by_owner_locked, owner_prefix, keep=keep)
     if removed:
         self._arm_timer()
     return removed

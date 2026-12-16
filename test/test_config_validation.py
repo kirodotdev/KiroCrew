@@ -18,7 +18,7 @@ from kiro_crew.config import validation
 
 
 def test_published_metadata_requires_config_validator() -> None:
-    """A base install must declare the validator used by the config loader."""
+    """A base install still declares jsonschema, the parity tests' reference validator."""
     requirements = metadata.requires("kirocrew") or []
     assert any(
         req.lower().startswith("jsonschema") and "extra" not in req.partition(";")[2].lower()
@@ -190,7 +190,6 @@ class TestValidateConfigData:
         data = {"agent": {"provider": "acp"}}
         assert validation.validate_config_data(data) is data
 
-    @pytest.mark.skipif(not validation._HAS_JSONSCHEMA, reason="jsonschema not installed")
     def test_unrecognized_top_level_key_warns(self, caplog: pytest.LogCaptureFixture) -> None:
         # Warnings must land on the loader's logger channel, not validation's
         # own __name__ logger (preserves the observable contract).
@@ -198,7 +197,6 @@ class TestValidateConfigData:
             validation.validate_config_data({"totally_unknown_key": 1})
         assert any("unrecognized top-level keys" in r.message for r in caplog.records)
 
-    @pytest.mark.skipif(not validation._HAS_JSONSCHEMA, reason="jsonschema not installed")
     def test_save_stamped_meta_key_is_not_reported_as_unrecognized(
         self,
         caplog: pytest.LogCaptureFixture,
@@ -214,7 +212,6 @@ class TestValidateConfigData:
             validation.validate_config_data(data)
         assert not [r for r in caplog.records if "unrecognized top-level keys" in r.message]
 
-    @pytest.mark.skipif(not validation._HAS_JSONSCHEMA, reason="jsonschema not installed")
     def test_genuinely_unknown_key_still_warns_alongside_meta(
         self,
         caplog: pytest.LogCaptureFixture,
@@ -231,7 +228,6 @@ class TestValidateConfigData:
         # getLogger(__name__) refactor is caught.
         assert validation.logger.name == "kiro_crew.config.loader"
 
-    @pytest.mark.skipif(not validation._HAS_JSONSCHEMA, reason="jsonschema not installed")
     def test_enum_violation_warns_and_strips_value(self, caplog: pytest.LogCaptureFixture) -> None:
         # agent.provider is an enum field; an out-of-enum value must be warned
         # about and stripped in-place so the loader falls back to the default.
@@ -242,7 +238,21 @@ class TestValidateConfigData:
         # the invalid value was removed (so the dataclass default applies)
         assert "provider" not in data.get("agent", {})
 
-    @pytest.mark.skipif(not validation._HAS_JSONSCHEMA, reason="jsonschema not installed")
+    def test_a_stored_shadow_on_a_stage_without_one_reads_as_enforce_quietly(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from kiro_crew.config.memory_sections import SHADOW_RETIRED_STAGES
+
+        data = {"memory": {name: "shadow" for name in SHADOW_RETIRED_STAGES}}
+        data["memory"]["pref_kind_routing"] = "shadow"
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            validation.validate_config_data(data)
+        assert not [r for r in caplog.records if "enum violation" in r.message]
+        assert data["memory"] == {
+            **{name: "enforce" for name in SHADOW_RETIRED_STAGES},
+            "pref_kind_routing": "shadow",
+        }, "a stage that still has shadow keeps it"
+
     def test_type_mismatch_warns_and_strips_value(self, caplog: pytest.LogCaptureFixture) -> None:
         # session.timeout_secs is an integer field; a string value is a type
         # mismatch that must be warned about and stripped.
@@ -252,7 +262,49 @@ class TestValidateConfigData:
         assert any("type mismatch" in r.message for r in caplog.records)
         assert "timeout_secs" not in data.get("session", {})
 
-    @pytest.mark.skipif(not validation._HAS_JSONSCHEMA, reason="jsonschema not installed")
+    def test_an_approve_pattern_in_the_mcp_wire_spelling_warns_once(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # The gate matches a verified MCP call as @server/tool only, so this
+        # pattern never approves one: say so once, and keep the pattern.
+        monkeypatch.setattr(validation, "_REPORTED_DEPRECATED_FIELDS", set())
+        patterns = ["mcp__ops__list", "Running: mcp__ops__*", "@ops/read", "Running: @ops/x", "R*"]
+        data = {"hooks": {"auto_approve_tools": list(patterns)}}
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            validation.validate_config_data(data)
+            validation.validate_config_data(data)
+        warned = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == validation.logger.name and "mcp__ops__" in r.getMessage()
+        ]
+        assert len(warned) == 2, warned
+        assert "'mcp__ops__list'" in warned[0] and "'@<server>/<tool>'" in warned[0]
+        assert "'Running: mcp__ops__*'" in warned[1]
+        assert data["hooks"]["auto_approve_tools"] == patterns
+
+    @pytest.mark.parametrize("spelling", ["false", "True", " off ", "1"])
+    def test_a_quoted_boolean_still_reads_as_the_default_and_names_the_fix(
+        self, caplog: pytest.LogCaptureFixture, spelling: str
+    ) -> None:
+        data = {"agent": {"streaming": spelling}}
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            validation.validate_config_data(data)
+        # Back-compat: the value is still refused, exactly as before.
+        assert "streaming" not in data["agent"]
+        messages = [r.getMessage() for r in caplog.records if "agent.streaming" in r.getMessage()]
+        assert any("write true or false without quotes" in m for m in messages)
+
+    def test_a_non_boolean_string_on_a_boolean_field_gets_no_quoted_hint(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        data = {"agent": {"streaming": "sometimes"}}
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            validation.validate_config_data(data)
+        messages = [r.getMessage() for r in caplog.records if "agent.streaming" in r.getMessage()]
+        assert messages
+        assert not any("without quotes" in m for m in messages)
+
     def test_sensitive_value_is_masked_in_warning(self, caplog: pytest.LogCaptureFixture) -> None:
         # A type violation on a sensitive field must not echo the raw value into
         # logs — _mask_value renders it as "***".
@@ -262,7 +314,6 @@ class TestValidateConfigData:
         assert validation._is_sensitive_path(schema, "agent.secret") is True
         assert validation._mask_value("super-secret-token", sensitive=True) == '"***"'
 
-    @pytest.mark.skipif(not validation._HAS_JSONSCHEMA, reason="jsonschema not installed")
     def test_log_level_is_uppercased_before_validation(self) -> None:
         # Case-insensitive enum normalization (step 3) upppercases log_level so a
         # lowercase value validates instead of being stripped as an enum miss.
@@ -270,7 +321,6 @@ class TestValidateConfigData:
         validation.validate_config_data(data)
         assert data["agent"]["log_level"] == "DEBUG"
 
-    @pytest.mark.skipif(not validation._HAS_JSONSCHEMA, reason="jsonschema not installed")
     def test_legacy_numeric_strings_are_normalized_before_validation(self) -> None:
         data = {
             "session": {"pool_size": "5"},
@@ -279,6 +329,19 @@ class TestValidateConfigData:
         validation.validate_config_data(data)
         assert data["session"]["pool_size"] == 5
         assert data["agent"]["subagent_cost_gb"] == 0.25
+
+    def test_schema_validator_is_reused_per_schema_object(self) -> None:
+        first = {"type": "object", "properties": {"n": {"type": "integer"}}}
+        second = {"type": "object", "properties": {"n": {"type": "string"}}}
+        validator = validation._schema_validator(first)
+        assert validation._schema_validator(first) is validator
+        # A different schema object is validated by its own rules.
+        assert not validation._schema_validator(second).is_valid({"n": 1})
+        assert validation._schema_validator(first).is_valid({"n": 1})
+
+    def test_schema_validator_rejects_a_broken_schema(self) -> None:
+        with pytest.raises(ValueError):
+            validation._schema_validator({"type": 12})
 
 
 class TestLoaderBackCompatReexport:

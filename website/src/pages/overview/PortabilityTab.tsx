@@ -1,15 +1,18 @@
 import { useEffect, useState, useRef } from 'react'
-import { Download, Upload, FileArchive, AlertCircle, CheckCircle } from 'lucide-react'
+import { Download, Upload, FileArchive, AlertCircle, CheckCircle, Loader2 } from 'lucide-react'
 import { Card, CardTitle } from '../../components/ui'
 import SimpleSelect from '../../components/SimpleSelect'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
+import InfoTip from '../../components/InfoTip'
 
 import { i18nT } from '../../i18n/t'
+import { fmtBytes, fmtDateTime, fmtList, fmtNumber } from '../../i18n/format'
 import { noteStaleOwnerResponse } from '../../api/staleOwnerSignal'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { adoptHostUiPrefsOnNextLoad, pauseUiPrefsSync, resumeUiPrefsSync } from '../../lib/uiPrefs'
 import { downloadBlob } from '../../utils/download'
+import { apiTransport } from '../../api/apiTransport'
 
 /**
  * Where a settings restore leaves its result for the load it triggers.
@@ -120,8 +123,9 @@ export function refusalText(
 }
 
 /**
- * The export's warning header: a JSON list of the agent templates the bundle does
- * not carry, ending in `"+N"` when the server left N more out.
+ * An export warning header (`X-Kirocrew-Unbundled-Templates`, `X-Kirocrew-Unbundled-Apps`):
+ * a JSON list of the names the bundle does not carry, ending in `"+N"` when the
+ * server left N more out.
  */
 export function unbundledTemplates(header: string | null): { names: string[]; more: number } {
   try {
@@ -131,6 +135,19 @@ export function unbundledTemplates(header: string | null): { names: string[]; mo
     return tail ? { names: names.slice(0, -1), more: Number(tail[1]) } : { names, more: 0 }
   } catch {
     return { names: [], more: 0 }
+  }
+}
+
+/**
+ * The export's `X-Kirocrew-Agents-Folder` header, sent beside the template header:
+ * a JSON string naming the folder those templates are copied from.
+ */
+export function agentsFolderHeader(header: string | null): string {
+  try {
+    const raw: unknown = JSON.parse(header || '""')
+    return typeof raw === 'string' ? raw : ''
+  } catch {
+    return ''
   }
 }
 
@@ -189,7 +206,7 @@ export function skippedChats(header: string | null): number {
 
 /** A bounded list of names, with the left-out count as "N more". */
 function joinWithMore(names: string[], more: number): string {
-  return [...names, ...(more ? [i18nT('app.n_more', { count: more })] : [])].join(', ')
+  return fmtList([...names, ...(more ? [i18nT('app.n_more', { count: more })] : [])])
 }
 
 /** Strings only, empty ones and repeats dropped, in first-seen order. */
@@ -277,6 +294,9 @@ export function chatImportLines(summary: Record<string, unknown>): string[] {
   const withheld = summaryCount(summary.sessions_withheld) ?? 0
   const lines = [i18nT('pages.overview.portabilityTab.import_chats_result', { added, existing })]
   if (withheld) lines.push(i18nT('pages.overview.portabilityTab.import_chats_withheld', { withheld }))
+  // A chat whose folder could not be moved to this computer's home lost its folder.
+  const cleared = summaryCount(summary.sessions_project_cleared) ?? 0
+  if (cleared) lines.push(i18nT('pages.overview.portabilityTab.import_chats_folder_missing', { cleared }))
   return lines
 }
 
@@ -300,11 +320,14 @@ export default function PortabilityTab() {
     carried ? { type: 'ok', msg: carried.msg } : { type: 'idle', msg: '' },
   )
   const [exportWarning, setExportWarning] = useState('')
+  const [exportAppsWarning, setExportAppsWarning] = useState('')
   const [exportChatsSkipped, setExportChatsSkipped] = useState('')
   const [importWarnings, setImportWarnings] = useState<string[]>(carried?.warnings ?? [])
   const [importErrors, setImportErrors] = useState<string[]>(carried?.errors ?? [])
   const [preview, setPreview] = useState<Manifest | null>(null)
   const [previewError, setPreviewError] = useState('')
+  // True while the server checks the chosen archive; a large one takes minutes.
+  const [checking, setChecking] = useState(false)
   const [mode, setMode] = useState<'merge' | 'replace'>('merge')
   const [includeChats, setIncludeChats] = useState(false)
   const [includeTemplates, setIncludeTemplates] = useState(false)
@@ -315,7 +338,7 @@ export default function PortabilityTab() {
   const [importMemoryOnly, setImportMemoryOnly] = useState(false)
   const [chatLines, setChatLines] = useState<string[]>(carried?.chats ?? [])
   const fileRef = useRef<HTMLInputElement>(null)
-  const { confirm: confirmShare, confirmDialog } = useConfirm()
+  const { confirm, confirmDialog } = useConfirm()
   // A memory bundle carries nothing else, so it only ever imports with Merge.
   const previewMemoryOnly = isMemoryOnlyManifest(preview)
   const memoryImport = importMemoryOnly || previewMemoryOnly
@@ -329,7 +352,7 @@ export default function PortabilityTab() {
     // A memory-only export exists to be handed to someone else, and nothing in it
     // is redacted: the user sees what it holds and says yes before it is built.
     if (memoryOnly) {
-      const ok = await confirmShare({
+      const ok = await confirm({
         title: i18nT('pages.overview.portabilityTab.share_memory_title'),
         body: (
           <span data-testid="portability-share-memory-body">
@@ -347,13 +370,15 @@ export default function PortabilityTab() {
     }
     setExportStatus({ type: 'loading', msg: i18nT('pages.overview.portabilityTab.generating_export') })
     setExportWarning('')
+    setExportAppsWarning('')
     setExportChatsSkipped('')
     const withChats = includeChats && !memoryOnly
+    const withTemplates = includeTemplates && !memoryOnly
     try {
       const exportParams = new URLSearchParams()
       if (memoryOnly) exportParams.set('components', 'memory')
       if (withChats) exportParams.set('include_sessions', 'true')
-      if (includeTemplates && !memoryOnly) exportParams.set('include_agent_templates', 'true')
+      if (withTemplates) exportParams.set('include_agent_templates', 'true')
       const query = exportParams.toString()
       const exportUrl = query ? `/api/portability/export?${query}` : '/api/portability/export'
       const resp = await fetch(exportUrl)
@@ -369,7 +394,16 @@ export default function PortabilityTab() {
       downloadBlob(blob, m ? m[1] : 'kirocrew-export.zip')
       setExportStatus({ type: 'ok', msg: i18nT('pages.overview.portabilityTab.download_started') })
       const { names, more } = unbundledTemplates(resp.headers.get('X-Kirocrew-Unbundled-Templates'))
-      if (names.length || more) setExportWarning(i18nT('pages.overview.portabilityTab.export_templates_not_included', { names: joinWithMore(names, more) }))
+      if (names.length || more) {
+        const leftBehind = { names: joinWithMore(names, more), folder: agentsFolderHeader(resp.headers.get('X-Kirocrew-Agents-Folder')) }
+        // Without the box, every template the crews use stays behind and ticking it
+        // carries them; with it, only the ones the bundle could not carry are named.
+        setExportWarning(withTemplates
+          ? i18nT('pages.overview.portabilityTab.export_templates_not_included', leftBehind)
+          : i18nT('pages.overview.portabilityTab.export_templates_not_asked_for', leftBehind))
+      }
+      const apps = unbundledTemplates(resp.headers.get('X-Kirocrew-Unbundled-Apps'))
+      if (apps.names.length || apps.more) setExportAppsWarning(i18nT('pages.overview.portabilityTab.export_apps_not_included', { names: joinWithMore(apps.names, apps.more) }))
       const skipped = withChats ? skippedChats(resp.headers.get('X-Kirocrew-Sessions-Skipped-Size')) : 0
       if (skipped > 0) setExportChatsSkipped(i18nT('pages.overview.portabilityTab.export_chats_skipped_size', { chats: skipped }))
     } catch (e: unknown) {
@@ -392,8 +426,9 @@ export default function PortabilityTab() {
 
     const fd = new FormData()
     fd.append('file', file)
+    setChecking(true)
     try {
-      const resp = await fetch('/api/portability/preview', { method: 'POST', body: fd })
+      const resp = await apiTransport.request('/api/portability/preview', { method: 'POST', body: fd })
       const data = await resp.json()
       if (data.ok) {
         setPreview(data.manifest)
@@ -405,13 +440,22 @@ export default function PortabilityTab() {
       }
     } catch {
       setPreviewError(i18nT('pages.overview.portabilityTab.network_error_during_preview'))
+    } finally {
+      setChecking(false)
     }
   }
 
   const handleImport = async () => {
     const file = fileRef.current?.files?.[0]
     if (!file) return
-    if (effectiveMode === 'replace' && !confirm(i18nT('pages.overview.portabilityTab.replace_mode_will_overwrite_existing_data_contin'))) return
+    if (effectiveMode === 'replace') {
+      const ok = await confirm({
+        title: i18nT('pages.overview.portabilityTab.import'),
+        body: <p className="m-0" style={{ overflowWrap: 'anywhere' }}>{i18nT('pages.overview.portabilityTab.replace_mode_will_overwrite_existing_data_contin')}</p>,
+        confirmLabel: i18nT('pages.overview.portabilityTab.import'),
+      })
+      if (!ok) return
+    }
 
     setImportStatus({ type: 'loading', msg: i18nT('pages.overview.portabilityTab.importing') })
     setImportWarnings([])
@@ -428,7 +472,7 @@ export default function PortabilityTab() {
       const params = new URLSearchParams({ mode: effectiveMode })
       if (memoryImport && effectiveMode === 'merge') params.set('components', 'memory')
       if (!memoryImport && pickedTemplates.length) params.set('agent_templates', pickedTemplates.join(','))
-      const resp = await fetch(`/api/portability/import?${params}`, { method: 'POST', body: fd })
+      const resp = await apiTransport.request(`/api/portability/import?${params}`, { method: 'POST', body: fd })
       const data = await resp.json()
       if (data.ok) {
         const summary = data.summary || {}
@@ -439,12 +483,11 @@ export default function PortabilityTab() {
           ? summary.agent_templates_installed.filter((n: unknown): n is string => typeof n === 'string')
           : []
         const templateLines = installedTemplates.length
-          ? [i18nT('pages.overview.portabilityTab.import_agent_templates_installed', { names: installedTemplates.join(', ') })]
+          ? [i18nT('pages.overview.portabilityTab.import_agent_templates_installed', { names: fmtList(installedTemplates) })]
           : []
         const skippedTemplates = skippedTemplateRows(summary.agent_templates_skipped)
-        const describeSkipped = (rows: { name: string; reason: TemplateSkipReason }[]) => rows
-          .map(row => `${row.name} (${i18nT(SKIP_REASON_KEYS[row.reason])})`)
-          .join(', ')
+        const describeSkipped = (rows: { name: string; reason: TemplateSkipReason }[]) => fmtList(rows
+          .map(row => `${row.name} (${i18nT(SKIP_REASON_KEYS[row.reason])})`))
         // A template this install could not write is a failure, so it joins the
         // errors below; every other skip is a caveat.
         const failedTemplates = skippedTemplates.filter(row => row.reason === 'unwritable')
@@ -456,7 +499,22 @@ export default function PortabilityTab() {
         if (missing.length) {
           const more: number = summary.missing_agent_templates_more || 0
           const crews = joinWithMore(missing.map(m => `${m.crew} → ${m.kiro_agent}`), more)
-          warnings.push(i18nT('pages.overview.portabilityTab.import_templates_missing', { crews }))
+          const folder = typeof data.agents_folder === 'string' ? data.agents_folder : ''
+          warnings.push(i18nT('pages.overview.portabilityTab.import_templates_missing', { crews, folder }))
+        }
+        // No archive carries an app: the apps the other machine had that this one
+        // has not set up. Two apps may share a name, so a repeat is kept.
+        const missingApps: string[] = Array.isArray(summary.missing_apps)
+          ? summary.missing_apps.filter((n: unknown): n is string => typeof n === 'string')
+          : []
+        if (missingApps.length) {
+          const names = joinWithMore(missingApps, summary.missing_apps_more || 0)
+          warnings.push(i18nT('pages.overview.portabilityTab.import_apps_missing', { names }))
+        }
+        // The apps past the archive's list: nothing here checked them, so only counted.
+        const unlistedApps: unknown = summary.missing_apps_unlisted
+        if (typeof unlistedApps === 'number' && Number.isSafeInteger(unlistedApps) && unlistedApps > 0) {
+          warnings.push(i18nT('pages.overview.portabilityTab.import_apps_unlisted', { number: fmtNumber(unlistedApps) }))
         }
         // A refused item is a failure, not a caveat: it renders as an error even
         // though the import as a whole succeeded.
@@ -470,7 +528,7 @@ export default function PortabilityTab() {
         }
         const keptFiles = keptSettingsFiles(summary.settings_kept)
         if (keptFiles.length) {
-          warnings.push(i18nT('pages.overview.portabilityTab.import_settings_kept', { files: keptFiles.map(settingsFileLabel).join(', ') }))
+          warnings.push(i18nT('pages.overview.portabilityTab.import_settings_kept', { files: fmtList(keptFiles.map(settingsFileLabel)) }))
         }
         const msg = i18nT('pages.overview.portabilityTab.import_complete_restart_gateway', { count: importedItemCount(summary.items) })
         const chats = [...templateLines, ...chatImportLines(summary)]
@@ -522,62 +580,73 @@ export default function PortabilityTab() {
             ? i18nT('pages.overview.portabilityTab.download_memory_only_description')
             : i18nT('pages.overview.portabilityTab.download_all_settings_memory_skills_crons_and_le')}
         </p>
-        <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]">
-          <input
-            type="checkbox"
-            aria-label={i18nT('pages.overview.portabilityTab.export_memory_only')}
-            className="h-4 w-4 shrink-0 accent-accent"
-            checked={memoryOnly}
-            disabled={exportStatus.type === 'loading'}
-            aria-describedby="portability-memory-only-hint"
-            onChange={event => {
-              setMemoryOnly(event.target.checked)
-              if (event.target.checked) setIncludeChats(false)
-            }}
-          />
-          {i18nT('pages.overview.portabilityTab.export_memory_only')}
-        </label>
-        <p id="portability-memory-only-hint" className="text-text text-[12px] mb-3">
-          {i18nT('pages.overview.portabilityTab.export_memory_only_hint')}
-        </p>
+        <div className="flex items-center gap-1.5">
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]">
+            <input
+              type="checkbox"
+              aria-label={i18nT('pages.overview.portabilityTab.export_memory_only')}
+              className="h-4 w-4 shrink-0 accent-accent"
+              checked={memoryOnly}
+              disabled={exportStatus.type === 'loading'}
+              onChange={event => {
+                setMemoryOnly(event.target.checked)
+                if (event.target.checked) setIncludeChats(false)
+              }}
+            />
+            {i18nT('pages.overview.portabilityTab.export_memory_only')}
+          </label>
+          <InfoTip text={i18nT('pages.overview.portabilityTab.export_memory_only_hint')} />
+        </div>
         {/* A memory export never carries chats: the box stays visible but off,
             and says why, so it does not vanish or come back ticked on its own. */}
-        <label className={`flex min-h-11 items-center gap-2 text-[13px] ${memoryOnly ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
-          <input
-            type="checkbox"
-            aria-label={i18nT('pages.overview.portabilityTab.include_chat_history')}
-            className="h-4 w-4 shrink-0 accent-accent"
-            checked={includeChats && !memoryOnly}
-            disabled={memoryOnly || exportStatus.type === 'loading'}
-            aria-describedby="portability-include-chats-hint"
-            onChange={event => setIncludeChats(event.target.checked)}
-          />
-          {i18nT('pages.overview.portabilityTab.include_chat_history')}
-        </label>
-        <p id="portability-include-chats-hint" className="text-text text-[12px] mb-3">
-          {memoryOnly
+        <div className="flex items-center gap-1.5">
+          <label className={`flex min-h-11 items-center gap-2 text-[13px] ${memoryOnly ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
+            <input
+              type="checkbox"
+              aria-label={i18nT('pages.overview.portabilityTab.include_chat_history')}
+              className="h-4 w-4 shrink-0 accent-accent"
+              checked={includeChats && !memoryOnly}
+              disabled={memoryOnly || exportStatus.type === 'loading'}
+              aria-describedby={memoryOnly ? undefined : 'portability-include-chats-hint'}
+              onChange={event => setIncludeChats(event.target.checked)}
+            />
+            {i18nT('pages.overview.portabilityTab.include_chat_history')}
+          </label>
+          <InfoTip text={memoryOnly
             ? i18nT('pages.overview.portabilityTab.include_chat_history_memory_hint')
-            : i18nT('pages.overview.portabilityTab.include_chat_history_hint')}
-        </p>
+            : i18nT('pages.overview.portabilityTab.include_chat_history_tip')} />
+        </div>
+        {/* What leaves the machine with the chats stays on screen. */}
+        {!memoryOnly && (
+          <p id="portability-include-chats-hint" className="text-text text-[12px] mb-3">
+            {i18nT('pages.overview.portabilityTab.include_chat_history_hint')}
+          </p>
+        )}
         {/* Off by default, and never part of a memory export. */}
-        <label className={`flex min-h-11 items-center gap-2 text-[13px] ${memoryOnly ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
-          <input
-            type="checkbox"
-            data-testid="portability-include-agent-templates"
-            aria-label={i18nT('pages.overview.portabilityTab.include_agent_templates')}
-            className="h-4 w-4 shrink-0 accent-accent"
-            checked={includeTemplates && !memoryOnly}
-            disabled={memoryOnly || exportStatus.type === 'loading'}
-            aria-describedby="portability-include-templates-hint"
-            onChange={event => setIncludeTemplates(event.target.checked)}
-          />
-          {i18nT('pages.overview.portabilityTab.include_agent_templates')}
-        </label>
-        <p id="portability-include-templates-hint" className="text-text text-[12px] mb-3">
-          {memoryOnly
+        <div className="flex items-center gap-1.5">
+          <label className={`flex min-h-11 items-center gap-2 text-[13px] ${memoryOnly ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
+            <input
+              type="checkbox"
+              data-testid="portability-include-agent-templates"
+              aria-label={i18nT('pages.overview.portabilityTab.include_agent_templates')}
+              className="h-4 w-4 shrink-0 accent-accent"
+              checked={includeTemplates && !memoryOnly}
+              disabled={memoryOnly || exportStatus.type === 'loading'}
+              aria-describedby={memoryOnly ? undefined : 'portability-include-templates-hint'}
+              onChange={event => setIncludeTemplates(event.target.checked)}
+            />
+            {i18nT('pages.overview.portabilityTab.include_agent_templates')}
+          </label>
+          <InfoTip text={memoryOnly
             ? i18nT('pages.overview.portabilityTab.include_agent_templates_memory_hint')
-            : i18nT('pages.overview.portabilityTab.include_agent_templates_hint')}
-        </p>
+            : i18nT('pages.overview.portabilityTab.include_agent_templates_tip')} />
+        </div>
+        {/* Which secrets are blanked and which are copied stays on screen. */}
+        {!memoryOnly && (
+          <p id="portability-include-templates-hint" className="text-text text-[12px] mb-3">
+            {i18nT('pages.overview.portabilityTab.include_agent_templates_hint')}
+          </p>
+        )}
         <div className="flex items-center gap-3">
           <button
             {...uiLocation('backup.export')}
@@ -606,6 +675,7 @@ export default function PortabilityTab() {
           <ErrorNotice variant="inline" message={exportStatus.msg} className="mt-3" testId="portability-export-error" />
         )}
         <WarnLine msg={exportWarning} testId="portability-export-warning" />
+        <WarnLine msg={exportAppsWarning} testId="portability-export-apps-warning" />
         <WarnLine msg={exportChatsSkipped} testId="portability-export-chats-skipped" />
       </Card>
 
@@ -622,27 +692,26 @@ export default function PortabilityTab() {
         </p>
         {/* Above the Import button, so the option is read before the commit.
             Under Replace the box is off and looks it, like the export's chat box. */}
-        <label className={`flex min-h-11 items-center gap-2 text-[13px] ${
-          previewMemoryOnly || mode === 'replace' ? 'cursor-not-allowed' : 'cursor-pointer'
-        } ${mode === 'replace' && !previewMemoryOnly ? 'text-muted' : ''}`}>
-          <input
-            type="checkbox"
-            aria-label={i18nT('pages.overview.portabilityTab.import_memory_only')}
-            className="h-4 w-4 shrink-0 accent-accent"
-            checked={memoryImport && effectiveMode === 'merge'}
-            disabled={previewMemoryOnly || mode === 'replace' || importStatus.type === 'loading'}
-            aria-describedby="portability-import-memory-only-hint"
-            onChange={event => setImportMemoryOnly(event.target.checked)}
-          />
-          {i18nT('pages.overview.portabilityTab.import_memory_only')}
-        </label>
-        <p id="portability-import-memory-only-hint" className="text-text text-[12px] mb-3">
-          {previewMemoryOnly
+        <div className="flex items-center gap-1.5 mb-3">
+          <label className={`flex min-h-11 items-center gap-2 text-[13px] ${
+            previewMemoryOnly || mode === 'replace' ? 'cursor-not-allowed' : 'cursor-pointer'
+          } ${mode === 'replace' && !previewMemoryOnly ? 'text-muted' : ''}`}>
+            <input
+              type="checkbox"
+              aria-label={i18nT('pages.overview.portabilityTab.import_memory_only')}
+              className="h-4 w-4 shrink-0 accent-accent"
+              checked={memoryImport && effectiveMode === 'merge'}
+              disabled={previewMemoryOnly || mode === 'replace' || importStatus.type === 'loading'}
+              onChange={event => setImportMemoryOnly(event.target.checked)}
+            />
+            {i18nT('pages.overview.portabilityTab.import_memory_only')}
+          </label>
+          <InfoTip text={previewMemoryOnly
             ? i18nT('pages.overview.portabilityTab.archive_memory_only')
-            : i18nT('pages.overview.portabilityTab.import_memory_only_hint')}
-        </p>
+            : i18nT('pages.overview.portabilityTab.import_memory_only_hint')} />
+        </div>
         <div className="flex items-center gap-3 flex-wrap">
-          <label {...uiLocation('backup.import-file')} htmlFor="portability-import-file" className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-semibold font-body cursor-pointer bg-bg-elevated border border-border hover:border-accent transition-colors">
+          <label {...uiLocation('backup.import-file')} htmlFor="portability-import-file" className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-semibold font-body bg-bg-elevated border border-border transition-colors ${checking ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:border-accent'}`}>
             <Upload size={14} />
             {i18nT('pages.overview.portabilityTab.choose_file')}
             <input
@@ -651,6 +720,8 @@ export default function PortabilityTab() {
               type="file"
               accept=".zip"
               aria-label={i18nT('pages.overview.portabilityTab.choose_import_file')}
+              // One check at a time, so an older answer cannot replace a newer file's.
+              disabled={checking}
               onChange={handleFileChange}
               className="hidden"
             />
@@ -675,6 +746,12 @@ export default function PortabilityTab() {
             {importStatus.type === 'loading' ? i18nT('pages.overview.portabilityTab.importing') : i18nT('pages.overview.portabilityTab.import')}
           </button>
         </div>
+        {checking && (
+          <div role="status" data-testid="portability-preview-checking" className="mt-3 text-[12px] text-muted inline-flex items-center gap-1">
+            <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+            {i18nT('pages.overview.portabilityTab.checking_archive')}
+          </div>
+        )}
 
         {preview && (() => {
           // In a memory import, rows outside memory are named but marked skipped,
@@ -686,9 +763,9 @@ export default function PortabilityTab() {
           return (
           <div className="mt-3 p-3 rounded-lg bg-bg-elevated border border-border text-[12px] font-mono space-y-1">
             <div className="font-semibold text-text mb-1">{i18nT('pages.overview.portabilityTab.archive_contents')}</div>
-            {preview.contents['config.json'] != null && <div className={outside}>{i18nT('pages.overview.portabilityTab.config')} {(preview.contents['config.json'] / 1024).toFixed(1)} {i18nT('pages.overview.portabilityTab.kb')}{skipped}</div>}
-            {preview.contents['memory.db'] != null && <div>{i18nT('pages.overview.portabilityTab.memory_db')} {(preview.contents['memory.db'] / 1024).toFixed(1)} {i18nT('pages.overview.portabilityTab.kb')}</div>}
-            {preview.contents['crons.json'] != null && <div className={outside}>{i18nT('pages.overview.portabilityTab.crons')} {(preview.contents['crons.json'] / 1024).toFixed(1)} {i18nT('pages.overview.portabilityTab.kb')}{skipped}</div>}
+            {preview.contents['config.json'] != null && <div className={outside}>{i18nT('pages.overview.portabilityTab.config')} {fmtBytes(preview.contents['config.json'])}{skipped}</div>}
+            {preview.contents['memory.db'] != null && <div>{i18nT('pages.overview.portabilityTab.memory_db')} {fmtBytes(preview.contents['memory.db'])}</div>}
+            {preview.contents['crons.json'] != null && <div className={outside}>{i18nT('pages.overview.portabilityTab.crons')} {fmtBytes(preview.contents['crons.json'])}{skipped}</div>}
             {preview.contents.workspace_files != null && (
               <div>
                 {previewMemoryOnly
@@ -734,7 +811,7 @@ export default function PortabilityTab() {
               </fieldset>
             )}
             <div className="pt-1 border-t border-border mt-1 text-muted">
-              {i18nT('pages.overview.portabilityTab.created')} {preview.created_at} {i18nT('pages.overview.portabilityTab.from')} {preview.user}@{preview.hostname}
+              {i18nT('pages.overview.portabilityTab.created_from', { date: fmtDateTime(preview.created_at), origin: `${preview.user}@${preview.hostname}` })}
             </div>
           </div>
           )

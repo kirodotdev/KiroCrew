@@ -53,13 +53,22 @@ export default function CrewLoopIndicator({ on, testId = 'crew-loop-indicator' }
             className="absolute inset-0 rounded-full border-2 border-accent/70"
             data-part="ring"
           />
-          {/* Orbit: motion-safe only. */}
+          {/* Orbit: motion-safe only. A rotating box adds its rotated bounds
+              to every ancestor scroller's overflow, so it spins inside a
+              still clip. The clip reaches 3px past the ring, as far as the
+              dot does. */}
           <span
             aria-hidden="true"
-            className="absolute inset-0 rounded-full animate-spin [animation-duration:4s] motion-reduce:hidden"
-            data-part="orbit"
+            className="absolute -inset-[3px] overflow-hidden motion-reduce:hidden"
+            data-part="orbit-clip"
           >
-            <span className="absolute left-1/2 -top-[3px] -ml-1 w-2 h-2 rounded-full border border-bg bg-accent" />
+            <span
+              aria-hidden="true"
+              className="absolute inset-[3px] rounded-full animate-spin [animation-duration:4s] motion-reduce:hidden"
+              data-part="orbit"
+            >
+              <span className="absolute left-1/2 -top-[3px] -ml-1 w-2 h-2 rounded-full border border-bg bg-accent" />
+            </span>
           </span>
           {/* Reduced motion: one static dot in place of the orbit. */}
           <span

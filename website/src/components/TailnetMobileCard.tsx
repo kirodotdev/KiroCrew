@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
 import {
@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   Globe,
+  Hourglass,
   LockKeyhole,
   LogIn,
   Play,
@@ -23,13 +24,18 @@ import {
 import {
   api,
   type TailnetMobileData,
+  type TailnetMobileOverride,
   type TailnetMobileQr,
   type TailnetMobileStep,
 } from '../api/client'
 import { Badge, Btn, Card, CardTitle } from './ui'
 import Clickable from './Clickable'
+import ErrorNotice from './ErrorNotice'
+import { useConfirm } from './ConfirmDialog'
 import { SettingRef } from './settingRef/SettingRef'
 import { i18nT } from '../i18n/t'
+import { WorkConfirmDeclined } from '../utils/workInFlight'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { copyToClipboard } from '../utils/clipboard'
 import { useAppSelector } from '../store'
 
@@ -71,11 +77,13 @@ function CopyBtn({ value, label }: { value: string; label: string }) {
  *  step that repeats it renders two identical icons stacked, which reads as a
  *  rendering fault rather than as emphasis. */
 const STEP_ICON: Record<TailnetMobileStep, typeof Smartphone> = {
+  policy_off: ShieldOff,
   pinned: ShieldOff,
   untrusted_cli: ShieldAlert,
   install: Download,
   start_daemon: Play,
   sign_in: LogIn,
+  approve_device: Hourglass,
   enable_magicdns: Globe,
   enable_https: LockKeyhole,
   trust_off: ShieldCheck,
@@ -89,11 +97,13 @@ const STEP_ICON: Record<TailnetMobileStep, typeof Smartphone> = {
  *  them statically (a computed `components.tailnetMobile.${step}.title` cannot
  *  be verified and the strict gate rejects it). */
 const STEP_TITLE_KEY: Record<TailnetMobileStep, string> = {
+  policy_off: 'components.tailnetMobile.policy_off_title',
   pinned: 'components.tailnetMobile.pinned_title',
   untrusted_cli: 'components.tailnetMobile.untrusted_cli_title',
   install: 'components.tailnetMobile.install_title',
   start_daemon: 'components.tailnetMobile.start_daemon_title',
   sign_in: 'components.tailnetMobile.sign_in_title',
+  approve_device: 'components.tailnetMobile.approve_device_title',
   enable_magicdns: 'components.tailnetMobile.enable_magicdns_title',
   enable_https: 'components.tailnetMobile.enable_https_title',
   trust_off: 'components.tailnetMobile.trust_off_title',
@@ -104,11 +114,13 @@ const STEP_TITLE_KEY: Record<TailnetMobileStep, string> = {
 }
 
 const STEP_BODY_KEY: Record<TailnetMobileStep, string> = {
+  policy_off: 'components.tailnetMobile.policy_off_body',
   pinned: 'components.tailnetMobile.pinned_body',
   untrusted_cli: 'components.tailnetMobile.untrusted_cli_body',
   install: 'components.tailnetMobile.install_body',
   start_daemon: 'components.tailnetMobile.start_daemon_body',
   sign_in: 'components.tailnetMobile.sign_in_body',
+  approve_device: 'components.tailnetMobile.approve_device_body',
   enable_magicdns: 'components.tailnetMobile.enable_magicdns_body',
   enable_https: 'components.tailnetMobile.enable_https_body',
   trust_off: 'components.tailnetMobile.trust_off_body',
@@ -120,7 +132,12 @@ const STEP_BODY_KEY: Record<TailnetMobileStep, string> = {
 
 /** Which steps are a normal part of setting mobile access up (neutral framing)
  *  versus a state that needs attention. Drives the badge only. */
-const ATTENTION_STEPS = new Set<TailnetMobileStep>(['occupied', 'pinned', 'untrusted_cli'])
+const ATTENTION_STEPS = new Set<TailnetMobileStep>([
+  'occupied',
+  'policy_off',
+  'pinned',
+  'untrusted_cli',
+])
 
 /** Steps whose `detail` is ABOUT that step, so surfacing the daemon's verbatim
  *  text helps rather than confuses.
@@ -150,12 +167,13 @@ const INVITE_EXPANDED_LS_KEY = 'mc-tailnet-mobile-invite-expanded'
 
 /** Steps the dashboard can finish without sending the operator elsewhere.
  *
- * Tailscale installation, daemon startup, sign-in, MagicDNS, and tailnet-wide
- * HTTPS consent remain explicit prerequisites because the gateway cannot safely
- * complete them on a user's behalf. Once those are satisfied, these three steps
- * are one operation from the operator's point of view: trust the daemon-derived
- * name, restart through the formal single-flight path, publish through Tailscale
- * Serve, and mint the QR after the replacement gateway proves readiness.
+ * Tailscale installation, daemon startup, sign-in, device approval, MagicDNS,
+ * and tailnet-wide HTTPS consent remain explicit prerequisites because the
+ * gateway cannot safely complete them on a user's behalf. Once those are
+ * satisfied, these three steps are one operation from the operator's point
+ * of view: trust the daemon-derived name, restart through the formal
+ * single-flight path, publish through Tailscale Serve, and mint the QR after
+ * the replacement gateway proves readiness.
  */
 const ONE_CLICK_SETUP_STEPS = new Set<TailnetMobileStep>([
   'trust_off',
@@ -170,25 +188,47 @@ function pause(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms))
 }
 
-/** Preserve the backend's actionable overlay field list in the visible error.
+/** The card's visible error, the config.local.json overrides Fix this may
+ * remove, and the error's journal report for the agent hand-off (the message
+ * below is reworded, so the hand-off cannot find the report by its text). */
+interface ActionFailure {
+  message: string
+  overrides: TailnetMobileOverride[]
+  report?: ErrorReport
+}
+
+const NO_FAILURE: ActionFailure = { message: '', overrides: [] }
+
+/** Preserve the backend's actionable overlay field list in the visible error,
+ * and the overrides the card can offer to remove.
  *
  * `ApiError.body` is intentionally available for call sites that need more
  * than the generic human message. Keep this structural rather than
  * `instanceof ApiError`: component tests mock the API module, and the useful
  * contract here is simply status + raw body.
  */
-function setupErrorMessage(err: Error): string {
+function setupFailure(err: Error): ActionFailure {
+  const plain = { message: err.message, overrides: [], report: reportForError(err) }
   const apiErr = err as Error & { status?: unknown; body?: unknown }
-  if (apiErr.status !== 409 || typeof apiErr.body !== 'string') return err.message
+  if (apiErr.status !== 409 || typeof apiErr.body !== 'string') return plain
   try {
-    const payload = JSON.parse(apiErr.body) as { fields?: unknown }
-    if (!Array.isArray(payload.fields)) return err.message
+    const payload = JSON.parse(apiErr.body) as { fields?: unknown; overrides?: unknown }
+    if (!Array.isArray(payload.fields)) return plain
     const fields = payload.fields.filter(
       (field): field is string => typeof field === 'string' && field.length > 0,
     )
-    return fields.length > 0 ? `${err.message} (${fields.join(', ')})` : err.message
+    const overrides = Array.isArray(payload.overrides)
+      ? payload.overrides.filter(
+          (row): row is TailnetMobileOverride => typeof row?.field === 'string',
+        )
+      : []
+    return {
+      ...plain,
+      message: fields.length > 0 ? `${err.message} (${fields.join(', ')})` : err.message,
+      overrides,
+    }
   } catch {
-    return err.message
+    return plain
   }
 }
 
@@ -257,9 +297,9 @@ function writeInviteExpanded(expanded: boolean): void {
  * (or in the query cache) by itself.
  *
  * **`published: null` is not `false`.** An undeterminable serve state arrives as
- * the `occupied` step, so the card renders the manual command (see the
- * `occupied` branch below, which prints `kirocrew tailnet up`) instead of a
- * publish button that would overwrite a mount it could not identify.
+ * the `occupied` step, so the card renders the manual `serve_command` (see the
+ * `occupied` branch below) instead of a publish button that would overwrite a
+ * mount it could not identify.
  *
  * **Setup is one explicit mutation, even across a gateway restart.** The click
  * itself is the operator's consent to every in-scope step, so the mutation may
@@ -270,7 +310,10 @@ function writeInviteExpanded(expanded: boolean): void {
 export function TailnetMobileCard() {
   const qc = useQueryClient()
   const [qr, setQr] = useState<TailnetMobileQr | null>(null)
-  const [actionError, setActionError] = useState('')
+  // One state, so a later error never keeps an earlier one's Fix this.
+  const [failure, setFailure] = useState<ActionFailure>(NO_FAILURE)
+  const { confirm, confirmDialog } = useConfirm()
+  const showError = (message: string) => setFailure({ message, overrides: [] })
   const [inviteExpanded, setInviteExpanded] = useState(readInviteExpanded)
   const [setupRestarting, setSetupRestarting] = useState(false)
   // The active slot's key rides the mint so the server's restricted-session
@@ -302,11 +345,11 @@ export function TailnetMobileCard() {
   const unpublish = useMutation({
     mutationFn: () => api.tailnetMobileUnpublish(),
     onSuccess: (res) => {
-      setActionError(res.ok ? '' : res.detail)
+      showError(res.ok ? '' : res.detail)
       setQr(null)
       invalidate()
     },
-    onError: (err: Error) => setActionError(err.message),
+    onError: (err: Error) => showError(err.message),
   })
 
   /** Finish every gateway-owned step behind one click.
@@ -338,7 +381,7 @@ export function TailnetMobileCard() {
         accept(await api.tailnetMobile())
         const previousBootId = current.boot_id
         setSetupRestarting(true)
-        await api.restartGateway()
+        await api.restartGateway({ keepTab: true })
         current = await waitForRestartedGateway(previousBootId, accept)
         setSetupRestarting(false)
       }
@@ -350,7 +393,7 @@ export function TailnetMobileCard() {
         if (current.step === 'restart_gateway') {
           const previousBootId = current.boot_id
           setSetupRestarting(true)
-          await api.restartGateway()
+          await api.restartGateway({ keepTab: true })
           current = await waitForRestartedGateway(previousBootId, accept)
           setSetupRestarting(false)
         }
@@ -370,14 +413,57 @@ export function TailnetMobileCard() {
 
       return api.tailnetMobileQr(mintSessionKey)
     },
-    onMutate: () => setActionError(''),
+    onMutate: () => showError(''),
     onSuccess: (res) => {
       setQr(res)
       invalidate()
     },
-    onError: (err: Error) => setActionError(setupErrorMessage(err)),
+    onError: (err: Error) => {
+      // Declining the "work is running" confirmation stops the setup quietly.
+      if (err instanceof WorkConfirmDeclined) return
+      setFailure(setupFailure(err))
+    },
     onSettled: () => setSetupRestarting(false),
   })
+
+  // Fix this: remove only the confirmed keys, then retry setup, which is the
+  // check that they no longer override anything.
+  const clearOverrides = useMutation({
+    mutationFn: (fields: string[]) => api.tailnetMobileClearOverrides(fields),
+    onSuccess: () => setup.mutate(),
+    onError: (err: Error) => showError(err.message),
+  })
+
+  const fixOverrides = async () => {
+    const { overrides } = failure
+    const confirmed = await confirm({
+      title: i18nT('components.tailnetMobile.fix_overrides_title'),
+      body: (
+        <>
+          <ul className="m-0 pl-4">
+            {overrides.map((row) => (
+              <li key={row.field}>
+                <code className="break-all">{row.field}</code>
+                <div className="text-muted">
+                  <Trans
+                    i18nKey="components.tailnetMobile.fix_overrides_values"
+                    components={{
+                      local: <code className="break-all">{JSON.stringify(row.local)}</code>,
+                      applies: <code className="break-all">{JSON.stringify(row.applies)}</code>,
+                    }}
+                  />
+                </div>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 mb-0">{i18nT('components.tailnetMobile.fix_overrides_body')}</p>
+        </>
+      ),
+      confirmLabel: i18nT('components.tailnetMobile.fix_overrides_confirm'),
+      danger: false,
+    })
+    if (confirmed) clearOverrides.mutate(overrides.map((row) => row.field))
+  }
 
   if (isLoading || !data) return null
 
@@ -453,7 +539,8 @@ export function TailnetMobileCard() {
   const Icon = STEP_ICON[step]
   const busy =
     unpublish.isPending ||
-    setup.isPending
+    setup.isPending ||
+    clearOverrides.isPending
 
   return (
     <Card>
@@ -510,20 +597,53 @@ export function TailnetMobileCard() {
           ) : null}
 
           {/* The command `occupied_body` tells the user to run. Without this the
-              copy ("Publish it yourself if you are sure it is safe to
-              overwrite") is an instruction with no means to follow it — and
-              `occupied` is the ONE state whose remedy is deliberately manual,
-              because publishing here would replace whatever Tailscale is
-              already serving. No copy button: the row already carries two, and
-              `max-two-buttons-per-row` counts a link styled as one.
+              copy ("publish it yourself if it is safe to overwrite") is an
+              instruction with no means to follow it — and `occupied` is the ONE
+              state whose remedy is deliberately manual, because publishing here
+              would REPLACE whatever Tailscale is already serving.
 
-              No `break-all` on this one, unlike the origin and detail spans: it
-              is a FIXED 19-character command, so it cannot overflow even at
-              320px, and breaking a command mid-token would only make it harder
-              to read. */}
+              It renders `serve_command`, the same `tailscale serve` publish the
+              gateway would run (built server-side so it names the real port),
+              not the `kirocrew tailnet up` shown here before — that command runs
+              the very publish path that just refused, so it could never resolve
+              the conflict. No copy button: `occupied` reads as a hand-run remedy
+              and `max-two-buttons-per-row` counts a link styled as one.
+
+              `break-words`, matching the `untrusted_cli` command span: a
+              host:port target can overflow at 320px.
+
+              The body states only the consequence; the two ways out sit under
+              it as labelled lines. "Replace it" renders only with a command to
+              run (the server sends none when it does not know its port), so the
+              copy never points at a command that is not on screen. */}
+          {step === 'occupied' && data.serve_command ? (
+            <p className="mt-2">
+              {/* Each token is kept whole so a narrow card wraps between
+                  arguments, never after the `--` of a flag. The command is a
+                  self-closing tag so translators never see or alter it. */}
+              <Trans
+                i18nKey="components.tailnetMobile.occupied_replace"
+                components={{
+                  cmd: (
+                    <code className="select-all break-words min-w-0">
+                      {data.serve_command.split(' ').map((token, i) => (
+                        <Fragment key={i}>
+                          {i > 0 ? ' ' : null}
+                          <span className="whitespace-nowrap">{token}</span>
+                        </Fragment>
+                      ))}
+                    </code>
+                  ),
+                }}
+              />
+            </p>
+          ) : null}
           {step === 'occupied' ? (
-            <p className="mt-2 text-muted">
-              <code className="select-all">kirocrew tailnet up</code>
+            <p className="mt-2">
+              <Trans
+                i18nKey="components.tailnetMobile.occupied_keep_both"
+                components={{ cmd: <code className="select-all">tailscale serve --set-path</code> }}
+              />
             </p>
           ) : null}
 
@@ -620,7 +740,10 @@ export function TailnetMobileCard() {
                 a fix. Expanding the invite refetches instead, so returning from
                 the Tailscale install still re-probes immediately rather than
                 waiting out the poll. */}
-            {step !== 'pinned' && step !== 'ready' && step !== 'install' ? (
+            {step !== 'policy_off' &&
+            step !== 'pinned' &&
+            step !== 'ready' &&
+            step !== 'install' ? (
               <Btn disabled={busy} onClick={invalidate}>
                 <RefreshCw className="lucide-inline" />
                 {i18nT('components.tailnetMobile.recheck')}
@@ -628,9 +751,18 @@ export function TailnetMobileCard() {
             ) : null}
           </div>
 
-          {actionError ? (
-            <p className="mt-2 text-danger">{actionError}</p>
-          ) : null}
+          <ErrorNotice
+            className="mt-2"
+            message={failure.message}
+            report={failure.report}
+            askAgent
+            actions={failure.overrides.length > 0 ? (
+              <button type="button" disabled={busy} onClick={() => void fixOverrides()}>
+                {i18nT('components.tailnetMobile.fix_overrides')}
+              </button>
+            ) : undefined}
+          />
+          {confirmDialog}
 
           {ONE_CLICK_SETUP_STEPS.has(step) ? (
             <p className="mt-2 text-muted">
@@ -682,6 +814,18 @@ export function TailnetMobileCard() {
                   ? 'components.tailnetMobile.open_https_admin'
                   : 'components.tailnetMobile.open_dns_admin',
               )}
+            </a>
+          ) : null}
+
+          {step === 'approve_device' ? (
+            <a
+              className="mt-2 inline-flex items-center gap-1 text-accent"
+              href="https://login.tailscale.com/admin/machines"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <ExternalLink className="lucide-inline" />
+              {i18nT('components.tailnetMobile.open_machines_admin')}
             </a>
           ) : null}
         </div>

@@ -42,6 +42,7 @@ import base64
 import contextlib
 import hashlib
 import importlib as _importlib
+import importlib.metadata as _metadata
 import json
 import logging
 import os
@@ -54,10 +55,16 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
+from kiro_crew import asset_downloader  # noqa: F401 - re-export
+from kiro_crew import step_progress  # noqa: F401 - re-export
+from kiro_crew import extras as _extras
 from kiro_crew.config.paths import data_home  # noqa: F401 - re-export
+from kiro_crew.extras import dist_name as _dist_name
+from kiro_crew.platform import wheel_engine_extras as _wheel_engine_extras
 from kiro_crew.platform.tree_liveness import LIVENESS_LOCK, TREE_MARKER
 from kiro_crew.platform_compat import (  # noqa: F401 - re-export
     IS_POSIX,
+    flock_owner_pid,
     kill_popen_tree,
     make_owner_only_dir,
     open_create_or_existing,
@@ -66,6 +73,7 @@ from kiro_crew.platform_compat import (  # noqa: F401 - re-export
     try_acquire_lock,
     try_acquire_lock_or_raise,
 )
+from kiro_crew.release_channel import distribution_name
 from kiro_crew.subprocess_utf8 import utf8_stdout
 
 # isort: split
@@ -115,7 +123,12 @@ from kiro_crew.platform.wheel_engine_layout import (
     _realpath,
     managed_venv_layout,
 )
-from kiro_crew.platform.wheel_engine_transfer import _download_to_file, _fetch_bytes, _staging_dir
+from kiro_crew.platform.wheel_engine_transfer import (
+    _download_to_file,
+    _fetch_bytes,
+    _legacy_staging_dir,
+    _staging_dir,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +170,9 @@ def _openssl_bin() -> str:
     if openssl is None:
         raise WheelUpdateError(
             "openssl is required to verify the signed manifest and was not "
-            "found in a trusted system directory"
+            "found in a trusted system directory. Install the openssl package "
+            "(Debian/Ubuntu: 'sudo apt-get install -y openssl'; Fedora/RHEL/"
+            "Amazon Linux: 'sudo dnf install -y openssl'), then retry the update."
         )
     return openssl
 
@@ -339,11 +354,23 @@ def _verify_over_nofollow_files(
         raise WheelUpdateError("manifest signature verification failed — refusing to install")
 
 
+def wheel_filename(channel: str, version: str, tag: str = "any") -> str:
+    """The wheel a channel publishes: the LTS edition's own distribution on lts.
+
+    publish-cli.yml, ``packaging/signing/cli-manifest.py`` and ``cli.sh`` pair
+    the same stem with the same channel. *tag* is ``any`` for the pure wheel, or
+    a platform wheel's tag (:mod:`wheel_engine_platform`).
+    """
+    stem = "kirocrew_lts" if channel == "lts" else "kirocrew"
+    return f"{stem}-{version}-py3-none-{tag}.whl"
+
+
 def parse_and_validate_manifest(
     raw: bytes,
     *,
     channel: str,
     artifact_base: str,
+    platform_tag: str = "any",
 ) -> tuple[dict[str, str], bytes, bytes]:
     """Structural validation + canonicalization, PURE (no I/O).
 
@@ -353,7 +380,8 @@ def parse_and_validate_manifest(
     values, oversized payloads, and a wheel URL that is not the ONE canonical
     URL implied by the byte host + channel + signed version are all refused.
     Nothing in the payload is acted on until the signature over the canonical
-    bytes verifies.
+    bytes verifies. *platform_tag* names the wheel a platform manifest
+    (``latest-cli-<tag>.json``) must point at; ``any`` is ``latest-cli.json``'s.
     """
     if len(raw) > _MANIFEST_MAX_BYTES:
         raise WheelUpdateError("manifest exceeds the size ceiling")
@@ -383,14 +411,14 @@ def parse_and_validate_manifest(
         )
     version = manifest["version"]
     check_release_version(version)
-    if not _SHA256_RE.match(manifest["sha256"]):
+    if not _SHA256_RE.fullmatch(manifest["sha256"]):
         raise WheelUpdateError("manifest sha256 fails validation")
-    if not _PUB_DATE_RE.match(manifest["pub_date"]):
+    if not _PUB_DATE_RE.fullmatch(manifest["pub_date"]):
         raise WheelUpdateError("manifest pub_date fails validation")
     requires = manifest["python_requires"]
     if len(requires) > 128 or any(not (0x20 <= ord(c) <= 0x7E) for c in requires):
         raise WheelUpdateError("manifest python_requires fails validation")
-    wheel_name = f"kirocrew-{version}-py3-none-any.whl"
+    wheel_name = wheel_filename(channel, version, platform_tag)
     expected_url = f"{artifact_base}/cli/{channel}/{version}/{wheel_name}"
     if manifest["wheel_url"] != expected_url:
         raise WheelUpdateError("manifest wheel_url is not the canonical artifact URL")
@@ -419,15 +447,42 @@ def fetch_verified_manifest(
     workdir: Path,
     ctx: _BuildContext = _NO_CONTEXT,
 ) -> dict[str, str]:
-    """Fetch the channel manifest and return its AUTHENTICATED payload."""
-    url = f"{feed_base}/feed/{channel}/latest-cli.json"
-    raw = _fetch_bytes(url, _MANIFEST_MAX_BYTES, _FETCH_TIMEOUT_SECS, cancel=ctx.cancel)
-    payload, canonical, signature = parse_and_validate_manifest(
-        raw, channel=channel, artifact_base=artifact_base
-    )
-    _raise_if_cancelled(ctx.cancel)
-    _verify_signature(canonical, signature, workdir, ctx=ctx)
-    return payload
+    """Fetch the channel manifest and return its AUTHENTICATED payload.
+
+    ``latest-cli.json`` is read and verified first: it names the channel's
+    version. On a host a platform wheel is published for (``host_wheel_tag``),
+    that platform's ``latest-cli-<tag>.json`` is then read too, and its payload
+    is returned only when it names the same version, so the update installs the
+    wheel that carries the pinned KAS engine with the code. A platform manifest
+    that is absent (403 or 404) or names another version (a promoted stable or
+    a mirrored insider that published no platform wheels) leaves the pure
+    wheel's payload; one that fails validation or its signature is refused.
+    """
+    from kiro_crew.platform import wheel_engine_platform as plat
+
+    def _verified(url: str, tag: str) -> dict[str, str]:
+        raw = _fetch_bytes(url, _MANIFEST_MAX_BYTES, _FETCH_TIMEOUT_SECS, cancel=ctx.cancel)
+        payload, canonical, signature = parse_and_validate_manifest(
+            raw, channel=channel, artifact_base=artifact_base, platform_tag=tag
+        )
+        _raise_if_cancelled(ctx.cancel)
+        # One scratch directory per verification: the no-/dev/fd fallback creates
+        # its fixed input names O_EXCL, so a second check in the same one fails.
+        scratch = Path(tempfile.mkdtemp(prefix=f"verify-{tag}-", dir=str(workdir)))
+        _verify_signature(canonical, signature, scratch, ctx=ctx)
+        return payload
+
+    pure = _verified(f"{feed_base}/feed/{channel}/latest-cli.json", "any")
+    tag = plat.host_wheel_tag()
+    if tag is None:
+        return pure
+    try:
+        platform = _verified(plat.platform_manifest_url(feed_base, channel, tag), tag)
+    except WheelUpdateError as exc:
+        if plat.is_absent(exc):
+            return pure
+        raise
+    return platform if platform["version"] == pure["version"] else pure
 
 
 def download_verified_wheel(
@@ -436,7 +491,8 @@ def download_verified_wheel(
     """Download the wheel the SIGNED payload names and verify its SHA-256."""
     url = payload["wheel_url"]
     expected_sha = payload["sha256"]
-    wheel_path = dest_dir / f"kirocrew-{payload['version']}-py3-none-any.whl"
+    # The validated canonical URL ends in the wheel's own name, pure or platform.
+    wheel_path = dest_dir / url.rsplit("/", 1)[-1]
     _download_to_file(
         url,
         wheel_path,
@@ -598,8 +654,13 @@ def build_shadow_venv(
     stable_link: Path | None = None,
     *,
     ctx: _BuildContext = _NO_CONTEXT,
+    extras: tuple[str, ...] = (),
 ) -> None:
     """Build a FRESH venv at *shadow_dir* and install *wheel_path* into it.
+
+    *extras* are installed with the wheel, in the same pip command (see
+    :func:`_carried_extras`), so a carried extra with no wheel for this host
+    fails the update like any other dependency.
 
     The interpreter is this process's own Python: the update replaces Kiro
     Crew's code, not the interpreter, so the shadow tree is built on the same
@@ -715,9 +776,10 @@ def build_shadow_venv(
     # sdist in the shadow tree (the gateway host is not required to have a C
     # toolchain, and a half-built tree is what the sentinel cleanup exists for).
     policy = _pip_binary_policy()
+    target = f"{wheel_path}[{','.join(sorted(extras))}]" if extras else str(wheel_path)
     try:
         _run(
-            shadow_pip + ["install", "--quiet"] + policy + [str(wheel_path)],
+            shadow_pip + ["install", "--quiet"] + policy + [target],
             _PIP_INSTALL_TIMEOUT_SECS,
             "pip install into the shadow venv",
             ctx=ctx,
@@ -733,7 +795,51 @@ def build_shadow_venv(
         missing = _no_wheel_packages(str(exc)) if policy else []
         if not missing:
             raise
-        raise WheelUpdateError(_no_wheel_message(missing) + f" (pip said: {exc})") from exc
+        raise WheelUpdateError(
+            _no_wheel_message(missing)
+            + _carried_extra_hint(missing, extras)
+            + f" (pip said: {exc})"
+        ) from exc
+    _wheel_engine_extras.add_memory_index_extra(shadow_pip, policy, wheel_path, extras, ctx)
+
+
+def _carried_extras() -> tuple[str, ...]:
+    """The declared extras whose every distribution is installed in THIS tree.
+
+    The update runs in the old release's process, so this reads the tree being
+    replaced. No version check: the new wheel's own pins decide.
+    """
+    carried = []
+    for extra, requirements in _extras.REQUIREMENTS.items():
+        try:
+            for requirement in requirements:
+                _metadata.distribution(_dist_name(requirement))
+        except _metadata.PackageNotFoundError:
+            continue
+        carried.append(extra)
+    return tuple(sorted(carried))
+
+
+def _carried_extra_hint(missing: list[str], extras: tuple[str, ...]) -> str:
+    """The way out when a package pip could not find belongs to a carried extra
+    and is not one the release requires without any extra, which no uninstall drops."""
+    try:
+        requires = _metadata.requires(distribution_name()) or []
+    except _metadata.PackageNotFoundError:
+        requires = []
+    base = {_dist_name(r) for r in requires if "extra" not in r.partition(";")[2]}
+    names = {_dist_name(m) for m in missing} - base
+    owned = {e: {_dist_name(r) for r in _extras.requirements_for_extra(e)} for e in extras}
+    owners = sorted(e for e, packages in owned.items() if names & packages)
+    if not owners:
+        return ""
+    # Only what pip could not find: an extra's other packages may back another extra.
+    packages = ", ".join(sorted(names & set().union(*(owned[e] for e in owners))))
+    return (
+        f". The update carries the optional extra {', '.join(owners)} because the running "
+        f"install has it; to update without compiling, uninstall {packages} from the "
+        "running install and the update stops carrying it"
+    )
 
 
 _NO_WHEEL_RE = re.compile(r"No matching distribution found for ([^\s]+)")
@@ -957,10 +1063,13 @@ def _sweep_layout_debris(layout: ManagedVenvLayout, cancel: ApplyCancel | None =
         if match and entry.is_symlink() and not _pid_alive(int(match.group(1))):
             with contextlib.suppress(OSError):
                 entry.unlink()
-    try:
-        staging = list(_staging_dir().iterdir())
-    except OSError:
-        staging = []
+    staging: list[Path] = []
+    # The legacy root too: a build that staged under trust/ may have left a run there.
+    for root in (_staging_dir(), _legacy_staging_dir()):
+        try:
+            staging.extend(root.iterdir())
+        except OSError:
+            continue
     now = time.time()
     for entry in staging:
         try:
@@ -1049,6 +1158,9 @@ def hold_update_lock() -> int:
     filesystem that cannot lock is never mistaken for a busy one). The caller
     owns the descriptor: pass it to :func:`apply_wheel_update` as ``held_lock_fd``
     and close it afterwards (closing releases the lock).
+
+    The holder's pid is written into the lock file while it is held, so a
+    caller that loses the lock can tell who has it (:func:`update_lock_holder_pid`).
     """
     path = _update_lock_path(managed_venv_layout())
     try:
@@ -1065,14 +1177,52 @@ def hold_update_lock() -> int:
         raise WheelUpdateBusy(
             "another kirocrew update is already in progress — wait for it to finish and re-run"
         )
+    with contextlib.suppress(OSError):
+        # Only into the file this name holds, never through a link to another file.
+        held = os.fstat(fd)
+        if held.st_nlink == 1 and os.path.samestat(held, os.lstat(path)):
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, _holder_stamp())
     return fd
 
 
+def _holder_stamp() -> bytes:
+    return f"{os.getpid()}\n".encode()
+
+
 def release_update_lock(fd: int) -> None:
-    """Release and close a descriptor :func:`hold_update_lock` returned."""
+    """Release and close a descriptor :func:`hold_update_lock` returned.
+
+    This holder's pid is cleared first, while the lock is still held, so a
+    later holder that records none (``cli.sh``) is not named as this one.
+    """
+    with contextlib.suppress(OSError):
+        os.lseek(fd, 0, os.SEEK_SET)
+        if os.read(fd, 64) == _holder_stamp():
+            os.ftruncate(fd, 0)
     with contextlib.suppress(OSError):
         release_lock(fd)
     os.close(fd)
+
+
+def update_lock_holder_pid() -> int | None:
+    """The pid holding the update lock, or ``None`` when it cannot be named.
+
+    The kernel's record of who took the lock comes first (Linux). Elsewhere it
+    is the pid the holder wrote into the file: ``cli.sh`` writes none, and an
+    exec that skipped :func:`release_update_lock` leaves its own behind.
+    """
+    path = _update_lock_path(managed_venv_layout())
+    owner = flock_owner_pid(path)
+    if owner is not None:
+        return owner
+    try:
+        with open(path, "rb") as lock_file:
+            text = lock_file.read(64).decode("ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return int(text) if text.isdigit() else None
 
 
 # ── The apply ───────────────────────────────────────────────────────────────
@@ -1091,6 +1241,7 @@ def apply_wheel_update(
     before_promote: Callable[[], None] = lambda: None,
     held_lock_fd: int | None = None,
     trusted_env: bool = True,
+    install_engine: Callable[[Path, _BuildContext], None] | None = None,
 ) -> Path:
     """Run the full shadow flow; return the promoted tree's path.
 
@@ -1099,9 +1250,14 @@ def apply_wheel_update(
     exists, run *preflight*, fetch + verify the signed
     manifest, refuse a release the signed metadata excludes, download + verify
     the wheel, build the shadow tree, prove it serves the promised version, run
-    *before_promote*, promote the stable link, repoint the launcher, then prune
-    superseded trees. Every failure before :func:`promote` leaves the install
-    untouched; promote itself is atomic.
+    *install_engine* on the verified tree, run *before_promote*, promote the
+    stable link, repoint the launcher, then prune superseded trees. Every failure
+    before :func:`promote` leaves the install untouched; promote itself is atomic.
+
+    *install_engine* is the release step ``release_apply.apply_release`` supplies:
+    it gets the verified tree and this apply's build context (cancel, lock,
+    environment), so the new release's own engine install runs as one more child
+    of the apply, and a failure of it is a failure before promotion.
 
     *on_locked* runs once the lock is held, so a caller reports progress only
     for an apply that is actually running; a held lock raises
@@ -1132,10 +1288,31 @@ def apply_wheel_update(
             ctx=_BuildContext(cancel=cancel, lock_fd=lock_fd, trusted_env=trusted_env),
             preflight=preflight,
             before_promote=before_promote,
+            install_engine=install_engine,
         )
     finally:
         if held_lock_fd is None:
             release_update_lock(lock_fd)
+
+
+def check_policy_channel(channel: str) -> None:
+    """Refuse a wheel update from *channel* when the policy requires another one.
+
+    The one channel-pin check every wheel install passes: :func:`apply_wheel_update`
+    enforces it under the update lock immediately before ``promote`` swaps the
+    stable link, whichever route called it (dashboard approve, scheduled
+    auto-apply, ``kirocrew update``). The earlier reads are advisory, made
+    so a refusal comes before a download and names the policy: the engine's own
+    before its preflight, and the approve route's. The
+    caller picked *channel* when it read the feed or armed the request; an
+    ``updates.channel`` pin installed since then decides (``update_layout``
+    ``policy_release_channel``), as the source pin does.
+    """
+    from kiro_crew.platform.update_layout import policy_release_channel
+
+    required = policy_release_channel()
+    if required and channel != required:
+        raise WheelUpdateError(f"updates on this host follow the {required} channel")
 
 
 def _check_buildable(payload: dict[str, str]) -> None:
@@ -1203,6 +1380,7 @@ def _apply_locked(
     ctx: _BuildContext,
     preflight: Callable[[], None],
     before_promote: Callable[[], None],
+    install_engine: Callable[[Path, _BuildContext], None] | None = None,
 ) -> Path:
     """The lock-held body of :func:`apply_wheel_update`."""
     _sweep_layout_debris(layout, ctx.cancel)
@@ -1223,6 +1401,9 @@ def _apply_locked(
             (expected_tree / _SHADOW_SENTINEL).unlink(missing_ok=True)
         repoint_launcher_symlink(layout)
         return expected_tree
+    # Early refusal so a pinned host does not download a release it cannot take;
+    # the enforcing read is the one just before ``promote``.
+    check_policy_channel(channel)
     preflight()
     with tempfile.TemporaryDirectory(prefix="kirocrew-update-", dir=str(_staging_dir())) as tmp:
         workdir = Path(tmp)
@@ -1256,12 +1437,25 @@ def _apply_locked(
         found_before = _dir_identity(shadow_dir)
         progress(f"Building the new environment at {shadow_dir}…")
         try:
-            build_shadow_venv(wheel_path, shadow_dir, stable_link=layout.stable_link, ctx=ctx)
+            build_shadow_venv(
+                wheel_path,
+                shadow_dir,
+                stable_link=layout.stable_link,
+                ctx=ctx,
+                extras=_carried_extras(),
+            )
             progress("Verifying the new environment…")
             verify_shadow_venv(shadow_dir, version, ctx=ctx)
+            if install_engine is not None:
+                install_engine(shadow_dir, ctx)
             before_promote()
             # The last point a cancel is honoured: past it the stable link flips.
             _raise_if_cancelled(ctx.cancel)
+            # The channel pin is enforced HERE, at the swap: the check before the
+            # download only saves the work. A policy installed while the release
+            # downloaded and built is read now, under the update lock, and a
+            # mismatch leaves this tree unpromoted debris for the handler below.
+            check_policy_channel(channel)
             progress("Promoting…")
             promote(shadow_dir, layout.stable_link)
         except BaseException:
@@ -1375,6 +1569,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.platform.wheel_engine_contract import (  # noqa: F401
         _PIP_BINARY_ONLY,
+        _PUT_OFF_REASON,
         _VERSION_RE,
         _WHEEL_FETCH_TOTAL_SECS,
         WheelUpdateNotReady,
@@ -1393,6 +1588,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         stable_launch_path,
     )
     from kiro_crew.platform.wheel_engine_transfer import (  # noqa: F401
+        _UPDATE_STAGING_LEAF,
         _read_bounded,
         _response_socket,
         _SinkWriteError,

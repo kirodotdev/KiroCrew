@@ -25,6 +25,18 @@ from kiro_crew.crew_log.entry_types_fields import (
     _turn,
 )
 
+#: The entry a session's log carries for each slot fold whose state it took over from
+#: the units its slot ran under before it
+#: (:func:`kiro_crew.crew_log.projection_kernel.carried_state`).
+#: Named once, here beside its declaration, so the fold side and the writer side read
+#: one spelling.
+SLOT_CARRY_ENTRY_TYPE = "session/carried"
+
+#: The close reason the gateway writes on a unit its slot has moved past, once the
+#: unit's state is carried into the slot's newest unit and no session-map key still
+#: maps its id. The retention sweep collects a unit closed this way on age.
+SUPERSEDED_CLOSE_REASON = "superseded"
+
 #: The four billed token dimensions, each required INSIDE the mapping.
 #: ``on_turn_completed`` builds the whole mapping in one literal, defaulting each
 #: dimension to zero, so a present ``tokens`` always carries all four. The parent
@@ -48,6 +60,8 @@ ACTOR_VALUES: tuple[str, ...] = (
     "cron",
     "autonudge",
     "subagent",
+    "agent",
+    "resource",
     "gateway",
     "other",
 )
@@ -145,6 +159,30 @@ TYPES: tuple[EntryType, ...] = (
         (
             Field("agent", JSON_STRING, required=True, note="Agent name."),
             Field("slot", JSON_STRING, required=True, note="Slot key; may be empty."),
+            Field(
+                "session_key",
+                JSON_STRING,
+                note=(
+                    "The session key this session's turns run under: a dashboard tab's "
+                    "effective session key (its linked key when it has one), or a "
+                    "channel conversation's own key. It differs from ``slot`` for a tab "
+                    "linked to another conversation's key, and a work-ledger caller in "
+                    "this session is keyed by it, so the slot carry joins the crew logs "
+                    "headed with its ledger spelling. Absent when the opener stated none, "
+                    "and on every entry written before the field existed; a slot whose "
+                    "new crew log states none is not carried."
+                ),
+            ),
+            Field(
+                "minted",
+                JSON_BOOL,
+                note=(
+                    "True when the opener's live provider handle got this session id "
+                    "from its own ``session/new``, the proof a chat delete needs before "
+                    "it deletes the engine record (``kas_record_retirement``). Absent "
+                    "when not stated: a loaded session, another backend, an older entry."
+                ),
+            ),
             Field(
                 "model",
                 JSON_STRING,
@@ -268,6 +306,39 @@ TYPES: tuple[EntryType, ...] = (
                 ),
             ),
             Field(
+                "depth",
+                JSON_INT,
+                note=(
+                    "How many creators stand above this session in the session tree, as "
+                    "the writer could establish it at the moment the log was opened. "
+                    "``0`` is a session nobody created -- a person's own tab, a fork, a "
+                    "channel conversation -- and a child is its creator's depth plus "
+                    "one.\n\n"
+                    "Recorded rather than derived because the reader this serves counts "
+                    "a DISTRIBUTION over many sessions and may hold nothing but a few "
+                    "integers: a fold that derived depth instead would have to join "
+                    "this log to its creator's, which means keeping slot names and so "
+                    "keeping identity out of a counter that has no business holding "
+                    "any. One number written once by the side that can see the whole "
+                    "chain is what keeps that reader additive.\n\n"
+                    "ABSENT means not established, never zero. Three cases produce it "
+                    "and a reader must not separate them: a log opened before this "
+                    "field existed, a writer that states no depth at all, and a session "
+                    "whose creator is known to exist while the tree could not place it "
+                    "-- an unseeded fold, a fold reported incomplete, a cited creator "
+                    "with no log of its own, a slot on a cycle. Reading an absent depth "
+                    "as a root would count each of those as its own tree, so a counting "
+                    "reader leaves them out of the count entirely rather than "
+                    "defaulting them.\n\n"
+                    "A WRITE-TIME reading, like ``parent`` beside it and for the same "
+                    "reason: this entry states what the session was created as, and "
+                    "nothing rewrites it. A later ``session/adopted`` or "
+                    "``session/released`` moves the session and so changes its true "
+                    "depth; this number does not follow, and a reader that needs the "
+                    "CURRENT depth reads the tree rather than this field."
+                ),
+            ),
+            Field(
                 "class",
                 JSON_OBJECT,
                 fields=_SESSION_CLASS_FIELDS,
@@ -321,15 +392,85 @@ TYPES: tuple[EntryType, ...] = (
                 "reason",
                 JSON_STRING,
                 required=True,
-                enum=("reset", "destroyed", "destroyed_sid_retained"),
+                enum=("reset", "destroyed", "destroyed_sid_retained", "superseded"),
                 note=(
                     "The gateway's own teardown reason, verbatim. Open: reset comes "
                     "from the reset route, destroyed or destroyed_sid_retained from "
                     "destroy (the latter defined in session_lifecycle when another "
-                    "key may still map to the session id), and a new teardown path "
-                    "may pass its own word."
+                    "key may still map to the session id), superseded from the "
+                    "emitter once a later unit of the same slot carries this unit's "
+                    "slot state and no key maps its id, and a new teardown path may "
+                    "pass its own word."
                 ),
             ),
+            Field(
+                "successor",
+                JSON_STRING,
+                note=(
+                    "Written with superseded only: the session id of the slot's unit "
+                    "whose session/carried entries took over this unit's slot state."
+                ),
+            ),
+            Field(
+                "by",
+                JSON_STRING,
+                enum=("self",),
+                note=(
+                    "Written with removed only, when the session closed its own tab "
+                    "(session_close naming the caller). That close cancels the "
+                    "caller's own turn, the one that asked for it, so a status reader "
+                    "does not read that cancelled turn as work cut off."
+                ),
+            ),
+        ),
+    ),
+    EntryType(
+        SLOT_CARRY_ENTRY_TYPE,
+        "One slot fold's state, carried into this unit from the units its slot ran under.",
+        (
+            Field(
+                "fold",
+                JSON_STRING,
+                required=True,
+                note=(
+                    "The fold whose state this is: a slot-keyed fold, the status "
+                    "session fold a slot's gone rows decide on, or a tree fold read "
+                    "from this unit's slot as its root."
+                ),
+            ),
+            Field(
+                "slot",
+                JSON_STRING,
+                required=True,
+                note=(
+                    "The slot the state belongs to: this unit's own header slot. A fold "
+                    "applies the entry only when it folds that slot."
+                ),
+            ),
+            Field(
+                "version",
+                JSON_INT,
+                required=True,
+                note="The fold's state version when the state was written.",
+            ),
+            Field(
+                "state",
+                JSON_STRING,
+                required=True,
+                note=(
+                    "The fold's state as JSON text. Text rather than an object, so the "
+                    "key order the fold depends on survives the line's own encoding."
+                ),
+            ),
+        ),
+        note=(
+            "Written by the gateway into a slot's newest unit, right after the units "
+            "before it settled: the state each slot fold reached over every unit of "
+            "the slot, as on disk at that moment. A slot fold that meets the entry "
+            "REPLACES its state with this one, so the units before it stop changing "
+            "the answer and the retention sweep may collect them once they are closed "
+            "superseded. Written only for a fold whose state is not its empty start. "
+            "No other fold interprets it."
         ),
     ),
     EntryType(

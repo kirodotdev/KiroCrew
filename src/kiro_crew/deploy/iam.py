@@ -13,7 +13,6 @@ import json
 from typing import Any
 
 from kiro_crew.deploy import engine
-from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 # Scoping levers (design §7): S3 name prefix + CloudFront resource tag.
 # The bucket template creates kirocrew-deploy-${AccountId}-${Region}; the
@@ -419,7 +418,10 @@ def policy_document(*, include_custom_domain: bool = False, tier: str = "static"
                 "cloudfront:GetOriginAccessControl",
                 "cloudfront:CreateOriginAccessControl",
             ],
-            "Resource": "arn:aws:cloudfront::${aws:PrincipalAccount}:origin-access-control/*",
+            # IAM takes a policy variable only after an ARN's fifth colon, so
+            # the caller's own account is matched by condition, not in the ARN.
+            "Resource": "arn:aws:cloudfront::*:origin-access-control/*",
+            "Condition": {"StringEquals": {"aws:ResourceAccount": "${aws:PrincipalAccount}"}},
         },
         {
             "Sid": "CloudFormationBaseStack",
@@ -602,11 +604,13 @@ def policy_document(*, include_custom_domain: bool = False, tier: str = "static"
                 # calls iam:GetPolicy, so the generated policy must grant it or
                 # a principal using the documented policy gets AccessDenied that
                 # the preflight misreports as "boundary absent". Read-only,
-                # scoped to the single boundary policy ARN.
+                # scoped to the single boundary policy name in the caller's own
+                # account (by condition: see CloudFrontOACManage).
                 "Sid": "BoundaryPreflightRead",
                 "Effect": "Allow",
                 "Action": ["iam:GetPolicy"],
-                "Resource": ("arn:aws:iam::${aws:PrincipalAccount}:policy/" + BOUNDARY_POLICY_NAME),
+                "Resource": f"arn:aws:iam::*:policy/{BOUNDARY_POLICY_NAME}",
+                "Condition": {"StringEquals": {"aws:ResourceAccount": "${aws:PrincipalAccount}"}},
             },
             {
                 "Sid": "IAMCreateRoleWithBoundaryOnly",
@@ -770,8 +774,8 @@ def policy_document(*, include_custom_domain: bool = False, tier: str = "static"
             },
             {
                 # OAC Update/Delete only needed by the reaper for quota cleanup.
-                # Scoped to the caller's own account via aws:PrincipalAccount
-                # policy variable (OAC cannot be tagged — see CloudFrontOACManage).
+                # Scoped to the caller's own account by the aws:ResourceAccount
+                # condition (OAC cannot be tagged — see CloudFrontOACManage).
                 "Sid": "ReaperOACCleanup",
                 "Effect": "Allow",
                 "Action": [
@@ -779,7 +783,8 @@ def policy_document(*, include_custom_domain: bool = False, tier: str = "static"
                     "cloudfront:DeleteOriginAccessControl",
                     "cloudfront:GetOriginAccessControl",
                 ],
-                "Resource": "arn:aws:cloudfront::${aws:PrincipalAccount}:origin-access-control/*",
+                "Resource": "arn:aws:cloudfront::*:origin-access-control/*",
+                "Condition": {"StringEquals": {"aws:ResourceAccount": "${aws:PrincipalAccount}"}},
             },
         ]
     if include_custom_domain:
@@ -835,8 +840,9 @@ def reachability_check(profile: str) -> dict[str, Any]:
     rc, out, err = engine.run_aws(["sts", "get-caller-identity", "--output", "json"], profile)
     if rc != 0:
         raw = (err or "could not resolve credentials").strip()[:200]
-        raw, _ = redact_credentials(raw)
-        raw, _ = redact_exfiltration_urls(raw)
+        from kiro_crew.security import redact
+
+        raw = redact(raw)
         result["detail"] = raw
         result["note"] = "Profile did not resolve — run `aws sso login --profile <name>` and retry."
         return result

@@ -5,6 +5,9 @@ import { Btn, Input } from './ui'
 import ErrorNotice from './ErrorNotice'
 import ModelDropdownList, { type ModelItem } from './ModelDropdownList'
 import ReasoningEffortDropdown from './ReasoningEffortDropdown'
+import EffortOffOnAutoNote from './EffortOffOnAutoNote'
+import SessionSwitchToggle from './SessionSwitchToggle'
+import { KiroCliModelsSignInNotice, type KiroCliSignIn } from './KiroCliSignInInTerminal'
 import { routeModelPickerKeys } from './modelPickerKeyRouting'
 
 import { useImeGuard } from '../hooks/useImeGuard'
@@ -38,18 +41,27 @@ interface Props {
    *  Renders an `ErrorNotice` row: without it the failure would wear the
    *  empty list's "No matches" clothes and read as "this crew has no models". */
   modelsFailed?: boolean
+  /** The failure row's text, when the list that failed is not a peer crew's. */
+  modelsFailedMessage?: string
   /** In-place retry for that failure; omit to hide the button. */
   onRetryModels?: () => void
   /** True while that retry is in flight. The failed state persists until the
    *  refetch settles, so the Retry button disables and spins instead of
    *  sitting apparently dead under the unchanged error row. */
   retryingModels?: boolean
+  /** Set while the list is short because kiro-cli itself is signed out
+   *  (`/api/models` answered `kiro_prerequisite_required`): the picker says so
+   *  and its button signs kiro-cli in. Omit for no such row. */
+  kiroCliSignIn?: KiroCliSignIn
   filter: string
   setFilter: (v: string) => void
   onClose: () => void
   modelVisibilityError?: boolean
   onRetryModelVisibility?: () => void
   hasEffort: boolean
+  /** No effort control because the session is on `auto`: say so where the
+   *  slider would be (#11546). Ignored while `hasEffort` is true. */
+  effortOffOnAuto?: boolean
   slot: string | null
   currentEffort: string
   /** Configured default effort for new sessions. Shown in the footer when the
@@ -63,6 +75,17 @@ interface Props {
   writeEffort?: (level: string) => Promise<{ reasoning_effort?: string; model?: string } | undefined>
   /** See ReasoningEffortDropdown's `onWriteError`. */
   onWriteError?: (message: string) => void
+  /** This gateway's slot's ultracode switch, when its session advertises one
+   *  (`SessionSwitchToggle`). Omitted, no switch renders: a crew window's peer slot
+   *  is not this gateway's to write. */
+  ultracode?: boolean
+  /** The same for the slot's Fast mode switch (the `fast` field). */
+  fastMode?: boolean
+  /** Why that switch cannot be turned on (the `fast_unavailable` field). */
+  fastUnavailable?: string
+  /** The same for the slot's Auto mode switch (the `auto_mode` field): it only
+   *  turns off, and reads off, disabled, until the session restarts. */
+  autoMode?: boolean
   onListKeyDown: (e: React.KeyboardEvent) => void
   /** Deep-link to the Settings row that sets the GLOBAL fallback model — the
    *  tier that applies to agents pinning no model of their own. Optional so
@@ -98,11 +121,12 @@ const WIDTH = 340
 /** Model picker with reasoning effort embedded below the searchable model list. */
 export default function ModelEffortDropdown({
   anchorRect, dropdownRef, inputRef, models, activeModel, onSelectModel,
-  filter, setFilter, onClose, hasEffort, slot, currentEffort, onListKeyDown, onSetDefault, onManageModels,
+  filter, setFilter, onClose, hasEffort, effortOffOnAuto = false, slot, currentEffort, onListKeyDown, onSetDefault, onManageModels,
   modelVisibilityError = false, onRetryModelVisibility,
   defaultEffort = '', effortLevelsOverride, onPinToAgent, agentName = '', pinModelName = '',
   pinModelUnavailable = false, pinnedToAgent = false, modelsLoading = false,
-  modelsFailed = false, onRetryModels, retryingModels = false, writeEffort, onWriteError,
+  modelsFailed = false, modelsFailedMessage, onRetryModels, retryingModels = false, kiroCliSignIn,
+  writeEffort, onWriteError, ultracode, fastMode, fastUnavailable, autoMode,
 }: Props) {
   const ime = useImeGuard()
   const [attachList, listEdges, remeasureList] = useScrollEdgesY<HTMLDivElement>()
@@ -171,7 +195,7 @@ export default function ModelEffortDropdown({
                 <ErrorNotice
                   className="min-w-0 flex-1"
                   variant="inline"
-                  message={i18nT('components.modelEffortDropdown.models_failed')}
+                  message={modelsFailedMessage ?? i18nT('components.modelEffortDropdown.models_failed')}
                 />
                 {onRetryModels && (
                   <Btn type="button" className="shrink-0" onClick={onRetryModels} disabled={retryingModels}>
@@ -181,6 +205,7 @@ export default function ModelEffortDropdown({
                 )}
               </div>
             )}
+            {kiroCliSignIn && <KiroCliModelsSignInNotice signIn={kiroCliSignIn} />}
             {/* Fade the list's bottom edge only while it has more rows below:
                 a row half-hidden under the effort block's border read as
                 overlap (see MORE_BELOW_MASK). */}
@@ -196,6 +221,10 @@ export default function ModelEffortDropdown({
                 <ReasoningEffortDropdown slot={slot} currentEffort={currentEffort} defaultEffort={defaultEffort} onClose={onClose} embedded levelsOverride={effortLevelsOverride} writeEffort={writeEffort} onWriteError={onWriteError} />
               </div>
             )}
+            {!hasEffort && effortOffOnAuto && <EffortOffOnAutoNote />}
+            {typeof ultracode === 'boolean' && slot && <SessionSwitchToggle key={`ultracode:${slot}`} slot={slot} option="ultracode" enabled={ultracode} />}
+            {typeof fastMode === 'boolean' && slot && <SessionSwitchToggle key={`fast:${slot}`} slot={slot} option="fast" enabled={fastMode} unavailable={fastUnavailable} />}
+            {typeof autoMode === 'boolean' && slot && <SessionSwitchToggle key={`auto_mode:${slot}`} slot={slot} option="auto_mode" enabled={autoMode} />}
             {onPinToAgent && agentName && (
               <Btn
                 type="button"

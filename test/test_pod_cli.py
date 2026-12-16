@@ -7,6 +7,9 @@
 from __future__ import annotations
 
 import argparse
+import json
+import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -20,6 +23,7 @@ from pod_helpers import (  # noqa: F401 -- the fixtures register by import
     requires_posix_pod_lifecycle,
 )
 
+from kiro_crew import platform_compat
 from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import PodConfig
@@ -99,7 +103,8 @@ class TestCliVerbs:
         self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys
     ) -> None:
         """With no user manager, `is-active` fails and would read as "down"; the
-        verb must refuse through the backend gate instead of reporting a state."""
+        text verb must refuse through the backend gate instead of reporting a state.
+        The JSON form names the absence instead (test_pod_read_json.py)."""
 
         def _absent() -> None:
             raise rt.PodBackendAbsent("no systemd user session on this host")
@@ -111,13 +116,71 @@ class TestCliVerbs:
         monkeypatch.setattr(rt, "health", lambda cfg, name, p: 0)
 
         with pytest.raises(rt.PodError, match="no systemd user session"):
-            pod_cli._status(cfg, argparse.Namespace(name="alpha", json=True))
+            pod_cli._status(cfg, argparse.Namespace(name="alpha", json=False))
         assert "down" not in capsys.readouterr().out
 
     def test_url(self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
         monkeypatch.setattr(rt, "derive_port", lambda c, n: 7811)
         pod_cli._url(cfg, argparse.Namespace(name="alpha"))
         assert "http://127.0.0.1:7811" in capsys.readouterr().out
+
+    def test_url_json(self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        monkeypatch.setattr(rt, "derive_port", lambda c, n: 7811)
+        pod_cli._url(cfg, argparse.Namespace(name="alpha", json=True))
+        assert json.loads(capsys.readouterr().out) == {
+            "name": "alpha",
+            "port": 7811,
+            "base_url": "http://127.0.0.1:7811",
+        }
+
+    @pytest.mark.parametrize("host", ["linux", "macos", "windows"])
+    def test_status_json_names_the_unit_and_home(
+        self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys, host: str
+    ) -> None:
+        """Names only: the service manager's name for the pod on this host, and its home."""
+        monkeypatch.setattr(rt, "IS_LINUX", host == "linux")
+        monkeypatch.setattr(rt, "IS_MACOS", host == "macos")
+        monkeypatch.setattr(rt, "IS_WINDOWS", host == "windows")
+        monkeypatch.setattr(rt, "require_backend", lambda: None)
+        monkeypatch.setattr(rt, "derive_port", lambda c, n: 7811)
+        monkeypatch.setattr(rt, "is_active", lambda c, n: False)
+        pod_cli._status(cfg, argparse.Namespace(name="alpha", json=True))
+        row = json.loads(capsys.readouterr().out)
+        unit = {
+            "linux": rt.pod_unit(cfg, "alpha"),
+            "macos": rt.launchd.pod_label(cfg, "alpha"),
+            "windows": rt.win_backend.task_name(cfg, "alpha"),
+        }[host]
+        assert (row["status"], row["unit"], row["home"]) == (
+            "down",
+            unit,
+            str(cfg.home_dir("alpha")),
+        )
+
+    def test_logs_json_reads_the_tail_whole(
+        self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        """One document on every backend: the journal is read, never streamed to stdout."""
+        monkeypatch.setattr(rt, "require_backend", lambda: None)
+        monkeypatch.setattr(rt, "recent_journal", lambda c, n, lines: f"{n}: last {lines}")
+        monkeypatch.setattr(
+            pod_cli.subprocess, "run", lambda *a, **k: pytest.fail("--json streams nothing")
+        )
+        pod_cli._logs(cfg, argparse.Namespace(name="alpha", lines=7, json=True))
+        assert json.loads(capsys.readouterr().out) == {
+            "name": "alpha",
+            "lines": 7,
+            "log": "alpha: last 7",
+        }
+
+    def test_the_read_verbs_accept_json(self) -> None:
+        from kiro_crew import cli_parser_admin
+
+        parser = argparse.ArgumentParser()
+        cli_parser_admin.register_pod_parser(parser.add_subparsers(dest="command"))
+        for argv in (["pod", "url", "alpha", "--json"], ["pod", "logs", "alpha", "--json"]):
+            assert parser.parse_args(argv).json is True, argv
+        assert parser.parse_args(["pod", "url", "alpha"]).json is False
 
     @requires_posix_pod_lifecycle
     def test_install_writes_unit(
@@ -157,6 +220,20 @@ class TestCliVerbs:
     def test_dispatch_unknown_verb_exits(self) -> None:
         with pytest.raises(SystemExit):
             pod_cli.dispatch(argparse.Namespace(pod_action=None))
+
+
+class TestNewPodName:
+    @pytest.mark.parametrize("verb", ["_up", "_provision"])
+    def test_a_creating_verb_refuses_a_windows_device_stem_first(
+        self, verb: str, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _reached(*_a: object, **_k: object) -> None:
+            raise AssertionError("got past the name check")
+
+        monkeypatch.setattr(rt, "require_backend", _reached)
+        monkeypatch.setattr(rt, "resolve_checkout", _reached)
+        with pytest.raises(rt.PodError, match="invalid pod name 'nul'"):
+            getattr(pod_cli, verb)(cfg, argparse.Namespace(name="nul"))
 
 
 @requires_posix_pod_lifecycle
@@ -204,6 +281,8 @@ class TestUpVerb:
         assert '"port": 7811' in out and '"token": "tok-9"' in out
         # _up must pin the resolved checkout for the systemd boot.
         assert rt.read_env_file(c, "demo").get("CHECKOUT", "").endswith("wts/demo")
+        # The handle names the pod's own clone, not only its worktree basename.
+        assert json.loads(out)["checkout"] == str(tmp_path / "wts" / "demo")
 
     def test_up_with_a_seed_runs_the_landing_verification(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -274,11 +353,8 @@ class TestUpVerb:
     ) -> None:
         """An lsof-less host must not boot the pod and then fail the command.
 
-        The credential is the last step of `up`, not its point. Dying here would
-        make `pod up` impossible on a POSIX host with no listener-lookup tool,
-        where ownership can never be proven -- a self-inflicted outage in place of
-        a hardened credential path. The secret still never reaches the wire: the
-        guard is inside mint_token, which raised before dialling.
+        Without a listener-lookup tool ownership is never provable. The secret still
+        stays off the wire: mint_token raised before dialling.
         """
         c = self._prep(tmp_path, monkeypatch)
         monkeypatch.setattr(rt, "derive_port", lambda cfg, n: 7811)
@@ -335,16 +411,37 @@ class TestUpVerb:
                 c, argparse.Namespace(name="demo", json=False, seed="", ttl="2h", provision=False)
             )
 
+    @pytest.mark.parametrize("folder", ["First Last", "it's here"])
+    def test_the_no_dist_build_hint_pastes_a_path_with_a_space_or_quote_as_one_argument(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, folder: str
+    ) -> None:
+        base = tmp_path / folder
+        c = self._prep(base, monkeypatch, dist=False)
+        with pytest.raises(SystemExit):
+            pod_cli._up(
+                c,
+                argparse.Namespace(
+                    # flake-ok: ttl is the token lifetime `up` records, not a wait or deadline
+                    name="demo",
+                    json=False,
+                    seed="",
+                    ttl="2h",
+                    provision=False,
+                ),
+            )
+        cd_line = next(line for line in capsys.readouterr().err.splitlines() if " cd " in line)
+        assert shlex.split(cd_line.split("):", 1)[1]) == [
+            "cd",
+            str(base / "wts" / "demo" / "website"),
+        ]
+
     def test_up_pins_the_fallback_so_every_reader_agrees(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
     ) -> None:
         """The defect end to end: a busy derived port must not be booted onto.
 
-        The pin is the load-bearing part. `pod url`, `pod ls`, `pod exec` and Dev
-        Fleet each call `derive_port` independently, so without recording the move
-        they would keep printing the derived port while the gateway listens
-        somewhere else -- which is what presented as "a healthy pod that is not the
-        one I just built".
+        `pod url`, `pod ls`, `pod exec` and Dev Fleet each call `derive_port`, so the
+        move must be pinned or they name the wrong port.
         """
         c = self._prep(tmp_path, monkeypatch)
         derived = rt.derive_port(c, "demo")
@@ -396,19 +493,95 @@ class TestUpVerb:
             c, "demo"
         ), "a running pod's port must be left exactly as its readers already resolve it"
 
+    @pytest.mark.parametrize(
+        ("record", "port"),
+        [("empty", "7830"), ("unreadable", "7830"), ("junk", "7830"), ("missing", "7831")],
+    )
+    def test_up_keeps_a_windows_pods_port_while_a_pid_record_is_present(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, record: str, port: str
+    ) -> None:
+        """A record that reads as no process is not a stopped pod; no record is.
+
+        Read as stopped, `up` moved a running pod's automatic pin to the next port,
+        then failed to start it, leaving the env file naming a port nobody serves.
+        """
+        c = self._prep(tmp_path, monkeypatch)
+        c.pods_dir.mkdir(parents=True, exist_ok=True)
+        c.env_file("demo").write_text(f"PORT='7830'\n{rt.AUTO_PORT_KEY}='7830'\n")
+        monkeypatch.setattr(rt, "IS_WINDOWS", True)
+        # The pod's own gateway holds :7830.
+        monkeypatch.setattr(rt, "_port_is_free", lambda p: p != 7830)
+        monkeypatch.setattr(pod_cli, "_audit", lambda *a, **k: None)
+        monkeypatch.setattr(
+            rt, "start_pod", lambda cfg, n: _cp(returncode=1, stderr="prior state must be retired")
+        )
+        path = rt.win_backend.pid_record_path(c, "demo")
+        if record == "empty":
+            path.write_text("")
+        elif record == "unreadable":
+            # Reading a directory raises OSError, as a sharing violation does.
+            path.mkdir()
+        elif record == "junk":
+            path.write_text("not-a-pid\n")
+
+        with pytest.raises(SystemExit):
+            pod_cli._up(
+                c,
+                argparse.Namespace(
+                    # flake-ok: ttl is the token lifetime `up` records, not a wait or deadline
+                    name="demo",
+                    json=True,
+                    seed="",
+                    ttl="2h",
+                    provision=False,
+                ),
+            )
+
+        env = rt.read_env_file(c, "demo")
+        assert (env.get("PORT"), env.get(rt.AUTO_PORT_KEY)) == (port, port)
+        if record != "missing":
+            err = capsys.readouterr().err
+            assert str(path) in err, "the refusal must name the record"
+            assert rt.win_backend.MANUAL_RETIREMENT_POINTER in err, "`pod down` can refuse too"
+
+    def test_up_records_the_hosts_data_home_for_the_boot(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The unit boots with a clean environment, so the host's home rides the env file."""
+        from kiro_crew import pod_host_sign_in
+
+        c = self._prep(tmp_path, monkeypatch)
+        host_home = tmp_path / "host-home"
+        monkeypatch.setenv("KIROCREW_HOME", str(host_home))
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        monkeypatch.setattr(rt, "is_active", lambda cfg, n: False)
+        monkeypatch.setattr(rt, "systemctl", lambda *a, **k: _cp(returncode=0))
+        monkeypatch.setattr(pod_cli, "_wait_healthy", lambda cfg, n, p, tries=0, **_kw: 403)
+        monkeypatch.setattr(rt, "mint_token", lambda cfg, n, ttl: "tok-9")
+        monkeypatch.setattr(pod_cli, "_audit", lambda *a, **k: None)
+
+        pod_cli._up(
+            c,
+            argparse.Namespace(
+                # flake-ok: ttl is the token lifetime `up` records, not a wait or deadline
+                name="demo",
+                json=True,
+                seed="",
+                ttl="2h",
+                provision=False,
+            ),
+        )
+
+        recorded = rt.read_env_file(c, "demo").get(getattr(pod_host_sign_in, "HOST_HOME_KEY", ""))
+        assert recorded == str(host_home.resolve()), "the boot must read this host's data home"
+
     def test_up_clears_a_stale_auto_marker_when_the_operator_takes_over(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A marker must not outlive the pin it described.
 
-        The trap is a natural user action, not a coincidence: the pod is auto-moved
-        to a port, the operator sees that and pins THAT port by hand. If the old
-        marker survives, their deliberate pin now matches it, reads as machine-made,
-        and may be relocated out from under them -- the exact guarantee this PR
-        exists to give them.
-
-        So the marker is cleared the moment an operator pin is detected, and the
-        follow-on is asserted too: pinning the once-auto value is respected.
+        An operator who pins the auto-moved port by hand would otherwise match the old
+        marker and be relocated. Pinning the once-auto value is respected.
         """
         c = self._prep(tmp_path, monkeypatch)
         c.pods_dir.mkdir(parents=True, exist_ok=True)
@@ -478,14 +651,8 @@ class TestUpVerb:
     ) -> None:
         """The claim must not be conditional on having been displaced.
 
-        This is the ruling's whole point. A unit is `Type=simple`, so `start_pod`
-        returns before the gateway binds; until it does, a bind probe reports this
-        pod's port FREE. If an undisplaced pod records nothing, a concurrently
-        starting colliding name is handed the same port and one gateway crash-loops
-        -- the original defect arriving through the concurrent door.
-
-        So the recording is asserted for the case where NOTHING moved, which is the
-        case a displacement-only test cannot see.
+        `Type=simple` means `start_pod` returns before the bind, so the port probes FREE
+        and a concurrent colliding name would get it too.
         """
         c = self._prep(tmp_path, monkeypatch)
         derived = rt.derive_port(c, "demo")
@@ -531,15 +698,9 @@ class TestUpVerb:
     ) -> None:
         """The concurrent same-name case, which must not tear down a healthy pod.
 
-        `port` is first read BEFORE the mutex. If a concurrent `up` wins the lock,
-        allocates a fallback and pins it, this call wakes holding the OLD derived
-        port -- and the health wait stops the unit when it cannot reach `port`, so a
-        stale value would stop the pod the other `up` just started successfully.
-
-        The pin therefore has to appear DURING the lock wait, not before it: with it
-        already on disk the pre-lock read picks it up too and the staleness never
-        occurs. So the name mutex stands in for the concurrent winner and writes the
-        pin as we acquire.
+        `port` is read before the mutex, so a winner's fallback pin leaves this call on
+        the old port, and the health wait would stop the winner's pod. The pin must land
+        during the lock wait, so the name mutex stands in for the winner and writes it.
         """
         import contextlib as _contextlib
 
@@ -654,3 +815,72 @@ class TestUpVerb:
             )
         err = capsys.readouterr().err
         assert "worktree build, not pod" in err and "ImportError: boom" in err
+
+    def test_up_broken_gateway_is_torn_down_when_the_journal_does_not_answer(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        """A stuck journalctl must not cost `up` the teardown of the unit it started."""
+        c = self._prep(tmp_path, monkeypatch)
+        monkeypatch.setattr(rt, "derive_port", lambda cfg, n: 7811)
+        monkeypatch.setattr(rt, "is_active", lambda cfg, n: False)
+        monkeypatch.setattr(rt, "systemctl", lambda *a, **k: _cp(returncode=0))
+        monkeypatch.setattr(pod_cli, "_wait_healthy", lambda *_a, **_kw: -1)
+        monkeypatch.setattr(rt, "require_systemd", lambda: None)
+        trusted_journalctl = "/usr/bin/journalctl"
+        real_trusted = platform_compat.trusted_system_bin
+        monkeypatch.setattr(
+            platform_compat,
+            "trusted_system_bin",
+            lambda name: trusted_journalctl if name == "journalctl" else real_trusted(name),
+        )
+        real_run = rt.subprocess.run
+
+        def _run(argv, *a, **kw):
+            if argv and argv[0] == trusted_journalctl:
+                raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+            return real_run(argv, *a, **kw)
+
+        monkeypatch.setattr(rt.subprocess, "run", _run)
+        stopped: list[str] = []
+        monkeypatch.setattr(rt, "stop_pod", lambda cfg, n: stopped.append(n) or _cp())
+        monkeypatch.setattr(rt, "halt_pod", lambda cfg, n: stopped.append(n) or _cp())
+        monkeypatch.setattr(pod_cli, "_audit", lambda *a, **k: None)
+        with pytest.raises(SystemExit):
+            pod_cli._up(
+                c,
+                argparse.Namespace(
+                    # flake-ok: ttl is the token lifetime `up` records, not a wait or deadline
+                    name="demo",
+                    json=False,
+                    seed="",
+                    ttl="2h",
+                    provision=False,
+                ),
+            )
+        assert stopped == ["demo"]
+        assert "could not read the pod journal" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])
+def test_the_missing_dist_hint_names_the_website_folder_as_one_argument(
+    cfg: PodConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, windows: bool
+) -> None:
+    checkout = tmp_path / "First Last" / "wt"
+    website = str(checkout / "website")
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    monkeypatch.setattr(rt, "validate_new_name", lambda n: n)
+    monkeypatch.setattr(pod_cli, "_require_up_user_bus", lambda n, verb="up": None)
+    monkeypatch.setattr(pod_cli, "_limit_updates", lambda n, a: {})
+    monkeypatch.setattr(pod_cli, "_env_overrides", lambda n, a: {})
+    monkeypatch.setattr(pod_cli, "_resolve_or_die", lambda c, n: checkout)
+    monkeypatch.setattr(pod_cli.prov, "has_venv", lambda co: True)
+    monkeypatch.setattr(pod_cli.prov, "has_dist", lambda co: False)
+    args = argparse.Namespace(name="smoke", seed=None, provision=False)
+    with pytest.raises(SystemExit):
+        pod_cli._up(cfg, args)
+    (hint,) = [line for line in capsys.readouterr().err.splitlines() if "Build it" in line]
+    command = hint.split("Build it (slow, one-time):", 1)[1].strip()
+    if windows:
+        assert command == f'cd "{website}"'
+    else:
+        assert shlex.split(command) == ["cd", website]

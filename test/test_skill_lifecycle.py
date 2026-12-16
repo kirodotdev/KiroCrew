@@ -3,7 +3,9 @@ grace floor, max-N backstop) and archive dir pruning from discovery."""
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -56,6 +58,24 @@ def test_never_used_recent_skill_survives_grace_floor(loader):
     assert [s["key"] for s in loader.list_auto_skills()] == ["auto/fresh"]
 
 
+@pytest.mark.parametrize("last", ["gateway", "cli"])
+def test_a_skill_only_another_process_used_survives(loader, tmp_path, last):
+    """The pass counts a use ``kirocrew run`` wrote to the shared ledger."""
+    for slug in ("cli-used", "gateway-used"):
+        _mk(loader, slug, created_days_ago=150)
+    cli = SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False)
+    for ledger in (loader._usage, cli._usage):
+        ledger._last_flush = float("inf")  # only the flushes below write
+    cli._usage.record("auto/cli-used")
+    loader._usage.record("auto/gateway-used")
+    order = [cli._usage, loader._usage]  # the gateway's flush lands last
+    for ledger in order if last == "gateway" else order[::-1]:
+        assert ledger.flush() is True
+
+    assert _run(loader)["archived"] == 0
+    assert {s["key"] for s in loader.list_auto_skills()} == {"auto/cli-used", "auto/gateway-used"}
+
+
 def test_recently_used_old_skill_survives(loader):
     _mk(loader, "used-old", created_days_ago=200)
     # Record a use → last_seen=now becomes the anchor, beating the old created_at.
@@ -71,6 +91,27 @@ def test_pinned_skill_is_exempt(loader):
     counts = _run(loader)
     assert counts["archived"] == 0
     assert [s["key"] for s in loader.list_auto_skills()] == ["auto/pinned-old"]
+
+
+@pytest.mark.parametrize("value", [b"yes", b"1", b"True"])
+def test_hand_written_pinned_value_is_exempt(loader, value):
+    """Every value the skill review carries forward as a pin keeps the skill live."""
+    name = _mk(loader, "hand-pinned", created_days_ago=200)
+    _edit_skill_bytes(
+        loader, name, lambda raw: raw.replace(b"---\n", b"---\npinned: " + value + b"\n", 1)
+    )
+
+    counts = _run(loader)
+
+    assert counts["archived"] == 0
+    assert [s["key"] for s in loader.list_auto_skills()] == ["auto/hand-pinned"]
+
+
+def test_unpinned_value_is_still_archived(loader):
+    name = _mk(loader, "not-pinned", created_days_ago=200)
+    _edit_skill_bytes(loader, name, lambda raw: raw.replace(b"---\n", b"---\npinned: no\n", 1))
+
+    assert _run(loader)["archived"] == 1
 
 
 def test_cron_referenced_skill_is_exempt(loader):
@@ -140,9 +181,50 @@ def test_pin_write_failure_preserves_skill(loader, monkeypatch):
     assert skill_file.read_text(encoding="utf-8") == before  # untouched, not truncated
 
 
+def test_update_skill_routes_windows_dacl_preservation_through_atomic_write(loader, monkeypatch):
+    """A SKILL.md save keeps the file's own Windows DACL, like the other two overwrites."""
+    import kiro_crew.skills as S
+
+    loader.create_skill("hand/kept", "---\nname: hand/kept\n---\nbody")
+    captured: dict[str, object] = {}
+    original = S.atomic_write
+
+    def recording(target, content, **kwargs):
+        captured.update(kwargs)
+        original(target, content, **kwargs)
+
+    monkeypatch.setattr(S, "atomic_write", recording)
+    assert loader.update_skill("hand/kept", "---\nname: hand/kept\n---\nnew") is True
+    assert captured["preserve_windows_dacl"] is True
+
+
 def test_archive_refuses_non_auto(loader):
     loader.create_skill("hand/authored", "---\nname: hand/authored\n---\nbody")
     assert loader.archive_auto_skill("hand/authored") is False
+
+
+def test_refused_rename_leaves_the_skill_in_one_place(loader, monkeypatch):
+    """A refused archive or restore rename moves nothing: no copy lands in the other place."""
+    _mk(loader, "held", created_days_ago=1)
+    live = loader._dir / "auto" / "held"
+    archived = loader._archive_root() / "held"
+    refused: set[Path] = {live}
+    rename = os.rename
+
+    def held(src, dst, *a, **k):
+        if Path(src) in refused:
+            raise PermissionError(13, "a file in the skill is held open", str(src))
+        return rename(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "rename", held)
+    assert loader.archive_auto_skill("auto/held") is False
+    assert (live / "SKILL.md").exists() and not archived.exists()
+
+    refused.clear()
+    assert loader.archive_auto_skill("auto/held") is True
+    refused.add(archived)
+    assert loader.restore_auto_skill("held") is None
+    assert (archived / "SKILL.md").exists() and not live.exists()
 
 
 def test_archive_collision_preserves_prior_archive(loader):
@@ -168,3 +250,107 @@ def test_lifecycle_exempts_named_skill_from_cap(loader):
     live = {s["key"] for s in loader.list_auto_skills()}
     assert "auto/cap-0" in live
     assert res["capped"] >= 1
+
+
+def _edit_skill_bytes(loader: SkillsLoader, name: str, edit) -> Path:
+    skill_file = Path(loader._dir / name / "SKILL.md")
+    # The writer uses the platform line ending (CRLF on Windows); start every
+    # edit from LF so each test controls the bytes it asserts on.
+    skill_file.write_bytes(edit(skill_file.read_bytes().replace(b"\r\n", b"\n")))
+    return skill_file
+
+
+def test_pin_keeps_an_indented_pinned_line_inside_a_block_scalar(loader):
+    """Only the top-level key is the setting; an indented line is the author's prose."""
+    name = _mk(loader, "prose", created_days_ago=1)
+    prose = b"description: |\n  Steps for a skill.\n  pinned: keeps it out of the archive\n"
+    skill_file = _edit_skill_bytes(
+        loader, name, lambda raw: raw.replace(b"---\n", b"---\n" + prose, 1)
+    )
+
+    assert loader.set_pinned(name, True) is True
+
+    raw = skill_file.read_bytes()
+    assert b"  pinned: keeps it out of the archive\n" in raw
+    assert raw.count(b"\npinned: true") == 1
+
+
+def test_pin_keeps_crlf_line_endings(loader):
+    name = _mk(loader, "crlf", created_days_ago=1)
+    skill_file = _edit_skill_bytes(
+        loader, name, lambda raw: raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    )
+
+    assert loader.set_pinned(name, True) is True
+
+    raw = skill_file.read_bytes()
+    assert b"pinned: true\r\n" in raw
+    assert raw.count(b"\n") == raw.count(b"\r\n")
+
+
+@pytest.mark.parametrize("nl", [b"\n", b"\r\n"])
+def test_pin_reads_a_file_with_a_byte_order_mark(loader, nl):
+    name = _mk(loader, "bom", created_days_ago=1)
+    skill_file = _edit_skill_bytes(
+        loader, name, lambda raw: b"\xef\xbb\xbf" + raw.replace(b"\n", nl)
+    )
+
+    assert loader.set_pinned(name, True) is True
+
+    raw = skill_file.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf---" + nl)
+    assert nl + b"pinned: true" + nl in raw
+
+
+def test_restart_keeps_a_use_past_the_ranking_ttl(loader, tmp_path):
+    """A use 31-89 days old still holds off archival after a restart."""
+    import json
+    import time
+
+    from kiro_crew.skill_usage import SkillUsageLedger
+
+    _mk(loader, "monthly-close", created_days_ago=200)
+    _mk(loader, "long-idle", created_days_ago=200)
+    now = time.time()
+    path = tmp_path / "skill-usage.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "keys": {},
+                "last_used": {
+                    "auto/monthly-close": now - 45 * 86400,
+                    "auto/long-idle": now - 100 * 86400,
+                },
+            }
+        )
+    )
+    # A fresh ledger over the file stands in for a gateway restart.
+    loader._usage = SkillUsageLedger(path)
+    counts = _run(loader)
+    assert counts["archived"] == 1
+    assert [s["key"] for s in loader.list_auto_skills()] == ["auto/monthly-close"]
+
+
+def test_a_recreated_skill_is_not_aged_by_an_older_use(loader, tmp_path):
+    """A use recorded before the skill's own creation does not anchor it."""
+    import json
+    import time
+
+    from kiro_crew.skill_usage import SkillUsageLedger
+
+    _mk(loader, "recreated", created_days_ago=1)
+    path = tmp_path / "skill-usage.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "keys": {},
+                "last_used": {"auto/recreated": time.time() - 200 * 86400},
+            }
+        )
+    )
+    loader._usage = SkillUsageLedger(path)
+    counts = _run(loader)
+    assert counts["archived"] == 0
+    assert [s["key"] for s in loader.list_auto_skills()] == ["auto/recreated"]

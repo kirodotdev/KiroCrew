@@ -11,8 +11,9 @@ into every module holding the name.
 per name, the manifest, owners never importing their facade, every name the test trees patch
 reaching every owner that binds it). These tests pin what is particular to this facade: the owners
 are exactly the ``agent_panel_*.py`` siblings, in layer order; a name the facade serves from
-outside the family stays visible to type checkers; the owners log under the facade's name; and a
-patch through the facade reaches the owner that reads the name.
+outside the family stays visible to type checkers; the owners log under the facade's name; a
+patch through the facade reaches the owner that reads the name; and no module outside the family
+imports an owner directly.
 """
 
 from __future__ import annotations
@@ -23,7 +24,9 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import owner_import_scan
 import pytest
+import source_corpus
 
 from kiro_crew import _facade_mirror
 from kiro_crew.dashboard.handlers import agent_panel
@@ -36,6 +39,9 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.agent_panel_read",
     "kiro_crew.dashboard.handlers.agent_panel_publish",
     "kiro_crew.dashboard.handlers.agent_panel_dashboard",
+    "kiro_crew.dashboard.handlers.agent_panel_snapshot",
+    "kiro_crew.dashboard.handlers.agent_panel_record",
+    "kiro_crew.dashboard.handlers.agent_panel_record_app",
 )
 
 
@@ -64,6 +70,24 @@ def test_the_owners_are_every_agent_panel_sibling_in_layer_order() -> None:
     for position, owner in enumerate(_OWNERS):
         path = Path(sys.modules[owner].__file__)
         assert _family_imports(path) <= set(_OWNERS[:position]), owner
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # The facade importing its owners proves the scan reads real imports.
+    assert "dashboard/handlers/agent_panel.py" in importers
+    assert importers - family == set()
 
 
 def _home_imports() -> dict[str, tuple[str, str]]:
@@ -129,7 +153,10 @@ def test_a_facade_patch_of_the_panel_slot_reaches_every_owner_reading_it(
 
     monkeypatch.setattr(agent_panel, "_panel_slot", _no_slot)
     holders = _index().holders["_panel_slot"]
-    assert set(holders) == set(_OWNERS)
+    # The snapshot route resolves its caller through the dashboard owner's gate and
+    # holds no slot lookup of its own; the record door resolves its writer's slot through
+    # the same ``_panel_slot`` and so holds the name.
+    assert set(holders) == set(_OWNERS) - {"kiro_crew.dashboard.handlers.agent_panel_snapshot"}
     assert all(vars(sys.modules[owner])["_panel_slot"] is _no_slot for owner in holders)
     cfg = SimpleNamespace(agents={})
     assert agent_panel._card_slot(cfg, "Oncall", "oncall") == ""

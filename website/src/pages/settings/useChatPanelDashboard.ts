@@ -16,6 +16,7 @@ import type { useOptimisticConfigPaths } from './useOptimisticConfigPaths'
 import {
   FEATURE_VIDEO_POLL_MS, DEFAULT_MEMORY_MODE_PATH,
 } from './chatPanelOptions'
+import { saveFailureText } from '../../api/apiError'
 
 type OptimisticOverlay = ReturnType<typeof useOptimisticConfigPaths>
 
@@ -37,7 +38,7 @@ export function useChatPanelDashboard({
   // second toggle during a save carries the first one's value forward.
   const dashCfg = overlay.shown(
     'dashboardConfig',
-    dashQ.data ?? { restore_sessions: false, restore_window_minutes: 30, merge_queued_messages: false, default_memory_mode: 'persistent' as const, widget_density: 'more' as const, verbosity: 'answer_only' as const, quick_send: false, session_grid: false, tail_fork_enabled: false, link_previews: false, link_patterns: [], mcp_app_panel: false, auto_open_git_panel: false, session_card_source_links: true, folder_suggestions_enabled: true, topic_tags_enabled: false, use_builtin_browser: true, model_picker_hidden_models: [] },
+    dashQ.data ?? { restore_sessions: false, restore_window_minutes: 30, merge_queued_messages: false, default_memory_mode: 'persistent' as const, new_chat_crew_mode: false, new_chat_previous_project: false, widget_density: 'more' as const, verbosity: 'answer_only' as const, preferred_language: '', quick_send: false, session_grid: false, tail_fork_enabled: false, fork_inherits_pin: true, link_previews: false, link_patterns: [], mcp_app_panel: false, auto_open_git_panel: false, side_panel_always_open: false, side_panel_pin_summary: false, auto_open_conductor_board: true, session_card_source_links: true, folder_suggestions_enabled: true, folder_suggestions_auto_apply: false, project_tags_enabled: true, topic_tags_enabled: false, model_picker_hidden_models: [] },
   )
   const shownDefaultMemoryMode = overlay.shown(
     DEFAULT_MEMORY_MODE_PATH,
@@ -55,7 +56,7 @@ export function useChatPanelDashboard({
     path: () => 'tipsStatus.opted_out',
     displayValue: enable => !enable,
     applyToCache: (cached, enable) => ({ ...(cached as { enabled_config: boolean; opted_out: boolean }), opted_out: !enable }),
-    onFailure: () => setPathSaveError('tipsStatus.opted_out', i18nT('pages.settings.chatPanel.failed_to_save_tips_preference')),
+    onFailure: (err: unknown) => setPathSaveError('tipsStatus.opted_out', saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_tips_preference'))),
     onSupersede: clearOwnPathError,
   })
   const tipsMut = useMutation({
@@ -152,7 +153,7 @@ export function useChatPanelDashboard({
     path: () => 'dashboardConfig',
     displayValue: patch => ({ ...dashCfg, ...patch }),
     applyToCache: (cached, patch) => ({ ...(cached as DashboardConfig), ...patch }),
-    onFailure: () => setPathSaveError('dashboardConfig', i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config')),
+    onFailure: (err: unknown) => setPathSaveError('dashboardConfig', saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config'))),
     onSupersede: clearOwnPathError,
   }))
   const defaultModeMut = useMutation(overlay.mutationOpts<MemoryMode>({
@@ -167,7 +168,7 @@ export function useChatPanelDashboard({
       ...(cached as DashboardConfig),
       default_memory_mode: value,
     }),
-    onFailure: () => setPathSaveError(DEFAULT_MEMORY_MODE_PATH, i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config')),
+    onFailure: (err: unknown) => setPathSaveError(DEFAULT_MEMORY_MODE_PATH, saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config'))),
     onSupersede: clearOwnPathError,
   }))
   return {

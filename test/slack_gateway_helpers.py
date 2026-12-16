@@ -9,7 +9,8 @@ for its collaborators. ``_fake_async_proc`` stands in for a spawned child and
 ``_ImportlibWithoutReload`` keeps a completed update from re-importing ``kiro_crew``
 in the worker. ``_within_lost_run`` bounds a wait at the lost-run ceiling defined
 here, and ``_until_set_while_progressing`` waits for an event, naming the progress
-made so far if it never arrives. ``_restore_update_check_cache`` is an
+made so far if it never arrives. ``_HungUpTerminal`` is a stdout whose terminal
+has hung up. ``_restore_update_check_cache`` is an
 autouse fixture: a test module that imports it hands each next test the
 update-check cache the previous one inherited.
 """
@@ -17,6 +18,7 @@ update-check cache the previous one inherited.
 from __future__ import annotations
 
 import asyncio
+import errno
 import importlib
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -54,8 +56,8 @@ async def _until_set_while_progressing(event, progress, what: str) -> None:
     )
 
 
-async def _within_lost_run(awaitable, what: str):
-    """Await *awaitable* under ``_LOST_RUN_SECS``; on expiry fail naming *what*.
+async def _within_lost_run(awaitable, what: str, *, timeout: float = _LOST_RUN_SECS):
+    """Await *awaitable* under a lost-run ceiling; fail naming *what* on expiry.
 
     A bare ``wait_for`` raises an empty ``TimeoutError``. This one says what never
     finished, the ceiling and the elapsed time. A ``TimeoutError`` the awaited code
@@ -64,31 +66,37 @@ async def _within_lost_run(awaitable, what: str):
     # flake-ok: pre-existing monotonic lost-run ceiling, moved verbatim; tracked for a de-flake pass
     started = time.monotonic()
     try:
-        return await asyncio.wait_for(awaitable, _LOST_RUN_SECS)
+        return await asyncio.wait_for(awaitable, timeout)
     except asyncio.TimeoutError:
         # flake-ok: pre-existing monotonic lost-run ceiling, moved verbatim; tracked for a de-flake pass
         elapsed = time.monotonic() - started
         # A loop timer can fire up to one clock tick early (15.6 ms on Windows 3.12).
         # flake-ok: pre-existing lost-run ceiling check, moved verbatim; tracked for a de-flake pass
-        if elapsed < _LOST_RUN_SECS - 1.0:
+        if elapsed < timeout - 1.0:
             raise
         pytest.fail(
-            f"{what} did not finish within the {_LOST_RUN_SECS:.0f}s lost-run ceiling "
+            f"{what} did not finish within the {timeout:.0f}s lost-run ceiling "
             f"({elapsed:.1f}s elapsed)"
         )
+
+
+class _HungUpTerminal:
+    """A stdout whose terminal has hung up: every write fails with EIO."""
+
+    def write(self, _text: str) -> int:
+        raise OSError(errno.EIO, "Input/output error")
+
+    def flush(self) -> None:
+        raise OSError(errno.EIO, "Input/output error")
 
 
 class _ImportlibWithoutReload:
     """``importlib`` as the gateway sees it, except that ``reload`` returns its argument.
 
-    A completed update re-imports ``kiro_crew`` to log the rebuilt version. In a
-    test that re-runs ``kiro_crew/__init__.py`` inside the worker's one package
-    and leaves a NEW ``kiro_crew.shutdown_event`` there, while every module that
-    imported the name keeps the old object. A later test on the same worker that
-    sets ``kiro_crew.shutdown_event`` then never wakes ``gateway.run()``:
-    ``TestRunMethod::test_run_raises_on_shutdown`` hung to ``--timeout`` behind
-    any update test that completes an update (15 tests in the venv and reset
-    classes). Only the gateway's binding is replaced.
+    A completed update re-imports ``kiro_crew``, which leaves a NEW
+    ``kiro_crew.shutdown_event`` while importers keep the old one, so a later test
+    on the worker that sets it never wakes ``gateway.run()`` and hangs to
+    ``--timeout``. Only the gateway's binding is replaced.
     """
 
     def reload(self, module):
@@ -102,11 +110,8 @@ class _ImportlibWithoutReload:
 def _restore_update_check_cache():
     """Hand the next test the update-check cache this one inherited.
 
-    ``dashboard.handlers.updates._update_info`` is one process-wide dict, and the
-    gateway imported it by identity, so it is restored in place, never rebound. Tests
-    here clear it and seed their own verdicts, and the provider path writes
-    ``managed_by="command"`` into it; left behind, that key makes a later legacy check
-    on the same worker read "a policy update command owns this install" and only
+    ``dashboard.handlers.updates._update_info`` is imported by identity, so it is
+    restored in place. A leftover ``managed_by="command"`` makes a later check only
     notify, so an apply the test expects never runs.
     """
     inherited = dict(dashboard_updates._update_info)
@@ -208,6 +213,7 @@ def _mock_dashboard_state():
     ds._yolo = False
     ds.notify = MagicMock()
     ds.push_slots_update = MagicMock()
+    ds.push_subagent_patch = MagicMock()
     ds.push_refresh = MagicMock()
     ds.broadcast_ws = MagicMock()
     ds.broadcast_ws_subagent_subscribers = MagicMock()
@@ -217,6 +223,7 @@ def _mock_dashboard_state():
     ds.get_slot = MagicMock(return_value=None)
     ds.get_or_create_slot = MagicMock()
     ds.close_all_ws = AsyncMock()
+    ds.close_ws_for_shutdown = AsyncMock()
     ds.file_indexes = MagicMock()
     ds.file_indexes.stop_all = MagicMock()
     ds._background_tasks = set()
@@ -241,21 +248,13 @@ def _git_exec_fake(
 ):
     """A `create_subprocess_exec` fake that dispatches on the GIT SUBCOMMAND.
 
-    Deliberately NOT a call counter. `_auto_apply_update` has gained git calls
-    three times, and each time every counter-keyed fake silently re-mapped its
-    own cases -- the stub written for `fetch` started answering the `diff`, and
-    the tests failed for a reason that had nothing to do with what they assert.
-    Dispatching on argv keeps each stub bound to the command it describes, so
-    inserting a call is not a test edit.
+    Not a call counter: when `_auto_apply_update` gains a git call, a counter-keyed
+    fake silently answers the wrong command. Dispatching on argv keeps each stub bound.
 
-    Defaults describe the interesting path: a branch is detected, the fetch
-    succeeds, the diff reports changes (rc=1), the tree is clean, the target adds
-    no colliding paths, the reset succeeds, and non-git spawns succeed.
-    `other_rc` fails the latter while leaving every git step green.
-
-    Note that `git diff` is now TWO distinct calls with opposite rc conventions,
-    so this dispatches on their flags. Subcommand alone is not always enough --
-    when a new call reuses a subcommand, the discriminator has to get narrower.
+    Defaults: a branch is detected, fetch succeeds, the diff reports changes (rc=1),
+    the tree is clean, no colliding paths, the reset and non-git spawns succeed;
+    `other_rc` fails only non-git spawns. The two `git diff` calls have opposite rc
+    conventions, so they dispatch on their flags.
     """
 
     async def _fake(*args, **kwargs):

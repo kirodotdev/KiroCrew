@@ -2,15 +2,16 @@
 
 The rewarm window refuses a non-positive age and is the checker's return; a clone that
 fails outright writes a clone-failure record (and no manifest or unobtainable record)
-that backs the row off; a path the proxy would never serve is skipped, not recorded
-unobtainable; and the age-based sweep reclaims ``cache/blobs``, by descriptor walk or
-by the by-name fallback.
+that backs the row off until it lapses or an explicit refresh removes it; a path the
+proxy would never serve is skipped, not recorded unobtainable; and the age-based sweep
+reclaims ``cache/blobs``, by descriptor walk or by the by-name fallback.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -18,6 +19,7 @@ from typing import Any
 
 import pytest
 from registry_store_art_prewarm_helpers import ART, MANIFEST, _entry, _fake_fetch, _pin_registry
+from stray_line_helpers import too_deep_to_decode
 
 from conftest import requires_symlinks
 from kiro_crew.apps import registry as reg_mod
@@ -29,10 +31,9 @@ from kiro_crew.apps.registry import (
     _prewarm_owner_tier_store_assets,
     _read_manifest_cache,
 )
+from kiro_crew.testing.wait import finished
 
-# ---------------------------------------------------------------------------
 # The rewarm-age import guard
-# ---------------------------------------------------------------------------
 
 
 class TestRewarmAgeGuard:
@@ -54,9 +55,7 @@ class TestRewarmAgeGuard:
         store_art._check_rewarm_age(200.0, 100.0)
 
 
-# ---------------------------------------------------------------------------
 # A clone-LEVEL failure backs the row off instead of stalling every fetch
-# ---------------------------------------------------------------------------
 
 
 def _failing_fetch(monkeypatch, error="git fetch failed (exit 128)"):
@@ -112,6 +111,20 @@ class TestCloneFailureBackoff:
         record.parent.mkdir(parents=True, exist_ok=True)
         record.write_text('{"at": 1' + "0" * 400 + ', "reason": "x"}', encoding="utf-8")
         assert reg_mod._read_clone_failure(entry) is None
+
+    def test_a_record_nested_past_the_decoder_stack_reads_as_absent(self, monkeypatch):
+        """A record under the size cap that nests deeply enough to exhaust the JSON
+        decoder's stack is malformed like any other: no record, not a RecursionError."""
+        _pin_registry(monkeypatch, _TRUST_OWNER)
+        entry = _entry()
+        record = reg_mod._clone_failure_path(entry)
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(too_deep_to_decode(), encoding="utf-8")
+        try:
+            failed_at = reg_mod._read_clone_failure(entry)
+        except RecursionError:
+            pytest.fail("a nested clone-failure record raised RecursionError")
+        assert failed_at is None
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
     def test_a_fifo_record_is_refused_without_blocking(self, monkeypatch):
@@ -239,7 +252,9 @@ class TestCloneFailureBackoff:
         monkeypatch.setattr(reg_mod, "_PREWARM_BATCH_BUDGET", 0.2)
         entry = _entry()
 
-        fetched = await asyncio.wait_for(_prewarm_owner_tier_store_assets(reg, [entry]), timeout=5)
+        fetched = await finished(
+            _prewarm_owner_tier_store_assets(reg, [entry]), "the prewarm returning at its budget"
+        )
         assert fetched == 0
         assert not reg_mod._clone_failure_path(entry).exists()
 
@@ -288,9 +303,129 @@ class TestCloneFailureBackoff:
         assert record != _manifest_cache_path(entry)
 
 
-# ---------------------------------------------------------------------------
+# An explicit refresh retries a row whose clone failed
+
+
+def _refresh_serves(monkeypatch, reg, rows, prior=None):
+    """Answer the refresh's index fetch with *rows* (None: the fetch fails) and its
+    prior-index read with *prior*, and keep the listing it ends with off the network."""
+
+    async def _fetch_index(r):
+        assert r == reg
+        return rows
+
+    async def _list():
+        return rows or []
+
+    monkeypatch.setattr(reg_mod, "_fetch_and_cache_external_registry", _fetch_index)
+    monkeypatch.setattr(
+        reg_mod, "_read_external_registry_cache", lambda name, *, ignore_ttl=False: prior
+    )
+    monkeypatch.setattr(reg_mod, "list_registry", _list)
+
+
+class TestAnExplicitRefreshRetriesAFailedClone:
+    """Sync registry apps (``refresh_registries``) removes the clone-failure record of
+    every row of each registry it refetched, beside the manifest-cache expiry, so its
+    own prewarm, or a later one that reaches the row, clones the row again. The
+    automatic update check passes ``retry_clone_failures=False`` and keeps the
+    backoff, as the listing does."""
+
+    @pytest.mark.asyncio
+    async def test_a_refresh_clones_a_row_whose_last_clone_failed(self, monkeypatch):
+        """The reported case: the clone failed, the forge is back, and the refresh
+        clones the row and caches its manifest instead of leaving the app on its old
+        version until the six-hour record lapses."""
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        entry = _entry()
+        _failing_fetch(monkeypatch)
+        assert await _prewarm_owner_tier_store_assets(reg, [entry]) == 0
+        assert reg_mod._read_clone_failure(entry) is not None
+        landed = _fake_fetch(monkeypatch, ART)
+        _refresh_serves(monkeypatch, reg, [entry])
+
+        result = await reg_mod.refresh_registries()
+
+        assert result["ok"] is True
+        assert len(landed) == 1, "the refresh left the row backed off"
+        assert _read_manifest_cache(entry) == MANIFEST
+        assert not reg_mod._clone_failure_path(entry).exists()
+
+    @pytest.mark.asyncio
+    async def test_each_refresh_retries_and_a_clone_that_fails_again_backs_off(self, monkeypatch):
+        """Two refreshes in a row clone the row once each. Each failure writes a fresh
+        record (the prewarm would have skipped the row had the old one survived), so
+        the listing's own prewarm still backs the row off afterwards."""
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        entry = _entry()
+        calls = _failing_fetch(monkeypatch)
+        _refresh_serves(monkeypatch, reg, [entry])
+        assert await _prewarm_owner_tier_store_assets(reg, [entry]) == 0
+
+        for attempts in (2, 3):
+            assert (await reg_mod.refresh_registries())["ok"] is True
+            assert len(calls) == attempts
+            assert reg_mod._read_clone_failure(entry) is not None
+
+        assert await _prewarm_owner_tier_store_assets(reg, [entry]) == 0
+        assert len(calls) == 3
+
+    @pytest.mark.asyncio
+    async def test_every_row_is_retried_even_past_the_refresh_batch(self, monkeypatch):
+        """The refresh's own batch examines one row here, yet every row's record goes,
+        so the next batches clone the other rows at once instead of backing them off."""
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        urls = [f"https://forge.example.com/org/app-{i}.git" for i in range(3)]
+        rows = [_entry(name=f"app-{i}", gitUrl=url, repo=url) for i, url in enumerate(urls)]
+        _failing_fetch(monkeypatch)
+        assert await _prewarm_owner_tier_store_assets(reg, rows) == 0
+        assert all(reg_mod._read_clone_failure(row) is not None for row in rows)
+        monkeypatch.setattr(reg_mod, "_PREWARM_MAX_ROWS", 1)
+        landed = _fake_fetch(monkeypatch, ART)
+        _refresh_serves(monkeypatch, reg, rows)
+
+        assert (await reg_mod.refresh_registries())["ok"] is True
+
+        assert len(landed) == 1
+        assert not any(reg_mod._clone_failure_path(row).exists() for row in rows)
+        for _row in rows[1:]:
+            assert await _prewarm_owner_tier_store_assets(reg, rows) == 1
+        assert len(landed) == 3
+
+    @pytest.mark.asyncio
+    async def test_the_automatic_update_check_keeps_the_backoff(self, monkeypatch):
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        entry = _entry()
+        _failing_fetch(monkeypatch)
+        assert await _prewarm_owner_tier_store_assets(reg, [entry]) == 0
+        record = reg_mod._clone_failure_path(entry).read_bytes()
+        landed = _fake_fetch(monkeypatch, ART)
+        _refresh_serves(monkeypatch, reg, [entry])
+
+        result = await reg_mod.refresh_registries(retry_clone_failures=False)
+
+        assert result["ok"] is True
+        assert landed == []
+        assert reg_mod._clone_failure_path(entry).read_bytes() == record
+
+    @pytest.mark.asyncio
+    async def test_a_registry_whose_index_fetch_fails_keeps_its_records(self, monkeypatch):
+        """As its manifest caches are kept: only a refetched index expires them."""
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        entry = _entry()
+        _failing_fetch(monkeypatch)
+        assert await _prewarm_owner_tier_store_assets(reg, [entry]) == 0
+        landed = _fake_fetch(monkeypatch, ART)
+        _refresh_serves(monkeypatch, reg, None, prior=[entry])
+
+        result = await reg_mod.refresh_registries()
+
+        assert result["failed"] == ["official"]
+        assert landed == []
+        assert reg_mod._read_clone_failure(entry) is not None
+
+
 # _REWARM_AGE is derived from the checker's return, and non-servable is not recorded
-# ---------------------------------------------------------------------------
 
 
 class TestRewarmAgeDerivation:
@@ -331,9 +466,7 @@ class TestNonServablePathIsSkippedNotRecorded:
         assert unobtainable == frozenset()
 
 
-# ---------------------------------------------------------------------------
 # The blob cache is swept on the manifest-GC schedule
-# ---------------------------------------------------------------------------
 
 
 def _blob_gc_cutoff() -> float:
@@ -528,7 +661,16 @@ class TestBlobCacheReclaim:
             def __exit__(self, *a):
                 self._it.close()
 
-        def _spy_scandir(arg):
+        # The worker's stdlib os: count only the sweeps' own scans. (os is a name the
+        # registry's owners share, and its facade keeps every holder on one object.)
+        sweeps = {
+            reg_mod._gc_blob_cache_sweep_fd.__code__,
+            reg_mod._gc_blob_cache_sweep_lstat.__code__,
+        }
+
+        def _spy_scandir(arg="."):
+            if sys._getframe(1).f_code not in sweeps:
+                return real_scandir(arg)
             return _CountingScandir(real_scandir(arg))
 
         monkeypatch.setattr(os, "scandir", _spy_scandir)
@@ -538,7 +680,7 @@ class TestBlobCacheReclaim:
         # fewer than its 50 children before the budget stopped it. (The ``for`` loop
         # pulls one entry past the budget before the in-body check fires, so ``touched``
         # sits a hair above the cap, never near the full listing.)
-        assert touched < 50, touched
+        assert 0 < touched < 50, touched
         assert touched <= reg_mod._BLOB_CACHE_GC_MAX_ENTRIES + 2, touched
 
     def test_a_chain_deeper_than_the_ceiling_is_left_alone(self, monkeypatch, caplog):
@@ -663,4 +805,7 @@ class TestBlobCacheLstatSweep:
         assert deep.is_file()
 
     def test_a_missing_directory_is_a_no_op(self, tmp_path):
-        reg_mod._gc_blob_cache_sweep_lstat(tmp_path / "absent", time.time() - 60, [100], depth=0)
+        budget = [100]
+        reg_mod._gc_blob_cache_sweep_lstat(tmp_path / "absent", time.time() - 60, budget, depth=0)
+        assert budget == [100]
+        assert not (tmp_path / "absent").exists()

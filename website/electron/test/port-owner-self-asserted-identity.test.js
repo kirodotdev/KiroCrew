@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 const { test, describe } = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -23,7 +24,8 @@ const ROOT = path.join(__dirname, "..");
  *  guards names both probes in prose. The `[^:]` guard keeps `http://` inside a
  *  string literal from reading as the start of a line comment. */
 function code(file) {
-  return fs.readFileSync(path.join(ROOT, file), "utf8")
+  return readSource(path.join(ROOT, file), "utf8")
+    .replace(/\r\n/g, "\n")
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/(^|[^:])\/\/.*$/gm, "$1");
 }
@@ -52,7 +54,7 @@ const IDENTITY_PROBE = "probeGatewayPortOwner";
 // `switch` writes `case "none":` and an array writes a bare `"none"`, so a guard
 // that only understood `===` would let exactly the shapes it exists to catch
 // through.
-const SENTINELS = ["free", "bound", "none", "unknown", "kirocrew", "service", "foreign"];
+const SENTINELS = ["free", "bound", "none", "unknown", "unidentified", "kirocrew", "service", "foreign"];
 
 // THE FOUR OCCUPANCY DECISIONS. Each entry is the exact source text and the
 // exact number of times it appears, so a site that is reworded stops matching
@@ -84,13 +86,23 @@ const OCCUPANCY_SITES = [
     times: 1,
   },
   {
-    what: "stuck-gateway stop: the port emptied on its own, so spawn instead of adopting nothing",
+    what: "stuck-gateway and orphan stops: the port emptied on its own, so spawn instead of adopting nothing",
     code: 'const portNowFree = async () => (await probeGatewayPortBinding(PORT)) === "free";',
     times: 1,
   },
   {
     what: "unresponsive holder: nothing holds the port, so spawn as before",
     code: 'if ((await probeGatewayPortBinding(PORT)) !== "bound") return "spawn";',
+    times: 1,
+  },
+  {
+    what: "client-only launch fallback: open the app's own forward only on a port nothing listens on",
+    code: 'if ((await probeGatewayPortBinding(PORT)) !== "free") return;',
+    times: 1,
+  },
+  {
+    what: "the exported primary-port probe hands the occupancy reading to the IPC gate",
+    code: 'probePrimaryPortBinding: () => probeGatewayPortBinding(PORT),',
     times: 1,
   },
 ];
@@ -121,7 +133,7 @@ const IDENTITY_SITES = [
   },
   {
     what: "restart handoff: the probe could not look, and refusing is the safer answer",
-    code: 'if (owner === "unknown") {',
+    code: 'if (owner === "unknown" || owner === "unidentified") {',
     times: 1,
   },
   {
@@ -130,8 +142,8 @@ const IDENTITY_SITES = [
     times: 1,
   },
   {
-    what: "boot: probe the holder, unless a configured remote host makes it a tunnel",
-    code: 'const localOwner = remoteHost ? "foreign" : await probeGatewayPortOwner(PORT);',
+    what: "boot: probe the holder, unless a configured remote host makes it a tunnel; a refusal names what it found",
+    code: 'const localOwner = remoteHost ? "foreign" : await probeGatewayPortOwner(PORT, { holders });',
     times: 1,
   },
   {
@@ -140,13 +152,28 @@ const IDENTITY_SITES = [
     times: 1,
   },
   {
+    what: "boot: stale detection also counts a plain local holder proven to hold this data folder's lock; a service-managed one is left out",
+    code: '|| (localOwner === "kirocrew" && Boolean(await homeLockHolderPid())));',
+    times: 1,
+  },
+  {
+    what: "older-gateway replacement: only a plain local holder of this data folder's lock may be replaced",
+    code: 'const plainLocal = localOwner === "kirocrew";',
+    times: 1,
+  },
+  {
     what: "existing-gateway dialog: a service manager needs the extra recovery step",
     code: 'const serviceNote = localOwner === "service"',
     times: 1,
   },
   {
-    what: "unresponsive holder: probe who holds the port that failed its health check",
-    code: 'const localOwner = await probeGatewayPortOwner(PORT);',
+    what: "boot: a Windows gateway proven by this home's lock is adopted as a plain local one",
+    code: 'const PROVEN_HOME_OWNER = "kirocrew";',
+    times: 1,
+  },
+  {
+    what: "unresponsive holder: probe who holds the port that failed its health check, keeping a foreign holder for the failure dialog",
+    code: 'const localOwner = await probeGatewayPortOwner(PORT, { holders });',
     times: 1,
   },
   {
@@ -160,8 +187,8 @@ const IDENTITY_SITES = [
     times: 1,
   },
   {
-    what: "boot: refuse to adopt a holder this app did not start with no remote crew configured",
-    code: 'if (decision.action === "reuse" && localOwner === "foreign" && !remoteHost) {',
+    what: "boot: refuse to adopt a holder this app did not start, or one it could not name, with no remote crew configured",
+    code: 'if (decision.action === "reuse" && (localOwner === "foreign" || localOwner === "unidentified") && !remoteHost) {',
     times: 1,
   },
   {
@@ -200,8 +227,18 @@ const NON_PORT_SITES = [
     times: 1,
   },
   {
+    what: "the HTTP readiness probe's result for a body cut off mid-read",
+    code: 'res.on("error", () => resolve("unknown"));',
+    times: 1,
+  },
+  {
     what: "readiness, short-circuited for a remote host; not an owner verdict",
     code: 'const readiness = remoteHost ? "unknown" : await fetchGatewayReadiness();',
+    times: 1,
+  },
+  {
+    what: "the adopted port wait reads an unknown readiness as not serving yet; not an owner verdict",
+    code: 'return readiness !== "shutting-down" && readiness !== "unknown";',
     times: 1,
   },
   {

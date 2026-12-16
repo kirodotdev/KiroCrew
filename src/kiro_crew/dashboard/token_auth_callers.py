@@ -13,16 +13,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections import Counter
 from collections.abc import Iterable
 from functools import partial
 from typing import Any, Sequence, cast
 
 from aiohttp import web
 
+from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim
 from kiro_crew.dashboard.origin import is_proxied_request, request_is_unix_socket
 from kiro_crew.dashboard.token_auth_paths import _deny, _log_auth
-from kiro_crew.executors import subprocess_executor
+from kiro_crew.executors import subprocess_executor  # noqa: F401  # served by the token_auth facade
+from kiro_crew.internal_caller_pool import peer_identity_executor
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self, get_peer_pid
+from kiro_crew.member_memory_auth import session_key_is_attested
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.peer_resolve import resolve_peer_tenancy
 from kiro_crew.runtime_ownership import session_keys_bound_to_pid
@@ -185,8 +190,10 @@ async def _verify_unix_peer(
       one of them could declare a sibling's recorded key — and the key admitted
       here is what ``derive_caller_app`` derives app confinement from. So a
       shared pid additionally requires an ``X-Session-Token`` that verifies to
-      the declared key: it is MAC'd under the agent-unreadable SEL trust root,
-      names ONE session, and every caller that declares a key already sends it.
+      the declared key: it is MAC'd under the SEL trust root (refused to the
+      file tools; ``VISIBLE`` to a sandboxed shell, the residual ``AGENTS.md``
+      carries), names ONE session, and every caller that declares a key
+      already sends it.
       Admitted here the call is SEL-recorded rather than debug-logged, because
       this is the arm where a cross-session declaration would have landed.
       The token is required on EVERY shared-pid arm, including the one whose
@@ -205,8 +212,8 @@ async def _verify_unix_peer(
       sharing, so it takes the token arm above.
 
     Returns a deny response, or ``None`` to proceed. The /proc ancestry walk
-    is blocking I/O and runs on the subprocess executor (mirroring gatewayd's
-    register-path offload).
+    and the token check are blocking work and run on the peer-check pool,
+    :func:`kiro_crew.internal_caller_pool.peer_identity_executor`.
     """
     declared = request.headers.get("X-Session-Key", "")
     if not declared:
@@ -244,12 +251,13 @@ async def _verify_unix_peer(
     try:
         # signed_only: authorization decisions must not trust the bare
         # same-uid-writable .txt mapping — require the HMAC sidecar (pid
-        # bound into the MAC, keyed by the agent-unreadable SEL trust root),
+        # bound into the MAC, keyed by the SEL trust root: refused to the file
+        # tools, VISIBLE to a sandboxed shell, the residual AGENTS.md carries),
         # or the walk yields nothing and this check degrades to status quo.
         # That covers the tenant list too: without the MAC an agent could add
         # its declared key to a pid's membership and be admitted by it.
         tenancy = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(),
+            peer_identity_executor(),
             partial(resolve_peer_tenancy, peer_pid, signed_only=True),
         )
     except Exception:
@@ -267,8 +275,8 @@ async def _verify_unix_peer(
         is not even available when the size bound truncated the roster. Both
         arms hold the same two facts — the pid hosts several sessions, and the
         kernel cannot say which one holds this socket — so both need the token,
-        which is MAC'd under the agent-unreadable SEL trust root and names ONE
-        session.
+        which is MAC'd under the SEL trust root (refused to the file tools,
+        ``VISIBLE`` to a sandboxed shell) and names ONE session.
 
         *shape* describes the roster the decision was made against and is
         recorded on both outcomes, so an investigation can tell a declaration
@@ -300,7 +308,7 @@ async def _verify_unix_peer(
         Returns a deny response, or ``None`` having marked the request verified.
         """
         attested = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(),
+            peer_identity_executor(),
             partial(verify_session_token, request.headers.get("X-Session-Token", "")),
         )
         if attested != declared:
@@ -459,9 +467,10 @@ async def _verify_unix_peer(
                 # is never registered with the manager, so a legitimate caller's
                 # key can be absent from a set that names its parent. Denying on
                 # absence would 403 exactly that caller in the window this arm
-                # exists for. A token names ONE session under the agent-unreadable
-                # trust root, so the legitimate holder passes and the unlinker --
-                # which has the sibling key but not its token -- does not.
+                # exists for. A token names ONE session under the SEL trust root,
+                # so the legitimate holder passes and an unlinker holding the
+                # sibling key but not its token does not; a shell that reads the
+                # VISIBLE root key is the residual AGENTS.md carries.
                 return await _attest_shared(
                     "mapping absent, manager hosts a different session", hosts=live_sessions
                 )
@@ -488,6 +497,22 @@ async def _verify_unix_peer(
             # before claim, a cron script, a pooled MCP backend outside this
             # manager.
             return None
+        bound = _bound_session_keys_on_chain(tenancy.chain)
+        if declared in bound:
+            # The roster is complete and omits the declared key, but the
+            # gateway's own ownership tables place it on this process. That is
+            # a ``spawn_run`` shared subagent: the roster is built from the
+            # session manager, which never registers a shared session, so the
+            # parent's turn publishes a roster naming only the parent while the
+            # subagent's stubs declare the subagent's key. The tenancy claim is
+            # in this process's memory, which an agent cannot edit, so it is
+            # positive evidence the process hosts the session -- and the parent
+            # sharing that process can read the key, so the declaration is
+            # still admitted only on a token naming it, exactly like any other
+            # co-tenant.
+            return await _attest_shared(
+                "mapping omits a session the ownership tables bind here", hosts=len(bound)
+            )
         _sel_fn().log_api_access(
             caller=declared,
             forwarded=is_proxied_request(request),
@@ -526,7 +551,11 @@ async def _verify_unix_peer(
 
 
 def derive_caller_app(
-    slots: object, session_key: str, jobs: object = None, subagents: object = None
+    slots: object,
+    session_key: str,
+    jobs: object = None,
+    subagents: object = None,
+    workflow_runs: object = None,
 ) -> str:
     """The app that owns the CALLING session, or ``""`` for the dashboard user.
 
@@ -538,10 +567,11 @@ def derive_caller_app(
     indistinguishable from the dashboard user.
 
     The identity comes from the authenticated CALLING SESSION, resolved against
-    server-side registries in four steps -- one per way a session can be owned:
+    server-side registries in five steps -- one per way a session can be owned:
     the slot the key names, the slot RUNNING under that key
     (``linked_session_key``), for a cron key the job's ``created_by`` owner tag,
-    and for a subagent key the child record's spawning ``app``. The agent cannot
+    for a subagent key the child record's spawning ``app``, and for a workflow
+    step key the app its run's execution context names (``ctx.workflows``). The agent cannot
     forge the key — it does not build the request; the in-process MCP broker sets
     it from the calling session's own context and never from tool arguments
     (``mcp_core`` ``_resolve_session_key_strict``), and on an AF_UNIX transport
@@ -587,12 +617,16 @@ def derive_caller_app(
         # its own name ("when set, _run_chat uses this as session key" --
         # ``DashboardState``), so the caller presents that key and the lookup
         # above cannot find it. Without this the slot's ``_app`` is invisible
-        # and the caller reads as the person: the very shape this fix exists to
-        # end, since the slot IS there and may carry an owner.
+        # and the caller reads as the person: the very shape this lookup exists
+        # to end, since the slot IS there and may carry an owner.
         linked = _slot_by_linked_key(slots, sk)
         owner = str(getattr(linked, "_app", "") or "") if linked is not None else ""
         if owner:
             return owner
+        # A local grant's turn whose slot is gone: the key still says it was a
+        # grant's, so the caller is never read as the person.
+        if slot is None and linked is None and (gone := gone_grant_claim(sk)):
+            return gone
     # Third lookup, for a cron key, in the CRON registry. A cron created by an
     # app is tagged ``created_by="app:<name>"`` (``CronSDK``), so the owner is a
     # matter of record rather than a guess -- and a cron often has no dashboard
@@ -614,9 +648,53 @@ def derive_caller_app(
         owner = _subagent_owner(subagents, _key_segment(sk))
         if owner:
             return owner
+    # Fifth lookup, for a workflow step key, in the live RUN registry. A step of a
+    # run an app started through ``ctx.workflows`` names its run, not the app, and
+    # its agent can reach the gateway with that key from its own shell as well as
+    # through a tool; the run's execution context is where the app is recorded.
+    if workflow_runs is not None:
+        owner = _workflow_step_owner(workflow_runs, sk)
+        if owner:
+            return owner
     # Every registry asked, none names an owner: the person, or a Slack thread
     # or channel session that never had an app.
     return ""
+
+
+def _workflow_step_owner(workflow_runs: object, session_key: str) -> str:
+    """The app whose live run *session_key* is a step of, or ``""`` (none, or unknown).
+
+    An unknown owner answers ``""`` here and is refused by
+    :func:`caller_record_is_missing`, which asks the same registry.
+    """
+    from kiro_crew.apps.app_workflows import live_step_run_app
+
+    return live_step_run_app(workflow_runs, session_key) or ""
+
+
+def app_owner_of_session_key(
+    slots: object, session_key: str, jobs: object = None, subagents: object = None
+) -> str:
+    """Resolve a requested parent in its own namespace, never by a slot alias.
+
+    Unlike caller confinement, a request-body key needs positive ownership of
+    that exact session. Cron and subagent registries alone own their namespaces;
+    a dashboard slot owns its default key only while it is not linked elsewhere.
+    """
+    if not session_key:
+        return ""
+    if session_key.startswith("cron:"):
+        return _cron_job_owner(jobs, _key_segment(session_key))
+    if session_key.startswith("subagent:"):
+        return _subagent_owner(subagents, _key_segment(session_key))
+    if session_key.startswith("dashboard:"):
+        lookup = getattr(slots, "get", None)
+        slot = lookup(session_key.removeprefix("dashboard:")) if lookup is not None else None
+        if getattr(slot, "linked_session_key", ""):
+            return ""
+    else:
+        slot = _slot_by_linked_key(slots, session_key)
+    return str(getattr(slot, "_app", "") or "") if slot is not None else ""
 
 
 def _key_segment(session_key: str) -> str:
@@ -673,7 +751,10 @@ def _subagent_caller_record(subagents: object, agent_id: str) -> object | None:
 
 
 def caller_record_is_missing(
-    session_key: str, jobs: object = None, subagents: object = None
+    session_key: str,
+    jobs: object = None,
+    subagents: object = None,
+    workflow_runs: object = None,
 ) -> bool:
     """True when a DELEGATED key's own registry is present but holds no record.
 
@@ -688,11 +769,20 @@ def caller_record_is_missing(
     this gateway process. A cron job stays until it is removed, and its deleted
     record's app reach must not survive removal.
 
+    A workflow step key is delegated the same way: its run is recorded, and the
+    live run registry never evicts a running run, so a step whose run it does not
+    hold, or whose run's owner cannot be read, is refused rather than read as the
+    person.
+
     Requires the registry to be PRESENT. A surface wired without one (the
     ``--slack-only`` API server) must not have every delegated caller refused
     because of a missing dependency, so an absent registry answers False.
     """
     sk = (session_key or "").strip()
+    from kiro_crew.apps.app_workflows import is_step_session_key, live_step_run_app
+
+    if is_step_session_key(sk):
+        return workflow_runs is not None and live_step_run_app(workflow_runs, sk) is None
     if sk.startswith("cron:"):
         registry: object = jobs
     elif sk.startswith("subagent:"):
@@ -777,7 +867,9 @@ def caller_names_a_missing_slot(slots: object, session_key: str) -> bool:
 #: widen — the point of the header is that a NEW internal caller surfaces as
 #: ``unknown-internal`` in the audit until someone decides what to call it,
 #: instead of silently inheriting another component's label.
-KNOWN_INTERNAL_CALLERS = frozenset({"kirocrew-dashboard", "kirocrew-crew-log", "kirocrew-debug"})
+KNOWN_INTERNAL_CALLERS = frozenset(
+    {"kirocrew-dashboard", "kirocrew-crew-log", "kirocrew-debug", "kirocrew-cron"}
+)
 
 
 def request_origin(
@@ -790,8 +882,12 @@ def request_origin(
     every MCP-driven event uniformly; the validated component identity rides
     in ``caller``, which SEL already carries for exactly this purpose.
 
-    A request without ``X-Internal-Secret`` is the browser:
-    ``("dashboard", "dashboard")``. An internal request names its component in
+    A request that token auth did not admit as internal (no ``X-Internal-Secret``
+    and no ``request["internal_auth"]``) is the browser:
+    ``("dashboard", "dashboard")``. The agent socket carries no secret -- its
+    capability is verified by token auth, which sets ``internal_auth`` -- so the
+    header alone would read every agent-socket call as the person. An internal
+    request names its component in
     ``X-Internal-Caller`` (attached by the MCP stdio servers' shared loopback
     request helpers — see ``mcp_shared.set_internal_caller``), validated against
     :data:`KNOWN_INTERNAL_CALLERS`. Inferring the identity from the secret alone
@@ -808,7 +904,10 @@ def request_origin(
     logger it is emitted under (the calling route module's, so its tests can
     listen for it).
     """
-    if request.headers.get("X-Internal-Secret") is None:
+    if (
+        request.headers.get("X-Internal-Secret") is None
+        and request.get("internal_auth") is not True
+    ):
         return "dashboard", "dashboard"
     caller = (request.headers.get("X-Internal-Caller") or "").strip()
     if caller in KNOWN_INTERNAL_CALLERS:
@@ -974,6 +1073,15 @@ def folder_principal(state: object, request: web.Request) -> str:
 def _cron_job_owner(jobs: object, job_id: str) -> str:
     """The app that created a cron job, or ``""`` (person-created, or no such job).
 
+    A job is the app's when it carries the app's ``created_by`` stamp, or when its
+    maker session is a run of a job that is the app's: a job an app's job made from
+    its own run carries no stamp, so the makers are followed back to the first one
+    that is not a cron run. A job whose maker was released has no maker session
+    left; its ``released_app_origin`` names the app its chain resolved to then, and
+    it is read at every job of the walk, so a job a released job made resolves too.
+    Each job is visited once, so a maker cycle ends there. A captured app claim is not read: it cannot be told apart from a session the
+    owner bound to a Bot for an app.
+
     Reads the in-memory job list CACHE-ONLY: no store lock, no ``_sync``, no
     disk I/O, because this runs ON the event loop and the cron store's
     synchronous readers deliberately refuse to be called there. The list is
@@ -989,14 +1097,24 @@ def _cron_job_owner(jobs: object, job_id: str) -> str:
         snapshot = list(cast("Iterable[Any]", jobs))  # one coherent list; never torn
     except Exception:  # noqa: BLE001 - an auth path must never 500 on this
         return ""
-    for job in snapshot:
-        if str(getattr(job, "id", "") or "") != job_id:
-            continue
+    by_id = {str(getattr(job, "id", "") or ""): job for job in snapshot}
+    seen: set[str] = set()
+    while job_id and job_id not in seen:
+        seen.add(job_id)
+        job = by_id.get(job_id)
+        if job is None:
+            return ""
         created_by = str(getattr(job, "created_by", "") or "")
         if created_by.startswith("app:"):
             return created_by[len("app:") :]
-        # A job the person created.
-        return ""
+        released_origin = getattr(job, "released_app_origin", "")
+        if released_origin and isinstance(released_origin, str):
+            return released_origin
+        maker = str(getattr(job, "session_key", "") or "")
+        if not maker.startswith("cron:"):
+            # A job the person created.
+            return ""
+        job_id = _key_segment(maker)
     return ""
 
 
@@ -1034,7 +1152,13 @@ def _derive_internal_caller_app(request: web.Request) -> str:
         request.headers.get("X-Session-Key", ""),
         jobs,
         subagents,
+        _workflow_runs(state),
     )
+
+
+def _workflow_runs(state: object) -> object:
+    """The gateway's live workflow run registry, or ``None`` on a surface without one."""
+    return getattr(getattr(state, "workflow_service", None), "registry", None)
 
 
 def _internal_caller_record_missing(request: web.Request) -> bool:
@@ -1046,4 +1170,149 @@ def _internal_caller_record_missing(request: web.Request) -> bool:
         request.headers.get("X-Session-Key", ""),
         getattr(getattr(state, "crons", None), "_jobs", None),
         getattr(getattr(state, "subagents", None), "_agents", None),
+        _workflow_runs(state),
     )
+
+
+#: The session-key prefixes the would-refuse line names. The key is the caller's own
+#: header, so any other prefix is logged as ``other``: the line and the count stay
+#: bounded, and nothing the caller chose is written verbatim.
+_SESSION_KEY_KINDS = frozenset(
+    {
+        "acp",
+        "app",
+        "channel",
+        "cron",
+        "dashboard",
+        "discord",
+        "meeting",
+        "member",
+        "remote",
+        "slack",
+        "subagent",
+        "taskrunner",
+        "teams",
+        "telegram",
+        "webex",
+        "workflow",
+    }
+)
+
+#: Seconds during which a repeat would-refuse line for the same (kind, caller, route)
+#: is not written again. An MCP server without a token sends one such request per
+#: tool call, so without the throttle a single session fills the rotating log.
+_WOULD_REFUSE_LOG_INTERVAL_SECS = 600.0
+
+_would_refuse_log_last: dict[tuple[str, str, str], float] = {}
+
+#: TCP internal requests whose declared session key no transport attested, per
+#: (kind, caller, route), since this process started. Every part of the key is
+#: drawn from a closed set (the kinds above, :data:`KNOWN_INTERNAL_CALLERS`, the
+#: router's own templates), so the map cannot grow with what callers send.
+_WOULD_REFUSE_COUNTS: Counter[tuple[str, str, str]] = Counter()
+
+
+def _session_key_kind(session_key: str) -> str:
+    prefix = session_key.split(":", 1)[0] if ":" in session_key else ""
+    return prefix if prefix in _SESSION_KEY_KINDS else "other"
+
+
+def _route_template(request: web.Request) -> str:
+    """The matched route's template, so no id or query string reaches the log."""
+    resource = getattr(getattr(request.match_info, "route", None), "resource", None)
+    canonical = getattr(resource, "canonical", None)
+    return canonical if isinstance(canonical, str) and canonical else "unmatched"
+
+
+def live_dashboard_mode(name: str, modes: Sequence[str], default: str = "log") -> str:
+    """``dashboard.<name>`` from the config in force now; *default* when unset or invalid.
+
+    Read through :func:`kiro_crew.config.live.current`: the watcher's snapshot once
+    primed, and before that (the boot window) a disk load, so an operator's
+    ``"enforce"`` holds from the first request. When the disk read fails too, a
+    default config stands in, so an unreadable config yields *default* -- it never
+    starts refusing and never stops the gateway.
+    """
+    try:
+        from kiro_crew.config import live
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg: Any = live.current(KiroCrewConfig(), log_prefix="token_auth")
+    except Exception:  # noqa: BLE001 - an unreadable config keeps the default
+        cfg = None
+    value = getattr(getattr(cfg, "dashboard", None), name, default)
+    return value if value in modes else default
+
+
+def unattested_session_key_mode() -> str:
+    """``dashboard.unattested_session_keys``: ``"log"`` (default) or ``"enforce"``.
+
+    ``"log"`` is today's behaviour -- :func:`_note_unattested_tcp_session_key`
+    records the request and it is answered as before. ``"enforce"`` is the opt-in
+    that refuses it. Read from the live config on each call (the on-disk value
+    before the watcher is primed); ``"log"`` when unset or unreadable, so a broken
+    config never starts refusing.
+    """
+    return live_dashboard_mode("unattested_session_keys", ("log", "enforce"))
+
+
+async def _note_unattested_tcp_session_key(request: web.Request) -> bool:
+    """Log an internal TCP request whose declared session key is unattested; say so.
+
+    The internal secret proves a request came from this machine, not which session
+    sent it, and on TCP loopback no kernel peer check runs, so the app claim
+    :func:`_derive_internal_caller_app` publishes rests on the caller's own
+    ``X-Session-Key``. The attestation a strict check would require is
+    :func:`~kiro_crew.member_memory_auth.session_key_is_attested`. This records the
+    requests that check would refuse and returns ``True`` for them, so the caller
+    refuses when ``dashboard.unattested_session_keys`` is ``"enforce"``; the logging
+    and counting are unchanged, and in the default ``"log"`` mode the request is
+    still answered exactly as before.
+
+    ``dashboard:ui`` and a blank key are exempt: they derive no app claim. The line
+    names the key's kind, the internal caller, the route template and whether a
+    token was sent, never the key, the token, the secret or the query string. A
+    check that raises returns ``False`` -- an internal error never starts refusing.
+    """
+    try:
+        key = request.headers.get("X-Session-Key", "")
+        if not isinstance(key, str):
+            return False
+        key = key.strip()
+        if not key or key == "dashboard:ui":
+            return False
+        # With no token there is nothing to verify and the answer is "unattested", so
+        # the common tokenless case pays no thread hop and no file read. The token
+        # branch does blocking file I/O, so it runs off the event loop.
+        if request.headers.get("X-Session-Token") or request.get("peer_verified") is True:
+            if await asyncio.to_thread(session_key_is_attested, request, key):
+                return False
+        caller = (request.headers.get("X-Internal-Caller") or "").strip()
+        bucket = (
+            _session_key_kind(key),
+            caller if caller in KNOWN_INTERNAL_CALLERS else "other",
+            _route_template(request),
+        )
+        _WOULD_REFUSE_COUNTS[bucket] += 1
+        now = time.monotonic()
+        last = _would_refuse_log_last.get(bucket)
+        if last is None or now - last >= _WOULD_REFUSE_LOG_INTERVAL_SECS:
+            _would_refuse_log_last[bucket] = now
+            token = "unverified" if request.headers.get("X-Session-Token") else "absent"
+            logger.warning(
+                "would refuse: internal request over tcp declared a session key that no "
+                "transport attests (kind=%s, caller=%s, route=%s %s, session token %s); "
+                "%d such requests for this kind, caller and route since start; repeats are "
+                "suppressed for %ds.",
+                bucket[0],
+                bucket[1],
+                request.method[:16],
+                bucket[2],
+                token,
+                _WOULD_REFUSE_COUNTS[bucket],
+                int(_WOULD_REFUSE_LOG_INTERVAL_SECS),
+            )
+        return True
+    except Exception:  # noqa: BLE001 - this check must never change the answer on error
+        logger.debug("would-refuse session-key check failed", exc_info=True)
+        return False

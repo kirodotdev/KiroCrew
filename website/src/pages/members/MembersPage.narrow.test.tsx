@@ -4,13 +4,14 @@
  * This file, MembersPage.test.tsx and the other files that import
  * src/test/MembersPageTestUtils.tsx (their shared fixtures) carry the same api
  * mock and module stubs below, word for word: change them together. */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { Route, Routes, useNavigate } from 'react-router-dom'
 import { renderWithProviders } from '../../test/helpers'
 import { scopeOpen } from '../../guide/liveRegistry'
 import { NavigationLeaveGuardProvider } from '../../components/NavigationLeaveGuard'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
+import { markSlotRead, markSlotUnread } from '../../store/dashboardSlice'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { __resetPaneDraftsForTests } from '../../utils/chatPaneDrafts'
 import { _resetViewedThreadForTests } from '../../lib/viewedThread'
@@ -26,13 +27,14 @@ import {
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
+    viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     // The roster's team grouping reads the team list; "no teams" keeps the
     // list flat, which is the shape every case here was written against.
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })), create: vi.fn(), update: vi.fn(), remove: vi.fn() },
     // The warm greeting's read of the crewmate's work ledger. No ledger is the
     // state every case not about the greeting wants: the chat opens bare.
     crewBoard: vi.fn(() => Promise.reject(Object.assign(new Error('no_ledger'), { status: 404 }))),
-    memberRecap: vi.fn(() => Promise.reject(new Error('no recap in this test'))),
     memberThread: vi.fn(),
     // Mate's first greeting: the server decides, so the page only asks.
     memberGreet: vi.fn(() => Promise.resolve({ outcome: 'started' })),
@@ -210,8 +212,10 @@ vi.mock('../../components/WebPreviewPanel', () => ({
   ),
 }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -219,7 +223,6 @@ vi.mock('../../utils/terminalRegistry', () => ({
   useTerminalEnabled: () => true,
   useTerminalTitle: () => 'Terminal',
 }))
-vi.mock('../../hooks/useDevMode', () => ({ useDevMode: () => false }))
 
 // The profile settings write the live slot; the stub shows which slot the page
 // handed it, so a refused thread is proven to get none.
@@ -236,13 +239,12 @@ const CrewComposerRef = vi.hoisted(() => ({ current: null as unknown }))
 const chatPaneMounts = vi.hoisted(() => ({ count: 0 }))
 vi.mock('../../components/ChatPane', async () => {
   const { useEffect } = await import('react')
-  function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, crewmateGreeting, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown; crewmateGreeting?: import('react').ReactNode } & Record<string, unknown>) {
+  function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown } & Record<string, unknown>) {
     // Mount count: the New crewmate card must HIDE the pane, never unmount it.
     useEffect(() => { chatPaneMounts.count += 1 }, [])
     return (
       <div data-testid="chat-pane-stub" data-agent-locked={agentLocked ? '1' : '0'} data-follow-content-width={followContentWidth ? '1' : '0'} data-busy-mode={busyMode ?? 'split'} data-top-inset={topInset ?? ''} data-crew-composer={composerInput === CrewComposerRef.current ? '1' : '0'}>
         {slotKey}
-        {crewmateGreeting}
         {/* A static opening card is gone: no host may pass one. */}
         {'assistantWelcome' in rest && <div data-testid="assistant-welcome-stub" />}
         {/* Stands in for rendered transcript links (markdown anchors). */}
@@ -320,9 +322,6 @@ beforeEach(() => {
   resetFirstGreetingRequests()
   // The remembered member must not leak between cases.
   localStorage.clear()
-  // The page is reached only with the Crewmates preview on; the cases that
-  // pin what happens with it off turn it off themselves.
-  localStorage.setItem('mc-preview-crew', '1')
   // Nor the crewmate-created receipts (browser-session record).
   sessionStorage.clear()
   chatPaneMounts.count = 0
@@ -414,7 +413,27 @@ describe('MembersPage default member, memory and URL', () => {
       await waitFor(() => expect(screen.queryByTestId('member-side-panel')).toBeNull(), { timeout: 3000 })
     })
 
-    it('lands on the remembered crewmate like a wide window, with the roster waiting in a closed drawer', async () => {
+    it('a closing drag that lands after the opening settle ran out of time still puts the side panel away', async () => {
+      setWindowWidth(390)
+      await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      // A busy main thread: each settle's whole duration passes before its first
+      // frame, so the closing drag's takeover is what ends the opening settle.
+      const realNow = performance.now.bind(performance)
+      let busy = 0
+      const now = vi.spyOn(performance, 'now').mockImplementation(() => realNow() + busy)
+      onTestFinished(() => { now.mockRestore() })
+      drag(330, 80)
+      expect(screen.getByTestId('member-side-panel')).toBeTruthy()
+      busy = 1000
+      // One microtask and no frame: framer caches its clock until the next microtask.
+      await Promise.resolve()
+      drag(80, 330)
+      busy = 2000
+      await waitFor(() => expect(screen.queryByTestId('member-side-panel')).toBeNull(), { timeout: 3000 })
+    })
+
+    it('lands on the remembered mate like a wide window, with the roster waiting in a closed drawer', async () => {
       localStorage.setItem(LAST_MEMBER_KEY, 'beta')
       await renderPage(alphaBeta())
       expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-beta')
@@ -430,11 +449,55 @@ describe('MembersPage default member, memory and URL', () => {
       expect(toggle.querySelector('.pi-pane')).not.toBeNull()
       expect(toggle.querySelector('.lucide-arrow-left')).toBeNull()
       // A screen reader hears a toggle too, not "Back", in either state.
-      expect(toggle).toHaveAccessibleName('Toggle crewmates')
+      expect(toggle).toHaveAccessibleName('Toggle bots')
       expect(toggle).toHaveAttribute('aria-expanded', 'false')
       fireEvent.click(toggle)
       await screen.findByTestId('roster-drawer')
       expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    })
+
+    it('marks the drawer toggle while another Bot has an unread reply', async () => {
+      localStorage.setItem(LAST_MEMBER_KEY, 'beta')
+      const { store } = await renderPage(
+        [row({ name: 'alpha', slug: 'alpha', slot_key: 'member-alpha' }), row({ name: 'beta', slug: 'beta', slot_key: 'member-beta' })],
+        'kirocrew',
+        { route: '/members?member=beta' },
+      )
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      const toggle = screen.getByTestId('member-back')
+      expect(screen.queryByTestId('member-back-unread-dot')).toBeNull()
+      expect(toggle).toHaveAccessibleName('Toggle bots')
+      act(() => { store.dispatch(markSlotUnread({ slot: 'member-alpha' })) })
+      await waitFor(() => expect(screen.getByTestId('member-back-unread-dot')).toBeTruthy())
+      expect(toggle).toHaveAccessibleName('Toggle bots, Unread message')
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('drops the drawer toggle mark when the other Bot is read', async () => {
+      localStorage.setItem(LAST_MEMBER_KEY, 'beta')
+      const { store } = await renderPage(
+        [row({ name: 'alpha', slug: 'alpha', slot_key: 'member-alpha' }), row({ name: 'beta', slug: 'beta', slot_key: 'member-beta' })],
+        'kirocrew',
+        { route: '/members?member=beta' },
+      )
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      act(() => { store.dispatch(markSlotUnread({ slot: 'member-alpha' })) })
+      await waitFor(() => expect(screen.getByTestId('member-back-unread-dot')).toBeTruthy())
+      act(() => { store.dispatch(markSlotRead('member-alpha')) })
+      await waitFor(() => expect(screen.queryByTestId('member-back-unread-dot')).toBeNull())
+      expect(screen.getByTestId('member-back')).toHaveAccessibleName('Toggle bots')
+    })
+
+    it('the chat runs to the page gutter: the card row adds its right inset only from md up', async () => {
+      localStorage.setItem(LAST_MEMBER_KEY, 'beta')
+      await renderPage(alphaBeta())
+      const pane = await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      // The row holding the thread: below md its own right padding would sit on
+      // top of the chat column's px-4 and leave the right edge wider than the left.
+      const row = screen.getByTestId('member-main-column').parentElement!
+      expect(row).toContainElement(pane)
+      expect(row).toHaveClass('md:pr-2')
+      expect(row).not.toHaveClass('pr-2')
     })
 
     it('a never-chatted Mate opens below md too; its header Back slides the roster in and Mate stays open', async () => {
@@ -492,7 +555,7 @@ describe('MembersPage default member, memory and URL', () => {
       expect(localStorage.getItem(LAST_MEMBER_KEY)).toBe('beta')
     })
 
-    it('Back with the drawer open closes it and stays on the crewmate; one more Back leaves the page', async () => {
+    it('Back with the drawer open closes it and stays on the mate; one more Back leaves the page', async () => {
       ;(api.members as ReturnType<typeof vi.fn>).mockResolvedValue({ members: alphaBeta(), default_agent: 'kirocrew' })
       ;(api.memberThread as ReturnType<typeof vi.fn>).mockImplementation(echoThread)
       function Elsewhere() {
@@ -572,7 +635,7 @@ describe('MembersPage default member, memory and URL', () => {
       await waitFor(() => expect(scopeOpen('members.roster-phone')).toBe(true))
     })
 
-    it('a New crewmate card takes the whole screen below md and its close returns to the originating chat', async () => {
+    it('a New mate card takes the whole screen below md and its close returns to the originating chat', async () => {
       await renderPage([row({ name: 'alpha', slug: 'alpha' }), defaultRow()], 'kirocrew', { route: '/members?member=alpha' })
       expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-alpha')
       // The roster's "+" lives in the drawer below md.
@@ -654,7 +717,15 @@ describe('MembersPage default member, memory and URL', () => {
       expect(currentUrl()).toBe('/members?member=alpha')
     })
 
-    it('the first crewmate created from an empty roster opens on a replace, so one Back still leaves the page', async () => {
+    it('the empty roster offers Import from file, so the first mate can be a shared one', async () => {
+      const membersMock = api.members as ReturnType<typeof vi.fn>
+      membersMock.mockResolvedValue({ members: [defaultRow()], default_agent: 'kirocrew' })
+      renderFromElsewhere({ to: '/members' })
+      fireEvent.click((await screen.findAllByTestId('crewmate-empty-import'))[0])
+      expect(await screen.findByTestId('crewmate-import-dialog')).toBeTruthy()
+    })
+
+    it('the first mate created from an empty roster opens on a replace, so one Back still leaves the page', async () => {
       // A pushed open would leave a bare /members under the chat, and the phone
       // lands a bare /members on a crewmate by itself: Back would bounce back in.
       const membersMock = api.members as ReturnType<typeof vi.fn>
@@ -680,7 +751,7 @@ describe('MembersPage default member, memory and URL', () => {
       expect(screen.queryByTestId('member-gone-roster-notice')).toBeNull()
     })
 
-    it('switching from the drawer with Profile open does not carry the card to the next crewmate', async () => {
+    it('switching from the drawer with Profile open does not carry the card to the next mate', async () => {
       await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
       await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
       fireEvent.click(await screen.findByTestId('member-identity-pill'))
@@ -712,6 +783,168 @@ describe('MembersPage default member, memory and URL', () => {
       }
     })
 
+    it('in the shell bar caps the fixed identity stack clear of the side controls and lets only its face and chip catch taps', async () => {
+      // jsdom cannot lay out, so this pins the classes that keep the fixed,
+      // z-30 stack's box off the drawer toggle, channel chip and panel opener.
+      const slot = document.createElement('div')
+      slot.id = 'mobile-topbar-slot'
+      document.body.appendChild(slot)
+      try {
+        await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
+        await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+        const pill = await within(slot).findByTestId('member-identity-pill')
+        expect(pill).toHaveClass('fixed', 'max-w-[calc(100vw-12rem)]', 'pointer-events-none')
+        expect(pill).not.toHaveClass('pointer-events-auto')
+        expect(pill).not.toHaveClass('max-w-full')
+        const face = within(pill).getByTestId('member-pill-face')
+        expect(face).toHaveClass('pointer-events-auto')
+        const name = within(pill).getByTestId('member-pill-name')
+        const chip = name.closest('.glass-shadow')
+        expect(chip).toHaveClass('pointer-events-auto', 'max-w-full')
+        expect(name).toHaveClass('truncate')
+        expect(within(pill).getByTestId('member-pill-activity')).toHaveClass('truncate')
+        // The bar's side cells sit above the stack and pass input through to
+        // their controls only, so they neither lose taps to the chip nor cover the face.
+        for (const id of ['member-thread-header-lead', 'member-thread-header-trail']) {
+          const cell = within(slot).getByTestId(id)
+          expect(cell).toHaveClass('relative', 'z-40', 'pointer-events-none')
+        }
+        expect(within(slot).getByTestId('member-thread-header-lead')).toContainElement(within(slot).getByTestId('member-back'))
+        expect(within(slot).getByTestId('member-thread-header-trail')).toContainElement(within(slot).getByTestId('member-panel-toggle'))
+        // Still the one button: a tap on the chip bubbles to it and opens Profile.
+        fireEvent.click(name)
+        await screen.findByTestId('crew-profile-modal')
+      } finally {
+        slot.remove()
+      }
+    })
+
+    it('in the shell bar caps the identity stack by the measured side groups, clear of their touch targets', async () => {
+      // jsdom lays nothing out, so the bar's boxes are the ones Chromium measured
+      // on a phone (B035): the drawer toggle at x 8 with no remote crew, at x 66
+      // after a remote crew's icon-only chip and caret; the trail's search and
+      // panel openers 114 and 80px from the right edge.
+      const slot = document.createElement('div')
+      slot.id = 'mobile-topbar-slot'
+      document.body.appendChild(slot)
+      let boxes: Record<string, [number, number]> = {}
+      const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const [left, right] = boxes[this.getAttribute('data-testid') ?? ''] ?? [0, 0]
+        return { left, right, width: right - left, top: 0, bottom: 34, height: right > left ? 34 : 0, x: left, y: 0, toJSON: () => ({}) } as DOMRect
+      })
+      const docEl = document.documentElement
+      onTestFinished(() => {
+        spy.mockRestore()
+        delete (docEl as { clientWidth?: number }).clientWidth
+        slot.remove()
+      })
+      await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      const pill = await within(slot).findByTestId('member-identity-pill')
+      const HIT = 44
+      for (const width of [390, 360]) {
+        for (const toggleLeft of [8, 66]) {
+          boxes = {
+            'member-thread-header': [0, width],
+            'member-back': [toggleLeft, toggleLeft + 34],
+            'member-header-search': [width - 114, width - 80],
+            'member-panel-toggle': [width - 80, width - 46],
+          }
+          Object.defineProperty(docEl, 'clientWidth', { configurable: true, value: width })
+          act(() => { window.dispatchEvent(new Event('resize')) })
+          const match = /^max\(7rem, (\d+)px\)$/.exec(pill.style.maxWidth)
+          expect(match, `no measured cap at ${width}px, toggle at ${toggleLeft}`).not.toBeNull()
+          // A long name fills the cap; never below the chip's 7rem (112px) floor.
+          const chip = Math.max(112, Number(match![1]))
+          const stack = [width / 2 - chip / 2, width / 2 + chip / 2]
+          const visible = [...slot.querySelectorAll('button')].map(b => b.getAttribute('data-testid') ?? '').filter(id => boxes[id] && id !== 'member-thread-header')
+          expect(visible).toContain('member-back')
+          for (const id of visible) {
+            const [left, right] = boxes[id]
+            const mid = (left + right) / 2
+            const reach = [mid - Math.max(right - left, HIT) / 2, mid + Math.max(right - left, HIT) / 2]
+            expect(Math.min(stack[1], reach[1]) - Math.max(stack[0], reach[0]), `${id} at ${width}px`).toBeLessThanOrEqual(0)
+          }
+        }
+      }
+    })
+
+    it('in the shell bar the identity stack steps out while the side panel or the roster drawer is on screen', async () => {
+      // The bar (shell header, z-45) paints the fixed stack over every page
+      // overlay that opens under it, so the stack must not cover their tops.
+      const slot = document.createElement('div')
+      slot.id = 'mobile-topbar-slot'
+      document.body.appendChild(slot)
+      try {
+        await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
+        await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+        const pill = await within(slot).findByTestId('member-identity-pill')
+        // Stepped out = zero opacity, and neither the face nor the chip catches
+        // a tap; never `invisible`, which would drop a keyboard user's focus.
+        const steppedOut = (shown: boolean) => {
+          const p = within(slot).getByTestId('member-identity-pill')
+          const hit = [within(p).getByTestId('member-pill-face'), within(p).getByTestId('member-pill-name').closest('.glass-shadow')!]
+          expect(p).not.toHaveClass('invisible')
+          if (shown) {
+            expect(p).toHaveClass('opacity-0')
+            for (const el of hit) { expect(el).toHaveClass('pointer-events-none'); expect(el).not.toHaveClass('pointer-events-auto') }
+          } else {
+            expect(p).not.toHaveClass('opacity-0')
+            for (const el of hit) expect(el).toHaveClass('pointer-events-auto')
+          }
+        }
+        steppedOut(false)
+        // The side panel sheet.
+        fireEvent.click(within(slot).getByTestId('member-panel-toggle'))
+        await screen.findByTestId('member-side-panel')
+        steppedOut(true)
+        fireEvent.click(within(slot).getByTestId('member-panel-toggle'))
+        await waitFor(() => expect(screen.queryByTestId('member-side-panel')).toBeNull(), { timeout: 3000 })
+        await waitFor(() => expect(within(slot).getByTestId('member-identity-pill')).not.toHaveClass('opacity-0'), { timeout: 3000 })
+        steppedOut(false)
+        // Profile opened from the keyboard: the stack steps out but keeps
+        // focus, so pressing it again closes the card.
+        pill.focus()
+        fireEvent.click(pill)
+        await screen.findByTestId('crew-profile-modal')
+        steppedOut(true)
+        expect(pill).toHaveFocus()
+        expect(pill).toHaveAttribute('aria-expanded', 'true')
+        fireEvent.click(pill)
+        await waitFor(() => expect(screen.queryByTestId('crew-profile-modal')).toBeNull(), { timeout: 3000 })
+        await waitFor(() => expect(pill).toHaveAttribute('aria-expanded', 'false'), { timeout: 3000 })
+        await waitFor(() => steppedOut(false), { timeout: 3000 })
+        // The roster drawer.
+        fireEvent.click(within(slot).getByTestId('member-back'))
+        await screen.findByTestId('roster-drawer')
+        steppedOut(true)
+      } finally {
+        slot.remove()
+      }
+    })
+
+    it('wears the Sessions bar\'s bare drawer toggle and a bare panel toggle in the shell bar, not Glass chips', async () => {
+      const slot = document.createElement('div')
+      slot.id = 'mobile-topbar-slot'
+      document.body.appendChild(slot)
+      try {
+        await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
+        await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+        const back = await within(slot).findByTestId('member-back')
+        const panel = within(slot).getByTestId('member-panel-toggle')
+        for (const control of [back, panel]) {
+          expect(control.tagName).toBe('BUTTON')
+          expect(control.className).not.toMatch(/glass/)
+          expect(control.className).toMatch(/(^|\s)p-2(\s|$)/)
+        }
+        // The Sessions toggle's glyph at its bar size, and its pressed state.
+        expect(back.querySelector('svg')).toHaveAttribute('width', '18')
+        expect(back).toHaveAttribute('aria-expanded', 'false')
+      } finally {
+        slot.remove()
+      }
+    })
+
     it('tells the shell which bar it needs: open for a landing, roster only when it can open no one and on unmount', async () => {
       const opening = vi.fn()
       const first = await renderPage(alphaBeta(), 'kirocrew', { reportRosterBar: opening })
@@ -737,7 +970,7 @@ describe('MembersPage default member, memory and URL', () => {
       await waitFor(() => expect(report).toHaveBeenLastCalledWith('roster'), PANE_READY)
     })
 
-    it('looks the shell bar slot up only once a crewmate is open, so a bar swapped during a slow read is not kept', async () => {
+    it('looks the shell bar slot up only once a mate is open, so a bar swapped during a slow read is not kept', async () => {
       // The shell may re-render its bar while the roster read is pending,
       // replacing its slot; the crewmate's header must land in the slot that is
       // there once it opens. A slot latched while pending would be the detached
@@ -868,6 +1101,65 @@ describe('MembersPage default member, memory and URL', () => {
       // A filled panel has no left-edge splitter: there is nothing to drag
       // against when the panel already spans the window (the chat page's rule).
       expect(overlay.querySelector('[role="separator"][aria-orientation="vertical"]')).toBeNull()
+    })
+
+    it('a phone keeps the overlay per visit: a remembered desktop overlay does not cover the thread (issue #27334)', async () => {
+      localStorage.setItem('mc-members-overlay-open', '1')
+      setWindowWidth(390)
+      await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=beta' })
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      expect(screen.queryByTestId('member-side-panel')).toBeNull()
+      // Opening it on the phone writes nothing either way.
+      localStorage.setItem('mc-members-overlay-open', '0')
+      fireEvent.click(screen.getByTestId('member-panel-toggle'))
+      expect(await screen.findByTestId('member-side-panel', undefined, PANE_READY)).toHaveAttribute('data-placement', 'overlay')
+      expect(localStorage.getItem('mc-members-overlay-open')).toBe('0')
+    })
+  })
+
+  describe('a desktop window too narrow to dock the side panel (issue #27334)', () => {
+    // Above the md breakpoint, below the 904px dock threshold with the roster
+    // folded: the panel can only be an overlay.
+    const OVERLAY_WINDOW = 880
+
+    it('the overlay is remembered across visits, under its own key', async () => {
+      setWindowWidth(OVERLAY_WINDOW)
+      const first = await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      expect(screen.queryByTestId('member-side-panel')).toBeNull()
+      fireEvent.click(screen.getByTestId('member-panel-toggle'))
+      expect(await screen.findByTestId('member-side-panel', undefined, PANE_READY)).toHaveAttribute('data-placement', 'overlay')
+      expect(localStorage.getItem('mc-members-overlay-open')).toBe('1')
+      first.unmount()
+
+      // Back on the page: the overlay is up again.
+      const second = await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
+      expect(await screen.findByTestId('member-side-panel', undefined, PANE_READY)).toHaveAttribute('data-placement', 'overlay')
+      // Dismissing it is remembered too, and leaves the docked column's flag alone.
+      const dockedBefore = localStorage.getItem('mc-members-panel-open')
+      fireEvent.click(screen.getByTestId('member-panel-toggle'))
+      await waitFor(() => expect(screen.queryByTestId('member-side-panel')).toBeNull())
+      expect(localStorage.getItem('mc-members-overlay-open')).toBe('0')
+      expect(localStorage.getItem('mc-members-panel-open')).toBe(dockedBefore)
+      second.unmount()
+
+      await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      expect(screen.queryByTestId('member-side-panel')).toBeNull()
+    })
+
+    it('a visit wide enough to dock clears a remembered overlay', async () => {
+      localStorage.setItem('mc-members-overlay-open', '1')
+      setWindowWidth(WIDE_WINDOW)
+      const wide = await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
+      expect(await screen.findByTestId('member-side-panel', undefined, PANE_READY)).toHaveAttribute('data-placement', 'docked')
+      await waitFor(() => expect(localStorage.getItem('mc-members-overlay-open')).toBe('0'))
+      wide.unmount()
+
+      setWindowWidth(OVERLAY_WINDOW)
+      await renderPage(alphaBeta(), 'kirocrew', { route: '/members?member=alpha' })
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      expect(screen.queryByTestId('member-side-panel')).toBeNull()
     })
   })
 })

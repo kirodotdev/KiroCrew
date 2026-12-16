@@ -1,4 +1,4 @@
-"""Tests for POST /api/worktree/create (follow-up card "Start in new worktree").
+"""Tests for POST /api/worktree/create (follow-up card "Start in a separate copy").
 
 The endpoint shells out to git, so the tests exercise both halves: input
 rejection (branch grammar, non-repo paths, sensitive paths) and the real
@@ -22,6 +22,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from git_maintenance_helpers import git_maintenance_off_entries
 
 from kiro_crew import sandbox as sandbox_mod
 from kiro_crew.dashboard.handlers import worktree as wt_mod
@@ -41,6 +42,7 @@ from kiro_crew.dashboard.handlers.worktree import (
     _worktree_probe_failure_is_empty_scope,
     api_worktree_create,
 )
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kiro_crew.validation import FOLLOWUP_BRANCH_RE, is_valid_followup_branch
 
 
@@ -69,6 +71,7 @@ _BLOCKING_GIT_HELPERS = frozenset(
         "_worktree_extension_on",
         "_worktree_probe_failure_is_empty_scope",
         "_git_toplevel",
+        "_toplevel_probe",
     }
 )
 
@@ -146,8 +149,16 @@ def _git(*args: str, cwd) -> None:
         check=True,
         capture_output=True,
         text=True,
-        env={**os.environ, **_GIT_ENV},
+        encoding="utf-8",
+        env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
+
+
+def _fixture_git_env() -> dict[str, str]:
+    env = {**os.environ, **_GIT_ENV}
+    env.update(git_maintenance_off_entries(env))
+    return env
 
 
 @functools.lru_cache(maxsize=1)
@@ -215,6 +226,23 @@ def _passthrough_spawn(argv, mode="standard", **kw):
     return list(argv), {}, None
 
 
+def _warning_first(spawn_argv):
+    """``spawn_argv`` with the child printing the launcher's advisory for a dangling
+    ``~/.ssh`` (``mask_stages``) before the launcher runs, as the real one does."""
+    warning = (
+        "sandbox: WARNING -- /home/u/.ssh is not a directory (a dangling link, or a link "
+        "to a file); nothing to hide there, continuing without the ssh key mask"
+    )
+    shim = "import subprocess as s, sys; print(sys.argv[1], file=sys.stderr, flush=True); "
+    shim += "sys.exit(s.call(sys.argv[2:]))"
+
+    def spawn(argv, mode="standard", **kw):
+        wrapped, env, cleanup = spawn_argv(argv, mode=mode, **kw)
+        return [sys.executable, "-I", "-c", shim, warning, *wrapped], env, cleanup
+
+    return spawn
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _sandbox_backend_session_boundary():
     """Reset ``sandbox._backend`` at session END, mirroring the reset this file's
@@ -264,9 +292,9 @@ def _repo_template(tmp_path_factory):
 def repo(tmp_path, request):
     """A minimal git repo with one commit on branch `main`.
 
-    Requests :func:`sandbox_can_exec` so every git-touching test skips (rather
-    than fails) on a host where isolation cannot be established — see that
-    fixture for why the backend probe is not sufficient.
+    Calls :func:`_require_sandbox_exec` first so every git-touching test skips
+    (rather than fails) on a host where isolation cannot be established — see that
+    helper for why the backend probe is not sufficient.
 
     The template is resolved through ``request.getfixturevalue`` AFTER that skip
     check, not as a parameter: pytest sets a declared fixture up before the body
@@ -322,6 +350,13 @@ class TestWorktreeCreate:
             assert resp.status == 400
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw", ["~\x00x", "~\ud800"], ids=repr)
+    async def test_a_repo_path_with_a_nul_or_surrogate_is_refused(self, repo, raw):
+        async with TestClient(TestServer(_make_app(str(repo)))) as client:
+            resp = await client.post("/api/worktree/create", json={"repo": raw, "branch": "feat/x"})
+            assert resp.status == 403
+
+    @pytest.mark.asyncio
     async def test_rejects_missing_directory(self, tmp_path, monkeypatch):
         # Reaches the git probe, so it needs a host where the sandbox can run
         # (a refusal answers 503 before any directory check is reported).
@@ -359,6 +394,77 @@ class TestWorktreeCreate:
             )
             assert resp.status == 400
             assert "git repository" in (await resp.json())["error"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("warned", [False, True], ids=["bare", "after_a_launcher_warning"])
+    @pytest.mark.parametrize(
+        "pointer, code, gits_words",
+        [
+            pytest.param(None, "not_a_git_repository", "not a git repository (", id="no_dot_git"),
+            pytest.param("gitdir: {gone}\n", "broken_gitfile", "repository: ", id="gitdir_gone"),
+        ],
+    )
+    async def test_a_non_repository_refusal_names_gits_reason_and_is_audited(
+        self, tmp_path, monkeypatch, pointer, code, gits_words, warned
+    ):
+        """A folder whose ``.git`` file points at a git directory that is gone is
+        refused with that cause and git's own line, not the bare answer a folder
+        with no ``.git`` gets, and either refusal leaves a SEL row. A launcher advisory
+        ahead of git's line (for the gitfile, in the hook scan git's own stderr) changes neither."""
+        await _off_loop(_require_sandbox_exec)
+        if warned:
+            monkeypatch.setattr(
+                wt_mod, "sandboxed_spawn_argv", _warning_first(wt_mod.sandboxed_spawn_argv)
+            )
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+        audit = MagicMock()
+        monkeypatch.setattr(wt_mod, "sel", lambda: audit)
+        project = tmp_path / "project"
+        project.mkdir()
+        if pointer is not None:
+            gone = tmp_path / "gone" / ".git" / "worktrees" / "project"
+            (project / ".git").write_text(pointer.format(gone=gone))
+        async with TestClient(TestServer(_make_app(str(project)))) as client:
+            resp = await client.post(
+                "/api/worktree/create", json={"repo": str(project), "branch": "feat/x"}
+            )
+            assert resp.status == 400
+            body = await resp.json()
+        assert body["code"] == code
+        assert gits_words in body["detail"]
+        rows = [c.kwargs for c in audit.log_api_access.call_args_list]
+        assert [(r["operation"], r["outcome"]) for r in rows] == [("worktree_create", "denied")]
+        assert code in rows[0]["error"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("known_reason", [True, False], ids=["classified", "unclassified"])
+    async def test_a_credential_url_cut_by_the_display_bound_never_reaches_a_sink(
+        self, tmp_path, monkeypatch, known_reason
+    ):
+        """git echoes a gitfile's target, so a credential URL whose password crosses
+        the 300-character display bound must be redacted whole before it is clipped:
+        neither the response ``detail`` nor the audit row may carry a password
+        prefix or the userinfo."""
+        password = "SECRETSECRET1234"
+        lead = "fatal: not a git repository: " if known_reason else "fatal: bad object: "
+        line = lead + "p" * (300 - len(lead) - len("https://user:") - 6)
+        line += f"https://user:{password}@host.example/r"
+        monkeypatch.setattr(wt_mod, "_toplevel_probe", lambda repo: (None, line + "\n"))
+        audit = MagicMock()
+        monkeypatch.setattr(wt_mod, "sel", lambda: audit)
+        project = tmp_path / "project"
+        project.mkdir()
+        async with TestClient(TestServer(_make_app(str(project)))) as client:
+            resp = await client.post(
+                "/api/worktree/create", json={"repo": str(project), "branch": "feat/x"}
+            )
+            assert resp.status == 400
+            body = await resp.json()
+        rows = [c.kwargs for c in audit.log_api_access.call_args_list]
+        assert len(rows) == 1
+        for sink in (body["detail"], rows[0]["error"]):
+            assert "SECRET" not in sink
+            assert f"user:{password[:3]}" not in sink
 
     @pytest.mark.asyncio
     async def test_rejects_invalid_json(self):
@@ -444,6 +550,7 @@ class TestNoRepositoryCodeExecution:
             cwd=str(repo),
             capture_output=True,
             check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         assert marker.exists(), "harness is broken: the hook never fired even unguarded"
 
@@ -551,10 +658,10 @@ class TestIdempotentReentry:
         """
         real_run_git = _run_git
 
-        def fail_add(args, cwd):
+        def fail_add(args, cwd, **kw):
             if args[:2] == ["worktree", "add"]:
                 return subprocess.CompletedProcess(args, 1, "", "fatal: injected failure\n")
-            return real_run_git(args, cwd)
+            return real_run_git(args, cwd, **kw)
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
             with patch("kiro_crew.dashboard.handlers.worktree._run_git", side_effect=fail_add):
@@ -1041,6 +1148,53 @@ class TestRound9Hardening:
             wt._run_git(["--version"], os.getcwd())
         assert seen["mode"] == "strict"
 
+    @pytest.mark.parametrize("windows", [True, False])
+    def test_git_lifts_the_path_length_limit_on_windows_only(self, monkeypatch, windows):
+        """Git for Windows refuses a path past 260 characters without `core.longpaths`,
+        so a worktree holding a deep tracked path could be neither made nor removed.
+        The argv on every other platform stays as it was."""
+        from kiro_crew import platform_compat
+        from kiro_crew.dashboard.handlers import worktree as wt
+
+        seen: dict = {}
+
+        def fake_spawn(argv, mode="standard", **kw):
+            seen["argv"] = list(argv)
+            return list(argv), {}, None
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        monkeypatch.setattr(wt, "config_hook_disable_args_sandboxed", lambda *a, **kw: ())
+        monkeypatch.setattr(wt, "sandboxed_spawn_argv", fake_spawn)
+        monkeypatch.setattr(
+            wt, "run_limited", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, b"", b"")
+        )
+        args = ["worktree", "add", "--detach", "deep", "HEAD"]
+        wt._run_git(args, os.getcwd())
+        longpaths = ["-c", "core.longpaths=true"] if windows else []
+        assert seen["argv"] == ["git", *wt._git_no_repo_code(), *longpaths, *args]
+
+    @pytest.mark.parametrize("windows", [True, False])
+    def test_the_code_channel_capped_reader_lifts_it_on_windows_too(self, monkeypatch, windows):
+        """The code channel's capped reader builds its own argv and reads a worktree the
+        runner above made, so it needs the key to read a deep file there."""
+        from kiro_crew import platform_compat
+        from kiro_crew.dashboard.handlers import worktree as wt
+        from kiro_crew.slack.code_channels.workspace import git_ops
+
+        seen: dict = {}
+
+        def fake_spawn(argv, mode="standard", **kw):
+            seen["argv"] = list(argv)
+            raise RuntimeError("captured")
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        monkeypatch.setattr(git_ops, "config_hook_disable_args_sandboxed", lambda *a, **kw: ())
+        monkeypatch.setattr(git_ops, "sandboxed_spawn_argv", fake_spawn)
+        with pytest.raises(git_ops.SandboxUnavailable):
+            git_ops.run_git_capped(["diff"], os.getcwd(), cap=10)
+        longpaths = ["-c", "core.longpaths=true"] if windows else []
+        assert seen["argv"] == ["git", *wt._git_no_repo_code(), *longpaths, "diff"]
+
     def test_launcher_isolation_failure_is_a_refusal_not_a_git_error(self):
         """A sandbox that cannot establish isolation IN THE CHILD must not read as
         a git error.
@@ -1140,6 +1294,36 @@ class TestResolveBaseRef:
     def test_falls_back_to_head_without_remote(self, repo):
         assert _resolve_base_ref(str(repo)) == "HEAD"
 
+    def test_a_local_branch_named_origin_head_does_not_move_the_base(
+        self, tmp_path, _repo_template, monkeypatch
+    ):
+        # Plain git, so this runs where no OS sandbox can: it checks which ref git
+        # reads, not how git is launched.
+        def run_git(args, cwd, **_kwargs):
+            return subprocess.run(
+                ["git", *args],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=_fixture_git_env(),
+                timeout=FALLBACK_TIMEOUT_SECS,
+            )
+
+        monkeypatch.setattr(wt_mod, "_run_git", run_git)
+        repo = tmp_path / "proj"
+        shutil.copytree(_repo_template, repo)
+        remote_default = _resolve_commit(str(repo), "HEAD")
+        _git("update-ref", "refs/remotes/origin/main", remote_default, cwd=repo)
+        _git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", cwd=repo)
+        _git("commit", "-q", "--allow-empty", "-m", "local only", cwd=repo)
+        _git("branch", "origin/HEAD", "HEAD", cwd=repo)
+
+        base = _resolve_base_ref(str(repo))
+
+        assert base == "refs/remotes/origin/HEAD"
+        assert _resolve_commit(str(repo), base) == remote_default
+
 
 class TestAllowedRootBoundary:
     """Unit coverage for the path barrier that answers the CodeQL path finding.
@@ -1172,9 +1356,18 @@ class TestAllowedRootBoundary:
     def test_empty_root_list_denies_everything(self):
         assert _match_allowed_root(self._p("repo"), []) is None
 
-    def test_first_matching_root_wins(self):
+    def test_only_the_containing_root_matches(self):
         a, b = self._p("a"), self._p("b")
         assert _match_allowed_root(self._p("b", "sub"), [a, b]) == b
+
+    @pytest.mark.parametrize("parent_first", [True, False])
+    def test_nested_root_wins_over_its_parent_in_either_order(self, parent_first):
+        # One session scoped to a parent directory, another to a repository
+        # nested inside it: the nested root is the one git must run in.
+        parent, nested = self._p("work"), self._p("work", "app")
+        roots = [parent, nested] if parent_first else [nested, parent]
+        assert _match_allowed_root(nested, roots) == nested
+        assert _match_allowed_root(self._p("work", "app", "src"), roots) == nested
 
 
 class TestRepoAllowList:
@@ -1242,6 +1435,10 @@ class TestLauncherAdvisoryIsNotARefusal:
         "denied). Refusing to continue: proceeding without it would leave host-key "
         "verification accepting any new key."
     )
+    #: The launcher's line for a command the kernel would not exec, hand-typed like
+    #: the two above. ``test_sandbox_launcher_refusal`` runs the real launcher step
+    #: and pins this reader against the line it prints.
+    _EXEC_FAILURE = "sandbox: FATAL — cannot exec git (No such file or directory)"
 
     @pytest.fixture(autouse=True)
     def _spawn_passthrough(self, monkeypatch):
@@ -1402,6 +1599,59 @@ class TestLauncherAdvisoryIsNotARefusal:
             _run_git(["rev-parse", "HEAD"], str(tmp_path))
 
         assert str(excinfo.value) == self._FATAL_PRE_READ
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            _EXEC_FAILURE,
+            # The same line from a launcher whose locale is not UTF-8 (ISO-8859-1, say):
+            # its interpreter writes the dash it cannot encode as an escape.
+            _EXEC_FAILURE.replace("—", "\\u2014"),
+        ],
+        ids=["utf-8", "escaped-dash"],
+    )
+    def test_a_git_the_launcher_could_not_exec_is_returned_as_data(
+        self, tmp_path, monkeypatch, line
+    ):
+        """The sandbox was built and git did not start, so the exit is git's own failure.
+
+        Raising would answer "this host has no OS sandbox backend" on a host that has
+        one. The line shares the FATAL word with ``_FATAL_PRE_READ``, which must still
+        refuse, so the test above and this one fail on opposite mistakes.
+        """
+        from kiro_crew.dashboard.handlers import worktree as wt
+
+        stderr = line + "\n"
+        monkeypatch.setattr(wt, "run_limited", lambda *a, **k: self._completed(1, stderr))
+        proc = _run_git(["rev-parse", "--show-toplevel"], str(tmp_path))
+
+        assert proc.returncode == 1
+        assert proc.stderr == stderr
+
+    @pytest.mark.asyncio
+    async def test_the_endpoint_treats_a_git_that_could_not_start_as_a_git_failure(
+        self, tmp_path, monkeypatch
+    ):
+        """The create stops where any failed toplevel probe stops, with a 400 that
+        carries the launcher's line, and not with the no-sandbox 503 or that
+        refusal's audit entry."""
+        from kiro_crew.dashboard.handlers import worktree as wt
+
+        audit = MagicMock()
+        monkeypatch.setattr(wt, "sel", lambda: audit)
+        stderr = self._EXEC_FAILURE + "\n"
+        monkeypatch.setattr(wt, "run_limited", lambda *a, **k: self._completed(1, stderr))
+
+        async with TestClient(TestServer(_make_app(str(tmp_path)))) as client:
+            resp = await client.post(
+                "/api/worktree/create", json={"repo": str(tmp_path), "branch": "feat/x"}
+            )
+            assert resp.status == 400
+            body = await resp.json()
+        assert body["code"] == "git_probe_failed"
+        assert body["detail"] == self._EXEC_FAILURE
+        audited = [c.kwargs.get("error", "") for c in audit.log_api_access.call_args_list]
+        assert "sandbox backend unavailable" not in audited
 
     def test_gits_own_error_is_never_mistaken_for_a_refusal(self, tmp_path, monkeypatch):
         from kiro_crew.dashboard.handlers import worktree as wt

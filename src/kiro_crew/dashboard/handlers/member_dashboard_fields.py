@@ -23,7 +23,7 @@ WHY THIS IS BUILT ON :class:`~kiro_crew.dashboard_feed.DashboardFeed` rather tha
 it. The feed already solves the hard half: one keyed bus subscription per fold with a
 baseline that closes the join race, values ordered by REVISION (a slot fold's seq cannot
 order two values of one key), a cached value per fold so a read is O(fields), and
-staleness as a fact about a path that stopped resolving rather than a timer. All of that
+an unresolved field named with its reason rather than a timer. All of that
 is the same for a page out of a package as for a page out of a template -- what differs
 is only WHICH document declares the fields, and that difference is one function here.
 
@@ -135,7 +135,16 @@ def package_manifest(
                     if isinstance(choices, list) and choices
                     else None
                 )
-                fields[name] = FieldSpec(name, kind, None, None, True, shape)
+                stale_after = spec.get("stale_after_s")
+                fields[name] = FieldSpec(
+                    name,
+                    kind,
+                    None,
+                    None,
+                    True,
+                    shape,
+                    stale_after_s=stale_after if isinstance(stale_after, int) else None,
+                )
                 continue
             fold = str(source.get("fold") or "")
             path = str(source.get("path") or "")
@@ -176,6 +185,7 @@ class LivePage:
         layout_version: int = 0,
         redact: Callable[[Any], Any] | None = None,
         locale: object = "",
+        read_panel: Callable[[], Mapping[str, Any] | None] | None = None,
     ) -> None:
         from kiro_crew.dashboard_feed import DashboardFeed
 
@@ -195,14 +205,18 @@ class LivePage:
         #: would describe the same read in a different language from the first paint,
         #: and `dashboard_frame.page_locale` would answer English for all of them.
         self._locale = locale
+        #: The ``dashboard_stale_fields`` preview, read once by :meth:`arm` (which runs
+        #: off the loop): `_payload` runs on the fold worker, which does no I/O, so it
+        #: never reads config itself. A toggle reaches an open page when it is re-armed.
+        self._stale_preview = False
         # REENTRANT, because the read below runs INSIDE this lock and `_resolve_trees`
         # takes it again for the tree cache. A plain lock would deadlock there, and
         # reading outside the lock is what let a stale snapshot win -- see `_full_read`.
         self._lock = threading.RLock()
         self._sent: dict[str, Any] = {}
-        #: What the page's stale band was last told, so a change in it is a
+        #: Which cells the page was last told are missing, so a change in it is a
         #: reason to send even when every value compares equal.
-        self._sent_band: tuple[bool, tuple[str, ...]] = (False, ())
+        self._sent_missing: tuple[str, ...] = ()
         self._version = 0
         #: This page's own counter, named so a reader can tell one counter's numbers
         #: from another's. Minted per instance because the version restarts with the
@@ -220,6 +234,10 @@ class LivePage:
             fold for fold in self._manifest.folds if fold in _tree_fold_names()
         )
         self._feed = DashboardFeed(slot, session_unit, on_change=self._on_fold)
+        #: Reads the crewmate's OWN panel record for a model with a ``panel`` field.
+        #: FILE I/O, so it runs where the tree read runs (arm and refetch), never on the
+        #: fold worker. Without it a ``panel`` field reads the empty record: missing.
+        self._read_panel = read_panel
 
     # -- arming ------------------------------------------------------------- #
 
@@ -234,6 +252,10 @@ class LivePage:
         written values, and holding it in the feed is what lets a custom value change
         reach the page without a disk read on the fold worker.
         """
+        from kiro_crew import dashboard_agentic
+
+        # Before the subscribe, so no frame is built ahead of it.
+        self._stale_preview = dashboard_agentic.stale_fields_enabled()
         unavailable = [
             fold
             for fold in self._feed.subscribe(self._manifest, bool(self._agentic))
@@ -242,11 +264,17 @@ class LivePage:
             # here instead.
             if fold not in self._tree_folds
         ]
+        # A cold slot fold hands no baseline: one background prime folds it and pushes
+        # the value. Wait for it here (off this thread's CPU), so the first paint and a
+        # one-shot snapshot carry the value instead of an empty field and a patch sent
+        # before any frame exists to take it.
+        self._feed.wait_for_primes()
         self._read_trees()
+        self._read_panel_record()
         if unavailable:
             # REPORTED, never raised: one unsubscribable fold must not deny the page the
-            # others, and the fields it feeds read as missing -- which the frame draws as
-            # its stale band rather than as an error.
+            # others, and the fields it feeds read as missing and unresolved -- which
+            # dims their cells and reaches the crewmate's turn block, never an error.
             logger.info(
                 "dashboard %s: no subscription for fold(s) %s; their fields read as missing",
                 self.slug,
@@ -277,7 +305,7 @@ class LivePage:
         full read anyway.
 
         A fold that cannot be read leaves its entry absent, so its fields read as
-        missing and the page shows the band rather than a tree drawn from nothing.
+        missing rather than as a tree drawn from nothing.
         """
         from kiro_crew.crew_log import projection
 
@@ -294,6 +322,28 @@ class LivePage:
         with self._lock:
             self._trees = values
 
+    def _read_panel_record(self) -> None:
+        """Hand the feed the crewmate's own panel record. FILE I/O -- never on the folder.
+
+        The record ``member_dashboard.read_fields`` hands its feed, so the tab and the
+        turn block resolve a ``panel`` field against one record. A failed read leaves
+        the empty record, so the field reads as never published.
+        """
+        # shortcut: read at arm and refetch only, so a publish reaches an open tab at its
+        # next refetch (the fallback GET bounds it). A push needs the fold worker to pick
+        # the owner's record from the fold value, by the panel read route's rule.
+        from kiro_crew.crew_log.entry_types import PANEL_FOLD_NAME
+
+        if self._read_panel is None or PANEL_FOLD_NAME not in self._manifest.folds:
+            return
+        try:
+            record = self._read_panel()
+        except Exception:
+            logger.info("dashboard %s: the panel record could not be read", self.slug)
+            record = None
+        with self._lock:
+            self._feed.panel_record = record
+
     def _values(self) -> tuple[dict[str, Any], Any]:
         """Every subscribed field's current value, redacted, and the read beside it.
 
@@ -309,44 +359,66 @@ class LivePage:
     def _resolve_trees(self, read: Any) -> None:
         """Fill the tree-bound fields from the cached read, in place.
 
-        The feed reported them missing, because it has no subscription for a fold with
-        no scope. Resolved here from the cache :meth:`_read_trees` filled, and taken OUT
-        of ``missing`` when they resolve -- a tree-bound page would otherwise fly the
-        stale band permanently, which teaches a reader to ignore it.
+        The feed reported them missing and unresolved, because it has no subscription
+        for a fold with no scope. Resolved here from the cache :meth:`_read_trees`
+        filled, and taken OUT of both when they resolve -- a tree-bound page would
+        otherwise dim its cells and tell the crewmate the tree is unseen on every turn.
+        A tree read that FAILED leaves the feed's ``fold_unseen`` standing; a tree that
+        has a value without the path reads ``path_missing``, or ``older_value`` when
+        the field resolved before.
         """
-        from kiro_crew.dashboard_feed import MISSING, resolve_path
+        from kiro_crew.dashboard_feed import (
+            FOLD_UNSEEN,
+            MISSING,
+            OLDER_VALUE,
+            PATH_MISSING,
+            remember_resolved,
+            resolve_path,
+            resolved_before,
+        )
 
         with self._lock:
             trees = dict(self._trees)
+        resolved_here: list[str] = []
         for name, spec in self._manifest.fields.items():
             fold = spec.fold or ""
             if fold not in self._tree_folds or fold not in trees:
                 continue
             resolved = resolve_path(trees[fold], spec.path or "")
             if resolved is MISSING:
+                # The tree HAS a value, so a miss is the path, not an unseen fold.
+                if read.unresolved.get(name) == FOLD_UNSEEN:
+                    read.unresolved[name] = (
+                        OLDER_VALUE if name in resolved_before(self._feed.slot) else PATH_MISSING
+                    )
                 continue
             read.fields[name] = resolved
+            resolved_here.append(name)
             if name in read.missing:
                 read.missing.remove(name)
-        read.stale = bool(read.missing) and any(
-            not self._manifest.fields[n].agentic for n in read.missing if n in self._manifest.fields
-        )
+            read.unresolved.pop(name, None)
+        remember_resolved(self._feed.slot, resolved_here)
 
     def _payload(self, fields: Mapping[str, Any], read: Any, version: int) -> dict[str, Any]:
         """One frame's ``read``, in the shape the frame's own builder produces."""
-        from kiro_crew import dashboard_frame
+        from kiro_crew import dashboard_agentic, dashboard_frame
 
+        written_at = getattr(read, "written_at", {}) or {}
         payload = dashboard_frame.read_payload(
             fields,
             agentic=sorted(self._agentic),
             seq=getattr(read, "seq", 0),
-            stale=bool(getattr(read, "stale", False)),
             missing=sorted(getattr(read, "missing", ()) or ()),
-            written_at={
-                name: str(self._redact(at))
-                for name, at in (getattr(read, "written_at", {}) or {}).items()
-            },
+            written_at={name: str(self._redact(at)) for name, at in written_at.items()},
             locale=self._locale,
+            # Preview `dashboard_stale_fields` only; `None` leaves the key out. Sent on
+            # every frame, patch or full, as `written_at` is: it describes the read whole.
+            # No I/O: the preview was read when this page was built.
+            stale_after=(
+                dashboard_agentic.stale_after_map(self._manifest, written_at)
+                if self._stale_preview
+                else None
+            ),
         )
         payload["version"] = version
         # WHOSE COUNTER THAT NUMBER IS. The version steps per frame within one armed
@@ -413,8 +485,8 @@ class LivePage:
         be in flight at once -- a page asks on every gap it sees -- and with the tree
         read outside the lock the older of the two can finish last, replace ``_trees``
         with what it saw, and then be stamped with the higher version. The page accepts
-        that as the latest and draws a tree from before the newer one, with
-        ``stale: false`` beside it. Holding the lock across both is what makes the
+        that as the latest and draws a tree from before the newer one, with nothing
+        saying so. Holding the lock across both is what makes the
         values and the version describe one instant, which is the same reason
         ``_full_read`` holds it across its own read.
 
@@ -423,6 +495,7 @@ class LivePage:
         """
         with self._lock:
             self._read_trees()
+            self._read_panel_record()
             return self._full_read()
 
     def first_frame(self) -> dict[str, Any]:
@@ -459,16 +532,13 @@ class LivePage:
             # `DashboardFeed.read` DROPS a field whose fold path does not resolve, so
             # its last value stays in `self._sent` and nothing compares unequal. A
             # comparison of values alone therefore sends nothing, and the page keeps
-            # drawing that value with its stale band hidden -- reporting a number as
-            # current at the moment the product cannot read it. So the band's own
-            # inputs are part of what "moved".
-            band = (
-                bool(getattr(read, "stale", False)),
-                tuple(sorted(getattr(read, "missing", ()) or ())),
-            )
-            if not moved and band == self._sent_band:
+            # drawing that value undimmed -- reporting a number as current at the
+            # moment the product cannot read it. So the missing set is part of what
+            # "moved".
+            missing_now = tuple(sorted(getattr(read, "missing", ()) or ()))
+            if not moved and missing_now == self._sent_missing:
                 return
-            self._sent_band = band
+            self._sent_missing = missing_now
             self._sent.update(moved)
             self._version += 1
             version = self._version
@@ -481,6 +551,22 @@ class LivePage:
             self._send(frame)
         except Exception:  # pragma: no cover - a failed send must not cost the folder
             logger.debug("dashboard %s: the frame after %s could not be sent", self.slug, fold)
+
+
+def owned_panel_reader(slot: str, slug: str, member: str) -> Callable[[], Mapping[str, Any] | None]:
+    """A reader of *member*'s own panel record on *slot*, as ``read_fields`` picks it.
+
+    The panel read route's own rule (``owned_panel_record``), called unchanged, so a
+    package page's ``panel`` field shows what the turn block is told it shows.
+    """
+
+    def read() -> Mapping[str, Any] | None:
+        from kiro_crew import agent_panel
+        from kiro_crew.dashboard.handlers.agent_panel import owned_panel_record
+
+        return owned_panel_record(slot, slug, agent_panel.crew_key(member)) if member else None
+
+    return read
 
 
 def render_package_page(
@@ -508,8 +594,8 @@ def render_package_page(
     html = ((package.get("view") or {}).get("html")) or ""
     dashboard_frame.validate_page(html)
     # WITH NO SCRIPT, NOTHING ELSE FILLS THE CELLS. The bootstrap is what sets a
-    # binding's text, so a page mounted without it has every bound cell EMPTY while
-    # its stale band stays hidden -- an empty page that reads as a current one.
+    # binding's text, so a page mounted without it has every bound cell EMPTY -- an
+    # empty page that reads as a current one.
     # Filled here instead, ESCAPED, so this path keeps the same promise the
     # assignment makes: a value can never become markup.
     #
@@ -518,7 +604,35 @@ def render_package_page(
     # validator's answer is about the page that was written.
     if not scripts:
         html = dashboard_frame.fill_bindings_as_text(html, read)
-    return dashboard_frame.compose_body(html, read)
+    return dashboard_frame.compose_body(_theme_style(package) + html, read)
+
+
+def _theme_style(package: Mapping[str, Any]) -> str:
+    """The package's ``theme`` as a ``<style>`` element ahead of its page, or ``""``.
+
+    After the host's own stylesheet, which :func:`~kiro_crew.dashboard_frame.compose_body`
+    puts first, so a token the package sets wins over the host's default for it. A theme
+    the gate would refuse draws nothing, so the page still renders in the host's look.
+    Redacted the way the page's markup is (``member_dashboard._template_text_safe``).
+    """
+    from kiro_crew.artifact_store.dashboard_package import theme_stylesheet
+    from kiro_crew.artifact_store.model import ArtifactValidationError
+
+    raw = package.get("theme")
+    if raw is None:
+        return ""
+    try:
+        sheet = theme_stylesheet(raw)
+    except ArtifactValidationError:
+        logger.warning("dashboard package theme refused at render; drawing the page without it")
+        return ""
+    if not sheet:
+        return ""
+    # Scrubbed like the page's own markup: the crewmate wrote the tokens and the css,
+    # and this text leaves in the page the read route returns.
+    from kiro_crew.dashboard.handlers.member_dashboard import _template_text_safe
+
+    return _template_text_safe(f"<style>{sheet}</style>\n")
 
 
 #: What the script-grant audit calls a page that is staged and has no artifact of its own.
@@ -527,9 +641,9 @@ _STAGED: Final[str] = "(staged)"
 
 
 def authored_html(package: Mapping[str, Any]) -> str | None:
-    """The page an agent wrote as ``view.html``, or ``None`` for a block layout.
+    """The page an agent wrote as ``view.html``, or ``None`` when *package* has none.
 
-    A block layout has no script of its own, so there is nothing to run.
+    A canonical package always has one; ``None`` answers a view that is not a page.
     """
     view = package.get("view")
     html = view.get("html") if isinstance(view, Mapping) else None
@@ -545,7 +659,7 @@ def verify_package_page(
 ) -> dict[str, Any] | None:
     """Run an authored page once over a SYNTHETIC copy of *crew*'s read; the result in wire form.
 
-    ``None`` when the package draws from blocks. Otherwise the wire form of a
+    ``None`` when the package holds no page. Otherwise the wire form of a
     :class:`~kiro_crew.dashboard_verify.Verification`, which says ``passed``, ``failed``
     with each error and where it was thrown, ``timed_out`` or ``skipped`` with the reason.
 
@@ -576,31 +690,110 @@ def verify_package_page(
     Blocking (fold reads, a browser start), so a route calls it through
     ``asyncio.to_thread``. Never raises: a save must not fail because a check could not.
     """
+    return _run_package_page(slug, crew, slot, package, deadline, capture=False)[0]
+
+
+def snapshot_package_page(
+    slug: str,
+    crew: str,
+    slot: str,
+    package: Mapping[str, Any],
+    deadline: float | None,
+    package_slug: str,
+    version: int,
+    state: Any,
+) -> tuple[dict[str, Any] | None, Any, Any]:
+    """The page IN FORCE run over the crewmate's REAL read, with a picture of it.
+
+    ``(verification, image, text)``: :func:`verify_package_page`'s wire form, the run's
+    :class:`~kiro_crew.dashboard_page_image.PageImage`, or ``None`` when the run never got
+    as far as one (the verification's ``reason`` says why), and the page's rendered
+    :class:`~kiro_crew.dashboard_page_image.PageText`, or ``None`` when none was read.
+
+    Unlike the save's check this hands the page the record itself: the read
+    :meth:`LivePage.arm` builds for the tab, through the tab's own ``_page_safe``
+    redaction, so the picture shows exactly the values the person's tab shows. That is
+    only sound for a page that is already applied -- the tab serves it this record
+    anyway -- so *package* must be the page in force; a page that is only saved goes
+    through :func:`verify_package_page` and its synthetic copy. The picture is bytes and
+    is not put through a text pass, which could only corrupt it; what it can show is what
+    the tab already shows. The page's text does cross that pass, as the verification
+    does, because the page's script can build a string no scan of its source saw.
+
+    *package_slug* and *version* name the applied page, and the script-grant audit row
+    is written under them, as the tab's own serve writes it, so the log shows which
+    applied page ran script over the record. The page is drawn with its theme in front
+    of it, as the tab draws it. *state* is the gateway's, so the session folds are read
+    from the unit the slot's live session serves, as the tab reads them
+    (``member_dashboard._live_or_newest_unit``). Blocking, and never raises.
+    """
+    return _run_package_page(
+        slug,
+        crew,
+        slot,
+        package,
+        deadline,
+        capture=True,
+        real=(package_slug, version),
+        state=state,
+    )
+
+
+def _run_package_page(
+    slug: str,
+    crew: str,
+    slot: str,
+    package: Mapping[str, Any],
+    deadline: float | None,
+    *,
+    capture: bool,
+    real: tuple[str, int] | None = None,
+    state: Any = None,
+) -> tuple[dict[str, Any] | None, Any, Any]:
+    """The run behind :func:`verify_package_page` and :func:`snapshot_package_page`.
+
+    *real* is ``(package slug, version)`` of the applied page for a snapshot over the
+    real record, and ``None`` for the save's check over the synthetic copy.
+    """
     html = authored_html(package)
     if html is None:
-        return None
+        return None, None, None
     # Deferred: this module is imported before the socket binds and must not pull in
     # the browser runner, and `member_dashboard` imports this module (a cycle).
-    from kiro_crew import dashboard_verify
+    from kiro_crew import dashboard_page_image, dashboard_verify
     from kiro_crew.dashboard.handlers import member_dashboard
 
-    def skipped(reason: str) -> dict[str, Any]:
-        return dashboard_verify.Verification(dashboard_verify.STATUS_SKIPPED, reason=reason).wire()
+    def skipped(reason: str) -> tuple[dict[str, Any], None, None]:
+        wire = dashboard_verify.Verification(dashboard_verify.STATUS_SKIPPED, reason=reason).wire()
+        return wire, None, None
 
     if not crew:
-        return skipped("only a crewmate's own page is run, and this session is not a crewmate")
+        return skipped("only a Bot's own page is run, and this session is not a Bot")
     reason = dashboard_verify.preflight()
     if reason:
         return skipped(reason)
+    look = ""
+    if real is not None:
+        # Before the grant is audited: without the tab's look nothing is drawn.
+        from kiro_crew import dashboard_snapshot_look
+
+        look, missing = dashboard_snapshot_look.look_prefix()
+        if missing:
+            return skipped(missing)
     try:
         key = member_dashboard.governance_session_key(slot)
         decision = member_dashboard._egress_decision(crew, key)
+        audited_slug, audited_version = real if real is not None else (_STAGED, 0)
         member_dashboard._audit_page_script_grant(
-            member=crew, package_slug=_STAGED, version=0, session_key=key, decision=decision
+            member=crew,
+            package_slug=audited_slug,
+            version=audited_version,
+            session_key=key,
+            decision=decision,
         )
         if not decision.granted:
             return skipped(
-                "the page is shown without script under this crewmate's network policy, so "
+                "the page is shown without script under this Bot's network policy, so "
                 "its script never runs and there is nothing to check"
             )
 
@@ -611,6 +804,11 @@ def verify_package_page(
         # it; `rewrite_note` tells the agent that the page it wrote is not the page it got.
         shown = member_dashboard._template_text_safe(html)
         note = dashboard_verify.rewrite_note(html, shown)
+        # A snapshot draws the page as the tab does: the tab's default light look and
+        # its Tailwind runtime (`dashboard_snapshot_look`), then the package's theme
+        # (`render_package_page`). The save's check is left as it is. Error lines are
+        # moved back onto view.html.
+        theme = look + _theme_style(package) if real is not None else ""
 
         def read_once() -> Mapping[str, Any]:
             page = LivePage(
@@ -618,29 +816,89 @@ def verify_package_page(
                 slot,
                 package,
                 lambda _frame: None,
-                session_unit=member_dashboard._newest_unit(slot),
-                redact=member_dashboard._page_safe,
+                session_unit=(
+                    member_dashboard._live_or_newest_unit(state, slot)
+                    if real is not None
+                    else member_dashboard._newest_unit(slot)
+                ),
+                redact=(
+                    member_dashboard.page_safe_for(state, slot)
+                    if real is not None
+                    else member_dashboard._page_safe
+                ),
+                # A snapshot has no browser to say the reader's language, so it takes
+                # the one Settings persists (``dashboard.language``); the save check
+                # keeps the default it always had.
+                locale=_persisted_locale() if real is not None else "",
+                # A snapshot reads the Bot's own panel record, as its tab does; the
+                # save check keeps the empty record it always had.
+                read_panel=owned_panel_reader(slot, slug, crew) if real is not None else None,
             )
             try:
                 return page.arm()
             finally:
                 page.disarm()
 
+        # Asked for only by a snapshot, so the save's own call stays as it was.
+        picture = {"capture": True, "real_record": real is not None} if capture else {}
         verdict = dashboard_verify.verify_page(
-            shown,
+            theme + shown,
             read_once,
             model=member_dashboard._manifest_text_safe(package.get("model")),
             deadline=deadline,
+            **picture,
         )
+        if theme:
+            verdict = _without_theme_lines(verdict, theme.count("\n"))
         if note:
             verdict = dataclasses.replace(verdict, notes=(note, *verdict.notes))
         # REDACTED LIKE EVERY VALUE THE TAB IS SERVED. The page's own script chose the text of
         # its errors, and it can build a string that no scan of its source saw (two literals
-        # joined at run time), so what goes back to the agent crosses the same recursive pass.
-        return member_dashboard._page_safe(verdict.wire())
+        # joined at run time), so what goes back to the agent crosses the same recursive pass,
+        # the page's rendered text included.
+        # Redacted whole, THEN cut: a cut first can keep the start of a secret too short
+        # for the redactor to know.
+        text = verdict.text
+        if text is not None:
+            safe = member_dashboard._page_safe(text.text)[: dashboard_page_image.MAX_TEXT_CHARS]
+            text = dataclasses.replace(text, text=safe)
+        return member_dashboard._page_safe(verdict.wire()), verdict.image, text
     except Exception:
         logger.warning("dashboard: the page for %r could not be checked", slug, exc_info=True)
         return skipped("the check could not run on this machine")
+
+
+def _persisted_locale() -> str:
+    """The UI language Settings stores, or ``""`` (then the page draws in English).
+
+    ``""`` also covers "follow the browser", which only the browser can resolve. Read
+    through the same validator the prompt's language section uses; never raises."""
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.context import ui_language_tag
+
+        return ui_language_tag(KiroCrewConfig.load())
+    except Exception:
+        logger.debug("dashboard: the UI language could not be read", exc_info=True)
+        return ""
+
+
+def _without_theme_lines(verdict: Any, lines: int) -> Any:
+    """*verdict* with each error line counted from ``view.html`` again, not from the theme
+    put in front of it; an error inside the theme itself has no ``view.html`` line."""
+    errors = tuple(
+        (
+            error
+            if error.line is None
+            else dataclasses.replace(
+                error,
+                line=error.line - lines if error.line > lines else None,
+                column=error.column if error.line > lines else None,
+            )
+        )
+        for error in verdict.errors
+    )
+    return dataclasses.replace(verdict, errors=errors)
 
 
 def writing_caller(request: Any) -> tuple[str, str]:
@@ -835,14 +1093,18 @@ def package_write_refusal(request: Any, content: Any, stored_content: Any = None
     if isinstance(app_id, str) and app_id:
         return (
             "an app may not write a dashboard package: a page runs script beside the "
-            "crewmate's own fold values, so only the crewmate or session its "
+            "Bot's own fold values, so only the Bot or session its "
             "'bound_to' names may write one"
         )
     # THE PERSON at the dashboard, who owns every page on their own machine and whom
     # the artifact routes have already owner-gated. Reached only after the app check
     # above, which is what makes this a positive identification of the person rather
-    # than "whoever sent no secret".
-    if request.headers.get("X-Internal-Secret") is None:
+    # than "whoever sent no secret". An agent-socket call carries no secret either;
+    # token auth marks it ``internal_auth``, so that is checked too.
+    if (
+        request.headers.get("X-Internal-Secret") is None
+        and request.get("internal_auth") is not True
+    ):
         return ""
     crew, slot = writing_caller(request)
     # BOTH BINDINGS ARE AUTHORIZED, and the STORED one first. Checking only the

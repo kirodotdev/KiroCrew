@@ -9,8 +9,8 @@ lands on does not matter, and the whole gateway dies -- every chat session, ever
 channel, every cron -- for the sake of an optional speech feature. With the boot
 prewarm loading the model a few seconds after every start, that is a crash loop
 the supervisor cannot escape and no config change made from the crashed process
-can end (kirodotdev/KiroCrew#13179: a Broadwell Xeon with no AVX-512, and a build
-that assumed it).
+can end (for example, a build that assumes AVX-512 loaded on a Broadwell Xeon,
+which has none).
 
 Two mechanisms, both cheap, both consulted by :func:`kiro_crew.stt.engine.probe`
 so that every surface asking "can voice run here" -- the boot prewarm, a live
@@ -64,6 +64,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.stt import capabilities
 
@@ -181,12 +182,9 @@ def _read_marker_bounded(path: Path) -> bytes | None:
     not block and is refused by ``fstat``, and a file over :data:`_MARKER_MAX_BYTES`
     is refused by its size before a byte of it is read. ``None`` is "not a marker
     the writer could have produced"; the caller ignores it exactly like garbage.
-    Raises ``FileNotFoundError`` when there is no file, so the caller can tell
-    "nothing there" from "something there that is not ours".
+    Raises ``FileNotFoundError`` when there is no file.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    flags |= getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
+    fd = platform_compat.open_file_no_reparse(path, nonblocking=True, links_only=True)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size > _MARKER_MAX_BYTES:
@@ -257,8 +255,8 @@ class Verdict:
     ``ok`` with an empty ``code`` is a pass. ``ok`` with a non-empty ``detail`` and
     an empty ``code`` is an INCONCLUSIVE pass: the probe could not run to a
     conclusion (no interpreter, a timeout, an import failure the engine's own
-    probe will report better) and the caller proceeds as before this module
-    existed. A refusal has ``ok=False`` and one of the ``CODE_*`` values.
+    probe will report better) and the caller proceeds as it does on a pass. A
+    refusal has ``ok=False`` and one of the ``CODE_*`` values.
     """
 
     ok: bool
@@ -319,18 +317,16 @@ def binary_identity() -> _BinaryIdentity | None:
 def host_flags(cpuinfo_path: Path | None = None) -> frozenset[str] | None:
     """The CPU feature tokens the kernel reports, lower-cased, or ``None``.
 
-    Linux only. x86-64 goes through :func:`kiro_crew.embeddings._linux_x86_64_cpu_flags`,
-    the reader the embedding runtime already uses against the same ggml/SIGILL
-    threat (features shared by EVERY visible core, ``sse3`` added beside ``pni``),
-    so this repository keeps one x86 cpuinfo parser. AArch64 has no reader there;
-    its ``Features`` line is intersected across cores here the same way.
+    Linux only. Reuses the embedding runtime's readers
+    (:func:`kiro_crew.embeddings._linux_x86_64_cpu_flags`,
+    :func:`kiro_crew.embeddings._linux_aarch64_cpu_features`) so the repository keeps
+    one cpuinfo parser per architecture.
 
-    ``None`` means "unknown", and an unknown host is never refused on -- the
-    subprocess probe is the evidence that stands on its own on every platform;
-    this comparison is the second line, for a build whose probe executed none of
-    the instructions it was compiled to use. macOS is therefore covered by the
-    child alone: its published wheel is arm64-only and every Apple Silicon part
-    shares the baseline the wheel targets.
+    ``None`` means "unknown", and an unknown host is never refused on: the
+    subprocess probe is the main evidence, and this comparison only catches a build
+    whose probe executed none of the instructions it was compiled for. macOS relies
+    on the probe alone: its wheel is arm64-only and every Apple Silicon part shares
+    its baseline.
 
     *cpuinfo_path* is injectable so a test can hand it a Broadwell.
     """
@@ -345,24 +341,16 @@ def host_flags(cpuinfo_path: Path | None = None) -> frozenset[str] | None:
 
         return _linux_x86_64_cpu_flags(path)
     if not machine.startswith(("aarch64", "arm64")):
-        # The `Features` reader below is an AArch64 reader: a 32-bit ARM kernel
+        # The `Features` reader is an AArch64 reader: a 32-bit ARM kernel
         # (`armv7l`, or an `armv8l` userspace) spells `neon` where the 64-bit
         # kernel spells `asimd`, so a source-built recogniser that runs fine
         # would be refused on a spelling. Any architecture without a reader is
         # "unknown", and an unknown host is never refused on.
         return None
-    try:
-        cpuinfo = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    per_cpu: list[frozenset[str]] = []
-    for line in cpuinfo.splitlines():
-        key, sep, value = line.partition(":")
-        if sep and key.strip().lower() == "features":
-            per_cpu.append(frozenset(tok.lower() for tok in value.split()))
-    if not per_cpu:
-        return None
-    return frozenset.intersection(*per_cpu)
+    # Same circular import as above.
+    from kiro_crew.embeddings import _linux_aarch64_cpu_features
+
+    return _linux_aarch64_cpu_features(path)
 
 
 def missing_features(
@@ -444,6 +432,24 @@ def _classify_exit(returncode: int) -> str | None:
     return None
 
 
+#: The closing sentences of a ``CODE_UNSUPPORTED_CPU`` refusal: what to do now.
+#:
+#: No published build is offered because none fits: PyPI ships one recogniser
+#: wheel per Python and platform, and every desktop app bundles that one into an
+#: interpreter the user does not rebuild packages into. A pip install can be
+#: rebuilt from source, which compiles the recogniser for the CPU it runs on, so
+#: that remedy is offered on every OS but only for a pip install. Another
+#: provider is named, never chosen for the user: Amazon Transcribe sends the
+#: audio to AWS and bills the account, so the sentence says so.
+_UNSUPPORTED_CPU_REMEDY = (
+    "Pick Amazon Transcribe as the provider (stt.provider), which sends the audio "
+    "to AWS and bills your AWS account, or turn speech-to-text off (stt.enabled). "
+    "If Kiro Crew was installed with pip rather than the desktop app, you can "
+    "instead rebuild the speech runtime from source here (needs a C++ compiler "
+    "and CMake), which builds it for this CPU"
+)
+
+
 def _build_features(info: str) -> tuple[str, ...]:
     """The ``KEY = 1`` names in a system-info string, via the capabilities parser."""
     flags, _sections = capabilities._parse(info)
@@ -487,8 +493,7 @@ def probe_native(
                 CODE_UNSUPPORTED_CPU,
                 "the speech runtime raised Illegal instruction on this CPU before any "
                 "model was loaded: the installed build was compiled for instructions "
-                f"this machine ({platform.machine()}) does not have. Turn speech-to-text "
-                "off (stt.enabled), or install a build made for this CPU",
+                f"this machine ({platform.machine()}) does not have. " + _UNSUPPORTED_CPU_REMEDY,
             )
         if code == CODE_NATIVE_PROBE_CRASHED:
             return Verdict(
@@ -514,8 +519,7 @@ def probe_native(
             "the installed speech runtime was built for "
             + ", ".join(lacking)
             + f", which this CPU ({platform.machine()}) does not have; loading it "
-            "would stop the gateway with Illegal instruction. Turn speech-to-text "
-            "off (stt.enabled), or install a build made for this CPU",
+            "would stop the gateway with Illegal instruction. " + _UNSUPPORTED_CPU_REMEDY,
             raw=out.strip(),
         )
     return Verdict(True, raw=out.strip())
@@ -630,10 +634,9 @@ def previous_load_crashed(models_dir: Path) -> Verdict:
     try:
         raw = _read_marker_bounded(path)
         data = None if raw is None else json.loads(raw.decode("utf-8"))
-    except FileNotFoundError:
-        return Verdict(True)
     except (OSError, ValueError):
-        # Unreadable is not evidence either way, and not ours to remove.
+        # No marker (``FileNotFoundError``) or an unreadable one: not evidence
+        # either way, and an unreadable one is not ours to remove.
         return Verdict(True)
     if not isinstance(data, dict):
         return Verdict(True)

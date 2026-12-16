@@ -184,6 +184,17 @@ def test_electron_builder_is_wired_to_the_signing_hook() -> None:
     assert SIGN_HOOK.is_file(), f"{sign} is configured but {SIGN_HOOK} does not exist"
 
 
+def test_the_bundles_native_modules_reach_the_hook() -> None:
+    # electron-builder hands the hook only `.exe` files unless `signExts` names
+    # more. Smart App Control refuses to load an unsigned DLL, Python extension
+    # (`.pyd`) or Node addon (`.node`), so the bundled backend exits on its first
+    # native import (`_sqlite3`).
+    config = json.loads(ELECTRON_PACKAGE_JSON.read_text(encoding="utf-8"))
+    sign_exts = config["build"]["win"].get("signExts") or []
+    missing = {".dll", ".pyd", ".node"} - set(sign_exts)
+    assert not missing, f"win.signExts must include {sorted(missing)}; found {sign_exts}"
+
+
 def test_only_one_hash_algorithm_is_signed() -> None:
     # electron-builder's legacy signtool default is ["sha1", "sha256"], and it
     # invokes the sign hook ONCE PER ALGORITHM. The signing profile is
@@ -256,12 +267,21 @@ def test_the_publish_lane_expects_the_publisher_the_client_verifies() -> None:
 def test_the_published_basename_matches_the_clients_manual_download_url() -> None:
     # manualDownloadUrl() is the escape hatch a user follows when an in-app
     # update fails, so a basename drift turns the one recovery path into a 404.
+    # One stem per edition: `KiroCrew-Setup` on every oss channel,
+    # `KiroCrew-LTS-Setup` on lts (release-lts.yml). The client builds the same  # brand-ok
+    # name from the same stem (`${stem}-Setup.exe`).
     basename = _publish_job()["env"]["PUBLISHED_BASENAME"]
-    auto_update = (ROOT / "website" / "electron" / "auto-update.js").read_text(encoding="utf-8")
-    assert f'"{basename}.exe"' in auto_update, (
-        f"publish-windows.yml publishes {basename}.exe but auto-update.js does not "
-        "build that filename; the manual download link would 404."
+    assert basename == (
+        "${{ inputs.channel == 'lts' && 'KiroCrew-LTS-Setup' || 'KiroCrew-Setup' }}"  # brand-ok
     )
+    auto_update = (ROOT / "website" / "electron" / "auto-update.js").read_text(encoding="utf-8")
+    assert "x64: `${stem}-Setup.exe`" in auto_update, (
+        "auto-update.js must build the Windows filename from the published stem; "
+        "the manual download link would 404."
+    )
+    assert (
+        'const stem = channel === "lts" ? "KiroCrew-LTS" : "KiroCrew";' in auto_update  # brand-ok
+    )  # brand-ok
 
 
 def test_windows_has_exactly_one_channel_file() -> None:
@@ -382,7 +402,13 @@ def test_the_updater_offers_exactly_the_channels_that_publish_windows() -> None:
     # fresh build-windows upload.
     assert "KiroCrew-notarized-stable-" in release["with"]["installer_artifact"]
 
-    published = {nightly["with"]["channel"]} | {"insider", "stable"}
+    lts = next(
+        job
+        for job in _workflow("release-lts.yml")["jobs"].values()
+        if str(job.get("uses", "")).endswith("publish-windows.yml")
+    )
+    assert lts["with"]["channel"] == "lts"
+    published = {nightly["with"]["channel"]} | {"insider", "stable"} | {lts["with"]["channel"]}
     assert client_channels == published, (
         f"the client knows channels {sorted(client_channels)} but the workflows "
         f"publish Windows on {sorted(published)}; a channel on only one side "
@@ -516,6 +542,19 @@ def test_credential_step_skips_without_the_secret() -> None:
     assert "HAS_WINDOWS_SIGNING" in _step("Configure AWS credentials")["if"]
 
 
+def test_oidc_credentials_survive_the_windows_cli_role_chain() -> None:
+    """A random temporary secret must not break the later AWS CLI profile.
+
+    The OIDC action can authenticate successfully and still return a secret
+    whose special characters the Windows CLI/profile path does not preserve.
+    AWS then rejects the chained AssumeRole signature. The action's documented
+    workaround must stay bounded: an AWS outage cannot consume the whole job.
+    """
+    options = _step("Configure AWS credentials")["with"]
+    assert options["special-characters-workaround"] is True
+    assert options["action-timeout-s"] == 180
+
+
 def test_signing_gate_is_hoisted_into_job_env() -> None:
     # `secrets.*` is not available in a step-level `if`, so the gate has to be a
     # job-level env flag. Same pattern as sign-and-notarize.yml.
@@ -622,9 +661,9 @@ def test_the_hook_refuses_a_partially_configured_environment() -> None:
 
 
 def test_the_hook_preserves_the_pinned_ffmpeg_payload_before_signing() -> None:
-    """Authenticode must not invalidate runtime's pinned upstream digest."""
+    """Authenticode must not invalidate runtime's pinned decoder digest."""
     source = SIGN_HOOK.read_text(encoding="utf-8")
-    decoder_guard = "fileName === 'ffmpeg-win-x86_64-v7.1.exe'"
+    decoder_guard = "fileName === 'ffmpeg-windows-x86_64.exe'"
     assert decoder_guard in source
     assert source.index(decoder_guard) < source.index("const REQUIRED_ENV"), (
         "the exact decoder must return before any configured signing path; "

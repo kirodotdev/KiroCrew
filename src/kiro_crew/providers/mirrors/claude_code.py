@@ -8,8 +8,8 @@ The only backend that needs BOTH faces:
   mounts its own user- and project-scope ``mcpServers`` and plugins beside it):
   empty means the harness works and every Crew tool is absent, with no error.
 * **File** — ``<work_dir>/.claude/settings.local.json``, which the adapter loads
-  itself, carries the model allowlist, the resolved model, the permission mode
-  and the deny rules derived from ``disabledTools``.
+  itself, carries the model allowlist, the permission mode and the deny rules
+  derived from ``disabledTools``. The pinned model is pushed live, never written.
 
 The translation itself lives in :mod:`kiro_crew.acp.session_mcp` (spec entry ->
 array element, ``tools`` allowlist, registry filter) and in ``AcpClient``'s
@@ -25,9 +25,22 @@ import logging
 from collections.abc import Collection
 from typing import Any, Mapping
 
+from kiro_crew.acp.mcp_session_report import WITHHELD_SETTINGS_UNGOVERNED
 from kiro_crew.acp.session_mcp import session_mcp_projection
-from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE
+from kiro_crew.acp_backends import (
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
+    ACP_BACKENDS_MATE_WORKER_KIT,
+    ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
+    ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS,
+)
+from kiro_crew.agent_sdk.claude_worker_tools import (
+    claude_agent_builtin_tools,
+    claude_worker_builtin_tools,
+)
 from kiro_crew.providers.mirrors.base import (
+    RESOURCES_NO_READER,
+    TOOLS_SETTINGS_GATE_CHANNEL,
     AgentConfigMirror,
     Concern,
     Disposition,
@@ -80,7 +93,11 @@ class ClaudeCodeMirror(AgentConfigMirror):
                 "`mcpServers.<name>.disabledTools` becomes permissions.deny rules "
                 "(`mcp__<server>__<tool>`) in settings.local.json. It cannot ride "
                 "along in the mcpServers array, and dropping a restriction while "
-                "still forwarding the server it narrows would widen the surface",
+                "still forwarding the server it narrows would widen the surface. "
+                "An `excludedTools` entry `@builtin/<Name>` naming a Claude Code "
+                "built-in as Claude Code spells it (a plain name starting with a "
+                "capital letter) becomes a bare "
+                "`<Name>` rule there",
             ),
             Concern.AUTO_APPROVE: Ruling(
                 _D.WITHHELD,
@@ -95,14 +112,16 @@ class ClaudeCodeMirror(AgentConfigMirror):
                 "provider-advertised model cache is warm (omitted, with "
                 "availableModels, on a cold cache), plus the "
                 "session/set_config_option verb. DEFAULT_MODEL ('auto') is omitted "
-                "so the adapter picks the allowlist head",
+                "so the adapter takes the user's own model setting",
             ),
             Concern.MODEL_ALLOWLIST: Ruling(
                 _D.DELIVERED,
                 "settings.local.json `availableModels` from "
                 "model_registry.seed_available_models: the provider-advertised ids, "
-                "never the static registry, so the key is written only when that "
-                "cache is warm and omitted on a cold cache. Not "
+                "never the static registry. The key is written only when that cache "
+                "is warm AND another settings source (user, project or managed) "
+                "defines availableModels, since a specific id disables the family "
+                "alias wildcard; otherwise it is omitted. Not "
                 "cosmetic: the adapter merges availableModels across every settings "
                 "source, so a user ~/.claude carrying a short list collapses a "
                 "versioned [1m] id back to the 200K window",
@@ -110,8 +129,10 @@ class ClaudeCodeMirror(AgentConfigMirror):
             Concern.PERMISSION_MODE: Ruling(
                 _D.DELIVERED,
                 "settings.local.json permissions.defaultMode when the session asked "
-                "for one; omitted otherwise so the adapter keeps its own default "
-                "rather than Crew asserting one",
+                "for one; omitted otherwise, and with KIROCREW_CC_PIN_INHERITED_MODE "
+                "on, a session carrying Crew's tools then has its starting mode read "
+                "back and pinned off auto or bypassPermissions "
+                "(_pin_claude_starting_mode)",
             ),
             Concern.PROMPT: Ruling(
                 _D.WITHHELD,
@@ -121,18 +142,34 @@ class ClaudeCodeMirror(AgentConfigMirror):
             ),
             Concern.RESOURCES: Ruling(
                 _D.WITHHELD,
-                "same as PROMPT — steering files are injected as context text, not "
-                "projected into a backend's config",
+                RESOURCES_NO_READER,
             ),
             Concern.HOOKS: Ruling(
                 _D.NO_CHANNEL,
-                "the spec's `hooks` block is executed by the harness, and Claude "
-                "Code runs hooks natively — but nothing writes them today, so a "
-                "user's per-agent hooks reach kiro-cli and no other backend. Crew's "
-                "OWN hooks (hooks.py, fired on ACP tool events) are unaffected and "
-                "work on every backend; this gap is only the spec block",
+                "the harness is handed no spec, so Crew's turn loop fires the "
+                "spec's postToolUse, userPromptSubmit, agentSpawn and stop hooks "
+                "(agent_sdk/spec_hooks.py, ACP_BACKENDS_CREW_FIRES_SPEC_OBSERVER_HOOKS); "
+                "a Bash call is named execute_bash for their matchers. preToolUse is "
+                "the gap: Claude Code approves some calls without a permission "
+                "request, so a Crew-fired gating hook would be skipped on those, and "
+                "a new session whose spec has one gets a notice. Crew's OWN hooks "
+                "(hooks.py, fired on ACP tool events) are unaffected",
                 channel="settings.local.json `hooks`, the file Crew already creates "
                 "for this backend under create-or-decline",
+            ),
+            Concern.TOOLS_SETTINGS: Ruling(
+                _D.NO_CHANNEL,
+                "kiro-cli's per-tool settings have no field on claude-agent-acp's session/new. "
+                "Two are applied on this channel anyway: the shell denyByDefault and write "
+                "fallbackAction deny allowlists are stamped on this session's own permission "
+                "requests (acp/spec_tools_allowlists.py), with permissions.ask rules so those "
+                "calls reach the gate. The rest (deniedPaths, web_fetch.blocked and the other "
+                "entries) is applied nowhere. Its subagent.availableAgents is also applied: "
+                "Crew's spawn gate reads it from the parent's spec on every backend "
+                "(subagent_parts/agent_policy.py). A new chat session whose spec sets anything "
+                "else gets one notice naming what of it goes unapplied "
+                "(dashboard/chat_turn/turn_spec_hooks.py)",
+                channel=TOOLS_SETTINGS_GATE_CHANNEL,
             ),
         }
 
@@ -236,28 +273,34 @@ class ClaudeCodeMirror(AgentConfigMirror):
 
         ``denied_tools`` stays empty: the deny channel is the settings file, not
         a client-side refusal. ``kwargs`` may carry ``session_key`` /
-        ``channel_id``, which this backend ignores -- a claude MCP child inherits
-        the adapter's process env, so identity needs no element-level carry.
+        ``channel_id``; only the key is read, and only to find a crewmate's worker
+        spec -- a claude MCP child inherits the adapter's process env, so identity
+        needs no element-level carry. ``session_control_mounted``, when the client
+        hands it, is what this start mounts, which a worker's conducting kit follows.
 
         Same blocking allowance and the same wiring obligation as
         :meth:`session_params` (H13).
         """
-        del kwargs
+        mounted = kwargs.get("session_control_mounted")
         projection = session_mcp_projection(
             agent,
             stub_server_names=stub_server_names,
             work_dir=work_dir,  # type: ignore[arg-type]
+            # A crewmate's worker reads its own spec by its session's record, and its
+            # MCP tool limits ride the seed's deny rules
+            # (``session_mcp_crewmate.crewmate_worker_deny_rules``).
+            session_key=str(kwargs.get("session_key") or ""),
+            worker_mcp_tool_limits_honoured=self.backend
+            in ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
+            worker_native_tool_limits_honoured=self.backend
+            in ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS,
+            default_crew_servers=self.backend in ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
+            session_control_mounted=mounted if isinstance(mounted, bool) else None,
+            bot_app_tools_carried=self.backend in ACP_BACKENDS_MATE_WORKER_KIT,
         )
-        if not permission_surface_owned:
-            logger.warning(
-                "session MCP: withholding the whole mcpServers array, pooled broker stubs "
-                "included -- Crew does not govern this session's .claude/settings.local.json, "
-                "and a tool approved in a file Crew does not govern would never reach Crew's "
-                "permission check. This session runs without Crew's MCP tools. The ACP "
-                "client's log lines for that file name the cause and its fix; removing the "
-                "file does not help while another Crew session holds it.",
-            )
-            return SessionProjection(params={"mcpServers": []}, zero_tools=projection.zero_tools)
+        builtin_tools = _session_builtin_tools(
+            agent, projection.agent_spec, str(kwargs.get("session_key") or "")
+        )
         out: list[dict[str, Any]] = list(projection.servers)
         for stub in stub_elements:
             if not isinstance(stub, Mapping):
@@ -275,6 +318,27 @@ class ClaudeCodeMirror(AgentConfigMirror):
                 )
                 continue
             out.append(dict(stub))
+        if not permission_surface_owned:
+            logger.warning(
+                "session MCP: withholding the whole mcpServers array, pooled broker stubs "
+                "included -- Crew does not govern this session's .claude/settings.local.json, "
+                "and a tool approved in a file Crew does not govern would never reach Crew's "
+                "permission check. This session runs without Crew's MCP tools. The ACP "
+                "client's log lines for that file name the cause and its fix; removing the "
+                "file does not help while another Crew session holds it.",
+            )
+            # Each server the array would have carried is named for the session's
+            # report; one the build already left out keeps its own reason.
+            held = dict(projection.withheld)
+            for element in out:
+                if isinstance(element.get("name"), str):
+                    held.setdefault(element["name"], WITHHELD_SETTINGS_UNGOVERNED)
+            return SessionProjection(
+                params={"mcpServers": []},
+                zero_tools=projection.zero_tools,
+                builtin_tools=builtin_tools,
+                withheld_servers=tuple(held.items()),
+            )
         return SessionProjection(
             params={"mcpServers": out},
             # Nothing is withheld here for a per-tool narrowing -- this backend
@@ -285,4 +349,35 @@ class ClaudeCodeMirror(AgentConfigMirror):
             derived_spec_snapshot=projection.derived_spec_snapshot,
             zero_tools=projection.zero_tools,
             agent_spec=projection.agent_spec,
+            builtin_tools=builtin_tools,
+            withheld_servers=projection.withheld,
         )
+
+
+def _session_builtin_tools(
+    agent: str | None, spec: object, session_key: str
+) -> tuple[str, ...] | None:
+    """The claude built-ins *agent*'s session keeps (``SessionProjection.builtin_tools``).
+
+    A Bot's worker keeps the built-ins of the native tools its file does not
+    exclude. A named agent whose spec Crew does not write keeps the built-ins of
+    the tools its spec ``tools`` lists (``claude_agent_builtin_tools``). Either
+    rides the session's ``tools`` option, which no settings file can widen, so it
+    holds on a withheld array too. ``None`` for every other session, which keeps
+    claude's whole preset (``tools: []`` has its own zero-tool path).
+    """
+    from kiro_crew.agent_sdk.spec_builtin_tools import _crew_written_agents
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+    from kiro_crew.members import is_crewmate_worker_session
+
+    if not agent or not isinstance(spec, dict):
+        return None
+    if agent == MATE_WORKER_AGENT:
+        # Keyed on the agent, as the read that let those excludes through is.
+        excluded = spec.get("excludedTools")
+        if not isinstance(excluded, list):
+            return None
+        return claude_worker_builtin_tools(ref for ref in excluded if isinstance(ref, str))
+    if agent in _crew_written_agents() or is_crewmate_worker_session(session_key):
+        return None
+    return claude_agent_builtin_tools(spec.get("tools"))

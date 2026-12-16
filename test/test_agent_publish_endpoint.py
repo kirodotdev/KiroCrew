@@ -14,10 +14,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp import web
+from config_pending_helpers import HAND_EDIT, make_config_json_pending
+from sidecar_fault_helpers import fail_one_sidecar_read
 
 from kiro_crew import agent_state
-from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, PendingEditBlocksSave
 from kiro_crew.dashboard.handlers.agents import api_agent_publish
+from kiro_crew.dashboard.side_readonly_spec import _home_relative
 
 
 @pytest.fixture(autouse=True)
@@ -183,6 +186,26 @@ async def test_publish_copies_model_tracking(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_publish_a_failed_model_read_fails_and_unwinds(tmp_path, monkeypatch):
+    """One unreadable sidecar read of the copy's flag is not "unset". A template
+    with no flag stops tracking the shipped default, so publish answers
+    bookkeeping_failed and leaves no shared template behind."""
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    _seed_private_copy(agents_dir, "c", "c", "kirocrew")
+    agent_state.set_model_managed("c", True)
+    fail_one_sidecar_read(monkeypatch, "get_model_managed", "c")
+
+    with patch("kiro_crew.agent.KIRO_AGENTS_DIR", agents_dir):
+        resp = await api_agent_publish(_publish_request("c", {"crew": "c", "name": "published"}))
+
+    assert resp.status == 500
+    assert json.loads(resp.text)["code"] == "bookkeeping_failed"
+    assert not (agents_dir / "published.json").exists()
+    assert KiroCrewConfig.load().agents["c"].kiro_agent == "c"
+
+
+@pytest.mark.asyncio
 async def test_publish_refuses_name_collision(tmp_path):
     agents_dir = tmp_path / "agents"
     agents_dir.mkdir()
@@ -250,16 +273,32 @@ async def test_publish_rejects_invalid_names(tmp_path, name):
 
 
 @pytest.mark.asyncio
-async def test_publish_rejects_reserved_name(tmp_path):
+@pytest.mark.parametrize(
+    ("crew", "name", "code"),
+    [
+        pytest.param(
+            "c", "kirocrew", "template_name_reserved", id="test_publish_rejects_reserved_name"
+        ),
+        # CON/NUL/COM1... are filesystem-reserved on Windows: creating CON.json
+        # raises there, so the name is refused up front.
+        pytest.param(
+            "design-crew",
+            "CON",
+            "invalid_template_name",
+            id="test_publish_rejects_reserved_windows_name",
+        ),
+    ],
+)
+async def test_publish_rejects_a_reserved_template_name(tmp_path, crew, name, code):
     agents_dir = tmp_path / "agents"
     agents_dir.mkdir()
-    _seed_private_copy(agents_dir, "c", "c", "kirocrew")
+    _seed_private_copy(agents_dir, crew, crew, "kirocrew")
 
     with patch("kiro_crew.agent.KIRO_AGENTS_DIR", agents_dir):
-        resp = await api_agent_publish(_publish_request("c", {"crew": "c", "name": "kirocrew"}))
+        resp = await api_agent_publish(_publish_request(crew, {"crew": crew, "name": name}))
 
     assert resp.status == 400
-    assert json.loads(resp.text)["code"] == "template_name_reserved"
+    assert json.loads(resp.text)["code"] == code
 
 
 @pytest.mark.asyncio
@@ -474,72 +513,70 @@ async def test_publish_sanitizes_governance_before_write(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_publish_generic_rebind_failure_compensates(tmp_path):
-    """A rebind failure that is NOT a stale binding (e.g. the config write
-    itself fails) must undo the published file and lineage, then 500 with a
-    code — a leaked orphan would block every retry with name_taken."""
+@pytest.mark.parametrize(
+    ("failing", "code"),
+    [
+        # A rebind failure that is NOT a stale binding (e.g. the config write
+        # itself fails): a leaked orphan would block every retry with name_taken.
+        pytest.param(
+            "kiro_crew.dashboard.handlers.agents._rebind_crew_locked",
+            "rebind_failed",
+            id="test_publish_generic_rebind_failure_compensates",
+        ),
+        # A sidecar failure AFTER the spec is created: an unbound published spec
+        # would surface as a shared template.
+        pytest.param(
+            "kiro_crew.dashboard.handlers.agents.agent_state.get_model_managed",
+            "bookkeeping_failed",
+            id="test_publish_bookkeeping_failure_compensates",
+        ),
+    ],
+)
+async def test_publish_failure_after_the_create_compensates(tmp_path, failing, code):
+    """A failure after the published file is created undoes the file and its
+    lineage, then answers 500 with a code."""
     agents_dir = tmp_path / "agents"
     agents_dir.mkdir()
     _seed_private_copy(agents_dir, "design-crew", "design-crew", "kirocrew")
 
     with (
         patch("kiro_crew.agent.KIRO_AGENTS_DIR", agents_dir),
-        patch(
-            "kiro_crew.dashboard.handlers.agents._rebind_crew_locked",
-            side_effect=RuntimeError("disk full"),
-        ),
+        patch(failing, side_effect=RuntimeError("write failed")),
     ):
         resp = await api_agent_publish(
             _publish_request("design-crew", {"crew": "design-crew", "name": "published"})
         )
 
     assert resp.status == 500
-    assert json.loads(resp.text)["code"] == "rebind_failed"
+    assert json.loads(resp.text)["code"] == code
     # Compensated: no orphan file, no lineage for the never-bound name.
     assert not (agents_dir / "published.json").exists()
     assert agent_state.get_fork_info("published") is None
 
 
 @pytest.mark.asyncio
-async def test_publish_bookkeeping_failure_compensates(tmp_path):
-    """A sidecar failure AFTER the spec is created must undo the file too —
-    an unbound published spec would surface as a shared template."""
+async def test_publish_of_a_pending_config_json_compensates_and_hands_the_refusal_on(
+    tmp_path, monkeypatch
+):
+    """config.json has a change pending owner review: the rebind is refused, the
+    created file and its lineage are undone, and the refusal reaches the dashboard
+    chain, which answers 409, not the publish's own 500."""
     agents_dir = tmp_path / "agents"
     agents_dir.mkdir()
     _seed_private_copy(agents_dir, "design-crew", "design-crew", "kirocrew")
+    path = make_config_json_pending(monkeypatch)
 
     with (
         patch("kiro_crew.agent.KIRO_AGENTS_DIR", agents_dir),
-        patch(
-            "kiro_crew.dashboard.handlers.agents.agent_state.get_model_managed",
-            side_effect=RuntimeError("sidecar unavailable"),
-        ),
+        pytest.raises(PendingEditBlocksSave),
     ):
-        resp = await api_agent_publish(
+        await api_agent_publish(
             _publish_request("design-crew", {"crew": "design-crew", "name": "published"})
         )
 
-    assert resp.status == 500
-    assert json.loads(resp.text)["code"] == "bookkeeping_failed"
+    assert path.read_bytes() == HAND_EDIT
     assert not (agents_dir / "published.json").exists()
     assert agent_state.get_fork_info("published") is None
-
-
-@pytest.mark.asyncio
-async def test_publish_rejects_reserved_windows_name(tmp_path):
-    """CON/NUL/COM1… are filesystem-reserved on Windows: creating CON.json
-    raises there, so the name is refused up front."""
-    agents_dir = tmp_path / "agents"
-    agents_dir.mkdir()
-    _seed_private_copy(agents_dir, "design-crew", "design-crew", "kirocrew")
-
-    with patch("kiro_crew.agent.KIRO_AGENTS_DIR", agents_dir):
-        resp = await api_agent_publish(
-            _publish_request("design-crew", {"crew": "design-crew", "name": "CON"})
-        )
-
-    assert resp.status == 400
-    assert json.loads(resp.text)["code"] == "invalid_template_name"
 
 
 @pytest.mark.asyncio
@@ -564,7 +601,7 @@ async def test_publish_copies_in_lock_reread_not_stale_snapshot(tmp_path):
             if "refreshedHook" not in result:
                 updated = dict(result)
                 updated["refreshedHook"] = True
-                src.write_text(json.dumps(updated))
+                src.write_text(json.dumps(updated), encoding="utf-8")
         return result
 
     with (
@@ -845,3 +882,25 @@ async def test_publish_rollback_retained_destination_is_never_shared(tmp_path):
     }
     # The crew's binding never moved.
     assert KiroCrewConfig.load().agents["design-crew"].kiro_agent == "design-crew"
+
+
+@pytest.mark.asyncio
+async def test_publish_ambiguous_refusal_names_the_claimant_files(tmp_path):
+    """Two files claiming the copy's name: the 409 names both by the folder
+    they were found in and their file name, and keeps its code."""
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    _seed_private_copy(agents_dir, "c", "c", "kirocrew")
+    _write_template(agents_dir, "SomePkg-c", name="c")
+
+    with patch("kiro_crew.agent.KIRO_AGENTS_DIR", agents_dir):
+        resp = await api_agent_publish(_publish_request("c", {"crew": "c", "name": "published"}))
+
+    assert resp.status == 409, resp.text
+    d = _home_relative(agents_dir)
+    assert json.loads(resp.text) == {
+        "error": "'c' matches more than one template file "
+        f"({d}/SomePkg-c.json, {d}/c.json); rename one first.",
+        "code": "ambiguous_template_name",
+    }
+    assert not (agents_dir / "published.json").exists()

@@ -1,7 +1,14 @@
-"""Project management API handlers — thin alias over task runner runs."""
+"""Project management API handlers — thin alias over task runner runs.
+
+Every route asks :func:`require_owner_for_dashboard_caller` first: the runs are the
+owner's, so a dashboard session that is neither the owner nor an admitted teammate is
+refused, while app and internal callers stay under the controls that already govern them.
+"""
 
 from aiohttp import web
 
+from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+from kiro_crew.dashboard.handlers.taskrunner import parse_run_name
 from kiro_crew.security import (
     redact_and_truncate,
     redact_credentials,
@@ -49,6 +56,9 @@ def _run_to_project(run) -> dict:
 
 
 async def api_projects_list(request):
+    denied = await require_owner_for_dashboard_caller(request, "projects.list")
+    if denied is not None:
+        return denied
     tr = _runner(request)
     if not tr:
         return web.json_response([])
@@ -61,6 +71,9 @@ async def api_projects_list(request):
 
 
 async def api_project_get(request):
+    denied = await require_owner_for_dashboard_caller(request, "projects.get")
+    if denied is not None:
+        return denied
     tr = _runner(request)
     pid = request.match_info["id"]
     run = tr._runs.get(pid) if tr else None
@@ -70,23 +83,43 @@ async def api_project_get(request):
 
 
 async def api_project_create(request):
+    denied = await require_owner_for_dashboard_caller(request, "projects.create")
+    if denied is not None:
+        return denied
     return web.json_response({"error": "Use 'task run <spec>' to create projects"}, status=400)
 
 
 async def api_project_update(request):
+    denied = await require_owner_for_dashboard_caller(request, "projects.update")
+    if denied is not None:
+        return denied
     tr = _runner(request)
     pid = request.match_info["id"]
-    data = await request.json()
+    try:
+        data = await request.json()
+    except (LookupError, RecursionError, ValueError):
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+    if not isinstance(data, dict):
+        return web.json_response(
+            {"error": "body must be a JSON object", "code": "body_not_object"}, status=400
+        )
     run = tr._runs.get(pid) if tr else None
     if not run or _is_hidden(run):
         raise web.HTTPNotFound(text=f"Project {pid} not found")
     if "name" in data:
-        run.name = data["name"]
-        await tr._apersist_runs()
+        name, name_err = parse_run_name(data["name"])
+        if name is None:
+            return web.json_response({"error": name_err, "code": "invalid_name"}, status=400)
+        if name:  # a blank name is no change, like a body with no name
+            run.name = name
+            await tr._apersist_runs()
     return web.json_response(_run_to_project(run))
 
 
 async def api_project_delete(request):
+    denied = await require_owner_for_dashboard_caller(request, "projects.delete")
+    if denied is not None:
+        return denied
     tr = _runner(request)
     pid = request.match_info["id"]
     try:
@@ -94,20 +127,4 @@ async def api_project_delete(request):
             raise web.HTTPNotFound(text=f"Project {pid} not found")
     except WorkflowInitializing as exc:
         return web.json_response({"error": str(exc), "code": exc.code}, status=503)
-    return web.json_response({"ok": True})
-
-
-async def api_activities_list(request):
-    return web.json_response([])
-
-
-async def api_comment_add(request):
-    return web.json_response({"ok": True}, status=201)
-
-
-async def api_comments_list(request):
-    return web.json_response([])
-
-
-async def api_comment_delete(request):
     return web.json_response({"ok": True})

@@ -1,0 +1,333 @@
+/** The sender of a user message in a shared session, from the server's
+ *  `meta.author` stamp. The viewer's own messages carry no label and keep the
+ *  filled bubble; a message anyone else wrote, the session creator included, is
+ *  outlined (`OtherSenderBubble`), drawn on the start side with the agent's
+ *  replies (UserMessage), and named once per run of that person's messages, so
+ *  a filled message on the end side is always the reader's own. Nobody stands
+ *  in for the reader (`bylineSelfId`): only the server names them, by the viewer
+ *  read or the mode read, under every id it knows them by (`useReader`), and
+ *  until one does every stamped message is named, the reader's own included.
+ *  Bylines follow the
+ *  same mode gate as the session list: a
+ *  personal Crew, one that cannot attribute, or one whose mode is not known yet
+ *  shows none. A bubble is stricter: while the mode is not known a stamped
+ *  message is drawn apart, unnamed, once the viewer is known not to be its
+ *  sender, and with the viewer not known either it is drawn as nobody's
+ *  (`otherSender`'s `held`). A message an app sent is the one exception: it
+ *  always names the app, by its display name (`AppSenderByline`). */
+import { useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import { ReactReduxContext } from 'react-redux'
+import { useQuery } from '@tanstack/react-query'
+import { api } from '../../../api/client'
+import { appDisplayName } from '../../../components/appstore/appManifest'
+import { appSender, bylineFor, bylineSelfId, messageAuthor, principalName } from '../../../api/sharedCrewUi'
+import { useSharedCrewMode, useSharedCrewViewer, useTeamAttributionState } from '../../../hooks/sharedCrew/useSharedCrew'
+import type { PublicPrincipal } from '../../../api/sharedCrew'
+import { parseSessionSeed, seedSender, type SeedRow, type SeedSender } from '../../../lib/crewSeed'
+import { readRelay } from '../sessionRelay'
+import { i18nT } from '../../../i18n/t'
+
+const noSubscribe = () => () => {}
+
+function SenderLine({ name }: { name: string }) {
+  return (
+    <div className="text-[12px] leading-5 text-muted mb-0.5 px-1 truncate max-w-full" data-testid="message-byline">
+      {name}
+    </div>
+  )
+}
+
+/** Who a stamped message is drawn as, for the bubble, the byline and the
+ *  spoken heading alike. */
+interface SenderDrawing {
+  /** The person the message belongs to when the reader is not known to be
+   *  that person; `null` when it is the reader's own or the Crew is known not
+   *  to attribute. The heading speaks this name; `null` is "You". */
+  sender: PublicPrincipal | null
+  /** The Crew is known to attribute, so the sender's name shows. */
+  named: boolean
+  /** Neither the Crew's attribution nor the reader is known: the reads are
+   *  pending, or failed with no answer. The message is then drawn as nobody's. */
+  held: boolean
+}
+
+/** The one sender rule. Only a Crew known not to attribute skips the viewer
+ *  rule (`bylineFor`); while that is not known yet (`useTeamAttributionState`
+ *  is `null`) a known viewer still decides `sender`, so a teammate's message is
+ *  drawn apart rather than as the reader's own, and no name shows until the
+ *  Crew is known to attribute.
+ *  With the viewer not known either, the message is `held`: it is not the
+ *  reader's own (no fill, and the heading speaks the stamp's name, never
+ *  "You"), and it is not a teammate's (it keeps the side every user row starts
+ *  on, with no name). Both wrong drawings are thereby avoided: a teammate's
+ *  message is never claimed as the reader's, and a personal Crew operator's
+ *  own sends, which are stamped too, are not moved across or named while (or
+ *  because) both reads have no answer. Either read answering ends it. */
+function otherSender(author: PublicPrincipal, team: boolean | null, reader: Reader): SenderDrawing {
+  const selfId = bylineSelfId(reader.viewer)
+  const own = selfId !== '' && !!reader.ids?.includes(author.id)
+  return {
+    sender: team === false || own ? null : bylineFor(author, selfId),
+    named: team === true,
+    held: team === null && selfId === '',
+  }
+}
+
+interface Reader {
+  viewer: PublicPrincipal | null | undefined
+  /** Every id the mode read names that same reader by (`viewer_ids`): the
+   *  owner writes under each local and tailnet id (a connected crew stamps the
+   *  crew window's sends with a local one), so a message stamped with any of
+   *  them is theirs, as the session list's You reads it. */
+  ids: readonly string[] | undefined
+}
+
+/** The reader as the server named them: the viewer read (`/api/auth/me`), else
+ *  the Crew's mode read, which carries the same server-derived viewer
+ *  (`CreatorFilter` reads it too). The mode is read from the cache
+ *  `useTeamAttributionState` fills, never fetched here, so a Crew known to
+ *  attribute always knows its reader and the reader's own message never moves
+ *  across. */
+/** Whether a user row is known to be the reader's own send, by the byline's
+ *  sender rule. An unstamped row is a personal Crew's own; a held one is not known. */
+export function useOwnMessage(meta: Record<string, unknown> | undefined): boolean {
+  const team = useTeamAttributionState()
+  const reader = useReader()
+  const author = messageAuthor(meta)
+  if (!author) return true
+  const drawn = otherSender(author, team, reader)
+  return drawn.sender === null && !drawn.held
+}
+
+function useReader(enabled = true): Reader {
+  const mode = useSharedCrewMode(false).data
+  const viewer = useSharedCrewViewer(enabled).data ?? mode?.viewer
+  return { viewer, ids: mode?.viewer?.id === viewer?.id ? mode?.viewer_ids : undefined }
+}
+
+function useOtherSender(author: PublicPrincipal): SenderDrawing {
+  const team = useTeamAttributionState()
+  return otherSender(author, team, useReader())
+}
+
+function AuthoredBy({ author }: { author: PublicPrincipal }) {
+  const { sender, named } = useOtherSender(author)
+  if (!sender || !named) return null
+  return <SenderLine name={principalName(sender) || i18nT('sharedCrew.unattributed')} />
+}
+
+/** The installed app's display name for *id*, or *id* until the app list arrives.
+ *  Reads the shared `['apps']` query, and only for a row an app sent. A failed
+ *  read leaves the id; the composer dock reports that failure once per chat
+ *  (`useSessionControls` reads the same query), so a row repeats nothing. */
+function useAppName(id: string): string {
+  const { data: apps } = useQuery({
+    queryKey: ['apps'],
+    queryFn: () => api.listApps(),
+    enabled: !!id,
+    staleTime: 60_000,
+  })
+  return appNameIn(apps, id)
+}
+
+function appNameIn(apps: Awaited<ReturnType<typeof api.listApps>> | undefined, id: string): string {
+  const app = id ? (apps ?? []).find(a => a.name === id) : undefined
+  return (app && appDisplayName(app)) || id
+}
+
+function AppSenderLine({ id }: { id: string }) {
+  const name = useAppName(id)
+  return (
+    <div className="text-[12px] leading-5 text-muted mb-0.5 pr-1 truncate max-w-full" data-testid="message-app-sender">
+      {name ? i18nT('components.mcpApp.from_app', { app: name }) : i18nT('sharedCrew.sent_by_an_app')}
+    </div>
+  )
+}
+
+/** An app's send is labelled in every Crew mode and on every branch of the user
+ *  row, a steered answer included: an app holding a session grant writes into the
+ *  owner's own chats, so without the label its message reads as the owner's own
+ *  typing. Draws nothing for a row no app sent. */
+export function AppSenderByline({ meta }: { meta?: Record<string, unknown> }) {
+  const app = appSender(meta)
+  return app ? <AppSenderLine id={app.name} /> : null
+}
+
+/** The name a user row's sender goes by when it is not the viewer: the app that
+ *  sent it, or the person `otherSender` gives. *fallback* (the viewer's own
+ *  "You") otherwise. The heading's rule, as plain text: "You" only on a row
+ *  known to be the viewer's own or in a Crew known not to attribute. */
+export function MessageSenderName({ meta, fallback }: { meta?: Record<string, unknown>; slotKey?: string; fallback: string }) {
+  const app = appSender(meta)
+  if (app) return <AppName id={app.name} fallback={fallback} />
+  const author = messageAuthor(meta)
+  if (!author) return <>{fallback}</>
+  return <AuthorName author={author} fallback={fallback} />
+}
+
+function AppName({ id, fallback }: { id: string; fallback: string }) {
+  const name = useAppName(id)
+  return <>{name || i18nT('sharedCrew.sent_by_an_app') || fallback}</>
+}
+
+function AuthorName({ author, fallback }: { author: PublicPrincipal; fallback: string }) {
+  const { sender } = useOtherSender(author)
+  return <>{sender ? principalName(sender) || i18nT('sharedCrew.unattributed') : fallback}</>
+}
+
+/** `continuesRun`: the message above is the same person's
+ *  (`continuesAuthorRun`), so the name is said once per run of messages. An
+ *  app's label is not part of a run: it shows on every row an app sent. */
+export function MessageByline({ meta, continuesRun = false }: { meta?: Record<string, unknown>; slotKey?: string; continuesRun?: boolean }) {
+  if (appSender(meta)) return <AppSenderByline meta={meta} />
+  const author = messageAuthor(meta)
+  if (!author || continuesRun) return null
+  return <AuthoredBy author={author} />
+}
+
+/** The positioned zero-height box keeps the `sr-only` heading's containing block inside the scroller, so a screen reader's
+ *  landing scroll moves the transcript; `visible` keeps it in the accessibility tree while the pinned banner hides its row. */
+export function SpeakerHeadingText({ text }: { text: string }) {
+  return <div className="relative self-stretch"><h2 className="sr-only in-[[data-pinned-standin]]:visible">{text}</h2></div>
+}
+
+function AuthorSpeakerHeading({ author }: { author: PublicPrincipal }) {
+  const { sender } = useOtherSender(author)
+  const text = sender
+    ? principalName(sender) || i18nT('sharedCrew.unattributed')
+    : i18nT('pages.chat.userMessage.speaker_heading')
+  return <SpeakerHeadingText text={text} />
+}
+
+function AppSpeakerHeading({ id }: { id: string }) {
+  const name = useAppName(id)
+  return <SpeakerHeadingText text={name || i18nT('sharedCrew.sent_by_an_app')} />
+}
+
+/** The offscreen heading that opens a user-role message, naming who is
+ *  speaking. It follows the byline's rule, so a screen reader hears the same
+ *  speaker the visible byline names: the app for a row an app sent, the
+ *  teammate for a message someone else wrote, and "You" for the viewer's own.
+ *  A held message (`otherSender`) is spoken by its stamp's name, which is true
+ *  whoever the reader turns out to be. */
+export function SpeakerHeading({ meta, relayedFrom }: {
+  meta?: Record<string, unknown>
+  slotKey?: string
+  /** The sender `UserMessage` shows above a message another session delivered
+   *  (its "From …" line); that row names that sender, never "You". */
+  relayedFrom?: string
+}) {
+  const app = appSender(meta)
+  if (app) return <AppSpeakerHeading id={app.name} />
+  if (relayedFrom) return <SpeakerHeadingText text={relayedFrom} />
+  const author = messageAuthor(meta)
+  if (!author) return <SpeakerHeadingText text={i18nT('pages.chat.userMessage.speaker_heading')} />
+  return <AuthorSpeakerHeading author={author} />
+}
+
+/** The speaker and ownership `SpeakerHeading` resolves for a user-role row,
+ *  for both the live-region wording and own-send detection. The same rules and
+ *  reads as the heading keep the offscreen copy aligned with what H navigation
+ *  lands on: an app, a relayed session, a teammate, or "You" for the viewer's
+ *  own row. */
+export function useUserRowSpeaker(
+  meta: Record<string, unknown> | undefined,
+  slotKey?: string,
+  content?: string,
+  sessions?: ReadonlyMap<string, string>,
+): { speaker: string; own: boolean } {
+  const rows = useMemo(() => [{ meta, content }], [meta, content])
+  return useUserRowSpeakers(rows, slotKey, sessions)[0]
+}
+
+/** A row as `useUserRowSpeakers` reads it. */
+export interface SpeakerRow { meta?: Record<string, unknown> | null; content?: string }
+
+/** `useUserRowSpeaker` for every row of a list, with each read made once, so a
+ *  host can resolve a list whose length varies (the app embed's polled page). */
+export function useUserRowSpeakers(
+  rows: readonly SpeakerRow[],
+  slotKey?: string,
+  sessions?: ReadonlyMap<string, string>,
+): Array<{ speaker: string; own: boolean }> {
+  const { data: apps } = useQuery({
+    queryKey: ['apps'],
+    queryFn: () => api.listApps(),
+    enabled: rows.some(r => appSender(r.meta ?? undefined)),
+    staleTime: 60_000,
+  })
+  const team = useTeamAttributionState()
+  const reader = useReader(rows.some(r => messageAuthor(r.meta ?? undefined)))
+  // A message another session delivered uses the same relayedFrom value as
+  // SpeakerHeading: the linked session title when the host can open it, then
+  // the sender role from the seed or relay record.
+  const seeds = useMemo(() => rows.map(({ meta, content }) => {
+    const relay = readRelay(meta ?? undefined)
+    const seed = content === undefined ? null : parseSessionSeed(content, meta ?? undefined)
+    return { relay, seed, key: relay?.senderKey ?? seed?.sender ?? '' }
+  }), [rows])
+  // The roles as one string, as `useSeedSender` reads one, so a store update
+  // re-renders the host only when a role this list names changes.
+  const redux = useContext(ReactReduxContext)
+  const roles = useSyncExternalStore(redux ? redux.store.subscribe : noSubscribe, () => {
+    if (!seeds.some(s => s.key)) return ''
+    const slots = ((redux?.store.getState() as { dashboard?: { slots?: SeedRow[] } } | undefined)?.dashboard?.slots) ?? []
+    return seeds.map(s => (s.key ? seedSender(slots, s.key, slotKey) : '')).join('\n')
+  })
+  return useMemo(() => {
+    const roleOf = roles.split('\n') as Array<SeedSender | ''>
+    return rows.map(({ meta: m }, i) => {
+      const meta = m ?? undefined
+      const app = appSender(meta)
+      if (app) return { speaker: appNameIn(apps, app.name) || i18nT('sharedCrew.sent_by_an_app'), own: false }
+      const { relay, seed, key } = seeds[i]
+      const seedFrom = key ? seedLabel(roleOf[i] ?? '') : ''
+      const relayedFrom = (relay && sessions ? sessions.get(relay.senderKey) : undefined) || seedFrom
+      if ((relay || seed) && relayedFrom) return { speaker: relayedFrom, own: false }
+      const author = messageAuthor(meta)
+      const sender = author ? otherSender(author, team, reader).sender : null
+      if (sender) return { speaker: principalName(sender) || i18nT('sharedCrew.unattributed'), own: false }
+      return { speaker: i18nT('pages.chat.userMessage.speaker_heading'), own: true }
+    })
+  }, [rows, seeds, roles, apps, team, reader, sessions])
+}
+
+function seedLabel(role: SeedSender | ''): string {
+  if (role === 'conductor') return i18nT('pages.chat.userMessage.seed_from_conductor')
+  if (role === 'worker') return i18nT('pages.chat.userMessage.seed_from_worker')
+  return role ? i18nT('pages.chat.userMessage.seed_from_session') : ''
+}
+
+/**
+ * Who a delivered message is from, by role (`seedSenderKey`), SUBSCRIBED to the
+ * store when one is mounted, so a bubble drawn before the slots frame arrives is
+ * relabelled when it does. Without a store the label is generic.
+ */
+export function useSeedSender(sender: string | undefined, slotKey: string | undefined): string {
+  const redux = useContext(ReactReduxContext)
+  const subscribe = redux ? redux.store.subscribe : noSubscribe
+  const role = useSyncExternalStore<SeedSender | ''>(subscribe, () => {
+    if (!sender) return ''
+    const rows = ((redux?.store.getState() as { dashboard?: { slots?: SeedRow[] } } | undefined)?.dashboard?.slots) ?? []
+    return seedSender(rows, sender, slotKey)
+  })
+  return seedLabel(role)
+}
+
+type DrawBubble = (other: boolean, held: boolean) => ReactNode
+
+function OtherSenderTone({ author, children }: { author: PublicPrincipal; children: DrawBubble }) {
+  const { sender, held } = useOtherSender(author)
+  return <>{children(sender !== null && !held, held)}</>
+}
+
+/** Hands `children` whether this message is someone else's (`other`), by the
+ *  byline's own rule, so the bubble that is named is the bubble drawn apart,
+ *  and whether it is `held`: not known to be anyone's yet, so outlined like
+ *  someone else's but left on its side, unnamed. Never both. A message with no
+ *  author stamp is neither and runs no Shared Crew query. */
+export function OtherSenderBubble({ meta, children }: { meta?: Record<string, unknown>; slotKey?: string; children: DrawBubble }) {
+  const author = messageAuthor(meta)
+  if (!author) return <>{children(false, false)}</>
+  return <OtherSenderTone author={author}>{children}</OtherSenderTone>
+}

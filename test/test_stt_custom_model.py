@@ -358,6 +358,16 @@ async def test_a_matching_file_is_loaded_from_its_real_path(placed, no_download)
 
 
 @pytest.mark.asyncio
+async def test_a_load_removes_what_a_cut_off_catalog_download_left(placed, no_download):
+    """Someone whose large-v3-turbo transfer was cut off may switch to their own file."""
+    left = placed.parent / f"{models.resolve('large-v3-turbo').filename}.abcdefgh.part"
+    left.write_bytes(b"partial weights")
+    os.utime(left, (1_000_000_000, 1_000_000_000))
+    assert await models.ModelStore().ensure(_custom()) == placed.resolve()
+    assert sorted(placed.parent.iterdir()) == [placed]
+
+
+@pytest.mark.asyncio
 async def test_a_file_that_does_not_match_its_digest_is_refused_and_kept(placed, no_download):
     """Refused, with the reason in status -- and NOT deleted, because it is the
     user's own file rather than one this store fetched."""
@@ -390,7 +400,6 @@ async def test_a_file_swapped_after_a_good_load_is_refused_on_the_next(placed, n
     assert await store.ensure(_custom()) is None
 
 
-@_POSIX_ONLY
 @pytest.mark.asyncio
 async def test_a_hard_linked_file_is_refused_and_both_names_kept(placed, tmp_path, no_download):
     """A second name is a writable handle onto the bytes the hash just passed, so the

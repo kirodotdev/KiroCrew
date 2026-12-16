@@ -38,7 +38,7 @@ Which lanes are owed is decided by ``pr_status.py --disposition-gate``'s
 ``unpublished`` array -- the one ``evaluate_reviewer_markers`` predicate that
 both PR Readiness and the local ``pr_status.py`` gate answer from, so this
 script cannot disagree with either about whether a head is reviewed. It is
-scoped to the three whole-design advisory lanes by construction: the required
+scoped to the three whole-design whole-design lanes by construction: the required
 lanes (Opus, GPT, Security Scope) fail CLOSED on a withheld verdict and are
 recovered by their own check-run finalize, never read as a stale ``success``.
 
@@ -86,7 +86,7 @@ _GATE = (
     / "pr_status.py"
 )
 
-# Each advisory lane's reviewer name (as evaluate_reviewer_markers reports it in
+# Each whole-design lane's reviewer name (as evaluate_reviewer_markers reports it in
 # ``unpublished``) mapped to the check-run name and the two workflow files that
 # can own its run -- the same-repo lane and the fork Stage-2 lane. This mirrors
 # the lane table in ai-review-human-override.yml; test_republish_withheld_verdict
@@ -132,7 +132,7 @@ _FORK_LANE_MARKER_PREFIX = "<!-- ai-review-fork-lane run="
 MAX_RERUN_ATTEMPTS = 3
 
 # Wall-clock bound, in seconds, on every child process. The sweep runs in a
-# shared concurrency group with a 15-minute job timeout, so one hung ``gh`` call
+# shared concurrency group with a 30-minute job timeout, so one hung ``gh`` call
 # would otherwise hold that group for every PR until the job is killed. A
 # timed-out call is treated like any other failed read: report, move on, retry
 # next tick. A paginated read or the disposition gate's comment walk fits well
@@ -167,7 +167,7 @@ def _gh_json(args: list[str]) -> object | None:
 
 
 def owed_lanes(repo: str, pr: str, head: str) -> list[str] | None:
-    """The advisory lane names that owe ``head`` a verdict and have none, from
+    """The whole-design lane names that owe ``head`` a verdict and have none, from
     the ONE predicate both gates answer from. ``None`` when the gate could not
     read the comments (fail-closed: re-run nothing rather than guess)."""
     try:
@@ -203,15 +203,48 @@ def owed_lanes(repo: str, pr: str, head: str) -> list[str] | None:
     return [name for name in unpublished if name in LANES]
 
 
-def _same_repo_run_id(
-    repo: str, workflow: str, head: str, head_repo: str, head_ref: str
-) -> tuple[str, int] | None:
-    """Newest same-repo ``pull_request`` run of ``workflow`` for ``head``, bound
-    to this PR by (head repository, head ref) -- not by ``.pull_requests``,
-    which is empty on fork runs. Mirrors the readiness lane-run binding.
+def _run_ids_from_check_runs(repo: str, head: str) -> list[int] | None:
+    """The distinct workflow-run ids the head's check-runs name. An Actions
+    job's check-run links its run as
+    ``.../<repo>/actions/runs/<run id>/job/<job id>`` in ``details_url``; a
+    check-run posted through the API links its own page and names no run.
+    ``None`` when the check-runs cannot be read. ``filter=all``: the default
+    (latest) keeps one check-run per name, so a sibling pull request's newer
+    job on a shared head would hide this one's."""
+    pages = _gh_json(
+        [
+            "api",
+            "--method",
+            "GET",
+            "--paginate",
+            "--slurp",
+            f"repos/{repo}/commits/{head}/check-runs?per_page=100&filter=all",
+        ]
+    )
+    if not isinstance(pages, list):
+        return None
+    marker = f"/{repo}/actions/runs/"
+    ids: set[int] = set()
+    for page in pages:
+        for row in page.get("check_runs") or []:
+            url = row.get("details_url") or ""
+            if marker not in url:
+                continue
+            rid = url.split(marker, 1)[1].split("/", 1)[0]
+            if rid.isdigit():
+                ids.add(int(rid))
+    return sorted(ids)
 
-    Returns ``(run_id, run_attempt)`` -- the attempt count is already in the
-    runs-list payload -- or ``None`` when no matching run is found."""
+
+def _head_runs(repo: str, head: str) -> list | None:
+    """Every ``pull_request`` workflow run for ``head``, or ``None`` when they
+    cannot be read.
+
+    The ``head_sha`` listing is a filtered search that can answer no runs for
+    a head whose runs exist, so an empty listing is not taken as "no runs":
+    the runs the head's own check-runs name are fetched one by one and kept
+    when they ran for this event on this exact head. A named run that cannot
+    be fetched makes the answer unknown (``None``), not empty."""
     data = _gh_json(
         [
             "api",
@@ -225,6 +258,33 @@ def _same_repo_run_id(
         return None
     runs = data.get("workflow_runs")
     if not isinstance(runs, list):
+        return None
+    if runs:
+        return runs
+    ids = _run_ids_from_check_runs(repo, head)
+    if ids is None:
+        return None
+    named = []
+    for rid in ids:
+        run = _gh_json(["api", f"repos/{repo}/actions/runs/{rid}"])
+        if not isinstance(run, dict):
+            return None
+        if run.get("event") == "pull_request" and run.get("head_sha") == head:
+            named.append(run)
+    return named
+
+
+def _same_repo_run_id(
+    repo: str, workflow: str, head: str, head_repo: str, head_ref: str
+) -> tuple[str, int] | None:
+    """Newest same-repo ``pull_request`` run of ``workflow`` for ``head``, bound
+    to this PR by (head repository, head ref) -- not by ``.pull_requests``,
+    which is empty on fork runs. Mirrors the readiness lane-run binding.
+
+    Returns ``(run_id, run_attempt)`` -- the attempt count is already in the
+    runs-list payload -- or ``None`` when no matching run is found."""
+    runs = _head_runs(repo, head)
+    if runs is None:
         return None
     best_id = None
     best_attempt = 1
@@ -245,28 +305,17 @@ def _same_repo_run_id(
     return (str(best_id), best_attempt) if best_id is not None else None
 
 
-def _fork_trigger(repo: str, head: str, head_repo: str, head_ref: str) -> str | None:
-    """``<run id>-<attempt>`` of the Fast Gate run a fork PR's lanes are bound
-    to: the newest ``fast-gate.yml`` ``pull_request`` run for ``head`` on THIS
-    pull request's head repository and branch. The same binding PR Readiness and
+def _fork_trigger_run(repo: str, head: str, head_repo: str, head_ref: str) -> dict | None:
+    """The Fast Gate run a fork PR's lanes are bound to: the newest
+    ``fast-gate.yml`` ``pull_request`` run for ``head`` on THIS pull request's
+    head repository and branch. The same binding PR Readiness and
     ``ai-review-human-override.yml``'s ``bind_fork_trigger`` use. ``None`` when
     the head repository or branch is gone (a deleted fork binds no run) or no
     such run is found."""
     if not head_repo or not head_ref:
         return None
-    data = _gh_json(
-        [
-            "api",
-            "--method",
-            "GET",
-            "--paginate",
-            f"repos/{repo}/actions/runs?event=pull_request&head_sha={head}&per_page=100",
-        ]
-    )
-    if not isinstance(data, dict):
-        return None
-    runs = data.get("workflow_runs")
-    if not isinstance(runs, list):
+    runs = _head_runs(repo, head)
+    if runs is None:
         return None
     best: dict | None = None
     for run in runs:
@@ -281,6 +330,12 @@ def _fork_trigger(repo: str, head: str, head_repo: str, head_ref: str) -> str | 
         rid = run.get("id")
         if isinstance(rid, int) and (best is None or rid > best["id"]):
             best = run
+    return best
+
+
+def _fork_trigger(repo: str, head: str, head_repo: str, head_ref: str) -> str | None:
+    """``<run id>-<attempt>`` of the run ``_fork_trigger_run`` finds."""
+    best = _fork_trigger_run(repo, head, head_repo, head_ref)
     if best is None:
         return None
     attempt = best.get("run_attempt")
@@ -399,7 +454,7 @@ def _resolve_pr_meta(repo: str, pr: str) -> tuple[bool, str, str] | None:
 
 
 def republish(repo: str, pr: str, head: str) -> int:
-    """Re-run every owing advisory lane for ``head``. Returns the number of lanes
+    """Re-run every owing whole-design lane for ``head``. Returns the number of lanes
     re-run; 0 when none was owed or none could be located/re-run."""
     lanes = owed_lanes(repo, pr, head)
     if lanes is None:
@@ -409,7 +464,7 @@ def republish(repo: str, pr: str, head: str) -> int:
         )
         return 0
     if not lanes:
-        print(f"PR #{pr}: no advisory lane owes {head} a verdict; nothing to re-run.")
+        print(f"PR #{pr}: no whole-design lane owes {head} a verdict; nothing to re-run.")
         return 0
     meta = _resolve_pr_meta(repo, pr)
     if meta is None:

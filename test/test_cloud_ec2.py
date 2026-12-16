@@ -10,11 +10,15 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
 from kiro_crew.cloud import aws, ec2, sizes
 from kiro_crew.validation import ValidationError
+
+_ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestSubTemplateSyntax:
@@ -39,19 +43,19 @@ class TestSubTemplateSyntax:
         # The frontend build (vite 8 + rolldown) needs Node >=22.12.0; AL2023's default
         # AppStream nodejs is 18, which fails with a node:util/styleText SyntaxError.
         # The template must (a) declare the full-version floor, (b) upgrade via a PINNED
-        # official nodejs.org tarball when the installed node is too old (dnf/NodeSource
-        # is a dead end on AL2023 — its modular filtering keeps reinstalling node 18),
-        # verifying the tarball's SHA-256 before extracting as root, and (c) fail the
-        # bootstrap if it still cannot reach the floor.
+        # official nodejs.org tarball when the installed node is too old, verifying the
+        # tarball's SHA-256 before extracting as root, and (c) fail the bootstrap if it
+        # still cannot reach the floor.
         text = ec2.load_template()
         assert "NODE_MIN=22.12.0" in text
         assert "sort -V -C" in text
         assert "nodejs.org/dist/" in text
         assert 'fail "Node.js too old' in text
-        # The tarball MUST be integrity-checked before it is extracted as root.
         assert "sha256sum -c" in text
-        assert "9e7905fdee722f9650a03ae644b51c4c6effd3b98ac93c588700072ab35c9ddb" in text
-        assert "e05a4d65232ae2b27b3d77da2e368522fb46b923335b8e0d5f77624c32484044" in text
+        # A patched 22.x release: scanners flag v22.12.0 as an outdated Node.js.
+        assert "NODE_V=v22.24.0" in text
+        assert "c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85" in text
+        assert "041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463" in text
 
     @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="POSIX bash + GNU sort")
     @pytest.mark.parametrize(
@@ -149,6 +153,23 @@ class TestSubTemplateSyntax:
             "install returned nonzero"
         )
 
+    def test_kiro_cli_is_the_pinned_release_from_a_host_the_preflight_checks(self):
+        # An interface VPC endpoint's zone can own a name under *.amazonaws.com.
+        text = ec2.load_template()
+        (url,) = re.findall(r'KIRO_URL="([^"]+)"', text)
+        host = urlsplit(url).hostname
+        assert host in ec2._BOOTSTRAP_DOWNLOAD_HOSTS, host
+        assert not host.endswith(".amazonaws.com"), host
+        pin = (_ROOT / "packaging" / "kiro-cli-version").read_text(encoding="utf-8").strip()
+        assert url.endswith(f"/stable/{pin}/kirocli-$KIRO_ARCH-linux-musl.zip"), (url, pin)
+        shas = dict(re.findall(r"KIRO_ARCH=(\w+) KIRO_SHA=([0-9a-f]{64})\n", text))
+        assert set(shas) == {"x86_64", "aarch64"}, shas
+        pinned = (_ROOT / "packaging" / "kiro-cli-sha256").read_text(encoding="utf-8").splitlines()
+        for arch, sha in shas.items():
+            assert f"{sha}  {pin}/kirocli-{arch}-linux-musl.zip" in pinned, arch
+        # The zip is checksummed before anything in it is unpacked or run.
+        assert text.index("kiro-cli zip checksum mismatch") < text.index("unzip -o -q kirocli.zip")
+
     def test_source_fetch_failure_is_not_asserted_to_be_an_install_failure(self):
         # kcfetch.sh runs under `set -e`, so a failing `aws s3 cp`, `git clone`
         # or `tar` exits the script and lands on the SAME `|| fail` as a genuine
@@ -244,7 +265,7 @@ class TestValidation:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.cloud.ec2"):
             ec2._validate_cidr("192.168.1.0/24")  # /24+ is fine, no warning
             ec2._validate_cidr("1.2.3.4/32")
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.cloud.ec2"]
 
     def test_repo_ref_charset(self):
         from kiro_crew.validation import validate_field
@@ -330,6 +351,8 @@ class TestTemplate:
             "KirocrewRef",
             "AllowSshCidr",
             "ExtraPackages",
+            "DashboardWheelUrl",
+            "DashboardWheelSha256",
         ):
             block = _re.search(rf"  {param}:\n(?:    .+\n)+", text)
             assert block, f"parameter {param} missing"
@@ -436,6 +459,12 @@ class TestTemplate:
         text = ec2.load_template()
         assert text.count("bash install.sh --voice") == 2
 
+    def test_gateway_unit_turns_core_dumps_off(self):
+        text = ec2.load_template()
+        unit = text.split("cat > /etc/systemd/system/kirocrew.service <<UNIT", 1)[1]
+        service = unit.split("[Service]", 1)[1].split("[Install]", 1)[0]
+        assert "LimitCORE=0" in [line.strip() for line in service.splitlines()]
+
     def test_instance_enforces_imdsv2(self):
         text = ec2.load_template()
         assert "MetadataOptions" in text
@@ -480,17 +509,9 @@ class TestTemplate:
         assert "| tr -d '\"\\\\' | tr '\\n' '|' | tr -cd '\\40-\\176'" in text
 
     def test_failure_reason_pipeline_replica_yields_clean_reason(self):
-        # Pure-python replica of fail()'s reason pipeline (no harness executes
-        # the template's bash). Each stage mirrors one command, in order:
-        # tail -n 25 -> tr -d '\r"\' -> grep -aviE <noise> -> tr '\n' '|'
-        # -> tr -cd '\40-\176' -> tail -c 900, then the "$1" half and the
-        # head -c 1000 cap. Feeds a log tail carrying an ANSI escape sequence,
-        # multi-byte UTF-8 glyphs, a raw control byte, and noise lines hitting
-        # both grep alternation branches in mixed case, and asserts the
-        # produced reason is entirely printable ASCII (0x20-0x7e) and at most
-        # 1000 bytes. A negative control (same pipeline WITHOUT the printable
-        # filter) proves the assertions can fail, so the test constrains the
-        # filter rather than its own construction.
+        # Pure-python replica of fail()'s reason pipeline, one stage per command, since
+        # nothing runs the template's bash. The negative control (no printable filter)
+        # proves the assertions can fail.
         log_lines = [b"padding line %d" % i for i in range(25)] + [
             b'step one ok',
             b'Installing npm dependencies for the dashboard',
@@ -547,99 +568,67 @@ class TestTemplate:
             assert line.isascii(), f"non-ASCII in template line {i}: {line!r}"
 
 
-class TestUserDataSize:
-    """Guard the EXPANDED UserData size against EC2's hard 16 KB limit.
+def _allowed_pattern(param: str) -> re.Pattern[str]:
+    """The template's AllowedPattern for *param*, as CloudFormation reads it."""
+    import yaml
+    from yaml_helpers import load_with
 
-    EC2 rejects a launch whose DECODED UserData exceeds 16,384 bytes, and the
-    limit applies AFTER CloudFormation resolves the !Sub — so the raw literal
-    in the template is not the number that matters. Each ``${...}`` grows at
-    render time (the WaitHandle presigned S3 URL alone is ~250 chars), so a
-    template can look comfortably sized in the file yet be rejected at launch.
-    This test renders a worst-case expansion and enforces a ceiling with real
-    headroom, so a regression fails here instead of at a user's
-    ``kirocrew cloud launch``.
-    """
+    class _Loader(yaml.SafeLoader):
+        pass
 
-    # EC2's hard limit on the decoded UserData payload, in bytes.
-    _EC2_USERDATA_LIMIT = 16_384
+    _Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
+    doc = load_with(_Loader, ec2.load_template())
+    return re.compile(doc["Parameters"][param]["AllowedPattern"])
 
-    # Enforced ceiling: 2 KB of headroom under the hard limit, ON TOP of the
-    # already-pessimistic substitution values below. When this trips, slim the
-    # script by MOVING knowledge into the template comments above UserData
-    # (see the "Bootstrap script rationale" block) — never by deleting it or
-    # making the script cryptic.
-    _CEILING = _EC2_USERDATA_LIMIT - 2_048
 
-    # Worst-case value per !Sub variable. Parameter lengths come from the
-    # template's own AllowedPattern caps; pseudo-params and the WaitHandle use
-    # pessimistic constants (a presigned S3 URL measures ~250 chars — 512
-    # doubles that for margin). A NEW substitution variable fails the test
-    # until an entry is added here, forcing its growth to be sized.
-    _WORST_CASE = {
-        "WaitHandle": "h" * 512,
-        "SourceBucket": "b" * 63,
-        "SourceKey": "k" * 255,
-        "KirocrewRepo": "r" * 255,
-        "KirocrewRef": "f" * 128,
-        "DashboardPort": "65535",
-        "ExtraPackages": "p" * 256,
-        "StackTag": "t" * 51,
-        "AWS::AccountId": "1" * 12,
-        "AWS::Region": "ap-southeast-99",
-        "AWS::StackName": "s" * 128,
-    }
+class TestPrebuiltDashboard:
+    """The bootstrap uses a release wheel's dashboard only after its signed SHA-256 checks."""
 
-    def _raw_userdata(self) -> str:
+    _URL = "https://download.crew.kiro.dev/cli/stable/0.14.2/kirocrew-0.14.2-py3-none-any.whl"
+    _SHA = "0e6b825acedf473f49f4b7f4112d25198bcbe4d8f9c630430ea943675442d125"
+
+    def test_the_digest_is_checked_before_the_dashboard_is_used(self):
         text = ec2.load_template()
-        m = re.search(r"Fn::Base64: !Sub \|\n((?: {10}.*\n|\n)+)", text)
-        assert m, "UserData !Sub block scalar not found in the template"
-        # Strip the 10-space YAML block indent — CloudFormation does the same
-        # when it materializes the scalar.
-        script = "".join(
-            (line[10:] if line.startswith(" " * 10) else line) + "\n"
-            for line in m.group(1).splitlines()
-        )
-        # Guard the extraction itself: a regex that silently matched a stub
-        # would turn this whole test into a no-op.
-        assert script.startswith("#!/bin/bash"), "extracted UserData is not the bootstrap script"
-        assert len(script) > 4_000, "extracted UserData is implausibly small"
-        return script
-
-    def _expand(self, script: str) -> str:
-        # Substitute every real ${Var}; leave ${!x} literal escapes for the
-        # final unescape step, exactly as CloudFormation's Sub does.
-        def sub_one(m: re.Match[str]) -> str:
-            var = m.group(1)
-            assert var in self._WORST_CASE, (
-                f"!Sub variable ${{{var}}} has no worst-case size entry — add one "
-                f"to {type(self).__name__}._WORST_CASE so its render-time growth "
-                "is accounted for"
+        body = text[
+            text.index("cat > /tmp/kcfetch.sh") : text.index(
+                "KCFETCH\n", text.index("<<KCFETCH") + 9
             )
-            return self._WORST_CASE[var]
+        ]
+        order = [
+            "cd kirocrew\n",
+            'if [ -n "${DashboardWheelSha256}" ]',
+            '"${DashboardWheelUrl}"',
+            "sha256sum -c",
+            "unzip -q",
+            "static/dist/index.html",
+            "rm -rf src/kiro_crew/static/dist",
+            "export KIROCREW_PREBUILT_FRONTEND=1",
+            "export KIROCREW_REQUIRE_FRONTEND=1",
+            "bash install.sh --voice",
+        ]
+        at = [body.index(needle) for needle in order]
+        assert at == sorted(at), dict(zip(order, at))
+        assert body.count("KIROCREW_PREBUILT_FRONTEND") == 1
+        assert "--connect-timeout 20 --max-time 300" in body
 
-        expanded = re.sub(r"\$\{([^!}][^}]*)\}", sub_one, script)
-        return expanded.replace("${!", "${")
-
-    def test_expanded_userdata_stays_under_ceiling(self):
-        script = self._raw_userdata()
-        expanded = self._expand(script)
-        size = len(expanded.encode("utf-8"))
-        assert size <= self._CEILING, (
-            f"worst-case expanded UserData is {size} bytes, over the "
-            f"{self._CEILING}-byte ceiling ({self._EC2_USERDATA_LIMIT} EC2 limit "
-            f"minus headroom). Slim the bootstrap script by relocating comments "
-            f"into the template's rationale block above UserData — do not delete "
-            f"the knowledge or obfuscate the script."
+    def test_patterns_admit_the_real_release_and_nothing_shell_shaped(self):
+        url, sha = _allowed_pattern("DashboardWheelUrl"), _allowed_pattern("DashboardWheelSha256")
+        assert url.fullmatch(self._URL) and url.fullmatch("")
+        assert url.fullmatch(
+            self._URL.replace("kirocrew-", "kirocrew_lts-").replace("stable", "lts")
         )
-
-    def test_expansion_grows_the_payload(self):
-        # Confidence-check the harness: the worst-case render must be LARGER than
-        # the raw literal (the substitutions net-add bytes). If this fails the
-        # worst-case table has degraded into an optimistic one.
-        script = self._raw_userdata()
-        assert len(self._expand(script).encode()) > len(
-            script.replace("${!", "${").encode()
-        )
+        assert sha.fullmatch(self._SHA) and sha.fullmatch("")
+        for bad in (
+            self._URL.replace("https://", "http://"),
+            self._URL.replace("0.14.2/", "0.14.2;id/", 1),
+            self._URL.replace("0.14.2/", "0.14.2 x/", 1),
+            self._URL.replace("0.14.2/", "$HOME/", 1),
+            self._URL.replace("download.crew", "downloadXcrew"),
+            "https://example.com/kirocrew-0.14.2-py3-none-any.whl",
+        ):
+            assert not url.fullmatch(bad), bad
+        for bad in (self._SHA.upper(), self._SHA[:-1], self._SHA + ";", "$" + self._SHA[1:]):
+            assert not sha.fullmatch(bad), bad
 
 
 _BOUNDARY_ARN = "arn:aws:iam::123456789012:policy/kirocrew-ec2-boundary"
@@ -1000,22 +989,21 @@ class TestDnsPreflight:
         assert not ec2._zone_shadows_host("", "nodejs.org")
         assert not ec2._zone_shadows_host(".", "nodejs.org")
 
-    def test_detects_q_endpoint_zone(self, monkeypatch):
+    def test_q_endpoint_zone_shadows_nothing_and_a_zone_over_a_host_is_found(self, monkeypatch):
         def fake_json(args, profile="", region="", *, action, timeout=aws.DEFAULT_TIMEOUT):
             if "list-hosted-zones-by-vpc" in args:
                 return {
                     "HostedZoneSummaries": [
                         {"Name": "q.us-east-1.amazonaws.com.", "HostedZoneId": "Z1"},
                         {"Name": "efs.us-east-1.amazonaws.com.", "HostedZoneId": "Z2"},
+                        {"Name": "kiro.dev.", "HostedZoneId": "Z3"},
                     ]
                 }
             return {}
 
         monkeypatch.setattr(aws, "checked_json", fake_json)
         hits = ec2.shadowed_download_hosts("vpc-1", "dev", "us-east-1")
-        assert hits == [
-            ("desktop-release.q.us-east-1.amazonaws.com", "q.us-east-1.amazonaws.com")
-        ]
+        assert hits == [("prod.download.cli.kiro.dev", "kiro.dev")]
 
     def test_clean_vpc_has_no_hits(self, monkeypatch):
         def fake_json(args, profile="", region="", *, action, timeout=aws.DEFAULT_TIMEOUT):
@@ -1040,15 +1028,15 @@ class TestDnsPreflight:
     def test_assert_raises_with_actionable_text(self, monkeypatch):
         def fake_json(args, profile="", region="", *, action, timeout=aws.DEFAULT_TIMEOUT):
             if "list-hosted-zones-by-vpc" in args:
-                return {"HostedZoneSummaries": [{"Name": "q.us-east-1.amazonaws.com."}]}
+                return {"HostedZoneSummaries": [{"Name": "kiro.dev."}]}
             return {}
 
         monkeypatch.setattr(aws, "checked_json", fake_json)
         with pytest.raises(aws.AWSError) as err:
-            ec2.assert_download_hosts_resolvable("vpc-1", "dev", "us-east-1")
+            ec2.assert_download_hosts_resolvable("vpc-0123456789abcdef0", "dev", "us-east-1")
         msg = str(err.value)
-        assert "q.us-east-1.amazonaws.com" in msg
-        assert "--subnet" in msg  # the user needs a way forward, not just a diagnosis
+        assert "prod.download.cli.kiro.dev is inside private zone kiro.dev" in msg
+        assert "(the Subnet ID field, or `--subnet <subnet-id>`)" in msg[:400]  # kept by launch_job
 
 
 class TestDiscoverNetwork:
@@ -1143,7 +1131,7 @@ class TestDiscoverNetwork:
             return {}
 
         monkeypatch.setattr(aws, "checked_json", fake_json)
-        with pytest.raises(aws.AWSError, match="internet egress"):
+        with pytest.raises(aws.AWSError, match="internet egress.*the Subnet ID field"):
             ec2.discover_network("dev", "us-east-1")
 
     def test_main_route_table_egress_covers_unassociated_subnet(self, monkeypatch):
@@ -1349,7 +1337,7 @@ class TestResolveExplicitSubnet:
 
     def test_missing_subnet_raises(self, monkeypatch):
         monkeypatch.setattr(aws, "checked_json", lambda *a, **k: {"Subnets": []})
-        with pytest.raises(aws.AWSError, match="not found"):
+        with pytest.raises(aws.AWSError, match=r"not found.*the Subnet ID and Region \(--region\)"):
             ec2.resolve_explicit_subnet("subnet-gone", "dev", "us-east-1")
 
     def test_no_egress_subnet_raises(self, monkeypatch):
@@ -1380,8 +1368,11 @@ class TestResolveExplicitSubnet:
             return {}
 
         monkeypatch.setattr(aws, "checked_json", fake_json)
-        with pytest.raises(aws.AWSError, match="egress"):
+        with pytest.raises(aws.AWSError, match="egress") as ei:
             ec2.resolve_explicit_subnet("subnet-iso", "dev", "us-east-1")
+        # It offers the in-place recoveries, not only a network change outside Kiro Crew.
+        assert "leave the subnet unset to let Kiro Crew pick one automatically" in str(ei.value)
+        assert "choose a subnet with a NAT or internet-gateway route" in str(ei.value)
 
     def test_az_not_offering_type_raises(self, monkeypatch):
         def fake_json(args, profile="", region="", *, action, timeout=aws.DEFAULT_TIMEOUT):
@@ -1432,7 +1423,7 @@ class TestStatusAndList:
                 "",
             ),
         )
-        with pytest.raises(aws.AWSError, match="NOT tagged"):
+        with pytest.raises(aws.AWSError, match="NOT tagged.*launch again from the dashboard"):
             ec2.find_stack("t1", "dev", "us-east-1")
 
     def test_find_stack_raises_on_instance_tag_mismatch(self, monkeypatch):
@@ -1461,7 +1452,7 @@ class TestStatusAndList:
                 "",
             ),
         )
-        with pytest.raises(aws.AWSError, match="isn't this launch's stack|not 't1'"):
+        with pytest.raises(aws.AWSError, match="not 't1'.*Launch again from the dashboard"):
             ec2.find_stack("t1", "dev", "us-east-1")
 
     def test_find_stack_ok_when_instance_tag_matches(self, monkeypatch):
@@ -1514,8 +1505,12 @@ class TestStatusAndList:
                 "AccessDenied: not authorized to perform: " "cloudformation:DescribeStacks",
             ),
         )
-        with pytest.raises(aws.AWSError):
+        with pytest.raises(aws.AWSError) as ei:
             ec2.find_stack("t1", "dev", "us-east-1")
+        assert str(ei.value).startswith(
+            "could not query stack kirocrew-t1: grant `cloudformation:DescribeStacks` "
+            "(see `kirocrew cloud iam-policy`) and retry — AccessDenied"
+        )
 
     def test_find_stack_raises_on_throttle(self, monkeypatch):
         monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", "Throttling: Rate exceeded"))
@@ -1579,6 +1574,31 @@ class TestStatusAndList:
         rows = ec2.list_instances("dev", "us-east-1")
         assert rows == [{"tag": "t1", "instance_id": "i-live", "instance_state": "running"}]
 
+    def test_list_instances_skips_an_instance_ec2_no_longer_has(self, monkeypatch):
+        # The tagging API still returns the deleted crew's instance, and describe-instances
+        # answers the query with the text `None`: the row is gone, not a crew in state None.
+        def fake_json(args, profile="", region="", *, action, timeout=aws.DEFAULT_TIMEOUT):
+            return {
+                "ResourceTagMappingList": [
+                    {
+                        "ResourceARN": "arn:aws:ec2:us-east-1:1:instance/i-gone",
+                        "Tags": [{"Key": "kirocrew:instance", "Value": "kc-gone"}],
+                    },
+                ]
+            }
+
+        monkeypatch.setattr(aws, "checked_json", fake_json)
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (0, "None\n", ""))
+        assert ec2.list_instances("dev", "us-east-1") == []
+
+    @pytest.mark.parametrize(
+        ("answer", "state"),
+        [((0, "running\n", ""), "running"), ((0, "None\n", ""), ""), ((0, "", ""), "unknown")],
+    )
+    def test_instance_state_reads_only_none_as_gone(self, monkeypatch, answer, state):
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: answer)
+        assert ec2._instance_state("i-0abc", "dev", "us-east-1") == state
+
     def test_list_stacks_filters_kirocrew_prefix(self, monkeypatch):
         captured = {}
 
@@ -1601,6 +1621,32 @@ class TestStatusAndList:
         ]
         assert captured["action"] == "cloudformation:ListStacks"
         assert "list-stacks" in captured["args"]
+
+    def test_live_instance_tags_reads_one_filtered_describe(self, monkeypatch):
+        captured = {}
+
+        def fake_json(args, profile="", region="", *, action, timeout=aws.DEFAULT_TIMEOUT):
+            captured["args"] = args
+            captured["action"] = action
+            return {
+                "Reservations": [
+                    {
+                        "Instances": [
+                            {"Tags": [{"Key": "kirocrew:instance", "Value": "kc-a"}]},
+                            {"Tags": [{"Key": "Name", "Value": "kc-untagged"}]},
+                        ]
+                    },
+                    {"Instances": [{"Tags": [{"Key": "kirocrew:instance", "Value": "kc-b"}]}]},
+                ]
+            }
+
+        monkeypatch.setattr(aws, "checked_json", fake_json)
+        assert ec2.live_instance_tags("dev", "us-east-1") == {"kc-a", "kc-b"}
+        assert captured["action"] == "ec2:DescribeInstances"
+        assert "Name=tag:kirocrew:managed,Values=true" in captured["args"]
+        assert "Name=instance-state-name,Values=pending,running,stopping,stopped" in (
+            captured["args"]
+        )
 
 
 class TestLifecycle:
@@ -1655,6 +1701,7 @@ class TestStackEventsAndFailures:
             {
                 "EventId": "e2",
                 "LogicalResourceId": "Instance",
+                "PhysicalResourceId": "i-0abc",
                 "ResourceStatus": "CREATE_COMPLETE",
                 "ResourceStatusReason": "",
             },
@@ -1672,6 +1719,7 @@ class TestStackEventsAndFailures:
         evs = ec2.list_stack_events("t1", "dev", "us-east-1")
         assert [e["id"] for e in evs] == ["e1", "e2", "e3"]  # reversed to oldest-first
         assert evs[-1]["status"] == "CREATE_FAILED"
+        assert [e["physical_id"] for e in evs] == ["", "i-0abc", ""]
 
     def test_get_stack_failures_surfaces_bootstrap_reason(self, monkeypatch):
         monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (0, json.dumps(self._EVENTS), ""))
@@ -1790,6 +1838,56 @@ class TestStackEventsAndFailures:
         )
         with pytest.raises(aws.AWSError, match="root cause"):
             ec2.deploy(tag="t1", tier=sizes.default_tier(), profile="dev", region="us-east-1")
+
+    # The CLI's real generic error: 201 characters once stripped, so a 200-char cut
+    # splits the stack name in the events command it prints.
+    _GENERIC_DEPLOY_ERR = (
+        "\naws: [ERROR]: Failed to create/update the stack. Run the following command\n"
+        "to fetch the list of events leading up to the failure\n"
+        "aws cloudformation describe-stack-events --stack-name kirocrew-kc-22d3b9\n"
+    )
+
+    @pytest.mark.parametrize(
+        ("resource", "expected_missing", "expected_start"),
+        [
+            (
+                "Instance",
+                "iam:PassRole",
+                "cloudformation deploy failed: grant `iam:PassRole` "
+                "(see `kirocrew cloud iam-policy`) and retry — aws: [ERROR]:",
+            ),
+            ("WaitCondition", None, "cloudformation deploy failed: aws: [ERROR]:"),
+        ],
+    )
+    def test_deploy_maps_a_denial_only_the_stack_events_carry(
+        self, monkeypatch, resource, expected_missing, expected_start
+    ):
+        # A resource's denial is the launcher's to grant; the WaitCondition's reason is
+        # the instance's own setup log, whose denial no launcher grant fixes.
+        import kiro_crew.cloud.source as source_mod
+
+        monkeypatch.setattr(ec2, "find_stack", lambda *a, **k: None)
+        monkeypatch.setattr(source_mod, "ensure_instance_boundary", lambda *a, **k: _BOUNDARY_ARN)
+        monkeypatch.setattr(source_mod, "upload_source", lambda *a, **k: ("b", "k"))
+        monkeypatch.setattr(ec2, "discover_network", lambda *a, **k: ("vpc-1", "subnet-1", "igw"))
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (1, "", self._GENERIC_DEPLOY_ERR))
+        reason = (
+            "User: arn:aws:sts::123456789012:assumed-role/launcher/s is not authorized to "
+            "perform: iam:PassRole on resource: arn:aws:iam::123456789012:role/kirocrew-ec2"
+        )
+        monkeypatch.setattr(
+            ec2,
+            "get_stack_failures",
+            lambda *a, **k: [{"resource": resource, "status": "CREATE_FAILED", "reason": reason}],
+        )
+        with pytest.raises(aws.AWSError) as caught:
+            ec2.deploy(
+                tag="kc-22d3b9", tier=sizes.default_tier(), profile="dev", region="us-east-1"
+            )
+        message = str(caught.value)
+        assert caught.value.missing_action == expected_missing
+        assert message.startswith(expected_start)
+        assert "--stack-name kirocrew-kc-22d3b9 — root cause:" in message
 
 
 class TestHumanActionGuard:

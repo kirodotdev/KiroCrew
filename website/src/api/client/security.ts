@@ -2,10 +2,44 @@
  * Settings > Security and the credential vault: posture and stats, denied
  * commands, redaction allowed hosts, third-party app trust, registry git-identity
  * trust, the read-only governance policy, vault secrets, and the paid-AWS,
- * flagged-file-delivery and credential-redaction consents.
+ * ssh-agent-forwarding and credential-redaction consents.
  */
 
 import type { ClientTransport } from './transport'
+
+/** One soft-confirm row as returned by GET /api/security/soft-confirm: a cloud
+ *  CLI command that cannot be undone. `enabled` = it still asks before it runs. */
+export interface SoftConfirmRow {
+  id: string
+  cli: string
+  /** The program and service words, for example `aws s3`. */
+  command: string
+  /** The command paths after the service that cannot be undone. */
+  verbs: string[]
+  why: string
+  source: string
+  enabled: boolean
+}
+
+/** How far a narrower Always allow reaches: `exact` = this command as run,
+ *  `root` = the program, service and verb with any arguments. */
+export type SoftConfirmAllowScope = 'exact' | 'root'
+
+/** One narrower allow the owner made. `words` are the parser's; `label` is how it reads. */
+export interface SoftConfirmAllow {
+  scope: SoftConfirmAllowScope
+  rule: string
+  words: string[]
+  label: string
+}
+
+export interface SoftConfirmData {
+  rows: SoftConfirmRow[]
+  /** Settings' Turn all off is in force: every row is off unless turned back on one by one. */
+  all_off: boolean
+  /** The narrower allows the owner made from a card; absent reads as none. */
+  allows?: SoftConfirmAllow[]
+}
 
 /** A built-in denied-command rule as returned by GET /api/security/denied-commands. */
 export interface DeniedCommandRule {
@@ -16,13 +50,16 @@ export interface DeniedCommandRule {
   enabled: boolean
   pinned: boolean
   /** Why the rule is locked (forced-on, non-toggleable): 'floor' = enforced by
-   *  an always-on floor built into Kiro Crew; 'policy' = governance-pinned;
-   *  null/absent = freely toggleable. Additive — `pinned` keeps its
-   *  governance-only meaning. */
-  lock_reason?: 'floor' | 'policy' | null
+   *  an always-on floor built into Kiro Crew; 'policy' = pinned for every
+   *  session by governance; 'profile' = pinned only by a governance profile, so
+   *  enforced only for sessions bound to it: `enabled` is the owner's own
+   *  choice, an off rule can be turned on, and an on one cannot be turned off;
+   *  null/absent = freely toggleable. Additive — `pinned` is true for any
+   *  governance pin, ceiling or profile. */
+  lock_reason?: 'floor' | 'policy' | 'profile' | null
   /** Where the rule came from: 'builtin' = shipped in Kiro Crew's catalog;
    *  'edition' = contributed by a composed edition through the `denied_rules`
-   *  seam. Edition rules are default-on and freely toggleable (never locked),
+   *  seam. Edition rules ship off like built-in ones and are freely toggleable (never locked),
    *  and are grouped by their own `category`, so the panel needs no special
    *  case. Optional so an older gateway's response still type-checks. */
   source?: 'builtin' | 'edition'
@@ -36,6 +73,9 @@ export interface DeniedUserRule {
   /** Operator prose shown in the refusal when this rule fires. Optional: rules
    *  added before the field existed, and rules added without one, omit it. */
   note?: string
+  /** True when the gate checks this pattern only within the first 2,000
+   *  characters of a command. Optional: an older gateway omits it. */
+  capped?: boolean
 }
 
 /** What a paid AWS service would bill, and whether the operator confirmed it. */
@@ -59,54 +99,79 @@ export interface AwsConsentStatus {
   grant: { account: string; region: string; profile: string; granted_at: string } | null
 }
 
-/** One recorded consent to deliver scanner-flagged files to a destination class. */
-export interface FileDeliveryGrant {
-  destination_class: string
-  granted_at: string
+/** The owner's consent to forward the host's ssh-agent socket into sessions
+ *  (Settings > Security > SSH agent). `granted` is the position as RECORDED by
+ *  the backend, read fail-closed (a missing or unparseable record is `false`).
+ *  `socket_present` reports whether a new session would have an ssh-agent
+ *  socket to forward, so the panel can say "no ssh-agent detected" rather than
+ *  offering a grant that would forward nothing. */
+export interface SshAgentConsentStatus {
+  granted: boolean
+  granted_at: string | null
+  socket_present: boolean
+  /** True when EVERY new session keeps the socket WITHOUT this grant: the
+   *  configured sandbox level leaves `~/.ssh` readable and no harness's
+   *  credential mask hides it. The card then says so beside "Not allowed" and its
+   *  remove button; one masking harness makes the grant matter and this is false. */
+  forwarded_without_consent: boolean
+  /** Every harness the verdict covers, config id -> operator-facing name;
+   *  optional because an older gateway does not send it. */
+  harness_labels?: Record<string, string>
+  /** The harnesses this gateway is set up to run (`agent.acp_backend`,
+   *  `agent.member_acp_backend`, the harness each crewmate runs on), config ids,
+   *  sorted. The card names these, and no other harness, under the group each
+   *  falls in; optional because an older gateway does not send it. */
+  configured_harnesses?: string[]
+  /** The harnesses whose new sessions keep the socket WITHOUT this grant at the
+   *  configured sandbox level (sorted ids). Empty: the grant decides for every
+   *  harness. The card names them so removing it is not read as stopping those. */
+  forwarded_harnesses: string[]
 }
 
 /**
- * Which flagged-file delivery destinations the owner has confirmed.
- *
- * Every list here is SERVER-OWNED and rendered as returned. The panel keeps no
- * copy of which classes are grantable, so a class moving between `grantable` and
- * `never_grantable` cannot leave the UI offering a control the backend would
- * refuse — the handler validates `destination_class` against its own grantable
- * set and answers `unknown_destination_class` otherwise.
- *
- * `grants` is keyed by destination class with `null` meaning "not confirmed",
- * which is the same fail-closed reading the backend applies to a missing or
- * unparseable record.
- */
-export interface FileDeliveryConsentStatus {
-  ok?: boolean
-  grantable: string[]
-  never_grantable: string[]
-  labels: Record<string, string>
-  grants: Record<string, FileDeliveryGrant | null>
-}
-
-/**
- * The owner's credential-redaction switch (Settings > Security > Credential
- * redaction). `enabled` is the position as RECORDED by the backend, which reads a
- * missing or unreadable record as `true`; `changed_at` is empty until the owner
- * has flipped it at least once.
+ * The owner's one credential-redaction setting (Settings > Security > Redaction), the
+ * whole body of GET and PUT `/api/security/credential-redaction`. `enabled` is the
+ * position in force, which the backend reads as `true` when the record cannot be read
+ * or a governance policy keeps redaction on; `changed_at` is empty until the owner has
+ * flipped it at least once. `locked_by_policy` is true on a governed host whose policy
+ * keeps redaction on: the PUT refuses an OFF there (403
+ * `credential_redaction_locked_by_policy`), so the dashboard locks the toggle.
  */
 export interface CredentialRedactionState {
   enabled: boolean
   changed_at: string
+  locked_by_policy: boolean
+  /** True when no policy term can lift that lock (LTS, no enterprise term). */
+  locked_by_edition?: boolean
 }
 
-/** The SPA-safe view of an armed grant request. The approval NONCE is never
- *  sent to the browser: finishing the grant needs `approve_command` run on the
- *  host, which is the human-presence proof an agent-driven browser cannot fake. */
-export interface ArmedFileDeliveryConsent {
-  ok?: boolean
-  armed: boolean
-  request_id?: string
-  destination_class?: string
-  expires_in?: number
-  approve_command?: string
+/** One `(server, tool, field)` MCP message-body field. */
+export interface McpBodyFieldRow {
+  server: string
+  tool: string
+  field: string
+}
+
+/** The MCP message-body fields: reviewed defaults, owner-added rows, and the
+ *  fields the tool_input gate recently refused for size. */
+export interface McpBodyFieldsData {
+  defaults: McpBodyFieldRow[]
+  owner: Array<McpBodyFieldRow & { added_at: string }>
+  refused: Array<McpBodyFieldRow & { refused_at: string }>
+}
+
+/** The two config paths `/api/security/safety-switches` reads and writes. */
+export type SafetySwitchKey = 'mcp.protect_kiro_permission_rules' | 'mcp.honour_auto_approve'
+
+/**
+ * The owner's MCP safety switches (Settings > Security > Safety switches).
+ * `enabled` is the configured value; `in_force` is what the gate that reads it
+ * sees now, which differs only when `degraded` (the config could not be read in
+ * full) makes that gate fall back.
+ */
+export interface SafetySwitchesState {
+  degraded: boolean
+  switches: { key: SafetySwitchKey; enabled: boolean; in_force: boolean }[]
 }
 
 /** Full denied-commands snapshot returned by every denied-commands endpoint. */
@@ -269,11 +334,29 @@ export interface PostureControl {
   unavailable: boolean
 }
 
+/** What the process sandbox does to a new session's process, as the gateway's
+ *  spawn path decides it (`sandbox.applied_sandbox_state`). The panel shows this
+ *  verdict and derives nothing from the stored setting. */
+export interface SandboxPosture {
+  /** `enforced`: a sandbox confines the process. `off`: the tier in force is off.
+   *  `unenforced`: a tier is set, the host cannot build a sandbox and the process
+   *  runs without one. `refused`: a tier is set, the host cannot build one and the
+   *  process does not start. */
+  state: 'enforced' | 'off' | 'unenforced' | 'refused'
+  /** The tier in force: `off`, `standard`, `cc` or `strict`. */
+  tier: string
+  /** A governance floor put the tier above the stored setting. */
+  raised_by_policy: boolean
+}
+
 /** GET /api/security/posture — expandable detail behind every posture count. */
 export interface SecurityPostureData {
   controls: PostureControl[]
   /** Flat `key → count` map for callers that only need the pill values. */
   counts: Record<string, number | null>
+  /** `null` when the gateway could not read it. OPTIONAL: a gateway that
+   *  predates the field sends none. Either way the row names no state. */
+  sandbox?: SandboxPosture | null
 }
 
 /**
@@ -394,8 +477,49 @@ export interface ManagedSecret {
  *  reached none of the recovery `j` runs, so an expired session read a bare
  *  status code with no way to sign back in (#12240).
  */
+/** What a vault entry holds. `secret` is one value (every entry stored before
+ *  item types existed); `login` is a website credential; `note` is text. */
+export type SecretItemType = 'secret' | 'login' | 'note'
+
+/** The fields a typed write carries. Validation lives on the server
+ *  (`secrets/items.py`); a refusal comes back as a 400 with a `code`. Updating
+ *  an item of the same type, a password, `notes` or `text` left out
+ *  keeps its stored value. `notes` sent as `''` is cleared; a password or
+ *  `text` sent as `''` is refused, because both are required. */
+export type SecretItemFields =
+  | { value: string }
+  | { username?: string; password?: string; urls?: string[]; notes?: string }
+  | { text?: string }
+
+/** The typed body of `POST /api/secrets`. */
+export interface SecretItemBody {
+  type: SecretItemType
+  fields: SecretItemFields
+}
+
+/** The part of a login a listing may show. Never a password, seed or note. */
+export interface SecretLoginPublicFields {
+  username: string
+  urls: string[]
+}
+
+/** One stored entry as `GET /api/secrets` lists it. `fields` is present on a
+ *  login only; `corrupt` marks an entry whose ciphertext authenticated but whose
+ *  content is not the object its type promises. */
+export interface SecretListItem {
+  name: string
+  type: SecretItemType
+  revision: string
+  updated_at?: string
+  fields?: SecretLoginPublicFields | Record<string, never>
+  corrupt?: boolean
+}
+
 export interface SecretsListResponse {
   names: string[]
+  /** Every stored entry with its type; `names` is the same set, for callers
+   *  that predate item types. */
+  items?: SecretListItem[]
   managed: ManagedSecret[]
   /** Stored names the gateway currently ignores, with the reason. Absent when
    *  every stored name is live. */
@@ -404,9 +528,69 @@ export interface SecretsListResponse {
    *  are still authoritative, so this is a warning beside a good list rather
    *  than a failed request. */
   managed_error?: boolean
+  /** Name -> the `YYYY-MM-DD` date the owner means to rotate it by. Absent when
+   *  no entry carries one. */
+  rotate_by?: Record<string, string>
 }
 
-export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch: fetch }: ClientTransport) {
+/** Which kind of place references a vault item (`secrets_usage.py`). */
+export type SecretUsageKind =
+  | 'mcp_server'
+  | 'env_file'
+  | 'cron_job'
+  | 'setting'
+  | 'connection'
+  | 'integration'
+  | 'approved_api'
+  | 'sprites_profile'
+
+/** One place that would read a vault item: its kind, its own name (server,
+ *  file, job or setting) and the key holding the reference. Never a value. */
+export interface SecretUsagePlace {
+  kind: SecretUsageKind
+  name: string
+  key: string
+}
+
+/** What `GET /api/secrets/usage` answers with. An item absent from `usage` has
+ *  no use found in the scanned places; a kind in `incomplete` could not be read. */
+export interface SecretsUsageResponse {
+  usage: Record<string, SecretUsagePlace[]>
+  incomplete: SecretUsageKind[]
+}
+
+/** One changed key in a settings file edited outside the dashboard. `before` /
+ *  `after` are present only when the value cannot carry a credential; `redacted`
+ *  marks a value the gateway withheld. */
+export interface ConfigPendingChange {
+  path: string[]
+  change: 'added' | 'removed' | 'changed'
+  before?: unknown
+  after?: unknown
+  redacted?: true
+}
+
+/** A sealed settings file whose on-disk edit is waiting for the owner. */
+export interface ConfigPendingLeaf {
+  leaf: string
+  /** Identity of the reviewed on-disk version; echoed back on Apply/Discard. */
+  signature: string
+  /** False when the edited file is not valid JSON: it can only be discarded. */
+  disk_valid: boolean
+  /** True when the file was deleted (or cannot be read): Discard puts it back. */
+  removed?: boolean
+  changes: ConfigPendingChange[]
+  truncated: boolean
+}
+
+/** GET /api/security/config-pending, and the answer to every write there. */
+export interface ConfigPendingData {
+  enforcing: boolean
+  count: number
+  pending: ConfigPendingLeaf[]
+}
+
+export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch: fetch, jConfigPending }: ClientTransport) {
   const posture = {
     // Counts are derived server-side from the controls they describe, so a null
     // means "temporarily unresolvable", never "zero".
@@ -418,6 +602,19 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
     // Denied commands (Settings → Security). Every endpoint returns the full
     // refreshed snapshot so callers can seed their query cache from the response.
     deniedCommands: () => get('/api/security/denied-commands').then(j) as Promise<DeniedCommandsData>,
+    // Soft confirm (Settings → Security): irreversible cloud commands that ask once.
+    softConfirm: () => get('/api/security/soft-confirm').then(j) as Promise<SoftConfirmData>,
+    setSoftConfirmRow: (id: string, enabled: boolean) =>
+      patch('/api/security/soft-confirm/' + encodeURIComponent(id), { enabled }).then(j) as Promise<SoftConfirmData>,
+    /** Turn all on (`true`) or Turn all off (`false`) in one write. */
+    setSoftConfirmAll: (enabled: boolean) =>
+      patch('/api/security/soft-confirm-all', { enabled }).then(j) as Promise<SoftConfirmData>,
+    /** Always allow this exact command or this root command. The server parses
+     *  `command` itself; the stored words are never the caller's. */
+    addSoftConfirmAllow: (add: { scope: SoftConfirmAllowScope; rule: string; command: string }) =>
+      patch('/api/security/soft-confirm-allows', { add }).then(j) as Promise<SoftConfirmData>,
+    removeSoftConfirmAllow: (remove: { scope: SoftConfirmAllowScope; rule: string; words: string[] }) =>
+      patch('/api/security/soft-confirm-allows', { remove }).then(j) as Promise<SoftConfirmData>,
     toggleBuiltinDeniedCommand: (id: string, enabled: boolean) =>
       patch('/api/security/denied-commands/builtins/' + encodeURIComponent(id), { enabled }).then(j) as Promise<DeniedCommandsData>,
     setDeniedCommandsDisableAll: (value: boolean) =>
@@ -426,9 +623,13 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       post('/api/security/denied-commands/user', { pattern, note }).then(j) as Promise<DeniedCommandsData>,
     toggleUserDeniedCommand: (id: string, enabled: boolean) =>
       patch('/api/security/denied-commands/user/' + encodeURIComponent(id), { enabled }).then(j) as Promise<DeniedCommandsData>,
+    // Same route as the toggle. Sets only the fields given; the server checks
+    // each exactly as an add does.
+    editUserDeniedCommand: (id: string, fields: { pattern?: string; note?: string }) =>
+      patch('/api/security/denied-commands/user/' + encodeURIComponent(id), fields).then(j) as Promise<DeniedCommandsData>,
     deleteUserDeniedCommand: (id: string) =>
       del('/api/security/denied-commands/user/' + encodeURIComponent(id)).then(j) as Promise<DeniedCommandsData>,
-    // Redaction cards: the per-workspace allowed-host list (Settings → Security →
+    // Blocked link cards: the per-workspace allowed-host list (Settings → Security →
     // Redaction). Every route is owner-only.
     redactionAllowedHosts: () =>
       get('/api/redaction/allowed-hosts').then(j) as Promise<{ workspaces: Record<string, string[]> }>,
@@ -480,7 +681,11 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
      * and the server-side ephemeral gate always runs, matching every other method
      * here. */
     secretsList: () => get('/api/secrets').then(j) as Promise<SecretsListResponse>,
-    /** Store a vault secret under *name*, replacing any current value.
+    /** Where each stored item is referenced, by place name only. */
+    secretsUsage: () => get('/api/secrets/usage').then(j) as Promise<SecretsUsageResponse>,
+    /** Store a vault secret under *name*, replacing any current value. A string
+     *  stores a plain secret; a `SecretItemBody` stores a typed item (login,
+     *  note) and the server validates its fields.
      *
      *  On this transport rather than the Secrets panel's own `fetch`, which is what
      *  every sibling settings panel already does and what the panel gains by it:
@@ -489,7 +694,13 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
      *  instead of the gateway's cryptographic reason. Raw `fetch` reaches none of
      *  that, so an expired session was shown a bare status code and offered only a
      *  retry that could not succeed (#12240). */
-    secretsSave: (name: string, value: string) => post('/api/secrets', { name, value }).then(j),
+    secretsSave: (name: string, value: string | SecretItemBody, rotateBy?: string) =>
+      post('/api/secrets', {
+        name,
+        ...(typeof value === 'string' ? { value } : value),
+        // Sent only when set: a save without a date stores none, as before.
+        ...(rotateBy ? { rotate_by: rotateBy } : {}),
+      }).then(j),
     /** Remove a vault secret by name. Same transport reason as `secretsSave`. */
     secretsDelete: (name: string) => del('/api/secrets/' + encodeURIComponent(name)).then(j),
   }
@@ -498,9 +709,17 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
     // Paid-AWS-service consent (Amazon Polly for TTS, Amazon Transcribe for STT).
     // The GET reports what would be billed AND performs the identity probe, so it
     // is the call that surfaces the account before the operator agrees to it.
-    awsConsent: (service: string) =>
-      fetch('/api/aws/consent?service=' + encodeURIComponent(service)).then(j) as Promise<AwsConsentStatus>,
-    grantAwsConsent: (service: string, shown: { profile: string; region: string; account: string }) =>
+    awsConsent: (service: string, target?: { profile: string; region: string }) =>
+      fetch('/api/aws/consent?service=' + encodeURIComponent(service)
+        // bedrock-kb only: the target lives in the add-source form until the
+        // source is saved, so the card probes the requested target explicitly.
+        // Both fields must be real strings — a malformed target is dropped
+        // rather than serialized into the URL.
+        + (target && typeof target.profile === 'string' && typeof target.region === 'string'
+          ? '&profile=' + encodeURIComponent(target.profile) + '&region=' + encodeURIComponent(target.region)
+          : '')
+      ).then(j) as Promise<AwsConsentStatus>,
+    grantAwsConsent: (service: string, shown: { profile: string; region: string; account: string }, target?: { profile: string; region: string }) =>
       post('/api/aws/consent', {
         service,
         // Echo back exactly what was on screen. The backend rejects a mismatch, so
@@ -508,43 +727,111 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
         expectedProfile: shown.profile,
         expectedRegion: shown.region,
         expectedAccount: shown.account,
+        ...(target ? { targetProfile: target.profile, targetRegion: target.region } : {}),
       }).then(j) as Promise<{ ok?: boolean; error?: string; code?: string; identityDetail?: string }>,
     revokeAwsConsent: (service: string) =>
       del('/api/aws/consent?service=' + encodeURIComponent(service)).then(j) as Promise<{ ok?: boolean; removed?: boolean }>,
 
-    // Flagged-file delivery consent (Settings > Security > Flagged-file delivery).
-    // FOUR EXPLICIT VERBS, deliberately not one helper that takes a method: the
-    // handler re-applies the owner gate on each separately, and a caller that
-    // collapsed them onto a shared path would be expressing a read and a write as
-    // the same grant. Read #8514 for why that shape is a hazard -- a fence keyed on
-    // a path PREFIX cannot tell the verbs apart, so admitting the read admits the
-    // write in the same stroke.
-    //
-    // Recording a grant is a two-step STEP-UP (issue #7770): POST only ARMS a
-    // request (writing a host-only nonce the browser never sees), and the grant is
-    // recorded by `kirocrew file-delivery approve` on the machine. That closes the
-    // hole where an owner-authenticated but agent-DRIVEN browser could self-grant.
-    //
-    // The class travels in the query string, not a body, because that is what the
-    // handler reads (`request.query.get("destination_class")`) on the writes.
-    fileDeliveryConsent: () =>
-      fetch('/api/file-delivery/consent').then(j) as Promise<FileDeliveryConsentStatus>,
-    armFileDeliveryConsent: (destinationClass: string) =>
-      post('/api/file-delivery/consent?destination_class=' + encodeURIComponent(destinationClass))
-        .then(j) as Promise<ArmedFileDeliveryConsent>,
-    fileDeliveryConsentArmStatus: () =>
-      fetch('/api/file-delivery/consent/arm').then(j) as Promise<ArmedFileDeliveryConsent>,
-    revokeFileDeliveryConsent: (destinationClass: string) =>
-      del('/api/file-delivery/consent?destination_class=' + encodeURIComponent(destinationClass))
-        .then(j) as Promise<{ ok?: boolean; removed?: boolean }>,
+    // SSH agent forwarding consent (Settings > Security > SSH agent). Three
+    // explicit verbs: the handler applies the owner gate per verb. POST records
+    // the grant directly (owner-gated, like the paid-AWS consent); DELETE
+    // withdraws it.
+    sshAgentConsent: () =>
+      fetch('/api/ssh-agent/consent').then(j) as Promise<SshAgentConsentStatus>,
+    grantSshAgentConsent: () =>
+      post('/api/ssh-agent/consent').then(j) as Promise<{ granted: boolean; granted_at: string }>,
+    revokeSshAgentConsent: () =>
+      del('/api/ssh-agent/consent').then(j) as Promise<{ granted: boolean }>,
     // Credential-redaction switch (Settings > Security > Credential redaction).
-    // Two explicit verbs for the same reason the consent helpers above keep
-    // theirs: the handler applies the owner gate to the read and the write
-    // separately, and the write is the ONLY writer of the keystone.
+    // Two explicit verbs, not one helper that takes a method: the handler
+    // applies the owner gate to the read and the write separately, and the
+    // write is the ONLY writer of the keystone.
     credentialRedaction: () =>
       fetch('/api/security/credential-redaction').then(j) as Promise<CredentialRedactionState>,
     setCredentialRedaction: (enabled: boolean) =>
       put('/api/security/credential-redaction', { enabled }).then(j) as Promise<CredentialRedactionState>,
+    // MCP safety switches (Settings > Security > Safety switches). Owner only on
+    // both verbs; the PUT names one switch and is its only dashboard writer.
+    safetySwitches: () =>
+      fetch('/api/security/safety-switches').then(j) as Promise<SafetySwitchesState>,
+    setSafetySwitch: (key: SafetySwitchKey, enabled: boolean) =>
+      put('/api/security/safety-switches', { key, enabled }).then(j) as Promise<SafetySwitchesState>,
+    /** The owner's per-folder choice for one tier: a folder agent's own hooks on
+     *  KAS, or the folder's own Claude settings files. A yes covers only that tier.
+     *  Owner only; the handler is the record's only dashboard writer. */
+    setProjectHooksConsent: (
+      folder: string,
+      enabled: boolean,
+      tier: 'kas' | 'claude' | 'harness' = 'kas',
+      /** `prints`: the digests the card's row showed, so the yes covers only those bytes
+       *  (the gateway refuses a mismatch, 409). A Claude Turn on names its
+       *  ``{settings file: digest}`` entries, a harness Turn on its one
+       *  ``{backend: configDigest}`` entry; `backend` says which backend the card is for
+       *  (shape shared with the sibling Claude settings card). `chat`: the row's own
+       *  chat, so that chat does not repeat the result as a row. `fingerprint`: the KAS
+       *  row's hooks fingerprint, so a KAS Turn on saves nothing (409
+       *  `project_hooks_consent_changed`) once the folder's hooks changed after the row. */
+      opts: { prints?: Record<string, string>; backend?: string; chat?: string; fingerprint?: string } = {},
+    ) =>
+      put('/api/project-hooks/consent', {
+        folder,
+        enabled,
+        tier,
+        ...(opts.prints ? { prints: opts.prints } : {}),
+        ...(opts.backend ? { backend: opts.backend } : {}),
+        ...(opts.chat ? { chat: opts.chat } : {}),
+        ...(opts.fingerprint ? { fingerprint: opts.fingerprint } : {}),
+      }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
+    /** One folder's current project-hooks state, read-only and owner only: the
+     *  owner's Crew choice (`unset` when none) and whether the hooks run now. */
+    /** `backend`: the harness card's backend. `files`: on the Claude card, the settings
+     *  file names its row listed; the read-back then answers for those files only. */
+    getProjectHooksConsent: (
+      folder: string,
+      tier?: 'kas' | 'claude' | 'harness',
+      backend?: string,
+      files?: string[],
+    ) =>
+      get(
+        `/api/project-hooks/consent?folder=${encodeURIComponent(folder)}` +
+          (tier ? `&tier=${tier}` : '') +
+          (backend ? `&backend=${encodeURIComponent(backend)}` : '') +
+          (tier === 'claude' && files && files.length ? `&files=${encodeURIComponent(files.join(','))}` : ''),
+      ).then(j) as Promise<{
+        state: 'on' | 'off' | 'unset'
+        enabled: boolean
+        /** Turned on, but a hook file could not be read: the folder's tool calls are refused. */
+        blocked?: boolean
+        /** The block is Kiro Crew's own record of choices: no click can save, so the card offers none. */
+        record_blocked?: boolean
+      }>,
+    /** Reveal one removed credential to the owner. The value lives only in
+     *  gateway memory; a 410 means it is gone (restart or expiry). The caller
+     *  keeps the answer in memory only: never in storage or a query cache. */
+    revealRedactedValue: (slot: string, id: string) =>
+      post('/api/security/redacted-value', { slot, id }).then(j) as Promise<{ value: string }>,
+
+    // Settings files edited outside the dashboard (Settings > Security). Owner
+    // only. Both writes echo the reviewed `signature` and answer with the
+    // refreshed snapshot; a 409 `pending_changed` means the file moved since.
+    configPending: () =>
+      get('/api/security/config-pending').then(jConfigPending) as Promise<ConfigPendingData>,
+    applyConfigPending: (leaf: string, signature: string) =>
+      post('/api/security/config-pending/' + encodeURIComponent(leaf) + '/apply', { signature }).then(j) as Promise<ConfigPendingData>,
+    discardConfigPending: (leaf: string, signature: string) =>
+      post('/api/security/config-pending/' + encodeURIComponent(leaf) + '/discard', { signature }).then(j) as Promise<ConfigPendingData>,
+
+    // MCP message-body fields (Settings > Security > Message body fields). Owner
+    // gated; the add takes only a field the gate itself refused for size.
+    mcpBodyFields: () =>
+      get('/api/security/mcp-body-fields').then(j) as Promise<McpBodyFieldsData>,
+    allowMcpBodyField: (row: McpBodyFieldRow) =>
+      post('/api/security/mcp-body-fields', row).then(j) as Promise<McpBodyFieldsData>,
+    removeMcpBodyField: (row: McpBodyFieldRow) =>
+      del(
+        '/api/security/mcp-body-fields?server=' + encodeURIComponent(row.server)
+        + '&tool=' + encodeURIComponent(row.tool) + '&field=' + encodeURIComponent(row.field),
+      ).then(j) as Promise<McpBodyFieldsData>,
   }
 
   return { posture, policies, secrets, consents }

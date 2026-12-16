@@ -76,6 +76,8 @@ def ledger(monkeypatch):
         return True
 
     monkeypatch.setattr(firing, "_ledger_person_wait_fp", lambda _key, *_a: state["fp"])
+    state["asked"] = True
+    monkeypatch.setattr(firing, "_ledger_person_wait_asked", lambda _key: state["asked"])
     monkeypatch.setattr(firing, "_ledger_has_open_items", _open)
     monkeypatch.setattr(AutoNudgeService, "_observes_work_ledger", lambda self, loop: True)
     return state
@@ -105,9 +107,7 @@ async def _drain(svc: AutoNudgeService) -> None:
         await asyncio.gather(*timers, return_exceptions=True)
 
 
-# --------------------------------------------------------------------------- #
 # The hold on the timer
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -137,6 +137,50 @@ async def test_an_all_person_wait_ledger_holds_the_loop(svc, _nosleep, ledger):
 
 
 @pytest.mark.asyncio
+async def test_every_held_tick_announces_the_deadline_it_sets(svc, _nosleep, ledger):
+    """The dashboard reads a passed deadline as due and disables Nudge now, so each
+    held tick's re-arm must reach it, the first one's included."""
+    ledger["fp"] = "fp-a"
+    fired: list = []
+    loop = await _armed(svc, fired)
+    frames: list[tuple[str, float]] = []
+    svc.subscribe(lambda ev, lp: frames.append((ev, lp.next_due_ts)))
+
+    for _ in range(2):
+        frames.clear()
+        await _tick(svc, loop)
+        deadline = svc._loops[loop.id].next_due_ts
+        assert deadline > 0
+        assert frames and frames[-1] == ("updated", deadline), "the moved deadline is sent"
+    assert len(fired) == 1
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_release_announces_its_held_re_arm(svc, _nosleep, ledger, monkeypatch):
+    ledger["fp"] = "fp-a"
+    fired: list = []
+    loop = await _armed(svc, fired)
+    await _tick(svc, loop)
+    assert svc._loops[loop.id].waiting_on_person is True
+
+    async def _refuse(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(svc, "_write_monitor_snapshot_locked", _refuse)
+    frames: list[tuple[str, float]] = []
+    svc.subscribe(lambda ev, lp: frames.append((ev, lp.next_due_ts)))
+    ledger["fp"] = "fp-b"
+    await _tick(svc, loop)
+
+    refreshed = svc._loops[loop.id]
+    assert refreshed.waiting_on_person is True, "the store still says held"
+    assert frames and frames[-1] == ("updated", refreshed.next_due_ts)
+    assert len(fired) == 1
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
 async def test_a_new_report_releases_the_hold(svc, _nosleep, ledger):
     ledger["fp"] = "fp-a"
     fired: list = []
@@ -156,6 +200,86 @@ async def test_a_new_report_releases_the_hold(svc, _nosleep, ledger):
     await _tick(svc, loop)
     assert len(fired) == 2, "unchanged again after that turn, so it holds again"
     assert svc._loops[loop.id].waiting_on_person is True
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_remote_report_pulled_on_the_tick_releases_the_hold_that_tick(
+    svc, _nosleep, ledger
+):
+    """The tick pulls its board's remote reports BEFORE the hold reads the ledger."""
+    pulls: list[str] = []
+
+    async def pull(key: str) -> None:
+        pulls.append(key)
+        if len(pulls) == 3:
+            ledger["fp"] = "fp-remote"  # the pull filed a remote worker's report
+
+    svc._remote_report_puller = pull
+    ledger["fp"] = "fp-a"
+    fired: list = []
+    loop = await _armed(svc, fired)
+    await _tick(svc, loop)
+    assert svc._loops[loop.id].waiting_on_person is True and len(fired) == 1
+
+    await _tick(svc, loop)
+    assert pulls == [CONDUCTOR] * 3, "one pull per tick, for the loop's own board"
+    assert len(fired) == 2, "the report the pull filed fires on the same tick"
+    assert svc._loops[loop.id].ledger_seen_fp == "fp-remote"
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_push_during_the_pull_does_not_cancel_the_tick(svc, _nosleep, ledger):
+    """A report the pull files pushes a pull-forward; that push must not kill this tick."""
+    pushes: list[tuple] = []
+
+    async def pull(key: str) -> None:
+        # What ``conductor_wake`` does for a report filed mid-pull.
+        pushes.append(await svc.fire_now(loop.id, defer_if_firing=True))
+        ledger["fp"] = "fp-remote"
+
+    ledger["fp"] = "fp-a"
+    fired: list = []
+    loop = await _armed(svc, fired)
+    await _tick(svc, loop)
+    assert svc._loops[loop.id].waiting_on_person is True and len(fired) == 1
+    svc._remote_report_puller = pull
+    await _tick(svc, loop)
+    assert pushes and pushes[0][2] == 409, "the push is refused while the tick pulls"
+    assert loop.id not in svc._pulled_forward, "this tick reads the report itself"
+    assert loop.id not in svc._firing
+    assert len(fired) == 2, "the same tick delivers the pulled report"
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_pull_never_fails_the_tick(svc, _nosleep, ledger):
+    async def pull(_key: str) -> None:
+        raise RuntimeError("tunnel broke")
+
+    svc._remote_report_puller = pull
+    ledger["fp"] = "fp-a"
+    fired: list = []
+    loop = await _armed(svc, fired)
+    await _tick(svc, loop)
+    assert len(fired) == 1 and svc._loops[loop.id].waiting_on_person is True
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_loop_that_watches_no_ledger_pulls_nothing(svc, _nosleep, monkeypatch):
+    monkeypatch.setattr(AutoNudgeService, "_observes_work_ledger", lambda self, loop: False)
+    pulls: list[str] = []
+
+    async def pull(key: str) -> None:
+        pulls.append(key)
+
+    svc._remote_report_puller = pull
+    fired: list = []
+    loop = await _armed(svc, fired)
+    await _tick(svc, loop)
+    assert pulls == [] and len(fired) == 2
     await _drain(svc)
 
 
@@ -195,7 +319,11 @@ async def test_a_hold_the_store_refuses_is_not_announced_and_fires(
     events: list[str] = []
     svc.subscribe(lambda ev, lp: events.append(ev))
 
+    real_write = svc._write_monitor_snapshot_locked
+
     async def _refuse(*_args):
+        if loop.id in svc._store.delivering_claim:
+            return await real_write(*_args)
         raise OSError("disk full")
 
     monkeypatch.setattr(svc, "_write_monitor_snapshot_locked", _refuse)
@@ -363,9 +491,7 @@ async def test_a_manual_fire_is_not_held(svc, _nosleep, ledger):
     await _drain(svc)
 
 
-# --------------------------------------------------------------------------- #
 # The person-wait read on a real ledger
-# --------------------------------------------------------------------------- #
 
 
 def _item(title: str) -> str:
@@ -374,6 +500,12 @@ def _item(title: str) -> str:
         CONDUCTOR, "create", title=title, acceptance={"kind": "human_approval"}
     )
     return created["item"].item_id
+
+
+def _asked(*item_ids: str) -> None:
+    """The conductor relays each item's question: only then does the person own it."""
+    for item_id in item_ids:
+        wl.apply_ask_record(CONDUCTOR, item_id, what="answer the worker")
 
 
 def test_the_fingerprint_needs_every_open_item_waiting_on_a_person():
@@ -407,10 +539,34 @@ def test_conductor_writes_leave_the_fingerprint_alone_and_reports_move_it(monkey
     # A conductor that writes every turn must still be able to stay held.
     wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="ask the user")
     wl.apply_conductor_action(CONDUCTOR, "goal", goal="ship it again", round_number=2)
+    _asked(item_id)
     assert probe.person_wait_fingerprint(CONDUCTOR) == first
     # The same blocked report again is news: its report stamp moves.
     wl.apply_worker_report(CONDUCTOR, item_id, status="blocked", summary="x", reason="approval")
     assert probe.person_wait_fingerprint(CONDUCTOR) != first
+
+
+def test_an_undelivered_report_moves_the_person_wait_fingerprint(monkeypatch):
+    """The undelivered record moves no report field, so without this the hold would
+    keep its wake from the conductor for as long as the worker stays bound. Each new
+    failure moves the fingerprint once; an unchanged one lets the patrol hold again."""
+    stamps = iter(f"2026-10-08T07:00:00.{n:06d}+00:00" for n in range(10))
+    monkeypatch.setattr(wl, "_undelivered_stamp", lambda: next(stamps))
+    worker = "chat-9-998"
+    item_id = _item("a")
+    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item_id, worker_session_key=worker)
+    wl.apply_worker_report(CONDUCTOR, item_id, status="blocked", summary="x", reason="approval")
+    held = probe.person_wait_fingerprint(CONDUCTOR)
+    assert held, "held before the failure"
+    assert wl.note_undelivered(worker, "work_report") is not None
+    failed = probe.person_wait_fingerprint(CONDUCTOR)
+    assert failed and failed != held, "a failure is news"
+    assert probe.person_wait_fingerprint(CONDUCTOR) == failed, "and can be held once seen"
+    assert wl.note_undelivered(worker, "work_report") is not None
+    again = probe.person_wait_fingerprint(CONDUCTOR)
+    assert again and again not in (held, failed), "a second failure is news again"
+    wl.clear_undelivered(worker)
+    assert probe.person_wait_fingerprint(CONDUCTOR) == held
 
 
 def test_an_item_whose_worker_is_gone_is_not_a_person_wait():
@@ -423,6 +579,125 @@ def test_an_item_whose_worker_is_gone_is_not_a_person_wait():
     )
 
 
+def test_a_person_reason_item_with_no_current_ask_does_not_hold_the_patrol():
+    """The Board lists a person wait only with a current ask record, so the hold
+    does too: a question the conductor never relayed with ``work_ask_record``, or one
+    a newer report superseded, is still the conductor's, and its patrol must run. The
+    ask write itself leaves the fingerprint alone, so the hold engages on the next
+    tick after the relay turn rather than one turn later."""
+    item_id = _item("a")
+    wl.apply_worker_report(
+        CONDUCTOR, item_id, status="question", summary="which?", reason="needs_human"
+    )
+    fp = probe.person_wait_fingerprint(CONDUCTOR)
+    assert fp and probe.person_wait_asked(CONDUCTOR) is False, "never relayed"
+    _asked(item_id)
+    assert probe.person_wait_fingerprint(CONDUCTOR) == fp, "the ask write moves nothing"
+    assert probe.person_wait_asked(CONDUCTOR) is True, "relayed: the person owns it"
+    wl.apply_worker_report(
+        CONDUCTOR, item_id, status="question", summary="and now?", reason="needs_human"
+    )
+    assert probe.person_wait_asked(CONDUCTOR) is False, "a newer report supersedes it"
+
+
+@pytest.mark.asyncio
+async def test_the_timer_does_not_hold_a_person_wait_nobody_relayed(svc, _nosleep, ledger):
+    ledger["fp"], ledger["asked"] = "fp-a", False
+    fired: list = []
+    loop = await _armed(svc, fired)
+    await _tick(svc, loop)
+    assert len(fired) == 2, "no current ask: the conductor's patrol keeps running"
+    assert svc._loops[loop.id].waiting_on_person is False
+    await _drain(svc)
+
+
+# A human_approval bar the person answers
+
+
+def _approval_item(*, worker: str | None) -> str:
+    """A ``human_approval`` bar: conductor-owned with no *worker*, or one whose
+    *worker* reported done and whose verdict reads ``pending`` until the person answers."""
+    item_id = _item("approve the charts")
+    if worker:
+        wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item_id, worker_session_key=worker)
+        wl.apply_worker_report(
+            CONDUCTOR, item_id, status="done", summary="drafted", artifacts={"path": "charts/"}
+        )
+        wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict="pending")
+    return item_id
+
+
+@pytest.mark.parametrize("worker", [None, "chat-9-997"], ids=["conductor_owned", "worker_done"])
+def test_an_asked_human_approval_item_is_a_person_wait(worker):
+    item_id = _approval_item(worker=worker)
+    assert probe.person_wait_asked(CONDUCTOR) is False, "not relayed yet: the patrol runs"
+    _asked(item_id)
+    assert probe.person_wait_asked(CONDUCTOR) is True
+    held = probe.person_wait_fingerprint(CONDUCTOR, worker_closed=lambda _k: False)
+    assert held, "an asked human_approval item waits on the person"
+    assert probe.person_wait_fingerprint(CONDUCTOR, worker_closed=lambda _k: False) == held
+
+
+def test_a_done_approval_item_holds_after_its_worker_session_closed():
+    """The person answers the bar, not the worker, so a worker that reported done and
+    left does not release the hold the way a gone worker's blocked report does."""
+    _asked(_approval_item(worker="chat-9-997"))
+    assert probe.person_wait_fingerprint(CONDUCTOR, worker_closed=lambda k: k == "chat-9-997")
+
+
+@pytest.mark.parametrize("verdict", ["pass", "fail"])
+@pytest.mark.parametrize("worker", [None, "chat-9-997"], ids=["conductor_owned", "worker_done"])
+def test_an_answered_approval_item_does_not_hold(worker, verdict):
+    """The person answered: closing the bar or sending the worker back is the
+    conductor's next turn, and a verdict write leaves the ask record standing."""
+    item_id = _approval_item(worker=worker)
+    _asked(item_id)
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict=verdict)
+    assert probe.person_wait_asked(CONDUCTOR) is True, "the ask still stands"
+    assert probe.person_wait_fingerprint(CONDUCTOR, worker_closed=lambda _k: False) is None
+
+
+def test_a_done_item_on_another_bar_does_not_hold():
+    wl.ensure_conductor(CONDUCTOR, goal="ship it")
+    item_id = wl.apply_conductor_action(
+        CONDUCTOR, "create", title="build", acceptance={"kind": "file", "path": "out.txt"}
+    )["item"].item_id
+    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item_id, worker_session_key="chat-9-997")
+    wl.apply_worker_report(CONDUCTOR, item_id, status="done", summary="built", artifacts={"p": "x"})
+    _asked(item_id)
+    assert probe.person_wait_fingerprint(CONDUCTOR, worker_closed=lambda _k: False) is None
+
+
+def test_an_approval_item_whose_worker_is_still_at_work_does_not_hold():
+    item_id = _item("approve the charts")
+    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item_id, worker_session_key="chat-9-997")
+    wl.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="drawing")
+    _asked(item_id)
+    assert probe.person_wait_fingerprint(CONDUCTOR) is None, "its worker still moves it"
+
+
+def test_an_asked_approval_item_beside_a_moving_item_does_not_hold():
+    _asked(_approval_item(worker=None))
+    other = _item("build")
+    wl.apply_worker_report(CONDUCTOR, other, status="progress", summary="building")
+    assert probe.person_wait_fingerprint(CONDUCTOR) is None
+
+
+@pytest.mark.asyncio
+async def test_the_patrol_holds_on_an_asked_human_approval_item(svc, _nosleep, monkeypatch):
+    """On the real probe: after the relay turn, no further tick spends a turn."""
+    monkeypatch.setattr(AutoNudgeService, "_observes_work_ledger", lambda self, loop: True)
+    _asked(_approval_item(worker=None))
+    fired: list = []
+    loop = await _armed(svc, fired)
+    assert len(fired) == 1, "the first tick has no recorded fingerprint, so it fires"
+    for _ in range(3):
+        await _tick(svc, svc._loops[loop.id])
+    assert len(fired) == 1, "nothing can move until the person answers: no more turns"
+    assert svc._loops[loop.id].waiting_on_person is True
+    await _drain(svc)
+
+
 def test_the_fingerprint_is_none_without_a_ledger_or_open_items():
     assert probe.person_wait_fingerprint(CONDUCTOR) is None
     only = _item("a")
@@ -430,9 +705,7 @@ def test_the_fingerprint_is_none_without_a_ledger_or_open_items():
     assert probe.person_wait_fingerprint(CONDUCTOR) is None
 
 
-# --------------------------------------------------------------------------- #
 # The reason field
-# --------------------------------------------------------------------------- #
 
 
 def test_reason_is_stored_and_cleared_by_the_next_report():

@@ -15,8 +15,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp import web
+from session_helpers import (  # noqa: F401 -- the fixture is requested by name
+    _mock_provider_factory,
+    cfg_fixture,
+)
 
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.handlers import _reset_all_sessions
+from kiro_crew.session import SessionManager
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 
 class _FakeSession:
@@ -42,15 +49,18 @@ class _FakeSessionManager:
         self._pool_started = True
         self.start_pool_called = False
         self.start_pool_called_at: float | None = None
+        self.reload_kwargs: dict | None = None
+        self.drain_kwargs: dict | None = None
 
     @property
     def count(self) -> int:
         return len(self._sessions)
 
-    async def reload_provider_factory(self) -> None:
-        pass
+    async def reload_provider_factory(self, **kwargs) -> None:
+        self.reload_kwargs = kwargs
 
-    async def drain_all_providers(self) -> list:
+    async def drain_all_providers(self, **kwargs) -> list:
+        self.drain_kwargs = kwargs
         async with self._lock:
             providers = [s.provider for s in self._sessions.values()]
             self._sessions.clear()
@@ -64,7 +74,7 @@ class _FakeSessionManager:
         self.start_pool_called_at = asyncio.get_event_loop().time()
 
 
-def _make_request(sessions: _FakeSessionManager) -> tuple[web.Request, MagicMock]:
+def _make_request(sessions: object) -> tuple[web.Request, MagicMock]:
     """Build a minimal ``web.Request`` with ``state`` in app context."""
     broadcasts: list[tuple[str, dict]] = []
     state = MagicMock()
@@ -177,13 +187,8 @@ class TestResetAllSessionsShutdown:
     async def test_force_kill_runs_off_the_event_loop(self, monkeypatch) -> None:
         """The force kill is offloaded, never run inline on the event loop.
 
-        The kill signals the provider's whole process group and then waits out
-        a bounded SIGTERM grace, so inline it freezes the gateway for that
-        whole grace — per provider, in series across the ``gather`` — stalling
-        websockets and every other session mid-restart. Thread identity is the
-        deterministic pin: an offloaded call cannot report the loop's thread.
-        Ordering is pinned too, because the offload is awaited: the tree must
-        be reaped before ``start_pool`` spawns its replacements.
+        The kill waits out a SIGTERM grace per provider, which inline would freeze the
+        gateway. The tree must also be reaped before ``start_pool`` spawns replacements.
         """
         monkeypatch.setattr("kiro_crew.dashboard.handlers.sessions._SHUTDOWN_TIMEOUT_SECS", 0.05)
 
@@ -298,3 +303,52 @@ class TestResetAllSessionsShutdown:
         # Both shutdowns must complete before start_pool.
         assert completion_order[-1] == "start_pool"
         assert set(completion_order[:-1]) == {"shutdown:p1", "shutdown:p2"}
+
+
+class TestResetAllSessionsWaitsForRunningTurns:
+    """A settings reset must not cut a turn in flight (a cron run among them)."""
+
+    @pytest.mark.asyncio
+    async def test_reload_and_drain_leave_a_mid_turn_session_alone(self) -> None:
+        provider = MagicMock()
+        provider.shutdown = MagicMock(return_value=asyncio.sleep(0))
+        sessions = _FakeSessionManager([provider])
+        request, state = _make_request(sessions)
+
+        await _reset_all_sessions(request)
+        for task in list(state._background_tasks):
+            await task
+
+        assert sessions.reload_kwargs == {"defer_busy": True}
+        assert sessions.drain_kwargs == {"keep_busy": True}
+
+
+class TestResetCountsEverySessionItRestarts:
+    """The reset's answer counts every session it restarts, as a real manager reloads them."""
+
+    @pytest.mark.asyncio
+    async def test_idle_sessions_count_beside_a_deferred_busy_one(self, cfg) -> None:
+        """The reload retires both idle sessions at once and resets the busy one when its
+        turn ends, so the answer is three."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            for key in ("idle-1", "idle-2"):
+                await mgr.get_or_create(key)
+                mgr.release(key)
+            await mgr.get_or_create("busy")  # held, as a running turn holds it
+            request, state = _make_request(mgr)
+            with (
+                patch.object(KiroCrewConfig, "load", return_value=cfg),
+                patch.object(cfg, "create_provider_factory", return_value=_mock_provider_factory()),
+            ):
+                count = await _reset_all_sessions(request)
+                for task in list(state._background_tasks):
+                    await task
+                assert not mgr.has_session("idle-1") and not mgr.has_session("idle-2")
+                assert mgr.has_session("busy")
+                mgr.release("busy")
+                await async_wait_until(lambda: not mgr.has_session("busy"))
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+        assert count == 3

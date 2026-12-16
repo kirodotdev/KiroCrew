@@ -19,6 +19,8 @@ masking there would persist the sentinel over the stored value.
 from __future__ import annotations
 
 import json
+import types
+import typing
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -26,6 +28,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
+from redaction_structured_cases import github_classic
 
 from kiro_crew.config import loader as L
 from kiro_crew.config.loader import KiroCrewConfig
@@ -39,7 +42,10 @@ from kiro_crew.dashboard.handlers.core import (
 
 # Shapes _redact_external verifiably alters (probed against the real chain):
 # a credential-shaped token, and a URL with a conventionally-named secret param.
-_CRED_DESCRIPTION = "helper agent AKIAIOSFODNN7EXAMPLE for builds"
+# The token is a GitHub classic token, since an AWS key ID is kept visible as an
+# identifier.
+_CRED = github_classic(seed=7)
+_CRED_DESCRIPTION = f"helper agent {_CRED} for builds"
 _EXFIL_TRIGGERS = "post results to https://collector.example.com/x?token=abc123"
 # Benign strings the redactors leave byte-identical, including non-ASCII.
 _BENIGN_DESCRIPTION = "Reviews pull requests and summarizes diffs."
@@ -71,14 +77,49 @@ def test_payload_preconditions_pin_the_redactor():
     assert _redact_external(_BENIGN_TRIGGERS) == _BENIGN_TRIGGERS
 
 
+def _carries_str(tp: object) -> bool:
+    """True when a resolved annotation can hold a ``str`` value.
+
+    Covers a bare ``str`` and any union that includes it (``str | None``,
+    ``Optional[str]``, ``Union[str, int]``), so an optional free-text field is
+    held to the same ratchet as a plain one.
+    """
+    if tp is str:
+        return True
+    if typing.get_origin(tp) in (typing.Union, types.UnionType):
+        return str in typing.get_args(tp)
+    return False
+
+
+def test_carries_str_matches_optional_str_annotation_forms():
+    """The ratchet's field filter must see every annotation form of a str field.
+
+    Pinned on a probe dataclass because the record has no optional-str field
+    today; a filter that matched only ``str`` would let the first one through.
+    """
+    import dataclasses
+
+    @dataclasses.dataclass
+    class _Probe:
+        plain: str = ""
+        pep604: str | None = None
+        optional: typing.Optional[str] = None
+        union: typing.Union[str, int] = ""
+        flag: bool = False
+        mapping: dict = dataclasses.field(default_factory=dict)
+        maybe_int: int | None = None
+
+    hints = typing.get_type_hints(_Probe)
+    matched = {f.name for f in dataclasses.fields(_Probe) if _carries_str(hints[f.name])}
+    assert matched == {"plain", "pep604", "optional", "union"}
+
+
 def test_every_unguarded_str_field_is_in_the_masked_set():
     """INVARIANT: the masked tuple plus the shape-guarded exceptions must
     cover every ``str`` field of ``KiroCrewAgentConfig``.
 
-    This is the ratchet against the class recurring: a newly added free-text
-    record field fails here instead of shipping to the browser unmasked. Each
-    exception names the load-time guard that justifies it — a guard that pins
-    the SHAPE (not just the type) to something the redactors cannot alter.
+    A new free-text field fails here instead of reaching the browser unmasked. Each
+    exception names the load-time guard that pins its shape.
     """
     import dataclasses
 
@@ -88,13 +129,33 @@ def test_every_unguarded_str_field_is_in_the_masked_set():
         "approval_mode",  # coerce_member_approval_mode: one of three modes or ""
         "session_color",  # _safe_color: pinned to #rrggbb or ""
     }
-    str_fields = {f.name for f in dataclasses.fields(KiroCrewAgentConfig) if f.type in ("str", str)}
-    assert str_fields, "field-type introspection returned nothing — check f.type handling"
+    hints = typing.get_type_hints(KiroCrewAgentConfig)
+    str_fields = {
+        f.name for f in dataclasses.fields(KiroCrewAgentConfig) if _carries_str(hints[f.name])
+    }
+    assert str_fields, "field-type introspection returned nothing — check _carries_str"
     covered = set(_AGENT_UNTRUSTED_TEXT_FIELDS) | shape_guarded
     assert str_fields == covered, (
         f"unmasked free-text field(s): {sorted(str_fields - covered)}; "
         f"stale tuple entries: {sorted(covered - str_fields)}"
     )
+
+
+def test_every_list_of_text_field_is_masked_item_by_item():
+    """INVARIANT: every ``list[str]`` field of ``KiroCrewAgentConfig`` is in the
+    element-wise masked set, so a new list of free text cannot reach the browser
+    unmasked: the string ratchet above never sees a list."""
+    import dataclasses
+
+    from kiro_crew.dashboard.handlers.core_config_view import _AGENT_UNTRUSTED_TEXT_LIST_FIELDS
+
+    hints = typing.get_type_hints(KiroCrewAgentConfig)
+    list_fields = {
+        f.name
+        for f in dataclasses.fields(KiroCrewAgentConfig)
+        if typing.get_origin(hints[f.name]) is list and str in typing.get_args(hints[f.name])
+    }
+    assert list_fields == set(_AGENT_UNTRUSTED_TEXT_LIST_FIELDS)
 
 
 class TestMaskAgentFreeText:
@@ -135,7 +196,7 @@ class TestMaskedConfigDict:
         assert masked["agents"]["shady"]["description"] == _SENSITIVE_MASK
         assert masked["agents"]["shady"]["triggers"] == _SENSITIVE_MASK
         body = json.dumps(masked)
-        assert "AKIAIOSFODNN7EXAMPLE" not in body
+        assert _CRED not in body
         assert "collector.example.com" not in body
 
     def test_benign_agent_fields_are_untouched(self):
@@ -182,7 +243,7 @@ class TestMaskedConfigDict:
         masked = _masked_config_dict(cfg)
         assert _CRED_DESCRIPTION not in masked["agents"]
         assert "plain" in masked["agents"]
-        assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps(masked)
+        assert _CRED not in json.dumps(masked)
         # save() still carries the record — only the browser view drops it.
         assert _CRED_DESCRIPTION in cfg.to_dict()["agents"]
 
@@ -196,7 +257,7 @@ class TestMaskedConfigDict:
         masked = _masked_config_dict(cfg)
         assert masked["default_agent"] == _SENSITIVE_MASK
         assert masked["session"]["pool_agent"] == _SENSITIVE_MASK
-        assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps(masked)
+        assert _CRED not in json.dumps(masked)
 
     def test_benign_name_references_are_untouched(self):
         cfg = KiroCrewConfig()
@@ -257,7 +318,31 @@ class TestConfigEndpointWire:
             body = await resp.json()
         assert body["agents"]["kirocrew"]["description"] == _SENSITIVE_MASK
         assert body["agents"]["kirocrew"]["triggers"] == _SENSITIVE_MASK
-        assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps(body)
+        assert _CRED not in json.dumps(body)
+
+    @pytest.mark.asyncio
+    async def test_get_response_leaves_out_a_credential_shaped_starter(self, tmp_path, monkeypatch):
+        """A hand-edited starter skips the credential check at load, so the view drops it.
+
+        Element by element: the benign starters keep their order and text, and the
+        credential-shaped one is left out rather than shown as the sentinel.
+        """
+        from kiro_crew.dashboard.handlers import core as core_mod
+
+        seed = _seed_config()
+        seed["agents"]["kirocrew"]["starters"] = ["Plan my week", _CRED_DESCRIPTION, "Summarize"]
+        _point_loader_at(tmp_path, monkeypatch, seed)
+        app = web.Application()
+        app.router.add_route("*", "/api/config/kirocrew", core_mod.api_kirocrew_config)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.get("/api/config/kirocrew")
+            assert resp.status == 200
+            text = await resp.text()
+        assert json.loads(text)["agents"]["kirocrew"]["starters"] == ["Plan my week", "Summarize"]
+        assert _CRED not in text
+        # The stored list is untouched; only the browser view leaves the value out.
+        stored = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+        assert stored["agents"]["kirocrew"]["starters"][1] == _CRED_DESCRIPTION
 
     @pytest.mark.asyncio
     async def test_patch_echo_masks_agent_free_text(self, tmp_path, monkeypatch):
@@ -279,7 +364,7 @@ class TestConfigEndpointWire:
                 body = await resp.json()
         assert body["agents"]["kirocrew"]["description"] == _SENSITIVE_MASK
         assert body["agents"]["kirocrew"]["triggers"] == _SENSITIVE_MASK
-        assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps(body)
+        assert _CRED not in json.dumps(body)
         # The PATCH wrote only its own path; the stored free text is untouched.
         stored = json.loads(cfg_path.read_text(encoding="utf-8"))
         assert stored["agents"]["kirocrew"]["description"] == _CRED_DESCRIPTION

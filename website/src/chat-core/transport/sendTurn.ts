@@ -1,7 +1,10 @@
 import { api } from '../../api/client'
+import type { LaunchOrigin, SendRaceFields } from '../../api/client/chat'
 import { noteUserChat } from '../../api/membersQuery'
 import { queryClient } from '../../api/queryClient'
+import { clearCrewSteerNotice, noteCrewSteerReceipt } from '../../lib/crewSteerNotice'
 import { confirmedDelivered, readSendReceipt, SendReceiptBody, SendResponseLike } from '../../utils/sendDelivery'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The one send-id minter lives in `utils/sendDelivery`; re-exported here so a
  *  transport caller imports the minter and the send from one module. */
@@ -33,10 +36,11 @@ export const SEND_ABORT_MS = 10_000
  *                        The `queue_push` broadcast owns its on-screen card, so
  *                        this is NOT a receipt for an optimistic bubble, and a
  *                        queued message is still cancellable.
- * - `refused`         -- the server said no: a non-2xx status, or a readable
- *                        body with neither `ok` nor `queued`. Nothing was sent,
- *                        so the payload is safe to hand back. `reason` is the
- *                        server's own explanation when there is one.
+ * - `refused`         -- the send was refused: the server said no (a non-2xx
+ *                        status, or a readable body with neither `ok` nor
+ *                        `queued`), or the caller refused before sending.
+ *                        Nothing was sent, so the payload is safe to hand back.
+ *                        `reason` is the explanation when there is one.
  * - `unknown`         -- a 2xx whose body could not be read. The request WAS
  *                        accepted and only the answer is mangled, so the send
  *                        may well have started a turn; reporting it as a
@@ -82,9 +86,14 @@ export interface SendReceipt {
    *  through so card/ask logic that reads the raw acceptance
    *  (`resolveAskAfterSend`) keeps working unchanged. */
   body: SendReceiptBody
-  /** Server-provided explanation, present only on `refused` with a readable
-   *  body. */
+  /** Why a `refused` send was refused: the server's explanation when its body
+   *  is readable, or the caller's own when it refuses before sending (Side Chat
+   *  holding a question until its restore read lands). */
   reason?: string
+  /** Set on a `response-late` that Stop caused before the POST went out:
+   *  nothing left the browser, so a caller that persists on delivery (a
+   *  comment batch marking itself sent) must treat the send as undelivered. */
+  unsent?: true
 }
 
 /** What a send puts on the wire. Surface-neutral: the endpoint, the auth
@@ -94,13 +103,19 @@ export interface SendWirePayload {
   message: string
   slot?: string
   meta?: Record<string, unknown>
-  /** See `SendTurnOptions.steer`. Only the dashboard wire forwards it: an
-   *  app embed cannot steer (the server refuses app-authenticated steers). */
+  /** See `SendTurnOptions.steer`. The dashboard wire and the app-sdk wire both
+   *  forward it. The gateway steers only a person's send: an app-token caller
+   *  that asks to steer is queued instead, and its receipt says `queued`. */
   steer?: boolean | 'auto'
   /** Human crewmate DM priority, validated by the gateway. Dashboard only. */
   responsive?: boolean
   /** See `SendTurnOptions.colorTheme`. Dashboard wire only. */
   colorTheme?: string
+  /** See `SendTurnOptions.race`. Dashboard wire only. */
+  race?: SendRaceFields
+  /** See `SendTurnOptions.launchOrigin`. The dashboard wire and the app-sdk wire both
+   *  forward it. */
+  launchOrigin?: LaunchOrigin
 }
 
 /**
@@ -175,7 +190,11 @@ export function settleUnderSignal<T>(
 
 /** The dashboard client's wire: `POST /api/chat?ws=1` with the session key. */
 const dashboardSendWire: SendWire = (payload, signal) =>
-  api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, ...(payload.responsive ? [true] : []))
+  payload.launchOrigin
+    ? api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, payload.responsive ? true : undefined, payload.race, undefined, payload.launchOrigin)
+    : payload.race
+      ? api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, payload.responsive ? true : undefined, payload.race)
+      : api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, ...(payload.responsive ? [true] : []))
 
 export interface SendTurnOptions {
   /** Wire text, already serialized (dir tokens, file markers). The server
@@ -200,8 +219,80 @@ export interface SendTurnOptions {
   /** The active colour theme, so a widget the turn renders inherits it. Sent
    *  only by surfaces that own a theme (ChatPage); embeds and panes omit it. */
   colorTheme?: string
+  /** Shared Crew first submit wins: the session revision this send is based on,
+   *  a deliberate Send now after a lost race, and the retry key. A lost race
+   *  comes back `refused` with a `send_race` body naming who sent first. */
+  race?: SendRaceFields
+  /** `'software'` when the text was written by software and sent without the
+   *  person typing it: the gateway sends it as context, so a picture it names
+   *  stays a path. A send the person typed leaves it unset. Every call site is
+   *  classified in `launchOriginCallsites.test.ts`. */
+  launchOrigin?: LaunchOrigin
   /** Which fetch seam carries the POST. Defaults to the dashboard client. */
   wire?: SendWire
+  /** The `holdForStop` controller of a send that would start a turn on an
+   *  idle slot. A Stop on that slot aborts it until the POST is answered,
+   *  including a press that lands before this send is called. A send on a
+   *  running slot leaves it unset, so Stop keeps the follow-up the gateway
+   *  queues. */
+  stopHold?: AbortController
+}
+
+/** Each slot's sends that would start a turn (`holdForStop`) and whose POST
+ *  has not been answered yet, so Stop can cancel them. A follow-up sent while
+ *  a turn runs is not listed: the gateway queues it and Stop keeps the queue.
+ *  A send on another wire (Side Chat, an app embed) belongs to a different
+ *  conversation with its own stop, so it is not listed either. A send leaves
+ *  the set once its response headers arrive: from then on the gateway holds
+ *  it, and aborting the body read would only turn a real receipt into
+ *  `response-late`. */
+const pendingSends = new Map<string, Set<AbortController>>()
+
+/** Abort every unanswered send on `slot`. Called by Stop, so a message still
+ *  waiting on the network cannot start the turn the user just stopped. An
+ *  aborted send settles as `response-late`: a POST that already left the
+ *  browser may still reach the gateway. Says whether a send on the slot was
+ *  aborted, now or by an earlier Stop whose answer never settled it. */
+export function abortPendingSends(slot: string): boolean {
+  const sends = pendingSends.get(slot)
+  if (sends) {
+    pendingSends.delete(slot)
+    for (const c of sends) c.abort()
+    if (sends.size > 0) cancelledSends.add(slot)
+  }
+  return cancelledSends.has(slot)
+}
+
+/** Slots whose send a Stop cancelled and no `not running` answer has settled
+ *  yet. A Stop request that fails keeps this, so the retry still knows the
+ *  cancelled send owns the slot's pending mark. A new cancellable send on the
+ *  slot supersedes it. */
+const cancelledSends = new Set<string>()
+
+/** Test seam: no send held for Stop and none cancelled, as at load. */
+function __resetPendingSendsForTests(): void {
+  pendingSends.clear()
+  cancelledSends.clear()
+}
+registerModuleStateReset(__resetPendingSendsForTests)
+
+/** A `not running` answer settled the cancelled send's pending mark. */
+export function settleCancelledSends(slot: string): void {
+  cancelledSends.delete(slot)
+}
+
+/** Register a send that would start a turn on `slot` the moment the surface
+ *  shows its Stop, before any wait that comes ahead of the POST. Pass the
+ *  result to `sendTurn` as `stopHold`; a Stop pressed in between aborts it and
+ *  `sendTurn` then issues no POST. Only dashboard-wire sends hold: a Side Chat
+ *  or app-embed send belongs to a conversation with its own stop. */
+export function holdForStop(slot: string): AbortController {
+  const controller = new AbortController()
+  cancelledSends.delete(slot)
+  const sends = pendingSends.get(slot) ?? new Set<AbortController>()
+  sends.add(controller)
+  pendingSends.set(slot, sends)
+  return controller
 }
 
 /**
@@ -218,10 +309,24 @@ export interface SendTurnOptions {
  * Never rejects: every outcome, including transport failure, is a receipt.
  */
 export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
-  const controller = new AbortController()
+  const { stopHold } = opts
+  const controller = stopHold ?? new AbortController()
   const timeout = setTimeout(() => controller.abort(), SEND_ABORT_MS)
   const wire = opts.wire ?? dashboardSendWire
+  // The old note goes on submit, so this send's own failure frame stays.
+  if (opts.slot) clearCrewSteerNotice(opts.slot)
+  const answered = () => {
+    if (!opts.slot || !stopHold) return
+    const sends = pendingSends.get(opts.slot)
+    if (!sends) return
+    sends.delete(stopHold)
+    if (sends.size === 0) pendingSends.delete(opts.slot)
+  }
   try {
+    // A Stop pressed before this call cancelled the send: nothing leaves the
+    // browser, and the receipt is the one an in-flight cancel gets, marked
+    // `unsent` so a caller can tell that nothing was delivered.
+    if (controller.signal.aborted) return { status: 'response-late', body: {}, unsent: true }
     const r = await wire(
       {
         message: opts.message,
@@ -230,9 +335,12 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
         steer: opts.steer,
         ...(opts.responsive ? { responsive: true } : {}),
         colorTheme: opts.colorTheme,
+        ...(opts.race ? { race: opts.race } : {}),
+        ...(opts.launchOrigin ? { launchOrigin: opts.launchOrigin } : {}),
       },
       controller.signal,
     )
+    answered()
     const { body, outcome } = await readSendReceipt(r)
     if (outcome === 'refused') return { status: 'refused', body, reason: typeof body.error === 'string' ? body.error : undefined }
     // readSendReceipt deliberately converts an unreadable accepted body into
@@ -248,12 +356,16 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
     // Accepted either way: the send is the DM's newest message, which the
     // Crewmates list orders by.
     noteUserChat(queryClient, opts.slot)
+    // A person's steer into a Crew Mode worker says whether it reached the
+    // worker's ledger; a delivered-but-unrecorded one is shown under its composer.
+    if (opts.slot) noteCrewSteerReceipt(opts.slot, body)
     if (confirmedDelivered(body)) return { status: 'dispatched', body }
     return { status: 'queued', body }
   } catch (e: unknown) {
     if (e instanceof DOMException && e.name === 'AbortError') return { status: 'response-late', body: {} }
     return { status: 'transport-error', body: {} }
   } finally {
+    answered()
     clearTimeout(timeout)
   }
 }

@@ -10,6 +10,7 @@ gateway made on the session's behalf outside any turn (``background/completed``)
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Any
 
 from kiro_crew.crew_log.emit_runtime import (
@@ -26,6 +27,7 @@ from kiro_crew.crew_log.emit_state import (
     _SRC_GATEWAY,
     _last_config,
     _lock,
+    _note_eager,
     enabled,
 )
 from kiro_crew.crew_log.emit_text import (
@@ -66,15 +68,30 @@ _UNCLASSIFIED_LABELS = frozenset({""})
 
 #: Who caused a turn to run. Every value names a STRUCTURAL producer the
 #: dispatch layer identifies; ``user`` means a person typed the message,
-#: ``app`` means an installed app's backend sent it under its own token, and
-#: ``gateway`` means the gateway synthesized it and no narrower producer fits
-#: (a task-runner summary, an orchestrator stage). Anything unrecognised is
+#: ``app`` means an installed app's backend sent it under its own token,
+#: ``agent`` means the agent started the turn itself between prompts (an
+#: agent-started turn on the claude backend), and ``gateway`` means the gateway
+#: synthesized it and no narrower producer fits (a task-runner summary, an
+#: orchestrator stage). Anything unrecognised is
 #: recorded as ``other`` rather than guessed.
 #:
 #: A reader never gates on this field, so a producer landing later widens the
 #: set without breaking a reader built against the narrower one -- unlike an
 #: entry TYPE, which aborts reconstruction when a reader does not know it.
-ACTORS = frozenset({"user", "app", "crew", "cron", "autonudge", "subagent", "gateway", "other"})
+ACTORS = frozenset(
+    {
+        "user",
+        "app",
+        "crew",
+        "cron",
+        "autonudge",
+        "subagent",
+        "agent",
+        "resource",
+        "gateway",
+        "other",
+    }
+)
 
 
 def close_open_tool_calls(
@@ -166,8 +183,12 @@ def on_turn_started(
     # module holds nothing, so a turn costs one env read. The RELEASE paths are
     # deliberately not guarded -- a flag turned off mid-turn must still free what
     # it allocated while on.
+    #
+    # ``begin`` returns the record this start owns, so its job below stamps the
+    # attempt on that record and on no later try's (``TurnTracker.note_attempt``).
+    record = None
     if session_id and enabled():
-        _tracker().begin(session_id, turn)
+        record = _tracker().begin(session_id, turn)
     data: dict[str, Any] = {
         "turn": int(turn),
         "actor": actor if actor in ACTORS else "other",
@@ -181,6 +202,10 @@ def on_turn_started(
     if not session_id or not enabled():
         return
 
+    # The attempt this job derived. The writer retries a failed append by running the
+    # same job again, and a second derivation would count the retry as another try.
+    derived: list[int] = []
+
     def _job() -> None:
         log = _handle(session_id)
         if log is None:
@@ -193,14 +218,21 @@ def on_turn_started(
         # resume then writes an attempt the file already holds. The alternative,
         # making the caller wait for a seeded event, puts a filesystem read in
         # front of the turn on the event loop.
-        n = attempt if attempt > 0 else _tracker().next_attempt(session_id, turn)
+        if not derived:
+            derived.append(attempt if attempt > 0 else _tracker().next_attempt(session_id, turn))
+        n = derived[0]
+        # Stamped on this start's own record, so a child dispatched by this try can
+        # name it and a later try's record is never stamped with this one.
+        _tracker().note_attempt(session_id, turn, n, record)
         payload = dict(data)
         # Which try this is at the same turn ordinal. Omitted at 1, which is every
         # turn that was never rerun -- the common case should not pay a field for
         # the rare one.
         if n > 1:
             payload["attempt"] = int(n)
-        log.append("turn/started", payload, src=_SRC_GATEWAY)
+        entry = log.append("turn/started", payload, src=_SRC_GATEWAY)
+        # A worker's turn moves its creator's ``workers`` page.
+        _note_eager(entry, "turn/started", session_id, payload)
 
     _submit(_job, "appending turn/started", session_id)
 
@@ -438,7 +470,7 @@ def on_message_received(
         log = _handle(session_id)
         if log is None:
             return
-        _append_body_entry(
+        entry = _append_body_entry(
             log,
             "message/received",
             turn,
@@ -446,6 +478,8 @@ def on_message_received(
             extra=extra,
             src=_SRC_GATEWAY,
         )
+        if entry is not None:
+            _note_eager(entry, "message/received", session_id, entry.data)
 
     _submit(_job, "appending message/received", session_id, len(body))
 
@@ -494,7 +528,7 @@ def on_message_sent(
         log = _handle(session_id)
         if log is None:
             return
-        _append_body_entry(
+        entry = _append_body_entry(
             log,
             "message/sent",
             turn,
@@ -503,6 +537,8 @@ def on_message_sent(
             extra=extra,
             src=_SRC_ACP,
         )
+        if entry is not None:
+            _note_eager(entry, "message/sent", session_id, entry.data)
 
     _submit(_job, "appending message/sent", session_id, len(body))
 
@@ -646,6 +682,39 @@ def on_context_composed(
         # only the vocabulary the entry declares, so it passes through as recorded.
         data["omitted"] = {str(kind): dict(entry) for kind, entry in omitted.items()}
     _write(session_id, "context/composed", data, src=_SRC_GATEWAY)
+
+
+def on_context_measured(
+    session_id: str,
+    turn: int,
+    *,
+    profile: "Mapping[str, Any] | None" = None,
+) -> None:
+    """Record what the agent engine measured of this turn, beside what it composed.
+
+    ``profile`` is :attr:`~kiro_crew.acp.types.AcpPromptStats.kas_profile`, already
+    reduced to numbers by :mod:`kiro_crew.acp.kas_profile`: ``breakdown`` is the
+    engine's split of the turn's LAST model request into categories, in characters,
+    and ``ttft`` its time to first displayed output. Either may be absent, and with
+    neither there is nothing to record, so nothing is written: a turn without a
+    measurement reads as unmeasured, never as a measurement of zero.
+
+    Written by the turn's closer just before ``turn/completed``, so the ``usage``
+    fold finds the turn's composition row still at the tail of its window.
+    """
+    if not session_id or not enabled() or not profile:
+        return
+    data: dict[str, Any] = {"turn": int(turn)}
+    for key in ("breakdown", "ttft"):
+        value = profile.get(key)
+        if isinstance(value, Mapping) and value:
+            data[key] = dict(value)
+    if len(data) == 1:
+        return
+    turn_id = profile.get("turn_id")
+    if isinstance(turn_id, str) and turn_id:
+        data["turn_id"] = turn_id
+    _write(session_id, "context/measured", data, src=_SRC_GATEWAY)
 
 
 def on_step_started(session_id: str, turn: int) -> int:
@@ -916,6 +985,46 @@ def on_approval_decided(
     _write(session_id, "approval/decided", data, src=_SRC_GATEWAY)
 
 
+def on_approval_bridged(
+    session_id: str,
+    *,
+    turn: int | None,
+    approval_id: str,
+    transport: str,
+    outcome: str,
+    reason: str = "",
+    channel: str = "",
+    actor: str = "",
+    owner: str = "",
+) -> None:
+    """Record an action a chat app took on an approval through the notification bridge.
+
+    Written for every attempt, refused ones included, beside the approval's own
+    entries. It never replaces ``approval/decided``: an admitted action resolves
+    the decision future and the waiter writes that entry as it does for any
+    surface. *outcome* is approved, denied, expired or refused; *reason* says why
+    an action was not admitted. *actor* is who took the action, so a refused
+    stranger is on the record too. The transport-supplied strings are clipped like
+    the other id fields. Must never raise, like the other approval emitters.
+    """
+    data: dict[str, Any] = {
+        "approval_id": _clip(_safe_text(approval_id), _MAX_ID_TEXT),
+        "transport": _clip(_safe_text(transport), _MAX_ID_TEXT),
+        "outcome": outcome,
+    }
+    if reason:
+        data["reason"] = reason
+    if turn is not None:
+        data["turn"] = int(turn)
+    if channel:
+        data["channel"] = _clip(_safe_text(channel), _MAX_ID_TEXT)
+    if actor:
+        data["actor"] = _clip(_safe_text(actor), _MAX_ID_TEXT)
+    if owner:
+        data["owner"] = _clip(_safe_text(owner), _MAX_ID_TEXT)
+    _write(session_id, "approval/bridged", data, src=_SRC_GATEWAY)
+
+
 def on_plan_updated(session_id: str, turn: int, *, items: Any) -> None:
     """Record the agent's own task list as the agent just restated it.
 
@@ -1001,6 +1110,7 @@ def on_background_completed(
     cache_read_tokens: int = 0,
     cache_write_tokens: int = 0,
     duration_ms: int = 0,
+    newer_unit: bool = False,
 ) -> None:
     """Record a model call the gateway made ON this session's behalf.
 
@@ -1017,6 +1127,10 @@ def on_background_completed(
     in and leaves the rest at 0, so a zero is "this provider does not bill here",
     not a measurement. ``duration_ms`` is the wall clock the background helper
     measured around the call itself, and it is likewise omitted at 0.
+
+    ``newer_unit`` says *session_id* is the slot's newest unit, which the slot moved
+    to during the call, so its crew log may not exist yet: the entry is held until
+    that unit's first open writes it (:func:`~kiro_crew.crew_log.pending_open.write_when_opened`).
     """
     data: dict[str, Any] = {"kind": kind}
     if model:
@@ -1035,7 +1149,11 @@ def on_background_completed(
         data["tokens"] = {name: count for name, count in tokens.items() if count}
     if duration_ms > 0:
         data["ms"] = int(duration_ms)
-    _write(session_id, "background/completed", data, src=_SRC_GATEWAY)
+    from kiro_crew.crew_log.pending_open import write_when_opened
+
+    # Either way through the pending-open job, so entries still held for this unit are
+    # appended before this one; only a newer unit holds the entry when it has no log.
+    write_when_opened(session_id, "background/completed", data, src=_SRC_GATEWAY, hold=newer_unit)
 
 
 def on_model_selected(session_id: str, model: str, source: str = "", *, turn: int = 0) -> None:

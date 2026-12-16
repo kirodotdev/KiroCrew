@@ -17,17 +17,21 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Mapping
+from typing import FrozenSet, Mapping
 
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
+    ACP_BACKEND_COPILOT,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
+    ACP_BACKEND_STRANDS,
 )
 
 # Records from this owner go to the facade's logger, so a filter or a capture keyed on
@@ -49,11 +53,26 @@ logger = logging.getLogger("kiro_crew.agent_sdk.backends")
 # ``provider/model`` id pi resolved from its own ``models.json``
 # (``test/fixtures/acp_frames/pi/session-live.jsonl``).
 #
+# ``ACP_BACKEND_MIMOCODE`` is a member on the same evidence as opencode, whose ACP
+# server it forks: its ``session/new`` result advertises a ``model`` select whose
+# ``currentValue`` is the ``provider/model`` id named in ``MIMOCODE_CONFIG_CONTENT``
+# (``test/fixtures/acp_frames/mimocode/session-live.jsonl``).
+#
 # ``ACP_BACKEND_DEEPSEEK`` is a member on the same kind of evidence, with one shape
 # to respect: its ``model`` select carries OPAQUE values. Each is a JSON-encoded
 # ``[provider, model]`` pair -- ``["deepseek-official", "deepseek-v4-flash"]`` -- so
 # the value is passed through exactly as advertised rather than parsed. That is what
 # ``ACP_BACKENDS_ADVERTISED_MODEL_SELECTION`` membership is for.
+#
+# ``ACP_BACKEND_COPILOT`` is a member on the Copilot CLI 1.0.107 capture
+# (``test/fixtures/acp_frames/copilot/model-effort.jsonl``), taken on an
+# account whose plan offers model choice: ``session/new`` advertises a ``model``
+# select (category ``model``) whose ``currentValue`` matches ``models.currentModelId``,
+# and a ``model`` write answers with the switched select. Its ``-32602`` reads as a
+# value refusal (``handshake-live.jsonl``: a refused ``allow_all`` value), and an
+# unknown option id answers "Unknown config option", so a session on a plan with
+# only ``auto`` -- whose ``session/new`` advertises no ``model`` select, as every
+# 1.0.100 capture beside it shows -- keeps its default when a pin is inherited.
 ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION = frozenset(
     {
         ACP_BACKEND_CLAUDE,
@@ -62,6 +81,9 @@ ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION = frozenset(
         ACP_BACKEND_PI,
         ACP_BACKEND_GOOSE,
         ACP_BACKEND_DEEPSEEK,
+        ACP_BACKEND_MIMOCODE,
+        ACP_BACKEND_COPILOT,
+        ACP_BACKEND_ANTIGRAVITY,
     }
 )
 
@@ -85,6 +107,28 @@ def model_refusal_phrase(backend: str) -> str:
     so it cannot describe a refused effort or any other option.
     """
     return _MODEL_REFUSAL_PHRASE_BY_BACKEND.get(backend, "")
+
+
+#: How a member of the effort channel below says the CURRENT MODEL takes no effort
+#: level, where the session advertises the option anyway. Copilot CLI 1.0.107 serves
+#: its ``reasoning_effort`` select on every session but answers a write on a model
+#: without that setting with ``-32603`` "Request session.model.setReasoningEffort
+#: failed with message: This model does not support reasoning_effort configuration."
+#: (``test/fixtures/acp_frames/copilot/model-effort.jsonl``). That is neither an
+#: unknown option nor a refused value, so no lower level can succeed either.
+_EFFORT_MODEL_REFUSAL_PHRASE_BY_BACKEND: Mapping[str, str] = {
+    ACP_BACKEND_COPILOT: "does not support reasoning_effort configuration",
+}
+
+
+def effort_refused_by_model(backend: str, exc: BaseException) -> bool:
+    """True when *exc* is *backend* saying its current model has no effort setting.
+
+    ``change_effort`` reads it as "this model has no effort setting": the stored
+    level and overlay roll back, and the change raises ``AcpCommandRefused``.
+    """
+    phrase = _EFFORT_MODEL_REFUSAL_PHRASE_BY_BACKEND.get(backend, "")
+    return bool(phrase) and phrase in str(exc).lower()
 
 
 # Backends that take a reasoning-effort change through
@@ -115,15 +159,18 @@ def model_refusal_phrase(backend: str) -> str:
 #
 # pi IS a member, and joins under its OWN spelling rather than the default one: the
 # option beside its ``model`` select is ``thought_level``, offering off, minimal,
-# low, medium, high and xhigh, and describing itself as "Set the reasoning effort
-# for this session". ``test/fixtures/acp_frames/pi/session-live.jsonl`` carries that
-# select off a live ``session/new`` result, which is the evidence this membership
-# rests on. A DIFFERENT id is not an absent channel -- resolving the id per harness
+# low, medium and high, plus xhigh and max where the model maps them, and describing
+# itself as "Set the reasoning effort for this session".
+# ``test/fixtures/acp_frames/pi/session-live.jsonl`` carries that select off a live
+# ``session/new`` result, which is the evidence this membership rests on, and
+# ``pi/effort-live.jsonl`` the per-model half: max offered and read back on a model
+# that maps it, absent on one that does not. A DIFFERENT id is not an absent channel -- resolving the id per harness
 # is what ``EFFORT_CONFIG_OPTION_IDS`` below already exists for, and reading the
 # difference as absence is what left this harness reporting no effort control at
 # all. Its vocabulary differs too, and that half is answered by
-# ``EFFORT_CONFIG_OPTION_VALUES``: membership says the channel exists, one table
-# says what to call the OPTION and the other what to call the LEVEL.
+# ``EFFORT_CONFIG_OPTION_ABSENT_FOLDS``: membership says the channel exists, one table
+# says what to call the OPTION and the other what to write for ``max`` on a model
+# that stops at ``xhigh``.
 #
 # deepseek IS a member: the same ``session/new`` result carries both selects, the
 # effort one offering off, low, high and max. It advertises that option under its own
@@ -147,15 +194,32 @@ def model_refusal_phrase(backend: str) -> str:
 # the bare code is a value refusal there too. A ``model`` write resets the variant
 # to the new model's first one, which is why the live switch re-applies the level.
 # ``test/fixtures/acp_frames/opencode/effort-live.jsonl`` is the evidence.
+#
+# mimocode is NOT a member, though its parent is. On 0.1.15 the ``session/new`` result
+# carries a ``model`` select and a ``mode`` select and no effort option: a model's
+# reasoning variants are advertised as model ids of their own,
+# ``<provider>/<model>/<variant>`` (``acp/agent.ts:1686-1692``; seen live as
+# ``xiaomi/mimo-v2.6-flash/low`` beside ``xiaomi/mimo-v2.6-flash``), so the level is
+# chosen with the model and there is no separate option for this channel to write.
+# copilot IS a member, under ``reasoning_effort`` (category ``thought_level``),
+# offering low, medium, high, xhigh and max, on the Copilot CLI 1.0.107 capture
+# (``test/fixtures/acp_frames/copilot/model-effort.jsonl``). The
+# select is advertised on every session, but the setting is PER MODEL: on the
+# starting model a write answers ``-32603`` "This model does not support
+# reasoning_effort configuration" (``effort_refused_by_model``), and after a model
+# switch a write of ``high`` reads back as ``high``. A session on a plan with only
+# ``auto`` advertises no such select (the 1.0.100 captures), so it writes nothing.
 ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION = frozenset(
     {
         ACP_BACKEND_CLAUDE,
         ACP_BACKEND_CODEX,
+        ACP_BACKEND_COPILOT,
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_GOOSE,
         ACP_BACKEND_KAS,
         ACP_BACKEND_OPENCODE,
         ACP_BACKEND_PI,
+        ACP_BACKEND_ANTIGRAVITY,
     }
 )
 
@@ -171,9 +235,23 @@ ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION = frozenset(
 # ids carry no suffix at all -- neither may inherit a split it never advertised.
 ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS = frozenset({ACP_BACKEND_CODEX})
 
+# Backends whose ``model`` config option takes ANY string. The push ladder reads a
+# harness's refusal of a value outside its own select as its signal to stay on the
+# backend's default; whether every other member of
+# ``ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION`` refuses such a value was not measured here.
+# A member here answers success instead: MiMo Code 0.1.15's
+# ``setSessionConfigOption`` parses the value into ``provider/model`` and stores it
+# without looking it up. Measured live: an inherited ``claude-opus-5.5`` pin was
+# accepted, and every prompt after it failed inside the harness with
+# ``ProviderModelNotFoundError`` while the ACP turn ended ``end_turn`` with no
+# content, so the session looked like a model that answers nothing. On a member
+# the client therefore judges the value against the advertised select itself
+# before it writes, and a value the select does not carry is handled as refused.
+ACP_BACKENDS_MODEL_SELECT_UNCHECKED = frozenset({ACP_BACKEND_MIMOCODE})
+
 # The ``configId`` each backend spells its reasoning-effort option with. One home
 # for a fact that is per-harness vocabulary, not a constant: claude-agent-acp
-# advertises ``effort``, codex-acp advertises ``reasoning_effort``, KAS advertises
+# advertises ``effort``, codex-acp and Copilot CLI advertise ``reasoning_effort``, KAS advertises
 # ``effortLevel``, pi-acp advertises ``thought_level`` and goose advertises
 # ``thinking_effort`` (opencode takes the default ``effort``), and a session that
 # writes another one's spelling is answered with "unknown config option" and
@@ -189,10 +267,12 @@ ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS = frozenset({ACP_BACKEND_CODEX})
 # prevent. The function is the export.
 EFFORT_CONFIG_OPTION_IDS: Mapping[str, str] = {
     ACP_BACKEND_CODEX: "reasoning_effort",
+    ACP_BACKEND_COPILOT: "reasoning_effort",
     ACP_BACKEND_DEEPSEEK: "reasoning_effort",
     ACP_BACKEND_GOOSE: "thinking_effort",
     ACP_BACKEND_KAS: "effortLevel",
     ACP_BACKEND_PI: "thought_level",
+    ACP_BACKEND_ANTIGRAVITY: "thinking_level",
 }
 
 #: The spelling used by every backend without a row in
@@ -210,7 +290,7 @@ DEFAULT_EFFORT_CONFIG_OPTION_ID = "effort"
 # travels as ``session/set_config_option``, and this set says who decides there is
 # a level to send. A harness in the first and not the second is asked
 # ``model_supports_effort``, which is a NAME test -- it answers True for the
-# Claude and GPT families and False for everything it does not recognise, so on a
+# Claude, GPT and Ergo families and False for everything it does not recognise, so on a
 # harness serving the operator's own model ids it answers False for every ordinary
 # session and the effort control never appears.
 #
@@ -252,10 +332,60 @@ DEFAULT_EFFORT_CONFIG_OPTION_ID = "effort"
 # "Effort configuration is currently not available on <model>", and
 # claude-agent-acp rebuilds its effort options per model from
 # ``supportedEffortLevels`` -- so the registry, which knows which model families
-# take a level, is the right authority for them.
+# take a level, is the right authority for a concrete model id. A claude session
+# on no concrete id (``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL``) is the one case the
+# registry cannot name, and there the option the adapter built for that model
+# answers instead.
+#
+# mimocode is NOT a member: membership presumes the effort channel above, which it is
+# outside. Its levels are model ids, so no advertised effort option exists to read.
 ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION = frozenset(
-    {ACP_BACKEND_DEEPSEEK, ACP_BACKEND_GOOSE, ACP_BACKEND_OPENCODE, ACP_BACKEND_PI}
+    {
+        ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_DEEPSEEK,
+        ACP_BACKEND_GOOSE,
+        ACP_BACKEND_OPENCODE,
+        ACP_BACKEND_PI,
+    }
 )
+
+# Backends whose unpinned session serves a pseudo-model rather than a concrete
+# id: the head of the advertised model list, which claude-agent-acp names
+# ``default`` and reports when no model setting applies, or no id at all where a
+# build reports the ``model`` option's current value as ``""``. The registry and
+# its name heuristic recognise neither, so asking them would hide the effort
+# control on every such session and drop a configured level at start. The adapter
+# still rebuilds its effort select for the model it actually serves, so for a
+# member on the pseudo-model that select answers whether a level applies
+# (``AcpProvider.supports_effort``); every concrete id keeps the registry answer.
+ACP_BACKENDS_DEFAULT_PSEUDO_MODEL = frozenset({ACP_BACKEND_CLAUDE})
+
+# Backends whose session offers the ``ultracode`` switch to the dashboard: it changes
+# how Claude Code plans work, not which tools run or how they are approved. Opt-in
+# (harness-parity H6); see claude-code-provider.md, "The ultracode switch".
+ACP_BACKENDS_ULTRACODE_CONFIG_OPTION = frozenset({ACP_BACKEND_CLAUDE})
+
+#: The ``configId`` of that switch.
+ULTRACODE_CONFIG_OPTION_ID = "ultracode"
+
+# Backends whose session offers the ``fast`` switch (Fast mode) to the dashboard: it
+# changes how fast the model answers and what a turn costs, not which tools run or how
+# they are approved. Opt-in (harness-parity H6); see claude-code-provider.md, "The Fast
+# mode switch".
+ACP_BACKENDS_FAST_MODE_CONFIG_OPTION = frozenset({ACP_BACKEND_CLAUDE})
+
+# Backends whose session offers the ``approveForMe`` option Crew sets: the engine
+# approves tool calls on its own (``acp/kas_approve_for_me.py``). Not kiro-cli's own
+# engine: it declares no such option to Crew, so Crew holds the switch off there.
+# KAS 0.66.111 (kiro-cli 3.4.0's relay): spawned with the classifier switch off,
+# session/new lists no option and a shell call asks
+# (acp_frames/kas/approve-for-me-off-live.jsonl); with it enforced the option is
+# listed, written on, and the call runs unasked with
+# ``_meta.kiro.trustClassifierApproved`` (acp_frames/kas/approve-for-me-on-live.jsonl).
+ACP_BACKENDS_APPROVE_FOR_ME = frozenset({ACP_BACKEND_KAS})
+
+#: The ``configId`` of that switch.
+FAST_MODE_CONFIG_OPTION_ID = "fast"
 
 
 def effort_config_option_id(backend: str) -> str:
@@ -278,34 +408,29 @@ def effort_config_option_id(backend: str) -> str:
 # are per-harness vocabulary rather than a constant.
 #
 # Asked only where the two vocabularies genuinely differ, so most harnesses have no
-# row. Crew's ladder (``kiro_crew.effort.EFFORT_LEVELS``) is low, medium, high,
-# xhigh, max; pi's ``thought_level`` is off, minimal, low, medium, high, xhigh. Every
-# Crew level but ``max`` is spelled identically, so pi's row is exactly that one
-# fold, onto the ceiling its own capture advertises
-# (``test/fixtures/acp_frames/pi/session-live.jsonl``). pi's two EXTRA values are not
-# folds in the other direction and are absent here deliberately: the dropdown is
-# filled from what the harness advertised, so a member picking ``minimal`` sends
-# ``minimal``, and nothing maps a Crew level onto ``off`` -- clearing the level is
-# ``clear_effort``, not a level of its own.
-#
-# A DECLARED fold and not the reactive step-down in
-# ``AcpProvider._set_effort_config_option``, which is why this table exists rather
-# than the ladder being left to cover it. That step-down descends only when the
-# refusal is RECOGNISED, and ``_is_config_value_rejection`` recognises a bare
-# ``-32602`` on per-adapter grounds its own docstring states -- along with the
-# requirement that a harness joining ``ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION`` have
-# its ``-32602`` semantics checked before it joins. The pi corpus carries no
-# config-value refusal at all, so pushing ``max`` to pi would rest on an unchecked
-# guess: read as a value refusal it descends correctly, read as anything else it
-# propagates -- and on the live-change path that resets the session. Folding before
-# the write means pi is never asked for a value it never advertised, and the ladder
-# stays the backstop for the per-model ceilings it was built for.
-EFFORT_CONFIG_OPTION_VALUES: Mapping[str, Mapping[str, str]] = {
+# row, and today none does. pi had one, folding ``max`` onto ``xhigh`` while its
+# capture topped out at ``xhigh``; pi 1.3.0 offers ``max`` itself on a model that
+# maps it (``test/fixtures/acp_frames/pi/effort-live.jsonl``), and the fold sent
+# ``xhigh`` there when the user picked ``max``. pi spells every level it shares with
+# Crew identically, so it needs no row here; the one level it folds, and only where
+# the model lacks it, is in ``EFFORT_CONFIG_OPTION_ABSENT_FOLDS`` below. Either way
+# the push writes only an advertised value, so no refusal shape has to be read.
+EFFORT_CONFIG_OPTION_VALUES: Mapping[str, Mapping[str, str]] = {}
+
+# A fold taken only when the session's advertised list LACKS the level and HAS the
+# fold's target. pi's models before 1.3.0, and a 1.3.0 model that maps ``xhigh`` but
+# not ``max``, top out at ``xhigh``; a ``max`` saved for such a model ran at ``xhigh``
+# and must keep doing so, rather than being hidden and leaving the session on pi's
+# default while the slot still records ``max``. Every other missing level stays
+# hidden, and where ``max`` is advertised it is written as ``max``.
+EFFORT_CONFIG_OPTION_ABSENT_FOLDS: Mapping[str, Mapping[str, str]] = {
     ACP_BACKEND_PI: {"max": "xhigh"},
 }
 
 
-def effort_config_option_value(backend: str, level: str) -> str:
+def effort_config_option_value(
+    backend: str, level: str, advertised: list[str] | None = None
+) -> str:
     """The value *backend*'s effort option spells Crew's *level* with.
 
     The value-side twin of :func:`effort_config_option_id`, read by the same sites
@@ -318,8 +443,59 @@ def effort_config_option_value(backend: str, level: str) -> str:
 
     A backend without a row, and a level a backend already spells the same way, come
     back unchanged, so a harness whose vocabulary matches Crew's is untouched.
+
+    *advertised* is the session's own list of values, where the caller has one. A
+    value it lacks takes the backend's ``EFFORT_CONFIG_OPTION_ABSENT_FOLDS`` row when
+    that row's target IS advertised; otherwise the value comes back as spelled.
     """
-    return EFFORT_CONFIG_OPTION_VALUES.get(backend, {}).get(level, level)
+    value = EFFORT_CONFIG_OPTION_VALUES.get(backend, {}).get(level, level)
+    if advertised and value not in advertised:
+        fold = EFFORT_CONFIG_OPTION_ABSENT_FOLDS.get(backend, {}).get(value)
+        if fold is not None and fold in advertised:
+            return fold
+    return value
+
+
+# Values a backend's effort select offers that mean "no override", not a level.
+# opencode 1.19 appends ``default`` to every reasoning model's variants
+# (``test/fixtures/acp_frames/opencode/effort-live.jsonl``); Crew's own no-override
+# state is the cleared slot level (``clear_effort``), so the value is dropped from
+# the advertised levels rather than offered, accepted or stepped down onto.
+# claude-agent-acp also offers ``default``, but outside
+# ``ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION`` the registry, not the advertised
+# list, decides what it may be sent, so it needs no row here. Its ``default`` is
+# what a live clear writes, which ``EFFORT_CONFIG_OPTION_CLEAR_VALUES`` below
+# records; a value hidden here never reaches that check, so no backend has both.
+EFFORT_CONFIG_OPTION_NO_OVERRIDE_VALUES: Mapping[str, frozenset[str]] = {
+    ACP_BACKEND_OPENCODE: frozenset({"default"}),
+}
+
+
+def effort_config_option_levels(backend: str, values: list[str]) -> list[str]:
+    """*values* advertised by *backend*'s effort option, minus its no-override values."""
+    hidden = EFFORT_CONFIG_OPTION_NO_OVERRIDE_VALUES.get(backend, frozenset())
+    return [value for value in values if value not in hidden]
+
+
+# The value a backend's effort option takes to DROP a level live, for a backend
+# measured doing so. claude-agent-acp's ``default`` clears the adapter's flag layer
+# and hands effort back to the CLI's own per-model resolution, which is what a cold
+# start with no slot level runs: ``test/fixtures/acp_frames/claude/effort-clear-live.jsonl``
+# writes ``high`` and then ``default`` on one session and reads each back.
+# ``clear_effort`` writes this value instead of asking for a session reset. A backend
+# without a row keeps the reset. Opt-in (harness-parity H6): opencode offers a
+# ``default`` too, but no capture shows what writing it does there, so it has no row.
+#
+# Read ONLY through :func:`effort_config_option_clear_value`, for the reason
+# ``EFFORT_CONFIG_OPTION_IDS`` gives.
+EFFORT_CONFIG_OPTION_CLEAR_VALUES: Mapping[str, str] = {
+    ACP_BACKEND_CLAUDE: "default",
+}
+
+
+def effort_config_option_clear_value(backend: str) -> str | None:
+    """The value that clears *backend*'s effort level live, or None when only a reset does."""
+    return EFFORT_CONFIG_OPTION_CLEAR_VALUES.get(backend)
 
 
 # Backends that resolve the WIRE model id from the provider's OWN advertised list
@@ -349,6 +525,13 @@ def effort_config_option_value(backend: str, level: str) -> str:
 # is the only vocabulary its ``session/set_config_option`` accepts, and the static
 # registry names none of them.
 #
+# ``ACP_BACKEND_MIMOCODE`` is a member for the capture half for opencode's reason: its
+# ids are ``provider/model`` pairs from its own provider list, and a model's
+# reasoning variants are advertised as further rows of the same select
+# (``xiaomi/mimo-v2.6-pro/high``) rather than as a separate effort option, so the
+# advertised select is the only vocabulary its ``session/set_config_option``
+# accepts.
+#
 # ``ACP_BACKEND_PI`` is a member for the capture half too, and its ids come from
 # the same place opencode's do: ``provider/model`` pairs out of the operator's own
 # ``models.json`` (``ollama/llama3.2:3b`` for a local model), which no static
@@ -359,6 +542,16 @@ def effort_config_option_value(backend: str, level: str) -> str:
 # values are JSON-encoded ``[provider, model]`` pairs drawn from the harness's live
 # service catalog. Nothing can spell one of those from a stored bare model name, so
 # a pick that did not come from the capture is a pick the session refuses.
+#
+# ``ACP_BACKEND_COPILOT`` is a member for the capture half, and for what membership
+# keeps OFF its picker. Copilot CLI 1.0.100 advertises no model select and no
+# ``models`` block on ``session/new``; ``/model list`` answered "only Auto mode is
+# available on your plan" on the recording account. A non-member's picker is read
+# from kiro-cli's ``--list-models`` catalog, which names models this harness does not
+# serve, so membership is what makes ``GET /api/models`` answer from copilot's own
+# namespace -- ``auto`` alone until a session advertises more, which a session on a
+# plan with model choice does: on Copilot CLI 1.0.107 ``session/new`` carries a
+# ``models`` block and a ``model`` select (``copilot/model-effort.jsonl``).
 ACP_BACKENDS_ADVERTISED_MODEL_SELECTION = frozenset(
     {
         ACP_BACKEND_CLAUDE,
@@ -367,8 +560,32 @@ ACP_BACKENDS_ADVERTISED_MODEL_SELECTION = frozenset(
         ACP_BACKEND_PI,
         ACP_BACKEND_GOOSE,
         ACP_BACKEND_DEEPSEEK,
+        ACP_BACKEND_COPILOT,
+        ACP_BACKEND_MIMOCODE,
+        ACP_BACKEND_ANTIGRAVITY,
     }
 )
+
+# Advertised-selection backends whose list, read by the shared-runtime feed
+# (``AcpSessionHandle._feed_advertised_model_cache``), replaces the saved
+# cross-session model list at once even when it drops ids, instead of being held
+# until a second read confirms it (``refresh_advertised_models(confirm_shrink=...)``).
+# Codex is the member: the hold keeps its picker offering models the account's list
+# has dropped (the accepted cost is in docs/system-specs/common/model-selection.md).
+ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE = frozenset({ACP_BACKEND_CODEX})
+
+# Backends whose ``configOptions`` ``model`` select is the canonical model
+# vocabulary even when the same session response also carries a ``models``
+# object. Most advertised-selection hosts advertise one list or the other; this
+# set exists for a host that advertises both with different values.
+#
+# Antigravity ACP 1.4.4 advertises ``models.availableModels`` as model+thinking
+# pairs (``gemini-3.8-flash-high``) while its ``model`` select accepts the bare
+# model id and its ``thinking_level`` select carries the effort. A write of the
+# pair returns success but leaves ``currentValue`` unchanged, so treating the
+# pair list as the picker vocabulary makes a model switch silently do nothing.
+# The select is therefore the authority for this host.
+ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL = frozenset({ACP_BACKEND_ANTIGRAVITY})
 
 # Backends that seed a per-session settings file — claude-agent-acp's
 # ``settings.local.json`` — to lock the model + permission surface. The file is
@@ -382,9 +599,10 @@ ACP_BACKENDS_ADVERTISED_MODEL_SELECTION = frozenset(
 # opencode is NOT a member, and the reason is not that nothing is supplied to it:
 # this set drives the RE-SEED on ``set_model``, because claude's
 # ``settings.local.json`` pins the model. What opencode is handed is inline config in
-# its own environment carrying ``permission`` alone, and its model travels as a
-# config option, so a claim that switches model leaves nothing stale to re-seed --
-# and there is no file of Crew's in the work dir at all.
+# its own environment carrying ``permission`` (plus, on a conductor's or a Bot's own
+# chat and a sub-agent, an ``mcp`` switch-off of opencode's own servers) and never a
+# model: its model travels as a config option, so a claim that switches model leaves
+# nothing stale to re-seed -- and there is no file of Crew's in the work dir at all.
 #
 # deepseek is NOT a member, and for it the answer is simpler than for either
 # harness above: Crew writes no file for it at all. What it supplies to the child is
@@ -404,8 +622,11 @@ def resolve_cc_permission_mode(explicit: str | None, backend: str) -> str | None
     Two opt-ins, one answer: the caller's own per-session request (the dashboard
     slot's Auto intent) first, then :data:`CC_PERMISSION_MODE_ENV` for an operator
     who wants every session on the backend's classifier. ``None`` leaves the
-    seeded ``settings.local.json`` without a ``defaultMode`` key at all, which is
-    the backend's own per-tool default -- so with nothing asking, nothing widens.
+    seeded ``settings.local.json`` without a ``defaultMode`` key at all, so the
+    user's own settings name the starting mode. With
+    :data:`CC_PIN_INHERITED_MODE_ENV` on, ``AcpClient._pin_claude_starting_mode``
+    then moves an ``auto`` or ``bypassPermissions`` start of a session that
+    carries Crew's tools to ``default``, at or above the adapter's version floor.
 
     Fail-closed in both axes. A backend that seeds no per-session settings file
     gets ``None``, asked of :data:`ACP_BACKENDS_SEED_LOCAL_SETTINGS` rather than of
@@ -431,12 +652,45 @@ def resolve_cc_permission_mode(explicit: str | None, backend: str) -> str | None
         return CC_PERMISSION_MODE_AUTO
     if requested:
         logger.warning(
-            "permission mode %r is not recognised (only %r is); this session runs on "
-            "the backend's own per-tool default",
+            "permission mode %r is not recognised (only %r is); this session runs as "
+            "if no mode was requested",
             requested,
             CC_PERMISSION_MODE_AUTO,
         )
     return None
+
+
+#: Operator lever, off by default, read by :func:`resolve_cc_pin_inherited_mode`.
+CC_PIN_INHERITED_MODE_ENV = "KIROCREW_CC_PIN_INHERITED_MODE"
+
+
+def resolve_cc_pin_inherited_mode() -> bool:
+    """Whether a claude session that carries Crew's tools has its starting mode pinned.
+
+    Off by default: such a session keeps the mode the user's own settings or its
+    resumed transcript start it in, ``auto`` included. On, an ``auto`` or
+    ``bypassPermissions`` start that Crew did not request is moved to ``default``
+    before the first prompt (``AcpClient._pin_claude_starting_mode``). A truthy
+    value (``1``, ``true``, ``yes``, ``on``) turns it on. Any other value leaves it
+    off, and one that is not a falsy spelling warns, since a lever an operator
+    believes is set should not do nothing in silence.
+    """
+    # Function-scope import: an owner module imports only the standard library and
+    # the facade at module scope (``test_backends_vocabulary_family``).
+    from kiro_crew.constants import ENV_FALSY, ENV_TRUTHY
+
+    raw = os.environ.get(CC_PIN_INHERITED_MODE_ENV, "")
+    value = raw.strip().lower()
+    if value in ENV_TRUTHY:
+        return True
+    if value and value not in ENV_FALSY:
+        logger.warning(
+            "%s=%r is not recognised (set it to 1 to turn it on); the starting-mode "
+            "pin stays off",
+            CC_PIN_INHERITED_MODE_ENV,
+            raw,
+        )
+    return False
 
 
 # Which model-registry NAMESPACE a backend's ids live in. This is a registry index
@@ -472,6 +726,11 @@ _MODEL_REGISTRY_NAMESPACE_BY_BACKEND: dict = {
     ACP_BACKEND_OPENCODE: "opencode",
     # pi likewise: ``provider/model`` pairs from the operator's own models.json.
     ACP_BACKEND_PI: "pi",
+    # MiMo Code likewise, and not opencode's bucket even though it forks opencode:
+    # its provider list is its own (``xiaomi/…``, ``mimo/…``), so a shared bucket
+    # would let one harness's advertised ids replace what the picker offers for the
+    # other.
+    ACP_BACKEND_MIMOCODE: "mimocode",
     # goose likewise, and it is the sharpest case: its ``session/new`` advertises the
     # whole provider catalog it could reach, so sharing the ``acp`` bucket would not
     # merely mix two harnesses' ids -- it would replace kiro-cli's advertised catalog
@@ -482,7 +741,84 @@ _MODEL_REGISTRY_NAMESPACE_BY_BACKEND: dict = {
     # other harness spells, so a shared bucket would offer the picker ids that only
     # one backend can accept.
     ACP_BACKEND_DEEPSEEK: "deepseek",
+    # copilot gets its own key: its ids are the Copilot service's catalog
+    # (``auto``, ``claude-sonnet-4.5``, ``gpt-5.4`` ...) as that account is entitled
+    # to them, so sharing the ``acp`` bucket would let a Copilot session replace the
+    # list the picker offers for kiro-cli with models kiro-cli cannot serve.
+    ACP_BACKEND_COPILOT: "copilot",
+    # strands gets its own key: its ids are ``provider/model`` strings (or bare
+    # Bedrock ids) the Strands CLI resolves, a vocabulary no other harness serves.
+    ACP_BACKEND_STRANDS: "strands",
+    ACP_BACKEND_ANTIGRAVITY: "antigravity",
 }
+
+
+#: Backends that take their model as a LAUNCH argument and have no model channel on
+#: the ACP wire. The Strands CLI's Python-project mode reads ``--model`` when it
+#: starts and answers no ``session/set_model`` or model config option, so a member's
+#: startup apply sends nothing (the spawn already passed the pin). A switch on an idle
+#: session replaces the process with one launched on the new model, and that process
+#: ``session/load``s the same session id, so the harness replays its own history
+#: (``acp.launch_tuning``). Strands' own TUI switches the same way: it restarts its
+#: worker on the new model. Such a harness advertises no model list either, so its
+#: picker offers ``auto`` and the model Kiro Crew's settings name for it, and an id
+#: another harness's catalog owns is refused rather than relaunched on.
+ACP_BACKENDS_MODEL_AT_LAUNCH: FrozenSet[str] = frozenset({ACP_BACKEND_STRANDS})
+
+#: Backends on which ONE process can run each of its sessions on its own model,
+#: because the model request names the session it is for. A sub-agent given a
+#: session on its parent's process can then be put on its own pin there
+#: (``apply_configured_model``); on a non-member a pin needs a process of its own,
+#: which is what the sub-agent start gives it.
+#:
+#: Opt-in, like every capability set, and a SEPARATE claim from the two channel
+#: sets above: those say which request switches a model, this says the switch
+#: reaches one session of a process that hosts several. kiro-cli is a member on
+#: ``session/set_model`` and codex on ``session/set_config_option``: both requests
+#: carry the ``sessionId`` (``AcpSessionHandle.set_model``), and both harnesses
+#: host a parent and its sub-agents on one process (``ACP_BACKENDS_SESSION_SHARING``).
+#: KAS is a member: the engine writes a model to the addressed session's own state,
+#: so two sessions of one process run on two models (measured on ``@kiro/agent``
+#: 0.66.127, one session switched to another model while its sibling kept its
+#: own). It is read only for a parent whose process may host sub-agents
+#: (``ACP_BACKENDS_SESSION_SHARING`` plus ``acp.kas_subagent_sharing``).
+ACP_BACKENDS_MODEL_PER_SESSION: FrozenSet[str] = frozenset(
+    {ACP_BACKEND_KIRO, ACP_BACKEND_CODEX, ACP_BACKEND_KAS}
+)
+
+#: Backends that take their reasoning effort as a LAUNCH argument, by the same
+#: mechanism: the Strands CLI reads ``--effort`` when it starts, so a level is
+#: applied at spawn and a change relaunches the process and reloads the session. A
+#: separate set from the model one because the two flags are separate facts of the
+#: CLI, and a harness can take one at launch and the other on the wire.
+#:
+#: antigravity is NOT a member of either launch set: Antigravity ACP 1.4.4
+#: advertises ``model`` and ``thinking_level`` select options on ``session/new``
+#: and ``session/load`` (``test/fixtures/acp_frames/antigravity/handshake-live.jsonl``)
+#: and is launched with no model or effort argument, so both change on the live
+#: session (:data:`ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION`,
+#: :data:`ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION`).
+ACP_BACKENDS_EFFORT_AT_LAUNCH: FrozenSet[str] = frozenset({ACP_BACKEND_STRANDS})
+
+#: The levels each member of :data:`ACP_BACKENDS_EFFORT_AT_LAUNCH` takes on its argv.
+#: Strands: ``EFFORT_LEVELS`` in ``@strands-agents/harness``, read by
+#: ``cli/arguments.js`` in the pinned release; each of Crew's own levels is spelled the
+#: same there.
+EFFORT_LEVELS_AT_LAUNCH_BY_BACKEND: Mapping[str, FrozenSet[str]] = {
+    ACP_BACKEND_STRANDS: frozenset(
+        {"auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"}
+    ),
+}
+
+
+def launch_effort_supported(backend: str, level: str) -> bool:
+    """Whether a launch-effort harness's CLI takes *level* on its argv.
+
+    The one vocabulary a live change, every cold start and the launch argv judge a
+    level by, so a level the switch accepted is the level the next start launches
+    with. ``False`` for any backend outside the table.
+    """
+    return bool(level) and level in EFFORT_LEVELS_AT_LAUNCH_BY_BACKEND.get(backend, ())
 
 
 def model_registry_namespace(backend: str) -> str:

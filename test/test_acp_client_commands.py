@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from acp_client_helpers import _native_projection_for_fake_processes  # noqa: F401 - fixture
 from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401 - fixture
+from redaction_structured_cases import github_classic
 
 from kiro_crew.acp.client import AcpClient, format_command_result, parse_slash_command
 
@@ -27,6 +28,26 @@ class TestSendCommand:
 
         result = await client.send_command("/usage")
         assert "42%" in result
+
+    @pytest.mark.asyncio
+    async def test_send_command_raises_when_kiro_cli_refuses(self, tmp_path):
+        # kiro-cli 2.34.0 refuses an /effort level with success: false and no
+        # JSON-RPC error; the effort senders warn and roll back only on a raise.
+        from kiro_crew.acp.client import AcpError
+
+        client = AcpClient(work_dir=tmp_path)
+        client._session_id = "s1"
+        client._process = MagicMock()
+        client._process.returncode = None
+        client.ensure_ready = AsyncMock()
+        client._send_request = AsyncMock(return_value=10)
+        client._wait_for_response = AsyncMock(
+            return_value={"success": False, "message": "invalid effort level 'bogus'"}
+        )
+
+        with pytest.raises(AcpError, match="invalid effort level 'bogus'") as refused:
+            await client.send_command("/effort", args={"level": "bogus"})
+        assert refused.value.command_refused is True
 
     @pytest.mark.asyncio
     async def test_send_command_timeout_returns_empty(self, tmp_path):
@@ -56,7 +77,7 @@ class TestSendCommand:
         )
 
         # send_command MUST run raw text through the redactor before returning.
-        # The redactor itself is unit-tested separately in test_security.py;
+        # The redactor itself is unit-tested separately in test_security_exfil_urls.py;
         # here we verify the call site wires it up at all (a vacuous isinstance
         # check would not catch a missed redact step).
         with patch(
@@ -96,7 +117,11 @@ class TestCancelSession:
     async def test_cancel_no_session_id_skips(self, tmp_path):
         client = AcpClient(work_dir=tmp_path)
         client._session_id = None
+        cancel_ts = client._cancel_ts
         await client.cancel_session()  # should not raise
+        # No session to cancel, so no cancel is armed for the read loop.
+        assert client._cancelled is False
+        assert client._cancel_ts == cancel_ts
 
     @pytest.mark.asyncio
     async def test_cancel_no_process_skips(self, tmp_path):
@@ -221,18 +246,19 @@ class TestWaitForCompaction:
         client = AcpClient(work_dir=tmp_path)
         from kiro_crew.acp.types import METHOD_COMPACTION_STATUS, JsonRpcMessage
 
+        secret = github_classic(seed=14)
         msg = JsonRpcMessage(
             method=METHOD_COMPACTION_STATUS,
             params={
                 "status": {"type": "failed"},
-                "summary": "backend error: key AKIAIOSFODNN7EXAMPLE rejected",
+                "summary": f"backend error: key {secret} rejected",
             },
         )
         client._read_message = AsyncMock(return_value=msg)
 
         result = await client.wait_for_compaction(timeout=5.0)
         assert result["type"] == "failed"
-        assert "AKIAIOSFODNN7EXAMPLE" not in result["summary"]
+        assert secret not in result["summary"]
         assert "[REDACTED: credential]" in result["summary"]
 
     @pytest.mark.asyncio
@@ -311,15 +337,19 @@ class TestParseSlashCommand:
         assert name == "compact"
         assert args == {}
 
-    def test_command_with_value(self):
-        name, args = parse_slash_command("/agent planner")
-        assert name == "agent"
-        assert args == {"value": "planner"}
-
-    def test_command_with_multi_word_value(self):
-        name, args = parse_slash_command("/usage detailed view")
-        assert name == "usage"
-        assert args == {"value": "detailed view"}
+    @pytest.mark.parametrize(
+        ("text", "expected_name", "expected_value"),
+        [
+            pytest.param("/agent planner", "agent", "planner", id="command_with_value"),
+            pytest.param(
+                "/usage detailed view", "usage", "detailed view", id="command_with_multi_word_value"
+            ),
+        ],
+    )
+    def test_command_value(self, text, expected_name, expected_value):
+        name, args = parse_slash_command(text)
+        assert name == expected_name
+        assert args == {"value": expected_value}
 
 
 class TestStreamCommand:

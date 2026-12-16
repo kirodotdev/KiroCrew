@@ -19,21 +19,35 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Dict, Mapping, Optional, Tuple
 
+from kiro_crew import edition
 from kiro_crew.config.paths import config_dir
 from kiro_crew.platform.context import PlatformCompositionError
-from kiro_crew.platform.governance_parts.archetypes import _compose_controls
+from kiro_crew.platform.governance_parts.archetypes import (
+    ScopedMap,
+    ScopedRuleset,
+    _compose_controls,
+)
+from kiro_crew.platform.governance_parts.baseline import (
+    LTS_SLACK_CHANNELS,
+    LTS_UPDATE_CHANNEL,
+    LTS_YOLO_MAX_SECONDS,
+)
 from kiro_crew.platform.governance_parts.carriers import (
+    _POLICY_DISTRIBUTION_CACHE_ONLY_ENV,
     _POLICY_DISTRIBUTION_URL_ENV,
     BootControls,
     GovernanceCeiling,
     PolicyDistribution,
     UpdatePins,
+    _is_lts,
     _version_tuple,
 )
 from kiro_crew.platform.governance_parts.parsing import (
     _SANDBOX_FLAGS_SCOPE,
     _read_json_file,
+    baseline_controls,
     parse_policy,
+    with_inner_baseline,
 )
 from kiro_crew.platform.governance_parts.signature import _verify_policy_signature
 from kiro_crew.sel import sel
@@ -67,11 +81,6 @@ TIER_HOME = "home"  # ~/.kiro/crew/security_policy.json
 # ``assert_governance_paths_protected`` is a BOOT check that must not import the
 # fetch engine to know what it is asserting.
 _POLICY_CACHE_LEAF = "policy_cache"
-
-# Also duplicated from ``policy_distribution``, and pinned by the same test.  Named
-# here because the tier's ENTRY condition has to know about cache-only mode: such a
-# child is deliberately given no source, so a source-only gate would skip the tier.
-_POLICY_DISTRIBUTION_CACHE_ONLY_ENV = "KIROCREW_POLICY_CACHE_ONLY"
 
 
 def _policy_home_path() -> Path:
@@ -148,6 +157,15 @@ def reset_process_state() -> None:
     _process_state = _TierProcessState()
 
 
+def bundled_tier_loaded() -> bool:
+    """Whether a load in this process resolved a companion-bundled ceiling.
+
+    A process that never runs the composition (``gatewayd``) cannot see that tier,
+    so the owning gateway tells it (``mcp_gateway.tab_tenancy.ceiling_bundled``).
+    """
+    return _process_state.last_bundled is not None
+
+
 def last_composed_ceiling() -> Optional["GovernanceCeiling"]:
     """The last fold that actually LANDED, or ``None`` before the first one.
 
@@ -181,8 +199,8 @@ def _intersect_ceilings(
     omission.
 
     Everything outside ``controls`` stays the AUTHORITY's -- identity, signature
-    state, tier, distribution pins and the update *commands* -- except the two update
-    pins that are themselves restrictions, which fold (:func:`_intersect_update_pins`).
+    state, tier, distribution pins and the update *commands* -- except the update pins
+    that are themselves restrictions, which fold (:func:`_intersect_update_pins`).
     (The distribution pins are additionally re-applied by :func:`compose_tier_ladder`,
     which owns the one case this function cannot see: an authority that declared no
     pins at all, where keeping "the authority's" would discard the pins of the tier
@@ -198,7 +216,10 @@ def _intersect_ceilings(
     failure, a lower tier's restriction is silently voided:
 
     * **A restriction that folds** -- ``updates.source`` (an allowlist; empty permits
-      any remote) and ``updates.min_version`` (a floor; empty is none).  A subordinate
+      any remote), ``updates.min_version`` (a floor; empty is none),
+      ``updates.channel`` (the authority's, else the subordinate's),
+      ``updates.unattended_apply`` (``false`` from either tier stands) and
+      ``yolo_max_seconds`` (the lower cap).  A subordinate
       supplying one where the authority left it empty NARROWS the ceiling, so it is
       kept; where both set one, the authority's source stands and the higher floor
       wins.  Keeping "the authority's" here would discard a pure tightening and let
@@ -207,7 +228,16 @@ def _intersect_ceilings(
       chose, so a lower tier supplying one redirects nothing; ``compose_tier_ladder``
       lets the first declared value through.
     * **Absence means the fail-closed floor** -- ``fallback_profile``, ``tier``,
-      identity, signature state, and the update *commands* (``check_command``,
+      identity, signature state, ``mcp_registry_local_control_plane`` (an admin
+      opt-in that widens a registry-governed host, so a lower tier supplying it is
+      an escalation), ``mcp_registry_mode`` (registry mode also binds the loopback
+      launch site and loosens session readiness, so it is not a pure narrowing; a
+      host's own config can turn it on anyway), the ``skill_budgets`` allowances (a
+      size the fleet chose, not a restriction, so a lower tier supplying one would
+      replace the fleet's value; where the authority is silent the host's own
+      config decides), ``telemetry_otlp_endpoint`` (a
+      collector metrics go to, so a lower tier supplying one adds egress), and the
+      update *commands* (``check_command``,
       ``apply_command``, ``platform_commands``: a command runs unsandboxed as the
       gateway, so a lower tier supplying one is an escalation, not a restriction).
       Authority-only, never ``authority.x or subordinate.x``.  For
@@ -239,7 +269,9 @@ def _intersect_ceilings(
         merged[scope] = _compose_controls(existing, sub_control)
     boot = BootControls(
         require_sandbox=authority.boot.require_sandbox or subordinate.boot.require_sandbox,
-        allow_terminal=authority.boot.allow_terminal and subordinate.boot.allow_terminal,
+        allow_terminal=_compose_allow_terminal(
+            authority.boot.allow_terminal, subordinate.boot.allow_terminal
+        ),
         fail_closed=authority.boot.fail_closed or subordinate.boot.fail_closed,
     )
     # ``fallback_profile`` is deliberately NOT listed: ``replace(authority, ...)``
@@ -249,20 +281,48 @@ def _intersect_ceilings(
         boot=boot,
         controls=merged,
         updates=_intersect_update_pins(authority.updates, subordinate.updates),
+        yolo_max_seconds=_lower_cap(authority.yolo_max_seconds, subordinate.yolo_max_seconds),
+        # A retired row either tier names keeps the folded host governed.
+        retired_rows=tuple(dict.fromkeys((*authority.retired_rows, *subordinate.retired_rows))),
     )
 
 
+def _compose_allow_terminal(
+    authority: Optional[bool], subordinate: Optional[bool]
+) -> Optional[bool]:
+    """A tier that refuses wins; a tier that is silent (``None``) has no say."""
+    if authority is False or subordinate is False:
+        return False
+    if authority is None and subordinate is None:
+        return None
+    return True
+
+
+def _lower_cap(authority: int, subordinate: int) -> int:
+    """Two ``yolo_max_seconds`` caps fold to the lower; 0 (no cap) yields to either."""
+    caps = [cap for cap in (authority, subordinate) if cap > 0]
+    return min(caps) if caps else 0
+
+
 def _intersect_update_pins(authority: UpdatePins, subordinate: UpdatePins) -> UpdatePins:
-    """Fold the two update pins that are restrictions; keep the commands the authority's.
+    """Fold the update pins that are restrictions; keep the commands the authority's.
 
     ``source`` is an allowlist and ``min_version`` a floor, so a subordinate that sets
     one the authority left empty tightens the ceiling and must not be discarded.  Two
     source globs have no expressible intersection, so where both are set the
     authority's stands (the subordinate cannot loosen it; its own narrowing is not
-    applied).  Two floors intersect as the higher one; an unparseable floor imposes
-    none (:meth:`UpdatePins.meets_min_version`), so it yields to a parseable one.
+    applied).  Two floors intersect as the higher one; at one release a PEP 440
+    stamped authority floor (``0.12.3rc13``) yields to the other tier's, so the
+    downgrade refusal, which reads the kept floor in PEP 440 order, keeps a
+    subordinate's final-release floor.  An unparseable floor imposes none
+    (:meth:`UpdatePins.meets_min_version`), so it yields to a parseable one.
+    ``unattended_apply`` is a restriction too: ``true`` is the permissive value an
+    absent key also reads as, so either tier's ``false`` stands.
     """
     source = authority.source or subordinate.source
+    # A channel is a value, not an allowlist: the authority's stands, and a
+    # subordinate's applies only where the authority chose none.
+    channel = authority.channel or subordinate.channel
     min_version = authority.min_version
     if not authority.min_version:
         min_version = subordinate.min_version
@@ -273,9 +333,25 @@ def _intersect_update_pins(authority: UpdatePins, subordinate: UpdatePins) -> Up
             min_version = subordinate.min_version
         elif lower:
             width = max(len(upper), len(lower))
-            if lower + (0,) * (width - len(lower)) > upper + (0,) * (width - len(upper)):
+            upper_release = upper + (0,) * (width - len(upper))
+            lower_release = lower + (0,) * (width - len(lower))
+            if lower_release > upper_release:
                 min_version = subordinate.min_version
-    return replace(authority, source=source, min_version=min_version)
+            elif lower_release == upper_release:
+                # Only a PEP 440 stamp (`0.12.3rc13`) yields, the one spelling the dash split
+                # cannot read: a pair it reads keeps the authority's spelling, and the
+                # downgrade refusal ranks the stamp below its release.
+                core = authority.min_version.split("-")[0].split("+")[0]
+                if any(char.isalpha() for char in core):
+                    min_version = subordinate.min_version
+    unattended_apply = authority.unattended_apply and subordinate.unattended_apply
+    return replace(
+        authority,
+        source=source,
+        min_version=min_version,
+        channel=channel,
+        unattended_apply=unattended_apply,
+    )
 
 
 def _audit_policy_tier(operation: str, authority_tier: str, lower_tier: str) -> None:
@@ -389,11 +465,15 @@ def compose_tier_ladder(
     Extracted so that boot and a live central refresh cannot drift: a refresh that
     installed the fetched document alone would silently drop every local restriction
     below it.
+
+    In an LTS build the authority's unnamed scopes are first filled from the
+    built-in baseline (:func:`_with_lts_baseline`), so a lower tier that names
+    such a scope narrows the baseline instead of supplying the scope's whole answer.
     """
     present = [tier for tier in tiers if tier is not None]
     if not present:
         return None
-    ceiling = present[0]
+    ceiling = _with_lts_baseline(present[0])
     # The distribution pins ride OUTSIDE ``controls`` (they are values the core
     # consumes, not a governed scope), so they are not carried by the per-scope
     # compose the rest of this fold uses -- every path that REBUILDS a ceiling has
@@ -410,20 +490,112 @@ def compose_tier_ladder(
     # authority chose.  When nothing above expressed a choice there is no choice to
     # redirect away from -- the "absence means no choice" class in
     # :func:`_intersect_ceilings`.
+    #
+    # An LTS build never takes them from a lower tier (RFC D2): its source is a
+    # build-time constant and its cadence and staleness bound come from the fetched
+    # document alone, so a local block must not fill the gap a central one left.
     distribution = ceiling.distribution
+    adopt_lower = not _is_lts()
     for lower in present[1:]:
-        if not distribution.declared and lower.distribution.declared:
+        if adopt_lower and not distribution.declared and lower.distribution.declared:
             distribution = lower.distribution
         if lower.tier == TIER_ENV and ceiling.tier == TIER_CENTRAL:
             _warn_env_beneath_central_once(ceiling.tier)
         _audit_tier_intersect_once(ceiling.tier, lower.tier)
         ceiling = _intersect_ceilings(ceiling, lower)
+    if len(present) > 1:
+        # Only on a real fold, so a ceiling that composes alone stays the same object.
+        ceiling = replace(ceiling, lower_tier_folded=True)
     if distribution != ceiling.distribution:
         # Only when the fold actually moved them, so a ceiling that composes alone
         # is returned as the same object: callers assert that identity to prove a
         # single document was installed untouched.
         return replace(ceiling, distribution=distribution)
     return ceiling
+
+
+def _with_lts_baseline(authority: GovernanceCeiling) -> GovernanceCeiling:
+    """*authority* with every scope it does not name filled from the baseline.
+
+    RFC D3 (``docs/request-for-change/rfc-crew-lts-edition.md``): in an
+    LTS build only the remote policy may turn a control on, and a scope it
+    does not name holds its minimal set. :func:`_intersect_ceilings` lets a lower
+    tier supply a scope its authority left out, which is a tightening only while an
+    unnamed scope means "unrestricted". Filling the authority first keeps that fold
+    tighten-only in an LTS build too: a local tier composes WITH the baseline
+    and can narrow it, never replace it. Only a central authority's named scopes
+    replace the baseline; a local authority (no central document present) is
+    intersected with it scope by scope. The ``oss`` edition returns *authority*
+    unchanged (the same object).
+    """
+    if not edition.is_lts():
+        return authority
+    return _with_lts_value_floors(_with_baseline_controls(authority))
+
+
+def _with_baseline_controls(authority: GovernanceCeiling) -> GovernanceCeiling:
+    """The ``controls`` half of :func:`_with_lts_baseline`."""
+    baseline = baseline_controls()
+    if authority.tier != TIER_CENTRAL:
+        # No central document above it: the authority is itself a LOCAL tier, so
+        # its named scopes may only narrow the baseline, never replace it.
+        merged: Dict[str, object] = dict(authority.controls)
+        for scope, control in baseline.items():
+            named = merged.get(scope)
+            merged[scope] = control if named is None else _compose_controls(control, named)
+        return replace(authority, controls=merged)
+    # A named scope keeps the baseline of any inner list it leaves out
+    # (``BASELINE_INNER_LISTS``), so a local tier cannot supply that list either.
+    named = {scope: with_inner_baseline(scope, c) for scope, c in authority.controls.items()}
+    missing = {scope: control for scope, control in baseline.items() if scope not in named}
+    if not missing and all(named[s] is authority.controls[s] for s in named):
+        return authority
+    return replace(authority, controls={**named, **missing})
+
+
+def _with_lts_value_floors(authority: GovernanceCeiling) -> GovernanceCeiling:
+    """*authority* with the LTS minimal values outside ``controls`` filled in.
+
+    The same reason as the baseline controls: :func:`_intersect_ceilings` lets a lower
+    tier supply ``updates.channel``, ``yolo_max_seconds`` and the Slack
+    ``allowed_channel_ids`` posture leaf when the authority left them out, which in an
+    LTS build would replace the minimal value instead of narrowing it. A
+    central authority's own values stand; a local authority's may only narrow. The
+    channel is the exception: the edition follows only its own ``lts`` channel (RFC
+    D11), so no tier sets it.
+    """
+    central = authority.tier == TIER_CENTRAL
+    channel = LTS_UPDATE_CHANNEL
+    cap = authority.yolo_max_seconds
+    if not central or cap <= 0:
+        cap = min(cap, LTS_YOLO_MAX_SECONDS) if cap > 0 else LTS_YOLO_MAX_SECONDS
+    controls = authority.controls
+    chan_map = controls.get("channels")
+    if (
+        isinstance(chan_map, ScopedMap)
+        and chan_map.members.permits("slack").permitted
+        and _SLACK_CHANNEL_LEAF not in chan_map.posture.get("slack", {})
+    ):
+        empty = ScopedRuleset.from_dict(dict(LTS_SLACK_CHANNELS), matcher="identifier")
+        slack = {**chan_map.posture.get("slack", {}), _SLACK_CHANNEL_LEAF: empty}
+        posture = {**chan_map.posture, "slack": slack}
+        controls = {**controls, "channels": replace(chan_map, posture=posture)}
+    if (
+        channel == authority.updates.channel
+        and cap == authority.yolo_max_seconds
+        and controls is authority.controls
+    ):
+        return authority
+    return replace(
+        authority,
+        updates=replace(authority.updates, channel=channel),
+        yolo_max_seconds=cap,
+        controls=controls,
+    )
+
+
+#: The ``slack`` posture leaf naming the channels (``slack.channel_policy.LEAF``).
+_SLACK_CHANNEL_LEAF = "allowed_channel_ids"
 
 
 def _subordinate_ceiling(
@@ -632,7 +804,45 @@ def load_security_policy(
     ceiling — this function is called more than once per boot with different
     arguments, so a tier the final ceiling never came from must not be able to abort
     boot.
+
+    **Every failure to load is a composition error.**  Any exception that is not
+    already a ``PlatformCompositionError`` -- a ``ValueError`` out of a schema
+    helper, a ``KeyError`` on an unexpected shape, an encoding error -- is raised
+    as one, naming the stage that failed.  Boot runs this loader under handlers
+    that re-raise a composition error and DEGRADE anything else to the ungoverned
+    default context, so a raw exception here would turn "the policy could not be
+    read" into "there is no policy": a fleet that set a ceiling or
+    ``require_policy_signature`` would boot open.  The home file beneath an
+    authority keeps its own skip-and-warn path (:func:`_subordinate_ceiling`
+    catches everything there), so this does not hand its owner a boot lever.
     """
+    stage = _LoadStage()
+    try:
+        return _load_security_policy(bundled_loader, stage)
+    except PlatformCompositionError:
+        raise
+    except Exception as exc:
+        raise PlatformCompositionError(
+            f"security policy could not be loaded ({stage.label}): "
+            f"{type(exc).__name__}: {exc}; refusing to boot ungoverned (fail-closed)"
+        ) from exc
+
+
+class _LoadStage:
+    """Which step of :func:`load_security_policy` is running, for its refusal text."""
+
+    __slots__ = ("label",)
+
+    def __init__(self) -> None:
+        self.label = "start"
+
+
+def _load_security_policy(
+    bundled_loader: Optional[Callable[[], Optional[Mapping[str, object]]]],
+    stage: _LoadStage,
+) -> Optional[GovernanceCeiling]:
+    """The body of :func:`load_security_policy`; *stage* names the step in flight."""
+    stage.label = "companion-bundled policy"
     # Resolved BEFORE the central tier because the fetch source may be declared by
     # a lower tier's ``distribution`` block, and the peek follows the same
     # precedence the tiers themselves do. The bundled resource is resolved even when
@@ -644,11 +854,13 @@ def load_security_policy(
         # ``_TierProcessState.last_bundled``.
         _process_state.last_bundled = bundled
 
+    stage.label = "home policy read"
     home_data, home_error, home_path = _read_home_policy()
     # Read BEFORE the central tier for the same reason the home tier is: the peek
     # below has to see this document's ``distribution`` block. Read once and passed
     # down to ``_subordinate_ceiling`` so the tier and the peek cannot see different
     # bytes.
+    stage.label = f"env policy read ({_POLICY_ENV})"
     env_data, env_path = _read_env_policy()
 
     # Tier 1 — the centrally distributed ceiling. Returns None when distribution is
@@ -671,11 +883,17 @@ def load_security_policy(
     # environment is tracked as a follow-up; it is a new IPC contract, not a change to
     # this ladder.
     central: Optional[GovernanceCeiling] = None
+    stage.label = "distribution declaration"
     # The peek follows the SAME order the tiers do, which is why the env document is
     # in the chain: it is the tier directly beneath central, above bundled and home.
     # Leaving it out meant an env-declared ``distribution.source`` was silently
     # ignored and the central tier never loaded from it.
-    declared = _declared_distribution(env_data) or _declared_distribution(bundled)
+    #
+    # An LTS build skips the peek and always enters the tier (RFC D2): its source
+    # is the build-time constant, no local block may tune it, and a missing or
+    # unreachable central policy aborts boot.
+    lts = _is_lts()
+    declared = None if lts else _declared_distribution(env_data) or _declared_distribution(bundled)
     # The home peek is a LOOKUP for a declared source, not a ruling on the home file:
     # a malformed home ``distribution`` block declares no source, so the peek moves on.
     # Whether that file is then skipped or fatal is decided once, by
@@ -688,23 +906,31 @@ def load_security_policy(
     # where its ceiling lives must find out from a log line, not from nothing. Same
     # once-per-process warning as the skip in ``_subordinate_ceiling`` (it latches, so
     # a home file that is then also skipped there warns once, not twice).
-    if declared is None:
+    if declared is None and not lts:
         try:
             declared = _declared_distribution(home_data)
         except PlatformCompositionError as exc:
             _warn_home_unreadable_beneath_authority_once(home_path, exc)
     if (
-        declared is not None
+        lts
+        or declared is not None
         or os.environ.get(_POLICY_DISTRIBUTION_URL_ENV, "").strip()
         or os.environ.get(_POLICY_DISTRIBUTION_CACHE_ONLY_ENV, "").strip()
     ):
         from kiro_crew.platform.policy_distribution import load_distributed_policy
 
+        stage.label = "central policy"
         distributed = load_distributed_policy(declared)
         if distributed is not None:
             central = replace(distributed, tier=TIER_CENTRAL)
 
     # Tiers 2–4 — the subordinate, first present wins.
+    if env_path is not None:
+        stage.label = f"env policy at {env_path} (from {_POLICY_ENV})"
+    elif bundled is not None:
+        stage.label = "companion-bundled policy"
+    else:
+        stage.label = f"home policy at {home_path}"
     subordinate = _subordinate_ceiling(
         bundled,
         home_data,
@@ -715,6 +941,7 @@ def load_security_policy(
         beneath_authority=central is not None,
     )
 
+    stage.label = "tier composition"
     composed = compose_tier_ladder(central, subordinate)
     # Recorded even when None: a host with no policy at any tier has no fold for a
     # refresh to compare against, and a refresh cannot run there anyway.

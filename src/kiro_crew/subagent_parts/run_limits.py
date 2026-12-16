@@ -15,6 +15,12 @@ from kiro_crew.subagent_wait_reasons import MEMORY_PRESSURE_RECHECK_SECS
 
 _MAX_CONCURRENT = 3
 
+# Deepest sub-agent a spawn may create: a root session's child is depth 1, its
+# child depth 2, and so on. A spawn whose child would sit deeper is refused at
+# admission. Without a cap a recursive chain keeps spawning, and the child
+# reserve hands nested rows the last slots, so one runaway tree can hold them.
+_MAX_SPAWN_DEPTH = 4
+
 
 # Width of a run id, in hex characters. 16 characters is 8 bytes, and every one
 # of those 64 bits is random, which is what makes a uniqueness CHECK
@@ -25,6 +31,10 @@ _MAX_CONCURRENT = 3
 # mechanism that would have to remember which ids are taken, and a durable row
 # outlives the process that wrote it, so remembering means reading the store.
 _RUN_ID_HEX_CHARS = 16
+
+#: How many queued members' spawning attempts the manager keeps in memory
+#: (``SubagentManager.carry_spawn_attempt``); the oldest is dropped first.
+_QUEUED_SPAWN_ATTEMPT_LIMIT = 1024
 
 
 # Wall-clock deadline for one subagent run: the fallback when config is
@@ -108,11 +118,22 @@ _RESET_TIMEOUT = 30.0  # max seconds for session reset in finally block
 
 # How long past ``_RESET_TIMEOUT`` the run's terminal report waits for its
 # teardown to decide the kill before publishing. The reset half of the
-# teardown is bounded by ``_RESET_TIMEOUT``; the kill half (the fallback's
-# executor hops, sequential over every handle) is not, so this is a grace,
-# not a bound on the teardown -- and a report whose wait runs out publishes
-# the record with the kill named UNDECIDED, never clean (``_report_terminal``).
+# teardown is bounded by ``_RESET_TIMEOUT`` and its kill half by
+# ``_TEARDOWN_KILL_TIMEOUT``, so an ordinary teardown decides inside this
+# grace. A report whose wait still runs out publishes the record with the kill
+# named UNDECIDED, never clean (``_report_terminal``).
 _TEARDOWN_REPORT_GRACE = 30.0
+
+
+# The teardown's kill half: the survivor probe and the fallback's executor
+# hops, sequential over every handle and queued behind whatever closes are
+# wedged there. Past it the kill is recorded as not confirmed, which hands a
+# standing process to the next start; it bounds the teardown's wait, and the
+# kill itself runs on. Held below ``_TEARDOWN_REPORT_GRACE``
+# minus the bounded tree walk ahead of the reset
+# (``process_identity.TREE_REFRESH_TIMEOUT``), so the teardown decides before
+# the report stops waiting for it.
+_TEARDOWN_KILL_TIMEOUT = 20.0
 
 
 _RECOVERY_SLOT_WAIT_SECS = 60.0
@@ -293,23 +314,19 @@ _SUPPRESS_CEILING = 4
 # Wave-digest HOLD DEADLINE: the maximum time a COMPLETED wave member's result
 # may sit undelivered while the gateway waits for the digest chunk to fill.
 #
-# The chunk-size trigger alone (``SUBAGENT_DIGEST_CHUNK_SIZE``, default 10) is
-# a COUNT trigger, and the concurrency cap makes typical waves 2-5 members —
-# so the count can never be reached and the only flush that ever fires is the
-# wave-close one. Every sibling's result is then withheld for the SLOWEST
-# member's entire remaining runtime; a member that HANGS rather than fails
-# withholds them for the full ``_TIMEOUT_SECS`` reap, which is
-# indistinguishable from a dead session.
+# The chunk-size trigger (``SUBAGENT_DIGEST_CHUNK_SIZE``, default 10) counts,
+# and the concurrency cap keeps typical waves at 2-5 members, so on its own only
+# the wave-close flush fires. Every result would then wait for the SLOWEST
+# member; one that HANGS holds them for the full ``_TIMEOUT_SECS`` reap, which
+# looks like a dead session.
 #
-# This deadline is the latency half of that one-knob-two-jobs split: the count
-# trigger keeps bounding digest SIZE for large waves, while the deadline caps
-# worst-case delivery LATENCY for every wave size. A wave whose members all
-# finish within the deadline of each other still delivers ONE consolidated
-# digest — the deliberate small-wave behavior is unchanged.
+# So the count trigger bounds digest SIZE for large waves, and this deadline
+# bounds delivery LATENCY for every wave. Members that all finish within the
+# deadline of each other still get ONE consolidated digest.
 #
 # Tunable via ``KIROCREW_SUBAGENT_DIGEST_HOLD_SECS``; 0/negative disables the
-# deadline (count-trigger-only, i.e. pre-fix behavior). Guarded parse: a
-# malformed value must never crash import.
+# deadline (count trigger only). Guarded parse: a malformed value must never
+# crash import.
 _DEFAULT_DIGEST_HOLD_SECS = 120.0
 
 
@@ -344,7 +361,7 @@ _RSS_SAMPLES_TO_SETTLE = 2
 
 
 # A row whose own session answered this long ago counts as settled even when no
-# sweep could measure it: macOS and Windows have no ``/proc`` subtree reading, so
+# sweep could measure it: macOS has no subtree reading, so
 # ``_rss_samples`` never advances there, and the native free-memory reading
 # already holds the runtime by then. Two sweep intervals, the same exposure the
 # sample count bounds where it can be read.

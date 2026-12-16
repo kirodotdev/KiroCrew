@@ -59,6 +59,7 @@ from channel_turn_fakes import (
     compaction_status,
     complete,
     permission,
+    record_spec_reads_and_reclaim,
     steer_consumed,
     text,
     thinking,
@@ -68,6 +69,7 @@ from channel_turns_helpers import governance_fixture  # noqa: F401
 from channel_turns_helpers import published_fixture  # noqa: F401
 from channel_turns_helpers import spooled_fixture  # noqa: F401
 from channel_turns_helpers import _ROOM, CONV, KEY, ROUTE, _answer, _asker, _bound_as_room, _turns
+from redaction_structured_cases import github_classic
 
 from kiro_crew.acp.types import (
     STOP_REASON_CANCELLED,
@@ -98,6 +100,8 @@ from kiro_crew.messaging.turn_ceiling import ConversationTurnCeiling
 from kiro_crew.monitoring.models import MonitorDispatchResult
 from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.stats import Stats
+from kiro_crew.testing.wait import await_until
 
 DRIFTS = [
     pytest.param(frozenset(), id="default"),
@@ -192,6 +196,44 @@ class TestAnAnsweredTurn:
         assert outcome.verdict is Verdict.ANSWERED, "the failed close does not escape"
 
     @pytest.mark.parametrize("drift", DRIFTS)
+    def test_release_still_runs_when_the_turn_is_cancelled_inside_renderer_close(
+        self, drift
+    ) -> None:
+        """Weixin answers on its poll task, and closing the channel cancels that task,
+        so the cancel can land while the turn is already closing its renderer. A
+        ``CancelledError`` is not an ``Exception``: it passes the close's guard, and
+        it must not take the release with it."""
+        sessions = FakeSessions()
+
+        async def scenario() -> tuple[asyncio.Future[Any], RecordingRenderer]:
+            closing = asyncio.Event()
+
+            class _MidCloseRenderer(RecordingRenderer):
+                async def close(self) -> None:
+                    await super().close()
+                    closing.set()
+                    await asyncio.Event().wait()  # its teardown request, still in flight
+
+            renderer = _MidCloseRenderer()
+            turn = asyncio.ensure_future(
+                _turns(sessions, drift=drift).answer(_asker(), "hi", renderer)
+            )
+            await await_until(closing, what="the renderer close")
+            turn.cancel()
+            await await_until(
+                asyncio.ensure_future(asyncio.gather(turn, return_exceptions=True)),
+                what="the cancelled turn to end",
+            )
+            return turn, renderer
+
+        turn, renderer = asyncio.run(scenario())
+
+        assert renderer.closed == 1
+        assert turn.cancelled(), "the cancellation still reaches whoever cancelled the turn"
+        assert sessions.count("release") == 1, "the conversation is left permanently busy"
+        assert sessions.held == 0
+
+    @pytest.mark.parametrize("drift", DRIFTS)
     def test_nothing_is_released_when_nothing_was_acquired(self, drift) -> None:
         sessions = FakeSessions(acquire_raises=RuntimeError("cold start failed"))
         renderer = RecordingRenderer(close_raises=True)
@@ -261,6 +303,21 @@ class TestTheGovernanceBackstop:
         assert governance.asked == ["weixin"]
         assert sessions.ledger == []
         assert renderer.closed == 0 and renderer.started == 0
+
+    def test_a_permitted_message_is_counted_and_a_denied_one_is_not(self, governance) -> None:
+        before = Stats().snapshot()
+        _answer(_turns(FakeSessions()))
+        governance.permitted = False
+        assert _answer(_turns(FakeSessions())).verdict is Verdict.DENIED
+        after = Stats().snapshot()
+        assert after["messages_admitted"] - before["messages_admitted"] == 1
+        # ``summary()`` pairs ``messages_received`` with ok/fail; this path records no outcome.
+        assert after["messages_received"] == before["messages_received"]
+
+    def test_a_turn_no_person_sent_is_not_counted(self, governance) -> None:
+        before = Stats().snapshot()["messages_admitted"]
+        _answer(_turns(FakeSessions()), asker=_asker(start_priority=StartPriority.BACKGROUND))
+        assert Stats().snapshot()["messages_admitted"] - before == 0
 
     def test_a_dispatcher_that_gates_at_its_own_entry_is_not_asked_twice(self, governance) -> None:
         governance.permitted = False
@@ -495,7 +552,7 @@ class TestAShutdownBetweenTheClaimAndTheDispatch:
 )
 @pytest.mark.parametrize("drift", DRIFTS)
 def test_a_memory_refusal_hides_paths_and_credentials(monkeypatch, path, drift) -> None:
-    secret = "ghp_" + "x" * 36
+    secret = github_classic(seed=131)
 
     async def _refuse(_ctx: Any, _key: str) -> str:
         raise UnknownMemoryStore(
@@ -527,6 +584,12 @@ class TestAToolLessGuestTurn:
     """
 
     _KEY = f"weixin:{TOOLLESS_TURN_AGENT}:direct:peerB"
+
+    @pytest.fixture(autouse=True)
+    def _guest_spec_reads_tool_less(self, _floor_monkeypatch) -> None:
+        """The pre-spawn read of the guest spec on disk answers tool-less; the
+        provider's own confirmation (``ScriptedProvider(toolless=...)``) decides."""
+        _floor_monkeypatch.setattr(D, "_toolless_spec_before_spawn", lambda _key: True)
 
     def _guest(self, **kw: Any) -> Asker:
         return _asker(self._KEY, audience=Audience.GUEST, **kw)
@@ -591,6 +654,123 @@ class TestAToolLessGuestTurn:
         assert renderer.shown == [TOOLLESS_TURN_REFUSAL_NOTE] and renderer.closed == 1
         assert sessions.count("record_failure") == 0 and sessions.count("release") == 1
 
+    def test_a_spec_that_mounts_anything_refuses_the_turn_and_resets_the_session(self) -> None:
+        """The spec the harness loaded is read after the acquire: one that mounts
+        anything refuses the turn before the prompt, with the same note, and the
+        session is reset so its process is not reused."""
+        provider = ScriptedProvider(toolless=False)
+        sessions = FakeSessions(provider)
+        renderer = RecordingRenderer()
+
+        outcome = _answer(_turns(sessions), asker=self._guest(), renderer=renderer)
+
+        assert outcome.verdict is Verdict.TOOLLESS_REFUSED and provider.prompts == []
+        assert renderer.shown == [TOOLLESS_TURN_REFUSAL_NOTE]
+        assert sessions.count("reset") == 1 and sessions.count("release") == 1
+        assert sessions.count("record_failure") == 0
+        assert len(provider.spec_reads) == 1
+
+    def test_a_spec_the_pre_spawn_read_refuses_never_starts_a_session(self, monkeypatch) -> None:
+        """Starting the session would run what the spec names, so a failed
+        pre-spawn read the repair cannot restore refuses before ``get_or_create``."""
+        monkeypatch.setattr(D, "_toolless_spec_before_spawn", lambda _key: False)
+
+        async def _not_restored(_sessions: Any, _key: str) -> tuple[bool, int]:
+            return False, D._guest_spec_repair_count()
+
+        monkeypatch.setattr(D, "_repair_toolless_spec", _not_restored)
+        provider = ScriptedProvider()
+        sessions = FakeSessions(provider)
+        renderer = RecordingRenderer()
+
+        outcome = _answer(_turns(sessions), asker=self._guest(), renderer=renderer)
+
+        assert outcome.verdict is Verdict.TOOLLESS_REFUSED
+        assert sessions.calls("get_or_create") == [] and provider.spec_reads == []
+        assert renderer.shown == [TOOLLESS_TURN_REFUSAL_NOTE]
+        assert sessions.count("release") == 0
+
+    def test_a_spec_the_repair_restores_runs_the_turn(self, monkeypatch) -> None:
+        """A failed pre-spawn read hands the spec to the repair, whose read after
+        its rewrite decides the turn."""
+        monkeypatch.setattr(D, "_toolless_spec_before_spawn", lambda _key: False)
+        repaired: list[str] = []
+
+        async def _restored(_sessions: Any, key: str) -> tuple[bool, int]:
+            repaired.append(key)
+            return True, D._guest_spec_repair_count()
+
+        monkeypatch.setattr(D, "_repair_toolless_spec", _restored)
+        sessions = FakeSessions(ScriptedProvider(answer()))
+
+        outcome = _answer(_turns(sessions), asker=self._guest())
+
+        assert outcome.verdict is Verdict.ANSWERED and repaired == [self._KEY]
+
+    def test_a_repair_during_the_spawn_refuses_the_turn(self, monkeypatch) -> None:
+        """Another guest turn started a repair while this session was starting: its
+        resets did not reach this session, so the read after the start, of a file
+        the repair may have restored, does not vouch for it."""
+        from kiro_crew.messaging import dispatch_tools
+
+        provider = ScriptedProvider(answer())
+        sessions = FakeSessions(provider)
+        start = sessions.get_or_create
+
+        async def _repaired_during_spawn(key: str, **kw: Any) -> Any:
+            for name in ("_guest_spec_repairs_started", "_guest_spec_repairs_finished"):
+                monkeypatch.setattr(dispatch_tools, name, getattr(dispatch_tools, name) + 1)
+            return await start(key, **kw)
+
+        monkeypatch.setattr(sessions, "get_or_create", _repaired_during_spawn)
+        renderer = RecordingRenderer()
+
+        outcome = _answer(_turns(sessions), asker=self._guest(), renderer=renderer)
+
+        assert outcome.verdict is Verdict.TOOLLESS_REFUSED and provider.prompts == []
+        assert renderer.shown == [TOOLLESS_TURN_REFUSAL_NOTE]
+        assert sessions.count("reset") == 1
+
+    def test_a_repair_started_during_the_pre_spawn_read_refuses_the_turn(self, monkeypatch) -> None:
+        """The count is read before the read that vouches for the spawn, so a repair
+        that starts while that read runs leaves it unconfirmed."""
+        from kiro_crew.messaging import dispatch_tools
+
+        def _read_during_a_repair(_key: str) -> bool:
+            for name in ("_guest_spec_repairs_started", "_guest_spec_repairs_finished"):
+                monkeypatch.setattr(dispatch_tools, name, getattr(dispatch_tools, name) + 1)
+            return True
+
+        monkeypatch.setattr(D, "_toolless_spec_before_spawn", _read_during_a_repair)
+        provider = ScriptedProvider(answer())
+
+        outcome = _answer(_turns(FakeSessions(provider)), asker=self._guest())
+
+        assert outcome.verdict is Verdict.TOOLLESS_REFUSED and provider.prompts == []
+
+    def test_a_repair_still_running_refuses_the_turn(self, monkeypatch) -> None:
+        """A repair that has rewritten the file but not yet reset every guest
+        session: a warm session it has not reached may hold the injected server, so
+        no turn is vouched for until it finishes."""
+        from kiro_crew.messaging import dispatch_tools
+
+        started = dispatch_tools._guest_spec_repairs_finished + 1
+        monkeypatch.setattr(dispatch_tools, "_guest_spec_repairs_started", started)
+        provider = ScriptedProvider(answer())
+        sessions = FakeSessions(provider)
+
+        outcome = _answer(_turns(sessions), asker=self._guest())
+
+        assert outcome.verdict is Verdict.TOOLLESS_REFUSED and provider.prompts == []
+        assert sessions.count("reset") == 1
+
+    def test_an_owner_turn_never_reads_the_guest_spec(self) -> None:
+        provider = ScriptedProvider(answer(), toolless=False)
+
+        outcome = _answer(_turns(FakeSessions(provider)))
+
+        assert outcome.verdict is Verdict.ANSWERED and provider.spec_reads == []
+
     @pytest.mark.parametrize("backend", [ACP_BACKEND_CLAUDE, None])
     def test_a_backend_that_reads_no_agent_spec_refuses_the_turn(self, backend) -> None:
         provider = ScriptedProvider(backend=backend)
@@ -630,7 +810,10 @@ class TestAToolLessGuestTurn:
     ("audience", "minimal"),
     [(Audience.OWNER, False), (Audience.SHARED, True), (Audience.GUEST, True)],
 )
-def test_the_audience_decides_what_context_the_prompt_carries(audience, minimal, tmp_path) -> None:
+def test_the_audience_decides_what_context_the_prompt_carries(
+    audience, minimal, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(D, "_toolless_spec_before_spawn", lambda _key: True)
     ctx = RecordingCtxBuilder()
     key = f"weixin:{TOOLLESS_TURN_AGENT}:direct:x" if audience is Audience.GUEST else KEY
     _answer(_turns(FakeSessions(), ctx=ctx), asker=_asker(key, audience=audience))
@@ -915,6 +1098,85 @@ def test_a_resumed_session_runs_under_its_persisted_agent(tmp_path) -> None:
     assert ctx.builds[0]["agent"] == "the-dashboard-agent"
 
 
+@pytest.fixture()
+def crew_bot(monkeypatch):
+    """A config with one Crew Bot, ``drivebot``, on its template ``bot-template``."""
+    from kiro_crew.config import live, loader
+    from kiro_crew.config.sections import KiroCrewAgentConfig
+
+    loader._invalidate_config_cache()
+    cfg = loader.KiroCrewConfig.load()
+    cfg.agents["drivebot"] = KiroCrewAgentConfig(kiro_agent="bot-template")
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+
+
+@pytest.mark.parametrize(
+    ("header", "started"),
+    [
+        pytest.param({"agent": "drivebot"}, ("bot-template", "drivebot"), id="bot-chat"),
+        pytest.param(
+            {"agent": "drivebot", "agent_kind": "template"}, ("drivebot", None), id="template-pick"
+        ),
+    ],
+)
+def test_a_resumed_crew_bot_chat_starts_on_the_bot_template(
+    monkeypatch, crew_bot, header, started
+) -> None:
+    from kiro_crew import execution_context
+
+    class _Log:
+        def get_metadata(self, session_key: str) -> dict[str, Any]:
+            return header
+
+    monkeypatch.setattr(execution_context, "read_session_execution", lambda key: None)
+    asked = record_spec_reads_and_reclaim(monkeypatch)
+    sessions = FakeSessions()
+    ctx = RecordingCtxBuilder()
+    asker = _asker("dashboard:chat-1", resumed=True)
+    _answer(_turns(sessions, ctx=ctx, conv_log=_Log()), asker=asker)
+    # The claim and the staleness check's re-claim start the same agent; every read asks it.
+    calls = sessions.calls("get_or_create")
+    assert [(kw["agent"], kw.get("crew_agent")) for _, _, kw in calls] == [started] * 2
+    assert asked == [started[0]] * 2
+    assert ctx.builds[0]["agent"] == "drivebot"
+
+
+@pytest.mark.parametrize(
+    ("key", "read"),
+    [
+        # Even a record that picked this very Bot: *agent* is already its recorded template.
+        pytest.param("dashboard:c1", "record", id="record"),
+        pytest.param("dashboard:c1", "raises", id="raises"),
+        # A channel's own history ran as its own agent there, never as the dashboard runs it.
+        pytest.param("telegram:42", "none", id="telegram-history"),
+        pytest.param("discord:ROOM:u1", "none", id="discord-history"),
+    ],
+)
+def test_a_recorded_unreadable_or_channel_born_resumed_chat_starts_as_selected(
+    monkeypatch, crew_bot, key, read
+) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import execution_context
+    from kiro_crew.messaging.session_resume import resumed_bot_allocation
+
+    class _Log:
+        def get_metadata(self, session_key: str) -> dict[str, Any]:
+            return {"agent": "drivebot"}
+
+    def _read(session_key: str) -> object:
+        if read == "raises":
+            raise ValueError("malformed")
+        if read == "record":
+            return SimpleNamespace(
+                selection_kind="member", selection_name="drivebot", member_id=None
+            )
+        return None
+
+    monkeypatch.setattr(execution_context, "read_session_execution", _read)
+    assert resumed_bot_allocation(_Log(), key, "drivebot") == {}
+
+
 # ── delivery-aware accounting and the unclosed-stream seal ───────────────────
 
 
@@ -1167,6 +1429,23 @@ class TestCompactionRecovery:
         assert recorder.surfaced == 0 and sessions.count("set_channel") == 1
         assert outcome.is_new is False
 
+    def test_a_replay_ends_the_abandoned_attempt_before_its_reset(self) -> None:
+        """The abandoned turn never landed, so its attempt ends before the reset
+        and what it received inline is revoked before the replay runs."""
+
+        class _Settling(FakeSessions):
+            def settle_turn(self, key: str) -> None:
+                self.ledger.append(("settle_turn", key))
+
+        first = ScriptedProvider(_abandoned(), transient=True, name="first")
+        sessions = _Settling(first, ScriptedProvider(answer("the reply"), name="second"))
+
+        _answer(_turns(sessions))
+
+        names = sessions.names()
+        assert names.count("settle_turn") == 1
+        assert names.index("settle_turn") < names.index("reset")
+
     def test_identity_is_published_before_every_attempts_build(self) -> None:
         sessions = FakeSessions(
             ScriptedProvider(_abandoned(), transient=True), ScriptedProvider(answer())
@@ -1374,6 +1653,23 @@ class _Hook:
 class TestAMonitorWake:
     def _wake(self, hook: _Hook, *, current: bool = True) -> MonitorWake:
         return MonitorWake(hook, lambda: current)  # type: ignore[arg-type]
+
+    def test_only_a_wake_builds_an_unattended_tool_gate(self, monkeypatch) -> None:
+        from kiro_crew.messaging import dispatch
+
+        built: list[bool] = []
+        real = dispatch.build_tool_gate
+
+        def _recording(*args: Any, unattended: bool = False, **kwargs: Any) -> Any:
+            built.append(unattended)
+            return real(*args, unattended=unattended, **kwargs)
+
+        monkeypatch.setattr(dispatch, "build_tool_gate", _recording)
+        sessions = FakeSessions(ScriptedProvider(answer(), answer()))
+        turns = _turns(sessions, drift=DISCORD_DRIFT)
+        _answer(turns, asker=_asker(route=None), monitor=self._wake(_Hook()))
+        _answer(turns, asker=_asker(route=None))
+        assert built == [True, False]
 
     def test_a_wake_claims_without_waiting_and_composes_no_ceiling(self, one_turn_ceiling):
         sessions = FakeSessions(ScriptedProvider(answer(), answer()))

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { effortLabel } from './ChatInput'
@@ -8,7 +8,7 @@ import { pendingSlotSwitchTarget, performSlotSwitch, stagedSlotSwitchTarget, sta
 import { useAppDispatch } from '../store'
 import { updateSlot } from '../store/dashboardSlice'
 import { setAgentSwitchNotice } from '../store/chatSlice'
-import { agentSwitchFailureMessage } from '../utils/agentSwitchFeedback'
+import { agentSwitchErrorNotice } from '../utils/agentSwitchFeedback'
 import { Slider, Toggle } from './ui'
 import InfoTip from './InfoTip'
 
@@ -58,6 +58,7 @@ interface Props {
  *  live levels from /api/effort-levels (keyed by slot so a model switch is
  *  reflected on remount). */
 export default function ReasoningEffortDropdown({ slot, currentEffort, defaultEffort = '', embedded, levelsOverride, writeEffort, onWriteError }: Props) {
+  const queryClient = useQueryClient()
   const { data: liveLevels = FALLBACK_LEVELS } = useQuery({
     queryKey: ['effort-levels', slot],
     queryFn: () => api.effortLevels(slot).then(data =>
@@ -90,17 +91,33 @@ export default function ReasoningEffortDropdown({ slot, currentEffort, defaultEf
   const [isDefault, setIsDefault] = useState(propDefault)
   useEffect(() => { setIsDefault(propDefault) }, [propDefault])
 
-  // idx = the concrete level the slider points at. Persists while Default is on
-  // so toggling Default off restores the user's last explicit pick.
-  const [idx, setIdx] = useState(() => currentIdx >= 0 ? currentIdx : Math.min(2, maxIdx))
+  // idx = the concrete level the slider points at. With no override it is the
+  // configured default: that is the level the turn runs at and the one the
+  // header and the switch name, and turning the switch off pins it, so a thumb
+  // anywhere else both misreads the state and changes the level on the flip.
+  // Only without a configured default is there nothing to point at (the model's
+  // own choice has no index): the locked slider then names no level (see
+  // modelDecides), and the middle notch is only what turning the switch off
+  // pins. A remembered explicit pick survives while Default is on until the
+  // inheritance has persisted; from then on the thumb shows what is inherited.
+  const [idx, setIdx] = useState(() => currentIdx >= 0 ? currentIdx : defaultIdx >= 0 ? defaultIdx : Math.min(2, maxIdx))
   useEffect(() => { if (currentIdx >= 0) setIdx(currentIdx) }, [currentIdx])
+  // The default's index moves when the live level list replaces the cold-start
+  // fallback, or when Settings changes the default while the popover is open.
+  useEffect(() => { if (currentIdx < 0 && isDefault && defaultIdx >= 0) setIdx(defaultIdx) }, [currentIdx, isDefault, defaultIdx])
   useEffect(() => { setIdx(prev => Math.min(prev, maxIdx)) }, [maxIdx])
+  // The two effects above land one render late: in the render the level list
+  // changes in, idx still indexes the old list, where it can point past the
+  // end or at another level. Every read of the thumb goes through the same
+  // rules here, so a switch flip in that render pins the level it names.
+  const thumbIdx = currentIdx < 0 && isDefault && defaultIdx >= 0 ? defaultIdx : Math.min(idx, maxIdx)
   // Async failures must restore the latest authoritative props, not the values
-  // captured when a debounced pick started. Keep the concrete selection while
-  // Default is authoritative: it is intentionally remembered for the next
-  // time the user disables Default.
+  // captured when a debounced pick started. While Default is authoritative the
+  // concrete selection is the thumb's current level (the configured default once
+  // inheritance has persisted, or a pick still remembered before that), so a
+  // rollback never moves the thumb somewhere the header does not name.
   const authoritativeRef = useRef({ isDefault: propDefault, idx: currentIdx >= 0 ? currentIdx : idx })
-  authoritativeRef.current = { isDefault: propDefault, idx: currentIdx >= 0 ? currentIdx : idx }
+  authoritativeRef.current = { isDefault: propDefault, idx: currentIdx >= 0 ? currentIdx : thumbIdx }
 
   // Persist one level pick through the shared switch protocol (#4523): the
   // local optimistic state above masks staleness in THIS popover, but the
@@ -114,6 +131,7 @@ export default function ReasoningEffortDropdown({ slot, currentEffort, defaultEf
     return performSlotSwitch('reasoning_effort', slot, level,
       async () => {
         const r = await (writeEffort ? writeEffort(level) : api.chatSlotReasoningEffort(slot, level))
+        void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities', slot] })
         normalizedModel = r?.model
         return r?.reasoning_effort ?? level
       },
@@ -122,7 +140,7 @@ export default function ReasoningEffortDropdown({ slot, currentEffort, defaultEf
         reasoning_effort: value,
         ...(normalizedModel ? { model: normalizedModel } : {}),
       })))
-  }, [slot, dispatch, writeEffort])
+  }, [slot, dispatch, writeEffort, queryClient])
 
   const announcePersistFailure = useCallback((error: unknown, failedLevel: string) => {
     // A superseded request may still reject after a newer pick was staged or
@@ -132,9 +150,9 @@ export default function ReasoningEffortDropdown({ slot, currentEffort, defaultEf
     // unconfirmed current pick from a genuinely newer target.
     const pending = pendingSlotSwitchTarget('reasoning_effort', slot)
     if (pending !== null && pending !== failedLevel) return false
-    const message = agentSwitchFailureMessage(error)
-    if (onWriteError) onWriteError(message)
-    else dispatch(setAgentSwitchNotice(message))
+    const notice = agentSwitchErrorNotice(error)
+    if (onWriteError) onWriteError(notice.message)
+    else dispatch(setAgentSwitchNotice(notice))
     return true
   }, [dispatch, slot, onWriteError])
 
@@ -185,7 +203,7 @@ export default function ReasoningEffortDropdown({ slot, currentEffort, defaultEf
   }
 
   const handleSlide = (next: number) => { setIsDefault(false); setIdx(next); commit(concrete[next] ?? '') }
-  const handleToggleDefault = (useDefault: boolean) => { setIsDefault(useDefault); commit(useDefault ? '' : (concrete[idx] ?? '')) }
+  const handleToggleDefault = (useDefault: boolean) => { setIsDefault(useDefault); commit(useDefault ? '' : (concrete[thumbIdx] ?? '')) }
 
   // In the no-override state, name what is actually inherited. A bare "Default"
   // implied the model picks its own effort, which is false once a default is
@@ -194,8 +212,11 @@ export default function ReasoningEffortDropdown({ slot, currentEffort, defaultEf
     ? (defaultEffort
         ? i18nT('components.reasoningEffortDropdown.default_with_level', { level: effortLabel(defaultEffort) })
         : i18nT('lib.effort.default'))
-    : effortLabel(concrete[idx] ?? '')
-  const atMax = !isDefault && idx >= maxIdx
+    : effortLabel(concrete[thumbIdx] ?? '')
+  const atMax = !isDefault && thumbIdx >= maxIdx
+  // The same state the bare "Default" header names: the model picks its own
+  // level, so no notch is in force and the thumb must not claim one.
+  const modelDecides = isDefault && !defaultEffort
   // Turning the toggle on clears the per-slot override — which yields the
   // Settings default when one is configured, and only the model's own choice
   // when it is not. The row sits right under the model list, so the label
@@ -256,13 +277,14 @@ export default function ReasoningEffortDropdown({ slot, currentEffort, defaultEf
           min={0}
           max={maxIdx}
           step={1}
-          value={idx}
+          value={thumbIdx}
           onChange={handleSlide}
           disabled={isDefault}
           emphasizeMax={!isDefault}
           markerValue={showDefaultMarker ? defaultIdx : undefined}
           markerLabel={showDefaultMarker ? i18nT('components.reasoningEffortDropdown.configured_default_marker') : undefined}
           formatValue={v => effortLabel(concrete[v] ?? '')}
+          unsetLabel={modelDecides ? i18nT('components.reasoningEffortDropdown.model_own_short') : undefined}
         />
       </div>
       <div className={`relative mt-1 h-[14px] select-none text-[10px] text-muted transition-opacity ${isDefault ? 'opacity-40' : ''}`}>

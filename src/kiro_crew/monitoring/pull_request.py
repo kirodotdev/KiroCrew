@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from kiro_crew.monitoring.models import (
@@ -16,7 +16,6 @@ from kiro_crew.monitoring.models import (
     MAX_MONITOR_CONDITIONS,
     PULL_REQUEST_CHECK_FIELDS,
     PULL_REQUEST_MERGEABILITY,
-    PULL_REQUEST_MONITOR_KINDS,
     PULL_REQUEST_REVIEW_DECISIONS,
     PULL_REQUEST_STATES,
     PULL_REQUEST_SUPERSEDED_CHECK_FIELD,
@@ -29,6 +28,7 @@ from kiro_crew.monitoring.models import (
     MonitorSeverity,
     ProviderErrorKind,
 )
+from kiro_crew.monitoring.registry import is_pull_request_monitor_kind
 from kiro_crew.security import redact
 
 # Every state a provider may report, which is exactly the set of canonical check
@@ -55,6 +55,43 @@ def opaque_provider_check_identity(namespace: str, raw_identity: object) -> str:
     """Return a stable identity without retaining provider-controlled display text."""
     digest = hashlib.sha256(str(raw_identity).encode("utf-8")).hexdigest()[:16]
     return f"{namespace}:{digest}"
+
+
+def comment_body_fingerprint(body: str) -> str:
+    """A FIXED-LENGTH stand-in for one externally-authored comment body.
+
+    This is where the bound lives. A comment body is unbounded third-party text
+    and a paged read accumulates one entry per comment, so retaining the body
+    itself would let a single large comment, or many of them, size the probe's
+    own memory. Hashing at the moment of retention makes what is kept 64
+    characters wide whatever arrives, and nothing downstream ever sees the body
+    again -- neither the aggregate digest nor the condition key.
+
+    Only the digest of the body is ever needed: the conditions built from these
+    answer "did this change", never "what does it say". Shared by every provider
+    that digests comment bodies, so one body produces the same fingerprint
+    whichever adapter read it.
+    """
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def comment_body_digest(fingerprints: Sequence[str]) -> str:
+    """A stable digest over a pull request's comment-body fingerprints.
+
+    Takes per-comment FINGERPRINTS, never bodies, so nothing on the path from
+    read to condition key scales with how much a reviewer wrote.
+
+    Empty when no readable non-empty body was seen, so a pull request with no
+    comments emits no condition. Fingerprints are SORTED before hashing so the
+    page order they arrived in cannot move the digest, mirroring the thread
+    digest. Shared across providers so the digest's shape is defined in one
+    place.
+    """
+    kept = sorted(fingerprints)
+    if not kept:
+        return ""
+    encoded = json.dumps(kept, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 class PullRequestProviderError(Exception):
@@ -163,15 +200,21 @@ class PullRequestFacts:
     unresolved_review_threads: int
     review_threads_complete: bool
     checks_complete: bool = True
-    #: A stable digest over the pull request's PR-level (issue) comment bodies,
-    #: or "" when there are none. Provider-specific: only the GitHub adapter reads
-    #: them today. This is the surface a review bot's verdict comment actually
-    #: lives on -- created_at frozen at PR open, body rewritten in place -- so it
-    #: is the digest that catches the four bot verdicts a thread digest cannot see.
+    #: A stable digest over the pull request's comment bodies, or "" when there
+    #: are none or the read was incomplete. Set by the GitHub adapter (PR-level
+    #: issue comments), the Azure DevOps adapter (the comments nested inside
+    #: its PR threads) and the Bitbucket adapter (``/pullrequests/{id}/comments``);
+    #: other adapters leave it "". This is the surface a review
+    #: bot's verdict comment actually lives on -- created_at frozen at PR open,
+    #: body rewritten in place -- so it is the digest that catches a verdict a
+    #: thread or status digest cannot see.
     pr_comment_body_digest: str = ""
+    #: What a person other than the author wrote, in comments and reviews; set by
+    #: the GitHub adapter only, and non-empty on a read that found nobody.
+    person_comment_digest: str = ""
 
     def __post_init__(self) -> None:
-        if self.kind not in PULL_REQUEST_MONITOR_KINDS:
+        if not is_pull_request_monitor_kind(self.kind):
             raise ValueError("kind is not a supported pull-request monitor")
         if not isinstance(self.target, str) or not self.target:
             raise ValueError("target must be a non-empty string")
@@ -203,6 +246,8 @@ class PullRequestFacts:
             raise ValueError("checks_complete must be a boolean")
         if not isinstance(self.pr_comment_body_digest, str):
             raise ValueError("pr_comment_body_digest must be a string")
+        if not isinstance(self.person_comment_digest, str):
+            raise ValueError("person_comment_digest must be a string")
 
 
 @dataclass(frozen=True)
@@ -223,17 +268,20 @@ def build_pull_request_probe_result(
 ) -> PullRequestProbeResult:
     """Build the shared canonical snapshot, fingerprint, and classification."""
     canonical = canonical_pull_request_facts(facts)
+    previous: Mapping[str, object] = (
+        previous_observation if isinstance(previous_observation, Mapping) else {}
+    )
+    settled = _board_settled(facts)
+    settled_head = _checks_settled_head(canonical, previous, settled=settled)
+    if settled_head:
+        canonical["checks_settled_head"] = settled_head
     status, reason_code = classify_pull_request_facts(facts)
     fingerprint_facts = (
         actionable_fingerprint_facts(canonical)
         if status is MonitorObservationStatus.ACTIONABLE
         else canonical
     )
-    previous_head = (
-        previous_observation.get("head_revision")
-        if isinstance(previous_observation, Mapping)
-        else None
-    )
+    previous_head = previous.get("head_revision")
     head_changed = (
         facts.state == "open"
         and isinstance(previous_head, str)
@@ -241,6 +289,15 @@ def build_pull_request_probe_result(
         and bool(facts.head_revision)
         and previous_head != facts.head_revision
     )
+    # An ACTIONABLE subject carries its blockers, which the coalescing window
+    # reads. A PENDING one carries only the edges that happened on this tick,
+    # which ``decide_monitor`` wakes on directly.
+    if status is MonitorObservationStatus.ACTIONABLE:
+        conditions = pull_request_conditions(canonical)
+    elif status is MonitorObservationStatus.PENDING:
+        conditions = pull_request_waiting_conditions(canonical, previous, settled=settled)
+    else:
+        conditions = ()
     return PullRequestProbeResult(
         response=facts if response is None else response,
         canonical=canonical,
@@ -250,15 +307,7 @@ def build_pull_request_probe_result(
             supplemental_provider_error=supplemental_provider_error,
             reason_code=reason_code,
             head_changed=head_changed,
-            # Conditions are carried only for an ACTIONABLE subject, because the
-            # coalescing window is the only thing that reads them and nothing
-            # else is put through it. A PENDING subject naming conditions would
-            # be state with no reader, which is the shape that rots.
-            conditions=(
-                pull_request_conditions(canonical)
-                if status is MonitorObservationStatus.ACTIONABLE
-                else ()
-            ),
+            conditions=conditions,
         ),
     )
 
@@ -353,6 +402,9 @@ def canonical_pull_request_facts(facts: PullRequestFacts) -> dict[str, object]:
     # fact.
     if facts.pr_comment_body_digest:
         canonical["pr_comment_body_digest"] = facts.pr_comment_body_digest
+    # Kept out of the public projection for the same reason as the digest above.
+    if facts.person_comment_digest:
+        canonical["person_comment_digest"] = facts.person_comment_digest
     return canonical
 
 
@@ -486,19 +538,16 @@ def pull_request_conditions(canonical: Mapping[str, object]) -> tuple[MonitorCon
         )
     comment_digest = canonical.get("pr_comment_body_digest")
     if isinstance(comment_digest, str) and comment_digest:
-        # The digest is inside the KEY, not only the brief: the engine dedupes
-        # per condition key, so a stable key with a changing brief would be
-        # masked and never wake again. A bot rewrites a verdict comment IN PLACE
-        # -- created_at does not move -- so a count or a newest-timestamp probe
-        # cannot see it, only a digest over the bodies can. WAKE / NEVER: a
-        # comment belongs to the conversation, not the commit, so a force-push
-        # must not replay it (the same reasoning as the two review conditions
-        # above). Fail-closed lives in the provider: it emits "" (so this key is
-        # absent) on an incomplete comment read, so an empty/absent digest is the
-        # incomplete-read signal and no condition is emitted. There is no separate
-        # ``pr_comments_complete`` canonical field because an always-present key
-        # would break the pinned full-canonical shape and the public projection,
-        # and PR-level comment completeness has no bearing on readiness anyway.
+        # The digest is in the KEY, not only the brief: the engine dedupes per
+        # condition key, so a changing brief under a stable key would never wake.
+        # A bot rewrites a verdict comment IN PLACE (created_at does not move), so
+        # only a digest over the bodies sees it. WAKE / NEVER: a comment belongs
+        # to the conversation, not the commit, so a force-push must not replay it.
+        # The provider fails closed: on an incomplete comment read it emits "",
+        # so no condition is emitted. No separate ``pr_comments_complete`` field:
+        # an always-present key would break the pinned full-canonical shape and
+        # the public projection, and comment completeness does not affect
+        # readiness.
         conditions.append(
             MonitorCondition(
                 key=f"review_comment_bodies:{comment_digest}",
@@ -518,6 +567,105 @@ def pull_request_conditions(canonical: Mapping[str, object]) -> tuple[MonitorCon
         seen.add(condition.key)
         unique.append(condition)
     return tuple(unique[:MAX_MONITOR_CONDITIONS])
+
+
+def _board_settled(facts: PullRequestFacts) -> bool:
+    """Whether every check finished, with at least one pass and none failed.
+
+    Read from the facts: the canonical cuts a passed list past the per-bucket cap
+    and marks the board incomplete there, though every row was read. An empty
+    board is not settled: right after a push the host can report no checks for a
+    moment before the new head's checks are queued.
+    """
+    states = {check.state for check in facts.checks}
+    return (
+        facts.checks_complete
+        and "passed" in states
+        and not states & {"failed", "pending", "unknown"}
+    )
+
+
+def _checks_settled(canonical: Mapping[str, object]) -> bool:
+    """Whether a stored reading's board shows it settled, as ``_board_settled`` would."""
+    checks = canonical.get("checks")
+    if canonical.get("checks_complete") is not True or not isinstance(checks, Mapping):
+        return False
+    return bool(checks.get("passed")) and not any(
+        checks.get(state) for state in ("failed", "pending", "unknown")
+    )
+
+
+def _settled_before(previous: Mapping[str, object], head: object) -> bool:
+    """Whether *head*'s board already read settled since its last failure or draft reading.
+
+    Either the previous reading is a settled board of that head, or it is an
+    unsettled one that carries the latch. A draft reading is no evidence: it woke
+    nobody, and marking a pull request ready re-runs some checks on the same head.
+    """
+    return (
+        previous.get("head_revision") == head
+        and previous.get("draft") is False
+        and (previous.get("checks_settled_head") == head or _checks_settled(previous))
+    )
+
+
+def _checks_settled_head(
+    canonical: Mapping[str, object], previous: Mapping[str, object], *, settled: bool
+) -> str:
+    """The head a board already read settled on, until a check fails or the head moves.
+
+    It is what lets ``checks_settled`` fire once per head between drafts: a
+    board that reads incomplete or pending again on the same head -- a failed
+    read, a re-run of green checks -- carries the latch, so its next settled
+    reading is not news. A failure drops it, so a re-run that turns a red board
+    green is. A settled board is its own evidence and carries none, so its
+    canonical keeps the shape every provider shares, unless its canonical cut the
+    passed list and so cannot show it settled.
+    """
+    head = canonical.get("head_revision")
+    if not isinstance(head, str) or not head:
+        return ""
+    if settled:
+        return "" if _checks_settled(canonical) else head
+    checks = canonical.get("checks")
+    if isinstance(checks, Mapping) and checks.get("failed"):
+        return ""
+    return head if _settled_before(previous, head) else ""
+
+
+def pull_request_waiting_conditions(
+    canonical: Mapping[str, object],
+    previous: Mapping[str, object],
+    *,
+    settled: bool,
+) -> tuple[MonitorCondition, ...]:
+    """Name what happened on THIS tick to a pull request that waits on people.
+
+    A PENDING pull request is not blocked on its author, so what the author must
+    hear is a change: the checks finishing, or a person writing. Each is an edge
+    against the previous reading, so it is named on one tick only. The checks
+    edge fires once per head between drafts (``_checks_settled_head``); the
+    person edge once per change of what people wrote. A reading with nothing to
+    compare against is a baseline -- a watch's first one, a previous one without
+    a board or a person digest, and for the checks edge a current one without a
+    head -- so arming on a green board or under old comments names nothing.
+    """
+    head = canonical.get("head_revision")
+    conditions: list[MonitorCondition] = []
+    if (
+        head
+        and previous.get("head_revision")
+        and isinstance(previous.get("checks"), Mapping)
+        and canonical.get("draft") is False
+        and settled
+        and not _settled_before(previous, head)
+    ):
+        conditions.append(MonitorCondition(key="checks_settled"))
+    person = canonical.get("person_comment_digest")
+    person_before = previous.get("person_comment_digest")
+    if isinstance(person, str) and isinstance(person_before, str) and person != person_before:
+        conditions.append(MonitorCondition(key="person_comment"))
+    return tuple(conditions)
 
 
 def classify_pull_request_facts(

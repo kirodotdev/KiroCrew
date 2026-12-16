@@ -34,7 +34,7 @@ from acp_pi_backend_helpers import (
     _response,
 )
 
-from conftest import make_dir_link
+from conftest import make_dir_link, requires_symlinks
 from kiro_crew import acp_tool_gate, sandbox, security
 from kiro_crew.acp import client as acp_client
 from kiro_crew.acp import launch as launch_mod
@@ -60,7 +60,10 @@ from kiro_crew.acp_backends import (
 from kiro_crew.acp_tool_gate import gate_extension_issue
 from kiro_crew.config.paths import config_dir
 from kiro_crew.instances import run_marker
+from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # The shared autouse fixture, bound here by name so pytest registers it for this module.
 _no_ambient_pi_env = acp_pi_backend_helpers._no_ambient_pi_env
@@ -147,13 +150,80 @@ def test_the_adapter_is_told_to_run_the_launcher(monkeypatch, tmp_path) -> None:
     assert re.fullmatch(r"[0-9a-f]{32}", nonce), "no nonce was recorded on the session"
     handoff, _payload = rig.client._pi_mcp_handoff
     assert handoff.endswith(f"_mcp_{nonce}.json")
+    # The steer channel is the session's own, bound to the same nonce, and its key is
+    # a fresh one, not the handoff's.
+    steer = rig.client._pi_steer_channel
+    assert steer is rig.adapter._steer and steer.nonce == nonce
+    assert steer._stem().endswith(f"_steer_{nonce}_")
+    assert len(steer.key) == 32 and steer.key != rig.adapter._mcp_key
     assert env == {
         "PI_ACP_PI_COMMAND": rig.LAUNCHER,
         "KIROCREW_PI_GATE_SESSION": nonce,
         "KIROCREW_PI_MCP_HANDOFF": handoff,
         "KIROCREW_PI_MCP_KEY": rig.adapter._mcp_key.hex(),
+        "KIROCREW_PI_MCP_WAIT_MS": "8000",
+        "KIROCREW_PI_STEER": steer._stem(),
+        "KIROCREW_PI_STEER_KEY": steer.key.hex(),
     }
     assert len(rig.adapter._mcp_key) == 32
+
+
+def test_only_a_bots_worker_and_own_chat_and_a_conductor_keep_pi_own_mcp_config_out(
+    monkeypatch, tmp_path
+) -> None:
+    """A worker's, a Bot's own chat's and a conductor's grant is the handed-off servers:
+    their read-back and their child tell the gate to leave pi's built-in MCP support out;
+    a chat's inherited flag is dropped."""
+    seen = {}
+    crew_only = (MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT, *sorted(INSTALLER_MERGED_TEMPLATES))
+    for agent, inherited in (
+        *((agent, {}) for agent in crew_only),
+        ("kirocrew-team-lead", {"KIROCREW_PI_MCP_GRANT_ONLY": "1"}),
+        ("kirocrew", {"KIROCREW_PI_MCP_GRANT_ONLY": "1"}),
+    ):
+        (tmp_path / agent).mkdir()
+        rig = _PiLaunchRig(monkeypatch, tmp_path / agent)
+        rig.run(agent=agent)
+        env = dict(inherited)
+        rig.adapter.apply_spawn_env(env)
+        seen[agent] = (rig.args_of("verify")[4], env.get("KIROCREW_PI_MCP_GRANT_ONLY"))
+    assert seen == {
+        **{agent: (True, "1") for agent in crew_only},
+        "kirocrew-team-lead": (False, None),
+        "kirocrew": (False, None),
+    }
+
+
+def test_on_windows_pi_starts_in_the_drive_spelling_of_a_network_folder(
+    monkeypatch, tmp_path
+) -> None:
+    """cmd.exe, which runs the launcher, cannot stay in a network (UNC) folder. A drive
+    letter already linked to its share names the same folder, so the read-back and the
+    child both start pi there; with no such letter, or off a share, nothing is set and
+    an inherited value is dropped."""
+    from kiro_crew.dashboard import chat_folders_paths
+
+    monkeypatch.setattr(acp_client.platform_compat, "IS_WINDOWS", True)
+    drives = {"Z:": "\\\\srv\\share"}
+    monkeypatch.setattr(chat_folders_paths, "_mapped_drives", lambda: drives, raising=False)
+    seen = {}
+    for name, folder in (
+        ("mapped", "\\\\srv\\share\\proj"),
+        ("unmapped", "\\\\other\\share\\proj"),
+        ("local", "C:\\work\\proj"),
+    ):
+        (tmp_path / name).mkdir()
+        rig = _PiLaunchRig(monkeypatch, tmp_path / name)
+        rig.client._spawn_work_dir = folder
+        rig.run()
+        env = {"KIROCREW_PI_LAUNCH_DIR": "Y:\\stale"}
+        rig.adapter.apply_spawn_env(env)
+        seen[name] = (rig.args_of("verify")[5], env.get("KIROCREW_PI_LAUNCH_DIR"))
+    assert seen == {
+        "mapped": ("Z:\\proj", "Z:\\proj"),
+        "unmapped": ("", None),
+        "local": ("", None),
+    }
 
 
 def test_no_launcher_is_named_before_the_gate_is_verified() -> None:
@@ -237,11 +307,8 @@ class TestGateEnvelope:
     def test_a_session_without_a_gate_extension_never_reads_an_envelope(self):
         """The forgery every other harness would otherwise be open to.
 
-        On claude, codex and opencode a permission frame's ``rawInput`` IS the
-        model's tool arguments, so a model could call any tool with
-        ``{method: "confirm", message: <envelope>}`` and have the gate judge the
-        benign call it described. Those sessions pass no nonce, and no nonce means
-        the envelope is never consulted.
+        Elsewhere ``rawInput`` is the model's own arguments, so a forged
+        ``{method: "confirm", message: <envelope>}`` could pass; no nonce, no envelope.
         """
         event, _ = build_permission_event(_permission_frame(_envelope()))
         assert event.title == "bash" and event.tool_kind == "other"
@@ -414,11 +481,8 @@ class TestTheGateArtifactsStayReachableInsideTheSandbox:
     def test_gate_artifact_leaf_is_created_and_sealed_on_the_shared_walk(self):
         """The leaf is materialized and sealed like every other governance ceiling.
 
-        It has to be: ``mount(2)`` cannot seal an absent path, so a leaf left off the
-        precreate list stays WRITABLE in the sandbox on every install that has not run
-        pi yet -- which is the ordinary install. The nofollow list matters for the same
-        reason it matters for ``playwright-cli``: the gateway later execs out of this
-        name, so the mounted name must stay the real directory.
+        ``mount(2)`` cannot seal an absent path, so it must be precreated; nofollow
+        (as for ``browser-harness``) because the gateway execs out of this name.
         """
         assert "pi-gate" in sandbox._CREW_READONLY_LEAVES
         assert "pi-gate" in sandbox._CREW_PRECREATE_READONLY_DIR_LEAVES
@@ -427,8 +491,8 @@ class TestTheGateArtifactsStayReachableInsideTheSandbox:
             sandbox._CREW_PRECREATE_READONLY_DIR_LEAVES
         )
 
-    @pytest.mark.parametrize("leaf_name", ["pi-gate", "playwright-cli"])
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink creation")
+    @pytest.mark.parametrize("leaf_name", ["pi-gate", "browser-harness"])
+    @requires_symlinks
     def test_a_squat_refuses_the_spawn_with_no_per_leaf_exception(
         self, monkeypatch, tmp_path, leaf_name
     ):
@@ -448,7 +512,7 @@ class TestTheGateArtifactsStayReachableInsideTheSandbox:
         "squat",
         ["dangling-symlink", "symlink-to-dir", "regular-file"],
     )
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink creation")
+    @requires_symlinks
     def test_the_resolver_refuses_every_squat_the_shared_walk_used_to_catch(
         self, monkeypatch, tmp_path, squat
     ):
@@ -526,13 +590,8 @@ class TestTheGateArtifactsStayReachableInsideTheSandbox:
     def test_every_file_written_to_the_artifact_leaf_is_swept(self, monkeypatch, tmp_path):
         """The leaf's invariant is a ratchet, not a comment.
 
-        The leaf is excluded from the pi child's OS mask, so it is the one directory
-        under the data home that an enforced harness can read. That is safe only while
-        nothing but Crew's own gate artifacts lands there. A comment saying so is what
-        this change's own pattern harvest calls the defect class, so the property is
-        asserted: every name the writers produce is matched by the sweep family, which
-        means a future writer dropping a differently-named file fails here rather than
-        leaving an unswept, child-readable file behind.
+        The leaf is readable by the pi child, so only Crew's gate artifacts may land
+        there: every name a writer produces must match the sweep family.
         """
         artifact_dir = tmp_path / "pi-gate"
         artifact_dir.mkdir()
@@ -568,7 +627,7 @@ class TestTheGateArtifactsStayReachableInsideTheSandbox:
     ):
         artifact_dir = tmp_path / "pi-gate"
         artifact_dir.mkdir()
-        stale = artifact_dir / "kirocrew_pi_gate_999999_gate.ts"
+        stale = artifact_dir / f"kirocrew_pi_gate_{UNALLOCATABLE_PID}_gate.ts"
         stale.write_text("gate", encoding="utf-8")
         monkeypatch.setattr(sandbox.platform_compat, "pid_exists", lambda _pid: False)
         removed = sandbox.cleanup_stale_sandbox_profiles(
@@ -580,7 +639,7 @@ class TestTheGateArtifactsStayReachableInsideTheSandbox:
     def test_sweep_refuses_a_linked_pi_gate_artifact_directory(self, monkeypatch, tmp_path):
         target = tmp_path / "outside-pi-gate"
         target.mkdir()
-        stale = target / "kirocrew_pi_gate_999999_gate.ts"
+        stale = target / f"kirocrew_pi_gate_{UNALLOCATABLE_PID}_gate.ts"
         stale.write_text("gate", encoding="utf-8")
         make_dir_link(tmp_path / "pi-gate", target)
         monkeypatch.setattr(sandbox.platform_compat, "pid_exists", lambda _pid: False)
@@ -593,7 +652,7 @@ class TestTheGateArtifactsStayReachableInsideTheSandbox:
     def test_sweep_refuses_a_linked_run_artifact_directory(self, monkeypatch, tmp_path):
         target = tmp_path / "outside-run"
         target.mkdir()
-        stale = target / "kirocrew_sandbox_999999.py"
+        stale = target / f"kirocrew_sandbox_{UNALLOCATABLE_PID}.py"
         stale.write_text("launcher", encoding="utf-8")
         make_dir_link(tmp_path / "run", target)
         monkeypatch.setattr(sandbox.platform_compat, "pid_exists", lambda _pid: False)

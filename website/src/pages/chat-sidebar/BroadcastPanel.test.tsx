@@ -1,4 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ReactElement } from 'react'
+import { Provider } from 'react-redux'
+import { fireEvent, render as rtlRender, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Slot } from './types'
 import type { LaneSignals } from './board'
@@ -8,7 +10,12 @@ const sendTurn = vi.hoisted(() => vi.fn())
 vi.mock('../../chat-core/transport/sendTurn', () => ({ sendTurn }))
 
 import BroadcastPanel from './BroadcastPanel'
+import { useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
 import { fmtRelative } from '../../i18n/format'
+import { store } from '../../store'
+
+/** The panel reads the live message-recency overlay from the store. */
+const render = (ui: ReactElement) => rtlRender(<Provider store={store}>{ui}</Provider>)
 
 const slots: Slot[] = [
   { key: 'loop-busy', title: 'Babysit', running: true },
@@ -36,9 +43,9 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllMocks() })
 
 describe('BroadcastPanel', () => {
-  it('defaults to looping sessions with crewmates excluded', () => {
+  it('defaults to looping sessions with mates excluded', () => {
     setup()
-    expect(screen.getByTestId('broadcast-crew-exclude').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('broadcast-crew-exclude').getAttribute('aria-checked')).toBe('true')
     expect(screen.getByTestId('broadcast-row-loop-busy')).toBeTruthy()
     expect(screen.getByTestId('broadcast-row-loop-idle')).toBeTruthy()
     expect(screen.queryByTestId('broadcast-row-crew-loop')).toBeNull()
@@ -52,7 +59,7 @@ describe('BroadcastPanel', () => {
     expect(screen.getByTestId('broadcast-row-loop-idle').textContent).toContain('Starts new turn')
   })
 
-  it('brings crewmates in when included', () => {
+  it('brings mates in when included', () => {
     setup()
     fireEvent.click(screen.getByTestId('broadcast-crew-include'))
     expect(screen.getByTestId('broadcast-row-crew-loop')).toBeTruthy()
@@ -136,6 +143,20 @@ describe('BroadcastPanel', () => {
     expect(screen.getByTestId('broadcast-close').textContent).toBe('Close')
     expect(sendTurn).toHaveBeenCalledTimes(1)
     expect(sendTurn).toHaveBeenCalledWith({ message: 'pause for CI', slot: 'loop-busy', steer: true })
+  })
+
+  it('speaks the message in the transcript showing a chat it went to, as a composer send is', async () => {
+    sendTurn.mockResolvedValue({ status: 'dispatched', body: {} })
+    const you = { speaker: 'You', own: true }
+    const sent = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'loop-busy', undefined, 0, you, true))
+    const unticked = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'loop-idle', undefined, 0, you, true))
+    setup()
+    fireEvent.change(screen.getByTestId('broadcast-message'), { target: { value: ' pause for CI ' } })
+    fireEvent.click(screen.getByLabelText('Runbook'))
+    fireEvent.click(screen.getByTestId('broadcast-send'))
+    await waitFor(() => expect(sendTurn).toHaveBeenCalledTimes(1))
+    expect(sent.result.current.announcement).toBe('You: pause for CI')
+    expect(unticked.result.current.announcement).toBe('')
   })
 
   it('sends an idle session a plain message, so the server hold still applies', async () => {
@@ -233,7 +254,7 @@ describe('BroadcastPanel', () => {
     expect(screen.getByTestId('broadcast-state-loop').getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByTestId('broadcast-state-working').getAttribute('aria-pressed')).toBe('false')
     fireEvent.click(screen.getByTestId('broadcast-state-idle'))
-    expect(screen.getByTestId('broadcast-preset-custom').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('broadcast-preset-custom').getAttribute('aria-checked')).toBe('true')
     // Custom states now: loop, idle -> the idle non-crewmate row joins.
     expect(screen.getByTestId('broadcast-row-plain')).toBeTruthy()
   })
@@ -252,8 +273,8 @@ describe('BroadcastPanel', () => {
     render(<BroadcastPanel slots={[{ key: 'busy', title: 'Busy', running: true }, { key: 'quiet', title: 'Quiet', running: false }]}
       folders={[]} tags={[]} agents={agents} signals={signals} onClose={vi.fn()} onOpenSession={vi.fn()} />)
     // No loops, so the panel skips In a loop and opens on In progress.
-    expect(screen.getByTestId('broadcast-preset-loop').getAttribute('aria-pressed')).toBe('false')
-    expect(screen.getByTestId('broadcast-preset-running').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('broadcast-preset-loop').getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByTestId('broadcast-preset-running').getAttribute('aria-checked')).toBe('true')
     expect(screen.getByTestId('broadcast-row-busy')).toBeTruthy()
   })
 

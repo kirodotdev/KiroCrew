@@ -18,13 +18,7 @@ import unittest.mock
 import pytest
 from config_loader_helpers import _load_from_dict, _load_from_dict_with_logs
 
-from kiro_crew.config.loader import _HAS_JSONSCHEMA, AgentConfig, KiroCrewConfig
-
-# Skip marker for tests that require jsonschema validation
-_requires_jsonschema = pytest.mark.skipif(
-    not _HAS_JSONSCHEMA,
-    reason="jsonschema not available — validation tests require it",
-)
+from kiro_crew.config.loader import AgentConfig, KiroCrewConfig
 
 
 def test_max_subagents_defaults_to_auto_sentinel() -> None:
@@ -66,13 +60,9 @@ def test_sandbox_allow_unsandboxed_exec_loads_from_config() -> None:
 def test_ssh_auth_sock_forward_is_not_an_agent_config_field() -> None:
     """The SSH_AUTH_SOCK forward enable is NOT read from config.json.
 
-    Keeping the socket grants USE of the operator's ssh-agent keys for the
-    session -- an authorization, not a preference -- so its consent lives on the
-    keystone (``ssh_auth_sock_consent.json``, agent-nonwritable, sealed read-only
-    in the sandbox), the same placement as ``computer_use.json``. An
-    agent-writable enable in config.json would let a prompt-injected shell flip
-    its own forwarding on. This asserts the field is absent so it cannot silently
-    return: an agent-readable enable is the exact hole this design closes.
+    The forward grants use of the operator's ssh-agent keys, so consent lives in the
+    agent-nonwritable ``ssh_auth_sock_consent.json``. An enable in config.json would
+    let a prompt-injected shell turn its own forwarding on.
     """
     import dataclasses
 
@@ -106,21 +96,9 @@ def test_max_stop_hook_nudges_loads_from_config_and_round_trips() -> None:
 def test_sandbox_allow_unsandboxed_exec_default_resolves_per_platform(monkeypatch) -> None:
     """An UNDECLARED key resolves per platform, INTO the dataclass value.
 
-    The resolution lives here, at the one place that sees the raw document, and the
-    result is carried by the VALUE rather than by whether the key was present. That
-    is a safety property, not a style choice: :meth:`KiroCrewConfig.save` publishes
-    the whole in-memory snapshot through ``to_dict()`` -> ``asdict(self.agent)``, so
-    every full-document write (the boot default-config write, CLI one-shots)
-    materializes this key. Were the effective policy keyed on presence, such a write
-    would silently convert "never decided" into a declared lockdown and refuse every
-    agent subprocess on a host that has no backend to fall back on — see
-    ``test_windows_default_survives_a_full_document_round_trip``.
-
-    A declared value still wins in both directions, on every platform.
-    ``config.loader.unsandboxed_exec_declared`` remains for diagnostics only (audit
-    labelling and message wording); the effective verdict is
-    ``sandbox.unsandboxed_exec_permitted_by()``. The direction ``kirocrew setup``
-    asks in is covered by ``test_sandbox_unsandboxed_exec_consent.py``.
+    :meth:`KiroCrewConfig.save` strips this key unless the operator declared it;
+    writing it would turn "never decided" into a declaration that outranks the
+    platform default. A declared value wins in both directions on every platform.
     """
     monkeypatch.setattr("sys.platform", "win32")
     assert _load_from_dict({}).agent.sandbox_allow_unsandboxed_exec is True
@@ -132,13 +110,65 @@ def test_sandbox_allow_unsandboxed_exec_default_resolves_per_platform(monkeypatc
         assert _load_from_dict({}).agent.sandbox_allow_unsandboxed_exec is False, plat
         with_section = _load_from_dict({"agent": {"approval_mode": "auto"}})
         assert with_section.agent.sandbox_allow_unsandboxed_exec is False, plat
-    # A declaration outranks the platform in both directions.
+    # A declaration outranks the platform in both directions. On Windows a stored
+    # false is adopted once as the stale pre-0.6.0 default, so mark that one-shot
+    # done: a false written after it is the owner's lockdown.
+    from kiro_crew.config.superseded_defaults import record_adoptions
+
+    record_adoptions({"agent.sandbox_allow_unsandboxed_exec": False})
     for plat in ("win32", "linux", "darwin"):
         monkeypatch.setattr("sys.platform", plat)
         declared_false = _load_from_dict({"agent": {"sandbox_allow_unsandboxed_exec": False}})
         assert declared_false.agent.sandbox_allow_unsandboxed_exec is False, plat
         declared_true = _load_from_dict({"agent": {"sandbox_allow_unsandboxed_exec": True}})
         assert declared_true.agent.sandbox_allow_unsandboxed_exec is True, plat
+
+
+_READABLE = b'{"agent": {"approval_mode": "auto"}}'
+_UNREADABLE = {
+    "overlay-trailing-comma": (
+        "config.local.json",
+        b'{"agent": {"sandbox_allow_unsandboxed_exec": false},}',
+    ),
+    "overlay-not-utf8": (
+        "config.local.json",
+        b'{"agent": {"sandbox_allow_unsandboxed_exec": false, "bot_name": "\xff"}}',
+    ),
+    "base-trailing-comma": (
+        "config.json",
+        b'{"agent": {"sandbox_allow_unsandboxed_exec": false},}',
+    ),
+}
+
+
+@pytest.mark.parametrize("broken", sorted(_UNREADABLE))
+def test_a_config_file_that_cannot_be_read_keeps_the_windows_default_off(
+    tmp_path, monkeypatch, broken
+) -> None:
+    """The file that cannot be read may hold the owner's ``false``, so an undeclared key
+    reads ``False`` instead of the platform default until that file reads again, and a
+    save still leaves the key undeclared on disk."""
+    monkeypatch.setattr("sys.platform", "win32")
+    files = {name: tmp_path / name for name in ("config.json", "config.local.json")}
+    monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: files["config.json"])
+    monkeypatch.setattr(
+        "kiro_crew.config.loader.config_local_path", lambda: files["config.local.json"]
+    )
+    name, unreadable = _UNREADABLE[broken]
+    other = "config.json" if name == "config.local.json" else "config.local.json"
+    files[other].write_bytes(_READABLE)
+    files[name].write_bytes(unreadable)
+
+    assert KiroCrewConfig.load().agent.sandbox_allow_unsandboxed_exec is False
+    # A second load is served from the cache and answers the same.
+    assert KiroCrewConfig.load().agent.sandbox_allow_unsandboxed_exec is False
+    if name == "config.local.json":
+        KiroCrewConfig.load().save()
+        written = json.loads(files["config.json"].read_text(encoding="utf-8"))["agent"]
+        assert "sandbox_allow_unsandboxed_exec" not in written
+
+    files[name].write_bytes(_READABLE)
+    assert KiroCrewConfig.load().agent.sandbox_allow_unsandboxed_exec is True
 
 
 def _saved_agent_section(tmp_path, monkeypatch, cfg) -> dict:
@@ -154,16 +184,9 @@ def _saved_agent_section(tmp_path, monkeypatch, cfg) -> dict:
 def test_save_omits_the_exec_permission_when_it_was_never_declared(tmp_path, monkeypatch) -> None:
     """Absence is load-bearing, so a whole-document write must not materialize it.
 
-    ``sandbox_allow_unsandboxed_exec`` is resolved from its ABSENCE: an absent key
-    means "no decision recorded", which is what selects the platform default, what
-    tells ``kirocrew setup`` a decision is still worth surfacing, and what makes the
-    audit event say the PLATFORM permitted a spawn rather than an operator.
-
-    ``save()`` publishes every field, so without the strip it would freeze the
-    resolved value in as a declaration - writing ``false`` refuses every agent
-    subprocess nobody asked to refuse, and writing ``true`` fakes a consent that was
-    never given and skips the prompt that makes the posture explicit. Both directions are pinned
-    here.
+    An absent ``sandbox_allow_unsandboxed_exec`` means "no decision": it selects the
+    platform default and keeps the ``kirocrew setup`` prompt. Writing ``false`` or
+    ``true`` would fake a decision; both directions are pinned.
     """
     monkeypatch.setattr("sys.platform", "win32")
     written = _saved_agent_section(tmp_path, monkeypatch, KiroCrewConfig())
@@ -225,14 +248,27 @@ def test_agent_spawn_min_memory_gb_parsed_and_round_trips():
     assert reloaded.agent.spawn_min_memory_gb == 9.5
 
 
+@pytest.mark.parametrize(
+    ("document", "expected"),
+    [
+        pytest.param({"agent": {"orchestrator_memory": True}}, True, id="enabled"),
+        pytest.param({"agent": {"orchestrator_memory": False}}, False, id="disabled"),
+        pytest.param({"agent": {}}, False, id="absent-default"),
+    ],
+)
+def test_orchestrator_memory_loads_from_disk_and_round_trips(document, expected) -> None:
+    loaded = _load_from_dict(document)
+    assert loaded.agent.orchestrator_memory is expected
+
+    reloaded = _load_from_dict(loaded.to_dict())
+    assert reloaded.agent.orchestrator_memory is expected
+
+
 class TestSessionControlLoad:
     """agent.session_control load-time coercion.
 
-    The operator's single withdrawal of cross-session control. A MISSING key
-    defaults to true (today's behaviour), but a PRESENT-but-malformed value --
-    the routine quoted `"false"` config mistake -- must coerce to FALSE, so a
-    botched opt-out withdraws the capability rather than silently leaving every
-    agent able to drive peer sessions.
+    A missing key defaults to true; a malformed value (such as a quoted `"false"`)
+    coerces to FALSE so a botched opt-out still withdraws cross-session control.
     """
 
     def test_missing_key_defaults_true(self) -> None:
@@ -290,11 +326,8 @@ class TestSessionControlLoad:
 class TestMemberDispatchLoad:
     """agent.member_dispatch load-time coercion.
 
-    The operator ceiling on the member session-control bypass. A MISSING key
-    defaults to true (today's behaviour), but a PRESENT-but-malformed value —
-    the routine quoted `"false"` config mistake — must coerce to FALSE, so a
-    botched opt-out withdraws the bypass rather than silently leaving it on
-    (a governance ceiling that fails open otherwise).
+    A missing key defaults to true; a malformed value (such as a quoted `"false"`)
+    coerces to FALSE so this governance ceiling fails closed.
     """
 
     def test_missing_key_defaults_true(self) -> None:
@@ -334,11 +367,8 @@ class TestMemberDispatchLoad:
 class TestCrewPanelLoad:
     """agent.crew_panel load-time coercion.
 
-    The operator ceiling on the crew member's own webview, and the third key on
-    the shared fail-closed loop. A MISSING key defaults to true (the capability's
-    zero-configuration contract), but a PRESENT-but-malformed value -- the routine
-    quoted `"false"` config mistake -- must coerce to FALSE, so a botched opt-out
-    withdraws the grant rather than silently leaving every member able to publish.
+    A missing key defaults to true; a malformed value (such as a quoted `"false"`)
+    coerces to FALSE so a botched opt-out still withdraws the webview grant.
     """
 
     def test_missing_key_defaults_true(self) -> None:
@@ -380,6 +410,35 @@ class TestCrewPanelLoad:
         assert cfg.agent.session_control is False
         assert cfg.agent.member_dispatch is False
         assert cfg.agent.crew_panel is False
+
+
+class TestDenyOverrideLoad:
+    """agent.deny_override load-time coercion.
+
+    A missing key defaults to true; a malformed value coerces to FALSE, so a
+    botched opt-out still turns the override card off.
+    """
+
+    def test_missing_key_defaults_true(self) -> None:
+        assert _load_from_dict({}).agent.deny_override is True
+
+    def test_explicit_true_and_false(self) -> None:
+        assert _load_from_dict({"agent": {"deny_override": True}}).agent.deny_override is True
+        assert _load_from_dict({"agent": {"deny_override": False}}).agent.deny_override is False
+
+    def test_any_present_non_bool_coerces_to_false(self) -> None:
+        for bad in ("false", "true", 1, 0, None):
+            loaded = _load_from_dict({"agent": {"deny_override": bad}})
+            assert loaded.agent.deny_override is False, bad
+
+    def test_round_trips_through_to_dict(self) -> None:
+        loaded = _load_from_dict({"agent": {"deny_override": False}})
+        assert _load_from_dict(loaded.to_dict()).agent.deny_override is False
+
+    def test_coercion_says_so_in_the_log(self) -> None:
+        cfg, logs = _load_from_dict_with_logs({"agent": {"deny_override": "true"}})
+        assert cfg.agent.deny_override is False
+        assert [m for m in logs if "agent.deny_override" in m and "not a boolean" in m], logs
 
 
 class TestFallbackModelLoad:
@@ -457,9 +516,7 @@ class TestPersistentLogLevel:
         assert d["agent"]["log_level"] == "ERROR"
 
 
-# ---------------------------------------------------------------------------
 # Phase 3: Soft-Stop Config Field Tests
-# ---------------------------------------------------------------------------
 
 
 class TestSoftStopBudget:
@@ -501,9 +558,7 @@ class TestSoftStopBudget:
         assert entry.default_value == 10.0
 
 
-# ---------------------------------------------------------------------------
 # Dynamic sub-agent sizing config fields (dynamic-subagent-sizing.md §6)
-# ---------------------------------------------------------------------------
 
 
 class TestDynamicSubagentSizingFields:
@@ -515,7 +570,6 @@ class TestDynamicSubagentSizingFields:
         assert a.max_subagents == 0  # auto-size sentinel (0 = auto; Stage 2)
         assert a.subagent_mem_buffer_pct == 20
         assert a.subagent_cost_gb == 0.5
-        assert a.subagent_cpu_cost_cores == 1.0
         assert a.subagent_auto_max == 32
         assert a.subagent_spawn_stagger_secs == 0.25
 
@@ -526,7 +580,6 @@ class TestDynamicSubagentSizingFields:
                     "max_subagents": 0,  # auto sentinel
                     "subagent_mem_buffer_pct": 30,
                     "subagent_cost_gb": 0.4,
-                    "subagent_cpu_cost_cores": 0.8,
                     "subagent_auto_max": 24,
                     "subagent_spawn_stagger_secs": 1.5,
                 }
@@ -536,11 +589,9 @@ class TestDynamicSubagentSizingFields:
         assert a.max_subagents == 0
         assert a.subagent_mem_buffer_pct == 30
         assert a.subagent_cost_gb == 0.4
-        assert a.subagent_cpu_cost_cores == 0.8
         assert a.subagent_auto_max == 24
         assert a.subagent_spawn_stagger_secs == 1.5
 
-    @_requires_jsonschema
     def test_deprecated_warning_is_once_per_value(self, monkeypatch, caplog) -> None:
         from kiro_crew.config import validation
 
@@ -551,26 +602,59 @@ class TestDynamicSubagentSizingFields:
                 record.getMessage()
                 for record in caplog.records
                 if record.name == "kiro_crew.config.loader"
-                and "deprecated field 'agent.subagent_cpu_cost_cores'" in record.getMessage()
+                and "deprecated field 'agent.provider'" in record.getMessage()
             ]
 
         with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
-            _load_from_dict({"agent": {"subagent_cpu_cost_cores": 0.8}})
+            _load_from_dict({"agent": {"provider": "claude_code"}})
             assert len(notices()) == 1
 
             caplog.clear()
-            _load_from_dict({"agent": {"subagent_cpu_cost_cores": 0.8}})
+            _load_from_dict({"agent": {"provider": "claude_code"}})
             assert notices() == []
 
-            _load_from_dict({"agent": {"subagent_cpu_cost_cores": 0.9}})
+            _load_from_dict({"agent": {"provider": "other"}})
             assert len(notices()) == 1
 
             caplog.clear()
-            _load_from_dict({"agent": {"subagent_cpu_cost_cores": 0.9}})
+            _load_from_dict({"agent": {"provider": "other"}})
             assert notices() == []
 
-            _load_from_dict({"agent": {"subagent_cpu_cost_cores": 0.8}})
+            _load_from_dict({"agent": {"provider": "claude_code"}})
             assert notices() == []
+
+    def test_the_fields_own_default_is_not_announced(self, monkeypatch, caplog) -> None:
+        """A config Kiro Crew just created carries the default; warning on it is
+        the loader scolding its own write."""
+        from kiro_crew.config import validation
+
+        monkeypatch.setattr(validation, "_REPORTED_DEPRECATED_FIELDS", set())
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            _load_from_dict({"agent": {"provider": "acp"}})
+        assert not [r for r in caplog.records if "deprecated field" in r.getMessage()]
+
+    def test_a_fresh_default_config_loads_without_a_deprecation_notice(
+        self, monkeypatch, caplog
+    ) -> None:
+        """The document the first ``kirocrew gateway`` writes, read straight back."""
+        from kiro_crew.config import validation
+
+        monkeypatch.setattr(validation, "_REPORTED_DEPRECATED_FIELDS", set())
+        fresh = KiroCrewConfig().to_dict()
+        assert fresh["agent"]["provider"] == "acp"
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            _load_from_dict(fresh)
+        assert not [r for r in caplog.records if "deprecated field" in r.getMessage()]
+
+    def test_a_bool_is_never_a_numeric_default(self) -> None:
+        """``False == 0`` in Python; a deprecated flag set to ``False`` was chosen."""
+        from kiro_crew.config.validation import _is_own_default
+
+        assert _is_own_default(1, 1.0)
+        assert _is_own_default(False, False)
+        assert not _is_own_default(False, 0)
+        assert not _is_own_default(True, 1.0)
+        assert not _is_own_default(0.8, 1.0)
 
     def test_to_dict_round_trip(self) -> None:
         cfg = _load_from_dict(
@@ -579,7 +663,6 @@ class TestDynamicSubagentSizingFields:
                     "max_subagents": 0,
                     "subagent_mem_buffer_pct": 25,
                     "subagent_cost_gb": 0.6,
-                    "subagent_cpu_cost_cores": 0.9,
                     "subagent_auto_max": 12,
                     "subagent_spawn_stagger_secs": 3.0,
                 }
@@ -589,7 +672,6 @@ class TestDynamicSubagentSizingFields:
         for key in (
             "subagent_mem_buffer_pct",
             "subagent_cost_gb",
-            "subagent_cpu_cost_cores",
             "subagent_auto_max",
             "subagent_spawn_stagger_secs",
         ):
@@ -601,7 +683,6 @@ class TestDynamicSubagentSizingFields:
         assert a.max_subagents == 0
         assert a.subagent_mem_buffer_pct == 25
         assert a.subagent_cost_gb == 0.6
-        assert a.subagent_cpu_cost_cores == 0.9
         assert a.subagent_auto_max == 12
         assert a.subagent_spawn_stagger_secs == 3.0
 
@@ -702,16 +783,10 @@ class TestAppsUiStreamTimeout:
 
 
 class TestAgentDefaultsRoundTrip:
-    """``agent.model`` / ``agent.reasoning_effort`` are the persisted defaults the
-    Settings UI writes. They must survive a real load() from disk.
+    """``agent.model`` / ``agent.reasoning_effort`` survive a real load() from disk.
 
-    Regression: ``reasoning_effort`` was declared on the dataclass but omitted
-    from load()'s explicit kwarg list, so it always fell back to ``""``. That
-    made the whole default-effort feature inert AND erased the user's stored
-    value on the next save(), because to_dict() serialises the (empty) in-memory
-    field back over config.json. Tests that set the attribute on a directly
-    constructed config passed right through the bug — only a load() from disk
-    catches it.
+    A field missing from load()'s kwarg list falls back to ``""`` and the next save()
+    erases the stored value; only a load from disk catches that.
     """
 
     def test_reasoning_effort_is_hydrated_from_disk(self) -> None:

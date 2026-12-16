@@ -25,7 +25,7 @@ beforeEach(() => {
 })
 
 const chip = () => screen.getByRole('button', { name: /Project: |Select project/ })
-const branchBtn = () => screen.getByRole('button', { name: /Cop(y|ied) (branch name|commit) / })
+const branchBtn = () => screen.getByRole('button', { name: /Cop(y|ied) Git (branch|commit) / })
 
 describe('ChatInput project chip branch label', () => {
   it('renders the branch beside the folder name', () => {
@@ -34,6 +34,12 @@ describe('ChatInput project chip branch label', () => {
     expect(branchBtn()).toHaveTextContent('feat/example')
     expect(chip().getAttribute('title')).toContain('Branch: feat/example')
     expect(chip().getAttribute('title')).toContain('/home/u/work/KiroCrew')
+    // A branch icon sits before the name, as the folder icon does, and the
+    // tooltip says it is the git branch.
+    const icon = screen.getByTestId('composer-branch-icon')
+    expect(branchBtn().firstElementChild).toBe(icon)
+    expect(icon).toHaveClass('lucide-git-branch')
+    expect(branchBtn()).toHaveAttribute('title', 'Copy Git branch')
   })
 
   it('shows only the folder name when no branch is known', () => {
@@ -41,9 +47,10 @@ describe('ChatInput project chip branch label', () => {
     const btn = chip()
     expect(btn).toHaveTextContent('KiroCrew')
     expect(btn.getAttribute('title')).toBe('Project: /home/u/work/KiroCrew')
-    expect(screen.queryByRole('button', { name: /Copy branch name/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Copy Git branch/ })).not.toBeInTheDocument()
     // No separator glyph without a branch to separate.
     expect(btn.textContent).not.toContain('·')
+    expect(screen.queryByTestId('composer-branch-icon')).not.toBeInTheDocument()
   })
 
   it('labels a detached HEAD as a commit, not a branch', () => {
@@ -52,7 +59,8 @@ describe('ChatInput project chip branch label', () => {
     expect(chip().getAttribute('title')).toContain('Detached HEAD at a1b2c3d')
     expect(chip().getAttribute('title')).not.toContain('Branch:')
     // The copy affordance calls it a commit, not a branch.
-    expect(screen.getByRole('button', { name: 'Copy commit a1b2c3d' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Copy Git commit a1b2c3d' })).toBeInTheDocument()
+    expect(screen.getByTestId('composer-branch-icon')).toHaveClass('lucide-git-commit-horizontal')
   })
 
   it('names the same project and branch while a response is running, plus when a pick lands', () => {
@@ -105,7 +113,7 @@ describe('ChatInput project chip branch copy', () => {
     fireEvent.click(branchBtn())
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('feat/example'))
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Copied branch name feat/example' })).toBeInTheDocument(),
+      expect(screen.getByRole('button', { name: 'Copied Git branch feat/example' })).toBeInTheDocument(),
     )
   })
 
@@ -129,8 +137,8 @@ describe('ChatInput project chip branch copy', () => {
       renderWithProviders(<ChatInput {...defaultProps} projectBranch="feat/example" />)
       fireEvent.click(branchBtn())
       await waitFor(() => expect(execCommand).toHaveBeenCalledWith('copy'))
-      expect(screen.getByRole('button', { name: 'Copy branch name feat/example' })).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: 'Copied branch name feat/example' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Copy Git branch feat/example' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Copied Git branch feat/example' })).not.toBeInTheDocument()
     } finally {
       if (originalExecCommand) Object.defineProperty(document, 'execCommand', originalExecCommand)
       else delete (document as { execCommand?: unknown }).execCommand
@@ -179,7 +187,9 @@ describe('ChatInput project chip branch copy', () => {
 // #7263: a project pick made while a response is streaming is staged, not
 // refused -- the project route arms a deferred reset that the NEXT turn
 // consumes -- so the chip stays clickable mid-turn and says when the change
-// lands. The agent and model chips stay locked: their routes answer 409.
+// lands. The model chip follows the same contract (#23217): a mid-turn pick
+// is committed and applied from the next message, so its chip stays enabled.
+// The agent chip alone stays locked: its route still answers 409.
 describe('ChatInput project chip while a response is running', () => {
   it('stays enabled, opens the picker, and says the change applies from the next response', () => {
     const onProjectClick = vi.fn()
@@ -239,11 +249,11 @@ describe('ChatInput project chip while a response is running', () => {
     expect(chip().getAttribute('title')).toContain('This reply finishes in OtherRepo.')
   })
 
-  it('keeps the agent and model chips locked mid-turn', () => {
+  it('keeps the agent chip locked mid-turn while the model chip stays enabled', () => {
     renderWithProviders(
       <ChatInput {...defaultProps} isRunning onStop={vi.fn()} agentName="kirocrew" onAgentClick={vi.fn()} modelName="claude-sonnet-4" onModelClick={vi.fn()} />,
     )
     expect(screen.getByRole('button', { name: /switch agents/ })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /switch model/ })).toBeDisabled()
+    expect(screen.getByTestId('composer-model-chip')).toBeEnabled()
   })
 })

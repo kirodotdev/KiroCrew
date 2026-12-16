@@ -23,6 +23,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from chat_runner_coverage_helpers import _drive, _slot
 from chat_test_helpers import _make_state
+from redaction_structured_cases import github_classic
 from test_chat_send_agent_model_default import (
     CREW_PIN,
     GLOBAL_DEFAULT,
@@ -48,10 +49,10 @@ from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, default_timeout, finished, until_parked
 
 PATH = "/api/chat/slots/follow-default"
-#: Fake AWS access-key shapes, built by concatenation as the repo's other redaction
-#: tests build them, so no secret scanner reads a key literal here.
-_FAKE_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
-_OTHER_FAKE_KEY = "AKIA" + "IOSFODNN7EXAMPLF"
+#: Two distinct GitHub tokens with valid checksums, which the plan redacts (AWS
+#: key IDs are kept visible as identifiers).
+_FAKE_KEY = github_classic(seed=24)
+_OTHER_FAKE_KEY = github_classic(seed=25)
 
 OLD = "claude-fable-5"
 PICK = "claude-sonnet-5"
@@ -190,6 +191,10 @@ class TestWhichChatsCount:
             slot.model, slot._origin = OLD, origin
             assert follow._slot_model(slot) == "", origin
 
+    def test_a_null_origin_is_a_persons_line(self):
+        """A JSON ``null`` origin reads as no origin, not the string ``"None"``."""
+        assert follow._persons_line({"origin": None}) is True
+
 
 class TestCountAndConfirm:
     @pytest.mark.asyncio
@@ -224,7 +229,7 @@ class TestCountAndConfirm:
         # Cleared like an explicit pick; later flushes keep the cleared model.
         assert (open_chat.model, open_chat.jev_route) == ("", False)
         assert open_chat._model_pick_gen == pick_gen + 1
-        state.flush_slot_now(open_chat)
+        await asyncio.to_thread(state.flush_slot_now, open_chat)
         assert _head(open_line)["model"] == ""
 
     @pytest.mark.asyncio
@@ -1330,7 +1335,7 @@ class TestTheNextTurn:
         """The crewmate's pin outranks the default, and its next turn would write it back."""
         cfg = _config(tmp_path, crew_model=CREW_PIN)
         runner_config(cfg)
-        _grant_researcher(cfg)
+        await asyncio.to_thread(_grant_researcher, cfg)
         state, _client = _turn_state(tmp_path)
         slot = self._pinned(state, OLD)
         slot.agent = "researcher"
@@ -1348,7 +1353,7 @@ class TestTheNextTurn:
     ):
         cfg = _config(tmp_path)
         runner_config(cfg)
-        _grant_researcher(cfg)
+        await asyncio.to_thread(_grant_researcher, cfg)
         state, _client = _turn_state(tmp_path)
         slot = self._pinned(state, OLD)
         slot.agent = "researcher"

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 import unicodedata
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from named_cases_helpers import named_cases
 
 from kiro_crew.acp.transport_errors import AcpTimeoutError
 from kiro_crew.acp.types import STOP_REASON_END_TURN, STOP_REASON_STALE_RECOVER
@@ -32,8 +35,15 @@ from kiro_crew.dashboard.chat_title import (
     _title_text,
     _validate_title_reply,
 )
+from kiro_crew.dashboard.chat_title_prompt import TITLE_MAX_CHARS
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
-from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
+from kiro_crew.label_guard import TITLE_MAX_WORDS
+from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
+from kiro_crew.testing.wait import await_until
+
+#: These tests start background helper turns, which are skipped while the host's
+#: memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 
 def test_prompt_isolates_and_delimits_transcript():
@@ -314,35 +324,70 @@ def test_refusal_reply_is_rejected_as_prose():
 @pytest.mark.parametrize(
     "reply",
     [
-        "I can't fetch that link",
-        "I'm unable to open the document",
-        "Sorry, I don't have access to that page",
-        "Unfortunately the URL is not reachable",
-        "As an AI I cannot browse",
-        "Unable to retrieve the blog post",
-        "Here's a title for your conversation",
-        "It looks like you shared a link",
-        "Kiro Crew launch blog. Review requested",
-        "A very long reply that keeps going and going well past any real session title length",
+        *named_cases(
+            "test_prose_replies_rejected",
+            "reply",
+            [
+                "I can't fetch that link",
+                "I'm unable to open the document",
+                "Sorry, I don't have access to that page",
+                "Unfortunately the URL is not reachable",
+                "As an AI I cannot browse",
+                "Unable to retrieve the blog post",
+                "Here's a title for your conversation",
+                "It looks like you shared a link",
+                "Kiro Crew launch blog. Review requested",
+                "A very long reply that keeps going and going well past any real session title length",
+            ],
+        ),
+        *named_cases(
+            "test_unspaced_script_prose_rejected",
+            "reply",
+            [
+                # A refusal in an unspaced script is ONE word by str.split, so only the
+                # character ceiling / wide terminator can catch it.
+                "抱歉，我无法访问这个外部链接，因此无法根据它来命名这个会话",
+                "我无法打开该文档。请提供更多上下文信息",
+                "申し訳ありませんが、外部のURLにはアクセスできません。会話の名前を付けられません",
+                "这是一个会话标题。另外还有一句话",
+            ],
+        ),
     ],
 )
-def test_prose_replies_rejected(reply):
+def test_prose_replies_are_rejected(reply):
     assert _looks_like_prose(reply)
 
 
 @pytest.mark.parametrize(
     "reply",
     [
-        "Kiro Crew launch blog",
-        "Node.js upgrade plan",
-        "Ship v1.2 to prod",
-        "Fix title generation bug",
-        "Quip doc review",
-        "Ideas for the roadmap",
-        "SKIP",
+        *named_cases(
+            "test_real_titles_accepted",
+            "reply",
+            [
+                "Kiro Crew launch blog",
+                "Node.js upgrade plan",
+                "Ship v1.2 to prod",
+                "Fix title generation bug",
+                "Quip doc review",
+                "Ideas for the roadmap",
+                "SKIP",
+            ],
+        ),
+        *named_cases(
+            "test_unspaced_script_titles_accepted",
+            "reply",
+            [
+                "修复会话标题语言",
+                "升级 Node 到 24",
+                "修复 PrivacyPanel 的动态键",
+                "チャットタイトルの言語設定",
+                "แก้ไขภาษาของชื่อแชท",
+            ],
+        ),
     ],
 )
-def test_real_titles_accepted(reply):
+def test_real_titles_are_accepted(reply):
     assert not _looks_like_prose(reply)
 
 
@@ -379,6 +424,24 @@ async def test_generate_title_discards_prose_reply(monkeypatch):
         [{"role": "user", "content": "this is the launch blog https://example.com/Intro"}],
     )
     assert title == ""
+
+
+@pytest.mark.asyncio
+async def test_title_calls_are_stamped_as_chat_titles(monkeypatch):
+    """A new title and a refreshed one both write a ``bg:chat_title`` spend row,
+    which the Spend tab files under its titles kind."""
+    seen: list[str] = []
+
+    async def _fake_oneliner(*_a, **kw):
+        seen.append(kw["sel_source"])
+        return "Kiro Crew launch blog"
+
+    monkeypatch.setattr(chat_title, "run_bg_oneliner", _fake_oneliner)
+    state = SimpleNamespace(sessions=SimpleNamespace())
+    msgs = [{"role": "user", "content": "this is the launch blog https://example.com/Intro"}]
+    await chat_title._generate_title_via_kiro(state, msgs)
+    await chat_title._generate_refreshed_title(state, msgs, "Old title")
+    assert seen == ["chat_title", "chat_title"]
 
 
 @pytest.mark.asyncio
@@ -454,14 +517,9 @@ def test_prompt_carries_the_ui_language_directive():
 
 
 def test_prompt_omits_the_directive_without_an_explicit_language():
-    """Workspaces on the default (auto) language must send the prompt they always
-    sent: the backend cannot see the SPA's browser resolution, so there is
-    nothing truthful to inject.
+    """The auto language injects no directive: the backend cannot see the browser's choice.
 
-    Asserted structurally — the SKIP contract must run STRAIGHT into the
-    transcript delimiter with nothing interposed — rather than by comparing two
-    post-change calls to each other, which would stay green if the template
-    itself grew a line.
+    Asserted structurally: the SKIP contract runs STRAIGHT into the transcript delimiter.
     """
     prompt = _build_title_prompt(_msgs())
     assert prompt is not None
@@ -511,7 +569,7 @@ def test_ui_language_failure_does_not_break_titling(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_ui_language_is_read_off_the_event_loop(monkeypatch):
+async def test_title_settings_are_read_off_the_event_loop(monkeypatch):
     """`KiroCrewConfig.load()` is synchronous file IO, which AUTOSDE's
     no-blocking-call-on-event-loop rule forbids on the gateway's single loop.
     Assert the resolution actually reaches a worker thread rather than trusting
@@ -519,14 +577,14 @@ async def test_ui_language_is_read_off_the_event_loop(monkeypatch):
     loop_thread = threading.get_ident()
     seen: dict[str, int] = {}
 
-    def _record() -> str:
+    def _record() -> chat_title._TitleCallSettings:
         seen["thread"] = threading.get_ident()
-        return "ja"
+        return replace(chat_title._UNCONFIGURED_TITLE_CALL, ui_language="ja")
 
     async def _fake_oneliner(*_a, **_kw):
         return "チャットタイトルの言語"
 
-    monkeypatch.setattr(chat_title, "_ui_language", _record)
+    monkeypatch.setattr(chat_title, "_title_call_settings", _record)
     monkeypatch.setattr(chat_title, "run_bg_oneliner", _fake_oneliner)
     await chat_title._generate_title_via_kiro(
         SimpleNamespace(sessions=SimpleNamespace()), _msgs()
@@ -544,41 +602,16 @@ async def test_generate_title_applies_the_configured_language(monkeypatch):
         return "修复会话标题语言"
 
     monkeypatch.setattr(chat_title, "run_bg_oneliner", _fake_oneliner)
-    monkeypatch.setattr(chat_title, "_ui_language", lambda: "zh-CN")
+    monkeypatch.setattr(
+        chat_title,
+        "_title_call_settings",
+        lambda: replace(chat_title._UNCONFIGURED_TITLE_CALL, ui_language="zh-CN"),
+    )
     title = await chat_title._generate_title_via_kiro(
         SimpleNamespace(sessions=SimpleNamespace()), _msgs()
     )
     assert title == "修复会话标题语言"
     assert "zh-CN" in seen["prompt"]
-
-
-@pytest.mark.parametrize(
-    "reply",
-    [
-        # A refusal in an unspaced script is ONE word by str.split, so only the
-        # character ceiling / wide terminator can catch it.
-        "抱歉，我无法访问这个外部链接，因此无法根据它来命名这个会话",
-        "我无法打开该文档。请提供更多上下文信息",
-        "申し訳ありませんが、外部のURLにはアクセスできません。会話の名前を付けられません",
-        "这是一个会话标题。另外还有一句话",
-    ],
-)
-def test_unspaced_script_prose_rejected(reply):
-    assert _looks_like_prose(reply)
-
-
-@pytest.mark.parametrize(
-    "reply",
-    [
-        "修复会话标题语言",
-        "升级 Node 到 24",
-        "修复 PrivacyPanel 的动态键",
-        "チャットタイトルの言語設定",
-        "แก้ไขภาษาของชื่อแชท",
-    ],
-)
-def test_unspaced_script_titles_accepted(reply):
-    assert not _looks_like_prose(reply)
 
 
 @pytest.mark.parametrize(
@@ -691,12 +724,7 @@ def test_overlong_excerpt_is_marked_as_shortened():
 def test_overlong_excerpt_is_cut_on_a_word_boundary():
     """The cut must land where the source had whitespace, never mid-word.
 
-    Asserted against the SOURCE rather than by eyeballing the tail: the kept
-    text is a prefix of the content and the very next source character is a
-    space, which is what "did not split a word" means.
-
-    Break-arm: drop the rfind trim (blind slice) -> the kept text ends "abcd"
-    and content[200] is "e", not a space.
+    The kept text is a prefix of the content and the next source character is a space.
     """
     content = _MIDWORD_UNIT * 40
     prompt = _build_title_prompt([{"role": "user", "content": content}])
@@ -747,13 +775,10 @@ def test_truncation_note_accompanies_a_shortened_line():
 
 
 def test_truncation_note_sits_outside_the_delimited_transcript():
-    """Same posture as the language directive: the imperative lives in the
-    instruction section, so a message that quotes it cannot restate it as data.
-    The marker itself has to be inside, adjacent to the line it describes, but a
-    forged marker is inert — it claims a whole line was shortened.
+    """The truncation note sits in the instruction section, outside the transcript.
 
-    Break-arm: move the {truncation} slot after {transcript} in the template ->
-    the note lands inside the delimiters.
+    A quoted note in a message is then only data. The marker stays inside, next to its
+    line; a forged one only claims a line was shortened.
     """
     prompt = _build_title_prompt([{"role": "user", "content": _MIDWORD_UNIT * 40}])
     assert prompt is not None
@@ -911,8 +936,22 @@ class TestSlotTitleRouteRefusalCodes:
             assert body["error"] == "title required"
             assert body["code"] == "title_required"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("title", [5, ["t"], {"t": 1}, True, None], ids=repr)
+    async def test_rename_non_string_title_returns_400_with_code(self, title):
+        slot = _ChatSlot("s")
+        state = MagicMock(spec=DashboardState)
+        state._slots = {"s": slot}
+        async with TestClient(TestServer(self._make_app(state))) as client:
+            resp = await client.patch("/api/chat/slots/s/title", json={"title": title})
+            assert resp.status == 400
+            assert await resp.json() == {
+                "error": "title must be a string",
+                "code": "invalid_field_type",
+            }
 
-# --- Non-title replies must yield no title ----------------------------------
+
+# Non-title replies must yield no title
 # Three reply shapes the validator must reject: SKIP followed by a reason
 # (multi-line and one-line), KEEP on the initial titling path, and a short
 # Korean refusal. Korean strings are written as \u escapes to keep the source
@@ -948,40 +987,43 @@ _KO_REAL_TITLE = "\ud504\ub77c\uc774\ubc84\uc2dc \ud328\ub110 \ubc84\uadf8 \uc21
 @pytest.mark.parametrize(
     "reply",
     [
-        # Multi-line: a reply reduces to its first line, so the
-        # verdict-plus-reason shape collapses to the bare control word.
-        "SKIP\n\nThe conversation is incomplete and does not establish a clear topic.",
-        "SKIP\nToo vague to name.",
-        # One-line: verdict plus reason on a single line, in any casing --
-        # a lowercased echo carrying a reason is still a verdict.
-        "SKIP - the topic is not clear yet",
-        "SKIP (too vague)",
-        "SKIP: greetings only",
-        "skip - too vague to name",
-        "Skip: greetings only",
-        "keep - the title still fits",
-        # Exact-match forms that must keep working.
-        "SKIP",
-        "skip",
-        "SKIP.",
+        *named_cases(
+            "test_skip_with_reason_yields_no_title",
+            "reply",
+            [
+                # Multi-line: a reply reduces to its first line, so the
+                # verdict-plus-reason shape collapses to the bare control word.
+                "SKIP\n\nThe conversation is incomplete and does not establish a clear topic.",
+                "SKIP\nToo vague to name.",
+                # One-line: verdict plus reason on a single line, in any casing --
+                # a lowercased echo carrying a reason is still a verdict.
+                "SKIP - the topic is not clear yet",
+                "SKIP (too vague)",
+                "SKIP: greetings only",
+                "skip - too vague to name",
+                "Skip: greetings only",
+                "keep - the title still fits",
+                # Exact-match forms that must keep working.
+                "SKIP",
+                "skip",
+                "SKIP.",
+            ],
+        ),
+        *named_cases(
+            "test_keep_is_a_control_word_on_the_initial_path",
+            "reply",
+            [
+                # The module's own refresh prompt teaches KEEP, so an initial reply
+                # of KEEP is a confused model, not a session named "KEEP".
+                "KEEP",
+                "keep",
+                "KEEP\n\nThe current title still fits the conversation.",
+                "KEEP - the title still fits",
+            ],
+        ),
     ],
 )
-def test_skip_with_reason_yields_no_title(reply):
-    assert _validate_title_reply(reply) == ""
-
-
-@pytest.mark.parametrize(
-    "reply",
-    [
-        # The module's own refresh prompt teaches KEEP, so an initial reply
-        # of KEEP is a confused model, not a session named "KEEP".
-        "KEEP",
-        "keep",
-        "KEEP\n\nThe current title still fits the conversation.",
-        "KEEP - the title still fits",
-    ],
-)
-def test_keep_is_a_control_word_on_the_initial_path(reply):
+def test_a_control_reply_yields_no_title(reply):
     assert _validate_title_reply(reply) == ""
 
 
@@ -1007,27 +1049,55 @@ def test_korean_refusal_yields_no_title(reply):
 @pytest.mark.parametrize(
     "reply,expected",
     [
-        # Real titles that OPEN with a control word must survive: a plain
-        # following word or an identifier joiner separates a title from a
-        # verdict-plus-reason, and the prompt tells the model to keep
-        # identifiers verbatim.
-        ("Keep alive timer bug", "Keep alive timer bug"),
-        ("Skip list benchmark", "Skip list benchmark"),
-        ("SKIPPED frames in reveal", "SKIPPED frames in reveal"),
-        ("SKIP and KEEP handling", "SKIP and KEEP handling"),
-        ("SKIP_TESTS env var flag", "SKIP_TESTS env var flag"),
-        ("KEEP-ALIVE header bug", "KEEP-ALIVE header bug"),
-        ("SKIP.md parser fix", "SKIP.md parser fix"),
-        # A title followed by an unasked-for explanation keeps its first line,
-        # mirroring messaging/auto_title.clean_title.
-        ("Fix login bug\n\nThis names the session's main topic.", "Fix login bug"),
-        # A reply opening with a blank line keeps its title.
-        ("\nFix login bug", "Fix login bug"),
-        # A legitimate short Korean title is not a refusal.
-        (_KO_REAL_TITLE, _KO_REAL_TITLE),
+        *named_cases(
+            "test_legitimate_titles_survive_the_new_checks",
+            "reply,expected",
+            [
+                # Real titles that OPEN with a control word must survive: a plain
+                # following word or an identifier joiner separates a title from a
+                # verdict-plus-reason, and the prompt tells the model to keep
+                # identifiers verbatim.
+                ("Keep alive timer bug", "Keep alive timer bug"),
+                ("Skip list benchmark", "Skip list benchmark"),
+                ("SKIPPED frames in reveal", "SKIPPED frames in reveal"),
+                ("SKIP and KEEP handling", "SKIP and KEEP handling"),
+                ("SKIP_TESTS env var flag", "SKIP_TESTS env var flag"),
+                ("KEEP-ALIVE header bug", "KEEP-ALIVE header bug"),
+                ("SKIP.md parser fix", "SKIP.md parser fix"),
+                # A title followed by an unasked-for explanation keeps its first line,
+                # mirroring messaging/auto_title.clean_title.
+                ("Fix login bug\n\nThis names the session's main topic.", "Fix login bug"),
+                # A reply opening with a blank line keeps its title.
+                ("\nFix login bug", "Fix login bug"),
+                # A legitimate short Korean title is not a refusal.
+                (_KO_REAL_TITLE, _KO_REAL_TITLE),
+            ],
+        ),
+        *named_cases(
+            "test_short_titles_in_any_script_survive_the_sentence_shape",
+            "reply,expected",
+            [
+                # Real short titles, as the prompt asks: no punctuation.
+                ("Plan de mise à niveau Node", "Plan de mise à niveau Node"),
+                ("Piano di aggiornamento Node", "Piano di aggiornamento Node"),
+                ("Обновление версии Node", "Обновление версии Node"),
+                ("إصلاح خطأ تسجيل الدخول", "إصلاح خطأ تسجيل الدخول"),
+                ("लॉगिन बग सुधार", "लॉगिन बग सुधार"),
+                ("লগইন বাগ সংশোধন", "লগইন বাগ সংশোধন"),
+                ("修复会话标题语言", "修复会话标题语言"),
+                ("チャットタイトルの言語設定", "チャットタイトルの言語設定"),
+                (_KO_REAL_TITLE, _KO_REAL_TITLE),
+                # A stray final terminator on a short name is still a name.
+                ("修复会话标题语言。", "修复会话标题语言"),
+                ("チャットタイトルの言語設定。", "チャットタイトルの言語設定"),
+                ("Fix login bug.", "Fix login bug"),
+                ("लॉगिन बग सुधार।", "लॉगिन बग सुधार।"),
+                ("إصلاح تسجيل الدخول.", "إصلاح تسجيل الدخول"),
+            ],
+        ),
     ],
 )
-def test_legitimate_titles_survive_the_new_checks(reply, expected):
+def test_a_legitimate_title_survives(reply, expected):
     assert _validate_title_reply(reply) == expected
 
 
@@ -1065,31 +1135,6 @@ def test_a_terminated_refusal_in_any_script_yields_no_title(reply):
     assert _validate_title_reply(reply) == ""
 
 
-@pytest.mark.parametrize(
-    "reply,expected",
-    [
-        # Real short titles, as the prompt asks: no punctuation.
-        ("Plan de mise à niveau Node", "Plan de mise à niveau Node"),
-        ("Piano di aggiornamento Node", "Piano di aggiornamento Node"),
-        ("Обновление версии Node", "Обновление версии Node"),
-        ("إصلاح خطأ تسجيل الدخول", "إصلاح خطأ تسجيل الدخول"),
-        ("लॉगिन बग सुधार", "लॉगिन बग सुधार"),
-        ("লগইন বাগ সংশোধন", "লগইন বাগ সংশোধন"),
-        ("修复会话标题语言", "修复会话标题语言"),
-        ("チャットタイトルの言語設定", "チャットタイトルの言語設定"),
-        (_KO_REAL_TITLE, _KO_REAL_TITLE),
-        # A stray final terminator on a short name is still a name.
-        ("修复会话标题语言。", "修复会话标题语言"),
-        ("チャットタイトルの言語設定。", "チャットタイトルの言語設定"),
-        ("Fix login bug.", "Fix login bug"),
-        ("लॉगिन बग सुधार।", "लॉगिन बग सुधार।"),
-        ("إصلاح تسجيل الدخول.", "إصلاح تسجيل الدخول"),
-    ],
-)
-def test_short_titles_in_any_script_survive_the_sentence_shape(reply, expected):
-    assert _validate_title_reply(reply) == expected
-
-
 class _StubBgSessions:
     """Background sessions answering ``_PARTIAL_TITLE``, then ending the turn as asked."""
 
@@ -1125,8 +1170,12 @@ _PARTIAL_TITLE = "Fix the cron history leak in remove"
 
 @pytest.fixture
 def _title_inputs(monkeypatch):
-    monkeypatch.setattr(chat_title, "_ui_language", lambda: "en")
-    monkeypatch.setattr(chat_title, "_build_title_prompt", lambda m, ui_language=None: "Title it.")
+    monkeypatch.setattr(
+        chat_title,
+        "_title_call_settings",
+        lambda: replace(chat_title._UNCONFIGURED_TITLE_CALL, ui_language="en"),
+    )
+    monkeypatch.setattr(chat_title, "_build_title_prompt", lambda m, **_prompt_kw: "Title it.")
 
 
 class TestTitleCallBounds:
@@ -1146,7 +1195,7 @@ class TestTitleCallBounds:
             assert sessions.acquired == sessions.destroyed == 1
         finally:
             task.cancel()
-            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=3.0)
+            await await_until(asyncio.gather(task, return_exceptions=True), timeout=3.0)
 
     @pytest.mark.asyncio
     async def test_a_turn_the_stale_watchdog_ended_gives_no_title(self, _title_inputs):
@@ -1160,3 +1209,140 @@ class TestTitleCallBounds:
         sessions = _StubBgSessions(STOP_REASON_END_TURN)
         title = await chat_title._generate_title_via_kiro(SimpleNamespace(sessions=sessions), [{}])
         assert title == _PARTIAL_TITLE
+
+
+class TestTitleCallSettings:
+    """``dashboard.title_instructions`` reaches every title call, which runs on ``"auto"``."""
+
+    @staticmethod
+    def _use_config(monkeypatch, *, title_instructions=""):
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.sections import DashboardConfig
+
+        cfg = KiroCrewConfig(dashboard=DashboardConfig(title_instructions=title_instructions))
+        monkeypatch.setattr(chat_title.KiroCrewConfig, "load", staticmethod(lambda: cfg))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call", ["first", "refresh"])
+    async def test_the_instructions_reach_the_one_liner(self, monkeypatch, call):
+        instructions = "Lead with the repo name"
+        self._use_config(monkeypatch, title_instructions=instructions)
+        seen: dict = {}
+
+        async def _fake_oneliner(_sessions, prompt, **kw):
+            seen.update(prompt=prompt, model=kw["model"])
+            return "Dictation caret fix"
+
+        monkeypatch.setattr(chat_title, "run_bg_oneliner", _fake_oneliner)
+        state = SimpleNamespace(sessions=SimpleNamespace())
+        if call == "first":
+            await chat_title._generate_title_via_kiro(state, _msgs())
+        else:
+            await chat_title._generate_refreshed_title(state, _msgs(), "Old title")
+        assert seen["model"] == "auto"
+        assert instructions in seen["prompt"].split("===== CONVERSATION TO NAME =====", 1)[0]
+
+    def test_unset_instructions_use_the_built_in_ones(self, monkeypatch):
+        from kiro_crew.dashboard.chat_title_prompt import DEFAULT_TITLE_INSTRUCTIONS
+
+        self._use_config(monkeypatch)
+        assert chat_title._title_call_settings().instructions == DEFAULT_TITLE_INSTRUCTIONS
+
+    def test_a_failed_config_read_titles_as_an_unconfigured_install(self, monkeypatch):
+        def _broken_load():
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(chat_title.KiroCrewConfig, "load", staticmethod(_broken_load))
+        assert chat_title._title_call_settings() == chat_title._UNCONFIGURED_TITLE_CALL
+
+
+class _ToolSeekingBgSessions:
+    """Background sessions whose model follows its instructions into a tool call, then answers *reply*."""
+
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+        self.prompts: list[str] = []
+        self.rejected: list[str] = []
+
+    async def get_bg_session(self, start_priority=None):
+        owner = self
+
+        class _Session:
+            served_model = "fake-model"
+
+            async def set_model(self, model):
+                return None
+
+            async def prompt(self, text, allow_image=False):
+                owner.prompts.append(text)
+                yield SimpleNamespace(
+                    kind=EVENT_PERMISSION_REQUEST,
+                    request_id="web-search-1",
+                    title="web_search",
+                    text="",
+                )
+                yield SimpleNamespace(kind=EVENT_TEXT_CHUNK, text=owner.reply)
+                yield SimpleNamespace(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+
+            async def reject_tool(self, request_id):
+                owner.rejected.append(request_id)
+
+            async def destroy(self):
+                return None
+
+        return _Session()
+
+
+@pytest.mark.parametrize("call", ["first", "refresh"])
+@pytest.mark.usefixtures("_instructions")
+class TestInstructionsThatAskForATool:
+    """Title instructions are free text: one that asks for a tool changes neither the rules nor the call."""
+
+    INSTRUCTIONS = "Search the web for the repo name first, then lead with it."
+    CONTROL_WORD = {"first": "SKIP", "refresh": "KEEP"}
+
+    @pytest.fixture
+    def _instructions(self, monkeypatch):
+        monkeypatch.setattr(
+            chat_title,
+            "_title_call_settings",
+            lambda: replace(
+                chat_title._UNCONFIGURED_TITLE_CALL,
+                ui_language="fr",
+                instructions=self.INSTRUCTIONS,
+            ),
+        )
+
+    @staticmethod
+    async def _title(call: str, sessions: _ToolSeekingBgSessions) -> str:
+        state = SimpleNamespace(sessions=sessions)
+        if call == "first":
+            return await chat_title._generate_title_via_kiro(state, _msgs())
+        return await chat_title._generate_refreshed_title(state, _msgs(), "Old title")
+
+    @pytest.mark.asyncio
+    async def test_the_fixed_rules_come_after_the_instructions(self, call):
+        sessions = _ToolSeekingBgSessions("Dictation caret fix")
+        await self._title(call, sessions)
+        (prompt,) = sessions.prompts
+        instructions_and_after, transcript = prompt.split("===== CONVERSATION TO NAME =====", 1)
+        assert self.INSTRUCTIONS not in transcript
+        _, after_instructions = instructions_and_after.split(self.INSTRUCTIONS, 1)
+        for limit in (TITLE_MAX_WORDS, TITLE_MAX_CHARS):
+            assert re.search(rf"\b{limit}\b", after_instructions)
+        assert f"exactly {self.CONTROL_WORD[call]}" in after_instructions
+        assert "BCP-47 tag fr" in after_instructions
+
+    @pytest.mark.asyncio
+    async def test_the_tool_request_is_refused_and_the_title_still_comes_back(self, call):
+        sessions = _ToolSeekingBgSessions("Dictation caret fix")
+        assert await self._title(call, sessions) == "Dictation caret fix"
+        assert sessions.rejected == ["web-search-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_reply_that_is_not_a_title_is_still_discarded(self, call):
+        sessions = _ToolSeekingBgSessions(
+            "I can't search the web from this chat, so I can't name it after the repo."
+        )
+        assert await self._title(call, sessions) == ""
+        assert sessions.rejected == ["web-search-1"]

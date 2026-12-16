@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 
 from kiro_crew.instances import run_marker
-from kiro_crew.loopback_http import loopback_urlopen, unix_socket_urlopen
+from kiro_crew.loopback_http import loopback_urlopen, tcp_verified_urlopen, unix_socket_urlopen
 from kiro_crew.mcp_gateway.socketsec import get_peer_pid
 from kiro_crew.pod import runtime, runtime_attestation, runtime_ports
 from kiro_crew.pod.config import PodConfig
@@ -142,6 +142,44 @@ def _attested_gateway_verifier(cfg: PodConfig, name: str, port: int, socket_path
     return _verify
 
 
+def _attested_gateway_tcp_verifier(cfg: PodConfig, name: str, port: int):
+    """The loopback-TCP twin of :func:`_attested_gateway_verifier`.
+
+    Used where the platform has no unix socket (native Windows). The pid on the
+    far end of the connected 4-tuple (``cli_server_peer._connected_tcp_peer_pid``,
+    the resolver every loopback-TCP secret sender shares) must equal pod *name*'s
+    currently attested gateway pid, re-proven on the connected socket, or the
+    hook raises :class:`PodError` before any byte is written. ``PodError`` is not
+    an ``OSError``, so the refusal reaches the caller unwrapped. Deny-by-default:
+    an unresolvable peer refuses too.
+    """
+    from kiro_crew.cli_server_peer import (
+        _audit_peer_allowed,
+        _audit_peer_denied,
+        _connected_tcp_peer_pid,
+    )
+
+    def _verify(sock: socket.socket) -> None:
+        try:
+            peer = _connected_tcp_peer_pid(sock)
+        except Exception:
+            peer = None
+        current_attested = runtime_attestation._pod_recorded_pid(cfg, name, port)
+        if current_attested is None or peer != current_attested:
+            who = "an unidentifiable process" if peer is None else f"pid {peer}"
+            # Both arms of this permission decision are audited, in the same SEL
+            # shape the CLI's other connection-bound proofs emit.
+            _audit_peer_denied("pod_token_mint", port, f"connected peer is {who}")
+            raise PodError(
+                f"refusing to send pod {name!r}'s credential: 127.0.0.1:{port} is "
+                f"answered by {who}, which is not the currently attested gateway. "
+                f"`kirocrew pod status {name}` shows the gateway's state."
+            )
+        _audit_peer_allowed("pod_token_mint", port)
+
+    return _verify
+
+
 # Recreating a pod is the only restart the pod CLI offers, and `down` reclaims the
 # pod's HOME, so every remedy that suggests it states that cost. It is offered only
 # where it can actually repair the refusal, which is the pre-code gateway whose
@@ -149,7 +187,7 @@ def _attested_gateway_verifier(cfg: PodConfig, name: str, port: int, socket_path
 # who connected is never offered it, and neither is a credential mismatch: a live
 # second gateway in the same home produces one without the pod's state being wrong.
 _POD_RECREATE = (
-    "`kirocrew pod down {name} && kirocrew pod up {name}` — and `down` DELETES the "
+    "`kirocrew pod down {name}`, then `kirocrew pod up {name}` — and `down` DELETES the "
     "pod's HOME, so copy anything you still need out of it first"
 )
 
@@ -242,7 +280,7 @@ def _mint_403_cause(exc: urllib.error.HTTPError, name: str) -> str:
             "that is a caller sharing the gateway's user and mount namespaces, so a "
             "different namespace is refused even at the same uid, and on macOS it is a "
             "caller running outside a sandbox profile. Mint from a host process that "
-            "meets this platform's condition."
+            "meets this platform's condition.\n  " + runtime.AGENT_POD_TOOLS_HINT
         )
     if code == "loopback_only":
         return (
@@ -382,7 +420,27 @@ def _pod_mint_secret(cfg: PodConfig, name: str, port: int) -> str:
     )
 
 
-def mint_token(cfg: PodConfig, name: str, ttl: str = "2h") -> str:
+# How long a pod token mint waits for the gateway's answer. A pod gateway that
+# is up but busy can take more than a few seconds to answer, so the mint waits
+# as long as `kirocrew token` waits for the main gateway.
+_MINT_RESPONSE_TIMEOUT_SECS = 20.0
+
+
+def _deadline_kwarg(deadline: float | None) -> dict[str, float]:
+    """A transport's ``deadline=`` when the caller set one; nothing when it did not.
+
+    Left out when unset, so a call with no deadline hands the transport no ``deadline=``.
+    """
+    return {} if deadline is None else {"deadline": deadline}
+
+
+def mint_token(cfg: PodConfig, name: str, ttl: str = "2h", *, deadline: float | None = None) -> str:
+    """Mint a sign-in token for pod *name*'s attested gateway, lasting *ttl*.
+
+    *deadline*, a ``time.monotonic()`` instant, is one the whole exchange with the
+    pod ends by, its answer included (``loopback_http.unix_socket_urlopen``); past it
+    the mint raises :class:`PodError`. Without one, each wait has its own timeout only.
+    """
     port = runtime_ports.derive_port(cfg, name)
     secret = _pod_mint_secret(cfg, name, port)
     owner = runtime_attestation.port_owner(cfg, name, port)
@@ -408,14 +466,23 @@ def mint_token(cfg: PodConfig, name: str, ttl: str = "2h") -> str:
         )
     if runtime.IS_WINDOWS:
         # Windows has no AF_UNIX, so the pod binds no dashboard socket there.
-        # The mint rides the OWNER_POD-attested loopback port, the strongest
-        # transport the platform offers.
+        # The mint rides loopback TCP, and the peer on that very connection must
+        # be the pod's attested gateway before the secret is written: the
+        # port_owner check above is a snapshot, and the port can change hands
+        # between it and the send.
         url = f"http://127.0.0.1:{port}/api/token/local?ttl={urllib.parse.quote(str(ttl))}"
         req = urllib.request.Request(url, headers={"X-Local-Secret": secret})
         try:
-            with loopback_urlopen(req, timeout=5) as resp:  # nosemgrep
+            with tcp_verified_urlopen(  # nosemgrep
+                req,
+                _MINT_RESPONSE_TIMEOUT_SECS,
+                verify_peer=_attested_gateway_tcp_verifier(cfg, name, port),
+                **_deadline_kwarg(deadline),
+            ) as resp:
                 token = json.loads(resp.read()).get("token", "")
         except (urllib.error.URLError, OSError, ValueError) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()  # the answer's socket ends with the call, inside any hold
             raise PodError(f"token mint failed on :{port} ({name}): {exc}") from exc
         if not token:
             raise PodError(f"gateway returned empty token on :{port} ({name})")
@@ -437,27 +504,33 @@ def mint_token(cfg: PodConfig, name: str, ttl: str = "2h") -> str:
         # window on the socket itself: a same-UID process that rebinds the path
         # fails the kernel peer-pid check and never sees the header.
         with unix_socket_urlopen(  # nosemgrep
-            req, timeout=5, socket_path=socket_path, verify_peer=verify_peer
+            req,
+            timeout=_MINT_RESPONSE_TIMEOUT_SECS,
+            socket_path=socket_path,
+            verify_peer=verify_peer,
+            **_deadline_kwarg(deadline),
         ) as resp:
             token = json.loads(resp.read()).get("token", "")
     except urllib.error.HTTPError as exc:
-        if exc.code == 403:
-            # A 403 here is one of three distinct refusals, and the pod says which
-            # in the body it already sends. Report that one: the remedies differ,
-            # and the owner-provenance refusal is not repaired by the recreate the
-            # other two want — a recreate deletes the pod's HOME.
+        # Closed with the call, so the answer's socket ends inside any caller's hold.
+        with exc:
+            if exc.code == 403:
+                # A 403 here is one of three distinct refusals, and the pod says which
+                # in the body it already sends. Report that one: the remedies differ,
+                # and the owner-provenance refusal is not repaired by the recreate the
+                # other two want — a recreate deletes the pod's HOME.
+                raise PodError(
+                    f"pod {name!r} refused the token mint over its API socket "
+                    f"(HTTP 403): {_mint_403_cause(exc, name)}\n"
+                    f"  Not retried on 127.0.0.1:{port} — the pod's secret must not "
+                    f"be sent to a process that is not this pod's gateway."
+                ) from exc
             raise PodError(
-                f"pod {name!r} refused the token mint over its API socket "
-                f"(HTTP 403): {_mint_403_cause(exc, name)}\n"
-                f"  Not retried on 127.0.0.1:{port} — the pod's secret must not "
-                f"be sent to a process that is not this pod's gateway."
+                f"token mint for pod {name!r} did not complete over its API socket "
+                f"({socket_path}): HTTP {exc.code}. Not retried on 127.0.0.1:{port} — "
+                f"the pod's secret must not be sent to a process that is not this "
+                f"pod's gateway."
             ) from exc
-        raise PodError(
-            f"token mint for pod {name!r} did not complete over its API socket "
-            f"({socket_path}): HTTP {exc.code}. Not retried on 127.0.0.1:{port} — "
-            f"the pod's secret must not be sent to a process that is not this "
-            f"pod's gateway."
-        ) from exc
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise PodError(
             f"token mint for pod {name!r} did not complete over its API socket "
@@ -608,16 +681,22 @@ def pod_api(
     *,
     data: str = "",
     allow_write: bool = False,
+    deadline: float | None = None,
 ) -> tuple[int, str]:
     """Make one authenticated request to pod *name* and return status/body.
 
     The request is delivered over the pod's own dashboard unix socket and nowhere
     else. Its port is not a transport here, only the ``Host`` the gateway sees:
-    the credential this function mints is valid as an ``mc_token_<port>`` cookie,
-    so delivering it on a fresh TCP connection would hand it to whatever holds
-    that port by then -- a pod that exits between the mint and the send leaves
-    the port free for any local user to bind. The socket cannot be answered by
+    the credential this function mints is a live sign-in link, so delivering it
+    on a fresh TCP connection would hand it to whatever holds that port by then
+    -- a pod that exits between the mint and the send leaves the port free for
+    any local user to bind. The socket cannot be answered by
     another user, because it lives in the pod's owner-only home.
+
+    *deadline*, a ``time.monotonic()`` instant, is one the mint and the request
+    both end by, every byte of the answer included, so a pod that keeps either
+    open a byte at a time still answers by then or raises :class:`PodError`.
+    Without one, each wait has its own timeout only, as for the CLI.
     """
     runtime.validate_name(name)
     method = method.upper()
@@ -673,9 +752,10 @@ def pod_api(
             f"credential this command mints would be sent to whatever answered.\n"
             f"  Is it healthy? kirocrew pod status {name}\n"
             f"  Its logs:      kirocrew pod logs {name}\n"
-            f"  Restart it:    kirocrew pod down {name} && kirocrew pod up {name}"
+            f"  Restart it:    kirocrew pod down {name}\n"
+            f"                 kirocrew pod up {name}"
         )
-    token = mint_token(cfg, name)
+    token = mint_token(cfg, name) if deadline is None else mint_token(cfg, name, deadline=deadline)
     verify_peer = _attested_gateway_verifier(cfg, name, port, socket_path)
     url = _authenticated_url(port, normalized, token)
     body = data.encode("utf-8") if data else None
@@ -693,11 +773,13 @@ def pod_api(
             timeout=API_TIMEOUT_SECS,
             socket_path=socket_path,
             verify_peer=verify_peer,
+            **_deadline_kwarg(deadline),
         ) as response:
             raw = _read_capped(response, method, normalized, name)
             return response.status, _scrub_token(raw, token)
     except urllib.error.HTTPError as exc:
-        raw = _read_capped(exc, method, normalized, name)
+        with exc:  # closed with the call, so the answer's socket ends inside any hold
+            raw = _read_capped(exc, method, normalized, name)
         return exc.code, _scrub_token(raw, token)
     except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
         # urllib may include request.full_url in exception text. Do not render

@@ -18,13 +18,14 @@
 // follows a remote and a desktop bundle / container is updated by something
 // else, so both report no channel and get no control.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { store } from '../store'
-import { sseStatus } from '../store/dashboardSlice'
+import { setUpdateProgress, sseConnected, sseDisconnected, sseStatus } from '../store/dashboardSlice'
 import { MemoryRouter } from 'react-router-dom'
 import { AboutPanel } from '../pages/settings/AboutPanel'
+import { i18nT } from '../i18n/t'
 
 /** A minimal-but-valid status payload; `sseStatus` dereferences it, so never null. */
 const BLANK_STATUS = {
@@ -108,6 +109,20 @@ describe('AboutPanel gateway channel switcher', () => {
     expect(within(switcher).queryByTitle('Nightly')).toBeNull()
   })
 
+  it('shows the LTS lane read-only, with no switcher', async () => {
+    // RFC LTS edition D11: the backend holds an LTS build on lts
+    // and refuses every switch, so a control offering stable or insider would
+    // only fail.
+    stubFetch()
+    seedStatus({ update_channel: 'lts' })
+    mountWeb()
+
+    const row = await screen.findByTestId('gateway-channel-locked')
+    // A translated label, not the raw id.
+    expect(row.textContent).toContain('LTS (long-term support)')
+    expect(screen.queryByTestId('gateway-channel-switcher')).toBeNull()
+  })
+
   it('keeps nightly on screen for an install already following it, as an exit', async () => {
     // A two-segment control whose value is `nightly` matches nothing and shows
     // no indicator at all -- the user could not tell which lane they are on.
@@ -159,6 +174,37 @@ describe('AboutPanel gateway channel switcher', () => {
     })
   })
 
+  // A switch re-runs the check, so its answer joins the newest-answer ordering
+  // the hero and the card share (#34868).
+  it('a switch whose re-check succeeds clears an older background failure', async () => {
+    stubFetch({ channelResponse: {
+      ok: true, channel: 'insider', check_status: 'succeeded', update_available: false, last_checked_at: 200,
+    } })
+    seedStatus({ update_channel: 'stable', update_check_status: 'failed', update_last_checked_at: 100 })
+    mountWeb()
+    expect(await screen.findByTestId('check-failed')).toBeTruthy()
+
+    fireEvent.click(within(await screen.findByTestId('gateway-channel-switcher')).getByTitle('Insider'))
+
+    await waitFor(() => expect(screen.getByTestId('hero-up-to-date')).toBeTruthy())
+    expect(screen.queryByTestId('check-failed')).toBeNull()
+  })
+
+  it('a switch whose re-check fails shows the failure and its reason, not a stale green', async () => {
+    stubFetch({ channelResponse: {
+      ok: true, channel: 'insider', check_status: 'failed', update_available: null,
+      error_code: 'feed_unreachable', last_checked_at: 200,
+    } })
+    seedStatus({ update_channel: 'stable', update_check_status: 'succeeded', update_available: false, update_last_checked_at: 100 })
+    mountWeb()
+    expect(await screen.findByTestId('hero-up-to-date')).toBeTruthy()
+
+    fireEvent.click(within(await screen.findByTestId('gateway-channel-switcher')).getByTitle('Insider'))
+
+    expect((await screen.findByTestId('check-failed')).textContent).toContain('release feed')
+    expect(screen.queryByTestId('hero-up-to-date')).toBeNull()
+  })
+
   it('keeps the verdict a successful switch just found instead of discarding it', async () => {
     // The switch response IS the re-run check against the new lane. This handler
     // was left reading the pre-rename keys (`available` / `checked` /
@@ -195,7 +241,7 @@ describe('AboutPanel gateway channel switcher', () => {
     mountWeb()
 
     const switcher = await screen.findByTestId('gateway-channel-switcher')
-    fireEvent.click(within(switcher).getByTitle('Stable'))
+    await act(async () => { fireEvent.click(within(switcher).getByTitle('Stable')) })
 
     // A no-op POST would drop the cached verdict for nothing and re-hit the feed.
     await new Promise(r => setTimeout(r, 20))
@@ -426,7 +472,8 @@ describe('AboutPanel gateway restart', () => {
     const restart = screen.getByTestId('gateway-restart')
     // Two-step: the first click only arms it.
     fireEvent.click(restart)
-    await new Promise(r => setTimeout(r, 20))
+    // The first click only arms: the button turns to the warn colour and no restart is posted.
+    await waitFor(() => expect(screen.getByTestId('gateway-restart').className).toContain('warn'))
     expect(posts.some(p => p.url.includes('/api/restart'))).toBe(false)
 
     fireEvent.click(screen.getByTestId('gateway-restart'))
@@ -444,7 +491,19 @@ describe('AboutPanel gateway restart', () => {
     mountWeb()
 
     const row = await screen.findByTestId('gateway-restart-row')
-    expect(row).toBeTruthy()
+    // The restart execs in place, so a person who checks the PID afterwards
+    // must not read the unchanged number as a restart that never happened.
+    // Only POSIX keeps the PID: Windows' execv starts a new process. That
+    // detail sits in the row's info button; the cost of a restart (sessions
+    // disconnect) stays visible body text under the button.
+    expect(row.textContent).not.toContain(i18nT('pages.settings.aboutPanel.restart_row_note'))
+    expect(within(screen.getByTestId('gateway-restart-row-tip')).getByRole('button').getAttribute('title'))
+      .toContain('On macOS and Linux the process ID stays the same')
+    const consequence = within(row).getByTestId('gateway-restart-row-consequence')
+    expect(consequence.textContent).toBe(i18nT('pages.settings.aboutPanel.restart_row_consequence'))
+    expect(consequence.textContent).toContain('Sessions briefly disconnect')
+    expect(consequence.closest('.sr-only')).toBeNull()
+    expect(consequence.closest('[data-settings-hint]')).toBeNull()
     // No update card at all in this state.
     expect(screen.queryByTestId('manual-update-command')).toBeNull()
 
@@ -460,7 +519,7 @@ describe('AboutPanel gateway restart', () => {
       const posts = stubFetch()
       seedStatus({ update_available: false, update_check_status: 'succeeded', update_channel: 'stable' })
       mountWeb()
-      await vi.advanceTimersByTimeAsync(500)
+      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
 
       const btn = screen.getByTestId('gateway-restart-standing')
       fireEvent.click(btn)
@@ -468,9 +527,9 @@ describe('AboutPanel gateway restart', () => {
       expect(posts.some(p => p.url.includes('/api/restart'))).toBe(false)
 
       // An armed control left on screen must not stay a trap for a later click.
-      await vi.advanceTimersByTimeAsync(6000)
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
       fireEvent.click(screen.getByTestId('gateway-restart-standing'))
-      await vi.advanceTimersByTimeAsync(50)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) })
       expect(posts.some(p => p.url.includes('/api/restart'))).toBe(false)
     } finally {
       vi.useRealTimers()
@@ -517,10 +576,140 @@ describe('AboutPanel gateway restart', () => {
     expect(screen.queryByTestId('gateway-restart-row')).toBeNull()
   })
 
+  /** Every Restart control the Updates card body can draw, to count them. */
+  const restartButtons = () => ['gateway-restart', 'gateway-restart-installed', 'gateway-restart-armed',
+    'gateway-restart-standing'].filter(id => screen.queryByTestId(id))
+
+  /** An update to 9.9.9 offered to an install that cannot apply it itself. */
+  const OFFER = {
+    update_available: true,
+    update_check_status: 'succeeded',
+    update_can_apply: false,
+    update_latest_version: '9.9.9',
+    update_channel: 'stable',
+  }
+
+  // An update card that draws no Restart of its own leaves the standing row as
+  // the only way to restart from the panel, and restarting is the next step.
+  it.each([
+    {
+      name: 'the in-app update flow, even with an installer command in status',
+      status: {
+        update_can_arm: true,
+        update_managed_by: 'kirocrew',
+        update_command: 'curl -fsSL https://example.test/cli.sh | sh',
+      },
+      card: 'in-app-update',
+    },
+    { name: 'an installer card with no command', status: { update_can_arm: false }, card: 'manual-update-instructions' },
+    {
+      name: 'a policy-managed update',
+      status: { update_can_arm: false, update_managed_by: 'command' },
+      card: 'policy-managed-update-note',
+    },
+  ])('keeps the standing Restart beside $name', async ({ status, card }) => {
+    const posts = stubFetch()
+    seedStatus({ ...OFFER, ...status })
+    mountWeb()
+
+    await screen.findByTestId(card)
+    expect(restartButtons()).toEqual(['gateway-restart-standing'])
+    // Nothing is armed or staged, so this restart does not update: the row
+    // draws no update line, keeps the short cost line visible, and puts the
+    // rest of what a plain restart does in its info button.
+    expect(screen.queryByTestId('gateway-restart-row-note')).toBeNull()
+    expect(screen.getByTestId('gateway-restart-row-consequence').textContent)
+      .toBe(i18nT('pages.settings.aboutPanel.restart_row_consequence'))
+    expect(within(screen.getByTestId('gateway-restart-row-tip')).getByRole('button').getAttribute('title'))
+      .toBe(i18nT('pages.settings.aboutPanel.restart_row_note'))
+    expect(screen.getByTestId('gateway-restart-standing').textContent)
+      .toContain(i18nT('pages.settings.aboutPanel.restart_gateway'))
+    fireEvent.click(screen.getByTestId('gateway-restart-standing'))
+    fireEvent.click(screen.getByTestId('gateway-restart-standing'))
+    await waitFor(() => expect(posts.some(p => p.url.includes('/api/restart'))).toBe(true))
+  })
+
+  // The installed and armed steps draw their own Restart, so the standing row
+  // stands down there, as it does beside the installer command.
+  it.each([
+    {
+      step: 'installed',
+      status: { update_restart_ready: true, update_restart_ready_version: '9.9.9', update_restart_ready_reason: 'staged' },
+      button: 'gateway-restart-installed',
+    },
+    { step: 'armed', status: { update_armed_version: '9.9.9' }, button: 'gateway-restart-armed' },
+  ])('shows one Restart at the $step step', async ({ status, button }) => {
+    stubFetch()
+    seedStatus({ ...OFFER, update_can_arm: true, update_managed_by: 'kirocrew', ...status })
+    mountWeb()
+
+    await screen.findByTestId(button)
+    expect(restartButtons()).toEqual([button])
+  })
+
+  // A restart that starts an update must not be called one "without updating".
+  it.each([
+    {
+      // 9.9.8 was armed for the next start before the offer moved on to 9.9.9.
+      name: 'an update armed before the offer moved on',
+      status: { update_can_arm: true, update_managed_by: 'kirocrew', update_armed_version: '9.9.8' },
+      card: 'in-app-update',
+    },
+    {
+      name: 'the offered update installed beside a policy-managed install',
+      status: {
+        update_can_arm: false,
+        update_managed_by: 'command',
+        update_restart_ready: true,
+        update_restart_ready_version: '9.9.9',
+        update_restart_ready_reason: 'staged',
+      },
+      card: 'policy-managed-update-note',
+    },
+    {
+      // A restart starts the staged 9.9.8, so the card still offers 9.9.9.
+      name: 'an older build staged while a newer one is offered',
+      status: {
+        update_can_arm: true,
+        update_managed_by: 'kirocrew',
+        update_restart_ready: true,
+        update_restart_ready_version: '9.9.8',
+        update_restart_ready_reason: 'staged',
+      },
+      card: 'in-app-update',
+    },
+    {
+      // A restart picks up the new build that replaced the served bundle.
+      name: 'a served bundle gone from under the running process',
+      status: {
+        update_can_arm: true,
+        update_managed_by: 'kirocrew',
+        update_restart_ready: true,
+        update_restart_ready_version: '',
+        update_restart_ready_reason: 'assets_gone',
+      },
+      card: 'in-app-update',
+    },
+  ])('says what the standing Restart loads beside $name', async ({ status, card }) => {
+    stubFetch()
+    seedStatus({ ...OFFER, ...status })
+    mountWeb()
+
+    await screen.findByTestId(card)
+    expect(screen.getByTestId('gateway-restart-standing').textContent)
+      .toContain(i18nT('pages.settings.aboutPanel.restart_gateway'))
+    expect(screen.getByTestId('gateway-restart-row-note').textContent)
+      .toBe(i18nT('pages.settings.aboutPanel.restart_loads_waiting_update'))
+    // The update line names the same cost, so the plain-restart line and tip go.
+    expect(screen.queryByTestId('gateway-restart-row-tip')).toBeNull()
+    expect(screen.queryByTestId('gateway-restart-row-consequence')).toBeNull()
+  })
+
   it('treats the connection drop after a restart as success, not failure', async () => {
     // os.execv replaces the process image, so the POST's connection is reset by
-    // the very thing it asked for. Reporting that as an error would tell the
-    // user the restart failed at the exact moment it worked.
+    // the very thing it asked for, and the socket drops with it (the store
+    // starts disconnected). Reporting that as an error would tell the user the
+    // restart failed at the exact moment it worked.
     vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
       const url = String(input)
       if (init?.method === 'POST' && url.includes('/api/restart')) throw new TypeError('Failed to fetch')
@@ -549,5 +738,71 @@ describe('AboutPanel gateway restart', () => {
       const btn = screen.getByTestId('gateway-restart')
       expect(btn.getAttribute('disabled')).not.toBeNull()
     })
+  })
+
+  it('a restart the gateway refuses after its 200 clears the busy button and shows why (#35351)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input)
+      const restart = init?.method === 'POST' && url.includes('/api/restart')
+      return {
+        ok: true, status: 200,
+        json: async () => (restart ? { ok: true, status: 'restarting' } : {}),
+        text: async () => (restart ? '{"ok":true,"status":"restarting"}' : '{}'),
+        headers: new Headers({ 'content-type': 'application/json' }),
+      }
+    }))
+    seedStatus({
+      update_available: true,
+      update_check_status: 'succeeded',
+      update_can_apply: false,
+      update_command: 'curl -fsSL https://example.test/cli.sh | sh',
+      update_channel: 'stable',
+    })
+    mountWeb()
+
+    await screen.findByTestId('manual-update-command')
+    fireEvent.click(screen.getByTestId('gateway-restart'))
+    fireEvent.click(screen.getByTestId('gateway-restart'))
+    await waitFor(() => expect(screen.getByTestId('gateway-restart').getAttribute('disabled')).not.toBeNull())
+
+    act(() => { store.dispatch(setUpdateProgress({ step: 'restarting', detail: 'Restarting server…' })) })
+    act(() => { store.dispatch(setUpdateProgress({ step: 'error', detail: 'Sessions did not drain in time.' })) })
+    expect(await screen.findByTestId('manual-update-restart-error')).toHaveTextContent('Sessions did not drain in time.')
+    expect(screen.getByTestId('gateway-restart').getAttribute('disabled')).toBeNull()
+    act(() => { store.dispatch(setUpdateProgress(null)) })
+  })
+
+  it('a restart request lost while the socket is still connected shows the failure and frees the button', async () => {
+    // The gateway answers a restart before it restarts, so a failed request
+    // with this tab still connected means no restart is coming.
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'POST' && url.includes('/api/restart')) throw new TypeError('Failed to fetch')
+      return {
+        ok: true, status: 200,
+        json: async () => ({}),
+        text: async () => '{}',
+        headers: new Headers({ 'content-type': 'application/json' }),
+      }
+    }))
+    seedStatus({
+      update_available: true,
+      update_check_status: 'succeeded',
+      update_can_apply: false,
+      update_command: 'curl -fsSL https://example.test/cli.sh | sh',
+      update_channel: 'stable',
+    })
+    store.dispatch(sseConnected())
+    try {
+      mountWeb()
+
+      await screen.findByTestId('manual-update-command')
+      fireEvent.click(screen.getByTestId('gateway-restart'))
+      fireEvent.click(screen.getByTestId('gateway-restart'))
+      expect(await screen.findByTestId('manual-update-restart-error')).toHaveTextContent('Restart failed')
+      await waitFor(() => expect(screen.getByTestId('gateway-restart').getAttribute('disabled')).toBeNull())
+    } finally {
+      store.dispatch(sseDisconnected(null))
+    }
   })
 })

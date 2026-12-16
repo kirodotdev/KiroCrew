@@ -12,6 +12,7 @@ import type { usePromptHistory } from './draftHistory'
 import type { PromptHistoryItem } from '../composerPromptHistory'
 import type { PasteBlock } from '../../utils/pasteTokens'
 import type { MentionKeyMods } from './props'
+import type { ComposerEscapeKey } from './optimizeEscape'
 import { applyTextareaListBreak, isAndroid, writeTextareaEdit } from './listContinuation'
 import { listIndentEdit } from '../composerListIndent'
 
@@ -73,7 +74,10 @@ export function useComposerFocus({ autoFocusKey, disabled, isMobile, composerCon
     if (!control) return
     prevAutoFocusKeyRef.current = autoFocusKey
     if (activeElementIsEditable()) return
-    control.focus()
+    // The composer sits in its dock on screen, so there is nothing to scroll
+    // to; without `preventScroll` the browser lays out the whole page to find
+    // out, inside the commit that opens a session.
+    control.focus({ preventScroll: true })
   }, [autoFocusKey, disabled, isMobile, composerControl, lexicalControlRevision])
 
   // Global "/" shortcut to focus chat input (like GitHub, YouTube, Slack).
@@ -107,7 +111,7 @@ export function useComposerFocus({ autoFocusKey, disabled, isMobile, composerCon
 
 const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta'])
 
-export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer, connected, optimizePrompt, sendOnEnter, onChange, valueFromUserRef, optimizingRef, fireComposer, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef }: {
+export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer, connected, optimizePrompt, sendOnEnter, onChange, onPasteBlocksChange, valueFromUserRef, optimizingRef, fireComposer, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, escapeKey }: {
   rawPasteRef: React.MutableRefObject<boolean>
   handleUndoKey: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean
   endUndoBurst: () => void
@@ -118,6 +122,7 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
   optimizePrompt: () => void
   sendOnEnter: SendMode
   onChange: (v: string) => void
+  onPasteBlocksChange?: (blocks: PasteBlock[]) => void
   valueFromUserRef: React.MutableRefObject<boolean>
   optimizingRef: React.MutableRefObject<boolean>
   fireComposer: (alternate?: unknown) => void
@@ -128,7 +133,11 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
   promptHistory: ReturnType<typeof usePromptHistory>
   valueRef: React.MutableRefObject<string>
   inputRef: React.RefObject<HTMLTextAreaElement>
-  pasteBlocksRef: React.RefObject<readonly PasteBlock[]>
+  pasteBlocksRef: React.RefObject<PasteBlock[]>
+  /** A bare Escape with the prompt box focused: cancel an in-flight optimize
+   *  (optimizeEscape.ts). Returns true when it claimed the key, so the handler
+   *  stops before Escape reaches undo/Tab/history. Escape never stops a turn. */
+  escapeKey?: ComposerEscapeKey
 }) {
   // Set by a bare Escape and spent by the next key: Esc then Tab always moves
   // focus, so a draft made only of list lines is never a keyboard trap.
@@ -139,23 +148,27 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
     if (!MODIFIER_KEYS.has(e.key)) {
       escapedRef.current = e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
     }
+    // A bare Escape cancels an in-flight optimize; the gate yields when a
+    // picker, dictation, an approval, a dialog or IME composition owns Escape.
+    if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && escapeKey?.(e, { native: e.nativeEvent, composing: ime.isComposing(e) })) return
     // Cmd/Ctrl+Shift+V (or Cmd+Option+Shift+V on macOS) → next paste inserts
     // full text inline (no chip collapse).
     // Self-clearing: any other keydown resets the flag so it only ever affects
     // the paste that immediately follows this exact shortcut. We do NOT
     // preventDefault — the browser still fires the paste event `handlePaste`
-    // (chat-input/paste.ts) consumes.
+    // (chat-core/composer/pasteEditor.ts) consumes.
     rawPasteRef.current = isRawPasteChord(e)
     // Undo / redo first (chat-input/draftHistory.ts): the gesture is the
     // composer's on every path, including a textarea whose native undo stack a
     // programmatic reset already wiped.
     if (handleUndoKey(e)) return
-    // Tab / Shift+Tab on a list line indents or outdents that line
-    // (composerListIndent). Everything else keeps Tab's focus move, as does a
-    // Tab straight after Escape, and an open suggestion menu owns Tab even
-    // when it has no rows.
+    // Tab / Shift+Tab on a list line indents or outdents that line, and over a
+    // selection of several lines every list line in it (composerListIndent).
+    // Everything else keeps Tab's focus move, as does a Tab straight after
+    // Escape or in a read-only composer, and an open suggestion menu owns Tab
+    // even when it has no rows.
     if (e.key === 'Tab' && !escaped && !e.metaKey && !e.ctrlKey && !e.altKey &&
-      !optimizingRef.current && !anyPickerOpenRef.current) {
+      !optimizingRef.current && !e.currentTarget.readOnly && !anyPickerOpenRef.current) {
       const ta = e.currentTarget
       const edit = listIndentEdit(valueRef.current, ta.selectionStart ?? 0, ta.selectionEnd ?? 0, e.shiftKey)
       if (edit) {
@@ -168,11 +181,11 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
         endUndoBurst()
         // The same path as the Enter list break (listContinuation.ts): the
         // `input` event it fires runs onChange and the caret-follow as for typing.
-        writeTextareaEdit(ta, edit.value, edit.caret)
+        writeTextareaEdit(ta, edit.value, edit.caret, edit.end, ta.selectionDirection)
         return
       }
     }
-    // Atomic paste-token handling (chat-input/paste.ts) runs before
+    // Atomic paste-token handling (chat-core/composer/pasteEditor.ts) runs before
     // Enter/history, so edits on or around a token never reach the default
     // textarea handling.
     if (handleTokenKey(e)) return
@@ -181,10 +194,10 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
     // leaves a half-reference whose chip then silently unstages (#14675). Runs
     // in the same slot as the paste-token atom, before Enter/history, so the
     // mention never reaches the default one-character edit. Skipped while the
-    // optimizer runs: the textarea is readOnly then, so a Backspace next to a
-    // mention must not unstage its chip and make the optimizer discard its
+    // textarea is readOnly (optimizing, disabled): a Backspace next to a
+    // mention must not unstage its chip, nor make the optimizer discard its
     // result on the now-shorter draft (crew-pr-reviewer).
-    if (onMentionKey && !ime.isComposing(e) && !optimizingRef.current) {
+    if (onMentionKey && !ime.isComposing(e) && !optimizingRef.current && !e.currentTarget.readOnly) {
       const ta = e.currentTarget
       const mods = { meta: e.metaKey, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey }
       const edit = onMentionKey(valueRef.current, ta.selectionStart ?? 0, ta.selectionEnd ?? 0, e.key, mods)
@@ -213,8 +226,11 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
     // Cmd+Shift+Enter (or Ctrl+Shift+Enter) → optimize prompt.
     // Gated on `promptOptimizer` like the Optimize button and plus-menu row:
     // a host that opted out (e.g. the side panel) has no optimize affordance,
-    // so the combo falls through to ordinary Enter/Shift+Enter handling there
-    // instead of rewriting a draft the surface meant to treat literally.
+    // so the chord must NOT optimize there — but it must not SEND there either.
+    // The `ctrl-enter` send binding below excludes Shift (`!e.shiftKey`), so the
+    // chord is a no-op (treated literally) on an opted-out host instead of being
+    // read as a plain Ctrl/Cmd+Enter send — which would submit the draft the
+    // surface meant the user to keep editing.
     // preventDefault always fires when the combo is detected so the browser's
     // default Enter behavior (newline insert) doesn't leak through when the
     // gateway is offline. The action itself is gated on `connected` to match
@@ -228,6 +244,9 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
     if (sendOnEnter === 'enter-ctrl-newline' && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault()
       const ta = e.currentTarget
+      // `readOnly` (optimizing, disabled, typing-locked) stops native typing
+      // only; this newline is a programmatic write, so it checks it itself.
+      if (ta.readOnly) return
       // The new line this key makes still continues a markdown list unless
       // the IME owns this Enter; that path keeps the existing plain newline.
       if (!ime.isComposing(e) && applyTextareaListBreak(ta, pasteBlocksRef.current ?? [], endUndoBurst)) return
@@ -239,7 +258,7 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
       return
     }
     const sendKey = sendOnEnter === 'ctrl-enter'
-      ? (e.key === 'Enter' && (e.metaKey || e.ctrlKey))
+      ? (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.shiftKey)
       : (e.key === 'Enter' && !e.shiftKey)
     if (sendKey && !e.defaultPrevented) {
       // The key is ours as soon as it matches the send binding, so claim it before
@@ -274,23 +293,25 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
     if (
       e.key === 'ArrowUp' && (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey &&
       onEditLastRequest && valueRef.current === '' &&
-      !anyPickerOpenRef.current && !ime.isComposing(e)
+      !anyPickerOpenRef.current && !ime.isComposing(e) && !e.currentTarget.readOnly
     ) {
       e.preventDefault()
       onEditLastRequest()
       return
     }
     // Prompt history: ↑/↓ cycles through prior user messages.
-    // Ignore when IME composing, no history, modifier keys, or when
-    // slash-command / file-picker / skill-picker menus are open (they own ↑/↓).
+    // Ignore when IME composing, no history, modifier keys, a read-only
+    // composer (recall replaces the draft programmatically, past `readOnly`),
+    // or when slash-command / file-picker / skill-picker menus are open (they own ↑/↓).
     if (
       !sentMessages?.length ||
+      e.currentTarget.readOnly ||
       anyPickerOpenRef.current ||
       ime.isComposing(e) ||
       e.metaKey || e.ctrlKey || e.altKey || e.shiftKey
     ) return
-    promptHistory.recall(e, { sentMessages, current: valueRef.current, onChange, inputRef })
-  }, [rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer, connected, optimizePrompt, sendOnEnter, onChange, valueFromUserRef, optimizingRef, fireComposer, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef])
+    promptHistory.recall(e, { sentMessages, current: valueRef.current, blocks: pasteBlocksRef.current ?? [], onChange, onBlocksChange: onPasteBlocksChange, inputRef })
+  }, [rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer, connected, optimizePrompt, sendOnEnter, onChange, onPasteBlocksChange, valueFromUserRef, optimizingRef, fireComposer, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, escapeKey])
 }
 
 /** The `beforeinput` inputTypes the mention value-change seam handles: a

@@ -50,9 +50,9 @@ class TestBrowseDirs:
     async def test_lists_subdirectories(self, tmp_path, mock_sel):
         (tmp_path / "alpha").mkdir()
         (tmp_path / "beta").mkdir()
-        (tmp_path / "file.txt").write_text("x")
+        (tmp_path / "file.txt").write_text("x", encoding="utf-8")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-dirs?path={tmp_path}")
+            resp = await client.get("/api/browse-dirs", params={"path": str(tmp_path)})
             data = await resp.json()
             names = [d["name"] for d in data["dirs"]]
             assert "alpha" in names
@@ -65,7 +65,7 @@ class TestBrowseDirs:
         (tmp_path / "apple").mkdir()
         (tmp_path / "mango").mkdir()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-dirs?path={tmp_path}")
+            resp = await client.get("/api/browse-dirs", params={"path": str(tmp_path)})
             names = [d["name"] for d in (await resp.json())["dirs"]]
             assert names == ["apple", "mango", "zebra"]
 
@@ -81,7 +81,7 @@ class TestBrowseDirs:
         (tmp_path / "__pycache__").mkdir()
         (tmp_path / "src").mkdir()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-dirs?path={tmp_path}")
+            resp = await client.get("/api/browse-dirs", params={"path": str(tmp_path)})
             names = {d["name"] for d in (await resp.json())["dirs"]}
             assert names == {".worktrees", "src"}
 
@@ -100,7 +100,7 @@ class TestBrowseDirs:
             "kiro_crew.dashboard.handlers.files.is_sensitive_canonical_path", side_effect=is_sens
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-dirs?path={tmp_path}")
+                resp = await client.get("/api/browse-dirs", params={"path": str(tmp_path)})
                 names = {d["name"] for d in (await resp.json())["dirs"]}
         assert names == {".worktrees"}
 
@@ -109,7 +109,7 @@ class TestBrowseDirs:
         child = tmp_path / "child"
         child.mkdir()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-dirs?path={child}")
+            resp = await client.get("/api/browse-dirs", params={"path": str(child)})
             data = await resp.json()
             assert data["parent"] == str(tmp_path)
 
@@ -126,7 +126,7 @@ class TestBrowseDirs:
         restricted.chmod(0o000)
         try:
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-dirs?path={restricted}")
+                resp = await client.get("/api/browse-dirs", params={"path": str(restricted)})
                 data = await resp.json()
                 assert data["dirs"] == []
         finally:
@@ -156,7 +156,7 @@ class TestBrowseDirs:
             return_value=entries,
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-dirs?path={tmp_path}")
+                resp = await client.get("/api/browse-dirs", params={"path": str(tmp_path)})
                 assert resp.status == 200
                 data = await resp.json()
                 assert [d["name"] for d in data["dirs"]] == ["alpha", "zebra"]
@@ -180,7 +180,7 @@ class TestBrowseDirs:
 
         with patch("kiro_crew.dashboard.handlers.files._browse_dirs_sync", spy):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-dirs?path={tmp_path}")
+                resp = await client.get("/api/browse-dirs", params={"path": str(tmp_path)})
                 assert resp.status == 200
                 names = {d["name"] for d in (await resp.json())["dirs"]}
                 assert names == {"alpha"}
@@ -331,7 +331,9 @@ class TestWindowsDriveRoots:
             patch("kiro_crew.dashboard.handlers.files._resolve_search_root") as resolver,
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-dirs?drives=1&path={tmp_path}")
+                resp = await client.get(
+                    "/api/browse-dirs", params={"drives": "1", "path": str(tmp_path)}
+                )
                 assert resp.status == 200
                 assert (await resp.json())["dirs"] == []
         resolver.assert_not_called()

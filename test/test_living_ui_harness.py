@@ -30,6 +30,9 @@ from skill_script_helpers import load_skill_script
 
 from kiro_crew import dashboard_frame
 
+# One worker for this module's node children, not several at once.
+pytestmark = pytest.mark.xdist_group(name="node_probe_living_ui_harness")
+
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / "src" / "kiro_crew" / "builtin_skills" / "living-ui" / "scripts" / "harness.py"
 WEB = ROOT / "website" / "src"
@@ -150,14 +153,233 @@ def test_the_page_carries_the_default_palette_in_both_sets(harness: Any) -> None
 
 def test_the_frame_is_sandboxed_like_the_chat_widget_frame(harness: Any) -> None:
     source = WIDGET_FRAME.read_text(encoding="utf-8")
-    grants = set(re.findall(r'sandbox="([^"]*)"', source))
-    grants |= set(re.findall(r"setAttribute\('sandbox', '([^']*)'\)", source))
-    assert grants == {harness.FRAME_SANDBOX}
+    # The widget frame names its grant once, as AGENT_PAGE_SANDBOX, on the inline
+    # frame and on the popped-out one; a literal grant beside it would be a second
+    # policy the harness does not mirror.
+    assert not re.findall(r'sandbox="([^"]*)"', source)
+    assert not re.findall(r"setAttribute\('sandbox', '([^']*)'\)", source)
+    assert source.count("sandbox={AGENT_PAGE_SANDBOX}") == 1
+    assert source.count("setAttribute('sandbox', AGENT_PAGE_SANDBOX)") == 1
+    declared = re.findall(
+        r"export const AGENT_PAGE_SANDBOX = '([^']*)'", WIDGET_SRCDOC.read_text(encoding="utf-8")
+    )
+    assert declared == [harness.FRAME_SANDBOX]
     # Without it the frame has an opaque origin: no storage, no cookies, no page.
     assert "allow-same-origin" not in harness.FRAME_SANDBOX.split()
     page = harness.page("<p>x</p>")
     assert _config(page)["sandbox"] == harness.FRAME_SANDBOX
     assert "frame.setAttribute('sandbox', CONFIG.sandbox);" in page
+
+
+_LINK_SCENARIO = r"""
+const posted = [];
+const handlers = {};
+// A listener added while a click is dispatched (the shim's last word on a modified
+// click) runs after the page's, as it does on a real window.
+let late = [];
+let dispatching = false;
+const window = {
+  addEventListener: (type, fn) => { if (dispatching) late.push(fn); else handlers[type] = fn; },
+};
+const parent = { postMessage: (message) => { posted.push(message.url); } };
+const document = { baseURI: 'file:///tmp/preview.html' };
+function link(attrs) {
+  return {
+    nodeType: 1, localName: 'a', attrs,
+    hasAttribute(k) { return k in this.attrs; },
+    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    hasAttributeNS(ns, k) { return ns === 'http://www.w3.org/1999/xlink' && ('xlink:' + k) in this.attrs; },
+    getAttributeNS(ns, k) { return this.hasAttributeNS(ns, k) ? this.attrs['xlink:' + k] : null; },
+    closest() { return null; },
+  };
+}
+function fire(type, a, extra = {}, page = null) {
+  const e = { defaultPrevented: false, composedPath: () => [a], ...extra };
+  e.preventDefault = function () { e.defaultPrevented = true; };
+  dispatching = true;
+  handlers[type](e);
+  dispatching = false;
+  if (page) page(e);
+  late.splice(0).forEach((fn) => fn(e));
+  return e.defaultPrevented;
+}
+__SHIM__
+const bare = link({ href: 'https://example.test/bare' });
+const seen = {
+  blank: fire('click', link({ href: 'https://example.test/blank', target: '_blank' })),
+  bare: fire('click', bare),
+  bareTarget: bare.attrs.target,
+  cancelled: fire('click', link({ href: 'https://example.test/panel', target: '_blank' }), {}, (e) => e.preventDefault()),
+  ctrl: fire('click', link({ href: 'https://example.test/ctrl' }), { ctrlKey: true }),
+  ctrlCancelled: fire('click', link({ href: 'https://example.test/ctrl-panel' }), { ctrlKey: true }, (e) => e.preventDefault()),
+  middle: fire('auxclick', link({ href: 'https://example.test/middle', target: '_self' }), { button: 1 }),
+  self: fire('click', link({ href: 'https://example.test/self', target: '_self' })),
+  mail: fire('click', link({ href: 'mailto:a@example.test', target: '_blank' })),
+  relative: fire('click', link({ href: '//example.test/rel', target: '_blank' })),
+  svg: fire('click', link({ 'xlink:href': 'https://example.test/svg', target: '_blank' })),
+};
+// window.open relays a web URL and returns null; any other scheme posts nothing.
+seen.openReturned = window.open('https://example.test/scripted');
+window.open('javascript:alert(1)');
+setTimeout(() => { console.log(JSON.stringify({ seen, posted })); }, 20);
+"""
+
+
+def test_a_widget_preview_hands_web_links_to_the_page(harness: Any) -> None:
+    """The frame's link relay, run in Node over stand-in links and events."""
+    node = shutil.which("node")
+    assert node is not None, "Node is needed on PATH to run the frame's link relay"
+    done = subprocess.run(
+        [node, "-"],
+        check=False,
+        input=_LINK_SCENARIO.replace("__SHIM__", harness.LINK_SHIM),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout.strip().splitlines()[-1])
+    # A plain click is left to the sandbox; a middle or modified one is cancelled now.
+    assert out["seen"] == {
+        "blank": False,
+        "bare": False,
+        "bareTarget": "_blank",
+        "cancelled": True,
+        "ctrl": True,
+        "ctrlCancelled": True,
+        "middle": True,
+        "self": False,
+        "mail": False,
+        "relative": False,
+        "svg": False,
+        "openReturned": None,
+    }
+    # Posted, except where the page cancelled the click: a plain click a task later, a
+    # middle or modified one from the shim's last listener, so the order differs.
+    assert sorted(out["posted"]) == [
+        "https://example.test/bare",
+        "https://example.test/blank",
+        "https://example.test/ctrl",
+        "https://example.test/middle",
+        "https://example.test/rel",
+        "https://example.test/scripted",
+        "https://example.test/svg",
+    ]
+
+
+_PAGE_OPEN_SCENARIO = r"""
+const listeners = {};
+const opened = [];
+function element(id) {
+  return {
+    id, style: {}, dataset: {}, children: [], removed: false, title: '', textContent: '',
+    setAttribute() {}, append(child) { this.children.push(child); child.parent = this; },
+    focus() { doc.activeElement = this; }, blur() { if (doc.activeElement === this) doc.activeElement = null; },
+    remove() { this.removed = true; }, contains(t) { return t === this; },
+    addEventListener(type, fn) { this['on' + type] = fn; },
+  };
+}
+const frame = element('lui-frame');
+frame.contentWindow = {};
+const nodes = { 'lui-bar': element('lui-bar'), 'lui-frame': frame, 'lui-errors': element('lui-errors') };
+const doc = {
+  activeElement: null, documentElement: { style: {} }, body: { style: {} },
+  getElementById: (id) => nodes[id], createElement: () => element('button'),
+};
+const nav = { userActivation: { isActive: true } };
+const win = { open: (url) => { opened.push(url); } };
+const on = (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); };
+const fire = (type, e = {}) => (listeners[type] || []).forEach((fn) => fn(e));
+let clock = 100000;
+performance.now = () => clock;
+new Function('CONFIG', 'document', 'navigator', 'location', 'addEventListener', 'window', SCRIPT)(
+  CONFIG, doc, nav, { search: '' }, on, win);
+const ask = (url) => fire('message', { source: frame.contentWindow, data: { type: 'lui-preview-open', url } });
+const offers = () => nodes['lui-bar'].children.filter((c) => !c.removed);
+const out = {};
+// Focus came in from the page, no page input for a while: opens at once.
+frame.focus(); fire('blur');
+ask('https://example.test/a');
+out.tied = { opened: opened.splice(0), offers: offers().length };
+// A click on the page's bar, then the frame takes focus back: the button instead.
+fire('focus'); fire('pointerdown', { target: nodes['lui-bar'] }); frame.focus();
+ask('https://example.test/b');
+const button = offers()[0];
+out.borrowed = { opened: opened.splice(0), offers: offers().length, label: button && button.textContent, title: button && button.title };
+// The person's own click on the button opens it.
+button.onclick();
+out.clicked = { opened: opened.splice(0), offers: offers().length };
+// Long after any page input, but focus reached the frame without coming in from
+// the page: still the button.
+clock += 6000;
+frame.focus();
+ask('https://example.test/c');
+out.unentered = { opened: opened.splice(0), offers: offers().length };
+offers().forEach((c) => c.remove());
+// Focus came in from the page, but a key on the page is still live: the button.
+fire('focus'); frame.focus(); fire('blur'); fire('keydown', { target: nodes['lui-bar'] });
+ask('https://example.test/d');
+out.recent = { opened: opened.splice(0), offers: offers().length };
+offers().forEach((c) => c.remove());
+// The dashboard bridge's URL rule: a user name or password, or another scheme, is refused.
+clock += 6000;
+fire('focus'); frame.focus(); fire('blur');
+ask('https://user:pass@example.test/e');
+ask('javascript:alert(1)');
+out.refused = { opened: opened.splice(0), offers: offers().length };
+console.log(JSON.stringify(out));
+"""
+
+
+def test_a_preview_opens_only_a_click_tied_to_its_frame_and_offers_a_button_otherwise(
+    harness: Any,
+) -> None:
+    """The page script's open path, run in Node over stand-ins for the page."""
+    node = shutil.which("node")
+    assert node is not None, "Node is needed on PATH to run the page script"
+    config = _config(harness.page("<p>x</p>"))
+    program = "\n".join(
+        (
+            f"const CONFIG = {json.dumps(config)};",
+            f"const SCRIPT = {json.dumps(harness._PAGE_SCRIPT)};",
+            _PAGE_OPEN_SCENARIO,
+        )
+    )
+    done = subprocess.run(
+        [node, "-"],
+        check=False,
+        input=program,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout.strip().splitlines()[-1])
+    assert out["tied"] == {"opened": ["https://example.test/a"], "offers": 0}
+    assert out["borrowed"] == {
+        "opened": [],
+        "offers": 1,
+        "label": "Open example.test",
+        "title": "https://example.test/b",
+    }
+    assert out["clicked"] == {"opened": ["https://example.test/b"], "offers": 0}
+    assert out["unentered"] == {"opened": [], "offers": 1}
+    assert out["recent"] == {"opened": [], "offers": 1}
+    assert out["refused"] == {"opened": [], "offers": 0}
+
+
+def test_the_page_opens_a_link_only_right_after_a_click_in_the_frame(harness: Any) -> None:
+    page = harness.page("<p>x</p>")
+    assert _config(page)["shims"]["link"] == harness.LINK_SHIM
+    assert "navigator.userActivation.isActive" in page
+    assert "document.activeElement === frame" in page
+    assert "window.open(url, '_blank', 'noopener,noreferrer')" in page
+    # The Dashboard tab has no link bridge, and neither does its preview.
+    dashboard = _config(harness.dashboard_page("<p>x</p>", {"n": 1}))
+    assert "link" not in dashboard["shims"]
 
 
 def test_the_frame_body_starts_from_the_same_style(harness: Any) -> None:
@@ -226,6 +448,65 @@ def test_reads_the_body_out_of_one_mcwidget_tag(harness: Any) -> None:
     assert "data.line - offset + CONFIG.above" in harness.page(tag)
 
 
+_BOM = b"\xef\xbb\xbf"
+
+
+def test_a_leading_byte_order_mark_previews_like_its_plain_copy(
+    harness: Any,
+    tmp_path: Path,
+) -> None:
+    """A widget file saved with a leading BOM frames the same body as its plain copy.
+
+    Stock Windows PowerShell UTF-8 writers prepend U+FEFF. Reading past it means a
+    tag file unwraps to the same body and line offset, and a body-only file keeps no
+    U+FEFF, so the preview matches the chat either way.
+    """
+    tag = '<mcwidget title="t">\n<p>x</p>\n</mcwidget>\n'
+    plain, bom = tmp_path / "plain.html", tmp_path / "bom.html"
+    plain.write_bytes(tag.encode())
+    bom.write_bytes(_BOM + tag.encode())
+    assert harness.main([str(plain), "-o", str(tmp_path / "plain.out.html")]) == 0
+    assert harness.main([str(bom), "-o", str(tmp_path / "bom.out.html")]) == 0
+    plain_cfg = _config((tmp_path / "plain.out.html").read_text(encoding="utf-8"))
+    bom_cfg = _config((tmp_path / "bom.out.html").read_text(encoding="utf-8"))
+    assert bom_cfg["body"] == plain_cfg["body"]
+    assert bom_cfg["above"] == plain_cfg["above"]
+    assert "\ufeff" not in bom_cfg["body"]
+    assert "<mcwidget" not in bom_cfg["body"]
+
+    body_only = tmp_path / "body.html"
+    body_only.write_bytes(_BOM + b"<p>x</p>")
+    assert harness.main([str(body_only), "-o", str(tmp_path / "body.out.html")]) == 0
+    body_cfg = _config((tmp_path / "body.out.html").read_text(encoding="utf-8"))
+    assert body_cfg["body"] == "<p>x</p>"
+
+
+def test_a_leading_byte_order_mark_leaves_a_plain_file_unchanged(
+    harness: Any,
+    tmp_path: Path,
+) -> None:
+    """A file with no BOM frames byte-identically, so reading past a BOM is free."""
+    tag = '<mcwidget title="t">\n<p>x</p>\n</mcwidget>\n'
+    plain = tmp_path / "plain.html"
+    plain.write_bytes(tag.encode())
+    assert harness.main([str(plain), "-o", str(tmp_path / "out.html")]) == 0
+    first = (tmp_path / "out.html").read_bytes()
+    (tmp_path / "out.html").unlink()
+    assert harness.main([str(plain), "-o", str(tmp_path / "out.html")]) == 0
+    assert (tmp_path / "out.html").read_bytes() == first
+
+
+def test_read_fields_accepts_a_leading_byte_order_mark(
+    harness: Any,
+    tmp_path: Path,
+) -> None:
+    """A fields file saved with a leading BOM loads the same object as its plain copy."""
+    plain, bom = tmp_path / "plain.json", tmp_path / "bom.json"
+    plain.write_bytes(b'{"n": 1}')
+    bom.write_bytes(_BOM + b'{"n": 1}')
+    assert harness.read_fields(bom) == harness.read_fields(plain) == {"n": 1}
+
+
 def test_imports_nothing_that_could_open_a_socket() -> None:
     """The page is a file and nothing serves it, so a new import is a choice made here.
 
@@ -287,9 +568,7 @@ def test_refuses_a_missing_widget_and_writing_over_it(harness: Any, tmp_path: Pa
     assert widget.read_text(encoding="utf-8") == "<p>x</p>"
 
 
-# --------------------------------------------------------------------------- #
 # The Dashboard mode
-# --------------------------------------------------------------------------- #
 
 
 def _host_read(harness: Any, fields: dict[str, Any]) -> dict[str, Any]:
@@ -332,11 +611,16 @@ def test_the_dashboard_page_carries_the_dashboard_tabs_csp(harness: Any) -> None
 
 
 def test_the_dashboard_frame_is_sandboxed_like_the_dashboard_tab(harness: Any) -> None:
+    # The Dashboard tab imports its grant from the one definition in lib/.
+    grant_file = WEB / "lib" / "crewDashboardSandbox.ts"
+    assert "from '../../lib/crewDashboardSandbox'" in DASHBOARD_TAB.read_text(encoding="utf-8")
     grants = re.search(
         r"export const CREW_DASHBOARD_SANDBOX = '([^']*)'",
-        DASHBOARD_TAB.read_text(encoding="utf-8"),
+        grant_file.read_text(encoding="utf-8"),
     )
-    assert grants, "CREW_DASHBOARD_SANDBOX not found in CrewDynamicDashboard.tsx; update this test"
+    assert (
+        grants
+    ), "CREW_DASHBOARD_SANDBOX not found in lib/crewDashboardSandbox.ts; update this test"
     assert harness.DASHBOARD_SANDBOX == grants.group(1)
     assert "allow-same-origin" not in harness.DASHBOARD_SANDBOX.split()
     page = harness.dashboard_page("<p>x</p>", {})
@@ -549,6 +833,17 @@ def test_writes_a_dashboard_preview_and_names_each_push(
     assert captured.err == ""
 
 
+#: Runs a script with this tree's ``src/`` first on the path. ``-I`` drops
+#: ``PYTHONPATH``, so an isolated child would otherwise import whatever
+#: ``kiro_crew`` the venv installed, perhaps another checkout's.
+_RUN_FROM_TREE = (
+    "import runpy, sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "sys.argv = sys.argv[2:]\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+)
+
+
 def test_the_dashboard_mode_reruns_under_the_runtime_python(
     harness: Any,
     tmp_path: Path,
@@ -569,7 +864,9 @@ def test_the_dashboard_mode_reruns_under_the_runtime_python(
 
     def bounded(command: list[str], **kwargs: Any) -> int:
         started.append((command, kwargs["env"].get("LIVING_UI_HARNESS_REEXEC")))
-        return real_call(command, timeout=60, cwd=str(tmp_path), **kwargs)
+        # Same flags, but the child frames the page with this tree's dashboard_frame.
+        tree = [*command[:3], "-c", _RUN_FROM_TREE, str(ROOT / "src"), *command[3:]]
+        return real_call(tree, timeout=60, cwd=str(tmp_path), **kwargs)
 
     monkeypatch.setattr(harness.subprocess, "call", bounded)
     monkeypatch.delenv("LIVING_UI_HARNESS_REEXEC", raising=False)

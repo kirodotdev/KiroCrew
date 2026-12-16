@@ -9,17 +9,23 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_state
 
+from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import session_control as session_control
+from kiro_crew.dashboard import session_control_run_queued as session_run_queued
 from kiro_crew.dashboard.chat import api_chat_slot_interrupt
+from kiro_crew.dashboard.chat_delivery import (
+    SOUND_AUTOMATION_META_KEY,
+    TURN_ACTOR_META_KEY,
+)
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 
 def _make_app(state: DashboardState) -> web.Application:
     app = web.Application()
     app["state"] = state
-    app.router.add_post(
-        "/api/chat/slots/{slot}/interrupt", api_chat_slot_interrupt
-    )
+    app.router.add_post("/api/chat/slots/{slot}/interrupt", api_chat_slot_interrupt)
     return app
 
 
@@ -333,7 +339,6 @@ class TestChatSlotInterrupt:
     @pytest.mark.asyncio
     async def test_empty_queue_returns_400(self, _patch_sel):
         slot = _ChatSlot("test")
-        # Make slot appear running
         mock_task = MagicMock()
         mock_task.done.return_value = False
         slot.task = mock_task
@@ -365,7 +370,6 @@ class TestChatSlotInterrupt:
             data = await resp.json()
             assert data["ok"] is True
             assert data["outcome"] == "soft"
-            # Verify preserve_queue=True was passed
             state.sessions.stop_turn.assert_awaited_once()
             call_kwargs = state.sessions.stop_turn.call_args.kwargs
             assert call_kwargs["preserve_queue"] is True
@@ -396,6 +400,179 @@ class TestChatSlotInterrupt:
             assert slot._queue[0]["id"] == q2
             assert slot._queue[1]["id"] == q1
             assert slot._queue[2]["id"] == q3
+
+    @pytest.mark.asyncio
+    async def test_person_run_now_marks_peer_entry_for_chime(self, _patch_sel, tmp_path):
+        """A person's selection overrides a peer entry's quiet sound mark."""
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("test")
+        state.sessions.stop_turn = AsyncMock(return_value="soft")
+        state.subagents = None
+        mock_task = MagicMock()
+        mock_task.done.return_value = False
+        slot.task = mock_task
+        slot.queue_append("first")
+        peer_meta = {
+            TURN_ACTOR_META_KEY: "peer",
+            SOUND_AUTOMATION_META_KEY: True,
+        }
+        peer = slot.queue_append("peer message", meta=peer_meta)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/test/interrupt",
+                json={"queue_id": peer},
+            )
+
+        assert resp.status == 200
+        assert slot._queue[0]["id"] == peer
+        assert peer_meta == {
+            TURN_ACTOR_META_KEY: "peer",
+            SOUND_AUTOMATION_META_KEY: False,
+        }
+
+        mock_task.done.return_value = True
+        slot._stop_state = "idle"
+        state.subagents = None
+        state.memory_startup_task = None
+        with (
+            patch.object(chat_runner.KiroCrewConfig, "load") as load,
+            patch.object(
+                chat_runner,
+                "spawn_guarded_turn",
+                return_value=MagicMock(),
+            ),
+            patch.object(
+                chat_runner,
+                "_run_chat",
+                new=MagicMock(return_value=MagicMock()),
+            ) as run,
+        ):
+            load.return_value.dashboard.merge_queued_messages = False
+            assert await chat_runner._start_next_queued_turn(state, slot) is True
+
+        assert run.call_args.kwargs["_sound_automation"] is False
+
+    @pytest.mark.asyncio
+    async def test_person_run_now_on_an_idle_slot_dispatches_a_chime(self, _patch_sel, tmp_path):
+        """Run now on an idle slot starts the chosen peer entry as the person's, for sound."""
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("test")
+        state.subagents = None
+        state.memory_startup_task = None
+        slot.queue_append("first")
+        peer = slot.queue_append(
+            "peer message",
+            meta={TURN_ACTOR_META_KEY: "peer", SOUND_AUTOMATION_META_KEY: True},
+        )
+
+        with (
+            patch.object(chat_runner.KiroCrewConfig, "load") as load,
+            patch.object(chat_runner, "spawn_guarded_turn", return_value=MagicMock()),
+            patch.object(
+                chat_runner,
+                "_run_chat",
+                new=MagicMock(return_value=MagicMock()),
+            ) as run,
+        ):
+            load.return_value.dashboard.merge_queued_messages = False
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post(
+                    "/api/chat/slots/test/interrupt",
+                    json={"queue_id": peer},
+                )
+                data = await resp.json()
+
+        assert resp.status == 200
+        assert data == {"ok": True, "outcome": "started"}
+        assert run.call_args.args[2] == "peer message"
+        assert run.call_args.kwargs["_sound_automation"] is False
+
+    @pytest.mark.asyncio
+    async def test_session_run_queued_keeps_peer_entry_quiet(self, _patch_sel):
+        """An automated run-now selection keeps the peer entry's True mark."""
+        slot = _ChatSlot("test")
+        peer_meta = {
+            TURN_ACTOR_META_KEY: "peer",
+            SOUND_AUTOMATION_META_KEY: True,
+        }
+        peer = slot.queue_append("peer message", meta=peer_meta)
+        state = _mock_state(slot)
+
+        with (
+            patch.object(session_run_queued, "sel", return_value=MagicMock()),
+            patch(
+                "kiro_crew.dashboard.chat_handlers._start_next_queued_turn",
+                new=AsyncMock(return_value=True),
+            ),
+            patch.object(
+                session_control,
+                "prewarm_enabled_check",
+                new=AsyncMock(),
+            ),
+            patch.object(session_control, "caller_slot_key", return_value=""),
+            patch.object(session_control, "authorize_target", return_value=slot),
+            patch.object(session_control, "_outside_reach", return_value=False),
+            patch.object(
+                session_run_queued,
+                "_queue_entry_from",
+                return_value=session_run_queued.QUEUE_FROM_CALLER,
+            ),
+            patch.object(session_control, "_audit"),
+        ):
+            result = await session_run_queued.run_queued_target(
+                state,
+                caller_session_key="caller-session",
+                target="test",
+                queue_id=peer,
+            )
+
+        assert result["outcome"] == "started"
+        assert slot._queue[0]["id"] == peer
+        assert peer_meta == {
+            TURN_ACTOR_META_KEY: "peer",
+            SOUND_AUTOMATION_META_KEY: True,
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("running", [False, True], ids=["idle", "running"])
+    async def test_an_app_run_now_keeps_its_entry_quiet(self, _patch_sel, running):
+        """An app's own Run now is not a person's choice, so its entry keeps the quiet mark."""
+        slot = _ChatSlot("test")
+        slot._app = "owner-app"
+        if running:
+            task = MagicMock()
+            task.done.return_value = False
+            slot.task = task
+        slot.queue_append("first")
+        qid = slot.queue_append(
+            "app message",
+            meta={TURN_ACTOR_META_KEY: "app", SOUND_AUTOMATION_META_KEY: True},
+        )
+        state = _mock_state(slot)
+        request = MagicMock()
+        request.app = {"state": state}
+        request.match_info = {"slot": "test"}
+        request.get = lambda key, default="": "owner-app" if key == "app" else default
+
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_handlers.read_bounded_json",
+                new=AsyncMock(return_value=({"queue_id": qid}, None)),
+            ),
+            patch(
+                "kiro_crew.dashboard.chat_handlers._start_next_queued_turn",
+                new=AsyncMock(return_value=True),
+            ) as start,
+        ):
+            resp = await api_chat_slot_interrupt(request)
+
+        assert resp.status == 200
+        # The idle path dispatched the entry; the running path promoted it.
+        assert start.await_count == (0 if running else 1)
+        assert state.sessions.stop_turn.await_count == (1 if running else 0)
+        entry = next(item for item in slot._queue if item["id"] == qid)
+        assert entry["meta"][SOUND_AUTOMATION_META_KEY] is True
 
     @pytest.mark.asyncio
     async def test_interrupt_with_unknown_queue_id_preserves_order(self, _patch_sel):
@@ -460,6 +637,31 @@ class TestChatSlotInterrupt:
             assert fut.done()
             assert fut.result() == "rejected"
 
+    @pytest.mark.asyncio
+    async def test_older_interrupt_idle_outcome_keeps_newer_stop_posture(self, _patch_sel):
+        """A late "idle" from an older /interrupt leaves a newer stop's claim alone.
+
+        The turn ends while the interrupt awaits ``stop_turn`` and a newer
+        press claims a fresh generation; the older "idle" must not settle it.
+        """
+        slot = _ChatSlot("test")
+        mock_task = MagicMock()
+        mock_task.done.return_value = False
+        slot.task = mock_task
+        slot.queue_append("msg")
+        state = _mock_state(slot)
+
+        async def newer_press_claims_during_await(*_args, **_kwargs):
+            slot._stop_state = "idle"  # the turn ends and resets the posture
+            slot._stop_state = "soft_pending"  # a newer press claims a new generation
+            return "idle"
+
+        state.sessions.stop_turn = AsyncMock(side_effect=newer_press_claims_during_await)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/test/interrupt", json={})
+            assert resp.status == 200
+        assert slot._stop_state == "soft_pending"
+
 
 class TestRefusalRecoverySkippedOnCancel:
     """Recovery prompt should not fire when the user pressed Stop during the turn."""
@@ -487,13 +689,8 @@ class TestRefusalRecoverySkippedOnCancel:
 class TestRefusalRecoveryOnBackendAbort:
     """A ``cancelled`` stop reason is not, by itself, a user cancel.
 
-    Measured on codex-acp 1.11.0 / codex 0.153.4: a command approval advertises
-    ``allow_once``, ``accept_execpolicy_amendment`` and ``cancel`` -- no
-    ``decline`` -- so the host's policy deny can only answer ``cancel``, and
-    codex aborts the turn with ``stopReason: "cancelled"`` before the model is
-    called again. A recovery gate keyed on the wire stop reason reads that as a
-    Stop press and skips, which makes every policy block on codex a silent stop.
-    The gate takes the host's own Stop signal instead, and only that.
+    codex-acp 1.11.0 offers no ``decline``, so a policy deny answers ``cancel`` and the
+    turn ends ``stopReason: "cancelled"``. The gate reads the host's own Stop signal only.
     """
 
     REFUSALS = [("python3 -c ...", "Blocked by security policy: credential-exfil-kirocrew-token")]

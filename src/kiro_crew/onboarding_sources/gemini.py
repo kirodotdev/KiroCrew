@@ -150,7 +150,7 @@ def _bounded_workspaces(scan: _Scan, workspaces: set[str]) -> list[str]:
         # candidate read, and check each COMPONENT as well as the total: the
         # filesystem limit that bites first is NAME_MAX (255), not PATH_MAX, so a
         # 301-char path passes a total-length test and still fails to stat.
-        # _exists_safe now absorbs that, but rejecting here is what gives the
+        # _exists_safe absorbs that, but rejecting here is what gives the
         # user a reason in the "Not imported" list instead of a silent skip.
         if len(candidate) > _MAX_WORKSPACE_PATH_CHARS or any(
             len(part) > _MAX_WORKSPACE_COMPONENT_CHARS for part in expanded.parts
@@ -259,13 +259,13 @@ def _gemini_project_workspaces(scan: _Scan, root: Path) -> set[str]:
                 scan.diagnostic("workspaces", "workspace_uri_invalid")
                 continue
             if decoded.startswith(("//", "\\\\")):
-                # ``file:////server/share`` decodes to a UNC path, which IS
-                # absolute on Windows, so it would sail past the
-                # not-absolute refusal in ``_bounded_workspaces`` and reach
-                # the workspace/config probes — and merely probing a UNC
-                # path makes Windows open an SMB connection (and
+                # ``file:////server/share`` decodes to a UNC path, and merely
+                # probing one makes Windows open an SMB connection (and
                 # authenticate) to a host named by a FOREIGN config file.
-                # Refuse network workspaces outright.
+                # ``_bounded_workspaces`` refuses network paths for every
+                # declared workspace before any probe, but it drops an entry
+                # carrying a NUL without a reason, so refusing here is what
+                # reports ``file:////server/share%00`` as a network workspace.
                 scan.diagnostic("workspaces", "network_workspace_excluded")
                 continue
             if decoded:
@@ -297,7 +297,7 @@ def _scan_gemini(scan: _Scan) -> None:
         )
     configs = root_configs + _parse_configs(scan, project_configs)
     # Diagnose the NORMALIZED view so both passes agree on what is excluded:
-    # on the raw view an EMPTY ``env`` scored as a credential field (the key
+    # on the raw view an EMPTY ``env`` scores as a credential field (the key
     # matches ``_SECRET_KEY_RE``) even though normalization drops it and
     # nothing is actually withheld from the import. Normalization only
     # rewrites ``mcpServers`` entries losslessly — a populated ``env`` is kept

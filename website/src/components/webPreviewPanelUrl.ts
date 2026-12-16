@@ -1,4 +1,5 @@
 import { ApiError } from '../api/apiError'
+import { isLoopbackHost } from '../lib/loopbackHost'
 import { safeSetItem } from '../utils/safeStorage'
 
 /**
@@ -68,16 +69,6 @@ function defaultSchemeFor(u: URL): 'http' | 'https' {
   return 'https'
 }
 
-/** Loopback hostnames that share cookies by host (port-agnostic). */
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]', '::1'])
-
-/** True for any host that resolves to the local machine and can therefore share
- *  host-scoped cookies with a same-host dashboard — the loopback IPs/names plus
- *  the `*.localhost` reserved TLD (e.g. `kirocrew.localhost`, which the desktop
- *  app and tunnels use). */
-export function isLoopbackHost(h: string): boolean {
-  return LOOPBACK_HOSTS.has(h) || h === 'localhost' || h.endsWith('.localhost')
-}
 
 /** Loopback hosts an `http://` preview may be FRAMED on while the dashboard
  *  itself is served over `https`. Two conditions, and a host has to meet both:
@@ -156,7 +147,7 @@ function effectivePort(u: URL): string {
  *
  * Such a target can never render in the preview iframe, and the panel would
  * otherwise show a blank frame with no explanation. The gateway answers every
- * request with `X-Frame-Options: SAMEORIGIN` and CSP `frame-ancestors 'self'`,
+ * request with CSP `frame-ancestors 'self'` and `X-Frame-Options: DENY`,
  * and `isolatePreviewHost` deliberately swaps the host to the *other* loopback
  * name for cookie isolation — so the frame is always cross-origin to the
  * dashboard by construction, and always refused. (Keeping the host identical to
@@ -262,18 +253,19 @@ export function isolateFrameTarget(url: string): string {
  * notifies an already-mounted panel to load it live. Pass ``open=false`` to
  * pre-fill WITHOUT auto-loading (the heuristic "offer" path: it loads only when
  * the user actually opens the tab, never as a drive-by GET). Returns the
- * normalized+isolated URL, or null if unusable.
+ * normalized URL, or null if unusable.
  */
 export function setSessionPreviewUrl(sessionKey: string, rawUrl: string, open = true): string | null {
   if (!sessionKey) return null
   const norm = normalizeUrl(rawUrl)
   if (!norm) return null
-  const isolated = isolateFrameTarget(norm)
-  safeSetItem(`${URL_KEY_PREFIX}${sessionKey}`, isolated)
+  // Stored as the target itself: the panel checks the allowlist against this and
+  // applies the cookie-isolation rewrite to the URL it frames.
+  safeSetItem(`${URL_KEY_PREFIX}${sessionKey}`, norm)
   if (open) {
-    window.dispatchEvent(new CustomEvent(PREVIEW_URL_EVENT, { detail: { slot: sessionKey, url: isolated } }))
+    window.dispatchEvent(new CustomEvent(PREVIEW_URL_EVENT, { detail: { slot: sessionKey, url: norm } }))
   }
-  return isolated
+  return norm
 }
 
 /**
@@ -292,7 +284,7 @@ export function setSessionPreviewUrl(sessionKey: string, rawUrl: string, open = 
  * rejected too: it can never be framed (see `isDashboardOrigin`), so offering it
  * would only produce a Load button that leads to a blank panel. The manual URL
  * bar is not restricted (typing a URL is the user's own action). Returns the
- * normalized+isolated URL, or null when unusable, non-loopback, or self.
+ * normalized URL, or null when unusable, non-loopback, or self.
  */
 export function setSessionPreviewPending(sessionKey: string, rawUrl: string): string | null {
   if (!sessionKey) return null
@@ -304,10 +296,9 @@ export function setSessionPreviewPending(sessionKey: string, rawUrl: string): st
     return null
   }
   if (isDashboardOrigin(norm)) return null
-  const isolated = isolatePreviewHost(norm)
-  safeSetItem(`${PENDING_KEY_PREFIX}${sessionKey}`, isolated)
-  window.dispatchEvent(new CustomEvent(PREVIEW_PENDING_EVENT, { detail: { slot: sessionKey, url: isolated } }))
-  return isolated
+  safeSetItem(`${PENDING_KEY_PREFIX}${sessionKey}`, norm)
+  window.dispatchEvent(new CustomEvent(PREVIEW_PENDING_EVENT, { detail: { slot: sessionKey, url: norm } }))
+  return norm
 }
 
 /** Whether the launcher would refuse *url* for its shape alone (see `refused`).

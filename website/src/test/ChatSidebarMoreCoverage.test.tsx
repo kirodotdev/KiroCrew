@@ -49,7 +49,14 @@ vi.mock('framer-motion', async () => {
       }
       return React.createElement(tag, { ...clean, ref }, props.children as React.ReactNode)
     })
-  const motion = new Proxy({}, { get: (_t, tag: string) => make(tag) })
+  // One component per tag: a fresh type on every read would remount the subtree.
+  const byTag = new Map<string, ReturnType<typeof make>>()
+  const motion = new Proxy({}, {
+    get: (_t, tag: string) => {
+      if (!byTag.has(tag)) byTag.set(tag, make(tag))
+      return byTag.get(tag)
+    },
+  })
   return {
     motion,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
@@ -261,7 +268,8 @@ function renderSidebar(opts: RenderOpts = {}) {
   const store = createTestStore({
     dashboard: {
       ...defaults.dashboard,
-      status: {}, connected: opts.connected ?? true, slots, approvalMode: 'normal',
+      // Offline here is an outage: the first socket has closed (#52479).
+      status: {}, connected: opts.connected ?? true, firstSocketPending: false, slots, approvalMode: 'normal',
       channelTrusted: false, refreshTrigger: 0, unreadSlots: [], updateProgress: null,
       slotsLoaded: true,
       subagentRunning: {}, subagentDetails: {}, subagentText: {},
@@ -274,10 +282,16 @@ function renderSidebar(opts: RenderOpts = {}) {
       automations: {}, workflowRuns: {}, subagentQueued: {}, slotHistory: [],
     } as unknown as RootState['chat'],
   })
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } })
   qc.setQueryData(['chat-folders'], folders)
   qc.setQueryData(['tag-columns'], opts.board ? COLUMNS : [])
   qc.setQueryData(['chat-tags'], opts.board ? TAGS : [])
+  // ThemeProvider's own boot reads: seeded (and never stale) so they cannot land a
+  // re-render of the sidebar rows after the test's last barrier.
+  qc.setQueryData(['custom-themes-catalog'], { themes: [], dataMap: new Map() })
+  qc.setQueryData(['theme-boot'], {})
+  qc.setQueryData(['kirocrewConfig'], {})
+  qc.setQueryData(['shared-crew', 'capabilities'], {})
   const view = render(
     <QueryClientProvider client={qc}>
       <Provider store={store}>
@@ -503,6 +517,10 @@ describe('ChatSidebar — drop routing (onDragEnd)', () => {
     })
   })
 
+  /** A folder write is optimistic: its cache write lands a tick after the drop, so
+   *  the drop runs in an async act that takes that re-render with it. */
+  const dragEndAsync = (...args: Parameters<typeof dragEnd>) => act(async () => { dragEnd(...args) })
+
   it('a drop outside every target is a no-op', async () => {
     renderSidebar()
     await waitFor(() => expect(dnd.onDragEnd).toBeTruthy())
@@ -514,7 +532,7 @@ describe('ChatSidebar — drop routing (onDragEnd)', () => {
   it('re-parents a nested folder dropped on a folder zone', async () => {
     renderSidebar()
     await waitFor(() => expect(dnd.onDragEnd).toBeTruthy())
-    dragEnd(
+    await dragEndAsync(
       { id: 'f3', data: { type: 'folder', nested: true } },
       { id: 'folder-drop:f1', data: { type: 'folder-drop', folderId: 'f1' } },
     )
@@ -524,7 +542,7 @@ describe('ChatSidebar — drop routing (onDragEnd)', () => {
   it('moves a nested folder to the top level when dropped on the root lane', async () => {
     renderSidebar()
     await waitFor(() => expect(dnd.onDragEnd).toBeTruthy())
-    dragEnd(
+    await dragEndAsync(
       { id: 'f3', data: { type: 'folder', nested: true } },
       { id: 'root-lane', data: { type: 'folder-drop', folderId: null } },
     )
@@ -541,7 +559,7 @@ describe('ChatSidebar — drop routing (onDragEnd)', () => {
   it('re-parents a root folder dropped on a folder zone', async () => {
     renderSidebar()
     await waitFor(() => expect(dnd.onDragEnd).toBeTruthy())
-    dragEnd(
+    await dragEndAsync(
       { id: 'f1', data: { type: 'folder' } },
       { id: 'folder-drop:f2', data: { type: 'folder-drop', folderId: 'f2' } },
     )
@@ -925,11 +943,27 @@ describe('ChatSidebar — surfaces that exist only during a drag', () => {
     await waitFor(() => expect(screen.getAllByText('Loose work')).toHaveLength(1))
   })
 
-  it('falls back to the session key when the dragged slot has no distinct title', async () => {
+  it('labels a dragged untitled slot "Untitled session", never its key (#22049)', async () => {
     renderSidebar({ slots: [{ key: SLOT_LOOSE, title: SLOT_LOOSE, running: false, messages: 1 }] })
     await waitFor(() => expect(dnd.onDragStart).toBeTruthy())
     dragStart({ type: 'session', key: SLOT_LOOSE }, SLOT_LOOSE)
-    await waitFor(() => expect(screen.getAllByText(SLOT_LOOSE).length).toBeGreaterThan(1))
+    // The row and its drag preview both read the label.
+    await waitFor(() => expect(screen.getAllByText('Untitled session').length).toBeGreaterThan(1))
+    expect(screen.queryByText(SLOT_LOOSE)).toBeNull()
+    // The row keeps the key in its tooltip, where it tells untitled rows apart.
+    const rowTitle = document.querySelector('.sidebar-inner [data-session-title]')
+    expect(rowTitle?.getAttribute('title')).toBe(`Untitled session · ${SLOT_LOOSE}`)
+  })
+
+  it('keeps a titled row\'s name and tooltip unchanged', async () => {
+    renderSidebar({ slots: [SLOTS[1]] })
+    const rowTitle = await waitFor(() => {
+      const el = document.querySelector('.sidebar-inner [data-session-title]')
+      if (!el) throw new Error('row title not rendered')
+      return el
+    })
+    expect(rowTitle.textContent).toContain('Loose work')
+    expect(rowTitle.getAttribute('title')).toBe('Loose work')
   })
 
   it('renders the preview OUTSIDE the sidebar, where the drawer clip cannot hide it', async () => {
@@ -943,7 +977,9 @@ describe('ChatSidebar — surfaces that exist only during a drag', () => {
     await waitFor(() => expect(screen.getAllByText('Loose work').length).toBeGreaterThan(1))
     const ghosts = screen.getAllByText('Loose work').filter(el => !el.closest('.sidebar-inner'))
     expect(ghosts).toHaveLength(1)
-    expect(ghosts[0].parentElement).toBe(document.body)
+    // The label sits in the ghost's wrapper, which also carries the drag-to-pin
+    // badge, and that wrapper is what the portal mounts on the body.
+    expect(ghosts[0].closest('[data-testid="session-drag-ghost"]')?.parentElement).toBe(document.body)
   })
 
   // ── Ghost placement ──────────────────────────────────────────────────────
@@ -1003,6 +1039,28 @@ describe('ChatSidebar — surfaces that exist only during a drag', () => {
     expect(place(modifier, { over: null })).toEqual(CARRIED)
     const overPane = { ...overFolder, id: 'chat-pane-ref', data: { current: { type: 'chat-pane-ref' } } }
     expect(place(modifier, { over: overPane })).toEqual(CARRIED)
+  })
+
+  // A pinned row of the dragged session's own list, and the drag over it.
+  const overPinned = {
+    ...overFolder, id: 'pinned-session:list:k2',
+    data: { current: { type: 'pinned-session', key: 'k2', container: 'root' } },
+  }
+  const sessionOver = (pinned: boolean) => ({
+    id: `session:${SLOT_LOOSE}`,
+    data: { current: { type: 'session', key: SLOT_LOOSE, pinned, container: 'root' } },
+  }) as unknown as Parameters<Modifier>[0]['active']
+
+  it('steps the preview aside over a pinned row the drop would pin onto, as over a folder', async () => {
+    const modifier = await sessionGhostModifier()
+    // The row's insertion line is the cue there, and the preview would cover it.
+    expect(place(modifier, { active: sessionOver(false), over: overPinned }))
+      .toEqual({ ...CARRIED, x: CARRIED.x + ROW.width + SIDE_GAP, y: CARRIED.y + 8 })
+  })
+
+  it("leaves a pinned session's preview under the pointer over a pinned row it only moves past", async () => {
+    const modifier = await sessionGhostModifier()
+    expect(place(modifier, { active: sessionOver(true), over: overPinned })).toEqual(CARRIED)
   })
 
   it('prefers the open space to the right of the row when the viewport has it', async () => {

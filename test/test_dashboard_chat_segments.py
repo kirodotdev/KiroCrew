@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from chat_test_helpers import _make_state
 from dashboard_chat_helpers import _provider_mock
+from redaction_structured_cases import github_classic
 
 
 class TestFlushSegment:
@@ -22,7 +23,6 @@ class TestFlushSegment:
         state = _make_state(tmp_path)
         state.broadcast_ws = MagicMock()
         slot = state.get_or_create_slot("s1")
-        # Simulate accumulated chunks
         slot.append("chunk", "Hello ")
         slot.append("chunk", "world")
 
@@ -135,7 +135,7 @@ class TestFlushSegment:
 
         from kiro_crew.dashboard.chat import _flush_segment
 
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = github_classic(seed=43)
 
         async def _run():
             _flush_segment(state, slot, f'<mcwidget title="W">key={secret}</mcwidget>')
@@ -154,11 +154,8 @@ class TestFlushSegment:
     ):
         """Incognito / temporary sessions must not persist widget artifacts.
 
-        Every artifact write is denied for these sessions at the HTTP gate
-        (`_is_restricted_session`), so registering from the chat path would be a
-        back door around that ceiling: widget HTML from a session the user
-        expected to leave no trace would land in `artifacts/<slug>/` and show up
-        in the library.
+        The HTTP gate (`_is_restricted_session`) denies their artifact writes, so the
+        chat path must not be a back door around it.
         """
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
@@ -228,11 +225,12 @@ class TestRunChatSegmentFlush:
         """
         from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 
-        # AKIAIOSFODNN7EXAMPLE split exactly as in the pentest reproduction.
+        # A GitHub token split in three, as a model's stream splits it.
+        secret = github_classic(seed=41)
         events = [
-            LLMEvent(kind=EVENT_TEXT_CHUNK, text="The access key is AKIA"),
-            LLMEvent(kind=EVENT_TEXT_CHUNK, text="IOSFODNN7"),
-            LLMEvent(kind=EVENT_TEXT_CHUNK, text="EXAMPLE"),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text="The token is " + secret[:8]),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text=secret[8:22]),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text=secret[22:]),
             LLMEvent(kind=EVENT_COMPLETE),
         ]
         state = self._make_state_for_run_chat(tmp_path, monkeypatch)
@@ -252,12 +250,12 @@ class TestRunChatSegmentFlush:
         wire = "".join(contents)
         # No individual frame — and not the reassembled wire — leaks the key.
         for frame in contents:
-            assert "AKIAIOSFODNN7EXAMPLE" not in frame
-        assert "AKIAIOSFODNN7EXAMPLE" not in wire
+            assert secret not in frame
+        assert secret not in wire
         # The credential fragments must not be recoverable across frames.
-        assert "AKIA" not in wire.replace("[REDACTED: credential]", "")
+        assert secret[:8] not in wire.replace("[REDACTED: credential]", "")
         assert "[REDACTED: credential]" in wire
-        assert wire == "The access key is [REDACTED: credential]"
+        assert wire == "The token is [REDACTED: credential]"
 
     @pytest.mark.asyncio
     async def test_credential_split_across_thinking_chunks_not_streamed_raw(
@@ -272,10 +270,11 @@ class TestRunChatSegmentFlush:
             LLMEvent,
         )
 
+        secret = github_classic(seed=42)
         events = [
-            LLMEvent(kind=EVENT_THINKING_CHUNK, text="the key looks like AKIA"),
-            LLMEvent(kind=EVENT_THINKING_CHUNK, text="IOSFODNN7"),
-            LLMEvent(kind=EVENT_THINKING_CHUNK, text="EXAMPLE"),
+            LLMEvent(kind=EVENT_THINKING_CHUNK, text="the token looks like " + secret[:8]),
+            LLMEvent(kind=EVENT_THINKING_CHUNK, text=secret[8:22]),
+            LLMEvent(kind=EVENT_THINKING_CHUNK, text=secret[22:]),
             LLMEvent(kind=EVENT_TEXT_CHUNK, text="done"),
             LLMEvent(kind=EVENT_COMPLETE),
         ]
@@ -295,10 +294,37 @@ class TestRunChatSegmentFlush:
         ]
         wire = "".join(thinking)
         for frame in thinking:
-            assert "AKIAIOSFODNN7EXAMPLE" not in frame
-        assert "AKIAIOSFODNN7EXAMPLE" not in wire
-        assert "AKIA" not in wire.replace("[REDACTED: credential]", "")
+            assert secret not in frame
+        assert secret not in wire
+        assert secret[:8] not in wire.replace("[REDACTED: credential]", "")
         assert "[REDACTED: credential]" in wire
+
+    @pytest.mark.asyncio
+    async def test_reply_quoting_a_render_result_is_saved_without_the_marker(
+        self, tmp_path, monkeypatch
+    ):
+        """A reply that repeats an MCP app tool's result is saved without its render
+        marker; the marker split across two deltas is cut too."""
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+        sid = "0123456789abcdef0123456789abcdef"
+        events = [
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text="Result:\n[kirocrew-mcp-app:0123456789"),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text=f"{sid[10:]}] 3 rows found\nDONE"),
+            LLMEvent(kind=EVENT_COMPLETE),
+        ]
+        state = self._make_state_for_run_chat(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        client = self._make_mock_client(events)
+        state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+
+        from kiro_crew.dashboard.chat import _run_chat
+
+        await _run_chat(state, slot, "render the app, then repeat the tool result")
+
+        assert [m["content"] for m in slot.messages if m.get("role") == "assistant"] == [
+            "Result:\n3 rows found\nDONE"
+        ]
 
     @pytest.mark.asyncio
     async def test_text_tool_text_complete_produces_two_segments(self, tmp_path, monkeypatch):
@@ -331,17 +357,45 @@ class TestRunChatSegmentFlush:
 
         await _run_chat(state, slot, "hello")
 
-        # Check persisted messages (exclude transient roles)
         assistant_msgs = [m for m in slot.messages if m.get("role") == "assistant"]
         assert len(assistant_msgs) == 2
         assert assistant_msgs[0]["content"] == "Before tool"
         assert assistant_msgs[1]["content"] == "After tool"
 
-        # Verify both chat_segment and tool_call are broadcast
         ws_calls = [(c.args[0], c.args[1]) for c in state.broadcast_ws.call_args_list]
         ws_types = [t for t, _ in ws_calls]
         assert "chat_segment" in ws_types
         assert "tool_call" in ws_types
+
+    @pytest.mark.asyncio
+    async def test_reply_quoting_a_directive_result_is_saved_without_the_marker(
+        self, tmp_path, monkeypatch
+    ):
+        """A reply that repeats a directive tool's result is saved without its marker line.
+
+        The directive was applied from its tool row; the saved reply row is what
+        the finished bubble and every reload show, so the marker must not be in it.
+        """
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+        events = [
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text="Tagged.\n[[KIROCREW_SESSION_DIRECTIVE]]"),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text='{"kind":"chat_tag","args":{"add":["x"]}}'),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text="\nDONE"),
+            LLMEvent(kind=EVENT_COMPLETE),
+        ]
+        state = self._make_state_for_run_chat(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        client = self._make_mock_client(events)
+        state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+
+        from kiro_crew.dashboard.chat import _run_chat
+
+        await _run_chat(state, slot, "tag this chat, then repeat the tool result")
+
+        assert [m["content"] for m in slot.messages if m.get("role") == "assistant"] == [
+            "Tagged.\nDONE"
+        ]
 
     @pytest.mark.asyncio
     async def test_tool_turn_progress_claim_surfaces_idle_notice(self, tmp_path, monkeypatch):
@@ -387,12 +441,8 @@ class TestRunChatSegmentFlush:
     async def test_idle_turn_boundary_refreshes_source_status(self, tmp_path, monkeypatch):
         """Reaching idle at a turn boundary must re-read the slot's PR/MR status.
 
-        This pins the production wiring: `_run_chat`'s idle branch calls
-        `state.refresh_slot_source_status(slot.key)` so the sidebar chips and the
-        detail panel re-read after a turn that may have opened/pushed/merged a
-        PR. The state-level tests exercise `refresh_slot_source_status` directly
-        and would stay green if this call were deleted, so pin the real
-        `_run_chat` path here.
+        Pins the `_run_chat` call to `state.refresh_slot_source_status(slot.key)`; the
+        state-level tests call it directly and would miss its removal here.
         """
         from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 
@@ -490,9 +540,16 @@ class TestRunChatSegmentFlush:
         assert assistant_msgs[0]["content"] == "Just text"
 
     @pytest.mark.asyncio
-    async def test_chunk_seq_monotonically_increasing_across_segments(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        ("second", "streamed", "given_back"),
+        [("b ", "ab cd", []), ("b", "cd", ["ab"])],
+        ids=["run-ended-before-the-tool", "run-held-over-the-tool"],
+    )
+    async def test_chunk_seq_monotonically_increasing_across_segments(
+        self, tmp_path, monkeypatch, second, streamed, given_back
+    ):
         """chunk_seq values in broadcast calls are monotonically increasing
-        across segments.
+        across segments, and no streamed text is lost at the tool boundary.
 
         Validates: Requirements 7.1
         """
@@ -505,7 +562,7 @@ class TestRunChatSegmentFlush:
 
         events = [
             LLMEvent(kind=EVENT_TEXT_CHUNK, text="a"),
-            LLMEvent(kind=EVENT_TEXT_CHUNK, text="b"),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text=second),
             LLMEvent(kind=EVENT_TOOL_CALL, title="read_file", tool_kind="read"),
             LLMEvent(kind=EVENT_TEXT_CHUNK, text="c"),
             LLMEvent(kind=EVENT_TEXT_CHUNK, text="d"),
@@ -525,20 +582,27 @@ class TestRunChatSegmentFlush:
         # Collect all seq values + content from chat_chunk broadcasts
         seq_values: list[int] = []
         contents: list[str] = []
+        patches: list[str] = []
         for call in state.broadcast_ws.call_args_list:
             if call.args[0] == "chat_chunk":
                 seq_values.append(call.args[1]["seq"])
                 contents.append(call.args[1]["content"])
+            elif call.args[0] == "chat_message_update" and "tool_call_id" not in call.args[1]:
+                patches.append(call.args[1]["content"])
 
         # The streaming redaction buffer (issue 3) withholds trailing
         # credential-class runs, so contiguous chars ("a"+"b", "c"+"d") are
-        # coalesced and flushed at the segment boundary rather than emitted
-        # one-per-input-chunk. What must hold: seq is strictly monotonic and no
+        # coalesced rather than emitted one-per-input-chunk. A run still held at
+        # the tool call waits for the text after it (the two could be halves of
+        # one credential); once that text shows it is a word of its own it goes
+        # back on the row it was cut from as a content patch, not as a chunk of
+        # the next segment. What must hold: seq is strictly monotonic and no
         # content is lost across the buffering.
         assert seq_values, "no chat_chunk broadcasts"
         for i in range(1, len(seq_values)):
             assert seq_values[i] > seq_values[i - 1], f"seq not monotonic: {seq_values}"
-        assert "".join(contents) == "abcd", f"content lost in stream buffer: {contents}"
+        assert "".join(contents) == streamed, f"content lost in stream buffer: {contents}"
+        assert patches == given_back, f"held run not given back to its row: {patches}"
 
     @pytest.mark.asyncio
     async def test_chunk_seq_continues_across_turns(self, tmp_path, monkeypatch):

@@ -25,6 +25,34 @@ export interface SkillScriptValidation {
   report: Record<string, string[]>
 }
 
+/** One installed folder as `GET /api/agent-plugins` reports it. `state` is the
+ *  loader's verdict; `reason` explains `invalid` and `not-a-plugin` in the
+ *  loader's own English; `legacy_power` marks a `POWER.md` Power. `failed`, on
+ *  the record for its `reason` and on an issue for its `message`, marks a read
+ *  that failed on this host (a permission error, say) rather than a rule the
+ *  plugin's files break. A `plugin` issue repeats an invalid record's `reason`.
+ *  `loaded` is false for every record: Kiro Crew lists plugins and loads none. */
+export interface AgentPluginRecord {
+  name: string
+  state: 'invalid' | 'not-a-plugin' | 'off'
+  reason: string | null
+  failed: boolean
+  legacy_power: boolean
+  loaded: boolean
+  version: string | null
+  description: string | null
+  servers: { name: string; type: string; command?: string; url?: string }[]
+  skills: { name: string; description: string }[]
+  issues: { component: string; entry: string | null; message: string; failed: boolean }[]
+}
+
+/** `index_error` says why `installed.json` could not be read. The list is then
+ *  empty because nothing could be listed, not because nothing is installed. */
+export interface AgentPluginsResponse {
+  plugins: AgentPluginRecord[]
+  index_error: string | null
+}
+
 export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }: ClientTransport) {
   const library = {
     // Prompts (Agent SOPs)
@@ -88,6 +116,10 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
       put('/api/skills/' + name.split('/').map(encodeURIComponent).join('/'),
           { content, base_hash: baseHash }).then(j),
     deleteSkill: (name: string) => del('/api/skills/' + name.split('/').map(encodeURIComponent).join('/')).then(j),
+    /** Installed Kiro Powers and Agent Plugins, read-only (Customize > Kiro
+     *  Powers). Owner-only: anyone else gets 403 `dashboard_owner_required`.
+     *  Nothing listed is loaded into a session. */
+    agentPlugins: () => get('/api/agent-plugins').then(j) as Promise<AgentPluginsResponse>,
   }
 
   const curation = {
@@ -98,26 +130,46 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
     skillPendingDetail: (slug: string) => fetch('/api/skills/-/pending/' + encodeURIComponent(slug)).then(j),
     /** Throws ApiError on refusal: 404 `pending_skill_not_found`, 409
      *  `live_skill_exists`, 422 `script_validation_failed` (body carries a
-     *  `report` of `{file: [findings]}`), 409 `pending_approval_refused`. */
-    approvePendingSkill: (slug: string) => post('/api/skills/-/pending/' + encodeURIComponent(slug) + '/approve', {}).then(j),
-    dismissPendingSkill: (slug: string) => post('/api/skills/-/pending/' + encodeURIComponent(slug) + '/dismiss', {}).then(j),
+     *  `report` of `{file: [findings]}`), 409 `pending_skill_changed` (the
+     *  candidate moved since the read whose `content_sha256` is sent here),
+     *  409 `pending_approval_refused`. */
+    approvePendingSkill: (slug: string, contentSha256: string) =>
+      post('/api/skills/-/pending/' + encodeURIComponent(slug) + '/approve', { content_sha256: contentSha256 }).then(j),
+    /** `contentSha256`, when the card has read the candidate, makes the server
+     *  dismiss only those bytes: 409 `pending_skill_changed` if it moved since. */
+    dismissPendingSkill: (slug: string, contentSha256?: string) =>
+      post(
+        '/api/skills/-/pending/' + encodeURIComponent(slug) + '/dismiss',
+        contentSha256 ? { content_sha256: contentSha256 } : {},
+      ).then(j),
     dismissAllPendingSkills: (slugs: string[]) => post('/api/skills/-/pending/-/dismiss-all', { slugs }).then(j),
+    /** Pending-vs-live overlap clusters for the Skills tab audit modal and the
+     *  per-row "Related skills" hint. Read-only. */
+    skillsAudit: () => get('/api/skills/-/audit').then(j),
     pinSkill: (name: string, pinned: boolean) => post('/api/skills/-/pin', { name, pinned }).then(j),
     /** Opt a skill in/out of full-body injection when its triggers match.
      *  `inject: false` reduces the skill to a one-line pointer on a match. */
     setSkillInjectOnTrigger: (name: string, inject: boolean) =>
       post('/api/skills/-/inject-on-trigger', { name, inject }).then(j),
+    /** Shipped skills the user deleted. They stay deleted across gateway
+     *  restarts and updates until restored. */
+    uninstalledBuiltinSkills: () =>
+      get('/api/skills/-/uninstalled').then(j) as Promise<{ uninstalled: string[] }>,
+    /** Reinstall a deleted shipped skill. Throws ApiError 404 `not_uninstalled`. */
+    restoreBuiltinSkill: (name: string) => post('/api/skills/-/restore-builtin', { name }).then(j),
     /** Context budget: cost data for the skill control plane. */
     skillsBudget: () => get('/api/skills/-/budget').then(j) as Promise<import('../../types').SkillBudgetResponse>,
-    /** Multi-provider skill discovery (skills.sh, etc.) */
-    discoverSkills: (query: string, opts?: { provider?: string; limit?: number }) =>
-      get(`/api/skills/-/discover?q=${encodeURIComponent(query)}${opts?.provider ? `&provider=${opts.provider}` : ''}${opts?.limit ? `&limit=${opts.limit}` : ''}`).then(j) as Promise<import('../../types').DiscoverSkillsResponse>,
+    /** Multi-provider skill discovery (skills.sh, etc.). An empty query with
+     *  `featured` returns the bundled featured skills. */
+    discoverSkills: (query: string, opts?: { provider?: string; limit?: number; featured?: boolean }) =>
+      get(`/api/skills/-/discover?q=${encodeURIComponent(query)}${opts?.provider ? `&provider=${opts.provider}` : ''}${opts?.limit ? `&limit=${opts.limit}` : ''}${opts?.featured ? '&featured=1' : ''}`).then(j) as Promise<import('../../types').DiscoverSkillsResponse>,
     /** Preview a skill's description, full SKILL.md, and bundle manifest before installing */
     previewDiscoveredSkill: (provider: string, id: string) =>
       get(`/api/skills/-/discover/preview?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(id)}`).then(j) as Promise<import('../../types').DiscoverSkillPreview>,
-    /** Install a skill from a provider by ID. Throws ApiError(409) when already installed and overwrite is not set. */
-    installDiscoveredSkill: (provider: string, skillId: string, opts?: { name?: string; overwrite?: boolean }) =>
-      post('/api/skills/-/discover/install', { provider, skill_id: skillId, name: opts?.name, overwrite: opts?.overwrite }).then(j) as Promise<import('../../types').DiscoverInstallResult>,
+    /** Install a skill from a provider by ID. Throws ApiError(409) `exists` when already installed and
+     *  overwrite is not set, and 409 `bundle_changed` when `bundleSha256` (the preview's) no longer matches. */
+    installDiscoveredSkill: (provider: string, skillId: string, opts?: { name?: string; overwrite?: boolean; bundleSha256?: string }) =>
+      post('/api/skills/-/discover/install', { provider, skill_id: skillId, name: opts?.name, overwrite: opts?.overwrite, bundle_sha256: opts?.bundleSha256 }).then(j) as Promise<import('../../types').DiscoverInstallResult>,
   }
 
   return { library, curation }

@@ -2,13 +2,13 @@
 
 `ask_question` posts a dashboard question card for a decision that needs the user's input. In a dashboard session the tool call **blocks** until the user responds, and the answers are the tool's **result**: the agent continues in the same turn and never receives them as a user message. That matters because question text is agent-authored; echoing it back inside a user-role turn would give it the user's authority.
 
-When the call has no attested session identity, or no dashboard client is attached to show the card, no card is shown: the tool result says why, and the agent asks in plain text instead.
+When the call has no attested session identity, or nothing can show the card (no dashboard client is attached, and no app chat embed has polled that session's slot in the last 20 seconds), no card is shown: the tool result says why, and the agent asks in plain text instead.
 
 ## When to use it
 
 Use `ask_question` when a dashboard user needs to choose or supply an answer before the work can continue. Prefer `[OPTIONS: a | b | c]` when the turn is ending and the answer should work on every chat surface.
 
-`ask_question` is available only to sessions with a dashboard surface. On other surfaces (Slack, Discord, Webex and the rest), use `[OPTIONS:]` instead; the user's answer there still arrives as their next chat message, not as a tool result.
+`ask_question` is available only to chats you steer from the dashboard: an ordinary chat, a Task Runner result chat, and a workflow result tab. On other surfaces (Slack, Discord, Webex and the rest), use `[OPTIONS:]` instead; the user's answer there still arrives as their next chat message, not as a tool result.
 
 ## Tool input
 

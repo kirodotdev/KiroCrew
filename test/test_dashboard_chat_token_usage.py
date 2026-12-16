@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -15,15 +17,30 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.state import _ChatSlot
 
 
-class TestTokenPersistenceBackfill:
-    """Regression tests for the late-backfill of slot.model before
-    persist_token_record is called from _run_chat.
+def _stored_token_rows(monkeypatch, tmp_path):
+    """Point the usage store at *tmp_path* and return a reader of its rows, so a
+    test checks the row the real persist wrote rather than the call into it."""
+    from kiro_crew.dashboard.handlers import usage as usage_mod
 
-    Background: Claude Code reports its model only after the prompt is
-    dispatched (via the `init` system event). The original eager backfill
-    at the start of _run_chat reads client._model too early for CC, so
-    slot.model stays empty and tokens.jsonl records get model="". The
-    fix re-reads client._model right before persisting the token record.
+    shard_dir = tmp_path / "tokens"
+    monkeypatch.setattr(usage_mod, "_TOKEN_USAGE_DIR", shard_dir)
+
+    def rows() -> list[dict]:
+        return [
+            json.loads(line)
+            for shard in sorted(shard_dir.glob("*.jsonl"))
+            for line in shard.read_text(encoding="utf-8").splitlines()
+            if line
+        ]
+
+    return rows
+
+
+class TestTokenPersistenceBackfill:
+    """The model is read again just before persist_token_record (chat_turn/turn_stats.py).
+
+    Claude Code reports its model only after dispatch (the `init` event), so the eager
+    backfill at the start of _run_chat finds nothing.
     """
 
     @staticmethod
@@ -289,17 +306,10 @@ class TestTokenPersistenceBackfill:
 
     @pytest.mark.asyncio
     async def test_late_backfill_populates_model_for_cc_session(self, tmp_path, monkeypatch):
-        """When slot.model is empty at EVENT_COMPLETE but the provider has
-        learned its model (CC init event), persist_token_record receives the
-        provider model. slot.model stays empty: the slot pins nothing and its
-        crew pins nothing, so it inherits and the served model is not a pin.
+        """persist_token_record gets the model the provider learned late; slot.model stays empty.
 
-        The mock starts with an empty ``inner._model`` so the *early* backfill
-        at the top of _run_chat finds nothing, then mutates ``inner._model``
-        just before yielding EVENT_COMPLETE — mirroring CC reporting its
-        model only after the prompt is dispatched. This way only the *late*
-        backfill branch can populate the record's model, so removing the
-        late-backfill code would cause this test to fail.
+        ``inner._model`` is set only just before EVENT_COMPLETE, so only the late backfill
+        can fill the record.
         """
         from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
 
@@ -314,18 +324,9 @@ class TestTokenPersistenceBackfill:
         slot = state.get_or_create_slot("s1")
         slot.model = ""  # CC has not yet emitted init when _run_chat begins
 
-        # This simulates a claude_code session, so the backfill must run under
-        # provider=claude_code for canonicalize_for_provider to map 'opus' ->
-        # 'opus-4.8-1m'. Under the acp label the backfill (correctly) leaves a
-        # kiro/acp model unchanged.
-        #
-        # The provider label is resolved from the LIVE CLIENT's
-        # ``SessionCapabilities.provider_seam``, not from cfg.agent.provider: that
-        # field is declared enum=["acp"] and validate_config_data deletes an
-        # out-of-enum value, so no real config can ever say "claude_code" and this
-        # branch was unreachable in production while the test mocked it green. The
-        # client here is a bare AsyncMock, so it is given the claude backend's
-        # record below -- a real CC session's client resolves the same one.
+        # The backfill must run as claude_code for canonicalize_for_provider to map 'opus'
+        # -> 'opus-4.8-1m'. The label comes from the client's
+        # ``SessionCapabilities.provider_seam``: cfg.agent.provider only allows "acp".
         _cc_cfg = KiroCrewConfig()
         _cc_cfg.dashboard.merge_queued_messages = False
         monkeypatch.setattr("kiro_crew.dashboard.chat_runner.KiroCrewConfig.load", lambda: _cc_cfg)
@@ -488,16 +489,13 @@ class TestTokenUsageSurface:
         client.context_used_tokens = MagicMock(return_value=10)
         client.context_window_tokens = MagicMock(return_value=100)
         state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
-
-        persist = AsyncMock()
-        monkeypatch.setattr("kiro_crew.dashboard.chat_runner.persist_token_record_async", persist)
+        rows = _stored_token_rows(monkeypatch, tmp_path)
 
         from kiro_crew.dashboard.chat import _run_chat
 
         await _run_chat(state, slot, "hello")
 
-        assert persist.await_args.args[0] == slot_key
-        assert persist.await_args.kwargs["surface"] == expected
+        assert [(r["slot"], r["surface"]) for r in rows()] == [(slot_key, expected)]
 
     @pytest.mark.asyncio
     async def test_completion_keeps_source_of_session_that_ran(self, tmp_path, monkeypatch):
@@ -525,16 +523,56 @@ class TestTokenUsageSurface:
         client.stream = _stream
         client.stream_command = _stream
         state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
-
-        persist = AsyncMock()
-        monkeypatch.setattr("kiro_crew.dashboard.chat_runner.persist_token_record_async", persist)
+        rows = _stored_token_rows(monkeypatch, tmp_path)
 
         from kiro_crew.dashboard.chat import _run_chat
 
         await _run_chat(state, slot, "hello")
 
-        assert persist.await_args.args[0] == slot.key
-        assert persist.await_args.kwargs["surface"] == "slack"
+        assert [(r["slot"], r["surface"]) for r in rows()] == [(slot.key, "slack")]
+
+    @pytest.mark.asyncio
+    async def test_a_closed_linked_tab_keeps_its_title_on_the_telemetry_card(
+        self, tmp_path, monkeypatch
+    ):
+        """A task-review tab writes under its linked key, which its name cannot reach.
+
+        Only the turn's usage row outlives the tab, so the row has to name that
+        transcript for the Telemetry card to title the tab once it is closed.
+        """
+        from kiro_crew.dashboard.handlers import usage as usage_mod
+        from kiro_crew.dashboard.handlers.telemetry import _with_conversation_titles
+        from kiro_crew.dashboard.slot_ownership import task_review_session_key
+        from kiro_crew.history import ConversationLog
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+        complete = LLMEvent(
+            kind=EVENT_COMPLETE,
+            usage=TurnUsage(input_tokens=1, output_tokens=1, duration_ms=25),
+        )
+        state = TestTokenPersistenceBackfill._make_state_for_run_chat(tmp_path, monkeypatch)
+        linked = task_review_session_key("task-1", "abc")
+        slot = state.get_or_create_slot("task-review-abc", linked_session_key=linked)
+        slot._titled = True
+        client = TestTokenPersistenceBackfill._make_mock_client(
+            [LLMEvent(kind=EVENT_TEXT_CHUNK, text="ok"), complete]
+        )
+        state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+        _stored_token_rows(monkeypatch, tmp_path)
+
+        from kiro_crew.dashboard.chat import _run_chat
+
+        await _run_chat(state, slot, "hello")
+
+        log = ConversationLog(tmp_path / "history")
+        await asyncio.to_thread(log.set_title, linked, "Review the parser fix")
+        closed = SimpleNamespace(
+            app={"state": SimpleNamespace(get_slot=lambda key: None, conversation_log=log)}
+        )
+        out = await _with_conversation_titles(closed, usage_mod.cost_breakdown(7))
+
+        assert [r.get("title") for r in out["conversations"]] == ["Review the parser fix"]
+        assert "transcripts" not in out
 
 
 class TestCostOnlyTurnPersistGate:
@@ -548,8 +586,7 @@ class TestCostOnlyTurnPersistGate:
 
     @pytest.mark.asyncio
     async def test_a_cost_only_turn_persists_its_row(self, tmp_path, monkeypatch):
-        """Mutation guard: dropping the gate's ``cost_usd`` conjunct makes the
-        persist call disappear and this fail."""
+        """A turn with only ``cost_usd`` set passes the persist gate."""
         from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
 
         events = [LLMEvent(kind=EVENT_COMPLETE, usage=TurnUsage(cost_usd=0.42))]
@@ -557,16 +594,15 @@ class TestCostOnlyTurnPersistGate:
         slot = state.get_or_create_slot("s1")
         client = TestTokenPersistenceBackfill._make_mock_client(events)
         state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
-
-        persist = AsyncMock()
-        monkeypatch.setattr("kiro_crew.dashboard.chat_runner.persist_token_record_async", persist)
+        rows = _stored_token_rows(monkeypatch, tmp_path)
 
         from kiro_crew.dashboard.chat import _run_chat
 
         await _run_chat(state, slot, "hello")
 
-        assert persist.await_count == 1
-        assert persist.await_args.args[2].usage.cost_usd == pytest.approx(0.42)
+        stored = rows()
+        assert [r["slot"] for r in stored] == ["s1"]
+        assert stored[0]["cost"] == pytest.approx(0.42)
 
     @pytest.mark.asyncio
     async def test_an_all_zero_turn_still_writes_no_row(self, tmp_path, monkeypatch):
@@ -579,29 +615,50 @@ class TestCostOnlyTurnPersistGate:
         slot = state.get_or_create_slot("s1")
         client = TestTokenPersistenceBackfill._make_mock_client(events)
         state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
-
-        persist = AsyncMock()
-        monkeypatch.setattr("kiro_crew.dashboard.chat_runner.persist_token_record_async", persist)
+        rows = _stored_token_rows(monkeypatch, tmp_path)
 
         from kiro_crew.dashboard.chat import _run_chat
 
         await _run_chat(state, slot, "hello")
 
-        persist.assert_not_awaited()
+        assert rows() == []
+
+
+class TestTurnRowDelivery:
+    """A billed turn that streamed no reply text must read apart from one
+    that answered, on the per-turn rows the Spend drill-down reads."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("replied", [True, False], ids=["reply", "no_reply"])
+    async def test_the_turn_row_says_whether_a_reply_was_delivered(
+        self, tmp_path, monkeypatch, replied
+    ):
+        from kiro_crew.dashboard.handlers.usage import slot_turn_usage
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+        events = [LLMEvent(kind=EVENT_TEXT_CHUNK, text="done")] if replied else []
+        events.append(
+            LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn", usage=TurnUsage(credits=0.45))
+        )
+        state = TestTokenPersistenceBackfill._make_state_for_run_chat(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        client = TestTokenPersistenceBackfill._make_mock_client(events)
+        state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+        _stored_token_rows(monkeypatch, tmp_path)
+
+        from kiro_crew.dashboard.chat import _run_chat
+
+        await _run_chat(state, slot, "hello")
+
+        (turn,) = slot_turn_usage("s1")
+        assert turn.get("delivered") is replied
 
 
 class TestKiroBackfillProfileGuard:
-    """Regression tests for the kiro/acp backfill must NOT store a
-    resolved Bedrock inference-profile id into slot.model.
+    """The kiro/acp backfill must NOT store a resolved Bedrock inference-profile id.
 
-    kiro-cli reports the RESOLVED profile id (e.g.
-    ``global.anthropic.claude-opus-4-8[1m]``) on ``client._model`` — not the
-    alias the user picked. Because ``canonicalize_for_provider`` is a no-op for
-    kiro, an un-guarded backfill stores that profile id verbatim and re-sends it
-    as a ``set_model`` override on every resume, pinning the slot to one
-    profile+region. When that profile is capacity-throttled the session is stuck
-    and the picker can't dislodge it. The guard drops a profile-form id for
-    non-claude_code providers so the slot re-resolves; portable aliases are kept.
+    kiro-cli reports e.g. ``global.anthropic.claude-opus-4-8[1m]``; stored, it would pin
+    the slot to one profile+region on every resume, stuck when that profile throttles.
     """
 
     @staticmethod
@@ -624,13 +681,24 @@ class TestKiroBackfillProfileGuard:
         assert not _is_bedrock_profile_id("sonnet")
         assert not _is_bedrock_profile_id("deepseek-3.2")
 
-    def test_kiro_profile_id_is_dropped(self):
+    @pytest.mark.parametrize(
+        "model, providers",
+        [
+            # acp/kiro provider: the throttled profile id must NOT be backfilled.
+            pytest.param(
+                "global.anthropic.claude-opus-4-8[1m]",
+                ("acp", "kiro"),
+                id="kiro_profile_id_is_dropped",
+            ),
+            pytest.param("auto", ("acp", "claude_code"), id="auto_sentinel_still_skipped"),
+        ],
+    )
+    def test_not_backfilled(self, model, providers):
         from kiro_crew.dashboard.chat_runner import _backfill_canonical_model
 
-        client = self._client_with_model("global.anthropic.claude-opus-4-8[1m]")
-        # acp/kiro provider: the throttled profile id must NOT be backfilled.
-        assert _backfill_canonical_model(client, "acp") == ""
-        assert _backfill_canonical_model(client, "kiro") == ""
+        client = self._client_with_model(model)
+        for provider in providers:
+            assert _backfill_canonical_model(client, provider) == ""
 
     def test_kiro_portable_alias_is_kept(self):
         from kiro_crew.dashboard.chat_runner import _backfill_canonical_model
@@ -648,13 +716,6 @@ class TestKiroBackfillProfileGuard:
         client = self._client_with_model("global.anthropic.claude-opus-4-8[1m]")
         out = _backfill_canonical_model(client, "claude_code")
         assert out == "opus-4.8-1m"
-
-    def test_auto_sentinel_still_skipped(self):
-        from kiro_crew.dashboard.chat_runner import _backfill_canonical_model
-
-        client = self._client_with_model("auto")
-        assert _backfill_canonical_model(client, "acp") == ""
-        assert _backfill_canonical_model(client, "claude_code") == ""
 
     @pytest.mark.asyncio
     async def test_run_chat_kiro_resolved_profile_not_pinned(self, tmp_path, monkeypatch):
@@ -710,14 +771,9 @@ class TestKiroBackfillProfileGuard:
 class TestPinnedModelWithheld:
     """The slot's pin must not outlive the account's access to that model.
 
-    ``providers.acp`` withholds a configured model the live session did not
-    advertise and leaves the session on the backend default, so the turn
-    succeeds. Nothing told the slot, so the composer chip and the picker went on
-    naming a model no turn would use — the reported symptom after a plan
-    downgrade (chip read ``claude-opus-5``; every turn ran on auto). The runner
-    reports the dead pin using the same predicate the withhold uses, and carries
-    the verdict in the slots payload so the frontend reads it instead of
-    inferring it from picker-list membership.
+    ``providers.acp`` withholds a model the session did not advertise, so the chip would
+    name a model no turn uses. The runner reports the dead pin with the same predicate,
+    in the slots payload, so the frontend need not infer it from the picker list.
     """
 
     @staticmethod
@@ -732,17 +788,95 @@ class TestPinnedModelWithheld:
         )
         return client
 
-    def test_pin_absent_from_advertised_is_withheld(self):
+    @pytest.mark.parametrize(
+        "advertised, pin, provider, verdict",
+        [
+            pytest.param(
+                ["auto", "claude-sonnet-5"],
+                "claude-opus-5",
+                "acp",
+                True,
+                id="pin_absent_from_advertised_is_withheld",
+            ),
+            pytest.param(
+                ["auto", "claude-opus-5"],
+                "claude-opus-5",
+                "acp",
+                False,
+                id="advertised_pin_is_kept",
+            ),
+            # A persisted pin can carry a `<namespace>::<bare-id>` qualifier from the
+            # catalog that advertised it when it was stored, while the session being
+            # judged advertises the BARE id. The literal comparison missed for every
+            # such pin and the banner claimed a fully supported model "isn't offered
+            # right now". The verdict must peel the qualifier and resolve to runnable
+            # -- for ANY namespace vocabulary, not just `agent.provider` (a fixed enum
+            # that no catalog qualifies ids with, so keying on it would leave the fold
+            # unreachable).
+            pytest.param(
+                ["auto", "z-ai/glm-5.3-flash"],
+                "openrouter::z-ai/glm-5.3-flash",
+                "acp",
+                False,
+                id="namespaced_pin_matches_bare_advertised",
+            ),
+            # _run_chat passes provider_name="" when the config could not be read.
+            # The fold keys on the pin's own qualifier, not on the provider string,
+            # so an unreadable config must not degrade the verdict back to the
+            # false withhold (nor is it needed for the peel to fire).
+            pytest.param(
+                ["auto", "z-ai/glm-5.3-flash"],
+                "openrouter::z-ai/glm-5.3-flash",
+                "",
+                False,
+                id="namespaced_pin_judged_even_when_provider_unreadable",
+            ),
+            # The peel must not turn the verdict into a rubber stamp: a pin the
+            # backend serves under NEITHER spelling still answers withheld.
+            pytest.param(
+                ["auto", "z-ai/glm-5.3-flash"],
+                "openrouter::no-such-model",
+                "acp",
+                True,
+                id="pin_absent_after_peel_is_still_withheld",
+            ),
+            # The fold peels exactly ONE leading qualifier. A doubly-qualified pin
+            # whose innermost tail happens to be advertised is not a spelling of
+            # that model -- unbounded stripping would rubber-stamp arbitrary junk
+            # around any advertised id.
+            pytest.param(
+                ["auto", "glm-5.3-flash"],
+                "a::b::glm-5.3-flash",
+                "acp",
+                True,
+                id="only_one_qualifier_level_is_peeled",
+            ),
+            # slot.model is a canonical key there while the backend advertises bare
+            # ids -- comparing the two namespaces would call every model unusable.
+            pytest.param(
+                ["claude-opus-4-8[1m]"],
+                "opus-4.8-1m",
+                "claude_code",
+                None,
+                id="claude_code_provider_is_exempt",
+            ),
+            # A backend that advertises the qualified spelling itself matches on
+            # the first (full) comparison -- the peel is a miss-only retry, so it
+            # can only clear a false withhold, never create one.
+            pytest.param(
+                ["openrouter::z-ai/glm-5.3-flash"],
+                "openrouter::z-ai/glm-5.3-flash",
+                "acp",
+                False,
+                id="pin_advertised_verbatim_needs_no_peel",
+            ),
+        ],
+    )
+    def test_verdict(self, advertised, pin, provider, verdict):
         from kiro_crew.dashboard.chat_runner import _pinned_model_verdict
 
-        client = self._client(["auto", "claude-sonnet-5"])
-        assert _pinned_model_verdict(client, "claude-opus-5", "acp") is True
-
-    def test_advertised_pin_is_kept(self):
-        from kiro_crew.dashboard.chat_runner import _pinned_model_verdict
-
-        client = self._client(["auto", "claude-opus-5"])
-        assert _pinned_model_verdict(client, "claude-opus-5", "acp") is False
+        client = self._client(advertised)
+        assert _pinned_model_verdict(client, pin, provider) is verdict
 
     def test_unknown_entitlement_keeps_the_pin(self):
         from kiro_crew.dashboard.chat_runner import _pinned_model_verdict
@@ -758,14 +892,6 @@ class TestPinnedModelWithheld:
         client = self._client(["claude-sonnet-5"])
         assert _pinned_model_verdict(client, "auto", "acp") is None
         assert _pinned_model_verdict(client, "", "acp") is None
-
-    def test_claude_code_provider_is_exempt(self):
-        from kiro_crew.dashboard.chat_runner import _pinned_model_verdict
-
-        # slot.model is a canonical key there while the backend advertises bare
-        # ids — comparing the two namespaces would call every model unusable.
-        client = self._client(["claude-opus-4-8[1m]"])
-        assert _pinned_model_verdict(client, "opus-4.8-1m", "claude_code") is None
 
     def test_claude_backend_provider_is_exempt(self):
         from kiro_crew.dashboard.chat_runner import _pinned_model_verdict
@@ -788,57 +914,6 @@ class TestPinnedModelWithheld:
         client.capabilities = capabilities_for(ACP_BACKEND_KIRO)
         client.available_models = MagicMock(side_effect=RuntimeError("boom"))
         assert _pinned_model_verdict(client, "claude-opus-5", "acp") is None
-
-    def test_namespaced_pin_matches_bare_advertised(self):
-        from kiro_crew.dashboard.chat_runner import _pinned_model_verdict
-
-        # A persisted pin can carry a `<namespace>::<bare-id>`
-        # qualifier from the catalog that advertised it when it was stored,
-        # while the session being judged advertises the BARE id. The literal
-        # comparison missed for every such pin and the banner claimed a fully
-        # supported model "isn't offered right now". The verdict must peel the
-        # qualifier and resolve to runnable — for ANY namespace vocabulary, not
-        # just `agent.provider` (a fixed enum that no catalog qualifies ids
-        # with, so keying on it would leave the fold unreachable).
-        client = self._client(["auto", "z-ai/glm-5.3-flash"])
-        assert _pinned_model_verdict(client, "openrouter::z-ai/glm-5.3-flash", "acp") is False
-
-    def test_namespaced_pin_judged_even_when_provider_unreadable(self):
-        from kiro_crew.dashboard.chat_runner import _pinned_model_verdict
-
-        # _run_chat passes provider_name="" when the config could not be read.
-        # The fold keys on the pin's own qualifier, not on the provider string,
-        # so an unreadable config must not degrade the verdict back to the
-        # false withhold (nor is it needed for the peel to fire).
-        client = self._client(["auto", "z-ai/glm-5.3-flash"])
-        assert _pinned_model_verdict(client, "openrouter::z-ai/glm-5.3-flash", "") is False
-
-    def test_pin_absent_after_peel_is_still_withheld(self):
-        from kiro_crew.dashboard.chat_runner import _pinned_model_verdict
-
-        # The peel must not turn the verdict into a rubber stamp: a pin the
-        # backend serves under NEITHER spelling still answers withheld.
-        client = self._client(["auto", "z-ai/glm-5.3-flash"])
-        assert _pinned_model_verdict(client, "openrouter::no-such-model", "acp") is True
-
-    def test_only_one_qualifier_level_is_peeled(self):
-        from kiro_crew.dashboard.chat_runner import _pinned_model_verdict
-
-        # The fold peels exactly ONE leading qualifier. A doubly-qualified pin
-        # whose innermost tail happens to be advertised is not a spelling of
-        # that model — unbounded stripping would rubber-stamp arbitrary junk
-        # around any advertised id.
-        client = self._client(["auto", "glm-5.3-flash"])
-        assert _pinned_model_verdict(client, "a::b::glm-5.3-flash", "acp") is True
-
-    def test_pin_advertised_verbatim_needs_no_peel(self):
-        from kiro_crew.dashboard.chat_runner import _pinned_model_verdict
-
-        # A backend that advertises the qualified spelling itself matches on
-        # the first (full) comparison — the peel is a miss-only retry, so it
-        # can only clear a false withhold, never create one.
-        client = self._client(["openrouter::z-ai/glm-5.3-flash"])
-        assert _pinned_model_verdict(client, "openrouter::z-ai/glm-5.3-flash", "acp") is False
 
     def test_slot_reports_no_verdict_until_one_is_recorded(self):
         slot = _ChatSlot("s1")
@@ -874,14 +949,24 @@ class TestPinnedModelWithheld:
         slot.record_served_model(None)
         assert slot.to_dict()["served_model"] == ""
 
+    def test_engine_promoted_model_is_carried_and_forgotten_with_the_session(self):
+        """Like `served_model`, it describes the session, so a teardown drops it."""
+        slot = _ChatSlot("s1")
+        assert slot.to_dict()["engine_promoted_model"] == ""
+        slot._engine_promoted_model = "model-x"
+        assert slot.to_dict()["engine_promoted_model"] == "model-x"
+        # An armed reset starts the next turn fresh, so the slot list hides the promotion.
+        slot._pending_reset_history_key = "s1"
+        assert slot.to_dict()["engine_promoted_model"] == ""
+        slot._pending_reset_history_key = None
+        slot.forget_session_model_state()
+        assert slot.to_dict()["engine_promoted_model"] == ""
+
     def test_verdict_is_reported_only_for_the_model_it_was_computed_for(self):
         """Re-pinning must invalidate the verdict without anyone remembering to.
 
-        `slot.model` has many writers (the picker, the bulk pick, the pick
-        rollback, two restore paths, the canonical backfill). A verdict that
-        outlived a re-pin would label the NEW model with the OLD model's
-        entitlement, so the verdict is stored against the id it was computed for
-        instead of relying on each of those writers to clear it.
+        `slot.model` has many writers, so the verdict is stored against the id it was
+        computed for instead of relying on each writer to clear it.
         """
         slot = _ChatSlot("s1")
         slot.model = "claude-opus-5"
@@ -910,13 +995,8 @@ class TestPinnedModelWithheld:
     def test_every_session_teardown_drops_the_verdict(self):
         """A teardown site added later must not silently keep a dead verdict.
 
-        The drop cannot live in one chokepoint: `_reset_slot_session` is the
-        funnel for the switch handlers, but the runner tears a session down
-        directly at a turn boundary too (the deferred project-change reset, the
-        deferred conversation discard, the post-turn agent-switch reset) and
-        routing those through the funnel would also cancel pending question cards.
-        So the invariant is pinned here instead of trusting each author to
-        remember it.
+        The runner also tears sessions down outside `_reset_slot_session` (routing them
+        through it would cancel question cards), so every teardown site is pinned here.
         """
         import importlib
         from pathlib import Path
@@ -976,7 +1056,7 @@ class TestPinnedModelWithheld:
 
         state = MagicMock()
 
-        async def _reset(_key, *, skip_if_busy=False):
+        async def _reset(_key, *, skip_if_busy=False, forget_unused_start=False):
             return True
 
         state.sessions.reset = _reset
@@ -1002,7 +1082,7 @@ class TestPinnedModelWithheld:
 
         state = MagicMock()
 
-        async def _declined(_key, *, skip_if_busy=False):
+        async def _declined(_key, *, skip_if_busy=False, forget_unused_start=False):
             return False
 
         state.sessions.reset = _declined
@@ -1023,7 +1103,7 @@ class TestPinnedModelWithheld:
 
         state = MagicMock()
 
-        async def _boom(_key, *, skip_if_busy=False):
+        async def _boom(_key, *, skip_if_busy=False, forget_unused_start=False):
             raise RuntimeError("teardown exploded")
 
         state.sessions.reset = _boom
@@ -1118,12 +1198,8 @@ class TestPinnedModelWithheld:
     ):
         """The inheriting slot is the one whose chip has nothing else to name.
 
-        `slot.model == ""` takes the backfill branch (which keeps the slot
-        unpinned on purpose), so the served model must be recorded OUTSIDE the
-        pinned-verdict branch. And it must be read through the provider's public
-        `served_model` accessor: `client` is the AcpProvider wrapper, which has
-        no `_resolved_model_id` — a private-field read would store `""` forever
-        and the chip would keep saying `auto`.
+        Recorded outside the pinned-verdict branch, through the public `served_model`: the
+        AcpProvider wrapper has no `_resolved_model_id`, so a private read stores `""`.
         """
         from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
 
@@ -1173,16 +1249,9 @@ class TestPinnedModelWithheld:
     async def test_run_chat_records_an_entitled_pin_as_not_withheld(self, tmp_path, monkeypatch):
         """The false answer must be carried too, not just the withhold.
 
-        It is the half that stops an unrelated `/api/models` filter from acting as
-        an entitlement signal. The verdict is computed against the wire id the
-        session was actually given, so a pin the picker's list omits is still
-        reported runnable.
-
-        Asserted on a DEPRECATED pin's replacement on purpose: `api_models` drops
-        deprecated ids before the entitlement narrowing, and `_normalize_model`
-        rewrites such a pin to its replacement at turn start — so the id the
-        session (and this verdict) sees is the replacement, never the deprecated
-        spelling the slot was carrying.
+        It stops the `/api/models` filter acting as an entitlement signal. A DEPRECATED pin
+        is used on purpose: `api_models` drops it, but `_normalize_model` rewrites it to the
+        replacement the session sees, so it is still reported runnable.
         """
         from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
 
@@ -1235,11 +1304,8 @@ class TestPinnedModelWithheld:
     ):
         """A new session must never inherit the previous session's verdict.
 
-        A replacement can arrive without a teardown this slot saw (a reaped
-        session, a provider that re-spawned) and can advertise nothing at all --
-        a dead provider, or a backend that omits `models`. That is "not known",
-        and publishing the previous session's answer for it would label a live
-        session from an entitlement snapshot it never took.
+        A replacement can arrive without a teardown this slot saw and advertise nothing;
+        that is "not known".
         """
         from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
 
@@ -1290,16 +1356,9 @@ class TestPinnedModelWithheld:
     ):
         """Config going unreadable mid-turn must not abort the turn.
 
-        `cfg` is bound inside a try whose except only logs, so a later
-        `cfg.agent.provider` read would raise UnboundLocalError. A PINNED slot is
-        what exercises it: the withhold check runs only when slot.model is set, so
-        an unpinned slot never reaches the second read.
-
-        The failing load has to be the SECOND one. An earlier unguarded
-        `KiroCrewConfig.load()` (slash-command detection) would abort the turn
-        first if config were broken from the start, so the reachable shape is
-        config that loads once and then goes bad — config is read live through a
-        fingerprint cache, so an edit mid-turn does exactly that.
+        `cfg` is bound in a try whose except only logs, so a later `cfg.agent.provider` read
+        would raise UnboundLocalError. Only a PINNED slot reaches that read. The SECOND load
+        fails because an earlier unguarded `KiroCrewConfig.load()` would abort first.
         """
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent

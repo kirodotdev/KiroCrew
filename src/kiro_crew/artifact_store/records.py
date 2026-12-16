@@ -18,6 +18,7 @@ from dataclasses import fields as fields_of
 from pathlib import Path
 from typing import Any
 from typing import List as _List
+from typing import cast
 
 from kiro_crew.artifact_store.model import (
     Artifact,
@@ -25,11 +26,13 @@ from kiro_crew.artifact_store.model import (
     ArtifactError,
     ArtifactPublication,
     ArtifactValidationError,
+    CommentScope,
+    CommentSyncState,
     ForkMetadata,
     ImageMetadata,
 )
 from kiro_crew.deploy.webapp_types import webapp_metadata_from_dict
-from kiro_crew.publish_provider import DEFAULT_PROVIDER
+from kiro_crew.publish_provider import DEFAULT_PROVIDER, CommentStatus
 
 logger = logging.getLogger(__name__)
 
@@ -86,11 +89,9 @@ def append_event(
     if from_version is not None:
         entry["from_version"] = int(from_version)
     if metadata:
-        # Defense-in-depth: accept only string keys + simple scalar
-        # values, cap each value at 256 chars. Prevents callers from
-        # smuggling unbounded blobs into meta.json (which is read on
-        # every artifact GET) or nested structures that would defeat
-        # the activity timeline UI's flat-rendering assumption.
+        # Only string keys and scalar values, each capped at 256 chars:
+        # meta.json is read on every artifact GET, and the activity timeline
+        # renders each detail flat, so a blob or a nested value has no place.
         cleaned: dict[str, Any] = {}
         for k, v in metadata.items():
             if not isinstance(k, str) or len(cleaned) >= 8:
@@ -110,10 +111,11 @@ def backfill_events(art: Artifact) -> bool:
     events field. Idempotent — sets ``events_backfilled=True`` so we
     only run once per artifact. Returns True if mutated.
 
-    Generates a synthetic ``created`` event from ``created_at`` and one
-    ``edited`` event per intermediate version (created_at → updated_at
-    gap counts as a single edit if version > 1; we don't have per-version
-    timestamps in legacy meta).
+    Generates a synthetic ``created`` event from ``created_at`` when it is
+    set, and a single ``edited`` event at ``updated_at`` when ``version > 1``
+    and ``updated_at`` is set and differs from ``created_at``. Legacy meta has
+    no per-version timestamps, so every later version collapses into that one
+    edit.
     """
     if art.events_backfilled or art.events:
         # Either explicitly backfilled before, or a fresh artifact whose
@@ -143,6 +145,28 @@ def backfill_events(art: Artifact) -> bool:
     return True
 
 
+def _decode_tags(raw: Any) -> _List[str]:
+    """The ``tags`` of a parsed ``meta.json``, as the list of strings readers expect.
+
+    The store only ever writes a list of strings (``_validate_tags``), so anything
+    else came from an edit outside it. Tolerant, like the rest of this load: a bare
+    string is one tag, a number is its text, and an entry that names no label
+    (``null``, a bool, an object, a list) is dropped. A whole value that is not a list
+    or a string reads as no tags rather than refusing the record.
+    """
+    if isinstance(raw, str):
+        return [raw] if raw else []
+    if not isinstance(raw, list):
+        return []
+    tags: _List[str] = []
+    for tag in raw:
+        if isinstance(tag, str):
+            tags.append(tag)
+        elif isinstance(tag, (int, float)) and not isinstance(tag, bool):
+            tags.append(str(tag))
+    return tags
+
+
 def decode_meta(raw: Any, path: Path) -> Artifact:
     """Build an :class:`Artifact` from a parsed ``meta.json`` (the file at *path*).
 
@@ -163,19 +187,16 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
     slug = raw.get("slug")
     if not slug:
         raise ArtifactError(f"meta.json missing slug: {path}")
-    # Events: lifecycle audit log. Tolerate older meta.json files written
-    # before the field existed — they get an empty
-    # list and pick up a synthetic backfilled history on next get().
+    # Events: the lifecycle audit log. A record without it loads as [] and gets
+    # a synthetic backfilled history on the next get().
     raw_events = raw.get("events", []) or []
     events: _List[dict] = []
     if isinstance(raw_events, list):
         for ev in raw_events:
             if isinstance(ev, dict):
                 events.append(dict(ev))
-    # Publication: provider state. Tolerate older meta.json without the
-    # field (defaults to None) and a malformed/partial block (a missing
-    # artifact_id means the artifact isn't really published — treat as
-    # unpublished rather than raising).
+    # Publication: a missing block is None, and so is a partial one without an
+    # artifact_id, which is not really published; neither raises.
     publication = parse_publication(raw.get("publication"))
     fork_metadata = parse_fork_metadata(raw.get("fork_metadata"))
     image = parse_image_metadata(raw.get("image"))
@@ -193,6 +214,13 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
     ):
         logger.warning("artifact meta.json %s: malformed content_token, resetting", path)
         content_token = None
+    # A version int() cannot read is a ValueError, which every listing already
+    # skips per record; Infinity raises OverflowError instead, so it is
+    # reported the same way rather than taking down the whole listing.
+    try:
+        version = int(raw.get("version", 1))
+    except OverflowError as exc:
+        raise ValueError(f"meta.json version is not a finite number: {path}") from exc
     return Artifact(
         slug=str(slug),
         name=str(raw.get("name", slug)),
@@ -200,22 +228,36 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
         kind_auto=bool(raw.get("kind_auto", False)),
         source=str(raw.get("source", "chat")),
         description=str(raw.get("description", "")),
-        tags=list(raw.get("tags", []) or []),
-        version=int(raw.get("version", 1)),
+        tags=_decode_tags(raw.get("tags")),
+        version=version,
         created_at=str(raw.get("created_at", "")),
         updated_at=str(raw.get("updated_at", "")),
         events=events,
         events_backfilled=bool(raw.get("events_backfilled", False)),
         source_path=str(raw.get("source_path", "")),
-        # Tolerant: every artifact written before source_root existed
-        # defaults to "" and therefore keeps exactly today's allowed-roots
-        # behavior (home / data home / configured relocate roots).
+        # "" when absent: only the default allowed roots apply (home, data
+        # home, configured relocate roots).
         source_root=str(raw.get("source_root", "")),
         source_copy_only=bool(raw.get("source_copy_only", False)),
+        source_mirror_pending=(
+            raw["source_mirror_pending"]
+            if isinstance(raw.get("source_mirror_pending"), str)
+            else ""
+        ),
         folder_id=str(raw.get("folder_id") or ""),
         pinned=bool(raw.get("pinned", False)),
         session_key=str(raw.get("session_key", "")),
         auto_registered=bool(raw.get("auto_registered", False)),
+        goal_report=raw.get("goal_report") is True,
+        # Only text names a grant: any other value reads as no grant, so a damaged
+        # record is never shown to an app.
+        created_by_grant=(
+            raw["created_by_grant"] if isinstance(raw.get("created_by_grant"), str) else ""
+        ),
+        # The same rule for the app mark: a damaged one reads as no app's.
+        created_by_app=(
+            raw["created_by_app"] if isinstance(raw.get("created_by_app"), str) else ""
+        ),
         publication=publication,
         fork_metadata=fork_metadata,
         version_kinds=version_kinds,
@@ -288,22 +330,21 @@ def parse_publication(raw_pub: Any) -> "ArtifactPublication | None":
         for k, v in raw_version_map.items():
             try:
                 version_map[str(k)] = int(v)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
     raw_shared = raw_pub.get("shared_with") or []
     shared_with = (
         [str(a) for a in raw_shared if isinstance(a, str)] if isinstance(raw_shared, list) else []
     )
-    # Tolerant parse: a corrupted/hand-edited meta.json may store a
-    # non-numeric value here; honor the "schema drift never crashes a load"
-    # contract by falling back to 0 (same pattern as version_map above).
+    # A hand-edited meta.json may hold a non-number here; it reads as 0, since
+    # schema drift must never crash a load (as with version_map above).
     try:
         last_synced = int(raw_pub.get("last_synced_kirocrew_version", 0) or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         last_synced = 0
     try:
         wrapper_rev = int(raw_pub.get("wrapper_revision", 0) or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         wrapper_rev = 0
     return ArtifactPublication(
         artifact_id=str(artifact_id),
@@ -323,6 +364,7 @@ def parse_publication(raw_pub: Any) -> "ArtifactPublication | None":
         notice=str(raw_pub.get("notice") or ""),
         notice_code=str(raw_pub.get("notice_code") or ""),
         last_synced_remote_hash=str(raw_pub.get("last_synced_remote_hash") or ""),
+        expires_at=str(raw_pub.get("expires_at") or ""),
     )
 
 
@@ -339,7 +381,7 @@ def parse_fork_metadata(raw_fm: Any) -> "ForkMetadata | None":
         return None
     try:
         upstream_version = int(raw_fm.get("upstream_version") or 0)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         upstream_version = 0
     return ForkMetadata(
         upstream_artifact_id=str(upstream_id),
@@ -368,7 +410,9 @@ def decode_comments(raw_list: Any) -> _List[ArtifactComment]:
                 id=str(cid),
                 origin=str(raw.get("origin") or "local"),
                 provider=raw.get("provider"),
-                scope=str(raw.get("scope") or "private"),
+                # shortcut: scope, status and sync_state are cast, not checked; this
+                # store wrote them. Validate here if the file gets other writers.
+                scope=cast(CommentScope, str(raw.get("scope") or "private")),
                 author=str(raw.get("author") or ""),
                 is_agent=bool(raw.get("is_agent")),
                 body=str(raw.get("body") or ""),
@@ -380,13 +424,16 @@ def decode_comments(raw_list: Any) -> _List[ArtifactComment]:
                 anchor_version=raw.get("anchor_version"),
                 thread_id=str(raw.get("thread_id") or cid),
                 parent_id=raw.get("parent_id"),
-                status=str(raw.get("status") or "open"),
+                status=cast(CommentStatus, str(raw.get("status") or "open")),
                 target_provider=raw.get("target_provider"),
                 target_external_id=raw.get("target_external_id"),
-                sync_state=str(raw.get("sync_state") or "local_only"),
+                sync_state=cast(CommentSyncState, str(raw.get("sync_state") or "local_only")),
                 anchor_orphaned=bool(raw.get("anchor_orphaned")),
                 created_at=str(raw.get("created_at") or ""),
                 updated_at=str(raw.get("updated_at") or ""),
+                created_by_grant=(
+                    raw["created_by_grant"] if isinstance(raw.get("created_by_grant"), str) else ""
+                ),
             )
         )
     return comments
@@ -420,6 +467,8 @@ def encode_comments(comments: _List[ArtifactComment]) -> str:
             entry["target_external_id"] = c.target_external_id
         if c.anchor_orphaned:
             entry["anchor_orphaned"] = True
+        if c.created_by_grant:
+            entry["created_by_grant"] = c.created_by_grant
         if c.anchor_quote:
             entry["anchor_quote"] = c.anchor_quote
         if c.anchor_prefix:

@@ -16,6 +16,7 @@
  */
 import { api } from '../../api/client'
 import { fmtDuration, fmtNumber, fmtPercent, fmtUnit, type FormatUnit } from '../../i18n/format'
+import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { nestsUnder } from '../../lib/sessionLineage'
 
 type Payload = Awaited<ReturnType<typeof api.sessionsMemory>>
@@ -35,7 +36,13 @@ export interface SessionRow {
   cpuCores: number | null
   procs: number | null
   mcp: number | null
+  /** MCP servers the harness starts from its own config for this runtime, by name; the `procs` and memory figures count them. */
+  configMcp?: readonly string[]
+  /** How many more such servers the runtime starts than `configMcp` names. */
+  configMcpMore?: number
   credits: number | null
+  /** The Credits figure: `credits` plus its tasks' figures, at any depth; a created session under it adds nothing. */
+  creditsTotal: number | null
   turns: number | null
   uptimeS: number | null
   pid: number | null
@@ -159,12 +166,17 @@ export function sparklineBars(
 }
 
 /**
- * A session with no generated title yet must still be distinguishable — every
- * such row would otherwise read identically — so the slot key disambiguates it.
+ * A session with no generated title yet reads "Untitled session", never the
+ * backend's "New Session…" placeholder or a bare key (#22049). It must still be
+ * distinguishable — every such row would otherwise read identically — so its
+ * slot key (or, with none, its session key) stands beside the label.
  */
 export function rowName(row: SessionPayloadRow): string {
-  if (row.untitled && row.slot_key) return `${row.title} ${row.slot_key}`
-  return row.title || row.key
+  if (row.untitled || !row.title) {
+    // An empty title makes the shared helper return the "Untitled session" label.
+    return `${sessionDisplayTitle({ key: row.key, title: '' })} ${row.slot_key || row.key}`
+  }
+  return row.title
 }
 
 /** Cell heat, as a fraction of the largest value in the column. */
@@ -195,7 +207,8 @@ function taskRow(t: TaskPayloadRow): SessionRow {
     // distinguishes "not measured yet" from zero on its own.
     procs: t.procs ?? null,
     mcp: t.mcp ?? null,
-    credits: null,
+    credits: t.credits ?? null,
+    creditsTotal: null,
     turns: null,
     uptimeS: t.started_at ? Date.now() / 1000 - t.started_at : null,
     pid: t.pid,
@@ -222,7 +235,10 @@ function sessionRow(s: SessionPayloadRow): SessionRow {
     cpuCores: s.cpu_cores,
     procs: s.procs,
     mcp: s.mcp,
+    configMcp: s.config_mcp ?? [],
+    configMcpMore: s.config_mcp_more ?? 0,
     credits: s.credits ?? null,
+    creditsTotal: null,
     turns: s.turns ?? null,
     uptimeS: s.uptime_s,
     pid: s.pid,
@@ -312,7 +328,37 @@ export function buildTree(sessions: SessionPayloadRow[], tasks: TaskPayloadRow[]
     }
     orphans.push(row)
   }
-  return orphans.length > 0 ? [...roots, ...orphans] : roots
+  const tree = orphans.length > 0 ? [...roots, ...orphans] : roots
+  for (const row of tree) rollUpTaskCredits(row)
+  return tree
+}
+
+interface CreditRow {
+  original: SessionRow
+  subRows: CreditRow[]
+}
+
+/**
+ * A group's Credits figure: the figure of every row the table still shows in it,
+ * a created session nested at any depth included. Walks the table's own (filtered)
+ * rows; a task's spend is already in its owner's figure, so it adds nothing here.
+ */
+export function sumGroupCredits(rows: CreditRow[]): number {
+  const below = (r: CreditRow): number =>
+    r.subRows.reduce((s, c) => s + (c.original.kind === 'session' ? figure(c) : below(c)), 0)
+  const figure = (r: CreditRow): number => (r.original.creditsTotal ?? 0) + below(r)
+  return rows.reduce((s, r) => s + figure(r), 0)
+}
+
+/** Fills {@link SessionRow.creditsTotal} for `row` and everything under it. */
+function rollUpTaskCredits(row: SessionRow): number | null {
+  let total = row.credits
+  for (const child of row.subRows ?? []) {
+    const childTotal = rollUpTaskCredits(child)
+    if (child.kind === 'task' && childTotal != null) total = (total ?? 0) + childTotal
+  }
+  row.creditsTotal = total
+  return total
 }
 
 /**

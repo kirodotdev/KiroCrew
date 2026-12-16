@@ -20,11 +20,14 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+from opener_helpers import answer_with, redirect_to
+from redaction_structured_cases import github_classic
 from spawn_test_helpers import (
     LONG_CHILD_WITH_GRANDCHILD,
     await_gone,
@@ -345,6 +348,15 @@ class TestSignatureVerification:
         assert "timed out after 0s" in str(info.value)
         assert "signature verification failed" not in str(info.value)
 
+    def test_a_missing_openssl_names_the_package_to_install(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(wheel_engine, "trusted_system_bin", lambda _name: None)
+        with pytest.raises(WheelUpdateError) as info:
+            wheel_engine._openssl_bin()
+        assert "'sudo apt-get install -y openssl'" in str(info.value)
+        assert "'sudo dnf install -y openssl'" in str(info.value)
+
 
 class TestEngineLockMatchesInstaller:
     def test_cli_sh_takes_the_engine_lock_in_its_managed_venv_branch(self) -> None:
@@ -380,11 +392,7 @@ class TestWheelDownload:
             return None
 
     def _serve(self, monkeypatch: pytest.MonkeyPatch, body: bytes) -> None:
-        monkeypatch.setattr(
-            wheel_engine.urllib.request,
-            "urlopen",
-            lambda req, timeout: self._FakeResponse(body),
-        )
+        answer_with(monkeypatch, lambda req, timeout: self._FakeResponse(body))
 
     def test_streamed_download_verifies_incrementally(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -411,6 +419,35 @@ class TestWheelDownload:
         with pytest.raises(WheelUpdateError, match="SHA-256 mismatch"):
             wheel_engine.download_verified_wheel(payload, tmp_path)
         assert not list(tmp_path.iterdir()), "no wheel may survive a digest mismatch"
+
+    def test_a_redirect_off_the_cdn_host_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The release CDN serves the wheel itself, so a hop to another host is never followed."""
+        monkeypatch.delenv("KIROCREW_CDN_BASE", raising=False)
+        body = b"wheel-bytes" * 100
+        url = f"{_ARTIFACT_BASE}/cli/stable/9.9.9/kirocrew-9.9.9-py3-none-any.whl"
+        requested = redirect_to(monkeypatch, url, "https://elsewhere.example/w.whl", body)
+        payload = {"wheel_url": url, "sha256": hashlib.sha256(body).hexdigest(), "version": "9.9.9"}
+        with pytest.raises(WheelUpdateError, match="to elsewhere.example refused"):
+            wheel_engine.download_verified_wheel(payload, tmp_path)
+        assert requested == [url], "the hop off the CDN host was followed"
+        assert not list(tmp_path.iterdir()), "nothing from another host may be installed"
+
+    def test_an_operator_mirror_may_redirect_to_another_https_host(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A url under ``KIROCREW_CDN_BASE`` is the operator's own mirror, as for every
+        environment-set url the shared opener serves; the digest still decides."""
+        monkeypatch.setenv("KIROCREW_CDN_BASE", "https://mirror.example/crew/")
+        body = b"wheel-bytes" * 100
+        url = "https://mirror.example/crew/cli/stable/9.9.9/kirocrew-9.9.9-py3-none-any.whl"
+        hop = "https://storage.example/w.whl"
+        requested = redirect_to(monkeypatch, url, hop, body)
+        dest = tmp_path / "w.whl"
+        wheel_engine._download_to_file(url, dest, 1 << 20, 5, hashlib.sha256(body).hexdigest())
+        assert requested == [url, hop]
+        assert dest.read_bytes() == body
 
     def test_cap_enforced_against_received_bytes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -501,13 +538,9 @@ class TestFetchBytes:
             def __exit__(self, *exc: object) -> None:
                 return None
 
-        monkeypatch.setattr(
-            wheel_engine.urllib.request, "urlopen", lambda req, timeout: _Resp(b"ok")
-        )
+        answer_with(monkeypatch, lambda req, timeout: _Resp(b"ok"))
         assert wheel_engine._fetch_bytes("https://x.example/f", 10, 1) == b"ok"
-        monkeypatch.setattr(
-            wheel_engine.urllib.request, "urlopen", lambda req, timeout: _Resp(b"x" * 20)
-        )
+        answer_with(monkeypatch, lambda req, timeout: _Resp(b"x" * 20))
         with pytest.raises(WheelUpdateError, match="ceiling"):
             wheel_engine._fetch_bytes("https://x.example/f", 10, 1)
 
@@ -517,9 +550,20 @@ class TestFetchBytes:
         def raising(req: object, timeout: float) -> object:
             raise _ue.URLError("boom")
 
-        monkeypatch.setattr(wheel_engine.urllib.request, "urlopen", raising)
+        answer_with(monkeypatch, raising)
         with pytest.raises(WheelUpdateError, match="could not fetch"):
             wheel_engine._fetch_bytes("https://x.example/f", 10, 1)
+
+    def test_an_unreachable_host_is_named_with_the_cause(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refused(req: object, timeout: float) -> object:
+            raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+
+        answer_with(monkeypatch, refused)
+        with pytest.raises(WheelUpdateError) as info:
+            wheel_engine._fetch_bytes("https://x.example/f", 10, 1)
+        assert str(info.value) == "could not fetch https://x.example/f: connection refused"
 
 
 class _LoopbackServer(HTTPServer):
@@ -580,11 +624,7 @@ class TestRealHttpResponse:
         # route the loopback request elsewhere.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         loopback = f"http://127.0.0.1:{server.server_port}/"
-        monkeypatch.setattr(
-            wheel_engine.urllib.request,
-            "urlopen",
-            lambda req, timeout: opener.open(loopback, timeout=timeout),
-        )
+        answer_with(monkeypatch, lambda req, timeout: opener.open(loopback, timeout=timeout))
         sockets: list[object] = []
         real_socket = wheel_engine._response_socket
 
@@ -649,8 +689,8 @@ class TestRunHelper:
     @pytest.mark.parametrize(
         "secret",
         [
-            "AKIAIOSFODNN7EXAMPLE",
-            "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+            github_classic(seed=61),
+            github_classic(seed=98),
         ],
     )
     def test_a_credential_straddling_the_cut_is_redacted_whole(
@@ -664,7 +704,8 @@ class TestRunHelper:
         limit = wheel_engine._ERROR_DETAIL_CHARS
         for keep in range(1, len(secret)):
             # `keep` characters of the token fall inside the kept tail.
-            stderr = ("x" * (limit + 50) + secret + "y" * (limit - keep)).encode()
+            # Blanks around it: a token glued to a letter is no token.
+            stderr = ("x" * (limit + 50) + " " + secret + " " + "y" * (limit - keep - 1)).encode()
             _stub_children(monkeypatch, lambda _argv, err=stderr: (1, b"", err))
             with pytest.raises(WheelUpdateError) as info:
                 wheel_engine._run(["x"], 5, "step-x")
@@ -763,16 +804,38 @@ class TestCancellableBuildChild:
     def test_an_error_while_waiting_kills_reaps_and_names_the_step(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reap_platform: str
     ) -> None:
-        """An OSError out of the wait (here from the poll interval) kills the group."""
+        """An OSError out of the wait (here from the poll interval) kills the group.
+
+        The failure is injected on the FIRST poll, once the child has written its
+        pidfile, so the group is real and reapable but the raise never races the
+        build timeout: the loop sets its deadline, finds the child still running
+        and the deadline not reached, then calls this hook on its first iteration.
+        The hook waits on the pidfile the child writes -- a positive handshake,
+        bounded so a child that never starts fails by name -- and only then raises,
+        so the loop is left before its deadline is consulted a second time.
+
+        ``time.sleep`` is patched on the ``time`` module, so every thread in the
+        process calls the hook. Only the thread running the build gets the
+        failure; any other (a daemon sweeper left by an earlier test) sleeps for
+        real, or it would take the one injected error and leave the build to run
+        into its timeout.
+        """
         pidfile = tmp_path / "pids"
         real_sleep = time.sleep
         raised: list[bool] = []
+        build_thread = threading.current_thread()
 
         def failing_sleep(secs: float) -> None:
-            if pidfile.exists() and not raised:
-                raised.append(True)
-                raise OSError(12, "Cannot allocate memory")
-            real_sleep(secs)
+            if raised or threading.current_thread() is not build_thread:
+                real_sleep(secs)
+                return
+            deadline = time.monotonic() + 30.0
+            while not pidfile.exists():
+                if time.monotonic() >= deadline:
+                    raise AssertionError("the build child never wrote its pidfile")
+                real_sleep(0.02)
+            raised.append(True)
+            raise OSError(12, "Cannot allocate memory")
 
         monkeypatch.setattr(wheel_engine.time, "sleep", failing_sleep)
         pids: tuple[int, ...] = ()
@@ -940,7 +1003,8 @@ class TestBuildUmask:
 
         wheel_engine.build_shadow_venv(tmp_path / "w.whl", tmp_path / "crew-venv-1.0.0")
 
-        assert [kwargs.get("umask") for _argv, kwargs in seen] == [0o077, 0o077, 0o077]
+        # venv, pip refresh, the wheel, and the memory-index extra added after it.
+        assert [kwargs.get("umask") for _argv, kwargs in seen] == [0o077] * 4
 
     def test_build_creates_owner_only_root(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -1012,10 +1076,29 @@ class TestBinaryOnlyDependencies:
         # The flag governs THIS resolution, so it sits on the install command,
         # right before the wheel it constrains.
         assert argv[-2:] == ["--only-binary=:all:", str(wheel)], argv
+        # The memory-index extra added after it resolves under the same policy.
+        added = [argv for argv in seen if f"{wheel}[memory-index]" in argv]
+        assert len(added) == 1 and added[0][-2:] == [
+            "--only-binary=:all:",
+            f"{wheel}[memory-index]",
+        ]
         # The pip self-upgrade is a separate command; the policy is not smeared
         # onto it (a pip wheel always exists, and its failure is already ignored).
-        others = [argv for argv in seen if str(wheel) not in argv]
+        others = [argv for argv in seen if str(wheel) not in argv and argv not in added]
         assert others and all("--only-binary=:all:" not in argv for argv in others), seen
+
+    def test_carried_extras_ride_on_the_one_binary_only_install(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.delenv("KIROCREW_ALLOW_SOURCE_BUILDS", raising=False)
+        seen = self._capture(monkeypatch)
+        wheel = tmp_path / "w.whl"
+
+        wheel_engine.build_shadow_venv(wheel, tmp_path / "crew-venv-1.0.0", extras=("feishu",))
+
+        install = [argv for argv in seen if f"{wheel}[feishu]" in argv]
+        assert len(install) == 1, seen
+        assert install[0][-2:] == ["--only-binary=:all:", f"{wheel}[feishu]"], install[0]
 
     def test_the_opt_in_restores_the_compile_fallback(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -1099,6 +1182,81 @@ class TestBinaryOnlyDependencies:
         # Nothing was compiled: the install command was the only pip install of
         # the wheel, and it carried the policy.
         assert isinstance(info.value.__cause__, wheel_engine.WheelUpdateError)
+
+    def test_a_carried_extra_with_no_wheel_names_the_extra_and_the_uninstall(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A package of an extra the running install carries gets one more way
+        out besides compiling: uninstall it, and the update stops carrying it."""
+        monkeypatch.delenv("KIROCREW_ALLOW_SOURCE_BUILDS", raising=False)
+        wheel = tmp_path / "w.whl"
+        # pip's own shape for an extra's requirement, with a non-canonical spelling.
+        tail = b'ERROR: No matching distribution found for Lark_OAPI<2,>=1.4; extra == "feishu"\n'
+        # The install argument is the wheel with its extras appended.
+        self._failing_install(monkeypatch, Path(f"{wheel}[feishu,perf]"), tail)
+
+        with pytest.raises(wheel_engine.WheelUpdateError) as info:
+            wheel_engine.build_shadow_venv(
+                wheel, tmp_path / "crew-venv-1.0.0", extras=("perf", "feishu")
+            )
+
+        text = str(info.value)
+        assert "pip found no prebuilt wheel of Lark_OAPI<2,>=1.4;" in text, text
+        assert "carries the optional extra feishu because the running install has it" in text
+        assert "uninstall lark-oapi from the running install" in text
+        assert "stops carrying it" in text
+        assert "perf" not in text
+
+    def test_the_uninstall_names_only_the_package_with_no_wheel(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """`voice` shares boto3 and amazon-transcribe with `bedrock` and `voice-aws`;
+        removing pywhispercpp alone stops `voice` being carried, so the refusal must
+        not tell the owner to remove the packages the other two extras need."""
+        monkeypatch.delenv("KIROCREW_ALLOW_SOURCE_BUILDS", raising=False)
+        wheel = tmp_path / "w.whl"
+        tail = b'ERROR: No matching distribution found for pywhispercpp<2,>=1.5; extra == "voice"\n'
+        self._failing_install(monkeypatch, Path(f"{wheel}[bedrock,voice,voice-aws]"), tail)
+
+        with pytest.raises(wheel_engine.WheelUpdateError) as info:
+            wheel_engine.build_shadow_venv(
+                wheel, tmp_path / "crew-venv-1.0.0", extras=("bedrock", "voice", "voice-aws")
+            )
+
+        text = str(info.value)
+        assert "carries the optional extra voice because" in text, text
+        assert "uninstall pywhispercpp from the running install" in text, text
+        assert "boto3" not in text and "amazon-transcribe" not in text, text
+
+    def test_a_base_dependency_with_no_wheel_is_never_offered_as_an_uninstall(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """`otlp`'s one package is also a base requirement, so the update always
+        carries `otlp`; uninstalling that package would not stop the next attempt
+        needing it, so the refusal keeps only the index and platform guidance."""
+        monkeypatch.delenv("KIROCREW_ALLOW_SOURCE_BUILDS", raising=False)
+        monkeypatch.setattr(
+            wheel_engine._metadata,
+            "requires",
+            lambda _name: [
+                "opentelemetry-exporter-otlp-proto-http==1.44.0",
+                'lark-oapi<2,>=1.4; extra == "feishu"',
+            ],
+        )
+        wheel = tmp_path / "w.whl"
+        pin = b"opentelemetry-exporter-otlp-proto-http==1.44.0"
+        tail = b"ERROR: No matching distribution found for " + pin + b"\n"
+        self._failing_install(monkeypatch, Path(f"{wheel}[feishu,otlp]"), tail)
+
+        with pytest.raises(wheel_engine.WheelUpdateError) as info:
+            wheel_engine.build_shadow_venv(
+                wheel, tmp_path / "crew-venv-1.0.0", extras=("feishu", "otlp")
+            )
+
+        text = str(info.value)
+        assert text.startswith(f"pip found no prebuilt wheel of {pin.decode()}"), text
+        assert "carries the optional extra" not in text, text
+        assert "uninstall" not in text, text
 
     def test_the_message_matches_the_installers_platform_floor(self) -> None:
         """Same supported-platform sentence as cli.sh's _report_pip_failure, so an
@@ -1198,3 +1356,28 @@ class TestBinaryOnlyDependencies:
         assert wheel_engine._no_wheel_packages(
             "ERROR: No matching distribution found for pkg0"
         ) == ["pkg0"]
+
+
+class TestCarriedExtras:
+    """The extras an update carries are the declared ones fully installed in this tree."""
+
+    @staticmethod
+    def _installed(monkeypatch: pytest.MonkeyPatch, names: set[str]) -> None:
+        def distribution(name: str) -> object:
+            if name not in names:
+                raise wheel_engine._metadata.PackageNotFoundError(name)
+            return object()
+
+        monkeypatch.setattr(wheel_engine._metadata, "distribution", distribution)
+
+    def test_an_installed_channel_sdk_carries_its_extra(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._installed(monkeypatch, {"lark-oapi"})
+        assert wheel_engine._carried_extras() == ("feishu",)
+
+    def test_an_extra_is_carried_only_when_all_its_packages_are_installed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._installed(monkeypatch, {"boto3", "amazon-transcribe"})
+        assert wheel_engine._carried_extras() == ("bedrock", "voice-aws")

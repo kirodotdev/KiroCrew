@@ -11,8 +11,8 @@
  * Render-only: the underlying message content is untouched, so the parent agent
  * still receives the complete result as context.
  */
-import { memo, useId } from 'react'
-import { Bot, CheckCircle2, AlertCircle, Square, ChevronDown, CircleDashed } from 'lucide-react'
+import { memo, useId, type ReactNode } from 'react'
+import { Bot, CheckCircle2, AlertCircle, Square, ChevronDown, CircleDashed, Loader2 } from 'lucide-react'
 import { SidePanelGlyph } from '../../components/SidePanelGlyph'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
@@ -25,9 +25,10 @@ import {
   isModelDowngrade,
   type ParsedSubagentCompletion,
   type SubagentOutcome,
-} from './subagentCompletion'
+} from '../../lib/subagentCompletion'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { normalizeModelKey } from '../../lib/model'
+import { sliceCodePoints } from '../../utils/codePoints'
 
 function outcomeLabel(outcome: SubagentOutcome): string {
   if (outcome === 'failed') return i18nT('pages.chat.subagentCompletionCard.failed')
@@ -44,7 +45,7 @@ export function headline(parsed: ParsedSubagentCompletion): string {
     // text overflows its box, and a 120-character slice usually fits — so the
     // ellipsis has to be added when the slice actually shortened the task.
     const task = sanitizeLlmOutput(parsed.task)
-    if (task) return task.length > 120 ? `${task.slice(0, 120)}…` : task
+    if (task) return task.length > 120 ? `${sliceCodePoints(task, 0, 120)}…` : task
     return i18nT('pages.chat.subagentCompletionCard.agent_id', { id: parsed.agentId })
   }
   // Only the final chunk knows the wave's outcome; earlier chunks report
@@ -65,11 +66,14 @@ export function headline(parsed: ParsedSubagentCompletion): string {
 }
 
 const CHIP = 'shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded border'
+/** The card's chip geometry, for a caller's own chips (`CompletionCardFrame`'s `extraChips`). */
+export const CARD_CHIP = CHIP
 
 /**
  * Make a wave digest's per-agent outcomes readable without an emoji font.
  *
- * The gateway marks each digest row's outcome with an emoji, and on a host whose
+ * Older gateways marked each digest row's outcome with an emoji (current ones
+ * write the word, which needs nothing here), and on a host whose
  * fonts lack them (a plain Linux desktop, and the screenshot container) they
  * render as tofu boxes. A SUCCESS row is the case that actually loses
  * information: the gateway writes no status word beside its glyph, so the reader
@@ -91,6 +95,7 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
   message,
   onFileOpen,
   onFolderOpen,
+  onArtifactOpen,
   onSessionOpen,
   sessions,
   activeSession,
@@ -101,6 +106,9 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
   message: ChatMessage
   onFileOpen?: (path: string, opts?: { line?: number }) => void
   onFolderOpen?: (path: string) => void
+  /** Opens an `/artifacts/<slug>` link in the host's side panel; absent, the
+   *  link stays a plain new-tab anchor. */
+  onArtifactOpen?: (slug: string) => void
   /** Session switching for a `/chat?sid=` link in the payload, same triple the
    *  assistant row passes. Omitted by hosts with no slot roster. */
   onSessionOpen?: (key: string) => void
@@ -116,10 +124,71 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const parsed = parseSubagentCompletionMessage(message)
-  const failed = parsed !== null && (parsed.kind === 'single' ? parsed.outcome === 'failed' : parsed.failed > 0)
+  if (!parsed) return null
+  return (
+    <CompletionCardFrame
+      parsed={parsed}
+      disclosureKey={disclosureKey}
+      onOpenPanel={onOpenPanel ? () => onOpenPanel(parsed) : undefined}
+      body={parsed.body ? (
+        // softBreaks: the payload is machine-composed plain text whose line
+        // structure carries meaning (one line per agent, an indented result
+        // path under it). Without hard breaks CommonMark collapses the
+        // digest into a single run-on paragraph.
+        <MarkdownRenderer
+          content={parsed.kind === 'batch' ? legibleDigest(parsed.body) : parsed.body}
+          onFileOpen={onFileOpen}
+          onFolderOpen={onFolderOpen}
+          onArtifactOpen={onArtifactOpen}
+          onSessionOpen={onSessionOpen}
+          sessions={sessions}
+          activeSession={activeSession}
+          messageTs={messageTs}
+          softBreaks
+          // The row's blocked-link records: a link the server blocked is its chip
+          // here too, never a live anchor.
+          blockedLinks={message.meta?.link_blocks}
+        />
+      ) : undefined}
+    />
+  )
+})
+
+/**
+ * The card a sub-agent outcome is drawn as: a state glyph, the headline, the outcome
+ * chips, Panel and Show details over a folded body. `SubagentCompletionCard` draws a
+ * `spawn_run` completion event with it; `EngineSubagentRecord` draws a turn's KAS
+ * engine sub-agents with it, live and after the turn.
+ */
+export function CompletionCardFrame({
+  parsed,
+  running = 0,
+  extraChips,
+  body,
+  disclosureKey,
+  onOpenPanel,
+  testId = 'subagent-completion-card',
+  detailsTestId,
+}: {
+  parsed: ParsedSubagentCompletion
+  /** How many of a live batch's sub-agents still run. Above zero the glyph spins
+   *  and the headline says how many run. */
+  running?: number
+  /** Chips drawn after the outcome chips (an engine batch's duration and credits). */
+  extraChips?: ReactNode
+  /** The folded body. Absent: no Show details control. */
+  body?: ReactNode
+  disclosureKey?: string
+  /** Opens the Subagents side panel. Absent: no Panel control. */
+  onOpenPanel?: () => void
+  testId?: string
+  /** The Show details control's test id. */
+  detailsTestId?: string
+}) {
+  const failed = parsed.kind === 'single' ? parsed.outcome === 'failed' : parsed.failed > 0
   // A run a gateway restart cut off mid-turn: a fragment of its output is on
   // disk, so it warns rather than alarming (failure) or reassuring (success).
-  const interrupted = parsed !== null && parsed.kind === 'single' && parsed.outcome === 'interrupted'
+  const interrupted = parsed.kind === 'single' && parsed.outcome === 'interrupted'
   // Anything that did not simply succeed opens expanded. The header can only say
   // THAT it failed or was cut short; the reason — an error, or where the orphaned
   // result was saved — is the reader's next question, and a digest already orders
@@ -129,7 +198,7 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
   // Names the expanded body's scroll region after the headline. useId keeps it
   // unique when a transcript renders many cards.
   const headlineId = useId()
-  if (!parsed) return null
+  const live = running > 0
 
   const stopped = parsed.kind === 'single' && parsed.outcome === 'stopped'
   // The model the run actually served (issue #3582), shown as a chip on the
@@ -161,11 +230,14 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
   return (
     <div
       className="rounded-md bg-accent/10 ring-1 ring-inset forced-colors:border ring-accent/20 overflow-hidden"
-      data-testid="subagent-completion-card"
+      data-testid={testId}
+      data-running={live || undefined}
     >
       <div className="flex items-center gap-2 px-3 py-2">
         <span className="shrink-0">
-          {failed ? (
+          {live ? (
+            <Loader2 size={15} className="text-accent animate-spin" data-testid="glyph-running" />
+          ) : failed ? (
             <AlertCircle size={15} className="text-danger" />
           ) : interrupted ? (
             <AlertCircle size={15} className="text-warn" data-testid="glyph-interrupted" />
@@ -176,9 +248,25 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
           ) : (
             <CheckCircle2 size={15} className="text-ok" />
           )}
+          {/* The glyph is aria-hidden (lucide's default). A single run's outcome
+              chip already says the state in words; a batch has no such chip,
+              so its glyph gets sr-only words. */}
+          {parsed.kind === 'batch' && (
+            <span className="sr-only" data-testid="glyph-state">
+              {live
+                ? i18nT('pages.chat.subagentRunCard.state_running')
+                : failed
+                ? i18nT('pages.chat.subagentCompletionCard.state_some_failed')
+                : partial
+                  ? i18nT('pages.chat.subagentCompletionCard.state_partial')
+                  : i18nT('pages.chat.subagentCompletionCard.completed')}
+            </span>
+          )}
         </span>
         <Bot size={12} className="text-accent/70 shrink-0" aria-hidden />
-        <span id={headlineId} className="truncate text-[13px] leading-5 font-medium text-text-strong">{headline(parsed)}</span>
+        <span id={headlineId} className="truncate text-[13px] leading-5 font-medium text-text-strong">
+          {live ? i18nT('pages.chat.subagentRunCard.agent_running', { count: running }) : headline(parsed)}
+        </span>
         {parsed.kind === 'single' ? (
           <span
             className={`${CHIP} ${
@@ -187,7 +275,7 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
                 : interrupted
                   ? 'bg-warn-subtle border-warn/20 text-warn-text'
                   : stopped
-                    ? 'bg-muted/15 border-border text-muted'
+                    ? 'bg-bg-hover border-border text-muted'
                     : 'bg-ok-subtle border-ok/20 text-ok-text'
             }`}
           >
@@ -197,17 +285,20 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
           <>
             {parsed.ok > 0 && (
               <span className={`${CHIP} bg-ok-subtle border-ok/20 text-ok-text`} data-testid="chip-ok">
-                <CheckCircle2 size={10} aria-hidden /> {parsed.ok}
+                <CheckCircle2 size={10} aria-hidden /> <span aria-hidden="true">{parsed.ok}</span>
+                <span className="sr-only">{i18nT('pages.chat.subagentCompletionCard.chip_ok', { count: parsed.ok })}</span>
               </span>
             )}
             {parsed.failed > 0 && (
               <span className={`${CHIP} bg-danger-subtle border-danger/20 text-danger-text`} data-testid="chip-failed">
-                <AlertCircle size={10} aria-hidden /> {parsed.failed}
+                <AlertCircle size={10} aria-hidden /> <span aria-hidden="true">{parsed.failed}</span>
+                <span className="sr-only">{i18nT('pages.chat.subagentCompletionCard.chip_failed', { count: parsed.failed })}</span>
               </span>
             )}
             {parsed.stopped > 0 && (
-              <span className={`${CHIP} bg-muted/15 border-border text-muted`} data-testid="chip-stopped">
-                <Square size={10} aria-hidden /> {parsed.stopped}
+              <span className={`${CHIP} bg-bg-hover border-border text-muted`} data-testid="chip-stopped">
+                <Square size={10} aria-hidden /> <span aria-hidden="true">{parsed.stopped}</span>
+                <span className="sr-only">{i18nT('pages.chat.subagentCompletionCard.chip_stopped', { count: parsed.stopped })}</span>
               </span>
             )}
           </>
@@ -227,7 +318,7 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
                   ? 'bg-warn-subtle border-warn/20 text-warn-text'
                   : resolvedKnown
                     ? 'bg-accent/10 border-accent/20 text-accent/80'
-                    : 'bg-bg-hover border-border text-muted/60'
+                    : 'bg-bg-hover border-border text-muted'
               }`}
               data-testid="subagent-completion-model"
               title={
@@ -244,9 +335,12 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
               {modelDowngraded && <AlertCircle size={10} aria-hidden />}
               {/* Left-truncate: long ids share a provider prefix
                   (us.anthropic.claude-…), so clipping the END hides the one part
-                  that says WHICH model. rtl+plaintext keeps the glyphs in logical
-                  LTR order while the ellipsis falls on the left (UX review #3582). */}
-              <span className="truncate inline-block max-w-full [direction:rtl] [unicode-bidi:plaintext] text-left align-bottom">{displayModel}</span>
+                  that says WHICH model. The span is rtl so its ellipsis falls on the
+                  left, and the id sits in an ltr <bdi> so its glyphs keep their
+                  order. Not `unicode-bidi: plaintext`, which re-derives the
+                  direction from the (LTR) id and puts the ellipsis back on the
+                  right (UX review #3582). */}
+              <span className="truncate inline-block max-w-full [direction:rtl] text-left align-bottom"><bdi dir="ltr">{displayModel}</bdi></span>
             </code>
           )
         })()}
@@ -272,7 +366,7 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
           {onOpenPanel && (
             <button
               type="button"
-              onClick={() => onOpenPanel(parsed)}
+              onClick={onOpenPanel}
               title={i18nT('pages.chat.subagentCompletionCard.open_in_the_subagents_panel')}
               aria-label={i18nT('pages.chat.subagentCompletionCard.open_in_the_subagents_panel')}
               className="pi-morph flex items-center gap-1 text-[11px] leading-4 text-accent hover:text-accent-hover bg-transparent border-none cursor-pointer px-1.5 py-1 rounded hover:bg-accent/10 transition-colors"
@@ -281,12 +375,13 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
               <span className="hidden sm:inline">{i18nT('pages.chat.subagentCompletionCard.panel')}</span>
             </button>
           )}
-          {parsed.body && (
+          {body && (
             <button
               type="button"
               onClick={() => setExpanded(e => !e)}
               aria-expanded={expanded}
               title={detailsLabel}
+              data-testid={detailsTestId}
               className="flex items-center gap-1 text-[11px] leading-4 text-muted hover:text-text bg-transparent border-none cursor-pointer px-1.5 py-1 rounded hover:bg-bg-hover transition-colors"
             >
               {detailsLabel}
@@ -295,6 +390,14 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
           )}
         </div>
       </div>
+      {extraChips && (
+        // A row of its own that wraps, under the header: the header does not wrap,
+        // and at a phone's width more chips there would push Panel and Show details
+        // off the card.
+        <div className="flex flex-wrap items-center gap-1 px-3 pb-2 -mt-1" data-testid="subagent-card-extra-chips">
+          {extraChips}
+        </div>
+      )}
       {modelDowngraded && (
         // Visible (not hover-only) requested-vs-served text. The chip's tooltip
         // is invisible to touch / keyboard / screen-reader users, but the
@@ -315,7 +418,7 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
           </span>
         </div>
       )}
-      {expanded && parsed.body && (
+      {expanded && body && (
         // max-h + overflow-y-auto: a wave digest grows one block per agent, so a
         // 7+-agent batch renders taller than the viewport. The body scrolls
         // internally past 24rem, so its height cannot displace the rows below.
@@ -338,24 +441,11 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
           // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
           tabIndex={0}
         >
-          {/* softBreaks: the payload is machine-composed plain text whose line
-              structure carries meaning (one line per agent, an indented result
-              path under it). Without hard breaks CommonMark collapses the
-              digest into a single run-on paragraph. */}
-          <MarkdownRenderer
-            content={parsed.kind === 'batch' ? legibleDigest(parsed.body) : parsed.body}
-            onFileOpen={onFileOpen}
-            onFolderOpen={onFolderOpen}
-            onSessionOpen={onSessionOpen}
-            sessions={sessions}
-            activeSession={activeSession}
-            messageTs={messageTs}
-            softBreaks
-          />
+          {body}
         </div>
       )}
     </div>
   )
-})
+}
 
 export default SubagentCompletionCard

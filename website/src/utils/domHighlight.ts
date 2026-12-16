@@ -1,4 +1,5 @@
-import { escapeRegex } from './highlightText'
+import { searchPattern } from './highlightText'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Transcript search highlights, painted through the CSS Custom Highlight API
@@ -51,6 +52,14 @@ const owned = new WeakMap<HTMLElement, Range[]>()
 let currentRange: Range | null = null
 let currentOwner: HTMLElement | null = null
 
+/** Test seam: no current match, and the page highlights registered again on next use, as at load. */
+export function __resetDomHighlightForTests(): void {
+  shared = null
+  currentRange = null
+  currentOwner = null
+}
+registerModuleStateReset(__resetDomHighlightForTests)
+
 /** The page-wide highlights, registered on first use; null where the API is absent. */
 function highlightApi(): HighlightApi | null {
   if (typeof Highlight === 'undefined' || typeof CSS === 'undefined' || !CSS.highlights) return null
@@ -81,8 +90,15 @@ export function applySearchHighlights(
   if (!term) return
   const api = highlightApi()
 
-  const re = new RegExp(escapeRegex(term), caseSensitive ? 'g' : 'gi')
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  const re = new RegExp(searchPattern(term), caseSensitive ? 'g' : 'gi')
+  // `data-message-search-skip` marks chrome inside a bubble that is not message text
+  // (a display label, a disclosure control), so it never counts as a match.
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+    acceptNode: n => {
+      const skip = n.parentElement?.closest('[data-message-search-skip]')
+      return skip && el.contains(skip) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+    },
+  })
   const ranges: Range[] = []
   let occIdx = 0
   let node: Node | null

@@ -55,6 +55,7 @@ from typing import Callable
 from unittest import mock
 
 import pytest
+import source_corpus
 import test_sandbox_refactor_create_guard as create_guard
 
 from kiro_crew import (
@@ -153,26 +154,37 @@ _MOVED: dict[str, tuple[str, ...]] = {
     ),
     "kiro_crew.sandbox_leaves": tuple("""
         _POLICY_CACHE_LEAF _VOICE_RUNTIME_LEAF _CREW_HOME_DEFAULT _CREW_HOME_PREFIXES
-        _LIVE_TARGET_LEAF _LIVE_TARGET_STAGING_LEAF _AUTH_STORE_STAGING_LEAF MD_NOTEBOOK_APP_NAME
+        _LIVE_TARGET_LEAF _LIVE_TARGET_STAGING_LEAF _AUTH_STORE_STAGING_LEAF
+        _SECRET_REQUEST_POLICY_LEAF _UPDATE_STAGING_LEAF MD_NOTEBOOK_APP_NAME
         _MD_NOTEBOOK_STATE_LEAVES _MD_NOTEBOOK_STAGING_LEAF _CREW_HIDDEN_LEAVES
+        _MD_NOTEBOOK_STATE_FILES _MD_NOTEBOOK_RETIRED_STATE_LEAVES _CREW_SEALED_MASK_LEAVES
         _CREW_UNREADABLE_MASK_LEAVES _RELOCATED_CREW_HIDDEN_LEAVES _CREW_READONLY_LEAVES
         _CREW_SANDBOX_VISIBLE_LEAVES _crew_home_entries _CREW_HIDDEN_DIRS _CREW_READONLY_TARGETS
         _CREW_CHILD_WITHHELD_LEAVES _CREW_CHILD_READABLE_LEAVES crew_host_runtime_leaves
         """.split()),
     "kiro_crew.sandbox_tiers": tuple("""
-        _resolved_kiro_agents_targets _PACKAGED_INSTALL_DIR_NAMES install_root_targets_for
+        _resolved_kiro_agents_targets _resolved_mate_ledger_targets
+        _PACKAGED_INSTALL_DIR_NAMES install_root_targets_for
         _install_root_targets_with _install_root_targets_cached _resolved_install_root_targets
-        _bundled_kas_targets_cached
+        _bundled_kas_targets_cached _bundled_kiro_cli_targets_cached _bundled_root_spellings
         _gateway_package_dir _APP_BACKEND_OWNED_LEAVES app_backend_visible_targets
+        app_backend_secret_mask_targets
+        app_declared_mask_targets app_declared_readonly_targets _liftable_declared_file
+        _liftable_declared_dir
         crew_home_visible_spellings carveout_chain_has_planted_link
+        enterprise_policy_cache_view _caller_mask_contains _POLICY_CACHE_META_LEAF
+        _policy_cache_meta_names_its_source
         carveout_shadowed_by_foreign_mask _STRICT_DIRS _STANDARD_DIRS _CC_DIRS _resolves_to
         _crew_home_alias_roots _relocated_crew_targets _POD_OS_HOME_GRANT_STORE_LEAVES
         _POD_OS_HOME_MASKED_SUBLEAVES _pod_os_home_targets _relocated_policy_cache_dirs
+        _POD_HOST_CREW_SECRET_LEAVES _pod_host_crew_secret_targets
         _CC_EXPOSE_FILES _CC_FILES _SENSITIVE_ENV_PREFIXES _PYTHON_ENV_PREFIXES
         _AGENT_DENIED_ENV_KEYS _sandbox_policy _SANDBOX_MODE_FALLBACK configured_sandbox_mode
         _IN_SANDBOX_MARKER _IN_SANDBOX_LEVEL_VAR _TIER_ORDINALS _mode_to_level _SANDBOX_MODE_ALIASES
+        _CGROUP_AGENTS_SLICE
         effective_sandbox_mode _governance_sandbox_floor _clamp_sandbox_mode _floor_mandates_sandbox
-        _clamp_sandbox_mode_to_floor
+        _clamp_sandbox_mode_to_floor configured_readonly_layer warn_readonly_layer_unenforced
+        _READONLY_LAYER_CACHE _READONLY_LAYER_WARNED _readonly_layer_from
         """.split()),
     "kiro_crew.sandbox_precreate": tuple("""
         _CREW_PRECREATE_READONLY_DIR_LEAVES _CREW_NOFOLLOW_READONLY_DIR_LEAVES
@@ -190,7 +202,12 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _publish_empty_ceiling _materialize_sealable_parent_dirs _note_established
         _mint_gateway_id_before_seal _materialize_sealable_ceilings _warn_aliased_strict_leaves
         require_unaliased_cloud_config _delete_file_command require_unaliased_launch_state
-        require_unaliased_model_file
+        require_unaliased_model_file _resolved_kiro_mcp_registry_targets
+        _resolved_kiro_internal_settings_targets
+        _EMPTY_KIRO_MCP_REGISTRY _materialize_kiro_mcp_registry _materialize_mate_ledger
+        _MAX_REGISTRY_LINK_HOPS _registry_chain_end
+        _default_kiro_hooks_dirs _resolved_kiro_hooks_targets _materialize_kiro_hooks_dirs
+        _linked_kiro_hook_files
         """.split()),
     "kiro_crew.sandbox_aliases": tuple("""
         _CREW_ALIAS_TOLERATED_LEAVES _CREW_ALIAS_CHAIN_DEGRADE_LEAVES _CREW_HARDLINK_REFUSED_LEAVES
@@ -198,20 +215,28 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _InodeAliases _inode_aliases_under _refuse_multilinked_credential_leaves _referent_identity
         _refuse_aliased_masked_leaves _masked_leaf_pathonly_alias_detail
         _masked_leaf_multilink_detail _masked_leaf_alias_search_hint masked_credential_leaf_aliases
+        _app_declared_leaves _hidden_leaves _hardlink_refused_leaves
+        _app_declared_readonly_leaves _establish_app_readonly_dirs _app_data_dir_settled
         """.split()),
     "kiro_crew.sandbox_staging": tuple("""
-        _materialize_maskable_dirs _materialize_live_target_mask_target
+        _materialize_maskable_dirs _materialize_declared_mask_dirs _materialize_live_target_mask_target
         _refuse_if_live_target_symlink LiveTargetUnfitness _live_target_irregular_detail
         _live_target_multilink_detail _live_target_symlink_detail _refuse_unless_sole_regular_link
         live_target_pointer_unfitness _md_notebook_degraded_mask_dirs
         _sweep_legacy_md_notebook_temps _MD_NOTEBOOK_STATE_COMPONENTS _open_dir_anchored
+        _migrate_md_notebook_legacy_state _member_records_move
         _AUTH_STORE_PUBLISHED_KEY_LEAF _AUTH_STORE_LEGACY_TEMP_PREFIX
         _reconcile_auth_store_staging_links _sweep_legacy_auth_store_temps
+        _LEGACY_AUTH_SWEEP_CLEAN _materialize_env_mask_target
+        _materialize_refresh_chains_mask_target _create_absent_mask_target
+        _materialize_signing_key_mask_target
         _sweep_one_md_notebook_state_dir _materialize_md_notebook_mask_targets
+        _materialize_pod_host_secret_mask_targets
         """.split()),
     "kiro_crew.sandbox_workspace": tuple("""
         _voice_runtime_paths_lock _voice_runtime_paths_cache _ensure_voice_runtime_directory
-        _literal_ancestor_guards prime_voice_runtime_sandbox_paths
+        _literal_ancestor_guards _caller_can_rename _renameable_ancestor_guards
+        _MAX_LINK_HOPS _resolution_entries prime_voice_runtime_sandbox_paths
         _restore_missing_voice_runtime_roots _voice_runtime_sandbox_paths
         _voice_runtime_parent_paths _voice_runtime_ancestor_guards _path_identity
         _identity_within_sealed_parent CANONICAL_TEMP_KEYS DECLARED_TEMP_REFUSAL_REASONS
@@ -228,21 +253,28 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.sandbox_argv": tuple("""
         _LAUNCHER_MAX_AGE_SECONDS _SANDBOX_ARTIFACT_PREFIX _LAUNCHER_SCRIPT_SUFFIX
         _SEATBELT_PROFILE_SUFFIX _PI_GATE_ARTIFACT_PREFIX _PI_GATE_ARTIFACT_SUFFIXES
+        _WINDOWS_MASK_PLAN_SUFFIX
         _RUN_DIR_ARTIFACTS _DSH_GATE_ARTIFACT_PREFIX _DSH_PATCH_ARTIFACT_PREFIX
         _DSH_GATE_ARTIFACT_SUFFIXES _PI_GATE_DIR_ARTIFACTS _LEGACY_LAUNCHER_DIR
-        _resolve_agent_executable _ssh_supports_accept_new namespace_launcher_script_dir
+        _resolve_agent_executable _ssh_supports_accept_new _runtime_dir_is_durable
+        _SESSION_SERVICE_DIR_LEAVES _BUS_ADDRESS_ENV_KEYS _session_service_endpoints
+        _precreate_service_dir _SESSION_SERVICES_KEPT session_services_kept
+        namespace_launcher_script_dir
         _ensure_run_dir _LAUNCHER_INTERPRETER_FLAGS _launcher_script_of _log_refusals
         _carveout_probes _plan_cwd _live_plan_host _spawn_plan _build_launcher_script
         _build_seatbelt_profile namespace_argv _pinned_env_bin sandbox_exec_argv
         _sandbox_env_scrub_keys _sandbox_env_unset_args cleanup_stale_sandbox_profiles
-        _ENV_BINARY_CANDIDATES _unset_env_argv
+        _ENV_BINARY_CANDIDATES _unset_env_argv _operator_layer_probes
         """.split()),
     "kiro_crew.sandbox_delegation": tuple("""
         _KIRO_INTERNAL_SETTINGS_PATH _KIRO_INTERNAL_SANDBOX_KEY _kiro_delegation_warned
         kiro_internal_sandbox_enabled kiro_internal_sandbox_switch SANDBOX_LAYER_CREW
         SANDBOX_LAYER_HARNESS wrapped_by_crew_sandbox sandbox_init_remediation
         delegated_workspace_exposes_sealed_target _spawns_kiro_cli
-        _delegate_to_kiro_internal_sandbox _command_log_label
+        _delegate_to_kiro_internal_sandbox _command_log_label _first_json_value
+        _kiro_settings_concat_warned _CONNECT_HELPER_WORKSPACE connect_helper_spawn
+        _sandbox_value_is_on _unique_keys_object _LAUNCHER_BLANKS
+        _PROC_SELF_STATUS _SANDBOX_OFF_REMEDY _inherited_seccomp_mode
         """.split()),
     "kiro_crew.sandbox_probe": tuple("""
         _CLONE_NEWUSER _CLONE_NEWNS _PROBE_MS_REC _PROBE_MS_PRIVATE _TRANSIENT_PROBE_ERRNOS
@@ -260,54 +292,84 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _probe_parent_sequence _probe_unshare_once _PROBE_SHIM_CODE
         _PROBE_SPAWN_TIMEOUT_SECONDS _probe_spawn_unavailable_logged _probe_spawned_death
         _probe_unshare_via_spawn _probe_unshare_via_fork is_wsl is_docker_container
-        _probe_sandbox_exec _inside_kirocrew_sandbox _macos_sandbox_state
-        _inside_macos_sandbox
+        _probe_sandbox_exec _inside_kirocrew_sandbox _macos_sandbox_state enclosing_sandbox_tier
+        _inside_macos_sandbox _MAX_USER_NAMESPACES_PATH _read_max_user_namespaces
+        REMEDY_USERNS_CAP_ZERO _last_sandbox_exec_failure _sandbox_exec_failed
+        sandbox_exec_failure_reason
         """.split()),
     "kiro_crew.sandbox_unavailable": tuple("""
         _allow_no_isolation UNSANDBOXED_BY_OPERATOR UNSANDBOXED_BY_PLATFORM
         _allow_unsandboxed_exec _unsandboxed_grant_source _unsandboxed_exec_key_declared
         _SSH_VISIBLE_TIERS _ssh_dir_masked _tier_lists_ssh _forward_ssh_auth_sock
-        _forward_for_effective_tier unsandboxed_exec_permitted_by _bundled_cli_invocation
-        _apparmor_userns_restricted _no_backend_guidance _classify_unavailable
-        agent_confinement_evidence _warn_mode_off_unconfined
+        _forward_for_effective_tier _forwards_without_consent ssh_auth_sock_consent_notice
+        unsandboxed_exec_permitted_by _bundled_cli_invocation
+        _apparmor_userns_restricted _no_backend_guidance _classify_unavailable _config_not_read _platform_allows_unsandboxed
+        CONFIG_MISSING CONFIG_UNREADABLE
+        agent_confinement_evidence agent_confinement_is_kirocrew_own _warn_mode_off_unconfined
         _warn_first_party_unconfined_once _first_party_no_backend_passthrough
         CRON_SCRIPT_CHILD_ENV UnauditedSpawnRefused refuse_unaudited_on_dead_fs
         SandboxUnavailableError LAUNCHER_EXIT_PREFIXES _LAUNCHER_REFUSAL_RE launcher_refusal
-        _TRUSTED_LAUNCHER_TIMEOUT_SECS
+        _TRUSTED_LAUNCHER_TIMEOUT_SECS LAUNCHER_EXEC_FAILURE_RE launcher_exit_line
+        _CHANGED_OCCUPANT_HEAD _CHANGED_OCCUPANT_TAIL published_config_files refused_by_config_save
+        launch_refused_pipe
         """.split()),
     "kiro_crew.sandbox_wrap": tuple("""
+        _INHERITED_USERNS_FAILURE_ENV _read_inherited_userns_failure
+        _set_inherited_userns_failure _inherited_unshare_failure
         _last_unshare_failure unavailable_remedy unavailable_reason remedy_guidance
-        _warm_thread _record_probe_failure _background_warm _kick_background_warm
+        _warm_thread _record_probe_failure _holds_inherited_unshare_failure
+        _background_warm _kick_background_warm
         prewarm_backend warm_backend _probe_unshare userns_available _backend
         unavailable_kind _warn_no_isolation detect_backend reset_backend wrap_argv
+        remedy_recovery
         """.split()),
     "kiro_crew.sandbox_cgroup": tuple("""
         _CGROUP_DEFAULT_MAX_PROCESSES _CGROUP_DEFAULT_CPU_WEIGHT _CGROUP_MEMORY_FRACTION
-        _CGROUP_FALLBACK_MAX_MEMORY_MB _CGROUP_AGENTS_SLICE _instance_slice_token
+        _CGROUP_FALLBACK_MAX_MEMORY_MB _instance_slice_token
         _agents_slice_name _default_max_memory_mb _CGROUP_SCOPE_PROBE
         _CGROUP_SCOPE_PROBE_SESSION _CGROUP_SCOPE_PROBE_AT _CGROUP_SCOPE_PROBE_TTL_SECONDS
         _CGROUP_SCOPE_PROBE_LOCK _CGROUP_WARNED _CGROUP_LINGER_REMEDY
-        _warn_cgroup_unavailable _user_slice_controllers_path _user_bus_socket_paths
+        _warn_cgroup_unavailable _cgroup_unavailable_effect _user_slice_controllers_path
+        _user_bus_socket_paths
         _stat_identity _cgroup_scope_session_fingerprint _user_bus_reachable
         _probe_cgroup_scope _log_cgroup_scope_transition _compute_cgroup_scope_probe
         _CPU_DELEGATED _cpu_controller_delegated _cgroup_limits_from_config
+        _CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT _scope_memory_high_mb _read_resource_limits
+        _CGROUP_SCOPE_EPOCH _cgroup_scope_epoch
         """.split()),
     "kiro_crew.sandbox_slice": tuple("""
         _SLICE_MEMORY_HIGH_FRACTION _SLICE_FALLBACK_MEMORY_HIGH_MB _SLICE_MEMHIGH_APPLIED
         _SLICE_MEMHIGH_DISABLED _default_slice_memory_high_mb
         _ensure_agent_slice_memory_high _SLICE_MEMHIGH_EVENTS_SEEN
         _SLICE_MEMHIGH_CLIMB_WARNED _slice_memory_events_high _check_slice_memory_pressure
+        _slice_own_high_events
         _SLICE_MEMHIGH_MUTEX _reconcile_slice_memory_high_off_thread
         _WINDOWS_INERT_RESOURCE_LIMIT_KEYS _WINDOWS_INERT_LIMITS_WARNED
         _warn_windows_inert_resource_limits_once apply_windows_resource_ceiling
-        _SCOPE_UNIT_PREFIX _SCOPE_UNIT_TOKEN_SAFE scope_unit_name cgroup_scope_argv
+        _SCOPE_UNIT_PREFIX _CLIENT_SCOPE_UNIT_PREFIX _SCOPE_UNIT_TOKEN_SAFE scope_unit_name
+        _SCOPE_OOM_POLICY_OK _SCOPE_OOM_POLICY_PROBED_AT _SCOPE_OOM_POLICY_RETRY_SECS
+        _SCOPE_OOM_POLICY_LOCK probe_scope_oom_policy _scope_oom_policy_props
+        cgroup_scope_argv
         name_scope_unit _CGROUP_TOTAL_MEMORY_FRACTION _CGROUP_FALLBACK_MAX_TOTAL_MEMORY_MB
-        _CGROUP_DEFAULT_MAX_TOTAL_TASKS _default_max_total_memory_mb
+        _CGROUP_DEFAULT_MAX_TOTAL_TASKS _default_max_total_tasks _default_max_total_memory_mb
         _slice_limits_from_config _SLICE_LIMITS_APPLIED ensure_agents_slice_limits
+        _slice_limits_unit _slice_limits_dir _fill_unset_parent_limits
         _USER_MANAGER_CGROUP_BASE _agents_slice_cgroup_dir _read_cgroup_counters
         read_cgroup_int _SLICE_THROTTLE_PROBE_SEEN _SLICE_THROTTLE_EDGE_AT
         _SLICE_THROTTLE_EDGE_HOLD_SECS agents_slice_throttling _SLICE_OOM_SEEN
-        check_agents_slice_pressure
+        check_agents_slice_pressure _SLICE_RECLAIM_DEFAULT_TRIGGER_PCT
+        _SLICE_RECLAIM_MIN_TRIGGER_PCT _SLICE_RECLAIM_MAX_TRIGGER_PCT
+        _SLICE_RECLAIM_TARGET_FRACTION _SLICE_RECLAIM_TARGET_GAP_PCT
+        _SLICE_RECLAIM_FILE_SHARE_MIN _SLICE_RECLAIM_CHUNK_BYTES
+        _SLICE_RECLAIM_EPISODE_BUDGET_SECS _SLICE_RECLAIM_MIN_INTERVAL_SECS
+        _SLICE_RECLAIM_MIN_BYTES _PROC_MEMINFO _SLICE_RECLAIM_DISARMED
+        _SLICE_RECLAIM_LAST_AT _SLICE_RECLAIM_LOCK _SLICE_RECLAIM_SKIP_LOGGED
+        _slice_reclaim_trigger_pct _slice_reclaimable_file _plan_slice_reclaim
+        _host_swap_total_kb _slice_reclaim_cannot_swap _write_memory_reclaim
+        _disarm_slice_reclaim _log_slice_reclaim_skip_once _run_slice_reclaim_episode
+        reclaim_agents_slice_page_cache
+        _SLICE_MEMHIGH_EPOCH _slice_memory_high_is_stale _forget_stale_slice_memory_high
+        _SLICE_LIMITS_EPOCH _reapply_slice_limits_for_new_session
         """.split()),
     "kiro_crew.sandbox_rlimit": tuple("""
         _UNSET _RESOURCE_PREEXEC resource_limit_preexec _EXTRACTOR_PREEXEC
@@ -315,14 +377,18 @@ _MOVED: dict[str, tuple[str, ...]] = {
         resource_limit_supervisor_argv _SESSION_HOST_PREEXEC session_host_preexec
         _BUILD_NOFILE_CEILING _BUILD_RESOURCE_PREEXEC build_resource_limit_preexec
         _SPAWN_SHIM_SOURCE _SPAWN_SHIM_CODE RLIMIT_PROFILE_TOOL RLIMIT_PROFILE_BUILD
-        RLIMIT_PROFILE_SESSION_HOST RLIMIT_PROFILE_EXTRACTOR _EXTRACTOR_MAX_AS_BYTES
+        RLIMIT_PROFILE_SESSION_HOST RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST RLIMIT_PROFILE_EXTRACTOR _EXTRACTOR_MAX_AS_BYTES
         _EXTRACTOR_MAX_CPU_SECS _EXTRACTOR_MAX_NOFILE RLIMIT_PROFILE_NONE _PROFILE_OOM_BIAS
         _SHIM_ARGV_SEPARATOR _SHIM_CHDIR_FD_FLAG _SHIM_CTTY_FD_FLAG _SHIM_ARGV_CACHE
         _SHIM_UNAVAILABLE_LOGGED _rlimit_spec spawn_shim_argv _shim_prefix_entering_fd
         _pass_fds_including _preexec_for_profile _resolve_spawn_target _pinned_spawn_path
         _needs_path_search create_subprocess_limited _prepare_limited_spawn run_limited
         _INTERPRETER_ENOENT_DELAYS _is_transient_interpreter_enoent
-        _retry_interpreter_enoent popen_limited
+        _fail_as_a_removed_interpreter _retry_interpreter_enoent popen_limited
+        _FORK_FREE_SPAWN _FORK_ONLY_SPAWN_KWARGS fork_free_spawns _fork_free_spawn_plan
+        _SHIM_SETSID_FLAG _SHIM_CHDIR_FLAG _SHIM_CLOSE_FDS_FLAG
+        _PROFILE_NICE _SHIM_NICE_FLAG _UNBOUNDED_SESSION_HOST_NICE
+        RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
         """.split()),
     "kiro_crew.sandbox_spawn": tuple("""
         corroborate_launcher_refusal credential_mask_applies spawn_delegates_masking
@@ -330,6 +396,10 @@ _MOVED: dict[str, tuple[str, ...]] = {
         agent_env_scrub_prefixes scrub_agent_denied_env scrub_agent_subprocess_env
         sandboxed_spawn_argv shielded_prepare_off_loop sandboxed_spawn_argv_async
         _CGROUP_SCOPE_BUS_ENV_KEYS cgroup_scope_bus_env without_python_env
+        _namespace_launcher_child_is_confined _NAMESPACE_LAUNCHERS
+        _NAMESPACE_LAUNCHERS_LOCK remember_namespace_launcher
+        _AWS_KEY_ENV_NAMES _aws_key_drop_logged _aws_key_drop_lock _log_dropped_aws_keys
+        applied_sandbox_state
         """.split()),
 }
 
@@ -344,10 +414,10 @@ _BOUND_HERE: frozenset[str] = frozenset()
 _CARVED_IMPORTS: dict[str, frozenset[str]] = {
     "kiro_crew.sandbox_tiers": frozenset({"kiro_crew.sandbox_leaves"}),
     "kiro_crew.sandbox_precreate": frozenset({"kiro_crew.sandbox_leaves"}),
-    "kiro_crew.sandbox_seals": frozenset({"kiro_crew.sandbox_precreate"}),
-    "kiro_crew.sandbox_aliases": frozenset(
-        {"kiro_crew.sandbox_leaves", "kiro_crew.sandbox_precreate", "kiro_crew.sandbox_seals"}
+    "kiro_crew.sandbox_seals": frozenset(
+        {"kiro_crew.sandbox_precreate", "kiro_crew.sandbox_tiers"}
     ),
+    "kiro_crew.sandbox_aliases": frozenset({"kiro_crew.sandbox_leaves", "kiro_crew.sandbox_seals"}),
     "kiro_crew.sandbox_staging": frozenset(
         {
             "kiro_crew.sandbox_aliases",
@@ -398,6 +468,7 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
         }
     ),
     "kiro_crew.sandbox_slice": frozenset({"kiro_crew.sandbox_cgroup"}),
+    "kiro_crew.sandbox_cgroup": frozenset({"kiro_crew.sandbox_tiers"}),
     "kiro_crew.sandbox_rlimit": frozenset({"kiro_crew.sandbox_workspace"}),
     "kiro_crew.sandbox_spawn": frozenset(
         {
@@ -1036,6 +1107,7 @@ CENSUS_PARTS = 4
 
 
 @functools.lru_cache(maxsize=1)
+@source_corpus.untraced()
 def census_parts() -> tuple[tuple[Path, ...], ...]:
     """The files the census parses, dealt into ``CENSUS_PARTS`` parts of about equal
     source size: each file, largest first, joins the lightest part so far. Only the
@@ -1058,6 +1130,7 @@ def census_parts() -> tuple[tuple[Path, ...], ...]:
 
 
 @functools.lru_cache(maxsize=CENSUS_PARTS)
+@source_corpus.untraced()
 def census_part(index: int) -> tuple[_Patch, ...]:
     """``(file, line, enclosing function, facade, name)`` for every facade patch in the
     files of census part *index*, read once for both facades."""
@@ -1220,6 +1293,7 @@ def test_the_star_import_binds_the_public_names(tmp_path: Path) -> None:
                 "sandbox_mount_sweep",
                 "sandbox_plan",
                 "sandbox_seatbelt",
+                "supervised_tree",
             }
         ),
     )
@@ -1375,13 +1449,33 @@ def _imported_modules(module: ModuleType) -> set[str]:
     return found
 
 
-#: The layers under the facade: the plan and the launcher program import the standard
-#: library and nothing else, and the two renderers import the plan and nothing else of
-#: the package. So the plan stays pure, the program stays runnable as a stdlib script,
-#: and neither renderer can reach back into ``kiro_crew.sandbox`` for a rule.
+#: The layers under the facade: the plan imports the standard library and nothing else,
+#: the launcher program's module imports only its parts and the compose helper below the
+#: program text it renders, each part imports at most that module (for the type checker),
+#: and the two renderers import the plan and nothing else of the package. So the plan
+#: stays pure, the program stays runnable as a stdlib script, and neither renderer can
+#: reach back into ``kiro_crew.sandbox`` for a rule.
 _LAYERED: dict[str, frozenset[str]] = {
     "kiro_crew.sandbox_plan": frozenset(),
-    "kiro_crew.sandbox_launcher_program": frozenset(),
+    "kiro_crew.sandbox_launcher_program": frozenset(
+        {
+            "kiro_crew._facade_compose",
+            "kiro_crew.sandbox_launcher_parts.exec_lockdown",
+            "kiro_crew.sandbox_launcher_parts.mask_stages",
+            "kiro_crew.sandbox_launcher_parts.pinned_mounts",
+            "kiro_crew.sandbox_launcher_parts.sealed_roots",
+        }
+    ),
+    "kiro_crew.sandbox_launcher_parts.pinned_mounts": frozenset(
+        {"kiro_crew.sandbox_launcher_program"}
+    ),
+    "kiro_crew.sandbox_launcher_parts.mask_stages": frozenset(
+        {"kiro_crew.sandbox_launcher_program"}
+    ),
+    "kiro_crew.sandbox_launcher_parts.sealed_roots": frozenset(
+        {"kiro_crew.sandbox_launcher_program"}
+    ),
+    "kiro_crew.sandbox_launcher_parts.exec_lockdown": frozenset(),
     "kiro_crew.sandbox_launcher": frozenset({"kiro_crew.sandbox_plan"}),
     "kiro_crew.sandbox_seatbelt": frozenset({"kiro_crew.sandbox_plan"}),
 }

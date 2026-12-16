@@ -1,5 +1,7 @@
-import { safeSetItem } from './safeStorage'
+import { safeGetItem, safeSetItem } from './safeStorage'
 import { mergeRecoveredDraft } from './chatDrafts'
+import { knowledgeEnvelopeEndInRow } from './knowledgeEnvelope'
+import { fenceCodePaste, onOwnLines, startsWithFence } from '../components/composerCodePaste'
 /**
  * Paste-token utilities.
  *
@@ -214,6 +216,20 @@ export function carryPastes(text: string, carried: PasteBlock[], kept: PasteBloc
   return { text: remapped, full, pastes: [...kept, ...blocks] }
 }
 
+/** The blocks the draft's tokens point at that `kept` lost, taken from `sent` by id, or by seq for a legacy token. Each keeps the
+ *  seq its token shows now, since applying the payload earlier may have renumbered it. */
+export function restoreMissingBlocks(text: string, kept: PasteBlock[], sent: PasteBlock[]): PasteBlock[] {
+  if (!text || !sent.length) return kept
+  const have = new Set(kept.map(b => b.id))
+  const out = kept.slice()
+  for (const { start, end, block } of findTokenRanges(text, sent)) {
+    if (have.has(block.id)) continue
+    have.add(block.id)
+    out.push({ ...block, seq: Number(new RegExp(PASTE_TOKEN_REGEX.source).exec(text.slice(start, end))![1]) })
+  }
+  return out.length === kept.length ? kept : out
+}
+
 /**
  * Put a carried payload back into a composer's text under the shared recovery
  * rule. The exact-duplicate test runs against the payload WITH its tokens
@@ -297,6 +313,13 @@ export function pruneBlocks(text: string, blocks: PasteBlock[]): PasteBlock[] {
   return next.length === blocks.length ? blocks : next
 }
 
+/** The text a token at [start, end) of `text` expands to: the block's
+ *  content, with a fenced block moved onto lines of its own. */
+export function blockExpansion(text: string, start: number, end: number, block: PasteBlock): string {
+  if (!startsWithFence(block.content)) return block.content
+  return onOwnLines(block.content, text.slice(Math.max(0, start - 1), start), text.slice(end, end + 1))
+}
+
 export function expandAll(text: string, blocks: PasteBlock[]): string {
   if (!text || !blocks.length) return text
   const ranges = findTokenRanges(text, blocks)
@@ -304,9 +327,24 @@ export function expandAll(text: string, blocks: PasteBlock[]): string {
   let out = text
   for (let i = ranges.length - 1; i >= 0; i--) {
     const r = ranges[i]
-    out = out.slice(0, r.start) + r.block.content + out.slice(r.end)
+    out = out.slice(0, r.start) + blockExpansion(out, r.start, r.end, r.block) + out.slice(r.end)
   }
   return out
+}
+
+/** The fenced form of `text` pasted after `before`, or null to paste it as it is.
+ *  The decision reads `before` with its chips expanded, as the draft is sent.
+ *  Returns null while `fencePastedCode` (Settings > Chat > Paste Code as a
+ *  Code Block) is off. */
+export function fenceCodePasteInDraft(
+  text: string,
+  before: string,
+  blocks: PasteBlock[],
+  editorData: string,
+  fencePastedCode: boolean,
+): string | null {
+  if (!fencePastedCode) return null
+  return fenceCodePaste(text, { editorData, draftBeforeCaret: expandAll(before, blocks) })
 }
 
 /**
@@ -328,9 +366,10 @@ export function expandAll(text: string, blocks: PasteBlock[]): string {
  * Replaces the FIRST non-overlapping occurrence of each block in document
  * order, so repeated sends of the same paste each collapse to their own token.
  * A block whose content is not found verbatim is skipped (that region renders
- * as-is). Returns `content` unchanged when nothing matched.
+ * as-is). Text before `from` is kept verbatim (e.g. a recorded knowledge head).
+ * Returns `content` unchanged when nothing matched.
  */
-export function recollapsePastes(content: string, blocks: PasteBlock[]): string {
+export function recollapsePastes(content: string, blocks: PasteBlock[], from = 0): string {
   if (!content || !blocks.length) return content
   interface Hit { start: number; end: number; block: PasteBlock }
   const hits: Hit[] = []
@@ -340,12 +379,12 @@ export function recollapsePastes(content: string, blocks: PasteBlock[]): string 
   // another's). Returns -1 when every occurrence overlaps a claim or none exist.
   const firstUnclaimed = (needle: string): number => {
     if (!needle) return -1
-    let from = 0
-    while (from <= content.length) {
-      const idx = content.indexOf(needle, from)
+    let searchFrom = from
+    while (searchFrom <= content.length) {
+      const idx = content.indexOf(needle, searchFrom)
       if (idx < 0) return -1
       if (!claimed.some(([s, e]) => idx < e && idx + needle.length > s)) return idx
-      from = idx + 1
+      searchFrom = idx + 1
     }
     return -1
   }
@@ -394,9 +433,9 @@ export function recollapsePastes(content: string, blocks: PasteBlock[]): string 
  * repeated paste sent with different files cannot have its FIFO entry consumed
  * by the wrong send.
  *
- * Falls back to `readStoredPaste(incoming.content)` for messages that have no
- * in-memory counterpart (e.g. after page reload or chat switch) — this reads
- * from the localStorage side table populated by `saveStoredPaste` — and
+ * Falls back to the localStorage side table populated by `saveStoredPaste`
+ * (read once per merge) for messages that have no in-memory counterpart (e.g.
+ * after page reload or chat switch), for a row whose `sendId` saved it, and
  * finally to self-contained re-collapse from the row's own `meta.pastes`.
  *
  * Why: the backend only sees/stores the LLM-facing expanded text. Without
@@ -404,7 +443,7 @@ export function recollapsePastes(content: string, blocks: PasteBlock[]): string 
  * refreshSlot after chat_done replaces the optimistic message.
  */
 export function mergePreservedPastes<M extends { role: string; content: string; meta?: Record<string, unknown> }>(
-  existing: M[],
+  existing: readonly M[],
   incoming: M[],
 ): M[] {
   type PreservedEntry = { content: string; pastes: PasteBlock[]; expanded: string; files: string[] | null; mid: string }
@@ -424,6 +463,8 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
   // stays FIFO-matchable and a later id-less row with identical expanded
   // content would inherit this send's pastes/files (a cross-row leak).
   const byId = new Map<string, PreservedEntry>()
+  // One read of the side table for the whole merge, not one per user row.
+  const storedForSend = storedPasteForSendLookup()
   for (const m of existing) {
     const pastes = (m.meta?.pastes as PasteBlock[] | undefined) || []
     if (m.role === 'user' && pastes.length) {
@@ -468,7 +509,7 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
   if (
     !queue.length &&
     !byId.size &&
-    !incoming.some(m => m.role === 'user' && readStoredPaste(m.content.trimEnd())) &&
+    !incoming.some(m => m.role === 'user' && storedForSend(m.content.trimEnd(), m.meta?.sendId)) &&
     !incoming.some(needsSelfCollapse)
   ) {
     return incoming
@@ -559,7 +600,7 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
           consumeHeld()
           return { ...m, content: held.content, meta: newMeta }
         }
-        const storedForWire = readStoredPaste(m.content.trimEnd())
+        const storedForWire = storedForSend(m.content.trimEnd(), sid)
         if (storedForWire) {
           consumeHeld()
           const sideMeta: Record<string, unknown> = { ...m.meta, pastes: storedForWire.pastes }
@@ -577,7 +618,8 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
         // them from the transcript permanently. Fall through to a generic
         // re-collapse that folds only the paste tokens and preserves all other
         // merged content.
-        const recollapsed = recollapsePastes(m.content, held.pastes)
+        const recollapsed = recollapsePastes(m.content, held.pastes,
+          knowledgeEnvelopeEndInRow(m.content, m.meta))
         if (recollapsed !== m.content) {
           consumeHeld()
           return { ...m, content: recollapsed, meta: newMeta }
@@ -601,8 +643,8 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
         return { ...m, content: match.content, meta: newMeta }
       }
     }
-    // 3) localStorage side table (survives refresh/chat-switch)
-    const stored = readStoredPaste(m.content.trimEnd())
+    // 3) localStorage side table, for a row whose sendId saved the entry
+    const stored = storedForSend(m.content.trimEnd(), m.meta?.sendId)
     if (stored) {
       const newMeta: Record<string, unknown> = { ...m.meta, pastes: stored.pastes }
       if (stored.files && stored.files.length) newMeta.files = stored.files
@@ -621,11 +663,149 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
     // (sendId) above.
     const ownPastes = (m.meta?.pastes as PasteBlock[] | undefined) || []
     if (ownPastes.length && !findTokenRanges(m.content, ownPastes).length) {
-      const collapsed = recollapsePastes(m.content, ownPastes)
+      const collapsed = recollapsePastes(m.content, ownPastes,
+        knowledgeEnvelopeEndInRow(m.content, m.meta))
       if (collapsed !== m.content) return { ...m, content: collapsed }
     }
     return m
   })
+}
+
+/**
+ * Fold expanded content back to its tokens when the blocks' ORDER in the text
+ * is known, or refuse. `blocks` is the blocks in token order (the order the
+ * composer's display text had them); each body is looked for at or after the
+ * end of the one before it, so a body that is a prefix of a later sibling's
+ * cannot claim that sibling's start, and the later one cannot claim an earlier
+ * body plus the text after it. {@link recollapsePastes} cannot tell those
+ * apart from the text alone, which is fine for a bubble that only draws the
+ * chip; a surface that EDITS the folded text and expands the tokens again
+ * (the queue card) needs the attribution right, or a deleted token takes a
+ * sibling's text with it.
+ *
+ * The order alone does not settle a body that also stands in the text as
+ * plain words (a paste expanded in place, then pasted again collapsed): the
+ * token could sit on either copy, and an edit that deletes it would remove
+ * the wrong one. So the fold is accepted only when exactly ONE placement of
+ * all the blocks, in order, exists; a second complete placement refuses it.
+ * An occurrence inside a later sibling's body is not a second placement,
+ * because that sibling then finds no body after it.
+ *
+ * Verbatim first, then the body with trailing whitespace off (the gateway
+ * strips it from a stored message). Returns null when a body is not found in
+ * order, when the placement is ambiguous, or when the fold does not expand
+ * back to `content` (trailing whitespace aside), so the caller shows the
+ * text as sent instead.
+ */
+/** Every start of `needle` in `text`, overlapping ones included, in one pass
+ *  over each (Knuth-Morris-Pratt). A repeated `indexOf` from each hit
+ *  re-compares the whole needle at every position, which for a body of
+ *  thousands of identical lines standing at thousands of positions is the
+ *  product of the two; this stays at their sum. */
+export function allOccurrences(text: string, needle: string): number[] {
+  const out: number[] = []
+  const m = needle.length
+  if (!m || m > text.length) return out
+  // fail[i]: length of the longest proper prefix of needle[0..i] that is also its suffix.
+  const fail = new Int32Array(m)
+  for (let i = 1, k = 0; i < m; i++) {
+    while (k > 0 && needle.charCodeAt(i) !== needle.charCodeAt(k)) k = fail[k - 1]
+    if (needle.charCodeAt(i) === needle.charCodeAt(k)) k++
+    fail[i] = k
+  }
+  for (let i = 0, k = 0; i < text.length; i++) {
+    while (k > 0 && text.charCodeAt(i) !== needle.charCodeAt(k)) k = fail[k - 1]
+    if (text.charCodeAt(i) === needle.charCodeAt(k)) k++
+    if (k === m) { out.push(i - m + 1); k = fail[k - 1] }
+  }
+  return out
+}
+
+export function foldPastesInOrder(content: string, blocks: PasteBlock[]): string | null {
+  if (!content || !blocks.length || blocks.some(b => !b.content)) return null
+  const end = content.trimEnd().length
+  // Every place a body stands in the text, scanned ONCE per distinct body:
+  // verbatim anywhere, and with its trailing whitespace off only where the
+  // text ENDS (the gateway strips trailing whitespace from the stored text,
+  // never from the middle). Both forms count toward uniqueness: a verbatim
+  // copy earlier in the text must not hide the stripped tail as the other
+  // possible placement. A body of repeated lines stands at hundreds of
+  // overlapping positions, so the list is built once and sliced by position,
+  // never rescanned.
+  type Candidate = { at: number; len: number }
+  const occurrences = new Map<string, Candidate[]>()
+  const allCandidates = (body: string): Candidate[] => {
+    const known = occurrences.get(body)
+    if (known) return known
+    const out: Candidate[] = allOccurrences(content, body).map(at => ({ at, len: body.length }))
+    const trimmed = body.trimEnd()
+    if (trimmed && trimmed !== body) {
+      const at = end - trimmed.length
+      if (at >= 0 && content.startsWith(trimmed, at) && !out.some(c => c.at === at)) out.push({ at, len: trimmed.length })
+    }
+    out.sort((a, b) => a.at - b.at)
+    occurrences.set(body, out)
+    return out
+  }
+  // Index of the first candidate at or after `from` (the list is sorted).
+  const firstAtOrAfter = (list: Candidate[], from: number): number => {
+    let lo = 0
+    let hi = list.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (list[mid].at < from) lo = mid + 1; else hi = mid
+    }
+    return lo
+  }
+  // The least room the blocks after `i` need, so a placement that leaves
+  // less is refused before its tail is searched.
+  const roomAfter: number[] = new Array(blocks.length + 1).fill(0)
+  for (let i = blocks.length - 1; i >= 0; i--) roomAfter[i] = roomAfter[i + 1] + blocks[i].content.trimEnd().length
+  // Complete placements of blocks[i..] from `pos`, counted up to 2, with the
+  // first one found (leftmost first, in order). Memoized on (i, pos): many
+  // blocks with one body would otherwise re-walk the same failed tails.
+  type Placement = { count: number; first: Candidate[] | null }
+  const memo = new Map<string, Placement>()
+  const place = (i: number, pos: number): Placement => {
+    if (i === blocks.length) return { count: 1, first: [] }
+    const key = `${i}:${pos}`
+    const hit = memo.get(key)
+    if (hit) return hit
+    let count = 0
+    let first: Candidate[] | null = null
+    const list = allCandidates(blocks[i].content)
+    for (let k = firstAtOrAfter(list, pos); k < list.length; k++) {
+      const c = list[k]
+      if (c.at + c.len + roomAfter[i + 1] > content.length) break
+      const rest = place(i + 1, c.at + c.len)
+      if (rest.count && !first && rest.first) first = [c, ...rest.first]
+      count += rest.count
+      if (count >= 2) break
+    }
+    const result = { count, first }
+    memo.set(key, result)
+    return result
+  }
+  // No placement at all when the bodies cannot even be met left to right
+  // (one missing, or standing before the one that precedes it): refused here
+  // in one greedy pass, because the search below ends early only on a SECOND
+  // complete placement, and with none it would walk every failed pair.
+  for (let i = 0, pos = 0; i < blocks.length; i++) {
+    const list = allCandidates(blocks[i].content)
+    const k = firstAtOrAfter(list, pos)
+    if (k === list.length) return null
+    pos = list[k].at + list[k].len
+  }
+  const { count, first } = place(0, 0)
+  if (count !== 1 || !first) return null
+  let out = ''
+  let pos = 0
+  first.forEach((c, i) => {
+    out += content.slice(pos, c.at) + formatToken(blocks[i])
+    pos = c.at + c.len
+  })
+  out += content.slice(pos)
+  return expandAll(out, blocks).trimEnd() === content.trimEnd() ? out : null
 }
 
 /* ---- localStorage side table: content-addressed paste preservation ---- */
@@ -651,7 +831,10 @@ export const STORE_MAX_BYTES = 2 * 1024 * 1024
 // a "newest-first" sort and evicting newer ones. `seq` is strictly increasing
 // per write (derived as max(existing)+1, so it survives reloads), giving an
 // unambiguous recency order under sub-millisecond writes.
-interface StoredPaste { displayTxt: string; pastes: PasteBlock[]; files?: string[]; savedAt: number; seq?: number }
+// `sendIds`: the sends that saved this entry. The text key alone is shared by
+// any row with the same text in any chat, e.g. an injected message.
+interface StoredPaste { displayTxt: string; pastes: PasteBlock[]; files?: string[]; savedAt: number; seq?: number; sendIds?: string[] }
+export const STORE_SEND_IDS_CAP = 20
 type Store = Record<string, StoredPaste>
 
 /** True if a stored entry is structurally valid and within the TTL window. */
@@ -671,9 +854,8 @@ function nextStoreSeq(store: Store): number {
 }
 
 function readStore(): Store {
-  if (typeof localStorage === 'undefined') return {}
   try {
-    const raw = localStorage.getItem(STORE_KEY)
+    const raw = safeGetItem(STORE_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw)
     if (typeof parsed !== 'object' || !parsed) return {}
@@ -691,7 +873,6 @@ function readStore(): Store {
 }
 
 function writeStore(store: Store): void {
-  if (typeof localStorage === 'undefined') return
   // Bound the store on three axes, newest-first so the most recent pastes
   // always survive: (1) drop TTL-expired entries, (2) cap entry count, and
   // (3) cap total serialized bytes via a byte-aware LRU. The newest entry is
@@ -728,6 +909,7 @@ export function saveStoredPaste(
   displayTxt: string,
   pastes: PasteBlock[],
   files?: string[],
+  sendId?: string,
 ): void {
   if (!pastes.length || !expandedContent) return
   const store = readStore()
@@ -736,12 +918,16 @@ export function saveStoredPaste(
   // Compute seq BEFORE inserting so a re-save of an existing key still advances
   // its recency. Delete-then-reinsert isn't needed — eviction sorts on seq.
   const seq = nextStoreSeq(store)
+  const old = store[key]
+  const prior = old && Array.isArray(old.sendIds) ? old.sendIds : []
+  const sendIds = sendId && !prior.includes(sendId) ? [...prior, sendId].slice(-STORE_SEND_IDS_CAP) : prior
   store[key] = {
     displayTxt,
     pastes,
     ...(files && files.length ? { files } : {}),
     savedAt: Date.now(),
     seq,
+    ...(sendIds.length ? { sendIds } : {}),
   }
   writeStore(store)
 }
@@ -751,4 +937,22 @@ export function readStoredPaste(expandedContent: string): StoredPaste | null {
   if (!expandedContent) return null
   const store = readStore()
   return store[expandedContent] ?? null
+}
+
+/** The stored paste for a row whose text matches AND whose `sendId` saved it. */
+export function readStoredPasteForSend(expandedContent: string, sendId: unknown): StoredPaste | null {
+  return storedPasteForSendLookup()(expandedContent, sendId)
+}
+
+/** `readStoredPasteForSend` over a single read of the side table, taken at the
+ *  first lookup that needs it. For a caller that looks up many rows in one go
+ *  and writes nothing between them: each read parses the whole stored blob. */
+function storedPasteForSendLookup(): (expandedContent: string, sendId: unknown) => StoredPaste | null {
+  let store: Store | undefined
+  return (expandedContent, sendId) => {
+    if (typeof sendId !== 'string' || !sendId || !expandedContent) return null
+    store ??= readStore()
+    const stored = store[expandedContent]
+    return stored && Array.isArray(stored.sendIds) && stored.sendIds.includes(sendId) ? stored : null
+  }
 }

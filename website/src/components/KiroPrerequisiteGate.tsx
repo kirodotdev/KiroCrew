@@ -4,10 +4,10 @@ import {
   AlertTriangle,
   ArrowRight,
   Boxes,
-  CheckCircle2,
   ChevronDown,
   Download,
   ExternalLink,
+  Loader2,
   Package,
   RefreshCw,
   ShieldCheck,
@@ -19,59 +19,41 @@ import {
   type AcpBackendProbe,
   type KiroPrerequisiteStatus,
 } from '../api/client'
-import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, acpBackendName, acpProbeConfirmsUse, agentChoiceSaved, configuredAcpBackend, setupMarkerErrorBody, setupMarkerErrorMessage } from '../api/acpBackend'
+import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, KIRO_HARNESS_BACKENDS, acpBackendName, acpProbeConfirmsUse, agentChoiceSaved, configuredAcpBackend, setupMarkerErrorBody, setupMarkerErrorMessage } from '../api/acpBackend'
 import { clearCachedModels } from '../providers/adapters/acp'
-import {
-  PANEL_CLASS,
-  PINNED_FOOTER_CLASS,
-  SCRIM_CLASS,
-  SECTION_CLASS,
-  ShellAside,
-} from './OnboardingChapterShell'
-import { safeGetItem, safeSetItem } from '../utils/safeStorage'
-import { useScrollEdgesY } from '../hooks/useScrollEdges'
-import { Badge, Btn, Card, SendBtn } from './ui'
+import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import { LINUX_SANDBOX_GUIDE_URL } from '../utils/docsLink'
+import { Btn, Card, SendBtn } from './ui'
 import ErrorNotice from './ErrorNotice'
+import { outsideAppSaveFailureText } from '../api/apiError'
+import RevealOnShow from './RevealOnShow'
+import KasLoginGate from './KasLoginGate'
+import { KiroInstallCommands, knownPlatform } from './agentHarness/KiroInstallCommands'
+import FirstRunSignInHold, { useFirstRunSignInHold } from './FirstRunSignInHold'
+import RelockNotice, { BARE_LOGIN_COMMAND } from './KiroPrerequisiteRelockNotice'
+import RemoteCrewSetupSkip from './RemoteCrewSetupSkip'
+import { AgentSpecsMissing, AgentSpecsRejected } from './KiroPrerequisiteAgentSpecs'
+import { LtsSignInRequired, SessionSignInRequired, SetupShell } from './KiroPrerequisiteSetupShell'
+import SignInCommands, { KiroCliCheckAgain } from './KiroCliSignInCommands'
+import { KIRO_PREREQUISITE_KEY, kiroPrerequisiteIsBlocking, useKiroPrerequisite } from '../hooks/useKiroPrerequisite'
 import {
   AgentDetailActions,
-  AgentInstallDetail,
+  AgentNotReadyDetail,
   AgentPickerRow,
   AgentStatusBadge,
   CopyCommand,
+  WorkloadPodSandboxHint,
+  type AgentNotReadyReason,
 } from './agentHarness'
 
 import { Trans } from 'react-i18next'
 import { i18nT } from '../i18n/t'
-const QUERY_KEY = ['kiro-prerequisite'] as const
-
-export function kiroPrerequisiteRefetchInterval(
-  status: KiroPrerequisiteStatus | undefined,
-): number | false {
-  if (status?.ready) return 30_000
-  if (status && status.setup_allowed === false) return 3_000
-  if (kiroPrerequisiteIsBlocking(status)) return 5_000
-  return 30_000
-}
-
-// True while the full-screen first-run gate is the only thing the user can see.
-// Two behaviors key off it: the faster poll above, and forcing that poll to probe
-// the HOST rather than read the boot-time latch.
-//
-// Forcing matters because Kiro Crew no longer performs setup — the user installs
-// Kiro CLI from kiro.dev and may sign in from a terminal. Neither of those
-// touches the gateway, and the latched status is refreshed only at boot or on an
-// explicit request, so a latch-reading poll can never observe them and the gate
-// would hold forever behind a Check again button. Bounded deliberately: it costs
-// two short `kiro-cli` spawns per interval, runs ONLY on this blocking screen,
-// and stops the moment `ready` flips. A returning user never reaches it.
-export function kiroPrerequisiteIsBlocking(
-  status: KiroPrerequisiteStatus | undefined,
-): boolean {
-  if (!status || status.ready) return false
-  // A non-owner cannot probe and is shown the "owner must finish setup" screen.
-  if (status.setup_allowed === false) return false
-  return !status.initial_setup_complete
-}
+import { signInSentence } from '../api/signInCommand'
+// The shared status read: `hooks/useKiroPrerequisite` owns it, the chat's
+// kiro-cli sign-in row reads the same entry.
+const QUERY_KEY = KIRO_PREREQUISITE_KEY
+export { knownPlatform }
+export { kiroPrerequisiteIsBlocking, kiroPrerequisiteRefetchInterval } from '../hooks/useKiroPrerequisite'
 
 
 // renders them as the first sentence of a paragraph — terminate them so the
@@ -81,112 +63,6 @@ export function asSentence(message: string): string {
   if (!trimmed) return trimmed
   return /[.!?:;…]$/.test(trimmed) ? trimmed : `${trimmed}.`
 }
-
-// Shared full-screen chrome for every gate state. This is the SAME container the
-// first-run onboarding chapters use (Import setup / Customize): the identical
-// scrim, panel geometry, and accent aside with the identical mascot positions,
-// imported from OnboardingChapterShell rather than re-declared here. Only the
-// copy in the aside and the right-column content differ. `cardLabel` names the
-// region for assistive tech.
-function SetupShell({
-  children,
-  footer,
-  cardLabel,
-  asideHeadline,
-  asideBody,
-}: {
-  children: ReactNode
-  // Rendered OUTSIDE the scroll region, so a state whose content overflows the
-  // fixed panel height still shows its closure action whole. A half-clipped
-  // primary button reads as a rendering defect rather than a scroll affordance.
-  footer?: ReactNode
-  cardLabel?: string
-  // The default aside says "Install Kiro CLI, sign in once…", which contradicts
-  // a state whose headline is "already installed" and which deliberately offers
-  // no install action. States like that pass their own copy so the two columns
-  // of the same screen do not disagree.
-  asideHeadline?: string
-  asideBody?: string
-}) {
-  const label = cardLabel || i18nT('components.kiroPrerequisiteGate.your_crew_is_almost_ready')
-  // A scroll cue on the internally-scrolling column: the panel height is fixed,
-  // so the tallest states clip below the footer divider, and that divider then
-  // reads as the end of the content rather than a fold. `attachContent` follows
-  // the body because it swaps with the gate's state, changing the overflow.
-  const [attachScroll, edges, , attachScrollContent] = useScrollEdgesY<HTMLDivElement>()
-  return (
-    <main className={SCRIM_CLASS} aria-label={label}>
-      <div className={PANEL_CLASS}>
-        <ShellAside
-          copy={{
-            ariaLabel: label,
-            panelHeadline:
-              asideHeadline || i18nT('components.kiroPrerequisiteGate.your_crew_is_almost_ready'),
-            panelBody:
-              asideBody
-              || i18nT('components.kiroPrerequisiteGate.install_kiro_cli_sign_in_once_and_kiro_crew_will'),
-            panelFootnote: i18nT(
-              'components.kiroPrerequisiteGate.secure_setup_on_your_gateway_host',
-            ),
-          }}
-        />
-        {/* Same scroll structure as the chapters: the panel height is fixed and
-            the right column scrolls internally. `my-auto` keeps the short states
-            (status error / non-owner) optically centered without breaking the
-            scroll on the tall two-step setup. The edge cues exist because that
-            fixed height clips the tallest states, and the footer divider below
-            otherwise reads as the end of the content rather than a fold — the
-            overlay scrollbar fades when idle and leaves no standing sign. */}
-        <section className={SECTION_CLASS}>
-          <div className="relative flex min-h-0 flex-1 flex-col">
-            <div
-              ref={attachScroll}
-              data-testid="gate-scroll-region"
-              className="flex min-h-0 flex-1 flex-col overflow-y-auto"
-            >
-              <div ref={attachScrollContent} className="my-auto w-full px-6 py-8 sm:px-10 sm:py-10">{children}</div>
-            </div>
-            {/* `from-card` matches SECTION_CLASS's own `bg-card`, so the fade
-                dissolves into the column rather than onto a mismatched surface.
-                `bottom-0`/`top-0` of this relative wrapper are the footer divider
-                and the top edge of the scroll region. */}
-            {edges.top && (
-              <div
-                aria-hidden="true"
-                data-testid="gate-scroll-cue-top"
-                className="pointer-events-none absolute inset-x-0 top-0 z-10 h-8 bg-gradient-to-b from-card to-transparent"
-              />
-            )}
-            {edges.bottom && (
-              <div
-                aria-hidden="true"
-                data-testid="gate-scroll-cue-bottom"
-                className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-8 bg-gradient-to-t from-card to-transparent"
-              />
-            )}
-          </div>
-          {footer ? (
-            <div data-testid="gate-footer" className={`${PINNED_FOOTER_CLASS} shrink-0 border-t border-border px-6 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-10 sm:pb-4`}>{footer}</div>
-          ) : null}
-        </section>
-      </div>
-    </main>
-  )
-}
-
-function StepStatus({
-  complete,
-  current,
-}: {
-  complete: boolean
-  current: boolean
-}) {
-  if (complete) {
-    return <Badge variant="ok"><CheckCircle2 className="lucide-inline" /> {i18nT('components.kiroPrerequisiteGate.complete')}</Badge>
-  }
-  return <Badge variant={current ? 'aim' : 'muted'}>{current ? i18nT('components.kiroPrerequisiteGate.required') : i18nT('components.kiroPrerequisiteGate.waiting')}</Badge>
-}
-
 
 function OwnerSetupRequired({
   retrying,
@@ -232,11 +108,18 @@ function OwnerSetupRequired({
             ? i18nT('components.kiroPrerequisiteGate.sign_in_again_to_continue')
             : i18nT('components.kiroPrerequisiteGate.the_gateway_owner_needs_to_finish_setup')}
         </h1>
-        <p className="mt-3 max-w-lg text-sm leading-relaxed text-muted">
-          {authRequired
-            ? i18nT('api.client.stale_owner_session_sign_in_again')
-            : i18nT('components.kiroPrerequisiteGate.ask_the_kiro_crew_owner_to_install_kiro_cli_and')}
-        </p>
+        {authRequired ? (
+          <ErrorNotice
+            className="mt-3 max-w-lg text-left"
+            message={signInSentence(i18nT('api.client.stale_owner_session_sign_in_again'))}
+            testId="kiro-gate-stale-owner-sign-in"
+            noHandoffReason="this gate stands between the user and the chat the hand-off would open, and the dashboard sign-in that chat needs is the credential the gateway refused"
+          />
+        ) : (
+          <p className="mt-3 max-w-lg text-sm leading-relaxed text-muted">
+            {i18nT('components.kiroPrerequisiteGate.ask_the_kiro_crew_owner_to_install_kiro_cli_and')}
+          </p>
+        )}
         {/* "Check again" re-probes readiness, which cannot change for this
             viewer until they sign back in — a retry that cannot succeed is a
             false affordance, so the re-auth state carries no button and the
@@ -266,14 +149,22 @@ function rememberedSetupComplete(): boolean {
   return safeGetItem(SETUP_COMPLETE_KEY) === '1'
 }
 
+// The status read was refused for a lapsed dashboard sign-in, not by a proxy.
+// `isAuthExpiredError` inline: the gate's suites mock api/client wholesale.
+function dashboardSignInLapsed(error: unknown): boolean {
+  return error instanceof ApiError && error.authRequired && !error.edgeChallenge
+}
+
 function SetupStatusError({
   message,
   retrying,
   onRetry,
+  allowRemoteSetup = false,
 }: {
   message: string
   retrying: boolean
   onRetry: () => void
+  allowRemoteSetup?: boolean
 }) {
   return (
     <SetupShell>
@@ -303,6 +194,7 @@ function SetupStatusError({
             {i18nT('components.kiroPrerequisiteGate.try_again')}
           </SendBtn>
         </div>
+        {allowRemoteSetup && <RemoteCrewSetupSkip />}
       </>
     </SetupShell>
   )
@@ -311,9 +203,7 @@ function SetupStatusError({
 // Docs section that explains every user-namespace denial mechanism and the
 // AppArmor profile `service install` writes. Linked from the gate so the screen
 // is a starting point rather than a dead end (issue #1660).
-const SANDBOX_DOCS_URL =
-  'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/install.md' +
-  '#linux-the-agent-sandbox-and-unprivileged-user-namespaces'
+const SANDBOX_DOCS_URL = LINUX_SANDBOX_GUIDE_URL
 
 /**
  * The remedy for one `sandbox_remedy` token.
@@ -340,89 +230,6 @@ const SANDBOX_DOCS_URL =
  * a shell command is not copy, and `pre` is the i18n gate's documented
  * exemption for a literal that must not be translated.
  */
-/**
- * Split two sign-in commands into the run they share and the tails that differ.
- *
- * On a desktop install the resolved kiro-cli is the app's bundled copy, so both
- * commands open with the same ~100-character quoted absolute path and differ
- * only after `login`. Rendered as two full lines they read as one command shown
- * twice; rendering the shared run muted and only the tail at full weight puts
- * the choice where the eye lands. The cut falls on the last space inside the
- * common prefix so a tail always starts at a word boundary (`login` /
- * `login --use-device-flow ...`). The copied text is still the whole command,
- * read back from the DOM.
- */
-function splitSharedCommandPrefix(a: string, b: string): [string, string, string] {
-  let i = 0
-  while (i < a.length && i < b.length && a[i] === b[i]) i++
-  const cut = a.lastIndexOf(' ', i - 1) + 1
-  return [a.slice(0, cut), a.slice(cut), b.slice(cut)]
-}
-
-/**
- * The two sign-in commands, rendered VERBATIM from the backend constants, never
- * catalog values: a translated command cannot be typed. Shown only once a CLI
- * exists to sign into — before that the install step owns the screen. Kiro Crew
- * does not run them; the footer's Check again reads the result.
- *
- * BOTH tiers are offered, because the sign-in page the bare command opens
- * presents a free Builder ID as a peer of organization SSO: a user on an SSO
- * plan who picks the wrong one authenticates successfully and only discovers
- * the mismatch later, as missing models. Naming the tier here makes it a
- * decision instead of a guess. Kiro Crew does not detect which one applies —
- * that would mean inspecting the host's identity configuration — so the copy
- * describes the choice and lets the user make it.
- *
- * Both commands are click-to-copy, like every other command on this screen: the
- * desktop app's bundled kiro-cli is served as a quoted absolute path that nobody
- * should have to retype into a terminal, and one typo restarts the loop. That
- * path is the same in both boxes, so on a bundled install it is rendered muted,
- * the differing tail carries the weight, and ONE hint before both boxes explains
- * what the path is before a first-time reader meets it.
- */
-function SignInCommands({ status }: { status: KiroPrerequisiteStatus }) {
-  const [shared, personalTail, ssoTail] = status.bundled_cli
-    ? splitSharedCommandPrefix(status.login_command, status.sso_login_command)
-    : ['', status.login_command, status.sso_login_command]
-  const prefix = shared ? <span className="text-muted">{shared}</span> : null
-  return (
-    <div className="mt-3 space-y-3">
-      {status.bundled_cli && (
-        <p className="text-[12px] leading-relaxed text-muted">
-          {i18nT('components.kiroPrerequisiteGate.sign_in_bundled_hint')}
-        </p>
-      )}
-      <div>
-        <p className="text-[13px] font-medium text-text">
-          {i18nT('components.kiroPrerequisiteGate.sign_in_personal_label')}
-        </p>
-        <CopyCommand>
-          <code>
-            {prefix}
-            {personalTail}
-          </code>
-        </CopyCommand>
-      </div>
-      <div>
-        <p className="text-[13px] font-medium text-text">
-          {i18nT('components.kiroPrerequisiteGate.sign_in_sso_label')}
-        </p>
-        <CopyCommand>
-          <code>
-            {prefix}
-            {ssoTail}
-          </code>
-        </CopyCommand>
-        <p className="mt-1.5 text-[12px] leading-relaxed text-muted">
-          {i18nT('components.kiroPrerequisiteGate.sign_in_sso_hint')}
-        </p>
-      </div>
-      <p className="text-[12px] leading-relaxed text-muted">
-        {i18nT('components.kiroPrerequisiteGate.sign_in_method_note')}
-      </p>
-    </div>
-  )
-}
 
 function remedySteps(remedy: string): React.ReactNode {
   switch (remedy) {
@@ -431,6 +238,7 @@ function remedySteps(remedy: string): React.ReactNode {
         <ul className="mt-2 list-none space-y-3">
           <li className="text-sm leading-relaxed text-muted">
             {i18nT('components.kiroPrerequisiteGate.remedy_apparmor_service_install')}
+            <p className="mt-2">{i18nT('components.kiroPrerequisiteGate.sandbox_fix_needs_administrator')}</p>
             <CopyCommand>
               <code>kirocrew service install</code>
             </CopyCommand>
@@ -444,6 +252,22 @@ function remedySteps(remedy: string): React.ReactNode {
             {i18nT('components.kiroPrerequisiteGate.remedy_max_user_namespaces')}
             <CopyCommand>
               <code>sudo sysctl -w user.max_user_namespaces=15000</code>
+            </CopyCommand>
+          </li>
+        </ul>
+      )
+    case 'userns_cap_zero':
+      // The probe read the cap as 0, so the fix is certain: raise it now, and
+      // persist it so a reboot does not put the host back at 0.
+      return (
+        <ul className="mt-2 list-none space-y-3">
+          <li className="text-sm leading-relaxed text-muted">
+            {i18nT('components.kiroPrerequisiteGate.remedy_userns_cap_zero')}
+            <CopyCommand>
+              <code>sudo sysctl -w user.max_user_namespaces=15000</code>
+            </CopyCommand>
+            <CopyCommand>
+              <code>{"echo 'user.max_user_namespaces=15000' | sudo tee /etc/sysctl.d/99-userns.conf"}</code>
             </CopyCommand>
           </li>
         </ul>
@@ -548,18 +372,24 @@ function SandboxUnavailable({
   remedy,
   retrying,
   onRetry,
+  allowRemoteSetup,
+  workloadPod = false,
 }: {
   failureKind: string
   detail: string
   remedy: string
   retrying: boolean
   onRetry: () => void
+  allowRemoteSetup: boolean
+  /** `workloadPodNoSandbox`: a team Crew pod with no sandbox and no opt-in. */
+  workloadPod?: boolean
 }) {
-  // One honest title for every kind — the CLI is installed, verification is
-  // what failed — with the body carrying the mechanism, because the remedies
-  // diverge sharply. A transient failure clears on retry and must NOT push the
-  // user toward disabling their own isolation; a foreign outer sandbox means
-  // this host's sandbox is fine; only 'no_backend' is a host-level verdict.
+  // One honest title for every kind and every engine route — the agent
+  // sandbox could not be started — with the body carrying the mechanism,
+  // because the remedies diverge sharply. A transient failure clears on retry
+  // and must NOT push the user toward disabling their own isolation; a foreign
+  // outer sandbox means this host's sandbox is fine; only 'no_backend' is a
+  // host-level verdict.
   //
   // The generic no_backend sentence ("this host provides no OS-level sandbox")
   // is FALSE under the Ubuntu AppArmor restriction: user namespaces work, the
@@ -568,8 +398,14 @@ function SandboxUnavailable({
   // Those two mechanisms therefore override the body. The other tokens leave
   // it alone — for them the host genuinely offers no usable namespace, and
   // their remedy step carries the specifics.
-  const body =
-    failureKind === 'transient'
+  //
+  // A cap the probe read as 0 wins for every kind: the ENOSPC verdict stays
+  // transient (never cached), but its cause is certain, so neither the
+  // temporary-limit body nor the generic no-sandbox one describes it.
+  const capZero = remedy === 'userns_cap_zero'
+  const body = capZero
+    ? i18nT('components.kiroPrerequisiteGate.userns_cap_zero_body')
+    : failureKind === 'transient'
       ? i18nT('components.kiroPrerequisiteGate.the_check_hit_a_temporary_limit_and_was_not_cach')
       : failureKind === 'foreign_sandbox'
         ? i18nT('components.kiroPrerequisiteGate.another_sandbox_already_confines_kiro_crew_so_it')
@@ -579,8 +415,9 @@ function SandboxUnavailable({
             ? i18nT('components.kiroPrerequisiteGate.this_container_grants_namespaces_but_refuses_mount')
             : i18nT('components.kiroPrerequisiteGate.this_host_provides_no_os_level_sandbox_so_kiro_c')
   // A momentary failure that clears on retry should not be dressed in the same
-  // alarm red as a host-level verdict — the body immediately walks that back.
-  const transient = failureKind === 'transient'
+  // alarm red as a host-level verdict — the body immediately walks that back. A
+  // disabled cap is a host-level verdict whatever the kind, so it is not one.
+  const transient = failureKind === 'transient' && !capZero
   const tone = transient ? 'bg-accent-subtle text-accent' : 'bg-danger/10 text-danger-text'
   const eyebrowTone = transient ? 'text-accent' : 'text-danger'
   return (
@@ -602,16 +439,26 @@ function SandboxUnavailable({
           {i18nT('components.kiroPrerequisiteGate.sandbox_unavailable')}
         </p>
         <h1 className="mt-2 text-3xl font-bold tracking-tight text-text-strong">
-          {i18nT('components.kiroPrerequisiteGate.kiro_cli_is_installed_but_could_not_be_verified')}
+          {i18nT('components.kiroPrerequisiteGate.the_agent_sandbox_could_not_be_started')}
         </h1>
-        <p className="mt-3 max-w-lg text-sm leading-relaxed text-muted">{body}</p>
+        <ErrorNotice
+          className="mt-3 max-w-lg text-left"
+          message={body}
+          testId="kiro-gate-sandbox-body"
+          noHandoffReason="this gate stands between the user and the chat the hand-off would open, and the agent sandbox is what failed to start, so every agent spawn on this host is refused and that chat could not run"
+        />
         {/* A foreign outer sandbox means this host is fine, so host remedies
             there would be advice to break a working setup. A transient failure
             still shows one when the probe named a mechanism: the cap case is
             reported transient forever, so suppressing it here was the difference
             between a fixable host and a dead end. */}
-        {(failureKind === 'no_backend' || (transient && remedy)) && (
+        {(failureKind === 'no_backend' || (transient && remedy) || capZero) && (
           <SandboxRemedy remedy={remedy} transient={transient} />
+        )}
+        {failureKind === 'no_backend' && workloadPod && (
+          <div className="mt-5 w-full max-w-lg text-left text-[13px] leading-relaxed text-text">
+            <WorkloadPodSandboxHint />
+          </div>
         )}
         {detail ? (
           <div className="mt-5 w-full max-w-lg text-left">
@@ -623,6 +470,7 @@ function SandboxUnavailable({
             </pre>
           </div>
         ) : null}
+        {allowRemoteSetup && <RemoteCrewSetupSkip />}
       </>
     </SetupShell>
   )
@@ -636,6 +484,7 @@ function CliOutdated({
   retrying,
   onUpdate,
   onRetry,
+  allowRemoteSetup,
 }: {
   updateCommand: string
   /** The desktop app's own copy, which the gateway refuses to self-update. */
@@ -645,6 +494,7 @@ function CliOutdated({
   retrying: boolean
   onUpdate: () => void
   onRetry: () => void
+  allowRemoteSetup: boolean
 }) {
   // The CLI is installed but too old to expose the `acp` subcommand Kiro Crew
   // launches every session through — so it would fail at session-create rather
@@ -732,183 +582,7 @@ function CliOutdated({
             {i18nT('components.kiroPrerequisiteGate.attempt_failed_remedy', { action: i18nT('components.kiroPrerequisiteGate.update_kiro_cli') })}
           </p>
         ) : null}
-      </>
-    </SetupShell>
-  )
-}
-
-function AgentSpecsMissing({
-  specs,
-  repairError,
-  retrying,
-  onRepair,
-}: {
-  specs: string[]
-  repairError: string
-  retrying: boolean
-  onRepair: () => void
-}) {
-  return (
-    <SetupShell
-      asideHeadline={i18nT('components.kiroPrerequisiteGate.agent_specs_missing')}
-      asideBody={i18nT('components.kiroPrerequisiteGate.kiro_crew_installs_the_agent_specs_kiro_cli_load')}
-    >
-      <>
-        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-danger/10 text-danger-text">
-          <AlertTriangle className="lucide-inline" />
-        </div>
-        <p className="mt-6 text-[12px] font-bold uppercase tracking-[0.16em] text-danger">
-          {i18nT('components.kiroPrerequisiteGate.agent_specs_missing')}
-        </p>
-        <h1 className="mt-2 text-3xl font-bold tracking-tight text-text-strong">
-          {i18nT('components.kiroPrerequisiteGate.kiro_crew_s_agent_specs_are_not_installed')}
-        </h1>
-        <p className="mt-3 max-w-lg text-sm leading-relaxed text-muted">
-          {i18nT('components.kiroPrerequisiteGate.kiro_crew_writes_its_own_agent_specs_where_kiro')}
-        </p>
-        <div className="mt-5 w-full max-w-lg text-left">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">
-            {i18nT('components.kiroPrerequisiteGate.missing')}
-          </p>
-          <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-bg p-3 text-xs text-muted">
-            {specs.join('\n')}
-          </pre>
-        </div>
-        {/* Verbatim and untranslated: it names the failing install step, which is
-            the one thing a support conversation actually needs. Its absence is
-            also informative — it means no repair has been attempted yet.
-            `role="alert"` because it appears in place after the button press with
-            no route change, so a screen reader would otherwise get nothing. */}
-        <ErrorNotice
-          className="mt-4 w-full max-w-lg text-left text-xs"
-          messageClassName="font-mono"
-          title={i18nT('components.kiroPrerequisiteGate.the_repair_attempt_failed')}
-          message={repairError || null}
-          testId="kiro-gate-repair-error"
-          noHandoffReason="the agent specs kiro-cli refused are what the agent runs on, and this gate hides the chat the hand-off would open"
-        />
-        {/* Plain-language next step: the verbatim output above is for a bug
-            report, not something a user can act on by itself. */}
-        {repairError ? (
-          <p className="mt-2 max-w-lg text-left text-[13px] leading-relaxed text-muted">
-            {i18nT('components.kiroPrerequisiteGate.attempt_failed_remedy', { action: i18nT('components.kiroPrerequisiteGate.check_again') })}
-          </p>
-        ) : null}
-        {/* The self-diagnosis dead end: `kiro-cli diagnostic` is the first command
-            anyone reaches for, and it refuses with "Kiro CLI app is not running"
-            until the app is launched — which reads as the cause and is not. */}
-        <p className="mt-5 max-w-lg text-[13px] leading-relaxed text-muted">
-          {i18nT('components.kiroPrerequisiteGate.if_you_are_diagnosing_this_from_a_terminal_kiro')}
-        </p>
-        <div className="mt-6">
-          <Btn type="button" disabled={retrying} onClick={onRepair}>
-            <RefreshCw className="lucide-inline" />
-            {i18nT('components.kiroPrerequisiteGate.check_again')}
-          </Btn>
-        </div>
-      </>
-    </SetupShell>
-  )
-}
-
-function AgentSpecsRejected({
-  specs,
-  reason,
-  repairError,
-  retrying,
-  onRepair,
-}: {
-  specs: string[]
-  reason: string
-  repairError: string
-  retrying: boolean
-  onRepair: () => void
-}) {
-  return (
-    <SetupShell
-      asideHeadline={i18nT('components.kiroPrerequisiteGate.agent_specs_rejected')}
-      asideBody={i18nT('components.kiroPrerequisiteGate.kiro_crew_installs_the_agent_specs_kiro_cli_load')}
-    >
-      <>
-        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-danger/10 text-danger-text">
-          <AlertTriangle className="lucide-inline" />
-        </div>
-        <p className="mt-6 text-[12px] font-bold uppercase tracking-[0.16em] text-danger">
-          {i18nT('components.kiroPrerequisiteGate.agent_specs_rejected')}
-        </p>
-        <h1 className="mt-2 text-3xl font-bold tracking-tight text-text-strong">
-          {i18nT('components.kiroPrerequisiteGate.kiro_cli_will_not_load_kiro_crew_s_agent_specs')}
-        </h1>
-        <p className="mt-3 max-w-lg text-sm leading-relaxed text-muted">
-          {i18nT('components.kiroPrerequisiteGate.the_files_are_on_disk_but_kiro_cli_refuses_them')}
-        </p>
-        <div className="mt-5 w-full max-w-lg text-left">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">
-            {i18nT('components.kiroPrerequisiteGate.rejected')}
-          </p>
-          <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-bg p-3 text-xs text-muted">
-            {specs.join('\n')}
-          </pre>
-        </div>
-        {/* Kiro CLI's own words, verbatim and untranslated. It names the file and
-            the construct it refused, which is the difference between "my agents
-            stopped working" and a report someone can act on. */}
-        {reason ? (
-          <div className="mt-4 w-full max-w-lg text-left">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">
-              {i18nT('components.kiroPrerequisiteGate.kiro_cli_s_reason')}
-            </p>
-            <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-bg p-3 text-xs text-muted">
-              {reason}
-            </pre>
-          </div>
-        ) : null}
-        <ErrorNotice
-          className="mt-4 w-full max-w-lg text-left text-xs"
-          messageClassName="font-mono"
-          title={i18nT('components.kiroPrerequisiteGate.the_repair_attempt_failed')}
-          message={repairError || null}
-          testId="kiro-gate-repair-error"
-          noHandoffReason="the agent specs kiro-cli refused are what the agent runs on, and this gate hides the chat the hand-off would open"
-        />
-        {/* Plain-language next step: the verbatim output above is for a bug
-            report, not something a user can act on by itself. */}
-        {repairError ? (
-          <p className="mt-2 max-w-lg text-left text-[13px] leading-relaxed text-muted">
-            {i18nT('components.kiroPrerequisiteGate.attempt_failed_remedy', { action: i18nT('components.kiroPrerequisiteGate.check_again') })}
-          </p>
-        ) : null}
-        {/* Deliberately does not promise a rewrite. The button re-asks kiro-cli
-            rather than regenerating the spec: the file is already on disk, and a
-            rebuild would discard a concurrent MCP toggle's tools/allowedTools
-            grant. The leading cause is a kiro-cli upgrade, which re-checking
-            cannot fix, so the two remedies get their own labelled lines rather
-            than sitting mid-sentence in a muted paragraph. The commands live in
-            <code> outside the catalog: a translator must not be able to alter a
-            string the user pastes into a shell, and prose cannot be copied. */}
-        <p className="mt-4 max-w-lg text-[13px] leading-relaxed text-muted">
-          {i18nT('components.kiroPrerequisiteGate.repair_rewrites_the_specs_kiro_crew_owns')}
-        </p>
-        <ul className="mt-3 w-full max-w-lg list-none space-y-2 text-left">
-          <li className="text-sm leading-relaxed text-muted">
-            {i18nT('components.kiroPrerequisiteGate.remedy_spec_rejected_update')}
-          </li>
-          <li className="text-sm leading-relaxed text-muted">
-            {i18nT('components.kiroPrerequisiteGate.remedy_spec_rejected_rewrite')}
-            <CopyCommand>
-              <code>kirocrew setup --agent-only --clean</code>
-            </CopyCommand>
-          </li>
-        </ul>
-        {/* Tightened deliberately: the remedy lines and the copy block added
-            enough height to push this button under the fold at a 1280x800
-            viewport, and the card's primary action must stay on screen. */}
-        <div className="mt-4">
-          <Btn type="button" disabled={retrying} onClick={onRepair}>
-            <RefreshCw className="lucide-inline" />
-            {i18nT('components.kiroPrerequisiteGate.check_again')}
-          </Btn>
-        </div>
+        {allowRemoteSetup && <RemoteCrewSetupSkip />}
       </>
     </SetupShell>
   )
@@ -945,7 +619,7 @@ const BACKENDS_POLL_MS = 30_000
  * sandbox verdict land. Shared by the picker's Check again and the gate's own
  * marker-persisting recheck so both leave the caches in the same state.
  */
-function applyRecheckedBackend(qc: QueryClient, backend: AcpBackendProbe): void {
+export function applyRecheckedBackend(qc: QueryClient, backend: AcpBackendProbe): void {
   qc.setQueryData<{ backends: AcpBackendProbe[] }>(BACKENDS_QUERY_KEY, prev =>
     prev
       ? {
@@ -966,7 +640,7 @@ function applyRecheckedBackend(qc: QueryClient, backend: AcpBackendProbe): void 
  * permits unsandboxed exec — can finish setup. KAS additionally
  * needs kiro-cli ACP support rather than independent setup eligibility.
  */
-function configuredBackendCanStart(
+export function configuredBackendCanStart(
   status: KiroPrerequisiteStatus | undefined,
   probe: AcpBackendProbe | undefined,
 ): boolean {
@@ -1005,7 +679,7 @@ function configuredBackendCanStart(
  * sandbox" would be false, and Check again / `kirocrew doctor` re-measure a host
  * that is fine. The remedy is the setting, and only the setting.
  */
-function sandboxOffFor(
+export function sandboxOffFor(
   status: KiroPrerequisiteStatus | undefined,
   probe: AcpBackendProbe | undefined,
 ): boolean {
@@ -1013,6 +687,43 @@ function sandboxOffFor(
     && !status.sandbox_unavailable
     && status.sandbox_backend_available === true
     && (status.sandbox_blocked_backends?.includes(probe.id) ?? false)
+}
+
+/** A workload pod (a team Crew deployment) whose host can build no sandbox and
+ *  whose operator has not opted into unsandboxed exec: the screen names the setting.
+ *  With *backendId*, only for a harness that opt-in unblocks: an enforced one stays in
+ *  `sandbox_blocked_backends` with no backend, opt-in or not. */
+export function workloadPodNoSandbox(status: KiroPrerequisiteStatus | undefined, backendId?: string): boolean {
+  return !!status && status.container_boundary_hint === true
+    && status.sandbox_backend_available !== true && status.unsandboxed_exec_permitted !== true
+    && !(backendId && status.sandbox_blocked_backends?.includes(backendId))
+}
+
+/**
+ * Why the setup check found *probe* unable to start, or null when no cause this
+ * screen can name holds. One explicit branch per cause, in
+ * `configuredBackendCanStart`'s order, and no catch-all: a cause nobody wrote a
+ * branch for shows no reason rather than a wrong one (a spec problem must never
+ * read as a sandbox the host cannot provide). `sandbox_unavailable`, an
+ * outdated Kiro CLI and a failed probe have no branch because each gets its own
+ * screen before this one.
+ */
+export function notReadyReason(
+  status: KiroPrerequisiteStatus,
+  probe: AcpBackendProbe,
+): AgentNotReadyReason | null {
+  if (probe.selectable === false) return 'not_offered'
+  if (probe.installed === 'missing') return 'missing'
+  if (probe.restart_required) return 'restart_required'
+  if (probe.installed === 'unknown') return 'unverified'
+  if (sandboxOffFor(status, probe)) return 'sandbox_off'
+  if (!(status.sandbox_backend_available === true || status.unsandboxed_exec_permitted === true)
+    || status.sandbox_blocked_backends?.includes(probe.id)) return 'sandbox_blocked'
+  if (probe.id === ACP_BACKEND_KAS) {
+    if ((status.missing_agent_specs ?? []).length > 0) return 'agent_specs_missing'
+    if ((status.rejected_agent_specs ?? []).length > 0) return 'agent_specs_rejected'
+  }
+  return null
 }
 
 /**
@@ -1033,81 +744,24 @@ export function acpBackendsRefetchInterval(
 }
 
 /** The backends this screen offers as alternatives to Kiro CLI. */
-function otherCodingAgents(backends: AcpBackendProbe[]): AcpBackendProbe[] {
+export function otherCodingAgents(backends: AcpBackendProbe[]): AcpBackendProbe[] {
   return backends.filter(
     b => b.independent_setup === true && b.selectable !== false,
   )
 }
 
-/**
- * The platform label when the gateway named one this screen can NAME, else ''.
- *
- * The gateway reports one of these three for a host it recognises, and something
- * else when it does not or will not say: `"gateway"` for a non-owner, `"Unknown"`
- * for an OS it has no label for, or the raw `sys.platform` value. Anything
- * outside the set renders as no platform, so the intro never reads "Unknown
- * gateway host" while the Kiro card, one screen region below, admits it does not
- * know the OS. Written as comparisons rather than a lookup table: these are the
- * gateway's wire labels, and the i18n gate reads a string table as copy.
- */
-export function knownPlatform(platform: string | undefined): string {
-  return platform === 'Windows' || platform === 'macOS' || platform === 'Linux' ? platform : ''
-}
 
-/**
- * The install command for Kiro CLI, for the gateway's platform.
- *
- * Kiro Crew still does not RUN it: the command is shown for the user to paste on
- * the gateway host, and Kiro's own setup page stays one click away for every
- * other install route (RPM, AppImage, musl). The commands are `<code>` children,
- * never catalog values — a translated command cannot be typed.
- */
-function KiroInstallCommands({ platform }: { platform: string }) {
-  const windows = platform === 'Windows'
-  const unix = platform === 'macOS' || platform === 'Linux'
-  const known = knownPlatform(platform) !== ''
-  return (
-    <div className="space-y-3">
-      <p className="text-[13px] leading-relaxed text-text">
-        {known
-          ? i18nT('components.kiroPrerequisiteGate.install_kiro_cli_run_on_host', { platform })
-          : i18nT('components.kiroPrerequisiteGate.install_kiro_cli_run_for_platform')}
-      </p>
-      {!windows && (
-        <div>
-          {!known && (
-            <p className="text-[12px] font-medium text-muted">
-              {i18nT('components.kiroPrerequisiteGate.install_command_macos_linux')}
-            </p>
-          )}
-          <CopyCommand>
-            <code>curl -fsSL https://cli.kiro.dev/install | bash</code>
-          </CopyCommand>
-        </div>
-      )}
-      {!unix && (
-        <div>
-          <p className="text-[12px] font-medium text-muted">
-            {i18nT('components.kiroPrerequisiteGate.install_command_windows')}
-          </p>
-          <CopyCommand>
-            <code>irm &apos;https://cli.kiro.dev/install.ps1&apos; | iex</code>
-          </CopyCommand>
-        </div>
-      )}
-    </div>
-  )
-}
 
 /**
  * "Use other coding agents": a collapsed alternative to Kiro CLI, modelled on
  * Settings → Agent Harness (same probe, same config key, same install commands).
- *
- * Collapsed by default because Kiro CLI is the recommended path; opened by
- * default when the config already names another agent, because then this
- * section — not the Kiro cards — is what stands between the user and the app.
- * Choosing an agent writes the config; the gate then re-reads it and opens the
- * dashboard as soon as that agent is usable. Nothing is installed from here.
+ * Opened by default when the config names a non-Kiro agent: then this section,
+ * not the Kiro cards (which set up Kiro CLI and the KAS default), is what stands
+ * between the user and the app. Also opened when the configured Kiro Agent
+ * cannot start because the host has no sandbox, unless the pod hint already
+ * says so: its notice here is then the only text saying why, and installing
+ * Kiro CLI gives the host no sandbox. Choosing an agent writes the config, and
+ * the gate opens the dashboard once that agent is usable. Nothing installs here.
  */
 function OtherCodingAgents({
   status,
@@ -1127,18 +781,26 @@ function OtherCodingAgents({
   const qc = useQueryClient()
   const others = otherCodingAgents(backends)
   const configuredOther = configured !== KIRO_BACKEND ? configured : ''
-  const [open, setOpen] = useState(() => configuredOther !== '')
+  const configuredProbe = backends.find(b => b.id === configuredOther)
+  // Taken once at mount (the gate holds until the backends probe answers); a
+  // later reason change or probe retry does not reopen it.
+  const [open, setOpen] = useState(() => !KIRO_HARNESS_BACKENDS.includes(configured)
+    || (configured === ACP_BACKEND_KAS && !!configuredProbe
+      && !configuredBackendCanStart(status, configuredProbe)
+      && notReadyReason(status, configuredProbe) === 'sandbox_blocked'
+      && !workloadPodNoSandbox(status, configuredProbe.id)))
   const [picked, setPicked] = useState<string | null>(null)
   // Resolved every render, like Settings → Agent Harness's highlight: the list arrives
-  // after first paint, so seeding state would pin the choice to a guess.
+  // after first paint, so seeding state would pin the choice to a guess. With
+  // none configured, picked or able to start, no row is selected: preselecting
+  // one that cannot start offers a Use button the user cannot press.
   const shownId =
     picked !== null && others.some(b => b.id === picked)
       ? picked
       : others.some(b => b.id === configuredOther)
         ? configuredOther
-        : (others.find(b => configuredBackendCanStart(status, b))?.id ?? others[0]?.id ?? '')
+        : (others.find(b => configuredBackendCanStart(status, b))?.id ?? '')
   const shown = others.find(b => b.id === shownId)
-  const configuredProbe = backends.find(b => b.id === configuredOther)
 
   const switchMut = useMutation({
     mutationFn: (value: string) => api.patchConfig(ACP_BACKEND_CONFIG_KEY, value),
@@ -1151,6 +813,7 @@ function OtherCodingAgents({
       // previous agent would otherwise offer models the new one cannot run.
       clearCachedModels()
       void qc.resetQueries({ queryKey: ['available-models'] })
+      void qc.resetQueries({ queryKey: ['kiro-usage'] })
       return qc.invalidateQueries({ queryKey: CONFIG_QUERY_KEY })
     },
   })
@@ -1181,12 +844,22 @@ function OtherCodingAgents({
   // notice names the button that retries it — "Use {{name}}" or "Use Kiro CLI
   // instead" — the way the recheck notice names Check again: a bare "Try
   // again" pointed at a control this screen does not have.
+  // A refusal with a way forward (config.json unreadable, a change waiting for
+  // review) says what to do in the sentence, with no link: this screen is drawn
+  // before the app, so a link would reopen it. The Use button stays the retry.
   const switchErrorFor = (backend: string): string | null =>
     switchMut.isError && switchMut.variables === backend
-      ? (markerWriteError
+      ? outsideAppSaveFailureText(switchMut.error, markerWriteError
         ?? (backend === KIRO_BACKEND
           ? i18nT('components.kiroPrerequisiteGate.could_not_switch_to_kiro')
           : i18nT('components.kiroPrerequisiteGate.could_not_save_agent_choice', { name })))
+      : null
+  // Each Check again shows its own failure, keyed on the agent it rechecked:
+  // the notice's for the configured agent, the open row's for that row's.
+  const recheckErrorFor = (backend: string, agentName: string): string | null =>
+    recheckMut.isError && recheckMut.variables === backend
+      ? setupMarkerErrorMessage(recheckMut.error)
+        ?? i18nT('components.kiroPrerequisiteGate.agent_recheck_failed', { name: agentName })
       : null
   // The yellow notice below says the configured agent is not ready, and it
   // carries the "switch agents later in Settings > Agent Harness" line with
@@ -1195,8 +868,34 @@ function OtherCodingAgents({
   const configuredNotReady = !!(
     configuredOther && configuredProbe && !configuredBackendCanStart(status, configuredProbe)
   )
+  // The notice says why, unless the configured agent's own row is the one open
+  // below it and already says so. Kiro Agent has no row, so its notice always does.
+  const configuredReason = configuredNotReady && configuredProbe && shown?.id !== configuredProbe.id
+    ? notReadyReason(status, configuredProbe)
+    : null
+  // These reasons' copy says "press Check again", so the notice carries that
+  // button for the configured agent: the open row's rechecks a different agent.
+  const configuredRecheckable = configuredReason === 'missing'
+    || configuredReason === 'restart_required'
+    || configuredReason === 'unverified'
+  // An offered row only ever fails on the causes above; the fallback keeps an
+  // unexpected one reading as blocked, as the row always has.
+  const shownReason = shown
+    ? notReadyReason(status, shown) ?? (configuredBackendCanStart(status, shown) ? null : 'sandbox_blocked')
+    : null
+  // A team Crew pod's operator rarely opens the panel below, so the one setting
+  // that unblocks the configured agent there is shown above it, open or not.
+  const podHint = configuredNotReady && !!configuredProbe
+    && notReadyReason(status, configuredProbe) === 'sandbox_blocked'
+    && workloadPodNoSandbox(status, configuredProbe.id)
 
   return (
+    <>
+    {podHint && (
+      <div className="mb-5 rounded-xl border border-warn/40 bg-warn-subtle px-4 py-3 text-[13px] leading-relaxed text-text" role="status">
+        <WorkloadPodSandboxHint />
+      </div>
+    )}
     <div className="mb-5 rounded-xl border border-border bg-bg-elevated/40" data-testid="other-coding-agents">
       <button
         type="button"
@@ -1224,7 +923,39 @@ function OtherCodingAgents({
                   name: acpBackendName(configuredProbe),
                 })}
               </p>
-              <p className="mt-1">{i18nT('components.kiroPrerequisiteGate.switch_agent_later_in_settings')}</p>
+              {configuredReason && (
+                <div className="mt-2 space-y-2" data-testid="configured-agent-not-ready-reason">
+                  <AgentNotReadyDetail
+                    reason={configuredReason}
+                    name={acpBackendName(configuredProbe)}
+                    probe={configuredProbe}
+                    sandboxRemedy={status.sandbox_remedy}
+                  />
+                  {configuredRecheckable && (
+                    <>
+                      <AgentDetailActions
+                        name={acpBackendName(configuredProbe)}
+                        busy={busy}
+                        switching={false}
+                        onRecheck={() => recheckMut.mutate(configuredProbe.id)}
+                        rechecking={recheckMut.isPending && recheckMut.variables === configuredProbe.id}
+                      />
+                      {/* No hand-off: preserve the unsaved agent choice in picked; this
+                          setup gate also hides the chat the hand-off would open. */}
+                      <ErrorNotice
+                        nested
+                        className="text-[12px]"
+                        message={recheckErrorFor(configuredProbe.id, acpBackendName(configuredProbe))}
+                        testId="configured-agent-recheck-error"
+                      />
+                    </>
+                  )}
+                </div>
+              )}
+              {/* The unverified copy above already ends with the switch-later line. */}
+              {configuredReason !== 'unverified' && (
+                <p className="mt-1">{i18nT('components.kiroPrerequisiteGate.switch_agent_later_in_settings')}</p>
+              )}
               <Btn
                 type="button"
                 className="mt-2 min-h-9 rounded-lg border-border-strong bg-card px-3 text-[13px] shadow-sm"
@@ -1237,6 +968,7 @@ function OtherCodingAgents({
                   setup gate hides the chat the hand-off would open. The button
                   above is the retry, so the notice sits beside it. */}
               <ErrorNotice
+                nested
                 className="mt-2 text-xs"
                 message={switchErrorFor(KIRO_BACKEND)}
                 testId="use-kiro-instead-error"
@@ -1305,33 +1037,8 @@ function OtherCodingAgents({
                     >
                       {selected && shown && (
                         <>
-                          {shown.installed === 'missing' ? (
-                            <AgentInstallDetail name={name} probe={shown} />
-                          ) : shown.restart_required ? (
-                            <p className="text-[13px] leading-relaxed text-text">
-                              {i18nT('components.kiroPrerequisiteGate.agent_restart_required_detail', { name })}
-                            </p>
-                          ) : shown.installed === 'unknown' ? (
-                            <p className="text-[13px] leading-relaxed text-text">
-                              {i18nT('components.kiroPrerequisiteGate.agent_unverified_detail', { name })}
-                            </p>
-                          ) : sandboxOffFor(status, shown) ? (
-                            // Before the host-verdict branch below: same blocked
-                            // row, different cause. No doctor command and (below)
-                            // no Check again — neither can turn a setting back on.
-                            <p className="text-[13px] leading-relaxed text-text" role="status">
-                              {i18nT('components.kiroPrerequisiteGate.sandbox_off_agent_detail', { name })}
-                            </p>
-                          ) : !configuredBackendCanStart(status, shown) ? (
-                            <div className="space-y-2 text-[13px] leading-relaxed text-text" role="status">
-                              <p>
-                                {i18nT('components.kiroPrerequisiteGate.sandbox_blocked_agent_detail', { name })}
-                              </p>
-                              <p className="text-muted">
-                                {i18nT('components.kiroPrerequisiteGate.run_kirocrew_doctor_on_the_gateway_host_for_a_ful')}
-                              </p>
-                              <CopyCommand><code>kirocrew doctor</code></CopyCommand>
-                            </div>
+                          {shownReason ? (
+                            <AgentNotReadyDetail reason={shownReason} name={name} probe={shown} workloadPodNoSandbox={!podHint && workloadPodNoSandbox(status, shown.id)} sandboxRemedy={status.sandbox_remedy} />
                           ) : (
                             <p className="text-[13px] leading-relaxed text-text">
                               {i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}
@@ -1359,30 +1066,34 @@ function OtherCodingAgents({
                                 ? undefined
                                 : () => recheckMut.mutate(shown.id)
                             }
-                            rechecking={recheckMut.isPending}
+                            rechecking={recheckMut.isPending && recheckMut.variables === shown.id}
                           />
                           {/* No hand-off: the agent choice failed to save, and this
                               setup gate hides the chat the hand-off would open. The
                               Use button above is the retry, so the notice sits in
                               this row beside it; at the foot of the list it would
                               read as a verdict on whichever row is open. */}
-                          <ErrorNotice
-                            className="text-xs"
-                            message={switchErrorFor(shown.id)}
-                            testId="other-agent-switch-error"
-                          />
+                          {/* The row sits low in the panel's scroll region, so a
+                              notice that appears after the press would be below
+                              the fold: RevealOnShow brings it whole into view. */}
+                          <RevealOnShow when={switchErrorFor(shown.id) ? switchMut.error : null}>
+                            <ErrorNotice
+                              className="text-xs"
+                              message={switchErrorFor(shown.id)}
+                              testId="other-agent-switch-error"
+                              // Closing it keeps the retry: the Use button stays.
+                              onDismiss={() => switchMut.reset()}
+                            />
+                          </RevealOnShow>
                           {/* No hand-off: preserve the unsaved agent choice; this
                               setup gate also hides the chat the hand-off would open. */}
-                          <ErrorNotice
-                            className="text-xs"
-                            message={
-                              recheckMut.isError && recheckMut.variables === shown.id
-                                ? setupMarkerErrorMessage(recheckMut.error)
-                                  ?? i18nT('components.kiroPrerequisiteGate.agent_recheck_failed', { name })
-                                : null
-                            }
-                            testId="other-agent-recheck-error"
-                          />
+                          <RevealOnShow when={recheckErrorFor(shown.id, name) ? recheckMut.error : null}>
+                            <ErrorNotice
+                              className="text-xs"
+                              message={recheckErrorFor(shown.id, name)}
+                              testId="other-agent-recheck-error"
+                            />
+                          </RevealOnShow>
                         </>
                       )}
                     </AgentPickerRow>
@@ -1399,6 +1110,7 @@ function OtherCodingAgents({
         </div>
       )}
     </div>
+    </>
   )
 }
 
@@ -1415,7 +1127,7 @@ function OtherCodingAgents({
  * configured backend. The effect never auto-retries; only this button does, so
  * the one-POST-per-flip behaviour is preserved.
  */
-function SetupMarkerWriteNotice({
+export function SetupMarkerWriteNotice({
   failed,
   retrying,
   message,
@@ -1429,11 +1141,13 @@ function SetupMarkerWriteNotice({
   const [dismissed, setDismissed] = useState(false)
   // A dismissal answers the failure the user saw, not every future one, so a
   // genuinely NEW failure re-opens the notice — `failed` only goes false→true
-  // on a fresh error (a retry that failed again). A re-render with the same
-  // error does not, so a dismissed notice stays dismissed.
-  useEffect(() => {
+  // on a fresh error (a retry that failed again). The reset is set while
+  // rendering, so a Dismiss made once that render commits is not undone.
+  const [wasFailed, setWasFailed] = useState(failed)
+  if (wasFailed !== failed) {
+    setWasFailed(failed)
     if (failed) setDismissed(false)
-  }, [failed])
+  }
   if (!failed || dismissed) return null
   return (
     // The wrapper spans the viewport but is click-through (`pointer-events-none`)
@@ -1470,27 +1184,13 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // The gateway probes kiro-cli at boot and on explicit request only, so the
   // background poll below reads latched state for free. A user-driven Refresh
   // must still hit the host, so it arms this flag for exactly one fetch.
-  const forceProbe = useRef(false)
-  const statusQuery = useQuery({
-    queryKey: QUERY_KEY,
-    queryFn: () => {
-      // Probe the host when the user asked (Check again) OR while the blocking
-      // first-run gate is up — see kiroPrerequisiteIsBlocking for why a
-      // latch-reading poll cannot lift that gate on its own. The two are sent as
-      // DIFFERENT modes: the user's click must always probe, while the automatic
-      // poll is coalesced server-side so several open tabs do not multiply the
-      // gateway's kiro-cli spawns.
-      const explicit = forceProbe.current
-      forceProbe.current = false
-      const refresh = explicit
-        ? 'explicit' as const
-        : kiroPrerequisiteIsBlocking(queryClient.getQueryData(QUERY_KEY))
-          ? 'auto' as const
-          : false
-      return api.kiroPrerequisite(refresh)
-    },
-    refetchInterval: (query) => kiroPrerequisiteRefetchInterval(query.state.data),
-  })
+  // Whether a loaded config runs a Kiro harness, for the poll below; written by
+  // an effect once the config query resolves.
+  const kiroGatedRef = useRef(false)
+  // Set once the app has rendered after a status answer. An LTS relock
+  // then keeps the app mounted and adds RelockNotice beside it.
+  const appShown = useRef(false)
+  const { statusQuery, checkAgain } = useKiroPrerequisite({ kiroGated: () => kiroGatedRef.current })
   const updateStatus = (status: KiroPrerequisiteStatus) => {
     queryClient.setQueryData(QUERY_KEY, status)
   }
@@ -1514,7 +1214,12 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // check says "not ready": a ready Kiro install never needs it, and a returning
   // user's load stays exactly as cheap as before. A failed read falls back to
   // the Kiro checks — the behaviour this gate always had — never to a bypass.
-  const kiroNotReady = !!statusQuery.data && !statusQuery.data.ready
+  // The LTS login gate refuses both reads below, and the sign-in screen
+  // needs neither, so they wait until it opens.
+  const ltsLocked = statusQuery.data?.lts_login_required === true
+  const signInOnly = statusQuery.data?.lts_sign_in_only === true
+  const kiroNotReady = !!statusQuery.data && !statusQuery.data.ready && !ltsLocked
+  const signInHold = useFirstRunSignInHold(statusQuery.data, ltsLocked || signInOnly)
   const configQuery = useQuery<{ agent?: { acp_backend?: string } }>({
     queryKey: CONFIG_QUERY_KEY,
     queryFn: () => api.kirocrewConfig(),
@@ -1525,6 +1230,10 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
     ? configuredAcpBackend(configQuery.data)
     : undefined
   const otherBackendConfigured = configuredBackend !== undefined && configuredBackend !== KIRO_BACKEND
+  const kiroGated = configuredBackend !== undefined && KIRO_HARNESS_BACKENDS.includes(configuredBackend)
+  useEffect(() => {
+    kiroGatedRef.current = kiroGated
+  }, [kiroGated])
   const kiroBlocking = kiroPrerequisiteIsBlocking(statusQuery.data)
   // The harness probe Settings → Agent Harness reads. Needed for two things: to let a
   // configured non-Kiro agent through, and to fill the picker on the first-run
@@ -1548,7 +1257,8 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // The Kiro CLI checks below describe Kiro CLI. When the operator chose
   // another agent and it is usable, none of them is about the agent that will
   // actually run, so the dashboard opens.
-  const otherBackendReady = otherBackendConfigured
+  const otherBackendReady = !ltsLocked
+    && otherBackendConfigured
     && configuredBackendCanStart(statusQuery.data, configuredProbe)
 
   // The verdict above is read from a read-only poll, but the durable
@@ -1592,9 +1302,15 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   const setupComplete = (!!statusQuery.data
     && (statusQuery.data.initial_setup_complete || statusQuery.data.ready))
     || otherBackendReady
+  // A status saying "not set up" (a reset data home) forgets it, unless another
+  // agent may still admit (first config/probe fetch) or an LTS lock or the
+  // sign-in-only app reports `initial_setup_complete: false` regardless.
+  const setupNotDone = !!statusQuery.data && !setupComplete && !ltsLocked && !signInOnly
+    && !configQuery.isLoading && !backendsQuery.isLoading
   useEffect(() => {
     if (setupComplete) safeSetItem(SETUP_COMPLETE_KEY, '1')
-  }, [setupComplete])
+    else if (setupNotDone) safeRemoveItem(SETUP_COMPLETE_KEY)
+  }, [setupComplete, setupNotDone])
 
   // An unresolved check is UNKNOWN — never "setup required", and never a reason
   // to withhold the dashboard OR to pause sessions. Readiness is latched at
@@ -1607,14 +1323,51 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // This also removes the first-run flash at its root: rendering the
   // setup-branded shell here would show first-run setup on every launch for as
   // long as the gateway's two kiro-cli subprocesses take to answer.
+  // Any admission after the first status answer counts, a failed read included;
+  // a lock found before that answer must not leave the app mounted.
+  // Every admission goes through the first-run Kiro sign-in hold, so the app keeps
+  // one tree position whether or not the hold is on. The hold asks the gateway
+  // only from a resolved admission: not while the status is pending, and not
+  // while the agent is still `unresolved`.
+  const app = (extra?: ReactNode, unresolved = false) => {
+    if (!statusQuery.isPending) appShown.current = true
+    return (
+      <FirstRunSignInHold
+        hold={signInHold}
+        status={statusQuery.data}
+        resolved={!statusQuery.isPending && !unresolved}
+        undecided={(statusQuery.isPending || unresolved) && !rememberedSetupComplete()}
+      >
+        {children}{extra}
+      </FirstRunSignInHold>
+    )
+  }
   if (statusQuery.isPending) {
-    return <>{children}</>
+    // A browser that never finished setup gets the sign-in screen as soon as a
+    // first attempt is refused for its dashboard sign-in, not after the retry:
+    // an app mounted meanwhile paints every read it starts failing the same
+    // way. A retry that passes (a repaired cookie) still replaces this screen.
+    if (!rememberedSetupComplete() && dashboardSignInLapsed(statusQuery.failureReason)) {
+      return <SessionSignInRequired />
+    }
+    return app()
   }
   const retrying = statusQuery.isFetching
-  const retryStatus = () => {
-    forceProbe.current = true
-    void statusQuery.refetch()
-  }
+  const retryStatus = () => { void checkAgain() }
+  // A relock of an app already in use keeps that app mounted and visible, and
+  // tells the user to sign in again beside it.
+  const relockStatus = ltsLocked && appShown.current ? statusQuery.data : undefined
+  // Through `app`, so the app keeps the tree position it had before the relock.
+  const unlessRelocked = (screen: ReactNode) => (relockStatus
+    ? app(
+      <RelockNotice
+        owner={relockStatus.setup_allowed !== false}
+        command={relockStatus.lts_sign_in_command}
+        exactCommandElsewhere={relockStatus.bundled_cli === true
+          || (!!relockStatus.login_command && relockStatus.login_command !== BARE_LOGIN_COMMAND)}
+      />,
+    )
+    : <>{screen}</>)
   const prerequisite = statusQuery.data
 
   // An older gateway has no prerequisite API and must retain its existing
@@ -1625,7 +1378,61 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
     && statusQuery.error instanceof ApiError
     && statusQuery.error.status === 404
   ) {
-    return <>{children}</>
+    return app()
+  }
+  // LTS build, nobody signed in: the gateway is a sign-in-only app that
+  // serves Crew's own sign-in and nothing else. Once a sign-in lands it says so
+  // (`lts_signed_in_restart`) and exits; the user starts Kiro Crew again. In the
+  // desktop app (`lts_restarting`) the app starts it again and reloads this window.
+  if (signInOnly) {
+    const starting = i18nT('components.kiroPrerequisiteGate.your_crew_is_almost_ready')
+    const aside = i18nT('components.kiroPrerequisiteGate.lts_sign_in_aside')
+    const spinner = (
+      <SetupShell asideHeadline={starting} asideBody={aside}>
+        <div role="status" aria-label={starting} className="flex justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted" aria-hidden="true" />
+        </div>
+      </SetupShell>
+    )
+    if (prerequisite?.lts_signed_in_restart === true && prerequisite.lts_restarting === true) {
+      return spinner
+    }
+    // Shown outside KasLoginGate, whatever it last read, so a sign-in made
+    // elsewhere (the CLI) still reaches it; the cached status keeps it on screen
+    // after the sign-in app has exited.
+    if (prerequisite?.lts_signed_in_restart === true) {
+      const done = i18nT('components.kiroPrerequisiteGate.lts_signed_in_restart')
+      return (
+        <SetupShell asideHeadline={starting} asideBody={aside}>
+          <div role="status" data-testid="lts-signed-in-restart">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-subtle text-accent">
+              <ShieldCheck className="lucide-inline" />
+            </div>
+            <h1 className="mt-6 text-3xl font-bold tracking-tight text-text-strong">{done}</h1>
+            {prerequisite.lts_start_command ? (
+              <>
+                <p className="mt-3 max-w-lg text-sm leading-relaxed text-muted">
+                  {i18nT('components.kiroPrerequisiteGate.lts_start_command_hint')}
+                </p>
+                {/* The gateway's own command, a code value, never a catalog string. */}
+                <div className="mt-3" data-testid="lts-start-command">
+                  <CopyCommand>
+                    <code>{prerequisite.lts_start_command}</code>
+                  </CopyCommand>
+                </div>
+              </>
+            ) : null}
+          </div>
+        </SetupShell>
+      )
+    }
+    // A lapsed sign-in is still stored, so the sign-in status reads as signed in:
+    // open the form over it rather than wait on a sign-in that cannot work.
+    return (
+      <KasLoginGate organisationOnly startInReauth={prerequisite?.lts_sign_in_lapsed === true}>
+        {spinner}
+      </KasLoginGate>
+    )
   }
   // No usable status: either a live gateway error or an unusable body. Both are
   // "we cannot tell". A RETURNING user keeps their dashboard, fully usable —
@@ -1634,7 +1441,11 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // setup gets the retry screen, since they may genuinely have no CLI yet.
   if (!prerequisite) {
     if (rememberedSetupComplete()) {
-      return <>{children}</>
+      return app()
+    }
+    // A check refused for a lapsed dashboard sign-in says nothing about Kiro CLI.
+    if (dashboardSignInLapsed(statusQuery.error)) {
+      return <SessionSignInRequired />
     }
     const message = statusQuery.isError
       ? (statusQuery.error?.message || i18nT('components.kiroPrerequisiteGate.the_gateway_returned_an_unexpected_error'))
@@ -1643,29 +1454,49 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
       <SetupStatusError message={message} retrying={retrying} onRetry={retryStatus} />
     )
   }
-  if (prerequisite.ready) {
-    return <>{children}</>
+  // LTS login gate closed: the gateway refuses every API but sign-in, so
+  // none of the bypasses below may hand over the dashboard -- not `ready`, not an
+  // established install, not another harness. The first-run screens still run
+  // in order, so a missing CLI or a sandbox refusal shows its own remedy before
+  // the sign-in step.
+  // An LTS gate reads Crew's own vault sign-in, so its sign-in screen names
+  // the vault command, never kiro-cli's login and never a kiro-cli install step.
+  if (ltsLocked && prerequisite.lts_sign_in_command) {
+    return unlessRelocked(
+      <LtsSignInRequired
+        command={prerequisite.lts_sign_in_command}
+        needsStartUrl={prerequisite.lts_sign_in_needs_start_url === true}
+        owner={prerequisite.setup_allowed !== false}
+        retrying={retrying}
+        onRetry={retryStatus}
+      />,
+    )
+  }
+  // An LTS build's closed gate shows sign-in, not the app, whatever the
+  // probe says about readiness: being ready can mean the login probe passed on an
+  // established install, not another harness. The first-run screens still run
+  // in order, so a missing CLI or a sandbox refusal shows its own remedy before
+  // the sign-in step.
+  if (prerequisite.ready && !ltsLocked) {
+    return app()
   }
   // Which agent will run is still unknown: same rule as the pending status
   // above — an unresolved check never paints setup chrome.
-  if (configQuery.isPending || (otherBackendConfigured && backendsQuery.isPending)) {
-    return <>{children}</>
+  if (!ltsLocked && (configQuery.isPending || (otherBackendConfigured && backendsQuery.isPending))) {
+    return app(undefined, true)
   }
   if (otherBackendReady) {
     // Admitted to the dashboard. If the automatic marker write failed, this is
     // the only surface that can tell the operator, so it rides ALONGSIDE the
     // app (children) instead of replacing it, and its Retry re-fires the same
     // recheck for the configured backend.
-    return (
-      <>
-        {children}
-        <SetupMarkerWriteNotice
-          failed={persistMarkerMut.isError}
-          retrying={persistMarkerMut.isPending}
-          message={setupMarkerErrorMessage(persistMarkerMut.error)}
-          onRetry={() => { if (configuredBackend) persistMarker(configuredBackend) }}
-        />
-      </>
+    return app(
+      <SetupMarkerWriteNotice
+        failed={persistMarkerMut.isError}
+        retrying={persistMarkerMut.isPending}
+        message={setupMarkerErrorMessage(persistMarkerMut.error)}
+        onRetry={() => { if (configuredBackend) persistMarker(configuredBackend) }}
+      />,
     )
   }
   const status = prerequisite
@@ -1694,7 +1525,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // intermittent. It is also the only affordance in the product for repairing
   // this state, so an install without it has no route back.
   if (missingSpecs.length > 0 && status.initial_setup_complete) {
-    return (
+    return unlessRelocked(
       <AgentSpecsMissing
         specs={missingSpecs}
         repairError={repairError}
@@ -1711,7 +1542,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // a spec that is absent is not also rejected.
   const rejectedSpecs = status.rejected_agent_specs ?? []
   if (rejectedSpecs.length > 0 && status.initial_setup_complete) {
-    return (
+    return unlessRelocked(
       <AgentSpecsRejected
         specs={rejectedSpecs}
         reason={status.agent_spec_rejection_detail ?? ''}
@@ -1725,10 +1556,13 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // through — so even once signed in it cannot start a single turn (it would
   // fail at session-create). The probe runs whether or not the CLI is signed
   // in, so this branch and its card make no claim about sign-in.
-  // `acp_supported === false` is a FRESH
-  // probe result, not a latch (a `false` default would hide the state on an older
-  // gateway that omits the field, so the strict `=== false` is deliberate), so it
-  // is safe to surface even on an established install — and its remedy is unique:
+  // `acp_supported === false` is either a probe
+  // result or a spawn-proven latch (a session start that rejected
+  // `--auth-method`), which an update, Check again, or a replaced binary clears (a
+  // `false` default would hide the state on an older gateway that omits the
+  // field, so the strict `=== false` is deliberate). Both prove the installed CLI
+  // cannot run a session, so it is safe to surface even on an established
+  // install — and its remedy is unique:
   // update the CLI in place, which Kiro Crew runs for the user here. Ordered
   // BEFORE the established-install bail-out for the same reason as the spec
   // branches: this is a total failure the chat error card cannot pre-empt, and
@@ -1737,7 +1571,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
     || (updateCliMutation.error ? asSentence(updateCliMutation.error.message) : '')
     || (status.cli_update_error ?? '')
   if (status.acp_supported === false) {
-    return (
+    return unlessRelocked(
       <CliOutdated
         updateCommand={status.update_command || 'kiro-cli update'}
         bundledCli={status.bundled_cli === true}
@@ -1746,6 +1580,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
         retrying={retrying}
         onUpdate={() => updateCliMutation.mutate()}
         onRetry={retryStatus}
+        allowRemoteSetup={!ltsLocked && !status.initial_setup_complete && status.setup_allowed !== false}
       />
     )
   }
@@ -1754,11 +1589,11 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // only when they actually try to use the agent. A persistent banner nagged
   // every surface (including ones that never start a session) for a state the
   // dashboard cannot even keep current.
-  if (status.initial_setup_complete) {
-    return <>{children}</>
+  if (status.initial_setup_complete && !ltsLocked) {
+    return app()
   }
   if (prerequisite.setup_allowed === false) {
-    return <OwnerSetupRequired retrying={retrying} onRetry={retryStatus} />
+    return unlessRelocked(<OwnerSetupRequired retrying={retrying} onRetry={retryStatus} />)
   }
   // A first-run install whose probe genuinely could not verify the CLI (not the
   // sandbox/timeout/acp branches above, which have their own screens): the
@@ -1771,8 +1606,8 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
     const withStatus = typeof status.probe_status === 'number'
       ? `${status.probe_error} (exit ${status.probe_status})`
       : status.probe_error
-    return (
-      <SetupStatusError message={withStatus} retrying={retrying} onRetry={retryStatus} />
+    return unlessRelocked(
+      <SetupStatusError message={withStatus} retrying={retrying} onRetry={retryStatus} allowRemoteSetup={!ltsLocked} />
     )
   }
   // The CLI is present and executable, but verification runs it INSIDE the
@@ -1784,18 +1619,20 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // and since the probe names the failing step that message is specific) —
   // this branch only replaces the first-run screen that would otherwise lie.
   if (status.sandbox_unavailable) {
-    return (
+    return unlessRelocked(
       <SandboxUnavailable
         failureKind={status.sandbox_failure_kind}
         detail={status.sandbox_detail}
         remedy={status.sandbox_remedy}
         retrying={retrying}
         onRetry={retryStatus}
+        allowRemoteSetup={!ltsLocked}
+        workloadPod={workloadPodNoSandbox(status, configuredBackend)}
       />
     )
   }
 
-  return (
+  return unlessRelocked(
     <SetupShell>
         <>
           <div className="mb-7">
@@ -1848,33 +1685,30 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
           )}
 
           <Card className="border-accent/60 shadow-[0_10px_35px_var(--accent-glow)]">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 className="flex items-center gap-2 text-base font-semibold text-text-strong">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-subtle text-accent">
-                    <Package className="lucide-inline" />
-                  </span>
-                  {i18nT('components.kiroPrerequisiteGate.get_kiro_cli')}
-                </h2>
-                {/* The card's first line is the state, in both states: "isn't
-                    installed yet" or "is installed, finish signing in". The
-                    footer used to carry the installed line, below the other
-                    agents section, where it read as an afterthought. */}
-                <p className="mt-2 text-sm leading-relaxed text-muted">
-                  {status.installed
-                    ? i18nT('components.kiroPrerequisiteGate.kiro_cli_is_installed_finish_signing_in_to_conti')
-                    : i18nT('components.kiroPrerequisiteGate.kiro_cli_is_not_installed_yet')}
-                </p>
-              </div>
-              <StepStatus complete={false} current />
-            </div>
+            <h2 className="flex items-center gap-2 text-base font-semibold text-text-strong">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-subtle text-accent">
+                <Package className="lucide-inline" />
+              </span>
+              {i18nT('components.kiroPrerequisiteGate.get_kiro_cli')}
+            </h2>
+            {/* The card's first line is the state, in both states: "isn't
+                installed yet" or "is installed, finish signing in". It sits
+                here, not in a footer below the other agents section, where it
+                would read as an afterthought. The card carries no step badge:
+                an agent chosen under "Use other coding agents" finishes setup
+                without Kiro CLI, so a "Required" tag here would be false. */}
+            <p className="mt-2 text-sm leading-relaxed text-muted">
+              {status.installed
+                ? i18nT('components.kiroPrerequisiteGate.kiro_cli_is_installed_finish_signing_in_to_conti')
+                : i18nT('components.kiroPrerequisiteGate.kiro_cli_is_not_installed_yet')}
+            </p>
             {/* The one-line installer is SHOWN, never run: Kiro Crew does not
                 install Kiro CLI. The setup page stays as the route for every
                 other install form (RPM, AppImage, musl) and stays correct as
                 those change. */}
             {!status.installed && (
               <div className="mt-4">
-                <KiroInstallCommands platform={platform} />
+                <KiroInstallCommands platform={platform} unzipMissing={status.unzip_missing === true} />
                 <a
                   className="mt-3 inline-flex items-center gap-1.5 text-[13px] font-medium text-accent hover:underline focus-ring"
                   href={status.docs_url}
@@ -1900,20 +1734,13 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
                 same-labelled buttons that check different things invite the
                 wrong press. The agent panel's is scoped by the row it sits in. */}
             <div className="mt-4 flex items-center gap-2">
-              <SendBtn
-                type="button"
-                className="inline-flex items-center gap-1.5"
-                disabled={statusQuery.isFetching}
-                onClick={retryStatus}
-              >
-                <RefreshCw className={`lucide-inline ${statusQuery.isFetching ? 'animate-spin' : ''}`} />
-                {status.installed
-                  ? i18nT('components.kiroPrerequisiteGate.check_sign_in_again')
-                  : i18nT('components.kiroPrerequisiteGate.check_again_for_kiro_cli')}
-              </SendBtn>
+              <KiroCliCheckAgain installed={status.installed} busy={statusQuery.isFetching} onClick={retryStatus} />
             </div>
           </Card>
 
+          {/* Choosing another agent writes config, which a closed LTS
+              login gate refuses; the Kiro card above is the only way through. */}
+          {!ltsLocked && (
           <OtherCodingAgents
             status={status}
             configured={configuredBackend ?? KIRO_BACKEND}
@@ -1922,6 +1749,11 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
             failed={backendsQuery.isError}
             onRetryBackends={() => { void backendsQuery.refetch() }}
           />
+          )}
+          {/* A desktop user who will only use crews on other machines needs no
+              agent here. The closed LTS login gate keeps its one way
+              through, as for the other agents above. */}
+          {!ltsLocked && <RemoteCrewSetupSkip />}
         </>
     </SetupShell>
   )

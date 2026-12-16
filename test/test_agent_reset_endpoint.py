@@ -13,10 +13,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp import web
+from config_pending_helpers import HAND_EDIT, make_config_json_pending
 
 from kiro_crew import agent_state
-from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, PendingEditBlocksSave
 from kiro_crew.dashboard.handlers.agents import api_agent_reset
+from kiro_crew.dashboard.side_readonly_spec import _home_relative
 
 
 @pytest.fixture(autouse=True)
@@ -130,6 +132,26 @@ async def test_reset_refuses_stale_binding(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_reset_of_a_pending_config_json_hands_the_refusal_to_the_chain(tmp_path, monkeypatch):
+    """config.json has a change pending owner review: the rebind is refused, the copy
+    stays, and the refusal reaches the dashboard chain, which answers 409, not the
+    reset's own 500."""
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    _seed(agents_dir)
+    path = make_config_json_pending(monkeypatch)
+
+    with (
+        patch("kiro_crew.agent.KIRO_AGENTS_DIR", agents_dir),
+        pytest.raises(PendingEditBlocksSave),
+    ):
+        await api_agent_reset(_reset_request("design-crew", {"crew": "design-crew"}))
+
+    assert path.read_bytes() == HAND_EDIT
+    assert (agents_dir / "design-crew.json").exists()
+
+
+@pytest.mark.asyncio
 async def test_reset_removes_copy_whose_file_stem_differs_from_name(tmp_path):
     """F2: the delete must resolve the copy's ACTUAL file, not
     reconstruct `<name>.json`. With a stem/name divergence the old code missed
@@ -203,3 +225,26 @@ async def test_reset_keeps_copy_bound_by_file_stem(tmp_path):
     assert KiroCrewConfig.load().agents["design-crew"].kiro_agent == "kirocrew"
     assert (agents_dir / "design-crew-file.json").exists()
     assert agent_state.get_fork_info("design-crew") is not None
+
+
+@pytest.mark.asyncio
+async def test_reset_ambiguous_origin_refusal_names_the_claimant_files(tmp_path):
+    """Two files claiming the origin's name: the 409 names both by the folder
+    they were found in and their file name, and the copy is kept."""
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    _seed(agents_dir)
+    _write_template(agents_dir, "SomePkg-kirocrew", name="kirocrew")
+
+    with patch("kiro_crew.agent.KIRO_AGENTS_DIR", agents_dir):
+        resp = await api_agent_reset(_reset_request("design-crew", {"crew": "design-crew"}))
+
+    assert resp.status == 409, resp.text
+    d = _home_relative(agents_dir)
+    assert json.loads(resp.text) == {
+        "error": "'kirocrew' matches more than one template file "
+        f"({d}/SomePkg-kirocrew.json, {d}/kirocrew.json); rename one first.",
+        "code": "ambiguous_template_name",
+    }
+    assert (agents_dir / "design-crew.json").exists()
+    assert KiroCrewConfig.load().agents["design-crew"].kiro_agent == "design-crew"

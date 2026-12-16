@@ -171,6 +171,42 @@ def run_parks_one_shot(job: CronJob) -> bool:
     return not job.run_never_started or job.refusal_cannot_clear
 
 
+def one_shot_consume_owed(record: CronJob, listed: CronJob | None) -> bool:
+    """Whether the run ``record`` closes deletes its ``delete_after_run`` one-shot.
+
+    The one copy of the rule, for the finalizer's early queue and the merge's
+    consume. No consume for a fire-time DENIED run (an at-job must resume when
+    policy loosens) or a run that never STARTED (the job stays enabled and
+    retries). A failed run is parked, not consumed: its auto-pause rides the held
+    run record. Nor for a ``listed`` row another writer gave a new schedule since
+    the fire: the consume was the fired schedule's, as its park is.
+    """
+    return (
+        record.delete_after_run
+        and record.last_status != "error"
+        and not (record.fire_time_denied or record.run_never_started)
+        and (listed is None or listed.schedule == record.schedule)
+    )
+
+
+def auto_pause_failed_one_shot(job: CronJob, last_status: str | None) -> None:
+    """Auto-pause ``job`` when this run is a failed ``delete_after_run`` one-shot.
+
+    The one copy of the rule. A one-shot whose run failed (``last_status`` is
+    ``error``: an error, a timeout, a cancel or a reap) is kept and auto-paused
+    instead of consumed. The pause is execution-owned, so ``apply_run_record``
+    persists it under the generation fence. A fire-time denial and a run whose
+    payload never started are not failed runs and keep their own handling. A job
+    already auto-paused is left alone, so the transition is audited once.
+    """
+    if not job.delete_after_run or last_status != "error" or job.auto_paused:
+        return
+    if job.fire_time_denied or job.run_never_started:
+        return
+    job.enabled, job.auto_paused = False, True
+    job._audit_pause_change("auto_paused")
+
+
 def interruption_note(*, dispatched: bool) -> str:
     """The history row's error text for a run the cron service stopped.
 
@@ -191,6 +227,7 @@ def close_run(
     being_cancelled: bool,
     prior_status: str | None = None,
     prior_error: str | None = None,
+    prior_error_kind: str = "",
     dispatched: bool = True,
 ) -> tuple[CronJob, str, str | None]:
     """Write a finished run's own terminal fields on ``job``; return its frozen record.
@@ -204,10 +241,11 @@ def close_run(
     flag, so it reaches this path. When it has no outcome of its own -- stopped
     before ``_execute`` (``dispatched`` false: the job still holds the previous
     run's fields) or before its callback set a status -- its row is
-    ``cancelled``, and ``last_status`` / ``last_error`` go back to
-    ``prior_status`` / ``prior_error``, what the job held when the run began,
-    so the registry is not handed a blank status or a stale error as this
-    run's. A stopped run that had already recorded its outcome keeps it.
+    ``cancelled``, and ``last_status`` / ``last_error`` / ``last_error_kind`` go
+    back to ``prior_status`` / ``prior_error`` / ``prior_error_kind``, what the job
+    held when the run began, so the registry is not handed a blank status or a
+    stale error as this run's. A stopped run that had already recorded its
+    outcome keeps it.
     """
     # For 'every' jobs, use started_at to prevent cumulative drift.
     # `_execute` bound this run's retry count to the `last_run_ts` it
@@ -236,9 +274,11 @@ def close_run(
         if not (dispatched and job.schedule.kind == "at"):
             job.last_status = prior_status
             job.last_error = prior_error
+            job.last_error_kind = prior_error_kind
         status = "cancelled"
     else:
-        status = "success" if job.last_status == "ok" else "failure"
+        # A skipped run keeps the previous run's last_status; its row is the skip's.
+        status = "success" if job.last_status == "ok" or job.run_skipped else "failure"
     # Attribute last_result to this run only if the run actually
     # produced it (set_run_result sets the marker). Reading it
     # unconditionally recorded the PREVIOUS run's result as this
@@ -283,6 +323,7 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     target.last_run_ts = run.last_run_ts
     target.last_status = run.last_status
     target.last_error = run.last_error
+    target.last_error_kind = run.last_error_kind
     # Only propagate enabled=False for one-shot at-jobs that fired.
     # Never overwrite enabled for recurring jobs — user_paused is the
     # sole authority for user-controlled pause/resume state.
@@ -299,8 +340,9 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # reader sees the pause before a reload re-derives it. Not when the
     # store's pause changed while the run was in flight: that is a
     # resume (or another writer's pause), and the run, which started
-    # from the old state, must not write it back. The failure count
-    # goes with it, or the resume's fresh attempts are lost.
+    # from the old state, must not write it back. The failure count and
+    # its dedup anchor go with it, or the resume's fresh attempts are lost
+    # and the old streak's alert mutes the new one's.
     keep_pause = pause_changed_since_start(target, run.auto_paused_at_start)
     if not keep_pause:
         target.auto_paused = run.auto_paused
@@ -319,14 +361,46 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     target.last_posted_hash = run.last_posted_hash
     target.consecutive_dupes = run.consecutive_dupes
     target.last_posted_at = run.last_posted_at
-    target.last_failure_hash = run.last_failure_hash
-    target.last_failure_at = run.last_failure_at
     if not keep_pause:
         target.consecutive_failures = run.consecutive_failures
+        target.last_failure_hash = run.last_failure_hash
+        target.last_failure_at = run.last_failure_at
     # Same shape as the other runtime->disk copies on this call: a
     # field `_execute` sets on the in-memory `run` is invisible after
     # reload unless copied here explicitly. A cancelled run never
     # reached the stamp in `_execute`, so on it these still hold the
     # last completed run's values and the copy changes nothing.
+    target.limit_hold_until = run.limit_hold_until
     target.last_retry_count = run.last_retry_count
     target.last_retry_run_ts = run.last_retry_run_ts
+
+
+def pause_at_current_limit(target: CronJob, run: CronJob) -> None:
+    """Decide the auto-pause a failed recurring run causes against ``target``'s limit.
+
+    The run counted its failure on its own copy of the job, against the limit
+    that copy held. ``target`` is the store's copy, after ``apply_run_record``,
+    and carries the limit as stored, so a limit saved while the run was in
+    flight decides here, in both directions. A one-shot keeps its own pause, and
+    a run that started auto-paused keeps the pause it started in. The decision
+    is written onto the record ``run``, so each later apply of the record starts
+    from it and audits only a decision that changed. An auth-expiry failure
+    (``run.failure_auth_expiry``) never pauses, as in ``CronJob.record_failure``.
+
+    The notice for a pause this decision lands fires at the save that
+    persists it (``store_sync._save``'s rising edge), never here: an apply
+    can be provisional, and the scheduler can run the job on the store's own
+    object, so nothing at this layer is authoritative.
+    """
+    if not run.failure_recorded or run.auto_paused_at_start or run.schedule.kind == "at":
+        return
+    limit = target.auto_pause_limit()
+    paused = (
+        limit is not None and target.consecutive_failures >= limit and not run.failure_auth_expiry
+    )
+    if target.auto_paused != paused:
+        target.auto_paused = paused
+        target.enabled = not (paused or target.user_paused)
+    if run.auto_paused != paused:
+        run.auto_paused = paused
+        target._audit_pause_change("auto_paused" if paused else "auto_pause_cleared")

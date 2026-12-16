@@ -68,6 +68,22 @@ def _requested_slot(gateway) -> str:
     return gateway.dashboard_state.request_approval.await_args.kwargs["slot"]
 
 
+class TestTheApprovalNamesWhatAsked:
+    """The dashboard request carries the callback's ``requester``: which job asked."""
+
+    @pytest.mark.asyncio
+    async def test_a_cron_jobs_name_reaches_the_dashboard_request(self) -> None:
+        gateway = _make_gateway()
+        with patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False):
+            approve_fn = gateway._interactive_approval("cron", requester="cron job j1: nightly")
+            await approve_fn(_event(), "")
+        gateway.dashboard_state.request_approval.assert_awaited_once()
+        assert (
+            gateway.dashboard_state.request_approval.await_args.kwargs["requester"]
+            == "cron job j1: nightly"
+        )
+
+
 class TestUnownedBackgroundApprovalHasNoSlot:
     """An approval with no owning conversation must not adopt one."""
 
@@ -152,11 +168,14 @@ class TestUnownedBackgroundApprovalHasNoSlot:
         """The common case the old rule made vacuous: one trusted chat open."""
         gateway = _make_gateway()
         gateway.dashboard_state._slots = {"slot-only": _slot(running=True, trust=True)}
+        # A refusing prompt makes the answer tell the prompt from a trust short-circuit.
+        gateway.dashboard_state.request_approval = AsyncMock(return_value=False)
 
         with patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False):
             approve_fn = gateway._interactive_approval("cron")
-            await approve_fn(_event("req-bg-3b"), "")
+            result = await approve_fn(_event("req-bg-3b"), "")
 
+        assert result is False, "one trusted chat must not auto-approve a cron command"
         gateway.dashboard_state.request_approval.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -217,18 +236,114 @@ class TestOwnedApprovalStillRoutesToItsSlot:
         assert _requested_slot(gateway) == "slot-spawner"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("marked", [True, False])
+    async def test_a_held_bot_limit_beats_slot_trust_and_auto_approve_sources(
+        self, monkeypatch, marked
+    ) -> None:
+        """A call under a moved Bot's held limit reaches the card (``mate_held_rules``),
+        whether the unattended gate marked it or the parent session is the Bot's."""
+        from kiro_crew import mate_held_rules
+
+        gateway = _make_gateway()
+        gateway.dashboard_state._slots = {"slot-owner": _slot(running=True, trust=True)}
+        gateway._cfg.hooks.get = MagicMock(return_value=["autonudge"])
+        gateway.dashboard_state.request_approval = AsyncMock(return_value=False)
+        monkeypatch.setattr(
+            mate_held_rules, "held_for", lambda *a, **k: [] if marked else ["deny shell"]
+        )
+
+        with patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False):
+            approve_fn = gateway._interactive_approval("autonudge")
+            if marked:
+                with mate_held_rules.held_call(["deny shell"]):
+                    result = await approve_fn(_event("req-held"), "dashboard:slot-owner")
+            else:
+                result = await approve_fn(_event("req-held"), "dashboard:slot-owner")
+
+        assert result is False
+        assert _requested_slot(gateway) == "slot-owner"
+
+    @pytest.mark.asyncio
+    async def test_without_a_held_limit_auto_approve_sources_still_approve(
+        self, monkeypatch
+    ) -> None:
+        from kiro_crew import mate_held_rules
+
+        gateway = _make_gateway()
+        gateway._cfg.hooks.get = MagicMock(return_value=["autonudge"])
+        monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: [])
+
+        with patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False):
+            result = await gateway._interactive_approval("autonudge")(_event("r"), "")
+
+        assert result is True
+        gateway.dashboard_state.request_approval.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("held", [True, False])
+    async def test_with_no_ui_a_held_call_is_refused_and_the_rest_approved(
+        self, monkeypatch, held
+    ) -> None:
+        """No surface to ask on: a held Bot limit fails closed, as a child request does."""
+        from kiro_crew import mate_held_rules
+
+        gateway = _make_gateway()
+        gateway.dashboard_state = None
+        monkeypatch.setattr(
+            mate_held_rules, "held_for", lambda *a, **k: ["deny shell"] if held else []
+        )
+
+        with patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False):
+            result = await gateway._interactive_approval("cron")(_event("req-noui"), "")
+
+        assert result is (not held)
+
+    @pytest.mark.asyncio
     async def test_failing_resolver_does_not_fall_back_to_a_guess(self) -> None:
         """A resolver that finds nothing yields no slot -- never a bystander."""
         gateway = _make_gateway()
         gateway.dashboard_state._slots = {"slot-other": _slot(running=True)}
 
         with patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False):
-            approve_fn = gateway._interactive_approval(
-                "subagent", slot_resolver=lambda _rid: ""
-            )
+            approve_fn = gateway._interactive_approval("subagent", slot_resolver=lambda _rid: "")
             await approve_fn(_event("req-owned-4"), "")
 
         assert _requested_slot(gateway) == ""
+
+
+class TestNestedSubagentPromptShowsInRootChat:
+    """A nested run's prompt is shown in its root chat's tab, never answered by its Trust."""
+
+    @pytest.mark.asyncio
+    async def test_nested_prompt_is_raised_in_root_tab_and_not_auto_approved(self) -> None:
+        """Asked under ``subagent:p1`` (a key no tab shows): the card goes to ``main``.
+
+        ``main`` is trusted, but the Trust slot stays the run's own parent key, so
+        the root chat's Trust must not approve the nested call: the prompt is raised.
+        """
+        from kiro_crew.subagent_parts.run_record import SubagentInfo
+
+        gateway = _make_gateway()
+        gateway.dashboard_state._slots = {"main": _slot(running=True, trust=True)}
+        gateway.dashboard_state.subagents.all_agents = [
+            SubagentInfo(
+                id="p1",
+                task="nested",
+                conversation_key="",
+                root_session_key="dashboard:main",
+                parent_session_key="subagent:p0",
+                done=False,
+                started=1.0,
+            )
+        ]
+        gateway.dashboard_state.request_approval = AsyncMock(return_value=False)
+
+        with patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False):
+            approve_fn = gateway._interactive_approval("subagent")
+            result = await approve_fn(_event("1"), "subagent:p1")
+
+        assert _requested_slot(gateway) == "main"
+        assert result is False, "the root chat's Trust must not answer a nested run's call"
 
 
 def _child_lf_event(request_id: str = "req-child-1") -> LLMEvent:
@@ -278,9 +393,7 @@ class TestLowFidelityChildNeverAutoApproved:
         gateway = _make_gateway()
         gateway.dashboard_state._slots = {"slot-1": _slot(running=True, trust=True)}
         gateway.sessions.get_pid = MagicMock(return_value=None)
-        approve_fn = gateway._interactive_approval(
-            "subagent", slot_resolver=lambda _rid: "slot-1"
-        )
+        approve_fn = gateway._interactive_approval("subagent", slot_resolver=lambda _rid: "slot-1")
         assert await approve_fn(_child_lf_event()) is True
         gateway.dashboard_state.request_approval.assert_awaited_once()
 
@@ -375,9 +488,7 @@ class TestIdentityTrustedChildHonorsUnconditionalGrants:
         gateway = _make_gateway()
         gateway.dashboard_state._slots = {"slot-1": _slot(running=True, trust=True)}
         gateway.sessions.get_pid = MagicMock(return_value=None)
-        approve_fn = gateway._interactive_approval(
-            "subagent", slot_resolver=lambda _rid: "slot-1"
-        )
+        approve_fn = gateway._interactive_approval("subagent", slot_resolver=lambda _rid: "slot-1")
         assert await approve_fn(_child_identity_event()) is True
         gateway.dashboard_state.request_approval.assert_not_awaited()
 
@@ -388,9 +499,7 @@ class TestIdentityTrustedChildHonorsUnconditionalGrants:
         gateway = _make_gateway()
         gateway.dashboard_state._slots = {"slot-1": _slot(running=True, trust=False)}
         gateway.sessions.get_pid = MagicMock(return_value=None)
-        approve_fn = gateway._interactive_approval(
-            "subagent", slot_resolver=lambda _rid: "slot-1"
-        )
+        approve_fn = gateway._interactive_approval("subagent", slot_resolver=lambda _rid: "slot-1")
         assert await approve_fn(_child_identity_event()) is True
         gateway.dashboard_state.request_approval.assert_awaited_once()
 
@@ -401,9 +510,7 @@ class TestIdentityTrustedChildHonorsUnconditionalGrants:
         gateway = _make_gateway()
         gateway.dashboard_state._slots = {"slot-1": _slot(running=True, trust=True)}
         gateway.sessions.get_pid = MagicMock(return_value=None)
-        approve_fn = gateway._interactive_approval(
-            "subagent", slot_resolver=lambda _rid: "slot-1"
-        )
+        approve_fn = gateway._interactive_approval("subagent", slot_resolver=lambda _rid: "slot-1")
         assert await approve_fn(_child_lf_event()) is True
         gateway.dashboard_state.request_approval.assert_awaited_once()
 

@@ -10,6 +10,8 @@ temp-file cleanup in ``finally``.
 from __future__ import annotations
 
 import asyncio
+import threading
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -103,6 +105,27 @@ async def test_missing_app_directory_fails_without_spawning(monkeypatch, tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_app_directory_check_runs_off_the_event_loop(monkeypatch, tmp_path) -> None:
+    app_root = tmp_path / "absent-app"
+    monkeypatch.setattr(lifecycle_scripts, "apps_dir", lambda: tmp_path)
+    monkeypatch.setattr(lifecycle_scripts, "app_execution_denied", lambda *a, **k: None)
+    loop_thread = threading.current_thread()
+    seen: list[threading.Thread] = []
+    real_is_dir = Path.is_dir
+
+    def _recording_is_dir(self: Path) -> bool:
+        if self == app_root:
+            seen.append(threading.current_thread())
+        return real_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", _recording_is_dir)
+    result = await lifecycle_scripts.run_lifecycle_script("absent-app", "echo hi")
+    assert result["failed"] is True
+    assert seen, "the app directory was never checked"
+    assert loop_thread not in seen, "the app directory check ran on the event loop thread"
+
+
+@pytest.mark.asyncio
 async def test_extra_env_is_merged_into_the_minimal_env(admit, tmp_path) -> None:
     (tmp_path / "demo-app").mkdir()
     calls = admit(_Process(output=b"ok\n"))
@@ -138,78 +161,26 @@ async def test_nonzero_exit_marks_the_run_failed(admit, tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_timeout_kills_the_process_tree(admit, monkeypatch, tmp_path) -> None:
+async def test_timeout_stops_the_process_group_with_the_term_grace(
+    admit, monkeypatch, tmp_path
+) -> None:
     (tmp_path / "demo-app").mkdir()
     proc = _Process(hang=True)
     admit(proc)
-    killed: list[tuple[int, Any]] = []
+    stopped: list[tuple[Any, float]] = []
 
-    async def _kill_tree(pid, sig):
-        killed.append((pid, sig))
+    async def _stop(stopped_proc, *, grace, reap_timeout=None):
+        stopped.append((stopped_proc, grace))
+        stopped_proc.returncode = -9
 
-    monkeypatch.setattr(platform_compat, "kill_process_tree_async", _kill_tree)
+    monkeypatch.setattr(platform_compat, "terminate_and_reap", _stop)
+    monkeypatch.setattr(platform_compat, "pgroup_exists", lambda pgid: False)
     monkeypatch.setattr(lifecycle_scripts, "_TERM_GRACE_SECS", 0.01)
     result = await lifecycle_scripts.run_lifecycle_script("demo-app", "sleep 99", timeout=7)
     assert result == {"output": "script timed out after 7s", "failed": True}
-    # Graceful SIGTERM first with a bounded grace window (a script's cleanup
-    # trap can run), then the shared helper escalates the whole tree to
-    # SIGKILL when the child ignored the TERM.
-    assert killed == [(proc.pid, platform_compat.SIGTERM), (proc.pid, platform_compat.SIGKILL)]
-    # The pid-scoped kill is the helper's second barrel after the tree signal.
-    assert proc.killed is True
-    # The critical pin: every post-kill wait drains pipes via communicate();
-    # a bare wait() on a killed child blocked writing into a full pipe would
-    # hang the caller forever. Calls: the site's own wait, the TERM
-    # grace, and the escalation reap.
-    assert proc.communicate_calls == 3
-    assert proc.waited is False
-
-
-@pytest.mark.asyncio
-async def test_timeout_grace_lets_a_term_trap_finish_without_sigkill(
-    admit, monkeypatch, tmp_path
-) -> None:
-    """A script whose TERM trap exits within the grace window is never
-    SIGKILLed — the graceful path stays graceful."""
-    (tmp_path / "demo-app").mkdir()
-    proc = _Process(hang=True)
-    admit(proc)
-    killed: list[tuple[int, Any]] = []
-
-    async def _kill_tree(pid, sig):
-        killed.append((pid, sig))
-        # The script's TERM trap runs and the child exits inside the grace
-        # window: the next communicate() returns instead of hanging.
-        proc._hang = False
-        proc.returncode = 0
-
-    monkeypatch.setattr(platform_compat, "kill_process_tree_async", _kill_tree)
-    result = await lifecycle_scripts.run_lifecycle_script("demo-app", "sleep 99", timeout=7)
-    assert result == {"output": "script timed out after 7s", "failed": True}
-    assert killed == [(proc.pid, platform_compat.SIGTERM)]  # no SIGKILL escalation
-    assert proc.killed is False
-    assert proc.waited is False
-
-
-@pytest.mark.asyncio
-async def test_timeout_falls_back_to_kill_when_tree_kill_fails(
-    admit, monkeypatch, tmp_path
-) -> None:
-    (tmp_path / "demo-app").mkdir()
-    proc = _Process(hang=True)
-    admit(proc)
-
-    async def _kill_tree(pid, sig):
-        raise OSError("no such process group")
-
-    async def _wait_boom():
-        raise RuntimeError("reap failed")
-
-    monkeypatch.setattr(platform_compat, "kill_process_tree_async", _kill_tree)
-    monkeypatch.setattr(proc, "wait", _wait_boom)
-    result = await lifecycle_scripts.run_lifecycle_script("demo-app", "sleep 99", timeout=1)
-    assert result == {"output": "script timed out after 1s", "failed": True}
-    assert proc.killed is True
+    # SIGTERM first with the grace, then SIGKILL of what is left, is the shared
+    # helper's job; real processes cover it in test_apps_timeout_kills_term_ignoring_step.py.
+    assert stopped == [(proc, 0.01)]
 
 
 @pytest.mark.asyncio

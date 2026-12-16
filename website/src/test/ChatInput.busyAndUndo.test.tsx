@@ -5,8 +5,8 @@
 // module mocks and the beforeEach below are copied from it word for word, and
 // defaultProps lives in ChatInputTestUtils.tsx.
 import React from 'react'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, fireEvent, waitFor } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
+import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { releaseComposerForKeyboardSwitch } from '../pages/chat/composerFocus'
 import { safeSetItem } from '../utils/safeStorage'
@@ -14,6 +14,7 @@ import ChatInput from '../components/ChatInput'
 import { stubStripHeights } from './stripHeights'
 import type { PasteBlock } from '../utils/pasteTokens'
 import { defaultProps } from './ChatInputTestUtils'
+import { registerComposerUpload, unregisterComposerUpload } from '../utils/composerSendHolds'
 
 // isTouchDevice gates the autoFocusKey effect (tapping a session must not pop
 // the soft keyboard). Default false so the desktop cases behave as before; a
@@ -46,7 +47,7 @@ describe('ChatInput', () => {
     it('focuses textarea when key changes', () => {
       const { rerender } = renderWithProviders(<ChatInput {...defaultProps} autoFocusKey="A" />)
       const ta = screen.getByLabelText('Message input')
-      ta.blur()
+      act(() => ta.blur())
       expect(ta).not.toHaveFocus()
       rerender(<ChatInput {...defaultProps} autoFocusKey="B" />)
       expect(ta).toHaveFocus()
@@ -55,7 +56,7 @@ describe('ChatInput', () => {
     it('does not re-focus on a re-render with the same key', () => {
       const { rerender } = renderWithProviders(<ChatInput {...defaultProps} autoFocusKey="A" />)
       const ta = screen.getByLabelText('Message input')
-      ta.blur()
+      act(() => ta.blur())
       rerender(<ChatInput {...defaultProps} autoFocusKey="A" />)
       expect(ta).not.toHaveFocus()
     })
@@ -63,7 +64,7 @@ describe('ChatInput', () => {
     it('skips exactly one autofocus after a keyboard-driven switch released the composer (macOS chord chaining)', () => {
       const { rerender } = renderWithProviders(<ChatInput {...defaultProps} autoFocusKey="A" />)
       const ta = screen.getByLabelText('Message input')
-      ta.blur()
+      act(() => ta.blur())
       // A keyboard jump armed the release: this switch's autofocus is
       // skipped so the next chord is not input-gated dead on macOS.
       releaseComposerForKeyboardSwitch()
@@ -90,7 +91,7 @@ describe('ChatInput', () => {
       const { rerender } = renderWithProviders(<ChatInput {...defaultProps} autoFocusKey="A" />)
       const ta = screen.getByLabelText('Message input')
       expect(ta).toHaveFocus()
-      ta.blur()
+      act(() => ta.blur())
       rerender(<ChatInput {...defaultProps} autoFocusKey="A" disabled />)
       expect(ta).not.toHaveFocus()
       rerender(<ChatInput {...defaultProps} autoFocusKey="A" disabled={false} />)
@@ -102,7 +103,7 @@ describe('ChatInput', () => {
       // Focus must NOT be lost — it should land once disabled flips false.
       const { rerender } = renderWithProviders(<ChatInput {...defaultProps} autoFocusKey="A" disabled />)
       const ta = screen.getByLabelText('Message input')
-      ta.blur()
+      act(() => ta.blur())
       rerender(<ChatInput {...defaultProps} autoFocusKey="B" disabled />)
       expect(ta).not.toHaveFocus()
       rerender(<ChatInput {...defaultProps} autoFocusKey="B" disabled={false} />)
@@ -117,7 +118,7 @@ describe('ChatInput', () => {
         </>,
       )
       const other = screen.getByTestId('other')
-      other.focus()
+      act(() => other.focus())
       expect(other).toHaveFocus()
       rerender(
         <>
@@ -161,7 +162,7 @@ describe('ChatInput', () => {
       const onStop = vi.fn()
       renderWithProviders(<ChatInput {...defaultProps} isRunning onStop={onStop} stopState="soft_pending" />)
       const btn = screen.getByTestId('stop-button-pulsing')
-      expect(btn).toHaveAttribute('aria-label', 'Force kill session (discards in-progress work and queued messages)')
+      expect(btn).toHaveAttribute('aria-label', 'Force stop (your messages stay; in-progress work and queued messages are discarded)')
       fireEvent.click(btn)
       expect(onStop).toHaveBeenCalled()
     })
@@ -178,7 +179,7 @@ describe('ChatInput', () => {
     it('shows disabled killing spinner when stopState is killing (after isRunning false)', () => {
       const onStop = vi.fn()
       renderWithProviders(<ChatInput {...defaultProps} isRunning={false} onStop={onStop} stopState="killing" />)
-      const btn = screen.getByRole('button', { name: 'Killing session' })
+      const btn = screen.getByRole('button', { name: 'Force stopping session' })
       expect(btn).toBeDisabled()
       fireEvent.click(btn)
       expect(onStop).not.toHaveBeenCalled()
@@ -192,6 +193,85 @@ describe('ChatInput', () => {
       fireEvent.click(btn)
       expect(onSend).toHaveBeenCalled()
       expect(onStop).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('Optimize prompt while a turn runs (issue #23572)', () => {
+    // Optimize rewrites the draft and never sends, so a running turn must not
+    // take it away: a steer or queued prompt is written mid-turn. The busy send
+    // cluster is at its button cap, so mid-turn it is a row in the "+" menu.
+    const busy = { ...defaultProps, value: 'tighten this', isRunning: true, onStop: vi.fn(), onUploadFiles: vi.fn() }
+    const openPlusMenu = () => fireEvent.click(screen.getByTitle('Add files & options'))
+    const optimizeRow = () => screen.queryByTestId('composer-menu-optimize')
+
+    it('offers Optimize in the + menu while a draft would queue, and adds no button to the send cluster', () => {
+      renderWithProviders(<ChatInput {...busy} />)
+      expect(screen.getByRole('button', { name: 'Queue message' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Optimize prompt' })).not.toBeInTheDocument()
+      openPlusMenu()
+      expect(optimizeRow()).toHaveTextContent('Optimize prompt')
+      expect(optimizeRow()).not.toBeDisabled()
+    })
+
+    it('offers it beside the steer/queue split button too', () => {
+      renderWithProviders(<ChatInput {...busy} canSteer onSteer={vi.fn()} />)
+      expect(screen.getByTestId('busy-send-button')).toBeInTheDocument()
+      openPlusMenu()
+      expect(optimizeRow()).not.toBeDisabled()
+    })
+
+    it('disables the row on an empty composer, as the idle button is', () => {
+      renderWithProviders(<ChatInput {...busy} value="" />)
+      expect(screen.getByTestId('stop-button-armed')).toBeInTheDocument()
+      openPlusMenu()
+      expect(optimizeRow()).toBeDisabled()
+    })
+
+    it('keeps the same row when idle (#41795), and has none when the host opted out', () => {
+      const { unmount } = renderWithProviders(<ChatInput {...busy} isRunning={false} />)
+      expect(screen.queryByRole('button', { name: 'Optimize prompt' })).not.toBeInTheDocument()
+      openPlusMenu()
+      expect(optimizeRow()).toHaveTextContent('Optimize prompt')
+      unmount()
+      renderWithProviders(<ChatInput {...busy} promptOptimizer={false} />)
+      openPlusMenu()
+      expect(optimizeRow()).not.toBeInTheDocument()
+    })
+
+    it('offers it in the + menu on the collapsible touch host, with no overflow', () => {
+      touchEnv.touch = true
+      renderWithProviders(<ChatInput {...busy} collapsible />)
+      expect(screen.queryByTestId('composer-more-trigger')).not.toBeInTheDocument()
+      openPlusMenu()
+      expect(screen.getByTestId('composer-menu-optimize')).toHaveTextContent('Optimize prompt')
+    })
+
+    it('keeps it in the + menu on touch when idle too, with no shortcut tooltip', () => {
+      touchEnv.touch = true
+      renderWithProviders(<ChatInput {...busy} isRunning={false} collapsible />)
+      expect(screen.queryByRole('button', { name: 'Optimize prompt' })).not.toBeInTheDocument()
+      openPlusMenu()
+      const row = screen.getByTestId('composer-menu-optimize')
+      expect(row).toHaveTextContent('Optimize prompt')
+      expect(row).not.toHaveAttribute('title')
+    })
+
+    it('starts the optimize from the row, and holds the queue button while it rewrites the draft', async () => {
+      const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation(() => new Promise<Response>(() => {}))
+      try {
+        const onSend = vi.fn()
+        renderWithProviders(<ChatInput {...busy} onSend={onSend} />)
+        openPlusMenu()
+        fireEvent.click(optimizeRow()!)
+        await waitFor(() => expect(fetchSpy.mock.calls.some(c => String(c[0]).includes('optimize'))).toBe(true))
+        expect(optimizeRow()).not.toBeInTheDocument() // the menu closed
+        const queue = screen.getByRole('button', { name: 'Queue message' })
+        await waitFor(() => expect(queue).toBeDisabled())
+        fireEvent.click(queue)
+        expect(onSend).not.toHaveBeenCalled()
+      } finally {
+        fetchSpy.mockRestore()
+      }
     })
   })
 
@@ -237,6 +317,20 @@ describe('ChatInput', () => {
       expect(send).not.toBeDisabled()
       fireEvent.click(send)
       expect(p.onSend).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('an image still uploading mid-turn', () => {
+    // A pasted image is not staged until its upload lands. The person reaches
+    // for Send the moment they paste, so the send slot must not be Stop then.
+    it('keeps Stop out of the send slot and shows the held send button', () => {
+      const slot = 'busy-upload-slot'
+      const upload = new AbortController()
+      act(() => registerComposerUpload(slot, upload, 'pasted.png'))
+      onTestFinished(() => { act(() => unregisterComposerUpload(slot, upload)) })
+      renderWithProviders(<ChatInput {...defaultProps} isRunning canSteer onStop={vi.fn()} onSteer={vi.fn()} uploadSlot={slot} holdSend />)
+      expect(screen.queryByTestId('stop-button-armed')).not.toBeInTheDocument()
+      expect(screen.getByTestId('busy-send-button')).toBeDisabled()
     })
   })
 
@@ -489,7 +583,7 @@ describe('ChatInput', () => {
     it('focuses textarea when "/" is pressed outside any input', () => {
       renderWithProviders(<ChatInput {...defaultProps} />)
       const ta = screen.getByLabelText('Message input')
-      ;(ta as HTMLElement).blur()
+      act(() => (ta as HTMLElement).blur())
       fireEvent.keyDown(document, { key: '/' })
       expect(document.activeElement).toBe(ta)
     })
@@ -497,7 +591,7 @@ describe('ChatInput', () => {
     it('does not intercept "/" when already typing in the textarea', () => {
       renderWithProviders(<ChatInput {...defaultProps} />)
       const ta = screen.getByLabelText('Message input')
-      ta.focus()
+      act(() => ta.focus())
       fireEvent.keyDown(ta, { key: '/' })
       expect(document.activeElement).toBe(ta)
     })

@@ -239,7 +239,11 @@ async def test_corrupt_snapshot_is_ignored(tmp_path):
 
 
 def _snapshot(state: DashboardState, slot_key: str = "s1") -> object:
-    return state._context_snapshots.get(slot_key)
+    """The slot's recorded reading without ``at``, when it was taken (pinned on its own)."""
+    snapshot = state._context_snapshots.get(slot_key)
+    if not isinstance(snapshot, dict):
+        return snapshot
+    return {key: value for key, value in snapshot.items() if key != "at"}
 
 
 def _flush(state: DashboardState) -> None:
@@ -313,9 +317,33 @@ def test_repeating_the_same_reading_leaves_nothing_to_flush(tmp_path, monkeypatc
     assert writes.call_count == 1
 
     state.broadcast_context_usage("s1", {"slot": "s1", "pct": 11.4})
+    assert state._context_snapshots_dirty is False
+    assert _snapshot(state) == {"pct": 11.4, "model": "claude-opus-5"}
     _flush(state)
 
     assert writes.call_count == 1  # still one — the repeat was a no-op
+
+
+def test_a_reading_records_when_it_was_first_taken(tmp_path, monkeypatch):
+    # The context cap reads ``at`` as the chat's last turn end once its session is
+    # gone. A repeat measures no new request, so it keeps the first time.
+    from kiro_crew.dashboard.state_parts.dashboard_services import _persistence_for
+
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1").model = "claude-opus-5"
+    state.broadcast_ws = MagicMock()
+    clock = iter([1_000.0, 2_000.0, 3_000.0])
+    monkeypatch.setattr(  # flake-ok: a scripted wall clock; nothing waits on it
+        _persistence_for(state), "_wall_time_provider", lambda: next(clock)
+    )
+
+    state.broadcast_context_usage("s1", {"slot": "s1", "pct": 11.4})
+    assert state._context_snapshots["s1"]["at"] == 1_000.0
+    state.broadcast_context_usage("s1", {"slot": "s1", "pct": 11.4})
+    assert state._context_snapshots["s1"]["at"] == 1_000.0
+    state.broadcast_context_usage("s1", {"slot": "s1", "pct": 12.0})
+
+    assert state._context_snapshots["s1"] == {"pct": 12.0, "model": "claude-opus-5", "at": 2_000.0}
 
 
 def test_ephemeral_slot_leaves_no_snapshot(tmp_path):
@@ -451,7 +479,7 @@ def test_overlapping_flushes_cannot_roll_the_file_back(tmp_path, monkeypatch):
     # then buries once released.
     deadline = time.monotonic() + 1.0
     while not completed_payloads and time.monotonic() < deadline:
-        time.sleep(0.01)
+        time.sleep(0.01)  # flake-ok: absence window; a completed payload is the failure signal
 
     release_first_write.set()
     flush_a.join(5)

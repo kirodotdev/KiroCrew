@@ -7,14 +7,17 @@
  * (The activity-panel open toggle lives in the ChatTitleOverlay session header, not
  * the top bar — see ChatPage.responsivePanel.test.tsx for its coverage.)
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, screen, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { safeSetItem } from '../utils/safeStorage'
-import { setDesktopUpdateAvailable } from '../store/dashboardSlice'
+import { setDesktopUpdateAvailable, sseStatus } from '../store/dashboardSlice'
+import type { StatusData } from '../types'
 import { MAC_FULLSCREEN_TOP_RESERVE_PX } from '../lib/electron'
 import { api } from '../api/client'
 import { namedCeiling } from './namedCeiling'
+import { TOPBAR_CONTAINER_FOLDS } from '../lib/useTopbarCollapse'
+import { setActiveId } from '../store/instancesSlice'
 
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
 vi.mock('../pages/SystemPage', () => ({ default: () => null }))
@@ -23,7 +26,20 @@ vi.mock('../pages/LogsPage', () => ({ default: () => null }))
 vi.mock('../pages/KiroCrewAgentsPage', () => ({ default: () => null }))
 vi.mock('../pages/NotificationsPage', () => ({ default: () => null }))
 vi.mock('../pages/SchedulePage', () => ({ default: () => null }))
-vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }) }))
+// The real hook marks the gateway connected when its socket opens; this stub's
+// socket opens on mount, since a status reply alone never reads as online.
+vi.mock('../hooks/useWebSocket', async () => {
+  const { useEffect } = await import('react')
+  const { useDispatch } = await import('react-redux')
+  const { sseConnected } = await import('../store/dashboardSlice')
+  return {
+    useWebSocket: () => {
+      const dispatch = useDispatch()
+      useEffect(() => { dispatch(sseConnected()) }, [dispatch])
+      return { subscribeLogs: () => {} }
+    },
+  }
+})
 vi.mock('../hooks/useAgents', () => ({ useAgents: vi.fn(() => ({ agents: [{ name: 'kirocrew' }], defaultAgent: 'kirocrew' })) }))
 vi.mock('../providers/context', () => ({ useProvider: () => ({ id: 'acp' }) }))
 vi.mock('../components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <span>{content}</span>, Lightbox: () => null }))
@@ -101,6 +117,104 @@ describe('App top bar — readout capsule collapse', () => {
     expect(localStorage.getItem('mc-topbar-capsule-collapsed')).toBe('0')
   })
 
+  describe('while a fold hides the readouts', () => {
+    // jsdom runs no container queries or measured ladder, so the fold is
+    // stood in for by the one thing every fold rule does to the probe.
+    let foldStyle: HTMLStyleElement
+    const StubObserver = globalThis.ResizeObserver
+    beforeEach(() => {
+      foldStyle = document.createElement('style')
+      foldStyle.textContent = '.tb-capsule-fold-probe{display:none}'
+      document.head.appendChild(foldStyle)
+      // A real observer delivers once after observe; the file's stub never
+      // does. Delivered for the actions group only, where the fold is read.
+      globalThis.ResizeObserver = class {
+        constructor(private cb: ResizeObserverCallback) {}
+        observe(el: Element) {
+          if (!el.classList.contains('tb-right')) return
+          const entry = { target: el, contentRect: el.getBoundingClientRect() } as unknown as ResizeObserverEntry
+          queueMicrotask(() => act(() => this.cb([entry], this as unknown as ResizeObserver)))
+        }
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver
+    })
+    afterEach(() => {
+      foldStyle.remove()
+      globalThis.ResizeObserver = StubObserver
+    })
+
+    const foldedDot = async () => {
+      const dot = await screen.findByLabelText(/Gateway connected/i)
+      await waitFor(() => expect(dot.getAttribute('aria-haspopup')).toBe('dialog'))
+      return dot
+    }
+
+    it('reads the fold from a probe that every fold rule hides', async () => {
+      const { container } = renderWithProviders(<App />, { route: '/chat' })
+      await foldedDot()
+      const probe = container.querySelector('.tb-capsule-fold-probe') as HTMLElement
+      // The one selector the measured rung and both container rungs share.
+      expect(probe.matches(TOPBAR_CONTAINER_FOLDS.right[5]!)).toBe(true)
+    })
+
+    it('closes on a click outside and when the Crew is hidden', async () => {
+      const { store } = renderWithProviders(<App />, { route: '/chat' })
+      const dot = await foldedDot()
+      fireEvent.click(dot)
+      expect(screen.getByTestId('capsule-fold-popover')).toBeTruthy()
+      fireEvent.pointerDown(document.body)
+      expect(screen.queryByTestId('capsule-fold-popover')).toBeNull()
+
+      fireEvent.click(dot)
+      expect(screen.getByTestId('capsule-fold-popover')).toBeTruthy()
+      act(() => { store.dispatch(setActiveId('remote-crew')) })
+      await waitFor(() => expect(screen.queryByTestId('capsule-fold-popover')).toBeNull())
+    })
+
+    it('opens the readouts in a popover and leaves the saved toggle alone', async () => {
+      renderWithProviders(<App />, { route: '/chat' })
+      const dot = await foldedDot()
+      expect(dot.getAttribute('aria-expanded')).toBe('false')
+      expect(dot.getAttribute('aria-label')).toMatch(/click to expand readouts/)
+      expect(screen.queryByTestId('capsule-fold-popover')).toBeNull()
+      const saved = localStorage.getItem('mc-topbar-capsule-collapsed')
+
+      fireEvent.click(dot)
+      const popover = screen.getByTestId('capsule-fold-popover')
+      expect(within(popover).getByLabelText('System metrics')).toBeTruthy()
+      expect(popover.getAttribute('aria-label')).toBe('Readouts')
+      expect(dot.getAttribute('aria-expanded')).toBe('true')
+      expect(dot.getAttribute('aria-label')).toMatch(/click to collapse readouts/)
+      expect(localStorage.getItem('mc-topbar-capsule-collapsed')).toBe(saved)
+
+      fireEvent.click(dot)
+      expect(screen.queryByTestId('capsule-fold-popover')).toBeNull()
+      expect(dot.getAttribute('aria-expanded')).toBe('false')
+      expect(localStorage.getItem('mc-topbar-capsule-collapsed')).toBe(saved)
+    })
+
+    it('opens the readouts even when the capsule was collapsed before the fold', async () => {
+      safeSetItem('mc-topbar-capsule-collapsed', '1')
+      renderWithProviders(<App />, { route: '/chat' })
+      const dot = await foldedDot()
+      fireEvent.click(dot)
+      expect(within(screen.getByTestId('capsule-fold-popover')).getByLabelText('System metrics')).toBeTruthy()
+      expect(localStorage.getItem('mc-topbar-capsule-collapsed')).toBe('1')
+    })
+
+    it('closes on Escape and hands focus back to the dot', async () => {
+      renderWithProviders(<App />, { route: '/chat' })
+      const dot = await foldedDot()
+      fireEvent.click(dot)
+      const popover = screen.getByTestId('capsule-fold-popover')
+      expect(document.activeElement).toBe(popover)
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(screen.queryByTestId('capsule-fold-popover')).toBeNull()
+      expect(document.activeElement).toBe(dot)
+    })
+  })
+
   it('starts collapsed when the persisted flag is set', async () => {
     safeSetItem('mc-topbar-capsule-collapsed', '1')
     renderWithProviders(<App />, { route: '/chat' })
@@ -141,6 +255,35 @@ describe('App top bar — update pill shifts the collapse-ladder budget', () => 
     expect(screen.queryByTestId('update-pill')).toBeNull()
   })
 
+  describe('with "Remind me about updates" off', () => {
+    const REMINDERS_OFF = { dashboard: { update_reminders: false } }
+    beforeEach(() => {
+      vi.mocked(api.kirocrewConfig).mockResolvedValue(REMINDERS_OFF as Awaited<ReturnType<typeof api.kirocrewConfig>>)
+    })
+    // Back to the file's own default, which rejects: the answer stays in this block.
+    afterEach(() => { vi.mocked(api.kirocrewConfig).mockReset() })
+
+    it('makes no room for the pill, and makes it for a required update', async () => {
+      // Class and pill still move together: with reminders off (Settings > About)
+      // an update that exists draws no pill, so the group must not carry the
+      // class that evicts readouts for it. A required update draws both.
+      const { container, store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
+      await screen.findByLabelText(/Gateway connected/i)
+      // The shell has read the switch before the update arrives.
+      await waitFor(() => expect(queryClient.getQueryData(['kirocrewConfig'])).toEqual(REMINDERS_OFF))
+      const group = container.querySelector('.tb-right') as HTMLElement
+
+      act(() => { store.dispatch(setDesktopUpdateAvailable(true)) })
+      expect(group.classList.contains('tb-has-update')).toBe(false)
+      expect(screen.queryByTestId('update-pill')).toBeNull()
+
+      act(() => { store.dispatch(sseStatus({ ...store.getState().dashboard.status, update_required: true, update_min_version: '9.0.0' } as StatusData)) })
+      expect(group.classList.contains('tb-has-update')).toBe(true)
+      // The required status mounts ShellHeader's lazy UpdatePill chunk.
+      expect(await screen.findByTestId('update-pill', {}, namedCeiling('REQUIRED_UPDATE_PILL_IN_APP', 5000))).toBeTruthy()
+    })
+  })
+
   it('keeps the nowrap backstop on the capsule segments', async () => {
     // The other half of the fix: if the group is ever narrower than its
     // contents (a locale wider than the measured budget, the dev-only
@@ -162,7 +305,7 @@ describe('App shell — Kiro sign-in notice', () => {
 
   it('shows a lapsed KAS sign-in above the page, outside the top bar, away from the sign-in card', async () => {
     // The persistent surface #11596 asked for: the sign-in card that already
-    // says "Sign-in expired" sits on Settings > Agent Harness, so an app-level
+    // says "Sign-in expired" sits on Settings > Kiro account, so an app-level
     // notice is the only place a user who never opens that page can learn it.
     // It is not a top-bar control: the bar's action groups are at their cap.
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'kas' } } as Awaited<ReturnType<typeof api.kirocrewConfig>>)
@@ -176,7 +319,7 @@ describe('App shell — Kiro sign-in notice', () => {
     const el = await screen.findByTestId('kiro-sign-in-notice', {}, namedCeiling('KIRO_SIGN_IN_NOTICE_IN_APP', 10000))
     expect(container.querySelector('main#main-content')?.contains(el)).toBe(true)
     expect(container.querySelector('header')?.contains(el)).toBe(false)
-    expect(el).toHaveTextContent('Kiro sign-in expired')
+    expect(el).toHaveTextContent('Sign-in expired.')
   })
 })
 
@@ -206,6 +349,31 @@ describe('App shell — macOS fullscreen class', () => {
     expect(root.classList.contains('mac-fullscreen')).toBe(false)
     expect(frame.style.paddingTop).toBe('')
     delete (window as { electronAPI?: { onFullScreenChanged?: (cb: (fs: boolean) => void) => () => void } }).electronAPI
+  })
+
+  it('keeps no band when the shell says the menu bar cannot overlap (notched display)', async () => {
+    // A notched display already puts the fullscreen window below the menu bar,
+    // so a band there is only an empty gap under it.
+    let fsCallback: ((fs: boolean, menuBarOverlap?: boolean) => void) | undefined
+    ;(window as { electronAPI?: { onFullScreenChanged?: (cb: (fs: boolean, menuBarOverlap?: boolean) => void) => () => void } }).electronAPI = {
+      onFullScreenChanged: (cb: (fs: boolean, menuBarOverlap?: boolean) => void) => { fsCallback = cb; return () => { fsCallback = undefined } },
+    }
+    const { container } = renderWithProviders(<App />, { route: '/chat' })
+    await screen.findByTestId('chat-page')
+    const root = container.querySelector('.mac-electron') as HTMLElement
+    const frame = screen.getByTestId('app-frame')
+
+    act(() => fsCallback?.(true, false))
+    expect(root.classList.contains('mac-fullscreen')).toBe(true)
+    expect(frame.style.paddingTop).toBe('')
+
+    // The same window moved to a display without a notch: the band returns.
+    act(() => fsCallback?.(true, true))
+    expect(frame.style.paddingTop).toBe(`${MAC_FULLSCREEN_TOP_RESERVE_PX}px`)
+
+    act(() => fsCallback?.(false, false))
+    expect(frame.style.paddingTop).toBe('')
+    delete (window as { electronAPI?: { onFullScreenChanged?: (cb: (fs: boolean, menuBarOverlap?: boolean) => void) => () => void } }).electronAPI
   })
 
   it('scales the fullscreen reserve by native zoom so it still covers the strip', async () => {

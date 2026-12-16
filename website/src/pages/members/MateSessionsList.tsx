@@ -1,0 +1,300 @@
+/**
+ * A crewmate's Sessions tab: the sessions it dispatched, at any depth, in the Crew
+ * panel's groups (approval, working, waiting on the mate, waiting, done).
+ *
+ * The rows come from the same two sources the Crew tab reads (`CrewWorkerList`):
+ * the open slots the store carries (`liveMateWorkers`) and the mate's
+ * `GET .../crew-workers` answer, which adds closed sessions, the ledger line and
+ * the server's own group. A 404 from an older gateway is no data, not a failure.
+ *
+ * One list, two hosts: the Profile card's Sessions tab and the Bot page side
+ * panel's Sessions tab. A row click is the host's `onOpen`; both hosts open the
+ * session in the side panel's Sessions tab, where the recap is one toggle away.
+ * A host that passes `onWatch` gets a Live button on each row whose session is
+ * browsing now (the side panel's tab passes it).
+ * The recap is read from records only, with no model call
+ * (`GET .../crew-workers/{worker}/recap`).
+ */
+import { useId, useMemo, useState, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
+import { useQuery } from '@tanstack/react-query'
+import { ChevronRight } from 'lucide-react'
+import { api } from '../../api/client'
+import { apiErrorCode, isNotFoundError } from '../../api/apiError'
+import ErrorNotice from '../../components/ErrorNotice'
+import type { ChatSlot, CrewWorker, CrewWorkerRecap } from '../../types'
+import {
+  CREW_FINISHED_GROUP,
+  CREW_GROUP_LABEL_KEY,
+  CREW_GROUP_TONE,
+  crewRouteNotServed,
+  groupCrewWorkers,
+  liveMateWorkers,
+  mergeCrewWorkers,
+  type CrewWorkerGroup,
+} from '../../lib/crewWorkers'
+import { CrewShowOlder, crewWorkersPollMs, crewWorkersQueryKey, useCrewWorkersPush } from '../chat/command-center/CrewWorkerList'
+import { readCrewWorkers } from '../../lib/crewWorkersPoll'
+import { isBrowsingNow, useBrowserLiveCurrent } from '../../hooks/useBrowserLive'
+import { timeAgo } from '../../utils/timeAgo'
+import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { parseSourceLinkUrl } from '../../utils/pullRequestLinks'
+
+/** How often an open recap is re-read. */
+export const MATE_SESSIONS_POLL_MS = 10_000
+
+/** The route is not served (an older gateway): stop asking. A 404 that names the
+ *  mate as no root yet (its thread still restoring after a restart) keeps polling. */
+function listNotServed(error: unknown): boolean {
+  return crewRouteNotServed(error) && apiErrorCode(error) !== 'not_crew_mode_root'
+}
+
+/** The recap's session left this mate's tree (a 404 that is not the mate's own
+ *  thread still restoring): stop asking. */
+function recapGone(error: unknown): boolean {
+  return isNotFoundError(error) && apiErrorCode(error) !== 'not_crew_mode_root'
+}
+
+/** `#N` for a GitHub pull-request link, so a label never names another PR. Parsed
+ *  by the shared source-link parser (`parseSourceLinkUrl`, the one the sidebar
+ *  chips use), and only when its canonical url IS the link, the shape the gateway
+ *  sends; anything else is shown as the link itself. */
+function prLabel(url: string): string {
+  const link = parseSourceLinkUrl(url)
+  return link && link.provider === 'github' && link.kind === 'change' && link.url === url ? `#${link.number}` : url
+}
+
+export const mateRecapQueryKey = (root: string, worker: string) => ['crew-worker-recap', root, worker] as const
+
+const STATUS_KEY: Record<string, string> = {
+  progress: 'pages.membersPage.recap_status_progress',
+  done: 'pages.membersPage.recap_status_done',
+  blocked: 'pages.membersPage.recap_status_blocked',
+  question: 'pages.membersPage.recap_status_question',
+}
+const REASON_KEY: Record<string, string> = {
+  approval: 'pages.membersPage.recap_reason_approval',
+  needs_human: 'pages.membersPage.recap_reason_needs_human',
+}
+const STATE_KEY: Record<string, string> = {
+  accepted: 'pages.membersPage.recap_state_accepted',
+  rejected: 'pages.membersPage.recap_state_rejected',
+  abandoned: 'pages.membersPage.recap_state_abandoned',
+}
+
+export interface MateSessionsListProps {
+  /** The mate thread's slot key: the root its sessions are stamped with. */
+  root: string
+  /** The mate's display name, for "With <name>". */
+  mateName: string
+  /** The mate's open sessions from the store. */
+  liveSlots: readonly ChatSlot[]
+  slotsLoaded: boolean
+  /** What the tab shows when the mate has no session at all. */
+  empty: ReactNode
+  /** A row click: the host opens that session. */
+  onOpen: (worker: CrewWorker) => void
+  /** Offered on a row whose session is browsing now: the host shows that live view. */
+  onWatch?: (worker: CrewWorker) => void
+  /** Shown above the groups (a failed reopen, say). */
+  notice?: ReactNode
+  /** Shown first in every state, loading and empty included (the list's switches). */
+  header?: ReactNode
+}
+
+/** The mate's sessions: its `GET .../crew-workers` answer merged with the open
+ *  slots the store carries. One query key, so every reader shares one poll. The
+ *  list is re-read when the store says the mate's sessions moved, and on the Crew
+ *  panel's slow fallback timer, as the chat page's panel reads it. */
+export function useMateSessionWorkers(root: string, liveSlots: readonly ChatSlot[]) {
+  useCrewWorkersPush(root, true)
+  const listed = useQuery({
+    queryKey: crewWorkersQueryKey(root),
+    queryFn: () => readCrewWorkers(root),
+    enabled: !!root,
+    refetchInterval: q => (listNotServed(q.state.error) ? false : crewWorkersPollMs(root, q.state)),
+  })
+  const live = useMemo(() => liveMateWorkers(liveSlots, root), [liveSlots, root])
+  const workers = useMemo(() => mergeCrewWorkers(listed.data?.workers, live), [listed.data?.workers, live])
+  return { listed, workers }
+}
+
+export default function MateSessionsList({ root, mateName, liveSlots, slotsLoaded, empty, onOpen, onWatch, notice, header }: MateSessionsListProps) {
+  const { t } = useTranslation()
+  const { listed, workers } = useMateSessionWorkers(root, liveSlots)
+  const groups = useMemo(() => groupCrewWorkers(workers), [workers])
+  const [finishedOpen, setFinishedOpen] = useState(false)
+  const failed = listed.isError && !crewRouteNotServed(listed.error)
+  // Closed sessions the answer left out: all done, so the Done count includes them.
+  const closedOmitted = listed.data?.closed_omitted ?? 0
+
+  // No root (the thread slot is still resolving) reads nothing, so it is never pending.
+  if (root && workers.length === 0 && (!slotsLoaded || listed.isPending) && !failed && !crewRouteNotServed(listed.error)) {
+    return (
+      <>
+        {header}
+        <div className="space-y-2" aria-hidden data-testid="mate-sessions-loading">
+          <div className="h-12 rounded-2xl bg-bg-hover animate-pulse" />
+          <div className="h-12 rounded-2xl bg-bg-hover animate-pulse" />
+        </div>
+      </>
+    )
+  }
+  if (workers.length === 0) {
+    return (
+      <>
+        {header}
+        {/* No hand-off: the Members page holds unsaved Profile, schedule and
+            crew-editor drafts, and Ask the agent navigates away from them. */}
+        {failed && <ErrorNotice variant="inline" message={t('pages.membersPage.sessions_read_failed')} />}
+        {empty}
+      </>
+    )
+  }
+  const label = (group: CrewWorkerGroup) =>
+    group === 'with_conductor' ? t('pages.membersPage.sessions_group_waiting_on_mate', { name: mateName }) : t(CREW_GROUP_LABEL_KEY[group])
+  return (
+    <div className="flex flex-col gap-3" data-testid="mate-sessions">
+      {header}
+      {/* No hand-off: the Members page holds unsaved Profile, schedule and
+          crew-editor drafts, and Ask the agent navigates away from them. */}
+      {failed && <ErrorNotice variant="inline" message={t('pages.membersPage.sessions_read_failed')} />}
+      {notice}
+      {groups.map(({ group, workers: rows }) => {
+        const finished = group === CREW_FINISHED_GROUP
+        const list = (
+          <ul className="list-none m-0 p-0 rounded-2xl border border-border bg-bg overflow-hidden">
+            {rows.map(w => (
+              <MateSessionRow key={w.key} worker={w} onOpen={() => onOpen(w)} onWatch={onWatch ? () => onWatch(w) : undefined} />
+            ))}
+          </ul>
+        )
+        if (finished) {
+          return (
+            <details key={group} className="group" open={finishedOpen} data-testid="mate-sessions-done"
+              onToggle={e => setFinishedOpen((e.currentTarget as HTMLDetailsElement).open)}>
+              <summary className="flex items-center gap-1 cursor-pointer list-none text-[12px] text-muted hover:text-text py-1">
+                <ChevronRight size={14} className="transition-transform group-open:rotate-90" aria-hidden="true" />
+                {`${label(group)} · ${rows.length + closedOmitted}`}
+              </summary>
+              <div className="mt-1">{list}</div>
+              <CrewShowOlder root={root} omitted={closedOmitted} />
+            </details>
+          )
+        }
+        return (
+          <section key={group} data-testid={`mate-sessions-group-${group}`} aria-label={label(group)}>
+            <h3 className="m-0 mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[1px] text-muted">
+              <span className={`inline-block h-1.5 w-1.5 rounded-full bg-current ${CREW_GROUP_TONE[group]}`} aria-hidden="true" />
+              {`${label(group)} · ${rows.length}`}
+            </h3>
+            {list}
+          </section>
+        )
+      })}
+    </div>
+  )
+}
+
+function MateSessionRow({ worker, onOpen, onWatch }: { worker: CrewWorker; onOpen: () => void; onWatch?: () => void }) {
+  const { t } = useTranslation()
+  const titleId = useId()
+  const liveId = useId()
+  const title = sessionDisplayTitle({ key: worker.key, title: worker.title })
+  const ts = worker.last_activity ? Date.parse(worker.last_activity) : 0
+  // Read only where the host offers Live; the Profile card's list does not.
+  const browsing = isBrowsingNow(useBrowserLiveCurrent(onWatch ? worker.key : null))
+  return (
+    <li className="flex items-center border-t border-border first:border-t-0" data-testid="mate-session-row" data-group={worker.group}>
+      <button type="button" onClick={onOpen}
+        className="flex-1 min-w-0 flex items-center gap-3 px-3.5 py-3 text-left hover:bg-bg-hover transition-colors cursor-pointer"
+        data-testid="mate-session-open">
+        <span className="flex-1 min-w-0 leading-tight">
+          <span id={titleId} className="block text-[13px] font-semibold truncate">{title}</span>
+          {(worker.summary || ts > 0) && (
+            <span className="block text-[11.5px] text-muted truncate">
+              {[worker.summary, ts > 0 ? timeAgo(ts) : ''].filter(Boolean).join(' · ')}
+            </span>
+          )}
+        </span>
+        <ChevronRight size={15} className="shrink-0 text-muted" aria-hidden="true" />
+      </button>
+      {/* Named "Live" and then the row's title, so the visible word comes first
+          and several Live buttons read apart. */}
+      {browsing && onWatch && (
+        <button type="button" onClick={onWatch}
+          title={t('pages.chat.browserLiveCard.expand')}
+          aria-labelledby={`${liveId} ${titleId}`}
+          className="shrink-0 mr-2.5 inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-[12px] font-semibold text-ok hover:bg-bg-hover transition-colors cursor-pointer"
+          data-testid="mate-session-watch">
+          <span aria-hidden="true" className="inline-block size-2 rounded-full bg-ok motion-safe:animate-pulse" />
+          <span id={liveId}>{t('pages.chat.browserLiveCard.live')}</span>
+        </button>
+      )}
+    </li>
+  )
+}
+
+export function MateSessionRecap({ root, worker, rowTitle }: { root: string; worker: string; rowTitle: string }) {
+  const { t } = useTranslation()
+  const recap = useQuery({
+    queryKey: mateRecapQueryKey(root, worker),
+    queryFn: () => api.crewWorkerRecap(root, worker),
+    // A 404 is final (the session left this mate's tree): stop asking. A 404 that
+    // names the mate as no root yet (its thread still restoring) keeps polling.
+    refetchInterval: q => (recapGone(q.state.error) ? false : MATE_SESSIONS_POLL_MS),
+  })
+  if (recap.isPending) return <p className="m-0 text-[12px] text-muted" data-testid="mate-recap-loading">{t('pages.membersPage.recap_loading')}</p>
+  // No hand-off: the Members page holds unsaved Profile, schedule and
+  // crew-editor drafts, and Ask the agent navigates away from them.
+  const notice = <ErrorNotice variant="inline" message={t('pages.membersPage.recap_failed')} />
+  if (!recap.data) return notice
+  // A failed refetch keeps the recap already read on screen, under the notice.
+  return <>{recap.isError && notice}<RecapBody recap={recap.data} rowTitle={rowTitle} /></>
+}
+
+/** The recap's lines, exactly the RFC table's: title, status, last report, PR link,
+ *  conductor's decision, last update, open approvals and questions. */
+export function RecapBody({ recap, rowTitle }: { recap: CrewWorkerRecap; rowTitle: string }) {
+  const { t } = useTranslation()
+  const status = [
+    STATUS_KEY[recap.status] ? t(STATUS_KEY[recap.status]) : '',
+    REASON_KEY[recap.reason] ? t(REASON_KEY[recap.reason]) : '',
+    STATE_KEY[recap.state] ? t(STATE_KEY[recap.state]) : '',
+  ].filter(Boolean).join(' · ')
+  const updated = recap.last_update ? Date.parse(recap.last_update) : 0
+  const hasReport = !!(recap.summary || recap.status)
+  const lines: [string, ReactNode][] = []
+  if (status) lines.push([t('pages.membersPage.recap_status'), status])
+  if (recap.summary) lines.push([t('pages.membersPage.recap_last_report'), recap.summary])
+  if (recap.pr_url || recap.pr) {
+    const label = recap.pr_url ? prLabel(recap.pr_url) : `#${recap.pr}`
+    lines.push([t('pages.membersPage.recap_pr'), recap.pr_url
+      ? <a href={recap.pr_url} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">{label}</a>
+      : label])
+  }
+  if (recap.decision) lines.push([t('pages.membersPage.recap_decision'), recap.decision])
+  if (updated > 0) lines.push([t('pages.membersPage.recap_last_update'), timeAgo(updated)])
+  const where = t('pages.membersPage.recap_answer_where')
+  if (recap.open_approvals > 0) lines.push([t('pages.membersPage.recap_open_approvals'), `${recap.open_approvals} · ${where}`])
+  if (recap.open_questions > 0) lines.push([t('pages.membersPage.recap_open_questions'), `${recap.open_questions} · ${where}`])
+  // Plain text behind a thin left rule, no fill or box: the toggle just above takes
+  // --bg-hover on hover, and a filled box under it read as one shape with it,
+  // while the rule still marks the text as this opened row's recap.
+  return (
+    <div className="border-l-2 border-border pl-3 text-[12.5px] leading-relaxed" data-testid="mate-recap">
+      {recap.title && recap.title !== rowTitle && <p className="m-0 mb-1 font-semibold" data-testid="mate-recap-title">{recap.title}</p>}
+      {!hasReport && <p className="m-0 text-muted" data-testid="mate-recap-empty">{t('pages.membersPage.recap_no_report')}</p>}
+      {lines.length > 0 && (
+        <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+          {lines.map(([k, v]) => (
+            <div key={k} className="contents">
+              <dt className="text-muted">{k}</dt>
+              <dd className="m-0 min-w-0 break-words whitespace-pre-wrap">{v}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  )
+}

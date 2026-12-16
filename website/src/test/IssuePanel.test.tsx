@@ -174,6 +174,33 @@ describe('IssuePanel', () => {
     expect(raw.className).toContain('capitalize')
   })
 
+  it('lists Jira custom fields on a Fields tab by display name, with the id to copy', async () => {
+    const withFields: IssueSource = {
+      ...openIssue,
+      customFields: [
+        { id: 'customfield_10050', name: 'Acceptance Criteria', value: 'The panel lists it.' },
+        { id: 'customfield_10016', name: 'Story Points', value: '3' },
+      ],
+    }
+    mockApi.fetchIssueSource.mockImplementation(() => Promise.resolve(withFields))
+    renderPanel()
+    await screen.findByText('Crash on empty label list')
+
+    const tab = screen.getByRole('tab', { name: /Fields/ })
+    expect(tab).toHaveTextContent('2')
+    fireEvent.click(tab)
+    expect(screen.getByText('Acceptance Criteria')).toBeInTheDocument()
+    expect(screen.getByText('customfield_10050')).toHaveAttribute('translate', 'no')
+    expect(screen.getByText('The panel lists it.')).toBeInTheDocument()
+    expect(screen.getByText('Story Points')).toBeInTheDocument()
+  })
+
+  it('hides the Fields tab when the issue has no custom fields', async () => {
+    renderPanel()
+    await screen.findByText('Crash on empty label list')
+    expect(screen.queryByRole('tab', { name: /Fields/ })).toBeNull()
+  })
+
   it('hides the Linked tab when the provider reported no linked changes', async () => {
     renderPanel({ issues: [links[1]] })
     expect(await screen.findByText('Old request')).toBeInTheDocument()
@@ -206,6 +233,38 @@ describe('IssuePanel', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 
+  it('offers the requested issue page from the load-failure card', async () => {
+    mockApi.fetchIssueSource.mockRejectedValue(new Error('gh: 503 upstream unavailable'))
+    renderPanel({ issues: [links[0]] })
+    await screen.findByTestId('issue-panel-load-error')
+    const open = screen.getAllByRole('link', { name: 'Open issue' })
+    expect(open).toHaveLength(1)
+    expect(open[0]).toHaveAttribute('href', openIssue.url)
+    expect(open[0]).toHaveAttribute('target', '_blank')
+    expect(open[0]).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('draws no issue link on the failure card for a URL the sanitizer refuses', async () => {
+    mockApi.fetchIssueSource.mockRejectedValue(new Error('gh: 503 upstream unavailable'))
+    renderPanel({ issues: [{ ...links[0], url: 'javascript:alert(1)' }] })
+    await screen.findByTestId('issue-panel-load-error')
+    expect(screen.queryByRole('link', { name: 'Open issue' })).toBeNull()
+  })
+
+  it('shows a failed section read through ErrorNotice, not only the partial banner', async () => {
+    mockApi.fetchIssueSource.mockResolvedValue({
+      ...openIssue,
+      partialSections: ['comments'],
+      failedSections: ['comments'],
+    })
+    renderPanel({ issues: [links[0]] })
+    const failure = await screen.findByTestId('issue-panel-failed-sections')
+    expect(failure).toHaveAttribute('role', 'alert')
+    expect(failure).toHaveTextContent("Couldn't load comments for this issue")
+    expect(failure).toHaveTextContent('Ask the agent')
+    expect(screen.queryByText(/Provider results may be partial/)).toBeNull()
+  })
+
   it('turns an authentication failure into the CLI login instruction', async () => {
     mockApi.fetchIssueSource.mockRejectedValue(new Error('not logged in; run `gh auth login`'))
     renderPanel({ issues: [links[0]] })
@@ -233,6 +292,33 @@ describe('IssuePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh issue' }))
     await waitFor(() => expect(mockApi.fetchIssueSource).toHaveBeenCalledTimes(2))
     expect(mockApi.fetchIssueSource).toHaveBeenLastCalledWith(openIssue.url, true)
+  })
+
+  it('keeps keyboard focus on Refresh while it runs, and ignores a second press', async () => {
+    // A native `disabled` takes the focused button out of the tab order, so a
+    // keyboard press dropped focus to the page for the whole refresh.
+    renderPanel({ issues: [links[0]] })
+    await screen.findByText('Crash on empty label list')
+    let release: (value: typeof openIssue) => void = () => {}
+    mockApi.fetchIssueSource.mockImplementationOnce(
+      () => new Promise(resolve => { release = resolve }),
+    )
+
+    const button = screen.getByRole('button', { name: 'Refresh issue' })
+    button.focus()
+    fireEvent.click(button)
+    await screen.findByRole('button', { name: 'Refreshing issue' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).not.toBeDisabled()
+    expect(button).toHaveFocus()
+
+    fireEvent.click(button)
+    expect(mockApi.fetchIssueSource).toHaveBeenCalledTimes(2)
+
+    release(openIssue)
+    await screen.findByRole('button', { name: 'Refresh issue' })
+    expect(button).not.toHaveAttribute('aria-disabled')
+    expect(button).toHaveFocus()
   })
 
   it('renders the source strip only when the session has more than one issue', async () => {
@@ -311,5 +397,55 @@ describe('IssuePanel', () => {
     // Localised: the longest catalogs wrap this label onto a second line.
     const retry = screen.getByRole('button', { name: 'Retry' })
     expect(retry).toHaveClass('shrink-0', 'whitespace-nowrap')
+  })
+})
+
+// Both rails follow the shared Tablist keyboard model: one Tab stop per rail
+// (the selected tab), and the arrow keys, Home and End move between tabs.
+describe('IssuePanel tab keyboard', () => {
+  beforeEach(() => {
+    mockApi.fetchIssueSource.mockReset()
+    mockApi.fetchIssueSource.mockImplementation((url: string) =>
+      Promise.resolve(url === closedIssue.url ? closedIssue : openIssue))
+  })
+
+  const tabStops = (tabs: HTMLElement[]) => tabs.filter(t => t.getAttribute('tabindex') === '0')
+
+  it('keeps the section rail to one Tab stop and moves with the arrows', async () => {
+    renderPanel()
+    await screen.findByText(/Open the panel with no labels/)
+    const rail = screen.getByRole('tablist', { name: 'Issue sections' })
+    const tabs = within(rail).getAllByRole('tab')
+    expect(tabStops(tabs)).toEqual([tabs[0]])
+
+    fireEvent.keyDown(tabs[0], { key: 'ArrowRight' })
+    expect(screen.getByText('Still happening on main.')).toBeInTheDocument()
+    const comments = within(rail).getByRole('tab', { name: /Comments/ })
+    expect(comments).toHaveFocus()
+    expect(comments).toHaveAttribute('aria-selected', 'true')
+    expect(tabStops(within(rail).getAllByRole('tab'))).toEqual([comments])
+
+    fireEvent.keyDown(comments, { key: 'End' })
+    expect(within(rail).getByRole('tab', { name: /Linked/ })).toHaveFocus()
+    fireEvent.keyDown(within(rail).getByRole('tab', { name: /Linked/ }), { key: 'ArrowRight' })
+    expect(within(rail).getByRole('tab', { name: /Description/ })).toHaveFocus()
+  })
+
+  it('keeps the issue strip to one Tab stop and selects with the arrows', async () => {
+    const onSelect = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <IssuePanel issues={links} selectedUrl={links[0].url} onSelect={onSelect} onAddToChat={vi.fn()} />
+      </QueryClientProvider>,
+    )
+    await screen.findByText('Crash on empty label list')
+    const strip = screen.getByRole('tablist', { name: 'Issues' })
+    const tabs = within(strip).getAllByRole('tab')
+    expect(tabStops(tabs)).toEqual([tabs[0]])
+
+    fireEvent.keyDown(tabs[0], { key: 'ArrowLeft' })
+    expect(onSelect).toHaveBeenCalledWith(links[1].url)
+    expect(tabs[1]).toHaveFocus()
   })
 })

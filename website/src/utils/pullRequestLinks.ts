@@ -1,7 +1,9 @@
 import type { ComponentType } from 'react'
 import type { ChatMessage, ChatSlot, SourceProviderId } from '../types'
 import { reportSeamCollision } from '../apps/seamCollision'
-import { safeSetItem } from './safeStorage'
+import { safeGetItem, safeSetItem } from './safeStorage'
+import { bitbucketServerHostSet, bitbucketServerLink, gerritHostSet, gerritLink } from './selfHostedForgeLinks'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** A provider brand glyph. Rendered by the chip / tab sites at THEIR size, so a
  *  descriptor supplies a component rather than an element: the same mark draws
@@ -32,6 +34,10 @@ export interface PullRequestLink {
   number: number
   repo: string
   kind: SourceLinkKind
+  /** A self-managed GitLab's relative URL root (`gitlab` for
+   *  `https://host/gitlab/group/project/...`). Present only for such a link; it is
+   *  part of `url` but not of the project path. */
+  urlRoot?: string
 }
 
 /** Minimum shape needed to extract a project path or host from a link URL.
@@ -39,6 +45,7 @@ export interface PullRequestLink {
 export interface SourceLinkRef {
   url: string
   provider: PullRequestProvider
+  urlRoot?: string
 }
 
 /** Split one extraction result into its two kinds, preserving first-seen order. */
@@ -59,9 +66,21 @@ export function partitionSourceLinks(
  * (`.../cr/123` and `.../cr/123/revisions/2` are one review), so its links key
  * on the object's own fields instead, the way the backend's `SourceRef.identity`
  * leaves the url out. The host stays in, because a number is only unique per
- * instance.
+ * instance. Gerrit is the one built-in that keeps a pin (`/+/123` and
+ * `/+/123/2` are one change), so it keys on its canonical url with the pin
+ * removed. The url, not the object's fields, because a Gerrit url also carries
+ * the instance's context path (`/one/c/tools/+/1` and `/two/c/tools/+/1` are
+ * two instances on one host, and two changes), which `repo` leaves out.
+ *
+ * A GitHub url keys case-folded. GitHub resolves owner and repository names
+ * case-insensitively, so `Acme/Widgets/pull/10` and `acme/widgets/pull/10`
+ * are one pull request, and a sidebar chip can carry a different spelling from
+ * the one the panel lists. Every other part of the canonical url (host, the
+ * `pull`/`issues` segment, the number) is already lowercase.
  */
 export function sourceLinkKey(link: PullRequestLink): string {
+  if (link.provider === 'github') return link.url.toLowerCase()
+  if (link.provider === 'gerrit') return link.url.replace(/^(.*\/\+\/\d+)\/\d+$/, '$1')
   if (!sourceProviderDescriptor(link.provider)) return link.url
   let host = ''
   try {
@@ -84,7 +103,18 @@ export function findSourceForUrl<T extends PullRequestLink>(
 ): T | undefined {
   const exact = sources.find(source => source.url === url)
   if (exact || !url) return exact
-  const remembered = parseSourceLinkUrl(url)
+  // Matched without re-parsing, because a GitHub url keys case-folded.
+  const folded = url.toLowerCase()
+  const spelling = sources.find(source => source.provider === 'github' && sourceLinkKey(source) === folded)
+  if (spelling) return spelling
+  // The remembered url is parsed the way every persisted url is: permissively
+  // per self-hosted provider, since the allowlist is not to hand here. That is
+  // not an authorization: the result only ever selects among sources that are
+  // already listed, each of which passed the allowlist when it was extracted.
+  // The bare parser would reject a self-hosted Gerrit, GHE or Bitbucket url
+  // outright, so a Gerrit tab remembered at patchset 1 would fall back to the
+  // first tab the moment a message mentioned patchset 2.
+  const remembered = parseStoredCanonicalLink(url)
   if (!remembered) return undefined
   const key = sourceLinkKey(remembered)
   return sources.find(source => sourceLinkKey(source) === key)
@@ -136,9 +166,15 @@ export interface SourceProviderCapabilities {
    *  sidebar chip badge. */
   checks: boolean
   /** Mergeability / merge-state detail is reported — gates the merge-blocker
-   *  banner and the ready-for-review + auto-merge actions. Backend hooks:
-   *  `mark_ready` and `enable_auto_merge`. */
+   *  banner. */
   mergeState: boolean
+  /** The ready-for-review and auto-merge WRITES exist on this provider — gates
+   *  those two buttons. Backend hooks: `mark_ready` and `enable_auto_merge`.
+   *  Optional: a descriptor that omits it inherits `mergeState`, which is what
+   *  every descriptor written before this flag existed meant by it. Gerrit is
+   *  the provider that splits the two: it reports merge state but has no
+   *  auto-merge, so a button there could only answer "unsupported". */
+  mergeActions?: boolean
   /** Review threads can be resolved / reopened / replied to. One flag for all
    *  three: the backend plugin must implement `resolve_thread` (dispatched with
    *  `resolved=True` and `False`) AND `reply_to_thread`, because this flag is
@@ -177,7 +213,7 @@ export interface SourceProviderDescriptor {
 /** Ids the core owns. A descriptor may never claim one: the built-in branches
  *  run first, so a shadowing registration would be silently dead for extraction
  *  yet live for chip labels — two layers disagreeing about one provider. */
-const BUILTIN_PROVIDER_IDS: ReadonlySet<string> = new Set(['github', 'gitlab', 'jira', 'bitbucket_server'])
+const BUILTIN_PROVIDER_IDS: ReadonlySet<string> = new Set(['github', 'gitlab', 'jira', 'bitbucket_server', 'gerrit'])
 
 /** Registration order is consultation order, so a later provider cannot
  *  intercept an earlier one's URLs. */
@@ -240,6 +276,7 @@ export function sourceProviderDescriptor(
 export function resetSourceProvidersForTests(): void {
   SOURCE_PROVIDERS.clear()
 }
+registerModuleStateReset(resetSourceProvidersForTests)
 
 /** Validate a descriptor-returned link the same way the built-in parsers are
  *  validated by construction. A descriptor is edition code, not chat content, but
@@ -321,6 +358,7 @@ function emitChangeSources(found: Map<string, AttributedLink>): PullRequestLink[
       number: link.number,
       repo: link.repo,
       kind: link.kind,
+      ...(link.urlRoot ? { urlRoot: link.urlRoot } : {}),
     })
   }
   return out
@@ -353,14 +391,47 @@ const URL_CANDIDATE_RE = /https:\/\/[A-Za-z0-9!#$%&*+,.\/:;=?@_~-]+/g
  * Entries arrive from dashboard config (already `host[:port]`), never from chat
  * content, and are matched exactly — the backend re-validates every URL before
  * a provider CLI runs, so this only decides which links become source tabs.
+ * An entry may carry the instance's relative URL root (`host/gitlab`). The set
+ * then holds both the bare `host[:port]` and the full `host[:port]/root` entry;
+ * `gitlabUrlRoot` reads the root back out of it.
  * An explicit `:443` is dropped to match the URL API (and the backend), which
  * omits the default HTTPS port. */
+function gitlabHostLookup(hosts: readonly string[] | undefined): ReadonlySet<string> {
+  const out = new Set<string>()
+  for (const entry of hosts ?? []) {
+    const text = entry.trim()
+    const cut = text.indexOf('/')
+    const authority = (cut < 0 ? text : text.slice(0, cut)).toLowerCase().replace(/:443$/, '')
+    if (!authority) continue
+    out.add(authority)
+    let root = cut < 0 ? '' : text.slice(cut + 1)
+    while (root.startsWith('/')) root = root.slice(1)
+    while (root.endsWith('/')) root = root.slice(0, -1)
+    if (root) out.add(`${authority}/${root}`)
+  }
+  return out
+}
+
+/** The configured self-hosted GitLab instances served at the root, normalized
+ * like {@link gitlabHostLookup}. An entry carrying a relative URL root
+ * (`host/gitlab`) is left out, for callers such as Issue Radar's instance
+ * picker that build URLs and glab calls without one. */
 export function gitlabHostSet(hosts: readonly string[] | undefined): ReadonlySet<string> {
-  return new Set(
-    (hosts ?? [])
-      .map(host => host.trim().toLowerCase().replace(/:443$/, ''))
-      .filter(Boolean),
-  )
+  return gitlabHostLookup((hosts ?? []).filter(host => !host.includes('/')))
+}
+
+/** The URL root configured for `authority` that `path` sits under: '' when the
+ *  instance has none, null when it has one and `path` is outside it (the backend
+ *  refuses such a link too). */
+function gitlabUrlRoot(hosts: ReadonlySet<string>, authority: string, path: string): string | null {
+  let rooted = false
+  for (const entry of hosts) {
+    if (!entry.startsWith(`${authority}/`)) continue
+    rooted = true
+    const root = entry.slice(authority.length + 1)
+    if (path.startsWith(`/${root}/`)) return root
+  }
+  return rooted ? null : ''
 }
 
 /** Normalize the configured Jira hosts to a lookup set.
@@ -394,54 +465,11 @@ const NO_JIRA_HOSTS: ReadonlySet<string> = new Set<string>()
 const NO_GITHUB_HOSTS: ReadonlySet<string> = new Set<string>()
 const NO_BITBUCKET_SERVER_HOSTS: ReadonlySet<string> = new Set<string>()
 
-/** Normalize the configured Bitbucket Server hosts to a lookup set.
- * Same normalization as gitlabHostSet — entries are exact `host[:port]` values
- * from operator config (dashboard.bitbucket_server_hosts). Bitbucket Server has
- * no public default host, so a link is recognized only when listed here. */
-export function bitbucketServerHostSet(hosts: readonly string[] | undefined): ReadonlySet<string> {
-  return new Set(
-    (hosts ?? [])
-      .map(host => host.trim().toLowerCase().replace(/:443$/, ''))
-      .filter(Boolean),
-  )
-}
+const NO_GERRIT_HOSTS: ReadonlySet<string> = new Set<string>()
 
-/** Bitbucket Server path pieces. Mirrors the backend grammar so a link this
- *  module builds always re-parses there: matched from the END of the path, with
- *  any reverse-proxy context path before `/projects/` kept in the canonical url,
- *  and the UI tab suffix the link was copied from dropped. */
-const BITBUCKET_SERVER_TABS: ReadonlySet<string> = new Set(['overview', 'diff', 'commits', 'builds'])
-const BITBUCKET_SERVER_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,127}$/
-const BITBUCKET_SERVER_SLUG_RE = /^[A-Za-z0-9._-]{1,128}$/
-const BITBUCKET_SERVER_CONTEXT_RE = /^[A-Za-z0-9._~-]{1,64}$/
-
-function bitbucketServerLink(origin: string, path: string): PullRequestLink | null {
-  let segments = path.split('/')
-  if (segments.length > 1 && BITBUCKET_SERVER_TABS.has(segments[segments.length - 1].toLowerCase())) {
-    segments = segments.slice(0, -1)
-  }
-  const n = segments.length
-  if (n < 7 || segments[0] !== '' || segments[n - 6] !== 'projects'
-    || segments[n - 4] !== 'repos' || segments[n - 2] !== 'pull-requests') return null
-  const key = segments[n - 5]
-  const slug = segments[n - 3]
-  const numberText = segments[n - 1]
-  const context = segments.slice(1, n - 6)
-  if (!BITBUCKET_SERVER_KEY_RE.test(key) || !BITBUCKET_SERVER_SLUG_RE.test(slug)) return null
-  if (slug === '.' || slug === '..') return null
-  if (!/^\d{1,15}$/.test(numberText) || Number(numberText) <= 0) return null
-  if (context.length > 8) return null
-  if (context.some(seg => seg === '.' || seg === '..' || !BITBUCKET_SERVER_CONTEXT_RE.test(seg))) return null
-  const number = Number(numberText)
-  const prefix = context.map(seg => `/${seg}`).join('')
-  return {
-    url: `https://${origin}${prefix}/projects/${key}/repos/${slug}/pull-requests/${number}`,
-    provider: 'bitbucket_server',
-    number,
-    repo: slug,
-    kind: 'change',
-  }
-}
+// The Bitbucket Server and Gerrit grammars live in their own module; the host-set
+// functions are re-exported so this file stays the import path callers use.
+export { bitbucketServerHostSet, gerritHostSet }
 
 /** GitLab path markers, in match order. Both a merge request and an issue live
  * under the project's `/-/` namespace and end in a numeric id, so the marker
@@ -449,21 +477,29 @@ function bitbucketServerLink(origin: string, path: string): PullRequestLink | nu
 const GITLAB_MARKERS: ReadonlyArray<{ marker: string; kind: SourceLinkKind }> = [
   { marker: '/-/merge_requests/', kind: 'change' },
   { marker: '/-/issues/', kind: 'issue' },
+  // GitLab's newer work-item URL for an issue; it shares the issue number space.
+  { marker: '/-/work_items/', kind: 'issue' },
 ]
 
-function gitlabLink(origin: string, path: string): PullRequestLink | null {
+function gitlabLink(origin: string, path: string, urlRoot = ''): PullRequestLink | null {
+  // Under a URL root the project path starts after it, as the backend parses it.
+  const projectPath = urlRoot ? path.slice(urlRoot.length + 1) : path
   for (const { marker, kind } of GITLAB_MARKERS) {
-    const idx = path.lastIndexOf(marker)
+    const idx = projectPath.lastIndexOf(marker)
     if (idx <= 0) continue
-    const project = path.slice(1, idx)
-    const number = path.slice(idx + marker.length)
+    const project = projectPath.slice(1, idx)
+    const number = projectPath.slice(idx + marker.length)
     if (!project || !/^\d+$/.test(number)) continue
+    // A group-level work item (an epic, /groups/<g>/-/work_items/<n>) is not a
+    // project issue: the project issues API can never fetch it.
+    if (marker === '/-/work_items/' && project.toLowerCase().startsWith('groups/')) continue
     return {
       url: `https://${origin}${path}`,
       provider: 'gitlab',
       number: Number(number),
       repo: project.split('/').at(-1) || project,
       kind,
+      ...(urlRoot ? { urlRoot } : {}),
     }
   }
   return null
@@ -542,6 +578,8 @@ function parseCandidate(
   anyGithubHost = false,
   bitbucketServerHosts: ReadonlySet<string> = NO_BITBUCKET_SERVER_HOSTS,
   anyBitbucketServerHost = false,
+  gerritHosts: ReadonlySet<string> = NO_GERRIT_HOSTS,
+  anyGerritHost = false,
 ): PullRequestLink | null {
   // Trim trailing punctuation and markdown emphasis (**bold**, *italic*,
   // `code`, _underscore_, ~~strike~~) that the candidate scan may have
@@ -574,10 +612,15 @@ function parseCandidate(
   // GitHub Enterprise first, matching the backend's order; config load refuses
   // a host listed under two providers.
   if (anyGithubHost || githubHosts.has(hostWithPort)) return githubLink(hostWithPort, path)
-  if (anyGitlabHost || gitlabHosts.has(hostWithPort)) return gitlabLink(hostWithPort, path)
+  if (anyGitlabHost || gitlabHosts.has(hostWithPort)) {
+    const urlRoot = gitlabUrlRoot(gitlabHosts, hostWithPort, path)
+    return urlRoot === null ? null : gitlabLink(hostWithPort, path, urlRoot)
+  }
   // Bitbucket Server is recognized only through its allowlist, after GitHub
   // Enterprise and GitLab, matching the backend's order.
   if (anyBitbucketServerHost || bitbucketServerHosts.has(hostWithPort)) return bitbucketServerLink(hostWithPort, path)
+  // Gerrit: the same allowlist-only recognition, for the same reason.
+  if (anyGerritHost || gerritHosts.has(hostWithPort)) return gerritLink(hostWithPort, path)
   // Jira: Atlassian Cloud (*.atlassian.net) is recognized automatically;
   // self-hosted Jira/Data Center instances require explicit allowlisting via
   // dashboard.jira_hosts, matching the same discipline as self-hosted GitLab.
@@ -632,6 +675,11 @@ function parseStoredCanonicalLink(value: string): PullRequestLink | null {
       value, NO_GITLAB_HOSTS, false, NO_JIRA_HOSTS, false, NO_GITHUB_HOSTS, false,
       NO_BITBUCKET_SERVER_HOSTS, true,
     )
+    // Sixth probe, permissive, for Gerrit, for the same reason.
+    ?? parseCandidate(
+      value, NO_GITLAB_HOSTS, false, NO_JIRA_HOSTS, false, NO_GITHUB_HOSTS, false,
+      NO_BITBUCKET_SERVER_HOSTS, false, NO_GERRIT_HOSTS, true,
+    )
 }
 
 function isCanonicalStoredUrl(value: string): boolean {
@@ -645,6 +693,7 @@ function linksInMessage(
   githubHosts: ReadonlySet<string> = NO_GITHUB_HOSTS,
   limit = MAX_PULL_REQUEST_SOURCES,
   bitbucketServerHosts: ReadonlySet<string> = NO_BITBUCKET_SERVER_HOSTS,
+  gerritHosts: ReadonlySet<string> = NO_GERRIT_HOSTS,
 ): AttributedLink[] {
   if (message?.role === 'streaming' || message?.role === 'chunk' || limit <= 0) return []
   // Non-transient roles other than 'user' (assistant, tool, thinking, …) are all
@@ -657,7 +706,8 @@ function linksInMessage(
   URL_CANDIDATE_RE.lastIndex = 0
   for (const match of content.matchAll(URL_CANDIDATE_RE)) {
     const link = parseCandidate(
-      match[0], gitlabHosts, false, jiraHosts, false, githubHosts, false, bitbucketServerHosts,
+      match[0], gitlabHosts, false, jiraHosts, false, githubHosts, false, bitbucketServerHosts, false,
+      gerritHosts,
     )
     if (!link) continue
     // A later mention of the same change replaces the url in place: text is read
@@ -670,6 +720,15 @@ function linksInMessage(
     if (found.size >= limit) break
   }
   return [...found.values()]
+}
+
+/** `link` with the URL root its GitLab instance is configured under, for a link
+ *  parsed without the allowlist (a reveal restored from storage). Every other link
+ *  is returned as is. */
+export function withGitlabUrlRoot<T extends PullRequestLink>(link: T, gitlabHosts: readonly string[]): T {
+  if (link.provider !== 'gitlab' || link.urlRoot) return link
+  const urlRoot = parseCandidate(link.url, gitlabHostLookup(gitlabHosts))?.urlRoot
+  return urlRoot ? { ...link, urlRoot } : link
 }
 
 /** Parse ONE url into a source link, or null when it is not a pull request /
@@ -686,16 +745,19 @@ export function parseSourceLinkUrl(
   jiraHosts: readonly string[] = [],
   githubHosts: readonly string[] = [],
   bitbucketServerHosts: readonly string[] = [],
+  gerritHosts: readonly string[] = [],
 ): PullRequestLink | null {
   return parseCandidate(
     url,
-    gitlabHostSet(gitlabHosts),
+    gitlabHostLookup(gitlabHosts),
     false,
     jiraHostSet(jiraHosts),
     false,
     githubHostSet(githubHosts),
     false,
     bitbucketServerHostSet(bitbucketServerHosts),
+    false,
+    gerritHostSet(gerritHosts),
   )
 }
 
@@ -730,31 +792,64 @@ export function forgeChipLabel(link: PullRequestLink): string | null {
   return `${project}${sigil}${link.number}`
 }
 
-/** The FULL project path a GitHub / GitLab link belongs to — `owner/repo` for
- *  GitHub, `group/subgroup/project` for GitLab (subgroups included). Recovered
- *  from the parser's own canonical `url`, because `link.repo` deliberately keeps
- *  only the last path segment (see the `PullRequestLink` docs), which two
- *  same-named projects in different groups would collide on. Returns null for
- *  Jira, for a registered provider (which owns its own chip grammar), and for
- *  any shape the parser would not have produced. Derives only from a url THIS
- *  module built, never from raw chat text. */
+/** The providers whose canonical url carries a recoverable project path. */
+const PROJECT_PATH_PROVIDERS: ReadonlySet<string> = new Set(['github', 'gitlab', 'gerrit'])
+
+/** The FULL project path a GitHub / GitLab / Gerrit link belongs to —
+ *  `owner/repo` for GitHub, `group/subgroup/project` for GitLab (subgroups
+ *  included), the Gerrit project (`platform/hal`). Recovered from the parser's
+ *  own canonical `url`, because `link.repo` deliberately keeps only the last
+ *  path segment (see the `PullRequestLink` docs), which two same-named projects
+ *  in different groups would collide on. Returns null for Jira, for a
+ *  registered provider (which owns its own chip grammar), and for any shape the
+ *  parser would not have produced. Derives only from a url THIS module built,
+ *  never from raw chat text. */
 export function sourceProjectPath(link: SourceLinkRef): string | null {
-  if (link.provider !== 'github' && link.provider !== 'gitlab') return null
+  if (!PROJECT_PATH_PROVIDERS.has(link.provider)) return null
   return projectPathFromUrl(link)
 }
 
-/** The host a GitHub / GitLab link lives on (`gitlab.com`, `gitlab.internal`).
- *  Project paths are only unique per host — self-managed GitLab is a supported
- *  configuration, so `group/svc` can exist on two hosts at once — which makes
- *  the host part of a project's identity even though it is usually elided from
- *  labels. Null for Jira and registered providers, matching sourceProjectPath. */
+/** The host a GitHub / GitLab / Gerrit link lives on (`gitlab.com`,
+ *  `gitlab.internal`, `gerrit.example.test:9080`). Project paths are only unique
+ *  per host — self-managed GitLab is a supported configuration, so `group/svc`
+ *  can exist on two hosts at once, and a Gerrit project name is unique only on
+ *  its own server — which makes the host part of a project's identity even
+ *  though it is usually elided from labels. Null for Jira and registered
+ *  providers, matching sourceProjectPath. */
 export function sourceProjectHost(link: SourceLinkRef): string | null {
-  if (link.provider !== 'github' && link.provider !== 'gitlab') return null
+  if (!PROJECT_PATH_PROVIDERS.has(link.provider)) return null
   try {
     return new URL(link.url).host
   } catch {
     return null
   }
+}
+
+/** The one public host a provider's name already implies, so a link there needs
+ *  no host beside the name. A provider absent here (Bitbucket Server, Gerrit)
+ *  has no public instance at all: every host is somebody's own server. */
+const IMPLIED_PROVIDER_HOST: Readonly<Record<string, string>> = {
+  github: 'github.com',
+  gitlab: 'gitlab.com',
+}
+
+/** The host to NAME beside the provider so the user can tell which instance a
+ *  change is on, or null when the provider name already says it. `GitHub` on
+ *  github.com and `GitLab` on gitlab.com name their instance; a GitHub
+ *  Enterprise or self-managed GitLab host, and every Bitbucket Server or Gerrit
+ *  host, does not — two Gerrit servers render the same word, and only the url
+ *  tells them apart. Null for Jira and for a registered provider, which owns
+ *  its own grammar. Derives only from a url this module built. */
+export function sourceInstanceHost(link: SourceLinkRef): string | null {
+  if (link.provider === 'jira' || !BUILTIN_PROVIDER_IDS.has(link.provider)) return null
+  let host: string
+  try {
+    host = new URL(link.url).host
+  } catch {
+    return null
+  }
+  if (!host) return null
+  return IMPLIED_PROVIDER_HOST[link.provider] === host ? null : host
 }
 
 function projectPathFromUrl(link: SourceLinkRef): string | null {
@@ -770,7 +865,19 @@ function projectPathFromUrl(link: SourceLinkRef): string | null {
     if (parts.length !== 4) return null
     return `${parts[0]}/${parts[1]}`
   }
+  if (link.provider === 'gerrit') {
+    // Canonical shape: [/<context>]/c/<project...>/+/N[/P]. The project is every
+    // segment between the `c` marker and the `+` marker (Gerrit project names
+    // nest, `platform/hal`).
+    const parts = path.split('/')
+    const cIndex = parts.indexOf('c', 1)
+    const plusIndex = cIndex < 0 ? -1 : parts.indexOf('+', cIndex + 2)
+    if (plusIndex < 0) return null
+    return parts.slice(cIndex + 1, plusIndex).join('/')
+  }
   // GitLab: the project path is everything before the /-/ marker.
+  const rootPrefix = link.urlRoot ? `/${link.urlRoot}` : ''
+  if (rootPrefix && path.startsWith(`${rootPrefix}/`)) path = path.slice(rootPrefix.length)
   for (const { marker } of GITLAB_MARKERS) {
     const idx = path.lastIndexOf(marker)
     if (idx <= 0) continue
@@ -818,14 +925,16 @@ export function extractPullRequestLinks(
   jiraHosts: readonly string[] = [],
   githubHosts: readonly string[] = [],
   bitbucketServerHosts: readonly string[] = [],
+  gerritHosts: readonly string[] = [],
 ): PullRequestLink[] {
-  const hosts = gitlabHostSet(gitlabHosts)
+  const hosts = gitlabHostLookup(gitlabHosts)
   const jHosts = jiraHostSet(jiraHosts)
   const ghHosts = githubHostSet(githubHosts)
   const bbsHosts = bitbucketServerHostSet(bitbucketServerHosts)
+  const grHosts = gerritHostSet(gerritHosts)
   const found = new Map<string, AttributedLink>()
   for (const message of messages) {
-    addLinks(found, linksInMessage(message, hosts, jHosts, ghHosts, MAX_PULL_REQUEST_SOURCES, bbsHosts))
+    addLinks(found, linksInMessage(message, hosts, jHosts, ghHosts, MAX_PULL_REQUEST_SOURCES, bbsHosts, grHosts))
     // Once MAX agent sources are captured, no further message can add an emitted
     // Change source, so stop scanning (user links past this point are moot).
     if (roleCount(found, 'agent') >= MAX_PULL_REQUEST_SOURCES) break
@@ -861,6 +970,7 @@ export class PullRequestLinkIndex {
   private jHosts: ReadonlySet<string> = NO_JIRA_HOSTS
   private ghHosts: ReadonlySet<string> = NO_GITHUB_HOSTS
   private bbsHosts: ReadonlySet<string> = NO_BITBUCKET_SERVER_HOSTS
+  private grHosts: ReadonlySet<string> = NO_GERRIT_HOSTS
   private hostsKey = ''
 
   update(
@@ -870,20 +980,23 @@ export class PullRequestLinkIndex {
     jiraHosts: readonly string[] = [],
     githubHosts: readonly string[] = [],
     bitbucketServerHosts: readonly string[] = [],
+    gerritHosts: readonly string[] = [],
   ): PullRequestLink[] {
     // An operator adding a self-managed host mid-session must retro-detect the
     // MRs already in the transcript, so a changed allowlist forces a full
     // rescan rather than only applying to future messages.
-    const hostsKey = [...gitlabHostSet(gitlabHosts)].sort().join(',')
+    const hostsKey = [...gitlabHostLookup(gitlabHosts)].sort().join(',')
       + '|' + [...jiraHostSet(jiraHosts)].sort().join(',')
       + '|' + [...githubHostSet(githubHosts)].sort().join(',')
       + '|' + [...bitbucketServerHostSet(bitbucketServerHosts)].sort().join(',')
+      + '|' + [...gerritHostSet(gerritHosts)].sort().join(',')
     if (hostsKey !== this.hostsKey) {
       this.hostsKey = hostsKey
-      this.hosts = gitlabHostSet(gitlabHosts)
+      this.hosts = gitlabHostLookup(gitlabHosts)
       this.jHosts = jiraHostSet(jiraHosts)
       this.ghHosts = githubHostSet(githubHosts)
       this.bbsHosts = bitbucketServerHostSet(bitbucketServerHosts)
+      this.grHosts = gerritHostSet(gerritHosts)
       this.rebuild(slot, messages)
       return this.result
     }
@@ -906,7 +1019,7 @@ export class PullRequestLinkIndex {
     if (appended) {
       if (!this.tailTransient) addLinks(this.settled, this.tail)
       for (let index = previousLength; index < nextLength - 1; index += 1) {
-        addLinks(this.settled, linksInMessage(messages[index], this.hosts, this.jHosts, this.ghHosts, MAX_PULL_REQUEST_SOURCES, this.bbsHosts))
+        addLinks(this.settled, linksInMessage(messages[index], this.hosts, this.jHosts, this.ghHosts, MAX_PULL_REQUEST_SOURCES, this.bbsHosts, this.grHosts))
         if (roleCount(this.settled, 'agent') >= MAX_PULL_REQUEST_SOURCES) break
       }
       this.setTail(messages[nextLength - 1])
@@ -927,7 +1040,7 @@ export class PullRequestLinkIndex {
     this.messages = messages
     this.settled = new Map()
     for (let index = 0; index < Math.max(0, messages.length - 1); index += 1) {
-      addLinks(this.settled, linksInMessage(messages[index], this.hosts, this.jHosts, this.ghHosts, MAX_PULL_REQUEST_SOURCES, this.bbsHosts))
+      addLinks(this.settled, linksInMessage(messages[index], this.hosts, this.jHosts, this.ghHosts, MAX_PULL_REQUEST_SOURCES, this.bbsHosts, this.grHosts))
       if (roleCount(this.settled, 'agent') >= MAX_PULL_REQUEST_SOURCES) break
     }
     this.setTail(messages.at(-1))
@@ -936,7 +1049,7 @@ export class PullRequestLinkIndex {
 
   private setTail(message: ChatMessage | undefined): void {
     this.tailTransient = message?.role === 'streaming' || message?.role === 'chunk'
-    this.tail = linksInMessage(message, this.hosts, this.jHosts, this.ghHosts, MAX_PULL_REQUEST_SOURCES, this.bbsHosts)
+    this.tail = linksInMessage(message, this.hosts, this.jHosts, this.ghHosts, MAX_PULL_REQUEST_SOURCES, this.bbsHosts, this.grHosts)
   }
 
   private materialize(): void {
@@ -1031,9 +1144,9 @@ const MAX_WRITABLE_STAMP_MS = MAX_PLAUSIBLE_STAMP_MS - 1
  * allowlist arrives asynchronously from dashboard config.
  */
 function readStoredRevealed(): StoredRevealed[] {
-  if (typeof localStorage === 'undefined') return []
   const out: StoredRevealed[] = []
   try {
+    if (typeof localStorage === 'undefined') return out
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index)
       if (!key) continue
@@ -1103,7 +1216,6 @@ export function commitRevealedSource(
   url: string,
 ): boolean {
   if (!slot || slot.length > MAX_PERSISTED_SLOT_LENGTH) return false
-  if (typeof localStorage === 'undefined') return false
   if (url.length > MAX_PERSISTED_SOURCE_URL_LENGTH || !isCanonicalStoredUrl(url)) return false
   // Never stamp below what is already stored: a clock stepping BACKWARD (an NTP
   // correction, a resumed VM) would otherwise sort a brand-new reveal below the
@@ -1116,6 +1228,63 @@ export function commitRevealedSource(
   return safeSetItem(revealedStorageKey(slot, kind), JSON.stringify({ u: url, t: at }))
 }
 
+/** `mc-pr-source-dismissed:<slot>` holds the urls of the pull requests the user
+ *  closed in that session's Changes strip. One key per session, like the stores
+ *  above, so a write never touches another session's list. */
+const DISMISSED_SOURCE_PREFIX = 'mc-pr-source-dismissed:'
+
+/** How many closes a session keeps. Agent links and user links are each capped
+ *  at `MAX_PULL_REQUEST_SOURCES` (see `extractPullRequestLinks`), so up to twice
+ *  that many tabs can be closed; a smaller bound would drop the oldest close. */
+const MAX_DISMISSED_SOURCES = 2 * MAX_PULL_REQUEST_SOURCES
+
+/** Closes and reopens whose write storage refused, per session, replayed over
+ *  every later read so the next change does not undo them. A write that lands
+ *  drops them. Kept in memory only, so they last as long as the page. */
+const unsavedDismissals = new Map<string, Map<string, string | null>>()
+registerModuleStateReset(() => unsavedDismissals.clear())
+
+/** A session's closed pull requests, `sourceLinkKey` -> url, so a later revision
+ *  of a closed review stays closed. Each stored url is re-parsed like every
+ *  persisted url; anything else reads as not closed. */
+export function loadDismissedSources(slot: string): Map<string, string> {
+  const dismissed = new Map<string, string>()
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(DISMISSED_SOURCE_PREFIX + slot) || '[]')
+    for (const url of Array.isArray(stored) ? stored.slice(-MAX_DISMISSED_SOURCES) : []) {
+      const link = typeof url === 'string' ? parseStoredCanonicalLink(url) : null
+      if (link && link.url === url) dismissed.set(sourceLinkKey(link), url)
+    }
+  } catch {
+    // Unreadable storage closes nothing.
+  }
+  for (const [key, kept] of unsavedDismissals.get(slot) ?? []) {
+    if (kept === null) dismissed.delete(key)
+    else dismissed.set(key, kept)
+  }
+  return dismissed
+}
+
+/** Close (`dismissed`) or reopen one pull request in a session and return what
+ *  is now closed. Applied to a fresh read, so a second window's closes and
+ *  reopens on the same session are kept. */
+export function commitDismissedSource(slot: string, url: string, dismissed: boolean): Map<string, string> {
+  const current = loadDismissedSources(slot)
+  const unsaved = unsavedDismissals.get(slot)
+  const link = parseStoredCanonicalLink(url)
+  if (!link || link.url !== url) return current
+  const key = sourceLinkKey(link)
+  if (current.has(key) === dismissed) return current
+  if (dismissed) current.set(key, url)
+  else current.delete(key)
+  if (safeSetItem(DISMISSED_SOURCE_PREFIX + slot, JSON.stringify([...current.values()].slice(-MAX_DISMISSED_SOURCES)))) {
+    unsavedDismissals.delete(slot)
+  } else {
+    unsavedDismissals.set(slot, new Map(unsaved).set(key, dismissed ? url : null))
+  }
+  return current
+}
+
 /**
  * Restore the bounded seen-source index used to distinguish live discovery
  * from historical transcript hydration after ChatPage remounts or reloads.
@@ -1123,10 +1292,9 @@ export function commitRevealedSource(
  * are ignored instead of entering source-selection state.
  */
 export function loadSeenPullRequestLinks(): Map<string, Set<string>> {
-  if (typeof localStorage === 'undefined') return new Map()
   let parsed: unknown
   try {
-    parsed = JSON.parse(localStorage.getItem(SEEN_SOURCES_STORAGE_KEY) || '[]')
+    parsed = JSON.parse(safeGetItem(SEEN_SOURCES_STORAGE_KEY) || '[]')
   } catch {
     return new Map()
   }
@@ -1267,9 +1435,9 @@ interface StoredSelection {
  *  transcript before it selects anything, so this validation is bounding rather
  *  than authorization. */
 function readStoredSelections(): StoredSelection[] {
-  if (typeof localStorage === 'undefined') return []
   const out: StoredSelection[] = []
   try {
+    if (typeof localStorage === 'undefined') return out
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index)
       if (!key) continue
@@ -1365,7 +1533,6 @@ export function commitSourceSelection(
   url: string,
 ): CommitOutcome {
   if (!slot || slot.length > MAX_PERSISTED_SLOT_LENGTH) return 'unchanged'
-  if (typeof localStorage === 'undefined') return 'unchanged'
   const key = selectionStorageKey(slot, kind)
   const stored = readStoredSelections()
   const current = stored.find(entry => entry.slot === slot && entry.kind === kind)?.url ?? ''

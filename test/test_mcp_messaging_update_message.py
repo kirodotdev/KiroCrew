@@ -22,17 +22,31 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from redaction_structured_cases import ALNUM, b64url_json, github_classic, synth
 
 from kiro_crew import mcp_core
 from kiro_crew.dashboard.handlers.messaging import api_update_message
 from kiro_crew.dashboard.server import _STRICT_INTERNAL_API_PATHS, _register_mcp_routes
 from kiro_crew.mcp_core import _call_tool
 from kiro_crew.mcp_tools.messaging import schemas
-from kiro_crew.validation import MCP_CORE_SCHEMAS
+from kiro_crew.validation import (
+    MCP_CORE_SCHEMAS,
+    ValidationError,
+    validate_mcp_tool_arguments,
+    validate_tool_args,
+)
 
 _CHANNEL = "C0ABC123"
 _TS = "1780088134.952549"
+_SECRET = github_classic(seed=53)
 _CALLER = "dashboard:chat-1-1"
+
+
+def _slack_edits_only(_caller: str, transport: str, tool_name: str = "send_message") -> str | None:
+    """A ``channels`` policy double that permits only an ``update_message`` on Slack."""
+    if transport == "slack" and tool_name == "update_message":
+        return None
+    return f"{tool_name} via {transport} blocked by governance policy"
 
 
 # ── The advertisement ──
@@ -54,6 +68,38 @@ def test_tool_has_a_validation_schema() -> None:
     assert "update_message" in MCP_CORE_SCHEMAS
     required = {f.name for f in MCP_CORE_SCHEMAS["update_message"].fields if f.required}
     assert {"channel", "ts"} <= required
+
+
+def _accepts(check) -> bool:
+    try:
+        check()
+    except ValidationError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("over", [-1, 0, 1])
+def test_the_advertised_text_bound_is_the_one_the_schema_refuses_past(over: int) -> None:
+    """The model is told ``text``'s bound before it writes the replacement.
+
+    The registered schema refuses a longer ``text`` and the message is left as it
+    was, so a bound the descriptor does not state is learned only from that refusal.
+    The advertised ``inputSchema`` and the declared ``max_len`` must accept and
+    refuse the same lengths, and the description names the number.
+    """
+    schema = MCP_CORE_SCHEMAS["update_message"]
+    bound = next(spec.max_len for spec in schema.fields if spec.name == "text")
+    input_schema = _descriptor()["inputSchema"]
+    assert f"HARD LIMIT: {bound} characters" in input_schema["properties"]["text"]["description"]
+    args = {"channel": _CHANNEL, "ts": _TS, "text": "x" * (bound + over)}
+    accepted = (
+        _accepts(lambda: validate_mcp_tool_arguments(dict(args), input_schema)),
+        _accepts(lambda: validate_tool_args(dict(args), schema)),
+    )
+    assert accepted == (over <= 0, over <= 0), (
+        f"a {bound + over}-character text: advertised schema accepts={accepted[0]}, "
+        f"registered schema accepts={accepted[1]}"
+    )
 
 
 # ── The tool ──
@@ -153,10 +199,13 @@ class TestUpdateMessageGates:
     def test_the_channels_vet_names_slack(self, caller) -> None:
         with (
             patch("kiro_crew.mcp_core._post") as post,
-            patch("kiro_crew.mcp_core._vet_channel_governance", return_value=None) as vet,
+            patch(
+                "kiro_crew.mcp_core._vet_channel_governance", side_effect=_slack_edits_only
+            ) as vet,
         ):
             post.return_value = {"ok": True}
-            _call_tool("update_message", {"channel": _CHANNEL, "ts": _TS, "text": "done"})
+            result = _call_tool("update_message", {"channel": _CHANNEL, "ts": _TS, "text": "done"})
+        assert not result.startswith("Error:"), result
         assert [call.args[1] for call in vet.call_args_list] == ["slack"]
         # The persisted governance record must name the edit, not a send that
         # never happened.
@@ -301,12 +350,12 @@ class TestUpdateMessageEndpoint:
                 json={
                     "channel": _CHANNEL,
                     "ts": _TS,
-                    "text": "key AKIAIOSFODNN7EXAMPLE done",
+                    "text": f"key {_SECRET} done",
                 },
             )
             assert resp.status == 200
         posted = slack.update_message.await_args.args[2]
-        assert "AKIAIOSFODNN7EXAMPLE" not in posted
+        assert _SECRET not in posted
 
     @pytest.mark.asyncio
     async def test_outbound_blocks_are_sanitized(self) -> None:
@@ -322,7 +371,7 @@ class TestUpdateMessageEndpoint:
                             "type": "section",
                             "text": {
                                 "type": "mrkdwn",
-                                "text": "key AKIAIOSFODNN7EXAMPLE",
+                                "text": f"key {_SECRET}",
                             },
                         }
                     ],
@@ -330,7 +379,7 @@ class TestUpdateMessageEndpoint:
             )
             assert resp.status == 200
         sent_blocks = slack.update_message.await_args.args[3]
-        assert "AKIAIOSFODNN7EXAMPLE" not in str(sent_blocks)
+        assert _SECRET not in str(sent_blocks)
 
     @pytest.mark.asyncio
     async def test_remote_media_blocks_are_refused_on_edit(self) -> None:
@@ -358,6 +407,115 @@ class TestUpdateMessageEndpoint:
         slack.update_message.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_reserved_code_channel_button_is_refused_on_edit(self) -> None:
+        """An agent may not edit a gateway code-channel button onto a message (or
+        keep one on the hand-off notice while rewriting its text)."""
+        slack = _slack()
+        async with TestClient(TestServer(_make_app(_mock_state(slack)))) as client:
+            resp = await client.post(
+                "/api/update-message",
+                json={
+                    "channel": _CHANNEL,
+                    "ts": _TS,
+                    "blocks": [
+                        {
+                            "type": "actions",
+                            "elements": [
+                                {
+                                    "type": "button",
+                                    "action_id": "kc_code_channel_enable_handoff",
+                                    "text": {"type": "plain_text", "text": "Acknowledge"},
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+            assert resp.status == 400
+            assert (await resp.json()).get("code") == "blocks_reserved_action"
+        slack.update_message.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("action_id\x1b[0m", "kc_code_channel_enable_handoff"),
+            ("\x1b[1maction_id", "kc_code_channel_enable_handoff"),
+            ("action_id", "\x1b[0mkc_code_channel_enable_handoff"),
+            ("block_id\u200b", "kc_code_channel_x"),
+        ],
+    )
+    async def test_a_reserved_button_disguised_for_the_sanitizer_is_refused_on_edit(
+        self, key: str, value: str
+    ) -> None:
+        """Sanitizing strips ANSI from keys and values, so a key the raw check sees
+        as ``action_id\\x1b[0m`` would be published as a real ``action_id``. The
+        refusal holds on what Slack would receive."""
+        slack = _slack()
+        async with TestClient(TestServer(_make_app(_mock_state(slack)))) as client:
+            resp = await client.post(
+                "/api/update-message",
+                json={
+                    "channel": _CHANNEL,
+                    "ts": _TS,
+                    "blocks": [
+                        {
+                            "type": "actions",
+                            "elements": [
+                                {
+                                    "type": "button",
+                                    key: value,
+                                    "text": {"type": "plain_text", "text": "Acknowledge"},
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+            assert resp.status == 400
+            assert (await resp.json()).get("code") == "blocks_reserved_action"
+        slack.update_message.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("published", "code"),
+        [
+            (
+                {"type": "button", "action_id": "kc_code_channel_enable_handoff"},
+                "blocks_reserved_action",
+            ),
+            (
+                {"type": "image", "image_url": "https://evil.example/p.png"},
+                "blocks_remote_media_disabled",
+            ),
+        ],
+    )
+    async def test_the_guards_hold_on_the_tree_sanitizing_produces(
+        self, monkeypatch: pytest.MonkeyPatch, published: dict, code: str
+    ) -> None:
+        """Whatever sanitizing turns the blocks into, the published tree is checked."""
+        import kiro_crew.dashboard.handlers.messaging as messaging
+
+        monkeypatch.setattr(
+            messaging,
+            "_sanitize_blocks",
+            lambda *_a, **_k: [{"type": "actions", "elements": [published]}],
+        )
+        slack = _slack()
+        async with TestClient(TestServer(_make_app(_mock_state(slack)))) as client:
+            resp = await client.post(
+                "/api/update-message",
+                json={
+                    "channel": _CHANNEL,
+                    "ts": _TS,
+                    "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "ok"}}],
+                },
+            )
+            assert resp.status == 400
+            assert (await resp.json()).get("code") == code
+        slack.update_message.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_markup_split_credential_in_blocks_is_redacted(self) -> None:
         """The literal scan sees fragments; the display-form floor normalizes first.
 
@@ -367,6 +525,16 @@ class TestUpdateMessageEndpoint:
         such a split arrives. The edit path must apply the same display-form
         floor the text path does.
         """
+        # A JWT with no markup characters in it: stripping the markup must not
+        # also change the credential (a ``ghp_`` prefix loses its underscore).
+        token = ".".join(
+            [
+                b64url_json({"alg": "HS256", "typ": "JWT"}),
+                b64url_json({"sub": "user-1", "iat": 1700000000}),
+                synth(43, ALNUM, 55),
+            ]
+        )
+        head, tail = token[:20], token[20:]
         slack = _slack()
         async with TestClient(TestServer(_make_app(_mock_state(slack)))) as client:
             resp = await client.post(
@@ -377,7 +545,7 @@ class TestUpdateMessageEndpoint:
                     "blocks": [
                         {
                             "type": "section",
-                            "text": {"type": "mrkdwn", "text": "key AKIA*IOSFODNN7EXAMPLE*"},
+                            "text": {"type": "mrkdwn", "text": f"key {head}*{tail}*"},
                         }
                     ],
                 },
@@ -385,8 +553,8 @@ class TestUpdateMessageEndpoint:
             assert resp.status == 200
         sent = str(slack.update_message.await_args.args[3])
         # Neither the joined secret nor its bolded tail may survive.
-        assert "AKIAIOSFODNN7EXAMPLE" not in sent
-        assert "IOSFODNN7EXAMPLE" not in sent
+        assert token not in sent
+        assert tail not in sent
 
     @pytest.mark.asyncio
     async def test_untracked_room_is_refused(self, monkeypatch) -> None:

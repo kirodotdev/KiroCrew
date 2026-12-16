@@ -35,12 +35,14 @@ import ast
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 import kiro_crew.dashboard as dashboard_pkg
 
 #: Spellings a dispatch uses to read the request's app claim. ``is_dashboard_caller``
-#: is the inverted form ``openai_compat`` computes once and passes as the origin.
-_APP_TOKENS = ("request_app", '"app"', "'app'", "is_dashboard_caller")
+#: is the inverted form ``openai_compat`` computes once and passes as the origin;
+#: ``_person_send`` is ``api_chat``'s, the app claim folded with the agent-origin mark.
+_APP_TOKENS = ("request_app", '"app"', "'app'", "is_dashboard_caller", "_person_send")
 
 #: The keyword whose value tells us the site consulted the claim at all. A site that
 #: never derives provenance from an app is not this rule's subject -- a cron or a
@@ -114,7 +116,8 @@ def test_the_accepting_handler_builds_both_keys_into_its_kwargs():
     path = Path(dashboard_pkg.__file__).parent / "chat_api" / "chat_send.py"
     src = path.read_text(encoding="utf-8")
 
-    assert '_turn_kwargs: dict = {"_directive_user_origin": not bool(request_app)}' in src
+    assert '_turn_kwargs: dict = {"_directive_user_origin": _person_send}' in src
+    assert '_person_send = not request.get("app", "") and not _agent_origin' in src
     assert '_turn_kwargs["_turn_actor"] = "app"' in src
 
 
@@ -156,8 +159,12 @@ def _app_derived_queue_calls() -> list[tuple[str, int, str]]:
       few lines above the call is recognised without admitting the rest of the body.
     """
     found = []
-    for path in _dashboard_sources():
-        text = path.read_text(encoding="utf-8")
+    root = Path(dashboard_pkg.__file__).resolve().parent
+    # Only a file that spells a queue call can hold one, and the parent map below is
+    # built per parsed file, so the rest of the package is never parsed.
+    for path, text in source_corpus.iter_candidate_sources(require_any=_QUEUE_CALLS):
+        if not path.is_relative_to(root):
+            continue
         tree = ast.parse(text)
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         for node in ast.walk(tree):

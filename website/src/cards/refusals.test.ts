@@ -24,6 +24,12 @@ function httpError(body: unknown, message = 'gateway said no'): Error {
 }
 
 describe('card refusals', () => {
+  it('names the moved folder when the card knows it', () => {
+    expect(problemText({ code: 'folder_moved', message: 'raw' }, { folder: '/work/repo' }))
+      .toBe(i18nT('components.changeCards.refusal_hook_folder_moved_named', { folder: '/work/repo' }))
+    expect(problemText({ code: 'folder_moved', message: 'raw' })).toBe(i18nT('components.changeCards.refusal_hook_folder_moved'))
+  })
+
   it('localizes every known refusal code instead of showing the gateway message', () => {
     for (const code of CODES) {
       const text = problemText({ code, message: 'gateway said no' })
@@ -46,6 +52,8 @@ describe('card refusals', () => {
   it('asks for a fresh read only where one can resolve the refusal', () => {
     expect(wantsRefresh('changed_since_preview')).toBe(true)
     expect(wantsRefresh('stale_revision')).toBe(true)
+    // Its line says "Refresh the card", so the card must offer that refresh.
+    expect(wantsRefresh('step_out_of_order')).toBe(true)
     expect(wantsRefresh('changed_since_apply')).toBe(false)
     expect(wantsRefresh(null)).toBe(false)
   })

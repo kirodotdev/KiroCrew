@@ -1,9 +1,17 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, onTestFinished } from 'vitest'
+import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
-import { TipCard, useTipTrigger } from '../components/TipCard'
+import { TipCard, useTipTrigger, loadCuratedTips, __resetCuratedTipsCache, type Tip } from '../components/TipCard'
 import { api } from '../api/client'
+import { COMPOSER_RADIUS } from '../components/composerRadius'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+// `/all` for the non-English catalogs: `../i18n` registers English only.
+import { i18next } from '../i18n/all'
+import zh from '../i18n/locales/zh-CN.json'
+import enManual from '../i18n/locales/en.manual.json'
+import { localizedTip } from '../utils/curatedTips'
 
 const mockTip = {
   id: 'test-tip',
@@ -17,18 +25,30 @@ const mockTip = {
 
 vi.mock('../api/client', () => ({
   api: {
-    tipsFeedback: vi.fn().mockResolvedValue({ ok: true }),
-    tipsNext: vi.fn().mockResolvedValue(null),
-    tipsStatus: vi.fn().mockResolvedValue({ enabled_config: true, opted_out: false, cadence_hours: 6 }),
+    tipsFeedback: vi.fn(async () => ({ ok: true })),
+    tipsNext: vi.fn(async () => null),
+    tipsStatus: vi.fn(async () => ({ enabled_config: true, opted_out: false, cadence_hours: 6 })),
   },
 }))
 
-vi.mock('framer-motion', () => ({
-  motion: {
-    div: ({ children, ...props }: { children?: React.ReactNode } & Record<string, unknown>) => <div {...props}>{children}</div>,
-  },
-  AnimatePresence: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
-}))
+vi.mock('framer-motion', () => {
+  // Animation and layout-animation props are framer-only; drop them so they do
+  // not reach the DOM as unknown attributes.
+  const motionOnly = new Set(['initial', 'animate', 'exit', 'transition', 'layout', 'layoutDependency'])
+  return {
+    motion: {
+      div: ({ children, ...props }: { children?: React.ReactNode } & Record<string, unknown>) => (
+        <div {...Object.fromEntries(Object.entries(props).filter(([name]) => !motionOnly.has(name)))}>{children}</div>
+      ),
+    },
+    AnimatePresence: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+  }
+})
+
+// TipCard localizes a curated tip only once its copy has loaded. A direct mount
+// does not wait for that load and the hook tests flush only fake timers, so every
+// test starts with it loaded.
+beforeAll(async () => { await loadCuratedTips() })
 
 function renderWithQuery(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -39,47 +59,146 @@ function renderWithQuery(ui: React.ReactElement) {
   )
 }
 
-describe('TipCard (single-line strip)', () => {
+// A tip first shows as a one-line pill; its title is the button that opens
+// the full card. Tests that read the card's body or actions open it first.
+function renderOpen(ui: React.ReactElement) {
+  const result = renderWithQuery(ui)
+  for (const pill of screen.queryAllByRole('button', { expanded: false })) fireEvent.click(pill)
+  return result
+}
+
+// Every hook resets, not clears: a cleared mock keeps the answer an earlier test
+// set, so the next test would read it. A reset goes back to each vi.fn(impl) default.
+describe('TipCard (pill that opens into a card)', () => {
   const onDismiss = vi.fn()
 
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
-  it('renders title, body, and Lightbulb icon (two-row clamped layout)', () => {
-    const { container } = renderWithQuery(
-      <TipCard tip={mockTip} onDismiss={onDismiss} />,
-    )
-    // The motion wrapper is `container.firstElementChild`; the card itself is
-    // the Glass host inside it (components/Glass.tsx), which carries the layout
-    // classes and the Lightbulb.
-    expect(container.firstElementChild).not.toBeNull()
-    const root = screen.getByTestId('tip-card')
-    expect(root.className).toContain('flex')
-    expect(root.className).toContain('items-start')
+  it('starts as a one-line pill: lightbulb, title, close, no body or actions', () => {
+    renderWithQuery(<TipCard tip={mockTip} onDismiss={onDismiss} />)
+    const pill = screen.getByTestId('tip-card')
+    expect(pill.className).toContain('inline-flex')
+    const opener = screen.getByRole('button', { name: /Schedule recurring tasks/i })
+    expect(opener).toHaveAttribute('aria-expanded', 'false')
+    // Lucide lightbulb SVG present. The Glass host also renders a 0x0
+    // aria-hidden <svg> for its refraction filter, so match the lucide class.
+    expect(pill.querySelector('svg.lucide-lightbulb')).not.toBeNull()
+    expect(screen.getByLabelText('Dismiss tip')).toBeInTheDocument()
+    expect(screen.queryByTestId('tip-body')).toBeNull()
+    expect(screen.queryByRole('button', { name: /turn off tips/i })).toBeNull()
+  })
 
-    const title = screen.getByText('Schedule recurring tasks')
-    expect(title).toBeInTheDocument()
+  it('opens into the card with the full body, and collapses back to the pill', () => {
+    renderOpen(<TipCard tip={mockTip} onDismiss={onDismiss} />)
+    const card = screen.getByTestId('tip-card')
+    // The card's content row (tile, text, top-right buttons) is top-aligned.
+    expect(card.querySelector('.items-start')).not.toBeNull()
+    expect(screen.getByText('Schedule recurring tasks')).toBeInTheDocument()
     expect(screen.getByText(/Use cron_add/)).toBeInTheDocument()
     // body may wrap to multiple lines, never cut off
     const body = screen.getByTestId('tip-body')
     expect(body.className).not.toContain('line-clamp')
     expect(body.className).not.toContain('truncate')
     // Long bodies scroll within a viewport-relative cap instead of pushing
-    // the bottom-anchored card off-screen — scroll keeps the
-    // full text reachable, so the no-truncation contract still holds.
+    // the bottom-anchored card off-screen, so the full text stays reachable.
     expect(body.className).toContain('max-h-[30vh]')
     expect(body.className).toContain('overflow-y-auto')
     expect(body.className).toContain('break-words')
+    expect(screen.getByRole('button', { name: /turn off tips/i })).toBeInTheDocument()
 
-    // Lucide lightbulb SVG present. The Glass host also renders a 0x0
-    // aria-hidden <svg> for its refraction filter, so match the lucide class.
-    const icon = root.querySelector('svg.lucide[aria-hidden="true"]')
-    expect(icon).not.toBeNull()
+    const collapse = screen.getByRole('button', { name: 'Collapse tip' })
+    expect(collapse).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(collapse)
+    expect(screen.queryByTestId('tip-body')).toBeNull()
+    expect(screen.getByRole('button', { name: /Schedule recurring tasks/i })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('opening from the pill moves focus to the card\'s collapse button', () => {
+    renderWithQuery(<TipCard tip={mockTip} onDismiss={onDismiss} />)
+    const opener = screen.getByRole('button', { name: /Schedule recurring tasks/i })
+    opener.focus()
+    fireEvent.click(opener)
+    expect(screen.getByTestId('tip-body')).toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Collapse tip' }))
+  })
+
+  it('collapsing the card moves focus back to the pill\'s title button', () => {
+    renderOpen(<TipCard tip={mockTip} onDismiss={onDismiss} />)
+    const collapse = screen.getByRole('button', { name: 'Collapse tip' })
+    collapse.focus()
+    fireEvent.click(collapse)
+    expect(screen.queryByTestId('tip-body')).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Schedule recurring tasks/i }))
+  })
+
+  it('opens into a card as round as the composer it sits on', () => {
+    renderOpen(<TipCard tip={mockTip} onDismiss={onDismiss} />)
+    expect(screen.getByTestId('tip-card').style.borderRadius).toBe(`${COMPOSER_RADIUS}px`)
+  })
+
+  it('keeps the same pane element when the pill opens into the card', () => {
+    renderWithQuery(<TipCard tip={mockTip} onDismiss={onDismiss} />)
+    const paneParent = screen.getByTestId('tip-card').parentElement
+    fireEvent.click(screen.getByRole('button', { name: /Schedule recurring tasks/i }))
+    expect(screen.getByTestId('tip-card').parentElement).toBe(paneParent)
+  })
+
+  it('a new tip does not take focus', () => {
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    try {
+      outside.focus()
+      const { rerender } = renderOpen(<TipCard tip={mockTip} onDismiss={onDismiss} />)
+      // renderOpen clicked the pill, which moves focus to the card; put it back
+      // outside to model the user typing in the composer when the tip changes.
+      outside.focus()
+      const qc = new QueryClient()
+      rerender(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TipCard tip={{ ...mockTip, id: 'next-tip', title: 'Another tip' }} onDismiss={onDismiss} />
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+      expect(screen.getByRole('button', { name: /Another tip/i })).toBeInTheDocument()
+      expect(document.activeElement).toBe(outside)
+    } finally {
+      outside.remove()
+    }
+  })
+
+  it('does not take focus on first render', () => {
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    try {
+      outside.focus()
+      renderWithQuery(<TipCard tip={mockTip} onDismiss={onDismiss} />)
+      expect(screen.getByTestId('tip-card')).toBeInTheDocument()
+      expect(document.activeElement).toBe(outside)
+    } finally {
+      outside.remove()
+    }
+  })
+
+  it('a new tip starts closed even after the previous one was opened', () => {
+    const { rerender } = renderOpen(<TipCard tip={mockTip} onDismiss={onDismiss} />)
+    expect(screen.getByTestId('tip-body')).toBeInTheDocument()
+    const qc = new QueryClient()
+    rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={qc}>
+          <TipCard tip={{ ...mockTip, id: 'next-tip', title: 'Another tip' }} onDismiss={onDismiss} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+    expect(screen.queryByTestId('tip-body')).toBeNull()
+    expect(screen.getByRole('button', { name: /Another tip/i })).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('renders inline markdown in the body (code + bold) instead of literal syntax', () => {
-    renderWithQuery(
+    renderOpen(
       <TipCard
         tip={{ ...mockTip, body: 'The `auto-research` app uses a **grill tree** to clarify scope.' }}
         onDismiss={onDismiss}
@@ -96,7 +215,7 @@ describe('TipCard (single-line strip)', () => {
   })
 
   it('renders a Learn more link to the doc on GitHub', () => {
-    renderWithQuery(
+    renderOpen(
       <TipCard tip={mockTip} onDismiss={onDismiss} />,
     )
     const link = screen.getByRole('link', { name: /learn more/i }) as HTMLAnchorElement
@@ -111,7 +230,7 @@ describe('TipCard (single-line strip)', () => {
   it('omits the Learn more link when doc is empty or not a plain .md filename', () => {
     // Path traversal / invented values must not produce a URL
     for (const doc of ['', '../secrets/keys.md', 'https://evil.example/x.md']) {
-      const { unmount } = renderWithQuery(
+      const { unmount } = renderOpen(
         <TipCard tip={{ ...mockTip, doc }} onDismiss={onDismiss} />,
       )
       expect(screen.queryByRole('link', { name: /learn more/i })).toBeNull()
@@ -122,7 +241,7 @@ describe('TipCard (single-line strip)', () => {
   it('renders the Learn more link from doc_link when doc is empty (dismissal-identity split)', () => {
     // A curated tip links a doc it does not own for dismissal purposes:
     // doc="" keeps the dismissal path inert, doc_link restores the link.
-    renderWithQuery(
+    renderOpen(
       <TipCard
         tip={{ ...mockTip, doc: '', doc_link: 'dynamic-subagent-sizing.md' }}
         onDismiss={onDismiss}
@@ -136,7 +255,7 @@ describe('TipCard (single-line strip)', () => {
 
   it('prefers doc_link over doc and applies the same filename validation to it', () => {
     // When both are set, the rendering-only field wins.
-    renderWithQuery(
+    renderOpen(
       <TipCard
         tip={{ ...mockTip, doc: 'cron-and-scheduling.md', doc_link: 'skills.md' }}
         onDismiss={onDismiss}
@@ -150,7 +269,7 @@ describe('TipCard (single-line strip)', () => {
 
   it('omits the Learn more link when doc_link is present but invalid (no silent doc fallback)', () => {
     for (const doc_link of ['../secrets/keys.md', 'https://evil.example/x.md']) {
-      const { unmount } = renderWithQuery(
+      const { unmount } = renderOpen(
         <TipCard tip={{ ...mockTip, doc: '', doc_link }} onDismiss={onDismiss} />,
       )
       expect(screen.queryByRole('link', { name: /learn more/i })).toBeNull()
@@ -160,7 +279,7 @@ describe('TipCard (single-line strip)', () => {
 
   it('"Turn off tips" opts out permanently (same action as the Settings toggle) and hides the card', async () => {
     const { api: mockApi } = await import('../api/client')
-    renderWithQuery(
+    renderOpen(
       <TipCard tip={mockTip} onDismiss={onDismiss} />,
     )
     fireEvent.click(screen.getByRole('button', { name: /turn off tips/i }))
@@ -170,14 +289,6 @@ describe('TipCard (single-line strip)', () => {
     await waitFor(() => {
       expect(onDismiss).toHaveBeenCalled()
     })
-  })
-
-  it('renders a Settings link pointing at the Feature Tips toggle (Settings → Chat → Discovery)', () => {
-    renderWithQuery(
-      <TipCard tip={mockTip} onDismiss={onDismiss} />,
-    )
-    const link = screen.getByRole('link', { name: /tip settings/i }) as HTMLAnchorElement
-    expect(link.getAttribute('href')).toBe('/settings/chat/discovery')
   })
 
   it('dismiss calls tipsFeedback(id, "dismiss") and hides on success', async () => {
@@ -238,7 +349,7 @@ describe('TipCard (single-line strip)', () => {
 
 describe('useTipTrigger', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     localStorage.clear()
     vi.useFakeTimers()
   })
@@ -313,6 +424,47 @@ describe('useTipTrigger', () => {
     expect(mockApi.tipsNext).not.toHaveBeenCalled()
     expect(screen.getByTestId('tip-out').textContent).toBe('none')
     expect(localStorage.getItem('kirocrew.tips.lastShownAt')).toBeNull()
+  })
+
+  function ErrorHarness() {
+    const { tip, error } = useTipTrigger(true, false, 'slot-a')
+    return <div data-testid="tip-out">{tip ? tip.title : 'none'}|{error ?? 'no-error'}</div>
+  }
+
+  it('names a failed tips read instead of showing nothing', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockRejectedValue(Object.assign(new Error('tips are down'), { status: 500 }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <ErrorHarness />
+      </QueryClientProvider>,
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(11000)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(screen.getByTestId('tip-out').textContent).toBe('none|tips are down')
+  })
+
+  it('does not name a 404, a gateway that predates the route', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockRejectedValue(Object.assign(new Error('not found'), { status: 404 }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <ErrorHarness />
+      </QueryClientProvider>,
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(11000)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(screen.getByTestId('tip-out').textContent).toBe('none|no-error')
   })
 
   it('10s running gate before fetching', async () => {
@@ -511,7 +663,7 @@ describe('TipCard action button', () => {
   const onDismiss = vi.fn()
 
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   function LocationProbe() {
@@ -530,14 +682,14 @@ describe('TipCard action button', () => {
   }
 
   it('renders no action button when tip.action is absent', () => {
-    renderWithQuery(<TipCard tip={mockTip} onDismiss={onDismiss} />)
+    renderOpen(<TipCard tip={mockTip} onDismiss={onDismiss} />)
     expect(
       screen.queryByRole('button', { name: /Open Split View/i }),
     ).not.toBeInTheDocument()
   })
 
   it('renders the action button and navigates + acks on click', async () => {
-    renderWithQuery(
+    renderOpen(
       <>
         <TipCard tip={actionTip} onDismiss={onDismiss} />
         <LocationProbe />
@@ -555,12 +707,147 @@ describe('TipCard action button', () => {
     expect(onDismiss).toHaveBeenCalled()
   })
 
+  it('acks once when the Learn more link of a doc-only tip is clicked', () => {
+    renderOpen(<TipCard tip={{ ...mockTip, doc: '', doc_link: 'skills.md' }} onDismiss={onDismiss} />)
+    const link = screen.getByRole('link', { name: /learn more/i })
+    fireEvent.click(link)
+    fireEvent.click(link)
+    expect(api.tipsFeedback).toHaveBeenCalledTimes(1)
+    expect(api.tipsFeedback).toHaveBeenCalledWith('test-tip', 'ack')
+    // The link opens a new tab; the card stays.
+    expect(onDismiss).not.toHaveBeenCalled()
+  })
+
+  it('retries the ack on the next click when the first request failed', async () => {
+    ;(api.tipsFeedback as ReturnType<typeof vi.fn>)
+      .mockResolvedValue({ ok: true })
+      .mockRejectedValueOnce(new Error('network'))
+    renderOpen(<TipCard tip={{ ...mockTip, doc: '', doc_link: 'skills.md' }} onDismiss={onDismiss} />)
+    const link = screen.getByRole('link', { name: /learn more/i })
+    fireEvent.click(link)
+    await waitFor(() => expect(api.tipsFeedback).toHaveBeenCalledTimes(1))
+    // Let the rejection settle so the marker is cleared.
+    await new Promise((r) => setTimeout(r, 0))
+    fireEvent.click(link)
+    expect(api.tipsFeedback).toHaveBeenCalledTimes(2)
+    expect(api.tipsFeedback).toHaveBeenLastCalledWith('test-tip', 'ack')
+    // Now that one succeeded, a further click sends nothing.
+    await new Promise((r) => setTimeout(r, 0))
+    fireEvent.click(link)
+    expect(api.tipsFeedback).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts a Learn more click then the action button as one ack', async () => {
+    renderOpen(
+      <>
+        <TipCard tip={actionTip} onDismiss={onDismiss} />
+        <LocationProbe />
+      </>,
+    )
+    fireEvent.click(screen.getByRole('link', { name: /learn more/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Open Split View setting/i }))
+    await waitFor(() => {
+      expect(screen.getByTestId('loc').textContent).toBe(
+        '/settings?tab=chat&highlight=chat.split-view-session-grid',
+      )
+    })
+    expect(api.tipsFeedback).toHaveBeenCalledTimes(1)
+    expect(api.tipsFeedback).toHaveBeenCalledWith('split-view', 'ack')
+  })
+
+  it('a tip with neither a button nor a link has nothing that acks', () => {
+    renderOpen(<TipCard tip={{ ...mockTip, doc: '', doc_link: '' }} onDismiss={onDismiss} />)
+    expect(screen.queryByRole('link', { name: /learn more/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Open Split View/i })).not.toBeInTheDocument()
+    expect(api.tipsFeedback).not.toHaveBeenCalled()
+  })
+
   it('renders no button when the action route is off-origin (open-redirect guard)', () => {
     const evil = {
       ...mockTip,
       action: { kind: 'route' as const, label: 'Evil', route: 'https://evil.com' },
     }
-    renderWithQuery(<TipCard tip={evil} onDismiss={onDismiss} />)
+    renderOpen(<TipCard tip={evil} onDismiss={onDismiss} />)
     expect(screen.queryByRole('button', { name: /Evil/i })).not.toBeInTheDocument()
+  })
+})
+
+describe('curated tips in the dashboard language', () => {
+  // The server keeps each curated tip's English here; the catalog holds the same
+  // English under components.tipCard.curated, plus its translations.
+  const curated: Tip[] = JSON.parse(
+    readFileSync(join(__dirname, '../../../src/kiro_crew/data/tips_curated.json'), 'utf-8'),
+  ).tips
+  const browser = curated.find(t => t.id === 'agent-browsing') as Tip
+  const copy = zh.components.tipCard.curated
+
+  // Unmount first: a language change repaints every mounted tip outside act().
+  afterEach(async () => { cleanup(); await i18next.changeLanguage('en') })
+
+  it('renders a curated tip, its body and its button in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    renderOpen(<TipCard tip={browser} onDismiss={vi.fn()} />)
+    expect(screen.getByText(copy.agent_browsing_title)).toBeInTheDocument()
+    expect(screen.getByTestId('tip-body')).toHaveTextContent(copy.agent_browsing_body.replaceAll('**', ''))
+    expect(screen.getByRole('button', { name: copy.agent_browsing_action })).toBeInTheDocument()
+  })
+
+  it('has a translation for every curated tip, from English that matches the server copy', async () => {
+    await i18next.changeLanguage('zh-CN')
+    const english = curated.filter((tip) => {
+      const shown = localizedTip(tip)
+      return shown.title === tip.title || shown.body === tip.body
+        || (tip.action != null && shown.action?.label === tip.action.label)
+    })
+    // A tip listed here has no catalog copy, or its catalog English differs from
+    // tips_curated.json: keep the two byte-identical and translate the change.
+    expect(english.map(t => t.id)).toEqual([])
+  })
+
+  it('holds catalog copy for the curated tips only', () => {
+    const expected = curated.flatMap((tip) => {
+      const key = tip.id.replaceAll('-', '_')
+      return [`${key}_title`, `${key}_body`, ...(tip.action ? [`${key}_action`] : [])]
+    })
+    expect(Object.keys(enManual.components.tipCard.curated).sort()).toEqual(expected.sort())
+  })
+
+  it('keeps the served text of a tip that reuses a curated id with other English', async () => {
+    await i18next.changeLanguage('zh-CN')
+    // Only the body differs: the whole tip stays as served, never half translated.
+    const other = { ...browser, body: 'An edition tip with its own body.' }
+    expect(localizedTip(other)).toEqual(other)
+  })
+
+  it('shows a fetched curated tip in the dashboard language: the fetch loads its copy', async () => {
+    __resetCuratedTipsCache()
+    localStorage.clear()
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    await i18next.changeLanguage('zh-CN')
+    const tipsNext = api.tipsNext as ReturnType<typeof vi.fn>
+    tipsNext.mockClear()
+    tipsNext.mockResolvedValue({ tip: browser, glow: true })
+    function ShownTip() {
+      const { tip, dismiss } = useTipTrigger(true, false)
+      return tip ? <TipCard tip={tip} onDismiss={dismiss} /> : null
+    }
+    renderWithQuery(<ShownTip />)
+    await act(async () => {
+      vi.advanceTimersByTime(11000)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(tipsNext).toHaveBeenCalled()
+    // Settle the load the fetch started: a tip already shown without its copy
+    // does not repaint when the copy arrives, so it would stay in English.
+    await act(async () => {
+      await loadCuratedTips()
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(screen.getByText(copy.agent_browsing_title)).toBeInTheDocument()
   })
 })

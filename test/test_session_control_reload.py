@@ -23,6 +23,7 @@ from kiro_crew.dashboard.handlers import session_control as handlers_sc
 from kiro_crew.mcp_dashboard import TABLE
 from kiro_crew.mcp_tools.dashboard_client import DashboardRequest, InMemoryDashboardClient
 from kiro_crew.mcp_tools.table import Caller, ToolContext
+from kiro_crew.testing.wait import until_parked
 
 
 @pytest.fixture(autouse=True)
@@ -90,7 +91,9 @@ def test_a_created_idle_session_is_reset_and_respawned(tmp_path, eager, audits):
     out = _reload(state, caller)
 
     assert out == {"ok": True, "target": "chat-2"}
-    state.sessions.reset.assert_awaited_once_with("dashboard:chat-2", skip_if_busy=True)
+    state.sessions.reset.assert_awaited_once_with(
+        "dashboard:chat-2", skip_if_busy=True, forget_unused_start=True
+    )
     eager.assert_called_once()
     assert eager.call_args.kwargs.get("allow_resume") is True
     assert audits[-1]["operation"] == "reload"
@@ -99,10 +102,34 @@ def test_a_created_idle_session_is_reset_and_respawned(tmp_path, eager, audits):
     assert audits[-1]["slot_key"] == "chat-2"
 
 
+def test_a_reload_whose_reset_dropped_an_unused_start_respawns_fresh(tmp_path, eager, audits):
+    """A start no turn prompted loses its resume pointer in the reset, so the
+    respawn is a fresh eager start: a resume prefetch would find no pointer and
+    start nothing."""
+    state, caller, _target = _world(tmp_path)
+    state.sessions.fresh_start_unclaimed = MagicMock(return_value=True)
+
+    _reload(state, caller)
+
+    eager.assert_called_once()
+    assert eager.call_args.kwargs.get("allow_resume") is False
+
+
+def test_a_reload_of_a_session_a_turn_claimed_still_resumes(tmp_path, eager, audits):
+    state, caller, _target = _world(tmp_path)
+    state.sessions.fresh_start_unclaimed = MagicMock(return_value=False)
+
+    _reload(state, caller)
+
+    assert eager.call_args.kwargs.get("allow_resume") is True
+
+
 def test_the_transcript_is_untouched_except_one_notice_naming_the_caller(tmp_path, eager):
     """Mutation guard: a reload that rewrote or dropped history, or appended an
-    unattributed notice, fails here."""
+    unattributed notice, fails here. The one row after the notice says how the
+    respawn ended (here: eager spawn is off, so nothing was scheduled)."""
     state, caller, target = _world(tmp_path)
+    state.sessions.has_session = MagicMock(return_value=False)
     target.append("user", "hello", "msg msg-u")
     target.append("assistant", "hi there", "msg msg-a")
     before = [dict(m) for m in target.messages]
@@ -110,8 +137,11 @@ def test_the_transcript_is_untouched_except_one_notice_naming_the_caller(tmp_pat
     _reload(state, caller)
 
     assert target.messages[: len(before)] == before
-    assert len(target.messages) == len(before) + 1
-    notice = target.messages[-1]
+    assert len(target.messages) == len(before) + 2
+    outcome = target.messages[-1]
+    assert outcome["meta"]["kind"] == "session_reload"
+    assert outcome["content"] == "The reloaded agent starts with the next message."
+    notice = target.messages[-2]
     assert notice["role"] == "assistant"
     assert notice["meta"]["kind"] == "session_reload"
     assert notice["meta"]["kind"] == "session_reload"
@@ -249,6 +279,51 @@ def test_attached_subagents_are_refused(tmp_path, monkeypatch, eager):
     _nothing_happened(state, target, before, eager)
 
 
+_RELOAD_BUSY = (
+    "session busy, not reloaded: it has a turn, queued messages or sub-agents in flight. "
+    "Wait until it is idle and retry."
+)
+
+
+@pytest.mark.parametrize(
+    ("detail", "named"),
+    [
+        (
+            {
+                "runs": [{"id": "r1", "state": "stalled"}],
+                "queued": [{"id": "q1", "state": "retry_wait"}],
+                "queued_partial": False,
+            },
+            "Still running or queued: r1 (stalled), q1 (retry_wait).",
+        ),
+        (
+            {"runs": None, "queued": [], "queued_partial": False},
+            "Some sub-agents could not be checked.",
+        ),
+        (
+            {"runs": [], "queued": [{"id": "q1", "state": "queued"}], "queued_partial": True},
+            "Still running or queued: q1 (queued). Some sub-agents could not be checked.",
+        ),
+    ],
+    ids=["named", "unchecked", "partial"],
+)
+def test_a_subagent_refusal_names_what_keeps_the_target_attached(
+    tmp_path, monkeypatch, eager, detail, named
+):
+    """Both busy paths, the verb's own probe and the teardown's 409, name the
+    runs and queued spawns the 409 carries, and say when some could not be checked."""
+    state, caller, _target = _world(tmp_path)
+    body = {"error": "sub-agents are running", "code": "slot_subagents_running", **detail}
+
+    async def _children(*_a, **_kw):
+        return chat_handlers.web.json_response(body, status=409)
+
+    monkeypatch.setattr(chat_handlers, "_subagents_attached_response", _children)
+
+    assert _refused(state, caller).message == f"{_RELOAD_BUSY} {named}"
+    assert sc._reload_route_refusal(409, body).message == f"{_RELOAD_BUSY} {named}"
+
+
 def test_a_turn_starting_inside_the_locks_is_refused(tmp_path, monkeypatch, eager):
     """The busy probe runs again inside the teardown's locks. Mutation guard:
     passing the route's provider-only probe would miss a cold-starting turn."""
@@ -288,11 +363,7 @@ def test_a_declined_reset_under_a_racing_turn_is_busy(tmp_path, eager):
 
 async def _queued_on(lock: asyncio.Lock) -> None:
     """Yield until a waiter is parked on *lock*, so the verb has passed its first gate."""
-    for _ in range(200):
-        if getattr(lock, "_waiters", None):
-            return
-        await asyncio.sleep(0.005)
-    raise AssertionError("the reload never queued on the slot lock")
+    await until_parked(lock, describe=lambda: "the reload never queued on the slot lock")
 
 
 def test_a_target_linked_while_queued_on_its_lock_is_refused(tmp_path, eager):

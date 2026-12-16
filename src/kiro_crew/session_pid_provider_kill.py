@@ -2,7 +2,8 @@
 
 :func:`_sync_kill_provider` resolves the provider's root, consults the runtime-ownership
 gate, commits the teardown, then TERMs and KILLs the isolated group and every recorded
-descendant, each signal pinned to the identity captured before the first one;
+descendant, each signal pinned to the identity captured before the first one, and on
+Linux ends the jobs the root left in its session outside its tree once the root is gone;
 :func:`signal_orphaned_spawn_group` and the runtime teardown signal the members of a
 reaped leader's group that the per-spawn instance marker vouches for; and
 :func:`_tracked_child_has_runtime_identity`, the argv check a vouched member of the ACP
@@ -40,6 +41,11 @@ from kiro_crew.session_pid_orphan_scan import (
     _is_marked_mcp_launcher,
     _is_orphan_mcp,
 )
+from kiro_crew.session_pid_rss import (
+    SessionLeftovers,
+    end_session_leftovers,
+    find_session_leftovers,
+)
 
 #: The family logs as ``kiro_crew.session_pid``, the name callers, log filters and
 #: ``caplog`` assertions use.
@@ -76,8 +82,7 @@ def _isolated_provider_group(pid: int) -> int | None:
     (``pgid == pid``, not our own group, not init's), which is what a provider
     spawned with ``start_new_session=True`` is. Under that predicate the group
     holds this provider's tree and nothing else, so a group signal can never
-    reach a foreign process -- the same guard
-    :func:`_kill_orphan_browser_daemon` carries for the same reason.
+    reach a foreign process.
 
     Callers resolve this while the root is still alive and reuse the number for
     the escalation: the group outlives its leader, so the id read here still
@@ -1036,9 +1041,9 @@ def _sync_kill_provider(provider: object) -> None:
     # subagent takes its turn's tenancy on the event loop, and between here and the
     # first signal sit a start-id read, a group resolution and an unbounded
     # descendant walk. A claim landing in that window is invisible to the verdict,
-    # so the epoch is captured here and re-checked immediately before every signal
-    # below -- the only place the check is worth anything, since narrowing the gap
-    # is the entire point.
+    # so the epoch is captured here and handed to ``_commit_teardown``, which checks
+    # it and closes the pid to new tenants in one step immediately before the first
+    # signal.
     tenancy_token = tenancy_epoch(pid)
     # Deny-by-default on the ROOT's own identity -- but only where the pid can go
     # stale. ``_client._pid`` is a RECORDED number that outlives a failed start, so
@@ -1215,6 +1220,10 @@ def _sync_kill_provider(provider: object) -> None:
     if root_verified and not seed_claim_handed_back:
         _release_client_seed_registrations(client)
         seed_claim_handed_back = True
+    # Read while the root is alive and verified, ended once it is gone: the jobs its
+    # shell left in its session outside the tree, which neither the group signal nor
+    # the descendant sweep reaches.
+    leftovers = _read_provider_leftovers(pid, recorded_start) if root_verified else None
     try:
         for sig in (platform_compat.SIGTERM, platform_compat.SIGKILL):
             # killpg is authorized by GROUP OWNERSHIP, not by the root still being
@@ -1292,7 +1301,68 @@ def _sync_kill_provider(provider: object) -> None:
         # here for every path out of the escalation. Left standing it would refuse
         # this pid's tenancies for the life of the gateway -- the leak that made a
         # reservation released at each early exit the wrong shape.
-        release_runtime_teardown(pid)
+        try:
+            _end_provider_leftovers(pid, leftovers)
+        finally:
+            release_runtime_teardown(pid)
+
+
+def _read_provider_leftovers(pid: int, recorded_start: str | None) -> SessionLeftovers | None:
+    """Root *pid*'s session leftovers, or None unless the reading names the recorded root.
+
+    Linux only, as the pinned terminator that ends them is. *recorded_start* is None
+    for a root read from a live handle, whose pid cannot have been recycled.
+    """
+    if not platform_compat.IS_LINUX:
+        return None
+    try:
+        leftovers = find_session_leftovers(pid)
+    except Exception:
+        logger.debug(
+            "_sync_kill_provider: session leftovers of pid %d unreadable", pid, exc_info=True
+        )
+        return None
+    if leftovers is None or not leftovers.items:
+        return None
+    if recorded_start is not None and leftovers.root_start != recorded_start:
+        return None
+    return leftovers
+
+
+def _end_provider_leftovers(pid: int, leftovers: SessionLeftovers | None) -> None:
+    """End the *leftovers* still in root *pid*'s session, once the root is gone.
+
+    A SIGKILL lands asynchronously and the reap before this is a WNOHANG one, so the
+    root's exit is waited for here, bounded by the TERM grace. An exited root that is
+    still a zombie keeps its start identity, which the root-gone check would read as
+    alive, so a root seen exited is ended past that check; each leftover stays pinned
+    to its own start identity and the root's pid stays protected.
+    """
+    if leftovers is None:
+        return
+    deadline = time.monotonic() + _PROVIDER_TERM_GRACE_SECONDS
+    exited = _pid_exited_but_unreaped(pid)
+    while not exited and time.monotonic() < deadline:
+        time.sleep(_PROVIDER_TERM_POLL_SECONDS)
+        exited = _pid_exited_but_unreaped(pid)
+    try:
+        ended = end_session_leftovers(pid, leftovers, only_if_root_gone=not exited)
+    except Exception:
+        logger.warning(
+            "_sync_kill_provider: could not end the leftover processes of pid %d",
+            pid,
+            exc_info=True,
+        )
+        return
+    if ended:
+        logger.warning(
+            "_sync_kill_provider: ended %d of the %d leftover process(es) read in pid %d's "
+            "session outside its tree (read: %s)",
+            ended,
+            len(leftovers.items),
+            pid,
+            ", ".join(f"pid {item.pid} {item.name}" for item in leftovers.items),
+        )
 
 
 def _tracked_child_has_runtime_identity(child_pid: int) -> bool:
@@ -1332,15 +1402,25 @@ def _commit_teardown(pid: int, token: int) -> bool:
     gateway.
 
     Logged at WARNING when it declines, because an abandoned kill leaves a process
-    alive that a drain decided to end: the next drain revisits it, and until then
-    this line is the only record of why the teardown did not happen.
+    alive that a drain decided to end. When a live tenant is the reason, the
+    refusal is recorded on its claim, so the last tenant to leave is handed the
+    runtime to tear down; this line is the record of why the teardown waited.
     """
     if commit_runtime_teardown(pid, token):
+        return True
+    # Refused on the epoch alone -- a turn came and went since the verdict -- is a
+    # leak here, unlike in the reconciler: this provider is already out of every
+    # registry, so no later drain will revisit it. Ask once more, idle-only: the
+    # live-claim check and the barrier happen in one critical section with no epoch
+    # read between them, so a turn that comes and goes in the gap cannot refuse it
+    # again. A tenant still on the pid refuses, with the debt recorded on its
+    # claim; no tenant means the process is idle and the kill proceeds.
+    if commit_runtime_teardown(pid, token, idle_only=True):
         return True
     logger.warning(
         "_sync_kill_provider: ABANDONING the authorized kill of pid %d -- a tenant "
         "claimed this process after the gate allowed it, so the signal would land "
-        "on a live turn; the next drain revisits it",
+        "on a live turn; the last tenant to leave is handed the runtime",
         pid,
     )
     return False

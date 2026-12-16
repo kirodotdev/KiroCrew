@@ -1,10 +1,8 @@
 """Cron timeouts must count toward auto-pause.
 
-The ``asyncio.TimeoutError`` handler in ``_execute_with_timeout`` reset
-``consecutive_failures`` to 0 on every timeout, so a job that timed out on
-every run never accumulated toward ``_AUTO_PAUSE_THRESHOLD`` — it ran forever
-with zero user signal. Timeouts must now increment the counter and eventually
-auto-pause.
+The ``asyncio.TimeoutError`` handler in ``_execute_with_timeout`` increments
+``consecutive_failures``, so a job that times out on every run reaches
+``_AUTO_PAUSE_THRESHOLD`` instead of running forever with no signal.
 """
 
 from __future__ import annotations
@@ -13,8 +11,8 @@ import asyncio
 
 import pytest
 
-from kiro_crew import cron as cron_mod
 from kiro_crew.cron import _AUTO_PAUSE_THRESHOLD, CronJob, CronService
+from kiro_crew.cron_service.service import run_execution
 
 
 @pytest.mark.asyncio
@@ -26,7 +24,7 @@ async def test_repeated_timeouts_accumulate_and_autopause(tmp_path, monkeypatch)
         coro.close()  # avoid "coroutine was never awaited" warning
         raise asyncio.TimeoutError
 
-    monkeypatch.setattr(cron_mod.asyncio, "wait_for", _timeout_immediately)
+    monkeypatch.setattr(run_execution, "_wait_awake", _timeout_immediately)
 
     for i in range(_AUTO_PAUSE_THRESHOLD):
         assert not job.auto_paused
@@ -50,7 +48,7 @@ async def test_timeout_clears_failure_dedup_hash(tmp_path, monkeypatch):
         coro.close()
         raise asyncio.TimeoutError
 
-    monkeypatch.setattr(cron_mod.asyncio, "wait_for", _timeout_immediately)
+    monkeypatch.setattr(run_execution, "_wait_awake", _timeout_immediately)
     await svc._execute_with_timeout(job)
     # Dedup state cleared so a later distinct error isn't suppressed...
     assert job.last_failure_hash == ""
@@ -76,7 +74,7 @@ async def test_timeout_after_recorded_failure_counts_once(tmp_path, monkeypatch)
         job.record_failure()
         raise asyncio.TimeoutError
 
-    monkeypatch.setattr(cron_mod.asyncio, "wait_for", _fail_then_timeout)
+    monkeypatch.setattr(run_execution, "_wait_awake", _fail_then_timeout)
     await svc._execute_with_timeout(job)
     assert job.consecutive_failures == 1
     assert job.last_status == "error"
@@ -89,18 +87,12 @@ async def test_a_never_started_run_does_not_consume_the_failure_budget(
 ):
     """A run that dispatched nothing must not count toward auto-pause.
 
-    A stall that pushes wall clock past the wake deadline while the fire-time
-    gate is still awaited cancels the coroutine AT that await, so no handler
-    inside the gate runs and the marker set before it survives -- and the
-    TimeoutError lands here on a run that executed no payload. Counting it
-    auto-pauses at _AUTO_PAUSE_THRESHOLD, and a paused job never fires again,
-    so repeated event-loop saturation durably disables a job that has not run a
-    line. The starvation, gate-deny and vet-overrun paths already decline for
-    this reason; this handler was the one that did not.
+    A stall past the wake deadline while the fire-time gate is awaited lands the
+    TimeoutError on a run that executed no payload. Counting it would let event-loop
+    saturation auto-pause a job that never ran a line.
 
-    Parametrised over BOTH directions on purpose: asserting only the exemption
-    would also pass if the count were deleted outright, so the never_started
-    =False case is what pins the count still firing for a genuine overrun.
+    Both directions: the never_started=False case pins the count for a real overrun,
+    which an exemption-only check would miss if the count were deleted.
     """
     svc = CronService(base_dir=tmp_path)
     job = CronJob(id="j4", name="slow", message="hi", timeout_secs=1)
@@ -112,7 +104,7 @@ async def test_a_never_started_run_does_not_consume_the_failure_budget(
         job.run_never_started = _m
         raise asyncio.TimeoutError
 
-    monkeypatch.setattr(cron_mod.asyncio, "wait_for", _timeout_immediately)
+    monkeypatch.setattr(run_execution, "_wait_awake", _timeout_immediately)
     await svc._execute_with_timeout(job)
 
     assert job.consecutive_failures == expected_count, (

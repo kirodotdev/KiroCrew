@@ -12,6 +12,7 @@ module never imports that facade.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -80,7 +81,9 @@ class FieldSpec:
     max_len: int = 0  # 0 = no limit
     min_val: float | None = None  # for numeric fields
     max_val: float | None = None
-    allowed: frozenset[str] | None = None  # enum allow-list
+    # Enum allow-list. A zero-argument callable is resolved on every validation,
+    # for a vocabulary that grows after import (boot-time plugin registration).
+    allowed: frozenset[str] | Callable[[], frozenset[str]] | None = None
     pattern: re.Pattern[str] | None = None  # regex pattern
     default: Any = None
     item_type: type | tuple[type, ...] | None = None  # type: ignore[valid-type]  # for list fields: expected type(s) of each element
@@ -104,6 +107,21 @@ class FieldSpec:
     # applied outcome the model reads back, the SEL audit row, the persisted
     # stop reason — says so without any layer having to plumb a second flag.
     clamp_to_max: bool = False
+    # Opt-in, for a string (or string-item list) field whose OWN validator is
+    # the authority on the value's exact spelling and must see the caller's raw
+    # text. The default field pass runs every string through
+    # :func:`sanitize_string`, which trims edge whitespace (a trailing newline
+    # among it) before a ``custom_validator`` runs. A tag needs the raw text:
+    # the store validates a raw tag through ``normalize_tag`` and REFUSES a
+    # newline-ending tag, so the gate must judge the same raw string for the two
+    # paths to agree. Setting this leaves the item untouched so the custom
+    # validator sees exactly what the caller sent, matching the store.
+    # ``normalize_tag`` NFC-normalizes and refuses hidden characters itself, so
+    # that work lives in the one shared rule rather than in this field pass.
+    item_no_sanitize: bool = False
+    # False for a field kept only so an old caller is not refused: the tool list
+    # does not serve it, so an unknown-field refusal does not list it either.
+    advertised: bool = True
 
 
 @dataclass
@@ -113,6 +131,10 @@ class ToolSchema:
     tool_name: str
     fields: list[FieldSpec] = field(default_factory=list)
     custom_validator: Any = None  # Optional callable(cleaned_args) -> None; raises ValidationError
+    # Optional callable(raw_args) -> None, run after the field pass: for a rule
+    # that must judge the spelling the caller sent, before ``sanitize_string``
+    # trimmed its edges, because the handler acts on that raw value.
+    raw_validator: Any = None
 
 
 def clamp_to_max_len(value: str, max_len: int) -> str:
@@ -211,7 +233,9 @@ def _coerce_number_to_string_for_string_field(value: Any, spec: FieldSpec) -> An
     return value
 
 
-def coerce_mcp_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, Any]:
+def coerce_mcp_tool_args(
+    args: dict[str, Any], schema: ToolSchema, *, scalar_strings: bool = False
+) -> dict[str, Any]:
     """Return ``args`` with int-on-string-field values repaired, for MCP entry points.
 
     Apply this at an MCP tool-call entry point (``mcp_core._validate_args`` and
@@ -225,15 +249,49 @@ def coerce_mcp_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, 
     This is intentionally NOT part of :func:`validate_field`: the dashboard HTTP
     endpoints validate through the same function and must keep their original
     contract, so the repair lives only where the upstream re-typing occurs.
+
+    With *scalar_strings*, an entry whose callers may send every argument as text
+    also has a field that takes no string read from the exact text its value prints
+    as: ``"true"`` or ``"false"`` for a ``bool`` field, ``"2"`` for an ``int`` one,
+    and ``"2"`` or ``"2.5"`` for an ``(int, float)`` one. Text that is not exactly
+    that (``"False"``, ``"02"``, ``" 2"``, ``"1_0"``, ``"1e0"``, ``"nan"``) and a
+    number past the exact-integer bound stay text for the type check to refuse, a
+    field that takes a string is never read, and a bool is never read as a number.
     """
     if not isinstance(args, dict):
         return args
+
+    def scalar(value: Any, spec: FieldSpec) -> Any:
+        kinds = spec.type if isinstance(spec.type, tuple) else (spec.type,)
+        if not isinstance(value, str) or str in kinds:
+            return value
+        if bool in kinds and value in ("true", "false"):
+            return value == "true"
+        if int in kinds or float in kinds:
+            try:
+                number = int(value)
+            except ValueError:
+                number = None
+            if number is not None and str(number) == value and abs(number) <= _MAX_EXACT_INT:
+                return number if int in kinds else float(number)
+        if float in kinds:
+            try:
+                real = float(value)
+            except ValueError:
+                return value
+            # A NaN fails the bound too, as every comparison with it is false.
+            if repr(real) == value and abs(real) <= _MAX_EXACT_INT:
+                return real
+        return value
+
     repaired = dict(args)
     for spec in schema.fields:
         if spec.name in repaired:
             repaired[spec.name] = _coerce_number_to_string_for_string_field(
                 repaired[spec.name], spec
             )
+            if scalar_strings:
+                repaired[spec.name] = scalar(repaired[spec.name], spec)
     return repaired
 
 
@@ -302,7 +360,8 @@ def validate_field(value: Any, spec: FieldSpec) -> Any:
 
     # String validation
     if isinstance(value, str):
-        value = sanitize_string(value)
+        if not spec.item_no_sanitize:
+            value = sanitize_string(value)
         if not value and spec.required:
             raise ValidationError(spec.name, "required (empty after sanitization)")
         if spec.max_len and len(value) > spec.max_len:
@@ -318,8 +377,9 @@ def validate_field(value: Any, spec: FieldSpec) -> Any:
                     f"exceeds max length {spec.max_len} "
                     f"(got {len(value)}, trim {len(value) - spec.max_len} chars)",
                 )
-        if spec.allowed and value not in spec.allowed:
-            raise ValidationError(spec.name, f"must be one of: {', '.join(sorted(spec.allowed))}")
+        allowed = spec.allowed() if callable(spec.allowed) else spec.allowed
+        if allowed and value not in allowed:
+            raise ValidationError(spec.name, f"must be one of: {', '.join(sorted(allowed))}")
         if spec.pattern and value and not spec.pattern.match(value):
             raise ValidationError(spec.name, "invalid format")
 
@@ -352,7 +412,8 @@ def validate_field(value: Any, spec: FieldSpec) -> Any:
                         raise ValidationError(f"{spec.name}[{i}].{exc.field}", exc.message) from exc
                     continue
                 if isinstance(item, str):
-                    item = sanitize_string(item)
+                    if not spec.item_no_sanitize:
+                        item = sanitize_string(item)
                     value[i] = item
                     if spec.item_max_len and len(item) > spec.item_max_len:
                         raise ValidationError(
@@ -364,6 +425,43 @@ def validate_field(value: Any, spec: FieldSpec) -> Any:
     return value
 
 
+#: Most characters each field list of an unknown-field refusal takes (the other
+#: unknown fields, and the accepted ones), so a refusal stays short however many
+#: fields a tool grows or a call sends. A longer list is cut at a name boundary
+#: and ends with how many names it left out.
+_ACCEPTED_FIELDS_MAX_CHARS = 400
+
+
+def _accepted_fields_hint(schema: ToolSchema, others: list[Any] | None = None) -> str:
+    """The tail of an unknown-field refusal, after the field it names.
+
+    *others* are the call's other unknown fields, listed first as ``also unknown:
+    ...`` so one refusal answers for all of them. Then ``accepted fields: ...``,
+    the advertised fields in declaration order; a field kept only so an old caller
+    is not refused (``advertised=False``) is left out.
+    """
+
+    def cut(names: list[str]) -> str:
+        listed = ", ".join(names)
+        if len(listed) <= _ACCEPTED_FIELDS_MAX_CHARS:
+            return listed
+        # The longest "and N more" tail, so the cut list plus its tail fits the cap.
+        budget = _ACCEPTED_FIELDS_MAX_CHARS - len(f", and {len(names)} more")
+        shown: list[str] = []
+        for name in names:
+            if len(", ".join([*shown, name])) > budget:
+                break
+            shown.append(name)
+        left = len(names) - len(shown)
+        return ", ".join([*shown, f"and {left} more"]) if shown else f"{left} more"
+
+    names = [s.name for s in schema.fields if s.advertised]
+    accepted = f"accepted fields: {cut(names)}" if names else "it accepts no fields"
+    if not others:
+        return accepted
+    return f"also unknown: {cut([str(name) for name in others])}; {accepted}"
+
+
 def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, Any]:
     """Validate all tool arguments against a schema. Returns cleaned args dict."""
     if not isinstance(args, dict):
@@ -372,10 +470,14 @@ def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, An
     cleaned: dict[str, Any] = {}
     known_fields = {s.name for s in schema.fields}
 
-    # Reject unknown fields
-    for key in args:
-        if key not in known_fields:
-            raise ValidationError(key, f"unknown field for tool '{schema.tool_name}'")
+    # Reject unknown fields, naming every one the call sent and the ones the tool takes.
+    unknown = [key for key in args if key not in known_fields]
+    if unknown:
+        raise ValidationError(
+            unknown[0],
+            f"unknown field for tool '{schema.tool_name}'; "
+            f"{_accepted_fields_hint(schema, unknown[1:])}",
+        )
 
     for spec in schema.fields:
         # Only process fields that are explicitly in args OR are required
@@ -389,6 +491,8 @@ def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, An
             # Field not in args, but has a default - include it
             cleaned[spec.name] = spec.default
 
+    if schema.raw_validator:
+        schema.raw_validator(args)
     if schema.custom_validator:
         schema.custom_validator(cleaned)
 

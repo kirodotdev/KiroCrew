@@ -17,12 +17,12 @@ first-class, and neither may add a step to the local path:
   operator consent in :mod:`kiro_crew.aws_consent`.
 
 Compressed input still needs ffmpeg: a Slack voice memo arrives as ogg/Opus and
-the dashboard records webm. Desktop releases carry a pinned imageio-ffmpeg wheel
-with that executable, so desktop users never install a system binary separately --
+the dashboard records webm. Desktop releases carry a pinned audio-only decoder
+executable (:mod:`kiro_crew.stt.decoder`), so desktop users never install a system binary separately --
 except on macOS Intel, whose release ships no decoder and resolves exactly like a
 source install. Source installs use a system FFmpeg from fixed platform paths, or
 the digest-verified store :mod:`kiro_crew.stt.decoder` fetches the same pinned
-upstream bytes into. A 16 kHz mono WAV and live PCM skip the executable entirely.
+bytes into. A 16 kHz mono WAV and live PCM skip the executable entirely.
 
 Two guards here are deliberately provider-independent, because a per-branch copy
 is a copy that will be missing from the next branch someone adds:
@@ -43,7 +43,14 @@ import sys as _sys
 import wave
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import _facade_mirror, aws_consent, pinned_fs, platform_compat, stt  # noqa: F401
+from kiro_crew import (  # noqa: F401
+    _facade_mirror,
+    aws_consent,
+    pinned_fs,
+    platform_compat,
+    soffice_discovery,
+    stt,
+)
 from kiro_crew.extras import install_hint  # noqa: F401
 
 # The pinned-artifact table and the digest-verified decoder store live here. It
@@ -80,15 +87,17 @@ logger = logging.getLogger(__name__)
 def ensure_ffmpeg_in_path() -> None:
     """Add known ffmpeg directories to PATH if they contain an ffmpeg binary.
 
-    Probes each candidate dir with ``shutil.which("ffmpeg", path=d)`` — that
-    honours ``PATHEXT`` on Windows (so ``ffmpeg.exe`` resolves) while still
-    matching a plain ``ffmpeg`` on POSIX.
+    Probes each candidate dir through :func:`soffice_discovery.which_within` with
+    the name joined to the directory, the same probe :func:`_find_system_ffmpeg`
+    uses. ``PATHEXT`` still applies on Windows (so ``ffmpeg.exe`` resolves), but a
+    bare ``"ffmpeg"`` would let a working-directory ``ffmpeg.exe`` answer for every
+    candidate and prepend folders that hold nothing, or do not exist.
     """
     path_parts = os.environ.get("PATH", "").split(os.pathsep)
     for d in reversed(_FFMPEG_CANDIDATE_DIRS):
         if d in path_parts:
             continue
-        if shutil.which("ffmpeg", path=d):
+        if d and soffice_discovery.which_within(os.path.join(d, "ffmpeg"), d):
             os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
             path_parts.insert(0, d)
 
@@ -200,12 +209,21 @@ def find_brew() -> str | None:
 #: distinction between "you turned this off" and "this cannot run here".
 CODE_DISABLED = "stt_disabled"
 
-#: The ``stt.provider`` value that selects no recogniser. Spelled here rather
-#: than imported, for the same reason ``dashboard.stt_stream`` spells
-#: ``PROVIDER_LOCAL``: this module keeps ``kiro_crew.config`` off its import path
-#: (every config read here is inside a function, off the event loop).
+#: The ``stt.provider`` value that selects no recogniser.
 #: ``test_stt_provider_off`` pins it equal to ``config.sections.STT_PROVIDER_OFF``.
 STT_PROVIDER_OFF = "off"
+
+
+def _registered_provider(provider: object) -> Any:
+    """The edition-registered STT provider named *provider* (``PlatformContext.speech``).
+
+    ``None`` for every built-in name, so a built-in name always runs a built-in
+    branch below; a registered name is looked up only when it is not one.
+    """
+    from kiro_crew import speech_providers
+
+    return speech_providers.stt_provider(provider)
+
 
 #: ``stt.enabled`` is on but ``stt.provider`` is ``off``. Its own code, distinct
 #: from :data:`CODE_DISABLED`, because the two name different controls: the
@@ -213,6 +231,12 @@ STT_PROVIDER_OFF = "off"
 #: remedy for a user whose Enabled toggle is already on -- including everyone
 #: whose unknown stored provider the loader degraded onto ``off``.
 CODE_PROVIDER_OFF = "stt_provider_off"
+
+#: The selected provider is one an edition registered, and its ``check()`` says
+#: it cannot run now. Not :data:`CODE_PROVIDER_OFF`: the user chose a provider,
+#: and the dashboard must not say they chose Off. A code the dashboard has no
+#: sentence for, so it shows ``detail`` instead.
+CODE_PROVIDER_UNAVAILABLE = "stt_provider_unavailable"
 
 #: This host cannot run Apple's on-device speech at all (not macOS, or too old a
 #: macOS for the SpeechAnalyzer API). No install fixes it.
@@ -270,8 +294,26 @@ def availability_detail(stt_config=None) -> stt.Availability:  # type: ignore[no
         return _aws_availability()
     if provider == "apple":
         return _apple_availability()
-    # ``local``: the loader admits only selectable providers, and ``off`` was
-    # answered above, so this is the resident recogniser and nothing else.
+    if provider == "codex":
+        from kiro_crew.stt import codex
+
+        return codex.availability()
+    registered = _registered_provider(provider)
+    if registered is not None:
+        # An edition-registered provider: its own check() answers. BLOCKING, like
+        # every caller of this function already is (each runs it off the loop).
+        from kiro_crew import speech_providers
+
+        status = speech_providers.check_status_sync(registered, stt_config)
+        if status.available:
+            return stt.Availability(True)
+        return stt.Availability(
+            False,
+            CODE_PROVIDER_UNAVAILABLE,
+            status.reason or f"the speech provider {provider!r} cannot run now",
+        )
+    # ``local``: the loader admits only selectable providers, and ``off`` and a
+    # registered name were answered above, so this is the resident recogniser.
     # The first call links the recogniser's native extension, then ``sys.modules``
     # makes it a dictionary lookup. A FAILED import is not cached, so a gateway
     # that booted without the extra picks up a later install with no restart.
@@ -368,6 +410,64 @@ def _redact_transcript(transcript: str) -> str:
     return transcript
 
 
+def _is_pcm_wav(audio_path: str) -> bool:
+    """Whether *audio_path* is already a 16 kHz mono 16-bit PCM WAV. BLOCKING."""
+    try:
+        with wave.open(audio_path, "rb") as wav:
+            shape = (wav.getframerate(), wav.getnchannels(), wav.getsampwidth())
+    except (OSError, EOFError, wave.Error):
+        return False
+    return shape == (stt.SAMPLE_RATE_HZ, 1, 2)
+
+
+async def _registered_clip(registered: Any, audio_path: str, stt_config: Any) -> str | None:
+    """The path to hand a registered provider: *audio_path* or a PCM WAV copy of it.
+
+    A provider that set ``needs_pcm_wav`` reads nothing else, so the dashboard's
+    webm or a Slack memo's ogg is decoded with the ffmpeg the built-ins use. The
+    copy is bounded like theirs, and a clip longer than ``_MAX_AUDIO_SECS`` is
+    refused rather than cut short. None when it cannot be converted; the caller
+    removes a copy.
+    """
+    from kiro_crew import speech_providers, transcribe_local
+
+    if not speech_providers.needs_pcm_wav(registered):
+        return audio_path
+    if await asyncio.to_thread(_is_pcm_wav, audio_path):
+        return audio_path
+    try:
+        pinned = bool(_forced_demuxer_args(audio_path))
+    except OSError:
+        pinned = False
+    if not pinned:
+        # A sniffed container could be a playlist, and ffmpeg opens the files it names.
+        logger.error(
+            "Not converting %s for the PCM WAV STT provider %r (no pinned demuxer for it)",
+            audio_path,
+            stt_config.provider,
+        )
+        return None
+    out = await asyncio.to_thread(transcribe_local._make_temp_wav)
+    try:
+        ok = await _extract_segment(
+            audio_path, 0.0, _MAX_AUDIO_SECS + 1, out, timeout_secs=stt_config.timeout_secs
+        )
+        secs = await asyncio.to_thread(_wav_duration_secs, out) if ok else None
+    except BaseException:
+        await asyncio.to_thread(_unlink_if_exists, out)
+        raise
+    if secs is not None and secs <= _MAX_AUDIO_SECS:
+        return out
+    await asyncio.to_thread(_unlink_if_exists, out)
+    logger.error(
+        "Could not convert %s to the PCM WAV STT provider %r reads (%s)",
+        audio_path,
+        stt_config.provider,
+        "no audio decoder, or it failed" if secs is None else f"longer than {_MAX_AUDIO_SECS}s",
+    )
+    return None
+
+
 async def transcribe_audio(audio_path: str, stt_config=None) -> str | None:  # type: ignore[no-untyped-def]
     """Transcribe an audio file. Returns the text, ``""``, or None.
 
@@ -403,10 +503,32 @@ async def transcribe_audio(audio_path: str, stt_config=None) -> str | None:  # t
         result = await _transcribe_aws(audio_path, stt_config)
     elif provider == "apple":
         result = await _transcribe_apple(audio_path, stt_config)
+    elif provider == "codex":
+        from kiro_crew.stt import codex
+
+        result = await codex.transcribe_file(audio_path)
+    elif (registered := _registered_provider(provider)) is not None:
+        # An edition-registered provider. Same contract as every branch here:
+        # text, "" for silence, or None -- never an exception. Called on this
+        # loop; the provider contract allows no loop-bound state across calls.
+        clip = await _registered_clip(registered, audio_path, stt_config)
+        if clip is None:
+            return None
+        try:
+            result = await registered.transcribe_file(clip, stt_config)
+        except Exception:
+            logger.warning("STT provider %r failed to transcribe", provider, exc_info=True)
+            return None
+        finally:
+            if clip != audio_path:
+                await asyncio.to_thread(_unlink_if_exists, clip)
+        if result is not None and not isinstance(result, str):
+            logger.warning("STT provider %r returned a non-text result", provider)
+            return None
     else:
         # ``local``. The config loader admits only the selectable providers: a
-        # retired name has already become ``local`` and an unknown one ``off``
-        # (refused above), so nothing else reaches this branch.
+        # retired name has already become ``local``, an unknown one ``off``
+        # (refused above), and a registered one was dispatched just above.
         result = await _transcribe_local(audio_path, stt_config)
 
     if result:
@@ -432,7 +554,18 @@ def batch_duration_cap_secs(stt_config=None) -> int | None:  # type: ignore[no-u
     """
     if stt_config is None:
         stt_config = _load_stt_config()
-    if stt_config.provider == "transcribe":
+    # AWS fails loudly, and a provider an edition registered handles its own
+    # length, so neither gets the local decoder's cap (or its duration probe).
+    # The one exception, the hour-long WAV copy a ``needs_pcm_wav`` provider is
+    # given, refuses a longer clip loudly (``_registered_clip``), so no probe.
+    # Any other name, an unrecognised one included, lands on a built-in decoder
+    # and keeps the ceiling.
+    provider = stt_config.provider
+    if provider == "codex":
+        from kiro_crew.stt.codex import MAX_AUDIO_SECS
+
+        return MAX_AUDIO_SECS
+    if provider == "transcribe" or _registered_provider(provider) is not None:
         return None
     return _MAX_AUDIO_SECS
 
@@ -456,9 +589,14 @@ def provider_splits_oversized(stt_config) -> bool:  # type: ignore[no-untyped-de
     argument (the one production caller always has it in hand, from the same
     snapshot the readiness/cap/transcribe calls share); it never reads config
     itself, so there is no window for the three answers to describe different
-    providers.
+    providers. An unrecognised name lands on the local decoder, so it splits
+    too; a provider an edition registered handles its own length and does not
+    (its ``needs_pcm_wav`` copy refuses past the ceiling instead of truncating).
     """
-    return stt_config.provider not in ("transcribe", "apple")
+    provider = stt_config.provider
+    if provider in ("transcribe", "apple", "codex"):
+        return False
+    return _registered_provider(provider) is None
 
 
 def _wav_duration_secs(audio_path: str) -> float | None:
@@ -1101,10 +1239,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CustomVocabulary,
         CustomVocabularyListing,
         VocabularyListError,
+        _boto3_importable,
+        _DeferredBoto3,
         _load_aws_transcribe_components,
         _make_temp_ogg,
         _ProfileCredentialResolver,
+        _ProxiedConnection,
+        _proxy_target,
         _read_audio_bytes,
+        _streaming_endpoint,
+        _use_configured_proxy,
         boto3,
         list_custom_vocabularies,
     )
@@ -1146,12 +1290,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _packaged_ffmpeg_resource,
         _packaged_ffmpeg_version_probe,
         _remove_named_snapshot,
+        _resolve_once,
         _seal_linux_memfd,
         _trusted_site_package_roots,
         _write_all,
     )
     from kiro_crew.transcribe_local import (  # noqa: F401
         _LANGUAGE_RE,
+        _WAV_SLICE_BYTES,
         _WAV_SUFFIXES,
         _make_temp_wav,
         _pcm_from_wav,

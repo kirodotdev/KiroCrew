@@ -12,6 +12,7 @@ from kiro_crew.subagent import SubagentManager
 from kiro_crew.subagent_manager.admission import SpawnAdmissionCoordinator
 from kiro_crew.taskq import store as store_mod
 from kiro_crew.taskq.store import TaskStore, TaskStoreUnavailable
+from kiro_crew.testing.wait import await_until
 
 
 @pytest.mark.asyncio
@@ -36,7 +37,7 @@ async def test_manager_open_is_off_loop_and_pending_spawn_is_refused(monkeypatch
     sessions.get_agent_selection.return_value = ("template", "")
     manager = SubagentManager(sessions=sessions, ctx_builder=MagicMock())
     try:
-        await asyncio.wait_for(entered.wait(), 3)
+        await await_until(entered, what="the store open parking")
         assert manager._taskq is None
         for spawn in (manager.spawn, manager.spawn_async):
             result = spawn("before attachment", parent_session_key="web-1")
@@ -273,9 +274,36 @@ async def test_the_reaper_sweep_is_what_retries_the_store_open(monkeypatch):
         await manager.wait_taskq_ready()
         monkeypatch.setattr(SpawnAdmissionCoordinator, "taskq_reopen_if_due", counting_reopen)
         manager.start_reaper()
-        await asyncio.wait_for(asked.wait(), 10)
+        await await_until(asked, what="the reaper asking to reopen the store")
     finally:
         await manager.cancel_all()
+
+
+@pytest.mark.asyncio
+async def test_the_reaper_sweep_checks_the_stores_write_ahead_log_off_the_loop(monkeypatch):
+    """The wiring for ``store_wal``: a store whose -wal was deleted is checked every sweep."""
+    import kiro_crew.subagent as subagent_mod
+
+    asked = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    on_loop: list[bool] = []
+
+    def check():
+        on_loop.append(TaskStore._on_running_loop_thread())
+        loop.call_soon_threadsafe(asked.set)
+
+    monkeypatch.setattr(store_mod, "reopen_where_wal_was_deleted", check, raising=False)
+    monkeypatch.setattr(subagent_mod, "_REAPER_INTERVAL", 0.01)
+    manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock())
+    try:
+        await manager.wait_taskq_ready()
+        manager.start_reaper()
+        await await_until(asked, what="the reaper checking the task store's write-ahead log")
+        assert on_loop and not any(on_loop)
+    finally:
+        await manager.cancel_all()
+        if manager._taskq is not None:
+            await asyncio.to_thread(manager._taskq.close)
 
 
 @pytest.mark.asyncio

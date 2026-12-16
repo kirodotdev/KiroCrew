@@ -33,7 +33,7 @@ logger = logging.getLogger(f"{__package__}.agent_runner")
 #: on the HOST as the gateway user, in the tree the sandboxed agent just wrote to. `git status`
 #: consults `core.fsmonitor` and can SPAWN it, so an agent that set `core.fsmonitor` to a program
 #: (or planted a hook via `core.hooksPath`) would get host-side, out-of-sandbox execution on the
-#: next status. `-c` overrides on OUR argv beat the repo config. Raised by the GPT review.
+#: next status. `-c` overrides on OUR argv beat the repo config.
 _GIT_SAFE_CONFIG = GIT_SAFE_CONFIG
 
 #: How the error of a turn the backend ended unfinished begins (see ``_run_async``). Bug and
@@ -62,6 +62,20 @@ def _repro_test_dir(worktree: Path) -> str:
     # By file count, not alphabetical: a repo can have BOTH, and the minor one is
     # outside the suite the gate runs. Deterministic tie-break on (count, name).
     return max(counts, key=lambda n: (counts[n], n))
+
+
+def _raise_on_failed_status(st: subprocess.CompletedProcess[str]) -> None:
+    """Raise when ``git status --porcelain`` failed, so a failure is never read as "no change".
+
+    A failed status (a damaged index, a refused repository) prints nothing on stdout, which
+    reads exactly like a clean tree. ``Proposer.propose_one`` turns the raise into
+    ``STATUS_ERROR`` with this message, so the failure is logged and counted instead of
+    dropping the agent's fix as ``no_defect``.
+    """
+    if st.returncode != 0:
+        lines = (st.stderr or "").strip().splitlines()
+        detail = lines[0] if lines else "no stderr"
+        raise RuntimeError(f"git status failed in the worktree (exit {st.returncode}): {detail}")
 
 
 def author_bug_fix(
@@ -220,6 +234,7 @@ def author_bug_fix(
         cwd=where,
         **UTF8_TEXT,
     )
+    _raise_on_failed_status(st)
     if not st.stdout.strip():
         return False
     # RECONCILE the candidate's reproducing-test path to the file the agent ACTUALLY
@@ -381,4 +396,5 @@ def author_perf_fix(
         cwd=where,
         **UTF8_TEXT,
     )
+    _raise_on_failed_status(st)
     return bool(st.stdout.strip())

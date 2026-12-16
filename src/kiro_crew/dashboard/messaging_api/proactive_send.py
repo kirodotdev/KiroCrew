@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         BLOCKS_REMOTE_MEDIA_ERROR,
         CHANNEL_ID_RE,
         CHANNEL_MAX_LEN,
+        CRON_SESSION_RE,
         LINK_WINDOW_SECS,
         OPTIONS_FALLBACK_TEXT,
         SESSION_LINK_ACTION,
@@ -39,20 +40,27 @@ if TYPE_CHECKING:
         _cron_job_for,
         _deliver_channel_dm,
         _deliver_to_channel,
+        _displaying_slot,
         _is_slack_ts,
         _sel,
         _send_to_channel_target,
+        _vet_sender_messaging,
+        attributable_session_key,
+        body_not_object_error,
         build_options_blocks,
-        dashboard_slot_key,
+        effective_request_app,
         format_overflow,
         generate_token,
         logger,
+        message_target_refusal,
         mint_options_token,
         redact_credentials,
         redact_exfiltration_urls,
         redact_for_display,
         remember_slack_options,
         slack_options_owner_key,
+        slot_history_key,
+        string_field_error,
     )
 
 
@@ -62,9 +70,60 @@ def _redact_all(value: str) -> str:
     ``redact_for_display`` re-runs its redactor over each normalised form, so it
     needs the pair behind a single call rather than two sequential passes.
     """
-    value, _ = redact_exfiltration_urls(value)
-    value, _ = redact_credentials(value)
+    from kiro_crew.security import redact
+
+    value = redact(value)
     return value
+
+
+def _reserved_action_refusal(blocks: Any) -> "web.Response | None":
+    """400 when agent-supplied blocks wear a gateway-reserved action id.
+
+    The code-channel buttons (Archive, Turn on hand-off) act on the owner's click;
+    a button an agent posted -- or edited onto a gateway message -- with one of
+    those ids would turn that click into consent to text the agent wrote. Both
+    agent block paths (send and update) refuse it, as they refuse remote media,
+    on the raw blocks and again on the sanitized tree they publish.
+    """
+    from kiro_crew.slack.client import BLOCKS_RESERVED_ACTION_ERROR, blocks_use_reserved_action
+
+    if not isinstance(blocks, list) or not blocks_use_reserved_action(blocks):
+        return None
+    return web.json_response(
+        {
+            "error": (
+                "agent-supplied Block Kit cannot use an action_id or block_id "
+                "starting with kc_code_channel_: those belong to the gateway's own "
+                "code-channel buttons"
+            ),
+            "code": BLOCKS_RESERVED_ACTION_ERROR,
+        },
+        status=400,
+    )
+
+
+def _published_blocks_refusal(blocks: Any) -> "web.Response | None":
+    """400 when the SANITIZED tree an agent path is about to publish breaks a
+    Block Kit guard (remote media, reserved action ids).
+
+    Both agent block paths check the raw blocks first and then sanitize, and
+    sanitizing rewrites keys and values (ANSI stripped): a key the raw check read
+    as ``image_url\\x1b[0m`` or ``action_id\\x1b[0m`` is published as the real one.
+    So every guard also runs here, on what Slack would receive.
+    """
+    if isinstance(blocks, list) and _blocks_request_remote_media(blocks):
+        return web.json_response(
+            {
+                "error": (
+                    "agent-supplied Block Kit cannot contain image/video blocks "
+                    "or image_url/thumbnail_url/video_url fields because Slack "
+                    "fetches that media without a recipient click"
+                ),
+                "code": BLOCKS_REMOTE_MEDIA_ERROR,
+            },
+            status=400,
+        )
+    return _reserved_action_refusal(blocks)
 
 
 def _sanitize_blocks(
@@ -142,6 +201,27 @@ def _resolve_session_target(
     return slot_key, job.name
 
 
+def _publishing_session_meta(state: DashboardState, session_key: str) -> dict[str, str] | None:
+    """The ``slot`` and ``history_key`` a bell note published by *session_key* links back to.
+
+    *session_key* must be the publisher's attested key (``attributable_session_key``),
+    never a request field, so a note can only name the session that published it. Only
+    the publisher's own slot counts: the banner treats a note whose ``slot`` is the chat
+    on screen as already shown there, which holds for the session that wrote it and for
+    no other, so a cron run with no tab of its own does not borrow its creator's.
+    ``history_key`` is the slot's transcript key, which is what resuming the session after
+    its tab closes needs: the bare slot name names no transcript. A slot the dashboard
+    does not hold yields ``None``: the note then carries no link rather than one to a
+    session the dashboard cannot show. The slot is the open tab showing the session
+    (``_displaying_slot``), never the key folded: a Task Runner result chat and a
+    workflow result tab are named apart from their key's fold.
+    """
+    slot = _displaying_slot(state, session_key)
+    if slot is None:
+        return None
+    return {"slot": slot.key, "history_key": slot_history_key(slot)}
+
+
 def _session_link_blocks(url: str) -> list[dict[str, Any]]:
     """One Block Kit ``actions`` block with an "Open session" link button.
 
@@ -203,8 +283,8 @@ async def _resolve_session_link_url(
     AF_UNIX peer. So the link can only ever point at the session that actually
     sent the message -- a wrong-session link is structurally impossible.
 
-    ``dashboard_slot_key`` maps that session key to the tab that displays it and
-    answers ``""`` when no tab does; the button is omitted rather than pointing
+    ``_displaying_slot`` finds the open tab showing that session and answers
+    ``None`` when no tab does; the button is omitted rather than pointing
     ``?sid=`` at a key the SPA cannot resolve.
 
     The origin follows ``slack.allowlist.send_dashboard_link``'s convention (the
@@ -220,31 +300,27 @@ async def _resolve_session_link_url(
     button, because the message must still go.
     """
     session_key = _channel_delivery_key(state, caller_session, declared_session)
-    # The dashboard TAB that displays this conversation, or "" when none does.
-    # ``dashboard_slot_key`` is the real mapping: a bare ``removeprefix(
-    # "dashboard:")`` leaves a channel-born key unchanged -- an inbound Slack DM
-    # runs under ``slack:<ts>`` while its tab is ``slack_<ts>``, and a cron whose
-    # origin is a channel session carries that channel key verbatim -- so the
-    # SPA's ``?sid=`` would never match and the button would open a missing
-    # session. It also answers "" when the conversation has no open tab, and then
-    # we OMIT the button rather than deep-link to a tab that does not exist.
-    slot_key = dashboard_slot_key(session_key)
-    if not slot_key:
+    # The open dashboard TAB showing this conversation, or None when none does.
+    # ``_displaying_slot`` is the real mapping, never the key with a prefix
+    # stripped or folded: an inbound Slack DM runs under ``slack:<ts>`` while its
+    # tab is ``slack_<ts>``, a cron whose origin is a channel session carries that
+    # channel key verbatim, and a Task Runner result chat (``task-review-<token>``)
+    # and a workflow result tab (``workflow-<run>``) are named apart from the key
+    # their turns run on -- so a derived ``?sid=`` would match no tab and the
+    # button would open a missing session, or the send would carry no button
+    # while its tab is open. Only a LIVE slot counts: a dashboard-born session
+    # whose tab has since been closed has none, and then we OMIT the button
+    # rather than hand the owner one that opens "Session not found." The message
+    # still goes, just without a link that leads nowhere.
+    slot = _displaying_slot(state, session_key) if session_key else None
+    if slot is None:
         return ""
-    # A dashboard-prefixed key resolves to a slot key UNCONDITIONALLY:
-    # ``has_dashboard_surface`` short-circuits True for any ``dashboard:`` key
-    # before consulting the surface registry, so a dashboard-born session whose
-    # tab has since been closed still yields a slot key here. Minting a link for
-    # it hands the owner a button that opens "Session not found." Confirm a LIVE
-    # slot still exists (``get_slot`` returns None for a closed/absent tab) and
-    # omit the button otherwise -- the message still goes, just without a link
-    # that leads nowhere.
-    if state.get_slot(slot_key) is None:
-        return ""
+    slot_key = slot.key
     # Lazy imports: keep the tunnel and backfill modules off this handler
     # module's import path (it loads at gateway boot) and matches the file's
     # other deferred imports. The config read is paid only on this opt-in path.
     from kiro_crew.dashboard.chat_backfill import session_deep_link
+    from kiro_crew.dashboard.token_auth_tokens import owner_mint_extra
     from kiro_crew.dashboard.urls import tunnel_origin_if_opted_in
 
     try:
@@ -263,7 +339,7 @@ async def _resolve_session_link_url(
     # button to the OWNER DM only, so the token never rides a shared channel --
     # the same DM-only rule ``send_dashboard_link`` keeps. No owner id means no DM
     # to post to, so no token is minted (the button is not posted either).
-    token = generate_token(state.owner_id) if state.owner_id else ""
+    token = generate_token(state.owner_id, extra=owner_mint_extra()) if state.owner_id else ""
     return session_deep_link(cfg.dashboard.url, slot_key, tunnel_url=tunnel_url, token=token)
 
 
@@ -273,9 +349,17 @@ async def api_delete_message(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
-    channel = body.get("channel", "").strip()
-    ts = body.get("ts", "").strip()
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+    not_object = body_not_object_error(body)
+    if not_object is not None:
+        return not_object
+    channel = body.get("channel", "")
+    ts = body.get("ts", "")
+    for field, value in (("channel", channel), ("ts", ts)):
+        not_string = string_field_error(field, value)
+        if not_string is not None:
+            return not_string
+    channel, ts = channel.strip(), ts.strip()
     if not channel or not ts:
         return web.json_response({"error": "channel and ts required"}, status=400)
     slack = state.slack_client
@@ -285,14 +369,19 @@ async def api_delete_message(request: web.Request) -> web.Response:
         await slack.delete_message(channel, ts)
     except Exception as e:
         safe_error = str(e).split("\n")[0][:200]
-        safe_error, _ = redact_credentials(safe_error)
-        safe_error, _ = redact_exfiltration_urls(safe_error)
+        from kiro_crew.security import redact
+
+        safe_error = redact(safe_error)
         return web.json_response({"error": f"Delete failed: {safe_error}"}, status=502)
     return web.json_response({"ok": True})
 
 
-async def api_update_message(request: web.Request) -> web.Response:
+async def _update_message(request: web.Request) -> web.Response:
     """POST /api/update-message — edit a bot-authored Slack message in place.
+
+    The route is ``handlers.messaging.api_update_message``, which runs this inside the
+    channel egress seam: the seam opens on the facade, whose namespace this composed
+    owner's functions run on.
 
     The egress twin of ``api_delete_message``: same "the bot's own message"
     addressing, but it PUBLISHES replacement content, so the outbound floor is
@@ -323,13 +412,16 @@ async def api_update_message(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+    not_object = body_not_object_error(body)
+    if not_object is not None:
+        return not_object
     channel = body.get("channel", "")
     if not isinstance(channel, str):
         return web.json_response(
             {"error": "invalid channel ID format", "code": "invalid_channel"}, status=400
         )
     channel = channel.strip()
-    if not channel or len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(channel):
+    if not channel or len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(channel):
         return web.json_response(
             {"error": "invalid channel ID format", "code": "invalid_channel"}, status=400
         )
@@ -368,9 +460,36 @@ async def api_update_message(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    if (refused := _reserved_action_refusal(blocks)) is not None:
+        return refused
     if not text and not blocks:
         return web.json_response(
             {"error": "text or blocks required", "code": "content_required"}, status=400
+        )
+    # The sender's messaging grant, as every send_message egress leg asks it: an
+    # edit publishes new agent-authored text to the message's audience, so a
+    # sender whose messaging is revoked must not reach Slack by editing a post it
+    # made earlier. Asked before the owner DM is resolved, because opening a DM is
+    # itself visible to the recipient.
+    app_refusal = await _vet_sender_messaging(
+        state,
+        effective_request_app(state, request),
+        request.headers.get("X-Session-Key", ""),
+        tool_name="update_message",
+    )
+    if app_refusal:
+        _sel().log_tool_invocation(
+            session_key="api",
+            source="api",
+            tool_name="update_message",
+            tool_kind="slack",
+            outcome="denied",
+            downstream_service="slack",
+            resources=f"channel={channel}",
+        )
+        return web.json_response(
+            {"error": f"slack edit refused: {app_refusal}", "code": "channel_not_permitted"},
+            status=403,
         )
     # A DM is authorized by IDENTITY, a room by the tracked-channel allowlist --
     # and a DM must be the CURRENT owner's, not merely D-prefixed. Passing every
@@ -403,8 +522,10 @@ async def api_update_message(request: web.Request) -> web.Response:
         deny_reason = f"channel {channel} is not the owner's DM"
         deny_code = "not_owner_dm"
     else:
+        from kiro_crew.slack.tracked_channels import untracked_channel_error
+
         denied = not is_tracked_channel(channel)
-        deny_reason = f"channel {channel} not in tracked channels"
+        deny_reason = untracked_channel_error(channel)
         deny_code = "channel_not_tracked"
     if denied:
         _sel().log_tool_invocation(
@@ -425,6 +546,8 @@ async def api_update_message(request: web.Request) -> web.Response:
         blocks = _sanitize_blocks(
             blocks, redact_exfiltration_urls, redact_credentials, display_form=True
         )
+        if (refused := _published_blocks_refusal(blocks)) is not None:
+            return refused
     slack = state.slack_client
     if not slack:
         return web.json_response(
@@ -434,8 +557,9 @@ async def api_update_message(request: web.Request) -> web.Response:
         await slack.update_message(channel, ts, text, blocks)
     except Exception as e:
         safe_error = str(e).split("\n")[0][:200]
-        safe_error, _ = redact_credentials(safe_error)
-        safe_error, _ = redact_exfiltration_urls(safe_error)
+        from kiro_crew.security import redact
+
+        safe_error = redact(safe_error)
         return web.json_response(
             {"error": f"Update failed: {safe_error}", "code": "update_failed"}, status=502
         )
@@ -491,8 +615,15 @@ async def _read_send_message(
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
-    text = body.get("text", "").strip()
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+    not_object = body_not_object_error(body)
+    if not_object is not None:
+        return not_object
+    text = body.get("text", "")
+    not_string = string_field_error("text", text)
+    if not_string is not None:
+        return not_string
+    text = text.strip()
     if not text:
         return web.json_response({"error": "text required"}, status=400)
     title = body.get("title", "Agent Message")
@@ -511,6 +642,29 @@ async def _read_send_message(
             },
             status=400,
         )
+    # Opt-in rendering on the channel legs; everything else sends as it always
+    # has. An unknown value is refused, not read as plain, so a caller who
+    # misspells it learns why the markup arrived literally.
+    if (body.get("format") or "plain") not in ("plain", "markdown"):
+        return web.json_response(
+            {"error": 'format must be "plain" or "markdown"', "code": "format_unknown"},
+            status=400,
+        )
+    if (refused := _reserved_action_refusal(blocks)) is not None:
+        return refused
+    # A local grant's session reaches the owner's notification and nothing else, so
+    # a send naming any other destination is refused here, before any leg below can
+    # deliver it. A cron-shaped ``caller_session`` names one too: it routes a bare
+    # send to the owner's Slack DM, and a grant's session is never a cron.
+    caller = body.get("caller_session")
+    if (
+        refused := message_target_refusal(
+            request,
+            *(body.get(f) for f in ("channel", "user", "session", "channel_type", "target_id")),
+            isinstance(caller, str) and bool(CRON_SESSION_RE.fullmatch(caller)),
+        )
+    ) is not None:
+        return refused
 
     # ── Channel-addressed leg ──
     # Handled before the Slack-shaped validation below, because a Webex room id is
@@ -576,12 +730,37 @@ async def _read_send_message(
         # gate also guards a future reclassification. Absent (a direct operator
         # send naming no session) degrades to the host sentinel inside the leg.
         addressed_caller = body.get("caller_session", "") if request.get("internal_auth") else ""
+        # Off the attested token or the calling session's owner, never the body,
+        # so it is not gated on ``internal_auth`` like the key above.
+        request_app = effective_request_app(state, request)
+        # The leg asks an app's own grant itself (it is shared with the gateway's
+        # own cron delivery), so the route asks the rest: a caller no app owns
+        # under its attested key when it has one, and the agents either one runs as.
+        asked = await asyncio.to_thread(attributable_session_key, request)
+        refusal = await _vet_sender_messaging(
+            state, request_app, asked or addressed_caller, app_grant=False
+        )
+        if refusal:
+            return web.json_response(
+                {"error": refusal, "code": "channel_not_permitted"}, status=403
+            )
         return await _send_to_channel_target(
-            state, addressed_channel, target_id, text, caller_session=addressed_caller
+            state,
+            addressed_channel,
+            target_id,
+            text,
+            caller_session=addressed_caller,
+            request_app=request_app,
+            markdown=body.get("format") == "markdown",
         )
 
-    target_channel = body.get("channel", "").strip()
-    target_user = body.get("user", "").strip()
+    target_channel = body.get("channel", "")
+    target_user = body.get("user", "")
+    for field, value in (("channel", target_channel), ("user", target_user)):
+        not_string = string_field_error(field, value)
+        if not_string is not None:
+            return not_string
+    target_channel, target_user = target_channel.strip(), target_user.strip()
     unfurl_links = body.get("unfurl_links")
     unfurl_media = body.get("unfurl_media")
     if (unfurl_links is not None and not isinstance(unfurl_links, bool)) or (
@@ -772,8 +951,9 @@ def _proactive_source_line(
     else:
         return ""
     name = " ".join(str(name).split())
-    name, _ = redact_exfiltration_urls(name)
-    name, _ = redact_credentials(name)
+    from kiro_crew.security import redact
+
+    name = redact(name)
     if len(name) > _SOURCE_NAME_MAX:
         name = name[: _SOURCE_NAME_MAX - 1].rstrip() + "…"
     return f"Sent by {kind}: {name}" if name else ""
@@ -806,12 +986,17 @@ async def _deliver_send_message_fallback(
     attribution_session: str,
     is_cron_caller: bool,
     send_to_slack: bool,
+    request_app: str = "",
 ) -> None:
     """Deliver a send no origin session took: the bell, then a channel or Slack.
 
     Each leg records what it reached on *outcome* as it goes.
     """
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls  # noqa: F811
+    # Function-local like ``redact`` below: the facade rebinds this function
+    # onto ``handlers.messaging``'s globals, where a module-level import here
+    # would not exist.
+    from kiro_crew.security import redact
+    from kiro_crew.slack.mrkdwn_markdown import mrkdwn_to_markdown
 
     # Snapshot before the suffix below: that sentence describes the BELL's
     # delivery, and a channel post is a real delivery, not the
@@ -820,30 +1005,80 @@ async def _deliver_send_message_fallback(
     # channel session, never a dashboard slot), so this is the normal
     # path for one, not an edge case.
     channel_text = text
+    closed_note = ""
     if target_session and job_name:
-        safe_name, _ = redact_exfiltration_urls(job_name)
-        safe_name, _ = redact_credentials(safe_name)
-        title = f"⏰ {safe_name}"
-        text += "\n\n_(session closed — delivered as notification)_"
+        safe_name = redact(job_name)
+        title = f"{safe_name}"
+        closed_note = "\n\n_(session closed — delivered as notification)_"
+        text += closed_note
     # Only an attested, non-app caller's key names the publishing crewmate
     # (``attributable_session_key``); a bare TCP or app-token header does not.
     member = await asyncio.to_thread(member_identity_for_session, attribution_session)
-    # A message that offers [OPTIONS:] asks the user to choose, so it is not muted.
+    # A message that offers [OPTIONS:] asks the user to choose, so it is not muted
+    # and not held by Do Not Disturb.
     publisher = None if options else attribution_session or None
-    state.notify("agent", title, text, member=member, publisher_session=publisher)
-    # No widget on either channel path, so a parsed [OPTIONS:] trailer is
-    # re-attached as a numbered list rather than dropped: the user still
-    # learns the choices exist and can answer by typing one. Built from the
-    # snapshot, so the notification-fallback sentence never rides along, and
-    # hoisted above both legs so neither mechanism drops it.
+    # The link back to the sender stays even then: a question is where it is needed most.
+    session_meta: dict[str, Any] | None = _publishing_session_meta(state, attribution_session)
+    # Marked for the dashboard too, so its own quieting of worker chats keeps
+    # this note audible as the publisher mute above does.
+    if options:
+        session_meta = {**(session_meta or {}), "asks_user": True}
+    # No widget on the bell or either channel path, so a parsed [OPTIONS:]
+    # trailer is re-attached as a numbered list rather than dropped: the user
+    # still learns the choices exist and can answer by typing one. Built from
+    # the snapshot, so the notification-fallback sentence never rides along to
+    # a channel, and hoisted above every leg so none of them drops it. The
+    # bell's copy is that same text, the sentence after the choices.
     if options:
         channel_text = f"{channel_text}\n\n{format_overflow(options, 0)}"
+    # Two grammars, one call: a Slack-bound ``text`` is written in Slack mrkdwn,
+    # while the bell renders Markdown, so Slack links (``<url|label>``) and
+    # emphasis arrive broken in the bell. Convert the BELL's copy only — the
+    # legs below must deliver exactly what the caller wrote. ``send_to_slack``
+    # is the gate: false whenever a ``channel_target``/``channel_type`` send
+    # carries another channel's format, true when the send is Slack-routed.
+    # The cron owner-DM default keeps it true even on an install with no Slack
+    # client, where the body may already be Markdown — accepted, because the
+    # converter leaves Markdown constructs and URL-shaped spans untouched and
+    # only single-delimiter emphasis (``*x*``, mrkdwn bold) changes weight.
+    bell_text = channel_text + closed_note
+    if send_to_slack:
+        bell_text = mrkdwn_to_markdown(bell_text)
+        # Conversion is a rendering step AFTER the route's display scan: it
+        # removes characters (the sentinel strip) and collapses sigils the
+        # scan may have read as a split inside a secret, so the converted
+        # copy is re-scanned in its own settled form before it is stored.
+        # The legs below still send the already-scanned original bytes.
+        bell_text, _ = redact_for_display(bell_text, _redact_all)
+    state.notify(
+        "agent",
+        title,
+        bell_text,
+        meta=session_meta,
+        member=member,
+        publisher_session=publisher,
+        dnd_exempt=bool(options),
+    )
     # Many sessions and crons share one owner DM, so a proactive message there
     # says who sent it. The own-conversation leg below labels only a cron: a
     # chat sending into its own conversation is that conversation talking.
     source_line = _proactive_source_line(
         state, caller_session, declared_session, is_cron_caller=is_cron_caller
     )
+    # The sender's messaging grant, asked once for whichever egress leg below
+    # would run (the route lets at most one of them take a send). A refusal sends
+    # on none of them, and answers 403 like a refused channel DM.
+    if channel_target or channel_type or (send_to_slack and state.slack_client):
+        app_refusal = await _vet_sender_messaging(
+            state,
+            request_app,
+            attribution_session or (caller_session if is_cron_caller else declared_session),
+        )
+        if app_refusal:
+            outcome.channel_code = "channel_not_permitted"
+            outcome.channel_detail = app_refusal
+            return
+    markdown = body.get("format") == "markdown"
     if channel_target:
         outcome.sent_channel, outcome.channel_code, outcome.channel_detail = (
             await _deliver_channel_dm(
@@ -871,14 +1106,18 @@ async def _deliver_send_message_fallback(
                 # operator send naming no session) still degrades to the host
                 # sentinel inside the leg, unchanged.
                 caller_session=caller_session if is_cron_caller else declared_session,
+                markdown=markdown,
             )
         )
     if channel_type:
-        outcome.sent_channel = await _deliver_to_channel(
-            state,
-            _channel_delivery_key(state, caller_session, declared_session),
-            _with_source_line(channel_text, source_line if is_cron_caller else ""),
-            channel_type=channel_type,
+        outcome.sent_channel, outcome.channel_code, outcome.channel_detail = (
+            await _deliver_to_channel(
+                state,
+                _channel_delivery_key(state, caller_session, declared_session),
+                _with_source_line(channel_text, source_line if is_cron_caller else ""),
+                channel_type=channel_type,
+                markdown=markdown,
+            )
         )
     # Opt-in "Open session" deep-link button: resolved (server-side) only
     # when the caller asked for it AND this send actually reaches Slack.
@@ -1215,12 +1454,14 @@ def _send_message_response(
     channel_type: str,
 ) -> web.Response:
     """The answer to a send whose legs have run: a failure, or where it was delivered."""
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls  # noqa: F811
+    from kiro_crew.security import redact
 
     if outcome.channel_code:
-        safe_detail, _ = redact_credentials(outcome.channel_detail)
-        safe_detail, _ = redact_exfiltration_urls(safe_detail)
-        detail = f"{channel_target} delivery failed: {safe_detail}"
+        safe_detail = redact(outcome.channel_detail)
+        # The app-messaging refusal sets a code on the channel_type and Slack legs
+        # too, which carry no channel_target, so name whichever leg it was.
+        named_leg = channel_target or channel_type or "slack"
+        detail = f"{named_leg} delivery failed: {safe_detail}"
         # Both responses are spelled out inline, with a literal status and a
         # literal body, rather than sharing a hoisted dict or computing the
         # status. `test_error_code_contract` ratchets BOTH of those shapes for the
@@ -1242,8 +1483,7 @@ def _send_message_response(
             {"ok": False, "error": unconfirmed, "code": outcome.channel_code}, status=502
         )
     if outcome.slack_attempted and not outcome.sent_slack:
-        safe_error, _ = redact_credentials(outcome.slack_error)
-        safe_error, _ = redact_exfiltration_urls(safe_error)
+        safe_error = redact(outcome.slack_error)
         # An unknown outcome says so, so the caller checks the conversation
         # instead of sending a message that may already be there.
         if outcome.slack_failure == "unconfirmed":

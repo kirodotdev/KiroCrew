@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import urllib.parse
 from typing import Any
 
@@ -32,8 +31,6 @@ from kiro_crew.mcp_providers.base import (
     McpServerDetail,
     ProviderUnavailableError,
 )
-
-logger = logging.getLogger(__name__)
 
 # Official registry API base (no trailing slash).
 _API_BASE = "https://registry.modelcontextprotocol.io"
@@ -84,9 +81,9 @@ async def _fetch_json(url: str) -> Any | None:
     so callers can distinguish "not found" from "registry unreachable".
     """
     timeout = aiohttp.ClientTimeout(total=_HTTP_TIMEOUT_SECS)
-    # Explicit proxy selection keeps aiohttp's netrc credential lookup disabled.
-    proxy = resolve_proxy(url)
     try:
+        # Explicit proxy selection keeps aiohttp's netrc credential lookup disabled.
+        proxy = resolve_proxy(url)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, headers={"User-Agent": _USER_AGENT}, proxy=proxy) as resp:
                 if resp.status == 404:
@@ -110,7 +107,13 @@ async def _fetch_json(url: str) -> Any | None:
                 return json.loads(b"".join(chunks).decode("utf-8"))
     except ProviderUnavailableError:
         raise
-    except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError, OSError) as exc:
+    except (
+        aiohttp.ClientError,
+        asyncio.TimeoutError,
+        json.JSONDecodeError,
+        UnicodeDecodeError,  # a non-UTF-8 200 body (captive portal, proxy page)
+        OSError,
+    ) as exc:
         raise ProviderUnavailableError(str(exc)) from exc
 
 

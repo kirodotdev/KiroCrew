@@ -15,6 +15,7 @@ in ``test_onboarding_import_instructions_and_conflicts.py``.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib
 import json
@@ -31,10 +32,13 @@ from onboarding_import_helpers import (  # noqa: F401 -- the autouse fixture reg
     _write_jsonl,
     _write_openclaw_session,
 )
+from redaction_structured_cases import github_classic
+from source_corpus import parsed_candidates, src_root
 
 from kiro_crew import onboarding_apply, onboarding_plan, onboarding_scan, onboarding_sources
 from kiro_crew.cron import CronService
 from kiro_crew.onboarding_sources import hermes as hermes_source
+from kiro_crew.user_json import MAX_DOCUMENT_NESTING
 from kiro_crew.vector_memory import VectorMemoryStore
 
 # Keep apply_import's MCP sidecar lock off the real ~/.kiro/settings (see the
@@ -338,8 +342,8 @@ class TestApplyMergeSafety:
         barrier = threading.Barrier(2)
 
         def write(source_id: str) -> None:
-            # flake-ok: pre-existing barrier wait with no timeout, moved verbatim
-            barrier.wait()
+            # The timeout is a lost-run bound: a broken barrier fails the test by name.
+            barrier.wait(timeout=30)
             statuses.append(
                 api._write_schedule(
                     api._Item(source_id, "schedules", source_id, payload),
@@ -354,8 +358,8 @@ class TestApplyMergeSafety:
         for thread in threads:
             thread.start()
         for thread in threads:
-            # flake-ok: pre-existing thread join with no timeout, moved verbatim
-            thread.join()
+            thread.join(timeout=30)
+            assert not thread.is_alive(), "a schedule import thread never finished"
 
         assert sorted(statuses) == ["existing", "imported"]
         assert len(service.list_jobs(include_disabled=True)) == 1
@@ -406,7 +410,8 @@ class TestConservativeParsingRegressions:
         anchor = tmp_path / "memory"
         anchor.mkdir()
         memory_file = anchor / "secret.md"
-        memory_file.write_text("access key AKIAIOSFODNN7EXAMPLE lives here", encoding="utf-8")
+        token = github_classic(seed=165)
+        memory_file.write_text(f"access token {token} lives here", encoding="utf-8")
 
         scan = onboarding_scan._Scan("predecessor", tmp_path, tmp_path)
         onboarding_plan._add_memory_files(scan, [(memory_file, anchor)])
@@ -441,17 +446,33 @@ class TestConservativeParsingRegressions:
         assert data.get("mcpServers", {}).get("docs", {}).get("command") == "docs-mcp"
 
     def test_yaml_malformed_config_degrades_to_diagnostic(self, tmp_path: Path) -> None:
-        # Malformed / pathologically nested YAML must degrade to a diagnostic, never
-        # raise out of the off-loop scan (deeply nested flow input raises
-        # RecursionError, which is neither YAMLError nor ValueError).
+        # Pathologically nested YAML must degrade to a diagnostic, never raise out
+        # of the off-loop scan. The top mapping plus MAX_DOCUMENT_NESTING lists is
+        # one collection past the loader's cap.
         anchor = tmp_path / "hermes"
         anchor.mkdir()
         config = anchor / "config.yaml"
-        config.write_text("a: " + "[" * 4000 + "]" * 4000, encoding="utf-8")
+        depth = MAX_DOCUMENT_NESTING
+        config.write_text("a: " + "[" * depth + "]" * depth, encoding="utf-8")
         scan = onboarding_scan._Scan("hermes", tmp_path, tmp_path)
         data = onboarding_scan._read_simple_yaml(config, anchor, scan)
         assert data == {}
         assert any(item["reason"] == "invalid_config" for item in scan.skipped)
+
+    def test_yaml_config_nested_to_the_cap_is_parsed(self, tmp_path: Path) -> None:
+        # The top mapping plus MAX_DOCUMENT_NESTING - 1 lists sits exactly at the cap.
+        anchor = tmp_path / "hermes"
+        anchor.mkdir()
+        config = anchor / "config.yaml"
+        depth = MAX_DOCUMENT_NESTING - 1
+        config.write_text("a: " + "[" * depth + "]" * depth, encoding="utf-8")
+        scan = onboarding_scan._Scan("hermes", tmp_path, tmp_path)
+        data = onboarding_scan._read_simple_yaml(config, anchor, scan)
+        expected: list[object] = []
+        for _ in range(depth - 1):
+            expected = [expected]
+        assert data == {"a": expected}
+        assert not any(item["reason"] == "invalid_config" for item in scan.skipped)
 
     def test_yaml_alias_bomb_is_rejected_fast(self, tmp_path: Path) -> None:
         # A "billion-laughs" YAML alias bomb must be rejected at parse time rather
@@ -506,7 +527,15 @@ class TestSessionImportRemoved:
             onboarding_sources,
             *(
                 importlib.import_module(f"kiro_crew.onboarding_sources.{name}")
-                for name in ("claude_code", "codex", "gemini", "hermes", "lineage", "openclaw")
+                for name in (
+                    "amazon_quick",
+                    "claude_code",
+                    "codex",
+                    "gemini",
+                    "hermes",
+                    "lineage",
+                    "openclaw",
+                )
             ),
         ]
 
@@ -542,11 +571,14 @@ class TestSessionImportRemoved:
             [{"role": "user", "content": "predecessor secret talk"}],
         )
         _write_openclaw_session(home / ".openclaw")
+        quick_session = home / ".quickwork" / "profiles" / "work" / "sessions" / "s1" / "workspace"
+        quick_session.mkdir(parents=True)
+        (quick_session / "notes.md").write_text("quick secret talk", encoding="utf-8")
 
         plan = api.preview_import(home=home, env={})
         serialized = json.dumps(plan)
 
-        for source_id in ("codex", "claude_code", "predecessor", "openclaw"):
+        for source_id in ("codex", "claude_code", "predecessor", "openclaw", "amazon_quick"):
             assert "sessions" not in _categories(plan, source_id)
         assert "secret talk" not in serialized
 
@@ -666,3 +698,79 @@ class TestSessionImportRemoved:
         assert len(writes) < 3
         ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
         assert len(ledger["records"]) == 3
+
+
+_KEEP_ENABLED = "keep_enabled_state"
+#: The one source allowed to keep its servers' on/off state (invariant 10).
+_KEEP_ENABLED_SOURCE = "onboarding_sources/amazon_quick.py"
+#: ``_add_mcp_configs`` hands its own parameter on to ``_sanitize_mcp_spec``.
+_KEEP_ENABLED_FORWARD = ("onboarding_plan.py", "_add_mcp_configs")
+
+
+class _KeepEnabledPasses(ast.NodeVisitor):
+    """Collect every ``keep_enabled_state`` a call passes, with its enclosing function.
+
+    Seen: a plain keyword, and a ``**{...}`` dict display whose key is the
+    literal string. A ``**mapping`` built elsewhere, or a key assembled at run
+    time, is not visible to this walk.
+    """
+
+    def __init__(self) -> None:
+        self.functions: list[str] = []
+        self.passes: list[tuple[int, str, ast.expr]] = []
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.functions.append(node.name)
+        self.generic_visit(node)
+        self.functions.pop()
+
+    visit_FunctionDef = _visit_function
+    visit_AsyncFunctionDef = _visit_function
+
+    def visit_Call(self, node: ast.Call) -> None:
+        enclosing = self.functions[-1] if self.functions else ""
+        for keyword in node.keywords:
+            if keyword.arg == _KEEP_ENABLED:
+                self.passes.append((keyword.value.lineno, enclosing, keyword.value))
+            elif keyword.arg is None and isinstance(keyword.value, ast.Dict):
+                for key, value in zip(keyword.value.keys, keyword.value.values):
+                    if isinstance(key, ast.Constant) and key.value == _KEEP_ENABLED:
+                        self.passes.append((value.lineno, enclosing, value))
+        self.generic_visit(node)
+
+
+def test_only_amazon_quick_passes_keep_enabled_state() -> None:
+    root = src_root()
+    offenders: list[str] = []
+    source_passes = 0
+    for path, _text, tree in parsed_candidates(
+        require_any=(_KEEP_ENABLED,), skip_syntax_errors=False
+    ):
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith("_vendor/"):
+            continue
+        visitor = _KeepEnabledPasses()
+        visitor.visit(tree)
+        for lineno, enclosing, value in visitor.passes:
+            if isinstance(value, ast.Constant) and value.value is False:
+                continue
+            if rel == _KEEP_ENABLED_SOURCE:
+                source_passes += 1
+                continue
+            if (
+                (rel, enclosing) == _KEEP_ENABLED_FORWARD
+                and isinstance(value, ast.Name)
+                and value.id == _KEEP_ENABLED
+            ):
+                continue
+            offenders.append(f"src/kiro_crew/{rel}:{lineno}: {_KEEP_ENABLED}={ast.unparse(value)}")
+    assert not offenders, (
+        "only onboarding_sources/amazon_quick.py may pass keep_enabled_state "
+        "(onboarding-import.md invariant 10: imported MCP servers are written "
+        "disabled; another source gaining that exception is a reviewed change "
+        "to this test and that list):\n" + "\n".join(offenders)
+    )
+    assert source_passes, (
+        f"src/kiro_crew/{_KEEP_ENABLED_SOURCE} no longer passes keep_enabled_state; "
+        "update invariant 10 in onboarding-import.md and this test together"
+    )

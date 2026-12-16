@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from kiro_crew.apps.builtins.auto_improvement.tests.dogfood_learnings_helpers import (  # noqa: F401
     _cwd_is_the_scratch_dir,
 )
@@ -155,7 +157,11 @@ class TestApprovalAuditReallyLandsOnDisk:
 
         logs = [p for p in tmp_path.rglob("security_events.jsonl") if p.is_file()]
         assert logs, "the unattended approval left no audit trail on disk"
-        lines = [ln for ln in logs[0].read_text(errors="replace").splitlines() if ln.strip()]
+        lines = [
+            ln
+            for ln in logs[0].read_text(errors="replace", encoding="utf-8").splitlines()
+            if ln.strip()
+        ]
         assert lines, "the audit file exists but is empty"
         event = json.loads(lines[-1])
         assert event.get("operation") == "fs_write"
@@ -178,16 +184,24 @@ class TestToolRequestsAreGated:
     remote or authenticated state.
     """
 
-    def test_the_platform_governance_gate_is_consulted_before_approval(self) -> None:
+    def test_the_platform_governance_gate_is_consulted_before_approval(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """The unattended runner's approval must route through the SAME `hooks.on_tool_call`
         chokepoint the dashboard/Slack paths use, so the enterprise ceiling, builtin denied
         rules, and the shell gate's IMDS / env-credential tiers apply here too. An app-local
         gate alone is not enough: skipping the platform one lets an injected instruction in
         outsider-writable PR-comment text drive an auto-approved call the central gate would
         deny."""
+        from kiro_crew import hooks
         from kiro_crew.apps.builtins.auto_improvement.spine.agent_runner import (
             _governance_denial,
         )
+        from kiro_crew.security import BUILTIN_DENIED_RULES
+
+        # Every built-in rule ships off; the owner turned them on in the keystone.
+        on = {"enabled_ids": [r.id for r in BUILTIN_DENIED_RULES]}
+        monkeypatch.setattr(hooks, "load_denied_commands_state", lambda: dict(on))
 
         class _CredRead:
             tool_kind = "execute_bash"
@@ -616,6 +630,83 @@ class TestToolRequestsAreGated:
             assert shell_command_refusal(
                 command
             ), f"{command!r} would let a watcher publish to GitHub"
+
+    def test_each_refused_gh_verb_is_refused_in_its_glab_form(self) -> None:
+        """The GitLab watcher reads outsider-written MR comments too, so every `gh` verb the
+        denylist refuses must be refused as its `glab` twin, while the read-only `glab`
+        commands the watcher prompt asks for stay allowed."""
+        from kiro_crew.apps.builtins.auto_improvement.spine.agent_runner import (
+            shell_command_refusal,
+        )
+
+        twins = {
+            "gh pr merge 1": "glab mr merge 1",
+            "gh pr ready 1": "glab mr update 1 --ready",
+            "gh pr close 1": "glab mr close 1",
+            "gh pr comment 1 --body hi": "glab mr note 1 -m hi",
+            "gh pr review 1 --approve": "glab mr approve 1",
+            "gh pr edit 1 --title x": "glab mr update 1 --title x",
+            "gh pr create --draft": "glab mr create --draft",
+            "gh issue comment 1 --body hi": "glab issue note 1 -m hi",
+            "gh issue create --title x": "glab issue create --title x",
+            "gh issue edit 1 --title x": "glab issue update 1 --title x",
+            "gh issue close 1": "glab issue close 1",
+            "gh release create v1": "glab release create v1",
+            "gh auth token": "glab auth token",
+            "gh api -X PATCH /repos/o/r": "glab api -X PUT projects/1",
+            "gh secret set X": "glab variable set X",
+            "gh workflow run ci.yml": "glab ci run",
+        }
+        for gh_form, glab_form in twins.items():
+            assert shell_command_refusal(gh_form), f"{gh_form!r} should be refused"
+            assert shell_command_refusal(glab_form), f"{glab_form!r} evaded the denylist"
+        # glab's own aliases of those verbs are the same capability.
+        for command in (
+            "glab mr accept 1",
+            "glab mr comment 1 -m hi",
+            "glab mr new --fill",
+            "glab issue comment 1 -m hi",
+            "glab issue new --title x",
+            "glab ci create",
+            "glab ci push",
+        ):
+            assert shell_command_refusal(command), f"{command!r} evaded the denylist"
+        for command in ("sudo glab mr merge 1", "sh -c 'glab mr note 1 -m hi'"):
+            assert shell_command_refusal(command), f"{command!r} evaded the denylist"
+        for command in (
+            "glab mr view https://gitlab.com/g/p/-/merge_requests/1 --comments",
+            "glab ci view",
+            "glab mr diff 1",
+        ):
+            assert shell_command_refusal(command) == "", f"{command!r} must stay allowed"
+
+    def test_glab_top_level_aliases_and_unknown_verbs_are_refused(self) -> None:
+        """glab's documented top-level aliases reach the same denied verbs, and a word
+        glab does not know runs a user alias, which can name any verb."""
+        from kiro_crew.apps.builtins.auto_improvement.spine.agent_runner import (
+            shell_command_refusal,
+        )
+
+        for command in (
+            "glab pipeline run",
+            "glab pipe run",
+            "glab pipe create",
+            "glab --repo o/r pipeline run",
+            "glab ci run-trig --token t",
+            "glab var set X 1",
+            "glab sched run 1",
+            "glab schedule run 1",
+            "glab mr for 7",
+            "glab mr create-for 7",
+            "glab incident note 1 -m hi",
+            "glab incident resolve 1",
+            "glab alias set m 'mr merge'",
+            "glab m 1",
+            "gh alias set m 'pr merge'",
+        ):
+            assert shell_command_refusal(command), f"{command!r} evaded the denylist"
+        for command in ("glab pipeline status", "glab ci view", "glab help ci run", "glab"):
+            assert shell_command_refusal(command) == "", f"{command!r} must stay allowed"
 
     def test_the_commands_the_task_actually_needs_are_allowed(self) -> None:
         """A denylist that blocks the build is not a fix — the watcher must still work."""

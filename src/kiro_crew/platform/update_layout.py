@@ -18,15 +18,18 @@ from typing import NamedTuple
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.beacon import distribution
 from kiro_crew.config.paths import data_home
+from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 from kiro_crew.platform.update_capability import (
     EXTERNALLY_MANAGED_MESSAGES,
     MANAGED_BY_GIT,
     UNAVAILABLE_MANAGED_BY_APP,
     UNAVAILABLE_MANAGED_BY_IMAGE,
+    default_install_root,
     derive_capability,
 )
 
-#: Release channels the installer publishes.
+#: Release channels an oss install may follow. The LTS edition follows only its
+#: own ``lts`` channel (:func:`policy_release_channel`), never one of these.
 RELEASE_CHANNELS = ("stable", "insider", "nightly")
 
 #: Distributions managed by an external updater (desktop app, container), mapped
@@ -118,8 +121,7 @@ def _running_interpreter_pip_prefix() -> str:
     :func:`kiro_crew.extras.pip_install_command_for` uses.
     """
     if os.name == "nt":
-        exe = sys.executable.replace("'", "''")
-        return f"& '{exe}' -m pip"
+        return f"& {powershell_single_quoted(sys.executable)} -m pip"
     return f"{shlex.quote(sys.executable)} -m pip"
 
 
@@ -249,7 +251,7 @@ class InstallLayout(NamedTuple):
     """Describes how this Kiro Crew instance was installed."""
 
     kind: str  # "git", "wheel", "dmg", "appimage", "deb", "rpm", "nsis", "docker", or "source"
-    proj: str  # KIROCREW_PROJECT_DIR value (may be empty for non-git)
+    proj: str  # default_install_root(): the project dir or running checkout, "" for a wheel
     is_git: bool
     is_externally_managed: bool
     guidance: str  # Human message for externally managed installs
@@ -267,7 +269,7 @@ def detect_install_layout() -> InstallLayout:
     over a mounted checkout, and the capability contract is where that precedence
     is decided once.
     """
-    proj = os.environ.get("KIROCREW_PROJECT_DIR", "")
+    proj = default_install_root()
     capability = derive_capability(install_root=proj)
 
     if capability.managed_by == MANAGED_BY_GIT:
@@ -299,6 +301,24 @@ def detect_install_layout() -> InstallLayout:
     )
 
 
+def policy_release_channel() -> str:
+    """The channel the policy requires, or ``""`` when the local file decides.
+
+    An LTS build follows only its own ``lts`` channel, whatever the policy
+    pins (RFC LTS edition D11). Otherwise the policy's ``updates.channel``
+    pin, or ``""``. :func:`release_channel` and the channel-switch API both read
+    this, so the channel followed and the channel a switch may pick cannot
+    disagree.
+    """
+    from kiro_crew.edition import is_lts
+    from kiro_crew.platform.governance import LTS_UPDATE_CHANNEL, active_update_pins
+
+    if is_lts():
+        return LTS_UPDATE_CHANNEL
+    pinned = active_update_pins().channel
+    return pinned if pinned in RELEASE_CHANNELS else ""
+
+
 def release_channel() -> str:
     """The release channel this install follows, from ``$KIROCREW_HOME/channel``.
 
@@ -309,7 +329,14 @@ def release_channel() -> str:
     recovery breadcrumb and re-runs the leftover-archive sweep, which can
     ``shutil.rmtree``. Doing that on the event loop as a side effect of asking
     where a directory is is the blocking hazard this avoids.
+
+    A channel the policy pins (``updates.channel``) wins over the file; an
+    LTS build follows ``lts`` whatever the file or the policy says (RFC
+    LTS edition D11, appendix row "Update channel").
     """
+    required = policy_release_channel()
+    if required:
+        return required
     try:
         raw = (data_home() / "channel").read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -373,9 +400,7 @@ def cdn_bases_are_safe() -> bool:
     unattended path cannot drift apart on what they consider safe.
     """
     feed_base, artifact_base = cdn_bases()
-    return bool(
-        _SAFE_CDN_BASE_RE.match(feed_base) and _SAFE_CDN_BASE_RE.match(artifact_base)
-    )
+    return bool(_SAFE_CDN_BASE_RE.match(feed_base) and _SAFE_CDN_BASE_RE.match(artifact_base))
 
 
 def wheel_update_command(channel: str | None = None) -> str:
@@ -416,7 +441,7 @@ def wheel_update_command(channel: str | None = None) -> str:
         # An empty body would let sh exit 0 on nothing at all, which is the same
         # false success as the piped form.
         'test -n "$_kc_body"; '
-        f'printf \'%s\\n\' "$_kc_body" | sh -s -- --channel {channel}'
+        f"printf '%s\\n' \"$_kc_body\" | sh -s -- --channel {channel}"
     )
 
 

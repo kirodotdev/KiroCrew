@@ -23,8 +23,14 @@
  * BroadcastChannel.
  */
 
+import type { ChatLaunchOptions } from '../app-sdk'
 import { i18nT } from '../i18n/t'
 import { withBase } from '../lib/basePath'
+import { isElectron } from '../lib/electron'
+import { crewPopoutUrl } from '../lib/crewPopout'
+import { getCrewPopoutHub, HOST_CLOSE_POPOUT, isDesktopAppPane, postToHost } from '../lib/hostRelay'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { openBroadcastChannel } from './safeBroadcastChannel'
 
 /** Heartbeat cadence (ms) for the main window's liveness ping. */
 export const HEARTBEAT_MS = 5_000
@@ -48,8 +54,40 @@ export const NAV_CLAIM_MS = 250
 export type NavIntent = {
   /** Destination route in the main dashboard, e.g. '/chat' or '/artifacts'. Must not carry a query string. */
   path: string
+  /**
+   * Query string to replay onto `path` in the main window, with its leading
+   * `?`. An app pop-out forwards whatever navigation the app issued, and the
+   * app's chat exits spell their options as query flags (`?autoSend=1`,
+   * `?newSession=1`, `?history=1`) that ChatPage reads on arrival; a forwarder
+   * that knows the specific intent (an artifact's "draft in chat") leaves this
+   * unset and names its fields below.
+   */
+  search?: string
   /** Chat slot to activate before navigating. */
   slotKey?: string
+  /**
+   * The Redux `pendingInput` hand-off the forwarding window staged before it
+   * navigated: the prompt a page puts in the store for ChatPage's launch intake
+   * to pick up. Store state is per window, so it rides the message and the main
+   * window re-dispatches it before navigating.
+   */
+  pendingInput?: string
+  /**
+   * Error prompts staged in the forwarding window before it navigated. The
+   * hand-off queue lives in sessionStorage, which is scoped to one window, so
+   * the main window must re-stage and announce these before navigating.
+   */
+  errorHandoffs?: string[]
+  /**
+   * An app's chat launch intent, claimed off the forwarding window: what the
+   * App SDK's `openChat` stages on `window.__mc_chat_launch` before it
+   * navigates to `/chat` — the message to send (or to draft, with `autoSend:
+   * false`), the agent for a new session, the existing session to send into.
+   * The window global is per window like the store, so the main window
+   * re-stages it on its own `window` before navigating, where ChatPage's launch
+   * intake reads it. The SDK's own type, less the `ts` the window slot adds.
+   */
+  chatLaunch?: ChatLaunchOptions
   /** Composer prefill to seed for a slot (rides the message — sessionStorage is per-window).
    *  `prompt` is the whole composer to seed. `append`, when set, is just the text
    *  this hand-off adds: if the destination composer is already open on that slot,
@@ -65,6 +103,8 @@ export type PopoutMsg =
   | { t: 'pong'; id: string }
   | { t: 'focus'; id: string }
   | { t: 'bring-back'; id: string }
+  // Main → the popout for `id`: show `path` (the feature's `onNavigate` decides how).
+  | { t: 'navigate'; id: string; path: string }
   // Navigation-intent handshake (popout → main). Two-phase claim so that with
   // several main dashboard tabs open, exactly ONE performs the navigation:
   // the popout broadcasts a request, every main offers, the popout picks the
@@ -147,8 +187,19 @@ export interface PopoutController {
   isSelfPopout(id: string): boolean
   /** From inside a popout: focus the opener and close; navigate to the main view when close is refused. */
   returnSelfToMain(): void
-  /** Register THIS window as the live popout for `id` (responder role). Returns cleanup. */
-  registerPopout(id: string): () => void
+  /**
+   * From inside a popout whose entity is gone: focus the opener and close; when
+   * close is refused, navigate to the main view with no entity named, since a
+   * deep link to the gone entity would only report it missing.
+   */
+  closeSelf(): void
+  /**
+   * Register THIS window as the live popout for `id` (responder role). Returns
+   * cleanup. `onNavigate` receives the path of each {@link navigatePopout} for `id`.
+   */
+  registerPopout(id: string, onNavigate?: (path: string) => void): () => void
+  /** Ask the popout window for `id` to show `path` (its `onNavigate`); focus is separate. */
+  navigatePopout(id: string, path: string): void
   /**
    * From inside a popout: forward a navigation intent to a main dashboard
    * window (claim handshake picks exactly one). When no main claims it within
@@ -185,6 +236,8 @@ export function createPopoutController(opts: PopoutControllerOptions): PopoutCon
   let mainSubscribers = 0
   /** Non-null when THIS window is itself a popout (drives the responder role). */
   let selfId: string | null = null
+  /** The popout's `registerPopout` navigate handler. */
+  let selfNavigate: ((path: string) => void) | null = null
   /** Handles for popouts THIS window opened — lets us focus/close them directly. */
   const handles = new Map<string, Window | null>()
   /**
@@ -212,6 +265,12 @@ export function createPopoutController(opts: PopoutControllerOptions): PopoutCon
     console.warn(`[${logLabel}] ${msg}`)
   }
 
+  function tellUser(message: string): void {
+    try {
+      window.alert(message)
+    } catch { /* alert unavailable (e.g. sandboxed frame) — the warn before it still records it */ }
+  }
+
   function recomputeSnapshot(): void {
     const keys = Object.keys(map)
     if (keys.length === snapshot.size && keys.every(k => snapshot.has(k))) return
@@ -220,8 +279,9 @@ export function createPopoutController(opts: PopoutControllerOptions): PopoutCon
   }
 
   function ensureChannel(): BroadcastChannel | null {
-    if (channel || typeof BroadcastChannel === 'undefined') return channel
-    channel = new BroadcastChannel(channelName)
+    if (channel) return channel
+    channel = openBroadcastChannel(channelName)
+    if (!channel) return null
     channel.onmessage = (e: MessageEvent<PopoutMsg>) => handleMessage(e.data)
     return channel
   }
@@ -259,6 +319,7 @@ export function createPopoutController(opts: PopoutControllerOptions): PopoutCon
         return
       }
       if (msg.t === 'bring-back' && msg.id === selfId) { returnSelfToMain(); return }
+      if (msg.t === 'navigate' && msg.id === selfId) { selfNavigate?.(msg.path); return }
     } else if (msg.t === 'bring-back') {
       opts.onBringBackObserved?.(msg.id)
       return
@@ -359,15 +420,32 @@ export function createPopoutController(opts: PopoutControllerOptions): PopoutCon
     const left = Math.round(availLeft + ((sc?.availWidth ?? 1280) - w) / 2)
     const top = Math.round(availTop + Math.max(0, ((sc?.availHeight ?? 900) - h) / 2))
     const features = `popup=yes,width=${w},height=${h},left=${left},top=${top},resizable=yes,scrollbars=yes`
-    const win = window.open(buildUrl(id, title), windowName(id), features)
+    // A crew's pane in the desktop app runs on the crew's tunnel port, so the
+    // window-open handler would hand its own URL, without its token, to the
+    // system browser. Open the hub's page that frames it instead; it does not
+    // get the pane's clipboard-image or notification relays. A hub that has not
+    // advertised that page (an older release, or no host model yet) has nowhere
+    // to open it.
+    let url = buildUrl(id, title)
+    if (isDesktopAppPane()) {
+      const hub = getCrewPopoutHub()
+      if (hub === null) {
+        logWarn(`popout ${id} not opened — this desktop app crew pane's hub has not advertised a pop-out framing page`)
+        tellUser(i18nT('utils.popoutController.crew_pane_cannot_pop_out_in_desktop_app'))
+        return
+      }
+      url = crewPopoutUrl(hub, url)
+    }
+    const win = window.open(url, windowName(id), features)
     if (!win) {
-      // Popup blocker (or policy) vetoed the window. Don't optimistically mark
-      // open — and don't fail silently: tell the user why nothing happened and
-      // leave an operator-diagnosable trail.
-      logWarn(`window.open blocked for ${id} — pop-up blocker or browser policy`)
-      try {
-        window.alert(i18nT('utils.popoutController.your_browser_blocked_the_pop_out_window_allow_po'))
-      } catch { /* alert unavailable (e.g. sandboxed frame) — the warn above still records it */ }
+      // The window was refused. Don't optimistically mark open — and don't fail
+      // silently: tell the user why nothing happened and leave an
+      // operator-diagnosable trail. The desktop app has no pop-up setting, so
+      // the browser advice is only given in a browser.
+      logWarn(`window.open refused for ${id} — ${isElectron ? 'desktop window-open handler' : 'pop-up blocker or browser policy'}`)
+      tellUser(i18nT(isElectron
+        ? 'utils.popoutController.desktop_app_could_not_open_pop_out_window'
+        : 'utils.popoutController.your_browser_blocked_the_pop_out_window_allow_po'))
       return
     }
     handles.set(id, win)
@@ -424,20 +502,31 @@ export function createPopoutController(opts: PopoutControllerOptions): PopoutCon
    * instead. The control must always visibly do something.
    */
   function returnSelfToMain(): void {
+    leaveSelf(true)
+  }
+
+  function closeSelf(): void {
+    leaveSelf(false)
+  }
+
+  function leaveSelf(keepEntity: boolean): void {
+    // Framed by a desktop hub's pop-out window: that window is the hub's to close.
+    if (isDesktopAppPane() && postToHost({ type: HOST_CLOSE_POPOUT, v: 1 })) return
     const id = selfId
     try { window.opener?.focus() } catch (e) { logDebug('opener focus vetoed', e) }
     try { window.close() } catch (e) { logDebug('self close vetoed', e) }
     // If we're still alive, the close was refused (no script opener). Fall back
-    // to becoming the main view for this entity.
+    // to becoming the main view, for this entity when it still exists.
     if (!window.closed) {
       if (id) post({ t: 'close', id }) // tell other windows this popout is gone
-      navigate(mainViewUrl(id))
+      navigate(mainViewUrl(keepEntity ? id : null))
     }
   }
 
-  function registerPopout(id: string): () => void {
+  function registerPopout(id: string, onNavigate?: (path: string) => void): () => void {
     ensureChannel()
     selfId = id
+    selfNavigate = onNavigate ?? null
     post({ t: 'open', id })
     const announceClose = () => post({ t: 'close', id })
     window.addEventListener('beforeunload', announceClose)
@@ -446,8 +535,12 @@ export function createPopoutController(opts: PopoutControllerOptions): PopoutCon
       window.removeEventListener('beforeunload', announceClose)
       window.removeEventListener('pagehide', announceClose)
       announceClose()
-      if (selfId === id) selfId = null
+      if (selfId === id) { selfId = null; selfNavigate = null }
     }
+  }
+
+  function navigatePopout(id: string, path: string): void {
+    post({ t: 'navigate', id, path })
   }
 
   /** Unguessable-enough id for the claim handshake (no security role — just collision avoidance). */
@@ -464,17 +557,41 @@ export function createPopoutController(opts: PopoutControllerOptions): PopoutCon
 
   /**
    * Absolute destination URL for the no-main fallback. The new tab is a fresh
-   * JS context with no Redux store to dispatch into, so the slot selection and
-   * composer prefill ride as query params the main `/chat` route already (or
-   * newly) understands: `?sid=` selects the slot, `?prefill=` seeds the
-   * composer for it.
+   * JS context with no Redux store or sessionStorage queue to receive, so the
+   * slot selection and the first available prompt ride as the query params the
+   * main `/chat` route already understands: `?sid=` selects the slot and
+   * `?prefill=` seeds its composer; with no slot named, `?new=1&prefill=` creates
+   * a session seeded with the prompt — the one cold-URL prompt channel the chat
+   * page honours (a bare `?prefill=` is an in-app sentinel there, and is dropped).
+   * A diagnostic always opens a fresh session, never the session the intent
+   * names, because keyed prefill for an existing session replaces that session's
+   * composer; the in-main path and ChatPage's own hand-off intake make the same
+   * choice. A replayed `search` is the starting point, so the flags the forwarding
+   * page spelled survive. A cold URL only seeds; it never auto-sends, and an app
+   * launch's agent, which has no URL form, is not carried. One prompt is all a
+   * URL carries, so the first error prompt wins over the rest and over a
+   * `pendingInput` sent alongside: a single click stages a single prompt, and
+   * two staged at once is a race this fallback does not try to preserve.
    */
   function navFallbackUrl(intent: NavIntent): string {
-    const params = new URLSearchParams()
-    if (intent.slotKey) params.set('sid', intent.slotKey)
-    if (intent.prefill) params.set('prefill', intent.prefill.prompt)
+    const params = new URLSearchParams(intent.search ?? '')
+    const hasErrorHandoff = Boolean(intent.errorHandoffs?.length)
+    if (hasErrorHandoff) {
+      params.delete('sid')
+      params.delete('slot')
+    } else if (intent.slotKey) {
+      params.set('sid', intent.slotKey)
+    }
+    const prompt = intent.errorHandoffs?.[0]
+      || intent.prefill?.prompt || intent.pendingInput || intent.chatLaunch?.message
+    if (prompt) {
+      params.set('prefill', prompt)
+      if (!params.get('sid') && !params.get('slot')) params.set('new', '1')
+    }
     const qs = params.toString()
-    return `${window.location.origin}${intent.path}${qs ? `?${qs}` : ''}`
+    // `intent.path` is in app space (`/chat`); the tab must open under the
+    // build base (`/crew/chat` on a sub-path build), as `navigate` above does.
+    return `${window.location.origin}${withBase(intent.path)}${qs ? `?${qs}` : ''}`
   }
 
   function forwardToMain(intent: NavIntent): void {
@@ -516,6 +633,7 @@ export function createPopoutController(opts: PopoutControllerOptions): PopoutCon
     stopHeartbeat()
     mainSubscribers = 0
     selfId = null
+    selfNavigate = null
     handles.clear()
     navigate = (url: string) => window.location.assign(withBase(url))
     windowOpen = (url: string, target: string) => { window.open(url, target) }
@@ -523,10 +641,11 @@ export function createPopoutController(opts: PopoutControllerOptions): PopoutCon
     navIntentHandler = null
     if (pendingNav) { clearTimeout(pendingNav.timer); pendingNav = null }
   }
+  registerModuleStateReset(__resetForTests)
 
   return {
     subscribe, getSnapshot, openPopout, focusPopout, bringBack,
-    isSelfPopout, returnSelfToMain, registerPopout,
+    isSelfPopout, returnSelfToMain, closeSelf, registerPopout, navigatePopout,
     forwardToMain, setNavIntentHandler,
     __setNavigateForTests, __setWindowOpenForTests, __resetForTests,
   }

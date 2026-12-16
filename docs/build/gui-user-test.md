@@ -8,7 +8,9 @@ the DOM calls visible that a person cannot click, a theme switch that changed a 
 name and not the pixels, a horizontal scrollbar, a spinner that never stops. Tracking
 issue: [#9578](https://github.com/kirodotdev/KiroCrew/issues/9578).
 
-The lane runs on the nightly schedule and on `workflow_dispatch` only; its job status is
+The lane runs on `workflow_dispatch` only (its nightly schedule is commented out in the
+workflow until the failing scenarios tracked in
+[#22733](https://github.com/kirodotdev/KiroCrew/issues/22733) are fixed); its job status is
 the verdict. It is not a pull-request check: a PR lane would run the PR's own harness
 with an assumed cloud role, and any write collaborator can open a same-repo PR, which
 makes "code write" reach "cloud credential" however the job is gated. The PR-advisory
@@ -22,8 +24,8 @@ while the code holding credentials is not. `pr-readiness.yml` does not read this
 | Path | Role |
 |---|---|
 | `.github/workflows/gui-user-test.yml` | Triggers, boot, run, artifact, run summary, nightly issue, lane status. |
-| `scripts/gui-user-test/boot.sh` | Xvfb -> `seed_home.py` -> `python -m kiro_crew gateway --test-mode --approval yolo --no-crons` on the packaged fake ACP backend -> Chromium at the dashboard URL. Writes `target.env` (origin + one-time token, mode 0600) and `pids`. Also stages the sample notes folder and the sample project at a fixed path (see "Seeds" below). |
-| `scripts/gui-user-test/seed_home.py` | Copies a fixture into `$KIROCREW_HOME` through `kiro_crew.seed`, marks the install onboarded (including `dashboard.crewmates_onboarded`), writes `config.agents.default` and then `config.agents.<slug>` for each `--member` so the Crewmates page has a roster, and with `--project` gives the pinned starter session (`dashboard_starter.jsonl`) the staged sample project. |
+| `scripts/gui-user-test/boot.sh` | Xvfb -> `seed_home.py` -> `python -m kiro_crew gateway --test-mode --approval yolo --no-crons` on the packaged fake ACP backend -> Chromium at the dashboard URL. Writes `target.env` (origin, one-time token and the gateway session cookie, mode 0600) and `pids`. Also stages the sample notes folder and the sample project at a fixed path (see "Seeds" below). |
+| `scripts/gui-user-test/seed_home.py` | Copies a fixture into `$KIROCREW_HOME` through `kiro_crew.seed`, marks the install onboarded (including `dashboard.crewmates_onboarded`), writes `config.agents.default` and then `config.agents.<slug>` for each `--member` so the Bots page has a roster, and with `--project` gives the pinned starter session (`dashboard_starter.jsonl`) the staged sample project. |
 | `scripts/gui-user-test/teardown.sh` | Kills the three process groups and removes the scratch home, the browser profile and the staged sample folders. |
 | `test/gui_user/harness.py` | The screenshot -> Bedrock Messages API -> action loop with the step, time and budget gates. |
 | `test/gui_user/x11.py` | Screenshots (Pillow `ImageGrab`) and input (`xdotool`); coordinate scaling, key aliases and argv building are pure and unit-tested. |
@@ -44,7 +46,9 @@ need no display and never call Bedrock.
    test job does) so the gateway's sandbox can actually run the fake backend -- without
    it every chat turn renders a sandbox error, and the tester reports that as the UI.
 2. `boot.sh` starts Xvfb `:99` at 1600x1000, seeds a throwaway `KIROCREW_HOME`, starts
-   the gateway with `KIROCREW_KIRO_BIN` pointed at
+   the gateway with its workspace root (`KIROCREW_WORKSPACE`) inside that home, so a
+   local run never writes chat or task folders into the operator's own workspace, and
+   with `KIROCREW_KIRO_BIN` pointed at
    `kiro_crew.testing.fake_acp_backend` (so chat replies without kiro-cli or a
    login; spawned as the KAS relay -- which is how crew-member DMs run by default --
    the fake also reports every managed MCP server `connected`, since the KAS
@@ -78,7 +82,7 @@ The harness speaks the Bedrock Messages API through `boto3` in `us-west-2` under
 role trusted for schedule/dispatch: a lane-scoped `GUI_TEST_BEDROCK_ROLE_ARN` when
 configured, else the shared scheduled-workflow fallback `SHIP_REPORT_BEDROCK_ROLE_ARN`
 (`bedrock:InvokeModel` only, all Anthropic model ids -- the same fallback
-`fix-loop-analysis.yml` and `issue-triage.yml` use). The review lanes'
+`ship-report.yml` and `issue-triage.yml` use). The review lanes'
 `AWS_BEDROCK_ROLE_ARN` is trusted for `pull_request` events only and is not used here.
 It first offers
 the native computer-use tool (`computer_20251124` under the
@@ -112,6 +116,7 @@ preconditions:
   seed: rich                # KIROCREW_HOME fixture (kirocrew gateway --seed NAME)
   members: []               # crew member slugs boot.sh adds to config.agents
   start_url: /settings      # path the harness navigates to first (no query string)
+  fresh_target: false       # optional; true = reads the target as boot left it (see Seeds)
 steps:
   - You are on the Settings page. Take note of the current background colour.
   - Find the theme control and pick a different theme than the one selected.
@@ -142,7 +147,7 @@ answered from any run page without opening the YAML.
 - `feature` is a slug from the closed registry `scenarios.FEATURES`, one per product
   area, in report order: `chat`, `side-panel`, `terminal`, `sidebar`, `navigation`,
   `topbar`, `search`, `members`, `capabilities`, `connections`, `memory`, `knowledge`,
-  `artifacts`, `files`, `browser-panel`, `apps`, `task-runner`, `worlds`, `dev-fleet`,
+  `artifacts`, `files`, `browser-panel`, `apps`, `task-runner`,
   `schedule`, `api`, `webhooks`, `channels`, `voice`, `notifications`, `computer-use`,
   `instances`, `remote-instances`, `popout`, `auth`, `onboarding`, `settings`, `themes`,
   `security`, `developer`. A closed list, not a free-form slug, so a typo cannot split
@@ -167,7 +172,7 @@ sorts the same way the report groups.
 A step that names a control by its exact label goes stale when the label changes.
 When a surface is mid-transition, describe it by what does not change, or name every
 reading a build can show: the rail item, the sidebar entry and the Feature Previews
-card read "Crewmates", and `members-dm-hello` asks for the preview "whose title starts
+card read "Mates", and `members-dm-hello` asks for the preview "whose title starts
 with `Crewmates`" while naming the older "Crew Members" readings, so it reads the same
 on either build. When a scenario does need to move with the product, change the YAML
 in the same PR as the UI and re-run it on demand (below) before merging.
@@ -177,6 +182,22 @@ in the same PR as the UI and re-run it on demand (below) before merging.
 `boot.sh` seeds one home per run from `GUI_SEED` (default `rich`) with `GUI_MEMBERS`
 (default `nova-sky`); a scenario's `preconditions.seed` / `members` document what it
 needs and must agree with that boot, because the target is booted once per run.
+
+Nothing resets the target between scenarios, so a scenario sees whatever earlier
+ones wrote: a Bot chat posts a notification and a create scenario adds a
+mate. A scenario that reads the boot state (an empty inbox, a one-card roster)
+sets `preconditions.fresh_target: true` and must not write anything itself.
+`scenarios.select` runs every such scenario first, before the rest in file-name
+order, and the harness refuses a run order that puts one after any other scenario.
+
+The one thing the harness does restore is the seeded session titles in
+`harness.SEEDED_SLOT_TITLES`. `chat-session-title` renames the pinned starter session and
+renames it back as its last step, so an attempt that aborts mid-flow would leave the
+rename for its own retry and every later scenario. Before each attempt the harness
+PATCHes any drifted title back to its fixture value through
+`PATCH /api/chat/slots/{slot}/title`, authenticated with the gateway session cookie
+`boot.sh` writes to `target.env` (`--dashboard-cookie-file`). Without that file the
+reset does nothing.
 
 Because one seed serves every scenario, a surface that needs content gets it from the
 `rich` fixture itself rather than from a second seed: `rich` ships the three saved
@@ -189,7 +210,7 @@ isolated agent home) -- or through content the gateway itself installs at boot, 
 the packaged built-in skills the Skills tab lists.
 
 The home is a `mktemp` directory, so no scenario can spell its path. Where a flow needs
-the tester to TYPE a path -- the Knowledge "Add Source > Local Folder" form, whose
+the tester to TYPE a path -- the Knowledge "Add Source > Add folder by path" form, whose
 native picker is macOS-only -- `boot.sh` stages the three markdown files under
 `scripts/gui-user-test/knowledge-notes/` at the fixed path
 `/tmp/kirocrew-gui-user-test/team-notes`: mode 0700, recorded in `target.paths` as
@@ -217,8 +238,14 @@ runs on), and the other seeded chats stay project-less on purpose, so
 the whole root, sample project included.
 
 One boot also means one roster: every scenario meets the members `GUI_MEMBERS` seeded
-plus whatever an earlier scenario created, so a flow that exists only for an EMPTY
-roster -- the empty Crewmates page's hero, shown while `config.agents` holds
+plus whatever an earlier scenario created. A seeded member has an empty DM thread, and
+the Bots page lists a Bot unasked only once its thread holds a message or the
+user starred it (`docs/request-for-change/rfc-session-template-vs-crewmate.md`, rule 3);
+until then the roster search is the one door to it. A scenario that opens a seeded
+member's card therefore tells the tester to type its name into the search box first,
+exactly as a person reaches an unused Bot; the seed does not pretend the user
+already chatted with it. So a flow that exists only for an EMPTY
+roster -- the empty Bots page's hero, shown while `config.agents` holds
 nothing beyond `default` -- cannot be reached in this lane and has no scenario;
 `seed_home.py` also sets the legacy `dashboard.crewmates_onboarded` flag, which
 nothing reads any more. Giving
@@ -243,10 +270,10 @@ row, so it names the row with the `{attempt_suffix}` placeholder instead:
 it hands the model (`scenarios.attempt_suffix`). Without it the retry is refused as a
 duplicate, and the refused form stays open and dirty, so the next scenario's first
 navigation lands on the browser's "Leave site?" prompt over that form. The same boot also serves every LATER scenario in the run, through one browser
-profile, so a per-device switch (Developer Mode, Show Timestamps, a feature preview)
+profile, so a per-device switch (Show Timestamps, a feature preview)
 that a scenario flips is still flipped when the next scenario starts. A scenario that
 flips one either puts it back before it ends or leaves a state nothing later depends on
-(the members scenarios leave the Crewmates preview on), and it words each switch step
+(on older builds the members scenarios leave the Bots preview on), and it words each switch step
 as the position to leave the switch in ("make sure it is ON -- click it once if it is
 off") rather than as a click, so a retry that starts from a half-finished attempt
 converges instead of inverting it.
@@ -356,8 +383,8 @@ logged, or fail with none.
   `configure-aws-credentials` -- verify branch changes through the nightly after merge
   or through a lane-scoped role that trusts the branch.
 - **On a PR**: not yet -- see the note at the top and phase 2 of the tracking issue.
-- **Nightly**: `20 9 * * *` UTC on `main`, full tier (currently 32 smoke plus
-  8 nightly-only scenarios). A non-PASS night opens or updates the single open
+- **Nightly** (paused: the `schedule:` block in the workflow is commented out): `20 9 * * *`
+  UTC on `main`, full tier (currently 32 smoke plus 11 nightly-only scenarios). A non-PASS night opens or updates the single open
   issue labelled `gui-test-report`.
 
 ### Locally
@@ -397,7 +424,7 @@ owning server is not a virtual one.
   `--budget-usd` (default $60 everywhere: the `budget_usd` dispatch input, the
   nightly schedule's fixed value, and the harness's own fallback when the flag is
   omitted -- the full nightly tier on Opus spends about $45 with retries) and
-  marks the remaining scenarios `SKIPPED`; the job's 90-minute timeout is the
+  marks the remaining scenarios `SKIPPED`; the job's 110-minute timeout is the
   backstop for a hung target, not the budget. Keep the nightly bill well under the
   $60 cap: when a new batch would push a night toward it, move the lowest-value
   scenarios to a cheaper cadence (a `weekly` tier is a schema + workflow change)

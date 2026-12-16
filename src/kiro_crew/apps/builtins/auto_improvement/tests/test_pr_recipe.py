@@ -18,6 +18,11 @@ import pytest
 from kiro_crew.apps.builtins.auto_improvement.profiles.github_repo import pr_recipe as pr
 from kiro_crew.apps.builtins.auto_improvement.spine.pr_pipeline import CrPipeline
 from kiro_crew.apps.builtins.auto_improvement.spine.profile import PRRecipe, StubPRRecipe
+from kiro_crew.testing.synthetic_credentials import aws_secret, synth
+
+#: GitLab tokens in their published format (``glpat-`` and 20 or more characters).
+_PAT = "glpat-" + synth(20, seed=13)
+_PAT2 = "glpat-" + synth(20, seed=14)
 
 
 def _broken_scanner(_text: str) -> str:
@@ -406,12 +411,13 @@ class TestPushedContentIsScanned:
         return recipe
 
     def test_a_credential_in_the_pushable_diff_refuses_the_push(self, tmp_path) -> None:
-        leaked = "+AWS_SECRET_ACCESS_KEY = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'\n"
+        # A synthetic secret: the documentation example key is kept visible.
+        leaked = f"+AWS_SECRET_ACCESS_KEY = '{aws_secret(seed=73)}'\n"
         ok, note = self._recipe(tmp_path, leaked)._scan_pushable_content()
         assert ok is False
         assert "credential" in note
         # The note must not quote the secret it is reporting.
-        assert "wJalrXUtnFEMI" not in note
+        assert aws_secret(seed=73)[:13] not in note
 
     def test_a_clean_diff_is_allowed(self, tmp_path) -> None:
         clean = "--- a/m.py\n+++ b/m.py\n@@ -1 +1 @@\n-return None\n+return 0\n"
@@ -451,9 +457,9 @@ class TestPushedContentIsScanned:
 
         # The credential scanner anchors on an assignment, which is the shape an agent
         # actually pastes into a PR body when quoting the code it changed.
-        body = "Repro steps:\naws_access_key_id=AKIAIOSFODNN7EXAMPLE\nthen run the suite.\n"
+        body = f"Repro steps:\naws_access_key_id={_PAT}\nthen run the suite.\n"
         out = _redact_prose(body)
-        assert "AKIAIOSFODNN7EXAMPLE" not in out
+        assert _PAT not in out
         assert "then run the suite." in out, "surrounding prose must survive"
 
     def test_a_scanner_that_cannot_run_refuses_rather_than_returning_the_text(
@@ -470,7 +476,7 @@ class TestPushedContentIsScanned:
             _redact_prose,
         )
 
-        secret = "aws_access_key_id=AKIAIOSFODNN7EXAMPLE"
+        secret = f"aws_access_key_id={_PAT}"
         monkeypatch.setattr(security_mod, "redact", _broken_scanner)
         with pytest.raises(ProseRedactionUnavailable):
             _redact_prose(secret)
@@ -497,7 +503,7 @@ class TestPushedContentIsScanned:
         out = recipe.draft(
             fingerprint="fp-unscannable",
             summary="fix: 保存候選 🚀",
-            description="說明 🧪 with aws_access_key_id=AKIAIOSFODNN7EXAMPLE",
+            description=f"說明 🧪 with aws_access_key_id={_PAT}",
             diff="--- a\n+++ b\n+新增 🛠️\n",
         )
 
@@ -547,7 +553,9 @@ class TestEveryPushPathScansContent:
         # must neutralize the external helper with ``--no-ext-diff``) or reads objects
         # directly (and so must not render a diff to scan).
         for rel, renders_diff in (
-            ("profiles/github_repo/pr_recipe.py", True),
+            # The recipes' push path lives in the shared base (both providers inherit
+            # it), so the pin follows the implementation there.
+            ("profiles/pr_recipe_base.py", True),
             ("spine/driver.py", False),
             ("backend/commit.py", True),
         ):
@@ -578,9 +586,9 @@ class TestEveryPushPathScansContent:
             scan_content_for_secrets,
         )
 
-        ok, note = scan_content_for_secrets("+aws_access_key_id=AKIAIOSFODNN7EXAMPLE\n")
+        ok, note = scan_content_for_secrets(f"+aws_access_key_id={_PAT}\n")
         assert ok is False
-        assert "AKIAIOSFODNN7EXAMPLE" not in note, "the note must not echo the secret"
+        assert _PAT not in note, "the note must not echo the secret"
 
     def test_scanner_allows_a_clean_diff_and_empty_input(self) -> None:
         from kiro_crew.apps.builtins.auto_improvement.spine.push_policy import (
@@ -688,6 +696,7 @@ class TestEveryPushPathScansContent:
                 ["git", "-C", str(tmp_path), *args],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 env=env,
                 cwd=str(tmp_path),
             )
@@ -697,8 +706,9 @@ class TestEveryPushPathScansContent:
         git("add", "-A")
         git("commit", "-qm", "base")
         # The verified fix commits a credential (the exact thing the gate must catch).
+        # An AWS secret of the real shape: after its label only that shape is removed.
         (tmp_path / "f.txt").write_text(
-            "aws_secret_access_key=AKIAIOSFODNN7EXAMPLE\n", encoding="utf-8"
+            f"aws_secret_access_key={aws_secret(seed=74)}\n", encoding="utf-8"
         )
         git("add", "-A")
         git("commit", "-qm", "the fix")
@@ -709,7 +719,7 @@ class TestEveryPushPathScansContent:
 
         # The fixed range carries the commit, and the scanner refuses it.
         scanned = git("diff", "HEAD~1..HEAD").stdout
-        assert "AKIAIOSFODNN7EXAMPLE" in scanned, "the scanned range is empty — the gate is blind"
+        assert aws_secret(seed=74) in scanned, "the scanned range is empty — the gate is blind"
         assert scan_content_for_secrets(scanned)[0] is False, "the credential was not refused"
 
     def test_scanner_fails_closed_without_the_security_module(self, monkeypatch) -> None:
@@ -750,7 +760,7 @@ class TestScanNotesCarryNoScannedContent:
             scan_content_for_secrets,
         )
 
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = _PAT
         ok, code = scan_content_for_secrets(f"+aws_access_key_id={secret}\n")
         assert ok is False
         # A fixed CODE crosses out, not a message and not even the count: a count is
@@ -809,8 +819,8 @@ class TestScanNotesCarryNoScannedContent:
         from kiro_crew.apps.builtins.auto_improvement.spine.keeper import _locus
 
         assert _locus("src/pkg/mod.py::Class.method") == "src/pkg/mod.py::Class.method"
-        assert _locus('aws_secret_access_key="AKIAIOSFODNN7EXAMPLE"') == (
-            "aws_secret_access_keyAKIAIOSFODNN7EXAMPLE"
+        assert _locus('aws_secret_access_key="glpat-IOSFODNN7EXAMPLE"') == (
+            "aws_secret_access_keyglpat-IOSFODNN7EXAMPLE"
         )
         assert "=" not in _locus("k=v")
         assert _locus("") == "?"
@@ -821,7 +831,7 @@ class TestScanNotesCarryNoScannedContent:
         metric name cannot smuggle credential-shaped punctuation into it."""
         from kiro_crew.apps.builtins.auto_improvement.spine.keeper import _metric_slug
 
-        assert _metric_slug("aws_key=AKIA/123:x") == "aws_keyAKIA123x"
+        assert _metric_slug("aws_key=glpat-/123:x") == "aws_keyglpat-123x"
         assert _metric_slug("") == "unnamed"
         assert len(_metric_slug("m" * 200)) <= 40
 
@@ -842,7 +852,7 @@ class TestScannerReturnsCodesNotMessages:
             scan_content_for_secrets,
         )
 
-        for text in ("", "   ", "clean line\n", "+aws_access_key_id=AKIAIOSFODNN7EXAMPLE\n"):
+        for text in ("", "   ", "clean line\n", f"+aws_access_key_id={_PAT}\n"):
             _, code = scan_content_for_secrets(text)
             assert code in SCAN_REASON_TEXT, f"unknown code {code!r} for {text!r}"
 
@@ -877,7 +887,7 @@ class TestLoggedStringsAreRebuiltFromConstants:
             _locus,
         )
 
-        messy = "src/pkg/mod.py::Class.method aws_key='AKIAIOSFODNN7EXAMPLE'\n\t"
+        messy = f"src/pkg/mod.py::Class.method aws_key='{_PAT}'\n\t"
         out = _locus(messy)
         assert set(out) <= set(_LOCUS_ALPHABET), out
         # A real locus survives byte-identical — the sanitizer must not damage evidence.
@@ -896,7 +906,7 @@ class TestLoggedStringsAreRebuiltFromConstants:
 
         assert set(_METRIC_ALPHABET) < set(_LOCUS_ALPHABET)
         assert "/" not in _METRIC_ALPHABET and ":" not in _METRIC_ALPHABET
-        assert set(_metric_slug("aws/key:AKIA=1")) <= set(_METRIC_ALPHABET)
+        assert set(_metric_slug("aws/key:glpat-=1")) <= set(_METRIC_ALPHABET)
 
     def test_both_are_length_bounded(self) -> None:
         from kiro_crew.apps.builtins.auto_improvement.spine.keeper import (
@@ -939,7 +949,8 @@ class TestAFailedDiffIsNeverVacuouslyClean:
 
         root = Path(__file__).resolve().parent.parent
         for rel, marker in (
-            ("profiles/github_repo/pr_recipe.py", "proc.returncode != 0"),
+            # Shared base: both provider recipes inherit this one scan implementation.
+            ("profiles/pr_recipe_base.py", "proc.returncode != 0"),
             ("backend/commit.py", "scanned.returncode == 0"),
         ):
             src = (root / rel).read_text(encoding="utf-8")
@@ -974,6 +985,7 @@ class TestAFailedDiffIsNeverVacuouslyClean:
             ["git", "-C", str(tmp_path), "diff", "no-such-branch..HEAD"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             cwd=str(tmp_path),
         )
         assert proc.returncode != 0
@@ -1015,6 +1027,7 @@ class TestCloneCannotReachTheRemoteAtAll:
             ["git", "-C", str(work), "remote", "get-url", "origin"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             cwd=cwd,
         ).stdout.strip()
         assert "DISABLED" in fetch.upper(), "the FETCH url is a live push target"
@@ -1023,19 +1036,25 @@ class TestCloneCannotReachTheRemoteAtAll:
             ["git", "-C", str(work), "push", "origin", "HEAD"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             cwd=cwd,
         )
         by_url = subprocess.run(
             ["git", "-C", str(work), "push", fetch, "HEAD:refs/heads/probe"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             cwd=cwd,
         )
         assert by_name.returncode != 0
         assert by_url.returncode != 0
         # The decisive assertion: nothing reached the remote.
         branches = subprocess.run(
-            ["git", "-C", str(up), "branch"], capture_output=True, text=True, cwd=cwd
+            ["git", "-C", str(up), "branch"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=cwd,
         ).stdout.strip()
         assert branches == "", f"a push escaped the sandbox: {branches!r}"
 
@@ -1099,7 +1118,11 @@ class TestTrustedPublisherStillWorksAfterNeutralizing:
         ok, note = recipe._push_fix_branch(branch="auto-improvement/bug-abc123")
         assert ok is True, note
         branches = subprocess.run(
-            ["git", "-C", str(up), "branch"], capture_output=True, text=True, cwd=cwd
+            ["git", "-C", str(up), "branch"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=cwd,
         ).stdout
         assert "auto-improvement/bug-abc123" in branches
 
@@ -1266,6 +1289,7 @@ class TestPushedBranchActuallyContainsTheFix:
             ["git", "-C", str(up), "show", "auto-improvement/bug-abc:a.txt"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             cwd=cwd,
         ).stdout
         assert got.strip() == "FIXED", f"the drafted branch does not carry the fix: {got!r}"
@@ -1289,6 +1313,53 @@ class TestPushedBranchActuallyContainsTheFix:
             ["git", "-C", str(up), "show", "staged-probe:a.txt"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             cwd=cwd,
         ).stdout
         assert got.strip() == "original", "staging alone must not be mistaken for a commit"
+
+
+class TestProviderSeamsStayCompatible:
+    """The GitHub recipe is now a thin adapter over ``profiles/pr_recipe_base.py``.
+
+    These pins keep the split honest: the historical import surface of this module
+    must survive (established callers and tests reach the shared helpers through
+    it), and the safety machinery must remain the base's single implementation.
+    """
+
+    def test_historical_names_remain_importable_here(self) -> None:
+        """Renaming or dropping a re-export silently breaks external importers."""
+        for name in (
+            "GitHubPRRecipe",
+            "DRAFT_CMD",
+            "BRANCH_PREFIX",
+            "extract_pr_url",
+            "ProseRedactionUnavailable",
+            "_redact_prose",
+            "_strip_leading_h1",
+            "_kind_of",
+            "_prefer_authenticated_remote",
+            "_gh_prefers_ssh",
+        ):
+            assert hasattr(pr, name), f"pr_recipe no longer exposes {name}"
+
+    def test_the_recipe_inherits_the_shared_push_machinery(self) -> None:
+        """A GitHub-only override of the push/scan path would fork the safety half."""
+        from kiro_crew.apps.builtins.auto_improvement.profiles.pr_recipe_base import (
+            ProviderPRRecipe,
+        )
+
+        assert issubclass(pr.GitHubPRRecipe, ProviderPRRecipe)
+        for name in ("_push_fix_branch", "_scan_pushable_content", "_scannable_base", "draft"):
+            assert getattr(pr.GitHubPRRecipe, name) is getattr(ProviderPRRecipe, name)
+
+    def test_the_provider_seams_are_github_specific(self, tmp_path: Path) -> None:
+        recipe = pr.GitHubPRRecipe(
+            user="u", clone_path=tmp_path, pr_queue_dir=tmp_path / "q", base_ref="origin/main"
+        )
+        cmd = recipe._create_cmd(summary="fix: x", body_path=tmp_path / "b.md", branch="br")
+        assert cmd[0] == "gh"
+        assert "--draft" in cmd and "--head" in cmd and "--base" in cmd
+        assert recipe._extract_ref("https://github.com/o/r/pull/3\n") == (
+            "https://github.com/o/r/pull/3"
+        )

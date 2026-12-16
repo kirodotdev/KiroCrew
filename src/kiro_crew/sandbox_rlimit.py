@@ -9,6 +9,8 @@ the limited ``create_subprocess`` / ``run`` / ``Popen`` wrappers. One of the own
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import errno
 import logging
 import os
@@ -19,7 +21,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, supervised_tree
 from kiro_crew.sandbox_workspace import _directory_ancestor_identities, _open_directory_descriptor
 
 try:
@@ -28,8 +30,10 @@ except ImportError:  # non-POSIX (Windows)
     _resource_mod = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
     from typing import Any
+
+    from kiro_crew.shell_quoting import WindowsCommandLine
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -116,7 +120,7 @@ def extractor_resource_limit_preexec() -> "Callable[[], None] | None":
         _EXTRACTOR_PREEXEC = apply_resource_limits(
             {
                 "resource_limits": {
-                    "max_memory_mb": _EXTRACTOR_MAX_AS_BYTES // (1024 * 1024),
+                    "max_address_space_mb": _EXTRACTOR_MAX_AS_BYTES // (1024 * 1024),
                     "max_cpu_seconds": _EXTRACTOR_MAX_CPU_SECS,
                     "max_open_files": _EXTRACTOR_MAX_NOFILE,
                 }
@@ -284,11 +288,26 @@ except OSError:  # pragma: no cover - only if the install is truncated
 RLIMIT_PROFILE_TOOL = "tool"
 RLIMIT_PROFILE_BUILD = "build"
 RLIMIT_PROFILE_SESSION_HOST = "session_host"
+# A session host the cgroup scope did NOT wrap (no cgroup v2 delegation, or no
+# trusted ``systemd-run``). Same limits as ``session_host``, plus the OOM bias.
+# With no ``memory.max`` on the agent tree, the host-wide OOM killer is the only
+# memory ceiling left. An unbiased agent tree ties the gateway at
+# ``oom_score_adj`` 0, so the kernel picks by size and the gateway, usually the
+# largest single process, dies and takes every session with it. Biased, the
+# kernel kills the largest process in some agent tree instead: at worst that
+# runtime and the sessions it serves, rather than every session on the host.
+# Everything the agent runs inherits the bias, including the shell commands its
+# harness executes itself, which no ``tool`` spawn covers.
+RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST = "unbounded_session_host"
+# A session host the cgroup scope DID wrap, but with no ``CPUWeight`` (the cpu
+# controller is not delegated). Same limits as ``session_host`` and no OOM bias:
+# the scope's ``memory.max`` bounds it. It gets the nice increment instead.
+RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST = "unweighted_session_host"
 # A first-party document parser fed untrusted bytes (``pdf_extract_child``). Its
 # ceiling is FIXED, not read from ``resource_limits``: the ``tool`` profile only
-# applies RLIMIT_AS when an operator sets ``max_memory_mb`` (default 0), and a
-# parser whose allocation precedes any length check needs a memory bound that
-# is on by default. RLIMIT_AS caps VIRTUAL address space, which is why ``tool``
+# applies RLIMIT_AS when an operator sets ``max_address_space_mb`` (default 0),
+# and a parser whose allocation precedes any length check needs a memory bound
+# that is on by default. RLIMIT_AS caps VIRTUAL address space, which is why ``tool``
 # leaves it opt-in (Node/V8 reserves far more than it touches); this child is
 # pure CPython plus ``pdfplumber``, measured at ~270 MB VmPeak on a one-page
 # document, so 1 GiB is headroom for a large document and a hard stop for a
@@ -310,9 +329,27 @@ _PROFILE_OOM_BIAS = {
     RLIMIT_PROFILE_EXTRACTOR: True,
     # session_host_preexec raises NOFILE and does nothing else -- notably it does
     # NOT bias the OOM score, and a trusted session host should not be the
-    # preferred kill target.
+    # preferred kill target while its cgroup scope bounds it.
     RLIMIT_PROFILE_SESSION_HOST: False,
+    RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST: True,
+    RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST: False,
     RLIMIT_PROFILE_NONE: False,
+}
+
+# profile -> nice increment the shim applies before exec. Only a session host
+# with no ``CPUWeight`` over its tree gets one: the one the cgroup scope did NOT
+# wrap, and the one whose scope has no ``CPUWeight`` because the cpu controller
+# is not delegated. Otherwise every runtime and every build it starts competes
+# with the gateway at nice 0. A host running a dozen busy runtimes then starves
+# the gateway's event loop until it stalls or dies, and every session dies with
+# it. Ten matches the first-party worker children (``_CHILD_NICE``): the agents
+# still get all the idle CPU, and yield it to the gateway only under contention.
+# A session host whose scope carries ``CPUWeight`` keeps nice 0: the weight
+# already sets its share.
+_UNBOUNDED_SESSION_HOST_NICE = 10
+_PROFILE_NICE = {
+    RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST: _UNBOUNDED_SESSION_HOST_NICE,
+    RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST: _UNBOUNDED_SESSION_HOST_NICE,
 }
 
 # The shim's own argv contract, mirrored here so a cached prefix can be extended
@@ -322,6 +359,10 @@ _PROFILE_OOM_BIAS = {
 _SHIM_ARGV_SEPARATOR = "--"
 _SHIM_CHDIR_FD_FLAG = "--chdir-fd="
 _SHIM_CTTY_FD_FLAG = "--ctty-fd="
+_SHIM_NICE_FLAG = "--nice="
+_SHIM_SETSID_FLAG = "--setsid"
+_SHIM_CHDIR_FLAG = "--chdir="
+_SHIM_CLOSE_FDS_FLAG = "--close-fds"
 
 _SHIM_ARGV_CACHE: dict[str, tuple[str, ...]] = {}
 _SHIM_UNAVAILABLE_LOGGED = False
@@ -337,7 +378,11 @@ def _rlimit_spec(profile: str) -> str:
 
     if profile == RLIMIT_PROFILE_NONE:
         return ""
-    if profile == RLIMIT_PROFILE_SESSION_HOST:
+    if profile in (
+        RLIMIT_PROFILE_SESSION_HOST,
+        RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+        RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
+    ):
         # Faithful port of session_host_preexec: it touches NOFILE only, and
         # deliberately leaves NPROC/CPU/AS inherited. A session host multiplexes
         # pipe pairs for a whole tree of MCP servers, and the tool-grade 1024 cap
@@ -417,16 +462,22 @@ def spawn_shim_argv(
         return ()
     spec = _rlimit_spec(profile)
     bias = _PROFILE_OOM_BIAS.get(profile, True)
-    if not spec and not bias and ctty_fd is None:
+    nice = _PROFILE_NICE.get(profile, 0)
+    if not spec and not bias and not nice and ctty_fd is None:
         # Nothing to do post-exec: skip the interpreter hop entirely rather than
         # pay ~10ms to exec a shim that would only exec again.
         _SHIM_ARGV_CACHE[key] = ()
         return ()
-    argv = [sys.executable, "-I", "-S", "-c", _SPAWN_SHIM_CODE]
+    # The program the gateway runs, never the path it was started from: the caller
+    # execs this prefix itself, and in a virtual environment that path is its
+    # ``bin/python``, which the sandbox leaves writable.
+    argv = [supervised_tree.supervisor_interpreter(), "-I", "-S", "-c", _SPAWN_SHIM_CODE]
     if spec:
         argv.append(f"--rlimits={spec}")
     if bias:
         argv.append("--oom-bias")
+    if nice:
+        argv.append(f"{_SHIM_NICE_FLAG}{nice}")
     if ctty_fd is not None:
         argv.append(f"{_SHIM_CTTY_FD_FLAG}{ctty_fd}")
     argv.append(_SHIM_ARGV_SEPARATOR)
@@ -465,7 +516,14 @@ def _preexec_for_profile(profile: str) -> "Callable[[], None] | None":
     """Legacy ``preexec_fn`` for *profile*, used only when the shim is missing."""
     if profile == RLIMIT_PROFILE_NONE:
         return None
-    if profile == RLIMIT_PROFILE_SESSION_HOST:
+    if profile in (
+        RLIMIT_PROFILE_SESSION_HOST,
+        RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+        RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
+    ):
+        # The OOM bias and the nice increment ride on the shim only; a shim-less
+        # install keeps the session host's NOFILE headroom, never the tool's
+        # 1024 cap.
         return session_host_preexec()
     if profile == RLIMIT_PROFILE_BUILD:
         return build_resource_limit_preexec()
@@ -607,6 +665,60 @@ def _pinned_spawn_path(
     return source
 
 
+#: Set inside :func:`fork_free_spawns`: shim-prefixed spawns in that context start
+#: with ``posix_spawn`` instead of ``fork``. CPython holds the GIL for the whole
+#: ``fork()``, and on macOS that fork copies the gateway's memory map, so even a
+#: fork on a worker thread stops the event loop for as long as it takes;
+#: ``posix_spawn`` copies nothing.
+_FORK_FREE_SPAWN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "kirocrew_fork_free_spawn", default=False
+)
+
+# Popen options its posix_spawn start cannot carry and the shim does not take over:
+# a spawn that sets one keeps the fork start.
+_FORK_ONLY_SPAWN_KWARGS = ("pass_fds", "user", "group", "extra_groups")
+
+
+@contextlib.contextmanager
+def fork_free_spawns() -> "Iterator[None]":
+    """Start the children :func:`create_subprocess_limited` makes here without ``fork``.
+
+    Scoped to the calling task: ``contextvars`` gives each task its own copy, so a
+    sibling task's spawns keep the fork start.
+    """
+    token = _FORK_FREE_SPAWN.set(True)
+    try:
+        yield
+    finally:
+        _FORK_FREE_SPAWN.reset(token)
+
+
+def _fork_free_spawn_plan(prefix: "tuple[str, ...]", kwargs: "dict[str, Any]") -> "tuple[str, ...]":
+    """Rewrite a shim spawn so ``Popen`` can start it with ``posix_spawn``.
+
+    ``Popen`` takes ``posix_spawn`` only with ``close_fds``, ``cwd`` and
+    ``start_new_session`` all off, so the shim does those three after it starts:
+    ``--setsid``, ``--chdir=`` and ``--close-fds``. *kwargs* is edited in place.
+    A spawn that needs an option the shim cannot take over keeps the fork start.
+    """
+    if any(kwargs.get(name) for name in _FORK_ONLY_SPAWN_KWARGS):
+        return prefix
+    if kwargs.get("process_group", -1) not in (-1, None) or kwargs.get("umask", -1) >= 0:
+        return prefix
+    flags = []
+    if kwargs.pop("start_new_session", False):
+        flags.append(_SHIM_SETSID_FLAG)
+    cwd = kwargs.pop("cwd", None)
+    if cwd is not None:
+        flags.append(f"{_SHIM_CHDIR_FLAG}{os.fsdecode(cwd)}")
+    # A caller that asked for close_fds=False meant to hand its inheritable
+    # descriptors on, so the shim leaves them open too.
+    if kwargs.get("close_fds", True):
+        flags.append(_SHIM_CLOSE_FDS_FLAG)
+    kwargs["close_fds"] = False
+    return (*prefix[:-1], *flags, prefix[-1])
+
+
 def _needs_path_search(argv: "Sequence[str]") -> bool:
     """Whether ``argv[0]`` is a bare name, i.e. whether resolution touches disk."""
     name = argv[0]
@@ -656,7 +768,7 @@ async def create_subprocess_limited(
 
     A spawn landing while the launcher interpreter's install tree is being
     rebuilt is retried, on the same budget and by the same discriminator as
-    :func:`popen_limited` -- this wrapper puts the same ``sys.executable`` at
+    :func:`popen_limited` -- this wrapper puts the same shim interpreter at
     the head of the spawned argv, so it was exposed to the identical blip. The
     backoff uses ``asyncio.sleep``: a blocking sleep would freeze the event loop
     for up to ~3.75s, which is precisely the hazard this wrapper exists to
@@ -758,15 +870,18 @@ async def create_subprocess_limited(
         # A PATH search stats every entry, so it runs off the loop. One stalled
         # NFS/autofs entry would otherwise freeze the gateway.
         resolved = await asyncio.to_thread(_resolve_spawn_target, argv, search_env, search_cwd)
+    if chdir_fd is None and _FORK_FREE_SPAWN.get():
+        prefix = _fork_free_spawn_plan(prefix, kwargs)
     for delay in _INTERPRETER_ENOENT_DELAYS:
         try:
+            _fail_as_a_removed_interpreter(prefix)
             return await asyncio.create_subprocess_exec(
                 *prefix, resolved, *argv[1:], preexec_fn=None, **kwargs
             )
         except FileNotFoundError as exc:
             # ``prefix`` IS the head of the argv actually spawned, and prefix[0]
-            # is this process's own sys.executable -- the only shape the
-            # discriminator accepts.
+            # is the shim's interpreter -- the only shape the discriminator
+            # accepts.
             if not _retry_interpreter_enoent(exc, prefix, delay):
                 raise
             # asyncio.sleep, NOT time.sleep: a blocking sleep here would freeze
@@ -775,6 +890,7 @@ async def create_subprocess_limited(
             await asyncio.sleep(delay)
     # Budget spent. Deliberately unguarded, exactly as in popen_limited: a
     # genuinely broken install reports the error it reports today, ~4s later.
+    _fail_as_a_removed_interpreter(prefix)
     return await asyncio.create_subprocess_exec(
         *prefix, resolved, *argv[1:], preexec_fn=None, **kwargs
     )
@@ -782,7 +898,7 @@ async def create_subprocess_limited(
 
 def _prepare_limited_spawn(
     argv: "Sequence[str]", profile: str, kwargs: "dict[str, Any]", caller: str
-) -> "tuple[list[str], Callable[[], None] | None]":
+) -> "tuple[list[str] | WindowsCommandLine, Callable[[], None] | None]":
     """Resolve *argv* into the command to spawn plus the ``preexec_fn`` to pass.
 
     Shared by :func:`run_limited` and :func:`popen_limited`, which differ only in
@@ -813,10 +929,15 @@ def _prepare_limited_spawn(
         raise ValueError(f"{caller} requires a command")
     prefix = spawn_shim_argv(profile)
     if not prefix:
+        from kiro_crew.shell_quoting import WindowsCommandLine
+
         # No shim (Windows, a no-op profile, or a truncated install): keep
         # whatever policy the profile carries on the legacy fork path. Dropping
-        # the caps silently would be worse than the fork hazard.
-        return list(argv), _preexec_for_profile(profile)
+        # the caps silently would be worse than the fork hazard. A
+        # ``WindowsCommandLine`` is already written for its program
+        # (``shell_quoting.windows_batch_command_line``) and is spawned as written.
+        spawn = argv if isinstance(argv, WindowsCommandLine) else list(argv)
+        return spawn, _preexec_for_profile(profile)
     if not _needs_path_search(argv):
         # Explicit path: exec resolves it, so stat-ing it here would only
         # pre-empt a failure exec reports anyway.
@@ -854,7 +975,7 @@ def run_limited(
 
     A spawn landing while the launcher interpreter's install tree is being
     rebuilt is retried, on the same budget and by the same discriminator as
-    :func:`popen_limited` -- this wrapper puts the same ``sys.executable`` at
+    :func:`popen_limited` -- this wrapper puts the same shim interpreter at
     ``cmd[0]``, so it was exposed to the identical blip. The retry sits INSIDE
     the ``cmd``-rewriting handler so a ``CalledProcessError`` or
     ``TimeoutExpired`` still reports the caller's own argv.
@@ -863,13 +984,29 @@ def run_limited(
     :func:`popen_limited`: this wrapper never hands back a handle, so no
     cancellation registry can be keyed on the child and the lost-cancel hazard
     that hook exists to close cannot arise. Add one when a caller needs it.
+
+    On Windows the spawn goes through
+    :func:`kiro_crew.platform_compat.run_killing_tree_on_timeout`, so a ``timeout``
+    also ends the child's descendants and the call returns at about the timeout
+    instead of when the last process holding its pipes exits.
     """
+    from kiro_crew.shell_quoting import WindowsCommandLine
+
     cmd, preexec = _prepare_limited_spawn(argv, profile, kwargs, "run_limited")
-    reported = list(argv)
+    reported = argv if isinstance(argv, WindowsCommandLine) else list(argv)
+    # Windows only: the stdlib's timeout arm kills just the child and then waits
+    # for every descendant holding its pipes. POSIX keeps subprocess.run.
+    tree_timeout = platform_compat.IS_WINDOWS
     try:
         for delay in _INTERPRETER_ENOENT_DELAYS:
             try:
-                result = subprocess.run(cmd, preexec_fn=preexec, **kwargs)
+                _fail_as_a_removed_interpreter(cmd)
+                if tree_timeout:
+                    result = platform_compat.run_killing_tree_on_timeout(
+                        cmd, preexec_fn=preexec, **kwargs
+                    )
+                else:
+                    result = subprocess.run(cmd, preexec_fn=preexec, **kwargs)
                 break
             except FileNotFoundError as exc:
                 if not _retry_interpreter_enoent(exc, cmd, delay):
@@ -880,7 +1017,13 @@ def run_limited(
             # popen_limited: whatever this raises reaches the caller unchanged,
             # so a genuinely broken install still reports the error it reports
             # today -- just ~4s later.
-            result = subprocess.run(cmd, preexec_fn=preexec, **kwargs)
+            _fail_as_a_removed_interpreter(cmd)
+            if tree_timeout:
+                result = platform_compat.run_killing_tree_on_timeout(
+                    cmd, preexec_fn=preexec, **kwargs
+                )
+            else:
+                result = subprocess.run(cmd, preexec_fn=preexec, **kwargs)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         exc.cmd = reported
         raise
@@ -893,7 +1036,9 @@ def run_limited(
 #:
 #: ``sys.executable`` is often a symlink into a managed install tree, and
 #: rebuilding that tree DELETES and re-creates its entries -- including the
-#: interpreter :func:`wrap_argv` prepends to EVERY sandboxed argv. The tree is
+#: interpreter :func:`spawn_shim_argv` puts at the head of every limited spawn
+#: (on Linux the shim runs the program this process runs, and
+#: :func:`_fail_as_a_removed_interpreter` fails the start the same way). The tree is
 #: whole again in about a second, so a spawn landing inside that window dies with
 #: ENOENT on an interpreter that both existed before it and exists after it. The
 #: caller cannot tell that apart from a broken install: a cron records a hard
@@ -913,17 +1058,41 @@ def _is_transient_interpreter_enoent(exc: OSError, cmd: "Sequence[str]") -> bool
     So the only retryable shape is an ENOENT whose ``filename`` IS ``cmd[0]`` and
     whose ``cmd[0]`` is this process's own ``sys.executable``. A missing-``cwd``
     ENOENT names the directory and a missing user binary names that binary, so
-    both fall through untouched.
+    both fall through untouched. Where the shim runs the program this process runs
+    (``supervised_tree.supervisor_interpreter``, on Linux), ``cmd[0]`` is that
+    program and the ENOENT is the one :func:`_fail_as_a_removed_interpreter` raises,
+    which names ``sys.executable`` all the same.
 
     ``filename`` being populated is not guaranteed, so when it is absent fall
     back to a live check that the interpreter really is gone from disk -- an
     observation, rather than an assumption that this ENOENT must be ours.
     """
-    if not cmd or cmd[0] != sys.executable:
+    if not cmd or cmd[0] not in (sys.executable, supervised_tree.supervisor_interpreter()):
         return False
     if exc.filename is not None:
-        return exc.filename == cmd[0]
+        return exc.filename == sys.executable
     return not os.path.exists(sys.executable)
+
+
+def _fail_as_a_removed_interpreter(cmd: "Sequence[str]") -> None:
+    """Fail the start of *cmd* as the shim's own ``exec`` of an absent ``sys.executable`` does.
+
+    Where :func:`spawn_shim_argv` puts ``sys.executable`` at ``cmd[0]``, a start whose
+    install tree is mid-rebuild, or was removed, dies with ENOENT naming that path. On
+    Linux the shim runs the program this process runs instead, which no removal takes
+    away, so the start would go ahead with the rest of the install gone. This raises
+    that same ENOENT before the spawn, so the retry still rides out a rebuild and a
+    removed install still reads as one (``acp.install_removed``). It only checks that
+    the path is there; nothing at it runs.
+    """
+    if (
+        cmd
+        and sys.executable
+        and cmd[0] != sys.executable
+        and cmd[0] == supervised_tree.supervisor_interpreter()
+        and not os.path.exists(sys.executable)
+    ):
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), sys.executable)
 
 
 def _retry_interpreter_enoent(exc: OSError, cmd: "Sequence[str]", delay: float) -> bool:
@@ -931,7 +1100,7 @@ def _retry_interpreter_enoent(exc: OSError, cmd: "Sequence[str]", delay: float) 
 
     The single shared implementation behind all three spawn wrappers
     (:func:`run_limited`, :func:`popen_limited`,
-    :func:`create_subprocess_limited`), which all put ``sys.executable`` at
+    :func:`create_subprocess_limited`), which all put the shim's interpreter at
     ``cmd[0]`` via :func:`spawn_shim_argv` and are therefore exposed to the same
     transient ENOENT. Returning ``False`` means the caller must re-raise
     untouched.
@@ -1004,9 +1173,12 @@ def popen_limited(
     the handle) loses nothing by omitting it: the stop is observed after the
     spawn returns and the child is signalled then.
     """
+    from kiro_crew.shell_quoting import WindowsCommandLine
+
     cmd, preexec = _prepare_limited_spawn(argv, profile, kwargs, "popen_limited")
     for delay in _INTERPRETER_ENOENT_DELAYS:
         try:
+            _fail_as_a_removed_interpreter(cmd)
             proc = subprocess.Popen(cmd, preexec_fn=preexec, **kwargs)
             break
         except FileNotFoundError as exc:
@@ -1023,6 +1195,7 @@ def popen_limited(
         # Budget spent. Deliberately unguarded: whatever this raises reaches the
         # caller unchanged, so a genuinely broken install still reports exactly
         # the error it reports today -- just ~4s later.
+        _fail_as_a_removed_interpreter(cmd)
         proc = subprocess.Popen(cmd, preexec_fn=preexec, **kwargs)
-    proc.args = list(argv)
+    proc.args = argv if isinstance(argv, WindowsCommandLine) else list(argv)
     return proc

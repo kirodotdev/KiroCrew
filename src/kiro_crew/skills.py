@@ -22,7 +22,7 @@ import importlib as _importlib
 import logging
 import os
 import re
-import shutil
+import shutil  # noqa: F401 -- tests reach shutil through this module
 import stat
 import sys as _sys
 import threading
@@ -33,8 +33,11 @@ from typing import TYPE_CHECKING, Iterable, Iterator, Literal, NamedTuple
 
 import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import hooks as hooks_module  # noqa: F401
-from kiro_crew import pinned_fs, skill_trust  # noqa: F401
+from kiro_crew import pinned_fs  # noqa: F401
+from kiro_crew import skill_trust  # noqa: F401
+from kiro_crew import skill_live_loaders as _live_loaders
 from kiro_crew import skills_body_reads as _body_reads
+from kiro_crew import skills_builtin_restore as _restore
 from kiro_crew import skills_builtin_sync as _builtin_sync
 from kiro_crew import skills_candidate_tree as _candidate_tree
 from kiro_crew import skills_discovery as _discovery
@@ -65,6 +68,7 @@ from kiro_crew.memory_recall import recall_terms  # noqa: F401
 from kiro_crew.metrics.provider import get_recorder  # noqa: F401
 from kiro_crew.platform_compat import (  # noqa: F401
     PinnedDirectory,
+    _clear_readonly_and_retry,
     ensure_owner_rwx_dirs,
     file_lock,
     is_link_or_junction,
@@ -83,6 +87,7 @@ from kiro_crew.sel import sel  # noqa: F401
 # The loader's rules live in these owners; the imports below them keep every public
 # name that moved, and every name a test patches here, importable from here as the
 # same object.
+from kiro_crew.skill_runtime import audit as _audit
 from kiro_crew.skill_runtime import authoring as _authoring
 from kiro_crew.skill_runtime import auto_skills as _auto_skills
 from kiro_crew.skill_runtime import catalog as _catalog
@@ -91,6 +96,7 @@ from kiro_crew.skill_runtime import listing as _listing
 from kiro_crew.skill_runtime import read_credit as _read_credit
 from kiro_crew.skill_runtime import search as _search
 from kiro_crew.skill_runtime import versions as _versions
+from kiro_crew.skill_runtime.authoring import SkillHasNestedSkills
 from kiro_crew.skill_runtime.catalog import (  # noqa: F401
     _GLOB_CHARS,
     _builtin_dir_app_name,
@@ -138,13 +144,13 @@ from kiro_crew.skills_auto_model import (  # noqa: F401
     _build_auto_skill_content,
     _emit_pending_consumed,
     _emit_pending_staged,
+    frontmatter_pinned,
     set_pending_consumed_hook,
     set_pending_staged_hook,
 )
 from kiro_crew.skills_body_reads import (  # noqa: F401
     _CONTENT_READ_TOOLS,
     _SHELL_READ_VERBS,
-    _SHELL_SEGMENT_RE,
     _SHELL_SKILL_PATH_RE,
     _TOOL_READ_PATH_KEYS,
     PINNED_SKILL_BODIES_CAP,
@@ -245,6 +251,7 @@ from kiro_crew.skills_review import (  # noqa: F401
     _VALIDATION_REPORT_MAX_STRING_CHARS,
     _VALIDATION_REPORT_TRUNCATION_KEY,
     PendingApprovalRefused,
+    PendingDismissRefused,
 )
 from kiro_crew.skills_script_validator import MAX_SCRIPT_BYTES, validate_scripts  # noqa: F401
 from kiro_crew.skills_selection import (  # noqa: F401
@@ -256,6 +263,7 @@ from kiro_crew.skills_selection import (  # noqa: F401
     _SHORT_DESC_CHARS,
     _packaged_skill_names,
 )
+from kiro_crew.skills_uninstalled import UninstallNotRecorded, mark_uninstalled
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -276,7 +284,7 @@ logger = logging.getLogger(__name__)
 #   os.rename -- create's rollback, via remove_dir_verified's stage-aside
 #   os.rmdir  -- create's rollback, both the staged-aside directory and the
 #                reclaim when the leaf open loses a race to the mkdir
-# delete's own removal is still a by-name shutil.rmtree, the residual documented
+# delete's own removal is still a by-name ``rmtree_force``, the residual documented
 # there -- os.rmdir is here for the ROLLBACK, not for that. update additionally
 # needs a descriptor-relative rename for atomic_write's publish, which is that
 # module's own probe and is asked at the call site. Where this is False (Windows)
@@ -288,6 +296,15 @@ _DIR_FD_SUPPORTED = pinned_fs.supports_pinned_walk() and {
     os.rename,
     os.rmdir,
 }.issubset(os.supports_dir_fd)
+
+
+def _unlink_clearing_readonly(path: str, stuck: list[str]) -> bool:
+    """Unlink *path*, clearing read-only as rmtree_force does; False (in *stuck*) if it stays."""
+    try:
+        os.unlink(path)
+    except OSError as exc:
+        _clear_readonly_and_retry(os.unlink, path, exc, failed=stuck)
+    return not os.path.lexists(path)
 
 
 # ── $skill inline trigger ──
@@ -418,7 +435,8 @@ class SkillsLoader:
         # result is dropped rather than allowed to overwrite the newer state. The
         # index's own epoch covers the same race BETWEEN processes.
         self._catalog_generation = 0
-        # The newest generation a committed `drop_catalog` covers. The stored
+        # The newest generation a committed `drop_catalog` covers, carried forward
+        # by a root-set change, which stales no stored row. The stored
         # snapshot is served only while it equals `_catalog_generation`: an
         # invalidation moves the generation before it drops, so the tier is off
         # while that drop runs, and a drop that FAILS (a neighbour held the write
@@ -429,8 +447,27 @@ class SkillsLoader:
         # overtook, and a drop one of them landed is not repeated by the other.
         # Ordered before the index's own lock, never inside it.
         self._catalog_drop_lock = threading.Lock()
+        # Held across a root-set adoption and a caller's check before one, so no
+        # other adoption lands in between. Taken before `_catalog_lock`.
+        self._roots_lock = threading.RLock()
         self._closed = False
         self._disabled_apps_cache: tuple[float, frozenset[str]] | None = None
+        self._released_apps_cache: tuple[float, frozenset[str]] | None = None
+        #: ``(deadline, apps root as spelled, (resolved apps root, resolved builtins
+        #: root))``; see ``skill_runtime.catalog._owner_roots``.
+        self._owner_roots_cache: tuple[float, str, tuple[Path, Path]] | None = None
+        #: ``id(catalog list) -> (that list, (disabled apps, released apps), visible
+        #: rows)``; see ``skill_runtime.catalog._iter_visible``.
+        self._visible_memo: dict[
+            int,
+            tuple[list[tuple[str, Path, str | None]], tuple[frozenset[str], frozenset[str]], list],
+        ] = {}
+        #: ``(path, fingerprint) -> resolves into a shipped root``; see
+        #: ``skills_selection._is_user_authored``.
+        self._shipped_root_memo: dict[tuple[str, str], bool] = {}
+        #: ``(path, fingerprint) -> os.path.realpath(path)`` for the Context Budget
+        #: screen's apps test; see ``dashboard.handlers.skill_budget._origin``.
+        self._budget_realpath_memo: dict[tuple[str, str], str] = {}
         # (canonical key, allowed) pairs already audited, so the enforcement
         # record is written on first use rather than once per message.
         self._audited_projects: set[tuple[str, bool]] = set()
@@ -445,45 +482,20 @@ class SkillsLoader:
         # construction-time value stays as the fallback for a loader built from an
         # explicitly injected config, before any snapshot exists.
         self._max_triggered = cfg.skills.max_triggered
-        self._extra_paths: list[Path] = []
-        self._configured_extra_paths: list[Path] = []
-        for p in cfg.skills.extra_paths:
-            resolved = Path(p).expanduser().resolve()
-            if is_sensitive_path(str(resolved)):
-                logger.warning("Skipping sensitive extra skill path: %s", p)
-            elif resolved.is_dir():
-                self._extra_paths.append(resolved)
-                self._configured_extra_paths.append(resolved)
-            else:
-                logger.debug("Extra skill path does not exist: %s", p)
+        self._extra_paths: list[Path] = self._screen_extra_paths(cfg)
+        self._configured_extra_paths: list[Path] = list(self._extra_paths)
 
         # Edition-contributed skill paths (CPP seam). A companion returns extra
         # SKILL.md source roots via McpToolingProvider.extra_skills(); the public
         # Default returns [] so this is a no-op for the standalone edition.
         # Lowest precedence (appended last, after local + configured extra_paths),
-        # sensitivity- and
-        # existence-checked exactly like the configured extra_paths. Deferred
-        # context read via the sel.py pattern so skills.py never imports the
-        # platform package at module load; fails closed to no extra paths.
-        from kiro_crew.platform.context import current_context, safe_context_call
-
-        edition_skill_paths: list[Path] = safe_context_call(
-            lambda: list(current_context().mcp_tooling.extra_skills()),
-            fallback_factory=list,
-            log_message="extra_skills lookup failed; using none",
+        # sensitivity- and existence-checked exactly like the configured
+        # extra_paths; fails closed to no extra paths. Each catalog walk asks again
+        # (_refresh_edition_paths), so a root the edition replaces is followed.
+        self._edition_extra_paths: list[Path] = (
+            _discovery._read_edition_paths(self._extra_paths) or []
         )
-        self._edition_extra_paths: list[Path] = []
-        for edition_path in edition_skill_paths:
-            resolved = Path(edition_path).expanduser().resolve()
-            if resolved in self._extra_paths:
-                continue
-            if is_sensitive_path(str(resolved)):
-                logger.warning("Skipping sensitive edition skill path: %s", edition_path)
-            elif resolved.is_dir():
-                self._extra_paths.append(resolved)
-                self._edition_extra_paths.append(resolved)
-            else:
-                logger.debug("Edition skill path does not exist: %s", edition_path)
+        self._extra_paths.extend(self._edition_extra_paths)
 
         # Persistent usage ledger for hotness-ranked lazy skill injection.
         # Co-located with the skills root's parent (the KiroCrew home) so it
@@ -518,6 +530,9 @@ class SkillsLoader:
         self._config_sub = live.subscribe(
             "skills.extra_paths", callback=self._on_config_change, name="SkillsLoader"
         )
+        # Last, once every field an invalidation touches exists: a link the app
+        # bridge adds or removes under this root clears this loader's catalog too.
+        _live_loaders.track(self)
 
     def close(self) -> None:
         """Release persistent resources owned by this loader.
@@ -560,6 +575,7 @@ class SkillsLoader:
     reconfigure = _discovery.reconfigure
     _screen_extra_paths = staticmethod(_discovery._screen_extra_paths)
     _adopt_extra_paths = _discovery._adopt_extra_paths
+    _refresh_edition_paths = _discovery._refresh_edition_paths
     # ── Skill body reads: ``kiro_crew.skills_body_reads`` ──
     _trusted_project_key = _body_reads._trusted_project_key
     _audit_project_skill_enforcement = _body_reads._audit_project_skill_enforcement
@@ -574,7 +590,7 @@ class SkillsLoader:
     _read_exact_key = _body_reads._read_exact_key
 
     def _iter(self, project_dir: str | Path | None = None) -> list[tuple[str, Path, str | None]]:
-        """Return all ``(name, skill_file, within)`` triples without walking the tree."""
+        """Return the first ``(name, skill_file, within)`` triple per key, without walking."""
         return _catalog._iter(self, project_dir)
 
     def _catalog_scope_key(self, project_dir: str | Path | None) -> str:
@@ -665,10 +681,15 @@ class SkillsLoader:
     preview_pending_update = _review.preview_pending_update
     approve_pending_update_checked = _review.approve_pending_update_checked
     approve_pending_skill_checked = _review.approve_pending_skill_checked
+    approve_pending_as_read = _review.approve_pending_as_read
 
     def _iter_uncached(self, project_key: str | None = None) -> list[tuple[str, Path, str | None]]:
         """Walk the skills dir, extra paths, and an already-canonical project root."""
         return _catalog._iter_uncached(self, project_key)
+
+    def _project_catalog_rows(self, project_key: str) -> list[tuple[str, Path, str | None]]:
+        """The project's own rows of an uncached walk, named against the cached catalog."""
+        return _catalog._project_catalog_rows(self, project_key)
 
     def _invalidate_iter_cache(self) -> None:
         """Drop cached skill state so a just-written mutation is visible now."""
@@ -709,9 +730,9 @@ class SkillsLoader:
         """
         return _listing.list_skills(self, project_dir, _entries=_entries)
 
-    def _owning_app(self, name: str, skill_file: Path) -> str | None:
+    def _owning_app(self, name: str, skill_file: Path, within: str | None = None) -> str | None:
         """The app whose bundle this skill came from, or ``None``."""
-        return _catalog._owning_app(self, name, skill_file)
+        return _catalog._owning_app(self, name, skill_file, within)
 
     def _owned_hint(self, skill_file: Path) -> bool:
         """Whether *skill_file* sits under the directory Kiro Crew owns."""
@@ -804,22 +825,32 @@ class SkillsLoader:
         return _authoring._write_skill_md(skill_file, content, dir_fd=dir_fd)
 
     def delete_skill(self, name: str) -> bool:
-        """Delete a skill directory.  Returns True if found and removed."""
+        """Delete a skill directory.  Returns True if found and removed.
+
+        Raises :class:`SkillHasNestedSkills` when other skills are installed
+        under it: a delete removes exactly the skill it names. A folder under it
+        that cannot be read raises its ``OSError`` before anything is removed.
+        """
         if not self._safe_name(name):
             return False
         skill_dir = self._dir / name
         if not skill_dir.is_dir():
             return False
+        # rmtree_force clears a read-only entry a plain rmtree stops at (Windows
+        # attribute, POSIX read-only directory) and never raises, so a folder that
+        # still stays is raised below rather than reported as deleted.
+        subdirs: list[str] = []
+        files: list[str] = []
         if _DIR_FD_SUPPORTED:
             # A recursive descriptor-relative delete is out of proportion for a
             # skill dir, so the residual guarded here is narrower: pin the parent,
             # answer "is this name a real directory?" from a descriptor-relative
             # lstat, and only then rmtree. The is_dir() above FOLLOWS a link, so a
-            # symlinked skill dir reaches this point; shutil.rmtree then refuses it
-            # with an OSError the caller would surface as a 500 instead of the
-            # not-found the by-name floor gives. A directory swapped for a link
-            # after this check is the remaining window -- recorded, and the by-name
-            # floor below carries the same posture.
+            # symlinked skill dir reaches this point; without the lstat the removal
+            # would fail on it and raise an OSError the caller would surface as a 500
+            # instead of the not-found the by-name floor gives. A directory swapped
+            # for a link after this check is the remaining window -- recorded, and
+            # the by-name floor below carries the same posture.
             try:
                 parent_fd = pinned_fs.open_dir_pinned(skill_dir.parent, what="skill directory")
             except pinned_fs.PinnedPathRefusal:
@@ -830,14 +861,59 @@ class SkillsLoader:
                 st = pinned_fs.stat_at(parent_fd, skill_dir.name)
                 if st is None or not stat.S_ISDIR(st.st_mode):
                     return False
+                # A directory with no SKILL.md of its own is not a skill: a folder
+                # of nested skills (``auto``, ``auto/.archive``, a family dir) would
+                # otherwise be wiped whole by a delete that GET answers 404 for.
+                skill_md = pinned_fs.stat_at(parent_fd, f"{skill_dir.name}/SKILL.md")
+                if skill_md is None or stat.S_ISDIR(skill_md.st_mode):
+                    return False
             finally:
                 os.close(parent_fd)
         elif is_link_or_junction(skill_dir):
             return False
-        shutil.rmtree(skill_dir)
+        elif not os.path.lexists(skill_dir / "SKILL.md") or (
+            (skill_dir / "SKILL.md").is_dir() and not is_link_or_junction(skill_dir / "SKILL.md")
+        ):
+            return False
+        else:
+            # rmtree_force goes on past an entry that stays. On this floor (Windows)
+            # that is a file another process holds open, which a retry gets past once
+            # the holder lets go, so the other entries go before SKILL.md: such a
+            # delete fails with SKILL.md in place and the skill stays listed. POSIX
+            # unlinks an open file, so the pinned branch keeps one removal, rooted at
+            # the skill folder.
+            with os.scandir(skill_dir) as entries:
+                for e in entries:
+                    if e.is_dir(follow_symlinks=False) and not is_link_or_junction(e.path):
+                        subdirs.append(e.path)
+                    elif e.is_file(follow_symlinks=False) and os.path.normcase(
+                        e.name
+                    ) != os.path.normcase("SKILL.md"):
+                        files.append(e.path)
+        SkillHasNestedSkills.refuse_if_any(name, skill_dir)
+        stuck: list[str] = []
+        gone = (
+            all(rmtree_force(d, failures=stuck) for d in subdirs)
+            and all(_unlink_clearing_readonly(f, stuck) for f in files)
+            and rmtree_force(skill_dir, failures=stuck)
+        )
         self._invalidate_iter_cache()  # so the removal is reflected in list_skills() now
+        if not gone:
+            raise OSError(f"Cannot remove skill {name!r}: {(stuck or [str(skill_dir)])[0]} stays")
+        if name in _packaged_skill_names():
+            # Recorded only after the removal succeeded, so a failed delete never
+            # leaves a record that would hide a still-installed skill's future
+            # updates. Without it the next start reinstalls the skill, so a failed
+            # record write is raised, never reported as a finished delete.
+            try:
+                mark_uninstalled(self._dir, name)
+            except OSError as exc:
+                raise UninstallNotRecorded(name, exc) from exc
         logger.info("Deleted skill: %s", name)
         return True
+
+    uninstalled_builtins = _restore.uninstalled_builtins
+    restore_builtin = _restore.restore_builtin
 
     # ── Auto skill creation ──
 
@@ -860,6 +936,13 @@ class SkillsLoader:
         Contract and rationale: ``skill_runtime.auto_skills.find_similar``.
         """
         return _auto_skills.find_similar(self, description, threshold, exclude=exclude)
+
+    def audit(self) -> dict[str, object]:
+        """Report overlap between pending and live skills; writes nothing.
+
+        Contract and rationale: ``skill_runtime.audit.audit``.
+        """
+        return _audit.audit(self)
 
     def create_auto_skill(
         self,
@@ -1033,6 +1116,8 @@ class SkillsLoader:
         target: str | None = None,
         base_version: int | None = None,
         refusal: ClaimRefusal | None = None,
+        missing_scripts: list[str] | None = None,
+        rejected_scripts: dict[str, list[str]] | None = None,
     ) -> str | None:
         """Write a skill candidate to the pending queue (not live).
 
@@ -1053,6 +1138,8 @@ class SkillsLoader:
             target=target,
             base_version=base_version,
             refusal=refusal,
+            missing_scripts=missing_scripts,
+            rejected_scripts=rejected_scripts,
         )
 
     # ── Pending candidate trees: ``kiro_crew.skills_candidate_tree`` ──
@@ -1122,12 +1209,12 @@ class SkillsLoader:
         """Return the version number to snapshot the CURRENT live body under."""
         return _versions._resolve_snapshot_version(self, versions_dir, fm_version)
 
-    def dismiss_pending_skill(self, slug: str) -> bool:
+    def dismiss_pending_skill(self, slug: str, content_sha256: str | None = None) -> bool:
         """Delete a pending candidate. Returns True if it existed.
 
         Contract and rationale: ``skill_runtime.auto_skills.dismiss_pending_skill``.
         """
-        return _auto_skills.dismiss_pending_skill(self, slug)
+        return _auto_skills.dismiss_pending_skill(self, slug, content_sha256)
 
     def dismiss_all_pending(self) -> int:
         """Delete all pending candidates. Returns count dismissed.
@@ -1205,6 +1292,7 @@ class SkillsLoader:
         *,
         discovery_only: bool = False,
         required_parts_out: list[str] | None = None,
+        index_counts_out: dict[str, int] | None = None,
     ) -> str:
         """Build a bounded directory over the agent's resolved available set.
 
@@ -1221,6 +1309,7 @@ class SkillsLoader:
             project_body_budget,
             discovery_only=discovery_only,
             required_parts_out=required_parts_out,
+            index_counts_out=index_counts_out,
         )
 
     def _legacy_context(
@@ -1449,6 +1538,7 @@ _OWNERS: tuple[str, ...] = (
     "kiro_crew.skills_builtin_sync",
     "kiro_crew.skills_body_reads",
     "kiro_crew.skills_selection",
+    "kiro_crew.skills_builtin_restore",
     "kiro_crew.skills_candidate_tree",
     "kiro_crew.skills_review",
 )

@@ -193,9 +193,7 @@ def _fake_proc(returncode: int) -> MagicMock:
     return proc
 
 
-# ---------------------------------------------------------------------------
 # memory_embeddings.py -- the two pip spawns
-# ---------------------------------------------------------------------------
 def test_pip_bootstrap_spawn_env_is_scrubbed(monkeypatch):
     """``memory._ensure_pip_available`` runs ``python -m ensurepip``."""
     from kiro_crew.dashboard.handlers import memory
@@ -264,9 +262,7 @@ def test_faiss_install_spawn_env_is_scrubbed(monkeypatch):
     _assert_scrubbed_and_usable(excinfo.value.kwargs, "memory.api_memory_enable_embeddings")
 
 
-# ---------------------------------------------------------------------------
 # registry_pipeline/catalog.py + install.py -- the two /bin/sh -c detectInstalled probes
-# ---------------------------------------------------------------------------
 def _stub_registry_probe(monkeypatch, registry, returncode: int) -> tuple[list[dict], list[dict]]:
     """Stub the probe's sandbox chokepoint and spawn.
 
@@ -310,6 +306,8 @@ def test_detect_probe_spawn_env_is_scrubbed(monkeypatch, returncode, expected):
     from kiro_crew.apps import registry
 
     _plant_gateway_identity(monkeypatch)
+    # The POSIX probe path; the native-Windows refusal has its own tests.
+    monkeypatch.setattr(registry, "_manifest_shell_platform_refusal", lambda: None)
     monkeypatch.setattr(registry, "app_execution_denied", lambda *a, **kw: "")
     captured, chokepoint = _stub_registry_probe(monkeypatch, registry, returncode)
 
@@ -349,6 +347,7 @@ def test_install_detect_guard_spawn_env_is_scrubbed(monkeypatch):
     monkeypatch.setattr(registry, "app_admission_denied", lambda *a, **k: None)
     monkeypatch.setattr(registry, "app_execution_denied", lambda *a, **kw: "")
     monkeypatch.setattr(registry, "sel", lambda: MagicMock())
+    monkeypatch.setattr(registry, "_manifest_shell_platform_refusal", lambda: None)
     captured, chokepoint = _stub_registry_probe(monkeypatch, registry, 0)
 
     result = asyncio.run(registry.install_from_registry("demoapp"))

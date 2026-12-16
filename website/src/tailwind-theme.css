@@ -43,6 +43,24 @@
  * `src/test/hoverVariantPolicy.test.ts` pins both halves. */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+/* `md:` and up are the DESKTOP form, not only a width. A touch-first phone in
+ * mobile mode keeps the phone form past 768px (useIsMobile, touchLayoutForm),
+ * and its `md:hidden` / `hidden md:flex` controls must not flip to the desktop
+ * set there. `useIsMobile.ts` writes `data-layout-form="phone"` on <html> while
+ * the phone form is drawn; these four keep Tailwind's own widths and order. */
+@custom-variant md {
+  @media (width >= 768px) { &:where(:root:not([data-layout-form="phone"]) *) { @slot; } }
+}
+@custom-variant lg {
+  @media (width >= 1024px) { &:where(:root:not([data-layout-form="phone"]) *) { @slot; } }
+}
+@custom-variant xl {
+  @media (width >= 1280px) { &:where(:root:not([data-layout-form="phone"]) *) { @slot; } }
+}
+@custom-variant 2xl {
+  @media (width >= 1536px) { &:where(:root:not([data-layout-form="phone"]) *) { @slot; } }
+}
+
 /* ── Theme ──
  * `inline` makes the utility reference the token directly (`background-color:
  * var(--accent)`) instead of going through an intermediate `--color-accent`
@@ -99,6 +117,16 @@
   --color-danger-fg: var(--danger-fg);
   --color-danger-subtle: var(--danger-subtle);
   --color-danger-text: var(--danger-text);
+  /* ErrorNotice colours per `impact` (index.css derives them; see
+     errorNoticeImpactContrast.test.ts). */
+  --color-danger-ink: var(--danger-ink);
+  --color-danger-body: var(--danger-body);
+  --color-danger-ink-nested: var(--danger-ink-nested);
+  --color-danger-body-nested: var(--danger-body-nested);
+  --color-minor-link: var(--minor-link);
+  --color-notice-btn-border: var(--notice-btn-border);
+  --color-notice-btn-border-hover: var(--notice-btn-border-hover);
+  --color-notice-ring: var(--notice-ring);
   --color-info: var(--info);
   --color-info-fg: var(--info-fg);
   --color-info-subtle: color-mix(in srgb, var(--info) 12%, transparent);
@@ -119,6 +147,34 @@
   /* Type. `font-body` / `font-mono` read the two runtime font stacks; the
      Preflight default for <code>/<pre>/<kbd> follows the mono stack too, so an
      unstyled code element renders in the same face as `font-mono`. */
+  /* Every breakpoint in px, and ONLY the breakpoints. The content text size
+     tier sets Chromium's default font size, which is also the rem base, so a
+     rem breakpoint moves with the tier. `useIsMobile.ts` reads the same
+     boundaries through matchMedia in px, and a px query never moves: at the
+     Very Large tier `md:` reached 1152px while the query stayed at 767px, so
+     between those two widths the stylesheet drew the phone form while the
+     JavaScript reported desktop. Breakpoints are the only length CSS and
+     JavaScript must agree on — nothing in JavaScript reads spacing, radius,
+     line height or type size — so the rest of the scale stays in rem and
+     scales with the tier, which is the feature. The four `@custom-variant`s
+     above cover `md:`-and-up; these also give `sm:` and the `max-*` variants,
+     which the custom variants do not reach. */
+  /* The spacing base in px. Tailwind's default is 0.25rem, which at a 16px root
+     is this exact value, so nothing renders differently at Medium. It is pinned
+     because the Goal is text sizing "without the layout coarsening that Zoom
+     brings": left in rem it follows the content text size tier, so every `p-*`,
+     `gap-*`, `w-*`, `h-*` and icon box grows with the text and the user pays
+     Zoom's density cost for a control that promises not to charge it. Type
+     stays in rem — that part IS the feature — so the tier moves text and
+     leaves geometry alone. `--radius` is pinned for the same reason. */
+  --spacing: 4px;
+
+  --breakpoint-sm: 640px;
+  --breakpoint-md: 768px;
+  --breakpoint-lg: 1024px;
+  --breakpoint-xl: 1280px;
+  --breakpoint-2xl: 1536px;
+
   --font-body: var(--font-body);
   --font-mono: var(--mono);
   --default-mono-font-family: var(--mono);
@@ -130,7 +186,9 @@
      inside a `text-sm` row, `.msg-content code` at `.9em` — then gets a line
      box scaled to ITS size instead of the parent's fixed 20px, and every
      sidebar row and transcript line lands 1-2px higher than it did. Pinning the
-     rem values keeps inheritance, and therefore layout, identical. */
+     rem values keeps inheritance, and therefore layout, identical. They stay in
+     rem rather than px so a line box grows with the content text size tier; a
+     px line height under rem text clips the glyphs at the larger tiers. */
   --text-xs--line-height: 1rem;
   --text-sm--line-height: 1.25rem;
   --text-base--line-height: 1.5rem;
@@ -139,6 +197,13 @@
   --text-2xl--line-height: 2rem;
   --text-3xl--line-height: 2.25rem;
   --text-4xl--line-height: 2.5rem;
+  /* The `text-*` FONT sizes keep Tailwind's rem defaults, so every `text-*`
+     utility follows Chromium's default font size and moves with the content
+     text size tier. That IS the feature, so it must not be pinned. `--text-xs`
+     alone carries a floor: 0.75rem is 9px at the Small tier, under the 10px
+     minimum in website/AGENTS.md, and max() holds it at 10px there while
+     leaving every larger root untouched (12px at the 16px default). */
+  --text-xs: max(10px, 0.75rem);
   --text-5xl--line-height: 1;
   --text-6xl--line-height: 1;
   --text-7xl--line-height: 1;
@@ -153,7 +218,7 @@
   --radius-md: var(--radius-md);
   --radius-lg: var(--radius-lg);
   --radius-xl: var(--radius-xl);
-  --radius: 0.25rem;
+  --radius: 4px;
   --shadow-sm: var(--shadow-sm);
   --shadow-md: var(--shadow-md);
   --shadow-lg: var(--shadow-lg);
@@ -169,6 +234,11 @@
 @theme inline {
   --animate-sage-sweep: sage-sweep 1.4s ease-in-out infinite;
   --animate-rise: rise .35s cubic-bezier(.16,1,.3,1) backwards;
+  /* `rise` after a 300 ms wait, so a wait that ends sooner shows nothing.
+     `backwards` holds it invisible through the wait. Its own name, not
+     `animate-rise`, so the reduced-motion rule in index.css keeps the wait
+     (a wait is not motion) and only drops the rise itself. */
+  --animate-rise-late: rise .35s cubic-bezier(.16,1,.3,1) .3s backwards;
   --animate-slide-up: slide-up .3s cubic-bezier(.16,1,.3,1) backwards;
   --animate-slide-in-right: slide-in-right .3s cubic-bezier(.16,1,.3,1) backwards;
   --animate-slide-in-left: slide-in-left .25s cubic-bezier(.16,1,.3,1) backwards;
@@ -184,7 +254,21 @@
   --animate-dot-breathe: dot-breathe 2s ease-in-out infinite;
   --animate-brand-glow: brand-glow 5s ease-in-out infinite alternate;
   --animate-msg-highlight: msg-highlight 2s ease-out forwards;
+  /* The same accent ring, shorter: a requeued steer's text landing as its own
+     row (UserMessage). Reuses `msg-highlight`, so no new keyframes. */
+  --animate-steer-landed: msg-highlight 1.2s ease-out;
+  /* A message another surface sent the reader to (Search all chats, a `?msg=`
+     link): the ring plus a tint, held before it fades, so the landing spot reads
+     as the destination and not as a passing flash. */
+  --animate-msg-landed: msg-landed 5s ease-out forwards;
   --animate-float: float 3s ease-in-out infinite;
+  /* A wait bar that learns its amount: the sweep fades out, and the fill
+     appears only once it is gone, so the two are never seen one after the
+     other (memoryGraph/GraphLoading.tsx). */
+  --animate-bar-leave: bar-leave .18s ease-out forwards;
+  --animate-bar-enter: bar-enter .12s ease-out .18s backwards;
+  @keyframes bar-leave { to { opacity: 0 } }
+  @keyframes bar-enter { from { opacity: 0 } }
 
   @keyframes rise { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: translateY(0) } }
   @keyframes slide-up { from { opacity: 0; transform: translateY(12px) } to { opacity: 1; transform: translateY(0) } }
@@ -210,6 +294,10 @@
   @keyframes dot-breathe { 0%, 100% { opacity: .6; transform: scale(.9) } 50% { opacity: 1; transform: scale(1.1) } }
   @keyframes brand-glow { 0% { opacity: .6; transform: scale(1) } 100% { opacity: 1; transform: scale(1.05) } }
   @keyframes msg-highlight { 0% { box-shadow: inset 0 0 0 2px var(--accent) } 100% { box-shadow: inset 0 0 0 0px transparent } }
+  @keyframes msg-landed {
+    0%, 70% { box-shadow: inset 0 0 0 2px var(--accent); background-color: color-mix(in srgb, var(--accent) 14%, transparent) }
+    100% { box-shadow: inset 0 0 0 0px transparent; background-color: transparent }
+  }
   @keyframes float { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(-6px) } }
 }
 
@@ -220,7 +308,7 @@
  * screen. The shell insets its in-flow chrome once with `p-safe`; every `fixed`
  * surface escapes that padding and opts in on its own, which
  * src/test/safeArea.guard.test.ts enforces. Only the utilities this codebase
- * uses are emitted (`p-safe`, the four `<edge>-safe`, the four
+ * uses are emitted (`p-safe`, `p-safe-or-*`, `px-safe`, `pt-safe`, the four `<edge>-safe`, the four
  * `<edge>-safe-offset-*`, and `bottom-`/`left-safe-or-*`); anything else
  * compiles to nothing, and the guard test reads this file's `@utility` names so
  * a leftover like `me-safe` or an unemitted `top-safe-or-3` is caught rather
@@ -248,6 +336,28 @@
   padding-bottom: env(safe-area-inset-bottom);
   padding-left: env(safe-area-inset-left);
 }
+/* `p-safe` with a minimum gutter on all four edges: max(inset, n) per edge.
+ * For a full-viewport `fixed inset-0` container that lays out a dialog or sheet
+ * (`flex items-center justify-center p-4`): its plain `p-4` would let the child
+ * reach under a side inset once that inset is wider than the gutter. Where every
+ * inset is 0 it computes to the same padding as `p-<n>`. */
+@utility p-safe-or-* {
+  padding-top: max(var(--safe-area-top, env(safe-area-inset-top)), --spacing(--value(number)));
+  padding-top: max(var(--safe-area-top, env(safe-area-inset-top)), --value([*]));
+  padding-right: max(env(safe-area-inset-right), --spacing(--value(number)));
+  padding-right: max(env(safe-area-inset-right), --value([*]));
+  padding-bottom: max(env(safe-area-inset-bottom), --spacing(--value(number)));
+  padding-bottom: max(env(safe-area-inset-bottom), --value([*]));
+  padding-left: max(env(safe-area-inset-left), --spacing(--value(number)));
+  padding-left: max(env(safe-area-inset-left), --value([*]));
+}
+/* Single-axis halves of `p-safe`, for a surface whose other edge is padded by
+ * a child (a sheet whose footer clears the bottom inset itself). */
+@utility px-safe {
+  padding-right: env(safe-area-inset-right);
+  padding-left: env(safe-area-inset-left);
+}
+@utility pt-safe { padding-top: var(--safe-area-top, env(safe-area-inset-top)); }
 @utility top-safe { top: var(--safe-area-top, env(safe-area-inset-top)); }
 @utility right-safe { right: env(safe-area-inset-right); }
 @utility bottom-safe { bottom: env(safe-area-inset-bottom); }

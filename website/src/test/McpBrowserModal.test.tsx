@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { DiscoveredMcpServer } from '../types'
 
@@ -73,14 +73,87 @@ beforeEach(() => {
 
 describe('McpBrowserModal', () => {
   it('gates the search until at least 2 characters are typed', async () => {
+    mockApi.mcpDiscover.mockResolvedValue({ results: [], providers: ['official'] })
     renderModal()
-    expect(screen.getByText('Type at least 2 characters to search')).toBeInTheDocument()
 
+    // Fake timers go on once the modal has rendered, so the 300ms debounce below runs on the fake clock.
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
     await search('w')
     // Outwait the 300ms debounce — a 1-char query must never hit the API.
-    await new Promise(r => setTimeout(r, 400))
-    expect(mockApi.mcpDiscover).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(mockApi.mcpDiscover).toHaveBeenCalledTimes(1)
+    expect(mockApi.mcpDiscover).toHaveBeenCalledWith('', { featured: true })
+    // No featured rows came back, so the hint stays.
     expect(screen.getByText('Type at least 2 characters to search')).toBeInTheDocument()
+  })
+
+  describe('featured list before a search', () => {
+    const featured = officialServer({ id: 'io.github.github/github-mcp-server', name: 'github-mcp-server', title: 'GitHub' })
+
+    beforeEach(() => {
+      mockApi.mcpDiscover.mockImplementation((query: string, opts?: { featured?: boolean }) =>
+        Promise.resolve(opts?.featured
+          ? { results: [featured], providers: ['official'], provider_outcomes: [] }
+          : { results: query === 'zz' ? [] : [officialServer()], providers: ['official'], provider_outcomes: [{ name: 'official', status: 'ok' }] }))
+    })
+
+    it('opens on the popular servers instead of an empty type-to-search screen', async () => {
+      renderModal()
+      expect(await screen.findByText('GitHub')).toBeInTheDocument()
+      expect(screen.getByText('Popular MCP servers')).toBeInTheDocument()
+      expect(screen.getByText('Type to search for more')).toBeInTheDocument()
+      // No provider is searched for the bundled list, so the meta line names none.
+      expect(screen.queryByText(/^Searching:/)).not.toBeInTheDocument()
+      expect(screen.queryByText('Type at least 2 characters to search')).not.toBeInTheDocument()
+    })
+
+    it('a featured row previews and installs like a search hit', async () => {
+      mockApi.mcpDiscoverInstall.mockResolvedValue({ ok: true, name: 'github-mcp-server', required_env: [], enabled: true })
+      renderModal()
+      fireEvent.click(await screen.findByRole('option', { name: 'github-mcp-server' }))
+      await waitFor(() => expect(mockApi.mcpDiscoverDetail).toHaveBeenCalledWith('official', 'io.github.github/github-mcp-server'))
+      const install = await screen.findByRole('button', { name: /^Install/ })
+      await waitFor(() => expect(install).not.toBeDisabled())
+      fireEvent.click(install)
+      await waitFor(() => expect(mockApi.mcpDiscoverInstall).toHaveBeenCalledWith('official', 'io.github.github/github-mcp-server'))
+    })
+
+    it('keeps the featured list at one character, searches at two, and returns on clear', async () => {
+      renderModal()
+      await screen.findByText('GitHub')
+
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      onTestFinished(() => { vi.useRealTimers() })
+      await search('w')
+      await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+      expect(mockApi.mcpDiscover).toHaveBeenCalledTimes(1)
+      expect(mockApi.mcpDiscover).toHaveBeenCalledWith('', { featured: true })
+      expect(screen.getByText('GitHub')).toBeInTheDocument()
+
+      await search('wi')
+      expect(await screen.findByText('Widgets MCP')).toBeInTheDocument()
+      expect(mockApi.mcpDiscover).toHaveBeenCalledWith('wi')
+      expect(screen.queryByText('GitHub')).not.toBeInTheDocument()
+      expect(screen.queryByText('Popular MCP servers')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+      expect(await screen.findByText('GitHub')).toBeInTheDocument()
+      expect(screen.getByText('Popular MCP servers')).toBeInTheDocument()
+    })
+
+    it('a search with no hits still says so', async () => {
+      renderModal()
+      await screen.findByText('GitHub')
+      await search('zz')
+      expect(await screen.findByText(/No servers found for/)).toBeInTheDocument()
+    })
+
+    it('a failed featured request shows the search error, not an empty list', async () => {
+      mockApi.mcpDiscover.mockRejectedValue(new Error('gateway down'))
+      renderModal()
+      expect(await screen.findByTestId('mcp-browser-search-error')).toBeInTheDocument()
+    })
   })
 
   it('renders debounced search results with provider badges', async () => {
@@ -94,28 +167,30 @@ describe('McpBrowserModal', () => {
     renderModal()
     await search('widgets')
 
-    await waitFor(() => expect(screen.getByText('Widgets MCP')).toBeInTheDocument())
-    expect(mockApi.mcpDiscover).toHaveBeenCalledWith('widgets')
+    await waitFor(() => expect(mockApi.mcpDiscover).toHaveBeenCalledWith('widgets'))
+    await waitFor(() => expect(screen.getByText('2 results')).toBeInTheDocument())
+    expect(screen.getByText('Widgets MCP')).toBeInTheDocument()
     expect(screen.getAllByText('MCP Registry').length).toBeGreaterThan(0)
     expect(screen.getAllByText('Packages').length).toBeGreaterThan(0)
     expect(screen.getByText('2 results')).toBeInTheDocument()
     expect(screen.getByText('Searching: official, capability')).toBeInTheDocument()
   })
 
-  it('keeps partial results visible with an incomplete-results notice and whole-search Retry', async () => {
+  it('keeps partial results visible, names the provider that did not answer, and retries the whole search', async () => {
     mockApi.mcpDiscover.mockResolvedValue({
       results: [officialServer()],
       providers: ['official', 'capability'],
       provider_outcomes: [
-        { name: 'official', status: 'ok' },
-        { name: 'capability', status: 'timeout' },
+        { name: 'official', display_name: 'MCP Registry', status: 'ok' },
+        { name: 'capability', display_name: 'Packages', status: 'timeout' },
       ],
     })
     renderModal()
     await search('widgets')
 
     const notice = await screen.findByTestId('mcp-browser-provider-warning')
-    expect(notice).toHaveTextContent('1 of 2 providers did not answer — results may be incomplete.')
+    expect(notice).toHaveTextContent('Packages did not answer.')
+    expect(notice).not.toHaveTextContent('MCP Registry')
     expect(screen.getByText('Widgets MCP')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
@@ -127,7 +202,7 @@ describe('McpBrowserModal', () => {
       results: [],
       providers: ['official', 'capability'],
       provider_outcomes: [
-        { name: 'official', status: 'timeout' },
+        { name: 'official', display_name: 'MCP Registry', status: 'timeout' },
         { name: 'capability', status: 'error' },
       ],
     })
@@ -136,7 +211,32 @@ describe('McpBrowserModal', () => {
 
     const notice = await screen.findByTestId('mcp-browser-provider-error')
     expect(notice).toHaveAttribute('role', 'alert')
-    expect(notice).toHaveTextContent('2 of 2 providers did not answer — results may be incomplete.')
+    // An outcome without a display name (an older gateway) falls back to its name.
+    expect(notice).toHaveTextContent('MCP Registry did not answer. capability did not answer.')
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.queryByText(/No servers found for/)).not.toBeInTheDocument()
+  })
+
+  it('says which catalog it could not search and why, instead of "No servers found"', async () => {
+    mockApi.mcpDiscover.mockResolvedValue({
+      results: [],
+      providers: [],
+      provider_outcomes: [
+        {
+          name: 'capability',
+          display_name: 'Packages',
+          status: 'unavailable',
+          message: 'The package CLI is not installed. Install it, then search again.',
+        },
+      ],
+    })
+    renderModal()
+    await search('chorus')
+
+    const notice = await screen.findByTestId('mcp-browser-provider-error')
+    expect(notice).toHaveTextContent(
+      'Could not search Packages: The package CLI is not installed. Install it, then search again.',
+    )
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
     expect(screen.queryByText(/No servers found for/)).not.toBeInTheDocument()
   })
@@ -163,6 +263,9 @@ describe('McpBrowserModal', () => {
     await waitFor(() => expect(screen.getAllByText('Installed (disabled)').length).toBeGreaterThan(0))
     // Pane explains the disabled consent default and where to enable.
     expect(screen.getByTestId('installed-disabled-note')).toBeInTheDocument()
+    // Small warning text uses the text token, which darkens in light themes.
+    expect(screen.getByTestId('installed-disabled-note')).toHaveClass('text-warn-text')
+    expect(screen.getAllByText('Installed (disabled)')[0]).toHaveClass('text-warn-text')
 
     expect(mockApi.mcpDiscoverInstall).toHaveBeenCalledWith('official', 'io.github.acme/widgets')
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['mcp-servers'] })
@@ -181,6 +284,10 @@ describe('McpBrowserModal', () => {
     fireEvent.click(installBtn)
 
     await waitFor(() => expect(screen.getAllByText('Name in use').length).toBeGreaterThan(0))
+    const notice = await screen.findByTestId('mcp-browser-detail-conflict')
+    expect(notice.querySelector('span.whitespace-pre-wrap')?.textContent).toBe(
+      'A server named “widgets” already exists with a different configuration. Manage it from the installed servers table.',
+    )
     // No overwrite path for MCP conflicts — the row must not re-offer Install.
     expect(screen.queryByRole('button', { name: /Overwrite/ })).not.toBeInTheDocument()
   })
@@ -221,6 +328,7 @@ describe('McpBrowserModal', () => {
     // Required-env callout.
     const envBox = screen.getByTestId('required-env')
     expect(envBox).toHaveTextContent('API_KEY')
+    expect(envBox.firstElementChild).toHaveClass('text-warn-text')
     expect(envBox).toHaveTextContent('Set these in the server config before enabling it.')
   })
 
@@ -342,5 +450,6 @@ describe('McpBrowserModal', () => {
     renderModal()
     await search('widgets')
     await waitFor(() => expect(screen.getAllByText('deprecated').length).toBeGreaterThan(0))
+    expect(screen.getAllByText('deprecated')[0]).toHaveClass('text-warn-text')
   })
 })

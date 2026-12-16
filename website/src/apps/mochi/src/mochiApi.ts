@@ -34,6 +34,8 @@
  *   - themes: broadcastTheme — Mochi follows the KiroCrew theme.
  *   - dictation: sendDictationTranscript, cancelDictation, onDictationState,
  *     onDictationStopRecording — push-to-talk is not ported.
+ *   - voice config write: updateSttConfig — no Mochi UI edits voice settings;
+ *     the dashboard owns them through `api.saveSttConfig` (PUT /api/config/stt).
  *   - onHide: DEAD UPSTREAM — the original's preload exposed it but nothing in
  *     its main process ever sent `pet:hide`.
  *   - `send` / `invoke`: a generic IPC relay is on the preload's never-expose
@@ -52,6 +54,7 @@ import * as pet from '../pet/petBridge'
 import { getSettings, getStats, updateSettings } from '../api'
 import { PINNED_PANEL_WIDTH, WATCHLIST_PANEL_WIDTH } from './shared/constants'
 import { buildWidgetPopoutHtml } from './shared/widgetPopout'
+import { openMintedPopout } from '../../../lib/widgetPopoutWindow'
 import type { MochiSettings, MochiSettingsPatch } from '../api'
 import type { InstancesView } from '../panel/panelBridge'
 import { DEFAULT_CONFIG } from './shared/config'
@@ -430,19 +433,6 @@ async function discoverMcpTools(
   }
 }
 
-async function updateSttConfig(patch: Record<string, unknown>): Promise<void> {
-  try {
-    await fetch('/api/config/stt', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    })
-  } catch {
-    // Voice is optional; a failed write must not take the settings window down.
-  }
-}
-
 /**
  * Remaining pack-authoring paths. Both take an OS PATH from a native dialog,
  * which a page cannot read — export and bundle import are implemented above.
@@ -678,13 +668,17 @@ async function galleryReadPackFile(packId: string, filename: string): Promise<st
  * a tiny host page whose only content is the same `sandbox="allow-scripts"`
  * (null-origin) iframe WidgetFrame uses in-panel, and put the widget inside it.
  * The widget therefore stays origin-isolated in the popped-out tab too.
+ *
+ * The iframe loads the widget from its own minted /sandbox-doc/ URL rather than
+ * as srcdoc: a srcdoc inside a blob: page runs under this window's script
+ * policy, and a fetched document does not inherit it. The tab opens inside the
+ * click and the document is minted after it (lib/widgetPopoutWindow.ts). The
+ * tab drops its opener before the widget loads, as `noopener` did.
+ * Resolves false when the window was refused or the document could not be
+ * minted, so nothing opened.
  */
-function openWidgetExternal(srcdoc: string, title?: string): void {
-  const blob = new Blob([buildWidgetPopoutHtml(srcdoc, title)], { type: 'text/html' })
-  const url = URL.createObjectURL(blob)
-  window.open(url, '_blank', 'noopener')
-  // Revoked on a delay so the new tab has time to fetch it.
-  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+async function openWidgetExternal(srcdoc: string, title?: string): Promise<boolean> {
+  return (await openMintedPopout(buildWidgetPopoutHtml(title), srcdoc)) === 'opened'
 }
 
 /**
@@ -959,7 +953,6 @@ const impl = {
   getQuietUntil,
   setQuiet,
   discoverMcpTools,
-  updateSttConfig,
   readLocalImage,
   openWidgetExternal,
   startCapture,

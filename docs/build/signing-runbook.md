@@ -5,8 +5,8 @@ enterprise signing service (CDSigner), Apple notarization and stapling, and
 rotation of the notary credential.
 
 The pipeline lives in `.github/workflows/sign-and-notarize.yml`, a reusable
-workflow called by `nightly.yml` (channel `nightly`) and `release.yml` (channels
-`insider` and `stable`). The scripts it drives are in `packaging/signing/`.
+workflow called by `nightly.yml` (channel `nightly`), `release.yml` (channels
+`insider` and `stable`) and `release-lts.yml` (channel `lts`). The scripts it drives are in `packaging/signing/`.
 Release mechanics as a whole live in [release.md](release.md); desktop packaging
 in [desktop-app.md](desktop-app.md).
 
@@ -33,8 +33,9 @@ sign      (ubuntu)  flatten artifacts, attest wheel/sdist/AppImage provenance,
                     -> signed/<channel>/<version>/<AppSlug>.zip
   |
 notarize  (macOS)   notarize.sh submit + bounded polling with transient-error
-                    retries, stapler staple, spctl gate, build a DMG from the
-                    STAPLED app, sign the DMG via a second
+                    retries (the signed zip, or an image of the same app when
+                    notarytool refuses the zip), stapler staple, spctl gate,
+                    build a DMG from the STAPLED app, sign the DMG via a second
                     CDSigner task, notarize + staple + gate the DMG, attest the
                     DMG, attach the gated artifact to the run
   |
@@ -103,8 +104,7 @@ latest-DMG permalink (`desktop/<channel>/latest/KiroCrew.dmg`) are a public
 contract, so deriving filenames from the bundle name would silently rename keys
 and break the permalink. The DMG's **volume** name does follow the bundle.
 
-The single-arch legs (`mac_variant: arm64 | x64`, on nightly and on both release
-channels) run the same three jobs once more per DMG and append the arch to every
+The single-arch legs (`mac_variant: arm64 | x64`, on nightly and on every release channel) run the same three jobs once more per DMG and append the arch to every
 name the legs would otherwise share: the signing-bucket keys (`SIGN_KEY_SUFFIX`, read by
 `sign.sh`), `notarized/…/KiroCrew-<arch>.zip`, the gated artifact
 `KiroCrew-notarized-<channel>-<version>-<arch>`, the public
@@ -183,7 +183,7 @@ out of both files.
 
 ## Supply-chain ordering inside the jobs
 
-Two orderings in the workflow are deliberate and must be preserved:
+These rules in the workflow are deliberate and must be preserved:
 
 - **`awscurl` is installed BEFORE AWS credentials are configured**, in both the
   `sign` and `notarize` jobs, so a compromised or version-drifted release of that
@@ -198,6 +198,13 @@ Two orderings in the workflow are deliberate and must be preserved:
   attestation would bind a digest that never ships. The shipping DMG is attested in
   the `notarize` job **after** stapling, since stapling embeds the ticket into the
   file and therefore changes the released bytes.
+- **Every attestation gets one paused retry.** `actions/attest-build-provenance`
+  mints over the network (Sigstore Fulcio and Rekor) and has no retry of its own.
+  Each attest step in this and the `publish-*` workflows runs with
+  `continue-on-error: true`; on failure a pause step sleeps, then the identical
+  step runs once more without `continue-on-error`, so two failures fail the job.
+  Same action pin, same subjects, same permissions.
+  `test/test_workflow_attest_retry.py` pins the shape for every attest step.
 
 ## OIDC subject alignment and the `prod` environment
 
@@ -223,9 +230,15 @@ account. Custody rules:
   `password` and `team_id`. It is never a GitHub secret and never a workflow env
   literal: a dedicated secret store gives custody, an audit trail, and a rotation
   lifecycle that a repository secret does not.
-- **Local copy: the macOS Keychain**, via
-  `xcrun notarytool store-credentials "KiroCrewNotary" ...`. Every local command
-  then uses `--keychain-profile "KiroCrewNotary"`.
+- **Local copy: the macOS Keychain**, stored once under a keychain profile name
+  you pick, and passed to every later local command:
+
+  ```sh
+  xcrun notarytool store-credentials "KiroCrewNotary" ...
+  # every later local command then passes:
+  #   --keychain-profile "KiroCrewNotary"
+  ```
+
 - **Never paste the password** into chat, tickets, docs, or a shell command line
   that lands in a shared log. Type it only into the Apple portal, into
   `store-credentials` in your own terminal, or into the Secrets Manager console
@@ -265,8 +278,13 @@ whenever convenient, and not urgent while the password path works.
 
 ## Troubleshooting
 
-**Notarization returns `Invalid`.** Pull the itemized log with
-`xcrun notarytool log <submission-id> --keychain-profile KiroCrewNotary`. Every
+**Notarization returns `Invalid`.** Pull the itemized log with:
+
+```sh
+xcrun notarytool log <submission-id> --keychain-profile KiroCrewNotary
+```
+
+Every
 listed binary must be Developer ID signed with hardened runtime and a secure
 timestamp. If binaries are listed, manifest coverage regressed: check
 `generate-manifest.py`'s scope rules and its layout tripwire.
@@ -286,6 +304,47 @@ throttled request up to five times with jittered doubling backoff (at most 300s
 of waiting) and fails at once on any other answer. A throttled request created no
 task, so the resubmission is safe. Exit code 4 with "still throttled after 5
 attempts" means the service stayed saturated; rerun the failed job.
+
+**Submission answers `request entity too large` (`limit: 102400`).** The service
+refuses a request body over 102,400 bytes, and the body lists every nested
+binary, so it grows with the backend. `sign.sh` sends a manifest under 100,000
+bytes as one request. A bigger one is signed in the order the service documents
+for nested code: the backend files under `Contents/Resources` go out in parts
+(each body under 90,000 bytes, each writing
+`signed/<channel>/<version>/<AppSlug>.part-<n>.zip`), `split-manifest.py merge`
+copies each part's signed files into the local `.app` (it refuses a file the
+service left unchanged), the app is re-packed to
+`pre-signed/<channel>/<version>/<AppSlug>.merged.tar.gz`, and a final request
+signs the app over that tree, writing the usual output key. Splitting without
+that last request would leave the app's seal covering only one part. Every task
+ends with the service's app pass, which signs the frameworks under
+`Contents/Frameworks`, so every request also lists the shell entries (helper
+apps, frameworks, their Helpers, ShipIt); a request without them fails with
+`<framework>: code object is not signed at all`. A task's time follows the tree
+it unpacks, signs and seals, not the length of its list (a final request that
+lists only the shell took about as long as one that lists everything), so each
+part reads its own upload, `pre-signed/<channel>/<version>/<AppSlug>.part-<n>.tar.gz`:
+`split-manifest.py stage` builds it from the app with every backend file that
+part does not list taken out, and the whole unsigned app is not uploaded at all.
+Only the final request reads the whole app. `sign.sh` waits for every part
+before it fails and prints each answer. Exit 4 with the service's own text means
+a part or the final request failed; rerun the failed job. The flow adds a short
+signing round ahead of the final request; the 60-minute job timeout covers a
+normal run, not two full 45-minute waits.
+
+**`notarytool` answers `signed.zip must be a zip archive` (exit 64) within seconds.**
+`notarytool` refused the signed zip itself, before it uploaded anything, so no
+retry helps. `notarize.sh` exits 64 at once instead of retrying, and the workflow
+then runs `notarize-image.sh`, which unpacks the zip and submits an unsigned disk
+image of the same app. Apple notarizes everything inside an image, so the staple
+step that follows is unchanged; the image is never stapled or shipped. The log
+opens with `signed zip: ...` lines (size, first bytes, the end record's entry count,
+directory size and offset, whether a Zip64 locator is present, and the entries
+Python reads): they say why `notarytool` refused the file. The case seen is the
+universal app's zip, which holds about 94,000 entries, over the 65,535 a classic zip
+end record can count; the single-arch zips (about 47,000) are not affected. If the
+image is refused too, or the zip cannot be read at all, the step fails with that
+output.
 
 **Signing times out.** `sign.sh` polls for 45 minutes (`MAX_WAIT`, 30s interval)
 and gates on the explicit `success` status flag rather than elapsed time, so a

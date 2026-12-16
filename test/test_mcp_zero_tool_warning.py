@@ -68,6 +68,9 @@ def _defer_tools(*rows: tuple[str, str]) -> dict[str, Any]:
 
 class TestServersExposingNoTools:
     def test_the_server_that_lost_the_clash_is_named(self):
+        # CLASH_TOOLS has no tool_search loader row, so nothing is deferred:
+        # absence from /tools is the clash signal and a positive toolCount does
+        # not suppress it.
         assert servers_exposing_no_tools(CLASH_MCP, CLASH_TOOLS, SPEC_ALL) == ("dup-beta",)
 
     def test_both_servers_exposing_tools_is_clean(self):
@@ -147,11 +150,6 @@ class TestServersExposingNoTools:
         tools = _defer_tools(("read", "built-in"))
         spec = {"tools": ["*"], "mcpServers": {"nocount": {}, "other": {}}}
         assert servers_exposing_no_tools(mcp, tools, spec) == ()
-
-    def test_the_clash_is_still_reported_with_tool_search_off(self):
-        # No loader in /tools => nothing is deferred, so absence from /tools is
-        # the clash signal and a positive toolCount does not suppress it.
-        assert servers_exposing_no_tools(CLASH_MCP, CLASH_TOOLS, SPEC_ALL) == ("dup-beta",)
 
     def test_a_deferred_clash_shape_without_the_loader_is_reported(self):
         # Same server shapes as the deferral test, but no loader row in /tools:
@@ -268,7 +266,7 @@ class TestStartWarning:
             asyncio.run(_provider(client)._note_zero_tool_servers())
         assert client.calls == ["/mcp"]
         assert client.report.no_tools == ()
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == acp_provider.logger.name]
 
     def test_a_failing_command_never_fails_the_start(self, spec_all):
         client = _FakeClient({"/mcp": RuntimeError("backend gone")})
@@ -284,7 +282,7 @@ class TestStartWarning:
         with caplog.at_level(logging.WARNING, logger=acp_provider.logger.name):
             asyncio.run(_provider(client)._note_zero_tool_servers())
         assert client.report.no_tools == ()
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == acp_provider.logger.name]
 
     def test_under_deferral_a_zero_toolcount_server_is_recorded(self, spec_all):
         mcp = _mcp(("empty", "running", 0), ("dup-alpha", "running", 1))

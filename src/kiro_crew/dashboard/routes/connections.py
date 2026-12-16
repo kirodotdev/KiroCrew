@@ -1,4 +1,5 @@
-"""Route registration for SSO login, terminal, projects, channels, auth tokens, instances, cloud.
+"""Route registration for SSO login, terminal, projects, channels, auth tokens, instances,
+cloud, relay viewer.
 
 One contiguous slice of the dashboard's route table, kept in its original
 order. aiohttp resolves routes in REGISTRATION order, and several routes here
@@ -15,6 +16,9 @@ from kiro_crew.dashboard import (
     handlers,
     handlers_channel,
     handlers_cloud,
+    handlers_cloud_instance_types,
+    handlers_cloud_launch_close,
+    handlers_cloud_signin_skip,
     handlers_crew_turn,
     handlers_instances,
     handlers_project,
@@ -27,7 +31,56 @@ from kiro_crew.dashboard.handlers.auth_refresh import (
     api_auth_refresh,
 )
 from kiro_crew.dashboard.handlers.mobile_connect import api_mobile_connect_methods
+from kiro_crew.dashboard.handlers.pod_host_sign_in import (
+    api_pod_host_sign_in_refused,
+    api_pod_host_sign_in_token,
+)
+from kiro_crew.dashboard.handlers.relay_viewer import (
+    api_relay_viewer_browser_open,
+    api_relay_viewer_crews,
+    api_relay_viewer_crews_seen,
+    api_relay_viewer_token,
+)
 from kiro_crew.platform import current_context, safe_context_call
+
+
+async def _lazy_pane_relay(request: web.Request) -> web.StreamResponse:
+    """Serve the pane relay, importing its implementation on the FIRST request.
+
+    The relay module (``instance_pane_relay_route``) pulls in the generated
+    500-entry route allowlist, the classifier and compiled regexes. Importing that
+    at route-registration time would pay its cost on EVERY gateway boot, including
+    the common case where ``instances.pane_relay`` is off and the relay answers a
+    plain 404 -- work on the boot path for a disabled subsystem, which the repo's
+    boot-path rule forbids. Deferring the import to the first request keeps the
+    disabled path free of the module graph entirely; the handler itself returns a
+    404 at once when the setting is off, so an unused relay is never imported.
+    """
+    from kiro_crew.dashboard import instance_pane_relay_route
+
+    return await instance_pane_relay_route.api_instance_pane_relay(request)
+
+
+async def _lazy_pane_relay_mint(request: web.Request) -> web.StreamResponse:
+    """The capability mint, imported on its first request like the relay itself."""
+    from kiro_crew.dashboard import instance_pane_relay
+
+    return await instance_pane_relay.api_instances_pane_relay(request)
+
+
+async def _lazy_pane_relay_renew(request: web.Request) -> web.StreamResponse:
+    """The capability renewal, imported on its first request like the relay itself."""
+    from kiro_crew.dashboard import instance_pane_relay
+
+    return await instance_pane_relay.api_instances_pane_relay_renew(request)
+
+
+async def _lazy_pane_doc_relay(request: web.Request) -> web.StreamResponse:
+    """Serve one relayed document, importing its module on the first request
+    (same reason as :func:`_lazy_pane_relay`)."""
+    from kiro_crew.dashboard import instance_pane_doc_relay
+
+    return await instance_pane_doc_relay.api_instance_doc_relay(request)
 
 
 def register(app: web.Application) -> None:
@@ -68,10 +121,6 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/projects", handlers_project.api_project_create)
     app.router.add_put("/api/projects/{id}", handlers_project.api_project_update)
     app.router.add_delete("/api/projects/{id}", handlers_project.api_project_delete)
-    app.router.add_get("/api/activities", handlers_project.api_activities_list)
-    app.router.add_post("/api/comments", handlers_project.api_comment_add)
-    app.router.add_get("/api/comments", handlers_project.api_comments_list)
-    app.router.add_delete("/api/comments/{id}", handlers_project.api_comment_delete)
 
     # Channels
     app.router.add_get("/api/channels/presets", handlers_channel.api_channel_presets)
@@ -115,6 +164,7 @@ def register(app: web.Application) -> None:
         "/api/instances/search-sessions", handlers_instances.api_instances_search_sessions
     )
     app.router.add_get("/api/instances/versions", handlers_instances.api_instances_versions)
+    app.router.add_get("/api/instances/bots", handlers_instances.api_instances_bots)
     app.router.add_post("/api/instances", handlers_instances.api_instances_add)
     app.router.add_patch("/api/instances/{id}", handlers_instances.api_instances_update)
     app.router.add_delete("/api/instances/{id}", handlers_instances.api_instances_remove)
@@ -123,6 +173,25 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/api/instances/{id}/refresh-token", handlers_instances.api_instances_refresh_token
     )
+    # Mint a pane-relay capability (RFC rfc-remote-crew-pane-relay, Phase 1a):
+    # owner-only, refused while instances.pane_relay is off and unless the
+    # forward is up. Registered BEFORE the catch-all proxy route so `{path:.*}`
+    # cannot swallow it.
+    app.router.add_post("/api/instances/{id}/pane-relay", _lazy_pane_relay_mint)
+    # Renew a live capability, carrying its ORIGINAL one-hour hard deadline forward
+    # so a long-open pane cannot extend relay authority past it by renewing.
+    app.router.add_post("/api/instances/{id}/pane-relay/renew", _lazy_pane_relay_renew)
+    # The pane relay itself: ANY method under /instance-pane/<capability>/...,
+    # on the hub's own origin, forwarded to one instance's loopback forward. The
+    # capability (first path segment) is the only proof; the auth middleware
+    # exempts the exact "/instance-pane/" prefix, and this route validates the
+    # capability and answers a plain 404 for any that does not. Dark until
+    # instances.pane_relay is on. Registered here with the other instance routes.
+    app.router.add_route("*", "/instance-pane/{tail:.*}", _lazy_pane_relay)
+    # One model-written document a relayed pane loads, under a per-document
+    # capability bound to that path (the pane relay redirects here), so the
+    # document never sees the pane capability. GET only; same prefix exemption.
+    app.router.add_get("/instance-doc/{tail:.*}", _lazy_pane_doc_relay)
     # Chained-crew mint: a hub that reaches this crew by riding one of OUR
     # forwards has no key for it, so it asks us to mint with its own dashboard
     # port as the token's embed-parent claim. Registered here, before the
@@ -188,9 +257,16 @@ def register(app: web.Application) -> None:
     # built-in EC2 lane plus whatever the edition composes in.
     app.router.add_get("/api/cloud/provisioners", handlers_cloud.api_cloud_provisioners)
     app.router.add_get("/api/cloud/identity", handlers_cloud.api_cloud_identity)
+    # The EC2 instance types a Region offers, for the launch form's custom type.
+    app.router.add_get(
+        "/api/cloud/instance-types", handlers_cloud_instance_types.api_cloud_instance_types
+    )
     app.router.add_get("/api/cloud/launch", handlers_cloud.api_cloud_launch_list)
     app.router.add_post("/api/cloud/launch", handlers_cloud.api_cloud_launch_create)
     app.router.add_get("/api/cloud/launch/{id}", handlers_cloud.api_cloud_launch_get)
+    app.router.add_delete(
+        "/api/cloud/launch/{id}", handlers_cloud_launch_close.api_cloud_launch_delete
+    )
     # The ECS task a Fargate launch started, read live: the cloud panel's
     # liveness source for that lane (the EC2 lane's is the Instances registry).
     app.router.add_get("/api/cloud/launch/{id}/task", handlers_cloud.api_cloud_launch_task)
@@ -202,6 +278,24 @@ def register(app: web.Application) -> None:
         "/api/cloud/launch/{id}/signin/restart",
         handlers_cloud.api_cloud_launch_signin_restart,
     )
+    app.router.add_post(
+        "/api/cloud/launch/{id}/signin/skip",
+        handlers_cloud_signin_skip.api_cloud_launch_signin_skip,
+    )
     app.router.add_post("/api/cloud/{tag}/stop", handlers_cloud.api_cloud_stop)
     app.router.add_post("/api/cloud/{tag}/start", handlers_cloud.api_cloud_start)
     app.router.add_delete("/api/cloud/{tag}", handlers_cloud.api_cloud_destroy)
+
+    # Relay viewer (off by default): the owner's list of remote Crews, and the
+    # desktop app's access token mint (loopback plus the local secret, checked in
+    # the handler, which token auth lets through for POST only).
+    app.router.add_get("/api/relay-viewer/crews", api_relay_viewer_crews)
+    app.router.add_post("/api/relay-viewer/crews/seen", api_relay_viewer_crews_seen)
+    app.router.add_post("/api/relay-viewer/token", api_relay_viewer_token)
+    # A browser tab's open: the gateway keeps the grant and relays the Crew.
+    app.router.add_post("/api/relay-viewer/browser-open", api_relay_viewer_browser_open)
+    # A pod's own gateway borrows this host's Crew sign-in (off by default): token
+    # auth lets these through only while the preview is on, and the handler admits
+    # only the named pod's gateway process on this gateway's unix socket.
+    app.router.add_post("/api/pods/host-sign-in/token", api_pod_host_sign_in_token)
+    app.router.add_post("/api/pods/host-sign-in/refused", api_pod_host_sign_in_refused)

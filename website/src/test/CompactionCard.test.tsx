@@ -13,7 +13,8 @@ import { describe, it, expect } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import i18next from 'i18next'
 import '../i18n/all'
-import CompactionCard, { SystemNoticeRow, isSystemNoticeRow, parseCompactionNotice } from '../pages/chat/CompactionCard'
+import CompactionCard, { SystemNoticeRow, parseCompactionNotice } from '../pages/chat/CompactionCard'
+import { isSystemNoticeRow } from '../lib/systemNotice'
 import { defaultMessageRenderers, mergeRenderers, resolveRenderer, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import { createTranscriptRenderers } from '../pages/chat/transcriptRenderers'
 import type { ChatMessage } from '../types'
@@ -52,7 +53,7 @@ describe('parseCompactionNotice', () => {
   })
 
   it('classifies every failure shape as failed, whichever glyph the writer used', () => {
-    // ❌ from chat_utils / chat_runner; ⚠ from the manual /compact timeout and
+    // ❌ from chat_utils / chat_turn/slash_commands.py; ⚠ from the manual /compact timeout and
     // state.py's threshold path. The rule classifies by origin (a failed
     // outcome), not by glyph — so all four reach the error surface.
     expect(parseCompactionNotice('\u274C Compaction failed: context too large')).toMatchObject({

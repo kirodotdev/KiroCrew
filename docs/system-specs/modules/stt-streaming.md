@@ -4,14 +4,15 @@
 
 Live speech-to-text for the dashboard composer. The browser streams 16 kHz mono Int16 PCM over a WebSocket and the server relays partial hypotheses, one or more final transcripts, and (when enabled) an auto-submit signal.
 
-All selectable recognisers implement streaming (`stt_stream._STREAMING_PROVIDERS`): `local` processes audio in this process, `apple` processes it on-device, and `transcribe` sends it to AWS Transcribe Streaming. The fourth selectable value, `off`, is not a recogniser: it runs nothing.
+All selectable recognisers implement streaming (`stt_stream._STREAMING_PROVIDERS`): `local` processes audio in this process, `apple` processes it on-device, `transcribe` sends it to AWS Transcribe Streaming, and `codex` adapts Codex's experimental voice transport. The selectable value `off` is not a recogniser: it runs nothing.
 
 | `stt.provider` | Where recognition runs | Cost | Precondition |
 |---|---|---|---|
 | `local` (default) | this process, whisper.cpp held loaded by [`kiro_crew.stt`](../../../src/kiro_crew/stt/__init__.py) | free | desktop builds include the runtime; select a model and click **Download now** |
 | `apple` | the OS, on-device SpeechAnalyzer | free | macOS 26 or later, and a Swift toolchain to build the helper |
 | `transcribe` | AWS Transcribe Streaming | billed per audio-second | the `voice` extra, and a recorded AWS consent |
-| `off` | nowhere | free | none. Every speech path answers `stt_disabled`, exactly as `stt.enabled = false` does; the live socket returns 503 because `off` is not in `_STREAMING_PROVIDERS`. Also the value an unknown stored provider degrades to ([Legacy provider values](#legacy-provider-values)) |
+| `codex` | OpenAI through Codex's ChatGPT-authenticated WebRTC transport | account-dependent usage and limits | Codex adapter (`@agentclientprotocol/codex-acp`, or `CODEX_PATH`) with voice access, ChatGPT login, and `pip install "kirocrew[voice-codex]"` |
+| `off` | nowhere | free | none. Every speech path answers `stt_disabled`, exactly as `stt.enabled = false` does; the live socket returns a `stt_streaming_disabled` error frame because `off` is not in `_STREAMING_PROVIDERS`. Also the value an unknown stored provider degrades to ([Legacy provider values](#legacy-provider-values)) |
 
 The batch path at `POST /api/stt/transcribe` (`transcribe.transcribe_audio`)
 serves whole files instead: a Slack voice memo, a channel voice note, an upload.
@@ -23,18 +24,27 @@ emptied transcript is reported as nothing heard rather than written into an agen
 notes). It is the recogniser's own artefact, so it is not applied to `apple` or
 `transcribe`.
 
+aiohttp does not cancel a handler when its client leaves, so the batch endpoint
+checks its uploader every `_CLIENT_GONE_POLL_SECS` while the decode runs and
+cancels the decode when the connection is closing. The engine answers that
+cancellation by aborting the native decode before the endpoint deletes the clip.
+
 The batch endpoint's response contract: a decode that heard nothing
 (`transcribe_audio` returns `""`) is `200 {"text": ""}`; a failed decode
 (`transcribe_audio` returns `None`) or an unexpected error is `500` with
-`code: "stt_transcription_failed"` (`handlers/core.py:_CODE_STT_FAILED`). The
-meetings audio import folds both into one failure: any falsy transcript, including
-`""` and a segmented over-cap import where a segment failed or was silent, is a
-`502` with `code: "transcription_failed"`
-(`apps/builtins/meetings/backend/routes/audio_import.py`).
+`code: "stt_transcription_failed"` (`handlers/core_stt_access.py:_CODE_STT_FAILED`). The
+Meetings app's audio import, which calls `transcribe_audio` from its own repository,
+folds both into one failure: any falsy transcript, including `""` and a segmented over-cap
+import where a segment failed or was silent, is a `502` with
+`code: "transcription_failed"`.
 
-Compressed files are decoded by the FFmpeg executable in the pinned
-`imageio-ffmpeg` wheel. It is part of the desktop voice runtime, not a desktop
-system prerequisite. The release gate resolves that exact packaged resource and
+Compressed files are decoded by a minimal audio-only FFmpeg executable
+(`scripts/build-ffmpeg.sh`, published once per bump by
+`.github/workflows/build-ffmpeg-decoder.yml` as the release
+`stt.decoder.DECODER_RELEASE`). The desktop build installs it into
+`site-packages/kirocrew_ffmpeg/bin` through `python -m kiro_crew.stt.decoder
+--install-into`, so the build and the runtime use one pin table. It is part of
+the desktop voice runtime, not a desktop system prerequisite. The release gate resolves that exact packaged resource and
 executes `ffmpeg -version`; a supported artifact cannot publish with only
 dependency metadata or an ambient PATH copy satisfying the check. Source
 environments do not read their own site-packages, because a project venv is
@@ -43,7 +53,7 @@ platform paths, and failing that the digest-verified decoder store below.
 
 **macOS Intel ships no decoder, on purpose.** `macos-x86_64` has no pin in
 `stt.decoder.ARTIFACTS`, the Intel half of the universal app installs no
-`imageio-ffmpeg` (`desktop_decoder_requirement` in `packaging/build-desktop.sh`),
+decoder (`install_desktop_decoder` in `packaging/build-desktop.sh`),
 and the store reports that platform `unsupported`. Every branch that means "a
 desktop release owns its decoder" asks `stt.decoder.bundle_carries_decoder()` —
 a bundled interpreter that is not the decoderless backend
@@ -58,17 +68,13 @@ e.g. Homebrew's), is told to install FFmpeg rather than to reinstall, and the
 fail-closed rule below still holds on every platform whose release does ship one.
 
 **The store is a third location, not a third rule.** A source or Toolbox install on
-a distribution that packages no FFmpeg (Amazon Linux, RHEL without EPEL) previously
-had no decoder it could ever reach, so batch voice was permanently broken with a
-shell command as the only remedy — and on such a host that command was an `echo`
-of the ffmpeg.org URL. `stt.decoder` closes that: it downloads the platform's
-pinned `imageio-ffmpeg==0.6.0` **wheel** from PyPI (filename, URL, size and sha256
-pinned per platform), verifies the wheel's own digest before opening it, extracts
-only `imageio_ffmpeg/binaries/<artifact>` by exact member name through a descriptor
-it opened itself (never `ZipFile.extract`, whose destination is attacker-controlled
-name data), re-verifies the extracted bytes against the SAME
-`transcribe._PACKAGED_FFMPEG_ARTIFACTS` pin, and renames it atomically into
-`<data home>/models/ffmpeg/`. Both digest tables are one table, derived in
+a distribution that packages no FFmpeg (Amazon Linux, RHEL without EPEL) has no
+system decoder it can reach, so without the store batch voice would stay broken.
+`stt.decoder` closes that: it downloads the platform's
+pinned executable from `DECODER_RELEASE` as itself (no archive), bounded by the
+pinned size and checked against the pinned sha256 — the SAME
+`transcribe._PACKAGED_FFMPEG_ARTIFACTS` pin the resolver authenticates — and
+renames it atomically into `<data home>/models/ffmpeg/`. Both digest tables are one table, derived in
 `stt.decoder`: two copies would fail as a decoder that downloads successfully and
 is then refused at exec, with nothing to say which copy was wrong.
 
@@ -90,9 +96,10 @@ it stops the build. Whether they then **execute** is a property of the build
 machine: an image lacking an OS library the executable load-time imports makes
 the loader refuse it before its entry point runs, while the identical bytes run
 correctly for a user. Windows Server Core is the case that forced the
-distinction — it carries no Video for Windows components, so it cannot load a
-Windows ffmpeg that imports `AVICAP32.dll`, and every CodeBuild Windows image is
-built on it. So an authenticated payload that will not run **warns and ships**;
+distinction — it carries no Video for Windows components, so it could not load
+the earlier full Windows ffmpeg, which imported `AVICAP32.dll`, and every
+CodeBuild Windows image is built on it. The audio-only build imports only core
+system DLLs, but the split stays because it is the right rule. So an authenticated payload that will not run **warns and ships**;
 only an unauthenticated one fails. Collapsing the two reported a build-host
 limitation as a corrupt artifact and withheld a correct release over it.
 
@@ -101,8 +108,8 @@ doing so: the Apple notary service decompresses archive members and scans what i
 inside them, so a decoder sealed as a compressed payload is rejected as an
 unsigned nested executable and fails the entire macOS release. Shipping it plain
 means the app signer rewrites its Mach-O signature, so its released bytes cannot
-match the pinned upstream digest. The runtime therefore accepts the macOS decoder
-on **either** cryptographic anchor: the pinned upstream digest (a local or
+match the pinned digest. The runtime therefore accepts the macOS decoder
+on **either** cryptographic anchor: the pinned digest (a local or
 unsigned build, and the pre-signing release gate above) or a valid Developer ID
 signature from the release team, evaluated by `codesign` against the exact
 private snapshot staged for execution. Neither anchor is a path or a
@@ -128,21 +135,47 @@ New work goes to the owner of its responsibility:
 | `transcribe_aws` | the `transcribe` provider: its client-library availability, the profile credential resolver, the streaming transcription and the custom-vocabulary listing |
 | `transcribe_local` | the on-device providers: the `local` recogniser's WAV read, transcode and language, and the `apple` lane |
 
+The `local` recogniser's WAV read (`transcribe_local._pcm_from_wav`) reads a 16 kHz
+int16 file of any channel count in slices of `_WAV_SLICE_BYTES` (8 MiB) of raw int16,
+folds a multichannel one to mono, and writes each slice into one float32 buffer of
+the result's length, no longer than the bytes from the data's start to the end of
+both the file and its RIFF chunk can fill. The frames per slice shrink as the
+channel count grows, so beyond the result one slice's
+memory stays bounded whatever the channel count. Tests patch that constant down to
+kilobytes to cross a slice boundary without holding tens of MiB on an xdist worker.
+
 Legacy provider values and the loader behavior for persisted values are in
 [Legacy provider values](#legacy-provider-values).
 
 ## Retention
+
+For `codex`, audio goes to OpenAI and the account's retention rules apply. The
+connection requests an ephemeral Codex thread, keeps live audio in memory, and
+does not copy Codex credentials or use an API-key fallback. Its settings notice
+states the hosted-audio boundary and account-dependent usage. Installing Codex
+alone does not prove voice entitlement: the local availability probe checks the
+binary and optional media dependency; starting dictation checks the actual voice
+connection. Codex selects the spoken language automatically, so its settings hide
+the language picker rather than offering an ineffective preference.
 
 Neither the gateway nor the user's AWS account keeps dictation audio, and
 **Settings -> Voice** answers "Is my audio kept?" in one line under the provider
 picker, with the detail in its info tip (`pages/settings/SttRetentionNote.tsx`).
 
 - **Gateway.** The live socket never writes PCM to disk. The batch endpoint
-  streams an upload to a temp file that its `finally` unlinks on every exit path,
-  and a remuxed temp is unlinked the same way (`transcribe_aws._transcribe_aws`).
+  streams an upload to a temp file that its `finally` unlinks on every exit path.
+  The temp name takes the upload's suffix stripped to ASCII letters and digits,
+  or `.webm` when nothing is left (`messaging.attachments.safe_suffix`); on
+  Windows a colon there would name an NTFS stream that the unlink misses. A remuxed temp is unlinked the same way (`transcribe_aws._transcribe_aws`).
+  A decoder temp the OS refuses to remove (on Windows, a scanner or indexer
+  holding it) is left with a warning naming it, and the caller still gets its
+  transcript, or None after a real failure (`transcribe_ffmpeg._unlink_if_exists`).
 - **Browser.** The only audio copy is the failed batch capture
-  `hooks/voiceTranscriptInbox.ts` holds in memory for Retry or Save, until the
-  tab unloads.
+  `hooks/voiceTranscriptInbox.ts` holds in memory, until the tab unloads. A
+  composer offers it for Retry or Save. A comment box offers neither: a failed
+  comment capture is discarded once its box shows the error, and one whose box
+  closed first stays held, unreachable, until the tab unloads or the next
+  recording starts ([Comment-box dictation](#comment-box-dictation)).
 - **`transcribe`.** Both paths call `StartStreamTranscription`. Nothing calls
   `StartTranscriptionJob` or writes to S3, so the user's account gets no
   transcription job, audio file or transcript, and the Transcribe console's job
@@ -152,6 +185,131 @@ picker, with the detail in its info tip (`pages/settings/SttRetentionNote.tsx`).
   documentation.
 - **Text.** The transcript becomes composer text and is kept with the message
   like typed input.
+
+
+## Codex voice adapter and offline testing
+
+`stt/codex.py` implements the existing helper-session contract and
+`dashboard/stt_adapted_stream.py` uses `_drive_helper_session`. The existing origin
+check, duration/concurrency caps, partial/final redaction, audit pair, semantic
+endpointing, and microphone recovery apply. The default stays `local`.
+A Codex session's `error` event keeps its own code when that code is in
+`stt.codex.SESSION_ERROR_CODES`, the seven `stt_codex_*` codes the dashboard has
+text for. `run_codex_session` passes them to `_drive_helper_session` as
+`relayed_codes`. A registered provider keeps the shorter
+`stt_stream.RELAYED_SESSION_ERROR_CODES` list.
+Recorded clips use the same connection, are limited to 300 seconds, and fail
+loudly over that cap. The shared decoder takes an optional shorter bound without
+loading the local recognizer. WebRTC input is paced 16 kHz mono PCM16 in 20 ms
+frames; its encoder handles the RTP rate conversion. Pending input is bounded to
+90 seconds. Stop drains it, allows four seconds of RTP silence, sends
+`{"type":"session.close"}` on the data channel, and waits up to fifteen seconds
+for `session.closed` with reason `client_request` (Codex 0.163.0), also accepting
+the documented Live spelling `close_requested`. Late input ASR is still read
+until that confirmation, even when no user `turn.done` arrives. Silence alone
+does not establish completion. A failed finalization
+emits an error and preserves the partial draft rather than claiming success.
+
+The transport is **experimental**. The verified wire contract is Codex CLI
+`0.163.0`. The initialization user-agent must identify a release at least that
+new; older, prerelease and unknown builds are refused before opening a thread,
+so an old server cannot silently ignore the handoff-control flag.
+`codex_rpc.codex_version` reads the version with exact token handling, not a
+regex. It takes the first whitespace token, requires the literal
+`kiro_crew_dictation/` prefix, and requires exactly three ASCII digit groups.
+Anything else is no version. Normal Codex
+app-server thread APIs do not constitute a stable
+transcription API. The ChatGPT voice route uses WebRTC and realtime `v3` with
+`outputModality: "audio"`. Text-only output needs realtime v2, while the observed
+ChatGPT route accepts v1 or v3. The adapter discards incoming assistant media;
+it never plays it or uses an assistant answer as a transcript.
+
+`stt/codex_rpc.py` owns a dedicated stdio app-server with fixed argv, an empty
+temporary cwd, an empty MCP-server override and no shell tool. Codex itself owns
+authentication. Dictation does no binary search of its own: it runs the `codex`
+the Codex model provider's adapter runs, resolved by
+`acp.client_spawn_env.resolve_codex_cli`. That is `CODEX_PATH` when it is set,
+made absolute against the gateway's cwd (a `.js`/`.mjs`/`.cjs` script runs with
+node; a native file must be executable; an unusable one is reported as
+`stt_codex_missing` with the reason, never skipped), else the `@openai/codex/bin/codex.js` script that
+`@agentclientprotocol/codex-acp` depends on, found from the adapter entry's real
+path the way Node resolves the adapter's import and run with the adapter's node.
+An adapter that is found but whose Codex dependency cannot be located from it (a
+Volta or asdf launcher shim, a native adapter) reports `stt_codex_cli_unresolved`,
+which asks for `CODEX_PATH` instead of an adapter install.
+The adapter itself comes from the provider's ladder (`CODEX_ACP_BIN`, a
+project-local copy, mise, then `PATH`). A user-writable install is accepted, as it
+is for the provider. Like the provider's adapter, the child runs inside Crew's
+operating-system sandbox, through `sandbox.sandboxed_spawn_argv_async` with
+resource limits and the provider's credential mask
+(`tool_gate.adapter_hidden_credential_dirs` for codex). Its
+tier is the operator's `agent.sandbox` when that is `cc` or `strict`, and
+`standard` otherwise, so it is never looser than the agent's.
+`~/.codex` is Codex's own store and is not masked, so Codex's own login keeps working.
+Codex refuses to run without real operating-system confinement even when the operator permits unsandboxed execution, which makes it unavailable on Windows.
+The decision is the provider's own predicate, `sandbox.credential_mask_applies(mode)`, which `enforce_sandbox_floor` also uses. It is read at the child's tier. Settings reads it to report `stt_codex_sandbox_unavailable`, and `CodexRpc.start` reads it again before the spawn and refuses with the same code. It is False with no backend and inside a Crew sandbox, where the nested passthrough would drop the credential mask.
+The environment allowlist excludes API keys and
+unrelated cloud credentials, and no sandbox policy or credential mask is widened. Every server-originated
+request is rejected. Only the following calls are allowed:
+
+```json
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"kiro_crew_dictation","version":"1"},"capabilities":{"experimentalApi":true}}}
+{"method":"initialized"}
+{"id":2,"method":"account/read","params":{}}
+{"id":3,"method":"thread/start","params":{"ephemeral":true,"cwd":"<temporary directory>","sandbox":"read-only","approvalPolicy":"untrusted","baseInstructions":"Dictation transport only. Never execute tasks or use tools."}}
+{"id":4,"method":"thread/realtime/start","params":{"threadId":"voice-fixture-thread","version":"v3","outputModality":"audio","includeStartupContext":false,"clientManagedHandoffs":true,"flushTranscriptTailOnSessionEnd":false,"prompt":"Listen for dictation. Do not answer or perform tasks. The client handles all work.","transport":{"type":"webrtc","sdp":"<offer>"}}}
+{"id":5,"method":"thread/realtime/stop","params":{"threadId":"voice-fixture-thread"}}
+```
+
+`clientManagedHandoffs: true` leaves work dispatch to explicit client append
+calls. The adapter never sends those calls, `turn/start`, or any task RPC. Tail
+forwarding into a Codex task is explicitly off. Instructions to remain silent
+are not an execution control. Assistant and delegation events are ignored.
+
+The RPC reader consumes `thread/realtime/sdp` to apply an answer and treats
+`thread/realtime/error`, unexpected `thread/realtime/closed`, process exit,
+malformed JSON, and queue overflow as failures. The WebRTC `oai-events` channel
+must deliver `session.started` before the microphone is ready. Only
+`input_transcript.added.item.text` contributes speech text; item IDs deduplicate
+it and fragments are concatenated exactly, preserving spaces and repeated words.
+A `turn.done` with `turn.role: "user"` commits the pending ASR fragments while
+recording; graceful session closure commits any remaining fragments. Neither
+the parallel RPC transcript notifications nor `turn.transcript` is appended,
+because that would duplicate speech.
+
+Offline tests do **not** need a voice-capable Codex, an account or WebRTC wheels:
+
+```bash
+python -m pytest -n0 test/test_codex_stt.py
+```
+
+`test/fixtures/codex_voice.json` contains synthetic, sanitized response and
+notification shapes. `FakePeer` in the tests supplies an SDP answer, connection
+state and a data channel. Patch `codex_media.create_peer` and `remote_answer`
+at the media boundary, `CodexRpc.call`/`start` at the process boundary, and
+`availability` for local prerequisites. The fake emits `session.started`, input
+ASR fragments, a user turn, assistant output and an attempted delegation; only
+the user ASR becomes a final transcript. Separate pipe-level tests exercise
+initialize/account responses, API-key-login refusal, credential scrubbing,
+approval denial, process failure and cleanup. Do not invent an
+`audio/transcriptions` RPC or substitute API-key voice as the mock: neither is
+the integration being tested. A real smoke test uses synthetic speech and
+existing Codex login; physical microphones and other OSes require separate checks.
+
+Finalization mocks must send `session.closed` only after the client sends
+`session.close`, and may deliver trailing input ASR before it. A missing final
+event is an error, including for a recording with no transcript. A user turn is
+not a substitute for this confirmation. This follows the [Live lifecycle](https://developers.openai.com/api/docs/guides/live-conversations#usage-and-graceful-close)
+and was checked against Codex's WebRTC transport; it does not replace the Codex
+authentication route with the API-key Live creation endpoint.
+
+Source installs add the `voice-codex` extra. POSIX desktop packaging installs it
+separately from the local recognizer, because sealed application bundles cannot
+install missing media packages later. If that install fails, the build logs it and
+the bundle ships without Codex dictation, which Settings reports as
+`stt_codex_extra_missing`. The Windows bundle omits it: Windows has no
+agent sandbox, so Codex dictation is unavailable there.
+The native media imports stay lazy until Codex is selected.
 
 ## Architecture
 
@@ -199,9 +357,21 @@ later Latin word contains a space. Durable meeting transcript storage is unchang
 Manual release and an automatic capture stop share the composer's stop protection:
 they freeze the release caret and disarm semantic submission while results drain.
 Late final corrections preserve text the user types after capture has stopped.
-Every actual capture end, including a fatal server frame, synchronously fires
-the composer's once-only capture-stop protection before deferred socket-close
-transcript delivery; explicit cancel and unmount remain discard-only and do not fire it.
+Every actual capture end, including a fatal server frame, fires the composer's
+once-only capture-stop protection before deferred socket-close transcript delivery.
+During an open IME composition, that protection waits for the composition to commit
+before it snapshots the composer and replays held words. Explicit cancel and unmount
+remain discard-only and do not fire it, with one exception: a chat composer that
+unmounts while its stopped capture is still draining (the user opened another
+page after Stop) keeps the socket, whose microphone is already released, and its
+final transcript settles through `hooks/voiceTranscriptInbox.ts` like a batch one
+(`useStreamingStt`'s `keepDrainOnUnmount`, `useVoiceInput`'s `handOffStream`). A
+final that arrives after the user opened another chat in the same composer goes
+to the chat it was dictated in. Either way it replaces the live words that chat's
+draft already holds, at the offset the stream wrote them, while the draft is still
+exactly what the stream left; once anything changed it, it is appended and
+nothing is removed. A comment box passes no
+`handOffStream`, so its drain still ends with the box.
 
 Audio start-up has two failure messages, one per step. A rejected
 `audioWorklet.addModule` load of `/pcm-worklet.js` reports that dictation could
@@ -223,11 +393,82 @@ Either one releases the microphone and ends the start.
 | Worklet | `website/public/pcm-worklet.js` | Float32-to-16 kHz mono Int16 PCM downsampler |
 | Streaming hook | `website/src/hooks/useStreamingStt.ts` | Opens the WS, wires the worklet, emits partial and final |
 | Voice hook | `website/src/hooks/useVoiceInput.ts` | Owns mic and device selection, and picks streaming or batch for the NEXT utterance. `stop`, `cancel` and `recording` route on the transport of the utterance in flight (`ownTransportRef ?? startupTransport`), never on the preference, so flipping the mode mid-utterance cannot send a commit or discard down the other transport. While a streaming session drains after the mode was switched off, `drainCancellable` exposes the "Discard dictation" control, which cancels the session and rolls the dictated region out of the composer (`cancelVoiceRollback.test.tsx`) |
-| Composer wiring | `website/src/chat-core/composer/useComposerVoice.ts` | The `Composer` root's Voice atom: splices the live region into the input box, owns the one-mic mutex and the frozen-prefix snapshot; `ComposerDockView.tsx` and `ChatPane.tsx` mount the root and supply only host options |
-| Recording UI | `website/src/components/VoiceDictationPanel.tsx`, `VoiceStatusBar.tsx` | The animated panel, and the thin bar it falls back to |
+| Composer wiring | `website/src/chat-core/composer/useComposerVoice.ts` | The `Composer` root's Voice atom: splices the live region into the input box, holds the one-mic mutex (`setMicOwner`, `readMicOwner`, `subscribeMic`, exported so the comment boxes' mic takes the same lock) and the frozen-prefix snapshot; `ComposerDockView.tsx`, `ChatPane.tsx` and `CrewChatWindow.tsx` mount the root and supply only host options. A crew window's transcript that settles after the window closed goes to that session's crew draft (`deliverCrewWindowTranscript`, `composerHost.crewWindowTranscript.test.tsx`), and its send ends live dictation first (`CrewChatWindow.test.tsx`) |
+| Recording UI | `website/src/components/VoiceDictationPanel.tsx`, `VoiceStatusBar.tsx` | The animated panel, which keeps the live text visible above the hold target during touch dictation, and the thin bar it falls back to |
 | Composer dictation | `website/src/components/chat-input/voice.ts` | The composer's side of the Voice atom: the caret a transcript splices in at, the dictation-panel gate, Escape to discard, and on touch the hold-to-talk mode and the labels its controls carry |
+| Message-box hold | `website/src/hooks/usePointerHoldToTalk.ts` | Opt-in (`PttConfig.pointerHold`, off by default; its own `pointerHoldMs`): a primary-button press with no modifier held on the composer's text box past `pointerHoldMs` starts dictation through the push-to-talk session core, and letting go finishes. A quick click still places the caret, a drag before the cutoff stays a drag-select, and the capture opens only at the cutoff. Set on Settings > Voice (`SttPointerHoldSettings.tsx`) |
 | Composer voice controls | `website/src/components/chat-input/VoiceControls.tsx` | Renders that state: the hold gesture's cancel cue, the dictation panel or status bar, the hold target, and the mic |
+| Comment dictation | `website/src/components/CommentVoiceButton.tsx` | The mic in the document comment boxes: press to record, press again to stop, and the words are added to the box's draft. Props `onText(text)`, `onError(message \| null)`, `disabled`, `className`. See [Comment-box dictation](#comment-box-dictation) |
 | Settings UI | `website/src/pages/settings/SttSettings.tsx` | Enable, provider, model, language, and the streaming knobs |
+
+On desktop the ordinary composer editor stays mounted and displays both provisional
+and committed recognition text with its normal typography; the panel adds capture
+status and the waveform without creating a second transcript. While the active
+transport is streaming, the editor stays editable: typing, paste, cut and drop work
+while words arrive, and Enter sends (see [Frozen-prefix behaviour](#frozen-prefix-behaviour)). During touch hold-to-talk the hold target replaces
+that editor, so the panel renders an `aria-hidden` copy of the current composer value
+in a bounded region that follows the newest words. Scrolling that copy upward pauses
+following until it returns to the bottom. After capture, the cancellable drain notice
+stays unmounted for 0.8 seconds so ordinary short drains do not flash; a longer drain
+mounts the notice and its Discard action together. The notice names the stage from
+the dictation's own transcript: "Getting ready to transcribe" until a partial with
+words has arrived for it (during capture or after Stop), then "Transcribing". That
+latch is `useComposerVoice`'s `transcriptStarted`, set in `onPartial` and reset when
+the next capture starts, so typing in the composer never changes the stage. Beside
+it a `RecordingElapsed` clock counts up from the moment the notice appears; the
+drain has no progress figure to report, so elapsed time is what shows the wait is
+moving.
+
+### Comment-box dictation
+
+The document comment boxes are a second dictation surface beside the chat
+composer. `CommentVoiceButton` renders the mic in three boxes:
+
+| Box | Host | Keyed by |
+|---|---|---|
+| Selection comment | `ComposerBox` in `components/SelectionToolbar.tsx` | `voiceTarget`, the toolbar's `composerOpenSeq`, bumped on every open |
+| Image-box comment | `components/ImageCommentComposer.tsx`, which renders `ComposerBox` | its own mount: no `voiceTarget` |
+| Thread reply | `components/CommentThreadPopover.tsx` | the thread's `rootId` |
+
+A new key is a new button, so a dictation started for one passage or thread
+never lands in the box after it moved to another.
+
+- **Words are added, never sent.** `onText` splices the transcript into the
+  draft with `spliceDictationText`; the person still presses the box's own
+  button to post. The selection box drops a transcript that settles while its
+  post is in flight, and the button is disabled for that time.
+- **Its own session.** Each mount dictates as `comment-voice:<useId()>` through
+  `useVoiceInput` directly, with `ownsSession` matching only that id and
+  `acceptsUnowned: false`, so its text reaches only its own box and never a chat
+  draft.
+- **One mic.** A press takes the composer's lock (`setMicOwner`); the button is
+  disabled and labelled "Microphone in use elsewhere" while another owner holds it or another
+  transcription is in flight. The lock is let go once this button's capture and
+  transcription are over, and on unmount.
+- **Hidden when it cannot work.** No button outside a `QueryClient`, while
+  `GET /api/config/stt` loads, or when voice is off, unavailable or unsupported.
+  A failed settings read hides it and reports once through `onError`.
+- **Closing discards.** Unmounting or re-keying the box cancels a dictation that
+  is starting, recording or still streaming its final.
+- **No transcript polish.** `stt.polish` lives in `useComposerVoice`, which the
+  button does not use, so comment dictation always lands unpolished.
+- **Failures stay in the box.** `onError` hands the host the message, shown with
+  `ErrorNotice` beside the box, with no Retry, no Save and no agent hand-off
+  (the hand-off navigates to Chat and would discard the unsaved comment).
+  Pressing the mic again is the retry. Showing the error also calls `clearError`,
+  which lets the held failed capture go.
+
+A module-level `subscribeTranscripts` sink in `CommentVoiceButton.tsx` owns
+every `comment-voice:` session, so a transcript that settles after its button
+unmounted is dropped instead of handed to Chat. It sets
+`TranscriptSink.exclusive` (`hooks/voiceTranscriptInbox.ts`): a failure of a
+session an exclusive sink owns reaches only that session's owners, and its held
+audio is replayed only to a newly subscribing owner, so a chat composer never
+shows a Retry notice for a comment. A failed comment capture whose button is
+gone has no owner left to discard it: the inbox holds it until the tab unloads
+or the next recording starts capturing. Tests: `CommentVoiceButton.test.tsx`,
+`SelectionToolbar.voice.test.tsx`, `CommentThreadPopover.voice.test.tsx` and
+`hooks/voiceTranscriptInbox.test.ts`.
 
 ## WebSocket protocol
 
@@ -239,7 +480,7 @@ Client to server:
 
 Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider's `partial` and `final` frame types; `dashboard.stt_stream` owns the complete wire contract:
 
-- `{"type":"ready"}`: the session is live and the client may send audio. Capture begins before this arrives, so `useStreamingStt` buffers PCM locally and flushes it in order after readiness. Reaching 60 seconds of buffered PCM stops capture and drains the retained audio after readiness instead of discarding the recording's beginning; the worklet's short flushed tail is retained too. Local sessions additionally advertise `final_timeout_ms`, the browser's stop-to-close allowance: `stt.timeout_secs` plus the native abort grace and a wire grace. Readiness keeps its own client timeout, and which one it is depends on whether anything has announced work: a socket that has said nothing gets 60 seconds, while a `downloading` or `preparing` frame switches the wait to the preparation budget that frame carries in `prepare_timeout_ms`, and every later announcing frame restarts it, so the wait is bounded by SILENCE rather than by the total length of a cold load. A frame without a usable figure leaves a local 300-second fallback in place. For older servers without a valid stop-to-close allowance, the client uses 315 seconds. Every provider also advertises `max_duration_ms`, the wall-clock life of this connection (`_MAX_STREAM_DURATION_SECS`, derived at send time so a changed cap cannot leave a stale figure), so a client that outlives one connection -- the Meetings app -- can rotate to a fresh socket before the cap instead of discovering it by being ended.
+- `{"type":"ready"}`: the session is live and the client may send audio. Capture begins before this arrives, so `useStreamingStt` buffers PCM locally and flushes it in order after readiness. Reaching 60 seconds of buffered PCM stops capture and drains the retained audio after readiness instead of discarding the recording's beginning; the worklet's short flushed tail is retained too. Local sessions additionally advertise `final_timeout_ms`, the browser's stop-to-close allowance: `stt.timeout_secs` plus the native abort grace and a wire grace. Readiness keeps its own client timeout, and which one it is depends on whether anything has announced work: a socket that has said nothing gets 60 seconds, while a `downloading` or `preparing` frame switches the wait to the preparation budget that frame carries in `prepare_timeout_ms`, and every later announcing frame restarts it, so the wait is bounded by SILENCE rather than by the total length of a cold load. A frame without a usable figure leaves a local 300-second fallback in place. For older servers without a valid stop-to-close allowance, the client uses 315 seconds. Every provider also advertises `max_duration_ms`, the wall-clock life of this connection (`_MAX_STREAM_DURATION_SECS`, derived at send time so a changed cap cannot leave a stale figure), except a registered provider whose backend owns the session limit, which gets no core cap and so no figure (see [Registered providers](#registered-providers)), so a client that outlives one connection -- the Meetings app -- can rotate to a fresh socket before the cap instead of discovering it by being ended.
 - `{"type":"status","stage":...,"downloaded_bytes":N,"total_bytes":N,"code":...,"prepare_timeout_ms":N}`
   where `stage` is `downloading`, `preparing` or `ready`, and `prepare_timeout_ms` is the preparation budget the readiness wait switches to. A first-ever local session has to
   fetch weights before it can recognise anything, and a silent transfer is
@@ -253,9 +494,15 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
   otherwise silent to the client, so the transport announces it with a single
   `preparing` frame (zero byte counts, empty `code`) before starting the load. The
   pre-check (`pending_load()`) is advisory: a model resident when it ran can be
-  evicted before the load, so while `prepare()` runs without a transfer the
-  transport asks again and, when a load is now pending, sends that single
-  `preparing` frame late rather than leaving the wait on the short budget. A
+  evicted before the load, so while `prepare()` runs without a transfer of its own
+  model the transport asks again and, when a load is now pending, sends that single
+  `preparing` frame late rather than leaving the wait on the short budget. The
+  store's shown status follows whichever transfer runs, so another model's (a picker
+  fetch through `POST /api/stt/prepare`) is never relayed as this session's bytes:
+  the session is loading its own model or queued behind that transfer, so each poll
+  sends a `preparing` frame in their place, at the same 2 s cadence. The load that
+  follows the session's own transfer is announced again, so the line leaves the last
+  byte count. A
   session with nothing to report -- neither a download nor a load, because the model
   is already resident -- emits no status frame at all and goes straight to `ready`.
 - `{"type":"partial","text":"..."}`: an in-progress hypothesis that replaces the
@@ -308,17 +555,19 @@ surface: a spoken credential must not flash unredacted.
 
 ## Activation
 
-The endpoint answers **503** unless all three hold:
+The endpoint answers with a typed WebSocket error frame (code `stt_streaming_disabled`)
+unless all three hold — completing the upgrade first so the browser receives a
+machine-readable code rather than a bare 503 that only surfaces as `'connection'`:
 
 1. `stt.enabled`
 2. `stt.streaming`
-3. `stt.provider` is in `stt_stream._STREAMING_PROVIDERS`
+3. `stt.provider` is in `stt_stream.streaming_providers()` (the built-in `_STREAMING_PROVIDERS` plus any edition provider that declared `streaming`)
 
 The third is positive membership in a named tuple, never an inequality or a
 negation against one provider. Adding a name to that tuple grants it the
 endpointer, the caps and the `stt_stream_*` audit identity in one step, so the
 grant has to be an explicit edit to the set rather than a side effect of not
-matching some other provider. `handlers/core.py` serves the same tuple to the
+matching some other provider. `handlers/core_stt_settings.py` serves the same tuple to the
 settings page as `streaming_providers`, so the UI gates its streaming controls on
 that capability instead of on a hardcoded name.
 
@@ -327,15 +576,31 @@ After the three gates, each provider has its own precondition and failure frame:
 - **local**: the recogniser must import (`stt.engine.probe`) and the configured
   model must be on disk. Supported desktop releases bundle the recogniser and
   fail their build if it is missing; macOS Intel is the unsupported exception.
+  On a platform with no prebuilt recogniser (the macOS Intel desktop release
+  included), the `stt_no_wheel_for_platform` sentence names another provider
+  (Transcribe) or turning voice off first, and the source build only for a pip
+  install.
   The model remains an explicit one-click download, and first dictation can join
   the same transfer. Source/PyPI installs can still add the `voice` extra without
   a gateway restart. What cannot be fixed by waiting arrives as an `error` frame
   carrying `stt_extra_missing`, `stt_no_wheel_for_platform`, `stt_import_failed`,
   or one of the preflight's `stt_unsupported_cpu`, `stt_load_crashed` and
   `stt_native_probe_crashed` ([Native preflight and the load fuse](#native-preflight-and-the-load-fuse)).
+  The detail of `stt_extra_missing` and `stt_no_wheel_for_platform`, which
+  `kirocrew doctor` prints as its fix, names the gateway's own interpreter
+  (`extras.pip_install_command`, `<python> -m pip install ...`), so it installs
+  where the gateway imports the recogniser. Where that command cannot run
+  (`extras.pip_install_channel_available` is false), it keeps the bare
+  `pip install ...` of `extras.install_hint`.
 - **apple**: `apple_speech.availability()` decides, and separates "this macOS
   cannot run it" from "the Swift toolchain is missing", because only the second
-  has a fix.
+  has a fix. Past that, `StreamTranscribe.swift` checks the locale against the
+  installed models of the module it builds: `DictationTranscriber` (the default)
+  and `SpeechTranscriber` keep separate inventories, and a host often has a
+  dictation model for en-US only. With no dictation model but a speech model, the
+  helper streams with `SpeechTranscriber`; with neither, it fails before `ready`
+  with an error naming the missing model. A start failure is logged at WARNING as
+  well as sent to the client.
 - **transcribe**: `amazon_transcribe` must be importable, and
   `aws_consent.authorize(SERVICE_TRANSCRIBE, profile, region)` must grant. AWS
   authorizes the stream only when it opens, and the consent gate's
@@ -345,7 +610,7 @@ After the three gates, each provider has its own precondition and failure frame:
   refused custom vocabulary has its own code too
   ([Custom vocabulary](#custom-vocabulary-transcribe-only)), and so does
   mixed-language detection on an SDK too old for it
-  ([Mixed-language detection](#mixed-language-detection-transcribe-only)); any
+  ([Mixed-language detection](#mixed-language-detection)); any
   other start failure is `_CODE_SESSION_FAILED`. A stream on a named
   `stt.transcribe_profile` keeps the credentials it opened with:
   `_ProfileCredentialResolver` resolves once, because the SDK asks again for every
@@ -367,6 +632,21 @@ request is a grant an automated caller can take.
 
 Moving that check later, adding a CLI verb that records a grant, or reporting the
 refusal over some other channel each break one of those three properties.
+
+### The forward proxy (`transcribe` only)
+
+The SDK's awscrt connection reads no proxy variable, so both Transcribe paths,
+the live socket and `transcribe._transcribe_aws`, call
+`transcribe._use_configured_proxy` right after building the client. It asks
+`http_proxy.resolve_proxy` (off the loop) for the streaming endpoint of the
+configured region, and opens that client's connections as a CONNECT tunnel through
+the answer: a bare `host:port` reads as `http://`, userinfo becomes Basic proxy
+auth, and an `https://` proxy also gets TLS, verified with the client's own trust.
+A host in `NO_PROXY` and no configured proxy leave the client dialing directly.
+A configured SOCKS or other unsupported scheme fails closed through the streaming
+path's existing safe error contract; it never routes the audio around that proxy.
+`.netrc` is never read, and the credential lookups the SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
+pins each value and both paths.
 
 ### Custom vocabulary (`transcribe` only)
 
@@ -414,7 +694,7 @@ vocabulary.
   is loading while the list is still being read with the stored value still shown,
   and warns when the stored name is not ready in the configured region.
 
-### Mixed-language detection (`transcribe` only)
+### Mixed-language detection
 
 `stt.transcribe_languages` lists the languages speakers switch between in one
 recording (empty: off). With `TRANSCRIBE_LANGUAGES_MIN` (two) or more,
@@ -423,6 +703,15 @@ opens the stream with `IdentifyMultipleLanguages` and `LanguageOptions`, so
 Amazon Transcribe transcribes each part in the language it identifies. With
 fewer, the stream is opened exactly like the single-language one, on
 `effective_language_code`.
+
+Of the built-ins only `transcribe` identifies languages. An edition STT provider
+that sets the optional `identifies_languages = True` (exactly `True`) gets the
+same picker; it reads the candidates from
+`SttConfig.transcribe_language_identification` itself, and the bullets below on
+the stream, the SDK and the voice memo describe the `transcribe` provider only.
+`GET /api/config/stt` serves `language_identification_providers`, the built-in
+`transcribe` followed by each such edition provider
+(`speech_providers.language_identifying_stt_names`).
 
 - **No `LanguageCode` beside identification.** Amazon Transcribe fails a stream
   that names both, so `stt_stream._transcribe_language_kwargs` passes
@@ -447,7 +736,9 @@ fewer, the stream is opened exactly like the single-language one, on
   client method's signature first (`_client_identifies_languages`) and, when it
   lacks them, refuses before any audio is read with
   `stt_transcribe_sdk_outdated` and logs the install command.
-- **The panel offers the picker beside Language.** Its candidates are the
+- **The panel offers the picker beside Language** for every provider in
+  `language_identification_providers`, or for `transcribe` alone when an older
+  gateway serves no list. Its help text names no provider. Its candidates are the
   served `language_codes` (which include `vi-VN`, and any stored code the
   common list lacks, so a value set in config.json stays selectable), each named
   in the app language beside its code, as the Language picker's options are; the
@@ -538,6 +829,16 @@ message box has the full context the model would have had if it had never been
 streamed, followed by `filter_hallucinations`. Partials are fast and approximate
 on purpose; the final is the accurate one.
 
+Room tone left after a pause clears the digital-silence floor, so it is decoded, and
+whisper turns it into a lone "you" or "Thank you". So a later utterance (one after a
+final in the same session) whose detector never latched speech, and whose whole final
+is one of those fillers (`stt.session._SILENCE_FILLERS`), yields an empty final. The
+rule needs all three conditions. A short word after a noise-gated pause can also fail
+to latch the detector, so any other text is kept; a filler the detector heard spoken,
+or one in a session's first utterance, is kept too. The accepted residual is a lone
+filler really said after a noise-gated pause. `test/test_stt_session.py` pins each
+condition.
+
 Both batch and final recognition retry an empty decode only when the resident
 model key changed. Silence does not pay for the same inference twice; all-zero
 batch recordings skip model loading and inference entirely.
@@ -613,7 +914,11 @@ and the acceleration actually compiled into the installed runtime. Having a GPU
 does not establish that the recognizer uses it; a CPU-only runtime can make a large
 model much slower than real time even after warming. Streaming cadence is a limit
 on cosmetic work, not a real-time performance guarantee. `stt.idle_evict_secs`
-releases weights after a quiet spell to bound resident memory. Decodes run on
+releases weights after a quiet spell to bound resident memory. The idle sweep does
+not know about live sessions; a session's next cosmetic decode that finds NOTHING
+resident starts loading them again in the background (`LocalSession._reload_if_released`,
+`restore_only`: never over another caller's model, never fetching a missing file), and
+cosmetic decodes skip until it lands. A failed one waits for the next utterance. Decodes run on
 `executors.stt_executor()` and hold `WhisperEngine._decode_lock`: `whisper_full`
 mutates the context, so two concurrent decodes on one context corrupt each other,
 and a superseded partial aborts rather than queueing.
@@ -723,9 +1028,8 @@ preflight below exists for it.** `SIGILL` inside the native load is a process si
 not an exception: it ends the gateway from whichever thread it lands on. Before the
 preflight, a `pywhispercpp` build compiled with AVX-512 on a Broadwell Xeon that has
 none died on every boot's prewarm, the supervisor restarted it, and the loop ran every
-15-25 s until the operator changed `stt.provider` from outside the process
-(kirodotdev/KiroCrew#13179). The prewarm itself is unchanged; it asks `probe` like
-every other caller, and `probe` now refuses before anything is loaded.
+15-25 s until the operator changed `stt.provider` from outside the process. The prewarm asks `probe` like
+every other caller, and `probe` refuses before anything is loaded.
 
 ### Native preflight and the load fuse
 
@@ -738,7 +1042,7 @@ therefore by every surface that asks whether local recognition can run
 
 | Mechanism | What it checks | Refusal code |
 |---|---|---|
-| Subprocess probe | A child interpreter (`sys.executable -I -S -c <constant> <extension path>` -- `-S` because `-I` alone still imports `site`, which executes every `.pth` in the venv's site-packages inside a child that is unsandboxed on purpose, and the child loads by explicit path so it never needed `site`; cwd pinned to the interpreter prefix, environment reduced to a fixed allow-list, and the child zeroes its own `RLIMIT_CORE` before the load so its expected death writes no core file) loads the exact `_pywhispercpp` file the parent's `binary_identity()` resolved -- by path, because `-I` hides a user-site install from the child and the two processes must judge the same binary -- and runs its `whisper_print_system_info()`, the one call that both runs `ggml_cpu_init` (the first native code an incompatible build faults in) and reports the instruction sets the build was compiled for. A child killed by `SIGILL` (or Windows `STATUS_ILLEGAL_INSTRUCTION`) is a refusal; a surviving child's feature list is compared with the host's `/proc/cpuinfo` flags (Linux only; x86-64 through `embeddings._linux_x86_64_cpu_flags`, the one cpuinfo parser this repository keeps, AArch64 through the same intersect-across-cores read of the `Features` line; unknown elsewhere -- including 32-bit ARM, whose kernel spells `neon` where AArch64 spells `asimd` -- and an unknown host is never refused on) so a build that declares `AVX512` is refused on a host without `avx512f` even if the probe executed no such instruction. Cached per installed binary (path, size, mtime), so a reinstall is probed afresh and nothing is probed twice | `stt_unsupported_cpu`; any other fatal signal `stt_native_probe_crashed` |
+| Subprocess probe | A child interpreter (`sys.executable -I -S -c <constant> <extension path>` -- `-S` because `-I` alone still imports `site`, which executes every `.pth` in the venv's site-packages inside a child that is unsandboxed on purpose, and the child loads by explicit path so it never needed `site`; cwd pinned to the interpreter prefix, environment reduced to a fixed allow-list, and the child zeroes its own `RLIMIT_CORE` before the load so its expected death writes no core file) loads the exact `_pywhispercpp` file the parent's `binary_identity()` resolved -- by path, because `-I` hides a user-site install from the child and the two processes must judge the same binary -- and runs its `whisper_print_system_info()`, the one call that both runs `ggml_cpu_init` (the first native code an incompatible build faults in) and reports the instruction sets the build was compiled for. A child killed by `SIGILL` (or Windows `STATUS_ILLEGAL_INSTRUCTION`) is a refusal; a surviving child's feature list is compared with the host's `/proc/cpuinfo` flags (Linux only; x86-64 through `embeddings._linux_x86_64_cpu_flags` and AArch64 through `embeddings._linux_aarch64_cpu_features` (the `Features` reader the Linux arm64 dotprod lib choice also uses), one cpuinfo parser per architecture; unknown elsewhere -- including 32-bit ARM, whose kernel spells `neon` where AArch64 spells `asimd` -- and an unknown host is never refused on) so a build that declares `AVX512` is refused on a host without `avx512f` even if the probe executed no such instruction. Cached per installed binary (path, size, mtime), so a reinstall is probed afresh and nothing is probed twice | `stt_unsupported_cpu`; any other fatal signal `stt_native_probe_crashed` |
 | Load marker | `_build_model_fused`, on the WORKER THREAD, writes `<models dir>/.load-in-progress.json` (via `atomic_write`, so no predictable temp name a sandboxed agent could pre-plant as a symlink; a per-process random token, the pid for a human, model path, binary identity) immediately before `_build_model` and clears it in a `finally` around it -- the marker is filesystem I/O and the loop neither writes nor clears it -- so every outcome in which the call RETURNED -- success, a Python exception, a load that outlived its timeout -- clears it, including a shutdown that has already closed the event loop (a loop done-callback would not run then, and a routine restart mid-prewarm would trip the fuse). Identity is the token, not the pid: the marker outlives the process on the models directory and a replacement container in a fresh PID namespace lands on the same low pid. A marker from another process naming the binary installed now means the last load never returned, and `probe` refuses. A marker naming a binary that is gone, or one that cannot be read, is ignored and LEFT IN PLACE: the inspector only reads, because the path is shared and an unlink here could erase another process's live fuse mid-load; the next arm's `atomic_write` replaces it whole. The read itself is bounded (`_read_marker_bounded`: `O_NOFOLLOW|O_NONBLOCK`, `fstat` must show a regular file of at most `_MARKER_MAX_BYTES` = 4 KiB, judged before a byte is read), because the name is fixed in a directory a sandboxed agent can write and the read runs on every availability check -- a planted symlink, FIFO or multi-GB file is ignored like garbage | `stt_load_crashed` |
 
 The subprocess probe answers a deterministic property of the (binary, CPU) pair and
@@ -777,8 +1081,8 @@ therefore answerable before the first load; the redesign is out of proportion to
 The three codes join the engine's availability vocabulary (`stt.engine` re-exports
 them) and the browser's `UNAVAILABLE_CODE_KEY` has a sentence for each.
 
-It also passes `stt.idle_evict_secs` and `stt.timeout_secs` when it first reaches
-`shared_engine`, because that function is a process singleton whose bounds are set by
+It also passes `stt.idle_evict_secs`, `stt.timeout_secs` and `stt.threads` when it
+first reaches `shared_engine`, because that function is a process singleton whose bounds are set by
 its first caller; booting without them would leave the module defaults in force.
 
 **The section label is the backend name.** Easy to get backwards, and getting it
@@ -821,15 +1125,10 @@ inference rather than an edge case. A build that cannot be interrogated reports
 `unknown` and `accelerated: false`: the module never guesses, because a guess here
 tells a user to stop expecting a speedup they are not getting.
 
-**There is deliberately no `stt.local_backend` key.** One was built and then removed
-before merge, and the reason is worth keeping: its only reader was the status echo
-that reported whether it had been honoured. No load path consulted it, so naming
-`cuda` on a CPU-only build changed nothing except the sentence the panel printed
-about the value the user had just set. A config key is honoured forever once it
-ships, and a 14-value one whose entire effect is a note about itself is surface with
-no function -- the same objection that retired the adaptive partial-cadence budget in
-this change. `detect()` and the badge stay, because reporting the backend the build
-actually links is the fix; asking for one was never the fix.
+**There is deliberately no `stt.local_backend` key.** No load path could honour one:
+the build links the backend it links, so a key naming `cuda` on a CPU-only build
+would change nothing except a status line about itself. `detect()` and the badge
+report the backend the build actually links instead.
 
 Installing acceleration is a packaging problem (the published wheel links none), and
 a config key cannot solve it. If backend selection ever becomes real it needs a
@@ -929,6 +1228,53 @@ stderr is not quiet, so no test may assert it empty.
 
 `redirect_whispercpp_logs_to` stays at its `False` default. Its binding governs stderr rather than the log callback, and `None` redirects process-wide fd 2 during model loading, silencing unrelated threads while leaving stdout behavior unchanged.
 
+## Muting a dictation
+
+A recording can be muted and unmuted without ending it, from the button on the
+recording strip or the dictation panel, or with the rebindable
+`toggle-dictation-mute` chord (Alt+Shift+Q, Control+Shift+M on macOS). The macOS
+chord has no Option in it because the default push-to-talk key there is a bare
+right Option, and pressing that during a recording stops it. The chord
+broadcasts `dictation-mute-toggle` (`website/src/lib/dictationMute.ts`), and only
+the composer that owns the live recording acts on it.
+
+Push-to-talk can also be set to a lone modifier the mute chord uses (either Alt
+or Right Shift with the default Alt+Shift+Q; Right Control or Right Shift with
+the macOS default). The chord then begins with the push-to-talk key going down
+by itself, which during a recording is the stop. For those bindings only,
+`usePushToTalk` waits for the key's release before stopping: released alone it
+stops the recording, joined by another key it is a chord and the recording
+carries on. `pttKeyCouldStartMuteChord` reads the chord as the user has it
+bound, so a rebind moves the rule with it. Every other binding still stops on
+the press.
+
+The key opens capture when it goes down, before the press is known to be
+dictation. A capture that fails while its press is still undecided holds back
+its error and its stopped sound (`holdReports` on `useVoiceInput`'s `start`).
+A press that becomes a hold, or a tap that turns dictation on, reports them
+(`VoiceControls.confirm`); a press discarded first (another key joins it, as
+Option+Left Arrow does; a hold-only tap; focus loss) drops them with its capture.
+
+The microphone stays open while muted. Releasing it would mean re-acquiring the
+device on unmute, which is slow and can prompt for permission again.
+
+- **Streaming.** The track is disabled and every frame read while muted goes out
+  as zeros of the same length (`useStreamingStt.setMuted`). Frames keep flowing
+  because Amazon Transcribe ends a stream that has had no audio for 15 seconds.
+  Zeroing on the page, not only disabling the track, means a frame still holding
+  sound from before the press, or a browser that ignores `enabled`, sends nothing.
+  An `endpoint` frame is ignored while muted, so the silence cannot be judged a
+  finished request and sent.
+- **Batch.** The `MediaRecorder` pauses, so the muted stretch is left out of the
+  file instead of reaching the transcriber as silence. A paused recorder is still
+  a live microphone, so stop and cancel treat any state but `inactive` as one.
+
+A mute that cannot be confirmed (no audio track, or the recorder refusing to
+pause) stops the recording instead. The timer keeps counting, the level meter
+reads zero, and a screen lock while muted still stops the recording as a draft.
+A device switched to mid-dictation starts muted if the old one was. The mute ends
+with the recording.
+
 ## Sending on a deliberate stop
 
 `stt.submit_on_release`, off by default, sends the message when the person
@@ -940,7 +1286,8 @@ works on every provider, streaming or batch.
 A stop may carry the `StopIntent` `'finish'` (`website/src/lib/pttSession.ts`),
 and only a `'finish'` stop can send. The push-to-talk key's release, a press
 that ends a running capture (the key, the mic, or the hold bar pressed to end a
-capture started elsewhere), the hold bar's release, and a mic click are
+capture started elsewhere), the hold bar's release, the release of a
+message-box hold at the spot it was held on, and a mic click are
 `'finish'`. Keeping a draft is a stop with no intent: Shift still down at the
 key's release, pressed during a hold, or added to the press that stops a
 running capture (setting on only), and Shift-click on the mic. Shift is ignored
@@ -948,16 +1295,29 @@ for a binding that already uses it. On the touch hold bar, sliding sideways
 past `DRAFT_THRESHOLD_PX` arms keep-as-draft and sliding up still arms cancel,
 which wins when both are crossed. Both are armed until the release and read
 from the release position. The hard cap, blur, a hidden page, `pointercancel`,
-an orphaned startup and unmount also stop with no intent, and Esc and slide-up
-cancel discard, so none of them send.
+an orphaned startup and unmount also stop with no intent, and Esc, slide-up
+cancel and a message-box hold that moves `CANCEL_MOVE_PX` or gets a
+`pointercancel` discard, so none of them send.
 
-`useComposerVoice` arms one pending release at a `'finish'` stop over a live
+With the setting off, a plain hold-bar release only transcribes. With
+`stt.slide_to_send` also on (off by default, so the single slide-up-to-cancel
+stays unless the person opts in), the bar's up zone splits: sliding up and
+also right by `SEND_SIDE_PX` arms send, and any other upward slide still arms
+cancel. `stt.slide_to_send` has no effect while `stt.submit_on_release` is on. Its release stops with the
+`StopIntent` `'send'`, which sends whatever the setting says. Like a
+`'finish'` under the setting, it goes through the host's auto-submit and so
+takes the composer's default busy decision: it steers a running turn where
+Send would, and the cue and bar say "steer" then. Only a hold can send; a tap
+that ends in the zone still discards.
+
+`useComposerVoice` arms one pending release at a `'send'` stop, or a `'finish'`
+stop under the setting, over a live
 capture that no send has already ended. It sends once, through the host's
 auto-submit, after capture, drain, transcription and any polish have settled.
 It keeps the draft instead when the transcript is empty or failed, when the
-composer no longer holds exactly what the dictation last wrote (the person
-typed), when the chat changed or the transcript was delivered off screen, or
-when a new capture started. Any send, including an endpoint verdict before the
+person typed in the composer at any point in the capture or its drain (an
+edit a later partial took over included), when the chat changed or the
+transcript was delivered off screen, or when a new capture started. Any send, including an endpoint verdict before the
 release, clears the pending release, and endpoint verdicts are already ignored
 after a manual stop, so the two routes cannot both send.
 
@@ -969,6 +1329,8 @@ provider that sends anything off the machine: the TEXT leaves, the audio never d
 The switch is the consent, so `POST /api/stt/polish` refuses with 403
 `stt_polish_disabled` when it is off rather than quietly passing the transcript
 through -- a setting that is honoured only sometimes is a decoration.
+Polish runs only in the chat composer (`useComposerVoice.polishDictation`):
+comment-box dictation skips it ([Comment-box dictation](#comment-box-dictation)).
 
 Why it is an endpoint and not a frame on the speech websocket, which is the design
 decision worth recording: that socket closes shortly after the final (the server has
@@ -1077,17 +1439,17 @@ Five properties, each with a test:
   outcome as a failure. The two rejections are logged distinctly, because a word
   rejection means the prompt is not holding and a length one only means the model
   rambled.
-- **Redacted both ways, and a redaction that BITES declines the reply.** Credentials
-  and exfiltration URLs are stripped from the text before it is sent, and again from
+- **Redacted both ways, and a redaction that BITES declines the reply.** Credentials,
+  inside URLs too, are stripped from the text before it is sent, and again from
   the model's reply, which is new text the outbound pass says nothing about. The second
   pass runs after the word check, so if it changes anything the text is no longer the
   text that passed: a marker has replaced a span the user dictated, which is the exact
   failure the word check exists to prevent, arriving after it ran. Ordering cannot fix
   this -- redacting first would validate a string the user never dictated either -- so
   the reply is declined and the original returned. Reachable in practice: the words
-  `send it to https evil test steal data AKIA...` re-punctuate into a URL whose letters
-  are identical, every original division survives as a mark, and the scrubber then
-  rewrites the whole span.
+  `send it to https evil test steal data token ghp_...` re-punctuate into a URL whose
+  letters are identical, every original division survives as a mark, and the scrubber
+  then masks the token inside it.
 - **Belongs to the composer that asked.** The originating `sessionId` is captured when
   the request goes out and re-checked before the replacement is applied. A value check
   alone is not enough and the gap was not theoretical: two slots routinely hold
@@ -1164,7 +1526,7 @@ speech costs 13.6 s) and is kept, because measured per language it is the best m
 available by a wide margin for exactly the users who need one: German 0.063 against
 `small`'s 0.180, Italian 0.114 against 0.239, Portuguese 0.113 against 0.139, and
 code-switched Mandarin-English 0.282, the best reading any model produced on that
-bucket. Its cost is made VISIBLE instead, which is this change's actual subject:
+bucket. Its cost is made VISIBLE instead:
 `GET /api/stt/status` reports the backend and the measured real-time factor.
 
 `PUT /api/config/stt` resolves the model field through `models.canonical_name` rather
@@ -1198,7 +1560,11 @@ transcription surfaces are deliberately open to an app token):
   recent load episode split into
   `hash_ms` / `load_ms` / `first_decode_ms` plus recent per-decode costs. `timings`
   holds durations, counts and the model name only: never audio, never a transcript,
-  no paths and no host identity, so it is safe to quote in a bug report. Splitting
+  no paths and no host identity, so it is safe to quote in a bug report. A decode
+  names no model, so its figures belong to the model `last_load` names: a load of
+  another model drops them, and while `last_load` names a model other than the
+  payload's `model` (a Settings switch nothing has loaded yet) `last_final`,
+  `last_decode` and `decodes` are empty and the partial counts zero. Splitting
   the load episode is what makes a cold start legible -- a 1.6 GB model spends
   seconds in its digest verification before the recognizer is asked to do anything,
   and one total cannot tell that apart from a slow model.
@@ -1211,8 +1577,8 @@ transcription surfaces are deliberately open to an app token):
   artifact exist. `os`/`arch` are the GATEWAY's, since a dashboard may be open
   against another machine and the agent hand-off has to name the host that needs
   fixing. `ffmpeg_missing` on `GET /api/config/stt` is kept for compatibility.
-- `POST /api/stt/prepare`: starts or joins the transfer and returns its current state. Concurrent callers share one transfer behind the store's lock.
-- `POST /api/stt/prewarm`: starts local-provider preparation without waiting for completion. `useVoiceInput` calls it while the user reaches for the microphone so local initialization can overlap capture.
+- `POST /api/stt/prepare`: starts or joins the transfer and returns its current state. Concurrent callers share one transfer behind the store's lock, and a call after a cancelled one follows the transfer that call left running instead of starting another.
+- `POST /api/stt/prewarm`: starts local-provider preparation without waiting for completion. `useVoiceInput` calls it while the user reaches for the microphone so local initialization can overlap capture. It passes `stt.idle_evict_secs`, `stt.timeout_secs` and `stt.threads` as the boot warm does, so a press with no recording leaves the model to the configured idle window.
 - `POST /api/stt/ffmpeg/download`: starts or joins the decoder fetch, 202 then
   poll, the same contract as `prepare`. Refused 409 on a bundled interpreter
   (`stt_decoder_bundled`) and on a platform with no pinned artifact
@@ -1240,11 +1606,39 @@ read; the post-loop size comparison is then only reachable for a *short* respons
 which is the common failure and keeps its own message. The staging file comes from
 `tempfile.mkstemp`, written through the descriptor it returns: the name is
 unpredictable and the create is exclusive, so a symlink pre-planted at a guessable
-staging path cannot redirect the write.
+staging path cannot redirect the write. The connection opens through
+`asset_downloader.build_opener` with cross-host redirects allowed, which is that
+module's policy for a url that is a source constant or the operator's environment
+override (the default model host answers with a redirect to its own download host),
+and a hop that leaves https is refused. The ffmpeg decoder fetch shares the same
+streamer (`stream_pinned_payload`) and so the same policy.
+
+A transfer's own cleanup removes its staging file, and a process that ends mid-transfer
+(killed, stopped past its budget, restarted) never runs it. So
+`models.remove_stale_staging` deletes a staging name only where it finds a regular file,
+named as `mkstemp` names one, six hours without a write (`_STALE_STAGING_SECS`), whose lock
+it can take. Each transfer holds its file's lock (`platform_compat.try_acquire_lock`),
+where it can take one, from just after its create until its close, and the age covers the
+two moments outside it, unless a suspend or a clock jump of six hours lands inside one. A
+filesystem that cannot lock keeps every file; over NFS on Linux a lock is the process's, so
+there a transfer in the sweeping process is kept by its age alone. A model download sweeps
+every catalog model's names before it stages, and so does a load that accepts a file on
+disk (catalog or custom): a retry soon after a cut-off transfer keeps the young file, and
+no download follows. The decoder's fetch sweeps its own name, and once it lands the retired
+pins' names and the wheels those releases staged; its accepted load sweeps all of them, as
+an install already on the current pin may never fetch again. A symlink or directory under a
+staging name is left alone, a name changed after the check may go in its place, and a
+removal unlinks only that name.
 
 A file already on disk is verified against the pin too, on every model LOAD. Not once
 per session, because `WhisperEngine.ensure_loaded` settles residency before asking the store. It is not memoised against size and mtime because
 `os.utime` is available to anything that can write the file.
+A file that fails the pin is deleted and downloaded again. When the delete fails (on
+Windows, a virus scanner, the search indexer or a second Kiro Crew process holding the
+file open; elsewhere, a folder the gateway cannot write), the load is refused instead, with a `failed` status flagged `refused` that
+names the file: the download could not replace that file either, so falling through
+would start one transfer per load that cannot land. Once the file can be removed, the
+next load deletes it and downloads once.
 
 The digest is the second line of defence, not the first. Verifying and then handing a
 PATH to a native loader leaves a window in which the bytes can be swapped, and
@@ -1289,7 +1683,11 @@ The message names the file and the remedy: copy it to a temporary name in the sa
 directory, then rename that copy over the path. `ModelStore.ensure` still returns
 `None` rather than raising: it records a `failed` status flagged `refused` (shown on
 the settings page like any failure), starts no download, and `ensure_loaded` reports
-that message instead of "not downloaded". Not on the spawn path, deliberately —
+that message instead of "not downloaded". `ModelStore.status` is the one status the
+settings page shows, and while a download runs only that model's writes replace it.
+Every write is also kept per model, and `ensure_loaded` reads its own model's through
+`ModelStore.status_for`, so a check during another model's download keeps its reason.
+Not on the spawn path, deliberately —
 `cp -al`, `hardlink`, `jdupes -L`, `rdfind -makehardlinks` and dotfile managers all
 produce this shape, and refusing a spawn for it would cost every sandboxed spawn on
 that host rather than one model load. (`rsync --link-dest` and rsnapshot rotation link
@@ -1317,7 +1715,7 @@ The catalog is not the whole set. `stt.model` also accepts `custom`, which runs 
 - The path must resolve, symlinks followed, to a regular file strictly inside `models_dir()`. Any `..` component, an absolute path elsewhere, a symlink out of the directory, a catalog file name (the catalog download deletes or overwrites a file there) and a `.part` staging file are refused by `models.custom_model_file`, which returns the real path the engine then loads, and which runs when `PUT /api/config/stt` saves the field and again on every load.
 - The file is hashed on every load and refused on a mismatch, like a catalog file. A refused custom file is left in place, because it is the user's own file.
 - The catalog's seal checks apply too, and refuse the load with a `failed` status flagged `refused`: `models` and the whisper folder must be real directories (`sandbox.require_real_model_path`), so the resolved file sits under the read-only seal, and the hash is the same one-descriptor check (`_sha256_verified_file`), so a second hard link, a symlinked leaf or a change during the read refuses it. A link below the folder is followed and must stay inside it.
-- A half-configured pair degrades to the default model with a warning. A complete pair whose file is missing does NOT degrade: it fails at load with the reason in `ModelStore.status`, so a different model is never run in its place without a word.
+- A half-configured pair degrades to the default model with a warning. A complete pair whose file is missing does NOT degrade: it fails at load with the reason in `ModelStore.status_for("custom")` (and in `ModelStore.status` unless another model is downloading), so a different model is never run in its place without a word.
 - Both fields are owner-only on `GET`/`PUT /api/config/stt`. `config.json` is mounted read-only in the agent sandbox, so the pin cannot be rewritten to match a file an agent placed in the models directory.
 
 ## Caps and limits
@@ -1339,7 +1737,8 @@ restated here, because a copied constant goes stale silently.
 | `MAX_PHRASE_SECS` | `stt/session.py` | Phrase length before a commit is forced |
 | `PHRASE_SILENCE_MS` | `stt/session.py` | Sustained quiet needed to commit a phrase |
 | `MIN_DECODE_SECS`, `MIN_COMMIT_SECS` | `stt/session.py` | Floors below which a decode or a commit is not worth doing |
-| `THREAD_CEILING` | `stt/engine.py` | Extrapolation ceiling on the derived thread count |
+| `THREAD_CEILING` | `stt/limits.py` | Ceiling on the auto (derived) thread count; an explicit `stt.threads` is not bounded by it |
+| `MAX_THREADS` | `stt/limits.py` | A stored `stt.threads`; the engine lowers an explicit count to the cores this process may run on |
 | `DEFAULT_TIMEOUT_SECS` | `stt/engine.py` | One decode or one model load |
 | `DEFAULT_MAX_UTTERANCE_MS`, `MIN_SILENCE_MS` | `stt/vad.py` | Utterance backstop, and the floor on `stt.silence_ms` |
 
@@ -1355,7 +1754,7 @@ frame and the close, which is what lets a long-running client rotate to a fresh
 socket without loss. `ready` advertises the cap as `max_duration_ms` so that
 client can plan the rotation.
 
-The model fetch gets its own ceiling rather than borrowing the session's because it transfers a catalog entry rather than a dictation. `stt.models` uses a request timeout, while `_prepare_local_with_progress` also bounds how long a WebSocket waits. On the WebSocket timeout the transfer is shielded and left running:
+The model fetch gets its own ceiling rather than borrowing the session's because it transfers a catalog entry rather than a dictation. `stt.models` bounds each socket read with `_NETWORK_STALL_TIMEOUT_SECS`, while `_run_local_session` bounds the whole wait with `_MAX_MODEL_PREPARE_SECS` around `_relay_download_progress`. On the WebSocket timeout the transfer is shielded and left running:
 cancelling it would release the model store's transfer lock while its worker thread
 is still writing the staging file, and the next session would start a second write
 to the same path. Only the socket gives up; the bytes land for the next attempt.
@@ -1402,12 +1801,90 @@ snapshot, so anything the user typed before speaking survives, and the caret doe
 not jump. The snapshot clears on the final, so the next utterance starts from the
 newly committed text.
 
+The composer stays editable while the mic is live. Dictation owns one span: the words
+written since the user last edited. Before each partial or final, and once at the
+release, the live value is compared with the value dictation last wrote:
+
+- While they match, each partial replaces the span, as above. The caret follows the
+  dictation only while it sits at the end of the dictated words; anywhere else it, or a
+  selection, keeps its place in the text around them.
+- When they differ, the user has edited. The live value becomes the snapshot and the
+  words dictated so far are the user's text: no later partial, final or Esc rewrites
+  them. The next words go in at the user's caret, replacing a selection, or at the end
+  when no caret is known, and start a new span. This is the same contract as system
+  dictation: speech types at the cursor.
+- The streaming transport preserves recogniser segments. Words spoken in the segment
+  being edited stop streaming until the recogniser finishes that segment. Its remainder
+  after the words already taken over is then inserted once at the live caret, replacing
+  a selection. An exact extension contributes only that extension; a revision contributes
+  the whole final and can visibly repeat words the user already kept. The next segment
+  starts a new live span at the caret.
+- Esc removes the current span only when the composer verifiably still holds it, with
+  any typing after it kept; otherwise it leaves the composer as it is.
+- A streaming capture the user has edited never sends itself: an endpoint verdict
+  (`stt.endpointing`) is ignored, and a stop under `stt.submit_on_release` keeps the
+  draft, until the next capture starts. A send the user makes (Enter) is unaffected.
+  Whether the streaming capture was edited is decided once, as the composer reports
+  each new value: from the start of the capture to its stop, any value other than the
+  one dictation last wrote (before its first write, the one the capture started on) is
+  an edit. From that moment the dictation panel's hint stops naming the mic as the send
+  and shows the hint the setting-off case shows ("Esc to cancel, Enter to send"), and
+  the mic is labelled "Stop recording". Batch capture remains editable as on main: a
+  release still sends text typed before the stop, while a composer change between the
+  stop and transcript settlement keeps the result as a draft.
+- A host that renders a frame behind its state can show the value from before dictation's
+  own last write; that is not read as an edit.
+- While an IME composition is active in the composer, partials and finished remainders
+  are held. Composition is tracked once on the composer container for both editors, and
+  its end is reported a task after the composition commits. The held partial lands first,
+  followed by any one-shot remainder. Opening a composition counts as an edit, so the
+  capture stays a draft.
+
+After the release an untouched span keeps the ordinary drain rule: it replaces only the
+region it wrote. An edited capture is never rewritten after stop; only the edited
+segment's remainder lands, once, at the live caret.
+
+The dashboard applies these rules through the pure `dictationSpan.ts` transition model.
+The model keeps the shown transcript boundary, live owned span, taken segment, pending
+insert, composition hold and disarm state together. Each transition checks that shown
+segments stay within the transcript, a taken segment names an existing visible segment,
+and an owned span never overlaps a taken segment. A completed one-shot insert cannot be
+rewritten by a later close, and every composer value the model writes, including a
+restored draft after an empty hypothesis, remains recorded as dictation's own write.
+
+## Registered providers
+
+A composed edition can add STT providers through the `speech` slot on `PlatformContext` (`SpeechProviderRegistry.stt_providers()`; see `platform-context.md`). The default registry adds none, so a standalone install has exactly the built-in set.
+
+- **Collision rule.** A registered name may not be a built-in (`local`, `apple`, `transcribe`), a retired name or `off`, may not be blank and may not repeat. `speech_providers.validate_speech_registry` refuses any of these at boot with `PlatformCompositionError`, so an edition can add a provider but never replace one.
+- **Default precedence.** A stored `stt.provider` always wins. Only an absent key takes the edition's `default_stt()`, and only when that is `None` does it take core's `local`. An unusable stored value keeps its built-in fallback below, so a typo never reaches the edition default.
+- **Streaming.** A registered provider joins the streaming grant only when its `streaming` attribute is true. Positive membership stays the rule.
+- **A session limit the backend owns.** A streaming provider whose backend decides how long one session runs may set the optional `owns_session_limit = True` (`speech_providers.owns_session_limit`; exactly `True` only, as for `streaming`). Core then arms no deadline for its sessions and its `ready` frame carries no `max_duration_ms`, so the backend's limit is the only one and can change without a client release. When the backend ends a session at its limit, the provider emits an `error` event with `code: "stt_max_duration_exceeded"` after any trailing `final`. Core relays that code, so the dashboard shows its length-limit message, and audits the end as `timeout`, as it does its own cap. Such a provider must bound its own I/O (connect and read timeouts), because no core deadline will end a session whose backend stops answering. Without the attribute, `_MAX_STREAM_DURATION_SECS` applies, as it does to the built-in providers.
+- **A provider that reads only PCM WAV.** `transcribe_file` gets the clip as it was recorded: webm from the dashboard, ogg/Opus from Slack. A provider that reads only 16 kHz mono 16-bit PCM WAV may set the optional `needs_pcm_wav = True` (`speech_providers.needs_pcm_wav`; exactly `True` only). `transcribe_audio` then passes a clip already in that form unchanged and converts any other one into a temporary WAV with the decoder the built-in providers use (`_registered_clip`, through `_extract_segment`), which it removes after the call. The copy is bounded at `_MAX_AUDIO_SECS` plus one second, and a longer clip is refused rather than cut short. No decoder, a clip whose suffix the decoder pins to no demuxer (`_DEMUXER_BY_SUFFIX`; it is never converted, since a sniffed playlist would open the files it names), a failed decode or an over-length clip returns None without calling the provider, so the user sees the usual transcription failure: `batch_duration_cap_secs` stays None for a registered provider, so no caller probes the length up front and an over-length clip gets that failure, not the too-long message. Without the attribute, the provider gets the clip unchanged.
+- **Error codes a session may relay.** An `error` event's `code` reaches the client only when it is in `stt_stream.RELAYED_SESSION_ERROR_CODES`, today `stt_max_duration_exceeded` alone. Any other code, or none, is sent as `stt_session_failed`, so a provider can name a condition the dashboard already renders but cannot invent one it has no text for.
+
+### The capability `providers` list
+
+`GET /api/config/stt` serves `providers`, one entry per selectable provider, in `valid_stt_providers()` order: built-ins first in their usual order, then registered ones in registration order, with `off` last. A built-in entry is `{name, builtin: true}` and runs no probe; the dashboard reads built-in availability from its existing badge. A registered entry is:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | The `stt.provider` value. |
+| `label` | string | Display label. |
+| `builtin` | bool | Whether core ships it. |
+| `available` | bool | Whether it can run now, from the provider's `check()`. |
+| `reason` | string or null | Why it cannot run, in the provider's words. |
+| `action` | `{"kind": "login", "label": string}` or null | What the user can do. `login` names the account to sign in to. |
+| `error` | bool | True only when the provider's `check()` timed out or raised (`speech_providers.check_status`). False for a missing prerequisite such as a login or an install. |
+
+The Settings picker (`SttSettings`, through `lib/speechProviders.ts`) renders its options from this list. An unavailable registered provider stays selectable; while it is selected, `SpeechProviderNotice` shows its `reason` under the picker. An `error` row is a failure, so it renders through `ErrorNotice`, with the agent hand-off only while no AWS profile or region draft is unsaved. Any other row is status text, with a sign-in hint naming `action.label` for a `login` action. Built-ins keep the availability badge and messages above, so a standalone install shows no new text. An older gateway that serves bare names, or no list, still renders: bare names read as available built-ins, and no list falls back to `FALLBACK_PROVIDERS`.
+
 ## Legacy provider values
 
-`_validated_stt_provider` in `config/sections_stt.py` accepts `local`, `apple`, `transcribe`, and `off`. Two classes of stored value fall outside that set and degrade differently, each logging the replacement once per process rather than preventing the gateway from loading a voice setting:
+`_validated_stt_provider` in `config/sections_stt.py` accepts `local`, `apple`, `transcribe`, `off`, and any name an edition registered (see Registered providers). Two classes of stored value fall outside that set and degrade differently, each logging the replacement once per process rather than preventing the gateway from loading a voice setting:
 
 - Persisted `whisper`, `mlx`, `parakeet`, or `faster` (the retired names) degrade to `local`: each was a local recogniser the user had working, and the resident engine recognises the same speech.
-- Any other value degrades to `off`. An unknown value used to degrade to `local`, which put a typo or a guessed value onto the one provider that links a native library into the gateway; a user told to set `stt.provider off` while that library was crashing on model load got the crashing engine back, and learned it only from a WARNING line (kirodotdev/KiroCrew#13179). Failing closed is the one reading that cannot make things worse. `kirocrew config set stt.provider <value>` refuses a value outside the enum at the write, so a stored unknown value can only arrive from a hand edit or an older writer.
+- Any other value degrades to `off`, never to `local`, the one provider that links a native library into the gateway: a typo must not put a user who set `stt.provider off` while that library crashes back onto the crashing engine. Failing closed is the one reading that cannot make things worse. `kirocrew config set stt.provider <value>` refuses a value outside the enum at the write, so a stored unknown value can only arrive from a hand edit or an older writer.
 
 `stt.models` resolves legacy model aliases to a catalog entry; unknown models fall back through the loader's validation path.
 

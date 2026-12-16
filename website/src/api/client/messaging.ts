@@ -7,8 +7,25 @@
 
 import type { ClientTransport } from './transport'
 
+/** A registered Slack Code switch: its `slack.<key>` config key, the
+ *  manifest feature it renders and the key the GET reports it under. The union
+ *  mirrors the server's `slack_manifest.FEATURES`; a new switch is
+ *  registered by adding its key here (and to `SLACK_CODE_SWITCHES`), and the
+ *  config, save and capability fields below follow from it. */
+export type SlackCodeSwitchKey = 'agent_sessions' | 'code_channels' | 'slack_mcp'
+
+/** Per registered switch, the toggle as saved (`<key>`) and whether the
+ *  installed app can run it (`<key>_capability`; absent for a manifest-only
+ *  switch such as `slack_mcp`, which the gateway runs nothing for). */
+export type SlackCodeSwitchFields =
+  & { [K in SlackCodeSwitchKey]?: boolean }
+  & { [K in SlackCodeSwitchKey as `${K}_capability`]?: SlackCapability }
+
 /** Slack config as returned by GET /api/slack/config (secrets masked). */
-export interface SlackConfigData {
+export interface SlackConfigData extends SlackCodeSwitchFields {
+  /** Connections offers the Slack card, the only way to use what the Slack MCP
+   *  switch adds; without it the page hides that switch unless it is on. */
+  slack_mcp_card?: boolean
   connected: boolean
   connect_error: string
   configured: boolean
@@ -20,16 +37,191 @@ export interface SlackConfigData {
   owner_id: string
   command: string
   allowed_enterprise_ids: string[]
+  /** `slack.tracking_channels`, IDs only: the channels the agent may post to.
+   *  Absent on an older gateway. */
+  tracking_channels?: string[]
   reactions_enabled: boolean
   show_thinking: boolean
   /** Sidebar folder this channel's sessions are filed into ("" = off, the default). */
   session_folder?: string
   /** Open a Slack thread in the owner's bot DM for every new dashboard session on its first message. */
   auto_link_sessions?: boolean
+  /** `slack.show_in_session_list`: list conversations that start in Slack in the session list (off by default). */
+  show_in_session_list?: boolean
+  /** `slack.code_channel_dispatch`: let a code channel's conductor hand work to
+   *  worker sessions. The sub-toggle under Code channels; off when unset. */
+  code_channel_dispatch?: boolean
+  /** Turning Code channels on now also turns helper agents on: neither config
+   *  file stores a value yet (an explicit off is kept). Absent reads as false. */
+  code_channel_dispatch_on_enable?: boolean
+  /** `config.local.json` sets `slack.code_channel_dispatch`, so a save here cannot
+   *  change it (the server refuses one with 409). */
+  code_channel_dispatch_overlay?: boolean
+  /** `pinned`: the value shown is the one `config.local.json` sets; `unreadable`:
+   *  the file cannot be read, so what it sets is unknown; `absent`: not set there. */
+  code_channel_dispatch_overlay_state?: 'pinned' | 'unreadable' | 'absent'
+  /** Where `config.local.json` is, home shown as `~` (for the notes that name it). */
+  code_channel_dispatch_overlay_path?: string
+  /** What a new code-channel session starts with (null = not set here). */
+  code_channel_defaults?: SlackCodeChannelDefaults
+  /** How a new code-channel session resolves right now, from the saved defaults. */
+  code_channel_effective?: SlackCodeChannelEffective
+  /** Saved defaults that no longer resolve: "folder_missing", "agent_missing". */
+  code_channel_warnings?: string[]
+  /** What an unset default folder means: the auto folder (top level), its id
+   *  once it exists, and the agent an earlier release created it with. */
+  code_channel_auto_folder?: SlackCodeAutoFolder
+  /** `slack.conductor_mode`, "Always use conductor mode", as chosen: new threads
+   *  open as Conductor threads and new code channels run in conductor mode. null
+   *  (or absent) is never chosen: threads start as normal chats, and new code
+   *  channels follow `code_channel_defaults.conductor_mode`. */
+  conductor_mode?: boolean | null
+  /** The conductor mode agent (`agent.crew_mode_agent`) "Always use conductor mode" runs. */
+  code_channel_conductor_agent?: string
+  /** Whether `config.local.json` sets `slack.conductor_mode`:
+   *  `pinned` or `unreadable` disables the switch (the PUT refuses a change). */
+  conductor_mode_overlay_state?: 'pinned' | 'unreadable' | 'absent'
+  /** The agents the code-channel default-agent picker offers; null when they
+   *  could not be listed. */
+  code_channel_agents?: string[] | null
 }
 
-/** Writable Slack config fields sent to PUT /api/slack/config. */
-export interface SlackConfigSave {
+export interface SlackCodeAutoFolder {
+  name: string
+  /** The `default_agent` earlier releases created the folder with: still on the
+   *  auto folder, it reads as no folder agent (the folder was never edited). */
+  legacy_agent: string
+  id: string | null
+  /** Two top-level folders share the name: neither is used and none is created. */
+  ambiguous?: boolean
+}
+
+/** One feature's capability. reason: "" | missing_scope | feature_disabled |
+ *  not_allowed_token_type | scopes_unknown. */
+export interface SlackCapability {
+  available: boolean
+  reason: string
+  /** The bot scope the feature needs (e.g. code_channels:manage). */
+  scope: string
+}
+
+/** `slack.code_channel_defaults`. Every field optional; null falls through. */
+export interface SlackCodeChannelDefaults {
+  folder: string | null
+  agent: string | null
+  model: string | null
+  reasoning_effort: string | null
+  /** "trust_reads" | "trust"; null is "ask" (Normal). */
+  approval_mode?: string | null
+  /** Read-only: "Always use conductor mode" as a new code channel reads it, which
+   *  is the earlier code-channel key while `slack.conductor_mode` is unset. */
+  conductor_mode?: boolean | null
+}
+
+/** The effective start state of a new code-channel session. */
+export interface SlackCodeChannelEffective {
+  folder: { id: string; path: string; project_dir: string; default_agent: string } | null
+  agent: string | null
+  /** "conductor" | "default" | "folder" | "slack" | "" */
+  agent_source: string
+  model: string | null
+  reasoning_effort: string | null
+  project_dir: string | null
+  /** "folder" | "origin" | "" */
+  project_source: string
+  /** "ask" | "trust_reads" | "trust": the approval mode the session is created in. */
+  approval_mode?: string
+  /** The agent Slack uses when nothing else names one. */
+  slack_agent: string
+  /** The folder's path; the auto folder's name when no folder is set. */
+  folder_path?: string | null
+  /** The auto folder does not exist yet; the first code channel creates it. */
+  folder_auto_create?: boolean
+}
+
+/** One manifest delta: what a switch adds to (or removes from) the Slack app. */
+export interface SlackManifestChange {
+  added_scopes: string[]
+  removed_scopes: string[]
+  added_events: string[]
+  removed_events: string[]
+  added_features: string[]
+  removed_features: string[]
+  /** `oauth_config.scopes.user`: a bot token cannot confirm these. */
+  added_user_scopes: string[]
+  /** User scopes the switch drops from the manifest (Slack tools drops `search:read`). */
+  removed_user_scopes: string[]
+  /** `<path>: <value>` lines (`settings.is_mcp_enabled: true`); unconfirmable too. */
+  added_settings: string[]
+}
+
+/** GET /api/slack/manifest/status: the installed app vs the manifest the switches need. */
+export interface SlackManifestStatus {
+  features: string[]
+  required_scopes: string[]
+  required_events: string[]
+  required_features: string[]
+  /** Per switch, what turning it on adds to the base manifest. */
+  feature_changes: Record<string, SlackManifestChange>
+  install: {
+    /** up_to_date | needs_update | feature_disabled | unknown | not_configured | token_rejected */
+    status: string
+    missing_scopes: string[]
+    extra_scopes: string[]
+    disabled_features: string[]
+    app_id: string
+    team_id: string
+    reason: string
+  }
+  /** The app's App Manifest page on api.slack.com, when Slack named the app. */
+  app_manifest_url: string | null
+  /** The app's Basic Information page (App-Level Tokens); absent on an older gateway. */
+  app_basic_info_url?: string | null
+  /** A link that opens the bot's DM in Slack; absent on an older gateway. */
+  app_dm_url?: string | null
+}
+
+/** One person on `slack.shared_access.user_ids`, and whether they are admitted. */
+export interface SlackSharedUser {
+  user_id: string
+  /** Slack display or real name; "" when Slack gave none or was not asked. */
+  name: string
+  /** Admitted: on the list ("listed"), or confirmed by Slack ("ok") when
+   *  `verify_with_slack` is on. */
+  confirmed: boolean
+  /** "listed" | "ok" | "user_not_found" | "bot_user" | "deactivated" |
+   *  "other_workspace" | "owner" | "unverifiable" | "malformed_id" */
+  reason: string
+  /** The role the owner stored; absent for the owner's own ID and on an older gateway. */
+  role?: SlackSharedRole
+  /** The name the owner stored for this person; "" when none. */
+  stored_name?: string
+  /** The person's own permission lines; empty when the list does not load whole. */
+  lines?: string[]
+  /** False when the person's list is over a size limit or holds a line that cannot be used. */
+  lines_ok?: boolean
+}
+
+/** A listed person's role. The owner has none. */
+export type SlackSharedRole = 'member' | 'guest'
+
+/** GET /api/slack/shared-access. */
+export interface SlackSharedAccessData {
+  enabled: boolean
+  /** Slack checks each listed id (`slack.shared_access.verify_with_slack`); absent on an older gateway. */
+  verify_with_slack?: boolean
+  users: SlackSharedUser[]
+  /** True on a remote session: writes are accepted from this machine only. */
+  read_only: boolean
+  /** The lines for every listed person; `ok` is false when the list does not load whole. Absent on an older gateway. */
+  everyone?: { lines: string[]; ok: boolean }
+  /** Size limits of a name and of each list of lines. Absent on an older gateway. */
+  limits?: { name: number; person_lines: number; person_chars: number; everyone_lines: number; everyone_chars: number }
+}
+
+/** Writable Slack config fields sent to PUT /api/slack/config. Each registered
+ *  Slack Code switch is sent under its own `slack.<key>` key. */
+export interface SlackConfigSave extends Partial<Record<SlackCodeSwitchKey, boolean>> {
   bot_token: string
   bot_token_clear: boolean
   app_token: string
@@ -37,12 +229,25 @@ export interface SlackConfigSave {
   owner_id: string
   command: string
   allowed_enterprise_ids: string[]
+  /** Tracked channels to add and to remove, as an edit: a channel added in
+   *  Slack since the page loaded, and each entry's activation and agent, stay. */
+  tracking_channels_add?: string[]
+  tracking_channels_remove?: string[]
   reactions_enabled: boolean
   show_thinking: boolean
   /** Sidebar folder this channel's sessions are filed into ("" = off, the default). */
   session_folder?: string
   /** Open a Slack thread in the owner's bot DM for every new dashboard session on its first message. */
   auto_link_sessions?: boolean
+  /** `slack.show_in_session_list`: list conversations that start in Slack in the session list (off by default). */
+  show_in_session_list?: boolean
+  /** Sent when its switch is flipped, and with the flip that turns Code channels on. */
+  code_channel_dispatch?: boolean
+  /** `slack.conductor_mode`, "Always use conductor mode". Sent when the switch is
+   *  flipped; an off is stored as false. */
+  conductor_mode?: boolean
+  /** Keys sent replace the stored value (null clears); omitted keys are kept. */
+  code_channel_defaults?: Partial<Omit<SlackCodeChannelDefaults, 'conductor_mode'>>
 }
 
 /** Discord config as returned by GET /api/discord/config (secret masked). */
@@ -65,8 +270,27 @@ export interface DiscordConfigData {
   reactions_enabled: boolean
   /** Surface the model's reasoning as a Discord subtext note. Default off. */
   show_thinking: boolean
+  /** The "Finished in … · ctx …%" line under each reply. Default on. */
+  show_timing_footer?: boolean
   /** Sidebar folder this channel's sessions are filed into ("" = off, the default). */
   session_folder?: string
+  /**
+   * The connected bot's invite links (OAuth authorize URLs): server threads, and
+   * DMs only. Empty while the bot is not connected, since the application id comes
+   * from the live connection.
+   */
+  install_url?: string
+  install_url_dm_only?: string
+}
+
+/** GET /api/discord/intents: what Discord says the bot's Message Content intent is set to. */
+export interface DiscordIntentsData {
+  /** "limited" is on, capped at 100 servers until the app is verified. */
+  message_content: 'enabled' | 'limited' | 'disabled' | 'unknown'
+  /** The app's id (a snowflake), or "" when the check got no answer. */
+  application_id: string
+  /** Why the check got no answer: a status code or an error type. */
+  error: string
 }
 
 /** Telegram config as returned by GET /api/telegram/config (secret masked). */
@@ -105,6 +329,7 @@ export interface DiscordConfigSave {
   soft_threshold_pct: number
   reactions_enabled: boolean
   show_thinking: boolean
+  show_timing_footer?: boolean
   /** Sidebar folder this channel's sessions are filed into ("" = off, the default). */
   session_folder?: string
 }
@@ -192,6 +417,8 @@ export interface FeishuConfigData {
   sdk_install_supported?: boolean
   /** Install command naming the gateway's OWN interpreter; "" when not useful. */
   sdk_install_command?: string
+  /** True on the desktop app while the SDK is missing: the panel installs it itself. */
+  sdk_install_in_app?: boolean
 }
 
 /** Writable Feishu config fields sent to PUT /api/feishu/config. */
@@ -374,6 +601,9 @@ export interface WhatsAppGroup {
   rules: string
   /** Minimum seconds between agent replies in this group (anti-flood). */
   cooldown_s: number
+  /** Numbers admitted in this group in place of the global allowed_wa_ids.
+   *  Absent means the global list applies; carried through edits unchanged. */
+  allowed_wa_ids?: string[]
 }
 
 /** WhatsApp (personal account, QR-paired via neonize) config from
@@ -384,6 +614,10 @@ export interface WhatsAppConfigData {
   configured: boolean
   connected: boolean
   connect_error: string
+  /** Whether `connect_error` reports a failure (a broken link, a missing SDK, a
+   *  start exception) rather than a step still to take, such as the pairing
+   *  instruction. Absent from a gateway that predates the field. */
+  connect_failed?: boolean
   read_only: boolean
   enabled: boolean
   /** Who may DM the agent: only the linked number (self), an allow-list, anyone
@@ -417,21 +651,39 @@ export interface WhatsAppConfigSave {
   session_folder?: string
 }
 
-export function createMessagingEndpoints({ get, post, put, j }: ClientTransport) {
+export function createMessagingEndpoints({ get, post, put, del, j }: ClientTransport) {
   const channelConfigs = {
     // Slack integration config
     getSlackConfig: () => get('/api/slack/config').then(j) as Promise<SlackConfigData>,
-    getSlackManifest: () => get('/api/slack/manifest').then(j) as Promise<{ alias: string; manifest: string; create_url: string }>,
-    saveSlackConfig: (body: Partial<SlackConfigSave>) => put('/api/slack/config', body).then(j) as Promise<{ ok: boolean; restart_required: boolean; verify_warning: string }>,
+    /** With *alias*, the manifest and create link for a NEW app named after it;
+     *  without, the ones for this install (alias read back from `slack.command`). */
+    getSlackManifest: (alias?: string) => get(`/api/slack/manifest${alias ? `?alias=${encodeURIComponent(alias)}` : ''}`).then(j) as Promise<{ alias: string; manifest: string; create_url: string; command?: string; features?: string[]; org_guide_url?: string | null }>,
+    getSlackManifestStatus: (refresh = false) => get(`/api/slack/manifest/status${refresh ? '?refresh=1' : ''}`).then(j) as Promise<SlackManifestStatus>,
+    /** The agents a defaults save accepts with default folder *folder* ('' = the auto folder). */
+    getSlackCodeChannelAgents: (folder: string) => get(`/api/slack/code-channel-agents?folder=${encodeURIComponent(folder)}`).then(j) as Promise<{ agents: string[] | null }>,
+    saveSlackConfig: (body: Partial<SlackConfigSave>) => put('/api/slack/config', body).then(j) as Promise<{ ok: boolean; restart_required: boolean; reconnect_required?: boolean; verify_warning: string }>,
+    /** Re-run the Slack handshake from the saved credentials, without a gateway restart. */
+    reconnectSlack: () => post('/api/slack/reconnect', {}).then(j) as Promise<{ connected: boolean; connect_error: string }>,
+    getSlackSharedAccess: () => get('/api/slack/shared-access').then(j) as Promise<SlackSharedAccessData>,
+    setSlackSharedAccess: (enabled: boolean) => put('/api/slack/shared-access', { enabled, confirm: enabled }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
+    /** Add one person by Slack member ID or by email (the server looks the email up and keeps the ID). */
+    addSlackSharedUser: (target: { user_id: string } | { email: string }) => post('/api/slack/shared-access/users', target).then(j) as Promise<{ ok: boolean; user: SlackSharedUser }>,
+    removeSlackSharedUser: (userId: string) => del('/api/slack/shared-access/users/' + encodeURIComponent(userId)).then(j) as Promise<{ ok: boolean }>,
+    /** Set one listed person's role or name. `member` carries the confirm the server asks for: call it only after the page's confirm dialog. */
+    setSlackSharedPerson: (userId: string, change: { role: SlackSharedRole } | { name: string }) =>
+      put('/api/slack/shared-access/users/' + encodeURIComponent(userId), 'role' in change && change.role === 'member' ? { ...change, confirm: true } : change)
+        .then(j) as Promise<{ ok: boolean; user_id: string; role: SlackSharedRole; stored_name: string }>,
     // Discord integration config
     getDiscordConfig: () => get('/api/discord/config').then(j) as Promise<DiscordConfigData>,
-    saveDiscordConfig: (body: Partial<DiscordConfigSave>) => put('/api/discord/config', body).then(j) as Promise<{ ok: boolean; restart_required: boolean; verify_warning: string }>,
+    getDiscordIntents: () => get('/api/discord/intents').then(j) as Promise<DiscordIntentsData>,
+    saveDiscordConfig: (body: Partial<DiscordConfigSave>) => put('/api/discord/config', body).then(j) as Promise<{ ok: boolean; restart_required: boolean; verify_warning: string; reconnect_error?: string }>,
     // Telegram integration config
     getTelegramConfig: () => get('/api/telegram/config').then(j) as Promise<TelegramConfigData>,
     saveTelegramConfig: (body: Partial<TelegramConfigSave>) => put('/api/telegram/config', body).then(j) as Promise<{ ok: boolean; restart_required: boolean; verify_warning: string }>,
     getWeComConfig: () => get('/api/wecom/config').then(j) as Promise<WeComConfigData>,
     getFeishuConfig: () => get('/api/feishu/config').then(j) as Promise<FeishuConfigData>,
     saveFeishuConfig: (body: Partial<FeishuConfigSave>) => put('/api/feishu/config', body).then(j) as Promise<{ ok: boolean; restart_required: boolean; verify_warning: string }>,
+    installFeishuSdk: () => post('/api/feishu/sdk/install', {}).then(j) as Promise<{ ok: boolean; restart_required: boolean }>,
     saveWeComConfig: (body: Partial<WeComConfigSave>) => put('/api/wecom/config', body).then(j) as Promise<{ ok: boolean; restart_required: boolean; verify_warning: string }>,
     // Webex integration config
     getWebexConfig: () => get('/api/webex/config').then(j) as Promise<WebexConfigData>,

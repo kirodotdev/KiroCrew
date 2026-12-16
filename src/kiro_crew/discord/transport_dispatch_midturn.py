@@ -13,7 +13,7 @@ state on the instance, and a patch of the method on the class or on an instance
 reaches every caller.
 
 Instance fields read (a call on one included): ``_active_renderers``,
-``_session_resume``, ``client``, ``sessions``.
+``_session_resume``, ``_turn_channels``, ``client``, ``sessions``.
 
 Instance fields assigned, or whose mapping is changed: none.
 """
@@ -24,6 +24,8 @@ import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.discord.transport_dispatch_origin import _CHANNEL, _inbound_origin
+from kiro_crew.messaging.link import DM_SCOPE_UNIFIED, channel_namespace_of
+from kiro_crew.messaging.queue_drain import drain_when_free
 from kiro_crew.messaging.queue_receipt import STEER_ACK_EMOJI as _STEER_ACK_EMOJI
 from kiro_crew.messaging.transport import InboundMessage
 
@@ -116,6 +118,12 @@ async def _handle_busy(
     assert self.client is not None
     channel_id = msg.conversation_id
     mode = override_mode or str(self._live_cfg().messaging.queue_mode)
+    if msg.thread_id and not self._is_owner(msg.user_id):
+        # A thread's running turn may be the owner's, which carries the owner's
+        # auto-approve grants; another member's words must not steer it. Queued,
+        # the message runs later as that sender's own turn, without them. A DM
+        # channel has one writer, so a turn it is running is the sender's own.
+        mode = "queue"
     if mode != "queue" and not msg.attachments:
         provider = self.sessions.get_provider(session_key)
         steer = getattr(provider, "steer", None)
@@ -123,8 +131,21 @@ async def _handle_busy(
         # dispatcher for the post-turn-bookkeeping race rationale).
         has_active = getattr(provider, "has_active_turn", None)
         live = has_active is None or bool(has_active())
+        # A steered message is answered in the running turn's channel. Under
+        # ``dm_scope = "unified"`` that turn can be another person's, so a message
+        # from a different channel takes the queue path and runs as its sender's own
+        # turn (as ``telegram/dispatch/midturn.py``). A turn this dispatcher did not
+        # start records no channel, and a record whose provider is not the key's
+        # current one is left from a turn a reset replaced: on a unified key that
+        # turn may be anyone's, on any other key it is this conversation's.
+        turn_channel = self._turn_channels.get(session_key)
+        if turn_channel is not None and turn_channel[1] is provider:
+            own_turn = turn_channel[0] == channel_id
+        else:
+            own_turn = channel_namespace_of(session_key) != DM_SCOPE_UNIFIED
         steered = bool(
             live
+            and own_turn
             and getattr(provider, "supports_steer", False)
             and steer is not None
             and await steer(text)
@@ -159,3 +180,9 @@ async def _handle_busy(
         person_origin=msg.person_origin,
     ):
         await self.handle_message(msg)
+    else:
+        # A turn Discord did not start (dashboard, cron, auto-nudge) ends without
+        # draining this queue, so drain once the lease is free. Behind a Discord
+        # turn, the later of this and that turn's own drain finds the queue empty
+        # or is folded into the other by ``drain_until_quiet``.
+        drain_when_free(channel=_CHANNEL, session_key=session_key, is_busy=self.sessions.is_busy)

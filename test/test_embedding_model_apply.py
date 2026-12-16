@@ -131,9 +131,12 @@ class TestGatedCandidateLifecycle:
         cand = emb.LlamaCppEmbedder(
             model_path=_write_model(tmp_path / "m.gguf"), dim=0, serving=False
         )
-        cand._load_model()
-        assert cand.dim == 768
-        assert cand.is_ready() is True
+        try:
+            cand._load_model()
+            assert cand.dim == 768
+            assert cand.is_ready() is True
+        finally:
+            cand.close()  # the published model's idle evictor ends with the test
 
     def test_boot_mismatch_refusal_is_unchanged_by_adopt_mode(
         self, tmp_path, monkeypatch
@@ -428,19 +431,23 @@ class TestNonObjectJsonBody:
         the two properties that made the inline version
         correct: the handler consults the guard BEFORE its first ``.get()``,
         and the guard is a general ``isinstance(body, dict)`` test rather than a
-        list-only special case. The parametrized cases above prove the
-        generality behaviorally; this catches a refactor that reorders or drops
-        the call while the parametrized cases still pass for another reason.
+        list-only special case. ``read_bounded_json`` applies that test through
+        ``body_not_object_error``, so the shape check is pinned there and the
+        call to it inside ``read_bounded_json``. The parametrized cases above
+        prove the generality behaviorally; this catches a refactor that reorders
+        or drops the call while the parametrized cases still pass for another
+        reason.
         """
         import inspect
 
-        from kiro_crew.dashboard.handlers._shared import read_bounded_json
+        from kiro_crew.dashboard.handlers._shared import body_not_object_error, read_bounded_json
         from kiro_crew.dashboard.handlers.memory import api_memory_embedding_model
 
         src = inspect.getsource(api_memory_embedding_model)
         assert "read_bounded_json(" in src
         assert src.index("read_bounded_json(") < src.index('body.get("path"')
-        assert "isinstance(body, dict)" in inspect.getsource(read_bounded_json)
+        assert "body_not_object_error(body)" in inspect.getsource(read_bounded_json)
+        assert "isinstance(body, dict)" in inspect.getsource(body_not_object_error)
 
 
 class TestApplyIsAudited:
@@ -722,25 +729,6 @@ class TestCommitTimeGenerationCheck:
             assert row is not None
         finally:
             store.close()
-
-    def test_lazy_backfill_generation_is_sampled_before_the_embed(self) -> None:
-        """Sampling AFTER _try_embed returns would tag an old blob as current.
-
-        _try_embed returns None when a swap spans its own call, so the only value
-        that identifies the blob's space is the one read BEFORE the embed. This
-        asserts the source order, since the post-return gap is a few instructions
-        wide and cannot be driven deterministically from a test.
-        """
-        import inspect
-
-        src = inspect.getsource(VectorMemoryStore.write_lesson)
-        sample = src.find("backfill_generation = self._space_generation")
-        embed = src.find("existing_emb = self._try_embed(")
-        assert -1 not in (sample, embed), "lazy-backfill sampling not found"
-        assert sample < embed, (
-            "the generation must be sampled BEFORE the embed, or a swap in the "
-            "post-return gap tags a previous-space blob with the new generation"
-        )
 
     def test_both_persisting_paths_recheck_under_the_lock(self) -> None:
         """Guard against a refactor dropping the re-check from either path."""
@@ -1370,6 +1358,24 @@ class TestConfigWrite:
         with pytest.raises(ValueError):
             await _write_embed_model_config(str(model), 0)
         assert cfg.read_text(encoding="utf-8") == "{ this is not json"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("section", [[], ["embedding_dim"], "embedding_dim=8", 5])
+    async def test_a_memory_section_that_is_not_an_object_is_refused_and_kept(
+        self, tmp_path: Path, monkeypatch, section: object
+    ) -> None:
+        from kiro_crew.dashboard.handlers.memory import _write_embed_model_config
+
+        cfg = tmp_path / "config.json"
+        original = json.dumps({"memory": section, "agent": {"default_agent": "kirocrew"}})
+        cfg.write_text(original, encoding="utf-8")
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.memory.config_path", lambda: cfg)
+
+        model = _write_model(tmp_path / "m.gguf")
+        # A clear refusal, not a TypeError/AttributeError the model card would show.
+        with pytest.raises(ValueError, match="'memory' is not an object"):
+            await _write_embed_model_config(str(model), 0)
+        assert cfg.read_text(encoding="utf-8") == original
 
 
 class TestStatusEndpointCarriesProgress:

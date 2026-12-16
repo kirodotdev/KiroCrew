@@ -4,8 +4,8 @@ status: draft
 kind: framework
 author: Koen Vincent (koenvincent)
 created: 2026-09-23
-last-audited: 2026-09-23
-audited-at: 18f9984b0
+last-audited: 2026-11-19
+audited-at: fc89562d69
 doc-pr:
 implementation-prs: []
 tracking-issues: []
@@ -538,7 +538,7 @@ operator is never told a control covers nothing when it may well be active.
 
 The effective transport posture is that shape of fact, so it is registered as a
 control rather than written as prose: an entry in `_CONTROLS`
-(`src/kiro_crew/security_posture.py`) whose items are the methods
+(`src/kiro_crew/security_posture_controls.py`) whose items are the methods
 `allowed_methods` currently permits. `SecurityPanel` already states the dividing
 line this follows — every control whose posture is a count belongs in the
 registry, and the panel itself carries only qualitative descriptions.

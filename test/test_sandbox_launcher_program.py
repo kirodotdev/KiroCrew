@@ -10,7 +10,8 @@ the same filesystem, so the name then reports the stand-in's device and inode ex
 no-follow pins, the post-mount read-back, the carried identities -- runs for real.
 
 The helpers here (:func:`payload`, :class:`RecordingLibc`, :class:`CoveringLibc`,
-:func:`launch`) are shared with the other launcher suites, which import them.
+:func:`launch`, :func:`program_on_disk`) are shared with the other launcher suites, which
+import them.
 """
 
 from __future__ import annotations
@@ -18,18 +19,21 @@ from __future__ import annotations
 import ast
 import ctypes
 import errno
-import importlib.util
 import os
+import re
+import shutil
 import stat
 import sys
 import tempfile
 from importlib import resources
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from kiro_crew import sandbox_launcher, sandbox_launcher_program, sandbox_plan
+from kiro_crew.testing.module_table import load_private_copy
 
 try:
     import fcntl
@@ -46,6 +50,7 @@ pytestmark = pytest.mark.skipif(
 
 _MS_BIND = 4096
 _MS_REMOUNT = 32
+_MS_RDONLY = 1
 
 
 def payload(**overrides: Any) -> dict[str, Any]:
@@ -59,16 +64,20 @@ def payload(**overrides: Any) -> dict[str, Any]:
         "real_gid": os.getgid(),
         "sensitive_dirs": [],
         "seal_windowless_masks": [],
+        "seal_windowed_masks": [],
         "sensitive_dir_ids": {},
         "private_dirs": [],
         "private_dir_ids": {},
         "readonly_dirs": [],
+        "parent_pins": [],
+        "mask_parent_pins": [],
         "writable_dirs": [],
         "sensitive_files": [],
         "fail_closed_file_masks": [],
         "alias_credential_ids": [],
         "required_mask_targets": [],
         "mask_occupants": {},
+        "published_file_record": {},
         "crew_home_aliases": [],
         "expose_files": [],
         "env_prefixes": [],
@@ -80,7 +89,15 @@ def payload(**overrides: Any) -> dict[str, Any]:
         "strict_host_key_opt": "",
         "stand_in_roots": [],
     }
-    unknown = set(overrides) - set(base)
+    # Emitted only when the operator configured the read-only layer.
+    optional = {
+        "config_file_display",
+        "operator_readonly_dirs",
+        "operator_writable_dirs",
+        "bus_sockets",
+        "keep_session_bus",
+    }
+    unknown = set(overrides) - set(base) - optional
     assert not unknown, f"not a payload key: {sorted(unknown)}"
     base.update(overrides)
     return base
@@ -236,6 +253,55 @@ class CoveringLibc(RecordingLibc):
         return path
 
 
+class _OsProxy:
+    """Override only a consumer's os binding, preserving any earlier scoped hooks."""
+
+    def __init__(self, base: Any, **overrides: Any) -> None:
+        self._base = base
+        self.__dict__.update(overrides)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._base, name)
+
+
+def read_back_read_only_remounts(monkeypatch: pytest.MonkeyPatch) -> set[tuple[int, int]]:
+    """Make ``os.fstatvfs`` report ``ST_RDONLY`` for what a fake libc remounted read-only.
+
+    A fake mount changes no mount flag, so the launcher's check that a sealed root is on a
+    read-only mount would never pass. Every successful ``MS_REMOUNT|MS_RDONLY`` a
+    :class:`RecordingLibc` makes records its target's identity, and a descriptor on one of
+    those reads back as read-only. That goes by inode, where a kernel keeps the flag per
+    mount; it agrees while :class:`CoveringLibc` leaves the sealed stand-in one path, and
+    ``test_scratch_root_seal_stage_mounts.py`` models the mounts where a stand-in has two.
+    Returns the set, which a test may edit to stand for a
+    mount that is not read-only. *monkeypatch* is the stack the patches go on: an autouse
+    fixture passes ``_floor_monkeypatch``, so a test's own ``monkeypatch.undo()`` keeps them.
+    """
+    sealed: set[tuple[int, int]] = set()
+    mount = RecordingLibc.mount
+
+    def _mount(self, source, target, fstype, flags, data):  # noqa: ANN001, ANN202
+        result = mount(self, source, target, fstype, flags, data)
+        if result == 0 and flags & _MS_REMOUNT and flags & _MS_RDONLY:
+            sealed_id = identity(target)
+            if sealed_id is not None:
+                sealed.add(sealed_id)
+        return result
+
+    real_fstatvfs = os.fstatvfs
+
+    def _fstatvfs(fd: int) -> Any:
+        vfs = real_fstatvfs(fd)
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) in sealed:
+            return SimpleNamespace(f_flag=vfs.f_flag | os.ST_RDONLY)
+        return vfs
+
+    monkeypatch.setattr(RecordingLibc, "mount", _mount)
+    monkeypatch.setattr(program, "os", _OsProxy(program.os, fstatvfs=_fstatvfs))
+    return sealed
+
+
 def launch(
     tmp_path: Path,
     plan: dict[str, Any] | None = None,
@@ -333,9 +399,38 @@ class _Home:
         return payload(**fields)
 
 
-# --------------------------------------------------------------------------- #
-# The rendered program is this module, plus the plan.
-# --------------------------------------------------------------------------- #
+# The rendered program is this module and its parts, plus the plan.
+
+#: A facade line that stands where a part's text goes, naming the part's file.
+_PART_SPLICE = re.compile(
+    r"^# -- the launcher program continues in sandbox_launcher_parts/(\w+[.]py) --\n", re.M
+)
+#: The line in a part that its program text starts below.
+_PART_TEXT_STARTS = "# -- the launcher program continues below this line --\n"
+#: The facade line its program ends above.
+_PROGRAM_ENDS = "# -- the launcher program ends above this line --\n"
+_PART_FILES = ("pinned_mounts.py", "mask_stages.py", "sealed_roots.py", "exec_lockdown.py")
+
+
+def program_on_disk(package: Path | None = None) -> str:
+    """The launcher program as the package's files spell it, spliced here, not by the renderer.
+
+    The facade above its end-of-program marker, with each part marker replaced by the text
+    below that part's own marker: the program a spawn runs, before its plan. *package* is a
+    ``kiro_crew`` directory, the installed one by default.
+    """
+    root = Path(program.__file__).parent if package is None else package
+    facade = (root / "sandbox_launcher_program.py").read_text(encoding="utf-8")
+    text, end, _glue = facade.partition(_PROGRAM_ENDS)
+    assert end, "the facade marks where its program ends"
+
+    def _part(match: re.Match[str]) -> str:
+        source = (root / "sandbox_launcher_parts" / match[1]).read_text(encoding="utf-8")
+        _header, marker, body = source.partition(_PART_TEXT_STARTS)
+        assert marker, f"{match[1]} marks where its program text starts"
+        return body
+
+    return _PART_SPLICE.sub(_part, text)
 
 
 def _plan(tmp_path: Path) -> sandbox_plan.ConfinementPlan:
@@ -344,7 +439,7 @@ def _plan(tmp_path: Path) -> sandbox_plan.ConfinementPlan:
 
 
 def test_the_rendered_program_is_the_module_with_one_substitution(tmp_path: Path) -> None:
-    source = Path(program.__file__).read_text(encoding="utf-8")
+    source = program_on_disk()
     rendered = sandbox_launcher.render_namespace_launcher(_plan(tmp_path))
     placeholder = sandbox_launcher.PLAN_PLACEHOLDER
     assert source.count(placeholder) == 1
@@ -367,32 +462,62 @@ def _renderer_loaded_over(package: Path, monkeypatch: pytest.MonkeyPatch) -> Any
     monkeypatch.setattr(
         resources, "files", lambda name: package if name == "kiro_crew" else files(name)
     )
-    spec = importlib.util.spec_from_file_location("renderer_under_test", sandbox_launcher.__file__)
-    assert spec is not None and spec.loader is not None
-    renderer = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(renderer)
-    return renderer
+    return load_private_copy(sandbox_launcher.__name__, "renderer_under_test", monkeypatch)
+
+
+def _package_copy(tmp_path: Path) -> Path:
+    """A ``kiro_crew`` directory holding a copy of the program: its facade and every part."""
+    package = tmp_path / "kiro_crew"
+    (package / "sandbox_launcher_parts").mkdir(parents=True)
+    installed = Path(program.__file__).parent
+    shutil.copyfile(program.__file__, package / "sandbox_launcher_program.py")
+    for part in _PART_FILES:
+        shutil.copyfile(
+            installed / "sandbox_launcher_parts" / part, package / "sandbox_launcher_parts" / part
+        )
+    return package
+
+
+def _edit(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1, (path.name, old)
+    path.write_text(text.replace(old, new), encoding="utf-8")
 
 
 def test_the_program_is_the_one_on_disk_when_the_renderer_was_imported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A package replaced under a running gateway must not pair the new program with the
-    plan its already-imported code computes: the renderer keeps the text it loaded with."""
-    package = tmp_path / "kiro_crew"
-    package.mkdir()
-    on_disk = package / "sandbox_launcher_program.py"
-    # A sentinel only this copy carries, so the render shows which file it was read from.
-    source = Path(program.__file__).read_text(encoding="utf-8") + "IMPORTED_COPY = 1\n"
-    on_disk.write_text(source, encoding="utf-8")
+    plan its already-imported code computes: the renderer keeps the text it loaded with,
+    the facade's and every part's."""
+    package = _package_copy(tmp_path)
+    facade = package / "sandbox_launcher_program.py"
+    part = package / "sandbox_launcher_parts" / "mask_stages.py"
+    placeholder = sandbox_launcher.PLAN_PLACEHOLDER
+    # Sentinels only this copy carries, so the render shows which files it was read from.
+    _edit(facade, placeholder, "IMPORTED_COPY = 1\n" + placeholder)
+    part.write_text(part.read_text(encoding="utf-8") + "IMPORTED_PART = 1\n", encoding="utf-8")
     renderer = _renderer_loaded_over(package, monkeypatch)
-    on_disk.write_text(on_disk.read_text(encoding="utf-8") + "UPGRADED = 1\n", encoding="utf-8")
+    _edit(facade, placeholder, "UPGRADED = 1\n" + placeholder)
+    part.write_text(part.read_text(encoding="utf-8") + "UPGRADED_PART = 1\n", encoding="utf-8")
     plan = _plan(tmp_path)
     rendered = renderer.render_namespace_launcher(plan)
-    assert "IMPORTED_COPY = 1\n" in rendered and "UPGRADED" not in rendered
-    assert rendered.replace(
-        "IMPORTED_COPY = 1\n", ""
+    assert "IMPORTED_COPY = 1\n" in rendered and "IMPORTED_PART = 1\n" in rendered
+    assert "UPGRADED" not in rendered
+    assert rendered.replace("IMPORTED_COPY = 1\n", "").replace(
+        "IMPORTED_PART = 1\n", ""
     ) == sandbox_launcher.render_namespace_launcher(plan)
+
+
+def test_a_copied_package_renders_the_installed_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy the refusals below each break one way renders, untouched, what the package does."""
+    renderer = _renderer_loaded_over(_package_copy(tmp_path), monkeypatch)
+    plan = _plan(tmp_path)
+    assert renderer.render_namespace_launcher(plan) == sandbox_launcher.render_namespace_launcher(
+        plan
+    )
 
 
 def test_a_renderer_loaded_without_its_program_imports_and_refuses_every_render(
@@ -406,6 +531,121 @@ def test_a_renderer_loaded_without_its_program_imports_and_refuses_every_render(
         renderer.render_namespace_launcher(_plan(tmp_path))
 
 
+def _refused(package: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The renderer imported over *package* imports, and refuses every render."""
+    renderer = _renderer_loaded_over(package, monkeypatch)
+    assert renderer._PROGRAM_SOURCE is None
+    with pytest.raises(RuntimeError, match="could not be read"):
+        renderer.render_namespace_launcher(_plan(tmp_path))
+
+
+def test_a_package_missing_a_part_refuses_every_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = _package_copy(tmp_path)
+    (package / "sandbox_launcher_parts" / "exec_lockdown.py").unlink()
+    _refused(package, tmp_path, monkeypatch)
+
+
+def test_a_part_that_is_not_utf8_refuses_every_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = _package_copy(tmp_path)
+    part = package / "sandbox_launcher_parts" / "pinned_mounts.py"
+    part.write_bytes(part.read_bytes() + b"\xff\xfe\n")
+    _refused(package, tmp_path, monkeypatch)
+
+
+def _marker(part: str) -> str:
+    return "# -- the launcher program continues in sandbox_launcher_parts/%s --\n" % part
+
+
+def test_a_facade_missing_a_part_marker_refuses_every_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = _package_copy(tmp_path)
+    _edit(package / "sandbox_launcher_program.py", _marker("mask_stages.py"), "")
+    _refused(package, tmp_path, monkeypatch)
+
+
+def test_a_facade_repeating_a_part_marker_refuses_every_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = _package_copy(tmp_path)
+    marker = _marker("pinned_mounts.py")
+    _edit(package / "sandbox_launcher_program.py", marker, marker + "\n\n" + marker)
+    _refused(package, tmp_path, monkeypatch)
+
+
+def test_a_facade_naming_an_unknown_part_refuses_every_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = _package_copy(tmp_path)
+    (package / "sandbox_launcher_parts" / "extra.py").write_text(
+        _PART_TEXT_STARTS + "def extra():\n    return None\n", encoding="utf-8"
+    )
+    marker = _marker("exec_lockdown.py")
+    _edit(package / "sandbox_launcher_program.py", marker, marker + _marker("extra.py"))
+    _refused(package, tmp_path, monkeypatch)
+
+
+def test_a_facade_with_its_part_markers_out_of_order_refuses_every_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = _package_copy(tmp_path)
+    facade = package / "sandbox_launcher_program.py"
+    _edit(facade, _marker("mask_stages.py"), "<swap>")
+    _edit(facade, _marker("exec_lockdown.py"), _marker("mask_stages.py"))
+    _edit(facade, "<swap>", _marker("exec_lockdown.py"))
+    _refused(package, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("copies", [0, 2])
+def test_a_facade_without_exactly_one_end_marker_refuses_every_render(
+    copies: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = _package_copy(tmp_path)
+    _edit(package / "sandbox_launcher_program.py", _PROGRAM_ENDS, _PROGRAM_ENDS * copies)
+    _refused(package, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("copies", [0, 2])
+def test_a_part_without_exactly_one_body_marker_refuses_every_render(
+    copies: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = _package_copy(tmp_path)
+    _edit(
+        package / "sandbox_launcher_parts" / "mask_stages.py",
+        _PART_TEXT_STARTS,
+        _PART_TEXT_STARTS * copies,
+    )
+    _refused(package, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("relative", "text"),
+    [
+        ("sandbox_launcher_parts/mask_stages.py", _PROGRAM_ENDS),
+        ("sandbox_launcher_program.py", _PART_TEXT_STARTS),
+        ("sandbox_launcher_parts/exec_lockdown.py", _marker("pinned_mounts.py")),
+    ],
+    ids=["end-marker-in-a-part", "body-marker-in-the-facade", "part-marker-in-a-part"],
+)
+def test_marker_text_that_would_reach_the_program_refuses_every_render(
+    relative: str, text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A marker line left where the splice would carry it into the program means the files
+    do not line up, so no program is rendered from them."""
+    package = _package_copy(tmp_path)
+    path = package / relative
+    if path.name == "sandbox_launcher_program.py":
+        placeholder = sandbox_launcher.PLAN_PLACEHOLDER
+        _edit(path, placeholder, text + placeholder)
+    else:
+        path.write_text(path.read_text(encoding="utf-8") + text, encoding="utf-8")
+    _refused(package, tmp_path, monkeypatch)
+
+
 @pytest.mark.parametrize("placeholders", [0, 2])
 def test_a_program_without_exactly_one_plan_placeholder_is_not_rendered(
     placeholders: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -413,11 +653,7 @@ def test_a_program_without_exactly_one_plan_placeholder_is_not_rendered(
     """The plan has one place to go; a program with none or two refuses every spawn."""
     from kiro_crew import sandbox
 
-    body = (
-        Path(program.__file__)
-        .read_text(encoding="utf-8")
-        .replace(sandbox_launcher.PLAN_PLACEHOLDER, "")
-    )
+    body = program_on_disk().replace(sandbox_launcher.PLAN_PLACEHOLDER, "")
     monkeypatch.setattr(
         sandbox_launcher, "_PROGRAM_SOURCE", body + sandbox_launcher.PLAN_PLACEHOLDER * placeholders
     )
@@ -503,9 +739,52 @@ def test_the_parent_maps_the_child_to_its_own_ids_and_exits_with_its_code(
     assert released == b"x"  # the child was told the maps are written
 
 
-# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    ("stop", "marked"),
+    [(SystemExit("sandbox: BLOCKED -- cannot pin /x to mask it"), b"x"), (None, b"")],
+    ids=["stops-before-the-exec", "execs"],
+)
+def test_the_child_marks_a_stop_before_the_exec_on_the_spawners_descriptor(
+    stop: SystemExit | None, marked: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child half of ``main``: the descriptor the spawner named leaves the environment,
+    is not inherited by the exec, and gets one byte only when the launcher stops first."""
+    read_end, write_end = os.pipe()
+    os.set_inheritable(write_end, True)  # as ``pass_fds`` hands it over
+    inherited: list[bool] = []
+
+    def _enter(_launch: program.Launch, c2p_w: int, p2c_r: int) -> None:
+        os.close(c2p_w)
+        os.close(p2c_r)
+
+    def _run(_launch: program.Launch, _argv: list[str]) -> None:
+        inherited.append(os.get_inheritable(write_end))
+        if stop is not None:
+            raise stop
+
+    monkeypatch.setenv("KIROCREW_HOST_PID", "0")
+    monkeypatch.setenv(program.LAUNCH_REFUSED_FD_ENV, str(write_end))
+    monkeypatch.setattr(program.os, "fork", lambda: 0)
+    monkeypatch.setattr(program, "enter_namespaces", _enter)
+    monkeypatch.setattr(program, "run_child", _run)
+    exited: SystemExit | None = None
+    try:
+        program.main(payload(), libc=RecordingLibc(), argv=["/a"])
+    except SystemExit as exc:
+        exited = exc
+    finally:
+        os.close(write_end)
+    try:
+        written = os.read(read_end, 2)
+    finally:
+        os.close(read_end)
+    assert exited is stop
+    assert written == marked
+    assert inherited == [False]
+    assert program.LAUNCH_REFUSED_FD_ENV not in os.environ
+
+
 # A whole child run.
-# --------------------------------------------------------------------------- #
 
 
 def _ran(tmp_path: Path, **overrides: Any) -> tuple[program.Launch, _Home, CoveringLibc]:
@@ -566,6 +845,94 @@ def test_a_child_run_masks_seals_carves_and_execs(tmp_path: Path) -> None:
     assert run.execs == [["/bin/agent", "/bin/agent", "--flag"]]
 
 
+def test_a_child_run_places_every_mount_under_a_folder_whose_name_is_not_utf8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Linux name is bytes, and the plan carries one that is not UTF-8 as ``os.fsdecode``
+    spells it, with a lone surrogate per stray byte. Every stage must turn it back into
+    the same bytes: a strict ``str.encode()`` refuses the surrogate and ends the launch."""
+    read_back_read_only_remounts(monkeypatch)
+    folder = tmp_path / os.fsdecode(b"project-\xff")
+    folder.mkdir()
+    home = _Home(folder)
+    drive = folder / "drive"
+    docs = drive / "docs"
+    docs.mkdir(parents=True)
+    # A sealed mask inside a container mask is bound back over the container's stand-in.
+    inner = home.root / ".config" / "inner"
+    inner.mkdir(parents=True)
+    (inner / "token").write_text("token")
+    masked = (home.aws, inner.parent, inner, home.cache, home.apps, home.nested)
+    plan = home.plan(
+        sensitive_dirs=[str(d) for d in masked],
+        parent_pins=[str(home.crew)],
+        seal_windowless_masks=[str(home.cache), str(home.nested), str(inner)],
+        seal_windowed_masks=[str(home.apps), str(inner)],
+        fail_closed_file_masks=[_alias_entry(home.secret)],
+        operator_readonly_dirs=[str(drive)],
+        operator_writable_dirs=[str(docs)],
+    )
+    plan["readonly_windows"] = [str(home.window)]
+    libc = CoveringLibc()
+    run = launch(folder, plan, libc=libc, environ={"HOME": str(home.root)})
+    try:
+        program.run_child(run, ["/bin/agent", "--flag"])
+    except UnicodeError as exc:
+        pytest.fail(f"the launch died on a path name that is not UTF-8: {exc}")
+    assert _listing(home.aws) == ["config"]
+    assert _listing(inner) == []
+    assert _listing(home.window) == ["edits", "state.db"]
+    assert home.secret.read_text() == ""
+    assert _listing(home.ssh) == ["known_hosts"]
+    sealed = {call.target_path for call in libc.calls if call.flags & _MS_RDONLY}
+    assert {str(home.run), str(home.ceiling), str(drive), str(home.window)} <= sealed
+    assert any(call.target_path == str(docs) and not call.flags & _MS_RDONLY for call in libc.calls)
+    assert run.execs == [["/bin/agent", "/bin/agent", "--flag"]]
+
+
+def test_a_plan_path_keeps_its_utf8_bytes_whatever_the_launcher_locale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The launcher runs under ``-I``, which ignores ``PYTHONUTF8``, so its own
+    ``os.fsencode`` / ``os.fsdecode`` follow its locale while the gateway read each name
+    as UTF-8. The path helpers must never consult them: here both raise, as a codec
+    that cannot spell the name would."""
+
+    def _launcher_locale_codec(path: object) -> object:
+        raise UnicodeError(f"spelled in the launcher's own locale: {path!r}")
+
+    monkeypatch.setattr(
+        program,
+        "os",
+        _OsProxy(program.os, fsencode=_launcher_locale_codec, fsdecode=_launcher_locale_codec),
+    )
+    accented, stray = chr(0xE9), "project-" + chr(0xDCFF)
+    assert program._path_bytes(accented) == accented.encode()
+    assert program._path_bytes(stray) == b"project-\xff"
+    assert program._path_text(program._path_bytes(accented)) == accented
+    assert program._path_text(b"project-\xff") == stray
+    # A spelling already in the other form passes through.
+    assert program._path_bytes(b"/proc/self/fd/3") == b"/proc/self/fd/3"
+    assert program._path_text(stray) == stray
+
+
+def test_a_spawn_with_no_launch_directory_stands_in_its_directory_through_the_masks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A spawn that names no ``exec_cwd`` and is started inside a masked tree runs its
+    command in the mask, not in the directory the mask was placed over."""
+    home = _Home(tmp_path)
+    monkeypatch.chdir(home.aws)
+    isdir = os.path.isdir
+    monkeypatch.setattr(program.os.path, "isdir", lambda path: path != "/tmp" and isdir(path))
+    run = launch(tmp_path, home.plan(), environ={"HOME": str(home.root)})
+    assert run.exec_cwd == ""
+    program.run_child(run, ["/bin/agent"])
+    assert run.execs == [["/bin/agent", "/bin/agent"]]
+    assert os.stat(".").st_ino == os.stat(home.aws).st_ino
+    assert sorted(os.listdir(".")) == ["config"]
+
+
 def test_seals_land_before_hides_and_carve_outs_after_them(tmp_path: Path) -> None:
     """A non-recursive bind of a parent placed AFTER a hide of its leaf masks that hide,
     and a carve-out bound before its parent's seal vanishes under it."""
@@ -583,7 +950,11 @@ _CHILD_STAGES = (
     "pick_stand_in_root",
     "check_crew_home_aliases",
     "preread_exposed_files",
+    "pin_seal_parents",
+    "stage_stand_ins_privately",
     "stage_private_windows",
+    "seal_operator_readonly",
+    "pin_seal_parents",
     "seal_readonly",
     "mask_sensitive",
     "apply_carveouts",
@@ -591,11 +962,14 @@ _CHILD_STAGES = (
     "verify_fail_closed_aliases",
     "mask_sensitive_files",
     "mask_ssh_keys",
+    "pin_mask_parents",
+    "retire_stand_in_stage",
     "confirm_crew_home_aliases",
     "scrub_env",
     "drop_privileges",
     "install_seccomp",
     "refuse_hardlinked_credentials",
+    "enter_exec_cwd",
     "exec_agent",
 )
 
@@ -608,6 +982,71 @@ def test_a_child_run_takes_every_stage_once_in_order(
         monkeypatch.setattr(program, name, lambda *_args, name=name: taken.append(name))
     program.run_child(launch(tmp_path), ["/bin/agent"])
     assert taken == list(_CHILD_STAGES)
+
+
+_MS_REC = 16384
+
+
+def test_a_seal_parent_is_bound_over_itself_recursively_and_an_absent_one_is_skipped(
+    tmp_path: Path,
+) -> None:
+    parent = tmp_path / "home" / ".kiro"
+    parent.mkdir(parents=True)
+    libc = RecordingLibc()
+    run = launch(tmp_path, payload(parent_pins=[str(parent), str(tmp_path / "absent")]), libc=libc)
+    program.pin_seal_parents(run)
+    ((call,),) = [libc.calls]
+    assert (call.target_path, call.flags) == (str(parent), _MS_BIND | _MS_REC)
+    assert call.source_id == call.target_id
+
+
+class _SwappingLibc(RecordingLibc):
+    """A libc whose pin lands while another process puts a new directory at the name."""
+
+    def bound(self, source, target, fstype, flags):  # noqa: ANN001, ANN201
+        path = _resolved(target)
+        os.rename(path, path + ".aside")
+        os.mkdir(path)
+        return 0
+
+
+def test_a_credential_masking_app_folder_is_bound_over_itself_recursively(
+    tmp_path: Path,
+) -> None:
+    """The same pin as a seal parent's, from its own list and its own (last) stage."""
+    app = tmp_path / "home" / ".kiro" / "crew" / "apps" / "demo"
+    app.mkdir(parents=True)
+    libc = RecordingLibc()
+    run = launch(
+        tmp_path,
+        payload(mask_parent_pins=[str(app), str(tmp_path / "absent")]),
+        libc=libc,
+    )
+    program.pin_seal_parents(run)
+    assert libc.calls == []
+    program.pin_mask_parents(run)
+    ((call,),) = [libc.calls]
+    assert (call.target_path, call.flags) == (str(app), _MS_BIND | _MS_REC)
+    assert call.source_id == call.target_id
+
+
+def test_an_app_folder_that_changes_while_it_is_pinned_refuses_the_spawn(
+    tmp_path: Path,
+) -> None:
+    app = tmp_path / "home" / ".kiro" / "crew" / "apps" / "demo"
+    app.mkdir(parents=True)
+    run = launch(tmp_path, payload(mask_parent_pins=[str(app)]), libc=_SwappingLibc())
+    message = refusal(program.pin_mask_parents, run)
+    assert message is not None
+    assert "the folder of a credential-masking app could not be held in place" in message
+
+
+def test_a_seal_parent_that_changes_while_it_is_pinned_refuses_the_spawn(tmp_path: Path) -> None:
+    parent = tmp_path / "home" / ".kiro"
+    parent.mkdir(parents=True)
+    run = launch(tmp_path, payload(parent_pins=[str(parent)]), libc=_SwappingLibc())
+    message = refusal(program.pin_seal_parents, run)
+    assert message is not None and "could not be held in place" in message
 
 
 def _scan_only_the_workspace(monkeypatch: pytest.MonkeyPatch, workspace: Path) -> str:
@@ -674,6 +1113,10 @@ def test_every_stand_in_carries_the_pid_prefix_the_janitor_reclaims(tmp_path: Pa
 #: (``seal_windowless_masks``), so none of them is sealed and the count is unchanged.
 _MOUNTS_PER_RUN = 16
 
+#: The one mount ``run_child`` makes itself, ahead of ``place_masks``: the private
+#: stand-in stage's tmpfs, which :class:`CoveringLibc` refuses.
+_STAGE_MOUNTS = 1
+
 
 @pytest.mark.parametrize("fail_at", range(1, _MOUNTS_PER_RUN + 1), ids=lambda n: f"mount-{n}")
 def test_a_failed_hiding_mount_refuses_and_a_failed_carve_out_degrades(
@@ -698,12 +1141,11 @@ def test_a_failed_hiding_mount_refuses_and_a_failed_carve_out_degrades(
 def test_the_mount_count_covers_every_site(tmp_path: Path) -> None:
     """The refusal sweep above stops at the last mount a run makes."""
     _, _, libc = _ran(tmp_path)
-    assert len(libc.calls) == _MOUNTS_PER_RUN
+    assert len(libc.calls) == _STAGE_MOUNTS + _MOUNTS_PER_RUN
+    assert libc.calls[0].fstype == b"tmpfs"
 
 
-# --------------------------------------------------------------------------- #
 # Namespaces and the stand-in root.
-# --------------------------------------------------------------------------- #
 
 
 def test_entering_namespaces_signals_the_parent_and_pins_propagation(tmp_path: Path) -> None:
@@ -841,10 +1283,11 @@ def _replaced_root_run(
     return run, home, libc, replaced, str(first), str(second)
 
 
-#: Every stand-in a child run over :class:`_Home` creates: the window stage, the four
-#: per-directory masks, the nested mask re-applied inside the window, the plain file
-#: mask, the unreadable leaf's empty fallback, and the ``~/.ssh`` stand-in.
-_STAND_INS_PER_RUN = 9
+#: Every stand-in a child run over :class:`_Home` creates: the private stand-in stage
+#: (made, then removed again when :class:`CoveringLibc` refuses its tmpfs), the window
+#: stage, the four per-directory masks, the nested mask re-applied inside the window, the
+#: plain file mask, the unreadable leaf's empty fallback, and the ``~/.ssh`` stand-in.
+_STAND_INS_PER_RUN = 10
 
 
 def test_the_stand_in_count_covers_every_create(
@@ -875,7 +1318,7 @@ def test_a_replaced_stand_in_root_moves_the_stand_ins_and_keeps_every_mask(
     before = from_create - 1
     assert replaced.made_in == [first] * before + [second] * (_STAND_INS_PER_RUN - before)
     # Every mask is placed, exactly as on an undisturbed run.
-    assert len(libc.calls) == _MOUNTS_PER_RUN
+    assert len(libc.calls) == _STAGE_MOUNTS + _MOUNTS_PER_RUN
     assert _listing(home.aws) == ["config"]
     assert _listing(home.cache) == []
     assert _listing(home.apps) == ["alpha"]
@@ -930,9 +1373,7 @@ def test_a_stand_in_with_no_usable_root_ends_the_launch(
     assert run.execs == []
 
 
-# --------------------------------------------------------------------------- #
 # The crew-home alias checks.
-# --------------------------------------------------------------------------- #
 
 
 def _alias_bed(tmp_path: Path) -> tuple[Path, Path, list[Any]]:
@@ -978,9 +1419,7 @@ def test_a_swapped_canonical_and_an_unreadable_alias_are_refused(tmp_path: Path)
     assert gone_after is not None and "cannot be read back after masking" in gone_after
 
 
-# --------------------------------------------------------------------------- #
 # Exposed files, credential aliases, ~/.ssh.
-# --------------------------------------------------------------------------- #
 
 
 def test_an_unreadable_exposed_file_degrades_to_absent_with_a_warning(
@@ -1089,9 +1528,7 @@ def test_no_ssh_mask_outside_the_strict_tier(tmp_path: Path) -> None:
     assert libc.calls == [] and _listing(ssh) == ["id_rsa"]
 
 
-# --------------------------------------------------------------------------- #
 # The unreadable stand-in.
-# --------------------------------------------------------------------------- #
 
 
 def test_an_unreadable_leaf_falls_back_to_an_empty_mask_when_tmpfs_is_refused(
@@ -1126,9 +1563,7 @@ def test_an_unreadable_leaf_without_a_non_dumpable_launcher_gets_the_plain_mask(
     assert all(call.fstype is None for call in libc.calls)
 
 
-# --------------------------------------------------------------------------- #
 # Confinement.
-# --------------------------------------------------------------------------- #
 
 
 def test_without_prctl_the_spawn_is_refused(tmp_path: Path) -> None:
@@ -1214,9 +1649,7 @@ def test_the_seccomp_filter_denies_namespace_escape_and_the_kill_broadcast(
     assert _bpf_verdict(insns, other, 0, 0x40000003) == _KILL
 
 
-# --------------------------------------------------------------------------- #
 # The pre-exec hardlink scan.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_hardlink_to_a_protected_credential_refuses_the_exec(tmp_path: Path) -> None:
@@ -1265,9 +1698,7 @@ def test_a_scan_past_its_budget_degrades_open_with_a_warning(
     assert "pre-exec hardlink scan truncated at 2 files" in capfd.readouterr().err
 
 
-# --------------------------------------------------------------------------- #
 # Locked mount flags.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_seal_reasserts_every_locked_mount_flag(monkeypatch: pytest.MonkeyPatch) -> None:

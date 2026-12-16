@@ -75,22 +75,23 @@ class TestSharedSpellings:
             assert cp.AWS_KEY_ID in pattern, f"{name} no longer carries the shared AWS spelling"
 
         assert cp.JWT_MULTI_SEGMENT in security._CREDENTIAL_PATTERNS.pattern
+        assert security._TOKEN_PARAM_RE.pattern == cp.TOKEN_PARAMETER
 
     def test_redaction_floor_compiles_the_shared_spellings(self) -> None:
         """``log_redaction``'s patterns are exactly the shared strings."""
-        from kiro_crew.log_redaction import _AWS_KEY_ID_RE, _JWT_RE
+        from kiro_crew.log_redaction import _JWT_RE, _TOKEN_PARAM_RE
 
-        assert _AWS_KEY_ID_RE.pattern == cp.AWS_KEY_ID_REDACTION
         assert _JWT_RE.pattern == cp.JWT_MULTI_SEGMENT
+        assert _TOKEN_PARAM_RE.pattern == cp.TOKEN_PARAMETER
 
     def test_no_module_spells_the_prefix_group_by_hand(self) -> None:
         """No module under ``src/kiro_crew`` writes the prefix group as a literal.
 
         The point of the consolidation, enforced across the WHOLE tree rather than
         the two original homes: five sites in ``security.py``, the redaction floor,
-        the pptx-maker data-URI scan, the metrics privacy scrub and the SEL
-        any-case audit net all read their prefixes from here, so a sixth copy
-        pasted anywhere reds here instead of becoming a new drift pair.
+        the metrics privacy scrub and the SEL any-case audit net all read their
+        prefixes from here, so another copy pasted anywhere reds here instead of
+        becoming a new drift pair.
 
         Matched on the regex-literal form ``(?:AKIA`` so prose that merely mentions
         an ``AKIA...`` key, and ``AWS_KEY_ID_PREFIXES`` itself, do not trip it.
@@ -108,12 +109,13 @@ class TestSharedSpellings:
         )
 
     def test_siblings_read_their_spelling_from_the_home(self) -> None:
-        """The three sites outside the two original homes compile the shared strings."""
+        """The core sites outside the two original homes compile the shared strings.
+
+        A built-in app that compiles one of them too pins that in its own ``tests/``.
+        """
         from kiro_crew import sel
-        from kiro_crew.apps.builtins.pptx_maker.backend import routes as pptx_routes
         from kiro_crew.metrics import schema as metrics_schema
 
-        assert pptx_routes._ENCODED_CREDENTIAL_RE.pattern == cp.AWS_KEY_ID
         assert metrics_schema._HIGH_ENTROPY_PATTERNS[0].pattern == cp.AWS_KEY_ID
         # SEL shares only the PREFIXES: its body is mixed-case and boundary-bounded,
         # a different pattern rather than another spelling of the same one.
@@ -121,38 +123,11 @@ class TestSharedSpellings:
         assert cp.AWS_KEY_ID not in sel._AWS_KEY_ANYCASE_RE.pattern
 
 
-class TestDeliberateDivergence:
-    """The redaction floor is wider than the scrubber, by construction."""
+class TestAwsKeyIdSpelling:
+    """The request-blocking scrubber's AWS key-ID spelling."""
 
-    def test_redaction_spelling_is_a_strict_superset(self) -> None:
-        """Every id the scrubber matches, the redaction floor matches too."""
-        narrow, wide = re.compile(cp.AWS_KEY_ID), re.compile(cp.AWS_KEY_ID_REDACTION)
-        body = "0123456789ABCDEF"
-        for prefix in ("AKIA", "ASIA"):
-            assert narrow.search(prefix + body)
-            assert wide.search(prefix + body)
-        for prefix in ("ABIA", "ACCA"):
-            assert not narrow.search(
-                prefix + body
-            ), "scrubber widened -- that is a behaviour change"
-            assert wide.search(prefix + body)
-
-    def test_divergence_is_only_the_named_extra_prefixes(self) -> None:
-        """The two spellings differ in nothing but the redaction-only prefixes.
-
-        Pins the shape the superset relation is derived from. Swapping the body
-        class or the prefix group on one side only -- the exact drift the deleted
-        grep pins were watching for -- fails here.
-        """
-        assert cp.AWS_KEY_ID == f"(?:{cp.AWS_KEY_ID_PREFIXES}){cp.AWS_KEY_ID_BODY}"
-        assert cp.AWS_KEY_ID_REDACTION == (
-            f"(?:{cp.AWS_KEY_ID_PREFIXES}|{cp.AWS_KEY_ID_REDACTION_ONLY_PREFIXES})"
-            f"{cp.AWS_KEY_ID_BODY}"
-        )
-
-    def test_both_spellings_reject_a_short_or_lowercase_body(self) -> None:
-        """The body stays 16 UPPERCASE alphanumerics on both sides."""
-        for spelling in (cp.AWS_KEY_ID, cp.AWS_KEY_ID_REDACTION):
-            compiled = re.compile(spelling)
-            assert not compiled.search("AKIA" + "0123456789ABCDE")  # 15 chars
-            assert not compiled.search("AKIA" + "abcdefghijklmnop")  # lowercase
+    def test_the_spelling_rejects_a_short_or_lowercase_body(self) -> None:
+        """The body stays 16 UPPERCASE alphanumerics."""
+        compiled = re.compile(cp.AWS_KEY_ID)
+        assert not compiled.search("AKIA" + "0123456789ABCDE")  # 15 chars
+        assert not compiled.search("AKIA" + "abcdefghijklmnop")  # lowercase

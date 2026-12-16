@@ -119,8 +119,12 @@ def test_other_reads_still_auto_approve(command: str) -> None:
 
 class _RecordingProvider:
     def __init__(self) -> None:
+        from unittest.mock import MagicMock
+
         self.approved: list[str] = []
         self.rejected: list[str] = []
+        #: The audit log the resolve writes to.
+        self.audit = MagicMock()
 
     async def approve_tool(self, request_id: str) -> None:
         self.approved.append(request_id)
@@ -136,7 +140,7 @@ async def _resolve_headless(command: str, approver: object = None) -> _Recording
     """Drive ``_resolve_permission`` as a hook-based surface with no approver
     (a Meetings dispatch) unless *approver* is given."""
     import json
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import patch
 
     import kiro_crew.sel as sel_mod
     from kiro_crew import name_grant
@@ -155,7 +159,7 @@ async def _resolve_headless(command: str, approver: object = None) -> _Recording
         is_shell=True,
     )
     with (
-        patch.object(sel_mod, "sel", lambda: MagicMock()),
+        patch.object(sel_mod, "sel", lambda: provider.audit),
         patch.object(name_grant, "refusal_for_event", _clean),
     ):
         await _resolve_permission(
@@ -175,6 +179,85 @@ async def test_a_git_read_is_refused_where_no_approver_exists(command: str) -> N
     git unchecked; it is refused instead."""
     provider = await _resolve_headless(command)
     assert (provider.approved, provider.rejected) == ([], ["r1"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command",
+    ["git blame --output x f", "git blame --output=x f", "git diff --output=x"],
+)
+async def test_a_git_output_file_write_is_refused_where_no_approver_exists(command: str) -> None:
+    """`--output` takes the command out of the read set; with no approver it must
+    still be refused rather than reach the default approve and write the file."""
+    provider = await _resolve_headless(command)
+    assert (provider.approved, provider.rejected) == ([], ["r1"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command",
+    ["git diff --output=report.diff -- '*'", "git -C . diff --output=x"],
+)
+async def test_an_earlier_reason_does_not_hide_the_output_write(command: str) -> None:
+    """A glob or a global option gives the classifier another reason first; the
+    `--output` write is still refused."""
+    provider = await _resolve_headless(command)
+    assert (provider.approved, provider.rejected) == ([], ["r1"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command", ["git commit -m msg", 'git commit -m "bump to $VERSION"', "git add *"]
+)
+async def test_a_git_write_without_an_output_flag_keeps_its_default(command: str) -> None:
+    """An ordinary git write that names no write flag keeps the default approve,
+    even when a value holds an expansion or a glob."""
+    provider = await _resolve_headless(command)
+    assert (provider.approved, provider.rejected) == (["r1"], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command",
+    [
+        "dir C:\\x\\",
+        "git rev-parse && aws s3 ls --output json",
+        "kubectl get po --output=wide",
+        "git pull --ff-only && kubectl get po --output=wide",
+        "git grep -n -e --output -- src",
+    ],
+)
+async def test_another_programs_output_flag_or_unparseable_text_keeps_its_default(
+    command: str,
+) -> None:
+    """Only git's own diff/show/log/blame `--output` is refused: another program's
+    `--output`, a grep pattern, or text `shlex` cannot split keeps the default approve."""
+    provider = await _resolve_headless(command)
+    assert (provider.approved, provider.rejected) == (["r1"], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command",
+    ["git show HEAD@{1}", "git log --format='%h (%an)'"],
+    ids=["unjudged-0", "unjudged-1"],
+)
+async def test_a_git_read_the_windows_arm_does_not_judge_is_still_refused(
+    command: str, _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Windows arm asks on these lines; this site refuses on a read verdict,
+    so it keeps the other-platform verdict and still refuses them on Windows."""
+    from kiro_crew import platform_compat
+
+    _floor_monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert is_read_only_bash(command) is False
+    provider = await _resolve_headless(command)
+    assert (provider.approved, provider.rejected) == ([], ["r1"])
+    reasons = [
+        (c.kwargs.get("metadata") or {}).get("reason")
+        for c in provider.audit.log_tool_invocation.call_args_list
+    ]
+    assert "git_read_headless_reject" in reasons
 
 
 @pytest.mark.asyncio

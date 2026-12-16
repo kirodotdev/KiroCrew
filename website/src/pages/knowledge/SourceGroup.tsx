@@ -2,11 +2,16 @@ import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, FileText, FolderOpen } from 'lucide-react'
 import { Btn, Badge, ContentSkeleton } from '../../components/ui'
+import ErrorNotice from '../../components/ErrorNotice'
+import { errMessage } from '../../utils/thunkError'
 import { knowledgeApi } from './api'
+import { usePagerFocus } from '../../hooks/usePagerFocus'
 import { ItemCard, FileSubGroup } from './ItemCard'
+import { sourceLocation } from './helpers'
 import type { KnowledgeItem, Source } from './types'
 
 import { i18nT } from '../../i18n/t'
+import { fmtNumber } from '../../i18n/format'
 // Items fetched per expansion. The backend caps page size at 100
 // (dashboard/handlers/knowledge.py list_items), so requesting more would
 // silently truncate and break the in-group pager math.
@@ -52,7 +57,9 @@ export function SourceGroup({
 
   const isNoSource = sourceId === NO_SOURCE
   const name = isNoSource ? i18nT('pages.knowledge.sourceGroup.no_source') : (source?.name || i18nT('pages.knowledge.sourceGroup.unknown_source'))
-  const subtitle = isNoSource ? i18nT('pages.knowledge.sourceGroup.items_added_directly') : (source?.uri || '')
+  // Only a path or web address: an internal handle such as `artifact://` says
+  // nothing the source's name does not.
+  const subtitle = isNoSource ? i18nT('pages.knowledge.sourceGroup.items_added_directly') : sourceLocation(source?.uri)
   const isFolder = source?.source_type === 'local_folder' || source?.source_type === 'obsidian_vault'
   const isArtifact = source?.source_type === 'artifact'
   // Sub-group items: folder/vault sources group by file path; the aggregate
@@ -64,7 +71,7 @@ export function SourceGroup({
   // mounted (keyed by sourceId), so without this the user sees an empty page.
   useEffect(() => { setPage(1) }, [filters])
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error } = useQuery({
     // Keyed under the shared 'knowledge-items' prefix so every existing
     // invalidateQueries(['knowledge-items']) call site reaches this cache too.
     queryKey: ['knowledge-items', 'source-items', sourceId, page, filters],
@@ -88,6 +95,14 @@ export function SourceGroup({
   // does not flicker between 1 page and its real page count.
   const total = data?.total ?? count
   const totalPages = Math.ceil(total / GROUP_PAGE_SIZE)
+  // The page being read can empty under the pager (a delete, an archive, a
+  // folder losing files). The pager hides at one page, so step back to the
+  // last page that still has items rather than strand an empty list.
+  useEffect(() => {
+    if (!data || page <= 1 || data.items.length > 0) return
+    setPage(Math.max(1, Math.ceil(data.total / GROUP_PAGE_SIZE)))
+  }, [data, page])
+  const pager = usePagerFocus()
 
   // Publish what is on screen, and retract it when this group stops rendering
   // items so a later select-all cannot reach it.
@@ -117,13 +132,21 @@ export function SourceGroup({
       >
         {open ? <ChevronDown size={14} className="text-muted shrink-0" /> : <ChevronRight size={14} className="text-muted shrink-0" />}
         <Icon size={14} className={isFolder ? 'text-warn shrink-0' : 'text-accent shrink-0'} />
-        <span className="text-[13px] font-medium text-text-strong truncate">{name}</span>
+        {/* The name gives way last: a phone row cut it to "Artif…" to keep the topic. */}
+        <span className="text-[13px] font-medium text-text-strong truncate shrink-0 max-w-[60%]">{name}</span>
         <Badge variant="ok">{count}</Badge>
-        {source?.summary_topic && <span className="text-[11px] text-muted truncate max-w-[300px]">{source.summary_topic}</span>}
-        {subtitle && <span className="text-[11px] text-muted truncate ml-auto max-w-[200px]">{subtitle}</span>}
+        {source?.summary_topic && <span className="min-w-0 text-[11px] text-muted truncate max-w-[300px]">{source.summary_topic}</span>}
+        {subtitle && <span className="min-w-0 text-[11px] text-muted truncate ml-auto max-w-[200px]">{subtitle}</span>}
       </button>
       {open && (
         <div className="space-y-1.5 p-2 pt-1">
+          {/* An open row whose read failed is not an empty source: say why. */}
+          <ErrorNotice
+            askAgent
+            testId="knowledge-source-group-error"
+            title={i18nT('pages.knowledge.sourceGroup.load_failed')}
+            message={error ? (errMessage(error) || i18nT('pages.knowledge.sourceGroup.error_no_reason')) : ''}
+          />
           {isLoading && !items.length ? <ContentSkeleton /> : fileGroups ? (
             Array.from(fileGroups.entries()).map(([filePath, fileItems]) => (
               <FileSubGroup key={filePath} filePath={filePath} items={fileItems}
@@ -139,10 +162,10 @@ export function SourceGroup({
           )}
           {totalPages > 1 && (
             <div className="flex items-center justify-center gap-3 pt-2 mt-1 border-t border-border">
-              <Btn disabled={page <= 1} onClick={() => setPage(p => p - 1)}>{i18nT('pages.knowledge.sourceGroup.prev')}</Btn>
-              <span className="text-[12px] text-text">{i18nT('pages.knowledge.sourceGroup.page')} {page} {i18nT('pages.knowledge.sourceGroup.of')} {totalPages}</span>
+              <Btn ref={pager.prevRef} disabled={page <= 1} onClick={() => { setPage(p => p - 1); pager.pressedPrev() }}>{i18nT('pages.knowledge.sourceGroup.prev')}</Btn>
+              <span className="text-[12px] text-text">{i18nT('pages.knowledge.sourceGroup.page_of', { page: fmtNumber(page), pages: fmtNumber(totalPages) })}</span>
               <span className="text-[11px] text-muted">{i18nT('pages.knowledge.sourceGroup.items_count', { count: total })}</span>
-              <Btn disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>{i18nT('pages.knowledge.sourceGroup.next')}</Btn>
+              <Btn ref={pager.nextRef} disabled={page >= totalPages} onClick={() => { setPage(p => p + 1); pager.pressedNext() }}>{i18nT('pages.knowledge.sourceGroup.next')}</Btn>
             </div>
           )}
         </div>

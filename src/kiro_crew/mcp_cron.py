@@ -26,67 +26,118 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from kiro_crew import _facade_mirror, model_registry
+from kiro_crew import _facade_mirror, model_registry, sandbox_launch_mark
 from kiro_crew.config.loader import config_dir
-from kiro_crew.cron import (
-    _JOB_TIMEOUT_SECS,
-    CronJob,
-    CronService,
-    CronStoreBusy,
-    CronStoreUnreadable,
-    agent_sequence_dispatches,
-    cron_job_id_from_session_key,
-    cron_session_key_is_stable,
+from kiro_crew.cron_service.identity import agent_sequence_dispatches  # noqa: F401 -- re-exported
+from kiro_crew.cron_service.identity import cron_session_key_is_stable
+from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS, CronJob
+from kiro_crew.cron_service.schedule import (
+    ONE_SHOT_TIME_IGNORED_WARNING,
     format_schedule,
     get_local_tz,
     is_valid_skip_date,
     is_valid_timezone,
+    job_zone_name,
+    never_fires_warning,
     parse_time_string,
+    resolve_timezone_name,
 )
-from kiro_crew.cron_script import (
-    compute_secret_env_pin,
-    delivery_fingerprint,
-    resolve_script_path,
-    validate_secret_env_grant,
-)
-from kiro_crew.cron_trigger import _JOB_ID_RE, trigger_cron_job
+from kiro_crew.cron_service.store import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.mcp_caller import current_caller
-from kiro_crew.mcp_core import (
+from kiro_crew.mcp_core_parts.gateway import session_identity_headers
+from kiro_crew.mcp_core_parts.identity import (
     _resolve_session_key,
     require_strict_session_key,
     strict_identity_diagnosis,
+)
+from kiro_crew.mcp_cron_chat_folder import (
+    move_job_tab,
+    note_removed_jobs,
+    resolve_chat_folder,
+    write_holding_chat_folder,
 )
 from kiro_crew.mcp_cron_list_render import (
     _render_cron_list_compact,
     _render_cron_list_full,
     _render_cron_list_json,
 )
-from kiro_crew.mcp_cron_tool_list import _list_tools
-from kiro_crew.mcp_cron_vet import (
-    _log_cron_denial,
-    _resolve_cron_folder,
-    _vet_cron_capability_governance,
-    _vet_script_file,
-    _vet_shell_command,
-)
+from kiro_crew.mcp_cron_tool_list import SERVER, _list_tools, _redeem_pickup
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.port_resolution import resolve_serving_port
 from kiro_crew.sel import sel
-from kiro_crew.validation import (
-    MCP_CRON_SCHEMAS,
-    ValidationError,
-    infer_use_case,
-    validate_tool_args,
-)
+from kiro_crew.validation_parts.cron_schemas import MCP_CRON_SCHEMAS
+from kiro_crew.validation_parts.field_engine import ValidationError, validate_tool_args
+from kiro_crew.validation_parts.input_bounds import CHANNEL_ID_RE, CHANNEL_MAX_LEN, infer_use_case
 
 logger = logging.getLogger("kiro_crew.mcp_cron")
+
+#: Names only a tool call needs -> the module that defines them. Their modules load the
+#: cron engine, the script runner and the hook graph (about 7 MB RSS), so the server
+#: imports them on first use instead of before its first answer. ``mcp_cron.<name>``
+#: still reads them (the module ``__getattr__`` below), and the tool bodies read them
+#: through :func:`_on_first_use`, which looks in this module's globals first, so a
+#: ``monkeypatch.setattr`` / ``mock.patch`` through the facade still wins.
+_ON_FIRST_USE: dict[str, str] = {
+    "CronService": "kiro_crew.cron",
+    "cron_job_id_from_session_key": "kiro_crew.cron",
+    "compute_secret_env_pin": "kiro_crew.cron_script",
+    "delivery_fingerprint": "kiro_crew.cron_script",
+    "validate_secret_env_grant": "kiro_crew.cron_script",
+    "_JOB_ID_RE": "kiro_crew.cron_trigger",
+    "trigger_cron_job": "kiro_crew.cron_trigger",
+}
+
+if TYPE_CHECKING:  # the names above, for type checkers and IDEs
+    from kiro_crew.cron import CronService, cron_job_id_from_session_key  # noqa: F401
+    from kiro_crew.cron_script import (  # noqa: F401
+        compute_secret_env_pin,
+        delivery_fingerprint,
+        validate_secret_env_grant,
+    )
+    from kiro_crew.cron_trigger import _JOB_ID_RE, trigger_cron_job  # noqa: F401
+
+
+def __getattr__(name: str) -> Any:
+    """Read a name of :data:`_ON_FIRST_USE` from its module, importing it on first use.
+
+    The value is then bound here, as the import on main bound it, so ``vars()``,
+    ``delattr`` and later patches see the module main had.
+    """
+    home = _ON_FIRST_USE.get(name)
+    if home is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(_importlib.import_module(home), name)
+    globals()[name] = value
+    return value
+
+
+def _on_first_use(name: str) -> Any:
+    """*name* as this module binds it now (a patch through the facade), else from its home."""
+    namespace = globals()
+    return namespace[name] if name in namespace else __getattr__(name)
+
+
+def _gate(name: str) -> Any:
+    """*name* of the cron gate (``mcp_cron_vet``), read through this facade.
+
+    Only ``cron_add`` and ``cron_update`` run the gate, so it is a lazy owner (below):
+    the mirror imports it on the first read, and a patch through the facade is what
+    runs. A gate that cannot be imported raises here, and the call fails closed.
+    """
+    return getattr(_sys.modules[__name__], name)
+
+
+def _never_fires_note(job: CronJob) -> str:
+    """A ` Warning: ...` suffix for a saved job whose cron matches no date, else ``""``."""
+    warning = never_fires_warning(job.schedule)
+    return f" Warning: {warning}." if warning else ""
 
 
 def _sub_floor_timeout_note(timeout_secs_val: object) -> str:
     """Return a caller-facing note when ``timeout_secs`` is below the reaper floor.
 
-    The primary ``asyncio.wait_for`` guard in ``_execute_with_timeout`` honors any
+    The primary deadline wait (``_wait_awake``) in ``_execute_with_timeout`` honors any
     value in ``1..86400``, so a sub-floor budget IS enforced on the normal path.
     The reaper force-kill backstop, however, clamps its deadline to at least
     ``_JOB_TIMEOUT_SECS`` (``max(min(timeout_secs, 86400), _JOB_TIMEOUT_SECS)``),
@@ -128,12 +179,31 @@ def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
     """Execute a cron tool and return the result as text."""
+    result = _call_tool_via_gateway(name, raw_args)
+    return _call_tool_locally(name, raw_args) if result is None else result
+
+
+def _call_tool_via_gateway(name: str, raw_args: dict[str, Any]) -> str | None:
+    """The cron tool's answer from the gateway, or ``None`` when the host store is the route.
+
+    ``None`` means no managed caller, or the attended CLI's own key with no gateway
+    listening outside the sandbox; :func:`_call_tool` then runs the tool locally. A
+    caller with no local route (``kirocrew cron`` from a script cron) treats it as an
+    error.
+    """
+    # Second fence behind the unmount: a job runs on the gateway machine, so a
+    # session working in a remote workspace may not schedule or drive one.
+    from kiro_crew.session_environment import refuse_local_only_tool
+
+    remote_refusal = refuse_local_only_tool(_resolve_session_key(), "kirocrew-cron", name)
+    if remote_refusal:
+        return f"Error: {remote_refusal}"
     # Managed callers use ordinary authenticated gateway routing, including
     # live restricted sessions whose execution record intentionally is not on disk.
     if current_caller() is not None or _resolve_session_key():
         # The gateway authenticates the request and resolves its captured session
         # execution before opening the cron store.
-        from kiro_crew.mcp_core import _post
+        from kiro_crew.mcp_core_parts.gateway import _post
 
         session_key, refusal = require_strict_session_key(
             "Cannot identify this cron caller. Reopen the conversation.",
@@ -145,7 +215,7 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
         if name == "cron_add" and not args.get("channel"):
             # Preserve the direct runtime's delivery default as an ordinary,
             # server-validated argument; it confers no ownership authority.
-            channel = _caller_channel_id() or os.environ.get("KIROCREW_CHANNEL_ID")
+            channel = _default_cron_channel()
             if channel:
                 args["channel"] = channel
         # Default the reply thread on the runtime side, ONLY when ``thread_ts``
@@ -184,7 +254,7 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
             # channel -- a model emitting one as a JSON number -- must fall
             # through to schema validation, not raise ``AttributeError`` from a
             # pre-validation ``.strip()`` below.)
-            caller_channel = _caller_channel_id() or os.environ.get("KIROCREW_CHANNEL_ID") or None
+            caller_channel = _session_channel_id() or None
             resolved_channel = (channel_arg or "").strip() or None
             if caller_channel and resolved_channel == caller_channel:
                 thread = _caller_thread_id()
@@ -197,6 +267,9 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
             response.get("refused")
             and current_caller() is None
             and infer_use_case(session_key) == "cli"
+            # Inside the sandbox the store is read-only (``sandbox_leaves``), so
+            # there is no local path to fall back to: report the refused dial.
+            and not sandbox_launch_mark.launched_in_sandbox()
         ):
             # No gateway is listening (nothing was executed) and the identity is
             # POSITIVELY the attended CLI's own -- ``kirocrew chat`` presents the
@@ -206,7 +279,7 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
             # subagent) with no injected caller is the non-pooled gateway
             # topology, where a refused dial is an outage of the gateway that
             # validates the call: report it, never write around it.
-            return _call_tool_locally(name, raw_args)
+            return None
         if response.get("error"):
             advice = (
                 " Outcome unknown; check cron_list before retrying a mutation."
@@ -221,7 +294,7 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
                 "Check cron_list before retrying a mutation."
             )
         return result
-    return _call_tool_locally(name, raw_args)
+    return None
 
 
 def _call_tool_locally(name: str, raw_args: dict[str, Any]) -> str:
@@ -251,10 +324,35 @@ def _caller_channel_id() -> str:
     delivery channel to nothing. The caller block carries ``channelId`` alongside
     the session key -- same envelope, same trust, already stripped-and-reinjected
     by gatewayd -- so it is the source that stays correct when pooled. The env var
-    remains the fallback for a non-gateway launch.
+    fallback for a non-gateway launch lives in :func:`_session_channel_id`.
     """
     ctx = current_caller()
     return ctx.channel_id if ctx is not None else ""
+
+
+def _session_channel_id() -> str:
+    """The calling session's channel: the caller block's when the gateway sent one, else the env.
+
+    Only gatewayd injects a caller block, so a call that carries one reached a backend
+    that may be shared, whose ``KIROCREW_CHANNEL_ID`` (inherited from gatewayd's own
+    environment) names no caller. A block with no channel therefore means no channel.
+    """
+    ctx = current_caller()
+    if ctx is not None:
+        return ctx.channel_id
+    return os.environ.get("KIROCREW_CHANNEL_ID") or ""
+
+
+def _default_cron_channel() -> str | None:
+    """The caller's channel as ``cron_add``'s default, only when it is a Slack channel id.
+
+    ``channel`` holds a Slack channel id, and another transport's id (``wecom:<userid>``)
+    can never pass that field's check. A job without a channel is routed by its origin.
+    """
+    channel = _session_channel_id()
+    if len(channel) <= CHANNEL_MAX_LEN and CHANNEL_ID_RE.fullmatch(channel):
+        return channel
+    return None
 
 
 def _caller_thread_id() -> str:
@@ -380,8 +478,8 @@ def _deny_channel_agent_cron(tool_name: str) -> str | None:
 #:
 #: The consequence is deliberate and worth stating: a cron created with
 #: ``kirocrew cron add`` does not appear in ``cron_list`` from chat. The CLI
-#: remains its management surface. The alternative -- showing it -- was tried in an
-#: earlier revision of this change and is what the paragraph above rules out.
+#: remains its management surface. The alternative -- showing it -- is what the
+#: paragraph above rules out.
 #:
 #: Note the set keeps GROWING for as long as the CLI and the importer create rows
 #: without a session, which is why this is a permanent scope rule rather than a
@@ -399,11 +497,11 @@ def _unidentified_caller_refusal(tool_name: str) -> str:
     Two of those are fail-open, which made the ownership gate dead code for every
     caller arriving through the gateway -- the case the gate exists for.
 
-    One rule instead: anything that WRITES refuses, and a read is narrowed to the
-    rows that belong to no session (see :func:`_visible_to`) rather than every
-    row. Both follow from the same fact: gatewayd forwards ``caller=None`` when a
-    stub registers without a session key and peer resolution fails, so an
-    unidentifiable caller can be sharing a pooled backend with identified ones.
+    One rule instead: anything that WRITES refuses, and a read gets no rows (see
+    :func:`_owned_by`) rather than every row. Both follow from the same fact:
+    gatewayd forwards ``caller=None`` when a stub registers without a session key
+    and peer resolution fails, so an unidentifiable caller can be sharing a pooled
+    backend with identified ones.
     It is not necessarily alone, so it gets neither their rows nor authority over
     them. The refusal never strands an operator, and it names the route that does
     work: ``kirocrew cron ...`` drives :class:`CronService` directly and never
@@ -600,12 +698,12 @@ _SCOPED_EMPTY = (
 def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) -> str:
     """Why the row just written may already be unmanageable, or ``""``.
 
-    ``cron_add`` stamps the CALLER's key as the owner and every mutating tool then
-    demands an exact match, so a caller whose own key does not outlive the job has
-    just written a row only ``kirocrew cron adopt`` can rescue. Both branches below
-    succeed today and report a bare success, which is the defect: the loss is
-    silent at the one moment the caller still has the id in front of it and could
-    act.
+    ``cron_add`` stamps the CALLER's key as the owner (a Bot's helper chat: the Bot's
+    thread) and every mutating tool then demands an exact match, so a caller whose
+    own key does not outlive the job has just written a row only ``kirocrew cron
+    adopt`` can rescue. The branches below succeed today and report a bare success,
+    which is the defect: the loss is silent at the one moment the caller still has
+    the id in front of it and could act.
 
     A WARNING appended to a success, deliberately, not a refusal. A sub-agent
     scheduling a job nobody ever pauses is a working flow -- only management is
@@ -623,9 +721,14 @@ def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) ->
     it instead -- the human is the only principal who can execute the remedy, and
     the deny rule and this text now point the same way.
 
-    Neither branch is reachable from the surfaces that already work: a chat tab is
-    ``dashboard:<slot>`` and a durable cron is ``cron:<job_id>``, and both outlive
-    the jobs they create.
+    A Bot's terminal chat owns its jobs under its run's own ``cli_chat:<id>`` key,
+    minted fresh for each run, so the job keeps running as the Bot while no later
+    terminal chat can manage it. The plain ``cli_chat`` key is the same on every run
+    and gets no note.
+
+    None of these branches is reachable from the surfaces that already work: a chat
+    tab is ``dashboard:<slot>`` and a durable cron is ``cron:<job_id>``, and both
+    outlive the jobs they create.
     """
     if session_key.startswith("subagent:"):
         return (
@@ -636,17 +739,29 @@ def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) ->
             "user: either have the parent create the job, or run `kirocrew cron adopt "
             f"{job_id} --session-of <parent session>` to transfer it."
         )
+    # Imported here: the cron server answers its first call without this module.
+    from kiro_crew.cli_chat_run_session import is_run_session_key
+
+    if is_run_session_key(session_key):
+        return (
+            " Note: the owner recorded is this terminal chat's own run key, which no "
+            "later terminal chat presents, so a later chat cannot list, pause, update, "
+            "or remove this job; the job keeps running as scheduled. Tell the user: "
+            "manage it from the dashboard's Schedule page, or run `kirocrew cron adopt "
+            f"{job_id} --session-of <session>` to hand it to a chat session that can "
+            "manage it."
+        )
     # Asked of the JOB RECORD, never of the key's shape. Two different minting
     # paths produce a three-segment ``cron:`` key -- an ephemeral per-fire run id
-    # and a DURABLE per-agent name for an agent_sequence job -- so counting
-    # separators warns the multi-agent case wrongly. See
+    # and a DURABLE per-agent name for a persistent agent_sequence job -- so
+    # counting separators warns the multi-agent case wrongly. See
     # cron.cron_session_key_is_stable, which lives next to both mint sites.
-    caller_job_id = cron_job_id_from_session_key(session_key)
+    caller_job_id = _on_first_use("cron_job_id_from_session_key")(session_key)
     if not caller_job_id:
         return ""
     caller_job = svc.get_job(caller_job_id)
     # No record means no evidence, so say nothing: a warning we cannot substantiate
-    # is the exact failure this branch was rewritten to remove.
+    # is worse than no warning.
     if caller_job is None or cron_session_key_is_stable(caller_job):
         return ""
     return (
@@ -658,28 +773,19 @@ def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) ->
     )
 
 
-def _ephemeral_authority_caveat(
-    persistent: bool, is_agent_job: bool, agent_sequence: list[str]
-) -> str:
+def _ephemeral_authority_caveat(persistent: bool, is_agent_job: bool) -> str:
     """Warn when the job BEING created or updated is the one that loses authority.
 
     Distinct from :func:`_owner_unusable_caveat`, which is about the caller. Here
     the caller may be perfectly durable while the job it is writing is not:
     ``persistent_session=False`` gives each run a fresh ``cron:<id>:<run_id>`` key
-    (``cron.build_cron_session_context``), so that job can never satisfy an
-    ownership check on a later run -- including against jobs it created itself on
-    an earlier one.
+    (``cron.build_cron_session_context``, and ``cron.cron_sequence_step_keys`` for
+    each agent of a sequence), so that job can never satisfy an ownership check on
+    a later run -- including against jobs it created itself on an earlier one.
 
-    Two exemptions, both because the flag cannot produce the bad state:
-
-    * NOT an agent job. A script cron is launched with
-      ``KIROCREW_SESSION_KEY=cron:<job_id>`` unconditionally and a command cron
-      issues no MCP call at all.
-    * a dispatching ``agent_sequence`` (:func:`cron.agent_sequence_dispatches`,
-      the one spelling of that gate). That path mints a stable
-      ``cron:<job_id>:<agent>`` key and ignores ``persistent_session``, so the
-      warning would be false -- the same conflation
-      :func:`cron.cron_session_key_is_stable` exists to prevent.
+    Exempt: a job that is NOT an agent job, because the flag cannot produce the bad
+    state there. A script cron is launched with ``KIROCREW_SESSION_KEY=cron:<job_id>``
+    unconditionally and a command cron issues no MCP call at all.
 
     Applied at ``cron_update`` as well as ``cron_add``: the flag is writable on
     both, so warning only at creation would leave the identical state reachable
@@ -690,7 +796,7 @@ def _ephemeral_authority_caveat(
     revokes the job's authority over the scheduler. That gap is why this is worth
     a sentence rather than a docs line.
     """
-    if persistent or not is_agent_job or agent_sequence_dispatches(agent_sequence):
+    if persistent or not is_agent_job:
         return ""
     return (
         " Note: persistent_session is false, so every run of this job gets a fresh "
@@ -729,9 +835,57 @@ def _owned_by(jobs: list[CronJob], session_key: str) -> list[CronJob]:
     return [j for j in jobs if j.session_key == session_key]
 
 
+_AUTO_APPROVAL_OWNER_ONLY = (
+    "Error: approval_mode 'auto' can only be turned on by the owner. "
+    "Create or update the job without it, then ask the user to turn on "
+    "auto-approve for this job: on the Schedule page, open the job, set its "
+    "Approval field to Auto-approve and save; or run "
+    "`kirocrew cron update <job-id> --approval-mode auto`. A later tool edit to "
+    "the job's message, agent, model, schedule, channel or thread turns it off again."
+)
+
+
+#: ``update_job`` kwargs that change what a job does or where it reports. Changing
+#: one through a tool turns the owner's auto-approve off. The second set only the
+#: Schedule page writes; it is here so the dashboard's app twin stays this set.
+_AUTO_RESETTING_FIELDS = frozenset(
+    {"message", "agent_id", "model", "cron_expr", "every_secs", "channel", "thread_ts"}
+    | {"channel_type", "target_id"}
+)
+
+_AUTO_APPROVAL_RESET_NOTE = (
+    " Auto-approve was turned off because the job changed; ask the user to turn it "
+    "back on: on the Schedule page, open the job, set its Approval field to "
+    "Auto-approve and save; or run `kirocrew cron update {job_id} --approval-mode auto`."
+)
+
+
+def _refuse_tool_auto_approval(tool_name: str, args: dict[str, Any]) -> str:
+    """Refuse a tool call that would turn on ``approval_mode="auto"``.
+
+    An auto job approves every tool call of every later fire with nobody
+    watching, so it is the owner's switch: the Schedule page's owner-gated
+    routes set it. A tool caller cannot be told apart from other code running
+    in the same session (both reach this handler the same way), so no tool
+    call may set it. ``""`` (the default, hook-based approval) is unaffected.
+    """
+    if args.get("approval_mode") != "auto":
+        return ""
+    _gate("_log_cron_denial")(tool_name, _AUTO_APPROVAL_OWNER_ONLY)
+    return _AUTO_APPROVAL_OWNER_ONLY
+
+
 def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     """Execute a cron tool (post-validation)."""
-    svc = CronService(base_dir=config_dir())
+    svc = _on_first_use("CronService")(base_dir=config_dir())
+    # A corrupt store loads as an EMPTY list, which the tools below would answer
+    # as "No cron jobs." or "job not found". cron_add refuses it itself, after its
+    # channel-agent containment and capability gate, so it keeps that order.
+    if name != "cron_add":
+        try:
+            svc.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return f"Error: {exc}"
 
     if name == "cron_list":
         verbose = bool(args.get("verbose", False))
@@ -763,7 +917,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # already forced verbose on, so the precedence is stated in the description
         # the same way `ids over verbose` already is.
         if bool(args.get("json", False)):
-            return _render_cron_list_json(jobs)
+            return _render_cron_list_json(jobs, session_identity_headers(session_key))
         if verbose:
             return _render_cron_list_full(jobs)
         return _render_cron_list_compact(jobs)
@@ -780,27 +934,30 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # the cron capability, no job may be authored at all (command, script, or
         # message). This is the on/off gate, distinct from the per-command body
         # check below (the ``commands`` scope).
-        cap_err = _vet_cron_capability_governance()
+        cap_err = _gate("_vet_cron_capability_governance")()
         if cap_err:
-            _log_cron_denial("cron_add", cap_err)
+            _gate("_log_cron_denial")("cron_add", cap_err)
             return cap_err
+        auto_err = _refuse_tool_auto_approval("cron_add", args)
+        if auto_err:
+            return auto_err
         n = args["name"]
         msg = args.get("message", "")
         script = args.get("script", "")
         command = args.get("command", "")
         if command:
-            err = _vet_shell_command(command)
+            err = _gate("_vet_shell_command")(command) or _gate("_command_cron_platform_refusal")()
             if err:
-                _log_cron_denial("cron_add", err)
+                _gate("_log_cron_denial")("cron_add", err)
                 return err
         if script:
             try:
-                script_path, _ = resolve_script_path(script)
+                script_path, _ = _gate("resolve_script_path")(script)
             except (ValueError, FileNotFoundError, PermissionError) as e:
                 return f"Error: {e}"
-            err = _vet_script_file(script_path)
+            err = _gate("_vet_script_file")(script_path)
             if err:
-                _log_cron_denial("cron_add", err)
+                _gate("_log_cron_denial")("cron_add", err)
                 return err
         every = args.get("every")
         cron_expr = args.get("cron_expr")
@@ -823,17 +980,27 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             if isinstance(parsed, str):
                 return parsed  # error message
             at_ts = parsed
+        # The resolved instant carries the schema's ceiling for a raw ``at``
+        # (year 2100), whatever produced it -- the same bound and wording the
+        # dashboard route and the CLI apply. ``at_time``'s relative form has no
+        # bound of its own: "in 999999999 hours" parses to a time ~116,000
+        # years out that the Schedule page cannot render.
+        if at_ts is not None:
+            at_spec = next(s for s in MCP_CRON_SCHEMAS["cron_add"].fields if s.name == "at")
+            lo, hi = at_spec.min_val, at_spec.max_val
+            if (lo is not None and at_ts < lo) or (hi is not None and at_ts > hi):
+                return f"Error: resolved time is outside the supported range ({lo} to {hi})"
         # Guard against past timestamps from any source (at, delay, at_time)
         if at_ts is not None and at_ts < time.time():
             # Rendered in the zone the job keeps its wall clocks in, so a refused
             # at_time echoes the clock the caller typed rather than the process's.
-            shown_tz = ZoneInfo(tz) if tz else get_local_tz()[1]
+            shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
             local = datetime.fromtimestamp(at_ts, shown_tz)
             return f"Error: resolved time {local.strftime('%I:%M %p %Z')} is in the past"
         channel = (args.get("channel") or "").strip() or None
         caller_channel = _caller_channel_id() or None
         if channel is None:
-            channel = caller_channel or os.environ.get("KIROCREW_CHANNEL_ID") or None
+            channel = _default_cron_channel()
         if not every and not cron_expr and not at_ts:
             return "Error: provide every, cron_expr, at, delay, or at_time"
         # Validate model BEFORE add_job so an invalid value never leaves an
@@ -912,57 +1079,87 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             # _UNOWNED). Any session the gateway can name keeps creating jobs; so
             # does `kirocrew cron add`, which reaches the store directly.
             return _unidentified_caller_refusal("cron_add")
+        # A Bot's helper records the Bot's thread as the owner, as the Bot's own
+        # cron_add would; only the gateway route sets it, from the live lineage.
+        owner_key = getattr(current_caller(), "bot_thread_key", "") or session_key
         persistent_session = args.get("persistent_session")
+        new_chat_per_run = args.get("new_chat_per_run") is True
+        if not isinstance(persistent_session, bool):
+            # A new chat per run is a fresh session per run.
+            persistent_session = not new_chat_per_run
         minimal_context = args.get("minimal_context")
         hide_in_chat = args.get("hide_in_chat")
         strict_schedule = args.get("strict_schedule")
         timeout_val = args.get("timeout", 0)
         timeout_secs_val = args.get("timeout_secs", 0)
         auto_pause_val = args.get("auto_pause_after_failures")
+        alert_after_val = args.get("alert_after_failures")
         # Resolve the folder BEFORE add_job so an unresolvable reference never
         # leaves an orphaned job behind (same position as the model check
         # above). A folder auto-created here that a subsequent add_job failure
         # strands is benign: an empty folder, removable from the Schedule page.
         folder_id = ""
         if args.get("folder"):
-            folder_id, folder_err = _resolve_cron_folder(args["folder"], session_key=session_key)
+            folder_id, folder_err = _gate("_resolve_cron_folder")(
+                args["folder"], session_key=session_key
+            )
             if folder_err:
                 return f"Error: {folder_err}"
         try:
             # A member-named ``agent`` must record a member selection, not a bare
             # template id the reply path cannot resolve.
             from kiro_crew.cron_service.identity import split_cron_agent_member
+            from kiro_crew.cron_service.owner_grant import creator_grant as _creator_grant
 
             _agent_id, _member_id = split_cron_agent_member(agent or "", args.get("member_id", ""))
-            job = svc.add_job(
-                name=n,
-                message=msg,
-                every_secs=every,
-                cron_expr=cron_expr,
-                at_ts=at_ts,
-                channel=channel,
-                thread_ts=thread_ts,
-                delete_after_run=bool(at_ts),
-                timezone=tz,
-                skip_dates=skip_dates,
+            chat_folder_id, chat_folder_err = resolve_chat_folder(
+                args.get("chat_folder_id"),
+                session_key=owner_key,
                 agent_id=_agent_id,
                 member_id=_member_id,
-                approval_mode=approval_mode or "",
-                model=model_arg,
-                silent=bool(silent),
-                strict_schedule=strict_schedule if isinstance(strict_schedule, bool) else False,
-                hide_in_chat=hide_in_chat if isinstance(hide_in_chat, bool) else False,
-                folder_id=folder_id,
-                command=command or "",
-                script=script or "",
-                persistent_session=(
-                    persistent_session if isinstance(persistent_session, bool) else True
+            )
+            if chat_folder_err:
+                return chat_folder_err
+            job = write_holding_chat_folder(
+                chat_folder_id,
+                lambda: svc.add_job(
+                    name=n,
+                    message=msg,
+                    every_secs=every,
+                    cron_expr=cron_expr,
+                    at_ts=at_ts,
+                    channel=channel,
+                    thread_ts=thread_ts,
+                    # build_job prefers cron_expr/every over at_ts: one-shot only if neither.
+                    delete_after_run=bool(at_ts) and not every and not cron_expr,
+                    timezone=tz,
+                    skip_dates=skip_dates,
+                    agent_id=_agent_id,
+                    member_id=_member_id,
+                    approval_mode=approval_mode or "",
+                    model=model_arg,
+                    silent=bool(silent),
+                    strict_schedule=strict_schedule if isinstance(strict_schedule, bool) else False,
+                    hide_in_chat=hide_in_chat if isinstance(hide_in_chat, bool) else False,
+                    new_chat_per_run=new_chat_per_run,
+                    notify_only=args.get("notify_only") is True,
+                    on_tab_close=args.get("on_tab_close", "resume"),
+                    folder_id=folder_id,
+                    chat_folder_id=chat_folder_id,
+                    command=command or "",
+                    script=script or "",
+                    persistent_session=persistent_session,
+                    session_key=owner_key,
+                    minimal_context=minimal_context if isinstance(minimal_context, bool) else False,
+                    timeout=timeout_val or 0,
+                    timeout_secs=timeout_secs_val or 0,
+                    auto_pause_after_failures=auto_pause_val,
+                    alert_after_failures=alert_after_val,
+                    person_owner=getattr(current_caller(), "person_tab", False),
+                    # A Bot's job keeps the Profile mode the Bot holds now, across a
+                    # restart; each fire re-checks it against the live Profile.
+                    owner_grant=_creator_grant(owner_key),
                 ),
-                session_key=session_key,
-                minimal_context=minimal_context if isinstance(minimal_context, bool) else False,
-                timeout=timeout_val or 0,
-                timeout_secs=timeout_secs_val or 0,
-                auto_pause_after_failures=auto_pause_val,
             )
         except CronStoreBusy:
             return "Error: cron store busy, please retry"
@@ -970,7 +1167,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             return f"Error: {exc}"
         except ValueError as e:
             return f"Error: {e}"
-        sched_str = format_schedule(job.schedule, tz_name=job.timezone or "")
+        sched_str = format_schedule(job.schedule, tz_name=job_zone_name(job))
         sel().log_api_access(
             caller="mcp",
             operation="cron.create",
@@ -985,20 +1182,23 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         #
         # Every input is read from ``args``, the way persistent_session and
         # command/script above are, so this site depends on the stored row for
-        # nothing but ``job.id`` -- which the success string already used. Reading
-        # ``job.agent_sequence`` back instead bought nothing (this tool has no
-        # agent_sequence argument, so the field is always empty here) and coupled
-        # the caveat to the whole returned object. ``args`` also keeps the answer
-        # correct by construction if the argument is ever added to the schema.
-        caveats = _owner_unusable_caveat(svc, session_key, job.id) + _ephemeral_authority_caveat(
-            persistent_session if isinstance(persistent_session, bool) else True,
-            not (command or script),
-            list(args.get("agent_sequence") or []),
+        # nothing but ``job.id`` -- which the success string already used.
+        caveats = _owner_unusable_caveat(svc, owner_key, job.id) + _ephemeral_authority_caveat(
+            persistent_session, not (command or script)
         )
+        if owner_key != session_key:
+            caveats += (
+                " Note: the owner recorded is the Bot's thread that started this session "
+                f"({owner_key}), so the job is managed from that thread and this session "
+                "does not list it."
+            )
+        ignored = at_ts and (every or cron_expr)
         return (
             f"Added job: {job.id} ({job.name}) [{sched_str}]. "
             f"Tell the user: scheduled for {sched_str}.{caveats}"
+            + (f" Note: {ONE_SHOT_TIME_IGNORED_WARNING}." if ignored else "")
             + _sub_floor_timeout_note(timeout_secs_val)
+            + _never_fires_note(job)
         )
 
     if name == "cron_update":
@@ -1013,6 +1213,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         own_err = _check_cron_job_ownership(svc, jid)
         if own_err:
             return own_err
+        auto_err = _refuse_tool_auto_approval("cron_update", args)
+        if auto_err:
+            return auto_err
         kwargs: dict[str, Any] = {}
         for key in ("name", "message"):
             if key in args and args[key]:
@@ -1053,16 +1256,33 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if "folder" in args:
             # "" resolves to "" (ungrouped) with no error, so an explicit empty
             # string moves the job out of its folder.
-            fid, folder_err = _resolve_cron_folder(args["folder"], session_key=_authz_session_key())
+            fid, folder_err = _gate("_resolve_cron_folder")(
+                args["folder"], session_key=_authz_session_key()
+            )
             if folder_err:
                 return f"Error: {folder_err}"
             kwargs["folder_id"] = fid
+        # Filled by the store with the folder this update replaced, as the form's
+        # save is; only a call that names chat_folder_id moves the job's tab.
+        chat_folder_transition: dict[str, str] = {}
+        if "chat_folder_id" in args:
+            fid, chat_folder_err = resolve_chat_folder(args["chat_folder_id"], job=svc.get_job(jid))
+            if chat_folder_err:
+                return chat_folder_err
+            kwargs["chat_folder_id"] = fid
+            kwargs["chat_folder_transition_out"] = chat_folder_transition
         if "persistent_session" in args:
             kwargs["persistent_session"] = args["persistent_session"]
+        if isinstance(args.get("new_chat_per_run"), bool):
+            kwargs["new_chat_per_run"] = args["new_chat_per_run"]
+            if args["new_chat_per_run"] and "persistent_session" not in args:
+                kwargs["persistent_session"] = False
         if "minimal_context" in args:
             mc = args["minimal_context"]
             if isinstance(mc, bool):
                 kwargs["minimal_context"] = mc
+        if "on_tab_close" in args:
+            kwargs["on_tab_close"] = args["on_tab_close"]
         if "hide_in_chat" in args:
             hic = args["hide_in_chat"]
             if isinstance(hic, bool):
@@ -1091,11 +1311,24 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             kwargs["timeout_secs"] = args["timeout_secs"]
         if "auto_pause_after_failures" in args:
             kwargs["auto_pause_after_failures"] = args["auto_pause_after_failures"]
+        if "alert_after_failures" in args:
+            kwargs["alert_after_failures"] = args["alert_after_failures"]
         if not kwargs:
             return "Error: no fields to update"
+        # The owner's auto-approve covers the job the owner saw. A tool edit that
+        # changes what the job does turns it off in the same write, so the owner
+        # re-enables it on the Schedule page. Written unconditionally (a no-op on a
+        # job that is not auto) so no read-then-write window can keep it on.
+        was_auto = False
+        if _AUTO_RESETTING_FIELDS.intersection(kwargs):
+            prior = svc.get_job(jid)
+            was_auto = prior is not None and prior.approval_mode == "auto"
+            kwargs["approval_mode"] = ""
         kwargs["audit_actor"] = _authz_session_key()
         try:
-            updated = svc.update_job(jid, **kwargs)
+            updated = write_holding_chat_folder(
+                str(kwargs.get("chat_folder_id") or ""), lambda: svc.update_job(jid, **kwargs)
+            )
         except CronStoreBusy:
             return "Error: cron store busy, please retry"
         except CronStoreUnreadable as exc:
@@ -1104,6 +1337,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             return f"Error: {e}"
         if not updated:
             return f"Error: job not found: {jid}"
+        move_job_tab(updated, chat_folder_transition)
         sel().log_api_access(
             caller="mcp",
             operation="cron.update",
@@ -1111,18 +1345,19 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             source="mcp",
             resources=f"job_id={jid}",
         )
-        sched_str = format_schedule(updated.schedule, tz_name=updated.timezone or "")
+        sched_str = format_schedule(updated.schedule, tz_name=job_zone_name(updated))
         # Read from the SAVED row, not from ``args``: an update that leaves
         # persistent_session alone must still warn if the job is already in that
         # state and this call turned it into an agent job, and the flag is writable
         # here exactly as it is on cron_add -- warning only at creation would leave
         # the identical no-authority state reachable through a bare "Updated job:".
         caveat = _ephemeral_authority_caveat(
-            updated.persistent_session,
-            not (updated.command or updated.script),
-            updated.agent_sequence,
+            updated.persistent_session, not (updated.command or updated.script)
         )
         note = _sub_floor_timeout_note(args["timeout_secs"]) if "timeout_secs" in args else ""
+        if was_auto:
+            note += _AUTO_APPROVAL_RESET_NOTE.format(job_id=updated.id)
+        note += _never_fires_note(updated)
         return f"Updated job: {updated.id} ({updated.name}) [{sched_str}]{caveat}{note}"
 
     if name == "cron_remove":
@@ -1138,6 +1373,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         except CronStoreUnreadable as exc:
             return f"Error: {exc}"
         if removed:
+            note_removed_jobs([jid])
             return f"Removed job: {jid}"
         return f"Error: job not found: {jid}"
 
@@ -1172,6 +1408,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             return f"Error: {exc}"
         # main's count, not len(jobs): remove_jobs_sync reports what it actually
         # removed, so a requested id that was already gone is not counted.
+        note_removed_jobs(removed_ids)
         return f"Removed {len(removed_ids)} job(s)."
 
     if name == "cron_pause":
@@ -1213,7 +1450,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # gate's deliberately vague "job not found". The check inside
         # ``trigger_cron_job`` is the enforcing one; this only makes its reason
         # reachable, since an unknown id never survives the ownership lookup.
-        if not _JOB_ID_RE.fullmatch(jid):
+        if not _on_first_use("_JOB_ID_RE").fullmatch(jid):
             return f"Error: Invalid job ID format: {jid}"
         # Ownership check
         own_err = _check_cron_job_ownership(svc, jid)
@@ -1226,7 +1463,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # is paired to the instance actually serving and the job runs here.
         port = resolve_serving_port()
         secret_path = config_dir() / ".local_secret"
-        ok, msg = trigger_cron_job(jid, port, secret_path)
+        ok, msg = _on_first_use("trigger_cron_job")(
+            jid, port, secret_path, session_identity_headers(_authz_session_key())
+        )
         sel().log_api_access(
             caller="mcp",
             operation="cron.trigger",
@@ -1269,7 +1508,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 "bytes of any helper file the command invokes."
             )
         try:
-            validate_secret_env_grant(secrets)
+            _on_first_use("validate_secret_env_grant")(secrets)
         except ValueError as exc:
             return f"Error: {redact(str(exc))}"
         # Deliberately NO vault-name existence probe here: distinguishing
@@ -1282,15 +1521,20 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             # Pin the REQUEST to the job's current code. Approval re-verifies
             # this pin against the code at approval time, so what the operator
             # blesses is exactly what the agent showed them.
-            pin = compute_secret_env_pin(
+            pin = _on_first_use("compute_secret_env_pin")(
                 sjob.script,
                 sjob.command,
                 sjob.message,
                 job_id=sjob.id,
                 grant=secrets,
                 domain="pending",
-                delivery=delivery_fingerprint(
-                    sjob.session_key, sjob.silent, sjob.channel or "", sjob.thread_ts or ""
+                delivery=_on_first_use("delivery_fingerprint")(
+                    sjob.session_key,
+                    sjob.silent,
+                    sjob.channel or "",
+                    sjob.thread_ts or "",
+                    sjob.channel_type,
+                    sjob.target_id,
                 ),
             )
         except (ValueError, FileNotFoundError, PermissionError, RuntimeError) as exc:
@@ -1316,8 +1560,8 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             resources=f"job_id={jid}:{','.join(sorted(secrets))}",
         )
         # No in-chat approval surface, deliberately: an approval record
-        # reachable from generic chat resolution paths kept widening the
-        # owner-only boundary in review, so approval lives EXCLUSIVELY on the
+        # reachable from generic chat resolution paths keeps widening the
+        # owner-only boundary, so approval lives EXCLUSIVELY on the
         # owner-gated Schedule page. The durable pending record above is the
         # source of truth.
         return (
@@ -1340,7 +1584,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
 #: backend advertised this capability -- so without the advertisement the block
 #: never arrives, and this server's resolver reads an empty identity no matter how
 #: correctly it is written. Nothing declines to POOL an unadvertised backend
-#: (``rewriter.UNPOOLABLE_SERVERS`` is empty and documents that the capability is
+#: (``rewriter.UNPOOLABLE_SERVERS`` lists only credential vendors and documents that the capability is
 #: read only to decide injection), so the unadvertised state was not "per-session
 #: spawn" -- it was pooled AND identity-blind.
 #:
@@ -1348,18 +1592,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
 #: readable without executing :func:`run_mcp_server`, and so
 #: ``test/test_mcp_managed_caller_identity.py`` can assert it against the argument
 #: actually handed to the shim.
-ADVERTISE_CALLER_IDENTITY = True
+ADVERTISE_CALLER_IDENTITY = SERVER.advertise_caller_identity
 
 
 def run_mcp_server() -> None:
     """Run MCP stdio server — reads JSON-RPC from stdin, writes to stdout."""
+    _redeem_pickup()  # before the first request; a no-op once the early answers ran it
     run_mcp_stdio_loop(
-        "kirocrew-cron",
-        "1.0.0",
-        _list_tools,
-        _call_tool,
-        advertise_caller_identity=ADVERTISE_CALLER_IDENTITY,
-        error_prefix_is_error=True,
+        SERVER.name, SERVER.version, _list_tools, _call_tool, **SERVER.loop_options()
     )
 
 
@@ -1371,28 +1611,94 @@ def run_mcp_server() -> None:
 # checks, the tool bodies and the stdio entry point. New work goes to the owner of its
 # responsibility:
 #
-#   ``mcp_cron_shell_scan`` -- the lexical scanners the cron shell gate runs on a command
-#   ``mcp_cron_vet`` -- the cron gate: governance, command, script and fire-time vets
 #   ``mcp_cron_tool_list`` -- the tool catalogue ``tools/list`` returns
 #   ``mcp_cron_list_render`` -- how ``cron_list`` renders jobs (full, compact, JSON)
+#   ``mcp_cron_chat_folder`` -- the sidebar chat folder cron_add/cron_update file a job's chat in
+#   ``mcp_cron_shell_scan`` -- the lexical scanners the cron shell gate runs on a command
+#   ``mcp_cron_vet`` -- the cron gate: governance, command, script and fire-time vets
 
-#: Owner modules, lowest layer first: the first holder of a name answers its reads.
+#: Owner modules, lowest layer first: the first holder of a name answers its reads. The
+#: lazy owners come last, so a name an eager owner also binds is read without them.
 _OWNERS = (
-    "kiro_crew.mcp_cron_shell_scan",
-    "kiro_crew.mcp_cron_vet",
     "kiro_crew.mcp_cron_tool_list",
     "kiro_crew.mcp_cron_list_render",
+    "kiro_crew.mcp_cron_chat_folder",
+    "kiro_crew.mcp_cron_shell_scan",
+    "kiro_crew.mcp_cron_vet",
 )
+#: Lazy owner -> every name it binds. Only ``cron_add`` and ``cron_update`` run the gate,
+#: and its code is about 1 MB of every cron server, so it loads on the first read or write
+#: of one of its names (:func:`_gate`). The install checks a loaded owner against its
+#: list, and ``test_mcp_cron_first_call_imports`` loads them first to hold the lists true.
+_LAZY_OWNERS = {
+    "kiro_crew.mcp_cron_shell_scan": (
+        "Iterator MAX_SCANNABLE_SOURCE_BODY_CHARS _AGENT_DENIED_ENV_KEYS _BACKSLASH_ESCAPE_RE"
+        " _BASH_WORD_BREAKING_WHITESPACE _BRACE_SCAN_STEP_BUDGET _CRON_BARE_HOME_RE"
+        " _CRON_BRACE_EXPANSION_RE _CRON_CMD_CRED_PATH_RE _CRON_CMD_SUBST_RE _CRON_CRED_PATH_RE"
+        " _CRON_DOLLAR_EXPANSION_START _CRON_DOLLAR_PLAIN_NEXT _CRON_MAX_ASSIGNMENTS"
+        " _CRON_MAX_COMMAND_SCAN _CRON_MAX_GLOB_WORD _CRON_NESTED_REPARSER_RE"
+        " _CRON_POSITIONAL_PARAM_RE _CRON_QUOTE_OR_BACKSLASH_RE _CRON_SECRET_ENV_NAMES"
+        " _CRON_SECRET_ENV_RE _CRON_SECRET_NAME_RE _CRON_SHELL_KEYWORD_RE _CRON_VAR_REF_ALLOWED"
+        " _CRON_VAR_REF_RE _EXTGLOB_MAX_EXPANSIONS _EXTGLOB_OP_RE _EXTGLOB_RE"
+        " _MAX_SCRIPT_SCAN_BYTES _SCRIPT_READ_PROBE_BYTES _SENSITIVE_HOME_DIRS"
+        " _SENSITIVE_HOME_DIRS_BY_LOWER _SHELL_STATE_QUOTE _ScanTooComplex _contains_glob_meta"
+        " _extglob_expansions _extglob_group_end _extglob_superset _glob_could_reach_credentials"
+        " _has_bash_brace_expansion _has_unplain_dollar _iter_local_assignments _iter_shell_chars"
+        " _matched_sensitive_name _protected_path_refusal _quote_states _rebinds_home"
+        " _scan_one_level _strip_shell_quotes fnmatch re"
+    ).split(),
+    "kiro_crew.mcp_cron_vet": (
+        "Any Callable CronJob Path _BACKSLASH_ESCAPE_RE _CRON_BRACE_EXPANSION_RE"
+        " _CRON_CMD_CRED_PATH_RE _CRON_CMD_SUBST_RE _CRON_FOLDER_ID_RE _CRON_MAX_ASSIGNMENTS"
+        " _CRON_MAX_COMMAND_SCAN _CRON_POSITIONAL_PARAM_RE _CRON_SECRET_ENV_RE"
+        " _CRON_SECRET_NAME_RE _CRON_SHELL_KEYWORD_RE _CRON_VAR_REF_ALLOWED _CRON_VAR_REF_RE"
+        " _EXTGLOB_OP_RE _MAX_SCRIPT_SCAN_BYTES _SCRIPT_READ_PROBE_BYTES _ScanTooComplex"
+        " _audit_fire_time_decision _audit_governance_deny _command_cron_platform_refusal"
+        " _extglob_expansions _extglob_superset _fold_line_continuations"
+        " _glob_could_reach_credentials _has_bash_brace_expansion _has_unplain_dollar"
+        " _iter_local_assignments _log_cron_denial _matched_sensitive_name _post"
+        " _protected_path_refusal _rebinds_home _resolve_cron_folder _resolve_cron_folder_via"
+        " _resolve_session_key _vet_app_owner_enabled _vet_command_governance"
+        " _vet_cron_capability_governance _vet_script_contents _vet_script_file"
+        " _vet_shell_command audit_bash_exfiltration canonical_path_refusal collections"
+        " current_context enabled_rule_ids fd_real_path is_sensitive_bash_command"
+        " is_sensitive_canonical_path is_unverifiable_path_refusal logger logging"
+        " lookup_cron_folder_id os re redact redact_log_via_context resolve_script_path"
+        " scan_exfiltration_urls sel stat strip_extended_length_prefix vet_job_at_fire_time"
+    ).split(),
+}
 for _owner in _OWNERS:
-    _importlib.import_module(_owner)
+    if _owner not in _LAZY_OWNERS:
+        _importlib.import_module(_owner)
 #: Name the facade serves but does not bind -> the owner that answers a read of it.
 _EXPORTS: dict[str, str] = {}
-_EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=()).served)
+# The names read on first use are this module's own and no owner reads them, so they are
+# bound while the mirror takes its index: it files them as facade-only, and a patch of one
+# through the facade (and its undo) stays here instead of creating it in every owner. They
+# are unbound again at once, so the first read imports them through ``__getattr__``.
+globals().update(dict.fromkeys(_ON_FIRST_USE))
+_EXPORTS.update(
+    _facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=(), lazy=_LAZY_OWNERS).served
+)
+for _first_use_name in _ON_FIRST_USE:
+    del globals()[_first_use_name]
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
-__all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
+__all__ = sorted(
+    n for n in set(globals()) | set(_EXPORTS) | set(_ON_FIRST_USE) if not n.startswith("_")
+)
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.mcp_cron_chat_folder import (  # noqa: F401
+        _NEEDS_GATEWAY,
+        _ROUTE_CALL,
+        _T,
+        REMOVED_JOB_IDS,
+        _error_text,
+        _on_route_loop,
+        reset_route_call,
+        set_route_call,
+    )
     from kiro_crew.mcp_cron_list_render import (  # noqa: F401
         _ERR_PREVIEW_LEN,
         _JSON_BYTE_BUDGET,
@@ -1406,8 +1712,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RESULT_PREVIEW_LEN,
         _fetch_history_stats,
         _fold_runs,
+        _format_never_runs,
         _format_next_run,
         _job_kind,
+        _json_folder,
         _normalize_summary,
         _sanitize,
     )
@@ -1457,15 +1765,24 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _strip_shell_quotes,
     )
     from kiro_crew.mcp_cron_tool_list import (  # noqa: F401
+        _ALERT_AFTER_DESCRIPTION,
         _AUTO_PAUSE_AFTER_DESCRIPTION,
     )
     from kiro_crew.mcp_cron_vet import (  # noqa: F401
         _CRON_FOLDER_ID_RE,
         _audit_fire_time_decision,
         _audit_governance_deny,
+        _command_cron_platform_refusal,
+        _log_cron_denial,
+        _resolve_cron_folder,
+        _resolve_cron_folder_via,
         _vet_app_owner_enabled,
         _vet_command_governance,
+        _vet_cron_capability_governance,
         _vet_script_contents,
+        _vet_script_file,
+        _vet_shell_command,
+        resolve_script_path,
         vet_job_at_fire_time,
     )
 
@@ -1473,16 +1790,32 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.config.loader import (  # noqa: F401
         read_local_secret,
     )
-    from kiro_crew.cron import (  # noqa: F401
-        compute_next_run_ts,
+    from kiro_crew.cron_history import (  # noqa: F401
+        keep_ends,
+    )
+    from kiro_crew.cron_inflight import (  # noqa: F401
+        running_note,
+        running_since_by_job,
+    )
+    from kiro_crew.cron_service.folders import (  # noqa: F401
+        load_cron_folders,
         lookup_cron_folder_id,
     )
     from kiro_crew.cron_service.model import (  # noqa: F401
+        _ALERT_AFTER_DEFAULT,
         _AUTO_PAUSE_MAX,
         _AUTO_PAUSE_THRESHOLD,
     )
+    from kiro_crew.cron_service.schedule import (  # noqa: F401
+        compute_next_run_ts,
+        never_fires,
+    )
     from kiro_crew.loopback_http import (  # noqa: F401
         loopback_urlopen,
+    )
+    from kiro_crew.mcp_instructions import CRON as _INSTRUCTIONS  # noqa: F401
+    from kiro_crew.mcp_shared_listing import (  # noqa: F401
+        StdioServer,
     )
     from kiro_crew.mcp_tool_titles import (  # noqa: F401
         with_titles,
@@ -1494,6 +1827,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         current_context,
         redact_log_via_context,
     )
+    from kiro_crew.platform_compat import (  # noqa: F401
+        strip_extended_length_prefix,
+    )
     from kiro_crew.sandbox import (  # noqa: F401
         _AGENT_DENIED_ENV_KEYS,
     )
@@ -1503,12 +1839,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _fold_line_continuations,
         _iter_shell_chars,
         audit_bash_exfiltration,
+        canonical_path_refusal,
         enabled_rule_ids,
         is_sensitive_bash_command,
-        is_sensitive_path,
+        is_sensitive_canonical_path,
         is_unverifiable_path_refusal,
         scan_exfiltration_urls,
-        sensitive_path_refusal,
     )
     from kiro_crew.security.readonly_bash import (  # noqa: F401
         _EXTGLOB_RE,

@@ -15,6 +15,7 @@ label value, proven here against real OpenTelemetry data points.
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -34,9 +35,7 @@ from kiro_crew.metrics.http_metrics import (
 )
 
 
-# ---------------------------------------------------------------------------
 # Capturing recorder (mirrors the repo's other metric tests)
-# ---------------------------------------------------------------------------
 class _CapturingRecorder:
     def __init__(self) -> None:
         self.histograms: list[tuple[str, float, str, dict]] = []
@@ -47,9 +46,7 @@ class _CapturingRecorder:
         self.histograms.append((name, value, unit, dict(attrs or {})))
 
 
-# ---------------------------------------------------------------------------
 # status_class / method_label — fixed low-cardinality domains
-# ---------------------------------------------------------------------------
 class TestStatusClass:
     @pytest.mark.parametrize(
         "code,expected",
@@ -104,9 +101,7 @@ class TestMethodLabel:
         assert method_label("'; DROP TABLE--") == "OTHER"
 
 
-# ---------------------------------------------------------------------------
 # collect_route_templates / route_template — the bounding mechanism
-# ---------------------------------------------------------------------------
 class TestCollectRouteTemplates:
     def test_returns_canonical_templates_not_paths(self):
         async def _h(_r):
@@ -154,9 +149,7 @@ class TestRouteTemplateGating:
         assert route_template(req, known) == UNKNOWN_ROUTE
 
 
-# ---------------------------------------------------------------------------
 # record_boot_to_ready
-# ---------------------------------------------------------------------------
 class TestBootToReady:
     def test_emits_histogram_with_privacy_safe_labels(self):
         rec = _CapturingRecorder()
@@ -185,19 +178,21 @@ class TestBootToReady:
             record_boot_to_ready(None, server="dashboard")  # type: ignore[arg-type]
         assert rec.histograms == []
 
-    def test_recorder_failure_swallowed(self):
+    def test_recorder_failure_swallowed(self, caplog):
         boom = MagicMock()
         boom.histogram.side_effect = RuntimeError("telemetry down")
         with patch(
             "kiro_crew.metrics.http_metrics.get_recorder", return_value=boom
-        ):
+        ), caplog.at_level(logging.DEBUG, logger="kiro_crew.metrics.http_metrics"):
             # Must not raise.
             record_boot_to_ready(10.0, server="dashboard")
+        logged = [
+            r.getMessage() for r in caplog.records if r.name == "kiro_crew.metrics.http_metrics"
+        ]
+        assert logged == ["record_boot_to_ready failed"]
 
 
-# ---------------------------------------------------------------------------
 # Middleware integration — real aiohttp request pipeline
-# ---------------------------------------------------------------------------
 async def _boom(_request):
     raise RuntimeError("handler exploded")
 
@@ -362,9 +357,7 @@ async def test_telemetry_failure_never_breaks_request():
             assert body == {"ok": True}
 
 
-# ---------------------------------------------------------------------------
 # Bounded-cardinality PROOF against real OpenTelemetry data points
-# ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_bounded_cardinality_under_many_distinct_ids():
     """Hammering /api/items/{id} with 100 distinct ids must yield exactly ONE
@@ -414,9 +407,7 @@ async def test_bounded_cardinality_under_many_distinct_ids():
                         assert "id-" not in str(v)
 
 
-# ---------------------------------------------------------------------------
 # Wiring guard — the real server entrypoints import the helpers
-# ---------------------------------------------------------------------------
 def test_server_module_wires_http_metrics():
     """Regression guard: server.py must import both helpers so the middleware
     and boot metric stay wired into the gateway."""

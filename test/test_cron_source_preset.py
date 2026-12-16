@@ -4,14 +4,10 @@ Two create-only fields record where a job was seeded from:
   source_preset          -- the Schedule-page template id (e.g. "error-digest").
   source_template_prompt -- the template's prompt text as it was at save time.
 
-The snapshot makes the "template updated" hint attributable: the Schedule page
-compares the SNAPSHOT against the template's current prompt (did the template
-move?), not the job's live message (which the user may have edited). Both are
-dashboard-only (only that create path stamps them), create-only (provenance is
-fixed at creation), and never gate execution.
-
-The "" default is load-bearing: a crons.json written without these fields must
-still deserialize and carry "" (no hint). That is pinned here.
+The "template updated" hint compares the SNAPSHOT with the template's current prompt,
+not the job's live message, which the user may have edited. Both fields are
+dashboard-only, create-only, and never gate execution. A crons.json without them
+must still load with "".
 """
 
 from __future__ import annotations
@@ -21,6 +17,7 @@ import json
 import pytest
 
 from kiro_crew.cron import CronJob, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +57,7 @@ class TestFields:
         job.source_template_prompt = "Give me a standup brief."
         svc._save()
 
-        raw = json.loads((tmp_path / "crons.json").read_text(encoding="utf-8"))
+        raw = json.loads((tmp_path / _CRONS_FILE).read_text(encoding="utf-8"))
         entry = [j for j in raw["jobs"] if j["id"] == job.id][0]
         assert entry["source_preset"] == "standup-brief"
         assert entry["source_template_prompt"] == "Give me a standup brief."
@@ -69,7 +66,8 @@ class TestFields:
         """A crons.json record with neither key loads (the record simply omits
         them) and reads "". This pins the load-bearing "" default: such a job
         stays valid and never shows the hint."""
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         legacy = {
             "version": 2,
             "jobs": [
@@ -98,7 +96,8 @@ class TestFields:
         anchor is crash/availability, not one cosmetic row). A default handles a
         MISSING key; this pins the neighbouring case -- key present, wrong type
         -- for each bad shape and each field independently."""
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         record = {
             "id": "bad1",
             "name": "x",
@@ -118,17 +117,10 @@ class TestFields:
 
 @pytest.mark.asyncio
 class TestAddJobAsync:
-    """The dashboard create path (add_job_async) stamps both fields, fully-formed
-    on the first save.
+    """The dashboard create path (add_job_async) stamps both fields on the first save.
 
-    The asyncio marker is scoped to this class, not the module: it is the only
-    class here whose tests are `async def`. A module-level `pytestmark` reaches
-    the plain `def` tests in TestFields/TestNotUpdatable too, and in strict mode
-    pytest-asyncio then builds and closes a throwaway event loop for each of them
-    and emits a "marked with '@pytest.mark.asyncio' but it is not an async
-    function" PytestWarning -- which also makes a sync test indistinguishable
-    from an async one when reading the file, and would go red the day the suite
-    runs under -W error."""
+    The asyncio marker is class-scoped: a module `pytestmark` would reach the sync
+    tests and emit a PytestWarning for each under strict mode."""
 
     async def test_async_create_stamps_both_and_persists(self, tmp_path):
         svc = CronService()

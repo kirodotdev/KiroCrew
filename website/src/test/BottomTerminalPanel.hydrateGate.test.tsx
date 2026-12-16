@@ -12,8 +12,11 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, screen } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 
-vi.mock('../components/CliPanel', () => ({
+vi.mock('../components/LazyCliPanel', () => ({
   default: ({ sessionId }: { sessionId: string }) => <div data-testid={`cli-${sessionId}`} />,
+}))
+vi.mock('../components/terminalSessions', () => ({
+  preloadTerminal: vi.fn(),
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn(), mutateAsync: vi.fn() }),
 }))
@@ -37,7 +40,8 @@ const STORAGE_KEY = 'mc-bottom-terminal'
 let store: typeof import('../hooks/useBottomTerminal') | null = null
 
 afterEach(() => {
-  store?.__resetBottomTerminal()
+  // The view is still mounted here (RTL unmounts after this hook), so the reset re-renders it.
+  act(() => { store?.__resetBottomTerminal() })
   store = null
   localStorage.clear()
 })

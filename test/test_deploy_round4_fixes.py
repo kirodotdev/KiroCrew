@@ -79,13 +79,14 @@ class TestSecretFileValidation:
             self.mod._validate_secret_file_path(Path("relative/path"))
         assert exc.value.code == 2
 
-    def test_valid_0600_file_accepted(self, tmp_path: Path):
+    def test_valid_0600_file_accepted(self, tmp_path: Path, capsys):
         """A valid absolute, regular, 0o600, owned file should pass."""
         secret = tmp_path / "good_secret"
         secret.write_text("s3cr3t")
         os.chmod(secret, 0o600)
-        # Should not raise
-        self.mod._validate_secret_file_path(secret)
+        assert self.mod._validate_secret_file_path(secret) is None
+        assert capsys.readouterr().err == ""
+        assert secret.read_text() == "s3cr3t"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -192,7 +193,9 @@ class TestIAMOACPolicy:
         statements = json.loads(policy)["Statement"]
         oac_stmt = next((s for s in statements if s.get("Sid") == "CloudFrontOACManage"), None)
         assert oac_stmt is not None, "CloudFrontOACManage statement missing"
-        assert "Condition" not in oac_stmt, "OAC statement must not have a tag Condition (untaggable resource)"
+        condition_keys = [k for op in oac_stmt.get("Condition", {}).values() for k in op]
+        assert not any(k.startswith("aws:ResourceTag/") for k in condition_keys), \
+            "OAC statement must not have a tag Condition (untaggable resource)"
         assert "origin-access-control" in oac_stmt["Resource"]
 
     def test_cloudfront_manage_tagged_excludes_oac_actions(self):

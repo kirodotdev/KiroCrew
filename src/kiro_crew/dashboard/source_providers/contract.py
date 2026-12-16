@@ -2,16 +2,18 @@
 
 The validated refs every entry point hands around, the full-change payload a
 provider returns, the protocol a downstream edition implements to add a provider,
-and the errors each layer raises. Only types, the URL bound and a core provider id
+and the errors each layer raises. Only types, the URL bound and the core provider ids
 live here, so every sibling can import this module and it imports none of them.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import re
 from dataclasses import dataclass, fields
-from typing import Any, Protocol, TypedDict
+from typing import Any, NotRequired, Protocol, TypedDict
 
 # Every owner module logs under the handlers' historical name, not its own
 # ``__name__`` — the facade-surface test pins this so logging configuration keyed
@@ -28,12 +30,44 @@ _MAX_URL_LENGTH = 2048
 #: provider served through the registered-provider dispatch (see ``plugins``),
 #: so it is named here where every layer that routes on it can read it.
 BITBUCKET_SERVER_PROVIDER = "bitbucket_server"
+#: The provider id of Gerrit Code Review changes. Served through the same core
+#: seam dispatch as Bitbucket Server, for the same reason.
+GERRIT_PROVIDER = "gerrit"
+
+
+#: The vault name of the Bitbucket Server token while one host is listed. The
+#: per-host name appends ``_<HEX>``, the host's upper-case hex encoding (see
+#: ``bitbucket_server.host_token_name``).
+BITBUCKET_SERVER_TOKEN_NAME = "BITBUCKET_SERVER_TOKEN"
+
+#: The only shapes a vault secret name may take when it rides on an error as its
+#: own field: the two Bitbucket Server token names, ``BITBUCKET_SERVER_TOKEN``
+#: and ``BITBUCKET_SERVER_TOKEN_<HEX>`` with ``<HEX>`` whole upper-case hex bytes.
+#: Any upper-case identifier would also admit an opaque token a provider repeated
+#: in its own text. The bound fits the per-host name for the longest listable
+#: host, a 253-character hostname with a port: 259 hex bytes. Anything else is
+#: dropped. The shape is necessary, not sufficient: the source API ships the name
+#: only when it is one Bitbucket Server code derives from the allowlist
+#: (``bitbucket_server.token_secret_names``).
+SECRET_NAME_RE = re.compile(BITBUCKET_SERVER_TOKEN_NAME + r"(?:_(?:[0-9A-F]{2}){1,259})?")
+
+
+def safe_secret_name(value: object) -> str:
+    """*value* when it is a well-formed vault secret name, else ``""``."""
+    return value if isinstance(value, str) and SECRET_NAME_RE.fullmatch(value) else ""
 
 
 class SourceProviderError(RuntimeError):
     """A provider CLI could not return the requested source data."""
 
-    def __init__(self, message: str, *, reason: str = "", login_command: str = "") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str = "",
+        login_command: str = "",
+        secret_name: str = "",
+    ) -> None:
         super().__init__(message)
         self.reason = reason
         # The command that fixes this failure when it is an expired sign-in the
@@ -41,6 +75,10 @@ class SourceProviderError(RuntimeError):
         # HTTP layer ships it as its own field, so the client never has to parse
         # a command back out of provider-controlled text.
         self.login_command = login_command
+        # The vault secret the message tells the reader to store or replace,
+        # shipped as its own field for the same reason: a per-host name is long
+        # enough that copying it out of a wrapped sentence is error-prone.
+        self.secret_name = safe_secret_name(secret_name)
 
 
 class SourceCapacityError(SourceProviderError):
@@ -98,11 +136,39 @@ class SourceRef:
         instances on one host would otherwise collide on the same issue key.
         Safe to include because :func:`_jira_ref` emits exactly one canonical
         URL per issue per instance -- it can never split one object in two.
+
+        GitHub resolves host, owner and repository names case-insensitively, so
+        ``Acme/Widgets/pull/1`` and ``acme/widgets/pull/1`` are one pull request.
+        Those members have their ASCII letters folded to lowercase here and
+        nowhere else: the ref keeps the spelling it was mentioned with, so its
+        URL and label still show that spelling. A GitLab project path is
+        case-sensitive and is not folded.
         """
+        folded = _CASE_FOLDED_IDENTITY_FIELDS.get(self.provider, frozenset())
         instance_context = self.url if self.provider == "jira" else ""
-        return tuple(getattr(self, f.name) for f in fields(self) if f.name != "url") + (
-            instance_context,
-        )
+        return tuple(
+            _ascii_lower(getattr(self, f.name)) if f.name in folded else getattr(self, f.name)
+            for f in fields(self)
+            if f.name != "url"
+        ) + (instance_context,)
+
+
+#: Per provider, the identity members that provider compares case-insensitively.
+_CASE_FOLDED_IDENTITY_FIELDS: dict[str, frozenset[str]] = {
+    "github": frozenset({"host", "owner", "repo"}),
+}
+_ASCII_TO_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _ascii_lower(value: str) -> str:
+    """*value* with only A-Z lowercased.
+
+    GitHub names are ASCII, so this is all its case-insensitivity covers. Full
+    Unicode ``str.lower`` would also merge a lookalike (the Kelvin sign folds to
+    ``k``) into a real owner, and can lengthen a key (``İ`` becomes two code
+    points) past ``_MAX_SOURCE_IDENTITY_KEY_LENGTH``.
+    """
+    return value.translate(_ASCII_TO_LOWER)
 
 
 # Defensive cap on a dismissed-identity key travelling in a URL path segment,
@@ -193,6 +259,49 @@ def is_valid_source_identity_key(key: object) -> bool:
     return json.dumps(decoded, ensure_ascii=True, separators=(",", ":")) == key
 
 
+_IDENTITY_MEMBER_NAMES = tuple(f.name for f in fields(SourceRef) if f.name != "url") + (
+    "instance_context",
+)
+
+
+def canonical_source_identity_key(key: str) -> str:
+    """*key* with the case folding :attr:`SourceRef.identity` applies.
+
+    A dismissal key is persisted, so one recorded under a mixed-case GitHub
+    owner/repo is still on disk and still arrives from a client tab that has not
+    re-read the slots. Folding it here makes it name the same object the folded
+    identity does: an unlinked chip stays hidden whichever spelling re-mentions
+    it. A key that is not a well-formed identity, or whose provider folds
+    nothing, is returned unchanged. Cached because the derivation folds the
+    whole dismissed set on every call; only a key within the identity length
+    bound is decoded or cached, since an on-disk line can carry anything.
+    """
+    if not isinstance(key, str) or len(key) > _MAX_SOURCE_IDENTITY_KEY_LENGTH:
+        return key
+    return _canonical_source_identity_key(key)
+
+
+@functools.lru_cache(maxsize=4096)
+def _canonical_source_identity_key(key: str) -> str:
+    try:
+        decoded = json.loads(key)
+    except (TypeError, ValueError):
+        return key
+    if not isinstance(decoded, list) or len(decoded) != _IDENTITY_ARITY:
+        return key
+    members = dict(zip(_IDENTITY_MEMBER_NAMES, decoded))
+    provider = members["provider"]
+    folded = _CASE_FOLDED_IDENTITY_FIELDS.get(provider) if isinstance(provider, str) else None
+    if not folded:
+        return key
+    return source_ref_identity_key(
+        tuple(
+            _ascii_lower(value) if name in folded and isinstance(value, str) else value
+            for name, value in members.items()
+        )
+    )
+
+
 def bounded_valid_identities(raw: object, cap: int) -> set[str]:
     """Collect at most *cap* distinct VALID identity keys from *raw*, bounding
     retention DURING iteration.
@@ -262,6 +371,12 @@ class SourceChangeFile(TypedDict):
     #: Unified-diff hunks for this file, ``""`` when the provider cannot serve
     #: per-file patches (the panel then renders the row without a diff body).
     patch: str
+    #: True when the provider reports the file as a symbolic link (git mode
+    #: ``120000``), whose ``patch`` is then the link target, not file content.
+    #: False otherwise, including when the provider's wire shape carries no
+    #: file mode (GitHub, Bitbucket Server). A plugin provider's rows that
+    #: predate the field omit it; the panel reads an absent value as false.
+    symlink: NotRequired[bool]
 
 
 class SourceChangeComment(TypedDict):
@@ -299,6 +414,12 @@ class _SourceChangePayloadExtras(TypedDict, total=False):
     #: the optional ``fetch_check_status`` hook is the cheaper way to feed the
     #: chip without a full-payload fetch.
     ciStatus: str
+    #: The subset of ``partialSections`` whose read FAILED (a caught provider
+    #: error), as opposed to one cut at a page limit. The panel renders these
+    #: as an error with an agent hand-off; the rest stay a status note. Every
+    #: built-in fetcher emits it; a plugin that omits it shows every partial
+    #: section as the status note.
+    failedSections: list[str]
 
 
 class SourceChangePayload(_SourceChangePayloadExtras):
@@ -343,8 +464,9 @@ class SourceChangePayload(_SourceChangePayloadExtras):
     checks: list[dict[str, Any]]
     comments: list[SourceChangeComment]
     files: list[SourceChangeFile]
-    #: Names of sections known to be truncated by pagination caps, surfaced as
-    #: a "partial data" note in the panel. ``[]`` when complete.
+    #: Names of sections known to be incomplete -- cut by a pagination cap or
+    #: left empty by a failed read (those are also in ``failedSections``),
+    #: surfaced as a "partial data" note in the panel. ``[]`` when complete.
     partialSections: list[str]
 
 
@@ -425,6 +547,8 @@ class SourceProviderPlugin(Protocol):
     #       a provider, so `FakeAcmePlugin.search_ref` in
     #       test/test_source_provider_plugin.py is the reference implementation.
     #   async def fetch_check_status(self, ref: SourceRef) -> dict[str, str]
+    #       The sidebar chip's status: `ci` and `state`. `ciPending` is
+    #       projected only for the built-in providers, so a plugin's is dropped.
     #   async def comment(self, ref: SourceRef, body: str) -> None
     #   async def resolve_thread(self, ref: SourceRef, thread_id: str,
     #                            *, resolved: bool) -> None

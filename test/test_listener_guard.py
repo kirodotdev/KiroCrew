@@ -34,13 +34,12 @@ from kiro_crew.dashboard.listener_guard import (
     listener_guard_exit_code,
     probe_target,
 )
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 IS_WINDOWS = sys.platform == "win32"
 
 
-# ---------------------------------------------------------------------------
 # Fixtures / helpers
-# ---------------------------------------------------------------------------
 
 
 async def _live(_request: web.Request) -> web.Response:
@@ -93,16 +92,10 @@ def _listening_socket(site: web.TCPSite) -> socket.socket:
 
 
 async def _wait_until(pred: Any, *, timeout: float = 5.0) -> None:
-    deadline = asyncio.get_running_loop().time() + timeout
-    while not pred():
-        if asyncio.get_running_loop().time() > deadline:
-            raise AssertionError("condition not met in time")
-        await asyncio.sleep(0.01)
+    await async_wait_until(pred, timeout=timeout)
 
 
-# ---------------------------------------------------------------------------
 # Pure helpers
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -150,9 +143,7 @@ async def test_http_probe_false_for_non_http_listener() -> None:
         await server.wait_closed()
 
 
-# ---------------------------------------------------------------------------
 # Recovery mechanics (every platform, real aiohttp server)
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -438,13 +429,13 @@ async def test_recovery_never_calls_site_stop(monkeypatch: Any) -> None:
         dead = guard.site
         # A live client connection the rebind must neither wait for nor drop.
         held = socket.create_connection(("127.0.0.1", served.port), timeout=2.0)
-        monkeypatch.setattr(guard, "listener_open", lambda: False)
-        monkeypatch.setattr(web.TCPSite, "stop", _forbidden_stop, raising=False)
         try:
-            assert await guard.check_now("test") is True
+            # Restored before the served context exits: runner.cleanup() stops the sites.
+            with monkeypatch.context() as mp:
+                mp.setattr(guard, "listener_open", lambda: False)
+                mp.setattr(web.TCPSite, "stop", _forbidden_stop, raising=False)
+                assert await guard.check_now("test") is True
         finally:
-            # Undone inside the context: runner.cleanup() below stops the sites.
-            monkeypatch.undo()
             held.close()
         assert guard.site is not dead
         assert dead not in served.runner.sites
@@ -481,9 +472,55 @@ async def test_stop_is_idempotent_and_cancels_probe() -> None:
         assert task.cancelled() or task.done()
 
 
-# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_retire_lets_a_begun_rebind_finish_and_begins_no_other(monkeypatch: Any) -> None:
+    restored: list[str] = []
+    async with _Served(interval=0.05, on_listener_restored=lambda: restored.append("x")) as served:
+        guard = served.guard
+        assert guard is not None
+        guard.arm()
+        probe = guard._probe_task
+        assert probe is not None
+        first = guard.site
+        begun, go_on = asyncio.Event(), asyncio.Event()
+        new_site = guard._new_site
+
+        async def _held() -> Any:
+            begun.set()
+            await go_on.wait()
+            return await new_site()
+
+        monkeypatch.setattr(guard, "_new_site", _held)
+        # Held as the guard's own rebind, so the probe loop begins no second one.
+        guard._recover_task = rebind = asyncio.ensure_future(guard._recover("test"))
+        try:
+            await await_until(begun, what="the rebind to begin")
+            guard.retire()
+            guard.retire()
+            go_on.set()
+            # The rebind that had begun ends as any other: a new site, and the hook.
+            assert await await_until(rebind, what="the rebind") is True
+        finally:
+            go_on.set()
+            if not rebind.done():
+                rebind.cancel()
+                await asyncio.gather(rebind, return_exceptions=True)
+        assert guard.site is not first
+        assert restored == ["x"]
+        assert await _get_live(served.port) == 200
+        # The probe task was not cancelled; it ends by itself.
+        await await_until(probe, what="the probe task to end")
+        assert not probe.cancelled()
+        # No rebind begins afterwards.
+        held = guard.site
+        monkeypatch.setattr(guard, "listener_open", lambda: False)
+        await guard.check_now("test")
+        assert guard.site is held
+        assert guard.recoveries == 1
+        assert guard.exit_code == 0
+
+
 # Windows proactor: the real CPython path
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.skipif(not IS_WINDOWS, reason="proactor accept path is Windows-only")
@@ -569,9 +606,7 @@ async def test_windows_peer_rst_before_accept_keeps_serving() -> None:
         assert await _get_live(port) == 200
 
 
-# ---------------------------------------------------------------------------
 # Wiring: the gateway's exit path consults the guard
-# ---------------------------------------------------------------------------
 
 
 def test_gateway_shutdown_consults_listener_guard_exit_code() -> None:
@@ -779,9 +814,7 @@ async def test_arming_an_inert_site_double_is_a_no_op(monkeypatch: Any) -> None:
     assert getattr(state, "_listener_guard", None) is None
 
 
-# ---------------------------------------------------------------------------
 # Reserved-socket (SockSite) recovery keeps the exclusive option set
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

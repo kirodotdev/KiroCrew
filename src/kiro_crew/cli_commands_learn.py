@@ -19,7 +19,7 @@ import sys
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.learn import LessonStore
 from kiro_crew.project_scope import scope_is_admissible, scope_selector_is_inadmissible
-from kiro_crew.security import redact, redact_credentials, redact_exfiltration_urls
+from kiro_crew.security import redact
 from kiro_crew.terminal_safe import _TERMINAL_CTRL_RE
 from kiro_crew.validation import normalize_lesson_category
 from kiro_crew.vector_memory import (
@@ -52,7 +52,7 @@ _LEARN_EMBED_NOTE = (
 # (write_lesson pass 1 sets ``matched`` and pass 2's generic scan runs over
 # ``[] if matched else lesson_rows``), so the substring/topic-overlap claim is
 # true only for an insert — printing it on ENRICHED would report checks that
-# never ran, the same defect this change fixes.
+# never ran.
 _LEARN_DEDUP_NOTE = (
     "  (Semantic dedup did not run at write time; substring/topic-overlap dedup\n" "  still did.)"
 )
@@ -75,11 +75,13 @@ def _lesson_scope_suffix(scope: str | None) -> str:
         return " (scope: unusable)"
     if not scope:
         return ""
-    # Strip terminal controls FIRST, then judge the stripped text: a credential
-    # split by an embedded escape sequence would pass the redactor whole and be
-    # reassembled by the stripping, so only the value that is printed is judged.
+    # Judge the scope as stored AND as printed. Stripping terminal controls can join
+    # what they separated, so the printed text is judged; it can also leave a control
+    # code's printable characters behind, so the stored text is judged too.
+    from kiro_crew.security import refuses
+
     printable = _TERMINAL_CTRL_RE.sub("", scope)
-    if not printable or redact(printable) != printable:
+    if not printable or refuses(scope, redact) or refuses(printable, redact):
         return " (scope: unusable)"
     return f" (scope: {printable})"
 
@@ -91,28 +93,178 @@ def _learn(args: argparse.Namespace) -> None:
     jsonl_store = LessonStore()
     cfg = KiroCrewConfig.load()
     action = getattr(args, "learn_action", None)
+    # A blank argument (an unset "$VAR") is refused before the vector store is
+    # opened and before any lesson is read or written, with the same words as
+    # POST/DELETE /api/lessons. Every rule contains the empty string, so a blank
+    # `remove` selector would delete every lesson, and a blank `add` would save
+    # a lesson with no rule.
+    if action == "add" and not str(args.rule).strip():
+        print("rule is required", file=sys.stderr)
+        sys.exit(2)
+    if action == "remove" and not str(args.query).strip():
+        print("rule substring required", file=sys.stderr)
+        sys.exit(2)
+    # Validate add's fields through the same LEARN_ADD_SCHEMA that POST
+    # /api/lessons and the learn_add MCP tool run, so the three surfaces share
+    # one rule/negative cap (MAX_SHORT_STRING) and one refusal message. Checked
+    # before the vector store is opened so a rejected write creates nothing;
+    # scoped to add because only add carries a rule. The refusal goes to stderr
+    # with a non-zero exit, like the blank-argument refusal above, so a script
+    # driving this command sees the failure.
+    #
+    # The cleaned dict is kept and used for the write below: validate_tool_args
+    # runs sanitize_string and caps the SANITIZED length, so the stored rule has
+    # to be that cleaned value too -- otherwise a rule whose cleaned form fits
+    # (e.g. one that collapses under NFC) passes the check but is stored raw,
+    # over the cap, which is the one place the CLI could still diverge from the
+    # length and text POST /api/lessons persists.
+    cleaned_add: dict[str, str] = {}
+    if action == "add":
+        from kiro_crew.validation import (
+            LEARN_ADD_SCHEMA,
+            ValidationError,
+            validate_tool_args,
+        )
+
+        _to_check = {"rule": args.rule, "category": args.category}
+        _negative = getattr(args, "negative", None)
+        if _negative is not None:
+            _to_check["negative"] = _negative
+        # Sent only when stated, as the learn_add MCP tool sends it: an omitted
+        # tier leaves the row unstated rather than asserting one.
+        _applies = getattr(args, "applies", None)
+        if _applies:
+            _to_check["applies"] = _applies
+        try:
+            cleaned_add = validate_tool_args(_to_check, LEARN_ADD_SCHEMA)
+        except ValidationError as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(2)
+    # remove's query goes through LEARN_REMOVE_SCHEMA, as the learn_remove MCP
+    # tool's does. A stored rule is the sanitized form (trimmed, NFC, invisible
+    # characters dropped), so a raw query -- a trailing space, an NFD accent --
+    # missed the lesson the MCP tool would remove, and the CLI said "No lessons
+    # match" with the lesson still in force.
+    remove_query = ""
+    if action == "remove":
+        from kiro_crew.validation import (
+            LEARN_REMOVE_SCHEMA,
+            ValidationError,
+            validate_tool_args,
+        )
+
+        try:
+            remove_query = validate_tool_args({"query": args.query}, LEARN_REMOVE_SCHEMA)["query"]
+        except ValidationError as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(2)
     # Global persistence switch (memory.persistence_enabled): the CLI writes to
     # the store directly (no HTTP), so it carries its own check mirroring the
     # POST /api/lessons refusal. Refused ahead of the vector store because
     # constructing and init-ing it creates or migrates memory.db, which a
     # refused write must not do; list and remove still need that store, so the
     # check is scoped to the add action. memory.writes_enabled is refused the
-    # same way.
+    # same way. Nothing was saved, so it goes to stderr with a non-zero exit,
+    # like the store's own refusal below: a script driving this command sees
+    # the failure instead of a success.
     writes_off = memory_writes_off_key(cfg.memory)
     if action == "add" and writes_off is not None:
         print(
             "Lesson NOT saved: persistent memory writes are disabled "
             f"({writes_off} is false). Re-enable with: "
-            f"kirocrew config set {writes_off} true"
+            f"kirocrew config set {writes_off} true",
+            file=sys.stderr,
         )
+        sys.exit(1)
+    # A memory provider that replaces Crew's memory is reached only through the
+    # gateway, so the lesson verbs go through its /api/lessons routes.
+    from kiro_crew import cli_memory_provider
+
+    if action in ("add", "list", "remove") and cli_memory_provider.provider_replaces():
+        if action == "add":
+            # The same origin gate the builtin branch below runs: a call from a shell
+            # inside an agent session is a learn_add no person triggered, whichever
+            # memory takes the lesson.
+            from kiro_crew.config.memory_sections import lesson_origin_gate_mode_from
+
+            origin_mode = lesson_origin_gate_mode_from(
+                getattr(cfg.memory, "lesson_origin_gate", None)
+            )
+            if origin_mode != "off":
+                from kiro_crew.cloud.aws import _in_agent_session
+                from kiro_crew.memory_origin_gate import (
+                    PATH_CLI_LEARN_ADD,
+                    TURN_AUTOMATIC,
+                    gate_learn_add_turn,
+                )
+
+                if _in_agent_session():
+                    gated = gate_learn_add_turn(
+                        cleaned_add.get("applies") or None,
+                        TURN_AUTOMATIC,
+                        origin_mode,
+                        rule=cleaned_add["rule"],
+                        path=PATH_CLI_LEARN_ADD,
+                    )
+                    cleaned_add = dict(cleaned_add)
+                    if gated.applies:
+                        cleaned_add["applies"] = gated.applies
+                    if gated.drop_negative:
+                        cleaned_add.pop("negative", None)
+        cli_memory_provider.learn(
+            action,
+            cleaned_add,
+            remove_query,
+            getattr(args, "port", None),
+            getattr(args, "repo_scope", None),
+        )
+        return
+    # No verb: print the usage line before the vector store below is built, since
+    # init() creates memory.db on a fresh data home.
+    if action not in ("add", "list", "remove"):
+        print("Usage: kirocrew learn {add|list|remove}")
         return
     vs = VectorMemoryStore(embedding_dim=cfg.memory.embedding_dim, config=cfg)
     vs.init()
     try:
         if action == "add":
-            rule = args.rule
+            # The sanitized values the schema validated and capped, not the raw
+            # args: the store must hold the same cleaned text POST /api/lessons
+            # persists, so a rule whose cleaned form fits is not saved over the
+            # cap in its raw form. ``negative`` is in the cleaned dict only when
+            # it was given; absent leaves it None.
+            rule = cleaned_add["rule"]
             category = args.category
-            negative = getattr(args, "negative", None)
+            negative = cleaned_add.get("negative")
+            # The lesson origin gate. A call from a shell inside an agent session
+            # has no chat turn to read, so it is gated as a learn_add no person
+            # triggered; a call from a person's own terminal carries none of the
+            # agent markers and is the person. ``off`` reads nothing.
+            from kiro_crew.config.memory_sections import lesson_origin_gate_mode_from
+
+            origin = None
+            source = "user_explicit"
+            # The stated tier, through the same origin gate POST /api/lessons
+            # runs it through; absent stays None (unstated).
+            applies = cleaned_add.get("applies") or None
+            origin_mode = lesson_origin_gate_mode_from(
+                getattr(cfg.memory, "lesson_origin_gate", None)
+            )
+            if origin_mode != "off":
+                from kiro_crew.cloud.aws import _in_agent_session
+                from kiro_crew.memory_origin_gate import (
+                    PATH_CLI_LEARN_ADD,
+                    TURN_AUTOMATIC,
+                    gate_learn_add_turn,
+                )
+
+                if _in_agent_session():
+                    origin = gate_learn_add_turn(
+                        applies, TURN_AUTOMATIC, origin_mode, rule=rule, path=PATH_CLI_LEARN_ADD
+                    )
+                    applies, source = origin.applies, origin.source
+                    if origin.drop_negative:
+                        negative = None
             # The reporting form, not the bool. Most falsy returns mean the lesson
             # is already stored exactly as submitted, so reading one as "the vector
             # store did not take it" and writing a second record into lessons.jsonl
@@ -121,14 +273,21 @@ def _learn(args: argparse.Namespace) -> None:
             #
             # The one return that really does mean "nothing was stored" is a REFUSAL,
             # and routing that into the JSONL store would be worse than redundant:
-            # that store validates no content at all, so a value this store rejected
-            # (an injection-pattern clause) would land there anyway, and the context
-            # builder reads lessons.jsonl whenever the vector store holds no lessons.
+            # that store runs only the volatile-text and blocked-pattern screens, not
+            # the vector store's full validation, and the context builder reads
+            # lessons.jsonl whenever the vector store holds no lessons.
             #
             # So there is no fallback here, not a narrowed one. There is no "vector
             # store unavailable" state to fall back from: ``vs`` is constructed and
             # ``init()``-ed unconditionally above.
-            result = vs.write_lesson(rule, category, negative)
+            if origin is None:
+                result = vs.write_lesson(rule, category, negative, applies=applies)
+            else:
+                result = vs.write_lesson(rule, category, negative, source, applies=applies)
+                if origin.gate.loggable:
+                    from kiro_crew.memory_origin_gate import record_origin_gate
+
+                    record_origin_gate(vs, origin.gate)
             neg = f" ({negative})" if negative else ""
             # What the save COST. The store's dedup rules tombstone a stored lesson
             # the submitted rule contains or heavily overlaps, and printing "Saved:"
@@ -140,15 +299,13 @@ def _learn(args: argparse.Namespace) -> None:
             # copy.
             lost = ""
             if result.superseded:
-                # Strip terminal controls FIRST, then redact. The order is the whole
-                # correctness of this function, and the intuitive order is the wrong
-                # one: redacting first leaves `AKIA<CSI>IOSFODNN7EXAMPLE` untouched,
-                # because the escape breaks the token so the credential regex does not
-                # match it -- and the control-strip then REASSEMBLES the complete
-                # credential and prints it. Measured: redact-then-strip leaks that
-                # input verbatim; strip-then-redact masks it. Stripping can only ever
-                # JOIN characters, never split a token, so running it first can only
-                # help the regex, never hide a credential from it.
+                # Redact, strip terminal controls, then redact again. The first pass
+                # reads the rule with its control codes in place, which is where a code's
+                # own printable characters can still be told from the rule's. The
+                # stripping can JOIN what a control separated, so the text that is
+                # printed is redacted once more. Stripping first and redacting once is
+                # the other order, and each order can mask a value the other shows part
+                # of, so a rule on which the two disagree is printed as the tag alone.
                 #
                 # Both treatments are needed: an OSC payload stored in a rule
                 # would otherwise be interpreted by the terminal, and a credential
@@ -165,11 +322,22 @@ def _learn(args: argparse.Namespace) -> None:
                 # disagree about whether a superseded rule may carry a secret. A lesson
                 # written by history consolidation also holds model output the user
                 # never typed, so "their own store" is not "their own knowledge".
+                from kiro_crew.external_text import scrub_untrusted_text
+                from kiro_crew.security import redact_exfiltration_urls_then_credentials
+                from kiro_crew.security.redaction import REDACTED_CREDENTIAL_TAG
+
+                # The terminal strip runs here rather than as the ``strip`` step of
+                # ``scrub_untrusted_text``. Like that step, it leads to a second
+                # redaction only when it removed something; the default step then has
+                # no control character left to remove.
                 def _safe(text: str) -> str:
+                    redacted = redact_exfiltration_urls_then_credentials(text)
+                    printed = _TERMINAL_CTRL_RE.sub("", redacted)
+                    shown = scrub_untrusted_text(printed if printed != redacted else text)
                     text = _TERMINAL_CTRL_RE.sub("", text)
-                    text, _ = redact_exfiltration_urls(text)
-                    text, _ = redact_credentials(text)
-                    return text
+                    if shown != scrub_untrusted_text(text):
+                        return REDACTED_CREDENTIAL_TAG
+                    return shown
 
                 lines = "".join(f"\n    - {_safe(s)}" for s in result.superseded)
                 lost = (
@@ -186,13 +354,18 @@ def _learn(args: argparse.Namespace) -> None:
             # vector_memory_runtime/lessons.py, builds an enrichment with the STORED
             # category, falling back to the submitted one only when the row has none),
             # so an insert is the single outcome where what was typed is what is held.
-            # Anything else printing it would show a value the store may not have --
-            # the same defect this PR fixes on the reporting side. `learn list` is
-            # where stored values belong.
+            # Anything else printing it would show a value the store may not have.
+            # `learn list` is where stored values belong.
             if result.outcome is LessonWriteOutcome.INSERTED:
+                demoted = (
+                    "\n  Stored as an on_topic finding, not a standing rule: this ran inside an\n"
+                    "  agent session and memory.lesson_origin_gate is enforce."
+                    if origin is not None and origin.source != "user_explicit"
+                    else ""
+                )
                 print(
                     f"Saved: {rule}{neg} [{category}]\n{_LEARN_EMBED_NOTE}\n"
-                    f"{_LEARN_DEDUP_NOTE}{lost}"
+                    f"{_LEARN_DEDUP_NOTE}{lost}{demoted}"
                 )
             elif result.outcome is LessonWriteOutcome.ENRICHED:
                 # No _LEARN_DEDUP_NOTE here: an enrichment matched its existing row in
@@ -228,10 +401,25 @@ def _learn(args: argparse.Namespace) -> None:
                 sys.exit(1)
 
         elif action == "list":
-            vs_lessons = vs.get_lessons()
-            if vs_lessons:
-                for e in vs_lessons:
-                    val = json.loads(e["value_json"])
+            # A row whose stored JSON does not decode is skipped and named, as
+            # the GET /api/lessons list skips it, so one damaged row does not
+            # hide every other lesson. When no vector row decodes, the JSONL
+            # file is listed instead, as that route does. The exit status still
+            # reports the skipped rows.
+            readable: list = []
+            unreadable = 0
+            for e in vs.get_lessons():
+                try:
+                    readable.append(json.loads(e["value_json"]))
+                except (json.JSONDecodeError, TypeError):
+                    unreadable += 1
+                    print(
+                        "  skipped unreadable lesson row "
+                        f"{_TERMINAL_CTRL_RE.sub('', str(e['key']))}: stored JSON does not decode",
+                        file=sys.stderr,
+                    )
+            if readable:
+                for val in readable:
                     # Rendered text for either storage shape: mapping-shaped rows
                     # (write_lesson's format and the onboarding import's) would
                     # otherwise print as a Python dict repr.
@@ -253,9 +441,8 @@ def _learn(args: argparse.Namespace) -> None:
                     print(f"  [{_TERMINAL_CTRL_RE.sub('', category)}] {text}{scope}")
             else:
                 lessons = jsonl_store.load_all()
-                if not lessons:
+                if not lessons and not unreadable:
                     print("No lessons.")
-                    return
                 for le in lessons:
                     neg = f" — {_TERMINAL_CTRL_RE.sub('', str(le.negative))}" if le.negative else ""
                     # Same display policy as the vector-store branch above and
@@ -276,6 +463,13 @@ def _learn(args: argparse.Namespace) -> None:
                         f"  [{_TERMINAL_CTRL_RE.sub('', category)}] {_TERMINAL_CTRL_RE.sub('', str(le.rule))}{neg}{scope}"
                     )
 
+            if unreadable:
+                print(
+                    f"{unreadable} lesson row(s) could not be read and were skipped",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+
         elif action == "remove":
             # A lesson's identity is (rule, repo_scope), so a scoped and a
             # global lesson can share rule text. ``--repo-scope`` (None when
@@ -293,14 +487,23 @@ def _learn(args: argparse.Namespace) -> None:
                     file=sys.stderr,
                 )
                 sys.exit(1)
-            if vs.get_lessons() and vs.delete_lesson(args.query, repo_scope):
-                print(f"Removed lessons matching: {args.query}")
-            elif jsonl_store.remove(args.query, repo_scope):
-                print(f"Removed lessons matching: {args.query}")
-            else:
-                print(f"No lessons match: {args.query}")
 
-        else:
-            print("Usage: kirocrew learn {add|list|remove}")
+            def _remove(query: str) -> bool:
+                if vs.get_lessons() and vs.delete_lesson(query, repo_scope):
+                    return True
+                return jsonl_store.remove(query, repo_scope)
+
+            # The cleaned query, as learn_remove matches. Consolidation can store
+            # a rule it never sanitized (an NFD accent), which only the raw query
+            # matches, so when the two differ both are run: a cleaned match must
+            # not leave a raw-only match in force.
+            removed = _remove(remove_query)
+            if args.query != remove_query:
+                removed = _remove(args.query) or removed
+            if removed:
+                print(f"Removed lessons matching: {remove_query}")
+            else:
+                print(f"No lessons match: {remove_query}", file=sys.stderr)
+                sys.exit(1)
     finally:
         vs.close()

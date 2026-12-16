@@ -14,37 +14,52 @@ import logging
 import os
 import subprocess
 import sys
+import threading
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, supervised_tree
 from kiro_crew.constants import (
     KIROCREW_SANDBOX_TOOL_ENV,
     KIROCREW_SANDBOX_TOOL_VALUE,
     KIROCREW_SPAWNED_ENV,
     KIROCREW_SPAWNED_VALUE,
 )
-from kiro_crew.sandbox_argv import _unset_env_argv
+from kiro_crew.sandbox_argv import (
+    _LAUNCHER_INTERPRETER_FLAGS,
+    _SANDBOX_ARTIFACT_PREFIX,
+    _unset_env_argv,
+    session_services_kept,
+)
 from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
 from kiro_crew.sandbox_delegation import kiro_internal_sandbox_enabled
-from kiro_crew.sandbox_probe import _inside_kirocrew_sandbox, _macos_sandbox_state
+from kiro_crew.sandbox_probe import enclosing_sandbox_tier
 from kiro_crew.sandbox_rlimit import run_limited
 from kiro_crew.sandbox_slice import cgroup_scope_argv
 from kiro_crew.sandbox_tiers import (
     _AGENT_DENIED_ENV_KEYS,
     _PYTHON_ENV_PREFIXES,
     _SENSITIVE_ENV_PREFIXES,
+    _TIER_ORDINALS,
     _clamp_sandbox_mode_to_floor,
+    _floor_mandates_sandbox,
     _governance_sandbox_floor,
+    _mode_to_level,
 )
 from kiro_crew.sandbox_unavailable import (
     _TRUSTED_LAUNCHER_TIMEOUT_SECS,
     SandboxUnavailableError,
+    _allow_unsandboxed_exec,
     launcher_refusal,
 )
-from kiro_crew.sandbox_wrap import detect_backend, wrap_argv
+from kiro_crew.sandbox_wrap import (
+    _set_inherited_userns_failure,
+    detect_backend,
+    wrap_argv,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from concurrent.futures import ThreadPoolExecutor
     from typing import Any
 
@@ -177,7 +192,7 @@ def credential_mask_applies(mode: str) -> bool:
     # was built for the tier's own hidden dirs -- which deliberately leave ~/.aws,
     # ~/.ssh and ~/.kube readable for kiro-cli's sake -- so it is NOT a substitute for
     # an adapter-specific credential mask.
-    if _inside_kirocrew_sandbox() and _macos_sandbox_state() is not False:
+    if enclosing_sandbox_tier() is not None:
         return False
     if detect_backend(config_mode=effective) != "none":
         return True
@@ -200,6 +215,55 @@ def credential_mask_applies(mode: str) -> bool:
     # ENFORCED adapter reaches here at all: ``enforce_sandbox_floor`` returns early
     # for every harness this core does not enforce, so no first-class path changes.
     return False
+
+
+def applied_sandbox_state(configured: str) -> dict[str, object]:
+    """What :func:`wrap_argv` does to a process spawned at *configured*, for a status display.
+
+    Read-only, and it decides nothing: it walks ``wrap_argv``'s own branches in
+    ``wrap_argv``'s order with the predicates ``wrap_argv`` calls, so a display built
+    on it reports what a spawn gets instead of the stored setting. *configured* is the
+    ``mode`` the spawn would hand ``wrap_argv``: pass ``configured_sandbox_mode()`` for
+    the tier a session starts at (``agent.sandbox``). Like
+    :func:`credential_mask_applies` it lives beside those branches so it cannot drift
+    from them.
+
+    Returns ``state``, ``tier`` (``off``, ``standard``, ``cc`` or ``strict``: the tier
+    in force after the edition lock and the governed ``sandbox.min_level`` floor, or
+    the outer sandbox's tier when this process is already inside one) and
+    ``raised_by_policy`` (the governed floor put the tier above the stored setting).
+    ``state`` is ``enforced`` when a sandbox confines the process, ``off`` when the
+    tier in force is ``off``, ``unenforced`` when a tier is set and the process runs
+    with no sandbox, and ``refused`` when a tier is set and the spawn is refused.
+
+    Three things it does not fold in, each decided per spawn: a harness's own
+    ``agent.harness_sandbox`` floor, a spawn handed to kiro-cli's internal sandbox
+    (macOS, and Windows for the Kiro CLI), and the first-party fixed-argv carve-out.
+    A host with no backend therefore reads ``unenforced`` or ``refused`` here even
+    though one of those spawns takes its own path.
+
+    Blocking on a cold or transient probe (:func:`detect_backend` forks): call it off
+    the event loop.
+    """
+    floor = _governance_sandbox_floor()
+    mode = _clamp_sandbox_mode_to_floor(configured, floor)
+    raised = mode != _clamp_sandbox_mode_to_floor(configured, None)
+    tier = "off" if mode == "off" else _mode_to_level(mode)
+    if mode == "off":
+        state = "off"
+    elif (outer := enclosing_sandbox_tier()) is not None:
+        # The nested passthrough: no fresh wrap, the outer sandbox confines the
+        # child at ITS tier. An outer tier the launcher did not export reads as
+        # the weakest, so the display never claims more than is known.
+        state = "enforced"
+        tier = outer if outer in _TIER_ORDINALS else "standard"
+    elif detect_backend(config_mode=mode) != "none":
+        state = "enforced"
+    elif _allow_unsandboxed_exec() and not _floor_mandates_sandbox(floor):
+        state = "unenforced"
+    else:
+        state = "refused"
+    return {"state": state, "tier": tier, "raised_by_policy": raised}
 
 
 def spawn_delegates_masking() -> bool:
@@ -245,22 +309,36 @@ def unconfined_live_agent_pid(pids: "Iterable[int]") -> int | None:
     while the hazard is a process already running. This asks about the processes.
 
     Reuses the platform predicates ``member_memory_auth`` uses for the same
-    question rather than inventing a second answer: on Linux a confined child
-    holds different user/mount namespaces than the gateway, so MATCHING
-    namespaces mean unconfined; on macOS Seatbelt membership is read directly.
+    question rather than inventing a second answer, though the owner check adds
+    a mount-only fallback on kernels without user namespaces that this predicate
+    deliberately does not use (an unreadable namespace stays unconfined here).
+    On Linux a confined child holds different user/mount namespaces than the
+    gateway, so MATCHING namespaces mean unconfined; on macOS Seatbelt
+    membership is read directly.
     Both return ``None`` when the answer cannot be read, and an unreadable
     process counts as UNCONFINED -- "cannot verify" is not "is confined".
 
     Native Windows has no Crew confinement to verify, so every pid there answers
     unconfined and a caller whose security argument needs the mask refuses on
     that platform, which is the same posture ``spawn_delegates_masking`` takes.
+
+    On Linux the pid a session records for a namespace-confined spawn is Crew's
+    sandbox launcher, and the launcher STAYS in the host namespaces by design: it
+    forks, writes the child's uid/gid maps from outside, and waits. Only its child
+    unshares and execs the agent. So a pid whose namespaces match the gateway's is
+    judged by :func:`_namespace_launcher_child_is_confined` before it counts as
+    unconfined; anything that check cannot positively confirm stays unconfined.
     """
     for pid in pids:
         if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
             return pid if isinstance(pid, int) and not isinstance(pid, bool) else -1
         try:
             if sys.platform == "linux":
-                if platform_compat.process_namespaces_match(pid, os.getpid()) is not False:
+                gateway_pid = os.getpid()
+                shared = platform_compat.process_namespaces_match(pid, gateway_pid)
+                if shared is None:
+                    return pid
+                if shared and not _namespace_launcher_child_is_confined(pid, gateway_pid):
                     return pid
             elif sys.platform == "darwin":
                 if platform_compat.process_is_sandboxed(pid) is not True:
@@ -272,17 +350,118 @@ def unconfined_live_agent_pid(pids: "Iterable[int]") -> int | None:
     return None
 
 
+#: Incarnations (pid -> start id) THIS gateway spawned through its Linux
+#: namespace launcher, written by the spawn itself. The confinement check below
+#: trusts a launcher only from this record: nothing on a process's own command
+#: line or image proves Crew launched it, because an unconfined process can exec
+#: the same interpreter on a script shaped like the launcher.
+_NAMESPACE_LAUNCHERS: dict[int, str] = {}
+_NAMESPACE_LAUNCHERS_LOCK = threading.Lock()
+
+
+def remember_namespace_launcher(
+    pid: int, wrapped_argv: "Sequence[str]", launcher_script: str | None
+) -> None:
+    """Record *pid* when this gateway spawned it through its own namespace launcher.
+
+    Called by the agent spawn with the pid it created, the argv ``wrap_argv``
+    returned and the cleanup path ``wrap_argv`` returned beside it. Records only
+    when that path is a launcher script the wrap just generated AND the argv runs
+    exactly it (``<this interpreter> -I -S <that script> ...``). Both values come
+    from the wrap's own return, never from a configured command: an argv token
+    that merely looks like a launcher name, with no generated script behind it,
+    records nothing.
+
+    Entries whose process is gone or replaced are dropped on each call, so the
+    record stays as small as the live set. Never raises: a spawn must not fail on
+    bookkeeping, and an unrecorded launcher only reads as unconfined, which is the
+    refusing direction.
+    """
+    try:
+        if sys.platform != "linux" or type(pid) is not int or pid <= 1:
+            return
+        if not isinstance(launcher_script, str) or not os.path.basename(launcher_script).startswith(
+            _SANDBOX_ARTIFACT_PREFIX
+        ):
+            return
+        expected = [
+            supervised_tree.running_interpreter_path(),
+            *_LAUNCHER_INTERPRETER_FLAGS,
+            launcher_script,
+        ]
+        if list(wrapped_argv[: len(expected)]) != expected or len(wrapped_argv) <= len(expected):
+            return
+        start = platform_compat.get_process_start_id(pid)
+        if not start:
+            return
+        with _NAMESPACE_LAUNCHERS_LOCK:
+            for known, known_start in list(_NAMESPACE_LAUNCHERS.items()):
+                if platform_compat.get_process_start_id(known) != known_start:
+                    del _NAMESPACE_LAUNCHERS[known]
+            _NAMESPACE_LAUNCHERS[pid] = start
+    except Exception:  # noqa: BLE001 -- unrecorded is unconfined, never confined
+        logger.debug("could not record namespace launcher pid %s", pid, exc_info=True)
+
+
+def _namespace_launcher_child_is_confined(pid: int, gateway_pid: int) -> bool:
+    """Whether *pid* is a namespace launcher this gateway spawned, with ONE confined child.
+
+    Every fact must hold, and none is one an agent can supply for itself:
+
+    * this gateway recorded *pid*, at this same incarnation, as a namespace
+      launcher it spawned (:func:`remember_namespace_launcher`). A session started
+      unconfined records its harness pid, never a launcher, so it cannot pass by
+      exec-ing anything later;
+    * *pid* has exactly one direct child, and that child names *pid* as its
+      parent. A launcher only ever forks once, so a second child refuses;
+    * that child's namespaces are not the gateway's
+      (``process_namespaces_match`` is ``False``);
+    * both incarnations are unchanged after the reads, so pid reuse cannot join
+      one process's parentage to another's namespaces.
+
+    A child that has forked but not yet unshared still shares the host
+    namespaces, so the launcher reads as unconfined for that moment. Any error
+    or unreadable value answers ``False``, which keeps the pid unconfined.
+    """
+    try:
+        launcher_start = platform_compat.get_process_start_id(pid)
+        if not launcher_start:
+            return False
+        with _NAMESPACE_LAUNCHERS_LOCK:
+            recorded = _NAMESPACE_LAUNCHERS.get(pid)
+        if recorded != launcher_start:
+            return False
+        children = platform_compat._linux_direct_child_pids(pid, Path("/proc"))
+        if children is None or len(children) != 1:
+            return False
+        child = children[0]
+        child_identity = platform_compat.get_process_start_identity(child)
+        if child_identity is None or child_identity.ppid != pid:
+            return False
+        if platform_compat.process_namespaces_match(child, gateway_pid) is not False:
+            return False
+        if platform_compat.get_process_start_identity(child) != child_identity:
+            return False
+        return platform_compat.get_process_start_id(pid) == launcher_start
+    except Exception:  # noqa: BLE001 -- an unprovable launcher is not a confined one
+        return False
+
+
 async def wrap_argv_async(
     argv: list[str],
     mode: str = "auto",
     *,
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
+    forward_ssh_auth_sock_out: list[bool] | None = None,
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     extra_expose_files: tuple[str, ...] = (),
+    exec_cwd: str = "",
+    project_folder: str = "",
     is_kiro_cli: bool | None = None,
     first_party_fixed_argv: bool = False,
     _prepare: Callable[..., tuple[list[str], str | None]] | None = None,
@@ -302,16 +481,24 @@ async def wrap_argv_async(
         options["strip_python_env"] = True
     if forward_ssh_auth_sock:
         options["forward_ssh_auth_sock"] = True
+    if forward_ssh_auth_sock_out is not None:
+        options["forward_ssh_auth_sock_out"] = forward_ssh_auth_sock_out
     if extra_hidden_dirs:
         options["extra_hidden_dirs"] = extra_hidden_dirs
     if extra_visible_dirs:
         options["extra_visible_dirs"] = extra_visible_dirs
     if extra_private_dirs:
         options["extra_private_dirs"] = extra_private_dirs
+    if extra_readonly_windows:
+        options["extra_readonly_windows"] = extra_readonly_windows
     if extra_writable_dirs:
         options["extra_writable_dirs"] = extra_writable_dirs
     if extra_expose_files:
         options["extra_expose_files"] = extra_expose_files
+    if exec_cwd:
+        options["exec_cwd"] = exec_cwd
+    if project_folder:
+        options["project_folder"] = project_folder
     if is_kiro_cli is not None:
         options["is_kiro_cli"] = is_kiro_cli
     if first_party_fixed_argv:
@@ -347,7 +534,7 @@ def scrub_env(
     keys removed.
 
     Drops every key whose name starts with one of ``_SPAWN_SCRUB_ENV_PREFIXES``
-    (AWS secret/session vars, SSH_AUTH_SOCK, GNUPGHOME, GIT_ASKPASS, and the
+    (the AWS key variables, SSH_AUTH_SOCK, GNUPGHOME, GIT_ASKPASS, and the
     Slack/owner tokens seeded into ``os.environ`` for trusted children). Callers use it to
     build the environment for agent-influenced spawns so a spawned process
     cannot read secrets straight out of the inherited environment.
@@ -357,7 +544,15 @@ def scrub_env(
     """
     prefixes = _SPAWN_SCRUB_ENV_PREFIXES + (extra_prefixes or [])
     src = os.environ if env is None else env
-    return {k: v for k, v in src.items() if not any(k.startswith(p) for p in prefixes)}
+    # Windows env names are case-insensitive: a lower-case spelling there IS the
+    # upper-case variable, so the (all upper-case) prefixes judge the folded name.
+    # POSIX keeps the raw spelling: there the two spellings are different variables.
+    fold = os.name == "nt"
+    return {
+        k: v
+        for k, v in src.items()
+        if not any((k.upper() if fold else k).startswith(p) for p in prefixes)
+    }
 
 
 def without_python_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -425,9 +620,52 @@ def scrub_agent_denied_env(env: dict[str, str]) -> dict[str, str]:
     vars must survive the parent scrub. Prefix match via ``startswith`` mirrors
     the launcher's env_prefixes check.
     """
+    fold = os.name == "nt"  # Windows env names are case-insensitive (see scrub_env)
     return {
-        k: v for k, v in env.items() if not any(k.startswith(p) for p in _AGENT_DENIED_ENV_KEYS)
+        k: v
+        for k, v in env.items()
+        if not any((k.upper() if fold else k).startswith(p) for p in _AGENT_DENIED_ENV_KEYS)
     }
+
+
+#: The AWS key variables, by their full names: the fixed set the log line below
+#: may name. Each is dropped through ``_SENSITIVE_ENV_PREFIXES``.
+_AWS_KEY_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_SECURITY_TOKEN",
+    }
+)
+#: Set once the line below was logged. An event, not a rebound flag, so the
+#: ``kiro_crew.sandbox`` facade and this module keep holding the one object.
+_aws_key_drop_logged = threading.Event()
+_aws_key_drop_lock = threading.Lock()
+
+
+def _log_dropped_aws_keys(src: Mapping[str, str]) -> None:
+    """Log once per process which AWS key variables agent children do not get.
+
+    Names only, and only names from :data:`_AWS_KEY_ENV_NAMES`: no value and no
+    other variable name is read into the line.
+    """
+    if _aws_key_drop_logged.is_set():
+        return
+    fold = os.name == "nt"  # Windows env names are case-insensitive (see scrub_env)
+    present = sorted(_AWS_KEY_ENV_NAMES.intersection(k.upper() if fold else k for k in src))
+    if not present:
+        return
+    with _aws_key_drop_lock:
+        if _aws_key_drop_logged.is_set():
+            return
+        _aws_key_drop_logged.set()
+    logger.warning(
+        "AWS key variables in the environment an agent was started from are not "
+        "passed to it: %s. Agents use the AWS files the owner set up, where their "
+        "sandbox tier shows them.",
+        ", ".join(present),
+    )
 
 
 def scrub_agent_subprocess_env(
@@ -454,11 +692,16 @@ def scrub_agent_subprocess_env(
     """
     scrubbed = scrub_env(env, extra_prefixes=_PYTHON_ENV_PREFIXES)
     src = os.environ if env is None else env
-    if forward_ssh_auth_sock and "SSH_AUTH_SOCK" in src:
+    _log_dropped_aws_keys(src)
+    if forward_ssh_auth_sock:
         # scrub_env removed it unconditionally; re-add the socket for the agent
-        # child only. Restricted to the exact key, so nothing else the generic
-        # scrub dropped is reintroduced.
-        scrubbed["SSH_AUTH_SOCK"] = src["SSH_AUTH_SOCK"]
+        # child only. Restricted to the exact key, matched in the spelling the
+        # scrub folds (a Windows case variant is forwarded too), so nothing else
+        # the generic scrub dropped is reintroduced.
+        fold = os.name == "nt"
+        for key, value in src.items():
+            if (key.upper() if fold else key) == "SSH_AUTH_SOCK":
+                scrubbed[key] = value
     return scrubbed
 
 
@@ -471,9 +714,13 @@ def sandboxed_spawn_argv(
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
+    extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
+    extra_expose_files: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     first_party_fixed_argv: bool = False,
     is_kiro_cli: bool | None = None,
+    keep_session_services: bool = False,
 ) -> tuple[list[str], dict[str, str], str | None]:
     """Single chokepoint for agent-influenced subprocess spawns.
 
@@ -503,6 +750,13 @@ def sandboxed_spawn_argv(
         extra_private_dirs: The spawn's OWN directories inside a hidden tree
             (its ``agent_scratch`` dir under the masked scratch root). Re-exposed
             read-write as a window; the parent's mask and every sibling stay hidden.
+        extra_private_dir_ids: ``(path, st_dev, st_ino)`` for windows the caller
+            resolved and statted itself; the backend refuses the spawn when the name
+            reaches another directory -- see :func:`wrap_argv`.
+        extra_readonly_windows: Directories inside an ``extra_hidden_dirs`` entry
+            re-exposed READ-ONLY as a live window -- see :func:`wrap_argv`.
+        extra_expose_files: Files inside an ``extra_hidden_dirs`` entry kept
+            READABLE and never writable -- see :func:`wrap_argv`.
         extra_writable_dirs: Self-derived scratch directories inside the sealed
             runtime parent that the child must be able to write — see
             :func:`wrap_argv`. Validated; refused candidates degrade to the
@@ -515,9 +769,17 @@ def sandboxed_spawn_argv(
             decision, asking for a tier the child cannot honour) and its own
             hand-rolled wrap+scrub+scope (and drift from the contract every other
             spawn gets). ``None`` keeps ``wrap_argv``'s own classification.
+        keep_session_services: True ONLY for a spawn that starts, stops or reads
+            pods as user units (Dev Fleet's ``kirocrew pod up|down|restart|status|ls``)
+            or the gateway's own unit (``gateway_cutover.host_tools.run_tool``'s
+            ``systemctl --user`` / ``systemd-run --user`` calls): its plan leaves the user service manager and the session buses reachable
+            and keeps the bus address it was handed (``sandbox_argv.session_services_kept``).
+            A call site names it; nothing about the argv grants it. Inside a sandbox the
+            spawn passes through the enclosing one, so it reaches nothing more there.
         first_party_fixed_argv: Threaded to :func:`wrap_argv`. True ONLY for
             spawns whose full argv is derived inside this package with zero
-            agent/repo/user-config influence; every passing site must be
+            agent/repo/user-config influence, or that run the ACP kiro-cli
+            (``kiro_cli.find_kiro_cli_candidates``) with a fixed argv; every passing site must be
             allowlisted in ``test/test_spawn_audit.py::FIRST_PARTY_SPAWNS``.
             See :func:`wrap_argv` for the no-backend carve-out it gates.
 
@@ -526,26 +788,40 @@ def sandboxed_spawn_argv(
         pass *scrubbed_env* as the subprocess ``env=`` and unlink *cleanup_path*
         (a temp launcher/profile) after the child exits.
     """
-    if extra_hidden_dirs or extra_visible_dirs or extra_private_dirs or extra_writable_dirs:
-        wrapped, cleanup = wrap_argv(
-            argv,
-            mode=mode,
-            strip_python_env=strip_python_env,
-            extra_hidden_dirs=extra_hidden_dirs,
-            extra_visible_dirs=extra_visible_dirs,
-            extra_private_dirs=extra_private_dirs,
-            extra_writable_dirs=extra_writable_dirs,
-            first_party_fixed_argv=first_party_fixed_argv,
-            is_kiro_cli=is_kiro_cli,
-        )
-    else:
-        wrapped, cleanup = wrap_argv(
-            argv,
-            mode=mode,
-            strip_python_env=strip_python_env,
-            first_party_fixed_argv=first_party_fixed_argv,
-            is_kiro_cli=is_kiro_cli,
-        )
+    if not isinstance(keep_session_services, bool):
+        raise TypeError("keep_session_services must be a bool")
+    # Only a caller that starts or stops pods as user units asks for this, by name.
+    with session_services_kept(keep_session_services):
+        if (
+            extra_hidden_dirs
+            or extra_visible_dirs
+            or extra_private_dirs
+            or extra_readonly_windows
+            or extra_expose_files
+            or extra_writable_dirs
+        ):
+            wrapped, cleanup = wrap_argv(
+                argv,
+                mode=mode,
+                strip_python_env=strip_python_env,
+                extra_hidden_dirs=extra_hidden_dirs,
+                extra_visible_dirs=extra_visible_dirs,
+                extra_private_dirs=extra_private_dirs,
+                extra_private_dir_ids=extra_private_dir_ids,
+                extra_readonly_windows=extra_readonly_windows,
+                extra_expose_files=extra_expose_files,
+                extra_writable_dirs=extra_writable_dirs,
+                first_party_fixed_argv=first_party_fixed_argv,
+                is_kiro_cli=is_kiro_cli,
+            )
+        else:
+            wrapped, cleanup = wrap_argv(
+                argv,
+                mode=mode,
+                strip_python_env=strip_python_env,
+                first_party_fixed_argv=first_party_fixed_argv,
+                is_kiro_cli=is_kiro_cli,
+            )
     # ``wrap_argv`` only strips PYTHONPATH/PYTHONHOME inside the launcher script,
     # so on the fail-open path (no sandbox backend, opted-in unsandboxed exec) it
     # returns argv unmodified and the strip never happens. Apply the same strip
@@ -608,6 +884,7 @@ def sandboxed_spawn_argv(
     # -- see ``runtime_reconcile.RuntimeReconciler._unowned``. Stamping it here is
     # therefore safe for any argv: it never decides an exclusion on its own.
     scrubbed[KIROCREW_SANDBOX_TOOL_ENV] = KIROCREW_SANDBOX_TOOL_VALUE
+    _set_inherited_userns_failure(scrubbed)
     return wrapped, scrubbed, cleanup
 
 
@@ -699,8 +976,12 @@ async def sandboxed_spawn_argv_async(
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
+    extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
+    extra_expose_files: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     first_party_fixed_argv: bool = False,
+    keep_session_services: bool = False,
     executor: ThreadPoolExecutor | None = None,
     _prepare: Callable[..., tuple[list[str], dict[str, str], str | None]] | None = None,
 ) -> tuple[list[str], dict[str, str], str | None]:
@@ -723,10 +1004,18 @@ async def sandboxed_spawn_argv_async(
         options["extra_visible_dirs"] = extra_visible_dirs
     if extra_private_dirs:
         options["extra_private_dirs"] = extra_private_dirs
+    if extra_private_dir_ids:
+        options["extra_private_dir_ids"] = extra_private_dir_ids
+    if extra_readonly_windows:
+        options["extra_readonly_windows"] = extra_readonly_windows
+    if extra_expose_files:
+        options["extra_expose_files"] = extra_expose_files
     if extra_writable_dirs:
         options["extra_writable_dirs"] = extra_writable_dirs
     if first_party_fixed_argv:
         options["first_party_fixed_argv"] = True
+    if keep_session_services:
+        options["keep_session_services"] = True
     return await shielded_prepare_off_loop(
         functools.partial(
             sandboxed_spawn_argv if _prepare is None else _prepare,

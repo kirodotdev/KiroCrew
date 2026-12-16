@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -27,6 +28,7 @@ from external_registry_helpers import cache_dir_fixture  # noqa: F401
 
 from kiro_crew.apps.registry import (
     _EXTERNAL_REGISTRY_CACHE_TTL,
+    _clone_failure_path,
     _clone_sandbox_mode,
     _external_registry_cache_identity,
     _external_registry_cache_path,
@@ -38,8 +40,11 @@ from kiro_crew.apps.registry import (
     _manifest_cache_path,
     _owner_designated_repo_target,
     _read_external_registry_cache,
+    _read_manifest_negative_cache,
     _safe_cache_stem,
+    _write_clone_failure,
     _write_external_registry_cache,
+    _write_manifest_negative_cache,
     get_registry_app,
     get_registry_app_by_repo,
     is_clone_host_trusted,
@@ -47,9 +52,7 @@ from kiro_crew.apps.registry import (
     refresh_registries,
 )
 
-# ---------------------------------------------------------------------------
 # Fixtures
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture()
@@ -60,9 +63,7 @@ def sample_entries():
     ]
 
 
-# ---------------------------------------------------------------------------
 # _read_external_registry_cache / _write_external_registry_cache
-# ---------------------------------------------------------------------------
 
 
 class TestExternalRegistryCache:
@@ -246,9 +247,7 @@ class TestExternalRegistryCache:
         assert result == [{"name": "good-app", "repo": "R", "branch": "main"}]
 
 
-# ---------------------------------------------------------------------------
 # _fetch_external_registry_index — input validation
-# ---------------------------------------------------------------------------
 
 
 class TestFetchExternalRegistryValidation:
@@ -338,17 +337,48 @@ class TestFetchExternalRegistryValidation:
             assert result is None  # git failed but validation passed
 
     @pytest.mark.asyncio
-    async def test_accepts_branch_with_slashes(self):
+    async def test_accepts_branch_with_slashes(self, monkeypatch, tmp_path):
         """Branch names like 'feature/foo' are valid git refs."""
-        with patch("asyncio.create_subprocess_exec") as mock_exec:
-            mock_proc = AsyncMock()
-            mock_proc.communicate = AsyncMock(return_value=(b"", b"error"))
-            mock_proc.returncode = 128
-            mock_exec.return_value = mock_proc
-            await _fetch_external_registry_index(
-                "https://github.com/example/MyRepo.git", "feature/branch-name"
-            )
-            assert mock_exec.called
+        # The sandbox wrapper is swapped for a real stand-in "git": a child that
+        # records the clone argv and writes an index into the clone directory
+        # (its last argument), so no network is touched.
+        record = tmp_path / "clone-argv.json"
+        fake_git = tmp_path / "fake_git.py"
+        fake_git.write_text(
+            "import json, pathlib, sys\n"
+            f"pathlib.Path({str(record)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            "index = [{'name': 'slashed-app', 'repo': 'https://github.com/example/MyRepo.git'}]\n"
+            "pathlib.Path(sys.argv[-1], 'app-registry.json').write_text(json.dumps(index))\n",
+            encoding="utf-8",
+        )
+
+        async def _run_fake_git(argv, **_kwargs):
+            return [sys.executable, str(fake_git), *argv], None
+
+        # The LOCAL checkout step runs through the checkout module's own seams;
+        # the ``clone --no-checkout`` above already wrote the index, so the
+        # checkout only needs to exit 0 without touching the recorded argv.
+        async def _noop_checkout(argv, **_kwargs):
+            return [sys.executable, "-c", ""], None
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            "kiro_crew.apps.registry_pipeline.indexes.wrap_argv_async", _run_fake_git
+        )
+        monkeypatch.setattr(
+            "kiro_crew.apps.registry_pipeline.checkout.wrap_argv_async", _noop_checkout
+        )
+        monkeypatch.setattr(
+            "kiro_crew.apps.registry_pipeline.checkout.cgroup_scope_argv", lambda argv: argv
+        )
+        result = await _fetch_external_registry_index(
+            "https://github.com/example/MyRepo.git", "feature/branch-name"
+        )
+
+        assert result is not None
+        assert [row["name"] for row in result] == ["slashed-app"]
+        clone_argv = json.loads(record.read_text(encoding="utf-8"))
+        assert clone_argv[clone_argv.index("--branch") + 1] == "feature/branch-name"
 
 
 @pytest.mark.asyncio
@@ -429,9 +459,7 @@ def test_url_shaped_registry_name_still_rehydrates_exact_owner_transport(monkeyp
     assert _owner_designated_repo_target(entry) == raw_repo
 
 
-# ---------------------------------------------------------------------------
 # _fetch_external_registry_index — app-registry.json parsing
-# ---------------------------------------------------------------------------
 
 
 class TestFetchExternalRegistryParsing:
@@ -505,9 +533,7 @@ class TestFetchExternalRegistryParsing:
             assert result[0]["subdirectory"] == "apps/my-tool"
 
 
-# ---------------------------------------------------------------------------
 # _load_external_registries
-# ---------------------------------------------------------------------------
 
 
 class TestLoadExternalRegistries:
@@ -566,9 +592,7 @@ class TestLoadExternalRegistries:
         assert all(e["_registry"] == "identity" for e in result)
 
 
-# ---------------------------------------------------------------------------
 # get_registry_app — external cache lookup
-# ---------------------------------------------------------------------------
 
 
 class TestGetRegistryAppExternal:
@@ -642,9 +666,7 @@ class TestGetRegistryAppExternal:
         assert result["repo"] == "CoreRepo"  # core wins
 
 
-# ---------------------------------------------------------------------------
 # get_registry_app_by_repo — blob-proxy branch resolution (bundled + external)
-# ---------------------------------------------------------------------------
 
 
 class TestGetRegistryAppByRepoExternal:
@@ -713,9 +735,7 @@ class TestGetRegistryAppByRepoExternal:
         assert get_registry_app_by_repo("Nope") is None
 
 
-# ---------------------------------------------------------------------------
 # Clone sandbox-mode gating (trusted-host SSH exposure)
-# ---------------------------------------------------------------------------
 
 
 class TestGitUrlHost:
@@ -785,9 +805,7 @@ class TestCloneSandboxMode:
         assert _clone_sandbox_mode("git@selfhosted.example:org/app.git") == "strict"
 
 
-# ---------------------------------------------------------------------------
 # known_registry_repos — blob-proxy SSRF allowlist (bundled + external union)
-# ---------------------------------------------------------------------------
 
 
 class TestKnownRegistryRepos:
@@ -870,9 +888,7 @@ class TestKnownRegistryRepos:
         assert known_registry_repos() == {"CoreRepo"}
 
 
-# ---------------------------------------------------------------------------
 # _external_registry_repos — external-only set; fails open to EMPTY (not bundled)
-# ---------------------------------------------------------------------------
 
 
 class TestExternalRegistryRepos:
@@ -907,16 +923,14 @@ class TestExternalRegistryRepos:
         assert _external_registry_repos() == set()
 
 
-# ---------------------------------------------------------------------------
 # install_from_registry admission — the signed manifest is now passed to the
 # gate (fetched read-only BEFORE clone), so require_signature does not deny
 # every registry install of a correctly-signed app.
-# ---------------------------------------------------------------------------
 
 
 class TestRegistryInstallAdmission:
     def _write_policy(self, home, policy):
-        (home / "app_admission.json").write_text(json.dumps(policy))
+        (home / "app_admission.json").write_text(json.dumps(policy), encoding="utf-8")
 
     @pytest.fixture()
     def reg_home(self, tmp_path, monkeypatch):
@@ -1022,9 +1036,7 @@ class TestRegistryInstallAdmission:
         mock_build.assert_not_awaited()
 
 
-# ---------------------------------------------------------------------------
 # _external_registry_cache_path — collision fix for URL-derived names
-# ---------------------------------------------------------------------------
 
 
 class TestExternalRegistryCachePath:
@@ -1048,9 +1060,7 @@ class TestExternalRegistryCachePath:
         assert _external_registry_cache_path(name) == _external_registry_cache_path(name)
 
     def test_credential_rotation_does_not_change_public_cache_identity(self, cache_dir):
-        first = _external_registry_cache_path(
-            "https://user:first-secret@git.example.com/acme/apps"
-        )
+        first = _external_registry_cache_path("https://user:first-secret@git.example.com/acme/apps")
         second = _external_registry_cache_path(
             "https://user:second-secret@git.example.com/acme/apps"
         )
@@ -1058,9 +1068,7 @@ class TestExternalRegistryCachePath:
         assert "secret" not in first.name
 
 
-# ---------------------------------------------------------------------------
 # refresh_registries — cache busting + contract shape
-# ---------------------------------------------------------------------------
 
 
 class TestRefreshRegistries:
@@ -1114,6 +1122,89 @@ class TestRefreshRegistries:
         assert isinstance(result["lastSyncedAt"], str)
 
     @pytest.mark.asyncio
+    async def test_success_expires_failed_fetch_markers(self, cache_dir, monkeypatch):
+        # A refresh must retry a row whose last listing fetch failed, for the
+        # prior index's coordinates and the fresh index's alike.
+        mock_reg = MagicMock()
+        mock_reg.name = "acme"
+        mock_reg.repo = "https://github.com/acme/apps"
+        mock_reg.branch = "main"
+        git_url = "https://github.com/acme/cool-app"
+        prior_row = {"name": "cool-app", "repo": "R", "branch": "main", "gitUrl": git_url}
+        fresh_row = {"name": "cool-app", "repo": "R", "branch": "dev", "gitUrl": git_url}
+        _write_external_registry_cache(_external_registry_cache_identity(mock_reg), [prior_row])
+        _write_manifest_negative_cache(prior_row)
+        _write_manifest_negative_cache(fresh_row)
+        assert _read_manifest_negative_cache(prior_row) is True
+        assert _read_manifest_negative_cache(fresh_row) is True
+
+        mock_config = MagicMock()
+        mock_config.registries = [mock_reg]
+        monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda: mock_config)
+        monkeypatch.setattr(
+            "kiro_crew.apps.registry._fetch_external_registry_index",
+            AsyncMock(return_value=[fresh_row]),
+        )
+        monkeypatch.setattr(
+            "kiro_crew.apps.registry.list_registry",
+            AsyncMock(return_value=[{"name": "cool-app"}]),
+        )
+
+        result = await refresh_registries()
+
+        assert result["refreshed"] == ["acme"]
+        assert _read_manifest_negative_cache(prior_row) is False
+        assert _read_manifest_negative_cache(fresh_row) is False
+
+    @pytest.mark.asyncio
+    async def test_success_removes_clone_failure_records(self, cache_dir, monkeypatch):
+        # Sync retries a row whose last owner-tier clone failed: the record goes for
+        # the prior index's coordinates, the fresh index's and a row the new index
+        # dropped, whatever its body, and a registry not refreshed keeps its own.
+        regs = []
+        for name in ("acme", "other"):
+            reg = MagicMock()
+            reg.name = name
+            reg.repo = f"https://github.com/{name}/apps"
+            reg.branch = "main"
+            regs.append(reg)
+        git_url = "https://github.com/acme/cool-app"
+        prior_row = {"name": "cool-app", "repo": "R", "branch": "main", "gitUrl": git_url}
+        fresh_row = {**prior_row, "branch": "dev"}
+        dropped_row = {"name": "gone-app", "repo": "G", "branch": "main"}
+        other_row = {"name": "other-app", "repo": "O", "branch": "main"}
+        index = {regs[0].repo: [fresh_row], regs[1].repo: [other_row]}
+        _write_external_registry_cache(
+            _external_registry_cache_identity(regs[0]), [prior_row, dropped_row]
+        )
+        _write_external_registry_cache(_external_registry_cache_identity(regs[1]), [other_row])
+        _write_clone_failure(prior_row, "clone failed")
+        _write_clone_failure(other_row, "clone failed")
+        _clone_failure_path(fresh_row).write_text("", encoding="utf-8")
+        _clone_failure_path(dropped_row).write_text("not json", encoding="utf-8")
+        acme_records = [_clone_failure_path(row) for row in (prior_row, fresh_row, dropped_row)]
+
+        mock_config = MagicMock()
+        mock_config.registries = regs
+        monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda: mock_config)
+        monkeypatch.setattr(
+            "kiro_crew.apps.registry._fetch_external_registry_index",
+            AsyncMock(side_effect=lambda repo, branch: [dict(row) for row in index[repo]]),
+        )
+        monkeypatch.setattr("kiro_crew.apps.registry.list_registry", AsyncMock(return_value=[]))
+
+        result = await refresh_registries(repo=regs[0].repo)
+
+        assert result["refreshed"] == ["acme"]
+        assert not any(record.exists() for record in acme_records)
+        assert _clone_failure_path(other_row).is_file()
+
+        result = await refresh_registries()
+
+        assert result["refreshed"] == ["acme", "other"]
+        assert not _clone_failure_path(other_row).exists()
+
+    @pytest.mark.asyncio
     async def test_fetch_failure_preserves_stale_and_reports_failed(self, cache_dir, monkeypatch):
         # Seed a stale index cache; the refetch will fail.
         mock_reg = MagicMock()
@@ -1153,7 +1244,60 @@ class TestRefreshRegistries:
         assert result["ok"] is False
         assert result["refreshed"] == []
         assert result["failed"] == ["acme"]
-        assert result["results"] == [{"name": "acme", "ok": False}]
+        assert result["results"] == [{"name": "acme", "ok": False, "cached": True}]
+
+    @pytest.mark.asyncio
+    async def test_refused_ssh_sign_in_is_reported_as_auth(self, cache_dir, monkeypatch):
+        """A clone git refuses for credentials names that cause in the refresh result.
+
+        Without it the dashboard can only say "could not refresh", and the user
+        has no way to tell expired credentials (renew them) from an outage.
+        """
+        mock_reg = MagicMock()
+        mock_reg.name = "acme"
+        mock_reg.repo = "ssh://git.example.com/acme/apps"
+        mock_reg.branch = "main"
+        mock_config = MagicMock()
+        mock_config.registries = [mock_reg]
+        monkeypatch.setattr(
+            "kiro_crew.config.loader.KiroCrewConfig.load",
+            lambda: mock_config,
+        )
+        monkeypatch.setattr(
+            "kiro_crew.apps.registry.list_registry",
+            AsyncMock(return_value=[]),
+        )
+        from kiro_crew.apps.registry_pipeline import indexes
+
+        async def _unwrapped(argv, **_kwargs):
+            return list(argv), None
+
+        # The OS sandbox is not available on every CI runner.
+        monkeypatch.setattr(indexes, "wrap_argv_async", _unwrapped)
+        with patch("asyncio.create_subprocess_exec") as mock_exec:
+            mock_proc = AsyncMock()
+            mock_proc.communicate = AsyncMock(
+                return_value=(
+                    b"",
+                    b"git@git.example.com: Permission denied (publickey).\r\n"
+                    b"fatal: Could not read from remote repository.\n",
+                )
+            )
+            mock_proc.returncode = 128
+            mock_exec.return_value = mock_proc
+            result = await refresh_registries()
+
+        assert mock_exec.called
+        assert result["failed"] == ["acme"]
+        assert result["results"] == [
+            {
+                "name": "acme",
+                "ok": False,
+                "cached": False,
+                "reason": "auth",
+                "host": "git.example.com",
+            }
+        ]
 
     @pytest.mark.asyncio
     async def test_single_repo_only_refreshes_matching(self, cache_dir, monkeypatch):
@@ -1357,7 +1501,6 @@ class TestRefreshRegistries:
         assert ".." not in _safe_cache_stem("../x")
 
 
-# ---------------------------------------------------------------------------
 # Clone-URL resolution for the blob proxy is not a standalone resolver.
 # ``handle_blob_proxy`` resolves the clone URL once (from the decided entry via
 # ``_entry_git_url`` for a bundled entry, or by an inline in-memory URL-form
@@ -1366,13 +1509,8 @@ class TestRefreshRegistries:
 # ``routes._registry_git_url`` helper to unit-test in isolation.  The URL-form /
 # no-bundled-entry resolution boundary is exercised through the handler in
 # test_apps_routes_coverage_blob_proxy.py, not in this section.
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # is_clone_host_trusted -- SSRF gate: URL clones only from explicitly-trusted
 # hosts (public forges + configured registries), immune to DNS rebinding.
-# ---------------------------------------------------------------------------
 
 
 class TestIsCloneHostTrusted:
@@ -1448,3 +1586,114 @@ class TestFetchGitBlobSsrfGate:
             git_url="https://127.0.0.1:9/x",
         )
         assert ok is False
+
+
+class TestRecordedCloneFailure:
+    """What a failed registry clone records and logs."""
+
+    @staticmethod
+    async def _fetch_with_stderr(monkeypatch, stderr: bytes):
+        from kiro_crew.apps.registry_pipeline import indexes
+
+        async def _unwrapped(argv, **_kwargs):
+            return list(argv), None
+
+        # The OS sandbox is not available on every CI runner; the clone's argv is
+        # not what these tests are about.
+        monkeypatch.setattr(indexes, "wrap_argv_async", _unwrapped)
+        with patch("asyncio.create_subprocess_exec") as mock_exec:
+            mock_proc = AsyncMock()
+            mock_proc.communicate = AsyncMock(return_value=(b"", stderr))
+            mock_proc.returncode = 128
+            mock_exec.return_value = mock_proc
+            result = await indexes._fetch_external_registry_index(
+                "ssh://git.example.com/acme/apps", "main"
+            )
+        assert mock_exec.called
+        return result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("stderr", "cause"),
+        [
+            (b"git@git.example.com: Permission denied (publickey).\n", "auth"),
+            (b"fatal: Authentication failed for 'https://git.example.com/r'\n", "auth"),
+            (b"ssh: Could not resolve hostname git.example.com: nodename\n", "dns"),
+            (b"Host key verification failed.\r\nfatal: Could not read from remote\n", "host_key"),
+            (b"ssh: connect to host git.example.com port 22: Connection refused\n", "network"),
+            (b"fatal: could not create work tree dir 'x': Permission denied\n", "other"),
+        ],
+    )
+    async def test_every_failure_records_its_cause(self, monkeypatch, stderr, cause):
+        from kiro_crew.apps.registry_pipeline import indexes
+
+        assert await self._fetch_with_stderr(monkeypatch, stderr) is None
+        assert indexes._registry_fetch_failure("ssh://git.example.com/acme/apps", "main") == cause
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("stderr", "label", "cause"),
+        [
+            (
+                "git@git.example.com: Permission denied (publickey).",
+                "git refused the sign-in",
+                "auth",
+            ),
+            (
+                "ssh: Could not resolve hostname git.example.com: x",
+                "host could not be resolved",
+                "dns",
+            ),
+            ("fatal: something new from git.example.com", "unclassified git failure", "other"),
+        ],
+    )
+    async def test_a_credentialed_clone_logs_a_fixed_label_only(
+        self, monkeypatch, caplog, stderr, label, cause
+    ):
+        """A credentialed remote's git output never reaches the log; a fixed label does."""
+        from kiro_crew.apps.registry_pipeline import indexes
+        from kiro_crew.apps.registry_pipeline.git_targets import _loggable_git_transport_output
+
+        async def _failing_fetch(url, branch, dest, log_lines, **_kwargs):
+            # What the real credentialed fetch hands back: git's output already
+            # replaced by a fixed label.
+            log_lines.append(_loggable_git_transport_output(stderr, credentialed=True))
+            return "fetch failed"
+
+        monkeypatch.setattr(indexes, "_git_fetch_branch", _failing_fetch)
+        repo = "https://user:s3cret@git.example.com/acme/apps.git"
+        with caplog.at_level("WARNING"):
+            assert await indexes._fetch_external_registry_index(repo, "main") is None
+        warning = [r.getMessage() for r in caplog.records if "clone failed" in r.getMessage()]
+        assert warning == [f"external registry clone failed: {label}"]
+        assert indexes._registry_fetch_failure(repo, "main") == cause
+
+    @pytest.mark.asyncio
+    async def test_a_plain_clone_failure_logs_one_line(self, monkeypatch, caplog):
+        """The plain clone keeps its single redacted-tail line; recording adds none.
+
+        The line names git's exit code: a silent ssh failure leaves only git's
+        generic fatal line in the tail.
+        """
+        with caplog.at_level("WARNING"):
+            await self._fetch_with_stderr(
+                monkeypatch, b"git@git.example.com: Permission denied (publickey).\n"
+            )
+        warning = [r.getMessage() for r in caplog.records if "clone failed" in r.getMessage()]
+        assert len(warning) == 1
+        assert "(git exit 128)" in warning[0]
+
+    @pytest.mark.asyncio
+    async def test_a_later_fetch_replaces_the_recorded_cause(self, monkeypatch):
+        """The record describes the latest fetch only, not any earlier one."""
+        from kiro_crew.apps.registry_pipeline import indexes
+
+        repo = "ssh://git.example.com/acme/apps"
+        await self._fetch_with_stderr(
+            monkeypatch, b"git@git.example.com: Permission denied (publickey).\n"
+        )
+        assert indexes._registry_fetch_failure(repo, "main") == "auth"
+        await self._fetch_with_stderr(
+            monkeypatch, b"ssh: Could not resolve hostname git.example.com: x\n"
+        )
+        assert indexes._registry_fetch_failure(repo, "main") == "dns"

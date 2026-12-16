@@ -751,9 +751,9 @@ class TestAsyncWaitUntil:
         bounds = []
         real_bounded = wait._bounded
 
-        async def recording(awaitable, bound, predicate=None):
+        async def recording(awaitable, bound, settle, predicate=None):
             bounds.append(bound)
-            return await real_bounded(awaitable, bound, predicate)
+            return await real_bounded(awaitable, bound, settle, predicate)
 
         async def never():
             return False
@@ -1348,6 +1348,36 @@ def test_the_helper_modules_import_without_pytest(tmp_path):
     assert helpers <= loaded <= helpers | {"kiro_crew.loop_lock"}
 
 
+def test_importing_the_testing_package_loads_no_submodule(tmp_path):
+    # The package import loads only the package: an eager harness import costs about
+    # 350 kiro_crew modules, enough to time a child out on a loaded CI runner. A dotted
+    # mock.patch target through the package still reaches an unimported submodule.
+    code = (
+        "import sys\n"
+        "from unittest import mock\n"
+        "import kiro_crew\n"
+        "before = set(sys.modules)\n"
+        "import kiro_crew.testing\n"
+        "new = sorted(m for m in set(sys.modules) - before if m.startswith('kiro_crew'))\n"
+        "with mock.patch('kiro_crew.testing.fake_channel_wire.FakeWireSession', 'patched'):\n"
+        "    from kiro_crew.testing.fake_channel_wire import FakeWireSession\n"
+        "assert FakeWireSession == 'patched', FakeWireSession\n"
+        "print(','.join(new))\n"
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(_REPO_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    out = subprocess.run(
+        [sys.executable, "-B", "-c", code],
+        capture_output=True,
+        check=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=wait.default_timeout(),
+        **UTF8_TEXT,
+    )
+    assert out.stdout.strip() == "kiro_crew.testing"
+
+
 @pytest.mark.parametrize("name", ["clock", "ids", "wait"])
 def test_the_helpers_import_only_the_standard_library(name):
     import ast
@@ -1380,9 +1410,13 @@ class _FakeSocket:
 
 @pytest.fixture
 def audit(request, monkeypatch):
-    """A fresh, active audit state the live hook writes to instead of this test's own."""
+    """A fresh, active audit state the live hook writes to instead of this test's own.
+
+    It records this test's thread alone: a thread an earlier test left running (a
+    hostname lookup, say) would otherwise land in the exact findings asserted here."""
     conftest = _root_conftest(request)
     state = conftest._AuditState()
+    state.thread = threading.get_ident()
     state.active = True
     state.pid = os.getpid()
     state.parent_pid = os.getppid()
@@ -1598,6 +1632,25 @@ class TestTheAuditFloor:
         sys.audit("socket.connect", sock, ("192.0.2.1", 80))
         assert audit.seen == {}
 
+    def test_another_threads_lookup_is_the_floors_but_not_a_scoped_states(self, audit):
+        # The floor (no thread set) takes every thread's traffic; the state this class
+        # asserts on takes its own thread's alone.
+        def lookup():
+            sys.audit("socket.getaddrinfo", "example.invalid", 443, 0, 0, 0, 0)
+
+        def run_on_another_thread():
+            other = threading.Thread(target=lookup)
+            other.start()
+            other.join(timeout=60)
+            assert not other.is_alive()
+
+        run_on_another_thread()
+        assert audit.seen == {}
+        # Unscoped, any thread may add to the findings, so only membership is exact.
+        audit.thread = None
+        run_on_another_thread()
+        assert ("network", "name lookup 'example.invalid'") in audit.seen
+
     def test_end_of_test_reports_and_strict_returns_the_refusal(self, request, audit, monkeypatch):
         conftest = _root_conftest(request)
         findings: list = []
@@ -1623,9 +1676,14 @@ class TestTheFloorsAreOn:
         assert conftest._AUDIT.pid == os.getpid()
 
     def test_the_floor_fixtures_run_for_every_test(self, request):
-        for name in ("_kiro_crew_package_attr_floor", "_report_only_floor_summary"):
-            assert name in request.fixturenames, name
+        assert "_report_only_floor_summary" in request.fixturenames
         conftest = _root_conftest(request)
+        # The package-attribute floor is a floor guard: it runs for this test when the
+        # segment that holds it is one of this test's fixtures.
+        floor = conftest._kiro_crew_package_attr_floor
+        held = [floor in segment for segment in conftest.FLOORS.sealed_segments()]
+        assert held.count(True) == 1
+        assert conftest.FLOOR_SEGMENT_FIXTURES[held.index(True)] in request.fixturenames
         assert request.node.stash.get(conftest._TZ_STATE, None) is not None
         assert request.node.stash.get(conftest._POOL_STATE, None) is not None
 
@@ -1679,6 +1737,26 @@ class TestTheReportOnlyFloors:
             fake._pool.shutdown(wait=True)
         assert conftest._pool_activity() == {}
 
+    def test_a_pool_whose_worker_waits_is_idle_whatever_its_idle_tokens_say(
+        self, request, monkeypatch
+    ):
+        from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+
+        conftest = _root_conftest(request)
+        fake = types.ModuleType("determinism_probe_executors")
+        fake._recall_pool = EnqueueOnlyThreadPoolExecutor(max_workers=1)
+        monkeypatch.setitem(sys.modules, "kiro_crew.executors", fake)
+        idle = fake._recall_pool._idle_semaphore
+        try:
+            wait.wait_until(lambda: idle._value == 1, describe=lambda: "no parked worker")
+            # The token the parked worker released, taken as a submit takes it when a
+            # busy worker then picks its call up itself.
+            assert idle.acquire(blocking=False)
+            assert idle._value == 0
+            assert conftest._pool_activity() == {}
+        finally:
+            fake._recall_pool.shutdown(wait=True)
+
     def test_the_summary_groups_and_caps_by_floor(self, request, monkeypatch):
         conftest = _root_conftest(request)
         monkeypatch.setattr(conftest, "_FLOOR_SUMMARY_PER_FLOOR", 2)
@@ -1726,6 +1804,41 @@ class TestThePackageAttributeFloor:
         assert not table.intact()
         assert "kiro_crew._determinism_floor_value rebound" in table.restore()
         assert package._determinism_floor_value is original
+
+    def test_a_submodule_bound_mid_rebuild_does_not_break_the_snapshot(self, request, monkeypatch):
+        # A thread a test left running can import a submodule while rebuild() reads
+        # the package's attributes. Stand in for that thread with a tracer that binds
+        # a new package attribute on every line event of the read, which includes
+        # each turn of a Python-level loop over the package dict.
+        conftest = _root_conftest(request)
+        package = types.ModuleType("kiro_crew")
+        package.kept = object()
+        monkeypatch.setitem(sys.modules, "kiro_crew", package)
+        lines, start = inspect.getsourcelines(conftest._PackageTable.rebuild)
+        read_line = start + next(i for i, s in enumerate(lines) if "vars(self.root)" in s)
+        code = conftest._PackageTable.rebuild.__code__
+        inserted = []
+
+        def tracer(frame, event, _arg):
+            # Match by file, not code object: before 3.12 the comprehension runs
+            # in a frame of its own.
+            if frame.f_code.co_filename != code.co_filename:
+                return None
+            if event == "line" and frame.f_lineno == read_line:
+                key = f"bound_{len(inserted)}"
+                inserted.append(key)
+                vars(package)[key] = None
+            return tracer
+
+        table = conftest._PackageTable()
+        previous = sys.gettrace()
+        sys.settrace(tracer)
+        try:
+            table.rebuild()
+        finally:
+            sys.settrace(previous)
+        assert inserted, "the tracer never reached the attribute read"
+        assert ("kept", package.kept) in table.root_items
 
     def test_a_loaded_module_its_parent_lost_is_bound_back(self, request, monkeypatch):
         import kiro_crew

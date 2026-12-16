@@ -18,7 +18,6 @@ import hashlib
 import logging
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -27,7 +26,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Iterator
 
-from kiro_crew import pinned_fs, platform_compat
+from kiro_crew import pinned_fs, platform_compat, soffice_discovery
 from kiro_crew.stt import decoder
 
 # Logs under the facade's name, which operators and tests filter on.
@@ -58,9 +57,12 @@ def _ffmpeg_candidate_dirs() -> list[str]:
     Ordered most-trusted first regardless, and `_find_ffmpeg` consults
     `platform_compat.trusted_system_path` ahead of this list entirely.
 
-    On Windows the two idiomatic install locations are the winget/Chocolatey
-    machine-wide ``%ProgramFiles%\\ffmpeg\\bin`` and the winget/scoop user-scope
-    ``%LOCALAPPDATA%\\Programs\\ffmpeg\\bin``. Expanded once at import time.
+    On Windows the two install locations are the machine-wide
+    ``%ProgramFiles%\\ffmpeg\\bin`` and the user-scope
+    ``%LOCALAPPDATA%\\Programs\\ffmpeg\\bin``. winget's portable ``Gyan.FFmpeg``
+    package lands in neither (it unpacks under a versioned ``WinGet\\Packages``
+    folder), so no remedy may name it. Expanded once at import time. The two
+    POSIX dirs are left out there: Windows resolves them against the current drive.
     """
     dirs = ["/opt/homebrew/bin", "/usr/local/bin"]
     if platform_compat.IS_WINDOWS:
@@ -69,41 +71,37 @@ def _ffmpeg_candidate_dirs() -> list[str]:
             "LOCALAPPDATA",
             os.path.join(os.path.expanduser("~"), "AppData", "Local"),
         )
-        dirs.extend(
-            [
-                os.path.join(program_files, "ffmpeg", "bin"),
-                os.path.join(local_appdata, "Programs", "ffmpeg", "bin"),
-            ]
-        )
+        dirs = [
+            os.path.join(program_files, "ffmpeg", "bin"),
+            os.path.join(local_appdata, "Programs", "ffmpeg", "bin"),
+        ]
     return dirs
 
 
 _FFMPEG_CANDIDATE_DIRS = _ffmpeg_candidate_dirs()
 
 
-# imageio-ffmpeg==0.6.0 executables, taken from the published wheels that the
-# desktop matrix installs -- one per shipped platform, and which platforms those
-# are is _SHIPPED_FFMPEG_PLATFORMS below rather than a count restated here. The
-# filename selects the platform artifact; size makes a truncated payload fail
-# cheaply; SHA-256 is the trust anchor. Desktop build staging is intentionally
-# writable, so path placement or a removable `.git` marker cannot establish
-# provenance. These are the bytes the WHEEL publishes.
+# The minimal audio-only decoder executables of stt.decoder.DECODER_RELEASE, the
+# ones the desktop matrix installs -- one per shipped platform, and which
+# platforms those are is _SHIPPED_FFMPEG_PLATFORMS below rather than a count
+# restated here. The filename selects the platform artifact; size makes a
+# truncated payload fail cheaply; SHA-256 is the trust anchor. Desktop build
+# staging is intentionally writable, so path placement or a removable `.git`
+# marker cannot establish provenance. These are the bytes the RELEASE publishes.
 #
-# The table is OWNED by `stt.decoder`, which also pins the wheel each artifact
-# comes out of and installs it into the digest-verified store this module resolves
-# from. One table, because the store must never be able to install bytes the
+# The table is OWNED by `stt.decoder`, which also installs each artifact into the
+# digest-verified store this module resolves from, and into the desktop bundle.
+# One table, because the store must never be able to install bytes the
 # resolver would refuse: two copies would fail as a decoder that downloads
 # successfully and then cannot be executed, with nothing to say which copy is
 # wrong. The name stays here because this is where every reader of it looks.
 _PACKAGED_FFMPEG_ARTIFACTS: dict[str, tuple[int, str]] = decoder.PACKAGED_FFMPEG_ARTIFACTS
 
 
-# The upstream imageio_ffmpeg platform KEYS the desktop matrix actually ships a
-# bundled decoder for. This is the maintainer-owned source of truth for WHICH
-# platforms are covered; the completeness test in test_transcribe_ffmpeg.py maps each key
-# through imageio_ffmpeg._definitions.FNAME_PER_PLATFORM to derive the authoritative
-# filename set and asserts _PACKAGED_FFMPEG_ARTIFACTS covers exactly it. Keys, not
-# filenames, so this module imports no imageio_ffmpeg at all (not a core dependency).
+# The build-ffmpeg.sh --target KEYS the desktop matrix actually ships a bundled
+# decoder for. This is the maintainer-owned source of truth for WHICH platforms are
+# covered; the completeness test in test_transcribe_ffmpeg.py asserts the pinned
+# artifact table covers exactly these keys, so adding a lane forces a pin.
 #
 # Each key ties to the build leg that ships it:
 #   macos-aarch64 = the arm64 half of the ONE universal DMG from the macos-15 leg
@@ -116,8 +114,8 @@ _PACKAGED_FFMPEG_ARTIFACTS: dict[str, tuple[int, str]] = decoder.PACKAGED_FFMPEG
 # Intel backend ships no decoder and resolves a system FFmpeg instead
 # (stt.decoder.bundle_carries_decoder).
 #
-# windows-i686 (upstream ffmpeg-win32-v4.2.2.exe) is DELIBERATELY excluded: no
-# 32-bit Windows target exists in any build workflow or the Electron config.
+# windows-i686 is DELIBERATELY excluded: no 32-bit Windows target exists in any
+# build workflow or the Electron config.
 # Adding a win32 lane must add its key here, which then forces a pin via the
 # completeness test.
 _SHIPPED_FFMPEG_PLATFORMS: frozenset[str] = frozenset(
@@ -131,7 +129,7 @@ _SHIPPED_FFMPEG_PLATFORMS: frozenset[str] = frozenset(
 
 
 # Artifacts the macOS app signer REWRITES on its way into a release, so the
-# upstream digest above cannot be the only anchor. Signing replaces the wheel's
+# pinned digest above cannot be the only anchor. Signing replaces the release's
 # ad-hoc LC_CODE_SIGNATURE with a Developer ID one (plus hardened runtime and a
 # secure timestamp), which changes both size and SHA-256, and it is not optional:
 # Apple notarization rejects the whole submission over an unsigned nested
@@ -141,12 +139,12 @@ _SHIPPED_FFMPEG_PLATFORMS: frozenset[str] = frozenset(
 # service has run.
 #
 # So these artifacts are authenticated by EITHER anchor, both cryptographic:
-#   - the pinned upstream digest -- a local/unsigned build, and the desktop build
+#   - the pinned release digest -- a local/unsigned build, and the desktop build
 #     gate, which executes the decoder BEFORE the bundle is signed; or
 #   - a valid Developer ID signature from our own team on the exact bytes staged
 #     for execution, which is what a released app carries.
 # Neither anchor is a path or a filesystem-permission claim.
-# The arm64 slice is here because build-desktop.sh ships its imageio-ffmpeg
+# The arm64 slice is here because build-desktop.sh ships its decoder
 # executable as a plain Mach-O under Contents/Resources, and the app signer signs
 # every nested binary with Developer ID + hardened runtime + secure timestamp
 # (generate-manifest.py enumerates them), so the released bytes authenticate via
@@ -156,7 +154,7 @@ _SHIPPED_FFMPEG_PLATFORMS: frozenset[str] = frozenset(
 # test_transcribe_ffmpeg.py asserts that equality rather than a subset: a macOS slice added
 # above but forgotten here has no anchor left once signing has rewritten its bytes,
 # so a SIGNED release would refuse its own decoder.
-_SIGNER_REWRITTEN_FFMPEG_ARTIFACTS: frozenset[str] = frozenset({"ffmpeg-macos-aarch64-v7.1"})
+_SIGNER_REWRITTEN_FFMPEG_ARTIFACTS: frozenset[str] = frozenset({"ffmpeg-macos-aarch64"})
 
 
 # Upper bound on a signer-rewritten payload, whose exact size is unknowable in
@@ -508,10 +506,13 @@ def _authenticated_ffmpeg(
     the image. In every case the bytes hashed are the bytes staged for execution.
 
     ``signature_anchored`` marks an artifact the macOS app signer rewrites (see
-    ``_SIGNER_REWRITTEN_FFMPEG_ARTIFACTS``): the upstream digest still authenticates
+    ``_SIGNER_REWRITTEN_FFMPEG_ARTIFACTS``): the pinned digest still authenticates
     an unsigned build, and a Developer ID signature from our own team authenticates
     the released one. One of the two must hold; a payload that satisfies neither is
     refused exactly as before.
+
+    An ``OSError`` (reading the candidate, or staging its snapshot) propagates,
+    because it says nothing about the bytes.
     """
     source = -1
     snapshot_writer = -1
@@ -589,7 +590,7 @@ def _authenticated_ffmpeg(
             execution_path = f"/proc/self/fd/{snapshot}"
         else:
             execution_path = snapshot_path
-        # Bytes that are not the pinned upstream payload are only executed when
+        # Bytes that are not the pinned payload are only executed when
         # macOS itself vouches for their signature, on the snapshot about to run.
         if not upstream_bytes and not _macos_developer_id_authentic(execution_path):
             return None
@@ -602,8 +603,6 @@ def _authenticated_ffmpeg(
         snapshot = -1  # ownership transferred to result
         snapshot_path = None  # ownership transferred to result
         return result
-    except OSError:
-        return None
     finally:
         if source >= 0:
             os.close(source)
@@ -621,7 +620,7 @@ def _open_authenticated_in(
     """Open every pinned artifact directly inside *binaries_root* that authenticates.
 
     One implementation for both places a pinned executable can be found -- a
-    bundled interpreter's ``imageio_ffmpeg/binaries`` and the digest-verified store
+    bundled interpreter's ``kirocrew_ffmpeg/bin`` and the digest-verified store
     under the data home -- so the path-safety checks around the digest cannot be
     present at one and missing at the other. Callers differ only in whether the
     macOS signature anchor applies (it does not in the store: nothing signs those
@@ -658,13 +657,23 @@ def _open_authenticated_in(
             continue
         if not platform_compat.IS_WINDOWS and not os.access(candidate, os.X_OK):
             continue
-        authenticated = _authenticated_ffmpeg(
-            candidate,
-            *artifact,
-            signature_anchored=(
-                allow_signature_anchor and filename in _SIGNER_REWRITTEN_FFMPEG_ARTIFACTS
-            ),
-        )
+        try:
+            authenticated = _authenticated_ffmpeg(
+                candidate,
+                *artifact,
+                signature_anchored=(
+                    allow_signature_anchor and filename in _SIGNER_REWRITTEN_FFMPEG_ARTIFACTS
+                ),
+            )
+        except OSError as exc:
+            # The system's text for the errno, never the error's own: that can hold a path.
+            logger.warning(
+                "Ignoring %s in a pinned decoder location: it could not be read or staged "
+                "for execution (%s).",
+                filename,
+                os.strerror(exc.errno) if exc.errno else type(exc).__name__,
+            )
+            continue
         if authenticated is None:
             logger.warning(
                 "Ignoring %s in a pinned decoder location: its bytes do not match the "
@@ -677,12 +686,12 @@ def _open_authenticated_in(
 
 
 def _open_packaged_ffmpeg_resource() -> _AuthenticatedFfmpeg | None:
-    """Open the one authenticated imageio-ffmpeg executable in this runtime."""
+    """Open the one authenticated bundled decoder executable in this runtime."""
     candidates: list[_AuthenticatedFfmpeg] = []
     for root in _trusted_site_package_roots():
         root = os.path.realpath(root)
-        package_root = os.path.realpath(os.path.join(root, "imageio_ffmpeg"))
-        binaries_root = os.path.realpath(os.path.join(package_root, "binaries"))
+        package_root = os.path.realpath(os.path.join(root, decoder.PACKAGED_DIR[0]))
+        binaries_root = os.path.realpath(os.path.join(package_root, *decoder.PACKAGED_DIR[1:]))
         try:
             if os.path.commonpath((root, package_root)) != root:
                 continue
@@ -708,7 +717,7 @@ def _open_store_ffmpeg_resource() -> _AuthenticatedFfmpeg | None:
     The third and last source, after a bundled interpreter's own payload and a
     package manager's system FFmpeg. It exists because a source install on a
     distribution that ships no FFmpeg package has no other decoder it can
-    reach, and the store is how ``stt.decoder`` puts the SAME upstream bytes
+    reach, and the store is how ``stt.decoder`` puts the SAME pinned bytes
     the desktop release carries onto such a host.
 
     This does not widen the trust model, and the distinction is worth being exact
@@ -755,11 +764,10 @@ def _store_ffmpeg() -> str | None:
 def _packaged_ffmpeg_resource() -> str | None:
     """Resolve the ffmpeg executable inside this interpreter's package tree.
 
-    The pinned imageio-ffmpeg wheel stores one platform-native executable beside
-    its Python package. Resolve that exact package resource instead of calling
-    ``get_ffmpeg_exe()``: the public helper deliberately falls back to an ambient
-    PATH, which this gateway must never execute, and honours an environment
-    override that would let outside state replace release payload.
+    The desktop build stores one platform-native executable in
+    ``site-packages/kirocrew_ffmpeg/bin`` (``stt.decoder.PACKAGED_DIR``). Resolve
+    that exact resource rather than anything on an ambient PATH, which this
+    gateway must never execute.
     """
     authenticated = _open_packaged_ffmpeg_resource()
     if authenticated is None:
@@ -802,7 +810,7 @@ class PackagedDecoderProbe:
 
     Two INDEPENDENT questions, and collapsing them is what made this unreadable.
     ``authentic`` is a property of the ARTIFACT: the bytes matched the pinned
-    upstream digest or an accepted signature, and it must hold on every host.
+    pinned digest or an accepted signature, and it must hold on every host.
     ``ok`` additionally requires that they EXECUTED, which is a property of the
     BUILD HOST -- a container image can lack an OS library the executable
     load-time imports, and the loader then refuses it before its entry point runs
@@ -851,7 +859,7 @@ def _packaged_ffmpeg_version_probe() -> PackagedDecoderProbe:
             authentic=False,
             code=DECODER_UNAUTHENTIC,
             detail=(
-                "no packaged decoder authenticated against the pinned upstream "
+                "no packaged decoder authenticated against the pinned release "
                 "digest or an accepted signature"
             ),
         )
@@ -925,7 +933,23 @@ def _close_abandoned_ffmpeg_resolution(
 
 
 async def _resolve_ffmpeg_for_execution() -> str | _AuthenticatedFfmpeg | None:
-    """Resolve off-loop and retain cleanup ownership if this task is cancelled."""
+    """Resolve off-loop and retain cleanup ownership if this task is cancelled.
+
+    When nothing resolves but the store still holds a decoder under a RETIRED
+    pinned name (an install that fetched one before the pins were renamed), the
+    current pin is fetched once and resolution retried, so an upgrade does not
+    silently break batch voice until someone presses Download again.
+    """
+    resolved = await _resolve_once()
+    if resolved is not None:
+        return resolved
+    if await decoder.migrate_retired_decoder() is None:
+        return None
+    return await _resolve_once()
+
+
+async def _resolve_once() -> str | _AuthenticatedFfmpeg | None:
+    """One off-loop resolution, keeping cleanup ownership across cancellation."""
     resolution = asyncio.ensure_future(asyncio.to_thread(_open_ffmpeg_for_execution))
     try:
         return await asyncio.shield(resolution)
@@ -1048,6 +1072,18 @@ _DEMUXER_BY_SUFFIX = {
     ".mkv": "matroska,webm",
     ".aac": "aac",
     ".wma": "asf",
+    ".amr": "amr",
+    ".spx": "ogg",
+    ".wave": "wav",
+    ".3gp": "mov,mp4,m4a,3gp,3g2,mj2",
+    ".3g2": "mov,mp4,m4a,3gp,3g2,mj2",
+    ".m4b": "mov,mp4,m4a,3gp,3g2,mj2",
+    ".mka": "matroska,webm",
+    ".weba": "matroska,webm",
+    ".aif": "aiff",
+    ".aiff": "aiff",
+    ".aifc": "aiff",
+    ".caf": "caf",
 }
 
 
@@ -1086,13 +1122,15 @@ def _input_suffix(audio_path: str) -> str | None:
 
 
 def _forced_demuxer_args(audio_path: str) -> tuple[str, ...]:
-    """``("-f", <demuxer>)`` for a recognized audio suffix, else ``()``.
+    """``("-f", <demuxer>)`` for a recognized audio suffix; OSError otherwise.
 
-    Every import-admissible suffix (``k.IMPORT_AUDIO_EXTENSIONS``) is covered,
-    so an attacker-influenced import input is ALWAYS decoded by the demuxer its
-    validated name promises — never by content sniffing. The empty fallback is
-    reachable only for the gateway's own internal temp files, whose names this
-    process chose itself.
+    Every input is decoded by the demuxer its suffix promises, never by content
+    sniffing. That covers every import-admissible suffix
+    (``k.IMPORT_AUDIO_EXTENSIONS``), every suffix a channel gives a voice note
+    FFmpeg can read, the common audio names of the containers the shipped decoder
+    reads, the suffixes the WAV and Apple native paths take, and the gateway's own
+    temp files. A suffix taken from a sender's file name can be anything, so an
+    unmapped one is refused rather than probed.
     """
     suffix = _input_suffix(audio_path)
     if suffix is None:
@@ -1114,30 +1152,47 @@ def _forced_demuxer_args(audio_path: str) -> tuple[str, ...]:
             # Refuse: a rename may only ever cause a loud refusal, never a
             # sniffed playlist.
             raise OSError(f"descriptor input {audio_path} resolved to unmapped suffix {suffix!r}")
-        return ()
+        raise OSError(f"no demuxer is pinned for {audio_path} (suffix {suffix!r})")
     return ("-f", demuxer)
 
 
 def _find_system_ffmpeg() -> str | None:
-    """Return a system FFmpeg from fixed directories rather than ambient PATH."""
+    """Return a system FFmpeg from fixed directories rather than ambient PATH.
+
+    Each directory is probed with :func:`soffice_discovery.which_within`, which
+    refuses any hit outside the directory that was asked about. The name it is
+    given is already joined to the directory: ``shutil.which`` looks a name with
+    a directory part up in that directory alone and still applies ``PATHEXT``,
+    so on Windows the working directory is never searched first. A bare
+    ``"ffmpeg"`` would let a working-directory ``ffmpeg.exe`` answer every probe;
+    ``which_within`` refuses that answer, and the trusted install in the
+    directory would be missed.
+    """
     trusted_path = platform_compat.trusted_system_path()
-    if trusted_path:
-        found = shutil.which("ffmpeg", path=trusted_path)
-        if found:
-            return found
-    for directory in _FFMPEG_CANDIDATE_DIRS:
-        found = shutil.which("ffmpeg", path=directory)
+    directories = trusted_path.split(os.pathsep) if trusted_path else []
+    for directory in [*directories, *_FFMPEG_CANDIDATE_DIRS]:
+        if not directory:
+            continue
+        found = soffice_discovery.which_within(os.path.join(directory, "ffmpeg"), directory)
         if found:
             return found
     return None
 
 
 def _unlink_if_exists(path: str) -> None:
-    """Remove *path*, tolerating another cleanup path winning the race."""
+    """Remove the temp file *path*, best effort.
+
+    A missing file means another cleanup path won the race. Any other
+    ``OSError`` (on Windows, a scanner or indexer holding the file) is logged
+    and the file left, so a temp file never replaces the caller's result or
+    the error already in flight.
+    """
     try:
         os.unlink(path)
     except FileNotFoundError:
         pass
+    except OSError as exc:
+        logger.warning("could not remove temporary file %s: %s", path, exc)
 
 
 async def _kill_and_reap(proc: Any) -> None:

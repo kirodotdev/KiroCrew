@@ -16,7 +16,7 @@ import types
 
 import pytest
 
-# Two tests spawn a real child interpreter to pin the CLI contract; pin the
+# Several tests spawn a real child interpreter to pin the CLI contract; pin the
 # module to a dedicated xdist worker so concurrent cold-starts under -n auto
 # don't starve each other. Requires --dist loadgroup.
 pytestmark = pytest.mark.xdist_group(name="subprocess_spawn")
@@ -84,9 +84,7 @@ def _write_line_report(tmp_path, entries, name="coverage.xml") -> str:
     return path
 
 
-# ---------------------------------------------------------------------------
 # Reader
-# ---------------------------------------------------------------------------
 
 
 def test_parse_report_reads_rates(tmp_path) -> None:
@@ -151,9 +149,7 @@ def test_statement_free_file_is_vacuously_full() -> None:
     assert gate.FileCoverage("empty.py", 0, 0).rate == 100.0
 
 
-# ---------------------------------------------------------------------------
 # The three baseline rules
-# ---------------------------------------------------------------------------
 
 
 def test_unlisted_file_below_floor_fails() -> None:
@@ -218,9 +214,7 @@ def test_stale_entry_is_reported_but_does_not_fail() -> None:
     assert not verdicts.failed
 
 
-# ---------------------------------------------------------------------------
 # Baseline I/O
-# ---------------------------------------------------------------------------
 
 
 def test_seed_baseline_round_trip(tmp_path) -> None:
@@ -455,19 +449,13 @@ def test_missing_baseline_means_every_file_must_pass(tmp_path) -> None:
     assert gate.read_baseline(absent) == {}
 
 
-# ---------------------------------------------------------------------------
 # Exact contract boundaries
 #
 # Each of these fails if the comparison at that boundary is flipped, which the
 # away-from-boundary cases above do not: `>=` -> `>` at the floor, `>= floor+tol`
 # -> `>` for graduation, and `<` -> `<=` for regression all survive a test that
 # only probes the middle of a band.
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # The tolerance scales with file size
-# ---------------------------------------------------------------------------
 
 
 def test_tolerance_never_finer_than_one_statement() -> None:
@@ -560,9 +548,7 @@ def test_a_drop_one_step_past_the_tolerance_is_a_regression() -> None:
     assert [f.path for f, _ in verdicts.regressed] == ["bare.py"]
 
 
-# ---------------------------------------------------------------------------
 # Malformed recorded rates
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("bad", ["nan", "inf", "-inf", "-1", "101", "NaN"])
@@ -603,16 +589,15 @@ def test_comments_and_blank_lines_are_ignored(tmp_path) -> None:
     assert gate.read_baseline(path) == {"bare.py": pytest.approx(40.0)}
 
 
-# ---------------------------------------------------------------------------
 # CLI contract (what ci.yml actually invokes)
-# ---------------------------------------------------------------------------
 
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, _SCRIPT_PATH, *args],
+        [sys.executable, "-X", "utf8", _SCRIPT_PATH, *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=60,
         check=False,
     )

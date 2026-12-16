@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import AgentSelector from '../components/AgentSelector'
 import type { KiroCrewAgent } from '../components/AgentSelector'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 const agents: KiroCrewAgent[] = [
   { name: 'coding', kiro_agent: 'kirocrew', workspace: 'default', memory_store: 'default', description: 'Coding agent', source: 'kirocrew' },
@@ -94,5 +95,28 @@ describe('AgentSelector — keyboard navigation', () => {
     // Focus return happens at FocusScope teardown (onCloseAutoFocus).
     await flush()
     expect(document.activeElement).toBe(trigger)
+  })
+
+  it('Escape closes only the popup, ahead of a tip opened before it, and the read-back stop still hears it', async () => {
+    // A tip or viewer is an overlay layer on the Escape stack (#25202).
+    function OlderTip({ onEscape }: { onEscape: () => void }) {
+      useEscapeLayer(true, () => { onEscape() }, ESCAPE_PRIORITY.overlay)
+      return null
+    }
+    mockMouse()
+    const tipEscape = vi.fn()
+    const readBack = vi.fn()
+    document.addEventListener('keydown', readBack, true)
+    try {
+      render(<OlderTip onEscape={tipEscape} />)
+      open()
+      await flush()
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      expect(tipEscape, 'one Escape closes the popup and leaves the tip open').not.toHaveBeenCalled()
+      expect(readBack).toHaveBeenCalledTimes(1)
+    } finally {
+      document.removeEventListener('keydown', readBack, true)
+    }
   })
 })

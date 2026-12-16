@@ -7,11 +7,16 @@
  * (CfgNumber / CfgSelect / CfgToggle) whose validation, dirty-tick and patch
  * plumbing had no coverage at all.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { screen, waitFor, fireEvent, within, act } from '@testing-library/react'
 import KiroCrewCfgTab, { AgentRunSettings } from '../pages/overview/KiroCrewCfgTab'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
+import { ApiError } from '../api/apiError'
+import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR } from '../hooks/useSettingHighlight'
+import { AGENT_SANDBOX_PATH } from '../pages/overview/agentSandboxLink'
+import { i18next } from '../i18n/all'
+import zh from '../i18n/locales/zh-CN.json'
 
 vi.mock('../api/client')
 
@@ -85,7 +90,7 @@ const CFG = {
   },
   session: { timeout_secs: 3600, pool_size: 2, pool_agent: '', pool_ttl_secs: 600 },
   memory: { embedding_provider: 'inherited-embedder' },
-  auto_update: true,
+  overnight_update: true,
 }
 
 /** Clone so a per-test tweak never leaks into the shared fixture. */
@@ -105,7 +110,7 @@ function seed(cfg: Cfg = CFG, patched: Cfg = CFG) {
 /** Render and wait for the first table to replace the skeleton. */
 async function renderTab() {
   const view = renderWithProviders(<KiroCrewCfgTab />)
-  expect(await screen.findByRole('heading', { name: /Crewmates/ })).toBeInTheDocument()
+  expect(await screen.findByRole('heading', { name: /Bots/ })).toBeInTheDocument()
   return view
 }
 
@@ -119,7 +124,7 @@ async function renderRun() {
 /** Both surfaces on one query cache, for edits that cross from one to the other. */
 async function renderBoth() {
   const view = renderWithProviders(<><KiroCrewCfgTab /><AgentRunSettings /></>)
-  expect(await screen.findByRole('heading', { name: /Crewmates/ })).toBeInTheDocument()
+  expect(await screen.findByRole('heading', { name: /Bots/ })).toBeInTheDocument()
   expect(await screen.findByRole('heading', { name: /Subagent Settings/ })).toBeInTheDocument()
   return view
 }
@@ -165,11 +170,11 @@ describe('KiroCrewCfgTab — query boundaries', () => {
 
     const { container } = renderWithProviders(<KiroCrewCfgTab />)
     expect(container.querySelector('.skeleton')).not.toBeNull()
-    expect(screen.queryByRole('heading', { name: /Crewmates/ })).toBeNull()
+    expect(screen.queryByRole('heading', { name: /Bots/ })).toBeNull()
 
     // Settle it before the test ends so the query never resolves after teardown.
     await act(async () => { release(CFG) })
-    expect(await screen.findByRole('heading', { name: /Crewmates/ })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: /Bots/ })).toBeInTheDocument()
   })
 
   it('renders an Error rejection by its message', async () => {
@@ -239,7 +244,7 @@ describe('KiroCrewCfgTab — tables', () => {
     seed(bare)
 
     await renderTab()
-    expect(screen.getByText('No crewmates defined')).toBeInTheDocument()
+    expect(screen.getByText('No bots defined')).toBeInTheDocument()
     expect(screen.getByText('Using legacy mode — agent.default_agent as custom agent')).toBeInTheDocument()
     expect(screen.getByText('No memory stores')).toBeInTheDocument()
     expect(screen.getByText('Using global memory settings')).toBeInTheDocument()
@@ -263,6 +268,18 @@ describe('KiroCrewCfgTab — numeric rows', () => {
 
     const input = num('Session Timeout')
     fireEvent.change(input, { target: { value: 'abc' } })
+    fireEvent.blur(input)
+
+    expect(screen.getByText('invalid')).toBeInTheDocument()
+    expect(vi.mocked(api).patchConfig).not.toHaveBeenCalled()
+  })
+
+  it('rejects a fractional value instead of saving its leading digits', async () => {
+    // `parseInt('3600.5')` is 3600, a number the reader never typed.
+    await renderTab()
+
+    const input = num('Session Timeout')
+    fireEvent.change(input, { target: { value: '3600.5' } })
     fireEvent.blur(input)
 
     expect(screen.getByText('invalid')).toBeInTheDocument()
@@ -329,9 +346,30 @@ describe('KiroCrewCfgTab — numeric rows', () => {
     expect(vi.mocked(api).patchConfig).not.toHaveBeenCalled()
     expect(screen.queryByText('invalid')).toBeNull()
   })
+
+  it('writes the seconds unit in the reader language', async () => {
+    // The unit after a seconds field comes from the catalog, so a Chinese reader
+    // sees 秒 rather than an English `s`.
+    await i18next.changeLanguage('zh-CN')
+    onTestFinished(() => i18next.changeLanguage('en'))
+    renderWithProviders(<><KiroCrewCfgTab /><AgentRunSettings /></>)
+
+    const cfgTab = zh.pages.overview.kiroCrewCfgTab
+    for (const label of [cfgTab.session_timeout, cfgTab.pool_ttl]) {
+      const input = await screen.findByRole('spinbutton', { name: label })
+      expect(input.nextElementSibling?.textContent).toBe('秒')
+    }
+  })
 })
 
 // ── CfgSelect + CfgToggle ────────────────────────────────────────────────
+/** What a config.json save is answered when the file can't be read: the gateway's
+ *  English line, with the code the page maps to its own sentence. */
+const unreadableConfig = () => new ApiError(500, 'failed to read config file', JSON.stringify({
+  error: 'failed to read config file', code: 'config_unreadable',
+}))
+const UNREADABLE_TEXT = "Failed to save. config.json can't be read."
+
 describe('KiroCrewCfgTab — select and toggle rows', () => {
   it('patches the selected option for the row that owns it', async () => {
     const updated = clone()
@@ -361,6 +399,15 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     })
   })
 
+  it('anchors the Sandbox row for the deep link Session Environments sends under strict', async () => {
+    seed()
+    await renderTab()
+    const anchor = document.querySelector(`[data-setting-key="${AGENT_SANDBOX_HIGHLIGHT_ANCHOR}"]`)
+    expect(anchor).not.toBeNull()
+    expect(within(anchor as HTMLElement).getByRole('group', { name: 'Sandbox' })).toBeInTheDocument()
+    expect(AGENT_SANDBOX_PATH).toBe(`/developer?tab=config&highlight=${encodeURIComponent(`key:${AGENT_SANDBOX_HIGHLIGHT_ANCHOR}`)}`)
+  })
+
   it('keeps same-valued options on different rows apart', async () => {
     const updated = clone()
     updated.agent.approval_mode = 'interactive'
@@ -377,23 +424,23 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
 
   it('labels the empty pool agent with the configured default', async () => {
     await renderRun()
-    expect(optionIn('Uses Crewmate', 'Default crewmate (crew-alpha)')).toBeInTheDocument()
+    expect(optionIn('Uses bot', 'Default bot (crew-alpha)')).toBeInTheDocument()
 
-    fireEvent.click(optionIn('Uses Crewmate', 'crew-beta'))
+    fireEvent.click(optionIn('Uses bot', 'crew-beta'))
     await waitFor(() => {
       expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('session.pool_agent', 'crew-beta')
     })
   })
 
-  it('changes the default crewmate through its own endpoint, then refetches', async () => {
+  it('changes the default mate through its own endpoint, then refetches', async () => {
     const m = seed()
     m.setDefaultAgent = vi.fn().mockResolvedValue({ ok: true })
 
     const view = await renderTab()
     const before = view.store.getState().dashboard.refreshTrigger
     const invalidate = vi.spyOn(view.queryClient, 'invalidateQueries')
-    expect(optionIn('Default crewmate', 'crew-alpha')).toHaveAttribute('aria-selected', 'true')
-    fireEvent.click(optionIn('Default crewmate', 'crew-beta'))
+    expect(optionIn('Default bot', 'crew-alpha')).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(optionIn('Default bot', 'crew-beta'))
 
     await waitFor(() => expect(m.setDefaultAgent).toHaveBeenCalledWith('crew-beta'))
     // Not a raw config PATCH: the default-agent route validates the name.
@@ -419,11 +466,16 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
       .mockResolvedValue({ ok: true })
 
     await renderTab()
-    fireEvent.click(optionIn('Default crewmate', 'crew-beta'))
+    fireEvent.click(optionIn('Default bot', 'crew-beta'))
     await waitFor(() => expect(m.setDefaultAgent).toHaveBeenCalledWith('crew-beta'))
-    fireEvent.click(optionIn('Default crewmate', 'crew-alpha'))
+    // The clock is faked only now, after the last real-timer wait, so the 20ms window
+    // below runs inside act(); it goes back to real before the next waitFor.
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    fireEvent.click(optionIn('Default bot', 'crew-alpha'))
     // Still one request: the second waits behind the open first.
-    await new Promise(r => setTimeout(r, 20))
+    await act(async () => { await vi.advanceTimersByTimeAsync(20) })
+    vi.useRealTimers()
     expect(m.setDefaultAgent).toHaveBeenCalledTimes(1)
 
     releaseFirst({ ok: true })
@@ -439,16 +491,16 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     ))
 
     await renderTab()
-    fireEvent.click(optionIn('Default crewmate', 'crew-beta'))
+    fireEvent.click(optionIn('Default bot', 'crew-beta'))
 
     // Names the refused pick in the page's own sentence (the select reverts to
     // the stored value, so the name lives nowhere else), then the server's reason.
-    expect(await screen.findByTestId('cfg-default-crewmate-error')).toHaveTextContent('Could not set crew-beta as the default crewmate — crew-beta is no longer in the crewmate list')
+    expect(await screen.findByTestId('cfg-default-crewmate-error')).toHaveTextContent('Could not set crew-beta as the default bot — crew-beta is no longer in the bot list')
     // A refused write does not refetch; the table keeps the previous default —
     // and so does the select, remounted on the config's value rather than
     // left showing the pick the server refused.
     expect(m.kirocrewConfig).toHaveBeenCalledTimes(1)
-    expect(optionIn('Default crewmate', 'crew-alpha')).toHaveAttribute('aria-selected', 'true')
+    expect(optionIn('Default bot', 'crew-alpha')).toHaveAttribute('aria-selected', 'true')
   })
 
   it('keeps a numeric draft typed elsewhere while the default-crewmate change settles', async () => {
@@ -462,7 +514,7 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     const poolSize = screen.getByRole('spinbutton', { name: 'Kept Ready' })
     fireEvent.change(poolSize, { target: { value: '7' } })
     expect(poolSize).toHaveValue(7)
-    fireEvent.click(optionIn('Default crewmate', 'crew-beta'))
+    fireEvent.click(optionIn('Default bot', 'crew-beta'))
 
     await waitFor(() => expect(m.setDefaultAgent).toHaveBeenCalledWith('crew-beta'))
     await waitFor(() => expect(m.kirocrewConfig).toHaveBeenCalledTimes(2))
@@ -480,15 +532,15 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
       .mockResolvedValue({ ...CFG, default_agent: 'crew-beta' })
 
     await renderTab()
-    const beta = optionIn('Default crewmate', 'crew-beta')
+    const beta = optionIn('Default bot', 'crew-beta')
     fireEvent.click(beta)
     await waitFor(() => expect(m.setDefaultAgent).toHaveBeenCalledWith('crew-beta'))
     await waitFor(() => expect(m.kirocrewConfig).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(optionIn('Default crewmate', 'crew-beta')).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(optionIn('Default bot', 'crew-beta')).toHaveAttribute('aria-selected', 'true'))
     // Same DOM node before and after the refetch: the select was updated in
     // place, not remounted — a remount (a key carrying the stored value) would
     // reset useDirtyTrack and swallow the row's ✓ tick.
-    expect(optionIn('Default crewmate', 'crew-beta')).toBe(beta)
+    expect(optionIn('Default bot', 'crew-beta')).toBe(beta)
   })
 
   it('maps the unknown-alias refusal to friendly copy', async () => {
@@ -500,14 +552,14 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     ))
 
     await renderTab()
-    fireEvent.click(optionIn('Default crewmate', 'crew-beta'))
+    fireEvent.click(optionIn('Default bot', 'crew-beta'))
 
     const err = await screen.findByTestId('cfg-default-crewmate-error')
-    expect(err).toHaveTextContent('Could not set crew-beta as the default crewmate — crew-beta is no longer in the crewmate list')
+    expect(err).toHaveTextContent('Could not set crew-beta as the default bot — crew-beta is no longer in the bot list')
     expect(err).not.toHaveTextContent('configured agent alias')
   })
 
-  it('keeps every other refusal reason instead of blaming a deleted crewmate', async () => {
+  it('keeps every other refusal reason instead of blaming a deleted mate', async () => {
     const m = seed()
     // A read-only config is not an unknown name: "reload and pick again" would
     // be wrong advice, so the server's own reason must survive.
@@ -517,11 +569,11 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     ))
 
     await renderTab()
-    fireEvent.click(optionIn('Default crewmate', 'crew-beta'))
+    fireEvent.click(optionIn('Default bot', 'crew-beta'))
 
     const err = await screen.findByTestId('cfg-default-crewmate-error')
-    expect(err).toHaveTextContent('Could not set crew-beta as the default crewmate — failed to read config file')
-    expect(err).not.toHaveTextContent('no longer in the crewmate list')
+    expect(err).toHaveTextContent('Could not set crew-beta as the default bot — failed to read config file')
+    expect(err).not.toHaveTextContent('no longer in the bot list')
   })
 
   it('anchors the default-crewmate row for the roster badge deep link', async () => {
@@ -530,30 +582,47 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     expect(screen.getByTestId('cfg-default-crewmate-row')).toHaveAttribute('data-setting-key', 'default-crewmate')
   })
 
-  it('keeps the default-crewmate row with a single crewmate, so the roster badge link lands', async () => {
+  it('keeps the default-crewmate row with a single mate, so the roster badge link lands', async () => {
     const solo = clone() as Cfg
     solo.agents = { 'crew-alpha': (CFG.agents as Record<string, unknown>)['crew-alpha'] }
     seed(solo)
 
     await renderTab()
-    expect(optionIn('Default crewmate', 'crew-alpha')).toHaveAttribute('aria-selected', 'true')
+    expect(optionIn('Default bot', 'crew-alpha')).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByTestId('cfg-default-crewmate-row')).toBeInTheDocument()
   })
 
   it('flips a boolean row and patches the negated value', async () => {
     const updated = clone()
-    updated.auto_update = false
+    updated.overnight_update = false
     seed(CFG, updated)
 
     await renderTab()
-    const toggle = toggleFor('Auto Update')
+    const toggle = toggleFor('Update overnight')
     expect(toggle).toHaveTextContent('on')
 
     fireEvent.click(toggle)
     expect(toggle).toHaveTextContent('off')
     await waitFor(() => {
-      expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('auto_update', false)
+      expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('overnight_update', false)
     })
+  })
+
+  it('tells the desktop app when the overnight switch is saved here', async () => {
+    const setAutoDownload = vi.fn(() => Promise.resolve({ ok: true }))
+    const prior = (window as unknown as { updateAPI?: unknown }).updateAPI
+    ;(window as unknown as { updateAPI?: unknown }).updateAPI = { setAutoDownload }
+    try {
+      const updated = clone()
+      updated.overnight_update = false
+      seed(CFG, updated)
+
+      await renderTab()
+      fireEvent.click(toggleFor('Update overnight'))
+      await waitFor(() => expect(setAutoDownload).toHaveBeenCalledWith(false))
+    } finally {
+      ;(window as unknown as { updateAPI?: unknown }).updateAPI = prior
+    }
   })
 
   it('surfaces a failed patch in the card that hosts the save banner', async () => {
@@ -584,6 +653,23 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     await waitFor(() => expect(m.kirocrewConfig).toHaveBeenCalledTimes(2))
   })
 
+  it.each([
+    ['the config table', async () => { await renderTab(); fireEvent.click(toggleFor('MCP Tool Search')) }],
+    ['the warm pool card', async () => {
+      await renderRun()
+      fireEvent.change(num('Kept Ready'), { target: { value: '4' } })
+      fireEvent.blur(num('Kept Ready'))
+    }],
+  ])('names an unreadable config.json in an alert in %s and links its note', async (_where, trigger) => {
+    vi.mocked(api).patchConfig = vi.fn().mockRejectedValue(unreadableConfig())
+
+    await trigger()
+
+    expect((await screen.findByText(UNREADABLE_TEXT)).closest('[role="alert"]')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(screen.queryByText('failed to read config file')).toBeNull()
+  })
+
   it('applies defaults for the keys an older config file omits', async () => {
     const sparse = clone() as Cfg
     const agent = sparse.agent as Record<string, unknown>
@@ -600,7 +686,7 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     expect(screen.queryByRole('group', { name: /Enforce Denied Commands|enforce_denied_commands/ })).not.toBeInTheDocument()
     // With no default agent configured, the empty pool-agent option falls back
     // to a generic placeholder instead of naming one.
-    expect(optionIn('Uses Crewmate', '(default agent)')).toBeInTheDocument()
+    expect(optionIn('Uses bot', '(default agent)')).toBeInTheDocument()
   })
 
   it('renders the warm pool card for a provider that advertises the capability', async () => {
@@ -609,8 +695,8 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     // and owns the only Kept Ready row on the page.
     expect(screen.getByText('Pre-started Sessions')).toBeInTheDocument()
     expect(screen.getAllByRole('spinbutton', { name: 'Kept Ready' })).toHaveLength(1)
-    // It saves on change, and says so beside the card that waits for Save.
-    expect(screen.getByText('Keeps agents started so new chats open at once. Changes save right away, and you can change them back.')).toBeInTheDocument()
+    // It saves on change, and its tip says so, unlike the card that waits for Save.
+    expect(screen.getByTitle('Keeps a few agents started so a new chat opens at once. Changes save right away.')).toBeInTheDocument()
   })
 
   it('leaves Subagent Settings and Warm Pool to Settings > Agent Harness', async () => {
@@ -629,8 +715,8 @@ describe('KiroCrewCfgTab — subagent settings', () => {
   it('keeps Save disabled until something actually differs', async () => {
     await renderRun()
     expect(saveBtn()).toBeDisabled()
-    // The card says it waits for Save, unlike the cards that save on change.
-    expect(screen.getByText('Helpers an agent starts for side tasks. Changes apply when you press Save.')).toBeInTheDocument()
+    // The card's tip says it waits for Save, unlike the cards that save on change.
+    expect(screen.getByTitle('Sets how many subagents can run at once and how many tool calls each one gets. Press Save. Changes apply to the next subagent.')).toBeInTheDocument()
 
     fireEvent.change(num('Max Turns per Subagent'), { target: { value: '120' } })
     expect(saveBtn()).toBeEnabled()
@@ -697,6 +783,22 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     expect(saveBtn()).toBeEnabled()
   })
 
+  it('names an unreadable config.json in an alert and links its note', async () => {
+    const m = vi.mocked(api)
+    m.saveKirocrewConfig = vi.fn().mockRejectedValue(unreadableConfig())
+
+    await renderRun()
+    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '50' } })
+    fireEvent.click(saveBtn())
+
+    // An alert, so a screen reader announces the failed save.
+    expect((await screen.findByText(UNREADABLE_TEXT)).closest('[role="alert"]')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' }))
+      .toHaveAttribute('href', '/notifications?note_key=config-syntax-error')
+    expect(screen.queryByText('failed to read config file')).toBeNull()
+    expect(saveBtn()).toBeEnabled()
+  })
+
   it('stringifies a non-Error thrown by the save call', async () => {
     const m = vi.mocked(api)
     m.saveKirocrewConfig = vi.fn().mockRejectedValue('gateway went away')
@@ -752,7 +854,7 @@ describe('KiroCrewCfgTab — subagent settings', () => {
 
     // A patch elsewhere on the page replaces the cached config; the subagent
     // block must follow the server, discarding the uncommitted 150.
-    fireEvent.click(toggleFor('Auto Update'))
+    fireEvent.click(toggleFor('Update overnight'))
     await waitFor(() => expect(num('Max Turns per Subagent').value).toBe('42'))
     expect(saveBtn()).toBeDisabled()
   })
@@ -761,13 +863,13 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     // A harness switch or warm-pool edit on the same tab replaces the cached
     // config with a new object whose subagent values are unchanged.
     const updated = clone()
-    updated.auto_update = false
+    updated.overnight_update = false
     seed(CFG, updated)
 
     const { container } = await renderBoth()
     fireEvent.change(num('Max Turns per Subagent'), { target: { value: '150' } })
-    fireEvent.click(toggleFor('Auto Update'))
-    await waitFor(() => expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('auto_update', false))
+    fireEvent.click(toggleFor('Update overnight'))
+    await waitFor(() => expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('overnight_update', false))
     // useDirtyTrack ticks once the saved config is back in the cache, i.e. the
     // same render that hands both cards the new config object.
     await waitFor(() => expect(container.querySelector('.text-ok')).not.toBeNull())
@@ -902,6 +1004,20 @@ describe('KiroCrewCfgTab workspace actions', () => {
     await act(async () => { finish({ name: 'first' }) })
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(screen.getByLabelText('Name')).toHaveValue('second')
+  })
+
+  it('still refreshes the table when a warned create answers after Cancel', async () => {
+    let finish: (v: unknown) => void = () => {}
+    vi.mocked(api).createWorkspace = vi.fn(() => new Promise(r => { finish = r }))
+    await renderTab()
+    fireEvent.click(screen.getByRole('button', { name: 'New workspace' }))
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'copied' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.kirocrewConfig).toHaveBeenCalledTimes(1)
+    await act(async () => { finish({ ok: true, name: 'copied', warnings: ['nothing was copied'] }) })
+    await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalledTimes(2))
   })
 
   it('keeps the typed name and shows the refusal when delete fails', async () => {

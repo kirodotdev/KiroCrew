@@ -47,7 +47,9 @@
        `implemented`; an RFC shipped in this PR, or
        whose status this PR flips, does not count. Without one the First
        Principles lane BLOCKs until a maintainer records the decision with
-       `/ai-review override first-principles <head-sha>: <reason>`. -->
+       `/ai-review override first-principles <head-sha> owner-decision: <decision>, <link to the maintainer's decision comment>`.
+       Any other non-large change (see CONTRIBUTING.md) that makes an RFC or design doc stale updates that
+       doc in this same PR; no separate RFC PR is needed. -->
 
 ## Backwards compatibility
 
@@ -77,13 +79,36 @@
 
 ## Tests
 
-<!-- Automated tests added/updated and the behavior each one locks in. -->
+<!-- Automated tests added/updated and the behavior each one locks in.
+     fix PRs: add one line under this heading, pasted from the kirocrew-prepare-pr
+     skill's prove.py (it reverts your production hunks and re-runs the changed tests):
+       Proof: PROVEN <the tests that fail without the fix> (head <sha12>)
+     or, when it cannot run:
+       Proof: not provable -- <reason>
+     Reasons: frontend test (prove.py runs Python only) | test-only change |
+     copy-only change | docs or config only | prove.py timed out |
+     other: <20+ characters>
+     A new test that still passes with the fix reverted does not test the fix. -->
 
 ## Manual verification
 
 <!-- Manual steps performed or still required where unit tests fall short
      (integration paths, UI, external services). State "N/A — unit coverage
      sufficient" only when genuinely true, with a one-line why. -->
+
+## Real-machine verification
+
+<!-- Reviewers treat a PR as passed only when a real machine shows the bug on
+     the base, the fix on the head with the same command, and the machine
+     deleted. Procedure:
+     docs/system-specs/common/testing-conventions.md § Real-machine verification.
+     Never paste a credential here. A diff that runs nothing (docs, comments)
+     writes: N/A -- <what in the diff runs nothing>
+
+       Machine: <EC2 type or your computer>, <OS + version>, <arch>, <vCPU / memory>
+       Before (main <sha12>): `<command>` -> <failing output; a flaky test: the forced condition red, and the repeats>
+       After (head <sha12>): `<command>` -> <passing output; a flaky test: the forced condition green, and the repeats>
+       Cleanup: <instance terminated, security group and key pair deleted, tag search empty | own computer> -->
 
 ## Screenshots / video
 
@@ -101,7 +126,10 @@
      surface.
 
      - Show each affected surface in its meaningful variants (e.g. desktop vs
-       browser, empty vs populated, light vs dark).
+       browser, empty vs populated, light vs dark). Capture the full application
+       chrome -- nav/sidebar and the whole page or dialog with the surface in
+       context -- not a cropped element shot, which draws a UX "not the real
+       pane" finding.
      - Prefer a short video/GIF when the change involves motion or a multi-step
        flow (animations, transitions, interactions) — a still image cannot
        prove those.
@@ -118,14 +146,24 @@
        Limits: 10 MB per image/GIF, 100 MB per video.
      - WITHOUT write access on this repository (a fork PR), `--attach` is not
        available to you: the upload endpoint answers read permission with a
-       404 (cli/cli#14302). Either drag the file into this box in the web UI,
-       which works with read access, or commit it -- `git add -f
-       temp-screenshots/<topic>/after.png`, forced because that directory is
-       gitignored -- and reference the repository-relative path here. The
-       review lanes read committed media the same way they read an attachment,
-       with ONE limit for a committed file: 10 MB, video included -- a bigger
-       file is skipped, not reviewed. A recording over 10 MB goes into this
-       box via the web UI, where the 100 MB video limit above applies.
+       404 (cli/cli#14302). You can still upload PROGRAMMATICALLY through your
+       own fork, where you are admin: `gh issue create --repo <you>/<fork>
+       --attach <file>` (enable issues first with `gh api -X PATCH
+       repos/<you>/<fork> -f has_issues=true`) mints account-scoped
+       `github.com/user-attachments/assets/<uuid>` URLs that render cross-repo;
+       embed those here and keep that issue as a reusable upload holder (GitHub
+       retains unlinked media only ~30 days and whether deleting the source
+       issue orphans the asset is undocumented, so keep the holder). Dragging
+       the file into this box in the web
+       UI works too, but is not always available -- device, network, or
+       application-managed policy can block a browser upload. Committing is the
+       last resort -- `git add -f temp-screenshots/<topic>/after.png`, forced
+       because that directory is gitignored -- and reference the
+       repository-relative path here. The review lanes read committed media the
+       same way they read an attachment, with ONE limit for a committed file:
+       10 MB, video included -- a bigger file is skipped, not reviewed. A
+       recording over 10 MB goes into this box via the web UI, where the 100 MB
+       video limit above applies.
        Know the cost: a committed file merges into main's history for good;
        the maintainer removes it from the tip afterwards, the blob stays.
      - Non-media evidence is neither attached with --attach nor committed.
@@ -141,6 +179,18 @@
 
 <!-- Link to relevant issues, e.g. Fixes #123 -->
 
+## Sibling sweep
+
+<!-- fix/revert PRs only; delete this section otherwise. List every OTHER place
+     with the same defect, found by searching for what the defect lives in (not
+     for your fix), one line each:
+       Swept: <the search you ran, e.g. git grep -nE "redact\(" -- src/>
+       Sibling: <path>[:<line>] -- changed here | tracked in #<n> | not affected -- <why, 8+ characters>
+     or, when the defect has no second site:
+       Siblings: none -- <why, 8+ characters>
+     PR Hygiene checks the shape and that each path exists; it cannot check that
+     the list is complete, so run the search. -->
+
 ## Pattern harvest
 
 <!-- REQUIRED for fix/revert PRs (PR Hygiene checks that this section is
@@ -155,15 +205,7 @@
 
 ## Checklist
 
-- [ ] At most two commits (one is the norm), with a Conventional Commits title (`feat|fix|docs|style|refactor|perf|test|chore|ci|build|revert: ...`)
-<!-- If your branch goes stale, REBASE it. Plain-clicking the "Update branch"
-     button on the PR page, or merging the base branch in, adds a merge commit,
-     which counts toward the limit above and will fail PR Hygiene on a PR that
-     was otherwise green. That button's dropdown carries an "Update with rebase"
-     option, which is safe. Pick that, or run:
-
-       git fetch origin && git rebase origin/<base branch>
-       git push --force-with-lease -->
+- [ ] A Conventional Commits title (`feat|fix|docs|style|refactor|perf|test|chore|ci|build|revert: ...`); PR Hygiene does not count commits
 - [ ] Existing tests pass and new tests added for new functionality
 - [ ] Self-review completed; code follows project style guidelines
 - [ ] Documentation updated (if applicable)

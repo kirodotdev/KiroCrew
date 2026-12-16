@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import {
   shouldCollapse,
   countLines,
@@ -10,10 +10,15 @@ import {
   tokenRangeAt,
   pruneBlocks,
   expandAll,
+  fenceCodePasteInDraft,
   recollapsePastes,
+  foldPastesInOrder,
+  allOccurrences,
   mergePreservedPastes,
   saveStoredPaste,
   readStoredPaste,
+  readStoredPasteForSend,
+  STORE_SEND_IDS_CAP,
   STORE_KEY,
   STORE_CAP,
   STORE_TTL_MS,
@@ -21,6 +26,7 @@ import {
   PASTE_TOKEN_REGEX,
   type PasteBlock,
 } from '../utils/pasteTokens'
+import { FENCED_PYTHON, PYTHON_PASTE } from './codePasteSamples'
 
 let nextBlockId = 1
 
@@ -212,9 +218,68 @@ describe('pasteTokens', () => {
       expect(expandAll(`${formatToken(known)} and ${formatToken(unknown)}`, [known]))
         .toBe(`K and ${formatToken(unknown)}`)
     })
+
+    const fenced = block({ id: 'f', seq: 1, lines: 14, content: FENCED_PYTHON })
+    it('moves a fenced block that sits mid-line onto lines of its own', () => {
+      expect(expandAll(`why?${formatToken(fenced)}thanks`, [fenced])).toBe(`why?\n${FENCED_PYTHON}\nthanks`)
+    })
+    it('adds no line break around a fenced block already on its own lines', () => {
+      expect(expandAll(`why?\n${formatToken(fenced)}\nthanks`, [fenced])).toBe(`why?\n${FENCED_PYTHON}\nthanks`)
+      expect(expandAll(formatToken(fenced), [fenced])).toBe(FENCED_PYTHON)
+    })
+    it('expands a fenced chip wrapped in typed fences verbatim and folds it back', () => {
+      const display = `why?\n\`\`\`\n${formatToken(fenced)}\n\`\`\`\nthanks`
+      const wire = `why?\n\`\`\`\n${FENCED_PYTHON}\n\`\`\`\nthanks`
+      expect(expandAll(display, [fenced])).toBe(wire)
+      expect(recollapsePastes(wire, [fenced])).toBe(display)
+      expect(foldPastesInOrder(wire, [fenced])).toBe(display)
+    })
+    it('folds a mid-line fenced block back to its chip, on its own line', () => {
+      const sent = expandAll(`why?${formatToken(fenced)}thanks`, [fenced])
+      const folded = `why?\n${formatToken(fenced)}\nthanks`
+      expect(recollapsePastes(sent, [fenced])).toBe(folded)
+      expect(foldPastesInOrder(sent, [fenced])).toBe(folded)
+    })
+  })
+
+  describe('fenceCodePasteInDraft', () => {
+    it('keeps code plain after a chip whose content leaves a fence open', () => {
+      const open = block({ id: 'open', content: '```python\na = 1\nb = 2' })
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, `${formatToken(open)}\n`, [open], '', true)).toBeNull()
+    })
+
+    it('fences code after a chip whose fence is closed', () => {
+      const closed = block({ id: 'closed', lines: 14, content: FENCED_PYTHON })
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, `why?${formatToken(closed)} thanks\n`, [closed], '', true))
+        .toBe(FENCED_PYTHON)
+    })
+
+    it('fences code when a plain chip closes a typed fence', () => {
+      const closing = block({ id: 'closing', content: 'a = 1\n```' })
+      const before = `\`\`\`python\n${formatToken(closing)}\n`
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, before, [closing], '', true)).toBe(FENCED_PYTHON)
+    })
+
+    it('returns null for a code paste when Paste Code as a Code Block is off', () => {
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, '', [], '', false)).toBeNull()
+    })
+
+    it('fences a code paste when Paste Code as a Code Block is on', () => {
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, '', [], '', true)).toBe(FENCED_PYTHON)
+    })
   })
 
   describe('recollapsePastes', () => {
+    it('keeps the prefix verbatim and searches only at or after from', () => {
+      const b = block({ content: 'A\nB\nC\n' })
+      const prefix = `context ${b.content}\n`
+      expect(recollapsePastes(prefix + b.content, [b], prefix.length))
+        .toBe(prefix + formatToken(b))
+      expect(recollapsePastes(prefix + b.content.trimEnd(), [b], prefix.length))
+        .toBe(prefix + formatToken(b))
+      expect(recollapsePastes(prefix, [b], prefix.length)).toBe(prefix)
+    })
+
     it('folds a whole-message paste back to its token', () => {
       const b = block({ id: 'a', seq: 1, lines: 3, content: 'l1\nl2\nl3' })
       expect(recollapsePastes('l1\nl2\nl3', [b])).toBe(formatToken(b))
@@ -255,11 +320,6 @@ describe('pasteTokens', () => {
       expect(out).toBe(formatToken(b))
       expect(out.length).toBeLessThan(64)
     })
-
-    // The backend strips trailing whitespace from the stored message, but the
-    // block content is stored verbatim. A paste that was the LAST thing in the
-    // message therefore keeps a trailing newline in block.content that the
-    // stored content no longer has — verbatim indexOf misses. The trimEnd()
     // fallback recovers it (else the huge paste falls through to raw markdown).
     it('matches a tail block whose trailing whitespace the backend stripped', () => {
       const b = block({ id: 'a', seq: 1, lines: 3, content: 'l1\nl2\nl3\n' })
@@ -282,6 +342,128 @@ describe('pasteTokens', () => {
       const stored = 'X\nY\nafter'
       expect(recollapsePastes(stored, [b])).toBe(`${formatToken(b)}after`)
     })
+  })
+
+  describe('foldPastesInOrder', () => {
+    const short = block({ id: 's', seq: 1, lines: 3, content: 'alpha\nbeta\ngamma' })
+    const long = block({ id: 'l', seq: 2, lines: 4, content: 'alpha\nbeta\ngamma\ndelta' })
+
+    it('is the inverse of expandAll for the token order it is given', () => {
+      for (const display of [
+        `before ${formatToken(short)} after`,
+        `${formatToken(long)}\n${formatToken(short)}`,
+        // The shorter body first, then typed text that completes the longer
+        // body, then the longer one: recollapsePastes cannot tell these apart.
+        `${formatToken(short)}\ndelta\n---\n${formatToken(long)}`,
+      ]) {
+        const order = findTokenRanges(display, [short, long]).map(r => r.block)
+        expect(foldPastesInOrder(expandAll(display, order), order)).toBe(display)
+      }
+    })
+
+    it('refuses when a body is missing or stands out of order', () => {
+      expect(foldPastesInOrder('nothing here', [short])).toBeNull()
+      expect(foldPastesInOrder(`${short.content} x ${long.content}`, [long, short])).toBeNull()
+      expect(foldPastesInOrder(short.content, [])).toBeNull()
+    })
+
+    it('refuses when the body also stands in the text as plain words, before or after the token', () => {
+      // A paste expanded in place, then pasted again collapsed: the token
+      // could sit on either copy, and deleting it would remove the wrong one.
+      expect(foldPastesInOrder(`${short.content}\ncompare with\n${short.content}`, [short])).toBeNull()
+      expect(foldPastesInOrder(`${short.content}\n${short.content}`, [short])).toBeNull()
+    })
+
+    it('accepts repeated sends of one paste: each copy has its own block', () => {
+      const twin = block({ id: 'w', seq: 2, lines: 3, content: short.content })
+      const display = `${formatToken(short)} x ${formatToken(twin)}`
+      expect(foldPastesInOrder(expandAll(display, [short, twin]), [short, twin])).toBe(display)
+    })
+
+    it('counts a stripped tail as the other possible placement of a body with trailing whitespace', () => {
+      // A raw copy of the body, whitespace included, then the collapsed paste
+      // at the end of the message, whose trailing space the gateway stripped:
+      // the verbatim copy must not hide the tail, or the token lands on the
+      // raw copy and deleting it removes the wrong one.
+      const spaced = block({ id: 'sp', seq: 1, lines: 3, content: 'alpha\nbeta\ngamma ' })
+      expect(foldPastesInOrder(`${spaced.content}\ncompare with\n${spaced.content.trimEnd()}`, [spaced])).toBeNull()
+      // Stripped whitespace is only ever at the end of the text.
+      expect(foldPastesInOrder(`${spaced.content.trimEnd()}\ncompare with`, [spaced])).toBeNull()
+    })
+
+    it('finds every overlapping occurrence of a body in one pass over the text', () => {
+      // Three pastes of 2,000 identical lines: the body occurs at every line
+      // boundary of its siblings. The work is counted, not timed: the matcher
+      // reads each character of the text and the needle through `charCodeAt`,
+      // and a linear pass reads each at most twice. A repeated `indexOf` from
+      // each hit would compare the whole body at every position instead.
+      const body = 'retry\n'.repeat(2000).trimEnd()
+      const text = [body, body, body].join('\n')
+      const read = vi.spyOn(String.prototype, 'charCodeAt')
+      try {
+        const hits = allOccurrences(text, body)
+        expect(hits[0]).toBe(0)
+        expect(hits).toContain(body.length + 1)
+        expect(hits).toContain(2 * (body.length + 1))
+        expect(hits.length).toBeGreaterThan(4000)
+        expect(read.mock.calls.length).toBeLessThan(4 * (text.length + body.length))
+      } finally {
+        read.mockRestore()
+      }
+      expect(allOccurrences('aaaa', 'aa')).toEqual([0, 1, 2])
+      expect(allOccurrences('abc', 'abcd')).toEqual([])
+      expect(allOccurrences('abc', '')).toEqual([])
+    })
+
+    it('folds long repetitive pastes from one scan per distinct body', () => {
+      const body = 'retry\n'.repeat(2000).trimEnd()
+      const three = [1, 2, 3].map(i => block({ id: `r${i}`, seq: i, lines: 2000, content: body }))
+      const display = three.map(formatToken).join('\n')
+      const expanded = expandAll(display, three)
+      const read = vi.spyOn(String.prototype, 'charCodeAt')
+      try {
+        expect(foldPastesInOrder(expanded, three)).toBe(display)
+        // Three blocks share one body, so the text is scanned once, not three times.
+        expect(read.mock.calls.length).toBeLessThan(4 * (expanded.length + body.length))
+      } finally {
+        read.mockRestore()
+      }
+    })
+
+    it('refuses a missing body before searching placements, in one pass', () => {
+      // One plain copy and three pastes of a repetitive body, then a block
+      // whose body is not in the text: no placement exists, so nothing ends
+      // the search early, and without the greedy pre-check every failed pair
+      // of candidate positions would be walked.
+      const body = 'retry\n'.repeat(2000).trimEnd()
+      const three = [1, 2, 3].map(i => block({ id: `r${i}`, seq: i, lines: 2000, content: body }))
+      const gone = block({ id: 'g', seq: 4, lines: 3, content: 'alpha\nbeta\ngamma' })
+      const text = [body, ...three.map(() => body)].join('\n')
+      const read = vi.spyOn(String.prototype, 'charCodeAt')
+      try {
+        expect(foldPastesInOrder(text, [...three, gone])).toBeNull()
+        // Two bodies scanned once each, nothing more.
+        expect(read.mock.calls.length).toBeLessThan(4 * (2 * text.length + body.length + gone.content.length))
+      } finally {
+        read.mockRestore()
+      }
+    })
+
+    it('folds many blocks sharing one body', () => {
+      const many = Array.from({ length: 28 }, (_, i) => block({ id: `m${i}`, seq: i + 1, lines: 3, content: 'alpha\nbeta\ngamma' }))
+      const display = many.map(formatToken).join('\n')
+      expect(foldPastesInOrder(expandAll(display, many), many)).toBe(display)
+    })
+
+    it('matches a tail body whose trailing whitespace the gateway stripped', () => {
+      const tail = block({ id: 't', seq: 3, lines: 2, content: 'l1\nl2\n' })
+      expect(foldPastesInOrder('see l1\nl2', [tail])).toBe(`see ${formatToken(tail)}`)
+    })
+
+    // The backend strips trailing whitespace from the stored message, but the
+    // block content is stored verbatim. A paste that was the LAST thing in the
+    // message therefore keeps a trailing newline in block.content that the
+    // stored content no longer has — verbatim indexOf misses. The trimEnd()
   })
 
   describe('mergePreservedPastes', () => {
@@ -358,6 +540,79 @@ describe('pasteTokens', () => {
     it('returns incoming unchanged (same ref) when no message needs any collapse', () => {
       const incoming = [{ role: 'user', content: 'plain, no pastes' }]
       expect(mergePreservedPastes([], incoming)).toBe(incoming)
+    })
+  })
+
+  describe('mergePreservedPastes — side table claims only the rows its send saved', () => {
+    const b = block({ id: 'owned', seq: 1, content: 'l1\nl2\nl3' })
+    const display = formatToken(b)
+    const wire = 'l1\nl2\nl3'
+
+    it('leaves a row from another chat expanded when only its text matches a recorded paste', () => {
+      saveStoredPaste(wire, display, [b], undefined, 's-own')
+      const incoming = [{ role: 'user', content: wire, meta: { mid: 'm-injected' } }]
+      const out = mergePreservedPastes([], incoming)
+      expect(out[0].content).toBe(wire)
+      expect(out[0].meta).toEqual({ mid: 'm-injected' })
+    })
+
+    it('re-collapses after a reload the row whose sendId saved the entry, and no other row', () => {
+      saveStoredPaste(wire, display, [b], undefined, 's-own')
+      const reloaded = mergePreservedPastes([], [
+        { role: 'user', content: wire, meta: { mid: 'm-own', sendId: 's-own' } },
+        { role: 'user', content: wire, meta: { mid: 'm-other', sendId: 's-other' } },
+        { role: 'user', content: wire, meta: { mid: 'm-none' } },
+      ])
+      expect(reloaded[0].content).toBe(display)
+      expect((reloaded[0].meta as { pastes: PasteBlock[] }).pastes).toEqual([b])
+      expect(reloaded[1].content).toBe(wire)
+      expect(reloaded[2].content).toBe(wire)
+    })
+
+    it('leaves a row expanded when the entry was saved with no sendId', () => {
+      saveStoredPaste(wire, display, [b])
+      const out = mergePreservedPastes([], [{ role: 'user', content: wire, meta: { mid: 'm-1', sendId: 's-1' } }])
+      expect(out[0].content).toBe(wire)
+    })
+
+    it('keeps every send of the same text, newest last, up to the cap', () => {
+      for (let i = 0; i < STORE_SEND_IDS_CAP + 3; i++) saveStoredPaste(wire, display, [b], undefined, `s-${i}`)
+      saveStoredPaste(wire, display, [b], undefined, `s-${STORE_SEND_IDS_CAP + 2}`)
+      const ids = readStoredPaste(wire)?.sendIds ?? []
+      expect(ids).toHaveLength(STORE_SEND_IDS_CAP)
+      expect(ids[0]).toBe('s-3')
+      expect(ids[STORE_SEND_IDS_CAP - 1]).toBe(`s-${STORE_SEND_IDS_CAP + 2}`)
+      expect(readStoredPasteForSend(wire, 's-0')).toBeNull()
+      expect(readStoredPasteForSend(wire, 's-3')).not.toBeNull()
+    })
+
+    it('re-collapses both rows after a reload when two sends of the same text minted different block ids', () => {
+      const second = block({ id: 'second', seq: 2, content: wire })
+      saveStoredPaste(wire, display, [b], undefined, 's-first')
+      saveStoredPaste(wire, formatToken(second), [second], undefined, 's-second')
+      const reloaded = mergePreservedPastes([], [
+        { role: 'user', content: wire, meta: { mid: 'm-first', sendId: 's-first' } },
+        { role: 'user', content: wire, meta: { mid: 'm-second', sendId: 's-second' } },
+      ])
+      expect((reloaded[0].meta as { pastes?: PasteBlock[] }).pastes).toHaveLength(1)
+      expect((reloaded[1].meta as { pastes?: PasteBlock[] }).pastes).toHaveLength(1)
+      expect(reloaded[0].content).not.toBe(wire)
+      expect(reloaded[1].content).not.toBe(wire)
+    })
+
+    it('a sendId-matched row takes the side-table display only from its own send', () => {
+      saveStoredPaste(`${wire} [edited]`, display, [b], undefined, 's-other')
+      const resolved = [{ role: 'user', content: display, meta: { pastes: [b], sendId: 's-held' } }]
+      const served = [{ role: 'user', content: `${wire} [edited]`, meta: { sendId: 's-held' } }]
+      const out = mergePreservedPastes(resolved, served)
+      expect(out[0].content).toBe(`${display} [edited]`)
+    })
+
+    it('reads nothing for a missing or non-string sendId', () => {
+      saveStoredPaste(wire, display, [b], undefined, 's-own')
+      expect(readStoredPasteForSend(wire, undefined)).toBeNull()
+      expect(readStoredPasteForSend(wire, '')).toBeNull()
+      expect(readStoredPasteForSend(wire, 42)).toBeNull()
     })
   })
 

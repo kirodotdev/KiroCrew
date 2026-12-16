@@ -1,7 +1,7 @@
 """HTTP routes over the durable task queue (``taskq``) and its capacity view.
 
 The dashboard's "Tasks & capacity" panel and ``kirocrew doctor``-style probes
-read here. Four routes:
+read here. Six routes:
 
 * ``GET /api/tasks`` -- rows from the task store, filterable by ``state`` and
   ``lane``, capped by ``limit``.
@@ -10,6 +10,11 @@ read here. Four routes:
   ``resource_status.adaptive_state()`` and the session-health cap sources),
   the degrade reason, per-slot wait reasons and recovery attempts.
 * ``GET /api/tasks/{task_id}`` -- one row plus its ``task_events`` tail.
+* ``GET /api/tasks/{task_id}/timeline`` -- the owner-only merged history of one
+  task: its ``task_events``, the ``subagent/*`` entries of the session that
+  dispatched it and, for a workflow agent call, the run's events, as markdown in
+  time order (``taskq.timeline``). Every string is scrubbed with this module's
+  :func:`_scrub_value`; a stream that cannot be read is reported, not dropped.
 * ``POST /api/tasks/{task_id}`` -- an action on a PARKED runner row:
   ``{"action": "answer_input", "answer": "..."}`` delivers the operator's
   answer to a ``waiting_input`` TaskRunner / workflow row (never auto-answered
@@ -49,10 +54,13 @@ Every store read runs in ``asyncio.to_thread`` (SQLite on the request path is
 blocking I/O), and the list and detail routes serialize their rows THERE too:
 redacting a full page costs about as much as reading it, and the loop those
 requests land on is the one every session's turn shares. Auth is the
-dashboard's token middleware, like every sibling
-handler in this package -- there is no per-route check here, and the routes
-are NOT on the internal-path lists, so an MCP caller with only the internal
-secret is refused the same way it is for ``/api/sessions/health``.
+dashboard's token middleware, like every sibling handler in this package, and
+the routes are NOT on the internal-path lists, so an MCP caller with only the
+internal secret is refused the same way it is for ``/api/sessions/health``. Every
+route adds the dashboard owner gate on top: they act on or read the owner's
+runs, and a non-owner dashboard session passes the middleware just as the
+owner's does. The timeline's gate is the stricter one, which refuses app tokens
+too.
 
 The lane spelling is ``taskq.lanes`` (RFC Q5): the row's stored ``lane``
 column when the accept path filed it, else derived -- cron and hook roots and
@@ -73,6 +81,7 @@ from aiohttp import web
 from kiro_crew import resource_status
 from kiro_crew.dashboard import session_health
 from kiro_crew.dashboard.handlers import spawn_resume
+from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.recovery.ladder import default_ladder
 from kiro_crew.security import redact_and_truncate
@@ -309,6 +318,11 @@ def _list_rows_sync(
 
 async def api_tasks_list(request: web.Request) -> web.Response:
     """GET /api/tasks?state=&lane=&limit= -- task rows, oldest first."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "tasks.list")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     task_state = request.query.get("state") or None
     if task_state is not None and task_state not in taskq_model.STATES:
@@ -368,6 +382,11 @@ def _detail_sync(store: Any, task_id: str) -> dict[str, Any] | None:
 
 async def api_task_detail(request: web.Request) -> web.Response:
     """GET /api/tasks/{task_id} -- one row plus its events tail."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "tasks.detail")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     task_id = request.match_info["task_id"]
     store = _store_of(state)
@@ -387,6 +406,60 @@ async def api_task_detail(request: web.Request) -> web.Response:
     return web.json_response(detail)
 
 
+def _timeline_sync(state: Any, store: Any, task_id: str) -> Any:
+    """Blocking read and render for ``GET /api/tasks/{id}/timeline``; None for no such row.
+
+    The scrubber handed to the renderer is this module's :func:`_scrub_value`,
+    the one every other payload here passes through, and the tail of
+    ``task_events`` is the detail route's own :data:`_EVENTS_TAIL`.
+    """
+    from kiro_crew.dashboard.chat_utils import crew_log_slots_for
+    from kiro_crew.taskq import timeline as taskq_timeline
+
+    service = getattr(state, "workflow_service", None)
+    registry = getattr(service, "registry", None)
+    reader = taskq_timeline.events_from_registry(registry) if registry is not None else None
+    return taskq_timeline.render_timeline(
+        task_id,
+        store=store,
+        scrub=_scrub_value,
+        events_limit=_EVENTS_TAIL,
+        sources=taskq_timeline.Sources(slots_of=crew_log_slots_for, workflow_events=reader),
+    )
+
+
+async def api_task_timeline(request: web.Request) -> web.Response:
+    """GET /api/tasks/{task_id}/timeline -- one task's history, merged and scrubbed.
+
+    Owner-only: the view joins the queue's events
+    with the spawning session's crew log and a workflow run's events, so it
+    reaches further than the row and its events tail the detail route serves.
+    The gate runs first, so a refused caller learns nothing about the id.
+    """
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    denied = await require_owner_dashboard_request(request, "task_timeline")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    task_id = request.match_info["task_id"]
+    store = _store_of(state)
+    if store is None:
+        return web.json_response(
+            {"error": "task store unavailable", "code": "unavailable"}, status=404
+        )
+    try:
+        timeline = await asyncio.to_thread(_timeline_sync, state, store, task_id)
+    except Exception:
+        logger.warning("task timeline failed for %s", task_id, exc_info=True)
+        return web.json_response(
+            {"error": "task store unavailable", "code": "unavailable"}, status=503
+        )
+    if timeline is None:
+        return web.json_response({"error": "not found", "code": "not_found"}, status=404)
+    return web.json_response(timeline.public())
+
+
 async def api_task_cancel(request: web.Request) -> web.Response:
     """POST /api/tasks/{task_id}/cancel -- cancel through the admission cascade.
 
@@ -397,7 +470,13 @@ async def api_task_cancel(request: web.Request) -> web.Response:
     activity card. Only subagent rows have a live cancel adapter today; a
     workflow or TaskRunner row that the manager does not know answers 409 with
     the row's current state rather than pretending it stopped.
+
+    Owner-gated like ``POST /api/tasks/{task_id}``: a parked runner row ends here
+    through the same ``cancel_wait`` that route's ``cancel_wait`` action calls.
     """
+    owner_denied = await require_owner_for_dashboard_caller(request, "tasks.cancel")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     task_id = request.match_info["task_id"]
     store = _store_of(state)
@@ -533,7 +612,14 @@ async def api_task_action(request: web.Request) -> web.Response:
     read and the write is refused by the STORE and answers the same 409 the
     pre-check would have, from the state the row carries then -- never 200 for a
     cancel, or an answer, that did not happen.
+
+    Owner gate first, before the body is read: the answer is fed into the
+    owner's waiting run, and a non-owner dashboard session (a Telegram, Teams or
+    Webex allowlist link) holds the same empty app claim as the owner's own.
     """
+    owner_denied = await require_owner_for_dashboard_caller(request, "tasks.action")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     task_id = request.match_info["task_id"]
     try:
@@ -709,24 +795,55 @@ def _degrade_reason(health: dict[str, Any], adaptive: dict[str, Any] | None) -> 
     return None
 
 
+class _ReadOnce:
+    """One summary poll's view of the task store: each depth read runs once.
+
+    ``monitor.compute`` and the summary body both read the per-state counts,
+    the oldest wait and the active rows. Handing both this view gives them one
+    reading of the store, so ``counts`` and ``depth`` cannot disagree and each
+    query runs once instead of twice. Only an answer is kept: a read that
+    raises reaches the store again when the other half asks, as it did when
+    each half read the store itself.
+    """
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+        self._answers: dict[str, Any] = {}
+
+    def _once(self, name: str) -> Any:
+        if name not in self._answers:
+            self._answers[name] = getattr(self._store, name)()
+        return self._answers[name]
+
+    def count_by_state(self) -> Any:
+        return self._once("count_by_state")
+
+    def oldest_wait_secs(self) -> Any:
+        return self._once("oldest_wait_secs")
+
+    def active_rows(self) -> Any:
+        return self._once("active_rows")
+
+
 def _summary_sync(store: Any, snapshot: Any, monitor: Any) -> dict[str, Any]:
     """Blocking half of ``GET /api/tasks/summary``."""
     wall_now = time.time()
     now = _store_now(store) if store is not None else wall_now
-    health = monitor.compute(snapshot, taskq=store, include_log_scan=False)
+    reads = _ReadOnce(store) if store is not None else None
+    health = monitor.compute(snapshot, taskq=reads, include_log_scan=False)
     adaptive = resource_status.adaptive_state()
     by_state: dict[str, int] = {}
     oldest = 0.0
     recovery_rows: list[dict[str, Any]] = []
     waiting_rows: list[dict[str, Any]] = []
     available = False
-    if store is not None:
+    if reads is not None:
         try:
-            by_state = {str(k): int(v) for k, v in store.count_by_state().items()}
-            oldest = float(store.oldest_wait_secs())
+            by_state = {str(k): int(v) for k, v in reads.count_by_state().items()}
+            oldest = float(reads.oldest_wait_secs())
             # ``retry_wait`` holds no runtime, so it is not an ACTIVE row; it
             # is still a task being recovered, and the panel lists it as one.
-            rows = list(store.active_rows()) + list(
+            rows = list(reads.active_rows()) + list(
                 store.list_rows(state=taskq_model.RETRY_WAIT, limit=_LANE_SCAN_LIMIT)
             )
             for rec in rows:
@@ -771,7 +888,9 @@ def _summary_sync(store: Any, snapshot: Any, monitor: Any) -> dict[str, Any]:
             "queued": queued_total,
             "waiting": len(waiting_rows),
             "recovering": recovering_total,
-            "running": int(by_state.get(taskq_model.RUNNING, 0)),
+            # A ``starting`` row holds its lane slot from its claim to its first
+            # stream event, so it is counted with the rows that are running.
+            "running": sum(by_state.get(s, 0) for s in taskq_model.EXECUTING),
             "total": sum(by_state.values()),
         },
         "oldest_wait_secs": oldest,
@@ -794,6 +913,9 @@ def _summary_sync(store: Any, snapshot: Any, monitor: Any) -> dict[str, Any]:
 
 async def api_tasks_summary(request: web.Request) -> web.Response:
     """GET /api/tasks/summary -- depth, oldest wait, caps per lane, degrade reason."""
+    denied = await require_owner_for_dashboard_caller(request, "tasks.summary")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     store = _store_of(state)
     # Snapshot on the loop (it walks live slot objects), compute off it.

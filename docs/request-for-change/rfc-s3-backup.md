@@ -3,8 +3,8 @@ title: Off-host backup — a bundle a dead machine cannot take with it
 status: partial
 author: mingweic
 created: 2026-08-11
-last-audited: 2026-10-06
-audited-at: 9348a25a34
+last-audited: 2026-11-19
+audited-at: fc89562d69
 doc-pr: 2744
 implementation-prs: [2764]
 tracking-issues: [13259, 13550]
@@ -67,7 +67,7 @@ which uploads snapshot and sessions backups off-host; its contract is
 | Mechanism | Code | Destination |
 |---|---|---|
 | CLI snapshot / restore | `snapshot.py`, `snapshot_components.py` (`VALID_COMPONENTS`, `CORE_FILES`) | `<data home>/snapshots/` — inside what it protects |
-| Dashboard export / import | `portability.py` (`EXPORT_EXCLUDE`, `EXCLUDE_DIRS`) | browser download, unscheduled |
+| Dashboard export / import | `portability.py` (`EXPORT_EXCLUDE`, `EXCLUDE_DIRS` in `portability_archive.py`) | browser download, unscheduled |
 | Session transfer | `dashboard/session_transfer.py`, `dashboard/handlers_instances.py` | another **live** instance over an SSH tunnel |
 
 Session transfer needs both hosts up simultaneously — the one condition a host loss
@@ -77,10 +77,10 @@ path in the repository wrote crew state to a remote store.
 ## Three problems
 
 **P1 — the bundle omits the conversations.** No component stages the transcript
-store `session_storage.py:7-10` documents (`<data home>/sessions/*.jsonl` +
+store the `session_storage.py` module docstring documents (`<data home>/sessions/*.jsonl` +
 `sessions/archive/`, resolver `_crew_sessions_dir` in `session_storage_parts/store_layout.py`; `<kiro home>/sessions/cli/<sid>.*`, resolver
 `config/paths.py` (`kiro_sessions_dir`)). `uploads/` is excluded outright on the dashboard path
-(`EXCLUDE_DIRS` in `portability.py`) and absent from `CORE_FILES`; `artifacts/` is in neither.
+(`EXCLUDE_DIRS` in `portability_archive.py`) and absent from `CORE_FILES`; `artifacts/` is in neither.
 Measured on one install: 385 MB irreplaceable (322 MB transcripts, 28 MB uploads,
 22 MB memory DBs, < 2 MB config + artifacts) against a ~30 MB bundle today. Small
 enough that full-bundle-per-run beats incremental.
@@ -90,7 +90,7 @@ enough that full-bundle-per-run beats incremental.
 sessions living outside the crew home (see the `dashboard/session_transfer.py` module docstring), while neither
 side of what it points at is staged; a `session_map` entry is load-bearing for
 storage reclamation in `DashboardState`. The dashboard path takes the opposite
-position (`session_map.json` is in `EXPORT_EXCLUDE` in `portability.py`). This RFC asserts no runtime consequence — M2
+position (`session_map.json` is in `EXPORT_EXCLUDE` in `portability_archive.py`). This RFC asserts no runtime consequence — M2
 lands a fix or a test pinning current behavior. It is evidence that "what belongs
 in a bundle" was never settled between the two implementations.
 
@@ -103,8 +103,8 @@ scheduled.
 chokepoint), `create_private_bucket`:268 and `_harden_bucket`:215 (idempotent Block
 Public Access + `BucketOwnerEnforced` + SSE-AES256 + tags),
 `map_access_denied`:123, and `profiles.py` — a profile-*name* registry already
-consumed outside deploy (`apps/routes.py:310`), documented at `profiles.py:1` as
-names only, never keys. `boto3` is optional (`setup.cfg:110`, `voice` extra) and
+consumed outside deploy (`handle_publish_providers`, `apps/routes_listing.py`), documented in the `deploy/profiles.py` module docstring as
+names only, never keys. `boto3` is optional (`setup.cfg`, the `voice-aws` extra that `voice` pulls in) and
 neither deploy nor cloud uses it. Follow that: shell out, add no hard dependency.
 
 ## Goals
@@ -152,7 +152,7 @@ policies to the same hook when they arrive.
 **D2 — a self-contained `memory` component.** `CORE_FILES["memory"]` stages
 `memory.db` + `memory_index.db`, which is where lessons actually live — 121
 `lesson.*` rows in `semantic_memory` alongside 486 `project.*`, 23 `user.*` and 5
-`pref.*` on the measured install, despite `learn.py:6` naming a
+`pref.*` on the measured install, despite the `learn.py` module docstring naming a
 `<config_dir>/lessons.jsonl` that does not exist there. But the markdown half —
 `workspace/memory/preferences.md`, `projects.md`, `history/` — reaches a bundle only
 through the `workspace` component, which drags the entire workspace tree. Restoring

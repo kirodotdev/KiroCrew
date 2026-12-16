@@ -22,7 +22,6 @@ import inspect
 import json
 import re
 import threading
-import time
 import uuid
 from pathlib import Path
 
@@ -46,6 +45,7 @@ from kiro_crew.artifacts import (
     ForkMetadata,
     ImageMetadata,
 )
+from kiro_crew.testing.wait import wait_until
 
 NOW = "2026-01-02T03:04:05.000006+00:00"
 TOKEN = "0123456789abcdef" * 4
@@ -96,6 +96,7 @@ class TestPersistedBytes:
             '  "events_backfilled": true,\n'
             '  "folder_id": "",\n'
             '  "fork_metadata": null,\n'
+            '  "goal_report": false,\n'
             '  "image": null,\n'
             '  "kind": "widget",\n'
             '  "kind_auto": false,\n'
@@ -333,10 +334,12 @@ class TestResponseShape:
             "source_path",
             "source_root",
             "source_copy_only",
+            "source_mirror_pending",
             "folder_id",
             "pinned",
             "session_key",
             "auto_registered",
+            "goal_report",
             "publication",
             "fork_metadata",
             "version_kinds",
@@ -346,6 +349,8 @@ class TestResponseShape:
             "webapp_metadata",
             "image",
             "content_token",
+            "created_by_grant",
+            "created_by_app",
         ]
         assert names(ArtifactPublication) == [
             "artifact_id",
@@ -365,6 +370,7 @@ class TestResponseShape:
             "notice",
             "notice_code",
             "last_synced_remote_hash",
+            "expires_at",
         ]
         assert names(ForkMetadata) == [
             "upstream_artifact_id",
@@ -461,7 +467,11 @@ class TestErrorMessages:
             ({"tags": ["t"] * 17}, "too many tags (17 > 16)"),
             ({"tags": ["-bad"]}, "invalid tag '-bad': a tag must start with a letter or digit"),
             ({"kind": "movie"}, "invalid kind 'movie': must be one of"),
+            ({"kind": ["markdown"]}, "kind must be str, got list"),
+            ({"kind": {"a": 1}}, "kind must be str, got dict"),
             ({"source": "fax"}, "invalid source 'fax': must be one of"),
+            ({"source": ["dashboard"]}, "source must be str, got list"),
+            ({"source": {"a": 1}}, "source must be str, got dict"),
             ({"slug": "Bad Slug"}, "invalid slug 'Bad Slug': must match"),
             (
                 {"source_path": "/p" * 300},
@@ -677,9 +687,10 @@ class TestFacadeSeams:
         threads = [threading.Thread(target=build) for _ in range(4)]
         for t in threads:
             t.start()
-        deadline = time.monotonic() + 10
-        while len(entered) < 4 and len(builds) < 4 and time.monotonic() < deadline:
-            time.sleep(0.005)
+        wait_until(
+            lambda: len(entered) >= 4 or len(builds) >= 4,
+            describe=lambda: f"{len(entered)} entered, {len(builds)} built",
+        )
         release.set()
         for t in threads:
             t.join(timeout=10)
@@ -840,6 +851,13 @@ SEAM_CASES = [
         id="rules-MAX_DESCRIPTION_LEN",
     ),
     pytest.param(
+        "kiro_crew.artifact_store.rules",
+        "_SLUG_RE",
+        lambda _original: re.compile(r"^fine-[a-z]\Z"),
+        _reads_slug_grammar,
+        id="rules-_SLUG_RE",
+    ),
+    pytest.param(
         "kiro_crew.artifact_store.records",
         "ALLOWED_EVENT_TYPES",
         lambda original: frozenset(original | {"probe"}),
@@ -860,13 +878,6 @@ SEAM_CASES = [
         lambda _original: 5,
         _reads_name_limit,
         id="facade-MAX_NAME_LEN",
-    ),
-    pytest.param(
-        "kiro_crew.artifacts",
-        "_SLUG_RE",
-        lambda _original: re.compile(r"^fine-[a-z]\Z"),
-        _reads_slug_grammar,
-        id="facade-_SLUG_RE",
     ),
     pytest.param(
         "kiro_crew.artifacts",

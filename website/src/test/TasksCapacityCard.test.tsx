@@ -47,8 +47,8 @@ function summary(overrides: Partial<TasksSummary> = {}): TasksSummary {
 /**
  * The catalog glues the ceiling to the word before it with U+00A0. A wrapped
  * "lowered from your" leaving a bare "14" on the next line puts back exactly the
- * loose second number this line exists to remove, and the column is a third of
- * the card wide, so the break is reachable.
+ * loose second number this line exists to remove, and the column is half the
+ * card wide, so the break is reachable.
  */
 const NBSP = ' '
 
@@ -214,7 +214,6 @@ describe('TasksCapacityCard', () => {
     const recRow = Array.from(items).find(li => li.textContent!.includes('rec-1'))!
     expect(recRow.textContent).toContain(`next retry in ${fmtAge(90)}`)
     expect(recRow.querySelector('[data-testid="tasks-capacity-wait-age"]')!.textContent).toBe(`${fmtAge(5)} so far`)
-    for (const a of ages) expect(a.getAttribute('title')).toBe('Time spent in the state the badge names.')
     expect(list.textContent).not.toContain('web-ok')
     // The stall leads, then the longest wait: the fold shows the first 8 rows, so
     // age alone would let the one row the red badge names fall behind it.
@@ -336,6 +335,16 @@ describe('TasksCapacityCard', () => {
     expect(screen.queryByRole('link', { name: 'inp-1' })).toBeNull()
   })
 
+  it('draws the degrade reason in the warn text token, which clears 4.5:1 on the light theme', async () => {
+    // The raw `--warn` colour is about 3.4:1 as 12.5px text on the card; `--warn-text` is the
+    // token made for text and equals the raw colour in the dark themes.
+    tasksSummary.mockReset()
+    tasksSummary.mockResolvedValue(summary({ degrade_reason: 'adaptive_decrease' }))
+    renderWithProviders(<TasksCapacityCard />)
+    const reason = await screen.findByTestId('tasks-capacity-degrade')
+    expect(reason.style.color).toBe('var(--warn-text)')
+  })
+
   it('reads the degrade reason out of the catalog and passes an unknown one through', async () => {
     // No lane is under a ceiling in these payloads (`lanes: {}`), so the reason
     // has no number to sit beside and the row is where it belongs.
@@ -400,7 +409,7 @@ describe('TasksCapacityCard', () => {
     // No ceiling on the wire: nothing to relate the cap to, so no line claims one.
     expect(linesOf(system)).toEqual(['Up to 3 at once'])
     // Every line that says more than the bare cap is a SENTENCE about a number:
-    // the UI font, and free to wrap. A column is a third of the card, so an
+    // the UI font, and free to wrap. A column is half the card, so an
     // unbreakable phrase this long lands on top of the column beside it — which is
     // why the lowered lane, whose lead line carries both numbers, has no
     // unbreakable line at all.
@@ -421,6 +430,12 @@ describe('TasksCapacityCard', () => {
       expect(line.className).not.toContain('whitespace-nowrap')
       expect(line.className).toContain('font-body')
     }
+    // A lane too wide to sit beside its label drops under it and shrinks to its
+    // column, rather than printing over the Recovery column beside it.
+    const cell = subagents.parentElement!
+    expect(cell.className).toContain('min-w-0')
+    expect(cell.className).toContain('ml-auto')
+    expect(cell.parentElement!.className).toContain('flex-wrap')
   })
 
   it('prints one cause once when TWO lanes are lowered, in the row and on neither lane', async () => {
@@ -790,9 +805,11 @@ describe('TasksCapacityCard', () => {
     expect(li.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex-col', 'sm:flex-row']))
   })
 
-  // The notice's own text, without the agent hand-off button beside it.
-  const noticeText = () =>
-    screen.getByTestId('tasks-capacity-error').querySelector('div')!.textContent
+  // The notice's own text, without the action row that holds the agent hand-off.
+  const noticeText = () => {
+    const column = screen.getByTestId('tasks-capacity-error').querySelector('.min-w-0.flex-1')!
+    return [...column.children].filter((el) => !el.hasAttribute('data-notice-actions')).map((el) => el.textContent).join('').trim()
+  }
 
   it('renders the failure through ErrorNotice, not a bare div', async () => {
     tasksSummary.mockRejectedValue(new Error('503 task store unavailable'))

@@ -15,8 +15,17 @@ const http = require("http");
 const { app, ipcMain } = require("electron");
 const Store = require("electron-store");
 const { seedRenamedStore } = require("../store-rename");
+const { STORE_FILE_MODE, tightenStoreFileMode } = require("../store-file-mode");
+const { openLocalImage } = require("../app-local-files");
 const { sessionCookieHeader } = require("../mochi-session-token");
-const { parseMochiEnabled, remoteEnabledState, hostDisabledMeansTeardown } = require("./instanceGate");
+const { linkTokenIsStale } = require("../link-token-age");
+const {
+  MOCHI_APP,
+  parseMochiEnabled,
+  remoteEnabledState,
+  hostDisabledMeansTeardown,
+  localMochiState,
+} = require("./instanceGate");
 const {
   SELF_INSTANCE,
   MACHINE_STORE_DEFAULTS,
@@ -57,7 +66,13 @@ seedRenamedStore(app.getPath("userData"), {
   log: (m) => glog(`mochi store migration: ${m}`),
 });
 
-const machineStore = new Store({ name: MACHINE_STORE_NAME, defaults: MACHINE_STORE_DEFAULTS });
+// Owner-only on every save and at boot, as main.js does; see store-file-mode.js.
+const machineStore = new Store({
+  name: MACHINE_STORE_NAME,
+  configFileMode: STORE_FILE_MODE,
+  defaults: MACHINE_STORE_DEFAULTS,
+});
+tightenStoreFileMode(machineStore.path, { log: (m) => glog(`mochi store mode: ${m}`) });
 
 // Injected by initMochi(); placeholders keep every function definable at load.
 let BACKEND_URL = "";
@@ -88,6 +103,10 @@ function probeLog(outcome) {
     outcome === "mochi enabled — opening pet" || outcome.startsWith("mochi not among ");
   const stateChanged = knownState && outcome !== lastMochiProbeState;
   if (knownState) lastMochiProbeState = outcome;
+  // A known state that has not changed was already logged when it became
+  // current; suppress it indefinitely so a steady state cannot re-log once the
+  // repeat window lapses. The TTL re-log is for error outcomes only.
+  if (knownState && !stateChanged) return;
   if (!stateChanged && recentMochiProbes.has(outcome)) return;
   recentMochiProbes.set(outcome, now);
   glog("Mochi pet probe: " + outcome);
@@ -101,11 +120,21 @@ function probeLog(outcome) {
 // `value` is the credential fetchGatewayAuth() found (empty when it found
 // none), and `viaCookie` says HOW it must be delivered — see
 // withGatewayAuth().
+//
+// A minted link token is also re-resolved before the gateway's 300 s window
+// would refuse it (../link-token-age.js): that refusal is a `denied` security
+// event, and its 403 would snap the probe back to its base cadence.
 let cachedGatewayAuth = { value: "" };
+let cachedGatewayAuthAt = 0;
 
 async function gatewayToken() {
-  if (cachedGatewayAuth.value) return cachedGatewayAuth;
+  if (cachedGatewayAuth.value && !linkTokenIsStale(cachedGatewayAuth, cachedGatewayAuthAt, Date.now())) {
+    return cachedGatewayAuth;
+  }
+  // Stamped before the mint, so the measured age never undercounts it.
+  const resolvedAt = Date.now();
   cachedGatewayAuth = (await fetchGatewayAuth()) || { value: "" };
+  cachedGatewayAuthAt = resolvedAt;
   return cachedGatewayAuth;
 }
 
@@ -116,7 +145,7 @@ async function gatewayToken() {
  * A local-secret or SSH-fetched credential is a freshly minted LINK token
  * (local-token.js / remote-token.js): the gateway checks its 5-minute `exp`
  * claim when it arrives as `?token=`, which is fine because gatewayToken()
- * re-resolves on every cache miss (roughly every 5 minutes in steady state).
+ * re-resolves a link token before that window closes (../link-token-age.js).
  * A BORROWED session credential (mochi-session-token.js) is the opposite: it
  * is the value already sitting in the main window's `mc_token_<port>`
  * cookie, whose `exp` claim froze at the moment that window's session was
@@ -571,6 +600,11 @@ function mochiInstanceLog(message) {
  *
  * "unknown" now means DO NOTHING: whatever is on screen stays. A genuinely
  * disabled app still tears down, because the gateway answered and said so.
+ *
+ * "hosted" is a fourth, definite answer: this computer's Mochi record declares a
+ * manifest `desktop` block, so the desktop window host serves Mochi here (from
+ * whichever crew it chose) and the built-in pet stands down entirely, a remote's
+ * pet included.
  */
 async function mochiEnabledState() {
   const auth = await gatewayToken();
@@ -597,15 +631,15 @@ async function mochiEnabledState() {
           try {
             const payload = JSON.parse(data);
             const apps = Array.isArray(payload) ? payload : payload.apps || [];
-            const mochi = apps.find((a) => a && a.name === "mochi");
-            if (!mochi) {
-              // The gateway answered and Mochi is not installed — a real answer.
+            const state = localMochiState(apps);
+            if (!apps.some((a) => a && a.name === MOCHI_APP)) {
               probeLog(`mochi not among ${apps.length} installed apps`);
-              resolve("disabled");
-              return;
+            } else if (state === "hosted") {
+              probeLog("mochi served by the desktop window host — the built-in pet stands down");
+            } else {
+              probeLog(state === "enabled" ? "mochi enabled — opening pet" : "mochi installed but disabled");
             }
-            probeLog(mochi.enabled ? "mochi enabled — opening pet" : "mochi installed but disabled");
-            resolve(mochi.enabled ? "enabled" : "disabled");
+            resolve(state);
           } catch (err) {
             probeLog(`/api/apps response unparseable: ${err.message}`);
             resolve("unknown");
@@ -718,6 +752,7 @@ async function mochiSettings() {
             resolve(null);
           }
         });
+        res.on("error", () => resolve(null));
       },
     );
     req.on("error", () => resolve(null));
@@ -913,7 +948,9 @@ async function reconcileMochi() {
   // `hostDisabledMeansTeardown` handles self.
   const shownStillUsable = target.keep ? isPetWindowOpen() : target.instanceId !== SELF_INSTANCE;
 
-  if (state === "disabled" && hostDisabledMeansTeardown(shownInstanceId, shownStillUsable)) {
+  // "hosted": the window host owns Mochi on this computer, so nothing of the
+  // built-in pet may stay on screen beside it, whatever instance it shows.
+  if (state === "hosted" || (state === "disabled" && hostDisabledMeansTeardown(shownInstanceId, shownStillUsable))) {
     closePetWindow();
     // Nothing is shown now, so say so. Leaving the remote's id here would let a
     // later non-answer read as "keep the remote pet" and open one for a host
@@ -939,10 +976,10 @@ async function reconcileMochi() {
     mochiWindowsHidden = false;
     // Re-arm the first-open chat panel for the next enable.
     mochiPanelAutoOpened = false;
-    // SETTLED: host Mochi is off and no remote pet is being kept alive, so
-    // re-asserting this teardown changes nothing until a human re-enables the
-    // app. This is the ONLY outcome that lets the loop back off — see the
-    // watcher's scheduler.
+    // SETTLED: host Mochi is off (or served by the window host) and no remote
+    // pet is being kept alive, so re-asserting this teardown changes nothing
+    // until a human re-enables the app or its record changes. This is the ONLY
+    // outcome that lets the loop back off — see the watcher's scheduler.
     return RECONCILE_IDLE;
   }
 
@@ -1094,7 +1131,10 @@ function startMochiWatcher() {
   // same helper the rest of the shell uses — a renderer crash and its forwarded
   // page errors are otherwise invisible in the packaged app.
   try { require("./panelWindow").setPanelLogger(glog); } catch { /* module shape changed */ }
+  try { require("./petOverlays").setPetLogger(glog); } catch { /* module shape changed */ }
   try { require("./shortcuts").setShortcutLogger(glog); } catch { /* module shape changed */ }
+  // Reserved from the first tick, enabled or not, so an app never takes them.
+  try { require("./shortcuts").reserveMochiShortcuts(shortcutsOf(machineStore)); } catch { /* module shape changed */ }
 
   /**
    * Which instances have Mochi turned on.
@@ -1217,25 +1257,19 @@ function startMochiWatcher() {
    * through core's /api/file-raw, which keeps its own sensitive-path gate.
    */
   ipcMain.handle("mochi-pet:open-image", async (_e, filePath) => {
-    if (typeof filePath !== "string" || filePath === "") return false;
-    const fs = require("fs");
-    const path = require("path");
     const { shell } = require("electron");
     const { openPathHardened } = require("../open-path");
-    const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]);
-    try {
-      // realpath BEFORE the extension test: a `.png` symlink to a key file must
-      // be judged by what it actually resolves to.
-      const real = fs.realpathSync(filePath);
-      if (!IMAGE_EXTS.has(path.extname(real).toLowerCase())) return false;
-      if (!fs.statSync(real).isFile()) return false;
-      // Non-empty return value means the OS refused to open it.
-      const err = await openPathHardened(shell, real);
-      return err === "";
-    } catch (err) {
-      glog(`Mochi open-image refused: ${err && err.message}`);
-      return false;
-    }
+    // The shell's one copy of the local-file rules, shared with the window host.
+    return openLocalImage(
+      {
+        fs: require("fs"),
+        path: require("path"),
+        shell,
+        openPathHardened,
+        onRefused: (err) => glog(`Mochi open-image refused: ${err && err.message}`),
+      },
+      filePath,
+    );
   });
 
   ipcMain.handle("mochi-shortcuts:apply", (_e, accelerators) => {
@@ -1429,13 +1463,28 @@ function startMochiWatcher() {
  * credential path the shell knows (local secret, SSH remote, then the main
  * window's own already-established session — see main.js's
  * fetchMochiGatewayAuth and mochi-session-token.js) and answers
- * `{ value, viaCookie }`, and the gateway-launch logger.
+ * `{ value, viaCookie }`, and the gateway-launch logger. `hostStores` are the
+ * desktop window host's gateway-choice and binding stores, seeded from Mochi's
+ * own (hostHandOff.js) before main.js creates the host.
  */
 function initMochi(deps) {
   BACKEND_URL = deps.backendUrl;
   fetchGatewayAuth = deps.fetchGatewayAuth;
   glog = deps.glog;
   for (const line of pendingGlogs.splice(0)) glog(line);
+  const hostStores = deps.hostStores || {};
+  try {
+    const written = require("./hostHandOff").seedHostMachinePrefs({
+      machineStore,
+      gatewayStore: hostStores.gatewayStore,
+      prefsStore: hostStores.prefsStore,
+      defaults: require("./shortcuts").ACCELERATORS,
+      log: glog,
+    });
+    if (written.length) glog(`mochi: handed ${written.join(", ")} to the desktop window host`);
+  } catch (error) {
+    glog("mochi: host hand-off failed: " + (error && error.message));
+  }
   try {
     require("./panelWindow").setMainWindowGetter(deps.getMainWindow);
   } catch {
@@ -1459,4 +1508,9 @@ function shutdownMochi() {
   try { require("./shortcuts").unregisterMochiShortcuts(); } catch { /* never registered */ }
 }
 
-module.exports = { initMochi, shutdownMochi };
+/** The desktop app's pet content-protection setting (pet-content-protection.js). */
+function setMochiContentProtection(on) {
+  require("./petOverlays").setOverlayContentProtection(on);
+}
+
+module.exports = { initMochi, shutdownMochi, setMochiContentProtection };

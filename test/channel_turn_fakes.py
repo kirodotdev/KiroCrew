@@ -111,7 +111,9 @@ class ScriptedProvider:
     is raised at its position, so a script can fail mid-stream after text has
     landed. When the scripts run out every further prompt answers ``"ok"``.
     ``transient`` is what ``last_compaction_transient`` reports; ``session_id``
-    is what the crew-log emitter reads as the ACP session id.
+    is what the crew-log emitter reads as the ACP session id. ``toolless`` is what
+    the client's ``effective_spec_declares_zero_tools`` answers; each call's
+    ``authored_before_spawn`` lands in ``spec_reads``.
     """
 
     def __init__(
@@ -122,13 +124,20 @@ class ScriptedProvider:
         session_id: str = "",
         cwd: str = "",
         name: str = "provider",
+        toolless: bool = True,
     ) -> None:
         self.turns = [list(t) for t in turns]
         self.prompts: list[str] = []
         self.approved: list[Any] = []
         self.rejected: list[Any] = []
         self.steered: list[str] = []
-        self.client = SimpleNamespace(backend=backend)
+        self.spec_reads: list[bool] = []
+
+        def _confirm(*, authored_before_spawn: bool = False) -> bool:
+            self.spec_reads.append(authored_before_spawn)
+            return toolless
+
+        self.client = SimpleNamespace(backend=backend, effective_spec_declares_zero_tools=_confirm)
         self.last_compaction_transient = transient
         self.session_id = session_id
         self.served_model = ""
@@ -155,7 +164,7 @@ class ScriptedProvider:
     async def reject_tool(self, request_id: Any) -> None:
         self.rejected.append(request_id)
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.steered.append(message)
         return True
 
@@ -535,3 +544,31 @@ class FakeDiscordClient:
     def shown(self) -> str:
         """Everything the conversation can read: each send and edit, in order."""
         return "\n".join([t for _c, t in self.sent] + [t for _m, t in self.edits])
+
+
+def record_spec_reads_and_reclaim(monkeypatch: Any) -> list[str]:
+    """The agent each spec read and each KAS staleness check names, in order.
+
+    The staleness check (``reproject_unattended_claim``) claims the session once more
+    through the caller's own re-claim, so a test also sees what that acquire passes.
+    """
+    from kiro_crew.agent_sdk import spec_hooks
+    from kiro_crew.agent_sdk.spec_hooks_reproject import UnattendedClaim
+
+    asked: list[str] = []
+    real_read = spec_hooks.turn_spec_hooks
+
+    async def _read(provider: Any, agent: str, *args: Any, **kwargs: Any) -> Any:
+        asked.append(agent)
+        return await real_read(provider, agent, *args, **kwargs)
+
+    async def _check(
+        sessions: Any, key: str, agent: str, claimed: Any, claim: Any, token: Any, **_kw: Any
+    ) -> UnattendedClaim:
+        asked.append(agent)
+        got, _entry = await claim()
+        return UnattendedClaim(got, False, False)
+
+    monkeypatch.setattr(spec_hooks, "turn_spec_hooks", _read)
+    monkeypatch.setattr(spec_hooks, "reproject_unattended_claim", _check)
+    return asked

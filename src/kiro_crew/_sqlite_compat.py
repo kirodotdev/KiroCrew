@@ -16,11 +16,23 @@ instead.
 
 from __future__ import annotations
 
-import re
+import shlex
 import sqlite3 as _stdlib_sqlite3
 from functools import lru_cache
 from types import ModuleType
 from typing import TYPE_CHECKING
+
+# The CJK script helpers live in ``cjk_script`` (no SQLite driver); served here
+# for the callers and tests that read them from this module.
+from kiro_crew.cjk_script import (  # noqa: F401 - re-exported
+    _CJK_MIN,
+    _CJK_PATTERN,
+    _CJK_RANGES,
+    _KANA_RANGES,
+    is_cjk_char,
+    is_kana_char,
+    script_runs,
+)
 
 try:
     import pysqlite3
@@ -43,67 +55,6 @@ def fts5_quote_tokens(query: str) -> list[str]:
     and ORs them (natural-language recall).
     """
     return ['"' + token.replace('"', '""') + '"' for token in query.split()]
-
-
-# Scripts that write words with no space between them, so whitespace carries no
-# word boundary and `query.split()` yields one token per *phrase* rather than per
-# word. Mirrors `history_search._is_cjk_char`, the character set the session
-# search's CJK gate already ships; Hangul is deliberately absent from both,
-# because modern Korean is space-separated and needs no segmentation.
-_KANA_RANGES = (
-    (0x3040, 0x30FF),  # Hiragana + Katakana
-    (0x31F0, 0x31FF),  # Katakana Phonetic Extensions
-)
-_CJK_RANGES = (
-    *_KANA_RANGES,
-    (0x3400, 0x4DBF),  # CJK Unified Ideographs Extension A
-    (0x4E00, 0x9FFF),  # CJK Unified Ideographs
-    (0xF900, 0xFAFF),  # CJK Compatibility Ideographs
-    (0x20000, 0x2EBEF),  # CJK Unified Ideographs Extensions B..F (astral)
-)
-
-
-def is_cjk_char(ch: str) -> bool:
-    """True if ``ch`` belongs to a script written without word spacing."""
-    cp = ord(ch)
-    return any(lo <= cp <= hi for lo, hi in _CJK_RANGES)
-
-
-def is_kana_char(ch: str) -> bool:
-    """True if ``ch`` is Japanese kana: the part of the CJK set that is not Han.
-
-    Session search splits a pure-Han run into Chinese dictionary words; a run
-    holding any kana is Japanese and keeps the character path.
-    """
-    cp = ord(ch)
-    return any(lo <= cp <= hi for lo, hi in _KANA_RANGES)
-
-
-# Derived from _CJK_RANGES rather than spelled out, so the two cannot drift apart.
-_CJK_PATTERN = re.compile("([" + "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi in _CJK_RANGES) + "])")
-
-
-def script_runs(text: str) -> list[tuple[str, bool]]:
-    """Split ``text`` into maximal (chunk, is_cjk) runs, preserving order.
-
-    Public because session search needs the same split: keeping a second copy
-    there is what let the CJK character ranges drift apart in the first place.
-    Returns a list rather than a generator so the result can be re-iterated, and
-    tolerates an empty string instead of raising.
-    """
-    runs: list[tuple[str, bool]] = []
-    current = ""
-    flag: bool | None = None
-    for ch in text:
-        cjk = is_cjk_char(ch)
-        if flag is not None and cjk != flag:
-            runs.append((current, bool(flag)))
-            current = ""
-        current += ch
-        flag = cjk
-    if current:
-        runs.append((current, bool(flag)))
-    return runs
 
 
 def fts5_segment_for_index(text: str) -> str:
@@ -219,6 +170,7 @@ __all__ = [
     "resolve_sqlite3",
     "fts5_available",
     "FTS5_UNAVAILABLE_HINT",
+    "PYSQLITE3_REQUIREMENT",
     "require_fts5",
     "fts5_quote_tokens",
     "fts5_segment_for_index",
@@ -228,13 +180,21 @@ __all__ = [
     "script_runs",
 ]
 
+#: ``setup.cfg``'s ``pysqlite3-binary`` spec without its marker. Install hints print it, since
+#: a bare name can resolve to a wheel ``setup.cfg`` excludes; ``test_sqlite_compat`` pins it.
+PYSQLITE3_REQUIREMENT = "pysqlite3-binary>=0.5.4,!=0.5.4.post2"
+
+# POSIX quoting: both hint lines are Linux, where an unquoted ``>`` is a redirect.
+_PIP_INSTALL_PYSQLITE3 = f"pip install {shlex.quote(PYSQLITE3_REQUIREMENT)}"
+
 FTS5_UNAVAILABLE_HINT = (
     "SQLite FTS5 full-text extension is not available in this Python's sqlite3 "
     "build. KiroCrew memory and knowledge search require it.\n"
-    "  - Linux x86_64: pip install pysqlite3-binary (KiroCrew depends on it here).\n"
-    "  - Linux aarch64 / minimal images: install a python3 whose libsqlite3 was "
-    "built with SQLITE_ENABLE_FTS5, or `pip install pysqlite3-binary` if a wheel "
-    "exists for your platform.\n"
+    f"  - Linux x86_64 before Python 3.14: {_PIP_INSTALL_PYSQLITE3} "
+    "(Kiro Crew depends on it there).\n"
+    "  - Other Linux (aarch64, Python 3.14) / minimal images: install a python3 "
+    f"whose libsqlite3 was built with SQLITE_ENABLE_FTS5, or `{_PIP_INSTALL_PYSQLITE3}` "
+    "if a wheel exists for your platform.\n"
     "  - macOS: the system Python and Homebrew Python both ship FTS5; reinstall "
     "Python from python.org or Homebrew if this fails."
 )

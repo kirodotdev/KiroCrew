@@ -368,7 +368,7 @@ class TestVirtualTime:
         assert record.stop_reason == STOP_REASON_END_TURN
         [(prompt,)] = [call.args for call in record.calls("stream")]
         assert "with context" in prompt
-        assert record.elapsed < 60
+        assert record.elapsed < 60  # flake-ok: the harness VirtualClock, not the host clock
 
     def test_a_loop_with_nothing_left_to_run_fails_by_name(self) -> None:
         clock = VirtualClock()
@@ -521,6 +521,18 @@ class TestTheCollaborators:
         record = await run_turn(TurnScript(events=[_REPLY, _DONE]))
         [opened] = record.crew("on_session_opened")
         assert opened.kwargs["previous_sid"] == ""
+
+    @pytest.mark.asyncio
+    async def test_the_opening_states_the_session_key_the_turn_runs_under(self) -> None:
+        # A workflow's fallback tab runs its turns under the gone chat's key, and the slot
+        # carry joins the ledger units headed with that key's spelling.
+        record = await run_turn(
+            TurnScript(events=[_REPLY, _DONE]),
+            slot=SlotSpec(key="workflow-run2", linked_session_key="dashboard:chat-x"),
+        )
+        [opened] = record.crew("on_session_opened")
+        assert opened.kwargs["slot"] == "workflow-run2"
+        assert opened.kwargs["session_key"] == "dashboard:chat-x"
 
     @pytest.mark.asyncio
     async def test_a_session_method_with_no_answer_fails_the_turn_by_name(self) -> None:

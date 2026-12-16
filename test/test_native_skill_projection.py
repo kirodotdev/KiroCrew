@@ -29,6 +29,9 @@ from kiro_crew.agent_spec_format import iter_agent_spec_files
 _legacy_alias = native_skill_projection_helpers._legacy_alias
 _no_eager_prune = native_skill_projection_helpers._no_eager_prune
 _prune_on_every_spawn = native_skill_projection_helpers._prune_on_every_spawn
+_end_projections_before_tmp_path_goes = (
+    native_skill_projection_helpers._end_projections_before_tmp_path_goes
+)
 native_tree = native_skill_projection_helpers.native_tree
 
 
@@ -50,12 +53,27 @@ def test_native_view_bounds_metadata_and_preserves_original_scope(native_tree):
     assert source.read_text(encoding="utf-8") == original
     assert all(not r.startswith("skill://") for r in view["resources"])
     assert len(view["resources"]) == 4
-    assert view["tools"] == spec["tools"] and view["allowedTools"] == spec["allowedTools"]
+    # The authored grants are kept as written; a custom agent also gets Crew's
+    # default servers (acp/default_crew_servers.py), here the one it did not name.
+    assert view["tools"] == [*spec["tools"], "@kirocrew-cron"]
+    assert view["allowedTools"] == spec["allowedTools"]
     assert view["prompt"] == "file://" + (agents / "instructions.md").as_posix()
     assert iter_agent_spec_files(agents) == [source]
     settings = json.loads((project / ".kiro/settings/cli.json").read_text(encoding="utf-8"))
     assert settings["chat.disableInheritingDefaultResources"] is True
     assert projection.prepare_native_skill_projection(project).agent("custom") == alias
+
+
+def test_a_file_uri_spelled_absolute_prompt_is_kept_as_written(native_tree, tmp_path):
+    """``file:///C:/...``, what ``Path.as_uri()`` writes on Windows, is not re-anchored."""
+    _home, agents, project = native_tree
+    prompt = "file:///" + (tmp_path / "own.md").as_posix().lstrip("/")
+    (agents / "custom.json").write_text(
+        json.dumps({"name": "custom", "prompt": prompt}), encoding="utf-8"
+    )
+    prepared = projection.prepare_native_skill_projection(project)
+    view = json.loads((agents / f"{prepared.agent('custom')}.json").read_text(encoding="utf-8"))
+    assert view["prompt"] == prompt
 
 
 def test_native_view_preserves_explicit_noninheritance_and_other_settings(native_tree):
@@ -75,7 +93,102 @@ def test_native_view_preserves_explicit_noninheritance_and_other_settings(native
     assert json.loads(settings_path.read_text(encoding="utf-8"))["toolSearch.enabled"] is False
 
 
-def test_launch_record_resources_match_the_alias_file_kiro_cli_loads(native_tree):
+def test_registry_mode_keeps_native_inheritance_and_the_agents_skill_resources(
+    native_tree, monkeypatch
+):
+    """Under the registry ceiling the projection supplies no discovery, so it must
+    NOT turn off kiro-cli's native inheritance -- otherwise an agent that got its
+    skills through the bounded directory keeps none. The overlay stays off and the
+    agent's authored ``skill://`` resources survive in the view.
+    """
+    from kiro_crew.acp import session_mcp
+
+    _home, agents, project = native_tree
+    (agents / "custom.json").write_text(
+        json.dumps(
+            {"name": "custom", "resources": ["skill://catalog/s1/SKILL.md", "file://RULES.md"]}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(session_mcp, "_registry_mode", lambda: True)
+    prepared = projection.prepare_native_skill_projection(project)
+    assert prepared.search_agents == set()
+    view = json.loads((agents / f"{prepared.agent('custom')}.json").read_text(encoding="utf-8"))
+    # The authored skill resources survive; nothing is stripped on a dead promise.
+    assert "skill://catalog/s1/SKILL.md" in view["resources"]
+    # The overlay that disables native inheritance is not written.
+    settings_path = project / ".kiro/settings/cli.json"
+    if settings_path.exists():
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        assert settings.get("chat.disableInheritingDefaultResources") is not True
+    # Both clients make the SAME overlay decision under registry mode: the direct
+    # client (per_session_element=False) also leaves native inheritance on, so
+    # alternating spawns on one workspace do not rewrite the setting against each
+    # other.
+    projection.prepare_native_skill_projection(project, per_session_element=False)
+    if settings_path.exists():
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        assert settings.get("chat.disableInheritingDefaultResources") is not True
+
+
+def test_registry_mode_with_the_admin_opt_in_keeps_skill_search(native_tree, monkeypatch):
+    """With ``mcp_registry_local_control_plane`` on, the shared runtime's mount gives
+    the control plane its element under registry mode, so the projection asks the
+    same gate and serves ``skill_search`` as without registry mode: the agent is a
+    search agent, its ``skill://`` resources are stripped and the inheritance
+    overlay is written. The case above, with the opt-in off, keeps it as authored.
+    """
+    from kiro_crew.acp import session_mcp
+
+    _home, agents, project = native_tree
+    (agents / "custom.json").write_text(
+        json.dumps(
+            {"name": "custom", "resources": ["skill://catalog/s1/SKILL.md", "file://RULES.md"]}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(session_mcp, "_registry_mode", lambda: True)
+    monkeypatch.setattr(session_mcp, "_registry_local_control_plane_permitted", lambda: True)
+    assert session_mcp.registry_withholds_control_plane() is False
+    prepared = projection.prepare_native_skill_projection(project)
+    assert prepared.search_agents == {"custom"}
+    view = json.loads((agents / f"{prepared.agent('custom')}.json").read_text(encoding="utf-8"))
+    assert all(not r.startswith("skill://") for r in view["resources"])
+    assert view["mcpServers"]["kirocrew-core"]
+    settings = json.loads((project / ".kiro/settings/cli.json").read_text(encoding="utf-8"))
+    assert settings["chat.disableInheritingDefaultResources"] is True
+
+
+def test_registry_mode_on_an_ungovernable_sign_in_projects_as_without_registry_mode(
+    native_tree, monkeypatch
+):
+    """When no admin registry can govern the sign-in, the mount gives the control
+    plane its element under registry mode, so ``skill_search`` binds. The
+    projection decides on the same predicate: the agent is a search agent, its
+    ``skill://`` resources are stripped and the inheritance overlay is written,
+    exactly as with registry mode off.
+    """
+    from kiro_crew import kiro_cli
+    from kiro_crew.acp import session_mcp
+
+    _home, agents, project = native_tree
+    (agents / "custom.json").write_text(
+        json.dumps(
+            {"name": "custom", "resources": ["skill://catalog/s1/SKILL.md", "file://RULES.md"]}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(session_mcp, "_registry_mode", lambda: True)
+    monkeypatch.setattr(kiro_cli, "registry_governance_known_unreachable", lambda: True)
+    prepared = projection.prepare_native_skill_projection(project)
+    assert prepared.search_agents == {"custom"}
+    view = json.loads((agents / f"{prepared.agent('custom')}.json").read_text(encoding="utf-8"))
+    assert all(not r.startswith("skill://") for r in view["resources"])
+    settings = json.loads((project / ".kiro/settings/cli.json").read_text(encoding="utf-8"))
+    assert settings["chat.disableInheritingDefaultResources"] is True
+
+
+def test_launch_record_resources_match_the_alias_file_kiro_cli_loads(native_tree, monkeypatch):
     """The runtime records the launch steering from the in-memory view while
     kiro-cli loads the alias file, so a file holding fewer resources than the
     view would make the folder skip a guide kiro-cli never loaded.
@@ -83,6 +196,9 @@ def test_launch_record_resources_match_the_alias_file_kiro_cli_loads(native_tree
     from kiro_crew import member_essential_context
 
     _home, agents, project = native_tree
+    # ``~/.kiro/crew`` is managed state the guide reader refuses; a ``tmp_path`` under
+    # it (an agent session's scratch) would be refused, so the account home is a sibling.
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: project.parent / "account"))
     guides = {
         ".kiro/steering/conventions.md": "# Conventions\n",
         ".kiro/steering/nested/review.md": "# Review\n",
@@ -239,7 +355,7 @@ def test_native_agent_switch_cannot_escape_crew_scope(command):
         prepared.request("_kiro.dev/commands/execute", {"command": command})
 
 
-def test_custom_agent_gets_only_the_scoped_search_capability(native_tree):
+def test_custom_agent_gets_crew_default_servers_without_approvals(native_tree):
     _home, agents, project = native_tree
     (agents / "custom.json").write_text(
         json.dumps(
@@ -254,10 +370,28 @@ def test_custom_agent_gets_only_the_scoped_search_capability(native_tree):
     )
     prepared = projection.prepare_native_skill_projection(project)
     view = json.loads((agents / f"{prepared.agent('custom')}.json").read_text(encoding="utf-8"))
-    assert view["tools"] == ["read", "@kirocrew-core/skill_search"]
+    assert view["tools"] == ["read", "@kirocrew-core", "@kirocrew-cron"]
     assert view["allowedTools"] == []
-    assert "kirocrew-core" in view["mcpServers"]
-    assert "autoApprove" not in view["mcpServers"]["kirocrew-core"]
+    for server in ("kirocrew-core", "kirocrew-cron"):
+        assert server in view["mcpServers"]
+        assert "autoApprove" not in view["mcpServers"][server]
+
+
+def test_a_per_tool_core_grant_keeps_its_narrowing(native_tree):
+    _home, agents, project = native_tree
+    (agents / "custom.json").write_text(
+        json.dumps(
+            {
+                "name": "custom",
+                "tools": ["read", "@kirocrew-core/skill_search"],
+                "resources": ["skill://skills/a/SKILL.md"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    prepared = projection.prepare_native_skill_projection(project)
+    view = prepared.specs["custom"]
+    assert view["tools"] == ["read", "@kirocrew-core/skill_search", "@kirocrew-cron"]
 
 
 @pytest.mark.parametrize(
@@ -275,7 +409,7 @@ def test_zero_tool_confirmation_judges_the_view_kiro_loads(
     from kiro_crew.acp import client as acp_client
 
     _home, agents, project = native_tree
-    spec = {"name": "custom", "tools": [], "resources": resources}
+    spec = {"name": "custom", "tools": [], "includeMcpJson": False, "resources": resources}
     (agents / "custom.json").write_text(json.dumps(spec), encoding="utf-8")
     client = acp_client.AcpClient(agent="custom", work_dir=project)
     client._native_skill_projection = projection.prepare_native_skill_projection(
@@ -301,7 +435,9 @@ def test_rollback_switch_confirms_a_zero_tool_spec_through_the_authored_bracket(
     project_agents = project / ".kiro" / "agents"
     project_agents.mkdir(parents=True)
     spec_path = project_agents / "custom.json"
-    spec_path.write_text(json.dumps({"name": "custom", "tools": []}), encoding="utf-8")
+    spec_path.write_text(
+        json.dumps({"name": "custom", "tools": [], "includeMcpJson": False}), encoding="utf-8"
+    )
     monkeypatch.setenv("KIROCREW_NATIVE_SKILL_PROJECTION", "0")
     client = acp_client.AcpClient(agent="custom", work_dir=project)
     client._native_skill_projection = projection.prepare_native_skill_projection(
@@ -326,6 +462,47 @@ def test_global_inheritance_preference_is_refreshed(native_tree):
     prepared = projection.prepare_native_skill_projection(project)
     view = json.loads((agents / f"{prepared.agent('custom')}.json").read_text(encoding="utf-8"))
     assert view["resources"] == []
+
+
+def test_a_home_folder_workspace_keeps_inheriting_across_spawns(native_tree, monkeypatch, tmp_path):
+    """The home folder's ``.kiro/settings/cli.json`` IS the global file, so the overlay
+    the first spawn writes there is read by the next one: as Crew's own ``true``, not
+    the user turning inheritance off."""
+    _home, agents, _project = native_tree
+    monkeypatch.setattr(projection, "kiro_home", lambda: tmp_path / ".kiro")
+    (agents / "custom.json").write_text('{"name":"custom"}', encoding="utf-8")
+    for _spawn in range(2):
+        prepared = projection.prepare_native_skill_projection(tmp_path)
+        view = json.loads((agents / f"{prepared.agent('custom')}.json").read_text(encoding="utf-8"))
+        assert "file://AGENTS.md" in view["resources"]
+    settings = json.loads((tmp_path / ".kiro/settings/cli.json").read_text(encoding="utf-8"))
+    assert settings[projection._MANAGED_SETTING] is True
+    assert projection.inherits_default_resources(tmp_path / "elsewhere") is True
+
+
+@pytest.mark.parametrize(
+    ("previous", "inherited"),
+    [
+        ({"present": False, "value": None}, True),
+        ({"present": True, "value": False}, True),
+        ({"present": True, "value": True}, False),
+    ],
+)
+def test_a_global_file_carrying_the_overlay_answers_with_its_recorded_value(previous, inherited):
+    overlaid_global = {
+        projection._PREVIOUS_INHERITANCE: previous,
+        projection._MANAGED_SETTING: inherited,
+        projection._INHERIT_SOURCE: "local" if previous["present"] else "global",
+        projection._INHERIT_SETTING: True,
+    }
+    following = {
+        projection._PREVIOUS_INHERITANCE: {"present": False, "value": None},
+        projection._MANAGED_SETTING: not inherited,
+        projection._INHERIT_SOURCE: "global",
+        projection._INHERIT_SETTING: True,
+    }
+    assert projection._inheritance_preference({}, overlaid_global)[0] is inherited
+    assert projection._inheritance_preference(following, overlaid_global)[0] is inherited
 
 
 def test_projected_search_uses_the_managed_command_and_preserves_approval(native_tree):
@@ -449,9 +626,14 @@ def test_unknown_name_with_no_matching_spec_still_passes_through_on_spawn():
         prepared.agent("unrelated")
 
 
-def test_unmapped_custom_agent_does_not_gain_tools_or_servers(native_tree):
+def test_unmapped_custom_agent_that_opts_out_does_not_gain_tools_or_servers(native_tree):
     _home, agents, project = native_tree
-    spec = {"name": "custom", "tools": ["read"], "excludedTools": ["@kirocrew-core/skill_search"]}
+    spec = {
+        "name": "custom",
+        "tools": ["read"],
+        "excludedTools": ["@kirocrew-core/skill_search"],
+        "managedToolPolicy": {"excludeServers": ["kirocrew-core", "kirocrew-cron"]},
+    }
     (agents / "custom.json").write_text(json.dumps(spec), encoding="utf-8")
     prepared = projection.prepare_native_skill_projection(project)
     view = prepared.specs["custom"]
@@ -689,7 +871,7 @@ def test_the_ceiling_fallback_still_prunes_so_the_backlog_can_drain(
     monkeypatch.setattr(projection, "SKILL_VIEW_PROJECTION_CEILING", 3)
     # Reclaimable legacy aliases this home owns, aged past the reclaim floor.
     backlog = [_legacy_alias(agents, digest=f"{n:024x}") for n in range(5)]
-    assert projection._count_projected_aliases(agents) >= 3  # over the ceiling
+    assert projection._count_projected_aliases(agents, 3) >= 3  # over the ceiling
     # Fallback path (no view minted), but the prune still runs under the lock.
     assert projection.prepare_native_skill_projection(project) is None
     reclaimed = [p for p in backlog if not p.exists()]

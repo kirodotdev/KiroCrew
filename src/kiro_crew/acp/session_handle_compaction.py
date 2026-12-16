@@ -11,8 +11,8 @@ Instance fields written: ``_between_turn_credits``, ``_codex_compaction_pending`
 ``_compact_result``, ``_compaction_failed_at``, ``last_compaction_transient``.
 
 Instance fields read: ``_cancelled``, ``_compaction_terminal_seen``,
-``_kas_compact_turn``, ``_last_stop_reason``, ``_model``, ``_queue``,
-``_resolved_model_id``, ``_runtime``, ``_turn_done``, ``last_prompt_stats``.
+``_kas_compact_turn``, ``_last_stop_reason``, ``_model``, ``_native_compaction_states``, ``_queue``,
+``_resolved_model_id``, ``_runtime``, ``_session_id``, ``_turn_done``, ``last_prompt_stats``.
 """
 
 from __future__ import annotations
@@ -22,14 +22,22 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp._dispatch import (
+    NATIVE_COMPACTION_CANCELLED,
     parse_codex_compaction_update,
     parse_metadata,
+    parse_native_compaction_update,
     parse_prompt_token_usage,
     parse_refusal,
     redact_text,
 )
-from kiro_crew.acp.client import compaction_failure_detail, parse_slash_command
+from kiro_crew.acp.client import (
+    compaction_failure_detail,
+    compaction_failure_is_transient,
+    parse_slash_command,
+)
+from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKENDS_INLINE_COMPACTION,
@@ -217,12 +225,13 @@ async def wait_for_compaction(
     cached = self._compact_result
     if cached is not None:
         self._compact_result = None
-        if cached.get("type") == "completed":
+        if cached.get("type") == "completed" and not self._compacts_inline():
             # The dispatch loop reset the stats when it captured this
             # mid-turn; kiro's fresh post-compaction metadata arrives ~1s
             # after the completed status — wait briefly so callers can
             # broadcast the REAL compacted usage instead of the unknown
-            # fallback.
+            # fallback. An inline harness sends no such metadata: its turn
+            # already carried the post-compaction reading.
             await self._drain_post_compaction_metadata()
         return cached
     if self._compacts_inline() and self._inline_turn_finished_cleanly():
@@ -263,23 +272,37 @@ async def wait_for_compaction(
                 params = msg.params or {}
                 status = params.get("status", {})
                 s_type = status.get("type", "") if isinstance(status, dict) else str(status)
+                if consume_stale_compaction_status(self, msg):
+                    continue
                 if s_type in ("completed", "failed"):
                     if s_type == "completed":
                         # This drain path bypasses the prompt dispatch
                         # loop, so it must drop the stale counts itself —
                         # mirrors AcpClient._handle_compaction_status.
                         self.last_prompt_stats.reset_after_compaction()
+                        self._forget_sent_images()
                         poisoned = await self._drain_post_compaction_metadata(buffered=buffered)
                     # Redact backend-echoed summary before it reaches callers
                     # (compact() surfaces this to the dashboard).
                     summary = redact_text(str(params.get("summary", "") or ""))
-                    if s_type == "failed" and not summary:
-                        # kiro-cli leaves `summary` empty on failure, so the
-                        # manual /compact notice would say nothing — carry
-                        # the notification's own reason, read by the same
-                        # extractor the dispatch loop uses for the streaming
-                        # notice. Mirrors AcpClient.wait_for_compaction.
-                        summary = compaction_failure_detail(params)
+                    if s_type == "failed":
+                        if not summary:
+                            # kiro-cli leaves `summary` empty on failure, so the
+                            # manual /compact notice would say nothing — carry
+                            # the notification's own reason, read by the same
+                            # extractor the dispatch loop uses for the streaming
+                            # notice. Mirrors AcpClient.wait_for_compaction.
+                            summary = compaction_failure_detail(params)
+                        # The same record the prompt dispatch loop writes.
+                        logger.warning(
+                            "Compaction failed on session %s: %s",
+                            self._session_id,
+                            (
+                                summary
+                                if self._runtime.recording_allowed
+                                else "reason not logged outside persistent memory"
+                            ),
+                        )
                     return {"type": s_type, "summary": summary}
                 continue
             # Track metadata if it arrives (also consumes it).
@@ -311,7 +334,8 @@ async def _drain_post_compaction_metadata(
     counts against the kept served window. Returns on the first metadata
     frame carrying a real percentage — a credits-only/empty metadata frame
     is consumed but does not end the drain (the usage frame behind it
-    would be stranded). Gives up quietly at the grace deadline.
+    would be stranded). Gives up quietly at the grace deadline. A cancelled
+    kiro turn reads its billing frame here too (see ``_dispatch_events``).
 
     ``buffered``: when the caller (``wait_for_compaction``) passes its own
     frame buffer, non-metadata frames are appended to it and the CALLER
@@ -365,7 +389,8 @@ async def _drain_post_compaction_metadata(
 def _track_prompt_usage(self: AcpSessionHandle, result: Any) -> None:
     """Fold a PromptResponse's turn-scoped token counts into the stats.
 
-    Mirrors ``AcpClient._track_prompt_usage``: the claude-agent-acp adapter
+    Mirrors ``AcpClient._track_prompt_usage`` less its Copilot branch (Copilot
+    never runs on the shared runtime): the claude-agent-acp adapter
     reports per-turn token counts on the prompt response; kiro-cli's
     response carries only ``stopReason``, so ``parse_prompt_token_usage``
     returns None there and the stats are untouched (harness parity).
@@ -407,6 +432,10 @@ def _track_metadata(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
         self._between_turn_credits = getattr(self, "_between_turn_credits", 0.0) + credits
     else:
         self.last_prompt_stats.credits += credits
+        # Per-call context readings and the metered call count, shared with the
+        # AcpClient tracker so both transports report the same turn. A
+        # between-turns frame belongs to no turn's window, like its credits.
+        self.last_prompt_stats.note_metadata_frame(pct_f, params.get("meteringUsage"))
     # Gated on membership, exactly as the AcpClient path gates the same read.
     # The shared runtime carries hosts outside ACP_BACKENDS_STRUCTURED_REFUSAL,
     # so an unconditional read here hands a parser written for one vocabulary
@@ -488,7 +517,11 @@ def _settle_codex_compaction(self: AcpSessionHandle, reason: str) -> AcpEvent | 
 
 
 def _codex_compaction_event(self: AcpSessionHandle, update: dict[str, Any]) -> AcpEvent | None:
-    """Reclassify a codex-acp context-compaction frame as an event, or None.
+    """Translate native lifecycle updates and legacy Codex tool markers.
+
+    Native terminal-only frames are accepted; IDs suppress repeats and
+    late starts after a terminal. Legacy marker pairs
+    still require a live start before resetting the context meter.
 
     The runtime-side twin of ``AcpClient._codex_compaction_event``, and the
     one that runs for a live codex session: codex is a member of
@@ -502,7 +535,7 @@ def _codex_compaction_event(self: AcpSessionHandle, update: dict[str, Any]) -> A
     resets -- and returns the ``EVENT_COMPACTION_STATUS`` every consumer
     already handles. That is what lets ``compact()`` capture a terminal while
     draining its own prompt turn, so ``wait_for_compaction()`` answers from
-    the cache instead of waiting for a notification codex never sends.
+    the cache instead of waiting for a notification the backend never sends.
 
     Takes the already-extracted *update* rather than the message, because the
     caller has validated it is a mapping and belongs to THIS session -- a
@@ -514,41 +547,59 @@ def _codex_compaction_event(self: AcpSessionHandle, update: dict[str, Any]) -> A
     set names the harnesses whose compaction lands INSIDE the prompt turn, and
     a frame like this is what landing inside the turn looks like. A harness
     that earns that membership inherits the translation by joining the set,
-    with no edit here. claude is a member and is unaffected -- it reports
-    compaction as prose, with no marker and outside
-    ``ACP_BACKENDS_UNMARKED_COMPACTION_PAIR``, so the parser declines its
-    frames -- which is the point: the FRAME decides, and the sets only bound
-    who is asked.
+    with no edit here. The FRAME decides -- a native ``compaction_update``,
+    codex-acp's ``_meta.contextCompaction`` marker, or the unmarked 2.2.2 shape
+    read only for ``ACP_BACKENDS_UNMARKED_COMPACTION_PAIR`` -- and the sets only
+    bound who is asked.
 
-    No ``failed`` arm exists because codex-acp sends no such status: a
-    compaction that errors leaves the ``session/prompt`` request unanswered,
-    which the turn deadline owns, so nothing here arms the post-failure budget
-    on a guess.
+    Callers MUST still forward the frame. This is a SIDE EFFECT, never a
+    substitute: a legacy marker frame is also a real tool call in the transcript,
+    and a layer that swallowed it would drop a row the user watched appear.
+
+    Only a native frame can report ``failed``: codex-acp's legacy marker has no
+    such status, so a legacy compaction that errors leaves the
+    ``session/prompt`` request unanswered, which the turn deadline owns, and
+    nothing here arms the post-failure budget on a guess.
     """
     if self._runtime.acp_backend not in ACP_BACKENDS_INLINE_COMPACTION:
         return None
-    status_type = parse_codex_compaction_update(
-        update,
-        self._codex_compaction_pending,
-        allow_unmarked=self._runtime.acp_backend in ACP_BACKENDS_UNMARKED_COMPACTION_PAIR,
-    )
+    native = update.get("sessionUpdate") == "compaction_update"
+    if native:
+        status_type = parse_native_compaction_update(update, self._native_compaction_states)
+    else:
+        status_type = parse_codex_compaction_update(
+            update,
+            self._codex_compaction_pending,
+            allow_unmarked=self._runtime.acp_backend in ACP_BACKENDS_UNMARKED_COMPACTION_PAIR,
+        )
     if status_type is None:
         return None
-    if status_type != "started" and not self._codex_compaction_pending:
+    if not native and status_type != "started" and not self._codex_compaction_pending:
         return None
-    logger.info("Compaction status (codex): %s", status_type)
     # The start's call id, so an unmarked (2.2.2) terminal can be matched to it.
     call_id = update.get("toolCallId")
-    if status_type != "started":
-        self._codex_compaction_pending = False
+    if native or status_type != "started":
+        self._codex_compaction_pending = status_type == "started"
     elif isinstance(call_id, str) and call_id:
         self._codex_compaction_pending = call_id
     else:
         self._codex_compaction_pending = True
+    if status_type == NATIVE_COMPACTION_CANCELLED:
+        # A stopped compaction gives no verdict: no count reset, no failure
+        # streak, and no synthesized failure at turn end: the pending flag is
+        # already cleared, so ``_settle_codex_compaction`` has nothing to settle.
+        logger.info("Compaction status (native): cancelled, no verdict")
+        return None
+    logger.info("Compaction status (%s): %s", self._runtime.acp_backend, status_type)
     if status_type == "completed":
         self._compaction_failed_at = None
         self.last_prompt_stats.reset_after_compaction()
-    # No title: the adapter ships no summary with either frame, and an empty
-    # string is what every consumer already renders for "compacted, no summary
-    # offered".
-    return AcpEvent(kind=EVENT_COMPACTION_STATUS, text=status_type, title="")
+        self._forget_sent_images()
+    elif status_type == "failed":
+        # Arm the bounded post-failure wait, as every other failure producer
+        # does: the backend may never answer the prompt this compaction was
+        # for. A native frame carries its reason in the update itself.
+        self._compaction_failed_at = platform_compat.awake_now()
+        self.last_compaction_transient = compaction_failure_is_transient(update)
+    title = compaction_failure_detail(update) if status_type == "failed" else ""
+    return AcpEvent(kind=EVENT_COMPACTION_STATUS, text=status_type, title=title)

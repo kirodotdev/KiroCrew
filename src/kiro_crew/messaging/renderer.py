@@ -45,6 +45,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiro_crew import redaction_seams
 from kiro_crew.constants import (
     MARKER_CLOSERS,
     OPTIONS_RE_TRAILER,
@@ -55,9 +56,9 @@ from kiro_crew.constants import (
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.tables import render_tables, render_tables_with_metadata
 from kiro_crew.messaging.transport import TransportCapabilities
+from kiro_crew.option_marker_scan import crosses_line, option_labels
 from kiro_crew.security import (
     CREDENTIAL_REDACTION_TAGS,
-    EXFILTRATION_REDACTION_TAG_PREFIX,
     redact_credentials,
     redact_exfiltration_urls,
 )
@@ -66,13 +67,29 @@ from kiro_crew.security import (
 TEXT_CHUNK = "text_chunk"
 THINKING = "thinking"
 TOOL_CALL = "tool_call"
+TOOL_RESULT = "tool_result"  # a tool call reached a terminal outcome (see tool_status)
+TOOL_TITLE = "tool_title"  # a call already announced has its real title now
 PROMPT_CHOICE = "prompt_choice"
 COMPACTION = "compaction"
 DONE = "done"
 STEER_CONSUMED = "steer_consumed"  # kiro-cli folded a mid-turn steer at a boundary
+REFUSAL_HOP = "refusal_hop"  # a refusal hop cut the refused model's text (``text``)
+REFUSAL_KEPT = "refusal_kept"  # nothing answered the hop: its cut text is the reply's
 
 OUTPUT_KINDS = frozenset(
-    {TEXT_CHUNK, THINKING, TOOL_CALL, PROMPT_CHOICE, COMPACTION, DONE, STEER_CONSUMED}
+    {
+        TEXT_CHUNK,
+        THINKING,
+        TOOL_CALL,
+        TOOL_RESULT,
+        TOOL_TITLE,
+        PROMPT_CHOICE,
+        COMPACTION,
+        DONE,
+        STEER_CONSUMED,
+        REFUSAL_HOP,
+        REFUSAL_KEPT,
+    }
 )
 
 
@@ -87,16 +104,29 @@ class OutputEvent:
     # tool_call announces it, prompt_choice asks permission for it. Carrying them
     # on the prompt is what lets a renderer name the tool the request is actually
     # about instead of the last one it happened to see.
-    title: str = ""  # tool_call / prompt_choice (display title: derived, or "Running: X")
+    # tool_call / tool_title / prompt_choice (display title: derived, or "Running: X")
+    title: str = ""
     # tool_call: the tool's PROGRAMMATIC identity (`_meta.kiro.toolName`), kept
     # apart from ``title`` because the title is display copy — derived from the
     # arguments, localisable, and free to change — while a renderer's behaviour
     # rules (the Slack `wait` stream rollover) must key on what the tool IS.
     # Empty when the transport sent no identity; renderers then fall back to the
     # title, which is what they matched on before the identity travelled.
+    # prompt_choice: the same identity of the tool asked about, set only from a
+    # pair :func:`trusted_mcp_identity` accepts, beside ``mcp_server``.
     tool_name: str = ""
+    # prompt_choice: the MCP server the call is routed to (``_meta.kiro.mcpServerName``),
+    # so an approver can see WHERE a tool runs: ``email_send`` alone does not say which
+    # mail server sends it. "" for a built-in, a shell call or an unproven identity.
+    mcp_server: str = ""
     tool_kind: str = ""  # tool_call (e.g. "read"/"execute" — drives phase emoji)
     tool_purpose: str = ""  # tool_call / prompt_choice (human-readable purpose)
+    # tool_result: the call's TERMINAL outcome as the ACP layer reported it, one
+    # of ``acp.types.TERMINAL_TOOL_STATUSES`` ("completed" / "failed" /
+    # "cancelled" / "canceled" / "refused"). A renderer reads it to finalize that
+    # call's card honestly instead of marking every call complete; anything other
+    # than "completed" is a call that did NOT succeed. Empty on every other kind.
+    tool_status: str = ""
     options: list[dict[str, Any]] = field(default_factory=list)  # prompt_choice
     request_id: str | int = ""  # prompt_choice correlation
     # prompt_choice: the tool's own arguments, redacted, so a renderer can show
@@ -109,7 +139,28 @@ class OutputEvent:
     # done: the driver's empty-turn verdict (``driver.empty_turn_notice``) --
     # the sentence to post in place of a bare placeholder when the turn closed
     # with no assistant text, ``""`` when it produced text or was cancelled.
+    # prompt_choice: the high-risk line of a held irreversible cloud command
+    # (``person_ask.soft_card_line``), host-written; ``""`` for any other prompt.
     notice: str = ""
+    # text_chunk: this text ENDS the text that came before the last tool call.
+    # The driver's stream redactor holds a trailing run until it can see what
+    # follows, so the last word before a call ("...writes the local overlay.")
+    # is released only with the first text after it. The driver splits that
+    # held run off into its own chunk with this flag, so a renderer that keeps
+    # each tool step's text apart can put it back where it was written. May be
+    # empty: the held run could not be told apart (a redaction reached across
+    # the join), and the earlier text simply ends where it already ended.
+    continues_segment: bool = False
+    # tool_call: the text before this call is not complete yet -- its last run
+    # is still held and arrives later as a ``continues_segment`` chunk.
+    text_held: bool = False
+    # tool_call / tool_title: the whole (redacted) command when ``title`` is its
+    # raw fallback cut to one line, ``""`` when ``title`` is a derived action.
+    raw_title: str = ""
+    # text_chunk: this text is only the adapter's control notices (claude's
+    # "Compacting..."), not the model's answer. Renderers show it as usual;
+    # the compaction replay guard does not count it as output.
+    control_notice: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -119,12 +170,16 @@ class OutputEvent:
             "title": self.title,
             "tool_kind": self.tool_kind,
             "tool_purpose": self.tool_purpose,
+            "tool_status": self.tool_status,
             "options": [dict(o) for o in self.options],
             "tool_input": self.tool_input,
             "request_id": self.request_id,
             "context_usage_pct": self.context_usage_pct,
             "stop_reason": self.stop_reason,
             "notice": self.notice,
+            "continues_segment": self.continues_segment,
+            "text_held": self.text_held,
+            "raw_title": self.raw_title,
         }
 
 
@@ -142,6 +197,7 @@ def chunk_text(text: str, max_chars: int) -> list[str]:
     return [text[i : i + max_chars] for i in range(0, len(text), max_chars)]
 
 
+@redaction_seams.in_seam(redaction_seams.CHANNELS)
 def chunk_for_transport(
     text: str,
     capabilities: TransportCapabilities,
@@ -284,7 +340,12 @@ def cap_choices(
     return choices[:n], choices[n:]
 
 
-def display_safe_for(text: str, capabilities: TransportCapabilities) -> str:
+def display_safe_for(
+    text: str,
+    capabilities: TransportCapabilities,
+    *,
+    redactor: Callable[[str], str] | None = None,
+) -> str:
     """:func:`display_safe`, with the mention defang applied only where it belongs.
 
     The channel-NEUTRAL proactive sinks (the dashboard's channel-addressed send and
@@ -303,9 +364,13 @@ def display_safe_for(text: str, capabilities: TransportCapabilities) -> str:
     Control-tag comments are stripped first, same as :func:`display_safe` —
     the deterministic backstop against a dashboard-authored control tag
     reaching channel users as literal text.
+
+    ``redactor`` defaults to ``_default_redactor``. A caller in a composed host
+    passes ``redact_via_context`` so companion credential patterns apply too, the
+    same reason :func:`chunk_for_transport` takes one.
     """
     text = strip_control_comments(text or "")
-    safe, _ = redact_for_display(text, _default_redactor)
+    safe, _ = redact_for_display(text, redactor or _default_redactor)
     if not capabilities.mention_grammars:
         return safe
     return safe.replace("@", "@\u200b").replace("<!", "<\u200b!")
@@ -324,6 +389,53 @@ def session_provenance_tag(session_key: str) -> str:
     if not session_key:
         return ""
     return hashlib.sha256(session_key.encode("utf-8")).hexdigest()[:12]
+
+
+def trusted_mcp_identity(event: object) -> tuple[str, str]:
+    """``(server, tool)`` of the MCP tool a permission *event* asks about, or ``("", "")``.
+
+    Read from the ``_meta.kiro`` identity the ACP layer marked ``mcp_identity_trusted``,
+    never from the title the model wrote, and only when it names a server: a built-in
+    or a shell call has no server, and an unproven pair names nothing an approver can
+    rely on. Each field is type-checked, so an event shape that lacks them (a shim, a
+    stand-in) reads as unproven rather than as an attribute that merely exists.
+    """
+    if getattr(event, "mcp_identity_trusted", False) is not True:
+        return "", ""
+    server, tool = getattr(event, "mcp_server_name", ""), getattr(event, "tool_name", "")
+    if not isinstance(server, str) or not server.strip():
+        return "", ""
+    return server, tool if isinstance(tool, str) else ""
+
+
+#: Bound on each name an approval prompt's MCP identity line shows, taken BEFORE the
+#: channel's escaping: a kept name runs to 512 characters and escaping can grow it
+#: fourfold, so two unbounded names could pass the 3000 characters Slack allows one
+#: text.
+MCP_IDENTITY_NAME_MAX = 200
+
+
+def mcp_identity_line(server: str, tool: str, fmt: Callable[[str], str] = str) -> str:
+    """The line naming the MCP server and tool an approval prompt asks about, or ``""``.
+
+    *server* and *tool* are :attr:`Renderer.prompt_mcp_identity`, the trusted
+    ``_meta.kiro`` pair, not the title: ``email_send`` on a prompt does not say which
+    server sends the mail, and the model chooses the title. ``""`` when no server is
+    named, so a built-in or unproven call's prompt is unchanged. Each name is
+    stripped, scrubbed like every other string a prompt posts, and cut to
+    :data:`MCP_IDENTITY_NAME_MAX`; only THEN does *fmt* apply the channel's own
+    escaping and styling, so the cut can never split an escape. A blank tool reads
+    ``unnamed tool``. The Slack, Teams, Webex, WhatsApp and Telegram prompts draw
+    their identity line here.
+    """
+    if not server.strip():
+        return ""
+    shown: list[str] = []
+    for name in (server.strip(), tool.strip() or "unnamed tool"):
+        name, _ = redact_exfiltration_urls(name)
+        name, _ = redact_credentials(name)
+        shown.append(fmt(name[:MCP_IDENTITY_NAME_MAX]))
+    return f"MCP tool: {shown[0]} / {shown[1]}"
 
 
 def new_approval_nonce() -> str:
@@ -377,12 +489,22 @@ def _default_redactor(text: str) -> str:
     dependencies -- the same module ``messaging.driver`` imports directly for its
     own stream redaction -- so this adds no import-time cost and nothing that
     could touch an event loop.
+
+    Text the credential plan leaves as written is returned after that one plan:
+    the URL pass replaces only values the same plan reads inside a URL, so on such
+    text it is a no-op and the pair returns the text unchanged. Every display
+    reading of a clean message is such text, so a message costs one plan per
+    reading rather than two. Any other text goes through the pair.
     """
-    out, _ = redact_exfiltration_urls(text or "")
+    text = text or ""
+    if redact_credentials(text)[0] == text:
+        return text
+    out, _ = redact_exfiltration_urls(text)
     out, _ = redact_credentials(out)
     return out
 
 
+@redaction_seams.in_seam(redaction_seams.CHANNELS)
 def display_safe(text: str) -> str:
     """Redact *text* against what the platform will SHOW, then defang mentions.
 
@@ -411,6 +533,13 @@ def display_safe(text: str) -> str:
     text = strip_control_comments(text or "")
     safe, _ = redact_for_display(text, _default_redactor)
     return safe.replace("@", "@\u200b").replace("<!", "<\u200b!")
+
+
+#: The host-written label that opens the echo of a message a person typed in
+#: the dashboard, on Slack (bold) and every other linked channel (plain). It
+#: says where the message came from, so a remote reader does not take it for
+#: the agent's own output next to the "Thinking…" placeholder.
+MIRROR_ECHO_LABEL = "Sent from Kiro Crew:"
 
 
 def credential_redaction_notice(count: int) -> str:
@@ -451,81 +580,45 @@ def credential_redaction_notice(count: int) -> str:
     )
 
 
-def redaction_notice(cred_count: int, url_count: int) -> str:
-    """The notice a channel sends after delivering text EITHER redactor rewrote.
+def redaction_notice(cred_count: int, url_count: int = 0) -> str:
+    """The notice a channel sends after delivering text the redactors rewrote.
 
-    Every channel delivery surface runs two body rewriters over the text it
-    ships -- ``security.redact_exfiltration_urls`` then
-    ``security.redact_credentials`` -- so the placeholder a reader sees can come
-    from either. ``cred_count`` is the number of ``CREDENTIAL_REDACTION_TAGS``
-    placeholders in the delivered text; ``url_count`` is the number of
-    ``EXFILTRATION_REDACTION_TAG_PREFIX`` placeholders (that tag interpolates the
-    redacted domain, so callers count it by prefix, never by equality). Like
-    :func:`credential_redaction_notice`, this carries NO secret bytes and no
-    redacted URL: only the counts are used, so the domain the tag names never
-    reaches the sentence.
+    Every channel delivery surface runs ``security.redact_exfiltration_urls`` then
+    ``security.redact_credentials`` over the text it ships. Both mask credential
+    VALUES only (inside a URL or not) and neither replaces a URL whole, so every
+    placeholder a reader sees is a credential tag. ``cred_count`` is the number of
+    ``CREDENTIAL_REDACTION_TAGS`` placeholders in the delivered text, and the
+    sentence is :func:`credential_redaction_notice`'s.
 
-    Worded BY KIND because the remedies differ: a credential needs the secret
-    re-entered where the command runs; a rewritten URL needs the original link
-    re-checked from a trusted source. Telling a reader whose URL was rewritten to
-    "supply the secret yourself" names a remedy that cannot help them, which is
-    the gap this closes. The credential-only sentence is delegated to
-    :func:`credential_redaction_notice` unchanged, so a surface that adopts this
-    builder ships byte-identical wording for the case it already covered.
+    ``url_count`` is the second count :func:`count_redaction_tags` returns, which
+    is always 0; it stays in the signature for the surfaces that pass both counts
+    through, and a non-zero one is a caller bug.
 
     Same delivery contract as the credential notice: plain text, no markup, no
     emoji, one string for every channel, sent as its own message BELOW the
-    answer. At least one count must be non-zero -- the caller gates on that, and
-    a zero/zero call is a caller bug rather than a silent empty message.
+    answer. The credential count must be non-zero -- the caller gates on that,
+    and a zero call is a caller bug rather than a silent empty message.
     """
-    if cred_count < 0 or url_count < 0 or not (cred_count or url_count):
-        raise ValueError("redaction_notice needs at least one placeholder to describe")
-    if not url_count:
-        return credential_redaction_notice(cred_count)
-    subjects: list[str] = []
-    if cred_count:
-        subjects.append("a credential" if cred_count == 1 else f"{cred_count} credentials")
-    subjects.append("a suspicious URL" if url_count == 1 else f"{url_count} suspicious URLs")
-    subject = " and ".join(subjects)
-    subject = subject[0].upper() + subject[1:]
-    verb = "was" if (cred_count + url_count) == 1 else "were"
-    if cred_count:
-        remedy = (
-            "supply the secret yourself on the machine where you run it, and "
-            "re-check any redacted URL against a trusted source."
-        )
-    else:
-        remedy = "re-check the original URL against a trusted source before using it."
-    return (
-        f"Security notice: {subject} in the message above {verb} replaced with a "
-        f"redaction placeholder. Any command or link shown will not work if you "
-        f"paste it as-is; {remedy}"
-    )
+    if cred_count < 1 or url_count:
+        raise ValueError("redaction_notice needs at least one credential placeholder to describe")
+    return credential_redaction_notice(cred_count)
 
 
 def count_redaction_tags(text: str) -> tuple[int, int]:
-    """Count both redaction placeholder kinds in delivered text.
+    """Count the redaction placeholders in delivered text.
 
-    Returns ``(cred_count, url_count)`` — the two arguments
-    :func:`redaction_notice` takes, in its order. Every delivery surface that
-    posts a notice needs the same two tallies over the text that actually
-    shipped, and each kind counts differently: a credential tag is a CLOSED set
-    of constant strings (``CREDENTIAL_REDACTION_TAGS``), matched exactly and
-    summed so an encoded-credential-only answer is not missed, while the URL
-    tag interpolates the redacted domain and so has no constant form — it is
-    counted by ``EXFILTRATION_REDACTION_TAG_PREFIX`` prefix, never by equality.
+    Returns ``(cred_count, url_count)`` -- the two arguments
+    :func:`redaction_notice` takes, in its order. A credential tag is a CLOSED
+    set of constant strings (``CREDENTIAL_REDACTION_TAGS``), matched exactly and
+    summed so an encoded-credential-only answer is not missed. ``url_count`` is
+    always 0: no redactor replaces a URL whole, and a credential inside a URL is
+    counted as a credential.
 
-    One shared counter exists so a surface cannot adopt half the tally: a
-    site that counts credentials but forgets the URL prefix (or vice versa)
-    posts a notice worded for the wrong remedy, which is the gap the two-kind
-    notice closes. Count from the DELIVERED text rather than a redactor's
-    warnings list: chunked surfaces redact on the way out, so re-redacting the
-    assembled answer reports nothing while the placeholders are plainly
-    visible in what shipped.
+    Count from the DELIVERED text rather than a redactor's warnings list:
+    chunked surfaces redact on the way out, so re-redacting the assembled answer
+    reports nothing while the placeholders are plainly visible in what shipped.
     """
-    cred_count = sum(text.count(tag) for tag in CREDENTIAL_REDACTION_TAGS)
-    url_count = text.count(EXFILTRATION_REDACTION_TAG_PREFIX)
-    return cred_count, url_count
+    return sum(text.count(tag) for tag in CREDENTIAL_REDACTION_TAGS), 0
 
 
 def repaired_after_a_sent_tail(
@@ -690,7 +783,7 @@ def split_options_trailer(text: str, *, hide_partial: bool = False) -> tuple[str
     *hide_partial* is that question, and the channels genuinely answer it
     differently:
 
-    * ``True`` -- a STREAMING surface (Discord, Telegram, Teams, WeCom, and Webex's
+    * ``True`` -- a STREAMING surface's live frames (Discord, Telegram, WeCom and Webex's
       status frame). The text is still arriving, so a partial marker really may be
       a marker mid-flight, and showing reserved protocol as raw text is the cost
       being avoided. Safe there precisely because the frame is transient: the next
@@ -701,10 +794,10 @@ def split_options_trailer(text: str, *, hide_partial: bool = False) -> tuple[str
       so it is quoted prose and is kept even here: cutting it would be the
       permanent loss described below, wearing a streaming excuse.
     * ``False`` -- a BUFFERED surface that sends once (Slack's extraction, Webex's
-      final answer, and this module's own zero-widget path). Such a caller cannot
-      tell a live fragment from the assistant's prose, and cutting prose is
-      PERMANENT data loss: a reply ending ``see the [OPTIONS section`` must keep
-      its last four words.
+      final answer, the final seal of Discord, Telegram, Teams and WeCom, and this
+      module's own zero-widget path). Such a caller cannot tell a live fragment
+      from the assistant's prose, and cutting prose is PERMANENT data loss: a reply
+      ending ``see the [OPTIONS section`` must keep its last four words.
 
     The default is ``False`` because the two failure directions are not
     symmetric -- a needless keep flashes reserved markup for one frame, a needless
@@ -718,7 +811,7 @@ def split_options_trailer(text: str, *, hide_partial: bool = False) -> tuple[str
     text = relocate_glued_tail_marker(text)
     match = OPTIONS_RE_TRAILER.search(text)
     if match:
-        choices = [c.strip() for c in match.group("labels").split("|") if c.strip()]
+        choices = option_labels(match.group("labels"))
         return text[: match.start()].rstrip(), choices
     if hide_partial:
         idx = text.rfind("[OPTIONS")
@@ -730,10 +823,10 @@ def split_options_trailer(text: str, *, hide_partial: bool = False) -> tuple[str
         # already pins for ASCII. Spelling it ASCII-only made that rule miss a
         # marker whose only closers are lookalikes (``[OPTIONS: 【重要】修复 |
         # 跳过】``), and the cut there is the permanent kind described below:
-        # WeCom's sealed frame and its persisted history entry, and the Discord
-        # and Telegram ``self._buf = [body]`` reseat, would show the leading
-        # prose with the entire option list deleted and no pills to recover it
-        # from. Widening here can only ever KEEP more text, never cut more.
+        # a Discord or Telegram steer seal's ``self._buf = [body]`` reseat
+        # would show the leading prose with the entire option list deleted and
+        # no pills to recover it from. Widening here can only ever KEEP more
+        # text, never cut more.
         #
         # Not the same question as ``split_trailing_protocol_suffix``'s probe,
         # which asks "is this tail COMPLETE?" and must stay ASCII-only (see the
@@ -748,16 +841,15 @@ def split_options_trailer(text: str, *, hide_partial: bool = False) -> tuple[str
             # fragment is the assistant's PROSE and holding it back protects
             # nothing. It costs plenty: the trim point is wherever the quoted
             # token sits, everything after it to buffer end goes with it, and
-            # when no ``]`` ever arrives the sealed frame re-trims too, so the
-            # transient-frame consolation above does not apply. Locating a
-            # marker by substring without asking whether it READS as one is
-            # the bug fixed at the directive seam; this is the same
-            # rule at the trailer seam. Only the tail-most occurrence can be
+            # when no ``]`` ever arrives a steer seal re-trims too, so the
+            # transient-frame consolation above does not apply. The directive
+            # seam follows the same rule: a marker counts only if it READS as
+            # one, not by substring. Only the tail-most occurrence can be
             # mid-flight -- a stream appends, so text after an opener means
             # that opener was never in flight -- which is why one viability
             # check here beats walking earlier occurrences.
             tail = text[idx + len("[OPTIONS") :]
-            if not tail or tail.startswith(":"):
+            if not tail or (tail.startswith(":") and not crosses_line(tail)):
                 # A LINE-LEADING Markdown wrapper run abutting the fragment is
                 # part of the marker-to-be (``**[OPTIONS: A``): cutting at the
                 # ``[`` alone publishes a stray ``**`` on this frame. Widen the
@@ -795,9 +887,9 @@ def render_options_as_text(text: str, capabilities: TransportCapabilities) -> st
     Parsing is :func:`split_options_trailer`, at its buffered default: these
     callers do not stream, they send whole text once, so an unfinished
     ``[OPTIONS`` tail is the assistant's prose here and is kept. The one
-    zero-widget channel that DOES stream (WeCom) asks for ``hide_partial=True`` in
-    its own ``wecom.renderer._render_options_as_text``, where the cost is a
-    transient flash whose next frame replaces the bubble anyway.
+    zero-widget channel that DOES stream (WeCom) asks for ``hide_partial=True`` on
+    its live frames, in its own ``wecom.renderer._render_options_as_text``, where
+    the cost is a transient flash whose next frame replaces the bubble anyway.
 
     A matched-but-EMPTY trailer (``[OPTIONS: ]``) still has the marker stripped:
     ``split_options_trailer`` returns the body without it and no choices. With no
@@ -807,6 +899,20 @@ def render_options_as_text(text: str, capabilities: TransportCapabilities) -> st
     if not choices:
         return body
     return _append_block(body, format_overflow(choices, start=0, capabilities=capabilities))
+
+
+def take_back_buffered(buf: list[str], text: str) -> bool:
+    """Take *text* off the end of a reply held whole until ``on_done``; whether it was there.
+
+    For :meth:`Renderer.on_refusal_hop` on a renderer that sends nothing of the
+    reply before the turn ends. Only an exact tail is cut: a buffer that does not
+    end with *text* (the renderer added its own text inside it) keeps everything.
+    """
+    joined = "".join(buf)
+    if not text or not joined.endswith(text):
+        return False
+    buf[:] = [joined[: len(joined) - len(text)]]
+    return True
 
 
 class Renderer(ABC):
@@ -820,6 +926,24 @@ class Renderer(ABC):
     #: reads this instead of matching the title. ``""`` when the transport sent
     #: no identity.
     current_tool_name: str = ""
+    #: Whether the text before the tool call ``on_tool_call`` is rendering is
+    #: still incomplete (``OutputEvent.text_held``), set by :meth:`dispatch`
+    #: before the hook runs. True means its last run arrives later through
+    #: :meth:`on_text_continuation`.
+    tool_text_held: bool = False
+    #: The whole command behind the raw-fallback title of the tool call
+    #: ``on_tool_call`` is rendering (``OutputEvent.raw_title``), set by
+    #: :meth:`dispatch` before the hook runs; ``""`` for a derived title.
+    current_tool_raw_title: str = ""
+    #: ``(server, tool)`` of the MCP tool the prompt ``on_prompt_choice`` is rendering
+    #: asks about (``OutputEvent.mcp_server`` / ``tool_name``), set by :meth:`dispatch`
+    #: for that one call and cleared after it, so a later direct call cannot show
+    #: another tool's server. Never model-authored, unlike ``tool_title``.
+    prompt_mcp_identity: tuple[str, str] = ("", "")
+    #: The high-risk line of the prompt ``on_prompt_choice`` is rendering
+    #: (``OutputEvent.notice`` on ``PROMPT_CHOICE``), set and cleared like
+    #: :attr:`prompt_mcp_identity`; ``""`` for an ordinary prompt.
+    prompt_notice: str = ""
     #: The driver's empty-turn verdict for the turn being finalized
     #: (``OutputEvent.notice`` on ``DONE``), set by :meth:`dispatch` before
     #: ``on_done`` runs. Non-empty means the turn closed with no assistant text
@@ -829,6 +953,10 @@ class Renderer(ABC):
     #: turn that produced text, a cancelled turn, and every turn on a renderer
     #: that never received a ``DONE`` (a close after an exception).
     empty_turn_notice: str = ""
+    #: Whether this renderer took back the text of the last refusal hop
+    #: (:meth:`on_refusal_hop`), so a ``REFUSAL_KEPT`` puts it back here and
+    #: nowhere else.
+    refusal_taken: bool = False
 
     def __init__(self, capabilities: TransportCapabilities) -> None:
         self.capabilities = capabilities
@@ -938,9 +1066,60 @@ class Renderer(ABC):
         """
         return None
 
+    def localize_notice(self, notice: str) -> str:
+        """The words this surface shows for a driver *notice* it gets as text.
+
+        The driver states every notice in English and records that sentence; a
+        surface whose users read another language overrides this to word it for
+        them, as it already does for the ``DONE`` notice.
+        """
+        return notice
+
     @abstractmethod
     async def on_text_chunk(self, text: str) -> None:
         """Render a streamed assistant text chunk."""
+
+    async def on_text_continuation(self, text: str) -> None:
+        """Render the held end of the text that came before the last tool call.
+
+        The default joins it to the stream like any other chunk, which is what
+        every renderer that lays a turn's text end to end wants: the text it
+        sees is byte for byte what it saw before the chunk was split off. A
+        renderer that keeps each tool step's text apart (Slack folds the text
+        before a call into that call's step) overrides this to add the run to
+        the step it belongs to. ``text`` may be empty: the earlier text is
+        complete as it stands.
+        """
+        if text:
+            await self.on_text_chunk(text)
+
+    async def retract_text(self) -> None:
+        """Take back the text this turn has written: its attempt is being replayed.
+
+        The shared pipeline calls this right before it replays a turn that a
+        transient compaction failure abandoned, into this same renderer. It
+        replays only when everything that attempt wrote was adapter control
+        notices (``OutputEvent.control_notice``: "Compacting...", "Compacting
+        failed: ..."), so the text taken back is those notices, which would
+        otherwise sit above the replay's answer. The default keeps it; a renderer
+        that buffers the forming reply, or shows it live, drops it here and keeps
+        whatever it has already made final.
+        """
+        return None
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        """Take back *text*, the refused model's text a refusal hop cut; whether it did.
+
+        On a content-filter refusal kiro-cli streams the refused model's text,
+        then a ``model_fallback`` hop, then the fallback's answer. The driver
+        cuts the text since the last tool call from the reply (``RefusalHopText``)
+        and hands it here, already sent as ``TEXT_CHUNK`` events. A renderer
+        takes back only what it still holds unsent or can rewrite, and returns
+        True; the default keeps what it showed and returns False. When nothing
+        answers the hop, ``REFUSAL_KEPT`` puts the text back on a renderer that
+        took it, through :meth:`on_text_chunk`.
+        """
+        return False
 
     @abstractmethod
     async def on_thinking(self, text: str) -> None:
@@ -955,6 +1134,35 @@ class Renderer(ABC):
         Mirrors the native uniform ``EVENT_TOOL_CALL`` semantics: each call
         marks the previous task complete and starts a new in-progress task.
         """
+
+    async def on_tool_result(self, tool_call_id: str, tool_status: str) -> None:
+        """Record a tool call's TERMINAL outcome, so its card is honest.
+
+        ``tool_status`` is one of ``acp.types.TERMINAL_TOOL_STATUSES``;
+        "completed" is success and anything else ("failed" / "cancelled" /
+        "canceled" / "refused") is a call that did not succeed. The default is a
+        no-op: ``on_tool_call`` already marks the PREVIOUS task complete when the
+        next call starts, so a renderer that does not distinguish outcomes keeps
+        its existing behaviour. A renderer that wants per-call accounting (a
+        failed card, an "N succeeded · M failed" summary) overrides this and
+        keys the open call's finalization on the status instead of marking every
+        card complete. Not abstract, for the same reason ``on_steer_consumed``
+        is not: a channel that has nowhere to show an outcome owes nothing here.
+        """
+        return None
+
+    async def on_tool_title(self, tool_call_id: str, title: str, raw_title: str = "") -> None:
+        """Rename the card of a call already announced by ``on_tool_call``.
+
+        A backend whose capabilities say ``refines_tool_call_titles`` names a call
+        before its input has streamed ("Read", "Terminal") and sends its real
+        title later; the driver sends that title here when it differs from the
+        one it last sent for the call. ``raw_title`` is as on ``TOOL_CALL``.
+        The default is a no-op, so a renderer that shows no per-call title keeps
+        the first one; one that does renames that call's card in place and opens
+        no new one.
+        """
+        return None
 
     @abstractmethod
     async def on_prompt_choice(
@@ -1005,22 +1213,37 @@ class Renderer(ABC):
     async def dispatch(self, event: OutputEvent) -> None:
         """Route ``event`` to the matching ``on_*`` handler."""
         if event.kind == TEXT_CHUNK:
-            await self.on_text_chunk(event.text)
+            if event.continues_segment:
+                await self.on_text_continuation(event.text)
+            else:
+                await self.on_text_chunk(event.text)
         elif event.kind == THINKING:
             await self.on_thinking(event.text)
         elif event.kind == TOOL_CALL:
             self.current_tool_name = event.tool_name or ""
+            self.tool_text_held = event.text_held
+            self.current_tool_raw_title = event.raw_title
             await self.on_tool_call(
                 event.tool_call_id, event.title, event.tool_kind, event.tool_purpose
             )
+        elif event.kind == TOOL_RESULT:
+            await self.on_tool_result(event.tool_call_id, event.tool_status)
+        elif event.kind == TOOL_TITLE:
+            await self.on_tool_title(event.tool_call_id, event.title, event.raw_title)
         elif event.kind == PROMPT_CHOICE:
-            await self.on_prompt_choice(
-                event.options,
-                event.request_id,
-                event.title,
-                event.tool_purpose,
-                event.tool_input,
-            )
+            self.prompt_mcp_identity = (event.mcp_server, event.tool_name)
+            self.prompt_notice = event.notice
+            try:
+                await self.on_prompt_choice(
+                    event.options,
+                    event.request_id,
+                    event.title,
+                    event.tool_purpose,
+                    event.tool_input,
+                )
+            finally:
+                self.prompt_mcp_identity = ("", "")
+                self.prompt_notice = ""
         elif event.kind == COMPACTION:
             await self.on_compaction(event.context_usage_pct)
         elif event.kind == DONE:
@@ -1028,6 +1251,12 @@ class Renderer(ABC):
             await self.on_done(event.stop_reason)
         elif event.kind == STEER_CONSUMED:
             await self.on_steer_consumed(event.text)
+        elif event.kind == REFUSAL_HOP:
+            self.refusal_taken = await self.on_refusal_hop(event.text)
+        elif event.kind == REFUSAL_KEPT:
+            if self.refusal_taken:
+                self.refusal_taken = False
+                await self.on_text_chunk(event.text)
         else:
             raise ValueError(f"unknown output event kind: {event.kind!r}")
 

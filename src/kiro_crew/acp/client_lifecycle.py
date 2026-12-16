@@ -8,29 +8,34 @@ Each function here whose first parameter is ``self`` is an ``AcpClient`` method:
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_background_launches``, ``_bound_workspace_fd``, ``_buffer``,
-``_cancel_grace_secs``, ``_cancel_ts``, ``_cancelled``, ``_capability_projection_gaps``,
-``_channel_id``, ``_child_pids``, ``_claude_settings_authored``,
-``_claude_settings_claim_unrevoked``, ``_claude_settings_shared``,
-``_claude_settings_written``, ``_confirmed_capability_session``, ``_consult_future``,
-``_fork_request``, ``_kill_sent``, ``_last_activity``, ``_last_stop_reason``,
-``_liveness_oracle``, ``_loaded_capability_template``, ``_mcp_ref_spec``,
-``_mcp_report``, ``_mcp_report_frame_floor``, ``_oauth_emitted_servers``,
-``_opencode_denies_in_force``, ``_opencode_denies_unenforced``,
-``_opencode_native_mounts``, ``_pending_oauth_requests``,
-``_permission_surface_share_validated``, ``_pi_mcp_handoff``, ``_pi_mcp_server_names``,
-``_pid``, ``_process``, ``_process_instance``, ``_process_tree_confirmed_dead``,
-``_prompt_or_tool_seen``, ``_resume_session_id``, ``_resumed``, ``_sandbox_cleanup``,
-``_session_agent_spec``, ``_session_harness_deny_rules``, ``_session_id``,
-``_session_key``, ``_session_mcp_cache``, ``_session_mcp_snapshot``,
-``_session_mcp_unhonoured``, ``_spawn_start_token``, ``_spawn_work_dir``,
-``_spec_denied_tools``, ``_spec_zero_tools``, ``_stderr_lines``, ``_stderr_task``,
-``_stdin_stalled``, ``_windows_tree_cleanup_failed``.
+Instance fields written: ``_background_launches``, ``_between_turn_credits``,
+``_bound_workspace_fd``, ``_buffer``, ``_cancel_grace_secs``, ``_cancel_ts``,
+``_cancelled``, ``_capability_projection_gaps``, ``_channel_id``, ``_child_pids``,
+``_confirmed_capability_session``, ``_consult_future``, ``_copilot_mcp_config_path``,
+``_crew_bridge_snapshots``, ``_fork_request``, ``_kill_sent``, ``_last_activity``,
+``_last_stop_reason``, ``_liveness_oracle``, ``_loaded_capability_template``,
+``_mcp_json_names``, ``_mcp_lag_dropped``, ``_mcp_ref_spec``, ``_mcp_report``,
+``_mcp_report_frame_floor``,
+``_mcp_spec_dropped``, ``_mcp_stub_lost``, ``_mcp_withheld``, ``_member_stub_allowlist``,
+``_mimocode_governed_stop``,
+``_oauth_emitted_servers``, ``_pending_oauth_requests``, ``_pi_mcp_handoff``,
+``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_switched_off_tools``,
+``_pi_worker_stub_names``, ``_pid``,
+``_process``, ``_process_adapter``, ``_process_instance``, ``_process_tree_confirmed_dead``,
+``_prompt_or_tool_seen``, ``_resume_session_id``, ``_resumed``, ``_retryable_stderr_line``,
+``_sandbox_cleanup``,
+``_scope_unit``, ``_session_agent_spec``, ``_session_harness_deny_rules``, ``_session_id``,
+``_session_key``,
+``_session_mcp_cache``, ``_session_mcp_snapshot``, ``_session_mcp_unhonoured``,
+``_spawn_start_token``, ``_spawn_work_dir``, ``_spec_denied_tools``,
+``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_write_cwd``,
+``_spec_zero_tools``, ``_stderr_lines``, ``_stderr_task``, ``_stdin_stalled``,
+``_unreaped_pids``, ``_windows_cleanup_receipt``, ``_windows_tree_cleanup_failed``.
 
-Instance fields read: ``_entitlement_probe_inflight``, ``_mcp_gateway_socket``,
+Instance fields read: ``_acp_backend``, ``_entitlement_probe_inflight``, ``_mcp_gateway_socket``,
 ``_native_skill_projection``, ``_sandbox_hidden_dirs``, ``_sandbox_mode``,
-``_sandbox_wrapped_by_crew``, ``_seed_owner``, ``_start_time``, ``_stub_session_token``,
-``_work_dir``, ``last_prompt_stats``, ``memory_mode``.
+``_sandbox_wrapped_by_crew``, ``_start_time``, ``_stub_session_token``, ``_work_dir``,
+``last_prompt_stats``, ``memory_mode``.
 """
 
 from __future__ import annotations
@@ -42,27 +47,34 @@ import os
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
-from kiro_crew import platform_compat
-from kiro_crew.acp import runtime_process_tree, seed_provenance
+from kiro_crew import platform_compat, process_identity
+from kiro_crew.acp import raw_sdk_tasks, runtime_process_tree, transport_errors
 from kiro_crew.acp._dispatch import BackgroundLaunchRecord
 from kiro_crew.acp.client_spawn_env import KIRO_CLI_BIN
 from kiro_crew.acp.client_timeouts import (
     _CANCEL_GRACE_SECS,
+    _EOF_EXIT_GRACE_SECS,
     _SUPPRESSED_STDERR_SUMMARY_INTERVAL_SECS,
 )
 from kiro_crew.acp.liveness import LivenessOracle, _consume_future_exception
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime_process_tree import ChildRecord
+from kiro_crew.acp.runtime_tree_kill import kill_ending_session_leftovers
+from kiro_crew.acp.stale_compaction import clear_stale_compaction_state
 from kiro_crew.acp.transport_errors import (
+    AcpDelegateLaunchFailed,
     AcpError,
     AcpSandboxInitFailed,
+    delegate_launch_failed,
+    delegate_launch_failure_message,
     is_sandbox_init_failure_output,
     registration_throttle_line,
     sandbox_init_failure,
 )
 from kiro_crew.acp.transport_framing import settle_drain
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.mcp_gateway.claim import schedule_claim
+from kiro_crew.mcp_gateway.claim import RekeyHandoff, forget_agent_binding, schedule_claim
+from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.sandbox import (
     BoundWorkspaceMismatch,
     release_bound_agent_workspace,
@@ -82,44 +94,22 @@ logger = logging.getLogger("kiro_crew.acp.client")
 _T = TypeVar("_T")
 
 
-# High-frequency, content-free adapter stderr diagnostics that _drain_stderr()
-# drops instead of forwarding as per-line WARNINGs.  The driving case is the
-# claude-agent-acp "Unexpected case: {...thinking_tokens...}" line.  Mechanism
-# (confirmed by reading the vendored adapter, dist/acp-agent.js): the backend
-# emits a `system` message with subtype `thinking_tokens`, but the adapter's
-# `switch (message.subtype)` enumerates ~18 known subtypes (init, status,
-# compact_boundary, memory_recall, api_retry, ...) and routes anything else to
-# `default: unreachable(message)`, which does `logger.error("Unexpected case:
-# " + JSON.stringify(message))` to stderr — one line per token delta.  Measured
-# at ~10 lines/sec during active thinking (one line per 2-4 thinking tokens; the
-# payload is only estimated_tokens/_delta/uuid/session_id — no response content,
-# so dropping them loses nothing).
+# High-frequency, content-free adapter stderr lines that _drain_stderr() drops
+# instead of forwarding as per-line WARNINGs. The driving case is
+# claude-agent-acp's "Unexpected case: {...thinking_tokens...}": the adapter's
+# `switch (message.subtype)` (dist/acp-agent.js) does not list the backend's
+# `thinking_tokens` system subtype, so its `default: unreachable(message)` logs
+# one line per token delta, about 10 lines/sec while thinking. The payload is
+# only estimated_tokens/_delta/uuid/session_id, so dropping it loses nothing.
+# The real fix is upstream (add the case or bump the vendored adapter).
 #
-# This is a forward-compat gap in the adapter, NOT new behavior in a specific
-# backend build: the `thinking_tokens` event is present in both 2.1.165.357
-# and 2.1.168.358 (verified by string-matching both bundled `claude` binaries —
-# identical occurrences), so it predates the .168 update that drew attention to
-# it.  Exactly when it began appearing in our logs is unconfirmed.  The cleaner
-# long-term fix is upstream (add a `thinking_tokens` case to the adapter / bump
-# the vendored version); this filter is the version-agnostic stopgap that also
-# absorbs the next unenumerated subtype's flood.
+# Dropped rather than downgraded because gateway.log rotates at 2MB x 3
+# (cli_logging.py), so a burst would push real diagnostics out, and each
+# forwarded line costs a synchronous file write plus two redaction passes on the
+# gateway event loop. This reduces log volume; it is not a fix for any stall.
 #
-# Why drop rather than just downgrade the level:
-#   1. Log hygiene — gateway.log uses a RotatingFileHandler(maxBytes=2MB,
-#      backupCount=3) (see cli_logging.py), so a sustained burst rolls genuine
-#      diagnostics out of the retained 8MB window.
-#   2. Event-loop load — the file handler is a plain *synchronous* handler and
-#      _drain_stderr runs as a task on the gateway event loop, so each forwarded
-#      line costs a synchronous file write + two regex redaction passes on the
-#      same loop that streams responses.  Per-session the cost is small; it
-#      compounds across concurrent thinking sessions.
-# (This is a log-volume / event-loop-load reduction, NOT a fix for any
-# turn-stall or "agent not responding" symptom — no such causal link was
-# established.)
-#
-# Match on a stable substring (not the full JSON) so the filter survives field
-# changes, and keep the tuple NARROW so a genuine error line is never silently
-# swallowed.
+# Match a stable substring, not the full JSON, and keep the tuple NARROW so a
+# genuine error line is never swallowed.
 _SUPPRESSED_STDERR_MARKERS = ("thinking_tokens",)
 
 
@@ -161,14 +151,24 @@ def rekey(
     channel_id: str | None = None,
     crew_agent: str = "",
     watchdog: object | None = None,
-) -> None:
+) -> RekeyHandoff:
     """Re-key this client for a different session (used by warm pool).
+
+    Returns the identity hand-off it started: the claim and the signed-mapping
+    publication. The async caller awaits them with
+    ``mcp_gateway.claim.await_rekey_handoff`` before the session's first request.
 
     ``crew_agent`` and ``watchdog`` exist only for signature parity with
     AcpSessionProvider.rekey (session_allocation_parts/get_or_create.py calls
     provider.client.rekey uniformly): this client's dispatch loop carries no
     per-agent watchdog snapshot, so both are accepted and deliberately not
     stored."""
+    from kiro_crew.aws_vend import state as aws_state
+
+    # A process handed from one chat to another loses its AWS hand-out bearer:
+    # what the earlier chat left running under it would ask as the later chat.
+    if self._session_key and self._session_key != session_key:
+        aws_state.forget_host(self)
     self._session_key = session_key
     self._channel_id = channel_id
     self._last_activity = time.monotonic()
@@ -178,18 +178,24 @@ def rekey(
     # previous session's context_pct to the new chat and the first
     # check_context_usage() compacts an empty conversation.
     self.last_prompt_stats.reset_context_state()
+    # Credits held between turns belong to the session served before the
+    # claim; the claiming session's first turn must not bill them.
+    self._between_turn_credits = 0.0
     # Claim-push: tell gatewayd this runtime PID now belongs to
     # ``session_key`` so every MCP stub connection under it carries the
     # right ``_meta.caller`` immediately — event-driven replacement for
     # the stub-side recaller poll (whose bounded budget stranded pool
-    # runtimes claimed late). Fire-and-forget; no-ops without a gateway
-    # socket or a live process.
-    schedule_claim(
+    # runtimes claimed late). No-ops without a gateway socket or a live
+    # process.
+    claim_task = schedule_claim(
         self._mcp_gateway_socket,
         self._process.pid if self._process else None,
         session_key,
         channel_id,
         self._stub_session_token,
+        self._spawn_work_dir,
+        acp_backend=getattr(self, "_acp_backend", ""),
+        sandbox_mode=confinement_mode(self),
     )
     # The token deliberately SURVIVES a rekey (see __init__: a fresh one would
     # leave the live MCP children carrying a name no claim will ever mention
@@ -197,8 +203,9 @@ def rekey(
     # session. Without this, a child spawned for the previous session resolves
     # its token to that session's key until the first turn republishes — and
     # the claiming session's first tool call is exactly what happens in
-    # between. Fire-and-forget; offloads its own file I/O.
-    schedule_session_token_publish(self._stub_session_token, session_key)
+    # between. Offloads its own file I/O.
+    publication = schedule_session_token_publish(self._stub_session_token, session_key)
+    return claim_task, publication
 
 
 def reclaim(self: AcpClient) -> None:
@@ -224,6 +231,9 @@ def reclaim(self: AcpClient) -> None:
         self._session_key or "",
         self._channel_id,
         self._stub_session_token,
+        self._spawn_work_dir,
+        acp_backend=getattr(self, "_acp_backend", ""),
+        sandbox_mode=confinement_mode(self),
     )
 
 
@@ -288,14 +298,14 @@ async def _session_work_dir(self: AcpClient) -> str:
 async def _cleanup_failed_live_spawn(self: AcpClient) -> None:
     """Kill a failed live child and always release its workspace binding."""
     try:
-        await self._kill_process(force=True)
+        await self._kill_process_ending_leftovers(force=True)
     finally:
         await self._discard_bound_workspace()
         # A failed startup that already wrote the seed owns one too, and the
         # session it belonged to is over -- so it is discarded on exactly the
         # terms a graceful shutdown uses. In the `finally` for the same reason
         # the caller puts `_reset_state` in one: this is the last chance.
-        await self._discard_claude_settings_seed()
+        await self._discard_settings_seed()
 
 
 async def _to_thread_guarding_sandbox(
@@ -350,6 +360,8 @@ async def _drain_stderr(
             continue
         if self.memory_mode == "persistent":
             self._stderr_lines.append(text)
+            if transport_errors.classify_provider_error(text).retryable:
+                self._retryable_stderr_line = (now, text)
             redacted, _ = redact_exfiltration_urls(text)
             redacted, _ = redact_credentials(redacted)
             logger.warning("%s stderr: %s", label, redacted)
@@ -364,14 +376,22 @@ async def _snapshot_process_tree(self: AcpClient) -> None:
 
     Merges with any early snapshot taken in _spawn().  MCP servers
     (the internal MCP server, node) may not exist until after _initialize_session().
+
+    On Windows, where the POSIX walk cannot see a descendant
+    (``runtime_process_tree.walk_observes_descendants``), this is the guarded
+    pass :meth:`refresh_process_tree` runs, with no retry.
     """
+    if not runtime_process_tree.walk_observes_descendants():
+        await self.refresh_process_tree()
+        return
     _loop = asyncio.get_running_loop()
     descendants = await _loop.run_in_executor(
         subprocess_executor(), runtime_process_tree._get_child_pids, self._pid
     )
-    if not descendants:
-        # Retry once — children may not have forked yet
-        await asyncio.sleep(0.5)
+    # Retry once: children may not have forked yet.
+    if not descendants and await runtime_process_tree.wait_for_descendants(
+        runtime_process_tree.EMPTY_WALK_RETRY_DELAY
+    ):
         descendants = await _loop.run_in_executor(
             subprocess_executor(), runtime_process_tree._get_child_pids, self._pid
         )
@@ -423,7 +443,7 @@ async def refresh_process_tree(self: AcpClient) -> None:
 
     The walk is :func:`runtime_process_tree.guarded_tree_pass` in add-only
     mode, the same pass ``AcpRuntime._snapshot_descendants`` runs in replace
-    mode. It stays add-only: the teardown checks each recorded child's
+    mode, with the same Windows walk. It stays add-only: the teardown checks each recorded child's
     identity before it signals one (``_kill_escaped_children``), so a pid
     that left is skipped there rather than dropped here.
     """
@@ -441,11 +461,19 @@ async def refresh_process_tree(self: AcpClient) -> None:
     def _leader_holds() -> bool:
         return self._process is process and platform_compat.get_process_start_id(pid) == start
 
+    # On Windows the walk is the runtime's own: ``attributed_descendants`` from
+    # the leader's spawn identity, every parent-child edge attributed by creation
+    # order, so the rows name the exact processes the dead-parent sweep may end.
+    walk: Callable[[int], list[int]] = (
+        runtime_process_tree._get_child_pids
+        if runtime_process_tree.walk_observes_descendants()
+        else functools.partial(platform_compat.attributed_descendants, root_token=start)
+    )
     result = await runtime_process_tree.guarded_tree_pass(
         pid,
         self._child_pids,
         probes=runtime_process_tree.TreeProbes(
-            walk=runtime_process_tree._get_child_pids,
+            walk=walk,
             capture=runtime_process_tree._capture_child_records,
             start_id=platform_compat.get_process_start_id,
             write=_replace_child_pids,
@@ -473,7 +501,15 @@ async def refresh_process_tree(self: AcpClient) -> None:
     )
 
 
-async def _kill_process(self: AcpClient, *, force: bool = False) -> None:
+async def _kill_process(
+    self: AcpClient,
+    *,
+    force: bool = False,
+    exit_grace: float = 0.0,
+    process: Any = None,
+    start_time: str | None = None,
+    child_pids: dict[int, ChildRecord] | None = None,
+) -> None:
     """Kill the subprocess and wait for it to exit.
 
     Uses process groups (killpg) for clean tree kill, then sweeps
@@ -481,23 +517,51 @@ async def _kill_process(self: AcpClient, *, force: bool = False) -> None:
 
     Args:
         force: If True, kill immediately (used during shutdown).
+        exit_grace: Seconds to wait, once the pipes are closed, for the child
+            to exit on its own before it is killed. Closing stdin is how an ACP
+            client ends a session, and the agent tidies up on it (kiro-cli
+            removes its session lock); a SIGKILL sent at once skips that. Zero,
+            the default, kills without waiting: for a child that stopped
+            reading stdin, and for one that must not run a moment longer.
+        process: A process captured before the caller awaited, with its
+            ``start_time`` identity and ``child_pids`` snapshot. The kill then
+            targets only that process and reads none of ``_process``,
+            ``_pid``, ``_start_time`` or ``_child_pids``; it writes
+            ``_kill_sent`` and ``_windows_tree_cleanup_failed`` only while that
+            process is still this client's, so a replacement spawned meanwhile
+            is never signalled, waited on or marked. ``None`` kills the
+            current process.
     """
-    if self._process and platform_compat.IS_WINDOWS:
-        self._windows_tree_cleanup_failed = True
-        await platform_compat.terminate_windows_asyncio_tree(self._process)
-        self._windows_tree_cleanup_failed = False
+    captured = process is not None
+    proc = process if captured else self._process
+
+    def owns() -> bool:
+        # Re-read at each write, with no await between the check and the write.
+        return not captured or proc is self._process
+
+    if proc and platform_compat.IS_WINDOWS:
+        if owns():
+            self._windows_tree_cleanup_failed = True
+        await platform_compat.terminate_windows_asyncio_tree(proc)
+        if owns():
+            self._windows_tree_cleanup_failed = False
         return
-    if not self._process or self._process.returncode is not None:
+    if not proc or proc.returncode is not None:
         return
-    pid = self._pid
+    pid = proc.pid if captured else self._pid
     if pid is None:  # narrow for mypy — set at _spawn time under the process guard
         return
+    root_start = start_time if captured else getattr(self, "_start_time", None)
+    # Read while the leader is alive: the only group id a signal may use once
+    # the leader has exited, when its number is free for another process.
+    group = process_identity.isolated_group_of(pid, root_start) if exit_grace > 0 else None
     # Close pipes first to unblock any pending reads/writes
-    for pipe in (self._process.stdin, self._process.stdout, self._process.stderr):
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
         if pipe:
             try:
                 pipe.close()  # type: ignore[union-attr]
             except Exception:
+                # One pipe that fails to close must not stop the others or the cleanup below.
                 pass
 
     # Snapshot child PIDs before killing — children in different
@@ -508,7 +572,7 @@ async def _kill_process(self: AcpClient, *, force: bool = False) -> None:
     fresh = await _loop.run_in_executor(
         subprocess_executor(), runtime_process_tree._get_child_pids, pid
     )
-    stored = self._child_pids
+    stored = (child_pids or {}) if captured else self._child_pids
     # Build merged dict: pid → (start_time, basename) (stored has both, fresh needs capture)
     merged: dict[int, ChildRecord] = dict(stored)
     new_pids = [p for p in fresh if p not in merged]
@@ -520,7 +584,47 @@ async def _kill_process(self: AcpClient, *, force: bool = False) -> None:
             )
         )
 
-    if not force:
+    cancelled = False
+    if exit_grace > 0:
+
+        async def _finish_exited() -> None:
+            # The child exited on its own, so its pid is not ours to signal.
+            # What it left behind is still killed: the group first, while a
+            # recorded child in it can vouch that the group is this client's
+            # (which also reaches a member no tree walk saw), then each
+            # recorded child that sits in another group. A group that nothing
+            # vouches for is not signalled; the helper logs that itself.
+            await process_identity._finish_gone_leader(
+                process_identity.ProcessHandle(
+                    pid=pid,
+                    start_id=root_start,
+                    pgid=group,
+                    child_pids=merged,
+                ),
+                who="ACP stop",
+                key=f"PID {pid}",
+            )
+            await _loop.run_in_executor(
+                subprocess_executor(), runtime_process_tree._kill_escaped_children, merged
+            )
+
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=exit_grace)
+        except asyncio.TimeoutError:
+            pass  # still running: killed below, the same way as without a wait
+        except asyncio.CancelledError:
+            # A shutdown is when a cancel arrives, and nothing of the child
+            # may outlive it. The stop is finished below without waiting and
+            # with the children recorded before the wait: one whose parent
+            # exited since is in no later walk. The cancel goes on after it.
+            cancelled = True
+        if proc.returncode is not None:
+            await _finish_exited()
+            if cancelled:
+                raise asyncio.CancelledError
+            return
+
+    if not force and not cancelled:
         try:
             # POSIX: killpg(getpgid) tears down the whole group (setsid at
             # spawn). Windows: taskkill /T /F walks the child tree instead
@@ -528,13 +632,14 @@ async def _kill_process(self: AcpClient, *, force: bool = False) -> None:
             # variant offloads the Windows taskkill spawn to
             # subprocess_executor so the event loop keeps ticking while
             # taskkill.exe runs.
-            self._kill_sent = (int(platform_compat.SIGTERM), "stop requested")
+            if owns():
+                self._kill_sent = (int(platform_compat.SIGTERM), "stop requested")
             logger.info("Sending SIGTERM to ACP PID %s (reason: stop requested)", pid)
             await platform_compat.kill_process_tree_async(pid, platform_compat.SIGTERM)
         except (ProcessLookupError, OSError):
             pass
         try:
-            await asyncio.wait_for(self._process.wait(), timeout=3.0)
+            await asyncio.wait_for(proc.wait(), timeout=3.0)
             # _kill_escaped_children -> _is_our_child -> _get_start_time/
             # _read_basename spawn `ps` on macOS; run it off the loop.
             await _loop.run_in_executor(
@@ -545,22 +650,25 @@ async def _kill_process(self: AcpClient, *, force: bool = False) -> None:
             pass
     # Force kill (async variant offloads Windows taskkill).
     reason = "forced stop" if force else "SIGTERM timed out"
-    self._kill_sent = (int(platform_compat.SIGKILL), reason)
+    if owns():
+        self._kill_sent = (int(platform_compat.SIGKILL), reason)
     logger.info("Sending SIGKILL to ACP PID %s (reason: %s)", pid, reason)
     try:
         await platform_compat.kill_process_tree_async(pid, platform_compat.SIGKILL)
     except (ProcessLookupError, OSError):
         try:
-            self._process.kill()
+            proc.kill()
         except (ProcessLookupError, OSError):
             pass
     await _loop.run_in_executor(
         subprocess_executor(), runtime_process_tree._kill_escaped_children, merged
     )
     try:
-        await asyncio.wait_for(self._process.wait(), timeout=1.0)
+        await asyncio.wait_for(proc.wait(), timeout=1.0)
     except asyncio.TimeoutError:
         logger.warning("PID %s did not exit after force kill", pid)
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 def _reset_state(self: AcpClient) -> None:
@@ -571,6 +679,9 @@ def _reset_state(self: AcpClient) -> None:
     ):
         if not cleanup.retired:
             self._windows_tree_cleanup_failed = True
+            # The receipt the cleanup sweep retires once the tree is drained: the
+            # evidence a Bot-chat close retry reads (``windows_receipt_retired``).
+            self._windows_cleanup_receipt = cleanup
     if getattr(self, "_windows_tree_cleanup_failed", False) is True:
         logger.warning("Retaining Windows client PID %s after incomplete tree cleanup", self._pid)
         return
@@ -580,7 +691,10 @@ def _reset_state(self: AcpClient) -> None:
                 try:
                     pipe.close()  # type: ignore[union-attr]
                 except Exception:
+                    # One pipe that fails to close must not stop the others or the cleanup below.
                     pass
+    # Claude Code's background tasks ran in the dead process (``acp.raw_sdk_tasks``).
+    raw_sdk_tasks.forget_tasks(self)
     # Clean up sandbox temp files (macOS seatbelt profile)
     self._discard_sandbox_cleanup()
     # The process this projection's views were prepared for is dead, so its
@@ -601,63 +715,41 @@ def _reset_state(self: AcpClient) -> None:
     handoff_path, _payload = getattr(self, "_pi_mcp_handoff", ("", b""))
     self._pi_mcp_handoff = ("", b"")
     self._pi_mcp_server_names = ()
+    self._pi_mcp_refused = ()
+    self._pi_switched_off_tools = frozenset()
     if handoff_path:
         try:
             os.remove(handoff_path)
         except OSError:
             pass
-    # The settings.local.json THIS session seeded is removed by
-    # _discard_claude_settings_seed, which every caller awaits in the `try` of
-    # the `finally` that reaches here -- it is async because the ownership hash,
-    # the durable revoke and the unlink are all blocking, and this method is
-    # synchronous and runs on the event loop. That pairing also means this may
-    # run because the discard's await was CANCELLED: the flags below are already
-    # cleared by then, and the shielded transaction still finishes the disk
-    # half. getattr: _reset_state runs on clients built without __init__ in
-    # tests, and such a client has no work_dir to derive the seed's path from.
-    owner = getattr(self, "_seed_owner", "")
-    if getattr(self, "_claude_settings_authored", False):
-        self._claude_settings_authored = False
-        self._claude_settings_written = None
-    self._claude_settings_claim_unrevoked = False
-    if getattr(self, "_work_dir", None) is not None:
-        path = self._claude_local_settings_path()
-        # The seed itself and its durable holder are removed by
-        # ``_discard_claude_settings_seed``, which every production caller
-        # awaits off the loop before reaching here. This synchronous fallback
-        # hands back only the in-memory slot, taking no lock and doing no I/O,
-        # so an interrupted discard cannot leave the event loop blocked.
-        #
-        # Unconditional, not gated on the instance flags: ``release_local`` is
-        # a no-op unless ``_LIVE[key] == owner``, so it never touches a sibling
-        # client object's lease held under a different token. It covers both
-        # refused durable withdrawals -- the authored discard whose ``forget``
-        # and ``release`` were refused with the seed restored, and the
-        # un-revoked hand-back whose retry was refused -- and the authored one
-        # is the case a flag-gated drop leaks: the refused ``release`` puts the
-        # in-memory slot back while the discard's ``finally`` has already
-        # cleared authorship, so nothing flag-gated runs and every later
-        # session on this work_dir in this process is wedged
-        # (``held_by_another`` and ``claim`` consult that slot first). The
-        # persisted holder is the half this cannot reach: it carries this
-        # process's live identity, so it stands until this process exits.
-        seed_provenance.release_local(path, owner)
-        # A sharer never wrote the file and never held the live claim; its
-        # whole teardown is withdrawing the shared-reader registration, so
-        # the owner's teardown (or a later adoption) stops holding the file
-        # for a reader that is gone.
-        if getattr(self, "_claude_settings_shared", False):
-            seed_provenance.unshare_local(path, owner)
-    # The trailing plain assignments are unconditional so a client built
-    # without __init__ in tests resets clean too.
-    self._claude_settings_shared = False
-    self._permission_surface_share_validated = False
+    # The Copilot CLI launch MCP config of a spawn that never reached initialize
+    # (a spawn error after resolve_spawn wrote it): same shape, one unlink.
+    copilot_config = getattr(self, "_copilot_mcp_config_path", "")
+    self._copilot_mcp_config_path = ""
+    if copilot_config:
+        try:
+            os.remove(copilot_config)
+        except OSError:
+            pass
+    # A backend that seeds a per-session settings file drops its in-memory claim
+    # here; the disk half went with ``_discard_settings_seed`` before this ran.
+    self._reset_settings_seed_state()
     # Drop the translated MCP array: the spec is read PER SPAWN, which is what
     # lets installing or toggling a server take effect on the next session, so
     # a replacement process must not inherit this one's snapshot.
     self._session_mcp_cache = None
+    # The Connection bridges that array projected end with this process: their
+    # proxy entries and launch snapshots go now. A respawn projects fresh ones.
+    bridged = getattr(self, "_crew_bridge_snapshots", None)
+    self._crew_bridge_snapshots = []
+    if bridged:
+        from kiro_crew.acp import kas_env_launch
+
+        kas_env_launch.discard_batch([], bridged)
     self._session_mcp_snapshot = None
     self._session_agent_spec = None
+    self._member_stub_allowlist = None
+    self._pi_worker_stub_names = frozenset()
     self._loaded_capability_template = ""
     self._capability_projection_gaps = ()
     # Per SESSION, not per spawn: a replacement process' session is judged on its
@@ -666,18 +758,27 @@ def _reset_state(self: AcpClient) -> None:
     # Same per-spawn freshness rule as the array above: an edited spec must be
     # what the next session's guard judges, not this one's.
     self._mcp_ref_spec = None
+    self._mcp_json_names = ()
+    self._mcp_spec_dropped = ()
+    self._mcp_withheld = ()
+    self._mcp_lag_dropped = ()
+    self._mcp_stub_lost = ()
     self._spec_denied_tools = frozenset()
+    self._spec_shell_allowlist = None
+    self._spec_write_allowlist = None
+    self._spec_write_cwd = ""
     self._spec_zero_tools = False
     self._session_mcp_unhonoured = frozenset()
     self._session_harness_deny_rules = ()
-    self._opencode_denies_in_force = None
-    self._opencode_denies_unenforced = frozenset()
-    self._opencode_native_mounts = frozenset()
+    # The adapter carries its launch's read-back, so dropping it drops that too.
+    self._process_adapter = None
+    self._mimocode_governed_stop = None
     # Save PID state before clearing it. A root is confirmed exited only
     # when its own Process reports a reaped return code; a missing or
     # unreadable PID is not enough to reclaim its working directory.
     root_confirmed_dead = bool(self._process and self._process.returncode is not None)
     saved_pid = None if platform_compat.IS_WINDOWS else self._pid
+    had_process = self._process is not None or saved_pid is not None
     saved_start_token = self._spawn_start_token
     saved_child_pids = self._child_pids
     self._process = None
@@ -687,10 +788,14 @@ def _reset_state(self: AcpClient) -> None:
     # The instance id names the process that just ended; a replacement spawn
     # mints its own, so nothing may keep answering with this one in between.
     self._process_instance = ""
+    self._scope_unit = ""
     # A walk wedged on the dead PID's /proc entry can never speak for the
     # replacement process, so release it with the oracle it sampled into.
     self._retire_liveness_state()
     self._session_id = None
+    # The next session is opened (or reloaded) on a new process, and which
+    # pictures its conversation carries is not known here.
+    self._forget_sent_images()
     # The launches this record holds died with the process whose harness
     # started them (a backgrounded command or Workflow runs in that
     # process's own tree). Carrying it across a respawn would grant the
@@ -705,7 +810,10 @@ def _reset_state(self: AcpClient) -> None:
     # harness transcript (restore_cost_session keeps the baseline). Zeroing
     # here re-billed the whole lifetime on the first turn after every resume.
     self._buffer.clear()
+    # The replacement process cannot send an abandoned compaction's terminal.
+    clear_stale_compaction_state(self)
     self._stderr_lines.clear()
+    self._retryable_stderr_line = None
     # A fresh process opens a fresh registration window: cleared WITH the
     # ring, so the latch and the evidence it gates always describe the same
     # child.
@@ -731,8 +839,12 @@ def _reset_state(self: AcpClient) -> None:
     # A retired session's report must not be read as the next one's. This
     # view exists to be evidence, and stale evidence is worse than none:
     # the replacement process re-initializes its servers from scratch and
-    # will report again.
+    # will report again. Its reader follows the new one.
+    # ``getattr``: a client built without ``__init__`` (tests) has none to retire.
+    retired = getattr(self, "_mcp_report", None)
     self._mcp_report = McpSessionReport()
+    if retired is not None:
+        retired.hand_over(self._mcp_report)
     #: Index into ``_mcp_notifications`` below which frames belong to a PRIOR
     #: session attempt and must not reach the report. See
     #: ``_begin_session_report``.
@@ -798,7 +910,15 @@ def _reset_state(self: AcpClient) -> None:
                 saved_pid,
             )
     self._child_pids = {}
-    self._process_tree_confirmed_dead = root_confirmed_dead and not survivors
+    # A reset with no process behind it (already reaped by an earlier reset) keeps
+    # the verdict that reset wrote, so a tree confirmed dead is not re-read as
+    # unconfirmed and an unconfirmed one is not read as dead.
+    if had_process:
+        self._process_tree_confirmed_dead = root_confirmed_dead and not survivors
+        # What a later Bot-chat close retry re-checks (``TreeSurvivors``).
+        self._unreaped_pids = tuple(survivors) + (
+            (saved_pid,) if saved_pid is not None and not root_confirmed_dead else ()
+        )
 
 
 async def _classify_failed_start(self: AcpClient, classify: Callable[[], Awaitable[_T]]) -> _T:
@@ -865,15 +985,42 @@ async def _sandbox_init_failure(self: AcpClient) -> AcpSandboxInitFailed | None:
         return None
     # The WHOLE tail, not its last line: the launcher's own refusal line is
     # what corroboration keys on, and a burst can end on the child's generic
-    # "failed to spawn" instead.
-    detail, _ = redact_exfiltration_urls(haystack)
+    # "failed to spawn" instead. It classifies the tail redacted as one text;
+    # the error shows it with a key the child wrapped across two lines masked.
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped
+
+    detail, _ = redact_exfiltration_urls(join_redacting_wrapped(self._stderr_lines))
     detail, _ = redact_credentials(detail)
+    classified, _ = redact_exfiltration_urls(haystack)
+    classified, _ = redact_credentials(classified)
     return await sandbox_init_failure(
         detail,
         crew_wrap=self._sandbox_wrapped_by_crew,
         mode=self._sandbox_mode,
         extra_hidden_dirs=self._sandbox_hidden_dirs,
+        corroboration_output=classified,
     )
+
+
+async def _delegate_launch_failure(self: AcpClient) -> AcpDelegateLaunchFailed | None:
+    """The delegate-launch error for this child's stderr, or ``None``.
+
+    The ``AcpClient`` side of the classification ``AcpRuntime`` latches per
+    stderr line: the same shared :func:`delegate_launch_failure_message`
+    signature, read off the ring buffer the way :meth:`_sandbox_init_failure`
+    reads it, so the two transports cannot disagree about what a
+    ``kiro-cli-chat`` launch failure is. ``None`` when nothing was retained (a
+    restricted-memory session keeps no stderr by design, so it keeps today's
+    behaviour rather than a guessed verdict). The message is fixed wording, so
+    no child output rides it and nothing needs redacting.
+    """
+    await self._settle_stderr()
+    if not self._stderr_lines:
+        return None
+    message = delegate_launch_failure_message("\n".join(self._stderr_lines))
+    if message is None:
+        return None
+    return await delegate_launch_failed(message)
 
 
 async def _registration_throttle_line(self: AcpClient) -> str | None:
@@ -904,17 +1051,70 @@ async def _registration_throttle_line(self: AcpClient) -> str | None:
     await self._settle_stderr()
     if not self._stderr_lines:
         return None
-    line = registration_throttle_line("\n".join(self._stderr_lines))
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped, shown_line
+
+    tail = "\n".join(self._stderr_lines)
+    line = registration_throttle_line(tail)
     if line is None:
         return None
+    # Redacted alone below, the line could keep half of a key the child wrapped
+    # across two lines, so it is quoted from the tail with that key masked.
+    line = shown_line(tail, join_redacting_wrapped(self._stderr_lines), line)
     line, _ = redact_exfiltration_urls(line)
     line, _ = redact_credentials(line)
     return line
 
 
+async def _kill_process_ending_leftovers(self: AcpClient, **kill_kwargs: Any) -> None:
+    """Run ``_kill_process(**kill_kwargs)`` and end the jobs the root left in its session.
+
+    Every stop of a live agent goes through here: ``shutdown``, a failed start or fresh
+    conversation, and the stops that end one mid-session (a gate tripwire, a stalled tool
+    or stdin, a steer loop that ignored its cancel). A job the agent's shell left running
+    sits in the root's session but outside its tree: no walk from the root finds it and
+    no group signal reaches it, so the kill alone leaves it running after the session.
+    ``kill_ending_session_leftovers`` ends it once the root is gone. The keywords pass
+    through unchanged, because the claude idle reader wraps ``_kill_process`` in a
+    function that takes only ``force``.
+
+    A stop that awaits before it kills passes ``process`` (with its ``start_time`` and
+    ``child_pids``), captured before that await: the session read and the kill then
+    target that process alone, through the class's ``_kill_process``, and the idle
+    reader is cancelled only while that process is still this client's.
+    """
+    captured = kill_kwargs.get("process")
+    kill: Callable[[], Awaitable[None]]
+    if captured is None:
+        for key in ("process", "start_time", "child_pids"):
+            kill_kwargs.pop(key, None)
+        process = getattr(self, "_process", None)
+        start_id = getattr(self, "_start_time", None)
+        kill = functools.partial(self._kill_process, **kill_kwargs)
+    else:
+        process = captured
+        start_id = kill_kwargs.get("start_time")
+
+        async def kill_captured() -> None:
+            if captured is getattr(self, "_process", None):
+                self._cancel_idle_reader()
+            await type(self)._kill_process(self, **kill_kwargs)
+
+        kill = kill_captured
+    await kill_ending_session_leftovers(
+        process.pid if process is not None and process.returncode is None else None,
+        start_id,
+        kill,
+    )
+
+
 async def shutdown(self: AcpClient) -> None:
     """Gracefully stop the ACP process."""
-    self._process_tree_confirmed_dead = False
+    # This session is ending for good (a rekey reuses the runtime and never
+    # calls shutdown), so drop its agent binding: the cache then holds only
+    # live sessions and a long-lived one is never pushed out by newer ones.
+    forget_agent_binding(getattr(self, "_stub_session_token", ""))
+    if self._process is not None:
+        self._process_tree_confirmed_dead = False
     # Tear down an in-flight entitlement probe first: its throwaway client
     # spawned its OWN kiro-cli (and whatever MCP servers that started), and
     # nothing else reaps it -- `_kill_process` below kills only THIS session's
@@ -950,15 +1150,30 @@ async def shutdown(self: AcpClient) -> None:
     # Running it after a failed kill is safe by construction: `_reset_state`
     # untracks only PIDs it confirms dead and deliberately RETAINS tracking
     # for survivors so the orphan sweep still reaps them.
+    #
+    # For kiro-cli the kill waits first. The child has just read EOF on stdin,
+    # which is the ordinary end of an ACP session, and kiro-cli removes its
+    # session lock on it: it is given `_EOF_EXIT_GRACE_SECS` to exit, and one
+    # still running then is killed. Every other backend is killed at once,
+    # with the plain `force=True` call: the claude idle reader wraps
+    # `_kill_process` in a function that takes only that keyword, and a gateway
+    # stop closes these sessions in batches inside one time budget, where a
+    # wait per session could leave the later ones unclosed.
+    #
+    # What the root left in its session outside its tree is ended once the kill
+    # has returned or raised (`_kill_process_ending_leftovers`).
     try:
-        await self._kill_process(force=True)
+        if self._is_kiro:
+            await self._kill_process_ending_leftovers(force=True, exit_grace=_EOF_EXIT_GRACE_SECS)
+        else:
+            await self._kill_process_ending_leftovers(force=True)
     finally:
         await self._discard_bound_workspace()
         # `finally` for the same reason the kill above has one: `_reset_state`
         # untracks the PIDs and must run even if the seed's await is cancelled.
         # The settle is shielded, so the disk half completes either way.
         try:
-            await self._discard_claude_settings_seed()
+            await self._discard_settings_seed()
         finally:
             self._reset_state()  # untracks all PIDs (root + children)
 

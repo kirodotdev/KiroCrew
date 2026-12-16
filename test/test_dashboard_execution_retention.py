@@ -21,6 +21,7 @@ from kiro_crew.execution_context import (
     read_vouched_session_execution,
 )
 from kiro_crew.history import ConversationLog
+from kiro_crew.testing.wait import await_until
 
 
 def _state(tmp_path):
@@ -125,7 +126,7 @@ async def test_cancelled_guarded_save_adopts_mode_when_worker_finishes(tmp_path,
     finally:
         release.set()
     if worker_future is not None:
-        await asyncio.wait_for(asyncio.shield(worker_future), 5)
+        await await_until(worker_future, what="the released save worker")
 
     assert state.conversation_log.get_metadata(key).get("memory_mode") == "temporary"
     assert slot._pending_memory_mode == "temporary"
@@ -147,7 +148,7 @@ async def test_close_releases_only_own_live_execution(tmp_path, monkeypatch, mod
     assert read_session_execution("dashboard:retained-child") == execution
     replacement = state.get_or_create_slot(slot.key)
     assert replacement.memory_mode == "persistent"
-    bind_session_execution(key, _execution("persistent"))
+    await asyncio.to_thread(bind_session_execution, key, _execution("persistent"))
     assert read_session_execution(key).memory_mode == "persistent"
 
 
@@ -156,17 +157,10 @@ async def test_close_releases_only_own_live_execution(tmp_path, monkeypatch, mod
 async def test_a_non_destructive_close_keeps_a_persistent_sessions_vouch(
     tmp_path, monkeypatch, path
 ):
-    # Driven through the real close paths rather than the release helper, because the
-    # question is WHICH sessions a close releases; a test calling the helper directly
-    # would pass whichever answer the close path gave.
-    #
-    # Both paths are non-destructive: the conversation is saved and recreated from the
-    # warm pool when the tab is resumed, and the turn-start rebind publishes nothing
-    # when the selection is unchanged. A close that withdrew the vouch would therefore
-    # leave the resumed session unvouched and refuse its own-store dispatch until its
-    # owner re-selects the agent, charging a restart's refusal to closing a tab. The
-    # count cap bounds the retained entry instead, and evicts it before a live one
-    # because eviction follows use.
+    # Driven through the real close paths, since the question is WHICH sessions a close
+    # releases. Both closes are non-destructive (the tab resumes from the warm pool), so
+    # withdrawing the vouch would refuse the resumed session's dispatch. The count cap
+    # bounds the retained entry instead, evicting it before a live one.
     from test_slot_close_recreation_race import _Req
 
     from kiro_crew.dashboard.chat_handlers import api_chat_slots_cleanup
@@ -176,7 +170,7 @@ async def test_a_non_destructive_close_keeps_a_persistent_sessions_vouch(
     # A member is required, not decoration: only a member-bearing execution can be
     # vouched at all, because a member-less one could never pass the admission.
     execution = _execution("persistent", "id-retained")
-    bind_session_execution(key, execution, vouch=True)
+    await asyncio.to_thread(bind_session_execution, key, execution, vouch=True)
     # Precondition, so a failure below means the close withdrew the vouch rather than
     # that nothing was ever published.
     assert read_vouched_session_execution(key) == execution

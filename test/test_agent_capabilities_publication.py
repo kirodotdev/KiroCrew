@@ -45,7 +45,9 @@ async def test_publish_http_retries_pending_and_completed_receipts(editor, monke
         return await handler(request)
 
     app = web.Application(middlewares=[owner])
-    app["state"] = SimpleNamespace(owner_id="owner", push_refresh=lambda _: None)
+    app["state"] = SimpleNamespace(
+        owner_id="owner", push_refresh=lambda _: None, _agent_folder_signatures={}
+    )
     app[_SERVICE] = service
     register(app)
     write = agent_state._write
@@ -133,6 +135,7 @@ def test_publish_rechecks_binding_before_staging(editor, monkeypatch):
                 {"command": ""},
                 {"url": []},
                 {"url": ""},
+                {"type": "http", "url": ""},
                 {"args": "--read"},
                 {"args": [1]},
                 {"env": []},
@@ -276,7 +279,9 @@ async def test_nested_corruption_fails_closed_without_writes(editor, path, repla
         return await handler(request)
 
     app = web.Application(middlewares=[identity])
-    app["state"] = SimpleNamespace(owner_id="owner", push_refresh=lambda _: None)
+    app["state"] = SimpleNamespace(
+        owner_id="owner", push_refresh=lambda _: None, _agent_folder_signatures={}
+    )
     app[_SERVICE] = service
     register(app)
     async with TestClient(TestServer(app)) as client:
@@ -463,7 +468,9 @@ async def test_oauth_secret_http_projection_and_retention(editor, secret):
         return await handler(request)
 
     app = web.Application(middlewares=[identity])
-    app["state"] = SimpleNamespace(owner_id="owner", push_refresh=lambda _: None)
+    app["state"] = SimpleNamespace(
+        owner_id="owner", push_refresh=lambda _: None, _agent_folder_signatures={}
+    )
     app[_SERVICE] = service
     register(app)
     async with TestClient(TestServer(app)) as client:
@@ -650,7 +657,9 @@ async def test_short_transport_credentials_http_retention(editor, field, secret)
         return await handler(request)
 
     app = web.Application(middlewares=[owner])
-    app["state"] = SimpleNamespace(owner_id="owner", push_refresh=lambda _: None)
+    app["state"] = SimpleNamespace(
+        owner_id="owner", push_refresh=lambda _: None, _agent_folder_signatures={}
+    )
     app[_SERVICE] = service
     register(app)
     async with TestClient(TestServer(app)) as client:
@@ -751,7 +760,9 @@ async def test_legacy_actions_bound_sidecar_read_errors(editor, action, damage):
         return await handler(request)
 
     app = web.Application(middlewares=[identity])
-    app["state"] = SimpleNamespace(owner_id="owner", push_refresh=lambda _: None)
+    app["state"] = SimpleNamespace(
+        owner_id="owner", push_refresh=lambda _: None, _agent_folder_signatures={}
+    )
     app[_SERVICE] = service
     register(app)
     async with TestClient(TestServer(app)) as client:

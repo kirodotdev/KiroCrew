@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import session_compaction as sc
+from kiro_crew.testing.wait import finished
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -120,7 +121,6 @@ def _coordinator() -> tuple[sc.CompactionCoordinator, _Owner]:
     owner = _Owner(holder)
     deps = sc.CompactionDeps(
         logger=logging.getLogger("test.compaction"),
-        is_claude_backend=lambda _p: False,
         is_cc_managed=lambda _p: False,
         get_recorder=lambda: None,
         context_pct_is_unknown=lambda _p: False,
@@ -243,7 +243,9 @@ class TestItCannotCostTheCompaction:
             # The whole compaction has to complete while the scoring is still
             # outstanding. The scoring task is deliberately still UNFINISHED when the
             # compaction returns -- which is the claim: nothing awaits it.
-            outcome = await asyncio.wait_for(coordinator._compact_session("k", 80.0), timeout=5)
+            outcome = await finished(
+                coordinator._compact_session("k", 80.0), "compaction with the scoring still hung"
+            )
             pending = [task for task in owner._background_tasks if not task.done()]
             for task in pending:
                 task.cancel()
@@ -427,6 +429,8 @@ class TestManualCompactIsExcluded:
         pattern = re.compile(r"_compact_session\s*\(")
         allowed = {
             Path("src/kiro_crew/session_compaction.py"),
+            # The automatic idle trigger, which commits through the same funnel.
+            Path("src/kiro_crew/session_idle_compaction.py"),
             Path("src/kiro_crew/session_parts/turn_context.py"),
         }
         offenders = []

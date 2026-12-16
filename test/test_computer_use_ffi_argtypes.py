@@ -45,10 +45,12 @@ from __future__ import annotations
 import ctypes
 import importlib
 import inspect
+from pathlib import Path
 
 import pytest
 
 from kiro_crew.computer_use import macos_ffi
+from kiro_crew.computer_use.types import ComputerUseUnsupported
 
 # Symbols the five live prototypes proved were required. Listed explicitly so a
 # refactor that "tidies away" one of them fails here instead of at runtime on a
@@ -175,7 +177,7 @@ def test_bind_raises_when_argtypes_is_none():
     at bind time — before any call — is what converts a would-be segfault into a
     diagnosable exception.
     """
-    with pytest.raises(Exception) as excinfo:
+    with pytest.raises(ComputerUseUnsupported) as excinfo:
         macos_ffi._bind(_Lib(), "CFRelease", macos_ffi._VOID, None)
     # The message must name the symbol: a bind failure with no symbol name sends
     # the next maintainer reading the whole table.
@@ -409,6 +411,29 @@ def test_never_binds_or_calls_request_screen_capture_access():
     assert "CGPreflightScreenCaptureAccess" in symbols
     assert "CGRequestScreenCaptureAccess" not in symbols
     assert "CGRequestScreenCaptureAccess(" not in _family_source()
+
+
+def test_never_binds_or_calls_the_accessibility_prompt():
+    """Only the plain Accessibility read may be bound, never the variant that asks.
+
+    ``AXIsProcessTrustedWithOptions`` with the prompt option raises macOS's
+    Accessibility prompt, and macOS shows an app that prompt once. Only the
+    desktop app asks, from a setup click, for a gateway it spawned
+    (``website/electron/computer-use-grant.js``). The gateway, its probe child and
+    the CLI never do, so the call appears in no Computer Use module, the binding
+    table included. The bare name stays allowed, as for the Screen Recording
+    request above.
+    """
+    symbols = {_symbol_of(row) for row in _spec_rows()}
+    assert "AXIsProcessTrusted" in symbols
+    assert "AXIsProcessTrustedWithOptions" not in symbols
+    package = Path(macos_ffi.__file__).parent
+    callers = [
+        path.name
+        for path in sorted(package.glob("*.py"))
+        if "AXIsProcessTrustedWithOptions(" in path.read_text(encoding="utf-8")
+    ]
+    assert callers == []
 
 
 def test_every_copy_rule_symbol_has_a_release_path():

@@ -15,9 +15,10 @@
  */
 import * as React from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
 
 const mocks = vi.hoisted(() => ({ exportSession: vi.fn() }))
 vi.mock('../api/client', () => ({
@@ -38,17 +39,24 @@ import {
   __resetErrorJournalForTests,
   __resetNavSeamForTests,
 } from '../utils/errorReport'
+import { store } from '../store'
+import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
+import { createTestStore } from './helpers'
+import { i18nT } from '../i18n/t'
 
 /** A plain stand-in for the Radix menu-item primitive. */
-function StubItem({ title, disabled, onSelect, children }: {
+function StubItem({ title, disabled, onSelect, children, ...rest }: {
   title?: string
   disabled?: boolean
   onSelect?: (event: Event) => void
   children?: React.ReactNode
+  'aria-disabled'?: boolean
+  'aria-label'?: string
 }) {
   return (
     <button
       type="button"
+      {...rest}
       title={title}
       disabled={disabled}
       data-testid="row"
@@ -67,21 +75,27 @@ function renderRow(
   memoryMode?: 'persistent' | 'incognito' | 'temporary',
   format?: 'json' | 'md',
 ) {
+  store.dispatch(sseConnected())
   return render(
     <QueryClientProvider client={queryClient()}>
-      <ExportSessionItem slotKey="slot-1" Item={StubItem} memoryMode={memoryMode} format={format} />
+      <Provider store={store}>
+        <ExportSessionItem slotKey="slot-1" Item={StubItem} memoryMode={memoryMode} format={format} />
+      </Provider>
     </QueryClientProvider>,
   )
 }
 
 function renderMenu() {
+  store.dispatch(sseConnected())
   return render(
     <QueryClientProvider client={queryClient()}>
-      <DropdownMenu defaultOpen>
-        <DropdownMenuContent>
-          <ExportSessionItem slotKey="slot-1" Item={DropdownMenuItem} memoryMode="persistent" />
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <Provider store={store}>
+        <DropdownMenu defaultOpen>
+          <DropdownMenuContent>
+            <ExportSessionItem slotKey="slot-1" Item={DropdownMenuItem} memoryMode="persistent" />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </Provider>
     </QueryClientProvider>,
   )
 }
@@ -131,13 +145,13 @@ describe('ExportSessionItem', () => {
 
   it('defaults to the JSON bundle when no format is given', async () => {
     renderRow('persistent')
-    row().click()
+    fireEvent.click(row())
     await waitFor(() => expect(mocks.exportSession).toHaveBeenCalledWith('slot-1', 'json'))
   })
 
   it('asks the endpoint for Markdown when that is the row clicked', async () => {
     renderRow('persistent', 'md')
-    row().click()
+    fireEvent.click(row())
     await waitFor(() => expect(mocks.exportSession).toHaveBeenCalledWith('slot-1', 'md'))
     await waitFor(() => expect(screen.getByText('Exported')).toBeTruthy())
   })
@@ -147,7 +161,7 @@ describe('ExportSessionItem', () => {
     // row may offer a click that only ever 400s.
     renderRow('incognito', 'md')
     expect(row().disabled).toBe(true)
-    row().click()
+    fireEvent.click(row())
     expect(mocks.exportSession).not.toHaveBeenCalled()
   })
 
@@ -165,18 +179,48 @@ describe('ExportSessionItem', () => {
 
   it('does not call the endpoint for a session it will not export', () => {
     renderRow('incognito')
-    row().click()
+    fireEvent.click(row())
     expect(mocks.exportSession).not.toHaveBeenCalled()
   })
 
   it('exports the slot it was given and reports the outcome on the row', async () => {
     renderRow('persistent')
-    row().click()
+    fireEvent.click(row())
     await waitFor(() => expect(mocks.exportSession).toHaveBeenCalledWith('slot-1', 'json'))
     await waitFor(() => expect(screen.getByText('Exported')).toBeTruthy())
   })
 
-  it('keeps the menu open on select, so the row can report at all', () => {
+  it('refuses while the gateway is offline, since the gateway reads the transcript', () => {
+    store.dispatch(sseDisconnected())
+    const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <Provider store={store}>
+          <ExportSessionItem slotKey="slot-1" Item={StubItem} memoryMode="persistent" />
+        </Provider>
+      </QueryClientProvider>,
+    )
+    expect(row().disabled).toBe(false)
+    expect(row().getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('while the first socket opens, keeps its name, says what the top bar says, and refuses (#53269)', () => {
+    // A store of its own: the shared one has seen a socket open, which ends that phase.
+    render(
+      <QueryClientProvider client={queryClient()}>
+        <Provider store={createTestStore()}>
+          <ExportSessionItem slotKey="slot-1" Item={StubItem} memoryMode="persistent" />
+        </Provider>
+      </QueryClientProvider>,
+    )
+    expect(row().getAttribute('aria-disabled')).toBe('true')
+    expect(row().title).toBe(i18nT('app.gateway_connecting'))
+    expect(row()).toHaveAccessibleName(i18nT('components.exportSessionItem.export_json'))
+    fireEvent.click(row())
+    expect(mocks.exportSession).not.toHaveBeenCalled()
+  })
+
+  it('keeps the menu open on select, so the row can report at all', async () => {
     // preventDefault on the select event is what holds a Radix menu open. Without
     // it the menu closes and a refusal has nowhere left to render.
     const seen: Event[] = []
@@ -189,14 +233,19 @@ describe('ExportSessionItem', () => {
         }} />
       )
     }
+    store.dispatch(sseConnected())
     render(
       <QueryClientProvider client={queryClient()}>
-        <ExportSessionItem slotKey="slot-1" Item={Recorder} memoryMode="persistent" />
+        <Provider store={store}>
+          <ExportSessionItem slotKey="slot-1" Item={Recorder} memoryMode="persistent" />
+        </Provider>
       </QueryClientProvider>,
     )
-    row().click()
+    fireEvent.click(row())
     expect(seen).toHaveLength(1)
     expect(seen[0].defaultPrevented).toBe(true)
+    // The export the select started settles before the test ends.
+    await waitFor(() => expect(mocks.exportSession).toHaveBeenCalledWith('slot-1', 'json'))
   })
 
   it("surfaces the endpoint's own refusal message as readable text", async () => {
@@ -204,7 +253,7 @@ describe('ExportSessionItem', () => {
     // or touch user, which is what the shared ErrorNotice guarantees.
     mocks.exportSession.mockRejectedValue(new Error('this session has no messages to export'))
     renderRow('persistent')
-    row().click()
+    fireEvent.click(row())
     await waitFor(() => expect(screen.getByText('Failed')).toBeTruthy())
     expect(screen.getByText('this session has no messages to export')).toBeTruthy()
     expect(screen.getByRole('alert')).toBeTruthy()
@@ -213,7 +262,7 @@ describe('ExportSessionItem', () => {
   it('falls back to a readable message when the failure carries none', async () => {
     mocks.exportSession.mockRejectedValue(new Error(''))
     renderRow('persistent')
-    row().click()
+    fireEvent.click(row())
     await waitFor(() => expect(screen.getByText('The export failed')).toBeTruthy())
   })
 
@@ -222,11 +271,11 @@ describe('ExportSessionItem', () => {
     // to the item and activate it -- replacing the error with a fresh spinner.
     mocks.exportSession.mockRejectedValue(new Error('this session has no messages to export'))
     renderRow('persistent')
-    row().click()
+    fireEvent.click(row())
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
     expect(mocks.exportSession).toHaveBeenCalledTimes(1)
 
-    screen.getByRole('alert').click()
+    fireEvent.click(screen.getByRole('alert'))
     expect(mocks.exportSession).toHaveBeenCalledTimes(1)
   })
 
@@ -238,7 +287,7 @@ describe('ExportSessionItem', () => {
     mocks.exportSession.mockRejectedValue(new Error('this session has no messages to export'))
     renderMenu()
 
-    menuRow().focus()
+    act(() => menuRow().focus())
     await user.keyboard('{Enter}')
     await screen.findByRole('alert')
     expect(mocks.exportSession).toHaveBeenCalledTimes(1)
@@ -259,11 +308,11 @@ describe('ExportSessionItem', () => {
     mocks.exportSession.mockRejectedValue(new Error('this session has no messages to export'))
     renderMenu()
 
-    menuRow().focus()
+    act(() => menuRow().focus())
     await user.keyboard('{Enter}')
     await screen.findByRole('alert')
 
-    menuRow().focus()
+    act(() => menuRow().focus())
     await user.keyboard('{Enter}')
     await waitFor(() => expect(mocks.exportSession).toHaveBeenCalledTimes(2))
     await screen.findByRole('alert')
@@ -278,7 +327,7 @@ describe('ExportSessionItem', () => {
     mocks.exportSession.mockRejectedValue(new Error('this session has no messages to export'))
     renderMenu()
 
-    menuRow().focus()
+    act(() => menuRow().focus())
     await user.keyboard('{Enter}')
     await screen.findByRole('alert')
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
@@ -301,5 +350,54 @@ describe('ExportSessionItem', () => {
     // hiding the action there would make the feature look missing.
     renderRow(undefined)
     expect(row().disabled).toBe(false)
+  })
+})
+
+describe('ExportSessionItem \u2013 the gated row reads as gated', () => {
+  beforeEach(() => {
+    mocks.exportSession.mockReset()
+  })
+
+  // offlineProps() carries aria/title only, no class, so without an explicit
+  // one the row stayed inert while still rendering at full weight.
+  it('dims while offline', () => {
+    store.dispatch(sseDisconnected())
+    render(
+      <QueryClientProvider client={queryClient()}>
+        <Provider store={store}>
+          <DropdownMenu defaultOpen>
+            <DropdownMenuContent>
+              <ExportSessionItem slotKey="slot-1" Item={DropdownMenuItem} memoryMode="persistent" />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </Provider>
+      </QueryClientProvider>,
+    )
+    const el = screen.getByRole('menuitem')
+    expect(el.className).toContain('opacity-40')
+    expect(el.className).toContain('text-muted')
+  })
+
+  it('refuses offline WITHOUT the native disabled its siblings avoid', () => {
+    store.dispatch(sseDisconnected())
+    render(
+      <QueryClientProvider client={queryClient()}>
+        <Provider store={store}>
+          <ExportSessionItem slotKey="slot-1" Item={StubItem} memoryMode="persistent" />
+        </Provider>
+      </QueryClientProvider>,
+    )
+    // The menu primitive answers `disabled` with pointer-events-none, which puts
+    // the reason tooltip out of reach and drops the row from roving focus.
+    expect(row()).not.toBeDisabled()
+    expect(row()).toHaveAttribute('aria-disabled', 'true')
+    expect(row().title).toBeTruthy()
+    fireEvent.click(row())
+    expect(mocks.exportSession).not.toHaveBeenCalled()
+  })
+
+  it('does not dim while connected', () => {
+    renderRow('persistent')
+    expect(row().className || '').not.toContain('opacity-40')
   })
 })

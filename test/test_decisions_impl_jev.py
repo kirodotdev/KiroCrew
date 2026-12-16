@@ -14,17 +14,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import sys
 
+import httpx
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from kiro_crew.config.sections import DecisionProviderConfig
+from kiro_crew.decisions import impl_jev
 from kiro_crew.decisions.impl_jev import (
     JevHttpError,
     JevOracle,
     JevProtocolError,
     _to_wire,
+    close_sessions,
     resolve_api_key,
 )
 from kiro_crew.decisions.types import Choice, Noul, Score
@@ -134,6 +139,8 @@ async def _run(
         )
         return await JevOracle(provider).ask(state, questions)
     finally:
+        # The shared keep-alive session belongs to this loop, which ends with the call.
+        await close_sessions()
         await server.close()
 
 
@@ -160,12 +167,11 @@ async def _run_oracle(recorder: _Recorder, questions, *, timeout_ms=5000, model=
         answers = await oracle.ask("hi", questions)
         return answers, oracle
     finally:
+        await close_sessions()
         await server.close()
 
 
-# ---------------------------------------------------------------------------
 # The request that goes over the wire
-# ---------------------------------------------------------------------------
 
 
 class TestRequestShape:
@@ -294,9 +300,7 @@ class TestRequestShape:
             _to_wire("hi", "jev-latest", [object()])  # type: ignore[list-item]
 
 
-# ---------------------------------------------------------------------------
 # 200: parsing each answer type back into the question's own units
-# ---------------------------------------------------------------------------
 
 
 class TestSuccessfulParse:
@@ -347,9 +351,7 @@ class TestSuccessfulParse:
         assert asyncio.run(_run(rec, [URGENT]))["is_urgent"].p == pytest.approx(0.3)
 
 
-# ---------------------------------------------------------------------------
 # Response metadata: model, usage and request id, read off a successful call
-# ---------------------------------------------------------------------------
 
 
 class TestResponseMetadata:
@@ -460,9 +462,7 @@ class TestResponseMetadata:
         assert len(oracle.last_response_meta["provider_model"]) == _META_STR_MAX
 
 
-# ---------------------------------------------------------------------------
 # Failures: each raises, so the gate can convert it into None + a logged reason
-# ---------------------------------------------------------------------------
 
 
 class TestLocalModelServer:
@@ -651,9 +651,7 @@ class TestFailures:
             asyncio.run(_run(rec, []))
 
 
-# ---------------------------------------------------------------------------
 # api_key resolution
-# ---------------------------------------------------------------------------
 
 
 class TestResponseBound:
@@ -796,9 +794,7 @@ class TestResolveApiKey:
         assert resolve_api_key("secret://ANY") == ""
 
 
-# ---------------------------------------------------------------------------
 # Defaults
-# ---------------------------------------------------------------------------
 
 
 class TestProviderDefaults:
@@ -822,12 +818,14 @@ class TestProviderDefaults:
         """Pins that nothing in ``_to_wire`` needs a custom encoder."""
         from kiro_crew.decisions.impl_jev import _to_wire
 
-        json.dumps(_to_wire("hi", "jev-latest", [CHOICE, URGENT]))
+        wire = _to_wire("hi", "jev-latest", [CHOICE, URGENT])
+        # The body survives a JSON round trip unchanged: no tuple, set or object
+        # that a plain encoder would turn into something else.
+        assert json.loads(json.dumps(wire)) == wire
+        assert set(wire["questions"]) == {CHOICE.id, URGENT.id}
 
 
-# ---------------------------------------------------------------------------
 # Noul and Score: the provider's other two question types
-# ---------------------------------------------------------------------------
 
 IS_URGENT = Noul(
     id="is_urgent",
@@ -955,3 +953,556 @@ class TestNoulAndScoreParse:
         rec = _Recorder(body=_ok_body({"is_urgent": {"type": "noul", "noul": 0.9}}))
         with pytest.raises(JevProtocolError, match="no answer for question"):
             asyncio.run(_run(rec, [IS_URGENT, FRUSTRATION, CHOICE]))
+
+
+# Cloudflare Workers AI envelope (Clef)
+
+
+def _cf_envelope(answers, *, success=True, model="clef-flash"):
+    """The body Cloudflare's REST endpoint returns around a System One response."""
+    return {
+        "result": {"model": model, "answers": answers, "usage": {"input_tokens": 312}},
+        "success": success,
+        "errors": [],
+        "messages": [],
+    }
+
+
+class TestCloudflareEnvelope:
+    def test_a_wrapped_success_parses_like_the_unwrapped_shape(self):
+        rec = _Recorder(body=_cf_envelope({"is_urgent": _yes(0.92)}))
+        answer = asyncio.run(_run(rec, [URGENT], model="clef-flash"))["is_urgent"]
+        assert answer.value == "yes"
+        assert answer.p == pytest.approx(0.92)
+        assert rec.requests[0]["model"] == "clef-flash", "the model id goes out unchanged"
+
+    @pytest.mark.parametrize("top_answers", ["absent", None, [], "invalid"])
+    def test_wrapped_metadata_comes_from_the_answer_object(self, top_answers):
+        body = _cf_envelope({"is_urgent": _yes(0.92)})
+        if top_answers != "absent":
+            body["answers"] = top_answers
+        body.update(model="outer-model", usage={"input_tokens": 999})
+        body["result"]["usage"]["output_tokens"] = 48
+        rec = _Recorder(body=body, resp_headers={"x-typesafe-request-id": "req_wrapped"})
+        answers, oracle = asyncio.run(_run_oracle(rec, [URGENT], model="clef-flash"))
+        assert answers["is_urgent"].p == pytest.approx(0.92)
+        assert oracle.last_response_meta == {
+            "provider_model": "clef-flash",
+            "input_tokens": 312,
+            "output_tokens": 48,
+            "request_id": "req_wrapped",
+        }
+
+    @pytest.mark.parametrize("header", [False, True])
+    def test_missing_wrapped_metadata_never_falls_back_to_outer_fields(self, header):
+        body = _cf_envelope({"is_urgent": _yes()})
+        body["result"] = {"answers": body["result"]["answers"]}
+        body.update(model="outer-model", usage={"input_tokens": 999})
+        rec = _Recorder(
+            body=body, resp_headers={"x-typesafe-request-id": "req_only"} if header else {}
+        )
+        _answers, oracle = asyncio.run(_run_oracle(rec, [URGENT]))
+        assert oracle.last_response_meta == ({"request_id": "req_only"} if header else None)
+
+    def test_wrapped_metadata_keeps_the_same_bounds_and_filters(self):
+        body = _cf_envelope({"is_urgent": _yes()}, model="m" * (impl_jev._META_STR_MAX + 1))
+        body["result"]["usage"] = {"input_tokens": True, "output_tokens": 2}
+        body["result"]["state"] = "secret-state"
+        rec = _Recorder(body=body)
+        _answers, oracle = asyncio.run(_run_oracle(rec, [URGENT]))
+        assert oracle.last_response_meta == {
+            "provider_model": "m" * impl_jev._META_STR_MAX,
+            "output_tokens": 2,
+        }
+
+    def test_a_wrapped_mixed_request_parses_every_type(self):
+        answers = {
+            "department": {
+                "type": "choice",
+                "choice": "billing",
+                "probabilities": {"billing": 0.8, "technical": 0.1, "sales": 0.1},
+            },
+            "frustration": _score_body(),
+            "is_urgent": {"type": "noul", "noul": 0.25},
+        }
+        rec = _Recorder(body=_cf_envelope(answers))
+        got = asyncio.run(_run(rec, [CHOICE, FRUSTRATION, IS_URGENT], model="clef"))
+        assert got["department"].value == "billing"
+        assert got["frustration"].value == pytest.approx(1.05)
+        assert got["is_urgent"].value == pytest.approx(0.25)
+        assert got["is_urgent"].p == pytest.approx(0.75)
+
+    def test_a_failed_envelope_never_echoes_provider_text(self):
+        body = {
+            "result": None,
+            "success": False,
+            "errors": [{"code": 10000, "message": "secret-state-echo"}],
+            "messages": [],
+        }
+        rec = _Recorder(body=body)
+        with pytest.raises(JevProtocolError) as caught:
+            asyncio.run(_run(rec, [URGENT], model="clef-flash"))
+        assert "secret-state-echo" not in str(caught.value)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"result": {"model": "clef-flash"}, "success": True},
+            {"result": {"answers": []}, "success": True},
+            {"result": {"answers": None}, "success": True},
+            {"result": [], "success": True},
+            {"result": "x", "success": True},
+            {"success": True},
+        ],
+        ids=[
+            "no-answers",
+            "answers-list",
+            "answers-null",
+            "result-list",
+            "result-str",
+            "no-result",
+        ],
+    )
+    def test_an_envelope_without_an_answers_object_is_refused(self, body):
+        rec = _Recorder(body=body)
+        with pytest.raises(JevProtocolError, match="no 'answers' object"):
+            asyncio.run(_run(rec, [URGENT], model="clef-flash"))
+
+    def test_the_unwrapped_jev_shape_is_unchanged(self):
+        rec = _Recorder(body=_ok_body({"is_urgent": _yes(0.4)}))
+        assert asyncio.run(_run(rec, [URGENT]))["is_urgent"].p == pytest.approx(0.4)
+
+    def test_a_top_level_answers_object_wins_over_a_result_sibling(self):
+        """Jev's own shape is read first, so a stray ``result`` key cannot redirect it."""
+        body = _ok_body({"is_urgent": _yes(0.4)})
+        body["result"] = {
+            "answers": {"is_urgent": _yes(0.99)},
+            "model": "other-model",
+            "usage": {"input_tokens": 999},
+        }
+        body["success"] = False
+        rec = _Recorder(body=body)
+        answers, oracle = asyncio.run(_run_oracle(rec, [URGENT]))
+        assert answers["is_urgent"].p == pytest.approx(0.4)
+        assert oracle.last_response_meta == {
+            "provider_model": "jev-latest",
+            "input_tokens": 312,
+            "output_tokens": 48,
+        }
+
+    def test_answers_are_still_validated_strictly_inside_the_envelope(self):
+        rec = _Recorder(body=_cf_envelope({"is_urgent": {"type": "noul", "noul": 0.9}}))
+        with pytest.raises(JevProtocolError, match="type does not match"):
+            asyncio.run(_run(rec, [URGENT], model="clef-flash"))
+
+    def test_an_unanswered_question_inside_the_envelope_is_still_a_failure(self):
+        rec = _Recorder(body=_cf_envelope({"is_urgent": _yes(0.5)}))
+        with pytest.raises(JevProtocolError, match="no answer for question"):
+            asyncio.run(_run(rec, [URGENT, CHOICE], model="clef-flash"))
+
+    @pytest.mark.parametrize("model", ["clef", "clef-flash"])
+    def test_the_clef_model_ids_are_valid_wire_model_ids(self, model):
+        from kiro_crew.decisions.types import is_model_id
+
+        assert is_model_id(model)
+        assert _to_wire("hi", model, [URGENT])["model"] == model
+
+
+# Connection reuse: one persistent client per loop, shared by every oracle
+
+
+class _PeerRecorder(_Recorder):
+    """A :class:`_Recorder` that also notes which client socket sent each request."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.peers: list[tuple] = []
+        self.cookies: list[str | None] = []
+        self.set_cookie = False
+
+    async def handle(self, request: web.Request) -> web.Response:
+        self.peers.append(request.transport.get_extra_info("peername"))
+        self.cookies.append(request.headers.get("Cookie"))
+        response = await super().handle(request)
+        if self.set_cookie:
+            response.set_cookie("session", "abc")
+        return response
+
+
+class _Serving:
+    """Serve *recorder* on loopback for several asks made inside ONE running loop."""
+
+    def __init__(self, recorder: _Recorder):
+        self.recorder = recorder
+        self.server = TestServer(recorder.app(), host="127.0.0.1")
+
+    async def __aenter__(self):
+        await self.server.start_server()
+        return self
+
+    async def __aexit__(self, *exc):
+        await close_sessions()
+        await self.server.close()
+
+    def oracle(self, *, timeout_ms=5000, model="jev-latest", api_key=VAULT_REF):
+        provider = DecisionProviderConfig(
+            endpoint=f"http://localhost:{self.server.port}/v1/systemone",
+            api_key=api_key,
+            model=model,
+            timeout_ms=timeout_ms,
+        )
+        return JevOracle(provider)
+
+
+def _ok(p=0.9):
+    return _Recorder(body=_ok_body({"is_urgent": _yes(p)}))
+
+
+class TestConnectionReuse:
+    def test_two_asks_share_one_session_connector_and_socket(self):
+        async def scenario():
+            rec = _PeerRecorder(body=_ok_body({"is_urgent": _yes()}))
+            async with _Serving(rec) as serving:
+                await serving.oracle().ask("hi", [URGENT])
+                first = impl_jev._session_for_running_loop()
+                connector = first._transport
+                await serving.oracle().ask("hi", [URGENT])
+                second = impl_jev._session_for_running_loop()
+                same_connector = second._transport is connector
+                return rec, first, second, same_connector
+
+        rec, first, second, same_connector = asyncio.run(scenario())
+        assert first is second, "a new oracle per decision must not mean a new session"
+        assert same_connector
+        assert len(rec.peers) == 2
+        assert rec.peers[0] == rec.peers[1], "both requests must ride one TCP connection"
+
+    def test_without_h2_the_client_falls_back_to_http1_and_says_so_once(self, monkeypatch, caplog):
+        # A runtime with httpx but no ``h2``: ``AsyncClient(http2=True)`` raises
+        # ImportError. Each decision still has to be sent and answered.
+        monkeypatch.setitem(sys.modules, "h2", None)
+        monkeypatch.setattr(impl_jev, "_http2_missing_warned", False, raising=False)
+
+        async def scenario():
+            rec = _ok()
+            async with _Serving(rec) as serving:
+                first = await serving.oracle().ask("hi", [URGENT])
+                await close_sessions()
+                second = await serving.oracle().ask("hi", [URGENT])
+                return first, second
+
+        with caplog.at_level(logging.WARNING, logger=impl_jev.__name__):
+            try:
+                first, second = asyncio.run(scenario())
+            except ImportError as exc:
+                pytest.fail(f"a missing h2 failed the decision: {exc}")
+        assert first["is_urgent"].p == pytest.approx(0.9)
+        assert second["is_urgent"].p == pytest.approx(0.9)
+        said = [r for r in caplog.records if "h2 package is not installed" in r.getMessage()]
+        assert len(said) == 1, "the missing h2 is logged once, not once per client"
+
+    def test_a_closed_session_is_recreated_and_works(self):
+        async def scenario():
+            rec = _ok()
+            async with _Serving(rec) as serving:
+                await serving.oracle().ask("hi", [URGENT])
+                first = impl_jev._session_for_running_loop()
+                await first.aclose()
+                answers = await serving.oracle().ask("hi", [URGENT])
+                second = impl_jev._session_for_running_loop()
+                return first, second, second.is_closed, answers
+
+        first, second, second_closed, answers = asyncio.run(scenario())
+        assert second is not first
+        assert not second_closed
+        assert answers["is_urgent"].p == pytest.approx(0.9)
+
+    def test_a_new_event_loop_gets_its_own_session_and_the_dead_one_is_dropped(self):
+        async def grab():
+            rec = _ok()
+            async with _Serving(rec) as serving:
+                await serving.oracle().ask("hi", [URGENT])
+                session = impl_jev._session_for_running_loop()
+            # ``_Serving`` closed it; keep an open one on this loop to be left behind.
+            left = impl_jev._session_for_running_loop()
+            return session, left
+
+        _, left = asyncio.run(grab())
+        rec = _ok()
+
+        async def later():
+            async with _Serving(rec) as serving:
+                await serving.oracle().ask("hi", [URGENT])
+                return impl_jev._session_for_running_loop(), len(impl_jev._sessions)
+
+        fresh, held = asyncio.run(later())
+        assert fresh is not left
+        assert held == 1, "the session of the closed loop is dropped, not kept forever"
+
+    def test_close_sessions_closes_and_forgets_them(self):
+        async def scenario():
+            rec = _ok()
+            async with _Serving(rec) as serving:
+                await serving.oracle().ask("hi", [URGENT])
+                session = impl_jev._session_for_running_loop()
+                await close_sessions()
+                await close_sessions()  # idempotent, nothing open
+                return session, dict(impl_jev._sessions)
+
+        session, held = asyncio.run(scenario())
+        assert session.is_closed
+        assert held == {}
+
+    def test_the_timeout_is_per_request_and_does_not_poison_the_session(self):
+        async def scenario():
+            rec = _Recorder(body=_ok_body({"is_urgent": _yes(0.2)}), delay=0.4)
+            async with _Serving(rec) as serving:
+                with pytest.raises((asyncio.TimeoutError, TimeoutError)):
+                    await serving.oracle(timeout_ms=100).ask("hi", [URGENT])
+                session = impl_jev._session_for_running_loop()
+                # A later call with a larger budget succeeds on the SAME session: the
+                # 100 ms of the call before it was not inherited.
+                answers = await serving.oracle(timeout_ms=5000).ask("hi", [URGENT])
+                # And the short budget is still enforced on the reused session.
+                with pytest.raises((asyncio.TimeoutError, TimeoutError)):
+                    await serving.oracle(timeout_ms=100).ask("hi", [URGENT])
+                after = impl_jev._session_for_running_loop()
+                return session, after, after.is_closed, answers
+
+        before, after, after_closed, answers = asyncio.run(scenario())
+        assert before is after and not after_closed
+        assert answers["is_urgent"].p == pytest.approx(0.2)
+
+    def test_a_redirect_is_still_refused_on_a_reused_session(self):
+        followed: list[str] = []
+
+        async def _sink(request: web.Request) -> web.Response:
+            followed.append(request.path)
+            return web.json_response(_ok_body({"is_urgent": _yes()}))
+
+        class _Flaky(_Recorder):
+            redirect = False
+
+            def app(self) -> web.Application:
+                app = super().app()
+                app.router.add_post("/elsewhere", _sink)
+                return app
+
+            async def handle(self, request: web.Request) -> web.Response:
+                if self.redirect:
+                    return web.Response(status=307, headers={"Location": "/elsewhere"})
+                return await super().handle(request)
+
+        async def scenario():
+            rec = _Flaky(body=_ok_body({"is_urgent": _yes()}))
+            async with _Serving(rec) as serving:
+                await serving.oracle().ask("hi", [URGENT])
+                rec.redirect = True
+                with pytest.raises(JevHttpError) as caught:
+                    await serving.oracle().ask("hi", [URGENT])
+                rec.redirect = False
+                await serving.oracle().ask("hi", [URGENT])  # still usable afterwards
+                return str(caught.value)
+
+        assert "307" in asyncio.run(scenario())
+        assert followed == []
+
+    def test_an_oversized_body_is_still_refused_and_the_session_survives(self):
+        from kiro_crew.decisions.impl_jev import _MAX_RESPONSE_BYTES
+
+        class _Big(_Recorder):
+            big = True
+
+            async def handle(self, request: web.Request) -> web.Response:
+                if self.big:
+                    return web.Response(
+                        body=b" " * (_MAX_RESPONSE_BYTES + 1), content_type="application/json"
+                    )
+                return await super().handle(request)
+
+        async def scenario():
+            rec = _Big(body=_ok_body({"is_urgent": _yes()}))
+            async with _Serving(rec) as serving:
+                with pytest.raises(JevProtocolError, match="exceeded"):
+                    await serving.oracle().ask("hi", [URGENT])
+                rec.big = False
+                return await serving.oracle().ask("hi", [URGENT])
+
+        assert asyncio.run(scenario())["is_urgent"].value == "yes"
+
+    def test_a_cookie_the_provider_sets_is_never_replayed(self):
+        async def scenario():
+            rec = _PeerRecorder(body=_ok_body({"is_urgent": _yes()}))
+            rec.set_cookie = True
+            async with _Serving(rec) as serving:
+                await serving.oracle().ask("hi", [URGENT])
+                await serving.oracle().ask("hi", [URGENT])
+                return rec
+
+        rec = asyncio.run(scenario())
+        assert rec.cookies == [None, None]
+
+    def test_each_request_carries_the_key_it_resolved_not_a_stale_one(self, fake_vault):
+        async def scenario():
+            rec = _Recorder(body=_ok_body({"is_urgent": _yes()}))
+            async with _Serving(rec) as serving:
+                fake_vault("key-one")
+                await serving.oracle().ask("hi", [URGENT])
+                fake_vault("key-two")
+                await serving.oracle().ask("hi", [URGENT])
+                return rec
+
+        rec = asyncio.run(scenario())
+        assert [h.get("Authorization") for h in rec.headers] == [
+            "Bearer key-one",
+            "Bearer key-two",
+        ]
+
+
+# The persistent client: HTTP/2 where offered, and an early, empty warm-up
+
+
+class _HeadRecorder(_Recorder):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.heads: list[dict] = []
+
+    def app(self) -> web.Application:
+        app = super().app()
+
+        async def _head(request: web.Request) -> web.Response:
+            self.heads.append(dict(request.headers))
+            return web.Response(status=405)
+
+        app.router.add_route("HEAD", "/v1/systemone", _head)
+        return app
+
+
+class TestPersistentClient:
+    def test_the_shared_client_offers_http2_and_reads_no_environment(self):
+        async def scenario():
+            client = impl_jev._session_for_running_loop()
+            try:
+                pool = client._transport._pool
+                return pool._http2, client._trust_env, client.follow_redirects
+            finally:
+                await close_sessions()
+
+        http2, trust_env, follows = asyncio.run(scenario())
+        assert http2 is True and trust_env is False and follows is False
+
+    def test_warm_sends_an_empty_head_with_no_credential_and_reuses_the_connection(
+        self, fake_vault
+    ):
+        async def scenario():
+            rec = _HeadRecorder(body=_ok_body({"is_urgent": _yes()}))
+            async with _Serving(rec) as serving:
+                oracle = serving.oracle()
+                await oracle.warm()
+                await oracle.ask("hi", [URGENT])
+                return rec
+
+        rec = asyncio.run(scenario())
+        assert len(rec.heads) == 1
+        assert "Authorization" not in rec.heads[0] and rec.requests
+
+    def test_a_compressed_reply_is_decoded_before_it_is_parsed(self):
+        class _Gzip(_Recorder):
+            async def handle(self, request: web.Request) -> web.Response:
+                response = web.json_response(_ok_body({"is_urgent": _yes(0.8)}))
+                response.enable_compression(web.ContentCoding.gzip)
+                return response
+
+        async def scenario():
+            async with _Serving(_Gzip()) as serving:
+                return await serving.oracle().ask("hi", [URGENT])
+
+        assert asyncio.run(scenario())["is_urgent"].p == pytest.approx(0.8)
+
+
+# A host whose only way out is a forward proxy
+
+
+class _TargetRecorder(_Recorder):
+    """A :class:`_Recorder` that notes each request's target as it came over the wire."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.targets: list[str] = []
+
+    async def handle(self, request: web.Request) -> web.Response:
+        # A request a forward proxy carries names the whole URL; one sent straight
+        # to the server names only the path.
+        self.targets.append(request.raw_path)
+        return await super().handle(request)
+
+
+class TestForwardProxy:
+    @pytest.mark.parametrize(
+        ("host", "proxy", "proxied"),
+        [
+            ("decisions.invalid", "http://{recorder}", True),
+            # A bare host:port is an HTTP proxy, as httpx reads one from the environment.
+            ("decisions.invalid", "{recorder}", True),
+            ("localhost", "http://proxy.invalid:3128", False),
+            ("127.0.0.1", "http://proxy.invalid:3128", False),
+        ],
+        ids=["proxied", "proxied-host-port", "loopback-name", "loopback-address"],
+    )
+    def test_a_decision_goes_through_the_configured_proxy(self, monkeypatch, host, proxy, proxied):
+        async def scenario(timeout_ms=5000):
+            rec = _TargetRecorder(body=_ok_body({"is_urgent": _yes()}))
+            server = TestServer(rec.app(), host="127.0.0.1")
+            await server.start_server()
+            try:
+                # The recorder is the proxy of a proxied decision, whose provider name
+                # never resolves; dialing the unreachable proxy would fail the others.
+                monkeypatch.setenv("HTTPS_PROXY", proxy.format(recorder=f"127.0.0.1:{server.port}"))
+                port = "" if proxied else f":{server.port}"
+                endpoint = f"http://{host}{port}/v1/systemone"
+                provider = DecisionProviderConfig(
+                    endpoint=endpoint, api_key=VAULT_REF, model="jev-latest", timeout_ms=timeout_ms
+                )
+                try:
+                    answers = await JevOracle(provider).ask("hi", [URGENT])
+                except httpx.HTTPError as exc:
+                    # Sent somewhere other than the recorder; the target check says so.
+                    answers = {"error": repr(exc)}
+                return answers, rec.targets
+            finally:
+                await close_sessions()
+                await server.close()
+
+        answers, targets = asyncio.run(scenario())
+        expected = f"http://{host}/v1/systemone" if proxied else "/v1/systemone"
+        assert targets == [expected], answers
+        assert answers["is_urgent"].value == "yes"
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        ["http://localhost.:8080/v1/systemone", "http://127.0.0.1.:8080/v1/systemone"],
+        ids=["localhost-root-dot", "loopback-address-root-dot"],
+    )
+    def test_a_loopback_host_with_the_root_dot_is_never_proxied(self, monkeypatch, endpoint):
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+        assert asyncio.run(impl_jev._proxy_for(endpoint)) is None
+
+    @pytest.mark.parametrize("variable", ["HTTPS_PROXY", "ALL_PROXY"])
+    def test_a_schemeless_proxy_with_userinfo_is_an_http_proxy(self, monkeypatch, variable):
+        # httpx is not aiohttp: it reads ``user:pw@host:port`` as an HTTP proxy, as on main.
+        for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+            monkeypatch.delenv(name.lower(), raising=False)
+        monkeypatch.setenv(variable, "kc:pw@proxy.invalid:3128")
+        assert (
+            asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone"))
+            == "http://kc:pw@proxy.invalid:3128"
+        )
+
+    def test_an_unsupported_proxy_refuses_a_direct_connection(self, monkeypatch):
+        # httpx needs its socks extra for SOCKS and cannot speak FTP either.
+        monkeypatch.setenv("HTTPS_PROXY", "socks5://user:secret@proxy.invalid:1080")
+        with pytest.raises(impl_jev.ProviderProtocolError) as caught:
+            asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone"))
+        assert "socks5://proxy.invalid:1080" in str(caught.value)
+        assert "user:secret" not in str(caught.value)

@@ -2,23 +2,22 @@
 
 import asyncio
 import time
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from acp_client_helpers import _native_projection_for_fake_processes  # noqa: F401 - fixture
 from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401 - fixture
 
+from kiro_crew.acp import client_turn as client_turn_mod
 from kiro_crew.acp.client import AcpClient
+from kiro_crew.testing.clock import ManualClock
 
 
 class TestCompactionResetsContextStats:
     """A completed compaction must drop the stale context-usage counts.
 
-    Without the drop, the pre-compaction
-    counts carried an authoritative ``context_tokens_from_usage=True`` flag, so
-    ``_track_metadata`` refused to apply any fresh percentage and every
-    ``context_usage`` broadcast re-sent the old numbers — the dashboard bar
-    never moved after a compact.
+    The old counts carry ``context_tokens_from_usage=True``, which makes
+    ``_track_metadata`` ignore every fresh percentage.
     """
 
     def _client(self, tmp_path):
@@ -200,13 +199,9 @@ class TestCompactionResetsContextStats:
 class TestCompactionFailureTurnBudget:
     """A `failed` compaction must FAIL THE TURN, not hang it.
 
-    kiro-cli can report compaction `failed` and then abandon the prompt it was
-    compacting for: no session/prompt response and no end_turn ever arrive, so
-    the read loop drained in silence to the caller's full prompt ceiling
-    (hours) while the slot stayed occupied — the user waited it out or pressed
-    Stop. The budget bounds that wait and the turn ends with
-    STOP_REASON_COMPACTION_FAILED. No retry is attempted: compaction stays
-    kiro-cli's, this only makes its failure fail cleanly.
+    kiro-cli can report `failed` and then never answer the prompt, so a budget ends
+    the turn with STOP_REASON_COMPACTION_FAILED instead of the hours-long ceiling.
+    No retry: compaction stays kiro-cli's.
     """
 
     def _failed_msg(self, params: dict | None = None):
@@ -225,6 +220,18 @@ class TestCompactionFailureTurnBudget:
 
         return _read
 
+    def _silent_on_clock(self, clock: ManualClock, frames: list):
+        """_read_message double on ``clock``: drain `frames`, then each silent
+        read lasts exactly the timeout the loop hands it."""
+
+        async def _read(timeout: float = 0.0):
+            if frames:
+                return frames.pop(0)
+            clock.advance(timeout)
+            return None
+
+        return _read
+
     @pytest.mark.asyncio
     async def test_silent_turn_after_failure_ends_at_budget(self, tmp_path, monkeypatch):
         """Armed by the failed status, the loop stops reading at the budget and
@@ -237,27 +244,32 @@ class TestCompactionFailureTurnBudget:
         client = AcpClient(work_dir=tmp_path)
         client._turn_done.clear()
         # Neither existing watchdog can save this turn: no text streamed and no
-        # tool dispatched, so only the 2h prompt ceiling applied before the fix.
+        # tool dispatched, so without this budget only the 2h prompt ceiling
+        # would apply.
         client._stale_eligible = False
         client._tool_dispatched = False
         client._is_process_alive = lambda: True
-        client._read_message = self._silent_after([self._failed_msg()])
+        # The budget, the turn deadline and the silent reads all run on one
+        # manual clock, so the turn's length is counted in reads, not host time.
+        clock = ManualClock()
+        clock.install(monkeypatch, acp_client)
+        client._read_message = self._silent_on_clock(clock, [self._failed_msg()])
 
         actions = []
-        t0 = time.monotonic()
+        t0 = clock.monotonic()
         async for action, msg in client._prompt_loop(req_id=1, timeout=30.0):
             actions.append(action)
             if action == "compaction":
                 # What _dispatch_events does with the frame — the arming site.
                 client._handle_compaction_status(msg)
-        elapsed = time.monotonic() - t0
+        elapsed = clock.monotonic() - t0
 
         assert actions == ["compaction"]
         assert client._compaction_failed_turn is True
         assert client._turn_done.is_set()
-        # Prove the budget ended it, not the 30s outer deadline.
-        # flake-ok: a lost-run ceiling over a 0.5 s budget, far above any scheduling pause it must tolerate; a virtual clock is tracked for a de-flake pass
-        assert elapsed < 5.0, f"loop ran too long ({elapsed:.2f}s) — budget did not fire"
+        # The budget ended it within one read of 0.2 s of silence, not the 30 s
+        # outer deadline.
+        assert 0.2 < elapsed <= 0.2 + 0.02 + 1e-6, f"loop ended {elapsed:.3f}s in"
 
     @pytest.mark.asyncio
     async def test_failed_status_then_silence_completes_the_stream(self, tmp_path, monkeypatch):
@@ -279,21 +291,25 @@ class TestCompactionFailureTurnBudget:
         client.ensure_ready = AsyncMock()
         client._send_prompt = AsyncMock(return_value=1)
         client._is_process_alive = lambda: True
-        client._read_message = self._silent_after(
-            [self._failed_msg({"status": {"type": "failed", "error": "context too large"}})]
+        # One manual clock for the budget, the turn deadline and the silent reads.
+        clock = ManualClock()
+        clock.install(monkeypatch, acp_client)
+        client._read_message = self._silent_on_clock(
+            clock, [self._failed_msg({"status": {"type": "failed", "error": "context too large"}})]
         )
 
         events: list[AcpEvent] = []
-        t0 = time.monotonic()
+        t0 = clock.monotonic()
         async for ev in client.stream_events("hello", timeout=30.0):
             events.append(ev)
-        elapsed = time.monotonic() - t0
+        elapsed = clock.monotonic() - t0
 
         assert [e.kind for e in events] == [EVENT_COMPACTION_STATUS, EVENT_COMPLETE]
         assert events[0].title == "context too large"
         assert events[-1].stop_reason == STOP_REASON_COMPACTION_FAILED
-        # flake-ok: a lost-run ceiling over a 0.5 s budget, far above any scheduling pause it must tolerate; a virtual clock is tracked for a de-flake pass
-        assert elapsed < 5.0, f"turn ran too long ({elapsed:.2f}s) — the hang is back"
+        # The stream ended within one read of 0.2 s of silence, not at the 30 s
+        # turn ceiling.
+        assert 0.2 < elapsed <= 0.2 + 0.02 + 1e-6, f"turn ended {elapsed:.3f}s in"
 
     @pytest.mark.asyncio
     async def test_budget_is_disarmed_without_a_failure(self, tmp_path, monkeypatch):
@@ -341,6 +357,10 @@ class TestCompactionFailureTurnBudget:
 
         monkeypatch.setattr(acp_client, "_COMPACTION_FAILED_TURN_BUDGET", 0.3)
         monkeypatch.setattr(acp_client, "_READ_TIMEOUT", 0.02)
+        # The budget and the turn deadline read the product's monotonic clock, so
+        # the stream advances that clock instead of sleeping in real time.
+        clock = ManualClock()
+        clock.install(monkeypatch, client_turn_mod)
 
         client = AcpClient(work_dir=tmp_path)
         client._turn_done.clear()
@@ -348,9 +368,9 @@ class TestCompactionFailureTurnBudget:
         client._handle_compaction_status(self._failed_msg())
 
         async def _steady_stream(timeout: float = 0.0):
-            # flake-ok: pre-existing 50 ms pacing in the stubbed stream; tracked for a de-flake pass
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- pre-existing pacing inside the stubbed stream; tracked for a de-flake pass
-            await asyncio.sleep(0.05)
+            # Each frame lands 50 ms after the previous one on the manual clock,
+            # so the silence the budget measures never exceeds 50 ms.
+            clock.advance(0.05)
             return JsonRpcMessage(method=METHOD_METADATA, params={})
 
         client._read_message = _steady_stream
@@ -492,7 +512,8 @@ class TestCompactionFailureTurnBudget:
                 # The consumer holds this frame past the WHOLE budget — the
                 # shape of a human answering an approval card slowly.
                 parked = True
-                await asyncio.sleep(0.3)
+                # The assertion below measures from the end of this deliberate park.
+                await asyncio.sleep(0.3)  # flake-ok: the consumer's park is the stimulus under test
                 resumed_at = time.monotonic()
         ended_at = time.monotonic()
 
@@ -554,13 +575,16 @@ class TestCompactionFailureTurnBudget:
         client = AcpClient(work_dir=tmp_path)
         client._turn_done.clear()
         client._is_process_alive = lambda: True
+        # One manual clock for the budget, the turn deadline and the silent reads.
+        clock = ManualClock()
+        clock.install(monkeypatch, acp_client)
         # A failed status, then one more frame standing in for the tool's own
         # traffic — after which the backend goes silent for good.
-        client._read_message = self._silent_after(
-            [self._failed_msg(), JsonRpcMessage(method=METHOD_METADATA, params={})]
+        client._read_message = self._silent_on_clock(
+            clock, [self._failed_msg(), JsonRpcMessage(method=METHOD_METADATA, params={})]
         )
 
-        t0 = time.monotonic()
+        t0 = clock.monotonic()
         async for action, msg in client._prompt_loop(req_id=1, timeout=30.0):
             if action == "compaction":
                 client._handle_compaction_status(msg)
@@ -568,11 +592,12 @@ class TestCompactionFailureTurnBudget:
             elif action == "metadata":
                 # The tool resolved (what _dispatch_events does on its result).
                 client._tool_dispatched = False
-        elapsed = time.monotonic() - t0
+        elapsed = clock.monotonic() - t0
 
         assert client._compaction_failed_turn is True
-        # flake-ok: a lost-run ceiling over a 0.5 s budget, far above any scheduling pause it must tolerate; a virtual clock is tracked for a de-flake pass
-        assert elapsed < 5.0, f"loop ran {elapsed:.2f}s — the budget did not re-arm"
+        # Re-armed: the turn ended within one read of 0.1 s of silence after the
+        # tool resolved, not at the 30 s outer deadline.
+        assert 0.1 < elapsed <= 0.1 + 0.02 + 1e-6, f"loop ended {elapsed:.3f}s in"
 
 
 class TestCompactionVerdictReachesTheConsumer:
@@ -718,24 +743,24 @@ class TestCompactionFailureIsTransient:
             }
         )
 
-    def test_a_4xx_is_not_transient(self):
-        """A validation or auth failure is answered by fixing the request, not
-        by sending it again."""
+    @pytest.mark.parametrize(
+        "frame",
+        [
+            # A validation or auth failure is answered by fixing the request,
+            # not by sending it again.
+            pytest.param({"error": {"httpStatusCode": 400}}, id="a_4xx_is_not_transient"),
+            pytest.param({"status": {"type": "failed"}}, id="a_bare_failure_is_not_transient"),
+            # ``bool`` is an ``int`` subclass, so a True under this key would
+            # otherwise compare as 1 — and 1 is not a status code at all.
+            pytest.param(
+                {"error": {"httpStatusCode": True}}, id="a_boolean_is_not_read_as_a_status_code"
+            ),
+        ],
+    )
+    def test_not_transient(self, frame):
         from kiro_crew.acp.client import compaction_failure_is_transient
 
-        assert not compaction_failure_is_transient({"error": {"httpStatusCode": 400}})
-
-    def test_a_bare_failure_is_not_transient(self):
-        from kiro_crew.acp.client import compaction_failure_is_transient
-
-        assert not compaction_failure_is_transient({"status": {"type": "failed"}})
-
-    def test_a_boolean_is_not_read_as_a_status_code(self):
-        """``bool`` is an ``int`` subclass, so a True under this key would
-        otherwise compare as 1 — and 1 is not a status code at all."""
-        from kiro_crew.acp.client import compaction_failure_is_transient
-
-        assert not compaction_failure_is_transient({"error": {"httpStatusCode": True}})
+        assert not compaction_failure_is_transient(frame)
 
     def test_the_reason_and_the_verdict_read_the_same_frame(self):
         """Both readers are driven off one walker, so the reason a row DISPLAYS
@@ -753,3 +778,240 @@ class TestCompactionFailureIsTransient:
         }
         assert compaction_failure_detail(frame) == "High traffic — try another model."
         assert compaction_failure_is_transient(frame) is True
+
+
+class TestStaleIdleCompactionStatus:
+    """The late status of an idle ``/compact`` Crew stopped waiting for.
+
+    Without the mark, a late ``failed`` read by the next turn arms the
+    post-failure budget, which ends a silent turn with
+    ``STOP_REASON_COMPACTION_FAILED`` and the dashboard then resets the session;
+    a late ``completed`` resets the meter and announces a compaction mid-turn.
+    """
+
+    def _status(self, status_type: str):
+        from kiro_crew.acp.types import METHOD_COMPACTION_STATUS, JsonRpcMessage
+
+        return JsonRpcMessage(
+            method=METHOD_COMPACTION_STATUS, params={"status": {"type": status_type}}
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_late_failed_status_does_not_end_the_next_turn(self):
+        from kiro_crew.acp.stale_compaction import discard_stale_compaction_status
+        from kiro_crew.acp.types import EVENT_COMPACTION_STATUS, EVENT_COMPLETE, JsonRpcMessage
+
+        client = AcpClient()
+        discard_stale_compaction_status(client, within_secs=0.0)
+        complete_msg = JsonRpcMessage(id=1, result={"stopReason": "end_turn"})
+
+        async def fake_prompt_loop(req_id, timeout):
+            yield "compaction", self._status("failed")
+            yield "complete", complete_msg
+
+        client.ensure_ready = AsyncMock()
+        client._send_prompt = AsyncMock(return_value=1)
+        client._prompt_loop = fake_prompt_loop
+
+        events = [ev async for ev in client.stream_events("test")]
+
+        assert EVENT_COMPACTION_STATUS not in [e.kind for e in events]
+        assert events[-1].kind == EVENT_COMPLETE
+        assert events[-1].stop_reason == "end_turn"
+        # The budget that would end a silent turn was never armed.
+        assert client._compaction_failed_at is None
+
+    @pytest.mark.asyncio
+    async def test_the_mark_ends_at_the_first_terminal_status(self, tmp_path):
+        from kiro_crew.acp.stale_compaction import discard_stale_compaction_status
+
+        client = AcpClient(work_dir=tmp_path)
+        discard_stale_compaction_status(client, within_secs=300.0)
+        assert client._handle_compaction_status(self._status("started")) is True
+        assert client._handle_compaction_status(self._status("completed")) is True
+        # The next one is a real compaction's.
+        assert client._handle_compaction_status(self._status("failed")) is False
+        assert client._compaction_failed_at is not None
+
+    @pytest.mark.asyncio
+    async def test_the_mark_does_not_lapse_at_the_old_window(self, tmp_path):
+        from kiro_crew.acp import stale_compaction
+
+        client = AcpClient(work_dir=tmp_path)
+        stale_compaction.discard_stale_compaction_status(client, within_secs=0.0)
+        assert client._handle_compaction_status(self._status("started")) is True
+        assert client._handle_compaction_status(self._status("failed")) is True
+
+    @pytest.mark.asyncio
+    async def test_wait_for_compaction_skips_the_late_status(self, tmp_path):
+        from kiro_crew.acp.stale_compaction import discard_stale_compaction_status
+
+        client = AcpClient(work_dir=tmp_path)
+        discard_stale_compaction_status(client, within_secs=300.0)
+        frames = [self._status("failed"), self._status("completed")]
+
+        async def _read(timeout: float = 0.0):
+            return frames.pop(0) if frames else None
+
+        client._read_message = _read
+        client._drain_post_compaction_metadata = AsyncMock()
+        result = await client.wait_for_compaction(timeout=5.0)
+        assert result["type"] == "completed"
+
+    @pytest.mark.asyncio
+    async def test_steer_answer_drain_counts_an_owed_terminal(self, tmp_path):
+        from kiro_crew.acp import stale_compaction
+        from kiro_crew.acp.types import JsonRpcMessage
+
+        client = AcpClient(work_dir=tmp_path)
+        stale_compaction.discard_stale_compaction_status(client, within_secs=0.0)
+        client._read_message = AsyncMock(
+            side_effect=[self._status("failed"), JsonRpcMessage(id=5, result={})]
+        )
+        answers = {}
+
+        await client._read_steer_answers({5}, 1.0, into=answers)
+
+        assert 5 in answers
+        assert client._unresolved_compaction_statuses is None
+        assert client._compaction_failed_at is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("source", ["buffered", "live"])
+    async def test_init_drain_counts_an_owed_terminal(self, tmp_path, monkeypatch, source):
+        from kiro_crew.acp import client_transport, stale_compaction
+
+        client = AcpClient(work_dir=tmp_path)
+        stale_compaction.discard_stale_compaction_status(client, within_secs=0.0)
+        terminal = self._status("failed")
+        if source == "buffered":
+            client._mcp_notifications = [terminal]
+            duration = 0.0
+        else:
+            # The drain's deadline and idle window run on a clock only a silent
+            # read moves, so a coarse host tick cannot end the drain before it
+            # reads the frame. A start of 0 keeps every reading exact, so the
+            # read that waits out the idle window ends the drain.
+            clock = ManualClock(monotonic_start=0.0)
+            clock.install(monkeypatch, client_transport)
+            frames = [terminal]
+
+            async def _read(timeout: float = 0.0):
+                if frames:
+                    return frames.pop(0)
+                clock.advance(timeout)
+                return None
+
+            client._read_message = _read
+            duration = 0.01
+
+        await client._drain_notifications(duration=duration, idle_exit=0.001)
+
+        assert client._unresolved_compaction_statuses is None
+        assert client._compaction_failed_at is None
+
+    @pytest.mark.asyncio
+    async def test_next_stream_invalidates_delivery_after_a_dropped_completion(self, tmp_path):
+        from kiro_crew.acp import stale_compaction
+        from kiro_crew.providers.acp import AcpProvider
+
+        async def _empty_events():
+            if False:
+                yield None
+
+        with patch("kiro_crew.providers.acp.AcpClient"):
+            provider = AcpProvider(acp_backend="")
+        reader = AcpClient(work_dir=tmp_path)
+        reader.ensure_ready = AsyncMock()
+        reader.confirm_member_projection = AsyncMock()
+        reader.stream_events = MagicMock(side_effect=lambda *_a, **_k: _empty_events())
+        provider._client = reader
+        stale_compaction.discard_stale_compaction_status(reader, within_secs=0.0)
+        assert reader._handle_compaction_status(self._status("completed")) is True
+        invalidate = MagicMock(wraps=provider.essential_delivery.invalidate)
+        provider.essential_delivery.invalidate = invalidate
+
+        assert [event async for event in provider.stream("next turn")] == []
+        invalidate.assert_called_once_with()
+
+        replacement = AcpClient(work_dir=tmp_path)
+        replacement.ensure_ready = AsyncMock()
+        replacement.confirm_member_projection = AsyncMock()
+        replacement.stream_events = MagicMock(side_effect=lambda *_a, **_k: _empty_events())
+        provider._client = replacement
+        stale_compaction.discard_stale_compaction_status(replacement, within_secs=0.0)
+        assert replacement._handle_compaction_status(self._status("completed")) is True
+
+        assert [event async for event in provider.stream("turn after replacement")] == []
+        assert invalidate.call_count == 2
+
+    def test_only_an_acp_client_or_session_handle_is_marked(self):
+        from types import SimpleNamespace
+
+        from kiro_crew.acp.stale_compaction import discard_provider_stale_compaction_status
+
+        client = AcpClient()
+        assert discard_provider_stale_compaction_status(
+            SimpleNamespace(client=client), within_secs=1.0
+        )
+        assert client._unresolved_compaction_statuses is not None
+        assert not discard_provider_stale_compaction_status(
+            SimpleNamespace(client=SimpleNamespace()), within_secs=1.0
+        )
+
+    def test_each_terminal_resolves_one_unresolved_compaction(self):
+        from types import SimpleNamespace
+
+        from kiro_crew.acp.stale_compaction import (
+            discard_provider_stale_compaction_status,
+            is_compact_command,
+            provider_has_unresolved_compaction_status,
+        )
+
+        client = AcpClient()
+        provider = SimpleNamespace(_client=client)
+        assert discard_provider_stale_compaction_status(provider, within_secs=300.0)
+        assert discard_provider_stale_compaction_status(provider, within_secs=300.0)
+        assert provider_has_unresolved_compaction_status(provider)
+        assert client._handle_compaction_status(self._status("failed")) is True
+        assert provider_has_unresolved_compaction_status(provider)
+        assert client._compaction_failed_at is None
+        client.last_prompt_stats.context_pct = 75.0
+        client.last_prompt_stats.context_used_tokens = 150_000
+        client.last_prompt_stats.context_tokens_from_usage = True
+        assert client._handle_compaction_status(self._status("completed")) is True
+        assert not provider_has_unresolved_compaction_status(provider)
+        assert client.last_prompt_stats.context_pct == 0.0
+        assert client.last_prompt_stats.context_tokens_from_usage is False
+        assert is_compact_command("/compact")
+        assert is_compact_command("/compact keep the plan")
+        assert not is_compact_command("/compaction")
+        assert not is_compact_command("/context")
+
+    def test_a_process_reset_forgets_the_debt_of_the_dead_process(self, tmp_path):
+        """The replacement process cannot send the old compaction's terminal."""
+        from types import SimpleNamespace
+
+        from kiro_crew.acp import stale_compaction
+        from kiro_crew.essential_delivery import EssentialDelivery
+
+        client = AcpClient(work_dir=tmp_path)
+        provider = SimpleNamespace(_client=client)
+        delivery = EssentialDelivery()
+        stale_compaction.discard_stale_compaction_status(client, within_secs=0.0)
+        stale_compaction.discard_stale_compaction_status(client, within_secs=0.0)
+        assert client._handle_compaction_status(self._status("completed")) is True
+        assert stale_compaction.sync_provider_compaction_delivery(provider, delivery)
+        client._process = None
+        client._child_pids = {}
+        client._pid = None
+
+        client._reset_state()
+
+        assert not stale_compaction.provider_has_unresolved_compaction_status(provider)
+        assert getattr(client, "_unresolved_compaction_warning_pending", None) is None
+        assert not stale_compaction.take_provider_unresolved_warning(provider)
+        # The cleared generation reads as one change, then the reader is quiet.
+        assert stale_compaction.sync_provider_compaction_delivery(provider, delivery)
+        assert not stale_compaction.sync_provider_compaction_delivery(provider, delivery)
+        assert client._handle_compaction_status(self._status("failed")) is False

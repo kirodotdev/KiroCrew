@@ -6,6 +6,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import type { ChatMessage, SubagentActivity, ToolActivity } from '../types'
+import { reduceResume } from './resumeLanded'
 import reducer, {
   setActiveSlot,
   appendMessage,
@@ -195,22 +196,14 @@ describe('slotHistory — session navigation stack', () => {
 
   it('resumeFromHistory.fulfilled with a chat-page surface still consumes the row and switches', () => {
     let state = { ...initial, activeSlot: 'A', history: [{ key: 'H', title: 'old', messages: 1 }] }
-    state = reducer(state, {
-      type: 'chat/resumeFromHistory/fulfilled',
-      meta: { arg: { key: 'H', title: 'old' }, requestId: 'r1', requestStatus: 'fulfilled' as const },
-      payload: { ok: true, key: 'H', surface: 'orchestrator', messages: [], hasMore: false, total: 0 },
-    })
+    state = reduceResume(reducer, state, { ok: true, key: 'H', surface: 'orchestrator', messages: [], hasMore: false, total: 0 }, 'r1', { key: 'H', title: 'old' })
     expect(state.history).toEqual([])
     expect(state.activeSlot).toBe('H')
   })
 
   it('resumeFromHistory.fulfilled pushes activeSlot onto history', () => {
     let state = { ...initial, activeSlot: 'A' }
-    state = reducer(state, {
-      type: 'chat/resumeFromHistory/fulfilled',
-      meta: { arg: { key: 'H', title: 'old' }, requestId: 'r1', requestStatus: 'fulfilled' as const },
-      payload: { ok: true, key: 'H', messages: [], hasMore: false, total: 0 },
-    })
+    state = reduceResume(reducer, state, { ok: true, key: 'H', messages: [], hasMore: false, total: 0 }, 'r1', { key: 'H', title: 'old' })
     expect(state.activeSlot).toBe('H')
     expect(state.slotHistory).toEqual(['A'])
   })
@@ -257,11 +250,7 @@ describe('slotHistory — session navigation stack', () => {
 
   it('resumeFromHistory removes resumed key from history (invariant: activeSlot ∉ slotHistory)', () => {
     let state = { ...initial, activeSlot: 'A', slotHistory: ['H', 'B'] }
-    state = reducer(state, {
-      type: 'chat/resumeFromHistory/fulfilled',
-      meta: { arg: { key: 'H', title: 'old' }, requestId: 'r1', requestStatus: 'fulfilled' as const },
-      payload: { ok: true, key: 'H', messages: [], hasMore: false, total: 0 },
-    })
+    state = reduceResume(reducer, state, { ok: true, key: 'H', messages: [], hasMore: false, total: 0 }, 'r1', { key: 'H', title: 'old' })
     expect(state.activeSlot).toBe('H')
     expect(state.slotHistory).not.toContain('H')
     expect(state.slotHistory).toContain('A')
@@ -282,7 +271,7 @@ describe('slotHistory — session navigation stack', () => {
       loadingOlder: true,
       lastChunkSeq: 99,
       _wsChunkedDuringFetch: true,
-      slotStatusDetail: { x: { kind: 'tool', purpose: 'hi', ts: 1 } },
+      slotStatusDetail: { A: { kind: 'tool', purpose: 'hi', ts: 1 }, x: { kind: 'tool', purpose: 'bg', ts: 2 } },
       voicePlaying: true,
       voiceAudio: 'base64data',
     }
@@ -298,7 +287,9 @@ describe('slotHistory — session navigation stack', () => {
     expect(state.loadingOlder).toBe(false)
     expect(state.lastChunkSeq).toBeUndefined()
     expect(state._wsChunkedDuringFetch).toBe(false)
-    expect(state.slotStatusDetail).toEqual({})
+    // Only the active slot's line: another slot's line is set by its own
+    // coarse frames, sent once per change, and would stay blank if wiped.
+    expect(state.slotStatusDetail).toEqual({ x: { kind: 'tool', purpose: 'bg', ts: 2 } })
     expect(state.voicePlaying).toBe(false)
     expect(state.voiceAudio).toBeNull()
     expect(state.activeSlot).toBe('A')
@@ -517,7 +508,7 @@ describe('create activation tracking — which create activated which slot', () 
     expect(state.foregroundCreateId).toBe('r1')
     state = reducer(state, fulfilled('r1', 'A', 'new-slot'))
     expect(state.activeSlot).toBe('new-slot')
-    expect(state.lastCreatedActivation).toEqual({ slot: 'new-slot', requestId: 'r1' })
+    expect(state.lastCreatedActivation).toEqual({ slot: 'new-slot', requestId: 'r1', seq: expect.any(Number), burst: expect.any(Number) })
     expect(state.foregroundCreateId).toBeNull()
   })
 
@@ -541,7 +532,7 @@ describe('create activation tracking — which create activated which slot', () 
     state = reducer(state, fulfilled('bg', 'A', 'bg-slot', false))
     expect(state.foregroundCreateId).toBe('fg')
     state = reducer(state, fulfilled('fg', 'A', 'fg-slot'))
-    expect(state.lastCreatedActivation).toEqual({ slot: 'fg-slot', requestId: 'fg' })
+    expect(state.lastCreatedActivation).toEqual({ slot: 'fg-slot', requestId: 'fg', seq: expect.any(Number), burst: expect.any(Number) })
   })
 
   it('a second foreground create takes over the pending id, and the first one activating carries its own id', () => {
@@ -549,7 +540,7 @@ describe('create activation tracking — which create activated which slot', () 
     state = reducer(state, pending('r2'))
     expect(state.foregroundCreateId).toBe('r2')
     state = reducer(state, fulfilled('r1', 'A', 'slot-1'))
-    expect(state.lastCreatedActivation).toEqual({ slot: 'slot-1', requestId: 'r1' })
+    expect(state.lastCreatedActivation).toEqual({ slot: 'slot-1', requestId: 'r1', seq: expect.any(Number), burst: expect.any(Number) })
     expect(state.foregroundCreateId).toBe('r2')
   })
 
@@ -559,6 +550,27 @@ describe('create activation tracking — which create activated which slot', () 
     expect(state.foregroundCreateId).toBeNull()
     state = reducer(reducer(state, pending('r2')), rejected('r1'))
     expect(state.foregroundCreateId).toBe('r2')
+  })
+
+  describe('default-folder reveal', () => {
+    const filed = (origin: string | null, opts: { defaultFolder?: boolean; activate?: boolean; folder_id?: string } = {}) => ({
+      type: 'chat/createSlot/fulfilled',
+      meta: { arg: { defaultFolder: opts.defaultFolder ?? true }, requestId: 'r1', requestStatus: 'fulfilled' as const, originActiveSlot: origin, activate: opts.activate ?? true },
+      payload: { key: 'new-slot', folder_id: 'folder_id' in opts ? opts.folder_id : 'f-default' },
+    })
+
+    it('asks the sidebar to reveal an activated create filed into the default folder', () => {
+      const state = reducer({ ...initial, activeSlot: 'A' }, filed('A'))
+      expect(state.revealRequest).toEqual({ kind: 'session', target: 'new-slot', nonce: initial.revealNonce + 1, openFoldersOnly: true, folderId: 'f-default' })
+      expect(state.revealNonce).toBe(initial.revealNonce + 1)
+    })
+
+    it('asks for no reveal when the user switched away, the create ran in the background, or no folder was applied', () => {
+      expect(reducer({ ...initial, activeSlot: 'B' }, filed('A')).revealRequest).toBeNull()
+      expect(reducer({ ...initial, activeSlot: 'A' }, filed('A', { activate: false })).revealRequest).toBeNull()
+      expect(reducer({ ...initial, activeSlot: 'A' }, filed('A', { folder_id: undefined })).revealRequest).toBeNull()
+      expect(reducer({ ...initial, activeSlot: 'A' }, filed('A', { defaultFolder: false })).revealRequest).toBeNull()
+    })
   })
 
   it('the next foreground create clears the previous activation', () => {

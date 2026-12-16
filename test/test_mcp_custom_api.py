@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -110,9 +111,7 @@ def _written(sandbox) -> dict:
     return json.loads(sandbox.kirocrew_json.read_text(encoding="utf-8")).get("mcpServers", {})
 
 
-# ---------------------------------------------------------------------------
 # POST /api/mcp/custom — add
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -377,9 +376,7 @@ class TestCustomAdd:
             await client.close()
 
 
-# ---------------------------------------------------------------------------
 # PUT /api/mcp/custom/{name} — edit
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -625,14 +622,14 @@ class TestCustomUpdate:
             await client.close()
 
 
-# ---------------------------------------------------------------------------
 # GET /api/mcp/custom/{name} — raw spec for the edit modal
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 class TestCustomGet:
-    async def test_returns_full_spec_including_env(self, sandbox, fake_sel):
+    async def test_returns_full_spec_with_env_names(self, sandbox, fake_sel):
+        from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE
+
         entry = dict(_STDIO, disabled=True)
         sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
         client = await _client()
@@ -642,8 +639,136 @@ class TestCustomGet:
             body = await resp.json()
             assert body["name"] == "weather"
             assert body["enabled"] is False
-            assert body["spec"]["env"] == {"KEY": ""}  # env preserved for prefill
+            # env names stay for prefill; their values are preserve-only markers.
+            assert body["spec"]["env"] == {"KEY": MCP_REDACTED_HEADER_VALUE}
             assert "disabled" not in body["spec"]
+        finally:
+            await client.close()
+
+    async def test_env_values_are_redacted_on_read(self, sandbox, fake_sel):
+        """A read shows env names only: their values are often credentials."""
+        raw_env = {"API_TOKEN": "sk-live-env-secret", "REGION": "us-west-2"}
+        entry = {"command": "npx", "args": ["-y", "@acme/weather-mcp"], "env": raw_env}
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
+        client = await _client()
+        try:
+            resp = await client.get("/api/mcp/custom/weather")
+            assert resp.status == 200
+            text = await resp.text()
+            assert "sk-live-env-secret" not in text
+            assert "us-west-2" not in text
+            spec = json.loads(text)["spec"]
+            assert set(spec["env"]) == set(raw_env)
+            assert set(spec["env"].values()) == {"[REDACTED: credential]"}
+            assert spec["command"] == "npx" and spec["args"] == entry["args"]
+        finally:
+            await client.close()
+
+    async def test_redacted_env_round_trip_keeps_real_values(self, sandbox, fake_sel):
+        """Saving the read payload with another field edited keeps every env value."""
+        raw_env = {"API_TOKEN": "sk-live-env-secret", "REGION": "us-west-2"}
+        entry = {"command": "npx", "args": ["-y", "@acme/weather-mcp"], "env": raw_env}
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
+        client = await _client()
+        try:
+            spec = (await (await client.get("/api/mcp/custom/weather")).json())["spec"]
+            spec["args"] = ["-y", "@acme/weather-mcp@2"]
+            resp = await client.put("/api/mcp/custom/weather", json={"spec": spec})
+            assert resp.status == 200
+            assert "sk-live-env-secret" not in await resp.text()
+            written = _written(sandbox)["weather"]
+            assert written["env"] == raw_env
+            assert written["args"] == ["-y", "@acme/weather-mcp@2"]
+        finally:
+            await client.close()
+
+    async def test_env_edit_keeps_placeholders_replaces_adds_and_removes(self, sandbox, fake_sel):
+        """Env stays editable: a placeholder keeps its value, a typed value
+        replaces it, a new name is added and a dropped name is removed."""
+        raw_env = {"API_TOKEN": "old-secret", "KEEP": "kept-secret", "GONE": "gone-secret"}
+        entry = {"command": "npx", "env": raw_env}
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
+        client = await _client()
+        try:
+            spec = (await (await client.get("/api/mcp/custom/weather")).json())["spec"]
+            spec["env"]["API_TOKEN"] = "new-secret"
+            spec["env"]["ADDED"] = "added-value"
+            del spec["env"]["GONE"]
+            resp = await client.put("/api/mcp/custom/weather", json={"spec": spec})
+            assert resp.status == 200
+            assert _written(sandbox)["weather"]["env"] == {
+                "API_TOKEN": "new-secret",
+                "KEEP": "kept-secret",
+                "ADDED": "added-value",
+            }
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize(
+        ("mutate", "reason"),
+        [
+            pytest.param(
+                lambda e: e.__setitem__("OTHER", e.pop("API_TOKEN")),
+                "'OTHER' has no saved value",
+                id="placeholder-under-another-name",
+            ),
+            pytest.param(
+                lambda e: e.__setitem__("API_TOKEN", "x" + e["API_TOKEN"]),
+                "'API_TOKEN' mixes",
+                id="placeholder-inside-value",
+            ),
+        ],
+    )
+    async def test_env_placeholder_misuse_is_refused(self, sandbox, fake_sel, mutate, reason):
+        """A placeholder that cannot name one saved value is refused, nothing written."""
+        raw_env = {"API_TOKEN": "old-secret"}
+        entry = {"command": "npx", "env": raw_env}
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
+        client = await _client()
+        try:
+            spec = (await (await client.get("/api/mcp/custom/weather")).json())["spec"]
+            mutate(spec["env"])
+            resp = await client.put("/api/mcp/custom/weather", json={"spec": spec})
+            assert resp.status == 400
+            payload = await resp.json()
+            assert payload["code"] == "env_placeholder_refused"
+            assert reason in payload["error"]
+            assert "old-secret" not in json.dumps(payload)
+            assert _written(sandbox)["weather"]["env"] == raw_env
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize("stored_env", [None, {}], ids=["no-env", "empty-env"])
+    async def test_put_rejects_redaction_marker_as_fresh_env_value(
+        self, sandbox, fake_sel, stored_env
+    ):
+        """With no saved env to keep, the marker is a pasted read payload, not a value."""
+        from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE
+
+        entry: dict = {"command": "npx"}
+        if stored_env is not None:
+            entry["env"] = stored_env
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
+        client = await _client()
+        try:
+            spec = {"command": "npx", "env": {"API_TOKEN": MCP_REDACTED_HEADER_VALUE}}
+            resp = await client.put("/api/mcp/custom/weather", json={"spec": spec})
+            assert resp.status == 400
+            assert "redacted" in (await resp.json())["error"]
+            assert not _written(sandbox)["weather"].get("env")
+        finally:
+            await client.close()
+
+    async def test_add_rejects_redaction_marker_as_env_value(self, sandbox, fake_sel):
+        from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE
+
+        client = await _client()
+        try:
+            spec = {"command": "npx", "env": {"API_TOKEN": MCP_REDACTED_HEADER_VALUE}}
+            resp = await client.post("/api/mcp/custom", json={"servers": {"weather": spec}})
+            assert resp.status == 400
+            assert "redacted" in (await resp.json())["error"]
+            assert _written(sandbox) == {}
         finally:
             await client.close()
 
@@ -751,6 +876,49 @@ class TestMalformedConfigNeverClobbered:
         finally:
             await client.close()
 
+    async def test_add_on_a_commented_store_is_the_coded_409_not_malformed(self, sandbox, fake_sel):
+        """A JSONC store is valid: the add answers the same coded 409 the other
+        writers do, never the 500 that tells the user to remove the file."""
+        text = '{\n  // my servers\n  "mcpServers": {"keep": {"command": "node"}}\n}\n'
+        sandbox.kirocrew_json.write_text(text, encoding="utf-8")
+        client = await _client()
+        try:
+            resp = await client.post("/api/mcp/custom", json={"servers": {"weather": dict(_STDIO)}})
+            body = await resp.json()
+            assert (resp.status, body.get("code")) == (409, "mcp_config_has_comments"), body
+            assert sandbox.kirocrew_json.read_text(encoding="utf-8") == text
+        finally:
+            await client.close()
+
+    async def test_add_on_an_unreadable_store_is_coded_unreadable_not_malformed(
+        self, sandbox, fake_sel, monkeypatch
+    ):
+        """A store another program holds may be valid: the add is refused as
+        unreadable, never as malformed with advice to remove the file."""
+        text = json.dumps({"mcpServers": {"keep": {"command": "node"}}})
+        sandbox.kirocrew_json.write_text(text, encoding="utf-8")
+        real_read_text = Path.read_text
+
+        def held_read_text(self, *args, **kwargs):
+            if self == sandbox.kirocrew_json:
+                raise PermissionError(13, "held by another program", str(self))
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", held_read_text)
+        client = await _client()
+        try:
+            resp = await client.post("/api/mcp/custom", json={"servers": {"weather": dict(_STDIO)}})
+            body = await resp.json()
+            assert (resp.status, body) == (
+                500,
+                {"error": "cannot read the Kiro Crew mcp.json", "code": "config_unreadable"},
+            )
+            assert sandbox.kirocrew_json.read_bytes() == text.encode("utf-8")
+            resources = fake_sel.log_api_access.call_args.kwargs["resources"]
+            assert resources == "mcp.json unreadable — write refused"
+        finally:
+            await client.close()
+
     async def test_add_refuses_non_object_mcpservers(self, sandbox, fake_sel):
         sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": ["broken"]}))
         client = await _client()
@@ -817,11 +985,8 @@ class TestCarriedKeyRoundTrip:
     ):
         """A hand-added marker in the store cannot ride a save back out.
 
-        Every other non-allowlisted key round-trips, because dropping one would
-        silently change behaviour the editor does not own. The marker is the
-        exception: it records that Kiro Crew wrote an entry into a file it does
-        NOT own, so it is meaningless in the store, and preserving it here would
-        let a hand-edit volunteer the entry for management on a shared surface.
+        Other non-allowlisted keys round-trip. The marker means Kiro Crew wrote into a
+        file it does NOT own, so keeping it would let a hand-edit claim management.
         """
         from kiro_crew.mcp_provenance import MARKER_KEY
 
@@ -893,12 +1058,8 @@ class TestCarriedKeyRoundTrip:
     async def test_clearing_oauth_hints_defeats_a_carried_wire_sibling(self, sandbox, fake_sel):
         """An explicit clear must actually stop the grant being requested.
 
-        The scope-toggle preservation rule copies a global server's spec into the
-        store verbatim, so the entry can hold the WIRE spelling. Those keys sit
-        outside the editable set, so carried-key restoration puts them back
-        untouched -- and with the internal key absent from disk the reader falls
-        through to the sibling, so the cleared grant keeps being requested while
-        the API answers 200 and looks like it worked.
+        A scope toggle can copy the WIRE spelling into the store; carried-key
+        restoration would keep it, and the reader would fall through to it under a 200.
         """
         from kiro_crew.mcp_utils import kiro_entry_client_id, kiro_entry_scopes
 
@@ -970,11 +1131,8 @@ class TestCarriedKeyRoundTrip:
     ):
         """Both spellings of a hint answer to one shape rule.
 
-        The wire spellings are editable on this path, so tolerating them by name
-        (so an unmodified round trip still saves) must not also skip their shape
-        check -- otherwise the same field is accepted or rejected depending only
-        on which spelling the caller used, and an invalid value reaches disk
-        under a 200.
+        Tolerating the wire spelling by name must not skip its shape check, or an
+        invalid value reaches disk under a 200.
         """
         url = "https://mcp.acme.com/mcp"
         for bad in (
@@ -1206,17 +1364,16 @@ class TestCarriedKeyRoundTrip:
 @pytest.mark.asyncio
 class TestServersListSurfacesCustomAdds:
     """End-to-end within the handler layer: a consent-disabled custom add
-    must appear in ``GET /api/mcp`` as a disabled, KiroCrew-managed row.
+    must appear in ``GET /api/mcp`` as a disabled, Kiro Crew-managed row.
 
-    Pins the live bug where freshly added (disabled) servers were invisible
-    in the table — making the enable/consent action unreachable."""
+    A row missing from the table would leave the enable/consent action unreachable."""
 
     async def test_disabled_custom_add_appears_in_servers_list(
         self, sandbox, fake_sel, monkeypatch
     ):
         from kiro_crew.dashboard.handlers import mcp as mcp_mod
 
-        # Route discovery at the sandboxed KiroCrew scope file only.
+        # Route discovery at the sandboxed Kiro Crew scope file only.
         monkeypatch.setattr("kiro_crew.mcp_discovery._MCP_JSON_PATHS", (sandbox.kirocrew_json,))
         monkeypatch.setattr("kiro_crew.mcp_discovery._extra_scope_sources", lambda: [])
 
@@ -1250,15 +1407,26 @@ class TestServersListSurfacesCustomAdds:
             await client.close()
 
 
-# ---------------------------------------------------------------------------
 # Owner sign-in record: only the owner's dashboard add makes a server eligible
-# ---------------------------------------------------------------------------
 
 
 def _owner_record() -> dict:
     from kiro_crew.config.loader import read_config_for_update
 
     return read_config_for_update().get("connections", {}).get("owner_mcp_servers", {})
+
+
+def _forgotten(monkeypatch) -> list[dict]:
+    """Record what each owner-record write hands the grant cleanup."""
+    from kiro_crew.connections import crew_oauth
+
+    calls: list[dict] = []
+
+    async def _forget(servers):
+        calls.append(dict(servers))
+
+    monkeypatch.setattr(crew_oauth, "forget_owner_grants", _forget)
+    return calls
 
 
 @pytest.mark.asyncio
@@ -1288,6 +1456,40 @@ class TestOwnerSignInRecord:
             await client.close()
         assert _owner_record() == {"remote": {"url": "https://mcp.example.com/v2"}}
 
+    @pytest.mark.parametrize(
+        "spec", [{"url": "https://mcp.example.com/v2"}, _STDIO], ids=["moved", "local"]
+    )
+    async def test_an_edit_off_the_recorded_url_forgets_the_old_grant(
+        self, sandbox, fake_sel, monkeypatch, spec
+    ):
+        forgotten = _forgotten(monkeypatch)
+        client = await _client()
+        try:
+            add = await client.post("/api/mcp/custom", json={"servers": {"remote": _REMOTE}})
+            assert add.status == 200
+            for edit in (_REMOTE, spec):
+                assert (
+                    await client.put("/api/mcp/custom/remote", json={"spec": edit})
+                ).status == 200
+        finally:
+            await client.close()
+        # The add and an edit that keeps the url forget nothing.
+        assert forgotten == [{}, {}, {"remote": _REMOTE["url"]}]
+
+    async def test_removing_an_owner_server_forgets_its_grant(self, sandbox, fake_sel, monkeypatch):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        forgotten = _forgotten(monkeypatch)
+        client = await _client()
+        try:
+            add = await client.post("/api/mcp/custom", json={"servers": {"remote": _REMOTE}})
+            assert add.status == 200
+        finally:
+            await client.close()
+        await mcp_mod._forget_owner_servers(["remote", "never-recorded"])
+        assert _owner_record() == {}
+        assert forgotten == [{}, {"remote": _REMOTE["url"]}]
+
     async def test_a_server_written_straight_to_the_store_is_never_recorded(
         self, sandbox, fake_sel
     ):
@@ -1300,9 +1502,7 @@ class TestOwnerSignInRecord:
         assert _owner_record() == {}
 
 
-# ---------------------------------------------------------------------------
 # A rebuild that does not write the spec is reported, not hidden
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -1340,3 +1540,73 @@ class TestSpecNotRewritten:
             assert (await resp.json())["agent_spec_rewritten"] is False
         finally:
             await client.close()
+
+
+@pytest.fixture
+def config_reads(sandbox, monkeypatch):
+    """Record (path, thread) for every attempted read of a sandboxed MCP config file.
+
+    A read is recorded BEFORE it runs, so a file that does not exist (the
+    collision scan's Kiro-global scope, say) still counts as touched.
+    """
+    real_read_text = Path.read_text
+    reads: list[tuple[Path, int]] = []
+
+    def recording_read_text(self, *args, **kwargs):
+        if self.suffix == ".json" and sandbox.home in self.parents:
+            reads.append((self, threading.get_ident()))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", recording_read_text)
+    return reads
+
+
+@pytest.mark.asyncio
+class TestConfigReadOffTheLoop:
+    """The handlers read ``<data home>/mcp.json`` in a worker thread, not on the loop.
+
+    Each one reads under the MCP file lock, and the write in the same block is
+    already offloaded. A read on the loop stalled every session for as long as
+    a slow or network data home took to answer.
+    """
+
+    async def test_add_reads_the_config_off_the_loop(self, sandbox, fake_sel, config_reads):
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"kept": {"command": "x"}}}))
+        loop_thread = threading.get_ident()
+        client = await _client()
+        try:
+            resp = await client.post("/api/mcp/custom", json={"servers": {"weather": _STDIO}})
+            assert resp.status == 200
+        finally:
+            await client.close()
+        touched = {path for path, _ in config_reads}
+        assert sandbox.kirocrew_json in touched, "the add never loaded the config"
+        assert sandbox.home / "kiro.mcp.json" in touched, "the collision scan never ran"
+        on_loop = sorted({str(path) for path, thread in config_reads if thread == loop_thread})
+        assert on_loop == [], f"read on the event loop: {on_loop}"
+
+    async def test_get_reads_the_config_off_the_loop(self, sandbox, fake_sel, config_reads):
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": _STDIO}}))
+        loop_thread = threading.get_ident()
+        client = await _client()
+        try:
+            resp = await client.get("/api/mcp/custom/weather")
+            assert resp.status == 200
+        finally:
+            await client.close()
+        assert sandbox.kirocrew_json in {path for path, _ in config_reads}
+        on_loop = sorted({str(path) for path, thread in config_reads if thread == loop_thread})
+        assert on_loop == [], f"read on the event loop: {on_loop}"
+
+    async def test_update_reads_the_config_off_the_loop(self, sandbox, fake_sel, config_reads):
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": _STDIO}}))
+        loop_thread = threading.get_ident()
+        client = await _client()
+        try:
+            resp = await client.put("/api/mcp/custom/weather", json={"spec": _STDIO})
+            assert resp.status == 200
+        finally:
+            await client.close()
+        assert sandbox.kirocrew_json in {path for path, _ in config_reads}
+        on_loop = sorted({str(path) for path, thread in config_reads if thread == loop_thread})
+        assert on_loop == [], f"read on the event loop: {on_loop}"

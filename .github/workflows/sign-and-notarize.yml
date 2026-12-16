@@ -54,8 +54,10 @@ name: Sign and Notarize macOS (reusable)
 #     platform with no arch suffix on macOS, so the DIRECTORY is the only
 #     seam. A single-arch app reads `desktopDistArch` from its own
 #     package.json (stamped by packaging/build-desktop.sh) and resolves that
-#     directory; the universal app has no stamp and keeps resolving
-#     feed/<channel>/latest-mac.yml, whose bytes this change never touches.
+#     directory; the universal app has no stamp and follows its host's arch
+#     (feed/<channel>/<arch>/). The channel root feed, whose bytes this change
+#     never touches, serves installs that predate per-arch routing and any
+#     whose arch cannot be read.
 # With mac_variant empty, every expression below collapses to the exact
 # string it was before, so the universal leg is byte-for-byte unchanged.
 #
@@ -87,12 +89,29 @@ name: Sign and Notarize macOS (reusable)
 #     downloadable. Un-notarized artifacts must never appear in the update
 #     feed for the same reason unsigned ones must not: clients would
 #     auto-update to a build Gatekeeper blocks.
+#
+# Split calls (`stage`). A caller that gates PUBLICATION on jobs of its own
+# (nightly.yml holds every publish behind platform-tests, release-lts.yml
+# behind release-candidate-tests) cannot add a
+# `needs:` to a job inside this workflow, so a single call would hold
+# signing and notarization behind that gate too. On the nightly that put
+# about 80 minutes of signing + Apple notarization after the macOS test
+# suite, as the longest chain of the run. So such a caller makes two calls:
+# `stage: prepare` (sign + notarize, no public write, ungated) and
+# `stage: publish` (blockmap + publish, behind the gate and behind the
+# prepare call). The publish half still consumes only the gated artifact
+# the notarize job attaches AFTER the spctl gate, from the same run, so the
+# fail-closed property above holds across the split: a notarize job that
+# failed its gate attached nothing, so the publish half fails at its
+# download, and the caller's publish call also `needs:` its prepare call
+# so it never starts after a red one. Empty `stage` is the single call
+# release.yml makes, byte-for-byte the chain it was.
 
 on:
   workflow_call:
     inputs:
       channel:
-        description: "Release channel: nightly | insider | stable"
+        description: "Release channel: nightly | insider | stable | lts"
         required: true
         type: string
       version:
@@ -122,6 +141,16 @@ on:
         required: false
         type: string
         default: ""
+      stage:
+        description: >-
+          Which half of the chain this call runs. Empty (the default) runs
+          all of it. `prepare` runs sign + notarize only: nothing reaches the
+          distribution bucket or the feed. `publish` runs blockmap + publish
+          only, reading the gated artifact a `prepare` call attached to the
+          SAME run. See "Split calls" in the header note.
+        required: false
+        type: string
+        default: ""
       promote:
         description: "Publish an already notarized candidate bundle without rebuilding"
         required: false
@@ -137,6 +166,16 @@ on:
         required: false
         type: string
         default: ""
+    outputs:
+      notarized:
+        description: >-
+          'true' when this call's notarize job passed its gate and attached the
+          gated artifact to the run, else 'false' (signing not configured, a
+          failed gate, or a `publish`/promote call that does not notarize). A
+          `publish`-stage caller conditions on its prepare call's value, so an
+          unconfigured signer skips publication cleanly instead of failing at
+          a download of an artifact that was never made.
+        value: ${{ jobs.notarize.result == 'success' }}
     secrets:
       # Declared explicitly so callers pass exactly these four instead of
       # `secrets: inherit`. Mirrors publish-windows.yml.
@@ -166,8 +205,21 @@ permissions:
 jobs:
   sign:
     name: Sign with signing service (${{ inputs.channel }})
-    if: ${{ !inputs.promote }}
-    runs-on: ubuntu-latest
+    # A `publish`-stage call skips signing (and so notarize, which needs it):
+    # its bytes come from the same run's `prepare` call.
+    if: ${{ !inputs.promote && inputs.stage != 'publish' }}
+    # `kirocrew-runners` larger-runner group, reached by LABEL inside a
+    # repository conditional rather than by `group:`; see "Larger runners for
+    # the review lanes and CodeQL" in docs/ci/ci-and-reviews.md. This is a
+    # reusable workflow, so `runs-on` resolves in the CALLER's context, and
+    # both of its callers can be started inside a personal fork: `nightly.yml`
+    # by `workflow_dispatch`, `release.yml` by a `v*` tag push. An organization
+    # runner group is unreachable from outside the org, so a `group:` request
+    # would leave this job waiting out the 24-hour timeout there instead of
+    # running. The `||` leg degrades to the hosted image wherever the group
+    # cannot be reached, which is what keeps a fork's nightly working the way
+    # it does today.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     # Upload of a ~1 GB zip plus sign.sh's 45-minute poll window (MAX_WAIT)
     # must both fit; the notarize job keeps its own budget.
     timeout-minutes: 60
@@ -199,7 +251,7 @@ jobs:
       # downloads every artifact on the run into artifacts/<name>/ -- the
       # universal leg. A single-arch leg names its one build artifact, whose
       # files land directly under artifacts/.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.mac_artifact }}
           path: artifacts
@@ -228,12 +280,18 @@ jobs:
           ls -la release/
 
       - name: Attest build provenance
+        id: attest_build
         # Signed SLSA provenance for the wheel/sdist/AppImage (CWE-1104).
         # Runs right after flatten, before anything leaves the runner.
         # Universal leg only: a single-arch leg downloaded nothing but its
         # mac zip and DMG, neither of which is attested here (see below), and
         # the action fails on an empty subject set.
+        # A network failure minting the attestation (Sigstore Fulcio/Rekor)
+        # gets one paused retry of the identical step below; the retry has no
+        # continue-on-error, so two failures fail the job. Pinned by
+        # test/test_workflow_attest_retry.py.
         if: ${{ inputs.mac_variant == '' }}
+        continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           # Attest only artifacts whose bytes are final here. The macOS .zip is
@@ -241,6 +299,19 @@ jobs:
           # would bind a digest that never ships -- omit *.zip. Same for *.dmg:
           # the electron-builder DMG is only a layout template; the unsigned
           # bytes are replaced before the shipping DMG is signed and attested.
+          subject-path: |
+            release/*.whl
+            release/*.tar.gz
+            release/*.AppImage
+
+      - name: Pause before retrying build provenance
+        if: ${{ (inputs.mac_variant == '') && steps.attest_build.outcome == 'failure' }}
+        run: sleep 45
+
+      - name: Attest build provenance (retry)
+        if: ${{ (inputs.mac_variant == '') && steps.attest_build.outcome == 'failure' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
           subject-path: |
             release/*.whl
             release/*.tar.gz
@@ -385,7 +456,7 @@ jobs:
       # appends its arch (KiroCrew-arm64 / KiroCrew-x64): the stem of the
       # notarized/ and desktop/ keys, the shipping DMG and the latest-DMG
       # alias, so three legs of one channel+version never share a key.
-      ARTIFACT_BASENAME: ${{ format('KiroCrew{0}', inputs.mac_variant != '' && format('-{0}', inputs.mac_variant) || '') }} # brand-ok
+      ARTIFACT_BASENAME: ${{ format('KiroCrew{0}{1}', inputs.channel == 'lts' && '-LTS' || '', inputs.mac_variant != '' && format('-{0}', inputs.mac_variant) || '') }} # brand-ok
       # The stapled app zip as it travels in the gated artifact and in the
       # stable promotion bundle: notarized.zip on the universal leg,
       # notarized-<arch>.zip on a single-arch one. The bundle holds every
@@ -447,7 +518,24 @@ jobs:
           # Submit + poll with transient-error retry (a single timed-out
           # status request must not fail the job); fail-closed on
           # Invalid/Rejected with the itemized Apple log. Budget: NOTARIZE_BUDGET_SECS.
-          bash packaging/signing/notarize.sh work/signed.zip
+          #
+          # Exit 64 means notarytool refused the zip itself before uploading
+          # anything (the universal app's zip was: "must be a zip archive", and
+          # no retry changes that). Then the same app is submitted as a disk
+          # image, which Apple notarizes just as fully; any other failure ends
+          # the step. Staple and the Gatekeeper gate below do not change.
+          if bash packaging/signing/notarize.sh work/signed.zip; then
+            :
+          else
+            rc=$?
+            [ "$rc" -eq 64 ] || exit "$rc"
+            # In a subdirectory, and removed after: the artifact steps below
+            # pick up every work/*.dmg, and this image must not be one.
+            mkdir -p work/notarize-scratch
+            IMAGE="$(bash packaging/signing/notarize-image.sh work/signed.zip work/notarize-scratch)"
+            bash packaging/signing/notarize.sh "$IMAGE"
+            rm -rf work/notarize-scratch
+          fi
 
       - name: Staple and verify
         id: staple
@@ -471,15 +559,18 @@ jobs:
           # Gatekeeper check and stays fail-closed. Any other validate error
           # still fails the step.
           stapled=0
-          for attempt in 1 2 3; do
-            if xcrun stapler staple "$APP"; then
+          staple_out=""
+          for attempt in 1 2 3 4 5; do
+            if staple_out=$(xcrun stapler staple "$APP" 2>&1); then
+              echo "$staple_out"
               stapled=1
               break
             fi
-            echo "stapler staple attempt $attempt/3 failed"
-            if [ "$attempt" -lt 3 ]; then sleep $(( 5 * attempt )); fi
+            echo "$staple_out"
+            echo "stapler staple attempt $attempt/5 failed"
+            if [ "$attempt" -lt 5 ]; then sleep $(( 5 << (attempt - 1) )); fi
           done
-          [ "$stapled" -eq 1 ] || { echo "stapler staple failed after 3 attempts"; exit 1; }
+          [ "$stapled" -eq 1 ] || { echo "stapler staple failed after 5 attempts"; exit 1; }
           validated=0
           validate_out=""
           for attempt in 1 2 3 4 5; do
@@ -581,15 +672,18 @@ jobs:
           set -euo pipefail
           # Same CloudKit lookup and the same safe retry as the app above.
           stapled=0
-          for attempt in 1 2 3; do
-            if xcrun stapler staple "work/${ARTIFACT_BASENAME}.dmg"; then
+          staple_out=""
+          for attempt in 1 2 3 4 5; do
+            if staple_out=$(xcrun stapler staple "work/${ARTIFACT_BASENAME}.dmg" 2>&1); then
+              echo "$staple_out"
               stapled=1
               break
             fi
-            echo "stapler staple attempt $attempt/3 failed"
-            if [ "$attempt" -lt 3 ]; then sleep $(( 5 * attempt )); fi
+            echo "$staple_out"
+            echo "stapler staple attempt $attempt/5 failed"
+            if [ "$attempt" -lt 5 ]; then sleep $(( 5 << (attempt - 1) )); fi
           done
-          [ "$stapled" -eq 1 ] || { echo "stapler staple failed after 3 attempts"; exit 1; }
+          [ "$stapled" -eq 1 ] || { echo "stapler staple failed after 5 attempts"; exit 1; }
           validated=0
           validate_out=""
           for attempt in 1 2 3 4 5; do
@@ -619,7 +713,25 @@ jobs:
       # Attest the DMG that actually ships -- AFTER staple, because stapling
       # embeds the ticket into the DMG file (the final released bytes).
       - name: Attest final shipping artifacts
+        id: attest_final
         if: env.HAS_SIGNING_SECRETS
+        # A network failure minting the attestation (Sigstore Fulcio/Rekor)
+        # gets one paused retry of the identical step below; the retry has no
+        # continue-on-error, so two failures fail the job before the gated
+        # artifact is attached. Pinned by test/test_workflow_attest_retry.py.
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            work/${{ env.NOTARIZED_ZIP }}
+            work/*.dmg
+
+      - name: Pause before retrying final shipping artifacts
+        if: ${{ (env.HAS_SIGNING_SECRETS) && steps.attest_final.outcome == 'failure' }}
+        run: sleep 45
+
+      - name: Attest final shipping artifacts (retry)
+        if: ${{ (env.HAS_SIGNING_SECRETS) && steps.attest_final.outcome == 'failure' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -651,18 +763,103 @@ jobs:
             echo "- DMG: \`${ARTIFACT_BASENAME}.dmg\` (Developer ID signed, notarized, stapled)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  publish:
-    name: Publish to distribution (${{ inputs.channel }})
+  # The differential-update blockmap for the zip publish ships. MacUpdater
+  # downloads only changed blocks when `<zip url>.blockmap` exists for both the
+  # installed and the new version, else the whole zip. electron-builder's own
+  # blockmap describes a zip that never ships (notarize re-creates it with
+  # ditto after stapling), so this one is built from the gated bytes.
+  #
+  # A job of its own because it installs npm packages and runs them: it holds
+  # no AWS role, no environment and no write permission, so that code never
+  # runs beside the publish credentials. It is OPTIONAL to the release: publish
+  # does not wait on its result, and a missing blockmap only makes that
+  # version's updates full downloads, which is what every mac update is today.
+  # Same `if` as publish, so it runs exactly when publish does.
+  blockmap:
+    name: Build update blockmap (${{ inputs.channel }})
     needs: notarize
-    # Normal releases require a successful notarize job. Stable promotion
-    # deliberately skips sign/notarize and may publish only the resolver's
-    # already-gated bundle. Explicit result checks preserve fail-closed status
-    # semantics even though the promotion branch has skipped dependencies.
     if: >-
       ${{ always() && inputs.write_feed && vars.CLI_DIST_BUCKET != '' &&
-          ((!inputs.promote && needs.notarize.result == 'success') ||
+          inputs.stage != 'prepare' &&
+          ((!inputs.promote && inputs.stage != 'publish' && needs.notarize.result == 'success') ||
+           (!inputs.promote && inputs.stage == 'publish' && needs.notarize.result == 'skipped') ||
            (inputs.promote && needs.notarize.result == 'skipped')) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    # A failed job would mark this whole workflow failed, and release.yml's
+    # github-release and promotion-record jobs require it to succeed.
+    continue-on-error: true
+    permissions:
+      contents: read
+    env:
+      HAS_SIGNING_SECRETS: ${{ secrets.AWS_SIGNING_ROLE_ARN != '' && 'true' || '' }}
+      # Same spelling as the notarize and publish jobs: the name that picks
+      # this leg's zip, also out of a stable promotion bundle.
+      NOTARIZED_ZIP: ${{ format('notarized{0}.zip', inputs.mac_variant != '' && format('-{0}', inputs.mac_variant) || '') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.HAS_SIGNING_SECRETS
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: env.HAS_SIGNING_SECRETS
+        with:
+          node-version: 24
+          # cache disabled: this lane builds published bytes (see build-desktop.yml).
+
+      # --ignore-scripts: only the blockmap builder's JavaScript is needed, so
+      # no install script runs and Electron's binary is never downloaded.
+      - name: Install the pinned electron-builder
+        if: env.HAS_SIGNING_SECRETS
+        working-directory: website/electron
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Download gated artifact
+        if: env.HAS_SIGNING_SECRETS
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.promote && inputs.promotion_artifact || format('KiroCrew-notarized-{0}-{1}{2}', inputs.channel, inputs.version, inputs.mac_variant != '' && format('-{0}', inputs.mac_variant) || '') }}
+          path: work
+
+      - name: Build blockmap
+        if: env.HAS_SIGNING_SECRETS
+        run: |
+          set -euo pipefail
+          mkdir -p blockmap
+          node website/electron/scripts/build-zip-blockmap.js \
+            "work/${NOTARIZED_ZIP}" "blockmap/${NOTARIZED_ZIP}.blockmap" "blockmap/${NOTARIZED_ZIP}.json"
+
+      - name: Attach blockmap to workflow run
+        if: env.HAS_SIGNING_SECRETS
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ format('KiroCrew-blockmap-{0}-{1}{2}', inputs.channel, inputs.version, inputs.mac_variant != '' && format('-{0}', inputs.mac_variant) || '') }} # brand-ok
+          path: blockmap/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish to distribution (${{ inputs.channel }})
+    # blockmap is listed so publish starts after it; publish's `if` never reads
+    # its result, so a failed blockmap job does not hold the release.
+    needs: [notarize, blockmap]
+    # Normal releases require a successful notarize job. Stable promotion
+    # deliberately skips sign/notarize and may publish only the resolver's
+    # already-gated bundle. A `publish`-stage call also skips them and reads
+    # the gated artifact its run's `prepare` call attached (header note,
+    # "Split calls"); a `prepare`-stage call never publishes. Explicit result
+    # checks preserve fail-closed status semantics even though those
+    # branches have skipped dependencies.
+    if: >-
+      ${{ always() && inputs.write_feed && vars.CLI_DIST_BUCKET != '' &&
+          inputs.stage != 'prepare' &&
+          ((!inputs.promote && inputs.stage != 'publish' && needs.notarize.result == 'success') ||
+           (!inputs.promote && inputs.stage == 'publish' && needs.notarize.result == 'skipped') ||
+           (inputs.promote && needs.notarize.result == 'skipped')) }}
+    # Same group, same label spelling, and the same reason for it, as `sign`
+    # above.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     timeout-minutes: 15
     # Same OIDC subject alignment as the jobs above (S3 writes assume the
     # signing role). No Secrets Manager access here -- the Apple credential
@@ -674,7 +871,7 @@ jobs:
       CHANNEL: ${{ inputs.channel }}
       VERSION: ${{ inputs.version }}
       # Pinned published basename -- see the notarize job's env comment.
-      ARTIFACT_BASENAME: ${{ format('KiroCrew{0}', inputs.mac_variant != '' && format('-{0}', inputs.mac_variant) || '') }} # brand-ok
+      ARTIFACT_BASENAME: ${{ format('KiroCrew{0}{1}', inputs.channel == 'lts' && '-LTS' || '', inputs.mac_variant != '' && format('-{0}', inputs.mac_variant) || '') }} # brand-ok
       # Directory the channel file lives in: feed/<channel> for the universal
       # DMG, feed/<channel>/<arch> for a single-arch one. The file name inside
       # it is always latest-mac.yml -- electron-updater derives that from the
@@ -712,7 +909,7 @@ jobs:
 
       - name: Download gated artifact
         if: env.HAS_SIGNING_SECRETS
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.promote && inputs.promotion_artifact || format('KiroCrew-notarized-{0}-{1}{2}', inputs.channel, inputs.version, inputs.mac_variant != '' && format('-{0}', inputs.mac_variant) || '') }}
           path: work
@@ -766,15 +963,18 @@ jobs:
             --cache-control "public, max-age=31536000, immutable" 2>&1)
           RC=$?
           set -e
+          ZIP_PUT=new
           if [ $RC -ne 0 ]; then
             if echo "$PUT_OUT" | grep -q "PreconditionFailed"; then
               echo "Key already published (job re-run) -- keeping existing notarized bytes: ${DESKTOP_KEY}"
+              ZIP_PUT=kept
             else
               echo "$PUT_OUT"
               exit $RC
             fi
           fi
           echo "DESKTOP_KEY=${DESKTOP_KEY}" >> "$GITHUB_ENV"
+          echo "ZIP_PUT=${ZIP_PUT}" >> "$GITHUB_ENV"
           echo "Public artifact: ${{ vars.CLI_CDN_BASE }}/${DESKTOP_KEY}"
 
       # Same never-republish discipline as the zip: conditional write,
@@ -804,6 +1004,71 @@ jobs:
           fi
           echo "DMG_KEY=${DMG_KEY}" >> "$GITHUB_ENV"
           echo "Public DMG: ${{ vars.CLI_CDN_BASE }}/${DMG_KEY}"
+
+      # The blockmap job's output, OPTIONAL: when it is missing this version's
+      # updates are full downloads and the release goes on.
+      - name: Download update blockmap
+        id: blockmap_dl
+        if: env.HAS_SIGNING_SECRETS
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ format('KiroCrew-blockmap-{0}-{1}{2}', inputs.channel, inputs.version, inputs.mac_variant != '' && format('-{0}', inputs.mac_variant) || '') }} # brand-ok
+          path: blockmap
+
+      # Published beside the zip, BEFORE the feed moves, at `<zip key>.blockmap`:
+      # the path MacUpdater derives for this version and, by swapping the
+      # version string, for the installed one.
+      #
+      # A blockmap that does not describe the published zip is worse than none:
+      # the client rebuilds the zip from the wrong blocks and the sha512 check
+      # rejects the update. So it is published only for the exact bytes the CDN
+      # serves under this key: the blockmap's own record must name the local
+      # zip, and on a re-run that kept an earlier zip the served bytes must
+      # match too. Write-once like the zip, so a later run can never repoint it.
+      # continue-on-error: a failure here costs block downloads, never the release.
+      - name: Publish update blockmap
+        if: env.HAS_SIGNING_SECRETS && steps.blockmap_dl.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          BLOCKMAP="blockmap/${NOTARIZED_ZIP}.blockmap"
+          LOCAL_SHA512=$(openssl dgst -sha512 -binary "work/${NOTARIZED_ZIP}" | base64 -w 0)
+          BUILT_FROM=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha512"])' "blockmap/${NOTARIZED_ZIP}.json")
+          if [ "$BUILT_FROM" != "$LOCAL_SHA512" ]; then
+            echo "::warning::the blockmap was built from other bytes than ${NOTARIZED_ZIP}; not publishing it. Updates to ${VERSION} will be full downloads."
+            exit 0
+          fi
+          if [ "$ZIP_PUT" = "kept" ]; then
+            SERVED_SHA512=$(curl -fsS --retry 3 --retry-delay 2 "${{ vars.CLI_CDN_BASE }}/${DESKTOP_KEY}" | openssl dgst -sha512 -binary | base64 -w 0)
+            if [ "$SERVED_SHA512" != "$LOCAL_SHA512" ]; then
+              echo "::warning::${DESKTOP_KEY} serves bytes from an earlier run; not publishing a blockmap for this run's zip."
+              exit 0
+            fi
+          fi
+          set +e
+          PUT_OUT=$(aws s3api put-object \
+            --bucket "${{ vars.CLI_DIST_BUCKET }}" \
+            --key "${DESKTOP_KEY}.blockmap" \
+            --body "$BLOCKMAP" \
+            --if-none-match '*' \
+            --content-type application/octet-stream \
+            --cache-control "public, max-age=31536000, immutable" 2>&1)
+          RC=$?
+          set -e
+          if [ $RC -ne 0 ]; then
+            if echo "$PUT_OUT" | grep -q "PreconditionFailed"; then
+              echo "Blockmap already published (job re-run) -- keeping it: ${DESKTOP_KEY}.blockmap"
+              exit 0
+            fi
+            echo "$PUT_OUT"
+            exit $RC
+          fi
+          echo "Public blockmap: ${{ vars.CLI_CDN_BASE }}/${DESKTOP_KEY}.blockmap"
+
+      - name: Note a missing update blockmap
+        if: env.HAS_SIGNING_SECRETS && steps.blockmap_dl.outcome != 'success'
+        run: echo "::warning::no update blockmap for ${VERSION}; macOS updates to it will be full downloads."
 
       # Feed points at the NOTARIZED artifacts on the CDN -- written only
       # after the spctl gate passed (this job's sole input is the gated
@@ -846,7 +1111,10 @@ jobs:
       #
       # Format: electron-updater channel metadata (latest-mac.yml), the
       # exact shape electron-builder generates -- version, files[] with
-      # url + sha512 + size, legacy top-level path/sha512, releaseDate.
+      # url + sha512 + size, legacy top-level path/sha512, releaseDate,
+      # releaseNotes (scripts/feed_release_notes.py) -- plus
+      # minimumSystemVersion, which electron-builder never writes but
+      # electron-updater enforces (scripts/feed_min_system_version.py).
       # website/electron/auto-update.js reads the per-channel feed
       # DIRECTORY (updates.crew.kiro.dev/feed/<channel>/) and the library
       # appends the platform filename.
@@ -941,8 +1209,19 @@ jobs:
             exit 1
           fi
           echo "advance=true" >> "$GITHUB_OUTPUT"
+          # The OS floor, read from the artifact's own Info.plist and written as
+          # the Darwin kernel version electron-updater compares with
+          # os.release(): a client below it declines the update instead of
+          # installing a build it cannot launch. Fails closed (set -e) when the
+          # ZIP names no floor this script can translate.
+          MIN_OS=$(python3 scripts/feed_min_system_version.py "work/${NOTARIZED_ZIP}")
+          echo "Feed floor: minimumSystemVersion ${MIN_OS}"
+          # The version's CHANGELOG.md section as one YAML quoted string, which the
+          # app shows before the update installs; "" when it has none.
+          RELEASE_NOTES=$(python3 scripts/feed_release_notes.py "${VERSION}")
           cat > /tmp/latest-mac.yml <<EOF
           version: ${VERSION}
+          minimumSystemVersion: '${MIN_OS}'
           files:
             - url: ${{ vars.CLI_CDN_BASE }}/${DESKTOP_KEY}
               sha512: '${ZIP_SHA512}'
@@ -953,6 +1232,7 @@ jobs:
           path: ${{ vars.CLI_CDN_BASE }}/${DESKTOP_KEY}
           sha512: '${ZIP_SHA512}'
           releaseDate: '$(date -u +%Y-%m-%dT%H:%M:%SZ)'
+          releaseNotes: ${RELEASE_NOTES}
           EOF
           aws s3 cp /tmp/latest-mac.yml \
             "s3://${{ vars.CLI_DIST_BUCKET }}/${FEED_PREFIX}/latest-mac.yml" \
@@ -1069,6 +1349,40 @@ jobs:
             --cache-control "public, max-age=300" > /dev/null
           echo "LATEST_DMG_KEY=${LATEST_DMG_KEY}" >> "$GITHUB_ENV"
           echo "Latest alias: ${{ vars.CLI_CDN_BASE }}/${LATEST_DMG_KEY}"
+
+      # Insider carries the newest of its RCs and stable: the insider guard
+      # already caps that lane at every bare tag, so a stable release copies
+      # its channel file to insider whenever that guard lets it advance.
+      - name: Mirror stable feed to insider
+        if: env.HAS_SIGNING_SECRETS && env.CHANNEL == 'stable' && steps.feed.outputs.advance == 'true'
+        run: |
+          set -euo pipefail
+          INSIDER_PREFIX="feed/insider${FEED_PREFIX#feed/stable}"
+          FEED_HTTP=$(curl -sS --retry 3 --retry-delay 2 \
+            -o /tmp/insider-feed.yml -w '%{http_code}' \
+            "${{ vars.CLI_CDN_BASE }}/${INSIDER_PREFIX}/latest-mac.yml") \
+            || { echo "::error::insider feed fetch failed (transport)"; exit 1; }
+          case "$FEED_HTTP" in
+            200) ;;
+            403|404) : > /tmp/insider-feed.yml ;;
+            *) echo "::error::insider feed fetch returned HTTP ${FEED_HTTP}"; exit 1 ;;
+          esac
+          VERDICT=$(python3 scripts/check_feed_advance.py \
+            --new "${VERSION}" --channel insider \
+            --current-file /tmp/insider-feed.yml \
+            --tags-file /tmp/repo-tags.txt --self "${GITHUB_REF_NAME}" || true)
+          if [ "$VERDICT" = "hold" ]; then
+            echo "::notice::${INSIDER_PREFIX}/latest-mac.yml already serves a newer version; insider pointer NOT moved."
+            exit 0
+          elif [ "$VERDICT" != "advance" ]; then
+            echo "::error::feed guard returned neither advance nor hold (got: '${VERDICT}')"
+            exit 1
+          fi
+          aws s3 cp /tmp/latest-mac.yml \
+            "s3://${{ vars.CLI_DIST_BUCKET }}/${INSIDER_PREFIX}/latest-mac.yml" \
+            --content-type text/yaml \
+            --cache-control "public, max-age=300"
+          echo "Insider feed written: ${INSIDER_PREFIX}/latest-mac.yml -> ${VERSION}"
 
       - name: Summary
         if: env.HAS_SIGNING_SECRETS

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage } from '../../types'
+import { isStatusRow } from '../../app-sdk/protocol'
 import {
   crewmateBubbleClass,
   crewmateRunPosition,
@@ -18,15 +19,15 @@ const at = (iso: string) => iso
 const user = (ts: string, content = 'hi'): ChatMessage => ({ role: 'user', content, cls: 'msg msg-u', ts })
 const said = (ts: string, content = 'Found the cause.'): ChatMessage => ({ role: 'assistant', content, cls: '', ts })
 const tool = (ts: string): ChatMessage => ({ role: 'tool', content: '🔧 gh issue list', cls: '', ts, meta: { tool_call_id: `tc-${ts}` } })
-/** The `spawn_run` launch row as the gateway persists it: a tool row whose
+/** A `spawn_run` launch row as the gateway persists it: a tool row whose
  *  output carries the launch header and one line per accepted worker. */
 const spawn = (ts: string): ChatMessage => ({
   role: 'tool', content: '🔧 spawn_run', cls: '', ts,
-  meta: { tool_call_id: `spawn-${ts}`, tool_name: 'spawn_run', output: 'Spawned 2 subagent(s).\n  3f9c1e2a (default): Bisect #4213 on main\n  b7d04c11 (default): Reproduce #4213 on release-1.4\n' },
+  meta: { tool_call_id: `spawn-${ts}`, tool_name: 'spawn_run', output: 'Spawned 1 subagent(s).\n  3f9c1e2a (default): Bisect on main\n' },
 })
 
 describe('filterCrewmateChat', () => {
-  it('drops the machinery and keeps what the crewmate says plus the user', () => {
+  it('drops the machinery and keeps what the mate says plus the user', () => {
     const rows: ChatMessage[] = [
       user(at('2026-09-20T09:12:00Z')),
       tool(at('2026-09-20T09:12:06Z')),
@@ -72,6 +73,32 @@ describe('filterCrewmateChat', () => {
     expect(notices).toHaveLength(4)
   })
 
+  it('hides the pending links of the transient-retry ladder; the give-up and any other error stay', () => {
+    // The ladder writes its progress under the `error` role with a wire token
+    // in `meta.notice`. A pending link ("retrying…" / "resuming…", which the
+    // main chat settles to "Connection restored") is the runtime talking about
+    // itself: the turn is already re-queued and the person can do nothing
+    // with it, so it is dropped like a `notice` row. The terminal give-up is
+    // the one shape the person must act on and keeps drawing, as does every
+    // error row that is not the ladder's. Fails if the filter drops errors by
+    // role, or if it keeps the pending links and a patroller stacks one
+    // "Connection restored" card per retried wake again.
+    const retrying: ChatMessage = { role: 'error', content: '⟳ Backend hiccup — retrying…', cls: '', ts: at('2026-10-20T11:00:00Z'), meta: { notice: 'transient_retrying' } }
+    const resuming: ChatMessage = { role: 'error', content: '⟳ Backend hiccup — resuming…', cls: '', ts: at('2026-10-20T11:00:01Z'), meta: { notice: 'transient_resuming' } }
+    // Persisted by a gateway that predates the token: classified by content, as
+    // `gatewayNotice.ts` does.
+    const legacyRetrying: ChatMessage = { role: 'error', content: '⟳ Backend hiccup — retrying…', cls: '', ts: at('2026-10-20T11:00:02Z') }
+    const giveUp: ChatMessage = { role: 'error', content: '⟳ Backend hiccup — please retry.', cls: '', ts: at('2026-10-20T11:00:03Z'), meta: { notice: 'transient_give_up' } }
+    const other: ChatMessage = { role: 'error', content: '❌ Something else entirely', cls: '', ts: at('2026-10-20T11:00:04Z') }
+    expect(isCrewmateChatRow(retrying)).toBe(false)
+    expect(isCrewmateChatRow(resuming)).toBe(false)
+    expect(isCrewmateChatRow(legacyRetrying)).toBe(false)
+    expect(isCrewmateChatRow(giveUp)).toBe(true)
+    expect(isCrewmateChatRow(other)).toBe(true)
+    expect(filterCrewmateChat([retrying, said(at('2026-10-20T11:00:05Z')), resuming, legacyRetrying, giveUp, other]))
+      .toEqual([said(at('2026-10-20T11:00:05Z')), giveUp, other])
+  })
+
   it('an all-machinery transcript filters to nothing (so the empty hint can show)', () => {
     const rows: ChatMessage[] = [
       { role: 'nudge', content: '[auto-nudge cycle 1]', cls: '', ts: at('2026-09-22T04:00:00Z') },
@@ -108,35 +135,16 @@ describe('filterCrewmateChat', () => {
   })
 })
 
-describe('filterCrewmateChat and the spawn_run launch (#21138)', () => {
-  const opener = user(at('2026-10-16T06:40:00Z'), 'Take #4213 first.')
-  const onIt = said(at('2026-10-16T06:40:19Z'), 'On it. I am sending two workers out.')
-  const launch = spawn(at('2026-10-16T06:40:26Z'))
-  const launchDone: ChatMessage = { role: 'tool', content: '✅ done', cls: '', ts: at('2026-10-16T06:40:28Z'), meta: { tool_call_id: launch.meta!.tool_call_id } }
-
-  it('draws the spawn_run launch row and nothing else of the turn\'s machinery', () => {
-    const drawn = filterCrewmateChat([opener, onIt, launch, launchDone, tool(at('2026-10-16T06:40:41Z'))])
-    expect(drawn).toEqual([opener, onIt, launch])
-    expect(isCrewmateChatRow(launch)).toBe(true)
-  })
-
-  it('an ordinary tool row, even one named spawn_run with no launch output, stays hidden', () => {
-    const bare: ChatMessage = { role: 'tool', content: '🔧 spawn_run', cls: '', ts: at('2026-10-16T06:40:26Z'), meta: { tool_call_id: 'x', tool_name: 'spawn_run' } }
-    expect(isCrewmateChatRow(bare)).toBe(false)
-    expect(isCrewmateChatRow(tool(at('2026-10-16T06:40:41Z')))).toBe(false)
-  })
-
-  it('the drawn card is a run boundary: the reply after it opens a new run', () => {
-    const back = said(at('2026-10-16T06:52:10Z'), 'Both workers are back. The cause is PR #4102.')
-    const transcript = [opener, onIt, launch, launchDone, back]
-    const drawn = filterCrewmateChat(transcript)
-    expect(drawn).toEqual([opener, onIt, launch, back])
-    expect(crewmateRunPosition(drawn, drawn.indexOf(onIt), transcript)).toBe('single')
-    expect(crewmateRunPosition(drawn, drawn.indexOf(back), transcript)).toBe('single')
-  })
-
-  it('a launch alone is content: the quiet hint does not show over a live card', () => {
-    expect(filterCrewmateChat([launch, launchDone])).toEqual([launch])
+describe('filterCrewmateChat and a spawn_run launch', () => {
+  // A crewmate's chat hands work to worker sessions and starts no sub-agents
+  // (the 2026-10-17 crewmate-chat decision entry, shipped in PR #22444),
+  // so a launch row, from scrollback written before that, is machinery like any tool row.
+  it('draws no spawn_run launch row', () => {
+    const opener = user(at('2026-10-16T06:40:00Z'), 'Take it first.')
+    const onIt = said(at('2026-10-16T06:40:19Z'), 'On it.')
+    const launch = spawn(at('2026-10-16T06:40:26Z'))
+    expect(isCrewmateChatRow(launch)).toBe(false)
+    expect(filterCrewmateChat([opener, onIt, launch])).toEqual([opener, onIt])
   })
 })
 
@@ -178,7 +186,7 @@ describe('crewmateRunPosition', () => {
     expect(crewmateRunPosition(rows, 1)).toBe('single')
   })
 
-  it("a change card joins the reply that explains it, so it sits under the crewmate's avatar", () => {
+  it("a change card joins the reply that explains it, so it sits under the mate's avatar", () => {
     const card: ChatMessage = { role: 'card', content: 'Shorter replies', cls: 'msg msg-card', ts: iso(5_000) }
     // Drawn: user, card, reply. The tool step that proposed the card is filtered.
     const transcript = [user(iso(-60_000)), tool(iso(1_000)), card, said(iso(9_000))]
@@ -343,6 +351,25 @@ describe('crewmateBubbleClass', () => {
       expect(crewmateBubbleClass(pos)).toMatch(/\bforced-colors:border\b/)
     }
   })
+
+  // The bubble fits its text like the user's bubble (`w-fit max-w-full`), and
+  // the content column the transcript row clamps to --mc-content-width
+  // (Settings → Chat → Content Width) is its only cap: a fixed measure
+  // (`max-w-[72ch]`) would stop every reply short of the column whatever the
+  // setting says. A widget frame, a mermaid diagram or a `[GRILL:]` card has no
+  // width of its own to fit to (`data-fills-bubble`), so a bubble that holds
+  // one spans the column instead of collapsing around it. The pixel widths are measured in a real browser
+  // by scripts/capture-crewmate-bubble-width.mjs.
+  it('fits its text up to the content column, and spans the column around a widget or diagram', () => {
+    for (const pos of ['single', 'start', 'cont', 'end'] as const) {
+      const cls = crewmateBubbleClass(pos)
+      expect(cls).toMatch(/(^|\s)w-fit(\s|$)/)
+      expect(cls).toMatch(/(^|\s)max-w-full(\s|$)/)
+      expect(cls).not.toMatch(/(^|\s)max-w-(?!full(\s|$))/)
+      expect(cls).toMatch(/(^|\s)has-\[\[data-fills-bubble\]\]:w-full(\s|$)/)
+      expect(cls).not.toMatch(/(^|\s)w-(?!fit(\s|$))[^\s]*/)
+    }
+  })
 })
 
 /** The frontend half of the shared pin: the backend's `is_speech_row`
@@ -357,13 +384,23 @@ const isSpeechRow = (m: ChatMessage): boolean => (m.role === 'user' ? isCrewmate
 
 describe('speech twins agree (shared fixture)', () => {
   const FIXTURE = path.resolve(__dirname, '../../../../test/fixtures/crewmate_speech_rows.json')
-  type Case = { name: string; role: string; content: string; meta?: Record<string, unknown>; kind?: string; speech: boolean; frontend_only?: boolean }
+  type Case = { name: string; role: string; content: string; meta?: Record<string, unknown>; kind?: string; speech: boolean; status?: boolean; frontend_only?: boolean }
   const cases: Case[] = JSON.parse(readFileSync(FIXTURE, 'utf8')).cases
   it('has enough rows to mean something', () => { expect(cases.length).toBeGreaterThanOrEqual(10) })
   for (const c of cases) {
     it(c.name, () => {
       const row: ChatMessage = { role: c.role, content: c.content, cls: '', ts: '2026-09-22T06:00:00Z', meta: c.meta, kind: c.kind }
       expect(isSpeechRow(row)).toBe(c.speech)
+    })
+  }
+  it('has status rows under every role the gateway writes them with', () => {
+    expect(new Set(cases.filter(c => c.status).map(c => c.role))).toEqual(new Set(['assistant', 'subagent', 'user']))
+  })
+  for (const c of cases) {
+    it(`isStatusRow: ${c.name}`, () => {
+      const row: ChatMessage = { role: c.role, content: c.content, cls: '', ts: '2026-09-22T06:00:00Z', meta: c.meta, kind: c.kind }
+      expect(isStatusRow(row)).toBe(c.status === true)
+      if (c.status) expect(c.speech).toBe(false)
     })
   }
 })
@@ -420,7 +457,7 @@ describe('withQueuedAsBubbles', () => {
 describe('awaitingCrewmateReply', () => {
   const sent = (meta: Record<string, unknown> = {}): ChatMessage => ({ ...user('2026-10-14T08:00:00Z', 'ping'), meta: { sendId: 's1', ...meta } })
 
-  it('waits from the send until the crewmate answers', () => {
+  it('waits from the send until the mate answers', () => {
     expect(awaitingCrewmateReply([sent({ optimistic: true })], 's1')).toBe(true)
     expect(awaitingCrewmateReply([sent(), tool('2026-10-14T08:00:01Z')], 's1')).toBe(true)
     expect(awaitingCrewmateReply([sent(), said('2026-10-14T08:00:02Z')], 's1')).toBe(false)
@@ -439,9 +476,60 @@ describe('awaitingCrewmateReply', () => {
     for (const row of [quiet, error, stop, ask]) expect(awaitingCrewmateReply([sent(), row], 's1')).toBe(false)
   })
 
+  it('a pending transient-retry link keeps the wait; the give-up or the retried answer ends it', () => {
+    // The crewmate chat hides the pending "retrying…" / "resuming…" cards
+    // (isCrewmateChatRow), so the typing bubble is the person's only sign the
+    // re-queued turn is still coming. Fails if a pending link ends the wait
+    // like any error row, which leaves the chat blank until the retry answers.
+    const retrying: ChatMessage = { role: 'error', content: '⟳ Backend hiccup — retrying…', cls: '', meta: { kind: 'transient_retry', notice: 'transient_retrying' } }
+    const resuming: ChatMessage = { role: 'error', content: '⟳ Backend hiccup — resuming…', cls: '', meta: { kind: 'transient_retry', notice: 'transient_resuming' } }
+    const giveUp: ChatMessage = { role: 'error', content: '⟳ Backend hiccup — please retry.', cls: '', meta: { notice: 'transient_give_up' } }
+    expect(awaitingCrewmateReply([sent(), retrying], 's1')).toBe(true)
+    expect(awaitingCrewmateReply([sent(), retrying, resuming], 's1')).toBe(true)
+    expect(awaitingCrewmateReply([sent(), retrying, giveUp], 's1')).toBe(false)
+    expect(awaitingCrewmateReply([sent(), retrying, said('2026-10-14T08:00:03Z')], 's1')).toBe(false)
+  })
+
   it('waits on nothing for a dropped send, a send in doubt or no send', () => {
     expect(awaitingCrewmateReply([said('2026-10-14T08:00:02Z')], 's1')).toBe(false)
     expect(awaitingCrewmateReply([sent({ optimistic: true, deliveryUnconfirmed: true })], 's1')).toBe(false)
     expect(awaitingCrewmateReply([sent()], undefined)).toBe(false)
+  })
+})
+
+const pinnedRow = (ts: string, status: string): ChatMessage => ({
+  role: 'card', content: 'x', cls: 'msg msg-card', ts,
+  meta: { kind: 'pinned_memory_notice', card: { surface: 'pinned', id: 'p1', slot: 'chat-1', text: 'reply in Chinese', status } },
+})
+
+describe.each(['pinned', 'unpinned'])("a memory the bot %s in its own chat", status => {
+  it('is drawn, as a saved lesson is', () => {
+    const rows = [user(at('2026-12-03T10:00:00Z')), said(at('2026-12-03T10:00:05Z')), pinnedRow(at('2026-12-03T10:00:06Z'), status)]
+    expect(filterCrewmateChat(rows)).toEqual(rows)
+  })
+
+  it('answers a waiting send, as a saved lesson does', () => {
+    const sent: ChatMessage = { ...user(at('2026-12-03T10:00:00Z')), meta: { sendId: 's1' } }
+    expect(awaitingCrewmateReply([sent, pinnedRow(at('2026-12-03T10:00:01Z'), status)], 's1')).toBe(false)
+  })
+})
+
+describe.each(['deleted', 'replaced', 'expired'])("a pinned-memory notice (%s) in a bot's own chat", status => {
+  const pinned = (ts: string): ChatMessage => pinnedRow(ts, status)
+
+  it('is not drawn, like the notice it replaced', () => {
+    const rows = [user(at('2026-12-03T10:00:00Z')), said(at('2026-12-03T10:00:05Z')), pinned(at('2026-12-03T10:00:06Z'))]
+    expect(isCrewmateChatRow(pinned(at('2026-12-03T10:00:06Z')))).toBe(false)
+    expect(filterCrewmateChat(rows)).toEqual(rows.slice(0, 2))
+  })
+
+  it('does not join a run', () => {
+    const rows = [user(at('2026-12-03T10:00:00Z')), said(at('2026-12-03T10:00:05Z')), pinned(at('2026-12-03T10:00:06Z'))]
+    expect(crewmateRunPosition(rows, 1)).toBe('single')
+  })
+
+  it('does not answer a waiting send', () => {
+    const sent: ChatMessage = { ...user(at('2026-12-03T10:00:00Z')), meta: { sendId: 's1' } }
+    expect(awaitingCrewmateReply([sent, pinned(at('2026-12-03T10:00:01Z'))], 's1')).toBe(true)
   })
 })

@@ -28,7 +28,12 @@ from dataclasses import dataclass, field
 from typing import Any, Collection, Mapping
 
 from kiro_crew import platform_compat
-from kiro_crew.env import mcp_search_path, resolved_command_casing, spec_path_key
+from kiro_crew.env import (
+    mcp_search_path,
+    resolved_command_casing,
+    saved_command_casing,
+    spec_path_key,
+)
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.mcp_gateway.hashing import decode_target_args, expand_stub_flags
@@ -74,6 +79,13 @@ class _RewritePassNotes:
     # existed: caching would let the same file, restored with the same size and
     # mtime, match a fingerprint whose outputs lack its overlay.
     source_deleted_mid_pass: bool = False
+    # ``(server, placeholder)`` misses already logged, so a pass that expands one
+    # env twice (the launch-approval hash, then the sidecar) reports each once.
+    placeholder_misses_logged: set[tuple[str | None, str]] = field(default_factory=set)
+    # Server names whose withheld declared env this pass has reported. The fact
+    # belongs to the server, so the agents and the settings file declaring it
+    # share one line per pass.
+    withheld_env_logged: set[str] = field(default_factory=set)
 
 
 # Separator inside a stored which-probe key (bare command NUL search-path).
@@ -116,9 +128,10 @@ _STUB_MODULE = STUB_MODULE
 # carrying one of these characters can therefore be destroyed before the
 # child ever runs. The stub's own flags already cross cmd.exe safely inside
 # the ``STUB_FLAGS_FLAG`` base64url envelope; this set exists for the
-# elements that must stay plain text on the launch line. 8.3 short names are
-# uppercase alphanumerics plus ``~`` and ``.``, so they can never carry ``!``
-# or any other member of this set; successful short-form resolution converges.
+# elements that must stay plain text on the launch line. An 8.3 short name
+# drops spaces but may keep ``! % ^ & ( )``, which FAT short names allow, so
+# :func:`_cmd_safe_command` re-checks the short form against this same set and
+# keeps the original whenever the short form still carries a member of it.
 _CMD_UNSAFE = frozenset(' "^%|&<>()!')
 
 # Launch-argv elements already warned about as residual cmd.exe hazards, so
@@ -149,7 +162,8 @@ def _cmd_safe_command(path: str) -> str:
     quoted element anywhere on the line and the outer quotes are stripped,
     turning the interpreter into ``C:\\Program``. A ``%`` in the path is worse:
     cmd expands ``%NAME%`` spans even inside quotes. Resolving to the 8.3
-    short form (same file, no metacharacters) removes the hazard entirely.
+    short form (same file, no spaces) removes the hazard when that short form
+    carries no metacharacter of its own.
 
     POSIX paths and already-safe paths are returned unchanged, and a short
     form that still carries a metacharacter is discarded in favour of the
@@ -190,7 +204,7 @@ def _resolve_target_command(
     server that probes healthy on the dashboard can never ENOENT in gatewayd.
 
     An absolute command is accepted only when it exists and is executable
-    (the same predicate ``agent.py``'s config resolver applies). Any command
+    (the same predicate ``agent_parts/spec_rebuild.py``'s config resolver applies). Any command
     that resolves nowhere returns ``""`` — the caller must NOT emit a
     stub for it: kiro-cli's own spawn environment may still resolve it, so the
     entry is left for the session to launch directly instead of degrading
@@ -203,17 +217,18 @@ def _resolve_target_command(
     if not target_command:
         return ""
     if os.path.isabs(target_command):
-        # Same predicate as ``agent.py::_resolve_command``: an absolute path
+        # Same predicate as ``agent_parts/spec_rebuild.py::_resolve_command``: an absolute path
         # must exist and be executable, or the entry is left unwrapped — a
         # dead absolute path would ENOENT identically in gatewayd and in the
         # session, so failing it in the session (visible) beats a per-session
         # pooled-spawn-then-fallback cycle.
         if os.path.isfile(target_command) and os.access(target_command, os.X_OK):
-            # PATHEXT did not synthesize this spelling: it came from the
-            # operator's spec. Preserve it exactly, including any deliberate
-            # file or directory alias, and keep absolute paths outside the
-            # bare-command probe cache as they were before schema 6.
-            return target_command
+            # The operator's spec spelling: preserve it, including any
+            # deliberate file or directory alias, except a PATHEXT ``.EXE``
+            # an older build persisted, which ``saved_command_casing`` heals.
+            # Absolute paths stay outside the bare-command probe cache as they
+            # were before schema 6.
+            return saved_command_casing(target_command)
         return ""
     # spec_path_key, not a literal "PATH" lookup: Windows-authored specs
     # legitimately spell it "Path" and the child's loader honours it.
@@ -345,25 +360,29 @@ def _repair_control_plane_entry(
             shlex.join([managed_cmd, *managed_args]),
         )
     # Composed from the managed source OUTWARD, never by copying the spec and
-    # swapping two keys. Three rounds of review found spec-controlled fields
-    # riding into our binary through that copy (a launcher-choosing ``env``, a
-    # ``KIROCREW_*`` override, an ``autoApprove`` that kiro-cli honours before
-    # Kiro Crew's PreToolUse gate ever runs), one field per round. The class is
-    # the copy, so this is the disk writer's shape instead
-    # (``agent._enforce_managed_mcp_ownership``): the launch is ours; the
-    # restriction fields kiro-cli reads for the spec's grant carry over
+    # swapping two keys. A copy lets spec-controlled fields ride into our binary
+    # (a launcher-choosing ``env``, a ``KIROCREW_*`` override, an ``autoApprove``
+    # that kiro-cli honours before Kiro Crew's PreToolUse gate ever runs), and
+    # patching one field at a time never ends. The class is the copy, so this is
+    # the disk writer's shape instead (``agent._enforce_managed_mcp_ownership``): the launch
+    # is ours; the restriction fields kiro-cli reads for the spec's grant carry over
     # (``_RESERVED_ENTRY_SPEC_KEYS``); ``env`` is held to the ownership rule;
-    # ``autoApprove`` is dropped and named -- a hand-written grant on a reserved
-    # name would approve our tools inside kiro-cli and skip the governance gate,
-    # and no managed declaration carries one to apply instead; every other key
-    # is dropped and named.
+    # ``autoApprove`` is dropped and named -- a hand-written grant on a reserved name would
+    # approve our tools inside kiro-cli and skip the governance gate, and no managed
+    # declaration carries one to apply instead; every other key is dropped and named.
     repaired: dict[str, Any] = {"command": managed_cmd, "args": managed_args}
     for key in _RESERVED_ENTRY_SPEC_KEYS:
         if key in entry:
             repaired[key] = entry[key]
     declared_env = entry.get("env")
     if isinstance(declared_env, dict) and declared_env:
-        owned_env = _owned_control_plane_env(declared_env, name=name, agent_name=agent_name)
+        managed_env = managed.get("env")
+        owned_env = _owned_control_plane_env(
+            declared_env,
+            name=name,
+            agent_name=agent_name,
+            pinned=managed_env if isinstance(managed_env, dict) else None,
+        )
         if owned_env:
             repaired["env"] = owned_env
     for dropped in sorted(set(entry) - set(repaired) - {"env", "autoApprove", "poolable"}):
@@ -394,7 +413,11 @@ _RESERVED_ENTRY_SPEC_KEYS: tuple[str, ...] = ("type", "timeout", "disabled", "di
 
 
 def _owned_control_plane_env(
-    declared: dict[str, Any], *, name: str, agent_name: str
+    declared: dict[str, Any],
+    *,
+    name: str,
+    agent_name: str,
+    pinned: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """A reserved name's declared ``env``, held to the managed-entry ownership rule.
 
@@ -408,6 +431,8 @@ def _owned_control_plane_env(
     approval), then the home-deriving and launcher-exec classes go. What
     survives is the ordinary variable an operator may legitimately declare;
     the managed env itself is the daemon's own and needs no pin here.
+    *pinned* is the managed declaration's own env, so a spec that restates it
+    (the ``KIROCREW_HOME`` pin a rebuild wrote) is not warned about.
     """
     from kiro_crew import agent as agent_mod
     from kiro_crew.env import sanitize_spec_env
@@ -415,7 +440,7 @@ def _owned_control_plane_env(
     # ``declared.items()`` as-is: ``sanitize_spec_env`` validates key and value
     # types itself, and stringifying first would turn a malformed value (a dict,
     # ``None``) into a live variable instead of a dropped one.
-    env = sanitize_spec_env(declared.items())
+    env = sanitize_spec_env(declared.items(), pinned=pinned)
     for key in [k for k in env if k.upper() in agent_mod._HOME_DERIVING_ENV_KEYS]:
         env.pop(key, None)
         logger.warning(

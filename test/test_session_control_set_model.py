@@ -23,6 +23,7 @@ from kiro_crew.dashboard.handlers import session_control as handlers_sc
 from kiro_crew.mcp_dashboard import TABLE
 from kiro_crew.mcp_tools.dashboard_client import DashboardRequest, InMemoryDashboardClient
 from kiro_crew.mcp_tools.table import Caller, ToolContext
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 @pytest.fixture(autouse=True)
@@ -218,7 +219,7 @@ def test_the_model_check_uses_the_targets_backend(tmp_path, monkeypatch):
 
     monkeypatch.setattr(chat_handlers, "_model_rejected_reason", _reason)
     monkeypatch.setattr(sc, "is_claude_code", lambda p: p == "claude-seam")
-    monkeypatch.setattr(sc, "select_provider_backend", lambda *_a: "claude-backend")
+    monkeypatch.setattr(sc, "select_provider_backend", lambda *_a, **_k: "claude-backend")
     monkeypatch.setattr(
         sc,
         "capabilities_for",
@@ -251,7 +252,18 @@ def test_a_caller_fenced_after_queuing_is_rechecked(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "model", ["auto", "Auto", " auto ", "Auto (Jev)", "auto (jev)", "AUTO:JEV", "auto:jev"]
+    "model",
+    [
+        "auto",
+        "Auto",
+        " auto ",
+        "Auto (decision model)",
+        "AUTO (DECISION MODEL)",
+        "Auto (Jev)",
+        "auto (jev)",
+        "AUTO:JEV",
+        "auto:jev",
+    ],
 )
 def test_auto_is_owner_only(tmp_path, model):
     """With the Jev preview on, a slot on ``auto`` routes each turn through Jev;
@@ -338,7 +350,7 @@ def test_the_alias_correction_follows_the_targets_own_backend(tmp_path, monkeypa
     target_key = effective_session_key(target)
     seen: list[str | None] = []
 
-    def _select(session_key, _member_backend, _default):
+    def _select(session_key, _member_backend, _default, **_kw):
         seen.append(session_key)
         return "member-kiro" if session_key == target_key else "default-other"
 
@@ -458,8 +470,9 @@ def test_the_turn_start_commit_cannot_suspend():
 
 def test_the_turn_applies_the_pick_before_it_acquires_a_session():
     """Source-order pin: the pick is applied in the turn's admission phase
-    (``_turn_admit``, which ``_run_chat`` awaits) before the pending reset is
-    consumed and before get_or_create reads ``slot.model``."""
+    (``_turn_admit``, which ``_run_chat`` awaits, through the live-session settle
+    it calls) before the pending reset is consumed and before get_or_create reads
+    ``slot.model``."""
     import kiro_crew.dashboard.chat_runner as runner
 
     source = "\n".join(
@@ -470,10 +483,11 @@ def test_the_turn_applies_the_pick_before_it_acquires_a_session():
         ]
         if turn_file.name != "__init__.py"
     )
-    body = source[source.index("async def _turn_admit(") :]
-    apply_at = body.index("apply_pending_model_pick(state, slot)")
-    assert apply_at < body.index("await _consume_pending_reset(state, slot)")
-    assert apply_at < body.index("_requested_model = slot.model")
+    settle = source[source.index("async def _settle_live_session(") :]
+    apply_at = settle.index("apply_pending_model_pick(state, slot)")
+    assert apply_at < settle.index("await _consume_pending_reset(state, slot)")
+    admit = source[source.index("async def _turn_admit(") :]
+    assert admit.index("await _settle_live_session(") < admit.index("_requested_model = slot.model")
 
 
 def test_a_busy_target_is_refused_and_gets_no_pick(tmp_path):
@@ -530,6 +544,33 @@ def test_a_target_with_attached_subagents_is_refused(tmp_path, monkeypatch):
 
     assert exc.value.code == "target_busy"
     assert target._pending_model_pick is None
+
+
+def test_a_subagent_refusal_names_the_attached_runs(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import chat_handlers
+
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    state.get_or_create_slot("chat-2")
+
+    async def _children(*_a, **_kw):
+        return chat_handlers.web.json_response(
+            {
+                "error": "sub-agents are running",
+                "code": "slot_subagents_running",
+                "runs": [{"id": "r1", "state": "running"}],
+                "queued": [],
+                "queued_partial": False,
+            },
+            status=409,
+        )
+
+    monkeypatch.setattr(chat_handlers, "_subagents_attached_response", _children)
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _set_model(state, caller, "chat-2", "sonnet")
+
+    assert exc.value.message.endswith("Still running or queued: r1 (running).")
 
 
 def test_a_turn_starting_during_the_idle_check_is_refused(tmp_path, monkeypatch):
@@ -639,10 +680,41 @@ def test_a_credential_shaped_model_is_refused_before_it_is_stored(tmp_path):
     target = state.get_or_create_slot("chat-2")
 
     with pytest.raises(sc.SessionControlError) as exc:
-        _set_model(state, caller, "chat-2", "ghp_" + "a" * 36)
+        _set_model(state, caller, "chat-2", github_classic(seed=107))
 
     assert exc.value.code == "model_rejected"
     assert target._pending_model_pick is None
+
+
+def test_a_model_outside_the_catalog_charset_is_refused_before_it_is_stored(tmp_path):
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    target = state.get_or_create_slot("chat-2")
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _set_model(state, caller, "chat-2", "provider/model&x")
+
+    assert exc.value.code == "model_rejected"
+    assert "provider/model&x" not in str(exc.value)
+    assert target._pending_model_pick is None
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "ollama/qwen3:8b",
+        "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-5-sonnet-20241022-v2:0",
+        "us.anthropic.claude-opus-4-1-20250805-v1:0",
+    ],
+)
+def test_an_advertised_model_id_still_becomes_the_pick(tmp_path, model):
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    target = state.get_or_create_slot("chat-2")
+
+    _set_model(state, caller, "chat-2", model)
+
+    assert target._pending_model_pick is not None
 
 
 def test_model_rejection_check_receives_resolved_provider(tmp_path, monkeypatch):
@@ -771,7 +843,7 @@ def test_a_read_redacts_a_credential_shaped_model(tmp_path):
     state = _make_state(tmp_path)
     caller = state.get_or_create_slot("chat-1")
     target = state.get_or_create_slot("chat-2")
-    secret = "ghp_" + "a" * 36
+    secret = github_classic(seed=108)
     target.model = secret
 
     read = sc.read_messages(state, caller_session_key=_key(caller), target="chat-2")
@@ -832,3 +904,29 @@ def test_a_pick_waits_while_an_alias_slot_runs_the_same_session(tmp_path):
     alias.task = None
     assert sc.apply_pending_model_pick(state, target) is True
     assert target.model == out["model"]
+
+
+def test_unknown_worker_harness_pin_refuses_without_echoing_it(tmp_path, monkeypatch, caplog):
+    from kiro_crew import members
+    from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+
+    secret = "sk-test-not-a-real-secret-0000"
+    cfg = KiroCrewConfig()
+    cfg.agents["atlas"] = KiroCrewAgentConfig(
+        member_id="atlas-0123456789ab", kiro_agent="atlas", acp_backend=secret
+    )
+    monkeypatch.setattr(KiroCrewConfig, "load", lambda: cfg)
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    target = state.get_or_create_slot("chat-2")
+    monkeypatch.setattr(members, "_CREWMATE_WORKER_SLOTS", set())
+    monkeypatch.setattr(members, "_CREWMATE_WORKER_MEMBERS", {})
+    members.note_crewmate_worker_session(_key(target), "atlas-0123456789ab")
+    with pytest.raises(sc.SessionControlError) as raised:
+        _set_model(state, caller, target.key, "some-model")
+    assert raised.value.status == 409
+    assert raised.value.code == "crewmate_harness_unavailable"
+    assert "an unknown harness" in raised.value.message
+    assert secret not in str(raised.value) + caplog.text
+    assert target._pending_model_pick is None
+    assert cfg.agents["atlas"].acp_backend == secret

@@ -53,8 +53,9 @@ The electron-builder configuration lives in
   It performs no timer-driven bitmap work or `Sleep` on the NSIS UI thread;
   Windows CI installs the real artifact, records its duration, and enforces a
   5-minute ceiling. Auto-updates skip the assisted wizard's decision pages but
-  keep its native extraction progress visible, then relaunch Kiro Crew and close
-  automatically. A legacy silent `/S --updated` invocation is converted to the
+  keep its native extraction progress visible, then close automatically,
+  starting Kiro Crew again only when the update was launched with
+  `--force-run` (a Restart now the user asked for). A legacy silent `/S --updated` invocation is converted to the
   same visible update path so the transition works from already-fielded clients.
 - linux targets: `AppImage`, `deb`, `rpm` (category `Development`). One backend
   tree is packaged three times, with `scripts/stamp-distribution.sh` re-run
@@ -66,10 +67,26 @@ The electron-builder configuration lives in
   so the three agree by construction instead of by coincidence. Overriding
   `StartupWMClass` by hand breaks that agreement.
 - `deb.depends` declares alternatives (`libgtk-3-0 | libgtk-3-0t64`) because
-  Ubuntu 24.04's 64-bit `time_t` transition renamed several libraries;
-  `rpm.depends` needs no such thing but uses entirely different names
+  Ubuntu 24.04's 64-bit `time_t` transition renamed several libraries.
+  ALSA lists the t64 package first, `libasound2t64 | libasound2 (>= 1.0.17)`:
+  on 24.04 OSS4's `liboss4-salsa-asound2` provides an unversioned
+  `libasound2` and lacks ALSA symbols the app links, so the app fails to
+  start. The order fixes a clean install; the version keeps an
+  already-installed stand-in from satisfying the dependency.
+  `rpm.depends` needs no alternatives but uses entirely different names
   (`gtk3`, `nss`, `alsa-lib`). Both lists are verified against a real
   `apt-get install` / `dnf` resolution by `scripts/smoke-linux-packages.sh`.
+  `rpm.fpm` defines `_build_id_links none`, so the rpm ships no
+  `/usr/lib/.build-id` links: Electron's binaries are identical in every app
+  on the same Electron, so any other Electron app's rpm (and the nightly rpm)
+  claims the same link paths and rpm refuses the second install, in-app
+  updates included, as a file conflict.
+  Both lists name libgbm (`libgbm1` / `mesa-libgbm`) because the desktop
+  binary links `libgbm.so.1` and no other entry requires it: Ubuntu 24.04,
+  Debian 12 and Amazon Linux 2023 bring it in only as a recommendation or weak
+  dependency, which a minimal install skips, and on Ubuntu 22.04 nothing brings
+  it in. Without it the app installs but cannot start.
+  `website/electron/test/packaging.test.js` pins both entries.
 - `build.files` is an explicit per-file allowlist, not a glob: electron-builder
   packs exactly those paths into `app.asar` at the same relative location, plus
   `package.json` and the production `node_modules`. The four lifecycle facades
@@ -103,14 +120,13 @@ otherwise, and `UNIVERSAL=0` is the opt-out.)
 The shipped app carries **no** kiro-cli. It detects the one the user installed
 (`kiro_cli.known_kiro_cli_dirs`), and the first-run gate shows the install and
 sign-in commands until it finds one; the KAS bundle route (next section) needs
-no kiro-cli at all. Bundling was the default from #5130 / #13207 until #22018,
-and it was turned off for three reasons. The bundled copy ranked above every
-system install, so the gate read it as "installed" and users who installed Kiro
-Crew in that window never installed kiro-cli themselves. The copy they ran was
-frozen at `packaging/kiro-cli-version` instead of following upstream, so kiro-cli
-fixes reached them only when someone bumped the pin. And it was the largest
-single payload: ~250 MB of the macOS universal update zip, within ~50 MiB of the
-1 GiB Squirrel cliff (#21716), 100-200 MB on every other platform. Everything
+no kiro-cli at all. Bundling is off for three reasons. A bundled copy ranks above
+every system install, so the gate reads it as "installed" and its users never
+install kiro-cli themselves. The copy is frozen at `packaging/kiro-cli-version`
+instead of following upstream, so kiro-cli fixes reach it only when someone bumps
+the pin. And it is the largest single payload: ~250 MB of the macOS universal
+update zip, within ~50 MiB of the 1 GiB Squirrel cliff, 100-200 MB on every other
+platform. Everything
 below describes the `BUNDLE_KIRO_CLI=1` opt-in; the code paths it names stay in
 the tree and are exercised only by such a build.
 
@@ -126,9 +142,14 @@ subcommand the app uses. The Windows build administratively extracts the
 upstream MSI without installing it or writing PATH/registry state, then stages
 `kiro-cli.exe` plus the four Visual C++ runtime DLLs it imports
 (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`),
-copied from the build host's `System32`; a build host without the Visual C++
-2015-2022 x64 redistributable fails the build with that instruction. DirectML
-(`directml.dll`) is left to the host, where desktop Windows supplies it.
+taken from Microsoft's Visual C++ 2015-2022 x64 redistributable and never from
+the build host. `packaging/vc-runtime-pin.json` pins that installer's immutable
+download URL, its sha256 and each DLL's sha256; `packaging/vc_runtime.py`
+unpacks the four without running the installer, fails the build on any
+mismatch, and records the version in `VC-RUNTIME-VERSION` beside
+`BUNDLED-VERSION`. DirectML (`directml.dll`) is deliberately not bundled: it is
+an OS component on desktop Windows, the same dependency upstream's own
+installer has, so a Windows Server Core build host must supply it.
 `kiro_cli.bundled_kiro_cli_entry` owns
 the platform split. The release is pinned in two files that travel together:
 `packaging/kiro-cli-version`
@@ -136,22 +157,24 @@ names the version and `packaging/kiro-cli-sha256` holds the sha256 of each
 artifact the build stages (the universal macOS DMG, the two Linux gnu zips, and
 the Windows x64 MSI) in
 `sha256sum` format keyed by the artifact's release path, `<version>/<file>`.
-Upstream hosts every release under that prefix but publishes a manifest — the
-only document naming sha256s — for `latest` alone, so a pinned build fetches the
+Upstream hosts every release under that prefix but publishes a manifest for
+`latest` alone, so a pinned build fetches the
 pinned version's own artifact URL and verifies it against the committed sha: it
 never reads the mutable manifest, a hotfix rebuild of an older tag keeps working
 after upstream releases, and a version bump without matching sha lines fails
-closed with the bump procedure in the error. The two pin files have no reader
-in a default release: only a `BUNDLE_KIRO_CLI=1` build reads them (the Docker
-image resolves kiro-cli from the upstream `latest` manifest on its own), and
-they stay in the tree for that opt-in. `KIRO_CLI_VERSION=latest`
+closed with the bump procedure in the error. The Docker image reads the same two
+files: `docker/Dockerfile` bind-mounts them from the build context (admitted by
+`.dockerignore`), installs that version's Linux zip after checking it against
+its `kirocli-<arch>-linux.zip` sha line, and never reads the manifest, and
+`publish-docker.yml` labels the image with the pinned version. A
+`BUNDLE_KIRO_CLI=1` desktop build reads them too. `KIRO_CLI_VERSION=latest`
 resolves the manifest instead and takes the version and sha it names, for a local
 build that wants the newest release (still sha256-verified). Bumping both files,
 after testing against the new release, is the whole procedure for
 shipping a newer kiro-cli in such a build ([release](release.md), step 1). On macOS the binary is
 extracted from the universal `Kiro CLI.dmg` (one Mach-O serves both arches; the
-DMG download is ~345 MB for kiro-cli 2.27); Linux uses the matching per-arch zip
-(~150 MB); Windows uses the x64 MSI (~250 MB). Downloads are cached per user
+DMG download is ~375 MB for kiro-cli 2.37.1); Linux uses the matching per-arch zip
+(~165 MB); Windows uses the x64 MSI (~385 MB). Downloads are cached per user
 under `~/.cache/kirocrew-build/kiro-cli`,
 so a rebuild against the same pin fetches nothing. A `BUNDLED-VERSION` file
 beside the payload records provenance; a clean-room smoke — empty `HOME`, minimal
@@ -238,17 +261,67 @@ back at build time through the same reader the gateway uses
 (`installed_bundle(root=…)`), so a tree the reader would reject is a build
 error, not a refusal on the user's first prompt.
 
-Layout mirrors the backend trees. A universal macOS build stages one root per
-architecture, `backend-dist/kas-arm64/` and `backend-dist/kas-x64/` (Node ships
-no universal binary; the engine's own JS is shared), a single-arch build stages
-`backend-dist/kas/`. Each root holds `<version>/{bundle,node,install.json}` plus
-a `BUNDLED-VERSION` file beside the version directory. The Electron shell
-(`gateway-env.js`, `bundledKasEnvironment`) reads that file and the install
-record beside it, and exports the root as `KIROCREW_BUNDLED_KAS_DIR` — the
-arch-suffixed root first, the unsuffixed one second, never a root for another
-architecture. It runs nothing at boot: the route is off by default, the build
-already probed the staged Node, and a copy that cannot run on this machine
-fails at session spawn, only for a user who turned the switch on. A build
+Every build stages one root, `backend-dist/kas/`, holding
+`<version>/{bundle,node,install.json,THIRD-PARTY-NOTICES.txt}` plus a
+`BUNDLED-VERSION` file beside the version directory. A universal macOS build
+stages the engine once: its tarball is already `darwin-universal`, and
+`kas_bundle.make_universal_node` fetches the
+other architecture's pinned Node build and `lipo -create`s both into one Mach-O
+at the record's `node_bin` path, probing each slice through `arch -arm64` /
+`arch -x86_64`. A slice probe that times out is rerun once: the slice that is
+not the host's runs under Rosetta, whose first translation of the new binary
+can outlast the 30-second probe on a loaded runner, and the rerun starts from
+Rosetta's cache. The universal build and every Windows build then run
+`kas_bundle.trim_for_shipping`:
+the Node distribution keeps only its binary and `LICENSE` (the engine never
+spawns the distribution's npm, npx or corepack), and the engine loses its C/C++
+sources, headers, source maps and web-tree-sitter's debug build. No reader
+re-hashes the extracted tree, so the record stays valid. On Windows the trim
+keeps npm's deepest files out of the install, where an update could not move
+them (#41296), and the staged tree is then measured with
+`packaging/check_windows_path_budget.py --prefix 'resources\backend-dist\kas'`.
+Any other single-arch build stages the tree untrimmed, exactly as
+`kirocrew kas install` lays it down. The
+universal staged tree holds only regular files and directories; the universal
+macOS build fails on any symlink or hardlink in it, because the signing service
+refuses a universal bundle with shared trees.
+After the staging and any trim, `packaging/kas_notices.py`
+writes that `THIRD-PARTY-NOTICES.txt`: Node's `LICENSE` and every npm package in
+the engine's `node_modules` with the license and notice files at its package
+root (paths relative to the version directory). A package with no license file
+there (a `NOTICE` alone is not one) takes its license text from
+`packaging/kas-licenses/<package name>-<version>/`, which the notices file
+includes; any other fails the build. The engine's own package is listed with its
+`THIRD-PARTY-NOTICES` and is not held to that rule. Code from other projects
+compiled into a package's binaries keeps its license and notice texts in
+subfolders of that package's folder, one per project, and the notices file
+includes them under the package: onnxruntime's own `ThirdPartyNotices.txt`,
+DirectML and node-addon-api for `onnxruntime-node`, each grammar
+`@unit-mesh/treesitter-artifacts` builds its WebAssembly files from, and the
+emscripten runtime libraries built into the WebAssembly files of
+`web-tree-sitter` (with ICU, whose UTF-8/16 macros the tree-sitter runtime
+compiles in) and `z3-solver`. Each `@vscode/ripgrep-*` package's folder keeps
+ripgrep's license and a `crates.txt` that lists the crates and the PCRE2
+library its build for that platform compiles into `rg`, with the license files
+each ships; `@cedar-policy/cedar-wasm`'s keeps a `crates.txt` of the crates.io
+crates in cedar's `Cargo.lock` that its WebAssembly file compiles in, and
+`@silvia-odwyer/photon-node`'s a `crates.txt` of the crates.io crates its
+WebAssembly file compiles in (photon keeps no `Cargo.lock`; the file says how
+each version was found) and the license of the Roboto font it embeds. Each of
+those Rust-built packages' folders also keeps, in a `rust-<version>/` subfolder
+for the toolchain that built it, the Rust standard library's license and a
+`crates.txt` of what that standard library links in for its target, with the
+license files of each: the crates.io crates it compiles in (and the libm code
+a crates.io `compiler_builtins` bundles), the parts of its tree that keep
+license files of their own, LLVM's compiler-rt and, in the Linux `rg` builds,
+LLVM's libunwind and musl. The
+platform wheels' staging (`scripts/kas_platform_wheel.py`) runs the same step,
+and `test/test_kas_notices.py` pins the generator and both callers.
+The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
+`BUNDLED-VERSION` and the install record beside it, and exports the root as
+`KIROCREW_BUNDLED_KAS_DIR` for either architecture. It runs nothing at boot: the route is off by default outside
+nightly builds, the build already probed the staged Node, and a copy that cannot
+run on this machine fails at session spawn, only on a build where the switch is on. A build
 without the payload or a source checkout exports nothing, and the backend then
 sees only the data home, exactly as an unbundled build does.
 The two values the shell joins onto the staged tree, the version and the
@@ -265,15 +338,36 @@ install` (or a `--unpinned` test install) wins over the copy the app was built
 with, the same precedence `KIROCREW_KIRO_BIN` has over the bundled kiro-cli.
 `kirocrew kas status` and `kirocrew doctor` say which one answered (`built into
 the app`), the status payload carries `installed.bundled`, and the Settings card
-names where each copy came from: "KAS engine … (included with the app)" for the
-app's copy, "KAS engine … (installed by you)" for the data home's.
+reads "Built-in engine … (included with the app)" for the
+app's copy, plain "Built-in engine …" for the data home's.
 
-Bundling the engine does not turn the route on: `agent.kas_bundle` keeps its
-default (off) on every platform while the route is in shadow testing, and the
-relay route runs on the kiro-cli the user installed. Nothing in the build,
-the installer or the shell flips the switch; that stays the user's own step. `BUNDLE_KAS=0 make desktop` opts a build out (the payload is ~55 MB
+The hand-off is asserted against a shipped app, not only the build's staging
+directory. The macOS smoke (`scripts/smoke-macos-install.sh`) checks the
+`backend-dist/kas/` root in the INSTALLED tree, launches the REAL app, and reads
+the gateway child's environment back: `KIROCREW_BUNDLED_KAS_DIR` must name that
+root, and the installed `kirocrew kas status`, run with that environment against
+the smoke's empty data home, must report `installed: KAS <version> … (built into
+the app)` with its `engine:` row inside the root. The Windows smoke
+(`scripts/smoke-windows-install.ps1`) boots the gateway from the installed
+interpreter rather than through the shell, so it checks the same layout under
+`resources\backend-dist\kas\` (`BUNDLED-VERSION` and the install record), then
+sets `KIROCREW_BUNDLED_KAS_DIR` itself the way the shell does and runs the
+installed `kirocrew kas status` with it, asserting the same two rows.
+`BUNDLE_KAS=0` in the smoke's environment skips these assertions with a logged
+line: an opted-out build stages no root for the shell to export. Only the macOS
+smoke reads the shell's export off a real gateway child, so a build whose root
+electron-builder moved or dropped fails there rather than on an opted-in user's
+first prompt.
+
+Bundling the engine does not save `agent.kas_bundle`: unset, the packaged app
+prefers the built-in engine once Kiro Crew is signed in, and a host signed in
+only to kiro-cli keeps the relay until then (`acp/kas_build_default`). Nothing in
+the build, the installer or the shell saves the switch; the KAS row of Settings →
+Agent Harness is where the user chooses. `BUNDLE_KAS=0 make desktop` opts a build out (the payload is ~55 MB
 compressed, ~370 MB extracted per architecture); the switch then needs
-`kirocrew kas install` first, exactly as a pip install does. `KAS_BUNDLE_URL`
+`kirocrew kas install` first, exactly as a pure-wheel pip install does. CI refuses
+`BUNDLE_KAS=0` (`GITHUB_ACTIONS=true`), so no released artifact ships without the
+engine (the engine guarantee, #39623); the opt-out is for local builds. `KAS_BUNDLE_URL`
 names another manifest host (a mirror serving the same bytes; the pin refuses
 anything else).
 
@@ -320,6 +414,13 @@ on. A package format also gets its own feed DIRECTORY
 channel FILE name from platform and arch with no hook to change it, so two
 formats sharing a directory would overwrite each other's metadata.
 
+Each Linux channel file also carries `kirocrewSignedManifest`, a manifest
+(version, arch, format, file name, sha512, size) signed with the CLI manifest's
+KMS key. The app installs a Linux update only when the downloaded bytes match a
+manifest that the pinned key signed (`runtime/update/linux-manifest.js`), and it
+refuses a feed that has none; macOS and Windows keep their own signature checks.
+See [packaging/signing/README.md](../../packaging/signing/README.md).
+
 Two properties are load-bearing and worth knowing before you touch that lane:
 
 - **Linux is built natively per arch, never cross-compiled.** `build-desktop.sh`
@@ -340,7 +441,7 @@ Two properties are load-bearing and worth knowing before you touch that lane:
   than assuming it equals the runner's glibc. The AppImage links against
   it, which is why both Linux legs stay on 22.04 (glibc 2.35) rather than moving
   to 24.04 (2.39) — the newer floor would exclude AL2023, Debian 12 and RHEL 9.
-  A `BUNDLE_KIRO_CLI=1` build adds kiro-cli to that floor: at 2.27.1
+  A `BUNDLE_KIRO_CLI=1` build adds kiro-cli to that floor: at 2.37.1
   `kiro-cli-chat` requires `GLIBC_2.34` on x86_64 and `GLIBC_2.30` on aarch64, so
   it does not narrow the supported distro set. Re-measure both pinned zips when
   updating the CLI pin.
@@ -383,9 +484,11 @@ its keys and `feed/<channel>/latest-mac.yml` are byte-identical to before. A
 single-arch app knows which feed to follow from `desktopDistArch` in its own
 `package.json` (`-c.extraMetadata.desktopDistArch=<arch>`, stamped by the
 script on `TARGET_ARCH` builds only): `auto-update.js` resolves that directory
-as the feed `variant` and offers `KiroCrew-<arch>.dmg` as the reinstall link;
-the universal app carries no stamp and keeps the channel root. On `release.yml`
-the two single-arch callers are required lanes: the stable promotion bundle
+as the feed `variant` and offers `KiroCrew-<arch>.dmg` as the reinstall link.
+The universal app carries no stamp, so it follows its host instead: `arm64` on
+Apple Silicon (also when it runs under Rosetta), `x64` on Intel, and the channel
+root only when the arch cannot be read. On `release.yml` the two single-arch
+callers are required lanes: the stable promotion bundle
 carries all three zip/DMG pairs (the single-arch zip travels as
 `notarized-<arch>.zip` so the flat bundle can hold it beside the universal
 `notarized.zip`), a byte promotion republishes all three, and the GitHub
@@ -426,6 +529,25 @@ x64 gate doubles as proof the bundle runs under Rosetta. In
 intentional there), and `extraResources` ships the `backend-dist/` directory
 wholesale so single- and dual-backend layouts both package.
 
+The `--universal` merge never sees `backend-dist/`. `@electron/universal` walks
+every file of both packed apps (a `file` process and a SHA each), and the two
+backend trees are about 100,000 files in each one, against about 270 for
+everything else: that walk took 20 to 43 minutes of a 34 to 60 minute macOS
+build. The `build.afterPack`
+hook `website/electron/scripts/universal-backend-dist.js` renames the x64 pack's
+`backend-dist/` aside, deletes the arm64 pack's identical copy, and renames the
+x64 copy back into the merged app. The result is the same `backend-dist/` the
+merge started from before.
+
+**The universal update zip must stay under 1 GiB.** The Squirrel.Mac inside every
+installed app (Electron 43 and 44.0–44.6) downloads the update zip into one
+buffer that doubles as it grows; past 1 GiB it asks for 2 GiB, Electron's
+allocator refuses, and the app dies mid-update. The installed app's updater does
+the install, so only the artifact's size protects its users. `build-desktop.sh`
+logs the universal `*-mac.zip` size and fails the build at or over 1000 MiB,
+leaving room for what signing and notarization add. Shrink the payload rather
+than raise the ceiling.
+
 > **Renaming `backend-dist/` is load-bearing at runtime.** The backend detects
 > "am I the bundled interpreter?" via
 > `platform_compat.is_bundled_interpreter()`
@@ -437,9 +559,12 @@ wholesale so single- and dual-backend layouts both package.
 
 **Trade-off:** the DMG carries two full Python backend trees, so it is
 roughly **2× the size** of a per-arch DMG. That is the price of one artifact
-for both arches. The universal app follows the channel's default feed,
-`feed/<channel>/latest-mac.yml`; the single-arch DMGs above follow their own
-`feed/<channel>/<arch>/latest-mac.yml`.
+for both arches. Once installed, a universal app updates onto the single-arch
+build for its host: it follows `feed/<channel>/<arch>/latest-mac.yml`, like the
+single-arch DMGs above, and the channel's `feed/<channel>/latest-mac.yml` stays
+for installs that predate that and any whose arch cannot be read. An install
+moves on its first update after it starts running a build that routes by host
+arch. An app later copied to a Mac of the other arch needs a reinstall.
 
 Verify a universal build:
 
@@ -471,9 +596,10 @@ include Rosetta 2)
 and uploads a single `unsigned-build-darwin-universal` artifact. Everything
 downstream (codesigning both slices, notarization, stapling, the update
 feed) is arch-indifferent: `feed/<channel>/latest-mac.yml` points at the one
-universal zip, and installed arm64 and Intel apps on the universal build
-auto-update onto it. No Intel runner is needed; the single-arch DMGs come from
-the separate `build-desktop-mac-single-arch` job and their per-arch feeds.
+universal zip, which installs that predate the per-arch routing still read, as
+does any install whose arch cannot be read. Installed universal apps follow the
+per-arch feeds, which come from the separate `build-desktop-mac-single-arch`
+job. No Intel runner is needed.
 
 #### Why no *true* universal2 backend?
 
@@ -494,7 +620,7 @@ only the current set remains:
 ```bash
 cd website/electron/dist
 rm -f KiroCrew-<old-version>*.dmg            # stale DMGs from a prior version
-rm -rf mac mac-arm64 mac-universal*           # app-staging dirs (regenerated each build)
+rm -rf mac mac-arm64 mac-universal* .backend-dist-x64  # app-staging dirs (regenerated each build)
 rm -f builder-debug.yml
 ```
 
@@ -576,7 +702,44 @@ The script honors these environment flags:
 | `BUNDLE_KIRO_CLI=1` | Stage a pinned kiro-cli into the app (default `0`: the app detects the user's own install; see [Bundled kiro-cli](#bundled-kiro-cli--an-opt-in-off-by-default)) |
 | `KIRO_CLI_VERSION=<version>` / `latest` | With `BUNDLE_KIRO_CLI=1`: override the `packaging/kiro-cli-version` pin; `latest` resolves the upstream manifest instead (still sha256-verified) |
 | `KIROCREW_MANAGED_INSTALL_MARKER=<file>` | Bake that JSON file into the app as the externally-managed marker; a missing or malformed file fails the build (see [Baking the marker into the app](#baking-the-marker-into-the-app-editions)) |
-| `KIROCREW_AUTH_SERVER_ALLOWLIST=<list>` | Bake a comma-separated host list (`*.example.com,intranet.example.org`) into the app so its web contents, the Browser panel included, answer Kerberos/Negotiate challenges from those hosts; Electron gets it as its integrated-auth server switch before app ready. The switch is process-wide, so a page the agent drives in the Browser panel also signs in to those hosts as the user; list only hosts the agent may read as the user. Credential delegation is never enabled. A malformed list fails the build; unset, the app enables integrated auth for no host |
+| `KIROCREW_AUTH_SERVER_ALLOWLIST=<list>` | Bake a comma-separated host list (`*.example.com,intranet.example.org`) into the app so its web contents, the Browser panel included, answer Kerberos/Negotiate challenges from those hosts; Electron gets it as its integrated-auth server switch before app ready. The switch is process-wide, so a page the agent drives in the Browser panel also signs in to those hosts as the user; list only hosts the agent may read as the user. Credential delegation is never enabled. A malformed list fails the build. Unset, the app appends no switch: on macOS and Linux it answers integrated auth for no host, and on Windows Chromium follows the Windows security-zone policy, answering NTLM and Negotiate for hosts in the Intranet zone or set to automatic logon. A baked list replaces that zone check on Windows |
+
+### The shell's version
+
+The packaged shell's version (`app.getVersion()` and the artifact names) is the
+`-c.extraMetadata.version` the script hands electron-builder, taken from
+`__version__` in `src/kiro_crew/__init__.py`. An edition that repackages one core
+release as several builds of its own stamps its build into
+`website/electron/package.json` as semver before it runs the script (`0.13.0.11`
+as `0.13.0-11`), and the script carries that stamp instead, so the shell names the
+build the way the backend names its `BUILD_VERSION` stamp
+([platform-context](../system-specs/modules/platform-context.md#distribution-build-version)).
+Only `__version__` itself, or `__version__` plus one numeric `-N` over a bare
+numeric `__version__`, is accepted. Anything else (another release's build, a
+prerelease stamp, a second segment, a suffix over an insider or nightly version)
+is ignored with a warning, and the shell reports `__version__`. The public release
+lanes stamp both files to one value, so their builds are unaffected.
+
+The shell reads a `-N` stamp as a build of the stable release, as the backend
+reads `BUILD_VERSION`, not as the semver prerelease it spells:
+`channelForVersion` in `auto-update.js` classifies it `stable`, so Settings >
+About (what the app menu's About item opens) shows no prerelease bug-report note,
+and its App chip renders the build in the gateway's four-part spelling
+(`v0.13.0.11`, `editionBuildVersion` in `website/src/utils/displayVersion.ts`). A
+shell beside its own gateway therefore shows one version, and a shell beside
+another build's gateway shows both. `isNewerVersion` ranks the stamp as the
+backend does: `0.13.0-11` is the build `0.13.0.11`, above `0.13.0`. That is the
+comparison the marker-driven managed lane makes between a `checkCommand` version
+and `app.getVersion()`, and the one the feed lane's direction gate
+(`shouldAutoOffer`) makes, so a `-N` build is not offered its own base release.
+electron-updater's own semver still ranks `0.13.0-11` below `0.13.0`. An edition
+that stamps `-N` ships it on a managed lane: electron-builder names the
+update-info file after the prerelease (`11-linux.yml` rather than
+`latest-linux.yml`), which only the feed lane reads. Tests:
+`test/test_build_desktop_shell_version.py`,
+`website/src/test/AboutPanel.editionBuild.test.tsx`, and the `-N` cases in
+`website/electron/test/auto-update.test.js` and
+`website/electron/test/auto-update.managed.test.js`.
 
 ## The bundled backend (python-build-standalone)
 
@@ -597,10 +760,65 @@ same way). Key details:
   supervisor's direct `python.exe` spawn, and the CI replicas of both
   (`.github/workflows/build.yml`'s shim, the installer test's gateway spawn)
   pass the same two flags; `test/test_stdlib_shadow.py` pins every spelling.
+- **Windows `Scripts\` launchers are relocatable** — pip's `Scripts\<name>.exe`
+  launchers embed the build machine's absolute `python.exe` in their `#!` line,
+  and `Scripts\` is on every agent's `PATH`. Both Windows bundle writers run
+  `packaging/relocate_windows_scripts.py`, which replaces each one with
+  `Scripts\<name>.cmd` running `<name>-script.py` under `%~dp0..\python.exe`
+  (`Scripts\kirocrew.cmd` is the `bin\` shim's copy). Native executables such as
+  `uv.exe` stay as they are; a frozen launcher with no script payload fails the
+  build. `test/test_build_desktop_windows_launcher.py` pins both writers.
+- **macOS/Linux `bin/` console scripts are relocatable** — pip writes every
+  console script in `bin/` (`httpx`, `tqdm`, `f2py`, ...) with a `#!` naming the
+  build machine's absolute `bin/python3.12` (or distlib's `/bin/sh` +
+  `'''exec' "<abs path>"` form for a long path), and `bin/` is on every agent's
+  `PATH`. `build_backend` runs `packaging/relocate_posix_scripts.py` right after
+  writing `bin/kirocrew` and before anything is signed; it swaps each such header
+  for one that drops `PYTHONPATH`/`PYTHONHOME` and execs the interpreter beside
+  the script with `-s -P`. Everything else in `bin/` stays byte-identical.
+  `test/test_build_desktop_posix_scripts.py` pins the rewrite and its wiring.
 - **Stdlib probes verified** — `stdlib_probe_gate` fails the build if any package
   the launcher's readiness check probes is missing from the pruned tree, so a
   drifted probe list breaks the build instead of every user's launch (see
   [How the app finds and launches the backend](#how-the-app-finds-and-launches-the-backend)).
+- **Python notices written** — after the prune, both bundle writers run
+  `packaging/python_notices.py` with the bundle's own interpreter. It writes
+  `THIRD-PARTY-NOTICES.txt` at the bundle root, naming the Python runtime and
+  every installed distribution with the license files it ships (paths relative
+  to the bundle root), and fails the build on a distribution with no license
+  text. A wheel that carries no license file (`rjieba` 0.2.1) takes its source
+  distribution's license file from `packaging/python-licenses/<normalized name>-<version>/`,
+  whose text the notices file includes. The runtime also links native libraries
+  into its own extension modules (OpenSSL, SQLite, Tcl/Tk and others, per
+  platform) and ships no license file for them: `_RUNTIME_LIBRARIES` in the
+  generator names each one by the module that links it, and each one whose
+  module ships is listed with its license text from
+  `packaging/python-licenses/runtime/<folder>/`, copied from the license files
+  of the python-build-standalone release, or from the library's own source
+  release when that release ships none for it (Tk, Itcl, Thread). A library whose
+  text the runtime's own `LICENSE.txt` carries (bzip2, Tcl and Tk on Windows) or
+  that the OS provides (zlib, libedit and ncurses on macOS) has no entry. The
+  table is read from `python/PYTHON.json` in the release's full archive; on
+  Windows it also lists the modules that compile CPython's own copies of Expat,
+  mpdecimal and zlib, which `PYTHON.json` gives no license data for.
+  Code from other projects that Python's license documentation
+  (`Doc/license.rst`) and software bill of materials (`Misc/sbom.spdx.json`)
+  list as part of the runtime is listed where it ships: code compiled into the
+  interpreter (`dtoa`, SipHash, cfuhash) and standard-library code (asyncio's
+  uvloop code, `http.cookies`, `trace`, `uu`, `xmlrpc.client`) in the runtime's
+  own entry with texts from `runtime/cpython/`, and code compiled into one
+  module (the Mersenne Twister, HACL\*, libb2, SoX's G.711 code, and kqueue on
+  macOS) in the table like a native library. `macholib` (`Lib/ctypes/macholib`)
+  has no entry: its shipped `README.ctypes` offers it under the MIT or PSF
+  terms, and the runtime's `LICENSE.txt` carries the PSF terms. The Tcl/Tk
+  folders also keep the texts of the code Tcl and Tk compile in (libtommath,
+  Henry Spencer's regex code, giftoppm, and on Linux and macOS NetBSD code,
+  Info-ZIP code, TclX code and nanosvg). Each text is taken from
+  `Doc/license.rst` at the shipped version, the upstream license file, or the
+  code's own header.
+  The Windows installer job in `.github/workflows/build.yml` runs the same step
+  on its payload.
+  `test/test_python_notices.py` pins the generator and its wiring.
 - **Self-containment verified** — the build script runs
   `PYTHONNOUSERSITE=1 bin/python3.12 -s -P -m kiro_crew --version` (the
   launcher's exact argv) followed by
@@ -609,9 +827,9 @@ same way). Key details:
   fast-path (see `docs/system-specs/modules/cli.md`), so the import probe is
   the half that resolves the chain.
 - **Local dictation runtime bundled** — supported desktop builds include
-  `pywhispercpp`, the platform `imageio-ffmpeg` executable used for compressed
-  recordings, and all transitive runtime dependencies. The macOS Intel backend
-  installs no `imageio-ffmpeg`; the Intel app uses a system FFmpeg. The build
+  `pywhispercpp`, the platform's pinned audio-only FFmpeg executable
+  (`stt.decoder`) used for compressed recordings, and all transitive runtime dependencies. The macOS Intel backend
+  installs no decoder; the Intel app uses a system FFmpeg. The build
   imports the recognizer and executes the exact packaged decoder before
   publishing — and
   distinguishes a decoder that fails to AUTHENTICATE, which fails the build, from
@@ -625,10 +843,46 @@ same way). Key details:
   one, which fails the whole macOS release (see
   [stt-streaming](../system-specs/modules/stt-streaming.md) for how the runtime
   then authenticates a decoder whose bytes signing rewrote).
+- **Feishu SDK installed on first use, not bundled** — `lark-oapi` is about
+  11,000 files per backend that most users never load. The Feishu Settings
+  panel's **Install** (`POST /api/feishu/sdk/install`, `kiro_crew.sdk_extras`)
+  runs the bundle's pip with `--target --no-deps --require-hashes
+  --only-binary :all:` against `sdk_extras_locks/feishu.txt`, into
+  `<data home>/extras/feishu/<cpXY-platform-machine>/`, outside the signed
+  bundle so updates keep it. pip compiles its bytecode there. The install
+  records a hash of the lock's pins; a release that changes a pin in the lock
+  makes the gateway treat the old install as missing and install the new set
+  the same way. pip downloads
+  from the package mirror the user set up for pip, if any, and falls back once
+  to pypi.org when that mirror cannot serve the files. The gateway
+  appends that directory to `sys.path` before it probes or imports the SDK. The
+  `extras` leaf is READONLY in every agent sandbox and fenced from the agent's
+  file tools, like `browser-harness`. Only the three distributions core lacks
+  are locked (`lark-oapi`, `pycryptodome`, `requests-toolbelt`); the rest of
+  its closure is already in the bundle. A channel that is already enabled when
+  the SDK is missing gets it installed in the background at gateway start and
+  is then started (`feishu.gateway._schedule_sdk_install`), so updating from a
+  bundled build keeps Feishu working.
 - **Dashboard bundled** — the SPA is staged into
   `lib/python3.12/site-packages/kiro_crew/static/dist/` inside the bundle.
 - **Pruned** — `__pycache__`, test dirs, and unused stdlib (tkinter, idlelib,
   turtledemo, ensurepip, lib2to3) are removed to shrink the bundle.
+- **Precompiled after the prune.** Checked-hash `.pyc` files beside their
+  sources, never timestamp ones (extraction restamps sources, so a timestamp
+  cache would be rewritten in place). Linux compiles the whole tree. macOS
+  (`precompile_macos_backend` in `packaging/desktop-bytecode.sh`) compiles the
+  standard library, the `kiro_crew` package and the traced import closure of the
+  gateway, the CLI, the MCP gateway daemon and stub, and every stdio MCP server,
+  and nothing else: the signing service reads the whole app on every request,
+  and a cache for every module is 37% of the universal app's entries (on
+  0.12.1-rc.3 this set is 9.5k of its 35.6k caches, leaving 69.7k of its 97.1k
+  entries). The bundled interpreter refuses to write bytecode at all, through
+  `00-kirocrew-no-bytecode-writes.pth` in its site-packages, so a module outside
+  that set compiles in memory and nothing is written into the signed bundle,
+  including by processes that never see the shell's `PYTHONDONTWRITEBYTECODE`.
+  The build fails if a traced module lacks a valid cache, if the standard
+  library or `kiro_crew` is not covered, or if an interpreter started without
+  that variable would still write.
 
 ## How the app finds and launches the backend
 
@@ -637,21 +891,182 @@ desktop lifecycle and delegates gateway ownership to
 [`gateway-supervisor.js`](../../website/electron/gateway-supervisor.js). The
 supervisor first checks whether a gateway is already running. An existing
 gateway that this machine runs (a Kiro Crew process or its service) is reused.
+A gateway whose parent is init (PID 1) counts as service-managed, so the app
+reuses it and never force-stops it, except on macOS when launchd's job list
+(`launchctl print` of the user's `gui` and `user` domains and of `system`)
+shows that launchd runs no job for it. That gateway is an orphan: the app or
+shell that started it has exited and nothing restarts it, so the app treats it
+as a plain local Kiro Crew gateway, which the failure dialog's force-retry and
+wedge recovery may stop. A job list that cannot be read keeps the
+service-managed verdict.
+On macOS and Linux, a port check that force-retry or wedge recovery cannot run
+(lsof missing, not executable or timed out) is settled with a real bind before
+the gateway starts again, and a port still in use after the start wait shows the
+restart-required dialog.
 A port held by a process this app cannot attribute to itself, which is what a
 local SSH forward to a remote gateway looks like, is reused only when a remote
 crew is recorded for that port; otherwise the supervisor refuses it
 (`foreign-holder`) and the gateway-failure dialog offers **Add Remote Crew**
 (see [The gateway-failure dialog](#the-gateway-failure-dialog)). Adopting an
-unattributed holder would post this machine's local secret to it. Before
-reusing a same-family local gateway on a fixed-path POSIX install, the shell
+unattributed holder would post this machine's local secret to it. On Windows a
+holder is attributed by the executable path the launch resolver selected. A
+source or pip venv's gateway listens from the venv's base interpreter (its
+`Scripts\python.exe` is a redirector), which every Python program can run, so
+that interpreter counts only when it is the one the venv's `pyvenv.cfg` names,
+its argv0 names that interpreter or the venv's redirector, its script is
+exactly that venv's `Scripts\kirocrew.exe`, and a server subcommand follows
+(`windowsVenvBaseInterpreterLaunches` in
+[`windows-port.js`](../../website/electron/windows-port.js)). Like every
+Windows rule here, this attributes by command line: it does not tell apart a
+process of the same account that copies that exact command line. Before
+reusing a same-family local gateway on a packaged POSIX install, the shell
 checks whether its sole listener is running from this app's current bundled
 backend path. If that bundled gateway reports an older version than the app,
-the shell warns that updated features may be unavailable and offers Continue or
-Quit. The warning explains how to stop the old gateway before reopening the
-app; it adds service guidance only when the listener is service-classified.
-Unknown owners, remote tunnels, separate CLI installs, same or newer versions,
-Windows, and moved AppImages keep the existing reuse behavior. The shell does
-not restart or force-stop a stale gateway automatically.
+it is an older gateway. On an install that keeps each version in its own
+folder, the previous version's gateway is one too: its path is this app's path
+with one version-named folder swapped for the version the gateway reports.
+That folder is found by the swap, not by the app's own version, because a
+packager may name folders by a build number (`0.12.0.4`) while the app reports
+its release version (`0.12.0-rc.5`); the check then compares and names the
+folder's version. A fourth build-number part decides when the first three tie
+(`0.12.0.4` is newer than `0.12.0.3`). An older gateway that runs from any
+other path (another install tree, a runtime copy, `kirocrew gateway` from a
+terminal) counts when it is a plain local Kiro Crew listener proven to hold
+this data folder's `gateway.lock` (the lock names its pid and it has the file
+open).
+
+The shell replaces an older gateway only when it is a plain local Kiro Crew
+listener that holds this data folder's `gateway.lock` and that no service runs,
+so nothing would start it again. A gateway that runs in its parent's process
+group (the shape of a shell-script loop's or a runit-style supervisor's child,
+the group half of the gateway's own restart-in-place check) is not replaced
+either, and nor is one whose group `ps` cannot read; an orphan whose parent is
+PID 1 is not taken for one. A loop typed at an interactive prompt gives each
+run a job group of its own, so it is not seen. An older gateway from this app's
+bundle or the previous version's folder that the shell does not replace (a
+service or a supervisor runs it, or it does not hold this home's lock) gets the
+warning it always had: the gateway is still running an older version, Continue
+or Quit, with the `kirocrew stop` command and, for a service, the note about
+the service that restarts it; an orphan is also offered Stop and restart. Any
+other older gateway the shell may not replace is reused as it is, with no
+dialog. For one it may replace, the shell first asks the gateway
+itself, `POST
+/api/restart/when-idle`, with the secret the gateway published for the dialed
+loopback listener (sent in `X-Internal-Secret`, never the home-wide
+`.local_secret`). When the gateway answers idle, the shell asks again with
+`commit`, so the gateway pauses and fences new turns; that hold lasts until the
+gateway stops, a `release` arrives, or the gateway's own two-minute timer ends
+it. The shell uses a 40-second inactivity timeout for each `commit` request,
+longer than the 30 seconds the gateway lets its drain run, because the gateway
+finishes a
+commit whose caller hung up and would take the hold after the shell stopped
+waiting. An answer, plain or `commit`, idle or busy, that carries `held_off`
+(the gateway reports a worktree removal or a cutover's writes in progress)
+stops nothing: the shell sends `release` under the rule described below and
+keeps using the old gateway, after the warning above when it is one from this
+app's bundle, and the next launch decides again. The gateway's idle answer does not count a cron run that is claimed
+(one waiting out its start jitter included) or a cron fire still under way, and
+a stop cuts such a run with nothing to rerun it. So a committed idle answer
+must also prove that no cron run would be cut. A gateway that sends
+`cron_claims` on its `commit` answer proves it with 0: from before it counts,
+and for as long as the hold stands, it claims no new cron run (the timer claims
+none and a manual run is refused). A one-shot or interval job that falls due
+meanwhile stays due and runs once the hold ends or on the next gateway; a
+cron-expression minute that passes meanwhile is caught up when the hold ends,
+and is missed when the gateway stops first, as at any restart; a count above 0 is
+running work and gets the dialog with that count as background jobs. A gateway
+that sends no such count (every release before it) cannot prove it: its job
+list (`GET /api/crons`) leaves out the goal check-ins and the stale-wake job its
+store still runs. It gets the dialog in its could-not-tell form, with the hold
+released if the person keeps the old gateway. Only a committed idle
+answer with that proof replaces the gateway with no dialog, and
+only while that hold can still be in force: the shell starts such a stop no
+later than 80 seconds after it sent the `commit`, which leaves a stop it
+started 40 seconds to reach the gateway (`kirocrew stop` gets 30). Past the
+80 seconds it starts none; it sends `release`, under the rule described below,
+and decides again from the start, at most once in a launch. If the launch has already
+rechecked the holder, or that second try is too slow as well, it shows the
+dialog in its could-not-tell form. A stop the person chose in the dialog
+has no such limit. While it replaces the gateway, the loading screen says it is
+updating the gateway to the app's version. When the
+gateway answers that work is running, the shell shows one dialog with the
+counts the gateway gave (chats and background jobs) and two buttons: stop the
+work and update (the default), or keep using the old version (also Escape),
+which adopts it. A gateway that has no idle check, does not answer, or rejects
+`commit` (a build that knows only the one-step check) gets the same dialog,
+saying it could not tell; the shell never stops it without that choice. A
+gateway that answers idle but does not count its cron runs (every release
+before this check) gets the same dialog, saying no chats are running and its
+scheduled jobs could not be checked. A kept
+gateway is not offered again while the app runs (the choice is held in memory
+only). The next launch decides again from the start: it asks only if the
+gateway is still running work or cannot say. A turn that the stop cut short
+reads as interrupted in its chat's transcript, and the chat offers Resume for
+it when the chat can be continued.
+
+The stop proves again that the same pid still holds this home's lock (a port
+that emptied is started into, and a different holder goes back through this
+decision); that check is a snapshot taken right before the stop. For every
+gateway the shell replaces, orphan or not, the stop is `kirocrew stop --port
+<port> --keeps-grants`, and on Linux `kirocrew stop --port <port> --expect-pid
+<pid> --keeps-grants`. The shell does not send `POST /api/shutdown` itself:
+that request has none of the CLI's refusals (of a gateway another running
+desktop app supervises, and of one with a worktree removal or a cutover in
+progress). On Linux the CLI makes those refusals, then ends the checked pid
+only while it is still the port's sole listener and this home's lock holder,
+through a pidfd, or where none opens or its command line is not recognised,
+through the authenticated shutdown on a connection whose peer must be that
+pid. A gateway that took the port after the check is refused, and the shell
+goes back through this decision once; a launch that already rechecked the
+holder fails the start instead. Off Linux the stop has no `--expect-pid`:
+macOS has no pidfd to pin it to, and the pinned stop's shutdown arm has not
+been run there. The CLI still signals only a Kiro Crew listener on
+that port. While that gateway
+reports a worktree removal or a cutover's writes in progress, the CLI stops
+nothing and exits 75 ([cli](../system-specs/modules/cli.md) → Stop Command),
+which the shell treats as a stop that left the gateway on the port. The shell
+then waits
+for the port to clear and, for a bounded time, for the old process to exit,
+and starts the bundled backend. A stop that leaves the gateway on the port
+surfaces the start-failure dialog, naming its pid. When the gateway promised
+to hold new turns, or its answer to `commit` never arrived or could not be
+read, and the old gateway then stays (a failed stop, or the person keeps it),
+the shell sends `release`, best effort, so the old gateway takes new turns
+again; it sends it only while the pid it asked still holds the port. The
+gateway's answer says whether it was holding anything; the shell logs a
+release that found nothing held, or that got no answer. Without
+this replacement, quitting and reopening the app would find the same gateway
+every time, because the app stops only a gateway it spawned.
+Unknown owners, remote tunnels, a service-managed gateway (on Linux, also one
+whose cgroup ends in a `.service` unit, sits in a subgroup below a `.service`
+unit other than the per-user manager `user@<uid>.service`, or cannot be read,
+which leaves out a gateway started from a shell that itself runs as a user
+service), a gateway
+that holds no lock for this home, same or newer versions, and Windows are
+outside this replacement. A gateway from a moved AppImage is replaced only
+when it holds this home's lock.
+
+On Windows a gateway left running from another install folder (an older
+install, or another copy of the app) reads as `foreign`, because only this
+install's executable is trusted. Before refusing it, the shell checks whether
+it is this data folder's Kiro Crew gateway: it is the port's one listener, the
+CLI's lock probe (`kirocrew gateway-pid --port <port>`) names that same pid as
+this home's `gateway.lock` holder, and its command line has a Kiro Crew server
+shape. Windows' mandatory lock hides the pid stamped in `gateway.lock`, so there
+the probe names the holder from the gateway's own run record for the port
+(`run/gateway-<port>.pid` with a matching start token), which gateways of
+earlier releases write too. A
+proven holder gets a dialog naming its pid, executable path and version, with
+**Stop it and restart**, **Use it** (only when the ordinary adopt decision
+would reuse it, so not for the other release family) and **Quit**. The stop
+re-proves the holder right before acting and requires the same pid and command
+line. It then asks that gateway to shut down through its authenticated
+`/api/shutdown`, as `kirocrew stop` does, and waits for the port to clear and the
+process to exit. Only a gateway that refuses, or is still running after the
+wait, has its process tree ended with `taskkill /T /F`, behind the same
+command-line check. Then the app starts its own gateway. **Use it** re-proves the holder the same way, then adopts it as a
+plain local gateway. Any holder that
+is not proven keeps the `foreign-holder` refusal and is never stopped.
 
 When nothing answers the first health check but the port is still held, the
 shell checks whether the sole listener is a local Kiro Crew gateway for this
@@ -670,12 +1085,42 @@ manager brings the gateway straight back, the shell re-checks the new holder
 instead of starting a second one. A failed stop surfaces the start-failure
 dialog, naming the pid still holding the port, instead of spawning into it. SSH
 forwards, other data folders, unknown owners and Windows keep the existing spawn
-path, and a gateway that answers inside the window is reused as before.
+path, and a gateway that answers inside the window is reused as before. When
+that spawn exits and the owner probe had found a program this app did not
+start on the port, the gateway-failure dialog shows the `foreign-holder`
+refusal naming that program, not the bare exit code. A spawn killed by a
+signal keeps its own message: the port refusal exits with code 1, never by a
+signal.
 
 With no gateway to reuse, the shell locates the backend binary via
 [`find-bin.js`](../../website/electron/find-bin.js), spawns it as `kirocrew
-gateway --no-open`, polls `/api/status`, and loads the dashboard once it is
+gateway --no-open`, polls `/api/live`, and loads the dashboard once it is
 healthy.
+
+The gateway's stdout and stderr go to `gateway-launch.log`. Off Windows the shell
+passes the open log as the child's stdio. On Windows it cannot: Node adds
+`CREATE_NO_WINDOW` to a `windowsHide` spawn only when no stdio entry inherits a
+descriptor, and without that flag the gateway gets a console of its own, which can
+show and take the focus. So on Windows the child gets the log's path in
+`KIROCREW_DESKTOP_STDIO_LOG`, and both entry points (`kiro_crew/__main__.py` and
+the `kirocrew` console script) re-point descriptors 1 and 2 at that file early
+(`kiro_crew/desktop_stdio.py`). Until then its stdout is the null device and its
+stderr is a pipe the shell copies into the log, so a traceback from an interpreter
+that dies first (a half-written bundle) still reaches the log the
+incomplete-bundle check reads. A pipe is not an inherited descriptor, so
+`CREATE_NO_WINDOW` still applies, and the re-point closes it, so it never carries
+a running gateway. The variable is removed once read, so the gateway's own
+children do not inherit it. Those children inherit the gateway's windowless
+console, so they open no window either.
+
+`gateway-launch.log` is size-capped the way `chromium.log` is: when the shell is
+about to spawn a fresh gateway, just before the new child opens the log, a launch
+log over the cap is renamed to `gateway-launch.previous.log` and a fresh one
+started, so at most one previous generation is kept on disk. The rotation is
+skipped when the shell reuses a gateway that is already running, because that
+gateway still holds the log open; only a fresh spawn, whose previous writer has
+exited, rotates it. The failure dialogs that show the log's last lines read only
+its final 256 KiB, not the whole file.
 
 For a bundled backend, the shell removes inherited `PYTHONPATH` and `PYTHONHOME`
 before spawning Python. Windows cleanup also removes mixed-case spellings of
@@ -718,15 +1163,21 @@ system `wsl.exe` path.
 
 The project picker's **Open system folder picker…** button rides the same gate.
 `window.folderPickAPI` in [`preload.js`](../../website/electron/preload.js) has
-two calls, and neither passes anything to the main process. `available()`
+two calls. `available()` passes nothing; it
 invokes `dashboard:can-pick-folder`, which runs the three checks above and
 answers a boolean without opening anything; the picker shows the button only on
 `true`, so a browser tab, the PWA and a connection window pointed at a remote
-gateway keep the in-app picker alone. `pick()` invokes `dashboard:pick-folder`,
-which runs the same checks and then opens Electron's own
+gateway keep the in-app picker alone. `pick(startFolder)` invokes
+`dashboard:pick-folder`, which runs the same checks and then opens Electron's own
 `dialog.showOpenDialog` parented to the sender's window with fixed
-`openDirectory` options. The page cannot choose a default path, properties or
-filters. The dialog is drawn by the main process, so nothing is spawned and the
+`openDirectory` options. The page can only suggest where the dialog starts: the
+project picker sends the folder it lists (else the chat's project folder), and
+the theme **Browse…** button sends the folder typed in its field.
+[`folder-pick.js`](../../website/electron/folder-pick.js) uses that suggestion
+only when it is an absolute path to an existing local directory, refuses a path
+that starts with two separators (a network share or a Windows device path)
+before looking it up, and otherwise starts in the home folder. The page cannot
+choose properties or filters. The dialog is drawn by the main process, so nothing is spawned and the
 sandbox is unchanged. It answers the one absolute folder chosen, or `null` for a
 cancel or a malformed result, and a second request while a dialog is open
 answers `null`; a dialog that fails to open rejects, so the picker can say so
@@ -734,6 +1185,155 @@ rather than read it as a cancel. The chosen path is never logged. The picker
 then lists the folder through `/api/browse-dirs`, the read its path field uses,
 and commits it only when that listing succeeds; a refusal, a failed dialog and
 a refused gate are each told beside the button.
+
+Settings > WakaTime's **Connect with WakaTime** rides the same gate.
+`window.wakatimeConnectAPI.openInBrowser()` takes no argument and invokes
+`wakatime:open-in-browser`, which runs the three checks above (a refusal rejects
+and opens nothing) and then hands one fixed URL to `shell.openExternal`: the
+window's own dashboard origin plus `/settings/usage?view=wakatime`, built in
+the main process. It answers `true` when the OS took the URL and `false`, with
+one log line, when it did not. The sign-in then finishes in the system browser,
+because the WakaTime callback needs the state cookie of the browser that
+started it ([wakatime-oauth-read-auth](../architecture/design-notes/wakatime-oauth-read-auth.md)).
+The window's navigation guard is unchanged. The Mochi panel's
+`mochi-panel:open-dashboard` is the precedent: a no-argument channel, so page
+content never names the URL the shell opens. With no bridge the panel shows its
+"open this dashboard in a web browser" note; on `false` or a refusal it shows the
+same text as an error notice.
+
+A window whose gateway the shell already knows is not on this machine (a
+configured Remote Crew on its port, as in the client-only launch with the local
+gateway off, or a non-loopback URL) does not ask in the first place. On every
+load the preload asks the shell `dashboard:is-remote-gateway`, answered by the
+same `isGatewayLocalForWindow` the gate reads, and then withholds every bridge
+whose channels that gate refuses: `remoteCrewSetupAPI`,
+`gatewayRestartAPI`, `crashReportsAPI`, `wslAPI`, `fileOpenAPI`, `folderPickAPI`,
+`wakatimeConnectAPI`, `externalTerminalAPI`, `electronAPI.clearPaneHttpCache` and
+`updateAPI.notifyPolicyGoverned`. The SPA treats a missing bridge as it does in
+a browser tab, so the crash notice, the Host runtime card, **Open in editor**,
+the native folder and terminal controls and first-run's link to a crew on
+another machine are absent there, a failed pane reloads without a cache purge,
+and that window's gateway never governs this install's updates. A crew
+configured or cleared for the port after the window opened applies from that
+window's next load. The ask is synchronous, so its listener sits on the
+dashboard view's own WebContents before anything loads there and answers on
+every path, remote when the store cannot be read; only an explicit local answer
+exposes the bridges. The gate stays the authority; the preload only stops the
+asking. `remoteCrewPaneAPI` goes the other way: a remote gateway's window is the
+one that needs it (the managed tunnel forwards its Remote Crew pane ports, see
+the [instances spec](../system-specs/modules/instances.md) §4), so every window
+gets it, and `remote-crew:forward-pane-ports` admits only a top frame on the
+launch port's dashboard origin. That page names the ports: the shell checks only
+that each is a whole port in 1..65535 other than the launch port, takes at most
+32 per window, and forwards each from this machine's `127.0.0.1` to the same
+port on the crew host's loopback, the forward the pane's own `ssh -L` hint asks
+the user to run by hand.
+The in-app titlebar menu (Windows, and frameless Linux) rides the same ownership boundary, per action rather
+than per channel. `app-menu:items` and `app-menu:execute` in
+[`ipc-registrar.js`](../../website/electron/ipc-registrar.js) resolve whether the
+sender is the local dashboard through the three checks above — the fixed primary
+origin, a window on a local gateway rather than a configured tunnel, and a
+positively identified primary listener — and
+[`windows-menu-model.js`](../../website/electron/windows-menu-model.js) withholds
+only the items that reach outside the sender's own document
+(`LOCAL_ONLY_ROLES`, `LOCAL_ONLY_MENU_IDS`, `LOCAL_ONLY_ITEM_IDS`: clipboard
+reads and writes, DevTools, and window or app lifecycle). `undo`, `redo` and
+`selectall` act on the sender's own document and stay available, so a connection
+window keeps a working menu rather than an empty one.
+
+The two channels answer asymmetrically, by design. `app-menu:items` decides only
+how a row LOOKS, so it may paint from the last positive verdict that
+WebContents earned while a re-probe runs in the background, which keeps opening
+the menu off the netstat and PowerShell round trip. `app-menu:execute` never
+does: every click re-resolves, joins that same single-flight probe, and refuses
+once it finds a foreign holder. The worst a stale paint can produce is one row
+drawn enabled that declines on click — and when the probe PROVES a foreign
+holder that decline is visible, not silent. `app-menu:execute` is a
+request/response `invoke` whose boolean answer is the renderer's only signal
+that its rows are stale, so a refusal makes the dashboard refetch the same menu
+rather than collapse it. That answer exists only on a shell built with this
+gate. An older shell's bridge is still a fire-and-forget `send` that returns
+nothing, and the dashboard is served by the gateway it connects to, so a gateway
+newer than the shell runs this bundle against that older preload. The renderer
+therefore classifies the answer by SHAPE rather than value: a non-thenable
+answer is the legacy bridge, whose main process has already taken the command,
+and strict `true` is required only of a bridge that acknowledges. Without that
+split a shell unable to answer reads as refusing every click, reporting commands
+that ran as failed until the shell itself is upgraded. By then the refused click's own probe has revoked the
+positive, so the rows come back greyed with the footer that names the reason, in
+the popup the user is still looking at.
+
+One refusal greys nothing, deliberately: a probe that comes back INCONCLUSIVE
+inside its paint grace refuses the click but keeps the positive, so the refetch
+repaints the same enabled rows and no footer appears. Greying them there is
+exactly what the grace exists to prevent — a gateway restart would otherwise
+strand the local user on a dead-looking menu. The click is still accounted for:
+the refusal renders an `ErrorNotice` naming the row that did not run, which is
+the only account available while the rows stay live, since the footer cannot
+speak for a row no probe has revoked (`errors-use-error-notice` is blocking).
+Once the grace lapses, or the probe names a foreign holder, the rows grey and
+the footer explains them as well.
+A probe that could not NAME a holder — the owner probe itself failing, the port
+briefly unbound, or a holder whose command line could not be read — is
+inconclusive rather than foreign *for this gate*: it authorizes no menu action,
+and it does not grey the local user's rows over a transient failure. That soft
+reading governs PAINTING only.
+
+`dev-mode-changed` does not share it. It reads the gate strictly, so an
+inconclusive probe refuses the visibility flip exactly as a proven foreign
+holder does, and only a proven local owner may flip the row. A probe outcome is
+never permission anywhere: the inconclusive mark records a WebContents, not the
+document that minted it, so any path reading that mark as a pass hands one
+document the verdict of the one before it — which is how a remote document came
+to inherit the local user's DevTools row. The paint path is sound because it
+reads the same mark to WITHHOLD, where a stale one can only be over-cautious.
+
+What refusing costs is narrower than it looks, and the menu model is what decides
+it. `app-menu.js` builds the `devtools-toggle` item with `visible: true`, so the
+row is already offered before this channel is ever called, and a refusal leaves
+it at that built value rather than hiding it. The dashboard's only caller sends
+`true`, once on mount.
+
+So the capability the strict read protects is the reverse of the obvious one. The
+channel also accepts `false`, and a remote document allowed through could HIDE
+the local user's DevTools row. That is what gating buys here, and it is why an
+inconclusive probe must not pass: a probe outcome is not permission.
+
+The residual cost falls on a desktop shell old enough to build that row hidden
+and reveal it only on this call. There, a single inconclusive probe at mount
+leaves the row hidden for the rest of the session, because the dashboard's sync
+has empty deps and never retries and there is no grace window the way the paint
+path has one. That state is **permanent wherever the owner probe cannot run at
+all**, and not Windows-only: on POSIX hosts `lsofListenPids` rejects on
+`ENOENT`/`EACCES` — `resolveLsof` tries absolute candidates then `PATH` — so a
+machine with no `lsof` returns `"unknown"` on every call. Windows reaches the
+same state through a netstat or PowerShell failure, usually transiently.
+
+It is accepted because it is how every other host-capability channel already
+fails closed. Recovering the row on such a shell wants a retrying sync in the
+renderer, not a softer gate.
+
+Gates 1 and 2 refuse it as before, and any cross-origin main-frame navigation
+invalidates the verdict at once, including one that lands while a probe is still
+in flight.
+
+That reading is specific to the app-menu gate, and the three cases are not
+interchangeable elsewhere. Where the probe found NOTHING holding the port — it
+could not run, or the port was unbound — the boot path still adopts whatever
+answers, because no holder was found to be wary of. Where it DID name a pid and
+only the command line was unreadable the owner is `unidentified`, and that is
+refused alongside a proven `foreign` holder everywhere adoption would disclose a
+credential: adopting posts this machine's `.local_secret`, and the `ssh -L`
+tunnel this classifier exists to recognise presents exactly that way on a host
+where the command-line lookup is broken. Painting a row that later declines
+costs the user a greyed click; handing out the secret cannot be taken back.
+
+Identity on Windows is path-bound. The trusted set holds the bundled launcher's
+own resolved interpreters plus the executables this app spawned, so a gateway run
+from a source checkout's virtualenv is in neither and classifies as a foreign
+holder; the main window's `LOCAL_ONLY` rows are withheld on that build.
+Resolving a virtualenv back to its base prefix through `pyvenv.cfg` would close
+that gap.
 
 Before spawning a **bundled** backend the shell checks that the bundle's Python
 stdlib is fully on disk
@@ -760,10 +1360,13 @@ handshake, so it re-enters `startGateway()` exactly once by the ordinary path
 and introduces no second respawn owner beside `recoverWedgedGateway` or the
 liveness monitor. A click always wins over the probe, and the probe stands down
 when an update install is dispatched (the updater stops the gateway on purpose)
-or the app is quitting. Only the pre-spawn refusal arms it; the reclassified
-crash below keeps the manual **Retry**, because there the probe cannot see what
-is missing and a permanently truncated bundle would otherwise respawn and crash
-on every tick.
+or the app is quitting. If the probe result has not changed for five minutes,
+the moment the dialog's own text tells the user to quit and reopen, the dialog
+switches to the "app files missing" copy with the accent on **Quit**, keeps it
+until the tree is complete, and keeps probing. Only the pre-spawn refusal arms
+it; the reclassified crash below keeps the manual **Retry**, because there the
+probe cannot see what is missing and a permanently truncated bundle would
+otherwise respawn and crash on every tick.
 
 That pre-spawn check cannot be complete, and does not pretend to be: extraction
 order *within* a package is not the app's to control, so `import zoneinfo` can
@@ -867,11 +1470,52 @@ finishes before the gateway permits a retry.
 Hosting setup in the gateway provides one implementation and one UI for the
 desktop app, local browser, remote browser, Linux, and Windows.
 
+The desktop app adds one exit to that screen for a user who will only use crews
+on other machines: **Connect to a crew on another machine** opens the
+remote-crew form, and saving it stops the gateway this app started, saves the
+crew for the launch port, turns "Run a local gateway" off and reconnects the
+main window to the crew, so that crew's own setup runs where its agents will
+(`runtime/gateway/remote-switch.js`). The link shows only in the main window and
+only while the port's gateway is this app's own child; an adopted gateway is not
+the app's to stop. If the gateway does not stop, nothing is saved and the app
+keeps using it. The way back is the failure dialog's Start Local Gateway, below.
+
+### Restart gateway in Settings → About
+
+The desktop app's About card has its own **Restart gateway** row for the
+gateway this app runs. After the confirm click the app stops that child with
+liveness recovery disarmed, starts a new one through the same respawn owner
+every recovery uses, and reconnects the main window to the page it was on
+(`runtime/gateway/user-restart.js`, over the `gateway:can-restart` and
+`gateway:restart` channels, both behind the local-dashboard gate). It does not
+call the gateway's `POST /api/restart`: that replaces the process in place with
+`os.execv`, so on macOS and Linux the port is down while the pid stays, and the
+liveness monitor reads a rebind slower than its six missed probes as a wedge
+and kills it; on Windows the exec starts a new process and exits the old one,
+so the app loses its child and no longer stops the gateway on quit. Before it
+stops anything the page reads `GET /api/restart`, which restarts nothing: while
+work is running it shows the same "Work is still running" dialog, with the work
+named, as every other restart control, and the app restarts only on "Restart
+anyway" (a "no" is a quiet cancel; a read that fails asks nothing). A restart
+through the app ends turns that are mid-reply the way quitting does; they keep
+their Resume button.
+
+The row shows only in the main window, connected (liveness armed) to a gateway
+this app spawned. An adopted gateway, a remote crew and a connection window get
+no row. While the row shows, the gateway-update body a policy-governed install
+renders draws no restart control of its own, so the card never shows two; on an
+adopted gateway that body keeps its own `POST /api/restart` control. This is the
+control `kirocrew restart` names when it refuses a gateway the app supervises.
+
 ### The gateway-failure dialog
 
 When this launch ends with no usable gateway, the shell shows one dialog
 (`gateway-wait.js` renders it; the supervisor's start-failure record decides
-the state). It always offers **Retry**, plus the actions the state allows:
+the state). It always offers **Retry**, plus the actions the state allows. While
+the app waits for the gateway, the splash counts toward the deadline ("Waiting for gateway… 12s of
+120s"). A timeout on a gateway this app spawned and whose process is still
+running is titled "gateway is not answering" and points at the launch log;
+its Retry keeps that process and waits again. The actions:
 
 - **Add Remote Crew** / **Edit Remote Crew** opens the remote-crew form
   (`runtime/gateway/remote-crew-prompt.js`) to save or correct the crew this
@@ -883,7 +1527,19 @@ the state). It always offers **Retry**, plus the actions the state allows:
   recorded crew uses it re-execs the app with a free, crew-free fallback port
   pinned, because a gateway bound there would shadow that crew.
 
-The dialog also explains the refusals that start nothing:
+On Windows and Linux the dialog stays above the window it is about without
+disabling it, so that window's **Close window** still works while the dialog
+waits (`runtime/gateway/failure-dialog.js`). On macOS it is a sheet on that
+window, which blocks the window until the dialog is answered.
+
+Where the dialog shows the launch log, the tail opens folded under **Show
+launch log**, and **Reveal Log** still opens the file. The tail
+carries internal identifiers and boot diagnostics, so the first view is the
+title, the message and the actions. Unfolding it grows the window to fit the
+log pane, and never shrinks a window the user made taller.
+
+The dialog also explains the refusals that leave this launch without a local
+gateway:
 
 - **`crew-configured`**: the local gateway is on, but a recorded crew owns this
   port, so the shell does not bind it. Start Local Gateway re-execs on a free
@@ -891,7 +1547,18 @@ The dialog also explains the refusals that start nothing:
   terminal route (`KIROCREW_PORT` set to a port with no remote host).
 - **`foreign-holder`**: a program this app did not start serves the port and no
   crew is recorded for it. The remedies are Add Remote Crew, or quitting that
-  program and retrying; Start Local Gateway is not offered.
+  program and retrying; Start Local Gateway is not offered. The dialog names
+  each process the owner probe found holding the port, by pid and command (cut
+  to 120 characters), and the command that ends them: `kill -TERM <pid>`, or
+  `taskkill /PID <pid> /F` on Windows. An SSH tunnel left running from an
+  earlier connection, for example across a VPN reconnect, is one such holder. A
+  holder whose command could not be read (its `ps` or Windows process query
+  failed or ran out of time) is named by pid as unread, not as a program
+  identified as someone else's; it is still refused, because adopting a holder
+  no one identified would post this machine's local secret to it. This is the
+  one refusal that shows the launch log and Reveal Log, because this launch
+  wrote the holder's pid and command there. A holder that does not answer
+  reaches this refusal too, once the gateway this launch spawned past it exits.
 
 After a Start Local Gateway click, the record names the outcome so the next
 dialog describes it: the restarted copy never served a gateway (offered again),
@@ -903,21 +1570,26 @@ the terminal route is named instead of the button).
 
 The shell keeps its own crash ledger beside `gateway-launch.log` in the app's
 logs directory (`runtime/crash/`, driven by `crash-collector.js`). The scan runs
-lazily, the first time the dashboard's crash notice asks for it. It reads the
-Crashpad dump directory (`app.getPath("crashDumps")`) and, on macOS, the user's
-`.ips` diagnostic reports:
+lazily, the first time the dashboard's crash notice asks for it. A refused ask
+runs no scan, and the notice asks again after 15 s, 45 s, 2, 5 and 10 minutes,
+then stops. It reads the Crashpad dump directory (`app.getPath("crashDumps")`)
+and, on macOS, the user's `.ips` diagnostic reports:
 
-- `crashes.log` records each new crash of this app, capped at 500 lines.
+- `crashes.log` records each new crash of this app, capped at 500 lines. A
+  snapshot Crashpad took of this app while it kept running (exception code `0`,
+  or `0x517a7ed` on Windows) is not a crash: it gets no line and no notice, and
+  is deleted.
 - `crashes-seen.json` acknowledges each artifact once, so a crash is reported
   once rather than on every launch, capped at 2000 keys.
 - At most 25 unseen artifacts are inspected per app session, and a dump that
   reads short or unreadable on three consecutive scans is aged out.
 - A minidump proven to belong to another process (a child that inherited the
   Crashpad handler) is acknowledged and deleted, since nothing else prunes it.
-  Unreadable dumps, Electron-shaped strangers and this app's own dumps are
-  never deleted.
-- Minidumps that reached `crashes-seen.json` without that check (the first
-  scan's baseline writes them off unread) are swept: each is opened once more,
+  Unreadable dumps, Electron-shaped strangers and this app's own crash dumps
+  are never deleted.
+- Minidumps that reached `crashes-seen.json` without that check (every scan
+  writes off unread a dump older than the launch that first armed the
+  collector) are swept: each is opened once more,
   oldest first, within what the fresh artifacts leave of the same 25-file
   budget, and deleted on the same proof. The state file lists them as swept,
   so none is opened again.
@@ -947,6 +1619,20 @@ rail control is to leave focus mode first, with the toggle chord (Alt+Shift+M
 by default, rebindable on the shortcuts page) or this View menu item. While
 keyboard shortcuts are switched off the chord is dead, so the hidden chrome
 is not made inert and Tab still reveals it.
+The View submenu also holds a **Content Text Size** ladder of three radio items,
+Small, Medium and Large (12, 16 and 20 px; `text-size.js:TEXT_SIZE_TIERS`). A pick
+sets Chromium's default font size in every open dashboard window at once
+(`runtime/window/chrome.js:setFontSize`) and is saved as
+`displayPreferences.fontSize`, which seeds each new window's `defaultFontSize`.
+Only text whose CSS gives it no size, or a size in rem, moves; text pinned in px,
+spacing, the built-in terminal and the embedded browser panel stay as they are.
+A stored value that is not on the ladder is left in place and read as 16 px.
+The system-wide summon hotkey (`global-hotkey.js`) is set, changed or cleared
+in Settings → Shortcuts: the row records the next chord and the shell binds it
+at once over IPC (`setGlobalHotkey`), with no restart. It is stored as
+`globalHotkey` in the desktop store; a fresh install starts with it off (`""`),
+and a chord that cannot be bound falls back to the platform default
+(Cmd+Shift+K on macOS, Alt+Shift+K elsewhere).
 When a remote crew is connected, the instance switcher shares the same bounded
 left region as the menu: it is a single trigger naming the crew on screen (see
 InstanceTabBar's SwitcherMenu), not a row of per-crew tabs, so it costs constant
@@ -957,7 +1643,11 @@ search affordance — and the palette remains reachable through its keyboard
 shortcut even while hidden.
 The command-palette trigger is positioned from the window midpoint rather than
 the remaining flex space, so asymmetric menu and status controls do not shift it.
-Linux retains the window manager's native frame and menu bar.
+A framed Linux window retains the window manager's native frame and menu bar. A
+frameless Linux window (a Wayland compositor that prefers client-side
+decorations) has no menu bar, so it shows the same hamburger menu, but only when
+the shell's preload sets `linuxAppMenu`; an older shell omits the flag and the
+trigger stays off.
 
 In macOS native fullscreen AppKit owns the top strip (pointing at it slides the
 menu bar down), so the dashboard pads the app frame (`data-testid="app-frame"`)
@@ -1014,6 +1704,43 @@ pins the five parts a change could silently drop: the 42px height, the
 per-platform right inset, the focus-mode collapse, the prepend, and `[tabindex]`
 together with the scroller attribute it keys on.
 
+The band costs one more thing: a native `title` tooltip never paints over it,
+even on an exempt control whose hover and click still work. So a hint on a
+control the band covers is an in-page bubble
+([`HoverTip`](../../website/src/components/HoverTip.tsx)), not a `title`. A
+browser tab shows a `title` normally, so only a native window shows the
+difference.
+
+**On macOS, Windows and frameless Linux the band alone cannot keep the bar draggable.** Because
+the band is prepended, every later `no-drag` rectangle that reaches into it
+wins, including ones nobody can see there: a theme pack's decoration iframes
+(the exemption list covers every `iframe`, and a pack's top-bar strip and
+full-window overlays sit at `top: 0`) and transcript content scrolled up under
+the glass header (inside the `tabIndex={-1}` scroller, and taken from layout
+without clipping to it). On Windows the header's own `drag` rule loses to the
+same rectangles, since they come after it. Either one leaves the bar unable to
+move or zoom the window. So whenever the local header is on screen, docked or
+peeked in focus mode, `App.tsx` also renders `.host-drag-strip` divs over the
+band's control-free gaps, painted after everything else. On Windows the band
+they cover stops at the zoom-aware `--mc-win-drag-reserve` (falling back to
+`WIN_CAPTION_OVERLAY_WIDTH`), and on frameless Linux at
+`LINUX_CAPTION_CONTROLS_WIDTH` (108px, the band's own inset), so no strip
+reaches the caption buttons. Being last, a strip would also turn any other surface's
+control in the band into a window drag (the phone nav drawer, the image
+viewer's toolbar, an in-place notice), so the gaps come from
+`computeTitleBandDragGaps` in
+[`dragGaps.ts`](../../website/src/lib/dragGaps.ts): it pads every visible
+control whose box reaches into the band, anywhere in the document, and leaves
+out only transcript content scrolled up past the top of `#main-content`, the
+clipped content the strips exist to cover. A container that `[tabindex]`
+matches is not a control: an ancestor of the header or of `#main-content`, and
+a `tabindex="-1"` focus container with no `role` that holds controls (the main
+landmark, which starts inside the band in focus mode, and the scroller) are
+skipped, while the controls inside them still count. `observeHeaderLayout` re-measures on
+every header reflow and `observeDocumentLayout` once per frame after any other
+document change, so a control that appears later is never left under a stale
+strip.
+
 #### Focus mode: verify these seams after an Electron or Radix bump
 
 Focus mode (hide the shell chrome behind hover) rests on five mechanisms that
@@ -1058,7 +1785,9 @@ Radix (`website/electron/package.json`, `@radix-ui/*` in `website/package.json`)
    app-region rectangles, one of those two stops working: either the top strip of
    the conversation goes dead and shows an arrow cursor, or the header no longer
    drags. A headless display cannot answer this one, because the region set is
-   resolved by the window rather than by the page.
+   resolved by the window rather than by the page. While the header is out, also
+   hover a top-bar control such as the focus-mode toggle: its hint should open
+   under it.
 5. **Slam the pointer out through the top edge to reveal the header, park it
    just outside the window, then move it well away.** The header should stay
    while the pointer is parked and close once it travels away. Exercises the
@@ -1121,26 +1850,42 @@ The supervisor keeps every piece of gateway state in its own closure — the
 child, its ownership classification, the start-failure record, the liveness
 monitor and the update handoff — together with the spawn site, the port
 occupancy and identity probes, the launch and connect flows, and the choice of
-liveness recovery. It composes eleven owners under `runtime/gateway/` and hands
+liveness recovery. It composes the owners under `runtime/gateway/` and hands
 each only the host modules and state getters it reads, plus a setter for each
 state slot it changes: `launch-preflight.js` (which backend binary to run,
 whether the bundle is complete, the project directory, the AppImage sandbox
 advice, the launchd `PATH`, and whether the app can relaunch itself),
-`port-holders.js` (the lsof/ps/netstat probes, trusted Windows gateway
-commands, the incumbent snapshot and exit wait, and force-stop),
-`family-takeover.js` (quitting the other release family's app),
-`token-sources.js` (the local-secret mint and the SSH token fetch),
-`remote-crew-prompt.js` (the failure dialog's remote-crew form), `home-lock.js`
-(whether a pid holds this data folder's `gateway.lock`, the CLI's pid-pinned
-stop and its `gateway-pid` lock probe), `holder-decision.js` (what a launch does
+`port-holders.js` (the lsof/ps/netstat probes, the macOS launchd job check,
+trusted Windows gateway commands, the incumbent snapshot and exit wait, and
+force-stop), `family-takeover.js` (quitting the other release family's app, or
+stopping its gateway that outlived it), `token-sources.js` (the local-secret
+mint and the SSH token fetch), `remote-crew-prompt.js` (the failure dialog's
+remote-crew form), `home-lock.js` (whether a pid holds this data folder's
+`gateway.lock`, the CLI's pid-pinned stop, its port stop of a gateway nothing
+restarts and its `gateway-pid` lock probe), `holder-decision.js` (what a launch does
 about a gateway already on its port), `successor-handoff.js` (restarting the
 app through a successor that must serve first, whether the failure dialog may
 offer Start Local Gateway, and the HTTP identity, responder and readiness
 probes), `failure-dialog.js` (the gateway-failure and restart-required dialogs
 and the reveal before them and the token prompt), `shutdown.js` (the
-graceful, pre-update and tree-kill stops), and `reconnect.js` (the liveness
+graceful, pre-update and tree-kill stops), `reconnect.js` (the liveness
 recoveries that reconnect to an external or adopted gateway instead of killing
-it).
+it), and `user-restart.js` (Settings → About's Restart gateway).
+
+The incumbent snapshot (`snapshotGatewayPortPids`) names the port's listener
+pids, or `null` when it cannot. Its callers refuse on `null`, among them the
+proven Windows home-gateway check in `holder-decision.js` and the manual-quit
+takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
+through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
+or failed run does not decide; a run that names no listener is not retried, and
+two failed runs still give `null`. The Windows owner probe
+(`probeGatewayPortOwner`) reads the listener the same way
+(`winListenPidsRetrying`), because the restart hand-over's successor check and
+the host-capability IPC gate refuse when it answers `unknown`; two failed runs
+still answer `unknown`. The local-token mint in `token-sources.js`
+reads the port through `mintPortPids`: on Windows that is its own two attempts
+of 5 s, which reject with how the last one failed, and on macOS and Linux it is
+this snapshot.
 
 - Ensures `KIROCREW_HOME` (default `~/.kiro/crew`, overridable via the
   `KIROCREW_HOME` env var) exists, then spawns the backend with
@@ -1176,7 +1921,20 @@ it).
   `%LOCALAPPDATA%\Kiro-Cli` — so an already-running gateway does not depend on
   inheriting an installer-updated `PATH`.
 - [`window-lifecycle.js`](../../website/electron/window-lifecycle.js) hides the
-  app to the tray on window close; the composition root delegates quit-time
+  app to the tray on window close, or quits through the same path as the Quit
+  menu item when the user chose that (`closeAction` in the app's own config,
+  decided by [`close-action.js`](../../website/electron/close-action.js)), shows
+  a one-time notice on the first such hide and words the tray quit item so it
+  names the background sessions that stop with a gateway the app started,
+  rebuilt whenever the supervisor's spawned child starts or goes away (both in
+  [`close-hide-notice.js`](../../website/electron/close-hide-notice.js)), and
+  creates or removes the tray icon to match `showTrayIcon` (decided by
+  [`tray-icon.js`](../../website/electron/tray-icon.js), which keeps the icon on
+  Windows and Linux while the close button hides the window), and hides a
+  minimized main window to the tray when `minimizeToTray` is on (decided by
+  [`minimize-to-tray.js`](../../website/electron/minimize-to-tray.js): never on
+  macOS, on Linux only when the session bus has a StatusNotifier tray host, and
+  only while the tray icon shows); the composition root delegates quit-time
   gateway teardown to the supervisor, which performs the graceful shutdown and
   signal escalation contract. On POSIX,
   [`gateway-stop.js`](../../website/electron/gateway-stop.js) lists the child's
@@ -1185,9 +1943,29 @@ it).
   `kirocrew gateway` command gets SIGTERM, then SIGKILL after a grace window.
   Identity is re-read before each signal, so a recycled pid or a `kirocrew mcp-*`
   child is never signalled.
+- The liveness monitor's wedge kill (`killGatewayProcessTree` in
+  `runtime/gateway/shutdown.js`) runs `taskkill /T /F` on Windows on the
+  gateway child this app spawned without reading its command line first: the
+  child is still alive and the app holds its handle, so its pid cannot have
+  been reused, and a read that times out on a busy machine must not shrink the
+  tree kill to the parent alone. Every other Windows kill (a port holder, an
+  adopted gateway, the graceful stop's bounded tree kill) still goes through
+  `windowsTaskkill`, which refuses unless the command line is trusted. When the
+  graceful stop's tree kill rejects, the launch log gets `gateway tree kill
+  failed for pid=<pid>: <code>; falling back to a single-pid kill` before that
+  kill, which can leave the gateway's children running. `<code>` is taskkill's
+  exit code, its spawn error code, the signal its own 5 second bound sent, or
+  `refused` when `windowsTaskkill` refused before running taskkill; never the
+  error's message, which carries taskkill's path and output. Pinned by
+  `website/electron/test/gateway-stop.test.js`.
 - When the other release family's app (Kiro Crew vs Kiro Crew Nightly) holds the
   port, macOS
-  offers **Quit <other> & Continue**. Other platforms cannot quit that app for
+  offers **Quit <other> & Continue**. When the holder is that family's macOS
+  orphan (a gateway that outlived its app, see
+  [How the app finds and launches the backend](#how-the-app-finds-and-launches-the-backend)),
+  quitting the app would free nothing, so the prompt offers **Stop and
+  continue** instead, which runs the same proven `kirocrew stop --port <port>`
+  as the older-gateway replacement. Other platforms cannot quit that app for
   the user, so `runtime/gateway/family-takeover.js` asks the user to quit it and
   offers **I quit it — Retry** / **Cancel** for up to three rounds, then cancels
   the launch. It refuses up front when the incumbent's PIDs cannot be captured,
@@ -1247,6 +2025,15 @@ it).
   path (`showMainWindow`, `activateMainWindow`, and therefore the tray items and
   the summon hotkey) calls `app.show()` first: a hidden app ignores
   `win.show()`.
+- On macOS, every sleep, wake, screen lock and unlock, and every display added,
+  removed or changed writes one `display: <event>` line to `gateway-launch.log`
+  ([`display-journal.js`](../../website/electron/display-journal.js)): each
+  display's id, bounds and scale factor, and the main window's full-screen
+  state, visibility, frame and the first display whose work area it overlaps
+  by at least 80 px each way (`null` when there is none; `window=null` before
+  the main window exists). A display event also names that display (`id=`),
+  and a metrics change the metrics that changed (`changed=`). Writing them
+  changes nothing on screen.
 
 ## Code signing & notarization (macOS)
 
@@ -1300,8 +2087,10 @@ clear the quarantine flag.
 
 ## macOS folder-access (TCC) prompts
 
-macOS gates `~/Downloads`, `~/Documents`, `~/Desktop`, `~/Pictures`, `~/Movies`
-and `~/Music` behind **TCC** (Transparency, Consent and Control). The first time
+macOS gates `~/Downloads`, `~/Documents`, `~/Desktop`, `~/Pictures`, `~/Movies`,
+`~/Music`, and the iCloud Drive and cloud-drive folders under `~/Library`
+(`Mobile Documents`, `CloudStorage`) behind **TCC** (Transparency, Consent and
+Control). The first time
 an app reads one of them, macOS shows a modal *"Kiro Crew would like to access
 files in your Downloads folder"*, and consent is recorded **per (app, folder)
 pair** — so an operation that incidentally touches three of those folders
@@ -1316,10 +2105,10 @@ stay out of them:
 - **Walks rooted at `$HOME` itself are pruned.** The `@`-mention file index
   (`dashboard/file_index.py`) and the unscoped `/api/file-search` walk call
   `platform_compat.tcc_prune_walk_dirs`. At a `$HOME` root it drops the
-  TCC-protected top-level folders, and at `<root>/Library` it keeps only the
-  walkable children (the cloud mounts) and drops the rest, most of which is
-  Full-Disk-Access gated. Every other root and every deeper position is walked
-  unchanged.
+  TCC-protected top-level folders and all of `~/Library` (iCloud Drive, the
+  cloud-drive mounts, and many Full-Disk-Access gated folders). Every other
+  root and every deeper position is walked unchanged, so a project inside
+  iCloud Drive or a cloud drive is opened by naming its root.
 
 Two consequences worth knowing:
 
@@ -1465,7 +2254,7 @@ carries **no** network rules, so the sandbox does not block sockets — but whet
 TCC's responsible-process attribution still lands on the app bundle across that
 `exec` has to be confirmed on a real macOS 15 host rather than reasoned about.
 
-## Updates: two updaters, two switches
+## Updates: two updaters, one switch
 
 The desktop app's updater replaces the whole bundle, embedded gateway included.
 A gateway the app spawns carries a desktop distribution stamp and defers its
@@ -1475,21 +2264,24 @@ before the deferral (on Windows those commands never run; see
 [governance.md → Update pins](../system-specs/modules/governance.md#update-pins-updates--policy-only)). A gateway the app reuses defers the same
 way when it runs the app's own bundled backend. A separately installed one (from
 the CLI, as a service, or reached over an SSH tunnel) follows its own
-`auto_update` ([where to set it](../../src/kiro_crew/docs/configuration.md#turning-it-off-and-updating-by-hand)). A
-container defers to its image. Both updaters running on one install is
-[#15797](https://github.com/kirodotdev/KiroCrew/issues/15797).
+`overnight_update` ([Update overnight](../../src/kiro_crew/docs/configuration.md#update-overnight)). A
+container defers to its image.
 
-Settings → About renders the app's update section in the desktop app's own
-window and the gateway's in a browser. A desktop window also draws the gateway's
-**Update the gateway automatically** switch when that gateway installs updates itself
-(`update_auto_effect` is `install` or `mandatory`): a gateway the app attaches to
-rather than bundles follows its own switch. The What's-new modal and the
-settings searches offer the same switches under the same rule,
-`website/src/utils/updateSwitches.ts`. Where `config.local.json` sets
-`auto_update`, the switch says so (the note appears once a save, a refusal or a
-check reports the pin) and stays usable, since a click is how a removed
-override is noticed. The app's switch, its default
-and install-on-quit are owned by
+Settings → About shows one automatic-update switch, **Update overnight**
+(`overnight_update`), in the desktop app's window and in a browser. Where the
+app's own updater owns the install, the app reads the same key (and downloads
+nothing by itself until it has read it from the gateway it runs, or for two
+minutes after start when that gateway does not answer:
+`overnight.createPreferenceGate`), so the row is
+drawn in the app's update section and is never held by the gateway's
+`update_auto_effect`; a gateway the app attaches to rather than bundles shows the
+gateway's row, under the same rule, `website/src/utils/updateSwitches.ts`. A
+local gateway the app did not start is never read back, so the value set in the
+window is the app's own (`overnight.savePreference`); a remote crew's switch
+never reaches the app. Where
+`config.local.json` sets `overnight_update`, the switch says so (the note appears
+once a save, a refusal or a check reports the pin) and stays usable, since a
+click is how a removed override is noticed. The app's install-on-quit is owned by
 [release.md → Client auto-update](release.md#client-auto-update); the policy
 floor by [governance.md → Update pins](../system-specs/modules/governance.md#update-pins-updates--policy-only). The user-facing summary is
 [configuration.md → Updates](../../src/kiro_crew/docs/configuration.md#updates).
@@ -1514,9 +2306,40 @@ ones the packager never reads). The body is optional JSON:
 {
   "managedBy": "your package manager's name",
   "checkCommand": "the command that prints an available version",
-  "updateCommand": "the command that applies it"
+  "updateCommand": "the command that applies it",
+  "relaunchPath": "optional: the executable to relaunch after a successful apply",
+  "updatePrompts": "optional: \"edition\" when the edition's own update widget is the prompt"
 }
 ```
+
+`relaunchPath` is for an install whose launch path changes with each version,
+such as a version-pinned payload behind a stable launch link. When the app
+relaunches after an apply (the start-time apply, or Restart now) it normally calls Electron's `app.relaunch()`, which
+re-runs the path the app was started as. A macOS app opened from the Dock is
+started as its version's own payload path, so it would come back on the version
+the apply just replaced, and the dashboard would keep offering Restart to update. With
+`relaunchPath` set, the app relaunches that executable instead, with the same
+arguments. The value must be absolute or start with `~/`, which is the
+account's home read from the account entry, not from `HOME`. Anything else is
+ignored. A `relaunchPath` that is not on disk at relaunch time falls back to
+the bare relaunch, because relaunching a missing file brings nothing back.
+
+`updatePrompts: "edition"` is for an edition whose own top-bar widget
+(`registerTopBarWidgets`, see
+[extension-seams](../../website/docs/extension-seams.md)) offers and arms the
+update. The dashboard opens no update prompt of its own over that widget, with
+or without the field: no update popup or dialog exists
+([2026-12-08 decision](../decisions/2026-12-08-updates-install-overnight-and-never-pop-up.md)),
+and `hooks/useUpdateSubscription.ts` only caches each lifecycle push and sets the
+nav badge. With the field set, the reporter
+(`runtime/update/state-reporter.js`) carries `updatePrompts: "edition"` on every
+lifecycle push and on `getInfo()`; in `website/src` the field is only typed
+(`UpdateState.updatePrompts` in `types/electron-bridge.d.ts`) and nothing reads it. Nothing
+else changes: the lane checks, arms and applies on quit exactly as below, the
+quit-time "Installing update" screen and an install failure still show, Settings
+→ About keeps its update card, and a policy-governed install still stands down
+the same way. An install with no such marker behaves the same, since the field
+changes no dashboard surface.
 
 A marker without `updateCommand` turns the updater off, and About shows the
 "updates are managed by …" message naming `managedBy`. A marker with
@@ -1541,17 +2364,170 @@ updater off, no metadata and nothing to run. Packagers that want the managed
 commands honored must install the resources directory root-owned.
 
 On the managed path the app treats a `checkCommand` that exits 0 and prints a
-version as an available update. With the app's update switch on, it then runs
-`updateCommand` on the next quit.
+version newer than the running app as an available update. The overnight
+update's later looks (`check({ installedOnly: true })`) run the same command with
+`KIROCREW_UPDATE_CHECK_SCOPE=installed`, a fixed value the app's own environment
+never supplies: a command that honours it reports only a version already
+installed beside the running app and makes no remote lookup; one that ignores it
+runs its full check. The feed lane has nothing installed to read, so such a look
+does nothing there. The command prints
+the bare version alone, and exits non-zero once the install is current. A
+printed version equal to or older than the running one also reads as up to date,
+so the build already installed is not offered, but the re-check after an apply
+(below) reads that output as an install that did not change. A version
+`isNewerVersion` cannot rank, or a line that is more than a bare version
+(`kirocrew 0.13.0.12`), is still offered. That comparison reads an edition
+shell's `0.13.0-11` stamp as the four-part build `0.13.0.11`.
+**`updateCommand` runs only on the user's quit, never while the app runs** (the
+rulings are in
+the 2026-11-10 decision "updates never restart a running gateway"):
+
+- **A click arms.** `install()` (the Install button, the "Restart to update"
+  pill) records the armed version in the app's store (`update-arm.js`), tells a
+  running gateway with `POST /api/update {"when": "next-start"}` when one is up
+  (best effort, `gateway-arm.js`), registers the quit handler and answers
+  `downloaded` with `armed: true`. It does not stop the gateway, run
+  `updateCommand` or relaunch. The POST goes only to a gateway whose
+  `/api/status` carries the `update_armed_version` key (null while idle): a
+  gateway that predates the arm contract treats the same POST as "apply now"
+  and restarts, so a status without the key (which is not the same as an empty
+  arm) sends nothing and main keeps the arm alone. An update armed from the
+  dashboard instead (the gateway's own `update_armed_version`) is adopted into
+  the same record while an update is on offer, because the gateway is gone by
+  the time the apply runs. The dashboard treats `downloaded` with `armed: true`
+  as finished: the install control stops waiting, the copy says the update
+  installs when the user quits, and a "Restart now" action calls
+  `updateAPI.relaunch()` (below).
+- **The quit applies.** With an armed update (or a discovered one while the
+  update switch is on) the `before-quit` handler holds the quit, stops the
+  gateway, waits until it has fully stopped, runs `updateCommand`, and then
+  EXITS without relaunching: the user's next start is the new version. **A
+  governed install is the exception: when a security policy provider owns the
+  install's updates, the marker's `updateCommand` is never run for it**, whatever
+  was armed before governance began. The quit is not held, the arm stays for the
+  day governance lifts, and governance that arrives while the gateway is
+  stopping skips the apply too. **A quit the OS sends while it ends the session
+  runs no `updateCommand` either**: a macOS restart, shutdown or logout, or a
+  Linux reboot or shutdown, which is when powerMonitor's `shutdown` fires. The OS
+  would wait on the app for as long as the command runs, and a command it cuts
+  short can leave a half-installed app. That quit is not held, the arm stays for
+  the start-time apply below, and a session end that begins while the gateway is
+  stopping skips the apply the same way. As on Windows (below), an update that
+  was found but not armed is not armed then: a later check offers it again (pinned by
+  `website/electron/test/managed-apply-session-end.test.js`). An apply already
+  running when the session ends is not stopped. Electron reports no cancelled
+  shutdown, so after one, a later quit in the same run also leaves the update to
+  the next start. If a gateway from this bundle is still running, nothing is
+  applied and the arm stays. An arm made from the dashboard
+  (`POST /api/update`) is adopted into the desktop's record by a 30 second poll
+  that runs whether or not main discovered a version; a governed install adopts
+  nothing, because main would never apply it. Every live governance verdict is
+  also recorded in the app's store (`updatePolicyGoverned`), which is what the
+  start below reads. Before the dashboard has reported a verdict (a quit right
+  after launch) the registrar answers `null`, not `false`: the lane then keeps
+  the recorded verdict and does not overwrite it. A failed write of the arm
+  record fails the Install click (the renderer shows its retryable install
+  error) instead of reporting an update as armed that nothing will apply.
+- **A repeated quit does not cost the apply.** The quit handler is registered
+  with `app.once`, so while the gateway stops (several seconds) a second Cmd+Q,
+  tray Quit or window close would find no listener and exit the app before the
+  apply. The handler therefore holds every quit that arrives while the apply is
+  in progress (`event.preventDefault()` and a re-arm), and the apply's own
+  `app.exit` is the only exit. The feed lane holds quits for its gateway stop
+  the same way. Pinned by `website/electron/test/update-second-quit-keeps-apply.test.js`.
+- **An apply the quit left behind is finished at the next app start.** If the
+  quit-time apply was interrupted or failed, or an OS session end left the
+  update unapplied, the arm stays. The next start runs
+  it in Electron main (`startup-apply.js`) before the gateway spawns and before
+  the main window opens, clears the arm, and relaunches once into the new bundle.
+  While the update command runs, the boot splash shows in its own window
+  (`install-splash.js`) with an "Installing update <version>" line. Closing it
+  only hides it (a quit of the app still quits), and launching the app again
+  (on macOS, reopening it) brings it forward and logs
+  `[update] a launch arrived during the start-time apply`. It is hidden when
+  the apply finishes, before the relaunch or the start of the installed
+  version, and destroyed once the main window opens.
+  First the start-time apply checks governance: the last recorded verdict, and
+  the policy file read again now (`policy-source.js`: a pinned `updates` check
+  or apply command governs), so a provider installed since the last run is not
+  bypassed. A
+  provider-governed install, or a policy file that cannot be read, runs no
+  marker command at start either; the arm stays and the outcome is `governed`.
+  Then it probes whether a gateway is still running (a gateway that outlived the
+  quit): this bundle's gateway, or, when that cannot be identified (Windows, a
+  failed process lookup), anything listening on the launch port
+  (`gateway-probe.js`). If one is, nothing is applied and the arm stays. For
+  this bundle's gateway the notice names the `kirocrew stop --port <port>`
+  command; any other holder is named as unidentified, with no command, because
+  the app cannot tell what it is or whether that command would stop it. A probe
+  that cannot answer defers the same way. If
+  that apply fails too, the arm is cleared, the installed version starts and
+  the error is shown as an install error. The gateway the app hosts skips its
+  own boot-time apply, so exactly one side applies and the app and gateway never
+  run different versions. A standalone gateway applies at its next start.
+  `KIROCREW_DESKTOP_GATEWAY=1` is how a gateway knows the desktop app hosts it:
+  `gateway-supervisor.js` sets it on the gateway child it spawns (and the
+  Windows smoke script sets it for the same reason), the gateway's boot-time
+  apply and the LTS sign-in screen (`lts_signin_gateway.DESKTOP_GATEWAY_ENV`:
+  shown in the app's window, then exit 79 so the app starts the gateway
+  again) both read it. It is not a user
+  setting; do not export it by hand, because a gateway that carries it applies
+  nothing at boot and waits for the app.
+- **Restart now is a plain relaunch.** `updateAPI.relaunch()` (the
+  `update:relaunch` IPC, local dashboard only) quits and relaunches with no
+  `updateCommand` of its own; an armed update is applied by the quit it
+  triggers, and the relaunch uses `relaunchPath` as above. The relaunch is
+  requested before the quit, so a quit-time apply that is refused (governance,
+  a newer feed, a gateway still running) still brings the app back; the feed
+  lane asks for it explicitly on each of those stand-downs, because only
+  `quitAndInstall` honors its relaunch flag. The update modal and Settings →
+  About show Restart now only where that IPC would accept the window:
+  `updateAPI.canRelaunch()` (the `update:can-relaunch` IPC) runs the same
+  `assertLocalDashboard` check and answers a boolean, like
+  `gateway:can-restart`. `useInstallDispatch` asks it when the update arms and
+  again whenever the window regains focus or becomes visible, and only the
+  newest answer counts, so one transient `false` does not hide the action for
+  the rest of the session. Where it answers `false` (a gateway reached through
+  a port another process forwards, say), only "Install when I quit" is
+  offered. A shell without `canRelaunch` offers Restart now whenever
+  `relaunch` exists.
+- **Every apply is logged to `gateway-launch.log`.** `updateCommand` writes
+  `[update] managed update command started (pid N)` when it spawns and
+  `... ended: <outcome>, ran N ms, N bytes of output` when it ends, on quit and
+  at start alike (`managed-exec.js`). The outcome is `exit N`, `timed out after
+  N ms` (the 30 minute ceiling), `killed by <signal>` or `could not run`, and the
+  failure the app records and shows says the same (a timeout reads `timed out
+  after 30 minutes`): a timeout is never reported as `exited 1`. The output text itself is not logged, because an update tool can
+  print credential URLs or tokens. `checkCommand` runs log no such lines, so
+  the 30 second poll stays quiet. On Windows a timeout ends the command's
+  process tree with `taskkill /T /F`; when taskkill fails or cannot start,
+  `[update] managed command tree kill failed: <code>; single kill used` is
+  written first, for a check run too, and the single kill that follows ends
+  `cmd.exe` alone. `<code>` is taskkill's exit code, its spawn error code or
+  the signal its own 10 second bound sent, never its message or output. Pinned by
+  `test/managed-apply-log.test.js`.
+
+Windows shutdown, restart and sign-out end the app without a quit, so on Windows
+the app shows a "Kiro Crew update ready" notice at session end instead. For an
+armed update (Install, or an arm adopted from the dashboard), it says Kiro Crew
+tries to install it when it next starts (the start-time apply above), or that a
+tray quit installs it now; for a found update that was not armed, it tells the
+user to quit from the tray to install. It never runs `updateCommand` then:
+Windows gives the app a few seconds, and an apply cut short can leave a
+half-installed app. The notice appears only while a quit would apply an update,
+and not once an install has started.
 
 **A package manager's own update pause holds only if the check command honours
 it**: on this managed lane while the app's update switch is on, and on the
-gateway's policy `check_command` (below) while `auto_update` is on or a policy
-floor forces the update. Neither lane compares versions after an apply: if the
-check still prints a version and the apply command exits 0 having changed
-nothing, the gateway restarts and checks again at boot, and the app runs
-`updateCommand` and relaunches on every quit, so both loop
-([#15798](https://github.com/kirodotdev/KiroCrew/issues/15798)).
+gateway's policy `check_command` (below), whose answer the dashboard shows as an
+update notice. The gateway's check only reports; its `apply_command` runs when a
+person clicks Update. The app lane re-checks after every apply
+(`applyChangedNothing` in `runtime/update/managed-exec.js`): an `updateCommand`
+that exits 0 while the check still offers the same version is recorded as a
+failed apply ("the install did not change"). On quit the arm stays and the app
+exits without relaunching; the next start's apply fails the same way, clears the
+arm and shows the error, so an apply that changes nothing does not repeat on
+every quit.
 
 The commands run with a **constructed environment**, not the app's own. Only an explicit pass-through set reaches them — `USER`, `LOGNAME`, `TZ`, `TMPDIR`, the `LANG`/`LC_*` locale vars, and the proxy vars — plus a narrowed system-only `PATH` and `cwd=/`. `HOME` is deliberately excluded: Python derives its user-site directory from it, so passing it through would let a planted `sitecustomize.py` run on every `python` start. Everything else is absent by construction, because `shell: true` means a shell interprets the command and a shell reads its environment as code: the loader family (`LD_*`/`DYLD_*`), the interpreter family (`PYTHON*`, `NODE_OPTIONS`), the startup files (`BASH_ENV`, `ENV`), the tracing pair (`SHELLOPTS` plus a command-substituting `PS4`), word splitting (`IFS`), and exported shell functions (`BASH_FUNC_*`, which shadow a command name outright). A packager whose updater needs any other variable must set it inside its own command rather than relying on inheritance.
 
@@ -1574,7 +2550,9 @@ KIROCREW_MANAGED_INSTALL_MARKER=/path/to/marker.json bash packaging/build-deskto
 ```
 
 `build-desktop.sh` validates the file (a JSON object of string fields
-`managedBy` / `updateCommand` / `checkCommand`, under 8 KiB, with an
+`managedBy` / `updateCommand` / `checkCommand`, plus an optional absolute or
+`~/` `relaunchPath` and an optional `updatePrompts` that must be `"edition"`,
+under 8 KiB, with an
 `updateCommand` — a marker that disables updates while offering none fails the
 build rather than shipping silently) and copies it to
 `website/electron/EXTERNALLY-MANAGED`, which electron-builder packs **into
@@ -1625,14 +2603,13 @@ reported failed. The keys and the command contract are in
 If the `apply_command` installs into a new versioned tree and prunes the old one,
 it deletes the interpreter the running gateway was launched from. The gateway then
 has nothing to re-enter, and it says so rather than trying: the restart is refused
-while every session is still answerable, and on the orchestrator path it is
-deferred. Restore the interpreter and the deferred update finishes on its own.
+while every session is still answerable, and the boot-time apply of an armed
+update (`update_boot_apply`) refuses to exec for the same reason, records
+`pending_apply_error` and starts the version it has.
 When the pruned tree also held the served dashboard bundle, the stale-asset
-watchdog does not wait for that repair: it exits so a supervisor relaunches the
-gateway through its own command, but only when that command can start the
-gateway (`supervisor_reentry`, for example a stable link that points at the new
-tree) and no update chose to stay up instead of restarting. Otherwise it keeps
-the gateway up on its loaded code and logs why
+watchdog does not exit the gateway, because no unattended path restarts a running
+gateway: it keeps serving on its loaded code, logs one CRITICAL line and shows the
+"Update ready" notice so a person restarts it
 ([slack-gateway](../system-specs/modules/slack-gateway.md)).
 
 What it will not do is drain first and find out afterwards. That was the old

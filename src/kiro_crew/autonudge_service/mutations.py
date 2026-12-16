@@ -19,6 +19,7 @@ import asyncio
 import logging
 import time
 import uuid
+from copy import deepcopy
 from dataclasses import fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -29,6 +30,7 @@ from kiro_crew.autonudge_service.maintenance import (
     _assert_mutation_lock_owned,
     _claim_mutation_lock,
     _maintenance_lock,
+    _monitor_mutation_guard,
     _release_mutation_lock,
     _unclaim_mutation_lock,
 )
@@ -41,14 +43,21 @@ from kiro_crew.autonudge_service.model import (
     FINISHED_LOOP_REASONS,
     MANUAL_STOP_REASON,
     RUNTIME_BUDGET_REASON,
+    SERVICE_SHUTTING_DOWN_MESSAGE,
     STOP_SENTINEL_REASON,
+    UNVERIFIED_ROW_HOLD_DETAIL,
+    UNVERIFIED_ROW_REASON,
+    UNVERIFIED_WATCH_HOLD_DETAIL,
     AutoNudgeStaleBaseline,
     MonitorUpdateConflict,
+    NudgeAdmissionReason,
     NudgeAdmissionRefused,
     NudgeLoop,
+    _MutationAdmission,
     _stopped_row_is_replaceable,
     budget_elapsed,
     cap_reached,
+    is_app_stop_marker,
     is_structured_monitor_loop,
     new_goal_token,
     reason_in,
@@ -63,6 +72,7 @@ from kiro_crew.autonudge_service.subject import (
     needs_session_texts,
     read_session_texts,
 )
+from kiro_crew.autonudge_service.timers import _run_admitted_transaction
 from kiro_crew.monitoring.limits import validate_runtime_secs
 from kiro_crew.monitoring.models import MONITOR_STATE_VERSION, MonitorCreationSurface
 
@@ -111,19 +121,20 @@ async def add(
     loop_id: str | None = None,
     creation_surface: MonitorCreationSurface = MonitorCreationSurface.DASHBOARD,
     default_patrol: bool = False,
+    #: The stale stop file a finished goal left at this slot's default path, to be
+    #: removed inside this transaction (``_retire_stale_stop_sentinel``).
+    retire_stale_stop_sentinel: Path | None = None,
 ) -> NudgeLoop:
-    # CANCELLATION SAFETY: the mutate+persist runs as a SHIELDED task. If
-    # the awaiting caller is cancelled mid-write, a bare await would release
-    # ``_lock`` while the executor write is still running — a subsequent
-    # add/update could persist newer state first and then be clobbered by
-    # this operation's stale snapshot (lost update after restart). Shielding
-    # keeps the inner task (and the lock) alive until the write completes,
-    # so writes remain strictly serialized; the cancelled caller still sees
-    # CancelledError, with the arm possibly landed (same "mutation may have
-    # already landed" semantics as other cancellation-uncertain mutations).
-    # The inner task is retained in ``_inflight_adds`` (discarded when done)
-    # so it stays SUPERVISED — strongly referenced and completion-logged —
-    # even if every awaiting caller has been cancelled.
+    # A stale stop file that cannot be removed saves the new loop finished, which is
+    # a second write in this transaction, so only that add takes a multi-write lease.
+    admission = self._admit_mutation(
+        allow_multiple_persistence=retire_stale_stop_sentinel is not None
+    )
+    # CANCELLATION SAFETY: the mutate+persist runs as a SHIELDED task, so a caller
+    # cancelled mid-write cannot release ``_lock`` while the executor write runs; a
+    # later write would land first and be clobbered by this stale snapshot. The
+    # cancelled caller sees CancelledError with the arm possibly landed.
+    # ``_inflight_adds`` keeps the inner task referenced and completion-logged.
     inner: "asyncio.Task[NudgeLoop]" = asyncio.ensure_future(
         self._add_locked(
             slot_key,
@@ -143,6 +154,8 @@ async def add(
             loop_id=loop_id,
             creation_surface=creation_surface,
             default_patrol=default_patrol,
+            retire_stale_stop_sentinel=retire_stale_stop_sentinel,
+            admission=admission,
         )
     )
     self._inflight_adds.add(inner)
@@ -191,6 +204,57 @@ def detach_firing_default_timer(svc: AutoNudgeService, existing: NudgeLoop) -> A
     return svc._timers.pop(existing.id, None)
 
 
+async def _retire_stale_stop_sentinel(
+    svc: AutoNudgeService,
+    loop: NudgeLoop,
+    path: Path,
+    admission: _MutationAdmission | None,
+) -> bool:
+    """Remove the stop file a finished goal left at *path*; True when *loop* may run.
+
+    Called by ``_add_unserialized`` once *loop* is durable and before its timer is
+    armed. When the file cannot be removed and the timer's own ``exists`` still sees
+    it, the first tick would finish *loop* under ``stop_sentinel``, so the loop is
+    saved that way now, timerless, in a second write under the add's lease. If that
+    write fails too, the active row stands and its first tick finishes it.
+    """
+    try:
+        await asyncio.to_thread(path.unlink, missing_ok=True)
+    except Exception as exc:  # noqa: BLE001 - the row is committed; the add must not fail
+        failure = exc
+    else:
+        return True
+    try:
+        still_there = await asyncio.to_thread(path.exists)
+    except Exception:  # noqa: BLE001 - an entry that cannot be read reads as still there
+        still_there = True
+    if not still_there:
+        return True
+    logger.warning(
+        "AutoNudge: could not remove the old stop file %r (%r); loop %r is saved "
+        "finished, as its first tick would have left it",
+        str(path),
+        failure,
+        loop.id,
+    )
+    # Persist before publishing: the finished state is written from a staged copy, and
+    # the live row changes only once that write is durable, so a concurrent reader
+    # never sees a stop the store does not hold, and a failed write changes nothing.
+    staged = deepcopy(loop)
+    staged.active, staged.next_due_ts, staged.stopped_reason = False, 0.0, STOP_SENTINEL_REASON
+    try:
+        await asyncio.shield(
+            svc._start_persistence(
+                svc._monitor_snapshot_with_replacement(loop, staged), admission=admission
+            )
+        )
+    except Exception:  # noqa: BLE001 - the committed active row stands
+        logger.warning("AutoNudge: loop %r could not be saved finished", loop.id, exc_info=True)
+        return True
+    loop.active, loop.next_due_ts, loop.stopped_reason = False, 0.0, STOP_SENTINEL_REASON
+    return False
+
+
 async def _add_locked(
     self: AutoNudgeService,
     slot_key: str,
@@ -211,6 +275,8 @@ async def _add_locked(
     loop_id: str | None = None,
     creation_surface: MonitorCreationSurface = MonitorCreationSurface.DASHBOARD,
     default_patrol: bool = False,
+    retire_stale_stop_sentinel: Path | None = None,
+    admission: _MutationAdmission | None = None,
 ) -> NudgeLoop:
     async with _maintenance_lock(self._base_dir):
         return await self._add_unserialized(
@@ -231,6 +297,8 @@ async def _add_locked(
             loop_id=loop_id,
             creation_surface=creation_surface,
             default_patrol=default_patrol,
+            retire_stale_stop_sentinel=retire_stale_stop_sentinel,
+            admission=admission,
         )
 
 
@@ -254,6 +322,8 @@ async def _add_unserialized(
     loop_id: str | None = None,
     creation_surface: MonitorCreationSurface = MonitorCreationSurface.DASHBOARD,
     default_patrol: bool = False,
+    retire_stale_stop_sentinel: Path | None = None,
+    admission: _MutationAdmission | None = None,
 ) -> NudgeLoop:
     from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
@@ -268,8 +338,16 @@ async def _add_unserialized(
         else None
     )
     async with self._lock:
+        if not self._mutation_allowed(admission):
+            raise NudgeAdmissionRefused(
+                SERVICE_SHUTTING_DOWN_MESSAGE,
+                reason=NudgeAdmissionReason.SERVICE_SHUTTING_DOWN,
+            )
         if admission_check is not None and not admission_check():
-            raise NudgeAdmissionRefused("session changed before nudge arm committed")
+            raise NudgeAdmissionRefused(
+                "session changed before nudge arm committed",
+                reason=NudgeAdmissionReason.SESSION_CHANGED,
+            )
         # One loop per slot — replace any existing loop on this slot.
         # persist=False: the offloaded write below persists the combined
         # removal+add atomically, avoiding a duplicate blocking save here.
@@ -288,20 +366,13 @@ async def _add_unserialized(
             and not default_patrol
         )
         if existing:
-            # Create-only (``replace_existing=False``) refuses ANY existing
-            # record by default — the dashboard REST creates depend on that:
-            # their documented contract is a 409 that never discards a
-            # retained inspection record. ``replace_stopped`` is the
-            # directive re-arm path's explicit opt-in to narrow the refusal
-            # to ACTIVE records, because a retained INACTIVE row
-            # (approval-stalled, capped, budget-spent, or a terminal record
-            # kept for inspection) otherwise deadlocks the session's only
-            # re-arm: monitor_update's approval-stall refusal names
-            # monitor_start as the remedy. The wake-in-flight guard below
-            # still runs for the replaced-inactive case, so a terminal
-            # record whose accepted wake is awaiting completion evidence
-            # keeps its own refusal rather than having its correlation
-            # orphaned by a replacement.
+            # Create-only (``replace_existing=False``) refuses ANY existing record:
+            # the dashboard REST creates promise a 409 that never discards a retained
+            # inspection record. ``replace_stopped`` narrows the refusal to ACTIVE
+            # records for the directive re-arm, because a retained INACTIVE row would
+            # otherwise deadlock it (monitor_update's approval-stall refusal names
+            # monitor_start as the remedy). The wake-in-flight guard below still runs,
+            # so a record whose accepted wake awaits completion keeps its refusal.
             if (
                 not replace_existing
                 and not displaces_default
@@ -331,6 +402,16 @@ async def _add_unserialized(
                 and not displaces_default
                 and not _stopped_row_is_replaceable(existing)
             ):
+                if existing.stopped_reason == UNVERIFIED_ROW_REASON:
+                    hold_detail = (
+                        UNVERIFIED_WATCH_HOLD_DETAIL
+                        if is_structured_monitor_loop(existing)
+                        else UNVERIFIED_ROW_HOLD_DETAIL
+                    )
+                    raise MonitorUpdateConflict(
+                        "the session's automation is held stopped (stop reason: "
+                        f"{UNVERIFIED_ROW_REASON}): {hold_detail}"
+                    )
                 # Owner ruling (option A): only system-imposed stops are
                 # re-armable. A stop recorded FOR a consumer — a research
                 # tombstone, a manual pause, a user stop, session-close
@@ -389,31 +470,13 @@ async def _add_unserialized(
             # moment the loop is armed, and user turns from here on only
             # defer delivery, never restart it.
             next_due_ts=now + idle_secs,
-            # The SUBJECT is decided HERE, from the instruction the caller
-            # already wrote -- no target, kind or enable flag is ever passed.
-            # WHETHER to look for one is the ``gate`` argument above, which the
-            # arming surfaces set and this service defaults to False; saying
-            # "rather than from a parameter" was true before that default moved
-            # and is not any more. What has never been a parameter, and is the
-            # point, is the subject: every earlier attempt at this saving
-            # shipped as an opt-in and measured zero adoption -- the switch
-            # existed, the agent arming the loop was mid-task, and nothing made
-            # it worth its five steps. There is no SUBJECT parameter to forget
-            # here: whatever the caller already wrote is where the target comes
-            # from, on every surface. Gating itself is not inherited by
-            # construction, though: each arming surface chooses. monitor_start's
-            # directive gates by default, the generic REST route does not.
-            #
-            # ``gate=False`` is the one escape, and it is an opt-OUT of a
-            # default that lives at the ARMING SURFACE: monitor_start's own
-            # directive gates unless told otherwise, while this service and the
-            # generic REST route default to ungated -- they also arm loops whose
-            # work is not a pull request. So it cannot repeat the zero-adoption
-            # failure on the babysit path, which is the path the evidence is
-            # about. The escape exists because a loop whose duty is to act WHILE
-            # its subject is quiet is invisible to an observation of that
-            # subject; keying that only on the wording of the instruction made a
-            # cadence contract depend on prose.
+            # The SUBJECT is inferred HERE from the instruction the caller wrote;
+            # no target or kind is ever passed, because an opt-in subject parameter
+            # goes unused. WHETHER to look is ``gate``: each arming surface chooses
+            # (monitor_start's directive gates by default; this service and the
+            # generic REST route do not, since they also arm non-PR loops).
+            # ``gate=False`` lets a loop that must act WHILE its subject is quiet opt
+            # out, instead of keying that cadence on the instruction's wording.
             monitor=(
                 infer_monitor(
                     message,
@@ -454,7 +517,7 @@ async def _add_unserialized(
         # propagates to the caller before the loop is reported armed.
         payload = self._serialize_state()
         try:
-            await asyncio.get_running_loop().run_in_executor(None, self._write_state, payload)
+            await asyncio.shield(self._start_persistence(payload, admission=admission))
         except BaseException:
             self._loops.pop(loop.id, None)
             if existing is not None:
@@ -462,18 +525,35 @@ async def _add_unserialized(
                 if restore_existing_provider_credentials:
                     await self._restore_provider_credentials(existing)
                 if detached_timer is not None and not detached_timer.done():
-                    # Still delivering: give it back rather than arm a second timer.
-                    self._timers[existing.id] = detached_timer
+                    # Still delivering: give it back rather than arm a second timer --
+                    # but only while admission is open. Once ``shutdown()`` has closed
+                    # it, the timer table is emptied and this tick is either a running
+                    # callback shutdown cancelled or one it drains through its own
+                    # bookkeeping section, so putting it back would register it behind
+                    # the teardown: the repopulation ``_arm_timer`` refuses after closure.
+                    if self._accepting_mutations:
+                        self._timers[existing.id] = detached_timer
                 elif existing.active:
                     self._arm_from_deadline(existing)
             raise
-        self._arm_from_deadline(loop)
+        # The stale stop file goes here: after the row is durable, before its timer
+        # exists, and inside this shielded transaction, so a cancelled caller cannot
+        # skip it and the first tick cannot read it. A refused or failed add never
+        # gets this far, so the loop it would have displaced keeps its stop file.
+        finished = retire_stale_stop_sentinel is not None and not (
+            await _retire_stale_stop_sentinel(self, loop, retire_stale_stop_sentinel, admission)
+        )
+        if not finished:
+            self._arm_from_deadline(loop)
         if existing is not None:
             # Committed: the displaced row is gone from the store, so its
             # self-arm entry is revoked now, not before the write.
             self._revoke_self_arm_for(existing)
             self._emit("removed", existing)
     self._emit("added", loop)
+    if finished:
+        # The same pair of events a first-tick stop-file finish produces.
+        self._emit("updated", loop)
     logger.info("AutoNudge: added loop %s on slot %s (idle=%ds)", loop.id, slot_key, idle_secs)
     return loop
 
@@ -513,6 +593,7 @@ async def update(
     every case (the reconciler re-arms and a ``monitor_update`` bound raise,
     where a fresh allowance is not what was asked).
     """
+    admission = self._admit_mutation()
     # CANCELLATION SAFETY: same contract as add(). The mutate+persist runs
     # as a SHIELDED, supervised task so a caller cancelled mid-write cannot
     # release ``_lock`` while the executor write is still in flight — which
@@ -535,6 +616,7 @@ async def update(
             expect_fingerprint=expect_fingerprint,
             precondition=precondition,
             on_absent=on_absent,
+            admission=admission,
         )
     )
     self._inflight_adds.add(inner)
@@ -572,8 +654,9 @@ async def _update_locked(
     expect_fingerprint: str | None = None,
     precondition: Callable[[NudgeLoop], bool] | None = None,
     on_absent: Callable[[], None] | None = None,
+    admission: _MutationAdmission | None = None,
 ) -> NudgeLoop | None:
-    lock = await self._acquire_mutation_lock(loop_id)
+    lock = await self._acquire_mutation_lock(loop_id, admission=admission)
     if lock is None:
         return None
     try:
@@ -593,6 +676,7 @@ async def _update_locked(
             expect_fingerprint=expect_fingerprint,
             precondition=precondition,
             on_absent=on_absent,
+            admission=admission,
         )
     finally:
         _release_mutation_lock(lock)
@@ -616,6 +700,7 @@ async def _update_unserialized(
     expect_fingerprint: str | None = None,
     precondition: Callable[[NudgeLoop], bool] | None = None,
     on_absent: Callable[[], None] | None = None,
+    admission: _MutationAdmission | None = None,
 ) -> NudgeLoop | None:
     from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
@@ -706,6 +791,8 @@ async def _update_unserialized(
         #: when both the instruction and the watched subject move together.
         generation_advanced = False
         was_active = loop.active
+        restored_claim: int | None = None
+        claim_undelivered = False
         if message is not None:
             retarget = message != loop.message
             loop.message = message
@@ -720,48 +807,24 @@ async def _update_unserialized(
                 # not spend a generation.
                 loop.config_generation += 1
                 generation_advanced = True
-                # The labelled history goes with the generation, for the reason the
-                # criteria path states below: every label in it was earned answering
-                # a question this instruction has just replaced. The instruction IS
-                # the target, so those rows may also be about a different subject
-                # entirely -- but the reset does not turn on that, because a reworded
-                # instruction about the SAME subject is still a changed question, and
-                # that is the case this path is most often used for. Carrying the rows
-                # forward would show the judge a hit rate for a different question
-                # from the one it now faces, and they supersede the single last
-                # verdict, so that reading is what the next tick sees. The rollback restores
-                # every field from the snapshot above, so a retarget that never lands
-                # returns the history untouched.
+                # The labelled history goes with the generation: every label was earned
+                # answering the question this instruction replaced, even when the
+                # subject is the same. Kept, it would show the judge a hit rate for
+                # another question, and it supersedes the last verdict on the next
+                # tick. The rollback restores it from the snapshot above.
                 loop.judge_quiet_streak = 0
                 loop.judge_cursors = {}
                 loop.judge_pr_seen = {}
                 loop.judge_last_verdict = {}
                 loop.judge_recent_verdicts = []
                 _clear_short_reading_hold(loop)
-                # The instruction IS the target, so a changed instruction can
-                # change the subject. Re-infer, or the loop keeps polling the
-                # pull request it was armed on: the new subject is never
-                # watched, and the old one merging would retire the loop while
-                # the work it was retargeted to sits unobserved.
-                #
-                # An unchanged subject keeps its existing monitor rather than a
-                # fresh one -- refining the wording of an instruction about the
-                # same PR is the common use of this path, and rebuilding would
-                # discard the metering counters and the follow-up allowance for
-                # no reason. A message that stops naming one subject clears
-                # the monitor, which returns the loop to a plain timer.
-                #
-                # A loop armed with gate=False is never re-inferred here. Its
-                # caller said the cadence matters, and re-gating it because the
-                # wording changed would revoke that through the documented way
-                # to revise a loop -- silently, since an ungated loop and a
-                # re-gated one look identical until the turns stop arriving.
-                #
-                # The rebinding itself happens AFTER the judge block below, not
-                # here. The brief's target list also names the subject, an update
-                # may carry a new message and a new brief in one call, and the
-                # subject has to be resolved from the pair this loop ends up with
-                # -- deciding it here would read the brief being replaced.
+                # The instruction IS the target, so re-infer the subject, or the loop
+                # keeps polling the old pull request and retires when it merges.
+                # An unchanged subject keeps its monitor (and its metering counters);
+                # a message naming no subject clears it back to a plain timer. A
+                # gate=False loop is never re-inferred: its caller chose the cadence.
+                # The rebinding runs AFTER the judge block below, because the brief's
+                # targets also name the subject and may change in the same call.
                 rebind_monitor = True
         if banner is not None:
             # Display-only, so no deadline or timer consequence — unlike
@@ -769,22 +832,11 @@ async def _update_unserialized(
             # its countdown. "" clears it back to the verbose default.
             loop.banner = banner
         if judge is not None:
-            # ``{}`` clears the owner's own CRITERIA, after which a gated loop runs
-            # under the default brief; ``judge: false`` is what takes the judge off
-            # a live loop, stored as the reserved opt-out marker. Any other object
-            # replaces the criteria. Absent leaves it alone, so an update that only
-            # changes the interval does not disarm the judge.
-            #
-            # Both the streak and the read cursors are reset with it, because they
-            # are facts about the OLD brief: a streak earned under one set of
-            # criteria must not count toward the floor under another, and a cursor
-            # belongs to a target list that may have just changed. The pull-request
-            # baseline goes for the same reason and matters most: it records the
-            # reading a VERDICT was reached on, and that verdict answered the
-            # question being replaced, so keeping it would let an unchanged board
-            # screen the new criteria quiet without ever putting them to the judge.
-            # Resetting costs at most one re-read; keeping them could hold a loop
-            # quiet on a brief nobody armed.
+            # ``{}`` clears the owner's CRITERIA (a gated loop then runs under the
+            # default brief); ``judge: false`` stores the opt-out marker; any other
+            # object replaces the criteria. The streak, read cursors and pull-request
+            # baseline are facts about the OLD brief, so they reset: a kept baseline
+            # would screen the new criteria quiet without ever asking the judge.
             loop.judge = seams.scrubbed_judge_spec(judge)
             loop.judge_quiet_streak = 0
             loop.judge_cursors = {}
@@ -804,32 +856,20 @@ async def _update_unserialized(
             rebind_monitor = rebind_monitor or loop.gate
         requested_watch = str(watch or "").strip()
         if requested_watch:
-            # ARM a subject on a live loop. This is the one subject a message edit cannot
-            # reach: a work-ledger watch observes the session's OWN key, which no wording
-            # contains, so without this field a conductor that armed a plain timer has to
-            # tear its loop down -- losing the cycle count the revision path exists to
-            # keep -- in order to start gating.
-            #
-            # ``gate`` is set with it, the same fold the arm path applies for the same
-            # reason: the tick path reads the STORED flag and refuses to poll a loop whose
-            # gate is False even when it carries a monitor, so leaving the two to disagree
-            # produces a loop that looks armed and observes nothing.
+            # ARM a subject on a live loop: a work-ledger watch observes the session's
+            # OWN key, which no message names, so only this field reaches it without
+            # tearing the loop down and losing its cycle count. ``gate`` is set with it
+            # because the tick path will not poll a gate=False loop, monitor or not.
             loop.gate = True
             rebind_monitor = True
         # ONE place resolves the subject, from the two strings this loop now holds.
         # Reached by a changed instruction and by a replaced brief alike, because
         # either can name a different pull request and only the pair says which.
         if rebind_monitor:
-            # The loop's OWN kind, fed back into every derivation below. A
-            # work-ledger watch's subject is this session, which no message
-            # names, so re-inferring from text alone would answer "this
-            # instruction names nothing observable" and CLEAR the monitor --
-            # turning the documented way to reword an instruction into a
-            # silent way to disarm the watch. For gh-pr it changes nothing.
-            # A watch REQUESTED by this update wins over the loop's current kind, and has
-            # to: on a loop with no monitor the stored kind is "", which re-infers from
-            # text alone, answers "this instruction names nothing observable", and leaves
-            # the monitor None -- so the field would validate, reach here, and do nothing.
+            # The loop's OWN kind feeds every derivation below: a work-ledger subject
+            # is this session, which no message names, so re-inferring from text alone
+            # would CLEAR the monitor on a reword. A watch REQUESTED by this update wins,
+            # since a loop with no monitor stores kind "" and the field would do nothing.
             watch_kind = requested_watch or (loop.monitor.kind if loop.monitor is not None else "")
             session_texts = (
                 retarget_texts if retarget_key == (loop.message, loop.slot_key) else None
@@ -900,38 +940,22 @@ async def _update_unserialized(
                         current.version,
                     )
                 else:
-                    # A wake claimed for the OLD subject must not be spent on
-                    # the new one. The claim is keyed by loop id, so without
-                    # this the in-flight turn's delivery charges a wake to a
-                    # monitor that has observed nothing, and grants it a
-                    # follow-up allowance it never earned. Remembered so the
-                    # persistence rollback below can hand it back if this
-                    # retarget never lands.
-                    # The claim carries the wake's own text, so it is TAKEN rather
-                    # than tested: the briefs describe the OLD subject's items, and
-                    # the rollback below has to restore exactly what was taken.
+                    # A wake claimed for the OLD subject must not be spent on the new
+                    # one: the claim is keyed by loop id, so the in-flight delivery
+                    # would charge a monitor that observed nothing. The claim (with
+                    # its briefs) is TAKEN so the rollback below can restore it exactly.
                     claim_discarded_for_retarget = loop.id in self._pending_monitor_wake
                     discarded_briefs_for_retarget = self._pending_monitor_wake.pop(loop.id, "")
-                    # And the floor claim, for the identical reason. I added
-                    # that second claim one round ago and wrote on the pull
-                    # request that two hand-written claim sets with two release
-                    # points would go wrong at the third site; this IS that
-                    # site, missed by the same change that predicted it. Third
-                    # time a claim has been released in one set and forgotten
-                    # in another.
+                    # The floor claim goes too, for the same reason: every release
+                    # site must clear both claim sets.
                     floor_discarded_for_retarget = loop.id in self._pending_floor_tick
                     self._pending_floor_tick.discard(loop.id)
                     loop.monitor = inferred
                     if not generation_advanced:
-                        # A BRIEF-only retarget changes the watched subject while
-                        # leaving the instruction alone, so nothing above advances
-                        # the generation -- and a structural-terminal verdict
-                        # recorded for the OLD subject would then still read as
-                        # current and deactivate this new watch. The stale flag is
-                        # not confined to one in-flight turn: it sits on the slot
-                        # until the next genuine turn, so the window is a whole
-                        # interval. Same rule as a changed instruction: a different
-                        # subject is a different configuration.
+                        # A BRIEF-only retarget changes the subject but not the
+                        # instruction, so advance the generation here: otherwise a
+                        # structural-terminal verdict for the OLD subject, which sits
+                        # on the slot until the next real turn, deactivates this watch.
                         loop.config_generation += 1
                         generation_advanced = True
         interval_changed = False
@@ -943,8 +967,9 @@ async def _update_unserialized(
             loop.max_cycles = max(0, int(max_cycles))
         if max_runtime_secs is not None:
             loop.max_runtime_secs = max(0, int(max_runtime_secs))
-        #: Set when ``active=True`` reached a FINISHED row, or a row with an
-        #: unreadable stored bound, and was declined.
+        #: Set when ``active=True`` reached a FINISHED row, a row with an
+        #: unreadable stored bound, or a row held for the owner's review, and was
+        #: declined.
         refused_revival = False
         if active is not None:
             if (
@@ -959,18 +984,12 @@ async def _update_unserialized(
                 # older process silently retire a watch it cannot even read.
                 pass
             elif active and loop.monitor is not None and loop.monitor.outcome is not None:
-                # A monitor with an outcome is finished -- its subject merged,
-                # or its budget is spent. Reviving it would fire ungated
-                # prompts at a settled subject, because the tick gate
-                # declines to observe a monitor that already has an outcome.
-                #
-                # A current, unsettled monitor falls through to the ordinary
-                # activation below: its delivery is gated per tick, so
-                # resuming it cannot inject an ungated prompt. Spelling both
-                # refusals out separately matters -- collapsing them into one
-                # branch on ``loop.monitor is not None`` swallowed the
-                # revival entirely, leaving the loop neither refused nor
-                # activated.
+                # A monitor with an outcome is finished (merged, or budget spent):
+                # reviving it would fire ungated prompts, because the tick gate does
+                # not observe a settled monitor. An unsettled monitor falls through to
+                # the ordinary activation below, which stays gated per tick. Keep the
+                # two branches apart: one ``loop.monitor is not None`` branch would
+                # neither refuse nor activate.
                 loop.active = False
                 loop.next_due_ts = 0.0
             elif (
@@ -979,22 +998,13 @@ async def _update_unserialized(
                 and reason_in(loop.stopped_reason, FINISHED_LOOP_REASONS)
                 and not _stop_file_lifted(loop)
             ):
-                # A FINISHED loop: the agent created its stop file, or the watched
-                # subject merged or closed (that one is usually refused above by
-                # its outcome; this also covers a row whose monitor was cleared by
-                # a retarget after it finished). There is nothing to resume --
-                # reviving would re-fire a goal the agent declared met, or poll a
-                # settled subject -- so the revival is declined whoever asks: the
-                # popover's Play, ``monitor_update``, an app reconciler. The
-                # record stays inactive under its reason; clearing it, or arming
-                # a NEW loop that displaces it, are the ways on.
-                #
-                # The one exception is a stop file that is GONE: Issue Radar and
-                # Research Lab arm the same file as an operator's kill switch, and
-                # an operator who deletes it means "run again" -- their reconciler
-                # re-arms the row on its next pass. The goal popover never deletes
-                # the file (the next arm on the slot does, after Clear), so its Done
-                # stays as it is.
+                # A FINISHED loop (its stop file exists, or its subject merged or
+                # closed, including a row whose monitor a later retarget cleared) has
+                # nothing to resume, so the revival is declined whoever asks. Clear
+                # it, or arm a NEW loop that displaces it. Exception: a stop file that
+                # is GONE. Issue Radar and Research Lab use it as an operator kill
+                # switch, and deleting it means "run again"; the goal popover never
+                # deletes it (the next arm after Clear does).
                 logger.info(
                     "AutoNudge: loop %s is finished (%s) — not reviving it",
                     loop.id,
@@ -1013,18 +1023,33 @@ async def _update_unserialized(
                     unreadable_bound_field(loop),
                 )
                 refused_revival = True
-            # TERMINAL-TRANSITION ATOMICITY: a bound-tagged deactivation
-            # (stopped_reason supplied — the _timer's cycle_cap /
-            # runtime_budget paths) must never OVERWRITE a deactivation
-            # that landed first. The race: user pauses right after the
-            # timer detects expiry — the pause persists "manual" and
-            # cancels the timer, but the timer's already-inflight shielded
-            # update would stamp "runtime_budget" over it, making the loop
-            # budget-revivable against an explicit pause. Both transitions
-            # serialize on _lock, so re-checking here closes the race: the
-            # bound's deactivation degrades to a no-op when the loop is
-            # already inactive. The reverse order -- a reasonless pause
-            # arriving after the bound -- is closed two branches down.
+            elif (
+                active
+                and not loop.active
+                and loop.stopped_reason == UNVERIFIED_ROW_REASON
+                and not fresh_run
+            ):
+                # Loaded stopped because the gateway did not commit the stored row:
+                # only a resume through the dashboard route (``fresh_run``) re-arms it,
+                # never an in-process app reconciler or an agent's update.
+                logger.info(
+                    "AutoNudge: loop %s is held for the owner's review — not reviving it",
+                    loop.id,
+                )
+                refused_revival = True
+            elif not active and not loop.active and loop.stopped_reason == UNVERIFIED_ROW_REASON:
+                # Any later stop keeps the hold: a reason over it would hand the
+                # revival back to a plain ``active=True`` caller.
+                logger.info(
+                    "AutoNudge: loop %s stays held for the owner's review on a %s stop",
+                    loop.id,
+                    stopped_reason or MANUAL_STOP_REASON,
+                )
+            # TERMINAL-TRANSITION ATOMICITY: a bound-tagged deactivation (the timer's
+            # cycle_cap / runtime_budget, with stopped_reason) must never OVERWRITE one
+            # that landed first, or a user pause just before it becomes budget-revivable.
+            # Both serialize on _lock, so the bound is a no-op on an inactive loop. The
+            # reverse order (a reasonless pause after the bound) is closed two branches down.
             elif (
                 not active
                 and stopped_reason is None
@@ -1058,6 +1083,16 @@ async def _update_unserialized(
                     loop.id,
                     loop.stopped_reason,
                 )
+            elif not active and not loop.active and is_app_stop_marker(loop.stopped_reason):
+                # An app's own marker (``app:<name>:<marker>``) is its durable verdict on
+                # why the loop stopped, and the app reads it back instead of reviving the
+                # loop. A later stop of the stopped loop, reasoned or not and whoever
+                # sends it, is not a new transition, so it never writes over the marker.
+                logger.info(
+                    "AutoNudge: loop %s keeps its app stop marker on a %s stop",
+                    loop.id,
+                    stopped_reason or MANUAL_STOP_REASON,
+                )
             elif reason_in(stopped_reason, _KEPT_STOP_REASONS) and not active and not loop.active:
                 # A bound or the stop file landing on a loop already inactive --
                 # a pause that beat the timer's own stop to the lock -- is not a
@@ -1080,15 +1115,21 @@ async def _update_unserialized(
                 if loop.active:
                     loop.stopped_reason = ""
                     # Spent only by an actual REVIVAL, hence ``not
-                    # was_active``. A still-active loop also receives
-                    # ``active=True`` from an ordinary settings save (the
-                    # goal popover sends it on every edit), and treating
-                    # that as an answer would erase evidence recorded
-                    # moments earlier and let one more doomed cycle fire.
-                    # Keeping it costs at most a resumable stop the operator
-                    # can undo; dropping it costs a wasted cycle and the
-                    # silence this stop exists to end.
+                    # was_active``. A still-active loop may still receive
+                    # an idempotent ``active=True`` from API or app callers,
+                    # and treating that as an answer would erase evidence
+                    # recorded moments earlier and let one more doomed cycle
+                    # fire. Keeping it costs at most a resumable stop the
+                    # operator can undo; dropping it costs a wasted cycle and
+                    # the silence this stop exists to end.
                     if not was_active:
+                        restored_claim = self._store.unreconciled_claim.pop(loop.id, None)
+                        claim_undelivered = loop.id in self._store.undelivered_claim
+                        if restored_claim is not None:
+                            # A turn that may have gone out is charged; one known unsent is not.
+                            self._store.undelivered_claim.discard(loop.id)
+                            if not claim_undelivered:
+                                loop.cycle_count = max(loop.cycle_count, restored_claim)
                         loop.approval_stalled = False
                         loop.waiting_on_person = False
                         loop.waiting_on_person_at = 0.0
@@ -1097,38 +1138,17 @@ async def _update_unserialized(
                         # about a PAST run, and a revival starts a fresh one.
                         loop.consecutive_start_failures = 0
                         loop.consecutive_failed_cycles = 0
-                        # The user's resume resets the counter BEHIND A SPENT
-                        # BOUND, and only that one: a spent cycle cap zeroes
-                        # ``cycle_count``, a spent time budget re-anchors
-                        # ``created_ts`` (it IS the budget clock -- every reader
-                        # of the runtime left measures from it). Without the
-                        # reset the timer re-stops the loop on its first tick
-                        # unless the bound was raised first (Hermes ``/goal
-                        # resume`` resets the turn counter). Spent means EITHER
-                        # the reason the loop stopped with names that bound,
-                        # read from the snapshot because this revival has
-                        # already cleared the field, OR the bound as it stands
-                        # after this update would refuse the first tick anyway:
-                        # the budget's clock keeps running through a pause, so a
-                        # loop paused by hand with an hour of budget left and
-                        # resumed the next day is as dead a press as one the
-                        # timer stopped, and a cap raised in this same save is
-                        # read here as raised. The OTHER counter is kept: the
-                        # cap is a lifetime limit the user typed, and a pause
-                        # must not quietly turn it into a fresh one, so that
-                        # same overnight pause at 7 of 24 comes back at 7 of 24
-                        # on a fresh clock. A pause with both allowances left
-                        # -- by hand, by the agent, on a stalled approval or a
-                        # session that would not start -- resets nothing. A
-                        # non-string reason simply matches neither bound, and
-                        # the bound reads are type-safe, so no malformed row
-                        # raises here after ``active`` has already flipped and
-                        # leaves the loop half-revived in memory. Opt-in rather
-                        # than a property of every revival: the Research Lab and
-                        # Issue Radar reconcilers re-arm ANY inactive loop of a
-                        # live campaign or crew every few seconds, and a
-                        # ``monitor_update`` bound raise asks for its increment
-                        # -- on those paths a reset would turn the user's cap
+                        # The user's resume resets only the counter behind a SPENT
+                        # bound: a spent cap zeroes ``cycle_count``, a spent time
+                        # budget re-anchors ``created_ts`` (the budget clock), or
+                        # the timer would re-stop the loop on its first tick. Spent
+                        # means the snapshot's stop reason names that bound, OR the
+                        # bound after this update would refuse the first tick (the
+                        # clock runs through a pause). The other counter is kept:
+                        # the cap is a lifetime limit. Bound reads are type-safe so
+                        # a malformed row cannot raise after ``active`` flipped.
+                        # Opt-in (``fresh_run``) because app reconcilers re-arm
+                        # inactive loops every few seconds and would turn the cap
                         # into a per-run allowance.
                         stopped_with = previous["stopped_reason"]
                         if fresh_run and (stopped_with == CYCLE_CAP_REASON or cap_reached(loop)):
@@ -1162,19 +1182,11 @@ async def _update_unserialized(
             # a directive chose to run it again). Advancing the generation
             # invalidates any in-flight stale completion keyed to the old one.
             loop.config_generation += 1
-        # Deadline bookkeeping (BEFORE the snapshot below so it persists):
-        # an interval change restarts an EXISTING countdown at the new
-        # interval — the old deadline encodes the old cadence and honouring
-        # it would make the new setting take a full stale cycle to apply.
-        # Any other patch (message edit, cap raise) keeps the deadline, so
-        # a monitor_update refining the instruction never delays the next
-        # check. Deactivation clears it — a paused loop holds no schedule.
-        # A deadline that is ALREADY cleared (a delivered fire whose turn
-        # is still running — nudge turns commonly call monitor_update)
-        # stays cleared: the turn's END anchors the next full countdown
-        # via notify_turn_complete, and assigning here would start the
-        # interval mid-turn, so a turn longer than the interval would be
-        # followed by a spurious overdue fire instead of a full cycle.
+        # Deadline bookkeeping (BEFORE the snapshot below so it persists): an
+        # interval change restarts an EXISTING countdown at the new interval; any
+        # other patch keeps the deadline; deactivation clears it. A deadline that
+        # is ALREADY cleared (its fire's turn is still running) stays cleared:
+        # notify_turn_complete anchors the next countdown at the turn's END.
         if not loop.active:
             loop.next_due_ts = 0.0
         elif interval_changed and loop.next_due_ts > 0:
@@ -1187,35 +1199,33 @@ async def _update_unserialized(
         payload = self._serialize_state()
         claim_was_held = claim_discarded_for_retarget
         try:
-            await asyncio.get_running_loop().run_in_executor(None, self._write_state, payload)
+            await asyncio.shield(self._start_persistence(payload, admission=admission))
         except BaseException:
             for field_name, value in previous.items():
                 setattr(loop, field_name, value)
             restore_runtime_anchor(loop, previous_anchor)
+            if restored_claim is not None:
+                self._store.unreconciled_claim[loop.id] = restored_claim
+                if claim_undelivered:
+                    self._store.undelivered_claim.add(loop.id)
             if previous_hold is not None:
                 held_on, held_digest, held_count = previous_hold
                 held_on.short_reading_digest = held_digest
                 held_on.short_reading_held = held_count
             if claim_was_held:
-                # The retarget above dropped this loop's pending wake claim,
-                # because a claim earned by the OLD subject must not be spent on
-                # the new one. If the write then fails the retarget did not
-                # happen -- so the claim belongs to the loop again, and leaving
-                # it discarded costs the delivered wake its accounting and its
-                # follow-up turn. Rolling back the fields but not this is the
-                # same incomplete-restore defect as the terminal transition's.
-                # Restored WITH the text it was holding: the claim and the briefs
-                # are one value, so handing the claim back without them would leave
-                # the retried delivery announcing a cycle and naming no item.
+                # The write failed, so the retarget did not happen: hand back the
+                # wake claim it dropped, or the delivered wake loses its accounting
+                # and follow-up turn. The claim and its briefs are one value, so
+                # restore both, or the retried delivery would name no item.
                 self._pending_monitor_wake[loop.id] = discarded_briefs_for_retarget
             if floor_discarded_for_retarget:
-                # Same restore, same reason. This is the fourth hand-written
-                # restore of a per-loop claim in this file, and the review has now
-                # found a claim missing from one of them three separate times --
-                # which is the argument for one transition object with one restore
-                # rather than a fifth.
+                # Same restore for the floor claim.
                 self._pending_floor_tick.add(loop.id)
             raise
+        if not loop.active:
+            # A deactivation owes nothing, even when a person's message already
+            # retired the timer: a revive starts a fresh countdown.
+            self._boot_replays.discard(loop_id)
         # Re-arm the timer with the new settings — but NEVER while its
         # callback is mid-fire. Cancelling a firing timer cancels the
         # in-flight turn itself (channel loops run the turn inline in
@@ -1232,7 +1242,8 @@ async def _update_unserialized(
                 loop.id,
             )
         else:
-            self._cancel_timer(loop_id)
+            # New settings replace the timer, not the cycle; only a pause drops an owed wake.
+            self._cancel_timer(loop_id, drop_claims=not loop.active, owe_push=loop.active)
             # Arm only when a schedule exists (deadline set) or this update
             # REVIVED the loop (fresh full countdown for a paused loop —
             # nothing else will arm it). An active loop with a cleared
@@ -1258,8 +1269,11 @@ def remove_sync(
     loop = self._loops.pop(loop_id, None)
     if loop is None:
         return None
+    if not self._monitor_mutation_lock_users.get(loop_id, 0):
+        self._monitor_mutation_locks.pop(loop_id, None)
     self._cancel_timer(loop_id)
     self._rearm_fail_count.pop(loop_id, None)
+    self._terminal_reprobe_unknowns.pop(loop_id, None)
     self._start_failure_deferred.pop(loop_id, None)
     self._rearm_pending.discard(loop_id)
     # Beside the line above, and for its reason: a claim released in one set and
@@ -1268,8 +1282,10 @@ def remove_sync(
     self._pulled_forward.discard(loop_id)
     self._pushed_ticks.discard(loop_id)
     self._pushed_running.discard(loop_id)
+    self._boot_replays.discard(loop_id)
     self._ledger_wake_streak.pop(loop_id, None)
     self._ledger_tick_fp.pop(loop_id, None)
+    self._subject_wake_fp.pop(loop_id, None)
     self._pull_forward_counts.pop(loop_id, None)
     self._pull_forward_capped = {pair for pair in self._pull_forward_capped if pair[0] != loop_id}
     self._accepted_monitor_turns.pop(loop_id, None)
@@ -1295,23 +1311,17 @@ def remove_sync(
 def _revoke_self_arm_for(self: AutoNudgeService, loop: NudgeLoop) -> None:
     """Revoke for EVERY loop leaving the store, not only ``self_armed`` ones.
 
-    The ``self_armed`` bit lives in the agent-writable store, so keying the
-    revocation on it would let a forged ``false`` (plus a restart) skip the
-    revoke and leave the keystone entry orphaned for a later loop that
-    reuses the id on the same slot -- the exact adversary the trust record
-    exists to defeat. Revocation therefore keys on the one fact the store
-    cannot forge: the loop is being removed. A loop with no entry costs one
-    offloaded read (``forget_self_arm`` writes only when it deletes).
+    The ``self_armed`` bit lives in the agent-writable store, so a forged
+    ``false`` (plus a restart) would skip the revoke and leave the keystone
+    entry for a later loop reusing the id on the same slot. Revocation keys on
+    the fact the store cannot forge: the loop is being removed. A loop with no
+    entry costs one offloaded read (``forget_self_arm`` writes only on delete).
 
-    The judge's per-loop remark stash and loss notice go here too, for the
-    same reason this is where trust goes: every caller reaches this line only
-    AFTER the store committed the removal, and a rollback that puts a loop
-    back never does. Forgetting at the ``_loops.pop`` instead would strip a
-    restored loop of a stash its next tick still owes a fire for, and read
-    the missing prose as a whole reading. The owner is known here, so only
-    the loop-id-keyed judge state goes; the judge's forgotten state and its
-    take counter exist for a notice whose owner is NOT known and stay as
-    they are.
+    The judge's per-loop remark stash goes here too: every caller reaches this
+    line only AFTER the store committed the removal, while a rollback never
+    does, so forgetting at ``_loops.pop`` would strip a restored loop of a stash
+    it still owes. Only loop-id-keyed judge state goes; the forgotten state and
+    take counter serve a notice whose owner is NOT known and stay.
     """
     from kiro_crew import autonudge_judge as judge
 
@@ -1363,21 +1373,67 @@ async def remove(
     stop_reason: str = "",
     stop_detail: str = "",
 ) -> bool:
-    """Remove a loop if its live row satisfies ``precondition`` under the lock."""
-    lock = await self._acquire_mutation_lock(loop_id)
-    if lock is None:
-        return False
-    try:
-        return await self._remove_unserialized(
+    """Remove a loop if its live row satisfies ``precondition`` under the lock.
+
+    The admitted transaction runs in a supervised, shielded child task, so
+    cancellation of the handler awaiting it cannot abort a lock wait or a write.
+    A handler cancelled while the transaction still waits for a lock stops waiting
+    at once; one cancelled once the write is in flight is held until the write
+    settles and then receives the cancellation. Shutdown drains that child to its
+    durable boundary without waiting on the caller's remaining lifetime. A timer
+    callback that owns the call is cancelled only after the child settles when
+    admission has closed.
+    """
+    admission = self._admit_mutation()
+    return await _run_admitted_transaction(
+        self,
+        _remove_admitted(
+            self,
             loop_id,
             precondition=precondition,
             on_absent=on_absent,
             stop_reason=stop_reason,
             stop_detail=stop_detail,
-            mutation_lock=lock,
-        )
-    finally:
-        _release_mutation_lock(lock)
+            admission=admission,
+        ),
+        cancel_callback_on_exit=True,
+        on_failure_log="AutoNudge: detached remove() failed",
+    )
+
+
+async def _remove_admitted(
+    svc: AutoNudgeService,
+    loop_id: str,
+    *,
+    precondition: Callable[[NudgeLoop], bool] | None,
+    on_absent: Callable[[], None] | None,
+    stop_reason: str,
+    stop_detail: str,
+    admission: _MutationAdmission,
+) -> bool:
+    """The legacy removal transaction ``remove`` owns once admitted."""
+    # Give an active maintenance quiesce its existing first refusal point, but
+    # never wait on this monitor's continuation while holding the data-home lock.
+    preflight_lock = await svc._acquire_mutation_lock(loop_id, admission=admission)
+    if preflight_lock is None:
+        return False
+    _release_mutation_lock(preflight_lock)
+    async with _monitor_mutation_guard(svc, loop_id):
+        lock = await svc._acquire_mutation_lock(loop_id, admission=admission)
+        if lock is None:
+            return False
+        try:
+            return await svc._remove_unserialized(
+                loop_id,
+                precondition=precondition,
+                on_absent=on_absent,
+                stop_reason=stop_reason,
+                stop_detail=stop_detail,
+                mutation_lock=lock,
+                admission=admission,
+            )
+        finally:
+            _release_mutation_lock(lock)
 
 
 async def remove_by_slot(self: AutoNudgeService, slot_key: str) -> NudgeLoop | None:
@@ -1426,17 +1482,46 @@ async def clear_terminal_monitor(self: AutoNudgeService, monitor_id: str) -> boo
             return False
         return not state.wake_in_flight
 
-    lock = await self._acquire_mutation_lock(monitor_id)
-    if lock is None:
-        return False
-    try:
-        return await self._remove_unserialized(
+    admission = self._admit_mutation()
+    return await _run_admitted_transaction(
+        self,
+        _clear_terminal_monitor_admitted(
+            self,
             monitor_id,
             precondition=_still_terminal,
-            mutation_lock=lock,
-        )
-    finally:
-        _release_mutation_lock(lock)
+            admission=admission,
+        ),
+        cancel_callback_on_exit=True,
+        on_failure_log="AutoNudge: detached terminal monitor clear failed",
+        expected=(NudgeAdmissionRefused,),
+    )
+
+
+async def _clear_terminal_monitor_admitted(
+    svc: AutoNudgeService,
+    monitor_id: str,
+    *,
+    precondition: Callable[[NudgeLoop], bool],
+    admission: _MutationAdmission,
+) -> bool:
+    """The terminal-row removal ``clear_terminal_monitor`` owns once admitted."""
+    preflight_lock = await svc._acquire_mutation_lock(monitor_id, admission=admission)
+    if preflight_lock is None:
+        return False
+    _release_mutation_lock(preflight_lock)
+    async with _monitor_mutation_guard(svc, monitor_id):
+        lock = await svc._acquire_mutation_lock(monitor_id, admission=admission)
+        if lock is None:
+            return False
+        try:
+            return await svc._remove_unserialized(
+                monitor_id,
+                precondition=precondition,
+                mutation_lock=lock,
+                admission=admission,
+            )
+        finally:
+            _release_mutation_lock(lock)
 
 
 async def _remove_unserialized(
@@ -1448,6 +1533,7 @@ async def _remove_unserialized(
     stop_reason: str = "",
     stop_detail: str = "",
     mutation_lock: asyncio.Lock | None = None,
+    admission: _MutationAdmission | None = None,
 ) -> bool:
     """Remove one loop. Returns whether the removal happened.
 
@@ -1467,6 +1553,13 @@ async def _remove_unserialized(
     if mutation_lock is not _maintenance_lock(self._base_dir):
         raise RuntimeError("mutation lock must be the service maintenance lock")
     async with self._lock:
+        # Before the live row is touched: a caller without a live or inherited
+        # admission must not begin a removal after closure.
+        if not self._mutation_allowed(admission):
+            raise NudgeAdmissionRefused(
+                SERVICE_SHUTTING_DOWN_MESSAGE,
+                reason=NudgeAdmissionReason.SERVICE_SHUTTING_DOWN,
+            )
         existed = loop_id in self._loops
         if not existed and loop_id not in self._store.pending_removals:
             if on_absent is not None:
@@ -1511,7 +1604,7 @@ async def _remove_unserialized(
                     autonudge_stop_log.safe_text(stop_detail, autonudge_stop_log.DETAIL_MAX_CHARS),
                 )
         payload = self._serialize_state()
-        fut = asyncio.get_running_loop().run_in_executor(None, self._write_state, payload)
+        fut: asyncio.Future[None] | None = None
 
         async def _restore_failed_removal() -> None:
             self._store.pending_removals.discard(loop_id)
@@ -1524,8 +1617,13 @@ async def _remove_unserialized(
                 self._arm_from_deadline(removed_loop)
 
         try:
+            # Submission is part of the transaction: admission may close or the
+            # executor may reject work here, and either failure must restore the
+            # live row just like a write failure does.
+            fut = self._start_persistence(payload, admission=admission)
             await asyncio.shield(fut)
         except asyncio.CancelledError:
+            assert fut is not None
             # Caller cancelled mid-write: the executor thread can't be
             # cancelled and is still fsyncing. shield re-raised on us
             # immediately, so DRAIN the write to completion before this

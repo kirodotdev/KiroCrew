@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import ModuleType
 
@@ -66,7 +67,8 @@ def _fake_git_with(
     if rest[:2] == ["rev-parse", "--is-inside-work-tree"]:
         return 0, "true", ""
     if rest[:1] == ["rev-parse"]:
-        return 0, "a" * 40, ""
+        # A commit id resolves to itself, as in git; any other name to one fixed commit.
+        return 0, rest[-1] if re.fullmatch(r"[0-9a-f]{40}", rest[-1]) else "a" * 40, ""
     if rest[:1] == ["merge-base"]:
         return 0, "b" * 40, ""
     if rest[:2] == ["rev-list", "--count"]:
@@ -76,6 +78,8 @@ def _fake_git_with(
         # three-dot compares the base with this head (what the branch owns).
         return 0, "\n".join(mine if "..." in rest[-1] else moved), ""
     if rest[:1] == ["show"]:
+        return 0, "", ""
+    if rest[:1] == ["ls-tree"]:
         return 0, "", ""
     raise AssertionError("unexpected git command: {}".format(args))
 
@@ -97,9 +101,14 @@ def _install_fake_gh(
             return fake_git(args)  # type: ignore[operator]
         if args[:3] == ["gh", "auth", "status"]:
             return 0, "", ""
-        # The green-age probe's own query, which asks for `files` and nothing else.
-        if args[:3] == ["gh", "pr", "view"] and "files" in args:
+        # The green-age probe's own queries: the PR's REST files list, and the PR's
+        # head, which it reads after the list to pair the two.
+        if args[:3] == ["gh", "api", "--paginate"] and args[3].endswith("/files"):
             return 0, "\n".join(pr_files or []), ""
+        if args[:2] == ["gh", "api"] and re.fullmatch(
+            r"repos/\{owner\}/\{repo\}/pulls/\d+", args[2]
+        ):
+            return 0, json.loads(payload).get("headRefOid") or "", ""
         if args[:3] == ["gh", "pr", "view"]:
             return 0, payload, ""
         if args[:3] == ["gh", "repo", "view"]:
@@ -204,7 +213,7 @@ def _gate_bot_comment(head: str = _GATE_HEAD) -> dict:
         "user": {"type": "Bot", "login": "github-actions[bot]"},
         "body": (
             "<!-- codex-ai-review -->\n"
-            "FINDING -- src/x.py:10 -- tighten -> Fix: x\n"
+            "BLOCKING -- src/x.py:10 -- tighten -> Fix: x\n"
             "[GPT-REVIEWED] " + head
         ),
     }

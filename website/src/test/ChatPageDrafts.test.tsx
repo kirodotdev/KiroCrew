@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import type { RootState } from '../store'
+import type { ChatMessage } from '../types'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
@@ -21,6 +22,10 @@ import {
   __resetNavSeamForTests,
 } from '../utils/errorReport'
 import { PREFILL_STORAGE_KEY, writePrefill } from '../utils/navIntent'
+import { __resetSteerTakeBacksForTests } from '../hooks/useSteerRetract'
+import { api } from '../api/client'
+import { DRAFTS_KEY, __resetForTests as resetDrafts } from '../utils/chatDrafts'
+import { addStashEntry, loadPromptStash, makeStashEntry } from '../utils/promptStash'
 
 vi.mock('react-virtuoso', () => ({
   Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }) => (
@@ -41,6 +46,7 @@ vi.mock('../api/client', () => ({
     spawnList: vi.fn().mockResolvedValue({ agents: [] }),
     uploadFiles: vi.fn().mockResolvedValue({ paths: [] }),
     screenshot: vi.fn().mockResolvedValue({ path: null }),
+    retractSteer: vi.fn().mockResolvedValue({ ok: true, pending: true }),
     createChatSlot: vi.fn().mockResolvedValue({ key: 'new-slot', title: 'new-slot', messages: 0, running: false }),
     setSlotColor: vi.fn().mockResolvedValue({ ok: true }),
     setSlotFolder: vi.fn().mockResolvedValue({ ok: true }),
@@ -65,7 +71,12 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatPage from '../pages/ChatPage'
 
-function makeStore(activeSlot: string, slots: { key: string; mode?: string }[]) {
+function makeStore(
+  activeSlot: string,
+  slots: { key: string; mode?: string }[],
+  slotMessages: Record<string, ChatMessage[]> = {},
+  slotRun: Record<string, unknown> = {},
+) {
   return configureStore({
     reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer },
     preloadedState: {
@@ -89,7 +100,7 @@ function makeStore(activeSlot: string, slots: { key: string; mode?: string }[]) 
         slotHasMore: false, slotOldestIndex: 0, loadingOlder: false,
         slotStatusDetail: {}, slotContextPct: {}, slotActivity: {}, slotHistory: [],
         historyOffset: 0, _wsChunkedDuringFetch: false,
-        slotMessages: {}, slotLoading: false,
+        slotMessages, slotLoading: false, slotRun,
       } as unknown as RootState['chat'],
       notifications: { items: [] } as unknown as RootState['notifications'],
     },
@@ -119,11 +130,57 @@ async function renderAndWaitForInput(store: ReturnType<typeof makeStore>, mode?:
   return result
 }
 
+const messageInput = () => screen.getByLabelText('Message input') as HTMLTextAreaElement
+// Anchored to the real clock: the drafts store prunes by a real-clock TTL, so a
+// fixed calendar date here expires every draft it stamps once that date is
+// older than the TTL.
+const TAKE_BACK_NOW = Date.now() // flake-ok: read once, then pinned with vi.spyOn(Date, 'now') in primeEditedSteerTakeBack
+const SLOT_A_FILE = '/tmp/a.txt'
+const SLOT_B_FILE = '/tmp/b.txt'
+const RESTORED_FILE = '/tmp/steer.txt'
+
+function primeEditedSteerTakeBack() {
+  vi.spyOn(Date, 'now').mockReturnValue(TAKE_BACK_NOW)
+  localStorage.setItem('mc-steer-take-backs', JSON.stringify({
+    'slot-b': {
+      slot: 'slot-b', mid: 'm-9', action: 'edit',
+      content: `steer text\n[attached_file 1] ${RESTORED_FILE}`,
+      meta: { files: [RESTORED_FILE] }, observedRunning: true, requestFailed: false,
+    },
+  }))
+  localStorage.setItem('mc-steer-take-backs-ts', JSON.stringify({ 'slot-b': TAKE_BACK_NOW }))
+}
+
+const steerRow = (steerState: string): ChatMessage => ({
+  role: 'user',
+  content: steerState === 'retracted' ? '' : 'steer text',
+  cls: '',
+  meta: {
+    mid: 'm-9', steer: true, steerState,
+    ...(steerState === 'retracted' ? { steerRetractAction: 'edit' } : {}),
+  },
+})
+
+const slotBMessages = (steerState: string): ChatMessage[] => [
+  { role: 'user', content: 'first', cls: '', meta: { mid: 'm-1' } },
+  { role: 'assistant', content: 'working', cls: '' },
+  steerRow(steerState),
+]
+
 beforeEach(() => {
   vi.clearAllMocks()
   sessionStorage.clear()
   localStorage.clear()
   __resetNavSeamForTests()
+  __resetSteerTakeBacksForTests()
+  // The drafts store keeps its TTL stamps in module memory, so a stamp written
+  // under one test's mocked clock would otherwise prune the next test's draft.
+  resetDrafts()
+  vi.mocked(api.chatSlotDetail).mockReset().mockResolvedValue({
+    messages: [{ role: 'assistant', content: 'hi', cls: '' }],
+    running: false, has_more: false, total: 1,
+  })
+  vi.mocked(api.retractSteer).mockReset().mockResolvedValue({ ok: true, pending: true })
   installSoftNavigate(() => {})
 })
 
@@ -496,6 +553,120 @@ describe('ChatPage composerSlotRef effect ordering', () => {
 })
 
 describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
+  it('restores an edited steer into its cached chat draft when switching back', async () => {
+    localStorage.setItem('mc-chat-drafts', JSON.stringify({ 'slot-b': 'B draft' }))
+    sessionStorage.setItem('mc-chat-file-drafts', JSON.stringify({
+      'slot-a': [SLOT_A_FILE], 'slot-b': [SLOT_B_FILE],
+    }))
+    primeEditedSteerTakeBack()
+    vi.mocked(api.chatSlotDetail).mockImplementation((slot: string) => Promise.resolve(
+      slot === 'slot-b'
+        ? { messages: slotBMessages('retracted'), running: false, has_more: false, total: 3 }
+        : { messages: [{ role: 'assistant', content: 'hi', cls: '' }], running: false, has_more: false, total: 1 },
+    ) as never)
+    const store = makeStore(
+      'slot-a',
+      [{ key: 'slot-a' }, { key: 'slot-b' }],
+      { 'slot-b': slotBMessages('retracted') },
+    )
+    await renderAndWaitForInput(store)
+    fireEvent.change(messageInput(), { target: { value: 'A text' } })
+    await waitFor(() => expect(messageInput().value).toBe('A text'))
+
+    await act(async () => { await store.dispatch(switchSlot('slot-b')) })
+
+    await waitFor(() => expect(messageInput().value).toBe('B draft\n\nsteer text'))
+    const drafts = JSON.parse(localStorage.getItem('mc-chat-drafts') || '{}')
+    expect(drafts['slot-a']).toBe('A text')
+    expect(drafts['slot-b']).toBe('B draft\n\nsteer text')
+    const fileDrafts = JSON.parse(sessionStorage.getItem('mc-chat-file-drafts') || '{}')
+    expect(fileDrafts['slot-a']).toEqual([SLOT_A_FILE])
+    expect(fileDrafts['slot-b']).toEqual([SLOT_B_FILE, RESTORED_FILE])
+    expect(messageInput().value).not.toContain('A text')
+    expect(localStorage.getItem('mc-steer-take-backs')).toBeNull()
+  })
+
+  it('keeps the edited-steer recovery record when the real composer draft write fails', async () => {
+    localStorage.setItem('mc-chat-drafts', JSON.stringify({ 'slot-b': 'B draft' }))
+    const store = makeStore(
+      'slot-a',
+      [{ key: 'slot-a' }, { key: 'slot-b' }],
+      { 'slot-b': slotBMessages('retracted') },
+    )
+    await renderAndWaitForInput(store)
+    primeEditedSteerTakeBack()
+    vi.mocked(api.chatSlotDetail).mockImplementation((slot: string) => Promise.resolve(
+      slot === 'slot-b'
+        ? { messages: slotBMessages('retracted'), running: false, has_more: false, total: 3 }
+        : { messages: [{ role: 'assistant', content: 'hi', cls: '' }], running: false, has_more: false, total: 1 },
+    ) as never)
+    const originalSetItem = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (this === localStorage && key === 'mc-chat-drafts') {
+        throw new DOMException('quota exceeded', 'QuotaExceededError')
+      }
+      return originalSetItem.call(this, key, value)
+    })
+
+    await act(async () => { await store.dispatch(switchSlot('slot-b')) })
+
+    await waitFor(() => expect(messageInput().value).toBe('B draft\n\nsteer text'))
+    expect(localStorage.getItem('mc-steer-take-backs')).not.toBeNull()
+  })
+
+  it('keeps an edited steer through a live chunk before an uncached transcript loads', async () => {
+    localStorage.setItem('mc-chat-drafts', JSON.stringify({ 'slot-b': 'B draft' }))
+    sessionStorage.setItem('mc-chat-file-drafts', JSON.stringify({
+      'slot-a': [SLOT_A_FILE], 'slot-b': [SLOT_B_FILE],
+    }))
+    primeEditedSteerTakeBack()
+    let releaseSlotB!: () => void
+    const slotBGate = new Promise<void>(resolveGate => { releaseSlotB = resolveGate })
+    vi.mocked(api.chatSlotDetail).mockImplementation((slot: string) => (slot === 'slot-b'
+      ? slotBGate.then(() => ({
+          messages: slotBMessages('retracted'), running: false, has_more: false, total: 3,
+        }))
+      : Promise.resolve({
+          messages: [{ role: 'assistant', content: 'hi', cls: '' }],
+          running: false, has_more: false, total: 1,
+        })) as never)
+    const store = makeStore('slot-a', [{ key: 'slot-a' }, { key: 'slot-b' }])
+    await renderAndWaitForInput(store)
+    fireEvent.change(messageInput(), { target: { value: 'A text' } })
+    await waitFor(() => expect(messageInput().value).toBe('A text'))
+
+    let pendingSwitch!: Promise<unknown>
+    await act(async () => {
+      pendingSwitch = store.dispatch(switchSlot('slot-b')) as unknown as Promise<unknown>
+    })
+    expect(store.getState().chat.messages).toEqual([])
+    expect(localStorage.getItem('mc-steer-take-backs')).not.toBeNull()
+
+    await act(async () => {
+      store.dispatch({
+        type: 'chat/sseChatMessage',
+        payload: { slot: 'slot-b', role: 'chunk', content: 'partial reply', seq: 1 },
+      })
+      await Promise.resolve()
+    })
+    expect(store.getState().chat.messages.some(message => message.role === 'streaming')).toBe(true)
+    expect(localStorage.getItem('mc-steer-take-backs')).not.toBeNull()
+
+    await act(async () => {
+      releaseSlotB()
+      await pendingSwitch
+    })
+
+    await waitFor(() => expect(messageInput().value).toBe('B draft\n\nsteer text'))
+    const drafts = JSON.parse(localStorage.getItem('mc-chat-drafts') || '{}')
+    expect(drafts['slot-a']).toBe('A text')
+    expect(drafts['slot-b']).toBe('B draft\n\nsteer text')
+    const fileDrafts = JSON.parse(sessionStorage.getItem('mc-chat-file-drafts') || '{}')
+    expect(fileDrafts['slot-a']).toEqual([SLOT_A_FILE])
+    expect(fileDrafts['slot-b']).toEqual([SLOT_B_FILE, RESTORED_FILE])
+    expect(messageInput().value).not.toContain('A text')
+    expect(localStorage.getItem('mc-steer-take-backs')).toBeNull()
+  })
   it('leaves the draft alone when a staged prefill belongs to another slot', async () => {
     // A prefill is addressed to ONE slot. Landing on a different slot must not
     // seed the composer with it, and must not consume it either — the slot it
@@ -517,20 +688,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
 
     await waitFor(() => expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).value).toBe('mine, still here'))
     expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
-  })
-
-  it('stops the browser navigating away when files are dragged over the page', async () => {
-    // Chrome opens a dropped file as a new document unless dragover/drop are
-    // cancelled at the document level; the page installs that guard on mount.
-    // Fired on `document` directly — the composer's own drop target stops
-    // propagation, so a drop there never reaches this listener.
-    const store = makeStore('slot-a', [{ key: 'slot-a' }])
-    await renderAndWaitForInput(store)
-
-    // fireEvent returns dispatchEvent's verdict: false once preventDefault ran.
-    expect(fireEvent.dragOver(document, { dataTransfer: { types: ['Files'] } })).toBe(false)
-    // A text drag is not a file: nothing to guard, the default stays.
-    expect(fireEvent.dragOver(document, { dataTransfer: { types: ['text/plain'] } })).toBe(true)
   })
 
   it('holds the prefill hint until the user edits the seed, then lets it expire', async () => {
@@ -836,6 +993,65 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     })
   })
 
+  it('two refused paste sends landing in one batch both come back, each with its own block', async () => {
+    // Both receipts resolve inside one act, so React batches the two
+    // restores into one commit. Each must carry against the blocks and text the
+    // previous one installed, or the second drops the first's block while its
+    // token stays in the text (the ChatPane pasteSidecar scene, on ChatPage).
+    const { api } = await import('../api/client')
+    const settle: Array<(v: unknown) => void> = []
+    const pending = () => new Promise(resolve => { settle.push(resolve) }) as unknown as Promise<Response>
+    vi.mocked(api.sendChat).mockImplementationOnce(pending).mockImplementationOnce(pending)
+    // The first send leaves the slot running: Queue keeps Enter a plain send.
+    localStorage.setItem('mc-busy-send-mode:slot-a', 'queue')
+
+    const store = makeStore('slot-a', [{ key: 'slot-a' }])
+    // Only the first send carries a session reference, so the second restore
+    // must keep the chip the first one put back.
+    sessionStorage.setItem('mc-chat-session-ref-drafts', JSON.stringify({
+      'slot-a': [{ key: 'chat-ref-batch', title: 'Release notes' }],
+    }))
+    await renderAndWaitForInput(store)
+    const input = screen.getByLabelText('Message input') as HTMLTextAreaElement
+    const first = 'one\ntwo\nthree\nfour\nfive'
+    const second = 'aa\nbb\ncc\ndd'
+    const paste = async (text: string) => {
+      await act(async () => {
+        fireEvent.paste(input, { clipboardData: { items: [], getData: (t: string) => (t === 'text' ? text : '') } })
+      })
+    }
+
+    await paste(first)
+    await waitFor(() => expect(input.value).toMatch(/\[ Paste #1(?:\u2063[\u200b\u200c]+\u2063)? · 5 lines \]/))
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+    await waitFor(() => expect(input.value).toBe(''))
+    await paste(second)
+    await waitFor(() => expect(input.value).toMatch(/\[ Paste #1(?:\u2063[\u200b\u200c]+\u2063)? · 4 lines \]/))
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+    await waitFor(() => expect(settle).toHaveLength(2))
+
+    const refused = { ok: false, json: async () => ({ ok: false, error: 'refused' }) }
+    await act(async () => { settle[0](refused); settle[1](refused) })
+
+    // Both tokens are back, re-numbered apart (two blocks cannot share #1).
+    await waitFor(() => expect(input.value).toMatch(/\[ Paste #1(?:\u2063[\u200b\u200c]+\u2063)? · \d lines \][\s\S]*\[ Paste #2(?:\u2063[\u200b\u200c]+\u2063)? · \d lines \]/))
+    await waitFor(() => {
+      const pasteDrafts = JSON.parse(localStorage.getItem('mc-chat-paste-drafts') || '{}')
+      expect((pasteDrafts['slot-a'] ?? []).map((b: { content: string }) => b.content).sort()).toEqual([first, second].sort())
+      const refs = JSON.parse(sessionStorage.getItem('mc-chat-session-ref-drafts') || '{}')
+      expect((refs['slot-a'] ?? []).map((r: { key: string }) => r.key)).toEqual(['chat-ref-batch'])
+    })
+
+    // The retry sends both pastes' content, and no token is left unexpanded.
+    vi.mocked(api.sendChat).mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ ok: true }) } as unknown as Response)
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+    await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(3))
+    const retryText = vi.mocked(api.sendChat).mock.calls[2][0] as string
+    expect(retryText).toContain(first)
+    expect(retryText).toContain(second)
+    expect(retryText).not.toMatch(/\[ Paste #\d/)
+  })
+
   it('slow New Chat that resolves after a slot switch does not steal the typed text', async () => {
     // Symptom A: memory is high, user clicks New Chat, the create backend call
     // hangs. User switches to slot-b and types. When the slow create finally
@@ -875,6 +1091,33 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
       return s
     })
     expect(saved['new-slot']).toBeUndefined()
+  })
+
+  it('keeps the restored stash entry when the normal debounced draft save hits quota', async () => {
+    const restoredText = 'safe restored draft'
+    expect(addStashEntry('slot-a', makeStashEntry(restoredText, []))).toBe(true)
+
+    const store = makeStore('slot-a', [{ key: 'slot-a' }])
+    await renderAndWaitForInput(store)
+    const originalSetItem = Storage.prototype.setItem
+    let failedDraftWrites = 0
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key: string, value: string) {
+      if (key === DRAFTS_KEY && value.includes(restoredText)) {
+        failedDraftWrites += 1
+        throw new DOMException('quota', 'QuotaExceededError')
+      }
+      return originalSetItem.call(this, key, value)
+    })
+
+    const input = screen.getByLabelText('Message input')
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 's', ctrlKey: true })
+      await Promise.resolve()
+    })
+
+    expect(input).toHaveValue(restoredText)
+    await waitFor(() => expect(failedDraftWrites).toBeGreaterThan(0))
+    expect(loadPromptStash('slot-a').map(entry => entry.text)).toEqual([restoredText])
   })
 
   it('restores draft to localStorage on connection error', async () => {

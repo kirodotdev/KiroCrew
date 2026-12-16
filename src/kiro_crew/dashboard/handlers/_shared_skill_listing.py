@@ -12,14 +12,31 @@ from __future__ import annotations
 import fnmatch
 import logging
 import os
+import stat
+import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.agent_discovery import expand_skill_uri, parsed_agent_specs
 from kiro_crew.config.paths import kiro_agents_dir
-from kiro_crew.dashboard.handlers._shared_skill_roots import _edition_skill_roots
+from kiro_crew.dashboard.handlers._shared_skill_catalog import (
+    _resolved_path_is_sensitive,
+    package_skill_catalog,
+)
+from kiro_crew.dashboard.handlers._shared_skill_roots import (
+    _edition_skill_roots,
+    listing_resolve,
+    one_listing_view,
+    resolved_skill_file,
+    split_package_key,
+)
 from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.link_screen_memo import ancestor_link_memo
+from kiro_crew.security import (
+    gate_expands_spelling,
+    is_sensitive_canonical_path,
+    is_sensitive_path,
+)
 from kiro_crew.skill_trust import is_project_trusted as _is_project_trusted
 from kiro_crew.skills import _with_canonical_globs
 
@@ -36,18 +53,45 @@ _KIRO_SKILL_FRONTMATTER_BYTES = 4096
 def _kiro_skill_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]:
     """Return ``(label, path)`` pairs for the open-standard skill locations.
 
-    label is one of: ``kiro-user``, ``kiro-workspace``.  Used as the
-    ``source`` field on listed skills so the UI can show provenance.
+    label is one of: ``kiro-user``, ``kiro-org``, ``kiro-cloud``, ``kiro-workspace``.
+    Used as the ``source`` field on listed skills so the UI can show provenance.
+    ``kiro-org`` and ``kiro-cloud`` are the skills Kiro cloud syncs for the
+    organization and the user (:mod:`kiro_crew.kiro_cloud_skills`).
     """
+    from kiro_crew.kiro_cloud_skills import replica_skill_roots
+
     out: list[tuple[str, Path]] = []
     user_dir = Path.home() / ".kiro" / "skills"
-    if user_dir.is_dir() and not is_sensitive_path(str(user_dir)):
+    if user_dir.is_dir() and not _skill_root_is_sensitive(user_dir):
         out.append(("kiro-user", user_dir))
+    out.extend(replica_skill_roots())
     if project_dir:
         ws_dir = project_dir / ".kiro" / "skills"
         if ws_dir.is_dir() and not is_sensitive_path(str(ws_dir)):
             out.append(("kiro-workspace", ws_dir))
     return out
+
+
+def _skill_root_is_sensitive(root: Path) -> bool:
+    """The gate's verdict on the user skills root, asked from the listing's worker.
+
+    The bounded gate judges the root as spelled and as resolved. Once its strict
+    ``realpath`` completes, the canonical gate judges those same two inline, so a
+    stall cooldown does not read as a match; the spelling is never asked about alone.
+    A root the gate reads through ``~`` or a variable, one that does not fully
+    resolve, or one whose ``realpath`` the gate would expand keeps
+    :func:`is_sensitive_path`.
+    """
+    spelled = str(root)
+    if gate_expands_spelling(spelled):
+        return is_sensitive_path(spelled)
+    try:
+        resolved = os.path.realpath(spelled, strict=True)
+    except OSError:
+        return is_sensitive_path(spelled)
+    if gate_expands_spelling(resolved):
+        return is_sensitive_path(spelled)
+    return is_sensitive_canonical_path(spelled) or is_sensitive_canonical_path(resolved)
 
 
 def _parse_skill_description(skill_md: Path) -> tuple[str, bool]:
@@ -60,11 +104,14 @@ def _parse_skill_description(skill_md: Path) -> tuple[str, bool]:
         resolved_md = skill_md.resolve(strict=True)
     except OSError:
         return "", False
-    if is_sensitive_path(str(resolved_md)):
+    if _resolved_path_is_sensitive(resolved_md):
         return "", False
+    # ``utf-8-sig`` drops a leading byte-order mark, so a file saved as
+    # "UTF-8 with BOM" still opens with the column-0 ``---`` fence, as it
+    # does for the skills loader.
     try:
         with resolved_md.open("rb") as f:
-            head = f.read(_KIRO_SKILL_FRONTMATTER_BYTES).decode("utf-8", errors="replace")
+            head = f.read(_KIRO_SKILL_FRONTMATTER_BYTES).decode("utf-8-sig", errors="replace")
     except OSError:
         return "", False
     # The loader's own grammar: only a column-0 key is a field, so an indented
@@ -112,7 +159,7 @@ def list_kiro_skills(project_dir: Path | None = None) -> list[dict[str, Any]]:
 
 
 def _agent_dirs() -> list[Path]:
-    """Return existing agent JSON directories (global + workspace)."""
+    """Return existing agent JSON directories (the user-level dir)."""
     out: list[Path] = []
     user = kiro_agents_dir()
     if user.is_dir():
@@ -120,7 +167,9 @@ def _agent_dirs() -> list[Path]:
     return out
 
 
-def _expand_resource_uri(uri: str, agent_path: Path) -> str | None:
+def _expand_resource_uri(
+    uri: str, agent_path: Path, *, project_dir: str | Path | None = None
+) -> str | None:
     """Strip ``skill://`` and resolve ``~`` / workspace-relative paths.
 
     Thin alias for :func:`kiro_crew.agent_discovery.expand_skill_uri` — the
@@ -128,9 +177,16 @@ def _expand_resource_uri(uri: str, agent_path: Path) -> str | None:
     dashboard's ``loaded_by_agents`` annotation and the runtime injection agree
     on what a given URI matches.
 
+    A workspace-relative URI (``skill://.kiro/skills/*``) resolves against
+    *project_dir* when the caller supplies one — the same cwd kiro-cli is
+    launched in — so the picker's agent filter matches a relative glob the way
+    the runtime's ``session_skill_globs`` does. With no project it falls back
+    to the project root inferred from *agent_path*, which for a user-dir spec
+    collapses the glob onto ``~`` and never matches a project skill.
+
     Returns a glob pattern usable with fnmatch, or None if not a skill URI.
     """
-    return expand_skill_uri(uri, agent_path)
+    return expand_skill_uri(uri, agent_path, project_dir=project_dir)
 
 
 def _agent_loads_skill(agent_json: dict[str, Any], agent_path: Path, skill_md: Path) -> bool:
@@ -138,13 +194,13 @@ def _agent_loads_skill(agent_json: dict[str, Any], agent_path: Path, skill_md: P
 
     One-off helper (single skill vs single agent). For annotating *many*
     skills against *many* agents, prefer :func:`_expand_agent_globs` +
-    :func:`_agents_loading_skill` so each agent's globs are expanded once
-    instead of once per skill.
+    :func:`_build_agent_match_index` + :func:`_agents_loading_skill_indexed`, which
+    expand each agent's globs once and match every skill against a prebuilt
+    index.
     """
     resources = agent_json.get("resources") or []
     if not isinstance(resources, list):
         return False
-    target = str(skill_md)
     globs = [
         g
         for res in resources
@@ -152,25 +208,34 @@ def _agent_loads_skill(agent_json: dict[str, Any], agent_path: Path, skill_md: P
         for g in (_expand_resource_uri(res, agent_path),)
         if g
     ]
-    return any(fnmatch.fnmatch(target, g) for g in _with_canonical_globs(globs))
+    return bool(_agents_loading_skill(skill_md, [("", _with_canonical_globs(globs))]))
 
 
 def _expand_agent_globs(
     parsed_agents: list[tuple[str, dict[str, Any], Path]],
+    *,
+    project_dir: str | Path | None = None,
 ) -> list[tuple[str, list[str]]]:
     """Pre-expand every agent's ``skill://`` resources into fnmatch globs ONCE.
 
     Returns ``(agent_name, [glob, ...])`` pairs. The glob for a resource
-    depends only on ``(uri, agent_path)`` — NOT on the skill being matched —
-    so expanding here (O(agents × resources)) and reusing the result across
-    all skills avoids re-running :func:`_expand_resource_uri` once per
+    depends only on ``(uri, agent_path, project_dir)`` — NOT on the skill being
+    matched — so expanding here (O(agents × resources)) and reusing the result
+    across all skills avoids re-running :func:`_expand_resource_uri` once per
     (skill, agent, resource), which on a large catalog is the dominant cost.
     Agents with no skill:// resources are dropped (they can match nothing).
     Each glob is paired with its canonical spelling, as the loader's scope
     match does, so a ``~`` mapping under a symlinked ``$HOME`` still matches
-    the resolved catalog path the loader injects.
+    the resolved catalog path the loader injects. One canonicalisation memo is
+    shared by every agent in the call, so a skill path that many specs name is
+    resolved once rather than once per spec.
+
+    *project_dir* anchors a workspace-relative glob, so the catalog's
+    ``kiro-workspace`` rows match the agent that declares ``skill://.kiro/...``
+    the same way the runtime does.
     """
     expanded: list[tuple[str, list[str]]] = []
+    canonical_cache: dict[tuple[str, str], str] = {}
     for name, data, agent_path in parsed_agents:
         resources = data.get("resources") or []
         if not isinstance(resources, list):
@@ -179,21 +244,235 @@ def _expand_agent_globs(
             g
             for res in resources
             if isinstance(res, str)
-            for g in (_expand_resource_uri(res, agent_path),)
+            for g in (_expand_resource_uri(res, agent_path, project_dir=project_dir),)
             if g
         ]
         if globs:
-            expanded.append((name, _with_canonical_globs(globs)))
+            expanded.append(
+                (name, _with_canonical_globs(globs, project_dir, cache=canonical_cache))
+            )
     return expanded
+
+
+class _AgentMatch(NamedTuple):
+    """One agent's pre-expanded globs, split for matching (see :func:`_build_agent_match_index`)."""
+
+    name: str
+    exact: frozenset[str]
+    wildcard: tuple[str, ...]
+    aliases: list[tuple[Path, list[str]]]
+    #: Equal for agents whose globs are equal, so a row is matched once per
+    #: distinct glob set: agents made from one template share one.
+    signature: int = -1
+    #: The folded names of the entries under every ``aliases`` prefix, read once
+    #: per index: a row whose folder name is in none of them has no alias to
+    #: test. ``None`` when a prefix could not be listed, so nothing is skipped.
+    alias_leaves: frozenset[str] | None = None
+
+
+def _fold_leaf(name: str) -> str:
+    """A folder name folded loosely, so the alias pre-check never misses a match.
+
+    Case and Unicode form are folded because a case-insensitive or normalizing
+    filesystem resolves either spelling; a loose fold only lets more rows through
+    to the exact check in ``_alias_hit``.
+    """
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _alias_leaves(
+    aliases: list[tuple[Path, list[str]]], listed: dict[str, frozenset[str] | None]
+) -> frozenset[str] | None:
+    """The folded entry names under each alias prefix; ``None`` if one cannot be read."""
+    names: set[str] = set()
+    for base, _globs in aliases:
+        key = str(base)
+        if key not in listed:
+            try:
+                listed[key] = frozenset(_fold_leaf(n) for n in os.listdir(base))
+            except OSError:
+                # A missing prefix has no alias under it, as ``lexists`` would find.
+                listed[key] = frozenset() if not os.path.lexists(base) else None
+            except ValueError:
+                # A prefix no path can name (an embedded NUL in a spec's resource):
+                # skip nothing, so ``_alias_hit`` answers as it did without this check.
+                listed[key] = None
+        leaves = listed[key]
+        if leaves is None:
+            return None
+        names |= leaves
+    return frozenset(names)
+
+
+class _AgentMatchIndex(NamedTuple):
+    """Every agent's :class:`_AgentMatch`, in agent order, and the skills-root spellings."""
+
+    agents: tuple[_AgentMatch, ...]
+    roots: tuple[str, ...]
+
+
+def _has_wildcard(glob: str) -> bool:
+    """True if *glob* holds an ``fnmatch`` metacharacter (``*``, ``?`` or ``[``)."""
+    return any(c in glob for c in "*?[")
+
+
+def _build_agent_match_index(expanded_agents: list[tuple[str, list[str]]]) -> _AgentMatchIndex:
+    """Index each agent's pre-expanded globs once, for matching many rows.
+
+    A per-file ``skill://`` URI expands to a wildcard-free glob, so on a real
+    host most globs land in ``exact`` and a row is matched by one set lookup per
+    agent instead of an ``fnmatch`` per glob. Exact paths are stored
+    ``os.path.normcase``-folded, the fold ``fnmatch`` applies to both sides, so
+    the lookup accepts exactly what ``fnmatch`` would. A glob that
+    :func:`_has_wildcard` flags, including a ``glob.escape``d literal such as
+    ``[[]``, stays on ``fnmatch``. ``aliases`` holds the agent's
+    ``<prefix>/*/SKILL.md`` mappings inside the skills root, the input of the
+    catalog's flat-link alias rule; the root itself is resolved here once.
+    """
+    # Imported here: every module-level name of this family is served by the
+    # ``_shared`` facade, and these are not part of that surface.
+    from kiro_crew.skill_runtime.catalog import _alias_candidates
+    from kiro_crew.skills import skills_dir, validate_file_path
+
+    root = str(skills_dir())
+    real_root = validate_file_path(root)
+    roots = (os.path.abspath(root), *((real_root,) if real_root else ()))
+    signatures: dict[tuple[str, ...], int] = {}
+    listed: dict[str, frozenset[str] | None] = {}
+    agents = []
+    for name, globs in expanded_agents:
+        aliases = _alias_candidates(globs, dict.fromkeys(globs), {g: g for g in globs}, roots)
+        agents.append(
+            _AgentMatch(
+                name,
+                frozenset(os.path.normcase(g) for g in globs if not _has_wildcard(g)),
+                tuple(g for g in globs if _has_wildcard(g)),
+                aliases,
+                # Every field here is a function of the glob list alone.
+                signatures.setdefault(tuple(globs), len(signatures)),
+                _alias_leaves(aliases, listed),
+            )
+        )
+    return _AgentMatchIndex(tuple(agents), roots)
+
+
+def _index_selects(path: str, agent: _AgentMatch) -> bool:
+    """True if *path* matches *agent*'s exact or wildcard globs, as ``fnmatch`` would."""
+    return os.path.normcase(path) in agent.exact or any(
+        fnmatch.fnmatch(path, g) for g in agent.wildcard
+    )
+
+
+def _agents_loading_skill_indexed(skill_md: Path, index: _AgentMatchIndex) -> list[str]:
+    """Names of agents whose indexed globs select *skill_md*, in agent order.
+
+    Per agent this answers what ``_matches_any`` plus the catalog's
+    ``_alias_matches`` answer: the row as listed, then its resolved form when
+    that differs (a row listed under a symlinked ``$HOME`` matches a glob
+    written against the resolved home), then an app skill listed under its
+    flat link matching its app's ``<app>/*/SKILL.md``. The row is resolved at
+    most once, and the alias rule runs only for agents that carry an alias
+    mapping and only for a row inside the skills root.
+    """
+    from kiro_crew.skill_runtime.catalog import _alias_hit
+    from kiro_crew.skills import _within_any
+
+    target = str(skill_md)
+    if not target:
+        return []
+    real: str | None = None
+    resolved = False
+    inside: bool | None = None
+    out: list[str] = []
+    # The answer depends only on the agent's globs, so agents sharing them
+    # (Bots and workers made from one template) are matched once per row.
+    answers: dict[int, bool] = {}
+
+    def selects(agent: _AgentMatch) -> bool:
+        nonlocal real, resolved, inside
+        if _index_selects(target, agent):
+            return True
+        if not resolved:
+            resolved = True
+            try:
+                candidate = str(listing_resolve(Path(target), strict=True))
+            except OSError:
+                candidate = target
+            real = candidate if candidate != target else None
+        if real is not None and _index_selects(real, agent):
+            return True
+        if not agent.aliases:
+            return False
+        if (
+            agent.alias_leaves is not None
+            and _fold_leaf(skill_md.parent.name) not in agent.alias_leaves
+        ):
+            # ``_alias_hit`` tests ``<prefix>/<this folder name>/SKILL.md``, and no
+            # prefix holds an entry of that name.
+            return False
+        if inside is None:
+            # A row outside the skills root (a project row) is never resolved.
+            inside = _within_any(os.path.abspath(skill_md), index.roots)
+        return bool(inside and _alias_hit(skill_md, agent.aliases))
+
+    for agent in index.agents:
+        hit = answers.get(agent.signature) if agent.signature >= 0 else None
+        if hit is None:
+            hit = selects(agent)
+            if agent.signature >= 0:
+                answers[agent.signature] = hit
+        if hit:
+            out.append(agent.name)
+    return out
 
 
 def _agents_loading_skill(
     skill_md: Path, expanded_agents: list[tuple[str, list[str]]]
 ) -> list[str]:
-    """Return names of agents whose pre-expanded globs match *skill_md*."""
-    target = str(skill_md)
+    """Return names of agents whose pre-expanded globs match *skill_md*.
+
+    One-off form of :func:`_agents_loading_skill_indexed`; a caller matching
+    many rows builds :func:`_build_agent_match_index` once instead.
+    """
+    return _agents_loading_skill_indexed(skill_md, _build_agent_match_index(expanded_agents))
+
+
+def skill_rows_for_globs(
+    rows: list[dict[str, Any]],
+    globs: list[str],
+    *,
+    project_dir: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Keep the catalog *rows* whose ``SKILL.md`` the agent's *globs* load.
+
+    *globs* are the skill globs a caller already resolved for ONE agent via
+    ``agent_skill_globs(agent, project_dir=…)``, whose winning spec
+    :func:`kiro_crew.agent_discovery.list_agents` alone decides (project scope
+    shadows user, declared name outranks filename, package rules). Whether a
+    row is loaded is answered by :func:`_agents_loading_skill_indexed` -- the one
+    matcher the ``loaded_by_agents`` annotation uses, over an index built once
+    for the call -- so the agent-scoped
+    picker and that badge apply the same runtime rule: canonical globs, the
+    resolved-symlink retry, and the flat-link alias fallback for app skills.
+    *project_dir* is handed to the canonicalization as the annotation does, so a
+    prefix inside the project is never resolved before consent. A row with no
+    ``path`` is dropped.
+
+    A row :func:`_one_row_per_skill_file` collapsed several spellings into
+    also carries the dropped rows' paths as ``alias_paths``; the row is kept
+    when ANY spelling matches, so a glob naming only the dropped spelling (a
+    crew skill symlinked into ``~/.kiro/skills``) still finds the skill.
+    """
+    with ancestor_link_memo():
+        index = _build_agent_match_index([("", _with_canonical_globs(globs, project_dir))])
     return [
-        name for name, globs in expanded_agents if any(fnmatch.fnmatch(target, g) for g in globs)
+        row
+        for row in rows
+        if any(
+            _agents_loading_skill_indexed(Path(p), index)
+            for p in (row.get("path"), *(row.get("alias_paths") or ()))
+            if p
+        )
     ]
 
 
@@ -216,14 +495,31 @@ def _load_parsed_agents() -> list[tuple[str, dict[str, Any], Path]]:
     (sidecars, symlink loops, sensitive targets, oversized files, and
     invalid JSON are skipped best-effort rather than 500ing the response).
     Rows are shared with that cache: treat them as read-only.
+
+    Kiro Crew's own generated specs (a side turn's ``<agent>--readonly`` copy,
+    an app launch copy) are left out, as every agent picker leaves them out
+    (:func:`~kiro_crew.agent_discovery.is_internal_agent_spec`): none of them is
+    an agent a person can pick, and a copy of an agent's ``resources`` would
+    credit each of its skills to a second name.
     """
+    # Imported here: every module-level name of this family is served by the
+    # ``_shared`` facade, and these are not part of that surface.
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_discovery import is_internal_agent_spec
+
     parsed: list[tuple[str, dict[str, Any], Path]] = []
     for agents_dir in _agent_dirs():
         for data, agent_path in parsed_agent_specs(
             agents_dir, operation="skills_loaded_by_agents", source="dashboard"
         ):
-            name = data.get("name") or agent_path.stem
-            parsed.append((str(name), data, agent_path))
+            name = str(data.get("name") or agent_path.stem)
+            row = SimpleNamespace(
+                name=name, filename=agent_path.name, description=data.get("description")
+            )
+            if is_internal_agent_spec(row):
+                continue
+            parsed.append((name, data, agent_path))
     return parsed
 
 
@@ -247,25 +543,40 @@ def _resolve_loaded_by_agents(
     return out
 
 
-def annotate_skills_with_agents(skills: list[dict[str, Any]]) -> None:
+def annotate_skills_with_agents(
+    skills: list[dict[str, Any]], *, project_dir: str | Path | None = None
+) -> None:
     """Annotate each skill dict in-place with ``loaded_by_agents``.
 
     Parses the agent JSONs ONCE and pre-expands each agent's ``skill://``
-    globs ONCE, then matches every skill against that in-memory set —
-    O(agents × resources) expansion + O(skills × globs) matching, instead of
-    re-expanding every agent glob per skill. Synchronous and filesystem-heavy
+    globs ONCE into an exact-path/wildcard index, then matches every skill
+    against it: a wildcard-free glob costs a set lookup, not an ``fnmatch``,
+    so matching grows with skills × agents rather than skills × globs. Synchronous and filesystem-heavy
     (the parse walks ~/.kiro/agents) — callers on the asyncio event loop MUST
     run this off the loop. Per-skill failures isolate to an empty list (the
     documented default) rather than blanking the whole response.
+
+    *project_dir* anchors workspace-relative ``skill://`` globs, so a
+    ``kiro-workspace`` row is credited to the agent that declares the relative
+    glob — the same project the runtime resolves it against. Without it such a
+    row is never credited to a user-dir agent, so the agent-scoped listing
+    would drop every project skill for that agent.
+
+    The Windows link screen behind each glob's canonicalisation, and the skills
+    root's, keeps each ancestor's answer for the call
+    (:func:`~kiro_crew.link_screen_memo.ancestor_link_memo`), so globs that share
+    parent folders test each folder once.
     """
-    expanded = _expand_agent_globs(_load_parsed_agents())
+    parsed = _load_parsed_agents()
+    with ancestor_link_memo():
+        index = _build_agent_match_index(_expand_agent_globs(parsed, project_dir=project_dir))
     for s in skills:
         path = s.get("path") or ""
         if not path:
             s["loaded_by_agents"] = []
             continue
         try:
-            s["loaded_by_agents"] = _agents_loading_skill(Path(path), expanded)
+            s["loaded_by_agents"] = _agents_loading_skill_indexed(Path(path), index)
         except Exception:
             s["loaded_by_agents"] = []
 
@@ -293,11 +604,25 @@ def collect_skills_blocking(
        parsing, so nothing is parsed here.
     3. Global open-standard kiro-cli skills plus project rows from the loader's
        confined no-follow catalog.
-    4. ``annotate_skills_with_agents(...)`` — ``loaded_by_agents`` per skill.
+    4. ``annotate_skills_with_agents(...)`` — ``loaded_by_agents`` per skill,
+       with *project_dir* so a workspace-relative ``skill://`` glob is credited
+       to the agent the way the runtime resolves it.
 
     The capability-manager fetch is intentionally NOT done here (it is async);
     the caller awaits it and hands us the structured rows.
+
+    One build resolves each folder once (:func:`one_listing_view`); nothing it
+    resolved outlives the call, so every call reads the disk as it is.
     """
+    with one_listing_view():
+        return _collect_skills_in_view(skills_loader, package_skills, project_dir)
+
+
+def _collect_skills_in_view(
+    skills_loader: Any,
+    package_skills: list[dict[str, Any]],
+    project_dir: Path | None,
+) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = skills_loader.list_skills()
     for s in result:
         s.setdefault("source", "kirocrew")
@@ -331,8 +656,70 @@ def collect_skills_blocking(
             row["trusted"] = trusted
         workspace_rows.extend(project_rows)
     result.extend(workspace_rows)
-    annotate_skills_with_agents(result)
-    return _one_row_per_skill_file(result)
+    annotate_skills_with_agents(result, project_dir=project_dir)
+    _qualify_colliding_package_rows(result, project_dir)
+    rows = _one_row_per_skill_file(result)
+    # ``list_kiro_skills`` reads top-level folders only, so a skill in a category folder
+    # (``utils/tiny-url``) reached through ``skills.extra_paths`` is listed under its bare
+    # key alone, while an agent's mapping of it reads back as ``kiro-user/utils/tiny-url``
+    # (``kiro-user/`` leads the catalog walk). A row in the user skills folder answers to
+    # that key too, or the skill editor flags the mapping as not installed. The
+    # loader spells each skill file resolved, so a linked folder is matched both ways.
+    user_root = Path.home() / ".kiro" / "skills"
+    user_roots = (user_root, Path(os.path.realpath(user_root)))
+    for row in rows:
+        if row.get("source") == "kiro-workspace":
+            continue
+        parent = Path(row.get("path") or "").parent
+        for root in user_roots:
+            try:
+                key = f"kiro-user/{parent.relative_to(root).as_posix()}"
+            except ValueError:
+                continue
+            aliases = list(row.get("aliases") or [])
+            if key != row.get("key") and key not in aliases:
+                row["aliases"] = [*aliases, key]
+            break
+    return rows
+
+
+def _qualify_colliding_package_rows(rows: list[dict[str, Any]], project_dir: Path | None) -> None:
+    """Give each package row whose skill name another file shares its own key.
+
+    Two package roots bundling the same relative path list two rows the
+    resolver cannot tell apart, whether both are keyed ``package/<rel>`` or one
+    by its leaf name. Rows are grouped by that leaf, so either form is caught.
+    It runs before rows are merged by inode, so hardlinked copies keep each
+    other's key as an alias. Each such row is rekeyed, in place, to the key the
+    agent catalog offers for its file. A row whose file the catalog does not
+    list keeps its key.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        key = row.get("key") or ""
+        if row.get("source") == "package" and key.startswith("package/"):
+            rel = split_package_key(key[len("package/") :])[1]
+            groups.setdefault(rel.rsplit("/", 1)[-1], []).append(row)
+    colliding = [
+        group
+        for group in groups.values()
+        # A row alone under its leaf shares it with no other file.
+        if len(group) > 1
+        and len({resolved_skill_file(row.get("path")) for row in group} - {None}) > 1
+    ]
+    if not colliding:
+        return
+    key_for_file: dict[Path, str] = {}
+    for key, catalog_file in package_skill_catalog(project_dir).items():
+        resolved = resolved_skill_file(catalog_file)
+        if resolved is not None:
+            key_for_file.setdefault(resolved, key)
+    for group in colliding:
+        for row in group:
+            skill_md = resolved_skill_file(row.get("path"))
+            qualified = key_for_file.get(skill_md) if skill_md is not None else None
+            if qualified is not None:
+                row["key"] = qualified
 
 
 def _skill_file_identity(row: dict[str, Any]) -> tuple[int, int] | None:
@@ -351,9 +738,9 @@ def _skill_file_identity(row: dict[str, Any]) -> tuple[int, int] | None:
     if not raw:
         return None
     try:
-        if os.path.isdir(raw):
-            raw = os.path.join(raw, "SKILL.md")
         st = os.stat(raw)
+        if stat.S_ISDIR(st.st_mode):
+            st = os.stat(os.path.join(raw, "SKILL.md"))
     except (OSError, ValueError):
         return None
     if not st.st_ino:
@@ -380,11 +767,17 @@ def _row_rank(row: dict[str, Any]) -> int:
     folder (``package``, ``kiro-user``): its key is the one the agent-skill
     catalog keys that folder by, so a mapping saved from it resolves. A
     ``kirocrew`` row reached through ``skills.extra_paths`` or an edition root
-    (``owned: False``) is last: nothing can edit it and that catalog does not
-    key it.
+    (``owned: False``) comes after those: nothing can edit it and that catalog
+    does not key it. A Kiro cloud row is last, as it is list-only.
     """
     if _row_is_editable(row):
         return 0
+    from kiro_crew.kiro_cloud_skills import REPLICA_LAYERS
+
+    if row.get("source") in {source for _layer, source in REPLICA_LAYERS}:
+        # A Kiro cloud row is list-only (every picker drops it), so a usable row
+        # for the same file -- ``skills.extra_paths`` naming the replica -- wins.
+        return 3
     if row.get("source") == "kirocrew":
         return 2
     return 1
@@ -398,7 +791,9 @@ def _one_row_per_skill_file(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     lists it as ``kiro-user`` -- and the browser showed both. :func:`_row_rank`
     picks the row kept. ``loaded_by_agents`` is the union, so an agent-scoped listing
     still finds the skill through whichever spelling its glob matched, and the
-    dropped keys ride along as ``aliases`` for readers that look a row up by key.
+    dropped keys ride along as ``aliases`` for readers that look a row up by key,
+    and the dropped paths as ``alias_paths`` for :func:`skill_rows_for_globs`,
+    which matches an agent's globs against every spelling.
     """
     out: list[dict[str, Any]] = []
     seen: dict[tuple[int, int], int] = {}
@@ -429,10 +824,25 @@ def _one_row_per_skill_file(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if key and key != kept.get("key") and key not in aliases:
                 aliases.append(key)
         kept["aliases"] = aliases
-        # Usage, size and the injection mode come only from the loader's read,
-        # so a kept row from another source would otherwise show the skill as
-        # never used, sizeless and "on demand" even when it is pointer-only.
-        for field in ("deliveries", "last_used_at", "size_bytes", "inject_on_trigger"):
+        # The dropped row's path too: ``skill_rows_for_globs`` matches an
+        # agent's globs against every spelling, as the ``loaded_by_agents``
+        # union above does, so a glob naming only the dropped spelling still
+        # keeps the skill in an agent-scoped listing.
+        alias_paths = list(kept.get("alias_paths") or [])
+        for p in [row.get("path"), *(row.get("alias_paths") or [])]:
+            if p and p != kept.get("path") and p not in alias_paths:
+                alias_paths.append(p)
+        kept["alias_paths"] = alias_paths
+        # Usage, size, creation time and the injection mode come only from the
+        # loader's read, so a kept row from another source would otherwise show
+        # the skill as never used, undated, sizeless and "on demand".
+        for field in (
+            "deliveries",
+            "last_used_at",
+            "created_at",
+            "size_bytes",
+            "inject_on_trigger",
+        ):
             if kept.get(field) is None and row.get(field) is not None:
                 kept[field] = row[field]
     return out
@@ -459,7 +869,7 @@ def _warn_skills_outside_roots(package_skills: list[dict[str, Any]]) -> None:
     resolved_roots = []
     for r in roots:
         try:
-            resolved_roots.append(r.resolve())
+            resolved_roots.append(listing_resolve(r))
         except OSError:
             continue
     for row in package_skills:
@@ -467,7 +877,7 @@ def _warn_skills_outside_roots(package_skills: list[dict[str, Any]]) -> None:
         if not raw:
             continue
         try:
-            p = Path(raw).resolve()
+            p = listing_resolve(Path(raw))
         except OSError:
             continue
         if not any(p == root or root in p.parents for root in resolved_roots):

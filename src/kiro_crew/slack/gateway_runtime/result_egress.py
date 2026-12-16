@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         load_window_off_loop,
         logger,
         mint_options_token,
+        post_reply_text,
         redact_credentials,
         redact_exfiltration_urls,
         render_for_slack,
@@ -58,7 +59,9 @@ def _heartbeat_slack_parts(title: str, result_text: str) -> list[str]:
       Redacting again after conversion is what closes that.
 
     The ``💓 *title*`` caption goes through ``header=``, which redacts it without
-    converting (it is already Slack mrkdwn) and charges it against the limit.
+    converting (it is already Slack mrkdwn) and charges it against the limit. A
+    table stays bullets, on purpose, as on a captioned cron post: the caption is
+    mrkdwn, so the parts stay text rather than ``post_reply_text``'s blocks.
     """
     return render_for_slack(result_text, header=f"💓 *{title}*\n\n")
 
@@ -92,7 +95,7 @@ async def _deliver_cron_response(
     assert self.sessions is not None
     # Resolved before the Slack leg so a Slack-less install still delivers.
     delivered = await self._deliver_cron_to_channel(
-        self._cron_origin_key(parent_key), text, actor_key=parent_key
+        self._cron_origin_key(parent_key), text, actor_key=parent_key, markdown=True
     )
     # One surface per response. The channel that scheduled the job is the one
     # its owner is watching, so a Slack owner DM on top of it is a duplicate
@@ -121,11 +124,8 @@ async def _deliver_cron_response(
     # it off before conversion is what makes the controls independent of what
     # conversion (and its 39,000-char self-truncation) does to the tail.
     text, options = extract_options(text)
-    # render_for_slack IS the redaction boundary here -- it normalises ANSI
-    # first so a credential broken up by escapes cannot be reassembled by the
-    # strip inside to_slack_mrkdwn, and redacts again after conversion.
-    for part in render_for_slack(text, limit=_CRON_MSG_LIMIT):
-        await self.slack.post_message(channel, part, thread_ts)
+    # post_reply_text is the redaction boundary here.
+    await post_reply_text(self.slack, channel, text, thread_ts, limit=_CRON_MSG_LIMIT)
     if options:
         try:
             # Tokened like every other producer. An untokened control has no
@@ -156,6 +156,7 @@ async def _deliver_channel_reply(
     *,
     resolved_link: tuple[ChannelLink, bool] | None = None,
     caller: str = "subagent",
+    markdown: bool = False,
 ) -> bool:
     """Deliver unattended output to the non-Slack channel conversation behind a session.
 
@@ -176,6 +177,10 @@ async def _deliver_channel_reply(
     surfaces share this leg (subagent completions and cron runs), and an
     allow-list decision recorded against the wrong one is an audit trail
     that points at a principal which never made the send.
+
+    ``markdown`` is True only for an agent's own reply or result; host text
+    (failure alerts, task-run and approval notices) goes out as written
+    (``send_channel_parts``).
 
     Returns True when the reply reached the channel; False degrades the
     caller to dashboard-notification-only. Never raises: a delivery
@@ -238,6 +243,7 @@ async def _deliver_channel_reply(
             parts,
             thread_id=resolved.thread_id,
             require_confirmation=True,
+            markdown=markdown,
         ):
             logger.warning(
                 "%s reply: %s returned no message id for %s; treating as undelivered",
@@ -340,7 +346,8 @@ async def _deliver_result(
     """Route a background result to the right surface.
 
     ``deliver`` values:
-    - ``prompt:dashboard:<slot>`` → send as user prompt to dashboard slot (triggers agent turn)
+    - ``prompt:dashboard:<slot>`` → send as the gateway's prompt to dashboard slot
+      (an ``inject`` row; triggers agent turn)
     - ``dashboard:<slot>`` → inject into existing dashboard chat slot
     - ``dashboard``        → create new dashboard chat slot
     - ``slack:<chan>:<ts>`` → reply to Slack thread
@@ -371,13 +378,32 @@ async def _deliver_result(
         except Exception:
             logger.debug("heartbeat default_deliver lookup failed", exc_info=True)
     body = f"{task_summary}\n\n{result_text}"
+    # The bell note names its dashboard copy (notifMeta.tsx), so its title reads
+    # in the dashboard's language; the body, the task and its result, stays as written.
+    note_copy = {"id": "heartbeat_result"}
+
+    # A Reconnect clears ``self.slack`` for its window. Slack-bound delivery
+    # waits for that attempt and reads the client it publishes once, so a
+    # report finishing inside the window is posted instead of skipped; when
+    # the attempt fails, the Slack-only branch keeps it as a notification.
+    slack_lost_to_reconnect = False
+    if self.slack is None and (not deliver or deliver.startswith("slack")):
+        from kiro_crew.slack.reconnect import (
+            client_lost_to_reconnect,
+            reconnect_in_progress,
+            wait_for_reconnect,
+        )
+
+        slack_lost_to_reconnect = reconnect_in_progress(self) or client_lost_to_reconnect(self)
+        await wait_for_reconnect(self)
+    slack = self.slack
 
     # ── silent: log only ──
     if deliver == "silent":
         logger.info("%s (silent): %s", title, task_summary)
         return
 
-    # ── prompt:dashboard:<slot> → send as user prompt to slot (triggers agent turn) ──
+    # ── prompt:dashboard:<slot> → send as the gateway's prompt to slot (triggers agent turn) ──
     if deliver.startswith("prompt:dashboard:"):
         slot_name = deliver.removeprefix("prompt:dashboard:")
         if not slot_name:
@@ -405,7 +431,10 @@ async def _deliver_result(
                 else:
                     prompt = prefix + result_text
                 # Lazy import avoids circular dependency (chat → gateway)
+                import functools
+
                 from kiro_crew.dashboard.chat import _run_chat
+                from kiro_crew.dashboard.chat_utils_injected_rows import HEARTBEAT_PROMPT_KIND
 
                 sel().log_api_access(
                     caller="heartbeat",
@@ -414,12 +443,30 @@ async def _deliver_result(
                     source="gateway",
                     resources=f"requested={slot_name},resolved={slot.key}",
                 )
-                ran = slot.enqueue_or_run_prompt(prompt, _run_chat, self.dashboard_state)
+                from kiro_crew.dashboard.session_deliver import drain_behind_waiting
+
+                # The gateway's words, not the person's: an `inject` row on the run
+                # and queued paths alike, and a synthetic payload for its turn, sent
+                # as injected context, so a picture its text names stays a path.
+                # On an idle slot it queues behind entries already waiting there and
+                # the queue drains, so it never runs ahead of an older entry.
+                ids_before = {item["id"] for item in slot._queue}
+                ran = slot.enqueue_or_run_prompt(
+                    prompt,
+                    functools.partial(_run_chat, _synthetic_payload=True, _text_injected=True),
+                    self.dashboard_state,
+                    gateway_prompt_kind=HEARTBEAT_PROMPT_KIND,
+                    behind_waiting=True,
+                )
+                if not ran and not slot.running:
+                    ran = await drain_behind_waiting(self.dashboard_state, slot, ids_before)
                 if ran:
                     # Only push UI updates when the prompt actually started —
                     # queued prompts produce no visible change until dequeued.
                     self.dashboard_state.push_slots_update()
-                    self.dashboard_state.notify("heartbeat", title, body, meta={"slot": slot.key})
+                    self.dashboard_state.notify(
+                        "heartbeat", title, body, meta={"slot": slot.key}, i18n=note_copy
+                    )
                 else:
                     logger.info(
                         "Heartbeat prompt queued for busy slot %s (queue depth=%d)",
@@ -454,7 +501,9 @@ async def _deliver_result(
                 )
                 slot.append("assistant", f"{title}\n\n{result_text}", "msg msg-a")
                 self.dashboard_state.push_slots_update()
-                self.dashboard_state.notify("heartbeat", title, body, meta={"slot": slot.key})
+                self.dashboard_state.notify(
+                    "heartbeat", title, body, meta={"slot": slot.key}, i18n=note_copy
+                )
             else:
                 sel().log_api_access(
                     caller="heartbeat",
@@ -481,25 +530,31 @@ async def _deliver_result(
             # lock _titled so display_title returns it, and persist it so it
             # survives a gateway restart (best-effort, off the event loop).
             seed = " ".join(task_summary.split())
-            slot.title = f"💓 {seed}"[:80] if seed else title
+            slot.title = f"{seed}"[:80] if seed else title
             slot._titled = True
             await self._persist_slot_title(slot)
             slot.append("assistant", f"{title}\n\n{result_text}", "msg msg-a")
             self.dashboard_state.push_slot_title(slot.key, slot.title)
             self.dashboard_state.push_slots_update()
-            self.dashboard_state.notify("heartbeat", title, body, meta={"slot": slot.key})
+            self.dashboard_state.notify(
+                "heartbeat", title, body, meta={"slot": slot.key}, i18n=note_copy
+            )
         return
 
     # ── slack (no thread) → new Slack DM only ──
     if deliver == "slack":
-        if self.slack and self._owner_id:
+        if slack and self._owner_id:
             try:
-                channel = await self.slack.open_dm(self._owner_id)
+                channel = await slack.open_dm(self._owner_id)
                 if channel:
                     for post in _heartbeat_slack_parts(title, result_text):
-                        await self.slack.post_message(channel, post)
+                        await slack.post_message(channel, post)
             except Exception:
                 logger.exception("Heartbeat Slack delivery failed")
+        elif slack_lost_to_reconnect and self.dashboard_state:
+            # The reconnect failed: this branch sends no notification of its
+            # own, so without one the report would be lost silently.
+            self.dashboard_state.notify("heartbeat", title, body, i18n=note_copy)
         return
 
     # ── slack:<channel>[:<thread_ts>] → thread reply, else a new channel post ──
@@ -519,14 +574,14 @@ async def _deliver_result(
             # agent to append entries, so ``chan`` is untrusted input. An
             # unattended post reaches a NEW audience, which is what
             # ``api_send_message``'s tracked-channel allowlist governs.
-            allowed = bool(chan and CHANNEL_ID_RE.match(chan) and is_tracked_channel(chan))
+            allowed = bool(chan and CHANNEL_ID_RE.fullmatch(chan) and is_tracked_channel(chan))
             owner_dm: str | None = None
-            if self.slack and not allowed and self._owner_id:
+            if slack and not allowed and self._owner_id:
                 # Resolved only off the allowed path, where it serves twice: as
                 # the fallback target, and to admit a ``slack:D...:<ts>``
                 # origin-thread reply -- the owner's own DM channel is never a
                 # tracked channel, so it cannot clear the check above.
-                owner_dm = await self.slack.open_dm(self._owner_id)
+                owner_dm = await slack.open_dm(self._owner_id)
                 if chan and owner_dm and chan == owner_dm:
                     allowed = True
             # EVERY denied routing decision is audited, including the one with
@@ -535,7 +590,7 @@ async def _deliver_result(
             # with no SEL record at all -- the one shape that leaves no trace is
             # the one an agent can author, so it is the last that should be
             # exempt. `channel=` reads as "none supplied" in the record.
-            if self.slack and not allowed:
+            if slack and not allowed:
                 sel().log_api_access(
                     caller="heartbeat",
                     operation="heartbeat_channel_deliver",
@@ -548,7 +603,7 @@ async def _deliver_result(
                     "falling back to the owner DM",
                     chan,
                 )
-            if self.slack and allowed:
+            if slack and allowed:
                 # An unattended post to an operator-named channel is egress to
                 # a non-owner audience, so it lands on the audit trail like the
                 # sibling dashboard-deliver branches.
@@ -562,25 +617,25 @@ async def _deliver_result(
                 for post in _heartbeat_slack_parts(title, result_text):
                     # A split report threads under its own first part rather
                     # than posting N top-level messages into the channel.
-                    posted_ts = await self.slack.post_message(chan, post, ts)
+                    posted_ts = await slack.post_message(chan, post, ts)
                     ts = ts or posted_ts
-            elif self.slack and owner_dm:
+            elif slack and owner_dm:
                 for post in _heartbeat_slack_parts(title, result_text):
-                    await self.slack.post_message(owner_dm, post)
+                    await slack.post_message(owner_dm, post)
         except Exception:
             logger.exception("Heartbeat Slack delivery failed")
         if self.dashboard_state:
-            self.dashboard_state.notify("heartbeat", title, body)
+            self.dashboard_state.notify("heartbeat", title, body, i18n=note_copy)
         return
 
     # ── default: Slack DM + dashboard notification ──
-    if self.slack and self._owner_id:
+    if slack and self._owner_id:
         try:
-            channel = await self.slack.open_dm(self._owner_id)
+            channel = await slack.open_dm(self._owner_id)
             if channel:
                 for post in _heartbeat_slack_parts(title, result_text):
-                    await self.slack.post_message(channel, post)
+                    await slack.post_message(channel, post)
         except Exception:
             logger.exception("Heartbeat Slack delivery failed")
     if self.dashboard_state:
-        self.dashboard_state.notify("heartbeat", title, body)
+        self.dashboard_state.notify("heartbeat", title, body, i18n=note_copy)

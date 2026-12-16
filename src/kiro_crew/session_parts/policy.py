@@ -54,9 +54,9 @@ _CLOSE_ALL_CONCURRENCY = 8
 # SessionManager.drain_active_turns). Kept small: a restart must stay snappy, and
 # a turn that will not reach a safe boundary in this window is unlikely to in any
 # reasonable one — on timeout we fall through to the (SIGTERM-first) kill path.
-# This is the co-operative drain the empty-response-after-Make-Live incident
-# needed; the subsequent SIGTERM grace (AcpRuntime 5s / AcpClient 3s) is what
-# then lets kiro-cli release its native-session lock.
+# Without this drain a Make-Live cutover can leave a turn with an empty
+# response; the SIGTERM grace that follows (AcpRuntime 5s / AcpClient 3s) lets
+# kiro-cli release its native-session lock.
 _DRAIN_ACTIVE_TURNS_TIMEOUT_SECS = 5.0
 
 # Bound on the won-race stale-retry recursion in get_or_create. Each retry
@@ -93,13 +93,22 @@ POOL_DECISIONS: frozenset[str] = frozenset(
         "bypass_resume",
         "bypass_stateless",
         "bypass_member",
+        "bypass_app_launch",
         "bypass_restricted_context",
         "bypass_member_context",
         "bypass_cwd",
         "bypass_env",
         "bypass_shared_scratch",
+        "bypass_remote_environment",
         "bypass_backend_override",
         "bypass_effort",
+        "bypass_crew_oauth_bridge",
+        "bypass_subagent_mcp",
+        "bypass_parent_denies",
+        "bypass_session_masks",
+        "bypass_spawn_policy",
+        "bypass_model_at_launch",
+        "bypass_required_run",
         "disabled",
         "other",
     }
@@ -140,11 +149,9 @@ CONSOLIDATE_KEY = "_consolidate"
 # suffixed keys, so a prefix would only claim names it never uses.
 _STATELESS_KEYS = frozenset({CONSOLIDATE_KEY})
 
-# Kiro agent the background session runs as. Named once because it is needed in
-# TWO places — the provider factory call AND the ``_Session`` record — and when
-# only the factory got it, ``_Session.agent`` stayed at its "" default, so every
-# consumer reading ``sess.agent`` (e.g. ``runtime_pids``) saw the background
-# session as agent-less.
+# Kiro agent the background session runs as. Both the provider factory call and
+# the ``_Session`` record need it, or readers of ``sess.agent`` (``runtime_pids``)
+# see the background session as agent-less.
 BACKGROUND_AGENT = "kirocrew-lite"
 
 
@@ -228,17 +235,11 @@ _COMPACT_RESULT_WAIT_FLOOR_SECS = 5.0
 def _compact_result_wait_secs(elapsed: float, budget: float = COMPACT_WAIT_TIMEOUT_SECS) -> float:
     """Inner deadline for the async compaction-status wait.
 
-    The FULL remainder of the shared compaction ``budget`` after ``elapsed``
-    seconds — never less, so a compaction completing in the final seconds of
-    the budget is not abandoned early. The outer ``asyncio.wait_for`` carries
-    ``_COMPACT_RESULT_WAIT_MARGIN_SECS`` of headroom on top, keeping this
-    wait's graceful "no result" diagnostic reachable. Clamped to a floor so
-    the wait can never be zero or negative.
-
-    ``budget`` defaults to ``COMPACT_WAIT_TIMEOUT_SECS``; the automatic path
-    passes the effective budget (``_resolve_compact_wait_secs``), so a config
-    key raising the budget raises this inner wait with it rather than leaving
-    it clamped at the built-in default minus elapsed.
+    The FULL remainder of ``budget`` after ``elapsed``, so a compaction finishing
+    late is not abandoned, clamped to a floor so it is never zero or negative. The
+    outer ``asyncio.wait_for`` adds ``_COMPACT_RESULT_WAIT_MARGIN_SECS`` on top.
+    The automatic path passes ``_resolve_compact_wait_secs``, so a configured
+    budget raises this wait too.
     """
     return max(
         _COMPACT_RESULT_WAIT_FLOOR_SECS,
@@ -275,14 +276,10 @@ _COMPACT_MIN_EFFECT_PCT_POINTS = 5.0
 # _COMPACT_MIN_EFFECT_PCT_POINTS) while the confirmed reading is still AT OR
 # ABOVE this percentage has not restored usable headroom: the very next turn
 # re-crosses the trigger threshold, and on the task runner the next prompt
-# itself may not fit. Such a session is reset — with its native resume
-# sid cleared, so the overflowed conversation is not reloaded — instead of
-# limping through compact/cooldown cycles. Every compaction caller gets this,
-# not just the task runner's post-compaction verification.
-# The escalation rides the verdict settle (not a raw re-read after compact())
-# because only a settled reading has passed the measurability rules — a raw
-# re-read can be unknown (kiro zeroes + flags stats) or stale (a backend that
-# never reset them), and resetting on either would destroy a healthy session.
+# itself may not fit. Every compaction caller then resets the session with its
+# native resume sid cleared, so the overflowed conversation is not reloaded.
+# Decided on the settled verdict, not a raw re-read after compact(): a raw read can
+# be unknown or stale, and resetting on either would destroy a healthy session.
 _POST_COMPACT_RESET_PCT = 95.0
 
 
@@ -290,9 +287,8 @@ class _CompactCallback(Protocol):
     # Mirrors ``session_compaction.CompactCallback`` exactly, including ``outcome``:
     # this facade re-declares the shape so callers need not import the coordinator,
     # and a narrower copy here makes the two disagree about what a registration must
-    # accept. ``outcome`` says WHICH arm ran -- compacted or recycled -- because a
-    # recycle is equally "successful" to a caller that only needs headroom, and a
-    # surface told only ``success`` announced a summary that never happened.
+    # accept. ``outcome`` says WHICH arm ran (compacted or recycled): both count as
+    # ``success``, and a surface must not announce a summary after a recycle.
     async def __call__(  # noqa: E704
         self,
         key: str,
@@ -323,19 +319,14 @@ _GEN_SUFFIX_RE = re.compile(r"^gen\d+$")
 def _opt_out_key(key: str) -> str:
     """The key an automatic-mirroring refusal is stored under.
 
-    The durable BUCKET, never the generation-suffixed session key. The refusal is
-    a preference about the CONVERSATION, not about one session — the same reason
-    the per-route model choice is not keyed by session — and generations rotate
-    on ``/new`` and on the configured idle/daily reset. Keyed per generation, an
-    idle rotation would silently undo the user's "off" with no action on their
-    part, and every rotated generation would strand its own row that pruning is
-    forbidden to collect. Bucket-keyed, one conversation holds one such row.
+    The durable BUCKET, never the generation-suffixed session key: the refusal is
+    about the CONVERSATION, and generations rotate on ``/new`` and idle/daily
+    resets. Keyed per generation, a rotation would silently undo the user's "off"
+    and strand a row pruning may not collect.
 
-    The suffix is stripped textually rather than through the canonical parser,
-    because the shapes that most need it are the ones the parser rejects: a
-    ``dm_scope="unified"`` bucket is ``unified:{agent}``, which is too short for
-    the §9 grammar, so a parser-only rule would leave unified conversations keyed
-    per generation — exactly the bug this function exists to prevent.
+    Stripped textually, not through the canonical parser: a ``dm_scope="unified"``
+    bucket (``unified:{agent}``) is too short for the §9 grammar, so a parser-only
+    rule would key unified conversations per generation.
     """
     canon = canonical_key(key)
     head, sep, tail = canon.rpartition(":")
@@ -371,7 +362,8 @@ def _session_model(
     through :func:`resolve_effective_model`, the resolver the dashboard's model
     chip reads, so a session and its chip cannot disagree. A caller's own model
     (a slot pin) outranks this and is handled before it is reached; below it,
-    highest first: the crew's pin, the bound template's pin, the app's
+    highest first: the crew's pin, the bound template's model (the user's
+    ``templates.<name>.model``, else the template's pin), the app's
     ``apps.<name>.model`` (*app_name*), the global ``agent.model``, the
     installed agent file. ``""`` and ``"auto"`` inherit at every tier.
 
@@ -383,8 +375,8 @@ def _session_model(
 
     Every tier is scoped to the backend that will run the session, chosen by the
     same per-session selection the provider factory makes from *session_key* and
-    *backend_override*: a member DM routed to another harness keeps a pin that
-    harness serves.
+    *backend_override*: a member DM (or a crewmate's own worker) routed to another
+    harness keeps a pin that harness serves.
 
     Returns ``None`` when every tier defers, leaving the backend to pick. A
     resolver error also returns ``None``, with a warning: the provider factory
@@ -394,16 +386,30 @@ def _session_model(
     Blocking I/O (globs + reads ``~/.kiro/agents/*.json``): call in an executor.
     """
     from kiro_crew.config.loader import resolve_effective_model
-    from kiro_crew.members import is_member_session_key, select_provider_backend
+    from kiro_crew.members import (
+        is_crewmate_worker_session,
+        is_member_session_key,
+        select_provider_backend,
+    )
 
     try:
         backend: str | None = None
-        if backend_override is not None or is_member_session_key(session_key):
+        if (
+            backend_override is not None
+            or is_member_session_key(session_key)
+            or is_crewmate_worker_session(session_key)
+        ):
+            from kiro_crew.crewmate_harness import crewmate_backend_pin
+
             backend = select_provider_backend(
                 session_key,
                 cfg.agent.member_acp_backend,
                 cfg.agent.acp_backend,
                 backend_override=backend_override,
+                crew_backend=(
+                    crewmate_backend_pin(cfg, session_key) if backend_override is None else None
+                ),
+                required_pick=None,
             )
         crew_name = _resolve_allocation_crew_identity(cfg, agent, crew_agent)
         if crew_name and crew_name in cfg.agents:

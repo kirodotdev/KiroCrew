@@ -120,12 +120,11 @@ def parse_gh_stderr(raw: str, *, now: float | None = None) -> GhFailure:
     return GhFailure(CATEGORY_TRANSIENT, status, retry_at, False)
 
 
-_RE_RETRY_AFTER_TEXT = re.compile(r"\bretry-?after[:\s=]+(\d+)\b", re.IGNORECASE)
 _RE_RESET_TEXT = re.compile(r"\bx-ratelimit-reset[:\s=]+(\d{9,13})\b", re.IGNORECASE)
 
 
 def _retry_after_in_text(raw: str) -> str | None:
-    match = _RE_RETRY_AFTER_TEXT.search(raw)
+    match = _http._RE_RETRY_AFTER_TEXT.search(raw)
     return match.group(1) if match else None
 
 
@@ -197,6 +196,14 @@ def classify_response(
         or any(marker in lowered for marker in _RATE_LIMIT_MARKERS)
         or (status == 403 and remaining == "0")
     )
+    if retry_at is None and reset is None:
+        # No header names a time, so read the one the text names, as
+        # ``parse_gh_stderr`` does. GitHub sends ``X-RateLimit-Reset`` on every
+        # reply, so only a rate limit waits for the reset its text names, and a
+        # reset already behind the clock names no wait: the backoff ladder stands.
+        retry_at = _http.parse_retry_after(_retry_after_in_text(body), clock)
+        text_reset = _http.parse_reset_epoch(_reset_in_text(body), clock) if rate_limited else None
+        reset = text_reset if text_reset is not None and text_reset > clock else None
     if rate_limited:
         return DependencySignal(
             kind=KIND_RATE_LIMITED,

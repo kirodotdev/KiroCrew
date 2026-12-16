@@ -1,12 +1,7 @@
 """``view.html``: the package shape for a page its owner WROTE, rather than composed.
 
-A ``kind="dashboard"`` package has carried one kind of view -- ``view.blocks``, a list of
-block types out of a closed catalog, drawn by host renderers. That shape cannot hold the
-pages this surface exists for: a dispatch tree, a chart, a 3D scene are layouts no fixed
-renderer knows, and a catalog that grew a type per picture would be the host writing every
-page anyway.
-
-So a view is EITHER a block list or one HTML page, never both and never neither. The page
+A view is one HTML page, since a tree, a chart or a 3D scene fits no fixed renderer. A
+stored block list is read as the page it becomes, one way. The page
 is agent-authored and may run JS, and what keeps that safe is not a check on the markup --
 it is :mod:`kiro_crew.dashboard_frame`: text-only bindings, ``connect-src 'none'``,
 ``allow-scripts`` and nothing else, over an opaque origin. The checks here are the ones
@@ -24,6 +19,7 @@ import json
 from typing import Any
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew.artifact_store import dashboard_package as dp
 from kiro_crew.artifacts import ArtifactValidationError
@@ -70,13 +66,17 @@ class TestOneViewOrTheOther:
         assert out["view"] == {"html": '<p data-dashboard-field="boards"></p>'}
         assert "blocks" not in out["view"]
 
-    def test_a_block_list_is_still_a_view(self) -> None:
-        """The shape every stored package uses today. A new view kind that invalidated
-        the old one would make this change a migration rather than an addition."""
+    def test_a_saved_block_list_is_read_as_its_page(self) -> None:
+        """One way: a stored block list is the page it becomes, whatever its
+        type -- there is no catalog left to ask."""
         out = dp.validate_package(
-            package(view={"blocks": [{"id": "b", "type": "stat", "fields": ["boards"]}]})
+            package(view={"blocks": [{"id": "b", "type": "hologram", "fields": ["boards"]}]})
         )
-        assert out["view"]["blocks"][0]["id"] == "b"
+        assert out["view"] == {
+            "html": '<section><dl><div><dt>Boards</dt><dd data-dashboard-field="boards"></dd>'
+            "</div></dl></section>"
+        }
+        assert dp.validate_package(out)["view"] == out["view"]
 
     def test_both_at_once_is_refused(self) -> None:
         """Two views is a package with no answer to "what does this page look like".
@@ -95,7 +95,7 @@ class TestOneViewOrTheOther:
 
     def test_neither_is_refused(self) -> None:
         said = refusal(package(view={}))
-        assert "html" in said and "blocks" in said
+        assert "must hold 'html'" in said
 
 
 class TestThePageItself:
@@ -290,13 +290,10 @@ def test_an_agentic_field_is_a_custom_source() -> None:
 
 
 def test_the_binding_attribute_matches_the_frame() -> None:
-    """The gate that checks a page's bindings and the frame that fills them cannot
-    disagree about what a binding IS.
+    """The binding gate and the frame agree on what a binding attribute IS.
 
-    Mirrored rather than imported: this module is on the artifact write path and the
-    frame is the panel read path's. A drift either way is silent in the worst direction
-    -- the gate would pass a page whose bindings the frame never fills, or refuse a
-    field name the frame would have filled.
+    Mirrored, not imported (write path vs. read path), so a drift would pass bindings
+    the frame never fills.
     """
     from kiro_crew import dashboard_frame
 
@@ -323,15 +320,10 @@ def test_the_page_cap_is_the_frames_own() -> None:
 
 
 class TestAScriptsOffPageStillShowsItsValues:
-    """THE BOOTSTRAP IS WHAT FILLS A BINDING, so a page mounted without it filled none.
+    """With ``scripts: false`` no bootstrap runs, so bindings are filled server-side.
 
-    With ``scripts: false`` the frame mounts under an empty sandbox and no script runs.
-    Every bound cell was drawn EMPTY and the stale band stayed hidden, so the page read
-    as a current one showing nothing -- the one thing this surface must not do.
-
-    Filled server-side instead, ESCAPED, which keeps the frame's own promise that a
-    value can never become markup: the same guarantee the ``textContent`` assignment
-    makes, made in Python.
+    The values are ESCAPED, the Python form of the ``textContent`` promise that a value
+    never becomes markup.
     """
 
     @staticmethod
@@ -388,6 +380,30 @@ class TestAScriptsOffPageStillShowsItsValues:
         page = '<p data-dashboard-field="other">author text</p>'
         assert frame.fill_bindings_as_text(page, self._read(goal="land it")) == page
 
+    def test_a_field_named_missing_is_marked_not_current(self) -> None:
+        """A field the read names in ``missing`` did not resolve, so its cell must not
+        read as a current value. The bootstrap marks it with the "not current" label in
+        the reader's language; with scripts off this fill has to set the same marker."""
+        from kiro_crew import dashboard_frame as frame
+
+        read = frame.read_payload({}, missing=["goal"], locale="de")
+        out = frame.fill_bindings_as_text('<p data-dashboard-field="goal">0 open</p>', read)
+        assert out == (
+            '<p data-dashboard-field="goal" data-dashboard-missing="true"'
+            ' data-dashboard-missing-label="nicht aktuell">0 open</p>'
+        )
+
+    def test_missing_wins_over_a_value_the_read_still_carries(self) -> None:
+        """As in the bootstrap, ``missing`` wins over presence: an old value still in
+        ``fields`` is not drawn as current. The cell keeps its own text and is marked."""
+        from kiro_crew import dashboard_frame as frame
+
+        read = frame.read_payload({"goal": "old"}, missing=["goal"])
+        out = frame.fill_bindings_as_text('<p data-dashboard-field="goal">0 open</p>', read)
+        assert ">old<" not in out
+        assert 'data-dashboard-missing="true"' in out
+        assert 'data-dashboard-missing-label="not current">0 open</p>' in out
+
     @pytest.mark.timeout(60)
     @pytest.mark.parametrize(
         ("prefix", "unit", "suffix"),
@@ -409,14 +425,9 @@ class TestAScriptsOffPageStillShowsItsValues:
     ) -> None:
         """EACH START TAG IS READ ONCE, so no page stalls the fill however it is cut.
 
-        One page per way a scan can re-read what it has read: every ``<a`` runs on to
-        the end of a page with no ``>`` after it; one tag name is cut again at every
-        ``-``; one start tag names the attribute many times, each reading on to the
-        same ``>`` and each failing at the same wrong close. A quadratic form takes
-        about a second at 16-64 KiB, and the cost grows with the square, so a page at
-        the cap holds the GIL for hours, which the ``_run`` offload cannot help. Each
-        page below is at the cap. A quadratic form does not finish it, and the
-        per-test timeout is what fails a regression: no time is asserted.
+        Each cap-sized page targets one way a scan could re-read input; a quadratic scan
+        holds the GIL for hours there. The per-test timeout fails a regression; no time
+        is asserted.
         """
         from kiro_crew import dashboard_frame as frame
 
@@ -526,3 +537,51 @@ class TestAScriptsOffPageStillShowsItsValues:
 
         page = '<b data-dashboard-field="goal" title="a>b"><i>nested</i></b>'
         assert frame.fill_bindings_as_text(page, self._read(goal="land it")) == page
+
+
+class TestThePageWearsItsTheme:
+    """A package's ``theme`` is drawn on its page: tokens on ``:root``, then its css.
+
+    The gate accepts both halves and the save tool tells the author to set the look
+    there, so a renderer that dropped them served a page in the host's plain look while
+    its author had been told the style was live.
+    """
+
+    @staticmethod
+    def _body(theme: dict[str, Any]) -> str:
+        from kiro_crew import dashboard_frame
+        from kiro_crew.dashboard.handlers import member_dashboard_fields as fields
+
+        read = dashboard_frame.read_payload({"boards": 2})
+        return fields.render_package_page(dp.validate_package(package(theme=theme)), read)
+
+    def test_the_tokens_and_the_css_reach_the_page(self) -> None:
+        body = self._body(
+            {"tokens": {"--panel-bg": "#20262a"}, "css": ".board{font-family:cursive}"}
+        )
+        assert ":root{--panel-bg:#20262a;}" in body
+        assert ".board{font-family:cursive}" in body
+        # After the host's stylesheet, so a token the package sets wins over the default.
+        assert body.index("--panel-bg:#20262a") > body.index("<style>")
+        assert body.index(".board{font-family:cursive}") < body.index(
+            '<p data-dashboard-field="boards">'
+        )
+
+    def test_a_credential_in_the_theme_is_redacted_on_the_page(self) -> None:
+        token = github_classic(seed=70)
+        body = self._body({"tokens": {}, "css": f".board{{content:'{token}'}}"})
+        assert token not in body
+        assert ".board{" in body
+
+    def test_an_empty_theme_adds_no_style(self) -> None:
+        assert self._body({"tokens": {}}).count("<style>") == 1
+
+    def test_a_theme_the_gate_would_refuse_draws_nothing(self) -> None:
+        from kiro_crew import dashboard_frame
+        from kiro_crew.dashboard.handlers import member_dashboard_fields as fields
+
+        stored = dp.validate_package(package())
+        # Written under an older validator: a css that closes the element.
+        stored["theme"] = {"tokens": {}, "css": "</style><script>alert(1)</script>"}
+        body = fields.render_package_page(stored, dashboard_frame.read_payload({"boards": 2}))
+        assert "alert(1)" not in body

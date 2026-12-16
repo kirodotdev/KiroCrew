@@ -9,7 +9,7 @@
  * dictation socket reports its own failures by `code` too, so its vocabulary
  * is here beside the availability one rather than inlined in the hook.
  */
-import { fmtBytes, fmtPercent } from '../i18n/format'
+import { fmtBytes, fmtLanguageName, fmtPercent } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 
 /** Resident speech recogniser inside the gateway process. The default, every OS. */
@@ -18,6 +18,8 @@ export const PROVIDER_LOCAL = 'local'
 export const PROVIDER_APPLE = 'apple'
 /** AWS Transcribe: off-host and paid, behind the AWS consent gate. */
 export const PROVIDER_TRANSCRIBE = 'transcribe'
+/** Codex's experimental hosted voice transport, using its own ChatGPT login. */
+export const PROVIDER_CODEX = 'codex'
 
 /**
  * What the picker offers when the backend serves no provider list. `local` and
@@ -37,7 +39,16 @@ export const FALLBACK_STREAMING_PROVIDERS = [
   PROVIDER_LOCAL,
   PROVIDER_APPLE,
   PROVIDER_TRANSCRIBE,
+  PROVIDER_CODEX,
 ]
+
+/**
+ * Which providers identify languages among `transcribe_languages`, used only
+ * while the backend has served no `language_identification_providers` list.
+ * Of the built-ins only Transcribe does; an edition provider joins through the
+ * served list.
+ */
+export const FALLBACK_LANGUAGE_IDENTIFICATION_PROVIDERS = [PROVIDER_TRANSCRIBE]
 
 /**
  * Providers whose model is a name from the downloadable catalog, so the model
@@ -63,6 +74,7 @@ export const PROVIDER_LABEL_KEY: Record<string, string> = {
   local: 'pages.settings.sttSettings.provider_local',
   apple: 'pages.settings.sttSettings.provider_apple',
   transcribe: 'pages.settings.sttSettings.provider_transcribe',
+  codex: 'pages.settings.sttSettings.provider_codex',
   // No recogniser; also where the backend lands an unknown stored provider.
   off: 'pages.settings.sttSettings.provider_off',
 }
@@ -99,17 +111,38 @@ export const UNAVAILABLE_CODE_KEY: Record<string, string> = {
   stt_model_missing: 'pages.settings.sttSettings.unavailable_model_missing',
   stt_apple_unsupported: 'pages.settings.sttSettings.unavailable_apple_unsupported',
   stt_apple_needs_toolchain: 'pages.settings.sttSettings.unavailable_apple_needs_toolchain',
+  stt_codex_missing: 'pages.settings.sttSettings.unavailable_codex_missing',
+  stt_codex_extra_missing: 'pages.settings.sttSettings.unavailable_codex_extra',
+  stt_codex_login_required: 'pages.settings.sttSettings.unavailable_codex_login',
+  stt_codex_voice_unavailable: 'pages.settings.sttSettings.unavailable_codex_voice',
+  stt_codex_failed: 'pages.settings.sttSettings.unavailable_codex_failed',
+  stt_codex_sandbox_unavailable: 'pages.settings.sttSettings.unavailable_codex_sandbox',
+  stt_codex_cli_unresolved: 'pages.settings.sttSettings.unavailable_codex_cli_unresolved',
 }
 
 /**
  * Refusals where the recogniser IS installed but could not be, or would not be, loaded.
  * The Status badge shows "not working" for these, not "not installed".
  */
+/**
+ * A registered provider's own check said it cannot run now. Nothing is missing
+ * from the host, so the Status badge says "unavailable", not "not installed".
+ */
+export const CODE_PROVIDER_UNAVAILABLE = 'stt_provider_unavailable'
+
+/** The provider is set to Off: nothing is missing, recognition is switched off. */
+export const CODE_PROVIDER_OFF = 'stt_provider_off'
+
 export const INSTALLED_BUT_REFUSED_CODES: ReadonlySet<string> = new Set([
   'stt_import_failed',
   'stt_unsupported_cpu',
   'stt_load_crashed',
   'stt_native_probe_crashed',
+  'stt_codex_login_required',
+  'stt_codex_voice_unavailable',
+  'stt_codex_failed',
+  'stt_codex_sandbox_unavailable',
+  'stt_codex_cli_unresolved',
 ])
 
 /**
@@ -144,6 +177,8 @@ export function unavailableMessage(code: string, detail = ''): string {
  *   - `stt_model_missing` gets a modal-specific sentence — its generic fallback
  *     would wrongly say "provider isn't installed" when only the model is absent —
  *     naming the real cause and pointing at the modal's own Open settings button;
+ *   - `stt_provider_off` gets a modal-specific sentence too: its generic
+ *     fallback would call the deliberate "Off" choice a missing install;
  *   - everything else returns '' so the caller shows its generic, button-backed
  *     fallback rather than a "below" the modal does not have.
  */
@@ -153,11 +188,21 @@ const MODAL_SAFE_UNAVAILABLE_CODES = new Set([
   'stt_import_failed',
   'stt_apple_unsupported',
   'stt_apple_needs_toolchain',
+  'stt_codex_missing',
+  'stt_codex_extra_missing',
+  'stt_codex_login_required',
+  'stt_codex_voice_unavailable',
+  'stt_codex_failed',
+  'stt_codex_sandbox_unavailable',
+  'stt_codex_cli_unresolved',
 ])
 
 export function modalUnavailableMessage(code: string): string {
   if (code === 'stt_model_missing') {
     return i18nT('components.voiceDisabledModal.model_not_downloaded_open_settings')
+  }
+  if (code === CODE_PROVIDER_OFF) {
+    return i18nT('components.voiceDisabledModal.provider_off_open_settings')
   }
   return MODAL_SAFE_UNAVAILABLE_CODES.has(code) ? unavailableMessage(code) : ''
 }
@@ -204,6 +249,18 @@ export const STREAM_ERROR_CODE_KEY: Record<string, string> = {
  */
 export function localeLanguage(code: string): string {
   return code.split('-', 1)[0]
+}
+
+/**
+ * A locale code as a picker option: the language's name in the app language for
+ * the reader, then the code, which is what tells two dialects apart. Shared by
+ * the Speech-to-Text and Text-to-Speech Language pickers.
+ */
+export function languageOptionLabel(code: string): string {
+  return i18nT('pages.settings.sttSettings.language_option', {
+    name: fmtLanguageName(localeLanguage(code)),
+    code,
+  })
 }
 
 /**

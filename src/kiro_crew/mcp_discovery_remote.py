@@ -1,9 +1,13 @@
 """Probing a remote (HTTP) MCP server.
 
-``_probe_remote`` sends the ``initialize`` and ``tools/list`` handshake over HTTP
-with the server's headers expanded, tells a server that needs authorization from
-one that failed, and reads the bearer challenge and the runtime grant that decide
-which.
+``_probe_remote`` SSRF-vets the configured url through
+``link_unfurl.vet_unfurl_url`` and pins the connection to the vetted address, then
+sends the ``initialize`` and ``tools/list`` handshake over HTTP with the server's
+headers expanded, tells a server that needs authorization from one that failed,
+and reads the bearer challenge and the runtime grant that decide which. The vet is
+why a server url naming a link-local or cloud metadata address is refused before
+the handshake instead of having the gateway POST to it and reflect the reply onto
+the dashboard row; a public, loopback or private server is probed as before.
 
 :mod:`kiro_crew.mcp_discovery` stays the import path and the patch surface for
 every name here; that module's comment lists the owners.
@@ -16,6 +20,7 @@ import logging
 import re
 import time
 from collections.abc import Mapping
+from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 
@@ -31,8 +36,14 @@ from kiro_crew.mcp_discovery_probe_state import (
 from kiro_crew.mcp_discovery_server_info import McpServerInfo
 from kiro_crew.mcp_gateway.secret_uri import remote_header_secret_ref_error
 from kiro_crew.mcp_grant import grant_observed
+from kiro_crew.mcp_grant_kas import kas_grant_observed
 
 logger = logging.getLogger("kiro_crew.mcp_discovery")
+
+#: A probe's error for ``headers`` that are not a map of header names to values.
+_HEADERS_NOT_A_MAP_ERROR = (
+    'headers must be an object of header names to values, like {"Authorization": "Bearer ..."}'
+)
 
 
 async def _read_jsonrpc_response(resp: aiohttp.ClientResponse) -> dict:
@@ -88,6 +99,7 @@ def _expand_header_placeholders(
         _ENV_VAR_PLACEHOLDER,
         _expand_env_placeholders,
         _placeholder_source_env,
+        _placeholder_value,
     )
 
     source = _placeholder_source_env()
@@ -99,7 +111,7 @@ def _expand_header_placeholders(
                 # The same lookup _expand_env_placeholders performs against the
                 # same source view; a miss stays literal and contributes no
                 # scrub entry (the literal is not a secret).
-                hit = source.get(match.group(1))
+                hit = _placeholder_value(source, match.group(1))
                 if hit is not None:
                     resolved.append(hit)
             expanded[name] = _expand_env_placeholders(value, source=source)
@@ -184,8 +196,99 @@ def _is_bearer_challenge(header_value: str) -> bool:
     return bool(params.get("scope", "").split())
 
 
-async def _runtime_grant_present(mcp_url: str, name: str) -> bool | None:
-    """Whether the kiro-cli runtime holds an OAuth grant for ``mcp_url``.
+async def advertises_protected_resource(mcp_url: str) -> bool:
+    """Whether a server whose ``401`` carried no challenge publishes OAuth metadata.
+
+    The MCP authorization spec lets a server leave ``resource_metadata`` out of
+    ``WWW-Authenticate``, and a client then reads the RFC 9728 document at the
+    server's well-known path, path-inserted first, then the root. A gateway in
+    front of a server can also rename the header, so a bare ``401`` is all the
+    probe sees. The fetch and the checks are the Connections discovery's own
+    (``mcp_oauth_discovery._fetch_json``: vetted public HTTPS on 443, pinned, no
+    redirects, size-bounded; ``l0_probe._read_resource_metadata``: the document
+    covers this url's origin and names an HTTPS authorization server). The
+    document's ``resource`` must also be this endpoint itself
+    (``tool_aliases.normalized_endpoint``): a root document for a sibling path on
+    the same origin says nothing about this one.
+    Nothing in the document is followed. Any failure reads as "no".
+    """
+    from kiro_crew.connections.l0_probe import _read_resource_metadata, _resource_metadata_urls
+    from kiro_crew.connections.tool_aliases import normalized_endpoint
+    from kiro_crew.mcp_oauth_discovery import _FETCH_ERRORS, _fetch_json
+
+    want = normalized_endpoint(mcp_url)
+    for url in _resource_metadata_urls(mcp_url):
+        try:
+            document = await _fetch_json(url)
+            _read_resource_metadata(document, mcp_url)
+        except _FETCH_ERRORS:
+            continue
+        resource = document.get("resource")
+        values = resource if isinstance(resource, list) else [resource]
+        if want is not None and any(normalized_endpoint(v) == want for v in values):
+            return True
+    return False
+
+
+# A Location header is untrusted input too, and the row shows it.
+_MAX_REDIRECT_TARGET_LEN = 256
+
+
+def _redirect_error(status: int, resp_headers: Mapping[str, str], url: str) -> str:
+    """The row's error for a non-200 reply: ``HTTP <status>``, naming a redirect's target.
+
+    The probe never follows a redirect (see :func:`_probe_remote`), but kiro-cli
+    does, so a server that answers ``/mcp`` with a 307 to ``/mcp/`` (Starlette's
+    trailing-slash redirect) works in a session while its row reads ``HTTP 307``.
+    Naming where it points is the fix the operator needs: the configured url.
+
+    Only the scheme, host, port and path are shown. The target is resolved
+    against the configured url, whose userinfo or query can hold a credential the
+    server echoed back, so userinfo, query and fragment are dropped. A Location
+    that is not an http(s) url, or that does not parse, adds nothing.
+    """
+    error = f"HTTP {status}"
+    if not 300 <= status < 400:
+        return error
+    location = resp_headers.get("Location", "")
+    if not isinstance(location, str) or not location.strip():
+        return error
+    try:
+        target = urlsplit(urljoin(url, location.strip()))
+        host = target.hostname
+        port = target.port
+    except ValueError:
+        return error
+    if target.scheme not in ("http", "https") or not host:
+        return error
+    if ":" in host:
+        host = f"[{host}]"
+    shown = f"{target.scheme}://{host}{f':{port}' if port is not None else ''}{target.path or '/'}"
+    if len(shown) > _MAX_REDIRECT_TARGET_LEN:
+        return error
+    return f"{error}, redirects to {shown}"
+
+
+async def _runtime_grant_present(
+    mcp_url: str, name: str, *, has_headers: bool = False
+) -> bool | None:
+    """Whether either runtime holds an OAuth grant for ``mcp_url``.
+
+    Two stores answer: kiro-cli's cache (below) and, for the KAS backend, the
+    grant vault Crew keeps for the engine (:mod:`kiro_crew.mcp_grant_kas`, checked
+    by entry name only). Either holding a grant is ``True``; ``False`` needs BOTH
+    to say definitively absent; anything else is ``None``. Both are consulted
+    whatever the configured backend: the backend can differ per agent and per
+    route, and a held grant is a fact about this machine either way. The KAS
+    lookup first resolves the fail-closed ``agent.kas_persist_mcp_sign_in`` setting
+    off the event loop. With persistence off it answers ``False`` without reading
+    the vault or emitting an SEL event: entries left there are not live grants.
+
+    ``has_headers``: a url entry with headers never reaches the engine as that url
+    with those headers (Crew strips them or turns the entry into a local bridge),
+    so the engine's key cannot be derived from the config. The KAS side then
+    answers ``None``, and such a row reads "Not verified" unless kiro-cli's cache
+    holds the grant.
 
     Three-valued on purpose. ``True``/``False`` are observations; **``None`` means
     the question could not be answered**, and the caller must not let that reach
@@ -226,11 +329,44 @@ async def _runtime_grant_present(mcp_url: str, name: str) -> bool | None:
     # the row into "Sign-in required". The mint's polling watcher keeps the
     # default, where only the acted-on TRUE is recorded.
     present = await grant_observed(mcp_url, audit_absence=True)
-    if present is None:
-        # ``name``, never ``mcp_url``: a user-added endpoint can carry a credential
-        # in its userinfo or query string, and this line lands in gateway.log.
-        logger.debug("MCP probe [%s]: grant presence unreadable", name)
-    return present
+    if present is True:
+        # Decided: the vault is not read, so no second SEL event is written.
+        return True
+    kas_present = None if has_headers else await kas_grant_observed(mcp_url)
+    if kas_present is True:
+        return True
+    if present is False and kas_present is False:
+        return False
+    # ``name``, never ``mcp_url``: a user-added endpoint can carry a credential
+    # in its userinfo or query string, and this line lands in gateway.log.
+    logger.debug("MCP probe [%s]: grant presence not verified", name)
+    return None
+
+
+async def _record_grant_presence(server: McpServerInfo) -> None:
+    """Set ``auth_grant_present``: Crew's vault when Crew holds the sign-in, else the runtimes'."""
+    from kiro_crew.connections import crew_oauth
+
+    # The owner key first: an owner server named for a yielding card's slug also
+    # passes ``owns``, but its grant is not under the slug.
+    key = await asyncio.to_thread(
+        crew_oauth.routed_custom_key,
+        server.name,
+        server.url,
+        server.headers,
+        server.declared_type,
+    )
+    if not key and await asyncio.to_thread(crew_oauth.owns, server.name):
+        key = server.name
+    if key:
+        # Crew serves this server to KAS chats through its proxy, so kiro-cli's
+        # cache and the KAS vault are not where its grant lives.
+        server.auth_crew_held = True
+        server.auth_grant_present = await asyncio.to_thread(crew_oauth.holds_grant, key)
+        return
+    server.auth_grant_present = await _runtime_grant_present(
+        server.url, server.name, has_headers=bool(server.headers)
+    )
 
 
 async def _probe_remote(
@@ -238,6 +374,9 @@ async def _probe_remote(
 ) -> McpServerInfo:
     """Probe a remote Streamable HTTP MCP server via POST."""
     server.status = "probing"
+    # Cleared for the reason the stdio probe clears it: the row arrives with the
+    # cached error, and only a failing path below may write one.
+    server.error = ""
     server.probed_at = time.time()
     server.probe_mode = "handshake"
     # Each probe is the sole authority for its own authorization evidence, so it
@@ -247,6 +386,21 @@ async def _probe_remote(
     # required" for a server that never asked for one.
     server.auth_challenge = False
     server.auth_grant_present = None
+    server.auth_crew_held = False
+    # ``headers`` maps header names to values. A hand-edited entry can hold a
+    # string such as ``"Authorization: Bearer ..."`` or a list there instead,
+    # and the request below reads it by name, so without this the error would be
+    # Python's own attribute message, which names nothing the person wrote. Not
+    # contacted: the server would be asked without the credential the entry
+    # meant to send. An EMPTY one (``""``, ``[]``, ``null``) declares no headers
+    # and probes like an entry without any, the rule a stdio ``env`` follows.
+    if server.headers and not isinstance(server.headers, Mapping):
+        server.sent_headers, server.resolved_header_values = None, []
+        server.status = "error"
+        server.error = _HEADERS_NOT_A_MAP_ERROR
+        logger.warning("MCP probe failed [%s]: headers is not an object", server.name)
+        _cache_probe(server)
+        return server
     refusal = remote_header_secret_ref_error(server.headers)
     if refusal:
         # Not contacted: the header would reach the server as the literal
@@ -257,7 +411,37 @@ async def _probe_remote(
         server.error = refusal
         _cache_probe(server)
         return server
+
+    # SSRF vet before any connection. ``server.url`` comes from the configured
+    # MCP entry, and a sandboxed process can append one to
+    # ``~/.kiro/crew/mcp.json``; unvetted, a url naming the cloud metadata
+    # endpoint would have the gateway POST this handshake there and reflect the
+    # reply onto the dashboard row, past the IMDS floor that fences the agent's
+    # own shell. Reuse ``link_unfurl``'s vet -- the one the link preview,
+    # calendar, WeCom and OAuth-discovery fetches already share -- and dial only
+    # the address it approved, so a DNS answer cannot change under the probe.
+    # Two opt-ins fit it to an operator-configured MCP endpoint:
+    # ``allow_any_port`` (servers run on :8443 / :8000 / :3000) and
+    # ``allow_private`` (an app backend on 127.0.0.1 or a LAN dev server is a
+    # normal target, one kiro-cli itself connects to). So a link-local or metadata
+    # address is refused, and a public, loopback or private one is probed.
+    # Imported function-locally for the same reason ``_expand_header_placeholders``
+    # defers its import: to keep ``link_unfurl`` off the import graph of the many
+    # consumers that never probe a remote server.
+    from kiro_crew.link_unfurl import UnfurlRejected, pinned_connector, vet_unfurl_url
+
     try:
+        probe_timeout = _get_probe_timeout()
+        # Blocking getaddrinfo, so off the event loop -- the offload the
+        # link-preview and OAuth-discovery fetches use for the same vet -- and
+        # inside the probe timeout, as aiohttp's own lookup was: a stalled
+        # resolver reports ``timeout`` instead of holding the probe's slot. The
+        # vetted result carries the approved addresses the connector is pinned to
+        # below, so there is no second lookup for a rebind to poison.
+        vetted = await asyncio.wait_for(
+            asyncio.to_thread(vet_unfurl_url, server.url, allow_any_port=True, allow_private=True),
+            timeout=probe_timeout,
+        )
         init_body = {
             "jsonrpc": "2.0",
             "id": 1,
@@ -273,7 +457,7 @@ async def _probe_remote(
         # the row because redaction must key on the values that actually left
         # the process (see McpServerInfo.redaction_headers).
         server.sent_headers, server.resolved_header_values = _expand_header_placeholders(
-            server.headers
+            server.headers or {}
         )
         hdrs = {
             **server.sent_headers,
@@ -281,9 +465,22 @@ async def _probe_remote(
             "Accept": "application/json, text/event-stream",
         }
 
-        timeout = aiohttp.ClientTimeout(total=_get_probe_timeout())
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(server.url, json=init_body, headers=hdrs) as resp:
+        timeout = aiohttp.ClientTimeout(total=probe_timeout)
+        # Pin the connection to the vetted address(es): the Host header and TLS
+        # SNI still come from ``server.url`` (a public server's cert keeps
+        # verifying), but the socket can only reach what the vet approved.
+        async with aiohttp.ClientSession(
+            timeout=timeout, connector=pinned_connector(vetted)
+        ) as session:
+            # Redirects are not followed, on every POST below. aiohttp would
+            # follow a 307/308 with the body, and a Location naming an IP literal
+            # is dialed without asking the pinned resolver, so a vetted public
+            # host could hand the handshake to an unvetted address. The L1 smoke
+            # probe (``connections/l1_smoke.py``) refuses redirects for the same
+            # handshake; a redirect here reports as its HTTP status and target.
+            async with session.post(
+                server.url, json=init_body, headers=hdrs, allow_redirects=False
+            ) as resp:
                 if resp.status != 200:
                     # The CHALLENGE is recorded on both outcomes. A rejected
                     # static credential is still an OAuth server, and that is
@@ -301,6 +498,8 @@ async def _probe_remote(
                         # report "needs_auth" instead of a misleading error.
                         server.status = "needs_auth"
                         server.error = ""
+                        if not server.auth_challenge and resp.status == 401:
+                            server.auth_challenge = await advertises_protected_resource(server.url)
                         # The GRANT, unlike the challenge, is looked up only on
                         # this branch. Its sole reader gates on ``needs_auth``, so
                         # on an error row the stat would run -- and
@@ -309,12 +508,10 @@ async def _probe_remote(
                         # own rule that the access owing a trail is the one a
                         # caller ACTS on.
                         if server.auth_challenge:
-                            server.auth_grant_present = await _runtime_grant_present(
-                                server.url, server.name
-                            )
+                            await _record_grant_presence(server)
                     else:
                         server.status = "error"
-                        server.error = f"HTTP {resp.status}"
+                        server.error = _redirect_error(resp.status, resp.headers, server.url)
                     _cache_probe(server)
                     return server
                 # A stateful Streamable HTTP server issues a session id on
@@ -327,6 +524,8 @@ async def _probe_remote(
                     return await _probe_remote(server, protocol_version=fallback)
                 if data.get("error"):
                     server.status = "error"
+                    # Answered, not unreachable: see the stdio probe's rule.
+                    server.probe_mode = "refused"
                     err = data["error"]
                     server.error = (
                         err.get("message", "unknown error") if isinstance(err, dict) else str(err)
@@ -345,7 +544,9 @@ async def _probe_remote(
             # surfaces on the tools/list call right after.
             initialized_body = {"jsonrpc": "2.0", "method": "notifications/initialized"}
             try:
-                async with session.post(server.url, json=initialized_body, headers=hdrs):
+                async with session.post(
+                    server.url, json=initialized_body, headers=hdrs, allow_redirects=False
+                ):
                     pass
             except aiohttp.ClientError:
                 logger.debug(
@@ -354,7 +555,9 @@ async def _probe_remote(
                 )
 
             list_body = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
-            async with session.post(server.url, json=list_body, headers=hdrs) as resp:
+            async with session.post(
+                server.url, json=list_body, headers=hdrs, allow_redirects=False
+            ) as resp:
                 if resp.status != 200:
                     # An initialize that succeeds and a tools/list that does
                     # not is a server no session can get a tool out of — the
@@ -367,6 +570,7 @@ async def _probe_remote(
                 if data.get("error"):
                     err = data["error"]
                     server.status = "error"
+                    server.probe_mode = "refused"
                     server.error = "tools/list: " + (
                         err.get("message", "unknown error") if isinstance(err, dict) else str(err)
                     )
@@ -386,6 +590,20 @@ async def _probe_remote(
                 ]
 
         server.status = "ok"
+    except UnfurlRejected as exc:
+        # Refused by the SSRF vet before contact. Logged by server NAME, never
+        # the url: a user-typed url can carry a credential in its userinfo or
+        # query string.
+        server.sent_headers, server.resolved_header_values = None, []
+        server.status = "error"
+        # ``blocked_url`` also covers a host that does not resolve: the vet fails
+        # closed on an address it could not check.
+        server.error = (
+            "URL is malformed or carries credentials"
+            if exc.code == "invalid_url"
+            else "URL host is a link-local or metadata address, or does not resolve"
+        )
+        logger.warning("MCP probe refused [%s]: %s", server.name, exc.code)
     except asyncio.TimeoutError:
         server.status = "error"
         server.error = "timeout"

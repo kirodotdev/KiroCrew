@@ -1,5 +1,5 @@
 import type { NavigateFunction } from 'react-router-dom'
-import { Suspense, lazy, type Dispatch, type SetStateAction } from 'react'
+import type { Dispatch, SetStateAction } from 'react'
 import type { SessionTabsApi } from '../../../hooks/useSessionTabs'
 import type { ProviderAdapter } from '../../../providers/types'
 import type { AppDispatch } from '../../../store'
@@ -8,17 +8,25 @@ import type { ErrorReport } from '../../../utils/errorReport'
 import type { HistoryDeleteRefusal } from '../../../utils/historyDeleteRefusal'
 import type { ShortNameMatch } from '../../../utils/sessionKeys'
 import SnipOverlay from '../../../components/SnipOverlay'
+import { lazyRetry } from '../../../components/lazyRetry'
 import type { useModelPickerModels } from './sessionPicks'
 import type { useSteerDelivery } from './turnActions'
 import ChatPaneNotices from './ChatPaneNotices'
 import SessionTabStrip from '../../../components/SessionTabStrip'
 import { PanelLeftSolid } from '../../../components/icons/panels'
-// Eager: holds the window's isolation guards until its chunk arrives.
+// Eager: holds the window's isolation guards until the window itself mounts.
 import CrewWindowGuard from '../crew-window/CrewWindowGuard'
+import { closeCrewWindow } from '../crew-window/crewWindowStore'
 import { i18nT } from '../../../i18n/t'
 
-// Only a crew session mounts the window, so its code loads on first open.
-const CrewChatWindow = lazy(() => import('../crew-window/CrewChatWindow'))
+// Only a crew session mounts the window, so its code loads on first open. A
+// chunk that fails to load shows its notice inside the cover, so the sidebar
+// and the page around it stay usable.
+const CrewChatWindow = lazyRetry(() => import('../crew-window/CrewChatWindow'), {
+  layout: 'page',
+  title: () => i18nT('pages.chat.crewWindow.window_load_failed'),
+  scope: 'crew-window',
+})
 
 interface ChatPaneChromeProps {
   embedded?: boolean
@@ -29,7 +37,8 @@ interface ChatPaneChromeProps {
   navigate: NavigateFunction
   provider: ProviderAdapter
   setVoiceRecoverySlot: Dispatch<SetStateAction<string | null>>
-  switchSlotGone: { name: string; kind: 'gone' | 'failed'; report?: ErrorReport; } | null
+  switchSlotGone: { name: string; kind: 'gone' | 'failed' | 'closed'; key?: string; reason?: string; report?: ErrorReport; } | null
+  retryOpen: (key: string) => void
   titleInTopbar: boolean
   undeletableHistory: HistoryDeleteRefusal | null
   unresumableResume: { key: string; title: string; surface: string; reason: 'surface' | 'failed'; } | null
@@ -49,6 +58,7 @@ interface ChatPaneChromeProps {
   handleSnipComplete: (file: File) => void
   closeSessionTab: (key: string) => void
   openShortNameMatch: (match: ShortNameMatch) => void
+  resumeSidClosed: (() => void) | null
   ownsSessionTabs: boolean
   selectSessionTab: (key: string) => void
   sessionTabs: SessionTabsApi
@@ -71,19 +81,28 @@ interface ChatPaneChromeProps {
  * The chat pane's top chrome: the crew window cover, the screen-snip overlay, the pane notices, the phone's floating sessions opener, and the open-session tab strip.
  */
 export default function ChatPaneChrome({
-  embedded, activeSlot, connected, dispatch, isMobile, navigate, provider, setVoiceRecoverySlot, switchSlotGone, titleInTopbar, undeletableHistory, unresumableResume, crewWindow, messages,
+  embedded, activeSlot, connected, dispatch, isMobile, navigate, provider, setVoiceRecoverySlot, switchSlotGone, retryOpen, titleInTopbar, undeletableHistory, unresumableResume, crewWindow, messages,
   slotRunning, splitMode, selectionCapabilitiesQ, actionError, setActionError, setUploadError, setUploadHint, snipFrame, uploadError, uploadHint, handleSnipCancel, handleSnipComplete, closeSessionTab,
-  openShortNameMatch, ownsSessionTabs, selectSessionTab, sessionTabs, setSidError, setSidMatches, sidError, sidMatches, splitFeatureEnabled, chipDefault, dismissPinStatus, pinError, pinStatus,
+  openShortNameMatch, resumeSidClosed, ownsSessionTabs, selectSessionTab, sessionTabs, setSidError, setSidMatches, sidError, sidMatches, splitFeatureEnabled, chipDefault, dismissPinStatus, pinError, pinStatus,
   inlineSidePanelShowing, openSidebar, sidebarOpen, COLLAPSED_SESSION_TABS_INSET,
 }: ChatPaneChromeProps) {
+  // The cover is drawn while the window's chunk loads and after it failed to
+  // load, so the guard holds the window's isolation in both: the window counts
+  // as shown and the covered pane stays inert.
+  const crewWindowGuard = <CrewWindowGuard onClose={embedded ? () => navigate('/embed/sessions') : undefined} />
   return (
     <>
       {crewWindow && (
         <div className="absolute inset-0 z-[48] bg-bg" data-crew-cover>
-          <Suspense fallback={<CrewWindowGuard onClose={embedded ? () => navigate('/embed/sessions') : undefined} />}>
-            <CrewChatWindow key={`${crewWindow.instanceId}:${crewWindow.key}`} target={crewWindow}
-              onClose={embedded ? () => navigate('/embed/sessions') : undefined} />
-          </Suspense>
+          {/* The failure notice's hand-off opens a local chat under this cover,
+              so on the full page it closes the window, as the window's own
+              Close does. An embed window installs no in-app navigator, so its
+              hand-off leaves the document by a full page load, which takes the
+              cover with it; a close that navigates would only race that load. */}
+          <CrewChatWindow key={`${crewWindow.instanceId}:${crewWindow.key}`} target={crewWindow}
+            onClose={embedded ? () => navigate('/embed/sessions') : undefined}
+            onHandoff={embedded ? undefined : closeCrewWindow}
+            loading={crewWindowGuard} keepOnFailure={crewWindowGuard} />
         </div>
       )}
       {snipFrame && (
@@ -104,6 +123,7 @@ export default function ChatPaneChrome({
         sidMatches={sidMatches}
         setSidMatches={setSidMatches}
         openShortNameMatch={openShortNameMatch}
+        resumeSidClosed={resumeSidClosed}
         activeSlot={activeSlot}
         provider={provider}
         selectionCapabilitiesQ={selectionCapabilitiesQ}
@@ -111,6 +131,7 @@ export default function ChatPaneChrome({
         actionError={actionError}
         setActionError={setActionError}
         switchSlotGone={switchSlotGone}
+        retryOpen={retryOpen}
         setVoiceRecoverySlot={setVoiceRecoverySlot}
         pinError={pinError}
         pinStatus={pinStatus}
@@ -132,7 +153,7 @@ export default function ChatPaneChrome({
           Suppressed when EMBEDDED for the same reason it is suppressed
           behind the side panel: `fixed` anchors it to the VIEWPORT, not to
           the host's pane, so it lands on whatever the host put in that
-          corner -- in Papyrus, on the toolbar's back button, giving two
+          corner -- on an app's toolbar, its back button, giving two
           overlapping tap targets on the app's primary exit. A host that
           embeds one scoped conversation has no sessions list to open. */}
       {isMobile && !embedded && !sidebarOpen && !inlineSidePanelShowing && !titleInTopbar && !(activeSlot && (messages.length > 0 || slotRunning)) && (
@@ -183,11 +204,14 @@ export default function ChatPaneChrome({
         >
           <SessionTabStrip
             tabs={sessionTabs.tabs}
+            pinned={sessionTabs.pinned}
             activeKey={activeSlot}
             cue={sessionTabs.cue}
             connected={connected}
             onSelect={selectSessionTab}
             onClose={closeSessionTab}
+            onReorder={sessionTabs.reorderTabs}
+            onTogglePin={sessionTabs.togglePin}
           />
         </div>
       )}

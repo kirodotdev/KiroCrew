@@ -1,9 +1,15 @@
-import { ArrowRight, RefreshCw } from 'lucide-react'
+import { ArrowRight, ExternalLink, RefreshCw } from 'lucide-react'
+import { Trans } from 'react-i18next'
 
 import type { AcpBackendProbe } from '../../api/client'
 import { Btn, SendBtn } from '../ui'
+import InfoTip from '../InfoTip'
 import { CopyCommand } from './CopyCommand'
+import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+
+/** Where the npm install hint sends a host that has no Node.js (npm ships with it). */
+const NODE_DOWNLOAD_URL = 'https://nodejs.org/en/download'
 
 /**
  * The detail of a harness whose components are absent from the gateway host:
@@ -15,24 +21,77 @@ import { i18nT } from '../../i18n/t'
  * one to install. Kiro CLI is the case with components and no one-liner — it is
  * installed from its own docs, so the probe sends `""` rather than an invented
  * command.
+ *
+ * A harness on the wrong release (`found_version`) is installed, so the first
+ * line says which release this host has instead of "Install it": the command
+ * below replaces it with the verified one.
+ *
+ * An `npm ...` command gets one more line naming Node.js and linking its
+ * download page: npm ships with Node.js, so on a host without it the command
+ * fails with "npm: command not found" and nothing else on the card says why.
+ * A curl installer or an empty command needs no Node.js, so they get no line.
+ *
+ * `install_instructions` are steps no one command performs (Google Antigravity's
+ * archive download): shown as text under the missing components, never copyable.
+ *
+ * `installGuideUrl` is for a harness with no one-liner (Kiro CLI): without it the
+ * card says "Install it" and gives the reader nothing to install it with.
  */
-export function AgentInstallDetail({ name, probe }: { name: string; probe: AcpBackendProbe }) {
+export function AgentInstallDetail({ name, probe, installGuideUrl }: { name: string; probe: AcpBackendProbe; installGuideUrl?: string }) {
   return (
     <>
       <p className="text-[13px] font-medium text-text">
-        {i18nT('components.kiroPrerequisiteGate.agent_install_on_host', { name })}
+        {probe.found_version
+          ? i18nT('components.kiroPrerequisiteGate.agent_wrong_version_detail', {
+              name,
+              version: probe.found_version,
+            })
+          : i18nT('components.kiroPrerequisiteGate.agent_install_on_host', { name })}
       </p>
       {probe.install_command ? (
-        <CopyCommand>
-          <code>{probe.install_command}</code>
-        </CopyCommand>
+        <>
+          <CopyCommand>
+            <code>{probe.install_command}</code>
+          </CopyCommand>
+          {probe.install_command.startsWith('npm ') && (
+            <p className="text-[12px] leading-relaxed text-muted">
+              <Trans
+                i18nKey="components.kiroPrerequisiteGate.agent_install_needs_node"
+                components={[
+                  // eslint-disable-next-line jsx-a11y/anchor-has-content, jsx-a11y/control-has-associated-label -- `Trans` renders the catalog's <0>Download Node.js</0> text inside it
+                  <a
+                    key="node"
+                    className="text-accent hover:underline focus-ring"
+                    href={NODE_DOWNLOAD_URL}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  />,
+                ]}
+              />
+            </p>
+          )}
+        </>
       ) : probe.missing_components.length > 0 ? (
         <p className="text-[12px] text-muted">
           {i18nT('components.kiroPrerequisiteGate.agent_missing_components', {
-            components: probe.missing_components.join(', '),
+            components: fmtList(probe.missing_components, { style: 'narrow' }),
           })}
         </p>
       ) : null}
+      {probe.install_instructions && (
+        <p className="text-[12px] leading-relaxed text-muted">{probe.install_instructions}</p>
+      )}
+      {!probe.install_command && installGuideUrl && (
+        <a
+          className="inline-flex items-center gap-1 text-[13px] text-accent hover:underline focus-ring self-start"
+          href={installGuideUrl}
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          {i18nT('components.kiroPrerequisiteGate.open_kiro_cli_setup')}
+          <ExternalLink size={12} aria-hidden />
+        </a>
+      )}
       <p className="text-[12px] leading-relaxed text-muted">
         {i18nT('components.kiroPrerequisiteGate.agent_install_then_check', { name })}
       </p>
@@ -55,6 +114,7 @@ export function AgentDetailActions({
   onUse,
   useDisabled = false,
   useDescribedBy,
+  useHint,
   busy,
   switching,
   onRecheck,
@@ -66,6 +126,9 @@ export function AgentDetailActions({
   useDisabled?: boolean
   /** Id of the element stating WHY Use is dead, for `aria-describedby`. */
   useDescribedBy?: string
+  /** What pressing Use changes: an info tip right after the button, or one line
+   *  above the buttons when Check again shares the row. */
+  useHint?: string
   /** A switch or re-check is in flight anywhere on the picker: both buttons wait. */
   busy: boolean
   /** The switch is in flight for THIS harness: the label says so. */
@@ -77,10 +140,15 @@ export function AgentDetailActions({
   if (!onUse && !onRecheck) return null
   return (
     <div className="flex flex-wrap items-center gap-2 pt-1">
+      {/* A row holds at most two controls: beside Check again, what Use changes is
+          one line above the buttons instead of a third control. */}
+      {onUse && useHint && onRecheck && (
+        <p className="m-0 basis-full text-[12px] leading-relaxed text-muted">{useHint}</p>
+      )}
       {onUse && (
         <SendBtn
           type="button"
-          className="inline-flex items-center gap-1.5"
+          className="inline-flex items-center gap-1.5 whitespace-nowrap"
           disabled={busy || useDisabled}
           aria-describedby={useDescribedBy}
           onClick={onUse}
@@ -91,10 +159,11 @@ export function AgentDetailActions({
           <ArrowRight className="lucide-inline" />
         </SendBtn>
       )}
+      {onUse && useHint && !onRecheck && <InfoTip text={useHint} placement="top" />}
       {onRecheck && (
         <Btn
           type="button"
-          className="h-9 rounded-lg px-3"
+          className="h-9 rounded-lg px-3 whitespace-nowrap"
           disabled={busy || rechecking}
           onClick={onRecheck}
         >

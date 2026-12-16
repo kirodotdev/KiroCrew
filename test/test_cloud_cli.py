@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
+import sys
 
 import pytest
+from test_ssh_proxycommand_path import _GATEWAY_UID, _THIRD_PARTY_UID, _tree_owned_by
 
 from kiro_crew import cli_cloud, platform_compat
 from kiro_crew.cloud import connect as connect_mod
@@ -30,6 +33,16 @@ class TestDispatch:
     def test_no_action_prints_help(self, capsys):
         assert cli_cloud.handle_cloud(_args(cloud_action=None)) == 0
         assert "kirocrew cloud" in capsys.readouterr().out
+
+    def test_no_action_lists_each_dispatched_verb_once(self, capsys):
+        """`tunnel` and `connect` run the same handler, so the verb list names
+        that command once, with the other spelling as its alias."""
+        assert cli_cloud.handle_cloud(_args(cloud_action=None)) == 0
+        rows = [line.split() for line in capsys.readouterr().out.splitlines()]
+        verbs = [row[0] for row in rows if row and row[0].split("|")[0] in cli_cloud._DISPATCH]
+        assert len(verbs) == len(set(verbs))
+        tunnel_rows = [" ".join(row) for row in rows if "tunnel" in row or "connect" in row]
+        assert tunnel_rows == ["connect Open the dashboard over an SSM tunnel (alias: tunnel)"]
 
     def test_iam_policy(self, capsys):
         assert cli_cloud.handle_cloud(_args(cloud_action="iam-policy")) == 0
@@ -118,6 +131,45 @@ class TestDispatch:
         assert "expired" in out
         assert "Traceback" not in out
 
+    def test_dispatch_sandbox_unavailable_fails_cleanly(self, monkeypatch, capsys):
+        # On a host with no OS-level sandbox backend, the first `aws` call a
+        # cloud verb makes goes run_aws -> wrap_argv, which fail-closes with
+        # SandboxUnavailableError BEFORE any subprocess spawns. handle_cloud must
+        # render that as the clean host-setup one-liner and exit non-zero -- never
+        # a raw Python traceback -- while the sandbox requirement stands (the verb
+        # still refuses to run).
+        from kiro_crew.sandbox import SandboxUnavailableError
+
+        monkeypatch.setattr(cli_cloud, "_resolve", lambda _a: ("dev", "us-east-1"))
+        monkeypatch.setattr(cli_cloud, "discover_local_identity", lambda: {})
+
+        def refuse(**_kwargs):
+            # Stands in for wizard.launch's first run_aws -> wrap_argv on a
+            # no-backend host: it raises before any aws subprocess spawns.
+            raise SandboxUnavailableError(
+                "Sandbox backend unavailable and allow_unsandboxed_exec is not set. "
+                "No OS-level sandbox backend is available on this host. "
+                "Probe detail: unshare(CLONE_NEWNS) failed with errno 1 (EPERM). "
+                "If this host genuinely lacks a sandbox backend, set "
+                "agent.sandbox_allow_unsandboxed_exec=true in ~/.kiro/crew/config.json "
+                "to explicitly allow unsandboxed execution.",
+                kind="no_backend",
+                detail="unshare(CLONE_NEWNS) failed with errno 1 (EPERM)",
+                remedy="",
+            )
+
+        monkeypatch.setattr(cli_cloud.wizard, "launch", refuse)
+
+        rc = cli_cloud.handle_cloud(
+            _args(cloud_action="launch", profile="", region="", size="balanced", yes=True)
+        )
+        out = capsys.readouterr().out
+        # The requirement is NOT weakened: the verb still refused (exit 1), it
+        # just refused with a clean message instead of a traceback.
+        assert rc == 1
+        assert "Sandbox backend unavailable" in out
+        assert "Traceback" not in out
+
     def test_connect_rejects_out_of_range_local_port(self, monkeypatch, capsys):
         monkeypatch.setattr(cli_cloud, "_resolve", lambda a: ("dev", "us-east-1"))
         monkeypatch.setattr(cli_cloud, "_ensure_session_manager_plugin", lambda: True)
@@ -132,25 +184,21 @@ class TestDispatch:
 
 
 class TestResolve:
-    def test_resolve_prefers_args(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "profile, region, want",
+        [
+            pytest.param("cliprof", "eu-west-1", ("cliprof", "eu-west-1"), id="prefers_args"),
+            pytest.param("", "", ("saved", "us-west-2"), id="falls_back_to_config"),
+        ],
+    )
+    def test_resolve(self, monkeypatch, profile, region, want):
         monkeypatch.setattr(
             CloudConfig,
             "load",
             classmethod(lambda cls, *a: CloudConfig(profile="saved", region="us-west-2")),
         )
-        p, r = cli_cloud._resolve(_args(profile="cliprof", region="eu-west-1"))
-        assert p == "cliprof"
-        assert r == "eu-west-1"
-
-    def test_resolve_falls_back_to_config(self, monkeypatch):
-        monkeypatch.setattr(
-            CloudConfig,
-            "load",
-            classmethod(lambda cls, *a: CloudConfig(profile="saved", region="us-west-2")),
-        )
-        p, r = cli_cloud._resolve(_args(profile="", region=""))
-        assert p == "saved"
-        assert r == "us-west-2"
+        p, r = cli_cloud._resolve(_args(profile=profile, region=region))
+        assert (p, r) == want
 
     def test_resolve_tag_uses_last(self, monkeypatch):
         monkeypatch.setattr(
@@ -189,6 +237,26 @@ class TestListStatus:
         monkeypatch.setattr(ec2, "describe", lambda *a, **k: {"exists": False})
         assert cli_cloud._cloud_status(_args(profile="", region="", tag="kc-1")) == 0
         assert "No instance found" in capsys.readouterr().out
+
+    def test_status_says_when_the_instance_id_is_unknown(self, monkeypatch, capsys):
+        monkeypatch.setattr(ec2, "describe", lambda *a, **k: {"exists": True, "instance_id": ""})
+        assert cli_cloud._cloud_status(_args(profile="", region="", tag="kc-1")) == 0
+        assert "instance: (id unknown)" in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        ("instance", "line"),
+        [
+            ({"instance_id": ""}, "instance: (id unknown) [CREATE_IN_PROGRESS]"),
+            ({"instance_id": "i-0abc", "instance_state": ""}, "instance: i-0abc [gone]"),
+        ],
+    )
+    def test_status_shows_the_stack_status_or_gone_instead_of_a_question_mark(
+        self, monkeypatch, capsys, instance, line
+    ):
+        st = {"exists": True, "stack_status": "CREATE_IN_PROGRESS", **instance}
+        monkeypatch.setattr(ec2, "describe", lambda *a, **k: st)
+        assert cli_cloud._cloud_status(_args(profile="", region="", tag="kc-1")) == 0
+        assert line in capsys.readouterr().out
 
 
 class TestConnect:
@@ -352,6 +420,9 @@ class TestDestroy:
 
     def test_destroy_dry_run(self, monkeypatch, capsys):
         monkeypatch.setattr(
+            ec2, "describe", lambda *a, **k: {"exists": True, "instance_id": "i-0abc"}
+        )
+        monkeypatch.setattr(
             ec2,
             "destroy",
             lambda *a, **k: {
@@ -364,10 +435,12 @@ class TestDestroy:
         assert rc == 0
         assert "delete-stack" in capsys.readouterr().out
 
-    def test_destroy_absent_noop(self, monkeypatch, capsys):
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_destroy_absent_noop(self, monkeypatch, capsys, dry_run):
         monkeypatch.setattr(ec2, "describe", lambda *a, **k: {"exists": False})
+        monkeypatch.setattr(ec2, "destroy", lambda *a, **k: pytest.fail("destroy was called"))
         rc = cli_cloud._cloud_destroy(
-            _args(profile="", region="", tag="kc-1", dry_run=False, yes=True)
+            _args(profile="", region="", tag="kc-1", dry_run=dry_run, yes=True)
         )
         assert rc == 0
         assert "nothing to remove" in capsys.readouterr().out
@@ -428,6 +501,52 @@ class TestDestroy:
         out = capsys.readouterr().out
         assert "could not be removed" in out
         assert "aws s3 rm s3://kirocrew-src-1/kc-1/kirocrew-src.tar.gz" in out
+        # The object may still be in S3, so the last line must not claim everything is gone.
+        assert "all AWS resources deleted" not in out
+        assert "Removed the 'kc-1' stack" in out
+
+    def test_destroy_says_nothing_about_a_source_bucket_that_never_existed(
+        self, monkeypatch, capsys
+    ):
+        # An installed package ships no source, so no launch created the bucket and the
+        # owner-pinned delete answers NoSuchBucket: there is nothing left to remove.
+        monkeypatch.setattr(
+            ec2, "describe", lambda *a, **k: {"exists": True, "instance_id": "i-0abc"}
+        )
+        monkeypatch.setattr(ec2, "destroy", lambda *a, **k: {"destroyed": True})
+        monkeypatch.setattr(connect_mod, "unregister_instance", lambda *a, **k: True)
+        import kiro_crew.cloud.source as source_mod
+        from kiro_crew.cloud import aws
+
+        monkeypatch.setattr(
+            source_mod, "bucket_name", lambda *a: "kirocrew-src-123456789012-us-east-1"
+        )
+        no_bucket = (
+            "An error occurred (NoSuchBucket) when calling the DeleteObject operation: "
+            "The specified bucket does not exist"
+        )
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (254, "", no_bucket))
+        monkeypatch.setattr(LaunchState, "clear_tag", classmethod(lambda cls, *a: True))
+        rc = cli_cloud._cloud_destroy(
+            _args(profile="", region="", tag="kc-1", dry_run=False, yes=True)
+        )
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "could not be removed" not in out
+        assert "aws s3 rm" not in out
+        assert "NoSuchBucket" not in out
+        assert "all AWS resources deleted" in out
+
+    def test_destroy_prompt_says_when_the_instance_id_is_unknown(self, monkeypatch, capsys):
+        # A stack still being created, or one whose create failed, has no InstanceId output.
+        monkeypatch.setattr(ec2, "describe", lambda *a, **k: {"exists": True, "instance_id": ""})
+        monkeypatch.setattr(cli_cloud.ui, "confirm", lambda *a, **k: False)
+        rc = cli_cloud._cloud_destroy(
+            _args(profile="", region="", tag="kc-1", dry_run=False, yes=False)
+        )
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "instance (id unknown), its IAM role" in out
 
     def test_destroy_unconfirmed_returns_nonzero_and_preserves_state(self, monkeypatch, capsys):
         # If ec2.destroy() doesn't confirm deletion, destroy must NOT report
@@ -521,7 +640,12 @@ class TestCloudLogin:
             lambda *a, **k: LoginPrompt(url="https://x/device?user_code=Z", code="Z"),
         )
         monkeypatch.setattr(cli_cloud.login_mod, "resume_login_daemon", lambda *a, **k: None)
-        monkeypatch.setattr(cli_cloud.login_mod, "wait_until_logged_in", lambda *a, **k: False)
+
+        def never(*_a, on_wait, **_k):
+            on_wait(120.0)  # the countdown callback is passed and runs
+            return False
+
+        monkeypatch.setattr(cli_cloud.login_mod, "wait_until_logged_in", never)
         rc = cli_cloud._cloud_login(_args(profile="", region="", tag="kc-1", no_browser=True))
         assert rc == 1
         assert "not detected yet" in capsys.readouterr().out
@@ -608,6 +732,32 @@ class TestCloudLogin:
         assert cli_cloud._DISPATCH["tunnel"] is cli_cloud._DISPATCH["connect"]
 
 
+class TestEnsurePlugin:
+    def test_a_refused_plugin_is_named_not_offered_an_install(self, monkeypatch, capsys):
+        """Reinstalling a found-but-refused plugin rewrites the same file."""
+        from kiro_crew.cloud import ssm
+
+        refusal = ssm.PluginRefusal(
+            path="/usr/local/sessionmanagerplugin/bin/session-manager-plugin",
+            reason="executable is owned by another user (uid 1501)",
+            remedy_command="sudo chown -R root:wheel /usr/local/sessionmanagerplugin",
+            code="other_owner",
+        )
+        monkeypatch.setattr(ssm, "session_manager_plugin_installed", lambda: False)
+        monkeypatch.setattr(ssm, "session_manager_plugin_refusal", lambda: refusal)
+
+        def _no_prompt(*_a, **_k):
+            raise AssertionError("must not offer to install a refused plugin")
+
+        monkeypatch.setattr(cli_cloud.ui, "confirm", _no_prompt)
+        monkeypatch.setattr(ssm, "install_session_manager_plugin", _no_prompt)
+
+        assert cli_cloud._ensure_session_manager_plugin() is False
+        out = capsys.readouterr()
+        text = out.out + out.err
+        assert refusal.path in text and refusal.reason in text
+
+
 class TestDoctor:
     def test_doctor_probes_resolved_aws_binary(self, monkeypatch, capsys):
         """The doctor probes the binary resolved spawns execute, never the
@@ -624,13 +774,16 @@ class TestDoctor:
         monkeypatch.setattr(shutil, "which", fake_which)
         monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
         monkeypatch.setattr(cli_cloud.ssm, "session_manager_plugin_installed", lambda: True)
+        # The plugin line's gateway check runs the gateway's own sweep, which looks
+        # aws up by name; this test is about the aws line's probe.
+        monkeypatch.setattr(cli_cloud, "_plugin_left_off_without_install_dirs", lambda: None)
         monkeypatch.setattr(
             cli_cloud.iam,
             "reachability_check",
             lambda profile, region: {"reachable": False, "note": ""},
         )
 
-        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 0
+        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
         out = capsys.readouterr().out
         assert "aws CLI found" in out
         assert resolved in probed
@@ -655,7 +808,7 @@ class TestDoctor:
             lambda profile, region: {"reachable": False, "note": ""},
         )
 
-        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 0
+        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
         out = capsys.readouterr().out
         assert (
             "found at /usr/local/sessionmanagerplugin/bin/session-manager-plugin but refused" in out
@@ -668,13 +821,97 @@ class TestDoctor:
         assert out.index("reinstall it from AWS first") < out.index("sudo chown -R root:wheel")
         assert "session-manager-plugin not found" not in out
 
+    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX ownership semantics")
+    def test_doctor_names_every_file_and_folder_the_check_refuses(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """One line per refused folder after the reason, so the row does not hide them."""
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        binary = tmp_path / "pkg" / "session-manager-plugin"
+        binary.parent.mkdir()
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
+        link_dir = tmp_path / "bin"
+        link_dir.mkdir()
+        (link_dir / "session-manager-plugin").symlink_to(binary)
+        empty_bin = tmp_path / "emptybin"
+        empty_bin.mkdir()
+        monkeypatch.setenv("PATH", str(empty_bin))
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # Every file and folder this test made belongs to "another user" now.
+        uid = binary.stat().st_uid
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+        monkeypatch.setattr(cli_cloud, "resolve_aws_bin", lambda: sys.executable)
+        monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
+        monkeypatch.setattr(
+            cli_cloud.iam,
+            "reachability_check",
+            lambda profile, region: {"reachable": False, "note": ""},
+        )
+
+        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
+        out = capsys.readouterr().out
+        assert f"but refused: executable is owned by another user (uid {uid})" in out
+        for folder in (link_dir, binary.parent):
+            owned = f"executable parent is owned by another user (uid {uid})"
+            assert f"Refused: {os.path.realpath(folder)}: {owned}" in out
+
+    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX ownership semantics")
+    def test_doctor_names_every_file_and_folder_the_check_refuses_for_the_cli(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """The aws CLI row lists the refused folders too, as the plugin row does."""
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        cli = tmp_path / "pkg" / "aws"
+        cli.parent.mkdir()
+        cli.write_text("#!/bin/sh\n")
+        cli.chmod(0o755)
+        link_dir = tmp_path / "bin"
+        link_dir.mkdir()
+        (link_dir / "aws").symlink_to(cli)
+        empty_bin = tmp_path / "emptybin"
+        empty_bin.mkdir()
+        monkeypatch.setenv("PATH", str(empty_bin))
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # A third account owns every file and folder this test made, and the gateway's uid
+        # is pinned: as root the real owner is 0, which the check accepts.
+        owned_by_another = _tree_owned_by(_THIRD_PARTY_UID, tmp_path)
+        monkeypatch.setattr(github_runner, "Path", owned_by_another)
+        monkeypatch.setattr(platform_compat, "Path", owned_by_another)
+        monkeypatch.setattr(os, "geteuid", lambda: _GATEWAY_UID)
+        monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
+        monkeypatch.setattr(cli_cloud.ssm, "session_manager_plugin_installed", lambda: True)
+        monkeypatch.setattr(cli_cloud.ssm, "session_manager_plugin_left_off", lambda: None)
+        monkeypatch.setattr(
+            cli_cloud.iam,
+            "reachability_check",
+            lambda profile, region: {"reachable": False, "note": ""},
+        )
+
+        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
+        out = capsys.readouterr().out
+        assert f"aws CLI found at {link_dir / 'aws'} but refused: executable is owned" in out
+        owned = f"executable parent is owned by another user (uid {_THIRD_PARTY_UID})"
+        for folder in (link_dir, cli.parent):
+            assert f"Refused: {os.path.realpath(folder)}: {owned}" in out
+
     @pytest.mark.parametrize(
         ("code", "next_step"),
         [
-            ("other_owner", "Fix the file's ownership or permissions"),
-            ("world_writable", "Fix the file's ownership or permissions"),
+            ("other_owner", "Install a copy with AWS's own installer, then rerun."),
+            ("world_writable", "and rerun. Do not make it pass by changing its permissions"),
             ("root_gateway", "Start the gateway from a regular account instead of root"),
-            ("strict_policy", "Install it where only root can change the file"),
+            ("strict_policy", "Under the strict check, a program in /usr/local/bin is used"),
         ],
     )
     def test_doctor_reports_a_refused_aws_cli_as_refused_not_missing(
@@ -701,15 +938,58 @@ class TestDoctor:
             lambda profile, region: {"reachable": False, "note": "Profile did not resolve"},
         )
 
-        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 0
+        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
         out = capsys.readouterr().out
         assert "aws CLI found at /opt/homebrew/bin/aws but refused: the check's words" in out
         assert next_step in out
+        if code == "other_owner":
+            # Making another account's file trusted is the risk the check guards.
+            assert "Fix the file's ownership or permissions" not in out
+            assert "/usr/local/bin belongs to the other account" in out
         assert "aws CLI not found" not in out
         assert "https://aws.amazon.com/cli/" not in out
         # The profile was never checked, so its advice would point the wrong way.
         assert "Profile did not resolve" not in out
         assert "The aws CLI above was refused, so the profile was not checked." in out
+
+    @pytest.mark.parametrize(
+        ("code", "next_step"),
+        [
+            ("other_owner", "Install a copy with AWS's own installer, then rerun."),
+            ("world_writable", "and rerun. Do not make it pass by changing its permissions"),
+            ("root_gateway", "Start the gateway from a regular account instead of root"),
+            ("", "Fix the file's ownership or permissions"),
+        ],
+    )
+    def test_doctor_gives_a_refused_plugin_with_no_command_its_code_s_step(
+        self, monkeypatch, capsys, code, next_step
+    ):
+        """The plugin line takes the same step per code as the aws CLI line."""
+        monkeypatch.setattr(cli_cloud, "resolve_aws_bin", lambda: "/opt/aws-cli/aws")
+        monkeypatch.setattr(shutil, "which", lambda *_a, **_k: "/opt/aws-cli/aws")
+        monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
+        monkeypatch.setattr(cli_cloud.ssm, "session_manager_plugin_installed", lambda: False)
+        monkeypatch.setattr(
+            cli_cloud.ssm,
+            "session_manager_plugin_refusal",
+            lambda: cli_cloud.ssm.PluginRefusal(
+                path="/opt/homebrew/bin/session-manager-plugin",
+                reason="the check's words",
+                remedy_command="",
+                code=code,
+            ),
+        )
+        monkeypatch.setattr(
+            cli_cloud.iam,
+            "reachability_check",
+            lambda profile, region: {"reachable": False, "note": ""},
+        )
+
+        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
+        out = capsys.readouterr().out
+        assert next_step in out
+        if code == "other_owner":
+            assert "Fix the file's ownership or permissions" not in out
 
 
 _ACCT = "123456789012"
@@ -840,12 +1120,14 @@ class TestIamBoundary:
         assert fake.policies[drifted_arn] == permissive
         assert "create-policy" not in fake.verbs()
         out = capsys.readouterr().out
-        assert f"'{drifted}' does NOT match" in out
+        assert f"policy named '{drifted}' already exists" in out
         # The other two are still verified and reported.
         assert out.count(" ready: arn:aws:iam::") == 2
         # A refusal must not be followed by advice to drop the create grant.
         assert "now that all three boundaries exist" not in out
         assert "Keep the iam:CreatePolicy action" in out
+        # The statement is named together with the policy that holds it.
+        assert "IamInstanceBoundaryCreateOnce statement in the applied launcher policy" in out
 
     def test_a_denied_create_names_the_admin_step_and_the_rest_still_run(self, fake_iam, capsys):
         from kiro_crew.cloud import iam

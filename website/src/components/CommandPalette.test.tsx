@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, fireEvent, act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, act, cleanup, renderHook, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
@@ -36,6 +36,7 @@ const H = vi.hoisted(() => {
         string,
         { kind: string; purpose?: string; label?: string; ts: number; toolName?: string }
       >,
+      slotRun: {} as Record<string, { state: string }>,
     },
   }
   const onActivateRecent = vi.fn()
@@ -88,7 +89,7 @@ const H = vi.hoisted(() => {
   // direct hooks. Mock them with stable, empty-search providers
   // so the modal renders without React-Query / Router (matching the P0 mocks).
   const knowledgeProvider = { id: 'knowledge', label: 'Knowledge', icon: null, search: vi.fn(() => []) }
-  const skillsProvider = { id: 'skills', label: 'Skills', icon: null, search: vi.fn(() => []) }
+  const skillsProvider = { id: 'skills', label: 'Skills', icon: null, search: vi.fn(() => []), scope: '' }
   const promptsProvider = { id: 'prompts', label: 'Prompts', icon: null, search: vi.fn(() => []) }
   const artifactsProvider = { id: 'artifacts', label: 'Artifacts', icon: null, search: vi.fn(() => []) }
   const recentsProvider = { id: 'recents', label: 'Recent', icon: null, search: vi.fn(async () => [recentResult]) }
@@ -125,6 +126,8 @@ const H = vi.hoisted(() => {
     sessResult,
     allProvider,
     sessionsProvider,
+    // Every openSessionsKey the palette handed useSessionsProvider, in order.
+    sessionsOpenKeys: [] as Array<string | undefined>,
     pagesProvider,
     actionsProvider,
     knowledgeProvider,
@@ -157,7 +160,10 @@ vi.mock('./commandPalette/providers', () => ({
 }))
 vi.mock('./commandPalette/providers/allAggregator', () => ({ useAllAggregator: () => H.allProvider }))
 vi.mock('./commandPalette/providers/sessionsProvider', () => ({
-  useSessionsProvider: () => H.sessionsProvider,
+  useSessionsProvider: (opts?: { openSessionsKey?: string }) => {
+    H.sessionsOpenKeys.push(opts?.openSessionsKey)
+    return H.sessionsProvider
+  },
 }))
 vi.mock('./commandPalette/providers/pagesProvider', () => ({ usePagesProvider: () => H.pagesProvider }))
 vi.mock('./commandPalette/providers/actionsProvider', () => ({
@@ -203,11 +209,30 @@ vi.mock('../store', () => ({
   useAppSelector: (sel: (s: unknown) => unknown) => sel(H.storeState),
 }))
 
+/**
+ * A contributed overlay whose chunk import is pending until the test settles
+ * `promise`, then rejects, the way a chunk hash removed by a deploy does. Stable
+ * identity, so a re-render does not remount it.
+ */
+const failingChunk = vi.hoisted(() => {
+  const state = { promise: Promise.resolve() as Promise<void>, settled: false }
+  const Overlay = () => {
+    if (!state.settled) throw state.promise.then(() => { state.settled = true })
+    throw new Error('chunk gone')
+  }
+  return { state, Overlay }
+})
+vi.mock('./commandBar/CommandBarOverlay', () => ({
+  default: failingChunk.Overlay,
+}))
+
 import CommandPalette from './CommandPalette'
+import QuickSearchSurface from './QuickSearchSurface'
 import { useCommandPalette, DOUBLE_SHIFT_WINDOW_MS } from '../hooks/useCommandPalette'
 import { SHORTCUTS_ENABLED_KEY } from '../hooks/useKeyboardShortcuts'
 import { QUICK_SEARCH_SHORTCUT_KEY } from '../lib/quickSearchShortcut'
 import type { Result } from './commandPalette/types'
+import { pressMouse } from '../test/mousePress'
 
 afterEach(() => {
   cleanup()
@@ -215,7 +240,9 @@ afterEach(() => {
   H.nav.current = null
   H.storeState.dashboard.slots = []
   H.storeState.dashboard.unreadSlots = []
+  H.sessionsOpenKeys.length = 0
   H.storeState.chat.slotStatusDetail = {}
+  H.storeState.chat.slotRun = {}
   // localStorage is file-scoped, not per-test: a chat-config write (e.g. the
   // simplifiedToolNames toggle test) would otherwise persist into siblings.
   localStorage.removeItem('mc-chat-config')
@@ -388,6 +415,25 @@ describe('useCommandPalette — configurable activation', () => {
     expect(result.current.open).toBe(true)
   })
 
+  it('double-shift mode: Ctrl+K/⌘K does NOT open the palette (issue #20363)', () => {
+    // Switching to double-Shift is how users reclaim Ctrl+K (the terminal
+    // "clear to end of line" and many inputs' own binding). The alias must not
+    // keep firing, or the setting is useless — the reported bug. Ctrl+K and ⌘K
+    // both fall through to the focused input.
+    localStorage.setItem(QUICK_SEARCH_SHORTCUT_KEY, JSON.stringify({ mode: 'double-shift' }))
+    const { result } = renderHook(() => useCommandPalette())
+    act(() => { fireEvent.keyDown(window, { key: 'k', ctrlKey: true }) })
+    expect(result.current.open).toBe(false)
+    act(() => { fireEvent.keyDown(window, { key: 'k', metaKey: true }) })
+    expect(result.current.open).toBe(false)
+    // The chosen double-Shift gesture still works.
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Shift' })
+      fireEvent.keyDown(window, { key: 'Shift' })
+    })
+    expect(result.current.open).toBe(true)
+  })
+
   it('mod-k mode: ⌘K/Ctrl+K toggles, but double-Shift no longer opens', () => {
     localStorage.setItem(QUICK_SEARCH_SHORTCUT_KEY, JSON.stringify({ mode: 'mod-k' }))
     const { result } = renderHook(() => useCommandPalette())
@@ -431,6 +477,16 @@ describe('CommandPalette — render', () => {
     // The visible tab strip is gone — scoping is prefix+Tab / sigil driven.
     expect(screen.queryByRole('tab')).toBeNull()
     expect(screen.getByPlaceholderText('Search for anything')).toBeInTheDocument()
+  })
+
+  it('keys the sessions search on the open tab set, so a tab change re-fetches', () => {
+    H.storeState.dashboard.slots = [{ key: 'chat-b' }, { key: 'chat-a' }]
+    const { rerender } = render(<CommandPalette open onClose={vi.fn()} />, { wrapper })
+    expect(H.sessionsOpenKeys.at(-1)).toBe('chat-a\u0000chat-b')
+
+    H.storeState.dashboard.slots = [{ key: 'chat-b' }]
+    rerender(<CommandPalette open onClose={vi.fn()} />)
+    expect(H.sessionsOpenKeys.at(-1)).toBe('chat-b')
   })
 
   it('refreshes recents when a running slot starts a real tool call', async () => {
@@ -482,6 +538,22 @@ describe('CommandPalette — render', () => {
     await waitFor(() => expect(H.recentsProvider.search).toHaveBeenCalledTimes(4))
   })
 
+  it('refreshes recents when a running slot starts compacting under an unchanged status detail', async () => {
+    // A compaction moves only the slot's run state; the status detail keeps the
+    // phase from before it, so the row's "Compacting…" depends on the key reading it.
+    H.storeState.dashboard.slots = [
+      { key: 'chat-1', title: 'Live session', running: true, messages: 2 },
+    ]
+    H.storeState.chat.slotStatusDetail = { 'chat-1': { kind: 'thinking', ts: 1 } }
+    const { rerender } = render(<CommandPalette open onClose={vi.fn()} />, { wrapper })
+    await screen.findByText('Recent Session')
+    expect(H.recentsProvider.search).toHaveBeenCalledTimes(1)
+
+    H.storeState.chat.slotRun = { 'chat-1': { state: 'compacting' } }
+    rerender(<CommandPalette open onClose={vi.fn()} />)
+    await waitFor(() => expect(H.recentsProvider.search).toHaveBeenCalledTimes(2))
+  })
+
   it('refreshes recents when last_ts advances beyond a nonempty activity timestamp', async () => {
     H.storeState.dashboard.slots = [
       {
@@ -523,8 +595,10 @@ describe('CommandPalette — render', () => {
     expect(H.recentsProvider.search).toHaveBeenCalledTimes(1)
 
     localStorage.setItem('mc-chat-config', JSON.stringify({ simplifiedToolNames: false }))
-    window.dispatchEvent(new Event('mc-config-changed'))
-    rerender(<CommandPalette open onClose={vi.fn()} />)
+    await act(async () => {
+      window.dispatchEvent(new Event('mc-config-changed'))
+      rerender(<CommandPalette open onClose={vi.fn()} />)
+    })
 
     await waitFor(() => expect(H.recentsProvider.search).toHaveBeenCalledTimes(2))
   })
@@ -585,7 +659,7 @@ describe('CommandPalette — keyboard & activation', () => {
     // "fold" uniquely prefixes nothing here. If a Folders provider is ever put
     // back into this host, the hint label appears and Tab adopts the scope — and
     // this assertion is the thing that says so, because the feature would then
-    // have two implementations (this one and `apps/command-bar/foldersProvider`)
+    // have two implementations (this one and `components/commandBar/foldersProvider`)
     // free to disagree about ranking and about what a reveal does.
     fireEvent.change(screen.getByRole('textbox', { name: 'Search everywhere' }), { target: { value: 'fold' } })
     await waitFor(() => expect(H.allProvider.search).toHaveBeenCalled())
@@ -660,6 +734,22 @@ describe('CommandPalette — keyboard & activation', () => {
     expect(screen.getByRole('textbox', { name: 'Search everywhere' })).toHaveValue('sla')
   })
 
+  it('re-runs the Skills search when the provider scope moves to another chat', async () => {
+    try {
+      const { rerender } = render(<CommandPalette open onClose={vi.fn()} />, { wrapper })
+      await screen.findByText('Recent Session')
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search everywhere' }), { target: { value: '$' } })
+      await screen.findByPlaceholderText('Search skills…')
+      await waitFor(() => expect(H.skillsProvider.search).toHaveBeenCalled())
+      const before = H.skillsProvider.search.mock.calls.length
+      H.skillsProvider.scope = 'scope-test-chat-b'
+      rerender(<CommandPalette open onClose={vi.fn()} />)
+      await waitFor(() => expect(H.skillsProvider.search.mock.calls.length).toBeGreaterThan(before))
+    } finally {
+      H.skillsProvider.scope = ''
+    }
+  })
+
   it('Backspace on an empty scoped query pops the scope chip', async () => {
     render(<CommandPalette open onClose={vi.fn()} />, { wrapper })
     await screen.findByText('Recent Session')
@@ -705,7 +795,7 @@ describe('CommandPalette — keyboard & activation', () => {
     render(<CommandPalette open onClose={onClose} />, { wrapper })
     const row = await screen.findByText('Recent Session')
 
-    fireEvent.mouseDown(row)
+    pressMouse(row)
 
     expect(H.onActivateRecent).toHaveBeenCalledTimes(1)
     expect(onClose).toHaveBeenCalledTimes(1)
@@ -1008,6 +1098,44 @@ describe('CommandPalette — scoped provider error state (issue #1928)', () => {
     expect(screen.queryByText('No matches')).toBeNull()
   })
 
+  it('draws a session hit\'s badge as a chip beside its title, and none without one', async () => {
+    H.sessionsProvider.search.mockResolvedValue([
+      { ...H.sessResult, id: 'sessions:meaning', title: 'Meaning Hit', subtitle: 'the matched passage', badge: 'Related' },
+      { ...H.sessResult, id: 'sessions:text', title: 'Text Hit', subtitle: 'the typed words' },
+    ])
+    render(<CommandPalette open onClose={vi.fn()} />, { wrapper })
+    await screen.findByText('Recent Session')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search everywhere' }), { target: { value: 'sess' } })
+    await screen.findByText('Sessions')
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Tab' })
+    })
+    const meaning = (await screen.findByText('Meaning Hit')).closest('[role="option"]') as HTMLElement
+    const text = screen.getByText('Text Hit').closest('[role="option"]') as HTMLElement
+    expect(within(meaning).getByTestId('palette-result-badge')).toHaveTextContent('Related')
+    expect(within(text).queryByTestId('palette-result-badge')).toBeNull()
+  })
+
+  it('re-runs the Sessions search when a tab opens, inside the cache window', async () => {
+    H.storeState.dashboard.slots = [{ key: 'chat-a' }]
+    const { rerender } = render(<CommandPalette open onClose={vi.fn()} />, { wrapper })
+    await screen.findByText('Recent Session')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search everywhere' }), { target: { value: 'sess' } })
+    await screen.findByText('Sessions')
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Tab' })
+    })
+    await screen.findByText('Session Result')
+    const before = H.sessionsProvider.search.mock.calls.length
+
+    // A tab opens; nothing else changes. The ranking reads `open`, so the
+    // outer palette query must not serve its cached rows.
+    H.storeState.dashboard.slots = [{ key: 'chat-a' }, { key: 'chat-b' }]
+    rerender(<CommandPalette open onClose={vi.fn()} />)
+
+    await waitFor(() => expect(H.sessionsProvider.search.mock.calls.length).toBeGreaterThan(before))
+  })
+
   it('the Retry button refetches the scoped provider and shows the results', async () => {
     H.sessionsProvider.search
       .mockRejectedValueOnce(new Error('transient'))
@@ -1192,6 +1320,15 @@ describe('CommandPalette — focus restore on close', () => {
     expect(document.activeElement).not.toBe(composer)
   })
 
+  it('keeps an outside press from clearing the focus the close gives back', async () => {
+    // In a browser the press's default action runs after the close (#33323).
+    const onClose = vi.fn()
+    render(<CommandPalette open onClose={onClose} />, { wrapper })
+    await screen.findByText('Recent Session')
+    expect(pressMouse(screen.getByRole('dialog'))).toBe(false)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('does not restore after a row is chosen (its action owns focus)', async () => {
     const prev = outside('button', { 'data-test-outside': '' })
     prev.focus()
@@ -1205,5 +1342,104 @@ describe('CommandPalette — focus restore on close', () => {
     rerender(<CommandPalette open={false} onClose={onClose} />)
 
     expect(document.activeElement).not.toBe(prev)
+  })
+})
+
+describe('CommandPalette — fallback for a failed overlay chunk', () => {
+  it('opens on the keys typed before the chunk failed, and Enter acts on them', async () => {
+    // QuickSearchSurface falls back to this palette when the overlay's import rejects.
+    // Keys typed while the import was pending must arrive here: opening on an empty
+    // query shows the recents list, and Enter would switch to the newest session.
+    let release: () => void = () => {}
+    failingChunk.state.settled = false
+    failingChunk.state.promise = new Promise<void>(r => { release = r })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const onClose = vi.fn()
+      render(
+        <QuickSearchSurface
+          owners={{}}
+          commandBar
+          open
+          onClose={onClose}
+        />,
+        { wrapper },
+      )
+      const catcher = document.activeElement as HTMLInputElement
+      expect(catcher.tagName).toBe('INPUT')
+      fireEvent.change(catcher, { target: { value: 'alice' } })
+      await act(async () => { release(); await failingChunk.state.promise })
+
+      // Waits across QuickSearchSurface's `lazy(() => import('./commandBar/CommandBarOverlay'))`
+      // settling into the thrown chunk and its fallback to this palette.
+      const input = await screen.findByRole('textbox', { name: 'Search everywhere' }, { timeout: 5000 })
+      expect(input).toHaveValue('alice')
+      expect(await screen.findByText('All Result')).toBeInTheDocument()
+      expect(H.allProvider.search).toHaveBeenCalledWith('alice')
+      expect(screen.queryByText('Recent Session')).toBeNull()
+
+      act(() => H.nav.current?.onChoose?.(0, false))
+      expect(H.onActivateAll).toHaveBeenCalledTimes(1)
+      expect(H.onActivateRecent).not.toHaveBeenCalled()
+      expect(onClose).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+      error.mockRestore()
+    }
+  })
+})
+
+describe('CommandPalette — keyboard isolation', () => {
+  // The palette is modal, so a key pressed inside it must not reach the page's
+  // global shortcuts behind it. Those listen in the bubble phase on `document`
+  // (useKeyboardShortcuts, useInstanceShortcuts); the quick-search gesture that
+  // toggles the palette listens on `window` (useCommandPalette) and is the one
+  // key that still travels.
+  const documentListener = vi.fn()
+  const windowListener = vi.fn()
+
+  afterEach(() => {
+    document.removeEventListener('keydown', documentListener)
+    window.removeEventListener('keydown', windowListener)
+    documentListener.mockReset()
+    windowListener.mockReset()
+  })
+
+  function mountPalette() {
+    document.addEventListener('keydown', documentListener)
+    window.addEventListener('keydown', windowListener)
+    render(<CommandPalette open onClose={vi.fn()} />, { wrapper })
+    return screen.getByPlaceholderText('Search for anything')
+  }
+
+  it.each([
+    ['the Settings chord', { key: ',', code: 'Comma', altKey: true }],
+    ['a session jump', { key: '1', code: 'Digit1', ctrlKey: true }],
+    ['the agent monitor', { key: 'g', code: 'KeyG', ctrlKey: true }],
+    ['a plain letter', { key: 'a', code: 'KeyA' }],
+  ])('keeps %s from reaching the page behind the palette', (_name, init) => {
+    const input = mountPalette()
+    fireEvent.keyDown(input, init)
+    expect(documentListener).not.toHaveBeenCalled()
+    expect(windowListener).not.toHaveBeenCalled()
+  })
+
+  it('lets the default quick-search gesture through, so it can close the palette', () => {
+    const input = mountPalette()
+    fireEvent.keyDown(input, { key: 'k', code: 'KeyK', ctrlKey: true })
+    expect(windowListener).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets a recorded custom quick-search chord through, and Ctrl+K then stops', () => {
+    localStorage.setItem(
+      QUICK_SEARCH_SHORTCUT_KEY,
+      JSON.stringify({ mode: 'custom', custom: { key: 'j', ctrl: true } }),
+    )
+    const input = mountPalette()
+    fireEvent.keyDown(input, { key: 'j', code: 'KeyJ', ctrlKey: true })
+    expect(windowListener).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(input, { key: 'k', code: 'KeyK', ctrlKey: true })
+    expect(windowListener).toHaveBeenCalledTimes(1)
   })
 })

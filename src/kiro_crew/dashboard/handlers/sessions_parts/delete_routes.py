@@ -34,15 +34,21 @@ from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import (
     _cron_store_refusal,
     _delete_history_session,
     _exclude_slot_units,
+    _history_delete_candidate_keys,
     _HistoryDeleteClaim,
     _ledger_rollback_refusal,
     _owner_keys_after_unlink,
     _owner_keys_bound_to_transcript,
     _OwnerKeyUnreadable,
+    _resolve_history_delete_claim,
     _rollback_ledger_exclusion,
     _unstrand_shared_ledger_unit,
 )
-from kiro_crew.dashboard.handlers.sessions_parts.history_reads import _open_slot_transcript_keys
+from kiro_crew.dashboard.handlers.sessions_parts.history_reads import (
+    _is_user_listed_row,
+    _open_row_test,
+    user_hidden_modes,
+)
 from kiro_crew.dashboard.handlers.sessions_parts.slot_teardown import _remove_slot_for_history_key
 from kiro_crew.dashboard.state import DashboardState
 
@@ -105,6 +111,13 @@ async def _delete_claimed_session(
         swept = await _owner_keys_bound_to_transcript(crons, (key,))
     except (CronStoreBusy, CronStoreUnreadable) as exc:
         return _cron_store_refusal(exc)
+
+    # A worker chat's open work-board item is released BEFORE the unlink, as a
+    # recorded entry, and a release that cannot be recorded refuses the delete with
+    # the row intact (``work_ledger_conductor.release_deleted_worker``).
+    released = await _release_work_binding(state, key, delete_claim)
+    if released is not None:
+        return released
 
     # The ledger exclusion is written BEFORE the unlink, and a failure REFUSES the
     # delete with the row intact. It has to be this side of the unlink to be a
@@ -187,13 +200,19 @@ async def _delete_claimed_session(
             await _remove_slot_for_history_key(state, key, delete_claim=delete_claim)
         except Exception:
             logger.warning("cleanup failed for session %s", key, exc_info=True)
+        state.release_deleted_slot_keys(_history_delete_candidate_keys(key))
         state.push_slots_update()
         state.push_refresh("history")
     return web.json_response({"ok": ok})
 
 
 async def api_sessions_clear(request: web.Request) -> web.Response:
-    """DELETE /api/sessions — permanently delete closed history sessions only."""
+    """DELETE /api/sessions — permanently delete closed history sessions only.
+
+    ``user_only=1`` narrows the clear to the rows ``GET /api/sessions?user_only=1``
+    lists, which is what the Older Sessions "Delete all" sends. Without
+    it every closed session is cleared, as before.
+    """
     refusal = _app_bulk_history_refusal(request, "sessions_clear")
     if refusal is not None:
         return refusal
@@ -202,7 +221,9 @@ async def api_sessions_clear(request: web.Request) -> web.Response:
         return web.json_response({"error": "no conversation log"}, status=400)
 
     log = state.conversation_log
-    clearable, skipped, unreadable = await asyncio.to_thread(_clearable_history_keys, state, log)
+    clearable, skipped, unreadable = await asyncio.to_thread(
+        _clearable_history_keys, state, log, user_only=_user_only_query(request)
+    )
 
     # One strict owner scan covers the whole selection. A known cron-store
     # failure refuses before any transcript is unlinked.
@@ -241,11 +262,23 @@ async def _clear_history_rows(
     ]
     for key in clearable:
         # Re-check per iteration so a tab opened during an earlier await wins.
-        if key in _open_slot_transcript_keys(state):
+        if _open_row_test(state)(key):
             skipped += 1
             continue
 
         delete_claim = _claim_history_delete(delete_windows, state, key)
+        # The worker release first, as in the single delete: a row whose open item
+        # cannot be released is reported undeletable and left alone.
+        # A release that raises is this row's refusal, not the batch's: the rows already
+        # unlinked still reach the cleanup below.
+        try:
+            refused = await _release_work_binding(state, key, delete_claim) is not None
+        except Exception:  # noqa: BLE001 - nothing of this row is unlinked yet
+            logger.warning("Bulk clear: releasing %s's work binding raised", key, exc_info=True)
+            refused = True
+        if refused:
+            undeletable.append({"id": key, "code": WORKER_RELEASE_UNRECORDED_CODE})
+            continue
         # Per ROW, the same precondition the single delete applies: the ledger
         # exclusion is written before this row's transcript is unlinked, because a
         # failure after the unlink has nothing left to refuse and would leave this
@@ -325,6 +358,11 @@ async def _clear_history_rows(
             for cleanup_key, delete_claim in cleanup_claims
         ]
         await asyncio.gather(*cleanup_tasks, return_exceptions=True)
+        state.release_deleted_slot_keys(
+            candidate
+            for cleanup_key, _claim in cleanup_claims
+            for candidate in _history_delete_candidate_keys(cleanup_key)
+        )
     if count:
         state.push_slots_update()
         state.push_refresh("history")
@@ -348,11 +386,114 @@ async def _clear_history_rows(
     )
 
 
+#: ``work_ledger_conductor.CODE_WORKER_RELEASE_UNRECORDED``, spelled here so the handlers
+#: package loads no member of the work-ledger family at import (pinned equal in tests).
+WORKER_RELEASE_UNRECORDED_CODE = "worker_release_unrecorded"
+
+
+async def _release_work_binding(
+    state: DashboardState, key: str, claim: _HistoryDeleteClaim
+) -> web.Response | None:
+    """Release *key*'s worker binding before the unlink; the refusal, or ``None``.
+
+    Inside the row's delete-in-flight window, so no resume can take the key between
+    the release and the unlink. The binding is the live slot's, so it is released only
+    when the transcript being deleted is the one that slot owns: when canonical and
+    stacked transcripts coexist and the slot resolves to the OTHER file, nothing is
+    released. Ownership that cannot be resolved refuses, with the row intact.
+    shortcut: a delete that then does not proceed (a lock timeout, a pin, an
+    unreadable owner) leaves the item open and unbound, which the conductor sees and
+    can rebind; restore the binding if that proves common.
+    """
+    # Call-time, through the routes' facade: the handlers package loads no member of
+    # the work-ledger family at import.
+    from kiro_crew.dashboard.handlers import work_ledger as work_ledger_routes
+
+    if claim.slot is None and state.conversation_log is not None:
+        # No live slot to say which transcript owns the binding. A canonical and a
+        # stacked transcript fold to one worker key, so while the other one survives the
+        # binding is its own, and releasing it would leave that chat unable to report.
+        shared = await asyncio.to_thread(
+            _another_transcript_shares_worker, state.conversation_log, key
+        )
+        if shared is None:
+            return web.json_response(
+                {
+                    "error": "Whether another chat shares this chat's work-board binding "
+                    "could not be read, so it was not deleted. Try again.",
+                    "code": WORKER_RELEASE_UNRECORDED_CODE,
+                },
+                status=409,
+            )
+        if shared:
+            return None
+    if claim.slot is not None and not claim.path_match_verified:
+        assert state.conversation_log is not None
+        resolved = await asyncio.to_thread(
+            _resolve_history_delete_claim, state.conversation_log, key, claim
+        )
+        if resolved.slot is None:
+            if resolved.complete:
+                return None
+            return web.json_response(
+                {
+                    "error": "Which transcript owns this chat could not be resolved, so it "
+                    "was not deleted. Try again.",
+                    "code": WORKER_RELEASE_UNRECORDED_CODE,
+                },
+                status=409,
+            )
+    return await work_ledger_routes.release_deleted_worker(state, key)
+
+
+#: How many ``dashboard_`` prefixes a stacked transcript of one worker key is looked for under.
+_STACKED_PREFIX_DEPTH = 3
+
+
+def _another_transcript_shares_worker(log: Any, key: str) -> bool | None:
+    """Whether a transcript other than *key*'s folds to *key*'s worker key; ``None`` unread.
+
+    The worker key is ``session_ledger.ledger_key``, which strips every leading
+    ``dashboard_`` / ``dashboard:``, so ``chat-X``, ``dashboard_chat-X`` and
+    ``dashboard_dashboard_chat-X`` share one binding.
+    shortcut: a transcript stacked deeper than :data:`_STACKED_PREFIX_DEPTH` prefixes is
+    not looked for; list the history folder instead if one is ever seen.
+    """
+    from kiro_crew import session_ledger
+    from kiro_crew.history_files import transcript_stem
+
+    worker = session_ledger.ledger_key(key)
+    if not worker:
+        return False
+    deleted = transcript_stem(key)
+    try:
+        for depth in range(_STACKED_PREFIX_DEPTH + 1):
+            other = "dashboard_" * depth + worker
+            if transcript_stem(other) != deleted and log.has_log(other):
+                return True
+    except Exception:  # noqa: BLE001 - an unread answer refuses the release
+        logger.warning("History delete: could not look for chats sharing %s", key, exc_info=True)
+        return None
+    return False
+
+
+def _user_only_query(request: web.Request) -> bool:
+    """The ``user_only`` flag, parsed exactly as ``GET /api/sessions`` parses it."""
+    return (request.query.get("user_only") or "").lower() in ("1", "true", "yes")
+
+
 def _clearable_history_keys(
     state: DashboardState,
     log: Any,
+    *,
+    user_only: bool = False,
 ) -> tuple[list[str], int, list[str]]:
     """The history sessions a bulk clear would remove.
+
+    With *user_only*, a row the ``user_only`` listing hides (a machine
+    namespace, a stateless cron job's finished run, or a never-used session) is
+    left out entirely: it is neither cleared nor counted as skipped, because the
+    reader never saw it.
 
     ONE implementation, shared by ``api_sessions_clear`` and the clearable-count
     endpoint, so the number a confirmation displays cannot drift from the set the
@@ -376,19 +517,26 @@ def _clearable_history_keys(
     missing identity as permission. The bulk clear reports those rows by id and
     code; the single delete refuses them with 409 ``cron_ownership_unknown``.
 
-    Reads the filesystem (``list_sessions`` globs and stats every session file),
-    so callers offload it off the event loop.
+    Reads the rows from the listing index, the listing ``GET /api/sessions`` serves
+    the dashboard, so a row the pane hides is hidden here too, even after another
+    process wrote to it and before the index reconciles. It may read files (a
+    build, a re-read), so callers offload it off the event loop.
     """
-    open_keys = _open_slot_transcript_keys(state)
+    # The same "open" the Older-sessions list hides and the search marks.
+    is_open = _open_row_test(state)
 
     clearable: list[str] = []
     skipped = 0
     unreadable: list[str] = []
-    for row in log.list_sessions():
+    rows = log.list_sessions_indexed()
+    hidden = user_hidden_modes(rows) if user_only else frozenset()
+    for row in rows:
         key = row.get("key", "")
         if not key:
             continue
-        if key in open_keys:
+        if user_only and not _is_user_listed_row(log, row, indexed=True, hidden=hidden):
+            continue
+        if is_open(key):
             skipped += 1
             continue
         # Mirror delete_session(skip_pinned=True): pinned and unreadable metadata
@@ -432,8 +580,9 @@ async def api_sessions_clearable_count(request: web.Request) -> web.Response:
     destructive verb means a caller that drops the flag deletes instead of
     counting, while a GET cannot delete however it is called.
 
-    Takes no parameters. The count is of exactly the set ``DELETE /api/sessions``
-    removes, because that delete accepts no cutoff — see
+    Takes one parameter, ``user_only``, read the same way the DELETE reads it.
+    The count is of exactly the set ``DELETE /api/sessions`` removes for the same
+    flag, because that delete accepts no cutoff — see
     :func:`_clearable_history_keys` for why offering one here would report a
     subset of what the delete actually takes.
     """
@@ -447,15 +596,21 @@ async def api_sessions_clearable_count(request: web.Request) -> web.Response:
         )
 
     clearable, _skipped, _unreadable = await asyncio.to_thread(
-        _clearable_history_keys, state, state.conversation_log
+        _clearable_history_keys,
+        state,
+        state.conversation_log,
+        user_only=_user_only_query(request),
     )
     return web.json_response({"sessions": len(clearable)})
 
 
 # Every ``api_session*`` handler is an owner surface, so a private member's
-# internal call is refused before it runs (audit label = handler name).
+# internal call is refused before it runs (audit label = handler name). Deleting
+# the owner's history is the owner's call, so a non-owner dashboard session is
+# refused too.
 guard_owner_surface_routes(
     globals(),
     prefix="api_session",
     member_scoped=frozenset(),
+    dashboard_owner_only=True,
 )

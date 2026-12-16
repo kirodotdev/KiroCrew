@@ -1,29 +1,28 @@
 """Channel switching and the standalone gateway restart.
 
-Two capabilities that complete the non-desktop update flow:
-
-* ``POST /api/update/channel`` moves a feed-checkable install onto another
-  release lane. The channel name becomes a path segment in every feed URL and an
-  argument in the recommended installer command, so the allowlist is the load-
-  bearing guard and is asserted here directly.
-* ``POST /api/restart`` restarts the gateway WITHOUT updating. Before it existed,
-  a wheel install that had just run the copied installer command in a terminal
-  was still executing the old code with no in-app way to reload.
+* ``POST /api/update/channel`` switches release lane. The name becomes a feed URL
+  path segment and an installer argument, so the allowlist is asserted directly.
+* ``POST /api/restart`` restarts the gateway WITHOUT updating, so a wheel install
+  can reload after running the installer command in a terminal.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
+from collections.abc import Callable
 from unittest.mock import DEFAULT, MagicMock, patch
 
 import pytest
 from aiohttp import web
 
-from kiro_crew.dashboard.handlers import updates
+from kiro_crew.dashboard.handlers import updates, updates_apply
 from kiro_crew.platform import update_layout
 from kiro_crew.platform.update_layout import InstallLayout
+
+_UPDATES_LOGGER = "kiro_crew.dashboard.handlers.updates"
 
 
 @pytest.fixture(autouse=True)
@@ -133,6 +132,21 @@ class TestChannelEndpoint:
         # lane's verdict as this lane's answer.
         assert len(checked) == 1
 
+    def test_switch_response_carries_the_recheck_stamp(self, _isolated_channel_home, monkeypatch):
+        """The same stamp the status frame carries, so the panel can order the two."""
+        update_layout.set_release_channel("stable")
+
+        async def _fake_check() -> None:
+            monkeypatch.setattr(updates, "_last_update_check", 1_700_000_456.0)
+
+        with (
+            patch.object(updates, "detect_install_layout", return_value=self._feed_layout()),
+            patch.object(updates, "_do_update_check", _fake_check),
+        ):
+            resp = asyncio.run(updates.api_update_channel(_request({"channel": "insider"})))
+
+        assert json.loads(resp.body.decode())["last_checked_at"] == 1_700_000_456.0
+
     def test_switch_response_carries_the_folded_display_sibling(self, _isolated_channel_home):
         """The switch response is the check contract re-run against the new
         lane, and the panel adopts it wholesale — so it must carry the same
@@ -168,11 +182,8 @@ class TestChannelEndpoint:
     ):
         """The invalidation must not re-read ``$KIROCREW_HOME/channel``.
 
-        The endpoint is a coroutine, and ``release_channel()`` is a synchronous
-        ``read_text`` on the data home — which the operator may have put on NFS or
-        SMB, where a read can stall long enough to freeze the event loop and the
-        liveness heartbeat with it. The validated channel is already in hand from
-        the write, so any read here is both a stall risk and redundant.
+        ``release_channel()`` is a sync ``read_text`` on a data home that may be on
+        NFS, so it can freeze the loop; the validated channel is already in hand.
         """
         update_layout.set_release_channel("stable")
 
@@ -467,6 +478,9 @@ class TestChannelEndpoint:
             resp = asyncio.run(updates.api_update_channel(_request({"channel": "insider"})))
         assert resp.status == 409
         assert not (_isolated_channel_home / "channel").exists()
+        # A Windows desktop install's channel has one writer, the app's Settings.
+        error = json.loads(resp.body)["error"]
+        assert ("desktop app's Settings" in error) == (kind == "nsis")
 
     def test_refuses_a_command_managed_install(self, _isolated_channel_home):
         """A policy-pinned provider never reads the channel file — refuse, don't lie.
@@ -503,11 +517,8 @@ class TestChannelEndpoint:
 class TestUpdateRevalidate:
     """``POST /api/update/revalidate`` — the CLI's post-update badge reconcile.
 
-    Authenticated over loopback + the local secret (the CLI path), NOT the
-    browser owner gate — a raw ``X-Local-Secret`` request carries no owner
-    identity, so an owner-gated endpoint would 403 the CLI and the fix would be
-    inert. These rows pin that the auth the CLI actually sends is accepted and
-    that a wrong/absent secret or a non-loopback origin is refused.
+    Auth is loopback + local secret, NOT the owner gate: an ``X-Local-Secret`` call
+    has no owner identity and would get 403. A wrong secret or remote origin is refused.
     """
 
     @staticmethod
@@ -693,7 +704,7 @@ class TestRestartEndpoint:
         """
         started = asyncio.Event()
 
-        async def _fake_restart(_state: object) -> None:
+        async def _fake_restart(_state: object, **_kwargs: object) -> None:
             started.set()
 
         async def _run() -> web.Response:
@@ -710,8 +721,10 @@ class TestRestartEndpoint:
         resp = asyncio.run(_run())
         assert resp.status == 200
 
-    def test_a_restart_failure_is_surfaced_not_swallowed(self):
-        async def _boom(_state: object) -> None:
+    def test_a_restart_failure_is_surfaced_not_swallowed(self, caplog):
+        caplog.set_level(logging.ERROR, logger=_UPDATES_LOGGER)
+
+        async def _boom(_state: object, **_kwargs: object) -> None:
             raise RuntimeError("exec failed")
 
         async def _run() -> MagicMock:
@@ -725,13 +738,16 @@ class TestRestartEndpoint:
         state = asyncio.run(_run())
         # The user is told, rather than left watching a spinner that never ends.
         assert state.push_update_progress.called
+        logged = [r for r in caplog.records if r.name == _UPDATES_LOGGER]
+        assert [r.getMessage() for r in logged] == ["Gateway restart failed"]
+        assert str(logged[0].exc_info[1]) == "exec failed"
 
     def test_duplicate_requests_share_one_restart_task(self):
         """Double-clicks cannot race two successors for one gateway port."""
         calls = 0
         release = asyncio.Event()
 
-        async def _fake_restart(_state: object) -> None:
+        async def _fake_restart(_state: object, **_kwargs: object) -> None:
             nonlocal calls
             calls += 1
             await release.wait()
@@ -754,11 +770,15 @@ class TestRestartEndpoint:
         assert second.status == 200
 
     @staticmethod
-    def _refused(**patches: object) -> tuple[web.Response, MagicMock]:
+    def _refused(
+        *, answered: Callable[[], object] | None = None, **patches: object
+    ) -> tuple[web.Response, MagicMock]:
         """POST /api/restart with the pre-drain checks patched.
 
         Returns the state as the handler leaves it: whether a restart task was
         recorded is settled when the handler returns, so no sleep is needed.
+        ``answered`` runs as soon as the handler returns, before ``asyncio.run``
+        waits for the worker threads it started.
         """
 
         async def _no_restart(_state: object) -> None:
@@ -772,6 +792,8 @@ class TestRestartEndpoint:
                 patch.multiple(updates, create=False, **patches),
             ):
                 resp = await updates.api_gateway_restart(req)
+            if answered is not None:
+                answered()
             return resp, req.app["state"]
 
         return asyncio.run(_run())
@@ -809,5 +831,54 @@ class TestRestartEndpoint:
         # The same refusal `_restart_gateway` makes, with the same release of a
         # deferred restart whose bundle went with the pruned tree.
         cleared.assert_called_once_with()
+        assert state._gateway_restart_task is None
+        assert not state._background_tasks
+
+    @pytest.mark.parametrize("stuck", ["launcher", "resolver", "exec_check"])
+    def test_a_stuck_restart_target_check_is_refused_with_a_reason(self, stuck):
+        """Each worker-thread check runs under the deadline, and running out of it
+        refuses the restart with a sentence the page shows instead of a hang."""
+        release = threading.Event()
+
+        def _blocks(value: object) -> object:
+            # Released once the handler answers. A tree without the deadline never
+            # answers first, so the bound expires and the stuck check fails loudly.
+            if not release.wait(30):
+                raise AssertionError("the restart waited on its target check with no deadline")
+            return value
+
+        def _launcher() -> None:
+            return _blocks(None) if stuck == "launcher" else None
+
+        def _resolver() -> str:
+            return _blocks("/python") if stuck == "resolver" else "/python"
+
+        platform_compat = MagicMock()
+        platform_compat.execv_target_available.side_effect = lambda _exe: (
+            _blocks(True) if stuck == "exec_check" else True
+        )
+        try:
+            with (
+                patch("kiro_crew.platform.wheel_engine.respawn_executable", _resolver),
+                patch.object(updates.update_ownership, "clear_restart_deferral") as cleared,
+                # On the owner, which reads it: through the facade, create=True would
+                # delete the name from every holder on exit. create=True makes a tree
+                # without the deadline fail on the 200 it answers, not on the patch.
+                patch.object(updates_apply, "_RESTART_TARGET_TIMEOUT_SECS", 0.05, create=True),
+            ):
+                resp, state = self._refused(
+                    answered=release.set,
+                    resolve_restart_launcher=_launcher,
+                    platform_compat=platform_compat,
+                )
+        finally:
+            release.set()
+        assert resp.status == 409
+        body = json.loads(resp.body)
+        assert body["code"] == "restart_target_timeout"
+        assert body["error"].startswith("Cannot restart: ")
+        assert "0.05 seconds" in body["error"]
+        # A slow check proves nothing is missing, so a deferred restart is kept.
+        cleared.assert_not_called()
         assert state._gateway_restart_task is None
         assert not state._background_tasks

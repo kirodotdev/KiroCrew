@@ -2,13 +2,15 @@
 
 The public core carries no package-manager CLI of its own: an *edition* may
 install a ``CapabilityManager`` that owns its registry grammar, output parsing,
-and error translation. This
-provider surfaces that seam inside MCP discovery so a companion edition's
-registry shows up next to the official MCP registry with a provider badge.
+and error translation. This provider surfaces that seam inside MCP discovery so
+a companion edition's registry shows up next to the official MCP registry with a
+provider badge.
 
-On the public build the Default manager reports ``available() → False`` and
-this provider is simply never registered — external installs only see the
-official registry.
+The provider is always registered and asks the manager on every search: on the
+public build the Default manager reports ``available() → False``, so external
+installs only ever search the official registry, while an edition manager that
+becomes available later (its CLI installed after the gateway started) is
+searched from the next request.
 
 The manager is injected as a zero-arg factory rather than imported from the
 dashboard layer so ``kiro_crew.mcp_providers`` stays importable standalone
@@ -36,10 +38,10 @@ _LIST_LIMIT_GUARD = 500
 """Upper bound on registry entries this provider hands on per call — a
 misbehaving edition manager can't flood the fan-out with an unbounded list.
 
-It caps MATCHES, not rows scanned: the client-side filter runs over every row
-the manager returns, and the cap applies to what matched, so a row late in the
-manager's order stays searchable. An entry whose id equals the query is always
-kept, even past the cap.
+It caps MATCHES, not rows scanned: the client-side filter runs before the cap,
+and the cap applies to what matched, so a row late in the manager's order stays
+searchable. The first entry whose id equals the stripped query, ignoring case,
+is always kept, even past the cap.
 
 :meth:`CapabilityProvider.search` also passes the query DOWN to the manager (see
 :func:`registry_accepts_query`) so an edition that can filter server-side does
@@ -53,8 +55,9 @@ def _normalize_row(row: Any) -> dict[str, str | bool] | None:
     """Normalize one manager registry row to the fields discovery consumes.
 
     The seam contract says rows conventionally carry ``id``, ``installed``,
-    ``title``, ``description`` (plus edition extras we ignore). Defensive:
-    rows without a usable ``id`` are skipped, non-string fields coerced.
+    ``title``, ``description`` and, optionally, ``featured`` (plus edition
+    extras we ignore). Defensive: rows without a usable ``id`` are skipped,
+    non-string fields coerced, and only a literal ``True`` marks a row featured.
     """
     if not isinstance(row, dict):
         return None
@@ -70,20 +73,20 @@ def _normalize_row(row: Any) -> dict[str, str | bool] | None:
         # The seam's ``installed`` is truthy-string or bool depending on the
         # edition ("yes" / True) — collapse to bool here.
         "installed": bool(row.get("installed")),
+        # The Add Server dialog's starting list, which the edition curates.
+        "featured": row.get("featured") is True,
     }
 
 
 def _matches(entry: dict[str, str | bool], needle: str) -> bool:
     """Client-side match for one normalized entry against a lowercased needle.
 
-    One spelling, used by both the pre-cap filter in
-    :meth:`CapabilityProvider._list_entries` and :meth:`CapabilityProvider.search`.
-    They must agree: the cap is applied to what this returns, so a needle the
-    search would have accepted but this rejects is a row search can never see.
+    The one match :meth:`CapabilityProvider._list_entries` applies, before its
+    cap, to every row it hands to :meth:`CapabilityProvider.search`.
     ``fetch_detail`` passes a server id, which is part of the haystack, so the
     row it wants passes this filter — and :meth:`CapabilityProvider._list_entries`
-    keeps an exact-id match even when earlier substring matches exhaust its cap,
-    so that row cannot be crowded out either.
+    keeps the first entry whose id equals the needle, ignoring case, even when
+    earlier substring matches exhaust its cap.
     """
     return needle in f"{entry['id']} {entry['title']} {entry['description']}".lower()
 
@@ -110,19 +113,40 @@ class CapabilityProvider:
         except Exception:
             return False
 
+    def unavailable_reason(self) -> str:
+        """Why the edition manager cannot be searched right now, or ``""``.
+
+        The manager's optional ``unavailable_reason()`` (see
+        ``CapabilityManager.available``), passed through without asking
+        ``available()`` again: the registry asks only after :meth:`is_available`
+        returned False, and the op reads the state that probe left. The public
+        Default has no such op, so a build without an edition package manager says
+        nothing here and its search carries no outcome for this provider.
+        """
+        try:
+            read = getattr(self._manager_factory(), "unavailable_reason", None)
+            reason = read() if callable(read) else ""
+        except Exception:
+            return ""
+        return reason if isinstance(reason, str) else ""
+
     async def _list_entries(self, query: str | None = None) -> list[dict[str, str | bool]]:
         """Registry rows, optionally asking the manager to filter first.
 
         ``query`` is a HINT, not a contract: a manager may filter server-side,
-        narrow its own truncation, or ignore it entirely. Callers must still
-        filter the result themselves.
+        narrow its own truncation, or ignore it entirely. So the match runs
+        here too: with a non-blank query, every entry returned has passed
+        :func:`_matches`, whatever the manager did with the hint.
 
         The guard caps MATCHES rather than rows scanned. The rows are already
         materialized — the manager returned the whole list before this
-        coroutine resumed — so every row is normalized and filtered, and only
-        matches count toward the cap. That bounds what this provider hands on
-        without narrowing the search window, and an exact-id match displaces
-        the last capped entry so :meth:`fetch_detail` can still resolve it.
+        coroutine resumed — so rows are normalized and matched in order, and
+        only matches count toward the cap. That bounds what this provider
+        hands on without narrowing the search window. Once the cap is full the
+        scan stops at the next match, unless the query is non-blank and no
+        kept entry's id equals the stripped query, ignoring case: then it keeps
+        looking, and the first such entry it finds displaces the last capped
+        entry so :meth:`fetch_detail` can still resolve it.
         """
         mgr = self._manager_factory()
         if not mgr.available():
@@ -174,37 +198,50 @@ class CapabilityProvider:
         return entries
 
     async def search(self, query: str, *, limit: int = 20) -> list[McpSearchResult]:
-        """List the edition registry and filter client-side.
+        """List the edition registry, filtered client-side by ``_list_entries``.
 
         The needle is also passed DOWN to the manager, which may filter
-        server-side. The client-side pass stays regardless, so a manager that
-        ignores the hint is still correct — and ``_list_entries`` applies the
-        same match before its guard, so an ignored hint costs the manager a
-        full listing, never reach."""
+        server-side. ``_list_entries`` matches every row itself before its
+        guard, so a manager that ignores the hint is still correct: an ignored
+        hint costs the manager a full listing, never reach."""
         needle = query.strip().lower()
         if not needle:
             return []
         results: list[McpSearchResult] = []
         for entry in await self._list_entries(needle):
-            if not _matches(entry, needle):
-                continue
-            results.append(
-                McpSearchResult(
-                    id=str(entry["id"]),
-                    name=str(entry["title"]) or str(entry["id"]),
-                    title=str(entry["title"]),
-                    description=str(entry["description"]),
-                    provider=self.name,
-                    version="",
-                    repo_url="",
-                    installed=bool(entry["installed"]),
-                    methods=["capability"],
-                    deprecated=False,
-                )
-            )
+            results.append(self._result(entry))
             if len(results) >= limit:
                 break
         return results
+
+    async def featured(self, limit: int = 20) -> list[McpSearchResult]:
+        """The rows the edition marks ``featured``, for the Add Server dialog's starting list.
+
+        Read from the unfiltered listing, which keeps the first
+        :data:`_LIST_LIMIT_GUARD` rows, so a featured row past them is not shown.
+        """
+        results: list[McpSearchResult] = []
+        for entry in await self._list_entries():
+            if not entry["featured"]:
+                continue
+            results.append(self._result(entry))
+            if len(results) >= limit:
+                break
+        return results
+
+    def _result(self, entry: dict[str, str | bool]) -> McpSearchResult:
+        return McpSearchResult(
+            id=str(entry["id"]),
+            name=str(entry["title"]) or str(entry["id"]),
+            title=str(entry["title"]),
+            description=str(entry["description"]),
+            provider=self.name,
+            version="",
+            repo_url="",
+            installed=bool(entry["installed"]),
+            methods=["capability"],
+            deprecated=False,
+        )
 
     async def fetch_detail(self, server_id: str) -> McpServerDetail | None:
         """Find one registry entry by id. install_plan is always None — the

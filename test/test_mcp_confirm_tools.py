@@ -13,6 +13,7 @@ server it names stays mounted but gets no ``allowedTools`` grant or
 from __future__ import annotations
 
 import json
+import os
 from unittest.mock import MagicMock
 
 import pytest
@@ -166,6 +167,90 @@ def test_confirm_tool_patterns_failed_read_of_a_file_naming_the_key_is_unknown(
     _home(tmp_path, monkeypatch, base=_TORN_WITH_KEY)
     _failing_load(monkeypatch)
     assert governance._confirm_tool_patterns() is None
+
+
+def _counting_load(monkeypatch) -> list[int]:
+    """Spy on ``KiroCrewConfig.load``: delegate to the real one, count the calls."""
+    from kiro_crew.config import live, loader
+
+    real = loader.KiroCrewConfig.__dict__["load"].__func__
+    calls: list[int] = []
+
+    def load(cls):
+        calls.append(1)
+        return real(cls)
+
+    monkeypatch.setattr(live, "snapshot", lambda: None)
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(load))
+    monkeypatch.setattr(governance, "_CONFIRM_PATTERNS_MEMO", None, raising=False)
+    return calls
+
+
+def test_confirm_tool_patterns_loads_once_while_the_files_are_unchanged(
+    tmp_path, monkeypatch
+) -> None:
+    """Every grant writer asks this before a snapshot exists; one load answers them all."""
+    _home(tmp_path, monkeypatch, base='{"hooks": {"confirm_tools": ["@atlassian"]}}')
+    calls = _counting_load(monkeypatch)
+    # The first load may stamp config.json once (a write-back), which is itself a
+    # change to the file; after that the files hold still.
+    assert governance._confirm_tool_patterns() == ("@atlassian",)
+    assert governance._confirm_tool_patterns() == ("@atlassian",)
+    settled = len(calls)
+    assert settled <= 2
+    for _ in range(50):
+        assert governance._confirm_tool_patterns() == ("@atlassian",)
+    assert len(calls) == settled
+
+
+def test_confirm_tool_patterns_reloads_after_the_config_file_changes(tmp_path, monkeypatch) -> None:
+    home = _home(tmp_path, monkeypatch, base='{"hooks": {"confirm_tools": ["@atlassian"]}}')
+    calls = _counting_load(monkeypatch)
+    assert governance._confirm_tool_patterns() == ("@atlassian",)
+    path = home / "config.json"
+    before = path.stat()
+    path.write_text('{"hooks": {"confirm_tools": ["@atlassian", "@github"]}}', encoding="utf-8")
+    # Set the stamp rather than wait for the clock to move.
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+    assert governance._confirm_tool_patterns() == ("@atlassian", "@github")
+    assert len(calls) == 2
+    # An overlay appearing is a change too.
+    (home / "config.local.json").write_text('{"hooks": {"confirm_tools": []}}', encoding="utf-8")
+    assert governance._confirm_tool_patterns() == ()
+    assert len(calls) == 3
+
+
+def test_confirm_tool_patterns_reloads_after_an_in_process_save_the_fingerprint_misses(
+    tmp_path, monkeypatch
+) -> None:
+    """A save() invalidates the loader cache; the memo follows it, not the file stamp alone."""
+    from kiro_crew.config import loader
+    from kiro_crew.config.loader_document import _invalidate_config_cache
+
+    home = _home(tmp_path, monkeypatch, base='{"hooks": {"confirm_tools": ["@atlassian"]}}')
+    calls = _counting_load(monkeypatch)
+    # A coarse-timestamp filesystem that keeps the inode and size reports the
+    # same fingerprint across a same-size replacement; freeze it to say so.
+    frozen = loader._config_fingerprint()
+    monkeypatch.setattr(loader, "_config_fingerprint", lambda: frozen)
+    assert governance._confirm_tool_patterns() == ("@atlassian",)
+    (home / "config.json").write_text(
+        '{"hooks": {"confirm_tools": ["@githubXYZ"]}}', encoding="utf-8"
+    )
+    # What save() runs after it writes: only this tells the memo the file moved.
+    _invalidate_config_cache()
+    assert governance._confirm_tool_patterns() == ("@githubXYZ",)
+    assert len(calls) == 2
+
+
+def test_confirm_tool_patterns_never_reuses_a_stood_in_load(tmp_path, monkeypatch) -> None:
+    """A torn file is judged afresh each time; only a clean load is remembered."""
+    _home(tmp_path, monkeypatch, base=_TORN_WITH_KEY)
+    calls = _counting_load(monkeypatch)
+    assert governance._confirm_tool_patterns() is None
+    assert governance._confirm_tool_patterns() is None
+    assert len(calls) == 2
+    assert getattr(governance, "_CONFIRM_PATTERNS_MEMO", None) is None
 
 
 def test_confirm_tool_patterns_failed_read_without_the_key_is_empty(tmp_path, monkeypatch) -> None:
@@ -639,6 +724,15 @@ def test_gate_confirm_does_not_override_a_deny() -> None:
     assert _mcp_call(mgr, "atlassian", "deleteJiraIssue") == TOOL_DENY
 
 
+def test_gate_confirm_on_the_mcp_name_asks_when_the_title_does_not_carry_it() -> None:
+    """claude-agent-acp titles an MCP call ``<server>: <tool>``; the pattern was
+    written on the ``mcp__`` name, which the ``tool_call`` frame still states."""
+    mgr = HookManager(HooksConfig(auto_approve_tools=["*"], confirm_tools=["mcp__probe__*"]))
+    stated = mgr.on_tool_call("probe: echo", stated_mcp_name="mcp__probe__echo")
+    assert stated.action == TOOL_ALLOW
+    assert mgr.on_tool_call("probe: echo").action == TOOL_AUTO_APPROVE
+
+
 def test_gate_withholds_operator_grants_while_the_list_is_unknown() -> None:
     mgr = HookManager(HooksConfig(auto_approve_tools=["@atlassian/*"], confirm_tools_unknown=True))
     assert _mcp_call(mgr, "atlassian", "createJiraIssue") == TOOL_ALLOW
@@ -848,6 +942,9 @@ def test_a_reload_that_keeps_the_confirm_list_leaves_no_audit_row(monkeypatch) -
     manager = HookManager(HooksConfig.from_dict(hooks))
     sel_obj = _reload(manager, dict(hooks), monkeypatch)
     sel_obj.log_api_access.assert_not_called()
+    # The kept confirm pattern still asks, and the rest of the server still auto-approves.
+    assert _mcp_call(manager, "atlassian", "createJiraIssue") == TOOL_ALLOW
+    assert _mcp_call(manager, "atlassian", "getJiraIssue") == TOOL_AUTO_APPROVE
 
 
 # ── the read-only classifier does not settle a confirm-listed MCP call ───────

@@ -32,9 +32,12 @@ _SELF_PROGRAM_SPELLINGS = ("kirocrew", "kiro-crew", "kiro.crew")
 # substitution that resolves the name), and both verbs are matched on TOKENS via
 # ``_program_basename`` so a path-qualified or expansion-produced spelling counts.
 _KILL_BY_NAME_PROGRAMS = frozenset({"pkill", "killall"})
-# ``kirocrew file-delivery``'s dispatchable verbs -- the whole of that subcommand's
-# argparse ``choices``, which a test in the denied-command suite derives from the
-# parser so the two cannot drift. The floor keys on the VERB rather than on the
-# subcommand word because ``action`` is required, so the bare and ``--help`` forms
-# dispatch nothing and refusing them would refuse a read-only golden path.
-_SELF_FILE_DELIVERY_VERBS = frozenset({"approve"})
+# The Windows programs that end a process by name: ``taskkill``, ``tskill``,
+# PowerShell's ``Stop-Process`` and its ``spps`` and ``kill`` aliases, and ``wmic``.
+# Kept apart from the POSIX set because each names its target in one place
+# (``self_kill_windows`` reads it) where ``pkill`` takes the name in any argument,
+# and because the shell reader's alias and glob paths read the POSIX set.  The PID
+# forms (``taskkill /pid``, ``Stop-Process -Id``, POSIX ``kill 1234``) carry no name.
+_WINDOWS_KILL_BY_NAME_PROGRAMS = frozenset(
+    {"taskkill", "tskill", "stop-process", "spps", "kill", "wmic"}
+)

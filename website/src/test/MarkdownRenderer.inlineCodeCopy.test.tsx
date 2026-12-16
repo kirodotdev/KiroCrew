@@ -18,21 +18,33 @@ describe('InlineCode click-to-copy (non-path chips)', () => {
     expect(code.tagName).toBe('CODE')
     expect(code).toHaveAttribute('role', 'button')
 
-    fireEvent.click(code)
+    await act(async () => { fireEvent.click(code) })
     expect(copyToClipboard).toHaveBeenCalledWith('npm test')
+  })
+
+  it('keeps its status region out of the line so a triple-click selects the whole line', async () => {
+    // Any hidden sibling of the chip (`sr-only`'s position:absolute, or
+    // user-select:none) makes Chromium split the paragraph at the chip, and a
+    // selectable one pastes "Copied!" into a copy across it. The live region
+    // lives outside the rendered text instead.
+    const { container } = render(<MarkdownRenderer content={'- `npm test`, and the rest of the line.'} />)
+    await screen.findByText('npm test')
+    const status = screen.getByRole('status')
+    expect(container.contains(status)).toBe(false)
+    expect(status.parentElement).toBe(document.body)
   })
 
   it('copies on Enter keydown', async () => {
     render(<MarkdownRenderer content={'Try `curl -s https://example.com`.'} />)
     const code = await screen.findByText('curl -s https://example.com')
-    fireEvent.keyDown(code, { key: 'Enter' })
+    await act(async () => { fireEvent.keyDown(code, { key: 'Enter' }) })
     expect(copyToClipboard).toHaveBeenCalledWith('curl -s https://example.com')
   })
 
   it('copies on Space keydown', async () => {
     render(<MarkdownRenderer content={'Set `NODE_ENV=production`.'} />)
     const code = await screen.findByText('NODE_ENV=production')
-    fireEvent.keyDown(code, { key: ' ' })
+    await act(async () => { fireEvent.keyDown(code, { key: ' ' }) })
     expect(copyToClipboard).toHaveBeenCalledWith('NODE_ENV=production')
   })
 

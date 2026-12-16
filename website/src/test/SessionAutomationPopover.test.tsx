@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-quer
 import { useState } from 'react'
 import { flushSync } from 'react-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import SessionAutomationPopover from '../components/SessionAutomationPopover'
 import {
   normalizeAutomationRecord,
@@ -204,6 +204,32 @@ describe('SessionAutomationPopover', () => {
 
     expect(screen.queryByText('Next cycle not yet scheduled')).toBeNull()
     expect(screen.getByText(/Next cycle in/)).toBeInTheDocument()
+  })
+
+  it('puts the countdown on the composer goal button title, not its name, and refreshes it on hover (#30329)', () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(1_899_999_875_000)
+    const { rerenderAutomation } = renderPopover(activeLegacyLoop)
+    rerenderAutomation(activeLegacyLoop, 'chat-1', false)
+
+    const trigger = screen.getByRole('button', { name: 'Goal active (cycle 2/24)' })
+    expect(trigger.getAttribute('title')).toMatch(/^Goal active \(cycle 2\/24\) · Next cycle in .*2.*m.*5.*s/)
+
+    vi.setSystemTime(1_899_999_935_000)
+    fireEvent.mouseEnter(trigger)
+    expect(trigger.getAttribute('title')).toMatch(/Next cycle in .*1.*m.*5.*s/)
+  })
+
+  it.each([
+    ['an approval hold', { approvalStalled: true }],
+    ['a person wait', { waitingOnPerson: true }],
+  ])('leaves the countdown off the composer goal button title during %s', (_hold, held) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(1_899_999_880_000)
+    renderPopover({ ...activeLegacyLoop, nextDueAt: 1_899_999_000, ...held })
+    expect(screen.getByRole('button', { name: 'Goal active (cycle 2/24)' })).toHaveAttribute('title', 'Goal active (cycle 2/24)')
   })
 
   it.each([
@@ -471,6 +497,53 @@ describe('SessionAutomationPopover', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Start monitor' }))
 
+    expect(await screen.findByText('Enter a supported pull request URL.')).toBeInTheDocument()
+  })
+
+  it('edits a contributed-kind target without the built-in client parser', async () => {
+    // A monitor of a kind an edition registered at boot has no client-side
+    // target parser; its edited target must be sent trimmed for the backend's
+    // own validation, not refused client-side as an unsupported URL.
+    ;(api.monitorUpdate as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, monitor: {} })
+    const contributed: StructuredMonitor = {
+      ...activeMonitor,
+      monitorKind: 'salesforce_pull_request',
+      target: 'https://review.example.test/reviews/1',
+    }
+    renderPopover(contributed)
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Pull request URL' }), {
+      target: { value: '  https://review.example.test/reviews/2  ' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(api.monitorUpdate).toHaveBeenCalledWith(
+      'monitor-1',
+      expect.objectContaining({ target: 'https://review.example.test/reviews/2' }),
+    ))
+    // The built-in "unsupported URL" refusal never fired for the contributed kind.
+    expect(screen.queryByText('Enter a supported pull request URL.')).not.toBeInTheDocument()
+  })
+
+  it('surfaces a backend refusal of a contributed-kind target through the error path', async () => {
+    ;(api.monitorUpdate as ReturnType<typeof vi.fn>).mockRejectedValue(new ApiError(
+      400,
+      'Bad Request',
+      JSON.stringify({ code: 'invalid_pull_request_url', error: 'target is not allowed' }),
+    ))
+    const contributed: StructuredMonitor = {
+      ...activeMonitor,
+      monitorKind: 'salesforce_pull_request',
+      target: 'https://review.example.test/reviews/1',
+    }
+    renderPopover(contributed)
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Pull request URL' }), {
+      target: { value: 'https://review.example.test/not-a-review' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(api.monitorUpdate).toHaveBeenCalled())
     expect(await screen.findByText('Enter a supported pull request URL.')).toBeInTheDocument()
   })
 
@@ -1090,6 +1163,7 @@ describe('SessionAutomationPopover', () => {
       id: 'legacy-1', slot_key: 'chat-1', message: 'edited', idle_secs: 300, max_cycles: 24,
       cycle_count: 2, active: true, last_fire_ts: 1_899_999_700, next_due_ts: 1_900_000_300, stopped_reason: '',
     }
+    vi.spyOn(Date, 'now').mockReturnValue(1_899_999_880_000)
     const nowTs = Math.floor(Date.now() / 1000)
     const delivered = { ...written, cycle_count: 3, last_fire_ts: nowTs, next_due_ts: nowTs + 300 }
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
@@ -1127,6 +1201,7 @@ describe('SessionAutomationPopover', () => {
       id: 'legacy-1', slot_key: 'chat-1', message: 'edited', idle_secs: 300, max_cycles: 24,
       cycle_count: 2, active: true, last_fire_ts: 1_899_999_700, next_due_ts: 1_900_000_300, stopped_reason: '',
     }
+    vi.spyOn(Date, 'now').mockReturnValue(1_899_999_880_000)
     const nowTs = Math.floor(Date.now() / 1000)
     const delivered = { ...written, cycle_count: 3, last_fire_ts: nowTs, next_due_ts: nowTs + 300 }
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
@@ -1485,6 +1560,57 @@ describe('SessionAutomationPopover', () => {
     await waitFor(() => expect(api.monitorClear).toHaveBeenCalledWith('monitor-1'))
   })
 
+  it('names the missing provider tool and its fix on a setup stop', () => {
+    renderPopover({
+      ...activeMonitor,
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_setup', stoppedAt: 1_800_000_100 },
+    })
+
+    expect(screen.getByTestId('monitor-provider-setup-hint').textContent).toContain(
+      'Kiro Crew could not find or run the gh command-line tool on this computer, '
+      + 'or does not trust the copy it found. Install it or check where it is installed, '
+      + 'sign in with gh auth login, then restart the monitor.',
+    )
+  })
+
+  it('shows no setup hint for a kind with no known tool or another stop', () => {
+    const { rerenderAutomation } = renderPopover({
+      ...activeMonitor,
+      monitorKind: 'bitbucket_pull_request',
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_setup', stoppedAt: 1_800_000_100 },
+    } as StructuredMonitor)
+    expect(screen.queryByTestId('monitor-provider-setup-hint')).toBeNull()
+
+    rerenderAutomation({
+      ...activeMonitor,
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_authentication', stoppedAt: 1_800_000_100 },
+    } as StructuredMonitor)
+    expect(screen.queryByTestId('monitor-provider-setup-hint')).toBeNull()
+  })
+
+  it('keeps Restart and Clear outside the body that scrolls on a setup stop', () => {
+    renderPopover({
+      ...activeMonitor,
+      active: false,
+      terminal: { outcome: 'blocked', reason: 'provider_setup', stoppedAt: 1_800_000_100 },
+    })
+
+    // jsdom lays nothing out, so this pins the structure: the hint scrolls, and
+    // the row the hint sends the reader to sits beside that body, not in it.
+    const body = screen.getByTestId('monitor-provider-setup-hint').closest('.overflow-y-auto')
+    const restart = screen.getByRole('button', { name: 'Restart monitor' })
+    const clear = screen.getByRole('button', { name: 'Clear stopped monitor' })
+    expect(body).toHaveClass('min-h-0')
+    expect(body).not.toContainElement(restart)
+    expect(body).not.toContainElement(clear)
+    expect(restart.closest('.overflow-y-auto')).toBeNull()
+    expect(body?.parentElement).toHaveClass('flex', 'flex-col', 'max-h-[min(80vh,42rem)]')
+    expect(body?.parentElement).toContainElement(restart)
+  })
+
   it('lets a confirm on the clear be cancelled without erasing anything', () => {
     renderPopover({
       ...activeMonitor,
@@ -1572,8 +1698,11 @@ describe('SessionAutomationPopover', () => {
     /* Warn-coloured, as it was when this form was opt-in. On the view every
        reader now lands on, this sentence is the only cost cue the surface
        carries, so muting it would have weakened that cue in the same change
-       that made the surface the default. */
-    expect(notice).toHaveClass('border-warn/30', 'bg-warn-subtle', 'text-warn-fg')
+       that made the surface the default. It wears `text-warn-text` -- the
+       warn hue that keeps 4.5:1 on the `bg-warn-subtle` tint in both modes --
+       not `text-warn-fg`, which is the on-solid-`--warn` black that read as
+       dark-on-dark here in the dark theme. */
+    expect(notice).toHaveClass('border-warn/30', 'bg-warn-subtle', 'text-warn-text')
     expect(panel).toHaveClass(
       'w-[min(calc(100vw-1rem),26.25rem)]',
       'max-h-[min(80vh,42rem)]',

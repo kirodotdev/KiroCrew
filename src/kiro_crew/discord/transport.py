@@ -18,7 +18,7 @@ new thread; turns never run directly in a normal guild channel.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,7 +29,7 @@ from kiro_crew.discord.client import (
     SendPermission,
 )
 from kiro_crew.messaging.identity import channel_inbound_permitted
-from kiro_crew.messaging.outbound_files import OutboundFile
+from kiro_crew.messaging.outbound_files import ExtractLimits, OutboundFile
 from kiro_crew.messaging.tables import TABLE_POLICY_AUTO
 from kiro_crew.messaging.transport import (
     ConfiguredChannelTarget,
@@ -40,6 +40,14 @@ from kiro_crew.messaging.transport import (
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
+
+#: The thread kinds ``create_thread_from_message`` produces: an announcement
+#: thread (10) under an announcement channel, a public thread (11) otherwise.
+#: A private thread (12) is never opened by ``auto_thread``, so it is never
+#: re-admitted as one.
+_AUTO_THREAD_TYPES = frozenset({10, 11})
+#: A forum (or media) channel's post is a public thread (11).
+_FORUM_POST_TYPE = 11
 
 
 def _coerce_snowflakes(value: object) -> frozenset[str] | None:
@@ -57,6 +65,22 @@ def _coerce_snowflakes(value: object) -> frozenset[str] | None:
     return frozenset(str(v).strip() for v in value if v is not None and str(v).strip())
 
 
+def resolve_owner_id(configured: str, allowed_user_ids: Collection[str]) -> str:
+    """The Discord owner's user id, or ``""`` when nobody is the owner.
+
+    ``discord.owner_id`` names the owner when it is set, and only while that id is
+    also on ``allowed_user_ids``: the setting picks the owner among the admitted
+    users and never admits anyone. Unset, the single-user rule holds: exactly one
+    allowed user is the owner, and none or several leave nobody. The one reading
+    of the owner for Discord: session resume, the owner-DM reopen and
+    :meth:`DiscordTransport.explicit_owner_target` all call it.
+    """
+    # Imported here: ``messaging.commands`` reaches the cron and taskrunner stack.
+    from kiro_crew.messaging.commands import channel_owner
+
+    return channel_owner(allowed_user_ids, owner=configured) or ""
+
+
 @dataclass
 class DiscordInboundMessage(InboundMessage):
     """Inbound message enriched with the raw Discord message id so a mid-turn
@@ -67,11 +91,15 @@ class DiscordInboundMessage(InboundMessage):
     """
 
     message_id: str = ""
+    # Id of the message this one replies to, or "". With the channel id it names a
+    # bridged approval note a reply answers (notifications bridge, B4g).
+    reply_to_message_id: str = ""
 
 
 # A dispatch callback consumes a normalized, already-authorized message and
-# drives a turn. The gateway supplies the real implementation.
-DispatchFn = Callable[[InboundMessage], Awaitable[None]]
+# drives a turn. The gateway supplies the real implementation; its result is
+# ignored, so a dispatcher's own ``handle_message`` can be wired as it is.
+DispatchFn = Callable[[InboundMessage], Awaitable[object]]
 
 # Discord's capabilities: edit-based streaming, a 2000-char cap (we chunk at
 # 1900 for headroom), up to 5 buttons per action row, emoji reactions (steer-ack
@@ -98,11 +126,11 @@ DISCORD_CAPABILITIES = TransportCapabilities(
     # they fit a phone-sized monospace viewport and cards wider tables.
     table_mode=TABLE_POLICY_AUTO,
     max_message_chars=DISCORD_CHUNK_LIMIT,
-    # 25 = TOTAL interactive choices (5 buttons/row x 5 action rows -- the
-    # platform max the renderer actually ships). The previous 5 was the
-    # per-row layout number, not a total. Enforced via apply_options_cap in
+    # 125 = TOTAL interactive choices: up to 20 show as buttons, and a longer
+    # list as five string selects of 25 (renderer_components.MAX_OPTION_CHOICES,
+    # the platform max the renderer ships). Enforced via apply_options_cap in
     # the renderer; overflow degrades to a numbered text list.
-    max_buttons=25,
+    max_buttons=125,
     supports_proactive_send=True,
     # The one transport whose inbound path resolves the mirror binding: a message
     # in a bound conversation routes to the owning session via
@@ -127,11 +155,15 @@ class DiscordTransport(MessagingTransport):
         auto_thread: bool = True,
         on_thread_created: Callable[[str], None] | None = None,
         dispatch: DispatchFn | None = None,
+        owner_id: str = "",
     ) -> None:
         self._client = client
         # Deny-by-default: freeze both allow-lists as snowflake strings so they
         # cannot mutate under an in-flight authorization decision.
         self._allowed: frozenset[str] = frozenset(str(u) for u in allowed_user_ids)
+        # ``discord.owner_id`` as configured; it admits nobody (see
+        # ``explicit_owner_target``).
+        self._owner_id = owner_id if isinstance(owner_id, str) else ""
         # Mutable: an approved user's message in an allowed channel can promote
         # itself into a brand-new thread at runtime (see ``receive`` below), and
         # that thread must immediately become valid for the user's own follow-up
@@ -143,6 +175,11 @@ class DiscordTransport(MessagingTransport):
         # reload can replace those without dropping the threads this process
         # promoted at runtime (see ``reconfigure``).
         self._configured_threads: frozenset[str] = frozenset(self._allowed_threads)
+        # Thread ids an operator removed from ``allowed_thread_ids`` on a live
+        # reload. ``readmit_own_thread`` refuses them, so a revoked bot-opened
+        # thread does not come back on the next message. In memory only: a
+        # restart forgets it, like every other runtime grant here.
+        self._revoked_threads: set[str] = set()
         self._allowed_channels: frozenset[str] = frozenset(str(c) for c in allowed_channel_ids)
         self._auto_thread = auto_thread
         self._on_thread_created = on_thread_created
@@ -175,21 +212,30 @@ class DiscordTransport(MessagingTransport):
         ``config.json`` and dropping it would strand every follow-up reply the
         user sends into it. A thread an operator REMOVES from the config is
         still dropped, so the reload narrows as intended; only ids this process
-        promoted itself survive.
+        promoted itself survive. A removed id is also remembered as revoked, so
+        ``readmit_own_thread`` cannot add it back until this process restarts
+        or the operator lists it again.
 
         Fails closed on shape: a field that is not a list keeps the PREVIOUS
-        value and logs at WARNING, and ``auto_thread`` must be a bool. Allow-list
+        value and logs at WARNING (a malformed ``allowed_user_ids`` also keeps
+        the previous ``owner_id``), and ``auto_thread`` must be a bool. Allow-list
         changes are SEL-audited by COUNT (the receive path audits its own
         outcomes on the same channel); ids are never logged.
         """
         users = _coerce_snowflakes(getattr(section, "allowed_user_ids", None))
         if users is None:
+            # The owner moves only with a valid roster, as the dispatcher's
+            # ``!sessions`` owner does, so both keep one previous answer.
             logger.warning(
                 "discord: allowed_user_ids is not a list in the reloaded config; keeping the "
-                "previous allow-list (%d id(s))",
+                "previous allow-list (%d id(s)) and owner",
                 len(self._allowed),
             )
-        elif users != self._allowed:
+            users = self._allowed
+        else:
+            owner = getattr(section, "owner_id", "")
+            self._owner_id = owner if isinstance(owner, str) else ""
+        if users != self._allowed:
             added, removed = len(users - self._allowed), len(self._allowed - users)
             self._allowed = users
             logger.info("discord: allow-list reloaded (+%d/-%d id(s))", added, removed)
@@ -225,6 +271,8 @@ class DiscordTransport(MessagingTransport):
                 len(self._allowed_threads),
             )
         else:
+            dropped = self._configured_threads - threads
+            self._revoked_threads = (self._revoked_threads | dropped) - threads
             promoted = self._allowed_threads - self._configured_threads
             merged = set(threads) | promoted
             if merged != self._allowed_threads:
@@ -301,6 +349,26 @@ class DiscordTransport(MessagingTransport):
         )
         return str(mid or "")
 
+    async def outbound_image_limits(
+        self, conversation_id: str, thread_id: str | None = None
+    ) -> ExtractLimits | None:
+        """The renderer's own budgets: it uploads into any conversation it answers."""
+        from kiro_crew.discord.renderer import _UPLOAD_LIMITS
+
+        return _UPLOAD_LIMITS
+
+    async def send_outbound_image(
+        self, conversation_id: str, file: OutboundFile, *, thread_id: str | None = None
+    ) -> bool:
+        """Send one extracted image through the renderer's own multipart call.
+
+        Not :meth:`send_document`: that pins the real basename for a name
+        ``file_send`` already gated, while this name comes from LLM-authored
+        reply text and gets the sanitized one, as on the renderer path.
+        """
+        mid = await self._client.send_message_with_files(thread_id or conversation_id, "", [file])
+        return bool(mid)
+
     async def resolve_conversation(self, user_id: str) -> str:
         # Proactive sends need a DM channel; the client's create_dm_channel
         # POSTs /users/@me/channels to create (or return) it for a user id.
@@ -322,6 +390,28 @@ class DiscordTransport(MessagingTransport):
             for thread_id in sorted(self._allowed_threads)
         )
         return targets
+
+    def explicit_owner_target(self) -> str | None:
+        """``discord.owner_id``'s DM target; ``None`` when unset, ``""`` when not allow-listed."""
+        if not self._owner_id:
+            return None
+        owner = resolve_owner_id(self._owner_id, self._allowed)
+        return f"user:{owner}" if owner else ""
+
+    def may_resume_from(self, conversation_id: str, thread_id: str | None = None) -> bool:
+        """Only the owner's own DM may drive a dashboard session inbound.
+
+        A tie to an allowed thread or to another allow-listed user's DM stays
+        outbound only: each is read by someone who is not the owner, and an
+        inbound tie would let them run turns in the owner's chat and answer its
+        approvals. The DM is placed by the client's own pairing
+        (:meth:`direct_peer_of`), which ``resolve_conversation`` has just recorded
+        for a ``user:`` target; a thread is never paired.
+        """
+        if thread_id is not None:
+            return False
+        owner = resolve_owner_id(self._owner_id, self._allowed)
+        return bool(owner) and self.direct_peer_of(conversation_id) == owner
 
     async def resolve_configured_target(self, target_id: str) -> tuple[str, str | None] | None:
         kind, separator, value = target_id.partition(":")
@@ -501,6 +591,98 @@ class DiscordTransport(MessagingTransport):
     async def disconnect(self) -> None:
         await self._client.close()
 
+    # -- Restart recovery of auto-created threads ---------------------------
+    async def readmit_own_thread(self, thread_id: str, caller: str) -> bool:
+        """Re-admit a thread ``auto_thread`` opened outside this process's record.
+
+        That is a thread opened before this process started, or the one a
+        thread create whose response was lost left behind. An auto-created
+        thread is admitted in memory only, so a restart forgets it. Rather than
+        persist that grant in a file local code could write, the same decision
+        is re-derived from Discord itself: the thread is admitted again only
+        when Discord reports that THIS bot opened it, as a
+        public or announcement thread (the only kinds
+        ``create_thread_from_message`` makes), under a channel that is in
+        ``allowed_channel_ids`` right now. That is exactly the set of threads
+        the running process would already hold, minus any whose parent channel
+        an operator has since removed, so nothing is admitted that the
+        pre-restart process would have refused.
+
+        ``caller`` must be on the user roster too, and both rosters are read
+        AFTER the lookup, so a reload that removes the sender or the parent
+        while the call is in flight refuses the grant. The grant is
+        SEL-audited like the original (``thread_reauthorized``) and pushed to
+        the dispatcher's copy through the same callback. Fails closed on an
+        unknown bot identity, a failed lookup or any mismatch. A thread an
+        operator removed from ``allowed_thread_ids`` on a live reload is
+        refused too (checked before and after the lookup), so a revocation
+        holds until the next restart.
+
+        The same lookup admits a **forum post**, which no other path can: a
+        post's messages carry the post's own thread id, never the forum's, and a
+        person opens it, not this bot. It is admitted (``forum_post_authorized``)
+        when it is a public thread, its parent is in ``allowed_channel_ids`` AND
+        Discord reports that parent as a forum or media channel, the post's
+        opener is on the user roster, and ``auto_thread`` is on (with it off an
+        allowed channel gets no reply, and a forum is no exception) -- the
+        opener and ``auto_thread`` re-read, with the others, after both
+        lookups. Once admitted it is held like a thread this bot opened: a live
+        reload keeps it, the next restart re-derives it, and removing its id
+        from ``allowed_thread_ids`` revokes it.
+        """
+        if not thread_id or thread_id in self._allowed_threads:
+            return bool(thread_id)
+        if thread_id in self._revoked_threads:
+            return False
+        bot_user_id = getattr(self._client, "bot_user_id", "")
+        if not bot_user_id or not self._allowed_channels:
+            return False
+        origin = await self._client.thread_origin(thread_id)
+        if origin is None or origin.parent_id not in self._allowed_channels:
+            return False
+        if origin.owner_id == bot_user_id and origin.channel_type in _AUTO_THREAD_TYPES:
+            operation, outcome = "discord_transport.auto_thread", "thread_reauthorized"
+        elif (
+            # A forum post: the post IS the thread, and a person opens it, so
+            # the parent forum is the allowed channel and the opener must be
+            # an allowed user. A post an outsider opened stays refused even
+            # when an allowed user replies in it. The parent's TYPE is
+            # confirmed through Discord, so a person's thread under an allowed
+            # TEXT channel is refused as before. With ``auto_thread`` off an
+            # allowed channel gets no reply, and a forum's posts are no exception.
+            self._auto_thread
+            and origin.channel_type == _FORUM_POST_TYPE
+            and origin.owner_id in self._allowed
+            and await self._client.is_forum_channel(origin.parent_id)
+        ):
+            operation, outcome = "discord_transport.forum_post", "forum_post_authorized"
+        else:
+            return False
+        # Every roster is read again AFTER the last lookup, so a reload that
+        # removes the sender, the post's opener, the parent or the thread, or
+        # turns ``auto_thread`` off, while a call is in flight refuses the grant.
+        if (
+            thread_id in self._revoked_threads
+            or caller not in self._allowed
+            or origin.parent_id not in self._allowed_channels
+            or (
+                outcome == "forum_post_authorized"
+                and (origin.owner_id not in self._allowed or not self._auto_thread)
+            )
+        ):
+            return False
+        self._allowed_threads.add(thread_id)
+        sel().log_api_access(
+            caller=caller or "unknown",
+            operation=operation,
+            outcome=outcome,
+            source="discord",
+            resources=f"channel={origin.parent_id},thread={thread_id}",
+        )
+        if self._on_thread_created is not None:
+            self._on_thread_created(thread_id)
+        return True
+
     # -- Inbound adapter ----------------------------------------------------
     def authorize(self, msg: InboundMessage) -> bool:
         """Owner-only, deny-by-default. Empty allow-list authorizes nobody."""
@@ -572,7 +754,18 @@ class DiscordTransport(MessagingTransport):
                 created = await self._client.create_thread_from_message(
                     inbound.channel_id, inbound.message_id, title
                 )
-                if not created:
+                # ``""``: Discord already holds a thread for this message, at the
+                # message's id. It is adopted through the checks a restart uses,
+                # but not once that id is admitted: then this message was already
+                # dispatched, or a post in the new thread was admitted first.
+                # Refusing both keeps one message from being answered twice.
+                if (
+                    created == ""
+                    and inbound.message_id not in self._allowed_threads
+                    and await self.readmit_own_thread(inbound.message_id, inbound.user_id)
+                ):
+                    created = inbound.message_id
+                elif not created:
                     sel().log_api_access(
                         caller=inbound.user_id,
                         operation="discord_transport.receive",
@@ -580,46 +773,53 @@ class DiscordTransport(MessagingTransport):
                         source="discord",
                     )
                     return
+                else:
+                    # Authorize the thread transport-side FIRST: this is the set
+                    # ``receive`` itself checks for every subsequent message
+                    # (`elif inbound.channel_id not in self._allowed_threads` below).
+                    # The dispatcher's own copy (button interactions) is updated via
+                    # the callback right after.
+                    #
+                    # Audited because this is a GRANT, not a denial: a new authorized
+                    # disclosure boundary appears at runtime, readable by every member
+                    # who can view the thread, and every refusal on this path already
+                    # leaves a record. Without it the audit log shows the turns that
+                    # ran in the thread but never the decision that admitted it, so
+                    # reconstructing which surfaces the agent was reachable in means
+                    # inferring it from traffic.
+                    #
+                    # The set is deliberately unbounded: each entry is a thread an
+                    # ALREADY-approved user created, and evicting one would silently
+                    # stop answering in a conversation they are still holding: worse
+                    # than the memory, which is bounded in practice by that user's
+                    # own thread count.
+                    self._allowed_threads.add(created)
+                    sel().log_api_access(
+                        caller=inbound.user_id,
+                        operation="discord_transport.auto_thread",
+                        outcome="thread_authorized",
+                        source="discord",
+                        resources=f"channel={inbound.channel_id},thread={created}",
+                    )
+                    if self._on_thread_created is not None:
+                        self._on_thread_created(created)
                 thread_id = created
                 conversation_id = created
-                # Authorize the thread transport-side FIRST: this is the set
-                # ``receive`` itself checks for every subsequent message
-                # (`elif inbound.channel_id not in self._allowed_threads` below).
-                # The dispatcher's own copy (button interactions) is updated via
-                # the callback right after.
-                #
-                # Audited because this is a GRANT, not a denial: a new authorized
-                # disclosure boundary appears at runtime, readable by every member
-                # who can view the thread, and every refusal on this path already
-                # leaves a record. Without it the audit log shows the turns that
-                # ran in the thread but never the decision that admitted it, so
-                # reconstructing which surfaces the agent was reachable in means
-                # inferring it from traffic.
-                #
-                # The set is deliberately unbounded: each entry is a thread an
-                # ALREADY-approved user created, and evicting one would silently
-                # stop answering in a conversation they are still holding: worse
-                # than the memory, which is bounded in practice by that user's
-                # own thread count.
-                self._allowed_threads.add(created)
-                sel().log_api_access(
-                    caller=inbound.user_id,
-                    operation="discord_transport.auto_thread",
-                    outcome="thread_authorized",
-                    source="discord",
-                    resources=f"channel={inbound.channel_id},thread={created}",
-                )
-                if self._on_thread_created is not None:
-                    self._on_thread_created(created)
             elif inbound.channel_id not in self._allowed_threads:
-                if inbound.user_id in self._allowed:
+                # Only an approved sender can cost a REST lookup here, so
+                # background chatter in unrelated threads stays network-free.
+                # This is also where a post in an allowed forum is admitted.
+                if inbound.user_id not in self._allowed:
+                    return
+                if not await self.readmit_own_thread(inbound.channel_id, inbound.user_id):
                     sel().log_api_access(
                         caller=inbound.user_id,
                         operation="discord_transport.receive",
                         outcome="denied_unapproved_thread",
                         source="discord",
                     )
-                return
+                    return
+                thread_id = inbound.channel_id
             else:
                 thread_id = inbound.channel_id
         msg = DiscordInboundMessage(
@@ -629,6 +829,7 @@ class DiscordTransport(MessagingTransport):
             text=inbound.text,
             thread_id=thread_id,
             message_id=inbound.message_id,
+            reply_to_message_id=inbound.reply_to_message_id,
             attachments=list(inbound.attachments),
         )
         if not self.authorize(msg):

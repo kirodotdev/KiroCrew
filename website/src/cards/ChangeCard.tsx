@@ -15,23 +15,30 @@ import { AlertTriangle, LoaderCircle } from 'lucide-react'
 import { Btn } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { i18nT } from '../i18n/t'
-import { fmtRelative, toDate } from '../i18n/format'
-import { cardsApi, CARD_FINISHED_STATUSES, type Card } from '../api/cards'
+import { fmtRelative, fmtUnit, toDate, type FormatUnit } from '../i18n/format'
+import { cardsApi, CARD_FINISHED_STATUSES, HOOKS_QUERY_KEY, WORKFLOW_DEFINITIONS_QUERY_KEY, type Card, type CardChange } from '../api/cards'
 import { CardChanges, reachNames } from './CardChanges'
-import { cardChanges, cardTitle, FALLBACK_ICON, specFor } from './cardRegistry'
+import { cardChanges, cardTitle, FALLBACK_ICON, scopeRepeatsTitle, specFor } from './cardRegistry'
 import { oneShotRunAt } from './oneShot'
 import { CardRow, UserInputs } from './kindBodies'
 import CardResultLine from './CardResultLine'
 import { runCardPlan, userFields } from './runPlan'
-import { problemFrom, problemText, wantsRefresh, type CardProblem } from './refusals'
+import { isTerminalProblem, problemFrom, problemText, wantsRefresh, type CardProblem } from './refusals'
+import ConnectionNoSignInNotice, { noSignInOutcome, useCrewSignInRead } from './ConnectionNoSignInNotice'
+import { ConnectionDraftHoldContext, useConnectionAppNeed } from './ConnectionAppSetup'
 import { useCardCorners } from './cardCorners'
 import { useCardAuthor } from './cardAuthor'
+import { ImportNameField, isImportNameEditable } from './ImportNameField'
 import { MEMBER_GOALS_QUERY_PREFIX, MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
+import { useMeasuredHeight } from '../hooks/useMeasuredHeight'
+import { useAppDispatch } from '../store'
+import { stageToMainComposer } from '../store/chatSlice'
+
+// The card can mount inside a dialog's zoom-in; a layout height ignores that scale.
+const layoutHeight = (node: HTMLElement) => node.offsetHeight
 
 const GOALS_CARD_KINDS = new Set(['crewmate.goal', 'crewmate.key_results', 'crewmate.check_ins'])
 
-/** How long an edited field waits before it is re-previewed. */
-export const PREVIEW_DEBOUNCE_MS = 400
 /** How often a waiting card re-reads the clock for its countdown and expiry. */
 export const CLOCK_TICK_MS = 15_000
 
@@ -40,6 +47,18 @@ export function isCardExpired(card: Card, now = Date.now()): boolean {
   if (card.status !== 'pending') return false
   const at = toDate(card.expires_at)
   return !!at && at.getTime() <= now
+}
+
+const ANSWER_WINDOW_UNITS: Array<[number, FormatUnit]> = [[86_400_000, 'day'], [3_600_000, 'hour'], [60_000, 'minute']]
+
+/** How long the person has left to answer, as one narrow unit ("22h", "45m",
+ *  "2d"), truncated like the relative times elsewhere so it never promises more
+ *  time than is left. Under a minute it reads "1m": the card is still live. */
+export function answerWindow(ms: number): string {
+  for (const [size, unit] of ANSWER_WINDOW_UNITS) {
+    if (ms >= size) return fmtUnit(Math.trunc(ms / size), unit)
+  }
+  return fmtUnit(1, 'minute')
 }
 
 function safeHttpUrl(value: string): string {
@@ -76,8 +95,16 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   const headingId = useId()
   const rootRef = useRef<HTMLElement>(null)
   const lineRef = useRef<HTMLDivElement>(null)
+  const [contentRef, contentHeight] = useMeasuredHeight<HTMLDivElement>(layoutHeight)
   const [running, setRunning] = useState<null | 'apply' | 'undo'>(null)
   const [problem, setProblem] = useState<CardProblem | null>(null)
+  // The failure the person closed, for this page view only: every failure reported
+  // after it shows again, even one that reads the same.
+  const [closedProblem, setClosedProblem] = useState<string | null>(null)
+  const report = useCallback((p: CardProblem) => {
+    setClosedProblem(null)
+    setProblem(p)
+  }, [])
   // The stored error the user closed (by content, since a refetch rebuilds it).
   const [dismissedError, setDismissedError] = useState('')
   const errorKey = card.error ? JSON.stringify(card.error) : ''
@@ -85,6 +112,9 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   const [previewing, setPreviewing] = useState(false)
   const [inputs, setInputs] = useState<Record<string, string>>({})
   const [signinUrl, setSigninUrl] = useState<string | null>(null)
+  // The import card's name field holds the press until its name is previewed.
+  const [nameHeld, setNameHeld] = useState(false)
+  const nameEditable = isImportNameEditable(card)
   const acted = useRef(false)
 
   // The card re-reads the clock while it is waiting on the person, so a
@@ -112,26 +142,45 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
     }
   }, [waiting, runAt, card.expires_at])
   const timePassed = waiting && runAt !== null && runAt <= now
-  // When the time passes under the person's focus on the button, focus moves
-  // to the control that is still there instead of falling to the page.
+  // A Connect the provider never asked to sign in for: the provider's status
+  // row decides the line, the link and whether Try again can lead anywhere.
+  const noSignInSlug = card.status === 'failed' && card.error?.code === 'mint_no_sign_in_request' && typeof card.params.slug === 'string' ? card.params.slug : null
+  const noSignInRead = useCrewSignInRead(noSignInSlug)
+  const retryUseless = noSignInSlug !== null && !noSignInOutcome(noSignInRead).retry
+  // A Connect whose provider has no OAuth app yet: the card shows the app's form,
+  // and the press waits for the app, since the sign-in is refused without one.
+  const appNeed = useConnectionAppNeed(card)
+  // A form on the card that holds unsaved input also holds the press: the
+  // finished card shows no body, so the input would be dropped.
+  const [appDrafted, setAppDrafted] = useState(false)
+  // When the time passes, or the status row takes Try again away, under the
+  // person's focus on the button, focus moves to the control that is still
+  // there instead of falling to the page.
   const footerRef = useRef<HTMLDivElement>(null)
   const applyFocused = useRef(false)
+  const applyGone = timePassed || retryUseless
   useEffect(() => {
-    if (!timePassed || !applyFocused.current) return
+    if (!applyGone || !applyFocused.current) return
     applyFocused.current = false
     const active = document.activeElement
     if (active === null || active === document.body) {
       footerRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
     }
-  }, [timePassed])
+  }, [applyGone])
 
   const fields = userFields(card)
   const finished = CARD_FINISHED_STATUSES.has(card.status) && card.status !== 'failed' && card.status !== 'expired'
   const expired = isCardExpired(card, now)
+  // A step the gateway is still running, for this view or another (a reload, a
+  // remount, a second tab): the card shows it running and offers no press. A
+  // sign-in poll runs only for its request between waits, so a card waiting on
+  // one keeps its Continue steady; a press that meets another view's poll waits
+  // its turn (`runCardPlan`).
+  const stepRunning = card.step_running === true && !card.progress?.waiting
   // An apply this tab is not running that stopped between two writes (a reload,
   // a dropped connection) or while waiting on an approval poll: it continues
   // from the step the gateway expects.
-  const stranded = card.status === 'applying' && running === null && !!card.resume
+  const stranded = card.status === 'applying' && running === null && !stepRunning && !!card.resume
     && (card.resume.step > 0 || !!card.progress?.waiting)
   const busy = running !== null || (card.status === 'applying' && !stranded) || previewing
   // The acknowledgement is required whenever the change grants something the
@@ -144,13 +193,23 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   const canApply = !!spec && !expired && !timePassed && !busy && acknowledged
     && (card.status === 'pending' || card.status === 'failed' || stranded)
     && fields.every(f => (inputs[f] ?? '').trim().length > 0)
+    && !(nameEditable && nameHeld)
+    && !appNeed.needsApp && !appNeed.checking && !appDrafted
 
   const preview = useCallback((params: Record<string, unknown>) => {
     setPreviewing(true)
     setProblem(null)
     return cardsApi.preview(card, params)
       .then(store)
-      .catch(e => setProblem(problemFrom(e)))
+      .catch(e => report(problemFrom(e)))
+      .finally(() => setPreviewing(false))
+  }, [card, store, report])
+  // The name field's re-preview: its refusal goes back to the field, which words it.
+  const previewName = useCallback((params: Record<string, unknown>) => {
+    setPreviewing(true)
+    setProblem(null)
+    return cardsApi.preview(card, params)
+      .then(store)
       .finally(() => setPreviewing(false))
   }, [card, store])
 
@@ -182,6 +241,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
     acted.current = true
     setRunning(op)
     setProblem(null)
+    // A failure the server records on the card, not in this press's outcome, shows too.
+    setClosedProblem(null)
     // The typed values leave the card's state as the plan starts; only this
     // run's closure holds them until its steps are sent.
     const typed = op === 'apply' ? inputs : {}
@@ -196,13 +257,13 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
           setSigninUrl(typeof url === 'string' ? safeHttpUrl(url) || null : null)
         },
       })
-      if (!outcome.ok) setProblem(problemFrom(outcome.error))
+      if (!outcome.ok) report(problemFrom(outcome.error))
       else if (outcome.card) store(outcome.card)
     } catch (error) {
       // A step's own refusal comes back as a PlanOutcome; anything else the plan
       // throws (a failed re-read of the card between polls) lands here, so the
       // press still ends on an ErrorNotice rather than silently.
-      setProblem(problemFrom(error))
+      report(problemFrom(error))
     } finally {
       setSigninUrl(null)
       setRunning(null)
@@ -214,30 +275,58 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
       // A goal, milestone or check-in card rewrites the Goals record an open
       // Goals tab is showing, so that tab re-reads it without a page reload.
       if (GOALS_CARD_KINDS.has(card.kind)) void queryClient.invalidateQueries({ queryKey: MEMBER_GOALS_QUERY_PREFIX })
+      // A workflow card saves into the library an open Workflows tab is listing.
+      if (card.kind.startsWith('workflow.')) void queryClient.invalidateQueries({ queryKey: WORKFLOW_DEFINITIONS_QUERY_KEY })
+      // A hook card creates or deletes a hook an open Hooks tab is listing.
+      if (card.kind === 'hook.create') void queryClient.invalidateQueries({ queryKey: HOOKS_QUERY_KEY })
     }
-  }, [running, runAt, stranded, card, inputs, reload, store, refresh, queryClient])
+  }, [running, runAt, stranded, card, inputs, reload, store, refresh, queryClient, report])
 
   const cancel = useCallback(() => {
     acted.current = true
     setProblem(null)
     setInputs({})
-    cardsApi.cancel(card).then(store).catch(e => setProblem(problemFrom(e)))
-  }, [card, store])
+    cardsApi.cancel(card).then(store).catch(e => report(problemFrom(e)))
+  }, [card, store, report])
 
   const dismiss = useCallback(() => {
-    cardsApi.dismiss(card).then(() => remove(card.id)).catch(e => setProblem(problemFrom(e)))
-  }, [card, remove])
+    cardsApi.dismiss(card).then(() => remove(card.id)).catch(e => report(problemFrom(e)))
+  }, [card, remove, report])
+
+  // After a terminal refusal the card's one control: a refused press leaves the
+  // card failed, a refused re-preview leaves it pending, which is declined first.
+  const dismissCard = useCallback(() => {
+    const done = card.status === 'pending' ? cardsApi.cancel(card).then(c => cardsApi.dismiss(c ?? card)) : cardsApi.dismiss(card)
+    done.then(() => remove(card.id)).catch(e => report(problemFrom(e)))
+  }, [card, remove, report])
+
+  const dispatch = useAppDispatch()
+  const stageAsk = useCallback((text: string) => {
+    dispatch(stageToMainComposer({ slot: card.slot_key, text }))
+  }, [dispatch, card.slot_key])
 
   // A refusal a fresh read resolves: a pending card is previewed again at its
   // current revision; a finished one is simply re-read.
   const recover = useCallback(() => {
     setProblem(null)
     if (card.status === 'pending' || card.status === 'failed') void preview(card.params)
-    else void reload().catch(e => setProblem(problemFrom(e)))
-  }, [card, preview, reload])
+    else void reload().catch(e => report(problemFrom(e)))
+  }, [card, preview, reload, report])
 
-  const shownProblem: CardProblem | null = problem
+  const failure: CardProblem | null = problem
     ?? (card.error && (card.status === 'failed' || card.status === 'partial' || card.status === 'applied') ? { code: card.error.code, message: card.error.message } : null)
+  const failureKey = failure ? JSON.stringify([failure.code, failure.message]) : null
+  // The kind's lead row (what the change does) reads above the warning; the rest below it.
+  const rows = cardChanges(card)
+  const leadFields = spec?.leadFields ?? []
+  const lead = leadFields.flatMap(f => rows.filter(c => c.field === f))
+  const rest = rows.filter(c => !c.field || !leadFields.includes(c.field))
+  const shownProblem: CardProblem | null = failure && failureKey !== closedProblem ? failure : null
+  // A terminal refusal (the bot or folder is gone) leaves no press to make, even
+  // once its line is closed; the line asks for a new card.
+  const terminal = isTerminalProblem(failure)
+  const offeredBot = (card.changes ?? []).find(c => c.field === 'hook_scope_offer') as (CardChange & { bot_name?: string; folder?: string }) | undefined
+  const askBot = offeredBot?.bot_name || ''
 
   const progress = card.progress
   const statusText = progress?.waiting ? i18nT('components.changeCards.status_waiting_signin')
@@ -254,25 +343,32 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   const title = cardTitle(card)
 
   return (
-    <motion.section
+    <section
       ref={rootRef}
-      // Size only: a scroll moves the card inside the virtual list, and
-      // animating that position change would make it jitter.
-      layout={reduce ? false : 'size'}
-      transition={reduce ? { duration: 0 } : { duration: 0.2 }}
       aria-labelledby={headingId}
       data-testid="change-card"
       data-card-status={card.status}
       className={`@container ${corners} border border-border bg-card text-card-fg`}
     >
+      {/* The collapse animates the real height to the measured content, never
+          a layout scale: a scale stretched the text and let the rows below
+          jump over the still-tall card (#24534). */}
+      <motion.div
+        data-testid="change-card-sizer"
+        initial={false}
+        animate={{ height: contentHeight || 'auto' }}
+        transition={reduce ? { duration: 0 } : { duration: 0.2 }}
+        className="overflow-hidden"
+      >
+      <div ref={contentRef}>
       {finished ? (
         <CardResultLine
           ref={lineRef}
           card={card}
           spec={spec}
           headingId={headingId}
-          undoing={running === 'undo'}
-          statusText={running === 'undo' ? statusText : ''}
+          undoing={running === 'undo' || stepRunning}
+          statusText={running === 'undo' || stepRunning ? statusText : ''}
           problem={problem ?? (card.error && errorKey !== dismissedError ? { code: card.error.code, message: card.error.message } : null)}
           onUndo={() => void run('undo')}
           onRecover={recover}
@@ -287,29 +383,45 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
         // divider runs the card's full width.
         <div className="flex flex-col">
           <div className="px-4 pt-4 pb-3" data-testid="change-card-body">
-            <div className="flex items-center gap-2 text-[12px] leading-4 font-medium text-muted" data-testid="change-card-kind">
-              <Icon size={16} className="shrink-0" aria-hidden="true" />
-              <span className="min-w-0 break-words">{spec?.label() ?? card.kind}</span>
-            </div>
-            <div className="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-0.5">
-              <h3 id={headingId} className="m-0 min-w-0 flex-1 basis-[14rem] text-[14px] font-semibold leading-5 text-text break-words">{title}</h3>
+            {/* The header row: the kind on the left, the card's clock (when it
+                is due, or when it expires) on the right in the same muted size.
+                A narrow card wraps the clock under the kind, still left-aligned,
+                so it never floats alone under the title. */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[12px] leading-4 text-muted" data-testid="change-card-header">
+              <div className="flex min-w-0 items-center gap-2 font-medium" data-testid="change-card-kind">
+                <Icon size={16} className="shrink-0" aria-hidden="true" />
+                <span className="min-w-0 break-words">{spec?.label() ?? card.kind}</span>
+              </div>
               {runAt !== null && !timePassed && !expired && card.status === 'pending' ? (
-                <span className="text-[12px] leading-5 text-muted @min-[480px]:ml-auto" data-testid="change-card-due">
+                <span className="min-w-0 break-words @min-[480px]:ml-auto @min-[480px]:text-right" data-testid="change-card-due">
                   {i18nT('components.changeCards.due', { when: fmtRelative(runAt, { now, style: 'long' }) })}
                 </span>
               ) : expiresAt && !expired && !timePassed && card.status === 'pending' && (
-                <span className="text-[12px] leading-5 text-muted @min-[480px]:ml-auto" data-testid="change-card-expires">
-                  {i18nT('components.changeCards.expires', { when: fmtRelative(expiresAt, { now }) })}
+                <span className="min-w-0 break-words @min-[480px]:ml-auto @min-[480px]:text-right" data-testid="change-card-expires">
+                  {i18nT('components.changeCards.answer_within', { when: answerWindow(expiresAt.getTime() - now) })}
                 </span>
               )}
             </div>
+            <h3 id={headingId} className="m-0 mt-1 min-w-0 text-[14px] font-semibold leading-5 text-text break-words">
+              {title}
+            </h3>
+
+            {lead.length > 0 && (
+              <div className="mt-2" data-testid="change-card-lead">
+                <CardChanges changes={lead} />
+              </div>
+            )}
 
             {(card.risk === 'widen' || card.risk === 'code_exec') && (
               <div className="mt-3 rounded-md border border-warn/30 bg-warn-subtle px-3 py-2 text-[13px] leading-5 text-text" data-testid="change-card-risk">
                 <div className="flex items-start gap-2">
                   <AlertTriangle size={14} className="mt-[3px] shrink-0 text-warn" aria-hidden="true" />
-                  <span>{card.risk === 'widen' ? widenText(card) : i18nT('components.changeCards.risk_code_exec')}</span>
+                  <span>{card.risk === 'widen' ? widenText(card) : (spec?.riskNote?.() ?? i18nT('components.changeCards.risk_code_exec'))}</span>
                 </div>
+                {/* What the press does, read beside the warning, before any code. */}
+                {spec?.pressNote && card.status === 'pending' && !expired && (
+                  <p className="m-0 mt-1 pl-[22px]" data-testid="change-card-press-note">{spec.pressNote(card)}</p>
+                )}
                 {widen && (
                   <label className="mt-1 flex min-h-11 items-center gap-2 cursor-pointer">
                     <input
@@ -327,9 +439,24 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               </div>
             )}
 
+            {spec?.pressNote && card.risk !== 'widen' && card.risk !== 'code_exec' && card.status === 'pending' && !expired && (
+              <p className="m-0 mt-3 text-[13px] leading-5 text-text" data-testid="change-card-press-note">{spec.pressNote(card)}</p>
+            )}
+
             <div className="mt-2 [&>[data-card-row]+[data-card-row]]:border-t [&>[data-card-row]+[data-card-row]]:border-border" data-testid="change-card-rows">
-              <CardChanges changes={cardChanges(card)} />
-              {card.scope && (
+              {nameEditable && (
+                <ImportNameField
+                  key={card.id}
+                  card={card}
+                  disabled={running !== null || card.status === 'applying' || expired}
+                  preview={previewName}
+                  onProblem={report}
+                  onHeldChange={setNameHeld}
+                />
+              )}
+              <CardChanges changes={rest.filter(c => !nameEditable || c.field !== 'name')} />
+              {/* Affects only when it says more than the title already does. */}
+              {card.scope && !scopeRepeatsTitle(title, card.scope) && (
                 <CardRow label={i18nT('components.changeCards.scope_label')}>
                   {/* A complete name list already says how many; the count is
                       shown only when some affected members go unnamed. */}
@@ -341,24 +468,62 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                       </>}
                 </CardRow>
               )}
-              {spec && <spec.Body card={card} disabled={busy || expired} />}
+              {spec && (
+                <ConnectionDraftHoldContext.Provider value={setAppDrafted}>
+                  <spec.Body card={card} disabled={busy || expired} preview={preview} />
+                </ConnectionDraftHoldContext.Provider>
+              )}
               <UserInputs fields={fields} values={inputs} disabled={busy || expired} onChange={(f, v) => setInputs(prev => ({ ...prev, [f]: v }))} />
+              {/* The reason is one more row of the same grid: same label
+                  column, same divider, so it reads like Goal or Affects. */}
+              {card.reason && (
+                <CardRow label={spec?.reasonLabel?.() ?? i18nT('components.changeCards.reason_label', { name: author })} testId="change-card-reason">
+                  <p className="m-0 whitespace-pre-wrap">{card.reason}</p>
+                </CardRow>
+              )}
             </div>
 
-            {card.reason && (
-              <div className="mt-2" data-testid="change-card-reason">
-                <div className="text-[12px] leading-4 text-muted">{i18nT('components.changeCards.reason_label', { name: author })}</div>
-                <p className="m-0 mt-1 whitespace-pre-wrap break-words text-[13px] leading-5 text-text">{card.reason}</p>
-              </div>
-            )}
+            {/* After a terminal refusal no tick can lead to a press. */}
+            {spec?.Option && <spec.Option card={card} disabled={busy || expired || terminal} preview={preview} />}
 
-            {/* No hand-off: a typed secret may be unsaved here. */}
-            <ErrorNotice
-              className="mt-3"
-              variant="inline"
-              testId="change-card-error"
-              message={shownProblem ? problemText(shownProblem) : ''}
-            />
+            {terminal ? (
+              // The hand-off stages a request in this chat's own box and navigates
+              // nowhere, so nothing typed on the card is lost. The ✕ is the card's
+              // one control: it dismisses the card.
+              <ErrorNotice
+                className="mt-3"
+                variant="inline"
+                testId="change-card-error"
+                message={shownProblem ? problemText(shownProblem, { botName: askBot || undefined, folder: offeredBot?.folder || undefined }) : ''}
+                onDismiss={dismissCard}
+                // It removes the whole card, so its name is shown, not only its tooltip.
+                dismissLabel={i18nT('components.changeCards.dismiss_card')}
+                dismissLabelVisible
+                askAgent
+                // A deleted bot is never the one to ask: the request goes to this chat.
+                askAgentLabel={askBot && failure?.code !== 'bot_deleted' ? i18nT('components.changeCards.ask_bot_new_card', { name: askBot }) : i18nT('components.changeCards.ask_new_card')}
+                askAgentPrompt={i18nT('components.changeCards.ask_new_card_prompt')}
+                onStage={stageAsk}
+                actionPlacement="below-on-phone"
+              />
+            ) : noSignInSlug !== null && shownProblem?.code === 'mint_no_sign_in_request' ? (
+              <ConnectionNoSignInNotice
+                slug={noSignInSlug}
+                read={noSignInRead}
+                recorded={problemText(shownProblem, { botName: askBot || undefined })}
+                onDismiss={() => setClosedProblem(failureKey)}
+                onStage={stageAsk}
+              />
+            ) : (
+              // No hand-off: a typed secret may be unsaved here.
+              <ErrorNotice
+                className="mt-3"
+                variant="inline"
+                testId="change-card-error"
+                message={shownProblem ? problemText(shownProblem, { botName: askBot || undefined }) : ''}
+                onDismiss={() => setClosedProblem(failureKey)}
+              />
+            )}
             {shownProblem && wantsRefresh(shownProblem.code) && (
               <Btn className="mt-2 min-h-11" onClick={recover} disabled={busy} data-testid="change-card-refresh">
                 {i18nT('components.changeCards.refresh_preview')}
@@ -377,20 +542,21 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
             )}
           </div>
 
-          <div ref={footerRef} className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3" data-testid="change-card-footer">
+          {/* A terminal refusal leaves nothing to press: its line's ✕ dismisses the card. */}
+          {!terminal && <div ref={footerRef} className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3" data-testid="change-card-footer">
             {card.status === 'pending' && !expired && (
               <Btn
-                className="min-h-11 border-transparent hover:border-transparent text-muted hover:text-text"
+                className="min-h-11"
                 onClick={cancel}
                 disabled={busy}
                 data-testid="change-card-cancel"
               >
-                {i18nT('components.changeCards.cancel')}
+                {spec?.decline?.() ?? i18nT('components.changeCards.cancel')}
               </Btn>
             )}
             {(card.status === 'failed' || expired) && (
               <Btn
-                className="min-h-11 border-transparent hover:border-transparent text-muted hover:text-text"
+                className="min-h-11"
                 onClick={dismiss}
                 disabled={running !== null}
                 data-testid="change-card-dismiss"
@@ -398,18 +564,21 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 {i18nT('components.changeCards.dismiss')}
               </Btn>
             )}
-            {!timePassed && <Btn
+            {!timePassed && !retryUseless && <Btn
               onFocus={() => { applyFocused.current = true }}
               onBlur={e => { if (e.relatedTarget) applyFocused.current = false }}
-              primary className="min-h-11 px-4" onClick={() => void run('apply')} disabled={!canApply} data-testid="change-card-apply">
-              {running === 'apply' && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
+              // A label naming a long server wraps inside the card, like the value chips.
+              primary className="min-h-11 max-w-full px-4 [overflow-wrap:anywhere]" onClick={() => void run('apply')} disabled={!canApply} data-testid="change-card-apply">
+              {(running === 'apply' || stepRunning) && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
               {stranded ? i18nT('components.changeCards.continue_apply')
                 : card.status === 'failed' ? i18nT('components.changeCards.retry')
                 : spec?.primary(card) ?? i18nT('components.changeCards.apply_fallback')}
             </Btn>}
-          </div>
+          </div>}
         </div>
       )}
-    </motion.section>
+      </div>
+      </motion.div>
+    </section>
   )
 }

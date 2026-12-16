@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew.dashboard import tailnet
 from kiro_crew.dashboard.urls import build_allowed_hosts, build_allowed_origins
@@ -81,45 +82,46 @@ class TestValidation:
     @pytest.mark.parametrize(
         "raw",
         [
-            "https://desk.tail1a2b3c.ts.net",   # scheme
-            "desk.tail1a2b3c.ts.net:8443",      # port
-            "desk.tail1a2b3c.ts.net/admin",     # path
-            "user@desk.tail1a2b3c.ts.net",      # userinfo
-            "desk.tail1a2b3c.ts.net?x=1",       # query
-            "desk.tail1a2b3c.ts.net#f",         # fragment
-            "desk tail1a2b3c.ts.net",           # space
-            "desk\ttail1a2b3c.ts.net",          # tab
-            "desk\ntail1a2b3c.ts.net",          # newline
-            "desk\\tail1a2b3c.ts.net",          # backslash
-            "DESK.tail1a2b3c.ts.net",           # uppercase
-            "-bad.tail1a2b3c.ts.net",           # label may not start with a hyphen
-            "",
-            "   ",
+            *named_cases(
+                "test_rejects_structurally_bad_names",
+                "raw",
+                [
+                    "https://desk.tail1a2b3c.ts.net",  # scheme
+                    "desk.tail1a2b3c.ts.net:8443",  # port
+                    "desk.tail1a2b3c.ts.net/admin",  # path
+                    "user@desk.tail1a2b3c.ts.net",  # userinfo
+                    "desk.tail1a2b3c.ts.net?x=1",  # query
+                    "desk.tail1a2b3c.ts.net#f",  # fragment
+                    "desk tail1a2b3c.ts.net",  # space
+                    "desk\ttail1a2b3c.ts.net",  # tab
+                    "desk\ntail1a2b3c.ts.net",  # newline
+                    "desk\\tail1a2b3c.ts.net",  # backslash
+                    "DESK.tail1a2b3c.ts.net",  # uppercase
+                    "-bad.tail1a2b3c.ts.net",  # label may not start with a hyphen
+                    "",
+                    "   ",
+                ],
+            ),
+            *named_cases(
+                "test_rejects_names_outside_the_reported_suffix",
+                "raw",
+                [
+                    "evil.example.com",  # different domain entirely
+                    "desk.tail1a2b3c.ts.net.evil.com",  # suffix present but not a suffix
+                    "tail1a2b3c.ts.net",  # the bare suffix, no host label
+                    "desk.other9z8y7x.ts.net",  # a DIFFERENT tailnet's suffix
+                ],
+            ),
+            *named_cases("test_rejects_non_strings", "raw", [None, 42, [], {}, True]),
         ],
     )
-    def test_rejects_structurally_bad_names(self, raw: str) -> None:
-        assert tailnet._valid_magicdns_name(raw, _SUFFIX) is None
-
-    @pytest.mark.parametrize(
-        "raw",
-        [
-            "evil.example.com",                     # different domain entirely
-            "desk.tail1a2b3c.ts.net.evil.com",      # suffix present but not a suffix
-            "tail1a2b3c.ts.net",                    # the bare suffix, no host label
-            "desk.other9z8y7x.ts.net",              # a DIFFERENT tailnet's suffix
-        ],
-    )
-    def test_rejects_names_outside_the_reported_suffix(self, raw: str) -> None:
+    def test_rejects_an_invalid_name(self, raw: object) -> None:
         assert tailnet._valid_magicdns_name(raw, _SUFFIX) is None
 
     @pytest.mark.parametrize("suffix", [None, "", "   ", 42, [], {}])
     def test_rejects_a_missing_or_non_string_suffix(self, suffix: object) -> None:
         """No tailnet reported means no origin to add."""
         assert tailnet._valid_magicdns_name(_GOOD, suffix) is None
-
-    @pytest.mark.parametrize("raw", [None, 42, [], {}, True])
-    def test_rejects_non_strings(self, raw: object) -> None:
-        assert tailnet._valid_magicdns_name(raw, _SUFFIX) is None
 
     def test_rejects_an_over_long_name(self) -> None:
         assert tailnet._valid_magicdns_name("a" * 250 + f".{_SUFFIX}", _SUFFIX) is None
@@ -258,7 +260,7 @@ class TestResolveEntryPoint:
         """The off path must emit nothing — that is what keeps the warning useful."""
         with caplog.at_level("WARNING", logger=tailnet.logger.name):
             assert await tailnet.resolve_tailnet_host(False) == ""
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == tailnet.logger.name]
 
 
 class TestSpawnHardening:
@@ -313,6 +315,21 @@ class TestSpawnHardening:
         # macOS and Windows CLIs, which need HOME / SystemRoot to find the daemon.
         assert passed_env
 
+    def test_the_macos_app_executable_is_pinned_to_cli_mode(self) -> None:
+        """With no terminal variables in the gateway's environment, the macOS
+        Tailscale executable launches the app (and its VPN) unless pinned to CLI
+        mode. The pin holds even when the inherited environment says otherwise."""
+        cli = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+        with patch.dict(os.environ, {"TAILSCALE_BE_CLI": "0"}, clear=False):
+            for name in ("SHLVL", "TERM", "TERM_PROGRAM", "PS1"):
+                os.environ.pop(name, None)
+            with patch.object(tailnet, "_cli_path", return_value=cli):
+                with patch("subprocess.run") as run:
+                    run.return_value = SimpleNamespace(returncode=0, stdout="{}", stderr="")
+                    tailnet._run_json(["status", "--json"])
+        assert run.call_args.args[0][0] == cli
+        assert run.call_args.kwargs["env"]["TAILSCALE_BE_CLI"] == "1"
+
 
 class TestOriginSet:
     def test_absent_by_default(self) -> None:
@@ -350,3 +367,26 @@ class TestOriginSet:
         origins = build_allowed_origins(5476, local_only=True, tailnet_host=_GOOD)
         assert "http://127.0.0.1:5476" in origins
         assert "http://localhost:5476" in origins
+
+    def test_a_configured_https_port_replaces_the_bare_origin(self) -> None:
+        """Not added beside it: the bare name would trust whatever owns 443."""
+        from kiro_crew.dashboard.urls import origin_floor
+
+        baseline = build_allowed_origins(5476, local_only=True)
+        contributed = build_allowed_origins(
+            5476, local_only=True, tailnet_host=_GOOD, tailnet_https_port=5479
+        )
+        assert contributed - baseline == {f"https://{_GOOD}:5479"}
+        floor = origin_floor(5476, _GOOD, 5479)
+        assert f"https://{_GOOD}:5479" in floor
+        assert f"https://{_GOOD}" not in floor
+
+    def test_443_keeps_the_bare_origin(self) -> None:
+        from kiro_crew.dashboard.urls import origin_floor
+
+        origins = build_allowed_origins(
+            5476, local_only=True, tailnet_host=_GOOD, tailnet_https_port=443
+        )
+        assert f"https://{_GOOD}" in origins
+        assert f"https://{_GOOD}:443" not in origins
+        assert f"https://{_GOOD}" in origin_floor(5476, _GOOD, 443)

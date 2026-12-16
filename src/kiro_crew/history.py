@@ -23,6 +23,8 @@ import sys as _sys
 import threading
 import time as _time  # noqa: F401 - facade re-export
 import uuid  # noqa: F401 - facade re-export
+import weakref
+from collections import OrderedDict
 from collections.abc import (  # noqa: F401 - facade re-export
     Callable,
     Container,
@@ -54,6 +56,11 @@ from kiro_crew.chat_attachments import (  # noqa: F401 - facade re-export
     same_text_modulo_images,
 )
 from kiro_crew.config.loader import KiroCrewConfig, config_dir  # noqa: F401 - facade re-export
+from kiro_crew.consolidation_marker_keys import (  # noqa: F401 - facade re-exports
+    _CONSOLIDATION_META_KEYS,
+    _CONSOLIDATION_SUBOFFSET_META_KEYS,
+    AttemptedSpan,
+)
 
 # Every ``memory_mode`` a transcript header may record, least strict first. The one
 # allowlist lives in `execution_context`, whose order `stricter_memory_mode` reads;
@@ -69,8 +76,10 @@ from kiro_crew.history_append import (  # noqa: F401 - facade re-exports
 )
 from kiro_crew.history_cache import (
     _METADATA_CACHE_MAX,
+    _PARSED_BYTES_PER_FILE_BYTE,
     _TRANSCRIPT_CACHE_IDLE_TTL,
     _TRANSCRIPT_CACHE_MAX,
+    _TRANSCRIPT_CACHE_MAX_BYTES,
     HistoryCacheCoordinator,
     _FileChangeCacheEntry,
     _LRUCache,
@@ -78,34 +87,8 @@ from kiro_crew.history_cache import (
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
 )
-from kiro_crew.history_consolidation import (  # noqa: F401 - facade re-exports
-    _CONSOLIDATION_BACKOFF_BASE_SECS,
-    _CONSOLIDATION_BACKOFF_MAX_SECS,
-    _CONSOLIDATION_MAX_ATTEMPTS,
-    _CONSOLIDATION_META_KEYS,
-    _CONSOLIDATION_PROMPT_BUDGET_CHARS,
-    _CONSOLIDATION_REFUSED,
-    _CONSOLIDATION_SUBOFFSET_META_KEYS,
-    _CONSOLIDATION_THRESHOLD,
-    _PLACEHOLDER_BODIES,
-    _SENSITIVE_TOOL_PATTERNS,
-    _SKILL_DETECTION_WINDOW,
-    _TOOL_ROLES,
-    AttemptedSpan,
-    HistoryConsolidator,
-    _consolidation_chunk,
-    _ConsolidationNotDispatched,
-    _ConsolidationRefusedSentinel,
-    _count_tool_call_messages,
-    _fmt_message,
-    _frontmatter_value,
-    _is_plausible_memory_file,
-    _merge_trigger_lists,
-    _session_touched_sensitive,
-    _strip_code_fence,
-    _strip_skill_frontmatter,
-)
 from kiro_crew.history_derivation import (  # noqa: F401 - facade re-exports
+    INCOGNITO_EXCLUDED_HEADER,
     INCOGNITO_MEMORY_MODES,
     TRANSCRIPT_HEADER_MAX_BYTES,
     TranscriptBusy,
@@ -134,16 +117,21 @@ from kiro_crew.history_files import (  # noqa: F401 - facade re-exports
     _safe_key,
     _safe_mtime,
     _sessions_dir,
+    archive_segments_listed,
+    archive_segments_of,
     can_hold_tab_id_index_entry,
     transcript_lock_stems,
     transcript_stem,
     transcript_stems,
 )
+from kiro_crew.history_listing_index import SessionListingIndex
 from kiro_crew.history_locks import (  # noqa: F401 - facade re-exports
     _FLOCK_ACQUIRE_TIMEOUT_S,
     _FLOCK_POLL_INTERVAL_S,
     HistoryLockTimeout,
 )
+from kiro_crew.history_marker import ConsolidationRows  # noqa: F401 - facade re-export
+from kiro_crew.history_metadata_line import METADATA_READ_ATTEMPTS, METADATA_READ_RETRY_SECS
 from kiro_crew.history_offload import (  # noqa: F401 - facade re-exports
     _ON_LOOP_FALSY,
     _ON_LOOP_TRUTHY,
@@ -243,12 +231,6 @@ from kiro_crew.history_threads import (  # noqa: F401 - facade re-exports
     _write_thread_sidecar,
     threads_sidecar_for_stem,
 )
-from kiro_crew.llm_helpers import (  # noqa: F401 - facade re-exports
-    ToolApprovalPolicy,
-    background_turn,
-    stream_and_collect,
-    stream_and_collect_json,
-)
 from kiro_crew.messaging.link import (  # noqa: F401 - facade re-export
     canonical_key,
     is_legacy_slack_key,
@@ -263,22 +245,12 @@ from kiro_crew.preview_text import (  # noqa: F401 - facade re-export
     PREVIEW_MAX_CHARS,
     strip_markdown_preview,
 )
+from kiro_crew.search_folder_scope import FolderScope
 from kiro_crew.security import (  # noqa: F401 - facade re-export
     redact_credentials,
     redact_exfiltration_urls,
 )
 from kiro_crew.sel import sel  # noqa: F401 - facade re-export
-from kiro_crew.skills import (  # noqa: F401 - facade re-export
-    AUTO_SKILL_MAX_PROCEDURE_CHARS,
-    AutoSkillProvenance,
-)
-from kiro_crew.skills_dedupe import (  # noqa: F401 - facade re-exports
-    VERDICT_DUP,
-    VERDICT_NEW,
-    VERDICT_UPDATE,
-    metadata_dedupe_verdict,
-)
-from kiro_crew.skills_script_validator import validate_skill_script  # noqa: F401 - facade re-export
 from kiro_crew.vector_memory_constants import (  # noqa: F401 - facade re-exports
     _MAX_EPISODIC_PER_CONSOLIDATION,
     _MAX_LESSONS_PER_CONSOLIDATION,
@@ -287,8 +259,70 @@ from kiro_crew.vector_memory_constants import (  # noqa: F401 - facade re-export
 
 logger = logging.getLogger(__name__)
 
-HistoryConsolidator.__module__ = __name__
+#: Names only consolidation and the skill pass need -> the module that defines them (or
+#: the facade that serves it). Those modules load the consolidator, the LLM turn helpers
+#: and the skill tree, which a reader of transcripts (``mcp-core``) never needs, so this
+#: facade imports them on first use instead of at import.
+#: ``history.<name>`` and ``from kiro_crew.history import <name>`` still read them (the
+#: module ``__getattr__`` below). No owner binds any of them, so the mirror holds none.
+_ON_FIRST_USE: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "_CONSOLIDATION_BACKOFF_BASE_SECS",
+            "_CONSOLIDATION_BACKOFF_MAX_SECS",
+            "_CONSOLIDATION_MAX_ATTEMPTS",
+            "_CONSOLIDATION_PROMPT_BUDGET_CHARS",
+            "_CONSOLIDATION_REFUSED",
+            "_CONSOLIDATION_THRESHOLD",
+            "_PLACEHOLDER_BODIES",
+            "_SENSITIVE_TOOL_PATTERNS",
+            "_SKILL_DETECTION_WINDOW",
+            "_TOOL_ROLES",
+            "HistoryConsolidator",
+            "_consolidation_chunk",
+            "_ConsolidationNotDispatched",
+            "_ConsolidationRefusedSentinel",
+            "_count_tool_call_messages",
+            "_fmt_message",
+            "_frontmatter_value",
+            "_is_plausible_memory_file",
+            "_merge_trigger_lists",
+            "_session_touched_sensitive",
+            "_strip_code_fence",
+            "_strip_skill_frontmatter",
+        ),
+        "kiro_crew.history_consolidation",
+    ),
+    **dict.fromkeys(
+        ("ToolApprovalPolicy", "background_turn", "stream_and_collect", "stream_and_collect_json"),
+        "kiro_crew.llm_helpers",
+    ),
+    "AUTO_SKILL_MAX_PROCEDURE_CHARS": "kiro_crew.skills",
+    "AutoSkillProvenance": "kiro_crew.skills",
+    "VERDICT_DUP": "kiro_crew.skills_dedupe",
+    "VERDICT_NEW": "kiro_crew.skills_dedupe",
+    "VERDICT_UPDATE": "kiro_crew.skills_dedupe",
+    "metadata_dedupe_verdict": "kiro_crew.skills_dedupe",
+    "validate_skill_script": "kiro_crew.skills_script_validator",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Read a name of :data:`_ON_FIRST_USE` from its module, importing it on first use.
+
+    The value is then bound here, as the import on main bound it, so ``vars()``,
+    ``delattr`` and later patches see the module main had.
+    """
+    home = _ON_FIRST_USE.get(name)
+    if home is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(_importlib.import_module(home), name)
+    globals()[name] = value
+    return value
+
+
 AttemptedSpan.__module__ = __name__
+ConsolidationRows.__module__ = __name__
 ThreadStoreUnreadable.__module__ = __name__
 HistoryLockTimeout.__module__ = __name__
 OnLoopPersistError.__module__ = __name__
@@ -300,43 +334,35 @@ _SESSION_MAX_BYTES = 10 * 1024 * 1024  # 10MB
 _SESSION_KEEP_LINES = 200
 
 
-# Metadata reads retry briefly before reporting "no metadata": on Windows a
-# just-written session file can be transiently unopenable while an indexer or AV
-# scanner holds it (ERROR_SHARING_VIOLATION -> PermissionError). Those holds are
-# measured in milliseconds, and the caller that matters here (the open-tab
-# restore) treats an empty result as "session never existed" and drops the tab.
-_METADATA_READ_ATTEMPTS = 3
-_METADATA_READ_RETRY_SECS = 0.02
+# How often, and how far apart, a metadata read retries before reporting "no
+# metadata". Defined with the line's reader; these names stay the patch seam.
+_METADATA_READ_ATTEMPTS = METADATA_READ_ATTEMPTS
+_METADATA_READ_RETRY_SECS = METADATA_READ_RETRY_SECS
 
 
 class ConversationLog:
     """Append-only JSONL conversation store with provenance and rotation."""
 
-    # Per-file reentrant locks shared across every instance in this process so
-    # transcript mutations (append / rewrite / metadata edit) targeting the
-    # same session file are serialized and never lose each other's writes.
-    _file_locks: dict[str, threading.RLock] = {}
+    # Per-file reentrant locks shared by every instance in this process, so
+    # writes to one session file are serialized.
+    #
+    # A weak map lets a lock evict once unreferenced. That is safe only because
+    # every caller of ``_file_lock`` holds a strong reference for its whole
+    # critical section, so a held lock cannot evict and concurrent writers get
+    # the SAME object. Do NOT pop the entry on release in
+    # ``history_locks._file_lock``: that could hand two writers different locks.
+    _file_locks: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
     _file_locks_guard = threading.Lock()
 
-    # Cross-process advisory-lock state. The per-file ``threading.RLock`` above
-    # only serializes writers *inside this process*; a subagent, cron, or CLI
-    # invocation runs in a SEPARATE process and would otherwise interleave its
-    # create/append/rotate/rewrite against ours and silently lose updates (or
-    # let a reader observe a torn file mid-rewrite). ``_locked`` layers a POSIX
-    # ``flock`` (advisory, cross-process) on a per-session ``.lock`` sidecar on
-    # top of the in-process RLock. ``_flock_state`` maps lock_key →
-    # ``[fd, depth, held]`` (``held`` = 1 while the ``flock`` is currently taken
-    # on ``fd``) so re-entrant same-key acquisition (RLock is reentrant) reuses
-    # the single held fd instead of ``flock``-ing a second fd of the same file —
-    # which, on POSIX, blocks forever against ourselves. Crucially, the entry is
-    # *kept alive with ``held``=1* across the brief window between a depth→0 exit
-    # and the off-loop release actually running: a sequential same-key
-    # re-acquire in that window REUSES the still-held flock (never re-``flock``s
-    # a fresh fd, which would spuriously EWOULDBLOCK against our own not-yet-
-    # released fd and fail the single non-blocking on-loop attempt). Guarded by
-    # ``_flock_guard`` for the (fast, non-blocking) dict bookkeeping only; the
-    # blocking ``flock`` call happens outside the guard so distinct keys never
-    # serialize on it.
+    # Cross-process advisory-lock state. ``_locked`` layers a POSIX ``flock`` on a
+    # per-session ``.lock`` sidecar over the in-process RLock, so subagent, cron
+    # and CLI processes cannot interleave writes or see a torn rewrite.
+    # ``_flock_state`` maps lock_key -> ``[fd, depth, held]``: a re-entrant
+    # acquire reuses the held fd, because ``flock``-ing a second fd of the same
+    # file blocks against ourselves. The entry stays ``held``=1 between a depth->0
+    # exit and the off-loop release, so a re-acquire in that window reuses it
+    # instead of failing its non-blocking on-loop attempt. ``_flock_guard``
+    # covers only the dict bookkeeping; the blocking ``flock`` runs outside it.
     _flock_state: dict[str, list[int]] = {}
     _flock_guard = threading.Lock()
 
@@ -352,47 +378,33 @@ class ConversationLog:
     _deletes_in_flight: dict[str, int] = {}
     _deletes_in_flight_guard = threading.Lock()
 
-    # Monotonic count of cross-process flock RELEASES per lock_key, bumped
-    # under ``_flock_guard`` when a deferred release actually retires a held
-    # flock. Part of the unlocked-fill publish witness
-    # (:meth:`_flock_hold_witness`): "held now" at two instants does not prove
-    # the hold was CONTINUOUS — the flock could have been released and
-    # re-acquired between them with an external process's write in the gap,
-    # and ``os.open`` can recycle the fd number, so the fd alone cannot prove
-    # continuity either. An unchanged (fd, epoch) pair can: the epoch moves on
-    # every release, so equal pairs mean the same unbroken hold. Same growth
-    # class as ``_flock_state``.
+    # Count of flock RELEASES per lock_key, bumped under ``_flock_guard``. Part of
+    # the unlocked-fill publish witness (:meth:`_flock_hold_witness`): "held" at
+    # two instants does not prove a continuous hold, and fd numbers recycle, but
+    # an unchanged (fd, epoch) pair does.
     _flock_epochs: dict[str, int] = {}
 
-    # Per-key invalidation generation, bumped by ``_invalidate_cache`` BEFORE
-    # it drops entries. The cache identity catches the normal atomic rewrite
-    # even when housekeeping restores its pre-write mtime, but it cannot by
-    # itself prove that a fill stayed write-free while it ran. Fill paths
-    # snapshot the generation before their stat and publish only while it is
-    # unmoved (``_publish_if_current`` for the identity-keyed memos; the unlocked
-    # ``_msg_cache`` fallback in ``_read_messages`` checks it inline alongside
-    # the flock-hold witness), discarding the fill otherwise. Class-level for
-    # the same reason
-    # ``_file_locks`` is: the writer whose lock hold forces a reader onto the
-    # unlocked fill may live on a DIFFERENT ``ConversationLog`` instance over
-    # the same directory, and its bump must be visible to that reader's
-    # snapshot. Keyed by ``(transcript dir, sanitized filename stem)`` — pure
-    # string math, so a snapshot costs no I/O, the dir component keeps
-    # distinct ``base_dir``s from sharing counters, and the stem (see
-    # ``_cache_gen``) makes the logical-key and ``path.stem`` spellings of one
-    # session share one counter. ``_cache_gens_guard`` is always innermost:
-    # taken under ``_file_lock`` (every writer invalidates while holding it),
-    # never the reverse, and never across I/O — so no read path waits on a
-    # writer's file operations. Grows one small int per (dir, spelling) ever
-    # invalidated in this process — a session can occupy up to two buckets
-    # (a legacy bare Slack stem plus its canonical spelling) — the same
-    # growth class as ``_file_locks``, and entries are never evicted because
-    # a missing entry must always mean "generation 0", not "forgotten bump".
+    # Per-key invalidation generation, bumped by ``_invalidate_cache`` BEFORE it
+    # drops entries. Fill paths snapshot it before their stat and publish only
+    # while it is unmoved, which proves the fill stayed write-free.
+    # Class-level because the writer may be another ``ConversationLog`` over the
+    # same directory. Keyed by ``(transcript dir, sanitized stem)`` (see
+    # ``_cache_gen``): no I/O, and both key spellings share one counter.
+    # ``_cache_gens_guard`` is always innermost (taken under ``_file_lock``, never
+    # across I/O). Never evicted: a dropped counter would reset to 0 and let a
+    # stale snapshot read as current.
     _cache_gens: dict[tuple[str, str], int] = {}
     _cache_gens_guard = threading.Lock()
     #: Per transcript directory, the total of every bump above: one int per
     #: directory, moved under ``_cache_gens_guard`` with the bumps it sums.
     _dir_write_epochs: dict[str, int] = {}
+    #: Per transcript directory, sanitized stem -> the directory epoch of its
+    #: latest bump, oldest bump first. The listing index drops the records every
+    #: index over the directory replayed; ``_BUMP_JOURNAL_MAX`` caps the rest.
+    _dir_bumped_stems: dict[str, OrderedDict[str, int]] = {}
+    #: Per transcript directory, the newest epoch the cap dropped from
+    #: ``_dir_bumped_stems``. An index whose replay is older re-reads every row.
+    _dir_bump_floors: dict[str, int] = {}
 
     def __init__(
         self,
@@ -406,34 +418,39 @@ class ConversationLog:
         # parsed-transcript working set without limit. Eviction is
         # least-recently-used and deterministic; writes invalidate per-key via
         # _invalidate_cache so a stale entry can never outlive a file change.
+        # Also bounded by bytes: entry [0] is the file's CacheIdentity, whose
+        # [2] is its size, so the weight is the file size times the measured
+        # parse ratio (see _TRANSCRIPT_CACHE_MAX_BYTES).
         self._msg_cache: _LRUCache[tuple[CacheIdentity, int, list[dict]]] = _LRUCache(
-            cache_max, idle_ttl=_TRANSCRIPT_CACHE_IDLE_TTL
+            cache_max,
+            idle_ttl=_TRANSCRIPT_CACHE_IDLE_TTL,
+            max_weight=_TRANSCRIPT_CACHE_MAX_BYTES,
+            weigh=lambda entry: entry[0][2] * _PARSED_BYTES_PER_FILE_BYTE,
         )
-        #: ``(identity, gen, meta)`` — like the search memos, entries record the
-        #: invalidation generation and a warm hit requires both fields to
-        #: match, so a same-process metadata edit through another instance
-        #: (whose pops cannot reach this cache) still unhits.
+        #: ``(identity, gen, meta)``. A hit needs both identity and generation, so
+        #: a metadata edit through another instance still unhits.
         #:
-        #: Sized by ``_METADATA_CACHE_MAX``, NOT ``cache_max``: this memo holds one
-        #: parsed first line per session rather than a transcript window, and
-        #: ``list_sessions`` reads it in a whole-directory cyclic scan that an LRU
-        #: smaller than the corpus cannot hit. Same reasoning the search budgets
-        #: already use to decline that knob. Deliberately not overridable: a test
-        #: that needs a small bound assigns ``_meta_cache`` directly rather than
-        #: adding a constructor parameter no product caller uses.
+        #: Sized by ``_METADATA_CACHE_MAX``, not ``cache_max``: ``list_sessions``
+        #: reads it in a whole-directory cyclic scan that a smaller LRU cannot hit.
+        #: Tests needing a small bound assign ``_meta_cache`` directly.
         self._meta_cache: _LRUCache[tuple[CacheIdentity, int, dict]] = _LRUCache(
             _METADATA_CACHE_MAX
         )
-        #: ``((identity, size), gen, title_or_None)`` — the first-user-message
-        #: title ``list_sessions`` derives for a session whose metadata line
-        #: carries no title. Without it every listing would re-open and re-read
-        #: the head of every untitled transcript to compute a value that only
-        #: changes when the file does. Same generation guard and bound as
-        #: ``_meta_cache``, plus the size: the identity alone does not move for
-        #: two writes inside one timestamp tick. ``None`` records "no title in
-        #: the head", which is just as cacheable.
-        self._title_scan_cache: _LRUCache[tuple[tuple[tuple[int, int, int], int], int, object]] = (
-            _LRUCache(_METADATA_CACHE_MAX)
+        #: ``((identity, size), gen, (title_or_None, has_messages))`` — the
+        #: first-user-message title ``list_sessions`` derives for a session whose
+        #: metadata line carries no title, and what the same head read says about
+        #: :meth:`has_messages` (``None`` when 21 lines held only metadata). Without it
+        #: every listing would re-open and re-read the head of every untitled
+        #: transcript to compute a value that only changes when the file does. Same
+        #: generation guard and bound as ``_meta_cache``, plus the size: the identity
+        #: alone does not move for two writes inside one timestamp tick. A ``None``
+        #: title records "no title in the head", which is just as cacheable.
+        self._title_scan_cache: _LRUCache[
+            tuple[tuple[CacheIdentity, int], int, tuple[object, bool | None]]
+        ] = _LRUCache(_METADATA_CACHE_MAX)
+        #: size or inode moves on every write path in this repo; ctime moves on POSIX only
+        self._has_messages_cache: _LRUCache[tuple[CacheIdentity, int, bool]] = _LRUCache(
+            _METADATA_CACHE_MAX
         )
         #: Bounded identity-keyed LRU of formatted ``recent()`` windows keyed by
         #: (key, max_messages, roles). The tail-read fast path intentionally
@@ -446,12 +463,12 @@ class ConversationLog:
         self._recent_cache: _LRUCache[tuple[CacheIdentity, int, list[dict]]] = _LRUCache(
             cache_max, idle_ttl=_TRANSCRIPT_CACHE_IDLE_TTL
         )
-        #: Bounded memo of lightweight message projections containing only
-        #: ``ts`` and ``meta.file_changes``. The Artifacts "All" view scans
-        #: every session, so routing it through ``_msg_cache`` retains the full
-        #: parsed transcript corpus. The file stamp includes inode and size in
-        #: addition to nanosecond mtime so rotations and atomic rewrites miss.
-        self._file_change_cache: _LRUCache[_FileChangeCacheEntry] = _LRUCache(cache_max)
+        #: Bounded memo of message projections holding only ``ts`` and
+        #: ``meta.file_changes``, for the Artifacts "All" scan, so it does not
+        #: retain every parsed transcript. The stamp includes inode and size so
+        #: rotations and atomic rewrites miss. Sized by ``_METADATA_CACHE_MAX``
+        #: because a cyclic scan defeats a smaller LRU; entries are small.
+        self._file_change_cache: _LRUCache[_FileChangeCacheEntry] = _LRUCache(_METADATA_CACHE_MAX)
         #: Sparse row-to-byte indexes for paginated transcript reads. Entries
         #: contain offsets and counts only, never message content, so a bounded
         #: page does not retain the complete parsed transcript in memory.
@@ -462,48 +479,23 @@ class ConversationLog:
         #: re-validated against the file on every use (see ``_TranscriptIndexBase``).
         self._page_index_base: _LRUCache[_TranscriptIndexBase] = _LRUCache(cache_max)
         #: Bounded memo of ``(identity, gen, doc_chars, casefolded_blob)`` per
-        #: session, consumed only by :meth:`search_sessions`. ``gen`` is the
-        #: invalidation generation (:meth:`_cache_gen`) the entry was folded
-        #: under; a hit requires BOTH the cache identity and generation to match,
-        #: because ``_invalidate_cache``'s pops reach only their own
-        #: instance's caches while a rewrite can be performed through a
-        #: different ``ConversationLog`` instance over the same directory —
-        #: the generation bump is what unhits such an entry where the
-        #: instance-local pop cannot.
+        #: session, for :meth:`search_sessions`. A hit needs both identity and
+        #: generation (:meth:`_cache_gen`), because a rewrite through another
+        #: instance only bumps the generation.
         #:
-        #: Folding is the dominant cost of a search: the substring count itself
-        #: is cheap, but ``str.casefold`` over a whole corpus is not, and it
-        #: holds the GIL for its full duration — so re-folding per query stalls
-        #: the event loop even when the search runs in a worker thread. The
-        #: corpus does not change between the keystrokes of one search, so the
-        #: fold is memoized here and each query pays only the count.
-        #:
-        #: Bounded by BYTES, not entries — see ``_SEARCH_FOLD_BUDGET_BYTES``. The
-        #: previous ``max(cache_max, _SEARCH_SCAN_WINDOW)`` entry bound existed to
-        #: stop an LRU from collapsing to a zero hit rate against the cyclic scan
-        #: order; :class:`_SearchTextCache` keeps that guarantee by refusing
-        #: admission instead of evicting, so the sessions that fit stay cached
-        #: and the bound is now a real memory ceiling rather than a proxy for one.
+        #: ``str.casefold`` over the corpus dominates a search and holds the GIL,
+        #: so it would stall the event loop per keystroke; the fold is memoized.
+        #: Bounded by BYTES (``_SEARCH_FOLD_BUDGET_BYTES``): :class:`_SearchTextCache`
+        #: refuses admission instead of evicting, so a cyclic scan keeps hitting.
         self._folded_cache: _SearchTextCache[tuple[CacheIdentity, int, int, str]] = (
             _SearchTextCache(_SEARCH_FOLD_BUDGET_BYTES, lambda v: v[3].__sizeof__(), "fold")
         )
         #: session key → (identity, gen, raw message texts) for snippet extraction.
-        #:
-        #: The fold above answers "does this session match"; this answers "show me
-        #: the line". Without it every returned row re-opened its file and
-        #: re-parsed JSONL until the first hit, which profiling showed to be 92%
-        #: of a warm query (55% in ``json.raw_decode`` alone, ~7.2k parses per
-        #: query on a 230-session corpus). The cost is not the match count but how
-        #: deep the first hit sits, which is why a 21-hit query measured 189 ms
-        #: while a 50-hit query measured 81 ms.
-        #:
-        #: Filled by :meth:`_build_folded`, which already materializes exactly
-        #: this list to build the fold — so the second corpus costs one extra
-        #: reference, never an extra read. Raw (not folded) because the snippet is
-        #: displayed to the user; the fold cannot be reused for it. Carries the
-        #: same generation field as ``_folded_cache`` above, for the same
-        #: cross-instance reason: both memos are derived from the messages, so
-        #: they go stale at exactly the same moment.
+        #: Without it every returned row re-parsed its JSONL up to the first hit
+        #: (92% of a warm query when profiled). Filled by :meth:`_build_folded`,
+        #: which already builds this list, so it costs no extra read. Raw because
+        #: the snippet is shown to the user. Same generation guard as
+        #: ``_folded_cache``: both go stale together.
         self._snippet_cache: _SearchTextCache[tuple[CacheIdentity, int, list[str]]] = (
             _SearchTextCache(
                 _SEARCH_SNIPPET_BUDGET_BYTES,
@@ -520,25 +512,14 @@ class ConversationLog:
         #: event loop may mark it stale — an unsynchronized rebuild/read/clear
         #: produced a transient empty index or ``AttributeError``.
         self._tab_id_index: dict[str, list[str]] | None = None
-        #: session key → (mtime, tab_id) memo feeding the rebuild above.
-        #: Deliberately an unbounded plain dict, NOT an _LRUCache: the rebuild is
-        #: a cyclic scan over every dashboard file, and a bounded cache under a
-        #: cyclic scan larger than the bound has a 0% hit rate (see
-        #: _SearchTextCache's docstring). Values are 12-char ids, so 1k sessions
-        #: is tens of KB.
+        #: session key → (mtime, tab_id) memo feeding the rebuild above. A plain
+        #: dict, not an _LRUCache: the rebuild is a cyclic scan, which defeats a
+        #: bounded LRU. Values are 12-char ids.
         #:
-        #: TWO guards, and neither is sufficient alone. The explicit pop in
-        #: _invalidate_cache covers writes THROUGH this class from THIS instance:
-        #: those restore the pre-write mtime (_restore_mtime), so a stamp alone
-        #: would not see them. The stamp covers rewrites that never reach that
-        #: pop -- a hand-edited tab_id, or a write through ANOTHER instance,
-        #: whose pop lands on its own memo and leaves ours intact.
-        #:
-        #: The stamp is (st_mtime_ns, st_size, st_ino), all from one stat. Size
-        #: rides along because timestamp granularity is coarse (worse on
-        #: Windows). ns rather than float seconds, and st_ino as well, because
-        #: another instance's equal-length tab_id rewrite preserves mtime and
-        #: size both -- see the cross-instance test.
+        #: Two guards. The pop in _invalidate_cache covers this instance's writes,
+        #: which restore mtime (_restore_mtime). The stamp (st_mtime_ns, st_size,
+        #: st_ino) covers hand edits and other instances' writes; ino is needed
+        #: because an equal-length rewrite keeps mtime and size.
         self._tab_id_by_key: dict[str, tuple[tuple[int, int, int], str]] = {}
         #: Bumped by _invalidate_cache. The rebuild samples it before reading a
         #: file's metadata and declines to memoize if it moved, so a store cannot
@@ -563,6 +544,8 @@ class ConversationLog:
         )
 
         self._catalog_projection = SessionCatalogProjection(self)
+        #: Holds no row until the first :meth:`list_sessions_indexed`.
+        self._listing_index = SessionListingIndex(self)
         self._read_projection = TranscriptReadProjection(self)
         self._metadata_projection = SessionMetadataProjection(self)
         self._rewrite_coordinator = HistoryRewriteCoordinator(self)
@@ -635,6 +618,62 @@ class ConversationLog:
                     return True
         return False
 
+    def listing_has_messages(self, key: str) -> bool:
+        """:meth:`has_messages` for the Older Sessions listing, memoized per file.
+
+        The listing asks this of every untitled transcript on each refresh. When
+        the listing index holds a row for *key* whose head read settled the
+        answer, that answer is returned only while the row's file identity
+        matches the current file. The index first re-reads the rows of
+        transcripts this process wrote since its last listing. A stale index
+        entry therefore falls through to the stamp-validated memo below.
+        Otherwise an answer is reused while the file's stamp and this log's
+        write generation both match, so an unchanged transcript costs one
+        ``stat`` instead of the per-key lock and an open. Only the listing calls
+        this: the callers that gate memory on the answer keep the locked,
+        uncached :meth:`has_messages`.
+        """
+        path = self._path(key)
+        # Generation BEFORE the stat, as in list_sessions: a write landing
+        # between them bumps it and the publish below discards itself.
+        gen = self._cache_gen(key)
+        try:
+            identity = self._cache_identity(os.stat(path))
+        except OSError:
+            # Absent or unstattable: the locked read decides, uncached.
+            return self.has_messages(key)
+        indexed = self._listing_index.has_messages(key, identity=identity)
+        if indexed is not None:
+            return indexed
+        cached = self._has_messages_cache.get(key)
+        if cached is not None and cached[0] == identity and cached[1] == self._cache_gen(key):
+            return cached[2]
+        result = self.has_messages(key)
+        self._publish_if_current(
+            self._has_messages_cache, key, (identity, gen, result), key=key, gen=gen
+        )
+        return result
+
+    def indexed_has_messages(self, key: str) -> bool | None:
+        """The listing index's ``has_messages`` answer for *key*, else None.
+
+        For a row :meth:`list_sessions_indexed` returned: the answer costs no
+        ``stat`` and is as current as that row. The index replays this process's
+        writes first, and another process's append shows after the next reconcile,
+        as the row's title does. None means the index holds no settled answer; the
+        caller then asks :meth:`listing_has_messages`.
+        """
+        return self._listing_index.has_messages(key)
+
+    def listing_identities(self) -> dict[str, CacheIdentity] | None:
+        """The listing index's cache identity per transcript stem, else None.
+
+        For the rows :meth:`list_sessions_indexed` just returned: as current as those
+        rows and costs no ``stat``. A caller passes one to
+        :meth:`read_file_change_messages` as ``identity``.
+        """
+        return self._listing_index.identities()
+
     def session_mtime(self, key: str) -> float | None:
         """Return the session file's mtime, or None if it can't be stat'd.
 
@@ -681,8 +720,7 @@ class ConversationLog:
     def get_unconsolidated(self, key: str) -> tuple[list[dict], int]:
         """Return (messages_after_last_consolidated, total_message_count)."""
         messages = self._read_messages(key)
-        offset = self._read_metadata(key).get("last_consolidated", 0)
-        return messages[offset:], len(messages)
+        return messages[self.consolidated_offset(key) :], len(messages)
 
     def chained_keys(self, key: str) -> list[str]:
         """Every transcript key :meth:`read_messages_chained` concatenates for *key*."""
@@ -697,6 +735,36 @@ class ConversationLog:
             return self._catalog_projection.list_sessions()
         return self._catalog_projection.list_sessions(keys=keys)
 
+    def list_sessions_indexed(self) -> list[dict]:
+        """:meth:`list_sessions` answered from the in-memory listing index.
+
+        Same rows, in the same order, as fresh copies. A write through a
+        ``ConversationLog`` in this process shows at once, and so does a file
+        created, removed or renamed in the directory by any writer. A change to a
+        file's content with no journal record (another process's append, or a
+        file replaced under a listed name) shows by the listing after the next
+        reconcile, at most ``history_listing_index.RECONCILE_SECS`` apart.
+        """
+        return self._listing_index.list_sessions()
+
+    def warm_listing_index(self, should_stop: Callable[[], bool] | None = None) -> bool:
+        """Build the :meth:`list_sessions_indexed` index now; True when it is built.
+
+        Blocking; the gateway runs it on a worker thread at boot. False without
+        waiting when a listing holds the index, and False when *should_stop* answered
+        True. A build that stops or raises leaves the index for the next listing to
+        build (``SessionListingIndex.warm``).
+        """
+        return self._listing_index.warm(should_stop)
+
+    def list_sessions_status(self) -> tuple[list[dict], bool]:
+        """:meth:`list_sessions_indexed` plus whether the listing is complete.
+
+        Both answer as the direct scan answers them (see
+        ``SessionListingIndex.list_sessions_status``), as current as :meth:`list_sessions_indexed`.
+        """
+        return self._listing_index.list_sessions_status()
+
     def newest_session_stems(self, max_entries: int) -> tuple[list[tuple[str, float]], bool]:
         return self._catalog_projection.newest_session_stems(max_entries)
 
@@ -704,9 +772,25 @@ class ConversationLog:
         return self._catalog_projection.agent_usage()
 
     def search_sessions(
-        self, query: str, limit: int = 50, *, keys: Container[str] | None = None
+        self,
+        query: str,
+        limit: int = 50,
+        *,
+        keys: Container[str] | None = None,
+        snippets: bool = True,
+        by_meaning: bool = True,
+        meaning_accept: Callable[[dict], bool] | None = None,
+        folders: FolderScope | None = None,
     ) -> list[dict]:
-        return self._catalog_projection.search_sessions(query, limit, keys=keys)
+        return self._catalog_projection.search_sessions(
+            query,
+            limit,
+            keys=keys,
+            snippets=snippets,
+            by_meaning=by_meaning,
+            meaning_accept=meaning_accept,
+            folders=folders,
+        )
 
     def warm_search(self) -> None:
         self._catalog_projection.warm_search()
@@ -725,8 +809,10 @@ class ConversationLog:
     ) -> tuple[int, str] | None:
         return self._catalog_projection._build_folded(key, identity, gen)
 
-    def _iter_message_texts(self, key: str) -> Iterator[str]:
-        return self._catalog_projection._iter_message_texts(key)
+    def _iter_message_texts(
+        self, key: str, *, roles: AbstractSet[str] | None = None
+    ) -> Iterator[str]:
+        return self._catalog_projection._iter_message_texts(key, roles=roles)
 
     _SNIPPET_LEAD = SessionCatalogProjection._SNIPPET_LEAD
     _SNIPPET_TRAIL = SessionCatalogProjection._SNIPPET_TRAIL
@@ -746,8 +832,10 @@ class ConversationLog:
     def read_messages(self, key: str) -> list[dict]:
         return self._read_projection.read_messages(key)
 
-    def read_file_change_messages(self, key: str) -> list[dict]:
-        return self._read_projection.read_file_change_messages(key)
+    def read_file_change_messages(
+        self, key: str, *, identity: CacheIdentity | None = None
+    ) -> list[dict]:
+        return self._read_projection.read_file_change_messages(key, identity=identity)
 
     def read_messages_chained(self, key: str) -> list[dict]:
         return self._read_projection.read_messages_chained(key)
@@ -758,6 +846,24 @@ class ConversationLog:
         See ``TranscriptReadProjection.read_messages_chained_tail``.
         """
         return self._read_projection.read_messages_chained_tail(key, limit)
+
+    def read_newest_first(
+        self, key: str, consume: Callable[[Iterator[dict]], Any], *, chained: bool = False
+    ) -> Any:
+        """``consume`` over the rows newest first, decoding a long transcript only as far back as it reads.
+
+        See ``TranscriptReadProjection.read_newest_first``.
+        """
+        return self._read_projection.read_newest_first(key, consume, chained=chained)
+
+    def read_oldest_first(
+        self, key: str, consume: Callable[[Iterator[dict]], Any], *, chained: bool = False
+    ) -> Any:
+        """``consume`` over the rows oldest first, holding a long transcript one line at a time.
+
+        See ``TranscriptReadProjection.read_oldest_first``.
+        """
+        return self._read_projection.read_oldest_first(key, consume, chained=chained)
 
     def read_messages_chained_full(self, key: str) -> list[dict]:
         """Chained transcript INCLUDING each key's size-rotated archive head.
@@ -773,8 +879,12 @@ class ConversationLog:
     def read_rotated_messages_chained(self, key: str) -> list[dict]:
         return self._read_projection.read_rotated_messages_chained(key)
 
+    def read_rotated_messages(self, key: str) -> list[dict]:
+        """Rows size-rotation archived out of *key*'s own transcript, oldest first."""
+        return self._read_projection.read_rotated_messages(key)
+
     def chain_mid_rotation(self, key: str) -> bool:
-        """See ``HistoryReadProjection.chain_mid_rotation``."""
+        """See ``TranscriptReadProjection.chain_mid_rotation``."""
         return self._read_projection.chain_mid_rotation(key)
 
     def read_messages_chained_page(
@@ -802,24 +912,54 @@ class ConversationLog:
         self._read_projection.note_tab_id(key, tab_id)
 
     @overload
-    def delete_session(self, key: str, *, skip_pinned: Literal[False] = ...) -> bool: ...
+    def delete_session(
+        self, key: str, *, skip_pinned: Literal[False] = ..., keep_archive: bool = ...
+    ) -> bool: ...
 
     @overload
-    def delete_session(self, key: str, *, skip_pinned: Literal[True]) -> bool | None: ...
+    def delete_session(
+        self, key: str, *, skip_pinned: Literal[True], keep_archive: bool = ...
+    ) -> bool | None: ...
 
-    def delete_session(self, key: str, *, skip_pinned: bool = False) -> bool | None:
+    def delete_session(
+        self, key: str, *, skip_pinned: bool = False, keep_archive: bool = False
+    ) -> bool | None:
+        transcript = self._path(key)
         with self.delete_in_flight_window(key):
             if skip_pinned:
-                deleted = self._metadata_projection.delete_session(key, skip_pinned=True)
+                deleted = self._metadata_projection.delete_session(
+                    key, skip_pinned=True, keep_archive=keep_archive
+                )
             else:
-                deleted = self._metadata_projection.delete_session(key, skip_pinned=False)
+                deleted = self._metadata_projection.delete_session(
+                    key, skip_pinned=False, keep_archive=keep_archive
+                )
         if deleted:
             # A deleted session's restart-surviving vouch goes with it, so the
             # vouched-executions/ files track live sessions, not every one ever made.
             from kiro_crew._durable_vouch import forget_durable_vouch
 
             forget_durable_vouch(key)
+            # And its persisted page index, so the sidecars track live transcripts.
+            self._read_projection.forget_page_index(transcript)
         return deleted
+
+    def delete_if_metadata_only(self, key: str, guard: Callable[[dict], bool]) -> bool:
+        """Delete *key*'s transcript only while it is one metadata line *guard* accepts.
+
+        For a create withdrawing the record line it wrote: a plain :meth:`delete_session`
+        could remove a conversation another writer started on the file meanwhile. Under
+        the transcript lock, a file that holds any message row, a line that cannot be
+        read, and a line *guard* refuses are all kept. True when the file was deleted.
+        Blocking; an unreadable file raises ``OSError``.
+        """
+        with self._locked(key):
+            if not self._path(key).exists() or self.has_messages(key):
+                return False
+            metadata, readable = self.get_metadata_status(key)
+            if not readable or not guard(metadata):
+                return False
+            return bool(self.delete_session(key))
 
     def delete_memory_consolidation_session(self, key: str, expected_store: str) -> bool:
         """Delete every artifact of one retired generated consolidation turn."""
@@ -840,9 +980,10 @@ class ConversationLog:
 
         removed = bool(deleted)
         archive_dir = _archive_dir(self._dir)
-        stem = _safe_key(key) + ARCHIVE_SEGMENT_DELIMITER
-        if archive_dir.exists():
-            for archived in archive_dir.glob(f"{stem}*.jsonl"):
+        # A linked archive is left alone, as ``delete_session`` leaves it: the
+        # unlink would land outside the session store.
+        if not platform_compat.is_link_or_junction(archive_dir):
+            for archived in archive_segments_listed(archive_dir, _safe_key(key)):
                 archived.unlink()
                 removed = True
         lock_path = self._lock_path(key)
@@ -882,8 +1023,16 @@ class ConversationLog:
     def mtime_of(self, key: str) -> float | None:
         return self._metadata_projection.mtime_of(key)
 
-    def clear_closed(self, key: str, *, only_if_closed_before: float | None = None) -> None:
-        self._metadata_projection.clear_closed(key, only_if_closed_before=only_if_closed_before)
+    def clear_closed(
+        self,
+        key: str,
+        *,
+        only_if_closed_before: float | None = None,
+        only_if_closed_id: str | None = None,
+    ) -> None:
+        self._metadata_projection.clear_closed(
+            key, only_if_closed_before=only_if_closed_before, only_if_closed_id=only_if_closed_id
+        )
 
     def _read_messages(self, key: str) -> list[dict]:
         return self._read_projection._read_messages(key)
@@ -936,6 +1085,9 @@ class ConversationLog:
 
     def last_row_ts(self, key: str) -> str | None:
         return self._read_projection.last_row_ts(key)
+
+    def last_speech_row_ts(self, key: str) -> str | None:
+        return self._read_projection.last_speech_row_ts(key)
 
     @staticmethod
     def _cache_key_identities(key: str) -> tuple[str, ...]:
@@ -1051,6 +1203,11 @@ class ConversationLog:
     derive_messages = _history_derivation.derive_messages
     derive_messages_chained = _history_derivation.derive_messages_chained
     derive_messages_chained_with_keys = _history_derivation.derive_messages_chained_with_keys
+    derive_messages_chained_full_with_keys = (
+        _history_derivation.derive_messages_chained_full_with_keys
+    )
+    _read_messages_with_rotated_head = _history_derivation._read_messages_with_rotated_head
+    _derive_settled_chain_rows = _history_derivation._derive_settled_chain_rows
     derive_recent = _history_derivation.derive_recent
 
     # -- Reply-thread sidecar (``history_threads``).
@@ -1073,6 +1230,8 @@ class ConversationLog:
     _persist_inline_attachments = _history_append._persist_inline_attachments
     append = _history_append.append
     append_if_absent = _history_append.append_if_absent
+    store_ingested_images = _history_append.store_ingested_images
+    _holds_identical_row = _history_append._holds_identical_row
 
     # -- Consolidation marker and retry ledger (``history_marker``).
     rotation_generation = _history_marker.rotation_generation
@@ -1080,6 +1239,8 @@ class ConversationLog:
     _sub_offset_for_generation = staticmethod(_history_marker._sub_offset_for_generation)
     mark_consolidated = _history_marker.mark_consolidated
     advance_consolidation_sub_offset = _history_marker.advance_consolidation_sub_offset
+    prefs_position = _history_marker.prefs_position
+    mark_prefs_consolidated = _history_marker.mark_prefs_consolidated
     unconsolidated_count = _history_marker.unconsolidated_count
     consolidation_counts = _history_marker.consolidation_counts
     consolidated_offset = _history_marker.consolidated_offset
@@ -1090,17 +1251,16 @@ class ConversationLog:
     record_consolidation_environment_failure = (
         _history_marker.record_consolidation_environment_failure
     )
+    clear_consolidation_environment_backoff = (
+        _history_marker.clear_consolidation_environment_backoff
+    )
 
 
-# --------------------------------------------------------------------------- #
-# This module is the facade of the conversation history family. Every name it
-# bound before the owners existed is still reachable here -- bound, or, for the
-# two globals an owner rebinds at run time (``_SERVED_ONLY``), served from that
-# owner -- and a write through it (``monkeypatch.setattr``, ``mock.patch``)
-# reaches every owner that binds the same object (:mod:`kiro_crew._facade_mirror`).
-# ``ConversationLog`` stays here and binds the members its owners define by name.
-# Owners never import this module at run time. New work goes to the owner of its
-# responsibility:
+# This module is the facade of the conversation history family. Its names are
+# bound here or, for ``_SERVED_ONLY``, served from the owner that rebinds them;
+# a write through it (``monkeypatch.setattr``, ``mock.patch``) reaches every
+# owner binding the same object (:mod:`kiro_crew._facade_mirror`). Owners never
+# import this module at run time. New work goes to the owner of its job:
 #
 #   ``history_files``      -- stems and aliases, the session dirs, archive retention
 #   ``history_schema``     -- metadata-key ownership, row provenance, timestamp order
@@ -1112,9 +1272,7 @@ class ConversationLog:
 #   ``history_append``     -- appending rows
 #   ``history_marker``     -- consolidation progress and the retry ledger
 #
-# ``test/test_history_bindings.py`` pins the member inventory, the binding and
-# the reach.
-# --------------------------------------------------------------------------- #
+# ``test/test_history_bindings.py`` pins the member inventory, binding and reach.
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.history_files",
@@ -1133,6 +1291,11 @@ for _owner in _OWNERS:
 _SERVED_ONLY = frozenset({"_last_cleanup", "_on_loop_warn_last"})
 #: Name the facade serves but does not bind -> the owner that answers a read of it.
 _EXPORTS: dict[str, str] = {}
+# The names read on first use are this module's own and no owner reads them, so they are
+# bound while the mirror takes its index: it files them as facade-only, and a patch of one
+# through the facade (and its undo) stays here instead of creating it in every owner. They
+# are unbound again at once, so the first read imports them through ``__getattr__``.
+globals().update(dict.fromkeys(_ON_FIRST_USE))
 _EXPORTS.update(
     _facade_mirror.install(
         _sys.modules[__name__],
@@ -1141,9 +1304,54 @@ _EXPORTS.update(
         surface=frozenset(globals()) | _SERVED_ONLY,
     ).served
 )
+for _first_use_name in _ON_FIRST_USE:
+    del globals()[_first_use_name]
+del _first_use_name
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
-__all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
+__all__ = sorted(
+    n for n in set(globals()) | set(_EXPORTS) | set(_ON_FIRST_USE) if not n.startswith("_")
+)
+
+if TYPE_CHECKING:  # the names of _ON_FIRST_USE, for type checkers and IDEs
+    from kiro_crew.history_consolidation import (  # noqa: F401
+        _CONSOLIDATION_BACKOFF_BASE_SECS,
+        _CONSOLIDATION_BACKOFF_MAX_SECS,
+        _CONSOLIDATION_MAX_ATTEMPTS,
+        _CONSOLIDATION_PROMPT_BUDGET_CHARS,
+        _CONSOLIDATION_REFUSED,
+        _CONSOLIDATION_THRESHOLD,
+        _PLACEHOLDER_BODIES,
+        _SENSITIVE_TOOL_PATTERNS,
+        _SKILL_DETECTION_WINDOW,
+        _TOOL_ROLES,
+        HistoryConsolidator,
+        _consolidation_chunk,
+        _ConsolidationNotDispatched,
+        _ConsolidationRefusedSentinel,
+        _count_tool_call_messages,
+        _fmt_message,
+        _frontmatter_value,
+        _is_plausible_memory_file,
+        _merge_trigger_lists,
+        _session_touched_sensitive,
+        _strip_code_fence,
+        _strip_skill_frontmatter,
+    )
+    from kiro_crew.llm_helpers import (  # noqa: F401
+        ToolApprovalPolicy,
+        background_turn,
+        stream_and_collect,
+        stream_and_collect_json,
+    )
+    from kiro_crew.skills import AUTO_SKILL_MAX_PROCEDURE_CHARS, AutoSkillProvenance  # noqa: F401
+    from kiro_crew.skills_dedupe import (  # noqa: F401
+        VERDICT_DUP,
+        VERDICT_NEW,
+        VERDICT_UPDATE,
+        metadata_dedupe_verdict,
+    )
+    from kiro_crew.skills_script_validator import validate_skill_script  # noqa: F401
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.history_files import _last_cleanup  # noqa: F401

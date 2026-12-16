@@ -14,6 +14,7 @@ import pytest
 from kiro_prerequisite_helpers import _agents_dir_never_the_real_home  # noqa: F401
 from kiro_prerequisite_helpers import _isolate_agent_specs  # noqa: F401
 from kiro_prerequisite_helpers import _make_executable, _no_audit
+from named_cases_helpers import named_cases
 
 from kiro_crew import _process_group_supervisor as supervisor
 from kiro_crew import kiro_prerequisite as prerequisite_module
@@ -28,9 +29,11 @@ from kiro_crew.kiro_prerequisite import (
     KIRO_CLI_SSO_LOGIN_COMMAND,
     KiroPrerequisiteService,
     ProcessResult,
+    _probe_filesystem_state,
     find_kiro_cli_candidates,
     login_commands_for,
 )
+from kiro_crew.testing.links import make_dir_link
 
 
 class TestHostSandboxReadiness:
@@ -60,6 +63,53 @@ class TestHostSandboxReadiness:
         assert "claude" not in status["sandbox_blocked_backends"]
         assert "kas" not in status["sandbox_blocked_backends"]
         assert "kiro-cli" not in status["sandbox_blocked_backends"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("floors,blocked", [({"opencode": "auto"}, False), ({}, True)])
+    async def test_a_harness_with_a_sandbox_floor_is_not_held_back_while_the_sandbox_is_off(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, floors: dict, blocked: bool
+    ) -> None:
+        from kiro_crew import sandbox
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig()
+        cfg.agent.sandbox = "off"
+        cfg.agent.harness_sandbox = dict(floors)
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+        monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "off")
+        monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
+        monkeypatch.setattr(sandbox, "_inside_kirocrew_sandbox", lambda: False)
+        monkeypatch.setattr(sandbox, "detect_backend", lambda **kwargs: "namespace")
+        monkeypatch.setattr(
+            prerequisite_module, "find_kiro_cli_candidates", lambda *args, **kwargs: []
+        )
+        service = KiroPrerequisiteService(home=tmp_path, environ={}, audit_writer=_no_audit)
+        status = await service.snapshot(force=True)
+        assert ("opencode" in status["sandbox_blocked_backends"]) is blocked
+        # The floor is per harness: an enforced harness with no entry stays held back.
+        assert "codex" in status["sandbox_blocked_backends"]
+
+    @pytest.mark.asyncio
+    async def test_native_windows_holds_back_only_what_a_session_start_refuses(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A harness the Windows harness mask runs is not shown as blocked in first-run setup."""
+        from kiro_crew import sandbox, sandbox_windows
+        from kiro_crew.agent_sdk.tool_gate import WINDOWS_MASK_STATE_FOLDERS
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(sandbox_windows, "mask_refusal", lambda mode: "")
+        monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
+        monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
+        monkeypatch.setattr(sandbox, "_inside_kirocrew_sandbox", lambda: False)
+        monkeypatch.setattr(sandbox, "detect_backend", lambda **kwargs: "none")
+        monkeypatch.setattr(
+            prerequisite_module, "find_kiro_cli_candidates", lambda *args, **kwargs: []
+        )
+        service = KiroPrerequisiteService(home=tmp_path, environ={}, audit_writer=_no_audit)
+        status = await service.snapshot(force=True)
+        assert not set(WINDOWS_MASK_STATE_FOLDERS) & set(status["sandbox_blocked_backends"])
+        assert "goose" in status["sandbox_blocked_backends"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -121,10 +171,13 @@ class TestKiroPrerequisiteHelpers:
         file's SIZE at lockdown time — zero means no payload byte existed yet.
         """
         sizes: list[int] = []
+        test_thread = threading.get_ident()
         real_restrict = platform_compat.restrict_to_owner
 
         def _measuring(target):
-            sizes.append(os.stat(target).st_size)
+            # This thread only: the SEL writer thread re-locks its non-empty log per append.
+            if threading.get_ident() == test_thread:
+                sizes.append(os.stat(target).st_size)
             return real_restrict(target)
 
         monkeypatch.setattr("kiro_crew.platform_compat.restrict_to_owner", _measuring)
@@ -300,7 +353,7 @@ class TestKiroPrerequisiteHelpers:
         tmp_path: Path,
         platform_name: str,
     ) -> None:
-        # Regression: Kiro CLI 2.15+ is a multi-call binary that dispatches by
+        # Kiro CLI 2.15+ is a multi-call binary that dispatches by
         # exec'ing a SIBLING executable (``kiro-cli-chat``) resolved relative to
         # its own path. Copying into a flat dir stranded the sibling and every
         # spawn died with "No such file or directory (os error 2)" →
@@ -694,6 +747,61 @@ class TestKiroPrerequisiteHelpers:
         assert bundled is False
         assert login == KIRO_CLI_LOGIN_COMMAND
 
+    @pytest.mark.asyncio
+    async def test_windows_probe_serves_a_short_name_override_its_absolute_path(
+        self, tmp_path: Path
+    ) -> None:
+        """Windows hands every candidate through ``realpath``, so an override set
+        under an 8.3 short name (``C:\\Users\\RUNNER~1\\...``) resolves spelled
+        long. The probe carries the override's ``realpath`` to the setup gate's
+        hint, which serves that long absolute path, not bare ``kiro-cli login``. A
+        directory link stands in for the short name; it is not named like one
+        because NTFS may already give the long directory that very alias."""
+        long_dir = tmp_path / "Kiro Tools Long Name"
+        _make_executable(long_dir / "kiro-cli.exe")
+        make_dir_link(tmp_path / "short-alias", long_dir)
+
+        async def run(_command: str, _args: list[str], **_kwargs: Any) -> ProcessResult:
+            return ProcessResult(ok=True)
+
+        service = KiroPrerequisiteService(
+            platform_name="win32",
+            environ={
+                "KIROCREW_KIRO_BIN": str(tmp_path / "short-alias" / "kiro-cli.exe"),
+                "PATH": "",
+            },
+            home=tmp_path / "home",
+            data_home=tmp_path / "data-home",
+            process_runner=run,
+            audit_writer=_no_audit,
+        )
+
+        status = await service.snapshot(force=True)
+
+        assert status["installed"] is True
+        assert status["login_command"] != KIRO_CLI_LOGIN_COMMAND
+        assert os.path.realpath(long_dir / "kiro-cli.exe") in status["login_command"]
+
+    @pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="only Windows folds path case")
+    @pytest.mark.parametrize("on_path", [False, True], ids=["off-path", "on-path"])
+    def test_windows_override_in_another_letter_case_is_still_the_override(
+        self, tmp_path: Path, on_path: bool
+    ) -> None:
+        """A lower-case override is the same file to Windows: off ``PATH`` it gets
+        its absolute path, and inside a ``PATH`` directory spelled in upper case it
+        keeps the bare command."""
+        binary = tmp_path / "Kiro Tools" / "kiro-cli.exe"
+        _make_executable(binary)
+        environ = {
+            "KIROCREW_KIRO_BIN": str(binary).lower(),
+            "PATH": str(binary.parent).upper() if on_path else "",
+        }
+        _env, candidates, resolved = _probe_filesystem_state("win32", tmp_path, environ)
+
+        login, _sso, _bundled = login_commands_for(candidates[0], environ, resolved)
+
+        assert (login == KIRO_CLI_LOGIN_COMMAND) is on_path
+
     def test_no_bundled_env_keeps_the_bare_login_command(self, tmp_path: Path) -> None:
         binary = tmp_path / "resources" / "kiro-cli" / "kiro-cli"
         _make_executable(binary)
@@ -852,9 +960,10 @@ class TestKiroPrerequisiteHelpers:
 
         def run(*extra: str) -> str:
             done = subprocess.run(  # noqa: S603 - fixed argv, test-local
-                [sys.executable, "-I", "-c", code, *extra, real_python, "-c", probe],
+                [sys.executable, "-X", "utf8", "-I", "-c", code, *extra, real_python, "-c", probe],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=60,
                 start_new_session=True,
             )
@@ -878,6 +987,8 @@ class TestKiroPrerequisiteHelpers:
         done = subprocess.run(  # noqa: S603 - fixed argv, test-local
             [
                 sys.executable,
+                "-X",
+                "utf8",
                 "-I",
                 "-c",
                 code,
@@ -887,6 +998,7 @@ class TestKiroPrerequisiteHelpers:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=60,
             start_new_session=True,
         )
@@ -964,19 +1076,43 @@ class TestConfigSetHintsForLauncher:
     @pytest.mark.parametrize(
         ("launcher", "expected_powershell"),
         [
-            (r"C:\100%\kirocrew.cmd", r"& 'C:\100%\kirocrew.cmd'"),
-            (r"C:\%KC_MARK%\kirocrew.cmd", r"& 'C:\%KC_MARK%\kirocrew.cmd'"),
-            (r"C:\%%\kirocrew.cmd", r"& 'C:\%%\kirocrew.cmd'"),
-            (r"C:\a%b\kirocrew.CMD", r"& 'C:\a%b\kirocrew.CMD'"),
-            (r"\\host\share\100%\kirocrew.bat", r"& '\\host\share\100%\kirocrew.bat'"),
-            (
-                r"C:\Program Files\100%\Scripts\kirocrew.exe",
-                r"& 'C:\Program Files\100%\Scripts\kirocrew.exe'",
+            *named_cases(
+                "test_a_percent_in_the_path_leaves_only_the_powershell_row",
+                ("launcher", "expected_powershell"),
+                [
+                    (r"C:\100%\kirocrew.cmd", r"& 'C:\100%\kirocrew.cmd'"),
+                    (r"C:\%KC_MARK%\kirocrew.cmd", r"& 'C:\%KC_MARK%\kirocrew.cmd'"),
+                    (r"C:\%%\kirocrew.cmd", r"& 'C:\%%\kirocrew.cmd'"),
+                    (r"C:\a%b\kirocrew.CMD", r"& 'C:\a%b\kirocrew.CMD'"),
+                    (r"\\host\share\100%\kirocrew.bat", r"& '\\host\share\100%\kirocrew.bat'"),
+                    (
+                        r"C:\Program Files\100%\Scripts\kirocrew.exe",
+                        r"& 'C:\Program Files\100%\Scripts\kirocrew.exe'",
+                    ),
+                    (r"C:\Users\O'Brien%\kirocrew.cmd", r"& 'C:\Users\O''Brien%\kirocrew.cmd'"),
+                ],
             ),
-            (r"C:\Users\O'Brien%\kirocrew.cmd", r"& 'C:\Users\O''Brien%\kirocrew.cmd'"),
+            *named_cases(
+                "test_a_bang_in_the_path_leaves_only_the_powershell_row",
+                ("launcher", "expected_powershell"),
+                [
+                    (r"C:\a!b\kirocrew.cmd", r"& 'C:\a!b\kirocrew.cmd'"),
+                    (r"C:\a!b\kirocrew.bat", r"& 'C:\a!b\kirocrew.bat'"),
+                    (r"C:\a!b\kirocrew.exe", r"& 'C:\a!b\kirocrew.exe'"),
+                    (
+                        r"C:\Program Files\Hi!\Scripts\kirocrew.exe",
+                        r"& 'C:\Program Files\Hi!\Scripts\kirocrew.exe'",
+                    ),
+                    (r"C:\x!y!z\kirocrew.cmd", r"& 'C:\x!y!z\kirocrew.cmd'"),
+                    (r"C:\100%!\kirocrew.cmd", r"& 'C:\100%!\kirocrew.cmd'"),
+                    (r"C:\a%b!c\kirocrew.CMD", r"& 'C:\a%b!c\kirocrew.CMD'"),
+                    (r"C:\100%!\kirocrew.exe", r"& 'C:\100%!\kirocrew.exe'"),
+                    (r"C:\Users\O'Brien!\kirocrew.cmd", r"& 'C:\Users\O''Brien!\kirocrew.cmd'"),
+                ],
+            ),
         ],
     )
-    def test_a_percent_in_the_path_leaves_only_the_powershell_row(
+    def test_a_special_character_in_the_path_leaves_only_the_powershell_row(
         self, launcher: str, expected_powershell: str
     ) -> None:
         hints = self._hints(launcher, "win32")
@@ -1011,31 +1147,6 @@ class TestConfigSetHintsForLauncher:
         prefixes = self._prefixes(self._hints(launcher, "win32"))
 
         assert prefixes["powershell"] == f"& '{launcher}'"
-
-    @pytest.mark.parametrize(
-        ("launcher", "expected_powershell"),
-        [
-            (r"C:\a!b\kirocrew.cmd", r"& 'C:\a!b\kirocrew.cmd'"),
-            (r"C:\a!b\kirocrew.bat", r"& 'C:\a!b\kirocrew.bat'"),
-            (r"C:\a!b\kirocrew.exe", r"& 'C:\a!b\kirocrew.exe'"),
-            (
-                r"C:\Program Files\Hi!\Scripts\kirocrew.exe",
-                r"& 'C:\Program Files\Hi!\Scripts\kirocrew.exe'",
-            ),
-            (r"C:\x!y!z\kirocrew.cmd", r"& 'C:\x!y!z\kirocrew.cmd'"),
-            (r"C:\100%!\kirocrew.cmd", r"& 'C:\100%!\kirocrew.cmd'"),
-            (r"C:\a%b!c\kirocrew.CMD", r"& 'C:\a%b!c\kirocrew.CMD'"),
-            (r"C:\100%!\kirocrew.exe", r"& 'C:\100%!\kirocrew.exe'"),
-            (r"C:\Users\O'Brien!\kirocrew.cmd", r"& 'C:\Users\O''Brien!\kirocrew.cmd'"),
-        ],
-    )
-    def test_a_bang_in_the_path_leaves_only_the_powershell_row(
-        self, launcher: str, expected_powershell: str
-    ) -> None:
-        hints = self._hints(launcher, "win32")
-
-        assert [row["id"] for row in hints["shells"]] == ["powershell"]
-        assert self._prefixes(hints) == {"powershell": expected_powershell}
 
     @pytest.mark.parametrize("platform_name", ["linux", "darwin"])
     def test_a_bang_in_a_posix_path_is_left_to_sh_quoting(self, platform_name: str) -> None:

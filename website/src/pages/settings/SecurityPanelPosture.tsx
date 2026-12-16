@@ -5,16 +5,19 @@
  */
 import React from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import {
   ShieldCheck, ShieldAlert, Lock, Eye, FileWarning, Terminal, Globe, Fingerprint, KeyRound,
-  ScanLine, AlertTriangle, ExternalLink,
+  ScanLine, AlertTriangle, ExternalLink, ChevronRight,
 } from 'lucide-react'
 import { useAppSelector } from '../../store'
 import { Badge } from '../../components/ui'
 import { SettingsSection, SettingsCard } from '../../components/settings'
-import { api, type DeniedCommandsData, type SecurityPostureData } from '../../api/client'
+import { api, type DeniedCommandsData, type SandboxPosture, type SecurityPostureData } from '../../api/client'
+import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
+import { LINUX_SANDBOX_GUIDE_URL, OS_SANDBOX_DOC_URL } from '../../utils/docsLink'
 import { PostureDisclosureRow, CODE_BASE as POSTURE_CODE_BASE } from './PostureDisclosure'
-import { MobileLoginCard } from './MobileLoginCard'
+import { MobileConnectMethodsReadError } from './MobileConnectMethodsReadError'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
 
@@ -38,7 +41,14 @@ const POSTURE_ICONS: Record<string, React.ReactNode> = {
 }
 
 /* ── Live status row ── */
-function StatusRow({ icon, label, value, variant, href }: { icon: React.ReactNode; label: string; value: string; variant: 'ok' | 'err' | 'warn'; href?: string }) {
+function StatusRow({ icon, label, value, variant, href }: {
+  icon: React.ReactNode
+  label: string
+  /** Omitted while the state is unread: a row never shows a value nobody sent. */
+  value?: string
+  variant: 'ok' | 'err' | 'warn'
+  href?: string
+}) {
   const content = (
     <div className={`flex items-center justify-between py-2 group ${href ? 'cursor-pointer' : ''}`}>
       <div className="flex items-center gap-2.5 min-w-0">
@@ -46,7 +56,7 @@ function StatusRow({ icon, label, value, variant, href }: { icon: React.ReactNod
         <span className="text-[13px] font-semibold text-text group-hover:text-text-strong transition-colors">{label}</span>
       </div>
       <div className="flex items-center gap-1.5">
-        <Badge variant={variant}>{value}</Badge>
+        {value !== undefined && <Badge variant={variant}>{value}</Badge>}
         {/* Slot is always rendered so linked and unlinked rows keep their badges
          *  on the same right edge — otherwise only the linked rows get pushed
          *  left by the icon's width. */}
@@ -74,6 +84,102 @@ export function StatusChip({ label, value, variant }: { label: string; value: st
   )
 }
 
+/* ── Process Sandbox row ── */
+
+/** The tier's name on the badge. A tier with no catalog name (`cc`, which only a
+ *  policy floor can select) shows as the gateway spells it. */
+function tierLabel(tier: string): string {
+  if (tier === 'standard') return i18nT('pages.settings.securityPanel.standard')
+  if (tier === 'strict') return i18nT('pages.settings.securityPanel.strict')
+  return tier
+}
+
+const SANDBOX_LINK_CLS = 'inline-flex items-center gap-0.5 rounded text-[12px] text-accent hover:underline focus-ring'
+
+/** The line under the row, with the next step on a line of its own: a link
+ *  glued to the end of a translated sentence would be one sentence assembled
+ *  from two catalog keys. Indented to the row's label.
+ *
+ *  `row` and the line share ONE wrapper: the card draws a hairline above each
+ *  of its direct children, so as siblings the line would read as a row of its
+ *  own, cut off from the state it explains. */
+function SandboxNote({ row, text, children }: { row: React.ReactNode; text: string; children?: React.ReactNode }) {
+  return (
+    <div>
+      {row}
+      <div className="pl-6 flex flex-col items-start gap-0.5">
+        <p className="text-[12px] text-muted leading-relaxed" data-testid="sandbox-row-note">{text}</p>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+/** What the process sandbox does to a new session's process, as the gateway's
+ *  spawn path reports it (`posture.sandbox`). The row shows that verdict and
+ *  never one of its own: while the read is in flight it has no badge, and a
+ *  state the gateway did not send reads "unavailable", like a control whose
+ *  detail could not be resolved.
+ *
+ *  Only an `enforced` state gets the ok colour. The other three are the danger
+ *  colour and carry the next step: the setting's own control when the setting is
+ *  what leaves the sandbox off, the host guide when the host cannot build one
+ *  (the remedies are opposite, so they never share a link). */
+function SandboxRow({ sandbox, loading, platform }: {
+  sandbox: SandboxPosture | null | undefined
+  loading: boolean
+  platform: string | undefined
+}) {
+  const row = (value: string | undefined, variant: 'ok' | 'err' | 'warn') => (
+    <StatusRow icon={<Lock size={14} />} label={i18nT('pages.settings.securityPanel.process_sandbox')}
+      value={value} variant={variant} href={`${CODE_BASE}/src/kiro_crew/sandbox.py`} />
+  )
+  if (!sandbox) {
+    return row(loading ? undefined : i18nT('pages.settings.postureDisclosure.unavailable'), 'warn')
+  }
+  if (sandbox.state === 'enforced') {
+    const enforced = row(tierLabel(sandbox.tier), 'ok')
+    return sandbox.raised_by_policy
+      ? <SandboxNote row={enforced} text={i18nT('pages.settings.securityPanel.sandbox_raised_note')} />
+      : enforced
+  }
+  if (sandbox.state === 'off') {
+    return (
+      <SandboxNote
+        row={row(i18nT('pages.settings.securityPanel.sandbox_off'), 'err')}
+        text={i18nT('pages.settings.securityPanel.sandbox_off_note')}
+      >
+        <Link to={AGENT_SANDBOX_PATH} data-testid="sandbox-row-link" className={SANDBOX_LINK_CLS}>
+          <span>{i18nT('pages.settings.securityPanel.ssh_agent_sandbox_link')}</span>
+          <ChevronRight size={12} aria-hidden="true" className="shrink-0" />
+        </Link>
+      </SandboxNote>
+    )
+  }
+  const refused = sandbox.state === 'refused'
+  return (
+    <SandboxNote
+      row={row(i18nT(refused
+        ? 'pages.settings.securityPanel.sandbox_unavailable'
+        : 'pages.settings.securityPanel.sandbox_unenforced'), 'err')}
+      text={i18nT(refused
+        ? 'pages.settings.securityPanel.sandbox_refused_note'
+        : 'pages.settings.securityPanel.sandbox_unenforced_note')}
+    >
+      <a
+        href={platform === 'linux' ? LINUX_SANDBOX_GUIDE_URL : OS_SANDBOX_DOC_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="sandbox-row-link"
+        className={SANDBOX_LINK_CLS}
+      >
+        <span>{i18nT('pages.settings.securityPanel.sandbox_guide_link')}</span>
+        <ExternalLink size={11} aria-hidden="true" className="shrink-0" />
+      </a>
+    </SandboxNote>
+  )
+}
+
 /* ── Live Security Posture section ── */
 
 /** The two single-valued modes plus the live posture registry.
@@ -91,6 +197,8 @@ export function PostureSection() {
   // endpoint instead of two. Long staleTime: the controls are code-derived and
   // only change on upgrade (the one runtime-variable count, denied_commands,
   // comes from the `denied-commands` query above and is invalidated on mutation).
+  // Its `sandbox` field follows config.json, so the config refresh frame and the
+  // reconnect re-read both invalidate this key (`hooks/websocket/serverState.ts`).
   const { data: posture, isLoading: postureLoading, isError: postureError } = useQuery<SecurityPostureData>({
     queryKey: ['security-posture'],
     queryFn: api.securityPosture,
@@ -105,7 +213,7 @@ export function PostureSection() {
 
   return (
     <SettingsSection title={i18nT('pages.settings.securityPanel.live_security_posture')}>
-      <MobileLoginCard />
+      <MobileConnectMethodsReadError />
       {/* data-setting-label: deep-link anchor for the manual registry entry
         * (settingsManual.ts `security.live-security-posture`) — the section is
         * raw markup the extractor cannot see, so without this the highlight
@@ -113,8 +221,7 @@ export function PostureSection() {
       <div data-setting-label={i18nT('pages.settings.securityPanel.live_security_posture')}>
       <SettingsCard>
         {/* Non-expandable rows: single-valued modes, not counted sets. */}
-        <StatusRow icon={<Lock size={14} />} label={i18nT('pages.settings.securityPanel.process_sandbox')} value={i18nT('pages.settings.securityPanel.standard')} variant="ok"
-          href={`${CODE_BASE}/src/kiro_crew/sandbox.py`} />
+        <SandboxRow sandbox={postureError ? undefined : posture?.sandbox} loading={postureLoading} platform={status?.platform} />
         <StatusRow
           icon={yolo ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
           label={i18nT('pages.settings.securityPanel.tool_approval')}
@@ -126,9 +233,6 @@ export function PostureSection() {
             count is derived server-side from the control it describes, and
             clicking it reveals the concrete list. */}
         <div className="mt-1 pt-1 border-t border-border">
-          <div className="text-[12px] text-muted pb-1 leading-relaxed">
-            {i18nT('pages.settings.securityPanel.click_any_control_to_see_exactly_what_it_covers')}
-          </div>
           {postureError ? (
             // Read failure on a read-only status list → hand-off on.
             <ErrorNotice

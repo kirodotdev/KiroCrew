@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from kiro_crew import security
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import config_dir
 
 logger = logging.getLogger(__name__)
@@ -142,6 +143,14 @@ _SPOOL_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 # mis-read by a stale reader.
 SPOOL_SCHEMA_VERSION = 1
 
+#: A record's ``origin``: the host that produced the render and answers its app
+#: callbacks. gatewayd, for a server reached through a gateway stub; a record
+#: without the field is a gateway record.
+SPOOL_ORIGIN_GATEWAY = "gateway"
+#: The agent engine (KAS), for a server the engine connects itself.
+SPOOL_ORIGIN_KAS = "kas"
+SPOOL_ORIGINS = frozenset({SPOOL_ORIGIN_GATEWAY, SPOOL_ORIGIN_KAS})
+
 # Refuse to parse absurdly large spool files (defense against a runaway/hostile
 # payload filling memory). The real HTML lives inside; 8 MiB is far past any
 # realistic MCP App bundle while still bounding the read.
@@ -180,6 +189,43 @@ def strip_marker(text: str | None) -> str:
     if not text:
         return text or ""
     return MARKER_RE.sub("", text)
+
+
+def strip_quoted_markers(text: str) -> str:
+    """Drop each render marker the model quoted from its reply.
+
+    The model reads the tool result with the marker at its front
+    (``mcp_gateway/apps.py::append_marker``), so a reply that repeats the result
+    carries the marker too, usually as ``[kirocrew-mcp-app:<id>] <result>`` on
+    one line. Nothing reads a marker from a reply: the app mounted from the tool
+    row. Each well-formed marker (:data:`MARKER_RE`) goes with the one space
+    after it; a line left blank by that goes too, with its newline. The last
+    line is kept empty instead, so the newline before it stays: a segment cut
+    can hold that line's words back and give them back after this ran. Every
+    other byte stays, a malformed ``[kirocrew-mcp-app:...]`` included.
+    """
+    if MARKER_RE.search(text) is None:
+        return text
+    lines = text.split("\n")
+    kept: list[str] = []
+    for index, line in enumerate(lines):
+        pieces: list[str] = []
+        pos = 0
+        for match in MARKER_RE.finditer(line):
+            pieces.append(line[pos : match.start()])
+            pos = match.end()
+            if line.startswith(" ", pos):
+                pos += 1
+        if not pieces:
+            kept.append(line)
+            continue
+        pieces.append(line[pos:])
+        rest = "".join(pieces)
+        if rest.strip():
+            kept.append(rest)
+        elif index == len(lines) - 1:
+            kept.append("")
+    return "\n".join(kept)
 
 
 def load_spool(spool_id: str) -> dict[str, Any] | None:
@@ -585,7 +631,7 @@ def _read_claim_body(path: str) -> bytes | None:
     parsed, and each caller answers it the way it answers any unusable claim.
     """
     with open(path, "rb") as handle:
-        raw = handle.read(_MAX_CLAIM_BYTES + 1)
+        raw = bounded_read(handle, _MAX_CLAIM_BYTES + 1)
     return None if len(raw) > _MAX_CLAIM_BYTES else raw
 
 
@@ -1029,8 +1075,8 @@ def apply_claimed_rows(groups: list[set[str]], rows: list[dict[str, Any]]) -> in
     # clock stamps two rows appended in one tick alike, which the collision check
     # below is what handles -- a ts shared by two restored rows flags NEITHER. So the
     # first-wins here settles which CLAIM owns an identity, not which row a shared
-    # timestamp meant, and `_run_chat` excluding every pre-turn row from the claim it
-    # writes is why two live claims cannot contend for one row in the first place.
+    # timestamp meant, and `_on_tool_result` (chat_turn/tool_results.py) excluding every
+    # pre-turn row from the claim it writes is why two live claims cannot contend for one row.
     group_of: dict[str, int] = {}
     for index, group in enumerate(groups):
         for ts in group:
@@ -1100,6 +1146,8 @@ async def handle_tool_result(
     row_ts: Sequence[str] = (),
     row_ids: Sequence[str] = (),
     persist_rows: Callable[[], Awaitable[Any]] | None = None,
+    spool_id: str | None = None,
+    sub_agent: str = "",
 ) -> ToolResultRender:
     """Interception seam for the ``EVENT_TOOL_RESULT`` handler.
 
@@ -1139,6 +1187,15 @@ async def handle_tool_result(
     with the marker stripped. When there is no marker — the overwhelming common
     case — return *text* unchanged after a single cheap check.
 
+    ``spool_id`` names the record directly, for a producer that writes no marker
+    into the result text. It takes the place of the marker search; the record
+    then goes through the same binding check, claim and broadcast, and any
+    marker in *text* is still stripped.
+
+    ``sub_agent`` names the sub-agent whose call produced the app, for a caller
+    rendering one in its parent chat; the frame's header shows it. Already
+    redacted by the caller, it rides the frame only when set.
+
     Returns a ``ToolResultRender``: the transcript text, and whether the record's
     one render is spent for this row -- by THIS call when it took the claim, and
     by an EARLIER one when the claim is reported ``"spent"`` and this call is
@@ -1152,7 +1209,8 @@ async def handle_tool_result(
     thing that propagation must not do is leave a claimed record behind, so the
     claim is shielded and given back on that path.
     """
-    spool_id = find_marker(text)
+    if not spool_id:
+        spool_id = find_marker(text)
     if not spool_id:
         return ToolResultRender(text, False)
     binding_key = producing_session_key if producing_session_key is not None else slot_key
@@ -1285,6 +1343,7 @@ async def handle_tool_result(
                     "structured_content": red_structured,
                     "tool_input": red_input,
                     "result_content": red_result,
+                    **({"sub_agent": sub_agent} if sub_agent else {}),
                 },
             )
         else:

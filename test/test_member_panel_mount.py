@@ -1,32 +1,21 @@
 """Pins the seams the crew-panel member mount rides on.
 
-The sibling of ``test_member_dispatch_mount.py``, and the same five seams:
-
-- ``members.member_panel_session_server`` -- the session-level ``mcpServers``
-  element, carrying strict identity via ``KIROCREW_SESSION_KEY`` plus the
-  gateway's bound port, through the one writer both member mounts share.
-- ``kas_agents.to_client_custom_agent(crew_panel=True)`` -- the KAS wire
-  projection widening: the server joins ``tools`` and the panel verbs join the
-  ``allowedTools`` input BEFORE the governance ceiling filter.
-- ``AcpClient._append_member_panel_server`` -- the claude session-array append,
-  honoring the array-level preconditions its dispatch sibling documents.
-- ``members.crew_panel_enabled`` -- the operator ceiling, fail-closed.
-- the premise: ``kirocrew-panel`` is ``opt_in``, so no spec emits it and this
-  mount is the only path to it.
-
-Every branch is pinned in both directions, because the negative is what the
-per-session design exists for: mounting through the on-disk template would hand
-a panel to every session of the agent.
+The sibling of ``test_member_dispatch_mount.py``: the session ``mcpServers`` element,
+the KAS projection (panel verbs join ``allowedTools`` BEFORE the governance ceiling),
+the claude session-array append, the fail-closed ``crew_panel_enabled`` ceiling, and the
+``opt_in`` premise. Every branch is pinned both ways: mounting through the on-disk
+template would hand a panel to every session of the agent.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+import member_mount_checks
 import pytest
 
 import kiro_crew.validation  # noqa: F401 - break the legacy import cycle first
-from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
 from kiro_crew.acp.kas_agents import to_client_custom_agent
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
@@ -56,11 +45,9 @@ def _base_servers() -> list[dict]:
 class TestThePremise:
     """Why this mount has to exist at all.
 
-    The panel server is ``opt_in``, so no spec emits it, and the Capabilities
-    editor builds its list from CONFIGURED connections rather than from
-    host-managed opt-in servers -- so the only remaining grant surface is a
-    hand-typed custom connection colliding with the managed name. If either half
-    of that premise changes, this feature is the wrong shape and this test says so.
+    The panel server is ``opt_in`` and the Capabilities editor lists only configured
+    connections, so nothing else grants it. If either changes, this feature is the
+    wrong shape.
     """
 
     def test_the_panel_server_is_opt_in(self):
@@ -170,7 +157,7 @@ class TestKasPanelProjection:
         assert f"@{MEMBER_PANEL_SERVER}" not in dispatch_only["tools"]
 
         both = to_client_custom_agent(
-            "a", dict(self.SPEC), "p", member_dispatch=True, crew_panel=True
+            "a", dict(self.SPEC), "p", member_dispatch=True, crew_panel=True, session_key=MEMBER_KEY
         )
         assert f"@{MEMBER_PANEL_SERVER}" in both["tools"]
         assert f"@{MEMBER_DISPATCH_SERVER}" in both["tools"]
@@ -262,11 +249,8 @@ class TestCrewPanelCeiling:
 class TestTheSwitchReachesALiveSession:
     """The withdrawal is immediate, not mount-time only.
 
-    A mount answers for a session being ESTABLISHED. A member whose session was
-    already running when the switch flipped would keep the grant until that
-    session ended, and ``agent.crew_panel``'s own description promises the
-    withdrawal reaches every member at once. The two sibling switches in this
-    subsystem keep that promise by reading at the gate, and so does this one.
+    ``agent.crew_panel`` promises withdrawal reaches running sessions at once, so the
+    switch is read at the gate, not only at mount.
     """
 
     def test_the_publish_gate_reads_the_switch(self):
@@ -315,7 +299,7 @@ class _ClientStub:
         # The real governed-surface derivation (authored OR share-validated),
         # reached at call time through the live class so the stub cannot drift
         # from what production actually reads.
-        return AcpClient._permission_surface_governed.fget(self)
+        return ClaudeAcpClient._permission_surface_governed.fget(self)
 
 
 @pytest.fixture
@@ -331,7 +315,9 @@ def panel_granted(monkeypatch):
     return members_mod
 
 
-class TestClaudePanelAppend:
+class TestClaudePanelAppend(
+    member_mount_checks.NonMemberSessionIsUntouched, member_mount_checks.KiroBackendIsUntouched
+):
     def _run(self, stub, restricted=frozenset(), disabled=frozenset()) -> list[dict]:
         return AcpClient._append_member_panel_server(stub, _base_servers(), restricted, disabled)
 
@@ -345,11 +331,6 @@ class TestClaudePanelAppend:
         } in out[
             -1
         ]["env"]
-
-    def test_non_member_session_is_untouched(self, panel_granted):
-        stub = _ClientStub()
-        stub._session_key = "dashboard_abc123"
-        assert self._run(stub) == _base_servers()
 
     def test_the_switch_off_withholds(self, monkeypatch):
         import kiro_crew.members as members_mod
@@ -380,11 +361,6 @@ class TestClaudePanelAppend:
         stub._claude_settings_shared = True
         assert self._run(stub) == _base_servers()
 
-    def test_kiro_backend_is_untouched(self, panel_granted):
-        stub = _ClientStub()
-        stub.backend = ACP_BACKEND_KIRO
-        assert self._run(stub) == _base_servers()
-
     def test_same_named_entry_is_replaced_not_duplicated(self, panel_granted):
         stub = _ClientStub()
         servers = _base_servers() + [
@@ -394,6 +370,12 @@ class TestClaudePanelAppend:
         matches = [e for e in out if e["name"] == MEMBER_PANEL_SERVER]
         assert len(matches) == 1
         assert matches[0]["command"] != "old"
+
+    def test_a_zero_tool_spec_withholds(self, panel_granted):
+        """A spec that declares ``"tools": []`` gets no tools, the panel's included."""
+        stub = _ClientStub()
+        stub._spec_zero_tools = True
+        assert self._run(stub) == _base_servers()
 
     @pytest.mark.parametrize(
         "backend",
@@ -553,11 +535,8 @@ class TestRuntimePanelMountAsksThePerToolSwitch:
 class TestPanelCompositionStaysInsideTheMemberBranch:
     """H13: the Kiro construction path gains no conditional and no awaited step.
 
-    A kiro session can never carry a member key, so the composition must not sit
-    on the path it walks. Asserted on the call site's INDENTATION rather than on
-    behaviour, because the property is about what the non-member path traverses
-    at all, and a behavioural probe of "did not traverse" cannot distinguish an
-    early return from an absent call.
+    A kiro session never carries a member key. Asserted on the call site's indentation,
+    since a behavioural probe cannot tell an early return from an absent call.
     """
 
     @pytest.mark.parametrize("method", ["create_session", "load_session"])

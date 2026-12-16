@@ -1,38 +1,19 @@
 """Regression guards for cli.py's module-scope import weight.
 
-``cli.py`` imports ``cli_commands`` (~556 ms), ``cli_server`` (~549 ms,
-pulling ``slack.gateway``) and ``dashboard.state`` (pulling ``vector_memory``
-→ ``numpy``, ~56 MB) inside the one ``main()`` dispatch branch that uses each
-name, not at module scope. At module scope every CLI invocation and — worse —
-every long-lived MCP stdio server (``kirocrew mcp-core`` / ``mcp-cron`` /
-``mcp-computer``) would pay ~1.3 s and ~112 MB for subcommands that never run;
-a fresh ``import kiro_crew.cli`` instead costs ~0.5 s / ~54 MB.
+``cli_commands``, ``cli_server`` and ``dashboard.state`` (numpy) are imported inside the
+``main()`` branch that uses each; at module scope every CLI call and MCP stdio server
+would pay ~1.3 s and ~112 MB. Pinned: a fresh import loads none of them, every local
+import in ``main()`` and the ``cli_parser_*`` registrars resolves, the stdio servers
+still answer, and ``boot_platform`` runs before mcp-core dispatch.
 
-The tests here keep it that way:
-
-1. **Ratchet** — a fresh interpreter that imports ``kiro_crew.cli`` must not
-   end up with any of the heavy modules in ``sys.modules``.  Without this, the
-   next module-scope import silently undoes the win (the two historical
-   ``# noqa: E402`` blocks show that already happened once).
-2. **Dispatch integrity** — every function-local ``from kiro_crew.* import``
-   inside ``main()`` and the ``cli_parser_*`` registrars it calls must resolve.
-   A typo in a moved import is otherwise only discovered at runtime by the user
-   who runs that one subcommand.
-3. **Stdio servers still serve** — ``mcp-core`` / ``mcp-cron`` answer
-   ``initialize`` + ``tools/list`` over stdio end-to-end through the real CLI
-   entry point.
-4. **Security prelude ordering** — ``boot_platform`` still runs before the
-   mcp-core dispatch branch, and a ``PlatformCompositionError`` still aborts
-   rather than downgrading.
-
-Fresh-interpreter checks run in subprocesses: the warm test process has long
-since imported the heavy modules, so an in-process ``sys.modules`` assertion
-would be vacuous.
+Fresh-interpreter checks run in subprocesses: the warm test process has the heavy
+modules already, so an in-process ``sys.modules`` assertion would be vacuous.
 """
 
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib
 import json
 import os
@@ -59,7 +40,11 @@ _CLI_PARSER_PYS = tuple(
 #: deferred dispatch-table modules (~1.1 s combined), slack.gateway is
 #: cli_server's heaviest edge, dashboard.state → vector_memory → numpy is the
 #: ~56 MB RSS chain. The cli_commands_* modules are cli_commands' owners, which load
-#: with it; one of them loading here is the same cost.
+#: with it; one of them loading here is the same cost. cli_setup, cli_doctor and
+#: cli_chat hold the setup, doctor and chat commands, and acp.client is the edge all
+#: three import (~0.4 s of import time together); cli.py reads their functions on use.
+#: The tunnel keeper, the SSH tunnel manager under it and aiohttp load when ``kirocrew
+#: desktop tunnel`` runs, so no other command line pays for them.
 _BANNED_AFTER_CLI_IMPORT = (
     "kiro_crew.cli_commands",
     "kiro_crew.cli_commands_workspace",
@@ -71,11 +56,20 @@ _BANNED_AFTER_CLI_IMPORT = (
     "kiro_crew.cli_commands_security",
     "kiro_crew.cli_commands_eval",
     "kiro_crew.cli_commands_learn",
+    "kiro_crew.cli_commands_secrets",
+    "kiro_crew.cli_commands_usage",
     "kiro_crew.cli_server",
     "kiro_crew.slack.gateway",
     "kiro_crew.dashboard.state",
     "kiro_crew.vector_memory",
     "numpy",
+    "kiro_crew.cli_setup",
+    "kiro_crew.cli_doctor",
+    "kiro_crew.cli_chat",
+    "kiro_crew.acp.client",
+    "kiro_crew.instances.tunnel_keeper",
+    "kiro_crew.instances.ssh_tunnel_manager",
+    "aiohttp",
 )
 
 
@@ -94,21 +88,23 @@ def test_cli_import_does_not_load_heavy_modules(tmp_path: Path) -> None:
         "print(repr(present))"
     )
     # cwd=tmp_path: a child inherits pytest's CWD (the checkout) unless told
-    # otherwise; the interpreter resolves kiro_crew from the installed package,
-    # not from the directory it runs in, so nothing here needs the checkout.
+    # otherwise. PYTHONPATH names the folder holding the kiro_crew this process
+    # imported, so the child measures the tree under test, not whichever copy the
+    # interpreter has installed.
     res = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-X", "utf8", "-c", code],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         timeout=120,
         cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1])},
     )
     assert res.returncode == 0, f"import kiro_crew.cli failed:\n{res.stderr}"
     present = ast.literal_eval(res.stdout.strip())
     assert present == [], (
         f"module-scope import of kiro_crew.cli loaded deferred modules: {present}. "
         "A new (or moved-back) module-scope import reaches them — defer it into "
-        "the main() dispatch branch that uses it (see issue #3504)."
+        "the main() dispatch branch that uses it."
     )
 
 
@@ -161,6 +157,10 @@ def test_every_deferred_dispatch_import_resolves(module: str, name: str) -> None
     import would otherwise surface only when a user runs that subcommand.
     """
     mod = importlib.import_module(module)
+    if not hasattr(mod, name) and hasattr(mod, "__path__"):
+        # ``from <package> import <name>`` imports a submodule nothing has loaded yet.
+        with contextlib.suppress(ModuleNotFoundError):
+            importlib.import_module(f"{module}.{name}")
     assert hasattr(mod, name), f"main() imports {name} from {module}, which lacks it"
 
 
@@ -169,16 +169,10 @@ def _read_line(
 ) -> str:
     """One handshake line within ``budget``, or a named failure — never a blocked worker.
 
-    A bare ``proc.stdout.readline()`` on a server that boots but neither answers
-    nor closes stdout blocks until the suite's ``--timeout=120`` fires, which
-    reports as an un-attributed pytest timeout instead of the "no <what>
-    response" assertion this helper's caller is written to make — and on Windows
-    pytest-timeout has no SIGALRM, so it kills the xdist worker outright, the
-    caller's ``finally`` never runs, and the ``python -m kiro_crew`` child is
-    left alive holding the worker's pipes. Reading on a daemon thread with a
-    join deadline converts that lost RUN into a failed TEST that names itself.
-    30s is generous for a cold interpreter plus server boot and stays well
-    under the suite timeout, so the failure lands here and not on the worker.
+    A bare ``readline()`` on a silent server blocks until the suite timeout, and on
+    Windows (no SIGALRM) that kills the xdist worker and leaks the child. A daemon
+    thread with a join deadline turns it into a named failure; 30s stays under the
+    suite timeout.
     """
     stream = proc.stdout
     assert stream is not None
@@ -193,11 +187,11 @@ def _read_line(
 def _stdio_roundtrip(subcommand: str, tmp_path: Path) -> list[str]:
     """Start ``kirocrew <subcommand>`` over stdio; return the tools/list names."""
     proc = subprocess.Popen(
-        [sys.executable, "-m", "kiro_crew", subcommand],
+        [sys.executable, "-X", "utf8", "-m", "kiro_crew", subcommand],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        text=True, encoding="utf-8",
         # Confined to the test's directory: the server is pinned to a
         # throwaway home already, and its cwd must not be the checkout either.
         cwd=tmp_path,
@@ -279,7 +273,7 @@ def test_boot_platform_runs_before_mcp_core_dispatch(monkeypatch) -> None:
     assert order == ["boot_platform", "dispatch"]
 
 
-def test_platform_composition_error_still_aborts_mcp_core(monkeypatch) -> None:
+def test_platform_composition_error_still_aborts_mcp_core(monkeypatch, capsys) -> None:
     """A composition failure aborts BEFORE dispatch — no silent downgrade."""
 
     def _raise(*_a, **_k):
@@ -293,6 +287,33 @@ def test_platform_composition_error_still_aborts_mcp_core(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "kiro_crew.mcp_core", fake_mcp_core)
 
     monkeypatch.setattr(cli.sys, "argv", ["kirocrew", "mcp-core"])
-    with pytest.raises(PlatformCompositionError):
+    with pytest.raises(SystemExit) as exited:
         cli.main()
+    assert exited.value.code == 1
     assert dispatched == [], "mcp-core dispatched despite a failed platform composition"
+    err = capsys.readouterr().err
+    assert "❌ companion missing" in err
+    assert "Traceback" not in err
+
+
+def test_a_policy_error_reaches_policy_validate_as_one_line(monkeypatch, capsys) -> None:
+    """`kirocrew policy validate` on a policy with a typo'd key: the error the
+    composition raised, on one line with exit 1, and the command never runs."""
+
+    def _raise(*_a, **_k):
+        raise PlatformCompositionError("unknown governed key 'sandbox.enabeld' (fail-closed)")
+
+    monkeypatch.setattr(cli, "boot_platform", _raise)
+    ran: list[bool] = []
+    monkeypatch.setattr(
+        "kiro_crew.cli_commands._policy", lambda *_a, **_k: ran.append(True)
+    )
+    monkeypatch.setattr(cli.sys, "argv", ["kirocrew", "policy", "validate"])
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+    assert exited.value.code == 1
+    assert ran == []
+    err = capsys.readouterr().err
+    assert "❌ unknown governed key 'sandbox.enabeld' (fail-closed)" in err
+    assert "kirocrew doctor" in err
+    assert "Traceback" not in err

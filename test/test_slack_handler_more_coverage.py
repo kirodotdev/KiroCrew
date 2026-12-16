@@ -10,7 +10,7 @@ untouched:
   (timeout / process-died / prompt-busy)
 * hook verdicts on tool calls and permission requests, plus per-session trust
 * the defence-in-depth authorisation re-checks in ``handle_interaction``
-* small module-level helpers: ``_add_phase_reaction``, ``set_orch_cfg``
+* small module-level helpers: ``set_orch_cfg``
   provider validation, ``_handle_cron_command`` list rendering,
   ``_handle_run_command`` idle status, ``_resolve_agent_name`` project lookup.
 
@@ -25,6 +25,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -47,9 +48,11 @@ from kiro_crew.slack.handler import handle_interaction, handle_message
 from kiro_crew.task_models import Project, Task, TaskStatus
 from kiro_crew.task_reporter import build_status
 
-# ──────────────────────────────────────────────────────────────────────
+#: These tests start background helper turns, which are skipped while the host's
+#: memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+
 # doubles
-# ──────────────────────────────────────────────────────────────────────
 
 
 #: These tests exercise the SLACK side (thread renaming), not the record
@@ -122,6 +125,13 @@ class FakeSessions:
     async def try_acquire(self, key):
         return self.has_session(key)
 
+    #: True models a session the Kiro account check flagged: ``try_acquire``
+    #: refuses it while it stays registered.
+    retiring = False
+
+    def is_retiring(self, key) -> bool:
+        return self.retiring
+
     def release(self, key):
         pass
 
@@ -152,7 +162,7 @@ class FakeSessions:
     async def close_all(self):
         pass
 
-    async def remove(self, key):
+    async def remove(self, key, *, forget_unused_start=False):
         pass
 
     async def destroy(self, key):
@@ -248,68 +258,43 @@ def _clean_approval_state():
     h._trusted_sessions.clear()
 
 
-# ──────────────────────────────────────────────────────────────────────
-# _add_phase_reaction
-# ──────────────────────────────────────────────────────────────────────
-class TestAddPhaseReaction:
-    @pytest.mark.asyncio
-    async def test_suppressed_phase_adds_nothing(self, monkeypatch):
-        """A ``null`` sentinel in ``slack.reactions`` means "no emoji at all"."""
-        monkeypatch.setitem(h._PHASE_EMOJIS, "done", None)
-        slack = MockSlackClient()
-        await h._add_phase_reaction(slack, "C1", "m1", "done")
-        assert slack.actions == []
-
-    @pytest.mark.asyncio
-    async def test_configured_phase_is_added(self, monkeypatch):
-        monkeypatch.setitem(h._PHASE_EMOJIS, "done", "tada")
-        slack = MockSlackClient()
-        await h._add_phase_reaction(slack, "C1", "m1", "done")
-        assert slack.actions == [("react", {"channel": "C1", "ts": "m1", "emoji": "tada"})]
-
-    @pytest.mark.asyncio
-    async def test_unknown_phase_is_ignored(self):
-        """A phase with no entry at all resolves to None -> no API call."""
-        slack = MockSlackClient()
-        await h._add_phase_reaction(slack, "C1", "m1", "not-a-phase")
-        assert slack.actions == []
-
-
-# ──────────────────────────────────────────────────────────────────────
 # set_orch_cfg — voice_reply provider validation
-# ──────────────────────────────────────────────────────────────────────
-class _Cfg:
-    def __init__(self, voice_reply: dict):
-        self.raw = {"voice_reply": voice_reply}
+def _Cfg(voice_reply: dict, tmp_path, monkeypatch) -> object:
+    """Write *voice_reply* to a config.json the loader reads; return a config stand-in."""
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"voice_reply": voice_reply}))
+    monkeypatch.setattr(h, "config_path", lambda: path)
+    monkeypatch.setattr(h, "config_local_path", lambda: tmp_path / "config.local.json")
+    return object()
 
 
 class TestSetOrchCfgProviderValidation:
-    def test_unknown_provider_falls_back_to_local(self, monkeypatch, caplog):
+    def test_unknown_provider_falls_back_to_local(self, tmp_path, monkeypatch, caplog):
         # Flipped from a "polly" fallback: an unrecognised provider value must
         # not land on a PAID cloud service. Local costs nothing and degrades
         # visibly; a cloud fallback bills an account nobody chose.
         monkeypatch.setattr(h, "_vc", h._VoiceConfig())
         monkeypatch.setattr(h, "_orch_cfg", None, raising=False)
         with caplog.at_level("WARNING"):
-            h.set_orch_cfg(_Cfg({"enabled": True, "provider": "ploly"}))
+            h.set_orch_cfg(_Cfg({"enabled": True, "provider": "ploly"}, tmp_path, monkeypatch))
         assert h._vc.provider == voice_reply.DEFAULT_PROVIDER
         assert h._vc.provider != voice_reply.PROVIDER_POLLY
         assert "ploly" in caplog.text
 
-    def test_valid_provider_is_kept_and_enabled_implies_auto_reply(self, monkeypatch):
+    def test_valid_provider_is_kept_and_enabled_implies_auto_reply(self, tmp_path, monkeypatch):
         monkeypatch.setattr(h, "_vc", h._VoiceConfig())
         monkeypatch.setattr(h, "_orch_cfg", None, raising=False)
-        h.set_orch_cfg(_Cfg({"enabled": True, "provider": "piper", "voice_id": "Amy"}))
-        assert h._vc.provider == "piper"
+        h.set_orch_cfg(
+            _Cfg({"enabled": True, "provider": "polly", "voice_id": "Amy"}, tmp_path, monkeypatch)
+        )
+        assert h._vc.provider == "polly"
         assert h._vc.global_enabled is True
         # auto_reply_to_voice defaults to the value of `enabled`.
         assert h._vc.auto_reply_to_voice is True
         assert h._vc.default_voice == "Amy"
 
 
-# ──────────────────────────────────────────────────────────────────────
 # _resolve_agent_name — project-local agents win
-# ──────────────────────────────────────────────────────────────────────
 class TestResolveAgentNameProject:
     def test_project_agent_declared_name_wins_over_stem(self, tmp_path):
         agents = tmp_path / ".kiro" / "agents"
@@ -327,9 +312,7 @@ class TestResolveAgentNameProject:
         assert h._resolve_agent_name("nope", str(tmp_path)) is None
 
 
-# ──────────────────────────────────────────────────────────────────────
 # _handle_cron_command — `cron list` rendering
-# ──────────────────────────────────────────────────────────────────────
 class _FakeCronService:
     def __init__(self, jobs):
         self._jobs = jobs
@@ -419,9 +402,7 @@ async def _handle_cron(text: str, jobs) -> str | None:
     return await h._handle_cron_command(text, _FakeCronService(jobs), "C1", "t1")
 
 
-# ──────────────────────────────────────────────────────────────────────
 # _handle_run_command
-# ──────────────────────────────────────────────────────────────────────
 class _FakeRunner:
     def __init__(self, running=False, status=None):
         self.running = running
@@ -532,9 +513,7 @@ class TestRunCommand:
         assert await h._handle_run_command("task run ", runner, slack, "C1", "t1") is None
 
 
-# ──────────────────────────────────────────────────────────────────────
 # _handle_slash_command — !agent off with an unwritable config
-# ──────────────────────────────────────────────────────────────────────
 class TestSlashAgentResetFailure:
     @pytest.mark.asyncio
     async def test_config_write_failure_is_reported_not_raised(self, monkeypatch, owner):
@@ -557,9 +536,7 @@ class TestSlashAgentResetFailure:
         assert "disk full" in _all_text(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # _maybe_auto_title_slack — a tool request during titling must be rejected
-# ──────────────────────────────────────────────────────────────────────
 class _TitleSessions(FakeSessions):
     def __init__(self, provider):
         super().__init__(provider)
@@ -618,16 +595,11 @@ class TestAutoTitleToolRejection:
         assert not [a for a in slack.actions if a[0] == "set_thread_title"]
 
     def test_lock_is_rebound_when_the_event_loop_changes(self):
-        """The module-global auto-title lock must keep working when the running
-        event loop changes.
+        """The module-global auto-title lock keeps working when the event loop changes.
 
-        ``pytest-asyncio`` gives every async test a fresh loop, and on
-        Python 3.10+ acquiring an ``asyncio.Lock`` from a loop other than the
-        one it was first used on raises ``RuntimeError`` — which the bare
-        ``except Exception:`` in ``_maybe_auto_title_slack`` then swallowed,
-        silently skipping the permission-rejection branch. Prove the contract
-        deterministically with two distinct loops instead of replaying the
-        order-dependent CI flake.
+        An ``asyncio.Lock`` used from a second loop raises ``RuntimeError``, which
+        ``_maybe_auto_title_slack``'s ``except Exception:`` would swallow, skipping
+        the permission-rejection branch. Two distinct loops make it deterministic.
         """
 
         def _run_once(session_key: str):
@@ -676,9 +648,7 @@ class TestAutoTitleToolRejection:
         assert titles and titles[0][1]["title"] == "Deploy plan review"
 
 
-# ──────────────────────────────────────────────────────────────────────
 # handle_interaction — defence-in-depth re-checks
-# ──────────────────────────────────────────────────────────────────────
 def _revoking_allow_check(monkeypatch):
     """``is_allowed_user`` that passes the entry gate then revokes.
 
@@ -824,9 +794,7 @@ class TestHandleInteractionAuthReChecks:
         assert sessions.policies["slack:t1"] == "auto"
 
 
-# ──────────────────────────────────────────────────────────────────────
 # handle_message — rich streaming tool cards
-# ──────────────────────────────────────────────────────────────────────
 class TestStreamingToolCards:
     @pytest.mark.asyncio
     async def test_consecutive_tools_complete_the_previous_card(self, monkeypatch):
@@ -904,9 +872,7 @@ class TestStreamingToolCards:
         assert "second chunk" in _all_text(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # handle_message — ACP failure ladder
-# ──────────────────────────────────────────────────────────────────────
 class TestAcpFailureLadder:
     @pytest.mark.asyncio
     async def test_timeout_publishes_partial_output(self):
@@ -953,9 +919,7 @@ class TestAcpFailureLadder:
         assert "prompt in flight" in _all_text(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # handle_message — hook verdicts and per-session trust
-# ──────────────────────────────────────────────────────────────────────
 class _Builder:
     """ContextBuilder double: real-shaped hooks, no memory/embedding work."""
 
@@ -1151,11 +1115,15 @@ class TestCompactionReinjection:
 
 class TestToolHookVerdicts:
     @pytest.mark.asyncio
-    async def test_tool_call_deny_is_surfaced_as_unenforceable_warning(self):
+    async def test_tool_call_deny_is_surfaced_as_unenforceable_warning(self, monkeypatch):
         """EVENT_TOOL_CALL is informational — the tool is ALREADY running, so a
         hook deny warns instead of claiming it was blocked."""
         slack = MockSlackClient()
-        builder = _Builder(ToolHookResult(action=TOOL_DENY, reason="denylisted"))
+        verdict = ToolHookResult(action=TOOL_DENY, reason="denylisted")
+        verdict.tier = "deny-rules"
+        builder = _Builder(verdict)
+        audit = MagicMock()
+        monkeypatch.setattr(h, "sel", lambda: audit)
         provider = FakeProvider(
             [
                 AcpEvent(kind=EVENT_TOOL_CALL, title="rm -rf /tmp/x", tool_kind="execute"),
@@ -1176,6 +1144,9 @@ class TestToolHookVerdicts:
         assert "flagged by security" in text
         assert "cannot be stopped here" in text
         assert builder.hooks.tool_calls == ["rm -rf /tmp/x"]
+        rows = [c.kwargs for c in audit.log_tool_invocation.call_args_list]
+        (flagged,) = [r for r in rows if r["outcome"] == "flagged_unenforceable"]
+        assert flagged["metadata"] == {"rule_id": "deny-rules"}
 
     @pytest.mark.asyncio
     async def test_permission_request_hook_auto_approve(self):
@@ -1255,9 +1226,7 @@ class TestToolHookVerdicts:
         assert not _has_approval_prompt(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # handle_message — review-mode ephemeral draft
-# ──────────────────────────────────────────────────────────────────────
 class TestReviewMode:
     @pytest.mark.asyncio
     async def test_answer_is_held_back_as_an_ephemeral_draft(self, monkeypatch):
@@ -1305,9 +1274,7 @@ class TestReviewMode:
         h._review_drafts.clear()
 
 
-# ──────────────────────────────────────────────────────────────────────
 # handle_message — voice reply opt-in
-# ──────────────────────────────────────────────────────────────────────
 _LONG_ANSWER = "This reply is comfortably longer than the fifty-character voice threshold."
 
 
@@ -1344,7 +1311,7 @@ class TestVoiceReply:
 
     @pytest.mark.asyncio
     async def test_missing_tts_backend_warns_the_opted_in_user(self, monkeypatch):
-        _voice_on(monkeypatch, global_enabled=True, provider="piper")
+        _voice_on(monkeypatch, global_enabled=True, provider="system")
         monkeypatch.setattr(h, "_tts_available", lambda **kw: False)
         slack = MockSlackClient()
         provider = FakeProvider([AcpEvent(kind=EVENT_TEXT_CHUNK, text=_LONG_ANSWER)])
@@ -1352,9 +1319,9 @@ class TestVoiceReply:
 
         eph = [a[1]["text"] for a in slack.actions if a[0] == "ephemeral"]
         assert len(eph) == 1
-        assert "provider=piper" in eph[0]
-        # piper-specific remediation, not the Polly one.
-        assert "piper_model" in eph[0]
+        assert "provider=system" in eph[0]
+        # The host-engine remediation, not the Polly one.
+        assert "espeak-ng" in eph[0]
         assert "ada credentials" not in eph[0]
 
     @pytest.mark.asyncio
@@ -1404,16 +1371,17 @@ class TestVoiceReply:
         assert not [a for a in slack.actions if a[0] == "ephemeral"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # maybe_route_linked_thread — hand-off into a linked dashboard slot
-# ──────────────────────────────────────────────────────────────────────
 class _Slot:
     def __init__(self, running=False):
         self.key = "slot-1"
         self.running = running
         self.task = None
+        self._deferred_notes: list[dict] = []
         self.appended: list[tuple[str, str]] = []
         self.queued: list[str] = []
+        self._last_turn_auth_required = False
+        self._queue: list[dict] = []
 
     def append(self, role, text, cls="", *, broadcast_user=False, meta=None):
         # Mirror the real ``_ChatSlot.append`` contract enough for
@@ -1434,6 +1402,7 @@ class _Slot:
         meta=None,
         directive_user_origin,
         directive_channel_origin,
+        source_channels=(),
     ):
         assert directive_user_origin is True
         assert directive_channel_origin is True
@@ -1474,9 +1443,18 @@ class TestLinkedThreadRouting:
             *,
             _directive_user_origin,
             _directive_channel_origin,
+            _directive_source_channels,
+            _commands_off,
+            _expansions_off,
+            _slack_voice,
+            _current_message,
         ):
             assert _directive_user_origin is True
             assert _directive_channel_origin is True
+            assert _directive_source_channels == ("C1",)
+            assert _commands_off is False
+            assert _expansions_off is False
+            assert _slack_voice is None
             ran.append(text)
 
         monkeypatch.setattr(chat_mod, "_run_chat", _fake_run_chat)
@@ -1534,51 +1512,3 @@ class TestLinkedThreadRouting:
         assert handled is True
         assert slot.appended == [] and slot.queued == []
         assert "Not authorized." in _all_text(slack)
-
-
-# ──────────────────────────────────────────────────────────────────────
-# StatusReactionController — stall watchdog upgrade path
-# ──────────────────────────────────────────────────────────────────────
-class TestStallWatchdog:
-    @pytest.mark.asyncio
-    async def test_soft_then_hard_stall_emoji_replaces_not_stacks(self, monkeypatch):
-        monkeypatch.setattr(h, "_STALL_SOFT_SECS", 0.001)
-        monkeypatch.setattr(h, "_STALL_HARD_SECS", 0.005)
-        slack = MockSlackClient()
-        ctrl = h.StatusReactionController(slack, "C1", "m1")
-        ctrl.on_progress()
-        await asyncio.sleep(0.05)
-        reacts = [a[1]["emoji"] for a in slack.actions if a[0] == "react"]
-        unreacts = [a[1]["emoji"] for a in slack.actions if a[0] == "unreact"]
-        assert h._STALL_EMOJI_SOFT in reacts
-        assert h._STALL_EMOJI_HARD in reacts
-        # Upgrading to the hard emoji removes the soft one.
-        assert h._STALL_EMOJI_SOFT in unreacts
-        ctrl.finalize()
-        await asyncio.sleep(0)
-
-    @pytest.mark.asyncio
-    async def test_paused_watchdog_adds_nothing(self, monkeypatch):
-        monkeypatch.setattr(h, "_STALL_SOFT_SECS", 0.001)
-        monkeypatch.setattr(h, "_STALL_HARD_SECS", 0.005)
-        slack = MockSlackClient()
-        ctrl = h.StatusReactionController(slack, "C1", "m1")
-        ctrl.on_progress()
-        ctrl.pause_stall_watchdog()
-        await asyncio.sleep(0.05)
-        reacts = [a[1]["emoji"] for a in slack.actions if a[0] == "react"]
-        assert h._STALL_EMOJI_SOFT not in reacts
-        assert h._STALL_EMOJI_HARD not in reacts
-        ctrl.finalize()
-        await asyncio.sleep(0)
-
-    @pytest.mark.asyncio
-    async def test_disabled_controller_never_calls_slack(self):
-        slack = MockSlackClient()
-        ctrl = h.StatusReactionController(slack, "C1", "m1", enabled=False)
-        ctrl.set_phase("queued")
-        ctrl.on_progress()
-        ctrl.resume_stall_watchdog()
-        ctrl.finalize()
-        await asyncio.sleep(0.01)
-        assert slack.actions == []

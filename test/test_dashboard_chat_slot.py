@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -76,18 +75,13 @@ class TestChatSlot:
         assert slot.messages[0]["content"] == "msg 50"
         assert slot.messages[-1]["content"] == f"msg {count - 1}"
 
-    def test_trim_advances_the_durable_counter_by_durable_rows_only(self):
-        """Transient rows folded into the frozen prefix advance ONLY the all-rows counter.
+    def test_trim_advances_both_counters_by_durable_rows_only(self):
+        """Transient rows folded into the frozen prefix advance neither counter.
 
-        ``_disk_older_count`` credits every persisted trimmed row (its contract
-        with the save model), while ``_disk_older_durable_count`` counts only
-        the rows a durable read returns — the base absolute message positions
-        are built over. Counting them together is the cursor-skew defect.
-
-        Mutation guards: advancing the durable counter by ``persisted_trim``
-        re-introduces the skew; counting the slice AFTER the ``del`` counts the
-        wrong (surviving) rows — the leading transient rows here make both
-        mutants visibly wrong.
+        ``_disk_older_durable_count`` is the base for absolute message positions, so it
+        counts only rows a durable read returns, and ``_disk_older_count`` counts
+        transcript lines, which a transient row never becomes. The leading transient
+        rows make counting by ``persisted_trim`` or after the ``del`` visibly wrong.
         """
         slot = _ChatSlot("s1")
         # The five oldest window rows: 2 transient, 3 durable.
@@ -106,7 +100,7 @@ class TestChatSlot:
         for i in range(5):
             slot.append("user", f"new {i}")
 
-        assert slot._disk_older_count == 5, "all persisted trimmed rows are credited"
+        assert slot._disk_older_count == 3, "only the trimmed rows on disk are credited"
         assert (
             slot._disk_older_durable_count == 3
         ), "only the durable trimmed rows advance the durable counter"
@@ -114,16 +108,9 @@ class TestChatSlot:
     def test_trim_counts_evicted_durable_rows_even_when_unpersisted(self):
         """Durable rows lost to the unpersisted overflow still advance the durable counter.
 
-        ``_disk_older_count`` excludes the overflow (its save contract: it
-        claims on-disk lines, and these rows never reached disk). The durable
-        counter is a POSITION base with no disk contract: if evicted durable
-        rows were uncounted, every later absolute position would shift down and
-        a poller's ``since`` guard would pass while rows were silently skipped
-        — the silent failure a blanket refusal would make loud.
-        Counting them makes such a cursor refuse loudly (``since < base``).
-
-        Mutation guard: restricting the durable count to the persisted slice
-        (``messages[:persisted_trim]``) yields 2 here instead of 5.
+        The durable counter is a position base, not a disk count: uncounted rows would
+        shift later positions so a poller skips rows silently instead of refusing
+        (``since < base``).
         """
         slot = _ChatSlot("s1")
         for i in range(_MAX_SLOT_MESSAGES):
@@ -176,19 +163,8 @@ class TestChatSlot:
     def test_jira_issue_links_scanned_from_user_messages(self):
         """A Jira URL pasted by the USER becomes a sidebar chip.
 
-        This is the primary Jira flow: people paste the ticket they are working
-        from. The scan covers every durable role, and the serialized entry
-        carries a ready ``label`` because PROJ-123 is the whole identifier --
-        the number alone is meaningless outside its project.
-
-        ``repo`` is NOT sent. It carried Jira's project key only so that a
-        renderer predating ``label`` -- which assembles the Jira chip name as
-        ``{repo}-{number}`` -- would not print ``undefined-123`` in an
-        already-open tab, since a restart without a ``kiro_crew.__version__``
-        bump never trips the reload-on-upgrade guard. Releases have shipped past
-        the change that introduced ``label``, so no such bundle can still be
-        live. Absence is asserted rather than left unpinned so the field cannot
-        drift back in and grow a second naming rule.
+        The entry carries a ready ``label`` because PROJ-123 is the whole identifier.
+        ``repo`` is asserted absent so the chip cannot grow a second naming rule.
         """
         slot = _ChatSlot("s1")
         slot.append("user", "Please look at https://acme.atlassian.net/browse/PROJ-123", ts="t1")
@@ -298,6 +274,41 @@ class TestChatSlot:
 
         assert slot.to_dict()["source_links_total"] == 0
 
+    @pytest.mark.parametrize("role", ["chunk", "done", "streaming"])
+    def test_wire_only_append_does_not_dirty_or_invalidate(self, role):
+        """A streamed token must not mark the slot dirty or churn the link cache.
+
+        Otherwise the 5-second flush would fsync the whole transcript every cycle while
+        a reply streams, and each broadcast would rescan the window.
+        """
+        slot = _ChatSlot("s1")
+        slot._dirty = False
+        gen_before = slot._dirty_gen
+        rev_before = slot._source_links_revision
+
+        for _ in range(50):
+            slot.append(role, "tok ")
+
+        assert slot._dirty is False
+        assert slot._dirty_gen == gen_before
+        assert slot._source_links_revision == rev_before
+
+    def test_durable_append_dirties_and_invalidates(self):
+        """The counterpart: a persisted row still arms the flush and the rescan.
+
+        Guards against a fix that silences wire-only rows by weakening the
+        signal for every role -- the row ``_flush_segment`` writes when a
+        segment closes must still reach disk and refresh the link cache.
+        """
+        slot = _ChatSlot("s1")
+        slot._dirty = False
+        rev_before = slot._source_links_revision
+
+        slot.append("assistant", "hello")
+
+        assert slot._dirty is True
+        assert slot._source_links_revision == rev_before + 1
+
     def test_pr_source_links_stop_scanning_at_per_slot_cap(self):
         class CountingMessage(dict):
             reads = 0
@@ -393,34 +404,32 @@ class TestChatSlot:
         """A candidate's end is bounded by the NEXT occurrence, not by the end of the
         message.
 
-        Content made of adjacent `https://` prefixes has no stop character until the
-        very end, so an unbounded forward scan per occurrence is quadratic -- and
-        `to_dict` runs this synchronously during `push_slots_update`, so a single
-        crafted message could stall the gateway past its watchdog. Measured on this
-        input: 0.14s bounded vs 128s unbounded, so the absolute budget below
-        separates them by ~70x without comparing ratios (which flakes on loaded
-        runners)."""
-        payload = "https://" * 16000 + "github.com/acme/widgets/pull/1"
-        assert len(payload) > 128_000
-        slot = _ChatSlot("s1")
-        slot.append("assistant", payload)
+        An unbounded scan is quadratic here and runs synchronously in `push_slots_update`.
+        The interpreter work of one scan is counted at three equally spaced prefix
+        counts and must grow linearly, so the claim reads the code, not the host.
+        """
+        from denied_commands_security_helpers import _interpreter_work, _linear_work
 
-        started = time.perf_counter()
-        links = slot._pr_source_links()
-        elapsed = time.perf_counter() - started
+        def scan_work(prefixes: int) -> int:
+            slot = _ChatSlot("s1")
+            slot.append("assistant", "https://" * prefixes + "github.com/acme/widgets/pull/1")
+            scanned: list[list[dict]] = []
+            work = _interpreter_work(lambda: scanned.append(slot._pr_source_links()))
+            assert [link["url"] for link in scanned[0]] == [
+                "https://github.com/acme/widgets/pull/1"
+            ]
+            return work
 
-        assert [link["url"] for link in links] == ["https://github.com/acme/widgets/pull/1"]
-        assert elapsed < 10, f"scan took {elapsed:.1f}s — the per-candidate bound is gone"
+        scan_work(10)  # first-call imports and caches are spent before anything is counted
+        work = [scan_work(prefixes) for prefixes in (200, 400, 600)]
+        assert _linear_work(work), f"scan work {work} grows faster than the message"
 
     def test_pr_source_links_bound_total_parse_attempts(self, monkeypatch):
         """Every parse attempt is charged, so no flood shape can run unbounded.
 
-        `len(found)` advances only on a NEW valid url, so a message repeating one
-        REJECTED candidate never advanced it and every occurrence reached the
-        parser -- a 58 MB body froze the event loop for ~13.6s. Charging attempts
-        rather than successes is what bounds rejected, repeated and distinct floods
-        with one mechanism (a dedup set bounded only some of them, and cost
-        unbounded memory to do it)."""
+        `len(found)` advances only on a new valid url, so one repeated rejected candidate
+        would reach the parser every time (a 58 MB body froze the loop for ~13.6s).
+        """
         from kiro_crew.dashboard.handlers import source_providers
 
         calls = 0
@@ -516,11 +525,12 @@ class TestChatSlot:
         issue = "https://github.com/acme/widgets/issues/13"
         mr = "https://gitlab.com/acme/widgets/-/merge_requests/14"
         gitlab_issue = "https://gitlab.com/acme/widgets/-/issues/15"
-        slot.append("assistant", f"{pr} {issue} {mr} {gitlab_issue}")
+        work_item = "https://gitlab.com/acme/widgets/-/work_items/16"
+        slot.append("assistant", f"{pr} {issue} {mr} {gitlab_issue} {work_item}")
 
         payload = slot.to_dict()
 
-        assert payload["source_links_total"] == 4
+        assert payload["source_links_total"] == 5
         # Order-insensitive on purpose: this pins the kind MAPPING, and the
         # recency ordering has its own tests below. Asserting a sequence here
         # made it a second, accidental ordering oracle.
@@ -529,8 +539,16 @@ class TestChatSlot:
             issue: "issue",
             mr: "change",
             gitlab_issue: "issue",
+            work_item: "issue",
         }
         assert all("kind" in link for link in payload["source_links"])
+
+    def test_group_work_item_link_yields_no_chip(self):
+        slot = _ChatSlot("s1")
+        slot.append("assistant", "epic https://gitlab.com/groups/acme/-/work_items/5")
+
+        assert slot._pr_source_links() == []
+        assert slot.to_dict()["source_links_total"] == 0
 
     def test_issue_links_never_inherit_a_chip_status(self, monkeypatch):
         """The chip-status cache is pull-request-only, so an issue entry must
@@ -561,7 +579,6 @@ class TestChatSlot:
         url = "https://github.com/acme/widgets/pull/12"
         slot.append("assistant", url)
         slot._pr_source_links()
-        # Simulate a pre-upgrade cache entry.
         key, links = slot._source_links_cache
         slot._source_links_cache = (key, [{"provider": "github", "number": 12, "url": url}])
 
@@ -606,7 +623,7 @@ class TestChatSlot:
         slot._pending_subagent_failures.append(
             "[Subagent completion event]\nAgent `a2` ❌ timed out"
         )
-        # Simulate drain logic from _run_chat
+        # Simulate drain logic from _turn_build_prompt (chat_turn/prompt_assembly.py)
         failures = slot._pending_subagent_failures[:]
         slot._pending_subagent_failures.clear()
         message = "\n\n".join(failures) + "\n\n" + "user message"
@@ -670,7 +687,15 @@ class TestHasReaderFlag:
         assert len(received) == 1
         assert received[0]["role"] == "assistant"
 
-    def test_chunk_never_broadcast(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "role, text",
+        [
+            pytest.param("chunk", "text", id="chunk"),
+            # user messages are added optimistically by the frontend: no SSE broadcast
+            pytest.param("user", "hello", id="user"),
+        ],
+    )
+    def test_never_broadcast(self, tmp_path, monkeypatch, role, text):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         slot = state.get_or_create_slot("s1")
@@ -678,19 +703,7 @@ class TestHasReaderFlag:
         slot._on_message = lambda key, msg: received.append(msg)
 
         slot._has_reader = False
-        slot.append("chunk", "text")
-        assert len(received) == 0
-
-    def test_user_never_broadcast(self, tmp_path, monkeypatch):
-        """User messages are added optimistically by frontend — no SSE broadcast."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        slot = state.get_or_create_slot("s1")
-        received: list[dict] = []
-        slot._on_message = lambda key, msg: received.append(msg)
-
-        slot._has_reader = False
-        slot.append("user", "hello")
+        slot.append(role, text)
         assert len(received) == 0
 
     def test_tool_and_permission_broadcast(self, tmp_path, monkeypatch):
@@ -759,8 +772,14 @@ class TestSlotsGetWarmsGitLabAllowlist:
 
         monkeypatch.setattr(sp, "ensure_gitlab_hosts_loaded", fake_ensure)
         monkeypatch.setattr(sp, "schedule_check_refresh", lambda *a, **k: [])
+        monkeypatch.setattr(sp, "schedule_visibility_refresh", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.source_providers.chip_refresh.schedule_tiered_check_refresh",
+            lambda *a, **k: None,
+        )
 
         state = MagicMock()
+        state.owner_id = ""
         slot = _ChatSlot("s1")
         slot.append("assistant", f"Opened {url}", ts="t1")
 
@@ -773,7 +792,7 @@ class TestSlotsGetWarmsGitLabAllowlist:
         @web.middleware
         async def dashboard_auth_marker(request, handler):
             request["app"] = ""
-            request["user"] = ""
+            request["user"] = "local-app"  # the owner, with no owner id configured
             return await handler(request)
 
         app = web.Application(middlewares=[dashboard_auth_marker])

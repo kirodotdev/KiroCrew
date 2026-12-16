@@ -32,8 +32,23 @@ export interface LaneSlotFields {
   has_options?: boolean
   interrupted?: boolean
   running?: boolean
+  /** The turn `running` names still waits in fair admission: in flight, not started. */
+  admission_queued?: boolean
   subagents_running?: boolean
+  /** `subagents_running`, or a child the Subagents panel draws here: a cron
+   *  run's (`cron:<job>:<run>`) or a nested one. Read only through
+   *  {@link showsSubagentWork}. */
+  subagents_running_routed?: boolean
   queue_depth?: number
+  /** Of those, the restored cards no drain starts: they wait for the person. */
+  queue_held_depth?: number
+}
+
+/** Queued entries the gateway starts on its own. A restored card waits for the
+ *  person's Send now, edit or delete, so it is not work coming. Absent on an
+ *  older gateway, which counts every card, as before. */
+export function readyQueueDepth(slot: Pick<LaneSlotFields, 'queue_depth' | 'queue_held_depth'>): number {
+  return (slot.queue_depth ?? 0) - (slot.queue_held_depth ?? 0)
 }
 
 /** Signals that live outside the slot payload but change which lane is right.
@@ -56,16 +71,64 @@ export interface LaneExtras {
    *  parent blocked waiting on its queued children is Working through its own
    *  `running` turn, and one whose turn has ended is not. */
   detailedSubagentsRunning?: boolean
+  /** A session this one opened is mid-turn: its crew is working. */
+  crewBusy?: boolean
+  /** Its ledger has open work still moving (`lib/crewWork.ts`). Nothing runs, but
+   *  its own `[OPTIONS:]` line is then a courtesy, not a pause on the person. */
+  crewOpenWork?: boolean
+  /** Its ledger has open work gone quiet, its next step not taken: the row says
+   *  Stalled, and the person is who can unstick it. */
+  crewStalled?: boolean
+  /** Its ledger has an open item that names a person (approval / needs a person). */
+  crewPerson?: boolean
+  /** One of the sessions it opened waits on a tool approval: the person owes it. */
+  crewApproval?: boolean
+}
+
+/** Whether a session's own turn is running now. The server keeps `running` true
+ *  for a turn that waits in fair admission (`admission_queued`); that turn has not
+ *  started, so every place that SHOWS running reads this, never `running` alone. */
+export function turnRunning(slot: { running?: boolean; admission_queued?: boolean } | undefined): boolean {
+  return !!slot?.running && !slot.admission_queued
 }
 
 /** Current execution that makes an older `interrupted` flag stale. Shared by
  *  the sidebar row and board lane so Resume and Working cannot disagree. An
  *  armed goal loop is deliberately excluded: it is future work, not execution. */
 export function hasLiveSessionWork(slot: LaneSlotFields, extras: LaneExtras = {}): boolean {
+  return !!slot.running || hasOtherLiveWork(slot, extras)
+}
+
+/** {@link hasLiveSessionWork} for a place that SHOWS the session as working: a
+ *  turn still waiting in fair admission is in flight, but not running, and the
+ *  children only {@link showsSubagentWork} names count unless the row is interrupted. */
+export function hasRunningWork(slot: LaneSlotFields, extras: LaneExtras = {}): boolean {
+  // Routed children never show over an interruption, as in `inferLane`.
+  return turnRunning(slot) || hasOtherLiveWork(slot, extras) || (!slot.interrupted && showsSubagentWork(slot))
+}
+
+/** Whether the row SHOWS sub-agents running: `subagents_running_routed`, which adds
+ *  a cron run's (`cron:<job>:<run>`) and a nested child the Subagents panel draws
+ *  on this tab. An older gateway sends no such field, so its exact-key
+ *  `subagents_running` answers. Never read by a prediction of what the server
+ *  does (close, broadcast, Resume all): those keep the exact-key answer the
+ *  server's own gates give, through {@link hasLiveSessionWork}. */
+export function showsSubagentWork(slot: Pick<LaneSlotFields, 'subagents_running' | 'subagents_running_routed'> | undefined): boolean {
+  return !!(slot?.subagents_running_routed ?? slot?.subagents_running)
+}
+
+/** In flight only because its turn waits in fair admission: a reader of the
+ *  sidebar's wider running set (which keeps such a row active, In progress and
+ *  out of the stale fold) does not SHOW it as running. shortcut: a workflow or
+ *  loop on that same row is not known here, so it is not shown then either. */
+export function onlyWaitsForAdmission(slot: LaneSlotFields): boolean {
+  return !!slot.running && !!slot.admission_queued && !hasOtherLiveWork(slot, {})
+}
+
+function hasOtherLiveWork(slot: LaneSlotFields, extras: LaneExtras): boolean {
   return !!(
-    slot.running ||
     slot.subagents_running ||
-    (slot.queue_depth ?? 0) > 0 ||
+    readyQueueDepth(slot) > 0 ||
     extras.workflowActive ||
     extras.detailedSubagentsRunning
   )
@@ -91,7 +154,7 @@ export const SESSION_LANES: readonly SessionLaneDef[] = [
 
 /** Which lane a session belongs to.
  *
- *  Precedence mirrors the row status chain in `chat-sidebar/SessionRow.tsx`: an owed decision
+ *  Precedence mirrors the row status chain in `chat-sidebar/SessionRow.tsx`: an owed approval or question
  *  outranks every "working" signal, because a blocking approval or question
  *  card leaves `running` true while nothing can actually advance. Ranking
  *  `working` first would file those sessions under a spinner and bury the very
@@ -99,15 +162,29 @@ export const SESSION_LANES: readonly SessionLaneDef[] = [
  */
 export function inferLane(slot: LaneSlotFields, extras: LaneExtras = {}): SessionLaneKey {
   // A tool gate the user owes, or a sub-agent's gate the parent owes.
-  if (slot.pending_approval || (extras.subagentAwaiting ?? 0) > 0) return 'needs_approval'
+  if (slot.pending_approval || (extras.subagentAwaiting ?? 0) > 0 || extras.crewApproval) return 'needs_approval'
   // Parked on a human answer. Deliberately NOT `waiting_for_input`, which is
   // true of every finished turn and would swallow the whole idle lane: only an
-  // explicit unanswered question or an options card outranks live work.
-  if (slot.needs_input || slot.has_options) return 'waiting'
-  if (hasLiveSessionWork(slot, extras)) return 'working'
+  // explicit unanswered question, or an options card once its turn has ended,
+  // outranks live work.
+  // An options line is read only while the session's own turn is not running,
+  // as the sidebar row and the Command Center read it: nothing is parked on it
+  // while a turn runs, whatever started that turn, and once the turn ends the
+  // newest reply decides again.
+  // A conductor ends most replies with a courtesy `[OPTIONS:]` line; while its
+  // crew still moves, that line is not a pause on the person (the row's rule).
+  if (slot.needs_input || extras.crewPerson
+    || (extras.crewStalled && !extras.crewBusy && !hasLiveSessionWork(slot, extras))
+    || (slot.has_options && !slot.running && !extras.crewBusy && !extras.crewOpenWork)) return 'waiting'
+  if (hasLiveSessionWork(slot, extras) || extras.crewBusy) return 'working'
   // An interrupted turn waits on the user only when no newer work supersedes
   // it. An armed goal loop does not supersede its own stalled turn.
   if (slot.interrupted) return 'waiting'
-  if (extras.goalLoopActive) return 'working'
+  // Routed children (a cron run's, a nested one) show as work, but never over an
+  // interruption: Resume all still offers that row, so it stays in Waiting.
+  if (showsSubagentWork(slot)) return 'working'
+  // An armed loop is work, except a conductor whose ledger work sits between
+  // checks: nothing runs, and its row says Waiting.
+  if (extras.goalLoopActive && !extras.crewOpenWork) return 'working'
   return 'idle'
 }

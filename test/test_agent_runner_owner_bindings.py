@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-import importlib
 import json
 import logging
 import os
@@ -45,6 +44,8 @@ from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_agent_runner_owner_bindings")
 
+SHARED_BINDINGS_CHECKS = ("leaf_test_scope_derives_this_file_as_a_corpus_gate",)
+
 _PACKAGE = "kiro_crew.apps.builtins.auto_improvement.spine"
 _FACADE = f"{_PACKAGE}.agent_runner"
 _THIS_FILE = Path(__file__).resolve()
@@ -57,6 +58,8 @@ _DEFINED: dict[str, frozenset[str]] = {
             "_COMMAND_WRAPPERS",
             "_FORBIDDEN_BINARIES",
             "_FORBIDDEN_SUBCOMMANDS",
+            "_GLAB_ALIASES",
+            "_GLAB_COMMANDS",
             "_GovernanceDeny",
             "_MAX_UNWRAP_DEPTH",
             "_SHELL_BINARIES",
@@ -67,6 +70,7 @@ _DEFINED: dict[str, frozenset[str]] = {
             "_governance_denial",
             "_refusal",
             "_requested_command",
+            "_segments",
             "_shell_words",
             "_tool_permitted",
             "shell_command_refusal",
@@ -87,6 +91,7 @@ _DEFINED: dict[str, frozenset[str]] = {
             "_GIT_SAFE_CONFIG",
             "_UNFINISHED_TURN_ERROR",
             "_adopt_authored_test",
+            "_raise_on_failed_status",
             "_repro_test_dir",
             "author_bug_fix",
             "author_perf_fix",
@@ -133,9 +138,7 @@ def _source(module: ModuleType) -> str:
     return Path(module.__file__ or "").read_text(encoding="utf-8")
 
 
-# --------------------------------------------------------------------------- #
 # The owner set and what each owner defines
-# --------------------------------------------------------------------------- #
 
 
 def test_the_facade_mirrors_exactly_the_sibling_owners() -> None:
@@ -174,9 +177,7 @@ def test_the_facade_serves_exactly_the_moved_names_it_does_not_import() -> None:
         assert vars(facade)[name] is vars(sys.modules[holders[0]])[name], name
 
 
-# --------------------------------------------------------------------------- #
 # Import direction
-# --------------------------------------------------------------------------- #
 
 
 def _imported_spine_modules(tree: ast.Module, runtime_only: bool) -> dict[str, int]:
@@ -298,9 +299,7 @@ def test_the_owner_import_scan_finds_an_outside_importer() -> None:
     }
 
 
-# --------------------------------------------------------------------------- #
 # One logger, and the classes that stay
-# --------------------------------------------------------------------------- #
 
 
 def test_the_family_logs_through_one_logger_named_for_the_facade() -> None:
@@ -319,9 +318,7 @@ def test_the_runners_keep_the_facade_module() -> None:
         assert cls.__module__ == facade.__name__, cls
 
 
-# --------------------------------------------------------------------------- #
 # The mirror: a write through the facade reaches every owner that binds the name.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_texts() -> list[tuple[str, str]]:
@@ -403,16 +400,6 @@ def test_a_patch_through_the_facade_lands_on_every_owner_and_is_undone(
     assert {m.__name__: vars(m)[name] for m in holders} == before
     assert (name in vars(facade)) is bound_here
     assert getattr(facade, name) is before[holders[0].__name__]
-
-
-def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """It reads the test trees as data, so a test-only diff must still run it."""
-    root = source_corpus.repo_root()
-    monkeypatch.syspath_prepend(str(root / "scripts"))
-    leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert _THIS_FILE.relative_to(root).as_posix() in leaf_test_scope.corpus_gates(root)
 
 
 #: Loads the runner the way the gateway's app backend reaches it, under the app loader's own

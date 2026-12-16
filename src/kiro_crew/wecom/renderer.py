@@ -6,8 +6,8 @@ frames:
 
 * ``on_turn_start`` -- a "🤔 …" placeholder stream frame.
 * ``on_text_chunk`` -- throttled full-text stream frames (each frame REPLACES
-  the bubble content), with any trailing ``[OPTIONS:]`` markup stripped (WeCom
-  can't render tappable chips).
+  the bubble content), with a trailing ``[OPTIONS:]`` trailer shown as a
+  numbered list (WeCom can't render tappable chips).
 * ``on_tool_call`` -- a transient ``🔧 正在运行：{tool}…`` footer.
 * ``on_prompt_choice`` -- no-op: WeCom has no interactive buttons, and the
   driver only dispatches this for INTERACTIVE + a decider; WeCom runs
@@ -16,7 +16,9 @@ frames:
   the single answer bubble; the dispatcher surfaces threshold notices).
 * ``on_done`` -- the final ``finish=true`` frame (locks the bubble), falling
   back to a one-shot ``response_url`` POST if the WS stream is
-  unavailable/expired.
+  unavailable/expired. An inline local image reference (``![alt](/abs/path)``)
+  is cut out of that frame and sent as a picture from ``close()``, after the
+  answer's text.
 
 Dependency direction is ``wecom -> messaging`` (allowed).
 """
@@ -25,10 +27,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.messaging.commands import empty_turn_notice_zh
 from kiro_crew.messaging.display_safety import joins_to_a_credential, safe_split_offset
+from kiro_crew.messaging.outbound_files import (
+    ExtractLimits,
+    OutboundFile,
+    extract_local_refs_off_loop,
+    upload_filename,
+)
 from kiro_crew.messaging.renderer import (
     CREDENTIAL_REDACTION_TAGS,
     Renderer,
@@ -37,19 +49,24 @@ from kiro_crew.messaging.renderer import (
     format_overflow,
     redaction_notice,
     split_options_trailer,
+    take_back_buffered,
 )
 from kiro_crew.messaging.split import (
     bounded_for_delivery,
+    rebalance_fenced_cuts,
     split_markdown_bytes,
     split_markdown_safe,
     truncate_utf8,
 )
 from kiro_crew.messaging.transport import TransportCapabilities
+from kiro_crew.sel import sel
 from kiro_crew.wecom.client import (
     WECOM_MAX_REPLY_BYTES,
     WECOM_SAFE_REPLY_CHARS,
     new_stream_id,
 )
+from kiro_crew.wecom.media_upload import MAX_BYTES_BY_TYPE
+from kiro_crew.wecom.transport import WeComSendError
 
 if TYPE_CHECKING:
     from kiro_crew.wecom.client import WeComClient
@@ -99,13 +116,33 @@ _THINKING = "<think>…</think>"
 # already pathological (dozens of ~10-minute-spanning seconds of pure reasoning).
 _MAX_REASONING_CANDIDATES = 64
 
+# Per-reply budget for inline pictures. WeCom's ``file`` type has the largest
+# ceiling any media type accepts (an image over the 2 MB image cap still goes out
+# as a file), so a reference over it is refused here and keeps its path in the text.
+# The reply's total is held to that one ceiling too: it bounds the bytes held until
+# close() and how long close() spends sending.
+_UPLOAD_LIMITS = ExtractLimits(
+    max_file_bytes=MAX_BYTES_BY_TYPE["file"], max_total_bytes=MAX_BYTES_BY_TYPE["file"]
+)
 
-def _render_options_as_text(text: str) -> str:
+# Sent when an extracted picture could not be delivered: extraction already cut its
+# reference out of the answer, so the path comes back as text instead.
+_UPLOAD_FAILED_HEADER = "⚠️ 以下图片未能发送，文件仍在本机："
+
+#: The transport's ``send_document(conversation_id, file)``: a non-empty marker on
+#: a confirmed send, ``None`` on a failure.
+SendDocument = Callable[[str, OutboundFile], Awaitable[str | None]]
+
+#: The transport's ``send_message(conversation_id, content)``: rechecks the
+#: allow-list and raises ``WeComSendError`` on a refusal or a failed push.
+SendMessage = Callable[[str, str], Awaitable[str]]
+
+
+def _render_options_as_text(text: str, *, hide_partial: bool = True) -> str:
     """Turn a trailing ``[OPTIONS: a | b | c]`` trailer into a numbered list.
 
-    WeCom renders no tappable chips, but deleting the trailer outright -- what
-    this did before -- meant the user never learned the choices existed at all,
-    and the shipped doc claimed they arrive "as plain text". A numbered list is
+    WeCom renders no tappable chips, and deleting the trailer outright would
+    leave the user never learning the choices existed at all. A numbered list is
     the honest degradation: the user answers by typing, which is a plain message
     on every channel, so no reply parser is needed.
 
@@ -116,8 +153,10 @@ def _render_options_as_text(text: str) -> str:
 
     A still-streaming partial ``[OPTIONS…`` fragment (no closing ``]``) is hidden
     rather than rendered, so protocol markup never flashes as raw text mid-stream.
+    The sealed frame passes ``hide_partial=False``: no frame follows it, so a
+    fragment still there is the assistant's own text and is kept.
     """
-    body, choices = split_options_trailer(text, hide_partial=True)
+    body, choices = split_options_trailer(text, hide_partial=hide_partial)
     if not choices:
         return body
     listing = format_overflow(choices, start=0)
@@ -145,9 +184,23 @@ class WeComRenderer(Renderer):
         *,
         session_key: str = "",
         chat_id: str = "",
+        send_document: SendDocument | None = None,
+        send_message: SendMessage | None = None,
     ) -> None:
         super().__init__(capabilities)
         self._client = client
+        # Delivers an inline picture. ``None`` when this session may not ship local
+        # files (the dispatcher's restricted-session ceiling), which keeps the path.
+        self._send_document = send_document
+        # Reports a picture that did not go out. The transport's authorized push,
+        # not the raw client: a recipient revoked mid-upload gets nothing more.
+        self._send_message = send_message
+        # Unset until the dispatcher authorizes the provider's cwd
+        # (``authorize_upload_root``); without it uploads stay off.
+        self._upload_root = ""
+        self._scratch_root = ""
+        # Pictures cut out of the final frame, sent from close() after the text.
+        self._pending_uploads: list[OutboundFile] = []
         self._req_id = req_id
         self._response_url = response_url
         self._session_key = session_key
@@ -238,20 +291,54 @@ class WeComRenderer(Renderer):
             )
         self._last_send = time.monotonic()
 
+    def localize_notice(self, notice: str) -> str:
+        return empty_turn_notice_zh(notice)
+
     async def on_text_chunk(self, text: str) -> None:
         self._buf.append(text)
         self._tool = ""  # text resumed -> drop the transient tool footer
         self._reasoning.clear()  # the answer supersedes the reasoning preview
         await self._push(force=False)
 
+    async def retract_text(self) -> None:
+        """Drop the forming text, so the bubble's next frame carries the replay's.
+
+        A stream frame REPLACES its bubble, so the replay's first frame, or the
+        final one, takes the notices off screen, unless the bubble ages or is
+        sealed before then: the rotation freezes it as it stands. No frame is sent from here: the
+        per-minute quota is spent by ``_push`` and ``on_done``. The delivered
+        offsets go back to zero with the text they index, or a later rotation
+        would resume the replay's answer past text never sent. Only while the
+        answer started in this bubble: once a rotation carried part of it, that
+        part sits in a sealed bubble and stays.
+        """
+        if self._carried:
+            return
+        self._buf.clear()
+        self._reasoning.clear()
+        self._prev_sent_abs = self._sent_abs = 0
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        """Drop the refused text, so the bubble's next frame shows the answer instead.
+
+        Only while the answer started in this bubble, as :meth:`retract_text`: a
+        rotation froze what it carried. The delivered offsets stop at the cut, as
+        they index the text that is left.
+        """
+        if self._carried or not take_back_buffered(self._buf, text):
+            return False
+        left = len(self._buf[0])
+        self._prev_sent_abs = min(self._prev_sent_abs, left)
+        self._sent_abs = min(self._sent_abs, left)
+        return True
+
     async def on_thinking(self, text: str) -> None:
         """Surface reasoning in WeCom's own collapsed ``<think>`` block.
 
         Unlike every sibling channel, WeCom has a NATIVE affordance for this: the
         client renders whatever sits inside ``<think></think>`` in ``stream.content``
-        as a reasoning block, separate from the answer. So reasoning does not have
-        to be dropped (as it was) or faked as body text -- it goes where the
-        platform already puts it, and collapses on its own once the answer starts.
+        as a reasoning block, separate from the answer. So reasoning is neither
+        dropped nor faked as body text, and it collapses once the answer starts.
         """
         if not text:
             return None
@@ -263,14 +350,9 @@ class WeComRenderer(Renderer):
         self, tool_call_id: str, title: str, tool_kind: str = "", tool_purpose: str = ""
     ) -> None:
         self._tool = title or tool_kind or "工具"
-        # The FIRST tool footer of a bubble is forced, so a turn that goes straight
-        # into a slow tool shows what it is doing instead of sitting on the
-        # placeholder. Later ones are throttled: a tool-heavy turn calls this many
-        # times in quick succession, and each forced frame spends the
-        # conversation's 30-messages/minute budget -- the quota the throttle exists
-        # to respect. Forcing every one of them was ~3x over it on a busy turn,
-        # while dropping all of them would lose the only progress signal a single
-        # long tool call ever produces.
+        # The FIRST tool footer of a bubble is forced, so a slow first tool shows
+        # progress instead of the placeholder. Later ones are throttled: each forced
+        # frame spends the conversation's 30-messages/minute budget.
         first = not self._tool_shown
         self._tool_shown = True
         await self._push(force=first)
@@ -301,22 +383,11 @@ class WeComRenderer(Renderer):
         self._tool = ""  # never lock a tool footer into the final answer
         ok = stop_reason != "error"
         answer = self.text()
-        # The final frame is the one that MUST land, so give it a live bubble: a
-        # turn that outran the platform's stream lifetime has a sealed one, and
-        # writing the answer there delivers it nowhere.
-        #
-        # Roll only when there is something left to deliver. If the sealed bubble
-        # already carries the whole answer, opening a fresh one just to seal it
-        # would post a bubble with no content in it — the seal is cosmetic
-        # (it locks the message), and an unsealed bubble holding the full answer
-        # is strictly better than a spurious empty one.
-        # Give the final frame a live bubble. ``_roll_if_sealed`` evaluates BOTH
-        # conditions -- refused, and expired-but-not-yet-refused -- and no-ops when
-        # neither holds, so a live bubble is never rotated for nothing. Checking
-        # only ``stream_is_dead`` here missed the aged case: a turn that spent >10
-        # minutes in a tool call wrote its answer into an expired bubble and it
-        # disappeared. Whether anything is actually POSTED is decided below, by the
-        # remainder, so a roll that leaves nothing to say costs no message.
+        # The final frame MUST land, so give it a live bubble: a sealed or expired
+        # one delivers it nowhere. ``_roll_if_sealed`` checks both refused and aged
+        # (a long tool call can outlive the bubble) and no-ops otherwise. Whether
+        # anything is POSTED is decided by the remainder below, so a roll that
+        # leaves nothing to say costs no message.
         self._roll_if_sealed()
         remainder = answer[self._carried :]
         # Tallied here, delivered from ``close()``: this channel's answer can
@@ -333,18 +404,26 @@ class WeComRenderer(Renderer):
             # at all about a turn that failed, while the inbound msgid stays deduped
             # against WeCom's retry. That combination is what makes a lost message
             # look like silence.
-            content = "…" if ok else "⚠️ 出错了，请重试"
+            content = empty_turn_notice_zh(self.empty_turn_notice) or (
+                "…" if ok else "⚠️ 出错了，请重试"
+            )
             if not (self._stream_ok and await self._send_final_chunk(content)):
                 await self._client.send_reply(self._response_url, content)
             return
         if not remainder:
             return
-        # An answer longer than one bubble is DELIVERED, not truncated. The
-        # client's byte guard is a backstop; reaching it would drop the tail
-        # silently while `drive_turn` persists the full text, so history and
-        # delivery would disagree about what the user was told. Splitting is
-        # fence-safe because WeCom renders markdown: a blind cut can sever a code
-        # fence and leave the rest of the answer rendered as prose.
+        if self._uploads_enabled():
+            # Before the split, so one reference cannot straddle two chunks. Only
+            # the remainder: an earlier bubble cannot be rewritten, so a reference
+            # it already shows keeps printing its path. For the same reason live
+            # frames keep the markup -- hiding it there would lose a reference a
+            # rotation froze -- and this final frame replaces it.
+            rewritten, self._pending_uploads = await self._extract_uploads(remainder)
+            # A reply that was only a picture still seals its bubble.
+            remainder = rewritten if rewritten.strip() else "…"
+        # An answer longer than one bubble is split and DELIVERED, not truncated:
+        # the client's byte guard would drop the tail while `drive_turn` persists
+        # the full text. The split is fence-safe because WeCom renders markdown.
         #
         # Redact the WHOLE remainder BEFORE splitting it. ``on_done`` is terminal --
         # ``_carried`` was read once above and no later frame indexes the answer --
@@ -355,6 +434,11 @@ class WeComRenderer(Renderer):
         # are then each scrubbed alone. Redacted first, the credential is one marker
         # before any cut can reach it.
         remainder = self.redact_for_target(remainder)
+        # A rotation that froze the earlier bubble inside a code fence leaves this
+        # continuation mid-block: reopen it, or its code reads as prose and the
+        # block's own closer opens a block that swallows the rest of the answer.
+        reopen = self._fence_reopener(final=True)
+        remainder = reopen + remainder
         # Re-bound: the splitter declines to cut when no budget is clean and
         # answers with the text whole, and this transport truncates a larger
         # payload after every scan has run, so the tail would go unseen.
@@ -367,13 +451,10 @@ class WeComRenderer(Renderer):
         chunks = await asyncio.to_thread(
             bounded_for_delivery, chunks, WECOM_SAFE_REPLY_CHARS, _default_redactor
         ) or [remainder]
-        # Tables convert per CHUNK, and only now that the turn has sealed: a table
-        # whose last row was still arriving stayed raw in the streaming frames, so
-        # ``final=True`` is the first point it can be rendered whole. Done once,
-        # here, so every downstream consumer -- the sealing frame, the overflow
-        # pushes and the late head recovery -- carries the identical string. The
-        # split ran on the RAW text, and `_render_slice` falls back to raw when a
-        # conversion would exceed the cap, so a rendered chunk still fits.
+        # Tables convert per CHUNK, only now that the turn has sealed (a table still
+        # arriving stayed raw in streaming frames). Done once here, so the sealing
+        # frame, overflow pushes and late head recovery carry the same string.
+        # `_render_slice` falls back to raw past the cap, so a chunk still fits.
         #
         # Only the FIRST chunk opens against the rotation seam: it seals or
         # continues the bubble sitting beside what earlier bubbles already show
@@ -383,10 +464,15 @@ class WeComRenderer(Renderer):
         # completion opens this chunk. Later chunks abut only each other, and
         # ``remainder`` was redacted whole above, so their joins are already clean.
         seams = self._seam_showing()
-        chunks = [
-            self._render_slice(c, final=True, seams=seams if i == 0 else None)
-            for i, c in enumerate(chunks)
-        ]
+
+        def _render_final(i: int, c: str) -> str:
+            if i or not reopen or not c.startswith(reopen):
+                return self._render_slice(c, final=True, seams=seams if i == 0 else None)
+            # The seam is graded on the continuation as the reader reads it across
+            # the two bubbles; the reopener is only the earlier bubble's own line.
+            return reopen + self._render_slice(c[len(reopen) :], final=True, seams=seams)
+
+        chunks = [_render_final(i, c) for i, c in enumerate(chunks)]
         # Re-bound by the WIRE BYTE limit after the seam pass. The split above sized
         # chunks in CHARACTERS (``WECOM_SAFE_REPLY_CHARS`` = the byte cap // 4), which
         # has zero byte headroom only when a chunk is almost entirely 4-byte astral
@@ -429,19 +515,15 @@ class WeComRenderer(Renderer):
         if not (self._stream_ok and await self._send_final_chunk(head)):
             # Stream never started or died mid-turn, so no bubble is showing this
             # text and a push is not a duplicate here -- unlike the sealed-bubble
-            # path. Prefer it: it is CONFIRMED, whereas ``send_reply`` returns None
-            # and its one-shot POST cannot report a failure at all, so a lost head
-            # looked identical to a delivered one.
+            # path. Prefer it: its acceptance is CONFIRMED through its own req_id,
+            # while the single-use ``response_url`` POST below is the last resort.
             delivered = False
             if self._chat_id:
                 delivered = await self._client.send_proactive(self._chat_id, head)
             if not delivered:
-                # No warm conversation to push into (or the push was refused): the
-                # single-use response_url is the last channel left. Its verdict is
-                # real now -- `send_reply` reports the platform's answer -- so this is
-                # knowledge rather than the "a URL exists, so it must have worked"
-                # assumption it replaced, which let a headless tail follow a failed
-                # POST.
+                # No warm conversation (or the push was refused): the single-use
+                # response_url is the last channel. `send_reply` reports the
+                # platform's verdict, so a failed POST withholds the tail below.
                 delivered = await self._client.send_reply(self._response_url, head)
             if overflow and not delivered:
                 # A tail without its head is a fragment the reader cannot tell is
@@ -542,6 +624,9 @@ class WeComRenderer(Renderer):
         # tail it precedes is released.
         head_ok = await self._recover_unconfirmed_seal()
         await self._release_pending_overflow(head_ok=head_ok)
+        # After the whole answer's text, so no picture lands between two chunks.
+        # Sent even when that text could not be: a picture stands on its own.
+        await self._send_uploads()
         # Post-answer redaction notice, after every delivery path has settled
         # (the tally is taken in on_done, where the assembled answer exists).
         # A CONFIRMED push when a conversation id exists, else the one-shot
@@ -599,19 +684,15 @@ class WeComRenderer(Renderer):
 
         ``_send_final_chunk`` can only check for a verdict that has ALREADY landed,
         and it checks microseconds after putting the frame on the wire, so the
-        common case is that no ACK has arrived yet and a refusal is invisible. This
-        is the second look, and it is FREE: ``drive_turn`` calls ``close()`` in its
-        ``finally``, after persistence and the post-turn notice, so the ACK has had
-        the length of that real work to arrive rather than an artificial delay.
+        common case is that no ACK has arrived yet. This second look is free:
+        ``drive_turn`` calls ``close()`` in its ``finally``, after persistence and
+        the post-turn notice, so the ACK has had that work's length to arrive. A
+        sleep-and-poll would add latency to every turn and could not exit early,
+        since WeCom is not documented to acknowledge an accepted frame.
 
-        A bounded sleep-and-poll was the alternative and is worse: it would add
-        fixed latency to every turn, and it cannot even be exited early on success,
-        because "the ACK said 0" and "no ACK yet" are indistinguishable — WeCom is
-        not documented to acknowledge an accepted frame at all.
-
-        Recovery is a CONFIRMED push, which is correlatable where a stream frame is
-        not (its own req_id), so this either delivers or reports. Consumed on the
-        first call so a second ``close()`` cannot post the answer twice.
+        Recovery is a CONFIRMED push (its own req_id), so this either delivers or
+        reports. Consumed on the first call so a second ``close()`` cannot post the
+        answer twice.
 
         Returns whether the head is in the reader's hands: True when nothing needed
         recovering or the recovery push was accepted, False when it was refused or
@@ -643,25 +724,18 @@ class WeComRenderer(Renderer):
     async def _release_pending_overflow(self, *, head_ok: bool = True) -> None:
         """Deliver the tail chunks held back by :meth:`on_done`.
 
-        Deferred rather than sent inline so the head's late verdict can be acted on
-        first — a long answer whose sealing frame is refused would otherwise show its
-        tail, then its beginning.
-
-        The cost is that the tail lands after persistence instead of before it, so a
-        crash in that narrow window leaves history holding an answer the reader only
-        partly received. That is the lesser of the two: the window is one local write
-        wide and needs a crash to open, whereas the misordering needed only a refused
-        frame. The alternative considered was re-sending head AND tail on recovery,
-        which keeps the current timing but duplicates every tail chunk.
+        Deferred so the head's late verdict is acted on first; otherwise a refused
+        sealing frame would show the tail before the beginning. The cost: a crash
+        between persistence and this send leaves history holding an answer the
+        reader only partly received, a narrower risk than misordering.
         """
         chunks, self._pending_overflow = self._pending_overflow, []
         if not chunks:
             return
         if not head_ok:
-            # The head was refused and could not be recovered, so the tail would be a
-            # fragment the reader cannot tell is incomplete. Withheld and reported --
-            # the same rule the no-stream fallback applies, which this path was
-            # missing.
+            # The head was refused and not recovered, so the tail would be a fragment
+            # the reader cannot tell is incomplete. Withheld and reported, as in the
+            # no-stream fallback.
             logger.warning(
                 "WeCom: the answer's head could not be delivered; withholding %d tail "
                 "chunk(s) rather than sending a headless fragment",
@@ -670,13 +744,100 @@ class WeComRenderer(Renderer):
             return
         await self._deliver_overflow(chunks)
 
+    def authorize_upload_root(self, root: str, scratch_root: str = "") -> None:
+        """Authorize the provider's resolved cwd as the upload root.
+
+        A non-absolute root leaves uploads off rather than widening to the whole
+        filesystem. *scratch_root* (the session's ``$KIROCREW_SCRATCH``) counts only
+        beside a valid cwd; extraction re-checks it is one allocation.
+        """
+        self._upload_root = root if os.path.isabs(root) else ""
+        self._scratch_root = (
+            scratch_root if self._upload_root and os.path.isabs(scratch_root) else ""
+        )
+
+    def _uploads_enabled(self) -> bool:
+        """Whether a local image reference in the reply is sent as a picture."""
+        return bool(
+            self.capabilities.files_outbound
+            and self._send_document
+            and self._send_message
+            and self._upload_root
+            and self._chat_id
+        )
+
+    async def _extract_uploads(self, text: str) -> tuple[str, list[OutboundFile]]:
+        """Pull local image references out of *text*; fail-soft, off-loop.
+
+        A failure costs the pictures, never the answer. A refused reference keeps
+        its markup in the text, so its path stays visible.
+        """
+        try:
+            result = await extract_local_refs_off_loop(
+                text,
+                within_root=self._upload_root,
+                limits=_UPLOAD_LIMITS,
+                scratch_root=self._scratch_root,
+            )
+        except Exception:
+            logger.warning("WeCom: outbound image extraction failed", exc_info=True)
+            return text, []
+        if result.rejections:
+            sel().log_api_access(
+                caller=self._session_key or "wecom",
+                operation="wecom_renderer.upload_files",
+                outcome="denied",
+                source="wecom",
+                resources=f"{len(result.rejections)} rejection(s)",
+                error=",".join(sorted({r.reason for r in result.rejections})),
+            )
+        if result.files:
+            sel().log_api_access(
+                caller=self._session_key or "wecom",
+                operation="wecom_renderer.upload_files",
+                outcome="allowed",
+                source="wecom",
+                resources=f"{len(result.files)} file(s)",
+            )
+        return result.rewritten_text, list(result.files)
+
+    async def _send_uploads(self) -> None:
+        """Send the pictures ``on_done`` extracted, one message each.
+
+        Through the transport's ``send_document``, which picks WeCom's image type
+        for a JPG/PNG within its cap and a file otherwise. The sent name is derived
+        from the sniffed type, never the model-written path. A failure puts the
+        path back as text, so the reader is never left with neither. That text goes
+        through the transport's ``send_message``, which rechecks the allow-list, so
+        a recipient removed during the upload is not sent the paths either. Paced
+        like the overflow pushes: every message spends the conversation's quota.
+        Consumed on the first call so a second ``close()`` cannot resend.
+        """
+        files, self._pending_uploads = self._pending_uploads, []
+        if not files or self._send_document is None or self._send_message is None:
+            return
+        failed: list[str] = []
+        for index, item in enumerate(files):
+            await asyncio.sleep(_STREAM_THROTTLE_S)
+            named = replace(item, path=upload_filename(item, index))
+            if not await self._send_document(self._chat_id, named):
+                failed.append(item.path)
+        if failed:
+            lines = [_UPLOAD_FAILED_HEADER, *(f"- `{path}`" for path in failed)]
+            try:
+                await self._send_message(self._chat_id, self.redact_for_target("\n".join(lines)))
+            except WeComSendError:
+                logger.warning("WeCom: could not report %d undelivered picture(s)", len(failed))
+
     # -- helpers ------------------------------------------------------------
     def text(self) -> str:
-        """The turn's visible answer so far (OPTIONS stripped, no tool footer).
+        """The turn's visible answer so far (OPTIONS as a numbered list, no tool footer).
 
-        Used both for the final frame and to persist the reply to history.
+        Used both for the final frame and to persist the reply to history. Once
+        ``on_done`` seals the turn no frame follows, so an unclosed ``[OPTIONS:``
+        tail is kept as text rather than held back.
         """
-        return _render_options_as_text("".join(self._buf).strip())
+        return _render_options_as_text("".join(self._buf).strip(), hide_partial=not self._finalized)
 
     def _render_slice(self, body: str, *, final: bool, seams: list[str] | None = None) -> str:
         """Render tables in ONE outgoing slice, never in the whole answer.
@@ -789,50 +950,30 @@ class WeComRenderer(Renderer):
 
         A bubble stops accepting writes after the platform's 10-minute stream
         lifetime (errcode 846608), or if its req_id becomes unroutable (846605).
-        An agentic turn doing tool work routinely runs past ten minutes, and the
-        refusal is asynchronous — ``send_stream`` reports only that the frame
-        reached the socket — so without this the renderer keeps "succeeding" into
-        a sealed bubble and the rest of the answer, including the final frame, is
-        never seen.
+        The refusal is asynchronous (``send_stream`` reports only that the frame
+        reached the socket), so without this a long turn keeps writing into a
+        sealed bubble and the rest of the answer is never seen. Rolling keeps what
+        the sealed bubble shows and continues in a new one.
 
-        Rolling keeps what the sealed bubble already shows and continues after
-        it, so the answer is delivered in two bubbles rather than lost.
-
-        Where the continuation RESUMES from is deliberately conservative. The
-        refusal is only observed on a later push, so the most recent frame is
-        exactly the one that may have been rejected — resuming after it would drop
-        text the reader never received. The continuation therefore resumes from
-        the frame BEFORE it, which was acknowledged by being followed by another
-        accepted send. The cost is that one frame's worth of text can appear
-        twice; the alternative is a silent hole in the answer, and a visible
-        repeat is the better failure.
+        A refusal is only observed on a later push, so the newest frame may be the
+        rejected one. The continuation resumes from the frame BEFORE it: one
+        frame's text may repeat, which beats a silent hole in the answer.
         """
         sealed = self._client.stream_is_dead(self._stream_id)
         aged = time.monotonic() - self._stream_opened_at >= _STREAM_MAX_AGE_S
         if not sealed and not aged:
             return
-        # An aged roll normally happens with nothing refused, so everything already
-        # sent is known-delivered and the continuation resumes exactly after it --
-        # which is why age and sealing are not treated alike: making every aged
-        # rotation replay a frame would duplicate text on every long turn.
-        #
-        # The exception is a NON-TERMINAL refusal of this bubble's newest frame.
-        # Those are normally self-healing, because each frame carries the bubble's
-        # full accumulated text and the next one supersedes the refused one -- but
-        # if the bubble rotates for age instead of getting a successor, that frame
-        # was never delivered and resuming after it would skip it silently.
-        # ``stream_had_rejection`` answers "was everything written here accepted",
-        # so the conservative resume is driven by evidence rather than assumed.
+        # An aged roll normally has nothing refused, so it resumes exactly after the
+        # last frame; replaying one on every aged rotation would duplicate text.
+        # The exception is a NON-TERMINAL refusal of the newest frame: with no
+        # successor frame to supersede it, it was never delivered.
+        # ``stream_had_rejection`` reports that, so the conservative resume follows
+        # evidence.
         unconfirmed = sealed or self._client.stream_had_rejection(self._stream_id)
         self._carried = self._prev_sent_abs if unconfirmed else self._sent_abs
-        # Both offsets belong to the bubble being ABANDONED, and a delivery it
-        # accepted says nothing about the replacement. Carrying them forward is how
-        # a SECOND refusal loses text: 846605 means the req_id is unroutable, so it
-        # refuses every replacement bubble too, and the next roll would then read a
-        # `_prev_sent_abs` recorded against the previous bubble and resume PAST the
-        # span this one never managed to deliver. Rebased on the new bubble's start,
-        # a bubble refused before it accepted anything resumes exactly where it
-        # began, so the worst case stays a visible repeat instead of a silent hole.
+        # Both offsets belong to the ABANDONED bubble, so rebase them on the new
+        # bubble's start. 846605 refuses every replacement too, and a stale
+        # `_prev_sent_abs` would make the next roll resume PAST undelivered text.
         self._prev_sent_abs = self._sent_abs = self._carried
         # If the bubble being abandoned was sealed on a REASONING frame (no answer
         # delivered on it, so ``_carried`` is 0), it still shows that reasoning for
@@ -845,10 +986,9 @@ class WeComRenderer(Renderer):
         # WeCom is not documented to ACK an accepted frame and a rejection ACK can
         # land late, so a single boolean cannot say WHICH reasoning frame is on
         # screen. ``_shown_reasonings`` therefore carries every candidate still
-        # possibly visible (collapsed to the newest once an unrejected frame
-        # supersedes the rest; see ``_push``), and all of them become seams —
-        # over-grading one the reader does not see is cosmetic, missing the one they
-        # do see leaks the key.
+        # possibly visible (``_push`` never collapses it to the newest), and all of
+        # them become seams — over-grading one the reader does not see is cosmetic,
+        # missing the one they do see leaks the key.
         #
         # UNION, not replace: a reasoning-only bubble can seal, roll to a fresh
         # bubble that is ALSO refused before any answer (846605 refuses every
@@ -892,10 +1032,9 @@ class WeComRenderer(Renderer):
         if not force and now - self._last_send < _STREAM_THROTTLE_S:
             return
         self._roll_if_sealed()
-        # Compose from the answer slice EXPLICITLY, so the number of answer
-        # characters this frame carries is known rather than assumed. Recording
-        # the full accumulated length while sending a capped frame is how a later
-        # rotation came to resume past text that was never delivered.
+        # Compose from the answer slice EXPLICITLY, so the answer characters this
+        # frame carries are known; recording the full length while sending a capped
+        # frame would make a later rotation resume past undelivered text.
         answer = self.text()
         body = answer[self._carried :]
         if not body and self._reasoning:
@@ -930,7 +1069,7 @@ class WeComRenderer(Renderer):
             # reconstituted right here by the join. Redacting the assembled string
             # at the send boundary closes that, and also covers a credential that
             # was never split. Same placement, and the same reason, as Slack's
-            # ``_maybe_post_thinking``.
+            # ``_thinking_text``.
             #
             # The scrub is render-aware (``redact_for_target``), not the literal
             # byte pair: WeCom renders this ``<think>`` block as markdown, so a key
@@ -981,12 +1120,15 @@ class WeComRenderer(Renderer):
             self._last_send = now
             return
         footer = f"🔧 正在运行：{self._tool}…" if self._tool else ""
+        # Reopens a code fence an earlier, frozen bubble was cut inside.
+        reopen = self._fence_reopener() if body else ""
         cap = self.capabilities.max_message_chars
         if cap > 0:
             # The footer is transient decoration; the answer is the payload, so the
             # budget is spent on the answer and the footer only rides along when it
             # fits beside it.
             room = max(0, cap - len(footer) - 2) if footer else cap
+            room = max(0, room - len(reopen))
             # Cut where the READER cannot rejoin the halves, rather than at whatever raw
             # character the budget happens to land on. The cap is applied to RAW text
             # while the reader sees the CANONICAL rendering of each piece, so a key the
@@ -1012,9 +1154,8 @@ class WeComRenderer(Renderer):
             # prefix, which after a rotation repeats every throttled frame. Offload
             # it so it does not block the event loop — the same reason ``on_done``
             # threads its splits and both sibling channels thread this helper.
-            if seams:
-                return self._render_slice(raw, final=False, seams=seams)
-            return self._render_slice(raw, final=False)
+            rendered = self._render_slice(raw, final=False, seams=seams)
+            return reopen + rendered if rendered else rendered
 
         body = await asyncio.to_thread(_render, body)
         content = f"{body}\n\n{footer}" if body and footer else (body or footer)
@@ -1045,6 +1186,35 @@ class WeComRenderer(Renderer):
         if self._stream_ok:
             self._prev_sent_abs, self._sent_abs = self._sent_abs, sent_abs
         self._last_send = now
+
+    def _fence_reopener(self, *, final: bool = False) -> str:
+        """The opener line of a code fence the frozen bubbles leave open, or "".
+
+        A rotation cuts the answer at ``_carried``, wherever the last frame ended,
+        so the cut can sit inside a fenced block. The continuation then opens with
+        that block's own opener line, the repair ``rebalance_fenced_cuts`` makes at
+        every other cut. Display only: the offsets index ``text()`` and never this.
+
+        A cut inside a line is judged with that line whole once it has ended, so a
+        cut through a fence's opener line still reopens the block, and a cut through
+        its closer line does not reopen a block that line closes. With *final* the
+        answer is complete, so its last line has ended too. A cut through an opener
+        line shows that line's tail again as the block's first line: cosmetic, and
+        the code still reads as code.
+        """
+        if not self._carried:
+            return ""
+        text = self.text()
+        cut = self._carried
+        judged = text[:cut]
+        if cut > text.rfind("\n", 0, cut) + 1:
+            end = text.find("\n", cut)
+            if end >= 0:
+                judged = text[: end + 1]
+            elif final:
+                judged = text + "\n"
+        reopen = rebalance_fenced_cuts([judged, ""])[-1]
+        return self.redact_for_target(reopen) if reopen else ""
 
     def _seam_showing(self) -> list[str]:
         """Every frozen prefix a continuation must be graded against, as a list.

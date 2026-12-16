@@ -45,12 +45,14 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
+import { OPTIMIZER_AGENT } from '../pages/settings/chatPanelOptions'
 import { Provider } from 'react-redux'
 import { createTestStore } from './helpers'
 
 function wrap() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(<MemoryRouter initialEntries={['/settings?tab=chat&sub=models']}><Provider store={createTestStore()}><QueryClientProvider client={qc}><ChatPanel /></QueryClientProvider></Provider></MemoryRouter>)
+  render(<MemoryRouter initialEntries={['/settings?tab=chat&sub=models']}><Provider store={createTestStore()}><QueryClientProvider client={qc}><UIModeProvider><ChatPanel /></UIModeProvider></QueryClientProvider></Provider></MemoryRouter>)
   return qc
 }
 
@@ -101,9 +103,16 @@ describe('ChatPanel — default agent model pin notice', () => {
     wrap()
     await settled()
     const notice = await screen.findByTestId('agent-model-pin-notice')
+    // #29725: the notice states only the precedence that is always true — the
+    // agent pins a model, and only a chat running AS this agent with no model
+    // choice of its own uses that pin. It must NOT claim the New chat button
+    // "uses this setting": a default template that pins its own model outranks
+    // the Default Model setting for a new chat, and a chat that already has its
+    // own model keeps it, so the button never simply "uses this setting".
     expect(notice).toHaveTextContent(
-      'New chats on the default agent use its own pinned model claude-opus-5, not this setting. You can pin a model again later from the chat model picker.'
+      'The default agent pins its own model claude-opus-5. Only chats running as this agent without their own model choice use that pin. The New chat button does not. You can pin a model again later from the chat model picker.'
     )
+    expect(notice).not.toHaveTextContent('The New chat button uses this setting')
     // The button says what it does and names no successor model: clearing hands
     // new chats to the next tier down, which may be the agent's template rather
     // than the global default, and the panel cannot tell which in advance.
@@ -165,7 +174,7 @@ describe('ChatPanel — default agent model pin notice', () => {
     wrap()
     await settled()
     const notice = await screen.findByTestId('agent-model-pin-notice')
-    expect(notice).toHaveTextContent('New chats on the default agent use')
+    expect(notice).toHaveTextContent('The default agent pins its own model')
     expect(notice).not.toHaveTextContent('Kiro')
   })
 
@@ -294,9 +303,19 @@ describe('ChatPanel — default agent model pin notice', () => {
   })
 
   it('reports a failed resolver read and retries it in place', async () => {
-    agentResolvedModelMock.mockImplementationOnce(() => Promise.reject(new Error('502')) as never)
     seedAgent('claude-opus-5')
     seedResolved('claude-opus-5', true)
+    // The default agent's first read fails; the Optimize prompt rows' own read of
+    // the optimizer's agent is not the one under test.
+    const answer = agentResolvedModelMock.getMockImplementation()!
+    let failed = false
+    agentResolvedModelMock.mockImplementation(((agent: string) => {
+      if (agent === 'default' && !failed) {
+        failed = true
+        return Promise.reject(new Error('502'))
+      }
+      return answer()
+    }) as never)
     wrap()
     await settled()
     expect(await screen.findByText('Failed to load config.')).toBeInTheDocument()
@@ -314,8 +333,8 @@ describe('ChatPanel — default agent model pin notice', () => {
     await waitFor(() => expect(kirocrewAgentsMock).toHaveBeenCalled())
     expect(await screen.findByText('Failed to load config.')).toBeInTheDocument()
     // The resolver waits for the roster to name the agent, so it has not been
-    // asked yet — and there is no agent name it could have been asked for.
-    expect(agentResolvedModelMock).not.toHaveBeenCalled()
+    // asked about the default agent yet — there is no name it could have used.
+    expect(agentResolvedModelMock.mock.calls.filter(([agent]) => agent !== OPTIMIZER_AGENT)).toEqual([])
     const calls = kirocrewAgentsMock.mock.calls.length
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(kirocrewAgentsMock.mock.calls.length).toBeGreaterThan(calls))

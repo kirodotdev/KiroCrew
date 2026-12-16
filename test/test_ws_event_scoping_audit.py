@@ -24,7 +24,6 @@ _clear_module_caches = ws_event_scoping_helpers._clear_module_caches
 _clear_ws_scope_module_caches = ws_event_scoping_helpers._clear_ws_scope_module_caches
 
 
-# ---------------------------------------------------------------------------
 # Grants are audited, not just denials.
 #
 # AUTOSDE.yaml `backend-security-controls` (blocking) requires a SEL event for
@@ -36,7 +35,6 @@ _clear_ws_scope_module_caches = ws_event_scoping_helpers._clear_ws_scope_module_
 # `return True`, so a branch added later is covered without remembering to
 # report itself. The per-tier test below is what pins that: it drives one event
 # from EACH tier and asserts all of them produce a record.
-# ---------------------------------------------------------------------------
 
 
 class TestGrantsAreAudited:
@@ -218,7 +216,6 @@ class TestSuppressedDenyCountIsReported:
         self._clear()
 
 
-# ---------------------------------------------------------------------------
 # Direct-send grant auditing in ws.py
 #
 # Three sends reach an app socket WITHOUT passing ``_send_ws_all``, so
@@ -230,7 +227,6 @@ class TestSuppressedDenyCountIsReported:
 # ``_audit_grant_quietly`` helper replaced the inlined ``try``/``except`` --
 # the same failure mode the off-loop guard in this file already documents
 # ("a guard that pins a spelling resists refactoring instead of catching bugs").
-# ---------------------------------------------------------------------------
 
 
 class TestDirectSendGrantsAreAudited:
@@ -311,7 +307,7 @@ class TestDirectSendGrantsAreAudited:
 
         fake_ws = self._fake_ws()
         monkeypatch.setattr(dashboard_ws, "_check_ws_origin", lambda request: None)
-        monkeypatch.setattr(dashboard_ws.web, "WebSocketResponse", lambda **kwargs: fake_ws)
+        monkeypatch.setattr(dashboard_ws, "LagTolerantWebSocketResponse", lambda **kwargs: fake_ws)
         monkeypatch.setattr(source_providers, "schedule_check_refresh", MagicMock())
 
         with patch.object(dashboard_ws, "_audit_grant_quietly") as audit:
@@ -397,7 +393,7 @@ class TestDirectSendGrantsAreAudited:
 
         fake_ws = LoopWs()
         monkeypatch.setattr(dashboard_ws, "_check_ws_origin", lambda request: None)
-        monkeypatch.setattr(dashboard_ws.web, "WebSocketResponse", lambda **kwargs: fake_ws)
+        monkeypatch.setattr(dashboard_ws, "LagTolerantWebSocketResponse", lambda **kwargs: fake_ws)
         monkeypatch.setattr(source_providers, "schedule_check_refresh", MagicMock())
 
         with patch.object(dashboard_ws, "_audit_grant_quietly") as audit:
@@ -407,19 +403,31 @@ class TestDirectSendGrantsAreAudited:
         events = [c.args[1] for c in audit.call_args_list]
         assert "subscribe_logs" in events, "a granted log subscription must leave an SEL record"
 
-    def test_audit_helper_records_the_grant(self):
+    def test_audit_helper_records_the_grant(self, monkeypatch):
         from kiro_crew.dashboard import ws as dashboard_ws
+        from kiro_crew.dashboard import ws_event_scope as _wes
 
-        with patch.object(dashboard_ws, "_audit_allow") as allow:
+        monkeypatch.setattr(_wes, "_sel_last_audit", {})
+        with (
+            patch.object(dashboard_ws, "_audit_allow", wraps=dashboard_ws._audit_allow) as allow,
+            patch("kiro_crew.sel.sel"),
+        ):
             dashboard_ws._audit_grant_quietly("mochi-pet", "dashboard")
         allow.assert_called_once_with("mochi-pet", "dashboard")
+        assert list(_wes._sel_last_audit) == [("mochi-pet", "dashboard", "granted")]
 
-    def test_audit_helper_names_an_unknown_app_rather_than_sending_empty(self):
+    def test_audit_helper_names_an_unknown_app_rather_than_sending_empty(self, monkeypatch):
         from kiro_crew.dashboard import ws as dashboard_ws
+        from kiro_crew.dashboard import ws_event_scope as _wes
 
-        with patch.object(dashboard_ws, "_audit_allow") as allow:
+        monkeypatch.setattr(_wes, "_sel_last_audit", {})
+        with (
+            patch.object(dashboard_ws, "_audit_allow", wraps=dashboard_ws._audit_allow) as allow,
+            patch("kiro_crew.sel.sel"),
+        ):
             dashboard_ws._audit_grant_quietly("", "dashboard")
         allow.assert_called_once_with("<unknown>", "dashboard")
+        assert list(_wes._sel_last_audit) == [("<unknown>", "dashboard", "granted")]
 
     def test_a_failing_audit_sink_never_breaks_delivery(self):
         """The swallow is the load-bearing part of the helper.
@@ -456,7 +464,7 @@ class TestDirectSendGrantsAreAudited:
         ).read_text(encoding="utf-8")
         # The app-token narrowing block inside _push_status: it strips the
         # owner-only fields, and the grant must be recorded in the same branch.
-        marker = 'for _owner_only in ("branch", "commit"):'
+        marker = "strip_owner_only_status(data)"
         assert marker in src, "the app-token narrowing block moved; re-anchor this guard"
         region = " ".join(src[src.index(marker) :].split())
         # Look only as far as the send that ends the block.
@@ -470,7 +478,6 @@ class TestDirectSendGrantsAreAudited:
         )
 
 
-# ---------------------------------------------------------------------------
 # Dashboard-user grants reach the SEL trail
 #
 # ``_ws_client_allowed`` records the grant for a ``_is_dashboard_user`` socket
@@ -481,7 +488,6 @@ class TestDirectSendGrantsAreAudited:
 # has one identity in the stream whichever path delivers a frame, and the
 # trail shows what is handed to the operator as well as what is withheld from
 # app tokens.
-# ---------------------------------------------------------------------------
 
 
 def _dashboard_user_ws() -> MagicMock:
@@ -597,12 +603,13 @@ class TestDashboardUserGrantsAreAudited:
         state._yolo = True
         state._folders = []
         state.folders_generation.return_value = 1
+        state.tags_generation.return_value = 1
         return state
 
-    def _dashboard_request(self, state):
+    def _dashboard_request(self, state, user: str = "U_OWNER"):
         class Request(dict):
             def __init__(self) -> None:
-                super().__init__({"app": "", "user": "U_OWNER"})
+                super().__init__({"app": "", "user": user})
                 self["is_dashboard_user"] = True
                 self.app = {"state": state}
 
@@ -613,7 +620,7 @@ class TestDashboardUserGrantsAreAudited:
         from kiro_crew.dashboard.handlers import source_providers
 
         monkeypatch.setattr(dashboard_ws, "_check_ws_origin", lambda request: None)
-        monkeypatch.setattr(dashboard_ws.web, "WebSocketResponse", lambda **kwargs: fake_ws)
+        monkeypatch.setattr(dashboard_ws, "LagTolerantWebSocketResponse", lambda **kwargs: fake_ws)
         monkeypatch.setattr(source_providers, "schedule_check_refresh", MagicMock())
         monkeypatch.setattr(source_providers, "schedule_visibility_refresh", MagicMock())
 
@@ -640,7 +647,7 @@ class TestDashboardUserGrantsAreAudited:
             tuple(c.args) for c in audit.call_args_list
         ]
 
-    def _drive_one_message(self, monkeypatch, state, payload: dict):
+    def _drive_one_message(self, monkeypatch, state, payload: dict, user: str = "U_OWNER"):
         """Run ``api_ws`` for a dashboard user whose socket yields ONE frame."""
         import asyncio as _aio
 
@@ -667,7 +674,7 @@ class TestDashboardUserGrantsAreAudited:
 
         fake_ws = LoopWs()
         self._wire(monkeypatch, fake_ws)
-        _aio.run(dashboard_ws.api_ws(self._dashboard_request(state)))  # type: ignore[arg-type]
+        _aio.run(dashboard_ws.api_ws(self._dashboard_request(state, user)))  # type: ignore[arg-type]
         return fake_ws
 
     def test_subscribe_logs_grant_to_the_dashboard_user_is_audited(self, monkeypatch):
@@ -675,16 +682,41 @@ class TestDashboardUserGrantsAreAudited:
         grant that admits the owner to it was gated out of the record.
         """
         from kiro_crew.dashboard import ws as dashboard_ws
+        from kiro_crew.dashboard import ws_event_scope as _wes
         from kiro_crew.dashboard.ws_event_scope import DASHBOARD_USER_AUDITEE
 
         state = self._dashboard_state()
-        with patch.object(dashboard_ws, "_audit_grant_quietly") as audit:
+        monkeypatch.setattr(_wes, "_sel_last_audit", {})
+        with (
+            patch.object(
+                dashboard_ws, "_audit_grant_quietly", wraps=dashboard_ws._audit_grant_quietly
+            ) as audit,
+            patch("kiro_crew.sel.sel"),
+        ):
             fake_ws = self._drive_one_message(monkeypatch, state, {"type": "subscribe_logs"})
 
         state.subscribe_logs.assert_called_once_with(fake_ws)
         assert (DASHBOARD_USER_AUDITEE, "subscribe_logs") in [
             tuple(c.args) for c in audit.call_args_list
         ]
+        assert (DASHBOARD_USER_AUDITEE, "subscribe_logs", "granted") in _wes._sel_last_audit
+
+    def test_subscribe_logs_refuses_a_dashboard_session_that_is_not_the_owners(self, monkeypatch):
+        """``GET /api/logs`` refuses this session, and ``/api/ws`` refuses it before
+        the upgrade, so it gets no ring replay and no live log frames, and the
+        refusal is audited.
+        """
+        state = self._dashboard_state()
+        with patch("kiro_crew.sel.sel") as sel_mock:
+            fake_ws = self._drive_one_message(
+                monkeypatch, state, {"type": "subscribe_logs"}, user="U_STRANGER"
+            )
+
+        state.register_ws.assert_not_called()
+        state.subscribe_logs.assert_not_called()
+        assert fake_ws.sent == []
+        audit = sel_mock.return_value.log_api_access.call_args.kwargs
+        assert (audit["operation"], audit["outcome"]) == ("ws.connect", "denied")
 
     def test_reconnect_replay_to_the_dashboard_user_takes_the_chokepoint(self, monkeypatch):
         """The subagent reconnect replay writes to the socket directly but
@@ -730,7 +762,7 @@ class TestDashboardUserGrantsAreAudited:
         src = (
             Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "dashboard" / "ws.py"
         ).read_text(encoding="utf-8")
-        marker = 'for _owner_only in ("branch", "commit"):'
+        marker = "strip_owner_only_status(data)"
         assert marker in src, "the app-token narrowing block moved; re-anchor this guard"
         # Start at the beginning of the marker's LINE so its indentation is kept.
         start = src.rfind("\n", 0, src.index(marker)) + 1

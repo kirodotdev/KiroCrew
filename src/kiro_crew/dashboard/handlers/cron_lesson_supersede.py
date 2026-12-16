@@ -13,11 +13,23 @@ import asyncio
 import logging
 from typing import Any
 
+from aiohttp import web
+
 from kiro_crew.dashboard.handlers.cron_shared import _sel
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.lesson_events import LESSON_SOURCE_USER, lesson_writer_is_automatic
 from kiro_crew.llm_helpers import run_bg_oneliner
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.cron")
+
+
+def _candidate_sweepable_source(candidate: object) -> bool:
+    """Whether a contradiction candidate's writer lets a model verdict retire it.
+
+    Only a row with a known writer other than a person (``user_explicit``) may be
+    swept; a missing or non-string source is the protected side.
+    """
+    return isinstance(candidate, dict) and lesson_writer_is_automatic(candidate.get("source"))
 
 
 _CONTRADICTION_PROMPT = (
@@ -32,6 +44,54 @@ _CONTRADICTION_MODEL = "auto"  # inherit the governed default; a hardcoded id 40
 # fire-and-forget after the lesson is already persisted, so this bounds a hung
 # model call rather than gating the write path.
 _CONTRADICTION_TIMEOUT = 60.0
+
+# What the sweep deleted, as ``(session key, {"removed", "cause"})``, kept in the
+# dashboard state's ``__dict__`` under this key: it ends after its save has answered, so
+# that session's next lesson save or list names the delete. In memory and capped: a
+# restart loses a notice, never a lesson, and one the cap evicts is still counted for
+# its session under ``_CONTRADICTION_NOTICES_DROPPED`` (session key -> count, same cap).
+_CONTRADICTION_NOTICES = "_lesson_contradiction_notices"
+_CONTRADICTION_NOTICES_DROPPED = "_lesson_contradiction_notices_dropped"
+_CONTRADICTION_NOTICE_CAP = 50
+
+
+def _record_contradiction_notice(state: DashboardState, sk: str, notice: dict[str, str]) -> None:
+    """Keep *notice* for *sk*; a notice the cap evicts is counted for its own session."""
+    pending = state.__dict__.setdefault(_CONTRADICTION_NOTICES, [])
+    pending.append((sk, notice))
+    if len(pending) <= _CONTRADICTION_NOTICE_CAP:
+        return
+    evicted, _ = pending.pop(0)
+    dropped = state.__dict__.setdefault(_CONTRADICTION_NOTICES_DROPPED, {})
+    dropped[evicted] = dropped.pop(evicted, 0) + 1
+    if len(dropped) > _CONTRADICTION_NOTICE_CAP:
+        oldest = next(iter(dropped))
+        logger.warning(
+            "Dropped %d contradiction-sweep notice(s) owed to session %s: too many sessions "
+            "had unread notices",
+            dropped.pop(oldest),
+            oldest,
+        )
+
+
+def _take_contradiction_notices(request: web.Request, sk: str) -> dict[str, Any]:
+    """The ``swept`` field of *sk*'s next lesson response, or nothing when none is pending.
+
+    Taken once, and only by the internal caller: ``learn_add`` / ``learn_list`` are the
+    one reader that prints it, so an app or the Memory tab reading with the same key
+    leaves it pending. The text is as stored; the response that carries it redacts it.
+    ``swept_dropped`` counts the notices the cap evicted before this session read them.
+    """
+    if request.get("internal_auth") is not True:
+        return {}
+    shelf = request.app["state"].__dict__
+    pending = shelf.get(_CONTRADICTION_NOTICES) or []
+    swept = [notice for key, notice in pending if key == sk]
+    dropped = (shelf.get(_CONTRADICTION_NOTICES_DROPPED) or {}).pop(sk, 0)
+    if not swept and not dropped:
+        return {}
+    pending[:] = [(key, notice) for key, notice in pending if key != sk]
+    return {"swept": swept, **({"swept_dropped": dropped} if dropped else {})}
 
 
 async def _classify_contradiction(state: DashboardState, prompt: str) -> str:
@@ -98,7 +158,13 @@ async def _resolve_contradictions(
 
 
 async def _resolve_and_supersede(
-    state: DashboardState, sk: str, rule: str, candidates: list[dict], vs: Any
+    state: DashboardState,
+    sk: str,
+    rule: str,
+    candidates: list[dict],
+    vs: Any,
+    *,
+    announce: bool = False,
 ) -> None:
     """Resolve V1 contradictions and delete superseded lessons in background.
 
@@ -123,6 +189,7 @@ async def _resolve_and_supersede(
         # the failure — operators need the visibility.
         logger.warning("Background contradiction sweep failed", exc_info=True)
         return
+    rules = {candidate["key"]: candidate["rule"] for candidate in candidates}
     for key, expect_body in contradicted:
         try:
             # Audit the supersede DECISION *before* the destructive delete: a
@@ -153,6 +220,9 @@ async def _resolve_and_supersede(
                 key,
                 "contradiction_superseded",
                 expect_value_json=expect_body,
+                # The write-time source filter is a snapshot too: a person's
+                # same-body re-save while the verdict ran makes the row theirs.
+                refuse_source=LESSON_SOURCE_USER,
             )
             if not deleted:
                 # Not an error: the row changed or went while the verdict was
@@ -161,7 +231,17 @@ async def _resolve_and_supersede(
                 # the next write touching the topic.
                 logger.info("Contradicted lesson %s changed while its verdict ran; kept", key)
                 continue
+            _record_contradiction_notice(state, sk, {"removed": rules[key], "cause": rule})
             logger.info("Deleted contradicted lesson: %s", key)
+            # The open Memory tab re-reads its lessons on this frame, like the
+            # sibling lesson routes; ``lessons.changed`` alone does not refresh it.
+            state.push_refresh("lessons")
+            if announce:
+                # The delete lands after learn_add returned, so the write's own
+                # ``lessons.changed`` frame never covered it.
+                from kiro_crew.lesson_events import LESSON_REMOVED, emit_lessons_changed
+
+                emit_lessons_changed(LESSON_REMOVED, LESSON_SOURCE_USER)
         except Exception:
             # per-key so one bad/already-deleted key doesn't abort the batch (a
             # concurrent sweep may have deleted it — candidates are a write-time snapshot).

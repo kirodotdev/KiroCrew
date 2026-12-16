@@ -17,7 +17,7 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
+import threading
 from pathlib import Path
 
 import push_guard_helpers
@@ -32,8 +32,10 @@ from push_guard_helpers import (
     _run_push_guard,
     _run_push_guard_inprocess,
 )
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import platform_compat
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 # pytest resolves a fixture in the requesting test's module, so each shared
 # fixture this module uses is bound here by name.
@@ -838,6 +840,15 @@ class TestClassifyFetchError:
         # Under BatchMode an unloaded key reads the same way; name the real fix.
         assert "ssh-add" in classify("Permission denied (publickey).")
 
+    def test_ssh_refusal_names_ssh_add_in_any_method_order(self):
+        classify = self._import_classify()
+        # The server lists its auth methods in its own order.
+        assert "ssh-add" in classify(
+            "git@host: Permission denied (keyboard-interactive,publickey)."
+        )
+        # A local file error carries no method list.
+        assert classify("error: open('/x'): Permission denied (os error 13)") == "permission denied"
+
     def test_known_class_repository_not_found(self):
         classify = self._import_classify()
         result = classify("remote: Repository not found.\nfatal: ...")
@@ -1008,33 +1019,36 @@ class TestPushGuardChildren:
 
     @staticmethod
     def _gone(pid: int) -> bool:
-        for _ in range(100):
-            if not platform_compat.pid_exists(pid):
-                return True
-            # flake-ok: 0.1 s poll step of a wait bounded at 100 steps for the pid to exit
-            time.sleep(0.1)
-        return False
+        return wait_until(
+            lambda: not platform_compat.pid_exists(pid),
+            timeout=10,
+            describe=lambda: f"pid {pid} still exists",
+        )
 
     @pytest.mark.parametrize("how", ["SIGKILL-the-group", "SIGHUP"])
     def test_the_child_dies_with_the_guard(self, repo_pair, tmp_path, how):
         clone_dir, _ = repo_pair
         env, pid_file = self._sleeping_fetch(tmp_path)
-        proc = subprocess.Popen(
-            [sys.executable, PUSH_GUARD, "--base", "main"],
-            cwd=clone_dir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
+        # The guard keeps an inherited SIGHUP ignore, as nohup expects, so a worker
+        # started under nohup must not hand it one.
+        with unblocked_signals():
+            proc = subprocess.Popen(
+                [sys.executable, PUSH_GUARD, "--base", "main"],
+                cwd=clone_dir,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
         child = 0
         try:
-            for _ in range(300):
-                if pid_file.exists() and pid_file.read_text():
-                    break
-                # flake-ok: 0.1 s poll step of a wait bounded at 300 steps for the pid file
-                time.sleep(0.1)
-            child = int(pid_file.read_text())
+            child = int(
+                wait_until(
+                    lambda: pid_file.exists() and pid_file.read_text(),
+                    timeout=30,
+                    describe=lambda: f"pid file {pid_file} not written yet",
+                )
+            )
             if how == "SIGHUP":
                 os.kill(proc.pid, getattr(signal, "SIGHUP"))
             else:
@@ -1044,12 +1058,88 @@ class TestPushGuardChildren:
             if how == "SIGHUP":
                 assert proc.returncode == 40 and b"interrupted" in err, err
         finally:
-            if proc.poll() is None:
-                os.killpg(proc.pid, getattr(signal, "SIGKILL"))
-                # flake-ok: reaps the guard this finally block just SIGKILLed; moved verbatim
-                proc.wait()
-            if child and platform_compat.pid_exists(child):
-                os.kill(child, getattr(signal, "SIGKILL"))  # only the sleeper this test planted
+            try:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, getattr(signal, "SIGKILL"))
+                    # A guard that outlives its SIGKILL raises TimeoutExpired here
+                    # instead of hanging the worker; the sleeper cleanup below still runs.
+                    proc.wait(timeout=default_timeout())
+            finally:
+                if child and platform_compat.pid_exists(child):
+                    os.kill(child, getattr(signal, "SIGKILL"))  # only the sleeper this test planted
+
+    def test_a_signal_inside_popen_wait_still_reaps_the_child(self, monkeypatch):
+        """SIGHUP landing just after Popen.wait takes its waitpid lock must not wedge _stop.
+
+        The handler's raise leaves the lock taken; unless _stop frees it, its final
+        proc.wait() blocks forever (the CI hang of the SIGHUP case above).
+        """
+        pg = _load_push_guard()
+        fired = threading.Event()
+        released = threading.Event()
+        main_ident = threading.get_ident()
+        spawned: list[subprocess.Popen] = []
+
+        class _RaisingLock:
+            """Popen's lock, sending SIGHUP to the main thread right after the first acquire."""
+
+            def __init__(self, inner):
+                self._inner = inner
+
+            def acquire(self, *a, **kw):
+                got = self._inner.acquire(*a, **kw)
+                if got and not fired.is_set():
+                    fired.set()
+                    # Thread-directed: the guard is single-threaded, so a process-directed
+                    # SIGHUP lands on its main thread; here the watchdog thread exists too.
+                    signal.pthread_kill(main_ident, getattr(signal, "SIGHUP"))
+                return got
+
+            def release(self):
+                self._inner.release()
+
+            def locked(self):
+                return self._inner.locked()
+
+            __enter__ = acquire
+
+            def __exit__(self, *exc):
+                self.release()
+
+        class _Popen(subprocess.Popen):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                setattr(self, "_waitpid_lock", _RaisingLock(getattr(self, "_waitpid_lock")))
+                spawned.append(self)
+
+        monkeypatch.setattr(pg.subprocess, "Popen", _Popen)
+
+        def _unwedge():
+            # Only when the lock was left taken: free it so the test fails instead of hanging.
+            if not released.wait(default_timeout()):
+                getattr(spawned[-1], "_waitpid_lock")._inner.release()
+
+        watchdog = threading.Thread(target=_unwedge, daemon=True)
+        # The guard keeps an inherited SIGHUP ignore, as nohup expects, so under a
+        # suite started with nohup it would install no handler and nothing would raise.
+        with unblocked_signals():
+            previous = pg.install_termination_handlers()
+            try:
+                watchdog.start()
+                with pytest.raises(pg._Terminated):
+                    pg.run_child(
+                        # flake-ok: the sleeping child is what _stop must reap; the test stops it
+                        [sys.executable, "-c", "import time; time.sleep(60)"],
+                        dict(os.environ),
+                        timeout=60,
+                    )
+                wedged = not released.is_set() and not watchdog.is_alive()
+                released.set()
+            finally:
+                pg.restore_handlers(previous)
+        assert fired.is_set()
+        assert not wedged, "_stop blocked on the waitpid lock the signal left taken"
+        assert spawned[-1].returncode is not None, "the child was not reaped"
 
     def test_an_exit_code_of_124_is_not_a_timeout(self, repo_pair, tmp_path, monkeypatch):
         clone_dir, _ = repo_pair

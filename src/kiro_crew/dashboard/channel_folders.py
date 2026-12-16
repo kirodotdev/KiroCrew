@@ -26,7 +26,11 @@ Design notes:
   write there both blocks the event loop on ``fsync`` and races a second pass.
   A configured folder that does not exist (config.json hand-edited, or the user
   deleted the folder) leaves conversations unfiled until the next settings save
-  recreates it — the pre-feature behaviour, not a broken state.
+  recreates it — the pre-feature behaviour, not a broken state. The one
+  exception is Slack's zero-config ``Slack`` folder (no ``session_folder`` set,
+  conversations listed), made on first use by
+  :func:`kiro_crew.dashboard.slack_session_list.auto_folder_id` inside one
+  locked ``mutate_folders`` transaction that fsyncs off the loop.
 * **Filing happens once, at surface time.** Only a conversation that does not
   already have a folder is filed, and only the first time its slot is created —
   a conversation with slot-side history metadata has been surfaced before, so
@@ -50,6 +54,7 @@ from kiro_crew.config.loader import (
     _coerce_session_folder,
 )
 from kiro_crew.config.schema import requires_restart
+from kiro_crew.dashboard.chat_folder_order import next_folder_order
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -91,9 +96,10 @@ def channel_restart_required(
     hand-maintained lists that drift apart. There is deliberately no per-channel
     table here to fall back on: a second list is a second place to drift.
 
-    A credential write always requires a restart: credentials are hoisted at
-    connect time from the environment, and the config watcher does not watch
-    ``.env``.
+    A credential write in *env_updates* always requires a restart: credentials
+    are hoisted at connect time from the environment. A save whose channel the
+    config watcher reconnects in place (Discord) passes no *env_updates* while
+    the watcher runs.
     """
     if env_updates:
         return True
@@ -174,13 +180,22 @@ def _find_folder(folders: list[dict], name: str, namespace: str) -> dict | None:
     the folder's capitalization. A folder already stamped for *namespace* wins
     over an unrelated same-named one, which keeps repeat passes stable when a
     user happens to have two folders whose names differ only in case.
+
+    A mate's home folder, or a folder inside one, never answers: those hold
+    only the mate's own sessions, so a channel that names one gets a folder of
+    its own instead.
     """
+    # Function-local: ``mate_folders`` pulls in the folder records module.
+    from kiro_crew.dashboard.mate_folders import home_owner_of
+
     target = name.strip().lower()
     if not target:
         return None
     fallback: dict | None = None
     for folder in folders:
         if str(folder.get("name", "")).strip().lower() != target:
+            continue
+        if home_owner_of(folders, str(folder.get("id") or "")):
             continue
         if str(folder.get("channel", "")).lower() == (namespace or "").lower():
             return folder
@@ -324,7 +339,7 @@ async def ensure_channel_folder(
         folder = {
             "id": uuid.uuid4().hex[:12],
             "name": name,
-            "order": len(folders),
+            "order": next_folder_order(folders),
             "collapsed": False,
             "hidden": False,
             "parent_id": "",

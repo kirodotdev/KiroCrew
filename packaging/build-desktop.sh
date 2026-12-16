@@ -8,7 +8,7 @@
 #   4. Stage the dashboard into the package's static dir
 #   5. Prune caches/tests/unused stdlib to shrink the bundle
 #   6. (opt-in, BUNDLE_KIRO_CLI=1) Stage a pinned kiro-cli into backend-dist/kiro-cli/
-#   6b. Stage the pinned KAS engine bundle into backend-dist/kas[-<arch>]/
+#   6b. Stage the pinned KAS engine bundle into backend-dist/kas/
 #   7. Package the desktop app with electron-builder -> DMG / AppImage / NSIS
 #
 # The result is a double-clickable app that embeds the whole Python backend +
@@ -46,6 +46,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# The backend bytecode steps (bytecode_coverage_gate, precompile_macos_backend).
+. "$ROOT/packaging/desktop-bytecode.sh"
+# The electron-builder call and its transient-failure retry
+# (run_electron_builder_with_retry).
+. "$ROOT/packaging/desktop-electron-builder.sh"
+
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 # Git Bash / MSYS on Windows reports MINGW64_NT-10.0-... / MSYS_NT-...;
 # normalize to "windows" so the branches below read naturally.
@@ -72,6 +78,58 @@ esac
 # dist label here; the packaging step re-stamps between invocations. The
 # expensive work (PBS interpreter + pip closure) still happens once.
 LINUX_TARGET_DISTS=( "AppImage:appimage" "deb:deb" "rpm:rpm" )
+
+# Per-target electron-builder overrides for the Linux packaging loop. Two
+# AppImage-only overrides live here, applied to NO other format:
+#   - the spaced display name: the AppImage's bundled .desktop entry is the
+#     template website/electron/linux-desktop-integration.js copies into the
+#     user's launcher, the one place that name is shown;
+#   - the multi-size hicolor icon directory (nightly): the common nightly block
+#     keeps canonical `icon-nightly.png` so deb/rpm are byte-identical to
+#     canonical main, and only the AppImage, whose in-app integration installs
+#     hicolor icons, overrides to the `build/icons-nightly` tree.
+# deb/rpm receive nothing here, so their launcher keeps electron-builder's
+# productName-derived Name and their icon stays the canonical per-channel png.
+# Prints one argument per line; a target with no override prints nothing.
+# Self-contained on purpose (parameters only, no globals) so
+# website/electron/test/packaging.test.js can execute it in isolation.
+linux_target_eb_args() {
+  local target="$1" product_name="$2"
+  case "$target" in
+    AppImage)
+      if [ "$product_name" = "KiroCrew Nightly" ]; then
+        printf '%s\n' "-c.linux.desktop.entry.Name=Kiro Crew Nightly"
+        printf '%s\n' "-c.linux.icon=build/icons-nightly"
+      elif [ "$product_name" = "KiroCrew LTS" ]; then # brand-ok -- product name
+        printf '%s\n' "-c.linux.desktop.entry.Name=Kiro Crew LTS"
+      else
+        printf '%s\n' "-c.linux.desktop.entry.Name=Kiro Crew"
+      fi
+      ;;
+  esac
+}
+
+# Usage: drop_overridden_eb_args <override>... -- <base arg>...
+# Prints each base argument, one per line, except a `-c.<key>=` argument whose
+# key one of the overrides also sets. electron-builder turns a repeated `-c`
+# key into a list, which its config validation rejects for scalar keys such as
+# linux.icon, so an override must replace the common value, not sit beside it.
+# Self-contained (parameters only) so packaging.test.js can execute it.
+drop_overridden_eb_args() {
+  local -a overrides=()
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do overrides+=( "$1" ); shift; done
+  if [ "$#" -gt 0 ]; then shift; fi
+  local arg override keep
+  for arg in "$@"; do
+    keep=1
+    for override in ${overrides[@]+"${overrides[@]}"}; do
+      case "$override" in
+        -c.*=*) if [ "${arg%%=*}" = "${override%%=*}" ]; then keep=0; fi ;;
+      esac
+    done
+    if [ "$keep" = 1 ]; then printf '%s\n' "$arg"; fi
+  done
+}
 
 # Universal is the macOS default; Linux has no universal concept (AppImage is
 # per-arch). UNIVERSAL=0 opts a macOS build out.
@@ -161,6 +219,28 @@ if [ -z "$KC_VERSION" ]; then
   exit 1
 fi
 
+# The shell's version (app.getVersion(), Settings > About, the artifact names)
+# is the core release above, or the build of it an edition stamped into
+# website/electron/package.json before running this script. An edition that
+# repackages one core release as several builds of its own writes its build
+# there as semver (0.13.0.11 as "0.13.0-11"); the extraMetadata.version
+# override at packaging would otherwise replace it with the core release, and
+# every build of one release would report the same version. Accepted the way
+# kiro_crew/__init__ accepts a BUILD_VERSION stamp: the base itself, or the
+# base plus one numeric "-N" over a bare numeric base. Anything else names a
+# build this core is not, so it is ignored with a warning and the base stays.
+PKG_VERSION="$( { grep -m1 -E '^  "version":' "$ELECTRON_DIR/package.json" || true; } \
+  | sed -E 's/^  "version":[[:space:]]*"([^"]*)".*/\1/')"
+if [ -n "$PKG_VERSION" ] && [ "$PKG_VERSION" != "$KC_VERSION" ]; then
+  PKG_BUILD="${PKG_VERSION#"$KC_VERSION"-}"
+  if [[ "$KC_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]] && [ "$PKG_BUILD" != "$PKG_VERSION" ] \
+      && [[ "$PKG_BUILD" =~ ^[0-9]+$ ]]; then
+    KC_VERSION="$PKG_VERSION"
+  else
+    echo "WARNING: website/electron/package.json version '$PKG_VERSION' is not a build of $KC_VERSION (expected $KC_VERSION or $KC_VERSION-N); the shell reports $KC_VERSION" >&2
+  fi
+fi
+
 # Channel identity from the version stamp. Nightly ships as a SEPARATE
 # side-by-side app (its own bundle id, name, icon) so it can be installed
 # next to the production app. Insider/stable share the production identity —
@@ -172,6 +252,16 @@ case "$KC_VERSION" in
   *-nightly.*) PRODUCT_NAME="KiroCrew Nightly" ;;
   *)           PRODUCT_NAME="KiroCrew" ;;
 esac
+# The LTS edition (`EDITION=lts`) is a separate side-by-side app as well, on
+# the same pattern as nightly: it updates only from its own `lts` channel (RFC
+# crew-lts-edition D11), so sharing the production app's install identity would
+# let one edition's installer replace the other.
+if [ "${KIROCREW_BUILD_EDITION:-oss}" = "lts" ]; then
+  case "$KC_VERSION" in
+    *-nightly.*) echo "ERROR: an LTS build cannot carry a nightly version ($KC_VERSION)" >&2; exit 1 ;;
+  esac
+  PRODUCT_NAME="KiroCrew LTS" # brand-ok -- product name
+fi
 
 log() { printf '\n\033[1;36m▶ %s\033[0m\n' "$*"; }
 
@@ -183,29 +273,37 @@ is_macos_intel_backend() {
   }
 }
 
-# The audio decoder wheel a backend installs, or nothing.
+# Install the pinned audio decoder into a backend's site-packages, or nothing.
+#
+# The bytes come from kiro_crew.stt.decoder's own pin table (`python -m
+# kiro_crew.stt.decoder --install-into`), downloaded from that module's release
+# and verified by size and SHA-256, so this build cannot ship a decoder the
+# runtime would refuse. It lands in site-packages/kirocrew_ffmpeg/bin
+# (stt.decoder.PACKAGED_DIR), which is where the runtime looks for it.
 #
 # The macOS Intel backend installs NONE and resolves a system FFmpeg the way a
 # source install does (kiro_crew.stt.decoder.bundle_carries_decoder). Do not add
-# the wheel back for it: the runtime carries no pin for that platform, so a
-# bundled copy would never be authenticated or used.
-#   $1 = target arch, as build_backend receives it
-desktop_decoder_requirement() {
-  if is_macos_intel_backend "$1"; then
+# one back for it: the runtime carries no pin for that platform, so a bundled
+# copy would never be authenticated or used.
+#   $1 = bundled interpreter, $2 = its site-packages, $3 = target arch
+install_desktop_decoder() {
+  if is_macos_intel_backend "$3"; then
     return 0
   fi
-  printf '%s\n' "imageio-ffmpeg==0.6.0"
+  log "Installing the pinned audio decoder…"
+  env PYTHONNOUSERSITE=1 PYTHONPATH= "$1" -s -m kiro_crew.stt.decoder \
+    --install-into "$2/kirocrew_ffmpeg/bin"
 }
 
 # NOTE ON THE APPLE-SILICON DECODER -- do NOT re-introduce a compressed payload.
 #
-# The arm64 imageio-ffmpeg executable ships as a PLAIN Mach-O under
+# The arm64 decoder executable ships as a PLAIN Mach-O under
 # Contents/Resources, so the app signer signs it with Developer ID + hardened
 # runtime + secure timestamp along with every other nested binary
 # (packaging/signing/generate-manifest.py enumerates it).
 #
 # #6746 instead stored it as inert gzip data, to keep the bytes byte-identical to
-# the pinned upstream wheel across signing. The Apple notary service DECOMPRESSES
+# the pinned upstream bytes across signing. The Apple notary service DECOMPRESSES
 # archive members and scans what is inside them, so that made notarization fail
 # closed on the whole release (submission 3dbd3c7d, three `error` issues on
 # .../binaries/ffmpeg-macos-aarch64-v7.1.gz/ffmpeg-macos-aarch64-v7.1: not signed
@@ -214,7 +312,7 @@ desktop_decoder_requirement() {
 # is the working shape.
 #
 # The runtime consequence is handled in kiro_crew.transcribe: the packaged decoder
-# is accepted either at the pinned upstream digest (local builds and the build gate
+# is accepted either at the pinned digest (local builds and the build gate
 # below, which run BEFORE signing) or on a valid Developer ID signature from our
 # team (the released app, whose bytes signing necessarily rewrote).
 
@@ -336,80 +434,6 @@ rm_rf_resilient() {
   done
 }
 
-# Invoke electron-builder. Split into its own function purely so a test can
-# shadow it with a stub -- CSC_IDENTITY_AUTO_DISCOVERY=false disables macOS
-# codesign identity auto-discovery for local/CI builds.
-_eb_invoke() {
-  CSC_IDENTITY_AUTO_DISCOVERY=false ./node_modules/.bin/electron-builder "$@"
-}
-
-# Run electron-builder (EB_ARGS as "$@"), retrying a bounded number of times
-# on two transient failure classes -- and still failing the build on anything
-# else, or once the retry budget is exhausted:
-#
-#   - macOS .DS_Store/ENOTEMPTY temp-dir race (electron-userland/electron-builder#6890):
-#     the universal build's lipo-merge stage removes dist/mac-universal-<arch>-temp
-#     dirs with a recursive fs.rm that has no retries of its own, and Desktop
-#     Services (Finder/Spotlight) can drop a fresh .DS_Store into one mid-removal.
-#   - transient network/TLS failures in electron-builder's OWN mid-build
-#     fetches: the AppImage and NSIS/Squirrel targets pull their own tooling
-#     through `got` AFTER the electron zip has already reported
-#     progress=100%. A dropped connection ("socket hang up"), a
-#     TLS-intercepted response ("self-signed certificate"), or an HTTP-level
-#     answer from the artifact CDN that is retryable rather than final
-#     ("Response code 504") aborts the whole build there. These are
-#     per-execution network events, not build errors -- the same commit
-#     passes on a plain re-run, and one matrix leg can fail while its
-#     siblings go green in the same attempt (#3088, #6795).
-#
-# Split out of the packaging step (rather than left inline) so the
-# retry/classification logic is testable in isolation, mirroring
-# rm_rf_resilient above: a test extracts this function's body, shadows
-# _eb_invoke with a stub that fails N times, and asserts the real retry/
-# classification logic here recovers (or correctly gives up).
-run_electron_builder_with_retry() {
-  local attempt=1 max_attempts=3 eb_log eb_transient eb_backoff
-  while : ; do
-    eb_log="$(mktemp "${TMPDIR:-/tmp}/kc-eb.XXXXXX")"
-    if _eb_invoke "$@" 2>&1 | tee "$eb_log"; then
-      rm -f "$eb_log"; return 0
-    fi
-    # Classify the failure before deciding: each transient class needs its
-    # own cleanup, and anything unrecognised must still abort on the first
-    # failure.
-    eb_transient=""
-    if grep -q "ENOTEMPTY" "$eb_log"; then
-      eb_transient="ds_store"
-    # Socket-level errno strings and HTTP-level statuses share ONE class
-    # because the class boundary here is cleanup, not protocol layer (see the
-    # header comment): both arise in the same `got` fetches, and both recover
-    # by simply re-fetching on the next attempt with nothing to sweep first.
-    # A 5xx is transient by definition and a 429 is a rate limit that clears;
-    # every OTHER 4xx (401/403/404/400) is a configuration or authorisation
-    # fault that would fail identically on all three attempts, so it stays
-    # unrecognised and still aborts on the first one.
-    elif grep -qE "socket hang up|self[- ]signed certificate|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND" "$eb_log" \
-      || grep -qE "Response code (429|5[0-9][0-9])" "$eb_log"; then
-      eb_transient="network"
-    fi
-    if [ -n "$eb_transient" ] && [ "$attempt" -lt "$max_attempts" ]; then
-      if [ "$eb_transient" = "ds_store" ]; then
-        echo "  ⚠ macOS .DS_Store/ENOTEMPTY temp-dir race (attempt $attempt/$max_attempts); sweeping .DS_Store and retrying…" >&2
-        find dist -name .DS_Store -delete 2>/dev/null || true
-        rm -rf dist/*-temp 2>/dev/null || true
-        eb_backoff=2
-      else
-        echo "  ⚠ transient network/TLS/HTTP failure in an electron-builder fetch (attempt $attempt/$max_attempts); retrying…" >&2
-        eb_backoff=$((attempt * 10))
-      fi
-      rm -f "$eb_log"; attempt=$((attempt + 1)); sleep "$eb_backoff"; continue
-    fi
-    rm -f "$eb_log"
-    echo "❌ electron-builder failed (not a known transient class, or retries exhausted)." >&2
-    return 1
-  done
-}
-
 # --- 1. Frontend ------------------------------------------------------------
 if [ "${SKIP_FRONTEND:-0}" != "1" ]; then
   log "Building dashboard (npm)…"
@@ -459,6 +483,15 @@ provision_pbs() {
   printf '%s\n' "$dir"
 }
 
+# Remove the precompressed .br/.gz twins of the dashboard's hashed assets from a
+# staged dist ($1). They save transfer time over a tunnel, not on the localhost
+# link the desktop app uses, and the server falls back to the plain file when a
+# twin is missing (dist_file_response._open_variant). They are ~28 MiB per
+# backend, and the universal macOS zip holds two backends under a size gate.
+drop_precompressed_dist() {
+  find "$1/assets" -type f \( -name '*.br' -o -name '*.gz' \) -delete
+}
+
 # Build ONE self-contained backend tree.
 #   $1 = PBS interpreter dir   $2 = output dir   $3 = required Mach-O arch tag
 #        ("" skips the arch gate — used by the non-universal Linux path)
@@ -489,30 +522,49 @@ build_backend() {
     "$out/bin/python3.12" -m pip install --prefer-binary \
     --no-warn-script-location --disable-pip-version-check "$ROOT"
 
-  # The voice extras, in TWO steps.
+  # Each voice provider's dependencies install separately so a recogniser
+  # resolution failure cannot omit the independent cloud transports.
   #
   # They have to be in the bundle at all because `local` is the default
   # speech-to-text provider and nothing in the app can install it later: the
   # pip-invoking endpoint was deliberately removed, so a bundle without them
   # reports the default provider as unavailable with no in-app way to fix it.
   #
-  # Two steps because pip resolves an extra ATOMICALLY, and this bundle is
+  # Separate steps because pip resolves an extra ATOMICALLY, and this bundle is
   # UNIVERSAL on macOS where Intel has no published pywhispercpp wheel. A single
   # `[voice]` install there fails as a whole and omits boto3 and amazon-transcribe
   # with it, taking the `transcribe` provider down alongside the `local` one it has
-  # nothing to do with. So the cloud half goes in first and unconditionally, then
-  # the recogniser is attempted on its own.
+  # nothing to do with. The cloud transports go in unconditionally, then
+  # the recogniser is attempted on its own. Codex remains opt-in and its media
+  # packages load only when selected; a sealed bundle cannot pip-install later.
+  # A target without aiortc or PyAV wheels ships without Codex dictation instead
+  # of failing the build: the provider is experimental, and Settings reports the
+  # missing extra as `stt_codex_extra_missing`.
   #
   # `--only-binary pywhispercpp` (scoped to that one name, so kirocrew itself still
   # installs from this checkout) prevents a surprise CMake/C++ source build. Missing
   # recogniser wheels fail every supported desktop build: local dictation is the
   # default and must be usable immediately. macOS Intel is the sole legacy exception.
-  local decoder_req
-  decoder_req="$(desktop_decoder_requirement "$want_arch")"
   env PYTHONNOUSERSITE=1 PYTHONPATH= KIROCREW_SKIP_FRONTEND=1 \
     "$out/bin/python3.12" -m pip install --prefer-binary \
     --no-warn-script-location --disable-pip-version-check \
-    "$ROOT[voice-aws]" ${decoder_req:+"$decoder_req"}
+    "$ROOT[voice-aws]"
+  if ! env PYTHONNOUSERSITE=1 PYTHONPATH= KIROCREW_SKIP_FRONTEND=1 \
+      "$out/bin/python3.12" -m pip install --prefer-binary \
+      --no-warn-script-location --disable-pip-version-check \
+      "$ROOT[voice-codex]"; then
+    log "Codex dictation media packages did not install for ${OS}/${want_arch:-$HOST_ARCH}; this bundle ships without Codex dictation."
+  fi
+  # The memory index's usearch ships macOS wheels for both arches; a sealed bundle
+  # cannot add it later, so it goes in now, and a target without a wheel ships
+  # without it (recall then reads every memory).
+  if ! env PYTHONNOUSERSITE=1 PYTHONPATH= KIROCREW_SKIP_FRONTEND=1 \
+      "$out/bin/python3.12" -m pip install --prefer-binary \
+      --only-binary usearch,numkong \
+      --no-warn-script-location --disable-pip-version-check \
+      "$ROOT[memory-index]"; then
+    log "No memory-index wheel for ${OS}/${want_arch:-$HOST_ARCH}; this bundle ships without the memory index."
+  fi
   if ! env PYTHONNOUSERSITE=1 PYTHONPATH= KIROCREW_SKIP_FRONTEND=1 \
       "$out/bin/python3.12" -m pip install --prefer-binary \
       --only-binary pywhispercpp \
@@ -526,14 +578,20 @@ build_backend() {
     fi
   fi
 
+  # The Feishu channel SDK is NOT bundled: about 11,000 files per backend that
+  # most users never load. The app installs it into the data home when the owner
+  # presses Install in Settings (src/kiro_crew/sdk_extras.py).
+
   # Stage the dashboard dist into the package's static dir.
   sp="$out/lib/python3.12/site-packages"
+  install_desktop_decoder "$out/bin/python3.12" "$sp" "$want_arch"
   log "Staging dashboard dist into kiro_crew/static/dist…"
   mkdir -p "$sp/kiro_crew/static"
   ( cd "$sp/kiro_crew/static" && rm -rf dist && cp -R "$ROOT/website/dist" dist )
   [ -f "$sp/kiro_crew/static/dist/index.html" ] || {
     echo "ERROR: dashboard dist not staged" >&2; exit 1
   }
+  drop_precompressed_dist "$sp/kiro_crew/static/dist"
 
   # Beacon provenance, stamped into the INSTALLED tree (not $ROOT) so a
   # universal build's two backends are each stamped and no state leaks into the
@@ -580,6 +638,10 @@ unset PYTHONPATH PYTHONHOME
 exec "$DIR/python3.12" -s -P -m kiro_crew "$@"
 LAUNCH
   chmod +x "$out/bin/kirocrew"
+  # Every other pip console script in bin/ (httpx, tqdm, f2py, ...) names this
+  # build's absolute bin/python3.12, and env.py puts bin/ on every agent's PATH.
+  # Rewrite each header to start the interpreter beside it; before signing.
+  "$out/bin/python3.12" -B -s "$ROOT/packaging/relocate_posix_scripts.py" --root "$out"
 
   # Arch gate: the bundled interpreter must be the arch this tree claims to be
   # (a mismatch ships an app whose backend crashes at launch on the other arch).
@@ -618,73 +680,43 @@ LAUNCH
 
   # After pruning, so it validates what actually ships.
   stdlib_probe_gate "$out"
+  # After pruning too: the notices name only license files that ship, and a
+  # distribution with no license text fails the build.
+  "$out/bin/python3.12" -B -I "$ROOT/packaging/python_notices.py" \
+    --extra-licenses "$ROOT/packaging/python-licenses" --output "$out/THIRD-PARTY-NOTICES.txt"
 
-  # Compile the WHOLE shipped tree as checked-hash pycs, then let the runtime
-  # forbid writing any.
+  # Ship hash-based bytecode beside the sources, never TIMESTAMP bytecode.
   #
-  # This is what keeps the signed .app's seal intact. codesign seals every file
-  # under Contents/, so bytecode written there after signing invalidates the
-  # signature and Gatekeeper refuses the app as "damaged" -- which is what
+  # The prune above deletes the TIMESTAMP pycs pip left behind, and deleting
+  # them is not squeamishness -- a timestamp pyc records the mtime of the source
+  # it was built from, `ditto` restamps sources at extraction, so every shipped
+  # timestamp pyc is guaranteed to look stale on the user's machine and be
+  # rewritten in place. On macOS that rewrite IS the corruption: codesign seals
+  # every file under Contents/, so bytecode written there after signing
+  # invalidates the signature and Gatekeeper refuses the app as "damaged" (what
   # managed Macs report, because their policy re-evaluates instead of reusing a
-  # cached accept verdict.
+  # cached accept verdict). CHECKED_HASH validates against contents, so an
+  # extraction-restamped source still matches.
   #
-  # Deliberately the whole tree, not the traced startup closure the Windows lane
-  # ships. The pipeline signs a COMPLETE bundle, so nothing on a user's machine
-  # has any business writing into it -- and a module left uncompiled is exactly
-  # what creates the reason to. Windows can afford the narrower closure because
-  # Authenticode seals no resource tree, so a later write there is harmless; on
-  # macOS an uncovered module is a latent signature break, so coverage has to be
-  # total rather than measured.
-  #
-  # The MODE is the other half. The prune above deletes the TIMESTAMP pycs pip
-  # left behind, and deleting them is not squeamishness -- a timestamp pyc
-  # records the mtime of the source it was built from, `ditto` restamps sources
-  # at extraction, so every shipped timestamp pyc is guaranteed to look stale on
-  # the user's machine and be rewritten in place. That rewrite IS the corruption.
-  # CHECKED_HASH validates against contents, so an extraction-restamped source
-  # still matches.
-  #
-  # `-q -f`: quiet, and force so nothing is skipped on a stale timestamp cache.
-  # A failure to compile one module must not fail the build -- compileall exits
-  # non-zero on a syntax error in any file it walks, including vendored samples
-  # that are not importable on this interpreter -- so the exit code is reported
-  # and tolerated while the coverage assertion below is what actually gates.
-  log "Precompiling the shipped tree as checked-hash pycs ($(basename "$out"))…"
-  env PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH= \
-    "$out/bin/python3.12" -s -m compileall -q -f \
-    --invalidation-mode checked-hash "$out/lib" \
-    || echo "    compileall reported errors (unimportable vendored samples are expected)"
-
-  # Coverage gate: the point of the exercise is that the runtime never needs to
-  # write, so a tree that shipped without caches would silently reintroduce the
-  # defect the moment PYTHONDONTWRITEBYTECODE is honoured.
-  "$out/bin/python3.12" -s - "$out/lib" <<'COVERAGE'
-import os, sys
-root = sys.argv[1]
-missing = []
-for dirpath, dirnames, filenames in os.walk(root):
-    if os.path.basename(dirpath) == "__pycache__":
-        continue
-    cache = os.path.join(dirpath, "__pycache__")
-    for name in filenames:
-        if not name.endswith(".py"):
-            continue
-        stem = name[:-3]
-        if not any(
-            f.startswith(stem + ".") and f.endswith(".pyc")
-            for f in (os.listdir(cache) if os.path.isdir(cache) else ())
-        ):
-            missing.append(os.path.join(dirpath, name))
-if missing:
-    print(f"    {len(missing)} module(s) shipped without a bytecode cache", file=sys.stderr)
-    for path in missing[:10]:
-        print(f"      {os.path.relpath(path, root)}", file=sys.stderr)
-    # A handful of unimportable vendored samples is tolerable; a wholesale miss
-    # means compileall did not run and every launch would want to write.
-    if len(missing) > 50:
-        print("ERROR: bytecode coverage is too low to forbid runtime writes", file=sys.stderr)
-        raise SystemExit(1)
-COVERAGE
+  # macOS ships caches for the standard library and the traced startup closure
+  # only, and bars the bundled interpreter from writing any other: see
+  # precompile_macos_backend. Linux keeps the whole tree compiled.
+  if [ "$OS" = "darwin" ]; then
+    precompile_macos_backend "$out"
+  else
+    # `-q -f`: quiet, and force so nothing is skipped on a stale timestamp
+    # cache. A failure to compile one module must not fail the build --
+    # compileall exits non-zero on a syntax error in any file it walks,
+    # including vendored samples that are not importable on this interpreter --
+    # so the exit code is reported and tolerated while the coverage gate is what
+    # actually gates.
+    log "Precompiling the shipped tree as checked-hash pycs ($(basename "$out"))…"
+    env PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH= \
+      "$out/bin/python3.12" -s -m compileall -q -f \
+      --invalidation-mode checked-hash "$out/lib" \
+      || echo "    compileall reported errors (unimportable vendored samples are expected)"
+    bytecode_coverage_gate "$out" "$out/lib" ""
+  fi
 
   echo "    $(basename "$out") size: $(du -sh "$out" 2>/dev/null | cut -f1)"
 }
@@ -717,7 +749,7 @@ build_backend_windows() {
   root_uri="$(cd "$ROOT" && "$out/python.exe" -c \
     'import sys; from pathlib import Path; sys.stdout.write(Path.cwd().as_uri())')"
 
-  # The voice extras, in two steps so an independent AWS-provider dependency
+  # The voice providers install separately so independent cloud dependencies
   # cannot be omitted by recogniser resolution. Windows is a supported local-
   # dictation target, so the recogniser is a hard gate. Model weights remain an
   # explicit one-click download after installation.
@@ -730,14 +762,26 @@ build_backend_windows() {
   env PYTHONNOUSERSITE=1 PYTHONPATH= KIROCREW_SKIP_FRONTEND=1 \
     "$out/python.exe" -m pip install --prefer-binary \
     --no-warn-script-location --disable-pip-version-check \
-    "kirocrew[voice-aws] @ $root_uri" "imageio-ffmpeg==0.6.0"
+    "kirocrew[voice-aws] @ $root_uri"
   env PYTHONNOUSERSITE=1 PYTHONPATH= KIROCREW_SKIP_FRONTEND=1 \
     "$out/python.exe" -m pip install --prefer-binary \
     --only-binary pywhispercpp \
     --no-warn-script-location --disable-pip-version-check \
     "kirocrew[voice] @ $root_uri"
+  # The memory index's usearch ships Windows wheels; a sealed bundle cannot add
+  # it later, so it goes in now, and a target without a wheel ships without it
+  # (recall then reads every memory).
+  if ! env PYTHONNOUSERSITE=1 PYTHONPATH= KIROCREW_SKIP_FRONTEND=1 \
+      "$out/python.exe" -m pip install --prefer-binary \
+      --only-binary usearch,numkong \
+      --no-warn-script-location --disable-pip-version-check \
+      "kirocrew[memory-index] @ $root_uri"; then
+    log "No memory-index wheel for ${OS}/${want_arch:-$HOST_ARCH}; this bundle ships without the memory index."
+  fi
+  # The Feishu channel SDK is installed on first use, as in build_backend.
 
   sp="$out/Lib/site-packages"
+  install_desktop_decoder "$out/python.exe" "$sp" ""
   log "Staging dashboard dist into kiro_crew/static/dist…"
   mkdir -p "$sp/kiro_crew/static"
   ( cd "$sp/kiro_crew/static" && rm -rf dist && cp -R "$ROOT/website/dist" dist )
@@ -763,6 +807,17 @@ build_backend_windows() {
   # interactive cmd window keeps their own PYTHONPATH afterwards.
   mkdir -p "$out/bin"
   printf '@echo off\r\nsetlocal\r\nset "PYTHONPATH="\r\nset "PYTHONHOME="\r\n"%%~dp0..\\python.exe" -s -P -m kiro_crew %%*\r\n' > "$out/bin/kirocrew.cmd"
+  # pip also dropped Scripts\kirocrew.exe, whose embedded shebang is THIS build
+  # machine's absolute python.exe path, so it dies with "Fatal error in
+  # launcher" once the bundle is installed anywhere else. Replace it
+  # with the same relocatable shim: Scripts\ is one level below the bundle
+  # root like bin\, so "%~dp0..\python.exe" resolves the same interpreter.
+  rm -f "$out/Scripts/kirocrew.exe" "$out/Scripts/kirocrew-script.py"
+  printf '@echo off\r\nsetlocal\r\nset "PYTHONPATH="\r\nset "PYTHONHOME="\r\n"%%~dp0..\\python.exe" -s -P -m kiro_crew %%*\r\n' > "$out/Scripts/kirocrew.cmd"
+  # Every other pip console script in Scripts\ (httpx, pwcpp, tqdm, ...) has
+  # the same frozen shebang, and env.py puts Scripts\ on every agent's PATH.
+  # Turn each into a relocatable <name>.cmd; native uv.exe is left alone.
+  "$out/python.exe" -B -s "$ROOT/packaging/relocate_windows_scripts.py" --root "$out"
 
   log "Verifying self-containment ($(basename "$out"))…"
   PYTHONNOUSERSITE=1 "$out/python.exe" -s -P -m kiro_crew --version >/dev/null \
@@ -777,6 +832,7 @@ build_backend_windows() {
     rm -rf Lib/test Lib/idlelib Lib/tkinter Lib/turtledemo Lib/ensurepip Lib/lib2to3 \
            include libs tcl \
            Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/linux_aarch64 \
+           Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/linux_aarch64_dotprod \
            Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/linux_x86_64 \
            Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/macos_arm64 \
            Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/macos_x86_64 \
@@ -787,6 +843,9 @@ build_backend_windows() {
 
   # After pruning, so it validates what actually ships.
   stdlib_probe_gate "$out"
+  # The same notices as build_backend writes, after the prune for the same reason.
+  "$out/python.exe" -B -I "$ROOT/packaging/python_notices.py" \
+    --extra-licenses "$ROOT/packaging/python-licenses" --output "$out/THIRD-PARTY-NOTICES.txt"
 
   # Trace the real gateway import after the final prune and ship hash-based
   # (UNCHECKED) pycs for exactly that closure. Windows can consume these beside
@@ -796,14 +855,26 @@ build_backend_windows() {
   # checked-hash pyc makes the loader read and hash each .py in ADDITION to the
   # .pyc, which measured 43.55 MB and 1639 extra cold file opens per boot -- a
   # median 12.5 s on a cold file cache. Both hash modes ignore mtime, which is
-  # the property this needs; only the re-read is dropped. The posix tree above
-  # stays checked-hash: it is a different mechanism (whole tree, codesigned) and
-  # does not show the symptom.
+  # the property this needs; only the re-read is dropped. The POSIX trees above
+  # are checked-hash: a codesigned macOS bundle and a Linux package, neither of
+  # which shows the symptom. The Feishu SDK is not in the bundle; its on-demand
+  # install compiles its own caches (sdk_extras.py). The MCP stub is a second
+  # root: the gateway closure never imports its modules, and on a per-machine
+  # install the user cannot write a cache, so each stub start would compile them.
   log "Precompiling Windows gateway startup modules ($(basename "$out"))…"
   env PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH= \
     "$out/python.exe" -s "$ROOT/packaging/precompile_windows.py" \
-    --root "$out" --module kiro_crew.cli_server
+    --root "$out" --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub
 
+  # An update moves every installed file into %TEMP% first, and a file whose
+  # moved path passes MAX_PATH abandons the update (the script states the
+  # arithmetic). A cache written just above may be that deep, so
+  # drop each over-budget cache (its module compiles from source instead) and
+  # fail the build on any other over-budget file. -B: measuring writes nothing.
+  log "Checking the Windows update path budget ($(basename "$out"))…"
+  "$out/python.exe" -B -I "$ROOT/packaging/check_windows_path_budget.py" \
+    --root "$out" --prefix 'resources\backend-dist\kirocrew-backend' --prune-caches \
+    || { echo "ERROR: the backend payload has a path over the Windows update budget" >&2; exit 1; }
   echo "    $(basename "$out") size: $(du -sh "$out" 2>/dev/null | cut -f1)"
 }
 
@@ -935,7 +1006,7 @@ fi
 # ahead of the SKIP_ELECTRON return so a backend-only build cannot leave a
 # stale declaration behind for a hand-run electron-builder to pack. The baked
 # auth allowlist (step 3b2) is cleared the same way.
-rm -f "$ELECTRON_DIR/EXTERNALLY-MANAGED" "$ELECTRON_DIR/AUTH-SERVER-ALLOWLIST"
+rm -f "$ELECTRON_DIR/EXTERNALLY-MANAGED" "$ELECTRON_DIR/AUTH-SERVER-ALLOWLIST" "$ELECTRON_DIR/EDITION"
 
 if [ "${SKIP_ELECTRON:-0}" = "1" ]; then
   log "SKIP_ELECTRON=1 — backend(s) ready under $ELECTRON_DIR/backend-dist/"
@@ -972,21 +1043,33 @@ if [ -n "${KIROCREW_MANAGED_INSTALL_MARKER:-}" ]; then
     let parsed;
     try { parsed = JSON.parse(buf.toString("utf8")); } catch (e) { console.error(`marker is not JSON: ${e.message}`); process.exit(1); }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) { console.error("marker must be a JSON object"); process.exit(1); }
-    const allowed = ["managedBy", "updateCommand", "checkCommand"];
+    const allowed = ["managedBy", "updateCommand", "checkCommand", "relaunchPath", "updatePrompts"];
     // The reader TRIMS each field and slices it to a cap (auto-update.js:
     // MANAGED_BY_MAX_CHARS / UPDATE_COMMAND_MAX_CHARS / CHECK_COMMAND_MAX_CHARS).
     // Validate the value the reader will actually see: a whitespace-only
     // command would trim to nothing and turn the marker bare, and an over-cap
     // one would be truncated into a DIFFERENT command. Both are refused here.
-    const caps = { managedBy: 128, updateCommand: 512, checkCommand: 512 };
+    const caps = { managedBy: 128, updateCommand: 512, checkCommand: 512, relaunchPath: 1024 };
     for (const k of Object.keys(parsed)) {
       if (!allowed.includes(k)) { console.error(`marker has unknown field "${k}" (allowed: ${allowed.join(", ")})`); process.exit(1); }
       if (typeof parsed[k] !== "string") { console.error(`marker field "${k}" must be a string`); process.exit(1); }
       if (parsed[k].trim() !== parsed[k]) { console.error(`marker field "${k}" has leading/trailing whitespace the reader would trim`); process.exit(1); }
-      if (parsed[k].length > caps[k]) { console.error(`marker field "${k}" is ${parsed[k].length} chars; the reader caps at ${caps[k]} and would truncate the command`); process.exit(1); }
+      if (k in caps && parsed[k].length > caps[k]) { console.error(`marker field "${k}" is ${parsed[k].length} chars; the reader caps at ${caps[k]} and would truncate the command`); process.exit(1); }
     }
+    // The reader honours one updatePrompts value and ignores any other, which
+    // would ship the core update dialogs beside the edition widget meant to own them.
+    if ("updatePrompts" in parsed && parsed.updatePrompts !== "edition") { console.error("marker field \"updatePrompts\" must be \"edition\", the only value the reader honours"); process.exit(1); }
     if (!parsed.updateCommand) { console.error("marker has no updateCommand: it would disable updates without offering any"); process.exit(1); }
     if (!parsed.checkCommand) { console.error("marker has updateCommand but no checkCommand: every managed-lane check will fail; no update will ever be offered"); process.exit(1); }
+    // resolveRelaunchPath (auto-update.js) drops anything that is not absolute
+    // or ~/-relative, and the lane would then quietly relaunch the old path.
+    // The app may run on either platform family, so an absolute path in the
+    // form of either is accepted: C:/..., C:\..., \\server\share, /...
+    if ("relaunchPath" in parsed) {
+      const p = parsed.relaunchPath;
+      const path = require("path");
+      if (!(p.startsWith("~/") || path.posix.isAbsolute(p) || path.win32.isAbsolute(p))) { console.error("marker field \"relaunchPath\" must be an absolute path or start with ~/"); process.exit(1); }
+    }
   ' "$MARKER_SRC" || { echo "❌ KIROCREW_MANAGED_INSTALL_MARKER rejected: $MARKER_SRC" >&2; exit 1; }
   # Staged for THIS build only: electron-builder packs it below, and the copy
   # must not outlive the run -- a later build of a different edition from the
@@ -1020,10 +1103,31 @@ if [ -n "${KIROCREW_AUTH_SERVER_ALLOWLIST:-}" ]; then
     process.stdout.write(v);
   ' "$ELECTRON_DIR/auth-allowlist.js" "$KIROCREW_AUTH_SERVER_ALLOWLIST")" \
     || { echo "❌ KIROCREW_AUTH_SERVER_ALLOWLIST rejected: $KIROCREW_AUTH_SERVER_ALLOWLIST" >&2; exit 1; }
-  trap 'rm -f "$ELECTRON_DIR/EXTERNALLY-MANAGED" "$ELECTRON_DIR/AUTH-SERVER-ALLOWLIST"' EXIT
+  trap 'rm -f "$ELECTRON_DIR/EXTERNALLY-MANAGED" "$ELECTRON_DIR/AUTH-SERVER-ALLOWLIST" "$ELECTRON_DIR/EDITION"' EXIT
   printf '%s\n' "$AUTH_ALLOWLIST" > "$ELECTRON_DIR/AUTH-SERVER-ALLOWLIST"
   log "Baking AUTH-SERVER-ALLOWLIST into the app: $AUTH_ALLOWLIST"
 fi
+
+# --- 3b3. Baked EDITION (lts only) -------------------------------------------
+# The same stamp the backend's kiro_crew/edition.py gets from setup.py:
+# KIROCREW_BUILD_EDITION (`make desktop EDITION=lts`). An LTS build
+# stages $ELECTRON_DIR/EDITION, packed into app.asar by package.json's `files`
+# list and read by website/electron/edition.js, so the app gives its local
+# gateway time for the login and policy checks it runs before binding. An oss
+# build stages nothing, so its app is unchanged. Any other value fails the
+# build, as setup.py refuses it. Removed on exit with the other baked inputs.
+case "${KIROCREW_BUILD_EDITION:-oss}" in
+  oss) ;;
+  lts)
+    trap 'rm -f "$ELECTRON_DIR/EXTERNALLY-MANAGED" "$ELECTRON_DIR/AUTH-SERVER-ALLOWLIST" "$ELECTRON_DIR/EDITION"' EXIT
+    printf 'lts\n' > "$ELECTRON_DIR/EDITION"
+    log "Baking EDITION=lts into the app"
+    ;;
+  *)
+    echo "❌ KIROCREW_BUILD_EDITION must be oss or lts, not: ${KIROCREW_BUILD_EDITION}" >&2
+    exit 1
+    ;;
+esac
 
 # --- 3c. Bundle kiro-cli into the app resources (opt-in) ----------------------
 # OFF by default. The shipped app detects the kiro-cli the user installed, and
@@ -1052,8 +1156,8 @@ fi
 # KIROCREW_KIRO_BIN operator override (kiro_cli.known_kiro_cli_dirs). Without
 # the payload the shell exports nothing and the app is detect-only.
 #
-# Payload budget: the macOS universal DMG download is ~360 MB and each Linux zip
-# ~160 MB. The Windows MSI is ~190 MB and expands to one executable. What is
+# Payload budget: the macOS universal DMG download is ~375 MB and each Linux zip
+# ~165 MB. The Windows MSI is ~385 MB and expands to one executable. What is
 # staged is one binary. On macOS that lands the signing zip near 1 GB;
 # packaging/signing/sign.sh's poll window and sign-and-notarize.yml's job timeout
 # are sized for that. A kiro-cli release that grows past it shows up as a signing
@@ -1068,9 +1172,9 @@ KIRO_CLI_MANIFEST_URL="$KIRO_CLI_RELEASE_BASE/latest/manifest.json"
 # sha256sum format, keyed
 # by the artifact's release path, <version>/<file> -- the manifest's own
 # download field. Upstream hosts every release under that prefix
-# (<base>/<version>/<file>) but publishes a manifest -- the only
-# document naming sha256s -- for "latest" alone, so a pinned build fetches the
-# pinned version's own artifact URL and verifies it against the committed sha:
+# (<base>/<version>/<file>) but publishes a manifest for "latest" alone, so a
+# pinned build fetches the pinned version's own artifact URL and verifies it
+# against the committed sha:
 # it never reads the mutable manifest, and a hotfix rebuild of an older tag
 # keeps working after upstream releases. A version bump without the matching
 # sha lines fails the sha check, closed. KIRO_CLI_VERSION overrides the file
@@ -1222,7 +1326,7 @@ print(p["sha256"])' "$cache/manifest.json" "$file")"
   elif [ "$OS" = "windows" ]; then
     # Administrative extraction lays out the MSI payload without installing it:
     # no PATH or registry writes, and no dependency on a pre-existing kiro-cli.
-    # The verified 2.27.1 MSI has no custom actions and carries one executable.
+    # The verified 2.37.1 MSI has no custom actions and carries one executable.
     local tmp archive_win tmp_win extracted
     tmp="$(mktemp -d)"
     archive_win="$(cygpath -w "$archive")"
@@ -1254,33 +1358,44 @@ print(p["sha256"])' "$cache/manifest.json" "$file")"
     # Stage the four beside the executable, where the loader looks first. This
     # is the deployment the bundle already relies on elsewhere: the Python
     # runtime it ships carries vcruntime140.dll next to its own interpreter,
-    # for the same reason.
+    # for the same reason. They come from Microsoft's redistributable, pinned
+    # in packaging/vc-runtime-pin.json (installer and each DLL sha256-verified,
+    # fail closed), never from this build host's System32: the application
+    # directory wins over System32, so a stale host copy would shadow a user's
+    # newer runtime. vc_runtime.py also records the version in
+    # VC-RUNTIME-VERSION beside BUNDLED-VERSION.
     #
     # The runtime is one of two things the executable needs and the MSI does not
     # bring. The other is DirectML: it imports DMLCreateDevice1 from
     # directml.dll as a static import, so the loader resolves it before main.
-    # That one is left to the host because it is an OS component on desktop
-    # Windows, which is where the app runs and what an unbundled kiro-cli
-    # install already relies on -- but a build host without it (a Windows Server
-    # Core image carries none) needs it supplied, and the probe below is where
-    # that shows up.
-    local crt_dir crt
-    local -a crt_missing=()
-    crt_dir="$(cygpath -u "${SYSTEMROOT:-${WINDIR:-C:\\Windows}}")/System32"
-    for crt in vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_1.dll; do
-      if [ -f "$crt_dir/$crt" ]; then
-        cp -a "$crt_dir/$crt" "$dest/$crt"
-      else
-        crt_missing+=("$crt")
-      fi
-    done
-    if [ "${#crt_missing[@]}" -ne 0 ]; then
-      echo "ERROR: this build host has no Visual C++ runtime to stage beside kiro-cli" >&2
-      echo "       $crt_dir lacks: ${crt_missing[*]}" >&2
-      echo "       kiro-cli.exe imports them and cannot start without them." >&2
-      echo "       Install the Visual C++ 2015-2022 x64 redistributable." >&2
-      exit 1
+    # DirectML is deliberately NOT bundled: it is an OS component on desktop
+    # Windows, which is where the app runs and what upstream's own standalone
+    # kiro-cli installer relies on too. A build host without it (a Windows
+    # Server Core image carries none) needs it supplied, and the probe below is
+    # where that shows up.
+    #
+    # Fetched exactly like the kiro-cli archive above: a sha-verified cache
+    # entry, else a fresh download into a cache-local temp file renamed into
+    # place only once it verifies.
+    local vcrt_cache vcrt_source vcrt_sha vcrt_url vcrt_bundle vcrt_fresh
+    vcrt_cache="$HOME/.cache/kirocrew-build/vc-runtime"
+    mkdir -p "$vcrt_cache"
+    vcrt_source="$(python3 "$ROOT/packaging/vc_runtime.py" source)"
+    # Native Windows Python prints CRLF; command substitution removes only LF.
+    vcrt_source="${vcrt_source%$'\r'}"
+    vcrt_sha="${vcrt_source%% *}"
+    vcrt_url="${vcrt_source#* }"
+    vcrt_bundle="$vcrt_cache/$vcrt_sha-VC_redist.x64.exe"
+    if [ ! -f "$vcrt_bundle" ] || ! kiro_cli_sha_ok "$vcrt_sha" "$vcrt_bundle"; then
+      vcrt_fresh="$(mktemp "$vcrt_cache/.download.XXXXXX")"
+      curl --proto '=https' --tlsv1.2 -fsSL "$vcrt_url" -o "$vcrt_fresh"
+      kiro_cli_sha_ok "$vcrt_sha" "$vcrt_fresh" \
+        || { rm -f "$vcrt_fresh"; echo "ERROR: VC++ redistributable sha256 mismatch: refusing to bundle" >&2; exit 1; }
+      rm -f "$vcrt_bundle"
+      mv -f "$vcrt_fresh" "$vcrt_bundle"
     fi
+    python3 "$ROOT/packaging/vc_runtime.py" stage "$(cygpath -w "$dest")" \
+      --bundle "$(cygpath -w "$vcrt_bundle")"
   else
     local tmp
     tmp="$(mktemp -d)"
@@ -1447,14 +1562,29 @@ fi
 # the same code `kirocrew kas install` runs, so the staged tree is byte-for-byte
 # what an install would lay down and the backend reads it with the same reader.
 #
-# Layout mirrors the backend trees: one root per architecture on a universal
-# macOS build (backend-dist/kas-arm64/, backend-dist/kas-x64/: Node ships no
-# universal binary, the engine's own JS is shared), backend-dist/kas/ otherwise.
-# Each root holds <version>/{bundle,node,install.json} plus a BUNDLED-VERSION
-# provenance file beside it, which the Electron shell reads to know which
-# version directory's record to check (gateway-env.js, bundledKasEnvironment)
-# before it exports KIROCREW_BUNDLED_KAS_DIR. The backend ranks the data home's own
-# install ahead of this root, so `kirocrew kas install` keeps working in the app.
+# One root, backend-dist/kas/, on every build. It holds
+# <version>/{bundle,node,install.json} and the engine's notices
+# (<version>/THIRD-PARTY-NOTICES.txt, packaging/kas_notices.py), plus a
+# BUNDLED-VERSION provenance file beside them, which the Electron shell reads to
+# know which version directory's record to check (gateway-env.js,
+# bundledKasEnvironment) before it exports KIROCREW_BUNDLED_KAS_DIR. The backend
+# ranks the data home's own install ahead of this root, so `kirocrew kas install`
+# keeps working in the app.
+#
+# A universal macOS build stages the engine ONCE: the engine tarball is already
+# darwin-universal, and make_universal_node `lipo -create`s the arm64 and x64
+# Node builds into one Mach-O at the record's node_bin path, probing each slice
+# through `arch`, then trims the tree to what runs (trim_for_shipping): Node's
+# binary and license, the engine minus its C sources, headers, source maps and
+# web-tree-sitter's debug build. A Windows build is trimmed too: an
+# update moves every installed file into %TEMP% first, and the deepest files of
+# Node's distribution (npm's own node_modules) are too deep to move, so the
+# Windows stage is also measured against the update path budget. Any other
+# single-arch build stages the tree as `kirocrew kas install` lays it down,
+# untrimmed. The universal staged tree
+# holds only regular files and directories -- no symlink, no hardlink (the
+# macOS signing service refuses a bundle with shared trees); the gate after the
+# installer fails the universal build on either.
 #
 # BUNDLE_KAS=0 opts a build out; the switch then needs `kirocrew kas install`
 # first, exactly as a pip install does. Fetches from KAS_BUNDLE_URL (default:
@@ -1462,8 +1592,9 @@ fi
 # the manifest digest is the pin, so nothing stale can be reused by mistake.
 #   $1 = backend tree (its python runs the installer)   $2 = dest root
 #   $3 = platform.system() name   $4 = platform.machine() name
+#   $5 = "universal" to lipo both Mac Node builds into one binary (Darwin only)
 stage_kas_bundle() {
-  local tree="$1" dest="$2" system="$3" machine="$4" py
+  local tree="$1" dest="$2" system="$3" machine="$4" universal="${5:-}" py links kas_version
   if [ -x "$tree/bin/python3.12" ]; then
     py="$tree/bin/python3.12"
   elif [ -x "$tree/python.exe" ]; then
@@ -1477,7 +1608,7 @@ stage_kas_bundle() {
   # Paths and names reach Python via argv, never string splicing. -I (isolated):
   # no user site, no PYTHONPATH, no PYTHON* env, so `kiro_crew` resolves to the
   # backend this build just installed and nothing else on the build host.
-  "$py" -I - "$dest" "$system" "$machine" "${KAS_BUNDLE_URL:-}" <<'PY'
+  "$py" -I - "$dest" "$system" "$machine" "${KAS_BUNDLE_URL:-}" "$universal" <<'PY'
 import sys
 from pathlib import Path
 
@@ -1486,31 +1617,67 @@ from kiro_crew.acp.kas_pin import KAS_PIN_MANIFEST_SHA256, KAS_PIN_VERSION
 from kiro_crew.config.sections import KAS_BUNDLE_DEFAULT_URL
 
 dest, system, machine, base = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+universal = sys.argv[5] == "universal"
 base = base or KAS_BUNDLE_DEFAULT_URL
-print(f"    KAS {KAS_PIN_VERSION} for {system}/{machine} from {base}")
+print(f"    KAS {KAS_PIN_VERSION} for {system}/{machine}{' + universal Node' if universal else ''} from {base}")
 manifest, url = kas_bundle.fetch_manifest(
     base, version=KAS_PIN_VERSION, sha256=KAS_PIN_MANIFEST_SHA256
 )
 installed = kas_bundle.install_bundle(
     manifest, source=url, root=dest, system=system, machine=machine
 )
+if universal:
+    installed = kas_bundle.make_universal_node(manifest, installed, source=url)
+if universal or system == "Windows":
+    freed = kas_bundle.trim_for_shipping(installed)
+    print(f"    trimmed {freed / 1048576:.0f} MiB the engine never runs")
 # Re-read through the same reader the gateway will use: a tree the reader
 # rejects is a build error here, not a refusal on the user's first prompt.
 again = kas_bundle.installed_bundle(root=dest, version=KAS_PIN_VERSION)
 assert again is not None and again.acp_server == installed.acp_server, "staged tree does not read back"
+assert again.node_bin == installed.node_bin, "staged Node does not read back"
 (dest / "BUNDLED-VERSION").write_text(KAS_PIN_VERSION + "\n", encoding="utf-8")
 print(f"    engine: {installed.acp_server.relative_to(dest)}")
 print(f"    node:   {installed.node_bin.relative_to(dest)} (v{installed.node_version})")
 PY
+  # After the staging (and any trim), so the notices name only
+  # files that ship: Node's license and every npm package's license files. A
+  # package with no license text fails the build.
+  kas_version="$(cat "$dest/BUNDLED-VERSION")"
+  # Native Windows Python writes CRLF; command substitution removes only LF.
+  kas_version="${kas_version%$'\r'}"
+  "$py" -B -I "$ROOT/packaging/kas_notices.py" --extra-licenses "$ROOT/packaging/kas-licenses" \
+    --output "$dest/$kas_version/THIRD-PARTY-NOTICES.txt"
   kiro_cli_layout_gate "$dest"
+  if [ "$system" = "Windows" ]; then
+    # The update path budget the backend payload is held to (build_backend_windows).
+    "$py" -B -I "$ROOT/packaging/check_windows_path_budget.py" --root "$dest" --prefix 'resources\backend-dist\kas' \
+      || { echo "ERROR: the staged KAS tree has a path over the Windows update budget" >&2; exit 1; }
+  fi
+  if [ "$universal" = "universal" ]; then
+    # Only regular files and directories: a symlink or a hardlinked file inside
+    # the universal app is what the macOS signing service refuses. A single-arch
+    # tree (untrimmed outside Windows, Node's bin links included) is not checked
+    # here.
+    links="$(find "$dest" \( -type l -o \( -type f -links +1 \) \) -print 2>/dev/null | head -5)"
+    if [ -n "$links" ]; then
+      echo "ERROR: the staged KAS tree carries a symlink or hardlink the signer refuses:" >&2
+      printf '       %s\n' "$links" >&2
+      exit 1
+    fi
+  fi
+  if [ "$universal" = "universal" ]; then
+    echo "    node slices: $(lipo -archs "$dest/$(cat "$dest/BUNDLED-VERSION")"/node/*/bin/node)"
+  fi
   echo "    staged KAS bundle -> backend-dist/$(basename "$dest")/ ($(du -sh "$dest" 2>/dev/null | cut -f1))"
 }
 
 if [ "${BUNDLE_KAS:-1}" = "1" ]; then
   log "Staging the pinned KAS engine bundle…"
   if [ "$UNIVERSAL" = "1" ]; then
-    stage_kas_bundle "$ELECTRON_DIR/backend-dist/kirocrew-backend-arm64" "$ELECTRON_DIR/backend-dist/kas-arm64" Darwin arm64
-    stage_kas_bundle "$ELECTRON_DIR/backend-dist/kirocrew-backend-x64" "$ELECTRON_DIR/backend-dist/kas-x64" Darwin x86_64
+    # The arm64 tree's interpreter runs the installer natively; the x64 Node
+    # slice is probed under Rosetta, as the x64 backend gate is.
+    stage_kas_bundle "$ELECTRON_DIR/backend-dist/kirocrew-backend-arm64" "$ELECTRON_DIR/backend-dist/kas" Darwin arm64 universal
   else
     case "$OS" in
       darwin)  KAS_SYSTEM=Darwin ;;
@@ -1522,6 +1689,12 @@ if [ "${BUNDLE_KAS:-1}" = "1" ]; then
     stage_kas_bundle "$ELECTRON_DIR/backend-dist/kirocrew-backend" "$ELECTRON_DIR/backend-dist/kas" "$KAS_SYSTEM" "$KAS_MACHINE"
   fi
 else
+  # Engine guarantee (#39623): CI never builds a desktop artifact without its
+  # engine, so no release can ship one. A local build may still opt out.
+  if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    echo "ERROR: BUNDLE_KAS=0 is refused in CI: every desktop artifact must carry the pinned KAS engine" >&2
+    exit 1
+  fi
   log "BUNDLE_KAS=0: app ships without a bundled KAS engine"
 fi
 
@@ -1627,6 +1800,26 @@ log "Packaging desktop app (electron-builder, version: $KC_VERSION)…"
       # packaged shortcuts and the running process finally agree.
       "-c.win.appId=com.amazon.kiro.crew.nightly"
     )
+  elif [ "$PRODUCT_NAME" = "KiroCrew LTS" ]; then # brand-ok -- product name
+    # Same side-by-side identity split as nightly above, for the same reasons
+    # and with the same shared macOS appId (no new signing identifier). The
+    # standard icon: the name and the About channel row tell the editions apart.
+    # The Windows appId is package.json's build.appId plus ".lts", read here so
+    # the base ID has one source. nsis.guid is UUID v5 of that appId in
+    # electron-builder's namespace, the same derivation as nightly's.
+    BASE_APP_ID="$(node -p 'require(process.argv[1]).build.appId' "$ELECTRON_DIR/package.json")"
+    [ -n "$BASE_APP_ID" ] || { echo "ERROR: website/electron/package.json has no build.appId" >&2; exit 1; }
+    EB_ARGS+=(
+      "-c.productName=KiroCrew LTS" # brand-ok -- product name
+      "-c.mac.extendInfo.CFBundleDisplayName=Kiro Crew LTS"
+      "-c.deb.packageName=kirocrew-lts"
+      "-c.rpm.packageName=kirocrew-lts"
+      "-c.linux.executableName=kirocrew-desktop-lts"
+      "-c.extraMetadata.desktopName=kirocrew-desktop-lts.desktop"
+      "-c.extraMetadata.name=kirocrew-desktop-lts"
+      "-c.nsis.guid=fec201a5-e96c-5955-8d08-750be2d446a1"
+      "-c.win.appId=${BASE_APP_ID}.lts"
+    )
   fi
   # Start from a pristine output dir. A prior interrupted universal build can
   # leave dist/mac-universal-<arch>-temp dirs behind (with a .DS_Store inside);
@@ -1639,11 +1832,13 @@ log "Packaging desktop app (electron-builder, version: $KC_VERSION)…"
   rm_rf_resilient dist
 
   # Each electron-builder invocation below goes through
-  # run_electron_builder_with_retry (defined above, alongside rm_rf_resilient)
-  # so the macOS .DS_Store/ENOTEMPTY race AND transient network/TLS failures
-  # in electron-builder's own mid-build fetches are both retried, not just
-  # the former.
+  # run_electron_builder_with_retry (packaging/desktop-electron-builder.sh)
+  # so the macOS .DS_Store/ENOTEMPTY race, dmgbuild's "Resource busy" eject
+  # and transient network/TLS failures in electron-builder's own mid-build
+  # fetches are all retried.
   if [ "$OS" = "darwin" ]; then
+    # Creates node_modules/electron/dist for mac.extraResources; npm ci does not.
+    node node_modules/electron/install.js
     EB_ARGS+=( --mac )
     if [ "$UNIVERSAL" = "1" ]; then
       EB_ARGS+=( --universal )
@@ -1664,8 +1859,8 @@ log "Packaging desktop app (electron-builder, version: $KC_VERSION)…"
       # process.arch cannot tell a single-arch app from the universal one
       # (both answer "arm64" on Apple Silicon), and the feed the app must
       # follow differs -- website/electron/auto-update.js reads this field
-      # and, when set, resolves feed/<channel>/<arch>/latest-mac.yml instead
-      # of the universal channel file. Universal builds leave it unset.
+      # and, when set, resolves feed/<channel>/<arch>/latest-mac.yml. Universal
+      # builds leave it unset and follow their host's arch instead.
       EB_ARGS+=(
         "--${EB_ARCH}"
         '-c.mac.artifactName=${productName}-${version}-${arch}-mac.${ext}'
@@ -1682,12 +1877,23 @@ log "Packaging desktop app (electron-builder, version: $KC_VERSION)…"
     # AppImage and the deb do not both claim the label of whichever was built
     # last. Targets are named explicitly rather than letting package.json's
     # target array drive a single invocation, because a single invocation shares
-    # one stamped backend tree between both artifacts.
+    # one stamped backend tree between both artifacts. Each target also gets its
+    # own overrides from linux_target_eb_args (defined with LINUX_TARGET_DISTS);
+    # deb and rpm get none.
     for pair in "${LINUX_TARGET_DISTS[@]}"; do
       target="${pair%%:*}"; dist="${pair##*:}"
+      TARGET_EB_ARGS=()
+      while IFS= read -r arg; do
+        [ -n "$arg" ] && TARGET_EB_ARGS+=( "$arg" )
+      done < <(linux_target_eb_args "$target" "$PRODUCT_NAME")
+      LINUX_EB_ARGS=()
+      while IFS= read -r arg; do
+        LINUX_EB_ARGS+=( "$arg" )
+      done < <(drop_overridden_eb_args ${TARGET_EB_ARGS[@]+"${TARGET_EB_ARGS[@]}"} -- "${EB_ARGS[@]}")
       log "Packaging Linux ${target} (dist=${dist})…"
       restamp_backends "$dist"
-      run_electron_builder_with_retry "${EB_ARGS[@]}" --linux "$target"
+      run_electron_builder_with_retry "${LINUX_EB_ARGS[@]}" \
+        ${TARGET_EB_ARGS[@]+"${TARGET_EB_ARGS[@]}"} --linux "$target"
     done
   fi
 )
@@ -1716,6 +1922,35 @@ if [ "$OS" = "darwin" ] && { [ "$UNIVERSAL" = "1" ] || [ -n "${TARGET_ARCH:-}" ]
     echo "    $APP_BIN: $LIPO_ARCHS"
   else
     echo "ERROR: shell binary is not ${TARGET_ARCH}-only (lipo -archs: $LIPO_ARCHS)" >&2
+    exit 1
+  fi
+fi
+
+# macOS universal update-zip size gate. The zip is the update payload, and the
+# Squirrel.Mac inside every INSTALLED app (Electron 43 and 44.0-44.6) downloads
+# it into one NSData whose capacity doubles as it grows: past 1 GiB it asks for
+# 2 GiB, which Electron's PartitionAlloc refuses by design, and the running app
+# dies mid-update. The install is performed by the OLD app's Squirrel, so a
+# newer Electron in THIS build does not help the users receiving it; only the
+# artifact's size does.
+#
+# 1000 MiB leaves 24 MiB below the 1024 MiB cliff for the bytes signing and
+# notarization add (sign-and-notarize.yml rebuilds the zip with ditto after
+# signing). Lowering the ceiling is fine; raising it past 1024 MiB ships the crash.
+if [ "$OS" = "darwin" ] && [ "$UNIVERSAL" = "1" ]; then
+  MAC_ZIP_MAX_MIB=1000
+  MAC_ZIP="$(find "$ELECTRON_DIR/dist" -maxdepth 1 -name '*-mac.zip' -print -quit 2>/dev/null)"
+  if [ -z "$MAC_ZIP" ]; then
+    echo "ERROR: no *-mac.zip under $ELECTRON_DIR/dist to size-check" >&2
+    exit 1
+  fi
+  MAC_ZIP_BYTES="$(stat -f%z "$MAC_ZIP")"
+  MAC_ZIP_MIB=$(( MAC_ZIP_BYTES / 1048576 ))
+  echo "    $(basename "$MAC_ZIP"): ${MAC_ZIP_BYTES} bytes, ${MAC_ZIP_MIB} MiB (ceiling ${MAC_ZIP_MAX_MIB} MiB; the installed updater's cliff is 1024 MiB)"
+  if [ "$MAC_ZIP_MIB" -ge "$MAC_ZIP_MAX_MIB" ]; then
+    echo "ERROR: the universal update zip is ${MAC_ZIP_MIB} MiB, at or over the ${MAC_ZIP_MAX_MIB} MiB ceiling." >&2
+    echo "       Every installed app's Squirrel.Mac crashes on a zip past 1 GiB." >&2
+    echo "       Shrink the payload (du -sh backend-dist/* names the trees); do not raise the ceiling." >&2
     exit 1
   fi
 fi

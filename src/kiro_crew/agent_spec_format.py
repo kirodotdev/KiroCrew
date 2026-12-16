@@ -33,6 +33,8 @@ body text and configuration never leaks into the prompt.
 from __future__ import annotations
 
 import codecs
+import hashlib
+import json
 import math
 import os
 import re
@@ -41,7 +43,7 @@ from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
-from kiro_crew.user_json import loads_user_json
+from kiro_crew.user_json import loads_user_json, loads_user_jsonc
 from kiro_crew.yaml_safe import NoAliasSafeLoader
 
 #: Suffixes an agents directory entry may carry, lower-case. ``.json`` is the
@@ -50,6 +52,10 @@ JSON_SUFFIX = ".json"
 MARKDOWN_SUFFIX = ".md"
 AGENT_SPEC_SUFFIXES: tuple[str, ...] = (JSON_SUFFIX, MARKDOWN_SUFFIX)
 NATIVE_SKILL_ALIAS_PREFIX = "kirocrew-skill-view-"
+#: Prefix of the launch copy a palette-opened app agent runs under on kiro-cli
+#: (:mod:`kiro_crew.apps.agent_launch`). Reserved like the skill-view prefix: a
+#: checkout may not claim it, and no roster offers it.
+APP_AGENT_LAUNCH_PREFIX = "kirocrew-app-launch-"
 
 #: The ``kirocrew-skill-view-*`` alias count at or above which the projection
 #: stops minting new views and falls back to the authored agent, and which the
@@ -70,7 +76,57 @@ NATIVE_SKILL_ALIAS_PREFIX = "kirocrew-skill-view-"
 #: ceiling a spawn falls back to the authored agent, so it is set well above
 #: that -- a host that trips it has several workspaces' worth of distinct views
 #: live at once, or a leak the doctor names.
+#:
+#: This is the FLOOR of the ceiling: :func:`skill_view_ceiling` raises it to
+#: :data:`SKILL_VIEW_CEILING_PER_AGENT` views per authored agent, because one
+#: view per agent is the steady state, so a fixed number below that trips on a
+#: host with many agents before anything has leaked.
 SKILL_VIEW_PROJECTION_CEILING = 128
+
+#: How many views per authored agent the ceiling allows: the agent's current
+#: view plus room for one more generation while an edit's old view drains.
+SKILL_VIEW_CEILING_PER_AGENT = 2
+
+# A bound on the authored-agent scan, so one huge directory cannot stall a spawn.
+_AUTHORED_AGENT_SCAN_LIMIT = 65536
+
+
+def count_authored_agent_files(directory: Path) -> int:
+    """How many authored agent specs (either form, not skill views) *directory* holds.
+
+    One bounded ``os.scandir`` over regular files by name only, so the
+    projection and the doctor size the ceiling from the same number. A
+    ``.json``/``.md`` pair with one stem is one agent. An unreadable directory
+    counts zero, which leaves the ceiling at its floor.
+    """
+    stems: set[str] = set()
+    seen = 0
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                seen += 1
+                if seen > _AUTHORED_AGENT_SCAN_LIMIT:
+                    break
+                name = entry.name
+                if (
+                    is_agent_spec_name(name)
+                    and not is_native_skill_alias_name(name)
+                    and entry.is_file(follow_symlinks=False)
+                ):
+                    stems.add(spec_stem(name).casefold())
+    except OSError:
+        return 0
+    return len(stems)
+
+
+def skill_view_ceiling(authored_agents: int, floor: int = SKILL_VIEW_PROJECTION_CEILING) -> int:
+    """The skill-view count at which projection falls back to authored agents.
+
+    *floor* when a host has few agents, otherwise
+    :data:`SKILL_VIEW_CEILING_PER_AGENT` views per authored agent.
+    """
+    return max(floor, SKILL_VIEW_CEILING_PER_AGENT * max(authored_agents, 0))
+
 
 _FRONTMATTER_CLOSE_RE = re.compile(r"^---[ \t]*\r?$", re.MULTILINE)
 
@@ -180,6 +236,17 @@ def is_native_skill_alias_name(name: str) -> bool:
     the test on the stem.
     """
     return name.startswith(NATIVE_SKILL_ALIAS_PREFIX)
+
+
+def is_app_agent_launch_name(name: str) -> bool:
+    """Whether *name* (an agent name or a directory entry name) is an app launch copy.
+
+    Unlike a skill-view alias, a launch copy stays in the directory walks: it is
+    the spec kiro-cli runs, so every reader that resolves the running agent by
+    name must find it. Only the rosters leave it out
+    (``agent_discovery.is_internal_agent_spec``).
+    """
+    return name.startswith(APP_AGENT_LAUNCH_PREFIX)
 
 
 def is_markdown_spec(path: str | Path) -> bool:
@@ -385,10 +452,8 @@ def parse_markdown_spec(text: str) -> dict[str, Any]:
     except yaml.YAMLError as exc:
         raise ValueError(f"markdown agent spec frontmatter is not valid YAML: {exc}") from exc
     except RecursionError as exc:
-        # PyYAML composes and constructs nested collections recursively, so a
-        # frontmatter nested hundreds of levels deep (well within the size cap)
-        # exhausts the interpreter stack. That is bad content, not a crash the
-        # caller should see: same class as any other unparseable frontmatter.
+        # The shared loader refuses nesting past its cap as a YAMLError above, so
+        # the composer stays far from the stack limit; this stays the last line.
         raise ValueError("markdown agent spec frontmatter is nested too deeply") from exc
     if loaded is None:
         loaded = {}
@@ -419,22 +484,32 @@ def parse_markdown_spec(text: str) -> dict[str, Any]:
     return spec
 
 
-def parse_agent_spec_text(text: str, path: str | Path) -> Any:
+def parse_agent_spec_text(text: str, path: str | Path, *, as_written: bool = False) -> Any:
     """Parse *text* as the spec form *path*'s suffix names.
 
     Returns whatever the document holds -- callers reject a non-dict exactly as
     they did for JSON -- and raises ``ValueError`` for either form's syntax
     errors, so one ``except ValueError`` covers both. A path with neither
     suffix is parsed as JSON, the historical behaviour of every caller.
+
+    *as_written* skips the ``excludedTools`` reading below, for a checker that
+    reports the shape the file holds (``kirocrew agent validate``).
     """
-    if is_markdown_spec(path):
-        return parse_markdown_spec(text)
-    return loads_user_json(text)
+    spec = parse_markdown_spec(text) if is_markdown_spec(path) else loads_user_json(text)
+    if not as_written and isinstance(spec, dict) and isinstance(spec.get("excludedTools"), str):
+        # A hand-written ``"excludedTools": "@server"`` is a deny list in the wrong
+        # shape. Every reader takes a non-list as "nothing excluded", so it would
+        # silently grant what the operator meant to withhold. Read it as the
+        # comma-separated list the markdown ``tools`` string already is. The key
+        # stays even when empty: kiro-cli tells the v3 format by the key alone.
+        # It is still a mistake: validate reports it, and kiro-cli reads the file.
+        spec["excludedTools"] = [t.strip() for t in spec["excludedTools"].split(",") if t.strip()]
+    return spec
 
 
-def parse_agent_spec_bytes(raw: bytes, path: str | Path) -> Any:
+def parse_agent_spec_bytes(raw: bytes, path: str | Path, *, as_written: bool = False) -> Any:
     """:func:`parse_agent_spec_text` over UTF-8 bytes; ``UnicodeDecodeError`` propagates."""
-    return parse_agent_spec_text(raw.decode("utf-8"), path)
+    return parse_agent_spec_text(raw.decode("utf-8"), path, as_written=as_written)
 
 
 # MCP env keys whose VALUE a launcher re-stamps on every launch (a per-launch
@@ -454,3 +529,82 @@ def volatile_env_keys() -> frozenset[str]:
     """The MCP env keys whose values identity digests and fingerprints ignore (see above)."""
     extra = os.environ.get(_VOLATILE_ENV_VAR, "")
     return _VOLATILE_ENV_KEYS_DEFAULT | {k.strip() for k in extra.split(",") if k.strip()}
+
+
+#: What a volatile env value hashes as. A fixed marker rather than omission, so the
+#: key's presence is still part of the fingerprint while its per-launch value is not.
+_VOLATILE_VALUE_SENTINEL = "<volatile>"
+
+
+def without_volatile_mcp_entry_env(entry: Any, volatile: frozenset[str] | None = None) -> Any:
+    """One ``mcpServers`` entry with its per-launch env nonce VALUES replaced.
+
+    The per-entry half of :func:`without_volatile_mcp_env`, for a hash of one
+    declared server (the MCP declaration watch's launch digest,
+    ``mcp_gateway.folder_use._launch_digest``). The same list and the same marker,
+    so the two cannot disagree about what a changed value is. An entry that is not
+    a dict, has no ``env`` dict or holds no listed key is returned as it is.
+    *volatile* is :func:`volatile_env_keys` when omitted; a caller hashing many
+    entries passes one read.
+    """
+    env = entry.get("env") if isinstance(entry, dict) else None
+    if not isinstance(env, dict):
+        return entry
+    if volatile is None:
+        volatile = volatile_env_keys()
+    if not any(str(key) in volatile for key in env):
+        return entry
+    return {
+        **entry,
+        "env": {
+            key: (_VOLATILE_VALUE_SENTINEL if str(key) in volatile else value)
+            for key, value in env.items()
+        },
+    }
+
+
+def without_volatile_mcp_env(document: dict[str, Any]) -> dict[str, Any]:
+    """*document* with per-launch MCP env nonce VALUES replaced, so they cannot move a hash.
+
+    A launcher may re-stamp a nonce into an ``mcpServers`` entry's ``env`` on every
+    session launch (``AIM_CREDS_AGENT_INJECTION`` is written into every agent spec the
+    launcher manages). A nonce is not a grant: the ACP skill views already leave those
+    keys out of their identity digests through :func:`volatile_env_keys`, and a hash
+    taken through this follows the same list.
+
+    Only the VALUE is normalized; the key stays in the hash, so a document that drops
+    the key altogether still hashes differently. Every other env value still counts: a
+    rotated credential is a different grant.
+    """
+    servers = document.get("mcpServers")
+    if not isinstance(servers, dict):
+        return document
+    volatile = volatile_env_keys()
+    stripped = {
+        name: without_volatile_mcp_entry_env(entry, volatile) for name, entry in servers.items()
+    }
+    return {**document, "mcpServers": stripped}
+
+
+def mcp_file_digest(raw: bytes) -> bytes:
+    """SHA-256 of one MCP config file, with the value of a per-launch env nonce left out.
+
+    What tells whether a file the agent specs are built from was edited: the default
+    agent's session start and the MCP declaration watch compare it with an earlier
+    answer and rebuild the specs when it differs. Hashing the nonce made every launch
+    read as an edit, so the specs were rebuilt after each one. Only that value is left
+    out (:func:`without_volatile_mcp_env`): the key itself, every other ``env`` value
+    and the rest of the file still count. A file that holds no such key, or that does
+    not parse, is hashed as its bytes.
+    """
+    try:
+        data = loads_user_jsonc(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return hashlib.sha256(raw).digest()
+    if not isinstance(data, dict):
+        return hashlib.sha256(raw).digest()
+    stable = without_volatile_mcp_env(data)
+    if stable == data:
+        return hashlib.sha256(raw).digest()
+    # Key order is kept, so a reordered file still reads as changed.
+    return hashlib.sha256(json.dumps(stable, separators=(",", ":")).encode("ascii")).digest()

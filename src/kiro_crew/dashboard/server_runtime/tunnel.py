@@ -86,6 +86,11 @@ def _wire_tunnel_shutdown(app: web.Application, state: DashboardState) -> None:
             logger.warning("%s failed during shutdown", what, exc_info=True)
 
     async def _tunnel_shutdown(_app: web.Application) -> None:
+        # Remote Control's guard goes first, so it cannot restart the relay this
+        # hook stops. A no-op when the relay never installed one.
+        from kiro_crew.remote_control.guard import uninstall as _uninstall_guard
+
+        await _stop_bounded(_uninstall_guard, "Remote Control guard stop")
         mgr = getattr(state, "tunnel_manager", None)
         if mgr is not None:
             await _stop_bounded(mgr.stop, "Tunnel stop")
@@ -101,7 +106,18 @@ async def _start_aea_tunnel(
     app: web.Application, state: DashboardState, cfg: KiroCrewConfig, port: int
 ) -> None:
     """Start the tunnel when the config or the active ``TunnelProvider`` enables it."""
-    _tunnel_enabled = cfg.tunnel.enabled
+    from kiro_crew.edition_locks import local_enable_locked, relay_selected
+
+    if relay_selected(cfg):
+        from kiro_crew.dashboard.kiro_relay.ingress import RELAY_INGRESS_APP_KEY
+        from kiro_crew.relay_client.provider import publish_gateway_ingress
+
+        # Import and publish only when selected; non-relay boots load no client.
+        publish_gateway_ingress(app.get(RELAY_INGRESS_APP_KEY))
+
+    # An LTS build ignores the local switch (RFC D3); a tunnel the edition's
+    # own provider enables below is not a local source.
+    _tunnel_enabled = cfg.tunnel.enabled and not local_enable_locked("tunnel")
     # The enable gate is also routed through the active PlatformContext's
     # TunnelProvider.  The Default TunnelProvider.enabled() returns False, so
     # standalone is gated solely by ``cfg.tunnel.enabled`` exactly as before;
@@ -124,3 +140,22 @@ async def _start_aea_tunnel(
         )
         if tunnel_mgr:
             state.tunnel_manager = tunnel_mgr
+            if relay_selected(cfg):
+                from kiro_crew.remote_control.guard import install_for_relay
+                from kiro_crew.remote_control.hosting import (
+                    hosting_by_default,
+                    personal_by_default,
+                )
+
+                provider = current_context().tunnel
+                # The public root's lazy provider is loaded by now: the tunnel started.
+                loaded = getattr(provider, "loaded", None)
+                guard = install_for_relay(tunnel_mgr, loaded() if loaded else provider)
+                if guard is not None and hosting_by_default(cfg.tunnel):
+                    from kiro_crew.remote_control import default_notice
+
+                    # Read now: the relay admits callers by the config it started with.
+                    personal = personal_by_default(cfg.tunnel)
+                    guard.on_first_connect(
+                        lambda: default_notice.announce(state, personal=personal)
+                    )

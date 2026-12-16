@@ -8,7 +8,10 @@ working directory.
 from __future__ import annotations
 
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
+import os
 import re
 import time
 from datetime import datetime
@@ -31,7 +34,8 @@ _SECRET_RE = re.compile(
     # HMAC-SHA256 digest), the payload bound is a generator-derived floor rather
     # than a guess (a guessed floor is beatable by a verbose identifier), and the
     # left boundary (incl. `.`, so attribute access is excluded) keeps ordinary
-    # dotted code intact.
+    # dotted code intact unless what follows the `.` carries a `-` or a payload
+    # shaped as base64url of ASCII JSON, which no identifier chain does.
     #
     # Placing it after the three-segment alternative is defensive, not
     # load-bearing for real tokens: a conventional JWS header is only 33 chars
@@ -40,7 +44,13 @@ _SECRET_RE = re.compile(
     # clears that floor AND whose payload is exactly 43 chars, since the right
     # boundary is satisfied by a `.` and would leave `.signature` in the printed
     # log. That shape is covered by a test.
-    r"|(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{96,}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"
+    #
+    # The `(?-i:…)` wrapper keeps the copy case-sensitive, as the backend is:
+    # this regex runs under `(?i)`, which would let `[A-Za-f]` accept every
+    # letter and start a match after a `.` on ordinary dotted code.
+    r"|(?-i:"
+    r"(?<![A-Za-z0-9_-])(?!(?<=\.)(?!eyJ[A-Za-z0-9_]*-)(?!eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_]*-)(?!eyJ[A-Za-z0-9_-](?:[A-Za-f][A-Za-z0-9_-]{3})*(?:[A-Za-f][A-Za-z0-9_-]{1,2})?\.))eyJ[A-Za-z0-9_-]{96,}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"
+    r")"
     r"|-----BEGIN[A-Z ]*PRIVATE KEY-----)"
 )
 _KV_RE = re.compile(
@@ -177,6 +187,16 @@ OVERRIDE_MARKER_RE = re.compile(
     r"\A<!-- ai-review-human-override target=([a-z0-9-]+) head=([0-9a-fA-F]{7,40})"
     r" actor=(\S+) source=([0-9]+) -->"
 )
+# The class record: line 2 of the same bot comment, written by the same handler
+# (`.github/scripts/release_record.py render_record`). Line 1 alone is the
+# authority a lane clears on; line 2 only says WHICH release this was, for
+# `pr_status.py`, the ledger and the weekly audit. A record from before classes
+# has no line 2 and reads as `unclassified`, never as an error.
+OVERRIDE_CLASS_RE = re.compile(
+    r"\A[^\n]*\n<!-- ai-review-override-record class=([a-z-]+) issue=([0-9]+|none)"
+    r" author_is_actor=(true|false) -->"
+)
+OVERRIDE_CLASS_UNCLASSIFIED = "unclassified"
 OVERRIDE_TARGET_ALL = "all"
 # The command's target spellings, mapped to each lane's WORKFLOW-AUTHORED
 # comment key rather than straight to a reviewer name. Reviewer identity then
@@ -198,22 +218,11 @@ DEFAULT_OVERRIDE_TARGET_KEYS = (
     ("first-principles", "first-principles-review"),
 )
 FINDING_RE = re.compile(
-    r"^\s*(?:\*\*)?(BLOCKING|FINDING)(?:\*\*)?\s*(?:--|\u2014)\s*"
+    r"^\s*(?:\*\*)?(BLOCKING)(?:\*\*)?\s*(?:--|\u2014)\s*"
     r"(?:\*\*)?(\S+?):(\d+)(?:\*\*)?\s*(?:(?:--|\u2014)\s*)?(.*)$",
     re.MULTILINE,
 )
 
-DISPOSITION_PREFIX = "<!-- ai-review-disposition "
-# The adjudication ledger selects by this leading byte prefix before parsing.
-# A prefixed but malformed comment therefore retains downgrade power and must
-# remain visible as a violation instead of being ignored.
-DISPOSITION_MARKER_RE = re.compile(
-    r"\A<!--\s*ai-review-disposition\s+target=([A-Za-z0-9_-]+)" r"\s+head=([0-9a-f]{7,40})\s*-->"
-)
-SPAN_CLAIM_RE = re.compile(r"\bspan=([0-9a-f]{12})\b")
-# Span identity is deliberately coarse (path + reviewer/kind). Counting title
-# bullets prevents two findings that share one span from sharing one rationale.
-DISPOSITION_BULLET_RE = re.compile(r"^\s*[-*]\s*\*\*")
 _MAX_COMMENT_PAGES = 50
 
 
@@ -253,6 +262,31 @@ def parse_override_record(comment, authors=DEFAULT_MARKER_AUTHORS):
     return target.lower(), head.lower(), actor
 
 
+def parse_override_class(comment, authors=DEFAULT_MARKER_AUTHORS):
+    """Return ``{class, issue, author_is_actor}`` for a trusted record, else None.
+
+    Trust is ``parse_override_record``'s: a comment that is not a bot-authored
+    override record has no class. A trusted record without the class line (made
+    before classes existed) is ``unclassified`` with ``author_is_actor`` None,
+    which a counter can tell apart from a record that says ``false``.
+    """
+    if parse_override_record(comment, authors) is None:
+        return None
+    match = OVERRIDE_CLASS_RE.match(comment.get("body") or "")
+    if not match:
+        return {
+            "class": OVERRIDE_CLASS_UNCLASSIFIED,
+            "issue": "",
+            "author_is_actor": None,
+        }
+    klass, issue, author_is_actor = match.groups()
+    return {
+        "class": klass,
+        "issue": "" if issue == "none" else issue,
+        "author_is_actor": author_is_actor == "true",
+    }
+
+
 def override_reviewer_names(target, bindings, keys=DEFAULT_OVERRIDE_TARGET_KEYS):
     """Reviewer names one override target answers for, resolved via ``bindings``."""
     if target == OVERRIDE_TARGET_ALL:
@@ -260,6 +294,23 @@ def override_reviewer_names(target, bindings, keys=DEFAULT_OVERRIDE_TARGET_KEYS)
     key = dict(keys or ()).get(target)
     name = (bindings or {}).get(key) if key else ""
     return {name} if name else set()
+
+
+def disposition_reviewer_names(target, bindings, keys=DEFAULT_OVERRIDE_TARGET_KEYS):
+    """Lowercased reviewer name(s) a disposition ``target=`` answers for.
+
+    Shares the override alias map (``fable`` -> the Opus reviewer) and accepts
+    the literal reviewer name. Unlike the override path it does NOT expand
+    ``all``: a disposition covers one finding, so ``target=all`` answers for no
+    lane and a span-bearing ``target=all`` record stays cross-lane.
+    """
+    text = (target or "").lower()
+    if text == OVERRIDE_TARGET_ALL:
+        return set()
+    names = {name.lower() for name in override_reviewer_names(text, bindings, keys)}
+    if text in {name.lower() for name in (bindings or {}).values()}:
+        names.add(text)
+    return names
 
 
 def _accepted_overrides(comments, head_sha, authors):
@@ -306,6 +357,24 @@ def human_override_actors(comments, head_sha, bindings, authors=DEFAULT_MARKER_A
             continue
         for name in override_reviewer_names(target, bindings):
             named[name] = actor
+    return named, blanket
+
+
+def human_override_classes(comments, head_sha, bindings, authors=DEFAULT_MARKER_AUTHORS):
+    """Return ``(named, blanket)`` -- the class record of each accepted override.
+
+    The same records, in the same shape, as ``human_override_actors``, with the
+    ``parse_override_class`` dict in place of the actor.
+    """
+    named: dict = {}
+    blanket: dict = {}
+    for target, _actor, comment in _accepted_overrides(comments, head_sha, authors):
+        info = parse_override_class(comment, authors)
+        if target == OVERRIDE_TARGET_ALL:
+            blanket = info or {}
+            continue
+        for name in override_reviewer_names(target, bindings):
+            named[name] = info or {}
     return named, blanket
 
 
@@ -381,8 +450,10 @@ _EDIT_COUNT_QUERY = (
 _EDIT_HISTORY_QUERY = (
     "query($id:ID!,$n:Int!,$c:String){node(id:$id){... on IssueComment{"
     "userContentEdits(first:$n,after:$c){totalCount "
-    "pageInfo{hasNextPage endCursor} nodes{editedAt diff}}}}}"
+    "pageInfo{hasNextPage endCursor} nodes{editedAt deletedAt diff}}}}}"
 )
+# GitHub keeps a comment's original and newest 99 bodies and removes the edits between.
+_EDIT_RETENTION_CAP = 100
 
 
 def count_comment_edits(node_id, run_command, notes=None):
@@ -449,8 +520,9 @@ def _note(notes, reason):
 def fetch_comment_edit_history(node_id, lane, head_sha, run_command, deadline=None, notes=None):
     """What each body this comment has held CONCLUDED; None on error.
 
-    Returns one entry per stored body as ``{at, stamped, ...shape}``, never
-    the body itself -- see the reduction in the loop.
+    Returns one entry per stored body (plus the retention cap's gap), newest
+    first, as ``{at, stamped, lost, ...shape}``, never the body itself; a lost one
+    reads as a block for this head (``_lost_bodies_as_blocks``).
 
     ``diff`` is GraphQL's name for the field, but what it returns is the whole
     body as of that edit, which is what makes a superseded verdict readable
@@ -463,14 +535,10 @@ def fetch_comment_edit_history(node_id, lane, head_sha, run_command, deadline=No
     ``deadline`` is a ``time.monotonic()`` instant past which the read gives up
     the same way, so a slow page cannot spend a caller's whole budget.
 
-    ``notes`` collects WHY a read failed. A rate limit and a genuine fault both
-    fail closed, but they ask different things of whoever reads the result -- wait
-    versus investigate -- and a bare "unreadable" cannot tell them apart. GitHub
-    reports a GraphQL secondary limit in the envelope's ``errors[]`` while its own
-    rate_limit endpoint can still show budget remaining, so the signature is read
-    from stderr and from those error entries -- never from a response this read
-    already SUCCEEDED in fetching, whose body is reviewer prose that may discuss
-    rate limits itself. See ``_failure_reason``.
+    ``notes`` collects WHY a read failed: a rate limit (wait) and a genuine fault
+    (investigate) both fail closed, and a bare "unreadable" cannot tell them apart.
+    A secondary limit shows only in the envelope's ``errors[]`` while the
+    rate_limit endpoint still reports budget; see ``_failure_reason``.
     """
     if not node_id:
         return None
@@ -512,14 +580,20 @@ def fetch_comment_edit_history(node_id, lane, head_sha, run_command, deadline=No
             # externally-authored review comment that runs to tens of KB, and a page
             # asks for a hundred of them, so keeping them would bound the entry
             # COUNT while leaving the bytes unbounded. Only the shape, the edit
-            # timestamp and the freshness flag are ever consumed, so they are all
-            # that survives the loop.
-            body = node.get("diff") or ""
+            # timestamp and the stamp and loss flags are ever consumed, so they are
+            # all that survives the loop.
+            lost = node.get("diff") is None or bool(node.get("deletedAt"))
+            body = "" if lost else node["diff"]
+            stamped = _stamped_for_head(body, lane, head_sha)
+            # This lane's verdict for another head, and not for this one too.
+            other = not stamped and any(n == lane for n, _sha in REVIEWED_STAMP_RE.findall(body))
             entries.append(
                 dict(
                     _sample_shape(body, lane, head_sha),
                     at=node.get("editedAt") or "",
-                    stamped=_stamped_for_head(body, lane, head_sha),
+                    stamped=stamped,
+                    lost=lost,
+                    other_head=other,
                 )
             )
         page_info = edits.get("pageInfo") or {}
@@ -529,11 +603,35 @@ def fetch_comment_edit_history(node_id, lane, head_sha, run_command, deadline=No
             total = edits.get("totalCount")
             if isinstance(total, int) and len(entries) < total:
                 return None
-            return entries
+            return _lost_bodies_as_blocks(entries)
         cursor = page_info.get("endCursor") or ""
         if not cursor:
             return None
     return None
+
+
+def _lost_bodies_as_blocks(entries):
+    """Read each body GitHub dropped from the history as a block for this head.
+
+    GitHub documents two losses: a deleted revision keeps its entry and time but
+    not its body, and a history at the retention cap may have lost the edits
+    between the original and the oldest entry kept after it. Read as empty, a lost
+    block would read clean, so each loss is a block dated at its entry (the cap's
+    gap at that oldest kept one), which an override for this head clears. A loss
+    is excused when a LATER body is this lane's verdict for another head: it then
+    predates this head, unless that verdict landed late or the PR returned to an
+    earlier head. Those, and a loss GitHub does not document, are accepted residuals.
+    """
+    ordered = sorted(entries, key=lambda e: e["at"], reverse=True)
+    if len(ordered) >= _EDIT_RETENTION_CAP:
+        ordered.insert(-1, {"at": ordered[-2]["at"], "lost": True, "other_head": False})
+    excused = False
+    for entry in ordered:
+        if entry["lost"]:
+            held = not excused
+            entry.update(blocking=held, downgraded=False, verdict="", findings=0, stamped=held)
+        excused = entry.pop("other_head") or excused
+    return ordered
 
 
 def _sample_shape(body, lane, head_sha):
@@ -656,7 +754,9 @@ def superseded_verdicts(
     direction that can manufacture a pass. A sample blocks in either of the two
     spellings the lanes use: ``[BLOCK-MERGE] <head>`` in the body, which GPT and
     Opus write, or a ``<Lane>-Verdict: BLOCK`` line from a whole-design lane,
-    which never writes that marker at all. See ``_sample_shape``.
+    which never writes that marker at all. See ``_sample_shape``. A body GitHub
+    lost from the history is a block too (``_lost_bodies_as_blocks``), and a named
+    lane's ``cause`` says which it was: ``replaced-sample`` or ``lost-body``.
 
     A lane is NOT named when the presented body's WORKFLOW-AUTHORED heading says
     adjudication downgraded this head: that is the repository's own record that the
@@ -781,68 +881,37 @@ def superseded_verdicts(
             "current_verdict": current["verdict"],
             "override_at": override_at[name].isoformat() if name in override_at else "",
             "superseded": samples,
+            "cause": "",
         }
         lanes.append(entry)
-        # BLOCKING DROPPED needs the presented body to be a verdict for THIS
-        # head. With the PR moved past the head asked about, the slot holds a
-        # newer head's verdict, so `current_blocking` is False for a reason that
-        # has nothing to do with a dropped block -- and staleness is already
-        # reported by the marker evaluation. Requiring current_stamped keeps this
-        # signal to the one case it names: both samples judged this head, the
-        # earlier blocked, the survivor does not.
+        # BLOCKING DROPPED needs the presented body to be a verdict for THIS head:
+        # once the PR has moved past the head asked about, the slot holds a newer
+        # head's verdict and staleness is the marker evaluation's to report. So both
+        # samples judged this head, the earlier blocked, and the survivor does not.
         #
-        # And the presented body's own WORKFLOW-AUTHORED heading must not say
-        # adjudication downgraded this head. That heading is the repository's
-        # record that this exact block was cleared by decision, rendered from the
-        # parsed decision the gate acts on, and the rewrite producing it replaces
-        # the comment in place -- so it leaves a superseded blocking body behind as
-        # a matter of course. Naming the lane there would redden the required
-        # status on a head whose current verdict is a legitimate clear, and no
-        # recompute could ever clear it, since the stored history keeps the old
-        # body forever. Read from the heading and not from a marker in the body:
-        # the marker sits in the embedded model output, so a review quoting it
-        # would forge its own clearance. See _sanctioned_downgrade.
+        # A sanctioned downgrade CLEARS a block, read from its workflow-authored
+        # heading rather than a marker the embedded model output could forge (see
+        # _sanctioned_downgrade). Its rewrite replaces the comment in place, so it
+        # always leaves the blocked body behind in a history that keeps it forever:
+        # naming that block would redden a legitimate clear no recompute could
+        # recover. But a downgrade clears only the sample it was rendered over,
+        # never every older block: block A, a clean sample, block B, an adjudication
+        # clearing B, then a later clean must still name A, or readiness merges it.
         #
-        # And a block the newest sanctioned downgrade CLEARED must not count
-        # either. But a downgrade clears the findings of the sample it adjudicated
-        # -- the blocked body it was published over -- and not every block older
-        # than itself. Excluding the whole tail would let an adjudication of one
-        # block silently absolve an unrelated earlier one: block A, a clean sample,
-        # block B, an adjudication clearing B, then a later clean leaves A
-        # unadjudicated and unreported, and readiness permits the merge.
-        #
-        # So each downgrade is paired with the nearest blocked sample BEFORE it.
-        # `samples` is newest-first, so walking it in order and letting every
-        # downgrade consume the next blocking sample it meets pairs each decision
-        # with the body it was rendered over. A blocking sample left unpaired is a
-        # block no adjudication spoke to.
-        #
-        # Reading `current["downgraded"]` alone covers only the case where the
-        # downgrade is still the presented body -- but the lane can re-run at the
-        # SAME head after adjudication and write an ordinary clean verdict over it,
-        # which a body edit alone produces, since codex-review.yml carries
-        # `edited`. The adjudicated block would then be resurrected from history
-        # into a red required status that no recompute can clear, because the
-        # stored history keeps that body forever: the exact permanent-stuck shape
-        # the downgrade reading exists to prevent. The pairing keeps that fix and
-        # drops only its over-reach.
-        #
-        # ONE rule, over the whole sequence: every downgrade -- the presented body's
-        # as much as a superseded sample's -- pairs with exactly one blocking
-        # sample, the one it was rendered over, and a blocking sample left unpaired
-        # is a block no decision spoke to. The presented body is the newest element
-        # of that sequence, so its downgrade seeds the count rather than vetoing the
-        # report. Vetoing on `current["downgraded"]` was the same over-reach this
-        # loop removes from the history side: two same-head blocks with one
-        # adjudication presented leaves the earlier one undecided, and a blanket
-        # veto hid it with no recompute able to recover it.
+        # So ONE rule runs over the whole newest-first sequence: every downgrade,
+        # the presented body's included (it seeds the count), pairs with the next
+        # blocking sample it meets, and a blocking sample left unpaired is a block
+        # no decision spoke to. That keeps an adjudicated block cleared when the
+        # lane re-runs at the SAME head and writes an ordinary clean verdict over
+        # the downgrade (codex-review.yml carries `edited`), and still names the
+        # earlier of two same-head blocks when only one was adjudicated.
         #
         # A human override record is not paired: it covers every block already
         # published when it was recorded (see the docstring). Downgrades pair
         # first, so a record never frees one to absolve an older block.
         decided = override_at.get(name)
         unpaired_downgrades = 1 if current["downgraded"] else 0
-        unadjudicated_block = False
+        unadjudicated = None
         for sample in samples:
             if sample["downgraded"]:
                 unpaired_downgrades += 1
@@ -855,14 +924,15 @@ def superseded_verdicts(
                 # in the record's own second may have landed after it.
                 if published is not None and published < decided:
                     continue
-                unadjudicated_block = True
+                unadjudicated = sample
                 break
         # `current["blocking"]` stays a veto, and is not a pairing term: a presented
         # body that still blocks is not a DROPPED block at all -- the block is being
         # reported by the lane itself, which is the state this gate exists to
         # distinguish from a block that quietly stopped being reported.
-        if entry["current_stamped"] and unadjudicated_block and not current["blocking"]:
+        if entry["current_stamped"] and unadjudicated is not None and not current["blocking"]:
             dropped.add(name)
+            entry["cause"] = "lost-body" if unadjudicated["lost"] else "replaced-sample"
     result["lanes"] = sorted(lanes, key=lambda e: e["lane"])
     result["lanes_seen"] = len(lanes)
     result["blocking_dropped"] = sorted(dropped)
@@ -924,24 +994,25 @@ def extract_findings(
 # them above the line-level lanes in triage, which is only possible if their
 # items reach the loop with span ids of their own.
 WHOLE_DESIGN_LANES = ("DESIGN", "UX", "FIRST-PRINCIPLES")
-# `Design-Verdict: CONCERNS`, `UX-Verdict: PASS`, `First-Principles-Verdict: BLOCK`
-VERDICT_LINE_RE = re.compile(
-    r"^[A-Za-z-]+-Verdict:\s*(PASS|CONCERNS|BLOCK)\b", re.MULTILINE | re.IGNORECASE
-)
-# The item-bearing sections of those lanes' output templates. Deliberately an
-# allowlist rather than "every `###` heading": First Principles also emits a
-# `### What this change ships` INVENTORY and UX a `### Evidence gaps` note, and
-# neither is an item an author disposes of one by one.
-DESIGN_ITEM_SECTIONS = (
-    "Blockers",
-    "Watch",
-    "Subtractions",
-    "Suggestions",
-    "Not justified as shipped",
-)
+# `Design-Verdict: PASS`, `UX-Verdict: BLOCK`, `First-Principles-Verdict: BLOCK`.
+# A lane has exactly two verdicts; any other word (including the retired
+# CONCERNS) is not a verdict and reads as "no verdict for this head".
+VERDICT_LINE_RE = re.compile(r"^[A-Za-z-]+-Verdict:\s*(PASS|BLOCK)\b", re.MULTILINE | re.IGNORECASE)
+# The item-bearing section of those lanes' output templates: a BLOCK lists its
+# items under `### Blockers`, each with a `Trigger:` and an `Outcome:` line.
+# Deliberately an allowlist rather than "every `###` heading": First Principles
+# also emits a `### What this change ships` INVENTORY, UX a `### Evidence gaps`
+# note, and every lane may add `### Notes` -- none of them an item an author
+# disposes of one by one, and `Notes` never gates.
+DESIGN_ITEM_SECTIONS = ("Blockers",)
 # A per-item trailing line naming what would retire the item. Optional: it is
 # absent from every lane's older output, so parsing must not depend on it.
-CLEARS_WHEN_RE = re.compile(r"clears\s+when\s*:\s*(.+?)\s*$", re.IGNORECASE)
+#
+# The text starts and ends on a non-space, so each whitespace run has exactly one
+# quantifier that can take it: a lazy ``.+?`` beside ``\s*`` on both sides made a
+# long run cost at least quadratic time. A whitespace-only tail does not match,
+# and the reader stores an empty string for it either way.
+CLEARS_WHEN_RE = re.compile(r"clears\s+when\s*:\s*(\S(?:[^\n]*\S)?)\s*$", re.IGNORECASE)
 # One synthetic path for every whole-design item. Their findings are about the
 # change's shape, so no single file owns them, and a real path here would read
 # as a line-level finding.
@@ -975,7 +1046,7 @@ def design_section_items(body):
     continuation lines (the consequence chain and the fix the templates ask
     for). A section whose lane wrote PROSE instead of a list still yields its
     paragraphs: the templates say "one or two lines each" without mandating a
-    bullet, and silently yielding nothing there would hide exactly the CONCERNS
+    bullet, and silently yielding nothing there would hide exactly the Blockers
     items this extractor exists to surface.
     """
     wanted = {name.lower(): name for name in DESIGN_ITEM_SECTIONS}
@@ -1065,11 +1136,10 @@ def design_lane_verdicts(comments, head_sha, bindings, lanes=WHOLE_DESIGN_LANES)
     }
 
 
-# The bold sentence a whole-design lane writes right under its verdict line. The
-# lane prompts make it the core problem on CONCERNS or BLOCK and, on a PASS, the
-# one thing a human should still verify before merge, or exactly
-# NOTHING_TO_CHECK. It sits outside every item section, so design_section_items
-# never yields it, and on a PASS it is usually the lane's only ask.
+# The bold sentence a whole-design lane writes right under its verdict line: the
+# lane's REASON, one to three sentences. On a BLOCK it is the core problem; on a
+# PASS it says in a few words why nothing blocks (or exactly NOTHING_TO_CHECK).
+# It sits outside every item section, so design_section_items never yields it.
 NOTHING_TO_CHECK = "Nothing to check."
 _ENCLOSING_BOLD_RE = re.compile(r"\A\*\*(.+)\*\*\Z")
 
@@ -1077,8 +1147,7 @@ _ENCLOSING_BOLD_RE = re.compile(r"\A\*\*(.+)\*\*\Z")
 def lane_punchline(body):
     """The punchline under a whole-design body's verdict line, without its bold.
 
-    Read the way the lane workflows' own CONCERNS digest reads it, as the first
-    text after the verdict line. The whole paragraph is taken, so a punchline
+    Read as the first text after the verdict line. The whole paragraph is taken, so a punchline
     wrapped over two lines survives. A heading or one of the body's own trailers
     in that place means the lane wrote no punchline.
     """
@@ -1125,7 +1194,7 @@ def extract_design_items(comments, head_sha, bindings, lanes=WHOLE_DESIGN_LANES)
     would silently reclassify a today-valid spanless ``target=design``
     disposition as a violation and fail the required status on PRs nobody
     touched, so the design items feed only local reporting (pr_findings.py) and
-    the local unanswered-CONCERNS check (pr_status.py). A disposition may still
+    the local loop's block summary (pr_status.py). A disposition may still
     CLAIM one of these spans: an unknown span for a lane with no
     extract_findings identities is not a violation.
     """
@@ -1145,49 +1214,12 @@ def extract_design_items(comments, head_sha, bindings, lanes=WHOLE_DESIGN_LANES)
             }
 
 
-def unanswered_concern_lanes(verdicts, records, head_sha):
-    """Whole-design lanes at CONCERNS for this head with no disposition yet.
-
-    LOCAL ONLY -- the kirocrew-prepare-pr loop's own stop condition. SKILL.md says a
-    green rollup with an unanswered CONCERNS is not converged, and nothing
-    enforced it: the loop armed auto-merge straight past a fresh CONCERNS. The
-    server-side required status is deliberately NOT changed, because CONCERNS
-    is advisory by contract for every writer who never runs this loop.
-
-    Answered means a repository writer's disposition record targets that lane
-    and names this head (a short ``head=`` prefix counts, as everywhere else).
-    """
-    out = []
-    for name, verdict in sorted((verdicts or {}).items()):
-        if verdict != "CONCERNS" or name.upper() not in WHOLE_DESIGN_LANES:
-            continue
-        target = name.lower()
-        answered = any(
-            not record.get("malformed")
-            and (record.get("target") or "").lower() == target
-            and sha_matches(record.get("head") or "", head_sha)
-            for record in records or []
-        )
-        if not answered:
-            out.append(name)
-    return out
-
-
-def unanswered_concerns_reason(lane, head_sha):
-    """The one blocking reason text for an unanswered whole-design CONCERNS."""
-    return (
-        "unanswered CONCERNS from {} on current head - answer each Watch item "
-        "with an <!-- ai-review-disposition target={} head={} --> comment "
-        "(fix, rebut, or accept-and-defer)".format(lane, lane.lower(), head_sha)
-    )
-
-
 def parse_disposition_record(comment):
     """Parse one disposition-marked comment into a record dict, else None.
 
-    A body carrying the ledger-selected prefix remains visible as ``malformed``
-    when its marker does not parse. Span claims preserve first-seen order and
-    ignore quoted evidence, where a displayed span is not the writer's claim.
+    A prefixed body whose marker does not parse stays visible as ``malformed``,
+    keeping any ``target=``/``head=`` it names. Span claims keep first-seen order
+    and skip quoted evidence, where a displayed span is not the writer's claim.
     """
     body = comment.get("body") or ""
     if not body.startswith(DISPOSITION_PREFIX):
@@ -1203,10 +1235,10 @@ def parse_disposition_record(comment):
         "malformed": True,
     }
     match = DISPOSITION_MARKER_RE.match(body)
-    if match:
-        record["target"] = match.group(1).lower()
-        record["head"] = match.group(2)
-        record["malformed"] = False
+    named = (match.group(1).lower(), match.group(2)) if match else lenient_marker(body)
+    if named:
+        record["target"], record["head"] = named
+        record["malformed"] = not match
         seen = set()
         spans = []
         bullets = 0
@@ -1408,16 +1440,19 @@ def disposition_violations(
     comments,
     head_sha,
     bindings,
+    notices=None,
 ):
     """Return sorted violations of the one-lane, one-finding disposition rule.
 
     Records are checked against the reviewer findings on both the head they
     judged and the current head. A record keeps ledger power after a new push,
-    so an older ``head=`` does not exempt malformed, multi-finding, or cross-lane
-    claims. Lanes without parseable finding identities remain exempt from the
-    requirement to claim one.
+    so an older ``head=`` does not exempt multi-finding or cross-lane claims.
+    A malformed marker's own shape blocks only per ``malformed_marker_verdict``;
+    one that does not is appended to ``notices`` when a list is passed. Lanes
+    without parseable finding identities need not claim one.
+
+    Every check resolves aliases and reviewer names through ``disposition_reviewer_names``.
     """
-    lanes = {name.lower() for name in (bindings or {}).values()}
 
     def lane_map(for_head):
         found: dict = {}
@@ -1430,18 +1465,23 @@ def disposition_violations(
     current_lanes = set(current_map.values())
     judged_cache: dict = {}
     out = set()
+    notices = [] if notices is None else notices
     for record in records or []:
         where = "comment {} by {}".format(
             record.get("comment_id") or "?", record.get("author") or "?"
         )
         if record.get("malformed"):
-            out.add(
-                "malformed disposition marker ({}) - the adjudication ledger "
-                "selects it by prefix alone, so fix or delete that comment: "
-                "expected '{}target=<lane> head=<sha> -->'".format(where, DISPOSITION_PREFIX)
+            blocking, text = malformed_marker_verdict(
+                record, records, head_sha, lambda t: disposition_reviewer_names(t, bindings)
             )
-            continue
+            if blocking:
+                out.add(text)
+            else:
+                notices.append(text)
+            if not record.get("target"):
+                continue
         target = record.get("target") or ""
+        target_lanes = disposition_reviewer_names(target, bindings)
         spans = record.get("spans") or []
         judged_head = record.get("head") or ""
         if judged_head and len(judged_head) < 40:
@@ -1472,7 +1512,7 @@ def disposition_violations(
                 "so post one comment per finding even when the findings "
                 "share a span id".format(bullets, where, target)
             )
-        if not spans and target in lanes and (target in judged_lanes or target in current_lanes):
+        if not spans and target_lanes & (judged_lanes | current_lanes):
             out.add(
                 "disposition record claims no span= finding identity ({}; "
                 "target={}) while that lane has findings on the head it "
@@ -1481,7 +1521,7 @@ def disposition_violations(
             )
         for span in spans:
             lane = judged_map.get(span) or current_map.get(span)
-            if lane is not None and lane != target:
+            if lane is not None and lane not in target_lanes:
                 out.add(
                     "cross-lane disposition ({}; target={}) claims span {} "
                     "from lane {} - one comment covers exactly one lane, so "
@@ -1489,7 +1529,7 @@ def disposition_violations(
                         where, target, span, lane, lane
                     )
                 )
-            elif lane is None and target in lanes and target in judged_lanes:
+            elif lane is None and target_lanes & judged_lanes:
                 out.add(
                     "disposition record claims span {} that resolves to no "
                     "finding ({}; target={}) - claim the span=<id> exactly as "
@@ -1497,3 +1537,69 @@ def disposition_violations(
                     "judged".format(span, where, target)
                 )
     return sorted(out)
+
+
+# --- Owners: fences, disposition records and rounds, the blocked-push count ----------
+#
+# Three sibling modules hold these responsibilities, and every name they define is
+# bound here, so a caller keeps reading them off this module. They load in a chain
+# (pushes -> rounds -> fences), and this module takes each from that one load.
+class _NoBytecodeSourceLoader(importlib.machinery.SourceFileLoader):
+    """Load shipped source normally while suppressing cache writes."""
+
+    def get_code(self, fullname):
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+    def set_data(self, path, data, *, _mode=0o666):
+        return None
+
+
+def _load_sibling(filename, name):
+    """Load a sibling script without cwd, sys.path, or bytecode side effects."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    loader = _NoBytecodeSourceLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    if spec is None:  # pragma: no cover - defensive
+        raise RuntimeError("cannot import kirocrew-prepare-pr sibling script: " + path)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def _load_owner(stem):
+    """Load ``<stem>.py`` beside this script, named under this module's own package."""
+    package = __name__.rpartition(".")[0]
+    return _load_sibling(stem + ".py", package + "." + stem if package else stem)
+
+
+_pushes = _load_owner("_review_pushes")
+_rounds = _pushes._rounds
+_fences = _rounds._fences
+
+fence_opening = _fences.fence_opening
+is_closing_fence = _fences.is_closing_fence
+split_lines = _fences.split_lines
+unfenced_lines = _fences.unfenced_lines
+drop_fenced_blocks = _fences.drop_fenced_blocks
+
+FIX_OUTCOMES = _rounds.FIX_OUTCOMES
+OTHER_OUTCOMES = _rounds.OTHER_OUTCOMES
+OUTCOME_WORDS = _rounds.OUTCOME_WORDS
+declared_outcome = _rounds.declared_outcome
+declared_resolution = _rounds.declared_resolution
+same_head = _rounds.same_head
+DISPOSITION_PREFIX, SPAN_CLAIM_RE = _rounds.DISPOSITION_PREFIX, _rounds.SPAN_CLAIM_RE
+DISPOSITION_MARKER_RE = _rounds.DISPOSITION_MARKER_RE
+DISPOSITION_BULLET_RE = _rounds.DISPOSITION_BULLET_RE
+LENIENT_MARKER_RE, EXPECTED_MARKER = _rounds.LENIENT_MARKER_RE, _rounds.EXPECTED_MARKER
+lenient_marker = _rounds.lenient_marker
+superseding_record = _rounds.superseding_record
+malformed_marker_verdict = _rounds.malformed_marker_verdict
+disposition_rounds = _rounds.disposition_rounds
+fix_rounds = _rounds.fix_rounds
+
+BLOCKED_PUSH_REPEAT = _pushes.BLOCKED_PUSH_REPEAT
+BLOCKED_PUSH_LIMIT = _pushes.BLOCKED_PUSH_LIMIT
+LANE_CHECK_RE = _pushes.LANE_CHECK_RE
+blocked_push_count = _pushes.blocked_push_count

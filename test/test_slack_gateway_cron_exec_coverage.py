@@ -1,41 +1,9 @@
 """Coverage for the Kiro Crew gateway's deterministic cron-execution paths.
 
-``test_slack_gateway_cron.py``, ``test_cron_gateway_integration.py`` and
-``test_cron_gateway_integration_llm.py`` drive the LLM (``message``) arm of
-``_cron_callback`` thoroughly, but the two
-deterministic arms — ``job.command`` (shell) and ``job.script`` (Python
-callable) — only had their happy paths exercised. Everything reached here was
-uncovered by the whole suite before this file:
-
-* the shared concurrent-execution guard (``_running_script_ids``);
-* command mode: fire-time governance denial, ``cancelled`` status, the
-  empty-output ok/non-ok split, non-ok-with-output, timeout and generic-error
-  arms, plus the best-effort SEL-audit ``except`` around each;
-* script mode: governance denial, ``cancelled`` / ``ok`` / ``skip`` / ``done``
-  / ``report`` / unknown-status dispositions, the auto-paused warning arms of
-  timeout and generic error, and their SEL-audit ``except`` twins;
-* the ``message``-arm fire-time denial audit ``except``;
-* ``_deliver_script_result``'s queued-slot, rehydrate-miss, no-session-key,
-  delivery-failure and ``CronStoreBusy`` deferred-removal branches;
-* the "cron reaper not started" arm of ``_init_cron``;
-* ``_channel_reply_link`` / ``_deliver_channel_reply`` resolution refusals;
-* ``_persist_turn_row``'s best-effort ``except`` and ``_is_read_only_tool``'s
-  no-token guard.
-
-Everything is driven through mocked collaborators: the sandbox runners, the
-governance gate, SEL and the cron service are all patched, so no subprocess, no
-socket and no write outside the per-test ``KIROCREW_HOME`` (pinned by
-``test/conftest.py``) happens. Style and patch seams mirror
-``test_slack_gateway_cron.py`` / ``test_cron_gateway_integration.py``.
-
-This file keeps the command and script arms, claim-time vetting (an abandoned vet and
-the vet's share of the subprocess budget included), ``_deliver_script_result`` and the
-module helper guards. The ``message`` arm's fire-time denial, the ``_init_cron`` wiring
-and agent-alias resolution are in ``test_slack_gateway_cron_exec_coverage_message_arm.py``.
-Where a cron's results and failure alerts go (the non-Slack channel reply ladder, channel
-and failure delivery, embedded images), and where a task-runner approval notice goes, is
-in ``test_slack_gateway_cron_exec_coverage_delivery.py``. The harness the three files
-share lives in ``slack_gateway_cron_exec_coverage_helpers.py``.
+The ``job.command`` and ``job.script`` arms of ``_cron_callback``, claim-time vetting,
+``_deliver_script_result`` and the module helper guards. Sandbox runners, the governance
+gate, SEL and the cron service are patched, so no subprocess or socket runs. The
+``message`` arm is in ``_message_arm`` and delivery in ``_delivery``.
 """
 
 from __future__ import annotations
@@ -61,7 +29,10 @@ from slack_gateway_cron_exec_coverage_helpers import (
 
 from kiro_crew.cron import CronStoreBusy
 from kiro_crew.dashboard import chat_persistence
+from kiro_crew.dashboard.chat_utils import CRON_NOTIFICATION_KIND
 from kiro_crew.slack import gateway as gw
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import async_wait_until
 
 # ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -84,10 +55,15 @@ class TestModuleHelpers:
     """``_persist_turn_row`` and ``_is_read_only_tool`` guard arms."""
 
     @pytest.mark.asyncio
-    async def test_persist_turn_row_swallows_failure(self):
+    async def test_persist_turn_row_swallows_failure(self, caplog):
         """A usage-row persistence failure never propagates into the caller."""
-        with patch.object(gw, "read_context_tokens", side_effect=RuntimeError("no provider")):
-            await gw._persist_turn_row(
+        caplog.set_level("DEBUG", logger=gw.logger.name)
+        persist = AsyncMock()
+        with (
+            patch.object(gw, "read_context_tokens", side_effect=RuntimeError("no provider")),
+            patch.object(gw, "persist_token_record_async", persist),
+        ):
+            result = await gw._persist_turn_row(
                 object(),
                 "_hb",
                 provider="anthropic",
@@ -95,6 +71,10 @@ class TestModuleHelpers:
                 agent_fallback=lambda: "kirocrew",
                 t0=0.0,
             )
+        assert result is None
+        persist.assert_not_awaited()
+        msgs = [r.getMessage() for r in caplog.records if r.name == gw.logger.name]
+        assert "usage row (heartbeat) persist failed" in msgs
 
     def test_read_only_tool_rejects_punctuation_only_title(self):
         """A title that tokenizes to nothing fails closed rather than approving."""
@@ -330,19 +310,9 @@ class TestCronScriptMode:
 class TestVettingHoldsAtClaimTime:
     """The queue wait must not open a window between vetting and execution.
 
-    The fire-time gate authorises a run, then the execution is submitted to a
-    pool whose queue wait is deliberately NOT charged to the job's deadline. So
-    the authorisation and the use it authorises are separated by a wait bounded
-    only by ``_CRON_QUEUE_WAIT_SECS``. Two things change inside that window:
-
-    * a script's BODY, which ``run_script_sandboxed``'s launcher re-reads from
-      disk in the sandboxed child (``open`` + ``compile`` + ``exec``), so the
-      bytes that execute are whatever is on disk when the worker gets there —
-      not the bytes the gate scanned;
-    * the governance POLICY, which applies to command jobs too even though a
-      command's text is already captured in ``job.command``.
-
-    Both are refused only if the vet holds when the worker claims the call.
+    The pool queue wait (up to ``_CRON_QUEUE_WAIT_SECS``) sits between the fire-time
+    gate and execution. In it a script's BODY can change on disk (the sandboxed child
+    re-reads it) and so can the governance POLICY, so the vet runs again at claim time.
     """
 
     @staticmethod
@@ -432,11 +402,8 @@ class TestVettingHoldsAtClaimTime:
     async def test_a_claim_time_denial_does_not_feed_the_auto_pause_counter(self, tmp_path):
         """A denial is a policy state, so it must not count toward auto-pause.
 
-        Counting it would disable the job at ``_AUTO_PAUSE_THRESHOLD`` and a
-        paused job never fires again — breaking the resume-on-policy-loosening
-        semantic the fire-time deny path is careful to preserve. The generic
-        error arm DOES call ``record_failure``, so a claim-time denial that
-        fell through to it would be silently destructive.
+        A paused job never fires again, so the job could not resume when policy loosens.
+        The generic error arm DOES call ``record_failure``, so a denial must not reach it.
         """
         orch = _make_orchestrator()
         path = self._script_on_disk(tmp_path)
@@ -495,21 +462,24 @@ class TestVettingHoldsAtClaimTime:
     def test_the_message_arm_has_no_pool_queue_between_vet_and_dispatch(self):
         """Disposition for the third gate site, by measurement not assertion.
 
-        The gateway (``gateway.py`` and its owners) has exactly four fire-time
-        gate sites and exactly two
-        execution-pool dispatches. Both dispatches sit in the command/script
-        blocks, which return before the message gate is reached, and the goal
-        check-in gate returns into its hidden turn before either — so neither
-        LLM arm has a queue between its vet and its dispatch and the defect
-        class cannot apply to them. Pinned here so a future dispatch added
-        after the message gate fails this test rather than shipping unnoticed.
+        The gateway has four fire-time gate sites and two pool dispatches, both in the
+        command/script blocks, so neither LLM arm queues between vet and dispatch. A
+        dispatch added after the message gate fails this test.
         """
         slack_dir = Path(gw.__file__).resolve().parent
         runtime = slack_dir / "gateway_runtime"
-        # The message arm runs on from its gate in cron_fire.py through cron_turn.py,
-        # cron_delivery.py and cron_failure.py, so those, then the facade, come last.
+        # The message arm runs on from its gate in cron_fire.py through cron_turn.py or
+        # cron_turn_sequence.py, cron_delivery.py and cron_failure.py, so those, then the
+        # facade, come last.
         message_path = [
-            runtime / f"{n}.py" for n in ("cron_fire", "cron_turn", "cron_delivery", "cron_failure")
+            runtime / f"{n}.py"
+            for n in (
+                "cron_fire",
+                "cron_turn",
+                "cron_turn_sequence",
+                "cron_delivery",
+                "cron_failure",
+            )
         ]
         source = "\n".join(
             path.read_text(encoding="utf-8")
@@ -531,21 +501,10 @@ class TestVettingHoldsAtClaimTime:
     def test_no_text_io_here_relies_on_the_platform_default_encoding(self):
         """Every text read/write in this module must name its encoding.
 
-        A bare ``read_text()`` takes the PLATFORM default, which is UTF-8 on the
-        Linux shards and ``cp1252`` on the Windows ones.  So a module that reads
-        a UTF-8 source file without saying so passes every Linux shard and fails
-        only on Windows -- the defect is invisible where it is cheap to catch.
-        ``gateway.py`` carries em dashes and box-drawing characters, and
-        ``cp1252`` has no mapping for the continuation bytes of those sequences.
-
-        Enforced statically rather than by driving a hostile locale: the runtime
-        failure cannot be provoked in-process (``TextIOWrapper`` resolves the
-        default at the C level, so patching ``locale.getpreferredencoding`` does
-        not steer it), and a subprocess that sets ``LC_ALL`` would reproduce it
-        only where the default is already UTF-8 -- while this check fails
-        identically on every platform.  Parsed with ``ast`` so a call written
-        inside a fixture's script BODY (this module has one) is not mistaken for
-        a real call site.
+        A bare ``read_text()`` is ``cp1252`` on Windows, which cannot decode the em dashes
+        in ``gateway.py``. Checked statically because ``TextIOWrapper`` resolves the
+        default in C, so patching the locale does not steer it. Parsed with ``ast`` so a
+        call inside a fixture's script BODY is not counted.
         """
         tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
         naive = [
@@ -570,21 +529,12 @@ class TestVettingHoldsAtClaimTime:
 class TestAnAbandonedVetDoesNotExecute:
     """A deadline that lands mid-vet must not leave a payload free to start.
 
-    ``run_in_cron_pool`` only reaches its execution phase once a worker has
-    CLAIMED the call, and a thread cannot be interrupted -- so when that phase
-    times out the submitted callable keeps running. Before the claim-time vet
-    existed the claimed thread was already inside the sandbox, whose own
-    ``timeout`` bounds it. Now the vet runs FIRST, so the deadline can land
-    while the payload has not started, and it would otherwise start after the
-    caller's ``finally`` released the overlap guard -- running alongside the
-    next fire. ``run_in_cron_pool``'s own docstring names that harm for the
-    queue phase; these pin it closed for a deadline landing mid-vet.
+    A thread cannot be interrupted, so a payload not yet started when the deadline
+    lands would start after the ``finally`` released the overlap guard, alongside the
+    next fire.
 
-    ``run_in_cron_pool`` is doubled here on purpose: its two-phase behaviour is
-    pinned in ``test_executors.py``, and what needs exercising is what the
-    GATEWAY does when the execution phase times out with the callable still in
-    flight. Everything under test -- the wrapper, the hand-off, the ``finally``
-    -- is the real thing.
+    ``run_in_cron_pool`` is doubled on purpose (``test_executors.py`` pins it); the
+    wrapper, hand-off and ``finally`` are real.
     """
 
     @staticmethod
@@ -654,10 +604,9 @@ class TestAnAbandonedVetDoesNotExecute:
                 # Only NOW let the abandoned vet finish, so it reaches its
                 # dispatch decision strictly after the caller released the guard.
                 release.set()
-                for _ in range(500):
-                    if done:
-                        break
-                    await asyncio.sleep(0.01)
+                await async_wait_until(
+                    lambda: bool(done), describe=lambda: "the abandoned worker never decided"
+                )
 
         assert executed == [], (
             "the payload executed after its awaiter gave up and released the "
@@ -685,10 +634,9 @@ class TestAnAbandonedVetDoesNotExecute:
             ):
                 assert await cb(job) is None
                 release.set()
-                for _ in range(500):
-                    if done:
-                        break
-                    await asyncio.sleep(0.01)
+                await async_wait_until(
+                    lambda: bool(done), describe=lambda: "the abandoned worker never decided"
+                )
 
         assert executed == [], "the command executed after its awaiter gave up"
         assert done == ["refused"], f"the abandoned call did not refuse its payload: {done}"
@@ -697,11 +645,8 @@ class TestAnAbandonedVetDoesNotExecute:
     async def test_the_overlap_guard_is_still_released_so_the_job_fires_again(self):
         """The opposite direction, which is what the chosen remedy could break.
 
-        Refusing the abandoned payload is the fix; PINNING the guard set would
-        also stop the overlap, but a payload that never starts would then hold
-        the guard forever and the job would never fire again -- a permanent
-        silent stall, strictly worse than the harm. So the guard must still be
-        released, and the refusal is what makes releasing it safe.
+        Holding the guard would make a never-started payload stall the job forever; the
+        refusal is what makes releasing it safe.
         """
         orch = _make_orchestrator()
         started, release = threading.Event(), threading.Event()
@@ -745,23 +690,12 @@ class TestAnAbandonedVetDoesNotExecute:
 class TestTheVetIsAnAccountedBudgetTerm:
     """A vet spending part of the payload's margin must not orphan the payload.
 
-    ``timeout=cmd_timeout + 5`` is one budget covering, serially, the vet, the
-    subprocess, and the subprocess's teardown -- and ``cron.py``'s
-    ``_SUBPROC_CLEANUP_ALLOWANCE_SECS`` comment says what the 5s is for: "the
-    wake deadline cancels only the executor FUTURE (threads are not
-    interruptible), so a budget shorter than the subprocess bound leaves the
-    subprocess running while the guards clear and later wakes duplicate it."
+    ``timeout=cmd_timeout + 5`` covers the vet, the subprocess and its teardown in
+    series. A payload ALREADY running cannot be stopped, so the only cure is budget
+    accounting.
 
-    So when the deadline lands with the payload ALREADY started, nothing can
-    stop the thread; the guard releases while the subprocess runs on, and the
-    next fire duplicates its side effects.  Distinct from the abandoned-vet
-    case above, which is a payload that has NOT started and is curable by
-    refusing it -- here it is running, so the only cure is budget accounting.
-
-    Deliberately drives the REAL ``run_in_cron_pool``: the sibling class doubles
-    it and ignores ``timeout``, so nothing there evaluates the arithmetic this
-    turns on.  Durations are derived from the live budget functions rather than
-    hardcoded, so the test follows the constants if they move.
+    Drives the REAL ``run_in_cron_pool``, since the sibling class's double ignores
+    ``timeout``; durations come from the live budget functions.
     """
 
     @staticmethod
@@ -777,20 +711,20 @@ class TestTheVetIsAnAccountedBudgetTerm:
         "kind,runner",
         [("command", "run_command_sandboxed"), ("script", "run_script_sandboxed")],
     )
-    async def test_the_guard_outlives_a_payload_started_after_a_slow_vet(self, kind, runner):
+    async def test_the_guard_outlives_a_payload_started_after_a_slow_vet(
+        self, kind, runner, manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+    ):
         """The guard must still be held when the payload finishes.
 
-        If it is not, the deadline fired mid-subprocess and the next fire is
-        free to run the same non-idempotent command concurrently.
+        Otherwise the next fire can run the same command concurrently. Both call sites
+        are covered; the script site's default timeout is 30s against 300s and its vet
+        also reads the body, so it is the tighter one.
 
-        Parametrised over BOTH call sites deliberately.  They share the shape,
-        and the script site is the worse of the two -- ``script_timeout =
-        job.timeout or 30`` against ``cmd_timeout = job.timeout or 300``, so the
-        same fixed teardown margin is proportionally far larger a share of it,
-        while the script vet does strictly MORE work (it adds a capped body read
-        from disk).  A fix pinned at one site only would let the other be
-        reverted silently.
+        The vet's bound is read off the gateway's clock, which the vet advances by
+        exactly ``vet_secs``: a runner stall inside the real sleep cannot carry the
+        measured vet past its bound and refuse the payload.
         """
+        manual_clock.install(monkeypatch, gw)
         orch = _make_orchestrator()
         job = _job(
             **{kind: "probes.py:check" if kind == "script" else "curl example.com"},
@@ -815,6 +749,7 @@ class TestTheVetIsAnAccountedBudgetTerm:
             calls.append(1)
             if len(calls) > 1:  # the CLAIM-time call; fire-time stays instant
                 time.sleep(vet_secs)
+                manual_clock.advance(vet_secs)
             return ""
 
         def _payload(*_args: Any, **_kwargs: Any) -> dict[str, str]:
@@ -831,10 +766,10 @@ class TestTheVetIsAnAccountedBudgetTerm:
             with patch.object(gw, runner, _payload):
                 await cb(job)
                 # Let an orphaned subprocess finish so its observation lands.
-                for _ in range(400):
-                    if guard_at_exit:
-                        break
-                    await asyncio.sleep(0.05)
+                await async_wait_until(
+                    lambda: bool(guard_at_exit),
+                    describe=lambda: "the payload has not finished its observation",
+                )
 
         assert guard_at_exit == [True], (
             f"the {kind} overlap guard was released while the payload was still "
@@ -848,16 +783,9 @@ class TestTheVetIsAnAccountedBudgetTerm:
     async def test_a_vet_that_outruns_its_allowance_refuses_the_payload(self):
         """An allowance is only a guarantee if the thing it covers cannot exceed it.
 
-        The widened backstop carries a term for the vet; a vet that spends MORE
-        than that term has eaten into the subprocess's own bound plus teardown,
-        so starting the payload would recreate exactly the harm above.  Refusing
-        before it starts trades a reported missed run for a silent duplicate.
-
-        The disposition matters as much as the refusal: nothing ran, so the run
-        is retention-shaped like starvation -- marked never-started, and
-        deliberately NOT counted toward auto-pause, because a slow governance
-        read is a fleet state rather than a job defect and
-        ``_AUTO_PAUSE_THRESHOLD`` consecutive counts would disable a healthy job.
+        A vet past its term eats the subprocess's bound, so the payload is refused: a
+        reported missed run, not a silent duplicate. It is marked never-started and NOT
+        counted toward auto-pause, since a slow governance read is not a job defect.
         """
         orch = _make_orchestrator()
         job = _job(command="curl example.com", timeout=1, timeout_secs=8, consecutive_failures=2)
@@ -924,19 +852,10 @@ class TestTheVetIsAnAccountedBudgetTerm:
     def test_every_term_spent_inside_the_run_budget_is_accounted_for(self):
         """Every deadline bounding a run must carry a term for each thing spent inside it.
 
-        The cron service's own accounting names three: the subprocess bound, the pool
-        queue wait, and the fire-time gate.  The claim-time vet is a fourth --
-        it runs inside the worker, inside the same deadline -- and asserting on
-        the helper alone would pass with the term missing from the deadline, so
-        this reads the DEADLINE EXPRESSIONS themselves.
-
-        Checks BOTH of them.  The execution guard and the reaper's
-        defence-in-depth sweep bound the same run, and the helpers' own
-        docstrings say why they are shared: "if only one of them accounts for
-        that wait, the other pre-empts it, and the two failures are opposite and
-        both silent".  A fourth term added to one and not the other reintroduces
-        exactly that drift.  Parsed with ``ast`` so the assertion survives the
-        expression being wrapped across lines.
+        The terms are the subprocess bound, the queue wait, the fire-time gate and the
+        claim-time vet. This reads the DEADLINE EXPRESSIONS, not the helper, in both the
+        execution guard and the reaper sweep: if only one counts a term, the other
+        pre-empts it.
         """
         import importlib
         import pkgutil
@@ -1015,25 +934,48 @@ class TestDeliverScriptResult:
         orch.dashboard_state.push_slots_update.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_report_injects_into_an_idle_slot(self):
-        """An idle slot takes the notification as a real turn."""
+    async def test_report_queues_and_drains_on_an_idle_slot(self):
+        """An idle slot queues the notification and the queue drain starts it."""
         orch = _make_orchestrator()
         orch.dashboard_state = _mock_dashboard_state()
         slot = _mock_slot(running=False)
+        slot.key = "chat-1-2"
+        slot._lock = asyncio.Lock()
+        slot._queue = []
+        slot._turn_admission_reserved = False
+        slot.is_closing = False
+        slot._last_turn_auth_required = False
+        slot._stopping = False
+        slot._stop_state = "idle"
         orch.dashboard_state.get_slot = MagicMock(return_value=slot)
         job = _job(script="probes.py:check", session_key="dashboard:chat-1-2")
-        turn = MagicMock()
         result = {"status": "report", "message": "green again"}
-        spawn = MagicMock(return_value=turn)
-        with (
-            patch.object(gw, "spawn_guarded_turn", spawn),
-            patch.object(gw, "_run_chat", MagicMock(return_value=MagicMock())),
-        ):
+        drain = AsyncMock(return_value=True)
+        with patch("kiro_crew.dashboard.chat_runner._start_next_queued_turn", drain):
             async with _cron_cb(orch, script_result=result) as cb:
                 assert await cb(job) == "green again"
-        spawn.assert_called_once()
-        assert slot.append.call_args[0][0] == "inject"
-        assert slot.task is turn
+        slot.queue_append.assert_called_once()
+        assert slot.queue_append.call_args.kwargs["kind"] == CRON_NOTIFICATION_KIND
+        assert slot.queue_append.call_args.args[0].startswith('[Cron notification from "')
+        drain.assert_awaited_once_with(orch.dashboard_state, slot)
+        assert slot._turn_admission_reserved is False
+
+    @pytest.mark.asyncio
+    async def test_report_on_a_closing_slot_falls_back_to_a_notification(self):
+        """A slot that is closing takes no card, which would be dropped with it."""
+        orch = _make_orchestrator()
+        orch.dashboard_state = _mock_dashboard_state()
+        slot = _mock_slot(running=False)
+        slot.key = "chat-1-2"
+        slot._lock = asyncio.Lock()
+        slot.is_closing = True
+        orch.dashboard_state.get_slot = MagicMock(return_value=slot)
+        job = _job(script="probes.py:check", session_key="dashboard:chat-1-2")
+        result = {"status": "report", "message": "green again"}
+        async with _cron_cb(orch, script_result=result) as cb:
+            assert await cb(job) == "green again"
+        slot.queue_append.assert_not_called()
+        orch.dashboard_state.notify.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_report_falls_back_to_notification_when_no_slot(self):
@@ -1047,16 +989,19 @@ class TestDeliverScriptResult:
                 assert await cb(job) == "orphaned"
         orch.dashboard_state.notify.assert_called_once()
         assert orch.dashboard_state.notify.call_args[0][2] == "orphaned"
+        # The note names the stored result it carries.
+        assert job.last_result_ts > 0
+        assert orch.dashboard_state.notify.call_args.kwargs["meta"] == {
+            "job_id": job.id,
+            "result_ts": job.last_result_ts,
+        }
 
     @pytest.mark.asyncio
     async def test_rehydration_reads_the_transcript_off_the_loop(self):
         """A slot-miss must not parse the transcript on the event loop.
 
-        The sync ``_rehydrate_slot_from_history`` used here reads and
-        JSON-parsed the whole transcript inline (100-300 ms on a large store),
-        stalling every other session's frames. The async form hoists that read
-        into a worker thread, where ``get_running_loop()`` raises -- which is
-        what this asserts, rather than trusting the call's name.
+        The parse takes 100-300 ms on a large store. The read must run in a worker
+        thread, where ``get_running_loop()`` raises, which is what this asserts.
         """
         orch = _make_orchestrator()
         orch.dashboard_state = _mock_dashboard_state()
@@ -1078,7 +1023,7 @@ class TestDeliverScriptResult:
                 assert await cb(job) == "cold session"
         assert threads, (
             "the off-loop prefetch never ran: either the read is happening inline "
-            "on the loop again (the #7408 defect) or this seam moved"
+            "on the loop again or this seam moved"
         )
         assert threads == [False], f"transcript read ran on the event loop: {threads}"
 
@@ -1136,6 +1081,63 @@ class TestDeliverScriptResult:
             assert await cb(job) == "finished"
         svc.defer_removal.assert_called_once_with(job.id)
 
+    @pytest.fixture
+    def governed(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+        """Install a ceiling and one profile in a temp profiles dir; return the audit double."""
+        import json
+
+        from governance_chokepoints_helpers import _install
+
+        from kiro_crew.platform import governance_profiles as gp
+
+        profiles = tmp_path / "profiles"
+        profiles.mkdir()
+        monkeypatch.setattr(gp, "_PROFILES_DIR", profiles)
+        audit = MagicMock(name="sel")
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+
+        def _apply(profile: dict[str, Any]) -> MagicMock:
+            (profiles / f"{profile['name']}.json").write_text(json.dumps(profile), encoding="utf-8")
+            gp.reset_store()
+            _install({"version": 1, "boot": {"fail_closed": True}})
+            return audit
+
+        yield _apply
+        gp.reset_store()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["allow", "deny"])
+    async def test_a_report_reaches_the_jobs_channel_only_while_its_profile_permits(
+        self, governed: Any, mode: str
+    ) -> None:
+        """A ``--channel`` job's Report is posted there under its cron profile's ``channels``."""
+        audit = governed(
+            {
+                "name": "cron",
+                "bind": {"type": "surface", "id": "cron"},
+                "channels": {"members": {"mode": mode, mode: ["slack"]}},
+            },
+        )
+        orch = _make_orchestrator()
+        orch.dashboard_state = _mock_dashboard_state()
+        orch.slack = MagicMock()
+        orch.slack.post_message = AsyncMock(return_value="111.9")
+        job = _job(script="probes.py:check", session_key="", channel="C1")
+        result = {"status": "report", "message": "still red"}
+        async with _cron_cb(orch, script_result=result) as cb:
+            assert await cb(job) == "still red"
+        orch.dashboard_state.notify.assert_called_once()
+        [row] = [c.kwargs for c in audit.log_governance_decision.call_args_list]
+        assert (row["session_key"], row["scope"]) == (f"cron:{job.id}", "channels")
+        if mode == "allow":
+            assert row["outcome"] == "allowed"
+            [call] = orch.slack.post_message.await_args_list
+            assert call.args[0] == "C1"
+            assert "still red" in call.args[1]
+        else:
+            assert row["outcome"] == "denied"
+            orch.slack.post_message.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_silent_job_delivers_nothing(self):
         """A silent job's Report reaches neither a slot nor the bell."""
@@ -1147,3 +1149,31 @@ class TestDeliverScriptResult:
             assert await cb(job) == "quiet"
         orch.dashboard_state.notify.assert_not_called()
         orch.dashboard_state.get_slot.assert_not_called()
+
+
+class TestJobEnvReachesTheRunner:
+    """A script or command job hands its own ``env`` block to the sandboxed runner."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "kind,runner",
+        [("command", "run_command_sandboxed"), ("script", "run_script_sandboxed")],
+    )
+    async def test_the_runner_is_handed_the_job_env(self, kind, runner):
+        orch = _make_orchestrator()
+        job = _job(
+            **{kind: "probes.py:check" if kind == "script" else "echo hi"},
+            env={"K6_ENV": "1"},
+        )
+        seen: list[Any] = []
+
+        def _runner(*args: Any, **_kwargs: Any) -> dict[str, str]:
+            seen.append(args)
+            return {"status": "ok", "output": "hi"}
+
+        async with _cron_cb(orch) as cb:
+            with patch.object(gw, runner, _runner):
+                await cb(job)
+
+        assert len(seen) == 1
+        assert {"K6_ENV": "1"} in seen[0]

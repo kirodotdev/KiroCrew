@@ -103,9 +103,7 @@ def _candidate_set() -> list[str]:
     return _example_scripts() + _GOOD_CANDIDATES + _FLAWED_CANDIDATES
 
 
-# --------------------------------------------------------------------------- #
 # G1 — first-try valid-script rate
-# --------------------------------------------------------------------------- #
 
 
 def test_g1_shipped_examples_all_validate() -> None:
@@ -131,9 +129,7 @@ def test_g1_flawed_candidates_are_caught() -> None:
         assert validate(src).ok is False
 
 
-# --------------------------------------------------------------------------- #
 # G2 — every valid script runs to completion with a well-formed event stream
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio

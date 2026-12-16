@@ -10,6 +10,8 @@ from __future__ import annotations
 from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from cron_gate_pool_stub import inline_cron_gate_pool
+
 from kiro_crew.cron import CronJob, CronSchedule
 
 
@@ -26,6 +28,7 @@ def _make_gw():
     gw._owner_id = "U000"
     gw.subagent_mgr = None
     gw._cron_injecting = {}
+    gw._cron_runs_holding = set()
     gw._running_script_ids = set()
     gw._no_crons = False
     gw.cron_svc = MagicMock()
@@ -69,9 +72,7 @@ async def _run_script_callback(gw, job, script_result=None, vet_reason=None, sid
     """Run the cron callback with a mocked run_script_sandboxed result.
 
     ``vet_reason`` feeds the fire-time governance gate (None = job may run);
-    patching vet_job_at_fire_time also stands in for the script-path
-    resolution it performs, which the removed gateway-level
-    resolve_script_path call also covered.
+    patching vet_job_at_fire_time also stands in for its script-path resolution.
 
     Pass ``side_effect`` to make the mocked call raise instead of returning.
     """
@@ -84,6 +85,7 @@ async def _run_script_callback(gw, job, script_result=None, vet_reason=None, sid
         patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
         patch("kiro_crew.slack.gateway.run_script_sandboxed", **mock_kw) as mock_run,
         patch("kiro_crew.slack.gateway.vet_job_at_fire_time", return_value=vet_reason),
+        inline_cron_gate_pool(),
         patch("kiro_crew.slack.gateway.sel"),
     ):
 
@@ -128,6 +130,7 @@ async def _run_command_callback(gw, job, cmd_result=None, side_effect=None, vet_
         patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
         patch("kiro_crew.slack.gateway.run_command_sandboxed", **mock_kw) as mock_run,
         gate,
+        inline_cron_gate_pool(),
         patch("kiro_crew.slack.gateway.sel"),
     ):
 
@@ -177,6 +180,7 @@ def _make_gw_for_llm():
     gw._owner_id = "U000"
     gw.subagent_mgr = None
     gw._cron_injecting = {}
+    gw._cron_runs_holding = set()
     gw._running_script_ids = set()
     gw._no_crons = False
     gw.cron_svc = MagicMock()
@@ -221,7 +225,11 @@ async def _run_llm_callback(gw, job, *, get_or_create_side_effect=None, fires=1)
         patch("kiro_crew.slack.gateway.run_in_embed_pool", _embed_mock),
         patch("kiro_crew.slack.gateway.stream_and_collect", _stream_mock),
         patch("kiro_crew.slack.gateway.sel"),
+        inline_cron_gate_pool(),
         patch("kiro_crew.slack.gateway.build_cron_session_context") as mock_ctx,
+        # The agent names these jobs carry have no spec in the test home; the
+        # missing-agent refusal has its own tests (test_cron_agent_presence.py).
+        patch("kiro_crew.cron_service.agent_presence.cron_agent_missing", return_value=False),
     ):
 
         mock_ctx.return_value = (f"cron:{job.id}", job.message)

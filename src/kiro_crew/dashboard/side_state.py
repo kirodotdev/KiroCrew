@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -44,8 +45,10 @@ class SideState:
     ``_run_side_turn`` finally block.
 
     ``queue`` holds messages submitted while a turn is in flight, as
-    ``{"id", "content", "ts"}`` dicts. It is drained one entry per turn by
-    ``_run_side_turn``'s finally block.
+    ``{"id", "content", "ts", "rev"}`` dicts. It is drained one entry per turn by
+    ``_run_side_turn``'s finally block. ``rev`` counts the entry's edits: the read
+    and the edit frame both carry it, so a tab holding two copies of an entry can
+    tell which is newer.
     """
 
     open: bool = False
@@ -53,7 +56,7 @@ class SideState:
     last_run_id: str = ""
     is_complete: bool = True
     created_at: str = field(default_factory=_now_iso)
-    queue: list[dict[str, str]] = field(default_factory=list)
+    queue: list[dict[str, Any]] = field(default_factory=list)
     #: Ledger of steers handed to the backend, as
     #: ``{"id", "text", "state"}`` where state is one of
     #: :data:`STEER_PENDING` / :data:`STEER_CONSUMED` / :data:`STEER_REQUEUED`.
@@ -69,14 +72,16 @@ class SideState:
     #: destroy, acquire or release the old session — never the replacement's.
     gen: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     #: The binding the live side session was created under, as
-    #: ``(derived agent name, cwd, derived-spec digest)`` — set by
-    #: ``_run_side_turn`` after ``get_or_create``. A later turn whose binding
-    #: differs (the slot's project or agent changed, or the base spec changed so
-    #: the derived spec's content did) destroys the session first: kiro-cli
-    #: loads the spec at spawn, so a retained session would keep running under
-    #: the old agent, in the old cwd, with the old grants. ``None`` = no live
-    #: session has been bound through this sidecar yet.
-    binding: tuple[str, str, str] | None = None
+    #: ``(derived agent name, cwd, derived-spec digest)``, plus
+    #: ``"memory_withheld"`` while the parent chat is incognito or temporary —
+    #: set by ``_run_side_turn`` after ``get_or_create``. A later turn whose
+    #: binding differs (the slot's project or agent changed, the base spec changed
+    #: so the derived spec's content did, or the parent was tightened) destroys
+    #: the session first: kiro-cli loads the spec at spawn, so a retained
+    #: session would keep running under the old agent, in the old cwd, with the
+    #: old grants. ``None`` = no live session has been bound through this
+    #: sidecar yet.
+    binding: tuple[str, ...] | None = None
     #: The asyncio task driving the in-flight turn, so a stop request can cancel
     #: it by lookup. The turn's own handle is otherwise only in
     #: ``state._background_tasks`` (a set with no per-slot key), which a stop
@@ -93,32 +98,72 @@ class SideState:
     #: parsing its body in those few event-loop ticks would pass the busy gate,
     #: dispatch a successor, and make the stop handler see a replacement and skip
     #: settlement — leaving the cancelled question in the next turn's history with
-    #: no stopped row (GPT F1 / Opus, security-class). ``is_stopping`` keeps the
+    #: no stopped row (a security-class gap). ``is_stopping`` keeps the
     #: deliberately-cancelled turn BUSY through cleanup: the busy gate and the
     #: queue drain both honour it, so no successor is admitted until the stop
     #: handler clears it after recording and broadcasting the terminal row.
     is_stopping: bool = False
+    #: The running turn's keeper of what it has streamed (stores it once, ahead of
+    #: a notice row), so a stop whose cancel outlasts its wait still keeps the text.
+    #: Set when the turn starts, cleared in its ``finally``; ``None`` between turns.
+    keep_streamed: Callable[[], None] | None = None
 
-    def append_user(self, content: str, ts: str = "", *, steer: bool = False) -> None:
-        """Append a user turn. ``steer`` marks it as injected mid-turn, which the
-        panel renders as a distinct bubble rather than a normal question."""
-        entry: dict[str, Any] = {
-            "role": "user",
-            "content": content,
-            "ts": ts or _now_iso(),
-        }
+    @property
+    def turn_in_flight(self) -> bool:
+        """True while a submit would steer or queue rather than start a turn: a run
+        has begun and has not completed, or a stop is still settling it
+        (``is_stopping``). ``POST /side/turn`` gates on it, and ``GET .../side``
+        reports it as ``running``, so a restored panel offers steer and queue
+        exactly when a submit would get them."""
+        return bool(self.last_run_id) and (not self.is_complete or self.is_stopping)
+
+    def append_user(
+        self, content: str, ts: str = "", *, steer: bool = False, run_id: str = ""
+    ) -> str:
+        """Append a user turn and return its id. ``steer`` marks it as injected
+        mid-turn, which the panel renders as a distinct bubble rather than a
+        normal question.
+
+        The id rides the frame that announces the row, so a panel that restored
+        this transcript (``GET .../side``) recognises a frame for a row it already
+        holds instead of drawing it twice."""
+        entry = self._entry("user", content, ts, run_id)
         if steer:
             entry["steer"] = True
         self.messages.append(entry)
+        return str(entry["id"])
 
-    def append_assistant(self, content: str, ts: str = "") -> None:
-        self.messages.append(
-            {
-                "role": "assistant",
-                "content": content,
-                "ts": ts or _now_iso(),
-            }
-        )
+    def append_assistant(
+        self,
+        content: str,
+        ts: str = "",
+        *,
+        run_id: str = "",
+        is_error: bool = False,
+        redactions: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """Append an assistant turn and return its id. ``is_error`` marks a row the
+        panel draws as a notice, the way the frame that announced it did;
+        ``redactions`` are the credential records its placeholders need."""
+        entry = self._entry("assistant", content, ts, run_id)
+        if is_error:
+            entry["is_error"] = True
+        if redactions:
+            entry["redactions"] = redactions
+        self.messages.append(entry)
+        return str(entry["id"])
+
+    @staticmethod
+    def _entry(role: str, content: str, ts: str, run_id: str) -> dict[str, Any]:
+        entry: dict[str, Any] = {
+            "id": uuid.uuid4().hex[:12],
+            "role": role,
+            "content": content,
+            "ts": ts or _now_iso(),
+        }
+        if run_id:
+            entry["run_id"] = run_id
+        return entry
 
     def clear(self) -> None:
         self.messages.clear()
@@ -131,7 +176,7 @@ class SideState:
 
     # ── Queue helpers ──
 
-    def queue_append(self, content: str) -> str | None:
+    def queue_append(self, content: str, *, budget: str = "") -> str | None:
         """Append to the pending queue. Returns the queue ID, or None when there is
         no room left (caller surfaces a 429).
 
@@ -145,15 +190,25 @@ class SideState:
         if len(self.queue) + len(self.steer_pending()) >= MAX_SIDE_QUEUE:
             return None
         qid = uuid.uuid4().hex[:12]
-        self.queue.append({"id": qid, "content": content, "ts": _now_iso()})
+        entry: dict[str, Any] = {"id": qid, "content": content, "ts": _now_iso(), "rev": 0}
+        if budget:
+            # Shared Crew: the sender's server-derived budget, charged at drain.
+            entry["budget"] = budget
+        self.queue.append(entry)
         return qid
 
     def queue_headroom(self) -> int:
         """Slots left before the queue hits :data:`MAX_SIDE_QUEUE`."""
         return max(0, MAX_SIDE_QUEUE - len(self.queue))
 
-    def queue_insert_front(self, content: str) -> str | None:
+    def queue_insert_front(
+        self, content: str, *, steer_id: str = "", budget: str = ""
+    ) -> str | None:
         """Put *content* at the HEAD of the queue, ahead of anything waiting.
+
+        Queue entries have ``{"id", "content", "ts", "rev"}`` and carry the
+        optional ``steer_id`` key only when the entry came from a requeued steer,
+        and ``budget`` (the sender's Shared Crew budget key) when one was known.
 
         For text that was meant to reach the CURRENT turn (an unconsumed steer, or
         an entry whose dispatch failed) — it should run before entries the user
@@ -169,7 +224,17 @@ class SideState:
         if len(self.queue) >= MAX_SIDE_QUEUE:
             return None
         qid = uuid.uuid4().hex[:12]
-        self.queue.insert(0, {"id": qid, "content": content, "ts": _now_iso()})
+        entry: dict[str, Any] = {
+            "id": qid,
+            "content": content,
+            "ts": _now_iso(),
+            "rev": 0,
+        }
+        if steer_id:
+            entry["steer_id"] = steer_id
+        if budget:
+            entry["budget"] = budget
+        self.queue.insert(0, entry)
         return qid
 
     def steer_can_accept(self) -> bool:
@@ -183,7 +248,7 @@ class SideState:
         """
         return len(self.queue) + len(self.steer_pending()) < MAX_SIDE_QUEUE
 
-    def queue_pop(self) -> dict[str, str] | None:
+    def queue_pop(self) -> dict[str, Any] | None:
         """Pop the oldest queued entry, or None when the queue is empty."""
         if not self.queue:
             return None
@@ -197,17 +262,19 @@ class SideState:
                 return item["content"]
         return None
 
-    def queue_edit(self, queue_id: str, content: str) -> bool:
-        """Replace one entry's content by ID, preserving order. True if found."""
+    def queue_edit(self, queue_id: str, content: str) -> int | None:
+        """Replace one entry's content by ID, preserving order. Returns the entry's
+        new ``rev``, or None if not found."""
         for item in self.queue:
             if item["id"] == queue_id:
                 item["content"] = content
-                return True
-        return False
+                item["rev"] = int(item.get("rev", 0)) + 1
+                return int(item["rev"])
+        return None
 
     # ── Steer ledger ──
 
-    def steer_register(self, text: str) -> str | None:
+    def steer_register(self, text: str, *, budget: str = "") -> str | None:
         """Record a steer as handed to the backend, delivery unproven.
 
         Returns its ledger id, or None when the caller must fall through to the
@@ -230,7 +297,10 @@ class SideState:
         if len(self.steers) >= MAX_STEER_LEDGER and not self._steer_evict_one():
             return None
         sid = uuid.uuid4().hex[:12]
-        self.steers.append({"id": sid, "text": text, "state": STEER_PENDING})
+        entry = {"id": sid, "text": text, "state": STEER_PENDING}
+        if budget:
+            entry["budget"] = budget
+        self.steers.append(entry)
         return sid
 
     def _steer_evict_one(self) -> bool:

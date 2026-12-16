@@ -125,12 +125,12 @@ class TestExecutionDecision:
         from kiro_crew.apps import execution
 
         monkeypatch.setattr(execution, "third_party_execution_allowed", lambda: False)
-        shipped_root = execution.shipped_builtin_app_root("file-explorer")
+        shipped_root = execution.shipped_builtin_app_root("workflows")
         assert shipped_root is not None
         assert execution.is_builtin_app(app_root=shipped_root)
         assert (
             execution.app_execution_denied(
-                "file-explorer",
+                "workflows",
                 action="backend_spawn",
                 app_root=shipped_root,
             )
@@ -142,10 +142,10 @@ class TestExecutionDecision:
             app_root=shipped_root,
         )
 
-        mutable_root = tmp_path / "file-explorer"
+        mutable_root = tmp_path / "workflows"
         mutable_root.mkdir()
         assert execution.app_execution_denied(
-            "file-explorer",
+            "workflows",
             action="backend_spawn",
             app_root=mutable_root,
         )
@@ -238,13 +238,13 @@ class TestExecutionDecision:
             "edition-app", InstalledApp(name="edition-app", source="builtin", origin="builtin")
         )
         _write_installed(
-            "file-explorer", InstalledApp(name="file-explorer", source="builtin", origin="builtin")
+            "workflows", InstalledApp(name="workflows", source="builtin", origin="builtin")
         )
 
         names = execution.builtin_app_names()
         assert isinstance(names, frozenset)
         assert "edition-app" in names  # edition/companion source, builtin-owned
-        assert "file-explorer" in names  # core builtin, builtin-owned
+        assert "workflows" in names  # core builtin, builtin-owned
 
     def test_builtin_app_names_excludes_shadowing_user_app(self, tmp_path, monkeypatch) -> None:
         # A user-installed app that shares a builtin's name makes registration
@@ -474,6 +474,24 @@ class TestExecutionDecision:
         assert reason
         assert "third-party app execution is disabled" in reason
 
+    def test_denial_points_at_the_app_store_trust_prompt(self, monkeypatch) -> None:
+        """The per-app grant is made by the App Store's Enable prompt; the Settings
+        panel only lists and revokes grants, so the reason must not send a CLI
+        user there to make one."""
+        from kiro_crew.apps import execution
+
+        monkeypatch.setattr(execution, "third_party_execution_allowed", lambda: False)
+        quiet_sel = SimpleNamespace(log_api_access=lambda **_: None)
+        monkeypatch.setattr(execution, "sel", lambda: quiet_sel)
+
+        reason = execution.app_execution_denied("store-app", action="enable")
+
+        assert reason
+        assert "App Store" in reason
+        assert "agent.apps_trusted" in reason
+        assert "agent.apps_allow_third_party=true" in reason
+        assert "in Settings" not in reason
+
 
 class TestLaunchAndLifecycleBoundary:
     @pytest.mark.asyncio
@@ -536,6 +554,7 @@ class TestLaunchAndLifecycleBoundary:
             manifest_extra={"openCommand": "echo admitted"},
         )
         monkeypatch.setenv("DISPLAY", ":99")
+        monkeypatch.setattr(routes, "_manifest_shell_platform_refusal", lambda: None)
         monkeypatch.setattr(execution, "third_party_execution_allowed", lambda: True)
         monkeypatch.setattr(routes, "wrap_argv", lambda argv, **kwargs: (argv, None))
         monkeypatch.setattr(routes, "cgroup_scope_argv", lambda argv: argv)
@@ -552,7 +571,7 @@ class TestLaunchAndLifecycleBoundary:
             assert (await response.json())["pid"] == 1234
         assert calls
 
-    @pytest.mark.parametrize("name", ["forged-builtin", "file-explorer"])
+    @pytest.mark.parametrize("name", ["forged-builtin", "workflows"])
     @pytest.mark.asyncio
     async def test_forged_builtin_origin_does_not_exempt_mutable_open_command(
         self, tmp_path, monkeypatch, name
@@ -684,14 +703,9 @@ class TestLaunchAndLifecycleBoundary:
 class TestTrustedGrantBounds:
     """``execution.trusted_app_names`` bounds — the gate's per-decision cost.
 
-    The set is rebuilt on EVERY execution decision (each hook load, backend
-    spawn, bridge registration and boot-reconcile iteration), so an unbounded
-    name or an unbounded list turns a hand-edited ``config.json`` into a cost
-    multiplier on the hot path. The caps are a DoS bound, not a naming rule:
-    a too-long NAME is dropped (it can name no real app), while a too-long LIST
-    is TRUNCATED rather than emptied, because ``apps_trusted`` is append-ordered
-    — the operator's real grants sit at the front, and denying the whole list
-    would revoke them all over someone else's junk.
+    The set is rebuilt on EVERY execution decision, so the caps are a DoS bound: a
+    too-long NAME is dropped, while a too-long LIST is TRUNCATED, not emptied, because
+    ``apps_trusted`` is append-ordered and the operator's real grants sit at the front.
     """
 
     @staticmethod
@@ -849,7 +863,7 @@ class TestTrustedGrantBounds:
             execution.app_execution_denied(
                 "bound-app",
                 action="registry_install",
-                repository=f"{repository}.git",
+                repository="https://User:SuperSecret@example.test/Owner/Repo",
             )
             is None
         )
@@ -1242,6 +1256,84 @@ class TestTrustedGrantBounds:
             if reason is not None
         )
         assert secret_shaped_name not in caplog.text
+
+
+class TestGrantKeepsGitSuffixSpelling:
+    """A grant covers the clone target spelling the operator reviewed."""
+
+    @pytest.mark.parametrize(
+        ("binding", "target"),
+        [
+            ("https://example.test/owner/repo.git", "https://example.test/owner/repo"),
+            ("https://example.test/owner/repo", "https://example.test/owner/repo.git"),
+        ],
+    )
+    def test_other_suffix_spelling_is_not_covered(self, binding: str, target: str) -> None:
+        from kiro_crew.apps import execution
+
+        denied = execution._repository_grant_denied_for_binding(
+            "demo", binding=binding, repository=target
+        )
+
+        assert denied is not None
+        assert "does not match" in denied
+
+    @pytest.mark.parametrize(
+        "url", ["https://example.test/owner/repo.git", "https://example.test/owner/repo"]
+    )
+    def test_same_spelling_is_covered_ignoring_credentials_and_host_case(self, url: str) -> None:
+        from kiro_crew.apps import execution
+
+        target = url.replace("https://example.test", "https://user:pw@EXAMPLE.test", 1)
+        assert (
+            execution._repository_grant_denied_for_binding("demo", binding=url, repository=target)
+            is None
+        )
+
+    def test_grant_form_keeps_suffix_and_normalizes_the_rest(self) -> None:
+        from kiro_crew.apps.registry import _grant_repository
+
+        assert _grant_repository("https://user:pw@Example.test/o/r.git/") == "https://example.test/o/r.git"
+        assert _grant_repository("https://Example.test/o/r/") == "https://example.test/o/r"
+
+    @pytest.mark.parametrize(
+        ("source_url", "target", "covered"),
+        [
+            ("https://example.test/o/r.git", "https://example.test/o/r.git", True),
+            ("https://example.test/o/r.git", "https://tok@example.test/o/r.git", True),
+            ("https://example.test/o/r", "https://example.test/o/r.git", False),
+        ],
+    )
+    def test_a_legacy_grant_covers_only_the_installed_apps_own_source(
+        self, monkeypatch, source_url: str, target: str, covered: bool
+    ) -> None:
+        from kiro_crew.apps import execution, manager
+
+        monkeypatch.setattr(manager, "get_app", lambda name: {"name": name, "sourceUrl": source_url})
+        denied = execution._repository_grant_denied_for_binding(
+            "demo", binding="https://example.test/o/r", repository=target
+        )
+        assert (denied is None) is covered
+
+    def test_installed_app_check_still_accepts_a_grant_recorded_without_suffix(
+        self, monkeypatch
+    ) -> None:
+        from kiro_crew.apps import execution, registry
+
+        monkeypatch.setattr(
+            registry,
+            "resolve_installed_trust_repository",
+            lambda installed, allow_registry_lookup=False: (True, "https://example.test/o/r.git"),
+        )
+        from kiro_crew.apps import manager
+
+        monkeypatch.setattr(manager, "get_app", lambda name: SimpleNamespace(name=name))
+        assert (
+            execution._repository_grant_denied_for_binding(
+                "demo", binding="https://example.test/o/r"
+            )
+            is None
+        )
 
 
 class TestRegistryAndProvenanceBoundary:

@@ -18,16 +18,16 @@ from __future__ import annotations
 
 import asyncio  # noqa: F401
 import functools  # noqa: F401
-import glob
+import glob  # noqa: F401
 import hashlib  # noqa: F401
 import importlib
 import json  # noqa: F401
 import logging
-import os
+import os  # noqa: F401
 import re  # noqa: F401
 import shutil
 import signal  # noqa: F401
-import stat
+import stat  # noqa: F401
 import subprocess as subprocess_mod
 import sys
 import tempfile  # noqa: F401
@@ -69,7 +69,7 @@ from kiro_crew.acp import client_model_selection as _client_model_selection  # n
 from kiro_crew.acp import client_permissions as _client_permissions  # noqa: F401
 from kiro_crew.acp import client_seed_ownership as _client_seed_ownership  # noqa: F401
 from kiro_crew.acp import client_spawn_env as _client_spawn_env  # noqa: F401
-from kiro_crew.acp import client_start as _client_start
+from kiro_crew.acp import client_start as _client_start  # noqa: F401
 from kiro_crew.acp import client_tool_events as _client_tool_events  # noqa: F401
 from kiro_crew.acp import client_transport as _client_transport  # noqa: F401
 from kiro_crew.acp import client_turn as _client_turn  # noqa: F401
@@ -124,8 +124,9 @@ from kiro_crew.acp._dispatch import (  # noqa: F401
 )
 from kiro_crew.acp._frame_record import record_frame  # noqa: F401
 from kiro_crew.acp.agent_env import agent_env_overlay  # noqa: F401
-from kiro_crew.acp.child_env_defaults import apply_child_env_defaults
+from kiro_crew.acp.child_env_defaults import apply_child_env_defaults  # noqa: F401
 from kiro_crew.acp.client_class import AcpClient  # noqa: F401
+from kiro_crew.acp.client_claude import ClaudeAcpClient  # noqa: F401
 from kiro_crew.acp.client_claude_seed import _claude_settings_usable  # noqa: F401
 from kiro_crew.acp.client_claude_session import _CLAUDE_CARRIED_PERMISSION_KEYS  # noqa: F401
 from kiro_crew.acp.client_claude_session import _CLAUDE_CREW_GOVERNED_SETTING_SOURCES  # noqa: F401
@@ -146,14 +147,18 @@ from kiro_crew.acp.client_claude_session import _project_settings_restrictions  
 from kiro_crew.acp.client_claude_session import (  # noqa: F401
     _claude_adapter_honours_setting_sources,
 )
+from kiro_crew.acp.client_deepseek import DeepseekAcpClient  # noqa: F401
+from kiro_crew.acp.client_goose import GooseAcpClient  # noqa: F401
+from kiro_crew.acp.client_goose_session import GOOSE_VERIFIED_VERSION_PREFIX  # noqa: F401
+from kiro_crew.acp.client_goose_session import _goose_versions_noted  # noqa: F401
 from kiro_crew.acp.client_lifecycle import _SUPPRESSED_STDERR_MARKERS  # noqa: F401
 from kiro_crew.acp.client_lifecycle import _T  # noqa: F401
+from kiro_crew.acp.client_mimocode import MimocodeAcpClient  # noqa: F401
 from kiro_crew.acp.client_model_selection import _JSONRPC_INVALID_PARAMS  # noqa: F401
 from kiro_crew.acp.client_model_selection import _is_config_value_rejection  # noqa: F401
 from kiro_crew.acp.client_model_selection import _push_model_via_effort_split  # noqa: F401
-from kiro_crew.acp.client_permissions import GOOSE_VERIFIED_VERSION_PREFIX  # noqa: F401
+from kiro_crew.acp.client_opencode import OpencodeAcpClient  # noqa: F401
 from kiro_crew.acp.client_permissions import PI_ACP_VERIFIED_VERSION  # noqa: F401
-from kiro_crew.acp.client_permissions import _goose_versions_noted  # noqa: F401
 from kiro_crew.acp.client_permissions import _pi_adapter_versions_noted  # noqa: F401
 from kiro_crew.acp.client_permissions import _scrub_observed  # noqa: F401
 from kiro_crew.acp.client_spawn_env import _CODEX_ACP_DEP_MARKER  # noqa: F401
@@ -178,6 +183,8 @@ from kiro_crew.acp.client_spawn_env import _launch_tools  # noqa: F401
 from kiro_crew.acp.client_spawn_env import _resolve_codex_acp_bin  # noqa: F401
 from kiro_crew.acp.client_spawn_env import _resolve_kiro_bin  # noqa: F401
 from kiro_crew.acp.client_spawn_env import _resolve_kiro_bin_for_spawn  # noqa: F401
+from kiro_crew.acp.client_spawn_env import _resolve_spawn_env  # noqa: F401
+from kiro_crew.acp.client_spawn_env import _resolve_ssh_auth_sock  # noqa: F401
 from kiro_crew.acp.client_spawn_env import apply_pod_bundle_spawn  # noqa: F401
 from kiro_crew.acp.client_spawn_env import codex_acp_not_found_message  # noqa: F401
 from kiro_crew.acp.client_spawn_env import finish_suspended_spawn  # noqa: F401
@@ -186,6 +193,7 @@ from kiro_crew.acp.client_start import _PROTOCOL_VERSION_BY_BACKEND  # noqa: F40
 from kiro_crew.acp.client_start import CLIENT_NAME  # noqa: F401
 from kiro_crew.acp.client_start import CLIENT_VERSION  # noqa: F401
 from kiro_crew.acp.client_start import PROTOCOL_VERSION  # noqa: F401
+from kiro_crew.acp.client_start import PROTOCOL_VERSION_ANTIGRAVITY  # noqa: F401
 from kiro_crew.acp.client_start import PROTOCOL_VERSION_CLAUDE  # noqa: F401
 from kiro_crew.acp.client_start import PROTOCOL_VERSION_DEEPSEEK  # noqa: F401
 from kiro_crew.acp.client_start import PROTOCOL_VERSION_GOOSE  # noqa: F401
@@ -231,12 +239,12 @@ from kiro_crew.acp.client_turn_control import _GOOSE_SESSION_STEER  # noqa: F401
 from kiro_crew.acp.client_turn_control import _ConcurrentSteerTurn  # noqa: F401
 from kiro_crew.acp.client_turn_control import format_command_result  # noqa: F401
 from kiro_crew.acp.client_turn_control import parse_slash_command  # noqa: F401
-from kiro_crew.acp.client_turn_control import steering_advertised  # noqa: F401
 from kiro_crew.acp.harness import claude as claude_mod  # noqa: F401
 from kiro_crew.acp.harness import pi as pi_mod  # noqa: F401
 from kiro_crew.acp.harness import process_adapter_for  # noqa: F401
 from kiro_crew.acp.harness.base import SpawnContext, SpawnPlan  # noqa: F401
 from kiro_crew.acp.harness_tool_names import CLAUDE_READ_ONLY_BUILTINS  # noqa: F401
+from kiro_crew.acp.kas_extract_repair import AcpKasExtractBroken  # noqa: F401
 from kiro_crew.acp.launch import LaunchRequest, LaunchTools, launch  # noqa: F401
 from kiro_crew.acp.liveness import (  # noqa: F401
     EVIDENCE_SAMPLING,
@@ -254,6 +262,7 @@ from kiro_crew.acp.mcp_session_report import ERROR_CAP as MCP_REPORT_ERROR_CAP  
 from kiro_crew.acp.mcp_session_report import NAME_CAP as MCP_REPORT_NAME_CAP  # noqa: F401
 from kiro_crew.acp.mcp_session_report import McpSessionReport, sanitize_sink_text  # noqa: F401
 from kiro_crew.acp.mcp_startable import PrunedServer, prune_unstartable  # noqa: F401
+from kiro_crew.acp.node_compile_cache import apply_node_compile_cache  # noqa: F401
 from kiro_crew.acp.prompt_blocks import build_prompt_blocks  # noqa: F401
 from kiro_crew.acp.runtime_models import (  # noqa: F401
     DEFAULT_MODEL,
@@ -268,6 +277,7 @@ from kiro_crew.acp.session_mcp import agent_spec_snapshot, session_mcp_deny_rule
 from kiro_crew.acp.skill_reads import SkillReadTracker  # noqa: F401
 from kiro_crew.acp.transport_errors import (  # noqa: F401
     AcpAuthRequired,
+    AcpDelegateLaunchFailed,
     AcpError,
     AcpModelUnavailable,
     AcpProcessDied,
@@ -277,6 +287,7 @@ from kiro_crew.acp.transport_errors import (  # noqa: F401
     _raise_acp_error,
     compaction_failure_detail,
     compaction_failure_is_transient,
+    is_delegate_launch_failure_output,
     is_sandbox_init_failure_output,
     registration_rate_limited_error,
     registration_throttle_line,
@@ -291,6 +302,7 @@ from kiro_crew.acp.transport_framing import (  # noqa: F401
     write_request_frame_bounded,
     write_response_frame_bounded,
 )
+from kiro_crew.acp.types import steering_advertised  # noqa: F401
 from kiro_crew.acp.types import (  # noqa: F401
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -413,7 +425,6 @@ from kiro_crew.agent_sdk.backends import (  # noqa: F401
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for  # noqa: F401
 from kiro_crew.atomic_write import atomic_write  # noqa: F401
-from kiro_crew.browser_cli.launch import browser_session_env, browser_socket_env  # noqa: F401
 from kiro_crew.config.paths import config_dir, kiro_sessions_dir  # noqa: F401
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS  # noqa: F401
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation  # noqa: F401
@@ -473,12 +484,14 @@ from kiro_crew.security import (  # noqa: F401
     redact_credentials,
     redact_exfiltration_urls,
     sandbox_credential_targets,
+    write_protected_home_targets,
 )
 from kiro_crew.security.credential_sources import tool_output_fingerprints  # noqa: F401
 from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.session_pid import _replace_child_pids  # noqa: F401
 from kiro_crew.session_token_sig import schedule_session_token_publish  # noqa: F401
 from kiro_crew.skill_usage import get_global_skill_read_observer  # noqa: F401  (facade surface)
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.trust_patterns import GrantDeadline, GrantEnded, grant_deadline_guard  # noqa: F401
 from kiro_crew.turn_limit import current_turn_limit_secs  # noqa: F401
 from kiro_crew.user_json import loads_user_json  # noqa: F401
@@ -500,7 +513,9 @@ def _mise_which(tool: str) -> str | None:
         result = subprocess_mod.run(
             [mise_bin, "which", tool],
             capture_output=True,
-            text=True,
+            # mise (Rust) writes the path to a pipe as UTF-8; the locale code
+            # page would mangle a non-ASCII profile dir on Windows.
+            **UTF8_TEXT,
             timeout=5,
         )
         if result.returncode == 0 and result.stdout.strip():
@@ -510,92 +525,6 @@ def _mise_which(tool: str) -> str | None:
     except (subprocess_mod.TimeoutExpired, OSError):
         pass
     return None
-
-
-def _resolve_ssh_auth_sock(env: dict[str, str]) -> None:
-    """Ensure SSH_AUTH_SOCK points to a live agent socket.
-
-    The gateway's inherited value may be stale after an ssh-agent restart.
-    Re-discovers the current agent socket without spawning a login shell.
-
-    - macOS: launchd listener path changes on reboot
-    - Linux: ssh-agent sockets live under /tmp/ssh-*/agent.*
-    - Windows: no-op — there is no ``SSH_AUTH_SOCK`` (Win32 OpenSSH agent uses a
-      named pipe, which needs no repair). Bare ``os.getuid()`` below would also
-      ``AttributeError`` on win32, so return early; this function runs in the
-      spawn prelude for BOTH ACP backends.
-    """
-    if platform_compat.IS_WINDOWS:
-        return
-
-    current = env.get("SSH_AUTH_SOCK", "")
-    if current and os.path.exists(current):
-        return  # already valid
-
-    if sys.platform == "darwin":
-        patterns = [
-            "/tmp/com.apple.launchd.*/Listeners",
-            "/var/run/com.apple.launchd.*/Listeners",
-        ]
-    else:
-        uid = os.getuid()
-        patterns = [
-            "/tmp/ssh-*/agent.*",
-            f"/run/user/{uid}/ssh-agent.socket",
-            f"/run/user/{uid}/keyring/ssh",
-        ]
-
-    for pattern in patterns:
-        candidates = [p for p in glob.glob(pattern) if stat.S_ISSOCK(os.stat(p).st_mode)]
-        if candidates:
-            best = max(candidates, key=lambda p: os.path.getmtime(p))
-            env["SSH_AUTH_SOCK"] = best
-            logger.debug("Resolved SSH_AUTH_SOCK → %s", best)
-            return
-
-
-def _resolve_spawn_env(env: dict[str, str], *, kiro_api_key: bool = False) -> dict[str, str]:
-    """Repair stale credential pointers in *env* before an agent spawn.
-
-    Bundles :func:`_resolve_ssh_auth_sock` (glob + stat over ``/tmp``) and
-    :func:`resolve_krb5_ccname` (lstat/stat of ``/tmp/krb5cc_<uid>``) so the
-    spawn path pays ONE thread hop for both. Both resolvers issue synchronous
-    filesystem syscalls whose latency scales with the ``/tmp`` entry count, so
-    they must never run on the event loop — call this via
-    ``asyncio.to_thread``. Mutates *env* in place and returns it for
-    convenience.
-
-    With ``kiro_api_key=True`` (the kiro-cli backend), also re-injects the
-    CLI's own model credential from the data home's ``.env`` when the Docker
-    entrypoint scrubbed it out of the parent environ — the child authenticates
-    from its environment, so without this an API-key container loses model
-    auth. With ``kiro_api_key=False`` (a foreign backend) the credential is
-    actively STRIPPED instead: it is kiro-cli's alone, and the deny scrub
-    deliberately exempts it, so an inherited copy would otherwise ride into a
-    foreign agent process. The file read is IO, which is why both branches
-    ride this same off-loop hop.
-
-    A kiro-cli child (``kiro_api_key=True``) also gets
-    ``agent.child_env_defaults`` for keys *env* does not already carry -- a
-    config read, so it rides this hop too. The ``AcpRuntime`` spawn applies the
-    same helper through the kiro-family harness hook instead.
-    """
-    _resolve_ssh_auth_sock(env)
-    resolve_krb5_ccname(env)
-    # Deferred import: this module keeps config.loader off its import graph
-    # (in-file convention; see the _prompt_timeout lazy-import note).
-    from kiro_crew.config.loader import inject_kiro_cli_api_key, strip_kiro_cli_api_key
-
-    if kiro_api_key:
-        inject_kiro_cli_api_key(env)
-        apply_child_env_defaults(env)
-    else:
-        strip_kiro_cli_api_key(env)
-    return env
-
-
-# The session-start owner calls this at spawn time and cannot import this module.
-_client_start._resolve_spawn_env = _resolve_spawn_env
 
 
 # --------------------------------------------------------------------------- #
@@ -769,6 +698,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "_resolve_claude_acp_bin",
         "_resolve_claude_code_executable",
         "_claude_adapter_installed_version",
+        "_claude_adapter_known_version",
     ),
     "kiro_crew.acp.harness.opencode": (
         "_OPENCODE_LAUNCH",
@@ -905,13 +835,12 @@ def __dir__() -> list[str]:
     return sorted(set(globals()) | set(_EXPORTS))
 
 
-# The ``client_*`` owner modules hold code that was this module's own: the
-# ``AcpClient`` members the class binds, and the module-level names re-imported above,
-# which this module keeps binding. ``_facade_mirror`` keeps the whole patch surface: a
-# name in ``_EXPORTS`` is forwarded to its one owner exactly as before (read, write and
-# delete there; ``dir()`` lists it), and a write of any other name this module binds
-# reaches every client owner binding the same object -- the readers one global of this
-# module had before the split. ``surface`` is this module's own namespace, so an
+# The ``client_*`` owner modules hold the ``AcpClient`` members the class binds and
+# the module-level names re-imported above, which this module keeps binding.
+# ``_facade_mirror`` keeps the whole patch surface: a name in ``_EXPORTS`` is forwarded
+# to its one owner (read, write and delete there; ``dir()`` lists it), and a write of
+# any other name this module binds reaches every client owner binding the same
+# object. ``surface`` is this module's own namespace, so an
 # owner's private helper is never part of the facade. ``test/test_client_bindings.py``
 # pins the reach.
 #: The client's owner modules, lowest layer first.
@@ -919,19 +848,38 @@ _CLIENT_OWNERS: tuple[str, ...] = (
     "kiro_crew.acp.client_timeouts",
     "kiro_crew.acp.client_spawn_env",
     "kiro_crew.acp.client_permissions",
+    "kiro_crew.acp.client_goose_session",
+    "kiro_crew.acp.client_opencode_session",
+    "kiro_crew.acp.client_deepseek_session",
+    "kiro_crew.acp.client_mimocode_session",
+    "kiro_crew.acp.client_elicitation",
+    "kiro_crew.acp.client_antigravity",
+    "kiro_crew.acp.client_copilot",
+    "kiro_crew.acp.client_claude_file_asks",
     "kiro_crew.acp.client_claude_session",
     "kiro_crew.acp.client_claude_seed",
     "kiro_crew.acp.client_seed_ownership",
+    "kiro_crew.acp.client_claude_turn",
+    "kiro_crew.acp.client_tool_events",
+    "kiro_crew.acp.client_claude_mode",
     "kiro_crew.acp.client_model_selection",
     "kiro_crew.acp.client_mcp_array",
-    "kiro_crew.acp.client_tool_events",
     "kiro_crew.acp.client_usage",
     "kiro_crew.acp.client_transport",
     "kiro_crew.acp.client_lifecycle",
     "kiro_crew.acp.client_turn_control",
+    "kiro_crew.acp.client_native_children",
     "kiro_crew.acp.client_start",
+    "kiro_crew.acp.client_new_conversation_base",
+    "kiro_crew.acp.client_claude_mode_seams",
     "kiro_crew.acp.client_turn",
+    "kiro_crew.acp.client_new_conversation",
     "kiro_crew.acp.client_class",
+    "kiro_crew.acp.client_claude",
+    "kiro_crew.acp.client_goose",
+    "kiro_crew.acp.client_opencode",
+    "kiro_crew.acp.client_deepseek",
+    "kiro_crew.acp.client_mimocode",
 )
 _MIRROR = _facade_mirror.install(
     sys.modules[__name__],
@@ -962,6 +910,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         CLAUDE_CODE_BIN,
         _claude_acp_argv_cache,
         _claude_adapter_installed_version,
+        _claude_adapter_known_version,
         _resolve_claude_acp_bin,
         _resolve_claude_code_executable,
         _resolve_vendored_claude_acp,

@@ -10,6 +10,7 @@ import type { GuideRevealScopeId } from '../../uiLocations/guidePlans.gen'
 import { createTriggerContext, heldGuard, ProbeHoldContext, useProbeHold, useProbeTarget, useTriggerRef } from '../../guide/probeRegistry'
 import { useGuideTrustRootAttrs } from '../../guide/trustRoot'
 import { MountAfterCommit, useCloseWhenCrewHidden, useOverlayRoot } from '../overlayRoot'
+import { quietNextFocus } from '../../lib/quietFocusReturn'
 
 type DropdownMenuProps = React.ComponentProps<typeof DropdownMenuPrimitive.Root> & {
   /**
@@ -30,6 +31,15 @@ type DropdownMenuProps = React.ComponentProps<typeof DropdownMenuPrimitive.Root>
 }
 
 const DropdownTriggerSink = createTriggerContext()
+/** The menu's trigger element, read by the content when it hands focus back. */
+const DropdownTriggerElement = React.createContext<(() => HTMLElement | null) | null>(null)
+/** The menu's open state and setter, for the trigger's touch handling (see `DropdownMenuTrigger`). */
+const DropdownOpenState = React.createContext<{ isOpen: () => boolean; setOpen: (open: boolean) => void } | null>(null)
+
+/** A pointer that scrolls: its press is not a tap until the `click` says so. */
+function isScrollingPointer(e: React.PointerEvent): boolean {
+  return e.pointerType === 'touch' || e.pointerType === 'pen'
+}
 
 /**
  * Radix `DropdownMenu.Root`, plus two rules.
@@ -79,6 +89,8 @@ function DropdownMenu({ open: openProp, defaultOpen, onOpenChange, modal: modalP
   const openRef = React.useRef(open)
   openRef.current = open
   const setTrigger = React.useCallback((el: HTMLElement | null) => { trigger.current = el }, [])
+  const getTrigger = React.useCallback(() => trigger.current, [])
+  const openState = React.useMemo(() => ({ isOpen: () => openRef.current, setOpen: handleOpenChange }), [handleOpenChange])
   useProbeTarget(guideProbe ?? (!isControlled && !onOpenChange), {
     kind: 'popup',
     trigger: () => trigger.current,
@@ -95,21 +107,113 @@ function DropdownMenu({ open: openProp, defaultOpen, onOpenChange, modal: modalP
   return (
     <MaybeGuideRevealScope id={guideScope} open={open}>
       <DropdownTriggerSink.Provider value={setTrigger}>
-        <ProbeHoldContext.Provider value={probeHold.held}>
-          <DropdownMenuPrimitive.Root open={open} onOpenChange={handleOpenChange} modal={modal} {...rest} />
-        </ProbeHoldContext.Provider>
+        <DropdownTriggerElement.Provider value={getTrigger}>
+          <DropdownOpenState.Provider value={openState}>
+            <ProbeHoldContext.Provider value={probeHold.held}>
+              <DropdownMenuPrimitive.Root open={open} onOpenChange={handleOpenChange} modal={modal} {...rest} />
+            </ProbeHoldContext.Provider>
+          </DropdownOpenState.Provider>
+        </DropdownTriggerElement.Provider>
       </DropdownTriggerSink.Provider>
     </MaybeGuideRevealScope>
   )
 }
 
-/** Radix `DropdownMenu.Trigger`; it also tells its menu which element it is (for a guide's probe). */
+/** A click this soon after a pointer event on the trigger belongs to that gesture. */
+const CLICK_AFTER_POINTER_MS = 1000
+
+/**
+ * Radix `DropdownMenu.Trigger`; it also tells its menu which element it is (for a
+ * guide's probe).
+ *
+ * A touch or pen press OPENS the menu on the tap's `click`, not on `pointerdown`.
+ * Radix toggles on `pointerdown` for every pointer type, so on a phone the menu
+ * opened the moment a finger landed on the trigger, before the browser could tell
+ * a tap from a scroll, and a scroll that started on a row's ⋮ button opened its
+ * menu. Cancelling the `pointerdown` here makes Radix skip its handler (it
+ * composes ours first and checks `defaultPrevented`); it does not stop the scroll,
+ * which only a `touchstart` cancel could. A scroll never produces a `click`, so
+ * the menu stays closed; a tap does, and the click opens the menu through the
+ * owning `DropdownMenu`'s state.
+ *
+ * A touch or pen press on the trigger of an OPEN menu closes it at once, as
+ * Radix does. Closing on a scroll-start is harmless, and deferring the close to
+ * the click would double-toggle: the menu's own outside-dismiss already closes
+ * it when the press moves focus off the menu, and a click after that would
+ * reopen it.
+ *
+ * Mouse presses keep toggling on `pointerdown`, the rule `usePressActivation`
+ * applies to the composer chips. Keyboard opening is Radix's own `keydown`
+ * handling and is unchanged.
+ *
+ * A `click` that belongs to no pointer gesture toggles the menu. A screen
+ * reader's activation, Switch Control and a scripted `element.click()` send
+ * only the click, and Radix listens for `pointerdown` and `keydown` alone. A
+ * click belongs to a gesture when a pointer event fired on the trigger less
+ * than `CLICK_AFTER_POINTER_MS` before it; the rules above already settled
+ * that one. A press that ended in a scroll, or was released elsewhere, stops
+ * counting after that long, so the next click-only activation still works.
+ * Such a click does nothing on a trigger marked `aria-disabled="true"`: a
+ * consumer that keeps its menu closed while busy cancels the press and the
+ * key, and a bare click carries neither.
+ */
 const DropdownMenuTrigger = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.Trigger>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Trigger>
->(function DropdownMenuTrigger(props, ref) {
+>(function DropdownMenuTrigger({ onPointerDown, onPointerUp, onPointerCancel, onClick, ...props }, ref) {
   const setRef = useTriggerRef(DropdownTriggerSink, ref)
-  return <DropdownMenuPrimitive.Trigger ref={setRef} {...props} />
+  const menu = React.useContext(DropdownOpenState)
+  // True between a deferred press on a closed menu and its click. The browser
+  // fires `pointercancel` when it takes the touch as a scroll, which clears it,
+  // so only the click of a later press can spend it. A tap's synthesized click
+  // may carry `detail` 0, so `detail` cannot tell it apart from a keyboard or
+  // programmatic click.
+  const tapPending = React.useRef(false)
+  // When the last pointer event on the trigger fired; null once a click spent
+  // it. A click that comes later than `CLICK_AFTER_POINTER_MS` after it, or
+  // finds none, belongs to no pointer gesture.
+  const lastPointerAt = React.useRef<number | null>(null)
+  const handlePointerDown = React.useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
+    onPointerDown?.(e)
+    tapPending.current = false
+    lastPointerAt.current = e.timeStamp
+    if (e.defaultPrevented || !menu || !isScrollingPointer(e)) return
+    e.preventDefault()
+    if (props.disabled) return
+    if (menu.isOpen()) menu.setOpen(false)
+    else tapPending.current = true
+  }, [menu, onPointerDown, props.disabled])
+  const handlePointerUp = React.useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
+    onPointerUp?.(e)
+    lastPointerAt.current = e.timeStamp
+  }, [onPointerUp])
+  const handlePointerCancel = React.useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
+    onPointerCancel?.(e)
+    tapPending.current = false
+    lastPointerAt.current = e.timeStamp
+  }, [onPointerCancel])
+  const handleClick = React.useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    onClick?.(e)
+    const pending = tapPending.current
+    const last = lastPointerAt.current
+    tapPending.current = false
+    lastPointerAt.current = null
+    if (!menu || e.defaultPrevented || props.disabled) return
+    if (pending) menu.setOpen(true)
+    else if (e.currentTarget.getAttribute('aria-disabled') === 'true') return
+    // A consumer that keeps its menu closed some other way calls preventDefault on the click.
+    else if (last === null || e.timeStamp - last >= CLICK_AFTER_POINTER_MS) menu.setOpen(!menu.isOpen())
+  }, [menu, onClick, props.disabled])
+  return (
+    <DropdownMenuPrimitive.Trigger
+      ref={setRef}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onClick={handleClick}
+      {...props}
+    />
+  )
 })
 DropdownMenuTrigger.displayName = DropdownMenuPrimitive.Trigger.displayName
 const DropdownMenuGroup = DropdownMenuPrimitive.Group
@@ -129,9 +233,15 @@ const DropdownSubPhoneContext = React.createContext<SubPhoneContextValue | null>
 
 const DropdownMenuSub = React.forwardRef<
   HTMLDivElement,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Sub>
->(function DropdownMenuSub({ children, open, defaultOpen, onOpenChange, ...rest }, ref) {
-  const isPhone = useIsTouchDevice()
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Sub> & {
+    /** Render inline beneath the trigger, as on a touch device, even with a
+     *  fine pointer: for a caller whose flyout cannot fit beside the menu in
+     *  a narrow window. Off by default; a touch device is always inline. */
+    inline?: boolean
+  }
+>(function DropdownMenuSub({ children, open, defaultOpen, onOpenChange, inline, ...rest }, ref) {
+  const isTouch = useIsTouchDevice()
+  const isPhone = isTouch || inline === true
   const { expanded, toggle } = usePhoneSubState(open, defaultOpen, onOpenChange)
   if (isPhone) {
     return (
@@ -152,16 +262,26 @@ const DropdownMenuContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>
 >(({ className, sideOffset = 4, onCloseAutoFocus, onFocusOutside, onInteractOutside, ...props }, ref) => {
   const held = React.useContext(ProbeHoldContext)
+  const getTrigger = React.useContext(DropdownTriggerElement)
   const trustRoot = useGuideTrustRootAttrs()
   // `onOpenAutoFocus` is not in Content's public props, but Radix reads it from them.
   const probeFocus = { onOpenAutoFocus: heldGuard<Event>(held, undefined) }
+  // Radix returns focus to the trigger right after this handler. After a
+  // pointer pick that return must not paint the keyboard ring (lib/quietFocusReturn).
+  // Armed before the caller's handler, so a caller that prevents the default
+  // and focuses the trigger itself gets the same quiet return; one that sends
+  // focus elsewhere never calls the trigger's focus() and is unaffected.
+  const closeAutoFocus = (e: Event) => {
+    quietNextFocus(getTrigger?.())
+    onCloseAutoFocus?.(e)
+  }
   return (
   <DropdownMenuPortal>
     <DropdownMenuPrimitive.Content
       ref={ref}
       sideOffset={sideOffset}
       {...probeFocus}
-      onCloseAutoFocus={heldGuard(held, onCloseAutoFocus)}
+      onCloseAutoFocus={heldGuard(held, closeAutoFocus)}
       onFocusOutside={heldGuard(held, onFocusOutside)}
       onInteractOutside={heldGuard(held, onInteractOutside)}
       {...trustRoot}
@@ -231,22 +351,55 @@ DropdownMenuItem.displayName = DropdownMenuPrimitive.Item.displayName
  * announce a `menuitemradio` as checked/unchecked, which a plain item cannot
  * convey — so a menu that stands in for a set of mutually exclusive
  * destinations (a switcher) must use this rather than styling alone.
+ *
+ * `tile` makes the row one cell of an option grid (the crew icon picker): its
+ * content centred with no row padding, and the checked cell filled in the accent
+ * tint, because a cell has no room for a check mark. The caller sizes the cell.
+ *
+ * `segment` draws the row as one segment of a `DropdownMenuRadioSegments`
+ * track: a compact, single-line choice that fills when it is the one in
+ * effect. The look lives here so a caller states the shape and restyles
+ * nothing.
  */
 const DropdownMenuRadioItem = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.RadioItem>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.RadioItem>
->(({ className, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.RadioItem> & { offline?: boolean; tile?: boolean; segment?: boolean }
+>(({ className, offline, tile, segment, ...props }, ref) => (
   <DropdownMenuPrimitive.RadioItem
     ref={ref}
     className={cn(
       'relative flex cursor-pointer select-none items-center gap-2 rounded-md px-3 py-1.5 text-[13px] outline-hidden transition-colors',
       'focus:bg-bg-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
-      className
+      tile && 'justify-center px-0 py-0 data-[state=checked]:bg-accent-subtle data-[state=checked]:text-accent',
+      segment && 'gap-1 px-2 py-1 text-[12px] whitespace-nowrap data-[state=checked]:bg-accent-subtle data-[state=checked]:font-medium data-[state=checked]:text-accent',
+      className,
+      offline && 'text-muted opacity-40'
     )}
     {...props}
   />
 ))
 DropdownMenuRadioItem.displayName = DropdownMenuPrimitive.RadioItem.displayName
+
+/**
+ * A radio group laid out as one segmented track inside a menu, for a setting
+ * the rows below it depend on (how long a grant lasts). Its children are
+ * `DropdownMenuRadioItem segment` rows: still `menuitemradio`s in the menu's
+ * own arrow-key order, which a row of plain buttons would not be, since a Radix
+ * menu takes Tab for itself.
+ */
+function DropdownMenuRadioSegments({ className, ...props }: React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.RadioGroup>) {
+  return (
+    <DropdownMenuPrimitive.RadioGroup
+      // One line: a segment that drops to a second row reads as a second
+      // setting. Labels are short, and a caller puts anything longer (an end
+      // time) in a caption beside the track. Where one line does not fit (a
+      // narrow screen, a long language), the caller sets `data-stacked` and the
+      // choices become full-width rows, all of them, never a ragged wrap.
+      className={cn('inline-flex flex-nowrap gap-0.5 rounded-lg border border-border bg-bg p-0.5 data-[stacked]:flex-col data-[stacked]:w-full data-[stacked]:[&>*]:w-full data-[stacked]:[&>*]:whitespace-normal', className)}
+      {...props}
+    />
+  )
+}
 
 const DropdownMenuSeparator = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.Separator>,
@@ -363,4 +516,5 @@ export {
   DropdownMenuSubContent,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuRadioSegments,
 }

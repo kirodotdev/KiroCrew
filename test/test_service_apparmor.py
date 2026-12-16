@@ -15,9 +15,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from service_helpers import (  # noqa: F401 -- fixtures are found by name
+    _booted_with_systemd,
     _clear_sudo_user,
     _no_host_env_file,
     _no_host_unit_files,
+    _posix_installer_path,
     _restart_settle_without_waiting,
     durable_dir_fixture,
 )
@@ -499,8 +501,7 @@ class TestInstallApparmorProfileAttachesToTheLauncher:
         SKIP rather than forward None: ``_substitutable_by_others`` reads None
         as "check against the calling process's uid", which under ``sudo`` is
         root — a root-owned shared launcher would then pass the ownership
-        check and the userns grant would extend to every account on the host
-        (GPT review finding on this PR)."""
+        check and the userns grant would extend to every account on the host."""
         from kiro_crew.service import apparmor as aa
         from kiro_crew.service import linux as svc_linux
 
@@ -534,7 +535,12 @@ class TestAppArmorNeverFailsTheInstall:
         from kiro_crew.service.common import Platform
 
         monkeypatch.setattr(controller, "current_platform", lambda: Platform.SYSTEMD)
-        monkeypatch.setattr(controller.linux, "install", lambda: outcome)
+        monkeypatch.setattr(controller.linux, "install", lambda **_kw: outcome)
+        monkeypatch.setattr(controller, "installed_unit_path", lambda: None)
+        # The install also turns linger on for the service account and reports it
+        # with its own warning sign; stub that step out so the assertions here see
+        # the AppArmor outcome alone, whatever the host running the suite has set.
+        monkeypatch.setattr(controller.linux, "enable_service_account_linger", lambda: None)
         return controller
 
     def test_install_still_succeeds_when_the_profile_fails(self, monkeypatch, capsys):
@@ -550,7 +556,7 @@ class TestAppArmorNeverFailsTheInstall:
         assert rc == 0, "a failed hardening step must not fail the service install"
         out = capsys.readouterr().out
         assert "kirocrew service installed and started" in out
-        assert "⚠️" in out, "the failure must still be surfaced, not swallowed"
+        assert "Warning:" in out, "the failure must still be surfaced, not swallowed"
         assert "could not be installed" in out
 
     def test_install_reports_the_profile_on_success(self, monkeypatch, capsys):
@@ -565,7 +571,7 @@ class TestAppArmorNeverFailsTheInstall:
         out = capsys.readouterr().out
         assert rc == 0
         assert "AppArmor profile installed at" in out
-        assert "⚠️" not in out
+        assert "Warning:" not in out
 
     def test_a_silent_skip_prints_nothing_extra(self, monkeypatch, capsys):
         """On Debian/Arch/RHEL the step must be invisible, not chatty."""
@@ -578,7 +584,7 @@ class TestAppArmorNeverFailsTheInstall:
         out = capsys.readouterr().out
         assert rc == 0
         assert "AppArmor" not in out
-        assert "⚠️" not in out
+        assert "Warning:" not in out
 
     def test_uninstall_removes_the_profile_and_still_reports_success(self, monkeypatch, capsys):
         from kiro_crew.service import controller
@@ -658,6 +664,109 @@ class TestEnforcementVerificationIsSafeAndFaithful:
         assert _sys.executable not in argv
         # And the payload must not import our own (user-writable) package.
         assert "kiro_crew" not in " ".join(argv)
+
+    def test_runs_the_trusted_python_in_isolated_mode(self, monkeypatch):
+        """Under `sudo kirocrew service install` this python is root."""
+        from kiro_crew.service import apparmor as aa
+
+        calls: list[tuple[str, ...]] = []
+        monkeypatch.setattr(aa, "_resolve_trusted", lambda name: f"/usr/bin/{name}")
+        aa.verify_enforcement(lambda *argv: (calls.append(argv), (0, ""))[1], 1000, 1000)
+
+        argv = calls[0]
+        at = argv.index("/usr/bin/python3")
+        assert argv[at + 1 : at + 4] == ("-I", "-c", aa._VERIFY_SNIPPET)
+
+    def test_privileged_capture_starts_in_root_without_python_env(self, monkeypatch):
+        """Never the operator's cwd, never an inherited PYTHON* variable."""
+        from kiro_crew.service import linux
+
+        seen: dict = {}
+
+        def fake_run(argv, **kwargs):
+            seen.update(kwargs, argv=argv)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(linux.subprocess, "run", fake_run)
+        monkeypatch.setattr(linux, "_privilege_prefix", lambda: ["sudo"])
+        monkeypatch.setenv("PYTHONPATH", "/tmp/planted")
+        monkeypatch.setenv("PYTHONSTARTUP", "/tmp/planted/s.py")
+        monkeypatch.setenv("KC_8414_KEEP", "kept")
+
+        assert linux._sudo_capture("aa-exec", "-p", "x") == (0, "")
+
+        assert seen["argv"] == ["sudo", "aa-exec", "-p", "x"]
+        assert seen["cwd"] == "/"
+        assert not [k for k in seen["env"] if k.startswith("PYTHON")]
+        assert seen["env"]["KC_8414_KEEP"] == "kept"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX service install path")
+    @pytest.mark.parametrize("via", ["bare-runner", "service-capture"])
+    def test_code_planted_in_cwd_or_pythonpath_never_runs(self, monkeypatch, tmp_path, via):
+        """End to end: `cd /tmp && sudo kirocrew service install` with a
+        planted ctypes.py / sitecustomize.py. The probe's own first import must
+        resolve to the stdlib, and no planted file may run.
+
+        `bare-runner` runs the built argv from the planted cwd with PYTHONPATH
+        set, so only `-I` stands between it and the plant. `service-capture`
+        goes through the real privileged-capture helper (sudo stubbed out).
+        """
+        from kiro_crew.service import apparmor as aa
+        from kiro_crew.service import linux
+
+        planted = tmp_path / "planted"
+        planted.mkdir()
+        marker = tmp_path / "PLANTED_RAN"
+        hook = f"open({str(marker)!r}, 'a').write(__name__ + '\\n')\n"
+        (planted / "ctypes.py").write_text(hook, encoding="utf-8")
+        (planted / "sitecustomize.py").write_text(hook, encoding="utf-8")
+        (planted / "usercustomize.py").write_text(hook, encoding="utf-8")
+
+        python = sys.executable
+        monkeypatch.setattr(
+            aa, "_resolve_trusted", lambda name: python if name == "python3" else f"/usr/bin/{name}"
+        )
+        # The snippet's real first line (its import), then report what it got.
+        first_line = aa._VERIFY_SNIPPET.splitlines()[0]
+        assert first_line.startswith("import ctypes")
+        monkeypatch.setattr(
+            aa,
+            "_VERIFY_SNIPPET",
+            first_line + "\nprint(ctypes.__file__)\n",
+        )
+        monkeypatch.chdir(planted)
+        monkeypatch.setenv("PYTHONPATH", str(planted))
+        monkeypatch.setenv("PYTHONUSERBASE", str(planted))
+
+        import subprocess as _sp
+
+        def python_part(argv):
+            # Drop the aa-exec / setpriv wrappers: they need root and a loaded
+            # profile; the interpreter and its flags are what is under test.
+            return argv[argv.index(python) :]
+
+        if via == "bare-runner":
+
+            def sudo_capture(*argv):
+                res = _sp.run(
+                    python_part(argv),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=False,
+                )
+                return (res.returncode, res.stderr + res.stdout)
+
+        else:
+            monkeypatch.setattr(linux, "_privilege_prefix", lambda: [])
+
+            def sudo_capture(*argv):
+                return linux._sudo_capture(*python_part(argv))
+
+        ok, problem = aa.verify_enforcement(sudo_capture, os.getuid(), os.getgid())
+
+        assert ok is True, problem
+        assert not marker.exists(), marker.read_text(encoding="utf-8")
 
     def test_a_missing_trusted_tool_is_inconclusive_not_a_failure_claim(self, monkeypatch):
         from kiro_crew.service import apparmor as aa
@@ -749,7 +858,9 @@ class TestProfileLoadsBeforeTheServiceStarts:
         order: list[str] = []
         monkeypatch.setenv("USER", "tester")
         monkeypatch.setattr(svc_linux, "_current_user", lambda: "tester")
-        monkeypatch.setattr(svc_linux, "render_unit", lambda *_a: "unit")
+        # A root runner reads the user scope as unreachable and skips its `show`.
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
+        monkeypatch.setattr(svc_linux, "render_unit", lambda *_a, **_kw: "unit")
         monkeypatch.setattr(aa, "should_install", lambda: (True, "restricted"))
         monkeypatch.setattr(
             svc_linux,
@@ -761,10 +872,15 @@ class TestProfileLoadsBeforeTheServiceStarts:
             "install_apparmor_profile",
             lambda _uid: (order.append("load-profile"), aa.ProfileOutcome(True, "installed"))[1],
         )
+        # The one unprivileged `show` before the write asks the user scope about
+        # our unit; an empty answer reads as unreachable, so the install goes on.
         monkeypatch.setattr(
             svc_linux,
             "_systemctl",
-            lambda *args: (order.append(args[0]), MagicMock(returncode=0))[1],
+            lambda *args, **_kw: (
+                order.append(args[0]),
+                MagicMock(returncode=0, stdout="", stderr=""),
+            )[1],
         )
         # _seed_env_file calls _sudo_run("test", "-e", ...) which blocks for a
         # sudo password on non-Linux hosts (macOS). The function is best-effort
@@ -774,7 +890,15 @@ class TestProfileLoadsBeforeTheServiceStarts:
         outcome = svc_linux.install()
 
         assert outcome.ok is True
-        assert order == ["write-unit", "load-profile", "daemon-reload", "enable", "restart"], order
+        assert order == [
+            "show",
+            "write-unit",
+            "load-profile",
+            "daemon-reload",
+            "enable",
+            "reset-failed",
+            "restart",
+        ], order
         # The profile must be loaded strictly before the unit is started.
         assert order.index("load-profile") < order.index("restart")
 
@@ -864,3 +988,382 @@ class TestAppArmorProfileValidation:
 
         self._fake_run(monkeypatch, raises=subprocess.TimeoutExpired("p", 30))
         assert aa.validate("/usr/sbin/apparmor_parser", "profile x {}")[0] is False
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the service profile is Linux-only, and validate_exec_path refuses Windows "
+    "paths outright (backslash is an AppArmor glob metachar)",
+)
+class TestServiceAttachmentFollowsUpdates:
+    """An update must not detach the service profile.
+
+    Every update installs the next version as a sibling tree,
+    ``crew-venv-<version>``, and repoints ``crew-venv-current`` at it. The
+    kernel matches an attachment against the path ``ExecStart`` resolves to, so
+    a profile attached to one tree's launcher stops applying at the first fresh
+    start after an update and the sandbox fails closed.
+    """
+
+    @staticmethod
+    def _host(monkeypatch):
+        from kiro_crew.service import apparmor as aa
+
+        monkeypatch.setattr(aa, "should_install", lambda: (True, "restricted"))
+        monkeypatch.setattr(aa, "parser_path", lambda: "/usr/sbin/apparmor_parser")
+        monkeypatch.setattr(aa, "parser_version", lambda _p: (4, 0))
+        monkeypatch.setattr(aa, "detect_abi", lambda: None)
+        monkeypatch.setattr(aa, "validate", lambda _p, _t: (True, ""))
+        monkeypatch.setattr(aa, "verify_enforcement", lambda _c, _u, _g: (True, None))
+        return aa
+
+    @staticmethod
+    def _layout(monkeypatch, root: Path):
+        from kiro_crew.platform import wheel_engine
+
+        layout = wheel_engine.ManagedVenvLayout(
+            legacy=root / "crew-venv", stable_link=root / "crew-venv-current"
+        )
+        monkeypatch.setattr(wheel_engine, "managed_venv_layout", lambda: layout)
+        return layout
+
+    @staticmethod
+    def _launcher(path: Path) -> Path:
+        path.parent.mkdir(parents=True)
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+        return path
+
+    @staticmethod
+    def _attachment(aa, exec_path: Path) -> str:
+        """Run the real install and return what the written profile attaches to."""
+        writes: list[str] = []
+        outcome = aa.install(
+            lambda text, _dest: writes.append(text),
+            lambda *_a: None,
+            lambda *_a: (0, ""),
+            1000,
+            1000,
+            exec_path=str(exec_path),
+            expected_uid=exec_path.stat().st_uid,
+        )
+        assert outcome.ok is True and outcome.changed is True, outcome.message
+        decl = [ln for ln in writes[0].splitlines() if ln.startswith(f"profile {aa.PROFILE_NAME} ")]
+        assert len(decl) == 1, writes[0]
+        return decl[0].split('"')[1]
+
+    def test_a_versioned_tree_launcher_attaches_to_every_sibling_tree(
+        self, monkeypatch, durable_dir
+    ):
+        aa = self._host(monkeypatch)
+        layout = self._layout(monkeypatch, durable_dir)
+        self._launcher(layout.versioned_tree("0.13.0") / "bin" / "kirocrew")
+        layout.stable_link.symlink_to(layout.versioned_tree("0.13.0"))
+
+        attached = self._attachment(aa, layout.stable_link / "bin" / "kirocrew")
+
+        assert attached == f"{durable_dir.resolve()}/crew-venv-*/bin/kirocrew"
+        promoted = durable_dir.resolve() / "crew-venv-0.14.0" / "bin" / "kirocrew"
+        assert aa.attachment_covers(attached, str(promoted))
+
+    def test_a_parent_another_account_can_write_keeps_the_exact_path(
+        self, monkeypatch, durable_dir
+    ):
+        """``KIROCREW_VENV=/srv/crew`` beside another account's ``/srv/crew-dev``:
+        a glob under a parent this account does not own alone would grant the
+        other account's launcher too, so the parent must pass the launcher's
+        own takeover check."""
+        aa = self._host(monkeypatch)
+        layout = self._layout(monkeypatch, durable_dir)
+        launcher = self._launcher(layout.versioned_tree("0.13.0") / "bin" / "kirocrew")
+        parent = durable_dir.resolve()
+        checked: list[Path] = []
+
+        def takeover(path, expected_uid=None, candidate=None):
+            checked.append(path)
+            return "writable by another account" if path == parent else None
+
+        monkeypatch.setattr(aa, "_substitutable_by_others", takeover)
+
+        attached = self._attachment(aa, launcher)
+
+        assert attached == str(launcher.resolve())
+        assert parent in checked
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            "crew-dev-1.0/bin/kirocrew",
+            "crew-venv-1.0/bin/kirocrew-dev",
+            "elsewhere/bin/kirocrew",
+        ],
+    )
+    def test_a_launcher_outside_the_versioned_trees_keeps_the_exact_path(
+        self, monkeypatch, durable_dir, relative
+    ):
+        """A sibling of another name, another console script and a launcher
+        outside the layout are each one file, never a family."""
+        aa = self._host(monkeypatch)
+        self._layout(monkeypatch, durable_dir)
+        launcher = self._launcher(durable_dir / relative)
+
+        assert self._attachment(aa, launcher) == str(launcher.resolve())
+
+    @pytest.mark.parametrize("start", ["installer-venv", "update-tree"])
+    def test_the_installer_venv_and_the_update_trees_share_one_attachment(
+        self, monkeypatch, durable_dir, start
+    ):
+        """An installer re-run points the link back at the installer's venv, and an
+        update points it at the next tree, so whichever one ``service install`` ran
+        from, the profile covers both."""
+        aa = self._host(monkeypatch)
+        layout = self._layout(monkeypatch, durable_dir)
+        self._launcher(layout.legacy / "bin" / "kirocrew")
+        self._launcher(layout.versioned_tree("0.14.0") / "bin" / "kirocrew")
+        tree = layout.legacy if start == "installer-venv" else layout.versioned_tree("0.14.0")
+
+        attached = self._attachment(aa, tree / "bin" / "kirocrew")
+
+        root = durable_dir.resolve()
+        assert attached == f"{root}/crew-venv{{,-*}}/bin/kirocrew"
+        assert aa.attachment_covers(attached, f"{root}/crew-venv/bin/kirocrew")
+        assert aa.attachment_covers(attached, f"{root}/crew-venv-0.15.0/bin/kirocrew")
+        assert not aa.attachment_covers(attached, f"{root}/crew-venvX/bin/kirocrew")
+
+    @pytest.mark.parametrize(
+        ("case", "start", "expected"),
+        [
+            ("symlinked-venv", "installer-venv", "exact"),
+            ("symlinked-venv", "update-tree", "update-trees"),
+            ("venv-launcher-refused", "update-tree", "update-trees"),
+            ("foreign-parent", "installer-venv", "exact"),
+        ],
+    )
+    def test_the_installer_venv_joins_only_beside_the_update_trees_and_validated(
+        self, monkeypatch, durable_dir, case, start, expected
+    ):
+        """The installer's venv joins only when its launcher passes the check every
+        attached launcher passes and sits in the directory the update trees are
+        built in; otherwise each start keeps what it had before."""
+        aa = self._host(monkeypatch)
+        layout = self._layout(monkeypatch, durable_dir)
+        root = durable_dir.resolve()
+        if case == "symlinked-venv":
+            moved = self._launcher(durable_dir / "elsewhere" / "crew-venv" / "bin" / "kirocrew")
+            layout.legacy.symlink_to(moved.parent.parent)
+        else:
+            self._launcher(layout.legacy / "bin" / "kirocrew")
+        update = self._launcher(layout.versioned_tree("0.14.0") / "bin" / "kirocrew")
+        flagged = {
+            "venv-launcher-refused": root / "crew-venv" / "bin" / "kirocrew",
+            "foreign-parent": root,
+        }.get(case)
+
+        def takeover(path, expected_uid=None, candidate=None):
+            return "writable by another account" if path == flagged else None
+
+        monkeypatch.setattr(aa, "_substitutable_by_others", takeover)
+        launcher = layout.legacy / "bin" / "kirocrew" if start == "installer-venv" else update
+
+        attached = self._attachment(aa, launcher)
+
+        if expected == "exact":
+            assert attached == str(launcher.resolve())
+        else:
+            assert attached == f"{root}/crew-venv-*/bin/kirocrew"
+
+    def test_a_managed_update_version_script_attaches_to_every_version_of_this_tool(
+        self, monkeypatch, durable_dir
+    ):
+        """The shared launcher execs the current version's script, so every version
+        folder of this tool is covered, and no other tool the launcher dispatches."""
+        aa = self._host(monkeypatch)
+        self._layout(monkeypatch, durable_dir)
+        tools = durable_dir / "tools"
+        script = self._launcher(tools / "kirocrew" / "0.12.2.4" / "bin" / "kirocrew")
+
+        attached = self._attachment(aa, script)
+
+        root = tools.resolve()
+        assert attached == f"{root}/kirocrew/*/bin/kirocrew"
+        assert aa.attachment_covers(attached, f"{root}/kirocrew/0.12.2.5/bin/kirocrew")
+        assert not aa.attachment_covers(attached, f"{root}/other/0.12.2.5/bin/kirocrew")
+        assert not aa.attachment_covers(
+            attached, f"{root}/kirocrew/0.12.2.5/python3.12/bin/python3"
+        )
+
+    def test_a_managed_update_root_another_account_can_write_keeps_the_exact_path(
+        self, monkeypatch, durable_dir
+    ):
+        aa = self._host(monkeypatch)
+        self._layout(monkeypatch, durable_dir)
+        script = self._launcher(
+            durable_dir / "tools" / "kirocrew" / "0.12.2.4" / "bin" / "kirocrew"
+        )
+        tool = (durable_dir / "tools" / "kirocrew").resolve()
+
+        def takeover(path, expected_uid=None, candidate=None):
+            return "writable by another account" if path == tool else None
+
+        monkeypatch.setattr(aa, "_substitutable_by_others", takeover)
+
+        assert self._attachment(aa, script) == str(script.resolve())
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            "tools/other/0.12.2.4/bin/kirocrew",
+            "tools/kirocrew/latest/bin/kirocrew",
+            "tooling/kirocrew/0.12.2.4/bin/kirocrew",
+        ],
+    )
+    def test_a_script_outside_this_tools_version_folders_keeps_the_exact_path(
+        self, monkeypatch, durable_dir, relative
+    ):
+        aa = self._host(monkeypatch)
+        self._layout(monkeypatch, durable_dir)
+        script = self._launcher(durable_dir / relative)
+
+        assert self._attachment(aa, script) == str(script.resolve())
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the systemd unit is Linux-only, and the test reads os.getuid(), absent on Windows",
+)
+class TestAUnitFromTheInstallerVenvFollowsUpdates:
+    """A unit installed from the installer's fixed venv starts it through the stable link.
+
+    An update installs the next version beside the venv and repoints only
+    ``crew-venv-current``, so a unit naming the venv's own launcher would keep
+    starting the version the installer put there.
+    """
+
+    _trees = TestServiceAttachmentFollowsUpdates
+
+    @staticmethod
+    def _exec_start(monkeypatch, launcher: Path) -> str:
+        """``ExecStart=`` of the unit rendered while *launcher*'s venv runs ``service install``."""
+        from kiro_crew.service import common
+        from kiro_crew.service import linux as svc_linux
+
+        launcher.chmod(0o755)  # fmt: skip
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setattr(svc_linux, "_current_uid", lambda _user: os.getuid())
+        monkeypatch.setattr(common.sys, "executable", str(launcher.parent / "python3"))
+        unit = svc_linux.render_unit()
+        return next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+
+    @staticmethod
+    def _started(path: Path) -> str:
+        from kiro_crew.service import linux as svc_linux
+
+        return f"ExecStart={svc_linux._sd_quote(str(path))} gateway --no-open"
+
+    @pytest.mark.parametrize("profile", [False, True], ids=["no-profile", "profile"])
+    @pytest.mark.parametrize("linked", ["installer-venv", "update-tree"])
+    def test_it_starts_the_launcher_through_the_stable_link(
+        self, monkeypatch, durable_dir, profile, linked
+    ):
+        aa = self._trees._host(monkeypatch)
+        if not profile:
+            monkeypatch.setattr(aa, "should_install", lambda: (False, "not restricted"))
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        layout = self._trees._layout(monkeypatch, durable_dir)
+        launcher = self._trees._launcher(layout.legacy / "bin" / "kirocrew")
+        target = layout.legacy
+        if linked == "update-tree":
+            target = layout.versioned_tree("0.14.0")
+            self._trees._launcher(target / "bin" / "kirocrew")
+        layout.stable_link.symlink_to(target)
+
+        assert self._exec_start(monkeypatch, launcher) == self._started(
+            layout.stable_link / "bin" / "kirocrew"
+        )
+
+    @pytest.mark.parametrize(
+        "case", ["foreign-parent", "symlinked-venv", "directory-at-the-link", "service-bin"]
+    )
+    def test_it_keeps_the_venv_launcher_where_the_link_or_the_profile_cannot_follow(
+        self, monkeypatch, durable_dir, case
+    ):
+        """A profile that cannot cover the update trees keeps the unit on the file it
+        attaches to; a stable name that is not a link, and an operator's pinned
+        program, are never rerouted."""
+        aa = self._trees._host(monkeypatch)
+        monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        layout = self._trees._layout(monkeypatch, durable_dir)
+        if case == "symlinked-venv":
+            moved = self._trees._launcher(
+                durable_dir / "elsewhere" / "crew-venv" / "bin" / "kirocrew"
+            )
+            layout.legacy.symlink_to(moved.parent.parent)
+        else:
+            self._trees._launcher(layout.legacy / "bin" / "kirocrew")
+        launcher = layout.legacy / "bin" / "kirocrew"
+        if case == "directory-at-the-link":
+            self._trees._launcher(layout.stable_link / "bin" / "kirocrew")
+        else:
+            layout.stable_link.symlink_to(layout.legacy)
+        if case == "foreign-parent":
+            parent = durable_dir.resolve()
+
+            def takeover(path, expected_uid=None, candidate=None):
+                return "writable by another account" if path == parent else None
+
+            monkeypatch.setattr(aa, "_substitutable_by_others", takeover)
+        if case == "service-bin":
+            monkeypatch.setenv("KIROCREW_SERVICE_BIN", str(launcher))
+
+        assert self._exec_start(monkeypatch, launcher) == self._started(launcher)
+
+
+class TestAttachmentCovers:
+    """The kernel's attachment-glob semantics, which doctor and the update hold share."""
+
+    _GLOB = "/home/u/.kiro/crew-venv-*/bin/kirocrew"
+
+    def test_a_star_matches_each_sibling_tree_and_never_crosses_a_slash(self):
+        from kiro_crew.service import apparmor as aa
+
+        assert aa.attachment_covers(self._GLOB, "/home/u/.kiro/crew-venv-0.13.0/bin/kirocrew")
+        assert aa.attachment_covers(self._GLOB, "/home/u/.kiro/crew-venv-0.14.0/bin/kirocrew")
+        assert not aa.attachment_covers(self._GLOB, "/home/u/.kiro/crew-venv-0/x/bin/kirocrew")
+        assert not aa.attachment_covers(self._GLOB, "/home/u/.kiro/crew-venv/bin/kirocrew")
+        assert not aa.attachment_covers(self._GLOB, "/home/u/.kiro/other/bin/kirocrew")
+        assert not aa.attachment_covers(self._GLOB, "/home/u/.kiro/crew-venv-1/bin/kirocrew-x")
+
+    def test_an_exact_attachment_covers_only_its_own_file(self):
+        from kiro_crew.service import apparmor as aa
+
+        exact = "/home/u/.kiro/crew-venv-0.13.0/bin/kirocrew"
+        assert aa.attachment_covers(exact, exact)
+        assert not aa.attachment_covers(exact, "/home/u/.kiro/crew-venv-0.14.0/bin/kirocrew")
+        # A dot is literal, not a regex wildcard.
+        assert not aa.attachment_covers(exact, "/home/u/.kiro/crew-venv-0x13.0/bin/kirocrew")
+
+    def test_a_question_mark_is_one_character_and_a_double_star_crosses_slashes(self):
+        from kiro_crew.service import apparmor as aa
+
+        assert aa.attachment_covers("/a/crew-?/kirocrew", "/a/crew-1/kirocrew")
+        assert not aa.attachment_covers("/a/crew-?/kirocrew", "/a/crew-10/kirocrew")
+        assert aa.attachment_covers("/a/**/kirocrew", "/a/b/c/kirocrew")
+
+    def test_the_installer_venv_group_covers_the_venv_and_each_update_tree(self):
+        from kiro_crew.service import apparmor as aa
+
+        group = "/home/u/.kiro/crew-venv{,-*}/bin/kirocrew"
+        assert aa.attachment_covers(group, "/home/u/.kiro/crew-venv/bin/kirocrew")
+        assert aa.attachment_covers(group, "/home/u/.kiro/crew-venv-0.14.0/bin/kirocrew")
+        assert not aa.attachment_covers(group, "/home/u/.kiro/crew-venvX/bin/kirocrew")
+        assert not aa.attachment_covers(group, "/home/u/.kiro/crew-venv-0/x/bin/kirocrew")
+        # Only the one group it renders is read; a second one is hand-written.
+        assert not aa.attachment_covers("/a/x{,-*}/y{,-*}/k", "/a/x/y/k")
+        # Read in place: dropping the group never joins two stars into a `**`.
+        assert not aa.attachment_covers("/a/*{,-*}*/k", "/a/b/c/k")
+
+    def test_glob_syntax_it_never_renders_is_compared_literally(self):
+        """A hand-written ``{a,b}`` or ``[...]`` attachment is not guessed at."""
+        from kiro_crew.service import apparmor as aa
+
+        assert not aa.attachment_covers("/a/{b,c}/kirocrew", "/a/b/kirocrew")
+        assert not aa.attachment_covers("/a/[bc]/kirocrew", "/a/b/kirocrew")

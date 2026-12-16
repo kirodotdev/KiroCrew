@@ -77,7 +77,18 @@ vi.mock('framer-motion', async () => {
 
 // Count row-menu renders through the real components: the displacement test
 // below pins that a moved row does not rebuild its menus.
-const menuRenders = { dropdown: 0, contextContent: 0 }
+const menuRenders = { dropdown: 0, contextContent: 0, contextRoot: 0 }
+// Radix's own Root, below the shared wrapper: it re-renders whenever its
+// children change, which is what a rebuilt trigger element would cause.
+vi.mock('@radix-ui/react-context-menu', async (orig) => {
+  const React = await import('react')
+  const real = await orig<typeof import('@radix-ui/react-context-menu')>()
+  const Root = (props: React.ComponentProps<typeof real.Root>) => {
+    menuRenders.contextRoot++
+    return React.createElement(real.Root, props)
+  }
+  return { ...real, Root }
+})
 vi.mock('../components/ui/dropdown-menu', async (orig) => {
   const React = await import('react')
   const real = await orig<typeof import('../components/ui/dropdown-menu')>()
@@ -135,6 +146,18 @@ vi.mock('../components/dnd', async (orig) => {
     return React.createElement(real.DndDroppable, props)
   }
   return { ...real, DndDroppable }
+})
+
+// Sidebar body renders: `useStaleCollapse` runs once per body render and nowhere
+// else, so its call count is the body's render count.
+const { bodyRenders } = vi.hoisted(() => ({ bodyRenders: { n: 0 } }))
+vi.mock('../pages/chat-sidebar/stale', async (orig) => {
+  const real = await orig<typeof import('../pages/chat-sidebar/stale')>()
+  const useStaleCollapse: typeof real.useStaleCollapse = (args) => {
+    bodyRenders.n++
+    return real.useStaleCollapse(args)
+  }
+  return { ...real, useStaleCollapse }
 })
 
 import ChatSidebar, { SIDEBAR_DISPLACEMENT_WINDOW } from '../pages/ChatSidebar'
@@ -323,12 +346,12 @@ describe('chat sidebar — session row memo boundary', () => {
     expect(counts).toEqual({})
   })
 
-  // A top insertion shifts every row's paint ordinal by one. Unclamped, that
-  // voids all N memo boundaries for one visible change; the clamp bounds the
-  // re-render set to the window plus the new row, so the cost of New Chat stops
-  // scaling with the session count. Rows past the window keep their (shared)
-  // stamp and bail out — they snap rather than slide, by design.
-  it('a top insertion re-renders only the rows inside the displacement window', () => {
+  // A top insertion shifts every row's paint position by one. A displaced row is
+  // measured for its layout spring by the lane's order pulse (one member of the
+  // rows' LayoutGroup), so it does not re-render: only the new row mounts, plus
+  // a row whose divider neighbour changed. New Chat costs the same at any
+  // session count.
+  it('a top insertion re-renders only the new row and the row it now sits above', () => {
     const N = SIDEBAR_DISPLACEMENT_WINDOW + 40
     const initial = Array.from({ length: N }, (_, i) => slot(`r-${String(i).padStart(3, '0')}`))
     const setters: Array<(v: typeof initial) => void> = []
@@ -347,23 +370,27 @@ describe('chat sidebar — session row memo boundary', () => {
     const rerendered = Object.keys(counts).sort()
     // The new row mounts…
     expect(rerendered).toContain('r-new')
-    // …the displaced rows that took ordinals 1..WINDOW re-render (their stamp
-    // moved)…
-    for (let i = 0; i < SIDEBAR_DISPLACEMENT_WINDOW; i++) {
-      expect(counts[`r-${String(i).padStart(3, '0')}`]).toBeGreaterThan(0)
-    }
-    // …and every row that was already at or past the window bails out.
-    for (let i = SIDEBAR_DISPLACEMENT_WINDOW; i < N; i++) {
-      expect(counts[`r-${String(i).padStart(3, '0')}`]).toBeUndefined()
-    }
-    expect(rerendered).toHaveLength(SIDEBAR_DISPLACEMENT_WINDOW + 1)
+    // …the row that crossed out of the projection window re-renders (it loses
+    // its layout projection)…
+    expect(counts[`r-${String(SIDEBAR_DISPLACEMENT_WINDOW - 1).padStart(3, '0')}`]).toBeGreaterThan(0)
+    // …and no other displaced row renders: nothing it shows moved. At most the
+    // first old row also renders, for a divider that now has a row above it.
+    const others = rerendered.filter(k => k !== 'r-new' && k !== 'r-000' && k !== `r-${String(SIDEBAR_DISPLACEMENT_WINDOW - 1).padStart(3, '0')}`)
+    expect(others).toEqual([])
   })
 
-  // A displaced row re-renders for the layout spring, but nothing in its ⋯
-  // dropdown or its context-menu content depends on position: those elements
-  // are memoized and React skips them. Building them on every displacement is
-  // ~90% of a pin's render work in a 65-session sidebar.
-  it('a displaced row re-renders without rebuilding its menus', () => {
+  it('draws the order pulse inside the rows\' layout group', () => {
+    const initial = Array.from({ length: 4 }, (_, i) => slot(`p-${i}`))
+    const { sidebarWithSlots, wrap } = renderSidebarWithSlots(initial)
+    render(wrap(sidebarWithSlots(initial)))
+    expect(document.querySelectorAll('[data-row-order-pulse]')).toHaveLength(1)
+  })
+
+  // A displaced row does not re-render at all, so neither do its menus; a row
+  // that does re-render (here the one now under the new row, for its divider)
+  // still skips its memoized ⋯ dropdown and context-menu content. Only the new
+  // row builds a menu.
+  it('an insertion builds only the new row\'s menus', () => {
     const N = 20
     const initial = Array.from({ length: N }, (_, i) => slot(`m-${String(i).padStart(2, '0')}`))
     const setters: Array<(v: typeof initial) => void> = []
@@ -377,15 +404,19 @@ describe('chat sidebar — session row memo boundary', () => {
     for (const k of Object.keys(counts)) delete counts[k]
     menuRenders.dropdown = 0
     menuRenders.contextContent = 0
+    menuRenders.contextRoot = 0
 
     act(() => { setters[setters.length - 1]([slot('m-new'), ...initial]) })
 
-    // Every existing row moved down one slot and re-rendered...
-    for (const row of initial) expect(counts[row.key]).toBeGreaterThan(0)
-    // ...but only the NEW row built a context menu, and the dropdowns built are
+    // Every existing row moved down one slot; at most the first re-rendered...
+    expect(initial.slice(1).filter(row => counts[row.key])).toEqual([])
+    // ...and only the NEW row built a context menu, and the dropdowns built are
     // the new row's plus whatever the sidebar shell owns -- nowhere near one per
     // displaced row.
     expect(menuRenders.contextContent).toBe(1)
+    // The row's trigger element is new on every render; the context menu tree
+    // around it still renders only for the new row.
+    expect(menuRenders.contextRoot).toBe(1)
     expect(menuRenders.dropdown).toBeLessThan(N / 2)
   })
 })
@@ -399,6 +430,7 @@ describe('selectSidebarWorkflowActive — hostile session keys', () => {
           r1: { run_id: 'r1', status: 'running', sessionKey: '__proto__', name: 'evil', phase: 'x' },
         },
       },
+      dashboard: { slots: [] },
     } as never
     const active = selectSidebarWorkflowActive(state)
     // The entry exists as an OWN property of the accumulator…
@@ -548,5 +580,109 @@ describe('chat sidebar — onOpenSource identity', () => {
     act(() => { setOpen!(() => false) })
 
     expect(counts).toEqual({})
+  })
+})
+
+/**
+ * `canStageSessionRef` turns true when the first chat opens, in the same task
+ * that renders the transcript. It gates one item of a row menu, which reads it
+ * from context while open, so the flip must not reach the row actions object.
+ */
+describe('chat sidebar — canStageSessionRef flip', () => {
+  it('turning canStageSessionRef on re-renders no rows', () => {
+    const slots = [slot('k-a'), slot('k-b'), slot('k-c')]
+    const { wrap } = renderSidebarWithSlots(slots)
+    let setCanStage: ((v: boolean) => void) | undefined
+    function Harness() {
+      const [canStage, set] = React.useState(false)
+      setCanStage = set
+      return (
+        <ChatSidebar
+          slots={slots} activeSlot={null} unreadSlots={EMPTY_UNREAD}
+          history={EMPTY_HISTORY} historyHasMore={false} defaultAgent="" installedAgents={EMPTY_AGENTS}
+          onDropSessionRef={NOOP_DROP_SESSION_REF} canStageSessionRef={canStage}
+        />
+      )
+    }
+    render(wrap(<Harness />))
+    expect(counts['k-a']).toBeGreaterThan(0)
+    for (const k of Object.keys(counts)) delete counts[k]
+
+    act(() => { setCanStage!(true) })
+
+    expect(counts).toEqual({})
+  })
+})
+const NOOP_DROP_SESSION_REF = () => {}
+
+/**
+ * A chat switch moves the highlight between two rows. The sidebar keeps the open
+ * session and the unread keys in its row-status store, so the switch re-renders
+ * those two rows and not the sidebar body, even though the chat page hands a new
+ * unread array on every switch.
+ */
+describe('chat sidebar — open-session switch', () => {
+  const UNREAD_B = ['k-b']
+  function renderSwitchable() {
+    const slots = ['k-a', 'k-b', 'k-c', 'k-d', 'k-e'].map(k => slot(k))
+    const { wrap } = renderSidebarWithSlots(slots)
+    let setOpen: ((key: string) => void) | undefined
+    let setUnread: ((keys: string[]) => void) | undefined
+    function Harness() {
+      const [open, set] = React.useState('k-a')
+      const [unread, setU] = React.useState(UNREAD_B)
+      setOpen = set
+      setUnread = setU
+      return (
+        <ChatSidebar
+          slots={slots} activeSlot={open} unreadSlots={[...unread]}
+          history={EMPTY_HISTORY} historyHasMore={false} defaultAgent="" installedAgents={EMPTY_AGENTS}
+        />
+      )
+    }
+    const view = render(wrap(<Harness />))
+    return { view, open: (k: string) => act(() => { setOpen!(k) }), read: (keys: string[]) => act(() => { setUnread!(keys) }) }
+  }
+  const rowEls = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('[data-slot-key]')]
+    .filter((el, i, all) => all.findIndex(o => o.dataset.slotKey === el.dataset.slotKey) === i)
+  const isOpen = (el: HTMLElement) => !!el.querySelector('[aria-current="true"]') || el.getAttribute('aria-current') === 'true'
+  /** Every row but the last carries a divider unless it or the row below it is open. */
+  const expectDividers = (container: HTMLElement) => {
+    const rows = rowEls(container)
+    rows.forEach((el, i) => {
+      const want = i < rows.length - 1 && !isOpen(el) && !isOpen(rows[i + 1])
+      expect(!!el.querySelector('[data-row-divider]'), `divider under ${el.dataset.slotKey}`).toBe(want)
+    })
+  }
+
+  it('re-renders only the rows whose highlight or divider changes, and no sidebar body', () => {
+    const { view, open } = renderSwitchable()
+    expect(isOpen(rowEls(view.container).find(el => el.dataset.slotKey === 'k-a')!)).toBe(true)
+    expectDividers(view.container)
+    const order = rowEls(view.container).map(el => el.dataset.slotKey!)
+    for (const k of Object.keys(counts)) delete counts[k]
+    bodyRenders.n = 0
+
+    open('k-d')
+
+    // The row that lost the highlight, the one that gained it, and the row drawn
+    // above each, whose divider shows or hides.
+    const touched = new Set(['k-a', 'k-d'].flatMap(k => [k, order[order.indexOf(k) - 1]]).filter(Boolean))
+    expect(Object.keys(counts).sort()).toEqual([...touched].sort())
+    expect(Object.values(counts).every(n => n === 1)).toBe(true)
+    expect(bodyRenders.n).toBe(0)
+    const rows = rowEls(view.container)
+    expect(rows.filter(isOpen).map(el => el.dataset.slotKey)).toEqual(['k-d'])
+    expectDividers(view.container)
+  })
+
+  it('still repaints the unread marker when a session is read', () => {
+    const { view, read } = renderSwitchable()
+    const marker = () => view.container.querySelector('[data-slot-key="k-b"] [role="img"][style*="--ok"]')
+    expect(marker()).not.toBeNull()
+
+    read([])
+
+    expect(marker()).toBeNull()
   })
 })

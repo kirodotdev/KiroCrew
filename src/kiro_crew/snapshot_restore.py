@@ -18,16 +18,19 @@ installer from here; its algorithms live in :mod:`kiro_crew.snapshot_merge`.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
-import stat as _stat
 from contextlib import ExitStack, closing
+from contextvars import ContextVar
 from datetime import timezone
 from pathlib import Path, PurePosixPath
 from typing import Callable, cast
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.config import loosening_provenance
 from kiro_crew.member_memory_backup import StoresInUse
 from kiro_crew.memory_stores import (
     MEMBER_BACKUPS_DIR_NAME,
@@ -35,30 +38,55 @@ from kiro_crew.memory_stores import (
     is_host_local_store_state,
     memory_store_namespace_lock,
 )
+from kiro_crew.skill_usage import SKILL_USAGE_FILENAME
 from kiro_crew.snapshot_archive import (
     _bundle_carries_named_stores,
+    _recorded_skips,
+    _records_omission_of,
     _safe_name,
 )
 from kiro_crew.snapshot_components import (
+    _BOM_TOLERANT_JSON_OBJECTS,
+    _BYTES_PARSED_JSON_OBJECTS,
     _CORE_FILE_COMPONENTS,
     _DERIVED_INDEXES,
     _FLAT_DOCUMENT_VALIDATORS,
     _JSON_OBJECT_LISTS,
+    _LINKABLE_TREE_ROOTS,
     _LOCKED_DOCUMENT_TREES,
+    _MERGE_NEVER_INSTALLS_FILES,
+    _STRICT_JSON_LISTS,
     _TREE_DOCUMENT_VALIDATORS,
     _WHOLE_TREE_COMPONENTS,
+    COMPONENT_JSON_LISTS,
     COMPONENT_JSON_OBJECTS,
-    COMPONENT_TREES,
     COMPONENTS,
     CORE_FILES,
     CORE_FILES_FLAT,
+    CRONS_HOME_FILE,
     UnsafeComponentRoot,
     _facade,
     _want,
+    component_trees,
     is_product_tree_database,
     safe_tree_root,
 )
-from kiro_crew.user_json import MAX_DOCUMENT_NESTING, exceeds_nesting
+from kiro_crew.snapshot_restore_files import (  # noqa: F401 -- re-exported
+    _OWNER_ONLY_SETTINGS_FILES,
+    _endorse_restored,
+    _read_at,
+    _restore_files_at,
+)
+from kiro_crew.user_json import (
+    MAX_DOCUMENT_NESTING,
+    exceeds_nesting,
+    loads_user_json,
+    strip_utf8_bom,
+)
+
+host_local_installable: ContextVar[frozenset[str]] = ContextVar(
+    "host_local_installable", default=frozenset()
+)
 
 
 def _save_locked_document_to(backup: Path, rel: str) -> Callable[[Path], None]:
@@ -85,7 +113,7 @@ def _save_locked_document_to(backup: Path, rel: str) -> Callable[[Path], None]:
                 str(partial),
                 on_skip=pinned_fs.fatal_skip_reporter(f"backup of {rel!r}"),
             )
-            os.replace(partial, final)
+            replace_with_retry(partial, final)
         finally:
             try:
                 partial.unlink()
@@ -180,7 +208,7 @@ def _refuse_unless_valid_tree_document(src: Path, label: str, validator: str) ->
 
         try:
             _, dropped = notification_settings.parse_imported_settings(
-                src.read_text(encoding="utf-8")
+                strip_utf8_bom(src.read_text(encoding="utf-8"))
             )
         except (
             notification_settings.ChannelSettingsError,
@@ -194,6 +222,21 @@ def _refuse_unless_valid_tree_document(src: Path, label: str, validator: str) ->
                 "saved mutes or priorities."
             ) from e
         _refuse_dropped_entries(label, dropped)
+        return
+    if validator == "config_document":
+        from kiro_crew.archive_config_vetting import config_document_refusal
+
+        try:
+            parsed = json.loads(src.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
+            return  # the JSON-object check has already refused an unreadable document
+        why = config_document_refusal(parsed)
+        if why:
+            raise SourceComponentUnsound(
+                f"{label} in this snapshot is not safe to install: {why}.\n"
+                "   Refusing to restore it: the roster and workspace entries become file "
+                "paths, so one that names a path rather than a file or folder is not applied."
+            )
         return
     raise AssertionError(f"no validator named {validator!r}")
 
@@ -262,24 +305,16 @@ class SourceComponentUnsound(Exception):
 def _trees_absent_from_bundle(snap: Path, names: list[str], mc: Path) -> list[str]:
     """Return the declared trees of *names* that *snap* lacks while *mc* HAS them.
 
-    Split from the per-component check because the two answer different questions, and
-    conflating them is what let live data go. Per COMPONENT, presence is "any declared path
-    is there", which is right: a home that never wrote ``memory_index.db`` produces a memory
-    bundle with only ``memory.db``, and demanding every file would refuse a sound bundle.
-    Per TREE under ``--mode replace`` that leniency is destructive, because
-    :func:`_replace_tree_root` clears the destination BEFORE it knows whether the archive
-    has a replacement -- so one present file makes the whole component look carried while
-    an absent tree is cleared from live state and the restore reports success.
+    Per COMPONENT, presence is "any declared path is there" (a memory bundle may lack
+    ``memory_index.db``). Per TREE under ``--mode replace`` that leniency is destructive:
+    :func:`_do_replace_mutations` clears the destination BEFORE it knows whether the archive
+    has a replacement, so one present file makes the component look carried while an
+    absent tree is cleared and the restore reports success.
 
-    Both halves of the condition are load-bearing, and requiring only the first was wrong:
-    a home that never used a tree produces a bundle without it, so "the archive lacks this
-    tree" alone refuses sound bundles. What makes it a LOSS is live state to lose. Naming
-    the live side keeps the refusal to exactly the case where clearing destroys something.
-
-    Deliberately not applied to a complete bundle: there, a tree the archive lacks is a
-    tree the source genuinely did not have, so clearing it is the point of replace. Only a
-    bundle that ASSERTS it is partial while carrying no component map cannot tell those two
-    apart, and that is the one case this speaks for.
+    Both halves are needed: a home that never used a tree produces a bundle without it, so
+    the loss is only real when the live side HAS the tree. Not applied to a complete
+    bundle, where a missing tree is one the source did not have; only a partial bundle with
+    no component map cannot tell the two apart.
     """
     absent = []
     for name in names:
@@ -299,21 +334,12 @@ def _trees_absent_from_bundle(snap: Path, names: list[str], mc: Path) -> list[st
 def _components_absent_from_bundle(snap: Path, names: list[str]) -> list[str]:
     """Return the *names* whose declared paths are all missing from *snap*.
 
-    The manifest is normally what answers "does this bundle carry X", and a
-    bundle that declares a component map is checked against it. This is the
-    fallback for the one shape that has no map to check: a root marked partial
-    whose manifest predates (or omits) the component list.
+    Fallback for a root marked partial whose manifest has no component map. Naming a
+    component is not evidence the bundle holds it, and replace mode moves live files aside
+    and clears trees before it knows whether the archive has replacements.
 
-    Naming a component is not evidence the bundle holds it. Replace mode moves
-    each live core file aside before it knows whether the archive has a
-    replacement, and clears a component tree whether or not the archive carries
-    one -- so an operator who names a component the bundle never held loses that
-    component and is told the restore succeeded.
-
-    Presence is "any declared path is there", not "all of them". A component
-    legitimately ships without every file: a home that never wrote
-    ``memory_index.db`` produces a memory bundle with only ``memory.db``, and
-    requiring both would refuse a sound bundle.
+    Presence is "any declared path is there", not "all of them": a memory bundle from a
+    home that never wrote ``memory_index.db`` carries only ``memory.db`` and is sound.
     """
     absent = []
     for name in names:
@@ -324,6 +350,17 @@ def _components_absent_from_bundle(snap: Path, names: list[str]) -> list[str]:
         if not carried:
             absent.append(name)
     return absent
+
+
+def _db_sidecars(name: str) -> tuple[str, ...]:
+    """SQLite's own files beside core database *name*, which move aside WITH it.
+
+    Left in place, the live ``-wal`` is replayed over the bundle's copy on its next open
+    (the restore's own integrity check is one), installing the old database's pages.
+    """
+    if not name.endswith(".db"):
+        return ()
+    return tuple(name + suffix for suffix in ("-wal", "-shm", "-journal"))
 
 
 def _backup_and_copy(
@@ -337,67 +374,76 @@ def _backup_and_copy(
 ) -> None:
     """Move the live core files aside, then restore the archive's, destination pinned.
 
-    *installed*, when given, is the rollback ledger, and this function is the ONLY place
-    that may add a core file to it: a name goes in immediately before that file's own first
-    mutation and never before, because the recovery leg reads membership as "this run
-    reached this path". Adding every file the component DECLARES up front is a different
-    set -- a bundle may legitimately carry only some of them, and the loops below SKIP the
-    rest. Recovery would then see a file with no saved copy that is nonetheless
-    "installed", conclude the restore created it, and delete the operator's untouched
-    file. Recording per file is what makes membership mean what the recovery leg already
-    documents it to mean.
+    *installed*, when given, is the rollback ledger. Only this function adds to it, one
+    name immediately before that file's first mutation, because recovery reads membership
+    as "this run reached this path". Adding every DECLARED file up front would mark files
+    the bundle skips, and recovery would delete the operator's untouched copies.
 
-    Composing ``mc / f`` and handing it to ``shutil.copy2`` would reach the destination
-    by name every time. Two consequences, both real: a component of the data home
-    swapped for a link redirects the write out of the data home entirely, and a symlink
-    left at the core file's own name is written THROUGH rather than refused -- the
-    name-based ``islink`` check above skips the backup move and then the copy follows
-    the link it just declined to move.
+    The data home is pinned once and each file is created relative to that descriptor with
+    ``O_EXCL``, not by name through ``shutil.copy2``: a by-name write follows a data-home
+    component swapped for a link, or a symlink left at the core file's name. A name still
+    occupied after the backup move is refused instead of written through.
 
-    Instead the data home is pinned once and each file is created relative to that
-    descriptor with ``O_EXCL``. A name that is still occupied after the backup move
-    is refused instead of written through, which is the symlink case above.
+    A component's ``host_local`` files are neither moved nor installed unless this
+    caller explicitly marks one installable for its checked import. The others name
+    paths on the machine that made the archive, so this install's copy stays.
     """
+    installable = host_local_installable.get()
+    host_local = frozenset(f for f in COMPONENTS[component].host_local if f not in installable)
+    for f in host_local:
+        if os.path.lexists(snap / f):
+            kept = "; this install's copy is kept" if os.path.lexists(mc / f) else ""
+            print(
+                f"  ↩  {f}: not restored (the backup's copy points at the machine "
+                f"that made it){kept}."
+            )
+    files = [f for f in CORE_FILES.get(component, ()) if f not in host_local]
     if not _facade()._staging_is_pinned(
         allow_unpinned=allow_unpinned, what=f"restore of {component!r}"
     ):
-        for f in CORE_FILES.get(component, ()):
+        for f in files:
             # Validated before the live file is touched, and a symlink at the live name is
             # MOVED aside rather than skipped -- the same two properties the pinned branch
-            # got earlier in this change. Review found this branch still carrying the old
-            # behaviour: it skipped both the backup AND the replacement, so the archive's
-            # file was never applied and the command reported success anyway. Moving a
-            # symlink moves the link, never its target.
+            # has. Skipping would skip both the backup AND the replacement, so the archive's
+            # file would never be applied and the command would report success anyway.
+            # Moving a symlink moves the link, never its target.
             if not (snap / f).is_file() or pinned_fs.is_reparse_point(snap / f):
                 if (snap / f).exists():
                     print(f"⚠️  Skipping symlinked file from snapshot: {snap / f}")
                 continue
+            live = mc / f
+            # Both directories exist BEFORE the name is recorded: a mkdir that fails must
+            # not leave a file in the ledger that this run never touched, or recovery
+            # would delete the live copy.
+            (backup / f).parent.mkdir(parents=True, exist_ok=True)
+            live.parent.mkdir(parents=True, exist_ok=True)
             # Past the skip, so this file WILL be mutated. Recorded now, before the move
             # below, so a crash mid-write still leaves the name known to have been reached
             # -- and, just as importantly, a file skipped above is never recorded at all.
             if installed is not None:
                 installed.add(f)
-            live = mc / f
-            if live.is_symlink() or pinned_fs.is_reparse_point(live):
-                print(f"⚠️  Moving symlinked core file aside during backup: {live}")
-                shutil.move(str(live), str(backup / f))
-            elif live.is_file():
-                shutil.move(str(live), str(backup / f))
-            # Not `copy2`: it opens the destination by name for writing and follows a
-            # symlink planted there in the window after the live file was moved aside,
-            # overwriting whatever it points at. copy_file_pinned uses
-            # O_CREAT|O_EXCL|O_NOFOLLOW even without a directory descriptor, so a link at
-            # the destination name is refused rather than written through.
-            # `fatal_skip_reporter`, NOT `_report_skip`: the live file has ALREADY been
-            # moved into the backup by this point, so a skip here is not an omission from
-            # an archive -- it is the live file gone AND the archive's version never
-            # applied, reported as success. That is the whole reason for a fatal
-            # reporter: a skip is correct while PRODUCING an archive and is data loss on
-            # any path that has already moved or deleted the original.
-            # A collision here means something recreated the name after the live file was
-            # moved aside. It is a real condition, not a skip, but it must not surface as a
-            # traceback: the same escape exists on the pinned tree walk. The live bytes
-            # are recoverable from the backup, which is what the message has to say.
+            try:
+                if live.is_symlink() or pinned_fs.is_reparse_point(live):
+                    print(f"⚠️  Moving symlinked core file aside during backup: {live}")
+                    shutil.move(str(live), str(backup / f))
+                elif live.is_file():
+                    shutil.move(str(live), str(backup / f))
+            except OSError:
+                # A move that raised left the live file in place, so recovery must not
+                # read the name as reached and delete it.
+                if installed is not None:
+                    installed.discard(f)
+                raise
+            # After the ledger's except: the file is moved, so a failure here must leave
+            # it recorded for recovery to put back, sidecars with it.
+            for side in _db_sidecars(f):
+                if os.path.lexists(mc / side):
+                    shutil.move(str(mc / side), str(backup / side))
+            # Not `copy2`, which opens the destination by name and follows a symlink
+            # planted after the move; copy_file_pinned uses O_CREAT|O_EXCL|O_NOFOLLOW.
+            # Skips are fatal: the live file is already in the backup, so a skip would
+            # lose it AND never apply the archive's version. A collision means something
+            # recreated the name; refuse with a message pointing at the backup.
             try:
                 pinned_fs.copy_file_pinned(
                     str(snap / f),
@@ -411,6 +457,7 @@ def _backup_and_copy(
                     f"version is in {backup}. Re-run with the gateway stopped."
                 ) from exc
             _lock_down_restored(mc / f, component)
+            _endorse_restored(mc / f, functools.partial(Path.read_bytes, snap / f))
         return
 
     src_fd = pinned_fs.open_dir_pinned(snap, what=f"snapshot payload for {component!r}")
@@ -421,103 +468,43 @@ def _backup_and_copy(
                 backup, what=f"pre-restore backup for {component!r}"
             )
             try:
-                for f in CORE_FILES.get(component, ()):
-                    live = mc / f
-                    # Checked BEFORE the live file is touched. The archive is untrusted
-                    # input, so a member that is not a regular file -- a FIFO, a device
-                    # node, a directory at a core filename -- is a real possibility, and
-                    # the old order moved the live file aside first and only then found
-                    # the source unusable: the original ended up in the backup and
-                    # nothing was restored, reported as success. Raised in review; the
-                    # same validate-before-mutate ordering the platform gate follows.
-                    # Asked through src_fd, not by composing a path. The by-name form
-                    # re-resolves the snapshot root, so a root swapped after pinning
-                    # leaves this guard inspecting the replacement while the copy below
-                    # acts on the descriptor -- the same class as the
-                    # destination-ownership check.
-                    if not pinned_fs.is_regular_at(src_fd, f):
+                groups: dict[str, list[tuple[str, str]]] = {}
+                for f in files:
+                    rel = PurePosixPath(f)
+                    groups.setdefault(str(rel.parent), []).append((f, rel.name))
+                for parent, names in groups.items():
+                    if parent == ".":
+                        fds = (src_fd, dst_fd, backup_fd)
+                        _restore_files_at(mc, snap, component, fds, names, installed, _db_sidecars)
                         continue
-                    # Same point as the fallback branch: past the skip, so this file is
-                    # about to be mutated and is recorded BEFORE the move. A file the
-                    # bundle does not carry never reaches here, so recovery correctly reads
-                    # it as never touched and leaves it alone.
-                    if installed is not None:
-                        installed.add(f)
-                    # A symlink at a core file's name is MOVED aside like any other
-                    # occupant, not skipped. The old code skipped the move and then let
-                    # the copy write through the very link it had just declined to
-                    # move; skipping the whole entry instead would be no better,
-                    # because the archive's version of that file would then silently
-                    # never be restored. Moving a symlink moves the LINK, never its
-                    # target, so nothing outside the data home is touched.
-                    #
-                    # The move goes through both pinned descriptors rather than
-                    # shutil.move on two composed paths: review pointed out that a
-                    # by-name move re-resolves both ends, so an ancestor swapped
-                    # between the check and the move would relocate something else.
-                    # os.rename with src_dir_fd/dst_dir_fd cannot be redirected, and it
-                    # is atomic within the data home, which a copy-then-delete is not.
-                    live_st = pinned_fs.stat_at(dst_fd, f)
-                    if live_st is not None and _stat.S_ISLNK(live_st.st_mode):
-                        print(f"⚠️  Moving symlinked core file aside during backup: {live}")
-                        os.rename(f, f, src_dir_fd=dst_fd, dst_dir_fd=backup_fd)
-                    elif live_st is not None and _stat.S_ISREG(live_st.st_mode):
-                        os.rename(f, f, src_dir_fd=dst_fd, dst_dir_fd=backup_fd)
+                    # A core file one directory down (the cron store). Absent from the
+                    # bundle: nothing to restore there, as for an absent top-level file.
+                    if not (snap / parent).is_dir():
+                        continue
+                    sub: list[int] = []
                     try:
-                        copied = pinned_fs.copy_file_pinned(
-                            str(snap / f),
-                            dir_fd=src_fd,
-                            name=f,
-                            dst_dir_fd=dst_fd,
-                            dst_name=f,
-                            # Owner-only applied through the destination DESCRIPTOR, in
-                            # the same call that wrote the bytes. Two things wrong with
-                            # the previous _lock_down_restored(mc / f) here, both raised
-                            # in review: it reopened the freshly written file BY NAME, so
-                            # a link swapped in at that instant had restrict_to_owner
-                            # change the permissions of whatever it pointed at; and the
-                            # mode cannot be inherited from the archive, which is
-                            # untrusted input -- a hand-built tarball can record 0o777 on
-                            # telemetry_salt. The reviewer's suggested fix was to drop
-                            # the lockdown because "the copy already applies mode", which
-                            # would have done exactly that: applied the ARCHIVE's mode.
-                            force_mode=(
-                                0o600
-                                if component == "security" or f in _OWNER_ONLY_SETTINGS_FILES
-                                else None
-                            ),
-                            # The live file was moved aside two lines up, so a skip here
-                            # finishes with the original gone AND the archive's version
-                            # never written. Review's third instance of that rule; it is
-                            # now the reporter's job rather than a per-site check.
-                            on_skip=pinned_fs.fatal_skip_reporter(f"restore of {f!r}"),
+                        sub.append(
+                            pinned_fs.open_dir_pinned(snap / parent, what=f"snapshot {parent!r}")
                         )
-                    except FileExistsError as exc:
-                        raise pinned_fs.PinnedPathRefusal(
-                            f"refusing to restore {f!r}: something still occupies that "
-                            "name in the data home after the backup pass, so it is a "
-                            "hardlink alias or a name this restore could not move "
-                            "aside. Writing to it could follow whatever it points at. "
-                            "Remove it and re-run."
-                        ) from exc
-                    if copied and component == "security":
-                        # Nothing to re-apply: force_mode above already set owner-only
-                        # through the descriptor. On Windows the by-name branch still
-                        # needs restrict_to_owner for its DACL, which is why that call
-                        # survives there and not here.
-                        pass
+                        sub.append(
+                            pinned_fs.create_and_open_dir_pinned(mc / parent, what=repr(parent))
+                        )
+                        sub.append(
+                            pinned_fs.create_and_open_dir_pinned(
+                                backup / parent, what=f"pre-restore backup of {parent!r}"
+                            )
+                        )
+                        fds = (sub[0], sub[1], sub[2])
+                        _restore_files_at(mc, snap, component, fds, names, installed, _db_sidecars)
+                    finally:
+                        for fd in sub:
+                            os.close(fd)
             finally:
                 os.close(backup_fd)
         finally:
             os.close(dst_fd)
     finally:
         os.close(src_fd)
-
-
-#: Settings documents whose own writers create them owner-only. The config overlay can
-#: hold channel tokens, so a restored copy must not inherit a looser directory ACL
-#: on Windows, or the umask default on POSIX, from the copy that installed it.
-_OWNER_ONLY_SETTINGS_FILES = frozenset({"config.json", "config.local.json", "ui-prefs.json"})
 
 
 def _lock_down_restored(path: Path, component: str) -> None:
@@ -587,7 +574,7 @@ def _refuse_unsafe_destination_roots(mc: Path, components: list[str] | None) -> 
     for comp in COMPONENTS:
         if not _want(components, comp):
             continue
-        for tree in COMPONENTS[comp].trees:
+        for tree in component_trees(comp):
             d = mc / tree
             if safe_tree_root(d, what="destination root", home=mc) is None:
                 offenders.append(f"{comp}:{tree}")
@@ -609,48 +596,34 @@ def _refuse_corrupt_source_databases(
 ) -> None:
     """Refuse a bundle whose incoming components are unsound, BEFORE any live state moves.
 
-    Validation has to precede mutation, and for this path that is not a stylistic
-    preference. Putting the incoming file where the live one was and only then checking it
-    can report that the home is now sitting on a corrupt database, which is the outcome the
-    check exists to prevent. A bundle arriving over the network from object storage is
-    untrusted input no matter whose bucket held it, so it is validated at the point where
-    refusing is still free.
+    A bundle is untrusted input, so it is validated while refusing still costs nothing;
+    checking after the install would leave the home on a corrupt database.
 
-    **The condition is "does this restore read or install the file", not "is this replace
-    mode".** Replace installs everything it carries, so *mc_for_merge* is ``None`` and
-    every declared entry is checked. Merge is per-file, because merge is not one behaviour:
-    it installs some files, parses others in place, and leaves the rest alone — see
-    `_merge_reads` for the three cases and why a single destination-existence test was the
-    wrong proxy for all of them.
+    The condition is "does this restore read or install the file", not "is this replace
+    mode". Replace installs everything (*mc_for_merge* is ``None``); merge is per-file, see
+    `_merge_reads`. Every incoming database for the SELECTED components is checked.
 
-    Every incoming database for the SELECTED components is checked, not just the largest
-    or the first.
-
-    Unreadable counts as unsound. Tolerating a file named `.db` that SQLite cannot open
-    is right when *creating* a snapshot (the operator's home is the source of truth and
-    the file is copied verbatim), and wrong when consuming one: there the file is about
-    to BECOME the operator's memory.
+    Unreadable counts as unsound: tolerable when *creating* a snapshot, wrong when the
+    file is about to BECOME the operator's memory.
     """
 
     def _merge_reads(rel: str) -> bool:
         """Whether MERGE reads or installs *rel*, so validation has to cover it.
 
-        A single "is the destination missing" test was a proxy, and it was wrong in two
-        places, both of which merge genuinely consumes:
+        "Is the destination missing" is not enough in two places:
 
-        * `crons.json` is PARSED when a local one exists (`_merge_crons` json-loads both
-          sides) and copied when it does not. Either way merge reads it, so a malformed
-          file is never harmless — skipping it because the destination exists is what let
-          an unparseable file reach an unguarded `json.loads`.
+        * `crons.json` is PARSED when a local one exists (`_merge_crons` loads both sides)
+          and copied when it does not, so merge always reads it.
         * `memory_index.db` is copied alongside `memory.db` exactly when the live
-          `memory.db` is ABSENT, whatever the index's own destination looks like. Keying on
-          the index's own path let a corrupt index overwrite a healthy one.
+          `memory.db` is ABSENT, whatever the index's own destination looks like.
 
         Named stores are installed only where the whole store is absent. Other tree
         files are installed only where their own destination is missing.
         """
         assert mc_for_merge is not None
-        if rel == "crons.json":
+        if rel in _MERGE_NEVER_INSTALLS_FILES:
+            return False  # merge never installs it, so its bundle copy cannot refuse
+        if rel in (CRONS_HOME_FILE, SKILL_USAGE_FILENAME):  # the ledger: parsed, never copied
             return True
         if rel == "memory_index.db":
             return not (mc_for_merge / "memory.db").exists()
@@ -668,6 +641,8 @@ def _refuse_corrupt_source_databases(
         if not _want(components, component):
             continue
         for name in files:
+            if name in COMPONENTS[component].host_local:
+                continue  # never installed, so its bundle copy cannot refuse the restore
             src = snap / name
             if not src.exists() and not platform_compat.is_link_or_junction(src):
                 continue  # absent from a selective bundle; nothing to validate
@@ -686,21 +661,18 @@ def _refuse_corrupt_source_databases(
             if name.endswith((".db", ".sqlite3")):
                 _refuse_unless_sound(src, name, strict=True)
             elif name in COMPONENT_JSON_OBJECTS:
-                # "Will this file reach a consumer?" -- not "is this a replace?". Merge
-                # installs after all when the destination is ABSENT: the per-component
-                # branch merges only `if dst.is_file()`, and its sibling `else` copies the
-                # bundle's file in verbatim with no validation. An absent destination is the
-                # FRESH MACHINE case, which is the scenario a backup exists for, so the one
-                # path that skipped this check was the likeliest one to need it.
-                #
-                # Reproduced: a well-formed JSON ARRAY in the bundle, no live `crons.json`,
-                # merge -> copied verbatim, rc=0, reported success -- and the cron loader's
-                # `isinstance(data, dict) else []` branch then reports zero jobs. Every
-                # schedule silently gone, nothing raised, nothing retried.
+                # "Will this file reach a consumer?", not "is this a replace?". Merge copies
+                # the bundle's file verbatim when the destination is ABSENT (the fresh
+                # machine case), and a JSON array there makes the cron loader read zero jobs.
                 will_install = mc_for_merge is None or not (mc_for_merge / name).is_file()
+                if mc_for_merge is not None and name == SKILL_USAGE_FILENAME:
+                    will_install = False  # merged per skill, never copied
                 _refuse_unless_json_object(src, name, installed=will_install)
                 if will_install and name in _FLAT_DOCUMENT_VALIDATORS:
                     _refuse_unless_valid_tree_document(src, name, _FLAT_DOCUMENT_VALIDATORS[name])
+            elif name in COMPONENT_JSON_LISTS:
+                if mc_for_merge is None or not (mc_for_merge / name).is_file():
+                    _refuse_unless_json_list(src, name)
 
     # A document inside a component tree is validated by ITS OWN reader. The tree is copied
     # wholesale on replace and file-by-file where the destination lacks the file on merge,
@@ -724,21 +696,15 @@ def _refuse_corrupt_source_databases(
         if mc_for_merge is None or not (mc_for_merge / rel).is_file():
             _refuse_unless_valid_tree_document(src, rel, validator)
 
-    # Component TREES carry databases too, and a tree is copied wholesale: the knowledge
-    # store lives at `workspace/knowledge/knowledge.db`, inside a tree the memory
-    # component declares. Checking only the top-level declared files leaves exactly the
-    # same hole one directory down.
-    #
-    # Strictness is per PATH, not per location. A database this product owns is strict
-    # wherever it lives: `workspace/knowledge/knowledge.db` is as much ours as
-    # `memory.db`, so an unopenable one is a broken bundle, not an operator's stray file.
-    # Leniency exists only for the INCIDENTAL contents of a tree, where a `.db` that is
-    # not SQLite is ordinary — a Windows `Thumbs.db` is on this product's own ignore list
-    # — and refusing those would block restores over files that were never databases.
-    for component, trees in COMPONENT_TREES.items():
+    # Component TREES carry databases too (`workspace/knowledge/knowledge.db`). Strictness
+    # is per PATH: a database this product owns is strict wherever it lives, while an
+    # incidental `.db` in a tree (a Windows `Thumbs.db`) may legitimately not be SQLite.
+    for component in COMPONENTS:
         if not _want(components, component):
             continue
-        for tree in trees:
+        # Read from the bundle only, never a live root.
+        bundle_trees = component_trees(component)
+        for tree in bundle_trees:
             root = snap / tree
             if not root.exists() and not platform_compat.is_link_or_junction(root):
                 continue  # absent from a selective bundle; nothing to validate
@@ -759,44 +725,54 @@ def _refuse_corrupt_source_databases(
                 _refuse_unless_sound(src, rel, strict=is_product_tree_database(rel))
 
 
+def _refuse_unless_json_list(src: Path, label: str) -> None:
+    """Raise unless *src*, about to be installed, parses as a JSON list.
+
+    The sidebar stores read anything else as unknown or empty, so a damaged bundle copy
+    would replace the live folders or tags with nothing while the restore reports success.
+    """
+    try:
+        text = src.read_text(encoding="utf-8")
+        # Parsed as its own reader parses it: the recents reader is plain `json.loads`.
+        strict = src.name in _STRICT_JSON_LISTS
+        parsed = json.loads(text) if strict else loads_user_json(text)
+    except (OSError, ValueError, RecursionError) as e:
+        raise SourceComponentUnsound(
+            f"{label} in this snapshot could not be read as JSON ({e}).\n"
+            "   Refusing to restore it over live state: its reader would treat it as empty."
+        ) from e
+    if not isinstance(parsed, list):
+        raise SourceComponentUnsound(
+            f"{label} in this snapshot is a JSON {type(parsed).__name__}, not a list.\n"
+            "   Refusing to restore it over live state: its reader expects a list."
+        )
+
+
 def _refuse_unless_json_object(src: Path, label: str, *, installed: bool) -> None:
     """Raise unless *src* parses as a JSON object.
 
-    A database is not the only thing a restore can install broken. The consumers of these
-    files treat an unreadable one as an EMPTY one — `crons.json`'s loader falls back to
-    "no jobs" on both a parse error and a well-formed array — so installing a corrupt file
-    silently discards the operator's content while the restore reports success. Silent
-    emptiness is the worst failure available here: nothing raises, so nothing is retried.
+    The consumers of these files read an unreadable one as EMPTY (`crons.json`'s loader
+    falls back to "no jobs" on a parse error or an array), so installing a corrupt file
+    silently discards content while the restore reports success.
 
-    *installed* is what separates the two hazards, because only one of them is silent.
-    Replace INSTALLS this file, so an unparseable one reaches the consumer and reads as
-    empty — refusing is the only way the operator hears about it. Merge USUALLY does not
-    install it: when a live copy exists, the per-component merger reads the bundle's copy,
-    reports a file it cannot parse, and returns without writing live state, so the content
-    is neither lost nor lost quietly. Refusing there would turn one unreadable component
-    into a failed restore of every other one, which is the opposite of what an off-host
-    backup is for.
+    *installed* is decided by the caller from "will this reach a consumer". When it is
+    False (merge with a live copy), the merger reports an unparseable file and writes
+    nothing, so refusing would only fail every other component of the restore.
 
-    "Usually" is load-bearing, not "never". Merge's per-component branch merges only
-    `if dst.is_file()`; its sibling `else` copies the bundle's file in VERBATIM. So an
-    absent destination -- the fresh-machine case, which is the scenario a backup exists
-    for -- does install, and is the one path that could skip this check. The caller
-    therefore decides *installed* from "will this reach a consumer", not from "is this a
-    replace". Reproduced before the fix: a well-formed JSON array, no live `crons.json`,
-    merge copied it verbatim and reported success, and the cron loader then read zero jobs.
-
-    Only structure is checked, not schema. Parsing proves the file survived transport and
-    is the shape its consumer branches on; asserting field-level schema here would
-    duplicate each consumer's own validation and refuse bundles those consumers accept.
-
-    The shape checks below are gated on *installed* too, matching the parse branch,
-    because the merger itself now guards the merge path: `_merge_crons` runs
-    `_usable_cron_shape` over BOTH sides and returns without writing when either is
-    misshapen, and that guard is a superset of this one -- it also rejects a non-string
-    job name and a lone surrogate inside one.
+    Only structure is checked, not schema: field-level checks would duplicate each
+    consumer's validation and refuse bundles those consumers accept. For the same reason
+    a leading byte-order mark is accepted where the file's readers accept one, and
+    `hooks.json` and `crons.json` are parsed from their bytes as the hook store and the
+    scheduler parse them, so UTF-16 and UTF-32 pass there too.
     """
     try:
-        parsed = json.loads(src.read_text(encoding="utf-8"))
+        if src.name in _BYTES_PARSED_JSON_OBJECTS:
+            parsed = json.loads(src.read_bytes())
+        else:
+            text = src.read_text(encoding="utf-8")
+            if src.name in _BOM_TOLERANT_JSON_OBJECTS:
+                text = strip_utf8_bom(text)
+            parsed = json.loads(text)
     except (OSError, ValueError, RecursionError) as e:
         if not installed:
             return
@@ -805,19 +781,10 @@ def _refuse_unless_json_object(src: Path, label: str, *, installed: bool) -> Non
             "   Refusing to restore it over live state: its reader treats an unreadable "
             "file as an empty one, so this would discard content silently."
         ) from e
-    # Everything past here is an INSTALL-path check, in ONE place rather than a gate per
-    # branch, so a check added later cannot forget to carry the condition.
-    #
-    # The merge path is guarded by the merger: `_merge_crons` runs `_usable_cron_shape`
-    # over BOTH sides and returns without writing when either is misshapen, and that guard
-    # is a superset of these -- it also rejects a non-string job name and a lone surrogate
-    # inside one. It catches more than a file it cannot PARSE, so `{"jobs": ["x"]}` does
-    # not flow past it, and refusing on the merge path would only turn one misshapen
-    # component into a failed restore of every other one.
-    #
-    # The install path has no such guard -- it copies the file in and the consumer reads an
-    # unusable one as empty -- so here this refusal is the only thing between a misshapen
-    # bundle and silently discarded jobs.
+    # Everything past here is an INSTALL-path check, gated once so a later check cannot
+    # forget the condition. The merge path is guarded by `_merge_crons`, whose
+    # `_usable_cron_shape` check on BOTH sides is a superset of these; the install path has
+    # no other guard.
     if not installed:
         return
     if not isinstance(parsed, dict):
@@ -933,19 +900,53 @@ def _allocate_rollback_dir(mc: Path) -> Path:
     )
 
 
+def _discard_partial_rollback(*dirs: Path | None) -> None:
+    """Remove rollback directories a refused phase one only partly filled.
+
+    Only ever called before any live mutation, so the directories hold copies and
+    nothing else. One that cannot be removed is named, so it is not left unexplained.
+    """
+    for d in dirs:
+        if d is None:
+            continue
+        try:
+            shutil.rmtree(str(d))
+            print(f"  Removed partial rollback copy: {d}/ (nothing was changed)")
+        except FileNotFoundError:
+            pass
+        except OSError:
+            print(
+                f"  ⚠️  Partial rollback copy left at: {d}/ (nothing was changed; "
+                "it is safe to delete)"
+            )
+
+
 def _do_replace(
     snap: Path, mc: Path, components: list[str] | None, *, allow_unpinned: bool = False
 ) -> None:
     """Replace the selected components, with a complete rollback set taken first.
 
-    Two phases, and the boundary between them is the whole design. Phase one copies every
-    tree this run will mutate into a fresh rollback directory and mutates nothing; phase
-    two performs every mutation. A refusal in phase one therefore aborts with the data home
-    untouched, and a failure in phase two can be reverted from a rollback set that is known
-    to be complete -- the ordering an earlier revision got wrong by running the core-file
-    swap loop first, which aborted with the new databases live and the old trees live.
+    Two phases. Phase one copies every tree this run will mutate into a fresh rollback
+    directory and mutates nothing; phase two performs every mutation. A refusal in phase
+    one leaves the data home untouched, and a failure in phase two reverts from a rollback
+    set known to be complete. The core-file swap must not run before phase one finishes.
     """
     facade = _facade()
+    # A tree whose root may be a supported link (`_LINKABLE_TREE_ROOTS`) and that this
+    # bundle does not carry is not restored by this run, so it is not this run's to vet or
+    # touch: a linked `members/` must not refuse a replace of everything else.
+    uncarried = [
+        c
+        for c in COMPONENTS
+        if _want(components, c)
+        and COMPONENTS[c].trees
+        and all(t in _LINKABLE_TREE_ROOTS for t in COMPONENTS[c].trees)
+        and not any((snap / t).is_dir() for t in COMPONENTS[c].trees)
+    ]
+    if uncarried:
+        components = [c for c in COMPONENTS if _want(components, c) and c not in uncarried]
+        for c in uncarried:
+            print(f"  {c}: not in this bundle, so the live folder is left as it is")
     # Before anything is created or copied: a destination tree root that does not resolve
     # inside the data home would have the restore write outside it.
     facade._refuse_unsafe_destination_roots(mc, components)
@@ -983,16 +984,10 @@ def _do_replace(
                 continue
             d = mc / tree
             if safe_tree_root(d, what="destination root", home=mc) is None:
-                # REFUSED, not skipped. `_refuse_unsafe_destination_roots` already cleared
-                # this exact set moments ago, so a root that fails here failed AFTER that
-                # check -- something moved under us mid-run. A `continue` here would drop
-                # the tree from `mem_roots` entirely: neither saved nor restored, with the
-                # run still printing "Replace complete." Letting the preflight pass and
-                # swapping `workspace` for an external link immediately after drops both
-                # memory trees silently and exits 0, so an operator restoring after losing
-                # a machine believes memory came back when only the databases did. That is
-                # exactly the lie the hoisted preflight exists to end. Safe to raise here:
-                # this runs before phase one, so no live state has been mutated yet.
+                # REFUSED, not skipped: the preflight cleared this set moments ago, so the
+                # root moved mid-run. A `continue` would drop the tree from `mem_roots`,
+                # neither saved nor restored, while the run reports "Replace complete."
+                # Safe to raise: this runs before phase one, so nothing has been mutated.
                 unsafe_now.append(f"memory:{tree}")
             else:
                 mem_roots.append((tree, d))
@@ -1031,6 +1026,7 @@ def _do_replace(
             raise NamedStoresInUse(exc.names) from exc
         raise
     store_backup: Path | None = None
+    phase_one_done = False
     try:
         # ── Phase one: the rollback set. No live state is mutated in this block. ──
         #
@@ -1065,18 +1061,14 @@ def _do_replace(
                     )
                     print(f"  Previous state saved to: {store_backup}/")
                     continue
-                # `tree` is NESTED (`workspace/memory`), so the rollback destination's parent
-                # does not exist in a freshly-allocated backup dir. The pinned primitive pins
-                # an existing parent chain and does not create one -- callers create their own
-                # tree roots -- so without this the copy fails with FileNotFoundError on the
-                # intermediate component. The single-level trees below are unaffected because
-                # their parent IS the backup dir.
+                # `tree` is NESTED (`workspace/memory`) and the pinned primitive does not
+                # create a missing parent chain.
                 (backup / tree).parent.mkdir(parents=True, exist_ok=True)
                 _backup_tree_or_refuse(d, backup / tree, allow_unpinned=allow_unpinned)
         for comp in _WHOLE_TREE_COMPONENTS:
             if not _want(components, comp):
                 continue
-            for dirname in COMPONENTS[comp].trees:
+            for dirname in component_trees(comp):
                 d = mc / dirname
                 if dirname in _LOCKED_DOCUMENT_TREES:
                     # Saved in phase two instead, inside the lock hold that replaces it
@@ -1084,13 +1076,13 @@ def _do_replace(
                     # write committed before the install. Only the document is ever saved;
                     # the directory and its lock file are never touched.
                     continue
-                # Saved only when phase two will REPLACE it, which is exactly when the
-                # archive carries the tree -- `_do_replace_mutations` leaves a wanted
-                # component whose bundle half is absent standing untouched. Saving it anyway
-                # let a rollback put that copy back over a tree this restore never opened,
-                # deleting an artifact the dashboard wrote while it ran.
+                # Saved only when phase two will REPLACE it (the archive carries the tree);
+                # otherwise a rollback could overwrite a dashboard write to an unopened tree.
                 if d.is_dir() and (snap / dirname).is_dir():
+                    # `app-data` trees are NESTED (`apps/<name>/data`).
+                    (backup / dirname).parent.mkdir(parents=True, exist_ok=True)
                     _backup_tree_or_refuse(d, backup / dirname, allow_unpinned=allow_unpinned)
+        phase_one_done = True
 
         # Every relative path phase two can write. Recovery needs it because a target that did
         # not exist before the restore has nothing saved for it, so putting saved entries back
@@ -1102,7 +1094,7 @@ def _do_replace(
         for comp in _WHOLE_TREE_COMPONENTS:
             if _want(components, comp):
                 targets.extend(
-                    _LOCKED_DOCUMENT_TREES.get(tree, tree) for tree in COMPONENTS[comp].trees
+                    _LOCKED_DOCUMENT_TREES.get(tree, tree) for tree in component_trees(comp)
                 )
         targets.extend(tree for tree, _ in mem_roots)
 
@@ -1110,26 +1102,23 @@ def _do_replace(
         # target the phase never reached.
         installed: set[str] = set()
         try:
-            facade._do_replace_mutations(
-                snap, mc, backup, components, mem_roots, installed, allow_unpinned=allow_unpinned
-            )
+            # A failed replace puts the previous files back, so the endorsed copies of
+            # the keystone files it restored go back with them.
+            with loosening_provenance.endorsements_restored_on_error():
+                facade._do_replace_mutations(
+                    snap,
+                    mc,
+                    backup,
+                    components,
+                    mem_roots,
+                    installed,
+                    allow_unpinned=allow_unpinned,
+                )
         except BaseException as e:
-            # `BaseException`, not `Exception`, and deliberately wider than a few named
-            # classes. `PinnedPathRefusal` belongs here because it fires MID-mutation and
-            # leaving it out leaves live state half replaced; `KeyboardInterrupt` has exactly
-            # that property and is not an `Exception` at all, so a narrower handler misses it
-            # entirely. A Ctrl-C after the memory component is replaced otherwise leaves
-            # `memory.db` holding the archive's copy and `crons.json` still the live one, with
-            # no rollback attempted. A restore is the one operation where an interrupt must not
-            # be taken at face value -- the operator's own state is mid-swap.
-            #
-            # The exception is always re-raised, so an interrupt still terminates the command and
-            # `SystemExit` still exits; what changes is that the previous state is put back first.
-            # A second interrupt DURING the rollback cannot be defended against here, and the
-            # rollback directory is what answers for it.
-            #
-            # Phase one is deliberately outside this try: a refusal there happens before any
-            # mutation, so there is nothing to roll back and the clean refusal is the answer.
+            # `BaseException`, not `Exception`: `PinnedPathRefusal` and `KeyboardInterrupt`
+            # both fire MID-mutation, and a Ctrl-C would otherwise leave live state half
+            # replaced with no rollback. Always re-raised; the previous state is put back
+            # first. Phase one is outside this try: it mutates nothing.
             failed = facade._restore_everything_from_rollback(
                 backup,
                 mc,
@@ -1145,6 +1134,13 @@ def _do_replace(
                 # of the previous state now exists only in the rollback directory.
                 raise RollbackIncomplete(e, failed, backup, store_backup=store_backup) from e
             raise
+    except BaseException:
+        # A refusal in phase one leaves live state untouched, so the half-written
+        # rollback copies hold nothing the operator needs. Remove them rather than
+        # leave one `pre-restore-<ts>/` per refused attempt in the data home.
+        if not phase_one_done:
+            _discard_partial_rollback(backup, store_backup)
+        raise
     finally:
         barrier.close()
 
@@ -1158,23 +1154,13 @@ def _do_replace(
 def _component_payload_absent(snap: Path, component: str) -> bool:
     """Does *snap* carry nothing this component could actually restore?
 
-    Declared-but-hollow is the shape this answers: the manifest says a component rode, and the
-    bundle holds none of its data. Replace then clears the live state for it -- memory trees
-    are cleared unconditionally, and a derived index is now removed too -- with nothing to put
-    back, which is a partial erasure rather than a restore.
+    Declared-but-hollow: the manifest says a component rode and the bundle holds none of its
+    data, so replace would clear live state with nothing to put back.
 
-    A DERIVED index is not payload. A bundle carrying only `memory_index.db` has no memory to
-    restore, and counting it would let precisely the reproduced case through.
-
-    Files AND trees both count, so a component whose data is a directory is not called hollow
-    just because it keeps no flat file. A tree counts only when it holds at least one FILE:
-    the staging walk copies a directory whose every entry it excluded as an empty directory
-    -- ``memory_stores/`` on a home whose only content there is the sandbox's precreated
-    runtime state is the ordinary case -- and an empty directory is nothing to restore, so
-    counting it would let a bundle with no memory at all pass this check on the strength of
-    a directory entry. Derived from `COMPONENTS` / `CORE_FILES`, never a hand-written list: a
-    component gaining a file later must not silently start passing this check on the
-    strength of a stale enumeration.
+    A DERIVED index is not payload. A tree counts only when it holds at least one FILE: the
+    staging walk can leave an empty directory (``memory_stores/`` holding only sandbox
+    runtime state), which is nothing to restore. Derived from `COMPONENTS`, never a
+    hand-written list.
     """
     spec = COMPONENTS.get(component)
     if spec is None:
@@ -1184,7 +1170,9 @@ def _component_payload_absent(snap: Path, component: str) -> bool:
             continue
         if (snap / rel).exists():
             return False
-    for rel in getattr(spec, "trees", ()) or ():
+    # The BUNDLE's trees: nothing here reaches a live root, so no chokepoint is needed.
+    bundle_trees = component_trees(component)
+    for rel in bundle_trees:
         root = snap / rel
         if root.is_dir() and any(p.is_file() for p in root.rglob("*")):
             return False
@@ -1198,22 +1186,11 @@ def _drop_derived_indexes_absent_from_bundle(
 ) -> None:
     """Remove a live derived index the archive does not carry, saving it first.
 
-    Replace means the destination ends up matching the archive. The memory-TREE loop already
-    says so and clears unconditionally for it; a derived index is a FILE and never got the
-    same treatment, so `_backup_and_copy` skipped it (`(snap / f).is_file()` is false) and
-    left the live one in place. The result is the restored payload indexed by the PREVIOUS
-    one: searches answer from memory that was just replaced.
-
-    That gap is reachable precisely because the redaction pass DROPS `memory_index.db` from an
-    off-host bundle -- so a redacted bundle is the ordinary way to arrive here, not an exotic
-    one. The comment justifying that drop pointed at restore "telling the operator to rebuild
-    it", which is true only when the live index is absent too: the warning tests the file
-    after the restore, and a surviving stale index means no warning is printed at all.
-
-    Removing it is what makes the absence real, so the existing warning fires and the index is
-    rebuilt from the restored payload. Scoped to derived indexes ON PURPOSE -- a missing
-    payload database is a different question with a different answer (refuse, not delete), and
-    it is answered elsewhere.
+    Replace means the destination ends up matching the archive. `_backup_and_copy` skips a
+    file the archive lacks, so a stale live index would keep indexing the PREVIOUS memory.
+    The redaction pass drops `memory_index.db` from off-host bundles, so this is the
+    ordinary case. Removing it lets the rebuild warning fire. Scoped to derived indexes: a
+    missing payload database is refused elsewhere, not deleted.
     """
     for rel in sorted(_DERIVED_INDEXES):
         if (snap / rel).is_file():
@@ -1226,14 +1203,37 @@ def _drop_derived_indexes_absent_from_bundle(
         # needs. Adding the name before a save is known is what let recovery delete an
         # occupant it had never saved.
         installed.add(rel)
-        if platform_compat.is_link_or_junction(live) and not live.is_symlink():
-            # A junction is a directory reparse point; `shutil.move` on it is not the
-            # pairing this repo uses. Remove the link itself -- there is nothing to save,
-            # because the link's target is not ours and stays where it is.
-            platform_compat.unlink_link_or_junction(live)
-        else:
-            shutil.move(str(live), str(backup / rel))
+        try:
+            if platform_compat.is_link_or_junction(live) and not live.is_symlink():
+                # A junction is a directory reparse point; `shutil.move` on it is not the
+                # pairing this repo uses. Remove the link itself -- there is nothing to save,
+                # because the link's target is not ours and stays where it is.
+                platform_compat.unlink_link_or_junction(live)
+            else:
+                shutil.move(str(live), str(backup / rel))
+        except OSError:
+            # Nothing was removed, so the live index is not reached and recovery keeps it.
+            installed.discard(rel)
+            raise
+        # A rebuilt index would otherwise replay the old one's log on first open.
+        for side in _db_sidecars(rel):
+            if os.path.lexists(mc / side):
+                shutil.move(str(mc / side), str(backup / side))
         print(f"  ↩️  {rel} is not in the archive — moved aside so it can be rebuilt")
+
+
+def _rmtree_or_raise(path: Path) -> None:
+    """Remove a tree, read-only files included, and raise when any of it is left.
+
+    Windows refuses to unlink a read-only file, and git writes its objects that way;
+    ``rmtree_force`` clears the bit but never raises, so a surviving tree raises here.
+    POSIX keeps the descriptor-walking ``shutil.rmtree``: the mode never blocks an unlink
+    there, and the hook's retry by full path could follow a swapped symlink.
+    """
+    if platform_compat.IS_POSIX:
+        shutil.rmtree(path)
+    elif not platform_compat.rmtree_force(path):
+        raise OSError(f"could not remove {path}")
 
 
 def _clear_store_directories(root: Path) -> None:
@@ -1248,7 +1248,7 @@ def _clear_store_directories(root: Path) -> None:
         if is_host_local_store_state((MEMORY_STORES_DIR_NAME, entry.name)):
             continue
         if entry.is_dir() and not platform_compat.is_link_or_junction(entry):
-            shutil.rmtree(str(entry))
+            _rmtree_or_raise(entry)
         elif platform_compat.is_link_or_junction(entry) and not entry.is_symlink():
             platform_compat.unlink_link_or_junction(entry)
         else:
@@ -1292,27 +1292,34 @@ def _do_replace_mutations(
         _drop_derived_indexes_absent_from_bundle(snap, mc, backup, installed)
 
     for comp in _WHOLE_TREE_COMPONENTS:
-        if not _want(components, comp):
+        # A component with no trees this run (`named-workspaces` in a bundle without it)
+        # has nothing to replace and reports nothing.
+        if not _want(components, comp) or not component_trees(comp):
             continue
-        for dirname in COMPONENTS[comp].trees:
+        kept_live = False
+        for dirname in component_trees(comp):
             d = mc / dirname
-            # Required by `test_each_trees_loop_is_guarded`: a `.trees` loop either calls
-            # the chokepoint or sits in a function that already refused every unsafe root,
-            # and this one does neither -- the pre-flight runs in the CALLER, a whole backup
-            # phase earlier. The literal-tuple branches this loop replaced were invisible to
-            # that invariant; a loop over the declared trees is not.
+            # Required by `test_each_trees_loop_is_guarded`: the pre-flight runs in the
+            # CALLER, a whole backup phase earlier, so this loop calls the chokepoint itself.
             if safe_tree_root(d, what="destination root", home=mc) is None:
                 raise UnsafeComponentRoot(f"{comp}:{dirname} no longer resolves inside {mc}")
             sd = snap / dirname
             if dirname in _LOCKED_DOCUMENT_TREES:
-                # Replace means the destination matches the archive, so a bundle WITHOUT
-                # the document -- a tree that lacks it OR no tree at all, the ordinary
-                # shape of an export from a home that never made a team -- removes the
-                # live one. Not gated on `sd.is_dir()` like the trees below: that guard
-                # let the destination's own teams survive a reported full replace.
-                # Either way only the document moves, under its owner's lock, and the
-                # directory is never swapped.
+                # A bundle WITHOUT the document (or without the tree) removes the live one,
+                # so this is not gated on `sd.is_dir()`. Only the document moves, under its
+                # owner's lock; the directory is never swapped.
                 rel = _LOCKED_DOCUMENT_TREES[dirname]
+                if not (snap / rel).is_file() and _records_omission_of(_recorded_skips(snap), rel):
+                    # Except where the bundle's own manifest says it could not carry the
+                    # document (a sandboxed run, an unreadable tree): its absence then says
+                    # nothing about the live document, and removing that would lose it.
+                    print(
+                        f"  ↩️  {dirname}: kept the live "
+                        f"{_safe_name(PurePosixPath(rel).name)}; this bundle did not carry it "
+                        "(MANIFEST.json lists it as skipped)."
+                    )
+                    kept_live = True
+                    continue
                 save = _save_locked_document_to(backup, rel)
                 # The rollback copy is taken by the installer inside its lock hold, so
                 # `installed` is recorded only once the mutation has run: a failure
@@ -1327,13 +1334,12 @@ def _do_replace_mutations(
             if sd.is_dir():
                 installed.add(dirname)
                 if d.is_dir():
-                    shutil.rmtree(str(d))
-                # rmtree just removed the live tree, so a skipped source entry here means
-                # that file exists in neither place.
-                #
-                # `must_create` is what makes the removal mean something. Without it the
-                # walk accepted a root recreated between the rmtree and the copy, so files
-                # the archive does not contain survived a REPLACE that reported success.
+                    _rmtree_or_raise(d)
+                # An app the target has not installed yet keeps its data folder there
+                # until it is: its install keeps a `data/` it finds.
+                d.parent.mkdir(parents=True, exist_ok=True)
+                # Skips are fatal: the live tree is gone. `must_create` refuses a root
+                # recreated between the rmtree and the copy.
                 facade._copytree_safe(
                     sd,
                     d,
@@ -1341,7 +1347,8 @@ def _do_replace_mutations(
                     must_create=True,
                     on_skip=pinned_fs.fatal_skip_reporter(f"restore of {dirname!r}"),
                 )
-        print(f"  ✅ {comp}")
+        if not kept_live:
+            print(f"  ✅ {comp}")
 
     # Scoped to memory's own trees as `_do_replace` selected them: the two workspace/
     # subtrees only when `workspace` is not also selected (that pass has already replaced
@@ -1349,47 +1356,26 @@ def _do_replace_mutations(
     # original), memory_stores/ whenever the archive is one that carries it.
     for tree, d in mem_roots:
         sd = snap / tree
-        # CLEARED UNCONDITIONALLY, then filled only if the archive carries the tree.
-        # Clearing only when the archive had it meant a bundle without, say,
-        # `workspace/knowledge` left the destination's own knowledge tree in place, so a
-        # "replace" produced restored memory mixed with stale notes and still reported
-        # success. Replace means the destination ends up matching the archive; a tree the
-        # archive does not have is a tree the destination must not keep. The rollback copy
-        # was taken in phase one, before any database was swapped, so the removed state is
-        # still recoverable.
-        #
-        # `_trees_absent_from_bundle` does NOT cover this: it only refuses bundles carrying
-        # no component map, which is the escape hatch for pre-seam archives. A v3 bundle
-        # declares `memory` and legitimately may not carry every tree of it, and this is
-        # the branch that has to answer for that.
+        # CLEARED UNCONDITIONALLY, then filled only if the archive carries the tree:
+        # replace means the destination matches the archive. Phase one's rollback copy
+        # keeps the removed state recoverable.
         keep_root = tree == MEMORY_STORES_DIR_NAME and d.is_dir()
         if d.is_dir() or platform_compat.is_link_or_junction(d):
             installed.add(tree)
             if platform_compat.is_link_or_junction(d):
-                # `unlink_link_or_junction`, not `Path.unlink`. Detecting with
-                # `is_link_or_junction` and removing with plain unlink is the mispairing that
-                # helper's own docstring warns against: a Windows junction is a DIRECTORY
-                # reparse point, so `unlink` raises on it and the tree is never cleared --
-                # the replace then fails mid-flight on a platform where this is the ordinary
-                # shape of a linked tree.
+                # Not `Path.unlink`, which raises on a Windows junction.
                 platform_compat.unlink_link_or_junction(d)
             elif keep_root:
-                # memory_stores/ is cleared ENTRY BY ENTRY and its host-local half kept in
-                # place: the lifetime locks `_do_replace` holds live under
-                # `.member-backups/`, and removing that directory would let a store opened
-                # mid-replace create a fresh, unheld lock beside the one being held. The
-                # archive never carries those entries (`_never_ships`), so the copy below
-                # meets no collision, and the local backups and execution logs stay where
-                # the default store's own `<home>/backups/` already stays.
+                # memory_stores/ is cleared ENTRY BY ENTRY, keeping its host-local half: the
+                # lifetime locks `_do_replace` holds live under `.member-backups/`. The
+                # archive never carries those entries (`_never_ships`), so no collision.
                 _clear_store_directories(d)
             else:
-                shutil.rmtree(str(d))
+                _rmtree_or_raise(d)
         if sd.is_dir():
             installed.add(tree)
-            # Nested destination, same reason as the rollback save: the pinned primitive
-            # requires the parent chain to exist and creates only the final directory. A
-            # home that has no `workspace/` at all is the ordinary case for a restore onto
-            # a fresh machine, which is exactly what this component is for.
+            # The pinned primitive needs the parent chain to exist (a fresh machine has no
+            # `workspace/`).
             d.parent.mkdir(parents=True, exist_ok=True)
             facade._copytree_safe(
                 sd,
@@ -1439,11 +1425,9 @@ def _restore_everything_from_rollback(
       would overwrite a dashboard write that landed after phase one. Core files are saved
       by moving them aside at their own mutation point, but the same ledger rule applies.
 
-    Locked documents (a team roster and the like) are OUT OF SCOPE for the "this run
-    never reached it" rule: they keep main's rollback behavior and are handled first,
-    before the ledger guard. Their commit is not a single rename, so no save/marker
-    ordering closes every interrupt window between the save and the commit; the ledger
-    guard governs only the single-rename targets where that window does not exist.
+    Locked documents (a team roster and the like) are handled first, outside the ledger
+    rule: their commit is not a single rename, so no save/marker ordering closes every
+    interrupt window.
 
     Best-effort per target, and it says so per target: a recovery that aborts on its
     first problem strands the rest, and by this point the operator's own data is what is
@@ -1460,16 +1444,9 @@ def _restore_everything_from_rollback(
     failed: list[str] = []
     locked_documents = {rel: tree for tree, rel in _LOCKED_DOCUMENT_TREES.items()}
     for rel in sorted(set(targets)):
-        # A locked document is OUT OF SCOPE for the ownership guard below: it keeps
-        # exactly main's rollback behavior, byte for byte, and is handled here, before
-        # the guard. Its commit is not a single rename, so no save/marker ordering closes
-        # every interrupt window between the save and the commit; the guard applies only
-        # to the single-rename targets where that window does not exist. Saved -> the copy
-        # goes back VERBATIM (recovery puts the operator's state back, it does not
-        # validate it -- the saved copy may be a document the reader already refused, and
-        # refusing it here would strand every later target); not saved but installed by
-        # this run -> remove what the run created; otherwise leave it alone. Nothing on
-        # this branch raises anything but ``OSError``, which the loop names per target.
+        # A locked document is outside the ownership guard below (see the docstring).
+        # Saved -> the copy goes back VERBATIM, unvalidated, so a document the reader
+        # refused cannot strand later targets; not saved but installed -> remove it.
         if rel in locked_documents:
             saved = backup / rel
             try:
@@ -1480,56 +1457,32 @@ def _restore_everything_from_rollback(
             except (OSError, pinned_fs.PinnedPathRefusal) as e:
                 failed.append(f"{rel} ({e})")
             continue
-        # Phase one saves every whole tree before any mutation. A saved copy therefore
-        # proves only that the tree existed at the phase-one snapshot, not that this run
-        # later touched its live target. A dashboard write can land there while an earlier
-        # component is being replaced; if that earlier replacement fails, restoring this
-        # older saved copy would delete the concurrent write from a tree the restore never
-        # opened. The mutation ledger is the ownership proof for both saved and unsaved
-        # non-locked targets, so later targets are left exactly as they stand.
+        # A saved copy proves only that the tree existed at phase one, not that this run
+        # touched it; restoring it could delete a concurrent dashboard write. The
+        # mutation ledger is the ownership proof.
         if rel not in installed:
             continue
         saved = store_backup if rel == MEMORY_STORES_DIR_NAME and store_backup else backup / rel
         target = mc / rel
         try:
             if platform_compat.is_link_or_junction(saved):
-                # FIRST, because both tests below DEREFERENCE. A core file that was a
-                # relative symlink stops resolving the moment it is moved into the rollback
-                # directory, so `is_dir()` and `is_file()` are both false and the saved link
-                # matched no branch at all: the replacement at the live name was deleted as
-                # an undone creation, the link stayed in the rollback directory, and the
-                # recovery reported success. Reproduced -- the live name ended up not
-                # existing at all.
-                #
-                # The directory branch below says the rollback directory is "links-free by
-                # construction". That is true of TREES, which `_backup_tree_or_refuse` saves
-                # with a fatal skip reporter. Core FILES are saved by `_backup_and_copy`,
-                # which deliberately MOVES a symlinked core file aside and prints that it
-                # did -- so a link here is a state this code creates on purpose, and the
-                # claim was being applied to an input it was never about.
+                # FIRST, because both tests below DEREFERENCE: a relative symlink moved into
+                # the rollback directory stops resolving, so it would match no branch.
+                # `_backup_and_copy` moves symlinked core FILES aside on purpose.
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if platform_compat.is_link_or_junction(target):
                     platform_compat.unlink_link_or_junction(target)
                 elif target.is_dir():
-                    shutil.rmtree(str(target))
+                    _rmtree_or_raise(target)
                 elif target.exists():
                     target.unlink()
-                # MOVED back rather than copied, unlike the two branches below. The save
-                # moved the link itself, so the rollback holds the only copy; and a move is
-                # the one operation that also reinstates a Windows junction, whose target
-                # cannot be read portably. Moving a link moves the LINK, never its target.
+                # MOVED back, not copied: the rollback holds the only copy, and a move also
+                # reinstates a Windows junction, whose target cannot be read portably.
                 shutil.move(str(saved), str(target))
             elif saved.is_dir():
-                # Clearing the live root before refilling it. A root that passed
-                # containment can still BE a link -- one pointing elsewhere inside the
-                # data home resolves within it -- and rmtree raises on a link, which at
-                # this point would strand the recovery. Remove a link as a link and
-                # reserve rmtree for real directories.
-                #
-                # Through `unlink_link_or_junction`, because a Windows junction is a
-                # directory reparse point that `Path.unlink` cannot remove: recovery would
-                # raise here and leave the operator's prior state stranded, which is the
-                # one outcome this whole function exists to prevent.
+                # A contained root can still BE a link, and rmtree raises on one, so links
+                # go through `unlink_link_or_junction` (which also handles a Windows
+                # junction) and rmtree is kept for real directories.
                 keep_root = (
                     rel == MEMORY_STORES_DIR_NAME
                     and target.is_dir()
@@ -1542,28 +1495,16 @@ def _restore_everything_from_rollback(
                     # the held lock inodes; neither may be removed during recovery.
                     _clear_store_directories(target)
                 elif target.is_dir():
-                    shutil.rmtree(str(target))
+                    _rmtree_or_raise(target)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                # The plain staging copy is lossless HERE, which it would not be for the
-                # save. `_backup_tree_or_refuse` reports a skipped entry as fatal, so a
-                # TREE containing a link never reaches the rollback directory at all
-                # -- whatever `backup` holds for a tree is links-free by construction, and
-                # there is nothing for a link-preserving copy to preserve on the way back.
-                #
-                # Scoped to trees deliberately. Read as a claim about the whole rollback
-                # directory it is false: core FILES are saved by a different function that
-                # MOVES a symlink aside on purpose, and reading it that broadly leaves the
-                # saved-link case with no branch to match.
+                # The plain copy is lossless for TREES: `_backup_tree_or_refuse` refuses a
+                # link, so a saved tree is links-free. (Saved core files can be links; the
+                # branch above handles them.)
                 facade._copytree_safe(
                     saved,
                     target,
-                    # The operator's opt-in has to reach HERE, not just the forward path.
-                    # Without it this copy takes the default and refuses on a platform with
-                    # no directory descriptors -- so an operator who passed
-                    # `--allow-unpinned-staging` gets a replace that is allowed to MUTATE
-                    # live state and a rollback that then refuses to put it back. The
-                    # safety net becomes the one thing that will not run, at the only
-                    # moment it matters.
+                    # The `--allow-unpinned-staging` opt-in must reach the rollback too, or
+                    # it refuses to put back what the forward path was allowed to change.
                     allow_unpinned=allow_unpinned,
                     must_create=not keep_root,
                     on_skip=pinned_fs.fatal_skip_reporter(f"rollback of {rel!r}"),
@@ -1595,23 +1536,10 @@ def _restore_everything_from_rollback(
             elif rel in installed and (
                 target.exists() or platform_compat.is_link_or_junction(target)
             ):
-                # Nothing saved, so the only justification for deleting is that this run
-                # created it. `rel in installed` is NOT that evidence: the name is recorded
-                # BEFORE the save is known to have happened (deliberately -- a crash
-                # mid-write must still leave it known to have been reached), and the save
-                # only actually happens on two branches, a symlink or a regular file. A core
-                # file's path occupied by a DIRECTORY matches neither, so nothing is saved
-                # and the name is recorded anyway.
-                #
-                # Reproduced: with a directory at `crons.json` holding operator data,
-                # recovery deleted the directory and its contents, reported an empty failure
-                # list, and printed "Previous state restored." Data loss announced as a
-                # successful recovery.
-                #
-                # So the type is the evidence. A core file entry is one this run would have
-                # created as a regular FILE; a directory standing there is something else's,
-                # and deleting it is unrecoverable while leaving it is not. Recorded as a
-                # failure so the operator is told rather than silently obeyed.
+                # Nothing saved, so delete only what this run created. `rel in installed` is
+                # recorded before the save, and a DIRECTORY at a core file's path is never
+                # saved, so the type is the evidence: this run would have created a FILE.
+                # A directory there is left and reported as a failure, not deleted.
                 if target.is_dir() and not platform_compat.is_link_or_junction(target):
                     if rel in CORE_FILES_FLAT:
                         failed.append(
@@ -1623,17 +1551,27 @@ def _restore_everything_from_rollback(
                     if rel == MEMORY_STORES_DIR_NAME:
                         _clear_store_directories(target)
                         continue
-                    shutil.rmtree(str(target))
+                    _rmtree_or_raise(target)
                 else:
                     # Covers a link or junction as well as a plain file, so it goes through
                     # the helper: `Path.unlink` cannot remove a Windows junction, and the
                     # helper falls through to `unlink` for an ordinary file anyway.
                     platform_compat.unlink_link_or_junction(target)
-        # `PinnedPathRefusal` alongside OSError, and NOT an OSError itself: recovery now
-        # restores through the pinned primitives with a fatal reporter, so one target it
-        # cannot put back raises a refusal. Recorded per target like any other failure --
-        # aborting the loop here would strand every remaining target, which is the opposite
-        # of recovery, and by this point the data at stake is the operator's own.
+            # Only once the database itself is back, and only for a sidecar this run saved:
+            # one that never moved aside is the live database's own and stays. COPIED, so a
+            # failure here still leaves the rollback directory holding database and log.
+            for side in _db_sidecars(rel) if rel in CORE_FILES_FLAT else ():
+                if not os.path.lexists(backup / side):
+                    continue
+                if os.path.lexists(mc / side):
+                    platform_compat.unlink_link_or_junction(mc / side)
+                pinned_fs.copy_file_pinned(
+                    str(backup / side),
+                    str(mc / side),
+                    on_skip=pinned_fs.fatal_skip_reporter(f"rollback of {side!r}"),
+                )
+        # `PinnedPathRefusal` is not an OSError. Recorded per target: aborting the loop
+        # would strand every remaining target.
         except (OSError, pinned_fs.PinnedPathRefusal) as e:
             failed.append(f"{rel} ({e})")
     if failed:

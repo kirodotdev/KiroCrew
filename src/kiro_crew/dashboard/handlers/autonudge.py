@@ -10,15 +10,29 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.autonudge import binding_key_for
+from kiro_crew.apps.permissions import (
+    CHAT_SLOTS_NOT_DECLARED,
+    SESSION_APPROVAL_DISABLED,
+    SESSION_APPROVAL_UNAVAILABLE,
+    chat_slots_denial_cause,
+)
+from kiro_crew.autonudge import (
+    NudgeAdmissionReason,
+    NudgeAdmissionRefused,
+    binding_key_for,
+)
 from kiro_crew.autonudge import get_instance as _autonudge_get
-from kiro_crew.autonudge import is_channel_key, is_structured_monitor_loop
+from kiro_crew.autonudge import (
+    is_channel_key,
+    is_structured_monitor_loop,
+)
 
 # The security chokepoint lives in the transport-agnostic module (see its
 # docstring); re-exported here so existing importers keep working. This file
 # is intentionally a THIN HTTP mapping over it.
 from kiro_crew.autonudge_authz import (  # noqa: F401 - re-exported
     STALE_GOAL_BASELINE_ERROR,
+    admission_refusal_status,
     authorize_and_add_nudge,
     authorize_and_clear_monitor,
     authorize_and_stop_monitor,
@@ -27,11 +41,15 @@ from kiro_crew.autonudge_authz import (  # noqa: F401 - re-exported
     loop_hosting_refusal,
     resolve_stop_sentinel,
 )
+from kiro_crew.autonudge_service.model import SERVICE_SHUTTING_DOWN_MESSAGE
+from kiro_crew.autonudge_service.store_loader import ADDRESSING_FIELDS
+from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.handlers import source_providers
 from kiro_crew.dashboard.handlers.source_providers import (
     is_owner_dashboard_request,
     stale_owner_session_response,
 )
+from kiro_crew.dashboard.slot_ownership import deny_app_slot_session_access, slot_not_found
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.monitoring.limits import runtime_ceiling_secs, validate_runtime_secs
 from kiro_crew.monitoring.models import (
@@ -51,6 +69,7 @@ from kiro_crew.monitoring.models import (
     MonitorBudgets,
     MonitorOutcome,
     MonitorState,
+    monitor_frontend_contract,
     monitor_state_public_dict,
 )
 from kiro_crew.monitoring.registry import (
@@ -58,7 +77,7 @@ from kiro_crew.monitoring.registry import (
     kind_supports_objective,
     publicly_armable_kinds,
 )
-from kiro_crew.platform import redact_via_context
+from kiro_crew.platform import PlatformCompositionError, redact_via_context
 from kiro_crew.sel import sel
 from kiro_crew.session_ledger import ledger_key, render_snapshot
 from kiro_crew.validation import ValidationError, validate_judge_spec
@@ -119,7 +138,75 @@ def _redact_monitor_value(value: Any) -> Any:
     return value
 
 
+def _scrub_serialized_field(key: str, value: Any) -> Any:
+    """The ONE per-field projection rule, shared by every reader of a loop.
+
+    Three arms project a loop: ``_serialize``, the reducing arm of
+    ``_serialize_for_legacy_reader``, and the gateway's ``autonudge_state``
+    broadcast. All call HERE rather than assembling a payload of their own,
+    because a second independent assembly serves raw whatever this rule scrubs --
+    and ``stopped_reason`` is the field that exposes: agent-supplied free text,
+    neither withheld nor mapped out of the reduced row, on a route with no owner
+    gate.
+
+    ``_redact_monitor_value`` carries the walk, and two of its properties are
+    load-bearing here rather than incidental: a dict or list is WALKED instead of
+    scrubbed as a unit, so ``judge`` and ``judge_last_verdict`` reach the popover
+    as the objects it reads; and nested keys are walked WITHOUT the exemption
+    below, because a nested key sharing one of those names addresses nothing.
+
+    ``ADDRESSING_FIELDS`` is the loader's own set rather than a local copy,
+    because two copies could drift the hole open, and a scrubbed id addresses
+    nothing. ``goal_token`` is random hex the popover sends back as
+    ``expect_fingerprint``, so a scrubbed token would refuse every save as a
+    stale baseline. ``monitor`` is settled by the caller from the typed record
+    through the same walk.
+    """
+    if key in ADDRESSING_FIELDS or key in ("goal_token", "monitor"):
+        return value
+    return _redact_monitor_value(value)
+
+
+#: Served in place of a field ``_scrub_serialized_field`` could not scrub.
+REDACTION_UNAVAILABLE_PLACEHOLDER = "[redaction unavailable]"
+
+
+def _withhold_serialized_field(key: str, value: Any) -> Any:
+    """The fallback for ``_scrub_serialized_field`` when the policy cannot compose.
+
+    Exempt fields and numbers, booleans and None pass unchanged, so the frame still
+    addresses its row. Every other value is replaced, because it is exactly what the
+    scrub would have rewritten and nothing has scanned it.
+    """
+    if key in ADDRESSING_FIELDS or key in ("goal_token", "monitor"):
+        return value
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return REDACTION_UNAVAILABLE_PLACEHOLDER
+
+
+def _project_field(key: str, value: Any) -> Any:
+    """``_scrub_serialized_field``, or its placeholder when the policy cannot compose.
+
+    The REST readers render a loop after its mutation committed, so raising here
+    answers 500 for an arm that happened. Each field is either scrubbed or replaced.
+    """
+    try:
+        return _scrub_serialized_field(key, value)
+    except PlatformCompositionError:
+        return _withhold_serialized_field(key, value)
+
+
 def _serialize(loop: Any) -> dict[str, Any]:
+    """Serialize a loop for the REST surface, credential-scrubbing its text.
+
+    DENYLIST, not allowlist: every field is scrubbed unless exempted by
+    ``_scrub_serialized_field``, so a free-text field added to ``NudgeLoop`` later
+    is covered without a scrub of its own. Non-string values are NOT skipped -- an
+    agent-written store has no type discipline, so an ``isinstance(value, str)``
+    early-out would serve a list of credentials verbatim. Redaction is shape-based
+    and idempotent, so ordinary text round-trips unchanged.
+    """
     payload = asdict(loop)
     # Read positions, dropped on EVERY projection rather than only the structured
     # one. A cursor is bookkeeping with no surface: it says nothing a reader could
@@ -135,6 +222,8 @@ def _serialize(loop: Any) -> dict[str, Any]:
     # which is the watched subject's discussion by another name. No surface renders
     # it, so no reader is worse off without it.
     payload.pop("judge_pr_seen", None)
+    for key, value in payload.items():
+        payload[key] = _project_field(key, value)
     if loop.monitor is None:
         # Legacy clients predate structured monitors and require their exact shape.
         payload.pop("monitor", None)
@@ -311,7 +400,7 @@ def _serialize_for_legacy_reader(loop: Any) -> dict[str, Any]:
     # field on the dataclass is ``monitor``, and it is withheld. A test pins the
     # surviving key set so a new field cannot silently join or skip this route.
     payload = {
-        field.name: getattr(loop, field.name)
+        field.name: _project_field(field.name, getattr(loop, field.name))
         for field in fields(loop)
         if field.name not in _MONITOR_WITHHELD_LEGACY_FIELDS
     }
@@ -320,7 +409,7 @@ def _serialize_for_legacy_reader(loop: Any) -> dict[str, Any]:
         value: Any = monitor
         for attr in path:
             value = getattr(value, attr)
-        payload[name] = value
+        payload[name] = _project_field(name, value)
     return payload
 
 
@@ -332,10 +421,13 @@ def _autonudge_loop_reading(loop: Any) -> dict[str, Any]:
     describes only the structured monitor, so an armed auto-nudge loop and no loop
     at all both read as ``monitor: None`` there.
 
-    Only presence, cadence and progress fields are surfaced. The loop's
-    ``message`` is agent-controlled free text and is NOT included — it is not
-    needed to verify arming, and leaving it out keeps this read narrow.
+    It also carries the loop's current ``message`` and, for a gated loop, the
+    subject it watches, so a session can confirm a ``monitor_update`` landed. The
+    reader is the session that owns the loop, which already receives the same
+    text as every wake prompt; both pass through the scrub every other loop
+    reader applies.
     """
+    watched = loop.monitor
     return {
         "id": loop.id,
         "active": bool(loop.active),
@@ -347,7 +439,7 @@ def _autonudge_loop_reading(loop: Any) -> dict[str, Any]:
         "last_fire_ts": loop.last_fire_ts,
         "created_ts": loop.created_ts,
         "next_due_ts": loop.next_due_ts,
-        "stopped_reason": loop.stopped_reason,
+        "stopped_reason": _project_field("stopped_reason", loop.stopped_reason),
         # Active but holding: a cycle's approval went unanswered and it fires
         # nothing until a person answers one, sends a message or fires it.
         "paused_for_approval": bool(loop.approval_stalled) and not is_structured_monitor_loop(loop),
@@ -355,6 +447,21 @@ def _autonudge_loop_reading(loop: Any) -> dict[str, Any]:
         # fires nothing until the ledger moves.
         "waiting_on_person": bool(getattr(loop, "waiting_on_person", False)),
         "has_banner": bool(loop.banner),
+        "message": _project_field("message", loop.message),
+        "watch": (
+            None
+            if watched is None
+            else _project_field(
+                "watch",
+                {
+                    "kind": watched.kind,
+                    "target": watched.target,
+                    # What a re-arm is judged by (``_stopped_row_is_replaceable``).
+                    "outcome": None if watched.outcome is None else watched.outcome.value,
+                    "stopped_reason": watched.stopped_reason,
+                },
+            )
+        ),
     }
 
 
@@ -417,6 +524,58 @@ async def _require_monitor_owner(
         _CODE_DASHBOARD_OWNER_REQUIRED,
         status=403,
     )
+
+
+#: Who clears each refusal of an app's goal-loop call, by its ``cause``.
+_APP_LOOP_REFUSALS = {
+    CHAT_SLOTS_NOT_DECLARED: "app goal loops need permissions.chatSlots in the app's manifest",
+    SESSION_APPROVAL_DISABLED: "app goal loops need the app enabled by the owner",
+    SESSION_APPROVAL_UNAVAILABLE: "app goal loops are unavailable: the app's grant could not be read",
+}
+
+
+def _request_app(request: web.Request) -> str:
+    app = request.get("app", "")
+    return app if isinstance(app, str) else ""
+
+
+async def _require_owner_or_own_app_slot(
+    request: web.Request, operation: str, slot_key: str
+) -> web.Response | None:
+    """The owner gate, or for an app token: ``chatSlots`` granted and *slot_key* its own slot.
+
+    A slot the app does not own reads as missing (``deny_app_slot_session_access``).
+    """
+    app = _request_app(request)
+    if not app:
+        return await _require_monitor_owner(request, operation)
+    cause = await asyncio.to_thread(chat_slots_denial_cause, app)
+    if cause:
+        await _audit_monitor_access(request, operation, "denied", error=f"app:{app} {cause}")
+        return web.json_response(
+            {
+                "error": _APP_LOOP_REFUSALS.get(
+                    cause, _APP_LOOP_REFUSALS[SESSION_APPROVAL_UNAVAILABLE]
+                ),
+                "code": _CODE_DASHBOARD_OWNER_REQUIRED,
+                "cause": cause,
+            },
+            status=403,
+        )
+    state: DashboardState = request.app["state"]
+    slot = state.get_slot(slot_key) if slot_key else None
+    denied = deny_app_slot_session_access(app, slot, slot_key, operation)
+    if denied is not None:
+        await _audit_monitor_access(request, operation, "denied", error=f"app:{app} not its slot")
+        return denied
+    await _audit_monitor_access(request, operation, "allowed")
+    return None
+
+
+def _loop_source(request: web.Request) -> str:
+    """The audit source of a goal-loop call: ``app:<name>`` for an app token."""
+    app = _request_app(request)
+    return f"app:{app}" if app else "dashboard"
 
 
 async def _require_monitor_internal(request: web.Request) -> web.Response | None:
@@ -549,6 +708,28 @@ def _monitor_config(
     )
 
 
+async def api_monitor_contract(request: web.Request) -> web.Response:
+    """GET /api/monitor-contract — the monitor data contract, built at runtime.
+
+    The dashboard bundle ships a checked-in snapshot of this contract
+    (``website/src/monitoring/contract.json``) and treats a monitor whose kind is
+    absent from it as an unsupported, non-actionable record. An edition can
+    contribute its own pull-request-shaped kind at boot (``register_monitor_kind``),
+    and the backend probes it, so the snapshot's ``pullRequestMonitorKinds`` can
+    lag the kinds the gateway actually serves. This route returns the live
+    contract (``monitor_frontend_contract()``), and the dashboard prefers it over
+    the bundled copy, so a contributed kind shows its real state rather than
+    "blocked".
+
+    A read with no secret: it is the same vocabulary the bundle already carries,
+    carries no per-session or owner data, and is served under the browser's cookie
+    auth like the neighbouring ``GET /api/autonudge`` (deliberately NOT on
+    ``_STRICT_INTERNAL_API_PATHS``). An older gateway has no such route, so the
+    dashboard falls back to the bundled snapshot on 404.
+    """
+    return web.json_response(monitor_frontend_contract())
+
+
 async def api_autonudge_list(request: web.Request) -> web.Response:
     """GET /api/autonudge — list every loop, structured monitors included.
 
@@ -645,8 +826,7 @@ async def api_session_monitor_get(request: web.Request) -> web.Response:
         # structured monitor genuinely does not exist, but ``autonudge_loop``
         # now carries a truthful presence/cadence/progress reading so the caller
         # can verify arming instead of being told "do not assume" with no
-        # instrument. The loop's free-text ``message`` is deliberately omitted:
-        # this reading answers "is it armed and firing", not "what does it say".
+        # instrument.
         return _reading(
             {"enabled": True, "monitor": None, "autonudge_loop": _autonudge_loop_reading(loop)}
         )
@@ -916,9 +1096,14 @@ async def api_monitor_restart(request: web.Request) -> web.Response:
     # record itself: the store re-validates ``budgets.max_runtime_secs`` on
     # add, so a monitor forwarded with its stored budget would still be refused.
     restart_runtime_secs = min(monitor.budgets.max_runtime_secs, runtime_ceiling_secs())
+    # A restart re-arms the watch alone: its extras, their records and any extra
+    # claim go together, as the session that named them is not the one asking.
     restart_monitor = dataclasses.replace(
         monitor,
         budgets=dataclasses.replace(monitor.budgets, max_runtime_secs=restart_runtime_secs),
+        also_wake_on=[],
+        also_wake_state={},
+        also_wake_claim={},
     )
     try:
         restarted, error, status = await authorize_and_add_nudge(
@@ -946,11 +1131,33 @@ async def api_monitor_restart(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "monitor": _serialize_monitor(restarted)})
 
 
+#: Every body key ``api_autonudge_start`` reads. Closed: anything else is refused.
+_AUTONUDGE_START_FIELDS = frozenset(
+    {
+        "slot_key",
+        "session_key",
+        "message",
+        "idle_secs",
+        "max_cycles",
+        "max_runtime_secs",
+        "stop_sentinel_path",
+        "gate",
+        "banner",
+        "judge",
+    }
+)
+#: What an app token may send: ``gate`` and ``judge`` stay the owner's.
+_APP_AUTONUDGE_START_FIELDS = _AUTONUDGE_START_FIELDS - {"gate", "judge"}
+
+
 async def api_autonudge_start(request: web.Request) -> web.Response:
     """POST /api/autonudge — start or replace a loop on a slot.
 
     Body: { slot_key, message, idle_secs?, max_cycles?, max_runtime_secs?,
-            stop_sentinel_path?, gate?, banner? }
+            stop_sentinel_path?, gate?, banner?, judge? }
+
+    ``session_key`` is accepted in place of ``slot_key``. Any other key is a 400
+    ``unknown_field``, matching the monitor tools' refusal.
 
     ``gate`` defaults to FALSE here: this route arms whatever the goal popover was
     given, and only ``monitor_start`` has the evidence to gate by default. Pass
@@ -961,10 +1168,13 @@ async def api_autonudge_start(request: web.Request) -> web.Response:
     cycle. Omitting it keeps the row exactly as it has always been.
     """
     # Same owner gate as every ``api_monitor_*`` route: a loop's message becomes
-    # the owner session's next turn, so arming one is an owner decision.
-    denied = await _require_monitor_owner(request, "autonudge_start")
-    if denied is not None:
-        return denied
+    # the owner session's next turn, so arming one is an owner decision. An app
+    # token passes only for its own slot (``_require_owner_or_own_app_slot``).
+    app = _request_app(request)
+    if not app:
+        denied = await _require_monitor_owner(request, "autonudge_start")
+        if denied is not None:
+            return denied
     svc = _autonudge_get()
     if svc is None:
         return web.json_response(
@@ -978,11 +1188,36 @@ async def api_autonudge_start(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+    from kiro_crew.dashboard.handlers._shared import body_not_object_error
+
+    if (not_object := body_not_object_error(body)) is not None:
+        return not_object
+    if app:
+        slot_key = body.get("session_key") or body.get("slot_key") or ""
+        denied = await _require_owner_or_own_app_slot(
+            request, "autonudge_start", slot_key if isinstance(slot_key, str) else ""
+        )
+        if denied is not None:
+            return denied
+    # An unknown key is REFUSED, as the monitor_start / monitor_watch tools refuse
+    # it (``validate_tool_args``): the first one in body order is named in the same
+    # ``<field>: unknown field ...`` shape. Ignoring it would arm a loop that looks
+    # like it honoured a setting it never read.
+    allowed_fields = _APP_AUTONUDGE_START_FIELDS if app else _AUTONUDGE_START_FIELDS
+    for _key in body:
+        if _key not in allowed_fields:
+            return web.json_response(
+                {
+                    "error": f"{_key}: unknown field for POST /api/autonudge",
+                    "code": "unknown_field",
+                },
+                status=400,
+            )
     # idle_secs/max_cycles/max_runtime_secs come straight from the request
-    # body: int() raises ValueError on "abc", TypeError on null/list, and
-    # OverflowError on float("inf") (1e309 is legal JSON in aiohttp's parser),
-    # any of which would surface as a 500 instead of a 400. Non-integral
+    # body: body_int raises ValueError on "abc" and on float("inf") (1e309 is
+    # legal JSON in aiohttp's parser) and TypeError on null/list, any of which
+    # would surface as a 500 instead of a 400 if uncaught. Non-integral
     # floats are rejected rather than silently truncated (int(1.5) -> 1 would
     # store a value the caller never asked for). Coerce up front and reject
     # bad input, matching the sibling handlers_instances.api_instances_add
@@ -995,18 +1230,27 @@ async def api_autonudge_start(request: web.Request) -> web.Response:
                     {"error": f"{_name} must be a whole number", "code": "not_a_whole_number"},
                     status=400,
                 )
-        idle_secs = int(body.get("idle_secs", 60))
-        max_cycles = int(body.get("max_cycles", 0))
-    except (TypeError, ValueError, OverflowError):
+        idle_secs = body_int(body.get("idle_secs", 60))
+        max_cycles = body_int(body.get("max_cycles", 0))
+    except (TypeError, ValueError):
         return web.json_response(
             {"error": "idle_secs, max_cycles and max_runtime_secs must be integers"}, status=400
         )
     # Bound-checked separately so an out-of-range integer is answered with the
     # range that refused it, not with the type message above.
     try:
-        max_runtime_secs = validate_runtime_secs(
-            body.get("max_runtime_secs", 0), allow_unbounded=True
-        )
+        if app:
+            # Every app loop ends: 1 up to the owner's ceiling, the ceiling when absent.
+            raw_runtime = body.get("max_runtime_secs")
+            max_runtime_secs = (
+                runtime_ceiling_secs()
+                if raw_runtime is None
+                else validate_runtime_secs(raw_runtime, allow_unbounded=False)
+            )
+        else:
+            max_runtime_secs = validate_runtime_secs(
+                body.get("max_runtime_secs", 0), allow_unbounded=True
+            )
     except ValueError as exc:
         return web.json_response({"error": str(exc), "code": "invalid_runtime_budget"}, status=400)
     # The gating opt-out has to exist HERE too, not only on the MCP tool: this is
@@ -1057,7 +1301,7 @@ async def api_autonudge_start(request: web.Request) -> web.Response:
         # than a silent str() here that would persist "None" as a banner.
         banner=body.get("banner"),
         judge=judge_spec,
-        source="dashboard",
+        source=_loop_source(request),
         caller=request.remote or "",
         gate=gate,
         replace_existing=False,
@@ -1080,9 +1324,11 @@ async def api_autonudge_update(request: web.Request) -> web.Response:
     its docstring for why those live in the transport-agnostic module and not
     here.
     """
-    denied = await _require_monitor_owner(request, "autonudge_update")
-    if denied is not None:
-        return denied
+    app = _request_app(request)
+    if not app:
+        denied = await _require_monitor_owner(request, "autonudge_update")
+        if denied is not None:
+            return denied
     svc = _autonudge_get()
     if svc is None:
         return web.json_response(
@@ -1094,6 +1340,14 @@ async def api_autonudge_update(request: web.Request) -> web.Response:
         )
     loop_id = request.match_info["loop_id"]
     existing = svc.get_by_id(loop_id)
+    if app:
+        if existing is None:
+            return slot_not_found()
+        denied = await _require_owner_or_own_app_slot(
+            request, "autonudge_update", existing.slot_key
+        )
+        if denied is not None:
+            return denied
     if existing is not None and is_structured_monitor_loop(existing):
         return _monitor_error(
             "structured monitors must use the monitor update API",
@@ -1103,7 +1357,11 @@ async def api_autonudge_update(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+    from kiro_crew.dashboard.handlers._shared import body_not_object_error
+
+    if (not_object := body_not_object_error(body)) is not None:
+        return not_object
     # The goal baseline the popover read when it opened (``goal_token``). Absent skips
     # the store's stale check; a present one is compared under the store's
     # lock, so a goal another writer saved meanwhile is refused instead of overwritten.
@@ -1115,6 +1373,13 @@ async def api_autonudge_update(request: web.Request) -> web.Response:
             {"error": "expect_fingerprint must be a string", "code": "not_a_string"},
             status=400,
         )
+    if app and body.get("max_runtime_secs") is not None:
+        try:
+            validate_runtime_secs(body["max_runtime_secs"], allow_unbounded=False)
+        except ValueError as exc:
+            return web.json_response(
+                {"error": str(exc), "code": "invalid_runtime_budget"}, status=400
+            )
     loop, error, status = await authorize_and_update_nudge(
         svc=svc,
         loop_id=loop_id,
@@ -1133,7 +1398,7 @@ async def api_autonudge_update(request: web.Request) -> web.Response:
         max_runtime_secs=body.get("max_runtime_secs"),
         banner=body.get("banner"),
         expect_fingerprint=expect_fingerprint,
-        source="dashboard",
+        source=_loop_source(request),
         caller=request.remote or "",
     )
     if error is not None:
@@ -1201,7 +1466,7 @@ async def api_autonudge_delete(request: web.Request) -> web.Response:
                 status=409,
             )
         operation = "monitor_clear" if clearing else "monitor_stop"
-        denied = await _require_monitor_owner(request, operation)
+        denied = await _require_owner_or_own_app_slot(request, operation, existing.slot_key)
         if denied is not None:
             return denied
         if clearing:
@@ -1209,7 +1474,7 @@ async def api_autonudge_delete(request: web.Request) -> web.Response:
                 svc=svc,
                 loop_id=loop_id,
                 session_key=existing.slot_key,
-                source="dashboard",
+                source=_loop_source(request),
                 caller=request.remote or "",
             )
             if error is not None:
@@ -1219,20 +1484,46 @@ async def api_autonudge_delete(request: web.Request) -> web.Response:
             svc=svc,
             loop_id=loop_id,
             session_key=existing.slot_key,
-            source="dashboard",
+            source=_loop_source(request),
             caller=request.remote or "",
         )
         if error is not None:
             return _monitor_error(error, "monitor_stop_denied", status=status)
         return web.json_response({"ok": True})
     # The structured branch above gates itself; this is the legacy row's gate.
-    denied = await _require_monitor_owner(request, "autonudge_delete")
+    if _request_app(request) and existing is None:
+        return slot_not_found()
+    denied = await _require_owner_or_own_app_slot(
+        request, "autonudge_delete", existing.slot_key if existing else ""
+    )
     if denied is not None:
         return denied
-    await svc.remove(loop_id, stop_reason="dashboard_delete")
+
+    def _audit_denial(error: str) -> None:
+        try:
+            sel().log_tool_invocation(
+                session_key=existing.slot_key if existing else "",
+                source=_loop_source(request),
+                tool_name="autonudge_delete",
+                outcome="denied",
+                error=error,
+                metadata={"loop_id": loop_id, "caller": request.remote or ""},
+            )
+        except Exception:  # noqa: BLE001 - a denial audit must not mask the refusal
+            logger.warning("autonudge delete denial audit failed", exc_info=True)
+
+    try:
+        await svc.remove(loop_id, stop_reason="dashboard_delete")
+    except NudgeAdmissionRefused as exc:
+        error = str(exc)
+        _audit_denial(error)
+        return web.json_response(
+            {"error": error, "code": "autonudge_delete_denied"},
+            status=admission_refusal_status(exc),
+        )
     sel().log_tool_invocation(
         session_key=existing.slot_key if existing else "",
-        source="dashboard",
+        source=_loop_source(request),
         tool_name="autonudge_delete",
         outcome="success" if existing else "noop",
         metadata={"loop_id": loop_id, "caller": request.remote or ""},
@@ -1311,9 +1602,11 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
     structural rather than a habit: a guard added later cannot silently skip the
     record, because there is no un-audited way out.
     """
-    denied = await _require_monitor_owner(request, "autonudge_fire")
-    if denied is not None:
-        return denied
+    app = _request_app(request)
+    if not app:
+        denied = await _require_monitor_owner(request, "autonudge_fire")
+        if denied is not None:
+            return denied
     # Read before the service check so the audit helpers can name the subject
     # even on the disabled path. Pure ``match_info`` read; no service needed.
     loop_id = request.match_info["loop_id"]
@@ -1336,7 +1629,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
             await asyncio.to_thread(
                 lambda: sel().log_tool_invocation(
                     session_key=session_key,
-                    source="dashboard",
+                    source=_loop_source(request),
                     tool_name="autonudge_fire",
                     outcome=outcome,
                     metadata={
@@ -1364,7 +1657,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
             await asyncio.to_thread(
                 lambda: sel().log_tool_invocation(
                     session_key=session_key,
-                    source="dashboard",
+                    source=_loop_source(request),
                     tool_name="autonudge_fire",
                     outcome="invoked",
                     critical=True,
@@ -1386,9 +1679,15 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
     existing = svc.get_by_id(loop_id)
     if existing is None:
         await _audit("denied", "", "autonudge_not_found")
+        if app:
+            return slot_not_found()
         return web.json_response(
             {"error": "loop not found", "code": "autonudge_not_found"}, status=404
         )
+    if app:
+        denied = await _require_owner_or_own_app_slot(request, "autonudge_fire", existing.slot_key)
+        if denied is not None:
+            return denied
     if is_structured_monitor_loop(existing):
         await _audit("denied", existing.slot_key, "structured_monitor_requires_monitor_api")
         return _monitor_error(
@@ -1431,7 +1730,19 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
     # because fire_now arms the tick itself.
     try:
         await svc.release_approval_hold(existing.slot_key, why="fired by hand", arm=False)
-    except Exception:
+    except Exception as exc:
+        if (
+            isinstance(exc, NudgeAdmissionRefused)
+            and exc.reason is NudgeAdmissionReason.SERVICE_SHUTTING_DOWN
+        ):
+            await _audit("denied", existing.slot_key, SERVICE_SHUTTING_DOWN_MESSAGE)
+            return web.json_response(
+                {
+                    "error": SERVICE_SHUTTING_DOWN_MESSAGE,
+                    "code": "shutting_down",
+                },
+                status=503,
+            )
         # The hold stays as the store has it, so a fire now would only hold
         # again: refuse it out loud rather than report a press that did nothing.
         logger.warning("autonudge: releasing the approval hold failed", exc_info=True)
@@ -1452,10 +1763,14 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         # statuses for a stated reason — computing one is how the coded-response
         # ratchet gets defeated while looking like ordinary refactoring — so the
         # pairing is written out where a reader and a static check can both see
-        # it. Both arms are kept even though this route answers ``not found``
+        # it. All arms are kept even though this route answers ``not found``
         # itself above: relying on the 404 being unreachable would make a later
-        # edit to that guard silently change this response's status.
+        # edit to that guard silently change this response's status. The 503
+        # uses the dashboard's existing shutdown code so clients do not need a
+        # second identity for the same gateway state.
         if status == 404:
             return web.json_response({"error": error, "code": "autonudge_not_found"}, status=404)
+        if status == 503:
+            return web.json_response({"error": error, "code": "shutting_down"}, status=503)
         return web.json_response({"error": error, "code": "autonudge_not_fired"}, status=409)
     return web.json_response({"ok": True, "loop": _serialize(loop)})

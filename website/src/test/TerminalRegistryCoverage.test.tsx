@@ -26,7 +26,7 @@ import { RUN_IN_TERMINAL_READY_DEADLINE_MS } from '../utils/fenceShell'
 import ChatInput from '../components/ChatInput'
 import { expandAll, formatToken } from '../utils/pasteTokens'
 import { renderWithProviders } from './helpers'
-import { namedCeiling } from './namedCeiling'
+import { LAZY_COMPOSER_MOUNT } from './lazyComposerReady'
 import {
   setTerminalEnabledFlag,
   isTerminalEnabled,
@@ -43,10 +43,15 @@ import {
   sendToTerminalSession,
   sendRawToTerminalSession,
   ensureTerminalConnection,
+  typeIntoTerminal,
   disposeTerminalConnection,
+  dropTerminalDataForThisKey,
   useTerminalConnStatus,
   useTerminalManualRetry,
   useTerminalInvalidCwd,
+  useTerminalWrongMachine,
+  useTerminalAtLimit,
+  isTerminalAtLimit,
   retryTerminalConnection,
 } from '../utils/terminalRegistry'
 
@@ -98,7 +103,7 @@ class MockWebSocket {
  *  and registers one onData + one onResize listener per connection. */
 class FakeTerm {
   reset = vi.fn()
-  write = vi.fn<(data: Uint8Array) => void>()
+  write = vi.fn<(data: Uint8Array | string, cb?: () => void) => void>()
   cols = 80
   rows = 24
   element: { offsetParent: unknown } | undefined = undefined
@@ -138,11 +143,6 @@ function openSocket(sessionId: string): MockWebSocket {
   return ws
 }
 
-/** The Lexical editor sits behind ChatInput's React.lazy boundary
- *  (components/chat-input/engine.tsx). A cold import of that chunk on a
- *  loaded shard outlasts waitFor's 1 s default, so the wait for the editor
- *  gets a named ceiling. */
-const LAZY_COMPOSER_MOUNT = namedCeiling('LAZY_COMPOSER_MOUNT', 5000)
 
 describe('terminalRegistry', () => {
   beforeEach(() => {
@@ -158,7 +158,8 @@ describe('terminalRegistry', () => {
       disposeTerminalConnection(id)
       unregisterTerminalWs(id)
     }
-    setTerminalEnabledFlag(false)
+    // RTL unmounts after this hook, so the flag's subscribers are still mounted: flip it inside act.
+    act(() => { setTerminalEnabledFlag(false) })
     vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
@@ -334,6 +335,40 @@ describe('terminalRegistry', () => {
       expect(decode(ws)).toBe(code)
     })
 
+    // ConPTY hands a bare LF to the console as Ctrl+Enter, which PSReadLine binds
+    // to InsertLineAbove: a multi-line snippet then lands in reverse order and is
+    // never submitted. A PowerShell session gets CR, the Enter key, per line.
+    it.each([
+      ['C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', 'Get-Date', 'Get-Date\r'],
+      ['C:\\Program Files\\PowerShell\\7\\pwsh.exe', '$a = 2\n$b = 3\n$a + $b\n\n', '$a = 2\r$b = 3\r$a + $b\r'],
+      ['C:\\Program Files\\PowerShell\\7\\pwsh.exe', "$t = @'\r\nlinha um\r\n'@", "$t = @'\rlinha um\r'@\r"],
+    ])('submits each line with Enter on a PowerShell session (%s)', (shell, code, sent) => {
+      const id = session('send-powershell')
+      ensureTerminalConnection(id, new FakeTerm().asTerminal(), new FakeFit().asFitAddon())
+      const ws = WS_INSTANCES[0]
+      act(() => { ws.simulateOpen(); ws.simulateJson({ type: 'ready', shell }) })
+      expect(sendToTerminalSession(id, code)).toBe(true)
+      expect(decode(ws)).toBe(sent)
+    })
+
+    it('uses Enter for a PowerShell session on the verbatim path too', () => {
+      const id = session('send-powershell-verbatim')
+      ensureTerminalConnection(id, new FakeTerm().asTerminal(), new FakeFit().asFitAddon())
+      const ws = WS_INSTANCES[0]
+      act(() => { ws.simulateOpen(); ws.simulateJson({ type: 'ready', shell: 'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' }) })
+      expect(sendToTerminalSession(id, 'Write-Output "a "\nWrite-Output b', { preserveTrailingWhitespace: true })).toBe(true)
+      expect(decode(ws)).toBe('Write-Output "a "\rWrite-Output b\r')
+    })
+
+    it('keeps LF for a POSIX session', () => {
+      const id = session('send-posix')
+      ensureTerminalConnection(id, new FakeTerm().asTerminal(), new FakeFit().asFitAddon())
+      const ws = WS_INSTANCES[0]
+      act(() => { ws.simulateOpen(); ws.simulateJson({ type: 'ready', shell: '/bin/bash' }) })
+      expect(sendToTerminalSession(id, 'echo a\necho b')).toBe(true)
+      expect(decode(ws)).toBe('echo a\necho b\n')
+    })
+
     it('sends raw data without appending a newline', () => {
       const id = session('send-raw')
       const ws = openSocket(id)
@@ -409,6 +444,34 @@ describe('terminalRegistry', () => {
       expect(sendRawToTerminalSession(id, 'evil\nrm -rf x')).toBe(false)
       expect(sendRawToTerminalSession(id, 'evil\rrm -rf x')).toBe(false)
       expect(sendRawToTerminalSession(id, '\n')).toBe(false)
+      expect(ws.send).not.toHaveBeenCalled()
+    })
+
+    it('holds keys typed before the socket first opened and sends them once, raw and in order, on open', () => {
+      const id = session('early-input')
+      // A stand-in can type before the connection exists.
+      typeIntoTerminal(id, 'ec')
+      const term = new FakeTerm()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon())
+      const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
+      typeIntoTerminal(id, 'ho\r')
+      term.dataCb?.('pwd')
+      expect(ws.send).not.toHaveBeenCalled()
+
+      ws.simulateOpen()
+      term.dataCb?.('\r')
+      expect(ws.send.mock.calls.map((_, i) => decode(ws, i))).toEqual(['echo\rpwd', '\r'])
+    })
+
+    it('drops keys typed into a socket that opened once and then dropped, as before', () => {
+      const id = session('early-input-reconnect')
+      const term = new FakeTerm()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon())
+      const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
+      ws.simulateOpen()
+      ws.readyState = MockWebSocket.CLOSED
+      term.dataCb?.('x')
+      typeIntoTerminal(id, 'y')
       expect(ws.send).not.toHaveBeenCalled()
     })
 
@@ -510,6 +573,18 @@ describe('terminalRegistry', () => {
       expect(WS_INSTANCES[0].url).toContain('?cwd=%2Fhome%2Fme%2Fmy%20repo')
     })
 
+    it("names a local shell's chat so the gateway can refuse it for a remote chat", () => {
+      const id = session('dial-chat')
+      ensureTerminalConnection(id, new FakeTerm().asTerminal(), new FakeFit().asFitAddon(), '/w', undefined, 'chat-1')
+      expect(WS_INSTANCES[0].url).toBe(`ws://localhost:6776/api/ws/terminal/${id}?cwd=%2Fw&slot=chat-1`)
+    })
+
+    it('asks for the workspace shell alone when the chat is remote', () => {
+      const id = session('dial-remote')
+      ensureTerminalConnection(id, new FakeTerm().asTerminal(), new FakeFit().asFitAddon(), '/w', 'chat-1', 'chat-1')
+      expect(WS_INSTANCES[0].url).toBe(`ws://localhost:6776/api/ws/terminal/${id}?remote_slot=chat-1`)
+    })
+
     it('is idempotent — a second mount reuses the first socket', () => {
       const id = session('idempotent')
       const first = new FakeTerm()
@@ -565,7 +640,7 @@ describe('terminalRegistry', () => {
 
       WS_INSTANCES[0].simulateBinary(bytes)
       expect(term.write).toHaveBeenCalledTimes(1)
-      expect(new TextDecoder().decode(term.write.mock.calls[0][0])).toBe('hello from the PTY')
+      expect(new TextDecoder().decode(term.write.mock.calls[0][0] as Uint8Array)).toBe('hello from the PTY')
     })
 
     it('swallows a control frame that is not JSON', () => {
@@ -576,13 +651,13 @@ describe('terminalRegistry', () => {
       expect(term.write).not.toHaveBeenCalled()
     })
 
-    it('forwards keystrokes and resizes only while the socket is open', () => {
+    it('forwards resizes only while the socket is open, and holds keys typed before it first opened', () => {
       const id = session('io')
       const term = new FakeTerm()
       ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon())
       const ws = WS_INSTANCES[0]
 
-      // Still CONNECTING: both listeners must drop the payload.
+      // Still CONNECTING: the resize is dropped, the keys wait for the open.
       term.dataCb?.('early')
       term.resizeCb?.({ cols: 10, rows: 5 })
       expect(ws.send).not.toHaveBeenCalled()
@@ -590,8 +665,24 @@ describe('terminalRegistry', () => {
       ws.simulateOpen()
       term.dataCb?.('ls -al')
       term.resizeCb?.({ cols: 100, rows: 30 })
-      expect(decode(ws, 0)).toBe('ls -al')
-      expect(JSON.parse(decode(ws, 1))).toEqual({ type: 'resize', cols: 100, rows: 30 })
+      expect(decode(ws, 0)).toBe('early')
+      expect(decode(ws, 1)).toBe('ls -al')
+      expect(JSON.parse(decode(ws, 2))).toEqual({ type: 'resize', cols: 100, rows: 30 })
+    })
+
+    it('drops what xterm sends during the key it is told to drop, and nothing after it', async () => {
+      const id = session('drop-key')
+      const term = new FakeTerm()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon())
+      const ws = WS_INSTANCES[0]
+      ws.simulateOpen()
+
+      dropTerminalDataForThisKey(id)
+      term.dataCb?.('~') // sent from inside the same keydown
+      await Promise.resolve() // the key event is handled
+      term.dataCb?.('~') // sent later, from xterm's compositionend timer
+      expect(ws.send).toHaveBeenCalledOnce()
+      expect(decode(ws, 0)).toBe('~')
     })
 
     it('closes the socket from the error handler without reconnecting itself', () => {
@@ -665,6 +756,75 @@ describe('terminalRegistry', () => {
   })
 
   describe('invalid working directory', () => {
+    it("parks a shell the gateway refused to open on its machine, until the user retries", () => {
+      vi.useFakeTimers()
+      const id = session('wrong-machine')
+      ensureTerminalConnection(id, new FakeTerm().asTerminal(), new FakeFit().asFitAddon(), '/w', undefined, 'chat-1')
+      const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
+      ws.simulateOpen()
+      const { result } = renderHook(() => ({ status: useTerminalConnStatus(id), wrongMachine: useTerminalWrongMachine(id) }))
+      act(() => { ws.simulateJson({ type: 'error', code: 'terminal_wrong_machine', message: 'x' }); ws.simulateClose() })
+      expect(result.current).toEqual({ status: 'disconnected', wrongMachine: true })
+      // No automatic redial into the same refusal.
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(WS_INSTANCES).toHaveLength(1)
+      act(() => { retryTerminalConnection(id) })
+      expect(result.current.wrongMachine).toBe(false)
+      expect(WS_INSTANCES).toHaveLength(2)
+    })
+    it('parks a shell the gateway refused at its terminal ceiling, until the user retries', () => {
+      vi.useFakeTimers()
+      const id = session('at-limit')
+      ensureTerminalConnection(id, new FakeTerm().asTerminal(), new FakeFit().asFitAddon())
+      const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
+      ws.simulateOpen()
+      const failed = vi.fn()
+      onTerminalReady(id, () => {}, failed)
+      const { result } = renderHook(() => ({ status: useTerminalConnStatus(id), atLimit: useTerminalAtLimit(id) }))
+      act(() => { ws.simulateJson({ type: 'error', code: 'terminal_max_sessions', message: 'Max 12 terminal sessions' }); ws.simulateClose() })
+      expect(result.current).toEqual({ status: 'disconnected', atLimit: true })
+      expect(isTerminalAtLimit(id)).toBe(true)
+      expect(failed).toHaveBeenCalledOnce()
+      // No automatic redial into the same refusal, even on a revive event.
+      act(() => { vi.advanceTimersByTime(60_000); window.dispatchEvent(new Event('online')) })
+      expect(WS_INSTANCES).toHaveLength(1)
+      act(() => { retryTerminalConnection(id) })
+      expect(result.current.atLimit).toBe(false)
+      expect(WS_INSTANCES).toHaveLength(2)
+    })
+    it('redials a shell whose placement could not be read, instead of parking it', () => {
+      vi.useFakeTimers()
+      const id = session('placement-unreadable')
+      ensureTerminalConnection(id, new FakeTerm().asTerminal(), new FakeFit().asFitAddon(), '/w', undefined, 'chat-1')
+      const before = WS_INSTANCES.length
+      const ws = WS_INSTANCES[before - 1]
+      ws.simulateOpen()
+      const { result } = renderHook(() => useTerminalWrongMachine(id))
+      act(() => { ws.simulateJson({ type: 'error', code: 'terminal_placement_unavailable', message: 'x' }); ws.simulateClose() })
+      expect(result.current).toBe(false)
+      // A brief Coder or store outage: the tab comes back by itself.
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(WS_INSTANCES.length).toBeGreaterThan(before)
+    })
+    it('backs off across repeated placement refusals, though each refused socket opened', () => {
+      vi.useFakeTimers()
+      const id = session('placement-backoff')
+      ensureTerminalConnection(id, new FakeTerm().asTerminal(), new FakeFit().asFitAddon(), '/w', 'chat-1')
+      const refuse = () => {
+        const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
+        act(() => { ws.simulateOpen(); ws.simulateJson({ type: 'error', code: 'terminal_placement_unavailable', message: 'x' }); ws.simulateClose() })
+      }
+      refuse()
+      const afterFirst = WS_INSTANCES.length
+      act(() => { vi.advanceTimersByTime(1_300) })
+      expect(WS_INSTANCES.length).toBe(afterFirst + 1)
+      refuse()
+      // The second wait is longer than the first: not a 1 s loop forever.
+      act(() => { vi.advanceTimersByTime(1_300) })
+      expect(WS_INSTANCES.length).toBe(afterFirst + 1)
+      act(() => { vi.advanceTimersByTime(1_300) })
+      expect(WS_INSTANCES.length).toBe(afterFirst + 2)
+    })
     function openingSession(id: string): MockWebSocket {
       ensureTerminalConnection(id, new FakeTerm().asTerminal(), new FakeFit().asFitAddon(), '/missing/project')
       const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
@@ -881,6 +1041,61 @@ describe('terminalRegistry', () => {
       expect(result.current).toBe('reconnecting')
       act(() => { vi.advanceTimersByTime(1000) })
       expect(WS_INSTANCES).toHaveLength(3)
+    })
+
+    it('takes the terminal back on Enter in the parked pane without replaying the Enter', () => {
+      const id = session('displaced-enter')
+      vi.useFakeTimers()
+      const term = new FakeTerm()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon())
+      const { result } = renderHook(() => useTerminalConnStatus(id))
+      const ws = WS_INSTANCES[0]
+      act(() => {
+        ws.simulateOpen()
+        ws.simulateJson({ type: 'error', code: 'displaced' })
+        ws.simulateClose()
+      })
+      expect(result.current).toBe('disconnected')
+      const sentBefore = ws.send.mock.calls.length
+
+      act(() => { term.dataCb?.('\r') })
+      expect(WS_INSTANCES).toHaveLength(2)
+      expect(ws.send).toHaveBeenCalledTimes(sentBefore)
+      act(() => { WS_INSTANCES[1].simulateOpen() })
+      expect(result.current).toBe('connected')
+      // Only the resize handshake goes out: the Enter that asked for the
+      // terminal must not reach the reattached shell's prompt.
+      const frames = WS_INSTANCES[1].send.mock.calls.map((_, i) => decode(WS_INSTANCES[1], i))
+      expect(frames).not.toContain('\r')
+    })
+
+    it('keeps the terminal parked for keys other than a bare Enter', () => {
+      const id = session('displaced-other-keys')
+      vi.useFakeTimers()
+      const term = new FakeTerm()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon())
+      const ws = WS_INSTANCES[0]
+      ws.simulateOpen()
+      ws.simulateJson({ type: 'error', code: 'displaced' })
+      ws.simulateClose()
+
+      for (const key of ['a', ' ', '\x1b', 'ls\r', '\n']) term.dataCb?.(key)
+      vi.advanceTimersByTime(60_000)
+      expect(WS_INSTANCES).toHaveLength(1)
+    })
+
+    it('does not treat Enter as a take-back while the socket is only reconnecting', () => {
+      const id = session('reconnecting-enter')
+      vi.useFakeTimers()
+      const term = new FakeTerm()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon())
+      const ws = WS_INSTANCES[0]
+      ws.simulateOpen()
+      ws.simulateClose()
+      // An ordinary drop is already on its backoff redial; Enter must not
+      // start a second, competing dial.
+      term.dataCb?.('\r')
+      expect(WS_INSTANCES).toHaveLength(1)
     })
 
     it('reconnects after a generic startup error without sending the failed command', () => {
@@ -1241,18 +1456,20 @@ describe('terminalRegistry', () => {
         })
       }
       expect(result.current).toBe('disconnected')
-      retryTerminalConnection(id) // dials socket #11
+      act(() => { retryTerminalConnection(id) }) // dials socket #11
       const latest = WS_INSTANCES[WS_INSTANCES.length - 1]
       latest.readyState = MockWebSocket.CLOSING
       const before = WS_INSTANCES.length
 
-      retryTerminalConnection(id)
+      act(() => { retryTerminalConnection(id) })
       // No competing dial while CLOSING.
       expect(WS_INSTANCES).toHaveLength(before)
 
       // The deferred close now fires; the reset budget redials on schedule.
-      latest.simulateClose()
-      vi.advanceTimersByTime(60_000)
+      act(() => {
+        latest.simulateClose()
+        vi.advanceTimersByTime(60_000)
+      })
       expect(WS_INSTANCES.length).toBeGreaterThan(before)
     })
 
@@ -1385,6 +1602,123 @@ describe('terminalRegistry', () => {
       Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
       document.dispatchEvent(new Event('visibilitychange'))
       expect(WS_INSTANCES).toHaveLength(11)
+    })
+  })
+
+  describe('OSC 52 copies during a reconnect replay', () => {
+    function osc52Handle() {
+      return { suspend: vi.fn(), resume: vi.fn(), closeWindow: vi.fn(), dispose: vi.fn() }
+    }
+
+    it('closes the copy window when the dashboard sends a command line', () => {
+      const id = session('osc52-send-line')
+      const osc52 = osc52Handle()
+      ensureTerminalConnection(id, new FakeTerm().asTerminal(), new FakeFit().asFitAddon(), undefined, undefined, undefined, osc52)
+      const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
+      ws.simulateOpen()
+      ws.simulateJson({ type: 'ready' })
+      expect(sendToTerminalSession(id, 'cat notes.txt')).toBe(true)
+      expect(osc52.closeWindow).toHaveBeenCalledTimes(1)
+    })
+
+    /** A term whose write callbacks run only when the test releases them, as
+     *  xterm runs them once the data written before them is parsed. */
+    function queuedTerm() {
+      const term = new FakeTerm()
+      const callbacks: (() => void)[] = []
+      term.write.mockImplementation((_data, cb) => { if (cb) callbacks.push(cb) })
+      return { term, flush: () => { while (callbacks.length) callbacks.shift()!() } }
+    }
+
+    it('suspends copies before the terminal is reset for the replay', () => {
+      const id = session('osc52-open')
+      const { term } = queuedTerm()
+      const osc52 = osc52Handle()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon(), undefined, undefined, undefined, osc52)
+      const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
+      ws.simulateOpen()
+      expect(osc52.suspend).toHaveBeenCalledTimes(1)
+      expect(term.reset).toHaveBeenCalledTimes(1)
+      expect(osc52.suspend.mock.invocationCallOrder[0]).toBeLessThan(term.reset.mock.invocationCallOrder[0])
+    })
+
+    it('resumes only from the replayed write callback without a ready frame', () => {
+      const id = session('osc52-replayed')
+      const { term, flush } = queuedTerm()
+      const osc52 = osc52Handle()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon(), undefined, undefined, undefined, osc52)
+      const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
+      ws.simulateOpen()
+      ws.simulateBinary(new TextEncoder().encode('\x1b]52;c;b2xk\x07'))
+      expect(term.write).toHaveBeenCalledTimes(1)
+      flush()
+      expect(osc52.resume).not.toHaveBeenCalled()
+
+      ws.simulateJson({ type: 'replayed' })
+      expect(term.write).toHaveBeenCalledTimes(2)
+      expect(osc52.resume).not.toHaveBeenCalled()
+      expect(getTerminalWs(id)).toBeNull()
+      flush()
+      expect(osc52.resume).toHaveBeenCalledTimes(1)
+      expect(getTerminalWs(id)).toBeNull()
+    })
+
+    it('does not resume from ready alone', () => {
+      const id = session('osc52-ready-only')
+      const { term, flush } = queuedTerm()
+      const osc52 = osc52Handle()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon(), undefined, undefined, undefined, osc52)
+      const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
+      ws.simulateOpen()
+      ws.simulateJson({ type: 'ready' })
+      flush()
+      expect(osc52.resume).not.toHaveBeenCalled()
+      expect(term.write).not.toHaveBeenCalled()
+      expect(getTerminalWs(id)).toBe(ws as unknown as WebSocket)
+    })
+
+    it('does not resume from a replayed frame on a replaced socket', () => {
+      const id = session('osc52-stale')
+      vi.useFakeTimers()
+      const { term, flush } = queuedTerm()
+      const osc52 = osc52Handle()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon(), undefined, undefined, undefined, osc52)
+      const first = WS_INSTANCES[WS_INSTANCES.length - 1]
+      first.simulateOpen()
+      first.simulateClose()
+      vi.advanceTimersByTime(60_000)
+      const second = WS_INSTANCES[WS_INSTANCES.length - 1]
+      expect(second).not.toBe(first)
+      second.simulateOpen()
+      expect(osc52.suspend).toHaveBeenCalledTimes(2)
+
+      first.simulateJson({ type: 'replayed' })
+      expect(term.write).not.toHaveBeenCalled()
+      flush()
+      expect(osc52.resume).not.toHaveBeenCalled()
+      second.simulateJson({ type: 'replayed' })
+      expect(term.write).toHaveBeenCalledTimes(1)
+      expect(osc52.resume).not.toHaveBeenCalled()
+      flush()
+      expect(osc52.resume).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not resume when the socket is replaced before the queued write callback runs', () => {
+      const id = session('osc52-stale-callback')
+      vi.useFakeTimers()
+      const { term, flush } = queuedTerm()
+      const osc52 = osc52Handle()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon(), undefined, undefined, undefined, osc52)
+      const first = WS_INSTANCES[WS_INSTANCES.length - 1]
+      first.simulateOpen()
+      first.simulateJson({ type: 'replayed' })
+      expect(term.write).toHaveBeenCalledTimes(1)
+      first.simulateClose()
+      vi.advanceTimersByTime(60_000)
+      const second = WS_INSTANCES[WS_INSTANCES.length - 1]
+      second.simulateOpen()
+      flush()
+      expect(osc52.resume).not.toHaveBeenCalled()
     })
   })
 })

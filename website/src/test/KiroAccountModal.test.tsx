@@ -1,13 +1,16 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import KiroAccountModal, { type KiroAccountUsage } from '../components/KiroAccountModal'
 import { api } from '../api/client'
 import type { KiroCreditUsage } from '../api/client'
 import type { KiroUsageState } from '../api/kiroUsage'
+import { parseKiroUsagePayload } from '../api/kiroUsage'
+import { providerLabelFromWire } from '../components/kasProviderLabel'
 import { installSoftNavigate, __resetNavSeamForTests } from '../utils/errorReport'
 import { renderWithProviders } from './helpers'
+import { i18nT } from '../i18n/t'
 
 const { KIRO_USAGE_EMPTY } = vi.hoisted(() => ({
   KIRO_USAGE_EMPTY: {
@@ -31,12 +34,27 @@ vi.mock('../api/client', async importOriginal => {
       ...mod.api,
       sessionsUsageRefresh: vi.fn(),
       kiroUsage: vi.fn(async () => KIRO_USAGE_EMPTY),
+      // The sign-out link's harness read; its own cases live in
+      // KiroAccountModal.signOutLink.test.tsx.
+      kirocrewConfig: vi.fn(async () => ({ agent: { acp_backend: 'kas' } })),
+      kasLoginStatus: vi.fn(async () => ({ authenticated: true, provider: 'Google', identity: 'social' })),
+      // The owner's popup: a failed owner check would add its own notice under the account.
+      viewerOwnerOk: vi.fn(async () => true),
     },
   }
 })
 
 const refreshMock = vi.mocked(api.sessionsUsageRefresh)
 const kiroUsageMock = vi.mocked(api.kiroUsage)
+/** The next config read names the kiro-cli harness, whose sign-in-required state
+ *  sends the user to `kiro-cli login`. On KAS that state names Crew's own sign-in
+ *  instead (KiroAccountModal.signOutLink.test.tsx). */
+const onKiroCliHarness = () =>
+  vi.mocked(api.kirocrewConfig).mockResolvedValueOnce({ agent: { acp_backend: 'kiro' } } as never)
+// A queued answer a test left unread must not reach the next test: back to the KAS default.
+beforeEach(() => {
+  vi.mocked(api.kirocrewConfig).mockReset()
+})
 
 const BASE_USAGE: KiroCreditUsage = {
   used: 10,
@@ -105,6 +123,14 @@ describe('KiroAccountModal', () => {
     expect(manage).toHaveAttribute('href', 'https://app.kiro.dev/settings/account')
     expect(manage).toHaveAttribute('target', '_blank')
     expect(manage).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('names the subscription on the link to the Kiro plan page (#23812)', () => {
+    // Someone looking to cancel or change a plan scans for "subscription"; the
+    // link is the only way from Kiro Crew to that page, so it must say so.
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={BASE_USAGE} />)
+    const manage = screen.getByRole('link', { name: 'Manage account & subscription' })
+    expect(manage).toHaveAttribute('href', 'https://app.kiro.dev/settings/account')
   })
 
   describe('run-out forecast', () => {
@@ -234,7 +260,7 @@ describe('KiroAccountModal', () => {
       <KiroAccountModal
         open
         onClose={vi.fn()}
-        usage={{ ...BASE_USAGE, email: undefined, account: undefined }}
+        usage={{ ...BASE_USAGE, email: undefined, account: undefined, accountType: undefined }}
       />,
     )
 
@@ -249,7 +275,7 @@ describe('KiroAccountModal', () => {
 
     const email = await screen.findByText('owner@example.com')
     expect(email).toHaveClass('blur-[5px]')
-    expect(localStorage.getItem('kirocrew:account-email-hidden')).toBeNull()
+    expect(localStorage.getItem('kirocrew:account-email-hidden')).not.toBe('0')
     fireEvent.click(screen.getByRole('button', { name: 'Show email' }))
     expect(email).not.toHaveClass('blur-[5px]')
     expect(localStorage.getItem('kirocrew:account-email-hidden')).toBe('0')
@@ -276,6 +302,142 @@ describe('KiroAccountModal', () => {
     )
 
     expect(await screen.findByText('Signed in with Social login')).toBeInTheDocument()
+  })
+
+  // An external identity provider sign-in: whoami answers
+  // {"accountType":"ExternalIdP","email":""}, so the published reading carries
+  // an account type and no name. The pill renders, and the unavailable notice
+  // does not replace it.
+  it('shows the provider of an account that reports a type and no name', async () => {
+    const usage = parseKiroUsagePayload({
+      usage: {
+        credits_used: 2480.1,
+        credits_plan: 10000,
+        credits_overage: 0,
+        source: 'text',
+        account_type: 'ExternalIdP',
+      },
+    })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    expect(await screen.findByText('Signed in with Work account')).toBeInTheDocument()
+    expect(screen.queryByText('Account details unavailable')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Show email' })).not.toBeInTheDocument()
+    expect(screen.getByText(/Remaining credit balance/)).toBeInTheDocument()
+  })
+
+  // One name for one provider: the modal labels an external identity provider
+  // with the sign-in flow's own mapping, whatever spelling whoami used.
+  it.each(['ExternalIdP', 'ExternalIdp', 'External-IdP'])(
+    'labels %s with the sign-in flow provider name',
+    async (accountType) => {
+      const usage = parseKiroUsagePayload({
+        usage: { available: false, reason: 'account_unproven', account_type: accountType },
+      })
+      renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+      expect(
+        await screen.findByText(`Signed in with ${providerLabelFromWire('ExternalIdp')}`),
+      ).toBeInTheDocument()
+    },
+  )
+
+  // The notice names the provider through the badge's own mapping, so the two
+  // can never disagree: a state that ever carries another type names that type
+  // in both places, not the organization identity provider under a different badge.
+  it('names the same provider in the notice as in the badge', async () => {
+    const usage = parseKiroUsagePayload({
+      usage: { available: false, reason: 'account_unproven', account_type: 'IamIdentityCenter' },
+    })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    const provider = i18nT('app.iam_identity_center')
+    expect(await screen.findByText(`Signed in with ${provider}`)).toBeInTheDocument()
+    expect(
+      screen.getByText(i18nT('components.kiroAccountModal.credit_usage_sign_in_type', { provider })),
+    ).toBeInTheDocument()
+  })
+
+  // The gateway cannot tie a reading to this sign-in (nothing names the user,
+  // only the provider): it reports who is signed in and no balance. That holds
+  // until the sign-in changes, so the modal says so from the first view and
+  // offers no Refresh, which would only answer the same.
+  it('shows the account and the sign-in-type notice with no Refresh', async () => {
+    const usage = parseKiroUsagePayload({
+      usage: { available: false, reason: 'account_unproven', account_type: 'ExternalIdP' },
+    })
+    // The state carries the account type and nothing else: the gateway
+    // publishes it only when no field names the user.
+    expect(usage).toEqual({ accountOnly: true, accountType: 'ExternalIdP' })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    expect(await screen.findByText('Signed in with Work account')).toBeInTheDocument()
+    expect(screen.queryByText('Account details unavailable')).not.toBeInTheDocument()
+    const notice = i18nT('components.kiroAccountModal.credit_usage_sign_in_type', { provider: 'Work account' })
+    expect(screen.getByText(notice)).toBeInTheDocument()
+    // The notice names the provider the badge shows and the one cause the
+    // gateway can prove: kiro-cli reports no user for this sign-in. It promises
+    // nothing about what a fresh sign-in or the account page would show; the
+    // Manage account link still stands below it.
+    expect(notice).toContain('this Work account sign-in')
+    expect(notice).toContain('kiro-cli doesn’t report which user is signed in')
+    expect(notice).not.toContain('signing in again')
+    expect(notice).not.toContain(i18nT('app.manage_account'))
+    expect(screen.getByRole('link', { name: new RegExp(i18nT('app.manage_account')) })).toBeInTheDocument()
+    expect(screen.queryByText('Could not read your balance.')).not.toBeInTheDocument()
+    expect(screen.queryByText('No balance reading is available for this account yet.')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Remaining credit balance/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Refresh/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  // The sessions run on a KIRO_API_KEY while kiro-cli's login is another
+  // account, so the balance the login would show is not what the chats spend.
+  // The modal says whose credits are used and offers no Refresh, which would
+  // answer the same until the key is removed.
+  it('explains that credits are spent on the API key, with no Refresh and no alert', async () => {
+    const usage = parseKiroUsagePayload({ usage: { available: false, reason: 'api_key' } })
+    expect(usage).toBe('api-key')
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    const notice = i18nT('components.kiroAccountModal.credit_usage_api_key')
+    expect(notice).toContain('KIRO_API_KEY')
+    expect(await screen.findByText(notice)).toBeInTheDocument()
+    expect(screen.queryByText('Could not read your balance.')).not.toBeInTheDocument()
+    expect(screen.queryByText('No balance reading is available for this account yet.')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Remaining credit balance/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Refresh/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  // The gateway always sends the type for this state. A state that arrives
+  // without one still names a provider in the notice, so the sentence never
+  // reads "this  sign-in".
+  it('names the organization identity provider in the notice when the state carries no type', async () => {
+    const usage = parseKiroUsagePayload({ usage: { available: false, reason: 'account_unproven' } })
+    expect(usage).toEqual({ accountOnly: true, accountType: undefined })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    const notice = i18nT('components.kiroAccountModal.credit_usage_sign_in_type', {
+      provider: providerLabelFromWire('externalidp'),
+    })
+    expect(notice).toContain('this Work account sign-in')
+    expect(await screen.findByText(notice)).toBeInTheDocument()
+  })
+
+  // The usage service answered and reports no credit limit: there is no
+  // balance, and another read answers the same, so the modal says why from the
+  // first view, as a passive notice with no Refresh and no failure.
+  it('says the plan reports no credit limit, with no Refresh and no failure', async () => {
+    const usage = parseKiroUsagePayload({ usage: { available: false, reason: 'plan_without_limit' } })
+    expect(usage).toBe('no-limit')
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    expect(await screen.findByText(i18nT('components.kiroAccountModal.credit_usage_no_limit'))).toBeInTheDocument()
+    expect(screen.queryByText('Could not read your balance.')).not.toBeInTheDocument()
+    expect(screen.queryByText('No balance reading is available for this account yet.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Refresh/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('renders independent identity and usage failure states', async () => {
@@ -307,7 +469,7 @@ describe('KiroAccountModal', () => {
     renderWithProviders(<KiroAccountModal open onClose={onClose} usage="failed" />)
 
     const dialog = await screen.findByRole('dialog', { name: 'Kiro Account' })
-    const alert = within(dialog).getByRole('alert')
+    const alert = within(dialog).getByRole('status')
     expect(alert).toHaveTextContent('Could not read your balance.')
     expect(within(dialog).getByRole('button', { name: /^Refresh$/ })).toBeEnabled()
     const handoff = within(dialog).getByRole('button', { name: /Ask the agent/i })
@@ -322,23 +484,10 @@ describe('KiroAccountModal', () => {
     expect(screen.queryByText('Account details unavailable')).not.toBeInTheDocument()
   })
 
-  it('explains API-key auth instead of spinning or claiming a generic failure', async () => {
-    // 'api-key' is terminal by construction: the usage API needs an SSO/OIDC
-    // token that auth type never has (#5728). The panel must say so — not spin,
-    // and not show the generic unavailable line that reads as a transient error.
-    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage="api-key" />)
-
-    expect(
-      await screen.findByText('Credit usage isn’t available for API key authentication'),
-    ).toBeInTheDocument()
-    expect(screen.queryByText('Could not read your balance.')).not.toBeInTheDocument()
-    expect(screen.queryByText('Checking account…')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Checking credit usage')).not.toBeInTheDocument()
-  })
-
   it('tells the user to sign in again and offers no Refresh for it', async () => {
     // 'signin-required' is terminal until the user re-authenticates. The /usage
     // read needs the same sign-in, so a Refresh here could only fail again.
+    onKiroCliHarness()
     renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage="signin-required" />)
 
     expect(await screen.findByText(/Sign in to Kiro again/)).toBeInTheDocument()
@@ -355,6 +504,7 @@ describe('KiroAccountModal', () => {
     // (AUTOSDE errors-use-error-notice). The hand-off opens the chat this modal
     // sits over, so the modal must close with it: a hand-off the user cannot see
     // reads as a dead button.
+    onKiroCliHarness()
     const onClose = vi.fn()
     renderWithProviders(
       <KiroAccountModal open onClose={onClose} usage="signin-required" />,
@@ -369,21 +519,16 @@ describe('KiroAccountModal', () => {
   })
 
   it('leaves the hand-off off the state that reports a configuration, not a failure', async () => {
-    // 'api-key' describes how the account is set up; there is no error for the
-    // agent to act on, so it keeps the passive notice. This pins the split — a
-    // blanket migration would put a recovery button next to a line that needs
-    // no recovery.
-    for (const usage of ['api-key'] as const) {
-      const { unmount } = renderWithProviders(
-        <KiroAccountModal open onClose={vi.fn()} usage={usage} />,
-      )
+    // An account-only sign-in (a provider named, no user) describes how the
+    // account is set up; there is no error for the agent to act on, so it keeps
+    // the passive notice. This pins the split — a blanket migration would put a
+    // recovery button next to a line that needs no recovery.
+    const usage = { accountOnly: true, accountType: 'ExternalIdP' } as const
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
 
-      expect(
-        screen.queryByRole('button', { name: /Ask the agent/i }),
-      ).not.toBeInTheDocument()
-
-      unmount()
-    }
+    expect(
+      screen.queryByRole('button', { name: /Ask the agent/i }),
+    ).not.toBeInTheDocument()
   })
 
   it('calls onClose from the accessible close control', async () => {
@@ -440,6 +585,19 @@ describe('KiroAccountModal refresh', () => {
     refreshMock.mockReset()
   })
 
+  // A refresh out of a failed read that comes back account_unproven adds no
+  // outcome notice of its own: the state it lands in carries its notice.
+  it('adds no outcome notice when a refresh returns account_unproven', async () => {
+    const payload = { available: false, reason: 'account_unproven', account_type: 'ExternalIdP' }
+    refreshMock.mockResolvedValue({ usage: payload })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage="failed" />)
+    const dialog = await screen.findByRole('dialog', { name: 'Kiro Account' })
+    fireEvent.click(within(dialog).getByRole('button', REFRESH))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    expect(await within(dialog).findByRole('button', REFRESH)).toBeEnabled()
+    expect(within(dialog).getAllByRole('status')).toHaveLength(1)
+  })
+
   it('reports an unreadable gateway config through ErrorNotice and retries the config read', async () => {
     // The top bar could not learn which harness runs, so nothing about the
     // balance is established. The failure takes the shared error surface with
@@ -456,7 +614,7 @@ describe('KiroAccountModal refresh', () => {
     rerender(<KiroAccountModal open onClose={onClose} usage="config-unreadable" />)
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kirocrewConfig'] }))
     const dialog = screen.getByRole('dialog', { name: 'Kiro Account' })
-    const alert = within(dialog).getByRole('alert')
+    const alert = within(dialog).getByRole('status')
     expect(alert).toHaveTextContent('Could not load settings, so your balance can’t be shown.')
     expect(within(alert).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
     expect(within(dialog).queryByRole('progressbar')).not.toBeInTheDocument()
@@ -487,9 +645,9 @@ describe('KiroAccountModal refresh', () => {
       expect(screen.getByRole('button', REFRESH)).toBeEnabled()
       unmount()
     }
-    // API-key auth has no credit readout to refresh; an expired sign-in would
-    // fail again; a loading cache has nothing to refresh yet.
-    for (const usage of ['api-key', 'signin-required', null] as const) {
+    // An expired sign-in would fail again; a loading cache has nothing to
+    // refresh yet.
+    for (const usage of ['signin-required', null] as const) {
       const { unmount } = renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
       expect(screen.queryByRole('button', REFRESH)).not.toBeInTheDocument()
       unmount()
@@ -524,6 +682,43 @@ describe('KiroAccountModal refresh', () => {
 
     settle({ usage: { credits_plan: 1000, credits_used: 41 } })
     await screen.findByRole('progressbar', { name: 'Kiro credit usage' })
+  })
+
+  // #23655: the label swap resized the button while `transition-all` animated
+  // it, which left a second, stale button painted over it on mobile WebKit. The
+  // residue came from animating the resize, not from the resize -- so only
+  // colors transition, and the button is free to be the width of the label it
+  // shows. #25265 froze the width instead, by holding both labels in one grid
+  // cell; that padded the idle button out to "Refreshing…" in every locale and
+  // left dead space after "Refresh", so the width change is taken deliberately
+  // and the slack is what this pins against.
+  it('swaps the single label it carries, with only colors transitioning (#23655)', async () => {
+    let settle: (v: { usage: Record<string, unknown> }) => void = () => {}
+    refreshMock.mockImplementation(() => new Promise(resolve => { settle = resolve }))
+    renderWithProviders(<QueryFedModal initial={{ ...BASE_USAGE }} />)
+    const dialog = await screen.findByRole('dialog', { name: 'Kiro Account' })
+    const idleLabel = i18nT('components.kiroAccountModal.refresh_balance')
+    const pendingLabel = i18nT('components.kiroAccountModal.refreshing_balance')
+    // Exactly one label is in the button, so its width is that label's own and
+    // carries no room reserved for the other. The name is that same text, which
+    // rules out an `aria-label` carrying a state the button does not show.
+    const expectOneLabel = (button: HTMLElement, shown: string) => {
+      expect(button.className).not.toMatch(/\btransition-all\b/)
+      expect(button.className).toMatch(/\btransition-colors\b/)
+      expect(button.textContent).toBe(shown)
+      expect(button).toHaveAccessibleName(shown)
+    }
+
+    const idle = within(dialog).getByRole('button', REFRESH)
+    expectOneLabel(idle, idleLabel)
+    fireEvent.click(idle)
+    const pending = await within(dialog).findByRole('button', REFRESHING)
+    expect(pending).toBe(idle)
+    expectOneLabel(pending, pendingLabel)
+
+    settle({ usage: { credits_plan: 1000, credits_used: 41 } })
+    const settled = await within(dialog).findByRole('button', REFRESH)
+    expectOneLabel(settled, idleLabel)
   })
 
   it('renders the meter from the refreshed payload and keeps Refresh beside it', async () => {
@@ -586,7 +781,7 @@ describe('KiroAccountModal refresh', () => {
       // The click retries the forecast's Usage report; the pill's reading is
       // not re-read until the other refresh has had time to finish.
       expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ['kiro-usage'] })
-      await vi.advanceTimersByTimeAsync(3100)
+      await act(async () => { await vi.advanceTimersByTimeAsync(3100) })
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kiro-usage'] })
       // The re-read has landed: the notice has done its job and Refresh is offered again.
       await waitFor(() => expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument())
@@ -661,7 +856,7 @@ describe('KiroAccountModal refresh', () => {
     refreshMock.mockRejectedValue(REFUSAL(500, 'boom'))
     renderWithProviders(<QueryFedModal initial="failed" />)
     const dialog = await screen.findByRole('dialog', { name: 'Kiro Account' })
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('Could not read your balance.')
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Could not read your balance.')
 
     fireEvent.click(within(dialog).getByRole('button', REFRESH))
 
@@ -683,7 +878,7 @@ describe('KiroAccountModal refresh', () => {
     refreshMock.mockRejectedValue(REFUSAL(409, '{"code":"refresh_in_flight"}'))
     renderWithProviders(<QueryFedModal initial="failed" />)
     const dialog = await screen.findByRole('dialog', { name: 'Kiro Account' })
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('Could not read your balance.')
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Could not read your balance.')
 
     fireEvent.click(within(dialog).getByRole('button', REFRESH))
 
@@ -735,6 +930,18 @@ describe('KiroAccountModal refresh', () => {
     expect(screen.getByRole('button', REFRESH)).toBeDisabled()
   })
 
+  it('shows the no-limit notice, not a failure, when a refresh lands on a plan with no limit', async () => {
+    refreshMock.mockResolvedValue({ usage: { available: false, reason: 'plan_without_limit' } })
+    const { queryClient } = renderWithProviders(<QueryFedModal initial="none" />)
+
+    fireEvent.click(screen.getByRole('button', REFRESH))
+
+    expect(await screen.findByText(i18nT('components.kiroAccountModal.credit_usage_no_limit'))).toBeInTheDocument()
+    expect(queryClient.getQueryData(['kiro-usage'])).toBe('no-limit')
+    expect(screen.queryByText('Could not read your balance.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('treats a refresh that produced no plan as a failure and writes that state into the query', async () => {
     refreshMock.mockResolvedValue({ usage: { available: false } })
     const { queryClient } = renderWithProviders(<QueryFedModal initial="none" />)
@@ -770,6 +977,7 @@ describe('KiroAccountModal refresh', () => {
     // signin_required. The pill's query must hold that state NOW -- not after
     // its next poll -- so neither the modal nor the pill keeps showing A.
     refreshMock.mockResolvedValue({ usage: { available: false, reason: 'signin_required' } })
+    onKiroCliHarness()
     const { queryClient } = renderWithProviders(<QueryFedModal initial={BASE_USAGE} />)
     expect(screen.getByText('owner@example.com')).toBeInTheDocument()
 

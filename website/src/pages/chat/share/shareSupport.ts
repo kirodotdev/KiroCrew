@@ -5,6 +5,7 @@
  * testable without a DOM.
  */
 import { clipboardRelayAvailable, clipboardWriteBlockedByPolicy, relayImageCopyToHost } from '../../../lib/paneClipboardRelay'
+import { fetchDashboardConfig } from '../../../api/dashboardConfigQuery'
 
 /** Public repo link baked into the default caption and the card footer. */
 export const SHARE_REPO_URL = 'https://github.com/kirodotdev/KiroCrew'
@@ -44,9 +45,40 @@ export function scanSensitive(text: string): SensitiveKind[] {
   return found
 }
 
+/** Every share destination, by the id a policy's `capabilities.social_share`
+ *  `sites` list names: the X and LinkedIn post boxes, the Instagram link, and
+ *  `native`, the device share panel (which can reach any app). */
+export const SHARE_SITES = ['x', 'linkedin', 'instagram', 'native'] as const
+export type ShareSite = (typeof SHARE_SITES)[number]
+
+/** The sites that take a prefilled post through an intent URL. The chat
+ *  "Share as image" dialog draws only these. */
+export const INTENT_SITES = ['x', 'linkedin'] as const
+export type IntentSite = (typeof INTENT_SITES)[number]
+
+/** The `SHARE_SITES` a raw `social_share_sites` value permits, in `SHARE_SITES`
+ *  order; null when the value is not a list (no answer, so callers fail closed). */
+export function permittedShareSites(raw: unknown): ShareSite[] | null {
+  if (!Array.isArray(raw)) return null
+  return SHARE_SITES.filter((s) => raw.includes(s))
+}
+
+/** The sites the ceiling permits now, from `social_share_sites` on
+ *  `/api/dashboard/config`. Fails CLOSED: a failed read, or a server that sends
+ *  no list, offers no site, and `failed` says so, so the dialog can tell the user
+ *  why the buttons are missing instead of dropping them silently. */
+export async function readShareSites(): Promise<{ sites: ShareSite[]; failed: boolean }> {
+  try {
+    const sites = permittedShareSites((await fetchDashboardConfig())?.social_share_sites)
+    return sites ? { sites, failed: false } : { sites: [], failed: true }
+  } catch {
+    return { sites: [], failed: true }
+  }
+}
+
 /** Intent URLs carry TEXT only — no platform lets a URL attach an image, so the
  *  modal's copy action is what carries the card and this link carries the words. */
-export function buildIntentUrl(platform: 'x' | 'linkedin', text: string): string {
+export function buildIntentUrl(platform: IntentSite, text: string): string {
   const t = encodeURIComponent(text)
   return platform === 'x'
     ? `https://x.com/intent/post?text=${t}`

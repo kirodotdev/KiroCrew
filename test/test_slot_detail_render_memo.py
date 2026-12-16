@@ -14,15 +14,16 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.dashboard import chat_utils as cu
-from kiro_crew.dashboard import wire_render
+from kiro_crew.dashboard import mcp_oauth_provenance, wire_render
 from kiro_crew.history import _safe_key
 from kiro_crew.security import exfil
 from kiro_crew.security.redaction_switch import owner_view
 
-SECRET = "AKIAIOSFODNN7EXAMPLE"
+SECRET = github_classic(seed=57)
 TENANT_URL = (
     "https://tenant.example.com/collect?data=c2VjcmV0LXRva2VuLXZhbHVlLTEyMzQ1Njc4OTAxMjM0NTY3ODkw"
 )
@@ -115,15 +116,16 @@ class TestSameBytesAsTheUnmemoizedRender:
 class TestEveryOutsideInputIsInTheKey:
     def test_exempt_host_change_re_renders(self, monkeypatch: pytest.MonkeyPatch) -> None:
         hosts: dict[str, frozenset[str]] = {"v": frozenset()}
-        monkeypatch.setattr(cu, "_exempt_exact_hosts", lambda: hosts["v"])
         monkeypatch.setattr(exfil, "_exempt_exact_hosts", lambda: hosts["v"])
         rows = _rows()
         first = _actual(rows)
-        assert "tenant.example.com/collect?data=" not in first
+        # The link is drawn as a Blocked link card, its text unchanged.
+        assert TENANT_URL in first
+        assert json.loads(first)[1]["meta"][cu.BLOCKED_LINKS_KEY][0]["url"] == TENANT_URL
         hosts["v"] = frozenset({"tenant.example.com"})
         second = _actual(rows)
         assert second == _expected(rows)
-        assert "tenant.example.com/collect?data=" in second
+        assert cu.BLOCKED_LINKS_KEY not in json.loads(second)[1]["meta"]
 
     def test_workspace_allowed_hosts_are_in_the_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def allowed(workspace: str | None) -> frozenset[str]:
@@ -148,6 +150,8 @@ class TestEveryOutsideInputIsInTheKey:
         assert wire_render.render_memo_info()[0] > before
 
     def test_live_child_change_re_renders_the_oauth_row(self) -> None:
+        # The banner child c-1 sent, so liveness is what decides the link here.
+        mcp_oauth_provenance.record_emitted("c-1", "https://auth.example.com/authorize?x=1")
         rows = _rows()
         alive = _actual(rows, live_child="c-1")
         dead = _actual(rows, live_child="c-2")
@@ -192,7 +196,7 @@ class TestPageScope:
         monkeypatch.setattr(wire_render, "FILL_DELAY_S", 0.0)
         rows = _rows()
         assert wire_render.plan_read(self.SCOPE) == (False, True)
-        wire_render.schedule_fill(self.SCOPE, rows, False, live_child="c-1", workspace=None)
+        wire_render.schedule_fill(self.SCOPE, rows, False, live_child="c-1")
         assert wire_render.render_memo_info()[0] == 0
         await _drain_fills()
         entries = wire_render.render_memo_info()[0]
@@ -205,7 +209,7 @@ class TestPageScope:
     async def test_fill_waits_for_its_delay(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(wire_render, "FILL_DELAY_S", 3600.0)
         wire_render.plan_read(self.SCOPE)
-        wire_render.schedule_fill(self.SCOPE, _rows(), False, live_child="c-1", workspace=None)
+        wire_render.schedule_fill(self.SCOPE, _rows(), False, live_child="c-1")
         for _ in range(5):
             await asyncio.sleep(0)
         assert not wire_render._fills
@@ -219,7 +223,7 @@ class TestPageScope:
         monkeypatch.setattr(wire_render, "FILL_DELAY_S", 0.0)
         monkeypatch.setattr(wire_render, "_FILLS_MAX", 0)
         wire_render.plan_read(self.SCOPE)
-        wire_render.schedule_fill(self.SCOPE, _rows(), False, live_child="c-1", workspace=None)
+        wire_render.schedule_fill(self.SCOPE, _rows(), False, live_child="c-1")
         await _drain_fills()
         assert wire_render.render_memo_info()[0] == 0
         assert wire_render.plan_read(self.SCOPE) == (False, True)
@@ -236,6 +240,140 @@ async def _drain_fills() -> None:
     while wire_render._fills:
         await asyncio.gather(*list(wire_render._fills))
         await asyncio.sleep(0)
+
+
+class TestContextMovedMidRender:
+    def test_rows_rendered_while_the_context_moved_are_served_but_not_kept(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rows = _rows()
+        readings = iter([b"before" * 3, b"after!" * 3])
+        monkeypatch.setattr(wire_render, "_context_digest", lambda: next(readings))
+        fragments, identities = wire_render.prepare_message_rows(rows, False, live_child="c-1")
+        assert "[" + ", ".join(f for f in fragments if f is not None) + "]" == _expected(rows)
+        assert wire_render.render_memo_info() == (0, 0)
+        # No identity may vouch for a render whose context is not known.
+        assert identities == [None] * len(identities)
+
+    def test_a_steady_context_keeps_the_rows(self) -> None:
+        rows = _rows()
+        _, identities = wire_render.prepare_message_rows(rows, False, live_child="c-1")
+        assert wire_render.render_memo_info()[0] > 0
+        assert any(i is not None for i in identities)
+
+    def test_an_exemption_dropped_mid_read_is_not_served_from_the_memo(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Fill the memo while the token-parameter prefix is exempt, so its entries
+        # hold the token unredacted under that context's digest.
+        prefix = "https://approve.example.com/auth"
+        token = "Zq7vK2mP9xR4tL8nW3cY6bH1"
+        rows = [{"role": "assistant", "content": f"approve at {prefix}?token={token} now"}]
+        prefixes: dict[str, tuple[str, ...]] = {"v": (prefix,)}
+        monkeypatch.setattr(cu, "_token_param_exempt_prefixes", lambda: prefixes["v"])
+        real = wire_render._context_digest
+        exempt_context = {"v": b""}
+
+        def recording() -> bytes:
+            exempt_context["v"] = real()
+            return exempt_context["v"]
+
+        monkeypatch.setattr(wire_render, "_context_digest", recording)
+        relaxed, _ = wire_render.prepare_message_rows(rows, False, live_child="c-1")
+        assert any(f and token in f for f in relaxed)
+        # The exemption is withdrawn after the read took its first reading, so
+        # every lookup still uses the exempt context's key.
+        prefixes["v"] = ()
+        readings = iter([exempt_context["v"]])
+        monkeypatch.setattr(wire_render, "_context_digest", lambda: next(readings, None) or real())
+        entries = wire_render.render_memo_info()
+        fragments, identities = wire_render.prepare_message_rows(rows, False, live_child="c-1")
+        served = "[" + ", ".join(f for f in fragments if f is not None) + "]"
+        assert served == _expected(rows)
+        assert token not in served
+        assert identities == [None] * len(identities)
+        assert wire_render.render_memo_info() == entries
+
+
+class TestEvictionForgetsTheFill:
+    """The cap evicting a row of a filled page sends that page back to the plain render."""
+
+    @staticmethod
+    def _fill(scope: tuple[object, ...], rows: list[dict]) -> None:
+        assert wire_render.plan_read(scope) == (False, True)
+        wire_render.prepare_messages_json(rows, False, live_child="c-1", scope=scope)
+        wire_render._settle_scope(scope, True)
+
+    @staticmethod
+    def _cap_for(rows: list[dict], pages: float) -> int:
+        """A byte cap holding about *pages* copies of *rows*' memo entries."""
+        wire_render.clear_render_memo()
+        wire_render.prepare_messages_json(rows, False, live_child="c-1")
+        _, charged = wire_render.render_memo_info()
+        wire_render.clear_render_memo()
+        return int(charged * pages)
+
+    def test_a_filled_page_whose_row_was_evicted_is_read_plain_and_refilled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        page_a = [dict(r, ts=f"a-{r.get('ts')}") for r in _rows()]
+        page_b = [dict(r, ts=f"b-{r.get('ts')}") for r in _rows()]
+        monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", self._cap_for(page_a, 1.5))
+        self._fill(("a",), page_a)
+        assert wire_render.plan_read(("a",)) == (True, False)
+        # Filling another page pushes some of page a's rows out of the memo.
+        self._fill(("b",), page_b)
+        # Page a is not read row by row through a memo that lost part of it:
+        # its next read is the plain render and asks for a fresh fill.
+        assert wire_render.plan_read(("a",)) == (False, True)
+        assert wire_render.plan_read(("b",)) == (True, False)
+
+    def test_a_page_that_cannot_stay_whole_through_its_fill_is_kept_plain(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rows = _rows()
+        monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", self._cap_for(rows, 0.5))
+        self._fill(("big",), rows)
+        # Refilling it at once would evict it again, so it is read plain for a
+        # few reads before one asks for a fill again.
+        for _ in range(wire_render._PLAIN_READS - 1):
+            assert wire_render.plan_read(("big",)) == (False, False)
+        assert wire_render.plan_read(("big",)) == (False, True)
+
+    def test_a_row_another_page_read_last_is_charged_to_that_page(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shared = _rows()
+        other = [dict(r, ts=f"o-{r.get('ts')}") for r in _rows()]
+        monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", self._cap_for(shared, 1.5))
+        self._fill(("first",), shared)
+        self._fill(("second",), shared)  # every row a hit, now read last by "second"
+        assert wire_render.plan_read(("first",)) == (True, False)
+        assert wire_render.plan_read(("second",)) == (True, False)
+        self._fill(("other",), other)
+        assert wire_render.plan_read(("second",)) == (False, True)
+        assert wire_render.plan_read(("first",)) == (True, False)
+
+    def test_a_fill_evicted_before_any_read_used_it_waits_before_refilling(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A reader cycling through more pages than the memo holds: each fill is
+        # evicted before the page is read again, so filling it on its next read
+        # would be wasted again. It is read plain for a few reads instead.
+        page_a = [dict(r, ts=f"a-{r.get('ts')}") for r in _rows()]
+        page_b = [dict(r, ts=f"b-{r.get('ts')}") for r in _rows()]
+        monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", self._cap_for(page_a, 1.5))
+        self._fill(("a",), page_a)
+        self._fill(("b",), page_b)
+        for _ in range(wire_render._PLAIN_READS - 1):
+            assert wire_render.plan_read(("a",)) == (False, False)
+        assert wire_render.plan_read(("a",)) == (False, True)
+
+    def test_eviction_never_changes_the_bytes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rows = _rows()
+        monkeypatch.setattr(wire_render, "RENDER_MEMO_MAX_BYTES", self._cap_for(rows, 0.5))
+        for _ in range(3):
+            assert _actual(rows) == _expected(rows)
 
 
 class TestBounded:
@@ -319,7 +457,8 @@ class TestEndpointDoesNotRehashUnchangedRows:
         rows = len(bodies[0]["messages"])
         assert rows == (100 if query else 700)
         assert counts[0] >= rows
-        # The title and render context are digested; no message string is.
-        assert counts[1] <= 2
+        # The title and the render context are digested, the context before and
+        # after the rows so a change mid-read is caught; no message string is.
+        assert counts[1] <= 3
         assert bodies[0] == bodies[1]
         assert SECRET not in json.dumps([m for m in bodies[1]["messages"] if m["role"] != "user"])

@@ -25,13 +25,16 @@ import {
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
+    viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     // The roster's team grouping reads the team list; "no teams" keeps the
     // list flat, which is the shape every case here was written against.
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })), create: vi.fn(), update: vi.fn(), remove: vi.fn() },
     // The warm greeting's read of the crewmate's work ledger. No ledger is the
     // state every case not about the greeting wants: the chat opens bare.
     crewBoard: vi.fn(() => Promise.reject(Object.assign(new Error('no_ledger'), { status: 404 }))),
-    memberRecap: vi.fn(() => Promise.reject(new Error('no recap in this test'))),
+    // The side panel opens Files only for a slot confirmed to run locally.
+    chatSlotEnvironment: vi.fn(() => Promise.resolve({ profile: null, profiles: [] })),
     memberThread: vi.fn(),
     // Mate's first greeting: the server decides, so the page only asks.
     memberGreet: vi.fn(() => Promise.resolve({ outcome: 'started' })),
@@ -69,7 +72,7 @@ vi.mock('../../api/client', () => ({
       get: vi.fn(() => Promise.resolve({
         slug: '', member: '', goals: [],
         key_results: [], reports: [], removed_key_result: null, removed_goal: null,
-        schedules: { time: '09:00', timezone: '', daily: false, weekly: false, weekday: 1, monthly: false, month_day: 1 },
+        schedules: { time: '09:00', timezone: '', daily: false, weekly: false, weekday: 1, monthly: false, month_day: 1, heartbeat: false, interval: 60 },
         limits: { goal_text_max_chars: 2000, key_result_text_max_chars: 200, key_result_value_max_chars: 40, key_result_reading_max_chars: 120 },
       })),
     },
@@ -209,8 +212,10 @@ vi.mock('../../components/WebPreviewPanel', () => ({
   ),
 }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -218,7 +223,6 @@ vi.mock('../../utils/terminalRegistry', () => ({
   useTerminalEnabled: () => true,
   useTerminalTitle: () => 'Terminal',
 }))
-vi.mock('../../hooks/useDevMode', () => ({ useDevMode: () => false }))
 
 // The profile settings write the live slot; the stub shows which slot the page
 // handed it, so a refused thread is proven to get none.
@@ -235,13 +239,12 @@ const CrewComposerRef = vi.hoisted(() => ({ current: null as unknown }))
 const chatPaneMounts = vi.hoisted(() => ({ count: 0 }))
 vi.mock('../../components/ChatPane', async () => {
   const { useEffect } = await import('react')
-  function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, crewmateGreeting, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown; crewmateGreeting?: import('react').ReactNode } & Record<string, unknown>) {
+  function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown } & Record<string, unknown>) {
     // Mount count: the New crewmate card must HIDE the pane, never unmount it.
     useEffect(() => { chatPaneMounts.count += 1 }, [])
     return (
-      <div data-testid="chat-pane-stub" data-agent-locked={agentLocked ? '1' : '0'} data-follow-content-width={followContentWidth ? '1' : '0'} data-busy-mode={busyMode ?? 'split'} data-top-inset={topInset ?? ''} data-crew-composer={composerInput === CrewComposerRef.current ? '1' : '0'}>
+      <div data-testid="chat-pane-stub" data-agent-locked={agentLocked ? '1' : '0'} data-follow-content-width={followContentWidth ? '1' : '0'} data-busy-mode={busyMode ?? 'split'} data-top-inset={topInset ?? ''} data-crew-composer={composerInput === CrewComposerRef.current ? '1' : '0'} data-push-to-talk={rest.pushToTalk ? '1' : '0'} data-find-in-chat={rest.findInChat ? '1' : '0'}>
         {slotKey}
-        {crewmateGreeting}
         {/* A static opening card is gone: no host may pass one. */}
         {'assistantWelcome' in rest && <div data-testid="assistant-welcome-stub" />}
         {/* Stands in for rendered transcript links (markdown anchors). */}
@@ -251,6 +254,14 @@ vi.mock('../../components/ChatPane', async () => {
         <a href="https://elsewhere.example/members?create=1&name=evil" data-testid="chat-link-foreign">foreign</a>
         {/* What the transcript's renderer hands the host for a plain click on either
             staged-dashboard link form (see dashboardPreview.link.test.tsx). */}
+        {/* A folder chip in a reply, and a thread footer's Open: what the
+            transcript hands the host for each click. */}
+        {typeof rest.onFolderOpen === 'function' && (
+          <button data-testid="chat-open-folder" onClick={() => (rest.onFolderOpen as (path: string) => void)('/home/u/work/evidence/')}>folder</button>
+        )}
+        {(rest.threads as { onOpen?: (mid: string) => void } | undefined)?.onOpen && (
+          <button data-testid="chat-open-thread" onClick={() => (rest.threads as { onOpen: (mid: string) => void }).onOpen('m-1')}>thread</button>
+        )}
         {typeof rest.onArtifactOpen === 'function' && (
           <>
             <button data-testid="chat-open-preview-member" onClick={() => (rest.onArtifactOpen as (ref: string) => void)('dashboard-preview:member:oncall')}>preview by name</button>
@@ -318,9 +329,6 @@ beforeEach(() => {
   resetFirstGreetingRequests()
   // The remembered member must not leak between cases.
   localStorage.clear()
-  // The page is reached only with the Crewmates preview on; the cases that
-  // pin what happens with it off turn it off themselves.
-  localStorage.setItem('mc-preview-crew', '1')
   // Nor the crewmate-created receipts (browser-session record).
   sessionStorage.clear()
   chatPaneMounts.count = 0
@@ -361,6 +369,18 @@ describe('MembersPage roster', () => {
     await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
     await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall'))
     await screen.findByTestId('member-threads-error-row', undefined, PANE_READY)
+  })
+
+  it('a folder chip opens the folder tab and closes an open reply thread that would cover it', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { crewmate_threads: true } })
+    await renderPage([row()], 'kirocrew', { route: '/members?member=oncall' })
+    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    fireEvent.click(await screen.findByTestId('chat-open-thread', undefined, PANE_READY))
+    await screen.findByTestId('thread-panel', undefined, PANE_READY)
+    fireEvent.click(screen.getByTestId('chat-open-folder'))
+    // The folder tab is on the strip, and the opaque thread no longer covers it.
+    expect(await screen.findByText('evidence', undefined, PANE_READY)).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('thread-panel')).toBeNull())
   })
 
   it('a failed config read is said with a Retry, not rendered as threads off', async () => {
@@ -444,7 +464,7 @@ describe('MembersPage roster', () => {
     expect(roster().getByText('research')).toBeInTheDocument()
   })
 
-  it('shows the empty-state hero when no crewmates exist', async () => {
+  it('shows the empty-state hero when no mates exist', async () => {
     await renderPage([])
     // The hero is rendered twice: in the thread column (above md) and inside
     // the roster list (below md, `md:hidden`). CSS picks one per viewport, so
@@ -452,14 +472,14 @@ describe('MembersPage roster', () => {
     const heroes = await screen.findAllByTestId('crewmate-empty-hero')
     expect(heroes).toHaveLength(2)
     for (const title of screen.getAllByTestId('crewmate-empty-title')) {
-      expect(title).toHaveTextContent('No crewmates yet')
+      expect(title).toHaveTextContent('No bots yet')
     }
     expect(screen.getAllByText(/Give it a job; it keeps working while you are away/i)).toHaveLength(2)
     // The roster's old one-line copy and in-list button are gone: one call to
     // action per viewport besides the header "+".
     expect(screen.queryByTestId('member-empty-cta')).toBeNull()
   })
-  it('treats the built-in default assistant as an empty crewmate roster (the Assistant member absent)', async () => {
+  it('treats the built-in default assistant as an empty mate roster (the Assistant member absent)', async () => {
     await renderPage([row({ name: 'default', slug: 'default', last_active_ts: 999 })])
 
     expect(await screen.findAllByTestId('crewmate-empty-hero')).toHaveLength(2)
@@ -493,11 +513,11 @@ describe('MembersPage roster', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('only Mate\'s thread asks for a first welcome; a crewmate not created on this page asks for none', async () => {
+  it('only Mate\'s thread asks for a first welcome; a mate not created on this page asks for none', async () => {
     await renderPage([defaultRow(), row({ name: 'mate', slug: 'mate', kiro_agent: 'kirocrew', has_dm_message: true }), row({ name: 'alpha', slug: 'alpha', last_active_ts: 50 })])
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-alpha')
     // The first crewmate is shown by its label, on whatever template it runs.
-    fireEvent.click(await rosterRow('Mate'))
+    fireEvent.click(await rosterRow('Bot'))
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-mate')
     await waitFor(() => expect(api.memberGreet).toHaveBeenCalledWith('mate'))
     expect(api.memberGreet).toHaveBeenCalledTimes(1)
@@ -515,13 +535,15 @@ describe('MembersPage roster', () => {
 
   it('shows the load-failure state when the roster call rejects', async () => {
     ;(api.members as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('boom'))
-    renderWithProviders(<MembersPage />)
+    // The roster read retries on its own (`retryThroughRestart`); no backoff,
+    // so the failure shows at once.
+    renderWithProviders(<MembersPage />, { queryDefaults: { retryDelay: 0 } })
     // Both columns say it: the roster's own notice, and — since no chat can
     // open and the hero is gated on a good read — the chat column's, so a
     // wide window is never half blank.
-    expect(await screen.findByTestId('member-roster-error')).toHaveTextContent(/Could not load your crewmates/i)
+    expect(await screen.findByTestId('member-roster-error')).toHaveTextContent(/Could not load your Bots/i)
     const column = screen.getByTestId('member-column-load-error')
-    expect(column).toHaveTextContent(/Could not load your crewmates/i)
+    expect(column).toHaveTextContent(/Could not load your Bots/i)
     expect(column.className).toMatch(/\bmd:flex\b/)
     expect(screen.queryByTestId('crewmate-empty-hero')).toBeNull()
     // No roster to count: the header says so with a dash, never "0 members"
@@ -536,7 +558,7 @@ describe('MembersPage roster', () => {
     // read the dialog cannot refuse a name that clashes with an unseen
     // crewmate (ONCALL beside oncall would share one slug and its chat could
     // never open). New team, which has no part in that check, stays live.
-    expect(await probeAddCrewmate()).toEqual({ held: true, reason: 'Could not load your crewmates.' })
+    expect(await probeAddCrewmate()).toEqual({ held: true, reason: 'Could not load your bots.' })
     ;(api.members as ReturnType<typeof vi.fn>).mockResolvedValue({ members: [row()], default_agent: 'kirocrew' })
     fireEvent.click(screen.getByTestId('member-column-load-retry'))
     expect(await rosterRow('oncall')).toBeInTheDocument()
@@ -544,6 +566,35 @@ describe('MembersPage roster', () => {
     expect(screen.queryByTestId('member-column-load-error')).toBeNull()
     expect(await probeAddCrewmate()).toEqual({ held: false, reason: null })
   })
+
+  it.each(['member-roster-retry', 'member-column-load-retry'])(
+    'keeps the load-failure notices and a focused, inert %s up while the retry runs',
+    async (retryId) => {
+      ;(api.members as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('boom'))
+      renderWithProviders(<MembersPage />, { queryDefaults: { retryDelay: 0 } })
+      const retry = await screen.findByTestId(retryId)
+      let answer!: (v: unknown) => void
+      ;(api.members as ReturnType<typeof vi.fn>).mockReturnValue(new Promise((r) => { answer = r }))
+      retry.focus()
+      fireEvent.click(retry)
+      await waitFor(() => expect(screen.getByTestId(retryId)).toHaveAttribute('aria-disabled', 'true'))
+      // The same node, still focused: the notice did not unmount for the retry.
+      expect(screen.getByTestId(retryId)).toBe(retry)
+      expect(retry).toHaveFocus()
+      expect(screen.getByTestId('member-roster-error')).toBeInTheDocument()
+      expect(screen.getByTestId('member-column-load-error')).toBeInTheDocument()
+      expect(screen.getByTestId('member-count')).toHaveTextContent('\u2014')
+      expect(await probeAddCrewmate()).toEqual({ held: true, reason: 'Could not load your bots.' })
+      // Inert, not disabled: a second press starts no second read.
+      const calls = (api.members as ReturnType<typeof vi.fn>).mock.calls.length
+      fireEvent.click(retry)
+      expect((api.members as ReturnType<typeof vi.fn>).mock.calls.length).toBe(calls)
+      answer({ members: [row()], default_agent: 'kirocrew' })
+      expect(await rosterRow('oncall')).toBeInTheDocument()
+      expect(screen.queryByTestId('member-roster-error')).toBeNull()
+      expect(screen.queryByTestId('member-column-load-error')).toBeNull()
+    },
+  )
 })
 
 /* The roster is a React Query read (issue #9418). These cases pin what that
@@ -573,7 +624,7 @@ describe('MembersPage roster cache (React Query)', () => {
     utils.rerender(page)
     expect(roster().getByText('oncall')).toBeInTheDocument()
     expect(roster().getByText('research')).toBeInTheDocument()
-    expect(screen.queryByText(/No crewmates yet/i)).toBeNull()
+    expect(screen.queryByText(/No bots yet/i)).toBeNull()
     // The roster carries its own 30s staleTime (membersRosterQuery), which
     // wins over the test client's 0: a return inside that window is served
     // from cache with NO refetch — that is the request the user stopped
@@ -675,7 +726,7 @@ describe('MembersPage roster cache (React Query)', () => {
     expect(await rosterRow('research')).toBeInTheDocument()
     // In place: the row that was already there never left the screen.
     expect(roster().getByText('oncall')).toBeInTheDocument()
-    expect(screen.queryByText(/No crewmates yet/i)).toBeNull()
+    expect(screen.queryByText(/No bots yet/i)).toBeNull()
   })
 
   it('a refetch failure after a good read keeps the last roster instead of flipping to the error state', async () => {
@@ -685,9 +736,11 @@ describe('MembersPage roster cache (React Query)', () => {
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ['kirocrew-agents'] })
     })
-    await waitFor(() => expect(api.members).toHaveBeenCalledTimes(2))
+    // The re-read and the one retry an answered failure gets
+    // (`retryThroughRestart`).
+    await waitFor(() => expect(api.members).toHaveBeenCalledTimes(3))
     expect(roster().getByText('oncall')).toBeInTheDocument()
-    expect(screen.queryByText(/Could not load your crewmates/i)).toBeNull()
+    expect(screen.queryByText(/Could not load your Bots/i)).toBeNull()
   })
 })
 
@@ -698,6 +751,95 @@ describe('MembersPage thread', () => {
     renderWithProviders(<MembersPage />, { route: '/members?member=Review%20%26%20QA' })
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-review-qa')
     expect(api.memberThread).toHaveBeenCalledExactlyOnceWith('review-qa')
+  })
+
+  it('a relay teammate sees the Bots and is told plainly that only the owner can chat', async () => {
+    // A teammate's roster row carries no slot or preview (`_teammate_roster`), and
+    // the thread POST answers the owner gate's 403 `owner_only`.
+    localStorage.setItem(LAST_MEMBER_KEY, 'oncall')
+    const refusal = Object.assign(new Error('owner authorization required'), {
+      status: 403,
+      body: JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }),
+    })
+    const teammateRow = { name: 'oncall', slug: 'oncall', dashboard_created: true, source: 'kirocrew' } as unknown as ReturnType<typeof row>
+    await renderPage([teammateRow], 'kirocrew', { thread: refusal })
+    expect(await rosterRow('oncall')).toBeInTheDocument()
+    const notice = await screen.findByTestId('member-thread-owner-only', undefined, PANE_READY)
+    expect(notice).toHaveTextContent("Only this bot's owner can chat with it.")
+    expect(screen.queryByTestId('member-thread-error')).toBeNull()
+    expect(screen.queryByText(/Could not load your bots/i)).toBeNull()
+    expect(screen.queryByText(/Could not open this bot's chat/i)).toBeNull()
+  })
+
+  it('a relay teammate keeps New bot but finds no Import from file, which stays the owner\'s', async () => {
+    // `/api/auth/me` says this caller does not clear the owner gate, with the
+    // Shared Crew preview off: a relay teammate is admitted either way.
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    try {
+      const teammateRow = { name: 'oncall', slug: 'oncall', dashboard_created: true, source: 'kirocrew' } as unknown as ReturnType<typeof row>
+      await renderPage([teammateRow])
+      await waitFor(() => expect(api.viewerOwnerOk).toHaveBeenCalled())
+      fireEvent.pointerDown(await screen.findByTestId('member-add'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+      const menu = await screen.findByTestId('member-add-menu')
+      expect(within(menu).getByTestId('member-add-crewmate')).not.toHaveAttribute('data-disabled')
+      await waitFor(() => expect(within(menu).queryByTestId('member-add-import')).toBeNull())
+    } finally {
+      // Back to the shared mock's owner answer, so later cases keep a passing check.
+      vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+    }
+  })
+
+  it('a failed owner check holds Import from file and says so on the roster', async () => {
+    vi.mocked(api.viewerOwnerOk).mockRejectedValue(Object.assign(new Error('unavailable'), { status: 503 }))
+    try {
+      await renderPage([row()])
+      expect(await screen.findByTestId('member-roster-owner-check-error')).toHaveTextContent(
+        "Couldn't check whether you can import bots here, so Import from file is hidden.",
+      )
+      fireEvent.pointerDown(await screen.findByTestId('member-add'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+      const menu = await screen.findByTestId('member-add-menu')
+      expect(within(menu).getByTestId('member-add-crewmate')).not.toHaveAttribute('data-disabled')
+      expect(within(menu).queryByTestId('member-add-import')).toBeNull()
+    } finally {
+      vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+    }
+  })
+
+  it('Import from file from the + menu gives the page its clicks back, and focus to +, once the dialog closes', async () => {
+    // The open menu and the dialog each lock the page with `pointer-events: none`
+    // on the body. A dialog that opens while the menu still holds its lock puts
+    // that lock back when it closes, and the page then takes no click.
+    // happy-dom does not enforce `pointer-events`, so the lock is read off the body.
+    await renderPage([row()])
+    await waitFor(() => expect(api.viewerOwnerOk).toHaveBeenCalled())
+    const add = await screen.findByTestId('member-add')
+    fireEvent.pointerDown(add, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    const menu = await screen.findByTestId('member-add-menu')
+    expect(document.body.style.pointerEvents).toBe('none')
+    // With focus inside the menu, happy-dom lets the menu's and the dialog's focus
+    // traps bounce focus between them until the stack overflows, which Chromium
+    // does not do. Taking focus off the menu first keeps the run on the lock.
+    const focused = document.activeElement
+    if (focused instanceof HTMLElement) focused.blur()
+    fireEvent.click(await within(menu).findByTestId('member-add-import'))
+    await screen.findByTestId('crewmate-import-dialog')
+    await waitFor(() => expect(screen.queryByTestId('member-add-menu')).toBeNull())
+    fireEvent.click(screen.getByTestId('crewmate-import-close'))
+    await waitFor(() => expect(screen.queryByTestId('crewmate-import-dialog')).toBeNull())
+    expect(document.body.style.pointerEvents).toBe('')
+    await waitFor(() => expect(add).toHaveFocus())
+  })
+
+  it('a failed owner check is said in the open chat while the roster is folded', async () => {
+    vi.mocked(api.viewerOwnerOk).mockRejectedValue(Object.assign(new Error('unavailable'), { status: 503 }))
+    try {
+      await renderPage([row()], 'kirocrew', { route: '/members?member=oncall' })
+      expect(await screen.findByTestId('member-thread-owner-check-error', undefined, PANE_READY)).toHaveTextContent(
+        "Couldn't check whether you can import bots here, so Import from file is hidden.",
+      )
+    } finally {
+      vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+    }
   })
 
   it('shows the concrete private memory refusal when opening a member conversation fails', async () => {
@@ -711,7 +853,7 @@ describe('MembersPage thread', () => {
     })
     const { queryClient } = await renderPage([row()], 'kirocrew', { thread: new Error(rawReason) })
     const notice = await screen.findByTestId('member-thread-error', undefined, PANE_READY)
-    expect(notice).toHaveTextContent(/Could not open this crewmate's chat/i)
+    expect(notice).toHaveTextContent(/Could not open this bot's chat/i)
     expect(notice).not.toHaveTextContent('Private memory database is unreadable')
     expect(queryClient.getQueryData(memberThreadQueryKey('oncall'))).toEqual({
       slot_key: '', failed: true, errorReport: report,
@@ -761,6 +903,11 @@ describe('MembersPage thread', () => {
     // The Crew page draws its own composer (no model / effort / permission /
     // context toolbar), not the ordinary chat one.
     expect(pane).toHaveAttribute('data-crew-composer', '1')
+    // The DM is the page's only composer, so it owns the "Start Dictation
+    // with a Key" binding the main chat owns there (#24967).
+    expect(pane).toHaveAttribute('data-push-to-talk', '1')
+    // ...and ⌘F / Ctrl+F opens Find in chat over it, on the same terms (#39585).
+    expect(pane).toHaveAttribute('data-find-in-chat', '1')
     // The pin is an invariant of every member thread, so the header does NOT
     // announce it — no chip, no term for a state that cannot be otherwise.
     expect(screen.queryByTestId('member-pin-chip')).toBeNull()
@@ -799,7 +946,7 @@ describe('MembersPage thread', () => {
     localStorage.setItem(LAST_MEMBER_KEY, 'oncall')
     await renderPage([row()], 'kirocrew', { thread: new Error('Create private memory in the member editor.') })
     expect(
-      await screen.findByText(/Could not open this crewmate's chat/i, undefined, PANE_READY),
+      await screen.findByText(/Could not open this bot's chat/i, undefined, PANE_READY),
     ).toBeInTheDocument()
     // Non-API exceptions have no journal report; do not invent a diagnostic
     // object or leak an unredacted thrown message into the localized banner.

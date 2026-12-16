@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import inspect
 import pkgutil
+import re
 
 import pytest
 from test_chat_runner_composition_contract import (
@@ -131,7 +132,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_emit_mcp_oauth_request",
             "function",
-            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", server_name: 'str', oauth_url: 'str', card_owned: 'bool' = False, minted_by: 'str' = '') -> 'None'",
+            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", server_name: 'str', oauth_url: 'str', card_owned: 'bool' = False, minted_by: 'str' = '', session_id: 'str' = '') -> 'None'",
         ),
         (
             "_supersede_open_mcp_oauth_banners",
@@ -173,7 +174,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_resolve_refusal_fallback_target",
             "function",
-            "(refusal: \"'RefusalInfo | None'\") -> 'str'",
+            "(refusal: \"'RefusalInfo | None'\", client: 'Any') -> 'str'",
         ),
         ("_restore_refusal_fallback", "async function", "(slot: 'Any', client: 'Any') -> 'None'"),
         ("_sync_served_model", "function", "(slot: 'Any', client: 'Any') -> 'None'"),
@@ -294,13 +295,13 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_drop_stale_admissions",
             "function",
-            "(state: 'DashboardState', slot: '_ChatSlot') -> 'None'",
+            "(state: 'DashboardState', slot: '_ChatSlot', *, selected_id: 'str | None' = None) -> 'None'",
         ),
         ("_has_user_queued_followup", "function", "(slot: \"'_ChatSlot'\") -> 'bool'"),
         (
             "_mark_steer_row_state",
             "function",
-            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", message: 'str', new_state: 'str', siblings: 'list[str] | None' = None) -> 'None'",
+            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", message: 'str', new_state: 'str', siblings: 'list[str] | None' = None) -> 'str'",
         ),
         ("_queue_entry_is_orchestration", "function", "(item: 'dict') -> 'bool'"),
         (
@@ -311,11 +312,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_settle_consumed_steers",
             "function",
-            "(slot: \"'_ChatSlot'\", snapshot: 'str', state: \"'DashboardState | None'\" = None) -> 'None'",
+            "(slot: \"'_ChatSlot'\", snapshot: 'str', state: \"'DashboardState | None'\" = None)"
+            " -> \"'tuple[str, int] | None'\"",
         ),
     ),
     "tool_approval": (
-        ("_CREDENTIAL_HINT_CLASSES", "value", "frozenset"),
         ("_SPEC_HOOKS_UNREADABLE_BLOCK", "value", "str"),
         (
             "_audit_name_grant_refusal",
@@ -323,11 +324,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(*, session_key: 'str', slot: 'Any', event: 'Any', refusal: 'Refusal', tier: 'str') -> 'None'",
         ),
         ("_auto_approve_reason", "function", "(slot: 'Any', yolo_active: 'bool') -> 'str'"),
-        (
-            "_credential_tool_hint_for",
-            "async function",
-            "(reason: 'str', cause: 'str', subject: 'str' = '') -> 'str'",
-        ),
         ("_name_grant_refusal_for", "async function", "(event: 'object') -> 'Refusal | None'"),
         ("_native_crew_should_auto_approve", "function", "(native_tracker, state, slot) -> 'bool'"),
         ("_persistable_session_policy", "function", "(slot: 'Any', yolo_active: 'bool') -> 'str'"),
@@ -346,7 +342,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_folder_steering_turn",
             "function",
-            "(slot: 'Any', execution_context: 'Any', *, context_is_new: 'bool', provider_has_history: 'bool', needs_reinjection: 'bool') -> 'bool'",
+            "(slot: 'Any', execution_context: 'Any', *, context_is_new: 'bool', needs_reinjection: 'bool') -> 'bool'",
         ),
         (
             "_read_and_tighten_turn_execution",
@@ -373,7 +369,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_begin_local_turn_marker",
             "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', generation: 'int') -> 'None'",
+            "(state: 'DashboardState', slot: '_ChatSlot', generation: 'int', opener: "
+            "\"'dict[str, Any] | None'\" = None) -> 'None'",
         ),
         (
             "_clear_local_turn_marker",
@@ -385,7 +382,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_local_turn_opening_row",
             "function",
-            "(slot: '_ChatSlot') -> \"'dict[str, Any] | None'\"",
+            "(slot: '_ChatSlot', opener: \"'dict[str, Any] | None'\" = None) "
+            "-> \"'dict[str, Any] | None'\"",
         ),
         (
             "_retire_local_turn_marker",
@@ -398,7 +396,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_attach_turn_stats",
             "function",
-            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0) -> 'bool'",
+            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, first_event_ms: 'int' = 0, first_visible_ms: 'int' = 0) -> 'bool'",
         ),
         (
             "_context_usage_payload",
@@ -418,7 +416,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_emit_turn_metric",
             "function",
-            "(duration_ms: 'int | float | None', stop_reason: 'str | None', slot_key: 'str', *, elapsed_ms: 'int | float | None' = None, exhausted: 'bool' = False, usage: 'object' = None, model: 'str' = '', provider: 'str' = '') -> 'None'",
+            "(duration_ms: 'int | float | None', stop_reason: 'str | None', slot_key: 'str', *, elapsed_ms: 'int | float | None' = None, exhausted: 'bool' = False, usage: 'object' = None, model: 'str' = '', provider: 'str' = '', harness: 'str' = 'unknown', trigger: 'str' = 'other', owning_app: 'str' = '') -> 'None'",
         ),
         (
             "_emit_recovery_outcome",
@@ -428,11 +426,22 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "turn_stats_meta",
             "function",
-            "(elapsed_ms: 'int', credits: 'float', cost_usd: 'float', model: 'str' = '') -> 'dict[str, Any] | None'",
+            "(elapsed_ms: 'int', credits: 'float', cost_usd: 'float', model: 'str' = '', *, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False) -> 'dict[str, Any] | None'",
         ),
         ("_MAX_MODEL_ID_LEN", "value", "int"),
+        (
+            "_emit_ttft_metric",
+            "function",
+            "(t0: 'float', session_key: 'str', *, is_new: 'bool', resumed: 'bool') -> 'None'",
+        ),
+        ("_AbnormalTurnEvent", "class", ""),
+        (
+            "_persist_abnormal_turn_usage",
+            "async function",
+            "(slot: \"'_ChatSlot'\", client: 'object', session_key: 'str', *, elapsed_ms: 'int', stop_reason: 'str', since: 'object' = <object object>, usage: 'TurnUsage | None' = None, delivered: 'bool | None' = None, reasoning_effort: 'str' = '') -> 'bool'",
+        ),
     ),
-    "acp_recovery": (
+    "turn_failures": (
         ("_POISON_CANARY_PROMPT", "value", "str"),
         ("_POISON_CANARY_TIMEOUT_SECS", "value", "float"),
     ),
@@ -459,20 +468,26 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
         ("_STEER_NOTICE_BOUND_SECS", "value", "float"),
         ("_steer_repeat_loop_notice", "async function", "(client: 'Any', notice: 'str') -> 'bool'"),
+        ("_CREDENTIAL_HINT_CLASSES", "value", "frozenset"),
+        (
+            "_credential_tool_hint_for",
+            "async function",
+            "(reason: 'str', cause: 'str', subject: 'str' = '') -> 'str'",
+        ),
         (
             "_steer_policy_notice",
             "async function",
-            "(client: 'Any', title: 'str', reason: 'str', notices: 'list[str]', slot: 'Any' = None, state: 'Any' = None, *, cause: 'str' = 'policy') -> 'bool'",
+            "(client: 'Any', title: 'str', reason: 'str', notices: 'list[str]', slot: 'Any' = None, state: 'Any' = None, *, cause: 'str' = 'policy', hook_name: 'str' = '', reason_sent: 'bool' = False) -> 'bool'",
         ),
         (
             "_reject_attributed",
             "async function",
-            "(client: 'Any', request_id: 'Any', *, attribution: 'str') -> 'None'",
+            "(client: 'Any', request_id: 'Any', *, attribution: 'str', reason: 'str' = '') -> 'None'",
         ),
         (
             "_reject_hook_blocked",
             "async function",
-            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None) -> 'None'",
+            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None, refusal_causes: 'dict[tuple[str, str], str] | None' = None) -> 'None'",
         ),
         (
             "_reject_invalid_tool",
@@ -516,7 +531,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_native_subagent_close_all",
             "function",
-            "(state, slot, tracker, card_output=None) -> 'None'",
+            "(state, slot, tracker, card_output=None, error: 'str | None' = None) -> 'None'",
         ),
         (
             "_retain_terminal_native",
@@ -547,7 +562,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_prepare_spec_hooks",
             "async function",
-            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", client: 'Any', agent: 'str', *, is_new: 'bool') -> 'tuple[list, bool, str | None]'",
+            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", client: 'Any', agent: 'str', *, is_new: 'bool') -> 'tuple[list, bool | str, str | None]'",
         ),
         (
             "_notice_spec_hooks_run_nowhere",
@@ -561,11 +576,29 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
     ),
     "account_identity": (
+        ("_IdentityCheckRead", "class", ""),
         (
             "_retire_sessions_on_identity_change",
             "async function",
-            "(state: 'Any', *, unattended: 'bool' = False) -> 'None'",
+            "(state: 'Any', *, unattended: 'bool' = False) -> '_IdentityCheckRead | None'",
         ),
+        ("_PENDING_SWEEP_RETRY_SECS", "value", "float"),
+        (
+            "install_acquire_identity_check",
+            "function",
+            "(state: 'Any', *, clock: 'Callable[[], float]' = <built-in function monotonic>) -> 'None'",
+        ),
+        (
+            "_shared_check_still_covers",
+            "async function",
+            "(state: 'Any', shared: '_IdentityCheckRead') -> 'bool'",
+        ),
+        (
+            "_flag_stamp_mismatches_after_shared_check",
+            "async function",
+            "(state: 'Any', live: 'str') -> 'None'",
+        ),
+        ("_live_identity_fingerprint", "async function", "(state: 'Any') -> 'str | None'"),
         ("_mark_kiro_signed_out", "function", "(state: 'Any') -> 'None'"),
     ),
     "decisions_hooks": (
@@ -644,12 +677,16 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_RESUME_PREFETCH_MAX_LIVE", "value", "int"),
         ("_RESERVED", "value", "object"),
         ("_entry_arm_generation", "function", "(value: 'object') -> 'float'"),
-        ("_prewarm_allowance", "function", "() -> 'int'"),
-        ("_pressure_hold_blocks_prewarm", "function", "(state: \"'DashboardState'\") -> 'bool'"),
+        ("prewarms_beyond", "function", "(allowance: 'int') -> 'bool'"),
+        (
+            "trim_prefetches_for_pressure",
+            "async function",
+            "(sessions: 'Any', allowance: 'int') -> 'int'",
+        ),
         (
             "_evict_prefetches_beyond",
             "async function",
-            "(sessions: 'Any', limit: 'int', *, keep: 'str | None' = None, up_to_generation: 'float | None' = None) -> 'bool'",
+            "(sessions: 'Any', limit: 'int', *, keep: 'str | None' = None, up_to_generation: 'float | None' = None, ended: 'list[str] | None' = None) -> 'bool'",
         ),
         (
             "_admit_prefetch",
@@ -665,7 +702,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "schedule_eager_spawn",
             "function",
-            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", *, allow_resume: 'bool' = False, start_priority: 'StartPriority' = <StartPriority.BACKGROUND: 'bg'>) -> \"'asyncio.Task | None'\"",
+            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", *, allow_resume: 'bool' = False, start_priority: 'StartPriority' = <StartPriority.BACKGROUND: 'bg'>, on_ended: 'Callable[[Exception | None], None] | None' = None, focus_resume: 'bool' = False, debounce: 'float | None' = None) -> \"'asyncio.Task | None'\"",
         ),
         (
             "_slot_binding",
@@ -675,12 +712,12 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_eager_spawn",
             "async function",
-            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", *, allow_resume: 'bool' = False, signal_generation: 'float | None' = None, start_priority: 'StartPriority' = <StartPriority.BACKGROUND: 'bg'>) -> 'None'",
+            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", *, allow_resume: 'bool' = False, signal_generation: 'float | None' = None, start_priority: 'StartPriority' = <StartPriority.BACKGROUND: 'bg'>, on_ended: 'Callable[[Exception | None], None] | None' = None, focus_resume: 'bool' = False, debounce: 'float | None' = None) -> 'None'",
         ),
         (
             "_spawn_admitted_prefetch",
             "async function",
-            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", sessions: 'Any', session_key: 'str', _t0: 'float', *, kiro_agent: 'str | None', crew_alias: 'str', agent_model: 'str', allow_resume: 'bool', _bound: 'tuple', start_priority: 'StartPriority') -> 'None'",
+            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", sessions: 'Any', session_key: 'str', _t0: 'float', *, kiro_agent: 'str | None', crew_alias: 'str', agent_model: 'str', allow_resume: 'bool', _bound: 'tuple', start_priority: 'StartPriority', focus_resume: 'bool' = False, store_to_warm: 'str | None' = None) -> 'None'",
         ),
         (
             "_schedule_prefetch_ttl",
@@ -697,6 +734,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "function",
             "(state: \"'DashboardState'\") -> \"'list[asyncio.Task[None]]'\"",
         ),
+    ),
+    "prewarm_allowance": (
+        ("_prewarm_allowance", "function", "() -> 'int'"),
+        ("_prewarm_start_allowance", "function", "() -> 'int'"),
+        ("_pressure_hold_blocks_prewarm", "function", "(state: \"'DashboardState'\") -> 'bool'"),
     ),
     "prompt_assembly": (
         ("_strip_yaml_frontmatter", "function", "(content: 'str') -> 'str'"),
@@ -725,6 +767,26 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "function",
             "(message: 'str', state: 'DashboardState', slot: '_ChatSlot', session_key: 'str', project: 'str') -> 'tuple[str, int]'",
         ),
+        (
+            "_expand_prompt_mention_off_loop",
+            "async function",
+            "(message: 'str', state: 'DashboardState', slot: '_ChatSlot', *, project: 'str | None' = None) -> 'tuple[str, str]'",
+        ),
+        (
+            "_prewarm_startup_query",
+            "async function",
+            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", text: 'str', *, memory_store: 'str | None', execution_context: 'Any', prefetch_memory: 'bool' = False) -> 'None'",
+        ),
+        (
+            "_prefetch_session_memory_off_loop",
+            "async function",
+            "(builder: 'Any', text: 'str', *, workspace: 'str | None', memory_store: 'str | None') -> 'None'",
+        ),
+        (
+            "_embed_startup_query_off_loop",
+            "async function",
+            "(builder: 'Any', text: 'str', *, workspace: 'str | None', memory_store: 'str | None') -> 'None'",
+        ),
     ),
     "segment_flush": (
         ("_DIRECTIVE_SHAPED_RE", "value", "Pattern"),
@@ -733,7 +795,9 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_segment_row_meta",
             "function",
-            "(slot: '_ChatSlot', blocked_links: 'list[dict]', redactions: 'list[dict] | None' = None) -> 'dict | None'",
+            # text: keyword-only and defaulted, so every old caller keeps its shape.
+            "(slot: '_ChatSlot', redactions: 'list[dict] | None' = None,"
+            " *, text: 'str | None' = None) -> 'dict | None'",
         ),
         ("_SEGMENT_RAW_MAX_CHARS", "value", "int"),
         (
@@ -744,19 +808,21 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_redact_segment",
             "function",
-            "(slot: '_ChatSlot', text: 'str') -> 'tuple[str, list[dict], list[dict]]'",
+            "(slot: '_ChatSlot', text: 'str') -> 'tuple[str, list[dict]]'",
         ),
         (
             "_redact_segment_text",
             "function",
-            "(slot: '_ChatSlot', text: 'str') -> 'tuple[str, list[dict], list[dict]]'",
+            # _reveal_pending: keyword-only and defaulted, so every old caller keeps its shape.
+            "(slot: '_ChatSlot', text: 'str', *,"
+            " _reveal_pending: 'dict[str, str] | None' = None) -> 'tuple[str, list[dict]]'",
         ),
         ("_append_command_reply", "function", "(slot: '_ChatSlot', text: 'str') -> 'None'"),
         ("_TOOL_GROUP_ROLES", "value", "frozenset"),
         (
             "_flush_segment",
             "function",
-            "(state: 'DashboardState', slot: '_ChatSlot', assistant_text: 'str', *, broadcast: 'bool' = True, quiet_persist: 'bool' = False, interrupted: 'bool' = False) -> 'None'",
+            "(state: 'DashboardState', slot: '_ChatSlot', assistant_text: 'str', *, broadcast: 'bool' = True, quiet_persist: 'bool' = False, interrupted: 'bool' = False) -> 'dict[str, Any]'",
         ),
         (
             "_schedule_widget_registration",
@@ -776,7 +842,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_consume_pending_reset",
             "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', *, allow_discard: 'bool' = False) -> 'bool'",
+            "(state: 'DashboardState', slot: '_ChatSlot', *, allow_discard: 'bool' = False,"
+            " own_turn: 'bool' = False) -> 'bool'",
         ),
     ),
     "slash_commands": (
@@ -788,7 +855,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_answer_slash_without_channel",
             "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', session_key: 'str', command: 'str') -> 'str'",
+            "(state: 'DashboardState', slot: '_ChatSlot', session_key: 'str', command: 'str', "
+            "message: 'str' = '') -> 'str'",
         ),
         (
             "_handle_workflow_command",
@@ -809,11 +877,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
     "app_agent_binding": (
         ("app_agent_binding_applies", "function", "(slot: \"'_ChatSlot'\") -> 'bool'"),
         (
-            "_app_agent_start_dirs",
-            "function",
-            "(state: \"'DashboardState'\", session_key: 'str', project: 'str | None') -> 'tuple[str | None, ...]'",
-        ),
-        (
             "_retire_app_agent_session",
             "async function",
             "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", session_key: 'str') -> 'None'",
@@ -825,9 +888,9 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
         ("_app_agent_host_allowed", "function", "(provider: 'Any') -> 'bool'"),
         (
-            "_app_agent_turn_host_allowed",
+            "_app_agent_turn_backend",
             "async function",
-            "(state: \"'DashboardState'\", session_key: 'str', cfg: \"'KiroCrewConfig | None'\") -> 'bool'",
+            "(state: \"'DashboardState'\", session_key: 'str', cfg: \"'KiroCrewConfig | None'\") -> 'str | None'",
         ),
     ),
     "queue_cycle": (
@@ -903,7 +966,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_drain_parked_queues",
             "async function",
-            "(state: 'DashboardState', slot_keys: 'list[str]') -> 'None'",
+            "(state: 'DashboardState', slot_keys: 'list[str]', *, signout_drain: 'bool' = False) -> 'None'",
         ),
         (
             "drain_idle_parent_queue_for_stall",
@@ -919,6 +982,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
         ("_REPLAYS_COMPLETION_KEY", "value", "str"),
         (
+            "idle_slot_admits_drain",
+            "function",
+            "(state: 'DashboardState', slot: '_ChatSlot') -> 'bool'",
+        ),
+        (
             "subagents_hold_user_messages",
             "function",
             "(state: 'DashboardState', session_key: 'str') -> 'bool'",
@@ -926,10 +994,30 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_start_next_queued_turn",
             "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', *, allow_user_during_subagents: 'bool' = False, required_queue_id: 'str | None' = None, predecessor_actor: 'str' = '', predecessor_turn_id: 'str' = '', end_batch: 'bool' = False) -> 'bool'",
+            "(state: 'DashboardState', slot: '_ChatSlot', *, allow_user_during_subagents: 'bool' = False, signout_drain: 'bool' = False, required_queue_id: 'str | None' = None, predecessor_actor: 'str' = '', predecessor_turn_id: 'str' = '', end_batch: 'bool' = False) -> 'bool'",
         ),
     ),
+    "turn_entry": (
+        (
+            "_turn_start_priority",
+            "function",
+            "(*, user_origin: 'bool', crew_log_actor: 'str', provenance_restored: 'bool', start_background: 'bool' = False) -> 'StartPriority'",
+        ),
+    ),
+    "turn_reply_seams": (
+        ("_turn_reply_segments", "function", "(turn: \"'_ChatTurn'\") -> 'list[str]'"),
+        ("_turn_full_reply_text", "function", "(turn: \"'_ChatTurn'\") -> 'tuple[str, str]'"),
+    ),
 }
+
+
+#: A default object's address in its repr: lowercase on POSIX, zero-padded uppercase on Windows.
+_ADDRESS = re.compile(r" at 0x[0-9A-Fa-f]+>")
+
+
+def _without_address(shown: str) -> str:
+    """*shown* with a default object's address dropped: it differs per process."""
+    return _ADDRESS.sub(">", shown)
 
 
 def test_the_owner_set_is_the_package() -> None:
@@ -962,8 +1050,17 @@ def test_a_moved_name_keeps_its_base_shape_and_owner(
     if kind == "value":
         assert type(obj).__name__ == signature
     elif kind != "class":
-        assert str(inspect.signature(obj)) == signature  # type: ignore[arg-type]
+        # A sentinel default shows its address, which differs per process.
+        shown = str(inspect.signature(obj))  # type: ignore[arg-type]
+        assert _without_address(shown) == signature
     assert getattr(_owner(owner), name) is obj
+
+
+def test_a_default_objects_address_is_dropped_in_either_spelling() -> None:
+    """The check above reads a signature the same way on POSIX and on Windows."""
+    for address in ("0x7f8d7451b2d0", "0x000001A9BFA701B0"):
+        shown = f"(since: object = <object object at {address}>)"
+        assert _without_address(shown) == "(since: object = <object object>)"
 
 
 def test_the_owners_define_functions_for_the_sweeps_to_check() -> None:

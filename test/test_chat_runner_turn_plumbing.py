@@ -17,7 +17,7 @@ What is pinned, over ``_run_chat`` and every owner function whose first paramete
   by its copy onto the turn, unless the store is itself that read (``x = turn.x``);
 * a name a closure writes is never bare, so it is never aliased either;
 * no closure of the turn declares a ``nonlocal``;
-* after a function awaits a phase (a ``_turn_*`` coroutine), a name the phase may have
+* after a function awaits a phase (a ``_turn_*`` or ``_on_*`` coroutine), a name the phase may have
   changed on the turn is read bare only after its reload (``x = turn.x``), on every path to
   the read, an exception's included;
 * reading a value the turn never set raises ``UnboundLocalError``.
@@ -397,6 +397,7 @@ _CUT_FROM_RUN_CHAT: dict[str, tuple[str, ...]] = {
     "turn_reply_seams": (
         "_persist_partial_reply",
         "_record_abnormal_turn_usage",
+        "_stamp_abnormal_turn_footer",
         "_attach_abnormal_turn_stats",
         "_flush_text_stream",
         "_flush_thinking_stream",
@@ -444,15 +445,14 @@ def test_every_function_cut_from_run_chat_takes_the_turn_first() -> None:
 
 
 def test_the_async_guards_reach_every_function_cut_from_run_chat() -> None:
-    """Each cut function is one the async rule reads, in a file it scans (from the ASTs
-    ``_functions`` parses, so no second read of the turn's source)."""
-    from test_no_config_dir_in_async import _ASYNC_CHECKED_FILES, _takes_the_turn
+    """Each cut function is one the async rule reads (from the ASTs ``_functions``
+    parses, so no second read of the turn's source). The rule scans every module in
+    the package, so the file is always in scope."""
+    from test_no_config_dir_in_async import _takes_the_turn
 
     parsed = dict(_functions())
     unreached = []
     for stem, names in _CUT_FROM_RUN_CHAT.items():
-        if f"dashboard/chat_turn/{stem}.py" not in _ASYNC_CHECKED_FILES:
-            unreached.append(stem)
         for name in names:
             node = parsed.get(name)
             if node is None or not (
@@ -473,7 +473,6 @@ def test_the_config_dir_guard_reads_a_function_that_takes_the_turn(
     planted = "def _cut(turn):\n    config_dir()\n\n\ndef _not_cut(slot):\n    config_dir()\n"
     (tmp_path / "planted.py").write_text(planted, encoding="utf-8")
     monkeypatch.setattr(guard, "SRC", tmp_path)
-    monkeypatch.setattr(guard, "_ASYNC_CHECKED_FILES", ["planted.py"])
     with pytest.raises(AssertionError) as caught:
         guard.TestNoConfigDirInAsync().test_update_layout_channel_helpers_never_maintain()
     assert "planted.py:2 in async _cut()" in str(caught.value)
@@ -508,12 +507,12 @@ def _bare_reads(nodes: list[ast.AST]) -> Iterator[ast.Name]:
 
 
 def phase_writes(functions: list[tuple[str, ast.AST]]) -> dict[str, frozenset[str]]:
-    """What each phase (an async ``_turn_*`` owner function) may leave changed on the turn: its
-    own ``turn.x`` stores, copies included, and those of every phase it awaits."""
+    """What each phase (an async ``_turn_*`` or ``_on_*`` owner function) may leave changed on
+    the turn: its own ``turn.x`` stores, copies included, and those of every phase it awaits."""
     phases = {
         name: fn
         for name, fn in functions
-        if isinstance(fn, ast.AsyncFunctionDef) and name.startswith("_turn_")
+        if isinstance(fn, ast.AsyncFunctionDef) and name.startswith(("_turn_", "_on_"))
     }
     own = {
         name: frozenset(
@@ -707,6 +706,14 @@ def test_no_read_after_a_phase_sees_a_value_the_phase_replaced() -> None:
     functions = list(_functions())
     writes = phase_writes(functions)
     assert "_turn_open" in writes, "the turn's opening phase moved; this check went stale"
+    arms = {
+        "_on_tool_call",
+        "_on_tool_call_update",
+        "_on_tool_result",
+        "_on_permission_request",
+        "_on_permission_prompt",
+    }
+    assert arms <= set(writes), sorted(arms - set(writes))
     found, calls = [], []
     for name, fn in functions:
         rule = StaleReads(writes)

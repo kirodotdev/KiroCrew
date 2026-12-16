@@ -11,12 +11,13 @@ shipped decider is pinned here on both sides of that contract.
 from __future__ import annotations
 
 import asyncio
+import importlib
 from types import SimpleNamespace
 
 import pytest
 
 from kiro_crew import constants
-from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
+from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE
 from kiro_crew.messaging import approval
 from kiro_crew.messaging.approval import (
     DENY,
@@ -27,6 +28,7 @@ from kiro_crew.messaging.approval import (
     open_approval,
     reset_for_tests,
 )
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 SESSION = "whatsapp:kirocrew:direct:447700900000"
 
@@ -132,12 +134,13 @@ class TestTextReplyDecider:
         assert decider.last_deny_cause == ""
 
     @pytest.mark.asyncio
-    async def test_an_undelivered_prompt_is_an_immediate_deny_with_no_cause(self):
-        """No renderer opened the request (muted conversation): denied at once,
-        and NOT as a timeout -- nothing expired."""
+    async def test_an_undelivered_prompt_sets_the_undeliverable_cause(self):
+        """No renderer opened the request (muted conversation): denied at once
+        with the undeliverable cause -- the prompt was host-blocked, not expired,
+        so the driver steers the right attribution."""
         decider = TextReplyApprovalDecider(SESSION, timeout_s=5.0)
         assert await decider(_event()) is False
-        assert decider.last_deny_cause == ""
+        assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_UNDELIVERABLE
 
 
 class TestSessionDecider:
@@ -146,19 +149,34 @@ class TestSessionDecider:
         monkeypatch.setattr(approval, "APPROVAL_TIMEOUT_S", 0.01)
         pending = PendingApprovals("webex")
         decider = SessionApprovalDecider(pending, session_key="webex:a@b.com")
+        pending.reserve("webex:a@b.com", 1)
         assert await decider(_event(1)) is False
         assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_TIMEOUT
         # The registry's own API keeps its bool contract and exposes the cause.
+        pending.reserve("webex:a@b.com", 2)
         assert await pending.decide_with_cause("webex:a@b.com", _event(2)) == (
             False,
             DENY_CAUSE_APPROVAL_TIMEOUT,
         )
+        pending.reserve("webex:a@b.com", 3)
         assert (await pending.decide_with_cause("webex:a@b.com", _event(3)))[0] is False
+
+    @pytest.mark.asyncio
+    async def test_an_undelivered_prompt_is_denied_at_once_as_undeliverable(self):
+        """No renderer reserved the request (a muted conversation's
+        SilentRenderer drops the prompt): denied now with the undeliverable
+        cause, not after the full window as an expiry."""
+        pending = PendingApprovals("webex")
+        decider = SessionApprovalDecider(pending, session_key="webex:a@b.com")
+        assert await asyncio.wait_for(decider(_event(1)), timeout=FALLBACK_TIMEOUT_SECS) is False
+        assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_UNDELIVERABLE
+        assert pending.has_pending("webex:a@b.com") is False
 
     @pytest.mark.asyncio
     async def test_a_click_records_no_cause(self):
         pending = PendingApprovals("webex")
         decider = SessionApprovalDecider(pending, session_key="webex:a@b.com")
+        pending.reserve("webex:a@b.com", 1)
         task = asyncio.create_task(decider(_event(1)))
         await asyncio.sleep(0)
         assert pending.resolve("webex:a@b.com", False, request_id=1) is True
@@ -185,10 +203,12 @@ class TestButtonDeciders:
 
         monkeypatch.setattr(discord_renderer, "_APPROVAL_TIMEOUT_S", 0.01)
         decider = discord_renderer.DiscordApprovalDecider(session_key="discord:1")
+        decider.register_nonce(decider.key("discord:1", "r1"))
         assert await decider(_event("r1")) is False
         assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_TIMEOUT
         # A press records no cause.
         monkeypatch.setattr(discord_renderer, "_APPROVAL_TIMEOUT_S", 5.0)
+        decider.register_nonce(decider.key("discord:1", "r2"))
         task = asyncio.create_task(decider(_event("r2")))
         await asyncio.sleep(0)
         discord_renderer.DiscordApprovalDecider._REGISTRY[
@@ -218,9 +238,11 @@ class TestButtonDeciders:
 
         monkeypatch.setattr(telegram_renderer, "_APPROVAL_TIMEOUT_S", 0.01)
         decider = telegram_renderer.TelegramApprovalDecider(session_key="telegram:1")
+        decider.arm(decider.key("telegram:1", "r1"), "n1")
         assert await decider(_event("r1")) is False
         assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_TIMEOUT
         monkeypatch.setattr(telegram_renderer, "_APPROVAL_TIMEOUT_S", 5.0)
+        decider.arm(decider.key("telegram:1", "r2"), "n2")
         task = asyncio.create_task(decider(_event("r2")))
         await asyncio.sleep(0)
         telegram_renderer.TelegramApprovalDecider._REGISTRY[
@@ -235,11 +257,121 @@ class TestButtonDeciders:
 
         monkeypatch.setattr(teams_approvals, "APPROVAL_TIMEOUT_SECS", 0.01)
         decider = teams_approvals.TeamsApprovalDecider(session_key="teams:1")
+        decider.arm("r1", "n1")
         assert await decider(_event("r1")) is False
         assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_TIMEOUT
         monkeypatch.setattr(teams_approvals, "APPROVAL_TIMEOUT_SECS", 5.0)
+        decider.arm("r2", "n2")
         task = asyncio.create_task(decider(_event("r2")))
         await asyncio.sleep(0)
         decider._futures["r2"].set_result(False)
         assert await task is False
         assert decider.last_deny_cause == ""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("module", "window", "decider_name"),
+        [
+            ("kiro_crew.discord.renderer", "_APPROVAL_TIMEOUT_S", "DiscordApprovalDecider"),
+            ("kiro_crew.telegram.renderer", "_APPROVAL_TIMEOUT_S", "TelegramApprovalDecider"),
+            ("kiro_crew.teams.approvals", "APPROVAL_TIMEOUT_SECS", "TeamsApprovalDecider"),
+        ],
+        ids=["discord", "telegram", "teams"],
+    )
+    async def test_an_unreserved_request_is_denied_at_once_as_undeliverable(
+        self, monkeypatch, module, window, decider_name
+    ):
+        """No renderer reserved the request (a muted conversation's
+        SilentRenderer drops the prompt): denied now with the undeliverable
+        cause, not after the full window as an expiry."""
+        mod = importlib.import_module(module)
+        # A regression waits out this window and reports an expiry; keep it under --timeout.
+        monkeypatch.setattr(mod, window, FALLBACK_TIMEOUT_SECS)
+        decider = getattr(mod, decider_name)(session_key="channel:1")
+        assert await decider(_event("r1")) is False
+        assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_UNDELIVERABLE
+
+    @pytest.mark.asyncio
+    async def test_teams_abandoned_card_sets_undeliverable_cause(self):
+        """An abandoned Teams card means the prompt never reached the user;
+        the cause must be undeliverable, not timeout, and a subsequent human
+        click records no cause."""
+        from kiro_crew.teams import approvals as teams_approvals
+
+        decider = teams_approvals.TeamsApprovalDecider(session_key="teams:1")
+        decider.abandon("r-aband")
+        assert await decider(_event("r-aband")) is False
+        assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_UNDELIVERABLE
+        # A human button-click after a fresh arm records no cause.
+        decider.arm("r-click", "nonce-1")
+        task = asyncio.create_task(decider(_event("r-click")))
+        await asyncio.sleep(0)
+        decider._futures["r-click"].set_result(False)
+        assert await task is False
+        assert decider.last_deny_cause == ""
+
+    @pytest.mark.asyncio
+    async def test_discord_undelivered_prompt_sets_undeliverable_cause(self):
+        """A prompt the channel refused is denied with the undeliverable cause,
+        whether the refusal lands before or during the wait, and a press on a
+        later prompt that reuses the key records no cause."""
+        from kiro_crew.discord import renderer as discord_renderer
+
+        cls = discord_renderer.DiscordApprovalDecider
+        decider = cls(session_key="discord:1")
+        key = cls.key("discord:1", "r-und")
+        cls.register_nonce(key)
+        cls.refuse_undelivered(key)
+        assert await decider(_event("r-und")) is False
+        assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_UNDELIVERABLE
+        assert key not in cls._UNDELIVERED
+        # Refusal recorded while the wait is already running.
+        cls.register_nonce(key)
+        task = asyncio.create_task(decider(_event("r-und")))
+        await asyncio.sleep(0)
+        cls.refuse_undelivered(key)
+        assert await task is False
+        assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_UNDELIVERABLE
+        # Same key, real Deny press: no cause.
+        nonce = cls.register_nonce(key)
+        task = asyncio.create_task(decider(_event("r-und")))
+        await asyncio.sleep(0)
+        assert cls.resolve_global(key, False, nonce=nonce) is True
+        assert await task is False
+        assert decider.last_deny_cause == ""
+        # A stale mark from an unadopted refusal does not survive a re-arm.
+        cls.register_nonce(key)
+        cls.refuse_undelivered(key)
+        cls.register_nonce(key)
+        assert key not in cls._UNDELIVERED
+        cls.retire(key)
+
+    @pytest.mark.asyncio
+    async def test_telegram_undelivered_prompt_sets_undeliverable_cause(self):
+        from kiro_crew.telegram import renderer as telegram_renderer
+
+        cls = telegram_renderer.TelegramApprovalDecider
+        decider = cls(session_key="telegram:1")
+        key = cls.key("telegram:1", "r-und")
+        cls.arm(key, "n1")
+        cls.refuse_undelivered(key)
+        assert await decider(_event("r-und")) is False
+        assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_UNDELIVERABLE
+        assert key not in cls._UNDELIVERED
+        cls.arm(key, "n2")
+        task = asyncio.create_task(decider(_event("r-und")))
+        await asyncio.sleep(0)
+        cls.refuse_undelivered(key)
+        assert await task is False
+        assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_UNDELIVERABLE
+        cls.arm(key, "n3")
+        task = asyncio.create_task(decider(_event("r-und")))
+        await asyncio.sleep(0)
+        assert cls.resolve_global(key, False, nonce="n3") is True
+        assert await task is False
+        assert decider.last_deny_cause == ""
+        # An unadopted refusal swept at turn end leaves no mark behind.
+        cls.arm(key, "n4")
+        cls.refuse_undelivered(key)
+        cls.discard_session("telegram:1")
+        assert key not in cls._UNDELIVERED

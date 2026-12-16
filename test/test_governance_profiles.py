@@ -10,6 +10,8 @@ from __future__ import annotations
 import errno
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -18,6 +20,7 @@ import pytest
 
 from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.platform.governance import resolve
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture
@@ -265,7 +268,7 @@ def test_cold_store_transient_error_recovers_on_metadata_change(profiles_dir, mo
     # entry to preserve) a transient read error yields an unbound deny-all →
     # cron surface policy-only. The fingerprint IS committed (NOT uncached — the
     # old uncache hack re-ran iterdir/read_text on every hot-path resolve, an
-    # event-loop wedge GPT flagged). Recovery is therefore picked up the normal
+    # event-loop wedge). Recovery is therefore picked up the normal
     # hot-reload way: when the file's metadata changes again, the next access
     # reloads and the real profile takes effect.
     import os
@@ -364,12 +367,16 @@ def test_unreadable_runtime_reload_fails_closed_bind_preserving(profiles_dir, mo
     assert resolve(None, prof3, "tools", "read").permitted
 
 
-def test_unreadable_reload_commits_fingerprint_no_reread_storm(profiles_dir, monkeypatch):
-    # HIGH (GPT pass 1 #2): a PERSISTENTLY unreadable profile must NOT force a
+def test_unreadable_reload_commits_fingerprint_no_reread_storm(
+    profiles_dir, monkeypatch, manual_clock
+):
+    # A PERSISTENTLY unreadable profile must NOT force a
     # re-read (iterdir + read_text) on EVERY synchronous resolve — that runs on the
     # event loop (hooks.on_tool_call) and can wedge the gateway on a slow FS. After
     # the first unrecoverable reload, the fingerprint is committed, so subsequent
-    # resolves with unchanged file metadata do NOT re-enter _reload.
+    # resolves with unchanged file metadata do NOT re-enter _reload. The file still
+    # opens here, so the clock is frozen: the store's re-open never comes due.
+    manual_clock.install(monkeypatch, gp)
     import os
     from pathlib import Path
 
@@ -411,7 +418,7 @@ def test_unreadable_reload_commits_fingerprint_no_reread_storm(profiles_dir, mon
 
 
 def test_reload_publishes_valid_update_while_other_profile_unreadable(profiles_dir, monkeypatch):
-    # HIGH (GPT pass 3): a valid TIGHTENING of profile A must be published even when
+    # A valid TIGHTENING of profile A must be published even when
     # profile B is unreadable in the same reload. The whole-store rollback would
     # have discarded A's update (kept the old permissive A). Per-profile handling
     # publishes A's update; B fails CLOSED (bind-preserving deny-all), staying bound
@@ -521,7 +528,7 @@ def test_malformed_profile_fails_closed_and_recovers_on_metadata_change(profiles
 
 
 def test_directory_unenumerable_preserves_last_known_good(profiles_dir, monkeypatch):
-    # HIGH (GPT pass 2): a directory iterdir() OSError on a WARM store must NOT
+    # A directory iterdir() OSError on a WARM store must NOT
     # clear the bind index to policy-only. The prior snapshot is preserved.
     from pathlib import Path
 
@@ -570,11 +577,15 @@ def test_missing_profiles_dir_is_absent_no_warning(profiles_dir, monkeypatch, ca
     gp.reset_store()
     with caplog.at_level(logging.WARNING, logger="kiro_crew.platform.governance_profiles"):
         assert gp.resolve_active_scope("cli_chat") is None
-    assert not [r for r in caplog.records if r.levelno == logging.WARNING], caplog.records
+    assert not [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.platform.governance_profiles" and r.levelno == logging.WARNING
+    ], caplog.records
 
 
 def test_cold_start_dir_error_governed_boot_aborts(profiles_dir, monkeypatch):
-    # HIGH (GPT pass 2): a NON-FileNotFoundError directory error at COLD start
+    # A NON-FileNotFoundError directory error at COLD start
     # (unreadable EXISTING dir, no prior snapshot) must NOT silently clear to
     # policy-only and pass the boot assertion. It is flagged unrecoverable so a
     # governed fleet boot-aborts.
@@ -773,7 +784,6 @@ def test_warm_store_non_blocking_under_contention_serves_prior_snapshot(profiles
     # passes even when the served snapshot is empty (a fail-open; see
     # test_cold_store_contention_never_serves_ungoverned_permit).
     import os
-    import time
 
     path = profiles_dir / "cron.json"
     path.write_text(
@@ -791,19 +801,41 @@ def test_warm_store_non_blocking_under_contention_serves_prior_snapshot(profiles
     store = gp._STORE
     assert store._snap.loaded
 
-    # Bump mtime so the fingerprint differs (forcing the reload path), then hold the
-    # reload lock as if another thread were mid-reload.
+    # Bump mtime to force the reload path, with the reload lock held by "another thread".
     st = path.stat()
     os.utime(path, (st.st_atime, st.st_mtime + 5))
-    assert store._lock.acquire(blocking=False)
-    try:
-        started = time.monotonic()
-        prof = gp.resolve_active_scope("cron:j:r")
-        elapsed = time.monotonic() - started
-    finally:
-        store._lock.release()
+    real_lock = store._lock
+    acquires: list[tuple[bool, float]] = []
+    caller = threading.get_ident()
 
-    assert elapsed < 1.0, f"a warm caller must not block on the reload lock ({elapsed:.2f}s)"
+    class _HeldElsewhere:
+        """The reload lock as another thread holds it; other threads get the real one."""
+
+        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+            if threading.get_ident() != caller:
+                return real_lock.acquire(blocking, timeout)
+            acquires.append((blocking, timeout))
+            assert not blocking, f"a warm caller blocked on the reload lock ({timeout=})"
+            return False
+
+        def release(self) -> None:
+            if threading.get_ident() != caller:
+                return real_lock.release()
+            raise AssertionError("released a reload lock it never took")
+
+        def __enter__(self) -> bool:
+            return self.acquire()
+
+        def __exit__(self, *exc: object) -> None:
+            self.release()
+
+    store._lock = _HeldElsewhere()
+    try:
+        prof = gp.resolve_active_scope("cron:j:r")
+    finally:
+        store._lock = real_lock
+
+    assert acquires == [(False, -1)], "a warm caller must try the reload lock once, non-blocking"
     # And it served the PRIOR (coherent, still-restrictive) snapshot — not nothing.
     assert (
         prof is not None
@@ -964,7 +996,7 @@ class _ChmodStat:
         return getattr(self._real, name)
 
 
-def test_unreadable_profile_recovers_on_ctime_change(profiles_dir, monkeypatch):
+def test_unreadable_profile_recovers_on_ctime_change(profiles_dir, monkeypatch, manual_clock):
     # A chmod that FIXES perms on an unreadable profile changes ctime but NOT
     # mtime/size — so the fingerprint must include ctime, else the unreadable
     # fallback (deny-all) stays cached forever and the profile never recovers its
@@ -976,7 +1008,9 @@ def test_unreadable_profile_recovers_on_ctime_change(profiles_dir, monkeypatch):
     # the kernel stamps ctime from a coarse clock, so a chmod issued within the
     # same tick as the preceding ``utime`` leaves ``st_ctime_ns`` unchanged, and a
     # test that waited for the filesystem to move it was measuring timestamp
-    # granularity (and skipping most runs), not the store.
+    # granularity (and skipping most runs), not the store. The read is refused at
+    # ``read_text`` only, so the frozen clock keeps the store's re-open from seeing it.
+    manual_clock.install(monkeypatch, gp)
     path = profiles_dir / "cron.json"
     path.write_text(
         json.dumps(
@@ -1038,6 +1072,128 @@ def test_unreadable_profile_recovers_on_ctime_change(profiles_dir, monkeypatch):
     assert reads["ok"] >= 1, "a ctime-only change must force a re-read"
     assert prof is not None and prof.name == "cron"
     assert resolve(None, prof, "tools", "read").permitted
+
+
+_CRON_READ = {
+    "name": "cron",
+    "bind": {"type": "surface", "id": "cron"},
+    "tools": {"mode": "allow", "allow": ["read"]},
+}
+
+
+def test_unreadable_profile_recovers_when_it_opens_again_with_no_metadata_change(
+    profiles_dir, monkeypatch
+):
+    # On Windows ``st_ctime_ns`` is the creation time, so removing a deny ACE moves
+    # nothing the fingerprint reads. The refusal is made at ``Path.open`` (the
+    # call a deny ACE fails, and the one ``read_text`` makes), so lifting it moves
+    # no stat field: only the store re-opening the file can see the fix.
+    path = profiles_dir / "cron.json"
+    _write(profiles_dir, "cron", _CRON_READ)
+    gp.reset_store()
+    prof = gp.resolve_active_scope("cron:j:r")
+    assert prof is not None and resolve(None, prof, "tools", "read").permitted
+
+    real_open = Path.open
+    state = {"denied": True}
+    target = str(path)
+
+    def _open(self, *a, **k):
+        if str(self) == target and state["denied"]:
+            raise PermissionError(errno.EACCES, "Access is denied", target)
+        return real_open(self, *a, **k)
+
+    monkeypatch.setattr(Path, "open", _open)
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    denied = gp.resolve_active_scope("cron:j:r")
+    assert denied is not None and not resolve(None, denied, "tools", "read").permitted
+    store = gp._STORE
+    assert "cron" in store.snapshot().fallback_profiles
+
+    # ``raising=False`` so a build without the re-open fails on the recovery
+    # assertion below, the behaviour under test, rather than on this patch.
+    monkeypatch.setattr(gp, "_UNREADABLE_PROBE_S", 0, raising=False)
+    reloads = {"n": 0}
+    real_reload = store._reload
+
+    def _counting_reload(directory):
+        reloads["n"] += 1
+        return real_reload(directory)
+
+    monkeypatch.setattr(store, "_reload", _counting_reload)
+    # Still denied: each due re-open fails, and a failed one reloads nothing.
+    for _ in range(3):
+        held = gp.resolve_active_scope("cron:j:r")
+        assert held is not None and not resolve(None, held, "tools", "read").permitted
+    assert reloads["n"] == 0, "a file that still fails to open must not reload the profiles"
+
+    state["denied"] = False
+    prof = gp.resolve_active_scope("cron:j:r")
+    assert reloads["n"] == 1
+    assert prof is not None and resolve(None, prof, "tools", "read").permitted
+    assert "cron" not in store.snapshot().fallback_profiles
+
+
+def test_warm_path_opens_no_profile_without_one_that_failed_to_open(profiles_dir, monkeypatch):
+    # A folder with no unreadable profile pays nothing, and a profile that fails
+    # only on its encoding opens fine, so it is not re-opened either.
+    _write(profiles_dir, "cron", _CRON_READ)
+    (profiles_dir / "bad.json").write_bytes(b'{"name": "bad", "x": "\xff"}')
+    gp.reset_store()
+    gp.resolve_active_scope("cron:j:r")
+    assert gp._STORE.snapshot().fallback_profiles == {"bad"}
+
+    monkeypatch.setattr(gp, "_UNREADABLE_PROBE_S", 0)
+    real_open = Path.open
+    opened: list = []
+
+    def _open(self, *a, **k):
+        if self.parent == profiles_dir:
+            opened.append(self.name)
+        return real_open(self, *a, **k)
+
+    monkeypatch.setattr(Path, "open", _open)
+    for _ in range(3):
+        gp.resolve_active_scope("cron:j:r")
+    assert opened == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows ACLs (icacls)")
+def test_unreadable_profile_recovers_after_a_real_windows_acl_fix(profiles_dir, monkeypatch):
+    path = profiles_dir / "cron.json"
+    _write(profiles_dir, "cron", _CRON_READ)
+    gp.reset_store()
+    prof = gp.resolve_active_scope("cron:j:r")
+    assert prof is not None and resolve(None, prof, "tools", "read").permitted
+
+    everyone = "*S-1-1-0"
+
+    def _icacls(*args: str) -> None:
+        subprocess.run(
+            ["icacls", str(path), *args],
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+
+    _icacls("/deny", f"{everyone}:(RD)")
+    try:
+        st = path.stat()
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        denied = gp.resolve_active_scope("cron:j:r")
+        assert denied is not None and not resolve(None, denied, "tools", "read").permitted
+        assert "cron" in gp._STORE.snapshot().fallback_profiles
+        fingerprint = gp._dir_fingerprint(profiles_dir)
+    finally:
+        _icacls("/remove:d", everyone)
+    if gp._dir_fingerprint(profiles_dir) != fingerprint:
+        pytest.skip("this Python's st_ctime_ns moved with the ACL change")
+
+    monkeypatch.setattr(gp, "_UNREADABLE_PROBE_S", 0, raising=False)
+    prof = gp.resolve_active_scope("cron:j:r")
+    assert prof is not None and resolve(None, prof, "tools", "read").permitted
+    assert "cron" not in gp._STORE.snapshot().fallback_profiles
 
 
 def test_index_published_atomically_as_one_snapshot(profiles_dir):
@@ -1277,7 +1433,7 @@ def test_extends_missing_parent_still_denies_its_surface(profiles_dir):
     # resolves to deny-all (fail-closed), not None (which would fall through to
     # the policy ceiling alone, bypassing operator narrowing). Mirrors
     # test_invalid_profile_with_valid_bind_still_denies_its_surface for the
-    # Pass-2 (extends) path. (security-review blocking finding.)
+    # Pass-2 (extends) path.
     _write(
         profiles_dir,
         "cron",
@@ -1413,7 +1569,6 @@ def test_the_cold_load_barrier_never_blocks_the_event_loop(profiles_dir, monkeyp
     their own thread, and a loop caller keeps the unresolved fail-closed answer.
     """
     import asyncio
-    import time
 
     (profiles_dir / "host.json").write_text(
         json.dumps(
@@ -1428,21 +1583,36 @@ def test_the_cold_load_barrier_never_blocks_the_event_loop(profiles_dir, monkeyp
     try:
         store = gp._STORE
         assert not store._snap.loaded, "precondition: the store must be cold"
-        assert store._lock.acquire(blocking=False), "precondition: own the reload lock"
+        real_lock = store._lock
+        assert real_lock.acquire(blocking=False), "precondition: own the reload lock"
+        loop_thread = threading.get_ident()
+        blocking_acquires: list[tuple[bool, float]] = []
+
+        class _RefusingLock:
+            """The store's lock, refusing any BLOCKING acquire on the thread under test."""
+
+            def acquire(self, blocking=True, timeout=-1):
+                if threading.get_ident() == loop_thread and (blocking or timeout != -1):
+                    blocking_acquires.append((blocking, timeout))
+                    return False
+                return real_lock.acquire(blocking, timeout)
+
+            def release(self):
+                real_lock.release()
+
         try:
+            monkeypatch.setattr(store, "_lock", _RefusingLock())
 
             async def _resolve_on_the_loop():
-                started = time.monotonic()
-                prof = gp.resolve_active_scope(gp.HOST_SESSION_KEY)
-                return time.monotonic() - started, prof
+                return gp.resolve_active_scope(gp.HOST_SESSION_KEY)
 
-            elapsed, prof = asyncio.run(_resolve_on_the_loop())
+            prof = asyncio.run(_resolve_on_the_loop())
         finally:
-            store._lock.release()
+            real_lock.release()
 
-        assert elapsed < gp._COLD_LOAD_WAIT_S / 2, (
-            f"a loop-thread caller waited {elapsed:.2f}s for a cold load another "
-            f"thread owned; the barrier must be confined to off-loop callers"
+        assert blocking_acquires == [], (
+            f"a loop-thread caller waited on the reload lock {blocking_acquires} for a "
+            f"cold load another thread owned; the barrier must be confined to off-loop callers"
         )
         assert prof is not None and prof.name.startswith(
             "_deny_all_unloaded"
@@ -1555,9 +1725,7 @@ def test_resolution_is_checked_before_bind_lookups(profiles_dir, monkeypatch):
     assert not looked_up, "resolution must be checked BEFORE any bind lookup"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # fallback_profile_names — visibility into which profiles are deny-all fallbacks
-# ──────────────────────────────────────────────────────────────────────────
 
 
 def test_fallback_profile_names_empty_on_valid_profiles(profiles_dir):
@@ -1802,179 +1970,8 @@ def test_fallback_profile_names_bind_preserved_unreadable(profiles_dir, monkeypa
     # First load succeeds.
     assert gp.fallback_profile_names() == frozenset()
 
-    # Make unreadable and bump mtime.
     _make_read_text_raise(monkeypatch, path, OSError("permission denied"))
     st = path.stat()
     os.utime(path, (st.st_atime, st.st_mtime + 5))
 
     assert "host" in gp.fallback_profile_names()
-
-
-# ── Configurable loosened fallback (policy top-level ``fallback``): when a
-#    profile FILE is unusable, an enterprise ceiling may substitute a looser
-#    profile than deny-all — e.g. deny only channels + apps, leave the basic
-#    operational planes (subagent/cron/heartbeat, tools, commands, fs, network) to
-#    the ceiling. Default (no ``fallback`` declared) stays deny-all. ──
-
-
-def test_policy_fallback_key_parses_into_ceiling():
-    from kiro_crew.platform.context import PlatformCompositionError
-    from kiro_crew.platform.governance import parse_policy
-
-    # Absent → None: the deny-all default is preserved (public edition unchanged).
-    c0 = parse_policy({"version": 1, "boot": {"fail_closed": True}})
-    assert c0.fallback_profile is None
-
-    # Present → a Profile that lists ONLY channels + apps (both denied), leaving
-    # every other plane ABSENT so the ceiling alone governs it.
-    c1 = parse_policy(
-        {
-            "version": 1,
-            "boot": {"fail_closed": True},
-            "fallback": {
-                "channels": {"members": {"mode": "allow", "allow": []}},
-                "apps": {"mode": "allow", "allow": []},
-            },
-        }
-    )
-    assert c1.fallback_profile is not None
-    # The two named planes are governed (present) and denied…
-    assert "channels" in c1.fallback_profile.controls
-    assert "apps" in c1.fallback_profile.controls
-    assert not resolve(None, c1.fallback_profile, "apps", "some-app").permitted
-    # …every unlisted plane is ABSENT, so the profile does not narrow it (the
-    # ceiling governs → permitted at the profile level).
-    assert "tools" not in c1.fallback_profile.controls
-    assert "capabilities.spawn" not in c1.fallback_profile.controls
-    assert resolve(None, c1.fallback_profile, "tools", "read").permitted
-    assert resolve(None, c1.fallback_profile, "capabilities.spawn", "researcher").permitted
-
-    # Non-dict fallback → fail closed at boot.
-    with pytest.raises(PlatformCompositionError):
-        parse_policy({"version": 1, "boot": {"fail_closed": True}, "fallback": []})
-    # A STRUCTURAL key inside the fallback (extends/name/bind/updates/fallback/…)
-    # would be silently dropped by _parse_controls, so it must fail closed rather
-    # than vanish — e.g. `fallback: {"extends": "lockdown"}` losing its intent.
-    with pytest.raises(PlatformCompositionError):
-        parse_policy(
-            {"version": 1, "boot": {"fail_closed": True}, "fallback": {"extends": "lockdown"}}
-        )
-    # An unknown scope INSIDE the fallback fails closed exactly like a real
-    # profile would (the fallback is parsed with the same scope validation).
-    with pytest.raises(PlatformCompositionError):
-        parse_policy(
-            {
-                "version": 1,
-                "boot": {"fail_closed": True},
-                "fallback": {"capabilities": {"zzz_not_a_scope": {"enabled": False}}},
-            }
-        )
-
-
-def _install_ceiling(monkeypatch, ceiling):
-    """Point governance_profiles' current_context() at a ceiling for the test."""
-    import types
-
-    from kiro_crew.platform import context as ctx_mod
-
-    monkeypatch.setattr(
-        ctx_mod, "current_context", lambda: types.SimpleNamespace(governance=ceiling)
-    )
-
-
-def test_unusable_profile_uses_declared_loosened_fallback(profiles_dir, monkeypatch):
-    # With a ceiling that declares a loosened fallback (deny only channels+apps),
-    # an unusable profile FILE falls back to THAT profile, NOT deny-all: the basic
-    # operational planes stay permitted, only channels + apps are denied.
-    from kiro_crew.platform.governance import parse_policy
-
-    ceiling = parse_policy(
-        {
-            "version": 1,
-            "boot": {"fail_closed": True},
-            "fallback": {
-                "channels": {"members": {"mode": "allow", "allow": []}},
-                "apps": {"mode": "allow", "allow": []},
-            },
-        }
-    )
-    _install_ceiling(monkeypatch, ceiling)
-
-    # Schema-invalid profile bound to the cron surface → unusable → fallback.
-    _write(
-        profiles_dir,
-        "cron",
-        {"name": "cron", "bind": {"type": "surface", "id": "cron"}, "tools": {"mode": "banana"}},
-    )
-    prof = gp.resolve_active_scope("cron:job-1:run-1")
-    assert prof is not None, "bound surface must resolve to the loosened fallback, not None"
-    # Only channels + apps are denied by the fallback…
-    assert "channels" in prof.controls and "apps" in prof.controls
-    assert not resolve(None, prof, "apps", "some-app").permitted
-    # …the basic operational planes are left to the ceiling (NOT deny-all'd).
-    assert resolve(
-        None, prof, "capabilities.spawn", "researcher"
-    ).permitted, "spawn must stay available under the loosened fallback"
-    assert resolve(None, prof, "tools", "read").permitted
-
-
-def test_unusable_profile_defaults_to_deny_all_without_declared_fallback(profiles_dir, monkeypatch):
-    # No declared fallback (governance present but fallback_profile is None) →
-    # deny-all is preserved: the public/default posture is unchanged.
-    from kiro_crew.platform.governance import parse_policy
-
-    _install_ceiling(monkeypatch, parse_policy({"version": 1, "boot": {"fail_closed": True}}))
-    _write(
-        profiles_dir,
-        "cron",
-        {"name": "cron", "bind": {"type": "surface", "id": "cron"}, "tools": {"mode": "banana"}},
-    )
-    prof = gp.resolve_active_scope("cron:job-1:run-1")
-    assert prof is not None
-    assert not resolve(None, prof, "tools", "read").permitted
-    assert not resolve(None, prof, "capabilities.spawn", "researcher").permitted  # deny-all
-
-
-def test_declared_fallback_applies_after_governance_composes(profiles_dir, monkeypatch):
-    # Boot-order race guard: if the store is first touched BEFORE governance
-    # composes, an unusable profile bakes deny-all. Once governance composes with a
-    # declared fallback, the NEXT resolve must pick it up WITHOUT any file mtime
-    # change — the fallback token folded into the freshness key forces one reload.
-    # Without that token the baked deny-all would persist until a file changed,
-    # silently ignoring the declared fallback (the boot-order race the fix closes).
-    import types
-
-    from kiro_crew.platform import context as ctx_mod
-    from kiro_crew.platform.governance import parse_policy
-
-    _write(
-        profiles_dir,
-        "cron",
-        {"name": "cron", "bind": {"type": "surface", "id": "cron"}, "tools": {"mode": "banana"}},
-    )
-
-    # Phase 1: governance not composed yet → deny-all baked into the snapshot.
-    monkeypatch.setattr(ctx_mod, "current_context", lambda: types.SimpleNamespace(governance=None))
-    prof1 = gp.resolve_active_scope("cron:job-1:run-1")
-    assert prof1 is not None
-    assert not resolve(None, prof1, "capabilities.spawn", "researcher").permitted
-
-    # Phase 2: governance composes with a declared loosened fallback. NO file change.
-    ceiling = parse_policy(
-        {
-            "version": 1,
-            "boot": {"fail_closed": True},
-            "fallback": {
-                "channels": {"members": {"mode": "allow", "allow": []}},
-                "apps": {"mode": "allow", "allow": []},
-            },
-        }
-    )
-    monkeypatch.setattr(
-        ctx_mod, "current_context", lambda: types.SimpleNamespace(governance=ceiling)
-    )
-    prof2 = gp.resolve_active_scope("cron:job-1:run-1")
-    assert prof2 is not None
-    assert resolve(
-        None, prof2, "capabilities.spawn", "researcher"
-    ).permitted, "declared fallback must apply once governance composes, without a file change"

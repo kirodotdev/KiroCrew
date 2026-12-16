@@ -23,6 +23,9 @@ from kiro_crew import platform_compat
 from kiro_crew.cloud.connect import FARGATE_HEALTH_PATH
 from kiro_crew.deploy.engine import tool_spawn_env
 from kiro_crew.instances.constants import (
+    CONNECT_TIMEOUT_CEILING_SECS as _CONNECT_TIMEOUT_CEILING_SECS,
+)
+from kiro_crew.instances.constants import (
     DEFAULT_CONNECT_TIMEOUT_SECS as _DEFAULT_CONNECT_TIMEOUT_SECS,
 )
 from kiro_crew.instances.constants import DEFAULT_PROBE_FAILURE_THRESHOLD as _PROBE_FAILS
@@ -33,6 +36,7 @@ from kiro_crew.instances.ssh_tunnel_manager_child_text import (
     _LOOPBACK,
     _SSH_AUTH_SIGNALS,
     _SSH_BIND_SIGNALS,
+    _SSH_MACHINE_STOPPED_SIGNALS,
     _SSH_TRANSPORT_DROP_SIGNALS,
     _SSM_BIND_SIGNALS,
     _SSM_CREDENTIAL_SIGNALS,
@@ -43,14 +47,25 @@ from kiro_crew.instances.ssh_tunnel_manager_child_text import (
     _build_ssm_tunnel_argv,
     _first_hit,
     _sanitize_banner,
+    _ssh_cannot_listen_on,
     _ssm_close_reason,
     _strip_benign_ssh_noise,
 )
 from kiro_crew.instances.token_mint import (
     PROXY_TOOL_MISSING_SIGNALS,
-    proxy_tool_missing_message,
+    RefusedAws,
+    left_off_plugin_folder,
+    left_off_plugin_message,
+    proxy_tool_missing_cause,
+    refused_aws_message,
+    refused_plugin_folder,
+    refused_plugin_message,
     ssh_spawn_argv_env,
+    under_group_leader,
+    with_proxy_output,
 )
+from kiro_crew.managed_env.remote import _MINT_LINE
+from kiro_crew.sandbox import without_python_env
 
 #: The manager's own logger: this code logs under the facade module's name.
 logger = logging.getLogger("kiro_crew.instances.ssh_tunnel_manager")
@@ -76,6 +91,17 @@ _MAX_STDERR_CHARS = 2000
 #: is bounded; what the drain captured is kept either way.
 _STDERR_DRAIN_GRACE_SECS = 2.0
 
+#: How long _terminate waits for the child to settle after each signal.
+_TERMINATE_WAIT_SECS = 5.0
+#: How long an already-exited child gets for its pipes to close before the
+#: survivors still holding them are treated as a live forward.
+_EXITED_SETTLE_SECS = 1.0
+#: How long a probe-forced teardown may take before the still-running forward
+#: is logged as stuck. Above the worst case of _terminate's bounded waits.
+_PROBE_TEARDOWN_CONFIRM_SECS = 30.0
+#: Poll cadence while waiting for a terminated child to settle.
+_SETTLE_POLL_SECS = 0.05
+
 # Bound on retained SSM stdout, at parity with the stderr cap. The SSM child's
 # stdout is drained concurrently for the whole session (see _drain_stdout), so
 # this is what keeps a service that streams into that pipe from growing memory.
@@ -90,6 +116,11 @@ _STDOUT_READ_CHUNK = 4096
 #: refused broadcast pgid, a protected Windows descendant, a permission error.
 #: Each means "not delivered", so the caller falls back to the single-process kill.
 _TREE_KILL_UNDELIVERED = (ProcessLookupError, PermissionError, OSError, ValueError, AttributeError)
+
+#: Fire-and-forget tasks this module starts. The event loop keeps only a weak
+#: reference to a task, so one nothing else holds can be garbage-collected
+#: mid-run; each is held here until it finishes.
+_BACKGROUND_TASKS: set["asyncio.Task[None]"] = set()
 
 
 class TunnelState(enum.Enum):
@@ -107,6 +138,11 @@ class TunnelState(enum.Enum):
 TunnelState.__module__ = "kiro_crew.instances.ssh_tunnel_manager"
 
 
+#: ``TunnelStatus.error_code`` for an SSM forward IAM refused: the profile's role
+#: lacks ``ssm:StartSession`` on the target.
+SSM_START_SESSION_DENIED = "ssm_start_session_denied"
+
+
 @dataclass
 class TunnelStatus:
     """Serializable snapshot of one instance's tunnel (never holds the token)."""
@@ -116,6 +152,9 @@ class TunnelStatus:
     local_port: int = 0
     remote_port: int = 0
     error: str = ""
+    #: A machine-readable cause the dashboard words for itself, with ``error`` kept
+    #: as the raw detail under it. Empty when no such cause is known.
+    error_code: str = ""
     connected_at: float = 0.0
     diagnosis: dict | None = None  # last failure-diagnosis ladder result
     # Fargate only: the local URL of the crew's turn API, what the card shows in
@@ -154,6 +193,8 @@ class TunnelStatus:
             d["diagnosis"] = self.diagnosis
         if self.turn_url:
             d["turn_url"] = self.turn_url
+        if self.error_code:
+            d["error_code"] = self.error_code
         return d
 
 
@@ -202,6 +243,12 @@ class _SshTunnel:
         # (instance_id) on a proven end-to-end probe success so the manager can
         # clear the self-heal attempt counter once the forward is verified live.
         self._on_healthy: Callable[[str], None] | None = None
+        # Optional seam, assigned the same way: True only when the owner reads
+        # ``instances.connect_timeout_secs`` into this tunnel's budget, so a
+        # readiness timeout may tell the user to raise it. A tunnel built
+        # without that setting (the desktop client-only tunnel keeper) leaves it
+        # False, and its timeout message never names a setting it ignores.
+        self._timeout_tunable = False
         self._transport = transport  # "ssh" or "ssm"
         self._ssm_target = ssm_target
         self._aws_profile = aws_profile
@@ -215,6 +262,7 @@ class _SshTunnel:
         self._probe_failed = False  # set when the health probe forced teardown
         self._stopping = False
         self._stderr_buf = ""
+        self._own_bind_failed = False  # set by _drain_stderr, read by _exit_error
         # SSM only: the child's close notices go to stdout, so that pipe is
         # drained concurrently for the whole session by _stdout_task rather than
         # read once after exit. A second pipe read only at exit would deadlock a
@@ -225,7 +273,27 @@ class _SshTunnel:
         # _stderr_task too. ssh writes a line there for every forwarded connection
         # the far end refuses, so a long-lived tunnel fills the OS buffer.
         self._stderr_task: asyncio.Task | None = None  # type: ignore[type-arg]
+        # POSIX only: the process group the spawned child leads, read at spawn
+        # while the child is still un-reaped so the id cannot name anyone else's
+        # group. Descendants stay in this group after the child exits -- SSM's
+        # ``session-manager-plugin``, or an ssh ``ProxyCommand``/``ProxyJump``
+        # process -- and ``os.getpgid`` of the reaped child cannot name
+        # it, so _terminate addresses a survivor through this id.
+        self._child_pgid: int | None = None
+        # Windows SSM only: the wrapper's creation time, read at spawn. Windows
+        # records no group, and ``taskkill /T`` cannot walk a tree whose root has
+        # exited, so _reap_recorded_group drains what the exited wrapper still
+        # anchors through this identity instead.
+        self._child_start_time: str | None = None
         self._child_path = ""  # the PATH the last spawned child was given
+        # The environment ssh_spawn_argv_env returned with the ssh argv. _build_argv
+        # leaves it here and _spawn_argv_env takes it off again.
+        self._ssh_spawn_env: dict[str, str] | None = None
+        self._refused_plugin = ""  # refused_plugin_message() at the last ssh spawn
+        self._left_off_plugin = ""  # left_off_plugin_message() at the last SSM spawn
+        self._refused_aws = RefusedAws("", "")  # refused_aws_message() at the last ssh spawn
+        # refused_plugin_folder(), else left_off_plugin_folder(), at the last ssh spawn
+        self._refused_plugin_dir = RefusedAws("", "")
         self.status = TunnelStatus(
             instance_id=instance_id,
             local_port=local_port,
@@ -246,7 +314,11 @@ class _SshTunnel:
         return self._transport
 
     def _build_argv(self) -> list[str]:
-        """Build the transport-specific supervised child argv."""
+        """Build the transport-specific supervised child argv.
+
+        For ssh it also leaves the environment ``ssh_spawn_argv_env`` returned on
+        ``_ssh_spawn_env``, for :meth:`_spawn_argv_env` to spawn with.
+        """
         if self._transport == "ssm":
             return _build_ssm_tunnel_argv(
                 self._ssm_target,
@@ -255,12 +327,48 @@ class _SshTunnel:
                 profile=self._aws_profile,
                 region=self._aws_region,
             )
-        argv, _env = ssh_spawn_argv_env(
+        argv, self._ssh_spawn_env = ssh_spawn_argv_env(
             _build_ssh_tunnel_argv(
                 self._ssh_host, self._local_port, self._remote_port, compression=self._compression
             )
         )
+        # Read in this worker thread, since _exit_error runs on the event loop.
+        self._refused_plugin = refused_plugin_message()
+        self._refused_aws = refused_aws_message()
+        self._refused_plugin_dir = refused_plugin_folder(self._refused_plugin)
+        if not self._refused_plugin_dir.message:
+            self._refused_plugin_dir = left_off_plugin_folder(self._refused_plugin)
         return argv
+
+    def _spawn_argv_env(self) -> tuple[list[str], dict[str, str]]:
+        """The child's argv and the environment to spawn it with, as one worker-thread step.
+
+        The ssh child starts with the environment ``ssh_spawn_argv_env`` returned
+        with its argv. The SSM child starts with ``tool_spawn_env`` of the resolved
+        ``aws`` head, without the gateway's Python interpreter settings: aws-cli v1
+        is Python, and they would make it import the gateway's packages instead.
+
+        ``_build_argv`` leaves the ssh environment on ``_ssh_spawn_env`` and this
+        takes it off again, so ``_build_argv`` keeps returning only the argv. Two
+        starts of one tunnel object at the same time would share that field; every
+        connection attempt builds its own object.
+        """
+        self._ssh_spawn_env = None
+        try:
+            argv = self._build_argv()
+            env = self._ssh_spawn_env
+        finally:
+            # Only the child needs it: nothing stays on the tunnel, also when
+            # _build_argv raises after leaving it here.
+            self._ssh_spawn_env = None
+        if env is None:
+            env = tool_spawn_env(argv[0])
+        if self._transport == "ssm":
+            env = without_python_env(env)
+            # Read in this worker thread, since _ssm_exit_error runs on the event loop.
+            # Both heads are absolute, so the plugin's verdict is on this child's PATH.
+            self._left_off_plugin = left_off_plugin_message()
+        return argv, env
 
     async def start(self) -> bool:
         """Spawn the tunnel child and wait until the local forward is reachable.
@@ -274,12 +382,14 @@ class _SshTunnel:
         self._stopping = False
         self.status.state = TunnelState.CONNECTING
         self.status.error = ""
+        self.status.error_code = ""
         # Built in a worker thread: both branches resolve their argv head
         # absolutely (aws: PATH scan + well-known install dirs; ssh: PATH scan),
         # which probes the filesystem — synchronous work that must not run on the
         # gateway event loop, where a stalled network mount on PATH would
-        # freeze every request and heartbeat.
-        argv = await asyncio.to_thread(self._build_argv)
+        # freeze every request and heartbeat. The environment to spawn with comes
+        # back from the same step.
+        argv, spawn_env = await asyncio.to_thread(self._spawn_argv_env)
         target = self._ssm_target if self._transport == "ssm" else self._ssh_host
         logger.info(
             "Opening %s tunnel for %s: 127.0.0.1:%d -> %s:%d",
@@ -289,14 +399,16 @@ class _SshTunnel:
             target,
             self._remote_port,
         )
-        spawn_env = tool_spawn_env(argv[0])
         # Kept for the exit classifier: a ProxyCommand whose program is missing
         # is reported with the PATH this child actually searched.
         self._child_path = spawn_env.get("PATH", "")
         try:
             ssm = self._transport == "ssm"
             self._proc = await asyncio.create_subprocess_exec(
-                *argv,
+                # ssh runs under a leader shell that ends the ProxyCommand ssh
+                # leaves behind when it exits (token_mint.under_group_leader).
+                # spawn_env above was resolved for the ssh head, not the shell.
+                *(argv if ssm else under_group_leader(argv)),
                 # SSM only: `aws ssm start-session` prints every session-close
                 # notice to STDOUT (its own diagnostics go to a rolling log
                 # file), so this pipe is the ONLY place the reason a forward
@@ -306,15 +418,20 @@ class _SshTunnel:
                 # keeps its output discarded.
                 stdout=(asyncio.subprocess.PIPE if ssm else asyncio.subprocess.DEVNULL),
                 stderr=asyncio.subprocess.PIPE,
-                # SSM tunnels get process-group isolation (mirroring
-                # cloud.ssm.open_port_forward) so a later teardown can reap the aws
-                # wrapper's session-manager-plugin child too — see _terminate().
-                # Both kwargs are passed EXPLICITLY per the platform_compat spawn
-                # recipe: on POSIX start_new_session=True calls setsid (killpg reaps
-                # the group) and creationflags is 0; on Windows there is no setsid
+                # Process-group isolation (mirroring cloud.ssm.open_port_forward)
+                # so a later teardown can reap the child's descendants too: the
+                # aws wrapper's session-manager-plugin, or the processes an ssh
+                # ProxyCommand/ProxyJump starts. Either can hold the inherited
+                # pipes after the child exits, which keeps _monitor's wait() from
+                # returning — see _terminate(). Both kwargs are passed EXPLICITLY
+                # per the platform_compat spawn recipe: on POSIX
+                # start_new_session=True calls setsid (killpg reaps the group) and
+                # creationflags is 0; on Windows there is no setsid
                 # (start_new_session is silently ignored) and
-                # CREATE_NEW_PROCESS_GROUP is what makes the tree taskkill /T-reapable.
-                start_new_session=(ssm and platform_compat.IS_POSIX),
+                # CREATE_NEW_PROCESS_GROUP is what makes the tree taskkill
+                # /T-reapable. The ssh tunnel is unsupported on Windows, so the
+                # flag stays SSM-only there.
+                start_new_session=platform_compat.IS_POSIX,
                 creationflags=(platform_compat.CREATE_NEW_PROCESS_GROUP if ssm else 0),
                 # Both transports: the argv head is resolved absolutely, but the
                 # child then looks a tool up BY NAME on its own PATH — aws finds
@@ -354,6 +471,9 @@ class _SshTunnel:
             logger.error("Tunnel spawn failed for %s: %s", self._id, e)
             return False
 
+        self._child_pgid = self._spawned_group(self._proc)
+        self._child_start_time = self._spawned_start_time(self._proc, self._transport)
+
         # Started BEFORE the readiness wait, so a child that closes during
         # startup still has its reason captured: _wait_until_ready can conclude
         # via _failed_on_child_exit, which classifies on this buffer.
@@ -377,6 +497,7 @@ class _SshTunnel:
         self.status.state = TunnelState.CONNECTED
         self.status.connected_at = time.time()
         self.status.error = ""
+        self.status.error_code = ""
         # Supervise for later unexpected exit (Phase 3 self-heal hooks here).
         self._monitor_task = asyncio.create_task(self._monitor())
         # Health probe: detect a tunnel that's alive-but-not-forwarding and tear
@@ -390,19 +511,26 @@ class _SshTunnel:
         """Poll the forward end-to-end while CONNECTED; tear down on repeated failure.
 
         Sleeps ``_PROBE_INTERVAL`` between probes (interruptible by ``stop()``).
-        A successful check resets the failure counter and fires ``on_healthy``
+        A successful check resets the failure counter and fires ``_on_healthy``
         (so the manager clears the self-heal attempt counter on proven
         end-to-end health); after ``_PROBE_FAILS`` consecutive failures the
         tunnel is treated as a zombie (alive child, no forwarding) and the child
         is terminated — the existing ``_monitor`` then fires ``on_exit`` so
-        Stage 2 can rebuild/re-mint. Mirrors ``TunnelManager._probe_loop``.
+        Stage 2 can rebuild/re-mint.
 
         The check is :meth:`_forward_alive`, an end-to-end request through the
         forward — not :meth:`_port_reachable`. A bare TCP connect proves only
         that the local listener is bound, which a zombie forward satisfies while
         relaying nothing to the far end, so a connect-only probe can never
         observe the very stall it exists to catch.
+
+        A probe that runs out of ``_PROBE_HEALTH_TIMEOUT`` is a miss, but its
+        request stays open (see :meth:`_await_answer`). A far end that is alive
+        but slow answers it late; a forward that relays nothing never answers.
+        That late answer is the only thing that tells the two apart, so dropping
+        it would tear a working forward down every probe window.
         """
+        open_probes: set[asyncio.Task[bool]] = set()
         try:
             while not self._stopping and self.status.state == TunnelState.CONNECTED:
                 try:
@@ -412,7 +540,11 @@ class _SshTunnel:
                     pass  # interval elapsed — time to probe
                 if self._stopping or self.status.state != TunnelState.CONNECTED:
                     return
-                if await self._forward_alive():
+                open_probes.add(asyncio.ensure_future(self._forward_alive()))
+                if await self._await_answer(open_probes):
+                    # Older requests are stale once one answered: a late answer on
+                    # one of them must not stand in for the next probe.
+                    await self._cancel_probes(open_probes)
                     self._probe_failures = 0
                     # A proven end-to-end round trip is the signal that clears
                     # the self-heal attempt counter — not a bind-only rebuild.
@@ -441,18 +573,61 @@ class _SshTunnel:
                     # Terminate the child; _monitor (not stopping) marks ERROR and
                     # fires on_exit. Done in a task so we don't await our own
                     # cancellation if stop() races in.
-                    asyncio.create_task(self._terminate())
+                    task = asyncio.create_task(self._probe_teardown())
+                    _BACKGROUND_TASKS.add(task)
+                    task.add_done_callback(_BACKGROUND_TASKS.discard)
                     return
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # never let the probe loop crash silently
             logger.exception("Tunnel probe loop crashed for %s: %s", self._id, exc)
+        finally:
+            await self._cancel_probes(open_probes)
+
+    @staticmethod
+    async def _await_answer(open_probes: set[asyncio.Task[bool]]) -> bool:
+        """Wait up to ``_PROBE_HEALTH_TIMEOUT`` for ANY open probe to answer.
+
+        True as soon as one request completes with an HTTP response, the newest
+        or one an earlier miss left open. A request that ends without one (a
+        refusal, its own cap) leaves the set and is never an answer. With no
+        older request open, a refusal is therefore a miss at once.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _PROBE_HEALTH_TIMEOUT
+        while open_probes:
+            done, _pending = await asyncio.wait(
+                open_probes,
+                timeout=max(0.0, deadline - loop.time()),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                return False
+            open_probes.difference_update(done)
+            # Every done task is read, so none leaves an unretrieved exception.
+            answers = [not t.cancelled() and t.exception() is None and t.result() for t in done]
+            if any(answers):
+                return True
+        return False
+
+    @staticmethod
+    async def _cancel_probes(open_probes: set[asyncio.Task[bool]]) -> None:
+        """Cancel every open probe request and wait for each to close its session."""
+        for task in open_probes:
+            task.cancel()
+        if open_probes:
+            await asyncio.wait(open_probes, timeout=_PROBE_HEALTH_TIMEOUT)
+        open_probes.clear()
 
     async def _wait_until_ready(self) -> bool:
         """Poll the local forward until it accepts a connection or we time out.
 
         Fails early if the ssh child exits before the port comes up (e.g. auth
-        failure, ExitOnForwardFailure), capturing stderr for diagnostics.
+        failure, or its own forward failing to bind, which :meth:`_drain_stderr`
+        ends it on), capturing stderr for diagnostics.
+
+        A timeout with the child still running is reported by
+        :meth:`_ready_timeout_error`, which names the timeout tunable.
         """
         deadline = time.monotonic() + self._connect_timeout
         while time.monotonic() < deadline:
@@ -461,14 +636,63 @@ class _SshTunnel:
             if await self._port_reachable():
                 # A reachable port is NOT proof THIS child bound it: a lingering
                 # tunnel or orphaned ssh can answer while our child already lost
-                # the bind race (ExitOnForwardFailure -> exit 255). Confirm our
+                # the bind race (the stderr drain then ends it). Confirm our
                 # child is still alive before declaring the tunnel ready.
                 if await self._failed_on_child_exit():
                     return False
                 return True
             await asyncio.sleep(_READY_POLL_INTERVAL_SECS)
-        self.status.error = f"timed out after {self._connect_timeout}s waiting for forward"
+        self.status.error = self._ready_timeout_error()
         return False
+
+    def _ready_timeout_error(self) -> str:
+        """Compose the readiness-timeout message for the active transport.
+
+        Reached only when the deadline lapsed with the port never reachable and
+        the child never observed exited. A child that is STILL RUNNING has not
+        failed with a classifiable error: it is either still connecting (a slow
+        jump-host or proxy handshake for SSH, a slow session handshake for SSM)
+        or stuck on a host that never answers. The two look identical from here,
+        so the message names both possibilities and the timeout tunable rather
+        than asserting either cause. A child that ALREADY EXITED in the same tick
+        the loop gave up, or a ``_proc`` cleared by a racing ``stop()``, keeps the
+        generic wording because no stderr classification ran against it. A
+        budget already at ``CONNECT_TIMEOUT_CEILING_SECS`` cannot be raised, so
+        that message points at the host's reachability instead of the tunable.
+        So does a tunnel whose owner never set ``_timeout_tunable``: its budget
+        does not come from ``instances.connect_timeout_secs``, so raising that
+        setting would change nothing.
+        """
+        timeout = self._connect_timeout
+        proc = self._proc
+        if proc is None or proc.returncode is not None:
+            return f"timed out after {timeout}s waiting for forward"
+        if not self._timeout_tunable:
+            knob = "Check that the host is reachable and connect again."
+        elif timeout >= _CONNECT_TIMEOUT_CEILING_SECS:
+            knob = (
+                "This budget is already at its maximum, so check that the host is "
+                "reachable rather than raising it."
+            )
+        else:
+            knob = (
+                "If the host is reachable but slow to connect, raise the budget with "
+                "`kirocrew config set instances.connect_timeout_secs <value>` and "
+                "connect again."
+            )
+        if self._transport == "ssm":
+            return (
+                f"timed out after {timeout}s waiting for the SSM port forward; the "
+                f"session was still starting when the budget ran out. The SSM "
+                f"session handshake may be slow, or the target may not be "
+                f"answering (check that its SSM agent is online). {knob}"
+            )
+        return (
+            f"timed out after {timeout}s waiting for the SSH forward; ssh was "
+            f"still connecting when the budget ran out. A host reached through a "
+            f"jump host or proxy can spend most of this budget on the proxy "
+            f"handshake, or the host may be unreachable. {knob}"
+        )
 
     async def _failed_on_child_exit(self) -> bool:
         """Record an already-exited child as an ERROR status; True if it exited.
@@ -523,9 +747,12 @@ class _SshTunnel:
         Probing the wrong path would still prove liveness, but the fargate
         container authorises before it routes and would log a ``control`` deny
         for each probe, so the right path keeps the probe silent in its logs.
-        Only a timeout or a connection error (no response at all) is a failure;
-        the caller's consecutive-failure threshold keeps one slow round trip
-        from tearing down a good tunnel.
+        Only a timeout or a connection error (no response at all) is a failure.
+        The request's own cap is the longest a missed request can wait and still
+        count, ``(threshold - 1) x (interval + budget) + budget`` (32s at the
+        defaults), not the per-probe budget: the probe loop judges the budget and
+        keeps a request open past it, so a slow far end's late answer still lands
+        here. The cap also bounds how many requests are open at once.
         """
         if self._local_port <= 0:
             return False
@@ -534,7 +761,10 @@ class _SshTunnel:
         health_path = FARGATE_HEALTH_PATH if self.status.turn_url else "/api/health"
         url = f"http://{_LOOPBACK}:{self._local_port}{health_path}"
         try:
-            timeout = aiohttp.ClientTimeout(total=_PROBE_HEALTH_TIMEOUT)
+            # The teardown is decided this long after a miss's request starts,
+            # so an answer any later could never count.
+            cap = (self._probe_fails - 1) * (_PROBE_INTERVAL + _PROBE_HEALTH_TIMEOUT)
+            timeout = aiohttp.ClientTimeout(total=cap + _PROBE_HEALTH_TIMEOUT)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.get(url, allow_redirects=False) as resp:
                     # Any status line is proof the far end sent bytes back. A
@@ -556,6 +786,8 @@ class _SshTunnel:
         """Await the child's exit; on unexpected exit mark ERROR and notify."""
         proc = self._proc
         if proc is None:
+            # Nothing to supervise: the tunnel loses its monitor here, so say so.
+            logger.info("Tunnel monitor for %s has no child process to watch", self._id)
             return
         try:
             await proc.wait()
@@ -605,21 +837,50 @@ class _SshTunnel:
         # failure (the loop symptom was this warning hiding "bind: ... in use").
         tail = _strip_benign_ssh_noise(self._stderr_buf)
         low = tail.lower()
+        # The drain saw this tunnel's own port fail to bind and ended the child for
+        # it, so no phrase in the tail outranks that, and the tail may have dropped
+        # the line. A forward the user's ssh_config adds on another port never sets it.
+        if self._own_bind_failed:
+            detail = _sanitize_banner(tail, anchor=_first_hit(low, _SSH_BIND_SIGNALS))
+            return f"ssh forward bind failed (local port already in use): {detail}"
         # Genuine ssh auth signals first, so a real auth failure is never masked
         # by a transport phrase that happens to co-occur in the same banner.
         hit = _first_hit(low, _SSH_AUTH_SIGNALS)
         if hit is not None:
             return f"ssh auth failed (check SSH access): {_sanitize_banner(tail, anchor=hit)}"
+        # Kiro Crew's own managed-environment ProxyCommand said why on its
+        # "mint-and-attach:" line. Checked before the proxy and transport phrases
+        # below, which its reason ("... 404: not found") or ssh's "Connection
+        # closed by ..." after it would match, naming a wrong cause or adding the
+        # ssh_host hint to a name that is right. Gated on 255 like the proxy checks.
+        if returncode == 255 and _MINT_LINE in low:
+            return f"ssh exited {returncode}: {_sanitize_banner(tail, anchor=_MINT_LINE)}"
         # A ProxyCommand that could not find its program. Checked before the
         # transport drops: ssh follows it with "Connection closed by ..." once the
         # proxy exits, which would otherwise read as a network drop, and the
-        # actionable fact is which PATH the program was missing from.
+        # actionable fact is which PATH the program was missing from, or the
+        # refusal that kept a plugin off it.
         # Gated on 255, ssh's own failure status, as the mint's twin is: the
         # wording is shell prose, and only an ssh-level failure is the proxy's.
         hit = _first_hit(low, PROXY_TOOL_MISSING_SIGNALS) if returncode == 255 else None
         if hit is not None:
             detail = _sanitize_banner(tail, anchor=hit)
-            return f"{proxy_tool_missing_message(self._child_path)}: {detail}"
+            cause = proxy_tool_missing_cause(
+                low,
+                self._child_path,
+                self._refused_plugin,
+                self._refused_aws,
+                self._refused_plugin_dir,
+            )
+            return with_proxy_output(cause, self._refused_plugin, detail)
+        # A ProxyCommand that says its machine is stopped. Checked before the
+        # transport drops for the same reason: ssh's "Connection closed by ..."
+        # follows it, and on a first connect that would add the ssh_host hint
+        # to a host whose name is right. Gated on 255 like the proxy case above.
+        hit = _first_hit(low, _SSH_MACHINE_STOPPED_SIGNALS) if returncode == 255 else None
+        if hit is not None:
+            detail = _sanitize_banner(tail, anchor=hit)
+            return f"the remote machine is stopped (start it, then Connect): {detail}"
         # WSSH / transport session drops — not an auth problem. Worded neutrally
         # because this method is also used for the initial-connect failure path,
         # where no self-heal is armed yet (so it must not promise reconnection).
@@ -629,10 +890,6 @@ class _SshTunnel:
             if first_connect:
                 return f"ssh tunnel transport drop ({_FIRST_CONNECT_DROP_HINT}): {detail}"
             return f"ssh tunnel transport drop: {detail}"
-        hit = _first_hit(low, _SSH_BIND_SIGNALS)
-        if hit is not None:
-            detail = _sanitize_banner(tail, anchor=hit)
-            return f"ssh forward bind failed (local port already in use): {detail}"
         if tail:
             return f"ssh exited {returncode}: {_sanitize_banner(tail)}"
         return f"ssh exited with code {returncode}"
@@ -667,9 +924,17 @@ class _SshTunnel:
             )
         hit = _first_hit(low, _SSM_DENIAL_SIGNALS)
         if hit is not None:
-            detail = _sanitize_banner(tail, anchor=hit)
+            # Whole, up to the buffer's own bound: the dashboard folds a StartSession
+            # denial under a plain sentence, and a cut loses the resource to grant.
+            detail = _sanitize_banner(tail, anchor=hit, limit=_MAX_STDERR_CHARS)
+            # Only a refusal AWS names as StartSession: an AssumeRole denial matches
+            # the same signals, and its fix is not this permission.
+            if "startsession" in low:
+                self.status.error_code = SSM_START_SESSION_DENIED
             return f"IAM denied ssm:StartSession for this target: {detail}"
         hit = _first_hit(low, _SSM_PLUGIN_SIGNALS)
+        if hit is not None and self._left_off_plugin:
+            return f"{self._left_off_plugin} {_sanitize_banner(tail, anchor=hit)}"
         if hit is not None:
             return (
                 "session-manager-plugin is not installed locally (install the AWS "
@@ -677,9 +942,14 @@ class _SshTunnel:
             )
         hit = _first_hit(low, _SSM_TARGET_SIGNALS)
         if hit is not None:
+            # StartSession answers a terminated target and an offline agent
+            # with the same error, so the message names both causes and points
+            # at Diagnose, whose ladder tells them apart.
             return (
                 "the SSM target is not a connected managed node (is the instance "
-                f"running with the SSM agent online and an instance profile?): "
+                "running with the SSM agent online and an instance profile? If it "
+                "was terminated or replaced, for example by an Auto Scaling instance "
+                "refresh, set SSM target to its new id; Diagnose shows which): "
                 f"{_sanitize_banner(tail, anchor=hit)}"
             )
         hit = _first_hit(low, _SSM_BIND_SIGNALS)
@@ -824,20 +1094,39 @@ class _SshTunnel:
         while the tunnel still reads CONNECTED.
 
         The buffer keeps the last ``_MAX_STDERR_CHARS`` of the whole stream,
-        which is what the exit classifiers read. The decoder is incremental, so
+        which is what the phrase classifiers read. The decoder is incremental, so
         a multi-byte sequence split across two reads decodes as it does whole.
+
+        An ssh child whose OWN forward could not bind is ended here, at any
+        point in its life. It runs with ``ExitOnForwardFailure=no`` so that a
+        forward the user's ssh_config adds on another port cannot end the
+        tunnel, and only the stderr line naming the port tells the two apart;
+        ending it hands the exit to the readiness wait or :meth:`_monitor`, as
+        ssh's own exit did.
+        That line is looked for in every complete line as it arrives, not in the
+        tail, and the finding is latched in ``_own_bind_failed`` for
+        :meth:`_exit_error`; a line still unterminated waits for the next read.
         """
         proc = self._proc
         if proc is None or proc.stderr is None:
             return
         stream = proc.stderr
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        pending = ""
         with contextlib.suppress(Exception):
             while True:
                 data = await stream.read(_STDOUT_READ_CHUNK)
                 text = decoder.decode(data, final=not data)
                 if text:
                     self._stderr_buf = (self._stderr_buf + text)[-_MAX_STDERR_CHARS:]
+                if self._transport == "ssh":
+                    pending += text
+                    lines, _, pending = pending.rpartition("\n") if data else (pending, "", "")
+                    pending = pending[-_MAX_STDERR_CHARS:]
+                    if _ssh_cannot_listen_on(lines, self._local_port):
+                        self._own_bind_failed = True
+                        with contextlib.suppress(ProcessLookupError):
+                            proc.terminate()
                 if not data:
                     return
 
@@ -860,12 +1149,13 @@ class _SshTunnel:
         proc = self._proc
         if proc is None or proc.stderr is None:
             return
-        with contextlib.suppress(Exception):
-            data = await proc.stderr.read()
-            if data:
-                self._stderr_buf = (self._stderr_buf + data.decode("utf-8", "replace"))[
-                    -_MAX_STDERR_CHARS:
-                ]
+        # Bounded like the drain above: a helper the child spawned (an ssh
+        # ProxyCommand) can outlive the kill and hold the write end open, and an
+        # unbounded read then never sees EOF -- the caller is ``_monitor``, so
+        # the exit would never be reported and self-heal would never run. The
+        # spawn-time drain reads in chunks, so whatever arrives in time is kept.
+        drain = asyncio.ensure_future(self._drain_stderr())
+        await self._retire_drain(drain, _STDERR_DRAIN_GRACE_SECS)
 
     async def stop(self) -> None:
         """Tear down this tunnel (graceful terminate then kill).
@@ -930,26 +1220,234 @@ class _SshTunnel:
         ``killpg`` on POSIX, ``taskkill /T`` off the loop on Windows, so the plugin
         is reaped on **every** supported platform without stalling the loop. A
         tree-kill failure falls back to the single-process kill.
+
+        The wrapper's exit is not the forward's end. ``session-manager-plugin``
+        can outlive it -- a plugin closing a session to a terminated target
+        does not finish on SIGTERM -- and it then keeps the port bound and
+        the child's pipes open. :meth:`_monitor`'s ``proc.wait()`` was entered
+        while the wrapper ran, and asyncio resolves such a wait only once every
+        pipe has closed, so the exit is never reported. ``kill_process_tree``
+        cannot reach that survivor: it resolves the group from the wrapper's pid,
+        which names no process once the wrapper is reaped. So on POSIX a child
+        that has not settled (see :meth:`_child_settled`) after the signals above
+        has the group recorded at spawn signalled directly, TERM then KILL.
+
+        The **SSH** transport has the same shape whenever the host's config
+        names a ``ProxyCommand`` or ``ProxyJump``: ssh exits on SIGTERM, but the
+        proxy processes it started keep its stderr pipe open, so the wait never
+        resolves and the tunnel sits CONNECTED with nothing listening. On POSIX
+        the ssh child leads its own group too, so it is reaped the same way.
         """
         proc = self._proc
-        if proc and proc.returncode is None:
+        if proc is None:
+            return
+        # The whole tree is signalled when the child is known to lead its own
+        # group (POSIX, both transports), and for SSM everywhere (Windows reaps
+        # the tree through ``taskkill /T``). An ssh child that does not lead its
+        # group gets a single-process signal: a group signal there would reach
+        # the gateway's own group.
+        tree = self._transport == "ssm" or self._child_pgid is not None
+        term_sent = False
+        if proc.returncode is None:
             group_signalled = False
-            if self._transport == "ssm":
+            if tree:
                 group_signalled = await self._signal_group_async(proc.pid, platform_compat.SIGTERM)
+            term_sent = True
             try:
                 if not group_signalled:
                     proc.terminate()
-                await asyncio.wait_for(proc.wait(), timeout=5)
+                await asyncio.wait_for(proc.wait(), timeout=_TERMINATE_WAIT_SECS)
             except (asyncio.TimeoutError, ProcessLookupError):
-                if self._transport == "ssm" and await self._signal_group_async(
-                    proc.pid, platform_compat.SIGKILL
-                ):
+                if tree and await self._signal_group_async(proc.pid, platform_compat.SIGKILL):
                     with contextlib.suppress(Exception):
-                        await asyncio.wait_for(proc.wait(), timeout=5)
+                        await asyncio.wait_for(proc.wait(), timeout=_TERMINATE_WAIT_SECS)
                 else:
                     with contextlib.suppress(ProcessLookupError):
                         proc.kill()
+        if not await self._wait_settled(proc, _EXITED_SETTLE_SECS):
+            await self._reap_recorded_group(proc, term_sent=term_sent)
         self._proc = None
+
+    def _child_settled(self, proc: asyncio.subprocess.Process) -> bool:
+        """Whether nothing this tunnel started still holds the forward.
+
+        A fresh ``proc.wait()`` cannot answer this: once the wrapper's exit is
+        recorded it returns at once, pipes or not. Settled means the wrapper has
+        exited and either its recorded group has no member left or both pipes
+        have reached EOF (no process holds a write end). The group test alone is
+        not enough, because a killed member can linger as a zombie under a
+        subreaper; the pipe test alone is not enough, because a stopped drain
+        leaves unread data that keeps ``at_eof()`` False. Without a recorded
+        group there is nothing further to signal, so the child counts as settled,
+        except for SSM on Windows, which never records a group: there the pipe
+        test alone decides, so a plugin still holding them reaches the pinned
+        drain in :meth:`_reap_recorded_group`.
+        """
+        if proc.returncode is None:
+            return False
+        pgid = self._child_pgid
+        if pgid is None:
+            if not (platform_compat.IS_WINDOWS and self._transport == "ssm"):
+                return True
+        elif not platform_compat.pgroup_exists(pgid):
+            return True
+        streams = (getattr(proc, "stdout", None), getattr(proc, "stderr", None))
+        return all(stream is None or stream.at_eof() for stream in streams)
+
+    async def _wait_settled(self, proc: asyncio.subprocess.Process, timeout: float) -> bool:
+        """Poll :meth:`_child_settled` for up to *timeout* seconds."""
+        deadline = time.monotonic() + timeout
+        while not self._child_settled(proc):
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(_SETTLE_POLL_SECS)
+        return True
+
+    async def _reap_recorded_group(
+        self, proc: asyncio.subprocess.Process, *, term_sent: bool
+    ) -> None:
+        """Signal the group recorded at spawn until the child settles (POSIX).
+
+        Reached only for a child that has not settled, which needs a recorded
+        group with a live member or, with no group, a child still running (only
+        logged) or on Windows an SSM pipe still open. SIGTERM first unless this
+        teardown already sent one, then SIGKILL, each followed by a bounded wait
+        to settle. The id was read while the leader was un-reaped and a group id
+        is not reused while any member lives, so it still names this tunnel's
+        group.
+
+        On Windows the open pipes name a live descendant of the exited wrapper,
+        the ``session-manager-plugin``. *proc* still holds the wrapper's process
+        object, so :func:`platform_compat.kill_process_tree_pinned` against the
+        creation time read at spawn ends what it anchors. One warning naming the
+        port is logged only when that identity is missing, cannot be pinned, or
+        the forward still has not settled after the drain.
+        """
+        pgid = self._child_pgid
+        if pgid is None:
+            if platform_compat.IS_WINDOWS and self._transport == "ssm":
+                if await self._drain_pinned_tree(proc):
+                    return
+                logger.warning(
+                    "SSM forwarder for %s still holds its pipes after stop; "
+                    "port 127.0.0.1:%d may still be held",
+                    self._id,
+                    self._local_port,
+                )
+            else:
+                # Unsettled with no group means the child itself is still
+                # running: _terminate's single-process kill was the last signal.
+                logger.warning(
+                    "%s forwarder for %s did not exit after kill; "
+                    "port 127.0.0.1:%d may still be held",
+                    self._transport.upper(),
+                    self._id,
+                    self._local_port,
+                )
+            return
+        signals = [platform_compat.SIGKILL]
+        if not term_sent:
+            signals.insert(0, platform_compat.SIGTERM)
+        for sig in signals:
+            try:
+                platform_compat.kill_process_group(pgid, sig)
+            except Exception as exc:  # the group emptied, or a member is unsignalable
+                logger.warning(
+                    "Could not signal the %s forwarder group for %s: %s",
+                    self._transport.upper(),
+                    self._id,
+                    type(exc).__name__,
+                )
+                return
+            if await self._wait_settled(proc, _TERMINATE_WAIT_SECS):
+                return
+        logger.warning(
+            "%s forwarder for %s survived SIGKILL; port 127.0.0.1:%d may still be held",
+            self._transport.upper(),
+            self._id,
+            self._local_port,
+        )
+
+    async def _drain_pinned_tree(self, proc: asyncio.subprocess.Process) -> bool:
+        """End what the exited Windows wrapper anchors; whether the forward settled.
+
+        The drain opens handles and waits for exits, so it runs off the loop. An
+        ``OSError`` (an incomplete or refused cleanup) counts as not drained.
+        """
+        token = self._child_start_time
+        pid = getattr(proc, "pid", None)
+        if not token or type(pid) is not int or pid <= 1:
+            return False
+        drained = False
+        with contextlib.suppress(OSError):
+            drained = await asyncio.to_thread(
+                platform_compat.kill_process_tree_pinned, pid, token, platform_compat.SIGKILL
+            )
+        return drained and await self._wait_settled(proc, _TERMINATE_WAIT_SECS)
+
+    @staticmethod
+    def _spawned_start_time(proc: asyncio.subprocess.Process, transport: str) -> str | None:
+        """The creation identity of a just-spawned Windows SSM wrapper, or ``None``.
+
+        Read right after spawn, while *proc* holds the wrapper's process object so
+        its pid still names it. Only Windows SSM tunnels need it: POSIX records
+        the group instead, and the ssh tunnel is unsupported on Windows.
+        """
+        pid = getattr(proc, "pid", None)
+        if not platform_compat.IS_WINDOWS or transport != "ssm":
+            return None
+        if type(pid) is not int or pid <= 1:
+            return None
+        return platform_compat.process_start_time(pid)
+
+    @staticmethod
+    def _spawned_group(proc: asyncio.subprocess.Process) -> int | None:
+        """The process group a just-spawned tunnel child leads, or ``None``.
+
+        Read while the child is un-reaped, so its pid still names it. Kept only
+        when the child leads its own group (``pgid == pid``, which
+        ``start_new_session=True`` makes it); anything else is not a group this
+        tunnel owns. POSIX only: Windows reaps the tree through ``taskkill /T``.
+        """
+        pid = getattr(proc, "pid", None)
+        if not platform_compat.IS_POSIX or type(pid) is not int or pid <= 1:
+            return None
+        if proc.returncode is not None:
+            return None
+        return pid if platform_compat.pgroup_of(pid) == pid else None
+
+    async def _probe_teardown(self) -> None:
+        """Tear the forward down after the probe failed, and say so if it stays up.
+
+        The probe loop has already returned when this runs, so nothing else
+        would notice a teardown that raised or that left the forwarder running:
+        the tunnel would sit CONNECTED, unprobed and never rebuilt. A failure is
+        logged with its cause, and a forward whose exit :meth:`_monitor` has not
+        reported within :data:`_PROBE_TEARDOWN_CONFIRM_SECS` is logged as stuck.
+        """
+        try:
+            await self._terminate()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Probe-forced teardown failed for %s: %s: %s",
+                self._id,
+                type(exc).__name__,
+                exc,
+            )
+        monitor = self._monitor_task
+        if monitor is None or self._stopping:
+            return
+        await asyncio.wait({monitor}, timeout=_PROBE_TEARDOWN_CONFIRM_SECS)
+        if not monitor.done() and not self._stopping:
+            logger.warning(
+                "Tunnel for %s is still up %ss after the probe-forced teardown: the "
+                "forwarder on 127.0.0.1:%d did not exit, so recovery has not started",
+                self._id,
+                _PROBE_TEARDOWN_CONFIRM_SECS,
+                self._local_port,
+            )
 
     @staticmethod
     def _signal_group(pid: int, sig: int) -> bool:

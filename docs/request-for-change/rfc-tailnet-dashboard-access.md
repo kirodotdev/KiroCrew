@@ -3,8 +3,8 @@ title: Tailnet-native dashboard access
 status: partial
 author: zezhexu
 created: 2026-08-06
-last-audited: 2026-10-06
-audited-at: 9348a25a34
+last-audited: 2026-11-19
+audited-at: fc89562d69
 doc-pr: 1748
 implementation-prs: [1761]
 tracking-issues: [1762]
@@ -392,7 +392,7 @@ Exit criteria:
   same-host-proxied path — cloudflared, ngrok and Tailscale alike — and says
   plainly what the pin does and does not bind to behind a local proxy.
 - Security Posture reports what the session pin is bound to, via a
-  `_token_auth_items()` entry (`security_posture.py`), distinguishing
+  `_token_auth_items()` entry (`security_posture_controls.py`), distinguishing
   "pinned to peer address" from "pinned to a local proxy".
 - A test asserts that entry reports the proxy-pinned state when the request
   carries `X-Forwarded-For` from a loopback peer.

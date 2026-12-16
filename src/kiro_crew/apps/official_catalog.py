@@ -33,6 +33,8 @@ instead of degrading silently:
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import http.client
 import json
 import logging
@@ -42,11 +44,23 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.apps.browser_sdk import GRANT_FAMILY as BROWSER_KEY
+from kiro_crew.apps.browser_sdk import declared_verbs as declared_browser_verbs
+from kiro_crew.apps.builtin_adoption_pins import AdoptionPin, adoption_pin
+from kiro_crew.apps.chat_launch import MANIFEST_KEY as CHAT_LAUNCH_KEY
+from kiro_crew.apps.chat_launch import parse_chat_launch
+from kiro_crew.apps.desktop_capabilities import GRANT_FAMILY as DESKTOP_CAPABILITIES_KEY
+from kiro_crew.apps.desktop_capabilities import declared_capabilities
 from kiro_crew.apps.manifest import KEBAB_RE, app_name_error
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.apps.store_links import sanitize_links
+from kiro_crew.apps.user_session_reach import GRANT_FAMILY as USER_SESSION_REACH_KEY
+from kiro_crew.apps.user_session_reach import declared_verbs
+from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.loader import config_dir
 
 logger = logging.getLogger(__name__)
@@ -72,6 +86,15 @@ CACHE_TTL = 3600  # 1 hour
 #: cost of remembering too long is a store that stays stale after the CDN is back.
 FAILURE_TTL = 60
 FETCH_TIMEOUT = 10
+#: How many times one logical fetch may touch the wire. A single truncated or
+#: reset response is a TRANSIENT fault -- a relay that drops the tail of the
+#: stream as the server closes the connection does it to a sizeable fraction of
+#: fetches -- so it is worth another cheap attempt before the failure is
+#: remembered for ``FAILURE_TTL`` and every reader inherits it.
+FETCH_ATTEMPTS = 3
+#: Seconds to wait before attempt *n* is ``FETCH_RETRY_PAUSE * (n - 1)``: short,
+#: growing, and never a substitute for the caller-side FAILURE_TTL back-off.
+FETCH_RETRY_PAUSE = 0.25
 #: Escape hatch for tests and CI, mirroring ``KIROCREW_SKIP_MODEL_DOWNLOAD``: a
 #: test rig's store must never reach the published documents' origin. Set to
 #: ``"1"`` it makes every document read as unreachable, so the store degrades to
@@ -99,31 +122,41 @@ def _cache_path() -> Path:
     return config_dir() / "cache" / "official-catalog.json"
 
 
-#: Marks a cache entry as "the fetch failed recently", distinguishable from a
-#: real document because no catalog document carries this key.
+def _failure_path() -> Path:
+    """The failure memory, BESIDE the document so a failed fetch never replaces it."""
+    return _cache_path().with_suffix(".failed.json")
+
+
+#: The failure memory's content. No catalog document carries this key, so a
+#: document file holding it reads as no document.
 _FAILED_KEY = "_fetchFailedAt"
 
 
 def _read_cache() -> dict[str, Any] | None:
-    """Return the cached document, or None when there is nothing usable.
+    """Return the cached document, or None when there is no fresh one.
 
-    A cached FAILURE returns the sentinel rather than None, because the caller
-    has to tell "no cache, go fetch" apart from "the fetch failed a moment ago,
-    do not hammer it".
+    The failure memory is a separate question (:func:`_failed_recently`): a
+    fetch that failed a moment ago must not hide a document that is still fresh.
     """
     path = _cache_path()
     try:
         if not path.is_file():
             return None
         age = time.time() - path.stat().st_mtime
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_bytes_with_retry(path).decode("utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or _FAILED_KEY in data:
         return None
-    if _FAILED_KEY in data:
-        return data if age <= FAILURE_TTL else None
     return data if age <= CACHE_TTL else None
+
+
+def _failed_recently() -> bool:
+    """Whether a fetch failed within ``FAILURE_TTL``, read from the memory's mtime."""
+    try:
+        return time.time() - _failure_path().stat().st_mtime <= FAILURE_TTL
+    except OSError:
+        return False
 
 
 def _write_cache(doc: dict[str, Any]) -> None:
@@ -136,23 +169,70 @@ def _write_cache(doc: dict[str, Any]) -> None:
 
 def _write_failure() -> None:
     """Remember that the fetch just failed, so the next caller does not wait again."""
-    _write_cache({_FAILED_KEY: time.time()})
+    try:
+        atomic_write(_failure_path(), json.dumps({_FAILED_KEY: time.time()}))
+    except OSError:
+        logger.debug("could not record the official catalog fetch failure", exc_info=True)
 
 
 def forget_cache() -> None:
     """Drop the cached document AND any failure memory, so the next read re-fetches.
 
-    The server half of the store's manual refresh: deleting the file is the one
-    operation that clears both a stale document (``CACHE_TTL`` not yet expired)
-    and a ``_fetchFailedAt`` sentinel (``FAILURE_TTL`` back-off) in a single
-    step. It never fetches anything itself -- the caller's next read pays the
-    fetch, so a refresh that cannot reach the CDN degrades exactly like a cold
-    start rather than inventing a third failure mode.
+    The server half of the store's manual refresh: deleting both files clears a
+    stale document (``CACHE_TTL`` not yet expired) and the ``_fetchFailedAt``
+    memory (``FAILURE_TTL`` back-off). It never fetches anything itself -- the
+    caller's next read pays the fetch, so a refresh that cannot reach the CDN
+    degrades exactly like a cold start rather than inventing a third failure mode.
     """
+    for path in (_cache_path(), _failure_path()):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.debug("could not drop the official catalog cache", exc_info=True)
+
+
+def cached_entries() -> tuple[list[dict[str, Any]], float | None]:
+    """The cached document's entries and when that cache was written, no fetch.
+
+    ``([], None)`` when there is no usable cache, so a caller reads a cold start
+    as "the catalog has not been consulted" rather than "the shelf is empty".
+    The timestamp is the cache file's mtime, which is what lets a caller publish
+    how old its answer is instead of implying it is current.
+
+    ``CACHE_TTL`` is deliberately not applied. A caller that cannot fetch has a
+    stale answer or no answer, and the mtime returned beside the entries is what
+    makes the staleness visible rather than silent -- whereas dropping the
+    entries past an hour would leave a surface with nothing to show and no way
+    to say why. Readers that must not act on a stale shelf use ``_read_cache``,
+    which does enforce it.
+
+    Deliberately does NOT go through ``_envelope_error``: a refused envelope
+    (unknown schema, a non-empty tombstone list) must not yield entries, and the
+    two readers that materialise rows already enforce that. This reader is for
+    annotating a row that exists ANYWAY -- the ``apps`` list is filtered to
+    well-formed, named entries and nothing more.
+
+    **Never a source of install coordinates.** The cache lives under the data
+    home and is agent-writable, so a planted entry here could carry any field it
+    likes. That is the reason this module materialises install coordinates only
+    from a fresh fetch (``fetch_inventory_entries``), and this function does not
+    widen that: use it for display facts about an app the caller already knows
+    is installed, where a planted value costs a wrong label and no more.
+    """
+    path = _cache_path()
     try:
-        _cache_path().unlink(missing_ok=True)
-    except OSError:
-        logger.debug("could not drop the official catalog cache", exc_info=True)
+        if not path.is_file():
+            return [], None
+        mtime = path.stat().st_mtime
+        data = json.loads(read_bytes_with_retry(path).decode("utf-8"))
+    except (OSError, ValueError):
+        return [], None
+    if not isinstance(data, dict) or _FAILED_KEY in data:
+        return [], None
+    apps = data.get("apps")
+    if not isinstance(apps, list):
+        return [], mtime
+    return [a for a in apps if isinstance(a, dict) and isinstance(a.get("name"), str)], mtime
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -210,6 +290,40 @@ def _https_request(url: str) -> urllib.request.Request:
     return urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
 
 
+def _is_transient(exc: BaseException) -> bool:
+    """True for the faults a second attempt can cure: the connection was cut.
+
+    Only a reset/disconnect (``RemoteDisconnected`` is a ``ConnectionResetError``)
+    or a chunked body that ended mid-chunk (``IncompleteRead``) qualifies. A
+    timeout or a refused connection is what a DEAD origin looks like, and
+    retrying it would multiply the wait every store load pays during an outage.
+    ``urlopen`` wraps socket errors in ``URLError``, so its ``reason`` is what is
+    classified.
+    """
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        return isinstance(reason, ConnectionResetError)
+    return isinstance(exc, (ConnectionResetError, http.client.IncompleteRead))
+
+
+def _declared_length(declared: object) -> int | None:
+    """The ``Content-Length`` the origin declared, or None when it gives none usable.
+
+    The header is whatever the origin sends, so a bad value is "no declared
+    length" -- like a missing header -- never an exception that escapes
+    :func:`fetch_document`'s contract. ``str.isdecimal`` not ``str.isdigit``:
+    ``'²'.isdigit()`` is True while ``int('²')`` raises. ``int`` can still raise
+    on an isdecimal string past CPython's integer-string digit limit (4300
+    digits), so the conversion is guarded too.
+    """
+    if not isinstance(declared, str) or not declared.isdecimal():
+        return None
+    try:
+        return int(declared)
+    except ValueError:
+        return None
+
+
 def fetch_document(url: str) -> dict[str, Any] | None:
     """GET one JSON document from the catalog origin. Returns None on any failure.
 
@@ -223,6 +337,13 @@ def fetch_document(url: str) -> dict[str, Any] | None:
     Every failure is a degradation rather than an error: each caller has a
     working answer without the document.
 
+    A transient fault -- a reset connection, or a body shorter than its declared
+    ``Content-Length`` -- is retried (:data:`FETCH_ATTEMPTS`) with a short
+    back-off before the failure is reported. Everything else is not retried: a
+    timeout or refused connection (a dead origin must not cost several
+    timeouts), an HTTP error status, an oversized document, or a complete body
+    that is not JSON.
+
     Checked BEFORE the seam, not inside it: ``_open_catalog`` is what tests
     intercept, and a skip that reached it would be indistinguishable from a
     fetch that did.
@@ -230,27 +351,69 @@ def fetch_document(url: str) -> dict[str, Any] | None:
     if store_fetch_skipped():
         logger.info("%s=1 — not fetching %s", SKIP_FETCH_ENV, url)
         return None
-    try:
-        req = _https_request(url)
-        with _open_catalog(req) as resp:
-            if resp.status != 200:
-                logger.info("%s returned HTTP %s", url, resp.status)
-                return None
-            raw = resp.read(MAX_BYTES + 1)
-    # `HTTPException` is the family, not a courtesy addition to the tuple. It is
-    # NOT an OSError subclass, so `IncompleteRead` (a truncated chunked body),
-    # `BadStatusLine`, `LineTooLong`, `InvalidURL`, `UnknownProtocol` and the
-    # `ImproperConnectionState` pair all escape a tuple that lists only
-    # URLError/OSError. `RemoteDisconnected` is the misleading one: it happens to
-    # be caught because it also inherits `ConnectionResetError`, which is what
-    # makes the gap look narrower than it is.
-    except (
-        urllib.error.URLError,
-        http.client.HTTPException,
-        OSError,
-        ValueError,
-    ) as exc:
-        logger.info("could not fetch %s: %s", url, exc)
+    raw: bytes | None = None
+    for attempt in range(1, FETCH_ATTEMPTS + 1):
+        if attempt > 1:
+            time.sleep(FETCH_RETRY_PAUSE * (attempt - 1))
+        try:
+            req = _https_request(url)
+            with _open_catalog(req) as resp:
+                if resp.status != 200:
+                    logger.info("%s returned HTTP %s", url, resp.status)
+                    return None
+                body = resp.read(MAX_BYTES + 1)
+                headers = getattr(resp, "headers", None)
+                declared = headers.get("Content-Length") if headers is not None else None
+        # `build_opener` raises `HTTPError` for every 4xx/5xx and for a refused
+        # redirect, so this -- not the status check above -- is where a server
+        # that ANSWERED lands. It is a `URLError` subclass, so it must be caught
+        # first: a second request would get the same answer.
+        except urllib.error.HTTPError as exc:
+            logger.info("%s returned HTTP %s", url, exc.code)
+            return None
+        # `HTTPException` is the family, not a courtesy addition to the tuple. It is
+        # NOT an OSError subclass, so `IncompleteRead` (a truncated chunked body),
+        # `BadStatusLine`, `LineTooLong`, `InvalidURL`, `UnknownProtocol` and the
+        # `ImproperConnectionState` pair all escape a tuple that lists only
+        # URLError/OSError. `RemoteDisconnected` is the misleading one: it happens to
+        # be caught because it also inherits `ConnectionResetError`, which is what
+        # makes the gap look narrower than it is.
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            OSError,
+            ValueError,
+        ) as exc:
+            logger.info("could not fetch %s (attempt %d/%d): %s", url, attempt, FETCH_ATTEMPTS, exc)
+            if _is_transient(exc):
+                continue
+            return None
+        # Oversized first: a document over the cap that declares its true length
+        # is ALSO shorter than `Content-Length` after the capped read, and must
+        # not be mistaken for a truncation and downloaded again.
+        if len(body) > MAX_BYTES:
+            raw = body
+            break
+        # `HTTPResponse.read(amt)` is a SIZED read: a relay that drops the tail of
+        # the stream as the server closes the connection returns a SHORT body
+        # without raising `IncompleteRead` -- observed at 8,463 of a declared
+        # 23,349 bytes. The mismatch, not the JSON error a truncated document
+        # decodes into, is what a truncated response looks like, and it is
+        # transient, so it earns a retry before the failure is remembered.
+        expected = _declared_length(declared)
+        if expected is not None and len(body) < expected:
+            logger.warning(
+                "truncated response from %s (got %d of %d bytes; attempt %d/%d)",
+                url,
+                len(body),
+                expected,
+                attempt,
+                FETCH_ATTEMPTS,
+            )
+            continue
+        raw = body
+        break
+    if raw is None:
         return None
     if len(raw) > MAX_BYTES:
         logger.warning("%s exceeds %d bytes; ignoring it", url, MAX_BYTES)
@@ -276,9 +439,9 @@ def load_official_catalog(fetcher: Any = None) -> list[dict[str, Any]]:
     it did before this module existed.
     """
     doc = _read_cache()
-    if doc is not None and _FAILED_KEY in doc:
-        # A recent fetch failed. Answer from the seed WITHOUT another attempt --
-        # the point of remembering the failure is not paying its timeout again.
+    if doc is None and _failed_recently():
+        # Answer from the seed WITHOUT another attempt -- the point of remembering
+        # the failure is not paying its timeout again.
         return []
     if doc is None:
         doc = (fetcher or _download)()
@@ -380,14 +543,138 @@ def _curated_tags(value: Any) -> list[str]:
     return [t for t in value if isinstance(t, str)]
 
 
-def _session_approval_manifest(entry: dict[str, Any]) -> dict[str, Any] | None:
-    """Project the explicit session approval grant for pre-install disclosure."""
+def _curated_links(entry: dict[str, Any]) -> list[dict[str, str]]:
+    """The entry's store-page ``links``, checked by the same rule as ``app.json``."""
+    if "links" not in entry:
+        return []
+    return sanitize_links(entry["links"], app_name=_curated_str(entry.get("name")))
+
+
+#: The permissions the trust prompt names before install, each a literal ``true``.
+_DISCLOSED_PERMISSIONS = (
+    "sessionApproval",
+    "workerAutoApprove",
+    "chatSlots",
+    "hiddenSessions",
+    "webhookSource",
+    "mcpInventory",
+    "sandboxedChildren",
+    "members",
+    "unattended",
+    "slack",
+    "pods",
+    "pullRequests",
+)
+
+
+def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """Project the explicit grants the trust prompt discloses before install.
+
+    ``memberThreads`` rides along only with ``sessionApproval``, the grant it scopes.
+    ``reachableByUserSessions`` is a list of verbs and ``desktopCapabilities`` a list
+    of capabilities, each kept to the known ones; ``browser`` (``apps/browser_sdk.py``)
+    is a list of verbs too, ``kiroOperations`` a list of the valid operation names
+    (``apps/kiro_operations.py``), ``harnessRequirements`` a list of the guarantee
+    names this host knows (``apps/harness_requirements.py``), ``githubCli`` a list of the catalog's ``gh``
+    commands (``apps/github_cli_commands.py``), ``crewApi`` a list of Crew API scopes
+    (``apps/crew_api_grant.py``) and ``workflows`` a list of the valid workflow ids
+    (``apps/app_workflows.py``). ``chatLaunch`` is kept only as it
+    parses (``apps/chat_launch.py``), normalized. ``api`` is kept to its non-empty
+    string entries, the ones the scope check can match. A top-level ``agentTools``
+    block is kept to each tool's name and description (:func:`_disclosed_agent_tools`).
+    """
+    try:
+        tools = _disclosed_agent_tools(entry.get("agentTools"))
+    except (TypeError, ValueError, AttributeError):
+        logger.debug("app %s: invalid agentTools omitted", entry.get("name"), exc_info=True)
+        tools = None
     permissions = entry.get("permissions")
     if not isinstance(permissions, dict):
+        return {"agentTools": tools} if tools else None
+    disclosed: dict[str, Any] = {
+        key: True for key in _DISCLOSED_PERMISSIONS if permissions.get(key) is True
+    }
+    if reach := declared_verbs(permissions.get(USER_SESSION_REACH_KEY)):
+        disclosed[USER_SESSION_REACH_KEY] = reach
+    if desktop := declared_capabilities(permissions.get(DESKTOP_CAPABILITIES_KEY)):
+        disclosed[DESKTOP_CAPABILITIES_KEY] = desktop
+    if browser := declared_browser_verbs(permissions.get(BROWSER_KEY)):
+        disclosed[BROWSER_KEY] = browser
+    if launch := parse_chat_launch(permissions.get(CHAT_LAUNCH_KEY)):
+        disclosed[CHAT_LAUNCH_KEY] = launch.to_dict()
+    # Deferred, like the grant registration: off an MCP server's pre-list budget.
+    from kiro_crew.apps.kiro_operations import GRANT_FAMILY as KIRO_OPERATIONS_KEY
+    from kiro_crew.apps.kiro_operations import declared_operations
+
+    if operations := declared_operations(permissions.get(KIRO_OPERATIONS_KEY)):
+        disclosed[KIRO_OPERATIONS_KEY] = operations
+    from kiro_crew.apps.harness_requirements import GRANT_KEY as HARNESS_REQUIREMENTS_KEY
+    from kiro_crew.apps.harness_requirements import declared_requirements
+
+    if requirements := declared_requirements(permissions.get(HARNESS_REQUIREMENTS_KEY)):
+        disclosed[HARNESS_REQUIREMENTS_KEY] = requirements
+    from kiro_crew.apps.github_cli_commands import GRANT_FAMILY as GITHUB_CLI_KEY
+    from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
+
+    if gh_commands := github_cli_commands(permissions.get(GITHUB_CLI_KEY)):
+        disclosed[GITHUB_CLI_KEY] = gh_commands
+    from kiro_crew.apps.crew_api_grant import GRANT_FAMILY as CREW_API_KEY
+    from kiro_crew.apps.crew_api_grant import declared_scopes as crew_api_scopes
+
+    if crew_scopes := crew_api_scopes(permissions.get(CREW_API_KEY)):
+        disclosed[CREW_API_KEY] = crew_scopes
+    from kiro_crew.apps.aws_cli_operations import GRANT_KEY as AWS_CLI_KEY
+    from kiro_crew.apps.aws_cli_operations import declared_aws_operations
+
+    if aws_operations := declared_aws_operations(permissions.get(AWS_CLI_KEY)):
+        disclosed[AWS_CLI_KEY] = aws_operations
+    from kiro_crew.apps.app_workflows import GRANT_FAMILY as WORKFLOWS_KEY
+    from kiro_crew.apps.app_workflows import declared_workflows
+
+    if workflows := declared_workflows(permissions.get(WORKFLOWS_KEY)):
+        disclosed[WORKFLOWS_KEY] = workflows
+    from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY
+    from kiro_crew.apps.host_data_grants import declared_host_data
+
+    if host_data := declared_host_data(permissions.get(HOST_DATA_KEY)):
+        disclosed[HOST_DATA_KEY] = host_data
+    from kiro_crew.apps.browser_recipes import GRANT_FAMILY as BROWSER_RECIPES_KEY
+    from kiro_crew.apps.browser_recipes import browser_recipe_grant_entries
+
+    if recipes := browser_recipe_grant_entries(permissions)[BROWSER_RECIPES_KEY]:
+        # Disclosed as the raw recipes, each one exactly as it will be approved.
+        disclosed[BROWSER_RECIPES_KEY] = [json.loads(e) for e in recipes]
+    api = permissions.get("api")
+    if isinstance(api, list) and (paths := [p for p in api if isinstance(p, str) and p.strip()]):
+        disclosed["api"] = paths
+    if not disclosed:
+        return {"agentTools": tools} if tools else None
+    if disclosed.get("sessionApproval") and permissions.get("memberThreads") is True:
+        disclosed["memberThreads"] = True
+    return {"permissions": disclosed, **({"agentTools": tools} if tools else {})}
+
+
+def _disclosed_agent_tools(block: Any) -> dict[str, Any] | None:
+    """The tools an entry's ``agentTools`` block names, as the trust prompt lists them.
+
+    Each tool's name, description and grant entry (``agent_tool_grants.tool_entry``),
+    kept as the manifest parser keeps them (``apps/manifest_agent_tools.py``). The
+    prompt sends back the entries it listed, and the install approves only those the
+    cloned manifest still declares, so a block that changed since this row was
+    disclosed approves no changed tool.
+    """
+    from kiro_crew.apps.agent_tool_grants import tool_entry  # noqa: PLC0415
+    from kiro_crew.apps.manifest_agent_tools import AgentToolsConfig  # noqa: PLC0415
+
+    parsed = AgentToolsConfig.from_value(block) if isinstance(block, dict) else None
+    if parsed is None or parsed.errors or not parsed.tools or not parsed.route:
         return None
-    if permissions.get("sessionApproval") is not True:
-        return None
-    return {"permissions": {"sessionApproval": True}}
+    return {
+        "tools": [
+            {"name": t.name, "description": t.description, "entry": tool_entry(parsed.route, t)}
+            for t in parsed.tools
+        ]
+    }
 
 
 #: The largest integer JavaScript can represent exactly (2**53 - 1). A star
@@ -415,6 +702,27 @@ def _curated_stars(entry: dict[str, Any]) -> int | None:
     if stars < 0 or stars > _STARS_MAX:
         return None
     return stars
+
+
+#: The publisher's ``updatedAt`` spelling: UTC, whole seconds (``2026-10-27T21:33:03Z``).
+_UPDATED_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+
+
+def valid_updated_at(value: Any) -> bool:
+    """Whether *value* is a well-formed ``updatedAt`` timestamp.
+
+    Display-ordering data only (the store's "Recently updated" sort), never a
+    trust cue. The shape is pinned so a hostile or garbled value cannot reach
+    the browser; the browser still parses defensively and sorts an unparseable
+    value as undated.
+    """
+    if not isinstance(value, str) or not _UPDATED_AT_RE.match(value):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
 
 
 #: A git object name as the published document must spell it: sha1 (40 hex) or
@@ -479,6 +787,63 @@ def _coordinates(source: Any) -> dict[str, str] | None:
     return {"url": url, "commit": commit, "subdirectory": subdir or ""}
 
 
+def newer_adoption_pin(name: str, source: Any, version: str) -> AdoptionPin | None:
+    """This build's adoption pin for *name* when it is newer than the catalog row, else None.
+
+    The catalog lists what the newest STABLE release pins: its gate refuses a ref
+    whose ``app.json`` needs a newer Kiro Crew. So on a newer build the row can name
+    an older version than the pin this wheel ships, and installing or updating from
+    the row would put that older version back. The pin is a constant of this build,
+    so it is trusted as far as the wheel is. It applies only to the same repository
+    at its root, and only when this build's App Kit level meets the pin's minimum.
+    The install still reads the pinned commit's own ``minKiroCrewVersion`` before it
+    builds anything. A row with no readable ``version`` never takes the pin
+    (``_version_newer`` answers False), which keeps the catalog's commit.
+
+    Only a pin that carries its ``disclosure`` is taken. The row's trust card then
+    shows that disclosure (:func:`pinned_manifest`) instead of the catalog's, which
+    describes the older version, so the card lists what the install approves.
+    """
+    pinned = adoption_pin(name)
+    if pinned is None or not pinned.disclosure:
+        return None
+    if not isinstance(source, dict) or source.get("subdir"):
+        return None
+    if source.get("url") != pinned.repository:
+        return None
+    from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
+    from kiro_crew.apps.registry_pipeline.catalog import _version_newer
+
+    if pinned.min_app_sdk_level > APP_SDK_LEVEL or not _version_newer(pinned.version, version):
+        return None
+    return pinned
+
+
+def pin_disclosure(app_json: dict[str, Any]) -> dict[str, Any]:
+    """What a pin row's ``disclosure`` holds for the pinned *app_json*.
+
+    The catalog's own projection (:func:`_disclosed_permissions_manifest`), so the card
+    reads a pinned row exactly as it reads a catalog row; ``{}`` when it discloses
+    nothing. ``scripts/adoption_pin.py`` writes and verifies it from the pinned tree.
+    """
+    return _disclosed_permissions_manifest(app_json) or {}
+
+
+def pinned_manifest(pinned: AdoptionPin) -> dict[str, Any] | None:
+    """The row ``manifest`` for a store row that took *pinned*, or None when it discloses nothing."""
+    disclosure = json.loads(pinned.disclosure)
+    return disclosure or None
+
+
+def _take_pin(row: dict[str, Any], pinned: AdoptionPin) -> None:
+    """Point *row* at *pinned*'s version and disclosure, in place."""
+    row["version"] = pinned.version
+    if manifest := pinned_manifest(pinned):
+        row["manifest"] = manifest
+    else:
+        row.pop("manifest", None)
+
+
 def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Materialise installable rows from the catalog's ``git`` entries.
 
@@ -525,10 +890,9 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         if len(name) > _MAX_NAME_LEN:
             # NOT a competing identity rule -- `app_name_error` owns admissibility,
-            # and it does not bound length. This is a bound on the name AS A DIRECTORY
-            # COMPONENT, kept local because raising it into the shared contract would
-            # change every admission path in the product, which this change is not
-            # scoped to do.
+            # including its own APP_NAME_MAX_LENGTH bound. The official catalog keeps
+            # this tighter bound for its own entries; a name between the two limits
+            # is a valid app name that this catalog does not list.
             logger.warning("dropping catalog entry with an over-long name %r", name)
             continue
         if name in seen:
@@ -554,14 +918,18 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["subdirectory"] = coords["subdirectory"]
         if version := _curated_str(entry.get("version")):
             row["version"] = version
+        pinned = newer_adoption_pin(name, entry.get("source"), row.get("version", ""))
         if display := _curated_str(entry.get("displayName")):
             row["displayName"] = display
         if summary := _curated_str(entry.get("summary")):
             row["description"] = summary
         if tags := _curated_tags(entry.get("tags")):
             row["tags"] = tags
-        if manifest := _session_approval_manifest(entry):
+        if manifest := _disclosed_permissions_manifest(entry):
             row["manifest"] = manifest
+        if pinned:
+            row["commit"] = pinned.commit
+            _take_pin(row, pinned)
         # `author` is deliberately NOT set here even though the catalog states one.
         # `list_registry` snapshots `_index_author = entry["author"]`
         # unconditionally, and `_apply_trust_fields` derives the first-party
@@ -579,8 +947,15 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["heroImageDetail"] = hero_detail
         if shots := _resolve_ref_list(entry.get("screenshotRefs")):
             row["screenshots"] = shots
+        if links := _curated_links(entry):
+            row["links"] = links
         if (stars := _curated_stars(entry)) is not None:
             row["stargazersCount"] = stars
+        # Every row here is git-sourced (`_coordinates` drops the rest). Absence
+        # means unknown: the store's "Recently updated" sort lists it last.
+        updated = entry.get("updatedAt")
+        if valid_updated_at(updated):
+            row["updatedAt"] = updated
         seen.add(name)
         rows.append(row)
     return rows
@@ -623,11 +998,42 @@ class CatalogUnavailable(Exception):
     """
 
 
-def fetch_inventory_entries() -> list[dict[str, Any]]:
+class CatalogNoInstallSource(CatalogUnavailable):
+    """The catalog was read and names the app, but gives it no install source.
+
+    A ``builtin`` row for an app this host does not ship, or a row whose
+    ``source`` failed validation. A subclass so every ``except
+    CatalogUnavailable`` keeps refusing exactly as before; only a caller that
+    reports the cause to a person needs to tell it from an unreachable catalog.
+    """
+
+
+def log_unavailable(log: logging.Logger, what: str, exc: CatalogUnavailable) -> None:
+    """Log an expected refusal as one WARNING line naming its cause.
+
+    Offline or backing off, every store listing gets this answer, so a traceback
+    per listing buries the log. Call it from the ``except`` block: the stack is
+    still logged, at DEBUG.
+    """
+    log.warning("%s: %s", what, exc)
+    log.debug("%s", what, exc_info=True)
+
+
+def fetch_inventory_entries(*, ignore_failure_memory: bool = False) -> list[dict[str, Any]]:
     """The catalog's entries from a FRESH HTTPS fetch, never the on-disk cache.
 
     Raises :class:`CatalogUnavailable` when the document cannot be fetched or
     interpreted, so a caller cannot mistake "could not ask" for "nothing there".
+
+    *ignore_failure_memory* is for the EXPLICIT-INSTALL path
+    (:func:`inventory_for_install`). The failure memory sits beside the
+    agent-writable cache file the install path is defined to ignore, and it
+    records what a STORE LISTING fetch saw: one bad listing-page response must
+    not turn an install click into a refusal-without-an-attempt for
+    ``FAILURE_TTL``. Skipping the memory is fail-closed in the direction this
+    module already reasons about (the memory can only refuse EARLIER, never
+    answer): an attacker who clears it buys one real fetch attempt, which ends
+    in the same refusal if the catalog is genuinely unreachable.
 
     This is the only source allowed to MATERIALISE inventory. The cache under the
     data home is agent-writable, which is harmless while it supplies display copy
@@ -648,8 +1054,7 @@ def fetch_inventory_entries() -> list[dict[str, Any]]:
     # answer. The file is agent-writable, so an attacker can clear the memory -- and the
     # worst that buys them is one real fetch attempt, which is the same fail-closed
     # answer by a slower route.
-    cached = _read_cache()
-    if isinstance(cached, dict) and _FAILED_KEY in cached:
+    if not ignore_failure_memory and _failed_recently():
         raise CatalogUnavailable("a recent catalog fetch failed; not retrying yet")
 
     doc = fetch_document(OFFICIAL_CATALOG_URL)
@@ -660,6 +1065,29 @@ def fetch_inventory_entries() -> list[dict[str, Any]]:
         raise CatalogUnavailable(problem)
     assert isinstance(doc, dict)  # narrowed by _envelope_error
     return [a for a in doc["apps"] if isinstance(a, dict)]
+
+
+#: Set by :func:`install_attempt` for the duration of the install's own lookup.
+#: A context variable rather than a parameter because the lookup reaches
+#: :func:`inventory_for_install` through ``get_registry_app``, which many other
+#: callers (app list, Security panel, update candidates) share.
+_INSTALL_ATTEMPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "official_catalog_install_attempt", default=False
+)
+
+
+@contextlib.contextmanager
+def install_attempt() -> Iterator[None]:
+    """Mark the enclosed catalog lookups as the explicit install itself.
+
+    Inside it, :func:`inventory_for_install` makes a real fetch even under a
+    fresh failure sentinel. Outside it, every lookup keeps the outage back-off.
+    """
+    token = _INSTALL_ATTEMPT.set(True)
+    try:
+        yield
+    finally:
+        _INSTALL_ATTEMPT.reset(token)
 
 
 def inventory_for_install(name: str) -> dict[str, Any] | None:
@@ -681,13 +1109,24 @@ def inventory_for_install(name: str) -> dict[str, Any] | None:
     that would also close the case where the CDN itself is wrong -- but it removes
     the local surface, which is the one this client creates for itself.
 
+    Inside :func:`install_attempt` (the explicit install only), the failure
+    sentinel is ignored too. It records what a listing-page fetch saw, and
+    honouring it on an install click turned one truncated store response into a
+    minute of install refusals that never touched the network. Ignoring it costs
+    one real fetch attempt per click and leaves the fail-closed answer
+    untouched: if that fetch fails, the refusal still raises. It is OFF outside
+    that block because this function
+    also answers per-app lookups (the app list's trust stamping, the Security
+    panel, update candidates); during an outage those must keep failing at once
+    from the sentinel instead of each waiting out ``FETCH_TIMEOUT`` again.
+
     Returns None ONLY when a valid catalog document does not name *name* -- an
     authoritative absence. Every other outcome raises :class:`CatalogUnavailable`,
     because a caller that cannot tell "not in the catalog" from "could not reach the
     catalog" will treat a network failure as permission to install from unpinned
     coordinates.
     """
-    apps = fetch_inventory_entries()
+    apps = fetch_inventory_entries(ignore_failure_memory=_INSTALL_ATTEMPT.get())
     rows = list(inventory(apps))
     for row in rows:
         if row.get("name") == name:
@@ -697,7 +1136,7 @@ def inventory_for_install(name: str) -> dict[str, Any] | None:
         # (no git coordinates) or a row whose `source` failed validation. Reporting
         # absence here would let a caller fall back to unpinned coordinates for an
         # app the catalog is actually curating.
-        raise CatalogUnavailable(
+        raise CatalogNoInstallSource(
             f"catalog names {name!r} but supplies no usable install coordinates"
         )
     return None
@@ -755,7 +1194,7 @@ def annotate(rows: list[dict[str, Any]], entries: list[dict[str, Any]]) -> None:
             row["description"] = summary
         if tags := _curated_tags(entry.get("tags")):
             row["tags"] = tags
-        if manifest := _session_approval_manifest(entry):
+        if manifest := _disclosed_permissions_manifest(entry):
             row["manifest"] = manifest
         author = entry.get("author")
         if isinstance(author, dict) and (name := _curated_str(author.get("name"))):
@@ -770,6 +1209,8 @@ def annotate(rows: list[dict[str, Any]], entries: list[dict[str, Any]]) -> None:
             row["heroImageDetail"] = hero_detail
         if shots := _resolve_ref_list(entry.get("screenshotRefs")):
             row["screenshots"] = shots
+        if links := _curated_links(entry):
+            row["links"] = links
         # ``stargazersCount`` is deliberately NOT overlaid here. This function
         # matches rows by NAME, and a same-name SEED row can pin a DIFFERENT
         # repository than the catalog entry (seed collisions keep the pin by
@@ -811,10 +1252,19 @@ def list_catalog_rows() -> list[dict[str, Any]]:
             row["description"] = summary
         if version := _curated_str(entry.get("version")):
             row["version"] = version
+        # Published beside ``version`` from the same app.json, so the listing can
+        # tell an update this Kiro Crew is too old to install.
+        if min_version := _curated_str(entry.get("minKiroCrewVersion")):
+            row["minKiroCrewVersion"] = min_version
         if tags := _curated_tags(entry.get("tags")):
             row["tags"] = tags
-        if manifest := _session_approval_manifest(entry):
+        if manifest := _disclosed_permissions_manifest(entry):
             row["manifest"] = manifest
+        if pinned := newer_adoption_pin(name, entry.get("source"), row.get("version", "")):
+            # The catalog's floor is the older version's. The install reads the
+            # pinned commit's own floor before it builds anything.
+            row.pop("minKiroCrewVersion", None)
+            _take_pin(row, pinned)
         author = entry.get("author")
         if isinstance(author, dict) and (author_name := _curated_str(author.get("name"))):
             row["author"] = author_name
@@ -828,6 +1278,8 @@ def list_catalog_rows() -> list[dict[str, Any]]:
             row["heroImageDetail"] = hero_detail
         if shots := _resolve_ref_list(entry.get("screenshotRefs")):
             row["screenshots"] = shots
+        if links := _curated_links(entry):
+            row["links"] = links
         source = entry.get("source")
         if isinstance(source, dict):
             # The source TYPE is a display marker (builtin vs git), not install
@@ -837,6 +1289,10 @@ def list_catalog_rows() -> list[dict[str, Any]]:
             stype = _curated_str(source.get("type"))
             if stype in ("builtin", "git"):
                 row["source"] = {"type": stype}
+        # ``updatedAt`` only orders the "Recently updated" sort, so a poisoned
+        # cache can at worst reorder rows. Git entries only, like ``inventory``.
+        if row.get("source", {}).get("type") == "git" and valid_updated_at(entry.get("updatedAt")):
+            row["updatedAt"] = entry["updatedAt"]
         # ``stargazersCount`` is deliberately NOT projected here: this function
         # reads ``load_official_catalog()``, which serves the agent-writable
         # CACHE — display copy degrading from a poisoned cache is survivable,

@@ -27,20 +27,23 @@ if TYPE_CHECKING:
         _NO_RESPONSE,
         ACTIVATION_REVIEW,
         STOP_REASON_CANCELLED,
+        STOP_REASON_REFUSAL,
         DashboardState,
         PostedOptions,
         _append_footer_actions,
+        _backfill_late_link,
         _condense_thinking,
         _convert_tables,
         _dashboard_state,
         _display_redactor,
+        _final_update_landed,
         _is_slack_restricted,
         _maybe_auto_title_slack,
         _mirror_to_dashboard,
         _post_review_draft,
         _reply_by_voice,
-        _safe_final_update,
         _SlackTurn,
+        annotate_model_fallback,
         auto_title,
         build_timing_footer,
         count_redaction_tags,
@@ -48,6 +51,7 @@ if TYPE_CHECKING:
         expire_slack_options,
         extract_options,
         get_dashboard_state,
+        linked_thread_row_pictures,
         logger,
         mint_options_token,
         options_control_is_stale,
@@ -95,7 +99,9 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
     _replayed = turn._replayed
     _stop_reason = turn._stop_reason
     _turn_completed_ok = turn._turn_completed_ok
-    _working_ts = turn._working_ts
+    # The busy memory pool refused the build: nothing reached the model, so the
+    # turn writes no transcript row on any branch below.
+    _unsent = turn._unsent
     answer = turn.answer
     client = turn.client
     linked_session_key = turn.routed_link_key
@@ -159,7 +165,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             # this cancellation exit is not a verdict hole.
             if _turn_completed_ok:
                 turn.book_success()
-            await slack.set_thread_status(channel, reply_ts, "")
+            await turn.clear_working_indicators()
             if answer.stream_ts:
                 try:
                     await slack.delete_message(channel, answer.stream_ts)
@@ -170,24 +176,13 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                     await slack.delete_message(channel, answer.thinking_ts)
                 except Exception:
                     logger.debug("Failed to delete thinking placeholder", exc_info=True)
-            if _working_ts:
-                try:
-                    await slack.delete_message(channel, _working_ts)
-                except Exception:
-                    pass
             turn.release_permit()
             return
 
-        # Clear assistant thread status (skip in review mode — keep indicator until button press)
-        if channel_activation != ACTIVATION_REVIEW:
-            await slack.set_thread_status(channel, reply_ts, "")
-
-        # Remove inline stop button
-        if _working_ts:
-            try:
-                await slack.delete_message(channel, _working_ts)
-            except Exception:
-                pass
+        # Clear the thread status and remove the inline Stop block. A review turn
+        # keeps its status until the draft lands (or a button press); a cancel
+        # before that must still clear it, so the turn keeps owning the status.
+        await turn.clear_working_indicators(keep_status=channel_activation == ACTIVATION_REVIEW)
 
         # Suppress error replies for trusted bot messages to prevent echo loops
         if from_trusted_bot and turn._had_error:
@@ -197,7 +192,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                     await slack.delete_message(channel, answer.thinking_ts)
                 except Exception:
                     logger.debug("Failed to delete thinking placeholder", exc_info=True)
-            if conversation_log and not _is_slack_restricted(session_key):
+            if conversation_log and not _unsent and not _is_slack_restricted(session_key):
                 await save_conversation_turn_off_loop(
                     conversation_log,
                     session_key,
@@ -206,14 +201,37 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=linked_thread_row_pictures(session_key),
                 )
             turn.release_permit()
             return
 
+        # A V2 refusal fallback dropped the refused model's streamed text mid-turn
+        # (``_AnswerStream.on_model_fallback``). If the fallback then answered,
+        # ``accumulated`` holds that answer; if it did not, restore the refused
+        # text so the reader still sees the provider's own words. Either way,
+        # prepend the engine-fallback notice -- the shared spelling reads this
+        # turn's fallback walk off the provider and names the model that answered.
+        if answer.refused_drop:
+            # Restore the refused text ONLY when the turn did not answer (a
+            # refusal terminal): a fallback that answered with tool work alone
+            # ends ``end_turn`` with no text, and restoring the refusal there
+            # would show it under a notice saying another model answered.
+            if _stop_reason == STOP_REASON_REFUSAL and not answer.accumulated.strip():
+                answer.accumulated = answer.last_refused
+            answer.accumulated = annotate_model_fallback(
+                answer.accumulated, client, stop_reason=_stop_reason
+            )
+
         # Strip any inline <thinking> tags that leaked into the text
         _untrimmed = ""
+        # The reply WITH its control tags: the stream's comment hold is settled
+        # against it, because against the stripped reply a held control-tag tail
+        # always reads as content and streams as text.
+        _with_tags = ""
         if answer.accumulated:
             answer.accumulated, inline_thinking = strip_thinking_tags(answer.accumulated)
+            _with_tags = answer.accumulated
             # Trailing control-tag lines are peeled BEFORE the whitespace trim: the
             # trim would erase the indentation that marks a quoted, 4-space-indented
             # tag as code, and the tail grammar would then read it as protocol.
@@ -282,6 +300,12 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             fallback=clean_text,
             log_message="dashboard.decorate_reply failed; sending undecorated reply",
         )
+        # mrkdwn has no table, so an edit below can put the reply in as Markdown,
+        # where Slack draws one. A reply the per-chunk redaction or the decorator
+        # changed stays text, as one ``markdown_table_parts`` redacts does.
+        _reply_markdown = (
+            _body_text if clean_text == _pre_decorate and not answer.had_redaction else ""
+        )
         # Re-run the redaction passes on any text the decorator INTRODUCED. Redaction
         # above (3493-3498) ran before decoration, so a decorator that appends a URL or
         # a credential-shaped token would otherwise reach Slack unscanned (link-preview
@@ -330,16 +354,21 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             if not await _post_review_draft(
                 answer, slack, channel, reply_ts, thread_ts, user_id, session_key, clean_text
             ):
+                # No draft landed, so nothing owns "Awaiting review…". The clear
+                # at the top of delivery kept the status for the draft; take it
+                # down here or the requester waits on a review that never comes.
+                await turn.clear_working_indicators()
                 if _turn_completed_ok:
                     await turn.book_failure()
                 turn.release_permit()
                 return
+            turn.release_working_indicators()
             # Persist conversation (draft counts as a turn). Best-effort: the draft
             # already reached the reader, so a persistence failure must not turn a
             # delivered draft into a failed turn — book success first, then persist.
             if _turn_completed_ok:
                 turn.book_success()
-            if conversation_log and not _is_slack_restricted(session_key):
+            if conversation_log and not _unsent and not _is_slack_restricted(session_key):
                 try:
                     await save_conversation_turn_off_loop(
                         conversation_log,
@@ -349,6 +378,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                         source_thread=session_key,
                         source_user=user_id,
                         agent=_agent,
+                        ingested_images=linked_thread_row_pictures(session_key),
                     )
                 except Exception:
                     logger.warning(
@@ -357,75 +387,81 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             turn.release_permit()
             return
 
+        def _build_footer(options_token: str | None) -> tuple[list[dict], str]:
+            """The timing footer with its OPTIONS / Link-to-Dashboard controls."""
+            footer_blocks, footer_text = build_timing_footer(time.monotonic() - _t0, client)
+            if not footer_blocks and not options:
+                # Timing hidden and no choices: the Link to Dashboard button is all
+                # this footer can still carry, so its notification says that.
+                footer_text = "Link to Dashboard"
+            # Re-read the DASHBOARD link for the footer button only: a mid-turn
+            # click on the turn-start button may have linked the thread to a slot
+            # since turn start, and a second Link button would be redundant. (Not
+            # the session map: the turn's own self-link lands there mid-turn too.)
+            _ds_now = cast("DashboardState | None", _dashboard_state)
+            _footer_link_key = linked_session_key
+            if not _footer_link_key and thread_ts and _ds_now is not None:
+                _slot_now = _ds_now.get_linked_slot(reply_ts)
+                _footer_link_key = _slot_now.key if _slot_now is not None else None
+            footer_blocks = _append_footer_actions(
+                footer_blocks,
+                options,
+                thread_ts,
+                _footer_link_key,
+                _dashboard_state,
+                options_token,
+            )
+            return footer_blocks, footer_text
+
         # ── Answer delivery, then exactly one verdict ──────────────────────────
-        # THE turn invariant, in one place. Read it before touching accounting:
+        # The turn invariant. Read it before touching accounting:
         #
-        #   answer-reached = the reader has the answer. The evidence differs by
-        #     path, on purpose:
-        #       * Streaming: the answer is delivered incrementally as it arrives,
-        #         and a refused append is recoverable delivery-debt (a designed
-        #         follow-up), not a turn failure -- so a stream that was used is
-        #         answer-reached.
-        #       * No-stream: the answer is delivered ONLY by the final send, so
-        #         answer-reached requires that send to RETURN (not raise). A
-        #         truthy placeholder handle is not evidence -- the send itself is.
-        #       * No answer text to send (a tool-only turn): nothing to deliver,
-        #         answer-reached by definition.
+        #   answer-reached = the reader has the answer:
+        #       * Streaming: a stream with at least one confirmed real-text
+        #         append; a later refused append is recoverable delivery-debt.
+        #       * No-stream: the final send RETURNED (not raised).
+        #       * No answer text (tool-only turn): reached by definition.
         #
-        #   send classification (explicit, not implied by which try block a call
-        #     sits in):
-        #       answer-carrying -> stream appends; the no-stream fallback send
-        #         (``_safe_final_update`` / ``post_message``); and the timing
-        #         footer WHEN it carries an [OPTIONS] control, because the trailer
-        #         was stripped from the answer and the choices ride only in the
-        #         footer.
-        #       decoration -> the ``stop_stream`` seal (text is already on screen),
-        #         the redaction overwrite on an already-delivered stream, thinking
-        #         posts, the credential notice, and a footer with no options.
+        #   answer-carrying sends: stream appends, the no-stream fallback send
+        #     (``_final_update_landed`` / ``post_message``), and the timing footer
+        #     WHEN it carries [OPTIONS], whose choices ride only there.
+        #   decoration sends: the ``stop_stream`` seal, the redaction overwrite of
+        #     a delivered stream, thinking posts, the credential notice, and a
+        #     footer with no options.
         #
-        #   verdict -> exactly one per turn, on every exit including exceptions and
-        #     cancellation: a failed answer-carrying send books a failure, a
-        #     reached answer books a success, a failed decoration send books
-        #     nothing and logs. ``_verdict_booked`` (defined above, shared with the
-        #     review path) guarantees the "exactly one" so no path double-books and
-        #     none books zero.
+        #   verdict: exactly one per turn, on every exit including cancellation.
+        #     A failed answer-carrying send books a failure, a reached answer a
+        #     success, a failed decoration nothing. ``_verdict_booked`` enforces it.
         #
-        # A ``clean_text`` of the ``_NO_RESPONSE`` placeholder is NOT answer text
-        # to deliver: a reasoning-only / tool-only turn renders empty and picks up
-        # the ``_No response._`` sentinel upstream (4429), so treating it as real
-        # answer text would demand a confirmed stream append that legitimately
-        # never happens, and the wholly-refused-stream predicate below would book
-        # such an ordinary turn a FAILURE — driving the consecutive-failure breaker
-        # toward a session-resetting trip. There is nothing to deliver, so the
-        # (placeholder) answer reaches trivially.
+        # The ``_NO_RESPONSE`` placeholder is not answer text: a reasoning-only
+        # turn has no append to confirm, and counting it would book a failure and
+        # push the consecutive-failure breaker toward a session reset.
         _answer_text_to_send = bool(clean_text) and clean_text != _NO_RESPONSE
         _answer_reached = not _answer_text_to_send
+        # True once the timing footer rode in the stream's seal (the answer
+        # message itself); the footer site below then posts no second one.
+        _footer_inline = False
 
         try:
             if answer.use_slack_stream and answer.stream_ts:
-                await answer.finish(_untrimmed)
-                # On the streaming path the answer is delivered incrementally as
-                # it arrives, and a refused append on a stream that DID land text
-                # is recoverable delivery-debt (a designed follow-up), NOT a turn
-                # failure: the model produced a complete answer and the drop is
-                # transient. So a stream that delivered at least one real-text
-                # append counts as answer-reached. But a stream on which EVERY
-                # append was refused (a Slack outage for the whole turn) delivered
-                # nothing to the reader, and booking that as a success would count
-                # an answer that never arrived -- exactly the before-delivery
-                # accounting this change exists to remove. ``answer.delivered``
-                # rises only on a confirmed real-text append, so it separates the
-                # two: used stream -> reached, wholly-refused stream -> failure.
-                # A turn with no answer text to send (``_answer_text_to_send``
-                # False: empty body or the ``_NO_RESPONSE`` placeholder) opened the
-                # stream for reasoning/tools but has nothing to deliver, so no
-                # append lands and ``answer.delivered`` is legitimately False;
-                # clobbering ``_answer_reached`` to False there would book an
-                # ordinary reasoning/tool-only turn a failure. Only apply the
-                # wholly-refused-stream predicate when there WAS answer text.
-                # Read after the seal: it sends the last held run of text.
-                await answer.seal(
-                    clean_text, redacted=bool(_render_redacted or exfil_warnings or cred_warnings)
+                await answer.finish(_with_tags)
+                # ``answer.delivered`` rises only on a confirmed real-text append,
+                # so a stream whose every append was refused (a Slack outage) is a
+                # failure. Applied only when there was answer text, since a
+                # reasoning-only stream lands no append. Read after the seal,
+                # which sends the last held run of text.
+                #
+                # An OPTIONS turn keeps its footer a message of its own: the next
+                # turn strikes the buttons with a ``chat.update`` on that ts.
+                _footer_inline = await answer.seal(
+                    clean_text,
+                    # A refusal drop forces the overwrite: the refused text was
+                    # appended to the live stream, and only this path rewrites it.
+                    redacted=bool(
+                        _render_redacted or exfil_warnings or cred_warnings or answer.refused_drop
+                    ),
+                    footer_blocks=None if options else _build_footer(None)[0],
+                    markdown=_reply_markdown,
                 )
                 if _answer_text_to_send:
                     _answer_reached = answer.delivered
@@ -435,13 +471,14 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                 # nothing streamed — so a primary-send failure raises and books a
                 # failure; a send that returns is confirmed delivery.
                 final_text = _convert_tables(clean_text) if clean_text else _NO_RESPONSE
-                await _safe_final_update(
+                await _final_update_landed(
                     slack,
                     channel,
                     answer.stream_ts,
                     final_text or _NO_RESPONSE,
                     reply_ts,
                     raise_on_primary_failure=True,
+                    markdown=_reply_markdown,
                 )
                 _answer_reached = True
             else:
@@ -466,33 +503,18 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             turn.release_permit()
             return
 
-        # Exactly one verdict, from the predicate: a reached answer on a clean
-        # completion is a success; a clean completion whose answer did NOT reach
-        # the reader (every append refused, no fallback) is a failure. A turn that
-        # already booked a failure in ``_run_turn``'s except blocks (a model-level
-        # error) is left as-is by the idempotent guard.
+        # Exactly one verdict: a reached answer on a clean completion is a
+        # success, an unreached one a failure. A failure ``_run_turn`` already
+        # booked stays (the guard is idempotent).
         #
-        # OPTIONS exception: when the reply carries an [OPTIONS] control the
-        # choices were stripped from the answer body and ride ONLY in the footer,
-        # so that footer (or its fallback) is itself answer-carrying. For such a
-        # turn the verdict and the permit release are DEFERRED to the footer site
-        # below, which books success only once one of the two OPTIONS deliveries
-        # returns — and books a failure if both fail. The permit stays held across
-        # the intervening decorations (fast, best-effort) so the deferred verdict
-        # is still written under it.
-        # Pin the record for the naming turn while the permit is still held. Every
-        # release below is followed by Slack round-trips before the auto-title block,
-        # and a queued turn that takes the released permit can delete this key's
-        # record and re-mint it in that span. A pin read down there reads the
-        # REPLACEMENT, the guard matches it, and the title generated from this turn
-        # names a conversation it never ran in. While the permit is held no other
-        # turn for this key runs, so the identity read here is the record this turn
-        # is about. The same cheap ``is_titled`` peek the block below uses gates it,
-        # so an already-named conversation pays no thread hop.
+        # OPTIONS exception: the choices ride ONLY in the footer, so the verdict
+        # and permit release are DEFERRED to the footer site, which books success
+        # once either OPTIONS delivery returns and failure if both fail.
         #
-        # A key whose record has not landed yet pins ABSENT here and is re-pinned
-        # below once this turn's own row is written: with no record there is nothing
-        # a replacement can be mistaken for, and the first exchange stays nameable.
+        # Pin the record for auto-title while the permit is held: once released, a
+        # queued turn can delete and re-mint this key's record, and a later pin
+        # would name the replacement after this turn. A key with no record yet
+        # pins ABSENT and is re-pinned below after this turn's row is written.
         if (
             not turn._had_error
             and not _is_slack_restricted(session_key)
@@ -510,23 +532,11 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             # below touch no verdict state on this path.
             turn.release_permit()
     finally:
-        # F2/F1: a cancellation (BaseException, uncaught by ``except Exception``)
-        # raised AFTER the answer reached the reader — at the first
-        # ``await asyncio.sleep(0)`` on a stream that already delivered, or inside
-        # the best-effort ``stop_stream`` await — but before the verdict step,
-        # propagates straight here leaving the turn with no verdict booked though
-        # delivery succeeded. Book the decided success so that window is not a
-        # verdict hole (a missing success-reset that leaves the consecutive-
-        # failure counter stale). The delivered signal is ``_answer_reached OR
-        # answer.delivered``: ``_answer_reached`` is recomputed only at the
-        # delivery step (past ``sleep(0)``), but ``answer.delivered`` rises at the
-        # first confirmed real-text append — before that first await — so it makes
-        # a fully-streamed turn cancelled at the ``sleep(0)`` yield book its
-        # success too, closing the whole cancellation-at-any-await class rather
-        # than one await at a time. Idempotent via ``_verdict_booked``; gated on
-        # ``not _options_present`` because on an OPTIONS turn the choices ride only
-        # in the footer whose verdict is owned by the footer site, so a
-        # cancellation before the footer delivers must NOT book success here.
+        # A cancellation after the answer reached the reader but before the
+        # verdict lands here with none booked, leaving the failure counter stale.
+        # ``answer.delivered`` rises at the first confirmed append, before any
+        # await, so it covers a cancel at any later await. Not on an OPTIONS
+        # turn: the footer site owns that verdict.
         if (
             (_answer_reached or answer.delivered)
             and not turn._verdict_booked
@@ -613,15 +623,28 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         #
         # Durability-before-invitation is also right on its own terms: a question
         # about a turn that has no record is not answerable after a restart.
-        _skip_writes = _is_slack_restricted(session_key)
+        _skip_writes = _is_slack_restricted(session_key) or _unsent
         _turn_row_ts: str | None = None
+        _row_text = text
         if conversation_log and not _skip_writes:
+            _pictures = linked_thread_row_pictures(session_key)
+            if _pictures:
+                # A dashboard chat's row outlives the handler task's temp files. Stored
+                # once, so the mirror below hands a reopened tab this same row.
+                try:
+                    _row_text = await asyncio.to_thread(
+                        conversation_log.store_ingested_images, session_key, text, _pictures
+                    )
+                except Exception:
+                    logger.warning(
+                        "Slack: keeping pictures failed session=%s", session_key, exc_info=True
+                    )
             # The per-turn hot path: two appends every turn, so this is where the
             # ~12ms of loop time was paid most often.
             _turn_row_ts = await save_conversation_turn_off_loop(
                 conversation_log,
                 session_key,
-                text,
+                _row_text,
                 answer.accumulated,
                 source_thread=session_key,
                 source_user=user_id,
@@ -629,8 +652,6 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             )
 
         # ── Timing footer ──
-        elapsed = time.monotonic() - _t0
-        footer_blocks, footer_text = build_timing_footer(elapsed, client)
         # Gated on `options` alone. A top-level Slack message has no ``thread_ts``, so
         # gating on it left every root-thread control untokened -- unprotected on
         # exactly the path a restart strands. ``reply_ts`` is the thread this control
@@ -655,23 +676,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             if options and _turn_row_ts
             else None
         )
-        # Re-read the DASHBOARD link for the footer button only: a mid-turn
-        # click on the turn-start button may have linked the thread to a slot
-        # since turn start, and a second Link button would be redundant. (Not
-        # the session map: the turn's own self-link lands there mid-turn too.)
-        _ds_now = cast("DashboardState | None", _dashboard_state)
-        _footer_link_key = linked_session_key
-        if not _footer_link_key and thread_ts and _ds_now is not None:
-            _slot_now = _ds_now.get_linked_slot(reply_ts)
-            _footer_link_key = _slot_now.key if _slot_now is not None else None
-        footer_blocks = _append_footer_actions(
-            footer_blocks,
-            options,
-            thread_ts,
-            _footer_link_key,
-            _dashboard_state,
-            _options_token,
-        )
+        footer_blocks, footer_text = _build_footer(_options_token)
         # The footer is decoration EXCEPT when it carries an [OPTIONS] control:
         # the trailer was stripped from the answer, so the choices ride ONLY here,
         # which makes the footer (or its fallback) answer-carrying. For such a turn
@@ -684,7 +689,10 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         _footer_ts: str | None = None
         _options_delivered = False
         try:
-            _footer_ts = await slack.post_blocks(channel, footer_blocks, footer_text, reply_ts)
+            # Already inside the answer message when the seal carried it; an empty
+            # footer (timing hidden, no controls) posts nothing.
+            if not _footer_inline and footer_blocks:
+                _footer_ts = await slack.post_blocks(channel, footer_blocks, footer_text, reply_ts)
             _options_delivered = True
         except Exception:
             logger.warning("Slack footer post_blocks failed for %s", session_key, exc_info=True)
@@ -745,18 +753,10 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             except Exception:
                 logger.debug("Failed to record OPTIONS control", exc_info=True)
 
-            # The conversation can move on while post_blocks is in flight -- a queued
-            # message can acquire the permit this turn already released and run a whole
-            # turn underneath us. The control we just posted would then be asking a
-            # question nobody is on any more.
-            #
-            # Judged by the SAME predicate the click paths use, against the token that
-            # went out on the control. That is the whole point of minting it: the
-            # question "has this conversation moved past this control" has one answer,
-            # computed one way, whether it is asked here or when a click arrives.
-            #
-            # Cosmetic. A click on a superseded control is refused on its own terms, so
-            # failing to strike it through leaves the thread untidy, not unsafe.
+            # A queued turn can take the released permit and run while post_blocks
+            # is in flight, leaving the new control asking a stale question. Judged
+            # by the same predicate the click paths use. Cosmetic: a click on a
+            # superseded control is refused anyway.
             _superseded = _options_token is not None and await options_control_is_stale(
                 cast("DashboardState | None", get_dashboard_state()),
                 _options_token,
@@ -801,7 +801,17 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
 
         # ── Bidirectional sync: mirror to dashboard if routed to a dashboard session ──
         if linked_session_key and _dashboard_state and answer.accumulated and not _skip_writes:
-            _mirror_to_dashboard(linked_session_key, text, answer.accumulated)
+            await _mirror_to_dashboard(linked_session_key, _row_text, answer.accumulated)
+        # A Link click while this turn ran may have imported its answer unfinished.
+        if _dashboard_state and answer.accumulated and not _skip_writes:
+            _backfill_late_link(
+                reply_ts,
+                msg_ts,
+                linked_session_key,
+                answer.stream_ts,
+                answer.accumulated,
+                answer.rotated_ts,
+            )
         # ── Auto-title Slack thread (fire-and-forget) ──
         # Claim-early-unclaim-on-failure pattern: ``try_claim`` checks and marks in one
         # synchronous step, so concurrent messages (and the transport path, which
@@ -810,27 +820,14 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         # message retries. A message arriving between claim and unclaim is
         # intentionally skipped (no duplicate).
         if not turn._had_error and not _skip_writes and not auto_title.is_titled(session_key):
-            # The ``is_titled`` peek above is a cheap synchronous membership test on
-            # the same tracker ``try_claim`` checks below: once a key is claimed or
-            # titled the claim cannot be taken again, so without the peek the pin's
-            # thread hop would be paid and then discarded on every later message of
-            # every already-named conversation.
+            # The ``is_titled`` peek skips the pin's thread hop for an already-named
+            # conversation. Pin BEFORE claiming: the pin awaits a thread, and a
+            # ``!stop`` there would strand a process-wide claim until restart. The
+            # pin still precedes ``create_task`` (see ``pin_record``).
             #
-            # Pin BEFORE claiming, and both before the task is scheduled. The pin
-            # read suspends on a thread, so claiming first would leave the claim
-            # held across that await with nothing scheduled yet to release it: a
-            # cancellation there (``!stop``) would strand it, and the claim is
-            # process-wide, so this key could not be auto-titled again until the
-            # gateway restarts. The pin still precedes ``create_task``, which is
-            # what closes the scheduling-tick window -- see ``pin_record``.
-            #
-            # The pin itself is the one taken under the permit, well above here:
-            # reading it at this point would sit after the release and after the
-            # Slack round-trips in between, which is the window a replacement
-            # record slips through. ABSENT is the one state worth re-reading, and
-            # only because a key with no record has no replacement to confuse:
-            # this turn's own row has landed by now, so the re-read is what makes a
-            # brand-new conversation nameable from its first exchange.
+            # Use the pin taken under the permit; only ABSENT is re-read, because
+            # this turn's own row has landed by now and a brand-new conversation
+            # becomes nameable from its first exchange.
             _title_pin = _title_pin_held
             if _title_pin is None or _title_pin.state == auto_title.RECORD_ABSENT:
                 _title_pin = await auto_title.pin_record(conversation_log, session_key)

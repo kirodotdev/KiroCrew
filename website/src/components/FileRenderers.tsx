@@ -1,17 +1,26 @@
-import { memo, useState, useMemo, useCallback, useEffect, useId, useRef } from 'react'
+import { memo, useState, useMemo, useCallback, useEffect, useId, useRef, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Download, ExternalLink, FileText, Film, Music, Sparkles } from 'lucide-react'
-import DOMPurify from 'dompurify'
+import { ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, Film, Moon, Music, Sparkles, Sun } from 'lucide-react'
 
 import { i18nT } from '../i18n/t'
+import { fmtNumber } from '../i18n/format'
 import { ExcalidrawBlock } from './ExcalidrawBlock'
 import ErrorNotice from './ErrorNotice'
+import FileDownloadLink from './FileDownloadLink'
 import { useCanOpenFile, useCopyAck } from './FilePathMenu'
-import { fileDownloadUrl, fileStreamUrl, fileOfficePreviewUrl, fileOfficeSlidesUrl, fileOfficeSlideUrl } from '../utils/fileReadUrl'
+import { fileStreamUrl, fileOfficePreviewUrl, fileOfficeSlidesUrl } from '../utils/fileReadUrl'
+import { drawDeckInBrowser, useSlideSrc, type SlideManifest } from './officeSlidesSource'
+import { OfficeDocPreview } from './OfficeDocPreview'
 import { sendErrorToChat } from '../utils/errorReport'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { pathBasename } from '../utils/pathBasename'
-import { guideUntrusted, stripGuideMarkers } from '../guide/untrustedContent'
+import { useIsDark } from '../hooks/useIsDark'
+import { usePinchZoom, wheelZoomFactor } from '../hooks/usePinchZoom'
+import { usePagerFocus } from '../hooks/usePagerFocus'
+import { useScrollEdges } from '../hooks/useScrollEdges'
+import { IS_MAC } from '../hooks/useKeyboardShortcuts'
+import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
+import { AUDIO_EXTS, VIDEO_EXTS } from '../utils/mediaExts'
+import { SvgShadow } from './SvgShadow'
 import {
   MD_EM_CLS,
   MD_HEADING_CLS,
@@ -22,16 +31,14 @@ import {
   MD_TABLE_HEAD_CELL_CLS,
   MD_UL_CLS,
 } from './markdown/typography'
+import { RadioChipGroup, radioChip } from './RadioChipGroup'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /* ── extension helpers ── */
 const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.avif', '.svg', '.ico'])
 const CSV_EXTS = new Set(['.csv', '.tsv'])
-// Media served through /api/file-stream (Range-capable). Split decides the
-// element: <video> renders a picture surface, <audio> a compact control bar.
-// .ogg goes to audio -- the extension is overwhelmingly audio in practice and
-// the .ogv variant exists for video. .opus is an audio-only Ogg mapping, so it
-// follows the same compact-player route.
-const VIDEO_EXTS = new Set(['.mp4', '.m4v', '.webm', '.mov', '.mkv', '.ogv'])
-const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.flac', '.ogg', '.oga', '.opus'])
+// Media served through /api/file-stream (Range-capable): VIDEO_EXTS and
+// AUDIO_EXTS (utils/mediaExts) decide the element. <video> renders a picture
+// surface, <audio> a compact control bar.
 const JSON_EXTS = new Set(['.json'])
 const JSONL_EXTS = new Set(['.jsonl'])
 const HTML_EXTS = new Set(['.html', '.htm'])
@@ -39,8 +46,9 @@ const PDF_EXTS = new Set(['.pdf'])
 // Excalidraw scene JSON. Without this the extension falls through to `code` and
 // the user gets a wall of raw element JSON in the code editor instead of the diagram.
 const EXCALIDRAW_EXTS = new Set(['.excalidraw'])
-// OOXML spreadsheets rendered inline by SheetViewer via /api/file-sheet
-// (server-side openpyxl parse). Legacy .xls (OLE compound) and ODF .ods stay
+// OOXML spreadsheets rendered inline by SheetViewer: drawn in the browser
+// (OfficeDocPreview), else the /api/file-sheet grid (server-side openpyxl
+// parse). Legacy .xls (OLE compound) and ODF .ods stay
 // on the OfficeViewer download card — openpyxl reads neither.
 const SHEET_EXTS = new Set(['.xlsx', '.xlsm'])
 // Office binary formats (ZIP-based OOXML + legacy OLE + ODF). These cannot be
@@ -57,6 +65,24 @@ const OFFICE_EXTS = new Set([
 ])
 
 export type FileType = 'image' | 'svg' | 'csv' | 'json' | 'jsonl' | 'html' | 'pdf' | 'excalidraw' | 'video' | 'audio' | 'sheet' | 'office' | 'code' | 'markdown'
+
+/**
+ * File types whose viewer reads the FILE, not the buffer -- each of these
+ * fetches from `filePath` (`/api/file-raw`, `/api/file-stream`,
+ * `/api/file-sheet`, `/api/file-office-preview`) and never looks at `content`.
+ *
+ * That distinction is what decides who gets the binary card. The content-backed
+ * rich types -- `svg`, `csv`, `json`, `jsonl`, `html`, `excalidraw` -- render
+ * FROM the content string, so a file whose bytes could not be decoded leaves
+ * those viewers with '': an empty table, an empty tree, a blank frame.
+ * A `.json` file that is actually a database, or a `.csv` with a NUL in it,
+ * belongs on the card exactly as a `.zip` does.
+ *
+ * Named by mechanism rather than by "is rich", because the reason a viewer may
+ * skip the card is that it can still show the real bytes -- not that it happens
+ * to be a viewer.
+ */
+export const BYTE_BACKED_FILE_TYPES = new Set(['image', 'pdf', 'sheet', 'office', 'video', 'audio'])
 
 /**
  * Map a filesystem path to a FileType. Note: SVG files (path-backed) are
@@ -83,37 +109,174 @@ export function detectFileType(filePath: string): FileType {
 
 function extOf(fp: string) { const i = fp.lastIndexOf('.'); return i >= 0 ? fp.slice(i).toLowerCase() : '' }
 
-/* ── Image viewer ── */
-export const ImageViewer = memo(function ImageViewer({ filePath }: { filePath: string }) {
-  useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+/* ── Light/dark backdrop for the image and SVG viewers (#25815) ──
+ * A diagram drawn in dark lines is hard to read on a dark theme, and a light
+ * one on a light theme. One button flips only this pane's backdrop to the
+ * opposite of the theme; the dashboard theme is never touched. The choice is
+ * kept in sessionStorage, so it holds for every image opened in this tab and
+ * starts fresh in a new one. The colours are fixed on purpose: the point is a
+ * plain white or near-black sheet behind the picture, whatever the theme. */
+export const VIEWER_BACKDROP_KEY = 'mc-viewer-backdrop-flipped'
+
+function readBackdropFlipped(): boolean {
+  try { return sessionStorage.getItem(VIEWER_BACKDROP_KEY) === '1' } catch { return false }
+}
+
+function ViewerBackdrop({ children }: { children?: ReactNode }) {
+  const isDark = useIsDark()
+  const [flipped, setFlipped] = useState(readBackdropFlipped)
+  const toggle = useCallback(() => {
+    const next = !flipped
+    setFlipped(next)
+    try { sessionStorage.setItem(VIEWER_BACKDROP_KEY, next ? '1' : '0') } catch { /* storage off: the flip still holds for this view */ }
+  }, [flipped])
+  const backdropCls = !flipped ? 'bg-bg-elevated' : isDark ? 'bg-white' : 'bg-[#1e1e1e]'
+  // The button names the backdrop it gives: on a dark theme it offers light, on a light theme dark.
+  const label = isDark ? i18nT('components.fileRenderers.light_background') : i18nT('components.fileRenderers.dark_background')
+  const Icon = isDark ? Sun : Moon
+  const body = `flex items-center justify-center h-full overflow-auto p-4 rounded-md border border-border ${backdropCls}`
   return (
-    <div className="flex items-center justify-center h-full overflow-auto p-4 bg-bg-elevated rounded-md border border-border">
-      <img
-        src={'/api/file-raw?path=' + encodeURIComponent(filePath)}
-        alt={pathBasename(filePath)}
-        className="max-w-full max-h-full object-contain"
-        draggable={false}
-      />
+    <div className="relative h-full">
+      <div className={body} data-testid="viewer-backdrop">{children}</div>
+      <button
+        type="button"
+        onClick={toggle}
+        aria-pressed={flipped}
+        aria-label={label}
+        title={label}
+        className={`absolute top-2 right-2 inline-flex items-center justify-center w-7 h-7 rounded-md border border-border bg-bg/80 hover:bg-bg-hover focus-ring-accent ${flipped ? 'text-accent' : 'text-muted hover:text-text'}`}
+      >
+        <Icon size={14} aria-hidden="true" />
+      </button>
     </div>
   )
+}
+
+/* ── Image viewer ──
+ * Alt/Opt+wheel zooms about the cursor and a drag pans a zoomed image. The view
+ * is kept per file for this tab, in memory only, and dropped when the file's
+ * pixel size changes: the old zoom and pan no longer map onto the new image. A
+ * view at fit is the default, so only zoomed views are kept. */
+const IMAGE_ZOOM_MAX = 8
+const imageViews = new Map<string, { w: number; h: number; zoom: number; pan: { x: number; y: number } }>()
+/** Test seam: no zoomed view kept, as at load. */
+function __resetImageViewsForTests(): void {
+  imageViews.clear()
+}
+registerModuleStateReset(__resetImageViewsForTests)
+
+export const ImageViewer = memo(function ImageViewer({ filePath }: { filePath: string }) {
+  useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  // Keyed so another file starts from its own view, never the previous file's.
+  return <ZoomableImage key={filePath} filePath={filePath} />
 })
+
+function ZoomableImage({ filePath }: { filePath: string }) {
+  const boxRef = useRef<HTMLDivElement>(null)
+  const imgRef = useRef<HTMLImageElement>(null)
+  const sizeRef = useRef<{ w: number; h: number } | null>(null)
+  const dragRef = useRef<{ x: number; y: number; pan: { x: number; y: number } } | null>(null)
+  const [dragging, setDragging] = useState(false)
+  // `enabled: false`: this viewer claims Alt+wheel below, not the hook's ctrl+wheel
+  // and trackpad pinch, which stay the browser's page zoom here.
+  const { zoom, setZoom, pan, setPan, clampPan, zoomAbout, reset } = usePinchZoom({
+    targetRef: imgRef, containRef: boxRef, enabled: false, min: 1, max: IMAGE_ZOOM_MAX,
+  })
+  const zoomed = zoom > 1
+
+  // Not a React prop: React binds `wheel` passively, so preventDefault there
+  // would not stop the pane from scrolling.
+  useEffect(() => {
+    const box = boxRef.current
+    if (!box) return
+    const onWheel = (e: WheelEvent) => {
+      if (!e.altKey) return
+      e.preventDefault()
+      zoomAbout(wheelZoomFactor(e), e.clientX, e.clientY)
+    }
+    box.addEventListener('wheel', onWheel, { passive: false })
+    return () => box.removeEventListener('wheel', onWheel)
+  }, [zoomAbout])
+
+  useEffect(() => {
+    const size = sizeRef.current
+    if (!size) return
+    if (zoom > 1) imageViews.set(filePath, { ...size, zoom, pan })
+    else imageViews.delete(filePath)
+  }, [filePath, zoom, pan])
+
+  const onLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const size = { w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight }
+    sizeRef.current = size
+    const saved = imageViews.get(filePath)
+    if (!saved) return
+    if (saved.w !== size.w || saved.h !== size.h) { imageViews.delete(filePath); return }
+    setZoom(saved.zoom)
+    // Clamped to this pane, which may be smaller than the one the view was saved
+    // in. A tab restored while hidden has no layout to clamp against, so it keeps
+    // the offset until the box observer below sees it laid out.
+    setPan(e.currentTarget.offsetWidth > 0 ? clampPan(saved.pan.x, saved.pan.y, saved.zoom) : saved.pan)
+  }
+
+  // Re-clamp when the pane is laid out or resized: an offset that fit a larger
+  // pane could otherwise leave the whole image outside the clipped box.
+  useEffect(() => {
+    const box = boxRef.current
+    if (!box || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if ((imgRef.current?.offsetWidth ?? 0) > 0) setPan(p => clampPan(p.x, p.y))
+    })
+    ro.observe(box)
+    return () => ro.disconnect()
+  }, [clampPan, setPan])
+  const endDrag = () => { dragRef.current = null; setDragging(false) }
+
+  return (
+    <ViewerBackdrop>
+      <div ref={boxRef} className="flex items-center justify-center w-full h-full overflow-hidden">
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- `onLoad` is a resource event that reads the image's pixel size; double-click is the pointer shortcut back to fit for a zoom that only the wheel starts, so the image stays a picture, not a control. */}
+        <img
+          ref={imgRef}
+          src={'/api/file-raw?path=' + encodeURIComponent(filePath)}
+          alt={uploadDisplayName(filePath) ?? pathBasename(filePath)}
+          className={`max-w-full max-h-full object-contain ${zoomed ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : ''}`}
+          style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
+          draggable={false}
+          onLoad={onLoad}
+          title={i18nT('components.fileRenderers.image_zoom_hint', { key: IS_MAC ? 'Option' : 'Alt' })}
+          onDoubleClick={reset}
+          onPointerDown={e => {
+            if (!zoomed || e.button !== 0) return
+            e.preventDefault()
+            e.currentTarget.setPointerCapture(e.pointerId)
+            dragRef.current = { x: e.clientX, y: e.clientY, pan }
+            setDragging(true)
+          }}
+          onPointerMove={e => {
+            const d = dragRef.current
+            if (d) setPan(clampPan(d.pan.x + e.clientX - d.x, d.pan.y + e.clientY - d.y))
+          }}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+        />
+      </div>
+    </ViewerBackdrop>
+  )
+}
 
 /* ── Inline SVG viewer (content-string-based) ─────────────────────────────
  * Used for artifact `kind: svg` where the SVG XML lives in the artifact
  * content, not on disk. DOMPurify with the SVG profile strips dangerous
- * elements (script, foreignObject) while preserving normal SVG markup. */
+ * elements (script, foreignObject) while preserving normal SVG markup, and
+ * SvgShadow keeps the SVG's own <style> to the SVG. */
+const SVG_PROFILE = { USE_PROFILES: { svg: true, svgFilters: true } }
+
 export const SvgViewer = memo(function SvgViewer({ content }: { content: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
-  const safe = useMemo(
-    () => stripGuideMarkers(DOMPurify.sanitize(content, { USE_PROFILES: { svg: true, svgFilters: true } })),
-    [content],
-  )
   return (
-    <div
-      className="flex items-center justify-center h-full overflow-auto p-4 bg-bg-elevated rounded-md border border-border"
-      {...guideUntrusted}
-      dangerouslySetInnerHTML={{ __html: safe }}
-    />
+    <ViewerBackdrop>
+      <SvgShadow content={content} purify={SVG_PROFILE} />
+    </ViewerBackdrop>
   )
 })
 
@@ -170,7 +333,7 @@ export const CsvViewer = memo(function CsvViewer({ content, filePath }: { conten
           ))}
         </tbody>
       </table>
-      {body.length > 500 && <div className="text-center text-muted text-[11px] py-2">{i18nT('components.fileRenderers.showing_500_of')} {body.length} {i18nT('components.fileRenderers.rows')}</div>}
+      {body.length > 500 && <div className="text-center text-muted text-[11px] py-2">{i18nT('components.fileRenderers.showing_first_rows', { count: body.length, shown: fmtNumber(500), total: fmtNumber(body.length) })}</div>}
     </div>
   )
 })
@@ -200,7 +363,7 @@ export const JsonViewer = memo(function JsonViewer({ content }: { content: strin
           askAgent
           testId="json-viewer-error"
         />
-        <div className="text-[11px] text-muted mb-1 font-mono">{content.length > preview.length ? i18nT('components.fileRenderers.showing_raw_content_truncated_count', { count: content.length, shown: preview.length }) : i18nT('components.fileRenderers.showing_raw_content_count', { count: content.length })}</div>
+        <div className="text-[11px] text-muted mb-1 font-mono">{content.length > preview.length ? i18nT('components.fileRenderers.showing_raw_content_truncated_count', { count: fmtNumber(content.length), shown: fmtNumber(preview.length) }) : i18nT('components.fileRenderers.showing_raw_content_count', { count: fmtNumber(content.length) })}</div>
         <pre className="text-[13px] font-mono whitespace-pre-wrap break-all text-text">{preview}{content.length > preview.length ? '\n…' : ''}</pre>
       </div>
     )
@@ -237,7 +400,7 @@ function JsonString({ value }: { value: string }) {
       >
         {expanded
           ? i18nT('components.fileRenderers.json_string_show_less')
-          : i18nT('components.fileRenderers.json_string_show_all', { count: value.length })}
+          : i18nT('components.fileRenderers.json_string_show_all', { count: value.length, n: fmtNumber(value.length) })}
       </button>
     </>
   )
@@ -256,8 +419,10 @@ function JsonNode({ value, depth }: { value: unknown; depth: number }) {
 
   return (
     <span>
-      <button className="text-muted hover:text-text cursor-pointer bg-transparent border-none font-mono text-sm" onClick={() => setOpen(!open)}>
-        {open ? '▼' : '▶'} {bracket[0]}{!open && <span className="text-muted"> {entries.length} {i18nT('components.fileRenderers.items')} {bracket[1]}</span>}
+      <button className="text-muted hover:text-text cursor-pointer bg-transparent border-none font-mono text-sm" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open
+          ? <ChevronDown size={12} className="lucide-inline" aria-hidden="true" />
+          : <ChevronRight size={12} className="lucide-inline" aria-hidden="true" />} {bracket[0]}{!open && <span className="text-muted"> {i18nT('components.fileRenderers.items_count', { count: entries.length, n: fmtNumber(entries.length) })} {bracket[1]}</span>}
       </button>
       {open && (
         <div style={{ paddingLeft: 16 }}>
@@ -268,7 +433,7 @@ function JsonNode({ value, depth }: { value: unknown; depth: number }) {
               <JsonNode value={v} depth={depth + 1} />
             </div>
           ))}
-          {entries.length > 200 && <div className="text-muted">… {entries.length - 200} {i18nT('components.fileRenderers.more')}</div>}
+          {entries.length > 200 && <div className="text-muted">… {i18nT('components.fileRenderers.more_count', { count: entries.length - 200, n: fmtNumber(entries.length - 200) })}</div>}
         </div>
       )}
       {open && <span className="text-muted">{bracket[1]}</span>}
@@ -279,9 +444,15 @@ function JsonNode({ value, depth }: { value: unknown; depth: number }) {
 /* ── JSONL viewer (reuses JsonViewer per line) ── */
 const JSONL_PAGE_SIZE = 100
 
-export const JsonlViewer = memo(function JsonlViewer({ content }: { content: string }) {
+/** `truncated`: `content` is a cut prefix, so a last line with no newline after
+ *  it may be cut and is left out rather than called invalid. */
+export const JsonlViewer = memo(function JsonlViewer({ content, truncated = false }: { content: string; truncated?: boolean }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
-  const lines = useMemo(() => content.split('\n').filter(l => l.trim()), [content])
+  const lines = useMemo(() => {
+    const all = content.split('\n')
+    if (truncated && !content.endsWith('\n')) all.pop()
+    return all.filter(l => l.trim())
+  }, [content, truncated])
   const [visible, setVisible] = useState(JSONL_PAGE_SIZE)
   const containerRef = useRef<HTMLDivElement>(null)
 
@@ -295,14 +466,14 @@ export const JsonlViewer = memo(function JsonlViewer({ content }: { content: str
 
   return (
     <div ref={containerRef} onScroll={onScroll} className="h-full overflow-auto p-3 bg-bg-elevated border border-border rounded-md space-y-2">
-      <div className="text-muted text-[11px]">{lines.length} {i18nT('components.fileRenderers.lines')}</div>
+      <div className="text-muted text-[11px]">{i18nT('components.fileRenderers.lines_count', { count: lines.length, n: fmtNumber(lines.length) })}</div>
       {lines.slice(0, visible).map((line, i) => (
         <div key={i} className="border-b border-border/50 pb-2">
           <JsonViewer content={line} />
         </div>
       ))}
       {visible < lines.length && (
-        <div className="text-muted text-xs text-center py-2">{i18nT('components.fileRenderers.scroll_for_more_count', { count: lines.length - visible })}</div>
+        <div className="text-muted text-xs text-center py-2">{i18nT('components.fileRenderers.scroll_for_more_count', { count: fmtNumber(lines.length - visible) })}</div>
       )}
     </div>
   )
@@ -351,13 +522,17 @@ export const PdfViewer = memo(function PdfViewer({ filePath }: { filePath: strin
  * text (raw ZIP bytes starting with 'PK…').
  *
  * Three rendering states:
- *   0. **Slides** — for .pptx / .ppt, `OfficeSlidesRenderer` asks
- *      /api/file-office-slides for the deck rendered as PNGs (LibreOffice →
- *      PDF → pypdfium2 on the gateway host, cached by content) and shows a
- *      pager with a thumbstrip. When the host has no LibreOffice the endpoint
+ *   0. **Slides** — for .pptx / .ppt, `OfficeSlidesRenderer` draws the deck in
+ *      the browser with @silurus/ooxml (bytes from /api/file-office-deck, which
+ *      screens the deck's text first) and shows a pager with a thumbstrip. A
+ *      deck the browser cannot open goes to /api/file-office-slides, the deck
+ *      rendered as PNGs on the gateway (LibreOffice → PDF → pypdfium2, cached by
+ *      content). When the host has no LibreOffice either, the endpoint
  *      says so and the renderer degrades to state 1 under a row naming the
  *      install command — the product does not install system packages from a
  *      browser request, so the honest answer is to say what is missing.
+ *      A .docx is drawn the same way, as pages (`OfficeDocPreview`, same bytes
+ *      route); one the browser cannot draw shows state 1 with no notice.
  *   1. **Text preview** — for .docx and .pptx the backend can extract plaintext
  *      via `kiro_crew.doc_parser` (defusedxml-hardened, no python-docx /
  *      python-pptx dep). A .docx renders as one scrollable pre; a .pptx
@@ -399,56 +574,65 @@ function OfficeCard({ filePath, showBigDownload, hideHint, compact }: {
 }) {
   // Split on BOTH separators — Kiro Crew ships native on Windows where paths
   // arrive as `C:\Users\…\report.docx`, and a `/`-only split would surface the
-  // whole path as the "filename". Matches the pattern in MarkdownRenderer.tsx
-  // and VectorMemoryCard.tsx.
+  // whole path as the "filename". Matches the pattern in MarkdownRenderer.tsx.
   const filename = filePath.split(/[\\/]/).pop() || filePath
   // `BIN` fallback: the binary card is reached by a byte sniff, not by an
   // extension list, so `coredump` and `a.out` land here with nothing to show.
   const ext = extOf(filePath).replace('.', '').toUpperCase() || 'BIN'
-  const url = fileDownloadUrl(filePath)
   const sizeCls = showBigDownload ? 'px-3 py-1.5 text-sm' : 'px-2 py-1 text-xs'
   const iconSize = showBigDownload ? 16 : 14
   // The ONE gate for an Open-with-default-app surface, shared with the file
   // panel's ⋯ entry and MarkdownPanel's overflow: the browser must sit on the
-  // gateway host, or `/api/reveal` has no desktop to open on and the click looks
-  // broken. When it is false the card falls back to Download-as-primary, which
-  // is what a remote session actually needs — the bytes.
+  // gateway host and that host must be able to open the file, or `/api/reveal`
+  // has no desktop to open on and the click looks broken. When it is false the card
+  // falls back to Download-as-primary, which is what a remote session actually
+  // needs — the bytes.
   const canOpen = useCanOpenFile('file')
-  // A headless direct-local host has no desktop, so the backend degrades the
-  // `open` to a clipboard copy. Shared with the file-path menu (see useCopyAck)
-  // so the primary button acknowledges that degrade with the same inline swap
-  // instead of reading as a dead click.
-  const { copyStatus, revealOrOpenWithAck, revealError, clearRevealError } = useCopyAck(filePath)
-  const openLabel = copyStatus === 'copied'
-    ? i18nT('components.filePathMenu.path_copied')
-    : copyStatus === 'failed'
-      ? i18nT('components.filePathMenu.copy_failed')
-      : i18nT('components.markdownPanel.open_with_default_app')
+  // What the open reports — a failure, or a launcher that did not start and left
+  // only a copy of the path — is held by the same owner the file-path menu uses
+  // (see useCopyAck) and shown in the notice above the buttons, never as a
+  // relabelled Open button.
+  const { revealOrOpenWithAck, revealError, clearRevealError } = useCopyAck(filePath)
+  // A failed Download is reported here and shown beside the Open error, in a
+  // row of its own, so the Open / Download row keeps exactly two controls.
+  const [downloadError, setDownloadError] = useState<string | null>(null)
+  const downloadNotice = (
+    <ErrorNotice
+      variant="inline"
+      className="text-left whitespace-normal"
+      message={downloadError}
+      askAgent
+      onDismiss={() => setDownloadError(null)}
+      testId="office-card-download-error"
+    />
+  )
+  const openLabel = i18nT('components.markdownPanel.open_with_default_app')
   const actions = (
     <>
       {canOpen && (
         <button
           type="button"
           onClick={() => { void revealOrOpenWithAck('open') }}
-          className={`inline-flex items-center gap-2 rounded border-none cursor-pointer bg-accent text-white hover:opacity-90 ${sizeCls}`}
+          className={`inline-flex items-center gap-2 rounded border-none cursor-pointer bg-accent text-accent-fg hover:opacity-90 ${sizeCls}`}
         >
           <ExternalLink size={iconSize} aria-hidden="true" />
           {openLabel}
         </button>
       )}
-      <a
-        href={url}
+      <FileDownloadLink
+        filePath={filePath}
         download={filename}
         className={`inline-flex items-center gap-2 rounded no-underline ${sizeCls} ${canOpen
           ? 'border border-border bg-bg-hover text-text hover:bg-bg-elevated'
-          : 'bg-accent text-white hover:opacity-90'}`}
-        aria-label={i18nT('components.fileRenderers.download_file', { filename })}
+          : 'bg-accent text-accent-fg hover:opacity-90'}`}
+        ariaLabel={i18nT('components.fileRenderers.download_file', { filename })}
+        onError={setDownloadError}
       >
         <Download size={iconSize} aria-hidden="true" />
         {showBigDownload
           ? i18nT('components.fileRenderers.download')
           : i18nT('components.fileRenderers.office_download_original')}
-      </a>
+      </FileDownloadLink>
     </>
   )
   if (compact) {
@@ -465,6 +649,7 @@ function OfficeCard({ filePath, showBigDownload, hideHint, compact }: {
           onDismiss={clearRevealError}
           testId="office-card-open-error"
         />
+        {downloadNotice}
         <div className="flex items-center gap-2 flex-wrap justify-end">{actions}</div>
       </div>
     )
@@ -474,7 +659,7 @@ function OfficeCard({ filePath, showBigDownload, hideHint, compact }: {
       <div className="relative">
         <FileText size={showBigDownload ? 64 : 40} className="text-muted" strokeWidth={1.25} />
         <span
-          className={`absolute bottom-1 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded font-semibold bg-accent text-white text-[10px]`}
+          className={`absolute bottom-1 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded font-semibold bg-accent text-accent-fg text-[10px]`}
           aria-hidden="true"
         >{ext}</span>
       </div>
@@ -489,6 +674,7 @@ function OfficeCard({ filePath, showBigDownload, hideHint, compact }: {
         onDismiss={clearRevealError}
         testId="office-card-open-error"
       />
+      {downloadNotice}
       {showBigDownload && !hideHint && (
         <div className="text-xs text-muted">
           {/* The hint is the card's only instruction, so it must name the action
@@ -591,9 +777,21 @@ function OfficeHeading({ level, text }: { level: number; text: string }) {
  * Cell text keeps its newlines — a cell can hold several paragraphs. */
 function OfficeTable({ rows, truncatedCols }: { rows: string[][]; truncatedCols?: boolean }) {
   const [head, ...body] = rows
+  // Cells are plain text, so nothing inside ever takes focus: while the table
+  // hides columns the scroller itself is the named Tab stop the arrow keys
+  // scroll. A table that fits gets no stop.
+  const [attachScroller, edges, , attachTable] = useScrollEdges<HTMLDivElement>()
+  const clipped = edges.left || edges.right
   return (
-    <div className="my-2 overflow-x-auto">
-      <table className="min-w-full border-collapse">
+    <div
+      ref={attachScroller}
+      className="my-2 overflow-x-auto"
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop IS the fix: a scroller that hides columns and holds nothing focusable is skipped by an engine that does not focus scrollers itself and unnamed in one that does, and axe's scrollable-region-focusable asks for the explicit stop.
+      tabIndex={clipped ? 0 : undefined}
+      role={clipped ? 'region' : undefined}
+      aria-label={clipped ? i18nT('components.markdownRenderer.table_region') : undefined}
+    >
+      <table ref={attachTable} className="min-w-full border-collapse">
         {head && (
           <thead>
             <tr>
@@ -791,14 +989,11 @@ function installSlidesPrompt(hint?: string): string {
   return [lead, i18nT('components.fileRenderers.slides_install_agent_prompt_hint', { hint })].join('\n\n')
 }
 
-/** Formats the slides endpoint renders: LibreOffice's Impress import reads
- *  both. `.ppt` has no XML for the text outline, so slides are the only preview
- *  it can get. Mirrors SLIDE_EXTS in dashboard/handlers/office_slides.py. */
+/** Formats drawn as slides: @silurus/ooxml reads both in the browser, and
+ *  LibreOffice's Impress import reads both on the gateway. `.ppt` has no XML
+ *  for the text outline, so slides are the only preview it can get. Mirrors
+ *  SLIDE_EXTS in dashboard/handlers/office_slides.py. */
 const SLIDE_EXTS = new Set(['.pptx', '.ppt'])
-
-type SlideManifest =
-  | { status: 'ready'; digest: string; count: number; truncated?: boolean; slides: { n: number; width: number; height: number }[] }
-  | { status: 'unavailable'; reason: 'soffice_unavailable' | 'content_redacted' | 'platform_unsupported' | string; hint?: string }
 
 /** Why the deck is shown as text (for now): the host cannot render slides, the
  *  render failed (the failure itself is kept so ErrorNotice can hand it to the
@@ -817,15 +1012,29 @@ type SlideDegrade =
  *  the text preview / download card. Not memoized: it renders no copy of its
  *  own, and both targets are memo boundaries that subscribe to the language. */
 export function OfficeViewer({ filePath, hideHint }: { filePath: string; hideHint?: boolean }) {
-  if (SLIDE_EXTS.has(extOf(filePath))) return <OfficeSlidesRenderer filePath={filePath} hideHint={hideHint} />
+  const ext = extOf(filePath)
+  if (SLIDE_EXTS.has(ext)) return <OfficeSlidesRenderer filePath={filePath} hideHint={hideHint} />
+  // A .docx as Word lays it out; the text preview is what shows when the browser cannot draw it.
+  if (ext === '.docx') {
+    return (
+      <OfficeDocPreview
+        filePath={filePath}
+        kind="docx"
+        fallback={<OfficeTextViewer filePath={filePath} hideHint={hideHint} />}
+        footer={<OfficeCard filePath={filePath} showBigDownload={false} />}
+      />
+    )
+  }
   return <OfficeTextViewer filePath={filePath} hideHint={hideHint} />
 }
 
 /* ── Slides renderer (.pptx / .ppt as pictures) ──────────────────────────── */
 
 /** The deck as pictures: one slide at a time with prev/next, a thumbstrip, and
- *  the deck's own numbering. The first open of a deck can take 10–30 s (soffice
- *  bootstraps a profile, then converts); every later open answers from cache.
+ *  the deck's own numbering. The browser draws a deck in about a second; a deck
+ *  it cannot open falls back to the gateway, whose first render can take 10–30 s
+ *  (soffice bootstraps a profile, then converts) and whose later opens answer
+ *  from cache.
  *
  *  Degrade is explicit, never silent: `status: 'unavailable'` (no LibreOffice on
  *  the gateway host) and any failure both fall back to `OfficeTextViewer` under
@@ -837,6 +1046,10 @@ export const OfficeSlidesRenderer = memo(function OfficeSlidesRenderer({ filePat
   const query = useQuery<SlideManifest | { status: 'failed'; message: string }>({
     queryKey: ['office-slides', filePath],
     queryFn: async ({ signal }) => {
+      // The browser draws the deck first; the gateway's LibreOffice render is
+      // the fallback for a deck it cannot open. Both answer the same manifest.
+      const drawn = await drawDeckInBrowser(filePath, extOf(filePath) === '.ppt', signal)
+      if (drawn) return drawn
       const res = await fetch(fileOfficeSlidesUrl(filePath), { signal })
       if (!res.ok) {
         // 415 / 404 / 5xx: nothing to page through; the text preview still
@@ -855,6 +1068,12 @@ export const OfficeSlidesRenderer = memo(function OfficeSlidesRenderer({ filePat
     // Content-keyed on the server, so a re-open cannot show a stale deck; the
     // only cost of refetching is one manifest round-trip on a cache hit.
     staleTime: 0,
+    // A browser-drawn deck holds its PNGs in the result: drop them as soon as
+    // no panel shows the deck, since a re-open draws it again anyway.
+    gcTime: 0,
+    // A refetch now re-downloads and redraws the whole deck in the browser, so
+    // returning to the window must not trigger one; reopening the file does.
+    refetchOnWindowFocus: false,
     retry: false,
   })
 
@@ -890,6 +1109,7 @@ function SlidePager({ filePath, filename, manifest, onRerender }: {
 }) {
   const [current, setCurrent] = useState(1)
   const count = manifest.count
+  const slideSrc = useSlideSrc(filePath, manifest)
   // Slides whose image request failed (409 stale_digest after an edit, 404 after
   // eviction). A broken <img> is a dead end; these get the shared ErrorNotice
   // instead, with the way out beside it. Cleared when a new manifest arrives.
@@ -906,6 +1126,8 @@ function SlidePager({ filePath, filename, manifest, onRerender }: {
     el?.scrollIntoView?.({ block: 'nearest', inline: 'center' })
   }, [current])
   const go = useCallback((delta: number) => setCurrent(c => Math.min(count, Math.max(1, c + delta))), [count])
+  const pager = usePagerFocus()
+  const { pressedPrev, pressedNext } = pager
   // Arrow / Page / Home / End paging while focus is anywhere inside the pager
   // (the prev/next buttons and the thumbnails are its focusable parts). Bound
   // on the container as a native listener: the keys belong to the pager as a
@@ -916,14 +1138,14 @@ function SlidePager({ filePath, filename, manifest, onRerender }: {
     const root = rootRef.current
     if (!root) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); go(-1) }
-      else if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); go(1) }
-      else if (e.key === 'Home') { e.preventDefault(); setCurrent(1) }
-      else if (e.key === 'End') { e.preventDefault(); setCurrent(count) }
+      if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); go(-1); pressedPrev() }
+      else if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); go(1); pressedNext() }
+      else if (e.key === 'Home') { e.preventDefault(); setCurrent(1); pressedPrev() }
+      else if (e.key === 'End') { e.preventDefault(); setCurrent(count); pressedNext() }
     }
     root.addEventListener('keydown', onKeyDown)
     return () => root.removeEventListener('keydown', onKeyDown)
-  }, [go, count])
+  }, [go, count, pressedPrev, pressedNext])
   const slideLabel = (n: number) => i18nT('components.fileRenderers.slide_n_of_count', { n, count })
   return (
     <div ref={rootRef} role="group" aria-label={filename} className="h-full flex flex-col bg-bg-elevated rounded-md border border-border overflow-hidden" data-testid="office-slides">
@@ -949,7 +1171,7 @@ function SlidePager({ filePath, filename, manifest, onRerender }: {
             // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- onError is a load-failure hook, not a pointer or keyboard interaction; the notice it swaps in carries the actions
             <img
               key={current}
-              src={fileOfficeSlideUrl(filePath, current, manifest.digest)}
+              src={slideSrc(current)}
               alt={slideLabel(current)}
               className="max-h-full max-w-full rounded shadow-md bg-white"
               draggable={false}
@@ -961,16 +1183,18 @@ function SlidePager({ filePath, filename, manifest, onRerender }: {
           first line and the file actions drop to a second, both fully visible. */}
       <div className="shrink-0 flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 border-t border-border bg-bg">
         <button
+          ref={pager.prevRef}
           type="button"
-          onClick={() => go(-1)}
+          onClick={() => { go(-1); pressedPrev() }}
           disabled={current <= 1}
           aria-label={i18nT('components.fileRenderers.slide_previous')}
           className="p-1 rounded text-muted hover:text-text disabled:opacity-40 disabled:cursor-default cursor-pointer bg-transparent border-none"
         ><ChevronLeft size={16} aria-hidden="true" /></button>
         <span className="text-xs text-text tabular-nums whitespace-nowrap" aria-live="polite">{slideLabel(current)}</span>
         <button
+          ref={pager.nextRef}
           type="button"
-          onClick={() => go(1)}
+          onClick={() => { go(1); pressedNext() }}
           disabled={current >= count}
           aria-label={i18nT('components.fileRenderers.slide_next')}
           className="p-1 rounded text-muted hover:text-text disabled:opacity-40 disabled:cursor-default cursor-pointer bg-transparent border-none"
@@ -994,7 +1218,7 @@ function SlidePager({ filePath, filename, manifest, onRerender }: {
             onClick={() => setCurrent(s.n)}
             className={`shrink-0 p-0 rounded border-2 bg-transparent cursor-pointer ${s.n === current ? 'border-accent' : 'border-transparent hover:border-border-strong'}`}
           >
-            <img src={fileOfficeSlideUrl(filePath, s.n, manifest.digest)} alt="" loading="lazy" width={96} height={Math.round(96 * (s.height / (s.width || 1)))} className="block rounded-[3px] bg-white" draggable={false} />
+            <img src={slideSrc(s.n)} alt="" loading="lazy" width={96} height={Math.round(96 * (s.height / (s.width || 1)))} className="block rounded-[3px] bg-white" draggable={false} />
           </button>
         ))}
       </div>
@@ -1136,15 +1360,15 @@ export const MediaPlayer = memo(function MediaPlayer({ filePath, kind }: { fileP
           <div className="text-xs text-muted">
             {i18nT('components.fileRenderers.media_preview_failed')}
           </div>
-          <a
-            href={fileDownloadUrl(filePath)}
+          <FileDownloadLink
+            filePath={filePath}
             download={filename}
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded text-sm bg-accent text-white hover:opacity-90 no-underline"
-            aria-label={i18nT('components.fileRenderers.download_file', { filename })}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded text-sm bg-accent text-accent-fg hover:opacity-90 no-underline"
+            ariaLabel={i18nT('components.fileRenderers.download_file', { filename })}
           >
             <Download size={16} aria-hidden="true" />
             {i18nT('components.fileRenderers.download')}
-          </a>
+          </FileDownloadLink>
         </div>
       </div>
     )
@@ -1198,6 +1422,9 @@ type SheetGrid = {
   rows: (string | number | boolean | null)[][]
   truncated_rows: boolean
   truncated_cols: boolean
+  /** [row, col] of each cell showing its formula because the file stores no
+   *  value for it. A text cell that starts with "=" is not listed. */
+  formula_cells?: [number, number][]
 }
 type SheetPayload = { sheets: SheetGrid[]; total_sheets: number; truncated_sheets: boolean }
 
@@ -1208,7 +1435,13 @@ export function columnLetter(index: number): string {
   return s
 }
 
-export const SheetViewer = memo(function SheetViewer({ filePath }: { filePath: string }) {
+/** A workbook as Excel draws it (OfficeDocPreview); the grid below is what the
+ *  panel shows when the browser cannot draw it. */
+export function SheetViewer({ filePath }: { filePath: string }) {
+  return <OfficeDocPreview filePath={filePath} kind="xlsx" fallback={<SheetGridViewer filePath={filePath} />} />
+}
+
+const SheetGridViewer = memo(function SheetGridViewer({ filePath }: { filePath: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [payload, setPayload] = useState<SheetPayload | null>(null)
   const [failed, setFailed] = useState(false)
@@ -1251,31 +1484,36 @@ export const SheetViewer = memo(function SheetViewer({ filePath }: { filePath: s
 
   const sheet = payload.sheets[Math.min(active, Math.max(payload.sheets.length - 1, 0))]
   const colCount = sheet ? sheet.rows.reduce((m, r) => Math.max(m, r.length), 0) : 0
-  const hasFormulas = !!sheet && sheet.rows.some(r => r.some(c => typeof c === 'string' && c.startsWith('=')))
+  // Only the cells the gateway marks: a text cell such as "=Cs/(Cs + Ce)" also
+  // starts with "=", and a guess from that showed the note on files that store
+  // every value.
+  const formulaCells = new Set((sheet?.formula_cells ?? []).map(([r, c]) => `${r}:${c}`))
+  const hasFormulas = formulaCells.size > 0
 
   return (
     <div className="h-full flex flex-col border border-border rounded-md bg-bg-elevated overflow-hidden">
       {payload.sheets.length > 1 && (
-        <div className="flex gap-1 px-2 pt-2 pb-0 bg-chrome border-b border-border overflow-x-auto shrink-0">
+        <RadioChipGroup className="flex gap-1 px-2 pt-2 pb-0 bg-chrome border-b border-border overflow-x-auto shrink-0" ariaLabel={i18nT('components.fileRenderers.sheet_tabs_label')}>
           {payload.sheets.map((s, i) => (
             <button
               key={i}
-              aria-pressed={i === active}
+              type="button"
+              {...radioChip(i === active)}
               onClick={() => setActive(i)}
               className={`px-3 py-1.5 rounded-t text-[12px] whitespace-nowrap cursor-pointer border border-b-0 ${
                 i === active ? 'bg-bg-elevated text-text border-border font-semibold' : 'bg-transparent text-muted border-transparent hover:text-text'
               }`}
             >{s.name}</button>
           ))}
-        </div>
+        </RadioChipGroup>
       )}
       {sheet && hasFormulas && (
         <div className="text-center text-muted text-[12px] py-1.5 border-b border-border bg-chrome shrink-0">
-          {i18nT('components.fileRenderers.sheet_formulas_note')}
+          {i18nT('components.fileRenderers.sheet_formulas_missing_values_note')}
           {' · '}
-          <a href={fileDownloadUrl(filePath)} download className="text-accent no-underline hover:underline">
+          <FileDownloadLink filePath={filePath} className="text-accent no-underline hover:underline">
             {i18nT('components.fileRenderers.download')}
-          </a>
+          </FileDownloadLink>
         </div>
       )}
       <div className="flex-1 overflow-auto">
@@ -1297,7 +1535,7 @@ export const SheetViewer = memo(function SheetViewer({ filePath }: { filePath: s
                   <th scope="row" className="px-2 py-1 text-right text-[10px] font-semibold text-muted border-b border-r border-border/50 bg-chrome sticky left-0">{ri + 1}</th>
                   {Array.from({ length: colCount }, (_, ci) => {
                     const cell = row[ci]
-                    const isFormula = typeof cell === 'string' && cell.startsWith('=')
+                    const isFormula = formulaCells.has(`${ri}:${ci}`)
                     const display = cell === null || cell === undefined ? '' : typeof cell === 'boolean' ? (cell ? 'TRUE' : 'FALSE') : String(cell)
                     return (
                       <td
@@ -1316,17 +1554,17 @@ export const SheetViewer = memo(function SheetViewer({ filePath }: { filePath: s
       </div>
       {sheet && (sheet.truncated_rows || sheet.truncated_cols || payload.truncated_sheets) && (
         <div className="text-center text-muted text-[11px] py-1.5 border-t border-border bg-chrome shrink-0">
-          {sheet.truncated_rows && i18nT('components.fileRenderers.sheet_showing_rows', { shown: sheet.rows.length })}
+          {sheet.truncated_rows && i18nT('components.fileRenderers.sheet_showing_rows', { shown: fmtNumber(sheet.rows.length) })}
           {sheet.truncated_rows && (sheet.truncated_cols || payload.truncated_sheets) ? ' · ' : ''}
           {sheet.truncated_cols && i18nT('components.fileRenderers.sheet_cols_truncated')}
           {sheet.truncated_cols && payload.truncated_sheets ? ' · ' : ''}
-          {payload.truncated_sheets && i18nT('components.fileRenderers.sheet_tabs_truncated', { shown: payload.sheets.length, total: payload.total_sheets })}
+          {payload.truncated_sheets && i18nT('components.fileRenderers.sheet_tabs_truncated', { shown: fmtNumber(payload.sheets.length), total: fmtNumber(payload.total_sheets) })}
           {(sheet.truncated_rows || sheet.truncated_cols || payload.truncated_sheets) && (
             <>
               {' · '}
-              <a href={fileDownloadUrl(filePath)} download className="text-accent no-underline hover:underline">
+              <FileDownloadLink filePath={filePath} className="text-accent no-underline hover:underline">
                 {i18nT('components.fileRenderers.download')}
-              </a>
+              </FileDownloadLink>
             </>
           )}
         </div>

@@ -68,6 +68,9 @@ _check_forced_at: dict[str, float] = {}
 # ``_refresh_check_status`` issues exactly one follow-up forced read so the
 # post-turn state is actually observed instead of waiting out the TTL.
 _check_force_pending: set[str] = set()
+# When a chip read last learned its URL is not a pull request (``runner.NOT_A_CHANGE``).
+# ``chip_refresh`` starts no read of such a URL until the answer ages out.
+_check_not_a_change: dict[str, float] = {}
 # Status-delta sinks receive {"url", "ci"?, "state"?} whenever a URL's cached
 # chip status CHANGES, so owner dashboards can invalidate the matching
 # pull-request detail query immediately instead of waiting out a poll interval.
@@ -411,6 +414,7 @@ def schedule_visibility_refresh(
         try:
             ref = links.parse_source_url(url)
         except Exception:
+            # A URL that does not parse names no repo to refresh.
             continue
         if ref.provider not in _VISIBILITY_PROVIDERS:
             continue
@@ -499,6 +503,8 @@ def _trim_check_cache() -> None:
             del _check_generations[url]
     while len(_check_forced_at) > _CHECK_CACHE_MAX:
         del _check_forced_at[min(_check_forced_at, key=lambda key: _check_forced_at[key])]
+    while len(_check_not_a_change) > _CHECK_CACHE_MAX:
+        del _check_not_a_change[min(_check_not_a_change, key=_check_not_a_change.__getitem__)]
     # Flap-tracking state is only meaningful while a URL is live in the cache;
     # drop entries for evicted URLs so these maps cannot outgrow the cache.
     if len(_check_flap) > _CHECK_CACHE_MAX:
@@ -561,29 +567,21 @@ def _emit_status_delta(url: str, status: dict[str, str], origin: str) -> None:
             sink(delta)
 
 
-def _record_merge_state(result: dict[str, str], mergeable: str, merge_state: str) -> None:
-    """Add the merge fields to a chip-status entry, each only once it is real.
-
-    An unanswered field is left out entirely rather than written as ``unknown``:
-    the chip cache is a short-TTL hint the client compares against its loaded
-    pull-request payload, and "still computing" must not read as a disagreement
-    with a real answer the payload already has. The two fields are recorded
-    independently because GitLab settles `need_rebase` and its branch-protection
-    gates in the detail field while ``mergeable`` stays ``unknown`` — dropping the
-    detail because its sibling is unknown would leave exactly those banners
-    invisible to the poll.
-    """
-    if projection._merge_state_real(mergeable):
-        result["mergeable"] = mergeable
-    if projection._merge_state_real(merge_state):
-        result["mergeStateStatus"] = merge_state
-
-
 _MERGE_STATE_FIELDS = ("mergeable", "mergeStateStatus")
 # Lifecycle states for which a merge answer is still meaningful. Once a source is
 # merged or closed the providers stop answering the merge pair at all, so a
 # carried-forward value could never be cleared again.
 _MERGE_STATE_LIVE_STATES = frozenset({"open", "draft"})
+
+
+def carry_known_ci(status: dict[str, str], previous: dict[str, str]) -> dict[str, str]:
+    """Carry the previous entry's CI fields onto a read whose CI was unavailable.
+
+    ``ci`` and ``ciPending`` describe one rollup, so they travel together: a
+    kept ``failed`` without its ``ciPending`` would claim the run had finished.
+    """
+    carried = {key: previous[key] for key in projection.CI_STATUS_FIELDS if key in previous}
+    return {**status, **carried}
 
 
 def _keep_known_merge_state(
@@ -653,12 +651,12 @@ def status_from_full_payload(payload: dict[str, Any]) -> dict[str, str] | None:
     if isinstance(ci_status, str) and ci_status:
         result["ci"] = ci_status
     else:
-        buckets = [
-            str(check.get("bucket") or "") for check in projection._as_list(payload.get("checks"))
-        ]
-        ci = projection._rollup_ci(buckets)
-        if ci is not None:
-            result["ci"] = ci
+        projection._record_ci(result, projection._as_list(payload.get("checks")))
+        # Only a provider whose chip read computes ``ciPending`` keeps it here;
+        # for any other the chip read never carries it, so keeping it would
+        # read as a change on every chip refresh.
+        if payload.get("provider") not in projection.CI_PENDING_PROVIDERS:
+            result.pop(projection.CI_PENDING_KEY, None)
     state = projection._project_state(
         str(payload.get("state") or ""), draft=bool(payload.get("draft"))
     )
@@ -670,7 +668,7 @@ def status_from_full_payload(payload: dict[str, Any]) -> dict[str, str] | None:
     # would see a "change" and drop the full payload, which would write-through
     # and strip them again — the exact repeating chip↔full transition the flap
     # damper below exists to contain, spun by nothing but a projection gap.
-    _record_merge_state(
+    projection._record_merge_state(
         result,
         str(payload.get("mergeable") or ""),
         str(payload.get("mergeStateStatus") or ""),
@@ -704,13 +702,15 @@ def record_full_payload_status(url: str, payload: dict[str, Any]) -> None:
         and "ci" in previous[1]
         and "checks" in (payload.get("partialSections") or [])
     ):
-        status = {**status, "ci": previous[1]["ci"]}
+        status = carry_known_ci(status, previous[1])
     # Never let a lazily-unsettled merge read erase a settled one. A first full
     # fetch commonly returns `unknown` (that is the bug the provider merge-state
     # re-reads address), so without this the write-through would strip a conflict
     # the chip cache already knew.
     status = _keep_known_merge_state(status, previous[1] if previous else None)
     _check_cache[url] = (time.monotonic(), status)
+    # The full read found a pull request, so a "not a pull request" answer is stale.
+    _check_not_a_change.pop(url, None)
     _trim_check_cache()
     if previous is None or previous[1] != status:
         # A full-payload write is an independent, authoritative status change —

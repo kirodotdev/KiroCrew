@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -11,6 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.dashboard.chat import api_chat_slot_project
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+from kiro_crew.security import paths
 
 
 def _make_app(state: DashboardState) -> web.Application:
@@ -28,6 +30,8 @@ def _mock_state(slot: _ChatSlot | None = None) -> DashboardState:
     state.push_slots_update = MagicMock()
     state.sessions = MagicMock()
     state.sessions.reset = AsyncMock()
+    state.sessions.aflush = AsyncMock()
+    state.sessions.aprepare_cwd_clear = AsyncMock()
     # No live session and no in-flight reservation by default: the arm guard
     # reads both get_provider() and session_keys(), so a realistic empty
     # default keeps the "do not arm" cases honest. Tests that exercise an armed
@@ -36,8 +40,6 @@ def _mock_state(slot: _ChatSlot | None = None) -> DashboardState:
     state.sessions.session_keys = MagicMock(return_value=frozenset())
     state.sessions.resumable_hint = MagicMock(return_value=False)
     state.file_indexes = MagicMock()
-    state.file_indexes.acquire = AsyncMock()
-    state.file_indexes.release = AsyncMock()
     return state
 
 
@@ -57,11 +59,76 @@ class TestChatSlotProject:
                 assert data["ok"] is True
                 assert data["project"] == str(tmp_path)
                 assert slot.project == str(tmp_path)
+                # A person's pick, which a Bot worker then keeps.
+                assert slot._project_picked is True
+
+    @pytest.mark.asyncio
+    async def test_picking_the_folder_the_slot_already_has_is_a_pick(self, tmp_path):
+        slot = _ChatSlot("test")
+        slot.project = str(tmp_path)
+        slot._dirty = False
+        state = _mock_state(slot)
+        with patch("kiro_crew.dashboard.chat_handlers._save_recent_project"):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post(
+                    "/api/chat/slots/test/project",
+                    json={"project": str(tmp_path)},
+                )
+                assert resp.status == 200
+                assert (slot.project, slot._project_picked) == (str(tmp_path), True)
+                assert slot._dirty is True
+
+    @pytest.mark.asyncio
+    async def test_a_folder_moved_during_the_save_is_not_marked_picked(self, tmp_path):
+        """An unlocked write (the set_project tool) during the await is not a pick."""
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        other = str(tmp_path / "other")
+
+        def moved(_project):
+            slot.project = other
+
+        with patch("kiro_crew.dashboard.chat_handlers._save_recent_project", side_effect=moved):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post(
+                    "/api/chat/slots/test/project",
+                    json={"project": str(tmp_path)},
+                )
+                assert resp.status == 200
+                assert (slot.project, slot._project_picked) == (other, False)
+
+    @pytest.mark.asyncio
+    async def test_an_app_resending_the_folder_keeps_the_persons_pick(self, tmp_path):
+        slot = _ChatSlot("test")
+        slot.project = str(tmp_path)
+        slot._project_picked = True
+        state = _mock_state(slot)
+
+        @web.middleware
+        async def as_app(request, handler):
+            request["app"] = "design-tweak"
+            return await handler(request)
+
+        app = _make_app(state)
+        app.middlewares.append(as_app)
+        with (
+            patch("kiro_crew.dashboard.chat_handlers._save_recent_project"),
+            patch("kiro_crew.dashboard.chat_handlers.deny_app_slot_access", return_value=None),
+            patch("kiro_crew.dashboard.chat_handlers._app_cancel_denied", return_value=None),
+        ):
+            async with TestClient(TestServer(app)) as client:
+                resp = await client.post(
+                    "/api/chat/slots/test/project",
+                    json={"project": str(tmp_path)},
+                )
+                assert resp.status == 200
+                assert (slot.project, slot._project_picked) == (str(tmp_path), True)
 
     @pytest.mark.asyncio
     async def test_clear_project(self, tmp_path):
         slot = _ChatSlot("test")
         slot.project = str(tmp_path)
+        slot._project_picked = True
         state = _mock_state(slot)
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post(
@@ -70,6 +137,7 @@ class TestChatSlotProject:
             )
             assert resp.status == 200
             assert slot.project == ""
+            assert slot._project_picked is False
 
     @pytest.mark.asyncio
     async def test_nonexistent_dir_returns_400(self):
@@ -83,16 +151,36 @@ class TestChatSlotProject:
             assert resp.status == 400
 
     @pytest.mark.asyncio
-    async def test_sensitive_path_returns_403(self, tmp_path):
+    async def test_sensitive_path_returns_403(self):
+        # The crew home is a per-test tmp dir here; ``diag`` is on its fence.
+        fenced = os.path.join(os.environ["KIROCREW_HOME"], "diag")
+        os.makedirs(fenced, exist_ok=True)
         slot = _ChatSlot("test")
         state = _mock_state(slot)
-        with patch("kiro_crew.dashboard.chat_handlers.is_sensitive_path", return_value=True):
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/test/project",
+                json={"project": fenced},
+            )
+            assert resp.status == 403
+            assert slot.project != os.path.realpath(fenced)
+
+    @pytest.mark.asyncio
+    async def test_a_stall_cooldown_does_not_refuse_a_healthy_folder(self, tmp_path):
+        """A resolver stall over the folder's prefix is not a sensitive match."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        paths._mark_stalled(paths._stall_prefix(str(project)), 2.0)
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        with patch("kiro_crew.dashboard.chat_handlers._save_recent_project"):
             async with TestClient(TestServer(_make_app(state))) as client:
                 resp = await client.post(
                     "/api/chat/slots/test/project",
-                    json={"project": str(tmp_path)},
+                    json={"project": str(project)},
                 )
-                assert resp.status == 403
+                assert resp.status == 200
+                assert slot.project == os.path.realpath(project)
 
     @pytest.mark.asyncio
     async def test_data_home_overlap_returns_actionable_400(self, tmp_path, monkeypatch):
@@ -109,6 +197,15 @@ class TestChatSlotProject:
             sandbox_mod,
             "_voice_runtime_sandbox_paths",
             lambda: (str(runtime),),
+        )
+        # The guard is the kiro-cli sandbox's, so judge this slot on that backend.
+        import kiro_crew.dashboard.chat_handlers as chat_handlers_mod
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+
+        monkeypatch.setattr(
+            chat_handlers_mod,
+            "_configured_backend_for_slot",
+            AsyncMock(return_value=ACP_BACKEND_KIRO),
         )
         slot = _ChatSlot("test")
         state = _mock_state(slot)
@@ -127,6 +224,62 @@ class TestChatSlotProject:
             assert repr(str(runtime)) in data["error"]
             assert "Pick a project subdirectory" in data["error"]
             assert slot.project != str(tmp_path)
+
+    @pytest.mark.asyncio
+    async def test_data_home_overlap_allowed_on_the_claude_backend(self, tmp_path, monkeypatch):
+        """A Claude chat's launch never runs the voice-runtime guard (it guards
+        kiro-cli's internal sandbox only), so the pre-flight must not refuse the
+        folder either: ``~`` contains the data home, and the launch accepts it."""
+        import kiro_crew.dashboard.chat_handlers as chat_handlers_mod
+        import kiro_crew.sandbox as sandbox_mod
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+        monkeypatch.setattr(sandbox_mod.sys, "platform", "darwin")
+        runtime = tmp_path / "data" / "run" / "voice-runtime"
+        runtime.mkdir(parents=True)
+        monkeypatch.setattr(sandbox_mod, "_voice_runtime_sandbox_paths", lambda: (str(runtime),))
+        monkeypatch.setattr(
+            chat_handlers_mod,
+            "_configured_backend_for_slot",
+            AsyncMock(return_value=ACP_BACKEND_CLAUDE),
+        )
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/test/project", json={"project": str(tmp_path)}
+            )
+            assert resp.status == 200
+            assert slot.project == str(tmp_path.resolve())
+
+    @pytest.mark.asyncio
+    async def test_data_home_overlap_refused_on_a_bot_dm_routed_to_kiro(
+        self, tmp_path, monkeypatch
+    ):
+        """A Bot DM with no pick of its own launches on ``agent.member_acp_backend``,
+        not on ``agent.acp_backend``: judged by the member-aware gate, a Kiro-routed
+        Bot DM on a Claude-default install is still refused at the moment of choice."""
+        import kiro_crew.sandbox as sandbox_mod
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
+        from kiro_crew.config import KiroCrewConfig
+
+        monkeypatch.setattr(sandbox_mod.sys, "platform", "darwin")
+        runtime = tmp_path / "data" / "run" / "voice-runtime"
+        runtime.mkdir(parents=True)
+        monkeypatch.setattr(sandbox_mod, "_voice_runtime_sandbox_paths", lambda: (str(runtime),))
+        cfg = KiroCrewConfig()
+        cfg.agent.acp_backend = ACP_BACKEND_CLAUDE
+        cfg.agent.member_acp_backend = ACP_BACKEND_KIRO
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+        slot = _ChatSlot("member-greeter")
+        state = _mock_state(slot)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/member-greeter/project", json={"project": str(tmp_path)}
+            )
+            assert resp.status == 400
+            assert (await resp.json())["code"] == "workspace_overlaps_data_home"
+            assert slot.project != str(tmp_path.resolve())
 
     @pytest.mark.asyncio
     async def test_can_change_mid_session(self, tmp_path):
@@ -180,15 +333,11 @@ class TestChatSlotProject:
 
     @pytest.mark.asyncio
     async def test_change_with_no_live_session_does_not_arm_reset(self, tmp_path):
-        """Setting the project on a slot with NO registered session and
-        no eager spawn in flight must NOT arm the deferred reset.
+        """With no session and no eager spawn, a project change must NOT arm the reset.
 
-        get_or_create cold-starts the session already rooted at the new project,
-        so an armed reset would tear that already-correct session down at the
-        first turn's end for nothing — and with tool_search on, the resume pays
-        a full chat-text replay that drops every tool result from turn 1. This
-        mirrors the guard api_chat_slot_model already applies to its own
-        deferred reset."""
+        get_or_create cold-starts at the new project, so a reset would only cost a
+        replay that drops turn 1's tool results. Same guard as api_chat_slot_model.
+        """
         slot = _ChatSlot("test")
         state = _mock_state(slot)
         # No session registered under the slot's key.
@@ -209,14 +358,9 @@ class TestChatSlotProject:
 
     @pytest.mark.asyncio
     async def test_change_with_only_scheduled_eager_spawn_does_not_arm_reset(self, tmp_path):
-        """A freshly scheduled eager spawn roots the session at the NEW project
-        (scheduling cancels any prior eager task), so it never carries the old
-        CWD and must NOT by itself arm the reset.
+        """A freshly scheduled eager spawn must NOT by itself arm the reset.
 
-        With no registered provider and no turn in flight, arming would leave a
-        flag that tears the eager spawn's correctly rooted session down at the
-        first turn's end for nothing. The scheduled task is in flight (not
-        done()), yet the reset stays disarmed.
+        Scheduling cancels any prior eager task, so the spawn roots at the NEW project.
         """
         slot = _ChatSlot("test")
         state = _mock_state(slot)
@@ -241,15 +385,10 @@ class TestChatSlotProject:
 
     @pytest.mark.asyncio
     async def test_change_with_turn_in_flight_arms_reset(self, tmp_path):
-        """When no session is registered yet and no eager spawn is in flight,
-        but a turn is already running (or its admission is reserved), that
-        turn's get_or_create captured the old project before this change and
-        will register a session rooted at the old CWD. get_provider cannot see
-        it — nothing enters the session map until provider.start() returns — so
-        the reset must still arm on the running signal.
+        """A running turn arms the reset: its get_or_create captured the old project.
 
-        schedule_eager_spawn stands down while a turn runs, so the eager operand
-        is None here and only slot.running keeps the reset owed.
+        get_provider cannot see that session until provider.start() returns, and no
+        eager spawn runs during a turn, so only slot.running keeps the reset owed.
         """
         slot = _ChatSlot("test")
         state = _mock_state(slot)
@@ -275,16 +414,10 @@ class TestChatSlotProject:
 
     @pytest.mark.asyncio
     async def test_change_with_cold_start_reserved_under_key_arms_reset(self, tmp_path):
-        """A cold start reserved under the slot's key must arm the reset even
-        when no provider is registered and this slot is not running.
+        """A cold start reserved under the slot's key arms the reset.
 
-        A channel-linked turn (Slack/Discord) resuming on
-        effective_session_key(slot) passes no cwd, so it resolves the stored old
-        CWD and will register a session rooted there. Nothing is in the session
-        map yet (get_provider is None) and this slot's own ``running`` is False,
-        but the allocation reservation is visible through session_keys(). The
-        reset must stay owed, or the old-CWD session is reused and the project
-        change is silently dropped.
+        A channel-linked turn passes no cwd and roots at the old one; only
+        session_keys() shows its reservation.
         """
         slot = _ChatSlot("test")
         state = _mock_state(slot)
@@ -310,15 +443,9 @@ class TestChatSlotProject:
 
     @pytest.mark.asyncio
     async def test_change_with_resumable_but_not_live_session_arms_reset(self, tmp_path):
-        """A key with a resumable entry but no live session or reservation must
-        arm the reset.
+        """A resumable on-disk entry with nothing live or reserved arms the reset.
 
-        A channel-linked slot whose session was idle-reaped, or lost in a
-        gateway restart, keeps its resume sid and old cwd on disk while nothing
-        is live (get_provider None), nothing is reserved (session_keys empty)
-        and this slot is not running. The next channel turn resumes that session
-        in the old project and later dashboard turns reuse it, so the reset must
-        stay owed. resumable_hint() reports the on-disk entry.
+        The next channel turn would resume it in the old cwd; resumable_hint() reports it.
         """
         slot = _ChatSlot("test")
         state = _mock_state(slot)

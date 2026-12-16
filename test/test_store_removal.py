@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import crew_log as lg
 from kiro_crew.crew_log import CrewLog, store
 
@@ -107,6 +108,17 @@ def test_a_staged_path_outside_the_trash_or_not_a_directory_is_not_held(tmp_path
     assert store.hold_staged_unit(trash / "a-file") is False
     assert store.hold_staged_unit(trash / "missing") is False
     assert store.is_trash_held(outside) is False
+
+
+@requires_symlinks
+def test_a_link_at_the_hold_name_is_not_followed(tmp_path: Path) -> None:
+    staged = store.crew_log_trash_root() / "batch" / "unit"
+    staged.mkdir(parents=True)
+    target = tmp_path / "elsewhere"
+    (staged / store.TRASH_HOLD_FILE).symlink_to(target)
+    assert store.hold_staged_unit(staged) is False
+    assert not target.exists()
+    assert (staged / store.TRASH_HOLD_FILE).is_symlink()
 
 
 def test_staging_an_absent_unit_answers_absent(tmp_path: Path) -> None:

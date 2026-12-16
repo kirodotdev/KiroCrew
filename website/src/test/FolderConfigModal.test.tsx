@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import FolderConfigModal from '../components/FolderConfigModal'
 import { ApiError } from '../api/apiError'
 import { ChatFolder } from '../types'
+import { pressMouse } from './mousePress'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -195,6 +196,51 @@ describe('FolderConfigModal', () => {
     expect(screen.queryByText(/not installed/i)).toBeNull()
   })
 
+  it.each(['typed', 'inherited'])('lists the agents of the %s project directory', async how => {
+    // #10106: the picker listed the active chat's roster, so the agents in the
+    // folder's own `<project>/.kiro/agents` were never offered.
+    const loadProjectAgents = vi.fn().mockResolvedValue([{ name: 'kirocrew' }, { name: 'repo-helper' }])
+    const folders = [folder('a', { name: 'Repo', project_dir: '/repo' })]
+    open({ loadProjectAgents, ...(how === 'inherited' ? { folders, parentId: 'a' } : {}) })
+    if (how === 'typed') {
+      fireEvent.change(screen.getByTestId('folder-config-project-dir'), { target: { value: ' /repo ' } })
+    }
+    await waitFor(() => expect(loadProjectAgents).toHaveBeenCalledWith('/repo'))
+    await openAgentPopup()
+    await screen.findByRole('option', { name: 'repo-helper' })
+    expect(screen.queryByRole('option', { name: 'kirocrew-dev' })).toBeNull()
+  })
+
+  it('says when the project directory roster fails to load, and retries it', async () => {
+    const loadProjectAgents = vi.fn()
+      .mockRejectedValueOnce(new Error('gateway restarting'))
+      .mockResolvedValue([{ name: 'repo-helper' }])
+    open({ loadProjectAgents })
+    fireEvent.change(screen.getByTestId('folder-config-project-dir'), { target: { value: '/repo' } })
+    fireEvent.click(await screen.findByTestId('folder-config-agents-retry'))
+    await waitFor(() => expect(screen.queryByTestId('folder-config-agents-error')).toBeNull())
+    expect(loadProjectAgents).toHaveBeenCalledTimes(2)
+    await openAgentPopup()
+    await screen.findByRole('option', { name: 'repo-helper' })
+  })
+
+  it('drops a directory load error once that directory loads', async () => {
+    const loadProjectAgents = vi.fn()
+      .mockRejectedValueOnce(new Error('gateway restarting'))
+      .mockResolvedValue([{ name: 'repo-helper' }])
+    open({ loadProjectAgents })
+    const dir = screen.getByTestId('folder-config-project-dir')
+    fireEvent.change(dir, { target: { value: '/repo' } })
+    await screen.findByTestId('folder-config-agents-error')
+    fireEvent.change(dir, { target: { value: '/other' } })
+    await waitFor(() => expect(loadProjectAgents).toHaveBeenCalledWith('/other'))
+    fireEvent.change(dir, { target: { value: '/repo' } })
+    await waitFor(() => expect(loadProjectAgents).toHaveBeenCalledTimes(3))
+    await openAgentPopup()
+    await screen.findByRole('option', { name: 'repo-helper' })
+    expect(screen.queryByTestId('folder-config-agents-error')).toBeNull()
+  })
+
   describe('orphan agent notice', () => {
     // Item 1: a disabled/misconfigured control that does not say why IS the
     // defect. An orphan selection is round-tripped (Save is NOT blocked — that
@@ -295,6 +341,82 @@ describe('FolderConfigModal', () => {
       fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: 'Payments' } })
       fireEvent.click(screen.getByTestId('folder-config-submit'))
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'gpu-autosde-analyzer' }))
+    })
+  })
+
+  describe('member and template rows', () => {
+    // A crewmate keyed `Jira ticket` reads as `jira-ticket` everywhere, and a
+    // custom agent is also called `jira-ticket`. The folder must store the
+    // crewmate's KEY when the crewmate row is picked: the create route binds a
+    // stored name as a key or a template name, never as a label.
+    const PAIR = [
+      { name: 'Jira ticket', display_name: 'jira-ticket', selection_kind: 'member' as const },
+      { name: 'jira-ticket', selection_kind: 'template' as const },
+    ]
+
+    async function pick(sublabel: string) {
+      await openAgentPopup()
+      const row = screen.getAllByRole('option').find(o => o.textContent?.includes(sublabel))
+      expect(row).toBeDefined()
+      fireEvent.click(row!)
+      await waitFor(() => expect(screen.queryByRole('option')).toBeNull())
+    }
+
+    function submit(onSubmit: ReturnType<typeof vi.fn>) {
+      fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: 'Jira Tickets' } })
+      fireEvent.click(screen.getByTestId('folder-config-submit'))
+      return onSubmit
+    }
+
+    it('shows a mate under its label and says which row is which', async () => {
+      open({ installedAgents: PAIR })
+      await openAgentPopup()
+      const rows = screen.getAllByRole('option').map(o => o.textContent)
+      expect(rows).toContain('jira-ticket · Bots')
+      expect(rows).toContain('jira-ticket · Custom agents')
+      expect(rows.join('|')).not.toContain('Jira ticket')
+    })
+
+    it('picks the custom agent on Enter for its exact name, and the closed picker says so', async () => {
+      const { onSubmit } = open({ installedAgents: PAIR })
+      const box = await openAgentPopup()
+      fireEvent.change(box, { target: { value: 'jira-ticket' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(screen.queryByRole('option')).toBeNull())
+      expect(agentTrigger()).toHaveTextContent('jira-ticket · Custom agents')
+      expect(submit(onSubmit)).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'jira-ticket' }))
+    })
+
+    it('names the mate in the closed picker after it is picked', async () => {
+      open({ installedAgents: PAIR })
+      await pick('Bots')
+      expect(agentTrigger()).toHaveTextContent('jira-ticket · Bots')
+    })
+
+    it('saves the mate key when the mate row is picked', async () => {
+      const { onSubmit } = open({ installedAgents: PAIR })
+      await pick('Bots')
+      expect(submit(onSubmit)).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'Jira ticket' }))
+    })
+
+    it('saves the template name when the custom agent row is picked', async () => {
+      const { onSubmit } = open({ installedAgents: PAIR })
+      await pick('Custom agents')
+      expect(submit(onSubmit)).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'jira-ticket' }))
+    })
+
+    it('finds a mate by its key in the filter', async () => {
+      open({ installedAgents: [{ name: 'crew-7', display_name: 'Reviewer', selection_kind: 'member' as const }, { name: 'kirocrew', selection_kind: 'template' as const }] })
+      fireEvent.change(await openAgentPopup(), { target: { value: 'crew-7' } })
+      expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['Reviewer'])
+    })
+
+    it('adds no kind line when no two rows read the same', async () => {
+      open({ installedAgents: [{ name: 'pr-review', display_name: 'PR review', selection_kind: 'member' as const }, { name: 'kirocrew', selection_kind: 'template' as const }] })
+      await openAgentPopup()
+      const rows = screen.getAllByRole('option').map(o => o.textContent)
+      expect(rows).toContain('PR review')
+      expect(rows).toContain('kirocrew')
     })
   })
 
@@ -607,6 +729,44 @@ describe('FolderConfigModal', () => {
       expect(t).not.toContain('name')
     })
 
+    it('seeds the default first prompt and reports an edit of it, line breaks kept', async () => {
+      const promptFolder = folder('f3', { name: 'Acme', default_prompt: 'Read the open tickets.' })
+      const onSubmit = vi.fn().mockResolvedValue(undefined)
+      render(
+        <FolderConfigModal open={true} mode="edit" folder={promptFolder} folders={[promptFolder]}
+          installedAgents={AGENTS} onClose={vi.fn()} onSubmit={onSubmit} />
+      )
+      const box = screen.getByRole('textbox', { name: 'Default first prompt' })
+      expect(box).toHaveValue('Read the open tickets.')
+      fireEvent.change(box, { target: { value: 'Read the open tickets.\nThen list the urgent ones.' } })
+      fireEvent.click(screen.getByTestId('folder-config-submit'))
+      await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+      expect(onSubmit.mock.calls[0][0]).toMatchObject({
+        defaultPrompt: 'Read the open tickets.\nThen list the urgent ones.', touched: ['defaultPrompt'],
+      })
+    })
+
+    it('seeds the chat expiry time, reports an edit, and holds Save on hours the server refuses', async () => {
+      const cronFolder = folder('f4', { name: 'Cron runs', chat_expiry_hours: 24 })
+      const onSubmit = vi.fn().mockResolvedValue(undefined)
+      render(
+        <FolderConfigModal open={true} mode="edit" folder={cronFolder} folders={[cronFolder]}
+          installedAgents={AGENTS} onClose={vi.fn()} onSubmit={onSubmit} />
+      )
+      const hours = screen.getByRole('spinbutton', { name: 'Chat expiry time (hours)' })
+      expect(hours).toHaveValue(24)
+      const save = screen.getByTestId('folder-config-submit')
+      for (const bad of ['0', '1.5', '87601']) {
+        fireEvent.change(hours, { target: { value: bad } })
+        expect(save).toBeDisabled()
+      }
+      fireEvent.change(hours, { target: { value: '12' } })
+      expect(save).not.toBeDisabled()
+      fireEvent.click(save)
+      await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+      expect(onSubmit.mock.calls[0][0]).toMatchObject({ chatExpiryHours: '12', touched: ['chatExpiryHours'] })
+    })
+
     it('seeds the icon from the folder and reports an icon edit', async () => {
       const iconFolder = folder('f2', { name: 'Rockets', icon: '🚀' })
       const onSubmit = vi.fn().mockResolvedValue(undefined)
@@ -738,6 +898,17 @@ describe('FolderConfigModal', () => {
     expect(dir.placeholder).toContain('/projects/root')
   })
 
+  it('shows the chat expiry time a subfolder would inherit as a placeholder, never a value', () => {
+    const folders = [
+      folder('a', { name: 'Cron runs', chat_expiry_hours: 12 }),
+      folder('b', { name: 'Nightly', parent_id: 'a' }),
+    ]
+    open({ folders, parentId: 'b' })
+    const hours = screen.getByTestId('folder-config-chat-expiry') as HTMLInputElement
+    expect(hours.value).toBe('')
+    expect(hours.placeholder).toBe('12')
+  })
+
   it('inherits through a grandparent', () => {
     const folders = [
       folder('a', { name: 'Kiro', project_dir: '/projects/root' }),
@@ -818,7 +989,7 @@ describe('FolderConfigModal', () => {
     fireEvent.click(screen.getByTestId('folder-config-browse'))
     const combo = await screen.findByRole('combobox', { name: /project directory path/i })
     fireEvent.change(combo, { target: { value: '/proj/root' } })
-    fireEvent.mouseDown(screen.getByText('Select'))
+    pressMouse(screen.getByText('Select'))
     fireEvent.click(screen.getByTestId('folder-config-submit'))
     await waitFor(() => expect(onSubmit).toHaveBeenCalled())
     const submitted = onSubmit.mock.calls[0][0]
@@ -1067,7 +1238,7 @@ describe('FolderConfigModal', () => {
       // Type an absolute path into the picker's combobox and commit it.
       const combo = await screen.findByRole('combobox', { name: /project directory path/i })
       fireEvent.change(combo, { target: { value: path } })
-      fireEvent.mouseDown(screen.getByText('Select'))
+      pressMouse(screen.getByText('Select'))
     }
 
     it('renders no directory rows for a folder with none', () => {
@@ -1149,6 +1320,22 @@ describe('FolderConfigModal', () => {
       expect(inherited.textContent).toContain('/org/standards')
       // Read-only: no editable control (remove button) inside the inherited group.
       expect(inherited.querySelector('button')).toBeNull()
+    })
+
+    it('shows a cut-off own or inherited directory in the tip on keyboard focus, never in a native title', () => {
+      const folders = [
+        folder('org', { name: 'Org', steering_dirs: ['/org/standards'] }),
+        folder('repo', { name: 'Repo', parent_id: 'org', steering_dirs: ['/repo/rules'] }),
+      ]
+      open({ mode: 'edit', folder: folders[1], folders })
+      for (const dir of ['/repo/rules', '/org/standards']) {
+        const line = screen.getByText(dir)
+        expect(line).toHaveAttribute('title', '')
+        expect(line).toHaveAttribute('tabindex', '0')
+        fireEvent.focus(line)
+        expect(screen.getByRole('tooltip')).toHaveTextContent(dir)
+        fireEvent.blur(line)
+      }
     })
 
     it('does not list an ancestor owned by another principal as inherited', () => {

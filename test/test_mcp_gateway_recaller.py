@@ -18,12 +18,14 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import socketsec
+from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
 
@@ -91,6 +93,10 @@ class _FakeBackend:
     supports_caller_identity = True
     control_plane = False
     quarantined = False
+    # What ``launch.bound_to_owner_port`` reads before each forward: a backend
+    # bound to no owner port, which no announce in these tests replaces.
+    pool_key = SimpleNamespace(server_name="")
+    owner_port = 0
 
     def __init__(self) -> None:
         self.callers: list[Any] = []
@@ -109,7 +115,12 @@ class _FakeBackend:
         return False
 
     async def forward_from_stub(
-        self, _uuid: str, _msg: dict, caller: Any = None, tenant_nonce: str = ""
+        self,
+        _uuid: str,
+        _msg: dict,
+        caller: Any = None,
+        tenant_nonce: str = "",
+        admitted: Any = None,
     ) -> None:
         self.callers.append(caller)
 
@@ -122,6 +133,19 @@ class _FakePool:
 
     def unreserve(self, _key: object) -> None:
         pass
+
+
+def _attest_walk(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
+    """The kernel reports a peer pid and gatewayd's own walk from it resolves
+    *keys* in turn (the last one repeats): the register-time walk first, then
+    the one a recaller frame triggers."""
+    answers = list(keys)
+    monkeypatch.setattr(socketsec, "get_peer_pid", lambda _writer: 8001)
+    monkeypatch.setattr(
+        gw,
+        "_resolve_peer_identity",
+        lambda _pid: (answers.pop(0) if len(answers) > 1 else answers[0], [8001]),
+    )
 
 
 def _rekey_events(sel_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -160,7 +184,7 @@ async def _run(
     monkeypatch.setattr(gw, "_acquire_backend", _fake_acquire)
     monkeypatch.setattr(gw, "_drain_inbox_to_stub", _fake_drain)
 
-    await asyncio.wait_for(
+    await finished(
         gw._handle_connection(
             _FakeReader(frames),
             writer or _FakeWriter(),
@@ -169,7 +193,7 @@ async def _run(
             socket_path=Path("/tmp/rc.sock"),
             hot_keys=None,
         ),
-        timeout=5.0,
+        "the gateway connection handler draining the fake reader",
     )
     return fake_backend, sel_calls
 
@@ -177,7 +201,7 @@ async def _run(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["tools/list", "tools/call"])
 async def test_an_unowned_legacy_v1_caller_keeps_working_without_a_proof(monkeypatch, method):
-    monkeypatch.setattr(socketsec, "get_peer_pid", lambda _writer: 8001)
+    _attest_walk(monkeypatch, "dashboard:global")
     backend, _audit = await _run(
         [_register("dashboard:global"), {**_CALL, "method": method}], monkeypatch
     )
@@ -187,7 +211,10 @@ async def test_an_unowned_legacy_v1_caller_keeps_working_without_a_proof(monkeyp
 @pytest.mark.asyncio
 async def test_recaller_flips_injected_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     """Key-less register → forwarded call has caller=None; after a recaller the
-    next forwarded call carries the real identity, emitting an 'allowed' audit."""
+    next forwarded call carries the real identity, emitting an 'allowed' audit.
+    The recaller's key is adopted because gatewayd's own peer walk now resolves
+    it (the mapping appeared after register)."""
+    _attest_walk(monkeypatch, "", "dashboard:chat-RC-1")
     fb, sel = await _run(
         [
             _register(""),
@@ -218,6 +245,7 @@ async def test_recaller_denied_when_caller_already_set(monkeypatch: pytest.Monke
     """Deny-by-default: a connection that already has a session identity rejects
     a recaller claiming a DIFFERENT session (no pivot). Every forward keeps the
     original identity and a 'denied' SEL event is emitted."""
+    _attest_walk(monkeypatch, "dashboard:orig-1")
     fb, sel = await _run(
         [
             _register("dashboard:orig-1"),

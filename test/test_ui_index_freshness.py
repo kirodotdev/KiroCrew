@@ -19,6 +19,8 @@ from typing import Any, Optional
 import pytest
 import yaml
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "ui_index_freshness.py"
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -159,6 +161,7 @@ def _git(cwd: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         env={**os.environ, **env},
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 
@@ -196,7 +199,7 @@ class TestWorkflowWiring:
         jobs = _workflow("ci.yml")["jobs"]
         step = next(
             s
-            for s in jobs["frontend-lint"]["steps"]
+            for s in jobs["frontend-ratchets"]["steps"]
             if s.get("name") == "Check the find_ui location index is fresh"
         )
         assert ".github/scripts/ui_index_freshness.py" in step["run"]

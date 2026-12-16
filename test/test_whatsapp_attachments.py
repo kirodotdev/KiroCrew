@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import mimetypes
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +94,16 @@ class TestSuffix:
         assert attachment_for(desc, "msg-1").name == "voice.ogg"
         assert _temp_suffix(desc) == ".ogg"
 
+    def test_a_plain_audio_message_gets_the_pinned_m4a_suffix(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A plain audio message is a nameless ``audio/mp4``: ``.m4a``, even on a host
+        with no MIME table to name it."""
+        monkeypatch.setattr(mimetypes, "guess_extension", lambda *_a, **_k: None)
+        desc = MediaDescription(kind=KIND_AUDIO, mimetype="audio/mp4")
+        assert attachment_for(desc, "msg-1").name == "audio.m4a"
+        assert _temp_suffix(desc) == ".m4a"
+
     def test_the_ogg_override_is_load_bearing(self) -> None:
         """Without the pin the stdlib answers a suffix the decoder rejects.
 
@@ -100,7 +111,12 @@ class TestSuffix:
         started agreeing; asserting the disagreement is what shows the entry is
         still doing work.
         """
-        assert mimetypes.guess_extension("audio/ogg") != ".ogg"
+        if sys.version_info >= (3, 14):
+            # The stdlib answers ``.ogg`` itself from CPython 3.14; the pin is what
+            # keeps the suffix on the interpreters below it.
+            assert mimetypes.guess_extension("audio/ogg") == ".ogg"
+        else:
+            assert mimetypes.guess_extension("audio/ogg") != ".ogg"
         assert wa_attachments._SUFFIX_OVERRIDES["audio/ogg"] == ".ogg"
 
     def test_a_document_declared_generic_keeps_its_own_extension(self) -> None:

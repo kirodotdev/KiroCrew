@@ -38,6 +38,7 @@ from kiro_crew.mcp_gateway.hashing import (
     runs_install_code,
 )
 from kiro_crew.mcp_gateway.stub_bridge import logger
+from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority, priority_from_wire
 
 # Content-hash cap for ``binary_version``. Every shipped MCP is <1 MiB, so
 # 4 MiB covers them with margin. Larger binaries
@@ -52,9 +53,9 @@ _BINARY_HASH_CAP_BYTES = 4 * 1024 * 1024
 # sandbox is not applied to a gateway-spawned backend at all, and kiro-cli
 # evaluates the permission surface per agent before a call reaches this
 # process; the ``pool`` module docstring carries the full argument.
-# TODO: Hash relevant config fields (e.g. tool allowlists,
-# hook settings) in a future iteration to detect non-security config drift
-# that could cause subtle behavioral differences across pooled sessions.
+# shortcut: the snapshot is a fixed placeholder, so pooled sessions whose tool
+# allowlists or hook settings differ share one backend; hash those fields here
+# once such non-security drift needs to split the pool.
 _CONFIG_SNAPSHOT_PLACEHOLDER = "0" * 64
 
 
@@ -170,7 +171,7 @@ def _parse_env_file(path: str) -> dict[str, str]:
         return {}
     try:
         raw = Path(path).read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         logger.warning("stub --env-file unreadable; dropping env block")
         return {}
     return _parse_env_json(raw)
@@ -262,19 +263,64 @@ _KIROCREW_MCP_SUBCOMMANDS = frozenset(
         "mcp-panel",
         "mcp-guide",
         "mcp-mate",
+        "mcp-secrets",
     }
 )
 
 
-def _pool_binary_identity(command: str, target_args: list[str]) -> tuple[str, str]:
+#: The suffixes of an argument the pool key reads as the server's own code. A
+#: script is folded into the key so an edit to it starts a new backend; any
+#: other file argument is left out, because a data file the server writes
+#: (``--db-path data.db``) would re-key the pool on every write, split the
+#: chats onto new backends and drop the hazard retreat recorded for the old
+#: key. A script with a suffix missing here keeps the command's own token.
+_SCRIPT_SUFFIXES = (
+    ".py",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".rb",
+    ".pl",
+    ".php",
+    ".lua",
+    ".jar",
+    ".sh",
+    ".ps1",
+)
+
+
+def _pool_binary_identity(
+    command: str, target_args: list[str], work_dir: str = ""
+) -> tuple[str, str]:
     """Return ``(pool version, argv-selected Crew generation)`` for one target.
 
     The second value is empty unless the target argv names a managed Crew
     subcommand. :func:`build_register_payload` separately validates ``--server``
     before putting that value on the wire; the pool version deliberately keeps
     its existing argv-based identity.
+
+    The pool version also covers the content of each argument that names a
+    script file (:data:`_SCRIPT_SUFFIXES`): ``python server.py`` and
+    ``node dist/index.js`` run the server's code from an argument, so the
+    interpreter's hash alone keeps an edited script on the key of the build it
+    replaced, and a new chat would attach to the backend still running the old
+    code. A relative argument is read against ``work_dir``, the directory the
+    backend runs in. A launch naming no script keeps the command's own token.
     """
     base = _binary_version(command)
+    # shortcut: only the named scripts are hashed, not what they import or load
+    # (a ``node_modules`` tree), the limit ``evaluate`` has; hash deeper if needed.
+    file_parts = []
+    for arg in target_args:
+        if not arg or arg.startswith("-") or not arg.lower().endswith(_SCRIPT_SUFFIXES):
+            continue
+        path = os.path.join(work_dir, arg)
+        if os.path.isfile(path):
+            file_parts.append(_binary_version(os.path.abspath(path)))
+    if file_parts:
+        joined = "\0".join([base, *file_parts])
+        base = hashlib.sha256(joined.encode("utf-8")).hexdigest()[:24]
     # Two ways a target runs Kiro Crew's own code: one of the reserved
     # subcommands, or the gateway interpreter pinned by ``apps/bridges_mcp.py``
     # with ``-m kiro_crew...`` / the deps_boot shim in argv
@@ -388,7 +434,14 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     callers do not post-process."""
 
     target_args = _resolve_target_args(args)
-    binary_version, stub_code_fingerprint = _pool_binary_identity(args.target_command, target_args)
+    try:
+        work_dir = str(Path(args.work_dir).resolve())
+    except OSError:
+        work_dir = str(args.work_dir)
+
+    binary_version, stub_code_fingerprint = _pool_binary_identity(
+        args.target_command, target_args, work_dir
+    )
     # Prefer --env-json when present (commas/equals round-trip intact);
     # fall back to the legacy --env CSV for overlay files written by a
     # pre-JSON rewriter that may still be on disk during the transition.
@@ -402,17 +455,17 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     channel_id = _resolve_channel_id(args.channel_id)
     identity_keys = _resolve_pool_identity_env(args)
 
-    try:
-        work_dir = str(Path(args.work_dir).resolve())
-    except OSError:
-        work_dir = str(args.work_dir)
-
     caller = _build_caller_block(channel_id)
     # Per-session token from the injected ACP entry's own env
     # (``session_servers.attach_stub_session_token``). Absent for a stub
     # launched from a hand-written config or an overlay predating the token: the
     # field is then omitted below and gatewayd keeps its PID-keyed behavior.
     session_token = os.environ.get(STUB_SESSION_TOKEN_ENV, "")
+    # The priority this stub's session start has
+    # (``session_servers.attach_stub_start_priority``). Read once and removed, so
+    # a target this stub later execs itself never inherits it. Absent means
+    # background, and the field is then omitted below.
+    start_priority = priority_from_wire(os.environ.pop(START_PRIORITY_ENV, ""))
 
     payload = {
         "type": "register",
@@ -499,6 +552,9 @@ def build_register_payload(args: argparse.Namespace) -> dict:
         "session_type": caller["session_type"],
         "principal_id": caller["principal_id"],
     }
+    if start_priority is StartPriority.FOREGROUND:
+        # Queue order at the daemon's spawn gate, never a PoolKey dimension.
+        payload["start_priority"] = start_priority.value
     if stub_code_fingerprint and args.server in KIROCREW_BIN_MCP_SERVERS:
         # Compatibility attestation, not a PoolKey dimension. The daemon answers
         # with its own fingerprint in ``registered``; an absent or different

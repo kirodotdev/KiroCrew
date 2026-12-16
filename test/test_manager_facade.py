@@ -21,10 +21,10 @@ from __future__ import annotations
 
 import ast
 import importlib
-import logging
 from collections.abc import Iterable
 from pathlib import Path
 
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -35,6 +35,10 @@ from kiro_crew.apps import manager as facade
 # Walks src/kiro_crew for owner imports; keep it on one worker.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_manager_facade")
 
+#: Checks ``test_facade_shared_checks.py`` runs against this module's helpers; each is
+#: the same for every facade, so it is written once there and parametrized per module.
+SHARED_FACADE_CHECKS = ("base_names_resolve", "owners_log_as_facade")
+
 _SRC = Path(kiro_crew.__file__).resolve().parent
 _FACADE = "kiro_crew.apps.manager"
 _OWNER_PREFIX = "kiro_crew.apps.manager_"
@@ -44,7 +48,7 @@ _BASE_MODULE_NAMES = frozenset("""
     APPROVED_GRANTS_FILENAME APP_MANIFEST_FILENAME AgentOwner Any AppManifest AppResult
     Callable ConfigReadError ContextVar INSTALLED_META_FILENAME InstalledApp
     InstalledTreeRefused Iterator LoopBoundLock OrderedDict Path RESERVED_APP_NAME_CODE
-    STAGED_GRANT_FAMILIES Sequence TASK_RUNNER_APP TASK_RUNNER_DISABLED_MESSAGE
+    STAGED_GRANT_FAMILIES Sequence
     _BUILTIN_APPS _COPY_IGNORE _DEFAULT_ON_BACKFILL _DEFAULT_ON_BUILTINS
     _DEPS_STAGING_SWEEP_RE _LIFECYCLE_LOCKS _REGISTRY_SOURCE_REPOSITORY
     _REQUIRED_BUILTIN_FIELDS _SwapState _TREE_SWAP_LAST_CAP _UpdateMarker _VALID_LIFECYCLE
@@ -59,13 +63,13 @@ _BASE_MODULE_NAMES = frozenset("""
     _is_generated_deps_artifact_name _now_iso _orphaned_builtins_cache _owned_data_dir
     _owner_json _parse_approved_grants _pending_session_approval_after_manifest_change
     _read_approved_grants _read_installed _remove_any_shape _reserved_name_code
-    _restore_trust_grant _rmtree_dirfd _same_dir_key _screened_spec_path
+    _restore_trust_grant _rmtree_dirfd _screened_spec_path
     _temp_data_name_obstruction _tree_swap _tree_swap_guard _tree_swap_last _tree_swap_mark
     _tree_swap_seq _tree_swap_spanned _tree_swap_state _tree_swaps_active _trust_grant_local
     _trust_grant_repository _update_in_progress _update_marker_dir
     _update_retired_tree_prefix _validate_builtin_app _validate_source_path
     _write_approved_grants _write_installed app_admission_denied app_agent_backend_refusal
-    app_command_agent_refusal app_data_dir app_dir app_disabled app_enabled_state
+    app_command_agent_refusal app_data_dir app_dir app_enabled_state
     app_execution_denied app_lifecycle_lock app_name_error approved_manifest_permissions
     apps_dir asdict atomic_write backfill_default_on_builtins builtin_owns_installed
     cleanup_migrated_builtin config_dir config_local_path config_path contain_command_agents
@@ -103,28 +107,6 @@ def test_the_facade_serves_a_mirror_over_every_sibling_owner() -> None:
     assert sorted(index.owners) == on_disk
     assert index.excluded == ()
     assert index.divergent() == ()
-
-
-def test_every_base_module_name_resolves_through_the_facade() -> None:
-    index = _index()
-    missing = sorted(name for name in _BASE_MODULE_NAMES if not hasattr(facade, name))
-    assert missing == []
-    for name in sorted(_BASE_MODULE_NAMES):
-        holders = index.holders.get(name, ())
-        assert holders, f"{name} is no owner's name"
-        assert all(
-            getattr(importlib.import_module(holder), name) is getattr(facade, name)
-            for holder in holders
-        ), name
-
-
-def test_every_owner_logs_as_the_facade() -> None:
-    shared = logging.getLogger(_FACADE)
-    assert facade.logger is shared
-    loggers = {
-        owner: vars(importlib.import_module(owner)).get("logger") for owner in _index().owners
-    }
-    assert {owner: log for owner, log in loggers.items() if log not in (None, shared)} == {}
 
 
 def _served_imports(index: _facade_mirror.MirrorIndex) -> set[str]:
@@ -188,34 +170,14 @@ def test_the_refusal_exception_keeps_the_facade_module() -> None:
     )
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
-
-
-def _imported_modules(node: ast.Import | ast.ImportFrom, module: str) -> list[str]:
-    """Dotted names an import statement in *module* reaches, relative spellings resolved."""
-    if isinstance(node, ast.Import):
-        return [alias.name for alias in node.names]
-    base = node.module or ""
-    if node.level:
-        package = module.split(".")[: -node.level]
-        base = ".".join([*package, *([node.module] if node.module else [])])
-    return [base, *(f"{base}.{alias.name}" for alias in node.names)]
 
 
 def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str]:
     """The files among *sources* (relative to *root*) whose code imports a family owner."""
-    found = set()
-    for path, text in sources:
-        rel = path.relative_to(root)
-        module = ".".join([root.name, *rel.with_suffix("").parts])
-        for node in ast.walk(ast.parse(text)):
-            if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
-                name.startswith(_OWNER_PREFIX) for name in _imported_modules(node, module)
-            ):
-                found.add(rel.as_posix())
-    return found
+    return owner_import_scan.owner_importers(
+        sources, root, lambda name: name.startswith(_OWNER_PREFIX)
+    )
 
 
 def test_only_the_family_imports_an_owner() -> None:

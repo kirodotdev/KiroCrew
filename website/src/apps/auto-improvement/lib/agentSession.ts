@@ -27,7 +27,7 @@ import { ensureChatFolder } from '../../../utils/ensureChatFolder'
 import { settleSeedReceipt } from '../../../utils/seedReceipt'
 import { isMissingSlotError } from '../../../utils/thunkError'
 import { useAppDispatch } from '../../../store'
-import { createSlot, deleteSlot, switchSlot } from '../../../store/chatSlice'
+import { createSlot, deleteSlot, requestSlotFolderOpen, switchSlot } from '../../../store/chatSlice'
 
 /** One folder per target repository groups every session from its runs. */
 const FOLDER_PREFIX = 'Auto-Improve - '
@@ -181,13 +181,22 @@ export interface UseAgentSession {
   openSession: (args: OpenSessionArgs) => Promise<SessionRecord | null>
   busy: boolean
   error: Error | null
+  /** The subject of the open that `error` came from, so a page whose buttons share
+   *  this hook shows the reason beside the button that failed. Kind and id only:
+   *  the repository can change under a pending open when the config loads. */
+  errorFor: { kind: SubjectKind; id: string | number } | null
+  /** Clears `error` and `errorFor`, for a notice the person dismisses. */
+  dismissError: () => void
 }
 
 export function useAgentSession(): UseAgentSession {
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<Error | null>(null)
+  const [failure, setFailure] = useState<{
+    error: Error
+    subject: { kind: SubjectKind; id: string | number }
+  } | null>(null)
   // SYNCHRONOUS re-entry latch, keyed by session. `setBusy(true)` cannot serve as one:
   // React state is applied asynchronously, so a rapid double-click runs `openSession`
   // twice before either render lands — both see "no record", both create a seeded slot,
@@ -203,7 +212,7 @@ export function useAgentSession(): UseAgentSession {
       if (inFlight.current.has(key)) return null
       inFlight.current.add(key)
       setBusy(true)
-      setError(null)
+      setFailure(null)
       // Set once a slot exists but is not yet linked to a record; cleared as soon
       // as the seed is in flight. See the rollback in the catch below.
       let createdSlotKey: string | null = null
@@ -253,7 +262,8 @@ export function useAgentSession(): UseAgentSession {
         // RESOLVES on 4xx/5xx, a 200 can still decline with `{ok:false}`, a hung
         // POST is bounded by its deadline) and never rejects: every outcome is
         // a receipt status.
-        const seedInFlight = sendTurn({ message: prompt, slot: slot.key })
+        // No person typed the seed, so it goes out as context.
+        const seedInFlight = sendTurn({ message: prompt, slot: slot.key, launchOrigin: 'software' })
         createdSlotKey = null
         const receipt = await seedInFlight
         // `settleSeedReceipt` owns the seed policy (shared with the other app
@@ -275,6 +285,12 @@ export function useAgentSession(): UseAgentSession {
           url,
         })
         await dispatch(switchSlot(slot.key)).unwrap().catch(() => {})
+        // The app's folder can be collapsed: open its path so the row of the
+        // session /chat opens on shows. Skipped when the switch did not hold.
+        // The create's answer is the slot's own row, so its folder is where the
+        // session sits: an empty one is the top level, with no folder to open,
+        // even though the create asked for the app folder.
+        if (slot.folder_id) dispatch(requestSlotFolderOpen({ key: slot.key, folder_id: slot.folder_id, onlyIfActive: true }))
         navigate('/chat')
         return record
       } catch (e) {
@@ -284,7 +300,7 @@ export function useAgentSession(): UseAgentSession {
         if (createdSlotKey) {
           await dispatch(deleteSlot(createdSlotKey)).unwrap().catch(() => {})
         }
-        setError(e as Error)
+        setFailure({ error: e as Error, subject: { kind, id } })
         return null
       } finally {
         // Release the latch on EVERY exit (resume, fresh, throw) or the subject can
@@ -296,5 +312,13 @@ export function useAgentSession(): UseAgentSession {
     [dispatch, navigate],
   )
 
-  return { openSession, busy, error }
+  const dismissError = useCallback(() => setFailure(null), [])
+
+  return {
+    openSession,
+    busy,
+    error: failure?.error ?? null,
+    errorFor: failure?.subject ?? null,
+    dismissError,
+  }
 }

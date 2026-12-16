@@ -9,11 +9,11 @@ the mirror writes it into every module holding the name.
 ``test/test_facade_mirror_guards.py`` holds every mirror facade to the shared contract.
 These tests pin what is particular to this one: every name the test trees patch through it
 reaches every module holding it; the owners are exactly the ``sessions_parts`` modules, each
-importing only the owners before it; the family logs through one logger named for the
-facade; an exception class an owner defines still reports the facade's module; every
-``api_session*`` route is wrapped as an owner surface exactly once, apart from the three
-that scope their own caller; and every project name the mirror serves from an owner's
-import is named for type checkers in the facade.
+importing only the owners before it, and no module outside the family imports one; the
+family logs through one logger named for the facade; an exception class an owner defines
+still reports the facade's module; every ``api_session*`` route is wrapped as an owner
+surface exactly once, apart from the three that scope their own caller; and every project
+name the mirror serves from an owner's import is named for type checkers in the facade.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -34,6 +35,10 @@ from kiro_crew import _facade_mirror
 from kiro_crew.dashboard.handlers import sessions, sessions_parts
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_sessions_parts_facade")
+
+#: Checks ``test_facade_shared_checks.py`` runs against this module's helpers; each is
+#: the same for every facade, so it is written once there and parametrized per module.
+SHARED_FACADE_CHECKS = ("known_seams", "corpus_gate")
 
 FACADE = "kiro_crew.dashboard.handlers.sessions"
 PARTS = "kiro_crew.dashboard.handlers.sessions_parts"
@@ -86,6 +91,7 @@ def _test_tree_files() -> list[Path]:
     root = source_corpus.repo_root()
     test_root = root / "test"
     builtins_root = root / "src" / "kiro_crew" / "apps" / "builtins"
+    crew_image_root = root / "src" / "kiro_crew" / "crew_image"
     found = []
     for path in source_corpus.repo_files_named(".py"):
         if path == root / "conftest.py" or path.is_relative_to(test_root):
@@ -96,20 +102,14 @@ def _test_tree_files() -> list[Path]:
             or path.name == "conftest.py"
         ):
             found.append(path)
+        elif path.is_relative_to(crew_image_root) and (
+            path.name.startswith("test_") or path.name == "conftest.py"
+        ):
+            found.append(path)
     return found
 
 
-def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """It reads the whole test tree, so a leaf-only diff must still run it."""
-    root = source_corpus.repo_root()
-    monkeypatch.syspath_prepend(str(root / "scripts"))
-    leaf_test_scope = importlib.import_module("leaf_test_scope")
-    this_file = Path(__file__).resolve().relative_to(root).as_posix()
-    assert this_file in leaf_test_scope.corpus_gates(root)
-
-
+@source_corpus.untraced()
 def _corpus_patched_names() -> set[str]:
     spellings = {FACADE: FACADE}
     names: set[str] = set()
@@ -125,11 +125,6 @@ def _corpus_patched_names() -> set[str]:
                 continue
             names |= facade_mirror_scan.names_by_target(events, {FACADE}).get(FACADE, set())
     return names
-
-
-def test_the_patch_scan_finds_every_known_seam() -> None:
-    """Non-vacuity: a scan that finds nothing would pass the reach test over nothing."""
-    assert sorted(_KNOWN_SEAMS - _corpus_patched_names()) == []
 
 
 def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() -> None:
@@ -171,6 +166,24 @@ def test_the_owners_are_the_sessions_parts_modules_in_layer_order() -> None:
         if later:
             late[module.__name__] = later
     assert late == {}
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # An owner importing a lower owner proves the scan reads real imports.
+    assert "dashboard/handlers/sessions_parts/delete_routes.py" in importers
+    assert importers - family == set()
 
 
 def test_the_facade_keeps_the_default_read_path_and_forwards_no_table() -> None:

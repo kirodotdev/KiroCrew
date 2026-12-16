@@ -24,7 +24,9 @@ from kiro_crew.messaging.queue_receipt import (
     ReceiptQueue,
     receipt_address_key,
     receipt_text,
+    short,
 )
+from kiro_crew.testing.wait import finished
 
 
 class _Surface:
@@ -88,6 +90,55 @@ class TestReceiptText:
         assert "Now answering" in receipt_text(["a"], answering=True)
         assert "Cancelled" in receipt_text(["a"], cancelled=True)
 
+    @pytest.mark.parametrize("state", [{}, {"answering": True}, {"cancelled": True}])
+    def test_an_item_with_no_text_shows_the_attachment_placeholder(
+        self, state: dict[str, bool]
+    ) -> None:
+        """A file-only message has no text; a blank quote reads as a lost message."""
+        out = receipt_text(["", "  \n", "see this"], **state)
+        label = f"“{Q.ATTACHMENT_PLACEHOLDER}”"
+        assert out.endswith(f"{label} · {label} · “see this”")
+        assert "“”" not in out
+
+    @pytest.mark.parametrize(
+        ("text", "kept"),
+        [
+            pytest.param("x" * 38 + "\U0001f1fa\U0001f1f8 tail", 38, id="flag"),
+            pytest.param(
+                "x" * 37 + "\U0001f468\u200d\U0001f469\u200d\U0001f467 tail",
+                37,
+                id="zwj-family",
+            ),
+            pytest.param("x" * 38 + "\U0001f44d\U0001f3fd tail", 38, id="skin-tone"),
+            pytest.param("x" * 38 + "e\u0301 tail", 38, id="combining-accent"),
+            pytest.param("x" * 38 + "\u2764\ufe0f tail", 38, id="variation-selector"),
+            pytest.param("x" * 38 + "1\ufe0f\u20e3 tail", 38, id="keycap"),
+        ],
+    )
+    def test_a_cut_that_would_split_a_character_leaves_the_whole_character_out(
+        self, text: str, kept: int
+    ) -> None:
+        assert short(text) == "x" * kept + "…"
+
+    def test_a_receipt_has_no_lone_half_of_a_character_before_the_ellipsis(
+        self,
+    ) -> None:
+        out = receipt_text(["y" * 38 + "\U0001f1fa\U0001f1f8 more"])
+        assert out == "⏳ Queued (1): “" + "y" * 38 + "…”"
+
+    def test_text_that_fits_or_cuts_between_whole_characters_is_as_before(
+        self,
+    ) -> None:
+        assert short("  one \n two\t three  ") == "one two three"
+        assert short("a" * 40) == "a" * 40
+        assert short("a" * 100) == "a" * 39 + "…"
+        # Whole clusters on both sides of the cut: the same 39 characters as ever.
+        assert short("a" * 39 + "\U0001f1fa\U0001f1f8 tail") == "a" * 39 + "…"
+        assert short("a" * 39 + "e\u0301 tail") == "a" * 39 + "…"
+
+    def test_one_character_longer_than_the_limit_keeps_the_plain_cut(self) -> None:
+        assert short("a" + "\u0301" * 60) == "a" + "\u0301" * 38 + "…"
+
 
 class TestLifecycle:
     def test_create_then_grow_edits_one_bubble(self) -> None:
@@ -150,9 +201,11 @@ class TestLifecycle:
                 await q.flip_answering_locked("s", s, ["a", "b"], owner="alice")  # raises too
 
         asyncio.run(go())  # must not raise
+        # The refused flip was published as a fresh record, so nothing stays owed.
+        assert "s" not in q._receipts
 
-    def test_a_send_that_returns_no_id_records_no_receipt(self) -> None:
-        """No id means no bubble to edit later -- storing one would 404 forever."""
+    def test_a_send_that_returns_no_id_opens_no_live_receipt(self) -> None:
+        """No id means no bubble, so nothing is live to edit -- an edit would 404 forever."""
         q, s = ReceiptQueue(), _Surface(send_id=None)
 
         async def go() -> None:
@@ -161,6 +214,68 @@ class TestLifecycle:
 
         asyncio.run(go())
         assert not q.has_receipt("s")
+
+
+class TestARefusedFirstSendKeepsItsLine:
+    """A refused ``send_receipt`` opens no bubble, but the queued message is still counted."""
+
+    def test_the_next_bubble_lists_the_refused_line_too(self) -> None:
+        """The issue's case: the queue holds 2, so the bubble must say ``Queued (2)``."""
+        q, s = ReceiptQueue(), _Surface(send_id=42, send_fails_after=0)
+
+        async def go() -> None:
+            async with q.lock:
+                await q.create_or_grow_locked("s", s, "first", "alice")
+                s.send_fails_after = None
+                await q.create_or_grow_locked("s", s, "second", "alice")
+
+        asyncio.run(go())
+        assert s.sent[-1] == receipt_text(["first", "second"])
+        assert s.edits == [], "the refused bubble never existed, so nothing is edited"
+
+    def test_a_drain_writes_nothing_and_keeps_what_is_still_queued(self) -> None:
+        """No bubble to flip: the answered line goes, another member's stays listed."""
+        q, s = ReceiptQueue(), _Surface(send_id=42, send_fails_after=0)
+
+        async def go() -> None:
+            async with q.lock:
+                await q.create_or_grow_locked("s", s, "alice asked", "alice")
+                await q.create_or_grow_locked("s", s, "bob asked", "bob")
+                await q.flip_answering_locked("s", s, ["alice asked"], owner="alice")
+                s.send_fails_after = None
+                await q.create_or_grow_locked("s", s, "alice again", "alice")
+
+        asyncio.run(go())
+        assert s.edits == []
+        assert s.sent[-1] == receipt_text(["bob asked", "alice again"])
+
+    def test_a_held_line_is_never_shown_in_another_chat(self) -> None:
+        """Under one session key, Alice's held text must not reach Bob's new bubble."""
+        q = ReceiptQueue()
+        alice, bob = _Surface(address="alice", send_fails_after=0), _Surface(address="bob")
+
+        async def go() -> None:
+            async with q.lock:
+                await q.create_or_grow_locked("s", alice, "alice asked", "alice")
+                await q.create_or_grow_locked("s", bob, "bob asked", "bob")
+
+        asyncio.run(go())
+        assert bob.sent == [receipt_text(["bob asked"])]
+
+    def test_a_stop_writes_nothing_and_takes_its_lines(self) -> None:
+        q, s = ReceiptQueue(), _Surface(send_id=42, send_fails_after=0)
+
+        async def go() -> None:
+            async with q.lock:
+                await q.create_or_grow_locked("s", s, "first", "alice")
+                await q.finish_cancelled_locked("s", s, "alice")
+                await q.create_or_grow_locked("s", s, "second", "bob")
+                await q.finish_cancelled_locked("s", s)
+
+        asyncio.run(go())
+        assert s.edits == []
+        assert s.sent == [receipt_text(["first"]), receipt_text(["second"])]
+        assert "s" not in q._receipts
 
 
 class TestATransitionIsPublishedOnlyWhenItLands:
@@ -375,12 +490,18 @@ class TestLockIsCallerHeld:
         q, s = ReceiptQueue(), _Surface()
 
         async def go() -> None:
+            # The bound is tight on purpose: a transition that took the lock itself
+            # deadlocks here, and that deadlock is what the test asserts against.
             async with q.lock:
-                await asyncio.wait_for(q.create_or_grow_locked("s", s, "a", "alice"), timeout=2)
-                await asyncio.wait_for(
-                    q.flip_answering_locked("s", s, ["a"], owner="alice"), timeout=2
+                await finished(
+                    q.create_or_grow_locked("s", s, "a", "alice"), "create_or_grow", timeout=2
                 )
-                await asyncio.wait_for(q.finish_cancelled_locked("s", s), timeout=2)
+                await finished(
+                    q.flip_answering_locked("s", s, ["a"], owner="alice"),
+                    "flip_answering",
+                    timeout=2,
+                )
+                await finished(q.finish_cancelled_locked("s", s), "finish_cancelled", timeout=2)
 
         asyncio.run(go())
 
@@ -488,8 +609,7 @@ class TestAnAddressKeyNamesOneConversation:
 
         Fail closed: with no key every later write would have to guess which chat this
         entry's ``msg_id`` belongs to, and a wrong guess rewrites a stranger's message.
-        A channel whose inbound omitted its conversation id degrades to no receipt,
-        which is what a refused send already does.
+        A channel whose inbound omitted its conversation id degrades to no receipt.
         """
 
         async def go() -> tuple[ReceiptQueue, _Surface]:
@@ -1017,6 +1137,8 @@ class TestRetentionIsBoundedInLifetimeAndPopulation:
         async def go() -> tuple[ReceiptQueue, bool]:
             # One surface throughout, and its sends are spent, so nothing this
             # conversation is offered can land and no fresh bubble hides the release.
+            # The message arriving at the release is still queued, so its refused send
+            # keeps its line on an entry with no bubble and no debt.
             chat = _Surface(edit_refuses=True, send_fails_after=1)
             queue = await self._owing(chat)
             async with queue.lock:
@@ -1030,7 +1152,9 @@ class TestRetentionIsBoundedInLifetimeAndPopulation:
         with caplog.at_level("WARNING", logger="kiro_crew.messaging.queue_receipt"):
             queue, held = asyncio.run(go())
         assert held, "inside the allowance the record is still owed, not discarded"
-        assert "s" not in queue._receipts, "past it the debt is given up and the key freed"
+        left = queue._receipts["s"]
+        assert not left.owes_record, "past it the debt is given up and the key freed"
+        assert (left.msg_id, left.texts) == (None, ["again"]), "only the arriving line is kept"
         assert self.given_up(caplog) == [1], "the record given up is counted, not dropped"
 
     def test_the_ordinary_grow_and_drain_pattern_reaches_the_bound(self, caplog) -> None:
@@ -1513,9 +1637,9 @@ class TestAPartialDrainKeepsWhatIsStillQueuedHere:
     def test_an_unrecorded_earlier_message_does_not_cost_a_queued_one_its_line(self) -> None:
         """The count-mismatch case, which is why the drop counts from the END.
 
-        A queued message does not always open a line: Alice's FIRST had its
-        ``send_receipt`` refused, so the bubble Bob opened lists only Bob's line and
-        Alice's SECOND. A drain that answers Alice's first therefore answers one message
+        A queued message does not always open a line: Alice's FIRST arrived while the
+        entry owed a record, so the bubble Bob opened lists only Bob's line and Alice's
+        SECOND. A drain that answers Alice's first therefore answers one message
         while Alice holds one line -- and that line belongs to a message still on the
         queue. Dropping "as many as were answered" consumes it, and since that line is
         the only handle her still-queued message has, it would lose both its

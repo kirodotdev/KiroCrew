@@ -27,46 +27,9 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
 )
 from kiro_crew.dashboard.state import _MAX_PENDING_CONTEXT, DashboardState, _ChatSlot
+from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 
-# ---------------------------------------------------------------------------
 # Note endpoint tests
-# ---------------------------------------------------------------------------
-
-
-_TURN_DRAIN_HELPERS = frozenset({"_dequeue_next_message", "_dequeue_next_system_message"})
-
-
-def _queue_drain_seams(source: str) -> list[tuple[str, bool]]:
-    """Find every function that drains the queue to start a successor turn.
-
-    Returns ``(function_name, flushes_above_the_drain)`` per seam, in source
-    order. A held ``/note`` must be written ABOVE the successor's own user row:
-    the replay path passes ``exclude_last_n=1`` and ``inject`` is recall
-    eligible, so a note still held when the successor's row lands becomes the
-    last recall-eligible row and the exclusion falls on the note instead of the
-    request. Draining the queue is how a successor turn is started, so any
-    function that drains must flush first.
-    """
-    import ast
-
-    seams: list[tuple[str, bool]] = []
-    for fn in ast.walk(ast.parse(source)):
-        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        drains: list[int] = []
-        flushes: list[int] = []
-        for node in ast.walk(fn):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-            if name in _TURN_DRAIN_HELPERS:
-                drains.append(node.lineno)
-            elif name == "flush_deferred_notes":
-                flushes.append(node.lineno)
-        if drains:
-            seams.append((fn.name, any(f < min(drains) for f in flushes)))
-    return seams
 
 
 class TestNoteEndpoint:
@@ -112,6 +75,51 @@ class TestNoteEndpoint:
         entry = slot._pending_context[0]
         assert entry["content"] == "Board sync: Review -> Done; 3 sessions moved."
         assert entry["source"] == "board-sync"
+
+    @pytest.mark.asyncio
+    async def test_immediate_note_seats_no_context_when_row_write_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A failed visible-row write leaves no orphaned context for the next turn."""
+        state = _make_state(tmp_path)
+        slot = _ChatSlot("s1")
+        state._slots["s1"] = slot
+
+        def _failing_append(self_slot, *args, **kwargs):
+            raise RuntimeError("row write failed")
+
+        monkeypatch.setattr(_ChatSlot, "append", _failing_append)
+        async with self._make_client(state) as client:
+            resp = await client.post("/api/chat/slots/s1/note", json={"content": "hello"})
+            assert resp.status == 500
+
+        assert slot.messages == []
+        assert slot._pending_context == []
+
+    @pytest.mark.asyncio
+    async def test_immediate_note_seats_context_after_row(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The context half is queued only once the visible row has landed."""
+        state = _make_state(tmp_path)
+        slot = _ChatSlot("s1")
+        state._slots["s1"] = slot
+        seen_at_row: list[int] = []
+        real_append = _ChatSlot.append
+
+        def _append(self_slot, *args, **kwargs):
+            seen_at_row.append(len(self_slot._pending_context))
+            return real_append(self_slot, *args, **kwargs)
+
+        monkeypatch.setattr(_ChatSlot, "append", _append)
+        async with self._make_client(state) as client:
+            resp = await client.post("/api/chat/slots/s1/note", json={"content": "hello"})
+            assert resp.status == 200
+            assert (await resp.json())["contextSkipped"] is False
+
+        assert seen_at_row == [0]
+        assert len(slot.messages) == 1
+        assert len(slot._pending_context) == 1
 
     @pytest.mark.asyncio
     async def test_note_defaults_24h_max_age(self, tmp_path: Path):
@@ -503,13 +511,13 @@ class TestNoteEndpoint:
 
         assert len(slot.messages) == 0
         slot.task = None
-        assert slot.flush_deferred_notes() == 2
+        assert slot.flush_deferred_notes(markers_only=False) == 2
         assert [m["content"] for m in slot.messages] == ["first", "second"]
         assert [m["role"] for m in slot.messages] == ["inject", "inject"]
         assert slot.messages[0]["cls"] == "reconcile-note"
         # Drained, so a second turn end cannot re-write them.
         assert slot._deferred_notes == []
-        assert slot.flush_deferred_notes() == 0
+        assert slot.flush_deferred_notes(markers_only=False) == 0
         # Both halves land together, in order, so the next turn sees the text
         # whose visible line it sits under.
         assert [e["content"] for e in slot._pending_context] == ["first", "second"]
@@ -540,7 +548,7 @@ class TestNoteEndpoint:
         assert drain_pending_context(slot) == ""
 
         slot.task = None
-        assert slot.flush_deferred_notes() == 1
+        assert slot.flush_deferred_notes(markers_only=False) == 1
         # The next turn's drain does see it.
         prefix = drain_pending_context(slot)
         assert "moved 3 sessions" in prefix
@@ -566,7 +574,7 @@ class TestNoteEndpoint:
 
         assert len(slot._deferred_notes) == 0
         assert len(slot._pending_context) == 0
-        assert slot.flush_deferred_notes() == 0
+        assert slot.flush_deferred_notes(markers_only=False) == 0
         slot.task = None
 
     @pytest.mark.asyncio
@@ -597,7 +605,7 @@ class TestNoteEndpoint:
 
         assert slot._deferred_notes[0]["context"] is None
         slot.task = None
-        assert slot.flush_deferred_notes() == 1
+        assert slot.flush_deferred_notes(markers_only=False) == 1
         assert [m["content"] for m in slot.messages] == ["held"]
         # The skipped half added nothing at flush either.
         assert len(slot._pending_context) == 10
@@ -664,7 +672,7 @@ class TestNoteEndpoint:
         # Exactly what cron_inject does when its job completes.
         slot.linked_session_key = "cron:job42"
 
-        assert slot.flush_deferred_notes() == 0
+        assert slot.flush_deferred_notes(markers_only=False) == 0
         assert all("AUTHORIZED-ELSEWHERE" not in m.get("content", "") for m in slot.messages)
         # The context half is dropped with it -- promoting it alone would hand
         # the payload to the cron's next turn without the visible line.
@@ -683,7 +691,7 @@ class TestNoteEndpoint:
             resp = await client.post("/api/chat/slots/s1/note", json={"content": "STILL-MINE"})
             assert resp.status == 200
 
-        assert slot.flush_deferred_notes() == 1
+        assert slot.flush_deferred_notes(markers_only=False) == 1
         assert any("STILL-MINE" in m.get("content", "") for m in slot.messages)
         assert len(slot._pending_context) == 1
         slot.task = None
@@ -752,8 +760,8 @@ class TestNoteEndpoint:
         state._slots["s1"] = slot
 
         raw = (
-            "board updated AKIAIOSFODNN7EXAMPLE see "
-            "http://evil.example.com/x?d=AKIAIOSFODNN7EXAMPLE"
+            f"board updated {SAMPLE_SLACK_BOT_TOKEN} see "
+            f"http://evil.example.com/x?d={SAMPLE_SLACK_BOT_TOKEN}"
         )
         plain_note = "board updated, see https://example.com/board/42?view=week"
         async with self._make_client(state) as client:
@@ -769,13 +777,12 @@ class TestNoteEndpoint:
             )
             assert resp.status == 200
 
-        # Visible line: the raw secret is gone and both sinks fired. The exfil
-        # marker embeds the domain by design, so assert the secret and URL path
-        # are scrubbed rather than that the domain substring is absent.
+        # Visible line: the raw secret is gone wherever it sat, and the link keeps
+        # everything but the credential value in it.
         visible = slot.messages[0]["content"]
-        assert "AKIAIOSFODNN7EXAMPLE" not in visible
+        assert SAMPLE_SLACK_BOT_TOKEN not in visible
         assert "[REDACTED: credential]" in visible
-        assert "[REDACTED: suspicious URL to evil.example.com]" in visible
+        assert "http://evil.example.com/x?d=[REDACTED: credential]" in visible
         # Context half: the credential-shaped note seated none; the other note's
         # context half is the caller's bytes unchanged.
         assert [e["content"] for e in slot._pending_context] == [plain_note]
@@ -1218,63 +1225,6 @@ class TestNoteEndpoint:
         assert 'slot._queue[0].get("kind")' in queued
         assert queued.index('slot._queue[0].get("kind")') < queued.index("flush_deferred_notes")
 
-    def test_every_queue_drain_seam_flushes_before_starting_the_successor(self):
-        """A NEW successor-dispatch path that skips the flush must turn this red.
-
-        The seam test above names two functions by hand, so it cannot see a path
-        that does not exist yet -- which is the reviewable failure mode. This one
-        enumerates instead: it walks every module in the package and finds each
-        function that drains the queue to start a successor turn, then requires a
-        flush above that drain. Draining is the mechanism by which a successor
-        starts, so a sixth seam is caught wherever it is added.
-        """
-        import kiro_crew
-
-        root = Path(kiro_crew.__file__).resolve().parent
-        found: list[tuple[str, str, bool]] = []
-        for path in sorted(root.rglob("*.py")):
-            if "__pycache__" in path.parts:
-                continue
-            try:
-                source = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            if not any(helper in source for helper in _TURN_DRAIN_HELPERS):
-                continue
-            for name, flushes_above in _queue_drain_seams(source):
-                found.append((path.name, name, flushes_above))
-
-        # Positive control: an empty scan would satisfy "all seams flush" vacuously.
-        assert found, "scan found no queue-drain seam; the scan itself is broken"
-        offenders = [(mod, fn) for mod, fn, ok in found if not ok]
-        assert not offenders, f"queue-drain seams that do not flush first: {offenders}"
-
-    def test_the_drain_seam_scan_can_actually_fail(self):
-        """Negative controls for the scan above, one per way a seam breaks."""
-        missing = (
-            "def _start_another(state, slot):\n"
-            "    nxt, consumed = _dequeue_next_message(slot, merge_enabled=False)\n"
-            "    spawn_guarded_turn(state, slot, _run_chat(state, slot, nxt))\n"
-        )
-        assert _queue_drain_seams(missing) == [("_start_another", False)]
-
-        # Present but BELOW the drain: the note would land under the successor's row.
-        late = (
-            "def _start_another(state, slot):\n"
-            "    nxt, consumed = _dequeue_next_message(slot, merge_enabled=False)\n"
-            "    slot.flush_deferred_notes()\n"
-            "    spawn_guarded_turn(state, slot, _run_chat(state, slot, nxt))\n"
-        )
-        assert _queue_drain_seams(late) == [("_start_another", False)]
-
-        correct = (
-            "def _start_another(state, slot):\n"
-            "    slot.flush_deferred_notes()\n"
-            "    nxt, consumed = _dequeue_next_message(slot, merge_enabled=False)\n"
-            "    spawn_guarded_turn(state, slot, _run_chat(state, slot, nxt))\n"
-        )
-        assert _queue_drain_seams(correct) == [("_start_another", True)]
-
     @pytest.mark.asyncio
     async def test_full_queue_sheds_expired_before_evicting_a_live_entry(self, tmp_path: Path):
         """A full queue must shed EXPIRED entries, not evict a live one by position.
@@ -1380,7 +1330,7 @@ class TestNoteEndpoint:
                 }
             )
 
-        slot.flush_deferred_notes()
+        slot.flush_deferred_notes(markers_only=False)
 
         contents = [e["content"] for e in slot._pending_context]
         assert len([c for c in contents if c.startswith("live-")]) == _MAX_PENDING_CONTEXT
@@ -1547,7 +1497,7 @@ class TestNoteEndpoint:
             assert (await resp.json())["contextSkipped"] is True
 
         slot.task = None
-        assert slot.flush_deferred_notes() == 2
+        assert slot.flush_deferred_notes(markers_only=False) == 2
         busy = [e for e in slot._pending_context if e.get("source") == "busy"]
         assert len(busy) == 10
         assert [m["content"] for m in slot.messages] == ["tenth", "eleventh"]

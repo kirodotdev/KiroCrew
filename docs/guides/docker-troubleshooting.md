@@ -385,8 +385,9 @@ agent execution is disabled by design. See [section 4](#4-sandbox-related-errors
 
 The image ships `git`, `curl`, `ripgrep` and `unzip` alongside Python and
 `kiro-cli`. It carries no second language runtime and no compiler toolchain,
-so `node`, `gcc` and `npm` are not available by default (`pip` and `apt` are
-there, being Python's and Debian's own).
+so `node`, `gcc` and `npm` are not available by default (`pip` and `dnf` are
+there, being Python's and Amazon Linux 2023's own; the image is based on
+`public.ecr.aws/amazonlinux/amazonlinux:2023`).
 
 **Options:**
 
@@ -395,7 +396,7 @@ there, being Python's and Debian's own).
    ```dockerfile
    FROM ghcr.io/kirodotdev/kirocrew:stable
    USER root
-   RUN apt-get update && apt-get install -y nodejs npm && rm -rf /var/lib/apt/lists/*
+   RUN dnf install -y nodejs npm && dnf clean all
    USER kirocrew
    ```
 
@@ -423,7 +424,7 @@ has:
 docker exec kirocrew ls /home/kirocrew/.kiro/crew/skills
 ```
 
-For a registry skill, use **Settings → Skills → Discover**; installation is a
+For a registry skill, use **Customize → Skills → Add Skill**; installation is a
 human-only dashboard action. For your own local skill, copy its directory into
 the global skill tree and restore uid 1000 ownership:
 
@@ -505,12 +506,14 @@ slow link.
   but every live session retains context and runtime state, and other session
   shapes still own a dedicated process.
 
-Embeddings cannot be traded away here: they are always-on and there is no
-config knob to disable them (`embedding_provider` is coerced to `llama_cpp`
-whatever you set, and `POST /api/memory/disable-embeddings` is a deliberate
-HTTP 410 stub). On a memory-constrained host they degrade gracefully to
-keyword/FTS search while the model is absent, so a memory cap is the lever,
-not a provider swap.
+Embeddings themselves stay on: there is no config knob to disable them, and
+`POST /api/memory/disable-embeddings` is a deliberate HTTP 410 stub. The
+in-process `llama_cpp` provider is the default; setting
+`memory.embedding_provider` to `ollama_http` moves the model out of the
+gateway process to an Ollama server at `memory.ollama_url` (set
+`memory.ollama_model` and `memory.embedding_dim` to match its model). On a
+memory-constrained host search degrades gracefully to keyword/FTS while the
+model is absent, so a memory cap remains the main lever.
 
 ---
 

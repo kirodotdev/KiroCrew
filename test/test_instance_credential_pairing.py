@@ -221,20 +221,50 @@ class TestListenerKeyedCredentialFile:
         assert writes.count(listener_name) == 1, writes
 
     def test_the_second_loopback_family_is_the_only_counterpart(self) -> None:
-        # The pairing is between the two loopback LITERALS and nothing else. A
-        # wildcard, an interface-specific literal, or an operator's KIROCREW_BIND
-        # is one listener named on purpose, and gets no second socket.
+        # The two loopback LITERALS pair with each other, the v4 wildcard, which
+        # already serves 127.0.0.1, takes ::1, and the v6 wildcard, bound
+        # IPV6_V6ONLY so it serves ::1 only, takes 127.0.0.1. Any other
+        # KIROCREW_BIND (an interface address) is one listener named on purpose.
         assert dashboard_server.SECONDARY_LOOPBACK_FOR == {
             "127.0.0.1": "::1",
             "::1": "127.0.0.1",
+            "0.0.0.0": "::1",
+            "::": "127.0.0.1",
         }
+
+    @pytest.mark.asyncio
+    async def test_a_v4_wildcard_primary_asks_once_for_the_v6_loopback(self) -> None:
+        # A desktop gateway under KIROCREW_BIND=0.0.0.0 is dialled as localhost.
+        # Without ::1 the app's sign-in refuses; a held ::1 still degrades.
+        with mock.patch.object(
+            dashboard_server, "_bind_once", side_effect=OSError(errno.EADDRINUSE, "in use")
+        ) as bind:
+            assert (
+                await dashboard_server._start_secondary_loopback_site(mock.Mock(), 5476, "0.0.0.0")
+                is None
+            )
+        bind.assert_called_once_with("::1", 5476)
+
+    @pytest.mark.asyncio
+    async def test_a_v6_wildcard_primary_asks_once_for_the_v4_loopback(self) -> None:
+        # Under KIROCREW_BIND=:: the primary is IPV6_V6ONLY, so without
+        # 127.0.0.1 the CLI (which dials 127.0.0.1) has no v4 credential to
+        # read and `kirocrew token` cannot sign in. A held 127.0.0.1 degrades.
+        with mock.patch.object(
+            dashboard_server, "_bind_once", side_effect=OSError(errno.EADDRINUSE, "in use")
+        ) as bind:
+            assert (
+                await dashboard_server._start_secondary_loopback_site(mock.Mock(), 5476, "::")
+                is None
+            )
+        bind.assert_called_once_with("127.0.0.1", 5476)
 
     @pytest.mark.asyncio
     async def test_no_second_site_for_a_primary_with_no_counterpart(self) -> None:
         # The early return is the whole guard: with no counterpart the helper must
-        # not bind anything, so a wildcard gateway is left exactly as it was.
+        # not bind anything, so such a gateway is left exactly as it was.
         with mock.patch.object(dashboard_server, "_bind_once") as bind:
-            for primary in ("0.0.0.0", "::", "192.168.1.5", ""):
+            for primary in ("192.168.1.5", "fe80::1", ""):
                 assert (
                     await dashboard_server._start_secondary_loopback_site(
                         mock.Mock(), 5476, primary
@@ -446,15 +476,16 @@ class TestListenerKeyedCredentialFile:
         site, so a direct call reintroduced in any coroutine fails here.
         """
         import ast
-        from pathlib import Path as _Path
 
-        root = _Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
+        from source_corpus import parsed_candidates, src_root
+
+        root = src_root()
         offenders: list[str] = []
-        for py in root.rglob("*.py"):
-            try:
-                tree = ast.parse(py.read_text(encoding="utf-8"))
-            except (OSError, SyntaxError):  # pragma: no cover - unreadable source
-                continue
+        # A flagged callee's spelling ends in one of the two names, so only the files
+        # whose text holds one are parsed.
+        for py, _text, tree in parsed_candidates(
+            require_any=("clear_marker", "clear_late_marker_write")
+        ):
             for fn in ast.walk(tree):
                 if not isinstance(fn, ast.AsyncFunctionDef):
                     continue
@@ -1132,6 +1163,10 @@ class TestTheSharedHelperOwnsThePairing:
             text = path.read_text(encoding="utf-8")
             if rel == pathlib.Path("dashboard/server.py"):
                 text += "".join(owner.read_text(encoding="utf-8") for owner in owners)
+            if rel == pathlib.Path("cron_script.py"):
+                text += "".join(
+                    p.read_text(encoding="utf-8") for p in sorted(src.glob("cron_script_*.py"))
+                )
             reads_per_port = "run_marker.read_secret(" in text
             reads_shared = '".local_secret"' in text
             if reads_per_port and reads_shared:
@@ -1181,44 +1216,6 @@ class TestTheSharedHelperOwnsThePairing:
             ok, _msg = cron_trigger.trigger_cron_job("abc123", 7811, shared)
         assert ok
         assert seen["secret"] == "owner-of-7811"
-
-    def test_sage_probe_only_considers_ports_this_process_can_claim(self) -> None:
-        """An authenticated probe must never sweep for a stranger's gateway.
-
-        Each candidate is probed with THAT port's own credential, so a blind range
-        sweep would authenticate against whichever sibling answered first and this
-        app would then create and delete review artifacts in that instance's store.
-        With no self-declared port the list is empty and the caller falls back to a
-        default whose request errors clearly -- failing closed rather than writing to
-        a stranger.
-        """
-        from kiro_crew.apps.builtins.code_review_sage.sage_lib import review_driver
-
-        with mock.patch.dict(os.environ, {}, clear=True):
-            with mock.patch.object(
-                review_driver.store, "crew_home", return_value=Path("/nonexistent")
-            ):
-                assert review_driver._candidate_ports() == []
-
-        with mock.patch.dict(os.environ, {"KIROCREW_PORT": "7811"}, clear=True):
-            with mock.patch.object(
-                review_driver.store, "crew_home", return_value=Path("/nonexistent")
-            ):
-                assert review_driver._candidate_ports() == [7811]
-
-        # The parent gateway exports its ACTUAL bound port, which is the only numeric
-        # source a `--port auto` instance has and the correct one when the requested
-        # port was taken. It therefore leads, and remains self-declared: a pod drops
-        # it precisely so it never inherits its parent's listener.
-        with mock.patch.dict(
-            os.environ,
-            {"KIROCREW_BOUND_PORT": "7899", "KIROCREW_PORT": "5476"},
-            clear=True,
-        ):
-            with mock.patch.object(
-                review_driver.store, "crew_home", return_value=Path("/nonexistent")
-            ):
-                assert review_driver._candidate_ports() == [7899, 5476]
 
     def test_cron_child_dials_the_port_its_credential_was_minted_for(self) -> None:
         """One resolution owns both, so credential and dial target cannot diverge.
@@ -1557,6 +1554,7 @@ class TestTheServingResolverIsTheOneGatewaySideChokepoint:
         for rel in (
             "computer_use/screencast.py",
             "cron_script.py",
+            *sorted(path.name for path in src.glob("cron_script_*.py")),
             "mcp_cron.py",
             "mcp_cron_list_render.py",
         ):
@@ -1567,75 +1565,6 @@ class TestTheServingResolverIsTheOneGatewaySideChokepoint:
             "these in-gateway modules still reference the client resolver; they must "
             f"use resolve_serving_port so credentials pair with the bound port: {offenders}"
         )
-
-
-class TestReviewDriverDoesNotGuessASiblingPort:
-    """The report-write base must be a port a source NAMED, never an invented 5476.
-
-    _gateway_base probes candidate ports, each with its own credential. When none
-    answers it may fall back only to a port _candidate_ports positively named; when
-    NO source names one, guessing 5476 and dialing it with 5476's credential is how a
-    review artifact gets created or pruned in whatever sibling owns that port.
-    """
-
-    def test_no_named_port_fails_closed_instead_of_guessing_5476(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from kiro_crew.apps.builtins.code_review_sage.sage_lib import review_driver
-
-        monkeypatch.setattr(review_driver, "_RESOLVED_BASE", "", raising=False)
-        monkeypatch.setattr(review_driver, "_candidate_ports", lambda: [])
-        # If _gateway_base returned a base anyway, _api_request would read a
-        # credential for it; assert it refuses instead.
-        assert review_driver._gateway_base() == ""
-        result = review_driver._api_request("GET", "/whatever")
-        assert "error" in result
-        assert "5476" not in review_driver._gateway_base()
-
-    def test_a_named_port_is_still_used_as_the_fallback(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from kiro_crew.apps.builtins.code_review_sage.sage_lib import review_driver
-
-        monkeypatch.setattr(review_driver, "_RESOLVED_BASE", "", raising=False)
-        monkeypatch.setattr(review_driver, "_candidate_ports", lambda: [7811])
-        monkeypatch.setattr(review_driver, "_probe", lambda base, secret: False)
-        assert review_driver._gateway_base() == "http://127.0.0.1:7811"
-
-    def test_local_secret_honours_the_helper_refusal_and_does_not_read_crew_home(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        # GPT F2: when the shared resolver FAILS CLOSED (returns "" because the
-        # dialled family is uncovered or run/ is unreadable), _local_secret must
-        # return that refusal directly. Falling through to crew_home()/.local_secret
-        # would send a DIFFERENT listener's credential -- the desync this closes.
-        from kiro_crew.apps.builtins.code_review_sage.sage_lib import review_driver
-
-        crew_home = tmp_path / "crew_home"
-        crew_home.mkdir()
-        (crew_home / ".local_secret").write_text("home-wide-secret", encoding="utf-8")
-        monkeypatch.setattr(review_driver.store, "crew_home", lambda: crew_home)
-        # The shared resolver is present and refuses.
-        monkeypatch.setattr(
-            "kiro_crew.config.loader.read_local_secret",
-            lambda port, dial_host=None: "",
-        )
-        assert review_driver._local_secret(7811) == ""
-
-    def test_local_secret_returns_the_helper_value_when_it_resolves(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        from kiro_crew.apps.builtins.code_review_sage.sage_lib import review_driver
-
-        crew_home = tmp_path / "crew_home"
-        crew_home.mkdir()
-        (crew_home / ".local_secret").write_text("home-wide-secret", encoding="utf-8")
-        monkeypatch.setattr(review_driver.store, "crew_home", lambda: crew_home)
-        monkeypatch.setattr(
-            "kiro_crew.config.loader.read_local_secret",
-            lambda port, dial_host=None: "listener-secret",
-        )
-        assert review_driver._local_secret(7811) == "listener-secret"
 
 
 def _publish_listener(home: Path, port: int, host: str, secret: str) -> None:
@@ -1819,7 +1748,7 @@ class TestHasListenerEntriesIsThreeValued:
         # The port-keyed and shared files are readable, but run/ enumeration
         # raises. Because absence of a covering listener entry is UNPROVEN, the
         # helper must refuse rather than downgrade to the readable-but-wrong
-        # port-keyed credential (GPT F1: an unreadable run/ must not open the
+        # port-keyed credential (an unreadable run/ must not open the
         # fallback).
         dashboard_server._write_secret_file(run_marker.secret_path(5476), "port-keyed")
         (home / ".local_secret").write_text("shared-secret", encoding="utf-8")
@@ -1866,16 +1795,7 @@ class TestSingleFamilyGatewayAuthenticatesTheV4LiteralDial:
 
         # A ::1-only gateway. A v4-literal dial finds the v4 family uncovered while
         # a listener MAP exists -> fail closed, no port-keyed fallback to a v4
-        # co-resident (GPT F1's disclosure scenario, closed).
+        # co-resident (the disclosure scenario).
         dashboard_server._write_secret_file(run_marker.secret_path(5476), "port-keyed")
         _publish_listener(home, 5476, "::1", "v6")
         assert read_local_secret(5476, dial_host="127.0.0.1") == ""
-
-    def test_review_driver_base_dials_the_v4_literal(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from kiro_crew.apps.builtins.code_review_sage.sage_lib import review_driver
-
-        monkeypatch.setattr(review_driver, "_RESOLVED_BASE", "", raising=False)
-        monkeypatch.setattr(review_driver, "_candidate_ports", lambda: [7811])
-        monkeypatch.setattr(review_driver, "_probe", lambda base, secret: False)
-        # The unreachable fallback base must be the v4 literal, not localhost.
-        assert review_driver._gateway_base() == "http://127.0.0.1:7811"

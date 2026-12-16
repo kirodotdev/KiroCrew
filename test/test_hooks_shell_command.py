@@ -14,6 +14,7 @@ target paths and exemptions in ``test_hooks_path_tier.py``.
 from __future__ import annotations
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 from conftest import requires_symlinks
 from kiro_crew.hooks import (
@@ -21,7 +22,6 @@ from kiro_crew.hooks import (
     HOOK_REPLY,
     TOOL_DENY,
     AutoReplyHook,
-    HookManager,
     HooksConfig,
     safe_read_file,
 )
@@ -131,7 +131,7 @@ class TestShellCommandUseAws:
             is_shell=True,
             tool_input='{"service_name": "s3api", "operation_name": "list-buckets"}',
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: s3api list-buckets", command=ev.shell_command, is_shell=True
         )
         assert result.action != TOOL_DENY
@@ -150,7 +150,7 @@ class TestShellCommandUseAws:
                 "parameters": {"stack-name": "prod-stack"},
             },
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: cloudformation delete-stack", command=ev.shell_command, is_shell=True
         )
         assert result.action == TOOL_DENY
@@ -169,7 +169,7 @@ class TestShellCommandUseAws:
                 "parameters": {"commands": ["cat ~/.aws/credentials"]},
             },
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: ssm send-command", command=ev.shell_command, is_shell=True
         )
         assert result.action == TOOL_DENY
@@ -217,7 +217,7 @@ class TestShellCommandUseAws:
                 "parameters": {"stack-name": "prod-stack"},
             },
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: cloudformation DeleteStack", command=ev.shell_command, is_shell=True
         )
         assert result.action == TOOL_DENY, f"PascalCase 'DeleteStack' bypassed deny gate: {result}"
@@ -273,7 +273,7 @@ class TestShellCommandUseAws:
         # service_name passes through verbatim, operation normalized
         assert cmd == "aws cloudformation delete-stack"
         # The gate denies
-        result = HookManager().on_tool_call("title", command=cmd, is_shell=True)
+        result = manager_with_builtins_on().on_tool_call("title", command=cmd, is_shell=True)
         assert result.action == TOOL_DENY
 
     # ── Whitespace fail-closed ──
@@ -324,7 +324,7 @@ class TestShellCommandUseAws:
                 }
             ),
         )
-        result = HookManager().on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "AWS: dynamodb DeleteTable", command=ev.shell_command, is_shell=True
         )
         assert result.action == TOOL_DENY
@@ -392,7 +392,7 @@ class TestHooksConfigFromDict:
 
 class TestHookReload:
     def test_reload(self):
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         assert mgr.on_message("ping").action == HOOK_PASSTHROUGH
 
         mgr.reload(
@@ -424,8 +424,10 @@ class TestSafeReadFile:
         ws.mkdir()
         link = ws / "cfg.ini"
         link.symlink_to(cred)
-        with pytest.raises(PermissionError, match="sensitive path"):
+        with pytest.raises(PermissionError, match="sensitive path") as info:
             safe_read_file(str(link))
+        # Named by the store the link reaches, not by the link's innocuous name.
+        assert ".aws" in str(info.value)
         # bytes variant returns None (rejected) rather than leaking content
         assert safe_read_file_bytes(str(link)) is None
 
@@ -458,6 +460,56 @@ class TestSafeReadFile:
         (ws / "awslink").symlink_to(home / ".aws")
         with pytest.raises(PermissionError, match="sensitive path"):
             safe_read_file(str(ws / "awslink" / "credentials"))
+
+    @requires_symlinks
+    @pytest.mark.parametrize(
+        ("protected_dir", "leaf"),
+        [(".aws", "credentials"), (".ssh", "id_ed25519")],
+        ids=["aws", "ssh"],
+    )
+    def test_blocks_a_protected_dir_that_is_itself_a_symlink(
+        self, tmp_path, monkeypatch, protected_dir, leaf
+    ):
+        """``~/.aws`` can itself be a symlink to a directory OUTSIDE the home. The
+        target set carries the store that entry resolves to, so the store is
+        refused through every spelling -- absolute, ``~``, relative to a working
+        directory of the home, and the ``realpath`` most callers hold -- by the
+        reader, by the path screen every dashboard reader goes through, and by the
+        gate itself on both tiers."""
+        import os
+
+        from kiro_crew import hooks as hooks_mod
+        from kiro_crew import security
+
+        home = tmp_path / "home"
+        home.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / leaf).write_text("dummy secret\n")
+        (home / protected_dir).symlink_to(outside, target_is_directory=True)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.chdir(home)
+        store = os.path.realpath(home / protected_dir / leaf)
+        assert not (home / protected_dir / leaf).resolve().is_relative_to(home)
+
+        for spelling in (
+            str(home / protected_dir / leaf),
+            f"~/{protected_dir}/{leaf}",
+            f"{protected_dir}/{leaf}",
+            store,
+        ):
+            with pytest.raises(PermissionError, match="sensitive path") as info:
+                safe_read_file(spelling)
+            # Named by the store it reaches: that is the form the fence matched.
+            assert repr(store) in str(info.value)
+            assert hooks_mod.validate_file_path(spelling) is None
+            assert hooks_mod.screen_file_path(spelling) is hooks_mod.PathDecline.REFUSED
+        assert security.is_sensitive_path(store) is True
+        assert security.is_sensitive_write_path(store) is True
+        # The build that fenced the store reports the link, so its cached set keeps
+        # the short expiry and a repointed link is picked up at the floor.
+        assert security._home_dir_targets(security._SENSITIVE_HOME_DIRS).resolution_differed
 
     def test_missing_file_raises_natural_error(self, tmp_path):
         """A missing (non-sensitive) file raises FileNotFoundError, not a
@@ -501,10 +553,10 @@ class TestSafeReadFile:
         f.write_bytes(b"x" * 8)
         real_check = hooks._opened_file_matches_validated_path
 
-        def append_then_check(fd: int, path: str) -> bool:
+        def append_then_check(fd: int, path: str, **kwargs) -> bool:
             with open(f, "ab") as sink:
                 sink.write(b"y" * 64)
-            return real_check(fd, path)
+            return real_check(fd, path, **kwargs)
 
         monkeypatch.setattr(hooks, "_opened_file_matches_validated_path", append_then_check)
         with pytest.raises(OSError) as caught:
@@ -533,6 +585,7 @@ class TestSafeReadFile:
         identity rather than only asserting that the refusal fires.
         """
         import os
+        import threading
 
         from kiro_crew import hooks
 
@@ -540,8 +593,14 @@ class TestSafeReadFile:
         f.write_bytes(b"payload")
         expected = os.stat(f)
         seen: list[os.stat_result] = []
+        real_check = hooks._opened_file_matches_validated_path
+        this_thread = threading.get_ident()
 
-        def refuse(fd: int, path: str) -> bool:
+        def refuse(fd: int, path: str, **kwargs) -> bool:
+            # A process-wide daemon (the skill-view reaper) reads through this
+            # seam on its own schedule; only this test's own read is recorded.
+            if threading.get_ident() != this_thread:
+                return real_check(fd, path, **kwargs)
             seen.append(os.fstat(fd))
             return False
 
@@ -567,7 +626,9 @@ class TestSafeReadFile:
         def forbidden(*args, **kwargs):
             pytest.fail("Refused descriptor reached the content reader")
 
-        monkeypatch.setattr(hooks, "_opened_file_matches_validated_path", lambda _fd, _p: False)
+        monkeypatch.setattr(
+            hooks, "_opened_file_matches_validated_path", lambda _fd, _p, **_kw: False
+        )
         monkeypatch.setattr(os, "fdopen", forbidden)
         with pytest.raises(PermissionError, match="no longer matches safe path"):
             safe_read_file(str(f))
@@ -579,6 +640,7 @@ class TestSafeReadFile:
         stubbed refusal never firing rather than as a type mismatch.
         """
         import os
+        import threading
 
         from kiro_crew import platform_compat
 
@@ -586,9 +648,13 @@ class TestSafeReadFile:
         f.write_bytes(b"content")
         real = platform_compat.open_file_no_reparse
         seen: list[object] = []
+        this_thread = threading.get_ident()
 
         def record(path, **kwargs):
-            seen.append(path)
+            # A process-wide daemon (the skill-view reaper) opens through this
+            # seam on its own schedule; only this test's own open is recorded.
+            if threading.get_ident() == this_thread:
+                seen.append(path)
             return real(path, **kwargs)
 
         monkeypatch.setattr(platform_compat, "open_file_no_reparse", record)

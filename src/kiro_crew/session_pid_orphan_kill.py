@@ -1,8 +1,8 @@
 """Killing orphans a sweep has confirmed, and the security event log record of each kill.
 
-The unreachable gatewayd and stranded browser daemon kills, the descendant walk and
-leaf-first kill of an MCP launcher's subtree, and the audit records of those kills and of
-a work orphan's tree kill.
+The unreachable gatewayd kill, the descendant walk and
+leaf-first kill of an MCP launcher's subtree, the audit records of those kills and of
+a work orphan's tree kill, and the Windows dead-parent arm's exact-handle kill.
 
 Split out of ``kiro_crew.session_pid``, which stays the import path and the patch target:
 every name here is reached as ``kiro_crew.session_pid.<name>``, and a patch through that
@@ -27,12 +27,6 @@ from kiro_crew.session_pid_tracking import _pid_start_token
 #: The family logs as ``kiro_crew.session_pid``, the name callers, log filters and
 #: ``caplog`` assertions use.
 logger = logging.getLogger("kiro_crew.session_pid")
-
-
-# Grace given to a TERMed browser-daemon GROUP before escalating to SIGKILL.
-# Chromium exits on TERM within a second or two; this leaves room for a profile
-# flush without letting a wedged tree hold the sweep's budget.
-_BROWSER_DAEMON_TERM_GRACE_SECONDS = 5.0
 
 
 # Grace given to a TERMed unreachable gatewayd before killpg SIGKILL. TERM is
@@ -66,8 +60,7 @@ def _kill_orphan_gatewayd(pid: int, cmdline: bytes) -> int:
         # signal-zero "probe" TERMINATES the target instead of testing it, and
         # raw os.kill/SIGKILL do not exist there. This path is POSIX-only in
         # practice, but routing through the shim keeps it correct on its own
-        # terms rather than depending on a caller's early-out — the same
-        # rationale the browser-daemon probe below already carries.
+        # terms rather than depending on a caller's early-out.
         if not platform_compat.pid_exists(pid):
             _sel_orphan_kill(pid, pid, cmdline, "sigterm")
             return 1
@@ -88,57 +81,6 @@ def _kill_orphan_gatewayd(pid: int, cmdline: bytes) -> int:
     except (ProcessLookupError, OSError):
         pass
     _sel_orphan_kill(pid, pid, cmdline, "sigterm+sigkill")
-    return 1
-
-
-def _kill_orphan_browser_daemon(pid: int, cmdline: bytes) -> int:
-    """Group-TERM a stranded browser daemon, escalating to a group SIGKILL.
-
-    Signals the process GROUP, not the pid. The daemon is spawned
-    ``detached``, so it is its own group leader and its Chromium children
-    inherit that group -- the browser tree is the whole point of the reclaim
-    (it is where the gigabytes are), and a pid-only signal would kill the
-    supervisor and leave Chromium reparented to init as a fresh, now
-    completely unattributable leak.
-
-    TERM first so Chromium exits through its own shutdown path and flushes
-    its profile. The group is signalled only when the daemon is genuinely an
-    isolated leader (``pgid == pid``, not our own group, not init's), so
-    ``killpg`` can never reach a foreign process; identity is re-verified
-    before the escalation so a PID recycled inside the grace window is never
-    SIGKILLed.
-    """
-    try:
-        pgid = os.getpgid(pid)
-    except (ProcessLookupError, OSError):
-        return 0
-    if not (pgid == pid and pgid != os.getpgrp() and pgid > 1):
-        # Not an isolated group leader: killpg would reach processes this
-        # predicate never identified. Leave it for a later sweep.
-        return 0
-    try:
-        os.killpg(pgid, signal.SIGTERM)
-    except (ProcessLookupError, OSError):
-        return 0
-    deadline = time.monotonic() + _BROWSER_DAEMON_TERM_GRACE_SECONDS
-    while time.monotonic() < deadline:
-        # platform_compat.pid_exists, not a raw `os.kill(pid, 0)`: on Windows a
-        # signal-zero "probe" TERMINATES the target instead of testing it. This
-        # path is POSIX-only in practice, but routing through the shim keeps it
-        # correct on its own terms rather than depending on a caller's early-out.
-        if not platform_compat.pid_exists(pid):
-            _sel_orphan_kill(pid, pgid, cmdline, "browser-daemon-sigterm")
-            return 1
-        time.sleep(0.1)
-    try:
-        if sys.platform == "linux":
-            if Path(f"/proc/{pid}/cmdline").read_bytes() != cmdline:
-                _sel_orphan_kill(pid, pgid, cmdline, "browser-daemon-sigterm")
-                return 1
-        os.killpg(pgid, signal.SIGKILL)
-    except (ProcessLookupError, OSError):
-        pass
-    _sel_orphan_kill(pid, pgid, cmdline, "browser-daemon-sigterm+sigkill")
     return 1
 
 
@@ -413,3 +355,82 @@ def _sel_orphan_work_kill(
         )
     except Exception:
         logger.debug("SEL orphan-work-kill audit failed", exc_info=True)
+
+
+#: How long the Windows dead-parent arm waits on a process it just terminated, so the
+#: session-row pass after it does not list that process as a possible child.
+_WINDOWS_ORPHAN_EXIT_WAIT_SECS = 2.0
+
+
+def _end_windows_orphan_children(
+    rows: list[tuple[str, int, int, str | None]],
+) -> tuple[int, set[str]]:
+    """The Windows dead-parent arm over ``(line, child, parent, token)`` rows: ``(ended, prune)``.
+
+    A child is ended only through a handle whose creation FILETIME is its recorded
+    token, when its parent is gone (dead, or held by a process created after the
+    child, which cannot be its ancestor) and its live parent, from one process-table
+    read, is the row's parent, a process this pass ended, or a pid gone by the same
+    test. A live parent left running vetoes. That parent needs no row of its own: a
+    Windows pid's parent never changes and the recorder only writes a process it
+    reached through the tree, so an exited intermediate whose row is gone (the
+    recorder drops an exited process, the sweep prunes a dead child) still links its
+    descendants. A token-less row, an unreadable identity and an unreadable table keep
+    the row and signal nothing; once the parent is gone, a token naming another process
+    prunes it without a signal.
+    """
+    from kiro_crew.pod._windows_job import wait_identity
+
+    def gone(pid: int, token: str) -> bool:
+        if not platform_compat.pid_exists(pid):
+            return True
+        holder = _pid_start_token(pid)
+        return holder is not None and platform_compat.created_after(holder, token)
+
+    prune: set[str] = set()
+    candidates: list[tuple[str, int, int, str]] = []
+    for line, child, parent, token in rows:
+        if not platform_compat.pid_exists(child):
+            prune.add(line)
+        elif token is not None and gone(parent, token):
+            live = _pid_start_token(child)
+            if live is not None and live != token:
+                prune.add(line)
+            elif live is not None:
+                candidates.append((line, child, parent, token))
+    if not candidates:
+        return 0, prune
+    try:
+        live_parents = platform_compat._windows_process_parent_map()
+    except Exception:
+        return 0, prune
+    ended: set[int] = set()
+    killed = 0
+    progress = True
+    while progress:
+        progress = False
+        for row in list(candidates):
+            line, child, parent, token = row
+            link = live_parents.get(child)
+            if link != parent and link not in ended:
+                if link is None or not gone(link, token):
+                    continue
+            candidates.remove(row)
+            progress = True
+            handle = platform_compat.open_process_termination_handle(child, token)
+            if handle is None:
+                # A console host leaves with its last client, often inside this pass.
+                if not platform_compat.pid_exists(child):
+                    prune.add(line)
+                continue
+            try:
+                terminated = platform_compat.terminate_process_handle(handle)
+                wait_identity(handle, timeout=_WINDOWS_ORPHAN_EXIT_WAIT_SECS)
+            except OSError:
+                continue
+            finally:
+                platform_compat.close_process_handle(handle)
+            ended.add(child)
+            prune.add(line)
+            killed += int(terminated)
+    return killed, prune

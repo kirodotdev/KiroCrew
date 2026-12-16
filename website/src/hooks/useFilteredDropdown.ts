@@ -2,8 +2,10 @@ import { useState, useEffect, useRef } from 'react'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import { isConsumedPressClick, isPlainMousePress } from './usePressActivation'
 
-/** Shared hook for filtered dropdown behavior (open/close, filter, click-outside, keyboard). */
-export function useFilteredDropdown<T extends { name: string; display_name?: string }>(items: T[]) {
+/** Shared hook for filtered dropdown behavior (open/close, filter, click-outside, keyboard).
+ *  `label` is the text a row shows when that is not one of its fields (an agent
+ *  picker names the first Bot "Bot"); the filter matches it as well. */
+export function useFilteredDropdown<T extends { name: string; display_name?: string; displayName?: string }>(items: T[], label?: (item: T) => string) {
   const [open, setOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const dropdownRef = useRef<HTMLDivElement>(null)
@@ -51,7 +53,7 @@ export function useFilteredDropdown<T extends { name: string; display_name?: str
   }, [open])
 
   const filtered = filter
-    ? items.filter(item => [item.name, item.display_name ?? ''].some(text => text.toLowerCase().includes(filter.toLowerCase())))
+    ? items.filter(item => [item.name, item.display_name ?? '', item.displayName ?? '', label?.(item) ?? ''].some(text => text.toLowerCase().includes(filter.toLowerCase())))
     : items
 
   return { open, setOpen, filter, setFilter, dropdownRef, inputRef, filtered }

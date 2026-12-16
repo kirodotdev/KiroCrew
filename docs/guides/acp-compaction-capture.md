@@ -18,12 +18,15 @@ command.
 python3 scripts/capture_acp_compaction.py --harness pi
 ```
 
-goose's capture (`test/fixtures/acp_frames/goose/compact-live.jsonl`) was driven with
-three settings worth copying. Its default extensions were turned off except
+goose's capture (`test/fixtures/acp_frames/goose/compact-live.jsonl`) was driven against
+a scripted OpenAI-compatible endpoint on the loopback interface, in a scratch `HOME`.
+The endpoint reports `prompt_tokens` as a quarter of the bytes of the messages it was
+sent, so `used` follows the conversation goose really sent. Three settings are worth
+copying when the model is a real local one. Turn goose's default extensions off except
 `developer`, in a scratch `XDG_CONFIG_HOME`, so the tool list fits a small local
-model's window. The local model's window was larger than the whole session, because a
+model's window. Give the model a window larger than the whole session, because a
 server that cuts the prompt at its window reports the same `used` on every turn. And
-`GOOSE_DISABLE_SESSION_NAMING=1` spared one model call per session.
+set `GOOSE_DISABLE_SESSION_NAMING=1`, which spares one model call per session.
 
 `scripts/capture_acp_compaction.py` spawns the harness the way Crew spawns it, drives
 four ordinary turns, sends `/compact`, drives one more ordinary turn, writes the frames
@@ -38,8 +41,9 @@ give you is a harness that can reach a model.
 
 **A locally served model is the cheapest way to satisfy that, and it needs no
 credential at all.** Both existing corpora were captured that way: the goose fixtures
-were driven against a model served locally with no provider key involved, and the pi
-fixtures against an Ollama model named in pi's own `models.json`. A local model also
+were driven against a scripted OpenAI-compatible endpoint on the loopback interface with
+a placeholder key, and the pi
+fixtures against a scripted OpenAI-compatible endpoint on the loopback interface named in pi's own `models.json`. A local model also
 keeps a provider catalog out of the frames, which is one of the marker classes a
 fixture is refused for.
 
@@ -154,9 +158,9 @@ a file whose growth turns were trimmed.
 ## Landing the evidence
 
 A `COMPACTED` capture for a harness changes one membership and the several places that
-record its absence. The steps below name pi, the harness they were written for and
-first applied to. Work through them in order; the tests are what stop a half-done
-move.
+record its absence. Steps 1-3 use pi's paths as the worked example; steps 4-6 are the
+checklist for whichever harness you drove. Work through them in order; the tests are
+what stop a half-done move.
 
 **1. The fixture.** Move the reviewed capture in and generate its snapshot:
 
@@ -180,63 +184,80 @@ the frame classes, the section names what the `used` series shows.
   compaction status frame means, and what pi's source predicts. Skip this and
   `wait_for_compaction` waits out its whole timeout on a compaction that already
   happened;
-- rewrite the pi paragraph on `ACP_BACKENDS_COMPACT`. It is the record of WHY the set
-  asks for a capture, so replace the waiting-for-a-drive part with what the drive found —
-  the `used` series, the harness version, the fixture path;
-- the same comment's closing paragraph explains that pi takes the
-  `COMPACT_ARM_UNCLASSIFIED` refusal. Remove it: no known harness takes that arm once pi
-  is a member.
+- add a paragraph for the harness on `ACP_BACKENDS_COMPACT`. The comment is the record
+  of WHY each member is in, so write what the drive found -- the `used` series, the
+  harness version, the fixture path -- the way the pi paragraph there reads;
+- if the comment says the harness takes the `COMPACT_ARM_UNCLASSIFIED` refusal
+  (`src/kiro_crew/messaging/commands.py`), remove that sentence: a member never takes
+  that arm.
 
 **4. The backend card's unmeasured cell.** The Settings > Agent Harness card renders
-three marks per line — available, not available, and NOT MEASURED — and the third one is
-the only per-harness table in `src/kiro_crew/agent_sdk/backend_cards.py`:
-`DECLARED_UNMEASURED`. An entry there cites the deciding set's own words. A capture is what that cell was waiting for, so
-delete the entry for the harness you drove.
+three marks per line — available, not available, and NOT MEASURED — and the third one
+comes from the only per-harness table in `src/kiro_crew/agent_sdk/backend_cards.py`:
+`DECLARED_UNMEASURED`. It is empty on main, so every card is measured today. If your
+harness had an entry there, delete it: a capture is what that cell was waiting for. If
+it had none, there is nothing to do here.
 
-Three tests in `test/test_backend_cards.py` hold this together, and each fails for a
+Four tests in `test/test_backend_cards.py` keep the table honest, and each fails for a
 different half-done move:
 
-- an entry naming a MEMBER is stale, so leaving it in place after step 3 fails outright —
-  the table may soften a negative, never overrule a membership;
-- every entry must be supported by the deciding set's comment, which names the harness
-  and says the gap is evidence;
-- one test asserts the unmeasured cells are exactly the declared ones, so removing an
-  entry means editing that assertion.
+- `test_no_declared_unmeasured_entry_names_a_member` — an entry naming a member of the
+  deciding set is stale, so leaving one in place after step 3 fails outright;
+- `test_every_declared_unmeasured_entry_is_supported_by_the_set_comment` — an entry
+  must be backed by the deciding set's comment, which names the harness;
+- `test_every_declared_unmeasured_entry_names_a_real_cell` — an entry must name a line
+  the card really renders;
+- `test_every_cell_on_every_card_is_measured` — asserts the unmeasured cells are the
+  empty set, so it is the one to edit if an entry ever has to be added rather than
+  removed.
 
-`website/scripts/capture-agent-backend-unmeasured.mjs` captures the screenshots that show
-the three marks side by side, and its header names pi as the unmeasured cell and keeps
-goose's pre-capture rows. Update that prose and its pi rows to the card the capture
-produces.
+`website/scripts/capture-agent-backend-unmeasured.mjs` captures the screenshots that
+show the three marks side by side. Its header says `DECLARED_UNMEASURED` is empty and
+keeps the pi and goose rows as each card read before its capture. Leave it alone unless
+your harness gave up an unmeasured cell, in which case keep its pre-capture rows beside
+those and say so in the header.
 
 The frontend needs nothing. `unmeasured_reason` is a machine code labelled in
 `website/src/pages/developer/AgentBackendTab.tsx` and its test drives a stub payload, so
 neither knows which harness carries the cell.
 
-**5. The tests that pin today's answer.** Each one fails until it is moved, which is the
-design:
+**5. The tests that pin the membership.** Each one fails until it is moved, which is
+the design:
 
-- `test/test_manual_compact_gate.py` — an exact-set equality on `ACP_BACKENDS_COMPACT`
-  plus an explicit `not in` assertion for pi;
-- `test/test_acp_capability_sets_leaf.py` — a second exact-set equality on the same set;
-- `test/test_compaction_other_backends.py` — `test_pi_waits_for_a_capture` (the
-  test that says what the bar is), the `UNCLASSIFIED` frozenset and its reason comment,
-  `test_pi_is_the_unclassified_case_today`, and the refusal-arm assertion that
-  names pi as the unclassified example. pi is the only entry, so `UNCLASSIFIED` empties
-  out — the arm itself stays covered by the unknown-id case beside it;
-- `test/test_acp_goose_backend.py` — a block asserting goose's membership in the
-  compaction sets, with the capture named in its docstring;
-- `test/test_agent_sdk_capabilities.py` — no edit expected: it asserts
+- `test/test_manual_compact_gate.py` —
+  `TestCompactCapabilitySet::test_membership_is_the_harnesses_that_answer_the_prompt`
+  is an exact-set equality on `ACP_BACKENDS_COMPACT`. Add the harness to the set and to
+  the docstring that says why each member is in. If the file pins the harness's
+  provider with a `manual_compact_unsupported_backend` check (as
+  `test_deepseek_acp_provider_names_itself` does for the one harness outside), flip it
+  to the passing form that `test_pi_acp_provider_passes` shows;
+- `test/test_acp_capability_sets_leaf.py` — `test_membership_is_unchanged_by_the_move`
+  is a second exact-set equality on the same set;
+- `test/test_compaction_other_backends.py` — add a pair to
+  `TestTheHarnessThatWasDrivenAndProved`, shaped like `test_pi_can_serve_a_manual_compact`
+  and `test_pi_finishes_inside_the_prompt_turn`: one asserts the manual membership, the
+  other the inline membership and `capabilities_for(...).compacts_inline`, if step 3 added
+  it. If the harness was listed in `TestEveryKnownBackendIsClassified.UNCLASSIFIED`,
+  remove it there (it holds `strands` and `antigravity`); the refusal arm stays
+  covered by the unknown-id case in `TestTheRefusalTextSaysWhatHappens`;
+- the harness's own backend test, when it has one — `test/test_acp_goose_backend.py`'s
+  `test_goose_compacts_inline_on_a_driven_capture` is the shape: it asserts both
+  memberships and names the capture in its docstring;
+- `test/test_agent_sdk_capabilities.py` — no edit expected.
+  `test_inline_compaction_is_a_subset_of_manual_compaction` asserts
   `ACP_BACKENDS_INLINE_COMPACTION` is a subset of `ACP_BACKENDS_COMPACT` and of
   `ACP_BACKENDS_KNOWN`. Run it; a subset break there means step 3 added the inline
   membership without the manual one.
 
-**6. The specs.** Two record the current exclusion in prose:
+**6. The specs.** Two record each harness's compaction answer in prose:
 
 - `docs/system-specs/modules/agent-host-contract.md` — the Compaction row of the
-  per-harness table. The pi cell calls its exclusion "conservative rather than
-  evidenced"; a capture is exactly the evidence that sentence was waiting for.
+  per-harness table. Write the harness's cell the way the pi, goose and copilot cells
+  read: where `/compact` runs, what ends the turn, which sets it joins, and the `used`
+  series and fixture path the capture found.
 - `docs/system-specs/modules/session.md` — the compaction-set section, which lists the
-  members and states the capture bar.
+  members of `ACP_BACKENDS_COMPACT` and how they divide by where the done signal lands.
+  Add the harness to that list and to the matching side of the division.
 
 **7. The full local gate**, because the sets are read across the boundary:
 

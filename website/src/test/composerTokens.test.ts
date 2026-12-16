@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { matchFileToken, matchPathToken, matchSkillToken, PATH_TOKEN_RE, replaceTokenAtCaret, splitPathToken } from '../components/composerTokens'
+import { matchFileToken, matchPathToken, matchSkillToken, matchSpecQuery, PATH_TOKEN_RE, replaceTokenAtCaret, splitPathToken } from '../components/composerTokens'
 
 // These matchers take the text BEFORE the caret. A returned string is the query
 // (the picker opens); null means the caret is not inside a token (picker closed).
@@ -41,6 +41,23 @@ describe('matchSkillToken (caret-relative $ detection)', () => {
     expect(matchSkillToken('$5')).toBe('5')
     expect(matchSkillToken('$3d-tool')).toBe('3d-tool')
     expect(matchSkillToken('it costs $5')).toBe('5')
+  })
+})
+
+describe('matchSpecQuery (spec-folder pick)', () => {
+  it('reads the spec-name prefix after .kiro/specs/', () => {
+    expect(matchSpecQuery('.kiro/specs/')).toBe('')
+    expect(matchSpecQuery('.kiro/specs/pod')).toBe('pod')
+    expect(matchSpecQuery('.kiro\\specs\\pod')).toBe('pod')
+  })
+
+  it('is null inside a spec, or for any other query', () => {
+    expect(matchSpecQuery('.kiro/specs/pod-cli/')).toBeNull()
+    expect(matchSpecQuery('.kiro/specs/pod-cli/tasks')).toBeNull()
+    expect(matchSpecQuery('.kiro/specs')).toBeNull()
+    expect(matchSpecQuery('.kiro/steering/')).toBeNull()
+    expect(matchSpecQuery('pkg/.kiro/specs/')).toBeNull()
+    expect(matchSpecQuery('tasks')).toBeNull()
   })
 })
 
@@ -170,5 +187,45 @@ describe('caret-relative detection across newlines + detection↔insertion agree
     expect(matchFileToken(value.slice(0, caret))).toBe('src/ma')
     const next = replaceTokenAtCaret(value, caret, FILE_INSERT_RE, '@src/main.ts ')
     expect(next.value).toBe('see @src/main.ts \nrest')
+  })
+})
+
+// Issue #22348: a CJK IME emits ¥ (U+00A5), ￥ (U+FFE5) or ＄ (U+FF04) for the
+// same physical Shift+4 that types $ on a US layout. All three open the skills
+// list as aliases of $, and selecting a skill rewrites the aliased token to the
+// canonical $-prefixed marker the backend resolves.
+const SKILL_ALIAS_INSERT_RE = /(^|[\s])[$\u00A5\uFFE5\uFF04][a-z0-9/_-]*$/u
+
+describe('matchSkillToken — CJK currency-symbol aliases (issue #22348)', () => {
+  it('opens on a bare aliased sigil at a word boundary (full list)', () => {
+    expect(matchSkillToken('\u00A5')).toBe('')      // ¥
+    expect(matchSkillToken('\uFFE5')).toBe('')      // ￥
+    expect(matchSkillToken('\uFF04')).toBe('')      // ＄
+    expect(matchSkillToken('hello \u00A5')).toBe('')
+  })
+
+  it('captures the slug after an aliased sigil, same as $', () => {
+    expect(matchSkillToken('\u00A5cr')).toBe('cr')
+    expect(matchSkillToken('use \uFFE5browser-auth')).toBe('browser-auth')
+    expect(matchSkillToken('\uFF04oncall/handover')).toBe('oncall/handover')
+  })
+
+  it('keeps the existing $ behaviour unchanged', () => {
+    expect(matchSkillToken('$cr')).toBe('cr')
+    expect(matchSkillToken('$')).toBe('')
+    expect(matchSkillToken('$PATH')).toBeNull()
+    expect(matchSkillToken('foo$bar')).toBeNull()
+  })
+
+  it('does NOT fire when an aliased token is not the token at the caret', () => {
+    expect(matchSkillToken('\u00A5cr more')).toBeNull()
+    expect(matchSkillToken('\u00A5 ')).toBeNull()
+  })
+
+  it('insertion regex rewrites an aliased token to the canonical $skill', () => {
+    const value = 'use \u00A5cr'
+    const next = replaceTokenAtCaret(value, value.length, SKILL_ALIAS_INSERT_RE, '$cr-review ')
+    expect(next.value).toBe('use $cr-review ')
+    expect(next.caret).toBe('use $cr-review '.length)
   })
 })

@@ -22,15 +22,19 @@ if TYPE_CHECKING:
         _VIA_PROXY_SUFFIX,
         AUDIT_CLAIMED_KEY,
         PROBE_PATHS,
+        bears_session_cookie_for_host,
         bind_request_forwarded,
         check_host,
         check_origin,
         current_context,
         internal_path_matches,
         is_csrf_exempt,
+        is_pane_relay_bypass,
         is_proxied_request,
         logger,
         mark_audit_claimed,
+        published_relay_caller,
+        redact_capability_in_path,
         safe_context_call,
         sel,
         sel_is_warm,
@@ -83,9 +87,19 @@ def audit_actor(request: web.Request, caller: str) -> str:
     label, ``<caller>:<app>``, so it is never filed as the app's own client. A
     request that carries no claim (the claim is ``""`` for the dashboard user,
     absent before token auth runs) keeps ``caller``.
+
+    A request the Kiro relay delivered is filed under the relayed person,
+    ``relay:<Kiro user ID>``, in place of ``caller``, and still carries the proxy
+    suffix: the relay names who, and the suffix says it arrived through a
+    forwarder.
     """
     request_app = request.get("app", "")
     actor = caller
+    relay_caller = published_relay_caller(request)
+    if relay_caller is not None:
+        # A relay-delivered request names its person: the relay verified them, so
+        # the record says who rather than the label the chain was built with.
+        actor = relay_caller.audit_label
     if isinstance(request_app, str) and request_app:
         actor = f"{caller}:{request_app}" if request.get("internal_auth") is True else request_app
     return f"{actor}{_VIA_PROXY_SUFFIX}" if is_proxied_request(request) else actor
@@ -130,14 +144,21 @@ async def _audit_denied(caller: str, request: web.Request, error: str) -> None:
     """
     mark_audit_claimed(request)
     actor = audit_actor(request, caller)
+    # The pane-relay path carries a bearer capability; mask it before it reaches
+    # the SEL operation/resources fields, so a pre-handler denial (bad host, a
+    # failed origin check) cannot write the secret to the audit log. A non-relay
+    # path is returned unchanged. This writes to the SEL audit STORE, not a logging
+    # handler, so the log_redaction record factory never sees it -- the mask here is
+    # required, not a duplicate of that floor.
+    audit_path = redact_capability_in_path(request.path)
 
     def _write() -> None:
         sel().log_api_access(
             caller=actor,
             forwarded=is_proxied_request(request),
-            operation=f"{request.method} {request.path}",
+            operation=f"{request.method} {audit_path}",
             outcome="denied",
-            resources=request.path,
+            resources=audit_path,
             error=error,
         )
 
@@ -326,8 +347,17 @@ def _make_csrf_middleware(caller: str) -> Callable:
         request: web.Request,
         handler: object,
     ) -> web.StreamResponse:
-        guarded = request.method not in _CSRF_SAFE_METHODS and not is_csrf_exempt(
-            request.path, request.method
+        guarded = (
+            request.method not in _CSRF_SAFE_METHODS
+            and not is_csrf_exempt(request.path, request.method)
+            # The pane relay is capability-authenticated and opaque-origin: an
+            # opaque pane's writes carry Origin: null, which the CSRF Origin check
+            # refuses. The relay's own capability validation and its Origin check
+            # (null-only, then rewritten to the forward's origin) are the CSRF
+            # control here, the same pattern /app-frame-fetch/ uses. Matched on the
+            # exact raw /instance-pane/ prefix (is_pane_relay_bypass), so an encoded
+            # slash cannot widen it.
+            and not is_pane_relay_bypass(request)
         )
         if guarded and not check_origin(request, require=True, fallback_header="Referer"):
             await _audit_denied(
@@ -345,6 +375,22 @@ def _make_csrf_middleware(caller: str) -> Callable:
     return csrf_middleware
 
 
+def _strict_internal_api_paths() -> frozenset[str]:
+    """``_STRICT_INTERNAL_API_PATHS`` with the built-in host grants' strict paths read now.
+
+    The module set is built at import, before ``start_dashboard``'s adoption pass
+    (``_apply_builtin_adoptions``). A former built-in that pass adopts under pin trust
+    brings the strict paths its pin row froze (``builtin_host_grants.strict_internal_paths``,
+    which reads the adoption on every call), and the import-time read could not see them.
+    Both middleware construction sites build their strict set through here, after that
+    pass, so the boot that adopts serves them. A union, so it drops nothing the module
+    set holds, a test's own rebinding of that set included.
+    """
+    from kiro_crew.apps.builtin_host_grants import strict_internal_paths
+
+    return _STRICT_INTERNAL_API_PATHS | strict_internal_paths()
+
+
 def _would_soften_a_strict_path(candidate: str) -> bool:
     """Whether admitting *candidate* to the mixed set reclassifies a strict route.
 
@@ -353,8 +399,8 @@ def _would_soften_a_strict_path(candidate: str) -> bool:
 
     * candidate is a strict entry, or a CHILD of one — the obvious case.
     * candidate is an ANCESTOR of a strict entry — the case a one-directional
-      check misses. Contributing ``/api/browser`` against the strict
-      ``/api/browser/command`` admits every route beneath it, so a request for
+      check misses. Contributing ``/api/terminal`` against the strict
+      ``/api/terminal/external-grant`` admits every route beneath it, so a request for
       the strict path matches BOTH sets, and token_auth's off-loopback arm tests
       ``_matches_mixed`` first (``elif _matches_internal: if _matches_mixed:``) —
       the strict hard-deny is replaced by cookie acceptance.
@@ -362,9 +408,10 @@ def _would_soften_a_strict_path(candidate: str) -> bool:
     The docstring's "never an app root, enumerate" is guidance; this is the
     enforcement, so the ancestor direction is not left to the contributor.
     """
-    if internal_path_matches(candidate, _STRICT_INTERNAL_API_PATHS):
+    strict_paths = _strict_internal_api_paths()
+    if internal_path_matches(candidate, strict_paths):
         return True
-    return any(internal_path_matches(strict, {candidate}) for strict in _STRICT_INTERNAL_API_PATHS)
+    return any(internal_path_matches(strict, {candidate}) for strict in strict_paths)
 
 
 def _mixed_internal_api_paths() -> frozenset[str]:
@@ -515,7 +562,8 @@ def build_host_canonical_redirect(
     are redirected (see :func:`should_canonicalize_host`); APIs, WebSockets, and
     sub-resource fetches are untouched. Pass ``canonical_host=""`` (e.g. when not
     local_only) to make the middleware a no-op so reverse-proxy / remote-host
-    deployments are never redirected.
+    deployments are never redirected. Relay-delivered requests are never redirected
+    because their Host is the gateway's loopback address, not the browser's origin.
 
     *holds_every_family* answers, at REDIRECT time, whether this gateway holds
     every loopback family the destination name can resolve to. It gates the same
@@ -532,6 +580,14 @@ def build_host_canonical_redirect(
     is that another process holds that family's port, which is the party the
     redirect would hand the cookie to.
 
+    A navigation that already bears THIS gateway's session cookie
+    (``mc_token_<port>`` or ``mc_refresh_<port>`` for the port it dialled) is also
+    served where it was sent. The cookie is host-only, so a browser signed in on
+    127.0.0.1 does not carry it to ``localhost``: the 302 would land it on a host
+    where it has no session, and the page would read "Session expired".
+    Another port's cookie in the same jar is not a session here and does not
+    hold the redirect.
+
     Omitting the callable keeps the redirect ungated, for callers whose
     *canonical_host* is not an ambiguous name (a literal names one listener) and
     for unit tests of the gating rules themselves.
@@ -546,12 +602,30 @@ def build_host_canonical_redirect(
         request: web.Request,
         handler: object,
     ) -> web.StreamResponse:
-        if canonical_host and should_canonicalize_host(
-            request.host,
-            canonical_host,
-            method=request.method,
-            sec_fetch_dest=request.headers.get("Sec-Fetch-Dest"),
-            carries_credential=bool(request.query.get("token")),
+        if published_relay_caller(request) is not None:
+            return await handler(request)  # type: ignore[operator]
+        # The SSM listener shares this chain, and this layer runs before its gate
+        # has checked anyone. A redirect keeps the query, and an SSM request's query
+        # carries the permanent ``ssm_invite``: onto an ambiguous name it would hand
+        # that credential to whoever holds the other loopback family's port. The
+        # SSM port is never canonicalized; it stays on the literal host dialled.
+        # Inline, not a helper: this module's globals are the server facade's.
+        ssm_gate = getattr(request.app.get("ssm_gate_ref"), "gate", None)
+        if (
+            canonical_host
+            and not (ssm_gate is not None and ssm_gate.owns(request))
+            and should_canonicalize_host(
+                request.host,
+                canonical_host,
+                method=request.method,
+                sec_fetch_dest=request.headers.get("Sec-Fetch-Dest"),
+                carries_credential=(
+                    bool(request.query.get("token"))
+                    or bears_session_cookie_for_host(
+                        request.headers.get("Host", ""), request.cookies
+                    )
+                ),
+            )
         ):
             if holds_every_family is not None and not holds_every_family():
                 logger.warning(

@@ -1,20 +1,9 @@
 """The per-agent bookkeeping sidecar is write-protected against agent tools.
 
-``~/.kiro/crew/agent_model_state.json`` (agent_state.py) records model
-bookkeeping AND fork lineage (``forked_from`` / ``private_to``) — the record the
-fork endpoint trusts to decide a template is already a crew's private copy. A
-prompt-injected agent that could write it would forge a ``private_to`` entry
-naming a SHARED template, so the fork returns ``already_private`` and the owner's
-next PATCH mutates the shared file. Writes must be
-refused at the agent file-edit gate; reads of the sidecar itself must keep
-working, because it holds no secret and is read constantly to resolve models and
-enrich the agent list.
-
-Its ``.lock`` sibling and the ``atomic_write`` temp it is renamed over land in
-the crew home root, which is a keystone-artifact parent (``.env`` lives there),
-so they are already fenced read+write by ``_is_keystone_publish_artifact``. These
-tests pin that too, so a refactor that moved the sidecar out of the crew home
-root — unfencing the lock/temp — fails here.
+``~/.kiro/crew/agent_model_state.json`` holds fork lineage (``private_to``); a forged
+entry naming a SHARED template would let the owner's next PATCH mutate the shared file.
+Reads stay allowed: it holds no secret. Its ``.lock`` and ``atomic_write`` temp are
+fenced by ``_is_keystone_publish_artifact`` only while it stays in the crew home root.
 """
 
 from __future__ import annotations
@@ -45,11 +34,8 @@ class TestAgentStateSidecarWriteProtection:
     def test_entry_matches_module_filename(self) -> None:
         """Pin the gate entry to agent_state's own filename constant.
 
-        Ties the security entry to ``agent_state._STATE_FILENAME`` rather than to a
-        second hand-copied spelling, so renaming the sidecar in agent_state without
-        updating the security entry fails here instead of silently unprotecting the
-        fork-lineage record. Constant-based rather than resolver-based so it does not
-        depend on the live KIROCREW_HOME anchor under test isolation.
+        A rename in agent_state must fail here, not unprotect the record. Constant-based
+        so it does not depend on the live KIROCREW_HOME anchor.
         """
         entries = write_protected_home_paths()
         assert any(e.endswith("/" + agent_state._STATE_FILENAME) for e in entries), entries
@@ -95,7 +81,7 @@ class TestAgentStateSidecarWriteProtection:
         assert "agent_model_state.json.lock" in sandbox._CREW_PRECREATE_READONLY_FILE_LEAVES
 
     def test_template_spec_lock_is_sealed_by_the_sandbox(self) -> None:
-        # GPT rounds 39-40: the whole KIRO AGENTS tree is sealed read-only —
+        # The whole KIRO AGENTS tree is sealed read-only —
         # the fork specs are what governance sanitizes, so a sandboxed write
         # to one hands the next spawn forged grants; the advisory lock is
         # covered by the same directory seal. Resolved per spawn (never a
@@ -127,6 +113,13 @@ class TestAgentStateSidecarWriteProtection:
         matches = [e for e in entries if e.endswith("agent_model_state.json")]
         # Both data-home spellings, so a legacy install is gated too.
         assert len(matches) == 2, entries
+
+    @pytest.mark.parametrize("prefix", _PREFIXES)
+    def test_session_records_are_write_protected_for_agent_tools(self, prefix: str) -> None:
+        """A record forged with the file-write tool would attest a session key."""
+        record = f"{prefix}/session-tokens/session_token_{'a' * 64}.sig"
+        assert is_sensitive_write_path(record)
+        assert is_sensitive_write_path(str(Path.home() / record[2:]))
 
     def test_sibling_data_home_paths_unaffected(self) -> None:
         """A prefix-neighbour of the entry must not be caught by it."""

@@ -2,27 +2,27 @@
 
 Owns the DTOs and defaults for ``mcp`` and ``mcp_gateway`` (including the MCP stub
 roster readers the gateway seed shares), ``instances``, ``tunnel``, ``publish``,
-``computer_use``, ``aws``, the external app ``registries`` and the per-app user
-settings ``apps``. The computer-use and
-instance bounds come from ``computer_use.types`` and ``instances.constants``.
-``config.sections`` re-exports every name; this module never imports it, the
-loader, schema or validation.
+``aws``, the external app ``registries`` and the per-app user settings ``apps``. The
+instance bounds come from ``instances.constants``. ``config.sections`` re-exports
+every name; this module never imports it, the loader, schema or validation.
+
+``ComputerUseConfig`` is defined in ``config.sections_computer_use``. It is imported
+here so ``config.integration_sections.ComputerUseConfig`` stays the same class for
+any caller that imports it by this path.
 """
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 
-from kiro_crew.computer_use.types import DEFAULT_ATTACH_SCREENSHOT as _CU_DEFAULT_ATTACH_SCREENSHOT
-from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_DEPTH as _CU_DEFAULT_MAX_TREE_DEPTH
-from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_NODES as _CU_DEFAULT_MAX_TREE_NODES
-from kiro_crew.computer_use.types import (
-    DEFAULT_SCREENSHOT_JPEG_QUALITY as _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
+from kiro_crew.config.fields import (
+    _meta,
+    _safe_bool,
+    _safe_dict,
+    _safe_list,
+    field_default,
 )
-from kiro_crew.computer_use.types import DEFAULT_SCREENSHOT_MAX_PX as _CU_DEFAULT_SCREENSHOT_MAX_PX
-from kiro_crew.computer_use.types import DEFAULT_TEXT_LIMIT as _CU_DEFAULT_TEXT_LIMIT
-from kiro_crew.config.fields import _meta, _safe_bool, _safe_dict, _safe_list, field_default
+from kiro_crew.config.sections_computer_use import ComputerUseConfig  # noqa: F401
 from kiro_crew.instances.constants import CONNECT_TIMEOUT_CEILING_SECS as _CONNECT_TIMEOUT_CEILING
 from kiro_crew.instances.constants import DEFAULT_MAX_RECOVERY_ATTEMPTS as _DEFAULT_MAX_RECOVERY
 from kiro_crew.instances.constants import DEFAULT_PROBE_FAILURE_THRESHOLD as _DEFAULT_PROBE_FAILS
@@ -37,8 +37,7 @@ from kiro_crew.instances.constants import (
     RECOVER_BACKOFF_MAX_CEILING_SECS as _RECOVER_BACKOFF_CEILING,
 )
 from kiro_crew.instances.constants import WARM_SET_CAP_AUTO as _WARM_SET_CAP_AUTO
-
-logger = logging.getLogger("kiro_crew.config.loader")
+from kiro_crew.remote_control.defaults import REMOTE_CONTROL_ON_BY_DEFAULT
 
 
 def _resolve_stub_roster(mcp_gateway_data: dict) -> list[str]:
@@ -126,18 +125,25 @@ MANAGED_STUB_LEADER = "kirocrew-core"
 #: already declares, so an opt-in server still reaches only the agents granted it.
 #:
 #: This is ``mcp_discovery._MANAGED_SERVERS_CALLER_AWARE`` minus the leader,
-#: ``kirocrew-computer`` and ``kirocrew-cron``. It is spelled out rather than
+#: ``kirocrew-computer`` and ``kirocrew-secrets``. It is spelled out rather than
 #: derived because this module may import only ``config.fields`` (the config
 #: boundary contract) and ``mcp_discovery`` pulls in aiohttp and the probe
 #: executor. A ratchet test pins the equality, so a new caller-aware server fails
 #: it until it is placed here or in the test's exclusions with a reason.
 #:
+#: ``kirocrew-cron`` keeps nothing per session in its process: every tool takes
+#: the caller from the injected block (``mcp_core_parts.identity``), the delivery
+#: channel too (gatewayd exports no ``KIROCREW_CHANNEL_ID`` to a pooled backend),
+#: and the job store is opened per call. Each KAS sub-agent otherwise started its
+#: own ``kirocrew mcp-cron``.
+#:
 #: ``kirocrew-computer`` drives the desktop and pools only behind a
 #: per-connection tenant nonce (``mcp_caller.POOLING_REQUIRES_TENANT_NONCE``), so
-#: it stays an explicit choice. ``kirocrew-cron`` is not excluded for a known
-#: hazard: it is simply outside what this layer was measured on, and stays one
+#: it stays an explicit choice. ``kirocrew-secrets`` is an opt-in,
+#: credential-bearing egress server this layer was not measured on, and stays one
 #: operator toggle away like any other server.
 MANAGED_STUB_FOLLOWERS: tuple[str, ...] = (
+    "kirocrew-cron",
     "kirocrew-guide",
     "kirocrew-mate",
     "kirocrew-panel",
@@ -180,16 +186,76 @@ def _resolve_stub_servers(mcp_gateway_data: dict) -> list[str]:
     Roster order is preserved (the resolver has always handed back what the file
     held, duplicates included, and ``_freeze_stub_servers`` is what normalizes on
     write); servers added by an override are appended in sorted order, because
-    they have no position in the file to preserve.
+    they have no position in the file to preserve. A server ``mcp_gateway.cwd_use``
+    answers ``uses_cwd`` is dropped last, whatever put it in.
     """
     roster = _resolve_stub_base(mcp_gateway_data)
     overrides = _resolve_stub_overrides(mcp_gateway_data)
-    if not overrides:
-        return roster
-    resolved = [name for name in roster if overrides.get(name, True)]
-    already = set(resolved)
-    resolved.extend(name for name, on in sorted(overrides.items()) if on and name not in already)
-    return resolved
+    if overrides:
+        resolved = [name for name in roster if overrides.get(name, True)]
+        already = set(resolved)
+        resolved.extend(
+            name for name, on in sorted(overrides.items()) if on and name not in already
+        )
+    else:
+        resolved = roster
+    # A server the operator kept one per chat is never routed: a
+    # routed backend runs in one fixed directory, so it would act on the wrong one.
+    cwd_use = _resolve_cwd_use(mcp_gateway_data)
+    return [name for name in resolved if cwd_use.get(name) != _CWD_USES]
+
+
+#: ``mcp_gateway.cwd_use`` values: the operator's answer to "share this server
+#: across chats?". ``uses_cwd`` keeps one per chat because the server reads the
+#: folder it starts in; ``not_used`` shares it. Absent means unanswered.
+_CWD_USES = "uses_cwd"
+_CWD_NOT_USED = "not_used"
+_CWD_ANSWERS = frozenset({_CWD_USES, _CWD_NOT_USED})
+
+
+def _resolve_cwd_use(mcp_gateway_data: dict) -> dict[str, str]:
+    """The operator's per-server working-directory answers, unknown values dropped.
+
+    A dropped value reads as unanswered, which never routes a server that is not
+    routed already (the dashboard asks before routing), so a typo cannot share a
+    server the operator did not clear.
+    """
+    raw = _safe_dict(mcp_gateway_data.get("cwd_use", {}))
+    return {
+        name: value
+        for name, value in raw.items()
+        if isinstance(name, str) and name and isinstance(value, str) and value in _CWD_ANSWERS
+    }
+
+
+def _resolve_cwd_use_launch(mcp_gateway_data: dict) -> dict[str, str]:
+    """The launch each ``not_used`` answer was given for, non-string entries dropped.
+
+    Value: the sorted, comma-joined command+args hashes of every definition under
+    that name when the operator answered (``launch_approval.serialize_identities``).
+    """
+    raw = _safe_dict(mcp_gateway_data.get("cwd_use_launch", {}))
+    return {
+        name: value
+        for name, value in raw.items()
+        if isinstance(name, str) and name and isinstance(value, str) and value
+    }
+
+
+def effective_cwd_answer(
+    answer: str | None, bound_launch: str | None, current_launch: str | None
+) -> str | None:
+    """The answer that holds for the launch a name declares now.
+
+    A ``not_used`` answer belongs to the launch it was given for: when the name
+    now declares a different launch, the answer reads as unanswered so the
+    operator is asked again. An answer recorded before bindings existed
+    (*bound_launch* ``None``), or a launch that cannot be read now
+    (*current_launch* ``None``), keeps the answer as it is today.
+    """
+    if answer != _CWD_NOT_USED or bound_launch is None or current_launch is None:
+        return answer
+    return answer if bound_launch == current_launch else None
 
 
 @dataclass
@@ -242,6 +308,14 @@ class PublishConfig:
     )
 
 
+#: ``app_updates.mode`` values. ``off`` keeps the one bell note per new version
+#: and ``on`` applies the update.
+APP_UPDATE_MODES = ("off", "on")
+
+#: ``apps.<name>.auto_update`` values: follow the global mode, always, never.
+APP_AUTO_UPDATE_OVERRIDES = ("", "always", "never")
+
+
 @dataclass
 class AppSettingsConfig:
     """The user's own settings for one installed app, ``apps.<name>``."""
@@ -256,6 +330,64 @@ class AppSettingsConfig:
             "own pick (a Research campaign, the Spec Builder default), and a model "
             "pinned on the agent or crew all win over it; it wins over the global "
             "default. A model this account cannot run is withheld like any other "
+            "pin.",
+        ),
+    )
+    mute_sessions: bool = field(
+        default=False,
+        metadata=_meta(
+            "Mute sessions this app opens",
+            "Mute the chat sessions this app opens, as a session's own mute does: "
+            "a finished turn plays no chime, shows no toast and marks nothing "
+            "unread, and the notes those sessions post arrive silenced. A tool "
+            "approval, a question for you and a failed turn still reach you. "
+            "Your own sessions are unaffected.",
+        ),
+    )
+    auto_update: str = field(
+        default="",
+        metadata=_meta(
+            "Update automatically",
+            "Overrides 'Update apps automatically' for this app. Empty follows the "
+            "global setting, 'always' updates this app automatically whatever the "
+            "global setting says, and 'never' keeps it at its installed version.",
+            enum=list(APP_AUTO_UPDATE_OVERRIDES),
+        ),
+    )
+
+
+@dataclass
+class AppUpdatesConfig:
+    """How installed apps are kept current, ``app_updates``."""
+
+    mode: str = field(
+        default="off",
+        metadata=_meta(
+            "Update apps automatically",
+            "'off' tells you once when a new version of an installed app is "
+            "published. 'on' checks every 6 hours and installs it once the app is "
+            "idle, through the same steps as the Update button. An update that asks "
+            "for new permissions always waits for you.",
+            enum=list(APP_UPDATE_MODES),
+        ),
+    )
+
+
+@dataclass
+class TemplateSettingsConfig:
+    """The user's own settings for one agent template, ``templates.<name>``."""
+
+    model: str = field(
+        default="",
+        metadata=_meta(
+            "Model",
+            "Model every session on this agent template starts on, in place of the "
+            "model the template's own file pins. Empty inherits that pin, so the "
+            "template runs exactly as it would without this setting. A model picked "
+            "for the session and a model pinned on a crew that uses the template "
+            "win over it; it wins over the app and global defaults. Only the model "
+            "is read: a crew sharing the template's name lends a template session "
+            "nothing. A model this account cannot run is withheld like any other "
             "pin.",
         ),
     )
@@ -328,68 +460,38 @@ class ExternalRegistryConfig:
 
 
 @dataclass
-class ComputerUseConfig:
-    """Computer-use DISPLAY and LIMIT knobs — deliberately no ``enabled`` field.
+class McpResourceSubscriptionsConfig:
+    """``mcp_gateway.resource_subscriptions``: sessions holding MCP resource subscriptions.
 
-    The primary enable is NOT here. It lives on the keystone
-    ``computer_use.json`` (see :func:`computer_use_state_path`) because turning
-    computer use on grants full desktop observation plus input synthesis, which
-    is a security ceiling rather than a preference: ``config.json`` is writable
-    by an auto-approved agent shell (``is_sensitive_bash_command`` does NOT block
-    ``echo … > config.json``), so an enable stored here could be flipped by
-    prompt injection. Adding an ``enabled`` field to this dataclass would
-    silently re-open that hole — do not.
-
-    Everything modelled here is safe for the agent to read and, at worst,
-    annoying for it to change: how many accessibility nodes one walk returns, how
-    deep it goes, how much text per node, and the screenshot's size/quality. The
-    ceilings (``*_LIMIT`` in ``computer_use.types``) are enforced independently by
-    the MCP tool schemas, so a hand-edited config cannot ask for an unbounded
-    walk.
+    ``rfc-mcp-resource-subscriptions.md`` §4.6 and §4.8. ``enabled`` decides at
+    broker start whether the service runs at all, so it needs a restart; a
+    subscribe also reads it per call, so turning it off refuses the next one at
+    once. ``max_pinned_backends`` is read per call from the live snapshot.
     """
 
-    max_tree_nodes: int = field(
-        default=_CU_DEFAULT_MAX_TREE_NODES,
-        metadata=_meta(
-            "Max Tree Nodes",
-            "Accessibility nodes one window walk may return before truncating.",
-        ),
-    )
-    max_tree_depth: int = field(
-        default=_CU_DEFAULT_MAX_TREE_DEPTH,
-        metadata=_meta("Max Tree Depth", "How deep one accessibility walk descends."),
-    )
-    text_limit: int = field(
-        default=_CU_DEFAULT_TEXT_LIMIT,
-        metadata=_meta("Text Limit", "Characters kept per element title/value."),
-    )
-    attach_screenshot: bool = field(
-        default=_CU_DEFAULT_ATTACH_SCREENSHOT,
-        metadata=_meta(
-            "Attach Screenshots",
-            "Capture the target window and relay the image path alongside the tree. "
-            "The accessibility tree is always the primary channel.",
-        ),
-    )
-    screenshot_max_px: int = field(
-        default=_CU_DEFAULT_SCREENSHOT_MAX_PX,
-        metadata=_meta(
-            "Screenshot Width",
-            "Longest edge of the downscaled screenshot, in pixels.",
-        ),
-    )
-    screenshot_jpeg_quality: int = field(
-        default=_CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
-        metadata=_meta("Screenshot Quality", "JPEG quality 1-100 for the screenshot."),
-    )
-    cursor_motion: bool = field(
+    enabled: bool = field(
         default=False,
         metadata=_meta(
-            "Cursor Motion",
-            "Draw a visible cursor gliding to each target before a real-pointer "
-            "click, so the operator can see what the agent is doing. macOS only; "
-            "purely visual and never a permit — the drawn cursor is not the pointer, "
-            "and turning this on grants no new capability.",
+            "Resource Subscriptions",
+            "Let a session keep an MCP resource subscription after its kiro-cli "
+            "exits. Kiro Crew then holds one gateway connection per session and "
+            "server for it. Off, every subscribe is refused and stored "
+            "subscriptions are not resumed. Takes effect after a restart; a "
+            "subscribe made after turning it off is refused at once. Default "
+            "False -- opt-in.",
+            restart=True,
+        ),
+    )
+    max_pinned_backends: int = field(
+        default=16,
+        metadata=_meta(
+            "Pinned Backends Cap",
+            "How many shared MCP backends resource subscriptions may keep "
+            "resident at once. A held backend is never evicted, so without a cap "
+            "holders could fill max_backends and refuse backends to sessions that "
+            "hold no subscription. Counts backends, not sessions: sessions with "
+            "one server configuration share one backend. A subscribe that would "
+            "pin one more is refused with a reason. Default 16.",
         ),
     )
 
@@ -399,7 +501,7 @@ class McpGatewayConfig:
     """Sidecar MCP broker daemon — shares MCP backends across sessions."""
 
     enabled: bool = field(
-        default=False,
+        default=True,
         metadata=_meta(
             "Share MCP Backends",
             "Let sessions with an identical server configuration share one MCP "
@@ -409,7 +511,8 @@ class McpGatewayConfig:
             "iff some server is stubbed, and this chooses whether stubbed servers "
             "share one backend or get one per session; see "
             "docs/architecture/design-notes/mcp-stub-decoupling.md. "
-            "Default False — opt-in.",
+            "Default True: on, every stdio server is stubbed and shared at "
+            "gateway start unless you turned that server off.",
         ),
     )
     apps_enabled: bool = field(
@@ -496,7 +599,9 @@ class McpGatewayConfig:
         metadata=_meta(
             "Max Backends",
             "Max concurrent pooled MCP backends before the pool refuses a new one. "
-            "Must be >= the number of distinct (agent x server) backends that can be "
+            "The broker raises it to the number of stub_servers when that is higher, "
+            "so every stubbed server can hold one backend; a lower value does not cap "
+            "the pool below that. Must be >= the number of distinct (agent x server) backends that can be "
             "live at once: each agent keeps its own backend per server, so N concurrent "
             "agents with ~S servers each need N*S slots. Bounded by design: idle "
             "backends drain after idle_timeout_secs, so steady-state RAM tracks real "
@@ -566,12 +671,13 @@ class McpGatewayConfig:
             "Initialize Timeout",
             "Seconds a freshly spawned backend has to answer its first MCP "
             "initialize once the session sends it. A backend that stays silent is "
-            "failed and reaped so its slot frees; the broker holds the spawn "
-            "permit for this same window. Raise it for servers whose startup is "
-            "legitimately slow (large runtimes, remote resolution). On "
-            "Windows the effective deadline is floored at 30 seconds (a "
-            "cold-start floor): a configured value below it is lifted, a "
-            "value above it is used as is.",
+            "failed and reaped so its slot frees; the broker waits at most 30 "
+            "seconds of it on the spawn permit, and a backend whose handshake "
+            "fails keeps the permit up to 30 more while it exits. Raise it for servers whose "
+            "startup is legitimately slow (large runtimes, remote resolution). "
+            "The effective deadline is floored at 90 seconds (a cold-start "
+            "floor, the time a chat waits for a starting server): a configured "
+            "value below it is lifted, a value above it is used as is.",
             restart=True,
         ),
     )
@@ -582,7 +688,8 @@ class McpGatewayConfig:
             "Ceiling on MCP backend processes the broker is answerable for on this "
             "host -- pooled, private and the per-session exec a stub runs when the "
             "broker cannot serve it, charged identically. 0 (default) derives it "
-            "from available memory at broker start, never below max_backends.",
+            "from this machine's memory (total RAM, or a container's memory limit "
+            "when lower) at about 150 MB per backend, never below max_backends.",
             restart=True,
         ),
     )
@@ -646,6 +753,37 @@ class McpGatewayConfig:
             "without pinning yourself to today's roster. Written by MCP "
             "Management when a toggle disagrees with the roster, and dropped "
             "again when you toggle it back to agree. Empty by default.",
+            restart=True,
+        ),
+    )
+    cwd_use: dict[str, str] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Working Folder Answers",
+            "Per server, whether it reads the folder it starts in: uses_cwd (it "
+            "does, so each chat launches its own) or not_used (it can start in one "
+            "folder for all chats). "
+            "A routed server runs in one fixed folder outside the project, shared "
+            "by every chat, so MCP Management routes a server only after it is "
+            "answered not_used, and a server answered uses_cwd is never routed. "
+            "Kiro Crew's own servers, and those the edition lists, are not asked: "
+            "they never read the folder. A server seen asking a chat for its roots "
+            "keeps one copy per chat and is not asked, unless it is answered "
+            "not_used, uses a secret:// reference, or the edition lists it; "
+            "then the usual rules apply. "
+            "A server missing here is unanswered. Written by MCP Management.",
+            restart=True,
+        ),
+    )
+    cwd_use_launch: dict[str, str] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Working Folder Answer Launches",
+            "Per server, the launch (command and arguments, hashed) a not_used "
+            "answer in cwd_use was given for. When the server is later declared "
+            "with a different command or arguments, MCP Management asks the "
+            "working-folder question again before routing it. An answer with no "
+            "entry here keeps working as given. Written by MCP Management.",
             restart=True,
         ),
     )
@@ -716,6 +854,21 @@ class McpGatewayConfig:
             restart=True,
         ),
     )
+    keep_alive_servers: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Keep-Alive Servers",
+            "MCP server names whose shared backend is kept for the whole gateway "
+            "run instead of being drained after idle_timeout_secs. For a server "
+            "that keeps its sign-in only in memory, this makes it sign in once per "
+            "run instead of again after each idle drain. Applies only to a server "
+            "that is stubbed (stub_servers) and shared (enabled); a server not "
+            "named here keeps the idle drain, except an enabled app's server, which "
+            "every chat mounts and is kept without being named. The max_backends cap and a "
+            "credential-file change can still restart it. Empty by default.",
+            restart=True,
+        ),
+    )
     read_buffer_limit_bytes: int = field(
         default=64 * 1024 * 1024,
         metadata=_meta(
@@ -736,6 +889,13 @@ class McpGatewayConfig:
             "Env override: KIROCREW_MCP_SPILL_THRESHOLD. Read by the MCP broker "
             "when it starts, like every other field of this section.",
             restart=True,
+        ),
+    )
+    resource_subscriptions: McpResourceSubscriptionsConfig = field(
+        default_factory=McpResourceSubscriptionsConfig,
+        metadata=_meta(
+            "Resource Subscriptions",
+            "MCP resource subscriptions a session keeps after its kiro-cli exits.",
         ),
     )
 
@@ -786,11 +946,12 @@ class McpConfig:
         default=True,
         metadata=_meta(
             "Honour MCP autoApprove",
-            "Keep an ``autoApprove`` list you wrote yourself -- one hand-added to "
-            "``mcp.json`` or to an agent file -- in the agent config Kiro Crew "
-            "writes. On by default: an ``autoApprove`` is a deliberate choice about "
-            "your own tools and is respected, so those verbs run without an approval "
-            "card. Know what it costs before writing one: the agent runtime approves "
+            "Keep an ``autoApprove`` list in ``mcp.json`` or in an agent file when "
+            "Kiro Crew writes the agent config, so those verbs run without an "
+            "approval card. On by default. Kiro Crew does not check who wrote a "
+            "list: one the agent wrote into ``mcp.json`` is honoured the same as "
+            "yours. An app's own ``autoApprove`` lists are never kept. Know what "
+            "it costs: the agent runtime approves "
             "such a call locally and emits no permission request, so Kiro Crew's "
             "own tool gate never runs for it. Turn this OFF to drop every verb no "
             "server spec declares, which puts those tools back through the gate. A "
@@ -801,6 +962,20 @@ class McpConfig:
             restart=True,
         ),
     )
+    protect_kiro_permission_rules: bool = field(
+        default=False,
+        metadata=_meta(
+            "Protect kiro-cli permission rules",
+            "Refuse the agent's file-edit tools when they write kiro-cli's tool "
+            "permission rules: ``permissions.yaml`` and ``permissions.json`` in "
+            "``~/.kiro/settings``, and the ``~/.kiro/workspace-roots`` folder. A rule "
+            "with ``effect: allow`` there runs its tool with no approval card, so "
+            "Kiro Crew's own tool gate never sees the call. Off by default, so the "
+            "agent can edit these files as before. Reads stay allowed either way, and "
+            "kiro-cli saving a rule you chose, or your own editor, is never stopped. "
+            "Applies to the next file edit, no restart needed.",
+        ),
+    )
 
 
 @dataclass
@@ -808,9 +983,11 @@ class InstancesConfig:
     """Multi-instance management (the *Instances* feature).
 
     Gates and tunes the gateway's ability to manage/switch between several
-    remote Kiro Crew instances over SSH tunnels. Off by default — opt-in only,
-    since enabling it allows the gateway to open SSH ``-L`` forwards and relaxes
-    the dashboard CSP ``frame-src`` for the active loopback tunnel ports.
+    remote Kiro Crew instances over SSH tunnels. On by default, so a user can
+    connect a crew with no extra setting; ``enabled: false`` turns it off. On
+    opens no listener and no connection by itself: a tunnel (an SSH ``-L``
+    forward on loopback) opens only when the owner adds a crew and connects it.
+    On also widens the dashboard CSP ``frame-src`` to ``*.localhost`` tunnel ports.
 
     Numeric transport defaults and bounds live in
     ``kiro_crew.instances.constants`` so their canonical values cannot drift
@@ -818,29 +995,59 @@ class InstancesConfig:
     """
 
     enabled: bool = field(
-        default=False,
+        default=True,
         metadata=_meta(
             "Enabled",
             "Enable multi-instance management — lets this gateway open SSH tunnels "
-            "to remote Kiro Crews and embed their dashboards. Default off (opt-in). "
-            "Enabling also scopes a CSP frame-src relaxation to active tunnel ports.",
+            "to remote Kiro Crews and embed their dashboards. Default on; a tunnel "
+            "opens only when you add a crew and connect it. Enabling also scopes a "
+            "CSP frame-src relaxation to active tunnel ports.",
             restart=True,
+        ),
+    )
+    crew_reads_enabled: bool = field(
+        default=False,
+        metadata=_meta(
+            "Agent Crew Reads",
+            "Let the agent read another crew's sessions with the crew= scope of "
+            "search_chat_history, list_sessions and get_chat_session. Default off: a "
+            "peer's transcripts enter the agent's context as untrusted text, so this "
+            "is a separate opt-in on top of Enabled. Read per call; no restart.",
+        ),
+    )
+    pane_relay: bool = field(
+        default=False,
+        metadata=_meta(
+            "Remote Pane Relay",
+            "Open remote crew panes from a dashboard reached over an HTTPS tunnel "
+            "or Tailscale Serve. On such a dashboard the pane cannot load from the "
+            "crew's loopback forward port, so with this on the hub serves the pane "
+            "through its own origin instead, forwarding only the routes a pane needs "
+            "and never a credential-minting one. A dashboard opened on this machine "
+            "(localhost) is unchanged either way. Default off.",
         ),
     )
     warm_set_cap: int = field(
         default=_DEFAULT_WARM_SET_CAP,
         metadata=_meta(
             "Warm Set Cap",
-            "Max number of remote instances kept warm (iframe mounted + tunnel live) "
-            "at once. Least-recently-used instances beyond this are evicted and "
-            "reconnected on demand. Bounds memory/socket use (each warm instance is a "
-            "full dashboard SPA). 0 (the default) is automatic: the cap follows how "
-            "many crews are configured, so up to an internal ceiling no crew you added "
-            "is evicted and the cap widens by itself when you add one -- eviction "
-            "cold-boots the pane and reads as a disconnect, so a cap below the number "
-            "of crews in use makes tab switching look like a connection flap. Past that "
-            "ceiling eviction resumes; an explicit value is honoured exactly, including "
-            "one below the number of configured crews.",
+            "Max number of remote Crews kept warm (pane loaded, connection live) at "
+            "once, SSH and relay together. The most recently opened ones stay warm; "
+            "the rest are dropped and reconnect when you open them. Bounds memory and "
+            "connections (each warm Crew is a full dashboard page). 0 (the default) is "
+            "automatic: 5. An explicit value is honoured exactly.",
+        ),
+    )
+    default_destination: str = field(
+        default="",
+        metadata=_meta(
+            "Default Destination Crew",
+            "Instance id of the crew that Send a copy to lists first, marked as the "
+            "default. Empty (the default) keeps every crew in registry order with no "
+            "default. A folder's own default destination crew overrides this for "
+            "sessions in that folder. Nothing is sent without a click: this only "
+            "orders and marks the menu, and an id that names no registered crew is "
+            "ignored.",
         ),
     )
     tunnel_base_port: int = field(
@@ -850,6 +1057,8 @@ class InstancesConfig:
             "First local loopback port used for an SSH -L forward. The allocator "
             "increments from here, skipping ports already in use.",
             restart=True,
+            min=1,
+            max=65535,
         ),
     )
     ssh_compression: bool = field(
@@ -878,6 +1087,7 @@ class InstancesConfig:
             "An explicit value applies to both transports. A value below 1 is "
             "discarded (the transport default is used, with a warning); a value "
             "above 120 is clamped to 120.",
+            min=1.0,
         ),
     )
     mint_timeout_secs: float | None = field(
@@ -890,7 +1100,10 @@ class InstancesConfig:
             "ssh transport as the tunnel, so a host behind a ProxyCommand or "
             "jump host pays the proxy handshake here too. An explicit value "
             "applies to both transports, so size it for the slowest transport "
-            "you use. Clamped to [10, 120].",
+            "you use. A value below 10, or one that is not a number, is "
+            "discarded with a warning and the transport default is used; a "
+            "value above 120 is clamped to 120.",
+            min=_MINT_TIMEOUT_FLOOR,
         ),
     )
     max_recovery_attempts: int = field(
@@ -903,8 +1116,9 @@ class InstancesConfig:
             "drop such as a screen lock or proxy warmup); a forward that re-binds "
             "but whose far end stays dead additionally spends one probe window per "
             "attempt (probe_failure_threshold x probe_interval), so handoff to "
-            "diagnosis takes roughly attempts x (90s + backoff) ~= 16 min at the "
+            "diagnosis takes roughly attempts x (30s + backoff) ~= 6 min at the "
             "default 8. Size this against the longer window.",
+            min=1,
         ),
     )
     recover_backoff_max_secs: float = field(
@@ -922,30 +1136,136 @@ class InstancesConfig:
             "Probe Failure Threshold",
             "Consecutive health-probe failures before a connected-but-not-forwarding "
             "(zombie) tunnel is torn down to trigger self-heal.",
+            min=1,
+        ),
+    )
+    # The managed-environment lane (``kiro_crew.managed_env``), read only while the
+    # ``crew_client`` feature preview is on. Every value is empty by default and nothing
+    # is guessed: a step that needs a missing value is refused and names the key.
+    managed_env_endpoint: str = field(
+        default="",
+        metadata=_meta(
+            "Managed Environment Service Endpoint",
+            "HTTPS base URL of the Kiro web service that lists, creates and connects your "
+            "managed environments. Empty (the default): every call is refused and names "
+            "this key.",
+            tags=["remote-crew", "managed-environment"],
+        ),
+    )
+    managed_env_start_url: str = field(
+        default="",
+        metadata=_meta(
+            "Managed Environment Sign-in Start URL",
+            "IAM Identity Center start URL whose Crew sign-in (Settings > Kiro account) the "
+            "managed-environment lane uses. Only that sign-in's token is sent to the service "
+            "endpoint. Signing in on this start URL turns off chat with the agent on this "
+            "computer while that sign-in is active. Empty (the default): the lane is signed out.",
+            tags=["remote-crew", "managed-environment"],
+        ),
+    )
+    managed_env_profile_arn: str = field(
+        default="",
+        metadata=_meta(
+            "Managed Environment Kiro Profile",
+            "Kiro profile ARN pinned on the sign-in above, so that sign-in asks no control "
+            "plane for a profile, and sent with every call. Empty (the default): the lane "
+            "is signed out.",
+            tags=["remote-crew", "managed-environment"],
+        ),
+    )
+    managed_env_scopes: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Managed Environment Sign-in Scopes",
+            "OAuth scopes (each prefix:name) the sign-in above asks for, when its Identity "
+            "Center instance needs other scopes than Crew's own. Empty (the default): Crew's "
+            "own sign-in scopes. A malformed entry leaves the start URL on the public "
+            "sign-in.",
+            tags=["remote-crew", "managed-environment"],
+        ),
+    )
+    managed_env_ssh_region: str = field(
+        default="",
+        metadata=_meta(
+            "Managed Environment SSH Region",
+            "AWS Region the Session Manager plugin is started in when ssh reaches a "
+            "managed environment. Empty (the default): a connect is refused and names "
+            "this key.",
+            tags=["remote-crew", "managed-environment"],
+        ),
+    )
+    managed_env_kas_endpoint: str = field(
+        default="",
+        metadata=_meta(
+            "Managed Environment Engine Endpoint",
+            "HTTPS runtime endpoint the Crew on a new managed environment runs its engine "
+            "against. Empty (the default): a launch is refused and names this key.",
+            tags=["remote-crew", "managed-environment"],
+        ),
+    )
+    managed_env_kas_control_plane_endpoint: str = field(
+        default="",
+        metadata=_meta(
+            "Managed Environment Engine Control Plane",
+            "HTTPS control-plane endpoint for the engine of the Crew on a new managed "
+            "environment. Empty (the default): a launch is refused and names this key.",
+            tags=["remote-crew", "managed-environment"],
+        ),
+    )
+    managed_env_kas_region: str = field(
+        default="",
+        metadata=_meta(
+            "Managed Environment Engine Region",
+            "Region the two engine endpoints above serve. Empty (the default): a launch is "
+            "refused and names this key.",
+            tags=["remote-crew", "managed-environment"],
+        ),
+    )
+    managed_env_box_token_path: str = field(
+        default="",
+        metadata=_meta(
+            "Managed Environment Machine Token File",
+            "Absolute path, on the managed environment, of the machine token file its "
+            "image keeps fresh. Empty (the default): a launch is refused and names this key.",
+            tags=["remote-crew", "managed-environment"],
+        ),
+    )
+    managed_env_box_env_drop: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Managed Environment Variables to Clear",
+            "Environment variable names the managed environment's image sets (its own "
+            "credentials or the machine token's variable) that are cleared before Crew "
+            "starts there. Empty by default.",
+            tags=["remote-crew", "managed-environment"],
         ),
     )
 
     def __post_init__(self) -> None:
+        # Once per disk read of the config files, since ``load()`` builds this on every
+        # call. Imported here, so this owner's module-scope imports stay downward.
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
         if self.warm_set_cap < 0:
-            # 0 is meaningful here (automatic -- track the connected count), so
+            # 0 is meaningful here (automatic), so
             # only a negative value is a misconfiguration, and it falls back to
             # automatic rather than to 1: a caller who wrote a nonsense number
             # wanted "enough", not the tightest possible cap.
-            logger.warning(
-                "instances.warm_set_cap %d < 0, using 0 (automatic: track the connected count)",
+            _warn_agent_field_once(
+                "instances.warm_set_cap %d < 0, using 0 (automatic)",
                 self.warm_set_cap,
             )
             object.__setattr__(self, "warm_set_cap", _WARM_SET_CAP_AUTO)
         if not (1 <= self.tunnel_base_port <= 65535):
             port = field_default(InstancesConfig, "tunnel_base_port")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.tunnel_base_port %d out of range [1, 65535], using %d",
                 self.tunnel_base_port,
                 port,
             )
             object.__setattr__(self, "tunnel_base_port", port)
         if self.connect_timeout_secs is not None and self.connect_timeout_secs < 1.0:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.connect_timeout_secs %s < 1, using the transport default",
                 self.connect_timeout_secs,
             )
@@ -956,7 +1276,7 @@ class InstancesConfig:
             self.connect_timeout_secs is not None
             and self.connect_timeout_secs > _CONNECT_TIMEOUT_CEILING
         ):
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.connect_timeout_secs %s > %s, clamping to %s",
                 self.connect_timeout_secs,
                 _CONNECT_TIMEOUT_CEILING,
@@ -964,7 +1284,7 @@ class InstancesConfig:
             )
             object.__setattr__(self, "connect_timeout_secs", _CONNECT_TIMEOUT_CEILING)
         if self.mint_timeout_secs is not None and self.mint_timeout_secs < _MINT_TIMEOUT_FLOOR:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.mint_timeout_secs %s < %s, using the transport default",
                 self.mint_timeout_secs,
                 _MINT_TIMEOUT_FLOOR,
@@ -973,7 +1293,7 @@ class InstancesConfig:
                 self, "mint_timeout_secs", field_default(InstancesConfig, "mint_timeout_secs")
             )
         elif self.mint_timeout_secs is not None and self.mint_timeout_secs > _MINT_TIMEOUT_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.mint_timeout_secs %s > %s, clamping to %s",
                 self.mint_timeout_secs,
                 _MINT_TIMEOUT_CEILING,
@@ -982,14 +1302,14 @@ class InstancesConfig:
             object.__setattr__(self, "mint_timeout_secs", _MINT_TIMEOUT_CEILING)
         if self.max_recovery_attempts < 1:
             attempts = field_default(InstancesConfig, "max_recovery_attempts")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.max_recovery_attempts %d < 1, using %d",
                 self.max_recovery_attempts,
                 attempts,
             )
             object.__setattr__(self, "max_recovery_attempts", attempts)
         elif self.max_recovery_attempts > _MAX_RECOVERY_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.max_recovery_attempts %d > %d, clamping to %d "
                 "(guards against a near-infinite self-heal loop on a dead connection)",
                 self.max_recovery_attempts,
@@ -999,14 +1319,14 @@ class InstancesConfig:
             object.__setattr__(self, "max_recovery_attempts", _MAX_RECOVERY_CEILING)
         if self.recover_backoff_max_secs <= 0:
             backoff = field_default(InstancesConfig, "recover_backoff_max_secs")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.recover_backoff_max_secs %s <= 0, using %s",
                 self.recover_backoff_max_secs,
                 backoff,
             )
             object.__setattr__(self, "recover_backoff_max_secs", backoff)
         elif self.recover_backoff_max_secs > _RECOVER_BACKOFF_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.recover_backoff_max_secs %s > %s, clamping to %s "
                 "(guards against a multi-day self-heal window on a dead connection)",
                 self.recover_backoff_max_secs,
@@ -1016,7 +1336,7 @@ class InstancesConfig:
             object.__setattr__(self, "recover_backoff_max_secs", _RECOVER_BACKOFF_CEILING)
         if self.probe_failure_threshold < 1:
             threshold = field_default(InstancesConfig, "probe_failure_threshold")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.probe_failure_threshold %d < 1, using %d",
                 self.probe_failure_threshold,
                 threshold,
@@ -1051,6 +1371,164 @@ class TunnelConfig:
             restart=True,
         ),
     )
+    relay_enabled: bool | None = field(
+        default=REMOTE_CONTROL_ON_BY_DEFAULT,
+        metadata=_meta(
+            "Kiro Relay",
+            "Let this Crew dial the Kiro relay and serve the requests it delivers, with "
+            "the caller named by the relay. Unset (the default) turns it on for a Crew "
+            "on a personal sign-in (Relay Lease Credential empty or kiro-sign-in, no "
+            "Relay Lease Token Type, no workload identity), and for a Shared Crew (Relay "
+            "Lease Token Type API_KEY) or a host with a workload identity whose Relay "
+            "Lease Credential names its credential; kirocrew remote-control off turns "
+            "it off. True "
+            "is on and false is off, whatever the Crew's credential. It holds a lease (from Relay "
+            "Lease Service URL, or the built-in one when that is empty) on Relay Lease "
+            "Credential, or on a personal Crew's own Kiro sign-in when that is empty. A "
+            "Shared Crew (Relay Lease Token Type API_KEY) or a host with a workload identity "
+            "connects only when Relay Lease Credential names its credential: without it no "
+            "relay client starts and the tunnel status names the missing setting. While "
+            "it is off, "
+            "Crew starts no "
+            "relay client, strips every x-kiro-relay-* header from every request and "
+            "trusts none of them. To reach the relay and the lease service through a "
+            "proxy, Remote Control uses only the HTTPS_PROXY and NO_PROXY environment "
+            "variables (ALL_PROXY when HTTPS_PROXY is unset), so a proxy set only in "
+            "macOS System Settings is not used.",
+            restart=True,
+        ),
+    )
+    relay_lease_url: str = field(
+        default="",
+        metadata=_meta(
+            "Relay Lease Service URL",
+            "The base URL of the lease service this Crew calls RenewCrewLease on, to "
+            "hold its lease and get host tokens. Empty (the default) uses the built-in "
+            "Kiro control plane URL for the Crew's Region: the sign-in profile's on the "
+            "Kiro sign-in, and Relay Lease Region otherwise, us-east-1 when that is "
+            "empty. A set URL must name a built-in Kiro lease service host over https://, "
+            "a host the KIROCREW_RELAY_LEASE_HOSTS environment variable names, or this "
+            "machine's loopback for a local test lease service.",
+            restart=True,
+        ),
+    )
+    relay_lease_region: str = field(
+        default="",
+        metadata=_meta(
+            "Relay Lease Region",
+            "The built-in lease service's Region for a Crew on a stored credential, such "
+            "as a Shared Crew's crew API key, which names no Region. Empty (the default) "
+            "uses us-east-1; a Crew registered in another Region must name it, with "
+            "kirocrew config set tunnel.relay_lease_region <Region>. Ignored "
+            "on the Kiro sign-in. A workload identity's JWT-SVID lease uses it too.",
+            restart=True,
+            enum=["", "eu-central-1", "eu-west-1", "us-east-1"],
+        ),
+    )
+    relay_lease_credential: str = field(
+        default="",
+        metadata=_meta(
+            "Relay Lease Credential",
+            "Where the Crew reads its credential for the lease service: secret://NAME "
+            "for a secret stored under Settings > Secrets, the absolute path of a file "
+            "holding it, or kiro-sign-in to use the Crew's own Kiro sign-in (IAM Identity "
+            "Center or your organization's identity provider), refreshed automatically. "
+            "Empty (the default) uses that sign-in too, on a personal Crew: one with no "
+            "Relay Lease Token Type, on a host with no agent workload identity. "
+            "A Shared Crew on the Kiro relay must name its crew API key here. "
+            "Never the credential itself; it is read for each call and never logged.",
+            restart=True,
+            # Masked like a secret, in case the credential itself is pasted in.
+            sensitive=True,
+        ),
+    )
+    relay_lease_token_type: str = field(
+        default="",
+        metadata=_meta(
+            "Relay Lease Token Type",
+            "The TokenType the Crew sends with its lease credential. Empty (the "
+            "default) sends none, for an IAM Identity Center sign-in. EXTERNAL_IDP for "
+            "a token from an outside identity provider, API_KEY for a Shared Crew's crew "
+            "API key. Must be empty with kiro-sign-in, which sends the type its sign-in "
+            "needs. Any other value keeps Remote Control from starting.",
+            restart=True,
+        ),
+    )
+    relay_handle_email_domains: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Relay Handle Email Domains",
+            "Email domains, for example example.com, whose addresses label a relayed "
+            "person by the part before the @ when the relay sent no name. The whole "
+            "domain must match, ignoring case, so a subdomain or a longer domain keeps "
+            "the full address. Empty (the default) labels everyone by their full "
+            "address. Display only: it never changes who a person is or what they may do.",
+            restart=True,
+        ),
+    )
+    relay_viewer_enabled: bool = field(
+        default=False,
+        metadata=_meta(
+            "Relay Viewer Dev Settings",
+            "For testing only: use the dev viewer settings below "
+            "(tunnel.relay_viewer_cps_url, tunnel.relay_viewer_credential and "
+            "tunnel.relay_viewer_relay_domain). Off (the default) ignores them. The "
+            "list of remote Crews you can open through the Kiro relay needs no setting "
+            "and shows either way.",
+        ),
+    )
+    relay_viewer_cps_url: str = field(
+        default="",
+        metadata=_meta(
+            "Relay Viewer Control Plane URL",
+            "For testing only, read only while tunnel.relay_viewer_enabled is on: the "
+            "base URL of the control plane the viewer lists remote Crews from and gets "
+            "access tokens from. Empty (the default) uses the built-in Kiro control "
+            "plane for your sign-in's region. Must be "
+            "https:// (http:// only for a loopback port-forward). A value that breaks "
+            "that rule is ignored with a warning, and the viewer says it is not set up. "
+            "A test setup that uses tunnel.relay_viewer_credential must also set this.",
+        ),
+    )
+    relay_viewer_credential: str = field(
+        default="",
+        metadata=_meta(
+            "Relay Viewer Credential",
+            "For testing only, read only while tunnel.relay_viewer_enabled is on: where "
+            "the viewer reads a test credential to use instead "
+            "of your Kiro sign-in, as secret://NAME for a secret stored under Settings "
+            "> Secrets or the absolute path of a file holding it. Never the credential "
+            "itself. Empty (the default) uses your Kiro sign-in. A value that is not a "
+            "reference is ignored with a warning that does not repeat it.",
+            # Masked like a secret, in case the credential itself is pasted in.
+            sensitive=True,
+        ),
+    )
+    relay_viewer_oidc_scope_prefix: str = field(
+        default="",
+        metadata=_meta(
+            "Relay Viewer OIDC Scope Prefix",
+            "For testing against a non-prod control plane only, like kiro-cli's "
+            "api.oidc.scopePrefix: the prefix Builder ID and IAM Identity Center "
+            "sign-ins request their scopes under, in place of the public one. Empty "
+            "(the default) keeps the public scopes. Lower-case letters and "
+            "underscores only; any other value is ignored with a warning. Applies to "
+            "the next sign-in.",
+        ),
+    )
+    relay_viewer_relay_domain: str = field(
+        default="",
+        metadata=_meta(
+            "Relay Viewer Relay Domain",
+            "For testing only, read only while tunnel.relay_viewer_enabled is on and "
+            "tunnel.relay_viewer_cps_url is set: a dev relay's domain, for example "
+            "us-east-1.relay.example.invalid. The viewer then lists a remote Crew, and sends "
+            "its access token, only when the Crew's address is exactly "
+            "https://<endpoint ID>.<this domain> with no port. Otherwise a Crew is listed "
+            "at the address the control plane gives, when it is https://<endpoint ID>.<host> "
+            "with no port, and opened at exactly that address.",
+        ),
+    )
 
 
 @dataclass
@@ -1067,8 +1545,10 @@ class AwsConfig:
             "Project AWS Profiles",
             "Binds an AWS named profile to a project directory, so the agent in a "
             "session working there starts with AWS_PROFILE and AWS_DEFAULT_PROFILE "
-            "set to it and an AWS "
-            "command reaches the intended account without --profile. Keys are "
+            "set to it. This sets a profile NAME, not a credential: an AWS command "
+            "reaches that account only where the session can read the AWS files "
+            "that define the profile, and where they are hidden from it the command "
+            "fails with a profile that could not be found. Keys are "
             "absolute directory paths, values are profile names from your own AWS "
             "config (IAM or SSO), e.g. "
             '{"/home/me/src/billing": "billing-prod", "/home/me/src/sandbox": "dev"}. '

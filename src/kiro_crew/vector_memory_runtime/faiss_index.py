@@ -68,10 +68,12 @@ def build_faiss_index(store: VectorMemoryStore) -> int:
     )
     skipped = 0
     for row in rows:
-        vec = vm.np.frombuffer(row["embedding"], dtype=vm.np.float32).reshape(1, -1)
-        if vec.shape[1] != store._embedding_dim:
+        # Checked on the bytes, as the episodic scoring set does: a blob that is
+        # not a whole number of float32s cannot be decoded at all.
+        if len(row["embedding"]) != store._embedding_dim * 4:
             skipped += 1
             continue
+        vec = vm.np.frombuffer(row["embedding"], dtype=vm.np.float32).reshape(1, -1)
         store._faiss_index.add(vec)  # type: ignore[union-attr,attr-defined]
         store._faiss_id_map.append(row["id"])
     if skipped:
@@ -115,11 +117,7 @@ def save_faiss_index(store: VectorMemoryStore) -> None:
                     },
                     sort_keys=True,
                 )
-                store.db.execute(
-                    "INSERT INTO memory_meta (key,value,updated_at) VALUES (?,?,?) "
-                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-                    ("faiss_content_signature", stamp, vm._now_iso()),
-                )
+                store._write_meta_in_transaction("faiss_content_signature", stamp)
                 store._faiss_data_version = store._sqlite_data_version()
                 store.db.commit()
                 store._faiss_writes_since_save = 0

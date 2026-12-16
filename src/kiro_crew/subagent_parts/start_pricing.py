@@ -5,7 +5,16 @@ off-loop host reading every waiting start shares.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, NamedTuple
+
+# Real imports for the three price readers ``kiro_crew.subagent_standalone`` calls
+# before the facade is loaded (its ``STANDALONE_READS``); every other function here
+# runs only on the facade's globals.
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB, DEFAULT_SUBAGENT_COST_GB
+from kiro_crew.subagent_cost import learned_settled_for
+from kiro_crew.subagent_mcp_roster import session_mcp_roster_gb
 
 if TYPE_CHECKING:
     import time
@@ -14,18 +23,14 @@ if TYPE_CHECKING:
         _HOST_READ_OFF_LOOP_SECS,
         _RSS_SAMPLES_TO_SETTLE,
         _SETTLE_AFTER_SECS,
-        DEFAULT_SPAWN_MIN_MEMORY_GB,
-        DEFAULT_SUBAGENT_COST_GB,
         MEMORY_CAUSE_READ_UNANSWERED,
         Any,
         Iterable,
-        KiroCrewConfig,
         Mapping,
         SubagentInfo,
         asyncio,
         check_memory_available,
-        learned_settled_for,
-        math,
+        platform_compat,
         pop_memory_check_cause,
     )
 
@@ -57,8 +62,9 @@ _UNLEARNED_DEDICATED_START_GB = 1.0
 # The most a learned settled figure may raise a dedicated start's price. A bucket
 # priced out of admission runs no dedicated starts and so never relearns, so a
 # few mis-measured readings must not lock it out for good: this bounds the bar
-# such a bucket meets at the floor plus 2 GiB. A heavy MCP roster measured
-# ~1.5 GiB, under it.
+# such a bucket meets at the floor plus 2 GiB. A spec whose MCP roster projects
+# more (``subagent_mcp_roster``) raises this bound to that projection: it is read from
+# the spec, not measured, so a few bad readings cannot raise it.
 _SETTLED_PROJECTION_CEILING_GB = 2.0
 
 
@@ -89,12 +95,18 @@ class _SharingPlan(NamedTuple):
 
     ``shared`` is True only when the run takes the shared-runtime arm; the
     other fields are the run's effective model / effort pins, which force the
-    dedicated arm when set and which the run hands its provider.
+    dedicated arm when set and which the run hands its provider. ``reason``
+    says why a dedicated plan is not shared ("" when shared).
     """
 
     eff_model: str
     eff_effort: str
     shared: bool
+    reason: str = ""
+
+
+#: A plan's ``reason`` when its effort is what keeps it off the shared arm.
+_EFFORT_PIN_REASON = "a reasoning-effort pin"
 
 
 def _dedicated_start_price_gb(
@@ -111,12 +123,19 @@ def _dedicated_start_price_gb(
     its MCP servers, before its work grows the tree -- so a burst of dedicated
     starts is reserved at what each will actually settle at, not at a start
     price it outgrows unreserved. Never the whole-run peak.
+
+    The session's MCP roster (:func:`session_mcp_roster_gb`) only ever raises
+    the price, and only past what the roster explains: an unlearned bucket is
+    reserved at the larger of the unlearned price and the roster, and a learned
+    figure is trusted up to the larger of the ceiling and the roster. A learned
+    figure below the roster still wins, because it is a measurement.
     """
+    roster = session_mcp_roster_gb()
     learned = learned_settled_for(settled_gb, bucket)
     if learned is None or not math.isfinite(learned):
-        projected = _UNLEARNED_DEDICATED_START_GB
+        projected = max(_UNLEARNED_DEDICATED_START_GB, roster)
     else:
-        projected = min(learned, _SETTLED_PROJECTION_CEILING_GB)
+        projected = min(learned, max(_SETTLED_PROJECTION_CEILING_GB, roster))
     return max(max(0.0, cost_gb), projected)
 
 
@@ -200,7 +219,9 @@ _host_read_in_flight: "asyncio.Future[tuple[float, str]] | None" = None
 
 
 def _row_settled(info: SubagentInfo, now: float) -> bool:
-    """Whether *info*'s memory is already inside the free-memory reading.
+    """Whether *info* has settled: its memory is inside the free-memory reading
+    wherever that reading drops with resident memory (Linux, Windows; macOS is
+    the exception :func:`_owes_price_once_settled` handles).
 
     Two sweeps measured it, or (where nothing can measure it) its current
     process's own session answered ``_SETTLE_AFTER_SECS`` ago, on the monotonic
@@ -213,6 +234,64 @@ def _row_settled(info: SubagentInfo, now: float) -> bool:
         answered is not None
         and info._first_stream_generation == info._rss_generation
         and now - answered >= _SETTLE_AFTER_SECS
+    )
+
+
+def _owes_price_once_settled(info: SubagentInfo) -> bool:
+    """Whether *info* keeps owing its admitted price after it settles.
+
+    True on macOS for a dedicated runtime or a confirmed shared session. The
+    macOS figure is free + active + inactive pages, so resident memory does not
+    lower it. Shared sessions, including nested ones, launch their own MCP
+    servers and keep their discounted price, never the parent's runtime price.
+    A nested shared start still enters at the floor itself; once admitted its
+    own price is reserved for later starts. On Linux and Windows the reading
+    drops with resident memory, so a settled row owes nothing there.
+    """
+    return bool(platform_compat.IS_MACOS) and (
+        info._session_sharing or _holds_dedicated_runtime(info)
+    )
+
+
+def _row_start_price_gb(
+    info: SubagentInfo, cost_gb: float, settled_gb: Mapping[str, float] | None
+) -> float:
+    """What a live row is charged: its admitted price, else its bucket's dedicated
+    projection when it is not bound to a shared runtime, else nothing."""
+    price = info._start_price_gb
+    if price is None and not info._session_sharing:
+        price = _dedicated_start_price_gb(
+            cost_gb,
+            settled_gb,
+            _cost_bucket(info.agent, info.execution_context, remote=bool(info._remote_workspace)),
+        )
+    return max(0.0, price or 0.0)
+
+
+def _settled_runtime_hold_gb(
+    agents: Iterable[SubagentInfo],
+    *,
+    cost_gb: float,
+    settled_gb: Mapping[str, float] | None = None,
+    now: float | None = None,
+) -> float:
+    """What our settled rows still hold outside the free-memory reading (GiB).
+
+    The sum of :func:`_row_start_price_gb` over the live rows that have settled
+    (:func:`_row_settled`) and still owe their price
+    (:func:`_owes_price_once_settled`): 0.0 except on macOS. The admission
+    reserve charges the same rows (:func:`_startup_memory_reserve_gb`); host
+    memory sizing subtracts it through ``SubagentManager.settled_runtime_hold_gb``.
+    """
+    clock = time.monotonic() if now is None else now
+    cost = max(0.0, cost_gb)
+    return sum(
+        _row_start_price_gb(info, cost, settled_gb)
+        for info in agents
+        if not info.done
+        and not info.queued
+        and _row_settled(info, clock)
+        and _owes_price_once_settled(info)
     )
 
 
@@ -286,7 +365,9 @@ def _startup_memory_reserve_gb(
     (:func:`_shared_start_price_gb`) for a start predicted to share, the
     dedicated projection otherwise) in full until it settles
     (:func:`_row_settled`); a settled row owes nothing, since its memory is
-    already inside the free-memory reading. No credit is taken for the RSS a
+    already inside the free-memory reading, except on macOS, where dedicated
+    runtimes and shared sessions keep owing their own prices for as long as they run
+    (:func:`_owes_price_once_settled`). No credit is taken for the RSS a
     warming row already shows: the sweep reads summed VmRSS, which counts a
     tree's shared pages once per process and so runs ~1.5x the PSS the prices
     are in, and a shared row's reading is a share of a runtime others use. A
@@ -305,19 +386,18 @@ def _startup_memory_reserve_gb(
     claimed = [max(0.0, price) for price in claim_prices][:unregistered]
     gaps = 0.0
     for info in live:
-        if _row_settled(info, clock):
+        if _row_settled(info, clock) and not _owes_price_once_settled(info):
             continue
-        price = info._start_price_gb
-        if price is None and not info._session_sharing:
-            price = _dedicated_start_price_gb(
-                cost, settled_gb, _cost_bucket(info.agent, info.execution_context)
-            )
-        gaps += max(0.0, price or 0.0)
+        gaps += _row_start_price_gb(info, cost, settled_gb)
     next_start = cost if next_start_gb is None else max(0.0, next_start_gb)
     return next_start + sum(claimed) + cost * (unregistered - len(claimed)) + gaps
 
 
-def _cost_bucket(agent: str, execution: Any) -> str:
+#: Suffix on the cost bucket of a run whose workspace is remote (see _cost_bucket).
+REMOTE_COST_BUCKET_SUFFIX = "@remote"
+
+
+def _cost_bucket(agent: str, execution: Any, *, remote: bool = False) -> str:
     """The cost-store key one run's samples are written under.
 
     The explicit ``agent`` when the spawn named one, else the template the run
@@ -327,7 +407,28 @@ def _cost_bucket(agent: str, execution: Any) -> str:
     (``_record_cost``) and the reads that price a start against it (the gate,
     the reserve, the dedicated top-up), so the two sides cannot key apart. Empty
     when neither is known; the store normalizes that to its default agent.
+
+    A run in a remote session environment (*remote*) gets its own
+    ``<bucket>@remote`` key: its builds and tests run in the remote workspace,
+    so what it weighs here is its engine alone, and mixing those samples with
+    local runs would misprice both.
     """
-    if agent:
-        return agent
-    return str(getattr(execution, "template_id", "") or "")
+    base = agent or str(getattr(execution, "template_id", "") or "")
+    if remote:
+        return (base or "kirocrew") + REMOTE_COST_BUCKET_SUFFIX
+    return base
+
+
+def _parent_runs_remotely(parent_session_key: str | None) -> bool:
+    """True while the parent session's runtime works in a remote workspace.
+
+    In-memory and lock-free (set at each runtime start), so the spawn guard can
+    ask it on the event loop. A child of such a session inherits that workspace
+    (``inherit_environment_for_subagent``), so its file and shell work runs
+    there, not on this machine.
+    """
+    if not parent_session_key:
+        return False
+    from kiro_crew.session_environment import remote_workspace_for
+
+    return remote_workspace_for(parent_session_key) is not None

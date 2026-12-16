@@ -1,25 +1,35 @@
 ---
 title: Conductor rolling reset -- a conductor drops its chat after a turn that closes an item or fills a free seat
-status: draft
+status: superseded
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-19
-last-audited: 2026-10-19
-audited-at: 0adc85c233
-doc-pr: null
+last-audited: 2026-11-20
+audited-at: c157748343
+doc-pr: 22088
 implementation-prs: []
 tracking-issues: [22082]
 supersedes: []
-superseded-by: []
+superseded-by: [rfc-conductor-context-cap.md]
 ---
 
 # RFC: Conductor rolling reset
 
-- Status: draft. The decision belongs to the operator who owns the conductor
-  patrol and wrote [rfc-conductor-round-reset.md](rfc-conductor-round-reset.md)
-  (iamwhatever), and it is pending. This document lands on its own first,
-  because the First Principles lane reads an RFC's status off the base branch,
-  and the implementation changes what the `kirocrew-conductor` agent and the
-  goal-conductor skill do by default.
+> **Superseded before acceptance.** On 2026-10-19 the operator who owns the
+> conductor patrol (iamwhatever) decided that a prompt rule cannot bound the
+> conductor's context, and that the gateway bounds it instead:
+> [rfc-conductor-context-cap.md](rfc-conductor-context-cap.md) replaced this
+> proposal. Nothing here was built, and its amendment of
+> [rfc-conductor-round-reset.md](rfc-conductor-round-reset.md) never took
+> effect. The sections below are the record of the proposal and of the
+> measurements that led to it.
+
+- Status: superseded. While it was a draft, the decision belonged to the
+  operator who owns the conductor patrol and wrote
+  [rfc-conductor-round-reset.md](rfc-conductor-round-reset.md) (iamwhatever).
+  This document landed on its own first, because the First Principles lane
+  reads an RFC's status off the base branch, and the implementation would have
+  changed what the `kirocrew-conductor` agent and the goal-conductor skill do
+  by default.
 - Amends [rfc-conductor-round-reset.md](rfc-conductor-round-reset.md) in three
   named places: its first goal (when a conductor resets), its non-goal
   "Resetting mid-round, or on a timer" (what mid-round means) and the "Skill and
@@ -126,8 +136,14 @@ but not yet bound and seeded, or a verdict recorded on an item not yet closed.
 It no longer means "other items are still open". The original non-goal,
 "Resetting mid-round", stands with this meaning.
 
-The skill's other uses of "round" keep theirs: re-planning waits for a round
-to finish, and a changed goal is applied at the round boundary.
+This RFC does not change the skill's other uses of "round". (Amended 2026-12-14 to match
+[#52138](https://github.com/kirodotdev/KiroCrew/pull/52138): this sentence
+used to say that re-planning waits for a round to finish and that a changed
+goal is applied at the round boundary. Main no longer says either:
+`goal-conductor/SKILL.md:343-344` reads "Re-planning is expected at any point,
+mid-round as well as between rounds", and `:390-391` says a goal change is
+recorded "FIRST, then re-plan what it touches at once". Both quotes read at
+`c7c4a2e741d`.)
 
 ### 3.3 Skill and prompt
 

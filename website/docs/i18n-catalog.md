@@ -20,6 +20,37 @@ legally do) is in [`docs/ci/i18n-gates.md`](../../docs/ci/i18n-gates.md).
   here (`.map(t => …)` over tabs, turns, tasks, themes), so a bare `t` gets
   shadowed and the call lands on a domain object instead.
 
+### Stored text is a value, never a key
+
+Text the dashboard did not write (a tool-step title built from the agent's
+command, a question-card option, a reminder, a command-bar query, a name) goes
+into a `{{placeholder}}` as an `i18nT()` or `useTranslation()` value, or
+renders on its own with no translator call at all. It is never the key: i18next
+would look it up, fill its `{{...}}` placeholders and resolve its `$t(...)`
+references.
+
+`i18nT()` and the `t` from `useTranslation()` keep text values away from
+i18next: `initI18n()` wraps `i18next.t`, which both end in. It translates the
+catalog string around an opaque placeholder and puts the value back afterwards,
+so the value shows exactly as stored and i18next never parses it. Numbers,
+booleans and i18next's own options (`count`, `lng`, `context`, ...) pass through
+unchanged. Because options pass through, `defaultValue` is still parsed by
+i18next: never put stored text in it. `i18n/literalValues.test.ts` pins the
+behaviour.
+
+`<Trans>` gives no such guarantee for `values`: it parses its translated string
+as markup and fills `{{...}}` in every text node again, so a stored value can
+become an element or have its placeholders filled. Stored text in a `<Trans>`
+is a component's own child, never a value:
+`components={{ mono: <code>{command}</code> }}` with `<mono/>` in the catalog
+string.
+
+One sentence family takes a value without a placeholder: the sign-in sentences
+name `api.client.reauth_command` verbatim, and on a container gateway
+`api/signInCommand.ts` replaces that command, as a whole, with the one the
+gateway sends. A translation keeps its own `reauth_command` inside each of those
+sentences; `ApiClient.coverage.test.tsx` pins it in every catalog.
+
 `LanguageProvider` forces a re-RENDER of the tree on a language change, using
 `cloneElement` (which defeats React's referential-equality bailout) rather than a
 changing `key`. It deliberately does **not** remount, because a remount discards
@@ -28,6 +59,13 @@ panel as the language picker, so a switch is exactly when a user would lose what
 they typed). The consequence for `i18nT()`: a call in RENDER position re-resolves,
 but a value baked into a `useMemo` whose deps exclude the language does not. Put
 such a lookup behind a getter or a function, never inside the memoized value.
+
+`i18nT()` caches its answers for the active language (`src/i18n/t.ts`): a call
+without values, and a call whose values are all strings, finite numbers or
+booleans, keyed by the key and those values (`count` and `context` included).
+A call with any other value (an object, a function, NaN) goes to i18next
+uncached. The cache is dropped on a language change, on any catalog change, and
+whole once it holds 5000 entries.
 
 ### Settings registry labels
 
@@ -71,7 +109,7 @@ Catalogs live in `src/i18n/locales/`:
 | `en-XA.json` | generated pseudolocale, dev-only. Not a language. |
 
 Shipped languages, ordered by global speaker count (which is also the picker
-order): `en`, `zh-CN`, `hi`, `es`, `fr`, `bn`, `pt`, `ru`, `de`, `ja`, `ko`, `it`.
+order): `en`, `zh-CN`, `hi`, `es`, `fr`, `bn`, `pt`, `ru`, `de`, `ja`, `tr`, `ko`, `it`.
 
 **Right-to-left languages (Arabic, Urdu) are intentionally not shipped.** The
 layout is built from physical-direction utilities (`pl-*`, `left-*`, `text-left`)
@@ -79,9 +117,20 @@ and unmirrored directional icons, so an RTL catalog would render correct text in
 visibly wrong shell. Adding one needs `dir="rtl"` plus a logical-property
 conversion (`ps-*`/`pe-*`, `start-*`/`end-*`) first, not just a catalog.
 
-Adding a language is a **data change**: four edits, no component or test changes.
+Content direction is independent of the interface language. Hebrew and mixed-script
+chat prose, titles and drafts use local automatic direction inside the English
+shell. Markdown preserves authored `dir`/`lang` attributes; technical code and paths
+retain LTR isolation. This does not register a Hebrew interface locale or change
+the document direction. The renderer and composer contract is in
+[frontend-conventions](frontend-conventions.md).
 
-1. `locales/<tag>.json`, with the same key set as `en.json` plus `en.manual.json`.
+Adding a language is a **data change**: no component changes. A left-to-right
+language takes these edits, all in one commit:
+
+1. `locales/<tag>.json`, with the same key set as `en.json` plus `en.manual.json`,
+   produced through `scripts/i18n-shard.mjs` and `scripts/i18n-translate.mjs`
+   (`emit`, fill the shards, `verify`, `merge`) after its style guide
+   `src/i18n/style/<tag>.md` exists, so every rendered prompt carries it.
 2. One entry in `SUPPORTED_LANGUAGES` (`src/i18n/languages.ts`).
 3. One line in `AUTHORED_CATALOGS` (`src/i18n/catalogs.ts`, the module that owns
    every static catalog import; `src/i18n/all.ts` is the eager entry that registers
@@ -90,13 +139,31 @@ Adding a language is a **data change**: four edits, no component or test changes
 4. One line in `AUTHORED_LOADERS` (`src/i18n/lazy.ts`, the browser entry `main.tsx`
    boots through, which loads a catalog on demand), and the code in
    `CATALOG_CHUNK_BUDGETS` (`scripts/check-bundle-size.mjs`) for its chunk.
+5. The backend mirrors: `_UI_LANGUAGE_CATALOGS`
+   (`src/kiro_crew/context_assembly/output_contract.py`), the per-language labels
+   in `src/kiro_crew/dashboard_frame.py` (`_MISSING_LABELS`, `_STALE_LABELS`), and,
+   when the language is also a reply-language choice, `PREFERRED_LANGUAGES`
+   (`src/kiro_crew/config/sections_dashboard.py`) with the change-card values in
+   `src/kiro_crew/change_card_catalog_plans.py`. Each has a drift test that names it.
+   A space-separated language also gets its question words in `_LOCALE_STOPWORDS`
+   (`src/kiro_crew/ui_index_match.py`), which `find_ui` drops before it measures
+   coverage.
+6. The authored-catalog cap in `src/i18n/catalogParity.test.ts`; then
+   `npm run gen:ui` regenerates `src/kiro_crew/docs/ui-index.generated.json`.
+7. The per-locale test arrays that hold every shipped catalog to a sentence or
+   label check (`src/test/ChatWholeMessageJoins.i18n.test.ts`,
+   `src/test/SettingsWholeMessageJoins.i18n.test.ts`,
+   `src/test/SubagentProgressBar*.i18n.test.tsx` and their siblings; find them
+   with `git grep -nE "'hi'.*'bn'|'bn'.*'hi'" -- src`), and the shipped-language
+   lists in this doc, `docs/system-specs/modules/config.md` and
+   `docs/ci/i18n-gates.md`.
 
 The parity tests generate their cases from `SUPPORTED_LANGUAGES` and read catalogs
 from the `CATALOGS` map in `src/i18n/catalogs.ts` (the map registration is fed
 from), so a new language automatically gets its
 key-parity, placeholder-preservation, and no-empty-value coverage, and
-`src/i18n/lazy.test.ts` pins `AUTHORED_LOADERS` against the same map. Miss one of the
-four edits and CI fails naming the gap; it cannot silently ship as English. There
+`src/i18n/lazy.test.ts` pins `AUTHORED_LOADERS` against the same map. Miss one of
+the edits and CI fails naming the gap; it cannot silently ship as English. There
 is **no allowlist**, so every language lands in the same commit. That is what makes
 each new language add marginal cost to every subsequent i18n change.
 
@@ -145,7 +212,8 @@ Authoring rules that follow:
   referent does not change with an edition must not interpolate the name:
   `app.star_kirocrew_on_github` wraps a hardcoded upstream repo URL, and the
   survey (`components.sessionPulseSurveyCard.email_disclosure`) and install
-  receipts (`privacyDisclosure.installReceipt*`) name the recipient of data
+  receipts (`privacyDisclosure.installReceiptTitle`,
+  `privacyDisclosure.installReceiptBody`, `privacyDisclosure.installReceiptFields`) name the recipient of data
   sent to hardcoded upstream endpoints. Interpolating those would make an
   edition misattribute a link target or where user data goes.
 - **Wire-format identifiers keep their unspaced literal.** The generated
@@ -216,16 +284,67 @@ other languages keep, so a shared key forces a translator to guess:
 - `schedulePage.type` was both a table column header (the noun "Type") and the
   imperative verb in "Type `delete` to confirm". es/pt/ru picked the noun and
   broke the instruction; zh-CN/hi/bn picked the verb, so the column header read
-  "please enter". It is two keys now, the verb one named `type_verb_to_confirm`.
+  "please enter". The verb is its own key now, `type_token_to_confirm`.
 
 If a value's part of speech is not obvious from the key, **put it in the key**.
+
+## No reassurance lines
+
+This is one case of the wider rule in
+[frontend-conventions § UI copy](frontend-conventions.md#ui-copy-show-dont-describe),
+which also caps an English value at 40 words.
+
+**Every line must tell the reader something the control, title or state does
+not.** A sentence like "Nothing is sent until you press send", "Nothing changes
+until you install" or "Nothing is created until you confirm" fails that test: the
+button is right there, and pressing it is the only way anything happens. Delete
+the sentence. When the action has a consequence the reader cannot infer, state
+that consequence directly instead ("Billable.", "the instance keeps running and
+billing until you delete it in AWS").
+
+`src/i18n/noReassuranceCopy.test.ts` fails on any English catalog value with
+"nothing … until you" (or "none of them … until you") inside one clause. When you
+remove such a sentence, remove the matching sentence in every locale too; never
+write new translated text for it.
+
+## Error lines say what to do
+
+A person who sees an error is already annoyed, and every extra word they must
+read tires them more. An error line is short, to the point, and tells them what
+to do.
+
+**An error or failure line opens with what the reader does next**, in one
+sentence: "Turn on MCP sign-in by Kiro Crew, then press Connect again." Name a
+cause only when the reader cannot see it and needs it to choose what to do.
+
+- Do not restate what the screen already shows: nothing opened, the action
+  failed, it is not connected.
+- No "X, so Y": a cause clause, then ", so" and a result. "Gmail did not ask for
+  a sign-in, so nothing was connected." is the shape to avoid.
+- No prefix that carries nothing ("Action failed:", "Error:") in front of a line
+  that already says what to do.
+- Never raw codes, exception text, or a bare "Something went wrong".
+- A state the person fixes by turning something on (a setting that is off, a
+  step not done yet) is not a failure and does not show as a red error
+  ([rfc-error-notice-impact](../../docs/request-for-change/rfc-error-notice-impact.md),
+  see its Non-goals on states that did not fail). Where the page can know it before the press, offer the action
+  before the person fails, not after.
+
+When the reader can do nothing, one plain sentence says so; do not invent an
+action.
+
+`src/i18n/noSoErrorCopy.test.ts` fails on an English error or failure string (a
+key naming an error, a failure or something unavailable) with ", so" after a
+clause. The strings that had the shape when the test landed are listed in
+`src/i18n/noSoErrorCopy.baseline.json`; that list may only shrink. When you
+rewrite one, delete its key from the list.
 
 ## Destructive-confirm operands must be quoted
 
 A confirm string that interpolates a user-supplied name without quotes lets an
 ordinary-word name blend into the sentence: a pet named "Everything" produced
 "Reset Everything?", indistinguishable from a sentence about resetting
-everything (#4653, #4657, #4676, #4821).
+everything.
 
 **Quote the operand in every authored catalog**, using that locale's pair from
 `OPERAND_QUOTE_PAIRS` in `scripts/lib/qa-checks.mjs` (curly doubles in English,
@@ -236,8 +355,9 @@ ASCII `"{{name}}"` is not enough.
 allowlist you can forget to extend:
 
 - every key whose **name** matches `/confirm/i` and whose English value
-  interpolates a placeholder must be on `QUOTED_OPERAND_CONFIRM_KEYS`, **or**
-- listed in `CONFIRM_OPERAND_KEY_EXEMPTIONS` with a reason (today: the #4657
+  interpolates a placeholder is swept in automatically and must quote its
+  operand in every catalog, **or**
+- listed in `CONFIRM_OPERAND_KEY_EXEMPTIONS` with a reason (the
   kind-word forms, where "template" / "crew" already sit next to the name), **or**
 - interpolate **only** placeholder names in `EXEMPT_CONFIRM_PLACEHOLDER_NAMES`
   (numerals, closed-set schedule fragments, version ids, and system error
@@ -245,8 +365,12 @@ allowlist you can forget to extend:
   restate it here.
 
 A new confirm key with `{{name}}` and no kind word fails CI until it is quoted
-in all 12 catalogs and added to the pin. The glyph pin then requires **every**
-non-exempt placeholder in a pinned key to be wrapped, not merely one of them.
+in every catalog; it needs no edit to the test. `QUOTED_OPERAND_CONFIRM_KEYS`
+holds only the confirm prompts the sweep cannot see because their names do not
+match `/confirm/i` (`…_title`, `delete_x`, `make_x_live`), and a key the sweep
+already reads fails if it is also listed there. The glyph check requires
+**every** non-exempt placeholder in a checked key to be wrapped, not merely one
+of them.
 After changing English, regenerate `en-XA.json` with `npm run i18n:pseudo`.
 
 **A literal token the user must type must never be a catalog value.** Keep it a
@@ -271,7 +395,7 @@ An app's `displayName`, `description`, `highlights[]`, `useCases[]`,
 `configuration[]`, and `ui.pages[0].label` live in
 `src/kiro_crew/apps/builtins/<app>/app.json` on the **Python** side, and the App Store
 components interpolate them raw. So they were English in every locale, and the nav rail
-read `Papyrus` while that app's own page header was translated.
+read `Mochi` while that app's own page header was translated.
 
 `src/components/appstore/appManifest.ts` holds `APP_MANIFEST_KEY`: one entry per
 built-in id, mapping each field to a catalog key under `apps.<camelId>.manifest.*`.
@@ -299,7 +423,7 @@ prose, byte for byte.
    `use_case_1..N`, `configuration_1..N`) with values **identical** to the manifest.
 3. Add the entry to `APP_MANIFEST_KEY`, with one key per `highlights`, `useCases`,
    and `configuration` item.
-4. Translate into the other eleven catalogs — `catalogParity.test.ts` is all-or-nothing.
+4. Translate into the other twelve catalogs — `catalogParity.test.ts` is all-or-nothing.
 5. Run `npm run i18n:check`.
 
 Two traps worth knowing before you debug them:
@@ -323,6 +447,40 @@ id, even when install-state enrichment lends it `origin: builtin`; `origin` bloc
 installed third-party record, whose detail payload carries no `_registry`. Both are
 required. Same ordering as `sourceLabel()` and `isVerified()` in
 `src/components/appstore/types.ts`.
+
+A bell note the gateway writes follows the same additive rule: the note keeps its
+English, and names its copy with `NotificationPayload.i18n`, which `noteText`
+(`components/notifications/notifMeta.tsx`) resolves through two `as const` maps to
+keys under `components.notifications.systemNote`. Give a new producer an entry in
+both maps (when the body is the user's own text, as for `heartbeat_result`, the title
+map alone plus its branch in `noteText`, which shows the stored body), keys in
+`en.manual.json` whose English matches the note's, and the twelve translations; a body
+that repeats a transcript row's sentence maps to that row's `pages.chat.gatewayNotice`
+key instead of a second copy. The spec is `docs/system-specs/modules/app-notifications.md`
+§ Localized copy.
+
+A Discover editorial card's curator copy follows it too: the published editorial
+document keeps one English title and blurb per card, and
+`components/appstore/editorialCopy.ts` maps each one's exact English to a key under
+`components.appstore.editorialCopy`. A card is translated only when the table knows
+every field it carries; otherwise it renders as published, so a reworded field never
+shows a stale translation. When the catalog publishes a new collection or rewords
+one, add its English to `EDITORIAL_COPY_KEY`, the keys to `en.manual.json` with the
+same English, and the twelve translations. The decision is
+`docs/decisions/2026-11-23-a-discover-cards-curator-copy-reads-in-the-dashboard-language-when-known.md`.
+
+A curated feature tip follows it too. `src/kiro_crew/data/tips_curated.json` keeps its
+English, and `src/utils/curatedTips.ts` maps each tip id to keys under
+`components.tipCard.curated` (`<id>_title`, `<id>_body`, `<id>_action`) in
+`en.manual.json`, which `TipCard` and the Settings tip list resolve through
+`localizedTip`. A tip shows the catalog copy only while the server sends, in every
+field, the English that copy holds, so an edition's tip pool or a generated tip that
+reuses a curated id keeps its own text. To add or edit a curated tip: edit the JSON,
+give `en.manual.json` the same English (`{{productName}}` for the product name), add the
+id to the title and body maps (and to the action map when the tip has a button), and
+translate into the twelve catalogs. `src/test/TipCard.test.tsx` fails while a curated
+tip has no copy, its two English copies differ, or the catalog keeps copy for a tip the
+JSON no longer has.
 
 ## Formatting follows the app language, not the browser
 
@@ -392,7 +550,7 @@ registry a reviewer has to go look up.
 
 The sidebar's **By name** folder order is the standing example, and a deliberate
 one. `naturalNameCompare` in `src/utils/folderTree.ts` and `_chat_folder_natural_key`
-in `src/kiro_crew/mcp_dashboard.py` sort the same way, operation for operation:
+in `src/kiro_crew/mcp_dashboard_folder_tree.py` sort the same way, operation for operation:
 only ASCII `A`-`Z` is case-folded, runs of ASCII digits compare by value
 (`01.` < `02.` < `10.`), and every other character compares by UTF-16 code unit.
 Not `compareText`, not `Intl.Collator`, not Python's `locale.strxfrm`.
@@ -469,7 +627,23 @@ wired; there is no in-repo producer of those attributes yet.
 Latin family in front silently returns zh-CN, ja, ko, hi and bn to whatever the
 platform picks for a missing glyph. A test pins the `:root` tokens, every
 declaration site (including the theme blocks, which redeclare both), the
-`html:lang(zh-CN/ja/ko)` overrides, and the ordering.
+`html:lang(zh-CN/ja/ko)` overrides, and the ordering. The one exception is the
+rich-text composer (`[data-lexical-composer]`): Lexical keeps a U+200B after an
+open IME composition and an alias has no space glyph to draw it with, so
+`src/styles/chat-transcript.css` lists the bundled Latin face ahead of the
+aliases there. No character that paints changes face, because the Latin faces'
+ranges overlap no alias range; `src/i18n/composerImeFonts.test.ts` pins those two
+stacks, which the ordering test does not read.
+
+**No letter-spacing under a Hindi or Bengali UI.** Devanagari and Bengali hang
+each word from one headline stroke and join letters into conjuncts, so
+letter-spacing pulls a word apart (or crowds it, when negative). One rule in `src/styles/content-fit.css`
+puts letter-spacing back to `normal` under `html:lang(hi)` and `html:lang(bn)`, on
+every `tracking-*` utility and on each class that sets letter-spacing in a
+stylesheet. A new stylesheet class that tracks text joins that rule's list;
+`src/i18n/scriptLetterSpacing.test.ts` fails until it does. The rule matches by
+class, not `*`, because xterm's DOM renderer aligns its cell grid through
+inherited letter-spacing.
 
 ## Translating the corpus
 
@@ -484,6 +658,30 @@ is kilobytes and not "knowledge base", that `K` is a keyboard key you must leave
 alone, and that `Run` is the verb. If a short or ambiguous string has no entry, add
 one to `en.context.json` rather than guessing twice. `split` warns and emits no
 context files when the sidecar is missing.
+
+The sidecar's `entries` stay in key order: add a new entry where its key sorts,
+never at the end. Each addition then changes its own lines, so two branches that
+each add one merge without a conflict unless their keys sort next to each other.
+`npm run i18n:context:sort` puts the entries in order, and `contextSidecar.test.ts`
+fails on an entry out of order.
+
+A branch that appended its entries at the end conflicts with the key order once.
+Take main's side of the file and replay the branch's own entry changes onto it.
+During `git rebase origin/main`, from the repository root:
+
+```bash
+git checkout --ours website/src/i18n/en.context.json &&
+  npm --prefix website run i18n:context:sort -- --replay REBASE_HEAD &&
+  git add website/src/i18n/en.context.json
+```
+
+During a merge of main, main's side is `--theirs`, and the replay takes the
+branch's range: `--replay "$(git merge-base HEAD MERGE_HEAD)..HEAD"`.
+
+If main changed an entry, or the `_comment`, that the branch also changed, to
+something else, the replay keeps main's value for it, names each such key with
+both values and exits 1, so the `git add` does not run and the file stays
+unmerged. Set each one to the value it should have, then add the file.
 
 **Reassemble with `node scripts/i18n-translate.mjs merge <baseDir>`, never with
 `i18n-shard.mjs join`.** `join` rewrites the catalog from shards keyed off the
@@ -501,8 +699,8 @@ writes prompts and validates answers, but sends nothing:
 | Command | Does |
 |---|---|
 | `plan [pathPrefix]` | what still needs translating, read from `untranslated-baseline.json` |
-| `emit <baseDir> [--locales a,b]` | writes one prompt per (locale, shard), including the plural forms that locale requires |
-| `verify <baseDir> --locale <tag>` | every rule that can be decided mechanically. Run it before `merge` |
+| `emit <baseDir> [--locales=a,b]` | writes one prompt per (locale, shard), including the plural forms that locale requires |
+| `verify <baseDir> --locale=<tag>` | every rule that can be decided mechanically. Run it before `merge` |
 | `merge <baseDir> [--overwrite]` | insert-only reassembly |
 
 Per-language style guides live in `src/i18n/style/<tag>.md`, each with a test that

@@ -62,32 +62,11 @@ describe('fmtSpeed', () => {
     expect(fmtSpeed(976)).toBe('999kB/s')
     expect(fmtSpeed(977)).toBe('1.0MB/s')
   })
-})
-
-import { parseTags } from '../pages/overview/VectorMemoryCard'
-
-describe('parseTags', () => {
-  it('parses a JSON array string', () => {
-    expect(parseTags('["a","b"]')).toEqual(['a', 'b'])
+  it('rolls a speed that rounds to 1000 kB up to MB (999,950 B/s)', () => {
+    expect(fmtSpeed(976.513671875)).toBe('1.0MB/s')
   })
-  it('wraps a plain non-JSON string as single-element array', () => {
-    expect(parseTags('some-tag')).toEqual(['some-tag'])
-  })
-  it('wraps a JSON-encoded bare string as single-element array', () => {
-    expect(parseTags('"some-tag"')).toEqual(['some-tag'])
-  })
-  it('passes through a native array', () => {
-    expect(parseTags(['x', 'y'])).toEqual(['x', 'y'])
-  })
-  it('returns [] for null/undefined', () => {
-    expect(parseTags(null)).toEqual([])
-    expect(parseTags(undefined)).toEqual([])
-  })
-  it('returns [] for non-string non-array values', () => {
-    expect(parseTags(42)).toEqual([])
-    expect(parseTags({})).toEqual([])
-  })
-  it('returns [] for empty string', () => {
-    expect(parseTags('')).toEqual([])
+  it('control: 999,400 B/s still rounds below the ceiling and stays in kB', () => {
+    expect(fmtSpeed(999_400 / 1024)).toBe('999kB/s')
   })
 })
+

@@ -1,8 +1,11 @@
 import type React from 'react'
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { copyToClipboard } from '../../utils/clipboard'
 import { InstantTip, useInstantTip } from '../InstantTip'
+import { useOverlayRoot } from '../overlayRoot'
 import ErrorNotice from '../ErrorNotice'
+import { i18nT } from '../../i18n/t'
 
 /**
  * The copy acknowledgment, shared by every chip that copies.
@@ -15,8 +18,9 @@ import ErrorNotice from '../ErrorNotice'
  * `copyToClipboard` resolves true, per that helper's contract — a tick over an
  * unchanged clipboard is worse than no cue at all. A refused write reports
  * `failed` instead, which every caller renders through `CopyFailedNotice` in an
- * `InstantTip` bubble — the copy chip in the bubble that also carries its hint
- * and confirmation, the title-cued chips through `useTitleCuedCopy`. One
+ * `InstantTip` bubble — the copy, session and folder chips in the bubble that
+ * also carries their hint and confirmation (`useBubbleCuedCopy`), the
+ * title-cued chips through `useTitleCuedCopy`. One
  * failure surface for one operation: two shapes of "Copy failed" (a bubble on
  * one chip, a red label pushed into the sentence on another) read as two
  * different features, and the in-flow one reflowed the line for as long as it
@@ -140,20 +144,21 @@ export function useCopiedFlash(text: string): {
  * nothing and the notice stands on the message alone.
  *
  * One placement: inside an `InstantTip` bubble, held for `COPY_FAILED_FLASH_MS`
- * and closed by the flash's own timer. The copy chip's bubble also carries its
- * hint and confirmation, so success and failure never read from different
- * spots; the title-cued chips (session, path, broken image) open a bubble for
- * the refusal alone (`useTitleCuedCopy`). Nothing enters the text flow — the
+ * and closed by the flash's own timer. The copy, session and folder chips'
+ * bubble also carries their hint and confirmation (`useBubbleCuedCopy`), so
+ * success and failure never read from different spots; the title-cued chips
+ * (path, broken image) open a bubble for the refusal alone
+ * (`useTitleCuedCopy`). Nothing enters the text flow — the
  * in-flow red label those chips used to render pushed the sentence around for
  * as long as it showed and read as a second, different feature beside the
  * bubble. The bubble is `pointer-events-none`, so there is no dismiss control:
  * the flash clears itself.
  *
- * The wording is the caller's, chosen by what the chip copies, and all four
+ * The wording is the caller's, chosen by what the chip copies, and all of them
  * share one family, "Couldn’t copy …". The copy chip, whose clipboard text IS
  * the span the reader sees, names the recovery: "Couldn’t copy — select the
- * text to copy it manually". The title-cued chips (`useTitleCuedCopy`) copy
- * something their label need not show — the session chip the normalised key
+ * text to copy it manually". The other chips copy something their label need
+ * not show — the session chip the normalised key
  * behind the author's spelling or nickname, the broken-image chip the path
  * behind its alt — so that sentence would have the reader copy the wrong
  * thing; each names what failed to copy instead, in the reader's own terms:
@@ -180,9 +185,18 @@ export function CopyFailedNotice({ message }: { message: string }) {
   )
 }
 
+/** A chip's refusal wording, or a function that words it. A chip renders on
+ *  every re-render of its message and a refusal is rare, so a chip whose
+ *  wording interpolates a value passes the function: it runs only while the
+ *  refusal can show. */
+type FailureMessage = string | (() => string)
+function wordFailure(message: FailureMessage): string {
+  return typeof message === 'function' ? message() : message
+}
+
 /**
  * The copy path of a chip whose hint and confirmation are its native `title`
- * — the session and path chips' Ctrl/Cmd+click, the broken-image chip's click.
+ * — the path chip's Ctrl/Cmd+click, the broken-image chip's click.
  *
  * The same gated write as the copy chip (`useCopiedFlash`), and the SAME
  * failure surface: `CopyFailedNotice` in an `InstantTip` bubble opened at the
@@ -192,10 +206,10 @@ export function CopyFailedNotice({ message }: { message: string }) {
  * then holds the bubble open for the failure's flash, a later outcome or the
  * flash's end closes it. The bubble carries no hover or focus handlers — the
  * native `title` is still this chip's hint, and its `Copied!` swap still its
- * confirmation (moving those into the bubble too is #13608) — so it exists for
- * the refusal alone and is held only while one shows.
+ * confirmation — so it exists for the refusal alone and is held only while one
+ * shows. A chip whose bubble carries the hint too uses `useBubbleCuedCopy`.
  */
-export function useTitleCuedCopy(text: string, failureMessage: string): {
+export function useTitleCuedCopy(text: string, failureMessage: FailureMessage): {
   copied: boolean
   /** Write `text`, naming `el` as where the outcome's bubble opens. */
   press: (el: HTMLElement) => void
@@ -208,10 +222,77 @@ export function useTitleCuedCopy(text: string, failureMessage: string): {
     arm(el)
     copy(text)
   }
+  // Worded only while the bubble is open: `InstantTip` renders nothing without a tip.
   const failureBubble = (
     <InstantTip tip={tip} tipId={tipId} className="w-max max-w-[calc(100vw-1rem)]">
-      <CopyFailedNotice message={failureMessage} />
+      {tip ? <CopyFailedNotice message={wordFailure(failureMessage)} /> : null}
     </InstantTip>
   )
   return { copied, press, failureBubble }
+}
+
+/**
+ * The copy path of a chip whose hint AND both outcomes live in one
+ * `InstantTip` bubble — the copy chip's click, the session and folder chips'
+ * Ctrl/Cmd+click. Nothing enters the text flow (`CopyableCode` says why): the
+ * bubble flips from `hint` to "Copied!" or to `CopyFailedNotice`, held by the
+ * outcome's attempt number so a mouse leave cannot take it, and opens off the
+ * words that lead up to the chip (`placement: 'flow'`). Spread `tipHandlers`
+ * on the chip; `press(el)` names the anchor (`arm`) and writes. `bubble` is
+ * the portal plus the always-mounted `sr-only` status that announces
+ * "Copied!": it is portaled out of the chip, since a `role="button"` element's
+ * children are presentational and a live region inside one is never read. The
+ * refusal is announced by the notice's own `role="alert"` alone.
+ */
+export function useBubbleCuedCopy(text: string, hint: React.ReactNode, failureMessage: FailureMessage): {
+  press: (el: HTMLElement) => void
+  tipHandlers: ReturnType<typeof useInstantTip>['tipHandlers']
+  bubble: React.ReactNode
+} {
+  const { copied, failed, flashSeq, copy } = useCopiedFlash(text)
+  const { tip, tipHandlers: baseTipHandlers, tipId, arm } = useInstantTip({ hold: flashSeq, placement: 'flow' })
+  const overlayRoot = useOverlayRoot()
+  // The dialog the chip sits in, if any. A screen reader confined to a modal
+  // dialog does not read a live region outside it, so the status region lives
+  // inside the chip's dialog and in the pane's overlay root otherwise. It is
+  // resolved from the chip when the pointer or keyboard focus first reaches it,
+  // which happens before its click or Enter, so the region is already mounted,
+  // empty, where the copy will fill it.
+  const [dialogHost, setDialogHost] = useState<HTMLElement | null>(null)
+  const noteHost = (el: Element) => {
+    const dialog = el.closest<HTMLElement>('[role="dialog"], [role="alertdialog"]')
+    setDialogHost(prev => (prev === dialog ? prev : dialog))
+  }
+  const tipHandlers: typeof baseTipHandlers = {
+    ...baseTipHandlers,
+    onPointerEnter: (e: React.PointerEvent) => { noteHost(e.currentTarget); baseTipHandlers.onPointerEnter(e) },
+    onFocus: (e: React.FocusEvent) => { noteHost(e.currentTarget); baseTipHandlers.onFocus(e) },
+  }
+  const press = (el: HTMLElement) => {
+    noteHost(el)
+    arm(el)
+    copy(text)
+  }
+  const cue = failed
+    ? <CopyFailedNotice message={wordFailure(failureMessage)} />
+    : copied ? i18nT('components.markdownRenderer.copied') : hint
+  const bubble = (
+    <>
+      <InstantTip tip={tip} tipId={tipId} className="w-max max-w-[min(26rem,calc(100vw-1rem))] break-words">{cue}</InstantTip>
+      {/* Always mounted: a live region that appears already filled is not
+          reliably read. Portaled OUT of the sentence: any hidden sibling of
+          the chip (`sr-only`'s `position: absolute`, or `user-select: none`)
+          makes Chromium split the paragraph there, so a triple-click selected
+          only the text on one side of the chip; and a selectable one pastes
+          "Copied!" into a copy across the chip during the flash. Outside the
+          text it is in no selection of the message at all. */}
+      {createPortal(
+        <span role="status" aria-live="polite" className="sr-only select-none">
+          {copied ? i18nT('components.markdownRenderer.copied') : ''}
+        </span>,
+        dialogHost ?? overlayRoot,
+      )}
+    </>
+  )
+  return { press, tipHandlers, bubble }
 }

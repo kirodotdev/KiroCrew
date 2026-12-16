@@ -7,6 +7,8 @@ semantics, and the --approval yolo safety rail.
 from __future__ import annotations
 
 import argparse
+import faulthandler
+import sys
 from pathlib import Path
 
 import pytest
@@ -49,6 +51,7 @@ class TestNoFlags:
         result = _resolve_gateway_args(_ns())
         assert result == {
             "no_dashboard": False,
+            "headless": False,
             "no_crons": False,
             "no_tunnel": False,
             "no_open": False,
@@ -63,12 +66,16 @@ class TestNoFlags:
         assert result["no_dashboard"] is True
         assert result["no_crons"] is True
         assert result["no_open"] is True
-        # New flags untouched.
         assert result["no_tunnel"] is False
         assert result["port_override"] is None
         assert result["json_ready"] is False
         assert result["approval_mode"] is None
         assert result["test_mode"] is False
+
+    def test_headless_passes_through_and_is_not_slack_only(self):
+        result = _resolve_gateway_args(_ns(headless=True))
+        assert result["headless"] is True
+        assert result["no_dashboard"] is False
 
     def test_no_tunnel_passes_through_alone(self):
         # --no-tunnel is independent of every other flag: it is the ONLY way an
@@ -79,9 +86,10 @@ class TestNoFlags:
         assert result["no_crons"] is False
         assert result["no_dashboard"] is False
 
-    def test_test_mode_does_not_imply_no_tunnel(self):
+    def test_test_mode_implies_no_tunnel(self):
+        # A test home may hold a team key, which hosts through the relay by default.
         result = _resolve_gateway_args(_ns(test_mode=True))
-        assert result["no_tunnel"] is False
+        assert result["no_tunnel"] is True
 
 
 class TestTestModeBundle:
@@ -154,14 +162,6 @@ class TestStandaloneFlags:
         result = _resolve_gateway_args(_ns(json_ready=True))
         assert result["json_ready"] is True
         assert result["port_override"] is None  # not set by --json-ready
-
-    def test_approval_reads_alone(self):
-        result = _resolve_gateway_args(_ns(approval="reads"))
-        assert result["approval_mode"] == "reads"
-
-    def test_approval_interactive_alone(self):
-        result = _resolve_gateway_args(_ns(approval="interactive"))
-        assert result["approval_mode"] == "interactive"
 
 
 class TestPortValidation:
@@ -251,7 +251,7 @@ class TestApprovalYoloSafetyRail:
         assert "main gateway home" in captured.err
 
     def test_yolo_refused_when_resolves_to_legacy_home(self, monkeypatch, capsys):
-        # GPT 5.6 HIGH regression: after the data-home move, the rail must reject the
+        # After the data-home move, the rail must reject the
         # LEGACY ~/.kirocrew too, not just ~/.kiro/crew. On an unmigrated/downgraded
         # install the legacy home still holds the LIVE data, so yolo against it is
         # exactly as destructive as against the new home.
@@ -273,14 +273,48 @@ class TestApprovalYoloSafetyRail:
         assert result["approval_mode"] == "yolo"
         assert result["port_override"] == "auto"
 
-    def test_reads_mode_skips_safety_rail(self):
-        # Rail only applies to yolo; reads should pass with default home.
-        result = _resolve_gateway_args(_ns(approval="reads"))
-        assert result["approval_mode"] == "reads"
+    @pytest.mark.parametrize(
+        "approval, home_unset",
+        [
+            pytest.param("reads", False, id="test_approval_reads_alone"),
+            pytest.param("interactive", False, id="test_approval_interactive_alone"),
+            pytest.param("reads", True, id="test_reads_mode_skips_safety_rail"),
+            pytest.param("interactive", True, id="test_interactive_mode_skips_safety_rail"),
+        ],
+    )
+    def test_non_yolo_mode_passes_without_the_rail(self, approval, home_unset, monkeypatch):
+        # The rail only applies to yolo: with KIROCREW_HOME unset (the case the
+        # rail refuses for yolo) the other modes still pass through.
+        if home_unset:
+            monkeypatch.delenv("KIROCREW_HOME", raising=False)
+        result = _resolve_gateway_args(_ns(approval=approval))
+        assert result["approval_mode"] == approval
 
-    def test_interactive_mode_skips_safety_rail(self):
-        result = _resolve_gateway_args(_ns(approval="interactive"))
-        assert result["approval_mode"] == "interactive"
+
+# ─── --approval help text ────────────────────────────────────────────────
+
+
+class TestApprovalHelp:
+    """The `--approval` help states what each choice and an omitted flag do."""
+
+    def test_help_names_the_configured_default_and_where_reads_applies(self, monkeypatch, capsys):
+        from kiro_crew.cli import main
+        from kiro_crew.config.fields import field_default
+        from kiro_crew.config.sections import AgentConfig
+
+        monkeypatch.setattr(sys, "argv", ["kirocrew", "gateway", "--help"])
+        with pytest.raises(SystemExit) as exc_info:
+            main()
+        assert exc_info.value.code == 0
+        # argparse wraps help at the terminal width; collapse whitespace so the
+        # assertions do not depend on where a wrap falls.
+        flat = " ".join(capsys.readouterr().out.split())
+        default = field_default(AgentConfig, "approval_mode")
+        assert f"When omitted, config agent.approval_mode (default: {default}) decides" in flat
+        assert "interactive behavior is preserved" not in flat
+        # A channel turn resolves 'reads' to the interactive prompt, so the help
+        # must not present it as a read auto-approve on every turn.
+        assert "a channel turn under 'reads' asks about every tool" in flat
 
 
 # ─── _is_read_only_tool helper ───────────────────────────────────────────
@@ -378,3 +412,78 @@ class TestIsReadOnlyTool:
         # ["read", "setter", "field"]. None equal an entry in
         # _WRITE_INDICATORS (which lists "set", not "setter").
         assert _is_read_only_tool("read_setter_field") is True
+
+
+@pytest.mark.parametrize(
+    "flags", [("--headless", "--slack-only"), ("--headless",), ("--slack-only",)]
+)
+def test_gateway_cli_refuses_only_the_incompatible_pair(monkeypatch, capsys, flags):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kiro_crew import cli, cli_server
+
+    start = AsyncMock()
+    monkeypatch.setattr(cli_server, "_gateway", start)
+    monkeypatch.setattr(cli, "maybe_reexec", MagicMock())
+    monkeypatch.setattr(cli, "_start_gateway_log_after_lock", MagicMock())
+    monkeypatch.setattr(cli, "_install_child_watcher", MagicMock())
+    monkeypatch.setattr(cli, "_install_crash_guard", MagicMock())
+    monkeypatch.setattr(faulthandler, "enable", MagicMock())
+    monkeypatch.setattr(
+        cli.platform_compat, "limit_malloc_arenas", cli.platform_compat.MallocArenaCap
+    )
+    monkeypatch.setattr(sys, "argv", ["kirocrew", "gateway", *flags])
+    if len(flags) == 2:
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+        assert exc.value.code == 2
+        error = capsys.readouterr().err
+        assert "--headless" in error and "--slack-only" in error
+        assert "Drop one" in error
+        assert len(error.strip().splitlines()) == 1
+        start.assert_not_called()
+    else:
+        cli.main()
+        start.assert_awaited_once()
+        assert start.await_args.kwargs["headless"] == ("--headless" in flags)
+        assert start.await_args.kwargs["no_dashboard"] == ("--slack-only" in flags)
+
+
+@pytest.mark.parametrize("handed_over", [True, False])
+def test_a_live_target_hand_over_is_logged_once_the_gateway_log_is_up(
+    monkeypatch, caplog, handed_over
+):
+    import logging
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kiro_crew import cli, cli_server
+
+    order: list[str] = []
+
+    class _Order(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if record.getMessage().startswith("live target"):
+                order.append(record.getMessage())
+
+    monkeypatch.setattr(cli_server, "_gateway", AsyncMock())
+    monkeypatch.setattr(cli, "maybe_reexec", MagicMock(return_value=handed_over))
+    monkeypatch.setattr(cli, "_start_gateway_log_after_lock", lambda: order.append("log started"))
+    monkeypatch.setattr(cli, "_install_child_watcher", MagicMock())
+    monkeypatch.setattr(cli, "_install_crash_guard", MagicMock())
+    monkeypatch.setattr(faulthandler, "enable", MagicMock())
+    monkeypatch.setattr(
+        cli.platform_compat, "limit_malloc_arenas", cli.platform_compat.MallocArenaCap
+    )
+    monkeypatch.setattr(sys, "argv", ["kirocrew", "gateway"])
+    handler = _Order()
+    logging.getLogger("kiro_crew.cli").addHandler(handler)
+    try:
+        with caplog.at_level(logging.INFO, logger="kiro_crew.cli"):
+            cli.main()
+    finally:
+        logging.getLogger("kiro_crew.cli").removeHandler(handler)
+
+    expected = ["log started"]
+    if handed_over:
+        expected.append("live target in use; handed over by exec")
+    assert order == expected

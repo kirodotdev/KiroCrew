@@ -7,24 +7,44 @@ gateway.py and dashboard.handlers.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import math
+import time
+import uuid
+from collections.abc import Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.chat_attachments import same_text_modulo_images
 from kiro_crew.dashboard.chat_persistence import (
     _restore_dismissed_source_links,
     _validate_turn_timeout_secs,
 )
 from kiro_crew.dashboard.chat_utils import CRON_NOTIFICATION_KIND, redact_display_content
-from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
+from kiro_crew.dashboard.chat_utils_slots import (
+    cron_tab_name,
+    effective_session_key,
+    slot_history_key,
+)
+from kiro_crew.dashboard.display_floor import DISPLAY_FLOOR_KEY, clip_to_floor, read_display_floor
+from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key, gateway_key_holder
+from kiro_crew.dashboard.slot_persistence.metadata_values import (
+    _mark_source_links_off_unread,
+    _restore_source_links_off,
+)
 from kiro_crew.dashboard.state import (
     DashboardState,
     SlotOrigin,
+    durable_row_count,
     note_crew_log_class,
     row_mid,
 )
-from kiro_crew.history import append_rows_if_absent_off_loop
+from kiro_crew.dashboard.tab_marks import seed_tab_marks
+from kiro_crew.dashboard.transcript_binding import seed_project_line
+from kiro_crew.history import append_rows_if_absent_off_loop, latest_transcript_ts
+from kiro_crew.history_files import transcript_stem
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -40,8 +60,16 @@ _DISMISSED_UNREAD: object = object()
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronJob
+    from kiro_crew.history import ConversationLog
 
 logger = logging.getLogger(__name__)
+
+#: The rows a tab is hydrated with, and how many on-disk rows (all, durable)
+#: its display floor hides before them.
+CronTabRows = tuple[list[dict[str, Any]], tuple[int, int]]
+
+#: How many of the newest transcript rows a tab minted again is hydrated with.
+CRON_TAB_HYDRATE_ROWS = 50
 
 
 def context_meter_reading(client: object) -> dict[str, Any] | None:
@@ -148,10 +176,15 @@ def run_marker(job: "CronJob") -> str:
     ts = getattr(job, "last_result_ts", 0.0)
     if not isinstance(ts, (int, float)) or not ts:
         return ""
+    return _marker_at(job.id, ts)
+
+
+def _marker_at(job_id: str, ts: float) -> str:
+    """:func:`run_marker`'s text for the run of *job_id* identified by *ts*."""
     # Fixed 6dp rather than repr(): it round-trips through the JSON store
     # unchanged, so the marker a reloaded job renders is byte-identical to the
     # one the executor wrote.
-    return f"\n\n{_MARKER_PREFIX}{job.id}:{ts:.6f} -->"
+    return f"\n\n{_MARKER_PREFIX}{job_id}:{ts:.6f} -->"
 
 
 #: Header prefix of a PROMPT row. Distinct from the result row's
@@ -406,6 +439,34 @@ def chat_folder_exists(state: DashboardState, folder_id: str) -> bool:
     return any(str(f.get("id")) == folder_id for f in getattr(state, "_folders", None) or ())
 
 
+def chat_folder_refuses_store(state: DashboardState, folder_id: str, memory_store: str) -> bool:
+    """Whether a tab on *memory_store* may NOT be filed in *folder_id*.
+
+    A job's tab runs on the job's memory store, and a mate's home (and every
+    folder inside it) holds only that mate's sessions: a tab on any other store,
+    the person's included, is kept out. The save routes refuse such a folder
+    and the placement below re-checks it at run time.
+    """
+    from kiro_crew.dashboard.mate_folders import mate_principal, refuses_write_into
+
+    folders = getattr(state, "_folders", None) or []
+    return refuses_write_into(folders, folder_id, mate_principal(memory_store))
+
+
+def chat_folder_move_refuses_store(
+    state: DashboardState, current_folder_id: str, new_folder_id: str, memory_store: str
+) -> bool:
+    """Whether a tab on *memory_store* may NOT move from *current_folder_id* to *new_folder_id*.
+
+    :func:`chat_folder_refuses_store` for both ends of a move: a tab in a
+    mate's home leaves it only when the tab runs on that mate's store.
+    """
+    from kiro_crew.dashboard.mate_folders import mate_principal, refuses_refile
+
+    folders = getattr(state, "_folders", None) or []
+    return refuses_refile(folders, current_folder_id, new_folder_id, mate_principal(memory_store))
+
+
 def chat_folder_for_minted_tab(state: DashboardState, job: "CronJob") -> str:
     """The chat folder a JUST-MINTED ``cron-{id}`` tab belongs in, or ``""``.
 
@@ -417,8 +478,10 @@ def chat_folder_for_minted_tab(state: DashboardState, job: "CronJob") -> str:
     Asked only when the tab is minted, never for one that already exists. An
     existing tab with no folder may be one the reader dragged out to the root
     -- indistinguishable from never-filed -- and filing on "unfiled" would drag
-    it back on every run. A freshly minted tab has no placement history, so
-    filing it cannot undo anyone's. Later transitions belong to the save
+    it back on every run. A tab minted for the first time has no placement
+    history, so filing it cannot undo anyone's; one minted again after a close
+    gets its stored folder back first (:func:`_bind_cron_slot`), and the job's
+    folder replaces it. Later transitions belong to the save
     (:func:`move_cron_job_tab`).
 
     A folder the reader deleted while the job still names it leaves the tab
@@ -472,6 +535,23 @@ async def _commit_cron_tab_placement(
     from kiro_crew.dashboard.chat_folders import _slot_meta_txn_lock
     from kiro_crew.dashboard.chat_utils import slot_history_key
 
+    # A mate's home holds only that mate's sessions: a job's tab runs on the
+    # job's store, so it is filed there only when that store is the mate's.
+    if chat_folder_refuses_store(state, placed, str(getattr(slot, "memory_store", "") or "")):
+        logger.info("Cron '%s': chat folder %s is a Bot's; tab not moved", job.name, placed)
+        try:
+            sel().log_api_access(
+                caller=f"cron:{job.id}",
+                operation="cron.chat_folder_placement",
+                outcome="denied",
+                source="cron",
+                resources=f"job={job.id},slot={slot.key},chat_folder_id={placed}",
+                error="mate_home_locked",
+            )
+        except Exception:
+            logger.debug("SEL logging failed for a refused cron tab placement", exc_info=True)
+        return False
+
     async with _slot_meta_txn_lock(state):
         slot.folder_id = placed
         authorized_history_key = slot_history_key(slot)
@@ -495,7 +575,8 @@ async def _commit_cron_tab_placement(
             )
         if not committed:
             if getattr(slot, "folder_id", "") == placed:
-                slot.folder_id = restore_to
+                # `restore_to` can be deleted while the save awaits: never back into it.
+                slot.folder_id = restore_to if chat_folder_exists(state, restore_to) else ""
             logger.warning("Cron '%s': folder placement of %s did not commit", job.name, slot.key)
         state.push_slots_update()
         return committed
@@ -513,7 +594,9 @@ def persist_cron_chat_folder(state: DashboardState, job: "CronJob", slot: Any) -
     if not target:
         return
     task = asyncio.create_task(
-        _commit_cron_tab_placement(state, job, slot, placed=target, restore_to="")
+        _commit_cron_tab_placement(
+            state, job, slot, placed=target, restore_to=getattr(slot, "folder_id", "")
+        )
     )
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)
@@ -536,16 +619,80 @@ async def move_cron_job_tab(
     slot = state.get_slot(f"cron-{job.id}")
     if slot is None or getattr(slot, "folder_id", "") != previous_folder_id:
         return
+    # The save route refuses a move out of a mate's home; re-checked here
+    # because the tree can change between that check and this move.
+    if chat_folder_refuses_store(
+        state, previous_folder_id, str(getattr(slot, "memory_store", "") or "")
+    ):
+        logger.info("Cron '%s': tab sits in a Bot's folder; not moved out", job.name)
+        return
     await _commit_cron_tab_placement(
         state, job, slot, placed=new_folder_id, restore_to=previous_folder_id
     )
 
 
+def cron_tab_workspace(job: "CronJob") -> str:
+    """The workspace the job's agent is bound to, which its tab belongs in; ``""`` if unknown.
+
+    A run executes in its agent's workspace (``cron_fire._resolve_cron_agent``),
+    and ``session_create`` admits a child only in the caller tab's workspace,
+    checked against the agent that would answer. A tab in any other workspace
+    makes every child of the run refuse with ``agent_workspace_mismatch``.
+    Resolved the way that check resolves it (``resolve_agent_bindings``, then
+    ``_workspace_name_for_dir``), on the config the gateway has applied; a
+    member job names its member by the captured id. Reads ``config.json`` only
+    when no applied config is published (the CLI, a test).
+    """
+    from kiro_crew.config import live
+    from kiro_crew.config.loader import (
+        KiroCrewConfig,
+        _workspace_name_for_dir,
+        resolve_agent_bindings,
+    )
+
+    member = job.member_id if isinstance(job.member_id, str) else ""
+    try:
+        cfg = live.snapshot() or KiroCrewConfig.load()
+        bindings = resolve_agent_bindings(
+            cfg,
+            member or job.agent_id or None,
+            validate_memory_files=False,
+            selection_kind="member" if member else "",
+        )
+        return _workspace_name_for_dir(cfg, bindings.workspace_dir)
+    except Exception:
+        logger.warning("Cron '%s': agent workspace unresolved; tab left as is", job.id)
+        return ""
+
+
+def _place_cron_tab(slot: Any, workspace: str) -> None:
+    """Put the job's tab in *workspace*; an unknown one (``""``) leaves it where it is.
+
+    A found tab is moved too: one minted in ``default`` or restored there, and one
+    whose agent was rebound to another workspace, follows its agent on the next
+    bind. Marked dirty so the move reaches the metadata line.
+    """
+    if workspace and slot.workspace != workspace:
+        slot.workspace = workspace
+        slot._dirty = True
+
+
+def _place_job_store_and_workspace(slot: Any, job: "CronJob", workspace: str | None) -> None:
+    """Give the job's tab the job's memory store, when it names one, and its workspace."""
+    if job.memory_store:
+        slot.memory_store = job.memory_store
+    _place_cron_tab(slot, cron_tab_workspace(job) if workspace is None else workspace)
+
+
 def _bind_cron_slot(
     state: DashboardState,
     job: "CronJob",
-    history: list[dict[str, Any]] | None,
+    history: list[dict[str, Any]] | CronTabRows | None,
     dismissed: object = _DISMISSED_UNREAD,
+    *,
+    session_key: str = "",
+    workspace: str | None = None,
+    stored_line: Mapping[str, Any] | None = None,
 ) -> Any | None:
     """Create-or-find the job's dashboard slot, bind its identity, publish it.
 
@@ -557,29 +704,50 @@ def _bind_cron_slot(
     hydration without the link would re-run on every bind. Keeping both under
     the one unlink guard makes every caller after the first an idempotent
     no-op, which is what lets the injection run unchanged after a pre-create.
+
+    ``session_key`` names one run's own session (``new_chat_per_run``): the tab
+    is then that run's, ``cron-<id>-<run>``, linked to ``cron:<id>:<run>`` and
+    titled with the run's stamp. Empty means the job's one ``cron:{id}`` tab.
+
+    ``workspace`` is the job agent's workspace (:func:`cron_tab_workspace`) when
+    the caller resolved it off the loop; ``None`` resolves it here.
+
+    ``stored_line`` is the transcript's readable metadata line
+    (:func:`stored_cron_line`), read off the loop by the caller. A tab minted
+    again after a close is filed back in its folder and takes its pin, tags,
+    colour and project directory, so its first save does not write the tab
+    unfiled, unmarked or without its directory over the person's choices; the
+    job's own folder still wins.
     """
-    # An app-owned slot under the job's key is never adopted: linking it would
-    # hand the app the job's transcript. Nothing is bound or surfaced instead.
-    if app_holds_gateway_key(state, f"cron-{job.id}", "cron.bind_slot"):
+    link_key = session_key or f"cron:{job.id}"
+    name = cron_tab_name(link_key)
+    # A slot an app owns or a script cron opened under the job's key is never
+    # adopted: linking it would hand that holder the job's transcript. Nothing is
+    # bound or surfaced instead.
+    if app_holds_gateway_key(state, name, "cron.bind_slot"):
         return None
     # Whether this call MINTS the tab decides whether it is filed into the job's
     # chat folder (see the end): a tab found in the table -- filed, unfiled or
     # dragged somewhere by the reader -- is left exactly where it is.
-    minted = state.get_slot(f"cron-{job.id}") is None
+    minted = state.get_slot(name) is None
     slot = state.get_or_create_slot(
-        name=f"cron-{job.id}",
+        name=name,
         agent=job.member_id or job.agent_id or "",
         # A cron result is the job's output, not something the person typed.
         # A USER label would expose it to any app holding `slots:user`.
         origin=SlotOrigin.CRON,
     )
-    slot.title = f"Cron: {_safe_job_name(job)}"
+    slot.title = f"Cron: {_safe_job_name(job)}{run_stamp(job) if session_key else ''}"
+    # Pinned, as a reload restores it, so the auto-titler never renames the tab
+    # after its first user row: this run's header with its hidden marker.
+    slot._titled = True
+    slot._title_origin = "user"
     # A provider-template alias on a legacy V1 job cannot authorize a private
     # member. Private cron dispatch publishes its protected session binding;
     # follow-up turns must use that binding instead of minting one from agent_id.
     slot._memory_assignment_from_history = True
-    if job.memory_store:
-        slot.memory_store = job.memory_store
+    if not minted:
+        _place_job_store_and_workspace(slot, job, workspace)
     if not slot.linked_session_key:
         # Bind + hydrate ALWAYS, so injected results and follow-up turns route to
         # the same ``cron:{id}`` transcript (splitting the binding on a transient
@@ -589,19 +757,31 @@ def _bind_cron_slot(
         # full save CARRIES the on-disk dismissed line forward rather than
         # serializing its empty in-memory set and erasing the real tombstones. A
         # later readable restore clears the flag. Link + hydration move together.
-        slot.linked_session_key = f"cron:{job.id}"
+        slot.linked_session_key = link_key
+        # ``stored_line`` is the ``cron:{id}`` line, so a run's own tab takes nothing.
+        if link_key == f"cron:{job.id}":
+            take_stored_created_at(slot, stored_line)
         # A cron link is exempt from the channel class, so this records nothing in
         # practice. It is here so EVERY assignment site reaches the recorder and the
         # derived pin needs no exception for this one.
         note_crew_log_class(state, slot)
-        hydrate_slot_from_history(slot, history or [])
+        from kiro_crew.dashboard.transcript_binding import (
+            bind_transcript,
+            mark_turn_timeout_unread,
+        )
+
+        bind_transcript(state, slot)
+        rows, hidden = history if isinstance(history, tuple) else (history or [], (0, 0))
+        hydrate_slot_from_history(slot, rows, hidden)
         # The tab's own turn time limit lives on the transcript's metadata line,
         # which this bind does not read. Until restore_cron_turn_timeout reads
         # it, the slot's saves carry the on-disk value forward rather than
         # writing "follow the global limit" over it; a reused slot's limit from
         # a prior binding is dropped for the same reason.
-        slot.turn_timeout_secs = None
-        slot._turn_timeout_hydrated = False
+        mark_turn_timeout_unread(state, slot)
+        # The chips-off switch is on that line too: until
+        # restore_cron_turn_timeout's read restores it, saves write the stored value back.
+        _mark_source_links_off_unread(slot)
         if dismissed is not _DISMISSED_UNREAD:
             _restore_dismissed_source_links(slot, dismissed)
         else:
@@ -617,6 +797,14 @@ def _bind_cron_slot(
             slot._dismissed_source_links = set()
             slot.invalidate_source_links()
             slot._dismissed_hydrated = False
+    if minted:
+        # After the join: a new tab beside a live tab on the job's transcript would
+        # otherwise take that tab's agent unit. The job's agent comes with the
+        # namespace and stamp a cron tab holds, as one unit.
+        job_agent = job.member_id or job.agent_id or ""
+        if job_agent:
+            slot.agent, slot.agent_kind, slot.crew_mode_agent = job_agent, "", ""
+        _place_job_store_and_workspace(slot, job, workspace)
     # Publish the (possibly just-created) tab to the dashboard-surface registry
     # BEFORE anything routes against it. Every gate that asks "does this session
     # have a tab?" — dashboard_slot_key for sub-agent event routing and
@@ -628,6 +816,7 @@ def _bind_cron_slot(
 
     _sync_dashboard_slots(state)
     if minted:
+        seed_minted_cron_tab(state, slot, stored_line or {})
         persist_cron_chat_folder(state, job, slot)
     return slot
 
@@ -661,10 +850,13 @@ def inject_cron_result_to_dashboard(
     result_text: str,
     *,
     include_prompt: bool = True,
-    history: list[dict[str, Any]] | None,
+    history: list[dict[str, Any]] | CronTabRows | None,
     dismissed: object = _DISMISSED_UNREAD,
     context_reading: dict[str, Any] | None = None,
     turn_stats: dict[str, Any] | None = None,
+    session_key: str = "",
+    stored_line: Mapping[str, Any] | None = None,
+    run_ts: float | None = None,
 ) -> None:
     """Inject cron result into linked dashboard chat slot (shared by to-chat and auto-inject).
 
@@ -677,22 +869,25 @@ def inject_cron_result_to_dashboard(
     :func:`prefetch_cron_history`; a sync caller must read it itself and own the
     blocking cost.
 
-    ``None`` is legal and means "the injection will not need it" -- the state
-    :func:`prefetch_cron_history` skips its read in. It cannot mean a lost
-    hydration, because the only state that consumes ``history`` is an unlinked
-    slot, and the only writer of ``linked_session_key`` for a cron slot is
-    :func:`_bind_cron_slot` — shared by this function and the run-start
-    pre-create (:func:`ensure_cron_slot`), both of which hydrate in the same
-    step that links. A slot that is already linked was hydrated when it was
-    linked, whichever path did it.
+    It is :func:`prefetch_cron_history`'s :data:`CronTabRows` or a plain row list,
+    which hides nothing. ``None`` is legal and means "the injection will not need
+    it" -- the state :func:`prefetch_cron_history` skips its read in. It cannot mean
+    a lost hydration, because the only state that consumes ``history`` is an
+    unlinked slot, and the only writer of ``linked_session_key`` for a cron slot is
+    :func:`_bind_cron_slot` — shared by this function and the run-start pre-create
+    (:func:`ensure_cron_slot`), both of which hydrate in the same step that links. A
+    slot that is already linked was hydrated when it was linked, whichever path did
+    it.
 
     Writes the run as a PAIR: the job's own prompt as a ``user`` row, then the
     result as an ``assistant`` row, both headed by :func:`run_stamp`. The
     executor streams the prompt straight to the provider and never persists it,
     so without the user row a follow-up turn replays a stack of results with
     nothing saying what any of them was asked -- it cannot tell which run the
-    person in front of it is answering. The pair is written only when the run produced a
-    result, so neither row can appear without its counterpart.
+    person in front of it is answering. The pair is written only when there is a
+    result row to write (for a run that ended without one, the ending text
+    :func:`~kiro_crew.dashboard.cron_run_ending.inject_cron_run_ending_to_dashboard`
+    hands in), so neither row can appear without its counterpart.
 
     ``include_prompt`` is False for a caller that is RE-SURFACING an older
     result rather than delivering a fresh one (``/to-chat``). Only the run that
@@ -714,8 +909,23 @@ def inject_cron_result_to_dashboard(
     ``turn_stats`` is the run's ``meta.turn_stats`` (``chat_runner.turn_stats_meta``),
     stamped on the result row so the chat footer shows the run's usage the same
     way it does for a chat turn. ``None`` (the to-chat replay path) stamps nothing.
+
+    ``session_key`` is a ``new_chat_per_run`` run's own key: the run lands in
+    its own tab and transcript (see :func:`_bind_cron_slot`). Empty means the
+    job's ``cron:{id}`` tab.
+
+    ``stored_line`` is :func:`_bind_cron_slot`'s: the line a tab minted again
+    takes its folder, pin, tags, colour and project directory from.
+
+    ``run_ts`` is the epoch that identifies a run which recorded no result
+    (:mod:`kiro_crew.dashboard.cron_run_ending`). The job's
+    ``last_result_ts`` and stamp still belong to an earlier run then, so the
+    pair is stamped and marked from ``run_ts`` instead. ``None`` uses the
+    job's own.
     """
-    slot = _bind_cron_slot(state, job, history, dismissed)
+    slot = _bind_cron_slot(
+        state, job, history, dismissed, session_key=session_key, stored_line=stored_line
+    )
     if slot is None:
         return
     safe_name = _safe_job_name(job)
@@ -725,6 +935,42 @@ def inject_cron_result_to_dashboard(
     # under a single ``atomic_appends`` hold -- see the flush for why.
     durable_rows: list[tuple[str, str, str, str | None]] = []
     durable_meta: list[dict[str, Any] | None] = []
+    # Where the transcript these rows go to stores its pictures. Derived from the
+    # name alone: this runs on the event loop, so it touches no file.
+    sessions_dir = getattr(state.conversation_log, "_dir", None)
+    durable_stem = transcript_stem(session_key or f"cron:{job.id}")
+    # The transcript rows the caller read. A tab minted from them holds only the
+    # newest ``CRON_TAB_HYDRATE_ROWS``, so a row already written can be missing
+    # from ``slot.messages``.
+    read_rows = history[0] if isinstance(history, tuple) else (history or [])
+    # This run's identity, set below once there is a result; "" for a job with
+    # no ``last_result_ts``, whose repeat check then stays on the window.
+    marker = ""
+
+    def _shown(msg: dict[str, Any], role: str, content: str) -> bool:
+        """Whether *msg* already is the row *role*/*content*.
+
+        A saved row's pictures name the transcript's stored copy (the slot save
+        writes it back into the live row, and a tab hydrated from disk reads it),
+        while a re-surfaced ``job.last_result`` names the path the run wrote. So
+        two rows that differ only there are one row
+        (:func:`~kiro_crew.chat_attachments.same_text_modulo_images`).
+        """
+        existing = msg.get("content")
+        if existing == content:
+            return True
+        # A row without this run's ``marker`` is another run's: skip
+        # it before the picture-aware compare, which runs here on the event loop.
+        if marker and isinstance(existing, str) and marker not in existing:
+            return False
+        return (
+            msg.get("role") == role
+            and isinstance(existing, str)
+            and isinstance(sessions_dir, Path)
+            and same_text_modulo_images(
+                existing, content, sessions_dir=sessions_dir, stem=durable_stem
+            )
+        )
 
     def _reflect(role: str, content: str, cls: str, meta: dict[str, Any] | None = None) -> None:
         """Put one row in the live slot and queue it for the durable write.
@@ -732,7 +978,9 @@ def inject_cron_result_to_dashboard(
         ``meta`` rides the append itself, so the live broadcast carries it too,
         and the durable copy, so a restart before the slot save keeps it.
         """
-        if any(msg.get("content") == content for msg in slot.messages):
+        # The transcript newest first: a re-surfaced result is usually its last row.
+        on_disk = reversed(read_rows) if marker else ()
+        if any(_shown(msg, role, content) for msg in itertools.chain(slot.messages, on_disk)):
             return
         # The durable copy must carry the SAME ``meta.mid`` the window copy is
         # minted (read off the append's return via ``row_mid``): an id-less
@@ -752,9 +1000,8 @@ def inject_cron_result_to_dashboard(
         the dashboard conversation_log, and slot.append only updates the
         in-memory slot. Without this, chat_runner.build_session_replay reads an
         empty cron:{id} log and the follow-up agent opens with no memory of the
-        run the user is looking at. The stable linked key (cron:{id}) covers
-        both persistent and stateless crons, since the slot always links there
-        regardless of the per-run execution key.
+        run the user is looking at. Written under the job's ``cron:{id}``, or a
+        ``new_chat_per_run`` run's own ``cron:{id}:{run}``.
 
         ONE grouped write, not one per row: a run writes a prompt row AND a
         result row, and dispatching them separately hands two worker threads two
@@ -775,16 +1022,20 @@ def inject_cron_result_to_dashboard(
             return
         append_rows_if_absent_off_loop(
             state.conversation_log,
-            f"cron:{job.id}",
+            session_key or f"cron:{job.id}",
             durable_rows,
             agent=job.agent_id or None,
             row_meta=durable_meta,
         )
 
     if result_text:
-        stamp = run_stamp(job)
-        # Identity, separate from the displayed stamp -- see run_marker.
-        marker = run_marker(job)
+        if run_ts is None:
+            stamp = run_stamp(job)
+            # Identity, separate from the displayed stamp -- see run_marker.
+            marker = run_marker(job)
+        else:
+            stamp = job._render_run_stamp(run_ts)
+            marker = _marker_at(job.id, run_ts)
         # Prompt first, so the transcript reads in the order it happened and a
         # replay pairs each result with the instruction that produced it. Gated
         # on the result: a lone prompt row would be a run boundary with nothing
@@ -821,10 +1072,15 @@ def inject_cron_result_to_dashboard(
             else:
                 header_marker = marker
                 prompt_body = safe_prompt
+            # Admission is loaded only on delivery, not on the gateway boot path.
+            from kiro_crew.shared_crew.admission_gate import AUTOMATION_PRINCIPAL
+            from kiro_crew.shared_crew.attribution import stamp_principal_author
+
             _reflect(
                 "user",
                 f"# Cron Run: {safe_name}{stamp}{header_marker}\n\n{prompt_body}",
                 "msg msg-u",
+                meta=stamp_principal_author({}, AUTOMATION_PRINCIPAL),
             )
         safe_result, _ = redact_exfiltration_urls(result_text)
         safe_result, _ = redact_credentials(safe_result)
@@ -851,13 +1107,319 @@ def inject_cron_result_to_dashboard(
     state.push_slots_update()
 
 
-def _app_owned(slot: Any) -> bool:
-    """Whether *slot* carries an owner app, which the cron binder never adopts."""
-    owner = getattr(slot, "_app", "") if slot is not None else ""
-    return isinstance(owner, str) and bool(owner)
+#: The pending-context source a target-chat result's note is queued under.
+CRON_TARGET_NOTE_SOURCE = "cron"
+
+#: Ends a result clipped to fit a held note.
+_TARGET_NOTE_CLIPPED = "\n\n[Result shortened; the job's own tab has all of it.]"
 
 
-async def prefetch_cron_history(state: DashboardState, job_id: str) -> list[dict[str, Any]] | None:
+async def post_result_to_target_session(
+    state: DashboardState, job: "CronJob", result_text: str
+) -> bool:
+    """Post a run's result into the chat the job was created to target.
+
+    ``job.target_session_key`` is a ``dashboard:<slot>`` key that
+    ``POST /api/crons`` accepted. This is a copy, not a move: the job keeps its
+    own tab, its ``cron:{id}`` session and its identity, and the chat gets only
+    the result, never the prompt row. The result goes through the slot-note
+    door (:func:`~kiro_crew.dashboard.chat_handlers.deliver_note`) with
+    ``durable=True``: it renders as a note bubble, its context half reaches the
+    chat's next turn, and a chat mid-turn gets it when that turn ends, from a
+    hold that survives a restart. Delivery rechecks that the chat still belongs
+    to the job's captured member.
+
+    A chat that is not loaded is loaded from its transcript first. One the
+    person closed stays closed (``adopt_closed`` is left off): a delivery does
+    not reopen a chat. Returns whether the note was accepted (written, or held
+    durably); a chat that is gone, closed, or now shows another conversation,
+    or a note the hold refuses, costs the copy, never the run.
+    """
+    key = job.target_session_key
+    if not isinstance(key, str) or not key.startswith("dashboard:"):
+        return False
+    slot_name = key.removeprefix("dashboard:")
+    if not slot_name or slot_name == cron_tab_name(f"cron:{job.id}"):
+        return False
+    slot = state.get_slot(slot_name)
+    if slot is None:
+        # Body-scope: chat_persistence imports this module's neighbours at load.
+        from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
+
+        slot = await rehydrate_slot_from_history_async(state, slot_name)
+        if slot is None:
+            return False
+    if getattr(slot, "window_pending", False) is True:
+        from kiro_crew.dashboard.state import load_window_off_loop
+
+        await load_window_off_loop(slot)
+    # Body-scope: keeps session-record I/O and the note door off this module's import path.
+    from kiro_crew.dashboard.chat_handlers import NoteDelivery, deliver_note
+    from kiro_crew.dashboard.slot_buffers import MAX_DEFERRED_NOTE_CHARS
+    from kiro_crew.execution_context import read_session_execution
+
+    execution = await asyncio.to_thread(read_session_execution, key)
+    if state.get_slot(slot_name) is not slot:
+        return False
+    session_member = (execution.member_id if execution is not None else None) or ""
+    if session_member != (job.member_id or ""):
+        return False
+    if not shows_own_dashboard_session(slot, key) or _held_by_another(slot):
+        return False
+    safe_result, _ = redact_exfiltration_urls(result_text)
+    safe_result, _ = redact_credentials(safe_result)
+    content = (
+        f"# Cron Job Result: {_safe_job_name(job)}{run_stamp(job)}{run_marker(job)}\n\n"
+        f"{safe_result}"
+    )
+    if len(content) > MAX_DEFERRED_NOTE_CHARS:
+        # shortcut: a held note is capped, so a long result is cut; the job's tab
+        # keeps it whole. Raise the cap for cron notes if people miss the tail.
+        keep = MAX_DEFERRED_NOTE_CHARS - len(_TARGET_NOTE_CLIPPED)
+        content = content[:keep] + _TARGET_NOTE_CLIPPED
+    held = getattr(slot, "_deferred_notes", None) or ()
+    if any(msg.get("content") == content for msg in slot.messages) or any(
+        isinstance(note, dict) and note.get("content") == content for note in held
+    ):
+        return False
+    # Body-scope, as slot_note's route imports it: the session-control facade.
+    from kiro_crew.dashboard.session_control import _has_channel_mirror
+
+    # Nothing suspends between the checks above and deliver_note's first write.
+    # A chat mirrored to a channel gets the visible note only: its next turn's
+    # reply is republished there, so the result must not shape that turn.
+    delivery = await deliver_note(
+        state,
+        slot,
+        content=content,
+        source=CRON_TARGET_NOTE_SOURCE,
+        durable=True,
+        context_withheld=_has_channel_mirror(state, slot),
+    )
+    if not isinstance(delivery, NoteDelivery):
+        logger.info(
+            "Cron '%s': target chat refused the note (%s)",
+            _safe_job_name(job),
+            getattr(delivery, "status", "?"),
+        )
+        return False
+    return True
+
+
+def shows_own_dashboard_session(slot: Any, key: str) -> bool:
+    """Whether *slot* runs on and stores to the dashboard session *key* itself.
+
+    Both keys must match: a channel-born slot surfaced unbound has an empty
+    ``linked_session_key`` and a ``dashboard:`` session key, yet its transcript
+    is the channel's (:func:`slot_history_key`), so a write would land there.
+    """
+    return effective_session_key(slot) == key and slot_history_key(slot) == key
+
+
+def _held_by_another(slot: Any) -> bool:
+    """Whether an app or a script cron holds *slot*, which the cron binder never adopts."""
+    return bool(gateway_key_holder(slot)[0])
+
+
+#: The ``closed_id`` of the close the person made with the tab's own close button.
+PERSON_CLOSE_KEY = "person_close_id"
+
+
+def note_person_close(log: "ConversationLog", key: str) -> None:
+    """Mark the close stamped on *key*'s line as the person's own.
+
+    Only such a close lets :func:`start_fresh_cron_tab` reopen a job tab empty:
+    the idle sweep, a bulk archive and an agent's close stamp ``closed`` the same
+    way and must not hide the person's history. Keyed by the close's
+    ``closed_id``, so a later close nobody marked does not inherit it.
+    """
+    meta, readable = log.get_metadata_status(key)
+    closed_id = meta.get("closed_id") if readable and meta.get("closed") else None
+    if isinstance(closed_id, str) and closed_id:
+        log.update_metadata_if(
+            key,
+            {PERSON_CLOSE_KEY: closed_id},
+            lambda current: current.get("closed_id") == closed_id,
+        )
+
+
+async def note_cron_tab_closed_by_person(state: DashboardState, slot: Any) -> None:
+    """Off-loop :func:`note_person_close` for a cron tab the person just closed."""
+    key = getattr(slot, "linked_session_key", "")
+    # Every other tab's close returns before the log is touched.
+    if not isinstance(key, str) or not key.startswith("cron:") or state.conversation_log is None:
+        return
+    try:
+        await asyncio.to_thread(note_person_close, state.conversation_log, key)
+    except Exception:
+        logger.warning(
+            "Cron tab %s: its close could not be marked as the person's", key, exc_info=True
+        )
+
+
+def start_fresh_cron_tab(log: "ConversationLog", job_id: str) -> bool:
+    """Hide a closed job tab's rows from the tab a run is about to reopen; True once hidden.
+
+    The ``on_tab_close="fresh"`` step, run off the loop right before the mint. It
+    acts only on a close the person made (:func:`note_person_close`), so an idle
+    sweep, a bulk archive, an agent's close or a restart never empties a tab. The
+    floor is the newest row's ``ts`` (``display_floor``), written only while that
+    close is still the line's latest. The rows stay in the transcript, and the ones
+    the floor newly hides are copied to a History chat of their own
+    (:func:`_copy_hidden_rows_to_history`), kept only if the floor lands. Both
+    writes run under the transcript's lock, so a History resume of the closed tab
+    either reopens it first, and nothing is hidden or copied, or waits for them.
+    """
+    key = f"cron:{job_id}"
+    with log._locked(key):
+        meta, readable = log.get_metadata_status(key)
+        closed_id = meta.get("closed_id") if readable and meta.get("closed") else None
+        # A close with no id (an older build's, or a failed resume's restored stamp)
+        # cannot be the person's.
+        if not isinstance(closed_id, str) or not closed_id:
+            return False
+        if meta.get(PERSON_CLOSE_KEY) != closed_id:
+            return False
+        rows = log.read_messages_chained_full(key)
+        floor = latest_transcript_ts(*(row.get("ts") for row in rows[-1:]))
+        if floor is None:
+            return False
+        shown_floor = meta.get(DISPLAY_FLOOR_KEY)
+        if isinstance(shown_floor, str) and shown_floor:
+            rows = clip_to_floor(rows, 0, shown_floor)[0]
+        copy_key = _copy_hidden_rows_to_history(log, key, meta, rows)
+
+        def same_close(current: dict[str, Any]) -> bool:
+            return bool(current.get("closed")) and current.get("closed_id") == closed_id
+
+        floored = False
+        try:
+            floored = log.update_metadata_if(key, {DISPLAY_FLOOR_KEY: floor}, same_close)
+        finally:
+            if copy_key and not floored:
+                _drop_history_copy(log, copy_key)
+        return floored
+
+
+#: What a History copy of a job tab's hidden rows keeps from the tab's line: what
+#: the conversation is, never the live tab's state. Its identity is bound apart.
+_HISTORY_COPY_FIELDS = (
+    "title",
+    "title_origin",
+    "agent",
+    "agent_kind",
+    "model",
+    "workspace",
+    "project",
+    "origin",
+    "folder_id",
+)
+
+
+def _copy_hidden_rows_to_history(
+    log: "ConversationLog", key: str, meta: dict[str, Any], rows: list[dict[str, Any]]
+) -> str:
+    """Copy *rows*, which a fresh reopen of *key*'s tab hides, to a closed History chat.
+
+    Returns the chat's key, or ``""`` when no row is a message. The chat is a
+    ``cron:<id>:<8 hex>`` transcript linked to itself and tagged ``cron_run="tab"``,
+    like a per-run tab's, so History lists it, ``run_residue`` keeps it and a resume
+    opens it as a tab of its own. It takes the rows a fork takes (a run's cron notice
+    too), and the job's execution identity through the fork binder, so it runs as
+    the job's agent and is no less private than the job's tab. A failure removes
+    what was written and raises, so the caller hides nothing.
+    """
+    if not any(row.get("role") in ("user", "assistant") for row in rows):
+        return ""
+    from kiro_crew.dashboard.chat_fork import (
+        _bind_fork_execution,
+        _fork_copies,
+        _fork_execution_context,
+        _own_stored_pictures,
+    )
+    from kiro_crew.dashboard.slot_persistence.metadata_line import close_identity
+
+    copied = [_history_copy_row(row) for row in rows if _fork_copies(row)]
+    source = (
+        key,
+        str(meta.get("agent") or ""),
+        str(meta.get("memory_store") or ""),
+        str(meta.get("memory_mode") or "persistent"),
+        str(meta.get("agent_kind") or ""),
+    )
+    execution = _fork_execution_context(*source)
+    copy_key = f"{key}:{uuid.uuid4().hex[:8]}"
+    try:
+        # The line first, then the identity, then the rows: no row is ever on disk
+        # under a line that does not yet carry the tab's memory mode and close.
+        log.update_metadata(
+            copy_key,
+            {
+                **{field: meta[field] for field in _HISTORY_COPY_FIELDS if field in meta},
+                "memory_mode": execution.memory_mode,
+                "linked_session_key": copy_key,
+                "cron_run": "tab",
+                "closed": True,
+                "closed_at": time.time(),
+                "closed_id": close_identity(True),
+            },
+        )
+        _bind_fork_execution(source, copy_key, execution)
+        # A result's picture sits in the job transcript's folder, which deleting the
+        # job's chat purges; the copy outlives that, as a fork outlives its source.
+        # A row's variants (the replies Regenerate kept) show pictures there too.
+        # Shallow copies, so writing the owned texts back leaves the source rows as they are.
+        copied = [dict(row) for row in copied]
+        entries: list[dict[str, Any]] = list(copied)
+        for row in copied:
+            if isinstance(row.get("variants"), list):
+                row["variants"] = [dict(v) if isinstance(v, dict) else v for v in row["variants"]]
+                entries += [v for v in row["variants"] if isinstance(v, dict)]
+        pictured = [
+            e for e in entries if isinstance(e.get("content"), str) and "![" in e["content"]
+        ]
+        if pictured:
+            owned = _own_stored_pictures(log, copy_key, key, [e["content"] for e in pictured])
+            for entry, content in zip(pictured, owned):
+                entry["content"] = content
+        log.rewrite_session(copy_key, copied)
+    except BaseException:
+        _drop_history_copy(log, copy_key)
+        raise
+    return copy_key
+
+
+def _history_copy_row(row: dict[str, Any]) -> dict[str, Any]:
+    """*row* as a History copy stores it: an agent's text redacted, as a fork redacts it."""
+    if row.get("role") == "user" or not isinstance(row.get("content"), str):
+        return row
+    content, _ = redact_exfiltration_urls(row["content"])
+    content, _ = redact_credentials(content)
+    return {**row, "content": content}
+
+
+def _drop_history_copy(log: "ConversationLog", copy_key: str) -> None:
+    """Remove a History copy whose floor did not land; logged, never raised."""
+    from kiro_crew.execution_context import clear_session_execution
+
+    try:
+        clear_session_execution(copy_key)
+        log.delete_session(copy_key)
+    except Exception:
+        logger.warning("Cron tab copy %s could not be removed", copy_key, exc_info=True)
+
+
+def read_cron_tab_rows(log: "ConversationLog", key: str) -> CronTabRows:
+    """*key*'s rows for hydrating its tab: without those its display floor hides."""
+    rows = log.read_messages(key)
+    floor = read_display_floor(log, key)
+    shown, start, _ = clip_to_floor(rows, 0, floor) if floor else (rows, 0, False)
+    return shown, (start, durable_row_count(rows[:start]))
+
+
+async def prefetch_cron_history(
+    state: DashboardState, job_id: str, session_key: str = "", *, fresh: bool = False
+) -> CronTabRows | None:
     """Off-loop read of the ``cron:{id}`` transcript for the injection above.
 
     :func:`inject_cron_result_to_dashboard` is synchronous and hydrates a
@@ -870,16 +1432,33 @@ async def prefetch_cron_history(state: DashboardState, job_id: str) -> list[dict
     slot already exists AND is already linked, because that is exactly the state
     in which the injection does not consume ``history`` at all. ``None`` is a
     legal value for the parameter, so the skip needs no special handling at the
-    call site. Also skipped when an app owns the slot under that key: the binder
+    call site. Also skipped when an app or a script cron holds the slot under that key: the binder
     stands down there (``slot_ownership.app_holds_gateway_key``) and consumes
-    nothing either.
+    nothing either. ``session_key`` reads one ``new_chat_per_run`` run's
+    transcript instead of the job's.
+
+    ``fresh`` is the job's ``on_tab_close="fresh"``: when it is about to mint the
+    job's own tab after the person closed it, :func:`start_fresh_cron_tab` hides
+    the old rows and the tab is hydrated with none. Rows an earlier fresh reopen
+    hid are never hydrated either; :func:`read_cron_tab_rows` counts them so the
+    tab's saves keep them as its frozen prefix.
     """
     if state.conversation_log is None:
         return None
-    slot = state.get_slot(f"cron-{job_id}")
-    if slot is not None and (slot.linked_session_key or _app_owned(slot)):
+    history_key = session_key or f"cron:{job_id}"
+    slot = state.get_slot(cron_tab_name(history_key))
+    if slot is not None and (slot.linked_session_key or _held_by_another(slot)):
         return None
-    return await asyncio.to_thread(state.conversation_log.read_messages, f"cron:{job_id}")
+    if fresh and not session_key and slot is None:
+        try:
+            await asyncio.to_thread(start_fresh_cron_tab, state.conversation_log, job_id)
+        except Exception:
+            logger.warning(
+                "Cron %s: its closed tab could not start fresh; it keeps its history",
+                job_id,
+                exc_info=True,
+            )
+    return await asyncio.to_thread(read_cron_tab_rows, state.conversation_log, history_key)
 
 
 async def prefetch_cron_dismissed(state: DashboardState, job_id: str) -> object:
@@ -906,8 +1485,8 @@ async def prefetch_cron_dismissed(state: DashboardState, job_id: str) -> object:
     slot_name = f"cron-{job_id}"
     history_key = f"cron:{job_id}"
     slot = state.get_slot(slot_name)
-    if _app_owned(slot):
-        # The binder stands down on an app-owned slot; nothing to restore into.
+    if _held_by_another(slot):
+        # The binder stands down on such a slot; nothing to restore into.
         return _DISMISSED_UNREAD
     binding = slot.linked_session_key if slot is not None else ""
     if slot is not None and binding and (binding != history_key or slot._dismissed_hydrated):
@@ -937,6 +1516,55 @@ async def prefetch_cron_dismissed(state: DashboardState, job_id: str) -> object:
         _restore_dismissed_source_links(slot, dismissed)
         slot.invalidate_source_links()
     return dismissed
+
+
+async def stored_cron_line(state: DashboardState, job_id: str) -> dict[str, Any]:
+    """Off-loop read of the job's closed tab's metadata line; ``{}`` if unread.
+
+    Read only while the job has no tab, the one case :func:`_bind_cron_slot`
+    mints it and needs the line's folder, pin, tags, colour and project
+    directory. A failed or unreadable read answers ``{}``: the tab lands unfiled
+    and unmarked.
+    """
+    log = state.conversation_log
+    if log is None or state.get_slot(f"cron-{job_id}") is not None:
+        return {}
+    try:
+        meta, readable = await asyncio.to_thread(log.get_metadata_status, f"cron:{job_id}")
+    except Exception:
+        return {}
+    return meta if readable and isinstance(meta, dict) else {}
+
+
+def take_stored_created_at(slot: Any, line: Mapping[str, Any] | None) -> None:
+    """Give a tab just linked to the job's transcript that transcript's ``created_at``.
+
+    A tab opened again after a close binds the same transcript, so it shows the
+    same creation time, not the moment the tab was built.
+    """
+    created = (line or {}).get("created_at")
+    if isinstance(created, str) and created:
+        slot.created_at = created
+
+
+def seed_minted_cron_tab(state: DashboardState, slot: Any, line: Mapping[str, Any]) -> None:
+    """File a just-minted cron tab and mark it as the closed tab's *line* left it.
+
+    A folder deleted since, or one this tab's store may not sit in, is dropped:
+    the tab lands unfiled, as it does for the job's own folder. The line's
+    project directory is seeded as a restore seeds it: a live alias's one wins.
+    """
+    folder = line.get("folder_id")
+    memory_store = str(getattr(slot, "memory_store", "") or "")
+    if (
+        isinstance(folder, str)
+        and chat_folder_exists(state, folder)
+        and not chat_folder_refuses_store(state, folder, memory_store)
+    ):
+        slot.folder_id = folder
+    if line:
+        seed_tab_marks(state, slot, line)
+        seed_project_line(state, slot, dict(line))
 
 
 async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:
@@ -969,19 +1597,37 @@ async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:
     """
     if not (job.persistent_session and not job.hide_in_chat):
         return
+    # Resolved before the turn starts, so the turn's own session_create meets a
+    # tab in the workspace the turn runs in, an already linked tab included.
+    workspace = await asyncio.to_thread(cron_tab_workspace, job)
     slot = state.get_slot(f"cron-{job.id}")
-    if _app_owned(slot):
-        # Never adopted (see _bind_cron_slot). Returned before any read, and with
-        # no audit row: the result injection records the one refusal per run.
+    if _held_by_another(slot):
+        # Never adopted (see _bind_cron_slot). Returned before any transcript
+        # read, and with no audit row: the result injection records the one
+        # refusal per run.
         return
     if slot is not None and slot.linked_session_key:
+        _place_cron_tab(slot, workspace)
         await prefetch_cron_dismissed(state, job.id)
         await restore_cron_turn_timeout(state, job.id)
         return
-    history = await prefetch_cron_history(state, job.id)
+    history = await prefetch_cron_history(state, job.id, fresh=job.on_tab_close == "fresh")
     dismissed = await prefetch_cron_dismissed(state, job.id)
-    _bind_cron_slot(state, job, history, dismissed)
+    line = await stored_cron_line(state, job.id)
+    _bind_cron_slot(state, job, history, dismissed, workspace=workspace, stored_line=line)
     await restore_cron_turn_timeout(state, job.id)
+
+
+def apply_cron_source_links_off(slot: Any, meta: dict[str, Any]) -> bool:
+    """Restore a bound cron tab's chips-off switch from a READABLE metadata line.
+
+    Fills only a switch still unread: a toggle committed while the read ran is
+    newer than the line in hand, which is then dropped. Returns whether it applied.
+    """
+    if getattr(slot, "_source_links_off_hydrated", True):
+        return False
+    _restore_source_links_off(slot, meta)
+    return True
 
 
 def apply_cron_turn_timeout(slot: Any, meta: dict[str, Any]) -> bool:
@@ -1000,22 +1646,23 @@ def apply_cron_turn_timeout(slot: Any, meta: dict[str, Any]) -> bool:
 
 
 async def restore_cron_turn_timeout(state: DashboardState, job_id: str) -> None:
-    """Off-loop read of a just-bound cron tab's own turn time limit.
+    """Off-loop read of a just-bound cron tab's own turn time limit and chips-off switch.
 
     :func:`_bind_cron_slot` links the tab without reading the transcript's
-    metadata line, so the limit the tab was given before it closed is still on
-    disk only; the tab's saves carry it forward meanwhile. This reads it back
-    once the tab is bound to this job's transcript. A failed or unreadable read,
-    or a tab rebound or already restored while the read ran, leaves the slot as
-    it is, still carrying the on-disk value, and a later bind or run start
-    retries.
+    metadata line, so the limit and the ``source_links_off`` switch the tab had
+    before it closed are still on disk only; the tab's saves carry them forward
+    meanwhile. One read brings both back once the tab is bound to this job's
+    transcript. A failed or unreadable read, or a tab rebound or already restored
+    while the read ran, leaves the slot as it is, still carrying the on-disk
+    values, and a later bind or run start retries. A restored switch that is on
+    republishes the slots frame, which takes the chips off the card.
     """
     log = state.conversation_log
     if log is None:
         return
     slot = state.get_slot(f"cron-{job_id}")
     history_key = f"cron:{job_id}"
-    if slot is None or getattr(slot, "_turn_timeout_hydrated", True):
+    if slot is None or not _cron_line_unread(slot):
         return
     if slot.linked_session_key != history_key:
         return
@@ -1025,13 +1672,28 @@ async def restore_cron_turn_timeout(state: DashboardState, job_id: str) -> None:
         return
     if not readable or state.get_slot(f"cron-{job_id}") is not slot:
         return
-    if slot.linked_session_key != history_key or slot._turn_timeout_hydrated:
+    if slot.linked_session_key != history_key:
         return
+    # Each apply drops the line when its field was set while the read ran.
     apply_cron_turn_timeout(slot, meta)
+    if apply_cron_source_links_off(slot, meta) and slot.source_links_off:
+        state.push_slots_update()
 
 
-def hydrate_slot_from_history(slot: Any, messages: list[dict[str, Any]]) -> None:
-    """Load last 50 messages from pre-loaded history into a new slot.
+def _cron_line_unread(slot: Any) -> bool:
+    """Whether a bound cron tab still holds a field only its metadata line has."""
+    return not getattr(slot, "_turn_timeout_hydrated", True) or not getattr(
+        slot, "_source_links_off_hydrated", True
+    )
+
+
+def hydrate_slot_from_history(
+    slot: Any, messages: list[dict[str, Any]], hidden: tuple[int, int] = (0, 0)
+) -> None:
+    """Load the newest ``CRON_TAB_HYDRATE_ROWS`` pre-loaded rows into a new slot.
+
+    *hidden* is :data:`CronTabRows`'s count of the on-disk rows before *messages*
+    that a display floor hides: the slot's frozen prefix, so a save keeps them.
 
     Each row's ``meta`` rides along so a persisted ``meta.mid`` survives the
     round trip (``_ChatSlot.append`` preserves a supplied id and mints one only
@@ -1041,18 +1703,28 @@ def hydrate_slot_from_history(slot: Any, messages: list[dict[str, Any]]) -> None
     reconciliation selects the identity walk, no window id matches, and the
     whole hydrated history is served twice until the next flush rewrites it.
     """
-    for msg in messages[-50:]:
+    if hidden[0]:
+        slot._disk_older_count, slot._disk_older_durable_count = hidden
+    # Only rows a reused slot held BEFORE this replay are skipped. Checking the
+    # growing window would drop a replayed row that repeats an earlier one (a
+    # second "yes"), and the next save would then write it ahead of the window.
+    held = {m.get("content") for m in slot.messages}
+    for msg in messages[-CRON_TAB_HYDRATE_ROWS:]:
         role = msg.get("role", "assistant")
         content = msg.get("content", "")
         if not content:
             continue
         content = redact_display_content(content)
-        if any(m.get("content") == content for m in slot.messages):
+        if content in held:
             continue
+        ts = msg.get("ts")
         slot.append(
             role,
             content,
             f"msg msg-{'a' if role == 'assistant' else 'u'}",
+            # The row's own time, as _load_rehydrated_window replays it: the save
+            # writes the window back, so a missing ts would stamp the reopen's time.
+            ts=ts if isinstance(ts, str) else "",
             broadcast=False,
             meta=(msg["meta"] if isinstance(msg.get("meta"), dict) else None),
             mint_mid=False,

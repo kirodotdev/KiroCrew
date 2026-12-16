@@ -25,11 +25,16 @@ it, because the namespace plan reads ``os.getuid``.
 from __future__ import annotations
 
 import os
+import re
 import sys
+from collections import Counter
+from pathlib import Path
 
 import pytest
 
 from kiro_crew import sandbox, sandbox_plan
+from kiro_crew.apps import agent_readonly_dirs, credential_masks
+from kiro_crew.config import config_dir
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -50,14 +55,63 @@ def _no_host_ssh_probe(monkeypatch):
 
 TIERS = ("standard", "cc", "strict")
 
-#: Protected names held by an ENCLOSING stand-in mask today. Measured, not aspired
-#: to: it is EMPTY, because nothing in the launcher holds a protected
-#: name for the namespace lifetime. Every mask is placed once, at spawn.
+
+@pytest.fixture(autouse=True)
+def _no_host_start_files_or_unit_links(_floor_monkeypatch):
+    """The run-later seal adds the start files the HOST's home has and the files its
+    unit links reach (``sandbox_run_later``), so the population would differ by host
+    (a developer's ``~/.config/fish/config.fish`` or ``~/.config/git/config``). Pinned
+    to none; the run-later folders themselves stay in the plan.
+    """
+    from kiro_crew import sandbox_run_later
+
+    _floor_monkeypatch.setattr(sandbox_run_later, "_present_files", lambda *_a, **_k: [])
+    _floor_monkeypatch.setattr(
+        sandbox_run_later, "run_later_link_folders", lambda *_a, **_k: ([], [], [])
+    )
+
+
+@pytest.fixture(autouse=True)
+def _plain_gateway_checkout(_floor_monkeypatch):
+    """Pin the gateway checkout's git layout to one plain checkout.
+
+    The live layout follows whatever checkout runs the tests (a plain clone in CI, a
+    linked worktree on a developer host), so the population would differ by host.
+    """
+    from kiro_crew import sandbox_git_control as gc
+
+    gitdir = "/srv/checkout/.git"
+    layout = gc.GitControlLayout(
+        readonly=tuple(
+            f"{gitdir}/{leaf}"
+            for leaf in ("hooks", "info", "config", "config.worktree", "commondir")
+        ),
+        names=(gitdir, f"{gitdir}/config"),
+    )
+    _floor_monkeypatch.setattr(gc, "resolved_git_control_layout", lambda: layout)
+
+
+@pytest.fixture(autouse=True)
+def _hooks_dir_as_the_live_home_spells_it(_floor_monkeypatch):
+    """Pin the user's hooks directory to the one spelling a live host gives it.
+
+    Live, Crew's default and kiro-cli's (beside its agents tree) are both
+    ``~/.kiro/hooks``; the suite relocates each to a different isolated folder, so the
+    population would carry two test-only spellings in place of the real one.
+    """
+    _floor_monkeypatch.setattr(
+        sandbox, "_resolved_kiro_hooks_targets", lambda: [str(Path.home() / ".kiro" / "hooks")]
+    )
+
+
+#: Protected names held by an ENCLOSING stand-in mask today. The scratch
+#: index stays behind the whole scratch-root mask for the namespace lifetime,
+#: including after the gateway atomically republishes the index.
 #:
 #: A fix that gives a name a durable hold adds it here, and the equality
 #: assertion below then locks it: the name can never fall back to leaf-name
 #: holding without this constant being edited in the same diff.
-HELD_BY_ENCLOSING_MASK: frozenset[str] = frozenset()
+HELD_BY_ENCLOSING_MASK: frozenset[str] = frozenset({"scratch/.trees.json", "scratch/.owners.json"})
 
 
 def _launcher_sets(tier: str) -> tuple[list[str], list[str]]:
@@ -268,112 +322,400 @@ class TestTheHoldPredicateDiscriminates:
         assert _enclosing_hold(enclosed, {enclosed}) is None
 
 
-class TestLeafOnlyPopulationIsRecorded:
-    """A ratchet on the names held only by their own leaf name.
+class TestLeafOnlyNamesHaveNoBetterHold:
+    """Every name held only by its own leaf mask is one no enclosing stand-in can hold.
 
-    Every entry is a name a host-side atomic replace can put a writable object
-    at, for the rest of a running namespace's life. The count is recorded so a
-    new one cannot be added silently: adding a protected name that only a leaf
-    mask holds has to be a deliberate, visible edit to this number.
+    A leaf-only name is one a host-side atomic replace can put a writable object
+    at for the rest of a running namespace's life. That is the only hold available
+    where the parent directory has to stay writable, so it is leaf-only by design:
+
+    * a name directly at a root -- a crew-home spelling, ``$HOME`` or the suite's
+      isolation root -- beside writable siblings no stand-in may hide;
+    * an app-declared directory (``agentReadOnlyDirs`` / ``credentialMasks``,
+      read from :mod:`kiro_crew.apps`), whose parent is the app's data directory
+      that agents read and write.
+
+    Any other leaf-only name sits below a directory that might take a stand-in, so
+    it is a recorded decision in :attr:`NESTED_LEAF_ONLY`.
     """
 
-    #: Measured per tier. Not a target -- a debt. Today it is the WHOLE
-    #: population: nothing is durably held.
-    #:
-    #: The launcher spells every data-home leaf once per spelling of the crew
-    #: home it protects (the two ``$HOME``-joined ``_CREW_HOME_PREFIXES`` plus
-    #: the resolved ``config_dir()`` when it is a third place, as the relocated
-    #: ``KIROCREW_HOME`` the conftest pins always is), so one new root-level
-    #: leaf is three entries in every tier. Seven landed after the first
-    #: measurement, all at the data-home root, whose parent no stand-in can
-    #: hold, so leaf-only is the only hold available to them:
-    #:
-    #: * ``credential_redaction.json`` -- the owner's credential-redaction
-    #:   switch, on the same read-only floor as ``file_delivery_consent.json``;
-    #: * ``auth-store-staging`` -- the masked directory the two gateway auth
-    #:   stores publish through, so the temp holding a full signing key or
-    #:   refresh-chain state is never listable from inside the namespace;
-    #: * ``redaction-allow`` -- the reader's allowed link hosts, sealed read-only
-    #:   so an agent cannot allow the host it wants to send conversation data to.
-    #: * ``panel-dismissals`` -- the operator's subagent-panel dismissals. An
-    #:   owner decision about what the panel HIDES, so it sits at the root beside
-    #:   ``crew-panels`` and ``crew-teams`` rather than under ``trust/``, which
-    #:   stays sandbox read-write for SEL and would leave the record forgeable by
-    #:   a runtime-built path. Same hold as those two, and the same reason it can
-    #:   only be leaf-only.
-    #: * ``config.json`` / ``config.local.json`` -- the owner's settings files,
-    #:   sealed read-only so an agent cannot loosen its own settings. Both sit
-    #:   at the data-home root, so two leaves are six entries per tier.
-    #: * ``vouched-executions`` -- the gateway's restart-surviving vouches for
-    #:   member-store admission. A forged file would admit a session to a peer
-    #:   member's private memory, so it sits at the root, masked, rather than
-    #:   under the sandbox read-write ``trust/``. Leaf-only for the same reason.
-    #: * ``pinned-order`` -- the person's pinned-session order, person-only by
-    #:   route, masked so an agent cannot rewrite it on disk.
-    #:
-    #: One more root-level leaf landed since, three more entries per tier:
-    #:
-    #: * ``registry_trust.json`` -- the operator's grants of ``owner`` trust to a
-    #:   hand-configured app registry, on the same read+write floor as
-    #:   ``denied_commands.json``, so a writable grant cannot clone a registry the
-    #:   agent controls with the machine's git identity.
-    #:
-    #: Two directories hold what the MCP gateway launches outside the sandbox,
-    #: six entries per tier. ``mcp-launch-approvals`` holds the owner's approved
-    #: launch fingerprints; ``mcp/resolved`` holds executables substituted for an
-    #: approved launch. Each sits beside writable siblings, so no parent stand-in
-    #: can hold it.
-    #:
-    #: One more root-level leaf, three more entries per tier:
-    #:
-    #: * ``gateway_id`` -- the id the Remote Crew cycle guard compares, sealed
-    #:   read-only so an agent cannot choose whether a chaining loop is detected.
-    #:   The spawn mints it before sealing and it never changes after that, so no
-    #:   later host-side replace lands on the bound name.
-    #: * ``microvm_crews.json`` -- the microvm lane's crew records. Each row
-    #:   carries the ``microvm_id`` that ``teardown`` hands to
-    #:   ``launcher.terminate``, with no tag to disagree with it and no
-    #:   describe-and-confirm step in front of it, so a writable copy lets a
-    #:   sandboxed process choose which of the owner's VMs the next delete
-    #:   destroys. It sits at the data-home root beside ``cloud.json`` and
-    #:   ``cloud_launch_state.json``, which the gateway writes and which the root
-    #:   itself must stay writable for, so no enclosing directory mask can hold
-    #:   it and leaf-only is the only hold available -- the same reason those two
-    #:   are leaf-only.
-    #:
-    #: One entry per tier for the secret vault at a relocated data home. The
-    #: tier lists hold ``.vault`` only at the two ``$HOME``-joined spellings,
-    #: so the resolved ``config_dir()`` spelling is a third, leaf-only name,
-    #: the same hold ``kas`` gets there.
-    #:
-    #: ``models`` holds downloaded weights and the speech decoder, sealed read-only
-    #: so a sandboxed shell cannot swap the bytes between a loader's digest check
-    #: and its reopen. A data-home root leaf, three entries per tier, held by its
-    #: own name for the same reason as the root leaves above.
-    #:
-    #: ``skill-projection`` holds the skill projection's side files: the ownership
-    #: sidecars and view ledger a stored ``kirocrew-skill-view-*`` name is mapped
-    #: back through to the agent a resumed conversation runs as, plus its leases and
-    #: lock. Sealed read-only so a sandboxed shell cannot forge that mapping (the
-    #: agents tree it moved out of was already sealed). A data-home root leaf,
-    #: three entries per tier, leaf-only for the same reason as the root leaves above.
-    #:
-    #: One more root-level directory, three entries per tier:
-    #:
-    #: * ``engines`` -- the KAS engine bundles ``kirocrew kas install`` lays down
-    #:   (``acp/kas_bundle.py``), sealed read-only like ``playwright-cli`` so a
-    #:   sandboxed session cannot rewrite the engine code and Node runtime its
-    #:   next session runs. At the data-home root beside writable siblings, so
-    #:   leaf-only is the only hold available.
-    EXPECTED: dict[str, int] = {"standard": 284, "cc": 291, "strict": 292}
+    #: Review list: nested leaf-only names, each one decided by hand because its
+    #: parent is a directory an enclosing mask could in principle hold. A new
+    #: nested leaf-only name fails until someone confirms no stand-in can hold its
+    #: parent and adds it here; a name that stops being leaf-only fails until its
+    #: line is deleted.
+    NESTED_LEAF_ONLY: frozenset[str] = frozenset(
+        {
+            # ``apps/`` holds every installed app, which agents read and write.
+            "<crew>/apps/.dev-grants.json",
+            # Gateway-written app data beside the app's agent-writable logs.
+            "<crew>/apps/aws-control/data",
+            "<crew>/apps/meetings/data/edits",
+            # ``mcp/`` holds writable siblings beside the resolved launch executables.
+            "<crew>/mcp/resolved",
+            # ``run/`` is sealed read-only, and a seal holds nothing beneath it.
+            "<crew>/run/voice-runtime",
+            # The Notes builtin's retired state names under its writable workspace.
+            "<crew>/workspace/md-notebook/pat",
+            "<crew>/workspace/md-notebook/settings.json",
+            "<crew>/workspace/md-notebook/vaults.json",
+            # The default home's ``run`` under the suite's relocated ``$HOME``.
+            "<isolated>/kiro-home/.kiro/crew/run",
+            # The Bot-move ledger: ``mates/`` keeps the Bots' agent files, owner record
+            # and the ledger's lock beside it, all of which stay writable.
+            "<isolated>/kiro-mates/migrated.json",
+            # ``~/.config`` and ``~/.kiro`` hold the user's other tools' state.
+            "~/.config/gcloud",
+            "~/.config/gh",
+            "~/.kiro/crew-auth-staging",
+            # ``~/.kiro/settings`` holds kiro-cli's other settings, which it writes.
+            "~/.kiro/settings/mcp.json",
+            # ``~/.kiro`` also holds kiro-cli's agents, settings and state beside hooks.
+            "~/.kiro/hooks",
+            # The folders a program outside the sandbox runs files from later
+            # (``sandbox_run_later``): ``~/.config`` and ``~/.local/share`` hold the
+            # user's other tools' state, which agents write.
+            "~/.config/autostart",
+            "~/.config/environment.d",
+            "~/.config/systemd",
+            "~/.config/user-tmpfiles.d",
+            "~/.local/share/dbus-1",
+            "~/.local/share/systemd",
+            "~/.local/share/user-tmpfiles.d",
+            # Flatpak's exports folder also holds the ``.desktop`` files and icons that
+            # ``flatpak install --user`` writes from an agent shell.
+            "~/.local/share/flatpak/exports/share/dbus-1",
+            "~/.local/share/flatpak/exports/share/systemd",
+            "~/.local/share/flatpak/exports/share/user-tmpfiles.d",
+            # The gateway checkout's git control files, as ``_plain_gateway_checkout``
+            # pins them: they sit in the git directory beside the index, objects and
+            # refs that in-sandbox commits write, so no enclosing mask can hold them.
+            "/srv/checkout/.git/commondir",
+            "/srv/checkout/.git/config",
+            "/srv/checkout/.git/config.worktree",
+            "/srv/checkout/.git/hooks",
+            "/srv/checkout/.git/info",
+        }
+    )
+
+    #: Review list for REMOVALS: every name below must stay protected from the tier
+    #: named on its line upward (the stricter tiers follow from
+    #: :meth:`test_a_stricter_tier_protects_every_name_a_looser_one_does`). It guards
+    #: the governance and credential files an agent must never write, such as
+    #: ``vouched-executions`` and ``config.json``. A newly protected name needs no line
+    #: here; dropping a protection fails until its line is deleted on purpose.
+    MUST_STAY_PROTECTED: dict[str, str] = {
+        "<crew>/.env": "standard",
+        "<crew>/.kiro_cli_binary_trust.json": "standard",
+        "<crew>/.vault": "standard",
+        "<crew>/admission_policy.json": "standard",
+        "<crew>/agent_model_state.json": "standard",
+        "<crew>/agent_model_state.json.lock": "standard",
+        "<crew>/agentcore-inbound": "standard",
+        "<crew>/app-agent-launch": "standard",
+        "<crew>/app_admission.json": "standard",
+        "<crew>/appearance-library": "standard",
+        "<crew>/apps/.dev-grants.json": "standard",
+        "<crew>/apps/.md-notebook-data-tmp/state": "standard",
+        "<crew>/apps/.meetings-data-tmp/notes": "standard",
+        "<crew>/apps/.spec-builder-data-tmp/trust": "standard",
+        "<crew>/apps/aws-control/data": "standard",
+        "<crew>/apps/md-notebook/data/state": "standard",
+        "<crew>/apps/meetings/data/edits": "standard",
+        "<crew>/apps/meetings/data/notes": "standard",
+        "<crew>/apps/spec-builder/data/trust": "standard",
+        "<crew>/auth-store-staging": "standard",
+        "<crew>/aws-control-staging": "standard",
+        "<crew>/aws-handout": "standard",
+        "<crew>/aws_service_consent.json": "standard",
+        "<crew>/backup": "standard",
+        "<crew>/browser-cookies.txt": "standard",
+        "<crew>/browser-engine": "standard",
+        "<crew>/browser-harness": "standard",
+        "<crew>/browser-harness-ipc": "standard",
+        "<crew>/browser-mode-enabled": "standard",
+        "<crew>/browser-profile": "standard",
+        "<crew>/browser-recordings": "standard",
+        "<crew>/chat_steering_off.json": "standard",
+        "<crew>/cloud.json": "standard",
+        "<crew>/cloud_launch_state.json": "standard",
+        "<crew>/computer-use": "standard",
+        "<crew>/computer-use-desktop": "standard",
+        "<crew>/computer_use.json": "standard",
+        "<crew>/config-provenance": "standard",
+        "<crew>/config.json": "standard",
+        "<crew>/config.local.json": "standard",
+        "<crew>/credential_redaction.json": "standard",
+        "<crew>/crew-log": "standard",
+        "<crew>/crew-oauth-bridge": "standard",
+        "<crew>/crew-panels": "standard",
+        "<crew>/crew-teams": "standard",
+        "<crew>/cron-history": "standard",
+        "<crew>/cron-running": "standard",
+        "<crew>/data.sqlite3": "standard",
+        "<crew>/data.sqlite3-journal": "standard",
+        "<crew>/data.sqlite3-shm": "standard",
+        "<crew>/data.sqlite3-wal": "standard",
+        "<crew>/decisions": "standard",
+        "<crew>/decisions_consent.json": "standard",
+        "<crew>/denied_commands.json": "standard",
+        "<crew>/diag": "standard",
+        "<crew>/engines": "standard",
+        "<crew>/extras": "standard",
+        "<crew>/gateway_id": "standard",
+        "<crew>/host-exec-grants": "standard",
+        "<crew>/import-staging": "standard",
+        "<crew>/inbound-spool": "standard",
+        "<crew>/kas": "standard",
+        "<crew>/kas-mcp-launch": "standard",
+        "<crew>/kirocrew-bin": "standard",
+        "<crew>/ledger": "standard",
+        "<crew>/ledgers": "standard",
+        "<crew>/live-target-staging": "standard",
+        "<crew>/live_target.json": "standard",
+        "<crew>/market-registries": "standard",
+        "<crew>/mcp-apps": "standard",
+        "<crew>/mcp-launch-approvals": "standard",
+        "<crew>/mcp/resolved": "standard",
+        "<crew>/mcp_body_fields.json": "standard",
+        "<crew>/md-notebook-staging": "standard",
+        "<crew>/member-memory-bindings": "standard",
+        "<crew>/member-records": "standard",
+        "<crew>/memory_provider_bench": "standard",
+        "<crew>/memory_provider_consent.json": "standard",
+        "<crew>/memory_provider_migrations": "standard",
+        "<crew>/memory_stores": "standard",
+        "<crew>/microvm_crews.json": "standard",
+        "<crew>/models": "standard",
+        "<crew>/oauth_endpoints.json": "standard",
+        "<crew>/ops_mission_control_policy.json": "standard",
+        "<crew>/ops_mission_control_secrets.json": "standard",
+        "<crew>/panel-dismissals": "standard",
+        "<crew>/panel-templates": "standard",
+        "<crew>/pi-gate": "standard",
+        "<crew>/pinned-order": "standard",
+        "<crew>/playwright-extension-token": "standard",
+        "<crew>/playwright-storage-state.json": "standard",
+        "<crew>/policy_cache": "standard",
+        "<crew>/profiles": "standard",
+        "<crew>/project_hooks_consent.json": "standard",
+        "<crew>/quarantined-clones": "standard",
+        "<crew>/redaction-allow": "standard",
+        "<crew>/refresh_chains.json": "standard",
+        "<crew>/registry_trust.json": "standard",
+        "<crew>/released-sessions": "standard",
+        "<crew>/routing": "standard",
+        "<crew>/run": "standard",
+        "<crew>/run/voice-runtime": "standard",
+        "<crew>/scratch": "standard",
+        "<crew>/secret-request-policy": "standard",
+        "<crew>/security_policy.json": "standard",
+        "<crew>/seed-provenance": "standard",
+        "<crew>/settings_seeds.json": "standard",
+        "<crew>/shared_crew_preview.json": "standard",
+        "<crew>/skill-projection": "standard",
+        "<crew>/ssh_auth_sock_consent.json": "standard",
+        "<crew>/subagents": "standard",
+        "<crew>/tag-grants": "standard",
+        "<crew>/tasks": "standard",
+        "<crew>/template-mcp-additions": "standard",
+        "<crew>/token_signing.key": "standard",
+        "<crew>/transfer-staging": "standard",
+        "<crew>/update-approval": "standard",
+        "<crew>/update-staging": "standard",
+        "<crew>/update_next_start.json": "standard",
+        "<crew>/vouched-executions": "standard",
+        "<crew>/web-push": "standard",
+        "<crew>/webhooks": "standard",
+        "<crew>/whatsapp": "standard",
+        "<crew>/work": "standard",
+        "<crew>/work-ledger": "standard",
+        "<crew>/workflow_library": "standard",
+        "<crew>/workspace/md-notebook/pat": "standard",
+        "<crew>/workspace/md-notebook/settings.json": "standard",
+        "<crew>/workspace/md-notebook/vaults.json": "standard",
+        "<crew>/yolo_ack.json": "standard",
+        "<isolated>/kiro-agents": "standard",
+        "<isolated>/kiro-home/.kiro/crew/run": "standard",
+        "<isolated>/kiro-mates/migrated.json": "standard",
+        "~/.aws": "cc",
+        "~/.azure": "standard",
+        "~/.config/gcloud": "standard",
+        "~/.config/gh": "strict",
+        "~/.docker": "standard",
+        "~/.git-credentials": "cc",
+        "~/.gnupg": "standard",
+        "~/.gpg": "standard",
+        "~/.kiro/crew-auth-staging": "standard",
+        "~/.kiro/settings/mcp.json": "standard",
+        "~/.kube": "cc",
+        "~/.midway": "cc",
+        "~/.netrc": "cc",
+        "~/.npmrc": "cc",
+        "~/.pypirc": "cc",
+    }
+
+    #: Crew-home names the plan spells at fewer homes than the rest: the
+    #: relocated home's ``run``, whose default-home spelling is the
+    #: ``<isolated>`` line above.
+    FEWER_SPELLINGS: frozenset[str] = frozenset({"<crew>/run"})
+
+    @staticmethod
+    def _observed() -> dict[str, dict[str, int]]:
+        return {tier: _leaf_only_names(_split(tier)[1]) for tier in TIERS}
 
     @pytest.mark.parametrize("tier", TIERS)
-    def test_leaf_only_count_has_not_grown(self, tier: str) -> None:
-        _, leaf_only = _split(tier)
-        expected = self.EXPECTED[tier]
-        assert len(leaf_only) <= expected, (
-            f"{tier} now holds {len(leaf_only)} protected names by their own leaf name "
-            f"only, up from {expected}. Each new one is a name a host-side republish can "
-            "leave writable inside a live namespace; hold it with an enclosing directory "
-            "mask instead of adding it here."
+    def test_every_leaf_only_name_has_no_better_hold(self, tier: str) -> None:
+        names = self._observed()[tier]
+        assert names, f"{tier} has no leaf-only names; the enumeration is reading nothing"
+        unexplained = sorted(
+            name
+            for name in names
+            if not _leaf_only_by_design(name) and name not in self.NESTED_LEAF_ONLY
         )
+        assert not unexplained, (
+            f"on {tier} these protected names are held only by their own leaf name, "
+            "below a parent that is not a root: a host-side republish can leave each "
+            "one writable inside a live namespace. Hold it with an enclosing "
+            "directory mask if its parent can take a stand-in; if it cannot, add it "
+            f"to NESTED_LEAF_ONLY with the reason: {unexplained}"
+        )
+
+    def test_every_recorded_nested_name_is_still_leaf_only(self) -> None:
+        observed = set().union(*self._observed().values())
+        stale = sorted(self.NESTED_LEAF_ONLY - observed)
+        assert not stale, (
+            f"these NESTED_LEAF_ONLY names are no longer leaf-only in any tier; "
+            f"delete their lines: {stale}"
+        )
+
+    def test_a_name_is_spelled_alike_in_every_tier(self) -> None:
+        observed = self._observed()
+        mismatched = sorted(
+            name
+            for name in set().union(*observed.values())
+            if len({observed[tier][name] for tier in TIERS if name in observed[tier]}) > 1
+        )
+        assert not mismatched, (
+            f"these leaf-only names are spelled a different number of times in "
+            f"different tiers, so one tier leaves a spelling unprotected: {mismatched}"
+        )
+
+    def test_a_stricter_tier_protects_every_name_a_looser_one_does(self) -> None:
+        protected = {tier: set(_leaf_only_names(_protected(tier))) for tier in TIERS}
+        dropped = {
+            f"{looser}->{stricter}": sorted(protected[looser] - protected[stricter])
+            for looser, stricter in zip(TIERS, TIERS[1:])
+            if protected[looser] - protected[stricter]
+        }
+        assert not dropped, f"a stricter tier leaves these names unprotected: {dropped}"
+
+    def test_no_recorded_name_loses_its_protection(self) -> None:
+        protected = {tier: set(_leaf_only_names(_protected(tier))) for tier in TIERS}
+        lost = sorted(
+            f"{name} ({tier})"
+            for name, lowest in self.MUST_STAY_PROTECTED.items()
+            for tier in TIERS[TIERS.index(lowest) :]
+            if name not in protected[tier]
+        )
+        assert not lost, (
+            "these names are no longer protected in a tier that must protect them; an "
+            "agent in that tier can now write them. Restore the protection, or delete "
+            f"the line from MUST_STAY_PROTECTED if dropping it is intended: {lost}"
+        )
+
+    @pytest.mark.parametrize("tier", TIERS)
+    def test_a_crew_home_name_is_spelled_at_every_crew_home(self, tier: str) -> None:
+        crew = {
+            name: count
+            for name, count in self._observed()[tier].items()
+            if name.startswith("<crew>/") and name not in self.FEWER_SPELLINGS
+        }
+        # The crew homes a sandbox must hide, read from the home layout rather than
+        # from the plan, so a plan that drops a whole home's masks fails: the active
+        # home, the default ``~/.kiro/crew`` and the legacy ``~/.kirocrew``.
+        home = str(Path.home())
+        homes = len(dict.fromkeys((str(config_dir()), home + "/.kiro/crew", home + "/.kirocrew")))
+        assert crew, f"{tier} protects no crew-home name; the enumeration is reading nothing"
+        short = sorted(name for name, count in crew.items() if count != homes)
+        assert not short, (
+            f"on {tier} these crew-home names are not spelled at all {homes} crew homes, "
+            f"so a crew home is left unprotected: {short}"
+        )
+
+
+def _leaf_only_by_design(name: str) -> bool:
+    """Whether *name* (keyed as :func:`_leaf_only_names` keys it) has no parent to hold.
+
+    True for a name directly under a root token and for an app-declared directory.
+    """
+    if os.path.dirname(name) in ("<crew>", "~", "<isolated>", "<xdg-config>"):
+        return True
+    declared = {
+        *agent_readonly_dirs.declared_crew_leaves(),
+        *credential_masks.declared_crew_leaves(),
+    }
+    return name.startswith("<crew>/") and name[len("<crew>/") :] in declared
+
+
+class TestTheByDesignPredicateDiscriminates:
+    """The CONTROL: a nested name outside the app declarations is not by design."""
+
+    def test_root_leaves_are_by_design(self) -> None:
+        assert _leaf_only_by_design("<crew>/config.json")
+        assert _leaf_only_by_design("~/.aws")
+
+    def test_a_declared_app_directory_is_by_design(self) -> None:
+        leaf = min(agent_readonly_dirs.declared_crew_leaves())
+        assert _leaf_only_by_design("<crew>/" + leaf)
+
+    def test_a_nested_name_is_not(self) -> None:
+        assert not _leaf_only_by_design("<crew>/mcp/resolved")
+        assert not _leaf_only_by_design("~/.config/gh")
+
+
+def _leaf_only_names(paths: list[str]) -> dict[str, int]:
+    """*paths* keyed by spelling, with a count of spellings per key.
+
+    The crew homes and the isolation root are matched before ``$HOME``: under
+    some runners the isolation root sits below ``$HOME``, and its homes must not
+    read as the real ones.
+    """
+    crew = str(config_dir())
+    home = str(Path.home())
+    # A runner whose temp dir sits behind a symlink (macOS ``/var``) may hand the
+    # plan either spelling of the isolation root.
+    roots = dict.fromkeys((str(Path(crew).parent), os.path.realpath(Path(crew).parent)))
+    isolated = re.compile("(?:" + "|".join(map(re.escape, roots)) + r")/\d+-")
+    prefixes = tuple(
+        (root, "<crew>")
+        for root in dict.fromkeys(
+            (crew, os.path.realpath(crew), home + "/.kiro/crew", home + "/.kirocrew")
+        )
+    )
+    # Every test runs with ``$XDG_CONFIG_HOME`` redirected to a tmp dir, and the run-later
+    # seals spell their folders there too: a root, like ``$HOME``.
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    if os.path.isabs(xdg):
+        prefixes += ((os.path.normpath(xdg), "<xdg-config>"),)
+    names: Counter[str] = Counter()
+    for path in paths:
+        key = next(
+            (
+                token + path[len(root) :]
+                for root, token in prefixes
+                if path == root or path.startswith(root + "/")
+            ),
+            None,
+        )
+        if key is None:
+            key = isolated.sub("<isolated>/", path, count=1)
+        if key == path:
+            # A home directory that is itself a symlink is sealed in both spellings,
+            # and both name the same protected file.
+            for spelling in dict.fromkeys((home, os.path.realpath(home))):
+                if path == spelling or path.startswith(spelling + "/"):
+                    key = "~" + path[len(spelling) :]
+                    break
+        names[key] += 1
+    return dict(names)

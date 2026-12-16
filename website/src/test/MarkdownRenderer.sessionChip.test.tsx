@@ -1,9 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, fireEvent, screen, createEvent, act } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, fireEvent, screen, createEvent, act, waitFor } from '@testing-library/react'
 
 import MarkdownRenderer, { COPIED_FLASH_MS, COPY_FAILED_FLASH_MS } from '../components/MarkdownRenderer'
 import { copyToClipboard } from '../utils/clipboard'
 import { buildShareableUrl } from '../utils/shareUrl'
+import { __resetPathKindCache } from '../hooks/usePathKind'
+import { isKindsRequest, kindsRequestPaths, kindsResponse } from './pathKindStub'
 
 vi.mock('../utils/clipboard', () => ({ copyToClipboard: vi.fn(async () => undefined) }))
 
@@ -70,7 +72,7 @@ describe('session chip — a bare slot key in prose', () => {
     expect(onSessionOpen).toHaveBeenCalledTimes(2)
   })
 
-  it('copies the NORMALISED key on Ctrl/Cmd+click instead of switching', () => {
+  it('copies the NORMALISED key on Ctrl/Cmd+click instead of switching', async () => {
     render(
       <MarkdownRenderer
         content={`\`dashboard_${KEY}\``}
@@ -80,18 +82,25 @@ describe('session chip — a bare slot key in prose', () => {
     )
     const chip = screen.getByText(`dashboard_${KEY}`)
     fireEvent.click(chip, { metaKey: true })
-    expect(copyToClipboard).toHaveBeenCalledWith(KEY)
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith(KEY))
     expect(onSessionOpen).not.toHaveBeenCalled()
   })
 
-  it('names the session in its tooltip, not just the key', () => {
+  it('names the session in its bubble, not just the key, and shows it on keyboard focus too', () => {
     render(
       <MarkdownRenderer content={`\`${KEY}\``} onSessionOpen={onSessionOpen} sessions={roster()} />,
     )
-    const title = screen.getByText(KEY).getAttribute('title') ?? ''
-    expect(title).toContain('Fix the pagination bug')
-    expect(title).toContain('Click to switch to this session')
-    expect(title).toContain('Ctrl/Cmd+click to copy')
+    const chip = screen.getByText(KEY)
+    // No native title: the shared bubble is the chip's one tooltip.
+    expect(chip).not.toHaveAttribute('title')
+    // The same lines are its description with the bubble closed: a screen
+    // reader exploring by touch or in browse mode never opens it.
+    expect(chip).toHaveAccessibleDescription(/^Fix the pagination bug\s+Click to switch to this session\s+Ctrl\/Cmd\+click to copy$/)
+    fireEvent.focus(chip)
+    const tip = screen.getByRole('tooltip')
+    expect(tip).toHaveTextContent('Fix the pagination bug')
+    expect(tip).toHaveTextContent('Click to switch to this session')
+    expect(tip).toHaveTextContent('Ctrl/Cmd+click to copy')
   })
 })
 
@@ -116,27 +125,28 @@ describe('session chip — a SHORT slot name', () => {
     expect(onSessionOpen).toHaveBeenCalledWith(KEY)
   })
 
-  it('names the session in its tooltip', () => {
+  it('names the session in its bubble', () => {
     render(
       <MarkdownRenderer content={`\`${SHORT}\``} onSessionOpen={onSessionOpen} sessions={roster()} messageTs={WRITTEN} />,
     )
-    expect(screen.getByText(SHORT).getAttribute('title') ?? '').toContain('Fix the pagination bug')
+    fireEvent.focus(screen.getByText(SHORT))
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Fix the pagination bug')
   })
 
-  it('copies the FULL key on Ctrl/Cmd+click, not the nickname', () => {
+  it('copies the FULL key on Ctrl/Cmd+click, not the nickname', async () => {
     render(
       <MarkdownRenderer content={`\`${SHORT}\``} onSessionOpen={onSessionOpen} sessions={roster()} messageTs={WRITTEN} />,
     )
     fireEvent.click(screen.getByText(SHORT), { metaKey: true })
-    expect(copyToClipboard).toHaveBeenCalledWith(KEY)
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith(KEY))
     expect(onSessionOpen).not.toHaveBeenCalled()
   })
 
   it('a refused copy names the full session ID it failed to copy, for the chip\'s own label — never "select the text", which would name the nickname', async () => {
     // The chip copies the FULL key (above); its visible text is the short name.
     // Selecting that text would copy `chat-24`, so the copy chip's recovery
-    // sentence is a wrong instruction here: the shared title-cued notice names
-    // the object that failed to copy instead.
+    // sentence is a wrong instruction here: the chip's bubble names the object
+    // that failed to copy instead.
     vi.useFakeTimers()
     vi.mocked(copyToClipboard).mockResolvedValue(false)
     render(
@@ -386,22 +396,132 @@ describe('session chip — a SHORT slot name', () => {
   })
 })
 
+describe('session chip — a title-derived key (#41426)', () => {
+  // A cron-born session's key comes from the task title: it starts with `_` and a
+  // cut one ends in a literal `...`, so the `chat-<n>-<ts>` grammar refuses it.
+  const CRON = '_123-Example_task_title_that_gets_truncated...'
+  const cronRoster = () => new Map([[KEY, 'Fix the pagination bug'], [CRON, 'Nightly report']])
+
+  it('switches to the open session the span names exactly', () => {
+    render(<MarkdownRenderer content={`See \`${CRON}\`.`} onSessionOpen={onSessionOpen} sessions={cronRoster()} />)
+    const chip = screen.getByText(CRON)
+    expect(chip).toHaveAttribute('data-session-key', CRON)
+    fireEvent.click(chip)
+    expect(onSessionOpen).toHaveBeenCalledWith(CRON)
+  })
+
+  it('normalises the dashboard_ spelling list_sessions reports', () => {
+    render(<MarkdownRenderer content={`\`dashboard_${CRON}\``} onSessionOpen={onSessionOpen} sessions={cronRoster()} />)
+    fireEvent.click(screen.getByText(`dashboard_${CRON}`))
+    expect(onSessionOpen).toHaveBeenCalledWith(CRON)
+  })
+
+  it('offers no chip for a key the open roster does not hold, or for part of one', () => {
+    render(
+      <MarkdownRenderer
+        content={'`_123-Example_task_title` and `_nightly-report-run_the_report_skill_`'}
+        onSessionOpen={onSessionOpen}
+        sessions={cronRoster()}
+      />,
+    )
+    expect(screen.getByText('_123-Example_task_title')).not.toHaveAttribute('data-session-key')
+    expect(screen.getByText('_nightly-report-run_the_report_skill_')).not.toHaveAttribute('data-session-key')
+  })
+
+  it('offers no chip for the session the reader is already in', () => {
+    render(<MarkdownRenderer content={`\`${CRON}\``} onSessionOpen={onSessionOpen} sessions={cronRoster()} activeSession={CRON} />)
+    expect(screen.getByText(CRON)).not.toHaveAttribute('data-session-key')
+  })
+
+  describe('a path-shaped key waits for its path probe', () => {
+    // `_reports/weekly.md` has a separator and an extension, so it is probed as a
+    // path first. While the probe is in flight there must be no session chip a
+    // file answer would then withdraw.
+    const PATHY = '_reports/weekly.md'
+    const realFetch = globalThis.fetch
+    let answer: (r: Response) => void = () => {}
+    let asked: string[] = []
+    beforeEach(() => {
+      __resetPathKindCache()
+      asked = []
+      globalThis.fetch = vi.fn((url: unknown, init?: RequestInit) => {
+        if (!isKindsRequest(url, init)) return Promise.resolve(new Response('', { status: 404 }))
+        asked = kindsRequestPaths(init)
+        return new Promise<Response>((resolve) => { answer = resolve })
+      }) as unknown as typeof fetch
+    })
+    afterEach(() => {
+      globalThis.fetch = realFetch
+      __resetPathKindCache()
+    })
+    const renderPathy = () => render(<MarkdownRenderer content={`See \`${PATHY}\`.`} onSessionOpen={onSessionOpen} sessions={new Map([[PATHY, 'Report']])} />)
+
+    it('becomes the session chip once the probe answers "not a path"', async () => {
+      renderPathy()
+      await waitFor(() => expect(asked).toContain(PATHY))
+      expect(screen.getByText(PATHY)).not.toHaveAttribute('data-session-key')
+      await act(async () => { answer(kindsResponse(asked, () => null)) })
+      await waitFor(() => expect(screen.getByText(PATHY)).toHaveAttribute('data-session-key', PATHY))
+    })
+
+    it('ends as the path chip, never a session chip, when the probe answers "file"', async () => {
+      renderPathy()
+      await waitFor(() => expect(asked).toContain(PATHY))
+      expect(screen.getByText(PATHY)).not.toHaveAttribute('data-session-key')
+      await act(async () => { answer(kindsResponse(asked, () => 'file')) })
+      await waitFor(() => expect(screen.getByText(PATHY)).toHaveAttribute('data-path-kind', 'file'))
+      expect(screen.getByText(PATHY)).not.toHaveAttribute('data-session-key')
+    })
+  })
+
+  it('a /chat?sid= link to it switches in place on a plain click', () => {
+    render(<MarkdownRenderer content={`[the cron run](/chat?sid=${encodeURIComponent(CRON)})`} onSessionOpen={onSessionOpen} sessions={cronRoster()} />)
+    const anchor = screen.getByText('the cron run').closest('a')!
+    expect(anchor).not.toHaveAttribute('target')
+    fireEvent.click(anchor, { button: 0 })
+    expect(onSessionOpen).toHaveBeenCalledWith(CRON)
+  })
+
+  it('rewrites a dashboard_ sid to the canonical key', () => {
+    render(<MarkdownRenderer content={`[the cron run](/chat?sid=dashboard_${encodeURIComponent(CRON)})`} onSessionOpen={onSessionOpen} sessions={cronRoster()} />)
+    const anchor = screen.getByText('the cron run').closest('a')!
+    expect(new URL(anchor.getAttribute('href')!, 'http://x').searchParams.get('sid')).toBe(CRON)
+    fireEvent.click(anchor, { button: 0 })
+    expect(onSessionOpen).toHaveBeenCalledWith(CRON)
+  })
+
+  it('a link to the active session is declined like a chat-shaped one, not navigated', () => {
+    // Same answer as `[x](/chat?sid=<active chat-<n>-<ts> key>)`: muted, plain click swallowed.
+    for (const key of [KEY, CRON]) {
+      const { unmount } = render(<MarkdownRenderer content={`[here](/chat?sid=${encodeURIComponent(key)})`} onSessionOpen={onSessionOpen} sessions={cronRoster()} activeSession={key} />)
+      const anchor = screen.getByText('here').closest('a')!
+      expect(anchor.className).toContain('text-muted')
+      const click = createEvent.click(anchor, { button: 0 })
+      fireEvent(anchor, click)
+      expect(click.defaultPrevented).toBe(true)
+      unmount()
+    }
+    expect(onSessionOpen).not.toHaveBeenCalled()
+  })
+})
+
 describe('session chip — the honesty gates', () => {
   /** Assert the span fell back to the plain click-to-copy chip. */
-  const expectCopyChip = (text: string) => {
+  const expectCopyChip = async (text: string) => {
     const el = screen.getByText(text)
     expect(el).toHaveAttribute('aria-label', `Copy ${text}`)
     expect(el.className).toContain('cursor-copy')
     expect(el).not.toHaveAttribute('data-session-key')
     fireEvent.click(el)
-    expect(copyToClipboard).toHaveBeenCalledWith(text)
+    // The copy resolves after the click; wait for the write before the last check.
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith(text))
     expect(onSessionOpen).not.toHaveBeenCalled()
   }
 
-  it('offers no chip when the caller wired no roster', () => {
+  it('offers no chip when the caller wired no roster', async () => {
     // Absence of a roster is absence of KNOWLEDGE, not absence of the session.
     render(<MarkdownRenderer content={`\`${KEY}\``} onSessionOpen={onSessionOpen} />)
-    expectCopyChip(KEY)
+    await expectCopyChip(KEY)
   })
 
   it('offers no chip when the caller wired no handler', () => {
@@ -411,16 +531,16 @@ describe('session chip — the honesty gates', () => {
     expect(el).toHaveAttribute('aria-label', `Copy ${KEY}`)
   })
 
-  it('offers no chip for a session that is not open', () => {
+  it('offers no chip for a session that is not open', async () => {
     // Its transcript may still be on disk, but reopening that is a History resume,
     // not a slot switch — so a chip here could not do what it promises.
     render(
       <MarkdownRenderer content={`\`${OTHER}\``} onSessionOpen={onSessionOpen} sessions={roster()} />,
     )
-    expectCopyChip(OTHER)
+    await expectCopyChip(OTHER)
   })
 
-  it('offers no chip for the session the reader is already in', () => {
+  it('offers no chip for the session the reader is already in', async () => {
     render(
       <MarkdownRenderer
         content={`\`${KEY}\``}
@@ -429,7 +549,7 @@ describe('session chip — the honesty gates', () => {
         activeSession={KEY}
       />,
     )
-    expectCopyChip(KEY)
+    await expectCopyChip(KEY)
   })
 
   it('offers no chip for a string that merely resembles a key', () => {
@@ -444,6 +564,24 @@ describe('session chip — the honesty gates', () => {
     )
     expect(screen.getByText('chat-24')).not.toHaveAttribute('data-session-key')
     expect(screen.getByText(`${KEY}.jsonl`)).not.toHaveAttribute('data-session-key')
+  })
+
+  it('leaves the open key plus a suffix plain while the real key is open', () => {
+    render(<MarkdownRenderer content={`\`${KEY}.jsonl\` and \`${KEY}\``} onSessionOpen={onSessionOpen} sessions={roster()} />)
+    expect(screen.getByText(`${KEY}.jsonl`)).not.toHaveAttribute('data-session-key')
+    expect(screen.getByText(KEY)).toHaveAttribute('data-session-key', KEY)
+  })
+
+  it('a roster slot keyed `chat-24` does not let the short name skip its write-time pin', () => {
+    // The exact-roster-key path is for keys of another shape; a `chat-…` span
+    // still resolves only through the short-name lookup, which needs a write time
+    // and then names the minted slot, never the literal `chat-24` entry.
+    const sessions = new Map([['chat-24', 'literal'], [KEY, 'Fix the pagination bug']])
+    const { unmount } = render(<MarkdownRenderer content={'`chat-24`'} onSessionOpen={onSessionOpen} sessions={sessions} />)
+    expect(screen.getByText('chat-24')).not.toHaveAttribute('data-session-key')
+    unmount()
+    render(<MarkdownRenderer content={'`chat-24`'} onSessionOpen={onSessionOpen} sessions={sessions} messageTs={WRITTEN} />)
+    expect(screen.getByText('chat-24')).toHaveAttribute('data-session-key', KEY)
   })
 
   it('drops a data-session-key forged in raw HTML', () => {
@@ -658,22 +796,33 @@ describe('session chip — a /chat?sid= deep link', () => {
 describe('session chip — copy acknowledgment', () => {
   afterEach(() => { vi.useRealTimers() })
 
-  it('acknowledges the Ctrl+click copy the tooltip advertises, once the write lands', async () => {
-    // The tooltip promises Ctrl+click copies, so the gesture needs the same
-    // confirmation the click-to-copy chip gives — gated on the write actually
-    // reaching the clipboard, like every copy affordance in this file.
+  it('acknowledges the Ctrl+click copy in the bubble and to assistive tech, once the write lands, and adds nothing to the chip', async () => {
+    // The bubble advertises Ctrl+click, so the gesture gets the copy chip's
+    // confirmation — gated on the write reaching the clipboard — and in the
+    // same non-layout places: the bubble and an sr-only status region, never an
+    // in-flow icon that pushes the line over for 1.5s.
+    vi.useFakeTimers()
     vi.mocked(copyToClipboard).mockResolvedValue(true)
     render(
-      <MarkdownRenderer content={`\`${KEY}\``} onSessionOpen={onSessionOpen} sessions={roster()} />,
+      <MarkdownRenderer content={`Continue in \`${KEY}\` please.`} onSessionOpen={onSessionOpen} sessions={roster()} />,
     )
     const chip = screen.getByText(KEY)
-    expect(chip.getAttribute('title')).not.toBe('Copied!')
+    const status = screen.getByRole('status')
+    const chipRest = chip.innerHTML
+    expect(status).toHaveTextContent('')
 
     await act(async () => { fireEvent.click(chip, { ctrlKey: true }) })
     expect(copyToClipboard).toHaveBeenCalledWith(KEY)
     expect(onSessionOpen).not.toHaveBeenCalled()
-    expect(chip).toHaveAttribute('title', 'Copied!')
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Copied!')
+    expect(status).toHaveTextContent('Copied!')
+    expect(chip.innerHTML).toBe(chipRest)
+    expect(chip).not.toHaveAttribute('title')
     expect(screen.queryByTestId('md-chip-copy-error')).toBeNull()
+
+    act(() => { vi.advanceTimersByTime(COPIED_FLASH_MS) })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(status).toHaveTextContent('')
   })
 
   it('renders a refused Ctrl+click copy as the ONE failure surface — the notice in the bubble — and moves nothing in the flow', async () => {
@@ -686,7 +835,8 @@ describe('session chip — copy acknowledgment', () => {
     const flow = chip.closest('p')!
     const flowBefore = flow.innerHTML
     await act(async () => { fireEvent.click(chip, { ctrlKey: true }) })
-    expect(chip.getAttribute('title')).not.toBe('Copied!')
+    expect(screen.getByRole('tooltip')).not.toHaveTextContent('Copied!')
+    expect(screen.getByRole('status')).toHaveTextContent('')
     // Exactly one failure surface, and it is the ErrorNotice, inside the same
     // kind of bubble the copy chip uses — never an in-flow label beside the
     // chip that pushes the sentence around.
@@ -711,35 +861,33 @@ describe('session chip — copy acknowledgment', () => {
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
-  it('a refused retry inside the confirmation window withdraws the check and the "Copied!" title', async () => {
+  it('a refused retry inside the confirmation window withdraws the "Copied!"', async () => {
     vi.useFakeTimers()
     vi.mocked(copyToClipboard).mockResolvedValue(true)
     render(
       <MarkdownRenderer content={`\`${KEY}\``} onSessionOpen={onSessionOpen} sessions={roster()} />,
     )
     const chip = screen.getByText(KEY)
-    const restTitle = chip.getAttribute('title')
-    const restGlyphs = chip.querySelectorAll('svg').length // the leading session glyph
+    const status = screen.getByRole('status')
 
     await act(async () => { fireEvent.click(chip, { ctrlKey: true }) })
-    expect(chip).toHaveAttribute('title', 'Copied!')
-    expect(chip.querySelectorAll('svg')).toHaveLength(restGlyphs + 1) // the check
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Copied!')
+    expect(status).toHaveTextContent('Copied!')
 
     // Still inside the 1.5s window, the retry is refused: the key is NOT on the
-    // clipboard, so neither the check nor the "Copied!" title may stand.
+    // clipboard, so "Copied!" may stand neither in the bubble nor in the status.
     act(() => { vi.advanceTimersByTime(500) })
     vi.mocked(copyToClipboard).mockResolvedValue(false)
     await act(async () => { fireEvent.click(chip, { metaKey: true }) })
-    expect(chip).toHaveAttribute('title', restTitle)
-    expect(chip.querySelectorAll('svg')).toHaveLength(restGlyphs)
+    expect(screen.getByRole('tooltip')).not.toHaveTextContent('Copied!')
+    expect(status).toHaveTextContent('')
     const alerts = screen.getAllByRole('alert')
     expect(alerts).toHaveLength(1)
     expect(alerts[0]).toHaveTextContent('Couldn’t copy the session ID chat-24-1784661951.')
 
     // The rest of the window changes nothing: the failure stays, nothing flips.
     act(() => { vi.advanceTimersByTime(COPIED_FLASH_MS) })
-    expect(chip).toHaveAttribute('title', restTitle)
-    expect(chip.querySelectorAll('svg')).toHaveLength(restGlyphs)
+    expect(status).toHaveTextContent('')
     expect(screen.getByTestId('md-chip-copy-error')).toHaveTextContent('Couldn’t copy the session ID chat-24-1784661951.')
   })
 })

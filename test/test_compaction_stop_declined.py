@@ -48,7 +48,11 @@ from compaction_stop_declined_helpers import (
 
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.session import SessionManager
-from kiro_crew.session_compaction import COMPACT_OUTCOME_CANCELLED, COMPACT_OUTCOME_RECYCLED
+from kiro_crew.session_compaction import (
+    COMPACT_OUTCOME_CANCELLED,
+    COMPACT_OUTCOME_RECYCLED,
+    COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS,
+)
 from kiro_crew.session_lifecycle import compaction_in_flight
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -404,7 +408,10 @@ async def test_a_stop_recorded_during_the_recycle_window_does_not_strand_a_claim
     await await_until(compact.started, what="the compaction starting")
     compact.fail_with = RuntimeError("compaction reported no result")
     compact.release.set()
-    await asyncio.sleep(0.05)  # inside _await_cotenants now
+    await async_wait_until(  # inside _await_cotenants now
+        lambda: notices[-1:] == [(False, COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS)],
+        describe=lambda: notices,
+    )
 
     woke = asyncio.Event()
 
@@ -429,20 +436,28 @@ async def test_a_stop_recorded_during_the_recycle_window_does_not_strand_a_claim
 
 
 @pytest.mark.asyncio
-async def test_a_hard_stop_during_the_cotenant_wait_settles_cancelled_and_spares_the_subagents():
+async def test_a_hard_stop_during_the_cotenant_wait_settles_cancelled_and_leaves_the_subagents_to_it():
     """The failure arm waits for sub-agents for seconds before it pops the session.
     A force Stop landing inside that wait resets the session and hands the permit
     to a parked claimant; the compaction's cleanup must not release it again
-    under that claimant, and its stale restart must neither cancel the live
-    sub-agents nor recycle again."""
+    under that claimant, and its stale restart must neither cancel the
+    sub-agents (the Stop already stopped the ones sharing its process) nor
+    recycle again."""
     mgr, key, compact, order, notices = await _setup()
     session = mgr._sessions[key]
     gate = asyncio.Event()
 
     class _Runs:
         child = SimpleNamespace(
-            id="a1", parent_session_key=key, conversation_key="", _stop_origin=""
+            id="a1",
+            parent_session_key=key,
+            conversation_key="",
+            _stop_origin="",
+            _reap_reason="",
+            _reap_started=False,
+            done=False,
         )
+        stopped_by: list[str] = []
 
         @property
         def running(self):
@@ -455,6 +470,8 @@ async def test_a_hard_stop_during_the_cotenant_wait_settles_cancelled_and_spares
             return ()
 
         async def cancel(self, _i):
+            self.stopped_by.append(self.child._stop_origin)
+            self.child.done = True
             gate.set()
             return True
 
@@ -469,7 +486,10 @@ async def test_a_hard_stop_during_the_cotenant_wait_settles_cancelled_and_spares
     await await_until(compact.started, what="the compaction starting")
     compact.fail_with = RuntimeError("compaction reported no result")
     compact.release.set()
-    await asyncio.sleep(0.05)  # inside _await_cotenants now
+    await async_wait_until(  # inside _await_cotenants now
+        lambda: notices[-1:] == [(False, COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS)],
+        describe=lambda: notices,
+    )
 
     async def _claimant():
         await session.semaphore.acquire()
@@ -486,9 +506,10 @@ async def test_a_hard_stop_during_the_cotenant_wait_settles_cancelled_and_spares
     assert mgr._sessions.get(key) is not session
     # The Stop already reset the parent and respawned its successor; this
     # compaction's restart is stale, so it settles as cancelled WITHOUT waiting
-    # out the cotenants or cancelling them: the sub-agent stays live.
+    # out the cotenants or cancelling them. The one cancel is the Stop's own,
+    # for the sub-agent on the process the Stop reset.
     assert await await_until(task, what="the compaction settling") == "cancelled"
-    assert not gate.is_set(), "the live sub-agent was not cancelled"
+    assert _Runs.stopped_by == ["stopped by a hard Stop of the parent"]
     assert notices[-1] == (False, COMPACT_OUTCOME_CANCELLED)
     assert (
         await await_until(claimant, what="the claimant releasing the permit") == "released-cleanly"
@@ -1070,11 +1091,14 @@ async def test_a_failed_successor_start_parks_other_peoples_entries_for_the_retr
     await mgr.close_all()
 
 
-def test_the_parked_queue_is_count_bounded_and_the_overflow_is_logged(caplog):
+def test_the_parked_queue_is_count_bounded_and_the_overflow_is_logged(caplog, monkeypatch):
     from unittest.mock import MagicMock
 
     from kiro_crew import session_lifecycle as sl
+    from kiro_crew.session_lifecycle_parts import parked_queue
 
+    # The drop counter is module-wide; start this test's count from zero.
+    monkeypatch.setattr(parked_queue, "_parked_dropped", 0)
     sessions = MagicMock()
     entries = tuple((f"ts-{i}", "x", {}) for i in range(sl.PARKED_QUEUE_MAX + 2))
     with caplog.at_level("WARNING", logger=sl.__name__):
@@ -1177,11 +1201,18 @@ async def test_parked_entries_are_adopted_by_the_next_ordinary_allocation(tmp_pa
 
 
 async def _until_registered(mgr, key, old) -> object:
-    """Wait for a successor of *old* to be registered under *key*, and return it."""
+    """Wait for a successor of *old* to be registered under *key* and to have
+    adopted what the reset parked, and return it.
+
+    Registration and adoption are separate steps: the allocation awaits its
+    start bookkeeping (scratch binding, start record) between them, so a
+    successor can be visible before the parked entries reach its queue.
+    """
+    from kiro_crew import session_lifecycle as sl
 
     def _succeeded() -> bool:
         current = mgr._sessions.get(key)
-        return current is not None and current is not old
+        return current is not None and current is not old and key not in sl._parked_queue
 
     await async_wait_until(
         _succeeded, describe=lambda: f"no successor registered under the key: {mgr._sessions!r}"
@@ -1289,7 +1320,7 @@ async def test_a_registration_cancelled_before_it_commits_keeps_the_parked_entri
     bob = ("ts-b", "bob's", {"queued_owner": "bob"})
     sl._park_queue(mgr, key, (bob,))
 
-    async def _boom(_key):
+    async def _boom(_key, _provider=None):
         raise asyncio.CancelledError()
 
     # Scoped: the stub must be gone before the second get_or_create below, and

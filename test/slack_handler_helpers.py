@@ -7,12 +7,31 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+from pathlib import Path
 
 import pytest
 
 from kiro_crew.providers.base import LLMEvent
+from kiro_crew.slack import handler as slack_handler
 from kiro_crew.slack.handler import _pending_approvals, _thread_agents, _trusted_sessions
+from kiro_crew.testing.wait import async_wait_until
+
+
+def hide_slack_timing_footer(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
+    """Give this test a data home whose ``config.json`` sets ``slack.show_timing_footer`` off.
+
+    The footer builder reads the setting per turn through ``slack_cfg()``, which loads
+    ``config.json`` when no gateway config is installed, so a fresh home holding the
+    value is the real path, not a patched one. A config another test left installed
+    would be read first, so none is.
+    """
+    monkeypatch.setattr(slack_handler, "_orch_cfg", None)
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    (home / "config.json").write_text(
+        json.dumps({"slack": {"show_timing_footer": False}}), encoding="utf-8"
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -65,18 +84,18 @@ async def _approval_prompt_ts(slack, channel: str = "C1") -> str:
     budget. So this waits for the registration, which is the state a click needs,
     and fails by name when it never comes instead of falling through silently.
     """
-    started = time.monotonic()
-    while True:
+
+    def _registered_ts() -> str | None:
         posted = [a for a in slack.actions if a[0] == "blocks"]
         if posted and f"{channel}:{posted[0][1]['ts']}" in _pending_approvals:
             return posted[0][1]["ts"]
-        elapsed = time.monotonic() - started
-        if elapsed > _LOST_RUN_SECS:
-            pytest.fail(
-                f"no approval prompt was registered within the {_LOST_RUN_SECS:.0f}s "
-                f"lost-run ceiling ({elapsed:.1f}s elapsed); actions={slack.actions}"
-            )
-        await asyncio.sleep(0.01)
+        return None
+
+    return await async_wait_until(
+        _registered_ts,
+        timeout=_LOST_RUN_SECS,
+        describe=lambda: f"no approval prompt was registered; actions={slack.actions}",
+    )
 
 
 class FakeProvider:
@@ -146,6 +165,13 @@ class FakeSessionManager:
     def release(self, key):
         pass
 
+    #: True models a session the Kiro account check flagged: ``try_acquire``
+    #: refuses it while it stays registered.
+    retiring = False
+
+    def is_retiring(self, key) -> bool:
+        return self.retiring
+
     def is_busy(self, key):
         # Interface parity with the real SessionManager. False = no other turn is
         # in flight, so the post-footer re-check treats a recorded OPTIONS control
@@ -174,7 +200,7 @@ class FakeSessionManager:
     async def close_all(self):
         pass
 
-    async def remove(self, key):
+    async def remove(self, key, *, forget_unused_start=False):
         self.removed.append(key)
 
     async def destroy(self, key):

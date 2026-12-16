@@ -28,11 +28,9 @@ import pytest
 
 import kiro_crew.workflows as wf
 
-# --------------------------------------------------------------------------- #
 # Expected public surface (the freeze). Keep these literals in lockstep with
 # workflows/__init__.py + the module spec. Editing one without the others is a
 # re-freeze violation and this module is where it surfaces.
-# --------------------------------------------------------------------------- #
 
 EXPECTED_ALL = {
     "WorkflowContext",
@@ -94,6 +92,8 @@ EXPECTED_CTX_METHODS: dict[str, tuple[bool, list[tuple[str, str, bool]]]] = {
             ("cwd", "KEYWORD_ONLY", True),
             ("session", "KEYWORD_ONLY", True),
             ("nudge", "KEYWORD_ONLY", True),
+            ("backend", "KEYWORD_ONLY", True),
+            ("memory", "KEYWORD_ONLY", True),
         ],
     ),
     "parallel": (
@@ -163,6 +163,32 @@ EXPECTED_CTX_METHODS: dict[str, tuple[bool, list[tuple[str, str, bool]]]] = {
             ("self", "POSITIONAL_OR_KEYWORD", False),
             ("channel", "POSITIONAL_OR_KEYWORD", False),
             ("text", "POSITIONAL_OR_KEYWORD", False),
+        ],
+    ),
+    "open_session": (
+        True,
+        [
+            ("self", "POSITIONAL_OR_KEYWORD", False),
+            ("name", "POSITIONAL_OR_KEYWORD", True),
+            ("folder_id", "KEYWORD_ONLY", True),
+            ("agent", "KEYWORD_ONLY", True),
+            ("model", "KEYWORD_ONLY", True),
+        ],
+    ),
+    "send_to_session": (
+        True,
+        [
+            ("self", "POSITIONAL_OR_KEYWORD", False),
+            ("slot", "POSITIONAL_OR_KEYWORD", False),
+            ("message", "POSITIONAL_OR_KEYWORD", False),
+        ],
+    ),
+    "set_session_mode": (
+        True,
+        [
+            ("self", "POSITIONAL_OR_KEYWORD", False),
+            ("slot", "POSITIONAL_OR_KEYWORD", False),
+            ("mode", "POSITIONAL_OR_KEYWORD", False),
         ],
     ),
 }
@@ -249,9 +275,7 @@ def _sig_params(func: Callable[..., object]) -> list[tuple[str, str, bool]]:
     return [(p.name, p.kind.name, p.default is not P.empty) for p in params]
 
 
-# --------------------------------------------------------------------------- #
 # Public surface
-# --------------------------------------------------------------------------- #
 
 
 def test_all_exports_exact() -> None:
@@ -265,9 +289,7 @@ def test_budget_exceeded_is_exception() -> None:
     assert issubclass(wf.BudgetExceeded, Exception)
 
 
-# --------------------------------------------------------------------------- #
 # WorkflowContext Protocol shape
-# --------------------------------------------------------------------------- #
 
 
 def test_ctx_data_attributes_exact() -> None:
@@ -297,9 +319,7 @@ def test_ctx_method_signature(method_name: str) -> None:
     assert _sig_params(func) == expected_params
 
 
-# --------------------------------------------------------------------------- #
 # Port protocols
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("port_name", sorted(EXPECTED_PORT_METHODS))
@@ -321,9 +341,7 @@ def test_port_method_signature(port_name: str, method_name: str) -> None:
     assert _sig_params(func) == expected_params
 
 
-# --------------------------------------------------------------------------- #
 # Run-event schema (JSON only — BSC12)
-# --------------------------------------------------------------------------- #
 
 
 def test_event_types_exact_and_ordered() -> None:

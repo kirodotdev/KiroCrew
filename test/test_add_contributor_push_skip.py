@@ -33,6 +33,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+from git_maintenance_helpers import git_maintenance_off_entries
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "add-contributor.yml"
@@ -137,6 +140,8 @@ def _git_env(home: Path, tmp: Path) -> dict[str, str]:
         value = os.environ.get(name)
         if value is not None:
             env[name] = value
+    # Built from nothing, so the suite's own entries are gone: add them back.
+    env.update(git_maintenance_off_entries(env))
     return env
 
 
@@ -149,6 +154,7 @@ def _git(repo: Path, *args: str, env: dict[str, str]) -> str:
         text=True,
         encoding="utf-8",
         check=False,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert result.returncode == 0, f"git {' '.join(args)} failed in {repo}\n{_proc_log(result)}"
     return (result.stdout or "").strip()

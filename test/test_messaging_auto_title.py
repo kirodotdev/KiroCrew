@@ -19,14 +19,25 @@ import asyncio
 import os
 import re
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
 from kiro_crew.messaging import auto_title
+from kiro_crew.messaging.driver import strip_steering_markers
+from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import finished
+
+#: These tests start background helper turns, which are skipped while the host's
+#: memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 _KEY = "telegram:kirocrew:direct:4242"
+
+
+# A synthetic 40-character secret the redactor removes; an AWS key ID stays visible.
+_PLANTED = github_classic(seed=201)  # a token; a bare 40-character run stays visible
 
 
 def _ev(kind: str, **kw):
@@ -66,6 +77,29 @@ class _Provider:
         self.rejected.append(request_id)
 
 
+class _BilledOnCloseProvider(_Provider):
+    """A title stream that never ends on its own; its backend bills the prompt as
+    it ends, which only the session handle's close of the cut turn makes happen."""
+
+    def __init__(self, late_credits: float) -> None:
+        super().__init__()
+        self.last_prompt_stats = SimpleNamespace(credits=0.0)
+        self._late_credits = late_credits
+        self._open = False
+
+    async def stream(self, message, timeout=120.0):
+        self.prompts.append(message)
+        self.last_prompt_stats = SimpleNamespace(credits=0.0)
+        self._open = True
+        await asyncio.Event().wait()
+        yield _ev(EVENT_COMPLETE)  # pragma: no cover - the budget cuts the wait above
+
+    async def close_abandoned_turn(self) -> None:
+        if self._open:
+            self._open = False
+            self.last_prompt_stats.credits += self._late_credits
+
+
 class _Sessions:
     """Minimal ``SessionManager`` surface ``background_turn`` needs."""
 
@@ -96,21 +130,15 @@ class _Log:
     what the metadata dict holds -- in the real store an absent session and an
     untitled one both reach the guard as ``{}``.
 
-    *becomes* models the record being REPLACED during the naming turn: the first
-    status read (the caller's own, before the turn) sees the original, and
-    everything after it sees the replacement. That is what a deletion plus a new
-    message on the same thread does, because the session key is derived from the
-    thread rather than from the record. An empty *becomes* means the record is
-    GONE, which is a different state from a record that is merely stamp-less.
+    *becomes* models the record being REPLACED during the naming turn (delete plus
+    re-message on the same thread): the first status read sees the original, later
+    ones the replacement. An empty *becomes* means the record is GONE.
 
-    *becomes_unreadable* models the first line being damaged during the turn: the
-    real store answers ``({}, False)`` for that, without raising, and refuses the
-    write. An unreadable record is evidence of neither presence nor absence.
+    *becomes_unreadable* models a damaged first line: the store answers
+    ``({}, False)`` without raising and refuses the write.
 
-    A default record carries a creation stamp, because a real one always does --
-    the append path mints ``created_at`` when it creates the session file. "No
-    record at all" is therefore spelled ``exists=False``, and a record written in
-    an older shape is spelled by passing a dict without a stamp.
+    A default record carries ``created_at``, as a real one always does; "no record"
+    is ``exists=False``, an older-shape record is a dict without a stamp.
     """
 
     #: Stands for the stamp the append path mints; any fixed instant will do.
@@ -285,18 +313,20 @@ class TestManualTitleWins:
 
     @pytest.mark.asyncio
     async def test_a_title_from_before_a_restart_is_not_overwritten(self, audits):
-        """The PERSISTED guard, which is the one that survives a restart.
+        """The PERSISTED guard, which is the one another process cannot get past.
 
         After a restart the claim tracker is empty, so the in-process guard above
-        is blind and the claim is taken again. The record itself still carries the
-        name, and ``update_metadata_if``'s guard refuses under the lock.
+        is blind and the claim is taken again. A name already on the record at the
+        pin spends no turn (``test_auto_title_named_record_no_turn.py``); this one
+        lands from another process while the turn streams, so only
+        ``update_metadata_if``'s guard, under the lock, can refuse it.
 
         Mutation: write with an unguarded ``set_title``/``update_metadata`` (or
-        ignore the returned ``applied``) — red, because a manual title made in an
-        earlier process is silently replaced, on the transcript AND on the
+        ignore the returned ``applied``) — red, because a manual title made in
+        another process is silently replaced, on the transcript AND on the
         channel.
         """
-        log = _Log({"title": "Quarterly review"})
+        log = _Log(becomes={"created_at": _Log.STAMP, "title": "Quarterly review"})
         renamed: list[str] = []
         assert auto_title.try_claim(_KEY) is True  # ← the restart: no memory of it
         title = await _call(
@@ -620,23 +650,12 @@ class TestDeletedDuringTheTurn:
             assert pin_at < claim_at, f"{relative}: claims before it pins"
 
     def test_every_permitless_scheduling_site_persists_before_it_pins(self):
-        """A pin taken before the turn's own write can only ever read ABSENT.
+        """A pin taken before the turn's own write can only ever read ABSENT, which
+        would cost every new thread its first generated name.
 
-        The record the pin reads is the one this turn's persist mints, so pinning
-        first makes a new conversation's first pin ABSENT, which the guard refuses
-        -- costing the first exchange its generated name on every new thread. Both
-        dispatch tails persist first, so an unpinnable record there means a record
-        that is genuinely gone.
-
-        The Slack native tail is excluded because it holds a per-session permit
-        that it releases BEFORE this persist, so a pin placed after the write is
-        not exclusive: the sibling test below states the rule that site obeys
-        instead, and it keeps the first exchange nameable by re-reading ABSENT.
-
-        Asserted on the source because the ordering lives in large streaming tails
-        and no double reproduces it. Each token below is the tail's OWN persist --
-        the last occurrence in the file -- so a title block moved back above it
-        reads as a pin that precedes the write.
+        The Slack native tail is excluded: it releases its permit before this
+        persist, so the sibling test below states its rule. Asserted on the source;
+        each token is the tail's OWN persist, the last occurrence in the file.
         """
         sites = {
             "slack/transport_dispatch.py": (
@@ -664,27 +683,13 @@ class TestDeletedDuringTheTurn:
     def test_the_slack_tail_pins_while_it_still_holds_the_permit(self):
         """The Slack tail's pin must precede the permit release, not just the claim.
 
-        That tail releases the per-session permit and then spends several Slack
-        round-trips finishing the turn before it reaches the title block. A queued
-        turn takes the released permit inside that span, so a delete plus a
-        re-message can retire this key's record and mint a replacement under the
-        same thread-derived key. A pin read after the release captures the
-        REPLACEMENT, the guard matches it, and the title generated from this turn
-        names a conversation it never ran in. Only a read taken while the permit is
-        held is exclusive.
+        After the release a queued turn can delete and re-message the thread,
+        minting a replacement under the same key; a later pin would capture it and
+        name it with this turn's title. Asserted on the source: no double
+        reproduces that interleaving.
 
-        Asserted on the source: the release and the title block sit hundreds of
-        lines apart in one streaming tail, the window needs a real second turn
-        interleaving with released-permit I/O, and no double in this repository
-        reproduces that. The ordering is invisible to every behavioural test, which
-        is exactly why it needs a structural one.
-
-        The anchor is the verdict step rather than any ``turn.release_permit()`` text.
-        Earlier releases in the file belong to paths that return before the title
-        block, and the last one trails it, so neither bounds the window. The
-        verdict step is where the permit is released on the path that reaches the
-        title block -- and on the deferred-OPTIONS path the release is later still,
-        so a pin above the verdict step is held on both.
+        The anchor is the verdict step, not ``turn.release_permit()`` text: it is
+        where the permit is released on every path that reaches the title block.
         """
         package_root = os.path.dirname(os.path.dirname(auto_title.__file__))
         with open(
@@ -729,12 +734,8 @@ class TestDeletedDuringTheTurn:
     def test_every_scheduling_site_peeks_the_claim_before_the_pin(self):
         """The pin is a thread hop, so an already-named conversation must skip it.
 
-        ``try_claim`` and ``is_titled`` test the SAME membership, so once a key is
-        claimed or titled the pin's value is read and then discarded. Pinning
-        before claiming put that read ahead of the cheap test, which would charge
-        a metadata read to every later message of every already-named
-        conversation, in all three dispatchers. The peek restores the short
-        circuit without weakening the pin-before-claim order.
+        Without the ``is_titled`` peek every later message of a named conversation
+        would pay a metadata read the claim then discards.
         """
         sites = {
             "slack/handler_runtime/delivery.py": "conversation_log, session_key",
@@ -756,17 +757,9 @@ class TestDeletedDuringTheTurn:
 
     @pytest.mark.asyncio
     async def test_the_pin_cannot_be_omitted(self, audits):
-        """No caller may skip the pin, because skipping it reopens the window.
-
-        The pin is what makes the guard compare against the record the turn was
-        authorised for. A default would let a call site added later read the
-        record inside the task instead -- one event-loop tick after the claim,
-        which is long enough for a delete plus a re-message on the same thread to
-        substitute a replacement. Requiring it means that mistake is a TypeError
-        at the call site rather than a wrong title in production.
-
-        Mutation: give ``pin`` a default and read the record inside -- red, the
-        call succeeds.
+        """No caller may skip the pin: a default read inside the task comes one tick
+        late, long enough for a replacement record to land. Omitting it is a
+        TypeError, not a wrong title.
         """
         with pytest.raises(TypeError):
             await auto_title.maybe_auto_title(
@@ -775,17 +768,11 @@ class TestDeletedDuringTheTurn:
 
     @pytest.mark.asyncio
     async def test_pinning_late_is_what_the_early_capture_prevents(self, audits):
-        """The capture's TIMING is the fix, shown as a differential.
+        """The capture's TIMING is what refuses the replacement.
 
-        The replacement test above pins BEFORE the replacement lands, the way the
-        shipped callers do, and the write is refused. This one pins AFTER it --
-        which is what reading the record inside the detached task amounted to, one
-        event-loop tick later -- and the very same code writes the deleted
-        conversation's title onto the replacement.
-
-        The only difference between the two tests is when the pin was taken, so
-        this pair is the mutation: it lives in the test rather than in the source,
-        which also means it keeps working if someone reformats the module.
+        The replacement test above pins before the replacement lands and is
+        refused; pinning after it, the same code writes the old title onto the
+        replacement. The pair differs only in pin timing.
         """
         log = _Log(becomes={"created_at": "2026-09-20T07:05:00.750000+00:00"})
         # Two reads: the first is the stand-in's substitution point, so the SECOND
@@ -817,10 +804,13 @@ class TestDeletedDuringTheTurn:
         claim: releasing it spends another naming turn on a conversation that
         does not need one.
 
+        The name lands after the pin, so the turn runs and the write is refused.
+
         Mutation: release the claim unconditionally on refusal -- red.
         """
         assert auto_title.try_claim(_KEY) is True
-        log = _Log({"title": "Chosen by hand", "created_at": "2026-09-20T05:00:00.100000+00:00"})
+        stamp = "2026-09-20T05:00:00.100000+00:00"
+        log = _Log({"created_at": stamp}, becomes={"title": "Chosen by hand", "created_at": stamp})
         title = await _call(_Sessions(_title_provider()), log, _KEY, "u", "a", source="telegram")
         assert title == ""
         assert log.meta["title"] == "Chosen by hand"  # untouched
@@ -939,13 +929,32 @@ class TestTurn:
         seen: dict = {}
         real = auto_title.background_turn
 
-        def _spy(sessions, *, task, agent=None):
+        def _spy(sessions, *, task, **kwargs):
             seen["task"] = task
-            return real(sessions, task=task, agent=agent)
+            return real(sessions, task=task, **kwargs)
 
         monkeypatch.setattr(auto_title, "background_turn", _spy)
         await _call(_Sessions(_title_provider()), None, _KEY, "u", "a", source="telegram")
         assert seen["task"] == "telegram_auto_title"
+
+    @pytest.mark.asyncio
+    async def test_the_turn_ends_on_a_fresh_conversation(self, audits, monkeypatch):
+        """The title prompt is self-contained, so it must not ride the shared
+        background conversation: without the flag it resends that conversation's
+        earlier turns and leaves its own for the next caller.
+
+        Mutation: drop ``fresh_conversation=True`` -- red.
+        """
+        seen: dict = {}
+        real = auto_title.background_turn
+
+        def _spy(sessions, *, task, **kwargs):
+            seen.update(kwargs)
+            return real(sessions, task=task, **kwargs)
+
+        monkeypatch.setattr(auto_title, "background_turn", _spy)
+        await _call(_Sessions(_title_provider()), None, _KEY, "u", "a", source="telegram")
+        assert seen.get("fresh_conversation") is True
 
     @pytest.mark.asyncio
     async def test_the_prompt_is_bounded_on_both_sides(self, audits):
@@ -962,16 +971,18 @@ class TestTurn:
         assert "a" * (auto_title.TITLE_INPUT_CHARS + 1) not in prompt
 
     @pytest.mark.asyncio
-    async def test_a_skip_verdict_releases_the_claim(self, audits):
+    @pytest.mark.parametrize("verdict", ["SKIP", "“SKIP”"])
+    async def test_a_skip_verdict_releases_the_claim(self, audits, verdict):
         """Mutation: drop the ``release_claim`` on the SKIP branch — red.
 
         A conversation that was not nameable YET must be nameable at its next
-        exchange; keeping the claim leaves it on the fallback name forever.
+        exchange; keeping the claim leaves it on the fallback name forever. A
+        verdict in curly quotes is the same verdict, not a name.
         """
         auto_title.try_claim(_KEY)
         renamed: list[str] = []
         title = await _call(
-            _Sessions(_Provider([_ev(EVENT_TEXT_CHUNK, text="SKIP"), _ev(EVENT_COMPLETE)])),
+            _Sessions(_Provider([_ev(EVENT_TEXT_CHUNK, text=verdict), _ev(EVENT_COMPLETE)])),
             _Log(),
             _KEY,
             "hi",
@@ -1020,6 +1031,28 @@ class TestTurn:
         assert title == ""
         assert "title" not in log.meta  # the abandoned turn wrote nothing
         assert auto_title.is_titled(_KEY) is False
+
+    @pytest.mark.asyncio
+    async def test_a_turn_cut_by_its_budget_is_billed_under_its_task(self, audits, monkeypatch):
+        """The cut turn's credits arrive only as its close ends it, after the budget."""
+        # The stream waits on an event nobody sets, so the budget always cuts it.
+        monkeypatch.setattr(
+            auto_title, "TITLE_TURN_TIMEOUT_SECS", 0.01  # flake-ok: the stream never ends
+        )
+        auto_title.try_claim(_KEY)
+        sessions = _Sessions(_BilledOnCloseProvider(late_credits=1.5))
+        with patch(
+            "kiro_crew.dashboard.handlers.usage.persist_token_record_async",
+            new_callable=AsyncMock,
+        ) as persist:
+            title = await _call(sessions, _Log(), _KEY, "u", "a", source="telegram")
+
+        assert title == ""
+        assert auto_title.is_titled(_KEY) is False
+        assert sessions.released == [sessions.acquired[0]]
+        assert persist.await_count == 1
+        assert persist.await_args.kwargs["surface"] == "bg:telegram_auto_title"
+        assert persist.await_args.args[2].credits == 1.5
 
     @pytest.mark.asyncio
     async def test_a_transcript_write_failure_still_renames_the_channel(self, audits):
@@ -1199,6 +1232,56 @@ class TestPromptIsolation:
 
 
 # ──────────────────────────────────────────────────────────────────────
+# The owner's title instructions
+# ──────────────────────────────────────────────────────────────────────
+class TestTitleInstructions:
+    """``dashboard.title_instructions`` names a channel conversation too."""
+
+    _STYLE = "Lead with the repo name, then a verb"
+
+    @staticmethod
+    def _use_config(monkeypatch, **dashboard):
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.sections import DashboardConfig
+
+        cfg = KiroCrewConfig(dashboard=DashboardConfig(**dashboard))
+        monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(lambda: cfg))
+
+    @pytest.mark.asyncio
+    async def test_the_instructions_reach_the_naming_turn_before_the_skip_rule(
+        self, audits, monkeypatch
+    ):
+        """Mutation: build the prompt without ``_title_instructions()`` -- red."""
+        self._use_config(monkeypatch, title_instructions=self._STYLE)
+        provider = _title_provider()
+        await _call(_Sessions(provider), None, _KEY, "u", "a", source="telegram")
+        prompt = provider.prompts[0]
+        # The preamble names the tags too; the tagged user side opens on its own line.
+        instruction = prompt.split(f"\n<conv-{_token(prompt)}-user>")[0]
+        assert self._STYLE in instruction
+        assert instruction.index(self._STYLE) < instruction.index(auto_title.TITLE_SKIP_VERDICT)
+        assert auto_title._TITLE_REPLY_LIMITS in instruction
+        assert "3-6 words" not in prompt
+
+    @pytest.mark.asyncio
+    async def test_unset_instructions_keep_the_built_in_style(self, audits, monkeypatch):
+        self._use_config(monkeypatch)
+        provider = _title_provider()
+        await _call(_Sessions(provider), None, _KEY, "u", "a", source="telegram")
+        assert "3-6 words" in provider.prompts[0]
+        assert "Title style" not in provider.prompts[0]
+
+    def test_a_failed_config_read_names_in_the_built_in_style(self, monkeypatch):
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        def _broken_load():
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(_broken_load))
+        assert auto_title._title_instructions() == ""
+
+
+# ──────────────────────────────────────────────────────────────────────
 # Prompt and title cleaning
 # ──────────────────────────────────────────────────────────────────────
 class TestCleaning:
@@ -1215,6 +1298,91 @@ class TestCleaning:
 
     def test_only_the_first_line_is_kept_and_quoting_is_trimmed(self):
         assert auto_title.clean_title('"Deploy the gateway".\nand more') == "Deploy the gateway"
+
+    @pytest.mark.parametrize(
+        "raw",
+        ["\nFix login bug", "\n\nFix login bug\n", "  \nFix login bug", "\r\nFix login bug"],
+    )
+    def test_a_reply_that_opens_with_a_blank_line_keeps_its_title(self, raw):
+        """The first line is read after the leading whitespace is dropped, as the
+        dashboard title cleaner does. Mutation: split before the ``lstrip`` -- red
+        with ``'' == 'Fix login bug'``, which the caller reads as "not nameable
+        yet" and leaves the conversation without a name."""
+        assert auto_title.clean_title(raw) == "Fix login bug"
+
+    def test_a_steering_marker_on_its_own_line_leaves_the_title(self):
+        """The real marker strip leaves ``"\\nFix login bug"`` when the
+        acknowledgement sat on its own line. Mutation: split before the
+        ``lstrip`` -- red."""
+        stripped = strip_steering_markers("[STEERING steer-abc123]\nFix login bug")
+        assert stripped.startswith("\n")
+        assert auto_title.clean_title(stripped) == "Fix login bug"
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ('"Fix login bug"\r\nextra', "Fix login bug"),
+            ("Fix login bug\r\nextra", "Fix login bug"),
+            ("Fix login bug\r", "Fix login bug"),
+            ('"Fix login bug".\r\n', "Fix login bug"),
+        ],
+    )
+    def test_a_carriage_return_is_trimmed_with_the_quotes(self, raw, expected):
+        """A CRLF reply stored ``Fix login bug"\\r``: the closing quote stayed
+        because the ``\\r`` after it was not in the strip set. Mutation: drop
+        ``\\r`` from the strip set -- red."""
+        assert auto_title.clean_title(raw) == expected
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("“Fix login bug”", "Fix login bug"),
+            ("‘Fix login bug’", "Fix login bug"),
+            ("「デプロイ手順」", "デプロイ手順"),
+            ("『デプロイ手順』", "デプロイ手順"),
+            ("《部署网关》", "部署网关"),
+            ("部署网关。", "部署网关"),
+            ("部署网关．", "部署网关"),
+            ("“SKIP”", ""),
+            ("「SKIP」", ""),
+        ],
+    )
+    def test_curly_and_cjk_wrapping_is_trimmed_like_the_dashboard_title(self, raw, expected):
+        """A zh/ja reply wraps its name in curly or corner quotes and ends it
+        with a full-width stop; the channel title trims the same set the
+        dashboard title does, so the quotes are not stored and a quoted SKIP is
+        the verdict. Mutation: strip only ``"'. \\t\\r`` -- red on every row."""
+        assert auto_title.clean_title(raw) == expected
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("Fix login bug", "Fix login bug"),
+            ("   Fix login bug", "Fix login bug"),
+            ("\ufeffFix login bug", "\ufeffFix login bug"),
+            ("Fix login bug\u2028more", "Fix login bug\u2028more"),
+            ("\n\n", ""),
+            ("\nSKIP\n\nThe topic is unclear.", ""),
+        ],
+    )
+    def test_the_cases_the_blank_line_fix_does_not_touch(self, raw, expected):
+        """A byte-order mark is not stripped and a Unicode line separator inside
+        the reply does not end its first line; a blank-only reply is no title."""
+        assert auto_title.clean_title(raw) == expected
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            "\nI cannot access that link",
+            "\r\nSorry, I can't see the linked document.\r\n",
+            "\n\nSKIP - the topic is not clear yet",
+        ],
+    )
+    def test_a_refusal_behind_a_blank_line_is_still_not_stored(self, reply):
+        """With the blank line dropped, these reach the verdict and prose checks
+        instead of reducing to an empty reply, and those must still discard them.
+        Mutation: drop the ``looks_like_prose`` branch -- red on the first two."""
+        assert auto_title.clean_title(reply) == ""
 
     def test_angle_brackets_are_dropped(self):
         """They open a link in Slack mrkdwn and a tag in Telegram HTML, and a
@@ -1233,8 +1401,8 @@ class TestCleaning:
         """The model can echo a secret back in the name it proposes, and a title
         is displayed everywhere the conversation is listed. Mutation: drop the two
         redactor calls — red."""
-        cleaned = auto_title.clean_title("AKIAIOSFODNN7EXAMPLE key rotation")
-        assert "AKIAIOSFODNN7EXAMPLE" not in cleaned
+        cleaned = auto_title.clean_title(f"{_PLANTED} key rotation")
+        assert _PLANTED not in cleaned
 
     def test_the_title_is_capped(self):
         """Mutation: drop the ``[:TITLE_MAX_CHARS]`` slice — red."""
@@ -1368,7 +1536,7 @@ class TestLock:
         assert fresh is not held, "reset must install a lock, not reuse the held one"
         assert not fresh.locked()
         # And it is actually usable, not merely reporting itself free.
-        await asyncio.wait_for(fresh.acquire(), timeout=1)
+        await finished(fresh.acquire(), "acquiring the fresh lock")
         fresh.release()
 
     def test_the_lock_still_works_when_the_event_loop_changes(self):

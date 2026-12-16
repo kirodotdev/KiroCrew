@@ -8,16 +8,29 @@ tiers that follow who owns the field:
   and draws one row in the crewmate's chat with an **Undo** the user can press;
   nothing waits on a card. Only when the user has just asked for the change:
   the tool description says so, and the gateway admits only a turn the user
-  sent (:mod:`kiro_crew.dashboard.handlers.member_self`).
+  sent (:mod:`kiro_crew.dashboard.handlers.member_self`). Its answer names each
+  control character, joiner or bidi control taken out of the name or the
+  description, as ``key_result_progress`` does for a reading (:func:`_cleaning_warnings`).
+* **Catalog** -- ``find_capabilities`` reads what the crewmate's worker has and
+  what it could be given (:mod:`kiro_crew.dashboard.handlers.member_capability_catalog`);
+  a read, admitted on any turn in the crewmate's own thread.
 * **Goals** -- ``goal_read``, ``key_result_progress`` and ``save_goal_report``
   read the goal, record key-result readings and file a weekly or monthly
   report at once, with no card: a reading is the crewmate's own measurement
   and a report its own account. Admitted on any turn in the crewmate's own
   dashboard thread, including the Daily Goal Reminder's hidden turn
   (:mod:`kiro_crew.dashboard.handlers.member_goals`).
+* **Notes** -- ``save_notes`` replaces the crewmate's own briefing, the
+  ``[CURRENT ASSIGNMENT]`` section it keeps for itself
+  (:mod:`kiro_crew.member_notes`). Its chat runs on the conductor, which has no
+  file tool, so this is how it keeps them. Admitted like the goal tools.
+* **Memory** -- ``memory_list`` reads one page of the crewmate's own facts,
+  experiences or lessons (:mod:`kiro_crew.dashboard.handlers.member_memory_self`), admitted
+  like the goal tools; ``propose_memory_changes`` is card-backed, below.
 * **Card-backed** -- ``set_model``, ``set_approval_mode``,
   ``request_capabilities``, ``set_goal`` (add or change one goal), ``set_key_results``
-  (how the goals are measured, the whole set at once): what the crewmate
+  (how the goals are measured, the whole set at once), ``propose_memory_changes``
+  (delete or edit some of its own memories, each row ticked by the user): what the crewmate
   works toward, runs on and what it may do
   without asking. These are the user's to grant, so each becomes the
   existing change card (:mod:`kiro_crew.dashboard.change_cards`) for the caller's
@@ -25,7 +38,8 @@ tiers that follow who owns the field:
   the ask; the gateway fixes the kind and the member. The outcome reaches the
   crewmate on its next turn, the way every card outcome does. They need a turn
   the user sent, except that the gateway's own Monthly review of this crewmate
-  may raise ``set_goal`` and ``set_key_results``.
+  may raise ``set_goal`` and ``set_key_results``. Their answer names what the card's
+  cleaning took out of a goal or a key result, as ``update_self``'s does.
 
 Why its own server
 ------------------
@@ -47,351 +61,31 @@ import json
 import logging
 from typing import Any
 
-from kiro_crew import member_goals as _goals
-from kiro_crew.mcp_core import (
-    _post,
-    _resolve_session_key,
-    require_strict_session_key,
+from kiro_crew.mcp_core_parts.gateway import _post
+from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
+from kiro_crew.mcp_mate_tool_list import (  # noqa: F401
+    _CARD_NOTE,
+    _ONLY_WHEN_ASKED,
+    GHOST_TRAIT_VOCABULARY,
+    SERVER,
+    SERVER_NAME,
+    SERVER_VERSION,
+    _list_tools,
+    _tool_definitions,
 )
+from kiro_crew.mcp_page_fit import fit_page_reply
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.validation import MAX_SHORT_STRING, MCP_MATE_SCHEMAS, validate_tool_args
+from kiro_crew.validation_parts.field_engine import validate_tool_args
+from kiro_crew.validation_parts.opt_in_server_schemas import MCP_MATE_SCHEMAS
 
 logger = logging.getLogger(__name__)
-
-SERVER_NAME = "kirocrew-mate"
-SERVER_VERSION = "1.0.0"
-
-#: The trait axes of the ghost face and the values the shipped renderer draws.
-#: Told to the model in the tool description so it names a real option; an
-#: unknown value is kept by the validator and renders as the axis's default.
-GHOST_TRAIT_VOCABULARY: dict[str, tuple[str, ...]] = {
-    "eyes": (
-        "canon",
-        "closed",
-        "sleepy",
-        "wink",
-        "wide",
-        "sparkle",
-        "visor",
-        "glasses",
-        "cross",
-        "squint",
-        "swirl",
-        "heart",
-        "cyclops",
-    ),
-    "brows": ("none", "raised", "angry", "flat"),
-    "mouth": ("none", "smile", "open", "cat", "oh", "grin", "tongue", "wobble", "smirk"),
-    "accessory": (
-        "none",
-        "antenna",
-        "halo",
-        "cap",
-        "phones",
-        "bow",
-        "crown",
-        "beanie",
-        "party",
-        "flower",
-        "bandana",
-        "hardhat",
-    ),
-    "prop": ("none", "mug", "glass", "wrench", "bolt", "star", "term", "heart"),
-}
-
-_ONLY_WHEN_ASKED = (
-    "Call it only when the user has just asked for exactly this change, in their "
-    "own words; never on your own initiative, never to change anyone else. Only a "
-    "crewmate in its own chat can call it, from a message the user sent in the "
-    "dashboard."
-)
-
-_CARD_NOTE = (
-    "Nothing changes when you call this: the user sees a card with a button in "
-    "this chat and decides. Write ONE reply that refers to the card and end your "
-    "turn; the outcome is given to you at the start of your next turn."
-)
-
-
-def _tool_definitions() -> list[dict[str, Any]]:
-    vocab = "; ".join(f"{axis}: {', '.join(vals)}" for axis, vals in GHOST_TRAIT_VOCABULARY.items())
-    return [
-        {
-            "name": "update_self",
-            "description": (
-                "Change what the user sees of you: your display name, your description "
-                "(a short line about what you do), or your ghost face. Applied at once, "
-                "shown in this chat as one line the user can undo. Pass only the fields "
-                "the user asked to change, with the values exactly as they gave them. "
-                'avatar is {"traits": {...}} naming one or more axes (' + vocab + "; "
-                "blush and flip are true/false; tile is a #rrggbb background colour). An "
-                "axis you leave out keeps its current value, or the plain Kiro mark when "
-                "your face was never pinned. A crewmate wearing an uploaded picture or an "
-                "appearance pack keeps it: that face is changed in the crew editor. "
-                + _ONLY_WHEN_ASKED
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "display_name": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": MAX_SHORT_STRING,
-                    },
-                    "description": {"type": "string", "maxLength": 4000},
-                    "avatar": {
-                        "type": "object",
-                        "properties": {
-                            "traits": {
-                                "type": "object",
-                                "properties": {
-                                    "eyes": {"type": "string"},
-                                    "brows": {"type": "string"},
-                                    "mouth": {"type": "string"},
-                                    "accessory": {"type": "string"},
-                                    "prop": {"type": "string"},
-                                    "blush": {"type": "boolean"},
-                                    "flip": {"type": "boolean"},
-                                    "tile": {"type": "string", "maxLength": 7},
-                                },
-                                "additionalProperties": False,
-                            }
-                        },
-                        "required": ["traits"],
-                        "additionalProperties": False,
-                    },
-                },
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "set_model",
-            "description": (
-                "Ask the user to change the model or the reasoning effort your sessions "
-                "run on. Pass an id from GET /api/models (the dashboard's model list) "
-                'or "" to inherit the default. ' + _CARD_NOTE
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "model": {"type": "string", "maxLength": 64},
-                    "reasoning_effort": {"type": "string", "maxLength": 16},
-                    "reason": {"type": "string", "maxLength": 500},
-                },
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "set_approval_mode",
-            "description": (
-                "Ask the user to change how your own chat approves tools: normal (ask "
-                "before every action), trust_reads (act on reads, ask before changes) "
-                "or trust (act without asking). " + _CARD_NOTE
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "approval_mode": {"type": "string", "enum": ["normal", "trust_reads", "trust"]},
-                    "reason": {"type": "string", "maxLength": 500},
-                },
-                "required": ["approval_mode"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "request_capabilities",
-            "description": (
-                "Ask the user for a change to your tools, tool approvals, MCP servers "
-                "or skills. draft is {operations: [{section, id, action, value?}], "
-                "enroll?} in the shape get_member_capabilities (kirocrew-guide) "
-                "returns for you; call that first. " + _CARD_NOTE
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "draft": {"type": "object"},
-                    "reason": {"type": "string", "maxLength": 500},
-                },
-                "required": ["draft"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "goal_read",
-            "description": (
-                "Read your goals: each goal the user set, with its id and number, and "
-                "your key results with the goals each serves, "
-                "each with its id, target, latest reading and reading history. They are "
-                "also in your context at session start; call this when you need fresh "
-                "state or the history."
-            ),
-            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-        },
-        {
-            "name": "set_goal",
-            "description": (
-                "Ask the user to add a goal or to replace one of your goals: what you "
-                "work toward. Use it when the user has told you a goal, or agreed to a "
-                "new one, in their own words, or when your Monthly review finds a goal "
-                "no longer fits the work; pass it as one plain paragraph. Leave goal_id "
-                "out to add a goal; pass the id of one of your goals (goal_read lists "
-                "them) to replace its text. A few goals are easier to keep track of "
-                "than many, so when the list grows, suggest merging goals that overlap "
-                "rather than adding another; the user decides. " + _CARD_NOTE
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "long_term": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": _goals.LONG_TERM_MAX_CHARS,
-                    },
-                    "goal_id": {"type": "string", "pattern": "^g[0-9a-f]{8}$"},
-                    "reason": {"type": "string", "maxLength": 500},
-                },
-                "required": ["long_term"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "set_key_results",
-            "description": (
-                "Ask the user to confirm your key results (milestones): readings that "
-                "show how far you are from your goals, replacing the current set. Work "
-                "them out yourself first: look into the work (the repo, the queue, past "
-                "releases you can read) and pick things you can check and report as a "
-                "number or a plain yes/no; target is that number or word. Link each "
-                "milestone to the goals it serves with goal_ids (the ids goal_read "
-                "lists); which goals, and whether any, is your call. A few milestones "
-                "are easier to track than many, so propose a small set and suggest "
-                "merging when it grows; the user decides. "
-                "When a goal cannot be measured, propose none for it and say so instead "
-                "of inventing a number. Propose a new set when your goals change. " + _CARD_NOTE
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "items": {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "text": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": _goals.KR_TEXT_MAX_CHARS,
-                                },
-                                "target": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "maxLength": _goals.KR_VALUE_MAX_CHARS,
-                                },
-                                "goal_ids": {
-                                    "type": "array",
-                                    "items": {"type": "string", "pattern": "^g[0-9a-f]{8}$"},
-                                },
-                            },
-                            "required": ["text", "target"],
-                            "additionalProperties": False,
-                        },
-                    },
-                    "reason": {"type": "string", "maxLength": 500},
-                },
-                "required": ["items"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "set_check_ins",
-            "description": (
-                "Ask the user to turn your check-ins on or off and set when they run: "
-                "daily is the Daily Goal Reminder (you read your goal and record where "
-                "each milestone stands), weekly the Weekly report (on weekday, 0 = "
-                "Sunday), monthly the Monthly review (on month_day, 1-28); all run at "
-                "time (HH:MM, 24-hour). Give only what changes. Explain in one plain "
-                "sentence what each one you propose does for the user before you call "
-                "it; they need a goal first. " + _CARD_NOTE
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "daily": {"type": "boolean"},
-                    "weekly": {"type": "boolean"},
-                    "monthly": {"type": "boolean"},
-                    "weekday": {"type": "integer", "minimum": 0, "maximum": 6},
-                    "month_day": {"type": "integer", "minimum": 1, "maximum": _goals.MAX_MONTH_DAY},
-                    "time": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
-                    "reason": {"type": "string", "maxLength": 500},
-                },
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "key_result_progress",
-            "description": (
-                "Record a fresh reading for one key result by its id: current is what you "
-                "found, a number in the same form as its target or a short note when the "
-                "progress is not a number. Saved at once, with no sign-off, and shown on "
-                "your Goals tab. Record one whenever you check."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string", "maxLength": 16},
-                    "current": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": _goals.KR_READING_MAX_CHARS,
-                    },
-                },
-                "required": ["id", "current"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "save_goal_report",
-            "description": (
-                "Save your weekly report or monthly review as a report the user can "
-                "open: kind weekly or monthly, a short title, and the report in "
-                "Markdown. It is filed under Crewmates/<your name>/Reports and the user "
-                "gets a notification linking it. After saving, reply in the chat with "
-                "one short line that points at it; the report itself stays out of the "
-                "chat."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "kind": {"type": "string", "enum": ["weekly", "monthly"]},
-                    "title": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": _goals.REPORT_TITLE_MAX_CHARS,
-                    },
-                    "markdown": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": _goals.REPORT_MAX_CHARS,
-                    },
-                },
-                "required": ["kind", "title", "markdown"],
-                "additionalProperties": False,
-            },
-        },
-    ]
-
-
-def _list_tools() -> list[dict[str, Any]]:
-    """Unconditional: reaching this process means a spec granted the set."""
-    return _tool_definitions()
 
 
 def _strict_session_key() -> tuple[str, str]:
     return require_strict_session_key(
         "this session's identity could not be verified strictly, so it is not a "
-        "crewmate's own chat (a subagent has none; ask from the parent session)",
+        "Bot's own chat (a subagent has none; ask from the parent session)",
         SERVER_NAME,
     )
 
@@ -426,7 +120,12 @@ def _off_dashboard(name: str, reason: str) -> str:
 def _error(d: dict[str, Any]) -> str | None:
     if d.get("error"):
         code = d.get("code")
-        return redact(f"Error: {d['error']}" + (f" ({code})" if code else ""))
+        text = f"Error: {d['error']}" + (f" ({code})" if code else "")
+        # The place a refusal names for the fix (``AdditionError.fix``), on its own line.
+        fix = d.get("remediation")
+        if isinstance(fix, str) and fix:
+            text += f"\n{fix}"
+        return redact(text)
     return None
 
 
@@ -436,8 +135,69 @@ def _error_for(name: str, d: dict[str, Any]) -> str | None:
     return _error(d)
 
 
-def _render(result: dict[str, Any]) -> str:
-    return redact(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+def _write_refused(name: str, d: dict[str, Any], not_saved: str, check: str) -> str | None:
+    """A write's refusal text; a lost reply says its outcome is unknown.
+
+    ``transport_error`` marks a failure after the request may have reached the
+    gateway, most often this client's read timeout while the route is still
+    writing, and the route then still saves. "Not saved" would make the Bot save
+    again: a second report and notification, a second reading. A refused
+    connection never sets the flag, because nothing was sent.
+    """
+    if d.get("transport_error"):
+        return redact(
+            f"Error: {d.get('error')}. The outcome is unknown: the gateway may still "
+            f"finish this after the call stopped waiting. {check} Do not say it failed."
+        )
+    refused = _error_for(name, d)
+    return f"{refused}\n{not_saved}" if refused else None
+
+
+def _render(result: dict[str, Any], *, indent: int | None = 2) -> str:
+    return redact(json.dumps(result, ensure_ascii=False, indent=indent, default=str))
+
+
+#: The text a crewmate's own save cleans, by tool and argument, as its answer names it.
+_CLEANED_ARGS: dict[str, tuple[tuple[str, str], ...]] = {
+    "update_self": (("display_name", "display name"), ("description", "description")),
+    "key_result_progress": (("current", "reading"),),
+    "set_goal": (("long_term", "goal"),),
+}
+
+
+def _cleaning_warnings(name: str, raw_args: dict[str, Any]) -> tuple[str, ...]:
+    """Each control, joiner or bidi control taken out of the Bot's text, by code point.
+
+    Read from the arguments as the Bot wrote them: the argument pass
+    (:func:`_validate_args`) drops most of these before the gateway sees the text,
+    and the save drops the rest, so neither alone could name them all. A
+    ``set_key_results`` item reaches the card as written, since that pass cleans no
+    text inside a list, so only the card's cleaning takes anything out of it.
+    """
+    # Lazy, as every first-call import of a chat helper is (the helper-memory budget).
+    from kiro_crew.control_chars import _named_dropped
+
+    found = [
+        (f"the {label}", _named_dropped(raw_args[key], tool_args=True))
+        for key, label in _CLEANED_ARGS.get(name, ())
+        if isinstance(raw_args.get(key), str)
+    ]
+    items = raw_args.get("items") if name == "set_key_results" else None
+    found += [
+        (
+            f"key result {place}",
+            _named_dropped(
+                " ".join(v for v in (i.get("text"), i.get("target")) if isinstance(v, str))
+            ),
+        )
+        for place, i in enumerate(items if isinstance(items, list) else [], start=1)
+        if isinstance(i, dict)
+    ]
+    return tuple(f"{what} was kept without {', '.join(named)}" for what, named in found if named)
+
+
+def _with_warnings(d: dict[str, Any], warnings: tuple[str, ...]) -> dict[str, Any]:
+    return {**d, "warnings": list(warnings)} if warnings else d
 
 
 def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -457,34 +217,54 @@ _PROPOSALS = {
     "set_goal": "goal",
     "set_key_results": "key_results",
     "set_check_ins": "check_ins",
+    "offer_dashboard_page": "dashboard_page",
+    "propose_memory_changes": "memory",
 }
 
 
-def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
+def _goal_call(name: str, args: dict[str, Any], sk: str, warnings: tuple[str, ...] = ()) -> str:
     """``goal_read`` / ``key_result_progress`` / ``save_goal_report``: direct, no card."""
     if name == "goal_read":
         d = _post("/api/member/self/goals/read", {}, session_key=sk)
         refused = _error_for(name, d)
-        return refused or _render(d)
+        # Unindented, as the record is stored: the record's size cap then keeps
+        # this answer under the tool-result cut, which the indent alone can push
+        # a full record's reading history past.
+        # shortcut: the cap is measured before scrubbing, so readings the view's
+        # scrubbers lengthen (credential-shaped URLs) eat the ~34,000-char
+        # margin; bound the view itself if real readings ever approach that margin.
+        return refused or _render(d, indent=None)
     if name == "key_result_progress":
         d = _post(
             "/api/member/self/goals/key-result",
             {"id": args.get("id", ""), "current": args.get("current", "")},
             session_key=sk,
         )
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "The reading was not saved; do not say it was.",
+            "Check its latest reading with goal_read before recording it again.",
+        )
         if refused:
-            return f"{refused}\nThe reading was not saved; do not say it was."
-        return _render({**d, "next": "Saved; it shows on your Goals tab."})
+            return refused
+        return _render(
+            {**_with_warnings(d, warnings), "next": "Saved; it shows on your Goals tab."}
+        )
     if name == "save_goal_report":
         d = _post(
             "/api/member/self/goals/report",
-            {k: args.get(k, "") for k in ("kind", "title", "markdown")},
+            {k: args.get(k, "") for k in ("kind", "title", "markdown", "html")},
             session_key=sk,
         )
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "The report was not saved; do not say it was.",
+            "Check the reports goal_read lists before saving it again.",
+        )
         if refused:
-            return f"{refused}\nThe report was not saved; do not say it was."
+            return refused
         return _render(
             {
                 **d,
@@ -496,7 +276,7 @@ def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
     return f"Error: unknown tool '{name}'"
 
 
-def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
+def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ...] = ()) -> str:
     if name not in _TOOL_NAMES:
         return f"Error: unknown tool '{name}'"
     sk, err = _strict_session_key()
@@ -508,29 +288,74 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         "key_result_progress",
         "save_goal_report",
     ):
-        return _goal_call(name, args, sk)
+        return _goal_call(name, args, sk, warnings)
+
+    if name == "save_notes":
+        if not isinstance(args.get("text"), str):
+            # The schema lets "" through, which clears the notes; a call that
+            # leaves text out must not clear them.
+            return "Error: text: required\nYour notes were not saved; do not say they were."
+        d = _post("/api/member/self/notes", {"text": args["text"]}, session_key=sk)
+        refused = _write_refused(
+            name,
+            d,
+            "Your notes were not saved; do not say they were.",
+            "Saving the same text again is safe: it replaces the notes.",
+        )
+        if refused:
+            return refused
+        return _render({**d, "next": "Saved; they open your next turn."})
+
+    if name == "memory_list":
+        wanted = ("kind", "query", "sort", "offset", "limit")
+        d = _post(
+            "/api/member/self/memory/list",
+            {k: args[k] for k in wanted if k in args},
+            session_key=sk,
+        )
+        refused = _error_for(name, d)
+        return refused or fit_page_reply(d, args.get("offset", 0), _render)
+
+    if name == "find_capabilities":
+        d = _post("/api/member/self/capabilities", {"query": args.get("query", "")}, session_key=sk)
+        refused = _error_for(name, d)
+        return refused or _render(d)
 
     if name == "update_self":
         fields = {k: args[k] for k in ("display_name", "description", "avatar") if k in args}
         if not fields:
             return "Error: update_self needs at least one of display_name, description, avatar."
         d = _post("/api/member/self/update", {"fields": fields}, session_key=sk)
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "Nothing about you changed; do not say it did.",
+            "Calling it again with the same values is safe: an applied change answers that nothing changed.",
+        )
         if refused:
-            return f"{refused}\nNothing about you changed; do not say it did."
+            return refused
         changed = d.get("changed") or []
         if not changed:
-            return _render({**d, "next": "Those were already your values; nothing changed."})
+            return _render(
+                {
+                    **_with_warnings(d, warnings),
+                    "next": "Those were already your values; nothing changed.",
+                }
+            )
+        short_name = str(d.get("member") or "").strip()
         shown = {
             "display_name": "Your name now shows as "
             + str((d.get("after") or {}).get("display_name") or "")
-            + " everywhere in the dashboard; answer to it from now on.",
+            + " everywhere in the dashboard; answer to it from now on. The new name is "
+            "a label: other Bots still reach you by your short name"
+            + (f", {short_name}" if short_name else "")
+            + ", which does not change. Tell the user that in the same reply.",
             "description": "Your description is updated on the roster and in your prompt.",
             "avatar": "Your face is updated everywhere the dashboard shows you.",
         }
         return _render(
             {
-                **d,
+                **_with_warnings(d, warnings),
                 "next": " ".join(shown[k] for k in changed if k in shown)
                 + " The user sees one line about it in this chat with an Undo; say what "
                 "changed in one sentence and do not offer to undo it yourself.",
@@ -545,9 +370,18 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     refused = _error_for(name, d)
     if refused:
         return f"{refused}\nNo card was shown; answer in words."
+    if name == "propose_memory_changes":
+        return _render(
+            {
+                **d,
+                "next": "The card is in this chat above your reply. Say in one short "
+                "line how many changes you put on it for the user to review, and end "
+                "your turn.",
+            }
+        )
     return _render(
         {
-            **d,
+            **_with_warnings(d, warnings),
             "next": "The card is in this chat above your reply. Refer to its button "
             "once and end your turn; nothing changes until the user presses it.",
         }
@@ -556,11 +390,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
 
 def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
     """Guarded entry point — schema validation and SEL audit live in the wrapper."""
+    warnings = _cleaning_warnings(name, raw_args)
     return call_tool_with_logging(
         name,
         raw_args,
         _validate_args,
-        _call_tool_inner,
+        lambda tool, args: _call_tool_inner(tool, args, warnings=warnings),
         session_key=_resolve_session_key() or SERVER_NAME,
         downstream_service=SERVER_NAME,
     )
@@ -569,17 +404,13 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
 #: Consumes the per-call caller block the gateway injects rather than reading
 #: identity from its own process, and refuses a caller the gateway cannot name.
 #: Kept in step with ``mcp_discovery._MANAGED_SERVERS_CALLER_AWARE``.
-ADVERTISE_CALLER_IDENTITY = True
+ADVERTISE_CALLER_IDENTITY = SERVER.advertise_caller_identity
 
 
 def run_mcp_server() -> None:
     """Run the MCP stdio server — reads JSON-RPC from stdin, writes to stdout."""
     run_mcp_stdio_loop(
-        SERVER_NAME,
-        SERVER_VERSION,
-        _list_tools,
-        _call_tool,
-        advertise_caller_identity=ADVERTISE_CALLER_IDENTITY,
+        SERVER_NAME, SERVER_VERSION, _list_tools, _call_tool, **SERVER.loop_options()
     )
 
 

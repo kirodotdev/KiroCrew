@@ -1,8 +1,10 @@
 /** The sidebar header: the Sessions title, the list menu (dashboards, board
- *  toggle, cleanup, model switch, tags) and the split New button with its create
- *  menu (private chats, import, Crew Members, folders, chat in a folder or on a
- *  crew). */
-import { Plus, Monitor, FolderPlus, FolderX, MessageSquarePlus, Folder, ChevronRight, ChevronDown, BrushCleaning, MoreVertical, Tag as TagIcon, Columns3, Loader2, Cpu, Users, Server, Megaphone } from 'lucide-react'
+ *  toggle, cleanup, model switch, tags, PR status refresh) and the split New
+ *  button with its create menu (folders, private chats, import, chat in a folder
+ *  or on a crew), then, on a team Crew, the identity row (`SidebarIdentityRow`). */
+import { Plus, Monitor, FolderPlus, FolderX, MessageSquarePlus, Folder, ChevronRight, ChevronDown, ChevronsDownUp, BrushCleaning, MoreVertical, Tag as TagIcon, Columns3, Loader2, Cpu, Server, Megaphone, RefreshCw, Settings2 } from 'lucide-react'
+import { api } from '../../api/client'
+import { isPermissionRefusal } from '../../api/apiError'
 import ErrorNotice, { ErrorNoticeMenuItem } from '../../components/ErrorNotice'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from '../../components/ui/dropdown-menu'
 import { LIST_HEADER_CLS, LIST_TITLE_CLS } from '../../components/listShell'
@@ -16,25 +18,52 @@ import { createTabModeForClick } from './chrome'
 import type { SidebarScope } from './scope'
 import OfflineMenuReason from '../../components/OfflineMenuReason'
 import { offlineMenuRow, offlineProps } from '../../utils/offline'
+import { isMateManaged } from '../../utils/mateFolders'
+import { errMessage } from '../../utils/thunkError'
+import { SidebarIdentityRow } from './SidebarIdentityRow'
+import { SessionCreateItemLabel, useSessionCreateItems, type SessionCreateItem } from '../../apps/sessionCreateContributions'
+
+/** The New menu rows enabled apps contribute; renders nothing when none do. */
+function AppSessionCreateRows({ connected, gatewayConnecting, disabled, onPick }: { connected: boolean; gatewayConnecting: boolean; disabled: boolean; onPick: (item: SessionCreateItem) => void }) {
+  const items = useSessionCreateItems()
+  return (
+    <>
+      {items.map(item => (
+        <DropdownMenuItem className="items-start" key={`${item.app}:${item.id}`} data-testid={`new-app-session-${item.app}-${item.id}`} disabled={disabled} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), item.label, () => { onPick(item) }, gatewayConnecting)}>
+          <SessionCreateItemLabel item={item} />
+        </DropdownMenuItem>
+      ))}
+    </>
+  )
+}
 
 /** The header row. */
 export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
-  const { cleanupOpen, collapsible, connected, createChatInFolder, createChatMutation, createEphemeralChatMutation,
-    createRemoteChatMutation, creatingSlot, crewPreview, folderCleanupOpen, folderCompare, folders, isMobile,
-    missingLanes, navigate, newChatMenuOpen, onMenuCloseAutoFocus, onOpenSlotInNewTab, openCrewMembers,
+  const { boardColumnsLoading, boardLaneActive, cleanupOpen, columnsError, columnsReady, collapseAllFolders, collapsible, connected, gatewayConnecting, createAppSessionMutation, createChatInFolder, createChatMutation, createEphemeralChatMutation,
+    createRemoteChatMutation, creatingSlot, folderCleanupOpen, folderModeCompare, folderRowsDrawn, folders, isMobile,
+    missingLanes, navigate, newChatMenuOpen, onMenuCloseAutoFocus, onOpenSlotInNewTab,
     paintedSidebarWidth, rawColumns, refuseCreateOffline, remoteCrewChatPreview, remoteCrewError, remoteCrewErrorId,
     restorePreBoardWidth, seedStateLanesMutation, setCleanupOpen, setFolderCleanupOpen, setFolderModal,
-    setBroadcastOpen, setManageTagsOpen, setNewChatMenuOpen, setRemoteCrewError, setSeedError, setToggleSaveFailed,
+    setBroadcastOpen, setManageTagsOpen, setNewChatMenuOpen, setPrStatusRefreshError, setRemoteCrewError, setSeedError, setToggleSaveFailed,
     tagColumnsEnabled, warmCrews } = shell
   const { setCleanupError, setCleanupExpanded } = shell.sessionCleanup
-  const { setBulkModel, setBulkModelError, setBulkModelOpen, setBulkSkipRunning } = shell.bulkModel
+  const { resetBulkPanel, setBulkModelOpen, setBulkSkipRunning } = shell.bulkModel
   // Narrow-sidebar header responsiveness: below ~256px the full "New chat"
   // label no longer fits next to the label + kebab, so collapse the create
   // button to icon-only; below ~200px also drop the "Sessions" label.
   const compactHeader = paintedSidebarWidth < 256
   const tinyHeader = paintedSidebarWidth < 200
+  // A board user is still in board view while the columns load, so the toggle
+  // offers the way out. Turning the board ON reads the columns to decide whether
+  // to seed lanes, so it waits until they have loaded.
+  const boardOn = tagColumnsEnabled && (rawColumns.length > 0 || boardColumnsLoading)
+  const boardToggleBlocked = seedStateLanesMutation.isPending || (!boardOn && !columnsReady)
+  // A reader refused the columns can never turn the board on, so the toggle is
+  // hidden rather than left disabled with no reason.
+  const boardToggleShown = boardOn || !isPermissionRefusal(columnsError)
 
   return (
+    <>
       <div className={LIST_HEADER_CLS}>
         <div className={`flex items-center gap-1.5 min-w-0 flex-1 ${collapsible && !isMobile ? 'pl-9' : 'pl-1.5'}`}>
           {!tinyHeader && <span className={LIST_TITLE_CLS}>{i18nT('pages.chatSidebar.sessions')}</span>}
@@ -49,10 +78,9 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
                 <Monitor size={14} className="text-muted" />
                 {i18nT('commandCenter.all_title')}
               </DropdownMenuItem>
-              <DropdownMenuItem disabled={seedStateLanesMutation.isPending} onClick={() => {
-                if (seedStateLanesMutation.isPending) return
-                const isActive = tagColumnsEnabled && rawColumns.length > 0
-                const next = !isActive
+              {boardToggleShown && <DropdownMenuItem disabled={boardToggleBlocked} onClick={() => {
+                if (boardToggleBlocked) return
+                const next = !boardOn
                 const cfg = loadChatConfig()
                 // The toggle persists `tagColumnsEnabled` through saveChatConfig,
                 // which returns false and rolls back when the write (or its dirty
@@ -81,9 +109,9 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
                   seedStateLanesMutation.mutate()
                 }
               }} {...uiLocation('sessions.list-menu.view')}>
-                <Columns3 size={14} className={tagColumnsEnabled && rawColumns.length > 0 ? 'text-accent' : 'text-muted'} />
-                {tagColumnsEnabled && rawColumns.length > 0 ? i18nT('pages.chatSidebar.switch_to_list_view') : i18nT('pages.chatSidebar.switch_to_board_view')}
-              </DropdownMenuItem>
+                <Columns3 size={14} className={boardOn ? 'text-accent' : 'text-muted'} />
+                {boardOn ? i18nT('pages.chatSidebar.switch_to_list_view') : i18nT('pages.chatSidebar.switch_to_board_view')}
+              </DropdownMenuItem>}
               {tagColumnsEnabled && rawColumns.length > 0 && missingLanes.length > 0 && (
                 <DropdownMenuItem
                   data-testid="add-state-lanes"
@@ -103,7 +131,14 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
                 <FolderX size={14} className="text-muted" />
                 {i18nT('pages.chatSidebar.clean_up_empty_folders_menu')}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => { setBulkModelOpen(true); setBulkModel(''); setBulkSkipRunning(true); setBulkModelError('') }} {...uiLocation('sessions.list-menu.switch-model')}>
+              {/* Tree view only: board columns keep per-column collapse overrides this write does not clear. */}
+              {folderRowsDrawn && !boardLaneActive && folders.some(f => !f.collapsed) && (
+                <DropdownMenuItem data-testid="collapse-all-folders" onClick={collapseAllFolders}>
+                  <ChevronsDownUp size={14} className="text-muted" />
+                  {i18nT('pages.chatSidebar.collapse_all_folders')}
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onClick={() => { setBulkModelOpen(true); resetBulkPanel(); setBulkSkipRunning(true) }} {...uiLocation('sessions.list-menu.switch-model')}>
                 <Cpu size={14} className="text-muted" />
                 {i18nT('pages.chatSidebar.switch_all_to_model')}
               </DropdownMenuItem>
@@ -114,6 +149,22 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
               <DropdownMenuItem onClick={() => setManageTagsOpen(o => !o)} {...uiLocation('sessions.list-menu.manage-tags')}>
                 <TagIcon size={14} className="text-muted" />
                 {i18nT('pages.chatSidebar.manage_tags')}
+              </DropdownMenuItem>
+              {/* Re-reads the session cards' PR chips now instead of at the next
+               *  background read; the new states arrive over the websocket. A
+               *  repeat click needs no pending guard: the gateway floors forced
+               *  reads per chip. */}
+              <DropdownMenuItem data-testid="refresh-pr-status" onClick={() => {
+                setPrStatusRefreshError('')
+                api.refreshPullRequestStatuses().catch((err: unknown) => setPrStatusRefreshError(errMessage(err) || i18nT('pages.chatSidebar.refresh_pr_status_failed')))
+              }}>
+                <RefreshCw size={14} className="text-muted" />
+                {i18nT('pages.chatSidebar.refresh_pr_status')}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => navigate('/settings/chat/sessions')} data-testid="sessions-settings">
+                <Settings2 size={14} className="text-muted" />
+                {i18nT('pages.chatSidebar.sessions_settings')}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -130,7 +181,7 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
               // accepted. No opacity dim: the accent fill is the wrapper's, so a
               // dim here would fade only the label, and dimming the wrapper would
               // drag down the caret, whose menu still opens offline.
-              className={`mc-touch-hit-y flex items-center h-7 rounded-s-md cursor-pointer bg-transparent border-none text-accent-fg transition-all disabled:opacity-70 disabled:cursor-wait disabled:active:scale-100 ${connected ? 'hover:bg-accent-hover active:scale-95' : ''} ${compactHeader ? 'justify-center w-7' : 'gap-1.5 pl-2 pr-2.5 text-[12px] font-semibold'}`}
+              className={`mc-touch-hit-y flex items-center h-7 rounded-s-md cursor-pointer bg-transparent border-none text-accent-fg transition-all focus-visible:outline-offset-[-2px] focus-visible:outline-accent-fg disabled:opacity-70 disabled:cursor-wait disabled:active:scale-100 ${connected ? 'hover:bg-accent-hover active:scale-95' : ''} ${compactHeader ? 'justify-center w-7' : 'gap-1.5 pl-2 pr-2.5 text-[12px] font-semibold'}`}
               // Same gesture contract as a session row: plain click creates and
               // switches; Cmd/Ctrl-click and middle-click create the session as
               // a background TAB and leave the user where they are. Create
@@ -154,7 +205,7 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
               aria-label={i18nT('pages.chatSidebar.new_chat_session')}
               // Spread only while offline: this button also carries
               // `disabled={creatingSlot}`, and `aria-disabled="false"` would contradict it.
-              {...(connected ? {} : offlineProps(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat_session')))}
+              {...(connected ? {} : offlineProps(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat_session'), gatewayConnecting))}
               aria-busy={creatingSlot}
               {...uiLocation('chat.new-session')}
             >{creatingSlot ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}{!compactHeader && <span className="whitespace-nowrap">{creatingSlot ? i18nT('pages.chatSidebar.creating') : i18nT('pages.chatSidebar.new')}</span>}</button>
@@ -162,7 +213,7 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
             <DropdownMenu guideScope="menu:sessions.create-menu" open={newChatMenuOpen} onOpenChange={o => { setNewChatMenuOpen(o); if (!o) setRemoteCrewError('') }}>
               <DropdownMenuTrigger asChild>
                 <button
-                  className="mc-touch-hit-end flex items-center justify-center w-6 h-7 rounded-e-md cursor-pointer bg-transparent border-none text-accent-fg hover:bg-black/10 active:scale-95 transition-all"
+                  className="mc-touch-hit-end flex items-center justify-center w-6 h-7 rounded-e-md cursor-pointer bg-transparent border-none text-accent-fg hover:bg-black/10 active:scale-95 transition-all focus-visible:outline-offset-[-2px] focus-visible:outline-accent-fg"
                   title={i18nT('pages.chatSidebar.create')} aria-label={i18nT('pages.chatSidebar.more_create_options')} {...uiLocation('sessions.create-menu')}><ChevronDown size={13} /></button>
               </DropdownMenuTrigger>
               {/* max-w bounds the menu: the mode descriptions below are full
@@ -175,62 +226,46 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
                  *  ordinary one reads as if the other kinds were the only ones
                  *  the caret can make. Listed first so the default stays the
                  *  default. */}
-                <DropdownMenuItem data-testid="new-plain-chat" disabled={creatingSlot} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat'), () => { createChatMutation.mutate({ inNewTab: false }) })}>
+                <DropdownMenuItem data-testid="new-plain-chat" disabled={creatingSlot} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat'), () => { createChatMutation.mutate({ inNewTab: false }) }, gatewayConnecting)}>
                   <MessageSquarePlus size={14} className="text-muted" /> {i18nT('pages.chatSidebar.new_chat')}
                 </DropdownMenuItem>
-                {/* The two private modes sit at the top level beside New chat,
-                 *  each naming its own action and what it does with memory. They
-                 *  used to share a submenu named for a word no other surface uses,
-                 *  which at phone width collapsed into a caption that read as a
-                 *  button. */}
-                <DropdownMenuItem className="items-start" data-testid="new-incognito-chat" disabled={creatingSlot} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_incognito_chat'), () => { createEphemeralChatMutation.mutate('incognito') })} {...uiLocation('sessions.create-menu.incognito')}>
+                {/* New folder sits right under New chat: the two everyday
+                 *  create actions come first, then a divider, then the less
+                 *  common kinds of session. */}
+                <DropdownMenuItem data-testid="new-folder" {...offlineMenuRow(connected, i18nT('utils.offline.create_folders'), i18nT('pages.chatSidebar.new_folder'), () => { setFolderModal({ mode: 'create', parentId: '' }) }, gatewayConnecting)} {...uiLocation('sessions.create-menu.new-folder')}>
+                  <FolderPlus size={14} className="text-muted" /> {i18nT('pages.chatSidebar.new_folder')}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {/* The two private modes are top-level rows, each naming its own
+                 *  action and what it does with memory. They used to share a
+                 *  submenu named for a word no other surface uses, which at phone
+                 *  width collapsed into a caption that read as a button. */}
+                <DropdownMenuItem className="items-start" data-testid="new-incognito-chat" disabled={creatingSlot} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_incognito_chat'), () => { createEphemeralChatMutation.mutate('incognito') }, gatewayConnecting)} {...uiLocation('sessions.create-menu.incognito')}>
                   <PrivateChatRow kind="incognito">{i18nT('pages.chatSidebar.new_incognito_chat')}</PrivateChatRow>
                 </DropdownMenuItem>
-                <DropdownMenuItem className="items-start" data-testid="new-temporary-chat" disabled={creatingSlot} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_temporary_chat'), () => { createEphemeralChatMutation.mutate('temporary') })} {...uiLocation('sessions.create-menu.temporary')}>
+                <DropdownMenuItem className="items-start" data-testid="new-temporary-chat" disabled={creatingSlot} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_temporary_chat'), () => { createEphemeralChatMutation.mutate('temporary') }, gatewayConnecting)} {...uiLocation('sessions.create-menu.temporary')}>
                   <PrivateChatRow kind="temporary">{i18nT('pages.chatSidebar.new_temporary_chat')}</PrivateChatRow>
                 </DropdownMenuItem>
+                {/* Rows enabled apps contribute (`contributes.sessionCreateItems`):
+                 *  host-rendered, each naming its app. */}
+                <AppSessionCreateRows connected={connected} gatewayConnecting={gatewayConnecting} disabled={creatingSlot || createAppSessionMutation.isPending} onPick={item => { createAppSessionMutation.mutate(item) }} />
                 {/* Import creates a session too, so it sits with the create rows
                  *  rather than only in a per-session ⋯ menu that has to be opened
                  *  on some unrelated session first. */}
                 <ImportSessionItem Item={DropdownMenuItem} />
-                {/* Crew Members is a DOOR, not a create action: it navigates to the
-                 *  Members page (or, while that page is preview-gated, to the
-                 *  Settings card that turns it on — see `openCrewMembers`). It sits
-                 *  among the create entries because this menu is where "crew" was
-                 *  offered until Crew Mode retired, so it is where a returning user
-                 *  looks. Not disabled by `creatingSlot`: it creates nothing.
-                 *
-                 *  CAPTURED: the Feature Previews "See what it looks like" dialog
-                 *  shows the Members page this entry opens. A visible change to
-                 *  that page makes the picture stale — re-shoot with
-                 *  `scripts/capture-feature-previews.mjs`.
-                 *
-                 *  Separators on BOTH sides: every other row here creates something and is
-                 *  named "New …"; this one navigates and is not. Without the rule a
-                 *  reader parsed it as an unnamed create action on every menu open
-                 *  (UX review on #9519). It sits between the session rows and the
-                 *  folder rows, in a group of its own. */}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem className="items-start" data-testid="open-crew-members" onClick={openCrewMembers}>
-                  <Users size={14} className="text-muted mt-[3px] shrink-0" />
-                  <span className="flex min-w-0 flex-col gap-px">
-                    <span>{i18nT('pages.chatSidebar.open_crew_members')}</span>
-                    <span className="whitespace-normal text-[11px] leading-snug text-muted">{crewPreview ? i18nT('pages.chatSidebar.open_crew_members_desc') : i18nT('pages.chatSidebar.open_crew_members_gated_desc')}</span>
-                  </span>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem data-testid="new-folder" {...offlineMenuRow(connected, i18nT('utils.offline.create_folders'), i18nT('pages.chatSidebar.new_folder'), () => { setFolderModal({ mode: 'create', parentId: '' }) })} {...uiLocation('sessions.create-menu.new-folder')}>
-                  <FolderPlus size={14} className="text-muted" /> {i18nT('pages.chatSidebar.new_folder')}
-                </DropdownMenuItem>
-                {folders.length > 0 && (() => {
+                {/* A mate's folder (its home and everything under it) takes no
+                 *  chat a person starts, so the picker does not offer it. */}
+                {(() => {
+                  const pickable = folders.filter(f => !isMateManaged(f, folders))
+                  if (pickable.length === 0) return null
                   const folderRows = (() => {
-                    const roots = folders.filter(f => !f.parent_id).sort(folderCompare)
-                    const childrenOf = (pid: string) => folders.filter(f => f.parent_id === pid).sort(folderCompare)
+                    const roots = pickable.filter(f => !f.parent_id).sort(folderModeCompare)
+                    const childrenOf = (pid: string) => pickable.filter(f => f.parent_id === pid).sort(folderModeCompare)
                     const items: { f: ChatFolder; depth: number }[] = []
                     const walk = (list: ChatFolder[], depth: number) => { for (const f of list) { items.push({ f, depth }); walk(childrenOf(f.id), depth + 1) } }
                     walk(roots, 0)
                     return items.map(({ f, depth }) => (
-                      <DropdownMenuItem key={f.id} style={{ paddingLeft: `${12 + depth * 16}px` }} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), f.name, () => { createChatInFolder(f.id, { focus: true }) })}>
+                      <DropdownMenuItem key={f.id} style={{ paddingLeft: `${12 + depth * 16}px` }} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), f.name, () => { createChatInFolder(f.id, { focus: true }) }, gatewayConnecting)}>
                         <Folder size={14} className={depth === 0 ? 'text-muted' : 'text-muted/60'} /> {f.name}
                       </DropdownMenuItem>
                     ))
@@ -368,11 +403,13 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
                 })()}
                 {/* Last, like every gated menu: the dimmed rows say something is
                     unavailable, this says why. */}
-                <OfflineMenuReason testId="new-menu-offline-reason" />
+                <OfflineMenuReason testId="new-menu-offline-reason" connecting={gatewayConnecting} />
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
         </div>
       </div>
+      <SidebarIdentityRow />
+    </>
   )
 }

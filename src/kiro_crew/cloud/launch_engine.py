@@ -6,23 +6,79 @@ the ``cloud`` modules, with no aiohttp and no live AWS. It adds **no** new AWS
 logic: ``preflight`` reuses ``iam.reachability_check``, ``provision`` reuses
 ``ec2.deploy``, sign-in reuses ``login.*``, and ``register`` reuses
 ``connect.register_instance`` — the same calls the CLI wizard already makes.
+
+The one read of its own is best-effort progress: given ``on_progress``,
+``provision`` polls ``ec2.list_stack_events`` (the call the CLI wizard streams)
+on a daemon thread while ``ec2.deploy`` blocks, and reports which sub-step the
+stack is in. The poll never fails, slows or outlives the provision call. A second
+daemon thread ends that blocked deploy once the launch is cancelled.
 """
 
 from __future__ import annotations
 
 import logging
+import subprocess
 import threading
+from typing import Any, Callable, Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.cloud import connect as connect_mod
-from kiro_crew.cloud import ec2, iam, login, sizes
+from kiro_crew.cloud import ec2, iam, instance_types, login, sizes
 from kiro_crew.cloud.aws import AWSError
 from kiro_crew.cloud.login_target import KiroLoginTarget
 
 logger = logging.getLogger(__name__)
 
-# Matches login.wait_until_logged_in's own default budget (30 × ~5s ≈ 150s), but
-# spent one attempt at a time so cancellation is observed between attempts.
+# How often the provision sub-step poller reads the stack events. One read can
+# block up to ~60 s, so a tighter interval would buy nothing.
+_PROGRESS_POLL_S = 12.0
+
+# How often a provision checks for a cancel while ``aws cloudformation deploy`` waits.
+_CANCEL_POLL_S = 1.0
+
+#: The provision sub-steps, reported through ``provision(on_progress=...)``. The
+#: stack events cannot tell the on-box install from the crew starting, so there
+#: is no third one.
+SUBSTEP_CREATING = "Creating the instance…"
+SUBSTEP_INSTALLING = "Installing Kiro Crew on the instance…"
+
+# Matches login.wait_until_logged_in's own default budget (30 checks, none started
+# after login.SIGNIN_WAIT_SECONDS), but spent one attempt at a time so cancellation is
+# observed between attempts; the last attempt's check and 5 s pause can end past it.
 _SIGNIN_ATTEMPTS = 30
+
+
+def _end_deploy_on_cancel(
+    cancelled: Callable[[], bool],
+) -> tuple[Callable[[subprocess.Popen[Any]], None], Callable[[], None]]:
+    """Return ``ec2.deploy``'s ``proc_sink`` and the stop function of a cancel watch.
+
+    ``aws cloudformation deploy`` blocks until the stack is healthy, minutes after
+    the owner cancelled, and the launch acts on a cancel only once ``provision``
+    returns. Once *cancelled* answers True, the watch ends the processes under the
+    deploy, each pinned to its start identity, and then the deploy itself: the
+    sandbox launcher forks the CLI, and that child holds the pipes ``run_aws``
+    reads until they close. The deploy then fails at once, so the launch's cancel
+    path deletes the stack while AWS is still creating it.
+    """
+    procs: list[subprocess.Popen[Any]] = []
+    stop = threading.Event()
+
+    def watch() -> None:
+        while not stop.wait(_CANCEL_POLL_S):
+            proc = procs[-1] if procs else None
+            if proc is None or proc.poll() is not None or not cancelled():
+                continue
+            # Listed before the launcher dies: its children would lose the link to it.
+            tree = reversed(platform_compat.process_descendants(proc.pid))
+            platform_compat.terminate_pids_pinned(
+                [(pid, platform_compat.get_process_start_id(pid) or "") for pid in tree]
+            )
+            proc.kill()
+            return
+
+    threading.Thread(target=watch, name="launch-deploy-cancel", daemon=True).start()
+    return procs.append, stop.set
 
 
 class _RealSigninHandle:
@@ -92,6 +148,7 @@ class _RealSigninHandle:
             # wait_until_logged_in() with its default 30 attempts would ignore
             # cancellation for up to ~150s, leaving the UI showing "cancelling"
             # while the job keeps waiting on a device code nobody will approve.
+            deadline = login._now() + login.SIGNIN_WAIT_SECONDS
             for _ in range(_SIGNIN_ATTEMPTS):
                 if cancel.is_set():
                     return False
@@ -99,6 +156,8 @@ class _RealSigninHandle:
                     self._iid, self._profile, self._region, attempts=1, target=self._target
                 ):
                     return True
+                if login._now() >= deadline:
+                    return False
             return False
         except Exception:  # noqa: BLE001 - see below
             # Deliberately broad, not just AWSError: these helpers shell out to the
@@ -150,32 +209,154 @@ class _RealSigninHandle:
         return stopped
 
 
+def _instance_created(events: list[dict[str, str]]) -> bool:
+    return any(
+        ev.get("resource") == "Instance" and ev.get("status") == "CREATE_COMPLETE" for ev in events
+    )
+
+
+def _start_progress_poller(
+    tag: str, profile: str, region: str, on_progress: Callable[[str], None]
+) -> Callable[[], None]:
+    """Report the provision sub-step, then follow the stack events; return the stop function.
+
+    The stop function never waits for a stack-event read in flight, only for a
+    report already being delivered, and every report after it is dropped. That
+    keeps the caller's own writes to the step, made after ``provision`` returns
+    or raises, from ever being overwritten. A failed read or report is ignored:
+    progress is best-effort and must not fail or slow a launch.
+    """
+    stop = threading.Event()
+    lock = threading.Lock()
+
+    def report(text: str) -> None:
+        with lock:
+            if stop.is_set():
+                return
+            try:
+                on_progress(text)
+            except Exception:  # noqa: BLE001 - progress is best-effort
+                logger.debug("provision progress report failed", exc_info=True)
+
+    def run() -> None:
+        while not stop.wait(_PROGRESS_POLL_S):
+            try:
+                created = _instance_created(ec2.list_stack_events(tag, profile, region))
+            except Exception:  # noqa: BLE001 - progress is best-effort
+                logger.debug("stack event poll failed for %s", tag, exc_info=True)
+                continue
+            if created:
+                # The last sub-step: nothing later to report, so stop reading.
+                report(SUBSTEP_INSTALLING)
+                return
+
+    def halt() -> None:
+        with lock:
+            stop.set()
+
+    # Reported here, on the caller's thread, so it lands before anything
+    # ``ec2.deploy`` itself writes to the step.
+    report(SUBSTEP_CREATING)
+    threading.Thread(target=run, name=f"launch-progress-{tag}", daemon=True).start()
+    return halt
+
+
 class RealLaunchEngine:
     """Drives a launch against the user's AWS account via the ``cloud/`` engine."""
 
     def preflight(self, profile: str, region: str) -> None:
         reach = iam.reachability_check(profile, region)
         if not reach.get("reachable"):
-            detail = reach.get("detail") or reach.get("note") or "AWS credentials did not resolve"
+            # A named cause (no CLI, no such profile, Region not enabled) leads: its note
+            # carries the fix, where the CLI's own text does not.
+            plain = reach.get("note") if reach.get("cause") else ""
+            detail = (
+                plain
+                or reach.get("detail")
+                or reach.get("note")
+                or "AWS credentials did not resolve"
+            )
             raise AWSError(str(detail))
 
     def provision(
-        self, *, tag: str, size_key: str, profile: str, region: str, subnet_id: str = ""
+        self,
+        *,
+        tag: str,
+        size_key: str,
+        profile: str,
+        region: str,
+        subnet_id: str = "",
+        instance_type: str = "",
+        on_network_fallback: Optional[Callable[[str], None]] = None,
+        on_progress: Optional[Callable[[str], None]] = None,
+        cancelled: Optional[Callable[[], bool]] = None,
     ) -> str:
-        tier = sizes.get_tier(size_key)
+        # A custom type is checked against the Region's offerings again here: the
+        # job may have waited, and its architecture picks the AMI.
+        tier = (
+            instance_types.custom_tier(instance_type, profile, region)
+            if instance_type
+            else sizes.get_tier(size_key)
+        )
+        halt = _start_progress_poller(tag, profile, region, on_progress) if on_progress else None
+        sink: Optional[Callable[[subprocess.Popen[Any]], None]] = None
+        unwatch: Optional[Callable[[], None]] = None
+        if cancelled is not None:
+            sink, unwatch = _end_deploy_on_cancel(cancelled)
         # No dashboard_port override: the stack binds its own DashboardPort
         # default. A crew once needed a bespoke port here because the tunnel
         # forced local_port == remote_port and hard-failed on a busy one; the
         # hub now picks its local forward port independently, so crews can
         # share the stock remote port instead of each consuming a fresh one.
-        result = ec2.deploy(
-            tag=tag,
-            tier=tier,
-            profile=profile,
-            region=region,
-            subnet_id=subnet_id,
-        )
+        try:
+            result = ec2.deploy(
+                tag=tag,
+                tier=tier,
+                profile=profile,
+                region=region,
+                subnet_id=subnet_id,
+                on_network_fallback=on_network_fallback,
+                cancelled=cancelled,
+                proc_sink=sink,
+            )
+        finally:
+            if unwatch is not None:
+                unwatch()
+            if halt is not None:
+                halt()
         return result.instance_id
+
+    def resume_provision(
+        self,
+        *,
+        tag: str,
+        profile: str,
+        region: str,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> str:
+        """The instance of the stack a launch stopped by a gateway restart had started.
+
+        Never creates a stack: the restart may have come before, during or after the
+        create, and a second stack for one launch bills twice. A stack AWS is still
+        creating is waited on; one that is not complete with an instance after that
+        raises, so the launch fails and its rollback runs as for any failed provision.
+        """
+        halt = _start_progress_poller(tag, profile, region, on_progress) if on_progress else None
+        try:
+            stack = ec2.describe(tag, profile, region)
+            if stack.get("stack_status") == "CREATE_IN_PROGRESS":
+                ec2.wait_for_create(tag, profile, region)
+                stack = ec2.describe(tag, profile, region)
+        finally:
+            if halt is not None:
+                halt()
+        status = stack.get("stack_status") or "not found"
+        if status not in ec2._COMPLETE_STATES or not stack.get("instance_id"):
+            raise AWSError(
+                f"Kiro Crew restarted during this setup, and the stack {ec2.stack_name(tag)} "
+                f"did not finish creating ({status})."
+            )
+        return str(stack["instance_id"])
 
     def begin_signin(
         self,
@@ -209,6 +390,10 @@ class RealLaunchEngine:
                 "be added to your crews. It is running and billing — add it under Remote "
                 "crew, or delete it, so it does not sit idle."
             )
+
+    def resource_exists(self, *, tag: str, profile: str, region: str) -> bool:
+        """Whether this launch's stack exists; raises when AWS cannot say."""
+        return ec2.find_stack(tag, profile, region) is not None
 
     def teardown(self, *, tag: str, profile: str, region: str) -> bool:
         """Delete a stack this launch created — the rollback for a cancelled setup.

@@ -34,9 +34,7 @@ from kiro_crew.dashboard.chat import api_chat_slot_context
 from kiro_crew.dashboard.handlers import api_mcp_server_detail
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
-# ---------------------------------------------------------------------------
 # Fixtures
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture()
@@ -60,9 +58,7 @@ def mcp_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return mcp_json
 
 
-# ---------------------------------------------------------------------------
 # MCP Server Registration Tests (7.1)
-# ---------------------------------------------------------------------------
 
 class TestMcpServerRegistration:
     """PUT/DELETE /api/mcp/servers/{name}."""
@@ -71,21 +67,23 @@ class TestMcpServerRegistration:
     async def _make_client(self):
         # ``/api/mcp/servers`` is listed in
         # ``dashboard.server._STRICT_INTERNAL_API_PATHS``, so the transport this
-        # class exercises is the App Kit SDK's: a loopback process presenting
-        # ``X-Internal-Secret``, which ``token_auth`` grants and marks
-        # ``internal_auth``. The handler reads that mark to tell this caller from a
-        # browser session, which must be the dashboard owner, so the fixture has to
-        # publish it the way the middleware does or every request here lands on the
-        # owner gate instead of on the registration behaviour under test.
+        # class exercises is a loopback process presenting ``X-Internal-Secret``,
+        # which ``token_auth`` grants and marks ``internal_auth``, from a session the
+        # transport attests (``peer_verified``). The handler reads those marks to tell
+        # this caller from a browser session, which must be the dashboard owner, and
+        # from a caller that holds only the secret, which is refused, so the fixture
+        # has to publish them the way the middleware does or every request here lands
+        # on a gate instead of on the registration behaviour under test.
         @web.middleware
         async def _internal_secret_grant(request, handler):
             request["internal_auth"] = True
+            request["peer_verified"] = True
             return await handler(request)
 
         app = web.Application(middlewares=[_internal_secret_grant])
         app.router.add_put("/api/mcp/servers/{name}", api_mcp_server_detail)
         app.router.add_delete("/api/mcp/servers/{name}", api_mcp_server_detail)
-        async with TestClient(TestServer(app)) as c:
+        async with TestClient(TestServer(app), headers={"X-Session-Key": "agent-session"}) as c:
             yield c
 
     @pytest.mark.asyncio
@@ -100,7 +98,6 @@ class TestMcpServerRegistration:
             assert data["ok"] is True
             assert data["name"] == "my-server"
 
-            # Verify written to mcp.json
             cfg = json.loads(mcp_env.read_text(encoding="utf-8"))
             assert "my-server" in cfg["mcpServers"]
             assert cfg["mcpServers"]["my-server"]["command"] == "node"
@@ -177,9 +174,7 @@ class TestMcpServerRegistration:
             assert resp.status == 400
 
 
-# ---------------------------------------------------------------------------
 # App Config Tests (7.2)
-# ---------------------------------------------------------------------------
 
 class TestAppConfig:
     """GET/PUT /api/apps/{name}/config."""
@@ -264,9 +259,7 @@ class TestAppConfig:
             assert await resp.json() == config
 
 
-# ---------------------------------------------------------------------------
 # Context Injection Tests (7.3)
-# ---------------------------------------------------------------------------
 
 class TestContextInjection:
     """POST /api/chat/slots/{slot}/context."""
@@ -438,9 +431,7 @@ class TestContextInjection:
         assert len(slot.messages) == 0
 
 
-# ---------------------------------------------------------------------------
 # Context Drain Tests (consumed on next user message)
-# ---------------------------------------------------------------------------
 
 class TestContextDrain:
     """Verify pending context is drained and formatted correctly."""
@@ -534,9 +525,7 @@ class TestContextDrain:
         assert ctx_parts[0] == "persistent"
 
 
-# ---------------------------------------------------------------------------
 # Reverse Proxy Tests (handle_app_api_proxy)
-# ---------------------------------------------------------------------------
 
 
 class TestReverseProxy:
@@ -552,7 +541,9 @@ class TestReverseProxy:
         app_dir = home / "apps" / "proxy-app"
         app_dir.mkdir(parents=True)
         self._secret = "test-secret-abc123"
-        (app_dir / ".app_secret").write_text(self._secret)
+        from kiro_crew.dashboard.token_auth import write_app_secret
+
+        write_app_secret("proxy-app", self._secret)
         manifest = {
             "name": "proxy-app",
             "version": "1.0.0",
@@ -792,7 +783,6 @@ class TestReverseProxy:
                 resp = await client.get("/apps/proxy-app/api/test-path")
                 assert resp.status == 200
 
-            # Verify HMAC header was forwarded
             proxy_header = received_headers.get("x-kirocrew-proxy", "")
             assert proxy_header, "X-KiroCrew-Proxy header missing"
             assert ":" in proxy_header
@@ -841,7 +831,6 @@ class TestReverseProxy:
                 resp = await client.get("/apps/proxy-app/api/data?user=alice&limit=10")
                 assert resp.status == 200
 
-            # Verify query string was forwarded
             assert "user=alice" in received_qs
             assert "limit=10" in received_qs
 
@@ -900,7 +889,6 @@ class TestReverseProxy:
 
         try:
             async with self._make_client() as client:
-                # Test path containing space (%20)
                 resp = await client.get("/apps/proxy-app/api/read?path=/tmp/my%20notes.md")
                 assert resp.status == 200, f"Expected 200, got {resp.status}"
                 data = await resp.json()

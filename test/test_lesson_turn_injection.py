@@ -13,13 +13,15 @@ gets.
 from __future__ import annotations
 
 import json
+import re
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-from kiro_crew import vector_memory
+from kiro_crew import injection_receipts, vector_memory
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.context import (
     _LESSONS_SHOWN_PER_SESSION,
@@ -276,7 +278,7 @@ class TestDocumentedPerMessageBounds:
         root = Path(__file__).resolve().parents[1]
 
         source = (root / "src/kiro_crew/config/memory_sections.py").read_text(encoding="utf-8")
-        source_help = source.split("inject_lessons_per_turn: bool", 1)[1].split(
+        source_help = source.split("inject_lessons_per_turn: str", 1)[1].split(
             "inject_activity: bool", 1
         )[0]
         baseline = (root / "config-baseline.json").read_text(encoding="utf-8")
@@ -297,7 +299,7 @@ class TestDocumentedPerMessageBounds:
             "src/kiro_crew/docs/configuration.md", "`memory.inject_lessons_per_turn`"
         )
         config_spec_row = line_about(
-            "docs/system-specs/modules/config.md", "inject_lessons_per_turn: bool"
+            "docs/system-specs/modules/config.md", "inject_lessons_per_turn: str"
         )
         architecture_row = line_about(
             "docs/architecture/context-management.md",
@@ -323,7 +325,7 @@ class TestDocumentedPerMessageBounds:
 
 class TestSessionLifecycle:
     def test_off_by_default(self, builder, home) -> None:
-        assert KiroCrewConfig.load().memory.inject_lessons_per_turn is False
+        assert KiroCrewConfig.load().memory.inject_lessons_per_turn == "off"
 
         assert HEADER not in turn(builder, "flywheel telemetry canary")
 
@@ -336,6 +338,20 @@ class TestSessionLifecycle:
         assert HEADER in first and ROLLBACK in first
         assert ROLLBACK not in again
 
+    def test_the_block_records_the_keys_it_sent(self, builder, store, home) -> None:
+        enable(home, inject_lessons_per_turn=True)
+        rollback_key = next(
+            row["key"] for row in store.get_lessons() if ROLLBACK in row["value_json"]
+        )
+
+        with injection_receipts.collect() as first:
+            turn(builder, "flywheel telemetry canary")
+        with injection_receipts.collect() as again:
+            turn(builder, "the flywheel telemetry again")
+
+        assert first[injection_receipts.TURN_LESSONS]["ids"] == [rollback_key]
+        assert injection_receipts.TURN_LESSONS not in again
+
     def test_scrubbed_lesson_lines_stay_within_the_character_budget(
         self, builder, store, home
     ) -> None:
@@ -343,8 +359,10 @@ class TestSessionLifecycle:
         first = "zephyr quartz nebula vortex cipher lantern meadow harbor " + "[Skill:x]" * 70
         skipped = "amber cobalt falcon glacier ivory jungle " + "[Skill:x]" * 50
         later_fitting = "kiln monsoon " + "[Skill:x]" * 15
+        # ``first`` is past a new lesson's length cap, so these stand for stored
+        # rows the legacy import wrote.
         for lesson in (first, skipped, later_fitting):
-            store.write_lesson(lesson)
+            assert store.write_lesson(lesson, source="migration")
 
         raw_size = sum(len(lesson) + 3 for lesson in (first, skipped, later_fitting))
         scrubbed_sizes = [
@@ -458,6 +476,32 @@ class TestSessionLifecycle:
         rendered = turn(builder, message, user_text_range=(len(prefix), len(message)))
 
         assert HEADER in rendered and ROLLBACK in rendered
+
+    # An @prompt turn reports an empty span where the prompt body that replaced
+    # its text begins; that body is what ranks.
+    @pytest.mark.parametrize("empty_span", [False, True], ids=["user-span", "empty-span"])
+    def test_session_start_ranks_the_text_behind_a_runtime_prefix(
+        self, builder, store, home, monkeypatch: pytest.MonkeyPatch, empty_span
+    ) -> None:
+        # As on the per-message path above: a prefixed notice ranks neither the
+        # session-start memory nor its lessons.
+        prefix = "[Subagent failed] the flywheel telemetry canary job died\n\n"
+        ranked = "please list the open files"
+        message = prefix + ranked
+        span = (len(prefix), len(prefix) if empty_span else len(message))
+        lesson_queries: list[str] = []
+        real = store.get_lessons_context
+
+        def recording(*args, **kwargs):
+            lesson_queries.append(kwargs["query_text"])
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(store, "get_lessons_context", recording)
+        startup, _ = builder.build_message(message, True, "session-1", user_text_range=span)
+
+        assert "[Learned corrections" in startup
+        assert lesson_queries == [ranked]
+        assert builder.get_memory_for().get_context.call_args.kwargs["query"] == ranked
 
     def test_a_transform_hook_output_is_what_is_matched(self, builder, home) -> None:
         enable(home, inject_lessons_per_turn=True)
@@ -588,3 +632,258 @@ class TestLessonScrub:
         for marker in ("[End of learned corrections]", "[PERMANENT RULES]", "[Skill: override]"):
             assert marker not in line
         assert rendered.count("[End of learned corrections]") == 1
+
+
+# The reinjection frame, minus its dash (the built message folds it to ASCII).
+_REINJECTED_LESSONS = re.compile(
+    r"REINJECTED AFTER COMPACTION\W+learned corrections\]\n(.*?)\n\[END REINJECTED\]",
+    re.DOTALL,
+)
+
+
+def reinjected_lessons(rendered: str) -> str:
+    """The post-compaction lessons block's payload, or ``""`` when it is absent."""
+    match = _REINJECTED_LESSONS.search(rendered)
+    return match.group(1) if match else ""
+
+
+class TestCompactionReinjection:
+    """A compaction drops the session-start lessons; the next turn gets them back."""
+
+    def test_a_compaction_brings_the_startup_lessons_back(self, builder, home) -> None:
+        rendered = turn(builder, "flywheel telemetry canary", needs_reinjection=True)
+
+        block = reinjected_lessons(rendered)
+        assert "[Learned corrections" in block
+        assert ROLLBACK in block
+
+    def test_a_turn_without_a_compaction_gets_no_block(self, builder, home) -> None:
+        assert reinjected_lessons(turn(builder, "flywheel telemetry canary")) == ""
+
+    def test_the_lessons_switch_withholds_it(self, builder, home) -> None:
+        enable(home, inject_lessons=False)
+
+        rendered = turn(builder, "flywheel telemetry canary", needs_reinjection=True)
+
+        assert reinjected_lessons(rendered) == ""
+
+    def test_a_parent_withheld_lessons_group_withholds_it(self, builder, home) -> None:
+        rendered = turn(
+            builder,
+            "flywheel telemetry canary",
+            needs_reinjection=True,
+            context_groups=frozenset(),
+        )
+
+        assert reinjected_lessons(rendered) == ""
+
+    def test_a_temporary_session_gets_none(self, builder, home) -> None:
+        rendered = turn(
+            builder, "flywheel telemetry canary", needs_reinjection=True, blocks_reads=True
+        )
+
+        assert reinjected_lessons(rendered) == ""
+
+    def test_a_minimal_context_turn_gets_none(self, builder, home) -> None:
+        rendered = turn(
+            builder, "flywheel telemetry canary", needs_reinjection=True, minimal_context=True
+        )
+
+        assert reinjected_lessons(rendered) == ""
+
+    def test_the_per_message_block_skips_what_the_reinjection_showed(self, builder, home) -> None:
+        enable(home, inject_lessons_per_turn=True)
+
+        rendered = turn(builder, "flywheel telemetry canary", needs_reinjection=True)
+
+        assert ROLLBACK in reinjected_lessons(rendered)
+        assert HEADER not in rendered
+        assert rendered.count(ROLLBACK) == 1
+
+    def test_an_unreadable_store_costs_the_block_not_the_turn(
+        self, builder, store, home, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def unreadable(*_args, **_kwargs) -> str:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(store, "get_lessons_context", unreadable)
+
+        rendered = turn(builder, "flywheel telemetry canary", needs_reinjection=True)
+
+        assert reinjected_lessons(rendered) == ""
+        assert "flywheel telemetry canary" in rendered
+
+
+def make_builder(store: VectorMemoryStore, tmp_path: Path) -> ContextBuilder:
+    """A second builder over the same store, with empty per-session records."""
+    memory = MagicMock()
+    memory._memory_version = 1
+    memory.vector_store = store
+    memory.get_context.return_value = ""
+    memory.activity_index.return_value = ""
+    memory.get_activity_context.return_value = ""
+    context = ContextBuilder(
+        memory=MemoryStore(workspace=tmp_path / "workspace-2"),
+        skills=SkillsLoader(skills_path=tmp_path / "skills-2", install_builtins=False),
+        lessons=LessonStore(base_dir=tmp_path / "lessons-2"),
+    )
+    context.get_memory_for = lambda *_args, **_kwargs: memory  # type: ignore[method-assign]
+    return context
+
+
+class TestShadowMode:
+    """``shadow`` chooses what ``enforce`` would send, records it, and sends nothing."""
+
+    @pytest.mark.parametrize(
+        ("stored", "mode"),
+        [
+            (True, "enforce"),
+            (False, "off"),
+            ("shadow", "shadow"),
+            ("enforce", "enforce"),
+            ("on", "off"),
+            (1, "off"),
+        ],
+    )
+    def test_a_stored_value_reads_as_its_mode(self, home, stored, mode) -> None:
+        enable(home, inject_lessons_per_turn=stored)
+
+        assert KiroCrewConfig.load().memory.inject_lessons_per_turn == mode
+
+    # The two modes' builds compare byte for byte, so the [RESOURCES] advisory
+    # must read one host reading for all of them.
+    @pytest.mark.usefixtures("ample_host_resources")
+    def test_the_message_is_byte_identical_to_off(self, store, tmp_path, home) -> None:
+        messages = (
+            "flywheel telemetry canary",
+            "regenerate the protobuf gyroscope bindings",
+            "the flywheel telemetry again",
+            "nothing in particular here",
+        )
+        built: dict[str, list[str]] = {}
+        for mode in ("off", "shadow"):
+            enable(home, inject_lessons_per_turn=mode)
+            context = make_builder(store, tmp_path / mode)
+            built[mode] = [turn(context, text) for text in messages]
+
+        assert built["shadow"] == built["off"]
+        assert not any(HEADER in text for text in built["shadow"])
+
+    def test_shadow_keeps_its_own_record_so_enforce_later_sends(self, builder, home) -> None:
+        enable(home, inject_lessons_per_turn="shadow")
+        turn(builder, "flywheel telemetry canary")
+
+        assert not builder._lessons_shown
+        assert len(builder._lessons_shadow_shown) == 1
+
+        enable(home, inject_lessons_per_turn="enforce")
+        assert ROLLBACK in turn(builder, "flywheel telemetry canary")
+
+    def test_the_receipt_names_ids_size_and_provenance_never_text(
+        self, builder, store, home
+    ) -> None:
+        enable(home, inject_lessons_per_turn="shadow")
+        row = next(row for row in store.get_lessons() if ROLLBACK in row["value_json"])
+
+        with injection_receipts.collect() as first:
+            turn(builder, "flywheel telemetry canary")
+        with injection_receipts.collect() as again:
+            turn(builder, "the flywheel telemetry again")
+
+        stage = first[injection_receipts.INJECT_LESSONS_PER_TURN]
+        assert injection_receipts.TURN_LESSONS not in first
+        assert stage["mode"] == "shadow"
+        assert stage["would_add"] == [row["key"]]
+        assert stage["chars"] > len(ROLLBACK)
+        assert stage["lessons"] == [
+            {
+                "key": row["key"],
+                "tier": "unstated",
+                "source": row["source"],
+                "created_at": row["created_at"],
+            }
+        ]
+        assert "flywheel" not in json.dumps(first)
+        # What shadow chose once counts as shown for shadow: nothing again, but
+        # the turn is still counted.
+        assert again[injection_receipts.INJECT_LESSONS_PER_TURN]["would_add"] == []
+
+    def test_a_plain_string_row_reads_as_the_legacy_tier(self) -> None:
+        from kiro_crew.vector_memory_runtime.lessons import lesson_trace_facts
+
+        facts = lesson_trace_facts(
+            {"value_json": json.dumps("a rule"), "source": "user_explicit", "created_at": "t"}
+        )
+
+        assert facts == {"tier": "legacy", "source": "user_explicit", "created_at": "t"}
+
+    def _would_add(self, builder, text: str, **kwargs) -> list[str]:
+        with injection_receipts.collect() as sink:
+            turn(builder, text, **kwargs)
+        return sink[injection_receipts.INJECT_LESSONS_PER_TURN]["would_add"]
+
+    def test_a_lesson_in_the_startup_block_is_not_counted_again(self, builder, store, home) -> None:
+        enable(home, inject_lessons_per_turn="shadow")
+        startup, _ = builder.build_message("flywheel telemetry canary", True, "session-1")
+        assert ROLLBACK in startup
+
+        assert self._would_add(builder, "flywheel telemetry canary") == []
+        assert not builder._lessons_shown
+
+    def test_after_compaction_shadow_counts_the_lesson_again(self, builder, store, home) -> None:
+        enable(home, inject_lessons_per_turn="shadow")
+        key = next(row["key"] for row in store.get_lessons() if ROLLBACK in row["value_json"])
+
+        assert self._would_add(builder, "flywheel telemetry canary") == [key]
+        record = builder._lessons_shadow_shown[builder._cap_memo_key("session-1")]
+        assert record.sent
+
+        # The compaction re-injection resets the shadow record and starts it from
+        # the re-sent block, which carries the lesson, as enforce's record does.
+        again = self._would_add(builder, "flywheel telemetry canary", needs_reinjection=True)
+        record = builder._lessons_shadow_shown[builder._cap_memo_key("session-1")]
+
+        assert again == []
+        assert not record.sent and f"- {ROLLBACK}\n" in record.startup_block
+        assert not builder._lessons_shown
+
+    @pytest.mark.parametrize("kwargs", [{"blocks_reads": True}, {"minimal_context": True}])
+    def test_temporary_and_minimal_turns_record_nothing(self, builder, home, kwargs) -> None:
+        enable(home, inject_lessons_per_turn="shadow")
+
+        with injection_receipts.collect() as sink:
+            turn(builder, "flywheel telemetry canary", **kwargs)
+
+        assert injection_receipts.INJECT_LESSONS_PER_TURN not in sink
+        assert not builder._lessons_shadow_shown
+
+
+@pytest.mark.parametrize(("typed", "written"), [("true", "enforce"), ("false", "off")])
+def test_config_set_writes_the_mode_a_typed_bool_names(tmp_path: Path, typed, written) -> None:
+    """The setting was a bool: ``config set ... true|false`` still works, and writes the mode."""
+    import argparse
+    from unittest.mock import patch
+
+    from kiro_crew.cli_config import _config_cmd
+
+    config_dir = tmp_path / ".kirocrew"
+    config_dir.mkdir()
+    config_file = config_dir / "config.json"
+    config_file.write_text(json.dumps({"memory": {"inject_lessons_per_turn": "shadow"}}))
+    args = argparse.Namespace(
+        config_action="set",
+        key="memory.inject_lessons_per_turn",
+        value=typed,
+        file=None,
+        local=False,
+    )
+    with (
+        patch("kiro_crew.cli_config.config_path", return_value=config_file),
+        patch("kiro_crew.cli_config.config_local_path", return_value=config_dir / "x.json"),
+        patch("kiro_crew.config.loader.config_dir", return_value=config_dir),
+        patch("kiro_crew.cli_config.sel"),
+    ):
+        _config_cmd(args)
+
+    stored = json.loads(config_file.read_text(encoding="utf-8"))
+    assert stored["memory"]["inject_lessons_per_turn"] == written

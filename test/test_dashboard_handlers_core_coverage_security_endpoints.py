@@ -1,15 +1,8 @@
 """Coverage for ``dashboard/handlers/core.py``: security reads and the local-secret gates.
 
-The SEL and security-posture read endpoints, the loopback-gated local endpoints
-(token / logout), the app-secret exchange, and a non-ASCII ``X-Local-Secret`` at each
-local-secret gate.
-
-Style and isolation follow ``test_dashboard_handlers_core_coverage.py``: direct
-handler calls against a ``MagicMock(spec=web.Request)``, a real aiohttp ``TestClient``
-where the handler needs a genuine request body or streaming response, and every write
-under the autouse-isolated ``KIROCREW_HOME`` from ``conftest.py``; nothing here touches
-the network, downloads a model, or spawns a process. Shared stubs and fixtures come
-from ``dashboard_handlers_core_coverage_helpers.py``.
+SEL and posture reads, the loopback-gated token/logout endpoints, the app-secret
+exchange, and a non-ASCII ``X-Local-Secret`` at each gate. Shared stubs come from
+``dashboard_handlers_core_coverage_helpers.py``.
 """
 
 from __future__ import annotations
@@ -45,27 +38,34 @@ class TestSelEndpoints:
 
     @pytest.mark.asyncio
     async def test_events_caps_limit_at_1000(self, fake_sel) -> None:
-        fake_sel.recent.return_value = []
-        await core_mod.api_sel_events(self._owner_req(query={"limit": "99999"}))
+        # A log holding more rows than any cap, so the served count shows the cap.
+        fake_sel.recent.side_effect = lambda **kw: [{"event": "e"}] * kw["limit"]
+        resp = await core_mod.api_sel_events(self._owner_req(query={"limit": "99999"}))
+        assert json.loads(resp.body)["count"] == 1000
         assert fake_sel.recent.call_args.kwargs["limit"] == 1000
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw", ["0", "-5"])
+    async def test_events_floors_limit_at_1(self, fake_sel, raw: str) -> None:
+        # A log that holds rows, so an empty answer would hide them.
+        fake_sel.recent.side_effect = lambda **kw: [{"event": "e"}] * max(kw["limit"], 0)
+        resp = await core_mod.api_sel_events(self._owner_req(query={"limit": raw}))
+        assert json.loads(resp.body)["count"] == 1
+        assert fake_sel.recent.call_args.kwargs["limit"] == 1
+
+    @pytest.mark.asyncio
     async def test_events_falls_back_on_unparsable_limit(self, fake_sel) -> None:
-        fake_sel.recent.return_value = []
-        await core_mod.api_sel_events(self._owner_req(query={"limit": "many"}))
+        fake_sel.recent.side_effect = lambda **kw: [{"event": "e"}] * kw["limit"]
+        resp = await core_mod.api_sel_events(self._owner_req(query={"limit": "many"}))
+        assert json.loads(resp.body)["count"] == 100
         assert fake_sel.recent.call_args.kwargs["limit"] == 100
 
     @pytest.mark.asyncio
     async def test_a_successful_owner_read_is_audited_after_it_is_served(self, fake_sel) -> None:
         """A trail of refusals alone never says the log was read.
 
-        The denial branch records who was turned away; without a matching row for
-        the read that succeeded, an operator reviewing the trail cannot tell an
-        untouched log from one the owner has been reading. The write lands AFTER the
-        rows are captured, because ``recent()`` flushes the write queue before it
-        walks the log: enqueued first, this row would reach disk in time to be
-        served back as the newest event, and a ``limit=1`` read would return nothing
-        but its own audit.
+        The audit row lands after the rows are captured: ``recent()`` flushes the write
+        queue first, so a ``limit=1`` read would otherwise return only its own audit.
         """
         calls: list[str] = []
         fake_sel.log_api_access.side_effect = lambda **kw: calls.append(f"audit:{kw['outcome']}")
@@ -110,12 +110,8 @@ class TestSelEndpoints:
     async def test_events_refuses_every_non_owner_caller(self, fake_sel, kwargs) -> None:
         """The rows name the resources a security decision was about.
 
-        A dashboard session is not by itself the owner: the messaging bridges
-        mint a presigned token whose subject is the allowed user's own id, so
-        serving these rows to any authenticated session hands one principal the
-        other's audit trail. Each parameter is a caller class that must fail
-        closed, and the read must not happen AT ALL -- a 403 whose body still
-        carried the rows would pass a status-only assertion.
+        Messaging bridges mint tokens for allowed users, so a session is not the owner.
+        The read must not happen at all, not just answer 403.
         """
         resp = await core_mod.api_sel_events(_req(app=self._OWNER_APP, **kwargs))
         assert resp.status == 403
@@ -132,13 +128,8 @@ class TestSelEndpoints:
     ) -> None:
         """A bootstrap subject under a configured owner IS the owner, refused.
 
-        Configuring an owner after the dashboard session was signed leaves that
-        session's subject at the bootstrap name, and a token refresh preserves the
-        subject, so the real owner keeps failing the gate until they sign in again.
-        A generic 403 gives the one caller class that can act on the refusal no way
-        to know that, which is why the denial goes through the shared tail: the
-        status is 401 and the code names re-authentication. The read must still not
-        happen -- the relabel changes the response, not the decision.
+        A token refresh keeps the bootstrap subject, so the owner must sign in again: the
+        answer is 401 with a re-authentication code, and the read still does not happen.
         """
         resp = await core_mod.api_sel_events(_req(app=self._OWNER_APP, user=subject, app_token=""))
         assert resp.status == 401
@@ -164,7 +155,7 @@ class TestSelEndpoints:
     @pytest.mark.asyncio
     async def test_verify_reports_intact_chain(self, fake_sel) -> None:
         fake_sel.verify_integrity.return_value = _SelVerification(7, 7, True, "")
-        body = json.loads((await core_mod.api_sel_verify(_req())).body)
+        body = json.loads((await core_mod.api_sel_verify(self._owner_req())).body)
         assert body == {
             "total": 7,
             "valid": 7,
@@ -177,7 +168,7 @@ class TestSelEndpoints:
     @pytest.mark.asyncio
     async def test_verify_reports_tampering(self, fake_sel) -> None:
         fake_sel.verify_integrity.return_value = _SelVerification(7, 5, True, "")
-        body = json.loads((await core_mod.api_sel_verify(_req())).body)
+        body = json.loads((await core_mod.api_sel_verify(self._owner_req())).body)
         assert body["integrity"] == "compromised"
         assert body["tampered"] == 2
 
@@ -187,7 +178,7 @@ class TestSelEndpoints:
         fake_sel.verify_integrity.return_value = _SelVerification(
             7, 7, False, "segment directory refused to pin (planted link?)"
         )
-        body = json.loads((await core_mod.api_sel_verify(_req())).body)
+        body = json.loads((await core_mod.api_sel_verify(self._owner_req())).body)
         assert body["integrity"] == "unverifiable"
         assert "refused" in body["detail"]
 
@@ -196,7 +187,7 @@ class TestSelEndpoints:
         """The writer's lost-batch counter is surfaced next to the chain verdict."""
         fake_sel.verify_integrity.return_value = _SelVerification(7, 7, True, "")
         fake_sel.dropped_events = 4
-        body = json.loads((await core_mod.api_sel_verify(_req())).body)
+        body = json.loads((await core_mod.api_sel_verify(self._owner_req())).body)
         assert body["dropped_events"] == 4
 
 
@@ -218,7 +209,9 @@ class TestSecurityStats:
                 }
             ),
         )
-        body = json.loads((await core_mod.api_security_stats(_req())).body)
+        body = json.loads(
+            (await core_mod.api_security_stats(_req(app=TestSelEndpoints._OWNER_APP))).body
+        )
         assert body == {
             "denied_commands": 42,
             "suspicious_patterns": 3,
@@ -234,7 +227,9 @@ class TestSecurityStats:
             AsyncMock(side_effect=OSError("unreadable")),
         )
         monkeypatch.setattr(core_mod, "posture_counts_async", AsyncMock(return_value={}))
-        body = json.loads((await core_mod.api_security_stats(_req())).body)
+        body = json.loads(
+            (await core_mod.api_security_stats(_req(app=TestSelEndpoints._OWNER_APP))).body
+        )
         assert body["denied_commands"] == 0
         assert body["suspicious_patterns"] is None
 
@@ -308,7 +303,7 @@ class TestLocalToken:
         assert resp.status == 200
         assert json.loads(resp.body)["expires_in"] == 7200
         assert minted["owner"] == "owner-1"
-        assert minted["extra"] == {"embed_parent_port": "5476"}
+        assert minted["extra"] == {"embed_parent_port": "5476", "owner_mint": "1"}
 
     @pytest.mark.asyncio
     async def test_a_host_process_mint_is_audited_without_an_app(
@@ -328,7 +323,7 @@ class TestLocalToken:
         row = fake_sel.log_api_access.call_args.kwargs
         assert row["operation"] == "token.local"
         assert row["outcome"] == "success"
-        assert row["resources"] == "token-issued"
+        assert row["resources"].startswith("token-issued basis=")
 
     @pytest.mark.asyncio
     async def test_an_app_backend_mint_is_attributed_to_the_app(
@@ -336,11 +331,8 @@ class TestLocalToken:
     ) -> None:
         """The owning app's name reaches the audit row, not the response or the token.
 
-        The registry knows which app's backend owns the calling pid; the gate
-        hands that name through so forensics can tell which app minted an owner
-        token. The token itself carries no ``app`` claim: an app-scoped token is
-        refused by the owner-dashboard check, which would withdraw the capability
-        the admission grants.
+        The token carries no ``app`` claim because the owner-dashboard check refuses an
+        app-scoped token.
         """
         from kiro_crew import member_memory_auth as auth
 
@@ -375,11 +367,11 @@ class TestLocalToken:
         body = json.loads(resp.body)
         assert body == {"token": "issued-value", "expires_in": core_mod.MAX_SESSION_TTL_SECS}
         assert minted["owner"] == "owner-1"
-        assert minted["extra"] is None
+        assert minted["extra"] == {"owner_mint": "1"}
         row = fake_sel.log_api_access.call_args.kwargs
         assert row["operation"] == "token.local"
         assert row["outcome"] == "success"
-        assert row["resources"] == "token-issued app=demo-app"
+        assert row["resources"] == "token-issued app=demo-app basis=spawned-app"
 
     @pytest.mark.asyncio
     async def test_unix_peer_match_with_valid_secret_issues_a_token(
@@ -387,11 +379,8 @@ class TestLocalToken:
     ) -> None:
         """A kernel-verified same-uid AF_UNIX peer is admitted.
 
-        The pod's `mint_token` connects over the pod's private unix socket,
-        where ``request.remote`` is EMPTY -- the loopback test alone 403s the
-        transport that is strictly harder to reach than loopback TCP. The
-        positive `check_peer_is_self` MATCH plus the unchanged secret check
-        must mint.
+        Over the pod's unix socket ``request.remote`` is empty, so a `check_peer_is_self`
+        match plus the secret check must mint.
         """
         from kiro_crew.mcp_gateway.socketsec import PeerCredResult
 
@@ -501,6 +490,11 @@ class TestLocalToken:
         assert json.loads(resp.body)["code"] == "member_owner_token_refused"
         assert fake_sel.log_api_access.call_args.kwargs["resources"] == "unverified-owner-process"
         minted.assert_not_called()
+        # The remedy must not be the command that was just refused: that command
+        # is the CLI sign-in link, and it reaches this same gate.
+        error = json.loads(resp.body)["error"]
+        assert "login link" not in error
+        assert "not from an agent's shell or a sandbox" in error
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("shares_namespaces,status", [(False, 403), (True, 200)])
@@ -509,19 +503,9 @@ class TestLocalToken:
     ) -> None:
         """On Linux the namespace comparison is the whole owner verdict.
 
-        The other refusal tests on this route hand the gate no peer pid, which
-        answers on its first leg and leaves the Linux measure unreached from here.
-        In this one the kernel DOES identify the caller and its start id IS
-        readable, so the two callers below differ by one bit: whether they share
-        the gateway's user and mount namespaces. A same-uid caller that does not
-        is refused, and the refusal carries the code a mint reads its remedy from
-        beside the audit value the pod records for it.
-
-        Both directions are asserted, because a gate that refused every caller
-        would satisfy the negative one on its own. The comparison is also pinned
-        to the gateway's own pid, which is what makes it a statement about this
-        process rather than about any two processes. The app-backend escape is
-        held off so one cause decides the verdict; it is covered separately.
+        The two callers differ only in sharing the gateway's user and mount namespaces;
+        both directions are asserted so a gate refusing everyone fails. The app-backend
+        escape is held off so one cause decides the verdict.
         """
         from kiro_crew import member_memory_auth as auth
 
@@ -562,12 +546,8 @@ class TestLocalToken:
     ) -> None:
         """All three gates are machine-distinguishable to the caller, not just one.
 
-        The SEL record already tells the three apart. A caller that can read only
-        one of them has to guess between the other two, and their remedies differ:
-        one is a worktree update, one regenerates the secret, and the third is about
-        which process called and is fixed by neither. Each ``code`` therefore pairs
-        with the ``resources`` value written for the same refusal, so the pairing
-        cannot drift apart silently.
+        Their remedies differ, so each ``code`` is paired with the ``resources`` value
+        the SEL record writes for the same refusal.
         """
         from kiro_crew import member_memory_auth as auth
 
@@ -644,7 +624,7 @@ class TestLocalToken:
             )
         )
         assert resp.status == 200
-        assert minted["extra"] is None
+        assert minted["extra"] == {"owner_mint": "1"}
 
 
 class TestLogout:
@@ -683,14 +663,14 @@ class TestLogout:
             "kiro_crew.dashboard.handlers.core.check_peer_is_self",
             lambda _s: PeerCredResult.MATCH,
         )
-        revoke = MagicMock()
-        monkeypatch.setattr("kiro_crew.dashboard.token_auth.revoke_all_sessions", revoke)
+        revoke = AsyncMock()
+        monkeypatch.setattr("kiro_crew.dashboard.token_auth.revoke_all_sessions_async", revoke)
         resp = await core_mod.api_logout(
             _req(remote="", app={"local_secret": "right"}, headers={"X-Local-Secret": "right"})
         )
         assert resp.status == 200
         assert json.loads(resp.body) == {"ok": True}
-        revoke.assert_called_once()
+        revoke.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_unix_peer_mismatch_is_refused(self, monkeypatch, fake_sel) -> None:
@@ -719,10 +699,10 @@ class TestLogout:
         """Fail-closed: an unpersisted revocation must never report success."""
         monkeypatch.setattr("kiro_crew.dashboard.handlers.is_loopback", lambda _r: True)
 
-        def _boom():
+        async def _boom():
             raise OSError("read-only trust dir")
 
-        monkeypatch.setattr("kiro_crew.dashboard.token_auth.revoke_all_sessions", _boom)
+        monkeypatch.setattr("kiro_crew.dashboard.token_auth.revoke_all_sessions_async", _boom)
         resp = await core_mod.api_logout(
             _req(app={"local_secret": "right"}, headers={"X-Local-Secret": "right"})
         )
@@ -734,14 +714,14 @@ class TestLogout:
     @pytest.mark.asyncio
     async def test_successful_revocation_is_audited(self, monkeypatch, fake_sel) -> None:
         monkeypatch.setattr("kiro_crew.dashboard.handlers.is_loopback", lambda _r: True)
-        revoke = MagicMock()
-        monkeypatch.setattr("kiro_crew.dashboard.token_auth.revoke_all_sessions", revoke)
+        revoke = AsyncMock()
+        monkeypatch.setattr("kiro_crew.dashboard.token_auth.revoke_all_sessions_async", revoke)
         resp = await core_mod.api_logout(
             _req(app={"local_secret": "right"}, headers={"X-Local-Secret": "right"})
         )
         assert resp.status == 200
         assert json.loads(resp.body) == {"ok": True}
-        revoke.assert_called_once()
+        revoke.assert_awaited_once()
         assert fake_sel.log_api_access.call_args.kwargs["outcome"] == "success"
 
 
@@ -820,7 +800,7 @@ class TestAppSecretExchange:
         monkeypatch.setattr("kiro_crew.dashboard.token_auth.validate_app_secret", lambda *_a: True)
         seen: dict = {}
 
-        def _generate(name, app=None):
+        def _generate(name, app=None, iat_floor=0.0):
             seen.update({"name": name, "app": app})
             return "app-scoped-value"
 

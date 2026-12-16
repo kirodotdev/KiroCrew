@@ -34,7 +34,7 @@ from kiro_crew.dashboard.handlers.hooks import api_kiro_hooks
 
 _CMD = "/usr/local/bin/guard.sh"
 
-#: The seven kiro-agent triggers kiro-cli names no event for, as the issue lists them.
+#: The ten kiro-agent triggers kiro-cli names no event for.
 _NO_EVENT_TRIGGERS = (
     "SessionEnd",
     "PreTaskExec",
@@ -43,6 +43,9 @@ _NO_EVENT_TRIGGERS = (
     "PostFileSave",
     "PostFileDelete",
     "Manual",
+    "PreCompact",
+    "PostCompact",
+    "SubagentStop",
 )
 _EVENT_TRIGGERS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionStart", "Stop")
 
@@ -134,10 +137,13 @@ class TestUnsentHookDocuments:
             with caplog.at_level("WARNING"):
                 unsent_hook_documents(hooks)
         assert sel.call_count == 0
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        assert not [
+            r for r in caplog.records if r.name == agent.logger.name and r.levelname == "WARNING"
+        ]
 
     def test_the_mute_ends_with_the_read(self) -> None:
         unsent_hook_documents([_doc()])
+        assert kiro_hooks._document_audit_muted.get() is False
         with patch.object(agent, "_sel_hook_rejected") as sel:
             normalize_spec_hooks([_doc("NoSuchTrigger")])
         assert sel.call_count == 1
@@ -149,9 +155,7 @@ class TestUnsentHookDocuments:
         assert kiro_hooks._document_audit_muted.get() is False
 
 
-# --------------------------------------------------------------------------- #
 # GET /api/kiro-hooks
-# --------------------------------------------------------------------------- #
 _P_AGENTS_DIR = "kiro_crew.agent.KIRO_AGENTS_DIR"
 _P_DEFAULTS = "kiro_crew.dashboard.handlers.hooks._shipped_defaults"
 _P_CONFIG = "kiro_crew.agent._mc_config_path"

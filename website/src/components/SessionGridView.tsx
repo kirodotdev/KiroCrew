@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { X, Plus, GitFork, Loader2, Circle } from 'lucide-react'
+import { useEffect, useRef, useState, type MutableRefObject } from 'react'
+import { useMutation } from '@tanstack/react-query'
+import { X, Plus, Split, Loader2, Circle } from 'lucide-react'
 import { SplitGlyph } from './SplitGlyph'
 import ErrorNotice from './ErrorNotice'
 import { api, ApiError } from '../api/client'
 import SessionGridLayout from './SessionGridLayout'
 import ChatPane, { type PaneLeading } from './ChatPane'
-import { useSessionGrid, type GridLeaf } from '../hooks/useSessionGrid'
-import { emitSlotFocused } from '../hooks/useWebSocket'
+import { useSessionGrid, type GridLeaf, type SplitDir } from '../hooks/useSessionGrid'
+import { emitSlotFocused, endSplitPaneFocus } from '../hooks/useWebSocket'
 import PaneDim from './PaneDim'
 import { byRecentActivity } from '../utils/slotRecency'
 
@@ -15,8 +15,17 @@ import { i18nT } from '../i18n/t'
 import { forkFailureNoticeOffsite } from '../utils/forkFailure'
 import type { ForkFailureNotice } from '../utils/forkFailure'
 import { errMessage } from '../utils/thunkError'
+import { includesFolded } from '../utils/fuzzyMatch'
+import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
+import { useAppDispatch, useAppSelector } from '../store'
+import { requestSlotFolderOpen } from '../store/chatSlice'
+import { crewModeView } from '../lib/crewMode'
+import { isSplitChord } from '../hooks/splitChord'
+import { platformShortcut } from '../utils/platform'
 type Slot = {
   key: string
+  /** Set on a Crew Mode worker: the root it works for. */
+  crew_root?: string
   title?: string
   running?: boolean
   pending_approval?: boolean
@@ -45,16 +54,27 @@ export default function SessionGridView({
   onClose,
   onCollapse,
   seedSlot,
+  seedDir,
   openSideChat,
   leading,
   onFileOpen,
+  onFolderOpen,
+  onOpenCrewTab,
+  paneDropRef,
+  noSignIn,
+  carryHostDraft,
 }: {
   /** Leave split mode entirely (everything closed, or a lone empty placeholder). */
   onClose: () => void
   /** Down to a single session pane → return to the native single-chat surface on
-   *  that session (the grid never shows a 1-pane chrome). */
-  onCollapse: (slot: string, anchorTs?: string, anchorMid?: string) => void
+   *  that session (the grid never shows a 1-pane chrome). `gesture` is true only
+   *  for a pane's own open-full click; the grid collapsing itself after a close or
+   *  a prune is not the user opening that chat (#23564). */
+  onCollapse: (slot: string, anchorTs?: string, anchorMid?: string, gesture?: boolean) => void
   seedSlot?: string | null
+  /** Where the fresh picker opens when `seedSlot` has no saved layout to restore:
+   *  beside the session ('right', the default) or below it ('down'). */
+  seedDir?: SplitDir
   /** Bring the host's Side Chat surface on screen for a pane's slot — what the
    *  selection toolbar's Ask needs. The grid owns no Side Chat of its own
    *  (the host's activity panel does), so without it panes offer Quote only. */
@@ -68,8 +88,26 @@ export default function SessionGridView({
    *  with ITS OWN session, not the host's active one — a file opened from a
    *  non-focused pane in split view must bind to that pane's slot (#9921). */
   onFileOpen?: (path: string, opts?: { line?: number; endLine?: number; slot?: string | null }) => void
+  /** The folder twin of `onFileOpen`, stamped with each pane's slot the same way. */
+  onFolderOpen?: (path: string, opts?: { slot?: string | null }) => void
+  /** The host's single Crew Mode dispatch-notice reveal, forwarded to each pane
+   *  so a split pane uses the SAME reveal path as the single-chat surface. */
+  onOpenCrewTab?: (slot: string) => void
+  /** Set while mounted to "show `slot` in pane `leafId` and focus it", for the
+   *  sessions sidebar's drop on a pane. */
+  paneDropRef?: MutableRefObject<((leafId: string, slot: string) => void) | null>
+  /** Every pane's `noSignIn` (the host's embedded or popout chat). */
+  noSignIn?: boolean
+  /** Every pane's `carryHostDraft` (the host page's own drafts). */
+  carryHostDraft?: (from: string, next: string) => void
 }) {
   const grid = useSessionGrid(seedSlot)
+  const { fillLeaf, setFocused } = grid
+  useEffect(() => {
+    if (!paneDropRef) return
+    paneDropRef.current = (leafId, slot) => { fillLeaf(leafId, { kind: 'session', slot }); setFocused(leafId) }
+    return () => { paneDropRef.current = null }
+  }, [paneDropRef, fillLeaf, setFocused])
 
   // On entry, restore this anchor's persisted layout if one exists (useSessionGrid
   // loaded it from splitLayoutStore); otherwise seed [current session | placeholder]
@@ -78,7 +116,7 @@ export default function SessionGridView({
   useEffect(() => {
     if (!seededRef.current) {
       seededRef.current = true
-      if (grid.isEmpty) grid.seedFromSession(seedSlot ?? null)
+      if (grid.isEmpty) grid.seedFromSession(seedSlot ?? null, seedDir)
       return
     }
     // Collapse rules — the grid only lives while it's a real (multi-cell) split:
@@ -99,7 +137,7 @@ export default function SessionGridView({
   // browser tab (Chrome reserves it), so split-down is the on-pane ⬓ button only.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'd') return
+      if (!isSplitChord(e)) return
       const ids = grid.leaves.map((l) => l.id)
       const target = grid.focusedId && ids.includes(grid.focusedId) ? grid.focusedId : ids[0]
       if (!target) return
@@ -111,23 +149,23 @@ export default function SessionGridView({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the three fields read are listed individually; `useSessionGrid` returns a fresh object literal every render, so depending on `grid` itself would rebind the document listener on every render while covering nothing these deps miss
   }, [grid.focusedId, grid.leaves, grid.splitLeaf])
 
-  const { data: slots = [] } = useQuery<Slot[]>({
-    queryKey: ['session-grid-slots'],
-    queryFn: () => api.chatSlots(),
-    refetchInterval: 3000,
-  })
+  // The list the socket keeps (`useSlotListSync`), as the sidebar reads it: no timer of its own.
+  const slots: Slot[] = useAppSelector((s) => s.dashboard.slots)
+  // A row the store holds before any whole list arrived (a resume or create), or a
+  // list the gateway labels partial while it restores, names too few sessions to prune by.
+  const slotsComplete = useAppSelector((s) => s.dashboard.slotsLoaded && !s.dashboard.slotsListPartial)
 
   // Once the slot list loads, heal a restored layout: drop panes whose session was
-  // deleted/archived while away. Runs once (the first non-empty slots payload).
+  // deleted/archived while away. Runs once (the first complete, non-empty list).
   const prunedRef = useRef(false)
   useEffect(() => {
-    if (prunedRef.current || slots.length === 0) return
+    if (prunedRef.current || !slotsComplete || slots.length === 0) return
     prunedRef.current = true
     grid.pruneAgainst(slots.map((s) => s.key))
     // Depend on the stable pruneAgainst callback (useCallback []), not the whole grid
     // object (new literal each render) — avoids re-scheduling the effect every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- see above: `grid` is a new literal every render and `pruneAgainst` is the only member this effect calls
-  }, [slots, grid.pruneAgainst])
+  }, [slots, slotsComplete, grid.pruneAgainst])
 
   // Fork source = the focused session pane, else the first session pane in the grid.
   const focusedLeaf = grid.leaves.find((l) => l.id === grid.focusedId)
@@ -141,11 +179,17 @@ export default function SessionGridView({
     // matching the visibilitychange blur semantics.
     emitSlotFocused(focusedPaneSlot)
   }, [focusedPaneSlot])
+  // Leaving split view hands the reveal's re-announce back to activeSlot.
+  useEffect(() => endSplitPaneFocus, [])
   const forkSourceSlot =
     focusedLeaf?.kind === 'session' && focusedLeaf.slot
       ? focusedLeaf.slot
       : grid.leaves.find((l) => l.kind === 'session' && l.slot)?.slot
-  const forkSourceTitle = slots.find((s) => s.key === forkSourceSlot)?.title
+  // The name the Fork tooltip and the refused-fork notice show: "Untitled
+  // session" for an untitled source, never its raw slot key. A source missing
+  // from the slot list leaves this unset, so those fall back to the key.
+  const forkSourceRow = forkSourceSlot ? slots.find((s) => s.key === forkSourceSlot) : undefined
+  const forkSourceTitle = forkSourceRow ? sessionDisplayTitle(forkSourceRow) : undefined
 
   const renderLeaf = (leaf: GridLeaf, ownsTopLeft: boolean) => {
     const paneLeading = ownsTopLeft ? leading : undefined
@@ -161,18 +205,35 @@ export default function SessionGridView({
       const openFileForPane = onFileOpen
         ? (path: string, opts?: { line?: number; endLine?: number }) => onFileOpen(path, { ...opts, slot: paneSlot })
         : undefined
+      const openFolderForPane = onFolderOpen ? (path: string) => onFolderOpen(path, { slot: paneSlot }) : undefined
+      // The single-chat composer is not mounted in split view, so the grid
+      // hands the "Start Dictation with a Key" binding to exactly one pane:
+      // the one that last took focus (a click or a focus move into it). A
+      // placeholder holding focus leaves no pane armed, since it has no
+      // composer to dictate into.
+      const focused = grid.focusedId === leaf.id
       return (
         <ChatPane
+          // A pane given another session (a sidebar drop) starts fresh, as a pick does.
+          key={leaf.slot}
           slotKey={leaf.slot}
-          focused={grid.focusedId === leaf.id}
+          focused={focused}
+          pushToTalk={focused}
           onFocus={() => grid.setFocused(leaf.id)}
           onRemove={() => grid.closeLeaf(leaf.id)}
           onSplitRight={() => grid.splitLeaf(leaf.id, 'right')}
           onSplitDown={() => grid.splitLeaf(leaf.id, 'down')}
-          onOpenFull={onCollapse}
+          onOpenFull={(slot, anchorTs, anchorMid) => onCollapse(slot, anchorTs, anchorMid, true)}
+          // A memory-mode switch's replacement session takes this pane's place.
+          onReplaceSession={(slot) => grid.fillLeaf(leaf.id, { slot })}
+          carryHostDraft={carryHostDraft}
+          onSessionOpen={(slot) => onCollapse(slot, undefined, undefined, true)}
           openSideChat={openSideChat}
           leading={paneLeading}
           onFileOpen={openFileForPane}
+          onFolderOpen={openFolderForPane}
+          onOpenCrewTab={onOpenCrewTab}
+          noSignIn={noSignIn}
         />
       )
     }
@@ -244,23 +305,32 @@ function PlaceholderPane({
 }) {
   const [search, setSearch] = useState('')
   const [forkError, setForkError] = useState<ForkFailureNotice | null>(null)
-  const queryClient = useQueryClient()
+  const [createError, setCreateError] = useState('')
+  const dispatch = useAppDispatch()
   // Same key and shape the transcript path reads, so the two share one cache entry
   const createSession = useMutation({
-    mutationFn: () => api.createChatSlot(),
+    // The person's own New session: it starts on their stored approval mode.
+    mutationFn: () => api.createChatSlot(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true),
+    onMutate: () => setCreateError(''),
     onSuccess: (r: { key?: string }) => {
-      queryClient.invalidateQueries({ queryKey: ['session-grid-slots'] })
       if (r?.key) onPick(r.key)
     },
+    // A refused create (the memory store still starting, a rate limit) must say
+    // so: the spinner stopping alone reads as nothing having happened.
+    onError: (err) => setCreateError(errMessage(err) || i18nT('pages.chatPage.unknown_error')),
   })
   const forkSession = useMutation({
     mutationFn: () => api.forkChatSlot(forkSourceSlot as string),
-    onSuccess: (r: { ok?: boolean; key?: string }) => {
+    onSuccess: (r: { ok?: boolean; key?: string; folder_id?: string | null }) => {
       // The refused condition is over. The cell usually unmounts with the new pane, so
       // this matters for the case where it does not: a success that opens no tab.
       setForkError(null)
-      queryClient.invalidateQueries({ queryKey: ['session-grid-slots'] })
-      if (r?.ok && r.key) onPick(r.key)
+      if (r?.ok && r.key) {
+        onPick(r.key)
+        // The pane shows the child; its sidebar row sits in the source's folder,
+        // which can be collapsed. Open that path, as the other fork entries do.
+        dispatch(requestSlotFolderOpen({ key: r.key, folder_id: r.folder_id }))
+      }
     },
     // A refused fork must not read as a no-op: the only other signal is the spinner
     // stopping, which is indistinguishable from success that opened no tab.
@@ -278,11 +348,14 @@ function PlaceholderPane({
     },
   })
 
-  const available = slots
+  // A Crew Mode worker is its conductor's to show, never offered as a pane here
+  // (edge review R2 F4); a pane already showing one is kept (pruneAgainst reads
+  // the full list).
+  const available = crewModeView(slots)
     .filter((s) => !occupied.includes(s.key))
     .filter(
       (s) =>
-        !search || ((s.title || '') + s.key + (s.agent || '')).toLowerCase().includes(search.toLowerCase()),
+        !search.trim() || includesFolded((s.title || '') + s.key + (s.agent || ''), search),
     )
     .sort((a, b) => {
       if (!!a.pending_approval !== !!b.pending_approval) return a.pending_approval ? -1 : 1
@@ -324,7 +397,7 @@ function PlaceholderPane({
           aria-label={i18nT('components.sessionGridView.search_sessions')}
           className="flex-1 min-w-0 bg-bg-elevated border border-border rounded px-2 py-1 text-[13px] text-text placeholder:text-muted outline-hidden focus-visible:border-accent"
         />
-        <button onClick={onSplitRight} title={i18nT('components.sessionGridView.split_right_d')} aria-label={i18nT('components.sessionGridView.split_right')} className={ctrlBtn}>
+        <button onClick={onSplitRight} title={i18nT('components.sessionGridView.split_right_d', { shortcut: platformShortcut('Cmd+D') })} aria-label={i18nT('components.sessionGridView.split_right')} className={ctrlBtn}>
           <SplitGlyph />
         </button>
         <button onClick={onSplitDown} title={i18nT('components.sessionGridView.split_down')} aria-label={i18nT('components.sessionGridView.split_down')} className={ctrlBtn}>
@@ -353,6 +426,13 @@ function PlaceholderPane({
         className="mx-2 mt-2 mb-0"
         testId="grid-fork-error"
       />
+      <ErrorNotice
+        message={createError || undefined}
+        onDismiss={() => setCreateError('')}
+        askAgent
+        className="mx-2 mt-2 mb-0"
+        testId="grid-create-error"
+      />
 
       {/* Three creation entry points (Terminal arrives in Phase 2). */}
       <div className="flex gap-1.5 p-2 border-b border-border">
@@ -369,7 +449,7 @@ function PlaceholderPane({
           title={forkSourceSlot ? i18nT('components.sessionGridView.fork_child_session', { name: forkSourceTitle || forkSourceSlot }) : i18nT('components.sessionGridView.no_session_to_fork_yet')}
           className="flex-1 inline-flex items-center justify-center gap-1 text-[12px] font-semibold text-text border border-border rounded px-2 py-1.5 cursor-pointer bg-transparent hover:bg-bg-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
-          {forkSession.isPending ? <Loader2 size={13} className="animate-spin" /> : <GitFork size={13} />} {i18nT('components.sessionGridView.fork')}
+          {forkSession.isPending ? <Loader2 size={13} className="animate-spin" /> : <Split size={13} />} {i18nT('components.sessionGridView.fork')}
         </button>
       </div>
 
@@ -387,7 +467,7 @@ function PlaceholderPane({
                 size={10}
                 className={`shrink-0 ${s.pending_approval ? 'fill-warn text-warn' : s.needs_input ? 'fill-info text-info' : s.running ? 'fill-ok text-ok' : 'fill-muted text-muted'}`}
               />
-              <span className="truncate flex-1">{s.title || s.key}</span>
+              <span className="truncate flex-1">{sessionDisplayTitle(s)}</span>
               <span className="text-[11px] text-muted shrink-0">{s.messages ?? 0} {i18nT('components.sessionGridView.msgs')}</span>
             </button>
           ))

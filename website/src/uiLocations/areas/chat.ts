@@ -109,9 +109,11 @@ export const LOCATIONS = {
     ],
   },
   // The chat pane's empty state (ChatEmptyState), drawn only while no session is
-  // open there: a different site, label and host from the sidebar button.
+  // open there: a different site, label and host from the sidebar button. In a
+  // popout whose session was closed elsewhere it reads "Start a new chat here".
   'chat.start-new-chat': {
     kind: 'button',
+    label: { from: 'text', key: 'pages.chatPage.start_a_new_chat' },
     terms: {
       en: ['new conversation', 'start a conversation', 'begin a chat', 'create a chat'],
       'zh-CN': ['新对话', '新聊天', '开始对话', '新建对话'],
@@ -152,7 +154,8 @@ export const LOCATIONS = {
         { kind: 'condition', id: 'session_open' },
         // The shelf unmounts with a collapsed message box (ChatInput).
         { kind: 'shown_by', location: 'composer.expand', when: 'composer_collapsed' },
-        { kind: 'condition', id: 'no_response_running' },
+        // No `no_response_running`: a pick during a response is taken and
+        // applied from the next message (ModelChip), so the chip is never disabled.
       ],
     }],
   },
@@ -245,25 +248,51 @@ export const LOCATIONS = {
       requires: [{ kind: 'shown_by', location: 'chat.side-panel-open', when: 'side_panel_closed' }],
     }],
   },
-  // The "+" menu's Browser row: opens the built-in browser view as a panel tab
-  // (WebPreviewPanel), where a person watches and drives the agent's browser.
-  // The empty panel's launcher grid offers the same view; not registered.
+  // The "+" menu's Preview row: opens the Preview tab (WebPreviewPanel), a
+  // sandboxed frame of a local dev server the person runs. Only the origins in
+  // `dashboard.browser_local_origins` open there; the agent never drives it, and
+  // its own browser is the live card in the chat. The empty panel's launcher
+  // grid offers the same view; not registered.
   'chat.side-panel.browser': {
     kind: 'menu-item',
     terms: {
       en: [
-        'built-in browser', 'browser panel', 'browser view', 'open the browser', 'watch the agent browse',
-        'see the web page the agent opened', 'open a web page in the dashboard',
+        'preview tab', 'local preview', 'preview my dev server', 'open localhost in the dashboard',
+        'see my vite dev server', 'preview a local web server',
       ],
-      'zh-CN': ['内置浏览器', '浏览器面板', '浏览器视图', '打开浏览器', '看助手浏览网页', '仪表盘里打开网页'],
-      ja: ['内蔵ブラウザ', 'ブラウザパネル'],
-      ko: ['내장 브라우저', '브라우저 패널'],
-      es: ['navegador integrado', 'panel del navegador'],
-      fr: ['navigateur intégré', 'panneau du navigateur'],
-      de: ['integrierter Browser', 'Browserbereich'],
-      pt: ['navegador integrado', 'painel do navegador'],
-      it: ['browser integrato', 'pannello del browser'],
-      ru: ['встроенный браузер', 'панель браузера'],
+      'zh-CN': ['预览标签', '本地预览', '预览我的开发服务器', '仪表板里打开 localhost'],
+      ja: ['プレビュータブ', 'ローカルプレビュー'],
+      ko: ['미리보기 탭', '로컬 미리보기'],
+      es: ['pestaña de vista previa', 'vista previa local'],
+      fr: ['onglet aperçu', 'aperçu local'],
+      de: ['Vorschau-Tab', 'lokale Vorschau'],
+      pt: ['aba de pré-visualização', 'pré-visualização local'],
+      it: ['scheda anteprima', 'anteprima locale'],
+      ru: ['вкладка предпросмотра', 'локальный предпросмотр'],
+    },
+    placements: [{ surface: 'chat', parent: 'chat.side-panel.add', entry: 'menu' }],
+  },
+  // The "+" menu's Context breakdown row: opens the Context breakdown tab
+  // (ContextBreakdownPanel), whose "Steering in this chat" list (ChatSteeringList)
+  // names each global, project and folder steering file and whether this chat
+  // receives it. People ask for that list, not the tab, hence the steering terms.
+  'chat.side-panel.context': {
+    kind: 'menu-item',
+    terms: {
+      en: [
+        'steering in this chat', 'steering files in this chat', 'which steering files does this chat use',
+        'is my project steering loaded', 'does this chat follow my steering', 'why is a steering file not included',
+        'what context did this chat get',
+      ],
+      'zh-CN': ['此聊天中的 Steering', '这个对话用了哪些 Steering 文件', '项目 Steering 有没有加载'],
+      ja: ['このチャットのステアリング', 'プロジェクトのステアリングが読み込まれているか'],
+      ko: ['이 채팅의 스티어링', '프로젝트 스티어링이 로드되었는지'],
+      es: ['steering en este chat', 'qué archivos de steering usa este chat'],
+      fr: ['steering dans ce chat', 'quels fichiers de steering ce chat utilise'],
+      de: ['Steering in diesem Chat', 'welche Steering-Dateien dieser Chat nutzt'],
+      pt: ['steering neste chat', 'quais arquivos de steering este chat usa'],
+      it: ['steering in questa chat', 'quali file di steering usa questa chat'],
+      ru: ['steering в этом чате', 'какие файлы steering использует этот чат'],
     },
     placements: [{ surface: 'chat', parent: 'chat.side-panel.add', entry: 'menu' }],
   },

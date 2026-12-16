@@ -15,6 +15,7 @@ from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401
 
 from kiro_crew.acp.client import AcpClient, AcpError, AcpProcessDied
 from kiro_crew.acp.types import ACP_BACKEND_OPENCODE, AcpPromptStats
+from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 
 # ── Phase 1: stop_reason and turn_done tests ──
 
@@ -23,12 +24,24 @@ class TestStopReasonPopulated:
     """Tests for stop_reason extraction from prompt response."""
 
     @pytest.mark.asyncio
-    async def test_stop_reason_populated_on_complete(self):
-        """Prompt response with stopReason='cancelled' populates event.stop_reason."""
+    @pytest.mark.parametrize(
+        ("result", "expected"),
+        [
+            pytest.param(
+                {"stopReason": "cancelled"}, "cancelled", id="stop_reason_populated_on_complete"
+            ),
+            pytest.param(
+                {"stopReason": "end_turn"}, "end_turn", id="stop_reason_populated_end_turn"
+            ),
+            # A prompt response without the stopReason key yields an empty one.
+            pytest.param({"status": "ok"}, "", id="stop_reason_empty_when_absent"),
+        ],
+    )
+    async def test_stop_reason_from_the_prompt_response(self, result, expected):
         from kiro_crew.acp.types import EVENT_COMPLETE, JsonRpcMessage
 
         client = AcpClient()
-        complete_msg = JsonRpcMessage(id=1, result={"stopReason": "cancelled"})
+        complete_msg = JsonRpcMessage(id=1, result=result)
 
         async def fake_prompt_loop(req_id, timeout):
             yield "complete", complete_msg
@@ -43,53 +56,7 @@ class TestStopReasonPopulated:
 
         assert len(events) == 1
         assert events[0].kind == EVENT_COMPLETE
-        assert events[0].stop_reason == "cancelled"
-
-    @pytest.mark.asyncio
-    async def test_stop_reason_populated_end_turn(self):
-        """Prompt response with stopReason='end_turn' populates event.stop_reason."""
-        from kiro_crew.acp.types import EVENT_COMPLETE, JsonRpcMessage
-
-        client = AcpClient()
-        complete_msg = JsonRpcMessage(id=1, result={"stopReason": "end_turn"})
-
-        async def fake_prompt_loop(req_id, timeout):
-            yield "complete", complete_msg
-
-        client.ensure_ready = AsyncMock()
-        client._send_prompt = AsyncMock(return_value=1)
-        client._prompt_loop = fake_prompt_loop
-
-        events = []
-        async for ev in client.stream_events("test"):
-            events.append(ev)
-
-        assert len(events) == 1
-        assert events[0].kind == EVENT_COMPLETE
-        assert events[0].stop_reason == "end_turn"
-
-    @pytest.mark.asyncio
-    async def test_stop_reason_empty_when_absent(self):
-        """Prompt response without stopReason key yields empty stop_reason."""
-        from kiro_crew.acp.types import EVENT_COMPLETE, JsonRpcMessage
-
-        client = AcpClient()
-        complete_msg = JsonRpcMessage(id=1, result={"status": "ok"})
-
-        async def fake_prompt_loop(req_id, timeout):
-            yield "complete", complete_msg
-
-        client.ensure_ready = AsyncMock()
-        client._send_prompt = AsyncMock(return_value=1)
-        client._prompt_loop = fake_prompt_loop
-
-        events = []
-        async for ev in client.stream_events("test"):
-            events.append(ev)
-
-        assert len(events) == 1
-        assert events[0].kind == EVENT_COMPLETE
-        assert events[0].stop_reason == ""
+        assert events[0].stop_reason == expected
 
 
 class TestWaitTurnDone:
@@ -154,7 +121,6 @@ class TestHasActiveTurn:
         assert client.has_active_turn() is False
         client._turn_done.clear()  # reset
 
-        # Confirm happy state restored
         assert client.has_active_turn() is True
 
 
@@ -769,7 +735,7 @@ class TestDispatchSubagentEvents:
         client._prompt_loop = _fake_loop  # type: ignore[assignment]
 
         events = []
-        async for ev in client._dispatch_events(req_id=1, timeout=1.0):
+        async for ev in client._dispatch_turn_events(req_id=1, timeout=1.0):
             events.append(ev)
 
         lists = [e for e in events if e.kind == EVENT_SUBAGENT_LIST]
@@ -778,20 +744,19 @@ class TestDispatchSubagentEvents:
         assert lists[0].subagents == subs
         # one tool-call activity (with toolCallId) + one text activity
         tc = [a for a in acts if a.tool_call_id == "tc-1"]
-        txt = [a for a in acts if a.text == "hello from sub"]
+        # The child's text streams through its own redactor, which may hold a tail
+        # until the turn's completion: read the text the child's card receives.
+        txt = [a for a in acts if a.text]
         assert len(tc) == 1 and tc[0].sub_session_id == "s1" and tc[0].title == "read"
-        assert len(txt) == 1 and txt[0].sub_session_id == "s1"
+        assert txt and all(a.sub_session_id == "s1" for a in txt)
+        assert "".join(a.text for a in txt) == "hello from sub"
 
     @pytest.mark.asyncio
     async def test_dispatch_ignores_activity_naming_this_session(self):
         """A frame naming THIS session is the parent's own stream, not a child's.
 
-        kiro-cli carries the parent turn's own ``tool_call_chunk`` on
-        ``_kiro.dev/session/update`` with ``params.sessionId`` set to the
-        parent's session, the same method a child's update arrives on, so the
-        sessionId is the only separator. Recorded live in
-        ``test/fixtures/acp_frames/kiro/session.jsonl``. Both carriers are
-        checked so one guard cannot cover half the shape.
+        Parent and child updates share ``_kiro.dev/session/update``, so ``sessionId`` is
+        the only separator (``test/fixtures/acp_frames/kiro/session.jsonl``).
         """
         from kiro_crew.acp.types import EVENT_SUBAGENT_ACTIVITY, JsonRpcMessage
 
@@ -856,16 +821,11 @@ class TestDispatchSubagentEvents:
 
     @pytest.mark.asyncio
     async def test_a_long_roster_leaves_the_client_remembering_no_child_id(self):
-        """``AcpClient`` is a PASSTHROUGH for the native-child roster: it yields
-        the full list and retains nothing.
+        """``AcpClient`` is a PASSTHROUGH for kiro-cli's native-child roster: it
+        yields the full list and retains nothing.
 
-        The roster cap (``NATIVE_CHILD_ROSTER_CAP``) binds every store that
-        REMEMBERS child ids -- the parent handle's counted set, its KAS display
-        roster, and ``AcpRuntime``'s routing recognition set. This asserts the
-        client is not a fourth such store, so the class is closed at three: a
-        store added here would need the same cap, the same overflow count and
-        the same answer for a child past it, and one that arrives without them
-        is the one-of-N shape that makes a cap decision partial.
+        ``NATIVE_CHILD_ROSTER_CAP`` binds every store that remembers child ids; a store
+        here without the cap would make the cap decision partial.
         """
         from kiro_crew.acp.types import EVENT_SUBAGENT_LIST, JsonRpcMessage
 
@@ -917,7 +877,7 @@ class TestDispatchSubagentEvents:
                         "update": {
                             "sessionUpdate": "tool_call_chunk",
                             "toolCallId": "tc-1",
-                            "title": "leak AKIAIOSFODNN7EXAMPLE now",
+                            "title": f"leak aws_secret_access_key={SAMPLE_AWS_SECRET} now",
                         },
                     }
                 ),
@@ -930,7 +890,9 @@ class TestDispatchSubagentEvents:
                         "sessionId": "s1",
                         "update": {
                             "sessionUpdate": "agent_message_chunk",
-                            "content": {"text": "secret AKIAIOSFODNN7EXAMPLE here"},
+                            "content": {
+                                "text": f"secret aws_secret_access_key={SAMPLE_AWS_SECRET} here"
+                            },
                         },
                     }
                 ),
@@ -945,20 +907,21 @@ class TestDispatchSubagentEvents:
         client._prompt_loop = _fake_loop  # type: ignore[assignment]
 
         events = []
-        async for ev in client._dispatch_events(req_id=1, timeout=1.0):
+        async for ev in client._dispatch_turn_events(req_id=1, timeout=1.0):
             events.append(ev)
 
         acts = [e for e in events if e.kind == EVENT_SUBAGENT_ACTIVITY]
         tc = [a for a in acts if a.tool_call_id == "tc-1"]
         txt = [a for a in acts if a.text]
-        # Title redacted (credential scrubbed, no raw AKIA leaks through).
+        # Title redacted (credential scrubbed, no raw secret leaks through).
         assert len(tc) == 1
-        assert "AKIAIOSFODNN7EXAMPLE" not in tc[0].title
+        assert SAMPLE_AWS_SECRET not in tc[0].title
         assert "[REDACTED" in tc[0].title
         # Nested content.text was extracted (robustness) AND redacted (security).
-        assert len(txt) == 1 and txt[0].sub_session_id == "s1"
-        assert "AKIAIOSFODNN7EXAMPLE" not in txt[0].text
-        assert "[REDACTED" in txt[0].text
+        assert txt and all(a.sub_session_id == "s1" for a in txt)
+        card_text = "".join(a.text for a in txt)
+        assert SAMPLE_AWS_SECRET not in card_text
+        assert "[REDACTED" in card_text
 
     @pytest.mark.asyncio
     async def test_dispatch_subagent_text_edge_cases(self):
@@ -1026,10 +989,10 @@ class TestDispatchSubagentEvents:
         client._prompt_loop = _fake_loop  # type: ignore[assignment]
 
         events = []
-        async for ev in client._dispatch_events(req_id=1, timeout=1.0):
+        async for ev in client._dispatch_turn_events(req_id=1, timeout=1.0):
             events.append(ev)
 
-        txt = [e.text for e in events if e.kind == EVENT_SUBAGENT_ACTIVITY and e.text]
+        txt = "".join(e.text for e in events if e.kind == EVENT_SUBAGENT_ACTIVITY and e.text)
         # (1) flat fallback surfaced when nested content.text is empty.
         assert "flat fallback output" in txt
         # (2) the reasoning block was never surfaced as sub-agent output.

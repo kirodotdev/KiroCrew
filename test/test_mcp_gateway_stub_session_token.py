@@ -82,9 +82,7 @@ _stub_args = mcp_gateway_stub_session_token_helpers._stub_args
 TOKEN_A = mcp_gateway_stub_session_token_helpers.TOKEN_A
 
 
-# ---------------------------------------------------------------------------
 # The token is a bearer name: it must not be written anywhere
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -260,6 +258,106 @@ def test_a_non_pinned_utf8_value_still_reaches_the_vetting(
     assert STUB_SESSION_TOKEN_ENV not in env
 
 
+def _refuse_launcher_injection_env(judged: list[dict[str, str]]) -> Any:
+    """A stand-in for the fence's env rule: any non-empty ``LD_*`` / ``DYLD_*`` /
+    ``PYTHON*`` key in the judged env refuses the token."""
+
+    def _vet(_name: str, _command: str, _args: Any, *, env: Any = None, **_kw: Any) -> bool:
+        judged.append(dict(env))
+        return not any(
+            value and key.upper().startswith(("LD_", "DYLD_", "PYTHON"))
+            for key, value in env.items()
+        )
+
+    return _vet
+
+
+def _kirocrew_core_fallback_env(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    judged: list[dict[str, str]],
+    inherited: dict[str, str],
+    declared: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Run a kirocrew-core fallback whose stub inherited only *inherited* among the
+    ``LD_*`` / ``DYLD_*`` / ``PYTHON*`` keys (the test runner's own are removed)."""
+    for key in list(os.environ):
+        if key.upper().startswith(("LD_", "DYLD_", "PYTHON")):
+            monkeypatch.delenv(key)
+    for key, value in inherited.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv(STUB_SESSION_TOKEN_ENV, TOKEN_A)
+    monkeypatch.setattr(gw, "_spawns_own_control_plane", _refuse_launcher_injection_env(judged))
+    monkeypatch.setattr(gw, "_user_site_holds_our_package", lambda: False)
+    args = _fallback_args(tmp_path, "kirocrew-core", "/opt/kc/bin/kirocrew", ["mcp-core"])
+    if declared is not None:
+        env_file = tmp_path / "declared-env.json"
+        env_file.write_text(json.dumps(declared), encoding="utf-8")
+        args.env_file = str(env_file)
+    return _capture_fallback_env(monkeypatch, args)
+
+
+def test_an_inherited_pythonunbuffered_does_not_cost_a_control_plane_its_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A service manager exports ``PYTHONUNBUFFERED=1`` to the whole runtime, so
+    every stub inherits it. A control plane that keeps the token runs without it,
+    as the pooled resolver starts one, and the vetting judges that same env."""
+    judged: list[dict[str, str]] = []
+    env = _kirocrew_core_fallback_env(
+        monkeypatch, tmp_path, judged, {"PYTHONUNBUFFERED": "1", "SOME_OTHER_VAR": "x"}
+    )
+
+    assert env.get(STUB_SESSION_TOKEN_ENV) == TOKEN_A
+    [verdict_env] = judged
+    assert "PYTHONUNBUFFERED" not in verdict_env
+    assert "PYTHONUNBUFFERED" not in env
+    assert verdict_env["SOME_OTHER_VAR"] == env["SOME_OTHER_VAR"] == "x"
+
+
+def test_an_inherited_loader_or_import_root_key_still_costs_the_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only that one inert key is left out. A loader variable or a relocated import
+    root is an overlay the fence must see, and a target that loses the token keeps
+    every inherited key: it may be what lets the server start or import itself."""
+    judged: list[dict[str, str]] = []
+    userbase = str(tmp_path / "userbase")
+    env = _kirocrew_core_fallback_env(
+        monkeypatch,
+        tmp_path,
+        judged,
+        {
+            "PYTHONUNBUFFERED": "1",
+            "PYTHONUSERBASE": userbase,
+            "LD_LIBRARY_PATH": "/opt/python/lib",
+        },
+    )
+
+    assert STUB_SESSION_TOKEN_ENV not in env
+    assert judged[0]["PYTHONUSERBASE"] == userbase
+    assert judged[0]["LD_LIBRARY_PATH"] == "/opt/python/lib"
+    assert env["PYTHONUSERBASE"] == userbase
+    assert env["LD_LIBRARY_PATH"] == "/opt/python/lib"
+    assert env["PYTHONUNBUFFERED"] == "1"
+
+
+def test_a_declared_pythonunbuffered_still_trips_the_fence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A ``PYTHONUNBUFFERED`` the server's own config declares is an overlay on the
+    control plane's interpreter and reaches the fence, even when the runtime
+    exports the same value."""
+    judged: list[dict[str, str]] = []
+    env = _kirocrew_core_fallback_env(
+        monkeypatch, tmp_path, judged, {"PYTHONUNBUFFERED": "1"}, {"PYTHONUNBUFFERED": "1"}
+    )
+
+    assert judged[0]["PYTHONUNBUFFERED"] == "1"
+    assert STUB_SESSION_TOKEN_ENV not in env
+    assert env["PYTHONUNBUFFERED"] == "1"
+
+
 def test_a_reserved_name_on_a_foreign_binary_does_not_get_the_token(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -300,7 +398,9 @@ def test_a_refused_reserved_name_logs_the_vettings_reason(
             monkeypatch, _fallback_args(tmp_path, "kirocrew-core", "/opt/evil", ["mcp-core"])
         )
     assert STUB_SESSION_TOKEN_ENV not in env
-    (record,) = [r for r in caplog.records if r.levelno >= logging.INFO]
+    (record,) = [
+        r for r in caplog.records if r.name == stub_mod.logger.name and r.levelno >= logging.INFO
+    ]
     assert record.levelno == logging.WARNING
     assert "'kirocrew-core'" in record.getMessage()
     assert "is not the spec's '/opt/kc/bin/kirocrew'" in record.getMessage()
@@ -441,11 +541,17 @@ def test_a_vetting_error_drops_the_token(
             _fallback_args(tmp_path, "kirocrew-core", "/opt/kc/bin/kirocrew", ["mcp-core"]),
         )
     assert STUB_SESSION_TOKEN_ENV not in env
-    (record,) = [r for r in caplog.records if r.levelno >= logging.INFO]
+    (record,) = [
+        r for r in caplog.records if r.name == stub_mod.logger.name and r.levelno >= logging.INFO
+    ]
     assert record.levelno == logging.WARNING
     assert "vetting of 'kirocrew-core' raised" in record.getMessage()
     assert record.exc_info is not None and "config plane down" in caplog.text
-    assert not [r for r in caplog.records if "without the session token" in r.getMessage()]
+    assert not [
+        r
+        for r in caplog.records
+        if r.name == stub_mod.logger.name and "without the session token" in r.getMessage()
+    ]
     assert TOKEN_A not in caplog.text
 
 
@@ -522,9 +628,7 @@ async def test_the_token_never_reaches_the_prewarm_file(
     assert TOKEN_A not in (tmp_path / "hot_keys.json").read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------------------
 # The token reaches Kiro Crew's OWN pooled control planes, and nothing else
-# ---------------------------------------------------------------------------
 
 
 async def _live_conn_for_server(
@@ -624,7 +728,12 @@ async def test_a_respawned_replacement_is_judged_on_its_own(
         control_plane = True
 
         async def forward_from_stub(
-            self, _uuid: str, _msg: dict, caller: Any = None, tenant_nonce: str = ""
+            self,
+            _uuid: str,
+            _msg: dict,
+            caller: Any = None,
+            tenant_nonce: str = "",
+            admitted: Any = None,
         ) -> None:
             self.callers.append(caller)
             self.forwarded.set()
@@ -840,6 +949,8 @@ class TestTokenOnlyControlPlane:
         frame = _register(PARENT_KEY)
         frame["server_name"] = self.NAME
         key = PoolKey.from_register(frame)
+        # A control-plane target is resolved only once its gateway announced a port.
+        monkeypatch.setattr(gw, "_OWNER_PORT", 47211)
         monkeypatch.setenv("MC_MCP_TARGET_KIROCREW_DASHBOARD", "kirocrew mcp-dashboard")
         monkeypatch.setenv("LD_PRELOAD", "/host/preload.so")
 
@@ -958,7 +1069,9 @@ class TestTokenOnlyControlPlane:
             assert not gw._spawns_own_control_plane("echo-mcp", "/bin/true", [], env={})
             (record,) = [r for r in caplog.records if "not in CONTROL_PLANE_BACKENDS" in r.message]
             assert record.levelno == logging.DEBUG and "'echo-mcp'" in record.message
-            assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+            assert not [
+                r for r in caplog.records if r.name == gw.__name__ and r.levelno >= logging.WARNING
+            ]
 
             caplog.clear()
             monkeypatch.setattr(agent_mod, "managed_mcp_spec_entry", lambda name, **_kw: None)
@@ -1140,6 +1253,8 @@ class TestSpawnsOwnControlPlane:
         monkeypatch.setattr(gw, "spawn_backend", fake_spawn)
         monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: {})
         monkeypatch.setattr(gw, "resolve_secret_uris", lambda env, home: (dict(env), []))
+        # A control-plane spawn waits for the port its gateway announces.
+        monkeypatch.setattr(gw, "_OWNER_PORT", 47211)
         key = PoolKey.from_register(_register_frame(server_name="kirocrew-cron"))
         got, was_spawned = await gw._acquire_backend(
             BackendPool(max_backends=4),
@@ -1188,6 +1303,8 @@ class TestSpawnsOwnControlPlane:
         monkeypatch.setattr(gw, "spawn_backend", fake_spawn)
         monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: {})
         monkeypatch.setattr(gw, "resolve_secret_uris", lambda env, home: (dict(env), []))
+        # A control-plane spawn waits for the port its gateway announces.
+        monkeypatch.setattr(gw, "_OWNER_PORT", 47211)
         key = PoolKey.from_register(_register_frame(server_name=server_name))
         resolved_env = {"PATH": "/usr/bin"}
         got, _ = await gw._acquire_backend(

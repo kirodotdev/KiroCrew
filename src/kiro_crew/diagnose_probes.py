@@ -9,10 +9,11 @@ fail") from state readable on this host, and returns one finding::
 ``fix`` is ``{"card": {"kind", "params"}}`` when a change card can make the
 change, or ``{"steps": [...]}`` for something only a person can do.
 
-Every probe is strictly read-only: it never calls a ``_doctor_*`` function or
-anything with a repair or atomic-write path, opens SQLite read-only (reading a
-live write-ahead log when one exists), and never returns a secret value, a
-token or a whole MCP spec. Each
+Every probe leaves settings and data as they were: it never calls a
+``_doctor_*`` function or anything with a repair path, opens SQLite read-only
+(reading a live write-ahead log when one exists), and never returns a secret
+value, a token or a whole MCP spec. The one write is in the crew-log probe: the
+first listing of a unit writes its ``status`` savepoint beside the log. Each
 runs under its own deadline on a worker thread, and a probe that raises or
 overruns reports ``unknown`` instead of failing the diagnosis.
 """
@@ -23,12 +24,17 @@ import concurrent.futures
 import json
 import logging
 import socket
-import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+
+# The memory store's own driver, not the stdlib module: where pysqlite3 is installed
+# it carries its own copy of SQLite, and a second copy's close of memory.db drops
+# the locks the gateway's connection holds on it (sqlite.org/howtocorrupt.html 2.2.1).
+from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.sqlite_uri import read_only_uri
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +163,8 @@ def _crew_log_units(now_ms: int) -> list[dict[str, Any]]:
     """``[{unit, slot, open, entries: [{type, time, data}]}]`` for recent units.
 
     Reads through the same reader the crew-log routes serve from
-    (:mod:`kiro_crew.crew_log.read`), which opens logs for reading only.
+    (:mod:`kiro_crew.crew_log.read`), which opens logs for reading only; the first
+    listing of a unit writes its ``status`` savepoint beside the log.
     """
     from kiro_crew.crew_log import read as crew_read
 
@@ -198,6 +205,38 @@ def _recent(ctx: ProbeContext, *types: str) -> list[tuple[dict[str, Any], dict[s
 # --------------------------------------------------------------------------- #
 # Probes
 # --------------------------------------------------------------------------- #
+
+
+def probe_config_unreadable(ctx: ProbeContext) -> dict[str, Any]:
+    pid = "config_unreadable"
+    # The loader skips a file it cannot open, decode as UTF-8 or parse as one JSON
+    # object, and does not raise, so every other probe answers without that file's
+    # settings. One flag covers every cause, so the steps name each. This load's own
+    # flags, not ``degraded_sections``, whose file markers last the process past a
+    # repair.
+    files = [
+        name
+        for name, flag in (
+            ("config.json", ctx.cfg._base_unreadable),
+            ("config.local.json", ctx.cfg._overlay_unreadable),
+        )
+        if flag
+    ]
+    if not files:
+        return finding(pid, OK, "Every config file was read.")
+    named = ", ".join(files)
+    return finding(
+        pid,
+        PROBLEM,
+        f"{named} could not be opened, decoded as UTF-8 or parsed as one JSON object, "
+        "so the settings in it are not in effect.",
+        {"files": files},
+        _steps(
+            f"Check that the gateway's user can read {named} and that it is a file.",
+            f"Check that {named} is saved as UTF-8.",
+            f"Repair the JSON in {named} so it is one valid JSON object.",
+        ),
+    )
 
 
 def probe_hidden_models(ctx: ProbeContext) -> dict[str, Any]:
@@ -337,21 +376,75 @@ def probe_model_pin_unavailable(ctx: ProbeContext) -> dict[str, Any]:
     from kiro_crew.agent_sdk.backends import model_registry_namespace
     from kiro_crew.agent_sdk.drivers.acp import resolve_usable_model
     from kiro_crew.config.sections import DEFAULT_MODEL
+    from kiro_crew.crewmate_harness import (
+        CrewmateHarnessUnavailable,
+        crew_model_pin_backend,
+        pinned_entitlement_backend,
+    )
 
-    backend = getattr(ctx.cfg.agent, "acp_backend", "") or ""
-    advertised = model_registry.advertised_models(model_registry_namespace(backend))
-    if not advertised:
+    default_backend = getattr(ctx.cfg.agent, "acp_backend", "") or ""
+    default_list = model_registry.advertised_models(model_registry_namespace(default_backend))
+
+    def judged_by(pin: dict[str, Any]) -> tuple[str, list[str], bool]:
+        # A pin is judged where its chats start: a Bot (a crew row with a member id)
+        # on the Bot's harness, any other crew row on its harness pin, else the
+        # default harness, like every config and spec pin. An empty list (none
+        # cached yet, or a harness that cannot start here) judges nothing. The flag
+        # says whether the pin's own harness, not the default one, judged it.
+        if pin["kind"] != "member":
+            return default_backend, default_list, False
+        crew = (ctx.cfg.agents or {}).get(pin["holder"])
+        try:
+            if crew is not None and crew.member_id:
+                backend = crew_model_pin_backend(ctx.cfg, pin["holder"])
+            else:
+                backend = pinned_entitlement_backend(ctx.cfg, pin["holder"], None) or ""
+        except CrewmateHarnessUnavailable:
+            return "", [], True
+        if not backend or backend == default_backend:
+            return default_backend, default_list, False
+        return backend, model_registry.advertised_models(model_registry_namespace(backend)), True
+
+    bad: list[dict[str, Any]] = []
+    first_count = 0
+    checked = 0
+    unchecked_own = 0
+    unchecked_default = 0
+    for pin in _model_pins(ctx):
+        backend, advertised, own_harness = judged_by(pin)
+        if not advertised:
+            if own_harness:
+                unchecked_own += 1
+            else:
+                unchecked_default += 1
+            continue
+        checked += 1
+        if not resolve_usable_model(pin["model"], advertised, backend=backend):
+            first_count = first_count or len(advertised)
+            bad.append(pin)
+    if not bad and not checked and not default_list:
         return finding(
             pid,
             UNKNOWN,
             "No session has reported this account's available models yet, so pins cannot "
             "be checked.",
         )
-    bad = [
-        p
-        for p in _model_pins(ctx)
-        if not resolve_usable_model(p["model"], advertised, backend=backend)
-    ]
+    if not bad and unchecked_default:
+        return finding(
+            pid,
+            UNKNOWN,
+            f"{checked} pinned model(s) checked are ones this account can run; "
+            f"{unchecked_default} other pin(s) cannot be checked until a session reports "
+            "this account's available models.",
+        )
+    if not bad and unchecked_own:
+        return finding(
+            pid,
+            OK,
+            f"Every pinned model checked is one this account can run; {unchecked_own} "
+            "pin(s) on a Bot's or crew's own harness could not be checked (no model list "
+            "for that harness).",
+        )
     if not bad:
         return finding(pid, OK, "Every pinned model is one this account can run.")
     first = bad[0]
@@ -380,7 +473,7 @@ def probe_model_pin_unavailable(ctx: ProbeContext) -> dict[str, Any]:
         PROBLEM,
         f"{len(bad)} pin(s) name a model this account does not offer; those turns fall "
         "back to the default model or fail.",
-        {"pins": bad, "available_count": len(advertised)},
+        {"pins": bad, "available_count": first_count},
         fix,
     )
 
@@ -390,10 +483,10 @@ def probe_deprecated_agent_spec(ctx: ProbeContext) -> dict[str, Any]:
     pid = "deprecated_agent_spec"
     from kiro_crew.agent import DEPRECATED_AGENT_SPECS
     from kiro_crew.cron import job_agent_names_from_disk
-    from kiro_crew.doctor_checks.agents import _open_slot_agent_names
+    from kiro_crew.doctor_checks.agents import _open_slot_agent_names, is_shipped_alias_entry
 
     cfg = ctx.cfg
-    crews = set(cfg.agents)
+    crews = {n for n, c in cfg.agents.items() if not is_shipped_alias_entry(n, c)}
     found: list[dict[str, str]] = []
 
     def _add(holder: str, name: object, *, skip_crews: bool = True) -> None:
@@ -404,8 +497,11 @@ def probe_deprecated_agent_spec(ctx: ProbeContext) -> dict[str, Any]:
             found.append({"holder": holder, "name": name, "replacement": replacement})
 
     for crew_name, crew in cfg.agents.items():
+        if is_shipped_alias_entry(crew_name, crew):
+            continue
         _add(f"crew {crew_name}", crew.kiro_agent, skip_crews=False)
     _add("agent.default_agent", cfg.agent.default_agent)
+    _add("agent.crew_mode_agent", cfg.agent.crew_mode_agent, skip_crews=False)
     _add("session.pool_agent", cfg.session.pool_agent)
     for channel_id, channel in cfg.slack_channels.items():
         _add(f"slack channel {channel_id}", channel.agent)
@@ -430,9 +526,10 @@ def probe_deprecated_agent_spec(ctx: ProbeContext) -> dict[str, Any]:
 def probe_cron_failing(ctx: ProbeContext) -> dict[str, Any]:
     pid = "cron_failing"
     from kiro_crew.config.loader import config_dir
-    from kiro_crew.cron_service.store import _CRONS_FILE, _read_job_records
+    from kiro_crew.cron_service.store import _CRONS_FILE, _read_job_records, _record_parked_by_run
+    from kiro_crew.cron_service.store_location import store_path
 
-    records, loadable = _read_job_records(config_dir() / _CRONS_FILE)
+    records, loadable = _read_job_records(store_path(config_dir()))
     if not records and not loadable:
         return finding(
             pid,
@@ -443,7 +540,10 @@ def probe_cron_failing(ctx: ProbeContext) -> dict[str, Any]:
         )
     failing: list[dict[str, Any]] = []
     for job in records:
-        if not isinstance(job, dict) or job.get("user_paused"):
+        if not isinstance(job, dict):
+            continue
+        # A fired one-shot's park carries the user-pause flag but is not a pause.
+        if job.get("user_paused") and not _record_parked_by_run(job):
             continue
         if job.get("last_status") != "error" and not job.get("auto_paused"):
             continue
@@ -492,28 +592,80 @@ def probe_agent_spec_dead_paths(ctx: ProbeContext) -> dict[str, Any]:
     from kiro_crew.doctor_deadpath import _report_only, check_dead_paths
 
     # The same directory the other spec probes read; report-only, so no rebuild.
-    report = check_dead_paths(agents_dir=kiro_agents_dir(), repair=_report_only)
-    dead = [
+    report = check_dead_paths(
+        agents_dir=kiro_agents_dir(), repair=_report_only, remove_derived=False
+    )
+    dead: list[dict[str, Any]] = [
         {"spec": r.spec, "managed": r.managed, "server": d.server, "where": d.where, "path": d.path}
+        | ({"source": str(d.source)} if d.source else {})
+        | ({"derived": True} if r.derived else {})
         for r in report.results
         for d in r.dead
     ]
     unreadable = [r.spec for r in report.unreadable]
-    if not dead and not unreadable:
+    # The default agent's rebuild leaves out a server whose program it cannot find,
+    # so its spec holds no dead path for it: the rebuild's own record names it. A
+    # server some MCP scope switches off is left out, as doctor and the MCP page leave
+    # it out: a toggle runs no rebuild, so the record can predate the switch.
+    from kiro_crew.mcp_cleanup import mcp_scope_muted_aliases
+    from kiro_crew.mcp_dropped_servers import load_dropped
+    from kiro_crew.mcp_utils import mcp_server_alias
+
+    recorded = load_dropped()
+    muted = mcp_scope_muted_aliases() if recorded else frozenset()
+    dropped = [
+        {"server": name, "program": rec["command"]}
+        for name, rec in recorded.items()
+        if mcp_server_alias(name) not in muted
+    ]
+    if not dead and not unreadable and not dropped:
         return finding(pid, OK, "Every MCP command and path in the agent specs exists.")
     steps = []
-    if any(d["managed"] for d in dead):
+    user_files = sorted({d["source"] for d in dead if "source" in d})
+    if user_files:
+        # The rebuild copies these from the user's file as written, so a restart
+        # writes them back; removing a server also needs a clean rebuild.
+        steps.append(f"Correct the path in {', '.join(user_files)}, then restart the gateway.")
+        steps.append(
+            "To stop using the server instead, delete it from that file, then run "
+            "`kirocrew setup --agent-only --clean`."
+        )
+    if any(d["managed"] and "source" not in d for d in dead):
         steps.append("Restart the gateway; it rewrites the specs it manages.")
-    if any(not d["managed"] for d in dead):
+    if any(d.get("derived") for d in dead):
+        # The side chat's derived spec is regenerated, never rebuilt: doctor
+        # removes a stale one, and a dead path its base also carries goes with
+        # the base's own fix above.
+        steps.append(
+            "Run `kirocrew doctor`; it removes a stale read-only side chat spec, "
+            "and the next side chat turn writes it again."
+        )
+    if any(not d["managed"] and not d.get("derived") for d in dead):
         steps.append("Reinstall the MCP server or package that wrote the other specs.")
     if unreadable:
         steps.append("Fix or remove the unreadable spec files.")
+    summary = []
+    if dead or unreadable:
+        summary.append(
+            "An agent spec points an MCP server at a command or path that no longer exists; "
+            "that server fails to start."
+        )
+    if dropped:
+        summary.append(
+            "The default agent left out these MCP servers because their program is not on "
+            "this computer: " + ", ".join(d["server"] for d in dropped)
+        )
+        steps += [
+            "Install each left-out server's program, or set its full path as the server's "
+            "command on the MCP Servers page, then start a new chat with the default agent.",
+            "A program found only through the server's own env PATH, or under a Node "
+            "version installed after the gateway started, needs a gateway restart.",
+        ]
     return finding(
         pid,
         PROBLEM,
-        "An agent spec points an MCP server at a command or path that no longer exists; "
-        "that server fails to start.",
-        {"dead": dead, "unreadable": unreadable},
+        " ".join(summary),
+        {"dead": dead, "unreadable": unreadable, "dropped": dropped},
         _steps(*steps),
     )
 
@@ -559,7 +711,7 @@ def probe_kiro_cli_auth(ctx: ProbeContext) -> dict[str, Any]:
             evidence,
             _steps(
                 f"On the gateway host run: {status.login_command}",
-                "Start a new chat after signing in.",
+                "Send your message again after signing in.",
             ),
         )
     if not status.installed:
@@ -589,7 +741,7 @@ def probe_embedding_coverage(ctx: ProbeContext) -> dict[str, Any]:
     # -wal there is nothing to miss, and immutable=1 keeps the read from creating
     # -shm/-wal beside the file.
     wal = path.with_name(path.name + "-wal")
-    uri = path.resolve().as_uri() + ("?mode=ro" if wal.exists() else "?mode=ro&immutable=1")
+    uri = read_only_uri(path.resolve()) + ("" if wal.exists() else "&immutable=1")
     db = sqlite3.connect(uri, uri=True, timeout=1.0)
     try:
         tables: dict[str, dict[str, Any]] = {}
@@ -647,12 +799,15 @@ def probe_embedding_coverage(ctx: ProbeContext) -> dict[str, Any]:
 
 def probe_remote_crew_unreachable(ctx: ProbeContext) -> dict[str, Any]:
     pid = "remote_crew_unreachable"
+    from kiro_crew.atomic_write import read_bytes_with_retry
     from kiro_crew.config.loader import config_dir
 
     path = config_dir() / "instances.json"
     if not path.is_file():
         return finding(pid, OK, "No Remote Crew is configured.")
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    # Bytes, as InstancesRegistry._read reads it: json.loads then accepts a BOM,
+    # UTF-16 and UTF-32, and a Windows sharing violation is retried.
+    raw = json.loads(read_bytes_with_retry(path))
     items = raw.get("instances") if isinstance(raw, dict) else None
     instances = [i for i in items or [] if isinstance(i, dict) and i.get("id")]
     if not instances:
@@ -838,6 +993,7 @@ def probe_usage_limit(ctx: ProbeContext) -> dict[str, Any]:
 
 #: ``(id, probe)`` in the order findings are reported.
 PROBES: tuple[tuple[str, Callable[[ProbeContext], dict[str, Any]]], ...] = (
+    ("config_unreadable", probe_config_unreadable),
     ("hidden_models", probe_hidden_models),
     ("agent_picker_stale", probe_agent_picker_stale),
     ("model_pin_unavailable", probe_model_pin_unavailable),

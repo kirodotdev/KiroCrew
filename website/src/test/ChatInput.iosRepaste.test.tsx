@@ -3,7 +3,8 @@ import { useState } from 'react'
 import { screen, fireEvent } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import ChatInput from '../components/ChatInput'
-import { isKeyboardRepaste, REPASTE_KEY_WINDOW_MS } from '../components/chat-input/paste'
+import { isKeyboardRepaste, REPASTE_KEY_WINDOW_MS } from '../chat-core/composer/pasteEditor'
+import { FENCED_PYTHON, PYTHON_PASTE } from './codePasteSamples'
 
 /**
  * The iOS 27 keyboard's one-tap Paste stays armed after it lands in a web
@@ -87,6 +88,18 @@ describe('ChatInput drops the iOS suggestion-bar replay', () => {
     clock = 1930
     expect(nativePaste(textarea, URL_TEXT)).toBe(false)
     expect(textarea.value).toBe(URL_TEXT)
+  })
+
+  it('drops the replay of a code paste the composer fenced', () => {
+    renderWithProviders(<Harness />)
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement
+    expect(nativePaste(textarea, PYTHON_PASTE)).toBe(false)
+    expect(textarea.value).toBe(FENCED_PYTHON)
+    clock = 1900
+    fireEvent.keyDown(textarea, { key: ' ', keyCode: 229 })
+    clock = 1930
+    expect(nativePaste(textarea, PYTHON_PASTE)).toBe(false)
+    expect(textarea.value).toBe(FENCED_PYTHON)
   })
 
   it('still pastes twice when the user really pastes twice', () => {

@@ -38,6 +38,7 @@ from kiro_crew import agent_discovery
 from kiro_crew import subagent as sa
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 from kiro_crew.mcp_tools import spawn as spawn_tools
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 def _write_spec(agents_dir: Path, name: str, **extra: Any) -> None:
@@ -144,21 +145,31 @@ class TestParentAllowlistResolution:
     def test_declared_parent_resolves_to_its_list(self, triage_fixture: Path) -> None:
         assert sa.parent_spawn_allowlists("orchestrator") == (("agent1", "agent2", "agent3"),)
 
-    def test_undeclared_parent_resolves_to_nothing(self, triage_fixture: Path) -> None:
-        assert sa.parent_spawn_allowlists("plain") == ()
-        assert sa.parent_spawn_allowlists("trust-only") == ()
+    @pytest.mark.parametrize(
+        "parents",
+        [
+            pytest.param(("plain", "trust-only"), id="test_undeclared_parent_resolves_to_nothing"),
+            # No spec for the parent means no declaration to honour.
+            pytest.param(("no-such-agent", ""), id="test_unknown_parent_resolves_to_nothing"),
+        ],
+    )
+    def test_a_parent_without_a_declaration_resolves_to_nothing(
+        self, triage_fixture: Path, parents: tuple[str, ...]
+    ) -> None:
+        for parent in parents:
+            assert sa.parent_spawn_allowlists(parent) == (), parent
 
     def test_unreadable_parent_record_is_unknown_not_parentless(self, triage_fixture: Path) -> None:
         """A record that exists but cannot be read is UNKNOWN (refuse); a caller
         with no session at all is parentless (allow all). The pump's re-check
         runs through this resolver, so the two must never collapse."""
         with patch.object(sa, "read_session_execution", side_effect=OSError("disk")):
-            assert sa.parent_spawn_policy("chat-parent") == ("", None)
+            assert sa.parent_spawn_policy("chat-parent") == ("", None, ())
         denial = sa._vet_parent_available_agents(("", None), "agent1")
         assert denial is not None and "execution record could not be read" in denial
         with patch.object(sa, "read_session_execution", return_value=None):
-            assert sa.parent_spawn_policy("chat-parent") == ("", ())
-        assert sa.parent_spawn_policy("") == ("", ())
+            assert sa.parent_spawn_policy("chat-parent") == ("", (), ())
+        assert sa.parent_spawn_policy("") == ("", (), ())
 
     def test_an_unscannable_agents_directory_is_unknown(
         self, triage_fixture: Path, monkeypatch: pytest.MonkeyPatch
@@ -190,11 +201,6 @@ class TestParentAllowlistResolution:
         monkeypatch.setattr(agent_discovery, "_KIRO_AGENTS_DIR", tmp_path / "agents")
         agent_discovery.clear_list_agents_cache()
         assert sa.parent_spawn_allowlists("orchestrator") is None
-
-    def test_unknown_parent_resolves_to_nothing(self, triage_fixture: Path) -> None:
-        # No spec for the parent means no declaration to honour: unchanged behaviour.
-        assert sa.parent_spawn_allowlists("no-such-agent") == ()
-        assert sa.parent_spawn_allowlists("") == ()
 
     def test_unreadable_parent_spec_is_unknown_not_allow_all(self, triage_fixture: Path) -> None:
         """The hardened reader folds an unparseable file into "no spec"; for the
@@ -365,7 +371,7 @@ class TestVetAgainstParentSpec:
         # Named ``planted`` on purpose: CodeQL seeds a sensitive-data source from
         # a variable called ``secret`` and does not treat the redaction as a
         # sanitizer, so that name would re-flag the (redacted) log line downstream.
-        planted = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+        planted = github_classic(seed=153)
         denial = _vet("orchestrator", planted)
         assert denial is not None
         assert planted not in denial
@@ -376,7 +382,7 @@ class TestVetAgainstParentSpec:
     def test_refusal_log_line_is_redacted_too(
         self, triage_fixture: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        planted = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+        planted = github_classic(seed=153)
         with caplog.at_level("WARNING", logger="kiro_crew.subagent"):
             assert _vet("orchestrator", planted) is not None
         joined = "\n".join(r.getMessage() for r in caplog.records)
@@ -387,7 +393,7 @@ class TestVetAgainstParentSpec:
         """The fail-closed branch names the parent whose spec could not be read;
         that name is the session's persisted template id, so it is redacted
         exactly as the sibling refusal redacts it."""
-        planted = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+        planted = github_classic(seed=153)
         denial = sa._vet_parent_available_agents((planted, None), "agent1")
         assert denial is not None
         assert "could not be read" in denial
@@ -474,6 +480,20 @@ class TestGateWiring:
         assert len(denied) == 1 and "availableAgents" in denied[0].kwargs.get("error", "")
 
     @pytest.mark.asyncio
+    async def test_gate_refuses_every_spawn_from_a_crewmate_conductor(
+        self, triage_fixture: Path
+    ) -> None:
+        """A crewmate's own chat runs on the conductor and hands work to a worker
+        session; the gate refuses its spawns whatever the child and whatever its
+        spec declares, and points at the hand-off it does have."""
+        for child in ("kirocrew", "agent1", ""):
+            manager, info, _sel = await self._spawn("kirocrew-mate-conductor", child)
+            assert info is not None and info.done is True
+            assert info.error_code == sa.AGENT_NOT_AVAILABLE_CODE
+            assert "session_create" in info.error
+            assert manager._running_count == 0
+
+    @pytest.mark.asyncio
     async def test_gate_admits_listed_agent(self, triage_fixture: Path) -> None:
         _manager, info, _sel = await self._spawn("orchestrator", "agent1")
         assert info is not None
@@ -551,14 +571,14 @@ class TestGateWiring:
         def resolver(parent_template: str, *_args: Any, **_kwargs: Any) -> Any:
             seen.append(threading.get_ident())
             assert parent_template == "orchestrator"
-            return (("agent1", "agent2", "agent3"),)
+            return (("agent1", "agent2", "agent3"),), ()
 
         with (
             patch("kiro_crew.subagent.Stats"),
             patch("kiro_crew.subagent.sel"),
             patch("kiro_crew.execution_context.read_session_execution", return_value=parent),
             patch("kiro_crew.subagent.read_session_execution", return_value=parent),
-            patch.object(sa, "parent_spawn_allowlists", side_effect=resolver),
+            patch.object(sa, "_resolve_parent_spawn_allowlists", side_effect=resolver),
             patch.object(sa, "parent_spawn_policy", side_effect=AssertionError("re-read parent")),
         ):
             info = await manager.spawn_async("t", parent_session_key="chat-parent", agent="rogue")
@@ -710,6 +730,27 @@ class TestToolDescriptionRoster:
         assert "availableAgents" in listing and "every installed agent is refused" in listing
         assert "Available agents:" not in listing
 
+    def test_an_alias_spelled_allowlist_is_named_by_the_setting(
+        self, triage_fixture: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A spec that wrote ``use_subagent`` is told about ``availableAgents``, a
+        key it contains, never ``toolsSettings.subagent``, which it does not."""
+        _write_spec(
+            triage_fixture,
+            "aliased",
+            toolsSettings={"use_subagent": {"availableAgents": ["agent1"]}},
+        )
+        agent_discovery.clear_list_agents_cache()
+        monkeypatch.setattr(spawn_tools, "_parent_template_for_roster", lambda: "aliased")
+        denial = _vet("aliased", "rogue")
+        hint = spawn_tools._agent_roster_hint()
+        with patch.object(spawn_tools.mcp_core, "_get", return_value={"agents": []}):
+            listing = spawn_tools.spawn_list("spawn_list", {})
+        assert denial is not None
+        for text in (denial, hint, listing):
+            assert "availableAgents" in text
+            assert "toolsSettings.subagent" not in text
+
     def test_unreadable_parent_leaves_the_roster_alone(
         self, triage_fixture: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -762,7 +803,7 @@ class TestProjectScopeParent:
             sa, "read_session_execution", return_value=_parent_execution("proj-lead")
         ):
             policy = sa.parent_spawn_policy("dashboard:repo")
-        assert policy == ("proj-lead", (("agent1",),))
+        assert policy == ("proj-lead", (("agent1",),), ())
         assert resolver == ["dashboard:repo"]
         denial = sa._vet_parent_available_agents(policy, "rogue")
         assert denial is not None and "availableAgents" in denial
@@ -878,6 +919,303 @@ class TestProjectScopeParent:
         assert sa._vet_parent_available_agents(("lead", lists), "rogue") is not None
 
 
+class TestUnreadableSpecRefusalNamesTheFile:
+    """The parent's own spec is valid at user scope, and the only file that
+    fails is an unrelated project agent. The refusal must name that file, its
+    scope and the parse error, not only the parent."""
+
+    BAD = "---\ndescription: has a colon: here\n---\n"
+    QUOTED = '---\ndescription: "has a colon: here"\n---\n'
+
+    @pytest.fixture
+    def project(self, tmp_path: Path, agents_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        _write_spec(agents_dir, "kirocrew")
+        root = tmp_path / "repo"
+        (root / ".kiro" / "agents").mkdir(parents=True)
+        # The parent session names no project of its own: each test hands the gate
+        # the directories a queued row was accepted under.
+        monkeypatch.setattr(sa, "_parent_project_resolver", lambda key: [])
+        return root
+
+    @staticmethod
+    def _policy(project: Path) -> sa.ParentSpawnPolicy:
+        """The policy the spawn gate resolves for a parent session that runs ``kirocrew``."""
+        with patch.object(sa, "read_session_execution", return_value=_parent_execution("kirocrew")):
+            return sa.parent_spawn_policy("dashboard:issue", [str(project)])
+
+    def _refusal(self, project: Path) -> str | None:
+        return sa._vet_parent_available_agents(self._policy(project), "agent1")
+
+    def test_the_refusal_names_the_unreadable_project_file(self, project: Path) -> None:
+        (project / ".kiro" / "agents" / "bad.md").write_text(self.BAD, encoding="utf-8")
+        assert sa.parent_spawn_allowlists("kirocrew", project_dirs=(project,)) is None
+        denial = self._refusal(project)
+        assert denial is not None
+        assert "'bad.md'" in denial, denial
+        assert "project" in denial, denial
+        assert "mapping values are not allowed here" in denial, denial
+
+    def test_a_cached_second_call_still_names_the_file(self, project: Path) -> None:
+        (project / ".kiro" / "agents" / "bad.md").write_text(self.BAD, encoding="utf-8")
+        assert self._refusal(project) is not None
+        # The second answer comes from the memo, and the names must travel with it.
+        with patch.object(
+            sa, "_scan_parent_spawn_allowlists", side_effect=AssertionError("re-scanned")
+        ):
+            denial = self._refusal(project)
+        assert denial is not None and "'bad.md'" in denial, denial
+
+    def test_many_unreadable_files_are_bounded_before_the_memo_keeps_them(
+        self, project: Path
+    ) -> None:
+        """Seven broken project files: the answer the memo keeps holds five
+        descriptions, the last one counting the two left out, and only those
+        five files are read a second time."""
+        for index in range(7):
+            (project / ".kiro" / "agents" / f"bad-{index}.md").write_text(
+                self.BAD, encoding="utf-8"
+            )
+        with patch.object(sa, "read_agent_spec_strict", wraps=sa.read_agent_spec_strict) as strict:
+            policy = self._policy(project)
+        assert strict.call_count == sa._MAX_UNREADABLE_IN_ERROR
+        assert len(policy[2]) == sa._MAX_UNREADABLE_IN_ERROR
+        assert policy[2][-1].endswith(" (+2 more)"), policy[2]
+        denial = sa._vet_parent_available_agents(policy, "agent1")
+        assert denial is not None
+        for index in range(5):
+            assert f"'bad-{index}.md'" in denial, denial
+        assert "bad-5" not in denial and "bad-6" not in denial, denial
+        assert "(+2 more)" in denial, denial
+
+    def test_an_unreadable_user_file_is_named_with_the_user_scope(
+        self, project: Path, agents_dir: Path
+    ) -> None:
+        (agents_dir / "kirocrew.json").unlink()
+        (agents_dir / "broken.json").write_text("{not json", encoding="utf-8")
+        denial = self._refusal(project)
+        assert denial is not None
+        assert "'broken.json'" in denial and "user" in denial, denial
+
+    def test_each_project_refusal_names_only_its_own_file(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        """Two sessions in different projects resolve the same parent template.
+        Each refusal is built after the other project's resolution has run, and
+        each must still name only the file of its own project."""
+        roots = {}
+        for name in ("alpha", "beta"):
+            root = tmp_path / name
+            (root / ".kiro" / "agents").mkdir(parents=True)
+            (root / ".kiro" / "agents" / f"bad-{name}.md").write_text(self.BAD, encoding="utf-8")
+            roots[name] = root
+        policy_a = self._policy(roots["alpha"])
+        policy_b = self._policy(roots["beta"])
+        # A third resolution of the same template with a known answer comes last.
+        (tmp_path / "clean" / ".kiro" / "agents").mkdir(parents=True)
+        assert self._policy(tmp_path / "clean")[1] == ()
+        denial_a = sa._vet_parent_available_agents(policy_a, "agent1")
+        denial_b = sa._vet_parent_available_agents(policy_b, "agent1")
+        assert denial_a is not None and denial_b is not None
+        assert "'bad-alpha.md'" in denial_a and "bad-beta" not in denial_a, denial_a
+        assert "'bad-beta.md'" in denial_b and "bad-alpha" not in denial_b, denial_b
+
+    def test_a_quoted_value_is_not_refused(self, project: Path) -> None:
+        (project / ".kiro" / "agents" / "bad.md").write_text(self.QUOTED, encoding="utf-8")
+        assert sa.parent_spawn_allowlists("kirocrew", project_dirs=(project,)) == ()
+        assert self._refusal(project) is None
+
+
+@pytest.mark.usefixtures("healthy_host_memory")
+class TestQueuedRowKeepsTheParentProjectScope:
+    """A queued spawn records the parent's project directories when it is
+    accepted, and every drain reads the parent's declaration from them as well
+    as from the parent's live scope.
+
+    The case pinned: a project-scope parent tightens ``availableAgents`` while
+    its row waits, then its session ends so its live scope reads empty. The
+    drain still reads the project spec and refuses the agent it now excludes.
+    """
+
+    PARENT = "chat-parent"
+
+    @pytest.fixture
+    def project(self, tmp_path: Path, agents_dir: Path) -> Path:
+        root = tmp_path / "repo"
+        (root / ".kiro" / "agents").mkdir(parents=True)
+        for name in ("agent1", "rogue"):
+            _write_spec(agents_dir, name)
+        _write_spec(
+            root / ".kiro" / "agents",
+            "proj-lead",
+            toolsSettings={"subagent": {"availableAgents": ["agent1", "rogue"]}},
+        )
+        return root
+
+    @pytest.fixture
+    def live_dirs(self, project: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """The parent's live project scope; clear it to end the parent session."""
+        dirs = [str(project)]
+        monkeypatch.setattr(
+            sa,
+            "_parent_project_resolver",
+            lambda key: list(dirs) if key == self.PARENT else [],
+        )
+        return dirs
+
+    @staticmethod
+    def _tighten_and_end_parent(project: Path, live_dirs: list[str]) -> None:
+        _write_spec(
+            project / ".kiro" / "agents",
+            "proj-lead",
+            toolsSettings={"subagent": {"availableAgents": ["agent1"]}},
+        )
+        agent_discovery.clear_list_agents_cache()
+        live_dirs.clear()
+
+    def _patches(self) -> Any:
+        from contextlib import ExitStack
+
+        from kiro_crew.subagent import SubagentManager
+
+        parent = _parent_execution("proj-lead")
+        stack = ExitStack()
+        stack.enter_context(patch("kiro_crew.subagent.Stats"))
+        stack.enter_context(patch("kiro_crew.subagent.sel"))
+        stack.enter_context(
+            patch("kiro_crew.execution_context.read_session_execution", return_value=parent)
+        )
+        stack.enter_context(patch("kiro_crew.subagent.read_session_execution", return_value=parent))
+        stack.enter_context(patch.object(SubagentManager, "_run", new=AsyncMock()))
+        return stack
+
+    async def _queued(self) -> tuple[Any, dict]:
+        from kiro_crew.subagent import SubagentManager
+
+        manager = SubagentManager(
+            sessions=_mock_sessions(), ctx_builder=_mock_ctx_builder(), max_concurrent=1
+        )
+        await manager.wait_taskq_ready()
+        manager._spawn_stagger_secs = 0.0
+        manager.spawn("occupy", parent_session_key=self.PARENT, agent="agent1")
+        queued = manager.spawn("waiting", parent_session_key=self.PARENT, agent="rogue")
+        assert queued is not None and queued.queued and not queued.done
+        return manager, manager._queue[0]
+
+    @pytest.mark.asyncio
+    async def test_the_queued_entry_and_the_durable_row_carry_the_accepted_dirs(
+        self, project: Path, live_dirs: list[str]
+    ) -> None:
+        with self._patches():
+            manager, params = await self._queued()
+        assert params["_parent_project_dirs"] == [str(project)]
+        record = manager._admission.taskq_build_record(
+            "x",
+            params,
+            parent_session_key=self.PARENT,
+            memory_store="",
+            app="",
+            model=None,
+            allowed_tools=None,
+            approval_mode=None,
+        )
+        assert record.params["_parent_project_dirs"] == [str(project)]
+
+    @pytest.mark.asyncio
+    async def test_sync_drain_after_the_parent_ended_reads_the_accepted_scope(
+        self, project: Path, live_dirs: list[str]
+    ) -> None:
+        drained: list[Any] = []
+        with self._patches():
+            manager, _params = await self._queued()
+            self._tighten_and_end_parent(project, live_dirs)
+            real_spawn = manager.spawn
+            manager.spawn = lambda *a, **kw: drained.append(real_spawn(*a, **kw)) or drained[-1]  # type: ignore[method-assign]
+            manager._running_count = 0
+            manager._drain_queue()
+        assert drained, "the queue did not drain"
+        info = drained[-1]
+        assert info is not None and info.error_code == sa.AGENT_NOT_AVAILABLE_CODE
+        assert "rogue" in info.error
+
+    @pytest.mark.asyncio
+    async def test_pump_dispatch_after_the_parent_ended_reads_the_accepted_scope(
+        self, project: Path, live_dirs: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.subagent_manager.admission import SpawnAdmissionCoordinator
+        from kiro_crew.testing.wait import finished
+
+        monkeypatch.setattr(SpawnAdmissionCoordinator, "pump_off_loop", True)
+        with self._patches():
+            manager, _params = await self._queued()
+            params = manager._queue.pop(0)
+            manager._running_count = 0
+            self._tighten_and_end_parent(project, live_dirs)
+            info = await finished(
+                manager._admission._dispatch_async_impl(params), "the drained dispatch"
+            )
+        assert info is not None and info.error_code == sa.AGENT_NOT_AVAILABLE_CODE
+        assert info.done and params["_preassigned_id"] not in manager._tasks
+
+    @pytest.mark.asyncio
+    async def test_spawn_async_keeps_the_scope_the_parent_had_when_it_asked(
+        self, project: Path, live_dirs: list[str]
+    ) -> None:
+        """The parent's session ends while ``spawn_async`` awaits the parent
+        record read: the request is still checked against the project scope it
+        had when it asked, not the empty scope it has after the await."""
+        from kiro_crew.subagent import SubagentManager
+
+        _write_spec(
+            project / ".kiro" / "agents",
+            "proj-lead",
+            toolsSettings={"subagent": {"availableAgents": ["agent1"]}},
+        )
+        parent = _parent_execution("proj-lead")
+
+        def _read_then_end_parent(_key: str) -> ExecutionContext:
+            live_dirs.clear()
+            return parent
+
+        manager = SubagentManager(sessions=_mock_sessions(), ctx_builder=_mock_ctx_builder())
+        await manager.wait_taskq_ready()
+        with (
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch(
+                "kiro_crew.execution_context.read_session_execution",
+                side_effect=_read_then_end_parent,
+            ),
+            patch("kiro_crew.subagent.read_session_execution", return_value=parent),
+            patch.object(SubagentManager, "_run", new=AsyncMock()),
+        ):
+            info = await manager.spawn_async("t", parent_session_key=self.PARENT, agent="rogue")
+        assert not live_dirs, "the parent record read did not run"
+        assert info is not None and info.error_code == sa.AGENT_NOT_AVAILABLE_CODE
+
+    def test_accepted_dirs_add_to_the_live_scope(
+        self, project: Path, live_dirs: list[str], tmp_path: Path
+    ) -> None:
+        """Live and accepted directories both apply, so either can only narrow."""
+        other = tmp_path / "other"
+        (other / ".kiro" / "agents").mkdir(parents=True)
+        _write_spec(
+            other / ".kiro" / "agents",
+            "proj-lead",
+            toolsSettings={"subagent": {"availableAgents": ["agent1"]}},
+        )
+        lists = sa.parent_template_allowlists(self.PARENT, "proj-lead", [str(other)])
+        assert lists == (("agent1", "rogue"), ("agent1",))
+        assert sa._vet_parent_available_agents(("proj-lead", lists), "rogue") is not None
+
+    def test_a_malformed_accepted_value_falls_back_to_the_live_scope(
+        self, project: Path, live_dirs: list[str]
+    ) -> None:
+        for junk in ("not-a-list", 7, [None, 3, ""], {"a": 1}):
+            assert sa.parent_template_allowlists(self.PARENT, "proj-lead", junk) == (
+                ("agent1", "rogue"),
+            )
+
+
 class TestSessionProjectForSpawnGate:
     @staticmethod
     def _state(slots: dict[str, Any], live_cwd: str = "") -> MagicMock:
@@ -927,3 +1265,63 @@ class TestSessionProjectForSpawnGate:
         assert session_project_for_spawn_gate(state, "subagent:nocwd") == []
         assert session_project_for_spawn_gate(state, "subagent:missing") == []
         assert session_project_for_spawn_gate(state, "") == []
+
+
+class TestBotWorkerAllowlist:
+    """A Bot's worker runs its session's merged spec, kept in the Bot's folder, so
+    the gate reads that spec's ``availableAgents`` as well as ``~/.kiro/agents``."""
+
+    WORKER = "kirocrew-mate-worker"
+
+    def _merged(self, monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[str]:
+        from kiro_crew import mate_worker
+
+        asked: list[str] = []
+
+        def _scope(agent: str, key: str) -> Any:
+            asked.append(key)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(mate_worker, "mate_service_scope_spec", _scope)
+        monkeypatch.setattr(sa, "_parent_project_resolver", lambda key: [])
+        return asked
+
+    def test_the_workers_carried_list_refuses_a_spawn_it_does_not_name(
+        self, agents_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spec = {"toolsSettings": {"subagent": {"availableAgents": ["agent1"]}}}
+        asked = self._merged(monkeypatch, (spec, agents_dir))
+        lists = sa.parent_template_allowlists("worker-1", self.WORKER)
+        assert asked == ["worker-1"]
+        assert lists == (("agent1",),)
+        assert sa._vet_parent_available_agents((self.WORKER, lists), "rogue") is not None
+        assert sa._vet_parent_available_agents((self.WORKER, lists), "agent1") is None
+
+    def test_a_worker_that_declares_nothing_admits_as_before(
+        self, agents_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._merged(monkeypatch, ({"name": self.WORKER}, agents_dir))
+        assert sa.parent_template_allowlists("worker-1", self.WORKER) == ()
+
+    @pytest.mark.parametrize("answer", ["unreadable", "raises"])
+    def test_an_unreadable_merged_spec_refuses(
+        self, agents_dir: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+    ) -> None:
+        from kiro_crew.mate_worker import WorkerKitUnreadable
+
+        self._merged(
+            monkeypatch,
+            (None, agents_dir) if answer == "unreadable" else WorkerKitUnreadable("gone"),
+        )
+        lists = sa.parent_template_allowlists("worker-1", self.WORKER)
+        assert lists is None
+        assert sa._vet_parent_available_agents((self.WORKER, lists), "agent1")
+
+    def test_another_template_never_reads_a_worker_spec(
+        self, agents_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked = self._merged(monkeypatch, AssertionError("read a worker spec"))
+        assert sa.parent_template_allowlists("chat-1", "plain") == ()
+        assert asked == []

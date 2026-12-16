@@ -1,11 +1,8 @@
 """``ScriptContext`` opens and seeds dashboard sessions with the cron's own credential.
 
-A script cron that drives the dashboard cannot hold a dashboard token:
-``POST /api/token/local`` refuses a sandboxed child. These tests pin the five
-methods that call the ``/api/chat`` routes the internal secret already reaches,
-presenting the same ``X-Internal-Secret`` / ``X-Session-Key`` pair ``notify()``
-presents plus the run's signed session token. No bearer token is minted or
-handled anywhere on this path.
+``POST /api/token/local`` refuses a sandboxed child, so the six methods present the
+``X-Internal-Secret`` / ``X-Session-Key`` pair ``notify()`` uses plus the run's signed
+session token. No bearer token is minted on this path.
 """
 
 from __future__ import annotations
@@ -17,14 +14,16 @@ import urllib.error
 from types import SimpleNamespace
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew import cron_script
 from kiro_crew.cron_script import ScriptContext
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 
 _JOB = "nightly-dispatch"
-# Assembled at runtime so the source never holds a credential-shaped literal.
-_FAKE_KEY = "AKIA" + "1234567890123456"
+# Assembled at runtime so the source never holds a credential-shaped literal: a
+# GitHub token with a valid checksum, which is redacted wherever it appears.
+_FAKE_KEY = github_classic(seed=11)
 
 
 class _Resp:
@@ -100,6 +99,43 @@ class TestListSessionFolders:
             ctx.list_session_folders()
 
 
+class TestListSessions:
+    def test_gets_the_slot_list_as_the_cron_and_projects_it(self, ctx, gateway):
+        gateway.answers[("GET", "/api/chat/slots")] = [
+            {"key": "chat-1", "title": "Ops", "running": True, "memory_mode": "persistent"},
+            {"key": "chat-2", "title": "Secret", "memory_mode": "incognito"},
+        ]
+
+        rows = ctx.list_sessions()
+
+        assert [(r["slot"], r["status"]) for r in rows] == [("chat-1", "working")]
+        (req,) = gateway.seen
+        assert req.full_url == "http://127.0.0.1:7788/api/chat/slots"
+        assert req.get_method() == "GET"
+        assert req.data is None
+        assert _cron_headers(req) == {
+            "secret": "tok",
+            "key": f"cron:{_JOB}",
+            "token": "signed-run-token",
+        }
+
+    def test_a_row_without_read_times_reads_unread_unknown(self, ctx, gateway):
+        # A member-bound cron's list carries no read_epoch or last_read_ts.
+        gateway.answers[("GET", "/api/chat/slots")] = [
+            {"key": "chat-1", "unread_ts": "2026-11-26T11:00:00+00:00"},
+        ]
+
+        (row,) = ctx.list_sessions()
+
+        assert row["unread"] is None
+
+    def test_a_non_list_answer_is_an_error(self, ctx, gateway):
+        gateway.answers[("GET", "/api/chat/slots")] = {"error": "Token required"}
+
+        with pytest.raises(RuntimeError, match="list_sessions.*Token required"):
+            ctx.list_sessions()
+
+
 class TestCreateSessionFolder:
     def test_posts_the_name_and_returns_the_folder(self, ctx, gateway):
         made = {"id": "f9", "name": "Ops", "parent_id": None}
@@ -111,6 +147,23 @@ class TestCreateSessionFolder:
         assert req.get_method() == "POST"
         assert json.loads(req.data) == {"name": "Ops"}
         assert _cron_headers(req)["key"] == f"cron:{_JOB}"
+
+    def test_a_parent_id_creates_the_folder_inside_that_folder(self, ctx, gateway):
+        made = {"id": "f10", "name": "run-7", "parent_id": "f9"}
+        gateway.answers[("POST", "/api/chat/folders")] = made
+
+        assert ctx.create_session_folder("run-7", parent_id="f9") == made
+
+        (req,) = gateway.seen
+        assert json.loads(req.data) == {"name": "run-7", "parent_id": "f9"}
+
+    def test_an_empty_parent_id_is_left_out_of_the_request(self, ctx, gateway):
+        gateway.answers[("POST", "/api/chat/folders")] = {"id": "f9"}
+
+        ctx.create_session_folder("Ops", parent_id="")
+
+        (req,) = gateway.seen
+        assert "parent_id" not in json.loads(req.data)
 
     def test_a_refusal_raises_with_the_gateway_reason(self, ctx, gateway):
         gateway.answers[("POST", "/api/chat/folders")] = {
@@ -268,6 +321,188 @@ class TestSetSessionMode:
 
         with pytest.raises(RuntimeError, match="unexpected response"):
             ctx.set_session_mode("chat-77", "trust")
+
+
+class TestCloseSession:
+    """``close_session`` asks the gateway to close one slot, the tab's ✕.
+
+    The gateway owns the rule that a cron closes only a slot it created, so the
+    method sends the slot as given and surfaces the gateway's refusal code.
+    """
+
+    def test_deletes_the_slot_as_the_cron_and_returns_the_receipt(self, ctx, gateway):
+        gateway.answers[("DELETE", "/api/chat/slots/chat-77")] = {"ok": True}
+
+        assert ctx.close_session("chat-77") == {"ok": True}
+
+        (req,) = gateway.seen
+        assert req.full_url == "http://127.0.0.1:7788/api/chat/slots/chat-77"
+        assert req.get_method() == "DELETE"
+        assert req.data is None
+        assert _cron_headers(req) == {
+            "secret": "tok",
+            "key": f"cron:{_JOB}",
+            "token": "signed-run-token",
+        }
+
+    def test_a_slot_name_stays_one_path_segment(self, ctx, gateway):
+        gateway.answers[("DELETE", "/api/chat/slots/a%2Fb%3Fc")] = {"ok": True}
+
+        ctx.close_session("a/b?c")
+
+        (req,) = gateway.seen
+        assert req.full_url == "http://127.0.0.1:7788/api/chat/slots/a%2Fb%3Fc"
+
+    @pytest.mark.parametrize(
+        ("status", "code"),
+        [(403, "not_creator"), (403, "owner_only"), (404, "slot_not_found")],
+    )
+    def test_a_refusal_raises_with_the_gateway_code(self, ctx, gateway, status, code):
+        """Another creator's slot, and a slot that is not open (a second close)."""
+        body = json.dumps({"error": "refused", "code": code}).encode()
+        gateway.answers[("DELETE", "/api/chat/slots/owner-tab")] = urllib.error.HTTPError(
+            "http://127.0.0.1:7788/api/chat/slots/owner-tab",
+            status,
+            "Refused",
+            {},
+            io.BytesIO(body),
+        )
+
+        with pytest.raises(RuntimeError, match=rf"close_session\(\) failed: HTTP {status}.*{code}"):
+            ctx.close_session("owner-tab")
+
+    def test_a_non_dict_answer_is_an_error(self, ctx, gateway):
+        gateway.answers[("DELETE", "/api/chat/slots/chat-77")] = ["unexpected"]
+
+        with pytest.raises(RuntimeError, match="unexpected response"):
+            ctx.close_session("chat-77")
+
+
+class TestCrewLogAppend:
+    """``crew_log_append`` hands the gateway one record for the bound crewmate's log.
+
+    The body carries the TYPE and DATA and nothing else: who wrote it and for whom
+    is the gateway's reading of the cron's own credential, so no identity rides in
+    the body for a script to set.
+    """
+
+    def test_posts_type_and_data_with_the_cron_credential_and_returns_the_receipt(
+        self, ctx, gateway
+    ):
+        receipt = {
+            "ok": True,
+            "recorded": {"type": "stock_check", "writer": f"cron:{_JOB}", "member": "trader"},
+        }
+        gateway.answers[("POST", "/api/agent-panel/dashboard/record")] = receipt
+
+        assert ctx.crew_log_append("stock_check", {"symbol": "AMZN", "price": 187.4}) == receipt
+
+        (req,) = gateway.seen
+        assert req.full_url == "http://127.0.0.1:7788/api/agent-panel/dashboard/record"
+        assert req.get_method() == "POST"
+        assert json.loads(req.data) == {
+            "type": "stock_check",
+            "data": {"symbol": "AMZN", "price": 187.4},
+        }
+        assert _cron_headers(req) == {
+            "secret": "tok",
+            "key": f"cron:{_JOB}",
+            "token": "signed-run-token",
+        }
+
+    def test_a_declared_max_age_rides_in_the_body_and_only_when_given(self, ctx, gateway):
+        """``max_age_s`` is the script's freshness promise; omitted, the body is unchanged."""
+        gateway.answers[("POST", "/api/agent-panel/dashboard/record")] = {"ok": True}
+
+        ctx.crew_log_append("stock_check", {"price": 1}, max_age_s=600)
+        ctx.crew_log_append("stock_check", {"price": 2})
+
+        first, second = gateway.seen
+        assert json.loads(first.data) == {
+            "type": "stock_check",
+            "data": {"price": 1},
+            "max_age_s": 600,
+        }
+        assert "max_age_s" not in json.loads(second.data)
+
+    def test_the_record_is_redacted_like_a_notification(self, ctx, gateway):
+        gateway.answers[("POST", "/api/agent-panel/dashboard/record")] = {"ok": True}
+
+        ctx.crew_log_append("stock_check", {"note": f"key {_FAKE_KEY} seen"})
+
+        (req,) = gateway.seen
+        assert _FAKE_KEY not in req.data.decode()
+
+    def test_a_credential_that_needs_its_key_to_match_is_still_redacted(self, ctx, gateway):
+        """``Bearer <token>`` alone passes the redactor and ``authorization: Bearer
+        <token>`` does not. The value is judged beside its key, so the token is replaced
+        with the redactor's tag, the key stays, and the shape holds -- a value under a
+        harmless key is left as it is."""
+        gateway.answers[("POST", "/api/agent-panel/dashboard/record")] = {"ok": True}
+        bearer = "Bearer " + "abcdefghijklmnopqrstuvwxyz0123"
+        assert cron_script.redact(bearer) == bearer
+
+        ctx.crew_log_append(
+            "stock_check",
+            {"headers": {"authorization": bearer, "accept": "text/plain"}, "list": [bearer]},
+        )
+
+        (req,) = gateway.seen
+        sent = json.loads(req.data)["data"]
+        assert "abcdefghijklmnopqrstuvwxyz0123" not in json.dumps(sent["headers"])
+        assert sent["headers"]["authorization"] == cron_script.REDACTED_CREDENTIAL_TAG
+        assert sent["headers"]["accept"] == "text/plain"
+        # A list item has no key of its own; it is judged under the list's key.
+        assert sent["list"] == [bearer]
+
+    def test_a_value_with_two_tokens_loses_both(self, ctx, gateway):
+        """The keyed judgement runs on the cleaned value, so a header carrying a token
+        the bare scrub catches AND a bearer only its key reveals keeps neither."""
+        gateway.answers[("POST", "/api/agent-panel/dashboard/record")] = {"ok": True}
+        bearer = "Bearer " + "abcdefghijklmnopqrstuvwxyz0123"
+
+        ctx.crew_log_append("stock_check", {"authorization": f"{bearer} {_FAKE_KEY}"})
+
+        (req,) = gateway.seen
+        sent = json.loads(req.data)["data"]
+        assert sent["authorization"] == cron_script.REDACTED_CREDENTIAL_TAG
+        assert "abcdefghijklmnopqrstuvwxyz0123" not in req.data.decode()
+
+    def test_two_keys_that_redact_alike_both_survive(self, ctx, gateway):
+        gateway.answers[("POST", "/api/agent-panel/dashboard/record")] = {"ok": True}
+        first = github_classic(seed=21)
+        second = github_classic(seed=22)
+
+        ctx.crew_log_append("stock_check", {first: 1, second: 2})
+
+        (req,) = gateway.seen
+        data = json.loads(req.data)["data"]
+        assert len(data) == 2 and sorted(data.values()) == [1, 2]
+        assert first not in req.data.decode() and second not in req.data.decode()
+
+    def test_a_cron_bound_to_no_crewmate_raises_with_the_gateway_code(self, ctx, gateway):
+        body = json.dumps(
+            {
+                "error": "this cron job is bound to no Bot, so it has no crew log to append to",
+                "code": "cron_not_member_bound",
+            }
+        ).encode()
+        gateway.answers[("POST", "/api/agent-panel/dashboard/record")] = urllib.error.HTTPError(
+            "http://127.0.0.1:7788/api/agent-panel/dashboard/record",
+            403,
+            "Forbidden",
+            {},
+            io.BytesIO(body),
+        )
+
+        with pytest.raises(RuntimeError, match="cron_not_member_bound"):
+            ctx.crew_log_append("stock_check", {"price": 1})
+
+    def test_a_non_dict_answer_is_an_error(self, ctx, gateway):
+        gateway.answers[("POST", "/api/agent-panel/dashboard/record")] = ["unexpected"]
+
+        with pytest.raises(RuntimeError, match="unexpected response"):
+            ctx.crew_log_append("stock_check", {"price": 1})
 
 
 class TestTheCronCredential:

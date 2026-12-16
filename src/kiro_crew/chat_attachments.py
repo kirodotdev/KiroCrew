@@ -91,17 +91,22 @@ import re
 import secrets
 import shutil
 import stat
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, rename_with_retry
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.messaging.outbound_files import (
     LocalRef,
     angle_wrap_close,
     iter_local_refs,
     local_destination,
+    strip_url_syntax,
 )
+from kiro_crew.owner_only_files import mkdirs_owner_only
+from kiro_crew.platform_compat import remove_with_retry, strip_extended_length_prefix
+from kiro_crew.span_rewrite import rewrite_spans
 
 logger = logging.getLogger(__name__)
 
@@ -155,8 +160,10 @@ _FULL_REPORTED_CAP = 1024
 
 #: Extensions we preserve, matching the set ``/api/file-raw`` will actually serve
 #: (``files._ALLOWED_IMAGE_EXT``). Copying bytes the viewer would then refuse
-#: would spend the disk and still show a broken image.
-_IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"})
+#: would spend the disk and still show a broken image. Public because an app's
+#: sessions export carries only files of these types out of a session's directory
+#: (``apps/host_exports_sdk.py``).
+IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"})
 
 #: Bytes of the digest kept in the filename. 16 hex chars is 64 bits -- ample for
 #: naming files inside one session, and short enough that the stored name still
@@ -172,8 +179,9 @@ _MAX_NAME_CHARS = 64
 
 #: A markdown destination cannot carry these bare, so a rewritten path holding
 #: one is wrapped in angle brackets (a home directory with a space in it is the
-#: realistic case).
-_DEST_NEEDS_ANGLES = frozenset(" \t()<>")
+#: realistic case). A bare ``#`` or ``?`` reads as URL syntax, and a reader
+#: decodes a ``%`` inside the wrap, which is where the writer encodes it.
+_DEST_NEEDS_ANGLES = frozenset(" \t()<>#?%")
 
 #: A Windows path whose backslashes are SEPARATORS: drive-letter absolute, or a
 #: UNC share. Mirrors ``WIN_PRODUCER_PATH_RE`` in ``website/src/utils/fileTokens.ts``,
@@ -181,10 +189,14 @@ _DEST_NEEDS_ANGLES = frozenset(" \t()<>")
 _WIN_SEPARATOR_PATH_RE = re.compile(r"^(?:[A-Za-z]:|\\\\[^\\/]+)[\\/]")
 
 #: Windows extended-length prefix. The leading ``\\?\`` is a namespace marker, not
-#: a separator, and Windows does not accept it spelled with forward slashes -- so
-#: such a destination is left exactly as it is. (``_store_one`` builds its path
-#: from ``Path`` joins and never produces one; this is a guard, not a case.)
+#: a separator. A data home given as ``KIROCREW_HOME=\\?\D:\crew`` keeps it through
+#: ``resolve()``, so attachment and screenshot paths carry it (:func:`_posix_separators`).
 _EXTENDED_LENGTH_PREFIX = "\\\\?\\"
+
+#: The two extended-length shapes :func:`_posix_separators` rewrites: a drive path
+#: (``\\?\C:\...``) and a share (``\\?\UNC\host\...``).
+_EXTENDED_DRIVE_RE = re.compile(r"^\\\\\?\\(?=[A-Za-z]:\\)")
+_EXTENDED_SHARE_RE = re.compile(r"^\\\\\?\\UNC\\[^\\/]+\\", re.IGNORECASE)
 
 
 def attachments_dir(sessions_dir: Path, stem: str) -> Path:
@@ -227,6 +239,33 @@ def persist_inline_images(
     caller persisting several texts of ONE message passes the same budget to
     each.
     """
+    return _persist_images(content, sessions_dir, stem, budget, None)
+
+
+def persist_source_attachments(
+    content: str, *, sessions_dir: Path, stem: str, source_dirs: Collection[Path]
+) -> str:
+    """*content* with each picture stored in one of *source_dirs* copied into *stem*'s own.
+
+    For a row copied out of other transcripts, such as a fork's copy of a user
+    row: a channel picture stored for that row is a file in the attachments
+    directory of the transcript the row came from, and that transcript's delete
+    purges it. Only a reference whose file sits directly in one of
+    *source_dirs* is copied, whoever wrote it; every other reference, a typed
+    path or another session's stored picture, is left as written. Same copy
+    contract and budgets as :func:`persist_inline_images`.
+    """
+    return _persist_images(content, sessions_dir, stem, None, source_dirs)
+
+
+def _persist_images(
+    content: str,
+    sessions_dir: Path,
+    stem: str,
+    budget: ImageBudget | None,
+    from_dirs: Collection[Path] | None,
+) -> str:
+    """:func:`persist_inline_images`, limited to files directly in *from_dirs* when given."""
     # The overwhelming majority of rows carry no image at all, and this runs on
     # every persisted row (the slot save re-serializes its whole window per
     # flush). A substring test keeps that path free of the reference scan.
@@ -237,6 +276,8 @@ def persist_inline_images(
         return content
     try:
         refs = iter_local_refs(content)
+        if from_dirs is not None:
+            refs = [ref for ref in refs if _sits_in(ref.dest, from_dirs)]
     except Exception:  # pragma: no cover - defensive: scan must never break a write
         logger.debug("chat-attachments: reference scan failed", exc_info=True)
         return content
@@ -246,9 +287,9 @@ def persist_inline_images(
     target_dir = attachments_dir(sessions_dir, stem)
 
     # Two passes. The budget is spent in READING order, so which images a row over
-    # its limits keeps is the order a person would expect; the rewrite then runs
-    # right-to-left so an earlier reference's span stays valid after a later one
-    # has been replaced.
+    # its limits keeps is the order a person would expect; the rewrite then edits
+    # every planned destination at its offsets in *content* as given, so a
+    # reference written inside another's title moves no other destination.
     planned: list[tuple[LocalRef, str]] = []
     if budget is None:
         budget = ImageBudget()
@@ -257,11 +298,14 @@ def persist_inline_images(
     # repeating one reference must not pay that read once per repeat.
     seen = budget.seen
     for ref in refs:
+        # Keyed by the path the destination names, not its text: `<a#b.png>` and a
+        # bare `a#b.png` are equal strings that name different files.
+        key = strip_url_syntax(ref.dest)
         # A repeat costs no read, so it is answered even once the cap is reached:
         # the cap bounds distinct destinations, and a repeat left unrewritten
         # would keep naming the scratch file while its earlier twin names storage.
-        if ref.dest in seen:
-            result = seen[ref.dest]
+        if key in seen:
+            result = seen[key]
             if result is not None:
                 planned.append((ref, result[0]))
             continue
@@ -276,24 +320,48 @@ def persist_inline_images(
             result = _store_one(ref.dest, target_dir, budget)
         except Exception:
             logger.debug("chat-attachments: could not preserve an image reference", exc_info=True)
-            seen[ref.dest] = None
+            seen[key] = None
             continue
         if result is None:
-            seen[ref.dest] = None
+            seen[key] = None
             continue
         stored, consumed = result
-        seen[ref.dest] = (stored, 0)
+        seen[key] = (stored, 0)
         budget.bytes_left -= consumed
         planned.append((ref, stored))
 
-    out = content
-    for ref, stored in reversed(planned):
-        markup = out[ref.start : ref.end]
-        rewritten = _rewrite_destination(markup, stored)
-        if rewritten is None:
+    edits: list[tuple[int, int, str]] = []
+    for ref, stored in planned:
+        span = _destination_at(content, ref)
+        if span is None:  # pragma: no cover - the scanner matched this very span
             continue
-        out = out[: ref.start] + rewritten + out[ref.end :]
-    return out
+        at, until, angle_wrapped = span
+        edits.append((at, until, _encode_destination(stored, angle_wrapped=angle_wrapped)))
+    return rewrite_spans(content, edits)
+
+
+def store_image_file(
+    source: str, *, sessions_dir: Path, stem: str, budget: ImageBudget
+) -> str | None:
+    """``![image](...)`` naming a stored copy of the picture at *source*, or ``None``.
+
+    For a picture the gateway downloaded for a message, which no markup names yet.
+    Same copy contract and *budget* as :func:`persist_inline_images`; ``None`` for
+    anything that would leave a reference alone.
+    """
+    if budget.copies_left <= 0:
+        return None
+    budget.copies_left -= 1
+    try:
+        result = _store_one(source, attachments_dir(sessions_dir, stem), budget)
+    except Exception:
+        logger.debug("chat-attachments: could not preserve an ingested image", exc_info=True)
+        return None
+    if result is None:
+        return None
+    stored, consumed = result
+    budget.bytes_left -= consumed
+    return f"![image]({_encode_destination(stored, angle_wrapped=False)})"
 
 
 #: The digest prefix a stored attachment's basename carries.
@@ -346,13 +414,12 @@ def _normalise_image_destinations(text: str, target_dir: Path) -> tuple[str, boo
     """
     refs = iter_local_refs(text)
     stored_seen = False
-    out = text
-    for ref in reversed(refs):
+    edits: list[tuple[int, int, str]] = []
+    for ref in refs:
         source = local_destination(ref.dest)
         if source is None:
             continue
-        markup = out[ref.start : ref.end]
-        span = _destination_span(markup)
+        span = _destination_at(text, ref)
         if span is None:
             continue
         at, until, angle_wrapped = span
@@ -364,14 +431,8 @@ def _normalise_image_destinations(text: str, target_dir: Path) -> tuple[str, boo
             token = matched.group(1) if matched else source.name
         else:
             token = _safe_name(source.name)
-        out = (
-            out[: ref.start + at]
-            + _DEST_PLACEHOLDER
-            + token
-            + _DEST_PLACEHOLDER
-            + out[ref.start + until :]
-        )
-    return out, stored_seen
+        edits.append((at, until, _DEST_PLACEHOLDER + token + _DEST_PLACEHOLDER))
+    return rewrite_spans(text, edits), stored_seen
 
 
 def stage_attachments_removal(sessions_dir: Path, stem: str) -> Path | None:
@@ -399,7 +460,7 @@ def stage_attachments_removal(sessions_dir: Path, stem: str) -> Path | None:
     if not stat.S_ISDIR(info.st_mode):
         raise NotADirectoryError(f"{target} is not a directory")
     staged = target.with_name(f"{target.name}.{_STAGED_SUFFIX}-{secrets.token_hex(4)}")
-    os.rename(target, staged)
+    rename_with_retry(target, staged)
     return staged
 
 
@@ -420,9 +481,13 @@ def purge_staged_attachments(staged: Path) -> bool:
     Runs AFTER the transcript is gone, so nothing references these bytes any
     more and a leftover is an orphan rather than served content. ``False`` is
     logged at WARNING with the path, so an operator can finish by hand (the
-    Windows case: a file still open in a viewer cannot be unlinked).
+    Windows case: a file still open in a viewer cannot be unlinked). A holder
+    that lets go within the Windows sharing-violation window does not leave one.
     """
-    shutil.rmtree(staged, ignore_errors=True)
+    try:
+        remove_with_retry(staged, retry_hint="Nothing serves these images any more.")
+    except OSError:
+        shutil.rmtree(staged, ignore_errors=True)
     try:
         os.lstat(staged)
     except FileNotFoundError:
@@ -457,7 +522,7 @@ def _store_one(raw_dest: str, target_dir: Path, budget: ImageBudget) -> tuple[st
     source = local_destination(raw_dest)
     if source is None:
         return None
-    if source.suffix.lower() not in _IMAGE_EXTENSIONS:
+    if source.suffix.lower() not in IMAGE_EXTENSIONS:
         return None
     # Already ours: the row is being re-persisted (a slot re-flush, or the second
     # of the two writers). Re-copying would content-address the same bytes to the
@@ -506,7 +571,7 @@ def _store_one(raw_dest: str, target_dir: Path, budget: ImageBudget) -> tuple[st
     if len(data) > budget.session_room:
         _report_full(target_dir)
         return None
-    target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    mkdirs_owner_only(target_dir)
     atomic_write(dest, data)
     budget.session_room -= len(data)
     return str(dest), len(data)
@@ -547,37 +612,59 @@ def _report_full(target_dir: Path) -> None:
     )
 
 
+def _sits_in(raw_dest: str, dirs: Collection[Path]) -> bool:
+    """Whether the local file *raw_dest* names sits directly in one of *dirs*."""
+    source = local_destination(raw_dest)
+    return source is not None and any(_same_dir(source.parent, d) for d in dirs)
+
+
 def _same_dir(left: Path, right: Path) -> bool:
-    """Whether two directory paths name the same place, case-insensitively."""
-    return os.path.normcase(os.path.normpath(str(left))) == os.path.normcase(
-        os.path.normpath(str(right))
-    )
+    """Whether two directory paths name the same place, case-insensitively.
+
+    The extended-length prefix is folded off both sides first: a stored
+    destination is written without it (:func:`_posix_separators`), while the
+    directory it is compared with keeps whatever spelling the data home has.
+    """
+
+    def folded(path: Path) -> str:
+        return os.path.normcase(os.path.normpath(strip_extended_length_prefix(str(path))))
+
+    return folded(left) == folded(right)
 
 
 def _safe_name(name: str) -> str:
-    """A filename-safe, length-bounded form of an LLM-authored basename."""
-    safe = _UNSAFE_NAME_RE.sub("_", name).lstrip(".")[:_MAX_NAME_CHARS].strip("._")
+    """A filename-safe, length-bounded form of an LLM-authored basename.
+
+    A name over the cap is cut in its stem, so an image extension survives and
+    the copy still reads as the image type ``/api/file-raw`` serves.
+    """
+    safe = _UNSAFE_NAME_RE.sub("_", name).lstrip(".")
+    stem, ext = os.path.splitext(safe)
+    if len(safe) > _MAX_NAME_CHARS and ext.lower() in IMAGE_EXTENSIONS:
+        stem = stem[: _MAX_NAME_CHARS - len(ext)].strip("._")
+        return f"{stem or 'image'}{ext}"
+    safe = safe[:_MAX_NAME_CHARS].strip("._")
     return safe or "image"
 
 
-def _rewrite_destination(markup: str, new_dest: str) -> str | None:
-    """*markup* with its destination replaced by *new_dest*, or ``None``.
+def _destination_at(text: str, ref: LocalRef) -> tuple[int, int, bool] | None:
+    """``(start, end, angle_wrapped)`` of *ref*'s raw destination in *text*, or ``None``.
 
-    Replaces the destination IN PLACE rather than rebuilding ``![alt](dest)``,
+    A destination is replaced IN PLACE rather than by rebuilding ``![alt](dest)``,
     because the alt text carries its own escaping and reconstructing it would
-    have to re-derive rules the scanner already applied. The destination is
-    located as a SPAN of the raw markup -- never by searching for the parsed
-    destination text: the scanner unescapes (``shot\\(1\\).png`` parses to
-    ``shot(1).png``), and the alt text before or a ``"title"`` after may repeat
-    the path, so a text search finds the wrong thing or nothing and the persisted
-    reference keeps naming the scratch file.
+    have to re-derive rules the scanner already applied. It is located as a SPAN
+    of the raw markup -- never by searching for the parsed destination text: the
+    scanner unescapes (``shot\\(1\\).png`` parses to ``shot(1).png``), and the alt
+    text before or a ``"title"`` after may repeat the path, so a text search finds
+    the wrong thing or nothing and the persisted reference keeps naming the
+    scratch file. The offsets index *text* as given, so every destination in a
+    row can be edited in one :func:`~kiro_crew.span_rewrite.rewrite_spans` call.
     """
-    span = _destination_span(markup)
-    if span is None:  # pragma: no cover - the scanner matched this very span
+    span = _destination_span(text[ref.start : ref.end])
+    if span is None:
         return None
     at, until, angle_wrapped = span
-    encoded = _encode_destination(new_dest, angle_wrapped=angle_wrapped)
-    return markup[:at] + encoded + markup[until:]
+    return ref.start + at, ref.start + until, angle_wrapped
 
 
 def _destination_span(markup: str) -> tuple[int, int, bool] | None:
@@ -656,11 +743,30 @@ def _posix_separators(new_dest: str) -> str:
 
     The Python-side readers are unaffected: ``is_unc_shape`` accepts either
     separator, ``Path`` treats them alike on Windows, and ``_same_dir`` compares
-    through ``os.path.normpath``. A POSIX path matches nothing here and is
-    returned by identity.
+    through ``os.path.normpath`` with the extended-length prefix folded off. A
+    POSIX path matches nothing here and is returned by identity.
+
+    A markdown reader unescapes an extended-length prefix's leading ``\\`` to
+    ``\``, so the backslash spelling of the prefix never survives the parse. An
+    extended-length drive path (``\\?\C:\...``) is written in its plain drive
+    form, the one the dashboard admits, matching ``_fold_extended_length_local``.
+    An extended-length share (``\\?\UNC\host\...``) keeps its prefix and is
+    written ``//?/UNC/host/...``, as ``normalizeWindowsPath`` writes it: the UNC
+    gate (``unc_probe_allowed``) compares text against a data home that keeps
+    the ``\\?\UNC\`` spelling, so the plain ``//host/...`` form is refused there.
+    Any other ``\\?\`` path (a volume GUID, ``GLOBALROOT``) is left as written.
+
+    shortcut: the plain drive spelling names the same file only when no component
+    ends in a dot or space or is a device name, which Windows rewrites outside the
+    prefix; stored basenames pass ``_safe_name``, so only a data home spelled that
+    way is affected. Leave such a path prefixed if one is ever reported.
     """
     if new_dest.startswith(_EXTENDED_LENGTH_PREFIX):
-        return new_dest
+        if _EXTENDED_SHARE_RE.match(new_dest):
+            return new_dest.replace("\\", "/")
+        if not _EXTENDED_DRIVE_RE.match(new_dest):
+            return new_dest
+        new_dest = new_dest[len(_EXTENDED_LENGTH_PREFIX) :]
     if not _WIN_SEPARATOR_PATH_RE.match(new_dest):
         return new_dest
     return new_dest.replace("\\", "/")
@@ -671,13 +777,15 @@ def _encode_destination(new_dest: str, *, angle_wrapped: bool) -> str:
 
     Angle brackets are escaped either way; the wrapping is added only when the
     original had none and the path holds something a bare destination cannot
-    carry. A Windows path's separators are rewritten first, for the reason
+    carry. Inside the wrap ``%`` is written as ``%25``, which every reader
+    decodes, as ``mdImageDest`` in ``website/src/utils/fileTokens.ts`` writes it.
+    A Windows path's separators are rewritten first, for the reason
     :func:`_posix_separators` carries.
     """
     dest = _posix_separators(new_dest)
     escaped = dest.replace("<", "\\<").replace(">", "\\>")
     if angle_wrapped:
-        return escaped
+        return escaped.replace("%", "%25")
     if any(char in _DEST_NEEDS_ANGLES for char in dest):
-        return f"<{escaped}>"
+        return f"<{escaped.replace('%', '%25')}>"
     return escaped

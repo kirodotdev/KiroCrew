@@ -12,10 +12,13 @@ from __future__ import annotations
 import logging
 import math
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKENDS_KNOWN
+from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.agent_sdk.provider_identity import PROVIDER_CLAUDE_CODE
 from kiro_crew.config.paths import data_home, kiro_sessions_dir
 from kiro_crew.messaging.link import telemetry_channel_of
 
@@ -54,6 +57,43 @@ _TOKEN_USAGE_DIR: Path | None = None
 #: The per-day credits column reads the same window so the two line up.
 _SESSIONS_HISTORY_DAYS = 30
 
+#: Usage-row providers whose sessions write no transcript the Session Activity
+#: parse reads (the kiro-cli ``cli`` directory and the KAS records), so their
+#: sessions are counted from the per-turn usage rows instead. A positive set: a
+#: provider that writes those transcripts is counted from them and never twice.
+_SHARD_COUNTED_PROVIDERS = frozenset({PROVIDER_CLAUDE_CODE})
+
+
+#: The same rule for a row's ``harness`` (the ``kirocrew.harness`` vocabulary,
+#: :func:`kiro_crew.metrics.harness.harness_of`), which tells a Codex turn from a
+#: kiro-cli one where ``provider`` cannot: both record ``acp``. Every known backend
+#: whose capability record says it writes no transcript the parse reads
+#: (``SessionCapabilities.writes_crew_readable_transcript``); kiro-cli is not a
+#: member. A row with no ``harness`` (written before the field) or one that
+#: names no known backend counts as before.
+#:
+#: KAS (:data:`_RECORD_KEEPING_HARNESSES`) is a member too: its engine deletes a
+#: session's record (an incognito chat, a sub-agent, a cron run), so its sessions
+#: are counted from the rows, and a record still on disk adds only the tool calls
+#: it holds beyond the rows' ``tool_calls`` (turns written before that field).
+def _shard_counted_harnesses() -> frozenset[str]:
+    """The known backends whose sessions are counted from the usage rows."""
+    return frozenset(
+        backend
+        for backend in ACP_BACKENDS_KNOWN
+        if backend in _RECORD_KEEPING_HARNESSES
+        or not capabilities_for(backend).writes_crew_readable_transcript
+    )
+
+
+#: The harnesses whose per-session record the Session Activity parse reads but whose
+#: sessions are counted from the rows. A row of one is keyed on its
+#: ``acp_session_id``, the name of the record's directory.
+_RECORD_KEEPING_HARNESSES = frozenset({ACP_BACKEND_KAS})
+
+
+_SHARD_COUNTED_HARNESSES = _shard_counted_harnesses()
+
 
 def _token_usage_dir() -> Path:
     """Per-turn usage shard directory, resolved against the live data home."""
@@ -72,14 +112,18 @@ def _shard_path_for(ts: datetime) -> Path:
 
 
 def _shards_in_window(days: float, until: float | None = None) -> list[Path]:
-    """Return shards whose date falls inside the last ``days`` days.
+    """Return shards whose date falls inside the last ``days`` days, oldest day first.
 
     ``until`` (an epoch) anchors the window's END instead of now, so a range
     that ended in the past also drops the shards written after it.
 
     The directory listing is cheap (≤31 entries) and we filter by filename
     rather than statting each file, so this stays well under a millisecond
-    even on years-old installs.
+    even on years-old installs. A listing has no order of its own (ext4 and
+    overlayfs list by name hash), so the shards are sorted by the date their
+    name carries and every reader walks the days in one order: a reader that
+    keeps the last value it reads, such as ``cost_breakdown``'s transcript and
+    app per session, keeps the newest day's.
 
     A directory that exists but cannot be listed (a permission change, a
     roaming or network home that is briefly unreachable) yields the same empty
@@ -87,10 +131,10 @@ def _shards_in_window(days: float, until: float | None = None) -> list[Path]:
     shard as "no rows", and the directory is held to the same rule, so a
     transient listing failure costs one refresh rather than the whole request.
     """
-    paths: list[Path] = []
+    dated: list[tuple[date, Path]] = []
     shard_dir = _token_usage_dir()
     if not shard_dir.exists():
-        return paths
+        return []
     end = (
         datetime.now().astimezone() if until is None else datetime.fromtimestamp(until).astimezone()
     )
@@ -103,7 +147,7 @@ def _shards_in_window(days: float, until: float | None = None) -> list[Path]:
         entries = list(shard_dir.iterdir())
     except OSError as exc:
         logger.warning("usage: cannot list the per-turn usage shard directory: %s", exc)
-        return paths
+        return []
     for p in entries:
         if not p.is_file() or p.suffix != ".jsonl":
             continue
@@ -112,8 +156,8 @@ def _shards_in_window(days: float, until: float | None = None) -> list[Path]:
         except ValueError:
             continue
         if cutoff_date <= shard_date and (until is None or shard_date <= last_date):
-            paths.append(p)
-    return paths
+            dated.append((shard_date, p))
+    return [p for _day, p in sorted(dated)]
 
 
 #: Default window (in days) for a spend request that names no window, and the
@@ -311,11 +355,15 @@ def is_session_slot(slot: str) -> bool:
     return bool(slot) and telemetry_channel_of(slot) not in _NON_SESSION_CHANNELS
 
 
-def session_category(slot: str) -> str:
+def session_category(slot: str, app: str = "") -> str:
     """Classify *slot* into the session taxonomy the panel groups by.
 
-    Returns ``bg`` for a session that runs unattended, otherwise the transport it
-    came from (``dashboard``, ``telegram``, ``slack``, …). Built on
+    Returns ``app:<name>`` when the row was stamped with the app that owns the
+    session (*app*, the token row's ``app`` field), because an app's slot key
+    (``<app>-<id>``) matches no transport and would otherwise land in ``other``.
+    Without a stamp it returns ``bg`` for a session that runs unattended,
+    otherwise the transport it came from (``dashboard``, ``telegram``, ``slack``,
+    …). Built on
     :func:`telemetry_channel_of` rather than matching key shapes here: that is
     the one place that knows every session-key form, so a surface it learns
     about is classified consistently for metrics and for this panel.
@@ -325,8 +373,50 @@ def session_category(slot: str) -> str:
     its own new category — visible, reportable, fixable — whereas an allowlist of
     "real" transports would silently file it as background and bury it.
     """
+    if app:
+        return f"app:{app}"
     channel = telemetry_channel_of(slot) if slot else "unknown"
     return "bg" if channel in _BACKGROUND_CHANNELS else channel
+
+
+#: The channel a usage reader gives every turn a Bot ran.
+BOT_CHANNEL = "bot"
+
+_THREAD_PREFIX = "thread:"
+
+
+def usage_channel_of(slot: str, agent: str = "") -> str:
+    """The channel a usage reader shows a turn under: ``bot`` for a Bot's own work.
+
+    :func:`telemetry_channel_of` reads a Bot's own chat (``member-<slug>``) as an
+    unrecognised ``other`` key, and a worker the Bot opened (a ``chat-<n>-<ts>``
+    slot) as ``dashboard``. Both are decided here instead, at read time, so every
+    stored row is shown under ``bot`` with no row rewritten: a key under the Bot
+    thread prefix in any layer spelling (the thread itself, or an app's turn for
+    the Bot), a reply thread on such a chat (``thread:<member key>:<mid>``), or a
+    turn whose ``agent`` is one of the two Bot service agents (the conductor a
+    Bot's chat runs on, the worker its tasks run on). Only a Bot thread may hold a
+    ``member-`` slot name (``slot_registry`` refuses it to any other mode).
+    Everything else keeps the telemetry label, so the metric labels and the
+    dispatch callers of that function are unchanged.
+    """
+    # Imported here, not at module level, so the usage facade does not serve them.
+    from kiro_crew.agent_files import is_mate_service_agent
+    from kiro_crew.members import DM_SLOT_KEY_PREFIX, _slot_part
+
+    channel = telemetry_channel_of(slot or None)
+    # A sub-agent fragment is not a session and keeps its own label, whoever
+    # spawned it, so it stays one ``subagent`` row everywhere it is reported.
+    if channel in _NON_SESSION_CHANNELS:
+        return channel
+    if is_mate_service_agent(agent):
+        return BOT_CHANNEL
+    key = _slot_part(slot)
+    if key.startswith(_THREAD_PREFIX):
+        key = _slot_part(key[len(_THREAD_PREFIX) :])
+    if key.startswith(DM_SLOT_KEY_PREFIX):
+        return BOT_CHANNEL
+    return channel
 
 
 def _parse_row_dt(raw: Any) -> datetime | None:
@@ -398,9 +488,11 @@ def _coerce_int(value: Any) -> int:
     """Coerce ``value`` to ``int``, defaulting to 0 for non-numeric input.
 
     Keeps the emitted record JSON-serializable even if a caller passes a
-    non-numeric context value.
+    non-numeric context value, and keeps a row's infinite value (``json.loads``
+    reads ``Infinity`` and ``1e999`` as ``inf``, which ``int`` refuses with
+    ``OverflowError``) from failing the reader that holds it.
     """
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0

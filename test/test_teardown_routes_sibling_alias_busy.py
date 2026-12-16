@@ -27,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
@@ -268,7 +268,9 @@ class TestTeardownsProceedWithoutASiblingTurn:
         _finished(alias_b)
         status, body = await _post(state, _RELOAD)
         assert status == 200, body
-        state.sessions.reset.assert_awaited_once_with(_SHARED_SESSION_KEY, skip_if_busy=True)
+        state.sessions.reset.assert_awaited_once_with(
+            _SHARED_SESSION_KEY, skip_if_busy=True, forget_unused_start=True
+        )
         _isolate.assert_called_once()
 
     @pytest.mark.asyncio
@@ -278,7 +280,7 @@ class TestTeardownsProceedWithoutASiblingTurn:
         assert status == 200, body
         assert body["reset"] is True
         state.sessions.discard_conversation.assert_awaited_once_with(
-            _SHARED_SESSION_KEY, replay=True, skip_if_busy=True
+            _SHARED_SESSION_KEY, replay=True, skip_if_busy=True, refuse_if=ANY
         )
 
     @pytest.mark.asyncio

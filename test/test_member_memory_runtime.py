@@ -21,7 +21,9 @@ from kiro_crew.subagent_persistence import (
 )
 from kiro_crew.testing.wait import await_until
 
-pytestmark = pytest.mark.usefixtures("healthy_host_memory")
+#: The consolidation tests start background helper turns, which are skipped while the
+#: host's memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("healthy_host_memory", "ample_host_free_memory")
 
 
 @pytest.mark.asyncio
@@ -33,7 +35,7 @@ async def test_task_continuations_keep_protected_member_after_restart(member_sto
     origin = "dashboard:task-owner"
     runtime = "task:durable-private:runtime"
     log = ConversationLog()
-    bind_private_session_store(origin, writer)
+    await asyncio.to_thread(bind_private_session_store, origin, writer)
     await asyncio.to_thread(log.update_metadata, origin, {"memory_store": writer})
     builder = SimpleNamespace(conversation_log=log, ensure_store=AsyncMock(return_value=object()))
     assert await inherit_session_memory(builder, origin, runtime) == writer
@@ -60,7 +62,7 @@ async def test_task_continuation_refuses_tampered_parent_before_child_binding(me
 
     writer, reviewer = member_stores
     parent, child = "task:tampered:runtime", "task:tampered:task1"
-    bind_private_session_store(parent, writer)
+    await asyncio.to_thread(bind_private_session_store, parent, writer)
     log = ConversationLog()
     await asyncio.to_thread(log.update_metadata, parent, {"execution_context": {"broken": True}})
     builder = SimpleNamespace(conversation_log=log, ensure_store=AsyncMock())
@@ -90,7 +92,7 @@ async def test_private_task_failure_lesson_never_uses_global_provider_or_store(m
 
     writer, _ = member_stores
     runtime = "taskrunner:failed-private:runtime"
-    bind_private_session_store(runtime, writer)
+    await asyncio.to_thread(bind_private_session_store, runtime, writer)
     log = ConversationLog()
     await asyncio.to_thread(log.update_metadata, runtime, {"memory_store": writer})
     private_vectors, global_vectors, global_lessons = MagicMock(), MagicMock(), MagicMock()
@@ -122,7 +124,7 @@ async def test_private_task_failure_lesson_never_uses_global_provider_or_store(m
         patch.object(runner, "_notify", AsyncMock()),
     ):
         await runner._extract_lesson(task, run)
-    assert llm.await_args.kwargs == {"runtime_key": runtime}
+    assert llm.await_args.kwargs == {"runtime_key": runtime, "agent": ""}
     private_vectors.write_lesson.assert_called_once_with(
         "check inputs", "tool", None, "task_runner"
     )
@@ -138,7 +140,7 @@ async def test_private_task_review_refuses_corruption_before_provider(member_sto
 
     writer, reviewer = member_stores
     runtime = "taskrunner:broken-review:runtime"
-    bind_private_session_store(runtime, writer)
+    await asyncio.to_thread(bind_private_session_store, runtime, writer)
     log = ConversationLog()
     await asyncio.to_thread(log.update_metadata, runtime, {"execution_context": {"broken": True}})
     sessions = MagicMock(open_task_session=AsyncMock())
@@ -168,13 +170,13 @@ async def test_registered_private_hook_prepares_its_member_on_later_delivery(mem
 
     writer, _ = member_stores
     origin, hook_key = "dashboard:hook-owner", f"hook:{writer}:private-report"
-    bind_private_session_store(origin, writer)
+    await asyncio.to_thread(bind_private_session_store, origin, writer)
     captured = replace(
         read_session_execution(origin, required=True),
         template_id="captured-template",
         app="synthetic-app",
     )
-    bind_session_execution(origin, captured, replace_existing=True)
+    await asyncio.to_thread(bind_session_execution, origin, captured, replace_existing=True)
 
     await asyncio.to_thread(ConversationLog().update_metadata, origin, {"memory_store": writer})
     caller = CallerContext(session_key=origin, from_gateway=True)
@@ -477,11 +479,8 @@ async def test_agent_pick_cannot_promote_an_existing_v1_transcript(tmp_path, mem
 async def test_owner_agent_pick_on_empty_chat_pins_private_memory(tmp_path, member_stores, owner):
     """The agent menu on an empty chat is a grant door, like create-with-agent.
 
-    The transcript file already exists (the slot's metadata was flushed when it
-    was created) but holds no message row: that is an EMPTY chat, and the
-    owner's pick must pin the member's store so the first turn is admitted
-    rather than refused with "no verified assignment". A non-owner pick
-    grants nothing.
+    The transcript exists but has no message row. The owner's pick pins the member's
+    store so the first turn is admitted; a non-owner pick grants nothing.
     """
     from aiohttp.test_utils import TestClient, TestServer
     from chat_test_helpers import _make_app_with_agent_routes, _make_state
@@ -684,7 +683,7 @@ async def test_member_pick_on_a_conversation_with_history_names_the_boundary(
             assert response.status == 409, await response.text()
             body = await response.json()
             assert body["code"] == "member_memory_requires_new_conversation"
-            assert body["error"] == "Open a new conversation to choose member memory."
+            assert body["error"] == "Open a new conversation to use this bot's memory."
     assert slot.agent == "default"
     assert slot.memory_store != writer
 
@@ -880,11 +879,13 @@ async def test_owner_member_open_pins_only_its_unambiguous_canonical_session(
         state.conversation_log.append(
             f"dashboard:{legacy_slot_key}", "user", "existing member discussion"
         )
-        state.conversation_log.update_metadata(
-            f"dashboard:{legacy_slot_key}", {"agent": "reviewer"}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            f"dashboard:{legacy_slot_key}",
+            {"agent": "reviewer"},
         )
     elif prior == "private":
-        bind_private_session_store(key, writer)
+        await asyncio.to_thread(bind_private_session_store, key, writer)
     elif prior == "redirected":
         slot = state.get_or_create_slot(slot_key, agent="writer", mode=DM_SLOT_MODE)
         slot.linked_session_key = "dashboard:another-conversation"
@@ -895,7 +896,7 @@ async def test_owner_member_open_pins_only_its_unambiguous_canonical_session(
         provision_member_memory(cfg, "Writer")
         cfg.save()
     elif prior == "foreign":
-        bind_private_session_store(key, reviewer)
+        await asyncio.to_thread(bind_private_session_store, key, reviewer)
     async with TestClient(TestServer(_make_members_app(state))) as client:
         response = await client.post("/api/members/writer/thread")
         expected = 409 if prior == "redirected" else 503 if prior == "foreign" else 200
@@ -943,6 +944,52 @@ def test_cron_followup_uses_job_authority_not_provider_template_alias(
         ):
             read_session_execution(key, required=True)
         assert read_private_session_store(key) is None
+
+
+def test_crew_scoped_read_is_refused_for_a_private_memory_session(member_stores, monkeypatch):
+    """A member fenced to a private store cannot reach another crew's history.
+
+    No local record can judge a peer key, so the refusal happens before the tunnel: the
+    crew helper is never invoked.
+
+    The store is bound for real (a stubbed resolver would never be consulted), and the
+    control arm checks the fence does not refuse the ordinary caller.
+    """
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import sessions as mcp_sessions
+    from kiro_crew.mcp_tools.sessions import _crew_scope_refusal
+
+    writer, _reviewer = member_stores
+
+    # Pure-function arms: only a NON-EMPTY store name is the fenced case.
+    assert _crew_scope_refusal("") == ""  # ordinary session
+    assert _crew_scope_refusal(writer) != ""  # fenced member
+
+    reached: list = []
+    monkeypatch.setattr(
+        mcp_sessions,
+        "_crew_search_history",
+        lambda *a, **k: reached.append(a) or "REACHED TUNNEL",
+    )
+
+    fenced = "dashboard:writer:project_one"
+    bind_private_session_store(fenced, writer)
+    monkeypatch.setattr(mcp_core, "require_strict_session_key", lambda error: (fenced, ""))
+    out = mcp_sessions.search_chat_history(
+        "search_chat_history", {"query": "anything", "crew": "chick"}
+    )
+    assert "Access denied" in out
+    assert reached == [], "a fenced member reached the peer tunnel"
+
+    # Control: an ordinary session (no private binding) still reaches the tunnel.
+    ordinary = "dashboard:ordinary"
+    monkeypatch.setattr(mcp_core, "require_strict_session_key", lambda error: (ordinary, ""))
+    out = mcp_sessions.search_chat_history(
+        "search_chat_history", {"query": "anything", "crew": "chick"}
+    )
+    assert out == "REACHED TUNNEL"
+    # The key checked is the key put on the wire -- not a re-resolved one.
+    assert reached == [("chick", "anything", 10, ordinary)]
 
 
 @pytest.fixture
@@ -1042,7 +1089,7 @@ async def test_session_allocation_sets_member_context_and_mode_before_native_sta
     captured = resolve_member_execution(
         cfg, "writer", memory_mode=mode, validate_memory_files=False
     )
-    bind_session_execution(key, captured)
+    await asyncio.to_thread(bind_session_execution, key, captured)
     cfg.session.pool_size = 1
     manager = SessionManager(cfg, provider_factory=cfg.create_provider_factory())
     claim = AsyncMock()
@@ -1076,10 +1123,12 @@ async def test_private_consolidation_uses_separate_bound_process_and_cleans_it_u
     from kiro_crew.member_memory_auth import private_memory_store_for_session
     from kiro_crew.session import BACKGROUND_KEY
 
-    client = SimpleNamespace(last_prompt_stats=None)
+    order: list[str] = []
+    retired = AsyncMock(side_effect=lambda _sid: order.append("cleanup"))
+    client = SimpleNamespace(last_prompt_stats=None, session_id="sid-1", cleanup_session=retired)
     sessions = MagicMock(
         get_or_create=AsyncMock(return_value=(client, True, False)),
-        remove=AsyncMock(),
+        remove=AsyncMock(side_effect=lambda _key: order.append("remove")),
         destroy=AsyncMock(),
         recycle_background=AsyncMock(),
     )
@@ -1095,11 +1144,112 @@ async def test_private_consolidation_uses_separate_bound_process_and_cleans_it_u
         sessions.release.assert_called_with(key)
         sessions.remove.assert_awaited_with(key)
         sessions.destroy.assert_awaited_with(key)
+        client.cleanup_session.assert_awaited_with("sid-1")
         log = ConversationLog()
         assert not log._path(key).exists()
         assert not log._lock_path(key).exists()
     assert len(set(keys)) == 2
+    # The backend record is deleted only once the runtime has been retired.
+    assert order == ["remove", "cleanup"] * 2
     sessions.recycle_background.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_private_consolidation_pass_reuses_one_runtime_and_retires_it(
+    member_stores, monkeypatch
+):
+    from kiro_crew.dashboard.handlers import usage as usage_handlers
+    from kiro_crew.llm_helpers import (
+        background_turn,
+        begin_member_consolidation_pass,
+        end_member_consolidation_pass,
+    )
+    from kiro_crew.member_memory_auth import private_memory_store_for_session
+
+    writer, other = member_stores
+    order: list[str] = []
+    client = SimpleNamespace(
+        last_prompt_stats=None,
+        session_id="sid-1",
+        cleanup_session=AsyncMock(side_effect=lambda sid: order.append(f"cleanup {sid}")),
+    )
+
+    async def _new_conversation():
+        order.append("fresh")
+        client.session_id = f"sid-{order.count('fresh') + 1}"
+
+    client.new_conversation = _new_conversation
+
+    async def _account(*_args, **_kwargs):
+        order.append(f"account {client.session_id}")
+
+    from kiro_crew import llm_helpers
+
+    monkeypatch.setattr(llm_helpers, "usage_has_billing", lambda _usage: True)
+    monkeypatch.setattr(llm_helpers, "_record_background_crew_log", lambda *a, **k: None)
+    monkeypatch.setattr(usage_handlers, "persist_token_record_async", _account)
+    sessions = MagicMock(
+        get_or_create=AsyncMock(return_value=(client, True, False)),
+        remove=AsyncMock(side_effect=lambda _key: order.append("remove")),
+        destroy=AsyncMock(),
+        recycle_background=AsyncMock(),
+    )
+    token = begin_member_consolidation_pass()
+    for _ in range(3):
+        async with background_turn(
+            sessions, task="consolidation", agent="kirocrew-lite", memory_store=writer
+        ):
+            pass
+    pass_key = sessions.get_or_create.call_args.args[0]
+    # Each call is accounted on its own conversation, then the next one starts empty on
+    # the same runtime and the conversation it left is deleted; nothing is retired yet.
+    assert {c.args[0] for c in sessions.get_or_create.call_args_list} == {pass_key}
+    assert order == [
+        step for n in (1, 2, 3) for step in (f"account sid-{n}", "fresh", f"cleanup sid-{n}")
+    ]
+    assert private_memory_store_for_session(pass_key) == writer
+    # Another store's call in the same pass keeps the one-call path.
+    async with background_turn(
+        sessions, task="consolidation", agent="kirocrew-lite", memory_store=other
+    ):
+        other_key = sessions.get_or_create.call_args.args[0]
+    assert other_key != pass_key
+    sessions.remove.assert_awaited_once_with(other_key)
+    await end_member_consolidation_pass(sessions, token)
+    sessions.remove.assert_awaited_with(pass_key)
+    sessions.destroy.assert_awaited_with(pass_key)
+    assert not ConversationLog()._path(pass_key).exists()
+    # The pass's runtime is retired once, then its last conversation record is deleted.
+    assert order[-2:] == ["remove", "cleanup sid-4"]
+    sessions.recycle_background.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_private_consolidation_pass_falls_back_when_no_fresh_conversation(member_stores):
+    from kiro_crew.llm_helpers import (
+        background_turn,
+        begin_member_consolidation_pass,
+        end_member_consolidation_pass,
+    )
+
+    writer, _ = member_stores
+    client = SimpleNamespace(last_prompt_stats=None, session_id="s1", cleanup_session=AsyncMock())
+    sessions = MagicMock(
+        get_or_create=AsyncMock(return_value=(client, True, False)),
+        remove=AsyncMock(),
+        destroy=AsyncMock(),
+    )
+    token = begin_member_consolidation_pass()
+    for _ in range(2):
+        async with background_turn(
+            sessions, task="consolidation", agent="kirocrew-lite", memory_store=writer
+        ):
+            pass
+    await end_member_consolidation_pass(sessions, token)
+    keys = [c.args[0] for c in sessions.get_or_create.call_args_list]
+    # A provider without new_conversation retires each call's runtime, as outside a pass.
+    assert len(set(keys)) == 2
+    assert [c.args[0] for c in sessions.remove.await_args_list] == keys
 
 
 @pytest.mark.asyncio
@@ -1130,7 +1280,7 @@ async def test_private_consolidation_preserves_authority_when_retirement_fails(m
     from kiro_crew.llm_helpers import background_turn
 
     writer, _ = member_stores
-    client = SimpleNamespace(last_prompt_stats=None)
+    client = SimpleNamespace(last_prompt_stats=None, session_id="s1", cleanup_session=AsyncMock())
     sessions = MagicMock(
         get_or_create=AsyncMock(return_value=(client, True, False)),
         remove=AsyncMock(side_effect=OSError("provider still live")),
@@ -1145,6 +1295,7 @@ async def test_private_consolidation_preserves_authority_when_retirement_fails(m
 
     assert read_session_execution(key).store.store_id == writer
     sessions.destroy.assert_not_awaited()
+    client.cleanup_session.assert_not_awaited()
 
 
 @pytest.mark.parametrize("contents", ["{truncated", "[]", "null"])
@@ -1269,8 +1420,10 @@ async def test_linked_member_hydrates_provider_template_and_keeps_its_memory(
     writer, _ = member_stores
     log = ConversationLog()
     key = "dashboard:linked-writer"
-    bind_private_session_store(key, writer)
-    log.update_metadata(key, {"memory_store": writer, "agent": recorded_agent})
+    await asyncio.to_thread(bind_private_session_store, key, writer)
+    await asyncio.to_thread(
+        log.update_metadata, key, {"memory_store": writer, "agent": recorded_agent}
+    )
     expected = "kirocrew"
     assert persisted_session_agent(log, key) == expected
     await handler._hydrate_thread_overrides(key, log)
@@ -1316,7 +1469,11 @@ async def test_linked_channel_refuses_private_memory_before_provider_and_display
     turn = _turn(renderer)
     builder = _CtxBuilder()
     builder.conversation_log = ConversationLog()
-    builder.conversation_log.update_metadata(turn.session_key, {"memory_store": "missing-private"})
+    await asyncio.to_thread(
+        builder.conversation_log.update_metadata,
+        turn.session_key,
+        {"memory_store": "missing-private"},
+    )
 
     await drive_turn(turn, sessions=sessions, ctx_builder=builder)
 
@@ -1336,6 +1493,8 @@ async def test_failed_binding_publication_blocks_an_already_scheduled_run(member
     info = SubagentInfo(id="run1", task="task", memory_store=writer)
     with patch("kiro_crew.subagent.create_agent_folder", side_effect=OSError("disk full")):
         manager._log_spawned(info)
+    # The folder write runs off the loop; its outcome is recorded once it lands.
+    await manager._await_spawn_record(info)
     assert info.error.startswith("memory_unavailable:")
     with pytest.raises(RuntimeError, match="could not persist"):
         await await_until(asyncio.ensure_future(manager._run_inner(info, "subagent:run1")))
@@ -1468,7 +1627,7 @@ async def test_task_plan_policy_survives_fresh_gateway_context(tmp_path, monkeyp
     from kiro_crew.taskrunner import TaskRunner
 
     execution = ExecutionContext(None, MemoryStoreRef("default"), "template", "kirocrew", mode)
-    bind_session_execution("dashboard:parent", execution)
+    await asyncio.to_thread(bind_session_execution, "dashboard:parent", execution)
     builder = ContextBuilder(conversation_log=ConversationLog())
     sessions = MagicMock()
     runner = TaskRunner(sessions=sessions, context_builder=builder, work_dir=tmp_path)

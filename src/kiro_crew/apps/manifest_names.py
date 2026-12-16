@@ -27,7 +27,16 @@ SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+([+-]|$)")
 # named "system" would produce channels "system.<id>", shadowing the bus's
 # reserved system channels (e.g. "system.approval"). Rejected at manifest
 # validation AND defense-in-depth at the push endpoint.
-RESERVED_APP_NAMES = frozenset({"system"})
+#
+# The local owner's own token subjects (``local-app`` / ``local-startup``) are
+# reserved too. An app token's subject is the app's name, and when no owner id
+# is configured the owner check admits those two subjects alone, so an app
+# carrying one of them would hold the owner's subject. The app-token mints
+# refuse them as well, for an app that reached disk before this reservation.
+# The two names mirror ``shared_crew.owner.LOCAL_BOOTSTRAP_SUBJECTS`` rather than
+# importing it, so this module stays out of the MCP servers' import budget;
+# ``test_local_owner_subject_app_names`` pins the two together.
+RESERVED_APP_NAMES = frozenset({"system", "local-app", "local-startup"})
 
 # Dashboard route segments under ``/apps/`` that resolve to a STATIC page
 # instead of the ``/apps/:name`` installed-app catch-all. An app carrying one
@@ -42,7 +51,7 @@ RESERVED_ROUTE_APP_NAMES = frozenset({"library"})
 # SHARED route instead of the ``/api/apps/{name}`` installed-app catch-all
 # (registry listing/install, blob proxy, install, self-registration, registries
 # refresh). Source of truth is the route table in
-# ``kiro_crew.apps.routes.setup_routes``; this set is mirrored by
+# ``kiro_crew.apps.routes.register_app_routes``; this set is mirrored by
 # ``kiro_crew.dashboard.token_auth.RESERVED_APP_PATH_SEGMENTS`` — keep both in
 # sync with that table (they are duplicated rather than shared to avoid a
 # manifest <-> token_auth import cycle).
@@ -55,7 +64,9 @@ RESERVED_ROUTE_APP_NAMES = frozenset({"library"})
 # in this module, tightening a name is a one-way door — it invalidates an app
 # already published under that name — so this affects only names not yet
 # admitted; the carve-out is what constrains an already-published app so named.
-RESERVED_APP_PATH_SEGMENTS = frozenset({"registry", "registries", "blob", "install", "register"})
+RESERVED_APP_PATH_SEGMENTS = frozenset(
+    {"registry", "registries", "blob", "install", "register", "market"}
+)
 
 #: Wire code for a reserved-name refusal. Callers that turn ``app_name_error``
 #: into a JSON error response set this as ``AppResult.error_code`` (serialized
@@ -87,6 +98,35 @@ RESERVED_APP_NAME_CODE = "reserved_app_name"
 # is tested directly with no case folding.
 UNPORTABLE_APP_NAMES = WINDOWS_DEVICE_STEMS
 
+# Longest admissible app name, in characters (the kebab grammar is ASCII, so
+# also in bytes). The gateway builds path components from the name plus a
+# suffix: ``<name>.lock``, ``.<name>-data-tmp``, ``.<name>-update-{new,out,old}-<pid>-<hex>``
+# and, longest, ``.<name>-deps-doomed.kirocrew-deps-staging-<pid>-<hex>``, which
+# adds up to 55 characters with a 10-digit process id. NTFS, APFS, ext4 and
+# other common filesystems cap one component at 255, so a name near that limit
+# installs and then fails with an OSError. 128 leaves room for every suffix,
+# with headroom for suffixes added later. The cap bounds one path component;
+# it does not bound the whole path length. Lowering the cap is the one-way
+# door (an installed app would lose its name); raising it later costs nothing.
+# ``test_app_name_length`` builds every derived component at this length.
+APP_NAME_MAX_LENGTH = 128
+
+
+def is_app_dir_name(name: str) -> bool:
+    """Whether *name*, joined onto the apps folder, stays a direct child of it (or the folder).
+
+    Refuses ``.``, ``..`` and any name holding ``/``, ``\\`` or NUL, and nothing
+    else: an installed name from before :func:`app_name_error`, the gateway's own
+    ``.``-prefixed sidecar names and the empty name (which :func:`app_name_error`
+    refuses at admission) still pass. A route's ``{name}`` is decoded by the router,
+    so ``a%2F..%2Fb`` arrives as ``a/../b``.
+    """
+    return (
+        isinstance(name, str)
+        and name not in (".", "..")
+        and not any(ch in name for ch in ("/", "\\", "\x00"))
+    )
+
 
 def app_name_error(name: str) -> str | None:
     """Return why *name* is inadmissible as an app identifier, else ``None``.
@@ -105,6 +145,13 @@ def app_name_error(name: str) -> str | None:
     # too and reach a backend that stores and joins the RAW name.
     if not KEBAB_RE.fullmatch(name):
         return f"app name must be kebab-case (lowercase alphanumeric + hyphens): {name!r}"
+    if len(name) > APP_NAME_MAX_LENGTH:
+        return (
+            f"app name is {len(name)} characters long; the limit is "
+            f"{APP_NAME_MAX_LENGTH}, because the name is used in file names"
+        )
+    if name in ("local-app", "local-startup"):
+        return f"app name {name!r} is reserved (it is the local owner's sign-in identity)"
     if name in RESERVED_APP_NAMES:
         return (
             f"app name {name!r} is reserved (would shadow the "

@@ -10,6 +10,7 @@ requesting ``pid_file`` / ``session_pid_file``.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -21,8 +22,26 @@ import pytest
 # POSIX kill path of the orphan sweep (which no-ops on Windows). None of these
 # have a Windows equivalent, so they are skipped on Windows.
 _POSIX_ONLY = pytest.mark.skipif(
-    sys.platform == "win32", reason="POSIX process-management semantics only; see issue #2041"
+    sys.platform == "win32", reason="POSIX process-management semantics only"
 )
+
+
+def reaped_pid() -> int:
+    """The PID of a child this call started and reaped: one a real liveness probe reads as dead.
+
+    A number that merely looks unused can name a live process, or a thread, which
+    ``os.kill(pid, 0)`` and ``/proc/<pid>`` also accept, on a busy host. Linux and
+    macOS hand PIDs out in rising order, so a just-reaped one comes back only after
+    the counter wraps. Windows can reuse a freed PID sooner, so a Windows test that
+    needs the answer "dead" stubs the probe instead.
+    """
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    pid = child.pid
+    # Dropping the last reference closes the Windows process handle, which would
+    # otherwise keep the exited process visible to ``OpenProcess``.
+    del child
+    return pid
 
 
 @pytest.fixture(name="pid_file")

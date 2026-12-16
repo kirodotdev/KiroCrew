@@ -48,8 +48,6 @@ FEATURE_TITLES: dict[str, str] = {
     "browser-panel": "Browser panel",
     "apps": "Apps & App Store",
     "task-runner": "Task Runner",
-    "worlds": "Worlds (3D scenes)",
-    "dev-fleet": "Dev Fleet",
     "schedule": "Schedule (cron jobs)",
     "api": "Headless API surfaces",
     "webhooks": "Inbound webhooks",

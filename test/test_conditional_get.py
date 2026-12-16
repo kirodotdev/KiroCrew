@@ -77,6 +77,11 @@ class TestIfNoneMatch:
         req = _req(**{"If-None-Match": '"stale"'})
         assert is_not_modified(req, strong_content_etag(BODY)) is False
 
+    def test_a_refused_wildcard_is_modified_while_the_named_tag_still_matches(self) -> None:
+        current = strong_content_etag(BODY)
+        assert is_not_modified(_req(**{"If-None-Match": "*"}), current, wildcard=False) is False
+        assert is_not_modified(_req(**{"If-None-Match": current}), current, wildcard=False) is True
+
     def test_a_list_without_ours_is_modified(self) -> None:
         req = _req(**{"If-None-Match": '"a", W/"b"'})
         assert is_not_modified(req, weak_content_etag(BODY)) is False
@@ -119,28 +124,18 @@ class TestIfModifiedSince:
         req = _req(**{"If-Modified-Since": formatdate(self.MTIME - 60, usegmt=True)})
         assert is_not_modified(req, '"x"', last_modified=self.MTIME) is False
 
-    def test_ignored_when_if_none_match_present(self) -> None:
+    @pytest.mark.parametrize(
+        "if_none_match",
+        [
+            pytest.param('"stale"', id="if_none_match_present"),
+            pytest.param("garbage", id="malformed_if_none_match_present"),
+            pytest.param("", id="empty_if_none_match_present"),
+        ],
+    )
+    def test_ignored_when(self, if_none_match) -> None:
         req = _req(
             **{
-                "If-None-Match": '"stale"',
-                "If-Modified-Since": formatdate(self.MTIME, usegmt=True),
-            }
-        )
-        assert is_not_modified(req, '"x"', last_modified=self.MTIME) is False
-
-    def test_ignored_when_malformed_if_none_match_present(self) -> None:
-        req = _req(
-            **{
-                "If-None-Match": "garbage",
-                "If-Modified-Since": formatdate(self.MTIME, usegmt=True),
-            }
-        )
-        assert is_not_modified(req, '"x"', last_modified=self.MTIME) is False
-
-    def test_ignored_when_empty_if_none_match_present(self) -> None:
-        req = _req(
-            **{
-                "If-None-Match": "",
+                "If-None-Match": if_none_match,
                 "If-Modified-Since": formatdate(self.MTIME, usegmt=True),
             }
         )
@@ -208,6 +203,7 @@ def test_every_media_route_uses_the_shared_helper() -> None:
     A raw ``If-None-Match`` string compare is exactly the drift this module
     replaced, so any reappearance in the four route modules fails here.
     """
+    import importlib
     import inspect
     from pathlib import Path
 
@@ -215,7 +211,13 @@ def test_every_media_route_uses_the_shared_helper() -> None:
     from kiro_crew.dashboard import agent_admin
     from kiro_crew.dashboard.handlers import agents, appearances, themes
 
-    for mod in (apps_routes, agents, appearances, themes):
+    for mod in (
+        apps_routes,
+        *map(importlib.import_module, apps_routes._OWNERS),
+        agents,
+        appearances,
+        themes,
+    ):
         src = inspect.getsource(mod)
         if mod is agents:
             # The agents handlers run the functions their agent_admin owners

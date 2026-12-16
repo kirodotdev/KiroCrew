@@ -17,7 +17,7 @@ the store observe independently of where each rule lives:
   it through the owner module, so one patch of the owner reaches every caller;
 * the read-only source guards that scan ``vector_memory.py`` by name
   (``test_memory_lineage_drift``, ``test_memory_v2_schema``,
-  ``test_core_path_redact_before_bound``, ``test_cse_2026_08_05_fixes`` and the
+  ``test_core_path_redact_before_bound``, ``test_security_source_scan_invariants`` and the
   redaction-sink registry) are re-applied to the runtime modules with their own
   helpers, each with a planted violation proving the re-applied check can fail;
 * the optional FAISS accelerator's lifecycle and search tier, driven through a
@@ -43,6 +43,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import composition_contract_checks
 import numpy as np
 import pytest
 import test_memory_lineage_drift as drift
@@ -64,19 +65,25 @@ STORE_LOGGER = "kiro_crew.vector_memory"
 RUNTIME_MODULES = frozenset(
     {
         "bulk_ingest",
+        "consolidation_relevance",
+        "count_cache",
         "derived_state",
         "embedding",
         "embedding_repair",
         "episodic_search",
         "episodic_write",
         "faiss_index",
+        "lesson_candidates",
         "lesson_write",
         "lessons",
         "migration",
         "recall",
         "retirement",
         "semantic",
+        "semantic_insert",
+        "semantic_scoring_patch",
         "store_bookkeeping",
+        "term_index",
         "text_scoring",
         "write_outcomes",
     }
@@ -184,13 +191,9 @@ def _corpus_facade_patches() -> frozenset[str]:
 
 
 def _facade_seams() -> frozenset[str]:
-    """Facade bindings tests REBIND to change what the store does: the base seams plus
-    every name the test corpus rebinds on the facade.
+    """Facade names tests rebind: the base seams plus every name the corpus rebinds.
 
-    Runtime code reads each through ``kiro_crew.vector_memory`` at call time. Beyond
-    the base, the set is derived, not listed, so a test that starts patching another
-    facade name puts that name under the placement rules below instead of passing
-    silently against an owner's own binding.
+    Derived, not listed, so a newly patched facade name falls under the placement rules.
     """
     return _BASE_FACADE_SEAMS | _corpus_facade_patches()
 
@@ -213,9 +216,10 @@ _STORE_MEMBERS = {
     "static": """_cosine_sim _extract_value_from_text _fact_label _infer_semantic_key
         _lesson_keywords _matches_tags _parse_preference _stored_similarity_scorer""",
     "property": """algorithm_version db policy_revision space_generation""",
-    "method": """__init__ _any_lesson_overlap _append_history _backfill_lesson_embeddings
+    "method": """__init__ _any_lesson_overlap _append_history _apply_migration
+        _backfill_lesson_embeddings
         _backfill_rows _backfill_semantic_kv_embeddings _bind_lineage
-        _build_episodic_scoring_set _check_recall_query _decay_rate_for
+        _build_episodic_scoring_set _check_recall_query _crew_stamps_missing _decay_rate_for
         _delete_episodic_row _eligible_rows _embed_bulk_row _embedding_config_guard
         _embedding_current _embedding_token _enforce_episodic_cap _episodic_candidate
         _episodic_relevance_threshold _episodic_scoring_set _fact_identities
@@ -226,15 +230,17 @@ _STORE_MEMBERS = {
         _rank_from_scoring_set _rank_lessons _read_editable_history_for_day _read_meta
         _recall_once _reconcile_embedding_space_locked _record_mutation
         _release_store_use_lock _require_facets _restrict_memory_files
-        _retire_one_episodic _retire_stale_episodic _retire_stale_episodic_v1
+        _retire_one_episodic _retire_stale_episodic _retire_stale_episodic_v1 _schema_steps
         _search_episodic_v2 _secret_bearing_files _semantic_candidates_v1 _semantic_scoring_set
-        _semantic_candidates_v2 _sqlite_data_version _sqlite_vector_search _stamp_facets
+        _semantic_candidates_v2 _sqlite_data_version _sqlite_vector_search _stamp_crew_lineage
+        _stamp_facets
         _touch_last_accessed _try_embed _validate_key _vector_commit _write_history
-        _write_meta _write_meta_in_transaction _write_semantic append_history
-        apply_consolidation backfill_missing_embeddings begin_space_change
-        build_faiss_index close consolidation_receipt count_by_facet count_lessons
-        delete_episodic delete_lesson delete_semantic embed_episodic embed_lesson
-        embed_semantic embed_semantic_retirement embedding_repair_state
+        _write_meta _write_meta_in_transaction _write_semantic advance_consolidation_rotation
+        append_history apply_consolidation attach_export_facets backfill_missing_embeddings
+        begin_space_change build_faiss_index close consolidation_receipt
+        consolidation_rotation_cursor count_by_facet count_lessons delete_episodic delete_lesson
+        delete_semantic duplicate_episode_id embed_episodic embed_lesson embed_semantic
+        embed_semantic_retirement embedding_repair_state
         find_contradiction_candidates get_all_semantic get_context_preview
         get_episodic_context get_episodic_list get_events get_lessons get_lessons_context
         get_preferences_context get_rejection_stats get_retired_episodic get_semantic
@@ -244,10 +250,13 @@ _STORE_MEMBERS = {
         memory_stats migrate_from_markdown promote_episodic_patterns
         propose_semantic_delete read_counters read_editable_history read_history_entries
         rebuild_memory_index recall reconcile_embedding_space reconfigure
-        recorded_embedding_space recorded_rebuild_generation replace_today_history
-        restore_episodic rotate_events save_faiss_index search_episodic search_memory
+        recorded_embedding_space recorded_rebuild_generation reopen_if_wal_unlinked
+        replace_today_history
+        restore_episodic rotate_events save_faiss_index score_consolidation_rows
+        search_episodic search_memory
         search_semantic seed_item_if_absent set_embedding_dim set_semantic
-        set_semantic_if_absent startup_lesson_query turn_lessons validate_semantic
+        set_semantic_if_absent startup_lesson_query turn_lessons update_lesson_applies update_lesson_trigger
+        validate_semantic
         with_record_metadata
         write_episodic write_episodic_outcome write_lesson""",
 }
@@ -259,8 +268,9 @@ _STORE_SIGNATURES = {
     "_LAST_ACCESSED_CACHE_MAX": "4096",
     "_LAST_ACCESSED_DEBOUNCE_SECS": "60.0",
     "__init__": "(self, db_path: 'Path | None' = None, confidence_threshold: 'float' = 0.8, extra_prefixes: 'list[str] | None' = None, dedup_threshold: 'float' = 0.88, episodic_max: 'int' = 10000, embedding_dim: 'int' = 1024, episodic_limit: 'int' = 8, decay_rates: 'dict[str, float] | None' = None, config: 'object | None' = None)",
-    "_any_lesson_overlap": "(self, entries: 'list[tuple[dict, str]]', query_text: 'str') -> 'bool'",
+    "_any_lesson_overlap": "(self, entries: 'list[tuple[dict, str]]', query_text: 'str', *, significant: 'bool' = False) -> 'bool'",
     "_append_history": "(self, entry: 'str') -> 'None'",
+    "_apply_migration": "(self, ver: 'int', sql: 'str', fn: 'Callable[[sqlite3.Connection], None] | None', migrated: 'list[int]') -> 'None'",
     "_backfill_lesson_embeddings": "(self, progress: \"'Callable[[int, int], None] | None'\" = None, *, pace: 'bool' = True, max_rows: 'int | None' = None, should_stop: \"'Callable[[], bool] | None'\" = None) -> 'int'",
     "_backfill_rows": "(self, sql: 'str', *, kind: 'str', identity: 'str', limit: 'int | None') -> 'list[sqlite3.Row]'",
     "_backfill_semantic_kv_embeddings": "(self, progress: \"'Callable[[int, int], None] | None'\" = None, *, pace: 'bool' = True, max_rows: 'int | None' = None, should_stop: \"'Callable[[], bool] | None'\" = None) -> 'int'",
@@ -268,16 +278,17 @@ _STORE_SIGNATURES = {
     "_build_episodic_scoring_set": "(self, dim: 'int', version: 'int') -> '_EpisodicScoringSet | None'",
     "_check_recall_query": "(self, query: '_RecallQuery | None') -> 'None'",
     "_cosine_sim": "(a: 'list[float]', b: 'list[float]') -> 'float'",
+    "_crew_stamps_missing": "(self, named_store: 'str | None') -> 'bool'",
     "_decay_rate_for": "(self, raw_tags: 'str | list[str] | None') -> 'float'",
     "_delete_episodic_row": "(self, mem_id: 'str') -> 'None'",
     "_eligible_rows": "(self, rows, kind: 'str') -> 'list'",
-    "_embed_bulk_row": "(self, text: 'str', *, pace: 'bool') -> \"'list[float] | None'\"",
+    "_embed_bulk_row": "(self, text: 'str', *, pace: 'bool', should_stop: \"'Callable[[], bool] | None'\" = None) -> \"'list[float] | None'\"",
     "_embedding_config_guard": "(self, vector: 'list[float] | None')",
     "_embedding_current": "(self, vector: 'list[float] | None') -> 'bool'",
     "_embedding_token": "(self) -> 'tuple[str | None, str]'",
     "_enforce_episodic_cap": "(self) -> 'None'",
     "_episodic_candidate": "(self, r: 'sqlite3.Row', cosine_sim: 'float', now: 'datetime') -> 'dict'",
-    "_episodic_relevance_threshold": "(self, text: 'str') -> 'float'",
+    "_episodic_relevance_threshold": "(self, text: 'str', *, instructed: 'bool' = False) -> 'float'",
     "_episodic_scoring_set": "(self, dim: 'int') -> '_EpisodicScoringSet | None'",
     "_extract_value_from_text": "(text: 'str') -> 'str'",
     "_fact_identities": "(self) -> 'dict[str, dict]'",
@@ -285,84 +296,90 @@ _STORE_SIGNATURES = {
     "_faiss_content_signature": "(self) -> 'str'",
     "_fetch_all_locked": "(self, sql: 'str', params: 'Sequence[object]' = (), *, scan: '_ScanSurface | None' = None) -> 'list[sqlite3.Row]'",
     "_fetch_one_locked": "(self, sql: 'str', params: 'Sequence[object]' = ()) -> 'sqlite3.Row | None'",
-    "_filter_by_relevance": "(self, candidates: 'list[dict]') -> 'list[dict]'",
+    "_filter_by_relevance": "(self, candidates: 'list[dict]', *, instructed: 'bool' = False) -> 'list[dict]'",
     "_fts5_episodic_search": "(self, query: 'str', limit: 'int', tag_filter: 'list[str] | None' = None) -> 'list[dict]'",
     "_get_episodic": "(self, mem_id: 'str') -> 'dict | None'",
     "_get_episodic_batch": "(self, mem_ids: 'list[str]') -> 'dict[str, dict]'",
-    "_ineligible_ids": "(self, record_ids: 'list[str] | None' = None) -> 'set[str]'",
+    "_ineligible_ids": "(self, record_ids: 'list[str] | None' = None, written: 'dict[str, Any] | None' = None) -> 'set[str]'",
     "_infer_semantic_key": "(text: 'str') -> 'str | None'",
     "_init_database": "(self) -> 'None'",
     "_invalidate_episodic_scoring": "(self) -> 'None'",
-    "_invalidate_semantic_scoring": "(self) -> 'None'",
+    "_invalidate_semantic_scoring": "(self, key: 'str | None' = None) -> 'None'",
     "_lesson_keywords": "(text: 'str') -> 'set[str]'",
-    "_log_event": "(self, event_type: 'str', memory_type: 'str', key: 'str', old_value: 'str | None', new_value: 'str | None', source: 'str') -> 'None'",
+    "_log_event": "(self, event_type: 'str', memory_type: 'str', key: 'str', old_value: 'str | None', new_value: 'str | None', source: 'str', *, commit: 'bool' = True) -> 'int | None'",
     "_matches_allowlist": "(self, key: 'str') -> 'bool'",
     "_matches_tags": "(mem: 'dict', tag_filter: 'list[str]') -> 'bool'",
     "_parse_preference": "(text: 'str') -> 'tuple[str, str] | None'",
-    "_rank_from_scoring_set": "(self, scoring: '_EpisodicScoringSet', q: 'list[float]', limit: 'int', mmr: 'bool', tag_filter: 'list[str] | None', relevance_filter: 'bool', now: 'datetime', blocked: 'set[str] | None' = None) -> 'list[dict]'",
+    "_rank_from_scoring_set": "(self, scoring: '_EpisodicScoringSet', q: 'list[float]', limit: 'int', mmr: 'bool', tag_filter: 'list[str] | None', relevance_filter: 'bool', now: 'datetime', *, instructed: 'bool' = False) -> 'list[dict]'",
     "_rank_lessons": "(self, entries: 'list[tuple[dict, str]]', query_text: 'str', *, recall_query: '_RecallQuery | None' = None) -> 'list[tuple[dict, str]]'",
     "_read_editable_history_for_day": "(self, day: 'str') -> 'str'",
     "_read_meta": "(self, key: 'str') -> 'str | None'",
-    "_recall_once": "(self, query_text: 'str', *, cap: 'int', project_dir: 'str | Path | None', query: '_RecallQuery', keep: 'Callable[[list[dict]], list[dict] | None] | None' = None) -> 'dict'",
+    "_recall_once": "(self, query_text: 'str', *, cap: 'int', project_dir: 'str | Path | None', query: '_RecallQuery', keep: 'Callable[[list[dict]], list[dict] | None] | None' = None, conversation_id: 'str' = '', session_affinity: 'float' = 0.0, recency_boost: 'float' = 0.0) -> 'dict'",
     "_reconcile_embedding_space_locked": "(self, signature: 'str', *, clear_when_unknown: 'bool' = False, force: 'bool' = False, rebuild_generation: 'str' = '') -> 'int'",
-    "_record_mutation": "(self, kind: 'str', item_id: 'str', before: 'dict | None', source: 'str', *, metadata: 'dict | None' = None, operation: 'str' = 'update') -> 'dict'",
+    "_record_mutation": "(self, kind: 'str', item_id: 'str', before: 'dict | None', source: 'str', *, metadata: 'dict | None' = None, operation: 'str' = 'update', new_value: 'bool' = False) -> 'dict'",
     "_release_store_use_lock": "(self) -> 'None'",
     "_require_facets": "(self) -> 'None'",
     "_restrict_memory_files": "(self) -> 'None'",
-    "_retire_one_episodic": "(self, mem_id: 'str', text: 'str', superseded_by: 'str') -> 'None'",
+    "_retire_one_episodic": "(self, mem_id: 'str', text: 'str', superseded_by: 'str | None') -> 'None'",
     "_retire_stale_episodic": "(self, key: 'str', old_value: 'str', *, defer_embedding: 'bool' = False, query_embedding: 'list[float] | None' = None, embedding_resolved: 'bool' = False) -> 'None'",
     "_retire_stale_episodic_v1": "(self, key: 'str', old_value: 'str', *, defer_embedding: 'bool' = False, query_embedding: 'list[float] | None' = None, embedding_resolved: 'bool' = False) -> 'None'",
-    "_search_episodic_v2": "(self, query_embedding: 'list[float] | None', query_text: 'str', limit: 'int', mmr: 'bool', tag_filter: 'list[str] | None', relevance_filter: 'bool') -> 'list[dict]'",
+    "_schema_steps": "(self, migrated: 'list[int]') -> 'list[Callable[[], object]]'",
+    "_search_episodic_v2": "(self, query_embedding: 'list[float] | None', query_text: 'str', limit: 'int', mmr: 'bool', tag_filter: 'list[str] | None', relevance_filter: 'bool', conversation_id: 'str' = '', session_affinity: 'float' = 0.0, recency_boost: 'float' = 0.0) -> 'list[dict]'",
     "_secret_bearing_files": "(self) -> 'tuple[Path, ...]'",
     "_semantic_candidates_v1": "(self, query_text: 'str', *, recall_query: '_RecallQuery | None' = None) -> 'list[dict]'",
     "_semantic_candidates_v2": "(self, query_text: 'str', *, recall_query: '_RecallQuery | None' = None) -> 'list[dict]'",
     "_semantic_scoring_set": "(self) -> '_SemanticScoringSet | None'",
     "_sqlite_data_version": "(self) -> 'int | None'",
     "_sqlite_vector_search": "(self, query_embedding: 'list[float]', query_text: 'str', limit: 'int', mmr: 'bool' = True, tag_filter: 'list[str] | None' = None, relevance_filter: 'bool' = False) -> 'list[dict]'",
+    "_stamp_crew_lineage": "(self, named_store: 'str | None') -> 'None'",
     "_stamp_facets": "(self, item_id: 'str', facets: \"'memory_schema.MemoryFacets | None'\") -> 'None'",
     "_stored_similarity_scorer": "(query_emb: 'list[float] | None') -> 'Callable[[dict], float]'",
     "_touch_last_accessed": "(self, mem_ids: 'list[str]') -> 'None'",
-    "_try_embed": "(self, text: 'str', priority: 'int' = 1) -> 'list[float] | None'",
+    "_try_embed": "(self, text: 'str', priority: 'int' = 1, *, query: 'bool' = False) -> 'list[float] | None'",
     "_validate_key": "(self, key: 'str') -> 'str | None'",
     "_vector_commit": "(self, vector: 'list[float] | None', *, best_effort: 'bool' = False)",
     "_write_history": "(self, day: 'str', content: 'str') -> 'None'",
     "_write_meta": "(self, key: 'str', value: 'str') -> 'None'",
     "_write_meta_in_transaction": "(self, key: 'str', value: 'str') -> 'None'",
     "_write_semantic": "(self, key: 'str', value_json: 'str', confidence: 'float', source: 'str', *, metadata: 'dict | None' = None, expected_revision: 'int | None' = None, correction: 'record_meta.CorrectionEvidence | None' = None, _consolidation: 'bool' = False, defer_embedding: 'bool' = False, embedding: 'list[float] | None' = None, embedding_resolved: 'bool' = False, embedding_generation: 'int | None' = None, retirement_embedding: 'list[float] | None' = None, retirement_embedding_resolved: 'bool' = False, retirement_value_json: 'str | None' = None) -> 'str | None'",
+    "advance_consolidation_rotation": "(self, expected: 'str | None', new: 'str') -> 'bool'",
     "algorithm_version": "(self) -> 'str'",
     "append_history": "(self, entry: 'str') -> 'None'",
-    "apply_consolidation": "(self, *, source_id: 'str', session_key: 'str', source_total: 'int', result: 'dict', snapshot: 'dict', messages: 'list[dict]', facets: 'memory_schema.MemoryFacets | None' = None) -> 'dict'",
+    "apply_consolidation": "(self, *, source_id: 'str', session_key: 'str', source_total: 'int', result: 'dict', snapshot: 'dict', messages: 'list[dict]', facets: 'memory_schema.MemoryFacets | None' = None, kind_routing: 'KindRouting | None' = None, lesson_dedup_mode: 'str' = 'off') -> 'dict'",
+    "attach_export_facets": "(self, semantic: 'list[dict]', episodic: 'list[dict]') -> 'None'",
     "backfill_missing_embeddings": "(self, progress: \"'Callable[[int, int], None] | None'\" = None, *, pace: 'bool' = True, max_rows_per_kind: 'int | None' = None, should_stop: \"'Callable[[], bool] | None'\" = None) -> 'int'",
     "begin_space_change": "(self) -> 'None'",
     "build_faiss_index": "(self) -> 'int'",
     "close": "(self) -> 'None'",
     "consolidation_receipt": "(self, source_id: 'str') -> 'dict | None'",
+    "consolidation_rotation_cursor": "(self) -> 'str | None'",
     "count_by_facet": "(self, group_by: 'str', filters: 'Mapping[str, str] | None' = None, *, kind: 'str' = '') -> 'dict[str, int]'",
     "count_lessons": "(self) -> 'int'",
     "db": "(self) -> 'sqlite3.Connection'",
     "delete_episodic": "(self, mem_id: 'str', source: 'str' = 'user_explicit') -> 'bool'",
-    "delete_lesson": "(self, rule_substring: 'str', repo_scope: 'str | None' = None, *, exact: 'bool' = False) -> 'bool'",
-    "delete_semantic": "(self, key: 'str', source: 'str', *, expect_value_json: 'str | None' = None, superseded_by: 'str | None' = None, supersede_reason: 'str | None' = None) -> 'bool'",
+    "delete_lesson": "(self, rule_substring: 'str', repo_scope: 'str | None' = None, *, exact: 'bool' = False, keep_one: 'bool' = False) -> 'bool'",
+    "delete_semantic": "(self, key: 'str', source: 'str', *, expect_value_json: 'str | None' = None, refuse_source: 'str | None' = None, superseded_by: 'str | None' = None, supersede_reason: 'str | None' = None) -> 'bool'",
     "embed_episodic": "(self, text: 'str') -> 'list[float] | None'",
     "embed_lesson": "(self, rule: 'str') -> 'list[float] | None'",
     "embed_semantic": "(self, key: 'str', value: 'object') -> 'list[float] | None'",
     "embed_semantic_retirement": "(self, key: 'str', value_json: 'str') -> 'list[float] | None'",
     "embedding_repair_state": "(self, generation: 'str') -> 'tuple[bool, int]'",
     "find_contradiction_candidates": "(self, rule: 'str', threshold_low: 'float' = 0.4, threshold_high: 'float' = 0.85, rule_emb: 'list[float] | None' = None, repo_scope: 'str | None' = None) -> 'list[dict]'",
-    "get_all_semantic": "(self, limit: 'int | None' = None, offset: 'int' = 0, *, q: 'str' = '') -> 'list[dict]'",
+    "get_all_semantic": "(self, limit: 'int | None' = None, offset: 'int' = 0, *, q: 'str' = '', after_key: 'str | None' = None, exclude_lessons: 'bool' = False, consolidation_columns: 'bool' = False) -> 'list[dict]'",
     "get_context_preview": "(self, query_text: 'str' = '') -> 'dict'",
     "get_episodic_context": "(self, query_embedding: 'list[float] | None' = None, query_text: 'str' = '', cap: 'int' = 3000) -> 'str'",
     "get_episodic_list": "(self, limit: 'int' = 50, offset: 'int' = 0, tag_filter: 'list[str] | None' = None, *, q: 'str' = '') -> 'list[dict]'",
     "get_events": "(self, limit: 'int' = 50, offset: 'int' = 0) -> 'list[dict]'",
     "get_lessons": "(self, limit: 'int | None' = None, offset: 'int' = 0) -> 'list[dict]'",
-    "get_lessons_context": "(self, query_text: 'str' = '', cap: 'int' = 0, project_dir: 'str | Path | None' = None, *, recall_query: '_RecallQuery | None' = None, background: 'bool' = False, hard_cap: 'int' = 0, directive_budget: 'int' = 0, experience_budget: 'int' = 0) -> 'str'",
+    "get_lessons_context": "(self, query_text: 'str' = '', cap: 'int' = 0, project_dir: 'str | Path | None' = None, *, recall_query: '_RecallQuery | None' = None, background: 'bool' = False, hard_cap: 'int' = 0, directive_budget: 'int' = 0, experience_budget: 'int' = 0, authority_order: 'str' = 'off', lesson_fold: 'str' = 'off', relevance_rule: 'str' = 'off', lesson_topic_index: 'str' = 'off', exclude_keys: 'frozenset[str]' = frozenset()) -> 'str'",
     "get_preferences_context": "(self, query_text: 'str' = '', cap: 'int' = 0) -> 'str'",
     "get_rejection_stats": "(self) -> 'dict[str, int]'",
     "get_retired_episodic": "(self, limit: 'int' = 50, offset: 'int' = 0) -> 'list[dict]'",
     "get_semantic": "(self, key: 'str') -> 'dict | None'",
-    "get_semantic_context": "(self, query_text: 'str' = '', cap: 'int' = 1500, *, facts_only: 'bool' = False) -> 'str'",
+    "get_semantic_context": "(self, query_text: 'str' = '', cap: 'int' = 1500, *, facts_only: 'bool' = False, relevance_rule: 'str' = 'off') -> 'str'",
     "has_any_decodable_lesson": "(self) -> 'bool'",
     "has_any_lesson": "(self) -> 'bool'",
+    "duplicate_episode_id": "(self, text: 'str', *, exact_text: 'bool' = False) -> 'str | None'",
     "has_episodic_text": "(self, text: 'str') -> 'bool'",
     "has_pending_embeddings": "(self) -> 'bool'",
     "has_stored_embeddings": "(self) -> 'bool'",
@@ -382,30 +399,34 @@ _STORE_SIGNATURES = {
     "read_editable_history": "(self) -> 'str'",
     "read_history_entries": "(self, *, since: 'str | None' = None, limit: 'int' = 366, max_bytes: 'int' = 8388608) -> 'list[dict]'",
     "rebuild_memory_index": "(self) -> 'int'",
-    "recall": "(self, query_text: 'str', *, cap: 'int' = 3000, project_dir: 'str | Path | None' = None, keep: 'Callable[[list[dict]], list[dict] | None] | None' = None) -> 'dict'",
+    "recall": "(self, query_text: 'str', *, cap: 'int' = 3000, project_dir: 'str | Path | None' = None, keep: 'Callable[[list[dict]], list[dict] | None] | None' = None, conversation_id: 'str' = '', filters: 'RecallFilters | None' = None) -> 'dict'",
     "reconcile_embedding_space": "(self, signature: 'str', *, clear_when_unknown: 'bool' = False, force: 'bool' = False, rebuild_generation: 'str' = '') -> 'int'",
     "reconfigure": "(self, cfg: 'object') -> 'None'",
     "recorded_embedding_space": "(self) -> 'str | None'",
     "recorded_rebuild_generation": "(self) -> 'str'",
+    "reopen_if_wal_unlinked": "(self) -> 'None'",
     "replace_today_history": "(self, content: 'str', *, expected_baseline: 'str', validate_current: 'Callable[[str], None]') -> 'bool'",
     "restore_episodic": "(self, mem_id: 'str', source: 'str' = 'user_explicit') -> 'bool'",
     "rotate_events": "(self, max_rows: 'int' = 10000) -> 'int'",
     "save_faiss_index": "(self) -> 'None'",
-    "search_episodic": "(self, query_embedding: 'list[float] | None' = None, query_text: 'str' = '', limit: 'int' = 8, mmr: 'bool' = True, tag_filter: 'list[str] | None' = None, relevance_filter: 'bool' = False, *, recall_query: '_RecallQuery | None' = None) -> 'list[dict]'",
+    "score_consolidation_rows": "(self, rows: 'list[dict]', texts: 'list[str]', query_text: 'str', *, deadline: 'float | None' = None) -> 'list[float] | None'",
+    "search_episodic": "(self, query_embedding: 'list[float] | None' = None, query_text: 'str' = '', limit: 'int' = 8, mmr: 'bool' = True, tag_filter: 'list[str] | None' = None, relevance_filter: 'bool' = False, *, recall_query: '_RecallQuery | None' = None, conversation_id: 'str' = '', session_affinity: 'float' = 0.0, recency_boost: 'float' = 0.0) -> 'list[dict]'",
     "search_memory": "(self, query: 'str', *, limit: 'int' = 5) -> 'list[dict]'",
     "search_semantic": "(self, prefix: 'str') -> 'list[dict]'",
-    "seed_item_if_absent": "(self, item: 'Mapping[str, object]', *, source_store: 'str', source_id: 'str', kind: 'str') -> 'dict'",
+    "seed_item_if_absent": "(self, item: 'Mapping[str, object]', *, source_store: 'str', source_id: 'str', kind: 'str', metadata: 'Mapping[str, str] | None' = None, copy_job: 'str | None' = None, on_receipt: \"'Callable[[str, str, str], None] | None'\" = None, after_commit: \"'list[Callable[[], None]] | None'\" = None) -> 'dict'",
     "set_embedding_dim": "(self, dim: 'int') -> 'bool'",
     "set_semantic": "(self, key: 'str', value: 'object', confidence: 'float', source: 'str', *, facets: \"'memory_schema.MemoryFacets | None'\" = None, metadata: 'dict | None' = None, expected_revision: 'int | None' = None, correction: 'record_meta.CorrectionEvidence | None' = None, defer_embedding: 'bool' = False, embedding: 'list[float] | None' = None, embedding_resolved: 'bool' = False, embedding_generation: 'int | None' = None, retirement_embedding: 'list[float] | None' = None, retirement_embedding_resolved: 'bool' = False, retirement_value_json: 'str | None' = None) -> 'tuple[SemanticRejectCode, str] | None'",
-    "set_semantic_if_absent": "(self, key: 'str', value: 'object', confidence: 'float', source: 'str', *, facets: \"'memory_schema.MemoryFacets | None'\" = None) -> 'str'",
+    "set_semantic_if_absent": "(self, key: 'str', value: 'object', confidence: 'float', source: 'str', *, facets: \"'memory_schema.MemoryFacets | None'\" = None, metadata: 'dict | None' = None, before_commit: \"'Callable[[str], None] | None'\" = None, revive_forgotten: 'bool' = False, after_commit: \"'list[Callable[[], None]] | None'\" = None) -> 'str'",
     "space_generation": "(self) -> 'int'",
     "startup_lesson_query": "(self, query_text: 'str') -> '_RecallQuery'",
-    "turn_lessons": "(self, query_text: 'str', *, shown: 'Callable[[str], bool]', project_dir: 'str | Path | None' = None, max_rows: 'int', max_chars: 'int', render_lesson: 'Callable[[str], str] | None' = None) -> 'list[tuple[str, str]]'",
+    "turn_lessons": "(self, query_text: 'str', *, shown: 'Callable[[str], bool]', project_dir: 'str | Path | None' = None, max_rows: 'int', max_chars: 'int', render_lesson: 'Callable[[str], str] | None' = None, facts: 'dict[str, dict[str, str]] | None' = None) -> 'list[tuple[str, str]]'",
+    "update_lesson_applies": "(self, rule: 'str', repo_scope: 'str | None' = None, *, current: 'str', applies: 'str') -> 'str'",
+    "update_lesson_trigger": "(self, rule: 'str', repo_scope: 'str | None' = None, *, trigger: 'Mapping[str, str] | None') -> 'str'",
     "validate_semantic": "(self, key: 'str', value: 'object', confidence: 'float', source: 'str', *, value_json: 'str | None' = None) -> 'tuple[SemanticRejectCode, str] | None'",
     "with_record_metadata": "(self, rows: 'list[dict]') -> 'list[dict]'",
-    "write_episodic": "(self, text: 'str', embedding: 'list[float] | None' = None, conversation_id: 'str' = '', tags: 'list[str] | None' = None, importance: 'float' = 0.5, source: 'str' = 'consolidation', *, preserve_existing: 'bool' = False, defer_embedding: 'bool' = False, embedding_resolved: 'bool' = False, embedding_generation: 'int | None' = None, facets: \"'memory_schema.MemoryFacets | None'\" = None, metadata: 'dict | None' = None) -> 'bool'",
-    "write_episodic_outcome": "(self, text: 'str', embedding: 'list[float] | None' = None, conversation_id: 'str' = '', tags: 'list[str] | None' = None, importance: 'float' = 0.5, source: 'str' = 'consolidation', *, preserve_existing: 'bool' = False, defer_embedding: 'bool' = False, embedding_resolved: 'bool' = False, embedding_generation: 'int | None' = None, facets: \"'memory_schema.MemoryFacets | None'\" = None, metadata: 'dict | None' = None) -> \"'EpisodicWriteOutcome'\"",
-    "write_lesson": "(self, rule: 'str', category: 'str' = 'knowledge', negative: 'str | None' = None, source: 'str' = 'user_explicit', rule_emb: 'list[float] | None' = None, rule_emb_generation: 'int | None' = None, repo_scope: 'str | None' = None, *, applies: 'str | None' = None, rule_emb_resolved: 'bool' = False, defer_backfills: 'bool' = False, facets: \"'memory_schema.MemoryFacets | None'\" = None) -> 'LessonWriteResult'",
+    "write_episodic": "(self, text: 'str', embedding: 'list[float] | None' = None, conversation_id: 'str' = '', tags: 'list[str] | None' = None, importance: 'float' = 0.5, source: 'str' = 'consolidation', *, preserve_existing: 'bool' = False, defer_embedding: 'bool' = False, embedding_resolved: 'bool' = False, embedding_generation: 'int | None' = None, facets: \"'memory_schema.MemoryFacets | None'\" = None, metadata: 'dict | None' = None, before_commit: \"'Callable[[str], None] | None'\" = None, after_commit: \"'list[Callable[[], None]] | None'\" = None, exact_text: 'bool' = False) -> 'bool'",
+    "write_episodic_outcome": "(self, text: 'str', embedding: 'list[float] | None' = None, conversation_id: 'str' = '', tags: 'list[str] | None' = None, importance: 'float' = 0.5, source: 'str' = 'consolidation', *, preserve_existing: 'bool' = False, defer_embedding: 'bool' = False, embedding_resolved: 'bool' = False, embedding_generation: 'int | None' = None, facets: \"'memory_schema.MemoryFacets | None'\" = None, metadata: 'dict | None' = None, before_commit: \"'Callable[[str], None] | None'\" = None, after_commit: \"'list[Callable[[], None]] | None'\" = None, exact_text: 'bool' = False) -> \"'EpisodicWriteOutcome'\"",
+    "write_lesson": "(self, rule: 'str', category: 'str' = 'knowledge', negative: 'str | None' = None, source: 'str' = 'user_explicit', rule_emb: 'list[float] | None' = None, rule_emb_generation: 'int | None' = None, repo_scope: 'str | None' = None, *, applies: 'str | None' = None, rule_emb_resolved: 'bool' = False, facets: \"'memory_schema.MemoryFacets | None'\" = None, written_by: 'Mapping[str, str] | None' = None, source_ref: 'str | None' = None) -> 'LessonWriteResult'",
 }
 
 #: Every name ``kiro_crew.vector_memory`` itself bound (definitions, not imports),
@@ -420,7 +441,7 @@ _EMPTY_VALUE_JSON _EPISODIC_LONG_TEXT_CHARS _EPISODIC_LONG_TEXT_THRESHOLD
 _EPISODIC_RELEVANCE_THRESHOLD _EPISODIC_SCORING_MAX_BYTES _EPISODIC_TEXT_MAX
 _EPISODIC_TEXT_MIN _EmbeddingVector _EpisodicScoringSet _FAISS_FILE _FAISS_SAVE_INTERVAL
 _HAS_FAISS _HAS_NUMPY _KEY_PATTERN _LESSON_NEGATIVE_SEP _LESSON_WROTE_OUTCOMES
-_MAX_AUDITED_REJECTS _MAX_BACKFILLS_PER_CALL _MAX_EVENTS _MAX_KEY_LEN
+_MAX_AUDITED_REJECTS _MAX_EVENTS _MAX_KEY_LEN
 _MAX_PROMOTION_REFUSED _MAX_SQL_PARAMS _MAX_VALUE_BYTES _MEMORY_META_TABLE _MIGRATIONS
 _MMR_LAMBDA _MMR_MAX_POOL _PREFS_OMISSION_NOTICE _ROW_STEM_CACHE_SIZE _ReadCounters
 _RecallQuery _RecallSpaceChanged _SCHEMA_V1 _SECURITY_REJECT_CODES _SEMANTIC_SCORING_MAX_BYTES
@@ -500,9 +521,10 @@ def _load_probe(tmp_path: Path, name: str, source: str):
     return module, path
 
 
-class TestSurface:
-    def test_the_runtime_package_holds_exactly_the_composed_modules(self) -> None:
-        assert set(_runtime_sources()) == RUNTIME_MODULES
+class TestSurface(
+    composition_contract_checks.TheRuntimePackageHoldsExactlyTheComposedModules,
+    composition_contract_checks.ThePackageShipsWithTheWheel,
+):
 
     def test_every_store_member_keeps_its_name_and_kind(self) -> None:
         current: dict[str, list[str]] = {}
@@ -550,19 +572,11 @@ class TestSurface:
         public += _IMPORTED_PUBLIC_NAMES
         assert [name for name in public if not hasattr(probe, name)] == []
 
-    def test_the_package_ships_with_the_wheel(self) -> None:
-        """``packages = find:`` (not ``find_namespace:``) only ships a directory that
-        carries an ``__init__.py``; an editable install would import it anyway."""
-        import configparser
 
-        config = configparser.ConfigParser()
-        config.read(FACADE_PATH.parents[2] / "setup.cfg", encoding="utf-8")
-        assert config.get("options", "packages").strip() == "find:"
-        assert config.get("options.packages.find", "where").strip() == "src"
-        assert (RUNTIME_DIR / "__init__.py").is_file()
-
-
-class TestPlacement:
+class TestPlacement(
+    composition_contract_checks.NoRuntimeModuleReadsASeamAsABareGlobal,
+    composition_contract_checks.NoRuntimeModuleDefinesAnAsyncFunction,
+):
     """The rules that keep a facade patch effective once the code has moved."""
 
     @staticmethod
@@ -663,16 +677,11 @@ class TestPlacement:
     def _bare_seam_loads(source: str) -> list[str]:
         """Seam reads inside a function that a patch of the facade would miss.
 
-        A runtime function reads a seam as ``vm.<name>`` (or binds a local from it).
-        Three spellings bypass that: a bare global ``np`` or ``_now_iso``, which is the
-        module's own binding; a function-local import of a seam, under its own name or
-        an alias (``import time``, ``from datetime import datetime as when``), which
-        reads the real object; and a seam read through a sibling owner module
-        (``_text_scoring._ROW_STEM_CACHE_SIZE``), which reads that owner's copy. Every
-        function counts, class methods and nested classes included;
-        the one allowed import is the facade itself (``from kiro_crew import
-        vector_memory``). Module-level code runs once, at import, and is out of
-        scope here.
+        Seams must be read as ``vm.<name>``. Flagged: a bare global ``np``/``_now_iso``, a
+        function-local import of a seam (``import time``, ``... as when``), and a read
+        through a sibling (``_text_scoring._ROW_STEM_CACHE_SIZE``). The facade import
+        (``from kiro_crew import vector_memory``) is allowed; module-level code is out
+        of scope.
         """
         seams = _facade_seams()
         tree = ast.parse(source)
@@ -728,14 +737,6 @@ class TestPlacement:
                     hits.append(f"{node.lineno}: {node.value.id}.{node.attr}")
         return sorted(hits, key=lambda hit: (int(hit.split(":")[0]), hit))
 
-    def test_no_runtime_module_reads_a_seam_as_a_bare_global(self) -> None:
-        offenders = {
-            stem: hits
-            for stem, source in _runtime_sources().items()
-            if (hits := self._bare_seam_loads(source))
-        }
-        assert offenders == {}
-
     def test_the_seam_scan_catches_a_planted_bare_read(self) -> None:
         planted = (
             "WIDTH = _ROW_STEM_CACHE_SIZE\n"
@@ -781,12 +782,6 @@ class TestPlacement:
             module = _runtime_module(stem)
             if "logger" in vars(module):
                 assert module.logger is logging.getLogger(STORE_LOGGER)
-
-    def test_no_runtime_module_defines_an_async_function(self) -> None:
-        for stem, source in _runtime_sources().items():
-            assert not [
-                n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.AsyncFunctionDef)
-            ], stem
 
     def test_the_seam_scan_catches_a_seam_read_through_a_sibling_module(self) -> None:
         planted = (

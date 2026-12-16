@@ -15,6 +15,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _BUNDLED_PLATFORMS = (
     "linux_x86_64",
     "linux_aarch64",
+    "linux_aarch64_dotprod",
     "macos_arm64",
     "macos_x86_64",
     "win_amd64",
@@ -103,7 +104,7 @@ class TestDropInheritedLibPath:
         # Silent: the prelude runs before logging is configured, so it records
         # the removal and leaves the one INFO line to the loader. Asserted at
         # DEBUG so a record emitted here would be caught whatever its level.
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.pathname == llama_lib_path.__file__] == []
         assert llama_lib_path._dropped_inherited_unreported is True
 
     def test_operator_override_is_left_untouched(self, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -32,6 +32,7 @@ RULE = ROOT / "semgrep" / "mock-pid-allocatable.yaml"
 FIXTURE = ROOT / "semgrep-tests" / "mock-pid-allocatable.py"
 SEMGREPIGNORE = ROOT / ".semgrepignore"
 CODE_REVIEW = ROOT / ".github" / "workflows" / "code-review.yml"
+HISTORY_SCRIPT = ROOT / ".github" / "scripts" / "code-review-history.sh"
 UNALLOCATABLE_PID_SUITE = ROOT / "test" / "test_update_provider.py"
 
 RULE_ID = "kirocrew.mock-pid-allocatable"
@@ -75,9 +76,9 @@ class TestTheRuleAndItsFixturesStayPaired:
         An unscoped rule would flag those too, and would be removed within a
         week, taking the gate with it.
 
-        The built-in include is recursive because those suites are not all one
-        level down: aws_control/crew/packaging/tests is collected like any other
-        and a single-star include reads past it, which is the same
+        The built-in include is recursive because a suite need not sit one level
+        down: a ``tests`` package inside an app's subpackage is collected like any
+        other and a single-star include reads past it, which is the same
         partial-coverage gap this rule exists to close.
         """
         include = _rule_body()["paths"]["include"]
@@ -135,9 +136,15 @@ class TestTheScanStaysDiffScoped:
 
     def test_the_diff_base_is_the_merge_base(self) -> None:
         """A base-branch tip would read sibling commits as this branch's own work."""
-        resolvers = [run for run in _sast_run_steps() if "MERGE_BASE" in run]
+        steps = yaml.safe_load(CODE_REVIEW.read_text(encoding="utf-8"))["jobs"]["sast"]["steps"]
+        resolvers = [step for step in steps if step.get("id") == "diffbase"]
         assert len(resolvers) == 1, f"expected one diff-base step, found {len(resolvers)}"
-        assert "git merge-base" in resolvers[0]
+        assert resolvers[0]["run"].strip() == f"bash {HISTORY_SCRIPT.relative_to(ROOT).as_posix()}"
+        script = HISTORY_SCRIPT.read_text(encoding="utf-8")
+        assert 'merge_base="$(git merge-base "$base_now" "$HEAD_SHA")"' in script
+        assert 'echo "sha=$merge_base" >> "$GITHUB_OUTPUT"' in script
+        (scan,) = [step for step in steps if "semgrep scan" in str(step.get("run"))]
+        assert scan["env"]["SEMGREP_BASELINE_REF"] == "${{ steps.diffbase.outputs.sha }}"
 
     def test_the_rule_tests_run_on_the_fixtures(self) -> None:
         harness = [run for run in _sast_run_steps() if "--test" in run]

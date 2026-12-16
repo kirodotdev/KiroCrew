@@ -57,6 +57,11 @@ from source_corpus import (
     unreadable_files,
 )
 
+# Kept in a tree_scan group (300 s, test/conftest.py): the walk ratchet already filters
+# on its narrowest necessary text, ``walk(`` and ``.parent``, which ``ast.walk`` and
+# ``Path(__file__)`` put in most test modules.
+pytestmark = pytest.mark.xdist_group(name="tree_scan_source_corpus")
+
 #: The tree is ~1250 modules. A floor well under that catches the failure that
 #: matters -- a corpus that came back empty or nearly so -- without turning an
 #: ordinary file addition or deletion into a test edit.
@@ -630,13 +635,13 @@ class TestTheCheckoutEnumeration:
         )
         monkeypatch.setattr(source_corpus, "repo_root", lambda: tmp_path)
         monkeypatch.setattr(source_corpus, "subprocess", no_git)
-        repo_files.cache_clear()
+        source_corpus._repo_files_under.cache_clear()
         try:
             found = repo_files()
         finally:
-            # The cache is keyed on nothing, so a tmp_path answer left in it would
-            # be served to every later gate on this worker.
-            repo_files.cache_clear()
+            # The memo is keyed on the root, so this answer is never served for the
+            # checkout; clearing it frees the one slot for the checkout's list.
+            source_corpus._repo_files_under.cache_clear()
         assert [p.relative_to(tmp_path).as_posix() for p in found] == ["src/shipped.py"]
 
     def test_a_refusing_git_in_a_real_checkout_raises_instead_of_walking(
@@ -661,12 +666,12 @@ class TestTheCheckoutEnumeration:
         )
         monkeypatch.setattr(source_corpus, "repo_root", lambda: tmp_path)
         monkeypatch.setattr(source_corpus, "subprocess", refusing)
-        repo_files.cache_clear()
+        source_corpus._repo_files_under.cache_clear()
         try:
             with pytest.raises(RuntimeError, match="not a git repository"):
                 repo_files()
         finally:
-            repo_files.cache_clear()
+            source_corpus._repo_files_under.cache_clear()
 
     def test_the_runs_own_temp_files_are_not_the_checkout(self, tmp_path, monkeypatch):
         """A temp root under the checkout is the HOST's layout, not the tree.
@@ -723,12 +728,33 @@ class TestTheCheckoutEnumeration:
         plant("tmp/kept.py")
 
         monkeypatch.setattr(source_corpus, "repo_root", lambda: tmp_path)
-        repo_files.cache_clear()
+        source_corpus._repo_files_under.cache_clear()
         try:
             found = [p.relative_to(tmp_path).as_posix() for p in repo_files()]
         finally:
-            repo_files.cache_clear()
+            source_corpus._repo_files_under.cache_clear()
         assert found == ["src/shipped.py", "src/unstaged.py", "tmp/kept.py"]
+
+    def test_a_repointed_root_is_answered_for_itself_not_from_the_memo(self, tmp_path, monkeypatch):
+        """The memo is kept across ``tree_scan`` groups, so it must be keyed on the root.
+
+        With the checkout's list already memoised, a test that points ``repo_root``
+        at another checkout and does not clear anything still gets that checkout's
+        files, and the checkout gets its own list back afterwards.
+        """
+        checkout = repo_files()
+        assert Path(source_corpus.__file__).resolve() in checkout
+        _plant_nested_checkout(tmp_path)
+        no_git = types.SimpleNamespace(
+            run=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("git")),
+            SubprocessError=subprocess.SubprocessError,
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(source_corpus, "repo_root", lambda: tmp_path)
+            patch.setattr(source_corpus, "subprocess", no_git)
+            found = [p.relative_to(tmp_path).as_posix() for p in repo_files()]
+        assert found == ["src/shipped.py"]
+        assert repo_files() == checkout
 
 
 class TestNoGateEnumeratesTheCheckoutByWalking:

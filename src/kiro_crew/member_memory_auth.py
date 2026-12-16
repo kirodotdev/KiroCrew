@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import time
+import weakref
 from dataclasses import dataclass
 from typing import Any
 
@@ -236,9 +237,15 @@ class LocalOwnerProvenance:
     owner token minted by an app is attributed to that app. It is NOT a token
     claim: an ``app``-scoped token is refused by the owner-dashboard check, so
     carrying it in the token would withdraw the capability this admission grants.
+
+    ``basis`` names the leg that admitted the caller, from a fixed vocabulary
+    (:func:`_host_process_basis`, or ``spawned-app``), so the mint's success row
+    tells an operator's mint from one no host check verified. It is recorded,
+    never minted into a token.
     """
 
     app: str | None = None
+    basis: str = ""
 
 
 def local_owner_bootstrap_provenance(request: Any) -> LocalOwnerProvenance | None:
@@ -262,12 +269,21 @@ def local_owner_bootstrap_provenance(request: Any) -> LocalOwnerProvenance | Non
             # decides admission exactly as it does for a caller no backend owns.
             app = None
         if app:
-            return LocalOwnerProvenance(app=str(app))
+            return LocalOwnerProvenance(app=str(app), basis="spawned-app")
         if _verified_host_process(pid):
-            return LocalOwnerProvenance()
+            return LocalOwnerProvenance(basis=_host_process_basis())
         return None
     except Exception:
         return None
+
+
+def _host_process_basis() -> str:
+    """The audit name of the host-process leg :func:`_verified_host_process` ran."""
+    return {
+        "linux": "linux-namespace-match",
+        "darwin": "darwin-unsandboxed",
+        "win32": "win32-unverified",
+    }.get(sys.platform, "unknown")
 
 
 def local_owner_bootstrap_allowed(request: Any) -> bool:
@@ -278,7 +294,12 @@ def local_owner_bootstrap_allowed(request: Any) -> bool:
 def _verified_host_process(pid: int) -> bool:
     """Require an ordinary host process for the local owner-token bootstrap."""
     if sys.platform == "linux":
-        return platform_compat.process_namespaces_match(pid, os.getpid()) is True
+        match = platform_compat.process_namespaces_match(pid, os.getpid())
+        if match is None:
+            match = platform_compat.process_mount_namespaces_match_without_user_namespaces(
+                pid, os.getpid()
+            )
+        return match is True
     if sys.platform == "darwin":
         return platform_compat.process_is_sandboxed(pid) is False
     return sys.platform == "win32"
@@ -296,6 +317,13 @@ def _gateway_spawned_app_backend(pid: int) -> str | None:
     except Exception:
         return None
     return spawned_backend_owner(pid)
+
+
+# (pid, start id) per live loopback TCP connection: the transport key dies with the
+# connection, and a pid whose start id changed (recycled) is resolved again.
+_TCP_PEER_BY_TRANSPORT: weakref.WeakKeyDictionary[Any, tuple[int, str]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _request_peer_pid(request: Any) -> int | None:
@@ -327,5 +355,12 @@ def _request_peer_pid(request: Any) -> int | None:
         resolve_tcp = getattr(platform_compat, "get_tcp_peer_pid", None)
         if resolve_tcp is None:
             return None
+        cached = _TCP_PEER_BY_TRANSPORT.get(transport)
+        if cached is not None and platform_compat.get_process_start_id(cached[0]) == cached[1]:
+            return cached[0]
         pid = resolve_tcp(server[:2], client[:2])
+        if isinstance(pid, int) and not isinstance(pid, bool):
+            start_id = platform_compat.get_process_start_id(pid)
+            if start_id:
+                _TCP_PEER_BY_TRANSPORT[transport] = (pid, start_id)
     return pid if isinstance(pid, int) and not isinstance(pid, bool) else None

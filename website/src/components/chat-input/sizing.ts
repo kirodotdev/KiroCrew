@@ -1,17 +1,21 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { markComposerResize } from '../../utils/composerResize'
-import { safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
 import { usePointerDrag } from '../../hooks/usePointerDrag'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
+import { useKeyboardLift } from '../../hooks/useKeyboardLift'
+import { KeyboardChatViewportContext } from '../../hooks/useKeyboardChatViewport'
+import { afterSlide, forgetAfterSlide, slideHeld } from '../../utils/panelSlide'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /* The composer's height: the content-driven autosize (measured on an
    off-screen twin), the persisted drag-to-resize preference, and the strips
    stacked above the textarea that the drag floor and the transient
    adjustment both count. */
 const INPUT_MIN_H = 44
-const INPUT_DEFAULT_MAX_H = 140
-const INPUT_PREFILL_MAX_H = 320
+export const INPUT_DEFAULT_MAX_H = 140
+export const INPUT_PREFILL_MAX_H = 320
 export const INPUT_DRAG_MIN_H = 93
 const INPUT_DRAG_MAX_RATIO = 0.5
 const INPUT_HEIGHT_LS_KEY = 'mc-input-height'
@@ -42,6 +46,13 @@ function effectiveVh(): number {
 const TWIN_OFFSCREEN_PX = '-99999px'
 
 let measureTwin: HTMLTextAreaElement | null = null
+
+/** Test seam: the next measure builds its twin again, as at load. */
+function __resetMeasureTwinForTests(): void {
+  measureTwin?.remove()
+  measureTwin = null
+}
+registerModuleStateReset(__resetMeasureTwinForTests)
 
 /** Content height of `el`'s value, measured without mutating `el`. */
 function measuredContentHeight(el: HTMLTextAreaElement): number {
@@ -126,19 +137,32 @@ function measuredContentHeight(el: HTMLTextAreaElement): number {
  *  corrected. That is what makes the drag handle's double-click reset work
  *  without a measurement — it clears the inline height while the value stays
  *  put, so the cached height is both still correct and no longer applied. */
-const lastMeasured = new WeakMap<HTMLTextAreaElement, { inputs: string; height: string }>()
+const lastMeasured = new WeakMap<HTMLTextAreaElement, { inputs: string; height: string; width: number }>()
+
+/** Whether `el`'s current height was measured at a width other than its
+ *  current one, or was never measured. The width observer asks this instead of
+ *  comparing against the width it last saw, because measurements also run
+ *  outside the observer. An effect that runs while the layout is briefly
+ *  narrower measures at that narrow width. When the layout is restored before
+ *  the next rendering step, the observer never sees that width. A placeholder
+ *  measured at a near-zero width reaches the 140px cap, and without this check
+ *  the empty box would keep that height once the width returns. */
+function measuredAtOtherWidth(el: HTMLTextAreaElement): boolean {
+  const memo = lastMeasured.get(el)
+  return memo === undefined || memo.width !== el.clientWidth
+}
 
 /** Auto-size textarea to fit content (only when not manually sized).
  *
  *  The measurement happens on an off-screen twin (see `measuredContentHeight`),
  *  so this function's only write to the live element is its FINAL height.
  *
- *  `parked` is a hard precondition, not an optimisation. Voice hold mode and the
- *  dictation panel both keep the textarea mounted inside an `sr-only` box (value,
- *  caret and IME state have to survive the swap), and `sr-only` is a 1px clip — a
- *  textarea one pixel wide reports a `scrollHeight` of the better part of a
- *  viewport, which this function would then clamp to `cap` and WRITE BACK as an
- *  inline height. That height outlives the parking (nothing re-measures until
+ *  `parked` is a hard precondition, not an optimisation. Voice hold mode keeps
+ *  the textarea mounted inside an `sr-only` box (value, caret and IME state have
+ *  to survive the swap), and `sr-only` is a 1px clip — a textarea one pixel wide
+ *  reports a `scrollHeight` of the better part of a viewport, which this function
+ *  would then clamp to `cap` and WRITE BACK as an inline height. That height
+ *  outlives the parking (nothing re-measures until
  *  `value` changes again), so a single voice round-trip left the composer stuck
  *  at the 140px ceiling with an empty box, on a surface whose only way to shrink
  *  it — the drag handle's double-click — does not exist under a finger. */
@@ -166,14 +190,15 @@ function applyHeight(
   // `measuredContentHeight`), so a placeholder swap changes the height too.
   // `value` last — it is user text and may itself contain the delimiter, so no
   // content can forge a boundary against the fields in front of it.
-  const inputs = [el.clientWidth, cap, el.placeholder, el.value].join('\u0000')
+  const width = el.clientWidth
+  const inputs = [width, cap, el.placeholder, el.value].join('\u0000')
   const memo = lastMeasured.get(el)
   let next: string
   if (memo !== undefined && memo.inputs === inputs) {
     next = memo.height
   } else {
     next = Math.max(INPUT_MIN_H, Math.min(measuredContentHeight(el), cap)) + 'px'
-    lastMeasured.set(el, { inputs, height: next })
+    lastMeasured.set(el, { inputs, height: next, width })
   }
   if (next !== prev) {
     el.style.height = next
@@ -208,7 +233,7 @@ export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessions
   /** The persisted drag-to-resize preference. Read `manualHeight` below instead —
    *  this is the raw stored value and is not what the composer renders at. */
   const [manualHeightPref, setManualHeight] = useState<number | null>(() => {
-    const saved = localStorage.getItem(INPUT_HEIGHT_LS_KEY)
+    const saved = safeGetItem(INPUT_HEIGHT_LS_KEY)
     const n = saved ? parseInt(saved, 10) : NaN
     return !isNaN(n) && n >= INPUT_MIN_H ? n : null
   })
@@ -285,7 +310,7 @@ export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessions
     onMove: ({ y }) => {
       if (!dragging.current || !wrapperRef.current) return
       // Account for CSS zoom/scale on #root
-      const scale = parseInt(localStorage.getItem('mc-zoom') || '100', 10) / 100
+      const scale = parseInt(safeGetItem('mc-zoom') || '100', 10) / 100
       const maxH = effectiveVh() * INPUT_DRAG_MAX_RATIO
       const delta = (dragStartY.current - y) / scale
       const h = Math.min(maxH, Math.max(dragMinHRef.current, dragStartH.current + delta))
@@ -311,7 +336,7 @@ export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessions
 
   const resetHeight = useCallback(() => {
     setManualHeight(null)
-    localStorage.removeItem(INPUT_HEIGHT_LS_KEY)
+    safeRemoveItem(INPUT_HEIGHT_LS_KEY)
     if (wrapperRef.current) { wrapperRef.current.style.height = ''; wrapperRef.current.style.maxHeight = '' }
   }, [wrapperRef])
 
@@ -330,18 +355,34 @@ export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessions
   return { manualHeight, setManualHeight, isTouch, dragging, dragMinHRef, inputResize, resizeHandleLifecycleRef, resetHeight }
 }
 
-/** The strips stacked above the textarea (staged files and folders, session
- *  refs): their measured heights, the drag floor they raise, and the manual
- *  height's transient adjustment when one appears or leaves. */
-export function useStripHeights({ pendingFilesCount, pendingDirsCount, hasSessionRefs, setManualHeight, dragMinHRef }: {
+/**
+ * Inside KeyboardChatViewport, the shared height already clears the keyboard.
+ * Only standalone composers need their own extra padding.
+ * ChatInput also uses that padding value to keep the shelf fade above the keyboard.
+ */
+export function useInputAreaKeyboardLift() {
+  const inputAreaRef = useRef<HTMLDivElement>(null)
+  const managed = useContext(KeyboardChatViewportContext)
+  const keyboardLift = useKeyboardLift(inputAreaRef, !managed)
+  return { inputAreaRef, keyboardLift }
+}
+
+/** The strips stacked above the textarea (the terminal-mode header, the
+ *  attachment tray of staged files, folders and running uploads, session refs): their measured heights, the drag floor they raise,
+ *  and the manual height's transient adjustment when one appears or leaves. */
+export function useStripHeights({ terminalActive, pendingFilesCount, pendingDirsCount, hasSessionRefs, uploadsRunning, setManualHeight, dragMinHRef }: {
+  /** A leading `!` has put the composer in terminal mode, which mounts its header row. */
+  terminalActive: boolean
   pendingFilesCount: number
   pendingDirsCount: number
   hasSessionRefs: boolean
+  uploadsRunning: boolean
   setManualHeight: (update: (h: number | null) => number | null) => void
   dragMinHRef: React.MutableRefObject<number>
 }) {
   const [fileStripRef, fileStripH] = useMeasuredHeight<HTMLDivElement>()
   const [sessionStripRef, sessionStripH] = useMeasuredHeight<HTMLDivElement>()
+  const [terminalHeaderRef, terminalHeaderH] = useMeasuredHeight<HTMLDivElement>()
   /** Combined height of every strip currently stacked above the textarea,
    *  MEASURED rather than predicted from the strips' Tailwind classes. The
    *  manual-resize floor and the transient height adjustment below both work off
@@ -354,7 +395,7 @@ export function useStripHeights({ pendingFilesCount, pendingDirsCount, hasSessio
    *  is simply taller when measured, instead of needing a second predicted
    *  height, which is how the third constant came to exist in the first place.
    */
-  const stripH = fileStripH + sessionStripH
+  const stripH = terminalHeaderH + fileStripH + sessionStripH
   /** Whether `stripH` describes what is actually on screen right now.
    *
    *  A measured height arrives one commit AFTER the strip mounts: the ref
@@ -364,15 +405,15 @@ export function useStripHeights({ pendingFilesCount, pendingDirsCount, hasSessio
    *  on every mount that already had something staged. Waiting for a mounted
    *  strip to report a non-zero box makes the first value a BASELINE rather
    *  than a change. */
-  const stripsMounted = pendingFilesCount > 0 || pendingDirsCount > 0 || hasSessionRefs
+  const stripsMounted = terminalActive || pendingFilesCount > 0 || pendingDirsCount > 0 || hasSessionRefs || uploadsRunning
   const stripHSettled = stripsMounted ? stripH > 0 : stripH === 0
   const prevStripH = useRef<number | null>(null)
   const dragMinH = INPUT_DRAG_MIN_H + stripH
   dragMinHRef.current = dragMinH
   // Adjust height transiently when a strip appears/disappears (not persisted —
-  // staged files and session refs are both session-scoped). Diffing the TOTAL
-  // rather than a per-strip boolean keeps the arithmetic correct when both
-  // strips change in the same commit (e.g. send clears files and refs at once).
+  // terminal mode, staged files, session refs and uploads are session-scoped). Diffing the
+  // TOTAL keeps the arithmetic correct when several strips change in the
+  // same commit (e.g. an upload completes and stages its file).
   useLayoutEffect(() => {
     if (!stripHSettled) return
     const prev = prevStripH.current
@@ -383,13 +424,13 @@ export function useStripHeights({ pendingFilesCount, pendingDirsCount, hasSessio
     setManualHeight(h => h !== null ? Math.max(INPUT_DRAG_MIN_H, h + (stripH - prev)) : h)
   }, [stripH, stripHSettled, setManualHeight])
 
-  return { fileStripRef, sessionStripRef, stripH }
+  return { terminalHeaderRef, fileStripRef, sessionStripRef, stripH }
 }
 
 /** Content-driven height for the textarea: every re-measure, and the paste
  *  mirror's scroll sync that follows one. Takes `textareaParked` from the voice
  *  hooks, which is why the composer calls this after them. */
-export function useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, manualHeight, dragging, textareaParked, activePlaceholder }: {
+export function useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, manualHeight, dragging, textareaParked, activePlaceholder, boxMounted = true }: {
   inputRef: React.RefObject<HTMLTextAreaElement>
   mirrorRef: React.RefObject<HTMLDivElement>
   value: string
@@ -398,6 +439,12 @@ export function useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, m
   dragging: React.MutableRefObject<boolean>
   textareaParked: boolean
   activePlaceholder: string
+  /** Whether the box that holds the textarea is mounted. The composer unmounts
+   *  the box for the approval ghost and for a collapse, and the box mounts a new
+   *  textarea when it returns. The effects below read `inputRef` only when a dep
+   *  changes, so this dep makes them measure the new textarea and move the width
+   *  observer onto it from the detached one. */
+  boxMounted?: boolean
 }) {
   /** Mirrors `textareaParked` for the handlers that read it at event time (the
    *  input handler, the width observer). Assigned during render, so it is
@@ -412,6 +459,11 @@ export function useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, m
 
   // Auto-resize textarea to fit content.
   const lastMeasuredValueRef = useRef(value)
+  // The first measurement after mount waits for the next frame: measuring
+  // reads layout, and inside the commit that mounts the composer (opening a
+  // session) that forces a layout of the whole page. The frame runs before
+  // the first paint, so the box is never drawn at the wrong height.
+  const firstMeasureRef = useRef(true)
   useEffect(() => {
     // A changed value here was set by the parent (the user's own edits already
     // followed the caret in handleInput); an unchanged one means the cap, the
@@ -419,8 +471,14 @@ export function useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, m
     // in. See `applyHeight` for why only the former must not follow the caret.
     const valueChanged = lastMeasuredValueRef.current !== value
     lastMeasuredValueRef.current = value
-    if (inputRef.current && !dragging.current) applyHeight(inputRef.current, manualHeight, prefillHint, textareaParked, !valueChanged)
-  }, [value, prefillHint, manualHeight, textareaParked, inputRef, dragging])
+    const measure = () => {
+      if (inputRef.current && !dragging.current) applyHeight(inputRef.current, manualHeight, prefillHint, textareaParked, !valueChanged)
+    }
+    if (!firstMeasureRef.current) { measure(); return }
+    firstMeasureRef.current = false
+    const frame = requestAnimationFrame(measure)
+    return () => cancelAnimationFrame(frame)
+  }, [value, prefillHint, manualHeight, textareaParked, boxMounted, inputRef, dragging])
 
   // A pre-filled prompt is read from its first line. When the seed REPLACES what
   // the box held, a box that was scrolled for the previous text keeps that
@@ -448,24 +506,36 @@ export function useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, m
   // the height it had at the old width and clipped the placeholder's second
   // line mid-glyph on the Members DM thread (issue #9979, finding 4).
   // Width ONLY: the observer also fires for the height `applyHeight` itself
-  // writes, and re-running on that would measure for nothing (the memo makes it
-  // a no-op, but the guard makes the intent legible). `dragging` and `parked`
-  // are the same preconditions the two call sites above honour.
+  // writes, and re-running on that would measure for nothing. The width it
+  // compares with is the one the current height was measured at
+  // (`measuredAtOtherWidth`), not the one the observer last saw. `dragging` and
+  // `parked` are the same preconditions the two call sites above honour.
+  // The height is written on the NEXT frame, never inside the callback: a
+  // write there resizes the very element this observer watches, so the engine
+  // owes it a second delivery in the same frame. WebKit reports that as
+  // "ResizeObserver loop completed with undelivered notifications", and the
+  // crewmate composer hit it on every one-row -> two-row flip, where the
+  // textarea's width changes with the box's shape.
   useEffect(() => {
     const el = inputRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    let lastWidth = el.clientWidth
-    const ro = new ResizeObserver(() => {
-      const width = el.clientWidth
-      if (width === lastWidth) return
-      lastWidth = width
+    let frame = 0
+    const remeasure = () => {
       if (!dragging.current) applyHeight(el, manualHeight, prefillHint, parkedRef.current, true)
+    }
+    const ro = new ResizeObserver(() => {
+      if (!measuredAtOtherWidth(el)) return
+      cancelAnimationFrame(frame)
+      // A side panel sliding resizes the composer on every frame, and each new
+      // width is a fresh twin measurement: measure once when it rests.
+      if (slideHeld()) { afterSlide(remeasure); return }
+      frame = requestAnimationFrame(remeasure)
     })
     ro.observe(el)
-    return () => ro.disconnect()
-    // `textareaParked` re-arms the observer on the way back from the sr-only box,
-    // where the 1px width must not be the baseline the next change is judged from.
-  }, [manualHeight, prefillHint, textareaParked, inputRef, dragging])
+    return () => { ro.disconnect(); cancelAnimationFrame(frame); forgetAfterSlide(remeasure) }
+    // `textareaParked` re-arms the observer on the way back from the sr-only box.
+    // `boxMounted` re-arms it on the textarea a remounted box brings.
+  }, [manualHeight, prefillHint, textareaParked, boxMounted, inputRef, dragging])
 
   // Keep the paste-highlight mirror's scroll aligned with the textarea after
   // value/height changes (applyHeight mutates scrollTop programmatically, which
@@ -481,7 +551,11 @@ export function useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, m
   // is NOT followed here — a placeholder only shows over an empty box, so there is
   // no line of the user's to keep in view, and this effect also runs on a
   // parent-driven value change, where snapping is what the seeded-prompt rule forbids.
+  // Skipped on mount: the value effect's first measurement (next frame) reads
+  // the placeholder too.
+  const placeholderMountRef = useRef(true)
   useEffect(() => {
+    if (placeholderMountRef.current) { placeholderMountRef.current = false; return }
     const el = inputRef.current
     if (el && !dragging.current) applyHeight(el, manualHeight, prefillHint, parkedRef.current, false)
   }, [activePlaceholder, manualHeight, prefillHint, inputRef, dragging])

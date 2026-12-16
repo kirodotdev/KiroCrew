@@ -11,10 +11,10 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from kiro_crew.dashboard import handlers, ws
+from kiro_crew.dashboard import handlers, milestones_api, ws
 from kiro_crew.feature_videos import (
     api_feature_videos_feedback,
-    api_feature_videos_next,
+    api_feature_videos_library,
     api_feature_videos_status,
 )
 from kiro_crew.feature_videos_cache import (
@@ -22,7 +22,13 @@ from kiro_crew.feature_videos_cache import (
     api_feature_videos_fetch_all,
 )
 from kiro_crew.suggestions import api_suggestions
-from kiro_crew.tips import api_tips_feedback, api_tips_next, api_tips_status
+from kiro_crew.tips import (
+    api_tips_all,
+    api_tips_exploratory,
+    api_tips_feedback,
+    api_tips_next,
+    api_tips_status,
+)
 
 
 def register(app: web.Application) -> None:
@@ -97,17 +103,24 @@ def register(app: web.Application) -> None:
     # FIRST request, never at boot — route registration must add no gateway-boot
     # work for a subsystem most launches never touch. Python caches the module
     # after that first import, so the per-request cost is a dict lookup.
-    def _lazy_kas(handler_name: str):
+    def _lazy_kas(handler_name: str, module_name: str = "kas_login"):
         async def _dispatch(request):
-            from kiro_crew.dashboard.handlers import kas_login
+            import importlib
 
-            return await getattr(kas_login, handler_name)(request)
+            module = importlib.import_module(f"kiro_crew.dashboard.handlers.{module_name}")
+            return await getattr(module, handler_name)(request)
 
         return _dispatch
 
     app.router.add_get("/api/kas-login", _lazy_kas("api_kas_login_status"))
+    # A read like the status above, and behind the same dashboard auth: which stored
+    # sign-in sessions run as (Kiro Crew's own, or kiro-cli's).
+    app.router.add_get(
+        "/api/kas-login/sources", _lazy_kas("api_kas_login_sources", "kas_login_sources")
+    )
     app.router.add_post("/api/kas-login/device", _lazy_kas("api_kas_login_begin_device"))
     app.router.add_post("/api/kas-login/loopback", _lazy_kas("api_kas_login_begin_loopback"))
+    app.router.add_post("/api/kas-login/profiles", _lazy_kas("api_kas_login_begin_profile_choice"))
     app.router.add_post("/api/kas-login/poll", _lazy_kas("api_kas_login_poll"))
     app.router.add_post("/api/kas-login/cancel", _lazy_kas("api_kas_login_cancel"))
     app.router.add_post("/api/kas-login/logout", _lazy_kas("api_kas_login_logout"))
@@ -132,10 +145,12 @@ def register(app: web.Application) -> None:
     # Tips (feature discovery)
     app.router.add_get("/api/tips/next", api_tips_next)
     app.router.add_get("/api/tips/status", api_tips_status)
+    app.router.add_get("/api/tips/all", api_tips_all)
+    app.router.add_get("/api/tips/exploratory", api_tips_exploratory)
     app.router.add_post("/api/tips/feedback", api_tips_feedback)
 
     # Feature videos (feature-intro clips, sibling of tips above)
-    app.router.add_get("/api/feature-videos/next", api_feature_videos_next)
+    app.router.add_get("/api/feature-videos/library", api_feature_videos_library)
     app.router.add_get("/api/feature-videos/status", api_feature_videos_status)
     app.router.add_post("/api/feature-videos/feedback", api_feature_videos_feedback)
     app.router.add_post("/api/feature-videos/fetch-all", api_feature_videos_fetch_all)
@@ -143,3 +158,6 @@ def register(app: web.Application) -> None:
     # is in the user's data home, so this serves one validated file per request
     # and never a directory listing (``feature_videos_cache``).
     app.router.add_get("/feature-videos/{release}/{name}", api_feature_video_file)
+
+    # Milestones (new-feature and usage milestones, same auth as feature videos)
+    milestones_api.register(app)

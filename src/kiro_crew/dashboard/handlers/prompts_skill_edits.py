@@ -20,7 +20,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.dashboard.handlers.prompts_authoring import MAX_PROMPT_NAME_BYTES
+from kiro_crew.dashboard.handlers.prompts_authoring import MAX_PROMPT_NAME_BYTES, _utf8_or_none
 from kiro_crew.dashboard.handlers.prompts_caller_gates import (
     _audit_unread,
     _deny_foreign_app_skill_slot,
@@ -31,6 +31,8 @@ from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
+from kiro_crew.skills import SkillHasNestedSkills
+from kiro_crew.skills_uninstalled import UninstallNotRecorded
 
 from ._shared import (
     _capability_manager,
@@ -38,6 +40,8 @@ from ._shared import (
     _read_session_key,
     _resolve_skill_root,
     read_skill_file,
+    resolved_skill_file,
+    string_field_error,
 )
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.prompts")
@@ -71,8 +75,11 @@ def _under_skill_write_lock(fn: Any, *args: Any) -> Any:
 # core-root copy. The literals must match the prefixes _resolve_skill_root and
 # _skill_key_roots use so read and write agree on territory. The ``package/``
 # prefix is intentionally NOT listed here — that territory is handled separately;
-# this guard covers the untracked kiro-user/ and kiro-workspace/ siblings.
-READONLY_SKILL_KEY_PREFIXES = ("kiro-user/", "kiro-workspace/")
+# this guard covers the untracked kiro-user/ and kiro-workspace/ siblings, and the
+# kiro-org/ and kiro-cloud/ skills Kiro cloud syncs (kiro_crew.kiro_cloud_skills).
+#: The last two are ``kiro_cloud_skills.REPLICA_KEY_PREFIXES`` (``test_kiro_cloud_skills``
+#: pins that), spelled out so this module binds no name from outside the facade family.
+READONLY_SKILL_KEY_PREFIXES = ("kiro-user/", "kiro-workspace/", "kiro-org/", "kiro-cloud/")
 
 
 async def api_skill_pin(request: web.Request) -> web.Response:
@@ -87,6 +94,12 @@ async def api_skill_pin(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         body = {}
+    from ._shared import body_not_object_error
+
+    if (not_object := body_not_object_error(body)) is not None:
+        return not_object
+    if (bad_name := string_field_error("name", body.get("name", ""))) is not None:
+        return bad_name
     name = str(body.get("name", "")).strip()
     raw_pinned = body.get("pinned", True)
     if not isinstance(raw_pinned, bool):
@@ -167,6 +180,8 @@ async def api_skill_inject_on_trigger(request: web.Request) -> web.Response:
     # answers with a 400 and a code instead of AttributeError -> 500.
     if not isinstance(body, dict):
         body = {}
+    if (bad_name := string_field_error("name", body.get("name", ""))) is not None:
+        return bad_name
     name = str(body.get("name", "")).strip()
     raw_inject = body.get("inject")
     if not isinstance(raw_inject, bool):
@@ -242,13 +257,25 @@ def _match_package_row(
     and picking the first leaf match would serve the wrong SKILL.md while looking
     entirely successful.
 
+    Two rows under one key that name different files are refused the same way;
+    a root and its alias naming one file are not. It resolves paths, so it runs
+    off the event loop.
+
     So the leaf fallback is used only when it is UNAMBIGUOUS. An ambiguous leaf
     returns ``None`` (the caller 404s) and logs, because a reader who opened one
     skill and silently got another has no way to notice.
     """
-    for row in rows:
-        if row.get("key") == name:
-            return row
+    exact = [row for row in rows if row.get("key") == name]
+    if len({resolved_skill_file(row.get("path")) for row in exact}) == 1:
+        return exact[0]
+    if exact:
+        logger.warning(
+            "skill key %r names %d package rows with different files; "
+            "refusing to guess which SKILL.md was meant",
+            name,
+            len(exact),
+        )
+        return None
     leaf_matches = [row for row in rows if row.get("name") == pkg_name]
     if len(leaf_matches) == 1:
         return leaf_matches[0]
@@ -263,8 +290,101 @@ def _match_package_row(
     return None
 
 
+async def api_skills_uninstalled(request: web.Request) -> web.Response:
+    """GET /api/skills/-/uninstalled — shipped skills the user deleted.
+
+    A shipped skill deleted from the dashboard is recorded so the gateway's
+    builtin sync stops reinstalling it; this lists that record (filtered to
+    names the package still ships) so the dashboard can offer a restore.
+    """
+    state: DashboardState = request.app["state"]
+    skills = _get_skills(state)
+    names = await asyncio.get_running_loop().run_in_executor(
+        discovery_executor(), skills.uninstalled_builtins
+    )
+    return web.json_response({"uninstalled": names})
+
+
+async def api_skill_restore_builtin(request: web.Request) -> web.Response:
+    """POST /api/skills/-/restore-builtin — body {name}. Reinstall a deleted shipped skill."""
+    denied = _deny_non_owner_skill_operation(request, "skill_restore_builtin")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    skills = _get_skills(state)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    name = str(body.get("name", "")).strip()
+    if not name:
+        return web.json_response({"error": "name required", "code": "name_required"}, status=400)
+    try:
+        ok = await asyncio.get_running_loop().run_in_executor(
+            discovery_executor(), _under_skill_write_lock, skills.restore_builtin, name
+        )
+    except Exception:
+        logger.exception("Restoring shipped skill %s failed", name)
+        ok = None
+    try:
+        _sel().log_tool_invocation(
+            session_key="",
+            agent="api",
+            source="dashboard",
+            tool_name="api_skill_restore_builtin",
+            tool_kind="skill",
+            outcome="ok" if ok else ("error" if ok is None else "rejected"),
+            metadata={"name": name},
+        )
+    except Exception:  # noqa: BLE001 — never 500 on an audit write
+        logger.debug("Could not audit skill restore outcome", exc_info=True)
+    if ok is None:
+        return web.json_response({"error": "internal error", "code": "internal_error"}, status=500)
+    if not ok:
+        return web.json_response(
+            {"error": f"'{name}' is not an uninstalled shipped skill", "code": "not_uninstalled"},
+            status=404,
+        )
+    return web.json_response({"ok": True})
+
+
 async def api_skill_detail(request: web.Request) -> web.Response:
-    """GET/PUT/DELETE /api/skills/{name} — get, update, or delete a skill."""
+    """GET/PUT/DELETE /api/skills/{name} — get, update, or delete a skill.
+
+    The URL name reaches the loader unbounded, and the loader joins it onto a
+    skills root before its first ``exists()`` / ``is_dir()``. A name the
+    filesystem refuses for its LENGTH raises there, which escaped as an uncoded
+    500. It is mapped onto the same coded 400 ``POST /api/skills`` answers, through
+    the same predicate, rather than a pre-flight length: a skill that is readable
+    on disk must stay readable here, and only the host knows which paths fit.
+    Every other ``OSError`` keeps its current handling.
+    """
+    try:
+        return await _skill_detail_verbs(request)
+    except OSError as exc:
+        if not _is_path_too_long_error(exc):
+            raise
+        if request.method in ("PUT", "DELETE"):
+            try:
+                _sel().log_tool_invocation(
+                    session_key="",
+                    agent="api",
+                    source="dashboard",
+                    tool_name="api_skill_update" if request.method == "PUT" else "api_skill_delete",
+                    tool_kind="skill",
+                    outcome="rejected",
+                    metadata={"name": request.match_info["name"], "reason": "name_too_long"},
+                )
+            except Exception:  # noqa: BLE001 — the refusal is decided; never 500 on an audit write
+                logger.debug("Could not audit skill name_too_long refusal", exc_info=True)
+        return web.json_response(
+            {"error": "skill name is too long", "code": "name_too_long"}, status=400
+        )
+
+
+async def _skill_detail_verbs(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     name = request.match_info["name"]
     skills = _get_skills(state)
@@ -289,7 +409,7 @@ async def api_skill_detail(request: web.Request) -> web.Response:
             {
                 "error": (
                     f"skill '{name}' is in a read-only territory "
-                    "(kiro-user/ and kiro-workspace/ skills are managed on disk, "
+                    f"({', '.join(READONLY_SKILL_KEY_PREFIXES)} skills are managed on disk, "
                     "not through this endpoint)"
                 ),
                 "code": "readonly_skill_prefix",
@@ -304,7 +424,25 @@ async def api_skill_detail(request: web.Request) -> web.Response:
         # the ACL and renames it into place. On network-backed storage either can
         # stall long enough to matter to every other session sharing this loop, so
         # both go to a thread the way discover.py already routes the same two calls.
-        ok = await asyncio.to_thread(skills.delete_skill, name)
+        nested: list[str] = []
+        refusal = ""
+        not_recorded = ""
+        try:
+            # Under the write lock: deleting a built-in also records it as
+            # uninstalled, and restore re-runs the builtin sync under this same
+            # lock. Without it a restore's sync could read the record before this
+            # delete lands and then reinstall the skill this request just removed.
+            ok = await asyncio.to_thread(_under_skill_write_lock, skills.delete_skill, name)
+        except SkillHasNestedSkills as exc:
+            ok, nested, refusal = False, exc.nested, str(exc)
+        except UninstallNotRecorded as exc:
+            logger.warning("Skill delete was not recorded: %s", exc)
+            ok, not_recorded = False, str(exc)
+        metadata: dict[str, object] = {"name": name}
+        if nested:
+            metadata.update(reason="has_nested_skills", nested=nested)
+        if not_recorded:
+            metadata.update(reason="uninstall_not_recorded")
         try:
             _sel().log_tool_invocation(
                 session_key="",
@@ -312,23 +450,52 @@ async def api_skill_detail(request: web.Request) -> web.Response:
                 source="dashboard",
                 tool_name="api_skill_delete",
                 tool_kind="skill",
-                outcome="ok" if ok else "rejected",
-                metadata={"name": name},
+                outcome="ok" if ok else ("error" if not_recorded else "rejected"),
+                metadata=metadata,
             )
         except Exception:  # noqa: BLE001 — the mutation is committed; never 500 on an audit write
             logger.debug("Could not audit skill delete outcome", exc_info=True)
+        if not_recorded:
+            # The directory is gone but the record is not, so the next start
+            # reinstalls the skill: the delete did not finish.
+            return web.json_response(
+                {"error": not_recorded, "code": "skill_uninstall_not_recorded"}, status=500
+            )
+        if nested:
+            # A delete removes exactly the skill it names: the nested skills live
+            # inside this one's directory, so they go first, each by its own name.
+            return web.json_response(
+                {"error": refusal, "code": "skill_has_nested_skills", "nested": nested},
+                status=409,
+            )
         if not ok:
-            return web.json_response({"error": "not found"}, status=404)
+            return web.json_response({"error": "not found", "code": "skill_not_found"}, status=404)
         return web.json_response({"ok": True})
 
     if request.method == "PUT":
         try:
             body = await request.json()
         except Exception:
-            return web.json_response({"error": "invalid JSON"}, status=400)
+            return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+        from ._shared import body_not_object_error, string_field_error
+
+        if (not_object := body_not_object_error(body)) is not None:
+            return not_object
         content = body.get("content", "")
+        # The SKILL.md writer takes text; any other value failed there as a 500.
+        # Checked first, as the create route does, so every non-string gets the
+        # one coded answer; an omitted field is still "" and still required.
+        if (not_string := string_field_error("content", content)) is not None:
+            return not_string
         if not content:
             return web.json_response({"error": "content is required"}, status=400)
+        if _utf8_or_none(content) is None:
+            # JSON allows an escaped lone surrogate, which the SKILL.md writer
+            # cannot encode; the prompt routes answer the same code.
+            return web.json_response(
+                {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
+                status=400,
+            )
         # Optional edit base, the same contract as the prompts PUT: the GET
         # hands out ``hash`` (sha256 of SKILL.md), and an editor that presents
         # it as ``base_hash`` is refused with 409 ``content_conflict`` when the
@@ -400,7 +567,7 @@ async def api_skill_detail(request: web.Request) -> web.Response:
         except Exception:  # noqa: BLE001 — the mutation is committed; never 500 on an audit write
             logger.debug("Could not audit skill update outcome", exc_info=True)
         if not ok:
-            return web.json_response({"error": "not found"}, status=404)
+            return web.json_response({"error": "not found", "code": "skill_not_found"}, status=404)
         return web.json_response({"ok": True})
 
     # GET
@@ -410,6 +577,7 @@ async def api_skill_detail(request: web.Request) -> web.Response:
         if denied is not None:
             return denied
     content = skills.load_skill(name)
+    package_row_missed = name.startswith("package/")
     if content is None and name.startswith("package/"):
         pkg_name = name[len("package/") :]  # strip "package/" prefix
         # The capability manager owns skill listing + path resolution; it
@@ -419,8 +587,9 @@ async def api_skill_detail(request: web.Request) -> web.Response:
             package_skills = await mgr.list_skills() if mgr.available() else []
         except Exception:
             package_skills = []
-        row = _match_package_row(package_skills, name, pkg_name)
+        row = await asyncio.to_thread(_match_package_row, package_skills, name, pkg_name)
         if row is not None and row.get("path"):
+            package_row_missed = False
             resolved = validate_file_path(str(row["path"]))
             if resolved is None:
                 return web.json_response({"error": "access denied"}, status=403)
@@ -465,7 +634,9 @@ async def api_skill_detail(request: web.Request) -> web.Response:
                 _audit_unread(
                     "api_skill_detail", "skill", refusal, {"name": name, "path": str(row["path"])}
                 )
-    if content is None and (name.startswith("kiro-user/") or name.startswith("kiro-workspace/")):
+    # A package key no listed row answers goes to the resolver, which still
+    # refuses a bare key naming two distinct files.
+    if content is None and (name.startswith(READONLY_SKILL_KEY_PREFIXES) or package_row_missed):
         # Open-standard kiro-cli skills are read-only here — load via the
         # same path-resolution logic used by the tree/file endpoints so the
         # detail modal can fetch SKILL.md regardless of which root the
@@ -486,7 +657,7 @@ async def api_skill_detail(request: web.Request) -> web.Response:
         if content_value is not None:
             content = content_value
     if content is None:
-        return web.json_response({"error": "not found"}, status=404)
+        return web.json_response({"error": "not found", "code": "skill_not_found"}, status=404)
     # ``hash`` is the edit base a PUT presents as ``base_hash``.
     return web.json_response(
         {
@@ -507,13 +678,28 @@ async def api_skills_create(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
-    name = body.get("name", "").strip()
-    content = body.get("content", "").strip()
+    from ._shared import body_not_object_error, string_field_error
+
+    if (not_object := body_not_object_error(body)) is not None:
+        return not_object
+    name = body.get("name", "")
+    content = body.get("content", "")
+    for field, value in (("name", name), ("content", content)):
+        if (not_string := string_field_error(field, value)) is not None:
+            return not_string
+    name, content = name.strip(), content.strip()
     if not name:
         return web.json_response({"error": "name is required", "code": "name_required"}, status=400)
     if not content:
         return web.json_response(
             {"error": "content is required", "code": "content_required"}, status=400
+        )
+    if _utf8_or_none(content) is None:
+        # JSON allows an escaped lone surrogate, which the SKILL.md writer
+        # cannot encode; the prompt routes answer the same code.
+        return web.json_response(
+            {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
+            status=400,
         )
     # Sanitize name: lowercase, alphanumeric + hyphens + slashes for nesting
     safe_name = re.sub(r"[^a-z0-9\-/]", "-", name.lower()).strip("-").strip("/")
@@ -539,7 +725,7 @@ async def api_skills_create(request: web.Request) -> web.Response:
             {
                 "error": (
                     f"skill name '{safe_name}' is in a reserved read-only territory "
-                    "(kiro-user/ and kiro-workspace/ skills are managed on disk)"
+                    f"({', '.join(READONLY_SKILL_KEY_PREFIXES)} skills are managed on disk)"
                 ),
                 "code": "reserved_skill_prefix",
             },

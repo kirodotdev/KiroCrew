@@ -12,15 +12,20 @@ a gateway on new code, and the two disagreed about the shape of a control frame
 
 The fingerprint is derived from the package tree itself, in this order:
 
-1. **Git.** When ``kiro_crew/`` sits inside a git worktree, the HEAD commit plus
-   ``+<digest of the tracked diff>`` when tracked files differ. A bare dirty
+1. **Git.** When ``kiro_crew/`` sits inside a git worktree, the git tree id of
+   the package directory at HEAD plus ``+<digest of the tracked diff>`` when
+   tracked files under it differ. The tree id, not the repository's HEAD
+   commit: a commit that touches only files outside the package (the website,
+   the docs, CI) leaves the code these processes run unchanged, and must not
+   make a running daemon read as stale. A bare dirty
    bit is not enough: two edits to the same HEAD would read as the same code,
    and a daemon from the first edit would be adopted by a gateway on the
    second -- the exact miss this module exists to prevent, in the exact
    setting (an editable install being hacked on) where it matters most.
 2. **Source mtimes.** Otherwise the newest ``st_mtime_ns`` over every ``*.py``
-   under the package, mixed with the installed distribution version. A wheel
-   install is immutable until it is replaced, and replacing it moves the mtimes.
+   under the package, mixed with the package version (``kiro_crew.__version__``).
+   A wheel install is immutable until it is replaced, and replacing it moves the
+   mtimes.
 
 The value is opaque; the only contract is *equal iff the same code*, plus
 :func:`same_scheme`, which says whether two values came from the same rule. It is
@@ -52,30 +57,44 @@ _MAX_FILES_WALKED = 20_000
 
 
 def hardened_git_env(**pins: str) -> dict[str, str]:
-    """An environment in which git reads no configuration anyone could plant.
+    """An environment in which git executes no program anyone could plant.
 
     This runs in the GATEWAY process, outside the sandbox, on a tree an agent
-    can write to. A ``diff.external`` / ``core.pager`` / hook in a repo,
-    global or system config, or a ``GIT_*`` variable in the inherited
-    environment, would have git run whatever it names with the gateway's
-    privileges. Repo-level config cannot be disabled by environment, so the
-    argv also pins the two settings a diff can execute (``--no-ext-diff``,
-    ``--no-textconv``) and the pager.
+    can write to. A ``diff.external`` / ``core.pager`` / ``core.fsmonitor`` /
+    hook in a repo, global or system config, or a ``GIT_*`` variable in the
+    inherited environment, would have git run whatever it names with the
+    gateway's privileges. Global and system config are switched off; the
+    repository's own config cannot be, so every fixed-name exec key in it is
+    pinned through ``GIT_CONFIG_*`` (``update_governance.git_neutralizer_env``),
+    and the argv pins the two settings a diff can execute (``--no-ext-diff``,
+    ``--no-textconv``). A repo-NAMED driver (``filter.<name>.clean``) has no
+    key to pin: a caller whose command can reach one refuses first with
+    ``update_governance.repo_exec_driver_reason``.
 
     Shared by every gateway-side git probe (the cloud launcher's release-tag
     probe reuses it) so the recipe lives once; ``pins`` adds a caller's own
     ``GIT_*`` variables on top (a ``GIT_CEILING_DIRECTORIES`` bound, say).
     """
+    # Imported here, not at module top: the update seam imports far more than a
+    # startup fingerprint should pay for, and nothing else in this module needs it.
+    from kiro_crew.platform.update_governance import git_neutralizer_env
+
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
+    # The two lines above silence global and system config only. The REPO's own
+    # `.git/config` is still read, and a `core.fsmonitor` or `core.hooksPath`
+    # there is executed by the `git diff HEAD` below (measured on git 2.47:
+    # both ran). `GIT_CONFIG_*` outranks repo config, so the shared pins close
+    # every fixed-name exec key; repo-NAMED drivers are refused by the caller.
+    env.update(git_neutralizer_env())
     env.update(pins)
     return env
 
 
 def _git_fingerprint(root: Path) -> str | None:
-    """``<HEAD sha>[+<diff digest>]`` when *root* is inside a git worktree, else None."""
+    """``<tree id of root at HEAD>[+<diff digest>]`` inside a git worktree, else None."""
     # Resolved from fixed system directories, never PATH: the gateway's PATH
     # can lead with agent-writable directories, and a planted ``git`` shim
     # would run with the gateway's privileges on every fingerprint. No trusted
@@ -83,10 +102,23 @@ def _git_fingerprint(root: Path) -> str | None:
     git = trusted_git_bin()
     if git is None:
         return None
-    env = hardened_git_env()
+    # No lazy fetch: in a partial clone, resolving the tree or diffing a blob
+    # that is not on disk would fetch it through the repository's own remote
+    # settings, and a planted `remote.<name>.uploadpack` would run then.
+    env = hardened_git_env(GIT_NO_LAZY_FETCH="1")
     try:
+        # A repo-named driver (`filter.<name>.clean`, a remote's `uploadpack`) has
+        # no environment pin that reaches it, so it is refused before ANY git
+        # call below reads objects. Such a tree gets no git fingerprint; the
+        # mtime rule answers instead, which is the same fallback as "no trusted git".
+        from kiro_crew.platform.update_governance import repo_exec_driver_reason
+
+        if repo_exec_driver_reason(str(root)):
+            return None
+        # `HEAD:./` is the tree of *root* itself (the path is relative to -C).
+        # It fails when *root* is not tracked at HEAD; the mtime rule answers.
         head = subprocess.run(
-            [git, "-C", str(root), "-c", "core.pager=cat", "rev-parse", "HEAD"],
+            [git, "-C", str(root), "-c", "core.pager=cat", "rev-parse", "HEAD:./"],
             capture_output=True,
             timeout=5,
             check=False,
@@ -131,16 +163,14 @@ def _git_fingerprint(root: Path) -> str | None:
 
 
 def _mtime_fingerprint(root: Path) -> str:
-    """Distribution version mixed with the newest source mtime under *root*."""
-    try:
-        from importlib.metadata import PackageNotFoundError, version
+    """Package version mixed with the newest source mtime under *root*."""
+    # The package's own version (with any BUILD_VERSION stamp), not
+    # ``importlib.metadata.version("kiro-crew")``: every MCP stub of a Crew
+    # server computes this at start, and importlib.metadata costs each stub
+    # about 1.6 MB and 70-100 ms (it pulls email, zipfile and csv) to read the
+    # same release string.
+    from kiro_crew import __version__ as dist
 
-        try:
-            dist = version("kiro-crew")
-        except PackageNotFoundError:
-            dist = "unknown"
-    except Exception:  # pragma: no cover - importlib.metadata is stdlib
-        dist = "unknown"
     newest = 0
     walked = 0
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):

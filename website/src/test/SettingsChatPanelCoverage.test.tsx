@@ -17,8 +17,23 @@
 // here driveable as real role="option" nodes.
 vi.mock('@radix-ui/react-select', async () => await import('./__mocks__/@radix-ui/react-select'))
 
+// The phone-layout case flips this; every other case is a desktop window.
+const layout = vi.hoisted(() => ({ phone: false }))
+vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../hooks/useIsMobile')>()),
+  useIsMobile: () => layout.phone,
+}))
+
+// Chat > Sessions ends with the Session colors cards, whose palette reads the
+// theme (useSessionPalette). A fixed theme stands in for <ThemeProvider>, which
+// would fetch and apply the user's themes through API calls this file does not mock.
+vi.mock('../hooks/useTheme', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/useTheme')>(),
+  useTheme: () => ({ theme: 'dark', colorTheme: 'default', themeVersion: 0 }),
+}))
+
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
 import { SETTINGS_CARD_STAGGER_MS } from '../components/settings'
@@ -33,6 +48,7 @@ const BASE_DASH = {
   quick_send: false,
   session_grid: false,
   tail_fork_enabled: false,
+  fork_inherits_pin: true,
   link_previews: false,
   mcp_app_panel: false,
   folder_suggestions_enabled: true,
@@ -51,6 +67,12 @@ const BASE_MC = {
   knowledge: { embed_rate_limit: 120 },
 }
 
+const OPTIMIZER_PROMPT = vi.hoisted(() => ({
+  framing: 'Fixed framing.\n\n',
+  default_instructions: '## Rules\n1. Keep the intent.',
+  max_chars: 4000,
+}))
+
 const {
   dashboardConfigMock,
   updateDashboardConfigMock,
@@ -59,6 +81,8 @@ const {
   modelsMock,
   tipsStatusMock,
   tipsFeedbackMock,
+  optimizerInstructionsMock,
+  agentResolvedModelMock,
 } = vi.hoisted(() => ({
   dashboardConfigMock: vi.fn(),
   updateDashboardConfigMock: vi.fn(() => Promise.resolve({})),
@@ -73,6 +97,8 @@ const {
   ),
   tipsStatusMock: vi.fn(() => Promise.resolve({ enabled_config: true, opted_out: false })),
   tipsFeedbackMock: vi.fn(() => Promise.resolve({ ok: true })),
+  optimizerInstructionsMock: vi.fn(),
+  agentResolvedModelMock: vi.fn(),
 }))
 
 vi.mock('../api/client', () => ({
@@ -81,9 +107,11 @@ vi.mock('../api/client', () => ({
     updateDashboardConfig: updateDashboardConfigMock,
     kirocrewConfig: kirocrewConfigMock,
     kirocrewAgents: () => Promise.resolve({ agents: [], default_agent: 'default' }),
-    agentResolvedModel: () => Promise.resolve({ model: '', pinned: false }),
+    agentResolvedModel: agentResolvedModelMock,
     patchConfig: patchConfigMock,
     models: modelsMock,
+    // The Title instructions editor on the Sessions page loads the built-in prompt.
+    titlePrompt: () => Promise.resolve({ default_instructions: 'Short title.', max_chars: 1000, prompts: [] }),
     voiceConfig: () => Promise.resolve({ enabled: false, voice: 'Ruth', engine: 'neural', rate: '100%', autoSpeak: false, aws_profile: '', region: '' }),
     sttConfig: () => Promise.resolve({ enabled: false, provider: '', model: '', available: false, streaming: false, transcribe_region: '', transcribe_profile: '', language_code: 'en-US', models: {}, language_codes: [] }),
     updateVoiceConfig: () => Promise.resolve({}),
@@ -98,14 +126,21 @@ vi.mock('../api/client', () => ({
       cached: 0, total: 0, downloading: null,
     }),
     featureVideoFetchAll: () => Promise.resolve({ ok: true }),
+    optimizerInstructions: optimizerInstructionsMock,
   },
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
+import { OPTIMIZER_AGENT } from '../pages/settings/chatPanelOptions'
+import { i18nT } from '../i18n/t'
 import { ApiError } from '../api/apiError'
 import { markModelsAuthRequired, markModelsDegraded } from '../providers/modelListHealth'
+import { setTerminalEnabledFlag } from '../utils/terminalRegistry'
 import { resolveDefaultMemoryMode } from '../api/queryClient'
-import { MAX_MESSAGE_FONT_SIZE } from '../pages/chat/ChatSettings'
+import { CONTENT_WIDTH, MAX_MESSAGE_FONT_SIZE } from '../pages/chat/ChatSettings'
+import { DURABLE_PREF_KEYS } from '../lib/uiPrefs'
+import { useSettingHighlight } from '../hooks/useSettingHighlight'
 
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -117,17 +152,22 @@ import { createTestStore } from './helpers'
 
 const LS_KEY = 'mc-chat-config'
 
-function wrap(sub = 'transcript') {
+function wrap(sub = 'transcript', opts: { onCommit?: () => void; store?: ReturnType<typeof createTestStore> } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const view = render(
     <MemoryRouter initialEntries={[`/settings?tab=chat&sub=${sub}`]}>
-    <Provider store={createTestStore()}>
+    <Provider store={opts.store ?? createTestStore()}>
     <QueryClientProvider client={qc}>
-      <ChatPanel />
+      {/* `onRender` runs in the commit phase, after the DOM is written and before
+          passive effects, so a probe there sees exactly what one commit shows. */}
+      <React.Profiler id="chat" onRender={() => opts.onCommit?.()}>
+        <UIModeProvider><ChatPanel /></UIModeProvider>
+      </React.Profiler>
     </QueryClientProvider>
     </Provider>
     </MemoryRouter>
   )
+  return Object.assign(view, { qc })
 }
 
 /** The localStorage-backed chat config as the panel last wrote it. */
@@ -136,6 +176,20 @@ function storedChat(): Record<string, unknown> {
 }
 
 /** Seed the Kiro Crew config query with a deep-merged override of BASE_MC. */
+/** What the gateway says an unset Optimize Prompt Model and Effort run on. */
+/** What the resolver says a new session of the optimizer's agent runs on: the rows' unset value. */
+function inheritForOptimizer(model: string, effort: string) {
+  agentResolvedModelMock.mockReset()
+  agentResolvedModelMock.mockImplementation((agent: string) =>
+    Promise.resolve(agent === OPTIMIZER_AGENT
+      ? { model, reasoning_effort: effort, pinned: false }
+      : { model: '', pinned: false })
+  )
+}
+
+const optimizerResolverCalls = () =>
+  agentResolvedModelMock.mock.calls.filter(([agent]) => agent === OPTIMIZER_AGENT).length
+
 function seedMc(over: {
   session?: Record<string, unknown>
   agent?: Record<string, unknown>
@@ -205,6 +259,7 @@ beforeEach(() => {
   )
   markModelsAuthRequired('acp', false)
   markModelsDegraded('acp', false)
+  setTerminalEnabledFlag(false)
   dashboardConfigMock.mockImplementation(() => Promise.resolve({ ...BASE_DASH }) as never)
   updateDashboardConfigMock.mockImplementation(() => Promise.resolve({}) as never)
   patchConfigMock.mockImplementation(() => Promise.resolve({}) as never)
@@ -212,6 +267,9 @@ beforeEach(() => {
     Promise.resolve({ enabled_config: true, opted_out: false }) as never
   )
   tipsFeedbackMock.mockImplementation(() => Promise.resolve({ ok: true }) as never)
+  optimizerInstructionsMock.mockReset()
+  optimizerInstructionsMock.mockImplementation(() => Promise.resolve(OPTIMIZER_PROMPT))
+  inheritForOptimizer('', '')
   seedMc()
 })
 
@@ -242,6 +300,21 @@ describe('ChatPanel — load failures', () => {
     )
   })
 
+  it("names each failed read's own error under its load-failure notice", async () => {
+    dashboardConfigMock.mockImplementationOnce(() => Promise.reject(new Error('dashboard.json is not valid JSON')))
+    kirocrewConfigMock.mockImplementationOnce(() => Promise.reject(new Error('config.yaml line 3: bad indentation')))
+    wrap()
+    expect(await screen.findByText('dashboard.json is not valid JSON')).toBeInTheDocument()
+    expect(await screen.findByText('config.yaml line 3: bad indentation')).toBeInTheDocument()
+    expect(screen.getByText('Failed to load config.')).toBeInTheDocument()
+  })
+
+  it('keeps the lead alone when the failed read carries no error text', async () => {
+    kirocrewConfigMock.mockImplementationOnce(() => Promise.reject(new Error('')))
+    wrap()
+    expect(await screen.findByText('Failed to load config.')).toBeInTheDocument()
+  })
+
   it('shows one Retry per failed query when both fail', async () => {
     rejectOnce(dashboardConfigMock)
     rejectOnce(kirocrewConfigMock)
@@ -251,7 +324,7 @@ describe('ChatPanel — load failures', () => {
     expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(2)
   })
 
-  it('says to run kiro-cli login when the model list is degraded by expired auth', async () => {
+  it('offers the in-app kiro-cli sign-in when the model list is degraded by expired auth', async () => {
     // /api/models answers 503 with the sign-in code (expired kiro-cli login).
     // The acp adapter reads that code where the fetch error forms and flags the
     // provider auth-required; the banner must then show the one actionable
@@ -262,22 +335,43 @@ describe('ChatPanel — load failures', () => {
       JSON.stringify({ error: 'kiro-cli login', code: 'kiro_prerequisite_required' }),
     )
     modelsMock.mockImplementation(() => Promise.reject(authErr) as never)
+    setTerminalEnabledFlag(true)
     wrap()
     expect(
-      await screen.findByText(/Run 'kiro-cli login' in your terminal, then click Retry\./i),
+      await screen.findByText(i18nT('pages.settings.chatPanel.failed_to_load_config_kiro_signed_out')),
     ).toBeInTheDocument()
     expect(screen.queryByText('Failed to load config.')).not.toBeInTheDocument()
+    // The way out is in the app: no terminal to open, no command to type.
+    expect(screen.queryByText(/in your terminal/i)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: i18nT('components.kiroCliSignInInTerminal.sign_in') }))
+    expect(screen.getByText('kiro-cli login')).toBeInTheDocument()
   })
 
-  it('keeps the generic config banner when /api/models is degraded for a non-auth reason', async () => {
+  it('explains how to copy the sign-in command when the terminal is off', async () => {
+    const authErr = new ApiError(
+      503,
+      'model list unavailable',
+      JSON.stringify({ error: 'kiro-cli login', code: 'kiro_prerequisite_required' }),
+    )
+    modelsMock.mockImplementation(() => Promise.reject(authErr) as never)
+    wrap()
+    expect(await screen.findByRole('button', { name: i18nT('components.kiroCliSignInInTerminal.copy_sign_in') })).toBeInTheDocument()
+    expect(screen.getByText("Kiro CLI isn't signed in or its login has expired. Copy the sign-in command, run it in a terminal, then click Retry.")).toBeInTheDocument()
+    expect(screen.queryByText(/Click Sign in/)).not.toBeInTheDocument()
+    expect(screen.queryByText('model list unavailable')).not.toBeInTheDocument()
+  })
+
+  it('keeps the generic config banner, with the fetch error under it, when /api/models is degraded for a non-auth reason', async () => {
     // A generic degraded 503 (code model_list_unavailable) is a transient blip,
-    // not an auth wall: the banner stays the generic "Failed to load config." and
-    // never claims a sign-in is needed (fail-safe).
-    const blip = new ApiError(503, 'model list unavailable', JSON.stringify({ error: 'model list timed out', code: 'model_list_unavailable' }))
+    // not an auth wall: the banner leads with the generic "Failed to load config."
+    // and never claims a sign-in is needed (fail-safe).
+    const blip = new ApiError(503, 'model list timed out', JSON.stringify({ error: 'model list timed out', code: 'model_list_unavailable' }))
     modelsMock.mockImplementation(() => Promise.reject(blip) as never)
     wrap()
     expect(await screen.findByText('Failed to load config.')).toBeInTheDocument()
+    expect(await screen.findByText('model list timed out')).toBeInTheDocument()
     expect(screen.queryByText(/kiro-cli login/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: i18nT('components.kiroCliSignInInTerminal.sign_in') })).not.toBeInTheDocument()
   })
 })
 
@@ -315,8 +409,8 @@ describe('ChatPanel — Composer', () => {
 
   it('stores the follow-up bar layout from the button group', async () => {
     wrap('composer')
-    const group = await screen.findByRole('group', { name: 'Follow-Up Bar Layout' })
-    fireEvent.click(within(group).getByRole('button', { name: 'Multiline' }))
+    const group = await screen.findByRole('radiogroup', { name: 'Follow-Up Bar Layout' })
+    fireEvent.click(within(group).getByRole('radio', { name: 'Multiline' }))
     await waitFor(() => expect(storedChat().followUpLayout).toBe('multiline'))
   })
 
@@ -341,6 +435,22 @@ describe('ChatPanel — Composer', () => {
         merge_queued_messages: true,
       })
     )
+  })
+
+  it('shows the stored soft-stop budget in the first commit that enables the input', async () => {
+    // The row is seeded from the served config in the render that first has it,
+    // not latched by a later effect: a commit with the input enabled and empty
+    // is a frame a user can see and a test can land on.
+    const commits: { enabled: boolean; value: string }[] = []
+    wrap('composer', {
+      onCommit: () => {
+        const input = screen.queryByLabelText('Soft-stop budget (seconds)') as HTMLInputElement | null
+        if (input) commits.push({ enabled: !input.disabled, value: input.value })
+      },
+    })
+    await settledInput('Soft-stop budget (seconds)')
+    const first = commits.find(c => c.enabled)
+    expect(first).toEqual({ enabled: true, value: '10' })
   })
 
   it('PATCHes the soft-stop budget on blur with an in-range value', async () => {
@@ -368,7 +478,7 @@ describe('ChatPanel — Composer', () => {
     expect(input.value).toBe('10')
   })
 
-  it('reverts the soft-stop budget to the server value when the write fails', async () => {
+  it('keeps the typed soft-stop budget when the write fails, and a saved retry clears the banner', async () => {
     rejectOnce(patchConfigMock)
     wrap('composer')
     const input = await settledInput('Soft-stop budget (seconds)')
@@ -376,23 +486,53 @@ describe('ChatPanel — Composer', () => {
     fireEvent.change(input, { target: { value: '30' } })
     fireEvent.blur(input)
     expect(await screen.findByText(/Failed to save soft-stop budget/)).toBeInTheDocument()
-    await waitFor(() => expect(input.value).toBe('10'))
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledTimes(1))
+    expect(input.value).toBe('30')
+    fireEvent.blur(input)
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledTimes(2))
+    expect(patchConfigMock).toHaveBeenLastCalledWith('agent.soft_stop_budget_secs', 30)
+    await waitFor(() => expect(screen.queryByText(/Failed to save soft-stop budget/)).not.toBeInTheDocument())
   })
 })
 
 describe('ChatPanel — Messages', () => {
   it('stores the text streaming style from the button group', async () => {
     wrap()
-    const group = await screen.findByRole('group', { name: 'Text Streaming Style' })
-    fireEvent.click(within(group).getByRole('button', { name: 'Immediate' }))
+    const group = await screen.findByRole('radiogroup', { name: 'Text Streaming Style' })
+    fireEvent.click(within(group).getByRole('radio', { name: 'Immediate' }))
     await waitFor(() => expect(storedChat().streamMode).toBe('immediate'))
   })
 
   it('stores the content width from the button group', async () => {
     wrap()
-    const group = await screen.findByRole('group', { name: 'Content Width' })
-    fireEvent.click(within(group).getByRole('button', { name: 'Full' }))
+    const group = await screen.findByRole('radiogroup', { name: 'Content Width' })
+    fireEvent.click(within(group).getByRole('radio', { name: 'Full' }))
     await waitFor(() => expect(storedChat().contentWidth).toBe('full'))
+  })
+
+  it('in the phone layout keeps the Content Width control and shows the phone line under it', async () => {
+    layout.phone = true
+    try {
+      wrap()
+      const group = await screen.findByRole('radiogroup', { name: 'Content Width' })
+      // The control stays: the choice still applies when this browser is in the desktop layout.
+      const widths = Object.keys(CONTENT_WIDTH)
+      expect(widths.length).toBeGreaterThan(0)
+      const radios = within(group).getAllByRole('radio')
+      expect(radios).toHaveLength(widths.length)
+      for (const width of widths) {
+        expect(within(group).getByRole('radio', { name: i18nT(`pages.settings.chatPanel.${width}`) })).toBeVisible()
+      }
+      expect(within(group.closest('[data-setting-label]') as HTMLElement).getByTitle(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeInTheDocument()
+    } finally {
+      layout.phone = false
+    }
+  })
+
+  it('off the phone layout shows no phone line', async () => {
+    wrap()
+    await screen.findByRole('radiogroup', { name: 'Content Width' })
+    expect(screen.queryByText(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeNull()
   })
 
   it('steps the message font size up and down from the default', async () => {
@@ -418,11 +558,43 @@ describe('ChatPanel — Messages', () => {
     ['Pin the latest turn', 'pinLastPrompt', false],
     ['Simplified Tool Call Names', 'simplifiedToolNames', false],
     ['Tool calls start expanded', 'toolCallsStartExpanded', true],
+    ['Reasoning starts expanded', 'reasoningStartsExpanded', true],
     ['Show Context Percentage', 'showContextPct', true],
   ])('stores %s locally when flipped', async (label, key, expected) => {
     wrap()
     fireEvent.click(await screen.findByRole('switch', { name: label }))
     await waitFor(() => expect(storedChat()[key]).toBe(expected))
+  })
+
+  it('stores Copy on select under its own device-only key, not the synced chat config', async () => {
+    wrap()
+    const sw = await screen.findByRole('switch', { name: 'Copy on select' })
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(sw)
+    await waitFor(() => expect(localStorage.getItem('mc-chat-copy-on-select')).toBe('1'))
+    expect(sw).toHaveAttribute('aria-checked', 'true')
+    expect(JSON.parse(localStorage.getItem('mc-chat-config') || '{}')).not.toHaveProperty('copyOnSelect')
+    // Not backed up to the host, so another browser of the same owner never
+    // inherits a clipboard-overwriting setting.
+    expect(DURABLE_PREF_KEYS).not.toContain('mc-chat-copy-on-select')
+    fireEvent.click(sw)
+    await waitFor(() => expect(localStorage.getItem('mc-chat-copy-on-select')).toBe('0'))
+  })
+
+  it('stores one-click follow-up send under its own device-only key, off by default and never backed up', async () => {
+    wrap('composer')
+    const sw = await screen.findByRole('switch', { name: 'Send follow-ups with one click' })
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(sw)
+    await waitFor(() => expect(localStorage.getItem('mc-followup-start-sends')).toBe('1'))
+    expect(sw).toHaveAttribute('aria-checked', 'true')
+    expect(JSON.parse(localStorage.getItem('mc-chat-config') || '{}')).not.toHaveProperty('followupStartSends')
+    // The uiPrefs host backup lives in the agent-writable data home, so a
+    // restorable value would let an agent turn on one-click running of its own
+    // prompts in the person's next fresh browser.
+    expect(DURABLE_PREF_KEYS).not.toContain('mc-followup-start-sends')
+    fireEvent.click(sw)
+    await waitFor(() => expect(localStorage.getItem('mc-followup-start-sends')).toBe('0'))
   })
 
   it('inverts the stored collapse flag behind Show Thinking Inline', async () => {
@@ -465,12 +637,209 @@ describe('ChatPanel — Messages', () => {
     )
   })
 
+  it.each([
+    ['Keep Side Panel Open', 'side_panel_always_open'],
+    ['Pin Summary in Side Panel', 'side_panel_pin_summary'],
+  ])('shows %s off by default and persists turning it on', async (label, key) => {
+    wrap('sidepanel')
+    const sw = await settledSwitch(label)
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(sw)
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ [key]: true })
+    )
+  })
+
+  it('shows Auto-Open Board in Side Panel on by default and persists turning it off', async () => {
+    wrap('sidepanel')
+    const sw = await settledSwitch('Auto-Open Board in Side Panel')
+    expect(sw).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(sw)
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ auto_open_conductor_board: false })
+    )
+  })
+
+  it('shows Swipe to Open and Close Side Panel on by default and stores turning it off locally', async () => {
+    wrap('sidepanel')
+    const sw = await screen.findByRole('switch', { name: 'Swipe to Open and Close Side Panel' })
+    expect(sw).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(sw)
+    await waitFor(() => expect(storedChat().sidePanelSwipe).toBe(false))
+  })
+
+  it('offers Approval Mode for New Chats as Normal, Reads or Trust and saves the pick', async () => {
+    wrap('sessions')
+    const opts = await openSelect('Approval Mode for New Chats')
+    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads', 'Trust'])
+    fireEvent.click(opts[1])
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' })
+    )
+  })
+
+  it('saves Trust as the start mode for new chats', async () => {
+    wrap('sessions')
+    const opts = await openSelect('Approval Mode for New Chats')
+    fireEvent.click(opts[2])
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ default_approval_mode: 'trust' })
+    )
+  })
+
+  it('leaves out Trust and says why when the policy denies it', async () => {
+    const store = createTestStore()
+    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust'] } })
+    wrap('sessions', { store })
+    const opts = await openSelect('Approval Mode for New Chats')
+    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads'])
+    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
+    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_some_denied'))).toBeInTheDocument()
+  })
+
+  it('marks Approval Mode for New Chats and its portalled choices as a trust root no guide points at', async () => {
+    wrap('sessions')
+    const opts = await openSelect('Approval Mode for New Chats')
+    expect(opts[1].closest('[data-guide-trust-root]')).not.toBeNull()
+  })
+
+  it('refuses a second Approval Mode for New Chats pick until the first save settles', async () => {
+    let settle!: (value: unknown) => void
+    updateDashboardConfigMock.mockImplementationOnce(
+      () => new Promise(resolve => { settle = resolve }) as never,
+    )
+    const view = wrap('sessions')
+    await pickOption('Approval Mode for New Chats', 1)
+    await waitFor(() => expect(updateDashboardConfigMock).toHaveBeenCalledTimes(1))
+    const trigger = screen.getByRole('combobox', { name: 'Approval Mode for New Chats' })
+    await waitFor(() => expect(trigger).toHaveAttribute('aria-busy', 'true'))
+    fireEvent.click(trigger)
+    expect(updateDashboardConfigMock).toHaveBeenCalledTimes(1)
+    await act(async () => { settle({}) })
+    view.unmount()
+  })
+
+  it('disables Approval Mode for New Chats with the policy reason when the policy denies Reads and Trust', async () => {
+    const store = createTestStore()
+    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust_reads', 'trust'] } })
+    wrap('sessions', { store })
+    const trigger = await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
+    expect(trigger).toHaveAttribute('data-disabled')
+    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
+    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_all_denied'))).toBeInTheDocument()
+  })
+
+  it('says what each Approval Mode for New Chats choice asks about', async () => {
+    wrap('sessions')
+    await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
+    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
+    expect(within(row).getByText(/^Trust: runs tools without asking, with a few safety stops\. Reads: .*still asks before changing anything\. Normal: asks before every action\./)).toBeVisible()
+  })
+
+  it('offers Start New Chats in conductor mode with no preview turned on, and persists it', async () => {
+    const label = 'Start New Chats in conductor mode'
+    wrap('sessions')
+    const sw = await settledSwitch(label)
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+    // What conductor mode does is in the row's info tip.
+    const row = document.querySelector('[data-setting-key="dashboard.new_chat_crew_mode"]') as HTMLElement
+    expect(within(row).getByTitle(/Conductor mode runs each task in its own chat/)).toBeInTheDocument()
+    fireEvent.click(sw)
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_crew_mode: true })
+    )
+  })
+
+  it('offers the previous chat\'s working directory for New chats off by default, and persists turning it on', async () => {
+    wrap('sessions')
+    const sw = await settledSwitch("Use the Previous Chat's Working Directory for New Chats")
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+    const row = document.querySelector('[data-setting-key="dashboard.new_chat_previous_project"]') as HTMLElement
+    expect(within(row).getByTitle(/New opens in the working directory of the chat you opened last/)).toBeInTheDocument()
+    fireEvent.click(sw)
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_previous_project: true })
+    )
+  })
+
+  it('names Session summaries on the Pin Summary row while they are off, and drops it once they are on', async () => {
+    const { qc } = wrap('sidepanel')
+    const row = () => document.querySelector('[data-setting-key="dashboard.side_panel_pin_summary"]') as HTMLElement
+    const needs = 'Session summaries are off. Turn them on in Settings → Chat → Sessions to pin Summary.'
+    // BASE_MC carries no session_summary section: summaries are off.
+    await waitFor(() => expect(within(row()).getByText(needs)).toBeInTheDocument())
+    // The toggle stays usable while they are off.
+    fireEvent.click(await settledSwitch('Pin Summary in Side Panel'))
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ side_panel_pin_summary: true })
+    )
+    act(() => { qc.setQueryData(['kirocrewConfig'], { ...BASE_MC, session_summary: { enabled: true } }) })
+    await waitFor(() => expect(within(row()).queryByText(needs)).toBeNull())
+  })
+
+  it('refreshes every chat\'s cached summary state when Session summaries saves', async () => {
+    const { qc } = wrap('sessions')
+    // The side panel's + menu row and Pin Summary read this per-chat query,
+    // which never goes stale on its own.
+    qc.setQueryData(['session-summary', 'chat-1'], { enabled: false })
+    fireEvent.click(await settledSwitch('Session summaries'))
+    await waitFor(() =>
+      expect(patchConfigMock).toHaveBeenCalledWith('session_summary.enabled', true)
+    )
+    await waitFor(() =>
+      expect(qc.getQueryState(['session-summary', 'chat-1'])?.isInvalidated).toBe(true)
+    )
+  })
+
+  it('shows Since you left briefs right after Session summaries, off by default, and PATCHes it on', async () => {
+    wrap('sessions')
+    const sw = await settledSwitch('Since you left briefs')
+    const switches = screen.getAllByRole('switch')
+    expect(switches.indexOf(sw)).toBe(switches.indexOf(screen.getByRole('switch', { name: 'Session summaries' })) + 1)
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+    expect(document.querySelector('[data-setting-key="dashboard.warm_task_brief"]')).toContainElement(sw)
+    fireEvent.click(sw)
+    await waitFor(() =>
+      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', true)
+    )
+  })
+
+  it('reflects a stored-on Since you left briefs flag and turns it back off', async () => {
+    seedMc({ dashboard: { warm_task_brief: true } })
+    wrap('sessions')
+    const sw = await settledSwitch('Since you left briefs')
+    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
+    fireEvent.click(sw)
+    await waitFor(() =>
+      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', false)
+    )
+  })
+
+  it('surfaces a failed Since you left briefs write', async () => {
+    rejectOnce(patchConfigMock)
+    wrap('sessions')
+    fireEvent.click(await settledSwitch('Since you left briefs'))
+    expect(await screen.findByText(/Failed to save Since you left briefs setting/)).toBeInTheDocument()
+  })
+
   it('persists the folder-suggestions toggle', async () => {
     wrap('sessions')
     fireEvent.click(await settledSwitch('Folder suggestions'))
     await waitFor(() =>
       expect(updateDashboardConfigMock).toHaveBeenCalledWith({
         folder_suggestions_enabled: false,
+      })
+    )
+  })
+
+  it('shows project tags on by default and persists turning them off', async () => {
+    wrap('sessions')
+    const sw = await settledSwitch('Project tags')
+    expect(sw).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(sw)
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({
+        project_tags_enabled: false,
       })
     )
   })
@@ -582,6 +951,7 @@ describe('ChatPanel — Sessions', () => {
   it.each([
     ['Split View (Session Grid)', 'session_grid', true],
     ['Tail-only Fork', 'tail_fork_enabled', true],
+    ['Pin forks of pinned sessions', 'fork_inherits_pin', false],
     ['Restore Sessions', 'restore_sessions', true],
   ])('persists %s through the dashboard config', async (label, key, expected) => {
     wrap('sessions')
@@ -594,6 +964,7 @@ describe('ChatPanel — Sessions', () => {
   it.each([
     ['History Expanded', 'historyExpanded', false],
     ['Confirm Before Closing Session', 'confirmCloseSession', true],
+    ['Open Sessions in Their Own Tab', 'sidebarClickOpensTab', true],
   ])('stores %s locally when flipped', async (label, key, expected) => {
     wrap('sessions')
     fireEvent.click(await screen.findByRole('switch', { name: label }))
@@ -669,7 +1040,214 @@ describe('ChatPanel — Context', () => {
       '70% (Default)',
       '80%',
       '90%',
+      'Custom…',
     ])
+  })
+
+  const exactField = () => screen.findByRole('spinbutton', { name: 'Exact Threshold (%)' })
+
+  it('shows a stored value off the presets as Custom, with the exact value typed out', async () => {
+    seedMc({ session: { autocompact_pct: 63.5 } })
+    wrap('advanced')
+    const trigger = await screen.findByRole('combobox', { name: 'Auto-Compact Threshold' })
+    await waitFor(() => expect(trigger).toHaveTextContent('Custom…'))
+    const input = await exactField()
+    await waitFor(() => expect(input).toHaveValue(63.5))
+    expect(input).toHaveAttribute('min', '5')
+    expect(input).toHaveAttribute('max', '90')
+    expect(screen.getByTitle(/Type any value from 5 to 90/)).toBeInTheDocument()
+  })
+
+  it('hides the exact field while a preset is picked, and opens it from Custom… without saving', async () => {
+    wrap('advanced')
+    await screen.findByRole('combobox', { name: 'Auto-Compact Threshold' })
+    expect(screen.queryByRole('spinbutton', { name: 'Exact Threshold (%)' })).not.toBeInTheDocument()
+    await pickOption('Auto-Compact Threshold', 6)
+    const input = await exactField()
+    expect(input).toHaveValue(90)
+    expect(patchConfigMock).not.toHaveBeenCalled()
+  })
+
+  it('PATCHes a typed exact value on Enter', async () => {
+    patchConfigMock.mockImplementation(() => Promise.resolve({}))
+    wrap('advanced')
+    await pickOption('Auto-Compact Threshold', 6)
+    const input = await exactField()
+    await waitFor(() => expect(input).not.toBeDisabled())
+    fireEvent.change(input, { target: { value: '63.5' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(patchConfigMock).toHaveBeenCalledWith('session.autocompact_pct', 63.5)
+    )
+    expect(screen.queryByText(/outside the allowed range/)).not.toBeInTheDocument()
+  })
+
+  it('clamps a typed value into 5-90 before saving, and says so', async () => {
+    patchConfigMock.mockImplementation(() => Promise.resolve({}))
+    wrap('advanced')
+    await pickOption('Auto-Compact Threshold', 6)
+    const input = await exactField()
+    await waitFor(() => expect(input).not.toBeDisabled())
+    fireEvent.change(input, { target: { value: '2' } })
+    fireEvent.blur(input)
+    await waitFor(() =>
+      expect(patchConfigMock).toHaveBeenCalledWith('session.autocompact_pct', 5)
+    )
+    expect(input).toHaveValue(5)
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved 5%. 2% is outside the allowed range (5% to 90%).')
+  })
+
+  it('says "Saved" for a clamped value only once the server took it', async () => {
+    seedMc({ session: { autocompact_pct: 70 } })
+    let settle: (v: unknown) => void = () => {}
+    patchConfigMock.mockImplementationOnce(() => new Promise(r => { settle = r }) as never)
+    wrap('advanced')
+    await pickOption('Auto-Compact Threshold', 6)
+    const input = await exactField()
+    await waitFor(() => expect(input).not.toBeDisabled())
+    fireEvent.change(input, { target: { value: '95' } })
+    fireEvent.blur(input)
+    await waitFor(() => expect(input).toBeDisabled())
+    expect(screen.queryByText(/outside the allowed range/)).not.toBeInTheDocument()
+    settle({})
+    expect(await screen.findByText('Saved 90%. 95% is outside the allowed range (5% to 90%).')).toBeInTheDocument()
+  })
+
+  it('keeps the field and its notice when a typed value clamps onto a preset', async () => {
+    // Stored off the presets, so Custom… shows only because of the stored value.
+    let stored = 63.5
+    kirocrewConfigMock.mockImplementation(() =>
+      Promise.resolve({ ...BASE_MC, session: { autocompact_pct: stored } })
+    )
+    patchConfigMock.mockImplementation(((_p: string, v: number) => { stored = v; return Promise.resolve({}) }) as never)
+    wrap('advanced')
+    const input = await exactField()
+    await waitFor(() => expect(input).toHaveValue(63.5))
+    fireEvent.change(input, { target: { value: '95' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('session.autocompact_pct', 90))
+    await waitFor(() => expect(kirocrewConfigMock.mock.calls.length).toBeGreaterThan(1))
+    expect(await screen.findByText('Saved 90%. 95% is outside the allowed range (5% to 90%).')).toBeInTheDocument()
+    expect(await exactField()).toHaveValue(90)
+    expect(screen.getByRole('combobox', { name: 'Auto-Compact Threshold' })).toHaveTextContent('Custom…')
+  })
+
+  it('sends a preset pick only after a pending typed save settles', async () => {
+    let settle: (v: unknown) => void = () => {}
+    patchConfigMock.mockImplementationOnce(() => new Promise(r => { settle = r }) as never)
+    patchConfigMock.mockImplementation(() => Promise.resolve({}))
+    wrap('advanced')
+    await pickOption('Auto-Compact Threshold', 6)
+    const input = await exactField()
+    await waitFor(() => expect(input).not.toBeDisabled())
+    fireEvent.change(input, { target: { value: '63.5' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledTimes(1))
+    await pickOption('Auto-Compact Threshold', 3)
+    // The 70 pick waits behind the pending 63.5 write instead of racing it.
+    for (let i = 0; i < 5; i++) await act(async () => {})
+    expect(patchConfigMock).toHaveBeenCalledTimes(1)
+    settle({})
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledTimes(2))
+    expect(patchConfigMock.mock.calls.map(c => (c as unknown[])[1])).toEqual([63.5, 70])
+  })
+
+  it('keeps a preset picked while a typed save was pending, when that save fails', async () => {
+    let stored = 90
+    kirocrewConfigMock.mockImplementation(() =>
+      Promise.resolve({ ...BASE_MC, session: { autocompact_pct: stored } })
+    )
+    let fail: (e: unknown) => void = () => {}
+    patchConfigMock.mockImplementationOnce(() => new Promise((_r, rej) => { fail = rej }) as never)
+    patchConfigMock.mockImplementation(((_p: string, v: number) => { stored = v; return Promise.resolve({}) }) as never)
+    wrap('advanced')
+    await pickOption('Auto-Compact Threshold', 6)
+    const input = await exactField()
+    await waitFor(() => expect(input).not.toBeDisabled())
+    fireEvent.change(input, { target: { value: '63.5' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledTimes(1))
+    await pickOption('Auto-Compact Threshold', 3)
+    fail(new Error('boom'))
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(kirocrewConfigMock.mock.calls.length).toBeGreaterThan(1))
+    // Reopening the field and leaving it must not write the failed 63.5 over the 70.
+    await pickOption('Auto-Compact Threshold', 6)
+    const reopened = await exactField()
+    await waitFor(() => expect(reopened).toHaveValue(70))
+    fireEvent.blur(reopened)
+    for (let i = 0; i < 5; i++) await act(async () => {})
+    expect(patchConfigMock.mock.calls.map(c => (c as unknown[])[1])).toEqual([63.5, 70])
+  })
+
+  it('opens Custom… for a deep link to the exact field, without saving', async () => {
+    // A preset is stored (90), so only the deep link can reveal the field.
+    function Highlighter() { useSettingHighlight(); return null }
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=chat&sub=advanced&highlight=chat.exact-threshold']}>
+        <Provider store={createTestStore()}>
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <Highlighter />
+            <UIModeProvider><ChatPanel /></UIModeProvider>
+          </QueryClientProvider>
+        </Provider>
+      </MemoryRouter>
+    )
+    const input = await exactField()
+    await waitFor(() => expect(input).toHaveValue(90))
+    expect(screen.getByRole('combobox', { name: 'Auto-Compact Threshold' })).toHaveTextContent('Custom…')
+    expect(patchConfigMock).not.toHaveBeenCalled()
+  })
+
+  it('shows no "Saved" notice when the clamped save fails', async () => {
+    rejectOnce(patchConfigMock)
+    wrap('advanced')
+    await pickOption('Auto-Compact Threshold', 6)
+    const input = await exactField()
+    await waitFor(() => expect(input).not.toBeDisabled())
+    fireEvent.change(input, { target: { value: '2' } })
+    fireEvent.blur(input)
+    expect(await screen.findByText(/Failed to save auto-compact threshold/)).toBeInTheDocument()
+    expect(screen.queryByText(/outside the allowed range/)).not.toBeInTheDocument()
+  })
+
+  it('keeps a typed exact threshold after a failed write and retries it on the next blur', async () => {
+    rejectOnce(patchConfigMock)
+    wrap('advanced')
+    await pickOption('Auto-Compact Threshold', 6)
+    const input = await exactField()
+    await waitFor(() => expect(input).not.toBeDisabled())
+    fireEvent.change(input, { target: { value: '40' } })
+    fireEvent.blur(input)
+    expect(await screen.findByText(/Failed to save auto-compact threshold/)).toBeInTheDocument()
+    expect(input).toHaveValue(40)
+    patchConfigMock.mockClear()
+    fireEvent.blur(input)
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('session.autocompact_pct', 40))
+  })
+
+  it('clears its own failure banner when a retry saves', async () => {
+    rejectOnce(patchConfigMock)
+    wrap('advanced')
+    await pickOption('Auto-Compact Threshold', 0)
+    expect(await screen.findByText(/Failed to save auto-compact threshold/)).toBeInTheDocument()
+    await pickOption('Auto-Compact Threshold', 1)
+    await waitFor(() =>
+      expect(screen.queryByText(/Failed to save auto-compact threshold/)).not.toBeInTheDocument()
+    )
+  })
+
+  it('saves nothing for an empty or unchanged exact value', async () => {
+    wrap('advanced')
+    await pickOption('Auto-Compact Threshold', 6)
+    const input = await exactField()
+    await waitFor(() => expect(input).not.toBeDisabled())
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.blur(input)
+    await waitFor(() => expect(input).toHaveValue(90))
+    fireEvent.change(input, { target: { value: '90' } })
+    fireEvent.blur(input)
+    expect(patchConfigMock).not.toHaveBeenCalled()
   })
 
   it('shows a stored 90 without calling it the default', async () => {
@@ -729,10 +1307,10 @@ describe('ChatPanel — Compaction Wait Budget', () => {
     expect(input).toHaveValue(60)
   })
 
-  it('says the unit and what 0 means without a hover', async () => {
+  it('says the unit and what 0 means in the row tip', async () => {
     wrap('advanced')
     await field()
-    expect(screen.getByText('Longest a compaction may run. 0 = default (300 s). Otherwise 60 to 3,600 s.')).toBeInTheDocument()
+    expect(screen.getByTitle(/^Longest a compaction may run: 0 for the default \(300 s\), or 60 to 3,600 s\./)).toBeInTheDocument()
   })
 
   it('locks the field while a save is in flight, so its result cannot erase a newer draft', async () => {
@@ -765,7 +1343,7 @@ describe('ChatPanel — Compaction Wait Budget', () => {
     expect(patchConfigMock).not.toHaveBeenCalledWith('session.compact_wait_secs', expect.anything())
   })
 
-  it('surfaces a failed write and restores the saved value', async () => {
+  it('surfaces a failed write, keeps the typed value, and retries it on the next blur', async () => {
     seedMc({ session: { compact_wait_secs: 300 } })
     rejectOnce(patchConfigMock)
     wrap('advanced')
@@ -774,7 +1352,32 @@ describe('ChatPanel — Compaction Wait Budget', () => {
     fireEvent.change(input, { target: { value: '600' } })
     fireEvent.blur(input)
     expect(await screen.findByText(/Failed to save compaction wait budget/)).toBeInTheDocument()
-    await waitFor(() => expect(input).toHaveValue(300))
+    await waitFor(() => expect(input).not.toBeDisabled())
+    expect(input).toHaveValue(600)
+    patchConfigMock.mockClear()
+    fireEvent.focus(input)
+    fireEvent.blur(input)
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('session.compact_wait_secs', 600))
+    await waitFor(() => expect(screen.queryByText(/Failed to save compaction wait budget/)).not.toBeInTheDocument())
+  })
+
+  it('keeps a typed turn time limit after a failed write and retries it on the next blur', async () => {
+    seedMc({ agent: { chat_turn_timeout_secs: 3600 } })
+    rejectOnce(patchConfigMock)
+    wrap('advanced')
+    const input = await screen.findByRole('spinbutton', { name: 'Turn Time Limit (seconds)' })
+    await waitFor(() => expect(input).toHaveValue(3600))
+    fireEvent.change(input, { target: { value: '7200' } })
+    fireEvent.blur(input)
+    expect(await screen.findByText(/Failed to save turn time limit/)).toBeInTheDocument()
+    await waitFor(() => expect(input).not.toBeDisabled())
+    expect(input).toHaveValue(7200)
+    patchConfigMock.mockClear()
+    fireEvent.focus(input)
+    fireEvent.blur(input)
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('agent.chat_turn_timeout_secs', 7200))
+    // The retry landed, so its failure banner goes.
+    await waitFor(() => expect(screen.queryByText(/Failed to save turn time limit/)).not.toBeInTheDocument())
   })
 })
 
@@ -798,7 +1401,22 @@ describe('ChatPanel — Subagents', () => {
     expect(await screen.findByText(/Failed to save completion-keep mode/)).toBeInTheDocument()
   })
 
-  it('reverts the completion-keep characters when the write fails', async () => {
+  it('shows the stored completion-keep characters in the first commit that enables the input', async () => {
+    // Same render-phase seed as the soft-stop budget: the first enabled commit
+    // already carries the served number, never an empty frame.
+    const commits: { enabled: boolean; value: string }[] = []
+    wrap('advanced', {
+      onCommit: () => {
+        const input = screen.queryByLabelText('Completion event characters') as HTMLInputElement | null
+        if (input) commits.push({ enabled: !input.disabled, value: input.value })
+      },
+    })
+    await settledInput('Completion event characters')
+    const first = commits.find(c => c.enabled)
+    expect(first).toEqual({ enabled: true, value: '3000' })
+  })
+
+  it('keeps the typed completion-keep characters when the write fails', async () => {
     rejectOnce(patchConfigMock)
     wrap('advanced')
     const input = await settledInput('Completion event characters')
@@ -806,7 +1424,9 @@ describe('ChatPanel — Subagents', () => {
     fireEvent.change(input, { target: { value: '8000' } })
     fireEvent.blur(input)
     expect(await screen.findByText(/Failed to save completion-keep characters/)).toBeInTheDocument()
-    await waitFor(() => expect(input.value).toBe('3000'))
+    // The failed number stays to retry, not the stored 3000.
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledTimes(1))
+    expect(input.value).toBe('8000')
   })
 })
 
@@ -916,6 +1536,95 @@ describe('ChatPanel — per-role reasoning effort', () => {
     await waitFor(() =>
       expect(patchConfigMock).toHaveBeenCalledWith('agent.role_efforts.background', 'low')
     )
+  })
+})
+
+describe('ChatPanel — Optimize prompt model and effort', () => {
+  it.each([
+    ['Optimize Prompt Model', 'claude-opus-4.8', 'agent.role_models.optimizer', 'claude-opus-4.8'],
+    ['Optimize Prompt Effort', 'High', 'agent.role_efforts.optimizer', 'high'],
+  ])('%s PATCHes its own config path', async (label, option, path, value) => {
+    // A reasoning-capable Background model, so the effort row is live unset.
+    seedMc({ agent: { role_models: { background: 'claude-opus-4.8' } } })
+    wrap('composer')
+    await waitFor(() => expect(modelsMock).toHaveBeenCalled())
+    await openSelect(label)
+    fireEvent.click(await screen.findByRole('option', { name: option }))
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith(path, value))
+  })
+
+  it.each([
+    ['Optimize Prompt Model', 'Same as Background (claude-sonnet-4.6)'],
+    ['Optimize Prompt Effort', 'Same as Background (Low)'],
+  ])(
+    '%s labels its unset value with what the gateway resolves: %s',
+    async (label, unsetLabel) => {
+      // The Background and Default rows say Opus; the gateway's resolver answers
+      // for the optimizer session (a template pin here), and the label follows it.
+      seedMc({ agent: { model: 'claude-opus-4.8', role_models: { background: 'claude-opus-4.8' } } })
+      inheritForOptimizer('claude-sonnet-4.6', 'low')
+      wrap('composer')
+      await waitFor(() => expect(screen.getByRole('combobox', { name: label })).toHaveTextContent(unsetLabel))
+      const opts = await openSelect(label)
+      expect(opts[0].textContent).toBe(unsetLabel)
+    }
+  )
+
+  it.each([
+    ['Optimize Prompt Model', 'Same as Background (Auto)'],
+    ['Optimize Prompt Effort', 'Same as Background (Model default)'],
+  ])('%s reads %s while nothing is inherited', async (label, unsetLabel) => {
+    wrap('composer')
+    await waitFor(() => expect(screen.getByRole('combobox', { name: label })).toHaveTextContent(unsetLabel))
+  })
+
+  it('saves Optimize Prompt Instructions to its own config path', async () => {
+    seedMc()
+    wrap('composer')
+    const box = await screen.findByLabelText('Optimize Prompt Instructions')
+    await waitFor(() => expect(box).not.toBeDisabled())
+    expect(box).toHaveValue(OPTIMIZER_PROMPT.default_instructions)
+    fireEvent.change(box, { target: { value: 'One short paragraph.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(patchConfigMock).toHaveBeenCalledWith('agent.optimizer_instructions', 'One short paragraph.')
+    )
+  })
+
+  it('takes the saved instructions from the PATCH reply when the config re-read fails', async () => {
+    seedMc()
+    wrap('composer')
+    const box = await screen.findByLabelText('Optimize Prompt Instructions')
+    await waitFor(() => expect(box).not.toBeDisabled())
+    patchConfigMock.mockImplementation((() => Promise.resolve({
+      ...BASE_MC, agent: { ...BASE_MC.agent, optimizer_instructions: 'Custom rules.' },
+    })) as never)
+    kirocrewConfigMock.mockImplementation(() => Promise.reject(new Error('gateway restarting')))
+    fireEvent.change(box, { target: { value: 'Custom rules.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Fill with default text' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(patchConfigMock).toHaveBeenLastCalledWith('agent.optimizer_instructions', ''))
+  })
+
+  it('shows a failed Optimize prompt resolver read in the load-error banner, whose Retry re-asks it', async () => {
+    agentResolvedModelMock.mockImplementation((agent: string) =>
+      agent === OPTIMIZER_AGENT ? Promise.reject(new Error('gateway restarting')) : Promise.resolve({ model: '', pinned: false }))
+    wrap('composer')
+    expect(await screen.findByText(i18nT('pages.settings.chatPanel.failed_to_load_config'))).toBeInTheDocument()
+    const asked = optimizerResolverCalls()
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.settings.chatPanel.retry') }))
+    await waitFor(() => expect(optimizerResolverCalls()).toBeGreaterThan(asked))
+  })
+
+  it('replaces Optimize Prompt Instructions with the load error when the first read fails', async () => {
+    optimizerInstructionsMock.mockImplementation(() => Promise.reject(new Error('gateway restarting')))
+    wrap('composer')
+    expect(await screen.findByText(i18nT('pages.settings.chatPanel.failed_to_load_optimize_prompt_instructions'))).toBeInTheDocument()
+    expect(screen.queryByLabelText('Optimize Prompt Instructions')).toBeNull()
+    // The Composer page's soft-stop draft stays on screen, so the notice offers no hand-off.
+    expect(screen.queryByText(i18nT('components.askAgent.ask_the_agent'))).toBeNull()
   })
 })
 

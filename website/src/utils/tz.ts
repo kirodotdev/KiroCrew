@@ -10,14 +10,63 @@
  * authored.
  */
 
-/** Current-week Monday in the given timezone (returns a UTC Date whose
- *  `toLocaleString(..., timeZone=tz)` parts are that Monday at 12:00).
+import { i18nT } from '../i18n/t'
+
+/** The job zone that follows the computer Kiro Crew runs on, wherever it travels. */
+export const LOCAL_ZONE = 'local'
+
+/** True when `tz` is the 'local' zone, in any letter case. */
+export function isLocalZone(tz: string | null | undefined): boolean {
+  return typeof tz === 'string' && tz.trim().toLowerCase() === LOCAL_ZONE
+}
+
+/** The IANA zone a job's cron fields are read in now: the server's `effective_tz`
+ *  ('local' and the default resolved there), else the stored name, else UTC (an
+ *  older server that sends no `effective_tz`). Never a name this browser's `Intl`
+ *  refuses, which would throw while the calendar renders. */
+export function jobSourceZone(job: { timezone?: string | null; effective_tz?: string | null }): string {
+  if (isValidTimeZone(job.effective_tz)) return job.effective_tz
+  if (job.timezone && !isLocalZone(job.timezone) && isValidTimeZone(job.timezone)) return job.timezone
+  return 'UTC'
+}
+
+/** The zone caption under a job's schedule: 'Local · Asia/Shanghai' for a job that
+ *  follows the computer, its own zone otherwise, nothing for a job with none. */
+export function jobZoneCaption(job: { timezone?: string | null; effective_tz?: string | null }): string {
+  if (!job.timezone) return ''
+  if (!isLocalZone(job.timezone)) return job.timezone.replace(/_/g, ' ')
+  return i18nT('utils.tz.local_zone_caption', { zone: jobSourceZone(job).replace(/_/g, ' ') })
+}
+
+/** True when `tz` is a zone name this browser's Intl accepts. */
+export function isValidTimeZone(tz: unknown): tz is string {
+  if (typeof tz !== 'string' || !tz) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The browser's own IANA zone, or 'UTC' when it cannot name one.
  *
- *  LIMITATION: The noon-UTC anchor is safe for IANA zones whose offset
- *  falls within ±13:59 from UTC. Zones at UTC+14 (Pacific/Kiritimati,
- *  Pacific/Apia during DST) may misalign by one calendar day because
- *  noon UTC + 14h crosses into the following day. Not currently in
- *  scope for the Schedule UI. */
+ *  Intl can report no zone at all: on Windows, a new Windows-only zone ID
+ *  (e.g. "British Columbia Standard Time") that the bundled ICU cannot map
+ *  makes `resolvedOptions().timeZone` undefined. */
+export function browserTimeZone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    return isValidTimeZone(tz) ? tz : 'UTC'
+  } catch {
+    return 'UTC'
+  }
+}
+
+/** Current-week Monday in the given timezone, as a Date at 12:00 UTC whose
+ *  UTC year, month and day are that Monday's date in `tz`. Read the date with
+ *  `getUTC*`, never back through `tz`: noon UTC is already the next day in a
+ *  zone 12 or more hours ahead of UTC (Auckland, Fiji, Tonga, Kiritimati). */
 function mondayInTz(tz: string, now: Date = new Date()): Date {
   // Read the current wall-clock weekday in `tz` without bouncing through
   // the browser's local TZ.
@@ -35,10 +84,6 @@ function mondayInTz(tz: string, now: Date = new Date()): Date {
   const WEEKDAY_TO_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
   const jsDow = WEEKDAY_TO_INDEX[weekdayStr] ?? 1
   const mondayOffset = jsDow === 0 ? -6 : 1 - jsDow
-  // Anchor at 12:00 UTC so the calendar day is stable when read back in
-  // any common IANA zone (offsets from UTC-12 to ~UTC+12 preserve the
-  // calendar day at noon UTC; extreme +14 zones are not currently used
-  // by KiroCrew and fall outside scope of the Schedule UI).
   const anchor = new Date(Date.UTC(year, month - 1, day, 12))
   anchor.setUTCDate(anchor.getUTCDate() + mondayOffset)
   return anchor
@@ -60,13 +105,6 @@ export function convertCronTime(
   targetTz: string,
   now: Date = new Date(),
 ): { dow: number; hour: number; minute: number } {
-  // LIMITATION: Assumes IANA-zone UTC offsets fall within ±13:59. Zones
-  // at UTC+14 (Pacific/Kiritimati, Pacific/Apia DST) may produce
-  // off-by-one-day results because the noon-UTC week anchor in
-  // `mondayInTz` can roll into the next calendar day at +14h offsets.
-  // Not currently in scope for the Schedule UI; revisit if KiroCrew
-  // adds support for those zones.
-
   // Fast path: same zone (and both non-empty) → no arithmetic needed.
   if (srcTz && targetTz && srcTz === targetTz) {
     return { dow: srcDow, hour: srcHour, minute: srcMinute }
@@ -81,17 +119,13 @@ export function convertCronTime(
   sourceDay.setUTCDate(monday.getUTCDate() + dayOffset)
 
   // 3. Find the UTC instant whose wall-clock time in `srcTz` equals
-  //    (sourceDay's Y/M/D in srcTz, srcHour:srcMinute). Using fixed-point
+  //    (sourceDay's Y/M/D, srcHour:srcMinute). Using fixed-point
   //    iteration: start by assuming srcTz-offset ≈ 0, then refine.
-  const srcYmd = new Intl.DateTimeFormat('en-US', {
-    timeZone: srcTz || 'UTC',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(sourceDay)
-  const y = parseInt(srcYmd.find(p => p.type === 'year')?.value || '2026')
-  const m = parseInt(srcYmd.find(p => p.type === 'month')?.value || '1')
-  const d = parseInt(srcYmd.find(p => p.type === 'day')?.value || '1')
+  //    sourceDay's UTC fields already hold the source zone's date (see
+  //    `mondayInTz`).
+  const y = sourceDay.getUTCFullYear()
+  const m = sourceDay.getUTCMonth() + 1
+  const d = sourceDay.getUTCDate()
 
   // Start from a UTC instant and iterate twice — converges for any IANA
   // zone including fractional UTC offsets (e.g. Asia/Kolkata = UTC+5:30).

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
-import PortabilityTab, { IMPORT_RESULT_KEY, chatImportLines, importedItemCount, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
+import PortabilityTab, { IMPORT_RESULT_KEY, agentsFolderHeader, chatImportLines, importedItemCount, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
 import { __resetUiPrefsSyncForTests, resumeUiPrefsSync } from '../../lib/uiPrefs'
+import { i18nT } from '../../i18n/t'
+import { confirmAction } from '../../test/confirmAction'
 
 // Spied, not replaced: the tab must hand the sync back exactly when it does not
 // reload, and the real pause/adopt behaviour still runs underneath.
@@ -54,6 +56,16 @@ describe('unbundledTemplates', () => {
     expect(unbundledTemplates(null)).toEqual({ names: [], more: 0 })
     expect(unbundledTemplates('{not json')).toEqual({ names: [], more: 0 })
     expect(unbundledTemplates('{"a": 1}')).toEqual({ names: [], more: 0 })
+  })
+})
+
+describe('agentsFolderHeader', () => {
+  it('reads the folder the header names, and nothing from a malformed one', () => {
+    expect(agentsFolderHeader('"/srv/kiro-home/agents"')).toBe('/srv/kiro-home/agents')
+    expect(agentsFolderHeader('"~/r\\u00e9sum\\u00e9/agents"')).toBe('~/résumé/agents')
+    expect(agentsFolderHeader(null)).toBe('')
+    expect(agentsFolderHeader('{not json')).toBe('')
+    expect(agentsFolderHeader('["/srv"]')).toBe('')
   })
 })
 
@@ -122,7 +134,10 @@ describe('PortabilityTab template warnings', () => {
   it('names the templates an export leaves out, and still downloads', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Blob(['PK']), {
       status: 200,
-      headers: { 'X-Kirocrew-Unbundled-Templates': '["reviewer", "writer", "+3"]' },
+      headers: {
+        'X-Kirocrew-Unbundled-Templates': '["reviewer", "writer", "+3"]',
+        'X-Kirocrew-Agents-Folder': '"/srv/kiro-home/agents"',
+      },
     })))
     vi.stubGlobal('URL', class extends URL {
       static createObjectURL = () => 'blob:x'
@@ -131,9 +146,56 @@ describe('PortabilityTab template warnings', () => {
     render(<PortabilityTab />)
     fireEvent.click(screen.getByRole('button', { name: /download export/i }))
     const warning = await screen.findByTestId('portability-export-warning')
-    expect(warning.textContent).toContain('reviewer, writer, 3 more')
+    expect(warning.textContent).toContain('reviewer, writer, and 3 more')
     expect(warning.textContent).not.toContain('+3')
+    // Exported without the box, so the box comes first and copying by hand second.
+    expect(warning.textContent).toContain('To bring them, turn on “Include agent templates” and export again')
+    // The folder the server reads, which KIRO_HOME can move from ~/.kiro/agents.
+    expect(warning.textContent).toContain('or copy them from /srv/kiro-home/agents to the agents folder on the other machine.')
+    expect(warning.textContent).not.toContain('~/.kiro/agents')
     expect(screen.getByText('Download started.')).toBeTruthy()
+  })
+
+  it('names only what a ticked export could not carry, and says to copy it by hand', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Blob(['PK']), {
+      status: 200,
+      headers: {
+        'X-Kirocrew-Unbundled-Templates': '["reviewer"]',
+        'X-Kirocrew-Agents-Folder': '"/srv/kiro-home/agents"',
+      },
+    })))
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:x'
+      static revokeObjectURL = () => {}
+    })
+    render(<PortabilityTab />)
+    fireEvent.click(screen.getByRole('checkbox', { name: /include agent templates/i }))
+    fireEvent.click(screen.getByRole('button', { name: /download export/i }))
+    const warning = await screen.findByTestId('portability-export-warning')
+    expect(warning.textContent).toBe(
+      "This export doesn't include the agent templates your crews use: reviewer. Copy them from /srv/kiro-home/agents to the agents folder on the other machine.",
+    )
+  })
+
+  it('names the installed apps an export leaves out, beside the template line', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Blob(['PK']), {
+      status: 200,
+      headers: {
+        'X-Kirocrew-Unbundled-Templates': '["reviewer"]',
+        'X-Kirocrew-Unbundled-Apps': '["Minimal App", "Notes", "+2"]',
+      },
+    })))
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:x'
+      static revokeObjectURL = () => {}
+    })
+    render(<PortabilityTab />)
+    fireEvent.click(screen.getByRole('button', { name: /download export/i }))
+    const apps = await screen.findByTestId('portability-export-apps-warning')
+    expect(apps.textContent).toBe(
+      "This export doesn't include these apps or their data: Minimal App, Notes, and 2 more. On the other machine, install them again or turn them back on; their data stays on this one.",
+    )
+    expect(screen.getByTestId('portability-export-warning').textContent).toContain('reviewer')
   })
 
   it('does not revoke the export blob URL synchronously after the click (issue #13047)', async () => {
@@ -161,7 +223,11 @@ describe('PortabilityTab template warnings', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(
       url.includes('preview')
         ? { ok: true, manifest: { version: 1, created_at: 't', hostname: 'h', user: 'u', contents: {} } }
-        : { ok: true, summary: { items: ['config (restored)'], missing_agent_templates: [{ crew: 'triage', kiro_agent: 'local-only' }] } },
+        : {
+          ok: true,
+          summary: { items: ['config (restored)'], missing_agent_templates: [{ crew: 'triage', kiro_agent: 'local-only' }] },
+          agents_folder: '/srv/kiro-home/agents',
+        },
     ), { status: 200 })))
     render(<PortabilityTab />)
     const input = screen.getByLabelText(/choose import file/i) as HTMLInputElement
@@ -171,7 +237,48 @@ describe('PortabilityTab template warnings', () => {
     fireEvent.click(importButton)
     const warning = await screen.findByTestId('portability-import-warning')
     expect(warning.textContent).toContain('triage \u2192 local-only')
+    expect(warning.textContent).toContain('Copy the missing templates into /srv/kiro-home/agents before you use these crews.')
+    expect(warning.textContent).not.toContain('~/.kiro/agents')
     expect(screen.getByText(/Import complete/)).toBeTruthy()
+  })
+
+  it('names the apps from the other machine this one has not set up, as a warning line', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(
+      url.includes('preview')
+        ? { ok: true, manifest: { version: 1, created_at: 't', hostname: 'h', user: 'u', contents: {} } }
+        : { ok: true, summary: { items: ['config (merged)'], missing_apps: ['Minimal App', 'Notes'], missing_apps_more: 2 } },
+    ), { status: 200 })))
+    render(<PortabilityTab />)
+    const input = screen.getByLabelText(/choose import file/i) as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['PK'], 'e.zip')] } })
+    const importButton = screen.getByRole('button', { name: /^import$/i })
+    await waitFor(() => expect((importButton as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(importButton)
+    const warning = await screen.findByTestId('portability-import-warning')
+    expect(warning.textContent).toBe(
+      "These apps from the other machine aren't set up here: Minimal App, Notes, and 2 more. Install them again or turn them on; the archive doesn't include any app data.",
+    )
+    expect(screen.getByText(/Import complete/)).toBeTruthy()
+  })
+
+  it('counts the apps past the archive list on their own line, after the missing-apps one', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(
+      url.includes('preview')
+        ? { ok: true, manifest: { version: 1, created_at: 't', hostname: 'h', user: 'u', contents: {} } }
+        : { ok: true, summary: { items: ['config (merged)'], missing_apps: ['Notes'], missing_apps_unlisted: 1234 } },
+    ), { status: 200 })))
+    render(<PortabilityTab />)
+    const input = screen.getByLabelText(/choose import file/i) as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['PK'], 'e.zip')] } })
+    const importButton = screen.getByRole('button', { name: /^import$/i })
+    await waitFor(() => expect((importButton as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(importButton)
+    await screen.findByText(/Import complete/)
+    const lines = screen.getAllByTestId('portability-import-warning').map(w => w.textContent)
+    expect(lines).toEqual([
+      "These apps from the other machine aren't set up here: Notes. Install them again or turn them on; the archive doesn't include any app data.",
+      "Apps from the other machine that the archive doesn't list, so they weren't checked here: 1,234.",
+    ])
   })
 })
 
@@ -351,7 +458,7 @@ describe('PortabilityTab restoring browser settings', () => {
     expect(screen.getByTestId('portability-import-refused').textContent)
       .toContain('Some items could not be imported and were left unchanged: ui-prefs.')
     expect(keptLine.textContent).toBe(
-      "This install kept its own agent and gateway settings, local settings overrides, notification settings. "
+      "This install kept its own agent and gateway settings, local settings overrides, and notification settings. "
       + "To use the archive's instead, change Merge to Replace next to Choose file, then import again. "
       + "Replace backs up this install first, then overwrites its settings with the archive's.",
     )
@@ -373,6 +480,13 @@ describe('chatImportLines', () => {
     expect(chatImportLines({ sessions_added: 0, sessions_skipped_existing: 0, sessions_withheld: 2 })).toEqual([
       'Chats added: 0. Already on this install: 0.',
       'Chats not imported because they are Incognito, Temporary or unreadable: 2.',
+    ])
+  })
+
+  it('reports the chats whose folder this computer does not have', () => {
+    expect(chatImportLines({ sessions_added: 2, sessions_skipped_existing: 0, sessions_project_cleared: 1 })).toEqual([
+      'Chats added: 2. Already on this install: 0.',
+      "Imported chats whose folder this computer doesn't have: 1. They open in the default workspace instead.",
     ])
   })
 
@@ -416,9 +530,13 @@ describe('PortabilityTab chat history', () => {
   it('explains what a chat archive holds next to the box', () => {
     render(<PortabilityTab />)
     const box = screen.getByRole('checkbox', { name: 'Include chat history' })
+    // The privacy warning stays on screen, tied to the box.
     const hint = document.getElementById(box.getAttribute('aria-describedby') ?? '')
-    expect(hint?.textContent).toContain('Adds every chat in your Sessions list.')
-    expect(hint?.textContent).toContain('Incognito and Temporary chats are never included.')
+    expect(hint?.textContent).toContain('keep this archive private')
+    // What the box adds sits in the info button beside it.
+    const tip = box.closest('div')?.querySelector('button[aria-label="More information"]')
+    expect(tip?.getAttribute('title')).toContain('Adds every chat in your Sessions list.')
+    expect(tip?.getAttribute('title')).toContain('Incognito and Temporary chats are never included.')
   })
 
   async function preview(contents: Record<string, number>) {
@@ -430,6 +548,45 @@ describe('PortabilityTab chat history', () => {
     fireEvent.change(input, { target: { files: [new File(['PK'], 'e.zip')] } })
     await screen.findByText('Archive contents:')
   }
+
+  it('labels archive file sizes with the shared byte formatter', async () => {
+    await preview({ 'config.json': 2_000, 'memory.db': 1_500_000, 'crons.json': 512 })
+    expect(screen.getByText(/Config: 2kB/)).toBeTruthy()
+    expect(screen.getByText('Memory DB: 1.5MB')).toBeTruthy()
+    expect(screen.getByText(/Crons: 512B/)).toBeTruthy()
+  })
+
+  it('shows a busy line while the chosen archive is checked, and clears it after', async () => {
+    let answer: (resp: Response) => void = () => {}
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { answer = resolve })))
+    render(<PortabilityTab />)
+    const input = screen.getByLabelText(/choose import file/i) as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['PK'], 'e.zip')] } })
+    const busy = await screen.findByTestId('portability-preview-checking')
+    expect(busy.getAttribute('role')).toBe('status')
+    expect(busy.textContent).toBe('Checking the archive... A large file can take a few minutes.')
+    expect(input.disabled).toBe(true)
+    expect((screen.getByRole('button', { name: /^import$/i }) as HTMLButtonElement).disabled).toBe(true)
+    answer(new Response(JSON.stringify(
+      { ok: true, manifest: { version: 1, created_at: 't', hostname: 'h', user: 'u', contents: { skill_count: 1 } } },
+    ), { status: 200 }))
+    await screen.findByText('Archive contents:')
+    expect(screen.queryByTestId('portability-preview-checking')).toBeNull()
+    expect(input.disabled).toBe(false)
+    expect((screen.getByRole('button', { name: /^import$/i }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('clears the busy line when the check is refused', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(
+      { ok: false, error: 'manifest.json is missing', code: 'import_archive_invalid' },
+    ), { status: 400 })))
+    render(<PortabilityTab />)
+    const input = screen.getByLabelText(/choose import file/i) as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['PK'], 'e.zip')] } })
+    await screen.findByText('manifest.json is missing')
+    expect(screen.queryByTestId('portability-preview-checking')).toBeNull()
+    expect(input.disabled).toBe(false)
+  })
 
   it('says when the chosen archive has no chats', async () => {
     await preview({ skill_count: 1 })
@@ -487,5 +644,73 @@ describe('PortabilityTab chat history', () => {
     fireEvent.click(importButton)
     const line = await screen.findByTestId('portability-import-chats')
     expect(line.textContent).toBe('Chats added: 2. Already on this install: 1.')
+  })
+})
+
+describe('PortabilityTab replace-import confirmation', () => {
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    __resetUiPrefsSyncForTests()
+  })
+
+  async function askToReplace() {
+    const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(
+      url.includes('preview')
+        ? { ok: true, manifest: { version: 1, created_at: 't', hostname: 'h', user: 'u', contents: {} } }
+        : { ok: true, summary: { items: ['full replace'] } },
+    ), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const view = render(<PortabilityTab />)
+    const input = screen.getByLabelText(/choose import file/i)
+    const file = new File(['PK'], 'original.zip')
+    fireEvent.change(input, { target: { files: [file] } })
+    const importButton = screen.getByRole('button', { name: /^import$/i })
+    await waitFor(() => expect(importButton).toBeEnabled())
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Mode' }), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name: 'Replace', exact: true }))
+    fireEvent.click(importButton)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveAccessibleName('Import')
+    const body = within(dialog).getByText(i18nT('pages.overview.portabilityTab.replace_mode_will_overwrite_existing_data_contin'), { selector: 'p' })
+    expect(body).toHaveStyle({ overflowWrap: 'anywhere' })
+    return { fetchMock, dialog, input, file, view }
+  }
+
+  it('does not import after cancellation', async () => {
+    const { fetchMock } = await askToReplace()
+    await confirmAction('Cancel')
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/import'))).toBe(false)
+  })
+
+  it('imports the original file after the chosen file changes during confirmation', async () => {
+    const { fetchMock, input, file } = await askToReplace()
+    fireEvent.change(input, { target: { files: [new File(['NEW'], 'replacement.zip')] } })
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url.includes('/preview'))).toHaveLength(2))
+    await confirmAction('Import')
+    await screen.findByText(/Import complete/)
+    const request = fetchMock.mock.calls.find(([url]) => url.includes('/import'))
+    expect(request?.[0]).toBe('/api/portability/import?mode=replace')
+    const options = (request as unknown as [string, RequestInit])[1]
+    expect((options.body as FormData).get('file')).toBe(file)
+  })
+
+  it('imports with the mode and memory selection captured before confirmation', async () => {
+    const { fetchMock } = await askToReplace()
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Mode' }), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name: 'Merge', exact: true }))
+    const memoryOnly = screen.getByRole('checkbox', { name: i18nT('pages.overview.portabilityTab.import_memory_only') })
+    await waitFor(() => expect(memoryOnly).toBeEnabled())
+    fireEvent.click(memoryOnly)
+    expect(memoryOnly).toBeChecked()
+    await confirmAction('Import')
+    await screen.findByText(/Import complete/)
+    expect(fetchMock.mock.calls.find(([url]) => url.includes('/import'))?.[0]).toBe('/api/portability/import?mode=replace')
+  })
+
+  it('cancels a pending replace import when its owner unmounts', async () => {
+    const { fetchMock, view } = await askToReplace()
+    view.unmount()
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/import'))).toBe(false)
   })
 })

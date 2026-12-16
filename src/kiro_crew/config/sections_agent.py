@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from typing import Any
 
 from kiro_crew import model_registry
 from kiro_crew.acp_backends import DEFAULT_ACP_BACKEND
 from kiro_crew.config.fields import _meta, field_default
 from kiro_crew.config.sections_agent_env import (
+    STRANDS_PROVIDER_CHOICES,
     coerce_agent_env,
     coerce_child_env_defaults,
     coerce_deepseek_env,
@@ -19,11 +21,23 @@ from kiro_crew.config.sections_agent_env import (
 from kiro_crew.config.sections_agent_fields import (
     _VALID_JAIL_MODES,
     _YOLO_DURATION_SECS,
+    CODEX_EXTERNAL_SANDBOX_HELP,
     DEFAULT_CWD_ALLOWED_ROOTS,
     JAIL_MODE_AUTO,
+    KAS_AUTH_CALLBACK,
+    KAS_AUTH_MODES,
     KAS_BUNDLE_DEFAULT_URL,
+    KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP,
+    KAS_MACHINE_HELP,
+    KAS_MACHINE_TOKEN_PATH_DEFAULT,
+    KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
+    KAS_WORKFLOWS_HELP,
+    OPTIMIZER_INSTRUCTIONS_HELP,
+    PROVIDER_LIST_META,
     YOLO_UNTIL_SHUTDOWN,
+    _chat_runtime_sharing_harness_defaults,
     coerce_model_context_tokens,
+    coerce_optimizer_instructions,
     coerce_refusal_fallback_model,
     coerce_role_efforts,
     coerce_role_models,
@@ -39,6 +53,7 @@ from kiro_crew.constants import (
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MAX as _SUBAGENT_TIMEOUT_MAX
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN as _SUBAGENT_TIMEOUT_MIN
 from kiro_crew.constants import SUBAGENT_TIMEOUT_SECS as _SUBAGENT_TIMEOUT_SECS
+from kiro_crew.crewmate_worktree import BRANCH_PREFIX as _BRANCH_PREFIX
 from kiro_crew.effort import EFFORT_LEVELS
 
 logger = logging.getLogger("kiro_crew.config.loader")
@@ -52,12 +67,10 @@ def coerce_fallback_model(raw: object) -> str:
     throttled), ``""`` (feature explicitly disabled: fail loudly, pre-feature
     behavior), or a concrete model id normalized through
     :func:`model_registry.to_provider_id` for the ``acp`` provider (registry
-    canonical keys and aliases land as the kiro-cli id the wire needs;
-    unregistered ids pass through unchanged — existing registry behavior).
+    canonical keys and other aliases land as the kiro-cli id, unregistered ids pass through,
+    and a Claude Code family alias is kept as written, tried only where a chat lists it).
     Absent/junk input (``None``, non-string) collapses to the field's
-    ``"auto"`` default. ``"auto"`` is matched case-insensitively; an unregistered
-    id that the registry maps to ``""`` also collapses to that default rather than
-    silently disabling the feature.
+    ``"auto"`` default, as does an id the registry maps to ``""``; ``"auto"`` matches any case.
     """
     if raw is None or not isinstance(raw, str):
         return field_default(AgentConfig, "fallback_model")
@@ -66,7 +79,15 @@ def coerce_fallback_model(raw: object) -> str:
         return ""
     if s.lower() == "auto":
         return "auto"
+    if s in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES:
+        return s
     return model_registry.to_provider_id(s, "acp") or field_default(AgentConfig, "fallback_model")
+
+
+#: The Crew Mode conductor template's name. Equal to
+#: ``crew_mode.DEFAULT_CREW_MODE_AGENT`` (a test pins it); defined here so this owner
+#: binds no name the sections facade does not.
+_CREW_MODE_AGENT_DEFAULT = "kirocrew-conductor"
 
 
 @dataclass
@@ -95,12 +116,20 @@ class AgentConfig:
         metadata=_meta(
             "Per-role models",
             "Optional per-task-class model overrides. Keys: 'background' "
-            "(lite / heartbeat background workers) and 'subagent' (spawned "
-            "sub-agents). An empty value or 'auto' defers to the chat default "
+            "(lite / heartbeat background workers), 'subagent' (spawned "
+            "sub-agents), 'subagent_light' (sub-agents a spawn marks "
+            "light, while Light Sub-agent Tier is on), 'subagent_coding', 'subagent_research', "
+            "'subagent_writing' and 'subagent_review' (sub-agents a spawn names that kind of work "
+            "for, spawn_run task_kind; each outranks 'subagent') and 'optimizer' (Optimize "
+            "prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default "
             "(agent.model) and then to the provider default, so an unpinned "
             "role stays usable on every subscription tier. Pin a cheaper model "
             "here to run background / sub-agent work on it without changing the "
-            "interactive chat default.",
+            "interactive chat default. A 'subagent' pin still shares the parent "
+            "chat's runtime where its backend sets a model per session (kiro-cli "
+            "and codex) and no reasoning effort applies; elsewhere it runs each "
+            "spawned sub-agent in its own runtime (its own agent process and MCP "
+            "servers, about 0.55 GB of memory each).",
         ),
     )
     role_efforts: dict[str, str] = field(
@@ -108,10 +137,18 @@ class AgentConfig:
         metadata=_meta(
             "Per-role reasoning effort",
             "Optional per-task-class reasoning effort, paired with role_models "
-            "(keys: 'background', 'subagent'). Empty for a role inherits the chat "
-            "default (agent.reasoning_effort) and then the provider/model default. "
-            "Only applies on reasoning-capable models.",
+            "(same keys as role_models; a task-kind effort outranks the 'subagent' one). "
+            "Empty for a role inherits the chat "
+            "default (agent.reasoning_effort) and then the provider/model default; "
+            "an empty 'optimizer' runs Optimize prompt at the 'background' effort. "
+            "Only applies on reasoning-capable models. A 'subagent' effort "
+            "runs each spawned sub-agent in its own runtime (about 0.55 GB of "
+            "memory each) where it could otherwise share the parent chat's.",
         ),
+    )
+    optimizer_instructions: str = field(
+        default="",
+        metadata=_meta("Optimize prompt instructions", OPTIMIZER_INSTRUCTIONS_HELP),
     )
     model_context_tokens: dict[str, int] = field(
         default_factory=dict,
@@ -126,6 +163,20 @@ class AgentConfig:
             "64 entries are read, and an invalid entry is ignored with a warning. "
             "Empty by default: a model with no window of its own keeps the "
             "1,000,000-token reference. Takes effect on the next config reload.",
+        ),
+    )
+    spec_pins: dict[str, str] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Agent spec pins",
+            "Which file an agent name runs when two or more specs in the agents "
+            'directory declare it, as {"<agent name>": "<file name>"}, for example '
+            '{"helper": "PkgA-helper.json"}. A bare .json or .md file name, never a '
+            "path, so a pin survives the package's updates. Set it with "
+            "'kirocrew agent pin <name> <file>' or the chat's chooser. With no pin, "
+            "differing specs under one name are refused; a pin naming none of them is "
+            "refused too and never falls back to another file. New sessions run the "
+            "pinned file; a running session's later spec reads follow the current pin.",
         ),
     )
     fallback_model: str = field(
@@ -169,7 +220,15 @@ class AgentConfig:
     )
     provider: str = field(
         default="acp",
-        metadata=_meta("Provider", "LLM provider backend (KiroACP / kiro-cli).", enum=["acp"]),
+        metadata=_meta(
+            "Provider",
+            "Deprecated: the harness is chosen by agent.acp_backend, and this build "
+            "accepts only 'acp' here, so the value changes nothing. Preserved on "
+            "load and save so an existing config, or an edition that reads it, "
+            "keeps working.",
+            enum=["acp"],
+            deprecated=True,
+        ),
     )
     mcp_registry_mode: bool = field(
         default=False,
@@ -200,9 +259,9 @@ class AgentConfig:
             "Counts only 'error' and 'timeout': a server asking for OAuth sign-in "
             "is working correctly and is never counted, and one success clears the "
             "count. The server stays mounted, but while its streak is at or over "
-            "this threshold MCP discovery stops spawning it for probes; the count "
-            "survives a gateway restart and holds until it is cleared (the "
-            "dashboard offers a one-click reset). 0 turns it off.",
+            "this threshold MCP discovery stops spawning it for probes; the count survives "
+            "a gateway restart and holds until it is cleared (the dashboard offers a "
+            "one-click reset) or the server's command, args, env or url changes. 0 turns it off.",
         ),
     )
     acp_backend: str = field(
@@ -212,13 +271,13 @@ class AgentConfig:
             "Which ACP agent to drive. Omitted or '' means no choice: KAS is the "
             "default. 'kiro' selects kiro-cli; any other value must be a registered "
             "selectable backend id. The live list is served by GET /api/config/schema.",
-            # Deliberately NO ``enum``. A literal here was frozen at import and fed
+            # Deliberately NO ``enum``. A literal here would be frozen at import into
             # two import-time structures (``JSON_SCHEMA`` and ``SCHEMA_REGISTRY``),
             # both strictly earlier than an edition registering a backend at boot.
-            # That made the enum actively harmful rather than merely stale —
+            # That makes an enum harmful rather than merely stale:
             # ``validate_config_data`` DELETES an out-of-enum value before the
-            # loader ever sees it, so a registered backend was stripped from
-            # config.json on the way in. ``resolve_selected_backend`` is now the
+            # loader ever sees it, so a registered backend would be stripped from
+            # config.json on the way in. ``resolve_selected_backend`` is the
             # single gate (it logs the reason it degrades), and
             # ``GET /api/config/schema`` supplies the live values the dashboard
             # renders. See harness-parity H4.
@@ -227,17 +286,39 @@ class AgentConfig:
     member_acp_backend: str = field(
         default="kas",
         metadata=_meta(
-            "Crew member ACP backend",
-            "Backend for crew-member DM sessions: 'kas' (default when omitted or '') "
-            "or another dispatch-capable backend (claude, codex, opencode, goose); "
-            "'kiro' selects kiro-cli. "
-            "Members dispatch work into worker sessions through session-control "
-            "tools mounted per session over the wire, which the kiro-cli v2 "
-            "backend cannot carry — a value resolving to kiro leaves member "
-            "threads as plain chat (no dispatch tools), logged at session start.",
+            "Bot ACP backend",
+            "Legacy backend for bot DM sessions and their workers. Omitted or '': "
+            "Bots follow agent.acp_backend, or run on 'kas' when that is a harness "
+            "bots cannot run on. A stored value (claude, codex, kas, ...) still wins "
+            "over agent.acp_backend; a bot's own agents.<name>.acp_backend wins over "
+            "both. Bots run on KAS as their Kiro backend, so 'kiro' here also "
+            "selects KAS. Members dispatch work into worker sessions through "
+            "session-control tools mounted per session over the wire.",
             # Same no-enum reasoning as acp_backend above: the live selectable
             # set comes from the registry via resolve_selected_backend, never a
             # frozen literal.
+        ),
+    )
+    # Plain JSON data, read through ``acp_failover.failover_policy`` where it
+    # is used: a dataclass here would not survive ``to_dict()`` and ``save()``.
+    acp_failover: dict = field(
+        default_factory=dict,
+        metadata=_meta(
+            "ACP backend failover",
+            "Opt-in, off-by-default policy that starts a sub-agent on another "
+            "backend when the one it asked for cannot start. An object with "
+            "'enabled' (bool), 'chain' (ordered list of distinct backend names, "
+            "spelled as spawn_run spells them, e.g. 'codex', 'claude', 'kiro') "
+            "and optional 'triggers' (which refusals cause a hop: "
+            "backend_not_installed, backend_restart_required; both when omitted). "
+            "A hop only goes to a later chain member that can start, never a "
+            "silent Kiro fallback, and the spawn result names the backend that "
+            "ran and the one it replaced. A hop moves the prompt and its context "
+            "to that backend's vendor and bill. A name that is not selectable is "
+            "skipped. Absent means no failover.",
+            # No enum: 'chain' names selectable backends, whose live set comes
+            # from the registry, and 'triggers' is checked in
+            # AcpFailoverConfig.from_raw; a frozen literal here would drift.
         ),
     )
     kas_bundle: bool = field(
@@ -248,12 +329,94 @@ class AgentConfig:
             "'kirocrew kas install' laid down under the data home (engines/kas/) "
             "with its own Node runtime, instead of reaching the engine through "
             "kiro-cli's ACP relay. kiro-cli is not needed on this route, and the "
-            "engine always takes its credential from Kiro Crew's own sign-in "
-            "(the dashboard's Sign in), never from kiro-cli's store. A true value "
-            "with nothing installed refuses the spawn and names the install command.",
+            "engine takes its credential from Kiro Crew's own sign-in (the "
+            "dashboard's Sign in), never from kiro-cli's store, unless "
+            "agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing "
+            "installed the gateway installs the pinned engine at the first spawn. "
+            "With false, KAS still takes this route when kiro-cli's relay cannot "
+            "run on the host (no kiro-cli, or one that is not signed in). "
+            "When unset, every build (desktop app, wheel, image or source "
+            "checkout) prefers the built-in engine: KAS runs on it once Kiro "
+            "Crew's own sign-in is usable, and a host signed in only to kiro-cli "
+            "keeps kiro-cli until then (acp.kas_build_default). If that first move "
+            "to the engine fails, the chat runs on kiro-cli. A saved value always "
+            "wins, and save() leaves the key off disk until it is set. This "
+            "dataclass default stays false so the committed config-schema snapshot "
+            "is the same for every build.",
             # The running KAS runtime keeps its process across the switch, so
             # sessions move routes only once that process is replaced.
             restart=True,
+        ),
+    )
+    kas_api_key_sign_in: bool = field(
+        default=False,
+        metadata=_meta(
+            "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
+            "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in "
+            "with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the "
+            "key set in the gateway's environment or in the data home's .env is "
+            "handed to the engine, as kiro-cli's relay is handed it. For hosts that "
+            "cannot finish a browser sign-in, such as CI and test machines. A "
+            "stored Kiro Crew sign-in, even an expired one, still wins over the key "
+            "(remove it with 'kirocrew kas logout'), and with false a key in the "
+            "environment has no effect on this route. The agent's own commands can "
+            "read the key on this route, as on the 'kiro' backend. kirocrew doctor "
+            "and the dashboard's sign-in card name the key as the sign-in in use, the "
+            "model picker lists the models the key is served once a chat has started, "
+            "and credit usage shows the balance of the key's account when Kiro "
+            "answers for the key (otherwise it says Kiro Crew is running on a key and "
+            "shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and "
+            "names the key. Sign out does not turn the key off: set "
+            "this to false and restart to stop using it.",
+            # A running KAS process keeps the environment it started with.
+            restart=True,
+        ),
+    )
+    kas_persist_mcp_sign_in: bool = field(
+        default=True,
+        metadata=_meta(
+            "KAS: keep remote MCP sign-ins across sessions",
+            "When true (the default), the 'kas' backend lets Kiro Crew keep a remote "
+            "MCP server's OAuth sign-in (client registration and tokens) in a "
+            "dedicated encrypted vault under the data home (kas/mcp-grants/), so new "
+            "sessions, subagents and crons reuse it until the refresh token expires or "
+            "is revoked, as the 'kiro' backend does with its own sign-in cache. The "
+            "vault is not the Secrets vault: it is not listed there and cannot be "
+            "granted to a cron, and the agent cannot read it. When false, the engine "
+            "keeps each sign-in in memory and a new session asks again. Only a JSON "
+            "true turns it on: any other stored value, or a config file that cannot "
+            "be read, keeps sign-ins in memory.",
+            # Declared in the engine's initialize, so a running KAS process keeps
+            # what it declared until it is replaced.
+            restart=True,
+        ),
+    )
+    kas_repair_kiro_cli_extract: bool = field(
+        default=True,
+        metadata=_meta(
+            "KAS: repair kiro-cli's broken engine copy",
+            "When true (the default) and a KAS start through kiro-cli's relay exits with "
+            "'failed to canonicalize KAS server path', Kiro Crew moves kiro-cli's "
+            "incomplete unpacked engine (kas/<version> under kiro-cli's data directory, "
+            "never anything else) out of kas/ to '<version>.kas-broken-<UTC time>' beside "
+            "it, and starts once more, "
+            "so kiro-cli unpacks a fresh copy. Nothing is deleted. When false, or when "
+            "the second start fails the same way, the start fails with one message "
+            "naming the directory and the mv command, and the warm pool stops "
+            "respawning until the directory is moved.",
+        ),
+    )
+    kas_refuse_plain_http_mcp_headers: bool = field(
+        default=False,
+        metadata=_meta(
+            "KAS: refuse MCP headers over plain http", KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP
+        ),
+    )
+    kas_fail_closed_web_fetch_blocked: bool = field(
+        default=False,
+        metadata=_meta(
+            "KAS: refuse all fetches on an unapplied blocked entry",
+            KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP,
         ),
     )
     kas_bundle_url: str = field(
@@ -267,9 +430,96 @@ class AgentConfig:
             "accepted; redirects that leave the host are refused.",
         ),
     )
+    kas_sso_start_url: str = field(
+        default="",
+        metadata=_meta(
+            "KAS: company SSO start URL",
+            "The IAM Identity Center access portal URL the Company SSO sign-in form "
+            "starts filled in with, such as https://your-company.awsapps.com/start. "
+            "The form stays editable, and the URL of this browser's last successful "
+            "company sign-in still comes first. Empty uses the edition's default; "
+            "the public build has "
+            "none, so the field starts empty. A URL sign-in would refuse is ignored.",
+        ),
+    )
+    kas_sso_region: str = field(
+        default="",
+        metadata=_meta(
+            "KAS: company SSO region",
+            "The AWS region the Company SSO sign-in form starts filled in with, "
+            "such as us-east-1. Used only together with agent.kas_sso_start_url. "
+            "Empty leaves the region field empty.",
+        ),
+    )
+    # Machine mode (``agent_sdk/kas_machine.py``), honoured only while the ``crew_client``
+    # feature preview is on. Every key is read at spawn, so a running engine keeps
+    # the mode it started under until it is replaced.
+    kas_auth: str = field(
+        default=KAS_AUTH_CALLBACK,
+        metadata=_meta(
+            "KAS: engine credential",
+            KAS_MACHINE_HELP["kas_auth"],
+            enum=list(KAS_AUTH_MODES),
+            restart=True,
+        ),
+    )
+    kas_token_path: str = field(
+        default=KAS_MACHINE_TOKEN_PATH_DEFAULT,
+        metadata=_meta("KAS: machine token file", KAS_MACHINE_HELP["kas_token_path"], restart=True),
+    )
+    kas_endpoint: str = field(
+        default="",
+        metadata=_meta("KAS: machine endpoint", KAS_MACHINE_HELP["kas_endpoint"], restart=True),
+    )
+    kas_control_plane_endpoint: str = field(
+        default="",
+        metadata=_meta(
+            "KAS: machine control plane endpoint",
+            KAS_MACHINE_HELP["kas_control_plane_endpoint"],
+            restart=True,
+        ),
+    )
+    kas_region: str = field(
+        default="",
+        metadata=_meta("KAS: machine region", KAS_MACHINE_HELP["kas_region"], restart=True),
+    )
+    kas_machine_env_drop: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "KAS: variables kept from the engine",
+            KAS_MACHINE_HELP["kas_machine_env_drop"],
+            restart=True,
+        ),
+    )
+    native_skill_projection: bool = field(
+        default=True,
+        metadata=_meta(
+            "Native skill views for kiro-cli",
+            "When true (the default), the 'kiro' backend launches each agent under a "
+            "Kiro Crew managed view (kirocrew-skill-view-*.json in the kiro agents "
+            "directory) that serves skills through Kiro Crew's skill search, and "
+            "overlays the workspace's .kiro/settings/cli.json while it runs. When "
+            "false, agents launch under their authored names, no view is written, "
+            "the workspace overlay is rolled back, and kiro-cli loads skill metadata "
+            "natively again. Same effect as KIROCREW_NATIVE_SKILL_PROJECTION=0, "
+            "which still disables projection whatever this says.",
+            # Latched at spawn: a running native process keeps the mode it was
+            # launched under until it is replaced.
+            restart=True,
+        ),
+    )
     default_agent: str = field(
         default="",
         metadata=_meta("Default Agent", "Default agent name for new sessions."),
+    )
+    crew_mode_agent: str = field(
+        default=_CREW_MODE_AGENT_DEFAULT,
+        metadata=_meta(
+            "Conductor mode agent",
+            "The agent template a chat runs when conductor mode is turned on. "
+            "Empty falls back to the default. Takes effect live for new chats; "
+            "no gateway restart.",
+        ),
     )
     deepseek_env: dict[str, str] = field(
         default_factory=dict,
@@ -294,18 +544,94 @@ class AgentConfig:
             "other backend.",
         ),
     )
+    strands_env: dict[str, str] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Strands provider keys",
+            "Model-provider settings handed to the Strands harness ('strands' "
+            "backend) as environment variables at spawn, mapping an "
+            "environment-variable NAME to a 'secret://<vault name>' reference, the "
+            "same shape as agent.deepseek_env. Store the value under Settings > "
+            "Secrets, then map it here, e.g. "
+            '{"ANTHROPIC_API_KEY": "secret://my-anthropic-key"}. Only the names the '
+            "Strands CLI reads for its providers are accepted: "
+            "AWS_REGION, AWS_DEFAULT_REGION and AWS_BEARER_TOKEN_BEDROCK (Bedrock "
+            "and Bedrock Mantle), ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, "
+            "OLLAMA_HOST, OLLAMA_MODEL, LITELLM_BASE_URL, LITELLM_API_KEY and "
+            "LITELLM_MODEL. Kiro Crew withholds every mapped name from the shells "
+            "and code the Strands agent runs. A plaintext value is REFUSED at write "
+            "time, and any other name refuses the Strands session before it starts "
+            "with a message naming the key. The harness runs sandboxed and cannot "
+            "read ~/.aws, so Bedrock needs AWS_BEARER_TOKEN_BEDROCK (a Bedrock API "
+            "key) and AWS_REGION mapped here. Ignored by every other backend.",
+        ),
+    )
+    strands_project: str = field(
+        default="",
+        metadata=_meta(
+            "Strands project",
+            "The Strands Python project the 'strands' backend runs: the path of its "
+            "agent.py, or of a folder holding one. Empty runs Kiro Crew's bundled "
+            "minimal project. Either way Kiro Crew loads it through its own gate "
+            "module, which makes every Strands Agent the project builds ask Kiro "
+            "Crew before each tool call, so a project needs no change of its own. "
+            "Its imports must be installed in the Python environment Kiro Crew runs "
+            "Strands with. A project of yours runs only as the version recorded in "
+            "agent.strands_project_sha256. Takes effect for new Strands sessions. "
+            "Ignored by every other backend.",
+        ),
+    )
+    strands_project_sha256: str = field(
+        default="",
+        metadata=_meta(
+            "Strands project fingerprint",
+            "The fingerprint of the agent.strands_project version you confirmed: a "
+            "sha256 over every file in the project's folder. The project's code runs "
+            "with your provider keys and outside the tool gate, so a Strands session "
+            "on your project starts only when the folder still matches it; a refused "
+            "session prints the current value and the command that records it. Set it "
+            "yourself after reviewing the files (kirocrew config set "
+            "agent.strands_project_sha256 <value>); Kiro Crew never records it on its "
+            "own. Packages the project imports from outside its folder are not "
+            "covered. Ignored for the bundled project and by every other backend.",
+        ),
+    )
+    strands_provider: str = field(
+        default="bedrock",
+        metadata=_meta(
+            "Strands provider",
+            "The model provider a new Strands session ('strands' backend) runs on. "
+            "With agent.strands_model it builds the Strands CLI's --model "
+            "'<provider>/<model>' argument; with agent.strands_model 'auto' no "
+            "--model is passed. A model picked for the chat wins over both. Any "
+            "value outside the list refuses the session before it starts. Its key "
+            "comes from agent.strands_env. Ignored by every other backend.",
+            enum=list(STRANDS_PROVIDER_CHOICES),
+        ),
+    )
+    strands_model: str = field(
+        default="auto",
+        metadata=_meta(
+            "Strands model",
+            "The model a new Strands session runs when the chat picks none, as an id "
+            "for agent.strands_provider: Kiro Crew launches the Strands CLI with "
+            "--model '<provider>/<model>'. 'auto' (or empty) passes no --model, so "
+            "the provider's CLI default runs. Ignored by every other backend.",
+        ),
+    )
+    strands_providers: list[dict] = field(default_factory=list, metadata=PROVIDER_LIST_META)
     sweep_agents_backups: bool = field(
         default=False,
         metadata=_meta(
-            "Sweep foreign agent backups",
-            "When true, the agents-directory janitor also deletes aged backup "
-            "files (*.bak-<digits> / *.json.bak.<digits>, older than 14 days) "
-            "from the shared kiro agents directory. OFF by default: Kiro Crew "
-            "does not author those backups, so every one it would delete belongs "
-            "to another tool whose retention policy is not ours to decide. The "
-            "orphaned atomic-write TEMP sweep (24h) always runs and reclaims most "
-            "of the growth at near-zero risk; enable this only if you also want "
-            "foreign backups in that directory reaped.",
+            "Sweep agent backups",
+            "When true, the agents-directory janitor also deletes aged backup files "
+            "(*.bak-<digits> / *.json.bak.<digits>, older than 14 days) from the shared kiro "
+            "agents directory, including a JSON template's recovery copy (<name>.json.bak.<epoch>, "
+            "not a symlink) aged from the delete, or from its last edit if the delete could not "
+            "reset its timestamp. OFF by default: every other such backup belongs to another tool "
+            "whose retention policy is not ours to decide. The orphaned atomic-write TEMP sweep "
+            "(24h) always runs and reclaims most of the growth at near-zero risk; enable this only "
+            "if you also want the backups in that directory reaped.",
         ),
     )
     sandbox: str = field(
@@ -327,9 +653,10 @@ class AgentConfig:
             "agent subprocess -- opt-in, and inside the agent it breaks the aws "
             "CLI, boto3, git-over-SSH, gh, kubectl, npm/pip registry auth, "
             ".netrc HTTPS auth, the git credential store and remote-MCP OAuth "
-            "for the same reason. Like every value of this key, a change applies "
-            "to sessions started after it; a session already running keeps the "
-            "tier it was spawned with until it ends. 'strict' changes "
+            "for the same reason. A stricter value also reaches sessions already "
+            "running: each one restarts under it at its next turn, as after any "
+            "restart; a looser value applies to sessions started after the "
+            "change. 'strict' changes "
             "nothing where Kiro Crew applies no sandbox of its own: Windows has "
             "no OS backend, and a macOS spawn delegated to kiro-cli's internal "
             "sandbox is confined by that profile instead. Set to 'off' to skip "
@@ -338,6 +665,25 @@ class AgentConfig:
             "SECURITY warning is logged when neither layer is active.",
             enum=["auto", "strict", "off"],
         ),
+    )
+    harness_sandbox: dict[str, str] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Per-harness sandbox floor",
+            'Optional sandbox floor per harness, as {"<harness id>": "auto" or '
+            '"strict"}, for example {"antigravity": "auto"}. A session on a listed '
+            "harness starts at the stricter of agent.sandbox and its floor, with its "
+            "credential mask applied, so that harness runs in Kiro Crew's OS sandbox "
+            "while agent.sandbox stays 'off' for every other harness, cron and MCP "
+            "server. The floor only raises a tier. It is read only for the harnesses "
+            "that are refused while the sandbox is off; an entry for Kiro CLI, KAS or "
+            "Claude Code, 'off', or any other value sets no floor. Applies to sessions "
+            "started after the change. Empty by default.",
+        ),
+    )
+    codex_external_sandbox: bool = field(
+        default=False,
+        metadata=_meta("Codex: use codex-acp's external-sandbox mode", CODEX_EXTERNAL_SANDBOX_HELP),
     )
     sandbox_allow_no_isolation: bool = field(
         default=False,
@@ -376,6 +722,38 @@ class AgentConfig:
             "operator answers yes.",
         ),
     )
+    sandbox_readonly_paths: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Sandbox Read-Only Paths",
+            "Absolute directories (a leading ~ is expanded) the sandboxed agent may "
+            "read but never write, enforced by the OS sandbox: a read-only bind mount "
+            "in the Linux namespace (WSL2 included), a write deny in the macOS "
+            "Seatbelt profile. Filesystems mounted below an entry are made read-only "
+            "too. Empty (the default) changes nothing. Kiro Crew's own masks and "
+            "seals are applied on top and always win, so an entry can never expose a "
+            "hidden or sealed Kiro Crew path. An entry that does not exist, is "
+            "relative, is /, or holds /run/user/<uid> or /dev/shm (where the "
+            "Linux sandbox builds its masks) is skipped with a SECURITY warning. "
+            "Making the project directory, the Kiro Crew data home or the agent's own "
+            "state directories read-only breaks the agent there. Not enforced where "
+            "Kiro Crew applies no sandbox of its own: agent.sandbox 'off', a macOS "
+            "spawn delegated to kiro-cli's internal sandbox, and Windows, which logs "
+            "a SECURITY warning. A change applies to sessions started after it.",
+        ),
+    )
+    sandbox_readonly_exceptions: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Sandbox Read-Only Exceptions",
+            "Absolute directories inside a sandbox_readonly_paths entry that stay "
+            "writable, e.g. /mnt/c read-only with /mnt/c/Users/<you>/Documents "
+            "writable. Each must lie strictly inside an entry; one that does not, "
+            "that does not exist, or that would re-open a Kiro Crew mask or seal is "
+            "skipped with a SECURITY warning. A filesystem mounted below an exception "
+            "stays read-only.",
+        ),
+    )
     apps_allow_third_party: bool = field(
         default=False,
         metadata=_meta(
@@ -386,6 +764,17 @@ class AgentConfig:
             "App code can access the filesystem, network, and in-memory credentials; "
             "enable this only for apps you trust (CSE SEC-012). Prefer "
             "apps_trusted, which grants the same admission to ONE named app.",
+        ),
+    )
+    apps_never_adopt_backend_listener: bool = field(
+        default=False,
+        metadata=_meta(
+            "Never Adopt App Backend Listener",
+            "When true, the gateway never adopts or re-binds a healthy app backend "
+            "listener that it did not start in this run, such as an uninstall survivor "
+            "or a backend an earlier gateway run started. A config that fails to "
+            "load still adopts, as when the setting is off. Defaults to false: any "
+            "healthy listener on the app's port is adopted.",
         ),
     )
     apps_trusted: list[str] = field(
@@ -422,6 +811,34 @@ class AgentConfig:
             "re-consent before code execution.",
         ),
     )
+    apps_default_installs_applied: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Applied Default App Installs",
+            "App names already installed once because their registry marked "
+            "them defaultInstall. A name here is never installed again "
+            "automatically, so an app you uninstall or disable stays that way. "
+            "Remove a name to let it be installed again on the next start.",
+        ),
+    )
+    apps_builtin_adoption: dict[str, dict[str, Any]] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Adopted Built-in Apps",
+            "Former built-in apps this gateway moved to their own repository. "
+            "A name here is never registered as a built-in again, so "
+            "uninstalling the app sticks. Written by the gateway; do not edit.",
+        ),
+    )
+    apps_builtin_adoption_nav: dict[str, dict[str, str]] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Adopted Built-in App Navigation",
+            "The navigation route and icon each adopted former built-in app had "
+            "as a built-in, so its sidebar entry, order, pin and hidden setting "
+            "stay the same. Written by the gateway; do not edit.",
+        ),
+    )
     apps_ui_stream_timeout_secs: int = field(
         default=30,
         metadata=_meta(
@@ -435,6 +852,19 @@ class AgentConfig:
             "as it stays connected — eight such clients would otherwise stop "
             "every app UI on the host. Raise it only when a real transfer on "
             "this host needs longer than the default allows.",
+        ),
+    )
+    apps_ui_protected_copy: bool = field(
+        default=False,
+        metadata=_meta(
+            "Serve App UI Scripts From the Protected Copy",
+            "When on, the /apps/{name}/ui/ route serves an app's .js and .mjs "
+            "files from the copy the gateway took when it installed, updated or "
+            "registered the app, kept where no sandboxed process can write, "
+            "instead of from the app's own folder. A script edited in the app's "
+            "folder then keeps serving as installed, and an app the gateway never "
+            "installed has its scripts not found. Off by default: scripts are "
+            "read from the app's folder.",
         ),
     )
     jail: str = field(
@@ -469,8 +899,8 @@ class AgentConfig:
             "How long auto-approve (YOLO) lasts when it is enabled AD HOC — from "
             "the dashboard picker, Slack, or the API. Every one of those surfaces "
             "uses this same duration. Accepts 30m / 1h / 6h / 12h / 24h, or "
-            "until_shutdown to keep it on with no timed expiry until Kiro Crew "
-            "restarts. Timed values are capped at 24h. Does NOT apply to a grant "
+            "until_shutdown to keep it on until you stop Kiro Crew (a restart keeps "
+            "any grant). Timed values are capped at 24h. Does NOT apply to a grant "
             "declared via 'dangerously_skip_permissions' above, which persists.",
             enum=["30m", "1h", "6h", "12h", "24h", "until_shutdown"],
         ),
@@ -502,8 +932,16 @@ class AgentConfig:
             "Deferral only starts once the specs cross tool_search_min_pct or "
             "tool_search_min_tokens; disabling reverts to sending full tool "
             "specs. Crew's servers defer only when the spawn runs the pinned "
-            "kiro-cli install or its kiro-cli-chat, and both are >= 2.27.0; any "
-            "other executable, an older or unknown version keeps them resident. To override the never-defer list, set "
+            "kiro-cli install or its kiro-cli-chat, and both are >= 2.27.0, or "
+            "runs a KIROCREW_KIRO_BIN override or a kiro-cli found only on PATH "
+            "that is itself >= 2.27.0 (and, when named kiro-cli on macOS or "
+            "Linux, >= 3.0.0); a PATH install is checked inside the sandbox, "
+            "which Windows lacks. Any other executable, an older or unknown "
+            "version keeps them resident, and so does every spawn after a "
+            "request is refused for a changed tool list, until restart. "
+            "On Kiro Crew's own KAS engine bundle they always defer: that engine "
+            "keeps its tools array fixed when a tool loads. To override the "
+            "never-defer list, set "
             "ASBX_KIRO_MANDATORY_MCPS (comma-separated server names) in the "
             "gateway's environment. No effect on any other ACP backend.",
         ),
@@ -536,10 +974,55 @@ class AgentConfig:
             "Session Sharing",
             "Subagents reuse a shared ACP runtime instead of spawning a fresh "
             "backend process per subagent. Reduces startup from ~3-5s to ~200ms "
-            "and memory from ~400MB to near-zero per subagent. Default ON for the "
-            "eligible backends (kiro-cli and codex); every other ACP backend "
-            "ignores it and runs a dedicated process per subagent. Set false to "
-            "opt an eligible backend back onto per-subagent processes.",
+            "and memory from about 0.55 GB to near-zero per subagent. Default ON for the "
+            "eligible backends (kiro-cli, codex and KAS; on KAS only when the "
+            "chat's own process can close a session and keep its record, runs "
+            "engine 0.66.104 or newer, and serves no other chat; the agent steps of a "
+            "workflow run started from a KAS chat share that chat's process the same "
+            "way); every other ACP "
+            "backend ignores it and runs a dedicated process per subagent. Set "
+            "false to opt an eligible backend back onto per-subagent processes.",
+        ),
+    )
+    chat_runtime_sharing_max_sessions: int = field(
+        default=10,
+        metadata=_meta(
+            "Chat Runtime Sharing: max sessions per process",
+            "How many dashboard chat sessions one shared agent process may serve "
+            "before the next session starts another, while the chat_runtime_sharing "
+            "feature preview is on. This is the blast radius of one process dying: a "
+            "larger value pools more sessions onto one process and loses more of them "
+            "at once. Has no effect while the preview is off, which keeps one process "
+            "per session. Clamped to 1..64.",
+        ),
+    )
+    chat_runtime_sharing_harnesses: dict = field(
+        default_factory=_chat_runtime_sharing_harness_defaults,
+        metadata=_meta(
+            "Chat Runtime Sharing: harnesses",
+            "Which harnesses may share one agent process between dashboard chats "
+            "while the chat_runtime_sharing feature preview is on, by harness name, "
+            "each true or false. A harness switched off keeps one process per chat. "
+            "A harness that is absent takes its default "
+            "(KAS: on, codex: off, claude: off, goose: off, deepseek: off). "
+            "Has no effect "
+            "while the preview is off. Applies to chats started after the change.",
+            properties={
+                name: {"type": "boolean", "default": default}
+                for name, default in _chat_runtime_sharing_harness_defaults().items()
+            },
+        ),
+    )
+    agent_started_turns: bool = field(
+        default=True,
+        metadata=_meta(
+            "Agent-started Turns",
+            "Show a reply the agent starts on its own between your messages, such "
+            "as Claude Code answering when a background command finishes, as its "
+            "own message in the dashboard chat, with its tool calls and "
+            "permission prompts. Only the claude backend starts such turns. Set "
+            "false to turn it off: that reply then shows under your next message. "
+            "Applies from the next turn.",
         ),
     )
     max_subagents: int = field(
@@ -606,20 +1089,29 @@ class AgentConfig:
             "Resource Critical Threshold (GB)",
             "Available memory (GB) at or below which the [RESOURCES] context line "
             "escalates to 'critically low' and advises against starting heavy work "
-            "at all. Should be <= resource_pressure_gb. 0 disables the critical tier.",
+            "at all. Should be <= resource_pressure_gb. It also arms the host memory guard, which "
+            "on Linux stops the largest Crew tool or test tree at critical memory, or at tight "
+            "memory with PSI full avg10 >= 10, or, with no memory controller in view, when the "
+            "cgroup in view stalls 10% of the time between samples. 0 disables the critical tier "
+            "and turns the memory guard off. When the container's memory limit is at or under "
+            "it, the gateway logs one start-up warning naming the settings to lower.",
         ),
     )
     admission_gate: bool = field(
         default=True,
         metadata=_meta(
             "Posture Admission Gate",
-            "While available memory is at or below resource_critical_gb, defer "
-            "scheduled cron firings to the next tick, and TaskRunner steps and "
-            "workflow ctx.agent() calls by admit_wait_secs, until memory frees. "
-            "Subagent spawns are not gated on this posture; they wait on "
-            "spawn_min_memory_gb instead. Manually triggered cron runs and "
-            "direct chat turns are never gated; an unreadable probe admits "
-            "(fail-open). Set false to make the critical posture advisory-only.",
+            "While available memory is at or below resource_critical_gb, defer scheduled cron "
+            "firings to the next tick, and TaskRunner steps and workflow ctx.agent() calls by "
+            "admit_wait_secs, until memory frees. Background helper turns (titles, labels, "
+            "summaries, history consolidation) are skipped while it lasts. Scheduled "
+            "auto-nudge prompt-loop ticks are held and re-checked every 30 seconds; the loop stays "
+            "on and spends no cycle, and a Fire now press still runs. Subagent "
+            "spawns are not gated on this posture; they wait on spawn_min_memory_gb instead. "
+            "Manually triggered cron runs and direct chat turns are never gated; an unreadable "
+            "probe admits (fail-open). Set false to make the critical posture advisory-only "
+            "for these deferrals; it does not stop the host memory guard (see "
+            "resource_critical_gb).",
         ),
     )
     task_queue_enabled: bool = field(
@@ -656,6 +1148,8 @@ class AgentConfig:
             "one and skip the detection, so a local disk whose mount table is "
             "unreadable keeps WAL by declaring it. Unknown values read as 'auto'.",
             restart=True,
+            # The loader lower-cases, then reads any other value as 'auto'.
+            enum=["auto", "wal", "delete"],
         ),
     )
     admit_wait_secs: int = field(
@@ -751,13 +1245,15 @@ class AgentConfig:
             "time is not charged to the start budget "
             "or the startup deadline, but a subagent start that stays queued past "
             "the start-queue cap ends as never started, unless its subagent "
-            "timeout ends it first. A fixed bound, not adaptive: the adaptive loop is the MCP gateway spawn "
+            "timeout ends it first. Not adaptive: the adaptive loop is the MCP gateway spawn "
             'gate and the execution-cap controller. "auto" (the default) sizes it '
-            "once at gateway start as min(cpus // 4, available GB // 3) clamped to "
-            "2..16, with cpus the affinity count capped by a cgroup cpu.max quota; "
-            "the gateway logs the value in force at boot, and kirocrew doctor "
+            "at gateway start as min(cpus // 4, available GB // 3) clamped to "
+            "2..16, with cpus the affinity count capped by a cgroup cpu.max quota, "
+            "and widens it when a later reading finds more memory available; it "
+            "never narrows and never passes what the cores give. "
+            "The gateway logs the value in force at boot and each time it widens, and kirocrew doctor "
             "shows what auto picks for the host now. An integer sets it "
-            "explicitly, clamped to 1..64.",
+            "explicitly, clamped to 1..64, and is fixed until a restart.",
             restart=True,
         ),
     )
@@ -767,10 +1263,14 @@ class AgentConfig:
             "kiro-cli Child Env Defaults",
             "Environment variables given to every spawned kiro-cli process (chat "
             "sessions, background sessions and subagents) ONLY when the variable "
-            "is not already set in the environment it inherits. Empty by default. "
-            "kiro-cli sizes its thread pools by core count, so on a many-core host "
-            "running dozens of kiro-cli processes they can be capped, e.g. "
-            '{"TOKIO_WORKER_THREADS": "4", "RAYON_NUM_THREADS": "4"}. Only '
+            "is not already set in the environment it inherits. kiro-cli sizes its "
+            "thread pools by core count, and every thread counts against the agent "
+            "slice's task ceiling, so where that ceiling is in force (Linux with "
+            "the agents slice) a name left out of this map defaults to "
+            "min(cpus, 4) for TOKIO_WORKER_THREADS and RAYON_NUM_THREADS; on other "
+            "hosts no default is set. kirocrew "
+            "doctor shows the value in force. A value set here wins, e.g. "
+            '{"TOKIO_WORKER_THREADS": "8"}. Only '
             "TOKIO_WORKER_THREADS and RAYON_NUM_THREADS are accepted, each a "
             "decimal integer string from 1 to 1024; any other "
             "entry is ignored with a warning. Kiro Crew's own agent environment "
@@ -985,6 +1485,10 @@ class AgentConfig:
             "completed before the cutoff is preserved on the run record.",
         ),
     )
+    kas_workflows: bool = field(
+        default=False,
+        metadata=_meta("Kiro Workflows on Kiro Agent", KAS_WORKFLOWS_HELP),
+    )
     subagent_mem_buffer_pct: int = field(
         default=20,
         metadata=_meta(
@@ -1039,6 +1543,18 @@ class AgentConfig:
             "and additionally to 60s below the turn ceiling at load time.",
         ),
     )
+    deny_override: bool = field(
+        default=True,
+        metadata=_meta(
+            "Deny Rule Override Card",
+            "When a deny rule refuses the agent's shell command in a dashboard "
+            "session you drive, show a card that lets you allow it once or for the "
+            "session. Turn this off to refuse every such command at once, with no "
+            "card and no wait for an answer; session overrides granted earlier "
+            "stop applying while it is off and apply again if it is turned back on, "
+            "until that session ends. Read on each request, so no restart is needed.",
+        ),
+    )
     session_control: bool = field(
         default=True,
         metadata=_meta(
@@ -1051,32 +1567,109 @@ class AgentConfig:
             "config: the tools come from the kirocrew-dashboard MCP server, so an "
             "agent that does not mount it never has them, exactly like any other "
             "MCP server. Turn this off to withdraw the capability from every agent "
-            "at once without editing each spec. Sessions can only reach peers in "
-            "the same workspace; incognito, app-scoped and scheduled sessions are "
-            "never addressable, and a crew member or a scheduled run reaches only "
-            "sessions it created itself.",
+            "at once without editing each spec, except Bot DM sessions and "
+            "the Conductor in your own dashboard tab, which keep dispatching "
+            "workers unless Member Dispatch is also off. Sessions can only reach "
+            "peers in the same workspace; incognito, app-scoped and scheduled "
+            "sessions are never addressable, and a Bot, a scheduled run, "
+            "or a Conductor admitted with this off reaches only sessions it "
+            "created itself.",
+        ),
+    )
+    orchestrator_memory: bool = field(
+        default=False,
+        metadata=_meta(
+            "Kiro Memory",
+            "Let a new chat in your own dashboard read the memories the Kiro agent "
+            "engine already stored for you, so it recalls your preferences without "
+            "being told again. Read-only: the chat never adds, changes or deletes "
+            "a memory, and it reflects on nothing. It applies to chats you start "
+            "after turning it on, never to one already open, and only on the Kiro "
+            "agent engine (agent.acp_backend unset). Withheld from workers, Bot DM "
+            "threads, app-owned and scheduled sessions, Temporary chats, and from "
+            "every session once anyone else can reach this Crew, because the "
+            "memories are yours alone. Off by default: no chat on the Kiro agent "
+            "engine reads or writes those memories, whatever the engine's own "
+            "memory setting says (it is first filled from Kiro CLI's or Kiro IDE's).",
+        ),
+    )
+    session_manager_chain: bool = field(
+        default=False,
+        metadata=_meta(
+            "Session Manager Chain",
+            "Let a session reach the whole line of sessions under it, not only the "
+            "ones it manages directly. With it on, a lead that handed a worker to a "
+            "conductor can still send to, read, stop and close that worker, and "
+            "closing the conductor hands its workers to the lead. Off by default.",
+        ),
+    )
+    peer_steer_loss_recovery: bool = field(
+        default=False,
+        metadata=_meta(
+            "Peer Steer Loss Recovery",
+            "Off (the default): a session_send or session_broadcast steer into "
+            "a running Claude Code, Codex, Goose, Pi or OpenCode turn is held and "
+            "goes in at that turn's next tool step, or runs as its next turn if "
+            "the turn ends first; an automation's steer is not held. "
+            "On: both cut into the running turn at once. Those "
+            "harnesses can drop a steer they accepted, so with it on the steer "
+            "counts as delivered only when the turn ends cleanly; a turn that is "
+            "cancelled, fails or loses it to a denied approval puts it back as a "
+            "queue card that runs as the next turn, so it can run twice. With it "
+            "on, a hard stop that drops another session's pending steer, on any "
+            "harness, tells that session the steer may not have run. With it off, "
+            "a held steer cannot run twice on Claude Code and Codex; on the other "
+            "harnesses a steer taken just as the turn ended can run once more from "
+            "the queue.",
         ),
     )
     member_dispatch: bool = field(
         default=True,
         metadata=_meta(
             "Member Dispatch",
-            "Let a crew member's DM session open and drive worker sessions it "
-            "creates, even when Session Control is off. On by default, because "
-            "dispatching work into workers is the crew-member operating model, "
-            "not an opt-in: this is the zero-configuration contract. Turn this "
-            "off to put member callers back under the Session Control switch, so "
-            "an operator who withdrew session control keeps member DM threads "
-            "chat-only without disabling the member. When on, a member's reach is "
-            "still bounded to sessions it created itself (creator ownership), the "
-            "same fence that binds it when Session Control is on.",
+            "Let a Bot's DM session, and the Conductor in your own "
+            "dashboard tab, open and drive worker sessions they create, even when "
+            "Session Control is off. On by default, because dispatching work into "
+            "workers is the crew-member operating model, not an opt-in: this is "
+            "the zero-configuration contract. Turn this off to put member callers "
+            "and the Conductor back under the Session Control switch, so an "
+            "operator who withdrew session control keeps them chat-only without "
+            "disabling them. When on, their reach is still bounded to sessions "
+            "they created themselves (creator ownership), the same fence that "
+            "binds a member when Session Control is on.",
+        ),
+    )
+    member_branch_prefix: str = field(
+        default=_BRANCH_PREFIX,
+        metadata=_meta(
+            "Bot branch prefix",
+            "The start of the git branch a bot's new worktree is cut on, before "
+            "<bot>/<repo>: 'alice/' gives alice/reviewer/myservice. Each part "
+            "between slashes may use only letters, digits, '.', '_' and '-', may "
+            "not start or end with '.' or '-', has no '..' and no '.lock' ending, and "
+            "is at most 40 characters; an empty or rejected value uses crew/. The "
+            "first part must not be the name "
+            "of a branch the repository has, such as main. Takes effect live for the "
+            "next new worktree; one that exists keeps its branch, and one made again "
+            "after its folder was deleted takes the current prefix.",
+        ),
+    )
+    conductor_own_child_verbs: bool = field(
+        default=True,
+        metadata=_meta(
+            "Conductor Own-Child Sends",
+            "Let the Conductor and the team lead send to and close a session they created "
+            "themselves without an approval prompt, the way a Bot already does. A send or close "
+            "aimed at any other session still prompts, and the child keeps its own approval mode. "
+            "Turn this off to read every send before it runs. Inert on the claude backend: each "
+            "send, close and spec-granted tool prompts unless hooks.auto_approve_tools names it.",
         ),
     )
     crew_panel: bool = field(
         default=True,
         metadata=_meta(
             "Crew Dashboard",
-            "Let a crew member publish its own webview, shown in that member's "
+            "Let a Bot publish its own webview, shown in that member's "
             "drawer on the Crew page. A member sends a JSON object and names a "
             "template that renders it, so a long-running crew can say what it is "
             "holding, which worker is stuck and what needs a decision, to someone "
@@ -1105,18 +1698,6 @@ class AgentConfig:
             "less and so disables the per-start floor.",
         ),
     )
-    subagent_cpu_cost_cores: float = field(
-        default=1.0,
-        metadata=_meta(
-            "SubAgent CPU Cost (cores)",
-            "Deprecated and inert: CPU never sizes subagent concurrency, because "
-            "over-committing memory is an unrecoverable OOM while over-committing "
-            "CPU only slows work the adaptive controller already backs off from. "
-            "Preserved on load and save so an existing config is not rewritten "
-            "out from under the operator.",
-            deprecated=True,
-        ),
-    )
     subagent_auto_max: int = field(
         default=32,
         metadata=_meta(
@@ -1140,13 +1721,76 @@ class AgentConfig:
             "Delay between successive subagent spawns (initial fill and queued "
             "drain) to bound cold-start CPU/memory spikes. Starts stay "
             "serialized; the interval only decides how fast a wide fan-out "
-            "fills. Raise it if this "
+            "fills. Only a start that launches its own process waits on it or "
+            "resets it: one that shares its parent's runtime starts at once. Raise it if this "
             "host or the model provider is the bottleneck -- a spawn still has "
             "to leave spawn_min_memory_gb free after its start and clear the host "
             "budget, and the adaptive "
             "controller cuts the cap when admitted work fails (timeouts, slow "
             "starts, fd or process exhaustion), so this is a smoothing "
             "interval rather than the memory guard.",
+        ),
+    )
+    windows_background_qos: bool = field(
+        default=False,
+        metadata=_meta(
+            "Windows Background QoS",
+            "Windows only. Mark the separate processes that run a chat's task "
+            "runs, and its sub-agents when the chat cannot host them itself, as "
+            "background work when they start: below-normal priority (inherited by "
+            "the git, build and test processes they run), a lower Job object CPU "
+            "weight, and EcoQoS. Priority and weight only matter when the CPU is "
+            "busy; EcoQoS can slow that work even on an idle machine. Sub-agents "
+            "that share the chat's own process (the default while Session Sharing "
+            "is on) are not marked, because the chat runs in that process too. A "
+            "task run a person opened is not marked when it starts the process, "
+            "but one that reuses a process background work started runs marked. "
+            "Applies to processes started "
+            "after the change. Off by default; no effect on macOS or Linux.",
+        ),
+    )
+    subagent_light_tier: bool = field(
+        default=False,
+        metadata=_meta(
+            "Light Sub-agent Tier",
+            "Let a spawn mark a helper sub-agent (search, lookup, run-and-report, "
+            "summarize) as light. A light spawn runs on the model in "
+            "agent.role_models.subagent_light and the effort in "
+            "agent.role_efforts.subagent_light for whichever of the two both its call and "
+            "its task-kind role pin (subagent_<kind>) left unset; a model or effort the "
+            "call names always wins, then the task-kind pin. A spawn "
+            "that names an agent, a crew or a backend is not changed. A pinned "
+            "model or effort decides whether the sub-agent shares its parent's "
+            "process the way any per-spawn pin does. Off by default: with it off "
+            "every spawn picks the model and effort it always has.",
+        ),
+    )
+    subagent_light_lean_context: bool = field(
+        default=False,
+        metadata=_meta(
+            "Light Sub-agent Lean Context",
+            "While agent.subagent_light_tier is on, start a spawn marked light "
+            "without the lessons and memory blocks, since a search, lookup or "
+            "summarize helper rarely needs them. A spawn that sets include_lessons "
+            "or include_memory to true keeps that block, and a spawn that names an "
+            "agent, a crew or a backend is not changed. Off by default: with it off "
+            "every spawn starts with the context it always has.",
+        ),
+    )
+    subagent_memory: str = field(
+        default="full",
+        metadata=_meta(
+            "Sub-agent Memory",
+            "Whether a child the model starts gets the user's memory (preferences, "
+            "stored facts, history, episodes, memory index): a spawn_run or "
+            "spawn_sub_agents child, a workflow ctx.agent() node, or a task_run step. "
+            "'full' (default) loads it, as always. 'shadow' still loads it and logs, "
+            "per child, the size of each memory block that 'withhold' would leave out. "
+            "'withhold' leaves it out; the child is told to ask memory_recall. A call "
+            "that asks for memory (include_memory=true, ctx.agent(memory=True)) always "
+            "gets it. A spawn or task a person starts, a crew delegation and lessons "
+            "are not changed.",
+            enum=["full", "shadow", "withhold"],
         ),
     )
     subagent_max_turns: int = field(
@@ -1208,8 +1852,9 @@ class AgentConfig:
         default_factory=lambda: list(DEFAULT_CWD_ALLOWED_ROOTS),
         metadata=_meta(
             "SubAgent CWD Allowed Roots",
-            "Directory roots under which spawn_run's cwd parameter is permitted. "
-            "Values support ~ expansion. Empty list disables cwd overrides.",
+            "Directory roots under which spawn_run's cwd parameter is permitted. Values "
+            "support ~ expansion. Empty list disables cwd overrides; a sub-agent run spawned "
+            "without a cwd still continues in its own run directory.",
         ),
     )
     max_channels: int = field(
@@ -1255,15 +1900,24 @@ class AgentConfig:
         # feeds coerced input.
         self.role_models = coerce_role_models(self.role_models)
         self.role_efforts = coerce_role_efforts(self.role_efforts)
+        self.optimizer_instructions = coerce_optimizer_instructions(self.optimizer_instructions)
         self.model_context_tokens = coerce_model_context_tokens(self.model_context_tokens)
+        # Call-time: bound here, the coercer would be a name this section module
+        # serves, and the sections facade re-exports only names its owners define.
+        from kiro_crew.agent_spec_pins import coerce_spec_pins
+
+        self.spec_pins = coerce_spec_pins(self.spec_pins)
         # Same defensive TYPE coercion for the DeepSeek provider-key map. What its
         # names and values may BE is refused at spawn, by name -- see
         # coerce_deepseek_env.
         self.deepseek_env = coerce_deepseek_env(self.deepseek_env)
+        # The Strands map has the same shape and the same split: type here, names
+        # at spawn (``acp.harness.strands``).
+        self.strands_env = coerce_deepseek_env(self.strands_env)
         self.child_env_defaults = coerce_child_env_defaults(self.child_env_defaults)
         self.env = coerce_agent_env(self.env)
         # Same defensive coercion for the throttle-fallback model: normalize to
-        # ""/"auto"/acp id, so consumers can trust the stored shape.
+        # ""/"auto"/acp id or a Claude Code family alias, so consumers trust the shape.
         self.fallback_model = coerce_fallback_model(self.fallback_model)
         # And for the content-filter fallback model — same shapes, junk
         # collapses to "" (off) rather than "auto".
@@ -1325,7 +1979,10 @@ def _read_skip_permissions(agent_data: dict) -> bool:
             value = agent_data[key]
             if isinstance(value, bool):
                 return value
-            logger.warning(
+            # Once per disk read of the config files: ``load()`` runs this on every call.
+            from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+            _warn_agent_field_once(
                 "agent.%s must be a real boolean, got %r — treating as unset",
                 key,
                 value,

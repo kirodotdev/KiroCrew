@@ -39,6 +39,11 @@ from kiro_crew.subprocess_utf8 import UTF8_TEXT
 _AGENT_FILE = Path(agent.__file__)
 _OWNER_DIR = Path(agent_materialization.__file__).parent
 _SRC = _AGENT_FILE.parent
+
+# A gate here parses a whole tree, so the module has its own ``tree_scan`` group
+# and takes that group's per-test timeout (``TREE_SCAN_TIMEOUT_SECS`` in conftest.py).
+pytestmark = pytest.mark.xdist_group(name="tree_scan_agent_refactor_facade")
+
 _REPO = _SRC.parents[1]
 
 
@@ -73,11 +78,9 @@ def _agent_tree() -> ast.Module:
     return ast.parse(_AGENT_FILE.read_text(encoding="utf-8"))
 
 
-# --------------------------------------------------------------------------- #
 # Seam reach. Each case: (patched name, setup(tmp_path, monkeypatch) -> consumer).
 # The setup pins every EARLIER collaborator so the consumer reaches the patched name
 # without touching the host; the name itself is patched by the test body.
-# --------------------------------------------------------------------------- #
 
 
 def _guest(tmp_path: Path, mp: pytest.MonkeyPatch) -> Callable[[], object]:
@@ -176,9 +179,7 @@ def test_a_constant_patched_on_the_facade_reaches_its_reader(
     assert agent.crew_owned_mcp_servers() == frozenset({"only-this"})
 
 
-# --------------------------------------------------------------------------- #
 # The facade contract: where each name lives and how the facade reaches it.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_reexported_name_is_the_owners_object_and_absent_from_the_core() -> None:
@@ -248,13 +249,11 @@ def test_a_write_of_a_core_name_stays_on_the_core(tmp_path: Path) -> None:
     assert agent.KIRO_AGENTS_DIR == before
 
 
-# --------------------------------------------------------------------------- #
 # Round trips. mock restores a name the facade does not hold by deleting it and
 # then setting it back; monkeypatch restores by writing the saved value. Forwarded
 # to the owner, each leaves it holding what it held before, however they nest.
 # ``mock.patch(..., create=True)`` skips that set and is refused by
 # ``test_agent_refactor_create_guard.py`` instead.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -415,10 +414,8 @@ def test_a_reader_waits_for_an_owner_another_thread_is_still_importing(
     assert outcome == {"waited": True, "value": "ready"}
 
 
-# --------------------------------------------------------------------------- #
 # Star import. ``import *`` consults ``__all__`` and never ``__getattr__``, so the
 # re-exported names reach a star importer only through the declared list.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_public_reexport_is_declared_for_a_star_import() -> None:
@@ -446,10 +443,8 @@ def test_a_star_import_binds_the_moved_public_names(tmp_path: Path) -> None:
         assert vars(module)[name] is getattr(agent, name), name
 
 
-# --------------------------------------------------------------------------- #
 # One home per name. A copy of a core seam, or of another owner's name, would miss
 # every patch of ``kiro_crew.agent.<name>``.
-# --------------------------------------------------------------------------- #
 
 #: Names an owner binds by import although the core or another owner binds them
 #: too: typing constructs, ``Path``, agent-file names and collaborator helpers. None
@@ -627,15 +622,23 @@ def test_owners_keep_boot_path_imports_function_local() -> None:
 
 
 def test_the_seams_that_need_a_call_time_import_still_import_at_call_time() -> None:
-    """Tests patch ``kiro_crew.kiro_cli.installed_kiro_cli_version`` and the SDK
-    driver's permission helper at their source; that reaches the permission writer
-    only while it imports them when it runs."""
+    """Tests patch ``kiro_crew.kiro_cli``'s ``installed_kiro_cli_version`` and
+    ``resolve_kiro_cli``, the install probe's ``_kas_bundle_route``, the engine
+    bundle's ``installed_bundle`` and the SDK driver's permission helper at their
+    source; that reaches the permission writer and its gate only while they import
+    them when they run."""
     from kiro_crew.agent_materialization import auto_approve
 
-    src = inspect.getsource(auto_approve._write_derived_permissions)
-    assert "from kiro_crew.kiro_cli import" in src
-    assert "installed_kiro_cli_version" in src
-    assert "from kiro_crew.agent_sdk.drivers.acp import" in src
+    gate = inspect.getsource(auto_approve._spec_permissions_accepted)
+    assert "from kiro_crew.agent_sdk.backend_install import" in gate
+    accepts = inspect.getsource(auto_approve._kiro_cli_accepts_permissions)
+    assert "from kiro_crew.kiro_cli import" in accepts
+    assert "installed_kiro_cli_version" in accepts
+    assert "from kiro_crew.kiro_cli import kiro_cli_installed" in gate
+    engine = inspect.getsource(auto_approve._bundled_engine_accepts_permissions)
+    assert "from kiro_crew.agent_sdk import kas_bundle" in engine
+    writer = inspect.getsource(auto_approve._write_derived_permissions)
+    assert "from kiro_crew.agent_sdk.drivers.acp import" in writer
 
 
 def test_no_other_src_module_imports_an_owner() -> None:
@@ -651,9 +654,7 @@ def test_no_other_src_module_imports_an_owner() -> None:
     assert offenders == []
 
 
-# --------------------------------------------------------------------------- #
 # Load order.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_core_imports_no_owner_before_its_own_names_are_bound() -> None:
@@ -700,34 +701,38 @@ def _fresh(code: str) -> list[str]:
     return out.stdout.splitlines()
 
 
-def test_importing_the_facade_loads_every_owner_and_nothing_heavier() -> None:
-    """Every owner is bound when the facade finishes importing, so a by-name import in
-    an owner takes its value then, never inside a later test's patch of its source;
-    and the connections registry stays off the import path, as it was."""
-    out = _fresh(
-        "import sys\n"
-        "import kiro_crew.agent as agent\n"
-        "owners = sorted(agent._EXPORTS_BY_OWNER)\n"
-        "print(','.join(m for m in owners if m not in sys.modules))\n"
-        "print('kiro_crew.connections.registry' in sys.modules)\n"
-    )
-    assert out == ["", "False"]
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        # The connections registry stays off the import path, as it was.
+        pytest.param(
+            "import sys\n"
+            "import kiro_crew.agent as agent\n"
+            "owners = sorted(agent._EXPORTS_BY_OWNER)\n"
+            "print(','.join(m for m in owners if m not in sys.modules))\n"
+            "print('kiro_crew.connections.registry' in sys.modules)\n",
+            ["", "False"],
+            id="test_importing_the_facade_loads_every_owner_and_nothing_heavier",
+        ),
+        pytest.param(
+            "import sys\n"
+            "import kiro_crew.agent_materialization.worker_agent as worker\n"
+            "import kiro_crew.agent as agent\n"
+            "print(agent.rederive_worker_agent is worker.rederive_worker_agent)\n"
+            "print(sorted(set(agent._EXPORTS_BY_OWNER) - set(sys.modules)))\n",
+            ["True", "[]"],
+            id="test_importing_an_owner_first_loads_the_whole_facade",
+        ),
+    ],
+)
+def test_every_owner_is_bound_once_the_facade_imports(script: str, expected: list[str]) -> None:
+    """Every owner is bound when the facade finishes importing, in either load
+    order, so a by-name import in an owner takes its value then, never inside a
+    later test's patch of its source."""
+    assert _fresh(script) == expected
 
 
-def test_importing_an_owner_first_loads_the_whole_facade() -> None:
-    out = _fresh(
-        "import sys\n"
-        "import kiro_crew.agent_materialization.worker_agent as worker\n"
-        "import kiro_crew.agent as agent\n"
-        "print(agent.rederive_worker_agent is worker.rederive_worker_agent)\n"
-        "print(sorted(set(agent._EXPORTS_BY_OWNER) - set(sys.modules)))\n"
-    )
-    assert out == ["True", "[]"]
-
-
-# --------------------------------------------------------------------------- #
 # Type checking, bare globals and module rebinding.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_type_checking_names_are_exactly_the_reexports() -> None:

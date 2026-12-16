@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import errno
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -141,6 +142,85 @@ async def test_get_run_detail_missing_job(store: CronHistoryStore) -> None:
     assert await store.get_run_detail("nope", "run1") is None
 
 
+def _count_decodes(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    decoded: list[bytes] = []
+    real = cron_history_mod._served_row
+    monkeypatch.setattr(
+        cron_history_mod, "_served_row", lambda line: decoded.append(line) or real(line)
+    )
+    return decoded
+
+
+@pytest.mark.parametrize("rows", [10, 50, 100])
+def test_a_run_detail_decodes_only_the_row_that_holds_its_id(
+    store: CronHistoryStore, monkeypatch: pytest.MonkeyPatch, rows: int
+) -> None:
+    run_ids = [f"job1r{n:04d}" for n in range(rows)]
+    lines = [
+        json.dumps(
+            {
+                "run_id": run_id,
+                "job_id": "job1",
+                "status": "success",
+                "summary": "ok",
+                "trace": "x" * (2048 + (n * 491) % (48 * 1024)) + "\u00e9t\u00e9\n\tdone",
+            }
+        )
+        for n, run_id in enumerate(run_ids)
+    ]
+    (store._dir / "job1.jsonl").write_text("\n".join(lines) + "\n")
+    decoded = _count_decodes(monkeypatch)
+
+    for run_id in (run_ids[0], run_ids[rows // 2], run_ids[-1]):
+        decoded.clear()
+        detail = store._get_run_detail_sync("job1", run_id)
+        assert detail is not None and detail["run_id"] == run_id
+        assert len(decoded) == 1, f"{len(decoded)} of {rows} rows decoded for {run_id}"
+
+    decoded.clear()
+    assert store.has_run_sync("job1", "absent") is False
+    assert decoded == []
+
+
+def test_a_run_detail_answers_as_a_full_scan_does(store: CronHistoryStore) -> None:
+    lines = [
+        b'{"run_id": "a1", "summary": "first"}',
+        b"not json a1",
+        b'{"run_id": "a10", "summary": "other"}',
+        b'{"run_id": "a1", "summary": 7}',
+        b'{"run_id": "a1", "summary": "second"}',
+        b'{"run_id": "\\u0062b", "summary": "escaped"}',
+        b'{"run_id": "cc", "summary": "names a1 in its text"}',
+        b"\xff\xfe a1",
+        b'{"run_id": "d\\u0064", "summary": "escaped before the literal"}',
+        b'{"run_id": "dd", "summary": "literal after the escaped"}',
+        b'{"run_id": "\\u006Ae", "summary": "upper-case hex escape"}',
+        b'{"run_id": "je", "summary": "literal after the upper-case escape"}',
+        b'{"run_id": "g\\/h", "summary": "escaped slash"}',
+        b'{"run_id": "g/h", "summary": "literal slash"}',
+        b'{"run_id": "\\u00e9t\\u00e9", "summary": "escaped non-ASCII"}',
+        '{"run_id": "\u00e9t\u00e9", "summary": "literal non-ASCII"}'.encode(),
+        b'{"run_id": "trace", "trace": "\\\\u0074race"}',
+        b'{"run_id": "x\\ty", "summary": "control character"}',
+    ]
+    (store._dir / "j.jsonl").write_bytes(b"\n".join(lines) + b"\n")
+
+    def full_scan(run_id: str) -> dict | None:
+        for line in lines:
+            row = cron_history_mod._served_row(line)
+            if row is not None and row.get("run_id") == run_id:
+                return row
+        return None
+
+    rows = [cron_history_mod.parse_json_object_line(line) for line in lines]
+    stored_ids = {row["run_id"] for row in rows if row is not None}
+    for run_id in sorted(stored_ids) + ["a", "zz", ""]:
+        assert store._get_run_detail_sync("j", run_id) == full_scan(run_id), run_id
+        assert store.has_run_sync("j", run_id) is (full_scan(run_id) is not None), run_id
+    assert store._get_run_detail_sync("j", "dd")["summary"] == "escaped before the literal"
+    assert store._get_run_detail_sync("missing", "a1") is None
+
+
 # ── get_all_history ──────────────────────────────────────────────────────
 
 
@@ -160,9 +240,64 @@ async def test_get_all_history_filter_by_job_id(store: CronHistoryStore) -> None
     await store.append(_record(job_id="b", run_id="r2"))
     await store.append(_record(job_id="a", run_id="r3"))
 
-    records, total = await store.get_all_history(job_id="a")
+    records, total = await store.get_all_history(job_ids=["a"])
     assert total == 2
     assert all(r["job_id"] == "a" for r in records)
+
+
+async def _busy_and_daily(tmp_path: Path) -> CronHistoryStore:
+    """A minute job pushing all but one of a daily job's 8 runs out of the index.
+
+    Small caps stand in for the defaults (2,000 / 100) so the store fills in a
+    few dozen appends: the index keeps 20 rows, each job file 10.
+    """
+    store = CronHistoryStore(
+        base_dir=tmp_path, cron_max_records_per_job=10, cron_max_index_records=20
+    )
+    for i in range(7):
+        await store.append(_record(job_id="daily", run_id=f"d{i}", finished_at=1000.0 + i))
+    for i in range(30):
+        await store.append(_record(job_id="minute", run_id=f"m{i}", finished_at=2000.0 + i))
+        if i == 25:
+            await store.append(_record(job_id="daily", run_id="d7", finished_at=2025.5))
+    return store
+
+
+@pytest.mark.asyncio
+async def test_job_filtered_history_serves_runs_that_left_the_index(tmp_path: Path) -> None:
+    store = await _busy_and_daily(tmp_path)
+
+    records, total = await store.get_all_history(job_ids=["daily"], limit=100)
+    assert total == 8
+    assert [r["run_id"] for r in records] == [f"d{i}" for i in range(7, -1, -1)]
+    assert all("trace" not in r for r in records)
+
+
+@pytest.mark.asyncio
+async def test_unfiltered_history_still_reads_only_the_index(tmp_path: Path) -> None:
+    store = await _busy_and_daily(tmp_path)
+    index = [
+        json.loads(line)
+        for line in (tmp_path / "cron-history" / "_index.jsonl").read_text().splitlines()
+    ]
+
+    records, total = await store.get_all_history(limit=100)
+    assert total == 20
+    assert records == index[::-1]
+    page, page_total = await store.get_all_history(offset=5, limit=3)
+    assert page_total == 20
+    assert page == index[::-1][5:8]
+
+
+@pytest.mark.asyncio
+async def test_job_ids_off_the_directory_or_onto_the_index_add_no_file_rows(
+    tmp_path: Path,
+) -> None:
+    store = await _busy_and_daily(tmp_path)
+    (tmp_path / "escape.jsonl").write_text(json.dumps(_record(job_id="x").to_dict()) + "\n")
+
+    assert await store.get_all_history(job_ids=["../escape"]) == ([], 0)
+    assert await store.get_all_history(job_ids=["_index"]) == ([], 0)
 
 
 @pytest.mark.asyncio
@@ -202,7 +337,7 @@ async def test_non_object_jsonl_rows_do_not_break_history_reads_or_delete(
     empty_page, job_total = await store.get_job_history("job1", offset=1, limit=1)
     assert job_total == 1
     assert empty_page == []
-    filtered_rows, filtered_total = await store.get_all_history(job_id="job1")
+    filtered_rows, filtered_total = await store.get_all_history(job_ids=["job1"])
     assert filtered_total == 1
     assert [row["run_id"] for row in filtered_rows] == ["r1"]
 
@@ -239,7 +374,9 @@ async def test_rotate_noop_under_limit(store: CronHistoryStore) -> None:
 
 @pytest.mark.asyncio
 async def test_rotate_nonexistent_job(store: CronHistoryStore) -> None:
-    await store.rotate("nope")  # should not raise
+    await store.rotate("nope")
+    # Rotating creates nothing for a job that never ran.
+    assert await store.get_job_history("nope") == ([], 0)
 
 
 # ── rotate_all ───────────────────────────────────────────────────────────
@@ -612,14 +749,9 @@ class TestRunResultFreshness:
 
 # ── Unusable history directory degrades instead of killing cron ───────────
 #
-# The reported failure is a denial scoped to the ``cron-history`` leaf alone:
-# its sibling job store stays writable in the same process. `_deny_leaf`
-# reproduces that shape by refusing only calls whose path names that leaf.
-#
-# The denial is PERSISTENT, not construction-time: a sandbox profile refuses
-# for the process's whole life. Tests that lift the denial after construction
-# prove nothing about the paths that run later — `rotate_all()` in particular,
-# which `CronService.start()` awaits unguarded.
+# `_deny_leaf` refuses only paths naming the ``cron-history`` leaf; the sibling job
+# store stays writable. The denial is PERSISTENT, as a sandbox profile's is, so
+# later paths such as `rotate_all()` (awaited unguarded by `start()`) meet it too.
 #
 # Branch table for `_prepare_dir` / `_probe_usable` (every row is covered
 # below), where "stat" stands for the stat + directory-scan pair that
@@ -629,6 +761,8 @@ class TestRunResultFreshness:
 #   mkdir denied, stat ok,  open ok   -> enabled  (existing but un-mkdir-able)
 #   mkdir denied, stat DENIED, open ok-> disabled (lock file alone is not proof)
 #   mkdir denied, all denied          -> disabled
+#   mkdir EEXIST, stat DENIED         -> disabled, DEBUG only (sandbox mask)
+#   mkdir EEXIST, stat ok, not a dir  -> disabled, WARNING (a real fault)
 #   constructed enabled, later OSError-> degrades to disabled, never raises
 
 
@@ -689,6 +823,135 @@ def test_stat_denied_disables_history_even_when_lock_opens(tmp_path: Path) -> No
     with _deny_leaf("mkdir", "stat", "scandir", "listdir"):
         store = CronHistoryStore(base_dir=tmp_path)
         assert store.enabled is False
+
+
+def _exists_mkdir(func, leaf: str):
+    def _wrapped(path, *a, **kw):
+        if isinstance(path, (str, os.PathLike)) and leaf in os.fspath(path):
+            raise FileExistsError(errno.EEXIST, "File exists")
+        return func(path, *a, **kw)
+
+    return _wrapped
+
+
+def _confined(value: bool):
+    return patch.object(cron_history_mod, "_sandbox_confined", return_value=value)
+
+
+def _masked_mkdir_eexist():
+    return patch("os.mkdir", _exists_mkdir(os.mkdir, "cron-history"))
+
+
+def _masked_mkdir_eperm():
+    return _deny_leaf("mkdir")
+
+
+@pytest.mark.parametrize("mkdir_shape", [_masked_mkdir_eexist, _masked_mkdir_eperm])
+def test_sandbox_masked_dir_logs_debug_not_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, mkdir_shape
+) -> None:
+    """A sandbox mask is expected, so it must not print a fault warning.
+
+    Under an agent's sandbox the healthy history dir answers EPERM to stat,
+    and mkdir answers EEXIST or EPERM depending on the route. History stays
+    off in that process because the gateway records runs, so a WARNING on
+    every ``kirocrew cron`` CLI run would only be misread as a fault.
+    """
+    (tmp_path / "cron-history").mkdir()
+    caplog.set_level(logging.DEBUG, logger="kiro_crew.cron_history")
+    with _confined(True), mkdir_shape(), _deny_leaf("stat", "scandir", "listdir"):
+        store = CronHistoryStore(base_dir=tmp_path)
+    assert store.enabled is False
+    ours = [r for r in caplog.records if r.name == "kiro_crew.cron_history"]
+    assert not [r for r in ours if r.levelno >= logging.WARNING]
+    assert any(
+        r.levelno == logging.DEBUG and "not available in this sandbox" in r.getMessage()
+        for r in ours
+    )
+
+
+def test_regular_file_at_history_path_still_warns(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A regular file where the dir should be is a real fault: keep the WARNING."""
+    (tmp_path / "cron-history").write_text("not a directory")
+    caplog.set_level(logging.DEBUG, logger="kiro_crew.cron_history")
+    with _confined(True):
+        store = CronHistoryStore(base_dir=tmp_path)
+    assert store.enabled is False
+    assert any(
+        r.levelno == logging.WARNING and "cron history disabled" in r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.cron_history"
+    )
+
+
+def test_denied_missing_dir_still_warns(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Stat denied on a name the parent does not list is not a mask: warn."""
+    caplog.set_level(logging.DEBUG, logger="kiro_crew.cron_history")
+    with _confined(True), _deny_leaf("mkdir", "stat", "scandir", "listdir"):
+        store = CronHistoryStore(base_dir=tmp_path)
+    assert store.enabled is False
+    assert any(
+        r.levelno == logging.WARNING and "cron history disabled" in r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.cron_history"
+    )
+
+
+def test_unconfined_process_with_mask_shape_still_warns(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The gateway is not sandboxed, so the same denial there is a real fault.
+
+    A listed name whose stat is refused can also come from an operator's
+    symlink into storage with an unsearchable ancestor. Without evidence of
+    agent confinement that must stay a WARNING.
+    """
+    (tmp_path / "cron-history").mkdir()
+    caplog.set_level(logging.DEBUG, logger="kiro_crew.cron_history")
+    with _confined(False), _deny_leaf("mkdir", "stat", "scandir", "listdir"):
+        store = CronHistoryStore(base_dir=tmp_path)
+    assert store.enabled is False
+    assert any(
+        r.levelno == logging.WARNING and "cron history disabled" in r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.cron_history"
+    )
+
+
+def test_sandbox_confined_reads_the_launch_mark_and_the_probe() -> None:
+    """``cli.main`` pops the env marker, so the noted launch mark must count."""
+    from kiro_crew import sandbox_launch_mark
+
+    with (
+        patch.object(sandbox_launch_mark, "launched_in_sandbox", return_value=True),
+        patch("kiro_crew.sandbox_unavailable.agent_confinement_evidence", return_value=None),
+    ):
+        assert cron_history_mod._sandbox_confined() is True
+    with (
+        patch.object(sandbox_launch_mark, "launched_in_sandbox", return_value=False),
+        patch(
+            "kiro_crew.sandbox_unavailable.agent_confinement_evidence",
+            return_value="cgroup scope",
+        ),
+    ):
+        assert cron_history_mod._sandbox_confined() is True
+    with (
+        patch.object(sandbox_launch_mark, "launched_in_sandbox", return_value=False),
+        patch("kiro_crew.sandbox_unavailable.agent_confinement_evidence", return_value=None),
+    ):
+        assert cron_history_mod._sandbox_confined() is False
+    with (
+        patch.object(sandbox_launch_mark, "launched_in_sandbox", return_value=False),
+        patch(
+            "kiro_crew.sandbox_unavailable.agent_confinement_evidence",
+            side_effect=RuntimeError("probe broke"),
+        ),
+    ):
+        assert cron_history_mod._sandbox_confined() is False
 
 
 def test_unwritable_dir_disables_history_without_raising(tmp_path: Path) -> None:
@@ -810,12 +1073,8 @@ def test_cron_service_start_survives_stat_denied_history(tmp_path: Path) -> None
 def test_create_factory_prepares_history_off_the_event_loop(tmp_path: Path) -> None:
     """``CronService.create()`` must resolve history usability off the loop.
 
-    Directory setup is synchronous filesystem I/O (an ``os.stat`` and, on the
-    denied path, a lock-file ``os.open``). Running it in the constructor put it
-    on the gateway's sole event loop, which is the
-    no-blocking-call-on-event-loop violation ``_defer_initial_load`` already
-    exists to prevent for ``_load()``. Mechanical proof: ``prepare()`` runs, and
-    never on the loop thread.
+    Directory setup is synchronous filesystem I/O, so ``prepare()`` must run in a
+    worker thread, never on the gateway's sole event loop.
     """
     import threading
 
@@ -911,12 +1170,8 @@ async def test_append_under_the_cap_keeps_every_record(
 ) -> None:
     """Negative control: the trim must not fire AT or below the cap.
 
-    Asserting the retained rows alone would stay green if the no-rewrite guard
-    were loosened, so this also spies ``replace_with_retry`` and requires that
-    no append writes through the cap rewrite it. Appending exactly
-    ``cron_max_records_per_job`` (5) records sits the file ON the cap, the
-    boundary a ``<=`` -> ``<`` mutation would rewrite; a smaller count would let
-    that mutation stay green.
+    The retained rows alone cannot see a needless rewrite, so ``replace_with_retry`` is
+    spied. Exactly 5 records sit the file ON the cap, where a ``<=`` -> ``<`` slip shows.
     """
     with patch.object(cron_history_mod, "replace_with_retry") as replace_spy:
         for i in range(5):
@@ -950,11 +1205,8 @@ async def test_append_for_a_job_named_index_does_not_truncate_the_global_index(
     """A job whose id is ``_index`` must not trim the shared index at the
     smaller per-job cap.
 
-    ``_job_path('_index')`` resolves onto ``_index.jsonl``, so an unguarded
-    per-job trim would truncate the global index (cap 8 here) to the per-job
-    cap (5), silently dropping cross-job history. An imported or hand-edited
-    ``crons.json`` is the only way such an id reaches the store, but the store
-    must not corrupt the index when it does.
+    ``_job_path('_index')`` resolves onto ``_index.jsonl``; such an id arrives only
+    through an imported or hand-edited ``crons.json``.
     """
     for i in range(12):
         await small_store.append(_record(job_id="_index", run_id=f"r{i}"))
@@ -974,11 +1226,8 @@ async def test_append_trim_replaces_through_the_retrying_helper(
 ) -> None:
     """The append-time trim must replace through ``replace_with_retry``.
 
-    A lock-free dashboard read can hold the destination open, which on Windows
-    makes a bare ``os.replace`` raise a sharing violation (EACCES); that would
-    reach ``_degrade`` and disable history for a transient reader overlap. The
-    trim therefore routes its replace through the helper that retries the
-    Windows window.
+    On Windows a lock-free dashboard read holding the file open makes a bare
+    ``os.replace`` raise EACCES, which would reach ``_degrade`` and disable history.
     """
     replaced: list[str] = []
     real = cron_history_mod.replace_with_retry
@@ -995,3 +1244,59 @@ async def test_append_trim_replaces_through_the_retrying_helper(
     # so neither replace can raise a bare Windows sharing violation.
     assert "job1.jsonl" in replaced
     assert "_index.jsonl" in replaced
+
+
+# ── _lock fd on acquire failure ────────────────────────────────────────────
+
+
+def test_lock_closes_fd_when_acquire_raises(store: CronHistoryStore) -> None:
+    """A lock-acquire timeout must not leak the ``.history.lock`` fd.
+
+    ``_lock`` opens the lock file and then acquires it. When the acquire raises
+    (an ``OSError`` on timeout), no fd has been returned for the caller to
+    close, so ``_lock`` closes it itself before re-raising. A leaked handle on
+    Windows blocks deleting the lock file or the history folder.
+    """
+    from kiro_crew import platform_compat
+
+    store._dir.mkdir(parents=True, exist_ok=True)
+
+    opened: dict[str, int] = {}
+    real_open = platform_compat.open_create_or_existing
+
+    def _spy_open(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        opened["fd"] = fd
+        return fd
+
+    closed: list[int] = []
+    real_close = os.close
+
+    def _spy_close(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+
+    with patch.object(platform_compat, "open_create_or_existing", _spy_open), patch.object(
+        platform_compat, "acquire_lock", side_effect=OSError(errno.EAGAIN, "timeout")
+    ), patch("os.close", _spy_close):
+        with pytest.raises(OSError):
+            store._lock()
+        fd = opened["fd"]
+        assert fd in closed, "the opened lock fd was not closed on acquire failure"
+        with pytest.raises(OSError):
+            os.fstat(fd)  # a closed fd raises EBADF
+
+
+def test_lock_returns_open_fd_on_success(store: CronHistoryStore) -> None:
+    """The normal acquire path still hands back a usable, open fd."""
+    from kiro_crew import platform_compat
+
+    store._dir.mkdir(parents=True, exist_ok=True)
+    fd = store._lock()
+    try:
+        os.fstat(fd)  # open fd: no raise
+        # The fd really holds the lock: a second opener cannot take it.
+        with platform_compat.open_lock_file(store._lock_path()) as other:
+            assert platform_compat.try_acquire_lock(other, exclusive=True) is False
+    finally:
+        store._unlock(fd)

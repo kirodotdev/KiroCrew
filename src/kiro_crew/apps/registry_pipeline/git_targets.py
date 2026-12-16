@@ -17,6 +17,16 @@ import re
 from ipaddress import IPv6Address
 from typing import Any
 
+# ssh's ``Permission denied (<methods>)`` has one matcher, shared with the remote
+# crew token mint. Its helpers stay bound here: ``manifests.py`` reads ssh's whole
+# sign-in line with them, and the facade re-exports every name this owner holds.
+from kiro_crew.ssh_auth_refusal import (  # noqa: F401
+    _SSH_METHOD_CHARS,
+    _SSH_REFUSAL_PREFIX,
+    _ssh_method_list_closes,
+)
+from kiro_crew.ssh_auth_refusal import is_ssh_auth_refusal as _is_ssh_auth_refusal
+
 
 def _entry_git_url(entry: dict[str, Any]) -> str:
     """Resolve the clone URL for a registry entry.
@@ -396,6 +406,50 @@ _GIT_EXEC_NEUTRALIZER_PAIRS: tuple[tuple[str, str], ...] = (
     _GIT_NO_FSMONITOR_PAIR,
 )
 
+#: Refuses HTTP redirects on the gateway's registry fetches only
+#: (``checkout._HOOKS_NEUTRALIZER_ARGV``): the clone-host check vets only the URL
+#: git is given, so git must not follow a redirect to a host that check never saw.
+#: The operator's own ``kirocrew app install <url>`` has no such check and keeps
+#: git's default, so a renamed repository still installs there.
+_GIT_NO_REDIRECTS_PAIR: tuple[str, str] = ("http.followRedirects", "false")
+
+
+def _lfs_endpoint_pin_argv(git_url: str) -> tuple[str, ...]:
+    """``-c lfs.url=<endpoint>`` that pins Git LFS to *git_url*'s own host.
+
+    Git LFS reads ``lfs.url`` and ``remote.<name>.lfsurl`` from a repository's
+    committed ``.lfsconfig``, and the checkout's smudge step then sends requests to
+    that URL. The clone-host gate (``is_clone_host_trusted``) only vets *git_url*,
+    so without this pin a repository on a trusted forge could aim the smudge step at
+    a loopback or internal address. Command-line config beats ``.lfsconfig`` and
+    Git LFS checks ``lfs.url`` before any ``remote.<name>.lfsurl``, so one pin
+    covers both keys.
+
+    The value is the endpoint Git LFS derives from the clone URL when nothing
+    overrides it: ``<url>.git/info/lfs`` over HTTP(S), the same over HTTPS for
+    ``git://``, and the SSH remote itself for an ssh or scp-like URL (Git LFS then
+    authenticates over SSH as it does by default). A hostless target (a local
+    path, ``file://``) gets no pin; the clone-host gate refuses it before any
+    network clone.
+    """
+    target = (git_url or "").strip()
+    if not _git_url_host(target):
+        return ()
+    scheme, sep, rest = target.partition("://")
+    scheme = scheme.lower() if sep else ""
+    if scheme in {"http", "https", "git"}:
+        base = target.rstrip("/")
+        if scheme == "git":
+            base = "https://" + rest.rstrip("/")
+        if not base.endswith(".git"):
+            base += ".git"
+        endpoint = f"{base}/info/lfs"
+    elif _is_ssh_git_url(target):
+        endpoint = target
+    else:
+        return ()
+    return ("-c", f"lfs.url={endpoint}")
+
 
 def _git_transport_env(
     credential_target: str, safe_target: str, env: dict[str, str]
@@ -530,12 +584,43 @@ def _normalize_git_target(url: str) -> str:
     return f"{scheme.lower()}://{username}{hostport}{suffix}"
 
 
+def _has_git_suffix(url: str) -> bool:
+    """Whether *url* names its repository with a trailing ``.git``."""
+
+    return _strip_git_target_userinfo(url).rstrip("/").endswith(".git")
+
+
+def _grant_repository(url: str) -> str:
+    """The form an execution grant records: normalized, but keeping a ``.git`` suffix.
+
+    A server may serve different repositories at ``/repo`` and ``/repo.git``, so the
+    spelling the operator reviewed is part of what they consent to.
+    """
+
+    normalized = _normalize_git_target(url)
+    return normalized + ".git" if normalized and _has_git_suffix(url) else normalized
+
+
 def _same_git_target(a: str, b: str) -> bool:
     """Whether two clone URLs name the same repository."""
 
     if _git_target_is_unsupported(a) or _git_target_is_unsupported(b):
         return False
     return bool(a) and _normalize_git_target(a) == _normalize_git_target(b)
+
+
+def _same_git_url_text(a: str, b: str) -> bool:
+    """Whether two clone URLs are the same text apart from credentials.
+
+    Stricter than :func:`_same_git_target`, for the URL git fetches an INSTALLED
+    app's code from: a server may serve different repositories at ``/repo.git`` and
+    ``/repo``, so that fetch must use exactly the URL the app was installed from.
+    Credentials select who fetches, not what, so rotating them is not a change.
+    """
+
+    if _git_target_is_unsupported(a) or _git_target_is_unsupported(b):
+        return False
+    return bool(a) and _strip_git_target_userinfo(a) == _strip_git_target_userinfo(b)
 
 
 # Auth/permission failure classes on the clone-failure surface. The clone
@@ -545,19 +630,11 @@ def _same_git_target(a: str, b: str) -> bool:
 # must live inside the registry repo") only fires when withheld credentials
 # are a plausible cause — an owner who hits a typo'd branch or a DNS blip must
 # NOT be told to restructure their repositories. Matched case-insensitively.
+#
+# The SSH credential refusal is matched separately by
+# :func:`_is_ssh_auth_refusal`, because its method list varies in content and
+# order.
 _GIT_AUTH_FAILURE_MARKERS = (
-    # SSH credential refusal ONLY. The bare token "permission denied" also
-    # appears in a LOCAL filesystem error — an unwritable clone destination
-    # emits `fatal: could not create work tree dir '…': Permission denied` —
-    # so matching it mislabels a disk-permission failure as withheld remote
-    # credentials and shows the "move the repo inside the registry" hint on an
-    # error that has nothing to do with credentials. SSH's real auth-refusal
-    # wording always carries the method parenthetical (`git@host: Permission
-    # denied (publickey).`, also `(publickey,password)` /
-    # `(publickey,keyboard-interactive)`), which a local errno `Permission
-    # denied` never has — so anchor on `permission denied (publickey` (open
-    # paren, no close, to catch every comma-separated method list).
-    "permission denied (publickey",
     "authentication failed",
     "could not read username",
     "could not read password",
@@ -573,11 +650,34 @@ _GIT_AUTH_FAILURE_MARKERS = (
 # output — so no credential-bearing or path-bearing stderr can reach the
 # banner (PR-1418 lesson: free-text stderr passthrough cannot be closed by
 # shape enumeration). Matched case-insensitively; first match wins.
+#: The fixed label a redacted fetch keeps for GitHub's "Repository not found", so
+#: the private-repository check in ``gh_credential`` can still read it.
+_GIT_REPOSITORY_NOT_FOUND_LABEL = "the repository was not found"
+
+#: libcurl's line for a redirect git refused to follow ("The requested URL returned
+#: error: 301"; ``http.followRedirects`` is off on every registry fetch), and the
+#: fixed label a redacted fetch keeps for it. :func:`_git_output_is_redirect` reads both.
+_GIT_REDIRECT_MARKERS: tuple[str, ...] = tuple(
+    f"returned error: {code}" for code in (301, 302, 303, 307, 308)
+)
+_GIT_REDIRECT_LABEL = "the server answered with a redirect"
+
 _GIT_FAILURE_CLASS_LABELS: tuple[tuple[str, str], ...] = (
+    # libcurl's proxy phrasings ("Could not resolve proxy: …", "Received HTTP code
+    # 407 from proxy after CONNECT", "CONNECT tunnel failed, response 407", "Proxy
+    # CONNECT aborted"). Each carries a space, so no URL path segment matches.
+    # Listed before "could not resolve" so a proxy name failure is named as one.
+    ("could not resolve proxy", "the proxy host could not be resolved"),
+    ("from proxy", "the proxy refused the connection"),
+    ("connect tunnel failed", "the proxy refused the connection"),
+    ("proxy connect", "the proxy refused the connection"),
     ("could not resolve", "host could not be resolved"),
     ("connection timed out", "the connection timed out"),
     ("connection refused", "the connection was refused"),
     ("network is unreachable", "the network was unreachable"),
+    # After the three above: libcurl prefixes them with "Failed to connect to …",
+    # and the specific cause is the more useful label.
+    ("failed to connect", "the connection failed"),
     ("remote branch", "the requested branch does not exist"),
     # Anchored on git's own ref-error phrasing ("couldn't find remote ref …",
     # "remote ref … does not exist"), NOT the bare token "does not exist": that
@@ -604,17 +704,84 @@ _GIT_FAILURE_CLASS_LABELS: tuple[tuple[str, str], ...] = (
     ("ssl backend", "a TLS/SSL error occurred"),
     ("gnutls_handshake", "a TLS/SSL error occurred"),
     ("tls handshake", "a TLS/SSL error occurred"),
+    *((marker, _GIT_REDIRECT_LABEL) for marker in _GIT_REDIRECT_MARKERS),
+    # GitHub's "remote: Repository not found." phrase contains spaces that no
+    # repo URL path can match. Last so it cannot shadow a more specific failure;
+    # deliberately not bare "not found" or git's URL-bearing fatal line.
+    ("repository not found", _GIT_REPOSITORY_NOT_FOUND_LABEL),
 )
+
+
+def _git_output_is_redirect(text: str) -> bool:
+    """Whether git *text* (raw, or reduced to a fixed label) says it refused a redirect."""
+    low = text.lower()
+    return _GIT_REDIRECT_LABEL in low or any(marker in low for marker in _GIT_REDIRECT_MARKERS)
 
 
 def _git_output_is_auth_shaped(text: str) -> bool:
     """Whether *text* matches a known auth/permission failure class.
 
-    Strict allowlist — see :data:`_GIT_AUTH_FAILURE_MARKERS`. Never echoes
-    *text*; returns only a boolean.
+    Strict allowlist — see :data:`_GIT_AUTH_FAILURE_MARKERS` and
+    :func:`_is_ssh_auth_refusal`. Never echoes *text*; returns only a boolean.
     """
     low = text.lower()
+    if _is_ssh_auth_refusal(low):
+        return True
     return any(marker in low for marker in _GIT_AUTH_FAILURE_MARKERS)
+
+
+def _git_output_is_ssh_name_unresolved(text: str) -> bool:
+    """Whether *text* holds ssh's own ``ssh: Could not resolve hostname`` line.
+
+    ssh prints it at the start of a line when it resolved the name itself, which
+    is what happens when no ssh config route (``ProxyCommand``, ``ProxyJump``, a
+    ``Host`` alias) applies. Anchored to the line start so the phrase echoed in a
+    URL or a ``remote:`` line does not match. Never echoes *text*.
+    """
+    return any(
+        line.lstrip().startswith("ssh: could not resolve hostname")
+        for line in text.lower().splitlines()
+    )
+
+
+#: The labels above that mean the remote was never reached. A credentialed
+# transport's output is already reduced to one of these labels, so matching the
+# labels covers both the raw and the redacted text. ``"timed out"`` also catches
+# the fetch helper's own timeout, the usual symptom of a proxy-only network.
+_GIT_NETWORK_FAILURE_MARKERS: tuple[str, ...] = (
+    "could not resolve",
+    "could not be resolved",
+    "from proxy",
+    "connect tunnel failed",
+    "proxy connect",
+    "proxy refused",
+    "failed to connect",
+    "connection failed",
+    "timed out",
+    "connection refused",
+    "connection was refused",
+    "network is unreachable",
+    "network was unreachable",
+)
+
+#: Fixed text appended to a fetch, pull or clone error when the remote was not
+#: reached. A constant: it names the variables to check, never their values, so a
+#: proxy URL's ``user:password@`` cannot reach the banner.
+_GIT_NETWORK_FAILURE_HINT = "check your network and proxy settings (HTTPS_PROXY, NO_PROXY)"
+
+
+def _git_network_failure_hint(text: str) -> str:
+    """:data:`_GIT_NETWORK_FAILURE_HINT` when *text* says the remote was not reached, else ``""``.
+
+    Never echoes *text*.
+    """
+    # A `remote:` line is text the server chose to send, not a client-side result.
+    low = "\n".join(
+        line for line in text.lower().splitlines() if not line.lstrip().startswith("remote:")
+    )
+    if any(marker in low for marker in _GIT_NETWORK_FAILURE_MARKERS):
+        return _GIT_NETWORK_FAILURE_HINT
+    return ""
 
 
 def _redacted_git_failure_class(text: str) -> str:
@@ -628,3 +795,111 @@ def _redacted_git_failure_class(text: str) -> str:
         if marker in low:
             return label
     return ""
+
+
+# Why a registry index fetch failed, as the store listing, the registries list and
+# the registry refresh report it to the dashboard, which names a remedy for each.
+# A fixed vocabulary, never git's own text. ``dns``: the host name did not resolve,
+# which is what a host behind a VPN looks like off the VPN. ``host_key``: ssh does
+# not trust the server's host key. ``auth``: the server refused the sign-in, an
+# expired SSH certificate or key included. ``no_access``: the server took the
+# sign-in but refused that account read access to the repository. ``network``: the
+# host could not be reached, a proxy included. ``timeout``: the clone ran past its
+# time limit. ``other``: anything else, a repository with no index included.
+_FETCH_CAUSE_DNS = "dns"
+_FETCH_CAUSE_HOST_KEY = "host_key"
+_FETCH_CAUSE_AUTH = "auth"
+_FETCH_CAUSE_NO_ACCESS = "no_access"
+_FETCH_CAUSE_NETWORK = "network"
+_FETCH_CAUSE_TIMEOUT = "timeout"
+_FETCH_CAUSE_OTHER = "other"
+# A private ``https://github.com`` source that failed the first attempt and could
+# not be read through the host's ``gh`` either (see ``gh_credential.py``):
+# ``gh_missing`` no trusted ``gh`` on this computer, ``gh_signed_out`` ``gh`` is not
+# signed in to github.com, ``gh_no_access`` the signed-in account cannot read the
+# repository, ``gh_strict_mode`` the provider-binary policy refuses the retry.
+_FETCH_CAUSE_GH_MISSING = "gh_missing"
+_FETCH_CAUSE_GH_SIGNED_OUT = "gh_signed_out"
+_FETCH_CAUSE_GH_NO_ACCESS = "gh_no_access"
+_FETCH_CAUSE_GH_STRICT = "gh_strict_mode"
+_GH_FETCH_CAUSES = frozenset(
+    {
+        _FETCH_CAUSE_GH_MISSING,
+        _FETCH_CAUSE_GH_SIGNED_OUT,
+        _FETCH_CAUSE_GH_NO_ACCESS,
+        _FETCH_CAUSE_GH_STRICT,
+    }
+)
+_REGISTRY_FETCH_CAUSES = frozenset(
+    {
+        _FETCH_CAUSE_DNS,
+        _FETCH_CAUSE_HOST_KEY,
+        _FETCH_CAUSE_AUTH,
+        _FETCH_CAUSE_NO_ACCESS,
+        _FETCH_CAUSE_NETWORK,
+        _FETCH_CAUSE_TIMEOUT,
+        _FETCH_CAUSE_OTHER,
+        *_GH_FETCH_CAUSES,
+    }
+)
+
+#: A host key ssh refused: an unknown host under ``StrictHostKeyChecking`` and a
+#: changed key both end in ``Host key verification failed``.
+_GIT_HOST_KEY_FAILURE_MARKERS: tuple[str, ...] = (
+    "host key verification failed",
+    "remote host identification has changed",
+)
+
+#: A proxy that failed, checked before the name lookups below: the credentialed
+#: label "the proxy host could not be resolved" also reads as a host lookup.
+_GIT_PROXY_FAILURE_MARKERS: tuple[str, ...] = (
+    "could not resolve proxy",
+    "proxy host could not be resolved",
+    "from proxy",
+    "connect tunnel failed",
+    "proxy connect",
+    "proxy refused",
+)
+
+#: A host name that did not resolve: ssh's ``Could not resolve hostname``,
+#: libcurl's ``Could not resolve host``, the resolver's own wording on glibc and
+#: macOS, and the label a credentialed fetch's output is reduced to.
+_GIT_DNS_FAILURE_MARKERS: tuple[str, ...] = (
+    "could not resolve host",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "nodename nor servname",
+    "host could not be resolved",
+)
+
+#: A git host's refusal to let the signed-in account read the repository, which
+#: ssh relays without a ``remote:`` prefix ("You (...) do not have sufficient
+#: permissions to read from this repository"). Not the "does not exist or you do
+#: not have permission" kind, which a mistyped path gets too.
+_GIT_NO_ACCESS_FAILURE_MARKERS: tuple[str, ...] = ("do not have sufficient permissions",)
+
+
+def _classify_registry_fetch_failure(text: str) -> str:
+    """The fixed cause, one of ``_REGISTRY_FETCH_CAUSES``, for failed clone output *text*.
+
+    Never echoes *text*. The sign-in check reads the whole output, as
+    :func:`_git_output_is_auth_shaped` does for every other caller; the other
+    classes read only the client's own lines, because a ``remote:`` line is text
+    the server chose to send.
+    """
+    if _git_output_is_auth_shaped(text):
+        return _FETCH_CAUSE_AUTH
+    low = "\n".join(
+        line for line in text.lower().splitlines() if not line.lstrip().startswith("remote:")
+    )
+    if any(marker in low for marker in _GIT_HOST_KEY_FAILURE_MARKERS):
+        return _FETCH_CAUSE_HOST_KEY
+    if any(marker in low for marker in _GIT_PROXY_FAILURE_MARKERS):
+        return _FETCH_CAUSE_NETWORK
+    if any(marker in low for marker in _GIT_DNS_FAILURE_MARKERS):
+        return _FETCH_CAUSE_DNS
+    if "no route to host" in low or any(m in low for m in _GIT_NETWORK_FAILURE_MARKERS):
+        return _FETCH_CAUSE_NETWORK
+    if any(marker in low for marker in _GIT_NO_ACCESS_FAILURE_MARKERS):
+        return _FETCH_CAUSE_NO_ACCESS
+    return _FETCH_CAUSE_OTHER

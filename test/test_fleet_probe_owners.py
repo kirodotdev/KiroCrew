@@ -204,9 +204,7 @@ def facade_fixture() -> ModuleType:
     return load_skill_script(LOAD_NAME, SCRIPT)
 
 
-# --------------------------------------------------------------------------
 # Patch reach: a replaced name is the facade's own and read by no owner
-# --------------------------------------------------------------------------
 
 _PATCH_CALLS = frozenset({"setattr", "delattr", "object"})
 _IMPORTED_MODULE = re.compile(r"^[ \t]*(?:from[ \t]+(\w+)[ \t]+import|import[ \t]+(\w+))", re.M)
@@ -376,17 +374,15 @@ def test_a_replaced_flag_vocabulary_reaches_the_redactor(facade, monkeypatch):
     """Replacing ``_SAFE_LONG_FLAG_NAMES`` on the facade changes what the facade's own
     ``_redacted_command`` prints: an unknown long flag is withheld until the
     vocabulary names it."""
-    cmd = "pytest --zzz"
-    assert facade._redacted_command(cmd, (0, len(cmd))) == "pytest,+1"
+    argv = ["pytest", "--zzz"]
+    assert facade._redacted_command(argv) == "pytest,+1"
     monkeypatch.setattr(
         facade, "_SAFE_LONG_FLAG_NAMES", frozenset(facade._SAFE_LONG_FLAG_NAMES | {"--zzz"})
     )
-    assert facade._redacted_command(cmd, (0, len(cmd))) == "pytest,--zzz"
+    assert facade._redacted_command(argv) == "pytest,--zzz"
 
 
-# --------------------------------------------------------------------------
 # Surface: the single file's names, and re-exports that are the owner's objects
-# --------------------------------------------------------------------------
 
 
 def test_every_name_the_single_file_bound_is_still_bound_on_the_facade(facade):
@@ -444,9 +440,7 @@ def test_the_only_name_bound_in_two_files_is_a_re_export_of_the_owners_definitio
             assert alias is None, f"{name} re-exports a name no owner defines"
 
 
-# --------------------------------------------------------------------------
 # Loading: standard library only, named after the facade, never registered
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("stem", sorted(OWNERS))
@@ -526,9 +520,7 @@ def test_an_owner_that_raises_on_load_still_restores_the_flag(tmp_path, monkeypa
     assert sys.dont_write_bytecode is False
 
 
-# --------------------------------------------------------------------------
 # Script run: a bare copy of the three files, as the synced skill runs
-# --------------------------------------------------------------------------
 
 
 def test_a_bare_copy_runs_as_a_script_without_the_package_and_writes_no_bytecode(tmp_path):

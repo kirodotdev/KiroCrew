@@ -92,7 +92,7 @@ class _Provider:
     def has_active_turn(self) -> bool:
         return True
 
-    async def steer(self, text: str) -> bool:
+    async def steer(self, text: str, *, origin: str = "user") -> bool:
         return False
 
     async def cancel(self, *, wait_ack_timeout: float = 0) -> None:
@@ -183,6 +183,7 @@ def _dispatcher(sessions, client) -> TeamsDispatcher:
         sessions=sessions,
         ctx_builder=SimpleNamespace(hooks=SimpleNamespace(auto_approve_subagent_spawn=False)),
         cfg=_cfg(),
+        allowed_emails={_EMAIL},
     )
     d.client = client
     return d
@@ -317,7 +318,7 @@ class TestDrain:
         monkeypatch.setattr("kiro_crew.teams.transport_dispatch.drive_turn", _fake_drive)
         monkeypatch.setattr(
             "kiro_crew.teams.transport_dispatch.inbound_permitted",
-            lambda _c: _true(),
+            lambda _c, **_kw: _true(),
         )
         sessions = _Sessions(_Provider(), busy=False)
         d = _dispatcher(sessions, _Client())
@@ -360,7 +361,7 @@ class TestDrain:
         monkeypatch.setattr("kiro_crew.teams.transport_dispatch.drive_turn", _fake_drive)
         monkeypatch.setattr(
             "kiro_crew.teams.transport_dispatch.inbound_permitted",
-            lambda _c: _true(),
+            lambda _c, **_kw: _true(),
         )
         sessions = _Sessions(_Provider())
         d = _dispatcher(sessions, _Client())
@@ -389,7 +390,7 @@ class TestDrain:
         monkeypatch.setattr(TeamsDispatcher, "_drain_queue", _spy)
         monkeypatch.setattr("kiro_crew.teams.transport_dispatch.drive_turn", _fake_drive)
         monkeypatch.setattr(
-            "kiro_crew.teams.transport_dispatch.inbound_permitted", lambda _c: _true()
+            "kiro_crew.teams.transport_dispatch.inbound_permitted", lambda _c, **_kw: _true()
         )
         sessions = _Sessions(_Provider(), busy=False)
         d = _dispatcher(sessions, _Client())
@@ -441,7 +442,7 @@ class TestDrainIdentity:
         monkeypatch.setattr(TeamsDispatcher, "handle_message", _spy)
         monkeypatch.setattr("kiro_crew.teams.transport_dispatch.drive_turn", _fake_drive)
         monkeypatch.setattr(
-            "kiro_crew.teams.transport_dispatch.inbound_permitted", lambda _c: _true()
+            "kiro_crew.teams.transport_dispatch.inbound_permitted", lambda _c, **_kw: _true()
         )
         return envelopes, turns
 
@@ -969,6 +970,56 @@ class TestABusyResumedSession:
         assert d._run_turn.await_args.kwargs["resumed_key"] == "dashboard:chat-1"
         route.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_a_new_during_the_hand_off_leaves_the_turn_on_its_generation(
+        self, monkeypatch
+    ) -> None:
+        """``/new`` lands while the hand-off waits: the fresh turn still carries the
+        generation read with its key, so its end-of-turn notice stays with that session."""
+        sessions = _Sessions(_Provider())
+        d = _dispatcher(sessions, _Client())
+        self._resumed(d)
+        gen = d._conv.current_gen(_EMAIL)
+
+        async def _hand(*a, **k) -> ResumedBusyOutcome:
+            sessions._busy = False  # the turn ended while the hand-off was scheduled
+            d._conv.bump_gen(_EMAIL)
+            return ResumedBusyOutcome(HANDOFF_REFUSED, REFUSED_IDLE)
+
+        from kiro_crew.dashboard import channel_handoff
+
+        monkeypatch.setattr(channel_handoff, "hand_to_resumed_slot", _hand)
+        d._run_turn = AsyncMock()  # type: ignore[method-assign]
+
+        await d.handle_message(_inbound("and the weather?"))
+
+        assert d._run_turn.await_args.kwargs["resumed_gen"] == gen != d._conv.current_gen(_EMAIL)
+
+    @pytest.mark.asyncio
+    async def test_a_new_during_the_download_leaves_the_turn_on_its_generation(
+        self, monkeypatch
+    ) -> None:
+        """The same for a resumed session's attachments: ``/new`` lands while they
+        download, after the key was decided."""
+        from kiro_crew.messaging.attachments import IngestResult
+
+        d = _dispatcher(_Sessions(_Provider(), busy=False), _Client())
+        self._resumed(d)
+        gen = d._conv.current_gen(_EMAIL)
+
+        async def _download(_client, _raw) -> IngestResult:
+            d._conv.bump_gen(_EMAIL)
+            return IngestResult()
+
+        monkeypatch.setattr(
+            "kiro_crew.teams.transport_dispatch.process_teams_attachments", _download
+        )
+        d._run_turn = AsyncMock()  # type: ignore[method-assign]
+
+        await d.handle_message(_inbound("look", attachments=[TestOnlyAFileBlocksTheSteer._UPLOAD]))
+
+        assert d._run_turn.await_args.kwargs["resumed_gen"] == gen != d._conv.current_gen(_EMAIL)
+
 
 class TestOnlyAFileBlocksTheSteer:
     """A FILE-bearing message is never steered (a steer carries text only, so the
@@ -988,7 +1039,7 @@ class TestOnlyAFileBlocksTheSteer:
         provider = _Provider()
         provider.steered: list[str] = []  # type: ignore[attr-defined]
 
-        async def _steer(text: str) -> bool:
+        async def _steer(text: str, *, origin: str = "user") -> bool:
             provider.steered.append(text)  # type: ignore[attr-defined]
             return True
 

@@ -133,6 +133,8 @@ state           DynamoDB single table (--table), read via os.environ["TABLE_NAME
 ```
 
 Static-only apps need just `public/`. No auth in MVP (content is public).
+`<app>/api/` is never published as static content, including for an app with
+no `public/`, where `deploy-app.sh` uploads the app folder itself as the site.
 
 ## Adapter playbook — wrap, don't rewrite
 
@@ -178,8 +180,9 @@ not *rewrites business logic*.
 
 - **POSIX platform (Linux / macOS)** — deploy scripts require `bash`.
   Windows is not supported; use WSL (Windows Subsystem for Linux) to run the
-  Kiro Crew gateway if your host OS is Windows. The backend returns HTTP 400
-  with a clear message on unsupported platforms.
+  Kiro Crew gateway if your host OS is Windows. On native Windows the deploy
+  routes return HTTP 403 `cloud_deployment_denied` with an error that says to
+  use WSL.
 - AWS access configured **once in the Artifact Deploy console** (profiles registered
   in `~/.kiro/crew/deploy/profiles.json`, verified at `/deploy`).
   Prefer a **least-privilege deploy profile**, not admin (see Security).
@@ -210,6 +213,9 @@ Python first on `PATH`.
 - **Deploy (static)**: `scripts/deploy.sh <app_dir> [--slug NAME] [--ttl HOURS] [--profile P] [--region R]`
 - **Deploy (fullstack)**: `scripts/deploy-app.sh <app_dir> --slug NAME [--table] [--runtime R] [--handler H] [--wait] [--profile P] [--region R]`
 - **Deploy (backend only)**: `scripts/deploy-backend.sh <handler_dir> --slug NAME [--table] [--runtime R] [--handler H] [--wait] [--profile P] [--region R]`
+  (it stops before uploading the code archive if the base stack's bucket policy
+  does not deny CloudFront `_backends/`; run `deploy.sh` once to apply the
+  current base template)
 - **Install reaper**: `scripts/install-reaper.sh [--rate 'rate(1 hour)'] [--alarm-email EMAIL] [--profile P] [--region R]`
 - **Teardown**: `scripts/teardown.sh <slug> [--profile P] [--region R]`
 - **Lifecycle**: `scripts/list.sh`, `scripts/cost.sh [slug]`, `scripts/persist.sh <slug>`, `scripts/detach_backend.py --region R --dist-id ID --slug NAME [--profile P]`
@@ -264,7 +270,8 @@ When the user asks to deploy / ship / share a demo:
 5. `deploy_artifact` is **preview-only**. It never accepts `confirm` or
    `override_scan`; it stores a pending entry and returns instructions for the
    human to confirm on the Artifact Deploy page. Relay that the link is public
-   with no authentication. A human may override only non-credential findings in
+   with no authentication. Relay the confirm-by time from the reply: the pending
+   entry expires 1 hour after the preview (not the site TTL). A human may override only non-credential findings in
    the dashboard; credential findings cannot be overridden. The API path behind
    the tool provides: schema validation, fail-closed scan gate, confirm gate,
    SEL audit trail, and `_deny_restricted` session guard. **Do NOT bypass it by

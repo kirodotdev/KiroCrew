@@ -28,6 +28,7 @@ when the store itself broadcast it.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from collections import OrderedDict
 from typing import Any
@@ -41,6 +42,11 @@ SURFACE_GUIDE = "guide"
 SURFACE_SELF = "self"
 #: A lesson the agent just saved (``learn_add``), with a link to review it.
 SURFACE_LESSON = "lesson"
+#: A change to a chat's pinned memory: a memory pinned or unpinned, or one the chat
+#: is told about (deleted, replaced, expired). Nothing to press.
+SURFACE_PINNED = "pinned"
+#: Memories a ``memory.send`` card copied into this bot's memory.
+SURFACE_RECEIVED = "received"
 
 #: The status a proposal is born with, per surface.
 _PROPOSED = {SURFACE_CHANGE: "pending", SURFACE_GUIDE: "offered"}
@@ -178,6 +184,9 @@ def _patch_row(state: Any, slot: Any, row: dict[str, Any], updates: dict[str, An
     meta = dict(row.get("meta") or {})
     card = dict(meta.get("card") or {})
     card.update({k: v for k, v in updates.items() if v is not None})
+    # The dashboard keeps the higher-``rev`` copy of this row; the row is agent-writable.
+    rev = card.get("rev")
+    card["rev"] = (rev if isinstance(rev, int) else 0) + 1
     meta["card"] = card
     mid = meta.get("mid") if isinstance(meta.get("mid"), str) else None
     try:
@@ -320,6 +329,30 @@ def _record_proposed(
         )
 
 
+def record_change_shown_again(state: Any, card: dict[str, Any]) -> str:
+    """Append a waiting change card's row again at the end of its conversation.
+
+    For a repeated proposal of a pending card: the person meets the one card below
+    the repeat. Nothing was proposed, so no crew-log entry. Returns the new row's
+    ``mid``, or "" when nothing was written. Never raises.
+    """
+    try:
+        slot_key = str(card.get("slot_key") or "")
+        item_id = str(card.get("id") or "")
+        slot = _get_slot(state, slot_key)
+        if not item_id or slot is None:
+            return ""
+        title = _clean(card.get("title"), _TITLE_MAX)
+        fields = {"kind": card.get("kind"), "risk": card.get("risk")}
+        meta = _row_meta(
+            SURFACE_CHANGE, item_id, slot_key, title=title, status=card.get("status"), **fields
+        )
+        return _append_row(slot, title or str(fields["kind"] or "") or item_id, meta)
+    except Exception:
+        logger.warning("could not show a waiting change card again", exc_info=True)
+        return ""
+
+
 def _record_status(
     state: Any,
     surface: str,
@@ -419,9 +452,7 @@ def record_self_change(state: Any, change: dict[str, Any]) -> None:
         )
         _append_row(slot, f"{change.get('member') or ''} changed its {changed[0]}", meta)
     except Exception:
-        logger.warning(
-            "could not record a crewmate's self-change in its conversation", exc_info=True
-        )
+        logger.warning("could not record a Bot's self-change in its conversation", exc_info=True)
 
 
 def record_self_change_status(state: Any, change: dict[str, Any]) -> None:
@@ -437,15 +468,20 @@ def record_self_change_status(state: Any, change: dict[str, Any]) -> None:
         if status and row_status != status:
             _patch_row(state, slot, row, {"status": status})
     except Exception:
-        logger.warning("could not record a crewmate's self-change outcome", exc_info=True)
+        logger.warning("could not record a Bot's self-change outcome", exc_info=True)
 
 
 # ── lessons ──
 
 _LESSON_RULE_MAX = 300
+# A semantic lesson key as ``vector_memory._lesson_key`` writes it. The row is
+# agent-writable, so only this shape is ever handed to the dashboard as a link.
+_LESSON_KEY_RE = re.compile(r"lesson\.[0-9a-f]{12,64}")
 
 
-def record_lesson_saved(state: Any, slot_key: str, rule: Any, outcome: Any) -> None:
+def record_lesson_saved(
+    state: Any, slot_key: str, rule: Any, outcome: Any, *, key: Any = None, store: Any = None
+) -> None:
     """Put one just-saved lesson into the conversation that saved it. Never raises.
 
     A lesson is re-injected into every later session, so a write the agent made
@@ -455,10 +491,14 @@ def record_lesson_saved(state: Any, slot_key: str, rule: Any, outcome: Any) -> N
     row is display-only and carries the redacted rule text and the outcome, which
     the dashboard words as "saved" or "updated". It authorizes nothing, so there
     is nothing to read back from it.
+
+    ``key`` is the semantic row the write landed on, when the store has one, so
+    the row's "Review lessons" link can open that exact lesson.
     """
     try:
         # The store's own "this write changed me" set. ``LessonWriteOutcome`` is a
         # ``str`` enum, so the JSONL tier's plain outcome strings match it too.
+        from kiro_crew.memory_stores import memory_store_name_defect
         from kiro_crew.vector_memory import _LESSON_WROTE_OUTCOMES
 
         status = str(outcome or "")
@@ -469,7 +509,73 @@ def record_lesson_saved(state: Any, slot_key: str, rule: Any, outcome: Any) -> N
         if slot is None or not text:
             return
         item_id = uuid.uuid4().hex[:16]
-        meta = _row_meta(SURFACE_LESSON, item_id, slot_key, rule=text, status=status)
+        lesson_key = key if isinstance(key, str) and _LESSON_KEY_RE.fullmatch(key) else None
+        meta = _row_meta(
+            SURFACE_LESSON,
+            item_id,
+            slot_key,
+            rule=text,
+            status=status,
+            key=lesson_key,
+            store=store if memory_store_name_defect(store) is None else None,
+        )
         _append_row(slot, f"Lesson {'updated' if status == 'enriched' else 'saved'}: {text}", meta)
     except Exception:
         logger.warning("could not record a saved lesson in its conversation", exc_info=True)
+
+
+#: The changes a ``pinned`` row draws: the two a person or agent makes, then the
+#: ones a send tells the chat about (``pinned_memory.SAID_*``).
+PINNED_STATUSES = frozenset({"pinned", "unpinned", "deleted", "replaced", "expired"})
+
+
+def pinned_memory_card(slot_key: str, status: str, text: str = "") -> dict[str, Any]:
+    """The ``card`` part of a pinned-memory row: which change, and the memory it names.
+
+    Display only, like a ``lesson`` row: one row per change, *text* (the memory's
+    first characters, for ``pinned`` and ``unpinned``) redacted, single-line and
+    bounded. The pins themselves live in the transcript's metadata line.
+    """
+    return _row_meta(
+        SURFACE_PINNED,
+        uuid.uuid4().hex[:16],
+        slot_key,
+        status=status if status in PINNED_STATUSES else None,
+        text=_clean(text, _LESSON_RULE_MAX),
+    )["card"]
+
+
+# ── memories received ──
+
+_SENDER_MAX = 128
+
+
+def memory_received_row(slot_key: str, sender: str, arrived: int) -> tuple[str, dict[str, Any]]:
+    """The content and meta of the ``card`` row that tells a bot memories arrived.
+
+    One row per copy a ``memory.send`` card started, written by
+    :mod:`kiro_crew.dashboard.memory_send_notice` into the receiving bot's own
+    chat. Display-only like the lesson and pinned rows: the sender's shown name and
+    how many memories arrived, never the memory text, and nothing to read back.
+    """
+    name = _clean(sender, _SENDER_MAX)
+    noun = "memory" if arrived == 1 else "memories"
+    content = f"{arrived} {noun} arrived here from {name or 'Global memory'}."
+    meta = _row_meta(SURFACE_RECEIVED, uuid.uuid4().hex[:16], slot_key, sender=name, count=arrived)
+    # ``_row_meta`` drops a falsy field; a count of 0 is still a count.
+    meta["card"]["count"] = arrived
+    return content, meta
+
+
+def hide_received_row(state: Any, slot: Any, item_id: str) -> None:
+    """Mark a received row ``undone``: an Undo left none of its copies, and the
+    dashboard draws no line for it. Never raises."""
+    try:
+        row = find_row(slot, SURFACE_RECEIVED, item_id)
+        if (
+            row is not None
+            and ((row.get("meta") or {}).get("card") or {}).get("status") != "undone"
+        ):
+            _patch_row(state, slot, row, {"status": "undone"})
+    except Exception:
+        logger.warning("could not hide a received row in its conversation", exc_info=True)

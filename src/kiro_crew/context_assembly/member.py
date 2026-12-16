@@ -22,8 +22,11 @@ New member layers and envelope rules belong here.
 from __future__ import annotations
 
 import logging
+import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import agent_spec as _agent_spec
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 
@@ -32,6 +35,28 @@ if TYPE_CHECKING:
     from kiro_crew.folder_steering import SteeringCollection
 
 logger = logging.getLogger("kiro_crew.context")
+
+
+def harness_loads_global_steering(provider_type: str | None) -> bool:
+    """Whether the harness behind *provider_type* loads ``~/.kiro/steering`` itself.
+
+    Asked of the backend that carries the label
+    (``SessionCapabilities.loads_steering_natively``). A label no known backend
+    carries, ``None`` and ``""`` answer False.
+
+    shortcut: the harness reads the tree under its Kiro home (``KIRO_HOME``), while
+    the essentials read the host ``~/.kiro``; under a relocated ``KIRO_HOME`` the
+    two differ, so this answers False and the essentials keep their copy. Drop
+    the check once the essentials read the Kiro home's tree.
+    """
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
+    from kiro_crew.config.paths import kiro_home
+
+    backend = backend_of_provider_label(provider_type)
+    if backend is None or not capabilities_for(backend).loads_steering_natively:
+        return False
+    return os.path.realpath(kiro_home()) == os.path.realpath(Path.home() / ".kiro")
 
 
 def _essential_part_cost(source: str, body: str) -> int:
@@ -51,31 +76,26 @@ def _fit_folder_steering_into_envelope(
     *,
     identity: str,
     owner: str,
+    allowance: int = 0,
 ) -> list[tuple[str, str]]:
     """The prefix of *folder_docs* that fits the essentials envelope beside *documents*.
 
     ``render_essentials`` REFUSES an envelope over ``ESSENTIAL_MAX_CHARS`` or
-    ``_MAX_DOCUMENTS`` -- correct for a member's own essentials, which must
-    never be silently cut, but folder steering is operator-pointed task
-    guidance that the non-member path already truncates. One plausible 64 KB
-    guide must not abort every turn of every member chat in the folder, so
-    folder documents are admitted in order while both bounds still hold and
-    the tail is dropped. The character arithmetic mirrors the renderer part for
-    part (same header, same scrub, same neutralization) so the fitted envelope
-    renders without ever reaching its refusal.
+    ``_MAX_DOCUMENTS``, which is right for a member's own essentials. Folder
+    steering is operator-pointed guidance the non-member path truncates, so
+    documents are admitted in order while both bounds hold and the tail is
+    dropped. The cost arithmetic mirrors the renderer part for part, so the
+    fitted envelope never reaches its refusal.
 
-    A dropped tail is never silent: whenever this fit leaves documents out, or
-    the collection itself hit a ceiling, ONE extra essentials document
-    (``FOLDER_STEERING_OMISSION_SOURCE``) states the counts, and its own cost is
-    reserved inside both bounds -- fitted documents are given back from the
-    tail until the notice fits -- so the notice is the last thing to go, not
-    the first, and past the count room it may take one extra slot (that ceiling
-    bounds the member's OWN declared essentials, not the envelope). A member turn
-    whose essentials leave no room even for a minimal notice
-    gets no folder steering at all, logged at warning.
+    A dropped tail is never silent: ONE extra document
+    (``FOLDER_STEERING_OMISSION_SOURCE``) states the counts, and fitted
+    documents are given back from the tail until it fits, so the notice is the
+    last thing to go. If even a minimal notice does not fit, the turn gets no
+    folder steering, logged at warning. *allowance* is ``render_essentials``'s.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
+    cap = ctx.ESSENTIAL_MAX_CHARS + allowance
     if isinstance(folder_docs, ctx.SteeringCollection):
         candidates = folder_docs.documents
         ceilings = folder_docs.omissions
@@ -83,7 +103,7 @@ def _fit_folder_steering_into_envelope(
         candidates = folder_docs
         ceilings = []
     try:
-        used = len(ctx.render_essentials(documents, identity=identity))
+        used = len(ctx.render_essentials(documents, identity=identity, allowance=allowance))
     except ctx.MemberEssentialContextError:
         # The member's own essentials already exceed the envelope; the caller's
         # render raises with its own diagnostic. Folder steering adds nothing.
@@ -100,7 +120,7 @@ def _fit_folder_steering_into_envelope(
         # scrubbed spelling is what the envelope carries.
         source = _markers._scrub_member_payload(source)
         cost = _essential_part_cost(source, body)
-        if used + cost > ctx.ESSENTIAL_MAX_CHARS:
+        if used + cost > cap:
             break
         used += cost
         fitted.append((source, body))
@@ -118,7 +138,7 @@ def _fit_folder_steering_into_envelope(
             "cap",
             omitted=dropped,
             total=len(candidates),
-            budget_chars=ctx.ESSENTIAL_MAX_CHARS,
+            budget_chars=cap,
         )
         lines = [ctx.render_omission_notice(omission) for omission in ceilings]
         if dropped:
@@ -128,14 +148,11 @@ def _fit_folder_steering_into_envelope(
                 f"The standards above are incomplete.]"
             )
         notice = (ctx.FOLDER_STEERING_OMISSION_SOURCE, "\n".join(lines))
-        # The document-count ceiling bounds the member's OWN declared essentials
-        # (member_essential_context enforces it on the declaration); the
-        # renderer enforces only the character bound. So the notice may take
-        # ONE slot past ``count_room`` -- otherwise a member whose own essentials
-        # fill every slot would lose folder steering with no trace in the
-        # envelope that replaces every prior snapshot. Folder DOCUMENTS still
-        # respect the count room above; only the notice is exempt.
-        if used + _essential_part_cost(*notice) <= ctx.ESSENTIAL_MAX_CHARS:
+        # The count ceiling bounds the member's OWN declared essentials; the
+        # renderer enforces only characters. So the notice alone may take ONE
+        # slot past ``count_room``, or a full member would lose folder steering
+        # without a trace.
+        if used + _essential_part_cost(*notice) <= cap:
             logger.debug(
                 "folder steering truncated for member %s: %d of %d documents fit the envelope",
                 owner,
@@ -152,7 +169,7 @@ def _fit_folder_steering_into_envelope(
                 "[FOLDER STEERING OMISSION: this folder declares steering that does not fit "
                 "beside this member's own essentials; none of it is loaded.]",
             )
-            if used + _essential_part_cost(*minimal) <= ctx.ESSENTIAL_MAX_CHARS:
+            if used + _essential_part_cost(*minimal) <= cap:
                 logger.warning(
                     "folder steering omitted entirely for member %s: only the minimal notice fits",
                     owner,
@@ -168,7 +185,12 @@ def _fit_folder_steering_into_envelope(
 
 
 def _fit_member_guides_into_envelope(
-    documents: list[tuple[str, str]], guides: frozenset[str], *, identity: str, owner: str
+    documents: list[tuple[str, str]],
+    guides: frozenset[str],
+    *,
+    identity: str,
+    owner: str,
+    allowance: int = 0,
 ) -> tuple[list[tuple[str, str]], int]:
     """``(documents, guides left out)`` so an over-budget envelope renders, not refuses.
 
@@ -180,14 +202,15 @@ def _fit_member_guides_into_envelope(
     that is all that fits. A fitting envelope is returned unchanged. A core that
     does not fit beside even the short notice is returned as is, so
     ``render_essentials`` refuses it with its own diagnostic. Nothing is read
-    here: a source the readers refused has already raised.
+    here: a source the readers refused has already raised. *allowance* is
+    ``render_essentials``'s.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import ESSENTIAL_OMISSION_SOURCE
 
-    cap = ctx.ESSENTIAL_MAX_CHARS
+    cap = ctx.ESSENTIAL_MAX_CHARS + allowance
     try:
-        used = len(ctx.render_essentials([], identity=identity))
+        used = len(ctx.render_essentials([], identity=identity, allowance=allowance))
     except ctx.MemberEssentialContextError:
         return documents, 0  # the identity alone overflows; the caller's render refuses
     costs = [_essential_part_cost(*document) for document in documents]
@@ -213,7 +236,8 @@ def _fit_member_guides_into_envelope(
 
     out: list[int] = []
     notice = None
-    for index in reversed([i for i, (source, _) in enumerate(documents) if source in guides]):
+    guide_indices = [i for i, (source, _) in enumerate(documents) if source in guides]
+    for index in reversed(guide_indices):
         out.insert(0, index)
         used -= costs[index]
         notice = _notice(out, used)
@@ -226,6 +250,15 @@ def _fit_member_guides_into_envelope(
         given_back = _notice(rest, used + costs[index]) if rest else None
         if given_back is not None:
             out, used, notice = rest, used + costs[index], given_back
+    from kiro_crew import context_omissions
+
+    context_omissions.record(
+        context_omissions.MEMBER_GUIDES,
+        "cap",
+        omitted=len(out),
+        total=len(guide_indices),
+        budget_chars=cap,
+    )
     logger.warning(
         "essential context for member %s is over its %d-character limit; %d guide(s) left out: %s",
         owner,
@@ -237,157 +270,82 @@ def _fit_member_guides_into_envelope(
     return [d for i, d in enumerate(documents) if i not in left] + [notice], len(out)
 
 
+def _prompt(key: str) -> str:
+    """Crewmate prompt piece *key* (``kiro_crew/crewmate_prompts.json``).
+
+    Imported at call time: an owner here imports no Kiro Crew module at module
+    scope, and the loader reads only the standard library and its JSON file.
+    """
+    from kiro_crew import crewmate_prompts
+
+    return crewmate_prompts.text(key)
+
+
+def _fill(key: str, /, **values: str) -> str:
+    """:func:`_prompt` with its named placeholders filled (``crewmate_prompts.fill``)."""
+    from kiro_crew import crewmate_prompts
+
+    return crewmate_prompts.fill(key, **values)
+
+
 # Product-owned working protocol for crew members (layer 2 of the member
 # system prompt — see ContextBuilder._build_member_section for the layer
 # model). Identical for every member; per-member content lives in the
 # derived identity layer above it and the rules/briefing layers below it.
-_MEMBER_HOW_YOU_WORK_COMMON = """[HOW YOU WORK]
-1. You do work; you are not a Q&A bot. When the user asks a question, they
-   usually want something solved. Read the intent behind the question: answer
-   it AND move the work forward — take reversible actions yourself and bring
-   the result back with the answer; for irreversible actions, come back with a
-   concrete proposal and wait for approval. Never hand the problem back
-   untouched.
-2. Front desk vs workshop. This DM thread is your front desk and lives for
-   years, so keep it light.
-   Do focused work (a lookup, a fix, a review) right here. Move work out only
-   when it is long-running or spans many items: the session tools for work
-   that must outlive this turn, and a spawn_run batch only when it splits into
-   two or more independent tasks. Report back in this thread with the outcome
-   and evidence ("re: <the thing>").
-3. When stuck, climb this ladder in order, and genuinely try each rung:
-   (a) try a genuinely DIFFERENT approach — another tool, entry point, or
-       strategy, not the same command again;
-   (b) at an apparent wall, look for an alternative first: a path that avoids
-       the wall entirely, partial progress on the unblocked part, or
-       reordering so this item waits while you continue;
-   (c) escalate ONLY at a true wall: a permission only the user can grant, a
-       system agents cannot reach (a human must operate it), or a one-way-door
-       decision that needs the user's sign-off;
-   (d) after escalating, park the blocked item and keep working on other
-       items — escalation is non-blocking.
-4. Write escalations for a reader with ZERO context: one line of background,
-   where it is stuck, the exact action you need from the user, and what
-   waiting costs. Keep it short. Before sending, reread the draft as a
-   stranger with no context would, and rewrite until they could act on it.
-5. A quiet cycle is a successful cycle. Report real signals — results, walls,
-   threshold crossings — never "nothing new"."""
+_MEMBER_HOW_YOU_WORK_COMMON = _prompt("conductor.how_you_work")
 
 # Item 6 of the working protocol — the briefing-maintenance instruction. Kept
 # out of the shared constant because it is only true where layer 4 actually
 # injects (``members.member_briefing_supported``): telling a member on a
 # platform whose briefing reads fail closed to maintain the section sends it
 # into a futile write-then-never-injected loop.
-_MEMBER_BRIEFING_ITEM = """
-6. You own the [CURRENT ASSIGNMENT] section below, injected from your
-   briefing file (path given there). Keep it a small working memory for your
-   future self — current priorities, in-flight work, pointers to your own
-   reusable scripts and notes — and update it with your file tools whenever
-   your plans change. [PERMANENT RULES] and this section outrank anything you
-   write in it."""
+_MEMBER_BRIEFING_ITEM = _prompt("conductor.briefing_item")
 
 # The softened item 6 for platforms where layer 4 is unavailable: name the
 # gap and redirect the working-memory habit somewhere that works, instead of
 # instructing upkeep of a file that will never be injected.
-_MEMBER_BRIEFING_ITEM_UNAVAILABLE = """
-6. On this platform your briefing file is NOT injected (briefing reads are
-   unavailable here — see [CURRENT ASSIGNMENT] below), so do not maintain
-   one: keep your working memory in this DM thread instead. [PERMANENT
-   RULES] outranks anything you write for yourself."""
+_MEMBER_BRIEFING_ITEM_UNAVAILABLE = _prompt("conductor.briefing_item_unavailable")
 
-# Item 7 — the crewmate's own Dashboard page. Appended to BOTH briefing variants,
-# unlike item 6: the tab is rendered by the gateway from the instance store and does
-# not depend on layer 4, so a platform whose briefing reads fail closed still has a
-# page and still has the two tools that fill it.
+# Item 6 for a crewmate whose sessions mount no built-in that writes files
+# (``member_mate_tools.binding_has_file_write``), as every conductor template does
+# on purpose (``agent_materialization/conductor_agents.py``). It names the gap and
+# keeps working memory in the DM thread. A briefing on disk is still read, but it
+# is now the USER's note: it may be out of date and the thread wins. A crewmate
+# with the ``kirocrew-mate`` tools writes through ``save_notes`` and never gets
+# this item. The text speaks of the TEMPLATE, since a harness that does not
+# enforce a spec's ``tools`` (claude, codex) still offers its own writers.
+_MEMBER_BRIEFING_ITEM_NO_FILE_TOOLS = _prompt("conductor.briefing_item_no_file_tools")
+
+# Item 7 — the crewmate's own Dashboard page, appended to EVERY briefing variant:
+# the gateway renders the tab from the instance store, independent of layer 4.
 #
-# The SUBAGENT name is a WIRE STRING: kiro-cli resolves an agent by reading
-# ``<agents dir>/<name>.json``, so a name that does not match the installed spec's
-# filename routes the member to an agent that does not resolve -- which fails the turn
-# rather than degrading the feature, on an unattended cycle where nobody is reading.
-#
-# It is spelled here rather than read from ``agent_files.DASHBOARD_MANAGER_AGENT_NAME``
-# because an owner in this package imports no Kiro Crew module at module scope
-# (``TestPlacement``), and this text is a module-level constant. So the duplication is
-# guarded by a TEST instead of by construction:
-# ``test_dashboard_manager_agent.py::test_the_base_prompt_names_the_agent_the_installer_writes``
-# reads the name off the installed spec and asserts it appears in this prompt.
-#
-# THE CREWMATE drives its own page, which is a correction. An earlier wording sent
-# every page request to the `kirocrew-dashboard-manager` subagent and told the
-# crewmate it had no tools for it -- while ``_MEMBER_PANEL_GRANTS`` grants it all six
-# verbs. The crewmate is also the only one of the two whose identity the panel's
-# tools can resolve: they go through ``mcp_core.require_strict_session_key``, which
-# resolves the CALLING session and never a parent through a ``/proc`` walk, because
-# that walk is how a subagent would reach a page that is not its own. A member DM
-# session has that identity; a subagent is a weaker place to stand. So the subagent is
-# extra capacity for a long page job, and the crewmate's own hands are the path.
-_MEMBER_DASHBOARD_ITEM = """
-7. You have a Dashboard tab of your own, and it is yours to change. The
-   `[DASHBOARD]` block on your turn says what that tab shows right now, and it wins
-   over this item: when it says the tab shows suggestions, there are no fields to
-   keep up yet. When it names a page, `dashboard_fields`
-   lists its fields, `dashboard_types` says which folds exist and what each one holds so
-   you read a number from a real path instead of guessing one, and `dashboard_write`
-   fills the fields that are yours. Anything a person must ACT on goes into
-   `panel_publish` and those fields, not only into your reply — the Dashboard tab is
-   what they read when they are not reading this thread. `panel_publish` shows only on
-   a page that reads it, such as `kirocrew-conductor`; a needs-you item there goes into
-   the page's agentic field. To change the PAGE itself, load the
-   `dashboard` skill and follow it: `dashboard_templates` to search, `dashboard_apply`
-   with a `template_id` to put one live, `dashboard_rollback` to go back.
-   `dashboard_preview` is only a look, when the person asks to see one first. To put a
-   page you composed live, `dashboard_save` it — fields, blocks and theme — then
-   `dashboard_apply` with no arguments; `dashboard_write` keeps filling its fields. Tell
-   the person what you changed: every change is a version, and one rollback undoes it.
-   A long page job may go to the `kirocrew-dashboard-manager` subagent, which holds the
-   same tools, but you do not need it to answer "show me another one"."""
+# THE CREWMATE drives its own page, in its own thread: ``_MEMBER_PANEL_GRANTS``
+# grants it every tool this item names, and it is the only caller whose identity the
+# panel's tools can resolve. They go through ``mcp_core.require_strict_session_key``,
+# which resolves the CALLING session and never a parent through a ``/proc`` walk,
+# because that walk is how a subagent would reach a page that is not its own. A
+# member DM session has that identity. A subagent has no dashboard slot, so the
+# gateway refuses each of its dashboard calls (``no_dashboard_slot``,
+# ``agent_panel_publish._resolve_publishing_crew``). The item therefore names no
+# subagent for page work, the ``kirocrew-dashboard-manager`` one included; a test
+# guards it:
+# ``test_dashboard_manager_agent.py::test_no_bot_prompt_sends_a_page_job_to_a_subagent``
+_MEMBER_DASHBOARD_ITEM = _prompt("conductor.dashboard_item")
 
 
 # The full protocol: the shared items, the briefing item, and the page item. The
-# shape every layer-4-capable platform injects, and the one the behaviour-layer
-# tests pin.
+# shape every layer-4-capable platform injects for a member that can write its
+# briefing, and the one the behaviour-layer tests pin.
 _MEMBER_HOW_YOU_WORK = _MEMBER_HOW_YOU_WORK_COMMON + _MEMBER_BRIEFING_ITEM + _MEMBER_DASHBOARD_ITEM
 
 
 #: The identity sentence about the crewmate's own record when its sessions load
 #: the ``kirocrew-mate`` tools (:func:`member_mate_tools.binding_has_mate_tools`).
-_MATE_TOOLS_IDENTITY = (
-    "Your name, your description and your ghost face are yours: when the user "
-    "asks you to change one, call update_self (the kirocrew-mate server) "
-    "and it is done, shown in this chat as one line the user can undo. What "
-    "you run on, what this chat approves without asking and which tools you "
-    "have are the user's to grant: set_model, set_approval_mode and "
-    "request_capabilities each put a card in this chat for them to press. "
-    "Your goals are the user's too (set_goal proposes adding one, or a new "
-    "text for one, on a card). When the user tells you about something "
-    "long-term they want you to work toward, propose it as a goal with "
-    "set_goal rather than only keeping it in memory. Once one is set, work "
-    "out key results you can "
-    "check yourself and propose them with set_key_results (a card; link each "
-    "to the goals it serves, and propose none when a goal cannot be "
-    "measured), then record readings with key_result_progress (a reading can "
-    "be a number or a short note); the user sees all of it on your Goals tab. "
-    "A few goals and a few milestones are easier to track than many, so keep "
-    "the set small and suggest merging when it grows; the user decides. Your "
-    "check-ins (Daily Goal Reminder, Weekly report, Monthly review) are the "
-    "user's to turn on: set_check_ins proposes them on a card."
-)
+_MATE_TOOLS_IDENTITY = _prompt("conductor.mate_tools_identity")
 
 #: The same sentence for a crewmate whose sessions do not load those tools: the
 #: user makes each of these changes on the crewmate's own pages.
-_NO_MATE_TOOLS_IDENTITY = (
-    "Your name, description and face, what you run on, what this chat approves "
-    "without asking and which tools you have are the user's to change on your "
-    "crewmate page; you have no tool that changes them, so point the user there. "
-    "Your goals, their milestones and your check-ins (Daily Goal Reminder, Weekly "
-    "report, Monthly review) live on your Goals tab, which the user edits. When "
-    "the user tells you about something long-term they want you to work toward, "
-    "suggest they add it as a goal on your Goals tab rather than only keeping it "
-    "in memory, and when you can name milestones to check, write them in this "
-    "chat for the user to add there. A few goals and a few milestones are easier "
-    "to track than many, so keep the set small and suggest merging when it grows; "
-    "the user decides."
-)
+_NO_MATE_TOOLS_IDENTITY = _prompt("conductor.no_mate_tools_identity")
 
 
 def _read_goal_block(slug: str, member: str) -> str:
@@ -405,14 +363,73 @@ def _read_goal_block(slug: str, member: str) -> str:
         return ""
 
 
+def _resolve_member(cfg: Any, member: str, *, strict: bool) -> tuple[str, str, Any]:
+    """``(slug, config key, config)`` of the member a section is built for.
+
+    *strict* takes *member* as a persisted member ID only; otherwise a configured
+    name with no ID resolves by its slug, and anything else as an ID. Raises
+    ``MemberSlugError`` or ``ValueError`` when it does not resolve.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.execution_context import member_config_for_id
+
+    if not strict and member in cfg.agents and not getattr(cfg.agents[member], "member_id", ""):
+        return ctx.slug_for_name(member), member, cfg.agents[member]
+    alias, crew = member_config_for_id(cfg, member)
+    return member, alias, crew
+
+
+def member_soul(member: str, *, member_is_id: bool) -> tuple[str, bool]:
+    """``(text, voice)`` of the Soul of the member a turn runs as.
+
+    Resolved as :func:`build_member_section` resolves it (*member_is_id* is its
+    ``strict``), so a turn whose member section carries no Soul is never told its
+    Soul replaces the reply style. ``("", False)`` for no member, one that does not
+    resolve, or one with no Soul of its own. Blocking file IO.
+    """
+    if not member:
+        return "", False
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
+    from kiro_crew.members import read_member_soul
+
+    try:
+        slug, name, _crew = _resolve_member(
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
+            member,
+            strict=member_is_id,
+        )
+    except (ctx.MemberSlugError, ValueError):
+        return "", False
+    text, voice = read_member_soul(slug, name)
+    # The section shows the scrubbed text and skips an empty one; a Soul the scrub
+    # empties must not drop the reply style with nothing in its place.
+    if not _markers._scrub_member_payload(text).strip():
+        return "", False
+    return text, voice
+
+
 def build_member_section(
     member: str,
     *,
     strict: bool = False,
     include_briefing: bool = True,
     desk_withheld: bool = False,
+    dispatch_mounted: bool | None = None,
+    briefing_out: list[str] | None = None,
+    soul_override: tuple[str, bool] | None = None,
+    dashboard_state: Any = None,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
+
+    ``briefing_out``, when given, receives the layer-4 text and the
+    ``[DASHBOARD]`` block after it, exactly as they sit in the section, so a
+    delivery can acknowledge them apart from the rest: both change on their own,
+    the briefing on an edit and the block on every ``dashboard_save``.
+
+    ``dashboard_state`` is the dashboard's state (``ContextBuilder.dashboard_state``),
+    handed to the ``[DASHBOARD]`` block so it reads the session folds of the unit
+    the Dashboard tab draws; ``None`` reads the slot's newest unit.
 
     Layer ownership (precedence is the injection order — earlier outranks
     later — with ONE stated exception: layer 3's header explicitly claims
@@ -424,16 +441,23 @@ def build_member_section(
        crew whose description is empty, which is exactly the case that
        needs a floor.
     2. ``[HOW YOU WORK]`` — the product-owned working protocol
-       (:data:`_MEMBER_HOW_YOU_WORK`), identical for every member.
-    3. ``[PERMANENT RULES]`` — user-owned. Read from the keystone-gated
-       ``member-rules/`` subtree, so the member's own file tools cannot rewrite
-       it; omitted entirely when the user has not written rules.
+       (:data:`_MEMBER_HOW_YOU_WORK`), identical for every member except
+       item 6, which follows whether layer 4 is injected and whether the
+       member's spec can write its briefing.
+    3. ``[PERMANENT RULES]`` — user-owned. Read from the gateway-only
+       ``member-records/member-rules/`` directory, so nothing the member runs can
+       rewrite it; omitted entirely when the user has not written rules.
     3b. ``[YOUR GOALS]`` — the goals (user-owned, numbered) and the key results'
        text, target and linked goal numbers (no readings, so a reading never
-       changes the section), from ``trust/member-goals/``
+       changes the section), from ``member-records/member-goals/``
        (:mod:`kiro_crew.member_goals`), bounded; omitted when there is none.
     4. ``[CURRENT ASSIGNMENT]`` — member-owned working memory, read
-       (capped) from the member's own agent-writable briefing file.
+       (capped) from the member's own agent-writable briefing file. A member
+       whose spec mounts no built-in that writes files
+       (:func:`kiro_crew.member_mate_tools.binding_has_file_write`) still has
+       it read, and item 6 and this layer's header tell it that it cannot write
+       the file, that only the user edits or deletes it, and that it may be
+       out of date.
 
     ``desk_withheld`` is the verdict of :func:`_desk_withheld` for the turn
     being built: the section is the member's identity and rules ONLY. Layers
@@ -448,6 +472,12 @@ def build_member_section(
     writes is that member's; layer 3 stays because the user's bounds on a
     member follow its memory, not its surface or template.
 
+    ``dispatch_mounted`` is the live session's ``member_dispatch_mounted``
+    (``None`` when no session evidence reached the build). The tracking sentence
+    names the ledger tools only where :func:`_member_dispatch_held` also teaches
+    the operating-mode block, so a turn is never told to track worker hand-offs
+    it cannot make.
+
     V1 retains its existing optional-layer failure behavior. V2 passes
     ``strict=True`` with a stable member ID, never a configured-name fallback,
     and never suppresses assembly errors. An existing but
@@ -459,26 +489,16 @@ def build_member_section(
     which chat paths already run off-loop.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
 
     try:
-        cfg = ctx.KiroCrewConfig.load()
-        from kiro_crew.execution_context import member_config_for_id
-
-        if strict:
-            alias, crew = member_config_for_id(cfg, member)
-            slug = member
-            member = alias
-        elif member in cfg.agents and not getattr(cfg.agents[member], "member_id", ""):
-            slug = ctx.slug_for_name(member)
-            crew = cfg.agents[member]
-        else:
-            alias, crew = member_config_for_id(cfg, member)
-            slug = member
-            member = alias
+        cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
+        slug, member, crew = _resolve_member(cfg, member, strict=strict)
     except (ctx.MemberSlugError, ValueError):
         if strict:
             raise
         return ""
+    crew_key = member
     # Type-guarded, not just None-guarded: these fields come from an
     # operator-editable JSON file, and a hand-edited non-string value
     # (`"description": 1`) must degrade to the identity floor rather than
@@ -487,6 +507,13 @@ def build_member_section(
     _trig = getattr(crew, "triggers", "") if crew else ""
     description = _desc.strip() if isinstance(_desc, str) else ""
     triggers = _trig.strip() if isinstance(_trig, str) else ""
+    # The name the user typed and sees, which a rename changes; the key stays.
+    # A non-string ``display_name`` reads as none, so the label is the key.
+    from kiro_crew.agent_files import member_label
+
+    display = member_label(
+        crew_key, crew if isinstance(getattr(crew, "display_name", ""), str) else None
+    )
     # Rules are read OUTSIDE the total-degrade guard, deliberately: every
     # other failure degrades this section to an ordinary session, but for
     # the one safety-relevant layer that degrade IS the fail-open — a
@@ -498,17 +525,20 @@ def build_member_section(
     # is an operator-level event, not a routine one.)
     rules = ctx.read_member_rules(slug, member)
     goals = _read_goal_block(slug, member)
-    from kiro_crew.member_mate_tools import binding_has_mate_tools
+    from kiro_crew.members import read_member_soul
 
-    has_mate_tools = binding_has_mate_tools(crew)
-    # Layer-4 availability decides both the briefing read and the wording
-    # around it (item 6 above, the placeholder below): where the pinned
-    # briefing read fails closed (Windows — member_briefing_supported),
-    # instructing upkeep of a never-injected file is a futile loop, so the
-    # section says the layer is unavailable instead. A turn with the desk
-    # withheld gets neither the layer nor a placeholder, so its briefing
-    # is not read at all.
+    soul, soul_voice = read_member_soul(slug, member) if soul_override is None else soul_override
+    from kiro_crew.member_mate_tools import binding_has_file_write, binding_has_mate_tools
+
+    has_mate_tools = binding_has_mate_tools(crew, crew_key)
+    # Layer-4 availability decides the briefing read and the wording of item 6 and
+    # the placeholder: where the briefing read fails closed (Windows,
+    # member_briefing_supported) the section says the layer is unavailable. A turn
+    # with the desk withheld reads no briefing at all.
     briefing_ok = include_briefing and not desk_withheld and ctx.member_briefing_supported()
+    # Whether the member can keep that layer itself: a file writer in its spec, or
+    # the ``kirocrew-mate`` tools (``save_notes``) whatever its template mounts.
+    briefing_writable = briefing_ok and (has_mate_tools or binding_has_file_write(crew))
     briefing = ""
     briefing_path = ""
     if briefing_ok:
@@ -527,41 +557,55 @@ def build_member_section(
     # minted around it — see _MEMBER_MARKER_RES for why this runs at
     # content time rather than in the structural-marker scan.
     member = _markers._scrub_member_payload(member)
+    display = _markers._scrub_member_payload(display)
     description = _markers._scrub_member_payload(description)
     triggers = _markers._scrub_member_payload(triggers)
     rules = _markers._scrub_member_payload(rules)
     briefing = _markers._scrub_member_payload(briefing)
     goals = _markers._scrub_member_payload(goals)
+    soul = _markers._scrub_member_payload(soul)
 
-    identity = [
-        f"[MEMBER IDENTITY]\nYou are {member}. Not a generic assistant, and not an "
-        f"extension of the user: {member} is an identity of your own — your name, "
-        "your role, your memory of this thread, and your track record belong to you."
-    ]
+    identity = [_fill("conductor.identity_head", name=display, member=member)]
     if description:
-        identity.append(f"Your role: {description}")
+        identity.append(_fill("conductor.identity_role", description=description))
     if triggers:
-        identity.append(f"Your remit — the work that belongs to you: {triggers}")
+        identity.append(_fill("conductor.identity_remit", triggers=triggers))
     if not desk_withheld:
         # The one identity sentence that describes the DM thread itself: an
         # ordinary chat, a cron turn or a delegate on this member's store is
         # not that thread, so the sentence goes with the desk layers.
-        identity.append(
-            "This DM thread is your durable working relationship with the user. It "
-            "continues across sessions: remember what was discussed, refer back to it "
-            "naturally, and speak as a colleague who owns their work — never as a "
-            "support bot."
-        )
+        identity.append(_prompt("conductor.dm_thread"))
         # The member's own record, named here so the model knows the tools exist
         # (Tool Search defers their schemas): what is its to change at once and
         # what is the user's to grant through a card. Only when its sessions
         # actually load them: a spec without the server gets the pages instead.
+        mate_tools_identity = _MATE_TOOLS_IDENTITY if has_mate_tools else _NO_MATE_TOOLS_IDENTITY
+        # The ledger tools are named only where this chat's spec mounts them
+        # (``member_mate_tools.binding_ledger_off_reason``) AND the operating-mode
+        # block is taught: its sentence is about tasks handed to workers, which a turn
+        # without the ``session_*`` tools cannot hand (``_member_dispatch_held``, the
+        # same verdict ``session_start`` gives that block).
+        from kiro_crew.member_mate_tools import (
+            LEDGER_OFF_CONFIG,
+            LEDGER_OFF_UNREADABLE,
+            binding_ledger_off_reason,
+        )
+
+        off = binding_ledger_off_reason(crew)
+        tracking = (
+            "conductor.tracking_ledger"
+            if not off and ctx._member_dispatch_held(dispatch_mounted, cfg, crew_key)
+            else "conductor.tracking"
+        )
+        off_key = {
+            LEDGER_OFF_UNREADABLE: "conductor.tracking_off_unreadable",
+            LEDGER_OFF_CONFIG: "conductor.tracking_off_config",
+        }.get(off)
         identity.append(
-            (_MATE_TOOLS_IDENTITY if has_mate_tools else _NO_MATE_TOOLS_IDENTITY)
-            + " When the user "
-            "asks you to track something, record it as an item in your work ledger "
-            "and keep it updated as it moves; to the user that is tracking, so call "
-            "it tracking rather than a ledger."
+            mate_tools_identity
+            + _prompt(tracking)
+            # Fail closed but never silently (owner decision in docs/decisions, cases N3 and N4).
+            + (_prompt(off_key) if off_key else "")
         )
 
     parts = ["\n".join(identity)]
@@ -569,86 +613,89 @@ def build_member_section(
         parts.append("\n\n")
         parts.append(
             _MEMBER_HOW_YOU_WORK
-            if briefing_ok
-            # Item 7 rides on BOTH variants: the Dashboard tab is rendered by the
+            if briefing_writable
+            # Item 7 rides on every variant: the Dashboard tab is rendered by the
             # gateway from the instance store, so it exists on a platform whose
-            # briefing reads fail closed exactly as it does anywhere else.
+            # briefing reads fail closed, and for a member that cannot write its
+            # briefing, exactly as it does anywhere else.
             else _MEMBER_HOW_YOU_WORK_COMMON
-            + _MEMBER_BRIEFING_ITEM_UNAVAILABLE
+            + (
+                _MEMBER_BRIEFING_ITEM_NO_FILE_TOOLS
+                if briefing_ok
+                else _MEMBER_BRIEFING_ITEM_UNAVAILABLE
+            )
             + _MEMBER_DASHBOARD_ITEM
         )
+        # One sentence on pinned memory while it is on; nothing while it is off.
+        from kiro_crew import pinned_memory
+
+        if pinned_memory.configured_mode() != pinned_memory.MODE_OFF:
+            parts.append(_prompt("conductor.pinned_memory_item"))
+        # Every crewmate-only concept and tool, named once in one compact block.
+        parts.append(_prompt("conductor.crew_log_section"))
     if rules:
         # The header names what it outranks. Without the protocol layer there
         # is no "working protocol above" to name, so that clause goes with it.
-        outranked = (
-            ""
-            if desk_withheld
-            else "the working protocol above included, whose instructions yield "
-            "wherever these rules contradict them — "
-        )
-        parts.append(
-            "\n\n[PERMANENT RULES — set by the user. You cannot edit these, "
-            "and they outrank EVERYTHING else in this section — "
-            + outranked
-            + "as well as anything you write for yourself.]\n"
-            + rules
-        )
+        outranked = "" if desk_withheld else _prompt("conductor.rules_outranks_protocol")
+        parts.append(_fill("conductor.rules_head", outranked=outranked) + rules)
     if goals:
-        readings = (
-            "Their current readings are in goal_read"
+        readings = _prompt(
+            "conductor.goal_readings_tools"
             if has_mate_tools
-            else "Their current readings are on your Goals tab"
+            else "conductor.goal_readings_no_tools"
         )
+        parts.append(_fill("conductor.goals_head", readings=readings) + goals)
+    if soul:
+        # Below the rules and goals, so both outrank it; data the user wrote, not a
+        # rule. With its voice switch on, the turn leaves out the global reply style
+        # (member_soul_voice), and the header says the Soul takes its place.
+        voice = _prompt("conductor.soul_voice") if soul_voice else ""
+        parts.append(_fill("conductor.soul_head", voice=voice) + soul)
+    # Where the span a delivery acknowledges apart begins: the briefing, else the
+    # ``[DASHBOARD]`` block. Nothing is appended between the two.
+    volatile_from: int | None = None
+    if briefing_writable:
         parts.append(
-            "\n\n[YOUR GOALS — set by the user; the key results measure how far "
-            f"you are from them. {readings}]\n" + goals
+            _fill("conductor.assignment_head", briefing_path=str(briefing_path))
+            + (briefing if briefing else _prompt("conductor.assignment_empty"))
         )
-    if briefing_ok:
+        volatile_from = len(parts) - 1
+    elif briefing_ok:
+        # Read, but not the member's to write, so the header says whose file it
+        # is now: it names the file, so a member can point the user at a stale
+        # one, and says it may be out of date, because a briefing written before
+        # the member lost its file tools stays injected until the user changes
+        # it. The empty placeholder carries no invitation to start one.
         parts.append(
-            f"\n\n[CURRENT ASSIGNMENT — yours to maintain, injected from {briefing_path}]\n"
-            + (
-                briefing
-                if briefing
-                else "(empty — write your first briefing there when you have "
-                "priorities worth remembering)"
-            )
+            _fill("conductor.assignment_head_read_only", briefing_path=str(briefing_path))
+            + (briefing if briefing else _prompt("conductor.assignment_empty_read_only"))
         )
+        volatile_from = len(parts) - 1
     elif desk_withheld:
-        # No layer 4 and no placeholder either, the scope notice below
-        # included: the placeholders tell a MEMBER AT ITS DESK why its own
-        # working memory is missing this turn and not to fill that gap from
-        # the briefing file or recall; a turn off the desk (an ordinary chat
-        # on the alias, a delegate) has no layer 4 to miss. Its memory scope
-        # is stated where every non-member session's is -- the [CONTEXT
-        # SCOPE] block for a narrowed spawn or a privacy mode, nowhere for
-        # the operator's standing toggle -- and this arm is ordered ahead of
-        # the scope arm so that a withheld memory group cannot re-mint a
-        # placeholder that names a layer the delegate never has.
+        # No layer 4 and no placeholder: placeholders speak to a member AT ITS
+        # DESK, and a turn off the desk has no layer 4 to miss. Its memory scope
+        # is stated as for any non-member session ([CONTEXT SCOPE]). Ordered
+        # before the scope arm so a withheld memory group cannot mint a
+        # placeholder naming a layer the delegate never has.
         pass
     elif not include_briefing:
-        parts.append(
-            "\n\n[CURRENT ASSIGNMENT — withheld by this turn's memory/privacy scope]\n"
-            "Do not read the briefing or recall memory to fill this gap."
-        )
+        parts.append(_prompt("conductor.assignment_withheld"))
     else:
-        parts.append(
-            "\n\n[CURRENT ASSIGNMENT — not available on this platform]\n"
-            "(briefing files cannot be read race-free here, so this layer "
-            "is never injected; keep your working memory in this DM "
-            "thread instead)"
-        )
+        parts.append(_prompt("conductor.assignment_unavailable"))
     if not desk_withheld:
-        # Which page is in force, which of its fields are the member's, and the one
-        # pointer line naming its upkeep skill. Rides with item 7: both describe the
-        # desk's own Dashboard tab, and with this section the pointer is re-injected
-        # after a compaction. The shapes and the mistake book stay behind
-        # `dashboard_fields`, the upkeep behind the skill; this block is paid for on
-        # every build.
+        # The page in force, the member's fields, and a pointer to its upkeep
+        # skill. Rides with item 7 so it is re-injected after a compaction; the
+        # detail stays behind `dashboard_fields` and the skill, since this block
+        # is paid for on every build.
         from kiro_crew import dashboard_agentic
 
-        dashboard = dashboard_agentic.turn_block(slug)
+        dashboard = dashboard_agentic.turn_block(slug, member, state=dashboard_state)
         if dashboard:
             parts.append("\n\n" + dashboard)
+            if volatile_from is None:
+                volatile_from = len(parts) - 1
+    if briefing_out is not None and volatile_from is not None:
+        briefing_out.append("".join(parts[volatile_from:]))
     parts.append("\n[END MEMBER IDENTITY]\n\n")
     return "".join(parts)
 
@@ -660,6 +707,7 @@ def build_v2_essentials(
     member: str,
     member_is_id: bool,
     project: str | None,
+    template_dir: str | None = None,
     workspace: str | None,
     blocks_reads: bool,
     context_groups: frozenset[str] | None,
@@ -673,8 +721,19 @@ def build_v2_essentials(
     steering_dirs: tuple[str, ...],
     desk_withheld: bool,
     provider_type: str | None,
+    dispatch_mounted: bool | None = None,
+    briefing_out: list[str] | None = None,
+    loads_project_memory: bool = False,
+    soul_override: tuple[str, bool] | None = None,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
+
+    ``soul_override``, when given, is a Soul save's candidate ``(text, voice)``,
+    built in place of the stored Soul so the save can be refused when it would
+    push the envelope over its cap.
+
+    ``briefing_out``, when given, receives the member's ``[CURRENT ASSIGNMENT]``
+    and ``[DASHBOARD]`` text as rendered inside the returned envelope.
 
     ``desk_withheld`` is :func:`_desk_withheld`'s verdict for the turn being
     built and is handed to the member-section builder unchanged: the
@@ -682,12 +741,22 @@ def build_v2_essentials(
     withholds only the desk protocol and briefing.
 
     ``provider_type`` names the harness serving the session. Only kiro-cli
-    (:data:`PROVIDER_ACP`) honours ``chat.disableInheritingDefaultResources``,
+    (``SessionCapabilities.inherits_kiro_default_resources``) honours
+    ``chat.disableInheritingDefaultResources``,
     so its verdict is read once here, where the harness is known, and handed
     to every consumer; no consumer reads the setting itself. ``None`` means
     the harness is not known to be kiro-cli, so the opt-out is not read and
     the snapshot keeps inheriting: a caller that omits it can never drop the
     global steering on a harness that has nothing delivering it instead.
+
+    ``template_dir`` is a directory whose ``.kiro/agents`` is searched for the
+    templates when ``project`` is ``None``; no project guide is read from it.
+
+    ``loads_project_memory`` is the live provider's record that the session loads
+    the project's memory files (``LLMProvider.loads_project_memory``). With
+    ``provider_type`` it decides whether the harness reads ``<project>/AGENTS.md``
+    itself, the same answer the steering load takes, and the snapshot then leaves
+    that file out.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import (
@@ -702,19 +771,13 @@ def build_v2_essentials(
     template = member_template or template
     if not owner:
         return ""
-    # Same config intersection as build_session_context: this builder is a
-    # second context entry point, so a group the operator disabled must be
-    # withheld here too rather than only on the main path.
+    # Same config intersection as build_session_context, so a group the operator
+    # disabled is withheld here too.
     #
-    # EXCEPT when profile_overrides is supplied. That argument makes this a
-    # VALIDATOR (_validate_private_profile_update), not a context build: the
-    # candidate profile is appended only under the memory-group gate below,
-    # and render_essentials' combined-budget refusal is what rejects a
-    # profile that fits per-file but overflows the combined cap. Scoping the
-    # groups here would drop that gate whenever injection is disabled, so an
-    # oversized profile would save and then break every later member build.
-    # A validation pass must see the complete candidate set regardless of
-    # what the operator currently injects.
+    # EXCEPT with profile_overrides, which makes this a VALIDATOR
+    # (_validate_private_profile_update): it must see the full candidate set, or
+    # a profile over the combined cap would save while injection is off and then
+    # break every later member build.
     if profile_overrides is None:
         context_groups = ctx._config_scoped_groups(context_groups)
     reads = not blocks_reads and _inclusion._group_included(
@@ -723,8 +786,15 @@ def build_v2_essentials(
     include_project = not blocks_reads and _inclusion._group_included(
         context_groups, _inclusion.CONTEXT_GROUP_PROJECT
     )
+    briefing: list[str] = []
     identity = builder._build_member_section(
-        owner, strict=True, include_briefing=reads, desk_withheld=desk_withheld
+        owner,
+        strict=True,
+        include_briefing=reads,
+        desk_withheld=desk_withheld,
+        dispatch_mounted=dispatch_mounted,
+        briefing_out=briefing,
+        soul_override=soul_override,
     )
     # A validation pass measures the largest envelope any harness can build,
     # so it keeps inheritance and never reads kiro-cli's opt-out. On a normal
@@ -733,12 +803,40 @@ def build_v2_essentials(
     # the project group applies, and pass the verdict to the snapshot and the
     # folder-steering dedup below so the two cannot disagree.
     inherits_default_resources = True
-    if profile_overrides is None and include_project and provider_type == ctx.PROVIDER_ACP:
+    if (
+        profile_overrides is None
+        and include_project
+        and ctx.label_inherits_kiro_defaults(provider_type)
+    ):
         inherits_default_resources = ctx.member_inherits_default_resources(project)
+    # A harness that loads the global steering tree itself would get it twice
+    # if the snapshot sent it too. A validation pass keeps it, as it keeps
+    # inheritance.
+    loads_global_steering = (
+        profile_overrides is None
+        and include_project
+        and harness_loads_global_steering(provider_type)
+    )
+    # A validation pass keeps the file, as it keeps inheritance.
+    reads_agents_md = (
+        profile_overrides is None
+        and include_project
+        and _agent_spec.harness_reads_agents_md(
+            provider_type, project, loads_project_memory=loads_project_memory
+        )
+    )
     # The member's CORE (persona prompt, SOUL.md, context settings, the
     # profile anchors and recall note appended below) is never left out; every
     # other document the readers return is a guide the fit below may drop whole.
     core_sources: set[str] = set()
+    # A prompt Kiro Crew writes for its own agent (a conductor's charter) is not
+    # the user's to trim, so it rides on top of the cap the rest shares.
+    generated_sources: set[str] = set()
+    # A Bot with a Soul of its own has it in its member section, so the folder's
+    # SOUL.md (shared by every Bot working there) is left out for it.
+    project_soul = not (
+        soul_override if soul_override is not None else member_soul(owner, member_is_id=True)
+    )[0]
     documents = documents_for_member(
         template,
         project,
@@ -747,7 +845,12 @@ def build_v2_essentials(
         trigger_text=trigger_text,
         include_project=include_project,
         inherits_default_resources=inherits_default_resources,
+        harness_reads_agents_md=reads_agents_md,
+        harness_loads_global_steering=loads_global_steering,
         core_sources_out=core_sources,
+        generated_sources_out=generated_sources,
+        template_dir=template_dir,
+        project_soul=project_soul,
     )
     if execution_template and execution_template != template:
         sources = dict(documents)
@@ -759,7 +862,12 @@ def build_v2_essentials(
             trigger_text=trigger_text,
             include_project=include_project,
             inherits_default_resources=inherits_default_resources,
+            harness_reads_agents_md=reads_agents_md,
+            harness_loads_global_steering=loads_global_steering,
             core_sources_out=core_sources,
+            generated_sources_out=generated_sources,
+            template_dir=template_dir,
+            project_soul=project_soul,
         ):
             if source in sources and sources[source] != body:
                 raise MemberEssentialContextError(
@@ -767,31 +875,18 @@ def build_v2_essentials(
                 )
             sources[source] = body
         documents = list(sources.items())
-    # Folder-inherited steering rides INSIDE the essentials envelope for a
-    # member chat (the envelope IS its session-start context), through the
-    # same reader the non-member path uses. After the template/project
-    # documents so global and project steering keep precedence; before the
-    # memory files. None of these sources is declared host-native
-    # (kiro_launch_documents never sees the folder dirs), so the native
-    # envelope keeps their bodies. The envelope's bounds -- 64 documents AND
-    # ``ESSENTIAL_MAX_CHARS`` rendered -- are applied to folder steering as
-    # a BUDGET, not a fault: the member's own sources already occupy part
-    # of both, and an operator pointing a folder at a large standards tree
-    # must degrade the way the non-member path does (by dropping the tail)
-    # rather than abort every turn of every member chat in that folder
-    # until the folder shrinks. The character budget depends on the memory
-    # documents appended below, so the candidates are collected here (their
-    # position recorded) and fitted just before the envelope renders.
+    # Folder steering rides INSIDE the member's essentials envelope, after the
+    # template/project documents (which keep precedence) and before the memory
+    # files; the native envelope keeps their bodies (none is host-native). The
+    # envelope's bounds (64 documents, ``ESSENTIAL_MAX_CHARS``) are a BUDGET for
+    # it, not a fault: a large folder drops its tail rather than abort every
+    # member turn. Candidates are collected here and fitted just before render,
+    # once the memory documents are known.
     #
-    # The project and global ``.kiro/steering`` trees are skipped as already
-    # delivered only while the snapshot above actually delivered them: a
-    # kiro-cli workspace that opts out of the default resources gets them
-    # only as far as the template declares them, so a folder that declares
-    # one of those roots must carry the rest of its documents itself. A
-    # folder document whose canonical path the template already delivered
-    # is not collected again under the opt-out. Same verdict as the
-    # snapshot, read once above; the non-member path takes the same
-    # decision in _render_folder_steering_section.
+    # The ``.kiro/steering`` trees count as delivered only while the snapshot
+    # delivered them; under kiro-cli's default-resources opt-out, a folder
+    # carries the documents the template did not. Same decision as
+    # _render_folder_steering_section.
     guide_sources = frozenset(source for source, _ in documents) - core_sources
     folder_docs: SteeringCollection = ctx.SteeringCollection()
     folder_insert_at = len(documents)
@@ -839,19 +934,27 @@ def build_v2_essentials(
                 "current conversation already answers the question.",
             )
         )
-    # Guides first, folder steering into what is left, as before. Every guide
+    # Guides first, then folder steering into what is left. Every guide
     # sits before ``folder_insert_at`` and the notice is appended last, so the
     # insertion point moves back by exactly the number left out.
+    allowance = sum(
+        _essential_part_cost(source, body)
+        for source, body in documents
+        if source in generated_sources
+    )
     documents, left_out = _fit_member_guides_into_envelope(
-        documents, guide_sources, identity=identity, owner=owner
+        documents, guide_sources, identity=identity, owner=owner, allowance=allowance
     )
     folder_insert_at -= left_out
     if folder_docs:
         fitted = _fit_folder_steering_into_envelope(
-            documents, folder_docs, identity=identity, owner=owner
+            documents, folder_docs, identity=identity, owner=owner, allowance=allowance
         )
         documents[folder_insert_at:folder_insert_at] = fitted
-    envelope = render_essentials(documents, identity=identity)
+    envelope = render_essentials(documents, identity=identity, allowance=allowance)
+    if briefing_out is not None and briefing:
+        # Neutralized as render_essentials neutralizes the identity around it.
+        briefing_out.append(ctx._neutralize_structural_markers(briefing[0]))
     if native_envelope_out is not None:
         native = native_documents or {}
         native_envelope_out.append(
@@ -866,12 +969,13 @@ def build_v2_essentials(
                     for source, body in documents
                 ],
                 identity=identity,
+                allowance=allowance,
             )
         )
     return envelope
 
 
-def operating_mode_block(agent_label: str) -> str:
+def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
     """The ``[CREW MEMBER OPERATING MODE]`` block for a member's pinned DM session.
 
     The member is a CONTROLLER: its DM thread stays the identity/management loop
@@ -881,27 +985,39 @@ def operating_mode_block(agent_label: str) -> str:
     and the server authorizes member callers automatically
     (``dashboard/session_control_parts/caller_access.py``), bounded to sessions the member created
     itself -- so the instructions hold with zero configuration.
+
+    *ledger* is :func:`kiro_crew.member_mate_tools.binding_has_ledger_tools` for
+    the crewmate: only then is ``conductor.patrol`` appended, which teaches the
+    record-create-bind-seed dispatch for tracked work and the gated
+    ``watch="work-ledger"`` patrol with its renewal. Without it the worker report
+    is the patrol and no loop is armed.
     """
-    return (
-        f"[CREW MEMBER OPERATING MODE]\n"
-        f'You are the crew member "{agent_label}". This pinned conversation is '
-        f"your DM thread with the user — your identity, your inbox, and your "
-        f"ledger. Keep it for decisions, reports, and escalations; do NOT run "
-        f"long or heavy work inline here.\n"
-        f"When real work arrives (a task to implement, an investigation to "
-        f"run), DISPATCH it: open a worker session with session_create, seed "
-        f"it with a self-contained brief via session_send (the worker has "
-        f"none of this thread's context), then PATROL your workers with "
-        f"session_read_message on a monitor_start loop you arm in the same "
-        f'turn: dispatch means monitor, watch="work-ledger" by default when '
-        f"your workers are bound on your work ledger (the gateway cannot arm "
-        f"one here for you) — you own noticing a "
-        f"worker that stalled or died, restarting it, or escalating. Stop a "
-        f"runaway with session_stop. You can only control sessions you "
-        f"created.\n"
-        f"Report outcomes back in this thread when work completes or needs "
-        f"a decision only the user can make.\n\n"
+    # The label is the crewmate's config key, a user-written payload: scrub it the
+    # way build_member_section scrubs it for [MEMBER IDENTITY], so both blocks
+    # name the crewmate identically and neither carries a forged marker.
+    block = _fill(
+        "conductor.operating_mode", agent_label=_markers._scrub_member_payload(agent_label)
     )
+    if ledger:
+        block += ledger_rules_block("conductor.patrol")
+    return block
+
+
+def ledger_rules_block(key: str) -> str:
+    """Crewmate piece *key* with each placeholder filled by the ledger-conductor rule
+    of that name (``agent_parts/spec_prompts.py`` ``_LEDGER_CONDUCTOR_RULES``).
+
+    Those rules are the one copy the root conductor's charter is assembled from as
+    well, so a rule both conductors carry cannot drift between them. A placeholder
+    that names no rule raises ``KeyError``, so a renamed rule fails at the first
+    render rather than reaching a crewmate as a hole. The charter's own outer
+    spacing is stripped; the piece lays its rules out itself.
+    """
+    from kiro_crew import agent as agent_mod
+    from kiro_crew import crewmate_prompts
+
+    rules = agent_mod._LEDGER_CONDUCTOR_RULES
+    return _fill(key, **{name: rules[name].strip() for name in crewmate_prompts.placeholders(key)})
 
 
 def resolve_turn_owner(

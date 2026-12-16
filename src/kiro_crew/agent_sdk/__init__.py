@@ -61,7 +61,7 @@ Design of record, including what each later phase moves in here:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 # One name, because one name has a consumer: the dashboard handler that serves
 # ``GET /api/acp-backends``. The record types and the per-id projection stay inside
@@ -82,6 +82,11 @@ from kiro_crew.agent_sdk.backend_install import (
     forget_for_recheck,
     probe_backend,
     probe_backends,
+)
+from kiro_crew.agent_sdk.backends import (
+    CODEX_CLI_ADAPTER_MISSING,
+    CODEX_CLI_OVERRIDE_UNUSABLE,
+    CODEX_CLI_UNRESOLVED,
 )
 from kiro_crew.agent_sdk.capabilities import (
     MODEL_NAMESPACE_ACP,
@@ -105,7 +110,13 @@ from kiro_crew.agent_sdk.drivers.acp import (
     context_provider_of,
     finish_suspended_spawn,
     kas_engine_gap,
+    kas_engine_start_verdict,
     kas_engine_unsupported_reason,
+    kas_engine_verdict,
+    kas_session_spec,
+    kas_start_was_refused,
+    spec_with_default_crew_servers,
+    spec_withholds_server_whole,
 )
 from kiro_crew.agent_sdk.host_auth import (
     UNKNOWN_AGENT_AUTH,
@@ -118,6 +129,9 @@ from kiro_crew.agent_sdk.host_auth import (
 from kiro_crew.agent_sdk.native_commands import NativeCommandBatch, run_kiro_native_commands
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
+    from kiro_crew.acp.client_spawn_env import CodexCliResolution
     from kiro_crew.acp.managed_agent_shadow import AgentNameClaim
 
 
@@ -137,19 +151,6 @@ def tool_row_text(text: str) -> str:
     return _scrub(text)
 
 
-def project_claims_agent_name(agent: str, work_dir: str | Path | None) -> AgentNameClaim | None:
-    """A checkout claim or unverifiable scan, or ``None`` when no claim is found.
-
-    Scans the checkout's native agents tree the way the backend loads it (nested and
-    linked directories, stem or declared name); application code asks here rather
-    than reaching into the ACP layer.
-    """
-    # Imported lazily for the same reason as fits_tool_result.
-    from kiro_crew.acp.managed_agent_shadow import project_claims_agent_name as _claims
-
-    return _claims(agent, work_dir)
-
-
 def agents_dir_competing_claim(
     agent: str, agents_dir: Path, own_file: Path
 ) -> AgentNameClaim | None:
@@ -157,6 +158,144 @@ def agents_dir_competing_claim(
     from kiro_crew.acp.managed_agent_shadow import agents_dir_competing_claim as _claim
 
     return _claim(agent, agents_dir, own_file)
+
+
+def shell_command_from_tool_params(params: dict) -> str | None:
+    """The shell command the tool gate scans in a tool call's *params*, or None."""
+    from kiro_crew.acp.types import _command_from_tool_params as _command
+
+    return _command(params)
+
+
+def is_harness_web_fetch(tool_id: str) -> bool:
+    """Whether *tool_id* (``<backend>#<tool>``) names its harness's own web-fetch built-in."""
+    # Imported lazily for the same reason as fits_tool_result.
+    from kiro_crew.acp.harness_tool_names import HARNESS_TOOL_TABLES, split_harness_tool_id
+
+    tool = split_harness_tool_id(tool_id)
+    return tool is not None and tool[1] in HARNESS_TOOL_TABLES[tool[0]].get("web_fetch", ())
+
+
+def is_claude_file_write(tool_id: str) -> bool:
+    """Whether *tool_id* names a claude file-write built-in (``claude#NotebookEdit``)."""
+    from kiro_crew.acp.harness_tool_names import CLAUDE_TOOL_IDS_BY_KIRO_TOOL, split_harness_tool_id
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+    backend, name = split_harness_tool_id(tool_id) or ("", "")
+    return backend == ACP_BACKEND_CLAUDE and name in CLAUDE_TOOL_IDS_BY_KIRO_TOOL["fs_write"]
+
+
+def is_harness_subagent(tool_id: str) -> bool:
+    """Whether *tool_id* (``<backend>#<tool>``) names its harness's own sub-agent tool."""
+    from kiro_crew.acp.harness_tool_names import HARNESS_TOOL_TABLES, split_harness_tool_id
+
+    tool = split_harness_tool_id(tool_id)
+    return tool is not None and tool[1] in HARNESS_TOOL_TABLES[tool[0]].get("use_subagent", ())
+
+
+def published_stderr_tail(
+    lines: list[str], sep: str, last: int, redact: Callable[[str], str] | None = None
+) -> str:
+    """The *last* of a child's stderr *lines* joined with *sep*, or ``""``, or the
+    withheld marker when ``acp/stderr_tail.py:safe_stderr_tail`` flags ANY of the
+    lines: all of them are judged, so a secret straddling the cut is seen whole."""
+    from kiro_crew.acp.stderr_tail import STDERR_WITHHELD, safe_stderr_tail
+
+    judged = safe_stderr_tail(lines, "\n", redact=redact)
+    return judged if judged in ("", STDERR_WITHHELD) else sep.join(lines[-last:])
+
+
+def resolve_codex_cli() -> CodexCliResolution:
+    """The ``codex`` CLI the codex-acp adapter would run, or why it cannot be found."""
+    # Imported lazily: the ACP spawn module is heavy and imports back into this package.
+    from kiro_crew.acp.client_spawn_env import resolve_codex_cli as _resolve
+
+    return _resolve()
+
+
+def session_start_concurrency() -> int:
+    """The configured ``agent.session_start_concurrency`` snapshot (off-loop caller)."""
+    from kiro_crew.acp.runtime_start import _resolve_session_start_concurrency as _resolve
+
+    return _resolve()
+
+
+def take_batch_guard_refusal(client: Any, request_id: Any) -> str | None:
+    """The batch write guard's reason for the approval *client* just refused, taken once.
+
+    The SDK surface for a consumer that writes its own audit row when
+    ``approve_tool`` returns ``False`` and must tell a guard refusal from a
+    security-floor one. Imported lazily (the ACP package imports back into this
+    one at load time)."""
+    from kiro_crew.acp.batch_guard import take_client_refusal
+
+    return take_client_refusal(client, request_id)
+
+
+def take_floor_refusal(client: Any, request_id: Any) -> str | None:
+    """The security floor's reason for the approval *client* just refused, taken once.
+
+    The floor's twin of :func:`take_batch_guard_refusal`, read from its own store so
+    a floor refusal is never taken for a guard one. Imported lazily, as above."""
+    from kiro_crew.acp.batch_guard import FLOOR_REFUSALS, take_client_refusal
+
+    return take_client_refusal(client, request_id, store=FLOOR_REFUSALS)
+
+
+def batch_guard_refusal_outcome(reason: str | None) -> tuple[str, dict[str, str] | None]:
+    """The ``(outcome, metadata)`` an audit row should carry for a refused approval:
+    the guard's own labels when *reason* is a kept guard reason, the transport-floor
+    label otherwise."""
+    from kiro_crew.acp.batch_guard import refusal_outcome
+
+    return refusal_outcome(reason)
+
+
+def mcp_call_arguments(event: Any, server: str, tool: str) -> dict[str, Any]:
+    """The arguments of an MCP call to *server*/*tool*, read through the harness
+    envelopes (``{tool_id, arguments}``, Codex's ``{server, tool, arguments}``) only
+    when the envelope names that same tool. Imported lazily, as above."""
+    from kiro_crew.acp.batch_guard import _mcp_arguments
+
+    return _mcp_arguments(event, server, tool)
+
+
+def harness_id_tool_name(tool_id: str) -> str:
+    """The tool name a backend-qualified harness tool id states (``claude#Read`` is
+    ``Read``), or ``""`` for any other id. Imported lazily, as above."""
+    from kiro_crew.acp.harness_tool_names import split_harness_tool_id
+
+    parts = split_harness_tool_id(tool_id)
+    return parts[1] if parts else ""
+
+
+def claude_fused_mcp_tool(stamp: str, server: str, servers: Iterable[str]) -> str:
+    """The tool half of claude-agent-acp's ``mcp__<server>__<tool>`` *stamp*, or ""
+    when *server* is not one of *servers*. Imported lazily, as above."""
+    from kiro_crew.acp.harness_tool_names import claude_fused_mcp_tool as fused
+
+    return fused(stamp, server, servers)
+
+
+def cached_mcp_tool_names(server: str) -> list[str] | None:
+    """The tool names the MCP probe cache lists for *server*, or ``None`` when it
+    holds no list. Imported lazily, as above."""
+    from kiro_crew.acp.kas_hook_mcp import cached_mcp_tool_names as cached
+
+    return cached(server)
+
+
+def watch_agent_turns(provider: object, callback: Callable[[], None] | None) -> bool:
+    """Call *callback* when *provider*'s agent starts a turn between prompts; ``None`` stops it.
+
+    False, with nothing registered, when *provider* is not an ACP session or its
+    backend starts no such turn (``AcpProvider.watch_agent_turns``).
+    """
+    from kiro_crew.providers.acp import AcpProvider
+
+    if not isinstance(provider, AcpProvider):
+        return False
+    return provider.watch_agent_turns(callback)
 
 
 TURN_STOP_REASON_CANCELLED = "cancelled"
@@ -171,8 +310,24 @@ class AgentTurnUsage(Protocol):
 
 
 __all__ = [
+    "published_stderr_tail",
+    "kas_session_spec",
+    "spec_with_default_crew_servers",
+    "spec_withholds_server_whole",
+    "CODEX_CLI_ADAPTER_MISSING",
+    "CODEX_CLI_OVERRIDE_UNUSABLE",
+    "CODEX_CLI_UNRESOLVED",
+    "resolve_codex_cli",
+    "session_start_concurrency",
+    "take_batch_guard_refusal",
+    "take_floor_refusal",
+    "batch_guard_refusal_outcome",
+    "mcp_call_arguments",
+    "cached_mcp_tool_names",
+    "harness_id_tool_name",
+    "claude_fused_mcp_tool",
+    "watch_agent_turns",
     "tool_row_text",
-    "project_claims_agent_name",
     "agents_dir_competing_claim",
     "ContextPromptProvider",
     "ContextStreamEvent",
@@ -211,7 +366,10 @@ __all__ = [
     "fits_tool_result",
     "forget_for_recheck",
     "kas_engine_gap",
+    "kas_engine_start_verdict",
     "kas_engine_unsupported_reason",
+    "kas_engine_verdict",
+    "kas_start_was_refused",
     "probe_backend",
     "probe_backends",
     "run_kiro_native_commands",

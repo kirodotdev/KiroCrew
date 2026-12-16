@@ -9,15 +9,16 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
+#: These tests start background helper turns, which are skipped while the host's
+#: memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+
 
 async def _seed_metadata(log, key: str, fields: dict) -> None:
     """Seed a session's metadata the way an async gateway caller must.
 
-    ``update_metadata`` ends in ``atomic_write.replace_with_retry``, which makes a
-    single rename attempt on the event-loop thread by design, so a Windows
-    sharing violation on the transcript the test just appended to fails the
-    setup outright. Offloading it, as ``history_offload`` tells async callers
-    to, runs the write on a worker that keeps the bounded retry.
+    ``atomic_write.replace_with_retry`` makes one attempt on the loop thread, so a
+    Windows sharing violation fails setup; a worker thread keeps the bounded retry.
     """
     await asyncio.to_thread(log.update_metadata, key, fields)
 
@@ -92,6 +93,34 @@ class TestSessionRename:
             assert len(data["title"]) == 200
             assert state._slots["s1"].title == "x" * 200
             state.push_slot_title.assert_called_once_with("s1", "x" * 200, full=False)
+
+    @pytest.mark.asyncio
+    async def test_rename_to_the_same_title_keeps_its_origin(self, tmp_path, monkeypatch):
+        """Saving the name a session already has is not a rename: an auto title
+        stays refreshable and no manual-rename row is written."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        rows: list = []
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_title.record_manual_rename",
+            lambda slot, old, **kw: rows.append((slot.key, old, kw)),
+        )
+        state = _make_state(tmp_path)
+        state.push_slot_title = MagicMock()
+        slot = state.get_or_create_slot("s1")
+        slot.title = "Auto Title"
+        slot._titled = True
+        slot._title_origin = "auto"
+        epoch = slot._title_epoch
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.patch("/api/chat/slots/s1/title", json={"title": " Auto Title "})
+            data = await resp.json()
+            assert resp.status == 200
+            assert data == {"ok": True, "title": "Auto Title"}
+        assert slot._title_origin == "auto"
+        assert slot._title_epoch == epoch
+        assert rows == []
+        state.push_slot_title.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_resumed_session_preserves_title(self, tmp_path, monkeypatch):
@@ -284,13 +313,20 @@ class TestSessionColor:
             assert resp.status == 400
 
     @pytest.mark.asyncio
-    async def test_set_color_bool_rejected(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "color_index",
+        [
+            pytest.param(True, id="set_color_bool_rejected"),
+            pytest.param(99999, id="set_color_large_index"),
+        ],
+    )
+    async def test_set_color_rejected(self, tmp_path, monkeypatch, color_index):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         state.get_or_create_slot("s1")
 
         async with TestClient(TestServer(_make_app(state))) as client:
-            resp = await client.patch("/api/chat/slots/s1/color", json={"color_index": True})
+            resp = await client.patch("/api/chat/slots/s1/color", json={"color_index": color_index})
             assert resp.status == 400
 
     @pytest.mark.asyncio
@@ -307,45 +343,27 @@ class TestSessionColor:
             assert data["color_index"] == 0
             assert slot.color_index == 0
 
-    @pytest.mark.asyncio
-    async def test_set_color_large_index(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        state.get_or_create_slot("s1")
-
-        async with TestClient(TestServer(_make_app(state))) as client:
-            resp = await client.patch("/api/chat/slots/s1/color", json={"color_index": 99999})
-            assert resp.status == 400
-
-    def test_color_zero_persisted(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "color_index",
+        [
+            pytest.param(0, id="color_zero_persisted"),
+            pytest.param(4, id="color_persisted_in_history"),
+        ],
+    )
+    def test_color_persisted(self, tmp_path, monkeypatch, color_index):
         from kiro_crew.dashboard.chat import _save_slot_to_history
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         slot = state.get_or_create_slot("s1")
-        slot.color_index = 0
+        slot.color_index = color_index
         slot.append("user", "hello")
         slot.drain()
 
         _save_slot_to_history(state, slot, closed=True)
 
         meta = state.conversation_log._read_metadata("dashboard:s1")
-        assert meta.get("color_index") == 0
-
-    def test_color_persisted_in_history(self, tmp_path, monkeypatch):
-        from kiro_crew.dashboard.chat import _save_slot_to_history
-
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        slot = state.get_or_create_slot("s1")
-        slot.color_index = 4
-        slot.append("user", "hello")
-        slot.drain()
-
-        _save_slot_to_history(state, slot, closed=True)
-
-        meta = state.conversation_log._read_metadata("dashboard:s1")
-        assert meta.get("color_index") == 4
+        assert meta.get("color_index") == color_index
 
     def test_color_null_not_persisted(self, tmp_path, monkeypatch):
         from kiro_crew.dashboard.chat import _save_slot_to_history
@@ -390,6 +408,20 @@ class TestSessionColor:
             resp = await client.patch("/api/chat/slots/s1/color", json={"color_hex": bad})
             assert resp.status == 400
             assert state._slots["s1"].color_hex is None
+
+    @pytest.mark.asyncio
+    async def test_a_trailing_newline_is_not_stored_with_the_colour(self, tmp_path, monkeypatch):
+        # ``$`` in the pattern matches before a final newline, so the request is
+        # accepted as before; only the stored value loses the newline.
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.get_or_create_slot("s1")
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.patch("/api/chat/slots/s1/color", json={"color_hex": "#A1B2C3\n"})
+            assert resp.status == 200
+            assert (await resp.json())["color_hex"] == "#a1b2c3"
+            assert state._slots["s1"].color_hex == "#a1b2c3"
 
     @pytest.mark.asyncio
     async def test_color_hex_and_index_mutually_exclusive(self, tmp_path, monkeypatch):
@@ -460,7 +492,7 @@ class TestSessionColor:
         slot.append("user", "hello")
         slot.drain()
 
-        _save_slot_to_history(state, slot, closed=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=True)
 
         meta = state.conversation_log._read_metadata("dashboard:s1")
         assert meta.get("color_hex") == "#0a0b0c"
@@ -560,17 +592,25 @@ class TestColorTheme:
     slug or junk value is coerced to "" (no persona path)."""
 
     @pytest.mark.asyncio
-    async def test_color_theme_set_on_slot(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "color_theme, stored",
+        [
+            pytest.param("custom-mypack", "custom-mypack", id="color_theme_set_on_slot"),
+            pytest.param("evil", "", id="invalid_color_theme_coerced_to_empty"),
+            pytest.param(42, "", id="non_string_color_theme_coerced"),
+        ],
+    )
+    async def test_color_theme(self, tmp_path, monkeypatch, color_theme, stored):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         with patch("kiro_crew.dashboard.chat_handlers._run_chat", new=AsyncMock()):
             async with TestClient(TestServer(_make_app(state))) as client:
                 resp = await client.post(
                     "/api/chat?ws=1",
-                    json={"message": "hi", "slot": "theme-slot", "color_theme": "custom-mypack"},
+                    json={"message": "hi", "slot": "theme-slot", "color_theme": color_theme},
                 )
                 assert resp.status == 200
-                assert state._slots["theme-slot"].color_theme == "custom-mypack"
+                assert state._slots["theme-slot"].color_theme == stored
 
     @pytest.mark.asyncio
     async def test_color_theme_cleared_to_empty(self, tmp_path, monkeypatch):
@@ -602,29 +642,3 @@ class TestColorTheme:
                 )
                 assert resp.status == 200
                 assert slot.color_theme == "custom-mypack"
-
-    @pytest.mark.asyncio
-    async def test_invalid_color_theme_coerced_to_empty(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        with patch("kiro_crew.dashboard.chat_handlers._run_chat", new=AsyncMock()):
-            async with TestClient(TestServer(_make_app(state))) as client:
-                resp = await client.post(
-                    "/api/chat?ws=1",
-                    json={"message": "hi", "slot": "theme-slot", "color_theme": "evil"},
-                )
-                assert resp.status == 200
-                assert state._slots["theme-slot"].color_theme == ""
-
-    @pytest.mark.asyncio
-    async def test_non_string_color_theme_coerced(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        with patch("kiro_crew.dashboard.chat_handlers._run_chat", new=AsyncMock()):
-            async with TestClient(TestServer(_make_app(state))) as client:
-                resp = await client.post(
-                    "/api/chat?ws=1",
-                    json={"message": "hi", "slot": "theme-slot", "color_theme": 42},
-                )
-                assert resp.status == 200
-                assert state._slots["theme-slot"].color_theme == ""

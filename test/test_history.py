@@ -17,15 +17,37 @@ session's context is built with).
 
 from __future__ import annotations
 
+import errno
+import io
 import json
 import os
+import threading
+from unittest.mock import patch
 
+import pytest
+
+from kiro_crew import history_listing_memo, history_search
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.history import (
     _SESSION_KEEP_LINES,
     _SESSION_MAX_BYTES,
     ConversationLog,
 )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_unreadable_warnings(_floor_monkeypatch):
+    """Each test starts with no unreadable session file already warned about."""
+    _floor_monkeypatch.setattr(history_search, "_unreadable_session_files_warned", set())
+
+
+def _untitled_transcript(base, key: str, text: str) -> str:
+    """Write an untitled transcript whose first user message is *text*; return its path."""
+    path = os.fspath(base / f"{key}.jsonl")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"_type": "metadata"}) + "\n")
+        f.write(json.dumps({"role": "user", "content": text}) + "\n")
+    return path
 
 
 class TestConversationLog:
@@ -85,6 +107,19 @@ class TestConversationLog:
         log.append("t1", "user", "reply", source_thread="t1")
         assert [p["snippet"] for p in log.recent_with_provenance("t1")] == ["reply"]
 
+    def test_provenance_cites_only_what_was_said(self, tmp_path):
+        # A channel turn's tool steps carry its provenance too; citing them
+        # would fill the few slots and push the question out.
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("t1", "user", "the ask", source_thread="t1")
+        for n in range(3):
+            log.append("t1", "tool", f"🔧 step {n}", cls="msg msg-tool", source_thread="t1")
+        log.append("t1", "assistant", "the answer", source_thread="t1")
+        assert [p["snippet"] for p in log.recent_with_provenance("t1")] == [
+            "the ask",
+            "the answer",
+        ]
+
     def test_unconsolidated_count(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
         for i in range(10):
@@ -118,7 +153,8 @@ class TestConversationLog:
 
     def test_mark_consolidated_nonexistent(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
-        log.mark_consolidated("nonexistent", 5)  # should not raise
+        log.mark_consolidated("nonexistent", 5)
+        assert not log._path("nonexistent").exists()
 
     def test_caches_refresh_after_mtime_preserving_external_rewrite(self, tmp_path):
         writer = ConversationLog(base_dir=tmp_path)
@@ -223,7 +259,6 @@ class TestConversationLog:
         """Session file without metadata line should still work."""
         log = ConversationLog(base_dir=tmp_path)
         path = tmp_path / "t1.jsonl"
-        # Write messages without metadata
         path.write_text(json.dumps({"role": "user", "content": "hi", "ts": "2026-01-01"}) + "\n")
         messages = log._read_messages("t1")
         assert len(messages) == 1
@@ -307,6 +342,229 @@ class TestConversationLog:
         by_key = {s["key"]: s for s in log.list_sessions()}
         assert by_key["t-filed"].get("folder_id") == "folder-123"
         assert "folder_id" not in by_key["t-unfiled"]
+
+    def test_list_sessions_status_reports_scandir_failure(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path)
+
+        with patch.object(history_search.os, "scandir", side_effect=OSError("disk gone")):
+            assert log.list_sessions_status() == ([], False)
+            assert log.list_sessions() == []
+
+    def test_list_sessions_status_treats_missing_directory_as_complete(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path / "missing")
+
+        assert log.list_sessions_status() == ([], True)
+
+    @pytest.mark.parametrize(
+        ("error", "expected_complete"),
+        [
+            (FileNotFoundError(errno.ENOENT, "gone"), True),
+            (OSError(errno.EIO, "read failed"), False),
+        ],
+    )
+    def test_list_sessions_status_distinguishes_vanished_and_unreadable_entries(
+        self, tmp_path, monkeypatch, error, expected_complete
+    ):
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("visible", "user", "positive control")
+        assert log.list_sessions_status()[1] is True
+        # The patched scandir below changes no directory mtime, so the
+        # whole-listing memo would answer; expire it to reach the scan.
+        monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
+
+        broken_path = os.fspath(tmp_path / "broken.jsonl")
+
+        class _Entry:
+            name = "broken.jsonl"
+            path = broken_path
+
+            @staticmethod
+            def stat():
+                raise error
+
+        class _Scan:
+            def __enter__(self):
+                return iter([_Entry()])
+
+            def __exit__(self, *_args):
+                return None
+
+        real_os_stat = os.stat
+
+        def _os_stat(path, *args, **kwargs):
+            if os.fspath(path) == broken_path:
+                raise error
+            return real_os_stat(path, *args, **kwargs)
+
+        with (
+            patch.object(history_search.os, "scandir", return_value=_Scan()),
+            patch.object(history_search.os, "stat", _os_stat),
+        ):
+            sessions, complete = log.list_sessions_status()
+
+        assert sessions == []
+        assert complete is expected_complete
+
+    def test_unreadable_file_check_and_add_run_under_one_lock(self, monkeypatch):
+        """Listings run on executor threads, so the warned-set check and its add
+        must both happen under the lock or two racing callers both log."""
+        lock = threading.Lock()
+        seen_unlocked: list[str] = []
+
+        class _LockCheckingSet(set):
+            def __contains__(self, item):
+                if not lock.locked():
+                    seen_unlocked.append("check")
+                return super().__contains__(item)
+
+            def add(self, item):
+                if not lock.locked():
+                    seen_unlocked.append("add")
+                super().add(item)
+
+        monkeypatch.setattr(history_search, "_unreadable_session_files_lock", lock)
+        monkeypatch.setattr(history_search, "_unreadable_session_files_warned", _LockCheckingSet())
+
+        history_search._warn_unreadable_session_file(
+            "/sessions/broken.jsonl", PermissionError(errno.EACCES, "denied")
+        )
+
+        assert seen_unlocked == []
+        assert set(history_search._unreadable_session_files_warned) == {"/sessions/broken.jsonl"}
+
+    def test_list_sessions_status_warns_once_per_unreadable_file(
+        self, tmp_path, caplog, monkeypatch
+    ):
+        """One unreadable file holds every unread dot for the process lifetime,
+        so it is warned about, but once: the listing runs every few seconds."""
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("visible", "user", "positive control")
+        broken_path = os.fspath(tmp_path / "broken.jsonl")
+        (tmp_path / "broken.jsonl").write_text("")
+        monkeypatch.setattr(
+            history_search, "_unreadable_session_files_warned", set(), raising=False
+        )
+
+        real_os_stat = os.stat
+
+        def _os_stat(path, *args, **kwargs):
+            if os.fspath(path) == broken_path:
+                raise PermissionError(errno.EACCES, "denied", broken_path)
+            return real_os_stat(path, *args, **kwargs)
+
+        class _Entry:
+            def __init__(self, real):
+                self._real = real
+                self.name = real.name
+                self.path = real.path
+
+            def stat(self):
+                return _os_stat(self.path)
+
+            def is_symlink(self):
+                return self._real.is_symlink()
+
+        real_scandir = os.scandir
+
+        class _Scan:
+            def __init__(self, base):
+                self._it = real_scandir(base)
+
+            def __enter__(self):
+                return (_Entry(e) for e in self._it.__enter__())
+
+            def __exit__(self, *args):
+                return self._it.__exit__(*args)
+
+        with (
+            patch.object(history_search.os, "scandir", _Scan),
+            patch.object(history_search.os, "stat", _os_stat),
+            caplog.at_level("WARNING", logger=history_search.logger.name),
+        ):
+            for _ in range(2):
+                sessions, complete = log.list_sessions_status()
+                assert [s["key"] for s in sessions] == ["visible"]
+                assert complete is False
+
+        warnings = [r for r in caplog.records if broken_path in r.getMessage()]
+        assert len(warnings) == 1
+        assert warnings[0].levelname == "WARNING"
+
+    @pytest.mark.parametrize("site", ["first line", "head by path"])
+    def test_a_read_error_after_the_stat_lists_incomplete_and_warns_once(
+        self, tmp_path, caplog, monkeypatch, site
+    ):
+        """The transcript stats, but reading its first line, or with that line cached
+        its head by path, raises an I/O error: the row lists under its key, the listing
+        is incomplete, and the log names the file once and nothing it holds."""
+        log = ConversationLog(base_dir=tmp_path)
+        path = _untitled_transcript(tmp_path, "broken", "secret words")
+        # Each listing below scans: no directory mtime moves between them.
+        monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
+        real_open = open
+
+        class _ReadFails(io.StringIO):
+            def readline(self, *_args):
+                raise OSError(errno.EIO, "Input/output error")
+
+            def seek(self, *_args):
+                raise OSError(errno.EIO, "Input/output error")
+
+        def _open(file, *args, **kwargs):
+            if not isinstance(file, int) and os.fspath(file) == path:
+                if site == "head by path":
+                    raise OSError(errno.EIO, "Input/output error", path)
+                return _ReadFails()
+            return real_open(file, *args, **kwargs)
+
+        if site == "head by path":
+            assert log._catalog_projection.list_sessions_status()[1] is True
+            # The metadata line stays cached, so the head is read again, by path.
+            log._title_scan_cache.pop("broken")
+            log._msg_cache.pop("broken")
+        with (
+            patch("builtins.open", _open),
+            caplog.at_level("WARNING", logger=history_search.logger.name),
+        ):
+            for _ in range(2):
+                sessions, complete = log._catalog_projection.list_sessions_status()
+                assert ([s["title"] for s in sessions], complete) == (["broken"], False)
+
+        error = "I/O error" if site == "head by path" else "[Errno 5] Input/output error"
+        warned = [r.getMessage() for r in caplog.records if r.name == history_search.logger.name]
+        assert warned == [
+            f"Session file {path} cannot be read ({error}); the session list is reported "
+            "incomplete and unread dots stay held until it is readable or removed"
+        ]
+
+    def test_a_transcript_removed_before_its_head_is_read_by_path_is_dropped(
+        self, tmp_path, caplog, monkeypatch
+    ):
+        """Removed after its stat, before its head is read by path: gone, as a file the
+        stat finds missing is, so the listing stays complete and nothing is logged."""
+        log = ConversationLog(base_dir=tmp_path)
+        path = _untitled_transcript(tmp_path, "gone", "secret words")
+        monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
+        assert log._catalog_projection.list_sessions_status()[1] is True
+        log._title_scan_cache.pop("gone")
+        log._msg_cache.pop("gone")
+        real_open = open
+
+        def _open(file, *args, **kwargs):
+            if not isinstance(file, int) and os.fspath(file) == path:
+                os.remove(path)
+            return real_open(file, *args, **kwargs)
+
+        with (
+            patch("builtins.open", _open),
+            caplog.at_level("WARNING", logger=history_search.logger.name),
+        ):
+            assert log._catalog_projection.list_sessions_status() == ([], True)
+
+        assert not os.path.exists(path)
+        assert [
+            r.getMessage() for r in caplog.records if r.name == history_search.logger.name
+        ] == []
 
     def test_search_sessions_surfaces_folder_id(self, tmp_path):
         """search_sessions() results carry folder_id — the frontend groups on it."""
@@ -502,7 +760,6 @@ class TestListSessionsDedup:
     def test_skips_symlinks(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
         log.append("original-session", "user", "hello")
-        # Create a symlink alias
         src = tmp_path / "original-session.jsonl"
         dst = tmp_path / "alias-session.jsonl"
         dst.symlink_to(src.name)
@@ -527,7 +784,7 @@ class TestListSessionsDedup:
         log = ConversationLog(base_dir=tmp_path)
         log.append("dashboard_chat-1-100", "user", "older")
         log.append("dashboard_dashboard_chat-1-100", "user", "newer")
-        # Make the double-prefix file newer
+        # Age the single-prefix file so the double-prefix one is the newer copy.
         older = tmp_path / "dashboard_chat-1-100.jsonl"
         os.utime(older, (1000, 1000))
         sessions = log.list_sessions()
@@ -618,3 +875,59 @@ class TestAgentUsage:
 
         # 1 for "original" + 1 for the deduped stacked-prefix pair = 2.
         assert usage["alpha"][0] == 2
+
+
+class TestAMiscomposedHostPersistsAWholeTurn:
+    """A full user+assistant turn must land, not strand half a transcript.
+
+    The user row already took the non-raising shim, so on a host whose companion cannot
+    compose, the assistant append two lines later was the one that raised -- inside
+    ``with self._locked(key)``, where the baseline redactors never raised -- leaving the
+    turn half written. Named BLOCKING by one review lane and independently by another.
+
+    Neither row is withheld: the user row falls back from the composed policy to the
+    baseline pair, which the assistant row always uses.
+    """
+
+    class _BrokenPolicy:
+        def redact(self, text: str) -> str:
+            from kiro_crew.platform import PlatformCompositionError
+
+            raise PlatformCompositionError("companion credential policy unreadable")
+
+    def _install(self, monkeypatch) -> None:
+        from kiro_crew.platform import context as ctx_mod
+
+        class _Ctx:
+            credentials = TestAMiscomposedHostPersistsAWholeTurn._BrokenPolicy()
+
+        # A context IS installed here -- only its policy fails to compose.
+        monkeypatch.setattr(ctx_mod, "installed_context", lambda: _Ctx())
+        monkeypatch.setattr(ctx_mod, "current_context", lambda: _Ctx())
+
+    def test_both_rows_persist(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew.history import ConversationLog
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        log = ConversationLog(tmp_path)
+        key = "dashboard:miscomposed"
+        secret = github_classic()
+        self._install(monkeypatch)
+
+        log.append(key, "user", f"please deploy {secret}")
+        log.append(key, "assistant", f"done with {secret}")
+
+        rows = log.read_messages(key)
+        roles = [r.get("role") for r in rows]
+        assert roles == [
+            "user",
+            "assistant",
+        ], "a miscomposed host stranded a half-written turn instead of persisting it: " + repr(
+            roles
+        )
+        user = str(rows[0].get("content", ""))
+        assert user.startswith("please deploy"), "a user row must not be withheld"
+        assert secret not in user, user
+        assistant = str(rows[1].get("content", ""))
+        assert secret not in assistant, assistant
+        assert assistant.startswith("done with"), "an assistant row must not be withheld"

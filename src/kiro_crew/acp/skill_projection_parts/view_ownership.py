@@ -16,6 +16,7 @@ import json
 import os
 import re
 import stat
+import time
 from pathlib import Path
 from typing import Any
 
@@ -23,8 +24,6 @@ from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.acp.skill_projection_parts.side_files import (
     _LEGACY_ALIAS_NAME_RE,
     _PROJECTION_LEASE_MAX_BYTES,
-    _metadata_dirs,
-    _path_exists,
     _projection_metadata_dir,
 )
 from kiro_crew.acp.skill_projection_parts.view_publication import _ALIAS_DESCRIPTION_MAX_CHARS
@@ -249,19 +248,8 @@ def _is_legacy_projected_view(path: Path, alias_raw: bytes) -> bool:
 def _managed_metadata_for_alias(
     directory: Path, path: Path, alias_raw: bytes
 ) -> tuple[dict[str, Any], Path | None, tuple[int, int] | None, bytes | None] | None:
-    """Load the ownership record bound to the alias at *path*, from either records dir.
-
-    This home's own metadata directory is consulted first, then the legacy one in
-    *directory* (:func:`_metadata_dirs`). A directory that HAS an entry by that
-    name decides: a record there that does not bind these bytes is ``None`` and
-    the legacy directory is not consulted, so a stale legacy record can never
-    stand in for a current one that failed to bind. Only an ABSENT entry falls
-    through to the next directory.
-    """
-    for metadata_dir in _metadata_dirs(directory):
-        if _path_exists(metadata_dir / f"{path.stem}.json"):
-            return _managed_metadata_in(metadata_dir, path, alias_raw)
-    return None
+    """Load the ownership record bound to the alias at *path* from this home's records."""
+    return _managed_metadata_in(_projection_metadata_dir(), path, alias_raw)
 
 
 def _managed_metadata_in(
@@ -328,23 +316,17 @@ def _sidecar_record(
     this does not bind the record to alias bytes: it answers who wrote the
     record, for the two callers that need exactly that -- a pair whose alias
     bytes moved, and a sidecar whose alias is gone.
-
-    Reads this home's records directory first and the legacy one in *directory*
-    second (:func:`_metadata_dirs`); the first directory that has ANY entry by
-    that name answers, and the returned ``path`` is in that directory.
     """
-    for metadata_dir in _metadata_dirs(directory):
-        answer = _sidecar_record_in(metadata_dir, stem)
-        if answer[2] is not None:
-            return answer
-    # Absent everywhere: the path names where this home WOULD record it.
-    return None, _projection_metadata_dir() / f"{stem}.json", None
+    return _sidecar_record_in(_projection_metadata_dir(), stem)
 
 
 def _sidecar_record_in(
     metadata_dir: Path, stem: str
 ) -> tuple[dict[str, Any] | None, Path, tuple[int, int] | None]:
     """:func:`_sidecar_record` over ONE records directory."""
+    # Local import: a module-level name would be served by this module's facade.
+    from kiro_crew.bounded_read import bounded_read_fd
+
     path = metadata_dir / f"{stem}.json"
     directory_info = pinned_fs.lstat_by_name(metadata_dir)
     if directory_info is None:
@@ -363,7 +345,7 @@ def _sidecar_record_in(
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         try:
             opened = os.fstat(fd)
-            raw = os.read(fd, _PROJECTION_LEASE_MAX_BYTES + 1)
+            raw = bounded_read_fd(fd, _PROJECTION_LEASE_MAX_BYTES + 1)
         finally:
             os.close(fd)
     except OSError:
@@ -374,6 +356,39 @@ def _sidecar_record_in(
     if not _managed_marker(record):
         return None, path, identity
     return record, path, identity
+
+
+#: Views this process already proved current, keyed by (alias path, alias bytes
+#: digest, data home), each with the fingerprints of the alias file and its sidecar
+#: as they were when proved. Every v2 spawn re-checks every agent's view under the
+#: shared alias lock, and each full check reads two files through the sensitive-path
+#: screen, so a burst of spawns queued behind one another for minutes. On POSIX any
+#: write, rename or ``utime`` moves a file's ctime, so a changed file is read again.
+#: Windows reports creation time as ``st_ctime_ns``, so there the fingerprint is the
+#: file index, size and mtime: Kiro Crew's own writes replace the file and change the
+#: index, and a same-size in-place edit that puts its mtime back is seen only at the
+#: next ordinary change or restart.
+_PROVED_CURRENT: dict[tuple[str, str, str], tuple[tuple[int, ...], tuple[int, ...]]] = {}
+# shortcut: cleared whole when full; one more full check per view, never a wrong answer.
+_PROVED_CURRENT_MAX = 4096
+#: A file changed this recently is not remembered: kernels with coarse timestamps can
+#: give a second same-size write within one tick the same mtime and ctime.
+_PROVED_CURRENT_MIN_AGE_NS = 2_000_000_000
+
+
+def _fingerprint(info: os.stat_result) -> tuple[int, ...]:
+    if platform_compat.IS_WINDOWS:
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _settled(*infos: os.stat_result) -> bool:
+    """Whether every file's last change is older than :data:`_PROVED_CURRENT_MIN_AGE_NS`."""
+    now = time.time_ns()
+    return all(
+        now - max(info.st_mtime_ns, info.st_ctime_ns) >= _PROVED_CURRENT_MIN_AGE_NS
+        for info in infos
+    )
 
 
 def _is_current_publication(
@@ -387,7 +402,47 @@ def _is_current_publication(
     Every VALUE still counts, ``env`` included -- a changed value is a changed
     spec kiro-cli must be given, unlike the alias name and the ownership proof,
     which deliberately ignore ``env`` values (:func:`_alias_identity`).
+
+    A view this process already proved current is not read again while neither
+    file's fingerprint moved (:data:`_PROVED_CURRENT`).
     """
+    info = pinned_fs.lstat_by_name(alias_path)
+    if (
+        info is None
+        or platform_compat.is_link_or_junction(alias_path)
+        or not stat.S_ISREG(info.st_mode)
+    ):
+        return False
+    sidecar_info = pinned_fs.lstat_by_name(_projection_metadata_dir() / f"{alias_path.stem}.json")
+    key = (
+        alias_path.absolute().as_posix(),
+        hashlib.sha256(alias_raw.encode()).hexdigest(),
+        crew_home_id,
+    )
+    proved = (
+        (_fingerprint(info), _fingerprint(sidecar_info))
+        if sidecar_info is not None
+        and stat.S_ISREG(sidecar_info.st_mode)
+        and _settled(info, sidecar_info)
+        else None
+    )
+    if proved is not None and _PROVED_CURRENT.get(key) == proved:
+        return True
+    current = _check_current_publication(directory, alias_path, alias_raw, crew_home_id)
+    if current and proved is not None:
+        if len(_PROVED_CURRENT) >= _PROVED_CURRENT_MAX:
+            _PROVED_CURRENT.clear()
+        # Taken before the reads: a write after them changes the fingerprint.
+        _PROVED_CURRENT[key] = proved
+    else:
+        _PROVED_CURRENT.pop(key, None)
+    return current
+
+
+def _check_current_publication(
+    directory: Path, alias_path: Path, alias_raw: str, crew_home_id: str
+) -> bool:
+    """:func:`_is_current_publication`'s full check: both files read and compared."""
     info = pinned_fs.lstat_by_name(alias_path)
     if (
         info is None

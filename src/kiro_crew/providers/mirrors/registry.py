@@ -30,21 +30,30 @@ from dataclasses import dataclass
 from enum import Enum
 
 from kiro_crew.acp_backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
+    ACP_BACKEND_COPILOT,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
+    ACP_BACKEND_STRANDS,
 )
+from kiro_crew.providers.mirrors.antigravity import AntigravityMirror
 from kiro_crew.providers.mirrors.base import AgentConfigMirror
 from kiro_crew.providers.mirrors.claude_code import ClaudeCodeMirror
 from kiro_crew.providers.mirrors.codex import CodexMirror
+from kiro_crew.providers.mirrors.copilot import CopilotMirror
 from kiro_crew.providers.mirrors.deepseek import DeepSeekMirror
 from kiro_crew.providers.mirrors.goose import GooseMirror
+from kiro_crew.providers.mirrors.guarantee_spec import CLAIM_ROW_LIMITS
+from kiro_crew.providers.mirrors.mimocode import MimoCodeMirror
 from kiro_crew.providers.mirrors.opencode import OpenCodeMirror
+from kiro_crew.providers.mirrors.strands import StrandsMirror
 
 
 class ProjectionKind(str, Enum):
@@ -108,21 +117,39 @@ class PerToolDeny(str, Enum):
     false while the behaviour changed underneath. A reader that renders all three
     (the per-provider ability card) is a consumer this serves, not the reason it has
     three members.
+
+    Each member also declares its COST: whether switching ONE tool off there can
+    withhold a whole server (:attr:`costs_whole_server`). The cost is the second
+    item of the member's definition, so a reach cannot be declared without one --
+    the class refuses to build -- and a reach added here carries its own ruling
+    rather than waiting on a table in ``agent_sdk`` to learn it.
     """
+
+    #: Whether a tool-off under this reach can cost a whole server rather than the
+    #: one tool it names. Set by ``__new__`` from the member's own definition.
+    costs_whole_server: bool
+
+    def __new__(cls, value: str, costs_whole_server: bool) -> "PerToolDeny":
+        member = str.__new__(cls, value)
+        member._value_ = value
+        member.costs_whole_server = costs_whole_server
+        return member
 
     #: The restriction reaches the harness as a per-tool rule in config Crew writes --
     #: a settings file for claude, the inline OPENCODE_CONFIG_CONTENT block for
     #: opencode -- so the narrowed server stays MOUNTED and the harness itself
-    #: refuses the tool.
-    SETTINGS_FILE = "settings-file"
+    #: refuses the tool. The one reach that costs exactly the tool it names.
+    SETTINGS_FILE = ("settings-file", False)
     #: No per-tool slot on the wire, but the backend asks permission per MCP call
     #: with an identity Crew can match, so Crew refuses the call itself. The narrowed
-    #: server may stay mounted where that channel is complete.
-    PER_CALL = "per-call"
+    #: server may stay mounted where that channel is complete. Costly all the same:
+    #: it stays per tool on Crew's OWN servers and withholds any other server whole,
+    #: so a reader with a third-party server meets the whole-server accident.
+    PER_CALL = ("per-call", True)
     #: No channel at all -- neither a rule the harness reads nor a per-call identity
     #: Crew can match. The only faithful action is WITHHOLDING the whole server, so
     #: the restriction costs availability rather than being silently dropped.
-    WHOLE_SERVER = "whole-server"
+    WHOLE_SERVER = ("whole-server", True)
 
 
 @dataclass(frozen=True)
@@ -199,11 +226,15 @@ class McpProjection:
 
 #: Backends whose spec projection lives in this folder.
 MIRRORS: dict[str, type[AgentConfigMirror]] = {
+    ACP_BACKEND_ANTIGRAVITY: AntigravityMirror,
     ACP_BACKEND_CLAUDE: ClaudeCodeMirror,
     ACP_BACKEND_CODEX: CodexMirror,
     ACP_BACKEND_OPENCODE: OpenCodeMirror,
     ACP_BACKEND_GOOSE: GooseMirror,
     ACP_BACKEND_DEEPSEEK: DeepSeekMirror,
+    ACP_BACKEND_COPILOT: CopilotMirror,
+    ACP_BACKEND_STRANDS: StrandsMirror,
+    ACP_BACKEND_MIMOCODE: MimoCodeMirror,
 }
 
 #: Every backend this build can spell, and how its MCP surface is reached.
@@ -212,6 +243,14 @@ MIRRORS: dict[str, type[AgentConfigMirror]] = {
 #: selectable backend to exactly one entry here, so a new harness cannot reach the
 #: dashboard switch without one of these four answers being written down.
 PROJECTIONS: dict[str, McpProjection] = {
+    ACP_BACKEND_ANTIGRAVITY: McpProjection(
+        kind=ProjectionKind.MIRROR,
+        reason="antigravity.py -- the session/new mcpServers array, with a stdio server "
+        "observed reaching Antigravity 1.4.4 and being asked server/discover and "
+        "tools/list. A completed authenticated tool call was not available on the "
+        "recording host, so no narrower per-call deny claim is made",
+        per_tool_deny=PerToolDeny.WHOLE_SERVER,
+    ),
     ACP_BACKEND_KIRO: McpProjection(
         kind=ProjectionKind.NATIVE,
         reason=(
@@ -270,9 +309,11 @@ PROJECTIONS: dict[str, McpProjection] = {
         "support looks like. Driven against opencode 1.18.30, the element "
         "acp.session_mcp.acp_server_element already emits is accepted, the child "
         "is spawned, its tools are listed and the element's env reaches it. Crew "
-        "writes no opencode "
-        "MCP config: OPENCODE_CONFIG_CONTENT (which Crew does seed, for the "
-        "permission routing alone) MERGES rather than replaces, and declaring one "
+        "declares no opencode MCP server there: OPENCODE_CONFIG_CONTENT (which Crew "
+        "seeds for the permission routing and, on a conductor's or a Bot's own chat "
+        "and a sub-agent, with a switch-off of the servers opencode's own config "
+        "mounts) MERGES rather "
+        "than replaces, and declaring one "
         "server in both that block and the array double-mounts it, so the array is "
         "this backend's whole MCP channel",
         # SETTINGS-FILE, where the "file" is the inline config block Crew already seeds
@@ -290,9 +331,12 @@ PROJECTIONS: dict[str, McpProjection] = {
         reason=(
             "pi-acp accepts the session/new mcpServers array, stores it on its session "
             "state, and never hands it to the pi process, so the array is not the "
-            "channel. Crew's own gate extension is: the launch writes the same "
-            "composition deepseek is sent -- the member mounts and the pooled broker "
-            "stubs _pooled_mcp_servers appends for a backend outside MIRRORS -- to an "
+            "channel. Crew's own gate extension is: the launch writes the session's "
+            "composition -- the member mounts, the pooled broker stubs "
+            "_pooled_mcp_servers appends for a backend outside MIRRORS, and, for a "
+            "crewmate DM session or a crewmate's worker session, the servers the "
+            "agent spec declares (_broker_only_spec_mounts), of which any other "
+            "session takes only Crew's control plane -- to an "
             "owner-only handoff file bound to the session nonce and sealed with a key only "
             "that spawn's environment carries "
             "(acp.harness.pi.pi_mcp_handoff_payload), and the extension registers each "
@@ -301,11 +345,16 @@ PROJECTIONS: dict[str, McpProjection] = {
             "test/fixtures/acp_frames/pi/mcp-stdio-mount-live.jsonl shows the server "
             "asked initialize/tools/list/tools/call, the call gated by "
             "session/request_permission first, and the result reaching the turn. So a pi "
-            "session holds Crew's pooled tools, reachably. What it does not hold is the "
-            "servers its own agent spec declares, or the spec's per-tool deny set, "
-            "because no mirror translates them. A same-named server in pi's own mcp.json "
-            "outranks an extension's registration; the extension refuses that name's "
-            "tools"
+            "crewmate session holds Crew's pooled tools and the spec's own servers, "
+            "reachably, held to the spec's tools allowlist. What it does not hold is a "
+            "server with a switched-off tool: pi has no per-call deny channel, so such a "
+            "server is withheld whole rather than narrowed. Any other server the handoff "
+            "carries, an ordinary session's pooled stubs included, has each switched-off "
+            "tool set hidden in its toolExposure, which pi registers but neither declares "
+            "nor lets a call reach, or is left out whole when pi cannot spell the entry "
+            "(pi_mcp_handoff_payload). A same-named server in pi's "
+            "own mcp.json outranks an extension's registration; the extension refuses "
+            "that name's tools"
         ),
         tracking="docs/request-for-change/rfc-agent-config-mirror.md#5-migration",
     ),
@@ -317,7 +366,7 @@ PROJECTIONS: dict[str, McpProjection] = {
         "stdio flag, the same shape opencode advertises, and it "
         "is the same non-evidence: ACP's McpCapabilities schema has exactly two boolean "
         "fields and no stdio field, so a conforming agent cannot advertise stdio. Rather "
-        "than infer either way this was driven end to end against goose 1.50.1: the "
+        "than infer either way this was driven end to end against goose 1.62.0: the "
         "element acp.session_mcp.acp_server_element already emits is accepted, and the "
         "named stdio child is asked initialize, notifications/initialized, tools/list AND "
         "tools/call by goose itself, with the tool's own result arriving on "
@@ -359,7 +408,183 @@ PROJECTIONS: dict[str, McpProjection] = {
         # withheld whole, the direction that cannot leave a switched-off tool reachable.
         per_tool_deny=PerToolDeny.WHOLE_SERVER,
     ),
+    ACP_BACKEND_COPILOT: McpProjection(
+        kind=ProjectionKind.MIRROR,
+        reason="copilot.py -- the session/new mcpServers array, whose stdio half is "
+        "mounted from the launch instead: Copilot CLI 1.0.100 drops a stdio element sent "
+        "on session/new and serves one named in --additional-mcp-config, so the spawn "
+        "writes that half to an owner-only launch file (acp/harness/copilot.py). Measured "
+        "end to end in test/fixtures/acp_frames/copilot/mcp-stdio-mount-live.jsonl "
+        "(initialize, tools/list and tools/call asked by the harness itself, the call "
+        "gated by session/request_permission first)",
+        # No per-call deny path is verified for this harness, so a narrowed server is
+        # withheld whole, the direction that cannot leave a switched-off tool reachable.
+        per_tool_deny=PerToolDeny.WHOLE_SERVER,
+    ),
+    ACP_BACKEND_STRANDS: McpProjection(
+        kind=ProjectionKind.MIRROR,
+        reason="strands.py -- the session's projected mcpServers array, mounted from the "
+        "launch instead of the wire: the Strands CLI refuses a non-empty session/new array "
+        "in its Python-project mode and mounts the servers its --mcp-config file names, so "
+        "the spawn writes the whole array to an owner-only launch file "
+        "(acp/harness/strands.py) with the CLI's own MCP discovery off. Measured end to end "
+        "in test/fixtures/acp_frames/strands/mcp-stdio-mount-live.jsonl (the call gated by "
+        "session/request_permission first)",
+        # No per-call deny path is verified for this harness, so a narrowed server is
+        # withheld whole, the direction that cannot leave a switched-off tool reachable.
+        per_tool_deny=PerToolDeny.WHOLE_SERVER,
+    ),
+    ACP_BACKEND_MIMOCODE: McpProjection(
+        kind=ProjectionKind.MIRROR,
+        reason="mimocode.py -- MiMo Code's own projection, measured on 0.1.15: the element "
+        "acp.session_mcp.acp_server_element emits was mounted, its server was asked "
+        "initialize, tools/list and tools/call, and the call came back under the "
+        "fused <server>_<tool> title after a permission request. Crew writes no "
+        "MiMo Code MCP config; MIMOCODE_CONFIG_CONTENT carries the permission routing "
+        "alone, so the array is this backend's whole MCP channel",
+        # SETTINGS-FILE on opencode's terms, the "file" being the inline block Crew
+        # seeds for the routing (MIMOCODE_CONFIG_CONTENT): a deny rule under the fused
+        # tool id, after the seed's "*": "ask", hid that tool from the model while its
+        # sibling stayed listed and still asked.
+        per_tool_deny=PerToolDeny.SETTINGS_FILE,
+    ),
 }
+
+
+class HarnessGuarantee(str, Enum):
+    """A property an app run may require of the harness it starts on.
+
+    Closed, like :class:`ProjectionKind`: a name an app sends that is not a member
+    is refused, never resolved to a near match. Design:
+    ``docs/request-for-change/rfc-app-run-tool-enforcement.md``.
+    """
+
+    #: FROZEN MEANING. The model is offered only tools in the harness's own
+    #: projection of the spec's `tools` list, and nothing outside Kiro Crew's
+    #: control (a user settings file, a plugin, a Powers pack) can add one.
+    #: A change to this meaning is a new member, never an edit to this one.
+    TOOLS_ALLOWLIST = "tools_allowlist"
+
+
+#: The KAS route through Kiro Crew's own engine bundle, and through kiro-cli's
+#: relay (``acp.kas_route.KasRoute.bundle``). Separate keys, because the two run
+#: different engine builds and only the bundle's version is known before spawn.
+ROUTE_BUNDLE = "bundle"
+ROUTE_RELAY = "relay"
+#: A harness Crew spawns one way only (Claude Code's adapter): the route
+#: ``required_harness.route_for`` reads off KAS.
+ROUTE_DEFAULT = ""
+
+
+@dataclass(frozen=True)
+class GuaranteeClaim:
+    """One harness route's declaration that it holds a :class:`HarnessGuarantee`.
+
+    A claim is evidence, not prose: it names the committed live captures it rests
+    on and the lowest engine version they passed on. ``test/test_harness_guarantees.py``
+    replays the captures and holds ``min_version`` to their headers, so a claim
+    cannot outlive its evidence.
+    """
+
+    guarantee: HarnessGuarantee
+    #: Lowest engine version a live capture passed on, as ``parse_kiro_cli_version``
+    #: reads it.
+    min_version: tuple[int, int, int]
+    #: Committed captures under ``test/fixtures/acp_frames/``, repo-relative to it.
+    fixtures: tuple[str, ...]
+    #: Exclusive ceiling, or ``None`` for none: a newer engine is trusted until it is
+    #: re-captured. Set where the owner, not Crew, moves the engine's version.
+    max_version: tuple[int, int, int] | None = None
+    #: Spec shapes this harness does not bound, by ``guarantee_spec.CLAIM_ROW_LIMITS``
+    #: id: a spec showing one leaves this harness out of the run's candidates.
+    refuses_rows: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.fixtures:
+            raise ValueError("a GuaranteeClaim must name the live captures it rests on")
+        if self.max_version is not None and self.max_version <= self.min_version:
+            raise ValueError("a GuaranteeClaim's ceiling must be above its floor")
+        known = {rule_id for rule_id, _ in CLAIM_ROW_LIMITS}
+        unknown = [r for r in self.refuses_rows if r not in known]
+        if unknown:
+            raise ValueError(f"refuses_rows names no CLAIM_ROW_LIMITS id: {unknown}")
+
+
+#: Keyed by (harness id, route). Empty is the default: a route nobody has captured
+#: holds nothing. The KAS bundle route and Claude Code are claimed. The KAS relay,
+#: kiro-cli, Pi and every other harness have no entry, each for the reason in the
+#: RFC's claims table. The order is the pick order when the owner's harness does
+#: not qualify.
+#:
+#: The PR that bumps ``acp.kas_pin.KAS_PIN_VERSION`` must re-run
+#: ``scripts/capture_tools_allowlist.py`` and update these fixtures: a test fails
+#: when a pin in ``KAS_PIN_MANIFESTS`` has no capture at or below it. The PR that
+#: moves ``CLAUDE_ACP_TESTED_RANGE`` must re-run
+#: ``scripts/capture_tools_allowlist_claude.py`` on the new adapter: a test holds the
+#: Claude claim's floor and ceiling to that range and the tested version to a capture.
+#:
+#: Only BOUNDED captures whose spec passes every ``spec_not_bounded`` rule back a
+#: claim. The others (wildcard, sub-agent, a chat key under the ``kas_subagents``
+#: preview, a Claude warm-pool child's envelope, a one-tool row on Claude Code) are
+#: why those rules, the sent-entry checks, the pool's ``bypass_required_run`` arm
+#: and the Claude claim's ``refuses_rows`` refuse.
+HARNESS_GUARANTEES: dict[tuple[str, str], tuple[GuaranteeClaim, ...]] = {
+    (ACP_BACKEND_KAS, ROUTE_BUNDLE): (
+        GuaranteeClaim(
+            guarantee=HarnessGuarantee.TOOLS_ALLOWLIST,
+            min_version=(0, 66, 173),
+            fixtures=(
+                "kas/tools-allowlist-default-live.jsonl",
+                "kas/tools-allowlist-mcp-json-files-live.jsonl",
+                "kas/tools-allowlist-kas-subagents-run-live.jsonl",
+            ),
+        ),
+    ),
+    # The claude-agent-acp adapter's version. A required run runs the Claude Code
+    # build the adapter ships, never the owner's ``claude``, so this version fixes the
+    # engine's too (``acp.harness.claude.required_run_claude_code``). The owner
+    # installs the adapter, so the claim stops at the tested range's ceiling.
+    (ACP_BACKEND_CLAUDE, ROUTE_DEFAULT): (
+        GuaranteeClaim(
+            guarantee=HarnessGuarantee.TOOLS_ALLOWLIST,
+            min_version=(0, 113, 0),
+            max_version=(0, 114, 0),
+            fixtures=(
+                "claude/tools-allowlist-default-live.jsonl",
+                "claude/tools-allowlist-user-files-live.jsonl",
+                "claude/tools-allowlist-tool-search-reach-live.jsonl",
+                "claude/tools-allowlist-builtins-row-live.jsonl",
+            ),
+            # Claude Code mounts the whole server for an ``@server/<tool>`` row.
+            refuses_rows=("mcp_tool_row",),
+        ),
+    ),
+}
+
+
+def guarantee_claim(backend: str, route: str, guarantee: HarnessGuarantee) -> GuaranteeClaim | None:
+    """The claim (*backend*, *route*) makes for *guarantee*, or ``None`` when it makes none."""
+    for claim in HARNESS_GUARANTEES.get((backend, route), ()):
+        if claim.guarantee is guarantee:
+            return claim
+    return None
+
+
+def pick_required_backend(candidates: frozenset[str] | set[str], preferred: str) -> str | None:
+    """The harness a required run starts on, from *candidates* that already qualify.
+
+    *preferred* is ``agent.acp_backend`` after a Kiro CLI pick is moved onto KAS;
+    it wins when it is a candidate. Otherwise the first candidate in
+    :data:`HARNESS_GUARANTEES` order, the claim registry. ``None`` when there is
+    no candidate, which the caller refuses as ``no_enforcing_harness``. Pure: the
+    caller filters by governance, probe, claim and version first.
+    """
+    if preferred in candidates:
+        return preferred
+    for backend, _route in HARNESS_GUARANTEES:
+        if backend in candidates:
+            return backend
+    return None
 
 
 def projection_for(backend: str) -> McpProjection:

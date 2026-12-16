@@ -148,10 +148,12 @@ const MAX_CARRY_BYTES = 1024 * 1024;
 /**
  * Query-string bearer tokens, as Chromium writes them.
  *
- * Chromium's `INFO:CONSOLE` lines append the document URL, and the desktop app
- * loads the dashboard as `?token=<jwt>` — so every renderer console message from
- * that document records the session token verbatim. The value ends at the next
- * URL/log delimiter; `&` matters because the real URL continues with `&sid=`.
+ * Chromium's `INFO:CONSOLE` lines append the document URL, so when a desktop
+ * window loads a gateway page as `?token=<jwt>`, every renderer console message
+ * from that document records the session token verbatim. Dashboard windows sign
+ * in without it (`loadDashboardWithToken`); this pass covers any other source of
+ * such a line. The value ends at the next URL/log delimiter; `&` matters because
+ * such a URL can continue with `&sid=`.
  *
  * Narrow by SHAPE, not by spelling: only a query parameter whose value is a
  * credential is matched, right after `?` or `&`. A broad "anything JWT-shaped"
@@ -166,6 +168,15 @@ const MAX_CARRY_BYTES = 1024 * 1024;
 
 /** The marker written in place of a value, as bytes. */
 const REDACTED_BYTES = Buffer.from("[REDACTED]", "ascii");
+
+/**
+ * Values that are already redacted, left exactly as they are: this module's own
+ * marker, and the `<redacted>` placeholder the app writes on purpose in place of
+ * a token (`frame-load-log.js`, `src/lib/paneLog.ts`). Rewriting either would
+ * report a change on a log with no credential in it and rewrite it on every
+ * rotation, and the marker would grow a `]` each pass.
+ */
+const ALREADY_REDACTED_VALUES = [Buffer.from("<redacted>", "ascii"), REDACTED_BYTES];
 
 /** Parameter names whose value is a credential, lowercase, as the matcher folds. */
 const TOKEN_PARAM_NAMES = ["token=", "access_token="];
@@ -189,8 +200,24 @@ function matchesNameAt(buffer, at, name) {
 }
 
 /**
+ * True when the value at `valueStart` is exactly one of {@link ALREADY_REDACTED_VALUES},
+ * ending at a value terminator or the end of `buffer`. Case-sensitive bytes, so
+ * `<redacted>abc` is still a credential value.
+ */
+function isAlreadyRedactedAt(buffer, valueStart) {
+  return ALREADY_REDACTED_VALUES.some((value) => {
+    const end = valueStart + value.length;
+    if (end > buffer.length) return false;
+    if (end < buffer.length && !VALUE_END_BYTES.has(buffer[end])) return false;
+    return buffer.subarray(valueStart, end).equals(value);
+  });
+}
+
+/**
  * Replaces credential VALUES byte-exactly and copies every other byte verbatim.
  * Returns the original buffer untouched when there was nothing to redact.
+ * A value that is already a placeholder is left as it is, so a second pass over
+ * its own output changes nothing.
  *
  * Bytes rather than a string regex because a log is bytes, not text. Decoding to a string and re-encoding would be lossy in exactly the
  * situation this module exists for: a crash truncates the file mid-write, the
@@ -231,15 +258,20 @@ function redactTokensInBuffer(buffer) {
       i = valueStart;
       continue;
     }
+    // No terminator before the end of the buffer: the value may continue in
+    // whatever bytes come next. Only the streaming pass can act on that, and it
+    // must even when this piece ends in a placeholder: the rest is not one.
+    endsInValue = valueEnd === buffer.length;
+    if (isAlreadyRedactedAt(buffer, valueStart)) {
+      i = valueEnd;
+      continue;
+    }
     pieces.push(buffer.subarray(copiedFrom, valueStart), REDACTED_BYTES);
     copiedFrom = valueEnd;
     changed = true;
-    // No terminator before the end of the buffer: the value may continue in
-    // whatever bytes come next. Only the streaming pass can act on that.
-    endsInValue = valueEnd === buffer.length;
     i = valueEnd;
   }
-  if (!changed) return { out: buffer, changed: false, endsInValue: false };
+  if (!changed) return { out: buffer, changed: false, endsInValue };
   pieces.push(buffer.subarray(copiedFrom));
   return { out: Buffer.concat(pieces), changed: true, endsInValue };
 }
@@ -449,7 +481,7 @@ function tightenLogMode(filePath, { fs, log = () => {} } = {}) {
  * was redacted the sibling is removed instead of renamed, so a clean multi-gigabyte
  * log is not rewritten for no reason.
  */
-function redactLargeLogByStreaming(filePath, sourceFd, { fs, log = () => {} } = {}) {
+function redactLargeLogByStreaming(filePath, sourceFd, { fs, log = () => {}, releaseSource = () => {}, platform, sleep } = {}) {
   const needed = ["readSync", "writeSync", "closeSync", "renameSync", "unlinkSync"];
   if (needed.some((m) => typeof fs[m] !== "function")) {
     log(`native log streaming redaction unavailable at ${filePath}`);
@@ -521,7 +553,10 @@ function redactLargeLogByStreaming(filePath, sourceFd, { fs, log = () => {} } = 
       fs.unlinkSync(tmpPath);
       return { scanned: true, redacted: false, skipped: null };
     }
-    fs.renameSync(tmpPath, filePath);
+    // Windows refuses (EPERM) to rename over a file this process still holds
+    // open, so the caller's read descriptor is released before the replace.
+    releaseSource();
+    renameWithRetry(tmpPath, filePath, { fs, platform, sleep });
     return { scanned: true, redacted: true, skipped: null };
   } catch (e) {
     // The original is untouched on every failure path here — the sibling is what
@@ -533,7 +568,9 @@ function redactLargeLogByStreaming(filePath, sourceFd, { fs, log = () => {} } = 
       /* the temp may never have been created */
     }
     log(`native log streaming redaction not applied at ${filePath}: ${e && e.message}`);
-    return { scanned: true, redacted: false, skipped: "replace-failed" };
+    // `code` is the failed call's errno code (never its message, which holds the
+    // path), so the aborted rotation can say a full disk is a full disk.
+    return { scanned: true, redacted: false, skipped: "replace-failed", code: e && e.code };
   }
 }
 
@@ -559,7 +596,7 @@ function redactLargeLogByStreaming(filePath, sourceFd, { fs, log = () => {} } = 
  * strategy is the size the read is bounded by, with no second stat in between for a
  * swap to land in.
  */
-function redactNativeLogSecrets(filePath, { fs, log = () => {} } = {}) {
+function redactNativeLogSecrets(filePath, { fs, log = () => {}, platform = process.platform, sleep = sleepSync } = {}) {
   if (!fs || typeof fs.writeFileSync !== "function") {
     return { scanned: false, redacted: false, skipped: "unsupported-fs" };
   }
@@ -569,12 +606,20 @@ function redactNativeLogSecrets(filePath, { fs, log = () => {} } = {}) {
     const skipped = why.reason === "non-regular" ? "not-a-regular-file" : "unreadable";
     return { scanned: false, redacted: false, skipped };
   }
+  // Closed once: before a rename (Windows refuses EPERM to replace a file this
+  // process holds open) or in `finally`. A second close could hit a reused number.
+  let sourceOpen = true;
+  const releaseSource = () => {
+    if (!sourceOpen) return;
+    sourceOpen = false;
+    closeQuietly(source.fd, fs);
+  };
   try {
     // Over the bound the same redaction runs a chunk at a time instead of being
     // skipped: an over-cap log is the one most likely to be attached to a bug
     // report, because exceeding the bound means the console looped.
     if (Number.isFinite(source.size) && source.size > MAX_REDACT_BYTES) {
-      return redactLargeLogByStreaming(filePath, source.fd, { fs, log });
+      return redactLargeLogByStreaming(filePath, source.fd, { fs, log, releaseSource, platform, sleep });
     }
     const raw = readAllIntoBuffer(source.fd, source.size, { fs });
     const cleaned = redactTokensInBuffer(raw);
@@ -608,7 +653,8 @@ function redactNativeLogSecrets(filePath, { fs, log = () => {} } = {}) {
         fs.unlinkSync(tmpPath);
         fs.writeFileSync(tmpPath, cleaned.out, { mode: SECRET_FILE_MODE, flag: "wx" });
       }
-      fs.renameSync(tmpPath, filePath);
+      releaseSource();
+      renameWithRetry(tmpPath, filePath, { fs, platform, sleep });
     } catch (e) {
       // The original is untouched on this path — that is the whole point of the
       // sibling. Clean up the partial temp so it cannot be mistaken for a log,
@@ -619,16 +665,18 @@ function redactNativeLogSecrets(filePath, { fs, log = () => {} } = {}) {
         /* the temp may never have been created; nothing to clean up */
       }
       log(`native log redaction not applied at ${filePath}: ${e && e.message}`);
-      return { scanned: true, redacted: false, skipped: "replace-failed" };
+      // The errno code only, as in the streaming pass: read by the aborted rotation.
+      return { scanned: true, redacted: false, skipped: "replace-failed", code: e && e.code };
     }
     return { scanned: true, redacted: true, skipped: null };
   } catch (e) {
     log(`native log redaction failed at ${filePath}: ${e && e.message}`);
-    return { scanned: false, redacted: false, skipped: "error" };
+    return { scanned: false, redacted: false, skipped: "error", code: e && e.code };
   } finally {
     // Owned here for BOTH strategies: the streaming pass reads from this
-    // descriptor and deliberately does not close what it did not open.
-    closeQuietly(source.fd, fs);
+    // descriptor and deliberately does not close what it did not open; it only
+    // calls `releaseSource` right before its rename.
+    releaseSource();
   }
 }
 
@@ -683,6 +731,87 @@ function createTightLogFile(logPath, { fs, log = () => {} } = {}) {
 }
 
 /**
+ * Why the Chromium file sink is off this launch, as one of a closed set of codes
+ * the crash notice translates (it never shows the raw errno or an English
+ * sentence built here, so every catalog can phrase the cause in its own words).
+ */
+const NATIVE_LOG_OFF_CAUSES = Object.freeze(["disk_full", "no_access", "in_use", "unreadable", "other"]);
+
+/**
+ * The cause code of a failed fs call on the log, from its errno code (never from
+ * `e.message`: Node puts the full path there, and this code reaches the
+ * renderer).
+ *
+ * On Windows a rename refused by another program's open handle fails with
+ * EPERM, the same code a real access denial gives. A read-only `destPath` (the
+ * file the rename replaces), or a folder that will not let this process create
+ * a file, is an access denial; otherwise the refusal most likely came from a
+ * held file. The probe is removed best-effort, and one left by an earlier
+ * launch is removed first so it cannot answer for this one.
+ */
+function causeFromFsError(e, logPath, { fs, platform, destPath }) {
+  const code = e && e.code;
+  if (code === "ENOSPC" || code === "EDQUOT") return "disk_full";
+  if (code === "EPERM" && platform === "win32") {
+    try {
+      if ((fs.lstatSync(destPath).mode & 0o200) === 0) return "no_access";
+    } catch {
+      /* absent: nothing read-only to blame */
+    }
+    const probePath = `${logPath}.probe.tmp`;
+    const removeProbe = () => {
+      try {
+        fs.unlinkSync(probePath);
+      } catch {
+        /* absent, or held: the next probe removes it */
+      }
+    };
+    removeProbe();
+    try {
+      fs.closeSync(fs.openSync(probePath, "wx", SECRET_FILE_MODE));
+    } catch {
+      return "no_access";
+    }
+    removeProbe();
+    return "in_use";
+  }
+  if (code === "EACCES" || code === "EPERM" || code === "EROFS") return "no_access";
+  if (code === "EBUSY") return "in_use";
+  return "other";
+}
+
+// The Windows retry budget of each rename of the log (redaction's replace and the
+// rotation), the same as the count arm of `replace_with_retry` in
+// `src/kiro_crew/atomic_write.py`: 10 attempts 50 ms apart, so about 0.45 s at
+// worst for a rename whose holder never lets go.
+const RENAME_RETRY_ATTEMPTS = 10;
+const RENAME_RETRY_BACKOFF_MS = 50;
+
+// Blocks the main process; rotation runs before the app is ready, with nothing to yield to.
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * `renameSync`, retried on Windows while another program holds a file open.
+ *
+ * Windows refuses the rename with EPERM or EBUSY while any handle on either
+ * path lacks delete sharing, and such a hold is usually brief. Elsewhere the OS
+ * renames an open file, so an error there is final and is thrown at once. The
+ * wait is synchronous because rotation runs before the app is ready.
+ */
+function renameWithRetry(from, to, { fs, platform, sleep }) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (e) {
+      const held = platform === "win32" && e && (e.code === "EPERM" || e.code === "EBUSY");
+      if (!held || attempt >= RENAME_RETRY_ATTEMPTS) throw e;
+      sleep(RENAME_RETRY_BACKOFF_MS);
+    }
+  }
+}
+
+/**
  * Start-of-boot rotation, which is what bounds this file's size.
  *
  * Neither Chromium's log file nor this app's `glog` has any rotation (glog is a
@@ -713,7 +842,7 @@ function createTightLogFile(logPath, { fs, log = () => {} } = {}) {
  * `blocked` from an ordinary first launch, because the two want opposite
  * handling — nothing to preserve is safe, failing to preserve is not.
  */
-function rotateNativeLog(logPath, { fs, log = () => {} } = {}) {
+function rotateNativeLog(logPath, { fs, log = () => {}, platform = process.platform, sleep = sleepSync } = {}) {
   const previousPath = previousNativeLogPath(logPath);
   let redactedHere = false;
   try {
@@ -738,7 +867,7 @@ function rotateNativeLog(logPath, { fs, log = () => {} } = {}) {
     // the file present is the previous session's, whose Chromium is gone. The
     // single-instance lock is what makes that hold — `initNativeLogging` only runs
     // in the winner, so no sibling process is writing either.
-    const redaction = redactNativeLogSecrets(logPath, { fs, log });
+    const redaction = redactNativeLogSecrets(logPath, { fs, log, platform, sleep });
     if (redaction.skipped === "not-a-regular-file") {
       // A symlink (or device, or directory) at the log path is not a session's
       // evidence, and it would be refused again on every boot, leaving the sink
@@ -770,10 +899,24 @@ function rotateNativeLog(logPath, { fs, log = () => {} } = {}) {
           `${redaction.skipped}, so neither generation is touched — the retained ` +
           `copy is the one attached to bug reports and it must not carry a token`
       );
+      // A failed temp write (ENOSPC, EROFS, ...) is mapped like a failed rename,
+      // so a full disk reads as one; "other" only when no errno code came back.
+      // Read before the chmod below: on Windows it clears a read-only
+      // attribute, which `causeFromFsError` checks.
+      const cause =
+        redaction.skipped === "unreadable"
+          ? "unreadable"
+          : causeFromFsError(redaction, logPath, { fs, platform, destPath: logPath });
       // The file stays, token and all, so at least its mode has to be owner-only.
       // A chmod changes no byte of the evidence, so it is safe on this path.
       tightenLogMode(logPath, { fs, log });
-      return { rotated: false, blocked: true, previousPath: null, redacted: false };
+      return {
+        rotated: false,
+        blocked: true,
+        previousPath: null,
+        redacted: false,
+        cause,
+      };
     }
     // Overwrites any older generation, which is the point: two files, not N.
     // `renameSync` replaces an existing destination on Windows too (libuv
@@ -781,10 +924,10 @@ function rotateNativeLog(logPath, { fs, log = () => {} } = {}) {
     // already relies on for its rolling artifact — so the destination existing
     // is not itself a failure mode. What DOES fail on Windows is a sharing
     // violation when any handle is open on either path (an AV or
-    // Search-indexer touch is enough); see `replace_with_retry` in
-    // `src/kiro_crew/atomic_write.py`.
+    // Search-indexer touch is enough), so that case is retried for a moment;
+    // see `replace_with_retry` in `src/kiro_crew/atomic_write.py`.
     redactedHere = true;
-    fs.renameSync(logPath, previousPath);
+    renameWithRetry(logPath, previousPath, { fs, platform, sleep });
     tightenLogMode(previousPath, { fs, log });
     return { rotated: true, blocked: false, previousPath, redacted: true };
   } catch (e) {
@@ -794,7 +937,13 @@ function rotateNativeLog(logPath, { fs, log = () => {} } = {}) {
     log(`native log rotate failed at ${logPath}: ${e && e.message}`);
     // Same as the aborted branch: the un-rotated file stays, so tighten its mode.
     tightenLogMode(logPath, { fs, log });
-    return { rotated: false, blocked: true, previousPath: null, redacted: redactedHere };
+    return {
+      rotated: false,
+      blocked: true,
+      previousPath: null,
+      redacted: redactedHere,
+      cause: causeFromFsError(e, logPath, { fs, platform, destPath: previousPath }),
+    };
   }
 }
 
@@ -809,8 +958,9 @@ function rotateNativeLog(logPath, { fs, log = () => {} } = {}) {
  * @param {(name: string, value: string) => void} deps.appendSwitch
  * @param {(opts: object) => void} [deps.startCrashReporter]
  * @param {object} [deps.fs]                 Injected for the rotate step.
+ * @param {string} [deps.platform]           `process.platform` unless a test pins one.
  * @param {(msg: string) => void} [deps.log]
- * @returns {{logPath: string, previousPath: string|null, rotated: boolean, blocked: boolean, switches: string[], crashReporter: boolean, tightenLiveLog: () => boolean}}
+ * @returns {{logPath: string, previousPath: string|null, rotated: boolean, blocked: boolean, fileLogOffCause: string|null, switches: string[], crashReporter: boolean, tightenLiveLog: () => boolean}}
  *   `tightenLiveLog` must be called once the app is ready, i.e. after Chromium
  *   has opened `--log-file`. Calling it earlier is harmless but pointless.
  */
@@ -819,6 +969,7 @@ function initNativeLogging({
   appendSwitch,
   startCrashReporter,
   fs,
+  platform = process.platform,
   log = () => {},
 } = {}) {
   const logPath = nativeLogPath(logsDir);
@@ -827,11 +978,12 @@ function initNativeLogging({
   let blocked = false;
   let previousPath = null;
   let redacted = true;
+  let cause = null;
 
   // Before the switches: Chromium opens this path during initialization, so the
   // previous generation has to be moved aside first or it is appended to (or
   // clobbered) instead of preserved.
-  if (fs) ({ rotated, blocked, previousPath, redacted } = rotateNativeLog(logPath, { fs, log }));
+  if (fs) ({ rotated, blocked, previousPath, redacted, cause } = rotateNativeLog(logPath, { fs, log, platform }));
 
   // Chromium creates `--log-file` at the process umask (0644 on a normal macOS
   // install) and records the dashboard session token on every renderer console
@@ -903,11 +1055,17 @@ function initNativeLogging({
       `kept=${blocked ? (redacted ? "redacted" : "UNREDACTED") : "none"} ` +
       `switches=${applied.join(",") || "none"} minidumps=${crashReporter}`
   );
+  // Read by the crash notice when the sink is off this launch, so the user knows
+  // the chromium.log they are asked to attach is from an earlier session. A code
+  // from `NATIVE_LOG_OFF_CAUSES`, never a sentence or a path: it crosses into the
+  // renderer, which phrases it in the user's language.
+  const fileLogOffCause = blocked ? (NATIVE_LOG_OFF_CAUSES.includes(cause) ? cause : "other") : null;
   return {
     logPath,
     previousPath,
     rotated,
     blocked,
+    fileLogOffCause,
     switches: applied,
     crashReporter,
     tightenLiveLog,
@@ -926,6 +1084,7 @@ module.exports = {
   tightenLogMode,
   openRegularFile,
   NATIVE_LOG_BASENAME,
+  NATIVE_LOG_OFF_CAUSES,
   NATIVE_LOG_PREVIOUS_BASENAME,
   SECRET_FILE_MODE,
   MAX_REDACT_BYTES,

@@ -1,7 +1,7 @@
 """Ratchet: app backends must not rebuild the signed proxy target DECODED.
 
 The gateway signs the WIRE form of the forwarded request-target
-(``apps/routes.py`` signs ``yarl.URL(..., encoded=True).raw_path_qs``), so
+(``apps/routes_proxy.py`` signs ``yarl.URL(..., encoded=True).raw_path_qs``), so
 percent-escapes reach the backend still escaped. aiohttp's ``request.path``
 and ``request.query_string`` are DECODED, so a backend that reconstructs the
 target from them hashes a different string for any target carrying a space,
@@ -49,8 +49,8 @@ def test_no_builtin_rebuilds_the_signed_target_from_decoded_request() -> None:
                 offenders.append(f"{server.relative_to(_BUILTINS_DIR)}:{lineno}: {line.strip()}")
     # If the glob or the markers ever stop matching anything, the ratchet is
     # dead and would pass vacuously -- fail loudly instead.
-    assert scanned >= 2, (
-        f"expected to scan at least the md_notebook and dev_fleet backends, scanned {scanned}; "
+    assert scanned >= 1, (
+        f"expected to scan at least one backend (workflows' among them), scanned {scanned}; "
         "the discovery glob or the HMAC markers no longer match the tree"
     )
     assert not offenders, (

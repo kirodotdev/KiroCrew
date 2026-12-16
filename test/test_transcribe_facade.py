@@ -11,8 +11,9 @@ These tests pin what is particular to this one: every name the test trees patch 
 it reaches every module holding it; the owners are exactly the ``transcribe_*.py``
 siblings, each importing only the owners before it; the family logs through one logger
 named for the facade; an exception class an owner defines still reports the facade's
-module; and every project name the facade imported before its owners moved out stays
-bound on it, so a reader still type-checks through the facade path.
+module; every project name the facade imported before its owners moved out stays
+bound on it, so a reader still type-checks through the facade path; and no module
+outside the family imports an owner directly.
 """
 
 from __future__ import annotations
@@ -25,12 +26,17 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
 from kiro_crew import _facade_mirror, transcribe
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_transcribe_facade")
+
+#: Checks ``test_facade_shared_checks.py`` runs against this module's helpers; each is
+#: the same for every facade, so it is written once there and parametrized per module.
+SHARED_FACADE_CHECKS = ("known_seams",)
 
 FACADE = "kiro_crew.transcribe"
 SRC_DIR = Path(transcribe.__file__).resolve().parent
@@ -66,6 +72,7 @@ _BASE_PROJECT_IMPORTS = {
     "install_hint": "kiro_crew.extras",
     "pinned_fs": "kiro_crew",
     "platform_compat": "kiro_crew",
+    "soffice_discovery": "kiro_crew",
     "stt": "kiro_crew",
 }
 
@@ -85,7 +92,7 @@ def _test_tree_files() -> list[Path]:
         rel = path.relative_to(root).as_posix()
         if rel == "conftest.py" or rel.startswith("test/"):
             found.append(path)
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py"
         ):
             found.append(path)
@@ -121,11 +128,6 @@ def _corpus_patched_names() -> set[str]:
                 continue
             names |= facade_mirror_scan.names_by_target(events, {FACADE}).get(FACADE, set())
     return names
-
-
-def test_the_patch_scan_finds_every_known_seam() -> None:
-    """Non-vacuity: a scan that finds nothing would pass the reach test over nothing."""
-    assert sorted(_KNOWN_SEAMS - _corpus_patched_names()) == []
 
 
 def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() -> None:
@@ -249,3 +251,21 @@ def test_every_project_name_the_facade_imported_stays_bound_on_it() -> None:
         and _home(getattr(transcribe, name)) not in family
     }
     assert served_from_outside == {}
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # The facade importing its owners proves the scan reads real imports.
+    assert "transcribe.py" in importers
+    assert importers - family == set()

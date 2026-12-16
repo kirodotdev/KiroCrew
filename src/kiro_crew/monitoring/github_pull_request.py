@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import re
@@ -19,14 +18,19 @@ from kiro_crew.github_runner import (
     GITHUB_OWNER_SEGMENT_RE,
     GITHUB_REPO_SEGMENT_RE,
     SetupError,
-    resolve_gh,
     run_gh,
 )
 from kiro_crew.monitoring.github_provider_errors import (
     REASON_SHARED_COOLDOWN,
+    SharedCooldown,
     classify_cli_error,
+    provider_exception_kind,
     shared_cooldown,
     shared_cooldown_summary,
+)
+from kiro_crew.monitoring.github_pull_request_people import (
+    person_comment_digest,
+    person_fingerprints,
 )
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET,
@@ -37,12 +41,14 @@ from kiro_crew.monitoring.models import (
     MonitorObservationStatus,
     ProviderErrorKind,
 )
-from kiro_crew.monitoring.provider_cli import audit_provider_cli_denied
+from kiro_crew.monitoring.provider_cli import audit_provider_cli_denied, resolve_monitor_gh
 from kiro_crew.monitoring.pull_request import (
     PullRequestCheck,
     PullRequestFacts,
     PullRequestProbeResult,
     build_pull_request_probe_result,
+    comment_body_digest,
+    comment_body_fingerprint,
     opaque_provider_check_identity,
     provider_error_result,
 )
@@ -51,23 +57,16 @@ from kiro_crew.security import redact
 _GITHUB_HOST = "github.com"
 _URL_IN_CHECK_IDENTITY_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _RAW_URL_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
-_HTTP_STATUS_RE = re.compile(r"\bhttp\s+(\d{3})\b", re.IGNORECASE)
 _HEAD_REVISION_RE = re.compile(r"^[0-9a-fA-F]{1,128}$")
 _PROBE_TIMEOUT_SECS = 30.0
 _REVIEW_THREAD_PAGE_SIZE = 100
 _REVIEW_THREAD_MAX_PAGES = 10
-# PR-level (issue) comments: the surface a review bot's verdict comment actually
-# lives on. The four verdicts that motivated this feature -- design-review,
-# codex-ai-review, first-principles-review, claude-ai-review -- post as PR-level
-# issue comments, NOT as review threads (measured: over 60 recently-updated open
-# PRs, 50 carry PR-level bot comments and ZERO carry an unresolved non-outdated
-# review thread). ``first:`` not ``last:``: a verdict comment is created once at
-# PR open and rewritten in place forever, so it is among the OLDEST, and
-# ``last:100`` would miss it precisely on a busy PR (measured max 309 comments).
-# Cost is a DIRECT connection, not the nested reviewThreads x comments product:
-# comments(first:100) across 25 subjects in one document is 2,500 nodes at cost 1
-# point, two orders under the 500,000-node ceiling. Paged with the same page-cap
-# shape as the thread read.
+# PR-level (issue) comments: the four bot verdicts read here (design-review,
+# codex-ai-review, first-principles-review, claude-ai-review) post there, NOT as
+# review threads. ``first:`` not ``last:``: a verdict comment is created at PR open
+# and rewritten in place, so it is among the OLDEST and ``last:100`` misses it on a
+# busy PR. A direct connection: 25 subjects x first:100 is 2,500 nodes at 1 point,
+# far under the 500,000-node ceiling. Paged like the thread read.
 _PR_COMMENT_PAGE_SIZE = 100
 _PR_COMMENT_MAX_PAGES = 10
 _MERGEABLE_SETTLED_STATES = frozenset({"CLEAN", "HAS_HOOKS", "UNSTABLE"})
@@ -116,9 +115,18 @@ reviewThreads(first:PAGE_SIZE,after:$CURSOR){
 }
 """.replace("PAGE_SIZE", str(_REVIEW_THREAD_PAGE_SIZE)).strip()
 _PR_COMMENTS_SELECTION = """
+author{login}
 comments(first:PAGE_SIZE,after:$CURSOR){
   pageInfo{hasNextPage endCursor}
-  nodes{body}
+  nodes{body author{login __typename}}
+}
+""".replace("PAGE_SIZE", str(_PR_COMMENT_PAGE_SIZE)).strip()
+# Read on the first comment page only, and not paged: it feeds the person digest
+# alone, and a pull request with more reviews than one page yields no digest.
+_PR_REVIEWS_SELECTION = """
+reviews(first:PAGE_SIZE){
+  pageInfo{hasNextPage}
+  nodes{body author{login __typename}}
 }
 """.replace("PAGE_SIZE", str(_PR_COMMENT_PAGE_SIZE)).strip()
 # GitHub meters GraphQL in points and REST in requests, and the two budgets are
@@ -232,6 +240,8 @@ class GitHubPullRequestResponse:
     #: or the comment read was incomplete. Set after the supplemental comment
     #: read via ``replace``; the primary-only and REST paths leave it empty.
     pr_comment_body_digest: str = ""
+    #: ``PullRequestFacts.person_comment_digest``, set from the same read.
+    person_comment_digest: str = ""
 
 
 GitHubPullRequestProbeResult = PullRequestProbeResult
@@ -287,7 +297,7 @@ class GitHubPullRequestProvider:
     def __init__(
         self,
         *,
-        resolver: GitHubResolver = resolve_gh,
+        resolver: GitHubResolver = resolve_monitor_gh,
         runner: GitHubRunner = run_gh,
     ) -> None:
         self._resolver = resolver
@@ -364,9 +374,9 @@ class GitHubPullRequestProvider:
             return results
         cooldown = _shared_cooldown(time.time())
         if cooldown is not None:
-            # One cooldown per CALL, charged to every subject: the shared
-            # `github:api` scope is a property of the host's rate limit, not of a
-            # subject, and none of these queries ran.
+            # One cooldown per CALL, charged to every subject: a shared GitHub
+            # scope is a property of the host's rate limit, not of a subject, and
+            # none of these queries ran.
             results.update({member.raw: _shared_cooldown_result(cooldown) for member in members})
             return results
         try:
@@ -435,7 +445,14 @@ class GitHubPullRequestProvider:
             unresolved, threads_complete, threads_error = (
                 (0, False, None) if member.raw in degraded else threads[member.raw]
             )
-            comment_digest = "" if member.raw in degraded else comments[member.raw]
+            comment_digest, person_digest = (
+                ("", "") if member.raw in degraded else comments[member.raw]
+            )
+            known_person_digest = (previous.get(member.raw) or {}).get("person_comment_digest")
+            if not person_digest and isinstance(known_person_digest, str):
+                # A failed read keeps the last digest it knew, so a comment posted
+                # during the failure still differs from it once the read recovers.
+                person_digest = known_person_digest
             if threads_error is ProviderErrorKind.RATE_LIMITED:
                 # Thread resolution is the ONE signal REST cannot express, so a
                 # refused thread read is reported as an incomplete COUNT rather
@@ -450,6 +467,7 @@ class GitHubPullRequestProvider:
                 unresolved_review_threads=unresolved,
                 review_threads_complete=threads_complete,
                 pr_comment_body_digest=comment_digest,
+                person_comment_digest=person_digest,
             )
             results[member.raw] = _build_result(
                 response,
@@ -576,7 +594,7 @@ class GitHubPullRequestProvider:
                 resolved[member.raw] = ((), False, None)
                 continue
             target = member.target
-            payload, failure = self._rest(
+            payload, _ = self._rest(
                 gh,
                 host,
                 _REST_COMMIT_STATUS_PATH.format(
@@ -587,13 +605,13 @@ class GitHubPullRequestProvider:
                 ),
             )
             if payload is None:
-                # Both buckets refused this subject, so there is no third
-                # transport to degrade to and the failure is charged as a failure.
-                resolved[member.raw] = (
-                    (),
-                    False,
-                    failure[0] if failure else ProviderErrorKind.TRANSIENT,
-                )
+                # Both buckets refused this subject, so there is no third transport
+                # to degrade to. Every member here was first refused by GraphQL for
+                # a rate limit, and this is a SECOND diagnosis: it must not swap that
+                # retryable charge for a terminal one (a REST 404 or 403 would retire
+                # the watch on its first tick), the same rule
+                # ``_degrade_primary_to_rest`` keeps for the primary read.
+                resolved[member.raw] = ((), False, ProviderErrorKind.RATE_LIMITED)
                 continue
             try:
                 normalized = _normalize_checks(_rest_status_rows(payload))
@@ -860,32 +878,39 @@ class GitHubPullRequestProvider:
         gh: str,
         host: str,
         members: Sequence[_BatchSubject],
-    ) -> dict[str, str]:
+    ) -> dict[str, tuple[str, str]]:
         """Digest each subject's PR-level (issue) comment bodies in shared pages.
 
         Mirrors :meth:`_review_threads` in paging shape -- page size 100, the same
         page cap, cursor de-duplication and fail-closed handling -- but reports
-        ONLY a digest. PR-level comment completeness has no bearing on
+        ONLY digests. PR-level comment completeness has no bearing on
         review-readiness classification, so a refused, malformed or capped read is
         never a provider error and never forces a retry: it simply yields "" and
-        emits no condition (fail-closed). The digest is over ALL comment bodies,
-        human and bot alike, because a human editing a comment in place is exactly
-        as invisible to a count and as load-bearing as a bot rewriting a verdict;
-        filtering by author would encode "only bots matter", which is false. Known
-        bounded cost: the tick after the owning session posts its own comment, the
-        digest moves once and wakes once, then dedupes.
+        emits no condition (fail-closed). The first digest is over ALL comment
+        bodies, human and bot alike, because a human editing a comment in place is
+        exactly as invisible to a count and as load-bearing as a bot rewriting a
+        verdict; filtering by author would encode "only bots matter", which is
+        false. Known bounded cost: the tick after the owning session posts its own
+        comment, the digest moves once and wakes once, then dedupes.
+
+        The second is the person digest (``github_pull_request_people``): what a
+        person other than the author wrote, in a comment or a review. It is what a
+        pull request that waits on people wakes on, so a bot rewriting its verdict
+        does not move it.
         """
         bodies: dict[str, list[str]] = {member.raw: [] for member in members}
+        persons: dict[str, list[str]] = {member.raw: [] for member in members}
         complete: dict[str, bool] = dict.fromkeys((m.raw for m in members), True)
+        persons_complete: dict[str, bool] = dict.fromkeys((m.raw for m in members), True)
         pending = list(members)
         cursors: dict[str, str] = {}
         seen_cursors: dict[str, set[str]] = {member.raw: set() for member in members}
-        for _ in range(_PR_COMMENT_MAX_PAGES):
+        for page_index in range(_PR_COMMENT_MAX_PAGES):
             if not pending:
                 break
             document, argv_tail = _batch_document(
                 pending,
-                _PR_COMMENTS_SELECTION,
+                _PR_COMMENTS_SELECTION + ("\n" + _PR_REVIEWS_SELECTION if page_index == 0 else ""),
                 cursors=cursors,
             )
             payload, _group_failure = self._graphql(gh, host, document, argv_tail)
@@ -906,6 +931,9 @@ class GitHubPullRequestProvider:
                     complete[member.raw] = False
                     continue
                 bodies[member.raw].extend(page_bodies)
+                page_persons, persons_read = person_fingerprints(node, with_reviews=page_index == 0)
+                persons[member.raw].extend(page_persons)
+                persons_complete[member.raw] = persons_complete[member.raw] and persons_read
                 if member.raw in round_errors or not nodes_complete:
                     complete[member.raw] = False
                     continue
@@ -924,7 +952,16 @@ class GitHubPullRequestProvider:
             complete[member.raw] = False
         return {
             member.raw: (
-                _pr_comment_body_digest(bodies[member.raw]) if complete[member.raw] else ""
+                (
+                    _pr_comment_body_digest(bodies[member.raw]),
+                    (
+                        person_comment_digest(persons[member.raw])
+                        if persons_complete[member.raw]
+                        else ""
+                    ),
+                )
+                if complete[member.raw]
+                else ("", "")
             )
             for member in members
         }
@@ -1081,26 +1118,16 @@ def _superseded_key(raw: object) -> tuple[object, ...] | None:
     """The identity a check run can be superseded within, or ``None`` to exempt it.
 
     The identity is the workflow DEFINITION's id, the RUN's triggering event and the
-    check name. Never the workflow's display name: a host permits two workflow files
-    to carry one ``name:``, and each may publish a check of the same name, so a label
-    groups two independent workflows together and the collapse would drop one of
-    them. The event belongs in it because one workflow file can declare several
-    triggers, and a file on ``push`` and ``pull_request`` produces two runs of itself
-    on one commit. Those are concurrent dispatches rather than an attempt and its
-    replacement, so only a later run of the SAME trigger may replace an earlier one.
+    check name. Never the display name: two workflow files may share one ``name:``
+    and publish same-named checks, and the collapse would drop one of them. The
+    event is included because a file on ``push`` and ``pull_request`` runs twice on
+    one commit as concurrent dispatches, so only a later run of the SAME trigger may
+    replace an earlier one.
 
-    A row is exempt whenever the response did not supply one of those, which is the
-    same rule the run id gets one level down. The two ids are nullable ``Int`` on the
-    wire even though the objects carrying them are not, so either can be absent on
-    its own; the event is non-null, so its absence means a truncated response rather
-    than a permitted shape. It is still guarded, because a missing key component would
-    silently MERGE two triggers into one group, where a missing id simply leaves the
-    row out of the comparison. Either way, evidence the host withheld is not evidence
-    that two rows are one check, and the only thing left to key on would be the
-    display name, which is what this refuses.
-    Anything that is not a well-formed CheckRun is exempt too and reaches the
-    normalizer untouched, which keeps a malformed row raising there rather than
-    being quietly dropped here.
+    A row missing any component is exempt: the ids are nullable on the wire, and a
+    missing event (a truncated response) would silently MERGE two triggers. Withheld
+    evidence is not evidence that two rows are one check. A row that is not a
+    well-formed CheckRun is exempt too, so the normalizer still raises on it.
     """
     if not isinstance(raw, Mapping) or raw.get("__typename") != "CheckRun":
         return None
@@ -1124,29 +1151,19 @@ def _check_run_of(raw: object) -> object:
 def _run_was_cancelled(raw: object) -> bool:
     """Whether this row's own RUN was cancelled -- the only proof of displacement here.
 
-    The rollup carries no lineage edge: nothing in it states that one run replaced
-    another. A higher run id proves only that a run started later, and a later run of
-    one workflow can be an independent dispatch, since a single file may declare
-    several triggers and ``WorkflowRun.event`` is coarser than the action that fired
-    it -- a ``synchronize`` run and an ``edited`` run share ``pull_request``. So
-    recency alone cannot license dropping a row.
+    The rollup has no lineage edge, and a higher run id proves only a later start:
+    a ``synchronize`` run and an ``edited`` run share ``pull_request``, so recency
+    alone cannot license dropping a row.
 
-    A cancelled RUN is the case where displacement IS established: the concurrency
-    group cancelled the run in favour of the one that superseded it. That is a
-    property of the run, so it is read from the run and never inferred from the row.
-    A row reaches ``CANCELLED`` for reasons that are not supersession at all -- a
-    fail-fast matrix cancelling its siblings, a job cancelled because something in
-    its ``needs`` failed, an operator cancelling one job -- and in each of those the
-    run itself concludes ``FAILURE`` and is entirely live. Treating the row's own
-    cancellation as displacement would drop a row out of a live run, and because the
-    fold re-runs identically on every poll the loss is silent and never self-corrects.
+    A cancelled RUN establishes displacement (its concurrency group cancelled it
+    for the superseding run). A row alone reaches ``CANCELLED`` for other reasons
+    too (a fail-fast matrix, a failed ``needs``, an operator) while its run
+    concludes ``FAILURE`` and is live; dropping it would hide that silently on every
+    poll.
 
-    Both are required. The run's cancellation is what proves the row was displaced;
-    the row's own ``COMPLETED``+``CANCELLED`` is what proves removing it takes no
-    verdict with it, since a cancelled run can still contain a row that reached a
-    real ``FAILURE`` before the cancel landed. Requiring both drops only a row that
-    was cancelled inside a cancelled run, so neither a live run's cancelled row nor a
-    cancelled run's decided row is ever discarded.
+    Both are required: the run's cancellation proves displacement, and the row's
+    own ``COMPLETED``+``CANCELLED`` proves no verdict is lost, since a cancelled run
+    can hold a row that reached a real ``FAILURE`` first.
     """
     if not isinstance(raw, Mapping):
         return False
@@ -1251,6 +1268,15 @@ def _bounded_checks(checks: tuple[GitHubCheck, ...]) -> tuple[tuple[GitHubCheck,
     complete = True
     for state in PULL_REQUEST_CHECK_FIELDS:
         matching = [check for check in checks if check.state == state]
+        if state == "passed":
+            # A passed row carries no blocking verdict, so a large passed list
+            # leaves the board measured: calling it incomplete held a green board
+            # with over 100 passing checks pending forever. It is not cut here
+            # either -- the total row cap bounds it, and the projection is the one
+            # place that cuts a bucket and says so, so the count it reports is
+            # never a cut list read as a whole one.
+            bounded.extend(matching)
+            continue
         if len(matching) > MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET:
             complete = False
         bounded.extend(matching[:MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET])
@@ -1586,6 +1612,7 @@ def _build_result(
             unresolved_review_threads=response.unresolved_review_threads,
             review_threads_complete=response.review_threads_complete,
             pr_comment_body_digest=response.pr_comment_body_digest,
+            person_comment_digest=response.person_comment_digest,
         ),
         previous_observation=previous_observation,
         response=response,
@@ -1693,22 +1720,6 @@ def _rollup_page(
     return [_flat_check_row(row) for row in rows], revision, total, has_next, cursor
 
 
-def _body_fingerprint(body: str) -> str:
-    """A FIXED-LENGTH stand-in for one externally-authored comment body.
-
-    This is where the bound lives. A comment body is unbounded third-party text
-    and a paged read accumulates one entry per comment across every page, so
-    retaining the body itself would let a single large comment, or many of them,
-    size the probe's own memory. Hashing at the moment of retention makes what is
-    kept 64 characters wide whatever arrives, and nothing downstream ever sees
-    the body again -- neither the aggregate digest nor the condition key.
-
-    Only the digest of the body is ever needed: the conditions built from these
-    answer "did this change", never "what does it say".
-    """
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()
-
-
 def _review_thread_page(
     node: Mapping[str, Any],
 ) -> tuple[int, bool, bool, str | None]:
@@ -1770,7 +1781,7 @@ def _pr_comment_page(node: Mapping[str, Any]) -> tuple[list[str], bool, bool, st
         body = comment["body"]
         if not body:
             continue
-        fingerprints.append(_body_fingerprint(body))
+        fingerprints.append(comment_body_fingerprint(body))
     has_next, cursor = _page_cursor(comments.get("pageInfo"))
     return fingerprints, nodes_complete, has_next, cursor
 
@@ -1778,33 +1789,24 @@ def _pr_comment_page(node: Mapping[str, Any]) -> tuple[list[str], bool, bool, st
 def _pr_comment_body_digest(fingerprints: list[str]) -> str:
     """A stable digest over a pull request's PR-level comment bodies.
 
-    Takes per-comment FINGERPRINTS, never bodies, so nothing on the path from
-    read to condition key scales with how much a reviewer wrote.
-
-    Empty when no readable non-empty body was seen, so a pull request with no
-    comments emits no condition. Fingerprints are SORTED before hashing so the
-    page order they arrived in cannot move the digest, mirroring the thread
-    digest.
+    Thin alias for the shared :func:`comment_body_digest`; the name stays so this
+    module's callers and tests keep addressing it per adapter.
     """
-    kept = sorted(fingerprints)
-    if not kept:
-        return ""
-    encoded = json.dumps(kept, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    return comment_body_digest(fingerprints)
 
 
-# ``gh`` stderr classification and the process-wide ``github:api`` cooldown are
+# ``gh`` stderr classification and the process-wide GitHub cooldowns are
 # shared with the sibling monitor (``monitoring.github_provider_errors``); the
 # module-level names stay so tests and callers address them per monitor.
 _classify_cli_error = classify_cli_error
 _shared_cooldown = shared_cooldown
 
 
-def _shared_cooldown_result(retry_at: float) -> GitHubPullRequestProbeResult:
+def _shared_cooldown_result(cooldown: SharedCooldown) -> GitHubPullRequestProbeResult:
     return _provider_error(
         ProviderErrorKind.RATE_LIMITED,
         REASON_SHARED_COOLDOWN,
-        summary=shared_cooldown_summary(retry_at),
+        summary=shared_cooldown_summary(cooldown),
     )
 
 
@@ -1824,35 +1826,6 @@ def _combine_provider_errors(
     return _reduce_provider_errors(present) if present else None
 
 
-def _transient_os_error(error: BaseException | None) -> bool:
-    """Classify bounded host-pressure and connection failures as retryable."""
-    return isinstance(error, OSError) and error.errno in {
-        errno.EAGAIN,
-        errno.EMFILE,
-        errno.ENFILE,
-        errno.ENOMEM,
-        errno.ECONNRESET,
-        errno.ETIMEDOUT,
-    }
-
-
-def _provider_exception_kind(error: BaseException) -> ProviderErrorKind:
-    """Map runner exceptions without letting supplemental reads erase primary facts."""
-    if isinstance(error, subprocess.TimeoutExpired):
-        return ProviderErrorKind.TRANSIENT
-    if isinstance(error, FileNotFoundError):
-        return ProviderErrorKind.SETUP
-    if isinstance(error, SetupError):
-        return (
-            ProviderErrorKind.TRANSIENT
-            if _transient_os_error(error.__cause__)
-            else ProviderErrorKind.SETUP
-        )
-    if isinstance(error, OSError) and _transient_os_error(error):
-        return ProviderErrorKind.TRANSIENT
-    return ProviderErrorKind.SETUP
-
-
 def _classified_failure(kind: ProviderErrorKind) -> _Failure:
     """Pair a classified kind with the reason code it is reported under."""
     return kind, _PROVIDER_ERROR_REASONS[kind]
@@ -1870,7 +1843,7 @@ def _resolver_refusal_reason(error: BaseException) -> str:
 def _exception_failure(error: BaseException) -> _Failure:
     """Classify a runner exception without letting it erase primary facts.
 
-    ``_provider_exception_kind`` returns only TRANSIENT or SETUP, so the reason is
+    ``provider_exception_kind`` returns only TRANSIENT or SETUP, so the reason is
     derivable from the kind. The split is not cosmetic: TRANSIENT becomes
     RETRY_PROVIDER, but only until ``max_provider_errors`` (3 by default) is
     reached, after which it too retires the monitor; SETUP is not retryable at all
@@ -1879,7 +1852,7 @@ def _exception_failure(error: BaseException) -> _Failure:
     after the budget. If that classifier ever gains a third kind, this must gain
     the matching reason rather than stamping ``"provider_setup"`` on it.
     """
-    return _classified_failure(_provider_exception_kind(error))
+    return _classified_failure(provider_exception_kind(error))
 
 
 def _provider_error(

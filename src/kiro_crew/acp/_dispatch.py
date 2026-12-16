@@ -20,13 +20,25 @@ import sys as _sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import _facade_mirror, mcp_apps_render, session_directive  # noqa: F401
+from kiro_crew import (  # noqa: F401
+    _facade_mirror,
+    mcp_apps_render,
+    session_directive,
+    spawn_call_receipts,
+)
+from kiro_crew.acp import kas_mcp_apps, kas_memory  # noqa: F401
+from kiro_crew.acp.elicitation import is_elicitation_request
+from kiro_crew.acp.engine_fallback import is_v2_model_fallback
 from kiro_crew.acp.harness_tool_names import (  # noqa: F401
     CLAUDE_READ_ONLY_BUILTINS,
+    CODEX_TOOL_IDS_BY_KIRO_TOOL,
     GOOSE_READ_ONLY_BUILTINS,
+    GOOSE_TOOL_IDS_BY_KIRO_TOOL,
     MAX_HARNESS_TOOL_NAME_LEN,
     qualified_harness_tool_id,
+    start_event_tool_id,
 )
+from kiro_crew.acp.kas_permissions import CREW_ONLY_ENTRY_KEYS
 from kiro_crew.acp.types import (  # noqa: F401
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
@@ -51,6 +63,7 @@ from kiro_crew.acp.types import (  # noqa: F401
     METHOD_SUBAGENT_LIST_UPDATE,
     OPTION_ALLOW_ALWAYS,
     OPTION_ALLOW_ONCE,
+    RECORDED_ALWAYS_ONLY,
     STOP_REASON_CONTENT_FILTERED_WIRE,
     TERMINAL_TOOL_STATUSES,
     TODO_ID_MAX,
@@ -66,13 +79,18 @@ from kiro_crew.acp.types import (  # noqa: F401
     RefusalInfo,
 )
 from kiro_crew.acp_backends import (  # noqa: F401
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_PI,
+    ACP_BACKEND_STRANDS,
     ACP_BACKENDS_META_IDENTITY,
+    ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
 )
 from kiro_crew.agent_files import kas_wire_agent_id
+from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
 from kiro_crew.mcp_gateway.tool_surface import (  # noqa: F401
     mcp_identity_name,
     mcp_identity_unreadable,
@@ -81,9 +99,15 @@ from kiro_crew.metrics.tool_calls import (  # noqa: F401
     note_tool_call_started,
     record_tool_call_finished,
 )
+from kiro_crew.platform.guest_paths import GuestPathParams  # noqa: F401
+from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL  # noqa: F401
 from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS  # noqa: F401
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.security.credential_sources import tool_output_fingerprints  # noqa: F401
+from kiro_crew.session_environment import (  # noqa: F401
+    WORKSPACE_DENY_ALIASES,
+    WORKSPACE_TOOL_KINDS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +131,7 @@ def build_session_new_params(
     mcp_servers: list[dict[str, Any]] | None = None,
     claude_meta: bool = False,
     kas_custom_agents: list[dict[str, Any]] | None = None,
+    kas_memory_mode: str = "",
 ) -> dict[str, Any]:
     """Build the params for a ``session/new`` request.
 
@@ -120,6 +145,11 @@ def build_session_new_params(
     agent is registered, surfaces as a mode, and can then be activated by the
     ordinary ``session/set_mode``. The two ``_meta`` envelopes belong to
     different backends, so they never both apply.
+
+    ``kas_memory_mode`` states native memory with reflection off; ``""`` sends
+    no memory setting. Local KAS sessions pass ``disabled`` unless
+    ``agent.orchestrator_memory`` grants recall
+    (:func:`~kiro_crew.acp.kas_memory.runtime_memory_mode`).
     """
     params: dict[str, Any] = {
         "cwd": str(cwd),
@@ -127,14 +157,35 @@ def build_session_new_params(
     }
     if claude_meta:
         params["_meta"] = {"claudeCode": {"options": {}}}
+    if kas_memory_mode:
+        params = with_client_meta_settings(params, kas_memory.memory_settings(kas_memory_mode))
     if kas_custom_agents:
-        attach_kas_custom_agents(params, kas_custom_agents)
+        attach_kas_custom_agents(params, kas_custom_agents, memory_mode=kas_memory_mode)
     return params
+
+
+def _kiro_meta(params: dict[str, Any]) -> dict[str, Any]:
+    """The ``_meta.kiro`` envelope on *params*, created and attached if absent.
+
+    Keeps every key already in the envelope, such as the session settings, so
+    the agent definitions are added beside them rather than replacing them.
+    """
+    meta = params.get("_meta")
+    if not isinstance(meta, dict):
+        meta = {}
+        params["_meta"] = meta
+    kiro = meta.get("kiro")
+    if not isinstance(kiro, dict):
+        kiro = {}
+        meta["kiro"] = kiro
+    return kiro
 
 
 def attach_kas_custom_agents(
     params: dict[str, Any],
     agents: list[dict[str, Any]] | None,
+    *,
+    memory_mode: str = "",
 ) -> None:
     """Put agent definitions in the ``_meta`` envelope KAS reads them from.
 
@@ -143,28 +194,52 @@ def attach_kas_custom_agents(
     two hand-built copies of the same nesting would be free to drift.
 
     Merges into any existing ``_meta`` rather than replacing it. Today's other
-    writer is a kiro-cli-only transcript path, so in practice they never both
-    apply — but a future third writer should not be able to silently drop one.
+    writers are a kiro-cli-only transcript path and the session settings
+    (:func:`~kiro_crew.agent_sdk.tool_search.with_client_meta_settings`), so in
+    practice they never all apply — but a future writer should not be able to
+    silently drop one.
 
     Each entry goes out under :func:`~kiro_crew.agent_files.kas_wire_agent_id`,
     so a crewmate whose id the engine keeps for itself still registers. The
     caller's list is not mutated: everything else reads it by the crewmate's id.
+
+    Keys in ``kas_permissions.CREW_ONLY_ENTRY_KEYS`` are dropped here, and a
+    sub-agent run's ``kas_parent_limits.CREW_PARENT_LIMITS_KEY`` with them: they are
+    Crew's record of what it answers itself at the permission request, not a
+    field the engine defines. The one that carries the mcp.json reads is applied
+    first, against the ``mcpServers`` array already in *params*
+    (:func:`~kiro_crew.acp.kas_settings_mcp.finish_settings_mcp`). Each entry after
+    the first gets ``versionNegotiation`` ``legacy`` on a stdio server that names none
+    (:func:`~kiro_crew.acp.kas_subagent_targets.on_legacy_negotiation`), here and not in
+    the batch, whose declarations are compared byte for byte with the session agent's.
+
+    ``memory_mode`` is the session's KAS memory mode: a session that may recall
+    needs the memory tool named in each entry's ``tools`` allowlist, or the
+    agent gets the memory index in its first message and no way to retrieve the
+    rest (:func:`~kiro_crew.acp.kas_memory.mount_memory_tool`).
     """
     if not agents:
         return
-    meta = params.get("_meta")
-    if not isinstance(meta, dict):
-        meta = {}
-        params["_meta"] = meta
-    wire = [
-        (
-            {**a, "id": kas_wire_agent_id(a["id"])}
-            if isinstance(a, dict) and isinstance(a.get("id"), str)
-            else a
-        )
-        for a in agents
+    from kiro_crew.acp.kas_parent_limits import CREW_PARENT_LIMITS_KEY
+    from kiro_crew.acp.kas_settings_mcp import finish_settings_mcp
+    from kiro_crew.acp.kas_subagent_targets import on_legacy_negotiation
+
+    crew_only = CREW_ONLY_ENTRY_KEYS | {CREW_PARENT_LIMITS_KEY}
+
+    def wire_entry(entry: Any) -> Any:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            return entry
+        out = {k: v for k, v in finish_settings_mcp(entry).items() if k not in crew_only}
+        out["id"] = kas_wire_agent_id(entry["id"])
+        if "tools" in out:
+            out["tools"] = kas_memory.mount_memory_tool(memory_mode, out["tools"])
+        return out
+
+    wired = [wire_entry(a) for a in agents]
+    # Every entry after the first, the session's own agent, is a registered sub-agent.
+    _kiro_meta(params)["customAgents"] = wired[:1] + [
+        on_legacy_negotiation(a, alike=wired[0]) if isinstance(a, dict) else a for a in wired[1:]
     ]
-    meta["kiro"] = {"customAgents": wire}
 
 
 def kas_crew_agent_id(agents: Any, mode_id: str) -> str:
@@ -532,6 +607,7 @@ def classify_notification(msg: JsonRpcMessage) -> str:
             "steering_cleared",
             "AgentExecutionUserMessageQueued",
             "AgentExecutionSteeringInjected",
+            "AgentExecutionUserMessageCleared",
         ):
             return "steer"
     if msg.is_method(METHOD_SESSION_UPDATE):
@@ -553,7 +629,18 @@ def classify_notification(msg: JsonRpcMessage) -> str:
     if msg.is_method(METHOD_SUBAGENT_LIST_UPDATE):
         return "subagent_list"
     if msg.is_method(METHOD_KIRO_SESSION_UPDATE):
+        # The V2 engine's own fallback notice rides the extension method too
+        # (``acp/engine_fallback.py``); it describes the session's model, not a
+        # child's activity.
+        if is_v2_model_fallback(msg.params):
+            return "model_fallback"
         return "subagent_activity"
+    # An MCP server's elicitation, on either wire (standard `elicitation/create`
+    # or KAS's `_kiro/mcp/elicitation`). Only a REQUEST (with an id) is one:
+    # a notification on the prefix (the standard `elicitation/complete`) falls
+    # through to "skip" like every other notification nothing reads.
+    if is_elicitation_request(msg):
+        return "elicitation"
     # Unknown server request — must be answered
     if msg.method is not None and msg.id is not None:
         return "server_request_unknown"
@@ -572,7 +659,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _LAUNCH_SHAPED_WORDS,
         BACKGROUND_LAUNCH_LABELS_MAX,
         CODEX_COMPACTION_TITLE,
+        NATIVE_COMPACTION_CANCELLED,
+        NATIVE_COMPACTION_STATES_MAX,
         BackgroundLaunchRecord,
+        NativeCompactionStates,
         _is_launch_shaped,
         _printable_launch_label,
         _service_error_detail,
@@ -580,6 +670,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         parse_background_launch,
         parse_claude_compaction_notice,
         parse_codex_compaction_update,
+        parse_native_compaction_update,
         prompt_is_adapter_command,
         unattributed_terminal_error,
         unrecognised_background_launch,
@@ -587,18 +678,51 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.acp._dispatch_parts.permission_requests import (  # noqa: F401
         _DENY_BEHAVIORS,
         _DENY_OPTION_IDS,
+        _KAS_MANAGED_SCOPES,
         _KAS_NON_COMMAND_TOOLS,
+        _KAS_REMOTE_WRAPPER_ID_PREFIX,
+        _KAS_REMOTE_WRAPPER_SERVER,
         _LEGACY_OPTION_KIND,
         _PI_MCP_NAME_UNSAFE,
+        _POSIX_SCRIPT_FLAGS,
+        _POSIX_SHELLS,
+        _POWERSHELL_WRAPPER_FLAGS,
         _SPEC_OPTION_KINDS,
+        _WORKSPACE_PATH_ARGUMENTS,
+        CLAUDE_CREW_PLACED_MCP_SOURCE,
         GATE_ENVELOPE_MARKER,
+        REFUSAL_FOREIGN_SERVER,
+        REFUSAL_REUSED_CALL_ID,
+        REFUSAL_UNCLASSIFIED_CALL,
+        STRANDS_BUILTIN_TOOL_KINDS,
+        STRANDS_SIDE_READ_ONLY_REFUSAL,
+        StrandsCallIdentity,
+        _anchored_in_workspace,
+        _args_name_another_call,
+        _envelope_mcp_owner,
+        _is_cached_command,
+        _is_kas_remote_builtin,
+        _pi_connection_identity,
+        _posix_wrapped_script,
+        _shell_words,
+        _workspace_call_arguments,
+        asks_allow_always,
+        bridged_title_identity,
         build_permission_event,
+        claude_mcp_identity,
+        foreign_server_refused,
         gate_envelope,
         identified_mcp_call,
         is_mcp_tool_approval,
+        is_strands_side_read,
         kas_consent_tool,
+        kas_managed_ask,
+        log_reused_call_id,
+        offered_allow_id,
         pi_mcp_title,
         reject_option_id,
+        strands_envelope_identity,
+        unclassified_call_refused,
     )
     from kiro_crew.acp._dispatch_parts.session_update_parser import (  # noqa: F401
         _MESSAGE_ID_MAX_CHARS,
@@ -620,6 +744,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         derive_edit_diff,
         extract_tool_purpose,
         fits_tool_result,
+        is_rendered_edit_diff,
         is_tool_purpose_key,
         make_unified_diff,
         redact_backend_text,
@@ -628,24 +753,50 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.acp._dispatch_parts.tool_call_identity import (  # noqa: F401
         _ACP_SHELL_KIND,
+        _ANTIGRAVITY_COMMAND_KEYS,
+        _ANTIGRAVITY_COMMAND_NAME_PARTS,
+        _ANTIGRAVITY_KNOWN_COMMAND_KEYS,
+        _ANTIGRAVITY_NAME_WORD_RE,
+        _ANTIGRAVITY_PATH_KEYS,
+        _ANTIGRAVITY_PATH_NAME_PARTS,
+        _ANTIGRAVITY_UNVERIFIABLE_KEPT_NAME_PARTS,
+        _ANTIGRAVITY_UNVERIFIABLE_NAME_PARTS,
+        _ANTIGRAVITY_UNVERIFIABLE_NAME_WORDS,
+        _ANTIGRAVITY_UNVERIFIABLE_TOOLS,
         _CODEX_MCP_TOOL_CALL_MARKER,
+        _CODEX_WEB_SEARCH_INPUT_TYPE,
         _HARNESS_TOOL_ID_RE,
         _MAX_HARNESS_TOOL_ID_LEN,
         _MCP_IDENTITY_META_CHANNELS,
         ToolCallIdentity,
+        _antigravity_file_uri_paths,
+        _antigravity_name_has,
+        _antigravity_name_words,
+        _antigravity_named_paths,
+        _antigravity_other_commands,
+        _antigravity_stated_commands,
+        _bounded_harness_tool_name,
         _harness_identifier,
         _kiro_mcp_server_name,
         _kiro_tool_name,
         _meta_identity,
         _meta_identity_full,
+        _meta_identity_parts,
         _MetaIdentityChannel,
         _permission_tool_id,
         _str_field,
+        antigravity_call_is_unverifiable,
+        antigravity_command_conflict,
+        antigravity_gate_params,
+        antigravity_unverifiable_params,
         classify_tool_call,
+        claude_mcp_stamp,
+        codex_tool_name,
         harness_tool_name,
         is_shell_kind,
         meta_builtin_server_names,
         meta_builtin_shell,
+        stated_harness_tool_name,
     )
     from kiro_crew.acp._dispatch_parts.tool_call_provenance import (  # noqa: F401
         LIVENESS_DIGEST_PREFIX,
@@ -670,13 +821,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _KNOWN_TOOL_CONTENT_TYPES,
         _MAX_SHAPE_DIAGNOSTIC,
         _MAX_SHAPE_KEYS,
+        _SPAWN_SUB_AGENTS_NAMES,
         _build_tool_result_event,
+        _image_only_envelope,
         _mcp_content_text,
+        _mcp_result_text,
         _measure_tool_output,
         _rendered_key_names,
         _rendered_shape_type,
         _todo_payload,
         log_unrenderable_content,
+        note_spawn_call_receipt,
         parse_todo_snapshot,
         tool_call_content_text,
         unrenderable_content_shapes,
@@ -686,7 +841,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import difflib  # noqa: F401
     import hashlib  # noqa: F401
     import json  # noqa: F401
+    import os  # noqa: F401
+    import posixpath  # noqa: F401
     import re  # noqa: F401
+    import shlex  # noqa: F401
     import unicodedata  # noqa: F401
     from collections.abc import (  # noqa: F401
         Iterable,
@@ -700,6 +858,14 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         NamedTuple,
         cast,
     )
+    from urllib.parse import (  # noqa: F401
+        unquote,
+        urlsplit,
+    )
+    from urllib.request import url2pathname  # noqa: F401
+
+    from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP  # noqa: F401
+    from kiro_crew.platform.tool_paths import _TARGET_PATH_MAX_NODES  # noqa: F401
 
 
 def _token_count(value: Any) -> int | float | None:
@@ -745,7 +911,13 @@ def parse_usage_update(update: dict[str, Any]) -> tuple[int | float | None, int 
                 used = nested.get("used")
             if size is None:
                 size = nested.get("size")
-    return _token_count(used), _token_count(size)
+    used, size = _token_count(used), _token_count(size)
+    # A negative count is no reading: it would make context_pct negative, which
+    # every metadata path clamps out, and a reader keyed on the 0-100 range
+    # (Telegram's context gauge) has no bucket for it.
+    if used is not None and used < 0:
+        used = None
+    return used, size
 
 
 def parse_usage_cost(update: dict[str, Any]) -> float | None:

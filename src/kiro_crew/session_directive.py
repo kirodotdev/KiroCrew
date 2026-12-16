@@ -12,8 +12,8 @@ confirmation line plus a machine-readable marker carrying the validated payload
 (and NO session key). A session-aware consumer that processes the tool result
 decodes the marker and applies the effect against ITS OWN session, then keeps
 the marker out of what it stores or renders. There are TWO consumers, one per
-turn loop: :func:`dashboard.chat_runner._run_chat`'s ``EVENT_TOOL_RESULT``
-handler (the dashboard-driven surfaces, which own ``slot.key``), and
+turn loop: :func:`dashboard.chat_turn.tool_results._on_tool_result`, the ``EVENT_TOOL_RESULT``
+phase (the dashboard-driven surfaces, which own ``slot.key``), and
 :class:`messaging.driver.TurnDriver` (the standalone channel transports —
 Telegram, Discord, standalone Slack, iMessage, Teams, Webex, WeCom, Weixin —
 whose dispatchers inject a consumer bound to the turn's session key via
@@ -68,8 +68,16 @@ DIRECTIVE_TOOLS: frozenset[str] = frozenset(
         "nothing_to_do",
         "reset_conversation",
         "chat_tag",
+        "chat_rename",
+        "section_marker",
     }
 )
+
+# What the model writes after ``nothing_to_do``, and nothing else, so the
+# backend's history ends on an assistant message rather than a tool result
+# (which a backend fills with its own placeholder). ``acp.end_token`` drops it
+# where the model's text enters Kiro Crew, so no surface ever shows it.
+QUIET_END_TOKEN = "(quiet)"
 
 # The MCP server name KiroCrew registers its own tools under (kiro-cli reports
 # it in ``_meta.kiro.mcpServerName``). The consumer honours a directive ONLY
@@ -78,6 +86,18 @@ DIRECTIVE_TOOLS: frozenset[str] = frozenset(
 # session directive. (A downstream fork adjusts this one constant to its own
 # server name.)
 CORE_MCP_SERVER = "kirocrew-core"
+
+#: A chapter break. Deliberately absent from ``RECALL_ROLES``, ``_QUESTION_RETIRING_ROLES``
+#: and ``_PROMPT_ROLES``.
+SECTION_MARKER_ROLE = "section_marker"
+
+
+def default_row_cls(role: str) -> str:
+    """The class a history row with no stored ``cls`` is drawn with: a marker is a rule, not a bubble."""
+    if role == SECTION_MARKER_ROLE:
+        return ""
+    return "msg msg-u" if role == "user" else "msg msg-a"
+
 
 # Marker begins a line; the remainder of that line is the compact-JSON payload
 # ``{"kind": <tool>, "args": {...}}``. Placed on its own trailing line after the
@@ -96,11 +116,14 @@ _SENTINEL = "[[KIROCREW_SESSION_DIRECTIVE]]"
 # another module would make that dependency invisible here.
 SENTINEL = _SENTINEL
 
-# The ACP tool-result parser truncates each output part at 4000 chars
-# (``acp/_dispatch_parts/tool_result_events.py`` ``str(text)[:4000]``). The marker is the TAIL of the
-# result, so an oversized payload loses the marker entirely — the effect would be
-# silently dropped after the model was told the request was made. Encode refuses
-# above this bound instead, leaving headroom under the transport cap.
+# The ACP layer cuts a joined tool result to :data:`MAX_TOOL_RESULT_CHARS` after
+# redaction (``acp/_dispatch_parts/tool_result_events.py``). The marker is the TAIL
+# of the result, so an oversized payload loses the marker entirely — the effect
+# would be silently dropped after the model was told the request was made. Encode
+# refuses above this bound instead, leaving headroom under the transport cap.
+# The bound covers the WHOLE result: the confirmation text, the marker and the
+# JSON payload, in which a non-ASCII character is escaped to six characters or
+# more. A tool that states a size for one argument states what is left after the rest.
 MAX_DIRECTIVE_CHARS = 3800
 
 # The ACP layer truncates a joined tool result to this many characters before the
@@ -171,11 +194,71 @@ def encode(kind: str, args: dict[str, Any], human: str) -> str:
     if len(out) > MAX_DIRECTIVE_CHARS:
         return tag_refusal(
             f"Error: {kind} arguments are too large to deliver "
-            f"({len(out)} chars, limit {MAX_DIRECTIVE_CHARS}). Shorten them "
-            "(e.g. a briefer message / fewer items) and call the tool again — "
+            f"({len(out)} chars, limit {MAX_DIRECTIVE_CHARS}). "
+            f"{_shorten_hint(args, len(out) - MAX_DIRECTIVE_CHARS)} — "
             "nothing was applied."
         )
     return out
+
+
+def _shorten_hint(args: dict[str, Any], over: int) -> str:
+    """Name the argument that costs the most and how much to cut from it.
+
+    The encoded total alone does not tell a caller how long an argument may be,
+    because the confirmation text, the marker and JSON escaping share the bound.
+    A request wrapped in one object (``monitor_update`` sends ``{"patch": {...}}``)
+    is described by that object's fields, which carry the caller's own names. A
+    text argument's cut is counted from its end at each character's encoded size
+    (:func:`_tail_cut`), so the figure is one the caller can make. A tool whose
+    confirmation text depends on the argument can need a little more:
+    ``monitor_start`` names the subject it infers from the message, so a cut that
+    changes it changes the confirmation too.
+    """
+    if len(args) == 1:
+        (inner,) = args.values()
+        if isinstance(inner, dict) and inner:
+            args = inner
+    sizes = {
+        name: len(json.dumps(value, separators=(",", ":"), default=str))
+        for name, value in args.items()
+    }
+    if not sizes:
+        return "Shorten them (e.g. a briefer message / fewer items) and call the tool again"
+    name = max(sizes, key=sizes.__getitem__)
+    value = args[name]
+    advice = (
+        "or move long text into a file and pass a short pointer to it, " "then call the tool again"
+    )
+    if not isinstance(value, str):
+        return (
+            f"The largest argument is `{name}`, and the request is {over} encoded "
+            f"characters over: shorten it, {advice}"
+        )
+    cut = _tail_cut(value, over)
+    if cut is None:
+        return (
+            f"The largest argument is `{name}` ({len(value)} chars), but removing all of "
+            f"it still leaves the request over: shorten the other arguments too, {advice}"
+        )
+    return (
+        f"The largest argument is `{name}` ({len(value)} chars): shorten it from the "
+        f"end by at least {cut} characters, {advice}"
+    )
+
+
+def _tail_cut(text: str, over: int) -> int | None:
+    """How many characters to drop from the end of *text* to remove *over* encoded ones.
+
+    Each character costs what :func:`encode`'s JSON makes of it: one for plain ASCII,
+    two for a quote, backslash or newline, six or more for a non-ASCII character.
+    ``None`` when dropping all of *text* removes too little.
+    """
+    removed = 0
+    for count, char in enumerate(reversed(text), start=1):
+        removed += len(json.dumps(char)) - 2
+        if removed >= over:
+            return count
+    return None
 
 
 def neutralize_markers(text: str) -> str:
@@ -491,6 +574,26 @@ def decode(text: str, expected_tool: str) -> dict[str, Any] | None:
     return args if isinstance(args, dict) else {}
 
 
+def deferred_call_arguments(raw_args: Any) -> dict | None:
+    """The arguments inside a Tool Search deferred-call envelope, else ``None``.
+
+    A backend that defers a tool runs it through its ``tool_call`` meta-tool, so
+    the frame's input is ``{"tool_id": "<server>::<tool>", "arguments": {...}}``
+    (``tool::<server>::<tool>`` under a resource-v2 tool loader) while the server
+    receives only ``{...}`` (measured on KAS, kiro-cli 2.27.1).
+    Only an envelope carrying nothing else besides ``_meta``, with an object
+    ``arguments``, counts. ``tool_id`` is no proof of which tool runs: a caller
+    that needs identity compares it with the call it resolved on its own.
+    """
+    if (
+        isinstance(raw_args, dict)
+        and set(raw_args) - {"_meta"} == {"tool_id", "arguments"}
+        and isinstance(raw_args["arguments"], dict)
+    ):
+        return raw_args["arguments"]
+    return None
+
+
 def event_input_digest(tool: str, raw_args: Any, server: str, name: str) -> str:
     """Select call arguments from an attributed ACP MCP envelope.
 
@@ -499,15 +602,12 @@ def event_input_digest(tool: str, raw_args: Any, server: str, name: str) -> str:
 
     - Codex wraps them beside the adapter-resolved server and tool; unwrap only
       when both match the independently attributed call.
-    - A Tool Search deferred call reaches the server through the backend's
-      ``tool_call`` meta-tool, so the frame's input is
-      ``{"tool_id": "<server>::<tool>", "arguments": {...}}`` while the server
-      receives only ``{...}``. Unwrap only when ``tool_id`` names the core server
-      and the very directive *tool* this call already resolved to, and the
-      envelope carries nothing else besides ``_meta``. Measured on KAS
-      (kiro-cli 2.27.1), whose frame carries no ``_meta.kiro`` identity, so
-      this branch is keyed on the envelope and *tool*, not on *server*/*name*,
-      and holds for any provider that emits the same envelope.
+    - A Tool Search deferred call (:func:`deferred_call_arguments`): unwrap only
+      when ``tool_id`` names the core server and the very directive *tool* this
+      call already resolved to, as ``kirocrew-core::<tool>`` or the resource-v2
+      ``tool::kirocrew-core::<tool>``. Its KAS frame carries no ``_meta.kiro``
+      identity, so this branch is keyed on the envelope and *tool*, not on
+      *server*/*name*, and holds for any provider that emits the same envelope.
 
     Never derive identity from this input: the resolved *tool* is the gate, and
     the envelope only selects which arguments to hash.
@@ -521,13 +621,11 @@ def event_input_digest(tool: str, raw_args: Any, server: str, name: str) -> str:
         and isinstance(raw_args.get("arguments"), dict)
     ):
         raw_args = raw_args["arguments"]
-    elif (
-        isinstance(raw_args, dict)
-        and set(raw_args) - {"_meta"} == {"tool_id", "arguments"}
-        and raw_args.get("tool_id") == f"{CORE_MCP_SERVER}::{tool}"
-        and isinstance(raw_args.get("arguments"), dict)
-    ):
-        raw_args = raw_args["arguments"]
+    else:
+        inner = deferred_call_arguments(raw_args)
+        core_id = f"{CORE_MCP_SERVER}::{tool}"
+        if inner is not None and raw_args["tool_id"] in (core_id, f"tool::{core_id}"):
+            raw_args = inner
     return call_input_digest(tool, raw_args)
 
 
@@ -535,7 +633,7 @@ def call_input_digest(tool: str, raw_args: Any) -> str:
     """Digest of a tool CALL's raw arguments -- the out-of-band SELECTOR.
 
     A directive tool's validated payload is parked on the gateway
-    (``dashboard.directive_queue``) and the turn's consumer claims it. The
+    (``kiro_crew.directive_queue``) and the turn's consumer claims it. The
     consumer cannot learn WHICH record to claim from the tool RESULT text, because
     that text is whatever the backend chose to put on
     the wire: KAS re-serialises the envelope (quotes escaped), copies the result
@@ -589,22 +687,27 @@ def call_input_digest(tool: str, raw_args: Any) -> str:
 #: Backend-authored display prefix on a tool-call title (kiro-cli, KAS).
 _RUNNING_PREFIX = "Running: "
 
+#: pi's ``mcp__<server>__`` prefix for :data:`CORE_MCP_SERVER`: pi writes every
+#: server character outside ``[A-Za-z0-9_]`` as ``_``, here the one ``-``.
+_PI_CORE_TOOL_PREFIX = f"mcp__{CORE_MCP_SERVER.replace('-', '_')}__"
 
-def directive_tool_from_call(mcp_server_name: str, tool_name: str, title: str) -> str:
+
+def directive_tool_from_call(
+    mcp_server_name: str, tool_name: str, title: str, *, claude_mcp_tool_name: str = ""
+) -> str:
     """The directive tool a tool CALL frame was for, or ``""`` -- the consumer's
     half of :func:`call_input_digest`'s ``tool`` argument.
 
     Trusted identity first: :func:`directive_tool_for` over the ``_meta.kiro``
-    pair (kiro-cli). A backend that emits none still names the tool on the
-    wire: kiro-agent's MCP wrapper (KAS) sets the ``tool_call`` title to
-    ``@<serverName>/<toolName>`` from its own tool config, and claude-agent-acp
-    (Claude) passes Claude's raw tool name ``mcp__<server>__<tool>`` through as
-    the title. opencode names an MCP tool ``<server>_<tool>`` with a SINGLE
-    underscore and emits no ``_meta.kiro`` at all, so for that harness the title
-    is the only identity a call carries (measured on 1.18.30 --
-    ``agent-host-contract.md`` section 9). Any of the three spellings with
-    ``kirocrew-core`` as the server resolves.
-    Anything else is ``""``, and a call with no resolvable tool records no digest.
+    pair (kiro-cli), then Claude's ``_meta.claudeCode.toolName`` stamp when
+    present. A built-in or a foreign server in that stamp resolves to ``""``.
+
+    The wire title is the fallback for frames without a stamp. KAS uses
+    ``@<serverName>/<toolName>``, older Claude frames use
+    ``mcp__<server>__<tool>``, pi uses that form with the server's ``-`` written
+    as ``_`` (``mcp__kirocrew_core__<tool>``), and opencode uses
+    ``<server>_<tool>`` with a single underscore. Each spelling must name a
+    directive on ``kirocrew-core``.
 
     *title* MUST be the frame's ``wire_title`` -- the backend's own field -- and
     never the display ``title``: ``acp/_dispatch.select_tool_title`` fills the
@@ -620,6 +723,11 @@ def directive_tool_from_call(mcp_server_name: str, tool_name: str, title: str) -
     resolved = directive_tool_for(mcp_server_name or "", tool_name or "")
     if resolved:
         return resolved
+    if claude_mcp_tool_name:
+        from kiro_crew.agent_sdk import claude_fused_mcp_tool
+
+        candidate = claude_fused_mcp_tool(claude_mcp_tool_name, CORE_MCP_SERVER, (CORE_MCP_SERVER,))
+        return candidate if candidate in DIRECTIVE_TOOLS else ""
     if not isinstance(title, str) or not title:
         return ""
     # kiro-cli and KAS both prefix a tool-call title with the backend's own
@@ -634,12 +742,13 @@ def directive_tool_from_call(mcp_server_name: str, tool_name: str, title: str) -
     if title.startswith(prefix):
         candidate = title[len(prefix) :].strip()
         return candidate if candidate in DIRECTIVE_TOOLS else ""
-    # Claude (claude-agent-acp): ``toolInfoFromToolUse`` has no MCP case, so the
-    # title is the raw Claude tool name, ``mcp__<server>__<tool>``. Same server
-    # check, spelled the way that adapter spells it; the server half is what a
-    # third-party server exposing a same-named tool fails.
+    # Legacy Claude wire title for frames without a name stamp.
     if title.startswith(f"mcp__{CORE_MCP_SERVER}__"):
         candidate = title[len(f"mcp__{CORE_MCP_SERVER}__") :].strip()
+        return candidate if candidate in DIRECTIVE_TOOLS else ""
+    # pi: pi-acp's MCP call frames carry no ``_meta``, so on them only this title names the tool.
+    if title.startswith(_PI_CORE_TOOL_PREFIX):
+        candidate = title[len(_PI_CORE_TOOL_PREFIX) :].strip()
         return candidate if candidate in DIRECTIVE_TOOLS else ""
     # opencode: ``<server>_<tool>``, joined by ONE underscore, and no
     # ``_meta.kiro`` anywhere -- so this is the only channel that names the tool.
@@ -753,6 +862,44 @@ def strip_marker(text: str) -> str:
     # Embedded: replace each marker + its payload in place; then the refusal tag.
     out = _replace_embedded_payloads(text)
     return out.replace(_SENTINEL, _DEFANGED).replace(_REFUSAL_SENTINEL, _DEFANGED)
+
+
+def strip_quoted_markers(text: str) -> str:
+    """Drop each line of a model's reply that is only a directive marker it quoted.
+
+    The model reads a directive tool's result with its marker, so a reply that
+    repeats the result carries the marker line too, where nothing reads it: the
+    effect was applied from the tool row. :func:`strip_marker` cuts from the
+    marker to the end, which here would drop the reply's own text after it, so
+    this drops just the lines that hold nothing else: a marker that reads as a
+    directive (:func:`_reads_as_marker`), or the refusal tag, wherever it sits, a
+    code block included. Sentinel bytes inside a sentence, a marker the model
+    rewrote, or code showing the constant, stay as written.
+    """
+    if _SENTINEL not in text and _REFUSAL_SENTINEL not in text:
+        return text
+    kept: list[str] = []
+    for line in text.split("\n"):
+        bare = line.strip()
+        if bare == _REFUSAL_SENTINEL or (bare.startswith(_SENTINEL) and _reads_as_marker(bare)):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def may_be_quoted_marker(line_start: str) -> bool:
+    """True while *line_start*, the first bytes of a streamed line, could still be
+    a line :func:`strip_quoted_markers` drops, so a stream holds it to its newline.
+
+    A line past :data:`MAX_TOOL_RESULT_CHARS` is not held any longer: no real
+    marker is that long (:func:`encode` caps one far below it), so the bound only
+    caps how much text waits.
+    """
+    bare = line_start.lstrip()
+    return len(line_start) <= MAX_TOOL_RESULT_CHARS and any(
+        sentinel.startswith(bare) or bare.startswith(sentinel)
+        for sentinel in (_SENTINEL, _REFUSAL_SENTINEL)
+    )
 
 
 def _payload_end(text: str, start: int) -> int:

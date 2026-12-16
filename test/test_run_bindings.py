@@ -4,7 +4,7 @@
 MCP notices and its tool-approval ladder, and binds every other member by name from five
 sibling owners: ``run_records``, ``run_lifecycle``, ``run_turn``, ``run_yields`` and
 ``run_start``. Each body is a module-level function whose first parameter is ``self`` (the
-two ``*_db`` members are bound through ``staticmethod``), so ``bind_component_globals`` and
+``*_db`` members and ``_park_cause`` are bound through ``staticmethod``), so ``bind_component_globals`` and
 every test that reaches a member through the class see the code they always did. This file
 pins that contract:
 
@@ -48,6 +48,14 @@ from kiro_crew.subagent_manager.run import RunEventCoordinator
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_run_bindings")
 
+SHARED_BINDINGS_CHECKS = (
+    "the_member_set_is_the_frozen_inventory",
+    "the_resolution_scan_can_fail",
+    "nothing_else_in_src_imports_an_owner",
+    "the_test_tree_walk_reaches_every_collected_tree",
+    "leaf_test_scope_derives_this_file_as_a_corpus_gate",
+)
+
 _PACKAGE = "kiro_crew.subagent_manager"
 _RUN = f"{_PACKAGE}.run"
 _OWNERS = ("run_records", "run_lifecycle", "run_turn", "run_yields", "run_start")
@@ -60,12 +68,12 @@ _REPO_ROOT = _TEST_ROOT.parent
 _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_publish_identity": (
         "staticmethod",
-        "(agent_id: 'str', *, session_id: 'str' = '', provider: 'str' = '', cwd: 'str' = '', keep: 'bool | None' = None, conversation_key: 'str' = '') -> 'None'",
+        "(agent_id: 'str', *, session_id: 'str' = '', provider: 'str' = '', cwd: 'str' = '', keep: 'bool | None' = None, conversation_key: 'str' = '', codex_home: 'str' = '') -> 'None'",
         "subagent_persistence",
     ),
     "_remember_identity": (
         "staticmethod",
-        "(agent_id: 'str', *, session_id: 'str' = '', provider: 'str' = '', cwd: 'str' = '', keep: 'bool | None' = None, conversation_key: 'str' = '') -> 'None'",
+        "(agent_id: 'str', *, session_id: 'str' = '', provider: 'str' = '', cwd: 'str' = '', keep: 'bool | None' = None, conversation_key: 'str' = '', codex_home: 'str' = '') -> 'None'",
         "subagent_persistence",
     ),
     "_stop_in_progress": ("staticmethod", "(info: 'SubagentInfo') -> 'bool'", "run"),
@@ -99,6 +107,11 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, info: 'SubagentInfo', text: 'str') -> 'bool'",
         "run_records",
     ),
+    "_append_result_chunk_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo', text: 'str') -> 'bool'",
+        "run_records",
+    ),
     "_drain_state_writer_impl": (
         "coroutine",
         "(self, info: 'SubagentInfo', what: 'str', writer: \"'asyncio.Future[Any]'\", *, bound: 'float | None' = None) -> 'bool'",
@@ -109,6 +122,31 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, info: 'SubagentInfo', what: 'str', writer: \"'asyncio.Future[Any]'\") -> 'None'",
         "run_records",
     ),
+    "_write_tombstone_off_loop_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo', cause: 'str', *, leaked_process: 'bool' = False) -> 'None'",
+        "run_records",
+    ),
+    "_tombstone_landed_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo', writer: 'Any') -> 'None'",
+        "run_records",
+    ),
+    "_write_record_in_order_impl": (
+        "coroutine",
+        "(self, infos: \"'Iterable[SubagentInfo]'\", write: \"'Callable[..., Any]'\", /, *args: 'Any', **fields: 'Any') -> 'Any'",
+        "run_records",
+    ),
+    "_await_record_writer_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo') -> 'None'",
+        "run_records",
+    ),
+    "_await_spawn_record_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo') -> 'None'",
+        "run_records",
+    ),
     "_cap_unclaimed_result_impl": (
         "coroutine",
         "(self, info: 'SubagentInfo') -> 'None'",
@@ -116,7 +154,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     ),
     "_remember_identity_off_loop": (
         "coroutine",
-        "(self, info: 'SubagentInfo', *, session_id: 'str', provider: 'str', cwd: 'str' = '', keep: 'bool | None' = None, conversation_key: 'str' = '') -> 'None'",
+        "(self, info: 'SubagentInfo', *, session_id: 'str', provider: 'str', cwd: 'str' = '', keep: 'bool | None' = None, conversation_key: 'str' = '', codex_home: 'str' = '') -> 'None'",
         "run_records",
     ),
     "_await_identity_write": (
@@ -139,7 +177,12 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     ),
     "_record_reap_ending_impl": (
         "function",
-        "(self, info: 'SubagentInfo', unfinished: 'str') -> 'None'",
+        "(self, info: 'SubagentInfo', unfinished: 'str') -> \"'asyncio.Future[Any] | None'\"",
+        "run_lifecycle",
+    ),
+    "_leave_for_next_start_impl": (
+        "function",
+        "(self, info: 'SubagentInfo', *, stop_reason: 'str | None' = None) -> 'bool'",
         "run_lifecycle",
     ),
     "_run_impl": ("coroutine", "(self, info: 'SubagentInfo') -> 'None'", "run_lifecycle"),
@@ -178,6 +221,11 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "run",
     ),
     "_has_live_parent_followup_watcher": (
+        "function",
+        "(self, parent_session_key: 'str') -> 'bool'",
+        "run",
+    ),
+    "has_current_execution_for_impl": (
         "function",
         "(self, parent_session_key: 'str') -> 'bool'",
         "run",
@@ -221,7 +269,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_published_depth": ("function", "(self, parent_session_key: 'str') -> 'int'", "run"),
     "_publish_queue_depth": (
         "coroutine",
-        "(self, parent_session_key: 'str', depth: 'int', batch_id: 'str', *, forget_label: 'bool') -> 'None'",
+        "(self, parent_session_key: 'str', depth: 'int', batch_id: 'str') -> 'None'",
         "run",
     ),
     "_arm_queue_depth_retry": (
@@ -232,12 +280,21 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_fire_queue_depth_retry": ("function", "(self, parent_session_key: 'str') -> 'None'", "run"),
     "_disarm_queue_depth_retry": ("function", "(self, parent_session_key: 'str') -> 'None'", "run"),
     "_read_queue_depth": ("coroutine", "(self, parent_session_key: 'str') -> 'int | None'", "run"),
+    "_crew_tools_withheld_reason": (
+        "coroutine",
+        "(self, info: 'SubagentInfo', client: 'LLMProvider') -> 'str'",
+        "run",
+    ),
     "_warn_unusable_mcp_servers": (
         "function",
         "(self, info: 'SubagentInfo', client: 'LLMProvider') -> 'str'",
         "run",
     ),
-    "_spawn_mcp_notice": ("function", "(self, summary: 'str') -> 'str'", "run"),
+    "_spawn_mcp_notice": (
+        "function",
+        "(self, summary: 'str', withheld: 'str' = '') -> 'str'",
+        "run",
+    ),
     "_crew_log_approval_id": (
         "function",
         "(self, info: 'SubagentInfo', request_id: 'object') -> 'str'",
@@ -250,7 +307,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     ),
     "_permission_policy": (
         "function",
-        "(self, info: 'SubagentInfo', *, spec: 'Any', parent_policy: 'str', consult: 'Callable[[LLMEvent], object]', sel: 'Callable[[], Any]', log: '_logging.Logger') -> 'Policy'",
+        "(self, info: 'SubagentInfo', *, spec: 'Any', parent_policy: 'str', ask_key: 'str', consult: 'Callable[[LLMEvent], object]', sel: 'Callable[[], Any]', log: '_logging.Logger', parent_revoked: 'Callable[[], bool] | None' = None) -> 'Policy'",
         "run",
     ),
     "_run_inner_impl": (
@@ -274,6 +331,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "run_yields",
     ),
     "_withdraw_resume": ("function", "(self, info: \"'SubagentInfo'\") -> 'None'", "run_yields"),
+    "_release_dead_runtime_waits": ("function", "(self) -> 'None'", "run_yields"),
     "_yield_for_dependency_impl": (
         "coroutine",
         "(self, info: 'SubagentInfo', signal: 'Any') -> 'bool | None'",
@@ -291,9 +349,10 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     ),
     "_dependency_report_db": (
         "staticmethod",
-        "(coordinator: 'Any', store: 'Any', task_id: 'str', signal: 'Any', generation: 'int | None') -> 'Any'",
+        "(coordinator: 'Any', store: 'Any', task_id: 'str', signal: 'Any', generation: 'int | None', hold_rowless: 'bool' = False) -> 'Any'",
         "run_yields",
     ),
+    "_park_cause": ("staticmethod", "(signal: 'Any') -> 'str'", "run_yields"),
     "_dependency_verdict": (
         "coroutine",
         "(self, coordinator: \"'Any'\", info: \"'SubagentInfo'\", signal: \"'Any'\") -> \"'Any'\"",
@@ -319,6 +378,11 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, info: 'SubagentInfo', stop: 'Any', event: 'Any') -> 'str'",
         "run_yields",
     ),
+    "_shared_reap_echo": (
+        "function",
+        "(self, info: 'SubagentInfo', stop: 'Any') -> 'bool'",
+        "run_yields",
+    ),
     "_should_use_session_sharing_impl": (
         "function",
         "(self, info: 'SubagentInfo') -> 'bool'",
@@ -326,12 +390,27 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     ),
     "_sharing_plan_impl": (
         "function",
-        "(self, info: 'SubagentInfo', *, cfg: 'Any' = None, child_aws_profile: 'ResolvedAwsProfile | None' = None) -> '_SharingPlan'",
+        "(self, info: 'SubagentInfo', *, cfg: 'Any', child_aws_profile: 'ResolvedAwsProfile | None' = None, start_backend: 'str | None' = None, effort_dropped: 'bool' = False) -> '_SharingPlan'",
         "run_start",
     ),
     "_aws_profile_split_possible": (
         "function",
         "(self, info: 'SubagentInfo') -> 'bool'",
+        "run_start",
+    ),
+    "_aws_profile_rules_out_sharing": (
+        "function",
+        "(self, info: 'SubagentInfo', child_aws_profile: 'ResolvedAwsProfile | None') -> 'bool'",
+        "run_start",
+    ),
+    "_kas_shared_slot_taken": (
+        "function",
+        "(self, info: 'SubagentInfo') -> 'bool'",
+        "run_start",
+    ),
+    "_kas_shared_places_left": (
+        "function",
+        "(self, info: 'SubagentInfo', *, admitted: 'bool') -> 'int | None'",
         "run_start",
     ),
     "_resolve_child_aws_profile": (
@@ -421,9 +500,7 @@ def _bound() -> list[str]:
     return sorted(name for name, (_k, _s, holder) in _MEMBERS.items() if holder in _OWNERS)
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the binding.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_kind_reader_tells_each_kind_apart() -> None:
@@ -439,10 +516,6 @@ def test_the_kind_reader_tells_each_kind_apart() -> None:
         "staticmethod",
         "data",
     )
-
-
-def test_the_member_set_is_the_frozen_inventory() -> None:
-    assert sorted(_members()) == sorted(_MEMBERS)
 
 
 @pytest.mark.parametrize("name", sorted(_MEMBERS))
@@ -491,9 +564,7 @@ def test_no_owner_keeps_a_function_the_class_does_not_bind(owner: str) -> None:
     assert unbound == []
 
 
-# --------------------------------------------------------------------------- #
 # Where each member's globals come from.
-# --------------------------------------------------------------------------- #
 
 
 def _global_loads(code: CodeType) -> set[str]:
@@ -518,13 +589,6 @@ def _unresolved(function: FunctionType) -> list[str]:
     )
 
 
-def test_the_resolution_scan_can_fail() -> None:
-    def reads_a_missing_global(self: object) -> object:
-        return _a_name_no_module_binds  # type: ignore[name-defined]  # noqa: F821
-
-    assert _unresolved(reads_a_missing_global) == ["_a_name_no_module_binds"]
-
-
 @pytest.mark.parametrize("name", sorted(n for n in _MEMBERS if n.endswith("_impl")))
 def test_an_impl_member_runs_on_the_subagent_globals(name: str) -> None:
     rebound = _function(_members()[name])
@@ -539,9 +603,7 @@ def test_a_plain_member_runs_on_its_owner_globals(name: str) -> None:
     assert _unresolved(function) == []
 
 
-# --------------------------------------------------------------------------- #
 # Constructs that only work inside a class body.
-# --------------------------------------------------------------------------- #
 
 
 def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
@@ -587,9 +649,7 @@ def test_no_bound_function_needs_its_class_body(owner: str) -> None:
     assert [c for fn in functions for c in _class_only_constructs(fn)] == []
 
 
-# --------------------------------------------------------------------------- #
 # Owners never import run.py, and only run.py imports an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _runtime_imports(tree: ast.Module) -> set[str]:
@@ -680,13 +740,7 @@ def test_the_owner_importer_scan_can_fail(tmp_path: Path) -> None:
     ]
 
 
-def test_nothing_else_in_src_imports_an_owner() -> None:
-    assert _owner_importers(_REPO_ROOT / "src") == []
-
-
-# --------------------------------------------------------------------------- #
 # Each owner names the manager fields it writes and reads.
-# --------------------------------------------------------------------------- #
 
 _MUTATORS = frozenset(
     {"pop", "add", "discard", "setdefault", "append", "clear", "update", "remove"}
@@ -797,19 +851,19 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert read - unscanned <= _listed(doc, "Reads")
 
 
-# --------------------------------------------------------------------------- #
 # No name a test patches through run.py is read by an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
-    """The root conftest, ``test/`` and the builtin apps' test modules and conftests."""
+    """The root conftest, ``test/``, and the test modules and conftests of the builtin apps
+    and the crew image."""
     files = [_REPO_ROOT / "conftest.py", *sorted(_TEST_ROOT.rglob("*.py"))]
-    builtins_root = _REPO_ROOT / "src" / "kiro_crew" / "apps" / "builtins"
-    for path in sorted(builtins_root.rglob("*.py")):
-        rel = path.relative_to(builtins_root).as_posix()
-        if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-            files.append(path)
+    for tree in (("apps", "builtins"), ("crew_image",)):
+        tree_root = _REPO_ROOT.joinpath("src", "kiro_crew", *tree)
+        for path in sorted(tree_root.rglob("*.py")):
+            rel = path.relative_to(tree_root).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
+                files.append(path)
     return files
 
 
@@ -847,14 +901,6 @@ def _reach_gaps(patched: set[str], reads: dict[str, set[str]]) -> list[str]:
     return sorted(f"{owner}.{name}" for owner, names in reads.items() for name in patched & names)
 
 
-def test_the_test_tree_walk_reaches_every_collected_tree() -> None:
-    files = _test_tree_files()
-    assert Path(__file__).resolve() in files
-    assert _REPO_ROOT / "conftest.py" in files
-    assert any("/apps/builtins/" in path.as_posix() for path in files)
-    assert len(files) > 1000
-
-
 def test_the_corpus_patches_names_through_run() -> None:
     # Non-vacuity: the scan finds the seams the run module is known to serve.
     assert {"_QUEUE_DEPTH_RETRY_SECS", "permission_pre_tool_block"} <= _corpus_patched_names()
@@ -882,13 +928,3 @@ def test_the_reach_scan_can_fail(tmp_path: Path) -> None:
         f"{_PACKAGE}.run_start.ResolvedAwsProfile",
         f"{_PACKAGE}.run_yields._logging",
     ]
-
-
-def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """It reads the whole test tree, so a leaf-only diff must still run it."""
-    monkeypatch.syspath_prepend(str(_REPO_ROOT / "scripts"))
-    leaf_test_scope = importlib.import_module("leaf_test_scope")
-    rel = Path(__file__).resolve().relative_to(_REPO_ROOT).as_posix()
-    assert rel in leaf_test_scope.corpus_gates(_REPO_ROOT)

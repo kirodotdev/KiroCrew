@@ -1,14 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import { triggerCronRefresh } from '../store/dashboardSlice'
 import SchedulePage from '../pages/SchedulePage'
 import { SCHEDULE_PRESETS, PRESET_CATEGORIES } from '../utils/schedulePresets'
 import type { CronJob } from '../types'
+import { i18next } from '../i18n/all'
 
-// Covers the arm -> confirm -> delete -> revert state machine. This logic is on
-// a destructive, irreversible action and had two real bugs (premature button
-// re-enable before await load(), and confirmDeleteId not resetting on a failed
-// delete) -- these tests lock in both fixes.
+// Covers the row delete: ⋯ menu -> confirm dialog -> delete. This is a
+// destructive, irreversible action: nothing may be deleted before the dialog's
+// confirm, and a failed delete must release the row's in-flight lock.
 
 const mkJob = (overrides: Partial<CronJob> = {}): CronJob => ({
   id: 'job-1',
@@ -22,6 +23,7 @@ const mkJob = (overrides: Partial<CronJob> = {}): CronJob => ({
 vi.mock('../api/client', () => ({
   api: {
     crons: vi.fn(),
+    cron: vi.fn(),
     cronFolders: vi.fn().mockResolvedValue([]),
     deleteCron: vi.fn(),
     batchDeleteCron: vi.fn(),
@@ -49,6 +51,26 @@ vi.mock('../api/client', () => ({
 const openGallery = async () => {
   fireEvent.keyDown(screen.getByLabelText('Browse schedule templates'), { key: 'Enter' })
   fireEvent.click(await screen.findByText('Browse all templates'))
+}
+
+// Bulk Delete lives in the batch bar's Actions menu (Radix needs keyboard-open in jsdom).
+const openBatchMenu = () =>
+  fireEvent.keyDown(screen.getByLabelText('Actions for the checked jobs'), { key: 'Enter' })
+const clickBulkDelete = async (name: RegExp) => {
+  openBatchMenu()
+  fireEvent.click(await screen.findByRole('menuitem', { name }))
+}
+
+// A row's Delete is the last item of its ⋯ menu (Radix needs keyboard-open in
+// jsdom) and confirms in a dialog named after the job.
+const openRowMenu = (name: string) => {
+  const row = screen.getByText(name).closest('tr')!
+  fireEvent.keyDown(within(row).getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+}
+const chooseRowDelete = async (name: string) => {
+  openRowMenu(name)
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+  return screen.findByRole('dialog', { name: `Delete “${name}”?` })
 }
 
 describe('SchedulePage next-run ordering', () => {
@@ -86,48 +108,34 @@ describe('SchedulePage next-run ordering', () => {
   })
 })
 
-describe('SchedulePage delete button state machine', () => {
+describe('SchedulePage row delete', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('arms on first click, deletes on second click', async () => {
+  it('asks in a confirm dialog and deletes only on its confirm', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob()] })
     vi.mocked(api).deleteCron.mockResolvedValue({})
 
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
+    // No inline row Delete: it is the last item of the ⋯ menu.
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
 
-    const deleteBtn = screen.getByRole('button', { name: 'Delete' })
+    const dialog = await chooseRowDelete('Nightly report')
+    expect(within(dialog).getByText(
+      'This will permanently remove the scheduled job. This action cannot be undone.',
+    )).toBeInTheDocument()
     expect(api.deleteCron).not.toHaveBeenCalled()
 
-    // First click arms the row -- button swaps to a self-explanatory label, no
-    // API call yet. The VISIBLE label must state the action (confirm_delete_job
-    // -> "Delete?"), because the title tooltip is hover-only and does not
-    // exist on touch (#4120). It is also the accessible name -- deliberately no
-    // aria-label, which would override the label a sighted user reads and
-    // break WCAG 2.5.3 (Label in Name). A bare "Confirm" must be gone.
-    fireEvent.click(deleteBtn)
-    const armed = await screen.findByRole('button', { name: 'Delete?' })
-    expect(armed).toHaveTextContent('Delete?')
-    expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument()
-    // The hover tooltip stays as a redundant pointer affordance.
-    expect(armed).toHaveAttribute('title', 'Click again to confirm')
-    expect(armed).not.toHaveAttribute('aria-label')
-    expect(api.deleteCron).not.toHaveBeenCalled()
-
-    // After delete, refresh the list to empty so the row disappears.
     vi.mocked(api).crons.mockResolvedValue({ jobs: [] })
-
-    // Second click (the armed "Delete?") actually deletes -- and only the
-    // second: the machine still requires two clicks (guarded above by the
-    // not.toHaveBeenCalled() after the first).
-    fireEvent.click(armed)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete job' }))
     await waitFor(() => expect(api.deleteCron).toHaveBeenCalledWith('job-1'))
+    expect(api.deleteCron).toHaveBeenCalledTimes(1)
   })
 
-  it('reverts confirm state back to Delete if the delete call fails', async () => {
+  it('a failed delete shows the row error and leaves the row deletable', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob()] })
     vi.mocked(api).deleteCron.mockRejectedValue(new Error('boom'))
@@ -135,69 +143,45 @@ describe('SchedulePage delete button state machine', () => {
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
-    const confirmBtn = await screen.findByRole('button', { name: 'Delete?' })
-    fireEvent.click(confirmBtn)
+    const dialog = await chooseRowDelete('Nightly report')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete job' }))
 
-    await waitFor(() => expect(api.deleteCron).toHaveBeenCalled())
-    // Even on failure, the button must revert out of the armed state --
-    // otherwise the row stays stuck with no way to re-arm.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument())
-    expect(screen.getByText(/boom/)).toBeInTheDocument()
+    await waitFor(() => expect(api.deleteCron).toHaveBeenCalledWith('job-1'))
+    expect(await screen.findByTestId('schedule-job-action-error')).toHaveTextContent('boom')
+    // The in-flight lock is released, or the row stays stuck with no way to retry.
+    const row = screen.getByText('Nightly report').closest('tr')!
+    await waitFor(() => expect(row).not.toHaveAttribute('aria-busy'))
+    openRowMenu('Nightly report')
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).not.toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('auto-reverts the armed state after the timeout if not confirmed', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+  it('cancelling the confirm dialog deletes nothing', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob()] })
 
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
-    expect(await screen.findByRole('button', { name: 'Delete?' })).toBeInTheDocument()
-
-    await vi.advanceTimersByTimeAsync(3100)
-
-    // Back to the disarmed state: plain "Delete" label, armed label gone.
-    expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Delete?' })).not.toBeInTheDocument()
+    const dialog = await chooseRowDelete('Nightly report')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(api.deleteCron).not.toHaveBeenCalled()
-    vi.useRealTimers()
   })
 
-  it('arming a different row disarms the previously armed row', async () => {
+  it('the confirm dialog names, and deletes, the row it was opened from', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
       jobs: [mkJob({ id: 'job-1', name: 'Nightly report' }), mkJob({ id: 'job-2', name: 'Weekly digest' })],
     })
+    vi.mocked(api).deleteCron.mockResolvedValue({})
 
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
 
-    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' })
-    fireEvent.click(deleteButtons[0])
-    expect(await screen.findByRole('button', { name: 'Delete?' })).toBeInTheDocument()
-
-    // Arming row 2 must disarm row 1 -- only one row confirmable at a time.
-    // The armed label is identical across rows (the aria-label that once named
-    // the job would break WCAG 2.5.3), so scope by row container to assert
-    // WHICH row is armed -- a bare count of 1 would also pass in the inverted
-    // failure mode where row 1 stayed armed and row 2 never armed.
-    const remainingDeleteButtons = screen.getAllByRole('button', { name: 'Delete' })
-    fireEvent.click(remainingDeleteButtons[remainingDeleteButtons.length - 1])
-
-    const rowOf = (name: string) => {
-      const tr = screen.getByText(name).closest('tr')
-      if (!tr) throw new Error(`no row for ${name}`)
-      return within(tr)
-    }
-    await waitFor(() => {
-      expect(rowOf('Weekly digest').getByRole('button', { name: 'Delete?' })).toBeInTheDocument()
-    })
-    expect(rowOf('Nightly report').queryByRole('button', { name: 'Delete?' })).not.toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: 'Delete?' })).toHaveLength(1)
-    expect(api.deleteCron).not.toHaveBeenCalled()
+    const dialog = await chooseRowDelete('Weekly digest')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete job' }))
+    await waitFor(() => expect(api.deleteCron).toHaveBeenCalledWith('job-2'))
+    expect(api.deleteCron).not.toHaveBeenCalledWith('job-1')
   })
 })
 
@@ -225,7 +209,7 @@ describe('SchedulePage batch select + bulk delete', () => {
     expect(screen.getByText('2 selected')).toBeInTheDocument()
 
     // Open the confirm modal — the delete button is disarmed until "delete" is typed.
-    fireEvent.click(screen.getByRole('button', { name: /Delete 2 selected/ }))
+    await clickBulkDelete(/Delete 2 selected/)
     const modal = await screen.findByRole('dialog')
     expect(modal).toBeInTheDocument()
     const armBtn = screen.getByRole('button', { name: 'Delete 2' })
@@ -252,7 +236,7 @@ describe('SchedulePage batch select + bulk delete', () => {
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Nightly report' }))
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Weekly digest' }))
-    fireEvent.click(screen.getByRole('button', { name: /Delete 2 selected/ }))
+    await clickBulkDelete(/Delete 2 selected/)
     await screen.findByRole('dialog')
     fireEvent.change(screen.getByLabelText(/Type/, { selector: 'input' }), { target: { value: 'delete' } })
 
@@ -618,7 +602,7 @@ describe('SchedulePage job detail dialog', () => {
     expect(await screen.findByDisplayValue('Nightly report')).toBeInTheDocument()
   })
 
-  it('?job=<id> opens that job\'s detail once the list loads (the Crewmate Profile link)', async () => {
+  it('?job=<id> opens that job\'s detail once the list loads (the Mate Profile link)', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob({ id: 'job-7', name: 'Linked job' })] })
 
@@ -640,6 +624,32 @@ describe('SchedulePage job detail dialog', () => {
 
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
     expect(await screen.findByDisplayValue('Linked job')).toBeInTheDocument()
+  })
+
+  it('?job=<id>&tab=logs opens that job on its run log', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob({ id: 'job-7', name: 'Linked job' })] })
+
+    renderWithProviders(<SchedulePage />, { route: '/schedule?job=job-7&tab=logs' })
+    const dialog = await screen.findByRole('dialog')
+    // The Logs view replaces the form, so the name field is not on screen.
+    await waitFor(() => expect(within(dialog).queryByDisplayValue('Linked job')).not.toBeInTheDocument())
+    expect(within(dialog).getByRole('button', { name: /Save/ })).toBeDisabled()
+  })
+
+  it('labels a job Kiro Crew paused after failures apart from one the user paused', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [
+      mkJob({ id: 'auto', name: 'Auto stopped', enabled: false, user_paused: false, last_status: 'error', consecutive_failures: 5 }),
+      mkJob({ id: 'mine', name: 'Paused by me', enabled: false, user_paused: true, last_status: 'error', consecutive_failures: 1 }),
+    ] })
+
+    renderWithProviders(<SchedulePage />)
+    const autoRow = (await screen.findByText('Auto stopped')).closest('tr')!
+    expect(within(autoRow).getByText('Paused after 5 failures')).toBeInTheDocument()
+    const mineRow = screen.getByText('Paused by me').closest('tr')!
+    expect(within(mineRow).getByText('Paused')).toBeInTheDocument()
+    expect(within(mineRow).queryByText(/Paused after/)).not.toBeInTheDocument()
   })
 
   it('?job=<unknown id> lands on the list with no dialog', async () => {
@@ -696,7 +706,9 @@ describe('SchedulePage failed-job error surface', () => {
     // state the badge flags.
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
-      jobs: [mkJob({ last_status: 'error', last_error: 'boom: exit 1', last_result: 'ran ok' })],
+      // A last run, so the row renders its "Failed" line: the line must not
+      // carry the error either.
+      jobs: [mkJob({ last_status: 'error', last_error: 'boom: exit 1', last_result: 'ran ok', last_run_ts: 1_700_000_000 })],
     })
 
     renderWithProviders(<SchedulePage />)
@@ -710,14 +722,13 @@ describe('SchedulePage failed-job error surface', () => {
   it('a row that did NOT fail still carries its output in the title', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
-      jobs: [mkJob({ last_status: 'ok', last_result: 'ran ok' })],
+      jobs: [mkJob({ last_status: 'ok', last_result: 'ran ok', last_run_ts: 1_700_000_000 })],
     })
 
     renderWithProviders(<SchedulePage />)
     await screen.findByText('Nightly report')
 
-    const titles = (Array.from(document.querySelectorAll('[title]')) as HTMLElement[]).map(el => el.title)
-    expect(titles.some(t => t.includes('ran ok'))).toBe(true)
+    expect(screen.getByText(/^Last run /)).toHaveAttribute('title', 'ran ok')
   })
 
   it('a failed COMMAND job shows its error in the detail dialog, not only on hover', async () => {
@@ -744,5 +755,230 @@ describe('SchedulePage failed-job error surface', () => {
     fireEvent.click(await screen.findByText('Nightly report'))
 
     expect(await screen.findByText('12 files copied')).toBeInTheDocument()
+  })
+
+  it('the detail dialog shows the whole last output, read for the job, not the list preview', async () => {
+    // GET /api/crons cuts a long result to a preview; GET /api/crons/{id} carries it whole.
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob({ last_status: 'ok', last_result: 'first lines' })],
+    })
+    vi.mocked(api).cron.mockResolvedValueOnce(mkJob({ last_status: 'ok', last_result: 'first lines and the rest' }))
+
+    renderWithProviders(<SchedulePage />)
+    fireEvent.click(await screen.findByText('Nightly report'))
+
+    expect(await screen.findByText('first lines and the rest')).toBeInTheDocument()
+    expect(api.cron).toHaveBeenCalledWith('job-1')
+  })
+
+  it('a failed read of the whole text says so and keeps the preview', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob({ last_status: 'ok', last_result: 'first lines' })],
+    })
+    vi.mocked(api).cron.mockRejectedValueOnce(new Error('job not found'))
+
+    const { queryClient } = renderWithProviders(<SchedulePage />)
+    fireEvent.click(await screen.findByText('Nightly report'))
+
+    const notice = await screen.findByTestId('schedule-job-full-text-error')
+    expect(notice).toHaveTextContent("Couldn't load the full text of the last run, so the text below may be cut short.")
+    expect(notice).not.toHaveTextContent('job not found')
+    expect(screen.getByTestId('schedule-job-last-output')).toHaveTextContent('first lines')
+
+    vi.mocked(api).cron.mockResolvedValueOnce(mkJob({ last_status: 'ok', last_result: 'first lines and the rest' }))
+    await act(() => queryClient.invalidateQueries({ queryKey: ['crons'] }))
+    expect(await screen.findByText('first lines and the rest')).toBeInTheDocument()
+    expect(screen.queryByTestId('schedule-job-full-text-error')).not.toBeInTheDocument()
+  })
+
+  it("a failed re-read after a new run shows that run's output, not the earlier run kept in the cache", async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob({ last_status: 'error', last_error: 'boom', last_run_ts: 100 })],
+    })
+    vi.mocked(api).cron.mockResolvedValueOnce(mkJob({ last_status: 'error', last_error: 'boom, whole traceback', last_run_ts: 100 }))
+    const { store, queryClient } = renderWithProviders(<SchedulePage />)
+    fireEvent.click(await screen.findByText('Nightly report'))
+    await waitFor(() => expect(screen.getByTestId('schedule-job-last-error')).toHaveTextContent('boom, whole traceback'))
+
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob({ last_status: 'ok', last_result: 'ran fine', last_run_ts: 200 })],
+    })
+    vi.mocked(api).cron.mockRejectedValueOnce(new Error('read failed'))
+    act(() => { store.dispatch(triggerCronRefresh()) })
+    await act(() => queryClient.invalidateQueries({ queryKey: ['crons'] }))
+
+    await screen.findByTestId('schedule-job-full-text-error')
+    expect(screen.getByTestId('schedule-job-last-output')).toHaveTextContent('ran fine')
+    expect(screen.queryByTestId('schedule-job-last-error')).not.toBeInTheDocument()
+  })
+
+  it('the failed-run traceback surface is not clipped to the 200px sliver', async () => {
+    // #21061: the detail dialog is `max-h-[86vh]` with its own scrolling body,
+    // and the Last Error notice sat under a fixed `max-h-[200px]`, so a
+    // multi-line traceback rendered as a ~200px window that collapsed to a
+    // one- or two-line sliver when the dialog scrolled -- exactly the line
+    // naming the failure fell off. Both run surfaces carry the taller
+    // viewport-relative cap instead.
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob({
+        command: 'backup.sh',
+        last_status: 'error',
+        last_error: 'Traceback (most recent call last):\n  File "daily_report.py", line 42, in run\nConnectionError: Max retries exceeded',
+      })],
+    })
+
+    renderWithProviders(<SchedulePage />)
+    fireEvent.click(await screen.findByText('Nightly report'))
+
+    const notice = await screen.findByTestId('schedule-job-last-error')
+    expect(notice.className).toContain('max-h-[min(45vh,420px)]')
+    expect(notice.className).not.toContain('max-h-[200px]')
+  })
+
+  it('the successful-run output surface is not clipped to the 200px sliver', async () => {
+    // Same cap as the Last Error notice (#21061): a long `last_result` on a
+    // succeeded job lost all but ~200px to the inner scrollbar too.
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob({ command: 'backup.sh', last_status: 'ok', last_result: '12 files copied' })],
+    })
+
+    renderWithProviders(<SchedulePage />)
+    fireEvent.click(await screen.findByText('Nightly report'))
+
+    const pre = (await screen.findByText('12 files copied')).closest('pre')
+    expect(pre).not.toBeNull()
+    expect(pre!.className).toContain('max-h-[min(45vh,420px)]')
+    expect(pre!.className).toContain('shrink-0')
+    expect(pre!.className).not.toContain('max-h-[200px]')
+  })
+
+})
+
+describe('SchedulePage translated labels', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  afterEach(async () => {
+    // The test's tree is still mounted here, and a dialog's ErrorNotice
+    // subscribes to language switches, so the reset re-renders it: run it in act.
+    await act(async () => { await i18next.changeLanguage('en') })
+  })
+
+  it('names the job dialog tabs in the active language', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob()] })
+    await i18next.changeLanguage('de')
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
+    fireEvent.click(screen.getByText('Nightly report'))
+    const dialog = await screen.findByRole('dialog')
+
+    // The tab row may collapse to a menu at this width; open it if it did.
+    const toggle = within(dialog).queryByRole('button', { name: 'Details', expanded: false })
+    if (toggle) fireEvent.click(toggle)
+    expect(within(dialog).getByRole('radio', { name: 'Protokolle' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('radio', { name: 'Logs' })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [1, 'Delete 1 selected job'],
+    [2, 'Delete 2 selected jobs'],
+  ])('titles the bulk Delete button with a real plural for %i selected', async (n, title) => {
+    const { api } = await import('../api/client')
+    const jobs = [mkJob({ id: 'job-1', name: 'Nightly report' }), mkJob({ id: 'job-2', name: 'Weekly digest' })]
+    vi.mocked(api).crons.mockResolvedValue({ jobs })
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
+    for (const job of jobs.slice(0, n)) {
+      fireEvent.click(screen.getByRole('checkbox', { name: `Select ${job.name}` }))
+    }
+
+    openBatchMenu()
+    expect(await screen.findByTitle(title)).toBeInTheDocument()
+  })
+
+  it('titles the bulk Delete button in the active language', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob()] })
+    await i18next.changeLanguage('de')
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
+    const row = screen.getByText('Nightly report').closest('tr')!
+    fireEvent.click(within(row).getByRole('checkbox'))
+
+    fireEvent.keyDown(screen.getByRole('button', { name: i18next.t('pages.schedulePage.batchActions.actions_for_selected') }), { key: 'Enter' })
+    expect(await screen.findByTitle('1 ausgewählten Job löschen')).toBeInTheDocument()
+  })
+
+  // Japanese puts the count and the verb in a different order from English, so
+  // gluing translated fragments around the number read wrong ("2 選択済み",
+  // "選択されたジョブと その実行履歴…"). Each line must be one whole sentence.
+  it('renders the bulk-delete copy as whole sentences in Japanese', async () => {
+    const { api } = await import('../api/client')
+    const jobs = [mkJob({ id: 'job-1', name: 'Nightly report' }), mkJob({ id: 'job-2', name: 'Weekly digest' })]
+    vi.mocked(api).crons.mockResolvedValue({ jobs })
+    await i18next.changeLanguage('ja')
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
+    for (const name of ['Nightly report', 'Weekly digest']) {
+      fireEvent.click(within(screen.getByText(name).closest('tr')!).getByRole('checkbox'))
+    }
+
+    expect(screen.getByText('2 件選択済み')).toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole('button', { name: i18next.t('pages.schedulePage.batchActions.actions_for_selected') }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '選択した 2 件を削除' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('heading', { name: '2 件のスケジュール済みジョブを削除しますか？' })).toBeInTheDocument()
+    expect(within(dialog).getByText('選択したジョブとその実行履歴を完全に削除します。この操作は取り消せません。')).toBeInTheDocument()
+    const label = dialog.querySelector('label[for="batch-delete-confirm"]')!
+    expect(label.textContent).toBe('確認するには delete と入力します')
+    expect(within(label as HTMLElement).getByText('delete').tagName).toBe('CODE')
+  })
+
+  it('describes one selected job in the singular, in English', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob()] })
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('Nightly report')).toBeInTheDocument())
+    fireEvent.click(within(screen.getByText('Nightly report').closest('tr')!).getByRole('checkbox'))
+    await clickBulkDelete(/^Delete 1 selected$/)
+    const dialog = await screen.findByRole('dialog')
+
+    expect(within(dialog).getByRole('heading', { name: 'Delete 1 scheduled job?' })).toBeInTheDocument()
+    expect(within(dialog).getByText(
+      'This permanently removes the selected job and its run history. This action cannot be undone.',
+    )).toBeInTheDocument()
+  })
+})
+
+describe('SchedulePage strict-schedule marker', () => {
+  beforeEach(() => { vi.clearAllMocks() })
+
+  it('marks a strict job row and leaves a non-strict row unmarked', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [
+      mkJob({ id: 'strict', name: 'Strict job', strict_schedule: true }),
+      mkJob({ id: 'loose', name: 'Loose job' }),
+    ] })
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('Strict job')).toBeInTheDocument())
+
+    const strictRow = screen.getByText('Strict job').closest('tr') as HTMLElement
+    const looseRow = screen.getByText('Loose job').closest('tr') as HTMLElement
+    const badge = within(strictRow).getByTestId('schedule-strict-badge')
+    expect(badge).toHaveTextContent('Exact time')
+    expect(within(looseRow).queryByTestId('schedule-strict-badge')).toBeNull()
   })
 })

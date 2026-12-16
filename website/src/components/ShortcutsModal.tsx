@@ -1,19 +1,31 @@
 import { savePrefExplicitly } from '../lib/uiPrefs'
-import { Fragment, useEffect, useState, useMemo } from 'react'
+import { safeGetItem } from '../utils/safeStorage'
+import { Fragment, useEffect, useRef, useState, useMemo } from 'react'
 import { X, Keyboard } from 'lucide-react'
-import { DEFAULT_SHORTCUTS, formatShortcut, formatChordCaps, resolveShortcutDef, SHORTCUT_GROUPS, shortcutGroupLabel, shortcutLabel, SHORTCUTS_ENABLED_KEY, SHORTCUTS_ENABLED_EVENT, IS_MAC, MAC_CTRL_DIGITS_KEY, type ShortcutDef } from '../hooks/useKeyboardShortcuts'
+import { DEFAULT_SHORTCUTS, formatShortcut, formatChordCaps, isMacPlatform, resolveShortcutDef, SHORTCUT_GROUPS, shortcutGroupLabel, shortcutLabel, SHORTCUTS_ENABLED_KEY, SHORTCUTS_ENABLED_EVENT, IS_MAC, MAC_CTRL_DIGITS_KEY, type ShortcutDef } from '../hooks/useKeyboardShortcuts'
 import { useQuickSearchShortcut } from '../hooks/useQuickSearchShortcut'
 import { usePanelToggleShortcuts } from '../hooks/usePanelToggleShortcuts'
-import { useGlobalHotkey } from '../hooks/useGlobalHotkey'
-import { formatQuickSearchKeys, formatChordKeys } from '../lib/quickSearchShortcut'
-import { PANEL_TOGGLE_IDS, TERMINAL_PANEL_TOGGLE_IDS, type PanelToggleId } from '../lib/panelToggleShortcuts'
-import { formatAcceleratorKeys } from '../lib/globalHotkey'
+import { canRecordGlobalHotkey, useGlobalHotkey } from '../hooks/useGlobalHotkey'
+import { chordReachable, formatQuickSearchKeys, formatChordKeys } from '../lib/quickSearchShortcut'
+import { PANEL_TOGGLE_IDS, TERMINAL_FOCUS_PANEL_TOGGLE_IDS, TERMINAL_PANEL_TOGGLE_IDS, type PanelToggleId } from '../lib/panelToggleShortcuts'
+import { formatAcceleratorKeys, type GlobalHotkeyInfo } from '../lib/globalHotkey'
 import { isElectron } from '../lib/electron'
+import { loadChatConfig } from '../pages/chat/ChatSettings'
 import { useTerminalEnabled } from '../utils/terminalRegistry'
 import { Toggle, SearchInput, FilteredEmpty } from './ui'
 import ErrorNotice from './ErrorNotice'
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
+import { useKeyboardLayout } from '../hooks/useNavShortcutHint'
+import { shortcutPlatform, useShortcutBindings } from '../hooks/useKeyboardShortcuts'
+import { matchShortcutEvent } from '../lib/shortcutRegistry'
 
 import { i18nT } from '../i18n/t'
+
+// Escape stays on the modal's own Escape-stack layer, which clears the search
+// before it closes, so the trap is wired with Escape off and a no-op in its place.
+const NO_ESCAPE = () => {}
 /**
  * Shortcut group ids + heading resolver, re-exported from the hook that owns
  * them.
@@ -42,9 +54,21 @@ export function Kbd({ children }: { children: string }) {
  * `saveError` carries the message the surface renders through `ErrorNotice`.
  */
 export function useShortcutPrefs() {
-  const [enabled, setEnabled] = useState(() => localStorage.getItem(SHORTCUTS_ENABLED_KEY) !== '0')
-  const [macCtrl, setMacCtrl] = useState(() => localStorage.getItem(MAC_CTRL_DIGITS_KEY) !== '0')
+  const [enabled, setEnabled] = useState(() => safeGetItem(SHORTCUTS_ENABLED_KEY) !== '0')
+  const [macCtrl, setMacCtrl] = useState(() => safeGetItem(MAC_CTRL_DIGITS_KEY) !== '0')
   const [saveError, setSaveError] = useState<string | null>(null)
+
+  // The other surface using this hook (the Alt+K modal opens over Settings →
+  // Shortcuts) saves through the same keys and fires the same event: re-read
+  // the stored values so both switches show what is stored.
+  useEffect(() => {
+    const onChange = () => {
+      setEnabled(safeGetItem(SHORTCUTS_ENABLED_KEY) !== '0')
+      setMacCtrl(safeGetItem(MAC_CTRL_DIGITS_KEY) !== '0')
+    }
+    window.addEventListener(SHORTCUTS_ENABLED_EVENT, onChange)
+    return () => window.removeEventListener(SHORTCUTS_ENABLED_EVENT, onChange)
+  }, [])
 
   const save = (key: string, v: boolean, apply: (v: boolean) => void) => {
     if (!savePrefExplicitly(key, v ? '1' : '0')) {
@@ -72,8 +96,13 @@ export function groupShortcuts(group: string, macCtrl: boolean): ShortcutDef[] {
   // handler never binds (see useInstanceShortcuts). Don't advertise a binding
   // the host environment will steal.
   if (group === 'remote-crews' && !isElectron) return []
+  // Only the plain message input indents a list line on Tab; with Style Markdown
+  // While Typing on, Tab leaves the editor, so the two Tab rows are not listed.
+  const chatCfg = loadChatConfig()
+  const tabIndents = !chatCfg.inlineMarkdown
   const out: ShortcutDef[] = []
   for (const s of DEFAULT_SHORTCUTS.filter(s => s.group === group)) {
+    if (!tabIndents && (s.id === 'list-indent' || s.id === 'list-outdent')) continue
     // When Mac user toggles back to Alt+digit, adjust the display
     if (IS_MAC && !macCtrl && s.id.startsWith('chat-') && s.ctrl) {
       out.push({ ...s, ctrl: false, alt: true })
@@ -108,8 +137,16 @@ export interface SecondaryChord {
 }
 
 export function displayChords(def: ShortcutDef): { primary: string[]; secondary: SecondaryChord[]; reservedInBrowser: boolean } {
+  const mac = isMacPlatform()
+  const aliases = (def.aliases ?? [])
+    .filter(a => chordReachable(a, mac))
+    .map(a => ({ caps: formatChordCaps(a, def.id) }))
+  // A chord no key of the user's layout can type is not advertised, so its alias
+  // leads: on Dvorak no key is `/`, and the shortcuts reference is Option/Alt+K.
+  if (!chordReachable(def, mac)) {
+    return { primary: aliases[0]?.caps ?? [], secondary: aliases.slice(1), reservedInBrowser: false }
+  }
   const primary = formatShortcut(def).split(' + ')
-  const aliases = (def.aliases ?? []).map(a => ({ caps: formatChordCaps(a, def.id) }))
   const reservedInBrowser = !!def.browserReserved && !isElectron
   if (reservedInBrowser && aliases.length > 0) {
     // No tooltip: the explainer renders inline directly under the last demoted
@@ -148,17 +185,39 @@ export function ShortcutGroupRows({ entries, hintClass }: { entries: readonly Sh
  * primary after an "or", muted. A legacy alias is just muted (it works too); a
  * browser-reserved chord demoted in a browser host carries an inline tag naming
  * where it works, because muted alone would read as "also works" there.
+ *
+ * Below `sm`, the row stacks a full-width label above its chords so narrow
+ * windows never squeeze a short label into a one-word column. From the `sm`
+ * breakpoint up the label does not shrink: when two full chords plus a tag
+ * outrun the row (reopen-chat in a browser host), the caps column wraps onto a
+ * second line while the short label stays on one. There it is also capped at
+ * 55% of the row. At every width, a combo never breaks: its keys stay together
+ * and the caps line breaks only between combos ("or" and a tag), never between
+ * "Alt" and "S". `tag` is a short muted note after the primary chord.
  */
-export function ShortcutRow({ label, keys, secondary }: { label: string; keys: string[]; secondary?: readonly SecondaryChord[] }) {
+export function ShortcutRow({ label, keys, secondary, status, tag }: { label: string; keys: string[]; secondary?: readonly SecondaryChord[]; status?: string; tag?: string }) {
   return (
-    <div className="flex items-center justify-between py-1.5 px-2 rounded-md hover:bg-bg-hover transition-colors">
-      <span className="text-[13px] text-text">{label}</span>
-      <span className="flex items-center gap-1 flex-wrap justify-end">
-        {keys.map((p, i) => <span key={i} className="flex items-center gap-1">{i > 0 && <span className="text-muted text-[11px]">+</span>}<Kbd>{p}</Kbd></span>)}
+    <div className="flex flex-col items-stretch justify-between gap-1 py-1.5 px-2 rounded-md hover:bg-bg-hover transition-colors sm:flex-row sm:items-center sm:gap-3">
+      <span className="w-full text-[13px] text-text sm:w-auto sm:shrink-0 sm:max-w-[55%]">{label}</span>
+      <span className="flex w-full items-center gap-1 flex-wrap justify-start sm:w-auto sm:justify-end">
+        {/* `status` renders muted text (e.g. "Off") in the value slot instead of
+            a Kbd cap, so a disabled shortcut does not read as a key literally
+            named "Off". It is mutually exclusive with `keys`. */}
+        {status
+          ? <span className="text-[12px] text-muted">{status}</span>
+          : (
+            <span data-testid="shortcut-combo" className="flex items-center gap-1 flex-nowrap">
+              {keys.map((p, i) => <span key={i} className="flex items-center gap-1">{i > 0 && <span className="text-muted text-[11px]">+</span>}<Kbd>{p}</Kbd></span>)}
+            </span>
+          )}
+        {/* A div for the same reason as the secondary tag below. */}
+        {tag && <div className="text-muted text-[10px] uppercase tracking-wider ml-1">{tag}</div>}
         {secondary?.map((sc, j) => (
-          <span key={j} className="flex items-center gap-1 opacity-60">
+          <span key={j} className="flex items-center gap-1 flex-wrap justify-start sm:justify-end opacity-60">
             <span className="text-muted text-[11px] mx-1">{i18nT('components.shortcutsModal.or')}</span>
-            {sc.caps.map((p, i) => <span key={i} className="flex items-center gap-1">{i > 0 && <span className="text-muted text-[11px]">+</span>}<Kbd>{p}</Kbd></span>)}
+            <span data-testid="shortcut-combo" className="flex items-center gap-1 flex-nowrap">
+              {sc.caps.map((p, i) => <span key={i} className="flex items-center gap-1">{i > 0 && <span className="text-muted text-[11px]">+</span>}<Kbd>{p}</Kbd></span>)}
+            </span>
             {/* A div, not a span: "or" and the tag are separate catalog units, and a
                 block element ends the inline text run so the i18n render gate never
                 sees them glued into one string (it is a flex item, so layout is the same). */}
@@ -201,16 +260,19 @@ export function KeyCapSequence({ caps, plus }: { caps: string[]; plus?: boolean 
  * useKeyboardShortcuts handler), so it is documented with this dedicated row.
  *
  * The caps reflect the user's configured preset live (edited in
- * Settings → Shortcuts): the primary gesture, plus the ⌘K / Ctrl+K alias in
- * `double-shift` mode where that alias stays active. A `custom` mode awaiting a
- * recorded chord shows the record prompt.
+ * Settings → Shortcuts). ⌘K / Ctrl+K is the primary gesture in `mod-k` mode and
+ * is no longer a cross-mode alias, so no extra "or ⌘K" is advertised in
+ * `double-shift` or `custom`. A `custom` mode awaiting a recorded chord shows
+ * the record prompt.
  */
 export function SearchEverywhereRow() {
   const { config } = useQuickSearchShortcut()
+  // Keycaps for the configured gesture (⌘K / Ctrl+K, double-Shift as ⇧⇧). This
+  // is a key legend, so it shows physical keys; the top-bar trigger separately
+  // spells double-Shift as the word "Double Shift" because that chip is prose,
+  // not a legend. The only change here vs. before the PR is that the ⌘K alias
+  // is no longer advertised in double-Shift mode (it no longer fires there).
   const caps = formatQuickSearchKeys(config)
-  // ⌘K / Ctrl+K stays live as an alias in double-shift mode (see
-  // useCommandPalette), so advertise it alongside the primary gesture.
-  const showAlias = config.mode === 'double-shift'
 
   return (
     <div className="flex items-center justify-between py-1.5 px-2 rounded-md hover:bg-bg-hover transition-colors">
@@ -220,14 +282,6 @@ export function SearchEverywhereRow() {
           <KeyCapSequence caps={caps} plus={config.mode !== 'double-shift'} />
         ) : (
           <span className="text-muted text-[11px]">{i18nT('pages.settings.shortcutsPanel.record_prompt')}</span>
-        )}
-        {showAlias && (
-          <>
-            <span className="text-muted text-[11px] mx-1">{i18nT('components.shortcutsModal.or')}</span>
-            <Kbd>{IS_MAC ? '⌘' : 'Ctrl'}</Kbd>
-            <span className="text-muted text-[11px]">+</span>
-            <Kbd>{i18nT('components.shortcutsModal.k')}</Kbd>
-          </>
         )}
       </span>
     </div>
@@ -255,6 +309,15 @@ export function shortcutsHelpText(): string {
   return shortcutsHelpChords().map(caps => caps.join(sep)).join(` ${i18nT('components.shortcutsModal.or')} `)
 }
 
+/** The chord the shortcuts reference leads with for `id`, as one display
+ *  string, or `''` when the id is unbound. In a browser host a browser-reserved
+ *  chord yields its alias, which is the one that works there. */
+export function primaryChordText(id: string): string {
+  const def = resolveShortcutDef(id)
+  if (!def) return ''
+  return displayChords(def).primary.join(IS_MAC ? '' : ' + ')
+}
+
 /**
  * Catalog KEY for each panel-toggle's display label. Kept beside the shortcut
  * display surfaces (not in the pure `panelToggleShortcuts` lib, which carries no
@@ -268,6 +331,16 @@ export const PANEL_TOGGLE_LABEL_KEY: Record<PanelToggleId, string> = {
   'terminal': 'hooks.useKeyboardShortcuts.toggle_terminal',
   // Reuses the terminal panel's own "+" button label, so every locale already has it.
   'terminal-new': 'components.bottomTerminalPanel.new_terminal',
+  // Reuses the tab's own × label, for the same reason.
+  'terminal-close': 'components.bottomTerminalPanel.close_terminal',
+  'terminal-prev': 'hooks.useKeyboardShortcuts.previous_terminal',
+  'terminal-next': 'hooks.useKeyboardShortcuts.next_terminal',
+  'side-terminal': 'hooks.useKeyboardShortcuts.toggle_side_terminal',
+  'stop-turn': 'hooks.useKeyboardShortcuts.stop_reply',
+  'recent-day': 'hooks.useKeyboardShortcuts.recent_filter_day',
+  'recent-week': 'hooks.useKeyboardShortcuts.recent_filter_week',
+  'recent-off': 'hooks.useKeyboardShortcuts.recent_filter_off',
+  'terminal-clear': 'hooks.useKeyboardShortcuts.clear_terminal',
 }
 
 /**
@@ -290,8 +363,17 @@ export function PanelToggleRows({ ids }: { ids: PanelToggleId[] }) {
             {/* A div, not a span: the label and the "Not set" state are separate
                 catalog units; a block label ends the inline text run so the i18n
                 render gate never sees them joined into one string. */}
-            <div className="text-[13px] text-text">{i18nT(PANEL_TOGGLE_LABEL_KEY[id])}</div>
-            {chord
+            {/* A terminal-focus command can share its chord with a global one
+                (Clear terminal and Search Everywhere on Cmd+K), so say which fires. */}
+            {TERMINAL_FOCUS_PANEL_TOGGLE_IDS.has(id)
+              ? (
+                  <div>
+                    <div className="text-[13px] text-text">{i18nT(PANEL_TOGGLE_LABEL_KEY[id])}</div>
+                    <div className="text-muted text-[11px]">{i18nT('components.shortcutsModal.terminal_focus_only')}</div>
+                  </div>
+                )
+              : <div className="text-[13px] text-text">{i18nT(PANEL_TOGGLE_LABEL_KEY[id])}</div>}
+            {chord && chordReachable(chord)
               ? <span className="flex items-center gap-1"><KeyCapSequence caps={formatChordKeys(chord)} plus /></span>
               : <div className="text-muted text-[11px]">{i18nT('components.shortcutsModal.unset')}</div>}
           </div>
@@ -306,19 +388,52 @@ export function PanelToggleRows({ ids }: { ids: PanelToggleId[] }) {
  * DEFAULT_SHORTCUTS because it is not a renderer chord at all: the desktop
  * shell's main process registers it OS-wide (electron/global-hotkey.js) and it
  * works while the app is in the background. Renders the accelerator as
- * ACTUALLY bound — {@link useGlobalHotkey} returns null in a plain browser and
- * when nothing could be bound, and the whole row is hidden rather than
- * advertising a chord that does not work.
+ * ACTUALLY bound, plus {@link GlobalHotkeyNotice} when that is not what the
+ * stored preference asked for. A bound chord carries the "always works" tag:
+ * the shell holds it, so the "Enable shortcuts" switch does not turn it off.
+ * {@link useGlobalHotkey} returns null in a plain browser, which hides the row.
+ * `onHandoff` lets an overlay host (the shortcuts modal) close itself once the
+ * notice hands off to the chat underneath it.
  */
-export function GlobalHotkeyRow() {
+export function GlobalHotkeyRow({ onHandoff }: { onHandoff?: () => void } = {}) {
   const hotkey = useGlobalHotkey()
   if (!hotkey) return null
+  const { accelerator } = hotkey
   return (
-    <ShortcutRow
-      label={i18nT('components.shortcutsModal.show_or_focus_the_kiro_crew_window')}
-      keys={formatAcceleratorKeys(hotkey.accelerator, IS_MAC)}
-    />
+    <>
+      {/* Unbound shows "Off" rather than hiding: a hidden switch cannot be turned back on. */}
+      <ShortcutRow
+        label={i18nT('components.shortcutsModal.show_or_focus_the_kiro_crew_window')}
+        keys={formatAcceleratorKeys(accelerator, IS_MAC)}
+        status={accelerator ? undefined : i18nT('components.shortcutsModal.global_hotkey_off')}
+        tag={accelerator ? i18nT('components.shortcutsModal.always_works') : undefined}
+      />
+      <GlobalHotkeyNotice hotkey={hotkey} onHandoff={onHandoff} className="px-2" />
+    </>
   )
+}
+
+/**
+ * One line under the summon-hotkey row when the bound chord is not the one the
+ * stored preference asked for: it fell back to the default, or nothing could be
+ * registered. Shared by the reference row above and the recorder in Settings →
+ * Shortcuts. An older shell sends no `requested`, so it never shows there.
+ */
+export function GlobalHotkeyNotice({ hotkey, onHandoff, className }: { hotkey: GlobalHotkeyInfo; onHandoff?: () => void; className?: string }) {
+  const { accelerator, requested } = hotkey
+  if (!requested || requested === accelerator) return null
+  const message = i18nT(accelerator ? 'components.shortcutsModal.global_hotkey_fell_back' : 'components.shortcutsModal.global_hotkey_unavailable')
+  return <ErrorNotice variant="inline" message={message} askAgent onHandoff={onHandoff} testId="global-hotkey-notice" className={className} />
+}
+
+/**
+ * The help line under the summon-hotkey row in the shortcuts modal. A window
+ * that can record the hotkey points at Settings → Shortcuts; elsewhere (a window
+ * on a remote host, an older shell) the desktop config file is the way.
+ */
+function globalHotkeyModalHint(hotkey: GlobalHotkeyInfo | null): string {
+  if (canRecordGlobalHotkey()) return i18nT('components.shortcutsModal.global_hotkey_hint_settings')
+  return i18nT(hotkey?.accelerator ? 'components.shortcutsModal.global_hotkey_hint' : 'components.shortcutsModal.global_hotkey_hint_off')
 }
 
 function matchesQuery(text: string, query: string, queryWithoutPlus: string): boolean {
@@ -327,6 +442,7 @@ function matchesQuery(text: string, query: string, queryWithoutPlus: string): bo
 }
 
 export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
+  const layout = useKeyboardLayout()
   const { enabled, macCtrl, toggle, toggleMacCtrl, saveError } = useShortcutPrefs()
   const { config: quickSearchConfig } = useQuickSearchShortcut()
   const { bindings: panelBindings } = usePanelToggleShortcuts()
@@ -336,21 +452,40 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
   const normalizedQuery = searchQuery.trim().toLowerCase()
   const queryWithoutPlus = normalizedQuery.replace(/\+/g, ' ').replace(/\s+/g, ' ').trim()
 
+  // Tab stays inside the dialog and focus returns to the opener on close.
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocusTrap(dialogRef, NO_ESCAPE, { handleEscape: false })
+  // Escape answers through the page-wide Escape stack (#25202): the modal is
+  // the newest layer, so one press clears its search or closes it, and a
+  // flyout or menu still open underneath stays open. A press from inside
+  // another dialog in front is that dialog's.
+  useEscapeLayer(true, e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    if (searchQuery) setSearchQuery('')
+    else onClose()
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
+  // The search box takes the first focus, not the trap's first control (the
+  // close button). Declared after the trap, so it runs after the trap's
+  // focus-in, which has already captured the opener to restore.
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (searchQuery) {
-          setSearchQuery('')
-        } else {
-          onClose()
-        }
-      }
-    }
-    document.addEventListener('keydown', handler)
-    return () => document.removeEventListener('keydown', handler)
-  }, [onClose, searchQuery])
+    dialogRef.current?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true })
+  }, [])
+
+  // Keep keystrokes inside the dialog away from the page's global shortcuts,
+  // as `Modal` does: one of those (the command palette) would open a second
+  // trapped overlay that fights this one for Tab. Two keys still travel:
+  // Escape, for the layer above, and the chord that opened this dialog,
+  // which closes it again.
+  const bindings = useShortcutBindings()
+  const isolateKeys = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') return
+    if (matchShortcutEvent(e.nativeEvent, bindings, shortcutPlatform()) === 'shortcuts-modal') return
+    e.stopPropagation()
+  }
 
   const filteredGroups = useMemo(() => {
+    void layout // chord glyphs follow the keyboard layout
     return SHORTCUT_GROUPS.map(group => {
       const entries = groupShortcuts(group, macCtrl)
       const groupName = shortcutGroupLabel(group).toLowerCase()
@@ -369,46 +504,50 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
       })
       return { group, entries: matchingEntries }
     }).filter(g => g.entries.length > 0)
-  }, [macCtrl, normalizedQuery, queryWithoutPlus])
+  }, [layout, macCtrl, normalizedQuery, queryWithoutPlus])
 
   const showSearchEverywhere = useMemo(() => {
+    void layout
     if (!normalizedQuery) return true
     const label = i18nT('components.shortcutsModal.search_everywhere').toLowerCase()
     const sectionName = i18nT('components.shortcutsModal.search').toLowerCase()
     const capsStr = formatQuickSearchKeys(quickSearchConfig).join(' ').toLowerCase()
-    const showAlias = quickSearchConfig.mode === 'double-shift'
-    const kKey = i18nT('components.shortcutsModal.k').toLowerCase()
-    const aliasCaps = showAlias ? [IS_MAC ? '⌘' : 'ctrl', kKey].join(' ').toLowerCase() : ''
     return (
       matchesQuery(label, normalizedQuery, queryWithoutPlus) ||
       matchesQuery(sectionName, normalizedQuery, queryWithoutPlus) ||
-      matchesQuery(capsStr, normalizedQuery, queryWithoutPlus) ||
-      (showAlias && Boolean(aliasCaps) && matchesQuery(aliasCaps, normalizedQuery, queryWithoutPlus))
+      matchesQuery(capsStr, normalizedQuery, queryWithoutPlus)
     )
-  }, [normalizedQuery, queryWithoutPlus, quickSearchConfig])
+  }, [layout, normalizedQuery, queryWithoutPlus, quickSearchConfig])
 
   const matchingPanelToggleIds = useMemo(() => {
+    void layout
     const activeIds = PANEL_TOGGLE_IDS.filter(id => !TERMINAL_PANEL_TOGGLE_IDS.has(id) || terminalEnabled)
     if (!normalizedQuery) return activeIds
     const sectionName = i18nT('components.shortcutsModal.panel_toggles').toLowerCase()
     if (matchesQuery(sectionName, normalizedQuery, queryWithoutPlus)) return activeIds
     return activeIds.filter(id => {
       const label = i18nT(PANEL_TOGGLE_LABEL_KEY[id]).toLowerCase()
+      const qualifier = TERMINAL_FOCUS_PANEL_TOGGLE_IDS.has(id) ? i18nT('components.shortcutsModal.terminal_focus_only').toLowerCase() : ''
       const chord = panelBindings[id]
-      const chordStr = chord ? formatChordKeys(chord).join(' ').toLowerCase() : ''
+      const chordStr = chord && chordReachable(chord) ? formatChordKeys(chord).join(' ').toLowerCase() : ''
       return (
         matchesQuery(label, normalizedQuery, queryWithoutPlus) ||
+        (qualifier !== '' && matchesQuery(qualifier, normalizedQuery, queryWithoutPlus)) ||
         matchesQuery(chordStr, normalizedQuery, queryWithoutPlus)
       )
     })
-  }, [normalizedQuery, panelBindings, queryWithoutPlus, terminalEnabled])
+  }, [layout, normalizedQuery, panelBindings, queryWithoutPlus, terminalEnabled])
 
   const showGlobalHotkey = useMemo(() => {
     if (!globalHotkey) return false
     if (!normalizedQuery) return true
     const label = i18nT('components.shortcutsModal.show_or_focus_the_kiro_crew_window').toLowerCase()
     const sectionName = i18nT('components.shortcutsModal.desktop_app').toLowerCase()
-    const keys = formatAcceleratorKeys(globalHotkey.accelerator, IS_MAC).join(' ').toLowerCase()
+    // When unbound, the row shows an "Off" cap instead of key caps — match that
+    // word so searching still surfaces the section a user came to turn on.
+    const keys = globalHotkey.accelerator
+      ? formatAcceleratorKeys(globalHotkey.accelerator, IS_MAC).join(' ').toLowerCase()
+      : i18nT('components.shortcutsModal.global_hotkey_off').toLowerCase()
     return (
       matchesQuery(label, normalizedQuery, queryWithoutPlus) ||
       matchesQuery(sectionName, normalizedQuery, queryWithoutPlus) ||
@@ -424,10 +563,10 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
 
   return (
     // Backdrop click-to-dismiss is a supplementary mouse affordance; keyboard
-    // users close via Escape, already wired through the document keydown
-    // listener above, so the dialog role stays keyboard-accessible.
-    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-bg/60 backdrop-blur-xs animate-rise" role="dialog" aria-modal="true" aria-label={i18nT('components.shortcutsModal.keyboard_shortcuts')} onClick={onClose}>
+    // users close via Escape, already wired through the Escape-stack
+    // layer above, so the dialog role stays keyboard-accessible.
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+    <div ref={dialogRef} className="fixed inset-0 z-[100] flex items-center justify-center bg-bg/60 backdrop-blur-xs animate-rise p-safe" role="dialog" aria-modal="true" aria-label={i18nT('components.shortcutsModal.keyboard_shortcuts')} onClick={onClose} onKeyDown={isolateKeys}>
       {/* onClick only stops propagation so inner clicks don't hit the backdrop
           dismiss handler; it is event plumbing, not an interactive control. */}
       {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
@@ -442,7 +581,6 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
             placeholder={i18nT('components.shortcutsModal.search')}
-            autoFocus
             aria-label={i18nT('components.shortcutsModal.search')}
             className="[&>input]:pr-8"
           />
@@ -491,9 +629,9 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
               <div className="mb-5 last:mb-0">
                 <div className="text-[12px] font-medium text-muted uppercase tracking-wider mb-2">{i18nT('components.shortcutsModal.desktop_app')}</div>
                 <div className="grid gap-1">
-                  <GlobalHotkeyRow />
+                  <GlobalHotkeyRow onHandoff={onClose} />
                 </div>
-                <div className="text-[11px] text-muted mt-1 px-2">{i18nT('components.shortcutsModal.global_hotkey_hint')}</div>
+                <div className="text-[11px] text-muted mt-1 px-2">{globalHotkeyModalHint(globalHotkey)}</div>
               </div>
             )}
           </>

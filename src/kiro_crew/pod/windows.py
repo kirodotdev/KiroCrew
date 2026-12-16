@@ -11,9 +11,11 @@ no-elevation, disposable gateway supervised by the OS. ``sc.exe create`` needs
 ``SeCreateServiceNamePrivilege`` — an administrator right — and installs a
 machine-wide LocalSystem service, so it is the wrong fit twice over: a developer
 would have to elevate to test a worktree, and the pod would stop running as the
-user whose ``~/.kiro`` it is isolating from. ``schtasks.exe`` creates a task in
-the calling user's own namespace with no elevation, which is exactly the systemd
-``--user`` / launchd ``gui/<uid>`` shape.
+user whose ``~/.kiro`` it is isolating from. ``schtasks.exe`` creates a task as
+the calling user with no elevation. Task Scheduler keeps one folder tree per
+machine, so the task goes in a folder named by the user's SID
+(:func:`task_folder`), which gives the systemd ``--user`` / launchd ``gui/<uid>``
+shape.
 
 Five things differ from the other two backends, and each one is load-bearing:
 
@@ -82,7 +84,9 @@ port, no tunnel, ``--no-crons``, and the refusal to bind the live port.
 from __future__ import annotations
 
 import contextlib
+import html
 import locale
+import logging
 import os
 import subprocess
 import sys
@@ -91,6 +95,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.instances import run_marker
 from kiro_crew.platform_compat import (
     CREATE_NEW_PROCESS_GROUP,
@@ -108,15 +113,21 @@ from kiro_crew.platform_compat import (
 from kiro_crew.pod import _windows_job as jobs
 from kiro_crew.pod import _windows_run as runs
 from kiro_crew.pod import log_mark
-from kiro_crew.pod.config import EXIT_REFUSED_UNRECOVERABLE, PodConfig, environment_vars
+from kiro_crew.pod.config import (
+    EXIT_REFUSED_UNRECOVERABLE,
+    POD_HEALTH_WAIT_SECS_DEFAULT,
+    PodConfig,
+    environment_vars,
+)
 from kiro_crew.pod.unit import _kirocrew_argv as _shared_kirocrew_argv
 from kiro_crew.sandbox import apply_windows_resource_ceiling
-from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
-# Task Scheduler folder every pod task lives in. One folder per pod plane, so a
-# hermetic test plane (KIROCREW_POD_UNIT_PREFIX) cannot collide with a
-# developer's real pods — the same property cfg.unit_prefix buys on the other two
-# backends.
+logger = logging.getLogger(__name__)
+
+# Task Scheduler folder every pod task lives under, one subfolder per user
+# (task_folder). Under that, one folder per pod plane, so a hermetic test plane
+# (KIROCREW_POD_UNIT_PREFIX) cannot collide with a developer's real pods — the
+# same property cfg.unit_prefix buys on the other two backends.
 TASK_FOLDER_ROOT = r"\KiroCrew\pods"
 
 # Shared bound for publisher retirement and contained-Job draining.
@@ -178,20 +189,28 @@ def _unlink_waiting_out_sharing(
 #: pod's gateway sidecar after the process it supervised exits. Bounds how long a
 #: pod can report itself alive after its LAST gateway is gone, so it is a
 #: correctness ceiling rather than a comfort setting: too short and an in-app
-#: restart is misread as a stop (the fail-OPEN direction — `pod down` would then
-#: reclaim a live pod), too long and a genuinely stopped pod lingers as running.
+#: restart is misread as a stop (the supervisor drains its lifetime Job with the
+#: booting successor inside it, so the pod goes down), too long and a genuinely
+#: stopped pod lingers as running.
+#:
+#: The successor writes that sidecar only once its listener is bound, which is
+#: the END of a full gateway boot, so the window has to fit a whole boot. It is
+#: therefore the same budget `pod up` gives a first boot to answer health, not a
+#: shorter one: a restart successor does the same work on the same host.
 #: The wait is only ever entered while the exited gateway still has a live
 #: attributed child, so an ordinary shutdown never pays it.
-SUCCESSOR_ADOPT_TIMEOUT_SECS = 30.0
+SUCCESSOR_ADOPT_TIMEOUT_SECS = float(POD_HEALTH_WAIT_SECS_DEFAULT)
 
 
 class WindowsTaskError(RuntimeError):
     """Task Scheduler is not usable on this host."""
 
 
-# ------------------------------------------------------------------------- #
+class WindowsTaskCreateRefused(WindowsTaskError):
+    """Task Scheduler answered and refused to create this user's task: no pod can be made."""
+
+
 # Gate
-# ------------------------------------------------------------------------- #
 # require_backend() sits on the chokepoint every schtasks call funnels through,
 # and its create-and-delete probe costs two subprocess spawns. Cache the
 # SUCCESS only: a host that can create a task will not stop being able to
@@ -223,7 +242,7 @@ def require_backend() -> None:
        principal with no ``TASK_CREATE`` right, and none of those is visible
        from the client side. Without the probe every one of them surfaces as a
        failed ``pod up`` blaming the worktree build. The throwaway task is
-       created in the pod plane's own folder and deleted immediately.
+       created in this user's own folder and deleted immediately.
     """
     global _PROBE_OK
     if not IS_WINDOWS:
@@ -238,7 +257,7 @@ def require_backend() -> None:
         )
     if _PROBE_OK:
         return
-    probe = rf"{TASK_FOLDER_ROOT}\_probe_{uuid.uuid4().hex}"
+    probe = rf"{task_folder()}\_probe_{uuid.uuid4().hex}"
     created = _schtasks_raw(
         exe,
         "/Create",
@@ -253,34 +272,59 @@ def require_backend() -> None:
         '"cmd.exe /c exit 0"',
     )
     if created.returncode != 0:
-        raise WindowsTaskError(
+        raise WindowsTaskCreateRefused(
             "this user cannot create a scheduled task, so pods cannot be "
             f"supervised on this host (schtasks /Create rc={created.returncode}): "
             f"{(created.stderr or created.stdout or '').strip()}\n"
             "Pods are per-user scheduled tasks and never elevate; a policy that "
             "forbids user task creation has no non-admin workaround."
         )
-    _schtasks_raw(exe, "/Delete", "/TN", probe, "/F")
+    deleted = _schtasks_raw(exe, "/Delete", "/TN", probe, "/F")
+    if deleted.returncode != 0:
+        # The create already proved the gate; only the throwaway task stays behind.
+        logger.warning(
+            "Task Scheduler refused to delete the probe task %s (schtasks /Delete rc=%s): %s",
+            probe,
+            deleted.returncode,
+            (deleted.stderr or deleted.stdout or "").strip(),
+        )
     _PROBE_OK = True
 
 
-# ------------------------------------------------------------------------- #
 # Naming and paths
-# ------------------------------------------------------------------------- #
+def task_folder() -> str:
+    """This user's own Task Scheduler folder: :data:`TASK_FOLDER_ROOT` plus its SID.
+
+    Task Scheduler folders are one tree per machine, so without the SID two
+    accounts that use one pod name would address one task. On Windows an unread
+    SID refuses, as the pod's Job does. Off Windows, where the backend refuses to
+    run, no SID can be read and the path has no user part.
+    """
+    sid = platform_compat.current_user_sid()
+    if sid:
+        return rf"{TASK_FOLDER_ROOT}\{sid}"
+    if IS_WINDOWS:
+        raise WindowsTaskError("this account's SID is unreadable, so its task folder is unknown")
+    return TASK_FOLDER_ROOT
+
+
 def task_name(cfg: PodConfig, name: str) -> str:
-    """Full Task Scheduler path for pod *name*.
+    """Full Task Scheduler path for pod *name*, inside :func:`task_folder`.
 
     Replaces systemd's ``<prefix>@<name>.service`` and launchd's
     ``dev.kirocrew.pod.<prefix>.<name>``. The name has already been through
     ``runtime.validate_name`` (one safe segment, no ``\\``, no ``..``), which is
     what makes it legal to splice into a task path.
     """
+    return rf"{task_folder()}\{cfg.unit_prefix}\{name}"
+
+
+def legacy_task_name(cfg: PodConfig, name: str) -> str:
+    """Where builds before :func:`task_folder` put pod *name*'s task: no user part.
+
+    A pod one of them started keeps that task until ``pod down`` removes it.
+    """
     return rf"{TASK_FOLDER_ROOT}\{cfg.unit_prefix}\{name}"
-
-
-def task_folder(cfg: PodConfig) -> str:
-    """The plane's own task folder — every pod task is a direct child."""
-    return rf"{TASK_FOLDER_ROOT}\{cfg.unit_prefix}"
 
 
 def _plane_file(cfg: PodConfig, name: str, suffix: str) -> Path:
@@ -374,9 +418,7 @@ def log_paths(cfg: PodConfig, name: str) -> tuple[Path, Path]:
     return d / "pod.out.log", d / "pod.err.log"
 
 
-# ------------------------------------------------------------------------- #
 # The generated .cmd wrapper
-# ------------------------------------------------------------------------- #
 def _cmd_literal(value: str) -> str:
     """Quote *value* for a batch file, refusing what cmd.exe cannot express.
 
@@ -452,12 +494,14 @@ def render_task_script(cfg: PodConfig, name: str) -> str:
 
 
 def _script_encoding() -> str:
-    """The codec ``cmd.exe`` reads a batch file with.
+    """The codec ``cmd.exe`` reads a batch file with, and ``schtasks.exe`` writes with.
 
     ``cmd.exe`` decodes a ``.cmd`` in the console's OEM code page (``chcp``),
     never UTF-8, so the wrapper is written in that code page: Python's ``oem``
-    codec is exactly that page on Windows. Elsewhere (the render tests run on
-    Linux) there is no OEM page and UTF-8 stands in.
+    codec is exactly that page on Windows. ``schtasks.exe`` writes its messages
+    to a redirected pipe in the same page, so :func:`_schtasks_raw` reads them
+    with it. Elsewhere (the render tests run on Linux) there is no OEM page and
+    UTF-8 stands in.
     """
     return "oem" if IS_WINDOWS else "utf-8"
 
@@ -477,7 +521,8 @@ def write_task_script(cfg: PodConfig, name: str) -> Path:
     page can spell.
     """
     dst = task_script_path(cfg, name)
-    dst.parent.mkdir(parents=True, exist_ok=True)
+    # Owner-only before the wrapper and the ``.xml`` beside it are created.
+    cfg.make_owner_only_pods_dir()
     out_log, _ = log_paths(cfg, name)
     out_log.parent.mkdir(parents=True, exist_ok=True)
     body = render_task_script(cfg, name)
@@ -498,17 +543,59 @@ def write_task_script(cfg: PodConfig, name: str) -> Path:
     return dst
 
 
-# ------------------------------------------------------------------------- #
+#: Task Scheduler priority of a pod's task: 5 is NORMAL_PRIORITY_CLASS with a
+#: normal thread priority. ``schtasks /Create`` has no priority flag and leaves the
+#: default, 7, which is BELOW_NORMAL with low I/O and memory priority. Every process
+#: of the pod inherits it: the wrapper's cmd.exe, its console host, the boot and the
+#: gateway with its children. While other programs keep the CPUs busy at normal
+#: priority that tree barely runs, and `pod up` exhausts its readiness budget.
+TASK_PRIORITY = 5
+
+
+def render_task_xml(script: Path) -> str:
+    """The task definition :func:`start` registers for the wrapper at *script*.
+
+    It is the task ``schtasks /Create /SC ONCE /ST 00:00 /TR <script>`` makes,
+    plus :data:`TASK_PRIORITY` and with both battery conditions off: by default
+    Task Scheduler does not start the task on battery power and ends it when the
+    power is unplugged, which a systemd or launchd pod never does. No ``UserId``
+    and ``InteractiveToken``: Task Scheduler registers it for the calling user,
+    to run only while that user is logged on, with no password. The trigger lies
+    in the past, so the task never fires on its own and runs only on ``/Run``.
+    """
+    # Element text: `&`, `<` and `>` are the only characters to escape there.
+    command = html.escape(str(script), quote=False)
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>\n'
+        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        '  <Principals><Principal id="Author">'
+        "<LogonType>InteractiveToken</LogonType></Principal></Principals>\n"
+        "  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
+        "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+        "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
+        f"<Priority>{TASK_PRIORITY}</Priority></Settings>\n"
+        "  <Triggers><TimeTrigger><StartBoundary>2000-01-01T00:00:00</StartBoundary>"
+        "</TimeTrigger></Triggers>\n"
+        f'  <Actions Context="Author"><Exec><Command>{command}</Command></Exec></Actions>\n'
+        "</Task>\n"
+    )
+
+
 # Talking to schtasks
-# ------------------------------------------------------------------------- #
 def _schtasks_raw(exe: str, *args: str) -> subprocess.CompletedProcess:
-    """Run *exe* with *args*, no gate — used by the gate's own probe."""
-    return subprocess.run(
+    """Run *exe* with *args*, no gate — used by the gate's own probe.
+
+    Output is decoded in the OEM code page, not UTF-8: a localized refusal
+    would otherwise reach the operator as U+FFFD.
+    """
+    return subprocess.run(  # subprocess-encoding: locale
         [exe, *args],
         capture_output=True,
         timeout=30,
         check=False,
-        **UTF8_TEXT,
+        text=True,
+        encoding=_script_encoding(),
+        errors="replace",
     )
 
 
@@ -533,9 +620,38 @@ def task_exists(cfg: PodConfig, name: str) -> bool:
     return schtasks("/Query", "/TN", task_name(cfg, name)).returncode == 0
 
 
-# ------------------------------------------------------------------------- #
+def scheduler_answers() -> bool:
+    """Whether Task Scheduler answers a query at all.
+
+    Asks for this user's own folder, never the whole tree: a bare
+    ``/Query`` lists every task on the host and took 120 s on a busy 4-CPU
+    host, past ``_schtasks_raw``'s 30 s budget, while this folder query stayed
+    near a single ``/Query /TN``. The trailing ``\\`` makes it a folder
+    query, which exits zero even when the folder holds no task. The folder
+    exists: ``require_backend``'s probe, which every ``schtasks`` call passes
+    first, created a task in it, and Task Scheduler keeps a folder after its
+    last task is deleted. A folder deleted since then reads as "no answer",
+    the fail-closed side.
+    """
+    return schtasks("/Query", "/TN", task_folder() + "\\").returncode == 0
+
+
+def task_absent(cfg: PodConfig, name: str) -> bool:
+    """True only when Task Scheduler answered and holds no task for *name*.
+
+    ``task_exists`` keys on ``/Query /TN``'s exit code, but that code is
+    non-zero both for "no such task" and for "the service did not answer", so a
+    non-zero result alone is NOT proof of absence. ``scheduler_answers``
+    separates the two. Only when the service answers AND holds no task is the
+    name proven gone; an unreachable service fails CLOSED here so a residue
+    guard keyed on this never deletes on an unanswered query.
+    """
+    if schtasks("/Query", "/TN", task_name(cfg, name)).returncode == 0:
+        return False  # the task is still present
+    return scheduler_answers()
+
+
 # The supervised pid record
-# ------------------------------------------------------------------------- #
 def record_supervised_pid(cfg: PodConfig, name: str, pid: int) -> None:
     """Record the serving gateway's PID and creation identity for liveness readers.
 
@@ -569,9 +685,24 @@ def _read_pid_record(cfg: PodConfig, name: str) -> tuple[int, str] | None:
         raw = pid_record_path(cfg, name).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError):
         return None
-    if not raw or not raw[0].strip().isdigit():
+    if not raw or not raw[0].strip().isdecimal():
         return None
-    return int(raw[0].strip()), (raw[1].strip() if len(raw) > 1 else "")
+    try:
+        pid = int(raw[0].strip())
+    except ValueError:  # past int()'s digit limit
+        return None
+    return pid, (raw[1].strip() if len(raw) > 1 else "")
+
+
+def pid_record_present(cfg: PodConfig, name: str) -> bool:
+    """Whether pod *name* has a pid record file, whether or not it reads.
+
+    :func:`supervised_pid` reads a record it cannot open, an empty one and a stale
+    one alike as "no process", and must. :func:`start` refuses while any record
+    exists, so ``pod up`` asks this before it chooses a port: a running pod whose
+    record another program holds without read sharing keeps the port it serves.
+    """
+    return _evidence_present(pid_record_path(cfg, name))
 
 
 def supervised_pid(cfg: PodConfig, name: str) -> int | None:
@@ -610,12 +741,17 @@ def supervised_pid(cfg: PodConfig, name: str) -> int | None:
 
 
 def last_result(cfg: PodConfig, name: str) -> int | None:
-    """The exit code pod *name*'s last boot recorded, or ``None`` if unknown."""
+    """The exit code pod *name*'s last boot recorded, or ``None`` if unknown.
+
+    ``ValueError`` covers both a body that is not UTF-8 (``UnicodeDecodeError``)
+    and one ``isdigit`` admits but ``int()`` refuses (U+00B2, ``--1``), so a
+    torn or foreign file reads as unknown instead of crashing ``unit_state``.
+    """
     try:
         raw = result_path(cfg, name).read_text(encoding="utf-8").strip()
-    except OSError:
+        return int(raw) if raw.lstrip("-").isdigit() else None
+    except (OSError, ValueError):
         return None
-    return int(raw) if raw.lstrip("-").isdigit() else None
 
 
 def record_result(cfg: PodConfig, name: str, code: int) -> None:
@@ -668,24 +804,23 @@ def finish_boot(cfg: PodConfig, name: str, record: dict, code: int, *, certify: 
         print(f"FATAL: Windows pod completion receipt could not be published: {exc}")
 
 
-# ------------------------------------------------------------------------- #
 # Lifecycle
-# ------------------------------------------------------------------------- #
 def start(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
     """Create pod *name*'s task and run it now.
 
-    ``/SC ONCE /ST 00:00`` is a schedule Task Scheduler will not fire on its
-    own: the trigger time is already in the past when the task is created, and
-    Windows does not replay a missed trigger unless the task asks it to. That
-    keeps a pod TRANSIENT, matching the systemd path (``start``, never
-    ``enable``) and the launchd path's deliberate refusal to install under
-    ``~/Library/LaunchAgents``.
+    The task is registered from :func:`render_task_xml`, because only a task
+    definition can carry :data:`TASK_PRIORITY`. Its one-time trigger is in the
+    past, a schedule Task Scheduler will not fire on its own: Windows does not
+    replay a missed trigger unless the task asks it to. That keeps a pod
+    TRANSIENT, matching the systemd path (``start``, never ``enable``) and the
+    launchd path's deliberate refusal to install under ``~/Library/LaunchAgents``.
 
-    Neither ``/RU`` nor ``/RP`` is passed, which is the documented form for "run
-    as the current logged-on user" and the only one that never prompts for a
-    password: ``/RU`` without ``/RP`` asks for one on an interactive console and
-    fails outright without one. So the task runs as the user, unelevated, which
-    is the whole reason this backend is Task Scheduler and not ``sc.exe``.
+    Neither ``/RU`` nor ``/RP`` is passed and the definition names no user, which
+    is the form for "run as the current logged-on user" and the only one that
+    never prompts for a password: ``/RU`` without ``/RP`` asks for one on an
+    interactive console and fails outright without one. So the task runs as the
+    user, unelevated, which is the whole reason this backend is Task Scheduler
+    and not ``sc.exe``. The definition file is deleted once ``/Create`` returns.
     """
     try:
         prior = runs.read(cfg, name)
@@ -703,18 +838,14 @@ def start(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
         script = write_task_script(cfg, name)
         # Refuse before scheduling if readers could see an old failure result.
         result_path(cfg, name).unlink(missing_ok=True)
-        created = schtasks(
-            "/Create",
-            "/F",
-            "/SC",
-            "ONCE",
-            "/ST",
-            "00:00",
-            "/TN",
-            task_name(cfg, name),
-            "/TR",
-            f'"{script}"',
-        )
+        definition = script.with_suffix(".xml")
+        definition.write_bytes(render_task_xml(script).encode("utf-16"))
+        try:
+            created = schtasks(
+                "/Create", "/F", "/TN", task_name(cfg, name), "/XML", str(definition)
+            )
+        finally:
+            definition.unlink(missing_ok=True)
         if created.returncode != 0:
             raise WindowsTaskError(
                 f"schtasks /Create rc={created.returncode}: "
@@ -833,6 +964,16 @@ def stop(
     """
     try:
         record = runs.read(cfg, name)
+        if (
+            record is not None
+            and record["state"] != "retired"
+            and "rebooted" not in record
+            and runs.earlier_boot(record)
+        ):
+            # Windows restarted since the record was stamped, which ended every
+            # process it names. Their pids may now belong to unrelated processes,
+            # so none of them is opened; the receipt alone authorizes cleanup.
+            record = runs.rebooted(cfg, name, record)
         if record is None:
             if _stop_state_path(cfg, name) is not None or task_exists(cfg, name):
                 raise OSError("legacy or unrecorded runtime has no boot-contained Job proof")
@@ -847,7 +988,7 @@ def stop(
             )
         elif record["state"] in runs.UNSPAWNED_STATES:
             _retire_unspawned(cfg, name, record, timeout=timeout)
-        elif record["state"] == "retired":
+        elif record["state"] == "retired" or "rebooted" in record:
             pass  # The producer is already proven gone; only cleanup remains.
         else:
             publisher_pid, publisher_token = record["publisher"]
@@ -879,15 +1020,28 @@ def stop(
                 # A stored receipt represents a kernel-zero proof with no further
                 # spawn/resume from that publisher. It survives cleanup retries.
         deleted = schtasks("/Delete", "/TN", task_name(cfg, name), "/F")
-        if deleted.returncode != 0 and task_exists(cfg, name):
+        if deleted.returncode != 0 and not task_absent(cfg, name):
             raise OSError("the drained pod's scheduled task could not be deleted")
+        # With this user's own path proven empty, a run an older build reserved
+        # (no "user_folder" mark) has its task removed at the legacy path. A run
+        # this build reserved, or no run at all, leaves that shared path alone.
+        legacy = legacy_task_name(cfg, name)
+        if (
+            record is not None
+            and "user_folder" not in record
+            and deleted.returncode != 0
+            and legacy != task_name(cfg, name)
+            and schtasks("/Query", "/TN", legacy).returncode == 0
+            and schtasks("/Delete", "/TN", legacy, "/F").returncode != 0
+        ):
+            raise OSError(f"the task an older build left at {legacy} could not be deleted")
         _unlink_waiting_out_sharing(task_script_path(cfg, name))
         # Supervisor cleanup is best-effort; authoritative teardown must surface
         # errors so its durable receipt remains available for a later retry.
         handoff_marker_path(cfg, name).unlink(missing_ok=True)
         pid_record_path(cfg, name).unlink(missing_ok=True)
         return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, WindowsTaskError) as exc:
         return subprocess.CompletedProcess(
             args=[],
             returncode=1,
@@ -1059,6 +1213,16 @@ def _await_successor(record: Path, reaped_pid: int, reaped_token: str) -> int | 
         if not _live_children_of(reaped_pid, reaped_token):
             return None
         time.sleep(0.2)
+    if not _live_children_of(reaped_pid, reaped_token):
+        return None
+    # A live child outlived the whole window without claiming the pod, and the
+    # caller now drains the Job it is in. Said once, in the pod's own log, so a
+    # restart that went down reads as this and not as a successor that crashed.
+    print(
+        f"kirocrew-pod: no restart successor claimed the pod within "
+        f"{SUCCESSOR_ADOPT_TIMEOUT_SECS:.0f}s of gateway pid {reaped_pid} exiting; "
+        "stopping the processes it left"
+    )
     return None
 
 
@@ -1203,9 +1367,7 @@ def supervise_gateway(
                 raise DrainUnproven(str(exc)) from exc
 
 
-# ------------------------------------------------------------------------- #
 # Probes
-# ------------------------------------------------------------------------- #
 def is_active(cfg: PodConfig, name: str) -> bool:
     """Whether this pod has a live gateway process.
 
@@ -1215,6 +1377,34 @@ def is_active(cfg: PodConfig, name: str) -> bool:
     where teardown deletes a live pod's HOME.
     """
     return supervised_pid(cfg, name) is not None
+
+
+def unsupervised_reason(cfg: PodConfig, name: str) -> str | None:
+    """Why a live gateway of pod *name* must not be adopted, or None when it may.
+
+    A serving gateway is adoptable only while the `ready` run that contains it
+    still names a live supervisor. Once that supervisor is gone the job name died
+    with its handle, so `stop` cannot drain the gateway, and a token minted for it
+    would hand out a credential to a process nothing contains. A missing,
+    unreadable or non-`ready` record, or a publisher identity that cannot be
+    queried, is not proof of a supervisor either.
+    """
+    try:
+        record = runs.read(cfg, name)
+        if record is None or record["state"] != "ready":
+            return "no published run names a live supervisor for it"
+        publisher_pid, publisher_token = record["publisher"]
+        handle = jobs.open_identity(publisher_pid, publisher_token)
+        if handle is None:
+            return f"its supervisor (pid {publisher_pid}) is gone"
+        try:
+            if jobs.wait_identity(handle, timeout=0):
+                return f"its supervisor (pid {publisher_pid}) has exited"
+        finally:
+            jobs.close_identity(handle)
+    except (OSError, ValueError) as exc:
+        return f"its supervisor cannot be verified ({exc})"
+    return None
 
 
 def main_pid(cfg: PodConfig, name: str) -> int | None:
@@ -1232,6 +1422,26 @@ def main_pid(cfg: PodConfig, name: str) -> int | None:
     return supervised_pid(cfg, name)
 
 
+def _boot_in_progress(cfg: PodConfig, name: str) -> bool:
+    """Whether a claimed boot's producer is still alive, before any gateway pid.
+
+    The producer validates the checkout and seeds HOME before it spawns the
+    gateway, so a caller that refuses under a live pod (worktree removal) must
+    refuse here too. A record or identity that cannot be read counts as a boot in
+    progress: the answer guards a deletion.
+    """
+    try:
+        record = runs.read(cfg, name)
+        if record is None or record["state"] != "preparing":
+            return False
+        handle = jobs.open_identity(*record["publisher"])
+        if handle is not None:
+            jobs.close_identity(handle)
+    except (OSError, ValueError):
+        return True
+    return handle is not None
+
+
 def unit_state(cfg: PodConfig, name: str) -> tuple[str, int]:
     """``(state, restarts)`` shaped like the systemd backend's return.
 
@@ -1239,7 +1449,7 @@ def unit_state(cfg: PodConfig, name: str) -> tuple[str, int]:
     so the pair is derived from two facts the wrapper records: the supervised
     pid, and the exit code of the last boot.
 
-    * a live pid -> ``("active", 0)``
+    * a live pid, or a boot whose producer is still alive -> ``("active", 0)``
     * no pid and a NON-ZERO recorded result -> ``("failed", 1)``
     * anything else -> ``("inactive", 0)``
 
@@ -1247,7 +1457,9 @@ def unit_state(cfg: PodConfig, name: str) -> tuple[str, int]:
     CRASH SIGNAL ``_wait_healthy`` stops waiting on, not a tally, so it must
     never be shown to a user as a restart count.
     """
-    if supervised_pid(cfg, name) is not None:
+    # Boot first: the producer records the gateway pid BEFORE it publishes
+    # `ready`, so a read that misses `preparing` then finds the pid.
+    if _boot_in_progress(cfg, name) or supervised_pid(cfg, name) is not None:
         return "active", 0
     rc = last_result(cfg, name)
     if rc is not None and rc != 0:
@@ -1256,24 +1468,28 @@ def unit_state(cfg: PodConfig, name: str) -> tuple[str, int]:
 
 
 def active_names(cfg: PodConfig) -> set[str]:
-    """Names of pods with a live gateway process.
+    """Names of pods with a live gateway process or a boot still in progress.
 
-    Enumerates this plane's pid records instead of listing tasks. A full
+    Enumerates this plane's pid and run records instead of listing tasks. A full
     ``schtasks /Query /FO CSV`` dump would have to be filtered on a localized
     status column, and it would also count a task that exists but whose process
-    is gone — which systemd's ``--state=active`` filter excludes for us.
+    is gone — which systemd's ``--state=active`` filter excludes for us. A boot
+    has no pid record until its gateway spawns, yet it is already using the
+    checkout, so its run record counts too (the same answer as :func:`unit_state`).
     """
     prefix = f"{cfg.unit_prefix}."
-    names: set[str] = set()
+    candidates: set[str] = set()
     try:
-        entries = list(cfg.pods_dir.glob(f"{prefix}*.winpid"))
+        for suffix in (".winrun", ".winpid"):
+            for path in cfg.pods_dir.glob(f"{prefix}*{suffix}"):
+                candidates.add(path.name[len(prefix) : -len(suffix)])
     except OSError:
-        return names
-    for path in entries:
-        candidate = path.name[len(prefix) : -len(".winpid")]
-        if candidate and supervised_pid(cfg, candidate) is not None:
-            names.add(candidate)
-    return names
+        return set()
+    return {
+        name
+        for name in candidates
+        if name and (_boot_in_progress(cfg, name) or supervised_pid(cfg, name) is not None)
+    }
 
 
 def journal_mark(cfg: PodConfig, name: str) -> dict[str, int]:

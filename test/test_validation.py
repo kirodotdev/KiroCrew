@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew.validation import (
     ARTIFACT_SAVE_SCHEMA,
@@ -848,7 +849,7 @@ class TestWebappMetadataBoundedValidation:
         with pytest.raises(ValidationError, match="invalid slug"):
             validate_tool_args(args, ARTIFACT_SAVE_SCHEMA)
 
-    # --- item 4 R18: empty string public_url for drafts ---
+    # --- empty string public_url for drafts ---
 
     def test_empty_public_url_accepted_for_drafts(self):
         """deploy_target.public_url="" is valid (documented draft state)."""
@@ -872,7 +873,7 @@ class TestWebappMetadataBoundedValidation:
             validate_tool_args(args, ARTIFACT_SAVE_SCHEMA)
 
 
-# --- deploy_artifact schema tests (item 6 R18) ---
+# --- deploy_artifact schema tests ---
 
 class TestDeployArtifactSchema:
     """Test the deploy_artifact MCP tool schema validation."""
@@ -880,8 +881,8 @@ class TestDeployArtifactSchema:
     def test_schema_accepts_valid_artifact_slug(self):
         from kiro_crew.validation import DEPLOY_ARTIFACT_SCHEMA
 
-        # confirm/override_scan were REMOVED from the schema (round-19: the MCP
-        # tool is preview-only; human confirmation happens in the dashboard).
+        # confirm/override_scan are NOT in the schema: the MCP tool is
+        # preview-only; human confirmation happens in the dashboard.
         args = {"site_id": "my-app", "artifact_slug": "my-demo"}
         result = validate_tool_args(args, DEPLOY_ARTIFACT_SCHEMA)
         assert result["site_id"] == "my-app"
@@ -893,6 +894,16 @@ class TestDeployArtifactSchema:
         args = {"site_id": "my-app", "local_dir": "/home/user/app/public"}
         result = validate_tool_args(args, DEPLOY_ARTIFACT_SCHEMA)
         assert result["local_dir"] == "/home/user/app/public"
+
+    def test_schema_preserves_an_nfd_local_dir_byte_for_byte(self):
+        from kiro_crew.validation import DEPLOY_ARTIFACT_SCHEMA
+
+        # local_dir names a real directory, so the tool boundary must not
+        # NFC-normalise it: a decomposed (NFD) non-ASCII name has to reach the
+        # deploy handler unchanged to match the folder on disk.
+        nfd = "/home/user/cafe\u0301/public"
+        result = validate_tool_args({"site_id": "my-app", "local_dir": nfd}, DEPLOY_ARTIFACT_SCHEMA)
+        assert result["local_dir"] == nfd
 
     def test_schema_rejects_missing_site_id(self):
         from kiro_crew.validation import DEPLOY_ARTIFACT_SCHEMA
@@ -993,6 +1004,40 @@ class TestValidateMcpToolArguments:
         self._raises({"xs": [1, 2, 3]}, schema, "exceeds maxItems")
         self._raises({"xs": ["s"]}, schema, "expected integer")
 
+    def test_integral_float_accepted_as_integer_and_passed_on_as_int(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "n": {"type": "integer", "minimum": 1},
+                "xs": {"type": "array", "items": {"type": "integer"}},
+                "m": {"type": "object", "additionalProperties": {"type": "integer"}},
+                "either": {"type": ["integer", "string"]},
+                "num": {"type": ["integer", "number"]},
+            },
+        }
+        args = {"n": 3.0, "xs": [1.0, 2], "m": {"k": 4.0}, "either": 5.0, "num": 6.0}
+        self._v(args, schema)
+        assert args == {"n": 3, "xs": [1, 2], "m": {"k": 4}, "either": 5, "num": 6.0}
+        assert type(args["n"]) is int
+        assert type(args["xs"][0]) is int
+        assert type(args["m"]["k"]) is int
+        assert type(args["either"]) is int
+        # A slot that admits `number` keeps the float.
+        assert type(args["num"]) is float
+
+    @pytest.mark.parametrize("value", [3.5, float("inf"), float("nan")])
+    def test_non_integral_float_still_rejected_as_integer(self, value):
+        schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+        self._raises({"n": value}, schema, "expected integer")
+
+    def test_unique_items_compares_integral_float_as_int(self):
+        schema = {
+            "type": "object",
+            "properties": {"xs": {"type": "array", "items": {"type": "integer"},
+                                  "uniqueItems": True}},
+        }
+        self._raises({"xs": [3, 3.0]}, schema, "items not unique")
+
     def test_unknown_schema_type_rejects(self):
         schema = {"type": "object",
                   "properties": {"a": {"type": "no-such-type"}}}
@@ -1021,6 +1066,8 @@ class TestValidateMcpToolArguments:
                                  "default": "x", "examples": ["y"]}},
         }
         self._v({"a": "anything"}, schema)
+        # Ignored means not obeyed: the annotations never switch off the type check.
+        self._raises({"a": 1}, schema, "expected str")
 
     def test_const_and_pattern(self):
         schema = {
@@ -1034,18 +1081,46 @@ class TestValidateMcpToolArguments:
         self._raises({"mode": "other"}, schema, "does not equal const")
         self._raises({"path": "/etc/passwd"}, schema, "does not match pattern")
 
-    def test_pattern_redos_is_bounded_fail_closed(self):
+    def test_pattern_redos_is_bounded_fail_closed(self, monkeypatch):
         """A pathological server-controlled pattern + app-controlled
         near-match must not spin the validator: the bounded matcher times
-        out (or size-caps) and the call fails closed."""
-        import time as _time
+        out (or size-caps) and the call fails closed.
+
+        Bounded is asserted as the wait the validator hands the match child: its
+        own timeout, and the child's timeout is what failed the call closed."""
+        import subprocess
+        import threading
+
+        from kiro_crew.validation import _PATTERN_TIMEOUT_SECS
+
+        caller = threading.get_ident()
+        runs: list[tuple[float | None, str]] = []
+        real_run = subprocess.run
+
+        def recording_run(*args, **kwargs):
+            if threading.get_ident() != caller:
+                return real_run(*args, **kwargs)
+            timeout = kwargs.get("timeout")
+            assert timeout == _PATTERN_TIMEOUT_SECS, (
+                f"the match child was given {timeout!r}s, not the validator's "
+                f"{_PATTERN_TIMEOUT_SECS}s bound"
+            )
+            try:
+                done = real_run(*args, **kwargs)
+            except subprocess.TimeoutExpired:
+                runs.append((timeout, "killed on timeout"))
+                raise
+            runs.append((timeout, f"exited {done.returncode}"))
+            return done
 
         evil = {"type": "object",
                 "properties": {"s": {"type": "string", "pattern": r"(a+)+$"}}}
-        start = _time.monotonic()
-        self._raises({"s": "a" * 3000 + "b"}, evil,
-                     "could not be safely evaluated")
-        assert _time.monotonic() - start < 5.0  # bounded, not exponential
+        with monkeypatch.context() as m:
+            m.setattr(subprocess, "run", recording_run)
+            self._raises({"s": "a" * 3000 + "b"}, evil,
+                         "could not be safely evaluated")
+        # bounded, not exponential: the child ran under the bound and was killed by it
+        assert runs == [(_PATTERN_TIMEOUT_SECS, "killed on timeout")], runs
         # Oversized inputs are also refused without running the regex.
         self._raises({"s": "x" * 5000},
                      {"type": "object",
@@ -1090,6 +1165,12 @@ def test_boolean_true_subschema_accepts_anything():
     validate_mcp_tool_arguments(
         {"x": {"any": [1, 2, 3]}}, {"type": "object", "properties": {"x": True}}
     )
+    # `true` accepts only its own key: a sibling property is still checked.
+    with pytest.raises(ValidationError, match="expected str"):
+        validate_mcp_tool_arguments(
+            {"x": {"any": [1]}, "y": 1},
+            {"type": "object", "properties": {"x": True, "y": {"type": "string"}}},
+        )
 
 
 def test_enum_rejects_bool_for_number():
@@ -1115,7 +1196,7 @@ def test_malformed_type_keyword_rejected():
 
 
 def test_malformed_property_subschema_rejected_fail_closed():
-    # GPT 5.6 finding: a property VALUE that is neither a subschema (object)
+    # A property VALUE that is neither a subschema (object)
     # nor a boolean (e.g. the string "false") must NOT recurse to the
     # "no subschema → return" branch and admit the field unvalidated. The
     # whole schema is rejected fail-closed.
@@ -1184,64 +1265,68 @@ class TestFilePathShape:
     @pytest.mark.parametrize(
         "path",
         [
-            "/home/user/project/notes.md",
-            "~/project/notes.md",
-            "/tmp/a file with spaces.md",
+            *named_cases(
+                "test_accepts_posix_absolute",
+                "path",
+                [
+                    "/home/user/project/notes.md",
+                    "~/project/notes.md",
+                    "/tmp/a file with spaces.md",
+                ],
+            ),
+            *named_cases(
+                "test_accepts_urlreserved_and_punctuation",
+                "path",
+                [
+                    # Parentheses: the "Name (alias).md" convention a whole notes folder
+                    # can be built on, so one refused character 400s every file in it.
+                    "/home/user/notes/One on one/Ada Lovelace (ada).md",
+                    "/home/user/Desktop/AI Projects/(AI) Fluency Workshop/agenda.md",
+                    # Spaces and parentheses together, plus the URL-reserved characters
+                    # the client percent-encodes and the server therefore sees literally.
+                    "/home/user/notes/Q1 2026 (draft) #2.md",
+                    "/home/user/notes/is it done?.md",
+                    "/home/user/notes/a & b, c'd.md",
+                    "/home/user/notes/50% done [final]+1.md",
+                    r"C:\Users\me\One on one\Ada Lovelace (ada) #2.md",
+                    # Non-BMP: an emoji in a name is legal and carries no hazard.
+                    "/home/user/notes/ship \U0001f680.md",
+                ],
+            ),
+            *named_cases(
+                "test_accepts_shell_metacharacters",
+                "path",
+                [
+                    "/tmp/$evil",
+                    "/tmp/a;rm -rf b",
+                    "/tmp/a|b",
+                    "/tmp/a`b`",
+                    "/tmp/a*b?",
+                ],
+            ),
+            *named_cases(
+                "test_accepts_windows_absolute",
+                "path",
+                [
+                    r"C:\Users\me\workspace\notes.md",
+                    "C:/Users/me/workspace/notes.md",
+                    r"c:\lower\drive\letter.md",
+                    r"\\host\share\notes.md",
+                    r"C:\Users\me\a file with spaces.md",
+                ],
+            ),
+            *named_cases(
+                "test_accepts_windows_extended_length",
+                "path",
+                [
+                    r"\\?\C:\work\notes.md",
+                    r"\\?\c:\Users\me\Notes (draft).md",
+                    r"\\?\UNC\host\share\notes.md",
+                ],
+            ),
         ],
     )
-    def test_accepts_posix_absolute(self, path):
-        assert self._accepts(path)
-
-    @pytest.mark.parametrize(
-        "path",
-        [
-            # Parentheses: the "Name (alias).md" convention a whole notes folder
-            # can be built on, so one refused character 400s every file in it.
-            "/home/user/notes/One on one/Ada Lovelace (ada).md",
-            "/home/user/Desktop/AI Projects/(AI) Fluency Workshop/agenda.md",
-            # Spaces and parentheses together, plus the URL-reserved characters
-            # the client percent-encodes and the server therefore sees literally.
-            "/home/user/notes/Q1 2026 (draft) #2.md",
-            "/home/user/notes/is it done?.md",
-            "/home/user/notes/a & b, c'd.md",
-            "/home/user/notes/50% done [final]+1.md",
-            r"C:\Users\me\One on one\Ada Lovelace (ada) #2.md",
-            # Non-BMP: an emoji in a name is legal and carries no hazard.
-            "/home/user/notes/ship \U0001f680.md",
-        ],
-    )
-    def test_accepts_urlreserved_and_punctuation(self, path):
-        assert self._accepts(path)
-
-    @pytest.mark.parametrize(
-        "path",
-        [
-            "/tmp/$evil",
-            "/tmp/a;rm -rf b",
-            "/tmp/a|b",
-            "/tmp/a`b`",
-            "/tmp/a*b?",
-        ],
-    )
-    def test_accepts_shell_metacharacters(self, path):
-        # A shell metacharacter is an ordinary filename character here: every
-        # subprocess in the file handlers is exec-form argv with no shell, and
-        # the security boundary is hooks.validate_file_path's realpath +
-        # is_sensitive_path below this gate. Refusing them bought nothing and
-        # cost legal files, so the refusal is not reinstated.
-        assert self._accepts(path)
-
-    @pytest.mark.parametrize(
-        "path",
-        [
-            r"C:\Users\me\workspace\notes.md",
-            "C:/Users/me/workspace/notes.md",
-            r"c:\lower\drive\letter.md",
-            r"\\host\share\notes.md",
-            r"C:\Users\me\a file with spaces.md",
-        ],
-    )
-    def test_accepts_windows_absolute(self, path):
+    def test_accepts_a_file_path_shape(self, path):
         assert self._accepts(path)
 
     @pytest.mark.parametrize(
@@ -1266,6 +1351,22 @@ class TestFilePathShape:
             "/tmp/a\nb",
             "/tmp/a\rb",
             "/tmp/a\tb",
+            # The extended-length prefix admits only the drive-absolute form: a
+            # drive-relative or stream path behind it stays refused, as does its
+            # bare root.
+            r"\\?\C:notes.md",
+            r"\\?\C:\Users\me\notes.md:hidden",
+            r"\\?\C:/Users/me/notes.md",
+            "\\\\?\\C:\\",
+            # A name only the verbatim spelling reaches: the screen downstream
+            # folds the prefix off, which would redirect it to a sibling file.
+            r"\\?\C:\work\name.",
+            r"\\?\C:\work\folder \notes.md",
+            # A trailing space on the last name is judged before the field
+            # pass trims it: the handler acts on the untrimmed path.
+            "\\\\?\\C:\\work\\name ",
+            r"\\?\C:\work\CON.txt",
+            r"\\?\UNC\host\share\name.",
         ],
     )
     def test_refuses(self, path):
@@ -1302,3 +1403,15 @@ class TestFilePathShape:
         validate_tool_args({"path": r"C:\Users\me\notes.md", "content": "x"}, FILE_WRITE_SCHEMA)
         with pytest.raises(ValidationError):
             validate_tool_args({"path": r"C:notes.md", "content": "x"}, FILE_WRITE_SCHEMA)
+        validate_tool_args({"path": r"\\?\C:\Users\me\notes.md", "content": "x"}, FILE_WRITE_SCHEMA)
+        with pytest.raises(ValidationError):
+            validate_tool_args(
+                {"path": r"\\?\C:\Users\me\name.", "content": "x"}, FILE_WRITE_SCHEMA
+            )
+        with pytest.raises(ValidationError):
+            validate_tool_args(
+                {"path": "\\\\?\\C:\\Users\\me\\name ", "content": "x"}, FILE_WRITE_SCHEMA
+            )
+        # The plain spelling is not verbatim-only, so its trailing space is
+        # trimmed and admitted as before.
+        validate_tool_args({"path": "C:\\Users\\me\\name ", "content": "x"}, FILE_WRITE_SCHEMA)

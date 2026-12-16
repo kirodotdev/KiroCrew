@@ -14,9 +14,12 @@ import subprocess
 
 import pytest
 
+from kiro_crew import gateway_lock, platform_compat
 from kiro_crew.pod import launchd
 from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import runtime_lifecycle
 from kiro_crew.pod.config import PodConfig
+from kiro_crew.testing.clock import ManualClock
 
 
 def _cp(stdout: str = "", returncode: int = 0, stderr: str = "") -> subprocess.CompletedProcess:
@@ -66,9 +69,7 @@ def test_up_user_bus_preflight_is_linux_only(
     pod_cli._require_up_user_bus("smoke")
 
 
-# --------------------------------------------------------------------------
 # plist rendering
-# --------------------------------------------------------------------------
 def test_plist_declares_no_resource_ceiling(cfg):
     """macOS cannot enforce the cgroup ceiling, so the plist must not imply it.
 
@@ -124,8 +125,8 @@ def test_label_honours_a_hermetic_unit_prefix(cfg, monkeypatch):
     hermetic = PodConfig.load()
     assert launchd.pod_label(hermetic, "smoke") == "dev.kirocrew.pod.kirocrew-pod-test.smoke"
     # The default plane carries its prefix segment too: without it, the default
-    # prefix was a strict prefix of every custom plane's labels and a hermetic
-    # plane's pods surfaced in the default plane's listing (review finding).
+    # prefix is a strict prefix of every custom plane's labels and a hermetic
+    # plane's pods surface in the default plane's listing.
     assert launchd.pod_label(cfg, "smoke") == "dev.kirocrew.pod.kirocrew-pod.smoke"
     assert not launchd.pod_label(cfg, "").startswith(launchd.pod_label(hermetic, ""))
     assert not launchd.pod_label(hermetic, "").startswith(launchd.pod_label(cfg, ""))
@@ -139,9 +140,7 @@ def test_env_selection_is_shared_with_the_systemd_backend(cfg):
     assert body.get("EnvironmentVariables") == environment_vars(cfg)
 
 
-# --------------------------------------------------------------------------
 # launchctl print parsing
-# --------------------------------------------------------------------------
 _RUNNING = "state = running\n\tpid = 4242\n\tlast exit code = 0\n"
 _DEAD = "state = waiting\n\tlast exit code = 1\n"
 _ABSENT = _cp(returncode=113, stderr='Could not find service "x" in domain')
@@ -211,9 +210,7 @@ def test_active_names_filters_to_our_prefix_and_liveness(cfg, monkeypatch):
     assert launchd.active_names(cfg) == {"alpha"}
 
 
-# --------------------------------------------------------------------------
 # journal stand-in + the teardown gap
-# --------------------------------------------------------------------------
 def test_recent_journal_tails_the_pod_log_files(cfg):
     out, err = launchd.log_paths(cfg, "smoke")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -301,9 +298,25 @@ def test_orphan_homes_skips_a_pod_with_an_installed_plist(cfg, monkeypatch):
     assert rt.orphan_homes(cfg) == ["orphan"]
 
 
-# --------------------------------------------------------------------------
+def test_a_home_a_gateway_started_by_hand_serves_is_still_reclaimed_on_macos(cfg, monkeypatch):
+    """Pins the gap macOS keeps for now: neither its listing nor its teardown probes
+    the HOME's ``gateway.lock``, so a held HOME with no plist is listed and deleted.
+    The probe window after ``launchd.stop`` needs a run on a real Mac; that fix flips
+    both assertions."""
+    monkeypatch.setattr(rt, "IS_MACOS", True)
+    monkeypatch.setattr(rt, "active_names", lambda c: set())
+    monkeypatch.setattr(rt.launchd, "stop", lambda c, n: _cp(returncode=0))
+    ManualClock().install(monkeypatch, runtime_lifecycle)
+    reaped: list[str] = []
+    monkeypatch.setattr(rt, "cleanup_home", lambda c, n: reaped.append(n))
+    cfg.home_dir("served").mkdir(parents=True)
+    with gateway_lock.GatewayLock(cfg.home_dir("served")):
+        assert rt.orphan_homes(cfg) == ["served"]
+        rt.stop_pod(cfg, "served")
+    assert reaped
+
+
 # dispatch: the runtime must route to launchd on darwin and nowhere else
-# --------------------------------------------------------------------------
 def test_runtime_dispatches_to_launchd_on_macos(cfg, monkeypatch):
     monkeypatch.setattr(rt, "IS_MACOS", True)
     monkeypatch.setattr(rt.launchd, "is_active", lambda c, n: "sentinel")
@@ -399,7 +412,7 @@ def test_stop_does_not_treat_a_generic_print_failure_as_unloaded(cfg, monkeypatc
 
 
 def test_stop_preserves_everything_when_the_unload_cannot_be_confirmed(cfg, monkeypatch):
-    """Blocking review finding: a failed/hung unload must NOT tear anything down.
+    """A failed/hung unload must NOT tear anything down.
 
     If the label is still loaded when the wait expires, the gateway may be
     alive — deleting its plist (or letting the caller delete its HOME) while
@@ -426,7 +439,7 @@ def test_stop_pod_does_not_reap_the_home_on_a_failed_unload(cfg, monkeypatch):
 
 
 def test_stop_pod_reports_a_surviving_home_instead_of_claiming_zero_residue(cfg, monkeypatch):
-    """cleanup_home deletes with ignore_errors, so its failure is SILENT.
+    """cleanup_home deletes without ever raising, so its failure is SILENT.
 
     On systemd, ExecStopPost owns teardown and a failure shows up as a unit
     failure. Here nothing would notice, so stop_pod must verify rather than trust
@@ -550,9 +563,14 @@ def test_pod_mutex_is_reentrant_within_a_thread(cfg):
     """The CLI holds the mutex across a transaction while start_pod/stop_pod
     re-acquire it inside; flock is per open-file-description, so without
     reentrancy that inner acquisition would deadlock against our own lock."""
+    key = f"{cfg.unit_prefix}@smoke"
     with rt.pod_name_mutex(cfg, "smoke"):
         with rt.pod_name_mutex(cfg, "smoke"):  # must not block
-            pass
+            assert rt._MUTEX_STATE.held[key] == 2
+        # The inner exit must leave the outer hold counted, or a third entry would
+        # take the OS lock again and deadlock.
+        assert rt._MUTEX_STATE.held[key] == 1
+    assert rt._MUTEX_STATE.held[key] == 0
 
 
 def test_down_fails_on_macos_when_stop_cannot_confirm_even_if_not_active(cfg, monkeypatch):
@@ -695,8 +713,8 @@ def test_up_failure_cleanup_stops_the_pod_inside_the_mutex(cfg, monkeypatch, tmp
 
 
 def test_ls_translates_orphan_probe_failures_to_the_documented_error(cfg, monkeypatch):
-    """A LaunchdError escaping pod ls printed a traceback instead of the
-    documented one-line `pod: <msg>` refusal (review finding)."""
+    """A LaunchdError in pod ls must print the documented one-line
+    `pod: <msg>` refusal, not a traceback."""
     import argparse
 
     from kiro_crew.pod import cli as pod_cli
@@ -705,3 +723,23 @@ def test_ls_translates_orphan_probe_failures_to_the_documented_error(cfg, monkey
     monkeypatch.setattr(launchd, "launchctl", lambda *a, **k: _cp(returncode=5, stderr="EIO"))
     with pytest.raises(rt.PodError):
         pod_cli._ls(cfg, argparse.Namespace(json=False))
+
+
+def test_launchctl_never_runs_a_path_launchctl(tmp_path, monkeypatch):
+    impostor_dir = tmp_path / "bin"
+    impostor_dir.mkdir()
+    marker = tmp_path / "impostor-ran"
+    impostor = impostor_dir / "launchctl"
+    impostor.write_text(f'#!/bin/sh\necho ran > "{marker}"\n', encoding="utf-8")
+    impostor.chmod(0o755)
+    monkeypatch.setenv("PATH", str(impostor_dir))
+    monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda _name: None)
+
+    raised: launchd.LaunchdError | None = None
+    try:
+        launchd.launchctl("print", "gui/1/x")
+    except launchd.LaunchdError as exc:
+        raised = exc
+
+    assert not marker.exists(), "a launchctl found on PATH was run"
+    assert raised is not None and "trusted system directories" in str(raised)

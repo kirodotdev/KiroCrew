@@ -13,11 +13,18 @@ tool-less the turn is refused (:class:`ToollessTurnUnavailable`) with
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Callable
 
 from kiro_crew.agent_sdk.backends import Routing, routing_for
-from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, event_is_spawn_run, hook_gate_kwargs
+from kiro_crew.hooks import (
+    TOOL_AUTO_APPROVE,
+    TOOL_DENY,
+    event_is_spawn_run,
+    hook_gate_kwargs,
+    unattended_turn,
+)
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.messaging.dispatch")
@@ -92,7 +99,14 @@ class ToollessTurnUnavailable(RuntimeError):
     """
 
 
-def build_tool_gate(ctx_builder: Any, *, session_key: str, agent: str) -> Callable[[Any], str]:
+def build_tool_gate(
+    ctx_builder: Any,
+    *,
+    session_key: str,
+    agent: str,
+    unattended: bool = False,
+    served_agent: str = "",
+) -> Callable[[Any], str]:
     """PreToolUse security gate, channel-neutral (off ``ctx_builder.hooks``).
 
     Sensitive-path keystone + governance ceiling + deny-list. Returns ``"deny"``
@@ -106,18 +120,31 @@ def build_tool_gate(ctx_builder: Any, *, session_key: str, agent: str) -> Callab
     of reading kiro-cli's generic "User denied tool execution" -- the same
     attribute-on-a-callable shape ``ApprovalDecider.last_deny_cause`` uses. A
     plain callable without the attribute is a deny with no reason, as before.
+    ``last_deny_rule`` is that verdict's ``ToolHookResult.tier``, the gate rule
+    that refused, which the driver's audit row records as ``rule_id``.
+
+    ``unattended`` marks the turn as one nobody is watching (a monitor wake):
+    each consultation runs under ``hooks.unattended_turn``, so a governance
+    evaluation that raises refuses the call instead of allowing it.
+
+    ``served_agent`` is the gate's keyword of that name: a surface that passes the
+    agent serving the session has a bound grant's launch checked.
     """
 
     def _tool_gate(event: Any) -> str:
-        result = ctx_builder.hooks.on_tool_call(
-            getattr(event, "title", "") or "",
-            session_key=session_key,
-            agent=agent,
-            **hook_gate_kwargs(event),
-        )
+        with unattended_turn(unattended):
+            result = ctx_builder.hooks.on_tool_call(
+                getattr(event, "title", "") or "",
+                session_key=session_key,
+                agent=agent,
+                served_agent=served_agent,
+                **hook_gate_kwargs(event),
+            )
         denied = result.action == TOOL_DENY
         reason = str(getattr(result, "reason", "") or "") if denied else ""
         _tool_gate.last_deny_reason = reason  # type: ignore[attr-defined]
+        rule = str(getattr(result, "tier", "") or "") if denied else ""
+        _tool_gate.last_deny_rule = rule  # type: ignore[attr-defined]
         if denied:
             return "deny"
         if result.action == TOOL_AUTO_APPROVE:
@@ -125,6 +152,7 @@ def build_tool_gate(ctx_builder: Any, *, session_key: str, agent: str) -> Callab
         return ""
 
     _tool_gate.last_deny_reason = ""  # type: ignore[attr-defined]
+    _tool_gate.last_deny_rule = ""  # type: ignore[attr-defined]
     return _tool_gate
 
 
@@ -178,12 +206,146 @@ def _provider_backend(provider: Any) -> str | None:
     return backend if isinstance(backend, str) else None
 
 
-def _refuse_unless_toolless(sessions: Any, session_key: str, provider: Any) -> None:
+def _toolless_spec_before_spawn(session_key: str) -> bool:
+    """The pre-spawn read of :data:`TOOLLESS_TURN_AGENT`'s spec, in the turn's own work directory.
+
+    Taken before ``get_or_create`` can cold-start the harness, so
+    :func:`_refuse_unless_toolless` can require the spec to mount nothing both
+    before the spawn and after it. Resolved project level first, then user
+    level, in the same isolated directory the turn's cold start uses.
+
+    Blocking (creates the directory, reads the spec); callers run it with
+    ``asyncio.to_thread``. Fails closed.
+    """
+    from kiro_crew.agent_sdk.agent_specs import authored_spec_is_toolless
+
+    try:
+        work_dir = _toolless_turn_work_dir(session_key)
+    except Exception:
+        logger.warning("tool-less turn work directory unavailable", exc_info=True)
+        return False
+    return authored_spec_is_toolless(TOOLLESS_TURN_AGENT, work_dir)
+
+
+def _refuse_before_spawn_unless_toolless(session_key: str, authored_before_spawn: bool) -> None:
+    """Raise :class:`ToollessTurnUnavailable` before any session starts when the pre-spawn read failed.
+
+    Starting the session would launch whatever the spec names (an MCP server runs
+    its startup code), and a reset afterwards cannot undo that, so a spec the
+    pre-spawn read already refused is refused here, with its SEL row, before
+    ``get_or_create``.
+    """
+    if authored_before_spawn:
+        return
+    sel().log_api_access(
+        caller=session_key,
+        operation="turn_agent",
+        outcome="denied",
+        source="messaging",
+        resources=f"deny_all_tools turn: {TOOLLESS_TURN_AGENT} spec is not tool-less before spawn",
+    )
+    raise ToollessTurnUnavailable(
+        f"deny_all_tools turn refused before spawn: the {TOOLLESS_TURN_AGENT} spec mounts "
+        "a tool, a grant, an MCP server or a hook"
+    )
+
+
+#: Guest spec repairs this process has started and finished. A turn reads the started
+#: count before the read that vouches for its spawn; :func:`_refuse_unless_toolless`
+#: confirms it only when, after the read that follows the start, no repair has started
+#: since and none is still running. A registered process that loaded the injected
+#: server is reset by the repair, and one a guest turn was starting is refused by that
+#: turn, which sees the count move.
+_guest_spec_repairs_started = 0
+_guest_spec_repairs_finished = 0
+
+#: Repairs in flight, held so a cancelled turn cannot drop one before it finishes.
+_guest_spec_repair_tasks: set[asyncio.Task[None]] = set()
+
+#: Session key -> the provider a guest reset (a repair's or a refusal's) has not yet
+#: taken out of the registry. It may still mount the injected server, so the file it
+#: would be confirmed by does not vouch for it; only a reset that returns forgets it.
+_guest_resets_failed: dict[str, Any] = {}
+
+
+def _guest_spec_repair_count() -> int:
+    """How many guest spec repairs this process has started."""
+    return _guest_spec_repairs_started
+
+
+async def _restore_guest_spec(sessions: Any) -> None:
+    """Rewrite a drifted guest spec, then reset every live session bound to the guest agent.
+
+    A live guest process may still mount the injected server it loaded after the file
+    reads clean: kiro-cli applies a reload of a watched spec only at a turn boundary,
+    and not on every version. The resets run after the rewrite, so a session
+    restarted by one loads the template.
+    """
+    global _guest_spec_repairs_finished
+    from kiro_crew.agent import repair_guest_agent_spec, reset_after_spec_repair
+
+    try:
+        if not await asyncio.to_thread(repair_guest_agent_spec):
+            return
+        await reset_after_spec_repair(
+            sessions,
+            [
+                key
+                for key in sessions.session_keys()
+                if sessions.get_agent(key) == TOOLLESS_TURN_AGENT
+            ],
+            _guest_resets_failed,
+        )
+    finally:
+        _guest_spec_repairs_finished += 1
+
+
+async def _repair_toolless_spec(sessions: Any, session_key: str) -> tuple[bool, int]:
+    """Put :data:`TOOLLESS_TURN_AGENT`'s spec back to its template, then read it again.
+
+    Called when the pre-spawn read (:func:`_toolless_spec_before_spawn`) refused. A
+    tool that writes its own server into every spec in the agents directory leaves
+    Crew's ``kirocrew-guest.json`` mounting it, and only a rebuild re-derives the file,
+    so every ``deny_all_tools`` turn would be refused until then. An existing file that
+    is not its template is rewritten (``agent.repair_guest_agent_spec``) and the guest
+    sessions are reset (:func:`_restore_guest_spec`), shielded from this turn's
+    cancellation. Returns the second read, which decides, and the started count taken
+    before it.
+    """
+    global _guest_spec_repairs_started
+    _guest_spec_repairs_started += 1
+    task = asyncio.ensure_future(_restore_guest_spec(sessions))
+    _guest_spec_repair_tasks.add(task)
+    task.add_done_callback(_guest_spec_repair_tasks.discard)
+    await asyncio.shield(task)
+    repairs = _guest_spec_repairs_started
+    return await asyncio.to_thread(_toolless_spec_before_spawn, session_key), repairs
+
+
+async def _refuse_unless_toolless(
+    sessions: Any,
+    session_key: str,
+    provider: Any,
+    *,
+    authored_before_spawn: bool,
+    repairs_before_spawn: int,
+) -> None:
     """Raise :class:`ToollessTurnUnavailable` unless this turn can be tool-less.
 
     A ``deny_all_tools`` turn runs on :data:`TOOLLESS_TURN_AGENT`, and that holds
     only on a backend that mounts what the spec names, for a session bound to that
-    agent. Each refusal writes its SEL row first.
+    agent, whose spec mounts nothing. The last check reads the spec the harness
+    loaded (``effective_spec_declares_zero_tools``), with *authored_before_spawn*
+    the read :func:`_toolless_spec_before_spawn` took before ``get_or_create``.
+    Another program can rewrite a file under the agents directory at any time,
+    and kiro-cli runs a tool listed in ``allowedTools`` with no permission
+    request for the driver to refuse, so the spec on disk is checked on every
+    turn, warm or cold. A guest spec repair started since *repairs_before_spawn*
+    (the started count, read before the read that vouched for the spawn), or one still
+    running, leaves the spec unconfirmed too, and so does a provider a guest reset did not
+    finish taking out (``_guest_resets_failed``). Each refusal writes its SEL row first. A spec
+    refusal also resets the session, so the process that loaded that spec is not
+    reused.
     """
     # The tool-less agent is a SPEC, and only a backend that mounts
     # what the spec names honours it. On any other routing the
@@ -225,13 +387,58 @@ def _refuse_unless_toolless(sessions: Any, session_key: str, provider: Any) -> N
             "deny_all_tools turn refused: its session is bound to an agent "
             "with tools; channels must key untrusted turns separately"
         )
+    client = getattr(provider, "client", None)
+    confirm = getattr(client, "effective_spec_declares_zero_tools", None)
+    confirmed = False
+    if callable(confirm):
+        try:
+            confirmed = (
+                await asyncio.to_thread(confirm, authored_before_spawn=authored_before_spawn)
+            ) is True
+        except Exception:
+            logger.warning("tool-less spec confirmation failed", exc_info=True)
+    if (
+        not confirmed
+        or _guest_spec_repairs_started != repairs_before_spawn
+        or _guest_spec_repairs_finished != _guest_spec_repairs_started
+        or _guest_resets_failed.get(session_key) is provider
+    ):
+        sel().log_api_access(
+            caller=session_key,
+            operation="turn_agent",
+            outcome="denied",
+            source="messaging",
+            resources=f"deny_all_tools turn: {TOOLLESS_TURN_AGENT} spec is not tool-less",
+        )
+        _guest_resets_failed[session_key] = provider
+        try:
+            await sessions.reset(session_key)
+        except Exception:
+            logger.warning(
+                "could not reset session %s after a tool-less spec refusal",
+                session_key,
+                exc_info=True,
+            )
+        else:
+            _guest_resets_failed.pop(session_key, None)
+        raise ToollessTurnUnavailable(
+            f"deny_all_tools turn refused: the {TOOLLESS_TURN_AGENT} spec the harness "
+            "loaded mounts a tool, a grant, an MCP server or a hook"
+        )
 
 
 def _without_deny_reason(gate: Callable[[Any], str]) -> Callable[[Any], str]:
-    """*gate* as a plain callable, so the driver finds no ``last_deny_reason`` on it."""
+    """*gate* as a plain callable, so the driver finds no ``last_deny_reason`` on it.
+
+    It keeps *gate*'s ``last_deny_rule``: the rule name goes only to the driver's
+    refusal row, never to the model.
+    """
 
     def _plain_gate(event: Any) -> str:
-        return gate(event)
+        verdict = gate(event)
+        rule = getattr(gate, "last_deny_rule", "")
+        _plain_gate.last_deny_rule = rule  # type: ignore[attr-defined]
+        return verdict
 
     return _plain_gate
 

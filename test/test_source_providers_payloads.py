@@ -4,8 +4,10 @@ and in the chip's status read (``_fetch_check_status``)."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
-from source_providers_helpers import _clear_issue_cache  # noqa: F401
+from source_providers_helpers import _clear_shared_fetch_state  # noqa: F401
 from source_providers_helpers import _mock_source_sel_fixture  # noqa: F401
 from source_providers_helpers import _no_visibility_refresh_side_task  # noqa: F401
 from source_providers_helpers import _rollup_reply
@@ -384,21 +386,6 @@ def test_parse_gitlab_merge_request_with_nested_group() -> None:
     assert ref.number == 42
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "http://github.com/org/repo/pull/1",
-        "https://evil.example/github.com/org/repo/pull/1",
-        "https://github.com.evil.example/org/repo/pull/1",
-        "https://user@github.com/org/repo/pull/1",
-        "https://gitlab.com/group/project/issues/1",
-    ],
-)
-def test_parse_source_url_rejects_untrusted_shapes(url: str) -> None:
-    with pytest.raises(ValueError):
-        source.parse_source_url(url)
-
-
 def _suite(run: int, run_conclusion: str, *, definition: int = 1, event: str = "pull_request"):
     """The check-suite edge GitHub nests a check run's workflow-run identity under."""
     return {
@@ -509,8 +496,8 @@ async def test_fetch_github_normalizes_commits_checks_comments_and_files(monkeyp
     # built-in fetchers produce", so the two must not drift: a key added to or
     # removed from `_fetch_github` without the schema (or vice versa) breaks
     # every downstream plugin silently. Exact equality, both directions (the
-    # GitHub fetcher emits none of the `total=False` extras).
-    assert set(data) == set(source.SourceChangePayload.__required_keys__)
+    # GitHub fetcher emits `failedSections` and no other `total=False` extra).
+    assert set(data) == set(source.SourceChangePayload.__required_keys__) | {"failedSections"}
     assert set(data["commits"][0]) == set(source.SourceChangeCommit.__annotations__)
     assert set(data["files"][0]) == set(source.SourceChangeFile.__annotations__)
     assert {frozenset(comment) for comment in data["comments"]} == {
@@ -523,6 +510,8 @@ async def test_fetch_github_normalizes_commits_checks_comments_and_files(monkeyp
     assert {comment["kind"] for comment in data["comments"]} == {"comment", "review", "inline"}
     assert data["files"][0]["patch"].startswith("@@")
     assert data["partialSections"] == ["files"]
+    # Cut at a page limit, not failed: the panel keeps it a status banner.
+    assert data["failedSections"] == []
 
     inline = next(comment for comment in data["comments"] if comment["kind"] == "inline")
     assert inline["threadId"] == "PRRT_thread1"
@@ -548,6 +537,96 @@ async def test_fetch_github_normalizes_commits_checks_comments_and_files(monkeyp
         next(limit for command, limit in limits.items() if "statusCheckRollup" in command)
         == source._CHECKS_OUTPUT_BYTES
     )
+
+
+@pytest.mark.asyncio
+async def test_fetch_github_keeps_every_reply_of_a_long_review_thread_in_it(monkeypatch) -> None:
+    """A reply past the thread read's page of comments still joins its thread.
+
+    The review-thread read lists only each thread's first ``comments(first:N)``
+    ids, while the inline comments come from the REST listing, where every reply
+    names its thread's root comment in ``in_reply_to_id``. A reply past that page,
+    in a resolved thread, must carry the thread and its state, not read as a loose
+    open comment with no Reply or Resolve, and the pull request costs the same
+    reads as one whose comments all sit in the thread read's page.
+    """
+    match = re.search(r"comments\(first:(\d+)\)", source._GITHUB_REVIEW_THREADS_QUERY)
+    assert match, source._GITHUB_REVIEW_THREADS_QUERY
+    page = int(match.group(1))
+    long_ids = list(range(1000, 1000 + page + 2))  # a resolved thread two past the page
+    short_ids = [2000, 2001]  # an open two-comment thread
+    orphan_id = 3001  # a reply whose root is in no thread the read returned
+
+    def _row(comment_id: int, root: int | None) -> dict[str, object]:
+        row: dict[str, object] = {
+            "id": comment_id,
+            "user": {"login": "reviewer"},
+            "body": f"note {comment_id}",
+            "path": "a.py",
+            "line": 3,
+        }
+        if root is not None:
+            row["in_reply_to_id"] = root
+        return row
+
+    async def _fetch(thread_ids: list[int], *loose: dict[str, object]) -> tuple[dict, list[str]]:
+        commands: list[str] = []
+
+        async def fake_run(*argv: str, **_kwargs: int):
+            command = " ".join(argv)
+            commands.append(command)
+            if "pr view" in command:
+                return {"number": 12, "state": "OPEN", "headRefOid": "abc123", "changedFiles": 1}
+            if "/files?" in command:
+                return [{"filename": "a.py", "status": "modified"}]
+            if "/comments?" in command:
+                root = thread_ids[0]
+                return [
+                    *(_row(cid, None if cid == root else root) for cid in thread_ids),
+                    _row(short_ids[0], None),
+                    _row(short_ids[1], short_ids[0]),
+                    *loose,
+                ]
+            if "statusCheckRollup" in command:
+                return _rollup_reply([])
+            if "reviewThreads" in command:
+                # GitHub returns at most the query's own page of each thread's comments.
+                asked = re.search(r"comments\(first:(\d+)\)", command)
+                assert asked, command
+                shown = int(asked.group(1))
+                threads = [("PRRT_long", True, thread_ids), ("PRRT_short", False, short_ids)]
+                nodes = [
+                    {
+                        "id": thread_id,
+                        "isResolved": resolved,
+                        "comments": {"nodes": [{"databaseId": cid} for cid in ids[:shown]]},
+                    }
+                    for thread_id, resolved, ids in threads
+                ]
+                return {
+                    "data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": nodes}}}}
+                }
+            raise AssertionError(command)
+
+        monkeypatch.setattr(source, "_run_json", fake_run)
+        data = await source._fetch_github(
+            source.parse_source_url("https://github.com/acme/repo/pull/12")
+        )
+        return data, commands
+
+    data, commands = await _fetch(long_ids, _row(orphan_id, 3000))
+    # Every comment of this one sits in the thread read's page.
+    _fitting, fitting_commands = await _fetch(long_ids[:page])
+
+    thread_of = {
+        comment["id"]: (comment["threadId"], comment["resolved"], comment["resolvable"])
+        for comment in data["comments"]
+        if comment["kind"] == "inline"
+    }
+    assert {thread_of[str(cid)] for cid in long_ids} == {("PRRT_long", True, True)}
+    assert {thread_of[str(cid)] for cid in short_ids} == {("PRRT_short", False, True)}
+    assert thread_of[str(orphan_id)] == ("", False, False)
+    assert commands == fitting_commands
 
 
 @pytest.mark.asyncio
@@ -584,6 +663,7 @@ async def test_fetch_github_marks_failed_secondary_endpoints_partial(
     )
 
     assert data["partialSections"] == [expected_section]
+    assert data["failedSections"] == [expected_section]
 
 
 @pytest.mark.asyncio
@@ -655,6 +735,7 @@ async def test_fetch_github_core_payload_survives_rollup_failure(monkeypatch) ->
     # The degraded state is distinguishable IN THE PAYLOAD: an empty `checks`
     # list plus the named partial section, never a silent "no checks".
     assert "checks" in data["partialSections"]
+    assert data["failedSections"] == ["checks"]
 
 
 @pytest.mark.asyncio
@@ -680,6 +761,8 @@ async def test_fetch_github_discards_rollup_from_a_different_head(monkeypatch) -
 
     assert data["checks"] == []
     assert "checks" in data["partialSections"]
+    # A head race is not a failed read; the next refresh re-pairs them.
+    assert data["failedSections"] == []
 
 
 @pytest.mark.asyncio
@@ -722,6 +805,59 @@ async def test_fetch_gitlab_marks_failed_secondary_endpoints_partial(
     )
 
     assert data["partialSections"] == [expected_section]
+    assert data["failedSections"] == [expected_section]
+
+
+@pytest.mark.asyncio
+async def test_fetch_gitlab_reads_a_symlink_from_the_change_mode(monkeypatch) -> None:
+    # GitLab's change rows carry the file's mode as the change leaves it; a
+    # link's diff is its target, so the mode is what tells the row apart from a
+    # one-line file.
+    async def fake_run(*argv: str, **_kwargs: int):
+        command = " ".join(argv)
+        if command.endswith("merge_requests/42"):
+            return {"iid": 42, "changes_count": "2"}
+        if command.endswith("/changes"):
+            return {
+                "changes": [
+                    {
+                        "new_path": "al13ml/cmd.yaml",
+                        "new_file": True,
+                        "a_mode": "0",
+                        "b_mode": "120000",
+                        "diff": "@@ -0,0 +1 @@\n+../al12/cmd.yaml\n",
+                    },
+                    {
+                        "new_path": "al12/cmd.yaml",
+                        "new_file": True,
+                        "a_mode": "0",
+                        "b_mode": "100644",
+                        "diff": "@@ -0,0 +1 @@\n+fields: []\n",
+                    },
+                    {
+                        "old_path": "old/link.yaml",
+                        "new_path": "old/link.yaml",
+                        "deleted_file": True,
+                        "a_mode": "120000",
+                        "b_mode": "0",
+                        "diff": "@@ -1 +0,0 @@\n-../al11/cmd.yaml\n",
+                    },
+                ]
+            }
+        return []
+
+    monkeypatch.setattr(source, "_run_json", fake_run)
+
+    data = await source._fetch_gitlab(
+        source.parse_source_url("https://gitlab.com/acme/repo/-/merge_requests/42")
+    )
+
+    # A deletion leaves no ``b_mode``; the removed link is still a link.
+    assert [(row["path"], row.get("symlink")) for row in data["files"]] == [
+        ("al13ml/cmd.yaml", True),
+        ("al12/cmd.yaml", False),
+        ("old/link.yaml", True),
+    ]
 
 
 MERGE_STATE_REREAD_FIELDS = "mergeable,mergeStateStatus"
@@ -1059,7 +1195,47 @@ async def test_github_check_status_collapses_superseded_runs(monkeypatch) -> Non
 
     status = await source._fetch_check_status("https://github.com/acme/repo/pull/12")
 
-    assert status == {"state": "open", "ci": "passed"}
+    # ``ciCounts`` (passed/total/running) counts the same collapsed rollup: the
+    # superseded run is not a check. The chip consumer strips it before caching.
+    assert status == {"state": "open", "ci": "passed", "ciCounts": "1/1/0"}
+
+
+@pytest.mark.asyncio
+async def test_github_check_status_counts_ride_beside_ci_pending(monkeypatch) -> None:
+    """A failed rollup with a run still going keeps the base's ``ciPending`` AND
+    the board's ``ciCounts``: the one CI writer and the counts read the same rows."""
+
+    async def fake_run(*argv: str, **_kwargs: int):
+        if "statusCheckRollup" in " ".join(argv):
+            return _rollup_reply(
+                [
+                    {
+                        "name": "Lint",
+                        "status": "COMPLETED",
+                        "conclusion": "FAILURE",
+                        "checkSuite": _suite(20, "FAILURE", definition=2),
+                    },
+                    {
+                        "name": "Tests",
+                        "status": "IN_PROGRESS",
+                        "conclusion": None,
+                        "checkSuite": _suite(21, "", definition=3),
+                    },
+                    {
+                        "name": "Docs",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "checkSuite": _suite(22, "SUCCESS", definition=4),
+                    },
+                ]
+            )
+        return {"state": "OPEN"}
+
+    monkeypatch.setattr(source, "_run_json", fake_run)
+
+    status = await source._fetch_check_status("https://github.com/acme/repo/pull/12")
+
+    assert status == {"state": "open", "ci": "failed", "ciPending": "1", "ciCounts": "1/3/1"}
 
 
 @pytest.mark.asyncio

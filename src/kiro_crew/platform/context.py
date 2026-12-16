@@ -17,32 +17,40 @@ See ``docs/system-specs/modules/platform-context.md``.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import hashlib
+import itertools
 import logging
 import re
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, Tuple, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator, Optional, Tuple, TypeVar
 
 if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.platform.governance import GovernanceCeiling
     from kiro_crew.platform.interfaces import (
+        AcceptanceCheckProvider,
         AgentCatalogProvider,
         AgentExecutableResolver,
         AgentIdentityProvider,
         AgentRuntime,
         AppRegistryPolicy,
         AppsLoader,
+        BrowserCredentialProvider,
         CapabilityManager,
+        CloudInstancePolicyProvider,
         CredentialPolicy,
         DashboardContributor,
+        DecisionModelRegistry,
         DeniedRuleProvider,
         EmbeddingSource,
         ExternalAccessPolicy,
         FeatureApp,
+        FeedbackTrackerProvider,
         GatewayLifecycleProvider,
         IdentityProvider,
         ImportSourceProvider,
@@ -59,6 +67,7 @@ if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
         SandboxPolicy,
         SkillDiscoveryProvider,
         SlackEnterpriseGate,
+        SpeechProviderRegistry,
         TelemetryProvider,
         TipsProvider,
         TunnelProvider,
@@ -341,6 +350,32 @@ class PlatformContext:
     # plus whatever the edition adds), each backed by a ``LaunchEngine`` the
     # core's launch job drives. v1 addition (no CONTRACT_VERSION bump).
     remote_provisioners: "RemoteProvisionerProvider"
+    # Managed policies and boundary statements added to every EC2 crew's
+    # instance role (a host agent an organization requires). Empty by default.
+    # v1 addition (no CONTRACT_VERSION bump).
+    cloud_instance_policy: "CloudInstancePolicyProvider"
+    # Where Report a Problem / `kirocrew doctor` send the user to file the
+    # bundle. REPLACE-capable like ``tips``: the public pre-filled GitHub link
+    # or the edition's own URL, never a merge of the two. The backend half of
+    # the dashboard's ``setFeedbackTracker`` seam. v1 addition (no
+    # CONTRACT_VERSION bump).
+    feedback: "FeedbackTrackerProvider"
+    # Session cookies for Kiro's own Chromium, applied by the gateway's browser
+    # supervisor at every start and when the source or the settings changed
+    # before an agent navigation; never for the person's own Chrome. The Default
+    # supplies nothing. v1 addition (no CONTRACT_VERSION bump).
+    browser_credentials: "BrowserCredentialProvider"
+    # Edition-registered STT / TTS providers and the edition's default choice.
+    # ADD-only: a name colliding with a built-in or ``off`` fails boot. Read by
+    # ``kiro_crew.speech_providers``. v1 addition (no CONTRACT_VERSION bump).
+    speech: "SpeechProviderRegistry"
+    # The edition's checks behind ``kirocrew acceptance-check``. v1 addition (no
+    # CONTRACT_VERSION bump).
+    acceptance_checks: "AcceptanceCheckProvider"
+    # Decision models the edition adds to the Decision model list. ADD-only: an
+    # id colliding with a built-in model fails boot. Read by
+    # ``kiro_crew.decision_models``. v1 addition (no CONTRACT_VERSION bump).
+    decision_models: "DecisionModelRegistry"
 
     # ── bundled feature apps ──
     feature_apps: "Tuple[FeatureApp, ...]"  # [RESERVED] — see RESERVED_SLOTS
@@ -420,6 +455,11 @@ _ACTIVE: Optional[PlatformContext] = None
 # forget to bump it.
 _GOVERNANCE_GENERATION = 0
 _GENERATION_LOCK = threading.Lock()
+
+# The context the lazy default in :func:`current_context` installed, while it is still
+# the active one. Written only by :func:`_install`, which clears it on every declared
+# install, so it never outlives the context it names.
+_LAZY_DEFAULT: Optional[PlatformContext] = None  # process-cache-ok: reset_context clears it
 
 # Callbacks run on every DECLARED install of ``_ACTIVE`` (every one except the silent
 # lazy default -- see ``register_ceiling_install_hook``), so a consumer that must
@@ -546,11 +586,12 @@ def _install(ctx: Optional[PlatformContext], *, notify: bool = True) -> None:
     ``notify=False`` is for the lazy default alone; see
     :func:`register_ceiling_install_hook` for why that one install is silent.
     """
-    global _ACTIVE, _GOVERNANCE_GENERATION
+    global _ACTIVE, _GOVERNANCE_GENERATION, _LAZY_DEFAULT
     if notify:
         _notify_ceiling_invalidating()
     with _GENERATION_LOCK:
         _ACTIVE = ctx
+        _LAZY_DEFAULT = None if notify else ctx
         _GOVERNANCE_GENERATION += 1
     if notify:
         _notify_ceiling_installed(ctx)
@@ -561,17 +602,28 @@ def governance_generation() -> int:
 
     Read by caches keyed on the active ceiling (see ``_GOVERNANCE_GENERATION``).
     Opaque and comparison-only: callers may test it for equality with a value they
-    stored, never interpret its magnitude.
+    stored, never interpret its magnitude. Inside :func:`scoped_context` it answers
+    that block's own value instead.
     """
+    scoped = _SCOPED.get()
+    if scoped is not None:
+        return scoped.generation
     with _GENERATION_LOCK:
         return _GOVERNANCE_GENERATION
+
+
+def is_lazy_default(ctx: PlatformContext) -> bool:
+    """Is *ctx* the standalone default :func:`current_context` built, still installed?"""
+    return ctx is _LAZY_DEFAULT
 
 
 def set_context(ctx: PlatformContext) -> None:
     """Install the process-global active context (called once at boot).
 
-    Also called by ``policy_distribution.apply_ceiling`` when a centrally-fetched
-    policy replaces the ceiling mid-session — the one supported post-boot install.
+    Also called after boot by ``policy_distribution.apply_ceiling`` when a
+    centrally-fetched policy replaces the ceiling mid-session, and by
+    ``bootstrap.resolve_context_unbooted`` when it recomposes the context it
+    installed, or a cache-only standalone default, after a policy file changed.
     """
     _install(ctx)
 
@@ -611,6 +663,28 @@ def set_context(ctx: PlatformContext) -> None:
 # must contain the phrase ``no-context answer`` so the justification is greppable
 # and cannot dodge the question it exists to answer.
 PEEK_CALLERS: "dict[str, str]" = {
+    "auth/login/endpoints.py::edition_idc_profiles": (
+        "no-context answer is no edition sign-in profile: every IAM Identity Center "
+        "start URL signs in with the public form, as before the seam existed. The "
+        "sign-in-only app runs without a composed platform, so resolving one here "
+        "would prevent sign-in; an installed contributor's PlatformCompositionError "
+        "still propagates."
+    ),
+    "auth/company_sign_in.py::company_sign_in_default": (
+        "no-context answer is an empty start URL and region pair, the form as it "
+        "was before edition defaults. The sign-in-only app runs without a composed "
+        "platform, so resolving one here would prevent sign-in. An edition default "
+        "only pre-fills an editable field and grants nothing; an installed "
+        "contributor's PlatformCompositionError still propagates."
+    ),
+    "milestones.py::_policy_permits": (
+        "no-context answer is 'not permitted': with no installed policy the "
+        "milestone hooks count nothing, write no state and emit no metric, which "
+        "is the denial direction. The gateway and the MCP servers install a "
+        "context at boot, so only an unbooted process (a bare test) is affected; "
+        "composing one here would install process-wide state from a hook's "
+        "worker thread."
+    ),
     "security/redaction.py::_token_param_exempt_prefixes": (
         "no-context answer is the empty prefix set, which means MORE redaction: "
         "pass 4 redacts every `token=` URL value. The lookup can only skip a "
@@ -632,6 +706,64 @@ PEEK_CALLERS: "dict[str, str]" = {
         "being skipped; the genuine downgrade case — a context IS installed and "
         "its policy failed to compose — is handled separately by withholding "
         "the line's text (LOG_WITHHELD_PLACEHOLDER)."
+    ),
+    "history_append.py::_redact_at_write_boundary": (
+        "no-context answer is the full OSS baseline redaction pass, the same "
+        "answer the PlatformCompositionError arm gives, so a user row is never "
+        "withheld and known credentials are still removed. Resolving instead "
+        "would re-pay a config load on every transcript write of a "
+        "non-standalone host that never booted, or install a process-wide "
+        "default context from a write path."
+    ),
+    "speech_providers.py::_installed_speech": (
+        "no-context answer is 'no registered speech providers and no edition "
+        "default', which is the standalone answer: the built-in STT and TTS sets. "
+        "An unknown stored name then keeps its built-in fallback (STT fails closed "
+        "to off, TTS falls back to the local default), so an absent context can only "
+        "NARROW what is selectable, never route audio anywhere. It must peek: the STT "
+        "half runs inside KiroCrewConfig.load(), and current_context() with nothing "
+        "installed loads config, which would re-enter that load."
+    ),
+    "decision_models.py::registered": (
+        "no-context answer is 'no registered decision models', which is the "
+        "standalone answer: the built-in Decision model list. An edition:// address "
+        "then names no entry, and the gate never sends to one. That answer is used "
+        "for the list and for an entry's own address only. The rule that keeps a "
+        "hand-written address off an entry's host does not peek: "
+        "decision_models._claimed reads the entries through current_context() and "
+        "stops the address when that read fails, because 'no entries' there would "
+        "send to a host an entry claims. The peek stays for the entry's own address: "
+        "the gate asks on every decision that names one, and current_context() with "
+        "nothing installed loads config on each call on a host that is not standalone."
+    ),
+    "edition_locks.py::policy_permits": (
+        "no-context answer is to fall through to current_context() and the full "
+        "fail-closed evaluation, exactly as if the peek were absent. The peek only "
+        "short-circuits an oss build whose INSTALLED policy does not name the scope, "
+        "where the answer is the same permit that evaluation would give."
+    ),
+    "edition_locks.py::policy_governs": (
+        "no-context answer is to fall through to current_context(), and its error "
+        "answers 'governed', which refuses the item; the peek only skips that "
+        "resolution on a host that already installed a context."
+    ),
+    "approval_mode_policy.py::_ceiling_control": (
+        "no-context answer is 'no approval_modes rule', so trust and trust_reads stay "
+        "permitted. Only the installed ceiling can narrow them, and with no installed "
+        "context no ceiling exists that could, which is main's answer. The peek runs "
+        "on the event loop, where current_context() would load config."
+    ),
+    "slack/code_channels/worker_stop.py::_workspace_still_admitted": (
+        "no-context answer is a refusal: the Workers-tab Stop's final gate stops "
+        "nothing. It re-asks a workspace gate the click already passed through "
+        "current_context(), so a context is installed by then; the peek only keeps "
+        "that synchronous gate from composing or loading one on the way to a stop."
+    ),
+    "slack/code_channels/worker_stop.py::_channel_still_admitted": (
+        "no-context answer is a refusal: the Workers-tab Stop's final gate stops "
+        "nothing. It re-asks the per-channel ceiling the click's entry gate already "
+        "read through current_context(), so a context is installed by then; the "
+        "peek only keeps that synchronous gate from composing one on the way to a stop."
     ),
     "platform/governance_parts/carriers.py::active_policy_distribution": (
         "no-context answer is an unconfigured PolicyDistribution, i.e. no "
@@ -666,6 +798,51 @@ def installed_context() -> Optional[PlatformContext]:
     return _ACTIVE
 
 
+@dataclass(frozen=True, eq=False)
+class _Scope:
+    """One :func:`scoped_context` block: the context it applies and its own generation."""
+
+    ctx: PlatformContext
+    generation: int
+
+
+# The scope the running code is inside, or None.
+_SCOPED: "contextvars.ContextVar[Optional[_Scope]]" = contextvars.ContextVar(
+    "kiro_crew_scoped_platform_context", default=None
+)
+# Scope generations count DOWN from -1, so none can equal an installed generation
+# (which counts up from 0) or another scope's.
+_SCOPE_GENERATIONS = itertools.count(-1, -1)
+
+
+def active_scope() -> Optional[object]:
+    """The :func:`scoped_context` block the caller runs inside, or ``None``.
+
+    An opaque identity, compared with ``is``: a process-wide cache holds a separate
+    entry per scope, so nothing computed under a scope is served outside it.
+    """
+    return _SCOPED.get()
+
+
+@contextlib.contextmanager
+def scoped_context(ctx: PlatformContext) -> Iterator[PlatformContext]:
+    """Make :func:`current_context` answer *ctx* inside the block, and install nothing.
+
+    For a process that runs no boot and applies an edition's policy to one call (the
+    MCP gateway daemon wrapping a shared backend): readers outside the block, other
+    threads included, keep their own answer, and the fail-closed refusal still holds
+    for them. Inside the block :func:`governance_generation` answers the block's own
+    value, so a cache keyed on it never shares an entry across the boundary. Nothing
+    process-wide moves: neither the process's generation nor the install hooks, which
+    announce a context the whole process now runs under and a scope is not one.
+    """
+    token = _SCOPED.set(_Scope(ctx, next(_SCOPE_GENERATIONS)))
+    try:
+        yield ctx
+    finally:
+        _SCOPED.reset(token)
+
+
 def current_context() -> PlatformContext:
     """Return the active context, lazily building the standalone default.
 
@@ -691,7 +868,12 @@ def current_context() -> PlatformContext:
     with no security overlay or credential redaction — refuse to compose and
     raise :class:`PlatformCompositionError`.  Defense-in-depth so a future
     swallowing caller cannot reintroduce the silent fail-open.
+
+    Inside :func:`scoped_context` the scoped context is returned before any of this.
     """
+    scoped = _SCOPED.get()
+    if scoped is not None:
+        return scoped.ctx
     if _ACTIVE is None:
         # deferred (not a cycle): keep config import off the module-load path so
         # importing kiro_crew.platform stays cheap; only the lazy-default path needs it.
@@ -937,30 +1119,12 @@ _WIDE_PROJECTIONS: Tuple[Tuple["re.Pattern[bytes]", int, int], ...] = (
 )
 
 
-def _baseline_symbol_tables_masked(raw_text: str) -> str:
-    """*raw_text* with the standard container symbol tables blanked, for a scan.
-
-    Deferred import for the reason :func:`redact_via_context` states: keep the
-    redaction regex stack off the platform module-load path. Only the narrow binary
-    scan below reaches here, and a gate that is already scanning content pays that
-    import willingly.
-
-    Returns the argument ITSELF when nothing is masked -- both when the helper
-    masks no table and when it cannot be imported at all. The caller reads that
-    identity as "the unmasked answer stands", so a broken import weakens no
-    refusal and costs no second scan.
-    """
-    try:
-        from kiro_crew.security.redaction import mask_baseline_symbol_tables
-    except Exception:
-        return raw_text
-    return mask_baseline_symbol_tables(raw_text)
-
-
 #: Verdicts of the two content scans below, keyed on everything that decides one:
-#: which scan, the bytes (by SHA-256 digest), and the ceiling that scanned them
+#: which scan, the bytes (by SHA-256 digest), the ceiling that scanned them
 #: (:func:`governance_generation`, so installing a context retires every verdict
-#: the old one gave). A bounded LRU holding a digest and a bool per entry.
+#: the old one gave), and the owner's redaction setting as published
+#: (``redaction_seams.generation``, so no verdict outlives a change of the setting).
+#: A bounded LRU holding a digest and a bool per entry.
 #:
 #: The same bytes reach these scans again and again: ``POST /api/outbox/notify``
 #: scans a file at send time, then ``GET /api/outbox/{filename}`` scans it on every
@@ -968,7 +1132,7 @@ def _baseline_symbol_tables_masked(raw_text: str) -> str:
 #: Each pass is GIL-bound regex work over up to the 50 MB read cap -- a 44 MB MP4
 #: measures about 12 s -- and the answer cannot change while the bytes and the
 #: detectors do not, so every pass after the first is pure cost.
-_SCAN_VERDICTS: "OrderedDict[Tuple[str, bytes, int], bool]" = OrderedDict()
+_SCAN_VERDICTS: "OrderedDict[Tuple[str, bytes, int, int], bool]" = OrderedDict()
 _SCAN_VERDICTS_MAX = 256
 _SCAN_VERDICTS_LOCK = threading.Lock()
 
@@ -989,15 +1153,18 @@ def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> boo
     A miss runs the scan under :data:`_SCAN_LOCK` and re-checks the cache once the
     lock is held, so concurrent callers holding the same bytes pay one scan between
     them. A verdict is stored only when nothing it depended on moved while it ran:
-    neither the governance generation nor this thread's :func:`_redact_degrades`,
-    whose change means the bare baseline may have answered in the active context's
-    place. An exception -- a :class:`PlatformCompositionError` on a host that could
+    neither the governance generation, nor the published redaction setting, nor this
+    thread's :func:`_redact_degrades`, whose change means the bare baseline may have
+    answered in the active context's place. An exception -- a :class:`PlatformCompositionError` on a host that could
     not compose -- propagates and stores nothing, so the scan still fails closed.
 
     ``hashlib`` releases the GIL while it digests a large buffer, so computing the
     key costs the event loop nothing even at the read cap.
     """
+    from kiro_crew import redaction_seams
+
     generation = governance_generation()
+    setting = redaction_seams.generation()
     # Content-addressed cache key, not a security digest: ``raw`` is hashed only to
     # recognize the same bytes again, never stored or compared as a credential, so
     # ``usedforsecurity=False`` states that intent and the strength of the hash
@@ -1010,7 +1177,7 @@ def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> boo
     digest = hashlib.sha256(  # noqa: S324 -- content key, not a security digest
         raw, usedforsecurity=False
     ).digest()  # lgtm[py/weak-sensitive-data-hashing]
-    key = (kind, digest, generation)
+    key = (kind, digest, generation, setting)
     with _SCAN_VERDICTS_LOCK:
         cached = _SCAN_VERDICTS.get(key)
         if cached is not None:
@@ -1022,8 +1189,18 @@ def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> boo
         if cached is not None:
             return cached
         degrades = _redact_degrades()
-        verdict = scan(raw)
-        if _redact_degrades() == degrades and governance_generation() == generation:
+        # A safety decision: it scans in full whatever the owner's redaction setting,
+        # so a verdict reached inside an output seam opened while redaction is off is
+        # the verdict every other gate reads from this cache.
+        from kiro_crew.security.redaction_switch import always_scan
+
+        with always_scan():
+            verdict = scan(raw)
+        if (
+            _redact_degrades() == degrades
+            and governance_generation() == generation
+            and redaction_seams.generation() == setting
+        ):
             with _SCAN_VERDICTS_LOCK:
                 _SCAN_VERDICTS[key] = verdict
                 while len(_SCAN_VERDICTS) > _SCAN_VERDICTS_MAX:
@@ -1071,15 +1248,8 @@ def wide_content_is_flagged(raw: bytes) -> bool:
     also what keeps the detectors from being handed a second stream of
     high-entropy bytes, which would widen the false-positive surface.
 
-    This leg does NOT ask the narrow pass's table-masked second question, because
-    no container reaches it carrying a table. A symbol table is written as
-    contiguous bytes at single-byte spacing, so it matches none of
-    :data:`_WIDE_PROJECTIONS`, whose patterns require printable ASCII alternating
-    with NUL; measured over baseline, grayscale, progressive and optimised JPEGs
-    from 692 bytes to 1.6 MB, and over palette and truecolour PNGs, every one of
-    them yields zero projections here. What does reach this leg is wide-encoded
-    TEXT -- an ID3v2 UTF-16 title, a UTF-16BE PDF string -- and a credential is
-    exactly what this leg exists to find in it.
+    What reaches this leg is wide-encoded TEXT -- an ID3v2 UTF-16 title, a UTF-16BE
+    PDF string -- and a credential is exactly what this leg exists to find in it.
 
     Synchronous, like :func:`binary_content_is_flagged`: an async gate calls it
     through ``asyncio.to_thread`` rather than on the event loop, and the verdict is
@@ -1093,7 +1263,9 @@ def wide_content_is_flagged(raw: bytes) -> bool:
     if not lifted:
         return False
     wide = b"\n".join(lifted).decode("latin-1")
-    return redact_via_context(wide) != wide
+    from kiro_crew.security import refuses
+
+    return refuses(wide, redact_via_context)
 
 
 @_kept_and_serialized("binary")
@@ -1120,13 +1292,10 @@ def binary_content_is_flagged(raw: bytes) -> bool:
 
     Four gates guard the ``file_send`` delivery path -- the MCP tool before any
     byte is copied, ``POST /api/outbox/notify``, ``GET /api/outbox/{filename}``,
-    and the ``_gate_upload_file`` shared by the Slack and channel upload legs. All
-    four must agree on what counts as flagged content, for two different reasons.
-    The three owner-facing gates each read the one durable grant
-    :mod:`kiro_crew.file_delivery_consent` records, so a disagreement among them
-    turns that grant into "delivered, card rendered, download refused". The upload
-    legs read no grant at all and refuse regardless, so a disagreement there
-    splits one file's verdict across two delivery legs instead. Agreement is why
+    and the ``_gate_upload_file`` shared by the Slack and channel upload legs. The
+    owner gets their own file unscanned; a non-owner outbox download and the upload
+    legs scan, and they must agree on what counts as flagged content, or one
+    file's verdict splits across two delivery legs. Agreement is why
     this lives here as one function rather than as the same three lines written
     out four times.
 
@@ -1136,19 +1305,6 @@ def binary_content_is_flagged(raw: bytes) -> bool:
     the owner-facing three honour the owner's recorded grant, the upload legs
     refuse unconditionally.
 
-    A positive answer is re-asked with the standard container symbol tables
-    masked, for the reason ``mask_baseline_symbol_tables`` documents: the standard
-    baseline Huffman table's printable tail reads as an unlabelled bot token, so
-    without the second question essentially every JPEG written with the default
-    tables is refused here. Masking is pinned to that one fixed constant, so the
-    re-ask cannot clear anything else.
-
-    The order is what keeps the cost off the common path. A buffer the detectors do
-    not flag is answered by the same single scan as ever; and when the masker finds
-    no table it returns the buffer ITSELF, which the identity test below reads as
-    "the unmasked answer stands" rather than paying the credential alternation a
-    second time over up to the read cap.
-
     Synchronous, and deliberately: the scan is CPU work over up to the 50 MB read
     cap, so an async gate must call it through ``asyncio.to_thread`` rather than
     on the event loop. A worker thread keeps the call off the loop's thread but not
@@ -1156,10 +1312,10 @@ def binary_content_is_flagged(raw: bytes) -> bool:
     scans run one at a time and a verdict is kept (:func:`_scan_verdict`).
     """
     text = raw.decode("latin-1") + "\n" + raw.decode("utf-8", errors="replace")
-    if redact_via_context(text) != text:
-        masked = _baseline_symbol_tables_masked(text)
-        if masked is text or redact_via_context(masked) != masked:
-            return True
+    from kiro_crew.security import refuses
+
+    if refuses(text, redact_via_context):
+        return True
     return wide_content_is_flagged(raw)
 
 
@@ -1179,28 +1335,6 @@ def redact_owner_view_via_context(text: str) -> str:
     from kiro_crew.security.redaction_switch import owner_view
 
     with owner_view():
-        return redact_via_context(text)
-
-
-def redact_code_via_context(text: str) -> str:
-    """:func:`redact_via_context` for text known to be CODE: it spares an alphabet and a data URI.
-
-    Runs the same context-aware redaction -- a loaded companion's extra patterns and
-    exfiltration carve-outs apply -- inside a ``redaction_switch.code_text`` scope, where pass 3
-    of the core credential pass leaves alone an ordered alphabet and a data URI payload of 64
-    characters or more, and judges every other run as it does anywhere. That pass reads a run
-    of letters and digits as a key by its entropy and shape: in prose it errs towards masking,
-    in code it rewrites an alphabet or a base64 data URI that the program reads back, which
-    breaks the program with no error. Every other rule still runs, so a key id, a PEM block,
-    a JWT or a prefixed token written into code is masked as anywhere else, and so is a key in
-    any shape a script holds it. Only text that is code may be served as this returns it.
-    ``member_dashboard._template_text_safe`` takes :func:`redact_via_context` over a whole
-    page as its baseline and puts this function's result in place of the baseline's for the
-    text of the page's ``<script>`` and ``<style>`` elements.
-    """
-    from kiro_crew.security.redaction_switch import code_text
-
-    with code_text():
         return redact_via_context(text)
 
 
@@ -1265,11 +1399,21 @@ def redact_log_via_context(text: str) -> str:
     slicing a redacted string is what keeps a credential from surviving as an
     unmatchable fragment.
     """
-    if installed_context() is None:
-        from kiro_crew.security import redact as _security_redact
+    # Not an output seam, whatever the owner's redaction setting says. Callers clip the
+    # result (``redact_log_via_context(text)[:120]``) and the clip then goes to sinks
+    # that stay redacted (the dashboard's live log stream, the SEL). A credential
+    # pass that stood down here would let the clip cut a raw value into a fragment no
+    # later pass can match, so the redact-before-clip rule above holds with the
+    # switch off too. The switch covers the log record filter alone
+    # (``log_redaction.SecretRedactionFilter``).
+    from kiro_crew.security.redaction_switch import always_scan
 
-        return _security_redact(text)
-    try:
-        return redact_via_context(text)
-    except PlatformCompositionError:
-        return LOG_WITHHELD_PLACEHOLDER
+    with always_scan():
+        if installed_context() is None:
+            from kiro_crew.security import redact as _security_redact
+
+            return _security_redact(text)
+        try:
+            return redact_via_context(text)
+        except PlatformCompositionError:
+            return LOG_WITHHELD_PLACEHOLDER

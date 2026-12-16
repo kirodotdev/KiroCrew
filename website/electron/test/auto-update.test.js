@@ -13,6 +13,7 @@ const {
   DEFAULT_FEED_BASE,
   SUPPORTED_PLATFORMS,
   resolveMacDistArch,
+  resolveMacFeedArch,
   manualDownloadUrl,
   DOWNLOAD_BASE,
 } = require("../auto-update");
@@ -35,6 +36,19 @@ test("channelForVersion mirrors release.yml: any non-nightly prerelease -> insid
 test("channelForVersion: bare semver -> stable, unstamped/missing -> null", () => {
   assert.strictEqual(channelForVersion("1.2.3"), "stable");
   assert.strictEqual(channelForVersion(undefined), null);
+});
+
+test("channelForVersion: an edition's -N build of a stable release -> stable", () => {
+  // build-desktop.sh carries an edition's 0.13.0.11 into the shell as
+  // 0.13.0-11, and the backend reads that build's BUILD_VERSION as stable.
+  assert.strictEqual(channelForVersion("0.13.0-11"), "stable");
+  assert.strictEqual(channelForVersion("0.13.0-1"), "stable");
+  // Only that shape: a label, a second segment or a non-numeric build is
+  // still a prerelease.
+  assert.strictEqual(channelForVersion("0.13.0-rc.11"), "insider");
+  assert.strictEqual(channelForVersion("0.13.0-11.2"), "insider");
+  assert.strictEqual(channelForVersion("0.13.0-1a"), "insider");
+  assert.strictEqual(channelForVersion("0.13.0-nightly.20261107t060000"), "nightly");
 });
 
 test("channelForFlavor maps beta -> insider", () => {
@@ -108,11 +122,11 @@ test("an explicit insider preference still selects insider on promoted bytes", a
 // Single-arch macOS builds follow their OWN feed directory. electron-updater
 // names the channel file from the platform alone on darwin (latest-mac.yml,
 // no arch suffix), so feed/<channel>/<arch>/ -- the directory
-// sign-and-notarize.yml's mac_variant legs write -- is the only seam, and the
-// universal build (no stamp) must keep reading the channel root untouched.
+// sign-and-notarize.yml's mac_variant legs write -- is the only seam. The
+// channel root is read only when the arch cannot be resolved.
 // ---------------------------------------------------------------------------
 
-test("a universal mac build (no stamp) reads the channel root, as before", async () => {
+test("a mac install whose arch cannot be resolved reads the channel root", async () => {
   const { deps, calls } = makeDeps({ appVersion: "1.0.0" });
   deps.macDistArch = "";
   const u = initAutoUpdate(deps);
@@ -153,7 +167,64 @@ test("an x64-only mac build reads feed/<channel>/x64/ whatever the host arch say
   assert.strictEqual(u.getInfo().downloadUrl, `${DOWNLOAD_BASE}/desktop/stable/latest/KiroCrew-x64.dmg`);
 });
 
-test("manualDownloadUrl: the mac DMG follows the BUILD arch, not the host arch", () => {
+// An unstamped (universal) build follows the machine it runs on (#38151):
+// arm64 on Apple Silicon, also when the universal app runs as its x86_64
+// slice under Rosetta, x64 on Intel, and the universal feed when the arch
+// cannot be named. These tests leave macDistArch to its default, which reads
+// the repo's own unstamped package.json.
+function initUnstamped({ osPlatform = "darwin", osArch, translated } = {}) {
+  const { deps, calls } = makeDeps({ osPlatform, appVersion: "1.0.0" });
+  delete deps.macDistArch;
+  deps.osArch = osArch;
+  if (translated !== undefined) deps.app.runningUnderARM64Translation = translated;
+  const u = initAutoUpdate(deps);
+  return { u, calls };
+}
+
+for (const [name, input, dir, dmg] of [
+  ["on Apple Silicon", { osArch: "arm64", translated: false }, "stable/arm64/", "KiroCrew-arm64.dmg"],
+  ["under Rosetta on Apple Silicon", { osArch: "x64", translated: true }, "stable/arm64/", "KiroCrew-arm64.dmg"],
+  ["on Intel", { osArch: "x64", translated: false }, "stable/x64/", "KiroCrew-x64.dmg"],
+  ["on Intel with no translation property", { osArch: "x64" }, "stable/x64/", "KiroCrew-x64.dmg"],
+  ["on an arch it cannot name", { osArch: "ia32", translated: false }, "stable/", "KiroCrew.dmg"],
+]) {
+  test(`an unstamped mac build ${name} reads feed/${dir} and is offered ${dmg}`, async () => {
+    const { u, calls } = initUnstamped(input);
+    await u.check();
+    assert.ok(calls.setFeedURL.length >= 1);
+    assert.ok(
+      calls.setFeedURL.every((o) => o.url === `https://cdn.example.dev/feed/${dir}`),
+      `expected feed/${dir}, got: ${calls.setFeedURL.map((o) => o.url)}`,
+    );
+    assert.strictEqual(u.getInfo().downloadUrl, `${DOWNLOAD_BASE}/desktop/stable/latest/${dmg}`);
+  });
+}
+
+test("resolveMacFeedArch: a stamp always wins over the host", () => {
+  const stamped = (arch) => () => ({ desktopDistArch: arch });
+  assert.strictEqual(resolveMacFeedArch({ osArch: "arm64", translated: false, readPackageJson: stamped("x64") }), "x64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "x64", translated: true, readPackageJson: stamped("x64") }), "x64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "x64", translated: false, readPackageJson: stamped("arm64") }), "arm64");
+  const unstamped = () => ({});
+  assert.strictEqual(resolveMacFeedArch({ osArch: "arm64", translated: false, readPackageJson: unstamped }), "arm64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "x64", translated: true, readPackageJson: unstamped }), "arm64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "x64", translated: false, readPackageJson: unstamped }), "x64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "ia32", translated: false, readPackageJson: unstamped }), "");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "arm64", translated: false, readPackageJson: () => { throw new Error("boom"); } }), "arm64");
+});
+
+test("the host arch never reaches a Linux or Windows install", async () => {
+  const linux = initUnstamped({ osPlatform: "linux", osArch: "arm64", translated: true });
+  await linux.u.check();
+  assert.ok(linux.calls.setFeedURL.every((o) => o.url === "https://cdn.example.dev/feed/stable/"));
+  assert.strictEqual(linux.u.getInfo().downloadUrl, `${DOWNLOAD_BASE}/desktop/stable/latest/KiroCrew-aarch64.AppImage`);
+  const win = initUnstamped({ osPlatform: "win32", osArch: "x64", translated: true });
+  await win.u.check();
+  assert.ok(win.calls.setFeedURL.every((o) => o.url === "https://cdn.example.dev/feed/stable/"));
+  assert.strictEqual(win.u.getInfo().downloadUrl, `${DOWNLOAD_BASE}/desktop/stable/latest/KiroCrew-Setup.exe`);
+});
+
+test("manualDownloadUrl: the mac DMG follows macDistArch, not osArch", () => {
   assert.strictEqual(
     manualDownloadUrl("nightly", "darwin", "arm64", "", ""),
     `${DOWNLOAD_BASE}/desktop/nightly/latest/KiroCrew.dmg`,
@@ -306,6 +377,33 @@ test("isNewerVersion understands the prerelease stamps this app ships", () => {
   assert.strictEqual(isNewerVersion("0.3.0-insider.13", "0.3.0"), false);
   assert.strictEqual(isNewerVersion("0.3.0", "0.3.0-insider.13"), true);
   assert.strictEqual(isNewerVersion("0.5.0-nightly.20260801t000000", "0.3.0"), true);
+});
+
+test("isNewerVersion ranks a fourth build-number part when the first three tie", () => {
+  assert.strictEqual(isNewerVersion("0.12.0.4", "0.12.0.3"), true);
+  assert.strictEqual(isNewerVersion("0.12.0.3", "0.12.0.4"), false);
+  assert.strictEqual(isNewerVersion("0.12.0.4", "0.12.0.4"), false);
+  assert.strictEqual(isNewerVersion("0.12.0.10", "0.12.0.9"), true, "numeric, not text");
+  assert.strictEqual(isNewerVersion("0.12.0.4", "0.12.0"), true, "a missing fourth part counts as .0");
+  assert.strictEqual(isNewerVersion("0.12.0", "0.12.0.4"), false);
+  assert.strictEqual(isNewerVersion("0.12.0.0", "0.12.0"), false);
+  // The first three parts still decide whenever they differ.
+  assert.strictEqual(isNewerVersion("0.11.0.3", "0.10.0.3"), true);
+  assert.strictEqual(isNewerVersion("0.12.1", "0.12.0.9"), true);
+  assert.strictEqual(isNewerVersion("0.12.0.9", "0.12.1"), false);
+  // A prerelease of the same core is unchanged: the release core is newer.
+  assert.strictEqual(isNewerVersion("0.12.0.4", "0.12.0-rc.5"), true);
+  assert.strictEqual(isNewerVersion("0.12.0-rc.5", "0.12.0.3"), false);
+  assert.strictEqual(isNewerVersion("0.12.0-rc.6", "0.12.0-rc.5"), true);
+});
+
+test("isNewerVersion reads an edition shell's 0.13.0-11 stamp as the build 0.13.0.11", () => {
+  assert.strictEqual(isNewerVersion("0.13.0.11", "0.13.0-11"), false, "the same build is not newer");
+  assert.strictEqual(isNewerVersion("0.13.0-11", "0.13.0.11"), false);
+  assert.strictEqual(isNewerVersion("0.13.0.12", "0.13.0-11"), true);
+  assert.strictEqual(isNewerVersion("v0.13.0-12", "0.13.0-11"), true, "a leading v is the same build");
+  assert.strictEqual(isNewerVersion("0.13.0-11", "0.13.0.10"), true);
+  assert.strictEqual(isNewerVersion("0.13.0", "0.13.0-11"), false, "the bare release is not newer than its build");
 });
 
 test("isNewerVersion: unrankable input is null (fail-open, never a false 'not newer')", () => {
@@ -675,6 +773,9 @@ test("#709: an in-flight re-check reports the PENDING version, not the running o
   await u.check();
   emit("update-available", { version: "1.1.0" });
   u.download(); // leave it in flight
+  // The click re-confirms the feed first; wait for that hand-off so a download really
+  // is in flight when the re-check below asks what is happening.
+  await new Promise((r) => setImmediate(r));
   states.length = 0;
   await u.check(); // must report progress, with the pending version
   const s = states.find((x) => x.state === "downloading");
@@ -975,14 +1076,16 @@ const AUTO_UPDATE_EXPORTS = [
   "manualDownloadUrl",
   "resolveLinuxInstall",
   "resolveMacDistArch",
+  "resolveMacFeedArch",
   "readExternallyManaged",
+  "runStartupApply",
   "canRewriteMarker",
   "DEFAULT_FEED_BASE",
   "DOWNLOAD_BASE",
   "SUPPORTED_PLATFORMS",
 ];
 
-test("the facade exports exactly its seventeen names, in order", () => {
+test("the facade exports exactly its nineteen names, in order", () => {
   assert.deepStrictEqual(Object.keys(require("../auto-update")), AUTO_UPDATE_EXPORTS);
 });
 
@@ -991,11 +1094,49 @@ test("the update runtime loads without Electron and without load-time effects", 
   const updateFiles = [nodePath.join(electronDir, "auto-update.js")];
   const runtimeDir = nodePath.join(electronDir, "runtime", "update");
   const owners = nodeFs.readdirSync(runtimeDir).filter((name) => name.endsWith(".js")).sort();
-  assert.deepStrictEqual(owners, ["feed-lane.js", "managed-lane.js", "state-reporter.js"]);
-  const facade = nodeFs.readFileSync(updateFiles[0], "utf8");
+  assert.deepStrictEqual(owners, [
+    "armed-apply.js", "feed-lane.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
+    "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "overnight.js", "policy-channel.js",
+    "policy-source.js", "startup-apply.js", "state-reporter.js", "update-arm.js",
+  ]);
+  // Who composes whom: the facade composes the two lanes and the reporter; the
+  // feed lane composes its own freshness gate, which the facade never sees; the
+  // IPC registrar reads the policy channel and hands it to the facade.
+  const composedBy = {
+    "feed-lane.js": { file: updateFiles[0], path: "./runtime/update/feed-lane" },
+    "managed-lane.js": { file: updateFiles[0], path: "./runtime/update/managed-lane" },
+    "state-reporter.js": { file: updateFiles[0], path: "./runtime/update/state-reporter" },
+    "freshness-gate.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./freshness-gate" },
+    // The feed lane composes the Linux signed-manifest check.
+    "linux-manifest.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./linux-manifest" },
+    // The managed lane composes its executor, its arm record and the apply it
+    // shares with the start-time path; the facade composes the start-time apply;
+    // the IPC registrar composes the gateway client.
+    "managed-exec.js": { file: nodePath.join(runtimeDir, "managed-lane.js"), path: "./managed-exec" },
+    "update-arm.js": { file: nodePath.join(runtimeDir, "managed-lane.js"), path: "./update-arm" },
+    "armed-apply.js": { file: nodePath.join(runtimeDir, "managed-lane.js"), path: "./armed-apply" },
+    "startup-apply.js": { file: updateFiles[0], path: "./runtime/update/startup-apply" },
+    "gateway-arm.js": { file: nodePath.join(electronDir, "ipc-registrar.js"), path: "./runtime/update/gateway-arm" },
+    // The IPC registrar builds the overnight update over the lane it made.
+    "overnight.js": { file: nodePath.join(electronDir, "ipc-registrar.js"), path: "./runtime/update/overnight" },
+    // main.js builds the start-time gateway probe and the install window; the
+    // start-time apply reads the policy file through the policy source.
+    "gateway-probe.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/gateway-probe" },
+    "install-splash.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/install-splash" },
+    "policy-source.js": { file: nodePath.join(runtimeDir, "startup-apply.js"), path: "./policy-source" },
+    "policy-channel.js": {
+      file: nodePath.join(electronDir, "ipc-registrar.js"),
+      path: "./runtime/update/policy-channel",
+    },
+  };
   for (const owner of owners) {
     updateFiles.push(nodePath.join(runtimeDir, owner));
-    assert.match(facade, new RegExp(`require\\("\\./runtime/update/${owner.replace(/\.js$/, "")}"\\)`));
+    const { file, path } = composedBy[owner];
+    assert.match(
+      nodeFs.readFileSync(file, "utf8"),
+      new RegExp(`require\\("${path.replace(/[./]/g, "\\$&")}"\\)`),
+      `${nodePath.basename(file)} must compose ${owner}`,
+    );
     assert.doesNotMatch(
       nodeFs.readFileSync(nodePath.join(runtimeDir, owner), "utf8"),
       /__dirname|require\(\s*["'](?:\.\.\/\.\.\/)?auto-update["']\s*\)/,
@@ -1061,7 +1202,7 @@ test("every lane hands back the handle shape its callers read", () => {
     { keys: stub, disabled: "externally-managed" });
   assert.deepStrictEqual(keys({ isPackaged: false }), { keys: stub, disabled: "dev" });
   assert.deepStrictEqual(keys({ osPlatform: "freebsd" }), { keys: stub, disabled: "platform" });
-  assert.deepStrictEqual(keys({ appVersion: "1.0.0" }).keys, ["check", "download", "install", "getInfo", "isReady"]);
+  assert.deepStrictEqual(keys({ appVersion: "1.0.0" }).keys, ["check", "download", "install", "relaunch", "getInfo", "isReady", "pendingVersion", "flags"]);
 
   const restoreTimers = (() => {
     const originalSetTimeout = global.setTimeout;
@@ -1076,7 +1217,7 @@ test("every lane hands back the handle shape its callers read", () => {
   try {
     assert.deepStrictEqual(
       keys({ externallyManaged: { managedBy: "m", updateCommand: "apply", checkCommand: "check" } }),
-      { keys: ["check", "download", "install", "getInfo"], disabled: undefined },
+      { keys: ["check", "download", "install", "relaunch", "pendingVersion", "getInfo"], disabled: undefined },
     );
   } finally {
     restoreTimers();
@@ -1096,6 +1237,8 @@ test("getInfo and every lifecycle payload keep their key order", async () => {
     "channel",
     "stampedChannel",
     "channelSwitchable",
+    "channelLockedByPolicy",
+    "requiredChannel",
     "channelPreference",
     "laneVersion",
     "runningAheadOfLane",

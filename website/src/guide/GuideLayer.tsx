@@ -27,25 +27,30 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { motion, useReducedMotion } from 'framer-motion'
 import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Compass, Loader2, X } from 'lucide-react'
-import { GUIDE_LAYER_SELECTOR } from './probeRegistry'
+import { openModalDialog } from './openModalDialog'
 import { Btn, IconButton } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
+import { memberSlugOfSlot } from '../hooks/unreadOnAttention'
 import { membersRosterQuery } from '../api/membersQuery'
 import type { MemberRosterRow } from '../api/client'
 import { GUIDE_ONLY_WITH_ITEMS } from '../uiLocations/guidePlans.gen'
 import { isDisabled } from './liveRegistry'
-import { findUiLocation, itemIsNamed, pickAlternatives, pickItems, pickNameOf, type GuideActionRefusal, type GuideStepPlan } from './guideActions'
+import { alreadyAt, findUiLocation, itemIsNamed, pickAlternatives, pickItems, pickNameOf, type GuideActionRefusal, type GuideStepPlan } from './guideActions'
 import { useGuide, useViewedSlot, type GuideView } from './GuideContext'
+import { guidePageLabel } from './guidePageLabel'
 import { finishedKeyFor } from './GuideOfferCard'
+import { isGuideLinkSlot } from './guideLinkHref'
+import { useGuideTitleVars } from './useGuideTitleVars'
 import { clearFrozenPicks, factVerdict, freezePick, isGuideTargetVisible, offStepRoute, pickMade, resolveGuideTarget, resolveStepTarget, useGuideStepTracker, type GuideRect } from './useGuideStepTracker'
 import { GUIDE_PREDICATE_TEXT_KEYS, GUIDE_PREDICATE_TICK_MS, GUIDE_SELECTION_TEXT_KEYS, isRuntimePredicate, selectedName, useUnmetPredicates } from './guidePredicates'
 import GuideMateNote from './GuideMateNote'
 import { openDialogsNow, watchConfirmDialog } from './guideConfirmWatch'
-import { accessibleName, findCandidates, findPick, searchByName, setFindPick, type FindQuery } from './findByName'
+import { accessibleName, contextOf, findCandidates, findPick, searchByName, setFindPick, type FindQuery } from './findByName'
 import { isCautionTarget } from './findTargetPolicy'
 import { GUIDE_KEEP_CLEAR_ATTR } from './trustRoot'
 import { useFindProbe } from './useFindProbe'
+import { RadioChipGroup, radioChip } from '../components/RadioChipGroup'
 
 const ARROW = 24
 const GAP = 6
@@ -280,17 +285,9 @@ export function keepClearBoxes(viewport: Viewport, root: Document = document): B
   return out
 }
 
-/** A page dialog that is modal right now (never the guide's own layer). */
-export function openModalDialog(root: Document = document): Element | null {
-  // The topmost one: a confirm opened from inside another dialog portals
-  // after it in document order (into the same root), so it comes later and
-  // covers it.
-  const open = Array.from(root.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'))
-  for (let i = open.length - 1; i >= 0; i--) {
-    if (!open[i].closest(GUIDE_LAYER_SELECTOR)) return open[i]
-  }
-  return null
-}
+// Lives in its own module so `paneVisibility` can share it; re-exported here for
+// the guide's existing callers.
+export { openModalDialog }
 
 /**
  * Whether an open page modal hides *el*: the target is outside the dialog and
@@ -709,20 +706,20 @@ function FindMissing({ query, findKey, reason }: { query: FindQuery; findKey: st
       <div className="m-0" role="status" data-testid="guide-find-ambiguous">
         <p className="m-0">{t('components.guideLayer.find_ambiguous', { label: query.label })}</p>
         {contexts.length > 0 && (
-          <ol className="m-0 mt-1 flex list-none flex-col gap-1 p-0">
+          <RadioChipGroup ariaLabel={t('components.guideLayer.find_ambiguous', { label: query.label })} className="m-0 mt-1 flex flex-col gap-1 p-0">
             {contexts.map((c, i) => (
-              <li key={i}>
+              <div key={i}>
                 <Btn
                   className="w-full justify-start text-start"
-                  aria-pressed={picked === i + 1}
+                  {...radioChip(picked === i + 1)}
                   data-testid={`guide-find-pick-${i + 1}`}
                   onClick={() => { setFindPick(findKey, i + 1); setPicked(i + 1) }}
                 >
                   {`${i + 1}. ${c || query.label}`}
                 </Btn>
-              </li>
+              </div>
             ))}
-          </ol>
+          </RadioChipGroup>
         )}
       </div>
     )
@@ -741,16 +738,8 @@ function FindMissing({ query, findKey, reason }: { query: FindQuery; findKey: st
 /** Where the finish chip's way back leads: the chat the guide was offered in. */
 export type GuideReturn = { kind: 'chat'; to: string }
 
-/**
- * A crewmate thread's slot key (`member-<slug>`, or `member-<slug>.memory-<store>`
- * once the crewmate has a private memory store) -> that slug; anything else
- * -> null. Mirrors the gateway's `member_slot_key` (members.py): the prefix,
- * the slug pattern, and the store suffix that belongs to the SLOT, not the slug.
- */
-const MEMBER_SLOT_KEY = /^member-([a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?)(?:\.memory-.+)?$/
-export function memberSlugOfSlot(slotKey: string): string | null {
-  return MEMBER_SLOT_KEY.exec(slotKey)?.[1] ?? null
-}
+// Re-exported for the callers and tests that read it from here.
+export { memberSlugOfSlot }
 
 const toMember = (name: string): GuideReturn => ({ kind: 'chat', to: `/members?member=${encodeURIComponent(name)}` })
 
@@ -762,14 +751,15 @@ const toMember = (name: string): GuideReturn => ({ kind: 'chat', to: `/members?m
  * slots: when the roster has no row bound to the slot (it failed to load, or
  * the binding moved on), the crewmate is read from the slot key itself.
  * Otherwise `null` while the roster is still unknown, so the way back never
- * changes under the user's pointer.
+ * changes under the user's pointer. A link guide (`guide-link:<tab>`) was
+ * opened from no chat, so it has no way back.
  */
 export function guideReturnFor(
   slotKey: string,
   rows: readonly MemberRosterRow[] | undefined,
   rosterFailed: boolean,
 ): GuideReturn | null {
-  if (!slotKey) return null
+  if (!slotKey || isGuideLinkSlot(slotKey)) return null
   const bound = rows?.find(r => !!r.slot_key && r.slot_key === slotKey)
   if (bound) return toMember(bound.name)
   const slug = memberSlugOfSlot(slotKey)
@@ -938,7 +928,10 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
   // A `ui.find` target is named as the page names it, not as it was asked for.
   const liveEl = rect && step.target.kind === 'find' ? resolveGuideTarget(step.target) : null
   const liveName = liveEl ? accessibleName(liveEl) : ''
-  const textVars = liveName ? { ...step.textVars, label: liveName } : step.textVars
+  // The row a `container` find landed in, named as the page names it; none read, the plain line.
+  const rowName = liveEl && step.textKey === 'components.guideLayer.step_ui_show_here_in' ? contextOf(liveEl) : ''
+  const textVars = { ...step.textVars, ...(liveName ? { label: liveName } : {}), ...(rowName ? { container: rowName } : {}) }
+  const lineKey = step.textKey === 'components.guideLayer.step_ui_show_here_in' && !rowName ? 'components.guideLayer.step_ui_show_here' : step.textKey
   // A greyed-out control (Forward with no page to go forward to) is pointed
   // at, but "press it" would ask for something it cannot do now.
   const greyedEl = rect && step.complete.kind === 'ack' ? (liveEl ?? resolveGuideTarget(step.target)) : null
@@ -953,14 +946,14 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
   const looking = !rect && !pointless && !waiting && !preselected
   // "X is highlighted" is said only once it is: while the control is still
   // being looked for, the status line below is the whole message.
-  const claimsHighlight = step.textKey === 'components.guideLayer.step_ui_show_here'
+  const claimsHighlight = step.textKey === 'components.guideLayer.step_ui_show_here' || step.textKey === 'components.guideLayer.step_ui_show_here_in'
   return (
     <>
       {factBlocked
         ? <FactBlocker step={step} verdict={verdict} />
         : looking && claimsHighlight ? null : (
           <p className="m-0" aria-live="polite" data-testid="guide-step-text">
-            {waiting ? t(waitingKey) : confirmKey ? t(confirmKey) : greyed ? t('components.guideLayer.step_target_disabled', { label: textVars?.label ?? '' }) : onlyItem ? t(ONLY_ONE_TEXT_KEYS[c.kind === 'select' ? c.entity : ''] ?? 'components.guideLayer.select_the_only_one', { name: onlyItem }) : t(step.textKey, textVars)}
+            {waiting ? t(waitingKey) : confirmKey ? t(confirmKey) : greyed ? t('components.guideLayer.step_target_disabled', { label: textVars?.label ?? '' }) : onlyItem ? t(ONLY_ONE_TEXT_KEYS[c.kind === 'select' ? c.entity : ''] ?? 'components.guideLayer.select_the_only_one', { name: onlyItem }) : t(lineKey, textVars)}
           </p>
         )}
       {namedItem && (
@@ -1066,13 +1059,13 @@ function MissingStep({ view }: { view: GuideView }) {
  * not on (it left its page, or its target went missing). The way back is the
  * action's own enter plan; arriving there resumes the step by itself.
  */
-function StepReturnButtons({ back = true }: { back?: boolean }) {
+function StepReturnButtons({ back = true, page = null }: { back?: boolean; page?: string | null }) {
   const { t } = useTranslation()
   const ctx = useGuide()!
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
       <Btn onClick={() => ctx.cancel()} disabled={ctx.busy}>{t('components.guideLayer.cancel_guide')}</Btn>
-      {back && <Btn primary onClick={ctx.returnToStep} disabled={ctx.busy} data-testid="guide-go-back">{t('components.guideLayer.go_back_to_step')}</Btn>}
+      {back && <Btn primary onClick={ctx.returnToStep} disabled={ctx.busy} data-testid="guide-go-back">{page ? t('components.guideLayer.open_page', { page }) : t('components.guideLayer.go_back_to_step')}</Btn>}
     </div>
   )
 }
@@ -1092,6 +1085,7 @@ export default function GuideLayer() {
   const ctx = useGuide()
   const reduceMotion = !!useReducedMotion()
   const view = ctx?.view ?? null
+  const titleVars = useGuideTitleVars(view?.action)
   const tracking = !!view && view.ownedHere && !view.needsEnter && !view.leftStep && view.guide.status === 'active' && !!view.step
   // A missing target is watched for, not tracked: once the human is back on
   // the step's page and it shows again, the gateway resumes the same step.
@@ -1214,7 +1208,7 @@ export default function GuideLayer() {
   const seenTarget = !!rect && tracking
   // Re-run on arrival too: the target can be found in the render before the
   // address settles, when the page does not yet count as the step's.
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   useEffect(() => { if (seenTarget) notePageSeen?.() }, [seenTarget, stepId, pathname, notePageSeen])
   const [hiddenPendingError, setHiddenPendingError] = useState<string | null>(null)
   // The guide this tab drove has ended. Its result line is in the chat it was
@@ -1357,7 +1351,7 @@ export default function GuideLayer() {
       </>
     )
   } else if (view) {
-    const title = view.action ? t(view.action.titleKey, view.action.titleVars) : t('components.guideLayer.title_generic')
+    const title = view.action ? t(view.action.titleKey, titleVars) : t('components.guideLayer.title_generic')
     const g = view.guide
     if (!view.resolved.ok) {
       body = (
@@ -1369,12 +1363,22 @@ export default function GuideLayer() {
         </>
       )
     } else if (g.status === 'target_missing' && view.ownedHere) {
+      // The way forward names where it goes: the page its click opens (the
+      // action's own enter plan, the one `returnToStep` follows), its query
+      // included (a Customize tab). When that is the page already open (the
+      // step's own page, or a page guide, whose plan never leaves the page),
+      // the click finds nothing new: only Cancel, unless the reports
+      // themselves ran out (then the button re-arms them).
+      const here = { pathname, search }
+      const wayBack = view.action ? view.action.enter.to(here) : null
+      const goesNowhere = !!wayBack && (wayBack === `${pathname}${search}` || alreadyAt(wayBack, here))
+      const missingPage = wayBack && !goesNowhere ? guidePageLabel(wayBack, t) : null
       body = (
         <>
           <PillHead title={title} closeLabel={closeLabel} />
           <MissingStep view={view} />
           {error}
-          <StepReturnButtons back={hasWayBack(view)} />
+          <StepReturnButtons back={hasWayBack(view) && (!goesNowhere || ctx.stalled)} page={missingPage} />
         </>
       )
     } else if (g.status === 'offered') {

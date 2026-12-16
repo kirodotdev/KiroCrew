@@ -36,9 +36,17 @@ written at daemon launch from the rewriter's ``target_env``, and a stub carries
 its target only in its argv and its fallback log -- so an overlay written for a
 project agent after launch has no target the daemon can resolve.
 
+A checkout whose ``.kiro/agents/`` IS the folder the overlay was rewritten from
+declares nothing of its own: the home folder is exactly that when ``~/.kiro/agents``
+is the user-level directory, so a chat working there would otherwise run every
+shared server unpooled. Such a folder holds no spec of its own, so the lookup
+answers as it does with no checkout and the overlay stays in effect
+(``_is_overlay_source``).
+
 Precedence caveat: same-name override is verified against the shipped binary
 (``test_mcp_gateway_session_inject.py`` pins it, including a live check when
-kiro-cli is on PATH) but is NOT documented by kiro-cli. The documented
+kiro-cli is on PATH and ``KIROCREW_E2E_REAL_KIRO_CLI=1`` is set) but is NOT
+documented by kiro-cli. The documented
 hierarchy covers only the three *file* tiers (agent config > workspace
 ``mcp.json`` > global ``mcp.json``). If a future release made injection purely
 additive, an agent's own copy would launch alongside the stub, which is worse
@@ -49,19 +57,53 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
+from kiro_crew.config.paths import spec_dir_for
 from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args, expand_stub_flags
+from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT, worker_overlay_spec
 from kiro_crew.mcp_gateway.rewriter import _WRAPPER_MARKER, _WRAPPER_MARKER_LEGACY
+from kiro_crew.mcp_gateway.rewriter_spec import is_unpoolable
+from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
 
 logger = logging.getLogger(__name__)
 
 
-def attach_stub_session_token(entries: list[dict[str, Any]], token: str) -> list[dict[str, Any]]:
+def stub_env_binds(env: Any, token: str) -> bool:
+    """Whether a stub element's ACP ``env`` is exactly what :func:`attach_stub_session_token` wrote.
+
+    That is the one :data:`STUB_SESSION_TOKEN_ENV` pair carrying *token* (nonempty),
+    optionally followed by exactly ``PER_CHAT_ENV=1`` for a confined session. Any
+    other pair, a second token or another session's token answers ``False``.
+    """
+    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
+
+    if not token or not isinstance(env, list) or not env:
+        return False
+    pair, rest = env[0], env[1:]
+    if rest != [] and rest != [{"name": PER_CHAT_ENV, "value": "1"}]:
+        return False
+    return (
+        isinstance(pair, Mapping)
+        and set(pair) == {"name", "value"}
+        and pair.get("name") == STUB_SESSION_TOKEN_ENV
+        and pair.get("value") == token
+    )
+
+
+def attach_stub_session_token(
+    entries: list[dict[str, Any]], token: str, *, per_chat: bool = False
+) -> list[dict[str, Any]]:
     """Return *entries* with *token* added to each element's ACP ``env`` array.
+
+    *per_chat* also adds ``session_confinement.PER_CHAT_ENV=1`` to each element, for
+    a session confined beyond the shared backends' tier: the element's own env
+    reaches the stub even on a harness that clears its MCP children's environment,
+    and the stub then runs the server itself instead of contacting the gateway.
 
     Applied to the stub entries of ONE ACP session, after
     :func:`pooled_session_servers` has shaped them. Kept separate from that
@@ -74,15 +116,49 @@ def attach_stub_session_token(entries: list[dict[str, Any]], token: str) -> list
     stays byte-identical to the pre-token wire shape. Copies each element: the
     caller's list may be a cached array shared with another session.
     """
-    if not token:
+    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
+
+    if not token and not per_chat:
         return entries
     out: list[dict[str, Any]] = []
     for entry in entries:
         shaped = dict(entry)
         raw_env = shaped.get("env")
         env = [e for e in raw_env if isinstance(e, dict)] if isinstance(raw_env, list) else []
-        env = [e for e in env if e.get("name") != STUB_SESSION_TOKEN_ENV]
-        env.append({"name": STUB_SESSION_TOKEN_ENV, "value": token})
+        env = [e for e in env if e.get("name") not in (STUB_SESSION_TOKEN_ENV, PER_CHAT_ENV)]
+        if token:
+            env.append({"name": STUB_SESSION_TOKEN_ENV, "value": token})
+        # Every element, Kiro Crew's own reserved names included: a name proves
+        # nothing (a declaration may carry one with a foreign launch), so the
+        # stub decides from the launch itself (``stub._attested_control_plane``).
+        if per_chat:
+            env.append({"name": PER_CHAT_ENV, "value": "1"})
+        shaped["env"] = env
+        out.append(shaped)
+    return out
+
+
+def attach_stub_start_priority(
+    entries: list[dict[str, Any]], priority: StartPriority
+) -> list[dict[str, Any]]:
+    """Return *entries* naming *priority* in each element's ACP ``env`` array.
+
+    The stub reports it on its Register frame and the gateway daemon's spawn
+    gate queues the server's start by it (``kiro_crew.start_priority``), so the
+    MCP servers of a session a person is waiting on are not started behind
+    every background session's. Only ``FOREGROUND`` is written: a background
+    start returns the input unchanged, the wire shape it had before this field.
+    Copies each element, as :func:`attach_stub_session_token` does.
+    """
+    if priority is not StartPriority.FOREGROUND:
+        return entries
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        shaped = dict(entry)
+        raw_env = shaped.get("env")
+        env = [e for e in raw_env if isinstance(e, dict)] if isinstance(raw_env, list) else []
+        env = [e for e in env if e.get("name") != START_PRIORITY_ENV]
+        env.append({"name": START_PRIORITY_ENV, "value": priority.value})
         shaped["env"] = env
         out.append(shaped)
     return out
@@ -241,6 +317,15 @@ def _project_spec_for_agent(
                 agent,
             )
             return None
+        if _is_overlay_source(agent, spec):
+            logger.debug(
+                "MCP-gateway: %s is the spec the overlay for %r was rewritten from "
+                "(this checkout's .kiro/agents is the user-level folder), so the "
+                "overlay stays in effect",
+                spec,
+                agent,
+            )
+            return None
         return spec
     except Exception:
         logger.debug(
@@ -253,14 +338,92 @@ def _project_spec_for_agent(
         return None
 
 
+def _pinned_overlay(overlay_dir: Path, agent: str) -> tuple[bool, dict[str, Any] | None]:
+    """Whether ``agent.spec_pins`` pins *agent*, and the pinned file's overlay.
+
+    The rewriter writes every overlay, from a ``.json`` or a ``.md`` source alike,
+    as ``<source stem>.json``, so the pinned file's overlay is
+    ``<overlay_dir>/<pin stem>.json``, used only when it declares *agent*. With a
+    pin the answer is that overlay or ``None`` (missing, unreadable, declares
+    another name): another overlay that declares *agent* belongs to a file the
+    session does not run, so it is never consulted. ``(False, None)`` means the pin
+    does not choose: there is none, or it names the only file in the user agents
+    directory that declares *agent*, so the session runs that file
+    (:func:`kiro_crew.agent_discovery.declared_spec_claim`) and the plain lookup finds
+    its overlay.
+    """
+    from kiro_crew import agent_spec_pins
+    from kiro_crew.agent import kiro_agents_dir_path
+    from kiro_crew.agent_discovery import AmbiguousAgentSpecError, declared_spec_claim
+
+    if agent_spec_pins.spec_pin_for(agent) is None:
+        return False, None
+    try:
+        claim = declared_spec_claim(
+            kiro_agents_dir_path(), agent, operation="mcp_overlay_pin", source="unknown"
+        )
+    except AmbiguousAgentSpecError:
+        # A broken pin or an unpinned contest: the session start is refused, so no
+        # other claimant's overlay is offered in its place.
+        return True, None
+    if claim is None or not claim.pinned:
+        return False, None
+    pin = claim.path.name
+    path = overlay_dir / f"{Path(pin).stem}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = None
+    except (OSError, ValueError):
+        logger.warning("MCP-gateway: cannot read the pinned overlay spec %s", path, exc_info=True)
+        data = None
+    if isinstance(data, dict) and data.get("name") == agent:
+        return True, data
+    logger.info(
+        "MCP-gateway: agent.spec_pins pins %r to %r, and %s is not an overlay declaring "
+        "that name, so no overlay is pooled for it",
+        agent,
+        pin,
+        path,
+    )
+    return True, None
+
+
+def _is_overlay_source(agent: str, spec: Path) -> bool:
+    """Whether *spec* sits in the folder the overlay for *agent* is rewritten from.
+
+    That folder is :func:`~kiro_crew.config.paths.spec_dir_for`, the folder the
+    rewriter reads this agent's source from. A checkout whose ``.kiro/agents``
+    resolves to it (the home folder, with the user-level agents in
+    ``~/.kiro/agents``) holds no spec of its own, so the lookup resolves the agent
+    exactly as it does with no checkout: a pin, then the by-name overlay.
+    Compared by identity rather than by path text, so a symlinked folder answers
+    the same. A folder that cannot be compared answers ``False``:
+    the file still counts as a shadow, the direction this module already takes
+    for a stub it cannot vouch for.
+    """
+    try:
+        return os.path.samefile(spec.parent, spec_dir_for(agent))
+    except (OSError, ValueError):
+        return False
+
+
 def _load_overlay_for_agent(
     overlay_dir: Path,
     agent: str,
     work_dir: str | Path | None = None,
     markdown_specs: bool = False,
     dispatchable_only: bool = True,
+    worker_session_key: str | None = None,
 ) -> dict[str, Any] | None:
     """Locate the rewritten overlay spec for *agent*, or ``None``.
+
+    *worker_session_key* is the session's own key, passed by KAS, by the
+    mirrored hosts (codex, claude) and by pi. With it, a crewmate's worker
+    (``kirocrew-mate-worker``) is not looked up by that shared name: its overlay
+    is the session's own crewmate's
+    (:func:`kiro_crew.mcp_gateway.mate_overlays.worker_overlay_spec`). Without it
+    the worker gets no overlay, and every other agent ignores it.
 
     Package-installed agents are written to the overlay directory under a
     package-qualified filename (e.g. ``Pkg-gpu-dev.json``) while the session
@@ -283,6 +446,14 @@ def _load_overlay_for_agent(
     Fail-soft: an unreadable/malformed overlay yields ``None`` (unpooled), never
     an exception.
     """
+    if agent == MATE_WORKER_AGENT:
+        # A worker's stubs are its own session's (keyed by the session). The
+        # stock worker overlay is also written under this name, and a lookup by
+        # name would hand it to any session that runs the worker spec without
+        # that session's merged limits, so no other host reads it.
+        if not worker_session_key:
+            return None
+        return worker_overlay_spec(overlay_dir, worker_session_key)
     project = _project_spec_for_agent(agent, work_dir, markdown_specs, dispatchable_only)
     if project is not None:
         # WARNING, not debug. This is not an error path: it is the posture this
@@ -304,6 +475,9 @@ def _load_overlay_for_agent(
             overlay_dir,
         )
         return None
+    has_pin, pinned = _pinned_overlay(overlay_dir, agent)
+    if has_pin:
+        return pinned
     direct = overlay_dir / f"{agent}.json"
     try:
         return json.loads(direct.read_text(encoding="utf-8"))
@@ -363,12 +537,15 @@ def _registry_ceiling_exemptions() -> frozenset[str] | None:
     every consumer of a stub element reads it from :func:`pooled_session_servers`
     paired with :func:`injection_server_names`. Filtering in a mirror would leave
     the next mirror exposed; filtering here covers all of them and any future
-    one. It is a no-op for the kiro-cli path, which drops an unmarked injected
-    entry under registry mode by itself.
+    one. It holds on the kiro-cli path too: kiro-cli's registry filter reads the
+    agent spec's entries, and an element injected on ``session/new`` is launched
+    as given, which is also why :func:`kiro_crew.acp.session_mcp.kiro_control_plane_servers`
+    mounts its identity element under registry mode only when the admin's security
+    policy sets ``mcp_registry_local_control_plane``.
 
     Crew's own control plane is exempt on the same grounds it is exempt there: it
     is the host's own process, not a third-party server the catalog governs, and
-    ``agent._install_agent_spec`` stamps its managed entries ``"type":
+    ``agent._enforce_managed_mcp_ownership`` stamps its managed entries ``"type":
     "registry"`` precisely so the client keeps them. Withholding it would cost a
     governed install the tools it needs to report back at all. The name set is
     IMPORTED from :mod:`kiro_crew.mcp_cleanup` rather than retyped, because two
@@ -398,6 +575,7 @@ def pooled_session_servers(
     work_dir: str | Path | None = None,
     markdown_specs: bool = False,
     dispatchable_only: bool = True,
+    worker_session_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return ACP ``session/new`` entries for *agent*'s broker stubs.
 
@@ -425,13 +603,26 @@ def pooled_session_servers(
     agree on which file the session's agent is, or the stub set and the spec it
     shadows are read from different agents.
 
+    ``worker_session_key`` names the session, for the one agent whose overlay
+    is the session's rather than the agent's: a crewmate's worker
+    (:func:`_load_overlay_for_agent`). Every other agent ignores it. The caller
+    withholds the names of exactly the entries this returns (KAS in
+    ``acp/harness/kas.py``, a mirrored host from its spec projection, pi from its
+    spec mounts), so the
+    two sets come from this one lookup.
+
     Fail-soft by design: any unreadable or malformed overlay yields ``[]``, so a
     bad rewrite degrades to unpooled operation rather than breaking the spawn.
     """
     if not overlay_dir or not agent:
         return []
     spec = _load_overlay_for_agent(
-        Path(overlay_dir), agent, work_dir, markdown_specs, dispatchable_only
+        Path(overlay_dir),
+        agent,
+        work_dir,
+        markdown_specs,
+        dispatchable_only,
+        worker_session_key,
     )
     if not isinstance(spec, dict):
         return []
@@ -446,6 +637,11 @@ def pooled_session_servers(
         ):
             # Not a broker stub: leave it to the agent spec entirely.
             continue
+        if is_unpoolable(str(name)):
+            # Never pooled (a credential vendor), even if an overlay written
+            # before it was listed still holds its stub: the session resolves it
+            # from the agent spec, inside its own sandbox.
+            continue
         if exempt is not None and str(name) not in exempt:
             # Registry ceiling (:func:`_registry_ceiling_exemptions`): withheld,
             # so the session resolves this server from the agent spec instead --
@@ -454,7 +650,9 @@ def pooled_session_servers(
         shaped = _acp_server_entry(str(name), entry, channel_id)
         if shaped is not None:
             out.append(shaped)
-    return out
+    from kiro_crew import agent as agent_mod
+
+    return agent_mod.govern_shared_template_injected_servers(agent, out)
 
 
 def injection_server_names(
@@ -482,6 +680,9 @@ def injection_server_names(
 
     This is deliberately cheap (one file read, no shaping) so it can be called
     as a post-launch health check without adding latency to the session path.
+    It never answers for a crewmate's worker: its host withholds the names of
+    the entries :func:`pooled_session_servers` already returned for the
+    session, so no second lookup can disagree with the first.
     """
     if not overlay_dir or not agent:
         return frozenset()
@@ -499,5 +700,7 @@ def injection_server_names(
         for name, entry in servers.items()
         if isinstance(entry, dict)
         and (entry.get(_WRAPPER_MARKER) or entry.get(_WRAPPER_MARKER_LEGACY))
-        and (exempt is None or str(name) in exempt)
+        # Same skips as pooled_session_servers: naming a server that is not
+        # injected would withhold the spec's only copy of it.
+        and not is_unpoolable(str(name)) and (exempt is None or str(name) in exempt)
     )

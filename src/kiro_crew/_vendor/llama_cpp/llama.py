@@ -78,12 +78,14 @@ class Llama:
         vocab_only: bool = False,
         use_mmap: bool = True,
         use_mlock: bool = False,
+        use_extra_bufts: Optional[bool] = None,
         kv_overrides: Optional[Dict[str, Union[bool, int, float, str]]] = None,
         # Context Params
         seed: int = llama_cpp.LLAMA_DEFAULT_SEED,
         n_ctx: int = 512,
         n_batch: int = 512,
         n_ubatch: int = 512,
+        n_seq_max: Optional[int] = None,
         n_threads: Optional[int] = None,
         n_threads_batch: Optional[int] = None,
         rope_scaling_type: Optional[
@@ -164,11 +166,13 @@ class Llama:
             vocab_only: Only load the vocabulary no weights.
             use_mmap: Use mmap if possible.
             use_mlock: Force the system to keep the model in RAM.
+            use_extra_bufts: Use llama.cpp's extra buffer types (CPU weight repacking). None keeps llama.cpp's default.
             kv_overrides: Key-value overrides for the model.
             seed: RNG seed, -1 for random
             n_ctx: Text context, 0 = from model
             n_batch: Prompt processing maximum batch size
             n_ubatch: Physical batch size
+            n_seq_max: Maximum parallel sequences of an embedding context. None keeps min(n_batch, llama_max_parallel_sequences()).
             n_threads: Number of threads to use for generation
             n_threads_batch: Number of threads to use for batch processing
             rope_scaling_type: RoPE scaling type, from `enum llama_rope_scaling_type`. ref: https://github.com/ggerganov/llama.cpp/pull/2054
@@ -255,6 +259,13 @@ class Llama:
         self.model_params.vocab_only = vocab_only
         self.model_params.use_mmap = use_mmap if lora_path is None else False
         self.model_params.use_mlock = use_mlock
+        # kiro_crew DIVERGENCE FROM UPSTREAM llama-cpp-python: expose the model
+        # param that turns off CPU weight repacking (`use_extra_bufts`). Repacking
+        # keeps a second, anonymous copy of the weights beside the mmap'd file
+        # (446 MiB for kiro_crew's embedding model). None, the default, leaves
+        # llama.cpp's own default in place, so an unset call is upstream's.
+        if use_extra_bufts is not None:
+            self.model_params.use_extra_bufts = use_extra_bufts
 
         # kv_overrides is the original python dict
         self.kv_overrides = kv_overrides
@@ -407,9 +418,14 @@ class Llama:
             self.context_params.n_ubatch = min(self.n_batch, n_ubatch)
 
         if embedding:
-            self.context_params.n_seq_max = min(
-                self.n_batch,
-                llama_cpp.llama_max_parallel_sequences(),
+            # kiro_crew DIVERGENCE FROM UPSTREAM llama-cpp-python: a caller-set
+            # sequence cap. llama.cpp reserves n_vocab + n_embd floats per sequence
+            # when the context is created and never shrinks it (149 MiB at 256 for
+            # kiro_crew's embedding model). None keeps upstream's value.
+            self.context_params.n_seq_max = (
+                min(self.n_batch, llama_cpp.llama_max_parallel_sequences())
+                if n_seq_max is None
+                else n_seq_max
             )
             self.context_params.kv_unified = True
         self._ctx = self._stack.enter_context(
@@ -1138,8 +1154,9 @@ class Llama:
         # kiro_crew DIVERGENCE FROM UPSTREAM llama-cpp-python: bounded decode for
         # last-token pooling. In embedding mode llama.cpp makes every token of a
         # batch an output and reserves n_vocab + n_embd floats per output (the
-        # logits are reserved and computed even though nothing reads them), in a
-        # buffer that grows to the largest batch ever decoded and never shrinks:
+        # logits are reserved even though nothing reads them; every bundled build
+        # except linux_x86_64's also computes them, see "LM head skipped" in
+        # _vendor/README.md), in a buffer that grows to the largest batch ever decoded and never shrinks:
         # 1.19 GB after one 2,048-token input for Qwen3-Embedding-0.6B. When the
         # host sets `kiro_crew_max_decode_tokens`, a packed batch longer than that
         # is decoded as consecutive slices of at most that many tokens, and each
@@ -2235,12 +2252,18 @@ class Llama:
             vocab_only=self.model_params.vocab_only,
             use_mmap=self.model_params.use_mmap,
             use_mlock=self.model_params.use_mlock,
+            # kiro_crew DIVERGENCE FROM UPSTREAM llama-cpp-python: round-trip the
+            # repack opt-out, so a restored Llama keeps the operator's choice.
+            use_extra_bufts=self.model_params.use_extra_bufts,
             kv_overrides=self.kv_overrides,
             # Context Params
             seed=self._seed,
             n_ctx=self.context_params.n_ctx,
             n_batch=self.n_batch,
             n_ubatch=self.context_params.n_ubatch,
+            # kiro_crew DIVERGENCE FROM UPSTREAM llama-cpp-python: round-trip the
+            # sequence cap, so a restored Llama keeps it.
+            n_seq_max=self.context_params.n_seq_max,
             n_threads=self.context_params.n_threads,
             n_threads_batch=self.context_params.n_threads_batch,
             rope_scaling_type=self.context_params.rope_scaling_type,

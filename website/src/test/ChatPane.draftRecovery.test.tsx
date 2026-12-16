@@ -7,10 +7,12 @@ import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import chatReducer, { selectSlotMessages, setActiveSlot, sseChatMessage } from '../store/chatSlice'
+import chatReducer, { appendSlotMessage, selectSlotMessages, setActiveSlot, sseChatMessage } from '../store/chatSlice'
+import { warnDeliveryUnconfirmed } from '../utils/deliveryWarning'
 import type { SendReceipt, SendTurnOptions } from '../chat-core/transport/sendTurn'
 import { queuedSendStash } from '../hooks/useQueuedMessageActions'
 import { __resetPaneDraftsForTests } from '../utils/chatPaneDrafts'
+import { clearSlotUploadFailures } from '../utils/slotUploadFailures'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import { i18nT } from '../i18n/t'
@@ -44,6 +46,7 @@ vi.mock('../api/client', () => ({
     fileSearch: vi.fn().mockResolvedValue({ root: '/repo', results: [] }),
     chatSlotAgent: vi.fn().mockResolvedValue(undefined),
     editQueuedMessage: vi.fn().mockResolvedValue({ ok: true }),
+    holdQueuedMessageEdit: vi.fn().mockResolvedValue({ ok: true }),
     cancelQueuedMessage: vi.fn().mockResolvedValue({ ok: true }),
     interruptSlot: vi.fn().mockResolvedValue({ ok: true }),
     reorderQueuedMessages: vi.fn().mockResolvedValue({ ok: true }),
@@ -116,7 +119,7 @@ function makeStore(slotKey: string, running: boolean, subagentsOnly = false) {
   return store
 }
 
-function renderPane(slotKey: string, opts: { running: boolean; busyMode?: BusyMode; subagentsOnly?: boolean }) {
+function renderPane(slotKey: string, opts: { running: boolean; busyMode?: BusyMode; subagentsOnly?: boolean; crewmate?: { name: string } }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const store = makeStore(slotKey, opts.running, opts.subagentsOnly)
   const ui = (key: string) => (
@@ -124,7 +127,7 @@ function renderPane(slotKey: string, opts: { running: boolean; busyMode?: BusyMo
       <QueryClientProvider client={qc}>
         <ThemeProvider>
           <MemoryRouter>
-            <ChatPane slotKey={key} {...(opts.busyMode ? { busyMode: opts.busyMode } : {})} />
+            <ChatPane slotKey={key} {...(opts.busyMode ? { busyMode: opts.busyMode } : {})} {...(opts.crewmate ? { crewmate: opts.crewmate } : {})} />
           </MemoryRouter>
         </ThemeProvider>
       </QueryClientProvider>
@@ -147,6 +150,7 @@ beforeEach(() => {
   // mirror that storage.clear() cannot reach; without this the previous
   // test's text rides into the next test's rebind of the same slot.
   __resetPaneDraftsForTests()
+  clearSlotUploadFailures()
   forcedReceipt = null
   lastSendTurnOpts = null
   vi.mocked(api.sendChat).mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: true, steered: true }) } as unknown as Response)
@@ -203,7 +207,8 @@ describe('ChatPane draft & recovery hardening (steer-only DM thread)', () => {
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
     Object.defineProperty(fileInput, 'files', { value: [new File(['x'], 'report.pdf', { type: 'application/pdf' })] })
     fireEvent.change(fileInput)
-    expect(await screen.findByText('report.pdf')).toBeInTheDocument()
+    // The staged file, not its upload chip, which shows the same name.
+    expect(await screen.findByRole('group', { name: '/tmp/uploads/report.pdf' })).toBeInTheDocument()
     fireEvent.change(box, { target: { value: 'read this' } })
     fireEvent.keyDown(box, { key: 'Enter', code: 'Enter' })
     await waitFor(() => expect(lastSendTurnOpts).not.toBeNull())
@@ -242,6 +247,46 @@ describe('ChatPane draft & recovery hardening (steer-only DM thread)', () => {
     // No restore: nothing proved the send failed.
     expect((box as HTMLTextAreaElement).value).toBe('')
     expect(rows().some(m => m.role === 'error')).toBe(false)
+  })
+
+  it('the warning strip removes an unconfirmed send and hands its text back to this pane', async () => {
+    forcedReceipt = { status: 'response-late', body: {} }
+    const { store } = renderPane('member-strip', { running: false })
+    const box = await composer()
+    fireEvent.change(box, { target: { value: 'take this back' } })
+    fireEvent.keyDown(box, { key: 'Enter', code: 'Enter' })
+    fireEvent.click(await screen.findByTestId('delivery-exit-dismiss'))
+    await waitFor(() => expect((box as HTMLTextAreaElement).value).toBe('take this back'))
+    const rows = selectSlotMessages(store.getState() as RootState, 'member-strip')
+    expect(rows.some(m => m.role === 'user')).toBe(false)
+    expect(screen.queryByTestId('delivery-exit-dismiss')).toBeNull()
+  })
+
+  it('a crewmate pane offers no removal, since its messages-only transcript could not say a removed send arrived', async () => {
+    forcedReceipt = { status: 'response-late', body: {} }
+    const { store } = renderPane('member-crewmate-late', { running: false, crewmate: { name: 'Radar' } })
+    const box = await composer()
+    fireEvent.change(box, { target: { value: 'hello radar' } })
+    fireEvent.keyDown(box, { key: 'Enter', code: 'Enter' })
+    await waitFor(() => expect(selectSlotMessages(store.getState() as RootState, 'member-crewmate-late').some(m => m.meta?.deliveryUnconfirmed)).toBe(true))
+    expect(screen.queryByTestId('delivery-exit-dismiss')).toBeNull()
+    const notice = selectSlotMessages(store.getState() as RootState, 'member-crewmate-late').find(m => m.role === 'notice' && m.meta?.deliveryNoticeFor)
+    expect(notice?.content).toBe('\u26A0\uFE0F ' + i18nT('pages.chatPage.delivery_unconfirmed_resend_manually'))
+  })
+
+  it.each([
+    ['an ordinary pane offers it', undefined, true],
+    ['a crewmate pane on the same slot does not', { name: 'Radar' }, false],
+  ])('a pane warning raised elsewhere: %s', async (_label, crewmate, offered) => {
+    const slot = crewmate ? 'member-shared-crew' : 'member-shared-plain'
+    const { store } = renderPane(slot, { running: false, ...(crewmate ? { crewmate } : {}) })
+    await composer()
+    act(() => {
+      store.dispatch(appendSlotMessage({ slot, message: { role: 'user', content: 'from a split pane', cls: 'msg msg-u', meta: { optimistic: true, sendId: 'shared-1' } } }))
+      warnDeliveryUnconfirmed(slot, { sendId: 'shared-1', surface: 'pane', epoch: 0, sent: { text: 'from a split pane', files: [], pastes: [] } })
+    })
+    if (offered) expect(await screen.findByTestId('delivery-exit-dismiss')).toBeTruthy()
+    else expect(screen.queryByTestId('delivery-exit-dismiss')).toBeNull()
   })
 
   it('an identical queue entry does not stand in for the unconfirmed send — the draft still comes back', async () => {
@@ -325,7 +370,7 @@ describe('ChatPane draft & recovery hardening (steer-only DM thread)', () => {
     expect(await screen.findByText('report.pdf')).toBeInTheDocument()
   })
 
-  it('an upload that FAILS after the user switched members is reported in that member\'s transcript, not over the other thread', async () => {
+  it('an upload that FAILS after the user switched members is held for that member\'s banner, not shown over the other thread', async () => {
     let fail!: () => void
     vi.mocked(api.uploadFiles).mockReturnValue(new Promise((resolve) => {
       fail = () => resolve({ paths: [], error: 'Unsupported file type' })
@@ -338,11 +383,14 @@ describe('ChatPane draft & recovery hardening (steer-only DM thread)', () => {
     await waitFor(() => expect(api.uploadFiles).toHaveBeenCalledTimes(1))
     rebind('member-b')
     await act(async () => { fail() })
-    // Not a banner over B…
+    // Not a banner over B, and no row in either transcript: a history rebuild
+    // would drop it and the chat would read it as its last turn error.
     expect(screen.queryByTestId('chat-pane-upload-error')).not.toBeInTheDocument()
-    // …but an error row in A's conversation, which survives rebinds and page exits alike.
-    expect(selectSlotMessages(store.getState() as RootState, 'member-a').find(m => m.role === 'error')?.content).toContain('Unsupported file type')
+    expect(selectSlotMessages(store.getState() as RootState, 'member-a').some(m => m.role === 'error')).toBe(false)
     expect(selectSlotMessages(store.getState() as RootState, 'member-b').some(m => m.role === 'error')).toBe(false)
+    // Back on A, the failure is in A's upload banner.
+    rebind('member-a')
+    expect(await screen.findByTestId('chat-pane-upload-error')).toHaveTextContent('Unsupported file type')
   })
 
   it('an upload failure shown on screen renders through the shared error surface and is dismissible', async () => {
@@ -358,7 +406,7 @@ describe('ChatPane draft & recovery hardening (steer-only DM thread)', () => {
     await waitFor(() => expect(screen.queryByTestId('chat-pane-upload-error')).not.toBeInTheDocument())
   })
 
-  it('an upload that fails after the pane unmounted lands in that slot\'s transcript as an error row', async () => {
+  it('an upload that fails after the pane unmounted shows in the banner of the next pane on that slot', async () => {
     let fail!: () => void
     vi.mocked(api.uploadFiles).mockReturnValue(new Promise((resolve) => {
       fail = () => resolve({ paths: [], error: 'Unsupported file type' })
@@ -371,8 +419,9 @@ describe('ChatPane draft & recovery hardening (steer-only DM thread)', () => {
     await waitFor(() => expect(api.uploadFiles).toHaveBeenCalledTimes(1))
     first.unmount()
     await act(async () => { fail() })
-    const rows = selectSlotMessages(first.store.getState() as RootState, 'member-a')
-    expect(rows.find(m => m.role === 'error')?.content).toContain('Unsupported file type')
+    expect(selectSlotMessages(first.store.getState() as RootState, 'member-a').some(m => m.role === 'error')).toBe(false)
+    renderPane('member-a', { running: false, busyMode: 'steer-only' })
+    expect(await screen.findByTestId('chat-pane-upload-error')).toHaveTextContent('Unsupported file type')
   })
 
   it('a refusal that lands after the member was closed and REOPENED goes into the new pane\'s composer and survives its next park', async () => {

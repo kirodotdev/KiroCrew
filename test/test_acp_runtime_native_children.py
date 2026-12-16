@@ -40,17 +40,11 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.metrics.events import CHILD_PERMISSION_DENIED
 
-# ── the recognition cap's residual: what a TRUNCATED roster says out loud ─────
+# ── what a TRUNCATED roster says out loud ─────
 #
-# `_snapshot_subagent_sessions` recognises at most NATIVE_CHILD_ROSTER_CAP ids —
-# the same bound `AcpSessionHandle` counts them under — and reports what it
-# refused two ways: one warning naming the count, and a distinct auto-reject
-# reason on a permission request it cannot attribute. Both are SNAPSHOT-scoped:
-# the frame carries the backend's full list, so the previous frame's truncation
-# must not colour this frame's refusals. `test_native_subagent_boundary.py` pins
-# the cap and the two reasons end to end; what follows pins the two properties
-# an operator reads them THROUGH — one line per truncated roster rather than per
-# truncated id, and an attribution that expires with the snapshot that earned it.
+# Past NATIVE_CHILD_ROSTER_CAP ids, `_snapshot_subagent_sessions` warns with the count
+# and auto-rejects with a distinct reason, both scoped to the snapshot. The cap itself
+# is pinned in `test_native_subagent_boundary.py`.
 
 
 def _unroutable_permission_frame(child_sid: str, request_id: int) -> dict:
@@ -86,28 +80,9 @@ async def _await_count(seq: list, n: int, what: str, timeout: float = 5.0) -> No
 async def test_roster_overflow_warns_once_per_episode_not_once_per_frame(caplog):
     """A truncation episode gets ONE warning, however many frames re-announce it.
 
-    Two volume properties, one per axis of the same product:
-
-    Per FRAME. The roster arrives as `subagent/list_update`, which kiro-cli
-    re-broadcasts on every child status change — so above the cap every
-    rebroadcast re-earns the warning at a frame rate this client does not
-    choose. Measured on this handler with the throttle removed: 10 over-cap
-    snapshots → 10 identical WARNING records (~245 message bytes each), and the
-    tail count holds at 40, so the log VOLUME is what grows, not the number. It
-    is the assertion below that fails in that state. The frames
-    below only move a child's `status`, which is the real steady state and the
-    case a "same count, don't log" throttle would appear to handle by accident:
-    it suppresses while the tail happens to hold still and floods again the
-    moment one child completes.
-
-    Per ID. A single frame's tail must not become one line per truncated id
-    either — the count is the whole diagnostic, "40 announced children are
-    unrecognisable here", and a per-id line states it only if the reader counts
-    the lines.
-
-    And a roster INSIDE the cap must say nothing at all: the warning has to
-    mean "children went unrecognised", never "a roster arrived", or an
-    operator cannot use its presence as the signal.
+    kiro-cli re-broadcasts `subagent/list_update` on every child status change. The
+    frames only move `status`, so a "same count, don't log" throttle would fail. One
+    line per roster, not per id, and nothing inside the cap.
     """
     import logging
 
@@ -119,7 +94,11 @@ async def test_roster_overflow_warns_once_per_episode_not_once_per_frame(caplog)
 
     with caplog.at_level(logging.DEBUG, logger="kiro_crew.acp.runtime"):
         rt._snapshot_subagent_sessions({"subagents": roster})
-        truncation = [r for r in caplog.records if "recognition cap" in r.getMessage()]
+        truncation = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.acp.runtime" and "recognition cap" in r.getMessage()
+        ]
         assert len(truncation) == 1
         assert truncation[0].levelno == logging.WARNING
         assert str(overflow) in truncation[0].getMessage()
@@ -137,7 +116,11 @@ async def test_roster_overflow_warns_once_per_episode_not_once_per_frame(caplog)
                     ]
                 }
             )
-        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.acp.runtime" and r.levelno >= logging.WARNING
+        ]
         assert len(warnings) == 1, [r.getMessage() for r in warnings]
         assert rt._subagent_roster_overflow == overflow
         # Inside the interval the repeats are held, not emitted — this is the
@@ -148,12 +131,21 @@ async def test_roster_overflow_warns_once_per_episode_not_once_per_frame(caplog)
     caplog.clear()
     with caplog.at_level(logging.DEBUG, logger="kiro_crew.acp.runtime"):
         rt._snapshot_subagent_sessions({"subagents": roster[:8]})
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.acp.runtime"
+        if r.name == "kiro_crew.acp.runtime" and r.levelno >= logging.WARNING
+    ] == []
     assert rt._subagent_roster_overflow == 0
     # The episode ended under one interval, so its residual repeat count is
     # flushed rather than dropped: a truncation storm that stops quickly must
     # still report more than its first frame.
-    assert [r.getMessage() for r in caplog.records if "further snapshot(s)" in r.getMessage()] == [
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.acp.runtime" and "further snapshot(s)" in r.getMessage()
+    ] == [
         f"subagent roster truncated on 9 further snapshot(s); largest tail "
         f"{overflow} id(s) past the {NATIVE_CHILD_ROSTER_CAP}-id recognition cap"
     ]
@@ -163,12 +155,8 @@ async def test_roster_overflow_warns_once_per_episode_not_once_per_frame(caplog)
 async def test_repeated_roster_truncation_folds_into_one_throttled_summary(caplog):
     """The repeats become a throttled DEBUG summary carrying the count and peak.
 
-    Same mechanism as `_note_dropped_frame` above, deliberately: one interval
-    constant, a monotonic window, a count flushed on the next event past it, and
-    no timer task on the demux loop. What the summary carries is the count of
-    repeated snapshots and the LARGEST tail they named — the peak, because
-    sizing the cap reads the worst case, and which tail happens to be current at
-    an arbitrary flush instant is noise.
+    Same mechanism as `_note_dropped_frame`, with no timer task. It carries the peak
+    tail, since sizing the cap reads the worst case.
     """
     import logging
 
@@ -200,7 +188,16 @@ async def test_repeated_roster_truncation_folds_into_one_throttled_summary(caplo
     assert "truncated on 5 further snapshot(s)" in summaries[0].getMessage()
     assert "largest tail 77 id(s)" in summaries[0].getMessage()
     # Still exactly one loud record for the whole episode.
-    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+    assert (
+        len(
+            [
+                r
+                for r in caplog.records
+                if r.name == "kiro_crew.acp.runtime" and r.levelno >= logging.WARNING
+            ]
+        )
+        == 1
+    )
     # Flushing reopens the window rather than closing the episode.
     assert rt._roster_overflow_repeats == 0
     assert rt._roster_overflow_peak == 0
@@ -211,14 +208,8 @@ async def test_repeated_roster_truncation_folds_into_one_throttled_summary(caplo
 async def test_a_truncation_after_the_roster_recovers_is_loud_again(caplog):
     """The reset boundary is the EPISODE, and both ways out of one re-arm it.
 
-    Without this the throttle would swallow a genuinely new truncation for the
-    rest of the runtime's life, which is worse than the volume it fixes: the
-    warning's whole job is that a truncated tail is otherwise invisible. The
-    boundary is the overflow count returning to 0, which is exactly the two
-    events that already retire the snapshot ATTRIBUTION (a roster inside the
-    cap, and the owning session unregistering) — one lifetime for both halves of
-    the same signal, so the loud line and the auto-reject reason can never
-    disagree about whether the cap is under pressure.
+    The boundary is the overflow count returning to 0 (a roster inside the cap, or the
+    owner unregistering), the same events that retire the attribution.
     """
     import logging
 
@@ -228,7 +219,11 @@ async def test_a_truncation_after_the_roster_recovers_is_loud_again(caplog):
     inside = {"subagents": [{"sessionId": "c-0"}]}
 
     def _loud() -> list[str]:
-        return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.acp.runtime" and r.levelno >= logging.WARNING
+        ]
 
     with caplog.at_level(logging.DEBUG, logger="kiro_crew.acp.runtime"):
         rt._snapshot_subagent_sessions(over)
@@ -256,18 +251,8 @@ async def test_a_truncation_after_the_roster_recovers_is_loud_again(caplog):
 async def test_unroutable_permission_reason_follows_the_last_roster_snapshot():
     """The cap-truncation attribution expires with the snapshot that earned it.
 
-    A `list_update` carries the backend's FULL child list, so the count of ids
-    it truncated describes that frame and nothing later. Left sticky, one
-    truncated roster would re-label every unknown-session denial for the rest of
-    the runtime's life as a cap truncation — and the SEL reason is precisely the
-    signal an operator uses to decide whether to raise the cap, so a stuck one
-    both invents cap pressure that is not there and buries the next real
-    truncation in it. Unregistering the owner is not the only way back: the very
-    next clean roster is already the whole truth.
-
-    Both halves are asserted where the operator reads them — the SEL row's
-    `error` field and the `child_permission_denied` metric — not on the private
-    counter alone.
+    A `list_update` carries the full child list, so the next clean roster clears it.
+    Asserted on the SEL row's `error` and the `child_permission_denied` metric.
     """
     import kiro_crew.sel as sel_mod
 
@@ -353,14 +338,8 @@ async def test_unroutable_permission_reason_follows_the_last_roster_snapshot():
 async def test_a_kas_frame_naming_the_parent_itself_gets_no_native_child_row():
     """A parent is never its own sub-agent — in the count OR in the display row.
 
-    `_note_native_child` answers "is this id tracked as a child of mine", and
-    the KAS display roster keys its row on that answer, which is what keeps
-    every native-child store inside one cap. The parent's own id is refused by
-    the count, so it must be refused by the row too: a row the counted set does
-    not hold can never be recognised as a duplicate, and here it would also
-    render the session as a sub-agent of itself. The frame is still a parent
-    sub-agent frame, so it keeps emitting its list event rather than falling
-    through to be re-rendered as an ordinary tool call.
+    The KAS row keys on `_note_native_child`, which refuses the parent's id. The frame
+    still emits its list event instead of rendering as a tool call.
     """
     rt, _, _ = _make_runtime()
     rt._acp_backend = ACP_BACKEND_KAS
@@ -598,7 +577,15 @@ async def test_child_tool_call_chunk_stays_fail_closed_but_visible():
     # fidelity-unaware consumer auto-rejects it (the ⛔ notice is the
     # observable), and no yielded permission event ever carries verified
     # identity. Either way, nothing can auto-APPROVE.
-    assert any("auto-rejected" in (ev.text or "") for ev in activity)
+    rejected = [ev for ev in activity if "auto-rejected" in (ev.text or "")]
+    assert rejected
+    # The reason (AUTO_REJECT_MISSING_SECURITY_CONTEXT's wire value) and the tool
+    # title ride beside the unchanged English line, so the dashboard can localize it.
+    assert getattr(rejected[0], "auto_reject_reason", "") == "missing_security_context"
+    assert rejected[0].title == "@example-server/get-item"
+    assert rejected[0].text == (
+        "Blocked: permission auto-rejected (missing security context): @example-server/get-item"
+    )
     for ev in events:
         if ev.kind == EVENT_PERMISSION_REQUEST:
             assert ev.child_mcp_identity_trusted is False
@@ -609,16 +596,9 @@ async def test_child_tool_call_chunk_stays_fail_closed_but_visible():
 async def test_own_session_kiro_session_update_is_not_child_activity():
     """A `_kiro.dev/session/update` frame naming THIS session is not a child frame.
 
-    kiro-cli carries the parent turn's OWN tool-call chunk on the extension
-    method, under the parent's own sessionId and the parent's own toolCallId --
-    recorded live in ``test/fixtures/acp_frames/kiro/session.jsonl`` -- so the
-    sessionId is the only thing that separates it from a child's update. Two
-    consequences, both checked here: it must not reach the child-frame parser, so
-    the origin-scoped identity caches stay empty, and it must yield no
-    sub-agent activity, because ``messaging.driver`` puts every activity event's
-    toolCallId into the set that refuses session directives as
-    ``native_subagent_isolation``. Yielding one for the parent's own tool call
-    makes the parent's directives refuse themselves.
+    kiro-cli sends the parent's own tool-call chunk this way (recorded in
+    ``test/fixtures/acp_frames/kiro/session.jsonl``). Activity for it would make the
+    parent's directives refuse as ``native_subagent_isolation``.
     """
     handle, queue = _make_handle_for_child_frames()
     queue.put_nowait(_child_kiro_update_frame(session_id="parent-sid"))
@@ -736,7 +716,11 @@ async def test_notice_yield_abandonment_clears_turn_state():
     gen = handle.prompt("hi", timeout=3.0)
     first = await gen.__anext__()
     assert first.kind == EVENT_SUBAGENT_ACTIVITY
-    assert "auto-rejected" in (first.text or "")
+    assert first.text == (
+        "Blocked: permission auto-rejected (stranded between turns): Running: sha256sum x"
+    )
+    assert getattr(first, "auto_reject_reason", "") == "stranded_between_turns"
+    assert first.title == "Running: sha256sum x"
     # Consumer abandons the stream at the notice yield.
     await gen.aclose()
 
@@ -789,3 +773,153 @@ async def test_handle_owned_rejections_are_sel_audited():
 
     assert audited, "pre-turn drain reject was not SEL-audited"
     assert audited[0][2] == "stranded_request_pre_turn_drain"
+
+
+# ── whether a roster child's frames reach a session, said out loud ─────
+#
+# The per-call silence timer asks `routes_roster_children_to` before it judges a
+# native sub-agent call by its sub-agent's silence (`acp-client.md`, "Per-call
+# silence timer"). Each shape drives the REAL reader with a roster and then one child
+# update, and the answer must be what the reader then did with that update.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["alone", "beside-a-co-tenant", "roster-taken-while-shared"])
+async def test_the_roster_route_answer_is_what_the_reader_does(shape):
+    rt, reader, _proc = _make_runtime()
+    queues = _register(rt, "sA")
+    rt._turn_active_sessions.add("sA")
+    if shape != "alone":
+        _register(rt, "sB")
+    task = await _start_reader(rt)
+    try:
+        assert rt.routes_roster_children_to("sA") is (shape == "alone")
+        _feed(
+            reader,
+            {
+                "method": "_kiro.dev/subagent/list_update",
+                "params": {"subagents": [{"sessionId": "child-1"}]},
+            },
+        )
+        await _drain(reader)
+        if shape == "roster-taken-while-shared":
+            # The co-tenant leaves after the roster: sA is alone again, but the
+            # roster that names the child proved no owner, so the route stays shut.
+            rt.unregister_session("sB")
+        _feed(
+            reader,
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "child-1",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "working"},
+                    },
+                },
+            },
+        )
+        await _drain(reader)
+        reached = []
+        while not queues["sA"].empty():
+            msg = queues["sA"].get_nowait()
+            if (msg.params or {}).get("sessionId") == "child-1":
+                reached.append(msg)
+
+        assert bool(reached) is (shape == "alone")
+        assert rt.routes_roster_children_to("sA") is bool(reached)
+        assert rt.routes_roster_children_to("sB") is False
+    finally:
+        await _stop_reader(task)
+
+
+# ── how many frames naming a session reached none, counted ─────
+#
+# The per-call silence timer compares this count across a turn (`acp-client.md`,
+# "Per-call silence timer"): `routes_roster_children_to` answers for the instant it is
+# asked, and a co-tenant registered for less than one timer read is gone by the next.
+# Each shape drives the REAL reader with one child frame and asks what the count did.
+
+_CHILD_TOOL_CALL = {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+        "sessionId": "child-1",
+        "update": {"sessionUpdate": "tool_call", "toolCallId": "child-wait", "title": "wait"},
+    },
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("shape", "lost"),
+    [
+        ("routed-alone", 0),
+        ("dropped-beside-a-co-tenant", 1),
+        ("named-by-no-roster", 1),
+        ("asked-beside-a-co-tenant", 1),
+        ("asked-between-turns", 1),
+        ("ownerless-fanned-out", 0),
+    ],
+)
+async def test_unroutable_frames_naming_a_session_are_counted(shape, lost):
+    rt, reader, _proc = _make_runtime()
+    queues = _register(rt, "sA")
+    if shape != "asked-between-turns":
+        rt._turn_active_sessions.add("sA")
+    task = await _start_reader(rt)
+    try:
+        if shape != "named-by-no-roster":
+            _feed(
+                reader,
+                {
+                    "method": "_kiro.dev/subagent/list_update",
+                    "params": {"subagents": [{"sessionId": "child-1"}]},
+                },
+            )
+            await _drain(reader)
+        before = rt.unrouted_child_frames()
+        if shape in (
+            "dropped-beside-a-co-tenant",
+            "asked-beside-a-co-tenant",
+            "ownerless-fanned-out",
+        ):
+            _register(rt, "sB")
+        if shape in ("asked-beside-a-co-tenant", "asked-between-turns"):
+            _feed(
+                reader,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 98,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": "child-1",
+                        "options": [
+                            {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}
+                        ],
+                    },
+                },
+            )
+        elif shape == "ownerless-fanned-out":
+            _feed(reader, {"method": "_kiro.dev/subagent/list_update", "params": {"subagents": []}})
+        else:
+            _feed(reader, _CHILD_TOOL_CALL)
+        await _drain(reader)
+        await _drain_audits(rt)
+        if "sB" in rt._session_queues:
+            rt.unregister_session("sB")
+
+        assert rt.unrouted_child_frames() - before == lost
+        if shape == "dropped-beside-a-co-tenant":
+            # Asked now, the route is open again: only the count says a frame was lost.
+            assert rt.routes_roster_children_to("sA") is True
+        reached = []
+        while not queues["sA"].empty():
+            msg = queues["sA"].get_nowait()
+            if (msg.params or {}).get("sessionId") == "child-1":
+                reached.append(msg)
+        assert bool(reached) is (shape == "routed-alone")
+    finally:
+        await _drain_audits(rt)
+        await _stop_reader(task)

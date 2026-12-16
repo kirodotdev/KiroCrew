@@ -4,20 +4,27 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+import pytest
+from redaction_structured_cases import github_classic
+
 from kiro_crew.deploy import iam as iam_mod
 from kiro_crew.deploy.scan import Finding, is_credential_finding, summarize
+
+# A GitHub token with a valid checksum: an AWS key ID stays visible as an
+# identifier, so the redaction checks below use a secret the plan redacts.
+_FAKE_TOKEN = github_classic(seed=21)
 
 # ── F1: Scan summary redaction ──────────────────────────────────────────────
 
 
 def test_summarize_redacts_credential_snippets():
-    """A finding whose snippet contains a raw AKIA key must be redacted in summarize output."""
-    fake_key = "AKIAIOSFODNN7EXAMPLE"
+    """A finding whose snippet contains a raw GitHub token must be redacted in summarize output."""
+    fake_key = _FAKE_TOKEN
     findings = [
         Finding(kind="credential", snippet=fake_key, line=5, severity="credential"),
     ]
     result = summarize(findings)
-    assert fake_key not in result, "Raw AKIA key must not appear in summarize output"
+    assert fake_key not in result, "Raw GitHub token must not appear in summarize output"
     # The redaction should have replaced or masked it
     assert "[REDACTED" in result or "…" in result or len(fake_key) > len(result.split(fake_key[0])[0])
 
@@ -37,21 +44,21 @@ def test_summarize_redacts_internal_urls():
     assert info_snippet in result
     # But a credential-severity finding MUST be masked
     findings_cred = [
-        Finding(kind="credential", snippet="AKIAIOSFODNN7EXAMPLE",
+        Finding(kind="credential", snippet=_FAKE_TOKEN,
                 line=3, severity="credential"),
     ]
     result_cred = summarize(findings_cred)
-    assert "AKIAIOSFODNN7EXAMPLE" not in result_cred
+    assert _FAKE_TOKEN not in result_cred
 
 
 def test_409_response_does_not_leak_akia_key():
     """Integration: the 409 scan-blocked response body must not contain raw credentials."""
     from kiro_crew.deploy.handlers import _redact_text
 
-    fake_key = "AKIAIOSFODNN7EXAMPLE"
+    fake_key = _FAKE_TOKEN
     raw_summary = f"⚠️ 1 potential issue(s):\n  • line 5 [credential]: {fake_key}"
     redacted = _redact_text(raw_summary)
-    assert fake_key not in redacted, "Raw AKIA key must not appear in redacted response"
+    assert fake_key not in redacted, "Raw GitHub token must not appear in redacted response"
 
 
 def test_redact_text_passthrough_clean():
@@ -114,16 +121,37 @@ def test_binary_file_with_sensitive_filename_still_blocked():
 # ── F3: OAC IAM account scoping ────────────────────────────────────────────
 
 
-def test_oac_deploy_policy_scoped_to_caller_account():
-    """Deploy policy OAC statement must use ${aws:PrincipalAccount}, not wildcard."""
-    doc = iam_mod.policy_document(tier="static")
-    oac_stmt = next(s for s in doc["Statement"] if s["Sid"] == "CloudFrontOACManage")
+_OWN_ACCOUNT = {"StringEquals": {"aws:ResourceAccount": "${aws:PrincipalAccount}"}}
 
-    # Resource must be account-scoped
-    resource = oac_stmt["Resource"]
-    assert "${aws:PrincipalAccount}" in resource, \
-        f"OAC Resource must use ${{aws:PrincipalAccount}}, got: {resource}"
-    assert "::*:" not in resource, "OAC Resource must NOT use account wildcard"
+
+@pytest.mark.parametrize(
+    "tier, sid",
+    [
+        ("static", "CloudFrontOACManage"),
+        ("fullstack", "BoundaryPreflightRead"),
+        ("fullstack", "ReaperOACCleanup"),
+    ],
+)
+def test_account_scoped_statements_stay_in_the_callers_account(tier, sid):
+    """An account-scoped statement only matches resources the caller's own account owns."""
+    doc = iam_mod.policy_document(tier=tier)
+    stmt = next(s for s in doc["Statement"] if s["Sid"] == sid)
+    assert stmt.get("Condition") == _OWN_ACCOUNT, f"{sid} must be tied to the caller's account"
+
+
+def test_no_resource_puts_a_policy_variable_before_the_resource_part():
+    """IAM refuses a policy variable before an ARN's fifth colon; no generated document has one."""
+    docs = [iam_mod.boundary_policy_document()] + [
+        iam_mod.policy_document(tier=tier, include_custom_domain=custom_domain)
+        for tier in ("static", "fullstack", "drive")
+        for custom_domain in (False, True)
+    ]
+    for doc in docs:
+        for stmt in doc["Statement"]:
+            resource = stmt["Resource"]
+            for arn in resource if isinstance(resource, list) else [resource]:
+                head = ":".join(arn.split(":")[:5])
+                assert "${" not in head, f"{stmt.get('Sid')}: {arn}"
 
 
 def test_oac_deploy_policy_no_update_delete():
@@ -139,7 +167,7 @@ def test_oac_deploy_policy_no_update_delete():
     assert "cloudfront:UpdateOriginAccessControl" not in actions, \
         "UpdateOriginAccessControl belongs in reaper only"
     assert "cloudfront:DeleteOriginAccessControl" not in actions, \
-        "DeleteOriginAccessControl belongs in reaper only (R39)"
+        "DeleteOriginAccessControl belongs in reaper only"
 
 
 def test_oac_deploy_policy_has_create_and_get():
@@ -160,8 +188,7 @@ def test_oac_reaper_has_update_delete_scoped():
     assert reaper_oac is not None, "ReaperOACCleanup statement missing in fullstack tier"
     assert "cloudfront:UpdateOriginAccessControl" in reaper_oac["Action"]
     assert "cloudfront:DeleteOriginAccessControl" in reaper_oac["Action"]
-    assert "${aws:PrincipalAccount}" in reaper_oac["Resource"]
-    assert "::*:" not in reaper_oac["Resource"]
+    assert reaper_oac.get("Condition") == _OWN_ACCOUNT
 
 
 def test_oac_not_in_static_tier_reaper():

@@ -7,35 +7,45 @@ The chat runner reads and writes these; this module declares their defaults.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_rejected``,
-``_batch_rejected_cause``, ``_carried_ttft_clock``, ``_compaction_continue_retries``,
+``_batch_rejected_cause``, ``_carried_ttft_clock``, ``_compact_command_turn``,
+``_compaction_continue_retries``,
 ``_compaction_fail_cooldown_until``, ``_compaction_fail_streak``,
 ``_compaction_failed_retries``, ``_empty_episode_productive``,
 ``_empty_response_retries``, ``_end_wait_by``, ``_end_wait_request``,
 ``_fallback_candidate_idx``, ``_fallback_client_pick_epoch``, ``_fallback_pick_gen``,
-``_fallback_primary_model``, ``_fallback_slot_model``, ``_fallback_walked``,
+``_fallback_primary_model``, ``_fallback_slot_model``, ``_fallback_walk_refused``,
+``_fallback_walked``,
 ``_infra_retries``, ``_last_turn_model_refused_loop_gen``,
 ``_last_turn_model_refused_loop_id``, ``_last_turn_structural_terminal``,
 ``_last_turn_structural_terminal_loop_gen``, ``_last_turn_structural_terminal_loop_id``,
-``_model_access_fallback_used``, ``_native_subagent_output``,
-``_native_subagent_tracker``, ``_pending_steers``, ``_pending_subagent_failures``,
+``_model_access_fallback_used``, ``_model_access_swap_unserved``, ``_native_subagent_output``,
+``_native_subagent_tracker``, ``_notice_segment_cut``, ``_pending_steers``, ``_pending_subagent_failures``,
 ``_pending_synthesis``, ``_poisoned_reset_used``, ``_posttoken_retry_used``,
-``_prestream_exhausted_cycles``, ``_promise_only_retries``, ``_prompt_busy_retries``,
+``_prestream_exhausted_cycles``, ``_prev_turn_ctx_session``, ``_prev_turn_ctx_used``, ``_prev_turn_ended_at``, ``_promise_only_retries``, ``_prompt_busy_retries``,
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
 ``_refusal_fallback_candidate``, ``_refusal_fallback_primary``,
-``_refusal_fallback_session_key``, ``_refusal_pick_gen``,
-``_session_not_found_retry_used``, ``_stale_recovery_exhausted_emitted``,
+``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_reports_held``, ``_held_reports``,
+``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
+``_deferred_steer_ended_gen``, ``_deferred_steer_receipts``, ``_deferred_steers``,
+``_session_not_found_retry_used``,``_stale_recovery_exhausted_emitted``,
 ``_stale_recovery_retries``, ``_steer_act_now``, ``_steer_admissions``,
 ``_steer_attachment_meta``, ``_steer_audience_fence_holders``,
-``_steer_audience_fences``, ``_steer_channel_origin``, ``_steer_confirmed``,
-``_steer_decision_strips``, ``_steer_delivery_ids``, ``_steer_possibly_delivered``,
-``_steer_rpc_in_flight``, ``_steer_segment_cut``, ``_steer_send_ids``,
+``_steer_audience_fences``, ``_steer_automation``, ``_steer_channel_origin``,
+``_steer_clear``, ``_steer_confirmed``,
+``_steer_decision_strips``, ``_steer_delivery_ids``, ``_steer_owner_origin``,
+``_steer_possibly_delivered``,
+``_steer_retract``, ``_steer_rpc_in_flight``, ``_steer_segment_cut``, ``_steer_send_ids``,
 ``_steer_user_origin``, ``_subagent_deliveries_inflight``,
-``_subagents_inline_collected``, ``_synthesis_completion_turns``,
-``_synthesis_inflight``, ``_synthesis_recheck``, ``_synthesis_rechecks``,
+``_subagents_inline_collected``, ``_synthesis_armers``,
+``_synthesis_completion_turns``, ``_synthesis_final_turn_ran``, ``_synthesis_inflight``,
+``_synthesis_recheck``, ``_synthesis_rechecks``,
 ``_tool_stall_exhausted_emitted``, ``_tool_stall_retries``, ``_transient_5xx_retries``,
-``_transient_ladder_started``, ``_turn_channel_narrowed``, ``_turn_channel_origin``,
-``_turn_retries``, ``_turn_user_sent``, ``_wait_contested``, ``_wait_last_ping``,
-``_wait_state``, ``_wait_steer_baseline``, ``replays``.
+``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
+``_turn_channel_origin``, ``_turn_owner_sent``, ``_turn_retries``, ``_turn_row``,
+``_turn_run_from_channel``,
+``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
+``_wait_contested``, ``_wait_last_ping``,
+``_wait_queue_seen``, ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
 """
 
 from __future__ import annotations
@@ -51,11 +61,16 @@ if TYPE_CHECKING:
 def init_ladder_fields(self: _ChatSlot) -> None:
     """Set this module's slot fields to their defaults (``_ChatSlot.__init__``)."""
     self._pending_subagent_failures = []
-    # Fix 2 (B1): armed by gateway when the LAST sub-agent of a fan-out
+    # Armed by gateway when the LAST sub-agent of a fan-out
     # completes; consumed once by chat_runner's drain/idle branch to fire a
     # single post-fan-out synthesis turn. Cleared if a user message drains
     # first (user takes over).
     self._pending_synthesis = False
+    # The sub-agent ids whose completions armed the current _pending_synthesis.
+    # An inline-collected skip removes only its own id and disarms once none
+    # is left, so a result the blocking spawn tool returned cannot cancel a
+    # synthesis an unrelated background child armed.
+    self._synthesis_armers = set()
     # True while chat_runner owns the one readiness-wait/synthesis task.
     # Kept separate from _pending_synthesis so readiness loss does not
     # consume the one-shot request or permit duplicate waiters.
@@ -73,12 +88,19 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # result, so the turn-end fire gate drops the arm instead of running a
     # synthesis that restates it.
     self._synthesis_completion_turns = 0
-    # Fix 2 (B1) race guard: number of sub-agent completion deliveries
-    # currently in flight for this slot (incremented in gateway._subagent_done
+    # The newest turn took the batch's last result and ended on visible reply
+    # text (set by `_turn_record_outcome`, read by the same fire gate).
+    self._synthesis_final_turn_ran = False
+    # Race guard: number of sub-agent completion deliveries
+    # currently in flight for this slot (incremented in subagent_wiring._subagent_done
     # from entry until the completion is queued/launched). The synthesis
     # fire-gate requires this to be 0 so a concurrently-finishing sibling
     # can't let an earlier turn fire synthesis before its result lands.
     self._subagent_deliveries_inflight = 0
+    # A person's Stop holds the tab's sub-agent reports until its next turn
+    # (``dashboard/stop_report_hold.py``).
+    self._reports_held = False
+    self._held_reports = []
     # IDs of sub-agents whose results were already delivered inline via the
     # blocking spawn_sub_agents MCP tool.  _subagent_done skips injection
     # for these to prevent a duplicate turn that clobbers [OPTIONS:] buttons.
@@ -139,6 +161,16 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the primary (deliberately NOT reset on turn completion).
     self._fallback_candidate_idx = 0
     self._fallback_walked = []
+    # Whether the SELECTED model's own ladder, the one that started the current
+    # walk, ended on a capacity/rollout refusal (``AcpError.model_unavailable``).
+    # Written at the walk's first swap and read only while ``_fallback_walked``
+    # is non-empty, so the terminal card is judged by the model a Resume would
+    # go back to (the restore probe re-selects the primary), not by whichever
+    # candidate failed last.
+    self._fallback_walk_refused = False
+    # Same first-swap snapshot: whether that ladder ended on a provider 5xx. The swap
+    # notice names the selected model, so it describes that model's failure.
+    self._fallback_walk_server_error = False
     self._active_fallback_model = ""
     self._fallback_primary_model = ""
     # Snapshot of slot.model taken when the fallback activated; it heals
@@ -199,6 +231,13 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # it by its queue id in ``replays``), so a still-unentitled candidate
     # cannot trigger a second swap.
     self._model_access_fallback_used = False
+    # True from the replay a landed model-access swap queues until the next
+    # turn that sends a prompt reaches the throttle restore probe: that turn is
+    # the swap's own replay (the user's message, or an owed sub-agent
+    # completion requeued as a completion), and the probe must not move it
+    # back onto the model that just refused the account. A cancelled replay
+    # clears it (the MODEL_ACCESS refunds in ``recovery_replays``).
+    self._model_access_swap_unserved = False
     # One-shot guard for the post-token (text-only) transient retry: a turn
     # that has already streamed answer tokens may be re-prompted at most
     # ONCE on a transient 5xx (and only when no tool call fired). Reset on a
@@ -257,8 +296,15 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # True once any turn of the CURRENT empty-turn episode was productive.
     self._empty_episode_productive = False
     # First-token clock of the last top-level turn, reused by its recovery
-    # turns until one saves the row (``chat_runner._turn_clock``).
+    # turns until one saves the row (``chat_turn.turn_stats._turn_clock``).
     self._carried_ttft_clock = None
+    # Context size the last completed turn ended at, in memory only, and the
+    # backend session it was read in: the next turn's cache-rewrite check compares
+    # against it only in that same session (``cache_rewrite``). 0 means no previous
+    # turn, so the first turn after a restart is never flagged.
+    self._prev_turn_ctx_used = 0
+    self._prev_turn_ctx_session = ""
+    self._prev_turn_ended_at = 0.0  # monotonic clock reading of that turn's end; 0.0 unknown
     # One bounded synthetic continuation when a turn ended on a promise-only
     # final message (announced an immediate action, then yielded with no tool
     # call). Reset like the other per-turn retry budgets on a landed turn.
@@ -294,8 +340,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     self._compaction_failed_retries = 0
     self._compaction_fail_streak = 0
     self._compaction_fail_cooldown_until = 0.0
-    # Sync callable published by _run_chat alongside _acp_client (cleared in
-    # the same finally): flushes the turn's accumulated text as a finalized
+    # Sync callable published by _run_chat alongside _acp_client (both cleared in
+    # _turn_release_handles): flushes the turn's accumulated text as a finalized
     # assistant segment NOW. The steer handler calls it right BEFORE
     # persisting the steer user message, so the transcript order is
     # [assistant(pre-steer), user(steer), assistant(post-steer)] — matching
@@ -304,6 +350,19 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # chunk entries above it, which _flush_segment's trailing-run walk could
     # then never reclaim). None when idle.
     self._steer_segment_cut = None
+    # The cut a session notice makes before its row while the reply goes on
+    # (``_notice_segment_cut``): it keeps the wire redactor's withheld run for the
+    # text after the notice. None when idle.
+    self._notice_segment_cut = None
+    # True while this slot's turn runs a manual /compact (``_begin_compact_command``,
+    # cleared in _turn_release_handles): the turn runs no prompt, so a steer queues.
+    self._compact_command_turn = False
+    # A segment cut a permission request owes: paid by ``append`` before the
+    # next durable row, dropped when the request lands none. None when idle.
+    self._owed_segment_cut = None
+    # True while the in-flight turn is a KAS workflow observe turn (published
+    # and cleared with _acp_client): a steer is refused and the message queues.
+    self._kas_observing = False
     # Native kiro-cli subagents run inside the parent ACP turn. Keep their
     # live and terminal state on the slot so reconnects can hydrate cards.
     self._native_subagent_tracker = {}
@@ -320,8 +379,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # Mid-turn steers handed to the backend but not yet confirmed consumed
     # (no steering_consumed / EVENT_STEER_CONSUMED echo yet). Appended by
     # the dashboard steer handler BEFORE the steer RPC's await (so a turn
-    # dying mid-write still sees it), settled by _run_chat when the
-    # consumed echo arrives (matched against the echo's snapshot text),
+    # dying mid-write still sees it), settled by _on_steer_consumed (steer_queue)
+    # when the consumed echo arrives (matched against the echo's snapshot text),
     # and — the point of the mechanism — REQUEUED as ordinary queue cards
     # by _run_chat's finally when the turn dies first (stall-cancel, user
     # STOP, error). Without this, a steer swallowed by a dying turn
@@ -362,6 +421,13 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # provenance, narrowed by the flag below. Absent means "not through a
     # channel", the composer's case.
     self._steer_channel_origin = {}
+    # Whether an in-flight steer was sent by the OWNER's own dashboard request
+    # (`is_owner_dashboard_request`), keyed and kept in the same LOCKSTEP as the
+    # two maps above. The requeue reads it for `directive_owner_origin`: a
+    # requeued steer runs as its own turn, and the owner mark decides whether
+    # that turn may read a peer crew's sessions (`_turn_owner_sent` below).
+    # Absent means NOT the owner, which fails closed.
+    self._steer_owner_origin = {}
     # Whether a CHANNEL steer has been admitted into the turn this slot is
     # running. Set by `steer_into_running_turn(channel_origin=True)` at
     # admission -- before its RPC, since the client can inject the text and the
@@ -375,6 +441,20 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the turn, a declined or requeued steer included (narrowing is the direction
     # that cannot be wrong); the turn resets it at its end and at the next start.
     self._turn_channel_narrowed = False
+    # Whether text neither the owner's nor a loop wake's was steered into the turn
+    # this slot runs (`steer_into_running_turn`): its deny-rule refusals then stop
+    # following the chat's mode (`deny_override.turn_follows_chat_mode`). Reset
+    # beside `_turn_channel_narrowed`.
+    self._turn_foreign_steered = False
+    # Whether the running turn's opener lets its deny-rule refusals follow the
+    # chat's mode (`deny_override.turn_opens_in_chat_mode`); set at the turn's
+    # start, cleared with `_turn_owner_sent` at every exit.
+    self._turn_mode_opener = False
+    # Whether a turn neither the owner's nor a background one ran here (a teammate's,
+    # a cron's, an app's, a peer chat's), or such text was steered in, since the slot
+    # was made: the chat's background turns then keep today's deny-rule refusal
+    # (`deny_override.note_turn_opener`). In memory only; a restored slot starts True.
+    self._others_wrote = False
     # The running turn's OPENER provenance: True while a turn a channel message
     # opened (`_run_chat(_directive_channel_origin=True)`) is in flight. Set at
     # the turn's outermost start and cleared at its end, beside
@@ -382,6 +462,19 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # mid-turn (the guide routes refuse a channel turn), which have
     # no other way to learn where the turn came from.
     self._turn_channel_origin = False
+    # The running turn reads the end of a workflow run channel content started,
+    # or of one whose origin the router did not keep: an observe turn
+    # (`kas_workflow_turn`), or a turn the run ended during (`handlers/kas_workflows`
+    # `_mark_running_turn`, as Kiro Agent folds the end into that turn). Read
+    # only by the `--approval yolo` grant's reach (`yolo_reaches`), by the
+    # origin a run the turn's model starts is kept with (`kas_step_mode`), by
+    # `grant_answers.grant_answering` and `yolo_would_answer`, and by the YOLO
+    # sweep's override check (`slot_approval`), so the turn keeps that grant
+    # away as the run's own steps do, and neither YOLO nor the owner's Trust
+    # answers a deny-rules override or a confirm-only ask on it. Both writers
+    # also set `_others_wrote`, so the chat's sub-agents lose their YOLO pass.
+    # Cleared beside `_turn_channel_narrowed`.
+    self._turn_run_from_channel = False
     # Whether the running turn is one the person sent from the dashboard
     # (`_run_chat(_directive_user_origin=True)` and not a channel's): set at
     # the turn's outermost start and cleared at its end beside
@@ -390,6 +483,37 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # that is not the user's clears it (`chat_delivery`), so the guide routes
     # that act for the user refuse them.
     self._turn_user_sent = False
+    # Sound provenance fails toward the chime. It stays True only while every
+    # turn (`turn_entry._turn_open`) and steer (`chat_delivery`) in the run is
+    # positively known automation. The run's final `chat_done` reports it as
+    # `automation_started` and resets it (`queue_cycle._report_run_automation`).
+    self._run_automation_started = True
+    # Whether the RUNNING turn's words are the OWNER's: the person whose dashboard
+    # claim `is_owner_dashboard_request` accepts, not any holder of a dashboard
+    # token (a channel user allow-listed for `/kirocrew dashboard` holds one too,
+    # and `_turn_user_sent` counts their turn as a person's). Set at the turn's
+    # outermost entry from that turn's own `_run_chat(_directive_owner_origin=)`
+    # -- passed by the dashboard send, regenerate and rewind handlers and by the
+    # queue drain from the consumed entries' marks -- and only when the opener is
+    # also `_turn_user_sent`, so a dispatch that does not declare (`openai_compat`,
+    # the spec-builder runtime, a loop wake, a cron) starts from False and a
+    # dispatch that never started leaves nothing behind. A steer that is not the owner's clears it
+    # (`chat_delivery`), and EVERY turn exit clears it (`queue_cycle`), the
+    # handed-off depth-1 exit included -- unlike the two flags above, which the
+    # outermost exit alone resets, because a stale value here is authority and
+    # the only cost of clearing early is a refusal. Read by the crew-scoped
+    # session reads (`handlers_instances_crew_reads`), whose peer transcripts
+    # only the owner may see.
+    self._turn_owner_sent = False
+    # Set by every outermost turn's open, so it describes the turn running now.
+    self._turn_agent_started = False
+    # Whether the turn running now has streamed reply text. Reset by every
+    # outermost turn's open and exit, set by the text-chunk handler.
+    self._turn_wrote_text = False
+    # The row the running turn answers, read for who started it (a message queued
+    # behind the turn can own the newest user row). Set at every outermost open;
+    # cleared by the outermost exit tail, which a handed-off turn does not run.
+    self._turn_row = None
     # The containment that held when an in-flight steer was AUTHORIZED, keyed by
     # the same message text and kept in the same LOCKSTEP. The requeue stamps it
     # on the queue entry instead of reading the slot again: its own moment is the
@@ -420,6 +544,15 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # already be in the pipe, and the RPC's own verdict arrives too late to
     # mark an entry the drain may already have run.
     self._steer_rpc_in_flight = set()
+    # Native-card ids with a /question/steer delivery in flight. Off the card
+    # record on purpose, so a steer claim never rides a serialized pending card.
+    self._native_steer_in_flight = set()
+    # A pending steer the person is taking back, and the ``_session/steer/clear``
+    # written for it whose drop kiro-cli has not reported yet. Both live for one
+    # turn at most: the turn's report or its teardown settles them
+    # (``dashboard/steer_retract.py``). None when nothing is being taken back.
+    self._steer_retract = None
+    self._steer_clear = None
     # Admission snapshots of the peer steers that influenced THIS turn, keyed by
     # an opaque token. The turn consults them before publishing its CROSS-SURFACE
     # reply leg and withholds it when a constraint newly holds:
@@ -461,14 +594,29 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the channel text. The peer path's per-token fences are not counted here.
     # Cleared with the fences at the turn's teardown.
     self._steer_audience_fence_holders = {}
+    # Peer steers that could not be injected at send time, retried at each tool
+    # boundary of the running turn (``dashboard.deferred_steer``), and the settled
+    # ones' receipts. The list is emptied by the turn's hand-off or a hard stop.
+    self._deferred_steers = []
+    self._deferred_steer_receipts = {}
+    self._deferred_steer_delivered = {}
+    self._deferred_steer_injected = {}
+    self._deferred_steer_ended_gen = -1
+    self._deferred_flush_task = None
+    self._deferred_flush_dirty = False
     # Validated attachment lists for a pending steer. Requeue moves them
     # to the queue entry; a consumption echo releases them after an accepted
     # steer has stamped its own row.
     self._steer_attachment_meta = {}
     # Pending steers the composer's own human sent, held with the lists above
-    # and released the same ways. Requeue stamps ``STEER_INTENT_META`` on the
+    # and released the same ways. Requeue stamps ``COMPOSER_SEND_META`` on the
     # entry, so the sub-agent hold lets it drain instead of parking it.
     self._steer_act_now = set()
+    # Pending AUTOMATION steers (a work-ledger wake), each with the
+    # ``meta.nudge`` its row carries plus the loop's generation, which no row
+    # carries. Requeue stamps the nudge on the entry (``AUTOMATION_STEER_META``),
+    # so the drained row is a nudge row too.
+    self._steer_automation = {}
     # In-flight `wait` tool sleep, as reported by the tool's own keepalive
     # ping: {"wait_id": str, "seconds": int, "deadline_ts": float}. The
     # deadline is on the dashboard's clock (see api_session_keepalive) so
@@ -495,10 +643,13 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # what stops ONE unconsumed steer from ending every subsequent sleep in
     # the turn and handing the model a `wait` that returns instantly.
     self._wait_steer_baseline = 0.0
+    # Queued entry ids that already ended a sleep this turn, so one entry ends
+    # one sleep and a repeated `wait` still sleeps. Cleared at turn end.
+    self._wait_queue_seen = frozenset()
     # True once two sleeps have been seen sharing this slot: neither may be
     # tracked or ended, because there is no way to know which one the user is
     # looking at. Latched for the rest of the turn and cleared by the same
-    # turn-end block that clears the two fields above -- an earlier revision
-    # expired it on a timer, which let whichever sleep pinged first after
-    # expiry re-publish its deadline onto the other's pill.
+    # turn-end block that clears the two fields above, never on a timer: an
+    # expiry would let whichever sleep pinged first re-publish its deadline
+    # onto the other's pill.
     self._wait_contested = False

@@ -11,6 +11,7 @@
  *  (2) `running` — wider than `s.running`: a workflow run or goal loop counts.
  *  (3) `midTurn` — the RAW turn flag, deliberately NOT the widened one.
  *  (4) `unread`  — reaches the row's secondary-line status marker.
+ *  (5) `openKey` — the open chat, read while Unread, In progress or Recent is on.
  * Plus `pinned`, a payload field read through the same lookup.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -40,7 +41,14 @@ vi.mock('framer-motion', async () => {
       }
       return React.createElement(tag, { ...clean, ref }, props.children as React.ReactNode)
     })
-  const motion = new Proxy({}, { get: (_t, tag: string) => make(tag) })
+  // One component per tag: a fresh type on every read would remount the subtree.
+  const byTag = new Map<string, ReturnType<typeof make>>()
+  const motion = new Proxy({}, {
+    get: (_t, tag: string) => {
+      if (!byTag.has(tag)) byTag.set(tag, make(tag))
+      return byTag.get(tag)
+    },
+  })
   return {
     motion,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
@@ -74,6 +82,7 @@ Object.defineProperty(window, 'matchMedia', {
 import ChatSidebar from '../pages/ChatSidebar'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
+import { expectLoopIcon } from './GoalLoopIconTestUtils'
 
 const UNREAD_DOT_TITLE = 'Agent finished — your turn'
 // Default recency window is 1h, so these sit either side of it.
@@ -198,23 +207,23 @@ describe('sidebar slot derivation — every derived value still reaches the row'
     // The widened flag is TRUE here (the goal loop widens it), so resolving
     // this from the widened value would print "Thinking…" for an idle row.
     const slots = [{ key: 'k', title: 'loop', running: false, messages: 5, last_message: 'cycle 7 output' }] as unknown as ChatSlot[]
-    const { getByText, queryByText } = renderSidebar(
+    const { container, getByText, queryByText } = renderSidebar(
       slots,
       { goalLoops: { k: { cycle_count: 7, max_cycles: 24 } }, slotStatusDetail: { k: { kind: 'tool', purpose: 'Reading gateway.log' } } },
     )
-    expect(getByText('Loop 7/24')).toBeTruthy()
+    expectLoopIcon(container, 7, 24)
     expect(getByText(/cycle 7 output/)).toBeTruthy()
     expect(queryByText(/Reading gateway\.log/)).toBeNull()
   })
 
   it('`midTurn` true mid-turn: the same loop row carries the live tool status instead', () => {
     const slots = [{ key: 'k', title: 'loop', running: true, messages: 5, last_message: 'cycle 7 output' }] as unknown as ChatSlot[]
-    const { getByText, queryByText } = renderSidebar(
+    const { container, getByText, queryByText } = renderSidebar(
       slots,
       { activeSlot: 'k', goalLoops: { k: { cycle_count: 7, max_cycles: 24 } }, slotStatusDetail: { k: { kind: 'tool', purpose: 'Reading gateway.log' } } },
       { activeSlotProp: 'k' },
     )
-    expect(getByText('Loop 7/24')).toBeTruthy()
+    expectLoopIcon(container, 7, 24)
     expect(getByText(/Reading gateway\.log/)).toBeTruthy()
     expect(queryByText(/cycle 7 output/)).toBeNull()
   })
@@ -234,6 +243,21 @@ describe('sidebar slot derivation — every derived value still reaches the row'
     const { getByText, queryByText } = renderSidebar(slots, {}, { unreadSlots: ['u'] })
     expect(getByText('unread session')).toBeTruthy()
     expect(queryByText('read session')).toBeNull()
+  })
+
+  it('`openKey` reaches the In progress and Recent chips, which keep the open chat listed', () => {
+    const slots = [
+      { key: 'open', title: 'open session', running: false, messages: 2, last_turn_ts: STALE },
+      { key: 'other', title: 'other session', running: false, messages: 2, last_turn_ts: STALE },
+    ] as unknown as ChatSlot[]
+    for (const chip of ['mc-session-running-only', 'mc-session-recent-only']) {
+      localStorage.clear()
+      localStorage.setItem(chip, '1')
+      const { getByText, queryByText, unmount } = renderSidebar(slots, {}, { activeSlotProp: 'open' })
+      expect(getByText('open session')).toBeTruthy()
+      expect(queryByText('other session')).toBeNull()
+      unmount()
+    }
   })
 
   it('`pinned` still resolves through the same lookup as the derived keys', () => {

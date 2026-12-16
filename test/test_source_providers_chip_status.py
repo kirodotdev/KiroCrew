@@ -8,12 +8,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
-from source_providers_helpers import _clear_issue_cache  # noqa: F401
+from source_providers_helpers import _clear_shared_fetch_state  # noqa: F401
 from source_providers_helpers import _mock_source_sel_fixture  # noqa: F401
 from source_providers_helpers import _no_visibility_refresh_side_task  # noqa: F401
 from source_providers_helpers import _app
 
 from kiro_crew.dashboard.handlers import source_providers as source
+from kiro_crew.dashboard.source_providers.cache import _CacheEntry
+from kiro_crew.testing.wait import async_wait_until
 
 
 @pytest.mark.asyncio
@@ -47,8 +49,12 @@ async def test_check_update_broadcasts_are_coalesced(monkeypatch) -> None:
 
     source._queue_check_update(callback)
     source._queue_check_update(callback)
-    # flake-ok: pre-existing 10 ms yield for the zero-debounce broadcast handle to run, moved verbatim; tracked for a de-flake pass
-    await source.asyncio.sleep(0.01)
+    # The flush clears the handle before it runs the callbacks, all in one
+    # synchronous step, so the handle reading None means the broadcast has run.
+    await async_wait_until(
+        lambda: source._check_update_handle is None,
+        describe=lambda: "the coalesced check-update flush to run",
+    )
 
     callback.assert_called_once_with()
     assert source._check_update_handle is None
@@ -212,7 +218,7 @@ def test_status_from_full_payload_projects_lifecycle_and_ci() -> None:
     assert source.status_from_full_payload(
         {"state": "OPEN", "draft": True, "checks": [{"bucket": "pending"}, {"bucket": "passed"}]}
     ) == {"ci": "running", "state": "draft"}
-    # Any failure dominates the rollup.
+    # Any failure dominates; a payload naming no built-in provider gets no marker.
     assert source.status_from_full_payload(
         {"state": "MERGED", "checks": [{"bucket": "failed"}, {"bucket": "pending"}]}
     ) == {"ci": "failed", "state": "merged"}
@@ -297,7 +303,7 @@ async def test_chip_refresh_drops_stale_full_payload_and_emits_delta(monkeypatch
     source._check_cache.clear()
     source._check_inflight.clear()
     source._status_delta_sinks.clear()
-    source._CACHE[url] = (source.time.monotonic(), 10, {"state": "OPEN"})
+    source._CACHE[url] = _CacheEntry(source.time.monotonic(), 10, {"state": "OPEN"})
     sink = MagicMock()
     source.register_status_delta_sink(sink)
     monkeypatch.setattr(
@@ -329,7 +335,7 @@ async def test_chip_refresh_without_change_keeps_full_payload(monkeypatch) -> No
     source._check_cache.clear()
     source._check_inflight.clear()
     source._check_cache[url] = (source.time.monotonic(), {"ci": "passed", "state": "open"})
-    source._CACHE[url] = (source.time.monotonic(), 10, {"state": "OPEN"})
+    source._CACHE[url] = _CacheEntry(source.time.monotonic(), 10, {"state": "OPEN"})
     monkeypatch.setattr(
         source,
         "_fetch_check_status",
@@ -864,7 +870,7 @@ async def test_chip_refresh_damps_projection_flap(monkeypatch) -> None:
     try:
         for _ in range(source._CHECK_FLAP_DAMP_THRESHOLD + 2):
             source._check_cache[url] = (source.time.monotonic(), {"state": "closed"})
-            source._CACHE[url] = (source.time.monotonic(), 10, {"state": "closed"})
+            source._CACHE[url] = _CacheEntry(source.time.monotonic(), 10, {"state": "closed"})
             source._check_inflight.discard(url)
             await source._refresh_check_status(url)
 
@@ -911,7 +917,7 @@ async def test_chip_refresh_defers_to_concurrent_full_payload_write(monkeypatch)
     source._status_delta_sinks.clear()
     # Pre-await snapshot the chip refresh will capture.
     source._check_cache[url] = (source.time.monotonic(), {"ci": "running", "state": "open"})
-    source._CACHE[url] = (source.time.monotonic(), 10, {"state": "OPEN"})
+    source._CACHE[url] = _CacheEntry(source.time.monotonic(), 10, {"state": "OPEN"})
     sink = MagicMock()
     source.register_status_delta_sink(sink)
 

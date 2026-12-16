@@ -27,6 +27,7 @@ from kiro_crew.embeddings_settings import (
     _DEFAULT_DIM,
     _GGUF_FILENAME,
     _GGUF_MIN_BYTES,
+    _MODEL_ID,
     _MODEL_PATH_ENV,
     _MODELS_DIR_NAME,
     _POOLING_TYPE_LAST,
@@ -84,6 +85,31 @@ def model_pooling_type(model_id: str) -> int:
     if label == _CUSTOM_LABEL and digest and pooling in _POOLING_TYPES:
         return _POOLING_TYPES[pooling]
     return _POOLING_TYPE_LAST
+
+
+# ── Query-side instruction ──
+
+#: The query instruction Qwen3-Embedding ships as its ``query`` prompt
+#: (``config_sentence_transformers.json``). The model is trained with an
+#: instruction on the query side only; stored text stays plain. On the memory
+#: recall dev set it beat an instruction written for our task.
+QWEN3_QUERY_TASK = "Given a web search query, retrieve relevant passages that answer the query"
+
+
+def query_instruction_applies(model_id: str) -> bool:
+    """Whether a recall query for *model_id* is embedded with an instruction.
+
+    Only Qwen3-Embedding: the bundled model and an Ollama ``qwen3-embedding``
+    tag. Models that also want a document-side prefix (EmbeddingGemma, nomic,
+    E5) are left plain, because stored memories are never re-embedded for it,
+    and a custom GGUF names no model family in its id.
+    """
+    return model_id == _MODEL_ID or model_id.startswith("ollama:qwen3-embedding")
+
+
+def query_instruction_text(text: str, task: str = QWEN3_QUERY_TASK) -> str:
+    """*text* as Qwen3-Embedding expects a query: ``Instruct: <task>\\nQuery:<text>``."""
+    return f"Instruct: {task}\nQuery:{text}"
 
 
 # ── Model paths ──
@@ -258,8 +284,12 @@ def _model_file_stamp_unaliased(path: Path) -> tuple[int, ...] | None:
     operator's own file, outside the seal, and keeps the plain stamp.
     """
     models_root = os.path.abspath(models_dir())
+    # normcase on both sides: Windows paths ignore case, so a configured path spelled in
+    # another case (a lower-case drive letter) still names a file under the models tree.
+    folded_root = os.path.normcase(models_root)
     try:
-        inside = os.path.commonpath([os.path.abspath(path), models_root]) == models_root
+        folded_path = os.path.normcase(os.path.abspath(path))
+        inside = os.path.commonpath([folded_path, folded_root]) == folded_root
     except ValueError:  # different Windows drives: not under the models tree
         inside = False
     if not inside:
@@ -286,12 +316,25 @@ def _model_file_stamp_unaliased(path: Path) -> tuple[int, ...] | None:
         try:
             sandbox.require_unaliased_model_file(str(path), fd=fd)
             info = os.fstat(fd)
+            stamp = _model_file_stamp(path)
         finally:
             os.close(fd)
     except sandbox.SandboxCeilingUnsealable as exc:
         logger.error("Refusing to load the embedding model: %s", exc)
         return None
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    # The stamp is taken by path so later checks, which stat the path, compare like
+    # with like: on Windows fstat reports the change time as st_ctime while stat
+    # reports the creation time, so an fstat stamp never matches a path stamp.
+    # The path is still bound to the descriptor judged above by inode, size and
+    # write time; st_dev is left out because the two calls may read the volume
+    # serial from different Windows APIs.
+    if (info.st_ino, info.st_size, info.st_mtime_ns) != (stamp[1], stamp[2], stamp[3]):
+        logger.error(
+            "Refusing to load the embedding model: %s changed while it was checked.",
+            path.name,
+        )
+        return None
+    return stamp
 
 
 def _custom_model_id(path: Path, configured: str, *, recorded_stamp: object = None) -> str:
@@ -428,6 +471,17 @@ def resolve_custom_model() -> "CustomModelSpec | None":
     if isinstance(raw_dim, int) and not isinstance(raw_dim, bool) and raw_dim > 0:
         dim = raw_dim
     configured_id = str(memory_cfg.get("embed_model_id", "") or "").strip()
+
+    from kiro_crew import embedding_source_governance as source_gov
+
+    if not source_gov.source_permitted(source_gov.CUSTOM):
+        # Refused before the file is read or hashed: it takes the broken-path
+        # branch everywhere (keyword search), never another source.
+        error = source_gov.refused_reason(source_gov.CUSTOM)
+        _log_custom_model_error(error)
+        return CustomModelSpec(
+            Path(raw).expanduser(), "custom:unavailable", dim, error, source_gov.LOCKED_CODE
+        )
 
     path, error, code = validate_custom_model_path(raw, origin)
     if (not configured_id or configured_id.split(":sha256:", 1)[0] == _CUSTOM_LABEL) and Path(

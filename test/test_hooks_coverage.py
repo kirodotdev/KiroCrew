@@ -21,6 +21,7 @@ helpers in ``hooks_coverage_helpers.py``.
 from __future__ import annotations
 
 import json
+import logging
 import ntpath
 import os
 import stat as _stat
@@ -153,6 +154,14 @@ class TestHooksConfigFromDict:
         # No duplicates even when the operator listed a bundled pattern too.
         assert len(cfg.auto_approve_tools) == len(set(cfg.auto_approve_tools))
 
+    def test_tool_identity_grants_parse_and_round_trip(self):
+        cfg = HooksConfig.from_dict({"auto_approve_tool_identities": ["@notes/lookup", 4]})
+        assert cfg.auto_approve_tool_identities == ["@notes/lookup"]
+        assert "@notes/lookup" not in cfg.auto_approve_tools
+        assert cfg.to_dict()["auto_approve_tool_identities"] == ["@notes/lookup"]
+        junk = HooksConfig.from_dict({"auto_approve_tool_identities": "x"})
+        assert junk.to_dict()["auto_approve_tool_identities"] == []
+
     def test_subagent_flags_fail_safe_on_junk(self):
         cfg = HooksConfig.from_dict(
             {
@@ -174,6 +183,7 @@ class TestHooksConfigFromDict:
     def test_denied_commands_non_dict_degrades(self):
         cfg = HooksConfig.from_dict({"denied_commands": ["nope"]})
         assert cfg.denied_commands_state() == {
+            "enabled_ids": [],
             "disabled_ids": [],
             "disable_all": False,
             "user_added": [],
@@ -196,6 +206,7 @@ class TestHooksConfigFromDict:
         out = cfg.to_dict()
         assert out["auto_approve_tools"] == ["mine"]
         assert out["denied_commands"] == {
+            "enabled_ids": [],
             "disabled_ids": [],
             "disable_all": False,
             "user_added": [],
@@ -242,16 +253,15 @@ class TestDeniedCommandsState:
         monkeypatch.setattr(hooks_mod, "load_denied_commands_state", lambda: {})
         assert hooks_config_from_config_dict(None).auto_deny_tools == []  # type: ignore[arg-type]
 
-    def test_effective_set_fails_closed_when_load_raises(self, monkeypatch):
+    def test_effective_set_falls_back_to_the_default_when_load_raises(self, monkeypatch):
         def _boom():
             raise RuntimeError("keystone unreadable")
 
         monkeypatch.setattr(hooks_mod, "load_denied_commands_state", _boom)
         result = effective_denied_regexes_from_config()
-        expected = security.compute_effective_denied(
-            security.BUILTIN_DENIED_RULES, (), False, (), ()
-        )
-        assert result == expected
+        # The default: no built-in turned on, only the pins in force (none here).
+        assert result == security.default_effective_denied()
+        assert not set(result) & set(security.BUILTIN_DENY_PATTERNS)
 
     def test_effective_set_from_disk_includes_user_pattern(self, monkeypatch):
         monkeypatch.setattr(
@@ -453,7 +463,7 @@ class TestValidateFilePath:
         )
         seen: list[str] = []
 
-        def _realpath(path):
+        def _realpath(path, *, strict=False):
             seen.append(path)
             return path
 
@@ -1032,6 +1042,24 @@ class TestValidateFilePath:
         monkeypatch.setattr(hooks_mod._config_paths, "peek_data_home", lambda: swapped)
         assert hooks_mod._unc_data_home_root() == swapped
 
+    def test_root_memo_keeps_a_failed_computation_as_absent(self, monkeypatch):
+        """A raising resolve memoizes root-absent and is not re-run on the next
+        check: ``config.paths`` pins only a resolve that returned."""
+        import kiro_crew.hooks as hooks_mod
+
+        calls: list[int] = []
+
+        def _boom() -> Path:
+            calls.append(1)
+            raise OSError("share unreachable")
+
+        monkeypatch.setattr(hooks_mod, "_unc_data_home_root_cache", None)
+        monkeypatch.setattr(hooks_mod._config_paths, "peek_data_home", _boom)
+
+        assert hooks_mod._unc_data_home_root() is None
+        assert hooks_mod._unc_data_home_root() is None
+        assert len(calls) == 1
+
 
 class TestSafeReadFile:
     def test_reads_text(self, tmp_path):
@@ -1209,6 +1237,18 @@ class TestSafeReadPrefix:
         assert safe_read_prefix(str(tmp_path / "gone"), 4) is None
         assert safe_read_prefix(str(Path.home() / ".aws" / "config"), 4) is None
 
+    def test_refuse_judges_the_kernel_path_of_the_opened_file(self, tmp_path):
+        f = _write(tmp_path / "a.txt", "abcdef")
+        seen: list[str] = []
+
+        def refuse(opened: str) -> bool:
+            seen.append(opened)
+            return True
+
+        assert safe_read_prefix(str(f), 3, refuse=refuse) is None
+        assert [os.path.normcase(p) for p in seen] == [os.path.normcase(os.path.realpath(f))]
+        assert safe_read_prefix(str(f), 3, refuse=lambda _opened: False) == b"abc"
+
 
 class TestIsAccessControlXattr:
     @pytest.mark.parametrize("attr", ["system.posix_acl_access", "system.posix_acl_default"])
@@ -1379,6 +1419,76 @@ class TestSafeReadFileBytesNolink:
             is None
         )
 
+    @staticmethod
+    def _refusals(caplog) -> list[str]:
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.getMessage().startswith("validated read refused")
+        ]
+
+    def test_a_refusal_logs_its_reason_once(self, tmp_path, monkeypatch, caplog):
+        """The test that refused is named once per reason per process, beside the
+        link count and never the path; a read that succeeds logs nothing, and a
+        refusal while DEBUG is off does not use up the reason."""
+        f = _write(tmp_path / "a.txt", "body")
+        _try_hardlink(f, tmp_path / "b.txt")
+        admit = lambda p, d: True  # noqa: E731
+
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.hooks"):
+            assert safe_read_file_bytes_nolink(str(f), admit_hardlinked=admit) == b"body"
+            assert self._refusals(caplog) == []
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.hooks"):
+            assert safe_read_file_bytes_nolink(str(f)) is None
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.hooks"):
+            assert safe_read_file_bytes_nolink(str(f)) is None
+            monkeypatch.setattr(
+                hooks_mod, "_opened_file_matches_validated_path", lambda fd, path, **kw: False
+            )
+            for _ in range(2):
+                assert safe_read_file_bytes_nolink(str(f), admit_hardlinked=admit) is None
+
+        assert self._refusals(caplog) == [
+            "validated read refused: reason=hardlink_not_admitted nlink=2",
+            "validated read refused: reason=name_mismatch nlink=2",
+        ]
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            pytest.param(
+                "directory",
+                marks=pytest.mark.skipif(os.name == "nt", reason="Windows opens no directory"),
+            ),
+            "kernel_name_unknown",
+            "kernel_name_sensitive",
+        ],
+    )
+    def test_a_refusal_names_the_test_that_failed(self, tmp_path, monkeypatch, caplog, case):
+        """A directory is ``not_regular`` whatever its link count, and the name check's
+        refusal says whether the kernel's name was unknown or sensitive."""
+        target = str(_write(tmp_path / "a.txt", "body"))
+        if case == "directory":
+            (tmp_path / "adir").mkdir()
+            target, want = str(tmp_path / "adir"), "not_regular"
+        elif case == "kernel_name_unknown":
+            want = "fd_path_unknown"
+            monkeypatch.setattr(hooks_mod, "_fd_real_path", lambda fd: None)
+        else:
+            want = "sensitive"
+            flagged = os.path.realpath(tmp_path / "secret.txt")
+            real_sensitive = hooks_mod.is_sensitive_path
+            monkeypatch.setattr(hooks_mod, "_fd_real_path", lambda fd: flagged)
+            monkeypatch.setattr(
+                hooks_mod, "is_sensitive_path", lambda p: p == flagged or real_sensitive(p)
+            )
+
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.hooks"):
+            assert safe_read_file_bytes_nolink(target) is None
+
+        [line] = self._refusals(caplog)
+        assert line.startswith(f"validated read refused: reason={want} nlink=")
+
     def test_non_regular_refused(self, tmp_path):
         d = tmp_path / "adir"
         d.mkdir()
@@ -1517,11 +1627,9 @@ class TestSafeWriteFileNolink:
 
             return _Other()
 
-        monkeypatch.setattr(os, "stat", _swap_after_staging)
-        try:
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "stat", _swap_after_staging)
             assert safe_write_file_nolink(str(f), "new") is False
-        finally:
-            monkeypatch.undo()
         assert state["fired"] is True
         assert f.read_text(encoding="utf-8") == "old"
         # The staged sibling is cleaned up even on the refusal path.

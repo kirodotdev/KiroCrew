@@ -1,6 +1,6 @@
 """The ``kiro_crew.pod.runtime`` namespace is the pod suite's one patch seam.
 
-Every pod test, the pod CLI and Dev Fleet reach the pod runtime as ``rt.<name>``,
+Every pod test and the pod CLI reach the pod runtime as ``rt.<name>``,
 and roughly seven hundred test sites patch collaborators there. Whichever module
 defines a name, a patch of ``rt.<name>`` has to reach the code that reads it.
 
@@ -82,12 +82,10 @@ def _pin(cfg: PodConfig, checkout: Path) -> None:
     rt.write_env_file(cfg, _POD, {"CHECKOUT": str(checkout)})
 
 
-# --------------------------------------------------------------------------- #
 # Each case: (patched name, setup(cfg, tmp_path, monkeypatch) -> consumer thunk).
 # The setup pins every EARLIER collaborator so the consumer reaches the patched
 # name without touching the host; the patched name itself is installed by the
 # test body, after setup, so a setup cannot accidentally satisfy it.
-# --------------------------------------------------------------------------- #
 
 
 def _port_owner_linux(cfg, tmp_path, mp):
@@ -210,6 +208,8 @@ def _stop(cfg, tmp_path, mp):
 
 def _stop_after_hook(cfg, tmp_path, mp):
     mp.setattr(rt, "loaded_teardown_hook", _value(False))
+    # A current unit file, so no pre-stop refresh runs ahead of the seam.
+    mp.setattr(rt.unit_mod, "unit_is_current", _value(True))
     return _stop(cfg, tmp_path, mp)
 
 
@@ -515,14 +515,12 @@ def test_the_package_reexports_are_the_runtime_objects() -> None:
         assert getattr(pod, name) is getattr(rt, name), name
 
 
-# --------------------------------------------------------------------------- #
 # Platform flags. ``IS_WINDOWS`` / ``IS_MACOS`` are the most-patched names on the
 # runtime namespace, and a reader holding its own copy of a flag misses a patch
 # silently wherever the host already agrees with the patched value -- which is how a
 # miss stays green on Linux and fails only on another platform's shard. So every
 # owner that branches on a flag gets a row that drives BOTH values and expects the
 # branch to change.
-# --------------------------------------------------------------------------- #
 
 
 class _ProbeSocket:
@@ -553,7 +551,7 @@ def _flag_ports(cfg, tmp_path, mp):
 def _flag_client(cfg, tmp_path, mp):
     _mint_after_port(cfg, tmp_path, mp)
     mp.setattr(rt, "port_owner", _value(rt.OWNER_POD))
-    mp.setattr(rt, "loopback_urlopen", _raiser("windows-branch"))
+    mp.setattr(rt, "tcp_verified_urlopen", _raiser("windows-branch"))
     mp.setattr(rt, "pod_socket_path", _raiser("posix-branch"))
     return _mint(cfg, tmp_path, mp)
 
@@ -653,13 +651,11 @@ def test_a_platform_flag_patched_on_the_runtime_reaches_every_owner(
         assert reached.value.args == (expected,)
 
 
-# --------------------------------------------------------------------------- #
 # The facade contract: where each name lives and how the runtime namespace
 # reaches it.
-# --------------------------------------------------------------------------- #
 _POD_DIR = Path(rt.__file__).parent
 
-#: The runtime namespace's surface: the pod CLI, Dev Fleet and the pod suite read
+#: The runtime namespace's surface: the pod CLI and the pod suite read
 #: these names on ``kiro_crew.pod.runtime``, whichever module defines them, so every
 #: one must resolve there. Dropping a name is an API change, made here on purpose.
 _RUNTIME_SURFACE = frozenset(
@@ -677,6 +673,7 @@ _RUNTIME_SURFACE = frozenset(
         "EXIT_PROVISIONING",
         "EXIT_REFUSED_UNRECOVERABLE",
         "HEALTH_FOREIGN",
+        "HOME_IN_USE_MARKER",
         "IS_LINUX",
         "IS_MACOS",
         "IS_WINDOWS",
@@ -813,6 +810,7 @@ _RUNTIME_SURFACE = frozenset(
         "is_scenario_ref",
         "json",
         "launchd",
+        "left_behind_homes",
         "listening_pid_tool_available",
         "loaded_teardown_hook",
         "loopback_owner_pids",
@@ -935,13 +933,11 @@ def test_a_write_of_a_core_name_stays_on_the_core() -> None:
         assert vars(rt)["IS_WINDOWS"] is not platform_compat.IS_WINDOWS
 
 
-# --------------------------------------------------------------------------- #
 # Round trips. mock restores a name the runtime does not hold by deleting it and
 # then setting it back; monkeypatch restores by writing the saved value. Forwarded
 # to the owner, each leaves it holding what it held before, however they nest.
 # ``mock.patch(..., create=True)`` skips that set and is refused by
 # ``test_pod_runtime_refactor_create_guard.py`` instead.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -1102,10 +1098,8 @@ def test_a_reader_waits_for_an_owner_another_thread_is_still_importing(
     assert outcome == {"waited": True, "value": "ready"}
 
 
-# --------------------------------------------------------------------------- #
 # Star import. ``import *`` consults ``__all__`` and never ``__getattr__``, so the
 # re-exported names reach a star importer only through the declared list.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_public_reexport_is_declared_for_a_star_import() -> None:
@@ -1330,24 +1324,14 @@ def test_the_module_getattr_is_hidden_from_type_checkers() -> None:
     assert callable(vars(rt).get("__getattr__"))  # still the resolver at run time
 
 
-_DEV_FLEET_DIR = _POD_DIR.parent / "apps" / "builtins" / "dev_fleet"
-
-
 def _names_read_through_rt(tree: ast.Module) -> set[str]:
-    """``rt.<name>``, plus Dev Fleet's ``runtime.rt.<name>``, read anywhere in *tree*."""
+    """``rt.<name>``, read anywhere in *tree*."""
     names: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Attribute):
             continue
         base = node.value
         if isinstance(base, ast.Name) and base.id == "rt":
-            names.add(node.attr)
-        elif (
-            isinstance(base, ast.Attribute)
-            and base.attr == "rt"
-            and isinstance(base.value, ast.Name)
-            and base.value.id == "runtime"
-        ):
             names.add(node.attr)
     return names
 
@@ -1365,13 +1349,14 @@ def test_every_reexport_src_reads_on_the_runtime_is_named_for_type_checkers() ->
         if isinstance(node, ast.ImportFrom)
         for alias in node.names
     }
-    readers = [_POD_DIR / "cli.py", *sorted(_DEV_FLEET_DIR.glob("*.py"))]
+    readers = [_POD_DIR / "cli.py", _POD_DIR / "cli_down.py"]
     read: dict[str, set[str]] = {}
     for path in readers:
         for name in _names_read_through_rt(ast.parse(path.read_text(encoding="utf-8"))):
             read.setdefault(name, set()).add(path.name)
     reading_files = set().union(*read.values())
-    assert "cli.py" in reading_files and "worktree_ops_pods.py" in reading_files, reading_files
+    # The CLI proves the scan reached a reader.
+    assert "cli.py" in reading_files, reading_files
     missing = sorted(name for name in read if name in rt._EXPORTS and name not in declared)
     assert missing == [], {name: sorted(read[name]) for name in missing}
 

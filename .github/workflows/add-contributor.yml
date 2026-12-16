@@ -60,7 +60,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  issues: write # only to open/update the failure-tracking issue (see last step)
+  issues: write # only to open/update the handoff issue (see the handoff step)
 
 concurrency:
   # One rolling branch, so serialize every run onto it -- do NOT cancel in
@@ -71,17 +71,36 @@ concurrency:
 jobs:
   add:
     name: Add contributors to README
-    runs-on: ubuntu-latest  # schedule/workflow_dispatch (and workflow_call inherited from a schedule caller) has no live collaborator actor for the AWS webhook allowlist to check -- stays on ubuntu-latest.
-    timeout-minutes: 10
+    # schedule/workflow_dispatch (and workflow_call inherited from a schedule caller) has no live collaborator actor for the AWS webhook allowlist to check -- stays off the CodeBuild fleet.
+    # Use the larger-runner label upstream; forks cannot reach the org group.
+    # "Larger runners for the review lanes and CodeQL" in
+    # docs/ci/ci-and-reviews.md.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    # The collect step pages through every merged pull request and every
+    # default-branch commit, 100 a page, so its time grows with the repository:
+    # about 7 minutes at 22,000 of each, near 0.8 s a page. The limit leaves
+    # room for that growth and for a slow clone. A job that reaches it ends
+    # `cancelled`; `scheduled-failure-watch.yml` files that scheduled run as
+    # failing, so a limit set close to the real run time opens an issue.
+    # shortcut: the sweeps are not incremental, so the limit is reached at
+    # roughly four times that history; give them a cursor then.
+    timeout-minutes: 30
     steps:
       # Check out the default branch. github.event.repository is absent on
       # schedule/workflow_dispatch payloads, so fall back to github.ref_name
       # (the default branch on both triggers). We only read/write tracked files.
       # persist-credentials retained: add / "Open or update the contributors PR" runs git fetch + git push --force-with-lease against origin
+      #
+      # fetch-depth: 0 because the collect step walks the commit graph
+      # (`git rev-list`). filter: blob:none because the graph is all it needs
+      # from history: an unfiltered fetch also brings every old version of
+      # every file on every branch, 6 GB and 2.5 to 7 minutes on this runner.
+      # The files of the checked-out commit are still fetched.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch || github.ref_name }}
           fetch-depth: 0
+          filter: blob:none
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -138,7 +157,30 @@ jobs:
           # `first: 50` on the closing-issues connection is a cap, not a page: a
           # single PR closing more than 50 issues would truncate. None come
           # close, and the miss would be a missing credit, never a wrong one.
-          gh api graphql --paginate \
+          #
+          # `mergeCommit { oid }` is a single object, not a connection, so it
+          # adds no cost. The commit sweep below uses it to tell which
+          # default-branch commits landed through a merged PR.
+          #
+          # Each sweep is one page per 100 rows, ~220 pages in 2026-11. One 5xx
+          # page (GitHub answers an HTML error page, which gh reports as
+          # "invalid character '<'") would fail the
+          # whole run, so a sweep is retried from the start, with its output
+          # file truncated on every attempt so a partial page set never survives.
+          sweep() {
+            local out="$1" attempt
+            shift
+            for attempt in 1 2 3; do
+              if "$@" >"$out"; then
+                return 0
+              fi
+              echo "::warning::GraphQL sweep into $out failed (attempt $attempt of 3)"
+              sleep $((attempt * 20))
+            done
+            return 1
+          }
+
+          sweep /tmp/merged.jsonl gh api graphql --paginate \
             -f owner="${REPO%/*}" -f name="${REPO#*/}" \
             -f query='
               query($owner: String!, $name: String!, $endCursor: String) {
@@ -147,6 +189,7 @@ jobs:
                                orderBy: {field: UPDATED_AT, direction: DESC}) {
                     pageInfo { hasNextPage endCursor }
                     nodes {
+                      mergeCommit { oid }
                       author { login __typename }
                       closingIssuesReferences(first: 50) {
                         nodes { author { login __typename } }
@@ -155,7 +198,7 @@ jobs:
                   }
                 }
               }' \
-            --jq '.data.repository.pullRequests.nodes[]' >/tmp/merged.jsonl
+            --jq '.data.repository.pullRequests.nodes[]'
 
           jq -r 'select(.author != null and .author.__typename == "User")
                  | .author.login' /tmp/merged.jsonl | sort -u >/tmp/pr_logins.txt
@@ -175,8 +218,14 @@ jobs:
           # with no self-recovery. A flat history walk keeps each page's cost
           # bounded and independent of the PR sweep.
           #
-          # The walk is SCOPED to commits that landed via a MERGED pull request
-          # (`associatedPullRequests` with `merged: true`). This is the boundary
+          # The walk is SCOPED to commits that landed via a MERGED pull request.
+          # The set is built from the merged-PR sweep's `mergeCommit` oids, plus,
+          # for a PR merged with a merge commit, every commit that merge brought
+          # in (`git rev-list <oid>^1..<oid>`, from the full-history checkout).
+          # Asking GraphQL per commit (`associatedPullRequests`) gave the same
+          # answer but cost ~50 ms per commit, ~18 minutes for 22,000 commits,
+          # with the heaviest pages timing out as 5xx. That per-commit question is now asked only for
+          # the commits the oid set misses (see below). This is the boundary
           # the PR-author and issue-reporter paths already use, and it is what the
           # README promises: a merged PR is a public contribution, whereas a raw
           # branch commit can be internal work pushed directly or merged by other
@@ -202,7 +251,16 @@ jobs:
           # `.github/contributors-optout.txt` for `User`-typed service accounts,
           # and the script's `_LOGIN_RE` for `[bot]`-suffixed logins (`[` is
           # invalid) -- so there is no second bot list on this path to drift.
-          gh api graphql --paginate \
+          jq -r '.mergeCommit.oid // empty' /tmp/merged.jsonl | sort -u >/tmp/merge_oids.txt
+          git rev-list --merges HEAD | sort -u >/tmp/main_merges.txt
+          {
+            cat /tmp/merge_oids.txt
+            comm -12 /tmp/merge_oids.txt /tmp/main_merges.txt | while IFS= read -r oid; do
+              git rev-list "$oid^1..$oid"
+            done
+          } | sort -u >/tmp/pr_commit_oids.txt
+
+          sweep /tmp/commits.jsonl gh api graphql --paginate \
             -f owner="${REPO%/*}" -f name="${REPO#*/}" \
             -f query='
               query($owner: String!, $name: String!, $endCursor: String) {
@@ -213,9 +271,7 @@ jobs:
                         history(first: 100, after: $endCursor) {
                           pageInfo { hasNextPage endCursor }
                           nodes {
-                            associatedPullRequests(first: 1) {
-                              nodes { merged }
-                            }
+                            oid
                             authors(first: 10) {
                               nodes { user { login } }
                             }
@@ -226,7 +282,7 @@ jobs:
                   }
                 }
               }' \
-            --jq '.data.repository.defaultBranchRef.target.history.nodes[]' >/tmp/commits.jsonl
+            --jq '.data.repository.defaultBranchRef.target.history.nodes[]'
 
           # Keep the linked (`user != null`) authors of commits that reached the
           # default branch through a MERGED pull request. Bots are handled by the
@@ -236,7 +292,33 @@ jobs:
           # `.github/contributors-optout.txt`, which `update_contributors.py`
           # already skips case-insensitively for every source. Keeping one list
           # means the two cannot drift apart when the next service account lands.
-          jq -r 'select(any(.associatedPullRequests.nodes[]?; .merged == true))
+          # The few commits the oid set does not cover (~3% here: the earlier
+          # commits of a rebase merge, plus direct pushes) still get the exact
+          # per-commit answer, asked only for them: 50 commits per request via
+          # `object(oid:)` aliases. Without this a co-author who appears only
+          # on an earlier commit of a rebase-merged PR would never be credited.
+          # Each oid is checked as 40 hex characters before it is put into the
+          # query text.
+          jq -r '.oid' /tmp/commits.jsonl | sort -u | comm -23 - /tmp/pr_commit_oids.txt \
+            | { grep -E '^[0-9a-f]{40}$' || true; } >/tmp/leftover_oids.txt
+          : >/tmp/leftover_landed.txt
+          rm -f /tmp/leftover_batch.*
+          split -l 50 /tmp/leftover_oids.txt /tmp/leftover_batch.
+          for batch in /tmp/leftover_batch.*; do
+            [ -e "$batch" ] || continue
+            fields="$(awk '{ printf "c%d: object(oid: \"%s\") { ... on Commit { oid associatedPullRequests(first: 1) { nodes { merged } } } }\n", NR, $1 }' "$batch")"
+            sweep /tmp/leftover_page.txt gh api graphql \
+              -f owner="${REPO%/*}" -f name="${REPO#*/}" \
+              -f query="query(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) { $fields } }" \
+              --jq '.data.repository[] | select(any(.associatedPullRequests.nodes[]?; .merged == true)) | .oid'
+            cat /tmp/leftover_page.txt >>/tmp/leftover_landed.txt
+          done
+          sort -u /tmp/pr_commit_oids.txt /tmp/leftover_landed.txt -o /tmp/pr_commit_oids.txt
+
+          # The oid set is built once (`-n` + `inputs`), not once per commit.
+          jq -rn --rawfile oids /tmp/pr_commit_oids.txt '
+                 ($oids | split("\n") | map(select(length > 0) | {(.): true}) | add // {}) as $landed
+                 | inputs | select($landed[.oid])
                  | .authors.nodes[]? | select(.user != null) | .user.login' \
                  /tmp/commits.jsonl | sort -u >/tmp/commit_logins.txt
 
@@ -273,14 +355,15 @@ jobs:
 
           # Build records. Name is passed via jq --arg (safe JSON encoding, never
           # shell-eval'd); the script validates the login and HTML-escapes the
-          # name. `.name // .login` covers users with no display name set.
+          # name. `.name // .login` covers users with no display name set. A failed
+          # lookup still prints its error body, so the login replaces that output.
           : >/tmp/records.jsonl
           while IFS= read -r login; do
             [ -n "$login" ] || continue
             if grep -qixF "$login" /tmp/known.txt; then
               name="$login"
             else
-              name="$(gh api "users/$login" --jq '.name // .login' 2>/dev/null || printf '%s' "$login")"
+              name="$(gh api "users/$login" --jq '.name // .login' 2>/dev/null)" || name="$login"
             fi
             jq -cn --arg l "$login" --arg n "$name" '{login: $l, name: $n}' >>/tmp/records.jsonl
           done </tmp/logins.txt
@@ -414,7 +497,7 @@ jobs:
       # is the whole signal -- it must carry the one-click compare link, and it
       # must say what a repo admin can change to make the job fully automatic
       # again. Deduped by a fixed title, and distinct from the failure issue
-      # below: this one is a handoff, not a defect.
+      # `scheduled-failure-watch.yml` files: this one is a handoff, not a defect.
       - name: Hand the branch to a human when Actions may not open the PR
         if: steps.pr.outputs.handoff != ''
         env:
@@ -438,30 +521,4 @@ jobs:
             gh issue comment "$existing" --repo "$REPO" --body "$note"
           else
             gh issue create --repo "$REPO" --title "$TITLE" --body "$note"
-          fi
-
-      # A scheduled workflow that fails is easy to miss. If any step above failed
-      # (e.g. the script fails loud on a corrupted, non-contiguous block), open or
-      # update a single tracking issue so a human actually sees it. Deduped by a
-      # fixed title so repeated daily failures do not spam new issues.
-      - name: Surface failure as an issue
-        if: failure()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          TITLE="Add Contributor workflow is failing"
-          existing="$(gh issue list --repo "$REPO" --state open --search "in:title \"$TITLE\"" \
-            --json number --jq '.[0].number // empty')"
-          body="The scheduled \`add-contributor.yml\` run failed: $RUN_URL
-
-          A common cause is the README Contributors block no longer being a single
-          contiguous run of \`<a>\` entries (the script fails loud rather than
-          corrupt it). Check the run log, fix the block, and re-run."
-          if [ -n "$existing" ]; then
-            gh issue comment "$existing" --repo "$REPO" --body "Still failing: $RUN_URL"
-          else
-            gh issue create --repo "$REPO" --title "$TITLE" --body "$body"
           fi

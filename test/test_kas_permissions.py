@@ -25,18 +25,24 @@ from __future__ import annotations
 
 import pytest
 
+from kiro_crew.acp import kas_permissions
 from kiro_crew.acp.kas_agents import to_client_custom_agent
 from kiro_crew.acp.kas_permissions import (
     CAPABILITY_BY_TOOL,
     CEILING_REFS_BY_CAPABILITY,
+    CREW_ANSWERED_BUILTINS_KEY,
     KAS_CAPABILITIES,
     META_CAPABILITY_EXPANSION,
     WITHHELD_CAPABILITIES,
     WITHHELD_FROM_AUTO_APPROVE,
     allowed_tools_to_permissions,
+    authored_restricted_capabilities,
+    crew_answered_commands,
     merge_user_permissions,
 )
 from kiro_crew.agent import _seed_kas_permissions
+from kiro_crew.agent_materialization import auto_approve
+from kiro_crew.agent_sdk.kas_bundle import KAS_PIN_VERSION
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION, spec_permissions_supported
 
 #: A release that accepts the field, and one that refuses it. Expressed against
@@ -114,7 +120,7 @@ class TestTheSubagentToolIsKeyedOnTheCrewName:
     def test_the_crew_spelling_warns_about_nothing(self, caplog):
         with caplog.at_level("WARNING", logger="kiro_crew.acp.kas_permissions"):
             allowed_tools_to_permissions(["use_subagent"], agent_id="helper")
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.acp.kas_permissions"] == []
 
 
 class TestTheShellAndFilesystemFamiliesAreRefused:
@@ -142,7 +148,7 @@ class TestTheShellAndFilesystemFamiliesAreRefused:
         """Distinct from an unmappable entry: this one the spec explicitly asked for."""
         with caplog.at_level("INFO", logger="kiro_crew.acp.kas_permissions"):
             allowed_tools_to_permissions(["execute_bash"], agent_id="kirocrew")
-        assert "not auto-approving execute_bash" in caplog.text
+        assert "projecting no KAS allow rule for execute_bash" in caplog.text
 
     def test_no_withheld_tool_is_also_in_the_capability_table(self):
         """A tool in both places would translate anyway; the two must not overlap."""
@@ -186,9 +192,9 @@ class TestMcpEntries:
 class TestToolGlobsTravelAsWritten:
     """A tool-part glob means the same thing on both backends, so it is relayed.
 
-    kiro-cli documents ``@server/read_*`` in ``allowedTools`` (``*`` and ``?``
-    over the tool name) and KAS's resource matcher reads ``server/read_*`` the
-    same way. Dropping it made one line of text a grant on kiro-cli and a prompt
+    kiro-cli documents ``@server/read_*`` in ``allowedTools`` (``*`` over the
+    tool name) and KAS's resource matcher reads ``server/read_*`` the same way.
+    Dropping it made one line of text a grant on kiro-cli and a prompt
     on KAS — a user who had auto-approved ``@srv/query_*`` on the CLI got asked
     for every ``query_`` call the moment they switched backend. That asymmetry is
     the defect; the translation is the one that is faithful.
@@ -200,7 +206,6 @@ class TestToolGlobsTravelAsWritten:
             ("@ent-a2rm/a2rm___query_*", "ent-a2rm/a2rm___query_*"),
             ("@srv/*_get", "srv/*_get"),
             ("@srv/get_*_info", "srv/get_*_info"),
-            ("@srv/cron_?", "srv/cron_?"),
         ],
     )
     def test_a_tool_part_glob_becomes_the_same_kas_pattern(self, entry, pattern):
@@ -265,6 +270,45 @@ class TestTranslationNeverWidensAGrant:
         with caplog.at_level("DEBUG", logger="kiro_crew.acp.kas_permissions"):
             allowed_tools_to_permissions(["@*"], agent_id="a")
         assert "@*" in caplog.text
+
+
+class TestToolGlobsTheBackendsReadApartYieldNoRule:
+    """kiro-cli matches ``allowedTools`` with ``globset``, where ``?`` is one
+    character and ``\\`` escapes the next. KAS compiles an ``mcp`` rule to a
+    Cedar ``like``, where ``*`` is the only wildcard and ``?`` and ``\\`` are
+    themselves. Such an entry would be a different grant on each side, so it
+    keeps prompting on KAS.
+    """
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "@srv/rea?",
+            "@srv/?ead",
+            "@srv/r??d",
+            "@srv/cron_?",
+            "@srv/?",
+            "@srv/read_*?",
+            "@srv/a\\*b",
+            "@srv/a\\?b",
+            "@srv/re\\ad",
+            "@srv/read\\",
+            "@srv/read_\\*",
+            "@srv/a\\\\*",
+            "@s\\rv",
+            "@s\\rv/read",
+            "@s\\rv/*",
+            "@srv\\/read",
+        ],
+    )
+    def test_the_entry_yields_no_rule(self, entry):
+        assert allowed_tools_to_permissions([entry]) is None
+
+    def test_a_refused_entry_does_not_suppress_the_plain_ones_beside_it(self):
+        policy = allowed_tools_to_permissions(
+            ["@srv/rea?", "@srv/a\\*b", "@other", "@srv/read", "@srv/read_*"]
+        )
+        assert _rule(policy, "mcp")["match"] == ["other/*", "srv/read", "srv/read_*"]
 
 
 class TestUnclassifiableEntriesFailClosed:
@@ -527,6 +571,224 @@ class TestTheInstalledCliDecidesWhetherTheFieldIsWrittenAtAll:
         assert spec_permissions_supported(version) is supported
 
 
+class TestTheBundledEngineDecidesOnTheBundleRoute:
+    """With ``agent.kas_bundle`` on, the engine bundle reads the specs, so ITS version
+    is the gate -- and an installed kiro-cli must still pass its own, because it
+    reads the same files for every backend the switch does not change.
+
+    A kiro-cli-free host is the point of the route; gating on kiro-cli there
+    withheld the block on every such host, and Crew's auto-approve list never
+    reached KAS's policy engine. The engine's floor is the pinned release, the one
+    the block was measured against, so an older engine selected through
+    ``KIROCREW_KAS_VERSION`` is unmeasured and withholds. No engine installed is
+    an unknown version: withheld, as a kiro-cli that cannot be probed is.
+    """
+
+    @staticmethod
+    def _config(**over) -> dict:
+        base: dict = {"name": "kirocrew", "tools": ["fs_read"], "allowedTools": ["web_fetch"]}
+        base.update(over)
+        return base
+
+    @pytest.fixture
+    def bundle_route(self, monkeypatch):
+        """Pin the switch as the writer reads it."""
+
+        def _pin(on: bool) -> None:
+            monkeypatch.setattr("kiro_crew.agent_sdk.backend_install._kas_bundle_route", lambda: on)
+
+        return _pin
+
+    @pytest.fixture(autouse=True)
+    def kiro_cli_present(self, _floor_monkeypatch):
+        """Pin whether any kiro-cli is installed. Defaults to none, the route's
+        point; a test that installs one says so. On the private patch stack, so
+        a test's own ``monkeypatch.undo()`` cannot drop this isolation."""
+
+        def _pin(present: bool) -> None:
+            _floor_monkeypatch.setattr(
+                "kiro_crew.kiro_cli.resolve_kiro_cli",
+                lambda: "/opt/kiro/bin/kiro-cli" if present else None,
+            )
+
+        _pin(False)
+        return _pin
+
+    @pytest.fixture
+    def installed_engine(self, monkeypatch, tmp_path):
+        """Pin what the writer believes the installed engine bundle is: ``None`` for
+        nothing installed, else a record at *version*. Patched through the agent-sdk
+        facade, which forwards the write to the owning ACP module."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        def _pin(version):
+            installed = (
+                None
+                if version is None
+                else kas_bundle.InstalledKasBundle(
+                    version=version,
+                    node_version="22.20.0",
+                    root=tmp_path,
+                    node_bin=tmp_path / "node",
+                    acp_server=tmp_path / "acp-server.js",
+                )
+            )
+            monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+
+        return _pin
+
+    def test_the_pinned_engine_and_no_kiro_cli_at_all_gets_the_block(
+        self, bundle_route, installed_engine, installed_cli
+    ):
+        bundle_route(True)
+        installed_engine(KAS_PIN_VERSION)
+        installed_cli(None)
+        config = self._config()
+        _seed_kas_permissions(config)
+        assert config["permissions"] == {"rules": [{"capability": "web_fetch", "effect": "allow"}]}
+
+    def test_an_engine_above_the_floor_gets_the_block(
+        self, bundle_route, installed_engine, installed_cli
+    ):
+        bundle_route(True)
+        installed_engine("0.70.1")
+        installed_cli(None)
+        config = self._config()
+        _seed_kas_permissions(config)
+        assert "permissions" in config
+
+    def test_no_engine_installed_withholds_even_with_an_accepting_kiro_cli(
+        self, bundle_route, installed_engine, installed_cli, kiro_cli_present
+    ):
+        """The engine reads the specs on this route, so kiro-cli alone cannot let
+        the block through."""
+        kiro_cli_present(True)
+        bundle_route(True)
+        installed_engine(None)
+        installed_cli(_ACCEPTS)
+        config = self._config()
+        _seed_kas_permissions(config)
+        assert "permissions" not in config
+
+    def test_an_engine_below_the_floor_withholds(
+        self, bundle_route, installed_engine, installed_cli
+    ):
+        bundle_route(True)
+        installed_engine("0.66.32")
+        installed_cli(_ACCEPTS)
+        config = self._config()
+        _seed_kas_permissions(config)
+        assert "permissions" not in config
+
+    def test_a_kiro_cli_free_host_is_never_version_probed(
+        self, bundle_route, installed_engine, monkeypatch
+    ):
+        """A kiro-cli-free host must not pay a failed version spawn per spec write."""
+        bundle_route(True)
+        installed_engine(KAS_PIN_VERSION)
+        monkeypatch.setattr(
+            "kiro_crew.kiro_cli.installed_kiro_cli_version",
+            lambda: pytest.fail("kiro-cli probed on the bundle route"),
+        )
+        config = self._config()
+        _seed_kas_permissions(config)
+        assert "permissions" in config
+
+    def test_the_generated_writer_removes_an_inherited_block_when_withheld(
+        self, bundle_route, installed_engine, installed_cli
+    ):
+        """The derive path owns removal too: a block a template carried is dropped
+        on a reader that may refuse it, as on the relay route."""
+        bundle_route(True)
+        installed_engine(None)
+        installed_cli(_ACCEPTS)
+        config = self._config(permissions={"rules": [{"capability": "shell", "effect": "allow"}]})
+        auto_approve._write_derived_permissions(config, config["allowedTools"], "kirocrew.json")
+        assert "permissions" not in config
+
+    @pytest.mark.parametrize(
+        "version,written",
+        [((2, 10, 0), False), (_REFUSES, False), (None, False), (_ACCEPTS, True)],
+        ids=["reported-2.10.0", "refusing", "unknown", "accepting"],
+    )
+    def test_an_installed_kiro_cli_must_also_accept_with_the_switch_on(
+        self, bundle_route, installed_engine, installed_cli, kiro_cli_present, version, written
+    ):
+        """The switch changes only the kas backend: a native Kiro session, a member
+        on kiro, or the operator running kiro-cli reads the same specs. An old or
+        unprobeable kiro-cli refuses the whole file, so it withholds the block even
+        though the engine accepts it."""
+        kiro_cli_present(True)
+        bundle_route(True)
+        installed_engine(KAS_PIN_VERSION)
+        installed_cli(version)
+        config = self._config()
+        _seed_kas_permissions(config)
+        assert ("permissions" in config) is written
+
+    def test_a_kiro_cli_lookup_that_raises_counts_as_installed(
+        self, bundle_route, installed_engine, installed_cli, monkeypatch
+    ):
+        def _boom():
+            raise OSError("home unreadable")
+
+        monkeypatch.setattr("kiro_crew.kiro_cli.resolve_kiro_cli", _boom)
+        bundle_route(True)
+        installed_engine(KAS_PIN_VERSION)
+        installed_cli(_REFUSES)
+        config = self._config()
+        _seed_kas_permissions(config)
+        assert "permissions" not in config
+
+    @pytest.mark.parametrize(
+        "version,written",
+        [(_REFUSES, False), (None, False), (_ACCEPTS, True)],
+        ids=["refusing", "unknown", "accepting"],
+    )
+    def test_with_the_switch_off_kiro_cli_still_decides(
+        self, bundle_route, installed_engine, installed_cli, version, written
+    ):
+        """The relay route is unchanged: an installed engine is not consulted there."""
+        bundle_route(False)
+        installed_engine(KAS_PIN_VERSION)
+        installed_cli(version)
+        config = self._config()
+        _seed_kas_permissions(config)
+        assert ("permissions" in config) is written
+
+    @pytest.mark.parametrize("on,written", [(True, True), (False, False)])
+    def test_the_switch_is_read_from_agent_kas_bundle(
+        self, monkeypatch, installed_engine, installed_cli, on, written
+    ):
+        """The writer reads the switch through the install probe's own reader, so
+        the two cannot disagree about which route is selected."""
+        from kiro_crew.config import KiroCrewConfig
+
+        class _Cfg:
+            agent = type("A", (), {"kas_bundle": on})()
+
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: _Cfg()))
+        installed_engine(KAS_PIN_VERSION)
+        installed_cli(None)
+        assert auto_approve._spec_permissions_accepted() is written
+
+    def test_an_unreadable_config_selects_the_relay_route(
+        self, monkeypatch, installed_engine, installed_cli
+    ):
+        """Fail toward the gate that has always run, not toward a route nothing chose."""
+        from kiro_crew.config import KiroCrewConfig
+
+        def _boom(cls):
+            raise RuntimeError("config unreadable")
+
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(_boom))
+        installed_engine(KAS_PIN_VERSION)
+        installed_cli(None)
+        assert auto_approve._spec_permissions_accepted() is False
+        installed_cli(_ACCEPTS)
+        assert auto_approve._spec_permissions_accepted() is True
+
+
 class TestTheVersionProbeItself:
     """Every test above pins the probe's answer. These pin the probe.
 
@@ -538,23 +800,23 @@ class TestTheVersionProbeItself:
 
     @pytest.fixture
     def pinned(self, monkeypatch, tmp_path):
-        """A pinned binary that exists on disk, and a recorder for the spawn."""
-        import subprocess
-
-        from kiro_crew import kiro_cli
+        """A pinned binary that exists on disk, and a recorder for the sandboxed runner."""
+        from kiro_crew import kiro_cli, kiro_prerequisite
+        from kiro_crew.kiro_prerequisite_process import ProcessResult
 
         binary = tmp_path / "kiro-cli"
-        binary.write_text("")
+        binary.write_text("", encoding="utf-8")
+        binary.chmod(0o755)
         monkeypatch.setattr(kiro_cli, "pin_kiro_cli", lambda: (str(binary), False))
         monkeypatch.setattr(kiro_cli, "_version_cache", {})
         calls: list[dict] = []
 
         def _install(stdout: str, returncode: int = 0):
-            def _run(argv, **kwargs):
-                calls.append({"argv": argv, **kwargs})
-                return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr="")
+            async def _run(command, args, **kwargs):
+                calls.append({"argv": [command, *args], **kwargs})
+                return ProcessResult(ok=returncode == 0, output=stdout, returncode=returncode)
 
-            monkeypatch.setattr(kiro_cli.subprocess, "run", _run)
+            monkeypatch.setattr(kiro_prerequisite, "_run_process", _run)
             return calls
 
         return binary, _install
@@ -567,15 +829,15 @@ class TestTheVersionProbeItself:
         assert installed_kiro_cli_version() == (2, 23, 0)
         assert calls[0]["argv"] == [str(binary), "--version"]
 
-    def test_the_output_is_decoded_as_utf8_not_the_platform_locale(self, pinned):
-        """A locale decode can mangle the token, and mangled reads as refusing."""
+    def test_the_probe_runs_through_the_sandboxed_runner(self, pinned):
+        """The pinned binary's directory is agent-writable, so the probe is sandboxed."""
         from kiro_crew.kiro_cli import installed_kiro_cli_version
 
         _binary, install = pinned
         calls = install("kiro-cli 2.23.0\n")
         installed_kiro_cli_version()
-        assert calls[0]["encoding"] == "utf-8"
-        assert calls[0]["timeout"] > 0
+        assert calls[0]["first_party_fixed_argv"] is True
+        assert calls[0]["timeout_secs"] > 0
 
     def test_a_non_zero_exit_or_garbage_is_unknown(self, pinned):
         from kiro_crew import kiro_cli
@@ -610,7 +872,7 @@ class TestTheVersionProbeItself:
         monkeypatch.setattr(kiro_cli, "pin_kiro_cli", lambda: (None, True))
         monkeypatch.setattr(kiro_cli, "_version_cache", {})
         monkeypatch.setattr(
-            kiro_cli.subprocess, "run", lambda *a, **k: pytest.fail("spawned without a pin")
+            kiro_cli, "_sandboxed_probe", lambda *a, **k: pytest.fail("spawned without a pin")
         )
         assert kiro_cli.installed_kiro_cli_version() is None
 
@@ -752,16 +1014,144 @@ class TestRule1TheBlockIsParsedAgainstKasShapeAndRefusedWhole:
         future = dict(narrowed, excludeHosts=["*.internal"])
         assert _merge({"rules": [future]}, derived=_DERIVED) == _DERIVED
 
-    def test_a_policy_bundle_reference_refuses_the_block(self):
-        """``policies`` is well formed, and that is the problem: KAS expands a named
-        bundle inline into allow rules held on the backend, so the grant is not in
-        this block and there is nothing here to intersect with the ceiling. The
-        shipped ``dev-shell`` bundle alone carries shell allows."""
+    def test_an_allow_beside_a_policy_bundle_is_still_refused(self):
+        """KAS expands a named bundle into allow rules held on the backend, so the
+        grant is not in this block and there is nothing here to intersect with the
+        ceiling; an allow written beside one stays home with it."""
         block = {
             "rules": [{"capability": "web_search", "effect": "allow"}],
             "policies": ["dev-shell"],
         }
         assert _merge(block, derived=_DERIVED) == _DERIVED
+
+    @pytest.mark.parametrize(
+        "rule",
+        [
+            {"capability": "mcp", "match": ["srv/delete_*"], "effect": "deny"},
+            {"capability": "mcp", "match": ["srv/write"], "effect": "ask"},
+            {"capability": "shell", "match": ["rm *"], "effect": "deny"},
+        ],
+        ids=["mcp-deny", "mcp-ask", "shell-deny"],
+    )
+    def test_a_deny_or_ask_beside_a_policy_bundle_travels_without_it(self, rule):
+        """A deny or ask only narrows, so the bundle is left out and the rule is
+        sent as written, the allow beside it still left out."""
+        allow = {"capability": "web_search", "effect": "allow"}
+        block = {"rules": [rule, allow], "policies": ["read-only-shell"]}
+        merged = _merge(block, derived=_DERIVED)
+        assert merged == {"rules": [rule, *_DERIVED["rules"]]}
+
+    def test_a_block_without_a_bundle_is_read_as_before(self):
+        rules = [
+            {"capability": "mcp", "match": ["srv/delete_*"], "effect": "deny"},
+            {"capability": "web_search", "effect": "allow"},
+        ]
+        assert _merge({"rules": rules}, derived=_DERIVED) == {"rules": [*rules, *_DERIVED["rules"]]}
+
+    def test_a_policy_bundle_left_out_is_logged_and_audited_once(self, caplog):
+        audited = []
+        block = {
+            "rules": [
+                {"capability": "mcp", "match": ["srv/x"], "effect": "deny"},
+                {"capability": "web_search", "effect": "allow"},
+            ],
+            "policies": ["read-only-shell"],
+        }
+        with caplog.at_level("WARNING", logger="kiro_crew.acp.kas_permissions"):
+            merge_user_permissions(
+                _DERIVED,
+                block,
+                ceiling_permits=_UNGOVERNED,
+                allowlist_present=False,
+                agent_id="a",
+                audit_decision=lambda refs, outcome, reason: audited.append((refs, outcome)),
+            )
+        assert ("read-only-shell", "withheld") in audited
+        assert [r.getMessage() for r in caplog.records if "read-only-shell" in r.getMessage()] == [
+            "agent 'a': leaving out its policies bundle read-only-shell and the 1 allow rule(s) "
+            "beside it; its deny and ask rules still travel"
+        ]
+
+    def test_a_bundle_kas_does_not_ship_is_logged_without_its_name(self, caplog):
+        block = {"rules": [], "policies": ["my-secret-bundle"]}
+        with caplog.at_level("WARNING", logger="kiro_crew.acp.kas_permissions"):
+            merge_user_permissions(
+                _DERIVED, block, ceiling_permits=_UNGOVERNED, allowlist_present=False
+            )
+        logged = " ".join(r.getMessage() for r in caplog.records)
+        assert "another bundle" in logged and "my-secret-bundle" not in logged
+
+    def test_a_policies_list_holding_a_non_id_still_refuses_the_block(self):
+        block = {"rules": [{"capability": "web_search", "effect": "deny"}], "policies": ["x", 1]}
+        assert _merge(block, derived=_DERIVED) == _DERIVED
+
+    def test_a_shell_deny_beside_a_bundle_reaches_kas_and_restricts_only_shell(self):
+        """The deny reaches KAS, which refuses the call with no prompt, and only the
+        capability the author restricted stays out of Crew's answers: the read
+        grant beside it is answered as if no bundle were named."""
+        deny = {"capability": "shell", "match": ["rm *"], "effect": "deny"}
+        spec = {
+            "prompt": "p",
+            "allowedTools": ["fs_read", "shell"],
+            "permissions": {"rules": [deny], "policies": ["dev-shell"]},
+        }
+        out = to_client_custom_agent("a", spec, "p")
+        assert deny in out["permissions"]["rules"]
+        assert "policies" not in out["permissions"]
+        assert authored_restricted_capabilities(spec["permissions"], None) == frozenset({"shell"})
+
+    def test_the_allows_reach_kas_once_the_bundle_is_removed(self):
+        """The way forward the notice names: write the allows out without a bundle."""
+        mcp = {"capability": "mcp", "match": ["srv/*"], "effect": "allow"}
+        shell = {"capability": "shell", "match": ["git status"], "effect": "allow"}
+        with_bundle = {"policies": ["read-only-shell"], "rules": [mcp, shell]}
+        written_out = {"rules": [mcp, shell]}
+        sent = to_client_custom_agent("a", {"prompt": "p", "permissions": with_bundle}, "p")
+        assert mcp not in sent.get("permissions", {}).get("rules", [])
+        assert crew_answered_commands(None, with_bundle) == []
+        sent = to_client_custom_agent("a", {"prompt": "p", "permissions": written_out}, "p")
+        assert mcp in sent["permissions"]["rules"]
+        assert crew_answered_commands(None, written_out) == ["git status"]
+
+    def test_allowed_tools_grants_are_answered_beside_a_bundle(self):
+        """The other way forward: grants in ``allowedTools`` hold beside a bundle."""
+        spec = {
+            "prompt": "p",
+            "allowedTools": ["@srv", "fs_read", "fs_write", "shell"],
+            "permissions": {
+                "policies": ["read-only-shell"],
+                "rules": [{"capability": "web_search", "effect": "deny"}],
+            },
+        }
+        out = to_client_custom_agent("a", spec, "p")
+        assert {"capability": "mcp", "match": ["srv/*"], "effect": "allow"} in out["permissions"][
+            "rules"
+        ]
+        assert out[CREW_ANSWERED_BUILTINS_KEY] == ["execute_bash", "fs_read", "fs_write"]
+
+    def test_a_refusal_beside_a_bundle_names_the_rule_by_its_authored_index(self):
+        """An allow left out beside a bundle keeps its place, so the reason names
+        the rule the author wrote at that index."""
+        from kiro_crew.agent_sdk.kas_tool_view import permissions_block_refusal
+
+        block = {
+            "policies": ["dev-shell"],
+            "rules": [
+                {"capability": "fs_read", "effect": "allow"},
+                {"capability": "nope", "effect": "deny"},
+            ],
+        }
+        assert permissions_block_refusal(block).startswith("rule 1 ")
+
+    def test_a_bundle_with_no_rules_reads_as_an_empty_rule_list(self):
+        block = {"policies": ["dev-shell"]}
+        assert kas_permissions.projection_accepts(block)
+        assert authored_restricted_capabilities(block, None) == frozenset()
+        assert _merge(block, derived=_DERIVED) == _DERIVED
+
+    def test_a_bundle_beside_only_allows_restricts_nothing(self):
+        block = {"rules": [{"capability": "fs_read", "effect": "allow"}], "policies": ["dev-shell"]}
+        assert authored_restricted_capabilities(block, None) == frozenset()
 
     def test_an_empty_policies_array_references_nothing_and_is_not_a_refusal(self):
         block = {"rules": [{"capability": "web_search", "effect": "allow"}], "policies": []}
@@ -773,7 +1163,6 @@ class TestRule1TheBlockIsParsedAgainstKasShapeAndRefusedWhole:
         "block",
         [
             {"rules": [{"capability": "web_search", "effect": "deny"}] * 201},
-            {"rules": [{"capability": "shell", "match": ["x"] * 65, "effect": "deny"}]},
             {"rules": [{"capability": "shell", "exclude": ["x"] * 65, "effect": "deny"}]},
             {"rules": [{"capability": "shell", "match": ["x" * 1025], "effect": "deny"}]},
         ],
@@ -788,6 +1177,14 @@ class TestRule1TheBlockIsParsedAgainstKasShapeAndRefusedWhole:
     def test_a_block_at_the_bounds_still_travels(self):
         block = {"rules": [{"capability": "shell", "match": ["x"] * 64, "effect": "deny"}] * 200}
         assert len(_user_rules(_merge(block, derived=_DERIVED))) == 200
+
+    def test_a_long_match_counts_against_the_rule_bound_as_the_rules_it_becomes(self):
+        """199 short rules plus one 129-pattern rule send 201 rules, one too many."""
+        short = [{"capability": "web_search", "effect": "deny"}] * 199
+        fits = {"rules": short + [{"capability": "shell", "match": ["x"] * 64, "effect": "deny"}]}
+        over = {"rules": short + [{"capability": "shell", "match": ["x"] * 65, "effect": "deny"}]}
+        assert len(_user_rules(_merge(fits, derived=_DERIVED))) == 200
+        assert _merge(over, derived=_DERIVED) == _DERIVED
 
     def test_the_refusal_is_reported_at_warning_with_its_reason(self, caplog):
         """WARNING, not debug: it is the author's own file being declined, and the
@@ -805,6 +1202,117 @@ class TestRule1TheBlockIsParsedAgainstKasShapeAndRefusedWhole:
             assert _user_rules(_merge(block, derived=_DERIVED)) == [
                 {"capability": capability, "effect": "deny"}
             ]
+
+
+class TestALongMatchIsSplitNotRefused:
+    """A ``match`` over the per-rule bound travels as several rules with the same meaning.
+
+    KAS compiles every ``match`` pattern into a statement of its own, with the
+    rule's ``exclude`` on each, and decides on the most restrictive match whatever
+    the order -- so parts that keep the capability, effect and ``exclude`` cover
+    exactly what the one rule covered.
+    """
+
+    @staticmethod
+    def _hosts(count):
+        return [f"https://h{i}.example/*" for i in range(count)]
+
+    @pytest.mark.parametrize("effect", ["deny", "ask", "allow"])
+    def test_253_patterns_become_four_rules_with_the_same_effect(self, effect):
+        rule = {"capability": "web_fetch", "match": self._hosts(253), "effect": effect}
+        sent = _user_rules(_merge({"rules": [rule]}, derived=_DERIVED))
+        assert [len(r["match"]) for r in sent] == [64, 64, 64, 61]
+        assert [m for r in sent for m in r["match"]] == rule["match"]
+        assert all(r["capability"] == "web_fetch" and r["effect"] == effect for r in sent)
+        assert all(set(r) == {"capability", "match", "effect"} for r in sent)
+
+    def test_exactly_64_patterns_stay_one_rule(self):
+        rule = {"capability": "web_fetch", "match": self._hosts(64), "effect": "deny"}
+        assert _user_rules(_merge({"rules": [rule]}, derived=_DERIVED)) == [rule]
+
+    def test_every_part_keeps_the_whole_exclude_and_its_place_in_the_block(self):
+        before = {"capability": "web_search", "effect": "deny"}
+        wide = {
+            "capability": "web_fetch",
+            "match": self._hosts(65),
+            "exclude": ["https://h0.example/private/*"],
+            "effect": "allow",
+        }
+        after = {"capability": "mcp", "match": ["srv/*"], "effect": "deny"}
+        sent = _user_rules(_merge({"rules": [before, wide, after]}, derived=_DERIVED))
+        assert sent[0] == before and sent[-1] == after
+        assert [r["exclude"] for r in sent[1:-1]] == [wide["exclude"]] * 2
+        assert [len(r["match"]) for r in sent[1:-1]] == [64, 1]
+
+    def test_an_allow_is_judged_by_the_ceiling_whole_before_it_is_split(self):
+        """One withheld server keeps every part home: the author's grant is never
+        narrowed down to its permitted part and sent as a rule nobody wrote."""
+        servers = [f"s{i}/*" for i in range(130)]
+        rule = {"capability": "mcp", "match": servers, "effect": "allow"}
+        withholds_one = lambda ref: ref != "@s129"  # noqa: E731
+        assert _merge({"rules": [rule]}, withholds_one, derived=_DERIVED) == _DERIVED
+        assert len(_user_rules(_merge({"rules": [rule]}, derived=_DERIVED))) == 3
+
+    def test_an_allow_with_a_long_exclude_is_left_out_alone(self, caplog):
+        """An exclude list cannot be split, and leaving one allow out only narrows."""
+        deny = {"capability": "web_search", "effect": "deny"}
+        allow = {"capability": "web_fetch", "exclude": self._hosts(65), "effect": "allow"}
+        with caplog.at_level("WARNING", logger="kiro_crew.acp.kas_permissions"):
+            merged = _merge({"rules": [allow, deny]}, derived=_DERIVED, agent_id="uno")
+        assert _user_rules(merged) == [deny]
+        assert "rule 0" in caplog.text and "refusing its whole" not in caplog.text
+
+    def test_the_allows_left_out_are_read_quietly_by_index(self, caplog):
+        """The session-start notice names each allow left out; a block refused
+        whole is named as ``permissions`` instead, so it reports none here."""
+        deny = {"capability": "web_search", "effect": "deny"}
+        allow = {"capability": "web_fetch", "exclude": self._hosts(65), "effect": "allow"}
+        bounded = dict(allow, exclude=self._hosts(64))
+        # Looked up when called, so a module without it fails this test, not the file.
+        projection_dropped_rules = kas_permissions.projection_dropped_rules
+        with caplog.at_level("WARNING", logger="kiro_crew.acp.kas_permissions"):
+            assert projection_dropped_rules({"rules": [deny, allow, bounded, allow]}) == [1, 3]
+            assert projection_dropped_rules({"rules": [allow, "not-a-rule"]}) == []
+            assert projection_dropped_rules({"rules": [bounded]}) == []
+            assert projection_dropped_rules(None) == []
+        assert [r for r in caplog.records if r.name == "kiro_crew.acp.kas_permissions"] == []
+
+    @pytest.mark.parametrize("effect", ["deny", "ask"])
+    def test_a_narrowing_rule_with_a_long_exclude_still_refuses_the_block(self, effect):
+        """Dropping a ``deny`` or ``ask`` alone would let the allows beside it cover
+        what it guarded, so the block stays refused whole."""
+        allow = {"capability": "web_search", "effect": "allow"}
+        rule = {"capability": "web_fetch", "exclude": self._hosts(65), "effect": effect}
+        assert _merge({"rules": [allow, rule]}, derived=_DERIVED) == _DERIVED
+
+
+class TestAnAllowForKiroCliAwsToolIsLeftOutAlone:
+    """KAS has no AWS tool: an AWS call there is an ``aws`` shell command under the
+    shell's own rules, so an ``allow`` naming kiro-cli's AWS tool grants nothing and
+    is left out alone, the rest of the block still read."""
+
+    _DENY = {"capability": "shell", "match": ["rm *"], "effect": "deny"}
+    _ASK = {"capability": "fs_write", "effect": "ask"}
+
+    @pytest.mark.parametrize("spelling", ["use_aws", "useAws", "aws"])
+    def test_the_deny_and_ask_beside_it_still_travel(self, spelling, caplog):
+        block = {"rules": [{"capability": spelling, "effect": "allow"}, self._DENY, self._ASK]}
+        dropped: list[int] = []
+        with caplog.at_level("WARNING", logger="kiro_crew.acp.kas_permissions"):
+            rules = kas_permissions.parse_user_permissions(block, agent_id="uno", dropped=dropped)
+        assert rules == [self._DENY, self._ASK]
+        assert dropped == [0]
+        assert "rule 0" in caplog.text and "AWS tool" in caplog.text
+        assert "refusing its whole" not in caplog.text and "exclude" not in caplog.text
+
+    @pytest.mark.parametrize("effect", ["deny", "ask"])
+    def test_a_deny_or_ask_naming_it_still_refuses_the_block(self, effect):
+        block = {"rules": [{"capability": "use_aws", "effect": effect}, self._DENY, self._ASK]}
+        assert kas_permissions.parse_user_permissions(block) is None
+
+    def test_an_allow_for_another_unknown_capability_still_refuses_the_block(self):
+        block = {"rules": [{"capability": "knowledge", "effect": "allow"}, self._DENY, self._ASK]}
+        assert kas_permissions.parse_user_permissions(block) is None
 
 
 class TestRule2NarrowingTravelsUnconditionally:

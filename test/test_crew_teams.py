@@ -9,13 +9,16 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
+import stat
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from redaction_structured_cases import github_classic
 
 from kiro_crew import crew_teams as teams
 from kiro_crew import members as members_mod
@@ -27,9 +30,7 @@ SCRIBE = "Scribe"
 KNOWN = {RADAR, FIXER, SCRIBE}
 
 
-# --------------------------------------------------------------------------- #
 # Store
-# --------------------------------------------------------------------------- #
 
 
 class TestTeamsStore:
@@ -64,6 +65,31 @@ class TestTeamsStore:
             teams.create_team("Docs\ud800", [], known=lambda: KNOWN)
         # A refused write leaves no file behind.
         assert teams.read_teams() == []
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+    def test_document_is_owner_only_when_the_home_is_a_symlink(self, tmp_path, monkeypatch):
+        """``teams_path()`` resolves the home, so under a linked home it misses
+        the lexical owner-only check; the store still writes ``0600``."""
+        from kiro_crew.config import paths
+
+        real = tmp_path / "real"
+        real.mkdir()
+        link = tmp_path / "link"
+        link.symlink_to(real, target_is_directory=True)
+        # The default home is the unresolved ``$HOME/.kiro/crew``; an override is
+        # resolved on read, so only the default path reaches the lexical miss.
+        monkeypatch.delenv("KIROCREW_HOME", raising=False)
+        monkeypatch.setenv("HOME", str(link))
+        monkeypatch.setattr(paths, "_resolved_home", None)
+        monkeypatch.setattr(paths, "_config_dir_memo", None)
+        previous = os.umask(0o022)
+        try:
+            teams.write_teams([])
+        finally:
+            os.umask(previous)
+        path = teams.teams_path()
+        assert path.is_relative_to(real)
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
     def test_format_characters_and_no_break_space_are_names(self):
         """A ZWJ emoji sequence and a pasted no-break space are legitimate in a
@@ -511,9 +537,7 @@ class TestTeamsStore:
         assert stored[1].members == [FIXER]
 
 
-# --------------------------------------------------------------------------- #
 # Routes
-# --------------------------------------------------------------------------- #
 
 
 def _make_app() -> web.Application:
@@ -922,6 +946,7 @@ class TestBackupCoverage:
         import zipfile
 
         from kiro_crew import portability
+        from kiro_crew import snapshot as snap
 
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
@@ -934,7 +959,7 @@ class TestBackupCoverage:
         zip_path = tmp_path / "import.zip"
         zip_path.write_bytes(buf.getvalue())
         with patch.object(portability, "_mc_dir", return_value=home):
-            with pytest.raises(Exception) as exc:
+            with pytest.raises(snap.SourceComponentUnsound) as exc:
                 portability.apply_import_zip(zip_path, mode="replace")
         assert "crew-teams" in str(exc.value)
         assert not teams.teams_path().exists()
@@ -1002,7 +1027,9 @@ class TestTeamsRoutes:
         failing the display-name rule) is ``unknown_member`` on every write."""
         from kiro_crew.config.loader import KiroCrewConfig
 
-        eggbot, hidden = "dr. eggbot", "AKIAIOSFODNN7EXAMPLE"
+        # A GitHub token with a valid checksum is credential-shaped to the
+        # redactor; an AWS key ID stays visible as an identifier.
+        eggbot, hidden = "dr. eggbot", github_classic(seed=161)
         cfg = KiroCrewConfig()
         cfg.agents = {
             name: KiroCrewAgentConfig(kiro_agent="kirocrew") for name in (eggbot, hidden, RADAR)

@@ -23,6 +23,7 @@ if TYPE_CHECKING:  # pragma: no cover -- typing only; the runtime imports stay g
     # Type-only, so the boot-path import gate is untouched: this name exists for the
     # checker and for test_crew_log_exc_info_sites.py, which reads annotations to decide
     # whether a frame can hold a handle. A handle passed in as ``Any`` is invisible to it.
+    from kiro_crew.crew_log.schema import Entry
     from kiro_crew.crew_log.store import CrewLog
 
 
@@ -86,9 +87,11 @@ def _safe_text(text: Any) -> str:
         return ""
 
 
-_WORK_PLAIN_TEXT_FIELDS = frozenset({"title", "goal", "decision", "summary", "event"})
+_WORK_PLAIN_TEXT_FIELDS = frozenset(
+    {"title", "goal", "decision", "summary", "event", "what", "why", "pick", "pick_why"}
+)
 
-_WORK_NESTED_TEXT_FIELDS = frozenset({"acceptance", "artifacts"})
+_WORK_NESTED_TEXT_FIELDS = frozenset({"acceptance", "artifacts", "ask", "options", "discussion"})
 
 
 class WorkFieldError(ValueError):
@@ -229,8 +232,8 @@ def _fits_one_line(text: str, extra: "dict[str, Any] | None" = None) -> bool:
 
 
 #: How a message body is represented in ``data``. ``text`` puts the redacted body
-#: IN the log, which is the decided behaviour: FR-7 was amended in this change to
-#: include bodies, because they are redacted before they are written. ``ref`` names
+#: IN the log, which is the decided behaviour (FR-7 includes bodies, because they
+#: are redacted before they are written). ``ref`` names
 #: the migration shape -- a pointer at a transcript position -- which the dual-write
 #: bridge adds alongside the body, NOT instead of it. The mode stays a single name
 #: read in one place (:func:`_append_body_entry`) so the bridge is a change there
@@ -242,7 +245,9 @@ BODY_MODE_REF = "ref"
 BODY_MODE = BODY_MODE_TEXT
 
 
-def _entry_line_fits(entry_type: str, data: dict[str, Any], *, src: str) -> bool:
+def _entry_line_fits(
+    entry_type: str, data: dict[str, Any], *, src: str, ignorable: bool = False
+) -> bool:
     """Whether *data* fits its complete serialized crew log entry.
 
     Measured through the STORE's own serializer rather than a local ``json.dumps``
@@ -251,16 +256,18 @@ def _entry_line_fits(entry_type: str, data: dict[str, Any], *, src: str) -> bool
     of the encoding is a second answer waiting to disagree with the first. Only the
     two counters are guessed, at their widest, because the writer assigns them under
     its lock after this decision is made -- a fit that depends on a small seq would
-    stop fitting on a long-lived log.
+    stop fitting on a long-lived log. *ignorable* adds the marker the line will carry.
     """
     counter_ceiling = (2**63) - 1
-    envelope = {
+    envelope: dict[str, Any] = {
         "type": entry_type,
         "seq": counter_ceiling,
         "time": counter_ceiling,
         "src": src,
-        "data": data,
     }
+    if ignorable:
+        envelope["ignorable"] = True
+    envelope["data"] = data
     try:
         # The schema module by its own import, and deliberately NOT at module
         # scope: the package front exports names, not submodules, so reaching it
@@ -341,8 +348,11 @@ def _append_body_entry(
     text: str,
     extra: "dict[str, Any] | None" = None,
     src: str = _SRC_ACP,
-) -> None:
+) -> "Entry | None":
     """Append one body-bearing entry. THE single place a body becomes fields.
+
+    Returns the body-bearing entry it wrote -- the citing one when the body was split
+    into chunks -- so the caller can wake the eager folder for it, or ``None``.
 
     Every family that carries a message body goes through here, so the shape of a
     body is decided once. Under :data:`BODY_MODE_TEXT` the redacted text rides on
@@ -367,8 +377,7 @@ def _append_body_entry(
         key: value for key, value in inline_data.items() if key not in {"turn", "step", "text"}
     }
     if _fits_one_line(text, inline_extra or None):
-        log.append(entry_type, inline_data, src=src)
-        return
+        return log.append(entry_type, inline_data, src=src)
     # A chunk group is written as ONE batch, not entry by entry. The chunks are
     # meaningless without the entry that cites their seqs: appending them
     # separately leaves a window in which a hard kill puts the body on disk with
@@ -402,7 +411,9 @@ def _append_body_entry(
         )
         return {"type": entry_type, "data": citing_data}
 
-    log.append_many(group, src=src, cite=_cite)
+    written = log.append_many(group, src=src, cite=_cite)
+    # The citing entry is the group's last member.
+    return written[-1] if written else None
 
 
 def _payload_digest(payload: str) -> tuple[str, int]:

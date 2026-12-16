@@ -34,9 +34,7 @@ from kiro_crew.config.schema import (
     config_entry_to_dict,
 )
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
 
 ALL_CONFIG_CLASSES: list[type] = [
     KiroCrewConfig,
@@ -54,35 +52,21 @@ ALL_CONFIG_CLASSES: list[type] = [
 def _all_fields_recursive(
     cls: type,
     prefix: str = "",
-) -> list[tuple[str, dataclasses.Field]]:  # type: ignore[type-arg]
-    """Yield (dot_path, field) for every field in the dataclass hierarchy.
+) -> list[tuple[str, dataclasses.Field, object]]:  # type: ignore[type-arg]
+    """Yield (dot_path, field, resolved_type) through the dataclass hierarchy.
 
-    Private fields (leading underscore) are internal bookkeeping, not
-    user-facing config — e.g. ``KiroCrewConfig._extra_sections``, which
-    round-trips unknown/edition-contributed top-level sections. They are
-    excluded from the JSON schema (``schema.build_json_schema`` skips them), so
-    they carry no label/help metadata and never appear in SCHEMA_REGISTRY; skip
-    them here for the same reason the builder does.
+    Private fields (such as ``KiroCrewConfig._extra_sections``) are skipped, as
+    ``schema.build_json_schema`` skips them.
     """
-    result: list[tuple[str, dataclasses.Field]] = []  # type: ignore[type-arg]
+    result: list[tuple[str, dataclasses.Field, object]] = []  # type: ignore[type-arg]
+    hints = typing.get_type_hints(cls)
     for f in dataclasses.fields(cls):
         if f.name.startswith("_"):
             continue
         path = f"{prefix}.{f.name}" if prefix else f.name
-        result.append((path, f))
-        tp = f.type
-        if isinstance(tp, str):
-            # Evaluate in the sections facade's namespace: every section
-            # dataclass is defined in sections.py or in a section owner it
-            # re-exports (memory_sections, integration_sections, service_sections),
-            # so each annotation resolves there, while the loader facade's
-            # frozen re-export list does not carry every section type.
-            import kiro_crew.config.sections as _mod
-
-            try:
-                tp = eval(tp, vars(_mod))  # noqa: S307
-            except Exception:
-                continue
+        # Resolve in the class's defining module, including qualified aliases.
+        tp = hints[f.name]
+        result.append((path, f, tp))
         origin = typing.get_origin(tp)
         if origin is dict:
             # For dict[str, DataclassType], add wildcard path and recurse
@@ -109,20 +93,6 @@ def _all_fields_recursive(
     return result
 
 
-def _resolve_type(f: dataclasses.Field) -> type:  # type: ignore[type-arg]
-    """Resolve a field's type annotation to a runtime type."""
-    # Same defining-module namespace as _all_fields_recursive above.
-    import kiro_crew.config.sections as _mod
-
-    tp = f.type
-    if isinstance(tp, str):
-        try:
-            tp = eval(tp, vars(_mod))  # noqa: S307
-        except Exception:
-            return str
-    return tp  # type: ignore[return-value]
-
-
 # Expected Python type → JSON Schema type mapping
 _EXPECTED_TYPE_MAP: dict[type, str] = {
     str: "string",
@@ -138,9 +108,7 @@ _EXPECTED_TYPE_MAP: dict[type, str] = {
 _SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$|^\*$")
 
 
-# ---------------------------------------------------------------------------
 # Property Tests
-# ---------------------------------------------------------------------------
 
 
 class TestConfigSchemaProperties:
@@ -156,7 +124,7 @@ class TestConfigSchemaProperties:
         all_fields = _all_fields_recursive(KiroCrewConfig)
         assert len(all_fields) > 0, "Expected at least one field"
 
-        for path, f in all_fields:
+        for path, f, tp in all_fields:
             meta = dict(f.metadata) if f.metadata else {}
             assert "label" in meta, f"Field '{path}' missing 'label' in metadata"
             assert isinstance(
@@ -254,10 +222,13 @@ class TestConfigSchemaProperties:
         # Build set of all reachable paths from the dataclass hierarchy
         all_fields = _all_fields_recursive(KiroCrewConfig)
         reachable_paths: set[str] = set()
-        for path, f in all_fields:
+        for path, f, tp in all_fields:
             reachable_paths.add(path)
-            # Also add wildcard child paths for list/dict fields
-            tp = _resolve_type(f)
+            # Also add wildcard child paths for list/dict fields, a nullable
+            # one (``list[str] | None``) included, as the type-mapping test reads it
+            optional_args = typing.get_args(tp)
+            if len(optional_args) == 2 and type(None) in optional_args:
+                tp = next(arg for arg in optional_args if arg is not type(None))
             origin = typing.get_origin(tp)
             if origin is list or origin is dict:
                 reachable_paths.add(f"{path}.*")
@@ -304,7 +275,6 @@ class TestConfigSchemaProperties:
                 entry.type in valid_types
             ), f"Entry '{entry.path}' has invalid type '{entry.type}'"
 
-            # Verify kind is set
             assert entry.kind == "core", f"Entry '{entry.path}' has unexpected kind '{entry.kind}'"
 
     # Feature: config-schema, Property 4: Python-to-schema type mapping is correct
@@ -319,8 +289,7 @@ class TestConfigSchemaProperties:
         registry_by_path: dict[str, ConfigEntry] = {e.path: e for e in SCHEMA_REGISTRY}
 
         all_fields = _all_fields_recursive(KiroCrewConfig)
-        for path, f in all_fields:
-            tp = _resolve_type(f)
+        for path, f, tp in all_fields:
             optional_args = typing.get_args(tp)
             if len(optional_args) == 2 and type(None) in optional_args:
                 tp = next(arg for arg in optional_args if arg is not type(None))
@@ -471,9 +440,7 @@ class TestConfigSchemaProperties:
                 )
 
 
-# ---------------------------------------------------------------------------
 # Phase 2: Agent-Workspace Bindings Schema Registry Tests
-# ---------------------------------------------------------------------------
 
 
 class TestDeclaredDictProperties:
@@ -609,7 +576,6 @@ class TestAgentWorkspaceBindingsSchema:
         """
         top_props = JSON_SCHEMA.get("properties", {})
 
-        # agents
         agents_schema = top_props.get("agents", {})
         assert (
             "additionalProperties" in agents_schema
@@ -620,7 +586,6 @@ class TestAgentWorkspaceBindingsSchema:
         assert "workspace" in agents_ap.get("properties", {})
         assert "memory_store" in agents_ap.get("properties", {})
 
-        # workspaces
         ws_schema = top_props.get("workspaces", {})
         assert (
             "additionalProperties" in ws_schema
@@ -629,7 +594,6 @@ class TestAgentWorkspaceBindingsSchema:
         assert ws_ap.get("type") == "object"
         assert "dir" in ws_ap.get("properties", {})
 
-        # memory_stores
         ms_schema = top_props.get("memory_stores", {})
         assert (
             "additionalProperties" in ms_schema
@@ -641,18 +605,16 @@ class TestAgentWorkspaceBindingsSchema:
 
 
 class TestFieldTypeResolution:
-    """Pin the get_type_hints-based field-type resolution (replaced eval()).
+    """Pin field-type resolution via ``typing.get_type_hints(cls)``.
 
-    Schema generation resolves dataclass field annotations via
-    ``typing.get_type_hints(cls)`` against each class's own module namespace,
-    not by ``eval()``-ing annotation strings against the loader module globals.
-    These tests guard against a silent regression where a field type fails to
-    resolve and falls back to the catch-all ``str``/``"string"`` JSON type.
+    A type that fails to resolve falls back silently to the catch-all ``"string"``.
     """
 
     # Fields whose declared type is NOT a plain ``str`` — they must resolve to
     # their real JSON type, never silently degrade to "string".
     _NON_STRING_FIELDS: list[tuple[str, str]] = [
+        ("session_environments", "object"),
+        ("session_environments.profiles", "array"),
         ("slack.tracking_channels", "array"),
         ("slack.reactions", "object"),
         ("slack.trusted_bot_ids", "array"),
@@ -696,12 +658,9 @@ class TestOptionalFieldMapping:
     """An ``X | None`` / ``Optional[X]`` dataclass field maps to a nullable
     base type, not ``"string"``.
 
-    Locks in the field-level ``_optional_inner`` unwrap: without it the union
-    type itself reaches ``_python_type_to_json`` and falls through to the
-    catch-all ``"string"`` with ``nullable=False``, making "unset means
-    inherit the downstream default" unexpressible for numeric config fields.
-    This module uses ``from __future__ import annotations``, so the dataclass
-    below also exercises the string-annotation resolution path end to end.
+    Without the ``_optional_inner`` unwrap a numeric field becomes non-nullable
+    ``"string"``. This module's ``from __future__ import annotations`` also covers
+    string annotations.
     """
 
     def test_optional_int_field_maps_to_nullable_integer(self) -> None:
@@ -737,3 +696,29 @@ class TestOptionalFieldMapping:
         entry = by_path["demo.plain"]
         assert entry.type == "integer"
         assert entry.nullable is False
+
+    def test_optional_enum_field_accepts_null(self) -> None:
+        # jsonschema checks ``enum`` apart from ``type``: a nullable enum field
+        # whose enum lacks null rejects its own None default on every load.
+        @dataclasses.dataclass
+        class _Demo:
+            mode: str | None = dataclasses.field(default=None, metadata={"enum": ["a", "b"]})
+            plain: str = dataclasses.field(default="a", metadata={"enum": ["a", "b"]})
+
+        js = _schema_module.build_json_schema(_Demo)
+        assert js["properties"]["mode"]["enum"] == ["a", "b", None]
+        assert js["properties"]["plain"]["enum"] == ["a", "b"]
+
+        by_path = {e.path: e for e in _schema_module.flatten_to_entries(js, prefix="demo")}
+        assert by_path["demo.mode"].enum_values == ["a", "b"]
+        assert by_path["demo.mode"].nullable is True
+        assert by_path["demo.plain"].enum_values == ["a", "b"]
+
+    def test_unset_code_channel_approval_mode_validates_silently(self, caplog) -> None:
+        from kiro_crew.config import validation
+
+        data = {"slack": {"code_channel_defaults": {"approval_mode": None}}}
+        with caplog.at_level("WARNING", logger="kiro_crew.config.loader"):
+            out = validation.validate_config_data(data)
+        assert not [r for r in caplog.records if "approval_mode" in r.getMessage()]
+        assert out["slack"]["code_channel_defaults"]["approval_mode"] is None

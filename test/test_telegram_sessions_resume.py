@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from channel_turn_fakes import record_spec_reads_and_reclaim
 from chat_test_helpers import _make_state
 from telegram_sessions_helpers import _reset_shared_trust  # noqa: F401
 from telegram_sessions_helpers import (
@@ -28,6 +29,7 @@ from telegram_sessions_helpers import (
     _picker_button,
     _topic,
 )
+from telegram_wire_helpers import telegram_wire
 from test_telegram import _origin
 
 from kiro_crew.dashboard.channel_handoff import (
@@ -48,8 +50,10 @@ from kiro_crew.messaging import auto_title
 from kiro_crew.messaging.renderer import session_provenance_tag
 from kiro_crew.messaging.session_resume import RoutingDecision
 from kiro_crew.telegram.renderer import TelegramApprovalDecider
-from kiro_crew.telegram.transport import TELEGRAM_CAPABILITIES
+from kiro_crew.telegram.session_resume import TelegramSessionResume
+from kiro_crew.telegram.transport import TELEGRAM_CAPABILITIES, TelegramInboundMessage
 from kiro_crew.telegram.transport_dispatch import TelegramDispatcher
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import await_until
 
 
@@ -84,7 +88,7 @@ class TestTelegramInboundResumeRouting:
         await dispatcher.handle_message(_dm("must stay private"))
 
         assert sessions.last_key == ""
-        assert any("exactly one" in text for text, _ in client.sent)
+        assert any("owner's own private DM" in text for text, _ in client.sent)
         assert any("NOT processed" in text for text, _ in client.sent)
 
     @pytest.mark.parametrize(
@@ -135,42 +139,55 @@ class TestTelegramInboundResumeRouting:
         assert len(client.sent) > sent_before
         assert not any("NOT processed" in text for text, _ in client.sent[sent_before:])
 
-    @pytest.mark.parametrize("command", ["/help", "/status", "/new", "/unlink"])
+    @pytest.mark.parametrize(
+        ("command", "native_reply"),
+        [
+            pytest.param("/help", "🦞 Kiro Crew — Telegram\n", id="/help"),
+            pytest.param("/status", "uptime ", id="/status"),
+            pytest.param("/new", "✅ New conversation started.", id="/new"),
+            pytest.param("/unlink", "This conversation wasn't linked.", id="/unlink"),
+        ],
+    )
     @pytest.mark.asyncio
     async def test_commands_remain_native_and_recovery_commands_bypass_refusals(
-        self, tmp_path: Any, command: str
+        self, tmp_path: Any, monkeypatch: Any, command: str, native_reply: str
     ) -> None:
         dispatcher, _, _, _ = _dispatcher(tmp_path)
         dispatcher._session_resume.route = AsyncMock(
             return_value=RoutingDecision(refusal="must not run")
         )
 
-        await dispatcher.handle_message(_dm(command))
+        async with telegram_wire(monkeypatch) as wire:
+            dispatcher.client = wire.client
+            await dispatcher.handle_message(_dm(command))
 
+        texts = [call.get("text") for call in wire.messages()]
+        assert len(texts) == 1 and texts[0].startswith(native_reply), texts
         dispatcher._session_resume.route.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_failed_refusal_delivery_leaves_settlement_owed(self, tmp_path: Any) -> None:
         dispatcher, client, _, _ = _dispatcher(tmp_path)
-        decision = RoutingDecision(refusal="Detached")
-        dispatcher._session_resume.route = AsyncMock(return_value=decision)
-        dispatcher._session_resume.settle = AsyncMock()
+        resume = dispatcher._session_resume
+        await resume.expectations.record("chat:7", "dashboard:gone", "Launch plan")
         client.send_fails = True
 
         await dispatcher.handle_message(_dm("continue"))
 
-        dispatcher._session_resume.settle.assert_not_awaited()
+        owed = await resume.expectations.get("chat:7")
+        assert owed is not None and not owed.retired
 
     @pytest.mark.asyncio
     async def test_successful_refusal_delivery_settles(self, tmp_path: Any) -> None:
-        dispatcher, _, _, _ = _dispatcher(tmp_path)
-        decision = RoutingDecision(refusal="Detached")
-        dispatcher._session_resume.route = AsyncMock(return_value=decision)
-        dispatcher._session_resume.settle = AsyncMock()
+        dispatcher, client, _, _ = _dispatcher(tmp_path)
+        resume = dispatcher._session_resume
+        await resume.expectations.record("chat:7", "dashboard:gone", "Launch plan")
 
         await dispatcher.handle_message(_dm("continue"))
 
-        dispatcher._session_resume.settle.assert_awaited_once_with(7, None, decision)
+        assert any("Launch plan" in text for text, _ in client.sent)
+        settled = await resume.expectations.get("chat:7")
+        assert settled is not None and settled.retired
 
     @pytest.mark.asyncio
     async def test_topic_routing_locks_are_isolated(self, tmp_path: Any) -> None:
@@ -433,6 +450,44 @@ class TestTelegramInboundResumeRouting:
         dispatcher._session_resume.route.assert_awaited_once_with(7, 7, "private", None)
         assert sessions.last_key == "dashboard:chat-1"
 
+    @pytest.mark.asyncio
+    async def test_a_busy_resumed_handoff_carries_the_reply_context(
+        self, tmp_path: Any, monkeypatch: Any
+    ) -> None:
+        """A reply arriving into a busy resumed session hands its quoted parent to
+        the slot too — framed once, the same as the native busy paths."""
+        from kiro_crew.context_assembly import markers as _markers
+        from kiro_crew.dashboard import channel_handoff
+
+        dispatcher, _client, sessions, _ = _dispatcher(tmp_path)
+        dispatcher._session_resume.route = AsyncMock(
+            return_value=RoutingDecision(resumed_key="dashboard:chat-1")
+        )
+        sessions.busy = True
+        handed: list[str] = []
+
+        async def _hand(state, session_key, text, *, mode, has_attachments, **recipient):
+            handed.append(text)
+            return channel_handoff.ResumedBusyOutcome(channel_handoff.HANDOFF_QUEUED)
+
+        monkeypatch.setattr(channel_handoff, "hand_to_resumed_slot", _hand)
+
+        await dispatcher.handle_message(
+            TelegramInboundMessage(
+                channel_type="telegram",
+                user_id="7",
+                conversation_id="7",
+                text="use this one",
+                message_id=31,
+                reply_context="Option A: CSV",
+            )
+        )
+
+        assert len(handed) == 1
+        assert handed[0].startswith("use this one")
+        assert "Option A: CSV" in handed[0]
+        assert handed[0].count(_markers._THREAD_FENCE_OPEN) == 1
+
 
 class TestTelegramModelPickerRouting:
     @pytest.mark.asyncio
@@ -575,6 +630,51 @@ class TestTelegramColdResume:
 
         assert sessions.last_agent == "kirocrew"
 
+    @pytest.mark.parametrize(
+        ("agent_kind", "started"),
+        [
+            pytest.param("", ("bot-template", "drivebot"), id="bot-chat"),
+            pytest.param("template", ("drivebot", None), id="template-pick"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_crew_bot_chat_starts_on_the_bot_template(
+        self, tmp_path: Any, monkeypatch: Any, agent_kind: str, started: tuple
+    ) -> None:
+        from kiro_crew import execution_context
+        from kiro_crew.config import live, loader
+        from kiro_crew.config.sections import KiroCrewAgentConfig
+
+        loader._invalidate_config_cache()
+        cfg = loader.KiroCrewConfig.load()
+        cfg.agents["drivebot"] = KiroCrewAgentConfig(kiro_agent="bot-template")
+        monkeypatch.setattr(live, "snapshot", lambda: cfg)
+        monkeypatch.setattr(execution_context, "read_session_execution", lambda key: None)
+        log = _log(tmp_path, agent="drivebot")
+        if agent_kind:
+            await asyncio.to_thread(
+                log.update_metadata, "dashboard:chat-1", {"agent_kind": agent_kind}
+            )
+        dispatcher, _, sessions, _ = _dispatcher(tmp_path, log=log)
+        dispatcher._session_resume.route = AsyncMock(
+            return_value=RoutingDecision(resumed_key="dashboard:chat-1")
+        )
+        asked = record_spec_reads_and_reclaim(monkeypatch)
+        claims: list[tuple] = []
+        real_claim = sessions.get_or_create
+
+        async def _claim(key: str, **kwargs: Any) -> Any:
+            claims.append((kwargs.get("agent"), kwargs.get("crew_agent")))
+            return await real_claim(key, **kwargs)
+
+        sessions.get_or_create = _claim  # type: ignore[method-assign]
+        await dispatcher.handle_message(_dm("continue"))
+
+        # The claim and the staleness check's re-claim start the same agent; every read asks it.
+        assert claims == [started] * 2
+        assert asked == [started[0]] * 2
+        assert dispatcher.ctx_builder.build_calls[-1]["agent"] == "drivebot"
+
     @pytest.mark.asyncio
     async def test_cold_resume_suppresses_every_native_only_side_effect(
         self, tmp_path: Any, monkeypatch: Any
@@ -621,6 +721,39 @@ class TestTelegramColdResume:
         await dispatcher.handle_message(_dm("continue"))
 
         assert broadcasts == [True]
+
+    @pytest.mark.asyncio
+    async def test_the_live_projection_receives_scrubbed_text_not_raw(
+        self, tmp_path: Any, monkeypatch: Any
+    ) -> None:
+        """GPT 5.6 (BLOCKING): Telegram redacted AFTER the live dashboard egress.
+
+        The scrub sat inside ``_persist_turn``, but ``project_channel_turn_live`` runs
+        first, broadcasts the row and marks the slot dirty -- so a credential in a
+        Telegram message reached a connected, non-restricted dashboard raw, and the
+        dirty-slot flush persisted it. Discord already fed both sinks the scrubbed body.
+        """
+        secret = github_classic(seed=41)
+        dispatcher, _, _, _ = _dispatcher(tmp_path)
+        from kiro_crew.dashboard import channel_slots
+
+        dispatcher._session_resume.route = AsyncMock(
+            return_value=RoutingDecision(resumed_key="dashboard:chat-1")
+        )
+        projected: list[str] = []
+
+        def _project(*args: Any, **kwargs: Any) -> None:
+            projected.append(str(args[2]) if len(args) > 2 else "")
+
+        monkeypatch.setattr(channel_slots, "project_channel_turn_live", _project)
+
+        await dispatcher.handle_message(_dm(f"my key is {secret} ok"))
+
+        assert projected, "the projection never ran, so this test proved nothing"
+        assert secret not in projected[0], (
+            "the live projection received the RAW body, so a credential reached the "
+            f"dashboard before the persist-side scrub: {projected[0]!r}"
+        )
 
 
 class TestTelegramResumeIntegration:
@@ -742,10 +875,10 @@ class TestTelegramRestrictedResumedSession:
         """An ambiguous or corrupt transcript is where an incognito session hides.
 
         ``_probe_persisted_session`` reports ``(True, None)`` when one stem matches
-        several transcripts, so taking the write would risk persisting a session
-        that promised to leave nothing. A legacy header with no ``memory_mode``
-        does NOT land here — it reads ``persistent`` — so denying costs no ordinary
-        history.
+        several transcripts that disagree on the mode, so taking the write would
+        risk persisting a session that promised to leave nothing. A legacy header
+        with no ``memory_mode`` does NOT land here — it reads ``persistent`` — so
+        denying costs no ordinary history.
         """
         from kiro_crew.messaging import upload_gate
 
@@ -1074,3 +1207,14 @@ class TestResumedRefusalsCharacterization:
         await dispatcher.on_callback(_callback(f"opt:0:{tag}", label="Ship it"))
 
         assert rotated == [] and sessions.last_key == "dashboard:chat-1"
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [("s:abc:²", ("", -1)), ("s:abc:١", ("", -1)), ("s:abc:3", ("abc", 3))],
+)
+def test_a_picker_press_parses_only_ascii_digit_indexes(
+    data: str, expected: tuple[str, int]
+) -> None:
+    """``"²".isdigit()`` is True but ``int("²")`` raises: refuse it, never crash."""
+    assert TelegramSessionResume._parse_choice(data) == expected

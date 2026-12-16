@@ -6,13 +6,16 @@
  * look/behavior of code and diff rendering is decided.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useSyncExternalStore } from 'react'
-import type { BaseCodeOptions, FileContents, SupportedLanguages } from '@pierre/diffs'
+import type { FileContents, LineAnnotation, SelectedLineRange, SupportedLanguages, ThemesType } from '@pierre/diffs'
 import { EXTENSION_TO_FILE_FORMAT, parsePatchFiles, registerCustomLanguage, setCustomExtension } from '@pierre/diffs'
 import { File, FileDiff, MultiFileDiff, Virtualizer, WorkerPoolContext } from '@pierre/diffs/react'
+import type { FileOptions } from '@pierre/diffs/react'
 import { WorkerPoolManager, type WorkerRequest, type WorkerResponse } from '@pierre/diffs/worker'
 import highlightWorkerUrl from '@pierre/diffs/worker/worker-portable.js?worker&url'
+import { themes as bundledCodeThemes } from '@pierre/theming/themes'
 import { workerUrlWithBuildKey } from '../utils/workerCacheKey'
 import { useIsDark } from '../hooks/useIsDark'
+import { useOptionalTheme } from '../hooks/useTheme'
 import { usePlainDiff } from '../hooks/usePlainDiff'
 import ErrorNotice from '../components/ErrorNotice'
 import { Btn } from '../components/ui'
@@ -25,6 +28,7 @@ import {
   highlightLanguageForTag,
   type ResolvedHighlightLanguage,
 } from '../utils/highlightLanguages'
+import { startsFileHeader } from '../utils/diffLineCounts'
 import {
   PIERRE_EXTENSION_OVERRIDES,
   PIERRE_REGEX_ENGINE,
@@ -38,6 +42,7 @@ import {
   PIERRE_WORKER_STABLE_AFTER_MS,
   pierreDiffOptions,
   pierreFileOptions,
+  pierreThemesFor,
   pierreThemeType,
   type PierreDiffOptions,
 } from './config'
@@ -47,6 +52,7 @@ import {
   type WorkerPoolFailureCause,
   type WorkerPoolSnapshot,
 } from './workerPoolLifecycle'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 // Registered once, at the only module that loads the library, so every surface
 // that resolves a language from a FILENAME picks the override up. Fence tags go
@@ -208,22 +214,13 @@ export function normalizePatchHunks(patch: string): string {
     return body
   }
   let hunkBody = markHunkBodies()
-  /** True when `--- `/`+++ ` at `i` is a real file-header pair rather than a
-   *  hunk body line deleting `-- x` / adding `++ x`.
-   *
-   *  Inside a hunk body those two are indistinguishable by shape — a deletion of
-   *  `-- foo/bar` IS the text `--- foo/bar` — so a pair there is content unless
-   *  it announces itself the way a real file section does: `diff ` above it, or a
-   *  `@@` hunk header immediately below. Known limit: a second file section that
-   *  is BOTH headerless and un-announced while a previous hunk is open reads as
-   *  content; git always emits `diff --git`, so that shape is not produced. */
+  /** Whether the `--- ` or `+++ ` line at `i` is half of a file-header pair, by
+   *  the rule the chat rows are cut with (`startsFileHeader`). Known limit: a
+   *  second file with no `diff ` line and no `@@` right below its pair, inside
+   *  an open hunk, reads as content; git always emits `diff --git`. */
   const isFileHeader = (i: number) => {
-    const minus = lines[i].startsWith('--- ') ? i : lines[i].startsWith('+++ ') ? i - 1 : -1
-    if (minus < 0) return false
-    if (!(lines[minus] ?? '').startsWith('--- ')) return false
-    if (!(lines[minus + 1] ?? '').startsWith('+++ ')) return false
-    if (!hunkBody[minus]) return true
-    return (lines[minus - 1] ?? '').startsWith('diff ') || (lines[minus + 2] ?? '').startsWith('@@')
+    const minus = lines[i].startsWith('+++ ') ? i - 1 : i
+    return startsFileHeader(lines, minus, hunkBody[minus])
   }
   /** Body extent + line tallies for the hunk starting after `start`. */
   const measure = (start: number) => {
@@ -426,6 +423,11 @@ let passiveNoticeOwner: symbol | undefined
 /** The terminal phase never exits, so the one notice is dismissible and the
  *  dismissal is tab-wide: no surface re-raises it until reload. */
 let passiveNoticeDismissed = false
+/** Test seam: the notice not dismissed, as at load. */
+function __resetPassiveNoticeDismissedForTests(): void {
+  passiveNoticeDismissed = false
+}
+registerModuleStateReset(__resetPassiveNoticeDismissedForTests)
 
 function dismissPassiveNotice() {
   passiveNoticeDismissed = true
@@ -524,9 +526,12 @@ function PierreWorkerUnavailableNotice({ failure }: { failure?: WorkerPoolFailur
  *  generation. Keeping construction behind the first consumer avoids charging
  *  chunk preloads and raw patch plain-mode surfaces for worker startup. */
 let workerPoolLifecycle: WorkerPoolLifecycle | undefined
+/** The pair a new generation starts on: the active pack's, as last applied. */
+let poolThemes: ThemesType = PIERRE_THEMES
 
-function getWorkerPoolLifecycle(): WorkerPoolLifecycle {
+function getWorkerPoolLifecycle(themes: ThemesType): WorkerPoolLifecycle {
   if (workerPoolLifecycle !== undefined) return workerPoolLifecycle
+  poolThemes = themes
   workerPoolLifecycle = new WorkerPoolLifecycle({
   create: reportFailure => {
     const pool = new WorkerPoolManager(
@@ -534,7 +539,7 @@ function getWorkerPoolLifecycle(): WorkerPoolLifecycle {
         poolSize: PIERRE_WORKER_POOL_SIZE,
         workerFactory: () => createMonitoredWorker(reportFailure),
       },
-      { theme: PIERRE_THEMES, preferredHighlighter: PIERRE_REGEX_ENGINE },
+      { theme: poolThemes, preferredHighlighter: PIERRE_REGEX_ENGINE },
     )
     return {
       pool,
@@ -563,13 +568,38 @@ function getWorkerPoolLifecycle(): WorkerPoolLifecycle {
  *  the main thread as they always did. */
 const workersSupported = typeof window !== 'undefined' && typeof Worker !== 'undefined'
 
+/** The Shiki pair for the active installed theme pack: its `codeTheme`, mode
+ *  by mode, over `PIERRE_THEMES`. Keyed on the PAINTED theme, so a pack's pair
+ *  gives way to `PIERRE_THEMES` while the Contrast setting paints High Contrast. */
+export function usePierreThemes(): ThemesType {
+  const ctx = useOptionalTheme()
+  const slug = ctx?.paintedTheme.startsWith('custom-') ? ctx.paintedTheme.slice('custom-'.length) : undefined
+  const codeTheme = slug === undefined ? undefined : ctx?.customThemeDataMap.get(slug)?.assets?.codeTheme
+  const dark = codeTheme?.dark
+  const light = codeTheme?.light
+  return useMemo(() => pierreThemesFor({ dark, light }, name => bundledCodeThemes.hasTheme(name)), [dark, light])
+}
+
 export function usePierreWorkerPool(enabled = true): WorkerPoolSnapshot {
-  const lifecycle = enabled && workersSupported ? getWorkerPoolLifecycle() : undefined
-  return useSyncExternalStore(
+  const themes = usePierreThemes()
+  const lifecycle = enabled && workersSupported ? getWorkerPoolLifecycle(themes) : undefined
+  const snapshot = useSyncExternalStore(
     lifecycle?.subscribe ?? subscribeUnsupportedWorkerPool,
     lifecycle?.getSnapshot ?? getUnsupportedWorkerPoolSnapshot,
     lifecycle?.getSnapshot ?? getUnsupportedWorkerPoolSnapshot,
   )
+  const pool = activeWorkerPool(snapshot)
+  useEffect(() => {
+    // One pool serves every view, so a pack switch re-themes it once and every
+    // open view re-renders; a scheme that fails to load keeps the previous pair.
+    if (!pool || (themes.dark === poolThemes.dark && themes.light === poolThemes.light)) return
+    const previous = poolThemes
+    poolThemes = themes
+    pool.setRenderOptions({ theme: themes }).catch(() => {
+      if (poolThemes === themes) poolThemes = previous
+    })
+  }, [pool, themes])
+  return snapshot
 }
 
 /** Hands descendants the current ready generation. The key is required because
@@ -585,9 +615,60 @@ export function PierreShell({ pool, generation, children }: {
   return <WorkerPoolContext.Provider key={generation} value={pool ?? undefined}>{children}</WorkerPoolContext.Provider>
 }
 
-export function PierreCodeImpl({ file, options, className, langHint, scrollClassName }: {
+/** Frees the pool's cached highlight for text a surface has just stopped
+ *  showing. The pool keys results by content, so a surface whose text changes
+ *  (a watched file, a diff refreshed after each edit) would leave one result
+ *  per version behind, each the size of the whole file's syntax tree. The
+ *  version a surface still shows is never evicted, and a surface that unmounts
+ *  leaves its result for the next mount (a session switch back stays instant).
+ *  Another surface still showing the evicted text keeps its own rendered rows. */
+function useEvictSuperseded(
+  pool: WorkerPoolManager | null | undefined,
+  keys: readonly string[],
+  cache: 'file' | 'diff',
+): void {
+  const shown = useRef<{ pool: WorkerPoolManager; keys: readonly string[] } | null>(null)
+  const superseded = useRef(new Set<string>())
+  // A string dependency: callers build a fresh array on every render. A cache
+  // key holds no NUL (a file name, a length, a hash, a fixed suffix).
+  const joined = keys.join('\0')
+  useEffect(() => {
+    // No pool (plain-diff mode opts out of it, or the generation is between
+    // workers): keep the last highlighted keys so a return to the same pool
+    // still evicts them. A different pool is a new generation with its own
+    // empty caches, so nothing is evicted from it.
+    if (!pool) return
+    const current = joined === '' ? [] : joined.split('\0')
+    const before = shown.current
+    shown.current = { pool, keys: current }
+    const pending = superseded.current
+    if (before !== null && before.pool !== pool) pending.clear()
+    else if (before !== null) for (const key of before.keys) pending.add(key)
+    for (const key of current) pending.delete(key)
+    if (pending.size === 0) return
+    // A version whose highlight is already on a worker is stored when the
+    // answer lands, after this effect, so every pool change sweeps again. Once
+    // the pool holds no task, no superseded answer can still arrive.
+    const sweep = (stats: { activeTasks: number; queuedTasks: number }) => {
+      const held = cache === 'file' ? pool.inspectCaches().fileCache : pool.inspectCaches().diffCache
+      for (const key of pending) {
+        if (!held.has(key)) continue
+        pending.delete(key)
+        if (cache === 'file') pool.evictFileFromCache(key)
+        else pool.evictDiffFromCache(key)
+      }
+      if (stats.activeTasks === 0 && stats.queuedTasks === 0) pending.clear()
+    }
+    return pool.subscribeToStatChanges(sweep)
+  }, [pool, joined, cache])
+}
+
+export function PierreCodeImpl({ file, options, className, langHint, scrollClassName, lineAnnotations, selectedLines, renderAnnotation, renderGutterUtility }: {
   file: FileContents
-  options?: BaseCodeOptions
+  /** Full `FileOptions` surface: interaction options (line selection, gutter
+   *  utility, hover callbacks) ride alongside the base code options and are
+   *  merged over the shared defaults the same way. */
+  options?: FileOptions<unknown>
   className?: string
   /** Markdown fence tag; resolved to a highlightable language (falling back
    *  to plain text) when the file has no explicit `lang`. */
@@ -599,8 +680,16 @@ export function PierreCodeImpl({ file, options, className, langHint, scrollClass
    *  IntersectionObserver root. Omit it for snippet surfaces, which are short
    *  and already inside someone else's scroller. */
   scrollClassName?: string
+  /** Line-pinned annotation rows + their renderer — passed through to the
+   *  React `File` top-level props (they are NOT options; see FileProps). */
+  lineAnnotations?: LineAnnotation<unknown>[]
+  /** Controlled line selection (null clears); undefined leaves it to Pierre. */
+  selectedLines?: SelectedLineRange | null
+  renderAnnotation?: (annotation: LineAnnotation<unknown>) => React.ReactNode
+  renderGutterUtility?: (getHoveredLine: () => { lineNumber: number } | undefined) => React.ReactNode
 }) {
   const dark = useIsDark()
+  const themes = usePierreThemes()
   const poolState = usePierreWorkerPool()
   const activePool = activeWorkerPool(poolState)
   // Instance identity for churn accounting: two independently mounted blocks —
@@ -608,15 +697,22 @@ export function PierreCodeImpl({ file, options, className, langHint, scrollClass
   // one instance re-rendering with streamed content must keep its own.
   const surfaceId = useId()
   const resolved = useMemo(
-    () => pierreFileOptions({ themeType: pierreThemeType(dark), ...options }),
-    [dark, options],
+    () => pierreFileOptions({ theme: themes, themeType: pierreThemeType(dark), ...options }),
+    [dark, themes, options],
   )
   const resolvedFile = useMemo(() => {
-    const withLang = file.lang || !langHint ? file : { ...file, lang: fenceLanguage(langHint) }
+    // Pierre's line cache splits on a lone `\r` but its highlighted output does
+    // not, so a file with old-Mac or mixed line endings has fewer rendered lines
+    // than counted and renderFile throws. `\r\n` is consistent in both and stays.
+    const contents = normalizeLoneCarriageReturns(file.contents)
+    // A caller-supplied cacheKey stays valid: the mapping is deterministic.
+    const normalized = contents === file.contents ? file : { ...file, contents }
+    const withLang = normalized.lang || !langHint ? normalized : { ...normalized, lang: fenceLanguage(langHint) }
     return withLang.cacheKey
       ? withLang
       : { ...withLang, cacheKey: contentCacheKey(withLang.name, withLang.contents, surfaceId + ':file') }
   }, [file, langHint, surfaceId])
+  useEvictSuperseded(activePool, resolvedFile.cacheKey ? [resolvedFile.cacheKey] : [], 'file')
   if (activePool === undefined) {
     const fallback = <>
       {poolState.phase === 'unavailable' ? <PierreWorkerUnavailableNotice failure={poolState.failure} /> : null}
@@ -624,7 +720,17 @@ export function PierreCodeImpl({ file, options, className, langHint, scrollClass
     </>
     return scrollClassName ? <div className={scrollClassName}>{fallback}</div> : fallback
   }
-  const code = <File className={className} file={resolvedFile} options={resolved} />
+  const code = (
+    <File
+      className={className}
+      file={resolvedFile}
+      options={resolved}
+      lineAnnotations={lineAnnotations}
+      selectedLines={selectedLines}
+      renderAnnotation={renderAnnotation}
+      renderGutterUtility={renderGutterUtility}
+    />
+  )
   return (
     <PierreShell pool={activePool} generation={poolState.generation}>
       {scrollClassName
@@ -632,6 +738,12 @@ export function PierreCodeImpl({ file, options, className, langHint, scrollClass
         : code}
     </PierreShell>
   )
+}
+
+/** `\r` not followed by `\n` becomes `\n`. Pierre's line cache already counts
+ *  a lone `\r` as a break, so line numbers and anchors stay where they were. */
+export function normalizeLoneCarriageReturns(contents: string): string {
+  return contents.includes('\r') ? contents.split('\r\n').map(part => part.replaceAll('\r', '\n')).join('\r\n') : contents
 }
 
 export function PierrePatchImpl({ patch, options, className, renderHeaderMetadata, renderHeaderPrefix, renderHeaderFilenameSuffix }: {
@@ -643,10 +755,11 @@ export function PierrePatchImpl({ patch, options, className, renderHeaderMetadat
   renderHeaderFilenameSuffix?: () => React.ReactNode
 }) {
   const dark = useIsDark()
+  const themes = usePierreThemes()
   const surfaceId = useId()
   const resolved = useMemo(
-    () => pierreDiffOptions({ themeType: pierreThemeType(dark), ...options }),
-    [dark, options],
+    () => pierreDiffOptions({ theme: themes, themeType: pierreThemeType(dark), ...options }),
+    [dark, themes, options],
   )
   const poolState = usePierreWorkerPool()
   const activePool = activeWorkerPool(poolState)
@@ -673,6 +786,7 @@ export function PierrePatchImpl({ patch, options, className, renderHeaderMetadat
       return []
     }
   }, [patch, surfaceId])
+  useEvictSuperseded(activePool, files.flatMap(f => (f.cacheKey ? [f.cacheKey] : [])), 'diff')
   // Zero files is an outright parse failure. Zero HUNKS across every file is
   // the subtler one: Pierre reads that as a pure rename and draws a header with
   // `+0 −0` and no rows — so when the raw text plainly carries changes, treat
@@ -730,10 +844,11 @@ export function PierreFilePairImpl({ oldFile, newFile, options, className, fallb
   renderHeaderFilenameSuffix?: () => React.ReactNode
 }) {
   const dark = useIsDark()
+  const themes = usePierreThemes()
   const surfaceId = useId()
   const resolved = useMemo(
-    () => pierreDiffOptions({ themeType: pierreThemeType(dark), ...options }),
-    [dark, options],
+    () => pierreDiffOptions({ theme: themes, themeType: pierreThemeType(dark), ...options }),
+    [dark, themes, options],
   )
   const [plain] = usePlainDiff()
   const plainLang: SupportedLanguages | undefined = plain ? 'text' : undefined
@@ -755,6 +870,12 @@ export function PierreFilePairImpl({ oldFile, newFile, options, className, fallb
     () => (newFile ? { ...newFile, lang: plainLang ?? newFile.lang, cacheKey: contentCacheKey(newFile.name, newFile.contents, surfaceId + ':diff-new') + (plain ? ':plain' : '') } : null),
     [newFile, surfaceId, plain, plainLang],
   )
+  // The pair's result sits under the key `parseDiffFromFile` documents for two
+  // keyed sides, `oldKey:newKey`, or under the one side's key.
+  const oldKey = keyedOld?.cacheKey
+  const newKey = keyedNew?.cacheKey
+  const pairKey = oldKey && newKey ? `${oldKey}:${newKey}` : oldKey ?? newKey
+  useEvictSuperseded(activePool, pairKey ? [pairKey] : [], 'diff')
   if (!keyedOld && !keyedNew) return null
   const input = (keyedOld && keyedNew
     ? { oldFile: keyedOld, newFile: keyedNew }

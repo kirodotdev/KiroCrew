@@ -16,8 +16,9 @@ import contextlib
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 from urllib.parse import quote
 
 from kiro_crew.dashboard.source_providers import (
@@ -95,8 +96,16 @@ _DIRECT_FETCH_WAIT_SECS = 20.0
 # pull-request figures. TTL and entry count are shared with the PR cache.
 _ISSUE_CACHE_MAX_BYTES = 16 * 1024 * 1024
 _ISSUE_FETCH_RESERVATION_BYTES = 16 * 1024 * 1024
-# url -> (stored_at, serialized_size_bytes, normalized_payload)
-_CACHE: dict[str, tuple[float, int, dict[str, Any]]] = {}
+
+
+class _CacheEntry(NamedTuple):
+    stored_at: float
+    size_bytes: int  # serialized
+    payload: dict[str, Any]  # normalized
+
+
+# url -> its cached payload
+_CACHE: dict[str, _CacheEntry] = {}
 _CACHE_LOCK = LoopBoundLock()
 _FULL_FETCH_INFLIGHT: dict[str, asyncio.Task[dict[str, Any]]] = {}
 _FULL_FETCH_TASKS: dict[str, set[asyncio.Task[dict[str, Any]]]] = {}
@@ -108,7 +117,7 @@ _CHECKS_FETCH_INFLIGHT: dict[str, asyncio.Task[list[dict[str, Any]]]] = {}
 # (_invalidate_pull_request_cache) must not evict issue payloads it knows
 # nothing about. No generation map is needed -- this phase never mutates an
 # issue, so there is no post-mutation write to order against.
-_ISSUE_CACHE: dict[str, tuple[float, int, dict[str, Any]]] = {}
+_ISSUE_CACHE: dict[str, _CacheEntry] = {}
 _ISSUE_CACHE_LOCK = LoopBoundLock()
 _ISSUE_FETCH_INFLIGHT: dict[str, asyncio.Task[dict[str, Any]]] = {}
 _ISSUE_FETCH_TASKS: dict[str, set[asyncio.Task[dict[str, Any]]]] = {}
@@ -136,11 +145,35 @@ def _full_payload_ttl(payload: dict[str, Any]) -> float:
     projection uses) rather than from the chip cache, so the two caches cannot
     disagree about whether a URL is finished. A github.com payload past the open
     TTL is revalidated instead of served on this clock (``fetch_pull_request``).
+    A read that failed a section (``failedSections``) is not a complete read of
+    a finished pull request, so it keeps the open TTL whatever its lifecycle.
     """
+    if payload.get("failedSections"):
+        return _CACHE_TTL_SECS
     state = projection._project_state(
         str(payload.get("state") or ""), draft=bool(payload.get("draft"))
     )
     return _lifecycle_ttl(state or "")
+
+
+def _swept_after(url: str, payload: dict[str, Any]) -> float:
+    """How old a cached full payload may get before the write sweep drops it.
+
+    Its own TTL (``_full_payload_ttl``), except a complete github.com read with a
+    head to probe. Past the open TTL ``fetch_pull_request`` revalidates that one:
+    a probe learns its validators when it has none, and an all-304 serves it with
+    no fanout. So it stays until ``_REVALIDATED_MAX_AGE_SECS`` after its last
+    write or re-stamp; dropped sooner, its next read would be a cold full read,
+    which learns no validators. The entry and byte caps still bound the cache.
+    """
+    ttl = _full_payload_ttl(payload)
+    if payload.get("failedSections") or not payload.get("headSha"):
+        return ttl
+    try:
+        ref = links.parse_source_url(url)
+    except ValueError:
+        return ttl
+    return max(ttl, _REVALIDATED_MAX_AGE_SECS) if _revalidation_applies(ref) else ttl
 
 
 _T = TypeVar("_T")
@@ -153,6 +186,43 @@ def _finish_inflight(store: dict[str, asyncio.Task[_T]], url: str, task: asyncio
     if not task.cancelled():
         with contextlib.suppress(Exception):
             task.exception()
+
+
+def _prune_fetch_state_from_other_loops(loop: asyncio.AbstractEventLoop) -> None:
+    """Drop shared-fetch bookkeeping bound to a loop other than the running one.
+
+    These module globals outlive their loop (an embedded gateway restart, or a
+    test loop per test). A task whose loop was torn down never runs its done
+    callbacks, so without this its in-flight entry would be reused for the same
+    URL and awaited from the wrong loop, and its task-set membership and
+    reservation would count against the direct-fetch ceilings forever. A capacity
+    waiter from such a loop can never be woken there either, and setting its
+    result would fail on the closed loop.
+    """
+    stores: tuple[dict[str, asyncio.Task[Any]], ...] = (
+        _FULL_FETCH_INFLIGHT,
+        _CHECKS_FETCH_INFLIGHT,
+        _ISSUE_FETCH_INFLIGHT,
+        _contributors_inflight,
+    )
+    for store in stores:
+        for key, task in list(store.items()):
+            if task.get_loop() is not loop:
+                del store[key]
+    for url, full_tasks in list(_FULL_FETCH_TASKS.items()):
+        full_tasks.difference_update({t for t in full_tasks if t.get_loop() is not loop})
+        if not full_tasks:
+            # As ``finish_full_fetch`` does when the last task for a URL ends.
+            del _FULL_FETCH_TASKS[url]
+            _FULL_FETCH_GENERATIONS.pop(url, None)
+    for url, issue_tasks in list(_ISSUE_FETCH_TASKS.items()):
+        issue_tasks.difference_update({t for t in issue_tasks if t.get_loop() is not loop})
+        if not issue_tasks:
+            del _ISSUE_FETCH_TASKS[url]
+    for task in list(_DIRECT_FETCH_RESERVATIONS):
+        if task.get_loop() is not loop:
+            del _DIRECT_FETCH_RESERVATIONS[task]
+    _DIRECT_FETCH_WAITERS[:] = [w for w in _DIRECT_FETCH_WAITERS if w.get_loop() is loop]
 
 
 def _direct_fetch_tasks() -> set[asyncio.Task[Any]]:
@@ -274,6 +344,7 @@ async def fetch_pull_request_checks(raw_url: str) -> list[dict[str, Any]]:
     ref = links._require_change_ref(links.parse_source_url(raw_url))
     deadline = time.monotonic() + _DIRECT_FETCH_WAIT_SECS
     while True:
+        _prune_fetch_state_from_other_loops(asyncio.get_running_loop())
         task = _CHECKS_FETCH_INFLIGHT.get(ref.url)
         if task is not None:
             break
@@ -327,19 +398,21 @@ async def _fetch_pull_request_uncached(
         # Sweep expired entries on write, then cap by both recency count and
         # aggregate serialized weight. A PR combines several provider commands,
         # so per-command pipe limits alone do not bound retained cache memory.
-        # Each entry ages by its own lifecycle-derived TTL (`_full_payload_ttl`).
+        # Each entry ages by its own TTL, except one that revalidation will probe
+        # (`_swept_after`): dropped, its next read would be a cold full read,
+        # whose own sweep would then drop the next such entry.
         for key in [
             key
             for key, (stored_at, _, payload) in _CACHE.items()
-            if now - stored_at >= _full_payload_ttl(payload)
+            if now - stored_at >= _swept_after(key, payload)
         ]:
             del _CACHE[key]
-        _CACHE[ref.url] = (now, payload_size, data)
+        _CACHE[ref.url] = _CacheEntry(now, payload_size, data)
         while (
             len(_CACHE) > _CACHE_MAX_ENTRIES
-            or sum(entry[1] for entry in _CACHE.values()) > _CACHE_MAX_BYTES
+            or sum(entry.size_bytes for entry in _CACHE.values()) > _CACHE_MAX_BYTES
         ):
-            del _CACHE[min(_CACHE, key=lambda key: _CACHE[key][0])]
+            del _CACHE[min(_CACHE, key=lambda key: _CACHE[key].stored_at)]
         # One provider read, both surfaces: project this payload onto the chip
         # cache so the sidebar cannot keep rendering an older lifecycle than the
         # detail panel it was just fetched for. Kept INSIDE the lock, in the same
@@ -384,7 +457,8 @@ async def _fetch_pull_request_uncached(
 # URL, which has no validator to send and only LEARNS the ETags) or that fails
 # is "unknown", and unknown runs the fanout. Nothing is ever judged unchanged by
 # comparing bodies. An explicit refresh, a mutation invalidation and any
-# non-GitHub provider (GitLab, a registered plugin) skip the probes entirely.
+# non-GitHub provider (GitLab, a registered plugin) skip the probes entirely,
+# and so does a cached read that failed a section, which is read again in full.
 
 
 @dataclass(frozen=True)
@@ -534,7 +608,7 @@ def _revalidation_applies(ref: SourceRef) -> bool:
 
 
 async def _revalidate_pull_request(
-    ref: SourceRef, generation: int, cached: tuple[float, int, dict[str, Any]]
+    ref: SourceRef, generation: int, cached: _CacheEntry
 ) -> dict[str, Any]:
     """Serve the expired ``cached`` payload if the probes say it is current,
     else fall through to the full read. Runs under the same inflight slot and
@@ -551,6 +625,16 @@ async def _revalidate_pull_request(
         # (kept, they would pin `read_at` and force every later cycle too).
         _REVALIDATORS.pop(ref.url, None)
         return await _fetch_pull_request_uncached(ref, generation)
+    if payload.get("failedSections"):
+        # A 304 shows that the pull request has not moved, not that the cache
+        # holds a complete read of it: a read that failed a section is read
+        # again rather than re-stamped as current until the next change. The
+        # validators predate this read, so they stay safe to probe with; it is
+        # a full read, so the ceiling counts from it.
+        fresh = await _fetch_pull_request_uncached(ref, generation)
+        if known is not None and _REVALIDATORS.get(ref.url) is known:
+            _commit_revalidator(ref.url, replace(known, read_at=time.monotonic()))
+        return fresh
     outcome = await _probe_github_payload(ref, payload)
     if outcome.unchanged:
         async with _CACHE_LOCK:
@@ -562,7 +646,7 @@ async def _revalidate_pull_request(
                 _FULL_FETCH_GENERATIONS.get(ref.url, 0) == generation
                 and _CACHE.get(ref.url) is cached
             ):
-                _CACHE[ref.url] = (time.monotonic(), size, payload)
+                _CACHE[ref.url] = _CacheEntry(time.monotonic(), size, payload)
         return payload
     fresh = await _fetch_pull_request_uncached(ref, generation)
     # Only now does the cache hold a payload at least as new as the validators
@@ -582,17 +666,20 @@ async def fetch_pull_request(raw_url: str, *, refresh: bool = False) -> dict[str
     deadline = now + _DIRECT_FETCH_WAIT_SECS
     while True:
         async with _CACHE_LOCK:
+            _prune_fetch_state_from_other_loops(asyncio.get_running_loop())
             cached = _CACHE.get(ref.url)
             revalidate = cached is not None and not refresh and _revalidation_applies(ref)
             if cached and not refresh:
-                age = time.monotonic() - cached[0]
+                age = time.monotonic() - cached.stored_at
                 # Inside the open TTL every provider serves the entry as is. Past
                 # it, a github.com entry is REVALIDATED below whatever its
                 # lifecycle (the probe is one rate-limit-free request); a
                 # provider with no conditional read keeps serving a finished
                 # payload on its lifecycle clock instead.
-                if age < _CACHE_TTL_SECS or (not revalidate and age < _full_payload_ttl(cached[2])):
-                    return cached[2]
+                if age < _CACHE_TTL_SECS or (
+                    not revalidate and age < _full_payload_ttl(cached.payload)
+                ):
+                    return cached.payload
             task = _FULL_FETCH_INFLIGHT.get(ref.url)
             if task is not None:
                 break
@@ -631,13 +718,29 @@ async def fetch_pull_request(raw_url: str, *, refresh: bool = False) -> dict[str
     return await asyncio.shield(task)
 
 
+#: Issue readers installed by owners listed after this module (each installs its
+#: own on import), so a provider whose search half needs ``issue_search`` still
+#: reads single issues through the redaction, byte cap and cache below.
+_INSTALLED_ISSUE_READERS: dict[str, Callable[[SourceRef], Awaitable[dict[str, Any]]]] = {}
+
+
+def install_issue_reader(
+    provider: str, reader: Callable[[SourceRef], Awaitable[dict[str, Any]]]
+) -> None:
+    """Serve *provider*'s issue refs with *reader*. Idempotent per provider."""
+    _INSTALLED_ISSUE_READERS[provider] = reader
+
+
 async def _fetch_issue_uncached(ref: SourceRef) -> dict[str, Any]:
+    reader = _INSTALLED_ISSUE_READERS.get(ref.provider)
     if ref.provider == "github":
         fetched = await github._fetch_github_issue(ref)
     elif ref.provider == "gitlab":
         fetched = await gitlab._fetch_gitlab_issue(ref)
     elif ref.provider == "jira":
         fetched = await jira._fetch_jira_issue(ref)
+    elif reader is not None:
+        fetched = await reader(ref)
     else:
         raise SourceProviderError(f"unsupported issue provider: {ref.provider}")
     data = sanitize._redact_provider_data(fetched)
@@ -661,12 +764,12 @@ async def _fetch_issue_uncached(ref: SourceRef) -> dict[str, Any]:
             if now - stored_at >= _CACHE_TTL_SECS
         ]:
             del _ISSUE_CACHE[key]
-        _ISSUE_CACHE[ref.url] = (now, payload_size, data)
+        _ISSUE_CACHE[ref.url] = _CacheEntry(now, payload_size, data)
         while (
             len(_ISSUE_CACHE) > _CACHE_MAX_ENTRIES
-            or sum(entry[1] for entry in _ISSUE_CACHE.values()) > _ISSUE_CACHE_MAX_BYTES
+            or sum(entry.size_bytes for entry in _ISSUE_CACHE.values()) > _ISSUE_CACHE_MAX_BYTES
         ):
-            del _ISSUE_CACHE[min(_ISSUE_CACHE, key=lambda key: _ISSUE_CACHE[key][0])]
+            del _ISSUE_CACHE[min(_ISSUE_CACHE, key=lambda key: _ISSUE_CACHE[key].stored_at)]
     return data
 
 
@@ -685,9 +788,10 @@ async def fetch_issue(raw_url: str, *, refresh: bool = False) -> dict[str, Any]:
     deadline = now + _DIRECT_FETCH_WAIT_SECS
     while True:
         async with _ISSUE_CACHE_LOCK:
+            _prune_fetch_state_from_other_loops(asyncio.get_running_loop())
             cached = _ISSUE_CACHE.get(ref.url)
-            if not refresh and cached and time.monotonic() - cached[0] < _CACHE_TTL_SECS:
-                return cached[2]
+            if not refresh and cached and time.monotonic() - cached.stored_at < _CACHE_TTL_SECS:
+                return cached.payload
             task = _ISSUE_FETCH_INFLIGHT.get(ref.url)
             if task is not None:
                 break
@@ -713,7 +817,8 @@ async def fetch_issue(raw_url: str, *, refresh: bool = False) -> dict[str, Any]:
             raise _capacity_exhausted_error()
     # Shield the shared fetch so one disconnected browser cannot cancel work
     # still awaited by another request for the same URL.
-    return await asyncio.shield(task)
+    with runner._cli_needed_notice(ref.provider, "issues"):
+        return await asyncio.shield(task)
 
 
 # A GitHub username/org login: alphanumeric or single hyphens, 1-39 chars. Used
@@ -791,6 +896,7 @@ async def fetch_app_contributors(url: str, *, refresh: bool = False) -> list[dic
         return []
     key = f"{ref.host}/{ref.owner}/{ref.repo}"
     async with _contributors_lock:
+        _prune_fetch_state_from_other_loops(asyncio.get_running_loop())
         cached = _contributors_cache.get(key)
         if not refresh and cached and time.monotonic() - cached[0] < _CONTRIBUTORS_TTL_SECS:
             return cached[1]
@@ -801,7 +907,62 @@ async def fetch_app_contributors(url: str, *, refresh: bool = False) -> list[dic
             task.add_done_callback(lambda done: _finish_inflight(_contributors_inflight, key, done))
     # Shield the shared fetch so one disconnected browser cannot cancel work
     # another concurrent view is still awaiting for the same repo.
-    return await asyncio.shield(task)
+    with runner._cli_needed_notice(ref.provider, "contributors"):
+        return await asyncio.shield(task)
+
+
+# Issue search (``POST /api/source/issues``), by query key.
+# ``issue_search`` validates and fetches; the redaction, byte cap and cache that
+# every other source read gets live here with theirs.
+_SEARCH_CACHE: dict[str, _CacheEntry] = {}
+_SEARCH_CACHE_MAX_BYTES = 8 * 1024 * 1024
+
+
+async def search_issues(
+    key: str,
+    fetch: Callable[[], Awaitable[dict[str, Any]]],
+    project: Callable[[dict[str, Any]], dict[str, Any]],
+    finish: Callable[[dict[str, Any]], dict[str, Any]],
+    *,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Answer one validated issue search from the cache or one *fetch*.
+
+    *key* identifies the normalized query. The provider's rows are redacted
+    BEFORE *project* reshapes them (a PEM key is only recognised across its
+    newlines). *project* strips markdown but keeps line breaks, and that list is
+    redacted again (the strip can join pieces into a secret), still whole and
+    newline-preserving. Only then does *finish* flatten and cut each excerpt,
+    which joins nothing, and the result is byte-capped before it is cached or
+    returned.
+    """
+    cached = _SEARCH_CACHE.get(key)
+    if not refresh and cached and time.monotonic() - cached.stored_at < _CACHE_TTL_SECS:
+        return cached.payload
+    # shortcut: concurrent identical searches each read the provider (no
+    # in-flight sharing like fetch_issue); add it if list reads get hot.
+    rows = sanitize._redact_provider_data(await fetch())
+    if not isinstance(rows, dict):
+        raise SourceProviderError("provider returned an invalid issue list")
+    data = sanitize._redact_provider_data(project(rows))
+    if not isinstance(data, dict):
+        raise SourceProviderError("provider returned an invalid issue list")
+    data = finish(data)
+    size = sanitize._payload_size_bytes(data)
+    if size > sanitize._MAX_PAYLOAD_BYTES:
+        raise SourceProviderError("provider issue list was too large")
+    now = time.monotonic()
+    for stale in [
+        k for k, entry in _SEARCH_CACHE.items() if now - entry.stored_at >= _CACHE_TTL_SECS
+    ]:
+        del _SEARCH_CACHE[stale]
+    _SEARCH_CACHE[key] = _CacheEntry(now, size, data)
+    while (
+        len(_SEARCH_CACHE) > _CACHE_MAX_ENTRIES
+        or sum(entry.size_bytes for entry in _SEARCH_CACHE.values()) > _SEARCH_CACHE_MAX_BYTES
+    ):
+        del _SEARCH_CACHE[min(_SEARCH_CACHE, key=lambda k: _SEARCH_CACHE[k].stored_at)]
+    return data
 
 
 async def _invalidate_full_payload_cache(url: str) -> None:

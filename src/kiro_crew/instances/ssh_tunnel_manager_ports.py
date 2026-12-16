@@ -35,7 +35,7 @@ from kiro_crew.instances.ssh_tunnel_manager_child_text import (
     _build_ssm_tunnel_argv,
 )
 from kiro_crew.instances.ssh_tunnel_manager_transport import _TransportParams
-from kiro_crew.instances.token_mint import ssh_spawn_argv_env
+from kiro_crew.instances.token_mint import ssh_spawn_argv_env, under_group_leader
 from kiro_crew.sel import _HMAC_KEY_MIN_BYTES as _SEL_HMAC_KEY_MIN_BYTES
 from kiro_crew.sel import sel, sel_hmac_key_path
 
@@ -71,10 +71,12 @@ def _reclaim_identity_key() -> bytes | None:
     """Derive the forwarder-identity signing subkey, or ``None`` when absent.
 
     Anchored on the SEL trust root (``sel_hmac_key_path()``), which only the
-    gateway creates and which sits on the sensitive-path deny list — an agent
-    can neither read nor replace it, which is the entire point: a signature
-    under this key is a claim only the GATEWAY can have made. Never creates
-    the key (a first-touch race would mint a root the SEL then distrusts);
+    gateway creates and which sits on the sensitive-path deny list, so the
+    agent's file tools can neither read nor replace it: a signature under
+    this key is meant as a claim only the GATEWAY can have made. The leaf is
+    ``VISIBLE`` inside the sandbox, though, so a sandboxed shell can read it;
+    that is the residual ``AGENTS.md`` carries. Never creates the key (a
+    first-touch race would mint a root the SEL then distrusts);
     when it cannot be read the reclaim protocol degrades to "never reclaim"
     (fail closed) rather than trusting unsigned registry state.
     """
@@ -194,11 +196,12 @@ def _verify_and_reclaim_forwarder(
     reaped by SIGKILL time, the group cannot be re-addressed through the
     existing pid-keyed helpers; the TERM broadcast has already reached every
     member, and a member that ignores it keeps the port — reported truthfully
-    as not reclaimed (the port stays excluded from allocation). The ssh child
-    is spawned WITHOUT a new group: after a gateway hard-kill it sits in the
-    DEAD gateway's process group, where a group signal could hit unrelated
-    survivors — so it gets a pid-scoped signal only, which suffices because
-    ``ssh -N`` holds the forward itself and spawns no descendants of its own.
+    as not reclaimed (the port stays excluded from allocation). An ssh orphan
+    gets a pid-scoped signal only: one left by an older gateway was spawned
+    WITHOUT a new group and sits in the DEAD gateway's process group, where a
+    group signal could hit unrelated survivors. That still frees the port,
+    because ``ssh -N`` holds the forward itself, and ssh hangs up its
+    ``ProxyCommand`` when it exits on the signal.
 
     Returns one of: ``"reclaimed"`` (identity confirmed, process/group gone,
     port released), ``"identity_mismatch"`` (nothing was ever signalled),
@@ -237,7 +240,13 @@ def _verify_and_reclaim_forwarder(
         # reclaim's audited outcome.
         return not _alive() and _is_addr_free(port, "127.0.0.1")
 
+    leader_group: int | None = None
+
     def _deliver(sig: int) -> None:
+        if leader_group is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError, ValueError):
+                platform_compat.kill_process_group(leader_group, sig)
+            return
         if tree and _SshTunnel._signal_group(pid, sig):
             return
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError, ValueError):
@@ -275,6 +284,17 @@ def _verify_and_reclaim_forwarder(
         return "windows_group_unsupported"
     if not _identity_holds():
         return "identity_mismatch"
+    # An ssh forwarder this gateway spawned leads its own group: the group
+    # leader shell (token_mint.under_group_leader) with ssh and its ProxyCommand
+    # under it. The pid was just verified and is alive, so the group id is still
+    # its own, and the group is signalled whole: a pid-scoped SIGKILL would end
+    # the leader alone and leave ssh holding the port. One spawned without a
+    # group of its own (an older gateway's) keeps the pid-scoped signal above.
+    # The group is addressed by the id read here, never resolved from the pid at
+    # signal time: a pid reused in between would resolve to its new owner's group.
+    if not tree and platform_compat.IS_POSIX and platform_compat.pgroup_of(pid) == pid:
+        tree = True
+        leader_group = pid
     _deliver(platform_compat.SIGTERM)
     if _wait_gone(_RECLAIM_TERM_GRACE_SECS):
         _audit("sigterm")
@@ -342,7 +362,7 @@ async def _forwarder_identity_hints(
     """
     forwarder_pid = tunnel.pid or _NO_FORWARDER_PID
     # The port the forwarder actually bound, which for a rebuild can differ
-    # from the one connect() first allocated (see _recover).
+    # from the one connect() first allocated (see _recover_tiers).
     local_port = tunnel.status.local_port
     forwarder_start = ""
     forwarder_sig = ""
@@ -556,12 +576,14 @@ async def _reclaim_orphan_forwarder(
     itself is agent-writable, so a recorded claim is honored only when it
     AUTHENTICATES: the record must carry the gateway's own MAC over
     (instance id, pid, start time, port), computed at spawn under a key
-    derived from the SEL trust root — which an agent can neither read nor
-    replace — so a record written or re-pointed by anything but this
-    gateway fails verification outright. Behind the MAC, defense in depth
-    from kernel-owned facts: the candidate must be a genuine ORPHAN — not
-    a pid this manager currently supervises, and whose spawning gateway is
-    gone (:func:`_forwarder_orphan_state`: reparented to init on POSIX; on
+    derived from the SEL trust root — which the agent's file tools can
+    neither read nor replace (a sandboxed shell can read it: see
+    :func:`_reclaim_identity_key`) — so a record written or re-pointed by
+    anything but a holder of that key fails verification outright. Behind
+    the MAC, defense in depth from kernel-owned facts: the candidate must be
+    a genuine ORPHAN — not a pid this manager currently supervises, and
+    whose spawning gateway is gone (:func:`_forwarder_orphan_state`:
+    reparented to init on POSIX; on
     Windows, a recorded parent that is dead or was replaced by a later
     process), which no live gateway's forwarder is. Then the
     recorded pid is trusted only behind a STRICT identity check, both
@@ -620,12 +642,12 @@ async def _reclaim_orphan_forwarder(
         return
     # The registry is agent-writable state, so its identity claims are
     # UNTRUSTED until authenticated: the record must carry the MAC this
-    # gateway (and only this gateway — the key derives from the SEL trust
-    # root, which sits on the sensitive-path deny list) computed when it
-    # spawned the child. A record an agent wrote, edited, or re-pointed at
-    # someone else's process fails verification and is refused before any
-    # process attribute is even read. Key unreadable -> refuse (never
-    # trust unsigned state).
+    # gateway computed when it spawned the child (the key derives from the
+    # SEL trust root, which the file tools' sensitive-path deny list refuses;
+    # a sandboxed shell can read it, see ``_reclaim_identity_key``). A record
+    # an agent wrote, edited, or re-pointed at someone else's process fails
+    # verification and is refused before any process attribute is even read.
+    # Key unreadable -> refuse (never trust unsigned state).
     key = await asyncio.to_thread(_reclaim_identity_key)
     if key is None:
         return
@@ -694,7 +716,7 @@ async def _reclaim_orphan_forwarder(
         # the builder returns: an element-exact compare against the bare
         # head reads every genuine orphan as "not our child" and leaks it.
         # Off the loop, because resolving the head scans PATH.
-        expected, _env = await asyncio.to_thread(
+        ssh_argv, _env = await asyncio.to_thread(
             ssh_spawn_argv_env,
             _build_ssh_tunnel_argv(
                 params.ssh_host,
@@ -708,6 +730,9 @@ async def _reclaim_orphan_forwarder(
                 compression=self._ssh_compression,
             ),
         )
+        # The recorded forwarder is the leader shell the tunnel spawned ssh
+        # under, so its command line is the wrapped one.
+        expected = under_group_leader(ssh_argv)
     outcome = await asyncio.to_thread(
         _verify_and_reclaim_forwarder,
         pid,
@@ -718,6 +743,24 @@ async def _reclaim_orphan_forwarder(
         f"instance={inst.id} pid={pid} port={port} transport={params.method}",
         argv_sig,
     )
+    if (
+        outcome == "identity_mismatch"
+        and not argv_sig
+        and not params.forwards_over_ssm
+        and ssh_argv != expected
+    ):
+        # Fingerprint-free records can name ssh itself rather than its leader.
+        # A mismatch signals nothing, so both candidates keep the full identity guard.
+        outcome = await asyncio.to_thread(
+            _verify_and_reclaim_forwarder,
+            pid,
+            start,
+            ssh_argv,
+            port,
+            False,
+            f"instance={inst.id} pid={pid} port={port} transport={params.method}",
+            argv_sig,
+        )
     if outcome == "reclaimed":
         logger.info(
             "Reclaimed leaked %s forwarder pid %d for %s (released port %d)",

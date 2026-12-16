@@ -180,7 +180,9 @@ def _clean(t: float, **over: object) -> Sample:
 def _work(t: float, **over: object) -> Sample:
     """Corroborated WORK pressure (timeouts on two MCP servers): what cuts the
     exec cap, which never reads loop lag or free memory."""
-    base: dict[str, object] = dict(attributable_timeout_rate=0.4, slow_or_failing_keys=2)
+    base: dict[str, object] = dict(
+        attributable_timeout_rate=0.4, attributable_timeouts=2, slow_or_failing_keys=2
+    )
     base.update(over)
     return _clean(t, **base)
 
@@ -249,6 +251,7 @@ class TestActuators:
                 queued=20,
                 healthy_in_flight=running - timed_out,
                 attributable_timeout_rate=timed_out / running,
+                attributable_timeouts=timed_out,
                 slow_or_failing_keys=2,
             )
 
@@ -411,6 +414,7 @@ class TestTick:
             "fd_limit",
             "cpu_seconds",
             "cpu_clock",
+            "observed_at",
         }
 
     @pytest.mark.asyncio
@@ -617,6 +621,7 @@ class TestTick:
                 completions=changed + 1,
                 loop_lag_ms=400.0 if pressure else 5.0,
                 attributable_timeout_rate=0.4 if pressure else 0.0,
+                attributable_timeouts=2 if pressure else 0,
                 slow_or_failing_keys=2 if pressure else 0,
                 healthy_in_flight=0,
             )
@@ -813,6 +818,51 @@ class TestTick:
             ACTION_FIXED,
         ]
 
+    @pytest.mark.asyncio
+    async def test_non_congestion_runs_do_not_fire_completion_rate(self) -> None:
+        """Cancels and other non-congestion outcomes stay out of the
+        completion-rate denominator, so a batch of operator cancels is no
+        evidence that the host is not finishing its work."""
+        mgr = FakeManager(user_max=10)
+        ctl, clock = _controller(mgr)
+        await ctl.tick()
+        for i in range(5):
+            mgr._agents[f"c{i}"] = SimpleNamespace(done=True, error="cancelled", stalled=False)
+        clock.t += 5
+        d = await ctl.tick()
+        assert "completion_rate" not in d.signals, (d.signals, d.reason)
+        assert ctl._samples[-1].admitted_in_window == 0
+        assert ctl._samples[-1].completion_rate == 1.0
+
+    @pytest.mark.asyncio
+    async def test_non_congestion_runs_plus_one_slow_start_keep_the_exec_cap(self) -> None:
+        mgr = FakeManager(user_max=10)
+        ctl, clock = _controller(mgr)
+        await ctl.tick()
+        for i in range(5):
+            mgr._agents[f"p{i}"] = SimpleNamespace(
+                done=True, error="permission denied for tool x", stalled=False
+            )
+        # One slow start is a single work signal, which alone never cuts.
+        ctl.record_start(40_000.0, ok=True)
+        clock.t += 5
+        d = await ctl.tick()
+        assert d.effective_exec_cap == 10, (d.effective_exec_cap, d.signals, d.reason)
+
+    @pytest.mark.asyncio
+    async def test_failed_runs_still_fire_completion_rate(self) -> None:
+        mgr = FakeManager(user_max=10)
+        ctl, clock = _controller(mgr)
+        await ctl.tick()
+        for i in range(5):
+            mgr._agents[f"t{i}"] = SimpleNamespace(
+                done=True, error="Timed out after 30 minutes", stalled=False
+            )
+        clock.t += 5
+        d = await ctl.tick()
+        assert "completion_rate" in d.signals, (d.signals, d.reason)
+        assert ctl._samples[-1].admitted_in_window == 5
+
 
 class TestRunOutcomeClassifier:
     @pytest.mark.parametrize(
@@ -885,7 +935,8 @@ class TestSubagentManagerSeam:
         mgr.spawn = MagicMock(return_value=None)  # type: ignore[method-assign]
         mgr._emit_queue_depth = MagicMock()  # type: ignore[method-assign]
         mgr._queue.append({"task": "queued work", "parent_session_key": "p", "batch_id": ""})
-        mgr.set_effective_cap(3)
+        assert mgr.set_effective_cap(3) == 3
+        assert list(mgr._queue) == []
         mgr.spawn.assert_called_once()
         assert mgr.spawn.call_args.kwargs["_from_queue"] is True
 
@@ -1016,6 +1067,7 @@ class TestVisibilityAndConfig:
         # Loop lag alone cuts nothing on the exec track.
         await ctl.tick(loop_lag_ms=400.0)
         assert mgr.effective == 9
+        assert ctl.state()["exec_pressure_age_secs"] is None
         # Starts timing out on two MCP servers cut it: 9 -> 5.
         clock.advance(31.0)
         for key in ("srv-a", "srv-b"):
@@ -1026,6 +1078,8 @@ class TestVisibilityAndConfig:
         await ctl.tick()
         state = ctl.state()
         assert state["last_cut"]["age_secs"] == 10.0
+        assert 0.0 <= state["exec_pressure_age_secs"] <= 10.0
+        assert "last_exec_pressure_t" not in state
         joined = "\n".join(rs.adaptive_summary_lines(state))
         assert "Execution cap: 5/9" in joined
         assert "Last pressure cut: decrease 10s ago (corroborated pressure: " in joined

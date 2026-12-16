@@ -106,6 +106,13 @@ let dragSafetyTimer = null;
 let dragOffsetX = 0;
 let dragOffsetY = 0;
 
+/**
+ * Whether the display overlays are hidden from screen capture: the desktop
+ * app's pet content-protection setting (pet-content-protection.js), on by
+ * default. The hidden brain window draws nothing and stays protected either way.
+ */
+let overlayContentProtection = true;
+
 let baseUrl = "";
 let credential = "";
 // True when the accepted credential rides the shared session cookie rather than
@@ -261,11 +268,31 @@ function findNearestDisplay(sx, sy) {
   return best;
 }
 
-/** Clamp a local position: the avatar may hang half off left/right, never off top/bottom. */
+/** Clamp a local position: the avatar may hang half off left/right, never off top/bottom.
+ *  Both the position and `bounds`' size are in page pixels (see toPagePixels). */
 function clampLocal(localX, localY, bounds) {
   return {
     x: Math.max(-PET_W / 2, Math.min(bounds.width - PET_W / 2, localX)),
     y: Math.max(0, Math.min(bounds.height - PET_H, localY)),
+  };
+}
+
+/**
+ * A screen point relative to `bounds`' origin, and `bounds`' size, in page
+ * pixels. pet.html shares the dashboard's origin, so it renders at the
+ * dashboard's persisted per-host zoom, and the hitboxes and positions the
+ * renderer trades are CSS pixels of `zoom` DIP each. Every overlay loads that
+ * origin, so the active one's zoom, read per call to follow a live change,
+ * serves them all.
+ */
+function toPagePixels(point, bounds) {
+  const win = activeDisplayId !== null ? overlays.get(activeDisplayId) : null;
+  const zoom = win && !win.isDestroyed() ? win.webContents.getZoomFactor() : 1;
+  return {
+    x: (point.x - bounds.x) / zoom,
+    y: (point.y - bounds.y) / zoom,
+    width: bounds.width / zoom,
+    height: bounds.height / zoom,
   };
 }
 
@@ -342,13 +369,11 @@ function dragPollOnce() {
   } catch {
     return;
   }
-  const petScreenX = cursor.x - dragOffsetX;
-  const petScreenY = cursor.y - dragOffsetY;
-
   const target =
     findDisplayAtPoint(cursor.x, cursor.y) || findNearestDisplay(cursor.x, cursor.y);
-  const localX = petScreenX - target.bounds.x;
-  const localY = petScreenY - target.bounds.y;
+  const page = toPagePixels(cursor, target.bounds);
+  const localX = page.x - dragOffsetX;
+  const localY = page.y - dragOffsetY;
 
   // Crossing a screen boundary hands the avatar to the new display AT the crossing
   // point — but only if that display actually has an overlay. A display hot-plugged
@@ -364,11 +389,8 @@ function dragPollOnce() {
 
   const activeDisplay =
     screen.getAllDisplays().find((d) => d.id === activeDisplayId) || target;
-  const clamped = clampLocal(
-    petScreenX - activeDisplay.bounds.x,
-    petScreenY - activeDisplay.bounds.y,
-    activeDisplay.bounds,
-  );
+  const activePage = toPagePixels(cursor, activeDisplay.bounds);
+  const clamped = clampLocal(activePage.x - dragOffsetX, activePage.y - dragOffsetY, activePage);
   const win = overlays.get(activeDisplayId);
   if (win && !win.isDestroyed()) {
     win.webContents.send("crew-companion:drag-update", clamped.x, clamped.y);
@@ -402,11 +424,8 @@ function stopDragPolling() {
   if (cursor && activeDisplayId !== null) {
     const display = screen.getAllDisplays().find((d) => d.id === activeDisplayId);
     if (display) {
-      const clamped = clampLocal(
-        cursor.x - dragOffsetX - display.bounds.x,
-        cursor.y - dragOffsetY - display.bounds.y,
-        display.bounds,
-      );
+      const page = toPagePixels(cursor, display.bounds);
+      const clamped = clampLocal(page.x - dragOffsetX, page.y - dragOffsetY, page);
       const win = overlays.get(activeDisplayId);
       if (win && !win.isDestroyed()) {
         win.webContents.send("crew-companion:drag-ended", clamped.x, clamped.y);
@@ -466,11 +485,12 @@ function sendActiveStateTo(win, knownDisplayId = null) {
       const cursor = screen.getCursorScreenPoint();
       const display = screen.getAllDisplays().find((d) => d.id === activeDisplayId);
       if (display) {
+        const page = toPagePixels(cursor, display.bounds);
         win.webContents.send(
           "crew-companion:set-active",
           true,
-          cursor.x - dragOffsetX - display.bounds.x,
-          cursor.y - dragOffsetY - display.bounds.y,
+          page.x - dragOffsetX,
+          page.y - dragOffsetY,
           true,
         );
         sendBubbleToActive();
@@ -581,8 +601,9 @@ function createOverlayFor(display) {
   // the overlay instead of the app the user is pointing at, and a region capture
   // or recording bakes the companion into the result. A decoration must not
   // appear in the user's screenshots, screen recordings, or screen shares — the
-  // same reason computer use's cursor overlay sets NSWindowSharingNone.
-  win.setContentProtection(true);
+  // same reason computer use's cursor overlay sets NSWindowSharingNone. The user
+  // can turn it off: some macOS display setups do not draw such a window at all.
+  win.setContentProtection(overlayContentProtection);
   // Follow the user across spaces and over full-screen apps — a companion that
   // vanished when you switched desktops would not be company.
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -780,6 +801,14 @@ function petWindowCount() {
   return n;
 }
 
+/** Apply the content-protection setting to the open overlays and every later one. */
+function setOverlayContentProtection(on) {
+  overlayContentProtection = on !== false;
+  for (const win of overlays.values()) {
+    if (win && !win.isDestroyed()) win.setContentProtection(overlayContentProtection);
+  }
+}
+
 /**
  * Send a message to every companion overlay.
  *
@@ -851,17 +880,15 @@ function setWindowMenuHitbox(win, rect) {
 /**
  * Decide one overlay's click-through state from a SCREEN cursor point and apply it.
  *
- * Converts the cursor to overlay-local coordinates using the window's OWN bounds —
+ * Converts the cursor to overlay-local page pixels using the window's OWN bounds:
  * ground truth versus display.bounds, which can drift with the macOS menu bar or a
  * display rearrangement. Toggles ignore-mouse only when it actually changes.
  * Returns the ignore state applied.
  */
 function refreshOverlayInput(win, cursor) {
   if (!win || win.isDestroyed()) return true;
-  const b = win.getBounds();
-  const localX = cursor.x - b.x;
-  const localY = cursor.y - b.y;
-  const shouldIgnore = !cursorHitsWindow(hitboxes.get(win), localX, localY);
+  const page = toPagePixels(cursor, win.getBounds());
+  const shouldIgnore = !cursorHitsWindow(hitboxes.get(win), page.x, page.y);
   if (lastIgnore.get(win) !== shouldIgnore) {
     lastIgnore.set(win, shouldIgnore);
     win.setIgnoreMouseEvents(shouldIgnore, { forward: true });
@@ -1059,6 +1086,7 @@ module.exports = {
   closePetWindow,
   petWindowCount,
   rearmBlankedCompanionWindows,
+  setOverlayContentProtection,
   setOverlayLogger,
   setOverlayTarget,
   registerOverlayIpc,

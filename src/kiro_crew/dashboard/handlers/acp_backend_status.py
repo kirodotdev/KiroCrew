@@ -5,7 +5,7 @@ One row per backend id in ``acp_backends.ACP_BACKENDS_KNOWN``, sorted by
 switch lists all of them and must be able to say which is which, so an
 unservable backend needs a row rather than silent absence.
 
-Four facts per row, from four owners that must not be conflated:
+Five facts per row, from five owners that must not be conflated:
 
 * ``selectable`` -- build capability AND deployment policy, read from
   ``handlers.core._selectable_acp_backends()``. That helper is already the
@@ -19,6 +19,10 @@ Four facts per row, from four owners that must not be conflated:
   Reached through the SDK rather than the ACP layer directly: this handler is
   application code, and ``scripts/check_agent_sdk_boundary.py`` is what keeps
   that true.
+* ``sandbox_refusal`` -- whether a session start would refuse the harness on THIS
+  host, from the launch's own predicate (``agent_sdk.tool_gate``). A harness the
+  build serves and policy permits can still be one this host cannot sandbox, and
+  the panel must not offer a switch every session then refuses.
 * ``auth`` -- how the harness signs in, projected from its one declaration in
   ``agent_sdk.host_auth``. Installed and signed-in are different questions with
   different remedies, and a panel that only had ``installed`` could show a green
@@ -174,12 +178,11 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         INSTALLED,
         MISSING,
         card_payload,
-        declaration_for,
         signs_in_separately,
     )
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_INDEPENDENT_SETUP
+    from kiro_crew.agent_sdk.host_auth import sign_in_remedy
 
-    auth = declaration_for(state.backend)
     return {
         # The config-file spelling, so a row id is exactly what the panel PATCHes
         # into ``agent.acp_backend`` (Kiro CLI is ``"kiro"``, never ``""``).
@@ -195,6 +198,12 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
             list(state.missing_components) if state.installed == MISSING else []
         ),
         "install_command": state.install_command,
+        # Text for an install no one command performs; MISSING-only, never copyable.
+        "install_instructions": state.install_instructions if state.installed == MISSING else "",
+        # The release a resolving binary runs when it is not the verified one
+        # (``BackendInstallState.found_version``); MISSING-only, like the
+        # components it explains, so the panel shows "Wrong version" for it.
+        "found_version": state.found_version if state.installed == MISSING else "",
         # Clamped to a MISSING-free verdict for the same reason as
         # ``missing_components`` above: "installed but the running gateway
         # cannot use it yet" is only meaningful once the components are
@@ -202,6 +211,9 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         "restart_required": (
             bool(state.restart_required) if state.installed == INSTALLED else False
         ),
+        # Apart from ``selectable``, which HIDES a row: a refused harness is shown
+        # with its reason and a dead Use button.
+        "sandbox_refusal": _sandbox_refusal(state.backend),
         # ``sign_in_remedy`` is rendered VERBATIM by the panel and is
         # deliberately untranslated. A per-harness sign-in string that went
         # through i18n would be a per-harness edit to thirteen locale files
@@ -214,7 +226,7 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         # identifier has no frontend reader and is not sent -- a field can
         # return with its first consumer.
         "auth": {
-            "sign_in_remedy": auth.sign_in_remedy,
+            "sign_in_remedy": sign_in_remedy(state.backend),
             "signs_in_separately": signs_in_separately(state.backend),
         },
         # The card. Every line is keyed by a machine id whose LABEL is the
@@ -224,6 +236,34 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         # harness costs no locale edit while a new LINE costs thirteen.
         **card_payload(state.backend),
     }
+
+
+def _sandbox_refusal(backend: str) -> str:
+    """Whose fix it is that a session start refuses *backend* here, or ``""``.
+
+    The launch's own predicate (``tool_gate.sandbox_floor_refusal``) at the tier a
+    session of *backend* starts at (``agent.sandbox`` raised to its
+    ``agent.harness_sandbox`` floor), so the row cannot disagree with a session start. ``"setting"``
+    when the host has a sandbox backend that ``agent.sandbox`` leaves off, ``"host"``
+    when it has none: the split first-run setup makes (``sandbox_facts`` in
+    ``kiro_prerequisite_service``), because the remedies are opposite. ``"platform"``
+    on native Windows for a harness the Windows harness mask does not run: no host
+    or setting change there can start it.
+    """
+    from kiro_crew import platform_compat, sandbox
+    from kiro_crew.agent_sdk.tool_gate import (
+        WINDOWS_MASK_STATE_FOLDERS,
+        configured_harness_sandbox_mode,
+        sandbox_floor_refusal,
+    )
+
+    if not sandbox_floor_refusal(backend, configured_harness_sandbox_mode(backend)):
+        return ""
+    if sandbox.detect_backend() != "none":
+        return "setting"
+    if platform_compat.IS_WINDOWS and backend not in WINDOWS_MASK_STATE_FOLDERS:
+        return "platform"
+    return "host"
 
 
 def _snapshot() -> List[Dict[str, Any]]:
@@ -263,7 +303,82 @@ async def api_acp_backend_status(request: web.Request) -> web.Response:
     if denial is not None:
         return denial
     backends = await asyncio.to_thread(_snapshot)
-    return web.json_response({"backends": backends})
+    runs_on_kas = await asyncio.to_thread(_kiro_selection_runs_on_kas)
+    cli_runs_on_kas = await asyncio.to_thread(_kiro_cli_runs_on_kas)
+    crewmates = await asyncio.to_thread(_crewmate_harness)
+    # ``kiro_selection_runs_on_kas``: the stored pick is Kiro CLI and sessions run it
+    # on KAS (``agent_sdk.backends.KIRO_SELECTION_BACKEND``). The panel offers the
+    # one-click save of KAS on it, so the setting says what runs.
+    # ``kiro_cli_runs_on_kas``: a Kiro CLI pick would run on KAS here, whatever is
+    # stored, so while KAS runs the panel offers no switch to Kiro CLI.
+    # ``crewmate_harness``: what a Crew bot with no pin of its own runs on, and which
+    # setting decided it (``crewmate_harness.inherited_harness_source``), plus the
+    # Bots kept on KAS by their own settings and whether the Bots on KAS cannot
+    # start for want of Kiro Crew's sign-in.
+    body: Dict[str, Any] = {
+        "backends": backends,
+        "kiro_selection_runs_on_kas": runs_on_kas,
+        "kiro_cli_runs_on_kas": cli_runs_on_kas,
+    }
+    if crewmates is not None:
+        body["crewmate_harness"] = crewmates
+    return web.json_response(body)
+
+
+def _crewmate_harness() -> Dict[str, Any] | None:
+    """BLOCKING. ``None`` on any failure: the readout is optional, the panel is not.
+
+    Beside the harness and its source: the Bots with no pin that their own settings
+    keep on KAS (``kept_on_kas``), which the line names; and whether a Bot on KAS
+    cannot start for want of Kiro Crew's sign-in (``bots_need_sign_in``): the stored
+    one lapsed (``kas_bundle.crew_sign_in_lapsed``), or its own route has none
+    (``kas_bundle.bundle_route_lacks_sign_in``). False when unknown.
+    """
+    try:
+        from kiro_crew.agent_sdk import kas_bundle
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.crewmate_harness import (
+            bots_kept_on_kas,
+            inherited_harness_source,
+            kas_bot_route_pins,
+        )
+
+        config = KiroCrewConfig.load()
+        readout: Dict[str, Any] = inherited_harness_source(config).as_dict()
+        readout["kept_on_kas"] = bots_kept_on_kas(config)
+        # Each Bot's start is routed by its own pin (``kas_route`` rule 2), so each
+        # distinct pin of a Bot on KAS is asked once.
+        pins = kas_bot_route_pins(config)
+        readout["bots_need_sign_in"] = bool(pins) and (
+            kas_bundle.crew_sign_in_lapsed()
+            or any(kas_bundle.bundle_route_lacks_sign_in(pin) for pin in sorted(pins))
+        )
+        return readout
+    except Exception:
+        logger.debug("could not read the Crew bot harness", exc_info=True)
+        return None
+
+
+def _kiro_selection_runs_on_kas() -> bool:
+    """BLOCKING. ``False`` on any failure: the offer is optional, the panel is not."""
+    try:
+        from kiro_crew.kiro_on_kas_notice import kiro_selection_runs_on_kas
+
+        return kiro_selection_runs_on_kas()
+    except Exception:
+        logger.debug("could not read whether Kiro CLI runs on KAS", exc_info=True)
+        return False
+
+
+def _kiro_cli_runs_on_kas() -> bool:
+    """BLOCKING. ``False`` on any failure: the Kiro CLI row then offers its switch."""
+    try:
+        from kiro_crew.kiro_on_kas_notice import kiro_cli_runs_on_kas
+
+        return kiro_cli_runs_on_kas()
+    except Exception:
+        logger.debug("could not read whether a Kiro CLI pick would run on KAS", exc_info=True)
+        return False
 
 
 async def api_acp_backend_recheck(request: web.Request) -> web.Response:

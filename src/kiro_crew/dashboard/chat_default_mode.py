@@ -1,0 +1,108 @@
+"""The start mode of a plain chat the owner opens from the dashboard.
+
+``dashboard.default_approval_mode`` (``normal``, ``trust_reads`` or ``trust``) is the mode the
+owner chose ahead of time for the plain chats they start with New chat. The create
+route (``chat_api/slot_create.py``) calls :func:`seed_new_chat` once, on a slot it
+just minted, before the slot's first frame, and only when the create asks for it
+(``start_mode_default: true``): the browser sends that from the person's own New
+chat entry points (``createSlot``'s ``startModeDefault``, implied by
+``crewModeDefault``), so an app page's create through the same client never gets it. The mode goes through
+:func:`slot_approval_seed.seed_slot_approval`, the seed a crewmate's thread and a
+Slack code channel take, never through ``apply_approval_mode``: that is a person's
+press, and its Reads ends a declared YOLO grant, which opening a chat must not do.
+So the seed clamps to the ``approval_modes`` policy, leaves YOLO alone, and writes
+the ``mode_change:<mode>`` SEL record under :data:`SEED_CALLER`. A Trust start marks
+``_trust_owner_set``: the owner chose it for their own chats, so it answers override
+cards as the owner's own Trust press does, and no other creation path gets it.
+
+Only the machine owner's own create gets it. A Shared Crew teammate, an app, a cron,
+an agent's internal call, a crewmate's chat (its Profile seeds it at the first turn,
+and a seed never replaces a posture the slot already holds) and every create the
+route reports as not plain keep how they start today. See
+``docs/request-for-change/rfc-default-approval-mode.md`` section 3.2.
+
+A create may also name its own start mode (``start_mode``: ``trust_reads`` or ``trust``),
+which ``kirocrew chat --headless --approval-mode trust`` sends. It takes the same gate, clamp
+and seed in place of the stored mode, and, being the caller's choice for this one chat,
+it also reaches a crewmate's chat.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+#: The SEL caller of a default's seed, so an audit tells a default from a pick.
+SEED_CALLER = "chat_default_mode"
+
+
+def configured_mode(cfg: Any) -> str:
+    """The stored start mode; a missing, unknown or mistyped value reads as ``normal``."""
+    from kiro_crew.config.sections import DEFAULT_APPROVAL_MODES
+
+    dashboard = getattr(cfg, "dashboard", None)
+    mode = getattr(dashboard, "default_approval_mode", "normal")
+    return mode if isinstance(mode, str) and mode in DEFAULT_APPROVAL_MODES else "normal"
+
+
+def _owner_browser_request(request: Any) -> bool:
+    """The machine owner's own dashboard session: no teammate, app or internal caller."""
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+
+    return (
+        request.headers.get("X-Internal-Secret") is None
+        and request.get("internal_auth") is not True
+        and is_host_owner_dashboard_request(request)
+    )
+
+
+async def seed_new_chat(
+    state: Any, request: Any, slot: Any, cfg: Any, execution: Any, requested: Any = None
+) -> str:
+    """Put the owner's just-created plain chat *slot* on the stored start mode.
+
+    *execution* is the selection the create just recorded. *requested* is the create's
+    own ``start_mode`` as sent; when set it replaces the stored mode, and a value that
+    is not ``trust_reads`` or ``trust`` seeds nothing. Returns ``"policy"`` when the
+    ``approval_modes`` ceiling holds the chat below the mode, else ``""``. Never
+    raises: a failed seed leaves the chat on Normal and the create stands.
+    """
+    mode = requested if requested else configured_mode(cfg)
+    if mode not in ("trust_reads", "trust") or not _owner_browser_request(request):
+        return ""
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+    if relayed_by_pane(request) and (requested or mode == "trust"):
+        # A pane relayed for a capability holder may give no standing grant
+        # (instance_pane_marker), and a Trust start is one; nor does a pane ever name a
+        # start mode of its own (it cannot pick one): the chat stays on Normal.
+        return ""
+    try:
+        from kiro_crew.dashboard.crewmate_approval import crewmate_name_for
+
+        if not requested and crewmate_name_for(cfg, execution):
+            return ""
+        from kiro_crew.approval_mode_policy import (
+            clamp_session_mode,
+            ensure_resolved,
+            verdict_pending,
+        )
+
+        if verdict_pending():
+            # A ceiling is being installed: its passing deny is not the answer.
+            await asyncio.to_thread(ensure_resolved)
+            if state._slots.get(slot.key) is not slot:
+                return ""
+        if clamp_session_mode(mode) != mode:
+            return "policy"
+        from kiro_crew.dashboard.slot_approval_seed import seed_slot_approval
+
+        # Only the owner's own browser create reaches here (checked above), so a Trust
+        # start is the owner's own choice and answers override cards like a press.
+        seed_slot_approval(state, slot, mode, caller=SEED_CALLER, owner_set=True)
+    except Exception:
+        logger.warning("Could not seed the start mode of new chat %s", slot.key, exc_info=True)
+    return ""

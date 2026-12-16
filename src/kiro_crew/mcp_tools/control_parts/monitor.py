@@ -20,12 +20,11 @@ from typing import Any
 
 from kiro_crew import autonudge, mcp_core
 from kiro_crew.autonudge_judge import screen_phrase
+from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.mcp_tools._limits import (
-    _MONITOR_DEFAULT_MAX_CYCLES,
-    _MONITOR_DEFAULT_MAX_RUNTIME_SECS,
-)
+from kiro_crew.mcp_tools._limits import _MONITOR_DEFAULT_MAX_CYCLES
 from kiro_crew.mcp_tools.control_parts.directive import _emit_directive
+from kiro_crew.monitoring.also_wake import ALSO_WAKE_KIND_REFUSAL, ALSO_WAKE_KINDS
 from kiro_crew.monitoring.limits import runtime_ceiling_secs
 from kiro_crew.monitoring.models import (
     DEFAULT_MONITOR_AGENT_TURNS,
@@ -78,7 +77,7 @@ def autonudge_stop(name: str, args: dict[str, Any]) -> str:
         )
     return _emit_directive(
         "autonudge_stop",
-        {"reason": args.get("reason", "").strip()},
+        {"reason": str(args.get("reason") or "").strip()},
         # NOT a confirmation, and worded so a model cannot read it as one: this
         # tool resolves no session, so it cannot know whether a loop is bound
         # here. The consumer applies the stop and records the real outcome —
@@ -87,7 +86,9 @@ def autonudge_stop(name: str, args: dict[str, Any]) -> str:
         # acting on an unverified claim.
         "Stop REQUESTED for this session's auto-nudge loop. This is not "
         "confirmation that a loop was found or stopped; the applied outcome is "
-        "recorded separately and may report that nothing was stopped.",
+        "recorded separately and may report that nothing was stopped. In a Bot's "
+        "chat or a Bot's worker session that outcome arrives as an [Automation "
+        "notice] message that starts a new turn.",
     )
 
 
@@ -114,27 +115,18 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
     if not message:
         return "monitor_start: message must not be empty."
     interval_secs = int(args.get("interval_secs") or 300)
-    # Default to bounded cycle and runtime caps. A loop without either bound
-    # only ever stops when the model volunteers an autonudge_stop, and observed
-    # loop stores show that is not reliable.
+    # The cycle cap is set once the gate is known, below. The runtime defaults to
+    # the operator's ceiling (``monitoring.max_runtime_secs``, 7 days as shipped):
+    # the one runaway backstop for a loop whose caller chose no budget.
     raw_max = args.get("max_cycles")
-    max_cycles = _MONITOR_DEFAULT_MAX_CYCLES if raw_max is None else int(raw_max)
-    # The runtime budget is bounded by default alongside the cycle cap, so a
-    # quiet or slow loop cannot survive indefinitely without a fresh decision.
-    # An omitted budget takes the default capped to the operator ceiling, so a
-    # ceiling below the default never refuses a value the caller did not send.
-    max_runtime_secs = int(
-        args.get("max_runtime_secs")
-        or min(_MONITOR_DEFAULT_MAX_RUNTIME_SECS, runtime_ceiling_secs())
-    )
-    # The one escape from gating, and deliberately an opt-OUT. An opt-IN is what
-    # An opt-out is used rather than opt-in: an opt-in default gates everything
-    # and releases nothing (every opt-in mechanism sees zero adoption because
-    # the default never moves), while this releases the minority of loops whose
-    # duty is to act WHILE the subject is quiet (refresh a heartbeat, chase a
-    # silent reviewer, rebase onto a moving base). Those loops otherwise have no
-    # control but the wording of their own instruction, which is a fragile
-    # thing to key a cadence on.
+    max_runtime_secs = int(args.get("max_runtime_secs") or runtime_ceiling_secs())
+    # The one escape from gating, and deliberately an opt-OUT: ``gate`` defaults
+    # to on, and ``gate: false`` is for the minority of loops whose duty is to act
+    # WHILE the subject is quiet (refresh a heartbeat, chase a silent reviewer,
+    # rebase onto a moving base), which otherwise have no control but the wording
+    # of their own instruction, a fragile thing to key a cadence on. An opt-in
+    # would leave ungated every loop whose caller never asked, and callers leave
+    # a default in place.
     gate = args.get("gate")
     gate = True if gate is None else bool(gate)
     # Infer from the message AS IT WILL BE STORED. The authorizer redacts
@@ -195,6 +187,22 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
         if (gate or watch)
         else None
     )
+    # No cap by default on a GATED loop: a quiet tick costs no turn, the gate's own
+    # quiet floor bounds silence, and the model ends the loop itself by checking live
+    # state, sending one final report, then stopping it. A loop that re-injects every
+    # interval (``gate=false``, or no subject to observe) keeps the default cap.
+    if raw_max is not None:
+        max_cycles = int(raw_max)
+    else:
+        max_cycles = 0 if gated is not None else _MONITOR_DEFAULT_MAX_CYCLES
+    # A work-ledger patrol takes no bound or cadence from the model at all: the one
+    # patrol interval, no cycle cap, and the runtime ceiling as its one backstop
+    # (rfc-permanent-patrol.md), so a self-armed patrol matches the default one.
+    if watch == "work-ledger":
+        from kiro_crew.conductor_patrol import PATROL_INTERVAL_SECS
+
+        interval_secs = PATROL_INTERVAL_SECS
+        max_cycles, max_runtime_secs = 0, runtime_ceiling_secs()
     # Before the payload is built, so the emitted dict is byte-identical to what
     # it was (its shape is asserted by exact equality in the contract test) and a
     # certain refusal is reported instead of acknowledged.
@@ -216,6 +224,12 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
     # absent and empty agree there.
     if watch:
         payload["watch"] = watch
+    # CONDITIONAL, like ``watch``: set only when the default cap was chosen because
+    # this run saw no subject. The gateway's replay of this handler skips the session
+    # log, so a bare ``PR <n>`` it cannot resolve lands here; the applier re-reads the
+    # log off-loop and drops the cap if the loop is gated after all.
+    if raw_max is None and gate and gated is None:
+        payload["max_cycles_default"] = True
     # CONDITIONAL for the reason ``banner`` is: a caller that arms no judge must see
     # the payload shape it saw before, which the contract test asserts by exact
     # equality. The applier reads it with ``.get``, so absent and empty agree there.
@@ -227,8 +241,7 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
     # still fail to form a valid monitor, so a second evaluation could claim a
     # gate the loop never got -- and a disclosure that can be wrong is worse than
     # none. Without any disclosure the ack promises a plain re-injection "every
-    # {interval}s", which for a gated loop is untrue, and this whole change
-    # exists because a cadence change nobody could see had no effect.
+    # {interval}s", which for a gated loop is untrue.
     return _emit_directive(
         "monitor_start",
         payload,
@@ -252,15 +265,20 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
                 if max_runtime_secs
                 else ""
             )
-            + ". End your turn now. Arming happens when this turn's result is "
+            + "."
+            + ("" if gated is not None else " " + ungated_cost_phrase())
+            + " Reply with one line saying the watch was requested, then end your "
+            "turn. Arming happens when this turn's result is "
             "processed, so this ack cannot confirm it; the outcome is reported "
             'as a transcript notice on this session — "Automation loop armed: '
             'loop <id> … next wake …" or "Automation loop NOT armed: <reason> '
             "[status N]\" — and the applier's own result replaces this text in "
             "the transcript. If the notice says NOT armed, read the reason "
             "before trying again. Only a live dashboard/Slack/Discord/Webex "
-            "session can host a loop. Call autonudge_stop when "
-            "the exit condition is met; hitting the cap is a runaway backstop, "
+            "session can host a loop. Once live state meets the exit condition, send "
+            "ONE final report, then monitor_stop (or autonudge_stop) in a later "
+            "step; a spent bound is "
+            "a backstop, "
             "not a finish. From dashboard, Slack, or Discord, use monitor_update "
             "if the instruction goes stale; on Webex, stop this loop and create "
             "a new finite one instead."
@@ -286,7 +304,9 @@ def _monitor_context_refusal(
     return f"Error: {message}"
 
 
-def _arming_preflight_refusal(tool_name: str, session_key: str) -> str:
+def _arming_preflight_refusal(
+    tool_name: str, session_key: str, *, also_wake_on: bool = False
+) -> str:
     """Refuse IN BAND when the turn boundary is certain to refuse this call.
 
     Two causes are certain from one reading: the session cannot host a loop at
@@ -321,7 +341,11 @@ def _arming_preflight_refusal(tool_name: str, session_key: str) -> str:
 
     The retained-stop half covers the STRUCTURED record, the only one the endpoint
     reports an outcome for. A paused legacy timer loop reads as ``autonudge_loop`` with no outcome
-    and is left to the existing create-only refusal.
+    and is left to the existing create-only refusal, except one the gateway loaded held
+    (``unverified_row``), which an arm is certain to be refused on.
+
+    *also_wake_on* marks a ``monitor_update`` carrying that field, which the same
+    reading refuses on a plain loop or on a watch of another kind.
     """
     if mcp_core.directive_capture_active():
         return ""
@@ -350,8 +374,50 @@ def _arming_preflight_refusal(tool_name: str, session_key: str) -> str:
             f"time. Tell the user in this turn that {not_done}, and do NOT report "
             "monitoring as started or changed. A persistent session can host the loop."
         )
+    if also_wake_on:
+        monitor_kind = (reading.get("monitor") or {}).get("kind")
+        if isinstance(reading.get("autonudge_loop"), dict):
+            return (
+                "monitor_update: NOT applied — also_wake_on is available only on a "
+                "structured watch (monitor_watch), and this session runs a plain "
+                "monitor_start loop; nothing was changed."
+            )
+        if isinstance(monitor_kind, str) and monitor_kind not in ALSO_WAKE_KINDS:
+            return f"monitor_update: NOT applied — {ALSO_WAKE_KIND_REFUSAL}."
     if reading.get("active"):
         return ""
+    loop = reading.get("autonudge_loop")
+    gate_state = (loop.get("watch") if isinstance(loop, dict) else None) or {}
+    gate_outcome = gate_state.get("outcome") if isinstance(gate_state, dict) else None
+    if (
+        tool_name != "monitor_update"
+        and reading.get("monitor") is None
+        and isinstance(loop, dict)
+        and not loop.get("active")
+        and loop.get("stopped_reason") == autonudge.UNVERIFIED_ROW_REASON
+        and (
+            not gate_outcome
+            or retained_outcome_blocks_rearm(gate_outcome, gate_state.get("stopped_reason"))
+        )
+    ):
+        # The turn boundary refuses to replace this held loop (``_stopped_row_is_replaceable``)
+        # unless its gate recorded a re-armable outcome, which it judges the row by instead.
+        return (
+            f"{tool_name}: NOT applied — this session's loop is held stopped "
+            f"({autonudge.UNVERIFIED_ROW_REASON}): {autonudge.UNVERIFIED_ROW_HOLD_DETAIL}. "
+            "Only the session's "
+            "owner can do that, so tell the user that is the one step needed, and do NOT "
+            "report monitoring as started."
+        )
+    if tool_name == "monitor_update":
+        finished = _finished_watch(reading)
+        if finished:
+            return (
+                f"monitor_update: NOT applied — this session's loop already ended: "
+                f"{finished}. An ended loop cannot be updated or retargeted, so no "
+                "loop is watching anything now. To watch a new subject, call "
+                "monitor_start in this turn; do NOT report monitoring as changed."
+            )
     monitor = reading.get("monitor")
     if not isinstance(monitor, dict):
         return ""
@@ -370,6 +436,32 @@ def _arming_preflight_refusal(tool_name: str, session_key: str) -> str:
         "succeed. Tell the user that is the one step needed, and do NOT report "
         "monitoring as started. Use monitor_inspect to read the retained record."
     )
+
+
+def _finished_watch(reading: dict[str, Any]) -> str:
+    """Why the loop in a session-monitor *reading* ended on its subject, or ``""``.
+
+    The turn boundary refuses ``monitor_update`` on such a loop whatever the patch
+    (a finished subject is not a bound to raise), so the refusal is certain here.
+    """
+    loop = reading.get("autonudge_loop")
+    if isinstance(loop, dict):
+        if (
+            not loop.get("active")
+            and loop.get("stopped_reason") == autonudge.MONITOR_TERMINAL_REASON
+        ):
+            return "its pull request merged or closed"
+        return ""
+    monitor = reading.get("monitor")
+    if not isinstance(monitor, dict):
+        return ""
+    outcome = monitor.get("outcome")
+    # A retained stop (a user's, say) is not "ended on its subject": its remedy is the
+    # owner's Clear, which the retained-stop refusal below names.
+    if outcome and not retained_outcome_blocks_rearm(outcome, monitor.get("stopped_reason")):
+        target = str(monitor.get("target") or "").strip()
+        return f"its watch{f' on {target}' if target else ''} finished ({monitor.get('outcome')})"
+    return ""
 
 
 def _parsed_pull_request_target(kind: Any, raw: Any) -> tuple[str, str]:
@@ -396,6 +488,29 @@ def _parsed_pull_request_target(kind: Any, raw: Any) -> tuple[str, str]:
         return "", f"Error: {exc}"
 
 
+def _parsed_also_wake_on(
+    args: dict[str, Any], kind: Any, target: str
+) -> tuple[list[str] | None, str]:
+    """Return the normalized ``also_wake_on`` list (``None`` when absent), or an error.
+
+    Entries are parsed by the GitHub rules, the one kind that takes the field; an
+    entry equal to *target* (empty on an update) or a repeat collapses.
+    """
+    raw = args.get("also_wake_on")
+    if raw is None:
+        return None, ""
+    if kind not in ALSO_WAKE_KINDS:
+        return None, f"Error: {ALSO_WAKE_KIND_REFUSAL}."
+    extras: list[str] = []
+    for entry in raw:
+        extra, error = _parsed_pull_request_target("github_pull_request", entry)
+        if error:
+            return None, f"{error} (also_wake_on)"
+        if extra != target and extra not in extras:
+            extras.append(extra)
+    return extras, ""
+
+
 def monitor_watch(name: str, args: dict[str, Any]) -> str:
     """Validate and emit a session-bound structured monitor directive."""
     args = validate_tool_args(args, MONITOR_WATCH_SCHEMA)
@@ -415,6 +530,9 @@ def monitor_watch(name: str, args: dict[str, Any]) -> str:
     target, target_error = _parsed_pull_request_target(args["kind"], args["target"])
     if target_error:
         return target_error
+    also_wake_on, also_wake_error = _parsed_also_wake_on(args, args["kind"], target)
+    if also_wake_error:
+        return also_wake_error
     # AFTER target validation so a malformed target keeps its own specific error,
     # and before the directive is emitted so the model is never handed a
     # success-shaped ack for an arm a retained stop guarantees will be refused.
@@ -444,7 +562,10 @@ def monitor_watch(name: str, args: dict[str, Any]) -> str:
             args.get("max_provider_errors") or DEFAULT_MONITOR_PROVIDER_ERRORS
         ),
         "wake_instructions": str(args.get("wake_instructions") or "").strip(),
+        "wake_on_terminal": bool(args.get("wake_on_terminal")),
     }
+    if also_wake_on:
+        payload["also_wake_on"] = also_wake_on
     return _emit_directive(
         "monitor_watch",
         payload,
@@ -452,10 +573,13 @@ def monitor_watch(name: str, args: dict[str, Any]) -> str:
         # processed, so no text produced here can confirm it. It must therefore name
         # the NOT-armed notice, or a refused arm reads as monitoring started.
         "Structured monitor requested for this session; application is still pending. "
-        "End your turn now. Arming happens when this turn's result is processed, so "
+        "Reply with one line saying the watch was requested, then end your turn. "
+        "Arming happens when this turn's result is processed, so "
         "this ack cannot confirm it; the outcome is reported as a transcript notice "
         'on this session — "Automation loop armed: …" or "Automation loop NOT armed: '
-        '<reason> [status N]". If the notice says NOT armed, read the reason before '
+        "<reason> [status N]\". In a Bot's chat or a Bot's worker session a NOT armed "
+        "outcome also arrives as an [Automation notice] message that starts a new "
+        "turn. If the notice says NOT armed, read the reason before "
         "trying again — a monitor the user stopped is retained as evidence and only "
         "its owner can clear it. Do NOT report monitoring as started on the strength "
         "of this ack; verify with monitor_inspect at the start of a later turn or in "
@@ -519,6 +643,11 @@ def _compact_monitor_inspection(result: dict[str, Any]) -> dict[str, Any]:
         "objective",
         "budgets",
         "cadence_secs",
+        "wake_instructions",
+        "wake_on_terminal",
+        "also_wake_on",
+        "also_wake_state",
+        "also_wake_claim",
         "last_observation_status",
         "last_observation_reason_code",
         "last_fingerprint",
@@ -612,7 +741,9 @@ def monitor_stop(name: str, args: dict[str, Any]) -> str:
     return _emit_directive(
         "monitor_stop",
         {"reason": str(args.get("reason") or "").strip()},
-        "Monitor stop requested for this session.",
+        "Monitor stop requested for this session. In a Bot's chat or a Bot's "
+        "worker session the applied outcome, stopped or nothing to stop, arrives "
+        "as an [Automation notice] message that starts a new turn.",
     )
 
 
@@ -685,6 +816,12 @@ def monitor_update(name: str, args: dict[str, Any]) -> str:
     # armed, observes nothing" state the service's own fold exists to prevent.
     if str(args.get("watch") or "").strip():
         patch["watch"] = str(args["watch"]).strip()
+    # Parsed by the GitHub rules here; the applier re-checks against the watch's kind.
+    also_wake_on, also_wake_error = _parsed_also_wake_on(args, "github_pull_request", "")
+    if also_wake_error:
+        return f"monitor_update: {also_wake_error.removeprefix('Error: ')}"
+    if also_wake_on is not None:
+        patch["also_wake_on"] = also_wake_on
     if not patch:
         mcp_core.sel().log_tool_invocation(
             session_key=sk, source="mcp", tool_name="monitor_update", outcome="noop"
@@ -693,14 +830,16 @@ def monitor_update(name: str, args: dict[str, Any]) -> str:
             "monitor_update: nothing to change — pass at least one of "
             "message, interval_secs, max_cycles, max_runtime_secs, target, "
             "objective, max_agent_turns, max_tokens, max_provider_errors, "
-            "wake_instructions, banner, judge, watch."
+            "wake_instructions, banner, judge, watch, also_wake_on."
         )
     # AFTER the empty-patch no-op so that more specific answer still wins. A
     # retained stop cannot be updated either: ``update_monitor`` answers "not found
     # or already terminal" at the turn boundary, and unlike the two arming
     # directives a refused monitor_update gets no transcript notice at all — so
     # without this the retarget failure is invisible to both the model and the user.
-    preflight_refusal = _arming_preflight_refusal("monitor_update", sk)
+    preflight_refusal = _arming_preflight_refusal(
+        "monitor_update", sk, also_wake_on="also_wake_on" in patch
+    )
     if preflight_refusal:
         return preflight_refusal
     return _emit_directive(

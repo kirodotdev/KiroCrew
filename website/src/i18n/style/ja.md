@@ -38,9 +38,12 @@ Authorities cited:
   (`xoxb-`). A `?` opening a URL query and a `!` inside a shell snippet are code,
   not punctuation.
 - **Quotation is `「」`**, nested as `『』`. Do not carry the English `“ ”` over.
-  This applies to an interpolated value too: `「{{cmd}}」を信頼`, never
-  `"{{cmd}}"を信頼` — the same action quoted two ways is visible to one user in
-  one session.
+  This applies to an interpolated value too: `「{{version}}」からアップデート`, never
+  `"{{version}}"からアップデート` — the same value quoted two ways
+  is visible to one user in one session.
+  (Note: trust grant labels render the command in a monospace chip, not in locale
+  quotes. The rule here applies to other interpolated values such as version numbers,
+  file names and option names.)
 - **Keep the dash the English uses.** Where the source has `—`, Japanese carries
   `—`, not an ASCII `-`. A hyphen inside a compound or a Markdown bullet is not a
   dash and is left alone.
@@ -58,9 +61,11 @@ Put a half-width space between a Latin run and adjacent Japanese
 (`Kiro Crew を起動`, `MCP サーバー`), except where a Latin run that is NOT a
 do-not-translate term is the head of a compound the language has absorbed
 (`APIキー`). A do-not-translate term always takes the space: `i18n-translate.mjs
-verify` reads `MCPサーバー` as a dropped `MCP` and refuses the shard. Beyond that,
-this one is **review-only**: the boundary is a judgement call and a mechanical
-rule would fire on every absorbed compound.
+verify` reads `MCPサーバー` as a dropped `MCP` and refuses the shard.
+`jaStyle.test.ts` checks the space on both sides of `Kiro CLI` and
+`{{productName}}`. Beyond those two terms, this one is **review-only**: the
+boundary is a judgement call and a mechanical rule would fire on every absorbed
+compound.
 
 ---
 
@@ -90,10 +95,13 @@ reads as "light" or "right" access far sooner than "write".
 | write access | 書き込みアクセス | ライトアクセス |
 | present (attending) | 在席 | プレゼント |
 | open (a free slot) | 空き | 開く |
+| local (on this computer) | ローカル | 地元 |
+| colour theme | カラーテーマ | 配色テーマ |
 
-`jaStyle.test.ts` checks the `write access` and `present` rows only when the
+`jaStyle.test.ts` checks the `write access`, `present` and `local` rows only when the
 **English** carries the cue, so a legitimate `ライト` ("light theme") is never caught.
-The `open` / free-slot row is review-only.
+The `open` / free-slot row is review-only. The `colour theme` row is checked in every
+value: `配色テーマ` has no other sense.
 
 ---
 
@@ -165,9 +173,12 @@ copy must not add fragments: one key per sentence.
 | em dash kept where the English has one | `jaStyle.test.ts` |
 | interpolated values quoted with 「」 | `jaStyle.test.ts` |
 | no ideographic space | `jaStyle.test.ts` |
+| no space after `。` | `sentenceJoin.test.ts` |
+| a space between `Kiro CLI` / `{{productName}}` and Japanese | `jaStyle.test.ts` |
 | no space inside a katakana compound | `jaStyle.test.ts` |
 | trailing long-vowel mark kept | `jaStyle.test.ts` |
-| `write access` and `present` use their context-specific terms | `jaStyle.test.ts` |
+| `write access`, `present` and `local` use their context-specific terms | `jaStyle.test.ts` |
+| `colour theme` is `カラーテーマ`, never `配色テーマ` | `jaStyle.test.ts` |
 | no だ・である ending, no kanji auxiliaries | `jaStyle.test.ts` |
 | balanced brackets and quotes, incl. mixed width | `qa.test.ts` |
 | no full-width Latin or digits | `qa.test.ts` |
@@ -176,5 +187,5 @@ copy must not add fragments: one key per sentence.
 | correct CLDR plural categories (1: other) | `catalogParity.test.ts` |
 | do-not-translate terms present | `glossary.test.ts` |
 
-Everything in §1.1, the `open` row of §2.1, §3 and the rest of §4 is review-only —
-the judgements a human has to make.
+Everything in the rest of §1.1, the `open` row of §2.1, §3 and the rest of §4 is
+review-only — the judgements a human has to make.

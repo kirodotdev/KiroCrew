@@ -51,15 +51,33 @@ WHOLE_TREE_ENV = "RATCHET_SCOPE_WHOLE_TREE"
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
+def _run_git(
+    args: tuple[str, ...], cwd: Path, *, check: bool = False
+) -> subprocess.CompletedProcess:
+    """``git *args`` in *cwd*, both streams as str.
+
+    A ``-z`` listing is captured as bytes and decoded here: text mode turns a CR
+    inside a name into a newline. Any other output keeps text mode.
+    """
+    if "-z" not in args:
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            check=check,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    raw = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    out, err = raw.stdout.decode("utf-8", "replace"), raw.stderr.decode("utf-8", "replace")
+    if check and raw.returncode != 0:
+        raise subprocess.CalledProcessError(raw.returncode, raw.args, out, err)
+    return subprocess.CompletedProcess(raw.args, raw.returncode, out, err)
+
+
 def _git(*args: str) -> tuple[int, str]:
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    proc = _run_git(args, ROOT)
     return proc.returncode, proc.stdout
 
 
@@ -74,16 +92,31 @@ def _git_strict(*args: str) -> str:
     file that is not valid UTF-8, and a strict decode would raise inside
     ``subprocess`` — a traceback instead of a verdict.
     """
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=ROOT,
-        capture_output=True,
-        check=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    return proc.stdout
+    return _run_git(args, ROOT, check=True).stdout
+
+
+def _base_branch_refs() -> tuple[str, ...]:
+    """The base-branch refs to probe, nearest first.
+
+    A pull request names its base in ``GITHUB_BASE_REF``; a push names the
+    branch it landed on in ``GITHUB_REF_NAME``. A release branch is probed
+    before ``main`` so a backport is scoped against the branch it targets
+    rather than against everything ``main`` merged since the cut. ``main`` is
+    always kept as the last resort: a ref this checkout does not have makes git
+    fail, and the probe then moves on to the next one, so a run outside CI (or
+    a test repository with only ``main``) behaves exactly as before.
+
+    Every ref is spelled in full. git reads a short ``origin/main`` as a local
+    branch or tag of that name before the remote's, and a bare ``main`` as a tag
+    before the branch, so a namesake would be probed in their place.
+    """
+    branch = os.environ.get("GITHUB_BASE_REF", "").strip()
+    if not branch and os.environ.get("GITHUB_EVENT_NAME") == "push":
+        branch = os.environ.get("GITHUB_REF_NAME", "").strip()
+    head: tuple[str, ...] = ()
+    if branch and branch != "main":
+        head = (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}")
+    return (*head, "refs/remotes/origin/main", "refs/heads/main")
 
 
 def _first_parent_is_base() -> bool:
@@ -100,18 +133,48 @@ def _first_parent_is_base() -> bool:
 
     Which shape this is is decided by which parent the base branch can reach:
     on the CI shape ``HEAD^1`` IS a commit of the base. The base refs tried
-    here are the same pair, in the same order, as the three-dot fallback's, so
+    here are the same list (:func:`_base_branch_refs`), in the same order, as
+    the three-dot fallback's, so
     a checkout with only a local ``main`` (a merge made ON main has its prior
     tip as ``HEAD^1``, which ``main`` reaches) still recognises the shape. A
     failing git -- neither ref resolvable -- answers False, so an
     unrecognisable merge falls through to the three-dot attempts rather than
     trusting a parent order nothing verified.
     """
-    for base in ("origin/main", "main"):
+    for base in _base_branch_refs():
         code, _ = _git("merge-base", "--is-ancestor", "HEAD^1", base)
         if code == 0:
             return True
     return False
+
+
+def _pr_own_head() -> str:
+    """The PR's own head commit: ``HEAD^2`` on a CI pull-request merge-commit.
+
+    ``actions/checkout`` on a ``pull_request`` event produces a synthetic MERGE
+    commit (``refs/pull/N/merge`` = base_tip merged with PR_head).  The PR's own
+    commits live under ``HEAD^2`` (the second parent).
+
+    Diffing from ``resolve_base(base.sha)`` to the working tree (= the merge
+    commit) therefore spans base.sha through the merge commit -- it includes
+    every file the base branch changed AFTER the PR was opened.  On a stale PR
+    that means hundreds of test files appear "changed" and the stability gate
+    repeats the near-full suite (observed on a stale PR: 268 files, 3 passes).
+
+    The return value is ``"HEAD^2"`` only when THREE conditions all hold: the
+    process is running in a GitHub Actions ``pull_request`` event
+    (``GITHUB_EVENT_NAME``), HEAD is a merge commit, and the first parent is
+    reachable from the base branch.  All other cases -- local runs, push events,
+    a shallow clone where the ancestry probe cannot complete -- return ``"HEAD"``,
+    leaving :func:`changed_paths_at` and :func:`resolve_base` with their existing
+    working-tree-diff semantics.
+    """
+    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+        return "HEAD"
+    code, out = _git("rev-list", "--parents", "-n", "1", "HEAD")
+    if code == 0 and len(out.split()) >= 3 and _first_parent_is_base():
+        return "HEAD^2"
+    return "HEAD"
 
 
 def changed_paths() -> tuple[set[str] | None, str]:
@@ -149,15 +212,17 @@ def changed_paths() -> tuple[set[str] | None, str]:
     code, out = _git("rev-list", "--parents", "-n", "1", "HEAD")
     is_merge = code == 0 and len(out.split()) >= 3
     attempts: list[tuple[str, list[str]]] = []
+    # `-z` prints each path verbatim; line output C-quotes a non-ASCII name, and
+    # the quoted spelling matches no file a gate then reads.
     if is_merge and _first_parent_is_base():
-        attempts.append(("merge HEAD^1..HEAD", ["diff", "--name-only", "HEAD^1", "HEAD"]))
-        attempts.append(("merge parents", ["diff", "--name-only", "HEAD^1", "HEAD^2"]))
-    for base in ("origin/main", "main"):
-        attempts.append((f"{base}...HEAD", ["diff", "--name-only", f"{base}...HEAD"]))
+        attempts.append(("merge HEAD^1..HEAD", ["diff", "--name-only", "-z", "HEAD^1", "HEAD"]))
+        attempts.append(("merge parents", ["diff", "--name-only", "-z", "HEAD^1", "HEAD^2"]))
+    for base in _base_branch_refs():
+        attempts.append((f"{base}...HEAD", ["diff", "--name-only", "-z", f"{base}...HEAD"]))
     for label, args in attempts:
         code, out = _git(*args)
         if code == 0:
-            return {line.strip() for line in out.splitlines() if line.strip()}, label
+            return {path for path in out.split("\0") if path.strip()}, label
     return None, "undeterminable (judging the whole tree)"
 
 
@@ -329,7 +394,7 @@ def resolve_base(base: str) -> str:
 
 
 def changed_paths_at(frm: str) -> list[str]:
-    """Paths the diff from ``frm`` to the WORKING TREE touches, in git's order.
+    """Paths the diff from ``frm`` to the PR head (or working tree) touches, in git's order.
 
     The explicit-base counterpart of :func:`changed_paths`: the caller names
     the base (CI passes the PR's ``base.sha`` through ``*_BASE_REF``, so a run
@@ -340,6 +405,28 @@ def changed_paths_at(frm: str) -> list[str]:
     a changed file is worse than no gate. ``--diff-filter=d`` drops deletions:
     a removed file has no lines to judge.
 
+    On a CI ``pull_request`` checkout :func:`_pr_own_head` returns ``HEAD^2``
+    (detecting the CI merge-commit shape), so the diff runs ``HEAD^1..HEAD``
+    rather than from *frm* to the working tree.  ``HEAD^1`` is the base-branch
+    tip; ``HEAD`` is the merge commit; the diff is exactly what the PR
+    contributes to the merge, using merged path names that exist in the working
+    tree.  That keeps main-branch moves landing after the PR was opened out of
+    scope: on a stale PR every test file main touched would otherwise count as a
+    PR change (observed: 268 files, 3×).  On that shape *frm* is not used.
+    The guard requires ``GITHUB_EVENT_NAME == "pull_request"``, so local runs
+    and push events always reach the *frm*-to-working-tree path.
+
+    Note: :func:`added_lines_at` still diffs from *frm* to the working tree on
+    every shape.  The two functions therefore describe different bases on a CI
+    merge-commit checkout.  Callers that feed ``changed_paths_at``'s output into
+    ``added_lines_at`` (the ratchet gates) will see lines from *frm* to the merge
+    commit for each returned path, which may include lines main added to a
+    file the PR also touched.
+
+    On push events and local non-merge-commit runs the diff target is the
+    working tree and *frm* is used normally, which preserves existing behaviour
+    including uncommitted local edits.
+
     A list, not a set, because git emits the names path-sorted and the
     consuming gates' reports inherit that order — a set would make a
     violation listing nondeterministic. A failing git raises
@@ -348,7 +435,17 @@ def changed_paths_at(frm: str) -> list[str]:
     whole-tree scope, an env-base gate that cannot see its base must refuse to
     pass, not widen.
     """
-    out = _git_strict("diff", "--name-only", "-z", "--diff-filter=d", frm)
+    if _pr_own_head() == "HEAD^2":
+        # CI pull_request merge-commit: use HEAD^1..HEAD to scope to the PR's
+        # own contribution.  HEAD^1 is the base-branch tip; diffing to HEAD
+        # (the merge commit) gives exactly what the PR adds, using the MERGED
+        # path names that match the working tree -- a rename main introduced
+        # is reflected here, while a bare diff against HEAD^2 would return the
+        # pre-merge path that no longer exists in the checked-out tree.
+        out = _git_strict("diff", "--name-only", "-z", "--diff-filter=d", "HEAD^1", "HEAD")
+    else:
+        # push events / local runs: diff to working tree (captures uncommitted changes).
+        out = _git_strict("diff", "--name-only", "-z", "--diff-filter=d", frm)
     return [p for p in out.split("\0") if p]
 
 
@@ -373,14 +470,7 @@ def added_lines_at(frm: str, path: str, *, anchor_deletions: bool = False) -> se
 
 def _git_result(*args: str, cwd: Path | None = None) -> tuple[int, str]:
     """Run git under *cwd* (default: the repo root), returning ``(code, stdout)``."""
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=cwd or ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    proc = _run_git(args, cwd or ROOT)
     return proc.returncode, proc.stdout
 
 
@@ -412,11 +502,13 @@ def change_merge_base(
     * On CI, the merge commit's first parent for a pull request
       (``GITHUB_BASE_REF``) or a ``push``/``merge_group`` event
       (``GITHUB_EVENT_NAME``). A shallow clone with no parent object skips here.
-    * The NEWER merge-base of ``upstream/<base>`` and ``origin/<base>``: a
-      fork's ``origin`` is the fork, which can lag the canonical base, so
-      choosing by ancestry keeps the comparison honest. Where only one of the
-      two resolves, that one wins.
-    * The local ``<base>`` branch, as a last resort.
+    * The NEWER merge-base of ``refs/remotes/upstream/<base>`` and
+      ``refs/remotes/origin/<base>``: a fork's ``origin`` is the fork, which can
+      lag the canonical base, so choosing by ancestry keeps the comparison
+      honest. Where only one of the two resolves, that one wins.
+    * The local ``refs/heads/<base>`` branch, as a last resort.
+
+    Each ref is spelled in full, for the reason :func:`_base_branch_refs` gives.
 
     With none readable (a shallow local clone with no remote), ``None`` is
     returned: a caller falls through to its own "compared nothing" path and
@@ -445,9 +537,10 @@ def change_merge_base(
     branch = pr_base or "main"
     candidates: list[tuple[str, str]] = []
     for remote in ("upstream", "origin"):
-        found = _merge_base_with(f"{remote}/{branch}", cwd=cwd)
+        remote_ref = f"refs/remotes/{remote}/{branch}"
+        found = _merge_base_with(remote_ref, cwd=cwd)
         if found is not None:
-            candidates.append((found, f"{remote}/{branch}"))
+            candidates.append((found, remote_ref))
     if candidates:
         best, ref = candidates[0]
         for other, other_ref in candidates[1:]:
@@ -457,10 +550,14 @@ def change_merge_base(
             ):
                 best, ref = other, other_ref
         return best, f"the merge-base with {ref}"
-    local = _merge_base_with(branch, cwd=cwd)
+    local_ref = f"refs/heads/{branch}"
+    local = _merge_base_with(local_ref, cwd=cwd)
     if local is not None:
-        return local, f"the merge-base with {branch}"
-    return None, (f"no merge-base with upstream/{branch}, origin/{branch} or {branch} is readable")
+        return local, f"the merge-base with {local_ref}"
+    return None, (
+        f"no merge-base with refs/remotes/upstream/{branch}, refs/remotes/origin/{branch}"
+        f" or {local_ref} is readable"
+    )
 
 
 def change_files(

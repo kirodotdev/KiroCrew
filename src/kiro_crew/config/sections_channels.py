@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta, _safe_int, field_default
+from kiro_crew.config.sections_defaults import _report_clamp
 
 #: Bounds of a context-threshold percentage, and the single statement of the range.
 #: The floor is 1, not 0, because a 0% threshold means "always over" and would fire the
@@ -84,7 +85,9 @@ class WeComConfig:
             "Let every member of the WeCom organization DM the bot, bypassing "
             "the allow-list. Safe-ish because a WeCom AI bot is reachable only "
             "inside your own org tenant (unlike globally addressable bots), "
-            "but it grants agent access to the whole company. Default off.",
+            "but it grants agent access to the whole company. Users not on the "
+            "allow-list can chat but get no tools; the owner and allowed_users "
+            "keep tools. Default off.",
             tags=["wecom"],
         ),
     )
@@ -268,12 +271,19 @@ def _coerce_whatsapp_groups(raw: object) -> list[dict]:
     unprompted-speech mode), and cooldown is clamped to >= 0. Fails closed on
     shape: a non-list yields ``[]``, malformed entries are dropped, duplicate
     JIDs keep the first entry.
+
+    ``allowed_wa_ids`` is carried only when the entry has the key, because its
+    absence is what means "use the global ``whatsapp.allowed_wa_ids``". When
+    present it is coerced like the global list (digit-only, deduped), and a value
+    that is not a list becomes ``[]``: a malformed per-group list admits nobody
+    but the operator in that group rather than falling back to the wider global
+    list.
     """
     if not isinstance(raw, list):
         return []
     out: list[dict] = []
     seen: set[str] = set()
-    for entry in raw:
+    for index, entry in enumerate(raw):
         if not isinstance(entry, dict):
             continue
         jid = str(entry.get("jid", "")).strip()
@@ -287,15 +297,19 @@ def _coerce_whatsapp_groups(raw: object) -> list[dict]:
             cooldown = int(entry.get("cooldown_s", _WHATSAPP_GROUP_COOLDOWN_DEFAULT))
         except (TypeError, ValueError):
             cooldown = _WHATSAPP_GROUP_COOLDOWN_DEFAULT
-        out.append(
-            {
-                "jid": jid,
-                "name": str(entry.get("name", "")).strip(),
-                "mode": mode,
-                "rules": str(entry.get("rules", "")).strip(),
-                "cooldown_s": max(0, cooldown),
-            }
-        )
+        if cooldown < 0:
+            # Keyed by list position: a group id does not belong in a log line.
+            _report_clamp(WhatsAppConfig, f"groups[{index}].cooldown_s", entry["cooldown_s"], 0)
+        coerced: dict = {
+            "jid": jid,
+            "name": str(entry.get("name", "")).strip(),
+            "mode": mode,
+            "rules": str(entry.get("rules", "")).strip(),
+            "cooldown_s": max(0, cooldown),
+        }
+        if "allowed_wa_ids" in entry:
+            coerced["allowed_wa_ids"] = _coerce_str_ids(entry["allowed_wa_ids"])
+        out.append(coerced)
     return out
 
 
@@ -394,7 +408,9 @@ class WeixinConfig:
             "DM Policy",
             "Who may DM the bot: 'allowlist' (only allowed_user_ids, the default), "
             "'open' (any sender), or 'disabled'. Defaults to allowlist with an empty "
-            "list, so a freshly connected bot authorizes NOBODY until you add an id.",
+            "list, so a freshly connected bot authorizes NOBODY until you add an id. "
+            "Under 'open', senders not on allowed_user_ids can chat but get no tools; "
+            "add your own id to keep tools.",
             tags=["weixin"],
         ),
     )
@@ -404,6 +420,17 @@ class WeixinConfig:
             "Allowed User IDs",
             "Weixin user ids permitted to DM the bot when dm_policy='allowlist'. "
             "Empty = deny all (fail closed).",
+            tags=["weixin"],
+        ),
+    )
+    owner_user_id: str = field(
+        default="",
+        metadata=_meta(
+            "Owner User ID",
+            "Your own Weixin user id. A /dashboard link you request from it then "
+            "opens your own dashboard session, chat included; every other "
+            "allow-listed user's link stays theirs. The id must also be in "
+            "Allowed User IDs. Empty = no owner here.",
             tags=["weixin"],
         ),
     )
@@ -453,7 +480,7 @@ class WhatsAppConfig:
     no bot token. Pairing state lives in a local session database under the
     data home (``whatsapp/session.db``), created by the Settings > Messaging Channels QR
     flow. Requires the optional ``whatsapp`` dependency
-    (``pip install 'neonize==0.4.3.post0'``; see :mod:`kiro_crew.extras`).
+    (``pip install 'neonize==0.12.4'``; see :mod:`kiro_crew.extras`).
 
     Uses the unofficial WhatsApp Web protocol; automation on a personal
     account is against WhatsApp's Terms of Service and carries a small risk
@@ -487,8 +514,9 @@ class WhatsAppConfig:
             "Allowed WhatsApp IDs",
             "Phone numbers (digits only, country code, no '+') permitted to "
             "address the agent besides the linked account: in direct chats when "
-            "dm_policy='allowlist', and in every configured group regardless of "
-            "dm_policy (a group member not listed here is dropped silently, even "
+            "dm_policy='allowlist', and in every configured group that has no "
+            "allowed_wa_ids of its own, regardless of dm_policy (a group member "
+            "not on the group's allowlist is dropped silently, even "
             "when they @-mention the agent or the group is in 'rules' mode). Empty "
             "adds nobody beyond the linked account.",
             tags=["whatsapp"],
@@ -504,9 +532,14 @@ class WhatsAppConfig:
             "unprompted when the entry's rules say the agent can genuinely "
             "help) | 'off', 'rules': free-text guidance for when to speak, "
             "'cooldown_s': minimum seconds between unprompted replies "
-            "(default 120)}. Groups not listed are ignored entirely. Listing a "
-            "group lets the agent speak there; it does not admit its members: "
-            "only you and the numbers in allowed_wa_ids can make the agent reply.",
+            "(default 120), 'allowed_wa_ids': optional list of phone numbers "
+            "(digits only) admitted in THIS group in place of the global "
+            "allowed_wa_ids; omit it to use the global list, and an empty list "
+            "admits nobody but you}. Groups not listed are ignored entirely. "
+            "Listing a group lets the agent speak there; it does not admit its "
+            "members: only you and the numbers on the group's allowlist (its own "
+            "allowed_wa_ids, else the global one) can make the agent reply or "
+            "have their attachments opened.",
             tags=["whatsapp"],
         ),
     )
@@ -551,6 +584,17 @@ class WhatsAppConfig:
             tags=["whatsapp"],
         ),
     )
+    auto_reply_to_voice: bool = field(
+        default=False,
+        metadata=_meta(
+            "Reply to Voice Notes by Voice",
+            "Answer a voice note with a voice note as well as the text, spoken "
+            "with the voice_reply settings. Needs voice_reply.provider 'polly', "
+            "which writes the Ogg/Opus a WhatsApp voice note plays; other "
+            "providers are skipped. Off by default: Polly is a billed AWS service.",
+            tags=["whatsapp"],
+        ),
+    )
 
     def __post_init__(self) -> None:
         # Shared normalization: clamp both thresholds and guarantee soft <= hard
@@ -589,6 +633,18 @@ class DiscordConfig:
             "Allowed User IDs",
             "Discord user IDs (snowflakes) permitted to message the bot. Empty = "
             "deny all (fail closed).",
+            tags=["discord"],
+        ),
+    )
+    owner_id: str = field(
+        default="",
+        metadata=_meta(
+            "Owner ID",
+            "Discord user ID (snowflake) of the Crew's owner, the one allowed user "
+            "who may run owner-only commands such as !sessions and !bot, answer "
+            "tool approvals and use the YOLO grant. It must also be in "
+            "allowed_user_ids: this setting admits nobody. Empty = the only "
+            "allowed user when exactly one is listed, otherwise nobody.",
             tags=["discord"],
         ),
     )
@@ -646,6 +702,15 @@ class DiscordConfig:
             tags=["discord"],
         ),
     )
+    show_timing_footer: bool = field(
+        default=True,
+        metadata=_meta(
+            "Show Timing Footer",
+            'Post the "Finished in … · ctx …%" line under each reply. Turn it off for a '
+            "cleaner chat; choice buttons still post.",
+            tags=["discord"],
+        ),
+    )
     session_folder: str = field(
         default="",
         metadata=_meta(
@@ -692,6 +757,18 @@ class WebexConfig:
             "Allowed Emails",
             "Webex account emails permitted to DM the bot. Empty = deny all "
             "(fail closed): anyone in the org can message a Webex bot.",
+            tags=["webex"],
+        ),
+    )
+    owner_email: str = field(
+        default="",
+        metadata=_meta(
+            "Owner Email",
+            "Your own Webex account email, the way KIROCREW_OWNER_ID names you on "
+            "Slack. A /kirocrew dashboard link you request in a direct message "
+            "then opens your own dashboard session, chat included; every other "
+            "allow-listed user's link stays theirs. The email must also be in "
+            "Allowed Emails. Empty = no owner here.",
             tags=["webex"],
         ),
     )
@@ -925,6 +1002,17 @@ class TeamsConfig:
             "often absent), so listing object ids works out of the box; emails "
             "are matched when Teams supplies them. Empty = deny all (fail "
             "closed): a Teams bot is reachable by anyone in the org.",
+            tags=["teams"],
+        ),
+    )
+    owner_id: str = field(
+        default="",
+        metadata=_meta(
+            "Owner ID",
+            "Your own Teams identity, your UPN/email or your AAD object id, the "
+            "way KIROCREW_OWNER_ID names you on Slack. A /dashboard link you request "
+            "then opens your own dashboard session, chat included; every other "
+            "allow-listed user's link stays theirs. Empty = no owner here.",
             tags=["teams"],
         ),
     )

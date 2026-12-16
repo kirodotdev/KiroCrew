@@ -23,7 +23,7 @@ import { render, act, screen, fireEvent, within, cleanup } from '@testing-librar
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
-import { createTestStore } from './helpers'
+import { createTestStore, openSessionSubmenu } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import { sseSlots, sseConnected } from '../store/dashboardSlice'
 import { setActiveSlot } from '../store/chatSlice'
@@ -59,7 +59,6 @@ vi.mock('../pages/chat/ChatSettings', () => ({
   loadChatConfig: () => ({ contentWidth: 'compact' }),
   CONTENT_WIDTH: { compact: { messages: '800px', input: '816px' }, comfortable: { messages: '84%', input: '85%' }, full: { messages: '92%', input: '93%' } },
 }))
-vi.mock('../hooks/usePanelState', () => ({ usePanelState: () => ({ isOpen: false, openPanel: vi.fn(), closePanel: vi.fn() }), useDiffPanel: () => ({ isOpen: false, filePath: '', original: '', modified: '', openDiff: vi.fn(), closeDiff: vi.fn() }) }))
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [], defaultAgent: null }) }))
 vi.mock('../hooks/useFilteredDropdown', () => ({ useFilteredDropdown: () => ({ filtered: [], query: '', setQuery: vi.fn(), selectedIndex: 0, setSelectedIndex: vi.fn(), onKeyDown: vi.fn() }) }))
@@ -156,7 +155,7 @@ describe('ChatPage on the phone: its share of the single top bar', () => {
   it('moves the title row into the shell slot and retires every inline copy of it', async () => {
     const { slot } = mountShellSlots()
     renderChat()
-    // Sessions toggle, title and session menu — in the slot, in that order.
+    // Sessions toggle, then the session menu carrying the title — in the slot, in that order.
     const toggle = await within(slot).findByTestId('mobile-topbar-sessions-toggle')
     const title = within(slot).getByTestId('mobile-topbar-title')
     expect(title).toHaveTextContent('Liquid Glass Library Recap')
@@ -166,11 +165,15 @@ describe('ChatPage on the phone: its share of the single top bar', () => {
     // Accessible name = the title, then the role: the visible title is the
     // only copy on the phone, so no aria-label may replace it.
     const menu = within(title).getByRole('button', { name: /Liquid Glass Library Recap.*Session options/ })
+    // The chevron leads the title, as in the desktop header.
+    expect(menu.firstElementChild).toBe(menu.querySelector('svg'))
     expect(within(title).getAllByRole('button')).toHaveLength(1)
     expect(within(slot).getAllByRole('button')).toHaveLength(2)
     // Rename and Auto-title keep a touch home: both are items of that menu.
     fireEvent.pointerDown(menu, { button: 0, ctrlKey: false })
     fireEvent.click(menu)
+    // Both sit in that menu's Title submenu.
+    await openSessionSubmenu('session-menu-title')
     expect(await screen.findByRole('menuitem', { name: /Rename/ })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: /^Regenerate title/ })).toBeInTheDocument()
     // Pop out is NOT here: the bar's trailing ⋯ menu is the phone's window

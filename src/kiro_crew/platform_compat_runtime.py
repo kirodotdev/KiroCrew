@@ -28,7 +28,8 @@ from pathlib import Path
 from typing import Callable, Optional, Sequence
 
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.platform_compat_native import IS_POSIX, IS_WINDOWS
+from kiro_crew.platform_compat_native import _SUBPROCESS_NO_WINDOW, IS_POSIX, IS_WINDOWS
+from kiro_crew.platform_compat_proctable import _proc_children, darwin_child_pids
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 if IS_POSIX:
@@ -43,6 +44,76 @@ _UTF8_PROCESS_ENV = {
     "PYTHONUTF8": "1",
     "PYTHONIOENCODING": "utf-8:backslashreplace",
 }
+
+#: Windows: present in a process's environment, it stops a bare program name and
+#: ``shutil.which`` from searching the current directory before PATH.
+_NO_CWD_LOOKUP = "NoDefaultCurrentDirectoryInExePath"
+#: The value Kiro Crew writes, so an entry point can tell it from a user's own.
+_NO_CWD_LOOKUP_OURS = "kirocrew"
+
+#: Shared head of the opener children: the target arrives on stdin, and stderr is not
+#: inherited, so an app the child starts cannot hold the parent's pipe open.
+_OPENER_CHILD_HEAD = """\
+import os, sys
+os.set_inheritable(2, False)
+target = sys.stdin.buffer.read().decode("utf-8")
+"""
+#: ``os.startfile(target)``; a failure exits 1 with its message on stderr.
+_STARTFILE_CHILD_SOURCE = _OPENER_CHILD_HEAD + """\
+try:
+    os.startfile(target)
+except OSError as exc:
+    sys.stderr.buffer.write(str(exc).encode("utf-8", "backslashreplace"))
+    sys.exit(1)
+"""
+#: ``webbrowser.open(target, new=argv[1])``; exits 0 when it returned true.
+_BROWSER_CHILD_SOURCE = _OPENER_CHILD_HEAD + """\
+import webbrowser
+sys.exit(0 if webbrowser.open(target, new=int(sys.argv[1])) else 1)
+"""
+
+
+def _run_opener_child(source: str, target: str, *args: str) -> subprocess.CompletedProcess[bytes]:
+    """Run *source* in a child Python with the user's environment; *target* goes on stdin."""
+    return subprocess.run(
+        isolated_python_argv("-I", "-c", source, *args),
+        input=target.encode("utf-8"),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        env=dict(os.environ),
+        creationflags=_SUBPROCESS_NO_WINDOW,
+        check=False,
+    )
+
+
+def startfile_with_user_lookup(startfile: Callable[[str], object], target: str) -> None:
+    """``os.startfile(target)``, the started program getting the user's own lookup.
+
+    ``os.startfile`` takes no environment. On Windows, when ``os.environ`` holds no
+    value of the setting, any real one is Kiro Crew's (see :func:`ensure_utf8_console`),
+    so it runs in a child Python started with ``os.environ``; otherwise *startfile* is
+    called here. Raises ``OSError`` carrying the child's last error line when it fails.
+    """
+    if not IS_WINDOWS or _NO_CWD_LOOKUP in os.environ:
+        startfile(target)
+        return
+    done = _run_opener_child(_STARTFILE_CHILD_SOURCE, target)
+    if done.returncode:
+        lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise OSError(lines[-1] if lines else f"os.startfile exited {done.returncode}")
+
+
+def browser_open_with_user_lookup(
+    browser_open: Callable[..., object], url: str, new: int = 0
+) -> bool:
+    """``webbrowser.open(url, new=new)``, the browser getting the user's own lookup.
+
+    Split as :func:`startfile_with_user_lookup` is: *browser_open* is called here when
+    the lookup is already the user's. True when the browser was opened.
+    """
+    if not IS_WINDOWS or _NO_CWD_LOOKUP in os.environ:
+        return bool(browser_open(url, new=new))
+    return _run_opener_child(_BROWSER_CHILD_SOURCE, url, str(new)).returncode == 0
 
 
 def _ensure_utf8_process_environment() -> None:
@@ -113,7 +184,7 @@ def hard_exit(code: int) -> None:
     os._exit(code)
 
 
-def _disarm_process_alarm_before_exec() -> None:
+def _disarm_process_alarm_before_exec() -> tuple[float, float] | None:
     """Cancel any pending process alarm before ``execv`` replaces this image.
 
     ``execve`` preserves interval timers (``ITIMER_REAL`` included) and resets
@@ -124,8 +195,72 @@ def _disarm_process_alarm_before_exec() -> None:
     no dump and no log line.  No process-wide deadline may outlive the image
     that armed it, so both exec seams cancel it here, with no await between the
     cancel and the exec.  A no-op where the timer does not exist (Windows).
+
+    Returns the ``(value, interval)`` the timer held before the cancel -- what
+    :func:`_rearm_process_alarm_after_failed_exec` restores when the exec fails
+    and returns -- or ``None`` where the timer does not exist (Windows) or the
+    cancel was a no-op.
     """
+    if not process_alarm_available():
+        return None
+    previous = signal.getitimer(signal.ITIMER_REAL)
     arm_process_alarm(0.0)
+    return previous
+
+
+def _rearm_process_alarm_after_failed_exec(previous: tuple[float, float] | None) -> None:
+    """Restore the alarm this image cancelled, after an ``os.execv`` that failed.
+
+    Cancelling ``ITIMER_REAL`` right before ``execv`` is correct only when the
+    exec succeeds -- the successor it would end never armed it.  When ``execv``
+    raises and returns instead, this process keeps running, so a deadline a
+    foreign owner (a test worker's ``pytest-timeout``, an embedding host) had
+    pending is theirs to keep and must be put back exactly as it was: the
+    remaining value AND the repeat interval, which ``arm_process_alarm`` would
+    reset to zero and so turn a periodic alarm into a one-shot.  ``None``
+    (Windows, or nothing was pending) restores nothing.
+    """
+    if previous is None:
+        return
+    value, interval = previous
+    signal.setitimer(signal.ITIMER_REAL, value, interval)
+
+
+#: Comma-separated pids of the children an exec'd predecessor left behind;
+#: ``reexec_children.adopt_inherited_children`` collects them at gateway boot.
+REEXEC_CHILDREN_ENV = "KIROCREW_REEXEC_CHILD_PIDS"
+
+
+def _publish_children_for_successor(
+    children: Callable[[], list[int] | None] | None = None,
+) -> None:
+    """Name this image's direct children for its exec successor to reap.
+
+    ``execv`` keeps the pid, so they stay the successor's children with nothing
+    left to wait on them. Clears the variable when there are none or they cannot
+    be listed, so a stale list is never passed on. No-op off POSIX, where
+    ``execv`` starts a new process. Never raises: a restart must not fail here.
+    """
+    if not IS_POSIX:
+        return
+    try:
+        if children is not None:
+            pids = children()
+        elif sys.platform == "darwin":
+            pids = darwin_child_pids(os.getpid())
+        else:
+            pids = _proc_children(os.getpid())
+    except Exception:  # noqa: BLE001 - a restart must never fail over this list
+        pids = None
+    if pids:
+        os.environ[REEXEC_CHILDREN_ENV] = ",".join(str(pid) for pid in pids)
+    else:
+        os.environ.pop(REEXEC_CHILDREN_ENV, None)
+
+
+def _withdraw_children_for_successor() -> None:
+    """Drop the list again after an exec that failed, so no child inherits it."""
+    os.environ.pop(REEXEC_CHILDREN_ENV, None)
 
 
 def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
@@ -143,8 +278,17 @@ def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
     if IS_WINDOWS:
         argv = [subprocess.list2cmdline([arg]) for arg in argv]
     cancel_wheel_applies_in_flight("exec")
-    _disarm_process_alarm_before_exec()
-    os.execv(launcher, argv)
+    previous_alarm = _disarm_process_alarm_before_exec()
+    _publish_children_for_successor()
+    from kiro_crew.inherited_signal_ignores import kept_across_exec
+
+    try:
+        with kept_across_exec():
+            os.execv(launcher, argv)
+    except OSError:
+        _withdraw_children_for_successor()
+        _rearm_process_alarm_after_failed_exec(previous_alarm)
+        raise
 
 
 def reexec_python_module(module: str, args: Sequence[str], executable: str | None = None) -> None:
@@ -178,8 +322,17 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
     argv = isolated_python_argv("-P", "-m", module, *args, executable=resolved)
     argv[0] = argv0
     cancel_wheel_applies_in_flight("exec")
-    _disarm_process_alarm_before_exec()
-    os.execv(resolved, argv)
+    previous_alarm = _disarm_process_alarm_before_exec()
+    _publish_children_for_successor()
+    from kiro_crew.inherited_signal_ignores import kept_across_exec
+
+    try:
+        with kept_across_exec():
+            os.execv(resolved, argv)
+    except OSError:
+        _withdraw_children_for_successor()
+        _rearm_process_alarm_after_failed_exec(previous_alarm)
+        raise
 
 
 def execv_target_available(path: str) -> bool:
@@ -301,7 +454,7 @@ async def exit_after_failed_restart_exec(target: str | None) -> None:
     # it -- dies with the os._exit below unless it is drained first. This is a gateway
     # hard exit like the normal shutdown, so it drains SEL
     # the same bounded way. Flush SEL BEFORE the gateway.log tail (the order
-    # ``slack/events.py`` already uses): a SEL write failure logs its "dropped N events"
+    # ``slack/events_slash.py`` already uses): a SEL write failure logs its "dropped N events"
     # line, and draining gateway.log first would stop the listener that line needs, so
     # the audit loss would leave no trace. The shared helper offloads to this pool under
     # its own deadline and never raises.
@@ -410,6 +563,33 @@ def isolated_python_argv(
     return [resolved, "-s", *args]
 
 
+def _soften_non_unicode_posix_streams() -> None:
+    """Replace, not raise on, glyphs an ASCII-only POSIX stdout/stderr cannot encode.
+
+    The encoding is kept: the terminal really is ASCII, so writing UTF-8 bytes
+    would show mojibake. Only a strict stream that cannot encode the probe changes.
+    """
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        encoding = getattr(stream, "encoding", None)
+        # LANG=C gives surrogateescape, which still raises on a real glyph.
+        if stream is None or not encoding:
+            continue
+        if getattr(stream, "errors", None) not in ("strict", "surrogateescape"):
+            continue
+        try:
+            "\u2705".encode(encoding)
+            continue
+        except UnicodeEncodeError:
+            pass
+        except LookupError:
+            continue
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def ensure_utf8_console() -> None:
     """Keep Kiro Crew's process tree UTF-8 and repair current Windows streams.
 
@@ -423,11 +603,24 @@ def ensure_utf8_console() -> None:
     ``PYTHONIOENCODING`` can otherwise override POSIX UTF-8 defaults too.  On
     Windows, best-effort reconfigure (Python 3.7+) the current streams to UTF-8
     with backslashreplace so a stray un-encodable char degrades to an escape
-    instead of crashing. Idempotent and safe to call once at startup.
+    instead of crashing. On POSIX, an ASCII-only stream (``LANG=C`` with UTF-8
+    mode off) keeps its encoding but replaces un-encodable glyphs with ``?``.
+    On Windows it also turns off the current-directory program lookup of this
+    process, for ``shutil.which`` and for a bare program name alike, without
+    changing ``os.environ`` (see platform-compat.md, "Windows program lookup").
+    The CLI and MCP entry points call this first, which is why it lives here.
+    Idempotent and safe to call once at startup.
     """
     _ensure_utf8_process_environment()
     if not IS_WINDOWS:
+        _soften_non_unicode_posix_streams()
         return
+    # Kiro Crew's own program lookups skip the current directory; an environment
+    # handed to a program the user chose is built from os.environ, so it stays theirs.
+    if os.environ.get(_NO_CWD_LOOKUP) == _NO_CWD_LOOKUP_OURS:  # from a Kiro Crew parent
+        del os.environ[_NO_CWD_LOOKUP]  # also unsets the real variable
+    if _NO_CWD_LOOKUP not in os.environ:  # the user set none
+        os.putenv(_NO_CWD_LOOKUP, _NO_CWD_LOOKUP_OURS)  # the real environment only
     # Repair the current streams below, and separately make the invariant
     # inheritable by MCP/session children and any later re-exec.  Environment
     # variables affect the next interpreter at construction time; setting them

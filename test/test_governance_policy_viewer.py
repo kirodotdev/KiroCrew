@@ -45,26 +45,31 @@ def _reset_ctx():
     ctx_mod.reset_context()
 
 
-def _install_ceiling(policy_body):
-    """Compose a context carrying the given policy and install it as active."""
+def _install_ceiling(policy_body, *, edition=None, monkeypatch=None):
+    """Compose a context carrying the given policy and install it as active.
+
+    ``edition`` is switched only after the base context is composed: an
+    LTS build refuses to compose without its central policy, and the
+    policy under test is installed here directly rather than fetched.
+    """
     from kiro_crew.config.loader import KiroCrewConfig
 
     base = build_default_context(KiroCrewConfig.load())
+    if edition is not None:
+        monkeypatch.setattr("kiro_crew.edition.EDITION", edition)
     ceiling = parse_policy(policy_body) if policy_body is not None else None
     ctx_mod.set_context(dataclasses.replace(base, governance=ceiling))
 
 
 def _write(d, name, body):
-    (d / f"{name}.json").write_text(json.dumps(body))
+    (d / f"{name}.json").write_text(json.dumps(body), encoding="utf-8")
 
 
 def _by_scope(snapshot):
     return {row["scope"]: row for row in snapshot["scopes"]}
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Byte-identical standalone default
-# ──────────────────────────────────────────────────────────────────────────
 class TestNoPolicyDefault:
     def test_no_policy_no_profile_all_ungoverned(self, profiles_dir):
         _install_ceiling(None)
@@ -80,6 +85,17 @@ class TestNoPolicyDefault:
         assert all(row["source"] == "ungoverned" for row in snap["scopes"])
         assert all(row["governed"] is False for row in snap["scopes"])
 
+    def test_lts_unnamed_scope_reports_the_baseline(self, profiles_dir, monkeypatch):
+        # An LTS build answers an unnamed scope from the built-in baseline,
+        # so the viewer must not call it "ungoverned" (RFC D3).
+        _install_ceiling({"version": 1, "boot": {}}, edition="lts", monkeypatch=monkeypatch)
+        rows = _by_scope(build_governance_policy_snapshot())
+
+        assert rows["capabilities.browse"]["governed"] is True
+        assert rows["capabilities.browse"]["source"] == "policy"
+        assert rows["capabilities.browse"]["detail"]["enabled"] is False
+        assert rows["sandbox.min_level"]["source"] == "ungoverned"
+
     def test_covers_every_catalog_scope_minus_aliases(self, profiles_dir):
         # The viewer iterates SCOPE_CATALOG (never a hardcoded list) so it stays
         # complete + auto-extends; the folders.* aliases are folded into
@@ -92,9 +108,7 @@ class TestNoPolicyDefault:
         assert not any(row["scope"].startswith("folders.") for row in snap["scopes"])
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # A governing policy — per-archetype source + detail
-# ──────────────────────────────────────────────────────────────────────────
 class TestGoverningPolicy:
     @pytest.fixture
     def snapshot(self, profiles_dir):
@@ -146,7 +160,7 @@ class TestGoverningPolicy:
         assert "deny" not in row["detail"]
 
     def test_detail_never_leaks_rule_contents(self, snapshot):
-        # Security invariant (GPT HIGH): no serialized detail — at any nesting
+        # Security invariant: no serialized detail — at any nesting
         # depth — may carry the raw allow/deny entry LISTS. Walk every scope's
         # detail recursively and assert the string patterns never appear.
         SECRET = {"git push*", "*rm -rf /*", "read", "grep", "researcher", "slack", "E0123"}
@@ -202,9 +216,7 @@ class TestGoverningPolicy:
             assert by[scope]["source"] == "ungoverned"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Host-surface profile resolution + intersection
-# ──────────────────────────────────────────────────────────────────────────
 class TestHostProfileIntersection:
     def test_host_bound_profile_intersects_policy(self, profiles_dir):
         _install_ceiling(
@@ -262,9 +274,7 @@ class TestHostProfileIntersection:
         assert "allow" not in apps["detail"]
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Whose ceiling a row describes (host-surface vs install-wide)
-# ──────────────────────────────────────────────────────────────────────────
 class TestScopeAttribution:
     """A host-profile pin is ONE surface's posture, and must say so.
 
@@ -314,9 +324,7 @@ class TestScopeAttribution:
         assert row["source"] == "policy"
         assert row["scope_note"] == "policy_wide"
 
-    def test_composed_row_is_policy_wide_when_policy_is_the_half_that_disables(
-        self, profiles_dir
-    ):
+    def test_composed_row_is_policy_wide_when_policy_is_the_half_that_disables(self, profiles_dir):
         """The inverse mislabel: a Level-1 ceiling must not read as host-only.
 
         ``CapabilityGate.enabled`` composes by AND, so a POLICY gate that is already
@@ -451,14 +459,13 @@ class TestScopeAttribution:
         assert snap["other_bound_surfaces"] == []
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Endpoint behavior (GET-only, fail-safe for display)
-# ──────────────────────────────────────────────────────────────────────────
 class TestEndpoint:
     async def _call(self):
-        # aiohttp request is unused by the handler (no body / match_info), so a
-        # bare sentinel suffices — the handler only offloads the snapshot build.
-        return await api_governance_policy(object())  # type: ignore[arg-type]
+        # The handler reads no body or match_info; it asks the owner gate, which a
+        # caller with no app claim (an internal caller) passes, then offloads the
+        # snapshot build. A mapping is enough for that claim lookup.
+        return await api_governance_policy({})  # type: ignore[arg-type]
 
     @pytest.mark.asyncio
     async def test_get_returns_json_snapshot(self, profiles_dir):
@@ -489,9 +496,7 @@ class TestEndpoint:
         assert payload["scopes"] == []
         assert payload["has_policy"] is False
 
-    def test_fallback_profiles_lists_the_broken_host_profile(
-        self, profiles_dir, monkeypatch
-    ):
+    def test_fallback_profiles_lists_the_broken_host_profile(self, profiles_dir, monkeypatch):
         """A resolved profile that is a deny-all fallback is named in the list."""
         # Write a profile with a valid bind but invalid controls — the bind is
         # salvaged so the surface resolves to the deny-all fallback.
@@ -580,9 +585,7 @@ class TestEndpoint:
         assert snap["fallback_profiles"] == []
         assert snap["profile"] is None
 
-    def test_fallback_profiles_empty_in_unavailable_response(
-        self, profiles_dir, monkeypatch
-    ):
+    def test_fallback_profiles_empty_in_unavailable_response(self, profiles_dir, monkeypatch):
         """The unavailable response always reports an empty list."""
         import kiro_crew.dashboard.handlers.security as sec
 

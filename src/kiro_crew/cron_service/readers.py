@@ -1,26 +1,28 @@
 """Read-only views of ``crons.json`` for callers with no running scheduler.
 
-``kirocrew doctor``, the skill lifecycle, the Agent templates delete guard, the
-dashboard status count and the telemetry probe each read the store file
-directly, so they work when the gateway is down or wedged. They share one
-read-parse-shape prologue (:func:`~kiro_crew.cron_service.store._read_job_records`)
-and the scheduler's own record predicates, so a record the scheduler would not
-load is never reported, counted or matched.
+``kirocrew doctor``, ``kirocrew restart``, the skill lifecycle, the Agent
+templates delete guard, the dashboard status count, the telemetry probe and a
+Bot's Usage card each read the store file directly, so they work when the
+gateway is down or wedged.
+They share one read-parse-shape prologue
+(:func:`~kiro_crew.cron_service.store._read_job_records`) and the scheduler's own
+record predicates, so a record the scheduler would not load is never reported,
+counted or matched.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.cron_service.identity import agent_sequence_dispatches
 from kiro_crew.cron_service.store import (
-    _CRONS_FILE,
     CronStoreUnreadable,
     _is_loadable_record,
     _read_job_records,
 )
+from kiro_crew.cron_service.store_location import store_path
 
 # ``$skill`` token pattern (mirrors skills._DOLLAR_SKILL_PATTERN; duplicated
 # here to avoid a cron<->skills import cycle).
@@ -41,8 +43,11 @@ def referenced_skill_names() -> set[str]:
 
     out: set[str] = set()
     try:
-        for j in _read_job_records(seams.config_dir() / _CRONS_FILE)[0]:
-            msg = j.get("message") or ""
+        for j in _read_job_records(store_path(seams.config_dir()))[0]:
+            msg = j.get("message")
+            # One malformed record (the store keeps those) must not drop every job's skills.
+            if not isinstance(msg, str):
+                continue
             for m in _SKILL_TOKEN_RE.finditer(msg):
                 tok = m.group(1)
                 if any(c.isalpha() for c in tok):
@@ -84,7 +89,7 @@ def dispatched_agents_from_disk(*, loadable_only: bool) -> list[tuple[str, str, 
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
-    store = seams.config_dir() / _CRONS_FILE
+    store = store_path(seams.config_dir())
     records, loadable = _read_job_records(store)
     if not records and not loadable:
         # Present but unreadable (permissions, bytes, JSON, shape): the
@@ -150,6 +155,95 @@ def job_agent_names_from_disk() -> list[tuple[str, str]]:
         ]
     except Exception:
         return []
+
+
+def bound_script_runs_from_disk(member_id: str) -> list[dict[str, Any]]:
+    """Each SCRIPT job bound to *member_id* that has run at least once.
+
+    ``{"id", "last_status", "last_error"}`` per job, for a crewmate's turn block: a
+    custom field still unseen after a bound script ran is a broken feed the crewmate
+    must hear about. Read-only + best-effort like :func:`referenced_skill_names`:
+    any error answers ``[]``, which keeps the turn block quiet rather than wrong.
+    """
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    if not member_id:
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        for j in _read_job_records(store_path(seams.config_dir()))[0]:
+            if j.get("member_id") != member_id or not j.get("script"):
+                continue
+            ran = j.get("last_run_ts")
+            if isinstance(ran, bool) or not isinstance(ran, (int, float)) or ran <= 0:
+                continue
+            out.append(
+                {
+                    "id": str(j.get("id") or ""),
+                    "last_status": str(j.get("last_status") or ""),
+                    "last_error": str(j.get("last_error") or ""),
+                }
+            )
+    except Exception:
+        return []
+    return out
+
+
+def member_job_ids_from_disk(member_id: str) -> tuple[set[str], bool]:
+    """``(ids, loadable)``: every stored job bound to *member_id*, and whether the store read.
+
+    Matches the raw record's ``member_id``, fixed when the schedule was made, and
+    takes only a non-empty string ``id``. ``loadable`` is
+    :func:`~kiro_crew.cron_service.store._read_job_records`'s flag: False for a store
+    present but unusable, so the caller can tell "no jobs" from "jobs not read".
+    """
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    if not member_id:
+        return set(), True
+    records, loadable = _read_job_records(store_path(seams.config_dir()))
+    ids = {
+        j["id"]
+        for j in records
+        if isinstance(j.get("id"), str) and j["id"] and j.get("member_id") == member_id
+    }
+    return ids, loadable
+
+
+class StoredSchedule(NamedTuple):
+    """The stored fields that decide whether a job runs again after a run is cut."""
+
+    #: ``schedule.kind``: ``every``, ``cron`` or ``at``.
+    kind: str
+    #: Truthy as the scheduler reads it: the result merge consumes such a job.
+    delete_after_run: bool
+    #: Neither user-paused nor auto-paused (``_record_is_enabled``).
+    enabled: bool
+
+
+def job_schedules_from_disk() -> dict[str, StoredSchedule]:
+    """:class:`StoredSchedule` per job id, for each record the scheduler can load.
+
+    Read-only + best-effort like :func:`referenced_skill_names`: any error
+    answers ``{}``, and an id missing from the answer is a job the caller cannot
+    classify. ``kirocrew restart`` reads it to say, for each run it interrupts,
+    whether that job runs again.
+    """
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    out: dict[str, StoredSchedule] = {}
+    try:
+        for j in _read_job_records(store_path(seams.config_dir()))[0]:
+            if not _is_loadable_record(j):
+                continue
+            out[j["id"]] = StoredSchedule(
+                kind=j["schedule"]["kind"],
+                delete_after_run=bool(j.get("delete_after_run", False)),
+                enabled=seams._record_is_enabled(j),
+            )
+    except Exception:
+        return {}
+    return out
 
 
 def enabled_count_from_disk(path: Path) -> tuple[int, bool]:

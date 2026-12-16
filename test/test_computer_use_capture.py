@@ -31,17 +31,21 @@ import ast
 import importlib
 import inspect
 import os
+import threading
 from pathlib import Path
 
 import pytest
+from regex_structure_helpers import unbounded_repeat_bodies
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import capture_macos, macos_ffi
+from kiro_crew.computer_use.capture_identity import WindowIdentity
 from kiro_crew.computer_use.types import (
     DEFAULT_SCREENSHOT_JPEG_QUALITY,
     DEFAULT_SCREENSHOT_MAX_PX,
     MAX_SCREENSHOT_MAX_PX,
     MIN_SCREENSHOT_MAX_PX,
+    OMITTED_CAPTURE_FAILED,
     SCREENSHOT_DIR_NAME,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
@@ -69,6 +73,17 @@ def spool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     target = tmp_path / SCREENSHOT_DIR_NAME
     monkeypatch.setattr(macos_ffi, "shots_dir_default", lambda: str(target))
     return target
+
+
+@pytest.fixture(autouse=True)
+def _steady_window(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window re-read around each capture is the snapshot app's and does not move.
+
+    The re-check has its own cases in ``test_computer_use_capture_identity.py``; here it
+    passes, so the capture, persistence and floor cases below see the frame they test.
+    """
+    steady = WindowIdentity(pid=_APP.pid, layer=0, bounds=(0.0, 0.0, 900.0, 600.0))
+    _floor_monkeypatch.setattr(macos_ffi, "window_identity", lambda window_id: steady)
 
 
 @pytest.fixture
@@ -134,9 +149,7 @@ def _spooled(directory: Path) -> list[str]:
 def test_source_uses_tempfile_gettempdir_not_a_hardcoded_tmp():
     """The spool path must derive from ``tempfile.gettempdir()``.
 
-    Idiom and assertion shape copied from
-    ``test_mcp_playwright_proxy.py::test_source_uses_tempfile_gettempdir_not_hardcoded_slash_tmp``.
-    ``os.environ.get("TMPDIR", "/tmp")`` was the original defect there: the
+    ``os.environ.get("TMPDIR", "/tmp")`` is the defect this guards: the
     fallback does not exist on Windows and ``os.makedirs`` crashed on it.
 
     Asserted against ``macos_ffi`` and its owners (``macos_ffi_window`` owns the default
@@ -242,9 +255,14 @@ def test_persist_restricts_the_file_to_the_owner(spool: Path, monkeypatch: pytes
     left standing between the frame and another local account.
     """
     seen: list[str] = []
-    monkeypatch.setattr(
-        capture_macos.platform_compat, "restrict_to_owner", lambda path: seen.append(str(path))
-    )
+    test_thread = threading.get_ident()
+
+    def _spy(path):
+        # This thread only: the SEL writer thread re-locks its non-empty log per append.
+        if threading.get_ident() == test_thread:
+            seen.append(str(path))
+
+    monkeypatch.setattr(capture_macos.platform_compat, "restrict_to_owner", _spy)
     path = capture_macos.persist_jpeg(_JPEG)
     assert seen == [path]
 
@@ -456,7 +474,7 @@ def test_ring_trim_removes_the_oldest_first(spool: Path):
 def test_ring_trim_ignores_unrelated_files(spool: Path):
     """Only our own frames are eligible — the temp dir is shared."""
     spool.mkdir(parents=True)
-    (spool / "not-ours.txt").write_text("keep me")
+    (spool / "not-ours.txt").write_text("keep me", encoding="utf-8")
     for stamp in (1000, 2000, 3000):
         (spool / f"{SCREENSHOT_FILE_PREFIX}{stamp}{SCREENSHOT_FILE_SUFFIX}").write_bytes(_JPEG)
     capture_macos.trim_shots_dir(keep=1)
@@ -507,11 +525,13 @@ def test_ring_trim_skips_a_file_removed_concurrently(spool: Path, monkeypatch: p
     # where pytest's own tmp_path cleanup calls unlink with dir_fd=.
     def _racy(path, **kwargs):
         real_unlink(path, **kwargs)
-        raise FileNotFoundError(path)
+        if os.path.basename(path).startswith(f"{SCREENSHOT_FILE_PREFIX}1000"):
+            raise FileNotFoundError(path)
 
     monkeypatch.setattr(capture_macos.os, "unlink", _racy)
     # Must not raise; the count it reports simply excludes the racy one.
-    capture_macos.trim_shots_dir(keep=1)
+    assert capture_macos.trim_shots_dir(keep=1) == 1
+    assert _spooled(spool) == [f"{SCREENSHOT_FILE_PREFIX}3000{SCREENSHOT_FILE_SUFFIX}"]
 
 
 # ── the secure-field floor ──
@@ -539,6 +559,7 @@ def test_non_secure_snapshot_is_captured_and_persisted(spool: Path, encoded):
     """The control case: without a secure element the frame is spooled."""
     result = capture_macos.capture_snapshot_image(_snapshot())
     assert result.image_path
+    assert result.image_omitted == ""
     assert Path(result.image_path).read_bytes() == _JPEG
     assert (result.image_width, result.image_height) == (1280, 1008)
     assert len(encoded) == 1
@@ -551,15 +572,28 @@ def test_capture_is_skipped_without_a_window_id(spool: Path, encoded):
     assert encoded == []
 
 
+def _dropped(snap: Snapshot, result: Snapshot) -> None:
+    """*result* is *snap* with no image and the failure stamped, nothing else changed.
+
+    The stamp is what tells the model not to retry the capture; the field-by-field
+    comparison keeps it purely additive, as the Windows capture's tests do.
+    """
+    import dataclasses
+
+    assert result.image_path == "" and result.image_jpeg == b""
+    assert result.image_omitted == OMITTED_CAPTURE_FAILED
+    for f in dataclasses.fields(Snapshot):
+        if f.name != "image_omitted":
+            assert getattr(result, f.name) == getattr(snap, f.name), f.name
+
+
 def test_capture_degrades_to_tree_only_when_the_encode_yields_nothing(
     spool: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """A closed window yields a NULL image; the observation still succeeds."""
     monkeypatch.setattr(macos_ffi, "capture_window_jpeg", lambda wid, **kw: (b"", 0, 0))
     snap = _snapshot()
-    result = capture_macos.capture_snapshot_image(snap)
-    assert result is snap
-    assert result.image_path == ""
+    _dropped(snap, capture_macos.capture_snapshot_image(snap))
 
 
 def test_capture_never_raises_when_the_native_call_fails(
@@ -572,7 +606,7 @@ def test_capture_never_raises_when_the_native_call_fails(
 
     monkeypatch.setattr(macos_ffi, "capture_window_jpeg", _boom)
     snap = _snapshot()
-    assert capture_macos.capture_snapshot_image(snap) is snap
+    _dropped(snap, capture_macos.capture_snapshot_image(snap))
 
 
 def test_capture_degrades_when_persistence_fails(
@@ -581,9 +615,7 @@ def test_capture_degrades_when_persistence_fails(
     """Bytes with nowhere to live are dropped, not reported as a phantom path."""
     monkeypatch.setattr(capture_macos, "persist_jpeg", lambda raw: "")
     snap = _snapshot()
-    result = capture_macos.capture_snapshot_image(snap)
-    assert result is snap
-    assert result.image_jpeg == b""
+    _dropped(snap, capture_macos.capture_snapshot_image(snap))
 
 
 # ── compression parameters ──
@@ -673,90 +705,25 @@ def test_capture_uses_no_subprocess_and_no_image_library():
     assert not hasattr(capture_macos, "Image")
 
 
-# ── the live-view (PiP) relay hook ──
+# ── the live-view (PiP) relay ──
 #
-# The capture layer's only other consumer. These cases pin the WIRING — that a
-# successful capture offers the frame it just encoded to the relay, and that a
-# suppressed capture offers nothing at all. The relay's own three suppressions
-# (no surface scope / secure window / screenshot-denied ceiling) are covered in
-# ``test_computer_use_api_frame.py::TestLiveViewSuppression``.
+# The relay moved above the seam: ``service.snapshot`` offers the spooled frame
+# through ``floors.emit_live_frame`` for every backend (pinned in
+# ``test_computer_use_floors.py``). The capture layer itself relays nothing, so a
+# frame is never mirrored twice.
 
 
-@pytest.fixture
-def relayed(monkeypatch: pytest.MonkeyPatch) -> list[Snapshot]:
-    """Capture what ``screencast.emit_snapshot_frame`` was handed, if anything."""
-    seen: list[Snapshot] = []
-
-    def _emit(snap: Snapshot) -> bool:
-        seen.append(snap)
-        return True
-
-    monkeypatch.setattr(capture_macos.screencast, "emit_snapshot_frame", _emit)
-    return seen
-
-
-def test_a_successful_capture_offers_the_encoded_frame_to_the_live_view(
-    spool: Path, encoded, relayed: list[Snapshot]
-):
-    """The relay receives the SAME bytes the model got — never a second capture.
-
-    Asserted on identity of the encoded bytes and on the native capture running
-    exactly once: the PiP path must not add a capture of its own, or the panel
-    would be able to make the agent screenshot windows it never asked about.
-    """
-    result = capture_macos.capture_snapshot_image(_snapshot())
-    assert len(encoded) == 1, "the live view must not trigger a second capture"
-    assert len(relayed) == 1
-    assert relayed[0].image_jpeg == result.image_jpeg == _JPEG
-    assert relayed[0].image_path == result.image_path
-
-
-def test_a_secure_window_offers_nothing_to_the_live_view(
-    spool: Path, encoded, relayed: list[Snapshot]
-):
-    """No pixels exist, so there is nothing to mirror — the floor holds upstream."""
-    capture_macos.capture_snapshot_image(_snapshot(secure=True))
-    assert relayed == []
-
-
-def test_a_failed_capture_offers_nothing_to_the_live_view(
-    spool: Path, relayed: list[Snapshot], monkeypatch: pytest.MonkeyPatch
-):
-    """A NULL image (closed window) must not produce an empty frame on the wire."""
-    monkeypatch.setattr(macos_ffi, "capture_window_jpeg", lambda wid, **kw: (b"", 0, 0))
-    capture_macos.capture_snapshot_image(_snapshot())
-    assert relayed == []
-
-
-def test_a_failed_persist_offers_nothing_to_the_live_view(
-    spool: Path, encoded, relayed: list[Snapshot], monkeypatch: pytest.MonkeyPatch
-):
-    """The relay rides the persisted result, so a dropped frame is never mirrored."""
-    monkeypatch.setattr(capture_macos, "persist_jpeg", lambda raw: "")
-    capture_macos.capture_snapshot_image(_snapshot())
-    assert relayed == []
-
-
-def test_a_relay_failure_never_breaks_the_observation(
+def test_the_capture_layer_does_not_relay_the_frame_itself(
     spool: Path, encoded, monkeypatch: pytest.MonkeyPatch
 ):
-    """The mirror is decoration; a raising relay must not fail the tool call.
+    from kiro_crew.computer_use import screencast
 
-    ``emit_snapshot_frame`` is itself contracted never to raise, so this pins the
-    CALL SITE's own robustness against that inner contract being broken later —
-    ``capture_snapshot_image`` promises "never raises" and a decorative panel must
-    not be able to break that promise.
-    """
-
-    def _boom(snap):
-        raise RuntimeError("relay exploded")
-
-    monkeypatch.setattr(capture_macos.screencast, "emit_snapshot_frame", _boom)
+    seen: list[Snapshot] = []
+    monkeypatch.setattr(screencast, "emit_snapshot_frame", lambda snap: seen.append(snap) or True)
     result = capture_macos.capture_snapshot_image(_snapshot())
-    # The observation is intact: bytes, dimensions and the spooled path all stand.
-    assert result.image_path
     assert result.image_jpeg == _JPEG
-    assert len(_spooled(spool)) == 1
+    assert len(encoded) == 1
+    assert seen == []
 
 
 if __name__ == "__main__":  # pragma: no cover
@@ -773,17 +740,25 @@ class TestFramePayloadRegexIsLinear:
     """
 
     def test_a_long_non_matching_run_is_rejected_promptly(self):
-        import time
-
         from kiro_crew.computer_use import screencast
 
+        # The search is one C call, so neither a clock nor an instruction count can
+        # see the backtracking; the pattern's structure decides it instead, and is
+        # checked BEFORE the hostile input so a regressed shape fails here by name
+        # rather than hanging on 200k characters. Backtracking blows up when an
+        # unbounded repeat can split the same run more than one way: a second
+        # unbounded repeat to trade characters with, or a body of varying width.
+        unbounded = unbounded_repeat_bodies(screencast._B64_RE.pattern)
+        assert len(unbounded) == 1, f"{len(unbounded)} unbounded repeats can trade characters"
+        (body,) = unbounded
+        low, high = body.getwidth()
+        assert low == high, f"the repeated body spans {low}..{high} chars, so each split is retried"
+        assert not unbounded_repeat_bodies(body), "an unbounded repeat nests inside another"
+
         # A long charset run that CANNOT complete the match — the worst case for the
-        # vulnerable shape. Generous bound: the linear form does 400k in ~4ms, so a
-        # second means the quadratic behaviour is back.
+        # vulnerable shape.
         hostile = "A" * 200_000 + "!"
-        start = time.monotonic()
         assert screencast._B64_RE.fullmatch(hostile) is None
-        assert time.monotonic() - start < 1.0
 
     def test_real_base64_still_matches(self):
         from kiro_crew.computer_use import screencast
@@ -800,7 +775,7 @@ class TestFramePayloadRegexIsLinear:
 
 
 class TestIncompleteScanSuppressesCapture:
-    """An incomplete secure-field scan must not permit pixels (reviewer finding).
+    """An incomplete secure-field scan must not permit pixels.
 
     ``has_secure`` covers every node the walk CLASSIFIED, including those past the
     reporting budget — but the walk has hard cutoffs of its own

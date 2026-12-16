@@ -54,11 +54,12 @@ def _probe(snippet: str) -> dict:
     # parse_dashboard_url honours KIROCREW_PORT; keep the probe deterministic.
     env.pop("KIROCREW_PORT", None)
     proc = subprocess.run(
-        [sys.executable, "-c", snippet],
+        [sys.executable, "-X", "utf8", "-c", snippet],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=env,
-        timeout=120,
+        timeout=60,
     )
     assert proc.returncode == 0, f"probe failed:\n{proc.stdout}\n{proc.stderr}"
     # The data-home conflict warning goes to stderr; only stdout is parsed.
@@ -95,8 +96,9 @@ class TestGatewayUpdateCheckIsBackgrounded:
             "starts, or an early Ctrl-C is ignored"
         )
         handlers_src = inspect.getsource(GatewayOrchestrator._install_shutdown_signal_handlers)
-        assert "for sig in (signal.SIGINT, signal.SIGTERM):" in handlers_src
-        assert "loop.add_signal_handler(sig, _on_signal)" in handlers_src
+        assert "stop_signals = [signal.SIGINT, signal.SIGTERM]" in handlers_src
+        assert "for sig in stop_signals:" in handlers_src
+        assert "loop.add_signal_handler(sig, _on_signal, sig)" in handlers_src
 
     def test_update_check_task_is_tracked_and_cancelled(self) -> None:
         run_src = inspect.getsource(GatewayOrchestrator.run)
@@ -106,7 +108,12 @@ class TestGatewayUpdateCheckIsBackgrounded:
         )
         # Dedented, so the body reads the same whether the method is defined in the
         # class body or composed from a gateway_runtime owner.
-        shutdown_src = textwrap.dedent(inspect.getsource(GatewayOrchestrator._shutdown))
+        assert "self._stop_services_and_sessions(" in textwrap.dedent(
+            inspect.getsource(GatewayOrchestrator._shutdown)
+        )
+        shutdown_src = textwrap.dedent(
+            inspect.getsource(GatewayOrchestrator._shutdown)
+        ) + textwrap.dedent(inspect.getsource(GatewayOrchestrator._stop_services_and_sessions))
         assert "update_task = self._update_check_task" in shutdown_src
         # Cancelled with the dashboard-started policy applies, as one set.
         assert "installer_tasks.add(update_task)" in shutdown_src
@@ -272,10 +279,17 @@ class TestDashboardImportIsLeaf:
             "print(json.dumps({\n"
             "    'mcp_apps': 'kiro_crew.dashboard.handlers.mcp_apps' in sys.modules,\n"
             "    'backend': 'kiro_crew.mcp_gateway.backend' in sys.modules,\n"
+            "    'service': 'kiro_crew.memory_graph_service' in sys.modules,\n"
+            "    'layout': 'kiro_crew.memory_graph_layout' in sys.modules,\n"
+            "    'numpy': 'numpy' in sys.modules,\n"
             "}))\n"
         )
         assert result["mcp_apps"] is False, "mcp_apps must load on first request, not at boot"
         assert result["backend"] is False, "the gateway backend must not ride dashboard boot"
+        # Graph routes register at boot, but their service and numpy load on first use.
+        assert result["service"] is False
+        assert result["layout"] is False
+        assert result["numpy"] is False
 
     def test_importing_origin_pulls_no_handler_tree(self) -> None:
         result = _probe(

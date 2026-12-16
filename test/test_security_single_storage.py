@@ -34,8 +34,8 @@ import importlib
 import inspect
 import sys
 from collections.abc import Iterator
-from pathlib import Path
-from types import ModuleType
+from importlib.machinery import ModuleSpec
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -247,7 +247,7 @@ class TestOneStorageForTheOwner:
         source = _source()
         for fragment in (
             "def _owner(name: str) -> ModuleType:",
-            "return sys.modules[module_name]",
+            "stored = sys.modules.get(module_name)",
             "return importlib.import_module(module_name)",
             "class _ReExportModule(ModuleType):",
             "def __setattr__(self, name: str, value: Any) -> None:",
@@ -318,6 +318,36 @@ class TestOneStorageForTheOwner:
         finally:
             sys.modules[module_name] = real
         assert getattr(facade, name) is getattr(real, name)
+
+    def test_an_owner_still_being_imported_is_left_to_the_import_system(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A half-run owner goes to ``import_module``, which waits that import out.
+
+        The store holds a module from the moment its import starts, so a second
+        thread reading it there gets names that are not bound yet. Its spec says
+        so (``_initializing``), and the import system is what waits for it; once
+        the import has run, the store answers again without asking.
+        """
+        module_name = f"{PACKAGE}._owner_mid_import"
+        spec = ModuleSpec(module_name, None)
+        spec._initializing = True
+        half_run = ModuleType(module_name)
+        half_run.__spec__ = spec
+        finished = ModuleType(module_name)
+        asked: list[str] = []
+
+        def _import(target: str, package: str | None = None) -> ModuleType:
+            asked.append(target)
+            return finished
+
+        monkeypatch.setitem(sys.modules, module_name, half_run)
+        monkeypatch.setattr(facade, "importlib", SimpleNamespace(import_module=_import))
+        assert facade._submodule("_owner_mid_import") is finished
+        assert asked == [module_name]
+        spec._initializing = False
+        assert facade._submodule("_owner_mid_import") is half_run
+        assert asked == [module_name]
 
     def test_a_purged_and_reimported_owner_is_seen_at_once(self) -> None:
         """The genuine purge, not a stand-in: a fresh module object, freshly built."""
@@ -530,66 +560,6 @@ class TestAnUnresolvableGateFailsClosed:
         with pytest.raises(AttributeError):
             facade._no_name_of_this_shape_is_exported  # noqa: B018
         assert getattr(facade, "_no_name_of_this_shape_is_exported", "absent") == "absent"
-
-    def test_the_repository_still_fails_closed_without_the_security_module(self) -> None:
-        """The guard the ImportError is for: a reader that cannot import it denies.
-
-        ``spec_builder``'s parser is the in-tree example -- with no security module
-        it treats every path as sensitive rather than waving them through. Pinned
-        on the SHAPE of that guard, not on its wording: the handler has to catch
-        the class an import failure raises, and the fallback gate has to answer
-        ``True``. An edit that narrowed either fails here.
-        """
-        parsers = Path(
-            importlib.import_module("kiro_crew.apps.builtins.spec_builder.backend.parsers").__file__
-            or ""
-        )
-        tree = ast.parse(parsers.read_text(encoding="utf-8"))
-
-        guarded = [
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Try)
-            and any(
-                isinstance(stmt, ast.ImportFrom) and stmt.module == PACKAGE
-                for stmt in ast.walk(node)
-            )
-        ]
-        assert guarded, f"the parser imports {PACKAGE} without a guard"
-
-        def _catches_import_failure(handler: ast.ExceptHandler) -> bool:
-            names: list[str] = []
-            if isinstance(handler.type, ast.Name):
-                names = [handler.type.id]
-            elif isinstance(handler.type, ast.Tuple):
-                names = [e.id for e in handler.type.elts if isinstance(e, ast.Name)]
-            return bool({"ImportError", "Exception", "BaseException"} & set(names))
-
-        handlers = [h for node in guarded for h in node.handlers]
-        assert any(_catches_import_failure(h) for h in handlers), (
-            "no handler catches the class an unresolvable security import raises, so "
-            "the failure would propagate past the fail-closed fallback"
-        )
-
-        fallbacks = [
-            node
-            for handler in handlers
-            for node in ast.walk(handler)
-            if isinstance(node, ast.FunctionDef) and node.name == "is_sensitive_path"
-        ]
-        assert fallbacks, "the guard installs no fail-closed is_sensitive_path fallback"
-        returns = [
-            node.value.value
-            for fallback in fallbacks
-            for node in ast.walk(fallback)
-            if isinstance(node, ast.Return)
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, bool)
-        ]
-        assert returns and set(returns) == {True}, (
-            "the no-security fallback no longer answers True for every path, so an "
-            f"unresolvable gate would stop denying: {returns}"
-        )
 
 
 class TestTheStarImportSurface:

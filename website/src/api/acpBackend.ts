@@ -23,8 +23,20 @@ export const ACP_BACKEND_KIRO = 'kiro'
  *  which completes first-run setup on kiro-cli ACP support, not a kiro-cli login. */
 export const ACP_BACKEND_KAS = 'kas'
 
+/** The off-by-default setting that lets the built-in engine sign in with a
+ *  `KIRO_API_KEY`, named verbatim where the dashboard says the key is not used. */
+export const KAS_API_KEY_SETTING = 'agent.kas_api_key_sign_in'
+
 /** kiro-cli and its KAS relay: the harnesses backed by the Kiro service. */
 export const KIRO_HARNESS_BACKENDS: readonly string[] = [ACP_BACKEND_KIRO, ACP_BACKEND_KAS]
+
+/** Claude Code's id (`ACP_BACKEND_CLAUDE` on the gateway). */
+export const ACP_BACKEND_CLAUDE = 'claude'
+
+/** The harnesses whose turns record a dollar cost (`TurnUsage.cost_usd`).
+ *  shortcut: Claude Code only, the one harness a live capture shows reporting
+ *  cost; add another once its capture shows the same. */
+export const DOLLAR_HARNESS_BACKENDS: readonly string[] = [ACP_BACKEND_CLAUDE]
 
 /** The harness an install runs when it holds no choice (absent or `''`). */
 export const DEFAULT_ACP_BACKEND = ACP_BACKEND_KAS
@@ -32,6 +44,8 @@ export const DEFAULT_ACP_BACKEND = ACP_BACKEND_KAS
 /** The slice of the config body this check reads. */
 export interface AcpBackendConfig {
   agent?: { acp_backend?: string }
+  /** Whether any session here runs on KAS, Bots included (`crewmate_harness.kas_runs_here`). */
+  kas_in_use?: boolean
 }
 
 /**
@@ -43,9 +57,20 @@ export function configuredAcpBackend(cfg: AcpBackendConfig): string {
 }
 
 /**
+ * Whether anything on a LOADED config runs on KAS, and so signs in with the Kiro
+ * sign-in: the main harness, the Bot harness, or a Bot pinned to KAS. The gateway
+ * decides (`kas_in_use`); a gateway that predates the field is read by its main
+ * harness alone, and a body with no `agent` section names no harness at all, so
+ * it is not KAS. The one rule every Kiro sign-in shortcut is shown by.
+ */
+export function kasInUse(cfg: AcpBackendConfig): boolean {
+  return cfg.kas_in_use ?? (cfg.agent !== undefined && configuredAcpBackend(cfg) === ACP_BACKEND_KAS)
+}
+
+/**
  * True only when a LOADED config names the kiro-cli backend. `undefined` (the
  * config has not loaded, or failed to) is not kiro: nothing Kiro-only should
- * render on a guess, and the pill's dash is exactly such a thing.
+ * render on a guess.
  */
 export function isKiroBackend(cfg: AcpBackendConfig | undefined): boolean {
   if (cfg === undefined) return false
@@ -67,29 +92,54 @@ export function reportsCredits(cfg: AcpBackendConfig | undefined): boolean {
 }
 
 /**
- * True only when a LOADED config runs one of the Kiro harnesses, which apply
- * the user's app.kiro.dev model fallbacks inside the turn before any of Kiro
- * Crew's own. Separate from `reportsCredits` because the two answer different
- * questions that happen to name the same harnesses today.
+ * True only when a LOADED config names a harness in `DOLLAR_HARNESS_BACKENDS`,
+ * whose turns record tokens and a dollar cost. Named positively, like
+ * `reportsCredits`: a harness that reports neither (codex, pi) shows no token
+ * or dollar figures rather than zeros. `undefined` (not loaded, or failed) is
+ * neither, so nothing renders on a guess.
+ */
+export function reportsDollars(cfg: AcpBackendConfig | undefined): boolean {
+  return cfg !== undefined && DOLLAR_HARNESS_BACKENDS.includes(configuredAcpBackend(cfg))
+}
+
+/**
+ * True only when a LOADED config runs one of the Kiro harnesses: the Kiro
+ * account is behind the turn, so its credit balance is the one the top bar
+ * shows, and the user's app.kiro.dev model fallbacks apply inside the turn
+ * before any of Kiro Crew's own. Separate from `reportsCredits` because the
+ * two answer different questions that happen to name the same harnesses today.
  */
 export function isKiroHarness(cfg: AcpBackendConfig | undefined): boolean {
   if (cfg === undefined) return false
   return KIRO_HARNESS_BACKENDS.includes(configuredAcpBackend(cfg))
 }
 
-/** Shared translated harness labels; unknown harnesses keep the server's policy name. */
+/** Shared translated harness labels, one per harness the gateway knows
+ *  (`ACP_BACKENDS_KNOWN`; `test_harness_names_cover_every_known_backend` holds
+ *  the list). A harness an edition registers later keeps the server's policy name. */
 export function acpBackendName(backend: { id: string; policy_id?: string }): string {
   switch (backend.id) {
     case ACP_BACKEND_KIRO: return i18nT('pages.developer.agentBackendTab.kiro_cli')
     case 'claude': return i18nT('pages.developer.agentBackendTab.claude_code')
     case ACP_BACKEND_KAS: return i18nT('pages.developer.agentBackendTab.kas_kiro_agent')
+    case 'antigravity': return i18nT('pages.developer.agentBackendTab.antigravity')
+    case 'codex': return i18nT('pages.developer.agentBackendTab.codex')
+    case 'copilot': return i18nT('pages.developer.agentBackendTab.copilot')
+    case 'deepseek': return i18nT('pages.developer.agentBackendTab.deepseek')
+    case 'goose': return i18nT('pages.developer.agentBackendTab.goose')
+    case 'mimocode': return i18nT('pages.developer.agentBackendTab.mimocode')
+    case 'opencode': return i18nT('pages.developer.agentBackendTab.opencode')
+    case 'pi': return i18nT('pages.developer.agentBackendTab.pi')
+    case 'strands': return i18nT('pages.developer.agentBackendTab.strands')
     default: return backend.policy_id || backend.id
   }
 }
 
-/** A harness name short enough for a row badge; the full label elsewhere. */
+/** A harness name for a row badge. Every built-in name is already short
+ *  ("Kiro Agent", "Kiro CLI", "Claude Code"), so the badge reads the same
+ *  translated label as everywhere else rather than a private abbreviation. */
 export function acpBackendShortName(id: string): string {
-  return id === ACP_BACKEND_KAS ? 'KAS' : acpBackendName({ id })
+  return acpBackendName({ id })
 }
 
 /**
@@ -102,8 +152,8 @@ export function acpBackendShortName(id: string): string {
  *
  * - `rule`: only where the server classed the reach as able to cost a whole
  *   server (`mcp.costs_whole_server === true`). The classification is the
- *   server's (`agent_sdk/backend_mcp_ability.COSTS_WHOLE_SERVER`, held to the
- *   reach vocabulary by a completeness test), never re-derived from the reach
+ *   server's (each reach declares it on
+ *   `providers/mirrors/registry.PerToolDeny.costs_whole_server`), never re-derived from the reach
  *   name here: today it is `whole-server` and `per-call`. Compared against
  *   `true`, so a missing flag (an older gateway) or a truthy string says nothing.
  * - `exception`: only on a `per-call` reach, which spares Crew's own servers.
@@ -122,6 +172,35 @@ export function mcpWholeServerDeny(
       : '',
     exception: probe.mcp?.per_tool_deny === 'per-call'
       ? i18nT('pages.developer.agentBackendTab.mcp_deny_exception', { name })
+      : '',
+  }
+}
+
+/**
+ * The same cost, worded for ONE server's open tool list.
+ *
+ * The gateway lists the servers its reach spares (`mcp.spared_servers`, read from
+ * the same `CONTROL_PLANE_SERVERS` tuple the codex and opencode mirrors use), so
+ * the list says only the fact that holds there: the rule on every other server,
+ * and "stops only that tool" on a spared one. The harness card keeps both
+ * sentences, since it describes the harness rather than one server.
+ *
+ * A gateway that predates the field sends no list, and then this is the pair
+ * `mcpWholeServerDeny` returns, as before: guessing which servers are spared
+ * from a name here would drift from the server's tuple.
+ */
+export function mcpServerDeny(
+  probe: AcpBackendProbe | undefined,
+  server: string,
+): { rule: string; exception: string } {
+  const pair = mcpWholeServerDeny(probe)
+  const spared = probe?.mcp?.spared_servers
+  if (!probe || !Array.isArray(spared)) return pair
+  if (!spared.includes(server)) return { rule: pair.rule, exception: '' }
+  return {
+    rule: '',
+    exception: pair.rule
+      ? i18nT('pages.overview.mcpTab.mcp_deny_spared', { name: acpBackendName(probe) })
       : '',
   }
 }
@@ -166,7 +245,7 @@ export function agentChoiceSaved(error: unknown): boolean {
 
 /**
  * What ONE `GET /api/acp-backends` row says about starting its harness, on its
- * own — no host, sandbox or setup facts.
+ * own — no setup facts.
  *
  * First-run setup and Settings > Agent Harness both decide from this, so the two
  * cannot drift on what a probe row means (#14517). Each keeps the checks only it
@@ -175,6 +254,8 @@ export function agentChoiceSaved(error: unknown): boolean {
  *
  * - `unprobed`: no row (query in flight, 403/404, or the payload omits it).
  * - `unselectable`: this build or policy refuses it; a switch would be rejected.
+ * - `sandbox_refused`: every session start refuses it on this host (the row's
+ *   `sandbox_refusal`), so installing, restarting or re-checking cannot help.
  * - `missing`: its components are not installed on this machine.
  * - `restart_required`: installed, but this gateway cached its absence, so a
  *   session started now still fails until the cache is dropped.
@@ -189,6 +270,7 @@ export function agentChoiceSaved(error: unknown): boolean {
 export type AcpProbeState =
   | 'unprobed'
   | 'unselectable'
+  | 'sandbox_refused'
   | 'missing'
   | 'restart_required'
   | 'unknown'
@@ -197,6 +279,7 @@ export type AcpProbeState =
 export function acpProbeState(probe: AcpBackendProbe | undefined): AcpProbeState {
   if (!probe) return 'unprobed'
   if (probe.selectable === false) return 'unselectable'
+  if (probe.sandbox_refusal) return 'sandbox_refused'
   if (probe.installed === 'missing') return 'missing'
   if (probe.restart_required) return 'restart_required'
   if (probe.installed === 'unknown') return 'unknown'
@@ -211,7 +294,12 @@ export function acpProbeState(probe: AcpBackendProbe | undefined): AcpProbeState
  */
 export function acpProbeBlocksUse(probe: AcpBackendProbe | undefined): boolean {
   const state = acpProbeState(probe)
-  return state === 'unselectable' || state === 'missing' || state === 'restart_required'
+  return (
+    state === 'unselectable' ||
+    state === 'sandbox_refused' ||
+    state === 'missing' ||
+    state === 'restart_required'
+  )
 }
 
 /**

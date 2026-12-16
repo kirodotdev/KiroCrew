@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import json
 from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
@@ -30,7 +29,7 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
-        read_config_text,
+        logger,
         run_to_completion,
         stored_folder_name,
     )
@@ -99,11 +98,22 @@ async def _validate_webex_token(token: str) -> str | None:
     """
     import aiohttp
 
+    from kiro_crew.http_proxy import proxy_for_url
+
+    # The client's own proxy rule, so the check reaches Webex the way the
+    # running channel does. Imported here: the client module is heavy and only
+    # this call needs it.
+    from kiro_crew.webex.client import _resolve_proxy
+
+    url = "https://webexapis.com/v1/people/me"
+    # Reading the OS proxy settings blocks, so it runs off the loop.
+    proxy = proxy_for_url(await asyncio.to_thread(_resolve_proxy), url)
     async with aiohttp.ClientSession() as session:
         async with session.get(
-            "https://webexapis.com/v1/people/me",
+            url,
             headers={"Authorization": f"Bearer {token}"},
             timeout=aiohttp.ClientTimeout(total=_WEBEX_VERIFY_TIMEOUT),
+            proxy=proxy,
         ) as resp:
             if 200 <= resp.status < 300:
                 return None
@@ -115,6 +125,12 @@ async def _validate_webex_token(token: str) -> str | None:
 
 async def api_webex_config_get(request: web.Request) -> web.Response:
     """GET /api/webex/config — read Webex config + masked secret status."""
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "webex.config.read")
+    if owner_denied is not None:
+        return owner_denied
     from kiro_crew.config.loader import (  # noqa: F811
         CRED_WEBEX_BOT_TOKEN,
         KiroCrewConfig,
@@ -122,7 +138,10 @@ async def api_webex_config_get(request: web.Request) -> web.Response:
 
     cfg = KiroCrewConfig.load()
     # Off-loop: a secret:// reference is read and decrypted from the vault.
-    creds = await asyncio.to_thread(cfg.load_credentials)
+    # propagate=False: a post-boot dashboard read must not re-seed os.environ,
+    # or a worker-thread setdefault could restore a credential the live watcher
+    # just popped. Boot owns the one propagation.
+    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
     token = creds.get(CRED_WEBEX_BOT_TOKEN, "") or cfg.webex.bot_token
     state: DashboardState = request.app["state"]
     return web.json_response(
@@ -178,7 +197,7 @@ async def _webex_config_save(request: web.Request) -> web.Response:
 
     caller = request.get("user", "dashboard")
 
-    def _deny(msg: str, status: int = 400) -> web.Response:
+    def _deny(msg: str, status: int = 400, *, code: str = "") -> web.Response:
         _sel().log_api_access(
             caller=caller,
             operation="webex.config.update",
@@ -186,7 +205,18 @@ async def _webex_config_save(request: web.Request) -> web.Response:
             source="dashboard",
             error=msg,
         )
-        return web.json_response({"error": msg}, status=status)
+        # ``code`` is optional so the existing denials keep their exact bodies.
+        payload: dict[str, str] = {"error": msg}
+        if code:
+            payload["code"] = code
+        return web.json_response(payload, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "webex.config.update")
+    if owner_denied is not None:
+        return owner_denied
 
     # Remote sessions are read-only (same gate as the Slack config API): a
     # remote or tunneled session cannot alter channel access or plant tokens.
@@ -304,8 +334,18 @@ async def _webex_config_save(request: web.Request) -> web.Response:
     applied: list[str] = []
     async with _get_config_lock():
         path = config_path()
+
+        def _read_config() -> object:
+            # The existence check, the read and the parse share one worker-thread hop
+            # (as in feishu_settings.py): a stalled mount must not block the loop on
+            # any of them.
+            # The read half of this read-modify-write starts from what the load reads.
+            from kiro_crew.config.loader import read_config_for_update
+
+            return read_config_for_update(path)
+
         try:
-            data = json.loads(read_config_text(path)) if path.exists() else {}
+            data = await asyncio.to_thread(_read_config)
             if not isinstance(data, dict):
                 raise ValueError("config.json is not a JSON object")
         except Exception:
@@ -407,6 +447,13 @@ async def _webex_config_save(request: web.Request) -> web.Response:
                     await _cfg_write.commit()
                 except ConfigReadError:
                     return _deny("config.json is corrupt", status=500)
+                except OSError:
+                    # Full disk, read-only storage: the atomic write left the file as
+                    # it was, so this is a refusal the caller can report and retry.
+                    logger.warning("webex config save: config.json write failed", exc_info=True)
+                    return _deny(
+                        "failed to write config file", status=500, code="config_write_failed"
+                    )
 
             if env_updates:
                 # A failed .env write undoes the config commit above, so a refused

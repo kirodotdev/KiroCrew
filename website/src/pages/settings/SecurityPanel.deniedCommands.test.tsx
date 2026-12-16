@@ -33,6 +33,7 @@ vi.mock('../../api/client', () => ({
     setDeniedCommandsDisableAll: vi.fn(),
     addUserDeniedCommand: vi.fn(),
     toggleUserDeniedCommand: vi.fn(),
+    editUserDeniedCommand: vi.fn(),
     deleteUserDeniedCommand: vi.fn(),
     redactionAllowedHosts: vi.fn(),
     redactionRevokeHost: vi.fn(),
@@ -47,11 +48,6 @@ vi.mock('../../api/client', () => ({
     // crash on an undefined queryFn; the section's behaviour is covered in
     // SecurityPanel.tailnet.test.tsx.
     tailnetStatus: vi.fn(),
-    // Read by the rail on every mount to summarise the flagged-file-delivery
-    // section, for the same reason as `tailnetStatus` above. The section's own
-    // behaviour is covered in SecurityPanel.fileDelivery.test.tsx.
-    fileDeliveryConsent: vi.fn(),
-    revokeFileDeliveryConsent: vi.fn(),
     listTrustedApps: vi.fn(),
     trustApp: vi.fn(),
     untrustApp: vi.fn(),
@@ -63,7 +59,7 @@ vi.mock('../../api/client', () => ({
   },
 }))
 
-import { api } from '../../api/client'
+import { api, ApiError } from '../../api/client'
 import { SecurityPanel } from './SecurityPanel'
 import { i18nT } from '../../i18n/t'
 import {
@@ -73,7 +69,6 @@ import {
   NOTED_PATTERN,
   USER_NOTE,
   TAILNET_OFF,
-  CONSENT_NONE,
   snapshot,
   posture,
   govNoPolicy,
@@ -85,6 +80,13 @@ import {
  *  BEHAVIOUR (this control is wired to that key) and stays green across the
  *  catalog landing, while still failing if the panel switches keys. */
 const NOTE_LABEL = () => i18nT('pages.settings.securityPanel.custom_deny_note')
+
+/** Open a custom row's menu. Radix opens on keyboard activation, a path jsdom
+ *  handles, unlike the PointerEvent-driven mouse open. */
+const openRowMenu = (pattern: string) => {
+  fireEvent.keyDown(screen.getByRole('button', { name: `Actions for pattern ${pattern}` }), { key: 'Enter' })
+  return screen.findAllByRole('menuitem')
+}
 
 /** Render the panel with the denied-commands query pre-resolved.
  *
@@ -107,14 +109,16 @@ describe('SecurityPanel — denied commands', () => {
     vi.clearAllMocks()
     ;(api.toggleBuiltinDeniedCommand as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
     ;(api.setDeniedCommandsDisableAll as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
-    ;(api.addUserDeniedCommand as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
+    // mockReset, not just clearAllMocks: a `...Once` rejection a test never
+    // consumed must not leak into the next test's add.
+    ;(api.addUserDeniedCommand as ReturnType<typeof vi.fn>).mockReset().mockResolvedValue(snapshot())
     ;(api.toggleUserDeniedCommand as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
+    ;(api.editUserDeniedCommand as ReturnType<typeof vi.fn>).mockReset().mockResolvedValue(snapshot())
     ;(api.deleteUserDeniedCommand as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
     ;(api.governancePolicy as ReturnType<typeof vi.fn>).mockResolvedValue(govNoPolicy())
     ;(api.securityPosture as ReturnType<typeof vi.fn>).mockResolvedValue(posture())
     ;(api.kirocrewConfig as ReturnType<typeof vi.fn>).mockResolvedValue({})
     ;(api.tailnetStatus as ReturnType<typeof vi.fn>).mockResolvedValue(TAILNET_OFF)
-    ;(api.fileDeliveryConsent as ReturnType<typeof vi.fn>).mockResolvedValue(CONSENT_NONE)
   })
 
   it('toggling a built-in OFF opens the confirm modal and only mutates after ack', async () => {
@@ -174,6 +178,44 @@ describe('SecurityPanel — denied commands', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('a fresh snapshot renders a built-in off and the card says rules ship off', async () => {
+    // What the gateway returns before the owner turns anything on: the rule is off,
+    // the pinned one stays on and locked.
+    await renderPanel(
+      snapshot({
+        builtins: [
+          { ...snapshot().builtins[0], enabled: false },
+          snapshot().builtins[1],
+        ],
+        user_added: [],
+        effective_count: 1,
+      }),
+    )
+
+    expect(screen.getByRole('switch', { name: TOGGLE_DESC })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('switch', { name: PINNED_DESC })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('denied-builtins-ship-off')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.built_in_rules_ship_off'),
+    )
+    // Turning the off rule on writes enabled=true, with no confirm modal.
+    fireEvent.click(screen.getByRole('switch', { name: TOGGLE_DESC }))
+    await waitFor(() =>
+      expect(api.toggleBuiltinDeniedCommand).toHaveBeenCalledWith(
+        'aws-destructive-cfn-delete-stack',
+        true,
+      ),
+    )
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('says in the danger color that YOLO allows unlocked rules and still refuses locked ones', async () => {
+    await renderPanel()
+
+    const hint = screen.getByTestId('denied-yolo-unlocked')
+    expect(hint).toHaveTextContent(i18nT('pages.settings.securityPanel.yolo_skips_unlocked_deny_rules'))
+    expect(hint.className).toContain('text-danger')
+  })
+
   it('pinned rows render locked and never call the mutation', async () => {
     await renderPanel()
 
@@ -206,25 +248,110 @@ describe('SecurityPanel — denied commands', () => {
     await waitFor(() => expect(api.setDeniedCommandsDisableAll).toHaveBeenCalledWith(true))
   })
 
-  it('add-pattern validates the regex: invalid shows inline error, no API call', async () => {
+  it('add-pattern sends a plain regex straight to the API', async () => {
+    await renderPanel()
+
+    const input = screen.getByLabelText('Custom deny pattern')
+    fireEvent.change(input, { target: { value: 'rm -rf /data' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    // The note is untouched here, so it arrives as the empty string the client
+    // defaults to.
+    await waitFor(() =>
+      expect(api.addUserDeniedCommand).toHaveBeenCalledWith('rm -rf /data', ''),
+    )
+  })
+
+  it.each([
+    ['pattern', () => screen.getByLabelText('Custom deny pattern')],
+    ['note', () => screen.getByLabelText(NOTE_LABEL())],
+  ])('a second Enter in the %s field while the add is in flight sends nothing', async (_field, target) => {
+    // The server mints a fresh id for every add and never dedupes, so a second
+    // POST of the same rule lists it twice. Both inputs stay editable while the
+    // add runs, so Enter has to respect the in-flight add, as the Add button does.
+    let release: (v: DeniedCommandsData) => void = () => {}
+    ;(api.addUserDeniedCommand as ReturnType<typeof vi.fn>).mockImplementation(
+      () => new Promise<DeniedCommandsData>(resolve => { release = resolve }),
+    )
+    await renderPanel()
+
+    fireEvent.change(screen.getByLabelText('Custom deny pattern'), { target: { value: 'rm -rf /data' } })
+    // Back to back, before the in-flight state re-renders, and again after it.
+    fireEvent.keyDown(target(), { key: 'Enter' })
+    fireEvent.keyDown(target(), { key: 'Enter' })
+    await waitFor(() => expect(api.addUserDeniedCommand).toHaveBeenCalledTimes(1))
+    fireEvent.keyDown(target(), { key: 'Enter' })
+    // The mutation calls the api in a microtask, so flush before counting.
+    await act(async () => {})
+
+    expect(api.addUserDeniedCommand).toHaveBeenCalledTimes(1)
+    await act(async () => { release(snapshot()) })
+  })
+
+  it('takes the next add once the first settles, however fast it answered', async () => {
+    // The in-flight latch is released when the add settles, not when a busy
+    // render arrives, so an add that resolves before any re-render cannot
+    // leave the form refusing every later Enter.
+    await renderPanel()
+    const input = screen.getByLabelText('Custom deny pattern')
+    fireEvent.change(input, { target: { value: 'first .*' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(api.addUserDeniedCommand).toHaveBeenCalledTimes(1))
+    await act(async () => {})
+
+    fireEvent.change(screen.getByLabelText('Custom deny pattern'), { target: { value: 'second .*' } })
+    fireEvent.keyDown(screen.getByLabelText('Custom deny pattern'), { key: 'Enter' })
+    await waitFor(() => expect(api.addUserDeniedCommand).toHaveBeenCalledTimes(2))
+    expect(api.addUserDeniedCommand).toHaveBeenLastCalledWith('second .*', '')
+  })
+
+  it('add-pattern accepts Python-only regex syntax the browser cannot parse', async () => {
+    // The gate compiles user rules with Python `re`. A named group `(?P<x>...)`
+    // is valid there and a SyntaxError in `new RegExp()`, so a browser-side parse
+    // would refuse a rule the server accepts.
+    await renderPanel()
+
+    const pythonOnly = String.raw`\Arm -rf (?P<target>/data)\Z`
+    expect(() => new RegExp(pythonOnly)).toThrow()
+
+    const input = screen.getByLabelText('Custom deny pattern')
+    fireEvent.change(input, { target: { value: pythonOnly } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() =>
+      expect(api.addUserDeniedCommand).toHaveBeenCalledWith(pythonOnly, ''),
+    )
+  })
+
+  it('add-pattern shows the server error for a regex Python cannot compile', async () => {
+    // The server is the one judge of the pattern: its 400 body names the `re`
+    // error, and that text is what the reader sees under the form.
+    ;(api.addUserDeniedCommand as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new ApiError(
+        400,
+        'Bad Request',
+        JSON.stringify({ error: 'invalid regex: missing ), unterminated subpattern at position 0' }),
+      ),
+    )
     await renderPanel()
 
     const input = screen.getByLabelText('Custom deny pattern')
     fireEvent.change(input, { target: { value: '(unclosed' } })
-    // Submit via Enter.
     fireEvent.keyDown(input, { key: 'Enter' })
 
-    // Inline error surfaces and no API call is made.
-    await screen.findByText(/Invalid regular expression|Unterminated group|Invalid group/i)
-    expect(api.addUserDeniedCommand).not.toHaveBeenCalled()
-
-    // A valid pattern clears the error and calls the API. The note is untouched
-    // here, so it arrives as the empty string the client defaults to.
-    fireEvent.change(input, { target: { value: 'rm -rf /data' } })
-    fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() =>
-      expect(api.addUserDeniedCommand).toHaveBeenCalledWith('rm -rf /data', ''),
+      expect(api.addUserDeniedCommand).toHaveBeenCalledWith('(unclosed', ''),
     )
+    expect(
+      await screen.findByText('invalid regex: missing ), unterminated subpattern at position 0'),
+    ).toBeInTheDocument()
+    // The draft survives so the reader can fix it.
+    expect(screen.getByLabelText('Custom deny pattern')).toHaveValue('(unclosed')
+
+    // Once the reader edits the pattern the rejection no longer describes what
+    // is on screen, so it goes away rather than sit under the corrected text.
+    fireEvent.change(input, { target: { value: '(closed)' } })
+    expect(
+      screen.queryByText('invalid regex: missing ), unterminated subpattern at position 0'),
+    ).not.toBeInTheDocument()
   })
 
   it('add-pattern sends the typed note through to the API and clears both drafts', async () => {
@@ -382,17 +509,120 @@ describe('SecurityPanel — denied commands', () => {
     expect(screen.getByText(NOTED_PATTERN).parentElement!.querySelector('p')).not.toBeNull()
   })
 
+  it('a user rule the gate checks only in part says so on its row', async () => {
+    const capped = 'wipe-tool\\s+.*--everything'
+    const full = 'wipe-tool .*--everything'
+    await renderPanel(snapshot({
+      user_added: [
+        { id: 'user-1', pattern: capped, enabled: true, capped: true },
+        { id: 'user-2', pattern: full, enabled: true, capped: false },
+        { id: 'user-3', pattern: USER_PATTERN, enabled: true },
+      ],
+    }))
+
+    const line = i18nT('pages.settings.securityPanel.custom_rule_capped')
+    expect(within(screen.getByText(capped).parentElement!).getByText(line)).toBeVisible()
+    // Only the capped row: false and an older gateway's absent field say nothing.
+    expect(screen.getAllByText(line)).toHaveLength(1)
+    expect(screen.getByText(full).parentElement!.querySelector('p')).toBeNull()
+    expect(screen.getByText(USER_PATTERN).parentElement!.querySelector('p')).toBeNull()
+  })
+
   it('delete is only available on user rows', async () => {
     await renderPanel()
 
-    // The delete affordance targets the user pattern specifically.
-    const del = screen.getByLabelText(`Delete pattern ${USER_PATTERN}`)
-    fireEvent.click(del)
+    // The delete affordance targets the user pattern specifically, from the
+    // row's own menu.
+    await openRowMenu(USER_PATTERN)
+    fireEvent.click(screen.getByLabelText(`Delete pattern ${USER_PATTERN}`))
     await waitFor(() =>
       expect(api.deleteUserDeniedCommand).toHaveBeenCalledWith('user-1'),
     )
-    // Built-in rows have no delete affordance.
+    // Built-in rows have no delete affordance, and no row menu to hold one.
     expect(screen.queryByLabelText(`Delete pattern ${TOGGLE_DESC}`)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: `Actions for pattern ${TOGGLE_DESC}` })).not.toBeInTheDocument()
+  })
+
+  it('Edit opens the rule in a dialog and saves both fields in place', async () => {
+    await renderPanel()
+
+    await openRowMenu(NOTED_PATTERN)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    const dialog = await screen.findByRole('dialog')
+    const pattern = within(dialog).getByLabelText('Custom deny pattern')
+    const note = within(dialog).getByLabelText(NOTE_LABEL())
+    expect(pattern).toHaveValue(NOTED_PATTERN)
+    expect(note).toHaveValue(USER_NOTE)
+
+    // Nothing changed yet, so there is nothing to save.
+    const save = within(dialog).getByRole('button', { name: 'Save' })
+    expect(save).toBeDisabled()
+    fireEvent.change(pattern, { target: { value: 'curl .* \\| (ba|z)?sh ' } })
+    fireEvent.click(save)
+
+    // The rule's own id, and only the field that changed: the untouched note is
+    // not re-sent. The pattern goes exactly as typed, trailing space included:
+    // in a regex that space is part of what the rule matches.
+    await waitFor(() =>
+      expect(api.editUserDeniedCommand).toHaveBeenCalledWith('user-2', { pattern: 'curl .* \\| (ba|z)?sh ' }),
+    )
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('Cancel in the Edit dialog hands focus back to the row menu trigger once the dialog has unmounted', async () => {
+    await renderPanel()
+    const trigger = screen.getByRole('button', { name: `Actions for pattern ${NOTED_PATTERN}` })
+
+    await openRowMenu(NOTED_PATTERN)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    // The modal restores focus as it unmounts, so the hand-back is read once
+    // it has gone, not before; the drain `waitFor` ends on is the barrier for
+    // the unmount's effect cleanup.
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('a REJECTED edit keeps the dialog and its drafts, with the server reason', async () => {
+    ;(api.editUserDeniedCommand as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new ApiError(400, 'Bad Request', JSON.stringify({ error: 'pattern rejected: unsafe (catastrophic-backtracking) regex' })),
+    )
+    await renderPanel()
+
+    await openRowMenu(USER_PATTERN)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    const dialog = await screen.findByRole('dialog')
+    const pattern = within(dialog).getByLabelText('Custom deny pattern')
+    fireEvent.change(pattern, { target: { value: '(a+)+$' } })
+    fireEvent.keyDown(pattern, { key: 'Enter' })
+
+    await waitFor(() => expect(api.editUserDeniedCommand).toHaveBeenCalledWith('user-1', { pattern: '(a+)+$' }))
+    expect(await within(dialog).findByText('pattern rejected: unsafe (catastrophic-backtracking) regex')).toBeInTheDocument()
+    expect(pattern).toHaveValue('(a+)+$')
+
+    // The reason describes the text that was sent; correcting it clears it.
+    fireEvent.change(pattern, { target: { value: '(a)+$' } })
+    expect(within(dialog).queryByText('pattern rejected: unsafe (catastrophic-backtracking) regex')).not.toBeInTheDocument()
+  })
+
+  it('the A-Z control sorts custom rows by pattern and turns back to insertion order', async () => {
+    await renderPanel()
+
+    const rowOrder = () => screen
+      .getAllByRole('button', { name: /^Actions for pattern / })
+      .map(b => b.getAttribute('aria-label'))
+    // Off by default: the order the rules were added in.
+    expect(rowOrder()).toEqual([`Actions for pattern ${USER_PATTERN}`, `Actions for pattern ${NOTED_PATTERN}`])
+
+    const sort = screen.getByRole('button', { name: 'Sort A to Z' })
+    expect(sort).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(sort)
+    expect(sort).toHaveAttribute('aria-pressed', 'true')
+    expect(rowOrder()).toEqual([`Actions for pattern ${NOTED_PATTERN}`, `Actions for pattern ${USER_PATTERN}`])
+
+    fireEvent.click(sort)
+    expect(rowOrder()).toEqual([`Actions for pattern ${USER_PATTERN}`, `Actions for pattern ${NOTED_PATTERN}`])
   })
 
   it('chevron reveals the built-in pattern text', async () => {
@@ -414,7 +644,6 @@ describe('SecurityPanel — rule search', () => {
     ;(api.securityPosture as ReturnType<typeof vi.fn>).mockResolvedValue(posture())
     ;(api.kirocrewConfig as ReturnType<typeof vi.fn>).mockResolvedValue({})
     ;(api.tailnetStatus as ReturnType<typeof vi.fn>).mockResolvedValue(TAILNET_OFF)
-    ;(api.fileDeliveryConsent as ReturnType<typeof vi.fn>).mockResolvedValue(CONSENT_NONE)
   })
 
   const SEARCH = 'Search rules, patterns, categories…'

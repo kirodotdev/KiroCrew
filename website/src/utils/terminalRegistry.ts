@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
+import { shellBaseName } from './fenceShell'
+import type { Osc52CopyHandle } from '../lib/terminalOsc52'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * sessionId → shell-ready WebSocket. Each terminal tab owns one entry.
@@ -155,13 +158,26 @@ export function onTerminalReady(
   onReady: () => void,
   onFailure?: () => void,
 ): () => void {
-  if (conns.get(sessionId)?.invalidCwd) { onFailure?.(); return () => {} }
+  const known = conns.get(sessionId)
+  if (known?.invalidCwd || known?.wrongMachine || known?.atLimit) { onFailure?.(); return () => {} }
   if (getTerminalWs(sessionId)) { onReady(); return () => {} }
   let set = readyListeners.get(sessionId)
   if (!set) { set = new Set(); readyListeners.set(sessionId, set) }
   const listener = { onReady, onFailure }
   set.add(listener)
   return () => { set?.delete(listener) }
+}
+
+/** Whether a session's shell submits a line on CR rather than LF. Under ConPTY a
+ *  bare LF reaches the console as Ctrl+Enter, which PSReadLine binds to
+ *  InsertLineAbove: a multi-line snippet lands in reverse order and is never
+ *  submitted. CR is the Enter key. Only PowerShell is matched: an unknown shell
+ *  keeps LF, today's behavior. */
+function submitsWithEnter(sessionId: string): boolean {
+  const shell = shells.get(sessionId)
+  if (!shell) return false
+  const name = shellBaseName(shell)
+  return name === 'powershell' || name === 'pwsh'
 }
 
 /**
@@ -179,7 +195,10 @@ export function sendToTerminalSession(
     const input = options?.preserveTrailingWhitespace
       ? code + (/[\r\n]$/.test(code) ? '' : '\n')
       : code.trimEnd() + '\n'
-    ws.send(new TextEncoder().encode(input))
+    // The line bypasses xterm's onData, so close the OSC 52 copy window here:
+    // the command's output must not be able to replace the clipboard.
+    conns.get(sessionId)?.osc52?.closeWindow()
+    ws.send(new TextEncoder().encode(submitsWithEnter(sessionId) ? input.replace(/\r?\n/g, '\r') : input))
     return true
   } catch {
     return false
@@ -236,6 +255,10 @@ interface Conn {
   term: Terminal
   fit: FitAddon
   cwd?: string | null
+  remoteSlot?: string
+  chatSlot?: string
+  /** The terminal's OSC 52 copy handling, suspended while a socket replays saved output. */
+  osc52?: Pick<Osc52CopyHandle, 'suspend' | 'resume' | 'closeWindow'>
   ws: WebSocket | null
   disposed: boolean
   retries: number
@@ -243,6 +266,16 @@ interface Conn {
   status: TerminalConnStatus
   /** A rejected open parks until the user explicitly retries. */
   invalidCwd: boolean
+  /** The gateway refused to open this shell on that machine (`terminal_wrong_machine`):
+   *  the chat runs elsewhere. */
+  wrongMachine?: boolean
+  /** The gateway already runs its most terminals (`terminal_max_sessions`):
+   *  parks until the user closes one and retries. */
+  atLimit?: boolean
+  /** Consecutive `terminal_placement_unavailable` refusals. The refused socket
+   *  still opens (so `onopen` would reset `retries`); this carries the backoff
+   *  across them until a shell is ready. */
+  placementRefusals?: number
   /**
    * Set when the user clicked "Reconnect" and cleared the moment the socket
    * next resolves (connected) or the redial chain gives up (disconnected). It
@@ -260,8 +293,147 @@ interface Conn {
    * clears the flag); the online/visibility revive listeners leave it alone.
    */
   displaced: boolean
+  /** Set by `dropTerminalDataForThisKey` until the key event being dispatched is handled. */
+  dropData?: boolean
+  /** Set when early input past EARLY_INPUT_CAP was dropped, until the pane's notice is dismissed. */
+  inputCapped?: boolean
+  /** Set once its first dial has settled (opened, or closed before opening);
+   *  until then typed input is held in `earlyInput`. */
+  opened?: boolean
 }
 const conns = new Map<string, Conn>()
+
+/**
+ * Input typed before a session's first dial settled, in typed order: keys as
+ * the bytes xterm would send (an Enter runs the line, as it would have), and
+ * pastes, which go through `term.paste` so the shell's bracketed paste applies.
+ * From the stand-in fields shown while the terminal loads or is held, and from
+ * xterm itself. Kept per session id, because the loading stand-in takes keys
+ * before the connection exists. Capped; dropped if the first dial fails.
+ */
+interface EarlyInput {
+  segs: { data: string; paste: boolean }[]
+  size: number
+  /** Set when input past EARLY_INPUT_CAP was dropped; the terminal says so on flush. */
+  capped?: boolean
+  /** While a held paste waits for bracketed paste: since when, and the poll. */
+  since?: number
+  wait?: ReturnType<typeof setInterval>
+}
+const earlyInput = new Map<string, EarlyInput>()
+/** More than anyone types or pastes into a terminal that is still loading, in UTF-8 bytes. */
+export const EARLY_INPUT_CAP = 64 * 1024
+/** Longest a held paste waits for the shell to turn bracketed paste on. */
+const EARLY_PASTE_WAIT_MS = 3000
+
+/** UTF-8 length of one code point. */
+const utf8Len = (cp: number): number => (cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4)
+
+/** The longest prefix of `data` that fits in `room` UTF-8 bytes, cut only between code points. */
+function fitUtf8(data: string, room: number): { text: string; bytes: number } {
+  let bytes = 0
+  let end = 0
+  for (const ch of data) {
+    const n = utf8Len(ch.codePointAt(0) ?? 0)
+    if (bytes + n > room) break
+    bytes += n
+    end += ch.length
+  }
+  return { text: data.slice(0, end), bytes }
+}
+
+function holdEarly(sessionId: string, data: string, paste: boolean): void {
+  let e = earlyInput.get(sessionId)
+  if (!e) { e = { segs: [], size: 0 }; earlyInput.set(sessionId, e) }
+  const { text: kept, bytes } = fitUtf8(data, EARLY_INPUT_CAP - e.size)
+  if (kept.length < data.length) e.capped = true
+  if (!kept) return
+  e.size += bytes
+  const last = e.segs[e.segs.length - 1]
+  if (last && !last.paste && !paste) last.data += kept
+  else e.segs.push({ data: kept, paste })
+}
+
+function dropEarly(sessionId: string): void {
+  clearInterval(earlyInput.get(sessionId)?.wait)
+  earlyInput.delete(sessionId)
+}
+
+/**
+ * Send held input in order on an open socket. A paste waits until the shell has
+ * turned bracketed paste on (its prompt does), so a pasted newline does not run
+ * a line; past EARLY_PASTE_WAIT_MS it goes with its newlines removed. Input
+ * typed meanwhile queues behind it, keeping the order.
+ */
+function flushEarly(sessionId: string, c: Conn): void {
+  const e = earlyInput.get(sessionId)
+  if (!e) return
+  if (c.ws?.readyState !== WebSocket.OPEN) { dropEarly(sessionId); return }
+  clearInterval(e.wait)
+  earlyInput.delete(sessionId) // so the sends below go straight to the socket
+  if (e.capped) {
+    // The pane says so (useTerminalInputCapped): a line written into xterm
+    // would scroll away under the echo of the input that was kept.
+    e.capped = false
+    c.inputCapped = true
+    notifyStatus(sessionId)
+  }
+  const waitedOut = e.since !== undefined && Date.now() - e.since >= EARLY_PASTE_WAIT_MS
+  while (e.segs.length) {
+    const seg = e.segs[0]
+    if (seg.paste && !c.term.modes?.bracketedPasteMode && !waitedOut) {
+      earlyInput.set(sessionId, e)
+      e.since ??= Date.now()
+      e.wait = setInterval(() => flushEarly(sessionId, c), 50)
+      return
+    }
+    e.segs.shift()
+    if (!seg.paste) c.ws?.send(new TextEncoder().encode(seg.data))
+    else c.term.paste(c.term.modes?.bracketedPasteMode ? seg.data : seg.data.replace(/[\r\n]/g, ''))
+  }
+}
+
+function sendOrHold(sessionId: string, data: string, paste: boolean): void {
+  const c = conns.get(sessionId)
+  const held = earlyInput.has(sessionId)
+  if (!held && c?.ws?.readyState === WebSocket.OPEN) {
+    if (!paste) { c.ws.send(new TextEncoder().encode(data)); return }
+    if (c.term.modes?.bracketedPasteMode) { c.term.paste(data); return }
+    // Open, but the shell has not turned bracketed paste on yet: wait for it.
+    holdEarly(sessionId, data, paste)
+    flushEarly(sessionId, c)
+    return
+  }
+  if (c?.opened && !held) return // a dropped or parked socket: input goes nowhere, as before
+  holdEarly(sessionId, data, paste)
+}
+
+/** Whether input for this session still goes through the early-input buffer
+ *  (its first dial has not settled, or held input is still waiting). */
+export function takesEarlyInput(sessionId: string): boolean {
+  return !conns.get(sessionId)?.opened || earlyInput.has(sessionId)
+}
+
+/** Send hand-typed key bytes to the shell now, or hold them until the first dial settles. */
+export function typeIntoTerminal(sessionId: string, data: string): void {
+  sendOrHold(sessionId, data, false)
+}
+
+/** Paste `text` into the shell (bracketed when the shell asks), now or once the first dial settles. */
+export function pasteIntoTerminal(sessionId: string, text: string): void {
+  sendOrHold(sessionId, text, true)
+}
+
+/**
+ * Drop what xterm sends to the shell while it handles the key event being dispatched now; the
+ * flag clears when this task's microtasks run, before any later event or timer.
+ */
+export function dropTerminalDataForThisKey(sessionId: string): void {
+  const c = conns.get(sessionId)
+  if (!c) return
+  c.dropData = true
+  queueMicrotask(() => { c.dropData = false })
+}
 
 /**
  * The session's live socket for TYPING, or null if it has none.
@@ -394,6 +566,61 @@ export function useTerminalConnStatus(sessionId: string): TerminalConnStatus | u
   )
 }
 
+/** Whether the gateway refused to open this shell on its machine, published with the status. */
+export function useTerminalWrongMachine(sessionId: string): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      let s = statusListeners.get(sessionId)
+      if (!s) { s = new Set(); statusListeners.set(sessionId, s) }
+      s.add(cb)
+      return () => { s?.delete(cb) }
+    },
+    () => conns.get(sessionId)?.wrongMachine ?? false,
+    () => false,
+  )
+}
+
+/** Whether the gateway refused this shell at its terminal ceiling. */
+export function isTerminalAtLimit(sessionId: string): boolean {
+  return conns.get(sessionId)?.atLimit ?? false
+}
+
+/** Whether input typed before the socket opened went past EARLY_INPUT_CAP and was cut. */
+export function useTerminalInputCapped(sessionId: string): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      let s = statusListeners.get(sessionId)
+      if (!s) { s = new Set(); statusListeners.set(sessionId, s) }
+      s.add(cb)
+      return () => { s?.delete(cb) }
+    },
+    () => conns.get(sessionId)?.inputCapped ?? false,
+    () => false,
+  )
+}
+
+/** Close the pane's "input was cut" notice. */
+export function dismissTerminalInputCapped(sessionId: string): void {
+  const c = conns.get(sessionId)
+  if (!c?.inputCapped) return
+  c.inputCapped = false
+  notifyStatus(sessionId)
+}
+
+/** Whether the gateway refused this shell at its terminal ceiling, published with the status. */
+export function useTerminalAtLimit(sessionId: string): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      let s = statusListeners.get(sessionId)
+      if (!s) { s = new Set(); statusListeners.set(sessionId, s) }
+      s.add(cb)
+      return () => { s?.delete(cb) }
+    },
+    () => conns.get(sessionId)?.atLimit ?? false,
+    () => false,
+  )
+}
+
 /** Whether the requested cwd was rejected, published with the connection status. */
 export function useTerminalInvalidCwd(sessionId: string): boolean {
   return useSyncExternalStore(
@@ -423,13 +650,15 @@ export function retryTerminalConnection(sessionId: string, manual = true, cwd?: 
   if (!c || c.disposed) return
   // Only the user re-arms a deliberate handoff or a rejected cwd. Automatic
   // revives must neither displace another window nor retry an unchanged path.
-  if (c.displaced || c.invalidCwd) {
+  if (c.displaced || c.invalidCwd || c.wrongMachine || c.atLimit) {
     if (!manual) return
     // Only explicit recovery from a refused directory can change the target.
     // An empty override asks the server to use its terminal starting directory.
     if (c.invalidCwd && cwd !== undefined) c.cwd = cwd
     c.displaced = false
     c.invalidCwd = false
+    c.wrongMachine = false
+    c.atLimit = false
     notifyStatus(sessionId)
   }
   if (manual) setManualRetry(sessionId, c)
@@ -442,9 +671,11 @@ export function retryTerminalConnection(sessionId: string, manual = true, cwd?: 
     // onclose redials promptly even if the chain was exhausted, and let it own
     // the dial.
     c.retries = 0
+    c.placementRefusals = 0
     return
   }
   c.retries = 0
+  c.placementRefusals = 0
   clearTimeout(c.reconnectTimer)
   c.reconnectTimer = undefined
   connect(sessionId, c)
@@ -470,7 +701,7 @@ if (typeof window !== 'undefined') {
 }
 
 function connect(sessionId: string, c: Conn) {
-  if (c.disposed || c.invalidCwd) return
+  if (c.disposed || c.invalidCwd || c.wrongMachine || c.atLimit) return
   if (c.retries >= MAX_RETRIES) {
     // Backoff exhausted: no further dial will happen until a revive event
     // (online / tab foreground) or a manual Reconnect re-arms it. This is the
@@ -481,7 +712,16 @@ function connect(sessionId: string, c: Conn) {
   }
   setConnStatus(sessionId, c, 'reconnecting')
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const qs = c.cwd ? `?cwd=${encodeURIComponent(c.cwd)}` : ''
+  // A remote shell is resolved by the gateway from the chat slot; the local cwd
+  // does not apply, and the gateway refuses rather than falling back to local.
+  // A local shell opened for a chat names that chat, so the gateway can refuse
+  // it when the chat runs on a remote environment.
+  const query: Record<string, string> = c.remoteSlot
+    ? { remote_slot: c.remoteSlot }
+    : { ...(c.cwd ? { cwd: c.cwd } : {}), ...(c.chatSlot ? { slot: c.chatSlot } : {}) }
+  // `+` is how URLSearchParams spells a space; a literal `+` is already `%2B`.
+  const encoded = new URLSearchParams(query).toString().replace(/\+/g, '%20')
+  const qs = encoded ? `?${encoded}` : ''
   const ws = new WebSocket(`${proto}//${location.host}/api/ws/terminal/${sessionId}${qs}`)
   ws.binaryType = 'arraybuffer'
   c.ws = ws
@@ -489,6 +729,8 @@ function connect(sessionId: string, c: Conn) {
   ws.onopen = () => {
     c.retries = 0
     setConnStatus(sessionId, c, 'connected')
+    // Copies stay off until xterm finishes parsing the output before `replayed`.
+    c.osc52?.suspend()
     // Server replays this session's scrollback on (re)connect; reset first so
     // the cached term's retained screen doesn't stack under the replay.
     c.term.reset()
@@ -503,6 +745,9 @@ function connect(sessionId: string, c: Conn) {
       c.fit.fit()
       ws.send(JSON.stringify({ type: 'resize', cols: c.term.cols, rows: c.term.rows }))
     }
+    // Before any key typed from now on: xterm sends those straight to this socket.
+    c.opened = true
+    flushEarly(sessionId, c)
   }
 
   ws.onmessage = (ev) => {
@@ -515,6 +760,7 @@ function connect(sessionId: string, c: Conn) {
           return
         }
         if (m && m.type === 'ready' && !c.invalidCwd) {
+          c.placementRefusals = 0
           // Record the shell BEFORE registering: registerTerminalWs drains the
           // ready listeners synchronously, and Run-in-terminal's listener reads
           // the shell to decide how to hand over the snippet.
@@ -524,11 +770,28 @@ function connect(sessionId: string, c: Conn) {
           }
           registerTerminalWs(sessionId, ws)
         }
+        if (m && m.type === 'replayed') {
+          // The server marks the replay boundary independently of shell readiness.
+          // xterm runs this callback once preceding output is parsed, so copies
+          // resume only past the replay, and only for the socket still in use.
+          const osc52 = c.osc52
+          if (osc52 && c.ws === ws) {
+            c.term.write('', () => { if (c.ws === ws) osc52.resume() })
+          }
+        }
         if (m && m.type === 'title' && typeof m.text === 'string') setSessionTitle(sessionId, m.text)
         if (m && m.type === 'cwd' && typeof m.path === 'string') cwds.set(sessionId, m.path)
         if (m && m.type === 'error' && m.code === 'displaced') c.displaced = true
-        if (m && m.type === 'error' && m.code === 'terminal_invalid_cwd') {
-          c.invalidCwd = true
+        if (m && m.type === 'error' && m.code === 'terminal_placement_unavailable') {
+          // Redial (Coder or the chat may be back soon), but back off: the
+          // refused socket opened, which reset `retries` to zero.
+          c.placementRefusals = (c.placementRefusals ?? 0) + 1
+          c.retries = c.placementRefusals - 1
+        }
+        if (m && m.type === 'error' && (m.code === 'terminal_invalid_cwd' || m.code === 'terminal_wrong_machine' || m.code === 'terminal_max_sessions')) {
+          if (m.code === 'terminal_invalid_cwd') c.invalidCwd = true
+          else if (m.code === 'terminal_max_sessions') c.atLimit = true
+          else c.wrongMachine = true
           clearTimeout(c.reconnectTimer)
           c.reconnectTimer = undefined
           unregisterTerminalWs(sessionId)
@@ -549,13 +812,16 @@ function connect(sessionId: string, c: Conn) {
   ws.onclose = (ev) => {
     unregisterTerminalWs(sessionId)
     if (c.disposed) return
+    // A first dial that never opened drops what was typed for it: a replay
+    // seconds or minutes later, on a redial, would surprise the user.
+    if (!c.opened) { c.opened = true; dropEarly(sessionId) }
     if (ev.code === TERMINAL_WS_CLOSE_SHELL_EXITED) {
       // The exit frame can be lost to backpressure; the coded close cannot.
       handleShellExit(sessionId, c, { status: null })
       return
     }
-    if (c.displaced || c.invalidCwd) {
-      // A deliberate handoff or rejected cwd needs an explicit user retry.
+    if (c.displaced || c.invalidCwd || c.wrongMachine || c.atLimit) {
+      // A deliberate handoff, rejected cwd, refused machine or full gateway needs an explicit user retry.
       clearTimeout(c.reconnectTimer)
       c.reconnectTimer = undefined
       setConnStatus(sessionId, c, 'disconnected')
@@ -602,14 +868,32 @@ function handleShellExit(sessionId: string, c: Conn, exit: TerminalExit): void {
  */
 export function ensureTerminalConnection(
   sessionId: string, term: Terminal, fit: FitAddon, cwd?: string | null,
+  /** A chat slot whose REMOTE workspace this shell opens in (gateway-side `coder ssh`). */
+  remoteSlot?: string,
+  /** The chat a LOCAL shell was opened for, so the gateway checks its placement. */
+  chatSlot?: string,
+  /** The terminal's OSC 52 copy handling, kept off while a reconnect replays saved output. */
+  osc52?: Pick<Osc52CopyHandle, 'suspend' | 'resume' | 'closeWindow'>,
 ): void {
   if (conns.has(sessionId)) return
-  const c: Conn = { term, fit, cwd, ws: null, disposed: false, retries: 0, status: 'reconnecting', invalidCwd: false, manualRetry: false, displaced: false }
+  const c: Conn = { term, fit, cwd, remoteSlot, chatSlot, osc52, ws: null, disposed: false, retries: 0, status: 'reconnecting', invalidCwd: false, manualRetry: false, displaced: false }
   conns.set(sessionId, c)
   // Wire terminal I/O once (the term is cached for the session's lifetime;
   // its listeners are cleaned up by term.dispose() in destroyTerm).
   term.onData((data) => {
-    if (c.ws?.readyState === WebSocket.OPEN) c.ws.send(new TextEncoder().encode(data))
+    if (c.dropData) return
+    if (c.ws?.readyState === WebSocket.OPEN || !c.opened) {
+      typeIntoTerminal(sessionId, data)
+      return
+    }
+    // A parked terminal has no socket, so its keystrokes go nowhere. A bare
+    // Enter typed into it is the keyboard form of "Use terminal here": the
+    // focused pane asks for the shell back. The Enter itself is not replayed
+    // into the reattached PTY, so it cannot run whatever the other window left
+    // on the prompt. Other keys stay dropped, so stray typing never steals it.
+    if (data === '\r' && c.displaced && c.status === 'disconnected') {
+      retryTerminalConnection(sessionId)
+    }
   })
   term.onResize(({ cols, rows }) => {
     if (c.ws?.readyState === WebSocket.OPEN) c.ws.send(JSON.stringify({ type: 'resize', cols, rows }))
@@ -623,6 +907,7 @@ export function disposeTerminalConnection(sessionId: string): void {
   // report failure after cleanup so a callback can safely start a fresh wait.
   const listeners = readyListeners.get(sessionId)
   readyListeners.delete(sessionId)
+  dropEarly(sessionId)
   const c = conns.get(sessionId)
   if (c) {
     c.disposed = true
@@ -639,3 +924,14 @@ export function disposeTerminalConnection(sessionId: string): void {
   }
   if (listeners) for (const listener of listeners) listener.onFailure?.()
 }
+
+/** Test seam: the terminal off, with no connection, socket, ready waiter or held input,
+ *  as at load. A connection is released as a tab close releases it; a waiter is dropped,
+ *  not failed, so no callback of an earlier test runs in this one. */
+export function __resetTerminalRegistryForTests(): void {
+  readyListeners.clear()
+  for (const sessionId of [...conns.keys(), ...earlyInput.keys()]) disposeTerminalConnection(sessionId)
+  registry.clear()
+  _enabled = false
+}
+registerModuleStateReset(__resetTerminalRegistryForTests)

@@ -68,7 +68,10 @@ AI-bot API; they are not wired up yet.
   organization members** in Settings → Messaging Channels → WeCom) to skip listing each userid.
   This is an explicit opt-in — an empty list never means "everyone" — and it
   works because a WeCom AI bot is only reachable inside your own org tenant.
-  Messages without a userid are still dropped.
+  Members not on the list can chat but get no tools; the owner and
+  `allowed_users` keep theirs. Only the `kiro` (Kiro CLI) backend and the
+  default `kas` backend can run such a turn; on any other `agent.acp_backend` that member is answered
+  "This account cannot answer you on its current setup. Ask its owner." Messages without a userid are still dropped.
 - **Direct messages only — one conversation per userid.** A message sent to the
   bot in a WeCom **group** is refused and recorded in the audit log, even from an
   allowed sender. Your session is keyed to your userid, so answering in a group
@@ -96,8 +99,12 @@ Files the agent sends you go out as native WeCom media. An explicit `file_send`
 (or a dashboard upload to a WeCom user) arrives as an image, voice note, video
 or file, with any caption sent as a separate text message right after it.
 WeCom's outbound ceilings apply: 2 MB per image or voice note, 20 MB per file or
-video. An image the agent only mentions inline in a reply is not uploaded, so
-for that you still get its path rather than the picture.
+video. An image the agent puts inline in a reply (`![chart](/abs/path.png)`) is
+sent too, right after the reply's text, when the file sits in the session's working
+directory, its scratch directory or the browser tool's screenshot folder: a JPG or
+PNG up to 2 MB arrives as a picture, any other image as a file. Its alt text is not
+sent, because a WeCom image message has no caption. A reference that cannot be sent
+keeps showing its path.
 
 ## Commands
 
@@ -105,7 +112,7 @@ for that you still get its path rather than the picture.
 - `/compact` (or `压缩`) — free up room when the context fills
 - `/stop` (or `/cancel`, `停止`) — stop the reply that's running
 - `/link` / `/unlink` — mirror the dashboard's replies for this conversation here
-- `/help` (or `帮助`) — show the command list
+- `/help` (or `帮助`, `/?`) — show the command list
 
 While a reply is running, prefix a message to control it:
 
@@ -120,7 +127,7 @@ one switch with one answer beats a per-channel copy.
 
 Send commands in your direct chat with the bot. A leading `@mention` is tolerated
 and stripped before the command is matched, so `@Kiro /new` also works — but see
-"Who can reach it": messages sent in a WeCom group are refused, so commands only
+[Access control](#access-control): messages sent in a WeCom group are refused, so commands only
 take effect in a direct chat.
 
 ## Settings reference

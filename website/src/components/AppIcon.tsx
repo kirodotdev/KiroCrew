@@ -32,6 +32,7 @@ import {
   Shield, Bot, Search, Tag, Users, Zap, Star, Package, Cat, AudioLines, Mic,
 } from 'lucide-react'
 import { useTheme } from '../hooks/useTheme'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const ICON_MAP: Record<string, typeof Shield> = {
   Shield, Bot, Search, Tag, Users, Zap, Star, Package, Cat, AudioLines, Mic,
@@ -39,6 +40,11 @@ const ICON_MAP: Record<string, typeof Shield> = {
 
 // In-memory cache of fetched inline SVG markup, keyed by url.
 const svgCache = new Map<string, string>()
+/** Test seam: no markup fetched yet, as at load. */
+function __resetSvgCacheForTests(): void {
+  svgCache.clear()
+}
+registerModuleStateReset(__resetSvgCacheForTests)
 
 /**
  * True only for our own first-party themeable builtin icons that use the
@@ -267,6 +273,7 @@ export default function AppIcon({
     )
   }
 
-  const Icon = icon && ICON_MAP[icon] ? ICON_MAP[icon] : Package
+  // Own keys only: a name such as `constructor` is on every object's prototype.
+  const Icon = icon && Object.hasOwn(ICON_MAP, icon) ? ICON_MAP[icon] : Package
   return <Icon size={size} />
 }

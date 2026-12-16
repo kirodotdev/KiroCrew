@@ -8,7 +8,9 @@ the rebuild's last pass over the assembled list. Withholding a grant is a permis
 decision, so each filter leaves the same ``mcp_auto_approve_withheld`` SEL record.
 
 KAS reads auto-approval as a ``permissions`` block derived from the filtered
-``allowedTools``; :func:`_write_derived_permissions` is its one version-gated writer.
+``allowedTools``; :func:`_write_derived_permissions` is its one version-gated writer,
+and :func:`_spec_permissions_accepted` the gate: the installed kiro-cli's version on
+the relay route, the installed engine bundle's with ``agent.kas_bundle`` on.
 
 :func:`govern_spec` is the tail every generated spec writer runs: it pins the global
 ``mcp.json`` merge off, applies the ceiling, strips ungoverned ``autoApprove`` and sets
@@ -24,6 +26,7 @@ from kiro_crew import agent as agent_mod
 from kiro_crew.agent_files import AGENT_FILENAME
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.platform.governance import may_skip_gate_now, strip_ungoverned_auto_approve
+from kiro_crew.platform.operator_deny_grants import sibling_tool_grants, stand_in_note
 
 
 def _entry_is_the_declared_server(entry: object, spec: Mapping[str, Any]) -> bool:
@@ -66,40 +69,93 @@ def declared_auto_approve(emitted: Mapping[str, object]) -> dict[str, tuple[str,
     }
 
 
-def _strip_ungoverned_auto_approve(servers: dict[str, Any]) -> dict[str, Any]:
-    """Local alias so tests can monkeypatch one name (see governance)."""
-    return dict(strip_ungoverned_auto_approve(servers))
+def _strip_ungoverned_auto_approve(
+    servers: dict[str, Any], *, audit: bool = True
+) -> dict[str, Any]:
+    """Local alias so tests can monkeypatch one name (see governance).
 
-
-def _write_derived_permissions(
-    config: dict[str, Any], allowed_tools: object, agent_filename: str
-) -> None:
-    """Derive ``config["permissions"]`` from *allowed_tools*, but only if kiro-cli accepts it.
-
-    The one version gate every generated spec writer shares. kiro-cli validates
-    specs with serde ``deny_unknown_fields`` and also serves the KAS backend, so
-    a release whose schema predates ``permissions`` refuses the WHOLE spec and
-    falls back to broader default grants -- and cannot be the KAS relay the field
-    exists for. An accepting version replaces any inherited value with the fresh
-    derivation. A refusing or unknown version removes any inherited value, where
-    keeping it costs the spec and withholding it costs nothing that release could
-    honour. The default-spec seed guards its existing block before calling here,
-    so hand-written seed input remains untouched.
-
-    Generated conductor and worker configs start from ``build_agent_config``,
-    which may carry a user override for this field; the version gate therefore
-    owns both replacement and removal rather than assuming a fresh config.
-
-    Function-local imports on a boot path, and routed through the agent-sdk
-    boundary: ``drivers.acp`` is the one layer permitted to import
-    ``kiro_crew.acp``.
+    *audit* False is for a read-only check that writes the result nowhere.
     """
+    if audit:
+        return dict(strip_ungoverned_auto_approve(servers))
+    return dict(strip_ungoverned_auto_approve(servers, audit=False))
+
+
+def _bundled_engine_accepts_permissions() -> bool:
+    """Whether the installed engine bundle accepts a spec ``permissions`` block.
+
+    The engine's version comes from its install record (``installed_bundle``),
+    never from a spawn, and goes through the pin's gate
+    (``engine_spec_permissions_supported``). No installed engine is an unknown
+    version, which the gate reads as "do not write the field", the answer
+    kiro-cli's gate gives for a binary it cannot probe.
+    """
+    from kiro_crew.agent_sdk import kas_bundle  # noqa: PLC0415 - boot path
+
+    installed = kas_bundle.installed_bundle()
+    return kas_bundle.engine_spec_permissions_supported(
+        installed.version if installed is not None else None
+    )
+
+
+def _kiro_cli_accepts_permissions() -> bool:
+    """kiro-cli's own gate: the pinned binary's version against its floor."""
     from kiro_crew.kiro_cli import (  # noqa: PLC0415 - boot path
         installed_kiro_cli_version,
         spec_permissions_supported,
     )
 
-    if not spec_permissions_supported(installed_kiro_cli_version()):
+    return spec_permissions_supported(installed_kiro_cli_version())
+
+
+def _spec_permissions_accepted() -> bool:
+    """The one version gate every generated spec writer shares.
+
+    The block is written only when EVERY program that may read the specs accepts
+    it. kiro-cli validates specs with serde ``deny_unknown_fields``, so a release
+    whose schema predates ``permissions`` refuses the WHOLE spec and drops every
+    Crew MCP server. With ``agent.kas_bundle`` off, KAS is kiro-cli's relay and
+    kiro-cli is the one reader. With the switch on, the bundled ``@kiro/agent``
+    reads the specs too, so the installed engine must pass its floor -- and
+    kiro-cli still must pass its own whenever it is installed, because the switch
+    changes only the kas backend and kiro-cli reads the same files for everything
+    else. A host with no kiro-cli at all gets the block from the engine alone,
+    which is what the route is for. ``kirocrew doctor`` reports the same verdict
+    from the same predicates.
+
+    Function-local imports on a boot path, and routed through the agent-sdk
+    boundary: ``drivers.acp`` is the one layer permitted to import
+    ``kiro_crew.acp``.
+    """
+    from kiro_crew.agent_sdk.backend_install import (  # noqa: PLC0415 - boot path
+        _kas_bundle_route,
+    )
+    from kiro_crew.kiro_cli import kiro_cli_installed  # noqa: PLC0415 - boot path
+
+    if not _kas_bundle_route():
+        return _kiro_cli_accepts_permissions()
+    if not _bundled_engine_accepts_permissions():
+        return False
+    return not kiro_cli_installed() or _kiro_cli_accepts_permissions()
+
+
+def _write_derived_permissions(
+    config: dict[str, Any], allowed_tools: object, agent_filename: str
+) -> None:
+    """Derive ``config["permissions"]`` from *allowed_tools*, if the reader accepts it.
+
+    :func:`_spec_permissions_accepted` is the gate. An accepting reader replaces
+    any inherited value with the fresh derivation. A refusing or unknown one
+    removes any inherited value, where keeping it costs the spec and withholding
+    it costs nothing that reader could honour. The default-spec seed guards its
+    existing block before calling here, so hand-written seed input remains
+    untouched.
+
+    Generated conductor and worker configs start from ``build_agent_config``,
+    which may carry a user override for this field; the gate therefore owns
+    both replacement and removal rather than assuming a fresh config.
+    """
+    if not _spec_permissions_accepted():
         config.pop("permissions", None)
         return
 
@@ -129,6 +185,45 @@ def _write_derived_permissions(
 #:   that grants or mounts anything, which keeps it from being a way to skip the pass.
 KAS_POLICIES = ("derive", "seed", "inherit_narrowing", "none")
 
+#: What an agent whose grants cannot seed a first message is told, once, in its own
+#: prompt. :func:`_state_seed_rule` emits it from the filtered grants, and the
+#: skills that describe a dispatch quote this sentence, so no charter restates it.
+SEED_AFTER_CREATE_RULE = (
+    "`session_create`'s `message` is refused for this agent "
+    "(`message_needs_send_approval`): create, then `session_send`."
+)
+
+
+def _state_seed_rule(config: dict[str, Any]) -> None:
+    """Append :data:`SEED_AFTER_CREATE_RULE` to the prompt of a spec it is true of.
+
+    Read from the grants the governed tail just filtered, with the predicate the
+    first-message gate refuses on (``agent_specs.creates_without_send``): a spec
+    that gains ``session_send`` or loses ``session_create``, by a user entry or a
+    ceiling, stops carrying the line on its next write. A prompt kept in a file
+    (``file://``) is not Crew's text to extend, the managed stub is recognised by
+    equality (``is_managed_prompt``), and an empty prompt is not a charter, so
+    all three are left alone.
+    """
+    from kiro_crew.agent_sdk import agent_specs  # noqa: PLC0415 - boot path
+
+    prompt = config.get("prompt")
+    if not isinstance(prompt, str) or not prompt or prompt.startswith("file://"):
+        return
+    if agent_mod.is_managed_prompt(prompt):
+        return
+    if SEED_AFTER_CREATE_RULE in prompt:
+        return
+    if agent_specs.creates_without_send(agent_specs.spec_grants(config, audit=False)):
+        # The charter's own bytes stay as written; only the blank line is completed.
+        if prompt.endswith("\n\n"):
+            gap = ""
+        elif prompt.endswith("\n"):
+            gap = "\n"
+        else:
+            gap = "\n\n"
+        config["prompt"] = f"{prompt}{gap}{SEED_AFTER_CREATE_RULE}\n"
+
 
 def govern_spec(
     config: dict[str, Any], *, agent_filename: str, source: str, kas_policy: str = "derive"
@@ -151,6 +246,10 @@ def govern_spec(
        declare (:func:`_strip_ungoverned_auto_approve`).
     4. ``permissions`` is set per *kas_policy* (:data:`KAS_POLICIES`), from the list
        step 2 filtered.
+
+    Then the one fact those grants decide that the agent has to be told is stated in
+    its prompt (:func:`_state_seed_rule`). A fork (``"seed"``) is the user's file and
+    its prompt is never edited.
 
     A writer runs it once, through :func:`write_governed_spec`; a writer that must
     observe the governed bytes before they land does so in that function's
@@ -191,6 +290,8 @@ def govern_spec(
                 refs, reason, source=source, agent_filename=agent_filename
             ),
         )
+    if kas_policy != "seed":
+        _state_seed_rule(config)
 
 
 def _audit_inherited_permissions(
@@ -308,7 +409,7 @@ def _may_auto_approve(ref: str) -> bool:
     return may_skip_gate_now(ref)
 
 
-def _apply_allowed_tools_ceiling(config: dict, *, source: str) -> None:
+def _apply_allowed_tools_ceiling(config: dict, *, source: str, audit: bool = True) -> None:
     """Filter ``config["allowedTools"]`` through the governance ceiling, in place.
 
     ``allowedTools`` is the ONE path that never reaches the PreToolUse gate, so
@@ -327,7 +428,9 @@ def _apply_allowed_tools_ceiling(config: dict, *, source: str) -> None:
     Withholding a grant is a permission DECISION, so it leaves the same
     ``mcp_auto_approve_withheld`` SEL record every other ``allowedTools``
     writer emits — best-effort, never raising, so an audit failure cannot
-    break a build or an install.
+    break a build or an install. *audit* False is for a caller that only asks
+    whether a pass would remove something and writes the result nowhere, so no
+    grant was withheld and there is no decision to record.
     """
     allowed = config.get("allowedTools")
     if not isinstance(allowed, list):
@@ -338,8 +441,16 @@ def _apply_allowed_tools_ceiling(config: dict, *, source: str) -> None:
         if not isinstance(ref, str):
             continue
         (kept if _may_auto_approve(ref) else withheld).append(ref)
+    # A server withheld only by an operator deny keeps its other tools' grants.
+    stand_ins = [
+        exact
+        for ref in withheld
+        for exact in sibling_tool_grants(ref, _may_auto_approve)
+        if exact not in kept
+    ]
+    kept.extend(stand_ins)
     config["allowedTools"] = kept
-    if withheld:
+    if withheld and audit:
         try:
             agent_mod.sel().log_api_access(
                 caller="system",
@@ -349,6 +460,7 @@ def _apply_allowed_tools_ceiling(config: dict, *, source: str) -> None:
                 resources=(
                     f"{', '.join(withheld)} mounted without auto-approve "
                     "(governance ceiling); calls go through the approval gate"
+                    + stand_in_note(stand_ins)
                 ),
             )
         except Exception:  # noqa: BLE001 — the audit must not break the build
@@ -359,9 +471,10 @@ def _ceiling_filtered_spec(ref: str, spec: dict[str, Any], *, audit: bool = True
     """An app's MCP spec with a ceiling-governed ``autoApprove`` removed.
 
     ``autoApprove`` is a SECOND way to reach the same exemption ``allowedTools``
-    grants, and a more direct one: kiro-cli approves an autoApproved MCP tool
-    locally and emits no permission request, so ``hooks.on_tool_call`` — the deny
-    floor, the sensitive-path check, the governance ceiling — never runs for it.
+    grants: a kept verb is granted as an ``allowedTools`` entry of the skill view
+    kiro-cli runs (``acp.kas_auto_approve.grant_in_skill_view``), approved locally with
+    no permission request, so ``hooks.on_tool_call`` (the deny floor, the
+    sensitive-path check, the governance ceiling) never runs for it.
     ``agent.py``'s managed-server block states the rule for our own servers
     ("DELIBERATELY NO autoApprove KEY, and none may ever be added"); this applies
     it to app-contributed ones, which were copied verbatim.
@@ -434,6 +547,16 @@ def final_ceiling_pass(config: dict) -> None:
                 # tool ref, so drop it entirely rather than keep or audit it.
                 continue
             (kept if _may_auto_approve(ref) else withheld).append(ref)
+        # A spec's own ``@server`` grant withheld only by an operator deny keeps
+        # its other tools' grants here too: a rebuild of an existing spec reaches
+        # no other filter that would put them back.
+        stand_ins = [
+            exact
+            for ref in withheld
+            for exact in sibling_tool_grants(ref, _may_auto_approve)
+            if exact not in kept
+        ]
+        kept.extend(stand_ins)
         config["allowedTools"] = kept
         if withheld:
             # Withholding a grant is a permission DECISION, and this final pass is
@@ -452,6 +575,7 @@ def final_ceiling_pass(config: dict) -> None:
                     resources=(
                         f"{', '.join(withheld)} mounted without auto-approve "
                         "(governance ceiling); calls go through the approval gate"
+                        + stand_in_note(stand_ins)
                     ),
                 )
             except Exception:  # noqa: BLE001 — the audit must not break a rebuild

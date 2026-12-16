@@ -9,20 +9,25 @@ change lands in the chat as one ``self`` row the user can undo through
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
+import unicodedata
 from typing import Any
 
 import pytest
 from guide_route_helpers import FakeState, agent, run_guide_app
+from redaction_structured_cases import ALNUM, synth
 
-from kiro_crew import mcp_mate
+from kiro_crew import crewmate_prompts, mcp_mate
 from kiro_crew import members as members_mod
-from kiro_crew.agent_files import ASSISTANT_MEMBER_NAME
+from kiro_crew.agent_files import ASSISTANT_DEFAULT_DISPLAY_NAME, ASSISTANT_MEMBER_NAME
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, _invalidate_config_cache
-from kiro_crew.dashboard import chat_cards, member_self_changes
+from kiro_crew.dashboard import chat_cards, mate_folders, member_self_changes
 from kiro_crew.dashboard.handlers import guide as guide_routes
 from kiro_crew.dashboard.handlers import member_self as self_routes
 from kiro_crew.dashboard.mate_welcome import NOTE_CONFIDENTIALITY, welcome_kickoff
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 ORDINARY = "scout"
 DEFAULT = "kirocrew"
@@ -166,6 +171,17 @@ def test_the_caller_renames_itself_and_only_itself(_events) -> None:
     )
 
 
+def test_a_rename_retitles_the_callers_open_thread_without_a_reopen() -> None:
+    _seed()
+    state = FakeState()
+    slot = _thread(state, ASSISTANT_MEMBER_NAME)
+    slot.title = "Bot"
+    status, body = _update(state, {"display_name": "Pebble"})
+    assert status == 200, body
+    assert slot.title == "Pebble"
+    assert state.titles == [(MATE_SLOT, "Pebble")]
+
+
 def test_an_old_thread_cannot_change_the_crewmate_that_replaced_it(_events) -> None:
     """Mate deleted and created again while its old thread still ran: the old
     turn's thread is on the deleted crewmate's store, so the new row is kept."""
@@ -299,7 +315,7 @@ def test_a_credential_shaped_name_is_refused_and_not_echoed(_events) -> None:
     _seed()
     state = FakeState()
     _thread(state, ASSISTANT_MEMBER_NAME)
-    raw = "https://user:password@example.com"
+    raw = "https://user:Sup3rS3cretPw@example.com"  # ``password`` itself is a placeholder
     status, body = _update(state, {"display_name": raw})
     assert (status, body["code"]) == (400, "invalid_name")
     assert raw not in str(body)
@@ -316,6 +332,72 @@ def test_its_own_current_values_are_kept_without_a_write_or_a_row(_events) -> No
     assert "change_id" not in body
     assert _events == []
     assert _self_rows(slot) == []
+
+
+def _newer_emoji() -> str:
+    """An emoji this Python's Unicode table does not have yet: U+1FAE9 (Unicode 16.0) on
+    3.12 and 3.13, else the next code point of the emoji blocks the table leaves unassigned."""
+    codes = (*range(0x1FAE9, 0x1FB00), *range(0x1F000, 0x1FAE9))
+    return next(chr(cp) for cp in codes if unicodedata.category(chr(cp)) == "Cn")
+
+
+def test_a_newer_emoji_stays_and_the_tool_names_each_removed_control_or_joiner(
+    monkeypatch,
+) -> None:
+    """A name and a description keep an emoji newer than this Python's table, as a
+    conversation starter does. The tool's answer names each control, joiner or bidi
+    control taken out, though its argument pass drops most before the gateway sees them."""
+    emoji = _newer_emoji()
+    _seed()
+    state = FakeState()
+    _thread(state, ASSISTANT_MEMBER_NAME)
+    posted: list[dict] = []
+
+    def through_the_route(path: str, body: dict, session_key: str) -> dict:
+        assert (path, session_key) == ("/api/member/self/update", f"dashboard:{MATE_SLOT}")
+        posted.append(dict(body["fields"]))
+        return _update(state, body["fields"])[1]
+
+    monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: (f"dashboard:{MATE_SLOT}", ""))
+    monkeypatch.setattr(mcp_mate, "_post", through_the_route)
+    fields = {
+        "display_name": f"Sleepy\u2066 {emoji}",
+        "description": f"Helps me\x07 sleep {emoji}\u202e\u200d\x0b",
+    }
+    out = json.loads(mcp_mate._call_tool("update_self", fields))
+    assert posted == [
+        {"display_name": f"Sleepy {emoji}", "description": f"Helps me sleep {emoji}\u200d"}
+    ]
+    assert out["after"] == {
+        "display_name": f"Sleepy {emoji}",
+        "description": f"Helps me sleep {emoji}",
+    }
+    assert out["warnings"] == [
+        "the display name was kept without U+2066",
+        "the description was kept without U+0007, U+202E, U+200D, U+000B",
+    ]
+    assert _labels()[ASSISTANT_MEMBER_NAME] == f"Sleepy {emoji}"
+    assert _record(ASSISTANT_MEMBER_NAME).description == f"Helps me sleep {emoji}"
+    posted.clear()
+    again = json.loads(mcp_mate._call_tool("update_self", {"display_name": f"Sleepy {emoji}"}))
+    assert again["changed"] == [] and "warnings" not in again
+
+
+@pytest.mark.parametrize(
+    ("field", "code"), [("display_name", "invalid_name"), ("description", "invalid_description")]
+)
+def test_a_credential_a_kept_emoji_splits_is_still_refused(field: str, code: str, _events) -> None:
+    """The kept code point is taken out too before the credential check, as main took it
+    out before saving, so a token it splits is refused and never echoed."""
+    secret = github_classic(seed=52352)
+    raw = f"{secret[:12]}{_newer_emoji()}{secret[12:]}"
+    _seed()
+    state = FakeState()
+    _thread(state, ASSISTANT_MEMBER_NAME)
+    status, body = _update(state, {field: raw})
+    assert (status, body["code"]) == (400, code)
+    assert secret[12:] not in str(body)
+    assert _events == []
 
 
 # ── the description and the face ──
@@ -343,7 +425,7 @@ def test_the_description_is_cleaned_and_saved_and_the_row_names_the_field(_event
     [
         (42, "invalid_description"),
         ("x" * (members_mod.MEMBER_DESCRIPTION_MAX_CHARS + 1), "invalid_description"),
-        ("token https://user:password@example.com", "invalid_description"),
+        ("token https://user:Sup3rS3cretPw@example.com", "invalid_description"),
     ],
 )
 def test_an_unusable_description_is_refused(raw: object, code: str, _events) -> None:
@@ -631,7 +713,8 @@ def test_the_row_masks_a_credential_shaped_trait_but_the_undo_keeps_it() -> None
     _seed()
     state = FakeState()
     slot = _thread(state, ASSISTANT_MEMBER_NAME)
-    planted = "AKIAIOSFODNN7EXAMPLE"
+    # A short GitLab-shaped token: a trait value is capped below a GitHub token's length.
+    planted = "glpat-" + synth(20, ALNUM, 6)
     status, body = _update(state, {"avatar": {"traits": {"eyes": planted}}})
     assert status == 200, body
     (row,) = _self_rows(slot)
@@ -651,6 +734,20 @@ def test_the_row_names_the_crewmate_by_its_display_name_not_its_key() -> None:
     assert body["name"] == "Scout"
     (row,) = _self_rows(slot)
     assert row["meta"]["card"]["name"] == "Scout"
+
+
+def test_the_row_names_an_unnamed_first_crewmate_bot_not_mate() -> None:
+    # The first crewmate's key is `mate`, so the key is the one label that must
+    # never reach the row; with no display name it reads what every other
+    # surface reads.
+    _seed()
+    state = FakeState()
+    slot = _thread(state, ASSISTANT_MEMBER_NAME)
+    status, body = _update(state, {"description": "I keep the lights on."})
+    assert status == 200, body
+    assert body["name"] == ASSISTANT_DEFAULT_DISPLAY_NAME
+    (row,) = _self_rows(slot)
+    assert row["meta"]["card"]["name"] == ASSISTANT_DEFAULT_DISPLAY_NAME
 
 
 def test_the_crewmate_hears_about_an_undo_once_on_its_next_turn() -> None:
@@ -810,6 +907,98 @@ def test_an_oversized_display_name_keeps_no_undo_record_either(monkeypatch) -> N
     assert member_self_changes.get(body["change_id"]) is None
 
 
+# ── the home folder ──
+
+
+def _home(state: FakeState, name: str, store: str = "default") -> str:
+    """The crewmate's home folder, as the first chat it opened would leave it."""
+    principal = mate_folders.mate_principal(store)
+    return asyncio.run(mate_folders.ensure_mate_home(state, principal, name))
+
+
+def _home_name(state: FakeState, home_id: str) -> str:
+    return next(f["name"] for f in state.folders if f["id"] == home_id)
+
+
+def test_a_rename_from_the_crewmates_own_chat_renames_its_home_folder() -> None:
+    """The defect: the folder kept the old label while every other surface moved."""
+    _seed()
+    state = FakeState()
+    _thread(state, ORDINARY)
+    home = _home(state, "Scout")
+    status, body = _update(state, {"display_name": "Pebble"})
+    assert status == 200, body
+    assert body["changed"] == ["display_name"]
+    assert _home_name(state, home) == "Pebble"
+    # The sidebar is told, the way the crew editor's own save tells it.
+    assert state.slots_pushed == 1
+
+
+def test_taking_a_rename_back_renames_the_home_folder_too() -> None:
+    _seed()
+    state = FakeState()
+    _thread(state, ORDINARY)
+    home = _home(state, "Scout")
+    status, body = _update(state, {"display_name": "Pebble"})
+    assert status == 200, body
+    # The precondition this undo takes back, asserted so a folder that never
+    # followed the rename cannot pass the restored check by having never moved.
+    assert _home_name(state, home) == "Pebble"
+    status, undone = _undo(state, members_mod.member_slug(ORDINARY), body["change_id"])
+    assert status == 200, undone
+    assert undone["changed"] == ["display_name"]
+    assert _home_name(state, home) == "Scout"
+    assert state.slots_pushed == 2
+
+
+def test_taking_the_first_crewmates_rename_back_names_its_folder_bot() -> None:
+    # The undo counterpart of the unnamed-first-crewmate row: an undo restores
+    # an empty display name, so the label it answers with is the only thing
+    # keeping the `mate` key out of the sidebar in that direction. The undo
+    # route answers with no label of its own, so the folder it renames is where
+    # the restored label is observable.
+    _seed()
+    state = FakeState()
+    _thread(state, ASSISTANT_MEMBER_NAME)
+    home = _home(state, ASSISTANT_DEFAULT_DISPLAY_NAME)
+    status, body = _update(state, {"display_name": "Pebble"})
+    assert status == 200, body
+    assert _home_name(state, home) == "Pebble"
+    status, undone = _undo(state, members_mod.member_slug(ASSISTANT_MEMBER_NAME), body["change_id"])
+    assert status == 200, undone
+    assert undone["changed"] == ["display_name"]
+    assert _home_name(state, home) == ASSISTANT_DEFAULT_DISPLAY_NAME
+
+
+def test_a_change_that_is_not_a_rename_leaves_the_home_folder_alone() -> None:
+    _seed()
+    state = FakeState()
+    _thread(state, ORDINARY)
+    home = _home(state, "Scout")
+    writes = state.folder_writes
+    status, body = _update(state, {"description": "I watch builds."})
+    assert status == 200, body
+    assert body["changed"] == ["description"]
+    assert _home_name(state, home) == "Scout"
+    assert (state.folder_writes, state.slots_pushed) == (writes, 0)
+
+
+def test_a_folder_store_that_cannot_be_written_does_not_fail_the_rename() -> None:
+    """The record is already saved: a folder-store failure is logged, not raised."""
+    _seed()
+
+    class _Broken(FakeState):
+        async def mutate_folders(self, mutate):
+            raise OSError("folders.json is not writable")
+
+    state = _Broken()
+    _thread(state, ORDINARY)
+    status, body = _update(state, {"display_name": "Pebble"})
+    assert status == 200, body
+    assert _labels()[ORDINARY] == "Pebble"
+    assert state.slots_pushed == 0
+
+
 # ── the shim ──
 
 
@@ -831,6 +1020,51 @@ def test_the_shim_sends_only_the_fields_it_was_given(monkeypatch) -> None:
         )
     ]
     assert "Pebble" in out and "Undo" in out
+
+
+def test_a_rename_says_other_mates_still_reach_it_by_its_short_name(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: ("dashboard:member-mate", ""))
+    monkeypatch.setattr(
+        mcp_mate,
+        "_post",
+        lambda *_a, **_k: {
+            "ok": True,
+            "member": "mate",
+            "changed": ["display_name"],
+            "after": {"display_name": "SDE Buddy"},
+        },
+    )
+    out = mcp_mate._call_tool_inner("update_self", {"display_name": "SDE Buddy"})
+    assert "other Bots still reach you by your short name, mate" in out
+
+
+@pytest.mark.parametrize(
+    "member, before, after",
+    [(ORDINARY, "Scout", "Ship Captain"), (ASSISTANT_MEMBER_NAME, "Bot", "Ship Captain")],
+)
+def test_a_rename_changes_the_display_name_in_the_identity_block_and_not_the_short_name(
+    member: str, before: str, after: str
+) -> None:
+    from kiro_crew.context_assembly.member import build_member_section
+
+    def identity() -> str:
+        _invalidate_config_cache()
+        section = build_member_section(member, include_briefing=False)
+        return section[: section.index("[HOW YOU WORK]")]
+
+    _seed()
+    state = FakeState()
+    _thread(state, member)
+    short_name = f"Your short name is {member}: it is a system identifier"
+    was = identity()
+    assert f"You are {before}." in was and f"Your display name is {before}:" in was
+    assert short_name in was
+    status, body = _update(state, {"display_name": after})
+    assert status == 200, body
+    now = identity()
+    assert f"You are {after}." in now and f"Your display name is {after}:" in now
+    assert f"Your display name is {before}:" not in now
+    assert short_name in now
 
 
 def test_the_shim_says_nothing_changed_when_the_gateway_refused(monkeypatch) -> None:
@@ -867,6 +1101,19 @@ def test_a_card_backed_ask_names_the_request_never_a_kind(monkeypatch) -> None:
             "dashboard:member-mate",
         ),
     ]
+
+
+def test_the_memory_card_text_never_says_nothing_changes(monkeypatch) -> None:
+    """Banned UI copy: a bot repeats whatever its tool text tells it to say."""
+    from kiro_crew.mcp_mate_tool_list import _tool_definitions
+
+    tool = next(t for t in _tool_definitions() if t["name"] == "propose_memory_changes")
+    monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: ("dashboard:member-mate", ""))
+    monkeypatch.setattr(mcp_mate, "_post", lambda *_a, **_k: {"id": "c1", "status": "pending"})
+    out = mcp_mate._call_tool_inner("propose_memory_changes", {"changes": []})
+    assert "how many changes" in out
+    for text in (tool["description"], out):
+        assert "nothing changes" not in text.lower()
 
 
 def test_every_member_tool_is_granted_and_schema_checked() -> None:
@@ -970,6 +1217,35 @@ def test_an_ask_fixes_the_kind_and_the_member_itself(_proposed) -> None:
     assert all(p["slot_key"] == MATE_SLOT for p in _proposed)
 
 
+def test_a_memory_ask_names_the_callers_own_store_and_only_its_changes(
+    monkeypatch, _proposed
+) -> None:
+    from kiro_crew.dashboard import member_memory_records
+
+    _seed()
+    state = FakeState()
+    _thread(state, ASSISTANT_MEMBER_NAME).memory_store = "member-mate"
+    monkeypatch.setattr(member_memory_records, "own_store", lambda member: "member-mate")
+    changes = [{"kind": "fact", "id": "a", "action": "delete", "reason": "stale"}]
+    status, _ = _propose(state, {"request": "memory", "params": {"changes": changes}})
+    assert status == 200
+    assert _proposed[-1]["kind"] == "crewmate.memory"
+    assert _proposed[-1]["params"] == {
+        "member": ASSISTANT_MEMBER_NAME,
+        "store": "member-mate",
+        "changes": changes,
+    }
+    # The bot never names the store itself.
+    bad = {"changes": changes, "store": "member-other"}
+    status, answer = _propose(state, {"request": "memory", "params": bad})
+    assert (status, answer["code"]) == (400, "invalid_params")
+    # A thread on another store (the bot was deleted and made again) is refused.
+    monkeypatch.setattr(member_memory_records, "own_store", lambda member: "member-mate-new")
+    status, answer = _propose(state, {"request": "memory", "params": {"changes": changes}})
+    assert (status, answer["code"]) == (403, "not_own_store")
+    assert len(_proposed) == 1
+
+
 def test_only_a_crewmate_thread_can_ask(_proposed) -> None:
     _seed()
     state = FakeState()
@@ -1024,35 +1300,33 @@ def test_an_undo_with_a_bad_slug_or_an_unpublishable_row_is_a_coded_refusal(monk
 def test_mates_first_welcome_asks_for_a_name_for_mate(others: bool) -> None:
     entry = KiroCrewAgentConfig(kiro_agent=DEFAULT)
     kickoff = welcome_kickoff(entry, has_other_crewmates=others)
-    assert "Introduce yourself as Mate" in kickoff
-    # The three things Mate offers, and nothing beyond them.
-    assert (
-        "getting Kiro Crew set up, sorting out anything that is not working in it, or "
-        "showing them around. Keep to those three" in kickoff
-    )
-    # It finishes on what to call it -- the name is Mate's, not the user's.
-    assert "Finish by asking what they would like to call you (you, not them)" in kickoff
-    # Asked the way a person asks it, not explained.
-    assert '"What would you like to call me?"' in kickoff
-    assert "being named" not in kickoff
-    # update_self only once the user answers with a name.
-    assert "When they answer with a name for you, call update_self with display_name" in kickoff
-    # The reply that renames says so, so the old name in the welcome above is not left unexplained.
-    assert "say plainly in that reply that you go by the new name" in kickoff
-    # The greeting turn itself still calls nothing.
-    assert "Call no tools in this reply." in kickoff
-    # Plain words for a newcomer: no session explainer, no developer terms.
-    assert "session" not in kickoff and "no developer terms" in kickoff
+    # Structure only; the wording lives in crewmate_prompts.json. The intro
+    # (name first, then what a mate is) comes before the offer.
+    names = {"name": ASSISTANT_DEFAULT_DISPLAY_NAME, "key": ASSISTANT_MEMBER_NAME}
+    intro = crewmate_prompts.text("welcome.intro").format(**names)
+    offer = crewmate_prompts.text("welcome.offer_tools").format(**names)
+    assert intro in kickoff and offer in kickoff
+    assert kickoff.index(intro) < kickoff.index(offer)
+    # The rename, then the tour of the three guidable tabs in order, then the goal.
+    tour = [
+        kickoff.index(location)
+        for location in ("members.profile-tab", "members.schedule-tab", "members.goals-tab")
+    ]
+    assert tour == sorted(tour)
+    assert kickoff.index("update_self") < kickoff.index("guide_start") < tour[0]
+    assert tour[-1] < kickoff.index("set_goal")
+    # No session explainer for a newcomer.
+    assert "session" not in kickoff
 
 
 def test_mates_welcome_fits_a_user_who_already_has_crewmates() -> None:
     entry = KiroCrewAgentConfig(kiro_agent=DEFAULT)
     alone = welcome_kickoff(entry, has_other_crewmates=False)
     crewed = welcome_kickoff(entry, has_other_crewmates=True)
-    assert "you are their first crewmate" in alone
-    assert "first crewmate" not in crewed
-    assert "They already have other crewmates" in crewed
-    assert "one more teammate" in crewed
+    assert "You are the first Bot on their crew" in alone
+    assert "first Bot" not in crewed
+    assert "They already have other Bots" in crewed
+    assert "one more Bot" in crewed
 
 
 @pytest.mark.parametrize("others", [False, True])

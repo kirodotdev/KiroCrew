@@ -11,9 +11,10 @@ patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 from collections.abc import Awaitable, Callable, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import CONTEXT_EVENT_COMPACTION
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
@@ -22,45 +23,55 @@ from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
     EVENT_STEER_CONSUMED,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_RESULT,
     AcpError,
     LLMEvent,
     LLMProvider,
     TurnUsage,
 )
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    EVENT_SUBAGENT_ACTIVITY,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
+    STOP_RECOVERY_MAX_RETRIES,
     AcpTimeoutError,
+    RefusalHopText,
+    timed_out_continuation,
 )
-from kiro_crew.hooks import fire_tool_hooks, get_global_hook_store
+from kiro_crew.hooks import fire_tool_hooks, get_global_hook_store, unattended_turn
 from kiro_crew.llm_helpers_parts.backend_errors import (
     _PROMPT_BUSY_DELAY,
     _PROMPT_BUSY_RETRIES,
     _TRANSIENT_RETRIES,
     TOOL_ACTIVITY_ATTR,
     PromptBusyExhaustedError,
+    acp_error_is_throttle,
     acp_error_is_transient,
     is_context_overflow_error,
     is_prompt_busy,
+    throttle_retry_delay,
     transient_retry_delay,
 )
 from kiro_crew.llm_helpers_parts.model_fallback import (
     FALLBACK_CANDIDATE_ATTEMPTS,
     FALLBACK_STORY_ATTR,
     TURN_FALLBACK_ATTR,
+    ActiveModelLine,
     FallbackState,
     advance_fallback_candidate,
-    first_advertised_fallback,
     probe_fallback_restore,
+    reactive_model_candidate,
 )
 from kiro_crew.llm_helpers_parts.tool_approval import ToolApprovalPolicy, _resolve_permission
 from kiro_crew.llm_helpers_parts.turn_results import parse_llm_json
 from kiro_crew.llm_helpers_parts.turn_usage import (
     _TURN_BILLED_ATTR,
+    _TURN_BILLED_SO_FAR_ATTR,
     _attempt_usage,
     _billing_stats,
     _sum_usage,
 )
+from kiro_crew.messaging.alternation_echo import could_be_echo, echo_prefix_len, is_echo
 from kiro_crew.sel import sel as _sel
 
 if TYPE_CHECKING:
@@ -99,6 +110,78 @@ def unfinished_turn_error(event: LLMEvent, partial_output: str) -> AcpTimeoutErr
     return error
 
 
+_UNFINGERPRINTED = itertools.count()
+
+
+def _call_fingerprint(event: LLMEvent) -> str:
+    """A digest of what a permission request asks to do, so a retry of the very
+    same call can be told from another call that shares its title."""
+    import hashlib
+
+    raw = getattr(event, "raw_tool_params", None)
+    try:
+        subject = repr(
+            (
+                event.title or "",
+                event.tool_kind or "",
+                event.tool_input or "",
+                getattr(event, "diff_path", "") or "",
+                repr(raw) if raw is not None else "",
+            )
+        )
+    except Exception:
+        # No fingerprint means no retry can match, so a stall stays reported.
+        return f"unfingerprinted:{next(_UNFINGERPRINTED)}"
+    return hashlib.sha256(subject.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _without_retried_stalls(
+    decisions: list[tuple[str, bool, bool, str, bool, str]],
+) -> list[tuple[str, bool, bool, str, bool]]:
+    """The attempt's gate decisions minus each resolver stall a later identical
+    call retried and got approved.
+
+    A stall is the path gate refusing WITHOUT judging the path, and its refusal
+    tells the model to retry the same call. When that retry is approved the work
+    happened, so reporting the stall would count a call the turn did not lose.
+    One approval retires one stall. A stall with no approved identical call after
+    it is reported as before.
+    """
+    from kiro_crew.security import is_unverifiable_path_refusal
+
+    stalls: set[int] = set()
+    retries: set[int] = set()
+    for i, (_title, approved, blocked, reason, _hook_refused, fingerprint) in enumerate(decisions):
+        if approved or not blocked or not is_unverifiable_path_refusal(reason.lstrip()):
+            continue
+        for j in range(i + 1, len(decisions)):
+            if j not in retries and decisions[j][1] and decisions[j][5] == fingerprint:
+                stalls.add(i)
+                retries.add(j)
+                break
+    return [entry[:5] for k, entry in enumerate(decisions) if k not in stalls]
+
+
+def _join_continued(before: str, after: str) -> str:
+    """A timed-out prompt's text and its continuation's, as one reply."""
+    return f"{before}\n\n{after}" if before and after else before + after
+
+
+async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> None:
+    """Drop a prompt that failed before any output from the backend's history before
+    it is re-sent, as the dashboard's retry does, so the model does not read every
+    attempt as another request. Fail-soft: the re-send goes out either way. *who*
+    names the retrying turn in the log line.
+    """
+    try:
+        discarded = await provider.discard_unanswered_prompt() is True
+    except Exception:
+        logger.info("%s: could not drop the failed prompt", who, exc_info=True)
+        return
+    if discarded:
+        logger.info("%s: dropped the failed prompt before re-sending it", who)
+
+
 async def stream_and_collect(
     provider: LLMProvider,
     message: str,
@@ -110,20 +193,44 @@ async def stream_and_collect(
     on_steer_consumed: Callable[[str], None] | None = None,
     on_complete: Callable[[LLMEvent], None] | None = None,
     on_compaction: Callable[[LLMEvent], None] | None = None,
-    on_tool_gate: Callable[[str, bool, bool], None] | None = None,
+    on_tool_gate: Callable[[str, bool, bool, str, bool], None] | None = None,
     retry_transient: bool = True,
     max_turns: int | None = None,
     session_key: str = "",
     agent: str = "",
     app: str = "",
+    app_run: tuple[str, str] = ("", ""),
+    unattended: bool = False,
     model_fallback: bool = False,
     fallback_models: Sequence[str] = (),
+    probe_restore: bool = True,
     allow_image: bool = True,
+    undelivered_watch_key: str = "",
+    on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
+    spec_hooks: Any = None,
+    also_agent: str = "",
+    turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
+    turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
+    refused_text: str = "",
+    deny_waivers: frozenset[str] = frozenset(),
+    on_deny_hit: Callable[[str, str, bool], None] | None = None,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
     This is the core pattern used by cron, heartbeat, subagent, consolidator,
     taskrunner, and title generation.
+
+    A prompt that ends because a call's own silence timer ran out is not the turn's
+    end: the model has not heard that the call timed out. The same session is sent
+    the timed-out continuation (``acp.timed_out_continuation``), at most
+    ``STOP_RECOVERY_MAX_RETRIES`` times, and the turn goes on. Its text follows the
+    stalled prompt's, its billing is summed with it, and ``on_complete`` sees only
+    the completion the turn ends on.
+
+    A prompt's first text is held while it could still be the backend's alternation
+    placeholder, "(No assistant response was recorded ...)", and dropped when it is,
+    so neither the returned text nor ``on_chunk`` carries it. Words after it, and
+    text that only opens like it, are kept.
 
     Args:
         provider: The LLM provider to stream through.
@@ -150,7 +257,8 @@ async def stream_and_collect(
             prompts carried, and this is how a caller learns of it. Raising from
             the callback is swallowed.
         on_tool_gate: Optional callback invoked once per tool permission
-            decision with ``(tool_title, approved, security_blocked)``. Lets a
+            decision with ``(tool_title, approved, security_blocked, reason,
+            hook_refused)``. Lets a
             caller tell "the model did work" apart from "every tool the model
             attempted was blocked" — a distinction the returned text cannot
             carry, because a model whose tools were all refused still returns
@@ -158,12 +266,22 @@ async def stream_and_collect(
             unconditional deny checks (sensitive path, sensitive bash, a deny
             pattern); a governance ``TOOL_DENY`` and an unattended-approval
             timeout are refusals that say nothing about the job, so they arrive
-            with ``approved=False`` and ``security_blocked=False``.
+            with ``approved=False`` and ``security_blocked=False``. ``reason`` is
+            the refusal text the audit row recorded (for a deny pattern it names
+            the rule that matched), empty for an approval: without it an
+            unattended caller can only say that a call was refused, not why.
+            ``hook_refused`` is True only for a call *spec_hooks* blocked
+            because a policy refused to run the hook (mechanism
+            ``spec_hook_refused``): the hook never gave a verdict, so the call
+            is lost on every run until the policy names the hook.
             Delivered when the attempt settles, not mid-stream, and decisions
             from an abandoned retry attempt are discarded: they describe work
-            the final turn never did. ``tool_title`` is LLM-authored: redact it
-            before display or persistence. Raising from the callback is
-            swallowed; observing a gate decision must never fail the turn.
+            the final turn never did. A resolver-stall refusal whose identical
+            call is approved later in the attempt is discarded too, since that
+            work did happen. ``tool_title`` and ``reason`` can echo
+            LLM-authored text: redact them before display or persistence. Raising
+            from the callback is swallowed; observing a gate decision must never
+            fail the turn.
         retry_transient: When True (default), transient backend errors are
             retried in-place with bounded backoff. Set False from callers that
             already own an outer transient-retry loop, so the inner arm doesn't
@@ -176,12 +294,21 @@ async def stream_and_collect(
         agent: Calling agent name, forwarded to the gate alongside *session_key*.
         app: Owning app name, forwarded to the gate so the app's governance
             PROFILE is resolved — not just the enterprise ceiling.
+        app_run: ``(app, agent)`` of an unattended run with no slot: the app the
+            gateway stamped on it and the agent that ran it, read by the gate's
+            ``app-own-tools`` grant alone (``ToolCall.app_run``). Never a
+            governance input.
 
             All three matter for ``AUTO_APPROVE``, ``HOOK_BASED``, and
             ``READ_ONLY`` callers. The gate resolves ``ceiling ∩ profile``, and
             it can only look up a profile it has been told the name of; with all
             three empty it applies the ceiling alone. ``REJECT_ALL`` runs no
             tools. Every other policy consults the gate before an approval.
+        unattended: The turn runs with nobody watching (cron, heartbeat, a
+            monitor wake). Each gate consultation runs under
+            ``hooks.unattended_turn``, so a governance evaluation that raises
+            refuses the call instead of allowing it. ``False`` (default) keeps
+            the attended behavior.
         fallback_models: Ordered chain of model ids tried when the same-model
             transient budget exhausts on a throttle/capacity error (Case 2.75).
             Empty (the default) disables the chain — behavior is byte-for-byte
@@ -190,12 +317,64 @@ async def stream_and_collect(
             Every swap is logged at warning and published on the provider via
             :data:`TURN_FALLBACK_ATTR`; the swap is sticky for the session and
             a later call on the same provider probes one primary restore.
+        probe_restore: ``False`` skips that start-of-call restore probe. For a
+            call that continues the SAME turn on a session the caller has just
+            moved off a throttled primary (cron's post-token continue): probing
+            the primary there would send the continuation straight back to the
+            model that failed moments ago. ``True`` (the default) keeps the
+            probe for every call that starts a turn.
         allow_image: ``False`` sends every attempt text-only (see
             ``LLMProvider.stream``), for a prompt that is text ABOUT a session.
+        undelivered_watch_key: The session key the caller authenticated for this
+            turn, used only to record a dispatched worker's work-tool call the
+            harness never delivered
+            (:class:`kiro_crew.undelivered_call_watch.UndeliveredCallWatch`).
+            Empty watches nothing.
+        on_event: Optional async observer awaited with every raw provider
+            event, in stream order, before this helper acts on it. A caller
+            that must apply session directives from the turn hands it
+            ``messaging.directive_tracker.DirectiveTracker.observe``. Raising
+            from it is logged and swallowed, so observation cannot fail the
+            turn.
+        spec_hooks: The turn's agent spec hooks on a backend that never runs
+            them (KAS; ``cron_service.turn_hooks.CronTurnHooks``). Every event
+            is shown to it first. On a gated turn its PreToolUse hooks are asked
+            first on each permission request and refuse it on a block. The
+            Hooks page's informational tool-call fire is unchanged. The caller
+            fires the prompt and Stop events itself.
+        also_agent: A second name the hook gate judges each call under, beside
+            *agent*, the stricter verdict holding (``_resolve_permission``). Empty
+            (default) judges under *agent* alone.
+        turn_floor: The turn's own refusals, asked of every permission request
+            before any other check (``_resolve_permission``): a ``(reason,
+            mechanism)`` refuses the call. ``None`` (default) asks nothing.
+        turn_withdrawal: The turn's own authorization ending before an approval
+            without a person is sent (``_resolve_permission``): a ``(reason,
+            mechanism)`` refuses the call. ``None`` (default) withdraws nothing.
+        refused_text: What a refusal hop cut, with nothing answered after it, in an
+            earlier prompt of the same turn that this call continues (cron's post-token
+            resume). Put back when this prompt ends ``refusal`` with no text, as one
+            prompt would. Empty (default) carries nothing.
+        deny_waivers: Deny-rule keys the turn's owner allowed, handed to each
+            permission request (``_resolve_permission``). Empty (default) waives none.
+        on_deny_hit: Called with ``(what, reason, waivable)`` for each refused
+            permission request, where *what* is the shell command it would run
+            (``soft_confirm.event_command``), or its title for any other call, and
+            *waivable* says a waiver could reach that
+            request at all: the agent's own call, on a provider that carries
+            waivers to its floor. ``None`` (default) calls nothing.
 
     Returns:
         The complete response text.
     """
+    # Tool calls a native sub-agent made this turn (read with *deny_waivers* or
+    # *on_deny_hit*, so a child's refusal is never offered as the agent's own).
+    _child_calls: set[str] = set()
+    _undelivered_watch = None
+    if undelivered_watch_key:
+        from kiro_crew.undelivered_call_watch import UndeliveredCallWatch
+
+        _undelivered_watch = UndeliveredCallWatch(undelivered_watch_key, provider)
     transient_attempts = 0
     _model_fallback_attempted = False
     attempt = 0
@@ -210,17 +389,61 @@ async def stream_and_collect(
     # contract, but activity from that attempt remains sticky for a later
     # transient error.
     _turn_tool_activity = False
+    # Read the served model before the restore probe below can move it: the caller
+    # built *message* on the model serving now, and every attempt re-sends it through
+    # this, so a restore, a fallback swap or a rejected-model retry is stated in the
+    # prompt's [ACTIVE MODEL] line instead of the model that served at build time.
+    _active_line = ActiveModelLine(message, provider)
     # Sticky-restore probe (§restore policy): if an earlier turn on this
     # provider fell back, try ONCE to move back to the primary before this
     # turn streams. Quiet on success (log only); a still-throttled primary
     # keeps the fallback for this turn.
-    if getattr(provider, TURN_FALLBACK_ATTR, None) is not None:
+    if probe_restore and getattr(provider, TURN_FALLBACK_ATTR, None) is not None:
         await probe_fallback_restore(provider, surface="stream_and_collect")
     # Accumulates across attempts, so it lives OUTSIDE the retry loop: a turn that
     # was billed and then retried must report the sum, not the last attempt.
     turn_billed = TurnUsage()
+    # The timed-out continuations this turn has sent, the text of the prompts they
+    # followed, and the continuation the next pass sends instead of the message.
+    timed_out_sent = 0
+    continued_text = ""
+    continuation = ""
+    # What a refusal hop in an earlier prompt of this turn (a timed-out one, or the one
+    # *refused_text* comes from) cut with no answer after it yet: the continuation is
+    # the same turn, so a reply that then ends ``refusal`` with no text keeps the
+    # provider's words, as one prompt would.
+    refused_kept = refused_text
+    # One prompt's text and its held opening: reset at the top of each pass below,
+    # bound here so ``settle_echo_hold`` can rebind them.
+    result_text = ""
+    echo_held = ""
+
+    def settle_echo_hold() -> None:
+        """End the placeholder hold where its text ends: a tool call, the prompt's
+        end. The whole placeholder is dropped; anything else is collected."""
+        nonlocal result_text, echo_held
+        held, echo_held = echo_held, ""
+        if held and not is_echo(held):
+            # A placeholder and the start of another that never ended: the start
+            # is the text.
+            cut = echo_prefix_len(held)
+            held = held[cut:].lstrip() if cut else held
+            result_text += held
+            if on_chunk:
+                on_chunk(held)
+
     while True:
         result_text = ""
+        # A refusal hop's cut in this prompt's text. What it cut still streamed, so
+        # a guard below that replays only an attempt with no text counts it.
+        refusal = RefusalHopText(kept=refused_kept)
+        # The prompt's first text, held while it could still be the backend's
+        # alternation placeholder (``messaging.alternation_echo``): the model
+        # repeats it at the start of a turn after one that ended on a tool result.
+        echo_held = ""
+        # Set when this prompt ended on a call's silence timer and the turn goes
+        # on with the continuation: unlike a retry, what it did stands.
+        continuing = False
         tool_call_count = 0
         # Consumption is committed on every exit EXCEPT a retry. A retry re-sends the
         # original message without the steer, so committing there would mark a steer
@@ -234,7 +457,9 @@ async def stream_and_collect(
         # abandoned attempt describe work the final turn never did. Committing them
         # would let a refusal from a discarded attempt outvote a clean retry and fail
         # a healthy job.
-        gate_this_attempt: list[tuple[str, bool, bool]] = []
+        # Each entry also carries the request's fingerprint, read only to drop a
+        # resolver stall its identical retry got through (``_without_retried_stalls``).
+        gate_this_attempt: list[tuple[str, bool, bool, str, bool, str]] = []
         # Tool calls that reached the gate, and tool calls that actually ran.
         # A tool auto-approved upstream never raises a permission request, so it
         # executes without a gate decision: correlating the two by
@@ -247,43 +472,147 @@ async def stream_and_collect(
         # baseline an attempt that was billed and then failed is invisible.
         attempt_stats_before = _billing_stats(provider)
         try:
+            message = continuation or _active_line.current()
             events = (
                 provider.stream(message)
                 if allow_image
                 else provider.stream(message, allow_image=False)
             )
             async for event in events:
+                if continuing:
+                    # Past a completion the continuation follows: the rest of
+                    # this prompt's stream is read to its end, never acted on.
+                    continue
+                if _undelivered_watch is not None:
+                    # A dispatched worker's report the harness never delivered.
+                    if event.kind == EVENT_TOOL_CALL:
+                        _undelivered_watch.on_call(event)
+                    elif event.kind == EVENT_TOOL_RESULT:
+                        await _undelivered_watch.on_result(event)
+                if (
+                    (deny_waivers or on_deny_hit is not None)
+                    and event.kind == EVENT_SUBAGENT_ACTIVITY
+                    and event.sub_session_id
+                    and event.tool_call_id
+                ):
+                    # A native sub-agent's call, named before its permission
+                    # request: that request gets none of the turn's waivers.
+                    _child_calls.add(event.tool_call_id)
+                if on_event is not None:
+                    try:
+                        await on_event(event)
+                    except Exception:
+                        logger.warning(
+                            "stream_and_collect: on_event observer failed", exc_info=True
+                        )
+                if spec_hooks is not None:
+                    await spec_hooks.observe(event)
+                result_text = refusal.fold(event, result_text)
                 if event.kind == EVENT_TEXT_CHUNK:
-                    result_text += event.text
+                    text = event.text
+                    if not result_text:
+                        held = echo_held + text
+                        # Whole placeholders before the last one are done with: the
+                        # hold stays at the size of one, however many it opens with.
+                        start, cut = 0, echo_prefix_len(held)
+                        while cut and (more := echo_prefix_len(held, start + cut)):
+                            start, cut = start + cut, more
+                        held = held[start:]
+                        if could_be_echo(held):
+                            echo_held = held
+                            continue
+                        # The placeholder, then the model's own words after it.
+                        text = held[cut:].lstrip() if cut else held
+                        if cut and text and could_be_echo(text):
+                            # The placeholder, then the start of another one: held
+                            # until it ends or stops matching.
+                            echo_held = held
+                            continue
+                        echo_held = ""
+                    result_text += text
                     if on_chunk:
-                        on_chunk(event.text)
+                        on_chunk(text)
                 elif event.kind == EVENT_PERMISSION_REQUEST:
+                    if event.tool_call_id and event.tool_call_id in _child_calls:
+                        event.native_child_call = True
                     # Captures this decision's outcome and mechanism, so a hard
                     # security block is distinguishable from a governance denial
                     # or an unattended-approval timeout. Only the former says
                     # anything about the job itself.
-                    _decision: list[tuple[str, str]] = []
-                    approved = await _resolve_permission(
-                        provider,
-                        event,
-                        approval_policy,
-                        hooks,
-                        on_tool_approval,
-                        session_key=session_key,
-                        agent=agent,
-                        app=app,
-                        on_decision=lambda outcome, mech: _decision.append((outcome, mech)),
-                    )
+                    _decision: list[tuple[str, str, str]] = []
+
+                    def _note_decision(
+                        outcome: str, mech: str, why: str, tier: str = "", _event: Any = event
+                    ) -> None:
+                        _decision.append((outcome, mech, why))
+                        # Told here, before the refusal goes on the wire: a deadline
+                        # that cancels the reject must not lose it. Only a refusal
+                        # carries a reason, and the callee keeps deny-rule ones.
+                        if why and on_deny_hit is not None:
+                            from kiro_crew.dashboard.deny_override import (
+                                DENY_OVERRIDE_TIER,
+                                request_takes_waivers,
+                            )
+                            from kiro_crew.security.soft_confirm import event_command
+
+                            try:
+                                # The command itself, so the owner sees what an allow
+                                # lets through; a title only for a call with none.
+                                on_deny_hit(
+                                    event_command(_event) or _event.title or "",
+                                    why,
+                                    request_takes_waivers(provider, _event)
+                                    # A hook-gate refusal is waivable only from the
+                                    # deny-rules tier; another tier (an MCP auto-deny,
+                                    # say) never reads the waivers.
+                                    and (
+                                        mech not in ("always_deny_hook", "policy_deny")
+                                        or tier == DENY_OVERRIDE_TIER
+                                    ),
+                                )
+                            except Exception:
+                                logger.debug("on_deny_hit callback failed", exc_info=True)
+
+                    with unattended_turn(unattended):
+                        approved = await _resolve_permission(
+                            provider,
+                            event,
+                            approval_policy,
+                            hooks,
+                            on_tool_approval,
+                            session_key=session_key,
+                            agent=agent,
+                            app=app,
+                            app_run=app_run,
+                            also_agent=also_agent,
+                            turn_floor=turn_floor,
+                            turn_withdrawal=turn_withdrawal,
+                            deny_waivers=deny_waivers,
+                            on_decision=_note_decision,
+                            **(
+                                {"spec_floor": spec_hooks.refusal}
+                                if spec_hooks is not None and spec_hooks.gated
+                                else {}
+                            ),
+                        )
                     if on_tool_gate:
-                        _mech = _decision[-1][1] if _decision else ""
+                        _mech, _why = _decision[-1][1:] if _decision else ("", "")
                         gate_this_attempt.append(
-                            (event.title or "", approved, _mech.startswith("always_deny"))
+                            (
+                                event.title or "",
+                                approved,
+                                _mech.startswith("always_deny"),
+                                _why,
+                                _mech == "spec_hook_refused",
+                                _call_fingerprint(event),
+                            )
                         )
                         if event.tool_call_id:
                             gate_decided_ids.add(event.tool_call_id)
                     if not approved:
                         continue
                 elif event.kind == EVENT_TOOL_CALL:
+                    settle_echo_hold()
                     tool_call_count += 1
                     # Sticky across attempts (never reset in the retry loop):
                     # once ANY attempt fired a tool, a transient path must not
@@ -314,10 +643,15 @@ async def stream_and_collect(
                         tool_kind=event.tool_kind,
                         outcome="auto_approved",
                     )
+                    # The turn's own session names the caller, so a bot- or
+                    # folder-scoped hook is judged for this turn (a cron job's
+                    # turn gets no other PreToolUse fire).
                     await fire_tool_hooks(
                         get_global_hook_store(),
                         event.title,
                         event.tool_input,
+                        session_key=session_key or None,
+                        raw_tool_params=getattr(event, "raw_tool_params", None),
                     )
                 elif event.kind == EVENT_STEER_CONSUMED:
                     consumed_this_attempt.append(event.text or "")
@@ -328,16 +662,40 @@ async def stream_and_collect(
                         except Exception:
                             logger.debug("on_compaction callback failed", exc_info=True)
                 elif event.kind == EVENT_COMPLETE:
+                    settle_echo_hold()
+                    follow_up = (
+                        timed_out_continuation(event)
+                        if timed_out_sent < STOP_RECOVERY_MAX_RETRIES
+                        else ""
+                    )
+                    if follow_up:
+                        # A call's own silence timer ended this prompt: its
+                        # completion is not the turn's. Once the stream has run
+                        # out, the same session is told the call timed out.
+                        timed_out_sent += 1
+                        continuation = follow_up
+                        continuing = True
+                        continue
                     if on_complete:
                         try:
                             on_complete(event)
                         except Exception:
                             logger.debug("on_complete callback failed", exc_info=True)
-                    unfinished = unfinished_turn_error(event, result_text)
+                    unfinished = unfinished_turn_error(
+                        event, _join_continued(continued_text, result_text)
+                    )
                     if unfinished is not None:
                         raise unfinished
                     break
-            return result_text
+            settle_echo_hold()
+            if continuing:
+                continued_text = _join_continued(continued_text, result_text)
+                refused_kept = refusal.kept
+                continue
+            # kiro-cli's [STEERING steer-…] ack is protocol, not the answer.
+            from kiro_crew.messaging.driver import strip_steering_markers
+
+            return strip_steering_markers(_join_continued(continued_text, result_text))
         except AcpError as exc:
             msg = str(exc)
             if is_context_overflow_error(exc):
@@ -392,14 +750,14 @@ async def stream_and_collect(
             # Guards:
             #   - retry_transient: callers that own an outer transient loop pass
             #     False so the inner arm doesn't compound their attempts.
-            #   - `not result_text`: only retry if NO tokens have streamed yet.
-            #     A partial response must not be retried — the re-run would
-            #     duplicate the already-emitted output.
+            #   - `not (result_text or refusal.kept)`: only retry if NO tokens
+            #     have streamed yet. A partial response must not be retried — the
+            #     re-run would duplicate the already-emitted output.
             #   - `not _turn_tool_activity`: only retry if no attempt fired a
             #     tool call. A textless tool can already have mutated state.
             if (
                 retry_transient
-                and not result_text
+                and not (result_text or refusal.kept)
                 and not _turn_tool_activity
                 and acp_error_is_transient(exc)
                 and transient_attempts < _TRANSIENT_RETRIES
@@ -407,8 +765,12 @@ async def stream_and_collect(
                 transient_attempts += 1
                 # Exponential backoff with per-process jitter (see _JITTER_RNG):
                 # deterministic within a process for tests, uniform across the
-                # fleet so co-located peers don't retry in lockstep.
-                delay = transient_retry_delay(transient_attempts)
+                # fleet so co-located peers don't retry in lockstep. A throttle
+                # waits on the throttle curve, as the interactive ladder does.
+                if acp_error_is_throttle(exc):
+                    delay = throttle_retry_delay(transient_attempts)
+                else:
+                    delay = transient_retry_delay(transient_attempts)
                 logger.warning(
                     "Transient backend error (attempt %d/%d), retrying in %.1fs: %s",
                     transient_attempts,
@@ -417,6 +779,7 @@ async def stream_and_collect(
                     exc,
                 )
                 await asyncio.sleep(delay)
+                await _discard_failed_prompt(provider)
                 retrying = True
                 continue
 
@@ -429,19 +792,23 @@ async def stream_and_collect(
             # ATTEMPTS), advance on transient failure, propagate non-transient
             # immediately (the classifier gate above already ensures that).
             # Empty chain ⇒ this block is inert and Case 3 surfaces the error
-            # exactly as before this feature existed.
+            # directly.
             #
             # ``not _turn_tool_activity`` is load-bearing over and above
-            # ``not result_text``: a tool call can complete an EXTERNAL
+            # the no-text guard: a tool call can complete an EXTERNAL
             # MUTATION before any text streams. Any fired tool across ANY
             # attempt disables every original-prompt replay for this call.
+            #
+            # Kiro's per-user rate limit is shared by every model: a swap cannot
+            # clear it, so it surfaces as its own error instead.
             if (
                 retry_transient
-                and not result_text
+                and not (result_text or refusal.kept)
                 and not _turn_tool_activity
                 and _fb_state is not None
                 and acp_error_is_transient(exc)
                 and transient_attempts >= _TRANSIENT_RETRIES
+                and getattr(exc, "user_rate_limit", False) is not True
             ):
                 if _fb_state.should_retry_active():
                     # Final attempt on the current candidate — the shared
@@ -457,6 +824,7 @@ async def stream_and_collect(
                         exc,
                     )
                     await asyncio.sleep(delay)
+                    await _discard_failed_prompt(provider)
                     retrying = True
                     continue
                 # Advance to the next usable candidate via the shared walk
@@ -467,6 +835,7 @@ async def stream_and_collect(
                 )
                 if _cand is not None:
                     await asyncio.sleep(transient_retry_delay(1))
+                    await _discard_failed_prompt(provider)
                     retrying = True
                     continue
                 _story = _fb_state.exhaustion_story()
@@ -500,15 +869,13 @@ async def stream_and_collect(
             # turn where the user picked a model must surface the rejection, not
             # swap underneath them (AGENTS.md), so the default is off.
             rejected = getattr(exc, "rejected_model", None)
-            advertised = getattr(exc, "advertised", None) or []
             if (
                 model_fallback
-                and not result_text
+                and not (result_text or refusal.kept)
                 and rejected
-                and advertised
                 and not _model_fallback_attempted
             ):
-                fallback = first_advertised_fallback(advertised, rejected)
+                fallback = reactive_model_candidate(exc, rejected)
                 if fallback:
                     _model_fallback_attempted = True
                     set_model_fn = getattr(provider, "set_model", None)
@@ -541,14 +908,19 @@ async def stream_and_collect(
             #
             # Billing is folded in on EVERY attempt, including the ones abandoned by a
             # retry: an attempt whose metering frame landed before the error was billed,
-            # and the retry replaces the stats object that carried it. The total is
-            # published on the attempt that is terminal -- the same `not retrying`
-            # condition the callbacks below use -- so one logical turn publishes once,
-            # whether it returns or raises.
+            # and the retry replaces the stats object that carried it. The sum so far is
+            # published as every attempt ends, for a reader during the turn
+            # (`turn_usage_so_far`). The total is published on the attempt that is
+            # terminal -- the same `not retrying` condition the callbacks below use -- so
+            # one logical turn publishes it once, whether it returns or raises.
             turn_billed = _sum_usage(
                 turn_billed, _attempt_usage(provider, since=attempt_stats_before)
             )
-            if not retrying:
+            try:
+                setattr(provider, _TURN_BILLED_SO_FAR_ATTR, (_billing_stats(provider), turn_billed))
+            except Exception:
+                logger.debug("publishing the turn's usage so far failed", exc_info=True)
+            if not retrying and not continuing:
                 try:
                     setattr(
                         provider,
@@ -563,9 +935,9 @@ async def stream_and_collect(
                 for consumed_text in consumed_this_attempt:
                     on_steer_consumed(consumed_text)
             if not retrying and on_tool_gate:
-                for gate_title, gate_approved, gate_blocked in gate_this_attempt:
+                for gate_decision in _without_retried_stalls(gate_this_attempt):
                     try:
-                        on_tool_gate(gate_title, gate_approved, gate_blocked)
+                        on_tool_gate(*gate_decision)
                     except Exception:
                         # A caller's bookkeeping must never abort the turn.
                         logger.debug("on_tool_gate callback failed", exc_info=True)
@@ -578,7 +950,7 @@ async def stream_and_collect(
                     if _exec_id and _exec_id in gate_decided_ids:
                         continue
                     try:
-                        on_tool_gate(_exec_title, True, False)
+                        on_tool_gate(_exec_title, True, False, "", False)
                     except Exception:
                         logger.debug("on_tool_gate callback failed", exc_info=True)
 
@@ -589,20 +961,29 @@ async def stream_and_collect_json(
     *,
     approval_policy: ToolApprovalPolicy = ToolApprovalPolicy.AUTO_APPROVE,
     hooks: HookManager | None = None,
+    on_chunk: Callable[[str], None] | None = None,
     model_fallback: bool = False,
     allow_image: bool = True,
+    on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
+    spec_hooks: Any = None,
+    parse: Callable[[str], dict | None] | None = None,
 ) -> dict | None:
     """Stream a message and parse the response as JSON.
 
-    Combines ``stream_and_collect`` with ``parse_llm_json``.
-    Returns parsed dict or None on failure.
+    Combines ``stream_and_collect`` with ``parse_llm_json``, or with *parse*
+    when the caller reads the reply itself.
+    Returns parsed dict or None on failure. *on_event* and *spec_hooks* are
+    handed to ``stream_and_collect`` unchanged.
     """
     text = await stream_and_collect(
         provider,
         message,
         approval_policy=approval_policy,
         hooks=hooks,
+        on_chunk=on_chunk,
         model_fallback=model_fallback,
         allow_image=allow_image,
+        on_event=on_event,
+        spec_hooks=spec_hooks,
     )
-    return parse_llm_json(text)
+    return (parse or parse_llm_json)(text)

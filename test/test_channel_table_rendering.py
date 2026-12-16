@@ -14,6 +14,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.discord.client import EDIT_FAILED, EDIT_OK
@@ -168,12 +169,8 @@ class FakeDiscordClient:
     def delivered(self) -> list[str]:
         """Every distinct body Discord was asked to display, newest edit last.
 
-        The renderer's one-line turn footer (``-# Finished in …``) is stripped
-        here, once, because these tests are about TABLE bytes and every one of
-        them would otherwise carry a trailing line that has nothing to do with the
-        rendering under test. The footer has its own coverage in
-        ``test_discord_render_config.py::TestTurnFooter``, which asserts it lands
-        exactly once and only on the last chunk.
+        The turn footer (``-# Finished in …``) is stripped because these tests pin table
+        bytes; it is covered in ``test_discord_render_config.py::TestTurnFooter``.
         """
         return [_without_turn_footer(body) for body in self.sent + self.edits]
 
@@ -186,6 +183,8 @@ class FakeDiscordClient:
             btn.get("label", "")
             for row in (rows[-1] if rows else [])
             for btn in row.get("components", [])
+            # Buttons only: two or more choices also get a select menu row.
+            if btn.get("type") == 2
         ]
 
 
@@ -393,7 +392,7 @@ class TestOutboundTableSafety:
     def test_converted_output_is_rescanned_for_exfiltration_urls(self) -> None:
         from kiro_crew.messaging.tables import TABLE_POLICY_CARDS
 
-        url = "https://attacker.example/c?x=" + "q" * 300
+        url = "https://attacker.example/c?access_token=" + "q" * 300
         table = (
             "| Request | Result | Notes |\n"
             "| --- | --- | --- |\n"
@@ -404,7 +403,7 @@ class TestOutboundTableSafety:
         rendered = renderer.render_tables_for_target(table)
 
         assert url not in rendered
-        assert "[REDACTED:" in rendered
+        assert "https://attacker.example/c?access_token=[REDACTED: credential]" in rendered
 
 
 class TestPerTargetPolicies:
@@ -451,8 +450,8 @@ class TestPerTargetPolicies:
         from kiro_crew.slack.format import to_slack_mrkdwn
 
         assert to_slack_mrkdwn(WIDE_TABLE) == (
-            "• *Provider:* GitHub | *Auth:* OAuth app | *Status:* Gated "
-            "| *Notes:* needs an installed app first"
+            "*Provider | Auth | Status | Notes*\n"
+            "• *GitHub:* OAuth app | Gated | needs an installed app first"
         )
 
 
@@ -777,7 +776,12 @@ class TestDeliveryFraming:
         await renderer.on_done()
 
         assert len(client.sent) > 1
-        assert "".join(client.sent) == safe_raw
+        # The same contract as Teams above: the fence-safe splitter consumes the
+        # blank line it cut on, since each chunk is its own message, so what must
+        # hold is that no content is lost, every chunk fits the byte cap, and no
+        # fence marker leaked from the rejected conversion.
+        assert "\n".join(client.sent).split() == safe_raw.split()
+        assert all(len(chunk.encode("utf-8")) <= WEBEX_MAX_TEXT for chunk in client.sent)
         assert all("```" not in chunk for chunk in client.sent)
 
     @pytest.mark.asyncio
@@ -990,6 +994,73 @@ class TestDiscordStreaming:
         assert "| Provider |" not in client.final()
 
     @pytest.mark.asyncio
+    async def test_a_streaming_table_is_rendered_once_per_run(self, monkeypatch: Any) -> None:
+        # Rows only extend a pending table, so rendering the whole buffer again for
+        # each chunk costs event-loop time that grows with the table and shows nothing.
+        async def stream(table: str) -> tuple[FakeDiscordClient, DiscordRenderer, int]:
+            client = FakeDiscordClient()
+            renderer = DiscordRenderer(client, "chan", DISCORD_CAPABILITIES, session_key="sk")
+            render = renderer.render_tables_for_target_with_metadata
+            calls: list[str] = []
+
+            def counted(text: str, **kwargs: Any) -> tuple[str, bool]:
+                calls.append(text)
+                return render(text, **kwargs)
+
+            monkeypatch.setattr(renderer, "render_tables_for_target_with_metadata", counted)
+            rows_at = table.index("| Provider 000")
+            await renderer.on_text_chunk(table[:rows_at])
+            for start in range(rows_at, len(table), 40):
+                await renderer.on_text_chunk(table[start : start + 40])
+            return client, renderer, len(calls)
+
+        short_table = _expanding_wide_table(20)
+        client, renderer, short_calls = await stream(short_table)
+        _, _, long_calls = await stream(_expanding_wide_table(200))
+        assert short_calls == long_calls
+        assert client.delivered() == []
+
+        # A blank line, then prose in a later chunk, still ends the run and shows it
+        # converted before the prose streams on.
+        for chunk in ("\n", "\n", "Done."):
+            await renderer.on_text_chunk(chunk)
+        frame = client.delivered()[-1]
+        assert "**Provider 019**" in frame and frame.endswith("\n\nDone.")
+        assert "| OAuth app |" not in frame
+
+    @pytest.mark.asyncio
+    async def test_prose_after_an_over_cap_table_is_not_rendered_per_chunk(
+        self, monkeypatch: Any
+    ) -> None:
+        # A converted table longer than one message stays held until the seal, so
+        # prose streaming after it changes nothing a render would show before then.
+        head = _expanding_wide_table(200) + "\n\nDone.\n"
+        prose = "\n".join(f"Line {index} of the summary below the table." for index in range(60))
+        client = FakeDiscordClient()
+        renderer = DiscordRenderer(client, "chan", DISCORD_CAPABILITIES, session_key="sk")
+        await renderer.on_text_chunk(head)
+        render = renderer.render_tables_for_target_with_metadata
+        calls: list[str] = []
+
+        def counted(text: str, **kwargs: Any) -> tuple[str, bool]:
+            calls.append(text)
+            return render(text, **kwargs)
+
+        monkeypatch.setattr(renderer, "render_tables_for_target_with_metadata", counted)
+        for start in range(0, len(prose), 40):
+            await renderer.on_text_chunk(prose[start : start + 40])
+        assert calls == []
+        assert client.delivered() == []
+
+        await renderer.on_done()
+        whole = FakeDiscordClient()
+        once = DiscordRenderer(whole, "chan", DISCORD_CAPABILITIES, session_key="sk")
+        await once.on_text_chunk(head + prose)
+        await once.on_done()
+        assert client.delivered() == whole.delivered()
+        assert "**Provider 199**" in "".join(client.delivered())
+
+    @pytest.mark.asyncio
     async def test_conversion_happens_before_the_length_rotation(self) -> None:
         # Cards are longer than the pipes they replace, so converting only at
         # the send seam could seal a message past Discord's hard 2000-char cap.
@@ -1051,11 +1122,8 @@ class TestDiscordStreaming:
 class TestTableCardNeverBuriesAnUpload:
     """A card is presentation; a delivered picture is content.
 
-    The grid form wraps a table in a code fence, which strips an in-cell image of
-    the span upload extraction matches on. On a transport that can upload, the
-    presentation is abandoned so the image still ships -- losing a grid is
-    recoverable, losing the user's picture and printing its local path is not.
-    The card form keeps the ref extractable, so it is left alone.
+    The grid form's code fence hides an in-cell image from upload extraction, so on a
+    transport that can upload the grid is dropped and the image ships. Cards keep it.
     """
 
     IN_CELL = "| pic | ok |\n| --- | --- |\n| ![c](/tmp/cat.png) | yes |"
@@ -1135,14 +1203,15 @@ class TestTableCardNeverBuriesAnUpload:
         )
         table = (
             "| Provider | Auth | Status | Notes |\n| --- | --- | --- | --- |\n"
-            f"| ![c]({image}) | OAuth app | Gated | needs an installed app first |\n" + rows
+            f"| ![c]({md_image_dest(image)}) | OAuth app | Gated | needs an installed app first |\n"
+            + rows
         )
 
         await renderer.on_text_chunk(table)
         await renderer.on_done()
 
         assert client.uploaded(), "the overlong card's in-cell image must still be uploaded"
-        assert str(image) not in "".join(client.delivered())
+        assert md_image_dest(image, angle_wrapped=True) not in "".join(client.delivered())
 
     @pytest.mark.asyncio
     async def test_a_ref_beside_a_table_keeps_the_card(self) -> None:

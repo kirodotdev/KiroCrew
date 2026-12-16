@@ -23,13 +23,14 @@ import {
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
+    viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     // The roster's team grouping reads the team list; "no teams" keeps the
     // list flat, which is the shape every case here was written against.
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })), create: vi.fn(), update: vi.fn(), remove: vi.fn() },
     // The warm greeting's read of the crewmate's work ledger. No ledger is the
     // state every case not about the greeting wants: the chat opens bare.
     crewBoard: vi.fn(() => Promise.reject(Object.assign(new Error('no_ledger'), { status: 404 }))),
-    memberRecap: vi.fn(() => Promise.reject(new Error('no recap in this test'))),
     memberThread: vi.fn(),
     // Mate's first greeting: the server decides, so the page only asks.
     memberGreet: vi.fn(() => Promise.resolve({ outcome: 'started' })),
@@ -207,8 +208,10 @@ vi.mock('../../components/WebPreviewPanel', () => ({
   ),
 }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -216,7 +219,6 @@ vi.mock('../../utils/terminalRegistry', () => ({
   useTerminalEnabled: () => true,
   useTerminalTitle: () => 'Terminal',
 }))
-vi.mock('../../hooks/useDevMode', () => ({ useDevMode: () => false }))
 
 // The profile settings write the live slot; the stub shows which slot the page
 // handed it, so a refused thread is proven to get none.
@@ -233,13 +235,12 @@ const CrewComposerRef = vi.hoisted(() => ({ current: null as unknown }))
 const chatPaneMounts = vi.hoisted(() => ({ count: 0 }))
 vi.mock('../../components/ChatPane', async () => {
   const { useEffect } = await import('react')
-  function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, crewmateGreeting, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown; crewmateGreeting?: import('react').ReactNode } & Record<string, unknown>) {
+  function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown } & Record<string, unknown>) {
     // Mount count: the New crewmate card must HIDE the pane, never unmount it.
     useEffect(() => { chatPaneMounts.count += 1 }, [])
     return (
       <div data-testid="chat-pane-stub" data-agent-locked={agentLocked ? '1' : '0'} data-follow-content-width={followContentWidth ? '1' : '0'} data-busy-mode={busyMode ?? 'split'} data-top-inset={topInset ?? ''} data-crew-composer={composerInput === CrewComposerRef.current ? '1' : '0'}>
         {slotKey}
-        {crewmateGreeting}
         {/* A static opening card is gone: no host may pass one. */}
         {'assistantWelcome' in rest && <div data-testid="assistant-welcome-stub" />}
         {/* Stands in for rendered transcript links (markdown anchors). */}
@@ -318,9 +319,6 @@ beforeEach(() => {
   resetFirstGreetingRequests()
   // The remembered member must not leak between cases.
   localStorage.clear()
-  // The page is reached only with the Crewmates preview on; the cases that
-  // pin what happens with it off turn it off themselves.
-  localStorage.setItem('mc-preview-crew', '1')
   // Nor the crewmate-created receipts (browser-session record).
   sessionStorage.clear()
   chatPaneMounts.count = 0
@@ -344,7 +342,7 @@ beforeEach(() => {
 // React Query's microtask scheduler).
 afterEach(realCreateClock)
 
-describe('MembersPage create links open the New crewmate card', () => {
+describe('MembersPage create links open the New mate card', () => {
   // `default` rides along untouched: the Assistant is its own member.
   const assistantAndAlpha = () => [defaultRow(), assistantRow(), row({ name: 'alpha', slug: 'alpha' })]
   /** True when the element, or an ancestor, is hidden by an inline display:none. */
@@ -360,8 +358,8 @@ describe('MembersPage create links open the New crewmate card', () => {
   const cardOpen = () => screen.queryByRole('dialog') !== null
   const card = () => screen.getByRole('dialog')
   const nameField = () => within(card()).getByLabelText('Name') as HTMLInputElement
-  /** "What it looks after": in the Advanced settings, so present only unfolded. */
-  const goalField = () => within(card()).queryByLabelText('What it looks after') as HTMLTextAreaElement | null
+  /** "Goal": in the Advanced settings, so present only unfolded. */
+  const goalField = () => within(card()).queryByLabelText('Goal') as HTMLTextAreaElement | null
   // The modal's own header X carries the "Close" name (components.modal.close),
   // the Modal path's dismiss affordance in place of the embedded card's Cancel.
   const closeCard = () => fireEvent.click(within(card()).getByRole('button', { name: 'Close' }))
@@ -389,7 +387,7 @@ describe('MembersPage create links open the New crewmate card', () => {
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-mate')
   }
 
-  it('a create link in Mate\'s chat opens the New crewmate card as a modal, prefilled: name in Name, goal in What it looks after; the chat stays MOUNTED and VISIBLE behind it; nothing is sent', async () => {
+  it('a create link in Mate\'s chat opens the New mate card as a modal, prefilled: name in Name, goal in Goal; the chat stays MOUNTED and VISIBLE behind it; nothing is sent', async () => {
     await openAssistant()
     const through = passedThrough()
     try {
@@ -459,7 +457,7 @@ describe('MembersPage create links open the New crewmate card', () => {
     expect(api.createKirocrewAgent).not.toHaveBeenCalled()
   })
 
-  it('Create on a prefilled card posts that name and goal, asks for the first greeting, and opens the new crewmate', async () => {
+  it('Create on a prefilled card posts that name and goal, asks for the first greeting, and opens the new mate', async () => {
     await openAssistant()
     fireEvent.click(screen.getByTestId('chat-link-proposal'))
     await waitFor(() => expect(cardOpen()).toBe(true))
@@ -495,7 +493,7 @@ describe('MembersPage create links open the New crewmate card', () => {
     }
   })
 
-  it('only Mate\'s chat intercepts: a crewmate chat\'s create link is left to the chat', async () => {
+  it('only Mate\'s chat intercepts: a mate chat\'s create link is left to the chat', async () => {
     await renderPage(assistantAndAlpha(), 'kirocrew', { route: '/members?member=alpha' })
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-alpha')
     const through = passedThrough()
@@ -593,11 +591,11 @@ describe('MembersPage create links open the New crewmate card', () => {
     expect(chatPaneMounts.count).toBe(mountsBefore)
   })
 
-  it('the header shows only the display name, for Mate and for any labelled crewmate', async () => {
+  it('the header shows only the display name, for Mate and for any labelled mate', async () => {
     const utils = await renderPage([defaultRow(), assistantRow(), row({ name: 'oncall', slug: 'oncall', display_name: 'Oncall Sentinel' })])
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-mate')
     const title = screen.getByTestId('member-title-row')
-    expect(title).toHaveTextContent('Mate')
+    expect(title).toHaveTextContent('Bot')
     expect(within(title).queryByTestId('member-pill-id')).toBeNull()
     expect(title).not.toHaveTextContent(/\bassistant\b/)
     utils.unmount()
@@ -638,7 +636,7 @@ describe('MembersPage create links open the New crewmate card', () => {
       // The user picks alpha mid-create and agrees to leave the card.
       fireEvent.click(await rosterRow('alpha'))
       await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-alpha'), PANE_READY)
-      expect(confirm).toHaveBeenLastCalledWith(expect.stringMatching(/^Leave while the crewmate is being created\?/))
+      expect(confirm).toHaveBeenLastCalledWith(expect.stringMatching(/^Leave while the bot is being created\?/))
       const membersMock = api.members as ReturnType<typeof vi.fn>
       membersMock.mockResolvedValue({
         members: [...assistantAndAlpha(), row({ name: 'radar', slug: 'radar', dashboard_created: true })],
@@ -658,7 +656,7 @@ describe('MembersPage create links open the New crewmate card', () => {
     }
   })
 
-  it('New crewmate pressed again while a left create still runs does not reopen a card that create would then close', async () => {
+  it('New mate pressed again while a left create still runs does not reopen a card that create would then close', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     try {
       let finish: (v: unknown) => void = () => {}
@@ -697,7 +695,7 @@ describe('MembersPage create links open the New crewmate card', () => {
       await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-alpha'), PANE_READY)
       await act(async () => { fail(new ApiError(500, 'boom')) })
       const notice = await screen.findByTestId('member-left-create-failed', undefined, PANE_READY)
-      expect(notice).toHaveTextContent("Couldn't create the crewmate.")
+      expect(notice).toHaveTextContent("Couldn't create the bot.")
       expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-alpha')
       fireEvent.click(within(notice).getByRole('button'))
       await waitFor(() => expect(screen.queryByTestId('member-left-create-failed')).toBeNull())
@@ -731,7 +729,9 @@ describe('MembersPage create links open the New crewmate card', () => {
       fireEvent.click(screen.getByTestId('member-post-create-retry'))
       expect(await rosterRow('radar')).toBeInTheDocument()
       await waitFor(() => expect(screen.queryByTestId('member-post-create-error')).toBeNull(), PANE_READY)
-      // The retry listed it; the chat the user picked is still the one open.
+      // The retry listed it; the chat the user picked is still the one open,
+      // and the create was not sent a second time.
+      expect(api.createKirocrewAgent).toHaveBeenCalledTimes(1)
       expect(api.memberThread).not.toHaveBeenCalledWith('radar')
       expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-alpha')
     } finally {
@@ -739,7 +739,7 @@ describe('MembersPage create links open the New crewmate card', () => {
     }
   })
 
-  it('New crewmate again over a typed blank card, once the user agrees to leave, starts empty', async () => {
+  it('New mate again over a typed blank card, once the user agrees to leave, starts empty', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     try {
       await openAssistant()

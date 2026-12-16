@@ -16,8 +16,10 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
+from redaction_structured_cases import github_classic
 
 import kiro_crew
 from kiro_crew.dashboard import handlers_instances as hi
@@ -27,12 +29,19 @@ from kiro_crew.instances.ssh_tunnel_manager import TunnelState
 class _Req:
     """Request stub mirroring aiohttp's mapping surface (see the capabilities tests)."""
 
-    def __init__(self, state, instance_id, identity):
+    def __init__(self, state, instance_id, identity, body=None):
         self.app = {"state": state}
         self.match_info = {"id": instance_id}
         self.headers: dict[str, str] = {}
         self.query: dict[str, str] = {}
         self._attrs = identity
+        self._body = body
+        self.can_read_body = body is not None
+
+    async def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
 
     def get(self, key, default=""):
         return self._attrs.get(key, default)
@@ -44,8 +53,8 @@ class _Req:
         return self._attrs[key]
 
 
-def _request(state, instance_id="nobita", app="", user="local-app"):
-    return _Req(state, instance_id, {"user": user, "app": app})
+def _request(state, instance_id="nobita", app="", user="local-app", body=None):
+    return _Req(state, instance_id, {"user": user, "app": app}, body)
 
 
 def _enable_instances(monkeypatch):
@@ -193,6 +202,16 @@ class TestVersionsRoute:
             ("", False, "capability_unreachable"),
         ]
 
+    async def test_a_placeholder_zero_version_is_unknown_never_behind(self, monkeypatch):
+        _enable_instances(monkeypatch)
+        state, _ = _versions_state({"a": "0"})
+
+        data = await _body(await hi.api_instances_versions(_request(state)))
+
+        assert [(r["version"], r["behind"], r["error"]) for r in data["instances"]] == [
+            ("", False, "capability_malformed_reply"),
+        ]
+
     async def test_a_failed_read_carries_the_carriers_own_code(self, monkeypatch):
         _enable_instances(monkeypatch)
         state, _ = _versions_state({"a": "0.9.0"})
@@ -273,12 +292,15 @@ _ECS_TARGET = (
 )
 
 
-def _manager(tmp_path, versions=("0.9.0", "0.9.1"), *, verify_secs=0.0):
+def _manager(tmp_path, versions=("0.9.0", "0.9.1"), *, verify_secs=0.0, status=(True, {})):
     """A real manager whose peers answer ``/api/version`` from *versions* in turn.
 
     The last answer repeats; ``None`` is a peer that does not answer. The
     post-restart window defaults to closed, so a version that never changes
     ends the job at once instead of after the production window.
+
+    ``/api/status`` answers *status*, an ``(ok, payload)`` pair (an exception
+    instance is raised instead); every read is counted in ``status_reads``.
     """
     from kiro_crew.instances.registry import InstancesRegistry
     from kiro_crew.instances.ssh_tunnel_manager import SshTunnelManager
@@ -291,8 +313,14 @@ def _manager(tmp_path, versions=("0.9.0", "0.9.1"), *, verify_secs=0.0):
     mgr = SshTunnelManager(reg, base_port=53790, mint_token=_no_mint)
     answers = list(versions)
     reads: list[str] = []
+    status_reads: list[str] = []
 
     async def _peer_capability(iid, path):
+        if path == "/api/status":
+            status_reads.append(iid)
+            if isinstance(status, BaseException):
+                raise status
+            return status
         assert path == "/api/version"
         reads.append(iid)
         answer = answers.pop(0) if len(answers) > 1 else answers[0]
@@ -303,7 +331,9 @@ def _manager(tmp_path, versions=("0.9.0", "0.9.1"), *, verify_secs=0.0):
     mgr.peer_capability = _peer_capability
     mgr._remote_update_verify_secs = verify_secs
     mgr._remote_update_verify_interval_secs = 0.0
+    mgr._remote_update_idle_poll_secs = 0.0
     mgr.version_reads = reads
+    mgr.status_reads = status_reads
     return reg, mgr
 
 
@@ -314,10 +344,18 @@ class _Runner:
     observes the job mid-run, released by the test, never by a sleep.
     """
 
-    def __init__(self, *answers, hold: asyncio.Event | None = None):
+    def __init__(
+        self,
+        *answers,
+        hold: asyncio.Event | None = None,
+        hold_restart: asyncio.Event | None = None,
+    ):
         self.answers = list(answers)
         self.calls: list[tuple[str, dict]] = []
         self.hold = hold
+        # Held on the idle-gated restart that answers idle (the last answer), so
+        # a test reads the waiting phase before the job moves past it.
+        self.hold_restart = hold_restart
         self.entered = asyncio.Event()
 
     async def ssh(self, host, sub, **kwargs):
@@ -325,6 +363,8 @@ class _Runner:
         self.entered.set()
         if self.hold is not None and sub == "update":
             await self.hold.wait()
+        if self.hold_restart is not None and sub == _WHEN_IDLE and len(self.answers) == 1:
+            await self.hold_restart.wait()
         return self.answers.pop(0)
 
     async def ssm(self, target, sub, **kwargs):
@@ -339,6 +379,26 @@ def _patch_runner(monkeypatch, runner):
     monkeypatch.setattr(stm, "run_remote_kirocrew_ssm", runner.ssm)
 
 
+#: The idle-gated restart the job runs in place of a bare ``restart``.
+_WHEN_IDLE = "restart --when-idle --max-wait 0"
+
+
+def _busy(turns: int, background: int) -> tuple[int, str]:
+    """What the crew's ``restart --when-idle`` answers while work is in flight."""
+    from kiro_crew.cli_restart_idle import busy_marker
+
+    return 75, busy_marker(turns, background)
+
+
+async def _phase(mgr, iid, phase):
+    from kiro_crew.testing.wait import async_wait_until
+
+    await async_wait_until(
+        lambda: (mgr.remote_update_job(iid) or {}).get("phase") == phase,
+        describe=lambda: mgr.remote_update_job(iid),
+    )
+
+
 async def _finished(mgr, iid):
     from kiro_crew.testing.wait import async_wait_until
 
@@ -351,8 +411,17 @@ async def _finished(mgr, iid):
 
 @pytest.mark.asyncio
 class TestUpdateJob:
+    @pytest.fixture(autouse=True)
+    def _nightly_hub(self, _floor_monkeypatch):
+        """A hub with no release tag sends the bare ``update`` these rows pin;
+        a release hub's ``--release`` is ``TestUpdateSendsTheHubsRelease``."""
+        _floor_monkeypatch.setattr(kiro_crew, "__version__", "0.15.0.dev3")
+
     async def test_runs_the_literal_update_then_restart(self, tmp_path, monkeypatch):
-        from kiro_crew.instances.remote_update import REMOTE_UPDATE_TIMEOUT_SECS
+        from kiro_crew.instances.remote_update import (
+            REMOTE_RESTART_TIMEOUT_SECS,
+            REMOTE_UPDATE_TIMEOUT_SECS,
+        )
 
         reg, mgr = _manager(tmp_path)
         reg.add(name="Box", ssh_host="box-alias", instance_id="box")
@@ -365,14 +434,138 @@ class TestUpdateJob:
         job = await _finished(mgr, "box")
         assert job["state"] == "succeeded" and job["phase"] == "done"
         assert (job["version_before"], job["version_after"]) == ("0.9.0", "0.9.1")
-        assert [sub for sub, _ in runner.calls] == ["update", "restart"]
+        assert [sub for sub, _ in runner.calls] == ["update", _WHEN_IDLE]
         update_kwargs = runner.calls[0][1]
         assert update_kwargs["host"] == "box-alias"
         assert update_kwargs["timeout_secs"] == REMOTE_UPDATE_TIMEOUT_SECS
         assert update_kwargs["stdout_tail"] is True
         assert update_kwargs["marker_port"] == 5476
-        # The restart is the same call restart_remote makes: no update budget.
-        assert "timeout_secs" not in runner.calls[1][1]
+        # The restart is the same call restart_remote makes, on the restart budget.
+        assert runner.calls[1][1]["timeout_secs"] == REMOTE_RESTART_TIMEOUT_SECS
+        assert job["code"] == "" and job["force"] is False
+        await mgr.shutdown()
+
+    async def test_a_busy_crew_is_waited_on_then_restarted(self, tmp_path, monkeypatch):
+        """The restart waits while the crew reports work in flight."""
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        hold = asyncio.Event()
+        runner = _Runner((0, ""), _busy(2, 1), _busy(0, 1), (0, ""), hold_restart=hold)
+        _patch_runner(monkeypatch, runner)
+
+        await mgr.start_remote_update("box")
+        await _phase(mgr, "box", "waiting_for_idle")
+        waiting = mgr.remote_update_job("box")
+        hold.set()
+        job = await _finished(mgr, "box")
+
+        assert waiting["state"] == "running"
+        assert waiting["waiting"] in (
+            {"turns": 2, "background": 1, "holders": [], "holders_more": 0},
+            {"turns": 0, "background": 1, "holders": [], "holders_more": 0},
+        )
+        assert job["state"] == "succeeded"
+        # Every ask was the idle-gated restart; nothing restarted the crew while busy.
+        assert [sub for sub, _ in runner.calls] == ["update", _WHEN_IDLE, _WHEN_IDLE, _WHEN_IDLE]
+        await mgr.shutdown()
+
+    async def test_a_crew_still_busy_at_the_ceiling_is_never_restarted(self, tmp_path, monkeypatch):
+        reg, mgr = _manager(tmp_path)
+        mgr._remote_update_idle_wait_secs = 0.0
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((0, ""), _busy(1, 3))
+        _patch_runner(monkeypatch, runner)
+
+        await mgr.start_remote_update("box")
+        job = await _finished(mgr, "box")
+
+        assert job["state"] == "failed" and job["code"] == "still_busy"
+        assert job["phase"] == "waiting_for_idle"
+        assert job["waiting"] == {"turns": 1, "background": 3, "holders": [], "holders_more": 0}
+        assert [sub for sub, _ in runner.calls] == ["update", _WHEN_IDLE]
+        await mgr.shutdown()
+
+    async def test_restart_now_skips_the_update_and_the_wait(self, tmp_path, monkeypatch):
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((0, ""))
+        _patch_runner(monkeypatch, runner)
+
+        started = await mgr.start_remote_update("box", force=True)
+        job = await _finished(mgr, "box")
+
+        assert started["job"]["force"] is True
+        assert job["state"] == "succeeded"
+        # The update already ran in the job that stopped short of its restart.
+        assert [sub for sub, _ in runner.calls] == ["restart"]
+        await mgr.shutdown()
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            (2, "kirocrew: error: unrecognized arguments: --when-idle --max-wait 0"),
+            (69, "kirocrew-restart-gate-unsupported"),
+        ],
+        ids=["old-cli", "old-gateway"],
+    )
+    async def test_an_old_crew_is_refused_and_not_restarted(self, tmp_path, monkeypatch, answer):
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((0, ""), answer)
+        _patch_runner(monkeypatch, runner)
+
+        await mgr.start_remote_update("box")
+        job = await _finished(mgr, "box")
+
+        assert job["state"] == "failed" and job["code"] == "peer_cannot_wait"
+        assert "Update it from its own dashboard" in job["error"]
+        assert [sub for sub, _ in runner.calls] == ["update", _WHEN_IDLE]
+        await mgr.shutdown()
+
+    async def test_restart_remote_refuses_a_busy_crew_and_force_restarts(
+        self, tmp_path, monkeypatch
+    ):
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner(_busy(1, 2), (0, ""))
+        _patch_runner(monkeypatch, runner)
+
+        busy = await mgr.restart_remote("box")
+        forced = await mgr.restart_remote("box", force=True)
+
+        assert busy["ok"] is False and busy["code"] == "busy"
+        assert (busy["turns"], busy["background"]) == (1, 2)
+        assert forced["ok"] is True
+        assert [sub for sub, _ in runner.calls] == [_WHEN_IDLE, "restart"]
+        await mgr.shutdown()
+
+    async def test_a_crew_that_cannot_check_its_work_offers_restart_now(
+        self, tmp_path, monkeypatch
+    ):
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        refusal = (78, "boom | stdout tail: Not restarted ... kirocrew-restart-gate-refused")
+        runner = _Runner((0, ""), refusal, refusal)
+        _patch_runner(monkeypatch, runner)
+
+        await mgr.start_remote_update("box")
+        job = await _finished(mgr, "box")
+        restart = await mgr.restart_remote("box")
+
+        assert job["state"] == "failed" and job["code"] == "idle_check_failed"
+        assert restart["ok"] is False and restart["code"] == "idle_check_failed"
+        assert [sub for sub, _ in runner.calls] == ["update", _WHEN_IDLE, _WHEN_IDLE]
+        await mgr.shutdown()
+
+    async def test_restart_remote_refuses_an_old_crew(self, tmp_path, monkeypatch):
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        _patch_runner(monkeypatch, _Runner((2, "usage: kirocrew ...")))
+
+        out = await mgr.restart_remote("box")
+
+        assert out["ok"] is False and out["code"] == "peer_cannot_wait"
+        assert "Restart it from its own dashboard" in out["message"]
         await mgr.shutdown()
 
     async def test_a_failed_update_never_restarts_and_keeps_the_runner_tail(
@@ -461,6 +654,19 @@ class TestUpdateJob:
         assert job["version_after"] == ""
         await mgr.shutdown()
 
+    async def test_an_unread_version_before_the_update_is_unverified(self, tmp_path, monkeypatch):
+        """With no version from before, any answer after proves no change."""
+        reg, mgr = _manager(tmp_path, versions=(None, "0.9.0"))
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        _patch_runner(monkeypatch, _Runner((0, ""), (0, "")))
+
+        await mgr.start_remote_update("box")
+        job = await _finished(mgr, "box")
+
+        assert job["state"] == "unverified" and job["phase"] == "done"
+        assert (job["version_before"], job["version_after"]) == ("", "0.9.0")
+        await mgr.shutdown()
+
     async def test_a_peer_version_that_is_not_version_shaped_is_dropped(
         self, tmp_path, monkeypatch
     ):
@@ -474,8 +680,19 @@ class TestUpdateJob:
         assert job["state"] == "unverified" and job["version_after"] == ""
         await mgr.shutdown()
 
+    async def test_a_placeholder_zero_version_is_no_answer(self, tmp_path, monkeypatch):
+        reg, mgr = _manager(tmp_path, versions=("0.9.0", "0"))
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        _patch_runner(monkeypatch, _Runner((0, ""), (0, "")))
+
+        await mgr.start_remote_update("box")
+        job = await _finished(mgr, "box")
+
+        assert job["state"] == "unverified" and job["version_after"] == ""
+        await mgr.shutdown()
+
     async def test_a_credential_that_fits_the_version_shape_is_dropped(self, tmp_path, monkeypatch):
-        token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        token = github_classic(seed=74)
         reg, mgr = _manager(tmp_path, versions=("0.9.0", token))
         reg.add(name="Box", ssh_host="box-alias", instance_id="box")
         _patch_runner(monkeypatch, _Runner((0, ""), (0, "")))
@@ -509,7 +726,7 @@ class TestUpdateJob:
             "message": "Box is already updating",
         }
         assert job["state"] == "succeeded"
-        assert [sub for sub, _ in runner.calls] == ["update", "restart"]
+        assert [sub for sub, _ in runner.calls] == ["update", _WHEN_IDLE]
         await mgr.shutdown()
 
     async def test_ssm_rides_the_ssm_runner(self, tmp_path, monkeypatch):
@@ -530,7 +747,7 @@ class TestUpdateJob:
         assert job["state"] == "succeeded"
         assert [(sub, kw["target"]) for sub, kw in runner.calls] == [
             ("update", "i-0abc123456789def0"),
-            ("restart", "i-0abc123456789def0"),
+            (_WHEN_IDLE, "i-0abc123456789def0"),
         ]
         await mgr.shutdown()
 
@@ -601,6 +818,118 @@ class TestUpdateJob:
 
         assert mgr.remote_update_job("box") is None
         assert runner.calls == []
+        await mgr.shutdown()
+
+
+class TestUpdateSubcommand:
+    @pytest.mark.parametrize(
+        ("version", "expected"),
+        [
+            ("0.13.1", "update --release 0.13.1"),
+            ("0.13.0-rc.5", "update --release 0.13.0-rc.5"),
+            ("0.13.1rc2", "update --release 0.13.1rc2"),
+            ("0.15.0.dev3", "update"),  # a nightly: no release tag exists
+            ("junk", "update"),
+            ("0.13.1; rm -rf ~", "update"),  # never a version's shape
+            ("", "update"),
+        ],
+    )
+    def test_a_release_hub_names_its_own_version(self, version, expected):
+        from kiro_crew.instances.remote_update import update_subcommand
+
+        assert update_subcommand(version) == expected
+
+    def test_the_default_is_this_hubs_own_version(self, monkeypatch):
+        from kiro_crew.instances.remote_update import update_subcommand
+
+        monkeypatch.setattr(kiro_crew, "__version__", "0.13.1")
+        assert update_subcommand() == "update --release 0.13.1"
+
+
+@pytest.mark.asyncio
+class TestUpdateSendsTheHubsRelease:
+    async def test_a_release_hub_sends_update_release(self, tmp_path, monkeypatch):
+        from kiro_crew.instances.remote_update import REMOTE_UPDATE_TIMEOUT_SECS
+
+        monkeypatch.setattr(kiro_crew, "__version__", "0.13.1")
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((0, ""), (0, ""))
+        _patch_runner(monkeypatch, runner)
+
+        await mgr.start_remote_update("box")
+        job = await _finished(mgr, "box")
+
+        assert job["state"] == "succeeded"
+        assert [sub for sub, _ in runner.calls] == ["update --release 0.13.1", _WHEN_IDLE]
+        assert runner.calls[0][1]["timeout_secs"] == REMOTE_UPDATE_TIMEOUT_SECS
+        await mgr.shutdown()
+
+    async def test_a_crew_predating_release_reruns_the_bare_update_once(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.instances.remote_update import REMOTE_UPDATE_TIMEOUT_SECS
+
+        monkeypatch.setattr(kiro_crew, "__version__", "0.13.1")
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((2, "kirocrew update: error: unrecognized arguments"), (0, ""), (0, ""))
+        _patch_runner(monkeypatch, runner)
+
+        await mgr.start_remote_update("box")
+        job = await _finished(mgr, "box")
+
+        assert job["state"] == "succeeded"
+        assert [sub for sub, _ in runner.calls] == [
+            "update --release 0.13.1",
+            "update",
+            _WHEN_IDLE,
+        ]
+        assert runner.calls[1][1]["timeout_secs"] == REMOTE_UPDATE_TIMEOUT_SECS
+        assert runner.calls[1][1]["stdout_tail"] is True
+        await mgr.shutdown()
+
+    async def test_the_fallback_result_is_the_one_the_job_reports(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(kiro_crew, "__version__", "0.13.1")
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((2, "usage"), (2, "usage: still refused"))
+        _patch_runner(monkeypatch, runner)
+
+        await mgr.start_remote_update("box")
+        job = await _finished(mgr, "box")
+
+        # Once only: a bare update that also exits 2 fails the job, never loops.
+        assert job["state"] == "failed" and job["error"] == "usage: still refused"
+        assert [sub for sub, _ in runner.calls] == ["update --release 0.13.1", "update"]
+        await mgr.shutdown()
+
+    async def test_a_release_refusal_is_not_retried(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(kiro_crew, "__version__", "0.13.1")
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((1, "origin has none of the release tags"))
+        _patch_runner(monkeypatch, runner)
+
+        await mgr.start_remote_update("box")
+        job = await _finished(mgr, "box")
+
+        assert job["state"] == "failed"
+        assert [sub for sub, _ in runner.calls] == ["update --release 0.13.1"]
+        await mgr.shutdown()
+
+    async def test_a_nightly_hub_answering_2_is_not_retried(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(kiro_crew, "__version__", "0.15.0.dev3")
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((2, "usage"))
+        _patch_runner(monkeypatch, runner)
+
+        await mgr.start_remote_update("box")
+        job = await _finished(mgr, "box")
+
+        assert job["state"] == "failed"
+        assert [sub for sub, _ in runner.calls] == ["update"]
         await mgr.shutdown()
 
 
@@ -675,11 +1004,67 @@ def _dict(jobs, iid):
     return job.to_dict() if job is not None else None
 
 
+_STOPPED_UNIT_REFUSAL = (
+    "❌ The kirocrew system service is installed (/etc/systemd/system/kirocrew.service) "
+    "but stopped; start it with your service manager. No gateway was started outside it.\n"
+)
+
+
+def _fake_ssh(monkeypatch, *answers):
+    """Fake only the ssh child, so the real runner builds the failure message."""
+    from kiro_crew.instances import token_mint as tm
+
+    queue = list(answers)
+
+    class _Proc:
+        def __init__(self, rc, out):
+            self.returncode = rc
+            self._out = out
+
+        async def communicate(self):
+            return (self._out.encode(), b"")
+
+    async def _spawn(*_a, **_k):
+        return _Proc(*queue.pop(0))
+
+    monkeypatch.setattr(tm.asyncio, "create_subprocess_exec", _spawn)
+    monkeypatch.setattr(tm, "ssh_spawn_argv_env", lambda argv: (argv, {}))
+
+
+@pytest.mark.asyncio
+class TestRestartRefusalReachesTheCrewPage:
+    """A remote whose unit is stopped refuses `kirocrew restart` on STDOUT; the
+    crew page must show that hint, not a bare exit code."""
+
+    async def test_restart_remote_carries_the_start_hint(self, tmp_path, monkeypatch):
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        _fake_ssh(monkeypatch, (1, _STOPPED_UNIT_REFUSAL))
+
+        result = await mgr.restart_remote("box")
+
+        assert result["ok"] is False
+        assert "start it with your service manager" in result["message"]
+        await mgr.shutdown()
+
+    async def test_update_then_restart_carries_the_start_hint(self, tmp_path, monkeypatch):
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        _fake_ssh(monkeypatch, (0, ""), (1, _STOPPED_UNIT_REFUSAL))
+
+        await mgr.start_remote_update("box")
+        job = await _finished(mgr, "box")
+
+        assert job["state"] == "failed" and job["phase"] == "restarting"
+        assert "start it with your service manager" in job["error"]
+        await mgr.shutdown()
+
+
 class TestRunnerStdoutTail:
     def test_the_ssh_runner_appends_a_redacted_stdout_tail_only_when_asked(self, monkeypatch):
         from kiro_crew.instances import token_mint as tm
 
-        secret = "AKIA" + "ABCDEFGHIJKLMNOP"
+        secret = github_classic()
 
         class _Proc:
             returncode = 1
@@ -706,7 +1091,7 @@ class TestRunnerStdoutTail:
         from kiro_crew.cloud.ssm import CommandResult
         from kiro_crew.instances import ssm_token_mint as sm
 
-        secret = "AKIA" + "ABCDEFGHIJKLMNOP"
+        secret = github_classic()
 
         async def _send(*_a, **_k):
             return CommandResult(
@@ -738,9 +1123,11 @@ class _UpdateMgr:
         self.result = result or {"ok": True, "job": {"state": "running"}}
         self.job = job
         self.started: list[str] = []
+        self.forced: list[bool] = []
 
-    async def start_remote_update(self, iid):
+    async def start_remote_update(self, iid, *, force=False):
         self.started.append(iid)
+        self.forced.append(force)
         return self.result
 
     def remote_update_job(self, iid):
@@ -765,6 +1152,30 @@ class TestUpdateRoutes:
         assert resp.status == 202
         assert (await _body(resp))["job"]["state"] == "running"
         assert mgr.started == ["nobita"]
+        assert mgr.forced == [False]
+
+    async def test_restart_now_sends_force(self, monkeypatch):
+        _enable_instances(monkeypatch)
+        mgr = _UpdateMgr()
+
+        resp = await hi.api_instances_update_remote(
+            _request(_update_state(mgr), body={"force": True})
+        )
+
+        assert resp.status == 202
+        assert mgr.forced == [True]
+
+    @pytest.mark.parametrize(
+        "body", [{"force": "yes"}, {"force": True, "cmd": "rm"}, [], ValueError("bad json")]
+    )
+    async def test_a_malformed_body_is_refused_before_anything_runs(self, monkeypatch, body):
+        _enable_instances(monkeypatch)
+        mgr = _UpdateMgr()
+
+        resp = await hi.api_instances_update_remote(_request(_update_state(mgr), body=body))
+
+        assert resp.status == 400
+        assert mgr.started == []
 
     async def test_an_app_token_is_refused_before_anything_runs(self, monkeypatch):
         _enable_instances(monkeypatch)
@@ -778,7 +1189,7 @@ class TestUpdateRoutes:
     async def test_an_app_token_is_refused_even_past_guard(self, monkeypatch):
         """The route's own owner check stands on its own, not only via ``_guard``."""
         _enable_instances(monkeypatch)
-        monkeypatch.setattr(hi, "_guard", lambda _req, _op: None)
+        monkeypatch.setattr(hi, "_guard", AsyncMock(return_value=None))
         mgr = _UpdateMgr()
 
         resp = await hi.api_instances_update_remote(_request(_update_state(mgr), app="some-app"))
@@ -848,6 +1259,20 @@ class TestUpdateRoutes:
         assert await _body(resp) == {"job": job}
         assert mgr.started == []
 
+    async def test_the_status_read_refuses_a_non_owner_and_an_unauthenticated_caller(
+        self, monkeypatch
+    ):
+        _enable_instances(monkeypatch)
+        mgr = _UpdateMgr(job={"state": "running", "waiting": {"holders": [_NIGHTLY]}})
+
+        other = await hi.api_instances_update_remote_status(
+            _request(_update_state(mgr), user="U-someone-else")
+        )
+        anon = await hi.api_instances_update_remote_status(_request(_update_state(mgr), user=""))
+
+        assert other.status == 403 and anon.status == 401
+        assert "nightly-sync" not in other.body.decode() + anon.body.decode()
+
     async def test_the_status_read_refuses_an_app_token(self, monkeypatch):
         _enable_instances(monkeypatch)
 
@@ -856,3 +1281,303 @@ class TestUpdateRoutes:
         )
 
         assert resp.status == 403
+
+
+def test_the_wait_ceiling_is_the_clis_when_idle_default():
+    from kiro_crew import cli_restart_idle as cli
+    from kiro_crew.instances.remote_update import REMOTE_UPDATE_IDLE_WAIT_SECS
+
+    assert REMOTE_UPDATE_IDLE_WAIT_SECS == cli.DEFAULT_MAX_WAIT_SECS
+
+
+def test_the_gate_answers_match_what_the_cli_prints():
+    from kiro_crew import cli_restart_idle as cli
+    from kiro_crew.instances import remote_update as ru
+
+    assert ru._GATE_EXIT_BUSY == cli.EXIT_BUSY
+    assert ru._GATE_EXIT_UNSUPPORTED == cli.EXIT_GATE_UNSUPPORTED
+    assert ru._GATE_BUSY_MARKER == cli.BUSY_MARKER
+    line = cli.busy_marker(4, 7)
+    assert line == 'kirocrew-restart-busy {"turns":4,"background":7}'
+    assert ru.read_gate_answer(cli.EXIT_BUSY, line) == ru.GateAnswer("busy", 4, 7)
+    unsupported = ru.read_gate_answer(cli.EXIT_GATE_UNSUPPORTED, cli.UNSUPPORTED_MARKER)
+    assert unsupported.outcome == "unsupported"
+    assert ru.read_gate_answer(1, "boom").outcome == "failed"
+    # A busy exit without its marker line restarted nothing and gives no counts.
+    assert ru.read_gate_answer(cli.EXIT_BUSY, "").outcome == "refused"
+    assert ru._GATE_EXIT_REFUSED == cli.EXIT_GATE_REFUSED
+    assert ru._GATE_REFUSED_MARKER == cli.REFUSED_MARKER
+    refused = ru.read_gate_answer(cli.EXIT_GATE_REFUSED, f"x | stdout tail: {cli.REFUSED_MARKER}")
+    assert refused.outcome == "refused"
+    # The refused exit without its marker is an ordinary failure.
+    assert ru.read_gate_answer(cli.EXIT_GATE_REFUSED, "").outcome == "failed"
+    assert ru.RESTART_WHEN_IDLE_SUBCOMMAND == _WHEN_IDLE
+
+
+def test_a_login_banner_filling_stderr_cannot_hide_the_busy_marker():
+    """The runner keeps the head of stderr and the tail of stdout; the marker is in the latter."""
+    from kiro_crew.instances import remote_update as ru
+    from kiro_crew.instances.token_mint import _with_stdout_tail
+
+    banner = ("Authorized use only. " * 30)[:300]
+    marker = 'kirocrew-restart-busy {"turns":2,"background":1}'
+    err = _with_stdout_tail(banner, f"Not restarted ...\n{marker}")
+
+    assert ru.read_gate_answer(75, err) == ru.GateAnswer("busy", 2, 1)
+
+
+def test_a_one_line_stdout_tail_still_yields_the_marker():
+    """With a single stdout line the marker shares a line with the stderr head."""
+    from kiro_crew.instances import remote_update as ru
+    from kiro_crew.instances.token_mint import _with_stdout_tail
+
+    err = _with_stdout_tail("banner", 'kirocrew-restart-busy {"turns":0,"background":3}')
+
+    assert ru.read_gate_answer(75, err) == ru.GateAnswer("busy", 0, 3)
+
+
+def test_the_marker_survives_the_stdout_tail_redaction():
+    from kiro_crew import cli_restart_idle as cli
+    from kiro_crew.instances import remote_update as ru
+    from kiro_crew.instances.token_mint import _redacted_output_tail, _with_stdout_tail
+
+    stdout = f"❌ Not restarted: busy.\n{cli.busy_marker(12, 0)}\n"
+    err = _with_stdout_tail("", _redacted_output_tail(stdout))
+
+    assert ru.read_gate_answer(cli.EXIT_BUSY, err) == ru.GateAnswer("busy", 12, 0)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # A key is missing.
+        'kirocrew-restart-busy {"turns":2}',
+        'kirocrew-restart-busy {"background":2}',
+        # A value is not a non-negative int.
+        'kirocrew-restart-busy {"turns":"2","background":1}',
+        'kirocrew-restart-busy {"turns":2.0,"background":1}',
+        'kirocrew-restart-busy {"turns":true,"background":1}',
+        'kirocrew-restart-busy {"turns":null,"background":1}',
+        'kirocrew-restart-busy {"turns":-1,"background":1}',
+        # Not one JSON object after the prefix.
+        'kirocrew-restart-busy {"turns":2,"background":1} trailing',
+        "kirocrew-restart-busy garbage",
+        "kirocrew-restart-busy [2, 1]",
+        "kirocrew-restart-busy ",
+        "kirocrew-restart-busy",
+        # The prefix is not exact, or the line is not the last one.
+        'kirocrew-restart-busy{"turns":2,"background":1}',
+        'xkirocrew-restart-busy {"turns":2,"background":1}',
+        'Not restarted kirocrew-restart-busy {"turns":2,"background":1}',
+        # The format before the JSON marker.
+        "kirocrew-restart-busy turns=2 background=1",
+        'kirocrew-restart-busy {"turns":2,"background":1}\nsomething after',
+    ],
+)
+def test_an_unreadable_busy_marker_is_an_idle_check_failure(line):
+    """A busy exit whose counts cannot be read is refused, never busy and never idle."""
+    from kiro_crew.instances import remote_update as ru
+
+    assert ru.read_gate_answer(75, line) == ru.GateAnswer("refused")
+
+
+@pytest.mark.asyncio
+async def test_a_restart_with_an_unreadable_busy_marker_is_refused_idle_check_failed(
+    tmp_path, monkeypatch
+):
+    reg, mgr = _manager(tmp_path)
+    reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+    runner = _Runner((75, "kirocrew-restart-busy garbage"))
+    _patch_runner(monkeypatch, runner)
+
+    result = await mgr.restart_remote("box")
+
+    assert result["ok"] is False
+    assert result["code"] == "idle_check_failed"
+    assert [call[0] for call in runner.calls] == [_WHEN_IDLE]
+    await mgr.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_the_idle_gated_restart_asks_for_the_stdout_tail(tmp_path, monkeypatch):
+    reg, mgr = _manager(tmp_path)
+    reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+    runner = _Runner((0, ""))
+    _patch_runner(monkeypatch, runner)
+
+    await mgr.restart_remote("box")
+
+    assert runner.calls[0][0] == _WHEN_IDLE
+    assert runner.calls[0][1]["stdout_tail"] is True
+    await mgr.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("body", "force"),
+    [(None, False), ({}, False), ({"force": False}, False), ({"force": True}, True)],
+)
+def test_the_force_body_reads_only_a_boolean(body, force):
+    from kiro_crew.instances.remote_update import read_force_flag
+
+    assert read_force_flag(body) is force
+
+
+@pytest.mark.parametrize("body", [{"force": 1}, {"force": True, "x": 1}, [], "force"])
+def test_any_other_force_body_is_malformed(body):
+    from kiro_crew.instances.remote_update import read_force_flag
+
+    assert read_force_flag(body) is None
+
+
+_NIGHTLY = {"kind": "script", "name": "nightly-sync", "since_secs": 21, "count": 1}
+# A made-up PEM header, split so the source holds no key marker.
+_PEM_BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
+
+
+def _named_busy_err(stdout: str, stderr: str = "") -> str:
+    """The runner's message for a busy exit whose stdout is *stdout*."""
+    from kiro_crew.instances.token_mint import _redacted_output_tail, _with_stdout_tail
+
+    return _with_stdout_tail(stderr, _redacted_output_tail(stdout))
+
+
+def _cli_stdout(holders, more=0, turns=0, background=1):
+    from kiro_crew import cli_restart_idle as cli
+
+    names = cli.holders_line(list(holders), more)
+    return f"❌ Not restarted: busy.\n{names}\n{cli.busy_marker(turns, background)}\n"
+
+
+class TestBusyHolders:
+    """The names before the busy marker are read best-effort and never change the outcome."""
+
+    def test_the_names_survive_the_runners_stdout_tail(self):
+        from kiro_crew.instances import remote_update as ru
+
+        err = _named_busy_err(_cli_stdout([_NIGHTLY], more=2), stderr="Authorized use only.")
+
+        assert ru.read_gate_answer(75, err) == ru.GateAnswer("busy", 0, 1, (_NIGHTLY,), 2)
+
+    @pytest.mark.parametrize(
+        "names",
+        [
+            "",
+            "kirocrew-restart-holders",
+            "kirocrew-restart-holders garbage",
+            'kirocrew-restart-holders {"holders":[]',
+            'kirocrew-restart-holders {"holders":[],"holders_more":0} trailing',
+            'kirocrew-restart-holders{"holders":[],"holders_more":0}',
+            'xkirocrew-restart-holders {"holders":[],"holders_more":0}',
+            'kirocrew-restart-holders ["nightly-sync"]',
+            'kirocrew-restart-holders {"holders":"nightly-sync","holders_more":0}',
+            'kirocrew-restart-holders {"holders":["nightly-sync"],"holders_more":0}',
+            'kirocrew-restart-holders {"holders":[{"name":"nightly-sync"}],"holders_more":0}',
+            'kirocrew-restart-holders {"holders":[{"kind":"script","name":"x","since_secs":"1",'
+            '"count":1}],"holders_more":0}',
+            'kirocrew-restart-holders {"holders":[{"kind":"script","name":"x","since_secs":1,'
+            '"count":true}],"holders_more":0}',
+            'kirocrew-restart-holders {"holders":[],"holders_more":-1}',
+            'kirocrew-restart-holders {"holders":[],"holders_more":1.5}',
+            'kirocrew-restart-holders {"holders":[],"holders_more":true}',
+            'kirocrew-restart-holders {"holders":[]}',
+            'kirocrew-restart-holders {"holders":[],"holders_more":0,"extra":1}',
+            # Clipped by the tail: the prefix is gone.
+            'restart-holders {"holders":[],"holders_more":0}',
+        ],
+    )
+    def test_an_unreadable_names_line_is_busy_with_the_counts_and_no_names(self, names):
+        from kiro_crew.instances import remote_update as ru
+
+        err = _with_tail(f'{names}\nkirocrew-restart-busy {{"turns":2,"background":1}}')
+
+        assert ru.read_gate_answer(75, err) == ru.GateAnswer("busy", 2, 1)
+
+    def test_a_names_line_clipped_or_redacted_by_the_tail_is_no_names(self):
+        from kiro_crew.instances import remote_update as ru
+
+        long = [{**_NIGHTLY, "name": "n" * 64} for _ in range(5)]
+        armour = [{**_NIGHTLY, "name": _PEM_BEGIN}]
+        for holders in (long, armour):
+            err = _named_busy_err(_cli_stdout(holders, background=5))
+            answer = ru.read_gate_answer(75, err)
+            assert answer.holders == () and answer.holders_more == 0
+            if holders is long:
+                assert answer == ru.GateAnswer("busy", 0, 5)
+
+    def test_a_names_shaped_line_in_stderr_is_never_read(self):
+        from kiro_crew import cli_restart_idle as cli
+        from kiro_crew.instances import remote_update as ru
+
+        banner = f"Welcome\n{cli.holders_line([_NIGHTLY], 0)}"
+        # Stdout carries the marker alone: the line before the join is stderr.
+        err = _named_busy_err(f"{cli.busy_marker(0, 1)}\n", stderr=banner)
+        assert ru.read_gate_answer(75, err) == ru.GateAnswer("busy", 0, 1)
+        # No stdout tail at all: every line is stderr.
+        err = f"{banner}\n{cli.busy_marker(0, 1)}"
+        assert ru.read_gate_answer(75, err) == ru.GateAnswer("busy", 0, 1)
+
+    def test_a_name_with_control_or_bidi_characters_is_cleaned_again(self):
+        from kiro_crew.instances import remote_update as ru
+
+        raw = {**_NIGHTLY, "kind": "scr\u202eipt", "name": "night\x1b[31mly\u202e-sync\x07"}
+        err = _with_tail(_cli_stdout([raw]).strip())
+
+        answer = ru.read_gate_answer(75, err)
+
+        assert [(h["kind"], h["name"]) for h in answer.holders] == [("script", "nightly-sync")]
+
+    def test_more_than_five_entries_are_capped_and_counted(self):
+        from kiro_crew.instances import remote_update as ru
+
+        holders = [{**_NIGHTLY, "name": f"j{i}"} for i in range(7)]
+        err = _with_tail(_cli_stdout(holders, more=1, background=8).strip())
+
+        answer = ru.read_gate_answer(75, err)
+
+        assert [h["name"] for h in answer.holders] == ["j0", "j1", "j2", "j3", "j4"]
+        assert answer.holders_more == 3
+
+    @pytest.mark.asyncio
+    async def test_the_waiting_job_carries_the_names_and_logs_none(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        reg, mgr = _manager(tmp_path)
+        mgr._remote_update_idle_wait_secs = 0.0
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((0, ""), (75, _named_busy_err(_cli_stdout([_NIGHTLY], more=2))))
+        _patch_runner(monkeypatch, runner)
+        monkeypatch.setattr(kiro_crew, "__version__", "0.15.0.dev3")
+
+        with caplog.at_level("DEBUG"):
+            await mgr.start_remote_update("box")
+            job = await _finished(mgr, "box")
+
+        assert job["phase"] == "waiting_for_idle" and job["code"] == "still_busy"
+        assert job["waiting"] == {
+            "turns": 0,
+            "background": 1,
+            "holders": [_NIGHTLY],
+            "holders_more": 2,
+        }
+        assert "nightly-sync" not in job["error"]
+        assert "nightly-sync" not in caplog.text
+        await mgr.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_the_restart_routes_busy_refusal_is_unchanged(self, tmp_path, monkeypatch):
+        reg, mgr = _manager(tmp_path)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((75, _named_busy_err(_cli_stdout([_NIGHTLY]))))
+        _patch_runner(monkeypatch, runner)
+
+        result = await mgr.restart_remote("box")
+
+        assert result["code"] == "busy"
+        assert "nightly-sync" not in json.dumps(result)
+        await mgr.shutdown()
+
+
+def _with_tail(stdout_tail: str) -> str:
+    from kiro_crew.instances.token_mint import _with_stdout_tail
+
+    return _with_stdout_tail("banner", stdout_tail)

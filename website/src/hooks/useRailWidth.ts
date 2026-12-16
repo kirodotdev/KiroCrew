@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Width (px) of the app shell's left nav rail track.
@@ -93,3 +94,4 @@ export function __resetRailWidth() {
   railSettlingUntil = 0
   listeners.clear()
 }
+registerModuleStateReset(__resetRailWidth)

@@ -3,15 +3,21 @@ import { isAwaitingSpawnApproval } from '../../../store/chatSlice'
 import { slotApprovalMode } from '../../../utils/slotApprovalMode'
 import type { ApprovalModeKey } from '../../../components/ApprovalModePicker'
 import { i18nT } from '../../../i18n/t'
+import { dispatchIsCommandShaped } from '../../../app-sdk/protocol/dispatchShape'
 import { fmtNumber } from '../../../i18n/format'
 import { slotChannelNamespace } from '../../../utils/channelOrigin'
 import { deriveToolCallTitle, parseToolArgs } from '../../../utils/toolCallTitle'
+import { spawnPromptLabel } from '../../../utils/spawnApprovalText'
 import { isPrivateMemoryMode } from '../../../utils/sessionRefs'
+import { crewApprovalDecidableHere, crewRootOf, liveMateThreads, mateRootOf } from '../../../lib/crewMode'
+import { readyQueueDepth, turnRunning } from '../sessionLane'
+import { isUntitledSession } from '../../../utils/sessionDisplayTitle'
 
 export type RunState = 'running' | 'idle' | 'done' | 'blocked' | 'waiting' | 'needs_input' | 'stopped'
 export const APPROVAL_MODE_KEYS: Record<ApprovalModeKey, string> = {
   normal: 'components.approvalModePicker.normal_label', trust_reads: 'components.approvalModePicker.reads_label',
   trust: 'components.approvalModePicker.trust_label', yolo: 'components.approvalModePicker.yolo_label',
+  approve_for_me: 'components.approvalModePicker.approve_for_me_label',
 }
 /** The chat header's own mode rule, so the two never disagree: a live
  * app-armed scoped grant auto-approves too, and reads as trust. */
@@ -44,7 +50,7 @@ export interface PendingQuestion {
    * exactly like the composer's follow-up chips; there is no card to dismiss.
    * Its question text is empty here and translated at render (`questionText`). */
   followUp?: boolean
-  questions: { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean }[]
+  questions: { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean; choicesOnly?: boolean }[]
 }
 /** A follow-up ask carries no agent wording; its heading is ours, translated at
  * render so a language switch reaches it without a data refresh. */
@@ -61,6 +67,9 @@ export interface PendingApproval {
   tool?: string
   tool_input?: unknown
   tool_purpose?: string
+  /** Set on a sub-agent's deny-rule override card, which only the session's own
+   *  override choices answer (a plain approve is refused). */
+  deny_override_rule?: string
 }
 export interface AttentionItem {
   id: string
@@ -70,13 +79,27 @@ export interface AttentionItem {
   approval?: PendingApproval
   approvalMode?: ApprovalModeKey
   native?: boolean
+  /** A Crew Mode worker's approval, decided only on this conductor's approval
+   *  card (`crewApprovalDecidableHere`): the item is info with a link to that
+   *  card, and draws no Approve or Reject. */
+  crewCard?: string
+  /** On a conductor's own rollup item (All Dashboards): how many of its workers
+   *  wait on a tool decision. */
+  crewCount?: number
+  /** Follow-up options withheld from this card because sending them bare would run them. */
+  sessionOnlyOptions?: number
+  /** On a Bot thread's own item (All Dashboards): a session of this Bot, which the
+   *  page leaves out, waits on the person and is reached from the Bot's chat. */
+  mateChat?: boolean
 }
 /** The command an approval asks about, as the transcript would title it. Empty
  * when the inventory carried no tool input to title. */
 export function approvalTitle(approval: PendingApproval): string {
   const input = approval.tool_input
+  // A spawn approval's reason is drawn on its own line; the title names the task.
+  const tool = approval.tool === undefined ? undefined : spawnPromptLabel(approval.id, approval.tool)
   return deriveToolCallTitle({
-    toolName: approval.tool, title: approval.tool || '',
+    toolName: tool, title: tool || '',
     rawInput: parseToolArgs(input) ?? (typeof input === 'string' ? { command: input } : input),
   }).title
 }
@@ -88,15 +111,60 @@ export interface WorkItem {
   summary?: string
   worker_session_key?: string
 }
+/** Every sub-agent field the model reads, `isAwaitingSpawnApproval` included.
+ * `useCommandCenter` keeps its selected maps while none of these move, so the
+ * source type below is a `Pick` over this list: a read of any other field is a
+ * type error, not a card that stops updating. */
+export const COMMAND_CENTER_AGENT_FIELDS = ['id', 'task', 'status', 'stalled', 'lastTool', 'error', 'approval_id', 'approvalGone'] as const
+export type CommandCenterAgent = Pick<SubagentActivity, typeof COMMAND_CENTER_AGENT_FIELDS[number]>
 export interface CommandCenterSources {
   approvalMode?: string
   root: string | null
   slots: ChatSlot[]
-  subagents: Record<string, Record<string, SubagentActivity>>
-  workflows: { run_id: string; name?: string; session_key?: string; status?: string; error?: string | null; last_log?: string }[]
+  subagents: Record<string, Record<string, CommandCenterAgent>>
+  workflows: { run_id: string; name?: string; session_key?: string; status?: string; error?: string | null; last_log?: string; ended_at?: string | null }[]
   questions: PendingQuestion[]
   approvals: PendingApproval[]
   work?: { items: WorkItem[]; omitted?: number }
+  /** Fleet scope: `{conductor: n}` for each Crew Mode root with n workers waiting
+   *  on a tool approval, counted over the FULL slot set before workers are left
+   *  out (edge review R3 Z2). The conductor then reads as needing input. */
+  crewWaiting?: Record<string, number>
+  /** Fleet scope: the live Bot threads with a session waiting on the person
+   *  (`mateWaitingThreads`). The Bot thread then reads as needing input. */
+  mateWaiting?: Readonly<Record<string, boolean>>
+}
+
+/** Whether a session that `key` opened is mid-turn right now: a Crew Mode
+ *  worker (`crew_root`) or any session it created (`created_by`). A loop whose
+ *  dispatched workers are running is still moving, so its own idle reply's
+ *  `[OPTIONS:]` line is not a pause that waits on the person. */
+export function openedSessionRunning(slots: readonly ChatSlot[], key: string): boolean {
+  return slots.some(s => s.key !== key && turnRunning(s) && (s.created_by === key || crewRootOf(s) === key))
+}
+
+/** `{root: n}` for each Crew Mode root with n workers whose tool approval waits. */
+export function crewWaitingApprovals(slots: readonly ChatSlot[]): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const s of slots) {
+    const root = crewRootOf(s)
+    if (root && s.pending_approval) out[root] = (out[root] ?? 0) + 1
+  }
+  return out
+}
+
+/** `{bot thread: true}` for each live Bot thread with a session waiting on a tool
+ *  approval or a question. The person's lists leave that session out
+ *  (`crewModeView`), so the Bot's row carries the wait; read over the FULL slot set. */
+export function mateWaitingThreads(slots: readonly ChatSlot[]): Readonly<Record<string, boolean>> {
+  const live = liveMateThreads(slots)
+  // No prototype: a slot key such as `constructor` must not read as waiting.
+  const out: Record<string, boolean> = Object.create(null)
+  for (const s of slots) {
+    const mate = mateRootOf(s)
+    if (live.has(mate) && (s.pending_approval || s.needs_input)) out[mate] = true
+  }
+  return out
 }
 
 /** Session keys from the workflow/ledger APIs are scope-qualified; slot keys aren't. */
@@ -146,6 +214,16 @@ export function canCarryCard(slot: ChatSlot | undefined | null): boolean {
   return !isPrivateMemoryMode(slot?.memory_mode) && slot?.executor !== 'remote' && !slot?.parent
 }
 
+/** Whether `slot` owns a dashboard PACKAGE, the side panel's Overview: a ROOT
+ *  session, one no other session dispatched (`created_by`) or adopted (the
+ *  session-tree `parent`). The gateway's `is_root_session` (`card_lifecycle.py`)
+ *  reads the same two fields and refuses the read with `not_root_session`
+ *  otherwise, so this only keeps a caller from offering a page it would be
+ *  refused. An unknown slot answers false: there is nothing to offer yet. */
+export function isRootSession(slot: ChatSlot | undefined | null): boolean {
+  return !!slot && !slot.created_by && !slot.parent
+}
+
 export function scopedSlots(slots: ChatSlot[], root: string | null): ChatSlot[] {
   if (root === null) return slots
   if (!slots.some(s => s.key === root)) return []
@@ -163,7 +241,38 @@ export function scopedSlots(slots: ChatSlot[], root: string | null): ChatSlot[] 
   return slots.filter(s => keys.has(s.key))
 }
 
-export function buildCommandCenter(source: CommandCenterSources) {
+/** How long a failed workflow counts as blocked. Runs are kept on disk, so
+ *  without a window a failure from weeks ago would hold the tile forever; past
+ *  it the run rests as stopped, and the run history still lists it. */
+export const FAILED_WORKFLOW_BLOCKED_MS = 24 * 60 * 60 * 1000
+
+function failedWorkflowState(endedAt: string | null | undefined, now: number): RunState {
+  const ended = endedAt ? Date.parse(endedAt) : NaN
+  // An unknown end time (an older gateway) keeps today's behaviour: blocked.
+  return Number.isFinite(ended) && now - ended > FAILED_WORKFLOW_BLOCKED_MS ? 'stopped' : 'blocked'
+}
+
+/** The choices an idle session's newest reply offers, or none when it is not
+ *  waiting on them: the session is running or interrupted, or a queued prompt
+ *  may already be the answer. A command-shaped label is dropped, since sent
+ *  bare it would run rather than say (see dispatchShape.ts). The one definition
+ *  of the rule; the Command Center and the sidebar's needs-me card both read it. */
+export function replyOptions(s: ReplySlot): string[] {
+  return offeredReplyOptions(s).filter(label => !dispatchIsCommandShaped(label))
+}
+
+type ReplySlot = Pick<ChatSlot, 'has_options' | 'options' | 'running' | 'interrupted' | 'queue_depth'>
+
+/** Every option an idle slot's last reply offers, command-shaped labels included.
+ *  Whether the slot waits on the person reads this; which labels may be sent bare
+ *  reads `replyOptions`. */
+export function offeredReplyOptions(s: ReplySlot): string[] {
+  const offered = s.has_options ? (s.options || []).filter(Boolean) : []
+  if (!offered.length || s.running || s.interrupted || (s.queue_depth ?? 0) > 0) return []
+  return offered
+}
+
+export function buildCommandCenter(source: CommandCenterSources, now = Date.now()) {
   const slots = scopedSlots(source.slots, source.root)
   const keys = new Set(slots.map(s => s.key))
   const attention: AttentionItem[] = []
@@ -183,11 +292,13 @@ export function buildCommandCenter(source: CommandCenterSources) {
   // queued prompt may already be the answer: it writes no transcript row until
   // it runs, so `has_options` stays true and the ask must not be offered twice.
   for (const s of slots) {
-    // A model-authored label sent bare would be parsed as a slash command.
-    const labels = s.has_options ? (s.options || []).filter(label => label && !label.trimStart().startsWith('/')) : []
-    if (!labels.length || s.running || s.interrupted || (s.queue_depth ?? 0) > 0
-      || attention.some(a => a.slot === s.key && a.kind === 'question')) continue
-    addAttention({ id: `options:${s.key}:${s.options_ts || ''}:${labels.join('\u0000')}`, slot: s.key, kind: 'question',
+    // The card stays even when every label is withheld, so the ask is never hidden;
+    // it says the rest are answered in the session.
+    const offered = offeredReplyOptions(s)
+    const labels = replyOptions(s)
+    if (!offered.length || attention.some(a => a.slot === s.key && a.kind === 'question')) continue
+    addAttention({ id: `options:${s.key}:${s.options_ts || ''}:${offered.join('\u0000')}`, slot: s.key, kind: 'question',
+      sessionOnlyOptions: offered.length - labels.length,
       question: { slot: s.key, followUp: true, questions: [{ question: '', options: labels.map(label => ({ label })) }] } })
   }
   for (const s of slots) {
@@ -213,7 +324,11 @@ export function buildCommandCenter(source: CommandCenterSources) {
     // The coordinator mints `instance` because a caller's approval id can
     // recur. Both render sites key the card by this id, so a replacement
     // request must not reconcile onto a card whose decision already landed.
-    if (keys.has(slot)) addAttention({ id: `approval:${slot}:${approval.id}:${approval.instance || ''}`, slot, kind: 'approval', native: false, approval,
+    // An override card is answered only in its session (Allow once / for this
+    // session / Reject), so it is listed as one with no buttons here.
+    if (keys.has(slot) && approval.deny_override_rule) addAttention({ id: `session-approval:${slot}`, slot, kind: 'approval',
+      approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', slots.find(s => s.key === slot)) })
+    else if (keys.has(slot)) addAttention({ id: `approval:${slot}:${approval.id}:${approval.instance || ''}`, slot, kind: 'approval', native: false, approval,
       approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', slots.find(s => s.key === slot)) })
   }
   for (const s of slots) {
@@ -225,11 +340,31 @@ export function buildCommandCenter(source: CommandCenterSources) {
       addAttention({ id: `session-input:${s.key}`, slot: s.key, kind: 'open_session' })
     }
   }
+  // The one rule: a Crew Mode worker's approval is decided on its conductor's
+  // card, so here it is info that links there (edge review R3 G4).
+  const surface = source.root === null ? 'session_dashboards' : 'conductor_side_panel'
+  const rowByKey = new Map(slots.map(s => [s.key, s]))
+  for (let i = 0; i < attention.length; i++) {
+    const item = attention[i]
+    const row = rowByKey.get(item.slot)
+    if (item.kind === 'approval' && crewRootOf(row) && !crewApprovalDecidableHere(row, surface)) {
+      attention[i] = { ...item, crewCard: crewRootOf(row), native: undefined }
+    }
+  }
+  const crewWaiting = source.crewWaiting || {}
+  for (const s of slots) {
+    const count = crewWaiting[s.key] ?? 0
+    if (count > 0) addAttention({ id: `crew-approval:${s.key}`, slot: s.key, kind: 'approval', crewCard: s.key, crewCount: count })
+  }
+  const mateWaiting = source.mateWaiting || {}
+  for (const s of slots) {
+    if (mateWaiting[s.key]) addAttention({ id: `mate-waiting:${s.key}`, slot: s.key, kind: 'open_session', mateChat: true })
+  }
   // A turn can be idle while delegated work is active, or while a queued
   // message waits to run; those slot flags keep the session running.
   const nodes: RunNode[] = slots.map((s, index) => ({
-    id: `session:${s.key}`, kind: 'session', ref: s.key, slot: s.key, title: s.title && s.title !== s.key ? s.title : '', ordinal: index + 1,
-    state: s.needs_input || s.pending_approval ? 'needs_input' : s.running || s.subagents_running || (s.queue_depth ?? 0) > 0 ? 'running' : 'idle',
+    id: `session:${s.key}`, kind: 'session', ref: s.key, slot: s.key, title: s.title && !isUntitledSession(s) ? s.title : '', ordinal: index + 1,
+    state: s.needs_input || s.pending_approval || (crewWaiting[s.key] ?? 0) > 0 || mateWaiting[s.key] ? 'needs_input' : s.running && s.admission_queued && !s.subagents_running ? 'waiting' : s.running || s.subagents_running || readyQueueDepth(s) > 0 ? 'running' : 'idle',
     detail: s.todo?.current || undefined,
   }))
   const agentIds = new Set<string>()
@@ -248,7 +383,7 @@ export function buildCommandCenter(source: CommandCenterSources) {
     // A paused workflow is resumable, so its label is "waiting" rather than
     // stopped; planning is active work even before execution starts.
     nodes.push({ id: `workflow:${w.run_id}`, kind: 'workflow', ref: w.run_id, slot, title: w.name && w.name !== w.run_id ? w.name : '', ordinal: nodes.length + 1,
-      state: w.status === 'finished' ? 'done' : w.status === 'failed' ? 'blocked' : w.status === 'cancelled' ? 'stopped'
+      state: w.status === 'finished' ? 'done' : w.status === 'failed' ? failedWorkflowState(w.ended_at, now) : w.status === 'cancelled' ? 'stopped'
         : w.status === 'paused' || w.status === 'pausing' ? 'waiting'
           : w.status === 'running' || w.status === 'planning' || w.status === 'planned' ? 'running' : 'idle',
       detail: w.last_log, error: w.error || undefined })

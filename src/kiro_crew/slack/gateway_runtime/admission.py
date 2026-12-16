@@ -38,7 +38,14 @@ async def _start_subagent_dispatch_after_memory_ready(self: GatewayOrchestrator)
         raise RuntimeError(
             "Subagent queue dispatch cannot start before memory preparation completes"
         )
-    self.subagent_mgr.release_queue_dispatch()
+    # Fair admission reconciles first, so a recovered child lands in its person's
+    # slice; a failed reconcile keeps the queue held and retries in the background.
+    from kiro_crew.shared_crew.admission_link import release_after_reconcile
+
+    retry = await release_after_reconcile(self.subagent_mgr.release_queue_dispatch)
+    if retry is not None:
+        self._background_tasks.add(retry)
+        retry.add_done_callback(self._background_tasks.discard)
 
 
 def _register_child_liveness(self: GatewayOrchestrator) -> None:
@@ -76,6 +83,31 @@ def _register_child_liveness(self: GatewayOrchestrator) -> None:
         return any(info.id == agent_id for info in mgr.running)
 
     crew_log_emit.set_child_liveness(_child_still_running)
+
+
+def _register_session_key_probe(self: GatewayOrchestrator) -> None:
+    """Give the crew log's slot carry a way to ask whether a session id is still mapped.
+
+    The emitter closes a crew log ``superseded`` -- the close retention collects -- only
+    once its slot's newest unit carries its state AND no session-map key still maps its
+    id, and this manager's map is the only thing that knows the second. Registered here
+    for the reasons :func:`_register_child_liveness` is: after readiness, so the emitter's
+    import is not boot work, and unconditionally, so a later flag flip has its probe.
+    A missing manager RAISES rather than answering ``None``: "no key maps it" is an answer
+    only a map can give, and the emitter reads a raise as "cannot say" and keeps the log. A
+    map whose file could not be read holds none of its keys, so it raises the same way.
+    """
+    from kiro_crew.crew_log import emit as crew_log_emit
+
+    def _key_mapping(session_id: str) -> "str | None":
+        sessions = self.sessions
+        if sessions is None:
+            raise RuntimeError("no session manager to read the session map from")
+        if sessions._session_map.writes_refused():
+            raise RuntimeError("the session map file could not be read")
+        return sessions.find_key_by_sid(session_id)
+
+    crew_log_emit.set_session_key_probe(_key_mapping)
 
 
 def _start_adaptive_controller(
@@ -117,8 +149,13 @@ def _start_adaptive_controller(
         return None if mgr is None else await mgr.set_spawn_capacity(capacity)
 
     async def _gate_stats() -> dict:
+        # The controller reads only ``admission`` (spawn_gate, host_budget), so it
+        # skips the daemon's stub fallback log read and the per-backend /proc RSS
+        # walk, neither of which it uses.
         mgr = self._mcp_gateway_manager
-        return {} if mgr is None else await mgr.stats()
+        return (
+            {} if mgr is None else await mgr.stats(include_fallbacks=False, include_backends=False)
+        )
 
     def _runner_lane_stats() -> dict | None:
         # The runner admission is wired, re-wired and torn down over the
@@ -140,6 +177,21 @@ def _start_adaptive_controller(
     if cfg is None:
         return
     cfg_gw = cfg.mcp_gateway
+
+    def _active_sessions() -> int:
+        sessions = self.sessions
+        if sessions is None:
+            return -1
+        try:
+            return len(sessions.active_providers())
+        except Exception:
+            return -1
+
+    def _cron_queue() -> int:
+        from kiro_crew.executors import cron_queue_depth
+
+        return cron_queue_depth()
+
     try:
         controller = AdaptiveController(
             self.subagent_mgr,
@@ -147,6 +199,8 @@ def _start_adaptive_controller(
             set_gate_capacity=_set_gate,
             read_gate_stats=_gate_stats,
             read_runner_lane=_runner_lane_stats,
+            read_active_sessions=_active_sessions,
+            read_cron_queue=_cron_queue,
             gate_initial=int(getattr(cfg_gw, "spawn_concurrency_initial", 4)),
             gate_floor=int(getattr(cfg_gw, "spawn_concurrency_min", 1)),
             # Derived from config exactly as mcp_broker launches the daemon, so
@@ -424,3 +478,35 @@ def _start_dashboard_workers_after_memory_ready(self: GatewayOrchestrator) -> No
     self.dashboard_state.resume_channel_agents = None
     if resume_channel_agents is not None:
         resume_channel_agents()
+    # Slack code channels a restart interrupted: past the memory barrier here, and
+    # the pass waits (bounded) for Slack to connect before it continues or posts.
+    state = self.dashboard_state
+    import asyncio
+
+    tasks = getattr(self, "_background_tasks", None)
+    try:
+        from kiro_crew.slack.code_channels import dispatch_record
+
+        # On every start, Slack or not: take out the turn openers the last process
+        # recorded (so none outlives this start), then record this process's own.
+        started = asyncio.get_running_loop().create_task(dispatch_record.start())
+    except Exception:  # pragma: no cover - best-effort at start-up
+        logger.warning("code channel turn records not started", exc_info=True)
+    else:
+        if isinstance(tasks, set):
+            tasks.add(started)
+            started.add_done_callback(tasks.discard)
+    if getattr(self, "slack", None) is None:
+        return
+    try:
+        from kiro_crew.slack.code_channels.resume import resume_when_ready
+
+        task = asyncio.get_running_loop().create_task(
+            resume_when_ready(state, lambda: bool(getattr(state, "slack_socket_connected", False)))
+        )
+    except Exception:  # pragma: no cover - resume is best-effort at start-up
+        logger.warning("code channel resume not scheduled", exc_info=True)
+        return
+    if isinstance(tasks, set):
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)

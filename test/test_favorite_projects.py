@@ -9,10 +9,10 @@ is the validation and the owner gate, and a gate asserted by calling the handler
 directly is a gate that was never routed.
 
 Everything here is in-process: ``config_dir`` is redirected at ``tmp_path`` so no test
-touches the real crew home, and the one gate anchored on the real ``$HOME``
-(``is_sensitive_path``) is injected rather than satisfied with a credential directory
-on the machine running the suite -- the same two accommodations ``TestRecentProjects``
-makes in ``test_dashboard_chat_handlers_coverage.py``.
+touches the real crew home, and the path gates anchored on the real ``$HOME``
+(``is_sensitive_path``, ``is_sensitive_canonical_path``) are injected rather than satisfied
+with a credential directory on the machine running the suite -- the same two accommodations
+``TestRecentProjects`` makes in ``test_dashboard_chat_handlers_coverage.py``.
 """
 
 from __future__ import annotations
@@ -20,13 +20,21 @@ from __future__ import annotations
 import json
 import os
 import threading
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from windows_sim import (
+    read_sharing_violation,
+    read_text_sharing_violation,
+    replace_sharing_violation,
+)
 
+from kiro_crew import atomic_write as aw
+from kiro_crew import platform_compat
 from kiro_crew.dashboard import chat_handlers as ch
 
 MOD = "kiro_crew.dashboard.chat_handlers"
@@ -162,6 +170,106 @@ class TestFavoriteProjectsStore:
             assert not any(t.is_alive() for t in threads), "an add thread never returned"
         assert sorted(ch._load_favorite_projects()) == sorted([str(first), str(second)])
 
+    def test_a_display_read_in_flight_never_fails_a_write(self, _home):
+        # Windows refuses to rename over a file another handle has open (WinError 5/32);
+        # POSIX allows it, which is why this only ever failed on the Windows shard. The
+        # display read -- every GET, and the tail of every add and remove -- opened the
+        # file with no lock, so an add whose rename landed while it was open raised
+        # PermissionError and its project was lost (main CI on 4f16fd2ffc, in the
+        # overlapping-writes test above). The display read now loads under the same lock
+        # as the write transaction, so no read in this process is open during a rename.
+        #
+        # ``windows_replace`` is the Windows rule: it refuses while a read is open. The
+        # interleaving is driven by signals, not sleeps. The display read parks with the
+        # file "open"; the add then either finds the lock held and waits (the reader
+        # holds it) or reaches the rename while the read is open and fails. The lock
+        # stand-in reports the first case and the add's own exit the second, so the
+        # reader is released only once the add has done one or the other.
+        proj = _home / "a"
+        proj.mkdir()
+        fp = os.fspath(ch._favorite_projects_path())
+        real_load, real_replace = ch._load_favorite_projects, os.replace
+        open_reads = [0]
+        reader_open, release, add_progressed = (threading.Event() for _ in range(3))
+        add_errors: list[BaseException] = []
+
+        def parked_display_load(**kwargs):
+            if kwargs.get("strict") or reader_open.is_set():
+                return real_load(**kwargs)  # the add's transaction and its tail read
+            open_reads[0] += 1
+            try:
+                reader_open.set()
+                assert release.wait(timeout=10), "the main thread never released the read"
+                return real_load(**kwargs)
+            finally:
+                open_reads[0] -= 1
+
+        def windows_replace(src, dst, *args, **kwargs):
+            if os.fspath(dst) == fp and open_reads[0]:
+                raise PermissionError(13, "[WinError 5] Access is denied", fp)
+            return real_replace(src, dst, *args, **kwargs)
+
+        class ContentionReportingLock:
+            """The transaction lock, signalling when a caller finds it already held."""
+
+            def __init__(self) -> None:
+                self._lock = threading.Lock()
+
+            def __enter__(self):
+                if not self._lock.acquire(blocking=False):
+                    add_progressed.set()
+                    self._lock.acquire()
+                return self
+
+            def __exit__(self, *exc) -> None:
+                self._lock.release()
+
+            def locked(self) -> bool:
+                return self._lock.locked()
+
+        def add() -> None:
+            try:
+                ch._add_favorite_project(str(proj))
+            except BaseException as exc:  # recorded for the assertion below
+                add_errors.append(exc)
+            finally:
+                add_progressed.set()
+
+        with (
+            patch(f"{MOD}._load_favorite_projects", side_effect=parked_display_load),
+            patch(f"{MOD}._favorite_projects_lock", ContentionReportingLock()),
+            patch("os.replace", windows_replace),
+        ):
+            reader = threading.Thread(target=ch._read_favorite_projects)
+            adder = threading.Thread(target=add)
+            reader.start()
+            try:
+                assert reader_open.wait(timeout=10), "the display read never loaded"
+                adder.start()
+                assert add_progressed.wait(timeout=10), "the add neither waited nor wrote"
+            finally:
+                release.set()  # always free the parked read, even if an assertion fired
+            for t in (reader, adder):
+                t.join(timeout=30)
+            assert not reader.is_alive() and not adder.is_alive(), "a thread never returned"
+        assert add_errors == []
+        assert ch._load_favorite_projects() == [str(proj)]
+
+    def test_a_write_survives_a_windows_sharing_violation_at_the_rename(self, _home, monkeypatch):
+        # A handle from outside this process -- an indexer, an AV scanner on the fresh
+        # temp file -- fails a Windows rename the same way, and no lock here can stop
+        # it. A bare ``os.replace`` turned that moment into a failed add; the write goes
+        # through the shared ``atomic_write``, whose rename retries that window.
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0)
+        proj = _home / "a"
+        proj.mkdir()
+        with replace_sharing_violation(match="favorite_projects.json", times=2) as sim:
+            ch._add_favorite_project(str(proj))
+        assert sim["n"] == 3
+        assert ch._load_favorite_projects() == [str(proj)]
+        assert list(_home.glob("*.tmp")) == []
+
     def test_an_add_past_a_hundred_still_lands(self, _home):
         # No cap: the file is owner-written only, so there is nothing a bound defends.
         stored = [str(_home / f"gone{i}") for i in range(100)]
@@ -181,7 +289,10 @@ class TestFavoriteProjectsStore:
         proj = _home / "a"
         proj.mkdir()
         ch._write_favorite_projects([str(proj)])
-        with patch(f"{MOD}.is_sensitive_path", return_value=True):
+        with (
+            patch(f"{MOD}.is_sensitive_path", return_value=True),
+            patch(f"{MOD}.is_sensitive_canonical_path", return_value=True),
+        ):
             assert ch._read_favorite_projects() == []
 
     def test_an_unreachable_favourite_survives_someone_elses_write(self, _home):
@@ -236,6 +347,13 @@ class TestFavoriteProjectsStore:
     def test_a_write_leaves_no_temp_file_behind(self, _home):
         ch._write_favorite_projects(["/a"])
         assert list(_home.glob("*.tmp")) == []
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+    def test_a_write_publishes_the_file_owner_only(self, _home):
+        # The hand-rolled write published mkstemp's 0o600; the shared writer's default
+        # outside the data home is the umask's, so the mode is pinned explicitly.
+        ch._write_favorite_projects(["/a"])
+        assert ch._favorite_projects_path().stat().st_mode & 0o777 == 0o600
 
     def test_a_failed_write_cleans_up_its_temp_file(self, _home):
         with patch(f"{MOD}.os.replace", side_effect=OSError("boom")):
@@ -377,7 +495,7 @@ class TestFavoriteProjectsEndpoints:
     async def test_post_refuses_a_sensitive_path_and_records_the_denial(self, _home, _sel):
         proj = _home / "a"
         proj.mkdir()
-        with patch(f"{MOD}.is_sensitive_path", return_value=True):
+        with patch(f"{MOD}.is_sensitive_canonical_path", return_value=True):
             async with TestClient(TestServer(_make_app())) as client:
                 resp = await client.post("/api/favorite-projects", json={"path": str(proj)})
                 assert resp.status == 403
@@ -385,6 +503,41 @@ class TestFavoriteProjectsEndpoints:
         assert ch._load_favorite_projects() == []
         outcomes = [c.kwargs.get("outcome") for c in _sel.log_api_access.call_args_list]
         assert "denied" in outcomes
+
+    @pytest.mark.asyncio
+    async def test_post_favourites_a_healthy_directory_during_a_resolver_stall(self, _home, _sel):
+        """A stall cooldown over a healthy directory is not a sensitive match.
+
+        The probe resolves the path itself on a worker thread, so it asks the
+        canonical gate, which answers inline there instead of reading the cooldown.
+        """
+        from kiro_crew.security import paths
+
+        proj = _home / "a"
+        proj.mkdir()
+        paths._mark_stalled(paths._stall_prefix(str(proj)), 2.0)
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.post("/api/favorite-projects", json={"path": str(proj)})
+            assert resp.status == 200
+            # The add stores the canonical spelling, which the display filter judges
+            # with the same inline gate, so the reply lists it during the cooldown too.
+            assert (await resp.json())["dirs"] == [os.path.realpath(proj)]
+        assert ch._load_favorite_projects() == [os.path.realpath(proj)]
+
+    @pytest.mark.asyncio
+    async def test_post_still_refuses_a_directory_on_the_sensitive_fence(self, _home, _sel):
+        # The crew home is a per-test tmp dir here; ``diag`` is on its fence.
+        from kiro_crew.security import paths
+
+        fenced = Path(os.environ["KIROCREW_HOME"]) / "diag"
+        fenced.mkdir(parents=True, exist_ok=True)
+        # Refused with or without a cooldown: the inline gate checks the same list.
+        paths._mark_stalled(paths._stall_prefix(str(fenced)), 2.0)
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.post("/api/favorite-projects", json={"path": str(fenced)})
+            assert resp.status == 403
+            assert (await resp.json())["code"] == "denied"
+        assert ch._load_favorite_projects() == []
 
     @pytest.mark.asyncio
     async def test_post_resolves_the_path_off_the_event_loop(self, _home, _sel):
@@ -440,7 +593,10 @@ class TestFavoriteProjectsEndpoints:
         proj = _home / "a"
         proj.mkdir()
         ch._write_favorite_projects([str(proj)])
-        with patch(f"{MOD}.is_sensitive_path", return_value=True):
+        with (
+            patch(f"{MOD}.is_sensitive_path", return_value=True),
+            patch(f"{MOD}.is_sensitive_canonical_path", return_value=True),
+        ):
             async with TestClient(TestServer(_make_app())) as client:
                 resp = await client.delete("/api/favorite-projects", params={"path": str(proj)})
                 assert resp.status == 200
@@ -490,3 +646,69 @@ class TestFavoriteProjectsWriteGate:
                 "/api/favorite-projects", json={"path": str(proj)}, params={"path": str(proj)}
             )
             assert resp.status == 403
+
+
+class TestFavoriteProjectsReadSharingViolation:
+    """The favourites load retries the Windows read sharing-violation window.
+
+    A handle from outside this process (an indexer, an AV scanner on the file a write
+    just renamed into place) fails a Windows read with ``PermissionError``. The load
+    reads through ``read_bytes_with_retry``, as the recents load does, so that moment
+    neither shows an empty list nor refuses an add or remove as ``favorites_unreadable``.
+    Each case faults the first read of the file, under either read spelling, and
+    ``IS_WINDOWS`` is forced on with no backoff so it runs the same on every host.
+    """
+
+    FAULTS = 1
+
+    @pytest.fixture
+    def _windows(self, monkeypatch):
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0)
+
+    @contextmanager
+    def _faulted_reads(self):
+        with ExitStack() as stack:
+            seen = [
+                stack.enter_context(fault(match="favorite_projects.json", times=self.FAULTS))
+                for fault in (read_sharing_violation, read_text_sharing_violation)
+            ]
+            yield lambda: sum(s["n"] for s in seen)
+
+    def _seed(self, home: Path) -> list[str]:
+        dirs = []
+        for name in ("a", "b", "c"):
+            (home / name).mkdir()
+            dirs.append(str(home / name))
+        ch._write_favorite_projects(dirs)
+        return dirs
+
+    def test_the_display_read_keeps_the_list(self, _home, _windows):
+        seeded = self._seed(_home)
+        with self._faulted_reads() as reads:
+            assert ch._read_favorite_projects() == seeded
+            assert reads() == self.FAULTS + 1
+
+    def test_an_add_lands(self, _home, _windows):
+        seeded = self._seed(_home)
+        (_home / "new").mkdir()
+        with self._faulted_reads():
+            shown = ch._add_favorite_project(str(_home / "new"))
+        assert shown == [*seeded, str(_home / "new")]
+        assert ch._load_favorite_projects() == [*seeded, str(_home / "new")]
+
+    def test_a_remove_lands(self, _home, _windows):
+        seeded = self._seed(_home)
+        with self._faulted_reads():
+            shown = ch._remove_favorite_project(seeded[0])
+        assert shown == seeded[1:]
+        assert ch._load_favorite_projects() == seeded[1:]
+
+    @pytest.mark.asyncio
+    async def test_get_lists_the_favourites(self, _home, _sel, _windows):
+        seeded = self._seed(_home)
+        async with TestClient(TestServer(_make_app())) as client:
+            with self._faulted_reads():
+                resp = await client.get("/api/favorite-projects")
+                assert resp.status == 200
+                assert (await resp.json())["dirs"] == seeded

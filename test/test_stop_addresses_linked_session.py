@@ -43,8 +43,22 @@ class _FakeSlot:
         self._stop_generation = 0
         self._stop_event_id = None
         self._stop_escalated_card_id = None
+        #: A real slot carries these from birth (slot_ladder): a person's Stop holds
+        #: the sub-agent reports (stop_report_hold).
+        self._reports_held = False
+        self._held_reports: list[dict] = []
         self._queue: list[dict] = []
         self._pending_steers: list[dict] = []
+        # A real slot carries the held-steer records from birth (slot_ladder): a hard
+        # kill discards held peer steers with the pending ones.
+        self._deferred_steers: list = []
+        self._deferred_steer_delivered: dict = {}
+        self._deferred_steer_injected: dict = {}
+        self._deferred_steer_receipts: dict = {}
+        # A real slot carries both from birth (slot_ladder): a hard kill settles a
+        # take-back still in flight before it discards the pending steers.
+        self._steer_retract = None
+        self._steer_clear = None
         self.running = True
         self.key = "test-slot"
         self.agent = "kirocrew"

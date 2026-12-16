@@ -15,10 +15,13 @@ Three ways a value reaches the page, and the page chooses per element
    reads.
 2. ``window.kirocrew.fields`` in a script: the same values as data, for a chart to
    draw from. :data:`WINDOW_GLOBAL` also carries ``agentic`` (the names the
-   crewmate wrote rather than the gateway folded), ``seq`` (the fold watermark) and
-   ``stale``.
-3. ``window.kirocrew.subscribe(name, cb)``: ``cb(value, name)`` on first load and
-   again on every push that carries that field, returning a disposer. For a page
+   crewmate wrote rather than the gateway folded), ``seq`` (the fold watermark),
+   and ``missing`` (the cells whose value this read did not produce).
+3. ``window.kirocrew.subscribe(name, cb)``: ``cb(value, name, meta)`` on first load
+   and again on every push that changes that field, returning a disposer. ``meta`` is
+   ``{missing}``; when a field the page drew stops resolving the
+   callback is called again with the value it already drew and ``missing: true``, so
+   a chart can mark it rather than freeze on it at full strength. For a page
    that DRAWS -- a tree, a chart, a scene -- where (2) is a value read once and the
    generic :data:`PAGE_EVENT` only says that something landed, leaving the page to
    diff a whole read to find out what.
@@ -31,31 +34,47 @@ What the host refuses to let the page do
 :data:`FRAME_CSP` closes egress (``connect-src 'none'``) and grants no dynamic-exec
 primitive, over a frame the dashboard mounts with ``allow-scripts`` and nothing
 else -- an opaque origin with no access to the dashboard's cookies, storage or DOM.
-A fixed two-origin CDN allowlist carries Chart.js and D3 and can be used for
-nothing else, because nothing can be sent to it.
+The page loads no script from anywhere: the browser wrapper builds a Dashboard
+document with ``offlineScripts``, which drops the CDN origins from its own
+``script-src``, and the two policies intersect. A page that draws a chart ships the
+drawing code as inline script.
 
 Egress is closed harder here than a chat card needs it closed, and the reason is
 what this page HOLDS: real numbers out of the operator's own crew log, including a
 work ledger and a crewmate's mistake book. A page that can both read those and open
 a channel is an exfiltration path with a data source attached.
 
-Staleness and the agentic marker
---------------------------------
-A field whose source did not resolve is reported, not guessed at. The page keeps
-the last values that did resolve and the host shows a band saying the data is
-stale -- a half-filled page is the one state a status surface must never reach,
-because a reader cannot tell it from a current one. Agentic values are marked for
+Unresolved fields and the agentic marker
+----------------------------------------
+A field whose source did not resolve is named in ``missing``, not guessed at. The
+cell keeps the last value that did resolve, is dimmed and carries a "not current"
+label in the reader's language (:data:`_MISSING_LABELS`), and the host draws NO
+band about it: a field that does not resolve is the crewmate's page or binding to
+fix, so the gateway tells the crewmate in its ``[DASHBOARD]`` turn block
+(``dashboard_agentic.turn_block``) rather than telling the person something they
+cannot act on. Agentic values are marked for
 the same reason at a smaller scale: a number the crewmate asserted and a number the
 log recorded are different kinds of claim, and a reader deciding whether to act on
 one is entitled to know which it is looking at.
+
+Out-of-date agentic fields (preview ``dashboard_stale_fields``)
+--------------------------------------------------------------
+With the preview on, the read also carries ``stale_after``: when each written agentic
+cell stops being current, from the log's write time plus the field's
+``stale_after_s``. The bootstrap marks each bound element past that time with a
+"may be out of date" label (:data:`_STALE_LABELS`) and re-checks once a minute while
+one is still due, and the crewmate's turn block names the same fields
+(``dashboard_agentic.stale_line``), so the person is told and the writer is asked.
 """
 
 from __future__ import annotations
 
+import decimal
 import json
 import logging
+import math
 import re
-from typing import Any, Callable, Final, Mapping
+from typing import Any, Final, Mapping, cast
 
 logger = logging.getLogger(__name__)
 
@@ -70,27 +89,32 @@ logger = logging.getLogger(__name__)
 #: 17 KB of host markup and bootstrap, plus the data island -- is held where the whole
 #: document is: the browser wraps the composed body in its own head (``buildSrcdoc`` in
 #: ``website/src/lib/widgetSrcdoc.ts``, a few KB more) and mints it through
-#: :mod:`kiro_crew.dashboard.handlers.sandbox_doc`, which holds up to 8 MiB across all
-#: the documents in flight at once. That is room for a page at this ceiling, what
+#: :mod:`kiro_crew.dashboard.handlers.sandbox_doc`, which takes one document of up to
+#: 8 MiB. That is room for a page at this ceiling, what
 #: composing and the browser add around it, and a data island of 4 MiB
 #: (``MAX_MODEL_FIELDS`` fields of ``MAX_ENTRY_BYTES`` each), with about 1 MiB over;
 #: ``test_a_dashboard_page_at_the_frames_ceiling_fits_one_document`` pins it. An island
 #: has no bound of its own, so a composed document over 8 MiB is refused at the mint.
 MAX_PAGE_BYTES: Final[int] = 3 * 1024 * 1024
 
-#: Origins a page may load static resources from.
+#: The CDN origins named in this document's own ``script-src`` and ``style-src``.
 #:
 #: FIXED, and not configuration. An operator-editable allowlist would make the
 #: containment story depend on a setting -- and on the reader finding that setting
-#: before they can trust the frame. Both entries carry the libraries a dashboard
-#: actually needs (Chart.js, D3) and neither can be reached for egress:
-#: ``connect-src`` is closed, so these origins serve scripts and nothing sends.
+#: before they can trust the frame.
 #:
-#: PINNED EQUAL to the browser wrapper's own ``script-src`` list in
-#: ``website/src/lib/widgetSrcdoc.ts``. The two policies intersect, so an origin
-#: named only here is still blocked and the page fails to load its chart library
-#: with no clue why -- ``test_the_cdn_allowlist_matches_the_browser_wrapper`` is
-#: what keeps them one list in two files.
+#: Naming them here does NOT let a Dashboard page load a script from them. The
+#: dashboard renders the page through ``buildSrcdoc({offlineScripts: true})``
+#: (``website/src/pages/members/CrewDynamicDashboard.tsx``), whose outer policy
+#: leaves these origins out, and the two policies intersect, so a script from
+#: either origin is refused there. A page draws its chart with inline script.
+#: The page checker reads the list to recognise a refused library load.
+#:
+#: PINNED EQUAL to the CDN list the browser wrapper adds to ``script-src`` for a
+#: document built WITHOUT ``offlineScripts`` (``cspFor`` in
+#: ``website/src/lib/widgetSrcdoc.ts``) --
+#: ``test_the_cdn_allowlist_matches_the_browser_wrapper`` is what keeps them one
+#: list in two files.
 RESOURCE_ORIGINS: Final[tuple[str, ...]] = (
     "https://cdn.jsdelivr.net",
     "https://cdnjs.cloudflare.com",
@@ -143,6 +167,23 @@ WINDOW_GLOBAL: Final[str] = "kirocrew"
 BINDING_ATTRIBUTE: Final[str] = "data-dashboard-field"
 
 _DATA_ELEMENT_ID = "kirocrew-dashboard-data"
+
+#: The attribute the frame marks its colour scheme with, on ``<body>``: ``data-mode="light"``
+#: or ``data-mode="dark"``. MIRRORED from the browser wrapper's ``FRAME_MODE_ATTRIBUTE``
+#: (``website/src/lib/widgetSrcdoc.ts``), which marks the tab's frame; a test pins the two
+#: equal. An attribute and not a class, because the body shares the page's class namespace:
+#: a page that styles its own ``.light`` or ``.dark`` element would style the body too, in
+#: whichever theme matches the name, and lay the whole page out inside that rule.
+MODE_ATTRIBUTE: Final[str] = "data-mode"
+
+#: The scheme an offline run draws. Every document this module composes whole -- the
+#: save's check and the snapshot -- is drawn in the dashboard's default light look
+#: (:mod:`kiro_crew.dashboard_snapshot_look`); the tab writes the person's own scheme
+#: into the body it builds. Marked here so an offline run meets the same body the tab
+#: shows, and a page that collides with the marker fails where its author can still see.
+OFFLINE_MODE: Final[str] = "light"
+
+_BODY_OPEN = f'<body {MODE_ATTRIBUTE}="{OFFLINE_MODE}">\n'
 
 #: Document-skeleton tags a page must not carry.
 #:
@@ -437,60 +478,6 @@ def code_spans(html: str, limit: int | None = None) -> list[tuple[int, int]]:
     return spans
 
 
-#: How many script and style texts :func:`map_page_text` leaves out of the markup function.
-#: Each stretch between them is a separate call, so a page of thousands of tiny elements
-#: would cost far more than one call over the whole page. Past this many, the rest of the
-#: page goes to the markup function, which is the stricter of the two.
-MAX_CODE_PIECES: Final[int] = 256
-
-
-def map_page_text(html: str, markup: Callable[[str], str], code: Callable[[str], str]) -> str:
-    """What *markup* makes of *html*, except that the text of its script and style elements is *code*'s.
-
-    *markup* is the baseline: the answer for the whole page is its answer, and the one change
-    allowed is to put *code*'s result for an element's text where *markup*'s was. So the page
-    differs from the baseline only inside script and style text, and only by what *code* leaves
-    out. A page with no such text, and a page *markup* does not change, never reaches *code*.
-
-    The baseline is cut at the script and style text :func:`code_spans` finds in *html*, and
-    the pieces are scrubbed one by one. A rule that reaches across a cut (a PEM block, a
-    labelled value) makes the pieces differ from the baseline, and then the baseline is the
-    answer. The browser reads the page this returns, so the result is scanned again, and unless
-    the kept text is still exactly its script and style text the baseline is the answer as well.
-    """
-    baseline = markup(html)
-    spans = code_spans(html, MAX_CODE_PIECES)
-    if not spans or baseline == html:
-        return baseline
-    pieces: list[str] = []
-    swapped: list[str] = []
-    kept: list[tuple[int, int]] = []  # where each kept text sits in the joined pieces
-    at = served_len = 0
-    for (start, end), is_text in zip(
-        (*spans, (len(html), len(html))), (*([True] * len(spans)), False)
-    ):
-        outside = html[at:start]
-        if outside:
-            scrubbed = markup(outside)
-            pieces.append(scrubbed)
-            swapped.append(scrubbed)
-            served_len += len(scrubbed)
-        if is_text:
-            text = html[start:end]
-            pieces.append(markup(text))
-            kept_text = code(text)
-            swapped.append(kept_text)
-            kept.append((served_len, served_len + len(kept_text)))
-            served_len += len(kept_text)
-        at = end
-    if "".join(pieces) != baseline:
-        return baseline
-    served = "".join(swapped)
-    if code_spans(served, MAX_CODE_PIECES) != kept:
-        return baseline
-    return served
-
-
 #: Escapes applied inside the data island's JSON string literals.
 #:
 #: Mirrors ``agent_panel._JSON_HTML_ESCAPES``, pinned equal by test. ``<`` is the
@@ -525,7 +512,7 @@ def _escape_html_text(text: str) -> str:
 
 
 #: The host's bootstrap: parse the island, freeze it onto ``window``, FILL the
-#: bindings, mark the agentic cells, and raise the stale band.
+#: bindings, and mark the agentic and missing cells.
 #:
 #: It runs BEFORE the page, and the order is load-bearing: a page's own inline
 #: script runs during parse, so a bootstrap placed after it would leave the first
@@ -581,18 +568,111 @@ _INIT_GUARD_JS: Final[str] = f"""
 }})();
 """
 
+#: The hook a subscriber's throw is handed to, when one is installed. The bootstrap catches
+#: each callback's throw so that one failing callback leaves the others running, and the
+#: catch then leaves nothing for an observer of the browser to see. The tab installs no
+#: hook, so there the catch stays silent; the save's offline page check installs one
+#: before the page runs, so a callback that throws on first paint fails there rather than
+#: passing (a thrown ``Error`` with the line it was thrown on).
+CALLBACK_THREW_HOOK: Final[str] = "__kirocrewCallbackThrew"
+
 #: The flag the beacon reports as ``refill``: did the PAGE register a listener that
 #: a refill reaches? Set by the probe below, and by ``subscribe`` in the bootstrap.
 _REFILL_FLAG: Final[str] = "__kirocrewPageRefills"
 
+#: The words a cell named in ``missing`` carries beside the value it still shows,
+#: one per shipped UI catalog (``context_assembly.output_contract``'s set).
+#:
+#: Dimming alone read as a real number: a reader who does not know the convention
+#: sees a pale cell and takes its value as current. The marker SAYS it, as text the
+#: host CSS draws after the value and a screen reader reads, so it reaches a reader
+#: who cannot see opacity either. Worded "not current" rather than "older value"
+#: because a cell that never resolved still shows the template's own placeholder,
+#: and calling that an older value would be a claim this read cannot make.
+_MISSING_LABELS: Final[Mapping[str, str]] = {
+    "en": "not current",
+    "zh-CN": "非最新",
+    "hi": "नवीनतम नहीं",
+    "es": "no actualizado",
+    "fr": "pas à jour",
+    "bn": "হালনাগাদ নয়",
+    "pt": "desatualizado",
+    "ru": "не актуально",
+    "de": "nicht aktuell",
+    "ja": "最新ではありません",
+    "tr": "güncel değil",
+    "ko": "최신 아님",
+    "it": "non aggiornato",
+}
+
+#: The words an agentic cell past its ``stale_after`` carries beside its value, one per
+#: shipped UI catalog, as :data:`_MISSING_LABELS` (preview ``dashboard_stale_fields``).
+#:
+#: Each says how old the value is and what happens next, because a bare "out of date"
+#: leaves the reader with nothing to do: ``aged`` takes ``{age}``, the browser's own
+#: ``Intl.RelativeTimeFormat`` text for the write time ("2 days ago"), and ``plain`` is
+#: for a browser that cannot format one. The cell is not dimmed the way a missing one
+#: is: the value was right when the Bot wrote it and only nobody has checked it since.
+_STALE_LABELS: Final[Mapping[str, Mapping[str, str]]] = {
+    "en": {
+        "aged": "updated {age} · the Bot is asked to update it",
+        "plain": "may be out of date · the Bot is asked to update it",
+    },
+    "zh-CN": {"aged": "更新于{age} · 已提醒 Bot 更新", "plain": "可能已过期 · 已提醒 Bot 更新"},
+    "hi": {
+        "aged": "अपडेट: {age} · Bot से इसे अपडेट करने को कहा गया है",
+        "plain": "पुराना हो सकता है · Bot से इसे अपडेट करने को कहा गया है",
+    },
+    "es": {
+        "aged": "actualizado {age} · se pidió al Bot que lo actualice",
+        "plain": "puede estar desactualizado · se pidió al Bot que lo actualice",
+    },
+    "fr": {
+        "aged": "mis à jour {age} · le Bot est invité à le mettre à jour",
+        "plain": "peut-être obsolète · le Bot est invité à le mettre à jour",
+    },
+    "bn": {
+        "aged": "আপডেট: {age} · Bot-কে এটি আপডেট করতে বলা হয়েছে",
+        "plain": "পুরোনো হতে পারে · Bot-কে এটি আপডেট করতে বলা হয়েছে",
+    },
+    "pt": {
+        "aged": "atualizado {age} · o Bot foi avisado para atualizar",
+        "plain": "pode estar desatualizado · o Bot foi avisado para atualizar",
+    },
+    "ru": {
+        "aged": "обновлено {age} · Bot попросили обновить",
+        "plain": "может быть устаревшим · Bot попросили обновить",
+    },
+    "de": {
+        "aged": "aktualisiert {age} · der Bot wird gebeten, es zu aktualisieren",
+        "plain": "möglicherweise veraltet · der Bot wird gebeten, es zu aktualisieren",
+    },
+    "ja": {
+        "aged": "{age}に更新 · Bot に更新を依頼済み",
+        "plain": "古い可能性あり · Bot に更新を依頼済み",
+    },
+    "tr": {
+        "aged": "{age} güncellendi · Bot'tan güncellemesi istendi",
+        "plain": "güncel olmayabilir · Bot'tan güncellemesi istendi",
+    },
+    "ko": {
+        "aged": "{age} 업데이트됨 · Bot에 업데이트를 요청함",
+        "plain": "오래되었을 수 있음 · Bot에 업데이트를 요청함",
+    },
+    "it": {
+        "aged": "aggiornato {age} · al Bot è chiesto di aggiornarlo",
+        "plain": "potrebbe non essere aggiornato · al Bot è chiesto di aggiornarlo",
+    },
+}
+
 _BOOTSTRAP_JS: Final[str] = f"""
 (function () {{
   var el = document.getElementById({_DATA_ELEMENT_ID!r});
-  var read = {{ fields: {{}}, agentic: [], seq: 0, stale: false, missing: [] }};
+  var read = {{ fields: {{}}, agentic: [], seq: 0, missing: [] }};
   try {{
     read = JSON.parse(el.textContent);
   }} catch (err) {{
-    read.stale = true;
+    // The empty read stands: the page draws its own empty state.
   }}
   function freeze(value) {{
     if (value === null || typeof value !== 'object') return value;
@@ -604,33 +684,125 @@ _BOOTSTRAP_JS: Final[str] = f"""
   // and keeps drawing across every push: a registry living on the published object
   // would be discarded with it and every callback would silently stop.
   var subscribers = [];
-  function deliver(entry, source) {{
+  // Read once, before any page script runs: a hook the page defines later is not
+  // one a host installed, and is never called.
+  var threw = window[{CALLBACK_THREW_HOOK!r}];
+  function own(object, key) {{
+    return !!object && typeof object === 'object' &&
+      Object.prototype.hasOwnProperty.call(object, key);
+  }}
+  function same(a, b) {{
+    return JSON.stringify(a) === JSON.stringify(b);
+  }}
+  function sameMap(a, b) {{
+    a = a || {{}};
+    b = b || {{}};
+    var keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (var key of keys) if (!own(b, key) || !same(a[key], b[key])) return false;
+    return true;
+  }}
+  // When agentic field `name` goes stale (`read.stale_after`, an ISO stamp the host
+  // derived from the log's own write time), as epoch ms; NaN when it has none.
+  function staleDue(name) {{
+    var at = read.stale_after;
+    if (!own(at, name) || typeof at[name] !== 'string') return NaN;
+    return Date.parse(at[name]);
+  }}
+  // How long ago agentic field `name` was written, in the reader's words
+  // ("2 days ago", "2天前") from the browser's own Intl, or '' when it cannot say.
+  function writtenAgo(name, now) {{
+    var stamps = read.written_at;
+    if (!own(stamps, name) || typeof stamps[name] !== 'string') return '';
+    var at = Date.parse(stamps[name]);
+    if (!(at === at)) return '';
+    var mins = Math.max(0, Math.floor((now - at) / 60000));
+    var unit = 'minute', n = mins;
+    if (mins >= 1440) {{ unit = 'day'; n = Math.floor(mins / 1440); }}
+    else if (mins >= 60) {{ unit = 'hour'; n = Math.floor(mins / 60); }}
+    try {{
+      return new Intl.RelativeTimeFormat(read.locale || 'en', {{ numeric: 'auto' }})
+        .format(-n, unit);
+    }} catch (err) {{
+      return '';
+    }}
+  }}
+  // Whether two reads show the same page: every key a page can draw from, leaving
+  // out only the push bookkeeping (and `subscribe`, which `publish` adds).
+  function sameRead(a, b) {{
+    var skip = {{ version: 1, seq: 1, generation: 1, subscribe: 1 }};
+    for (var key of Object.keys(a).concat(Object.keys(b))) {{
+      if (skip[key] === 1) continue;
+      var map = key === 'fields' || key === 'written_at' || key === 'stale_after';
+      if (map ? !sameMap(a[key], b[key]) : !same(a[key], b[key])) return false;
+    }}
+    return true;
+  }}
+  function deliver(entry, source, whole) {{
     if (!entry.live) return;
     var fields = source && source.fields;
     if (!fields || typeof fields !== 'object') return;
+    var name = entry.name;
     // PRESENCE, not truthiness. A field is ABSENT when its fold path did not
     // resolve, and `0`, `''` and `false` are values a fold legitimately holds --
     // reading them as absent would stop a counter's subscriber at exactly the
     // moment the counter reached zero.
-    if (!Object.prototype.hasOwnProperty.call(fields, entry.name)) return;
+    var has = own(fields, name);
+    // `missing` WINS over presence, exactly as in `fill`: a read can still carry
+    // the older value of a field it names missing.
+    var gone = Array.isArray(source.missing) && source.missing.indexOf(name) !== -1;
+    var value;
+    if (gone) {{
+      // A FIELD THAT STOPPED RESOLVING IS TOLD, not left frozen. Without this a
+      // chart drawn from a subscriber kept its last value at full strength while
+      // the bound cells beside it dimmed, and nothing on the chart said so. The
+      // value handed back is the one the page already drew -- never a new one --
+      // so a two-argument callback redraws what it had, and a page that reads
+      // the third argument dims it. A field the page never held stays silent:
+      // there is no older value to mark, and `undefined` is not a value.
+      if (has) value = fields[name];
+      else if (entry.held && !entry.stale) value = entry.last;
+      else return;
+    }} else if (has) {{
+      value = fields[name];
+    }} else if (entry.stale && own(whole && whole.fields, name)) {{
+      // RESOLVED AGAIN, unmoved: a patch omits a field that did not change, so a
+      // field leaving `missing` with its old value arrives only in the merge.
+      value = whole.fields[name];
+    }} else {{
+      return;
+    }}
+    // UNMOVED, so silent: a full read carries every field, and redrawing a field
+    // for the value it already drew is what made the page feel reloaded.
+    if (!gone && entry.held && !entry.stale && same(entry.last, value)) return;
+    entry.held = true;
+    entry.last = value;
+    entry.stale = gone;
+    // `missing` ONLY. The agentic marks and `written_at` are already on
+    // `window.kirocrew`, published before this runs.
+    var meta = Object.freeze({{ missing: gone }});
     try {{
-      entry.cb(fields[entry.name], entry.name);
+      entry.cb(value, name, meta);
     }} catch (err) {{
       // ONE SUBSCRIBER'S THROW COSTS ONLY ITSELF. Two blocks on one page redraw
       // from one push, and letting the first one's error abort the loop leaves the
       // second showing the value from before it -- a page of fields at two
-      // different ages with nothing on it saying so.
+      // different ages with nothing on it saying so. Handed on when a host
+      // installed a hook for it (see CALLBACK_THREW_HOOK); the tab installs none.
+      if (typeof threw === 'function') {{
+        try {{ threw(err); }} catch (ignored) {{}}
+      }}
     }}
   }}
-  function notify(source) {{
+  function notify(source, whole) {{
     // A COPY of the list, because a callback may subscribe or dispose during
     // delivery and mutating the array under the loop would skip its neighbour.
     var current = subscribers.slice();
-    for (var i = 0; i < current.length; i++) deliver(current[i], source);
+    for (var i = 0; i < current.length; i++) deliver(current[i], source, whole);
   }}
   function subscribe(name, cb) {{
     if (typeof name !== 'string' || typeof cb !== 'function') return function () {{}};
-    var entry = {{ name: name, cb: cb, live: true }};
+    var entry = {{ name: name, cb: cb, live: true, held: false, last: undefined, stale: false }};
     subscribers.push(entry);
     // A PAGE THAT SUBSCRIBES IS ONE A REFILL REACHES: `notify` runs on every push,
     // so the callback redraws the page without a reload. The probe below watches
@@ -644,7 +816,7 @@ _BOOTSTRAP_JS: Final[str] = f"""
     // fired on a push would draw nothing on first paint -- over a log that has the
     // numbers in it. This is what makes the callback a page's one entry point
     // rather than something it needs a binding beside.
-    deliver(entry, read);
+    deliver(entry, read, read);
     return function () {{ entry.live = false; }};
   }}
   // The push version the page HOLDS, taken from the ISLAND rather than started at
@@ -652,6 +824,8 @@ _BOOTSTRAP_JS: Final[str] = f"""
   // page that began at zero would accept the first patch whatever its version and
   // apply a frame computed against a read it never saw.
   var held = typeof read.version === 'number' ? read.version : 0;
+  // When the page event last fired; first paint counts as one.
+  var lastEvent = Date.now();
   // WHOSE COUNTER `held` BELONGS TO. Versions are only comparable inside one armed
   // page: a page the host re-arms starts its counter again, so a lower number can
   // belong to a newer read. The generation says which counter a number came from, and
@@ -669,22 +843,30 @@ _BOOTSTRAP_JS: Final[str] = f"""
     for (key of Object.keys(from)) fields[key] = from[key];
     var moved = patch.fields || {{}};
     for (key of Object.keys(moved)) fields[key] = moved[key];
-    return {{
+    var merged = {{
       fields: fields,
-      // The REST of the read is the patch's, not merged: `stale`, `missing` and the
+      // The REST of the read is the patch's, not merged: `missing` and the
       // agentic marks are statements about the read as a whole, and a merge of two
       // of them would describe neither. The host sends them on every patch for that
       // reason.
       agentic: patch.agentic || [],
       seq: typeof patch.seq === 'number' ? patch.seq : 0,
-      stale: patch.stale === true,
       missing: patch.missing || [],
       written_at: patch.written_at || {{}},
       locale: typeof patch.locale === 'string' ? patch.locale : (base || {{}}).locale,
       version: typeof patch.version === 'number' ? patch.version : 0,
       generation:
         typeof patch.generation === 'string' ? patch.generation : (base || {{}}).generation,
+      // KEPT FROM THE HELD READ, never the patch's: the host builds a patch with the
+      // builder's defaults for these two (`subject: 'crewmate'`, `last_user_at: ''`),
+      // so taking them would blank the stamp and mislabel a session page.
+      subject: (base || {{}}).subject,
+      last_user_at: (base || {{}}).last_user_at,
     }};
+    // The patch's, like `written_at`, and only when it carries one: with the
+    // preview off the host sends none and the read keeps exactly today's keys.
+    if (own(patch, 'stale_after')) merged.stale_after = patch.stale_after || {{}};
+    return merged;
   }}
   function publish(value) {{
     // `subscribe` travels ON the published object, because the object is replaced
@@ -716,31 +898,86 @@ _BOOTSTRAP_JS: Final[str] = f"""
   function fill() {{
     var agentic = {{}};
     for (var i = 0; i < read.agentic.length; i++) agentic[read.agentic[i]] = true;
+    // `missing` WINS over presence. A patch merges the fields it did not move from
+    // the read before it, so a field that stopped resolving can still be in
+    // `read.fields` with its old value; only `missing` says this read did not produce it.
+    // A null-prototype map, so a field named `constructor` or `toString` is looked up
+    // as an own key and never as an inherited property.
+    var gone = Object.create(null);
+    var missing = Array.isArray(read.missing) ? read.missing : [];
+    for (var m = 0; m < missing.length; m++) gone[missing[m]] = true;
+    var labels = {json.dumps(_MISSING_LABELS)};
+    var missingLabel = own(labels, read.locale) ? labels[read.locale] : labels.en;
     var nodes = document.querySelectorAll('[{BINDING_ATTRIBUTE}]');
     for (var n = 0; n < nodes.length; n++) {{
       var node = nodes[n];
       var name = node.getAttribute({BINDING_ATTRIBUTE!r});
-      if (!Object.prototype.hasOwnProperty.call(read.fields, name)) {{
+      if (gone[name] === true || !Object.prototype.hasOwnProperty.call(read.fields, name)) {{
         // NOT CLEARED. A field whose source did not resolve keeps whatever the
         // page last showed, which on a refill is the last value that DID resolve.
-        // Blanking it would turn one unresolved path into a page of em dashes and
-        // make a stale dashboard look like an empty one.
+        // Blanking it would turn one unresolved path into a page of em dashes.
         node.setAttribute('data-dashboard-missing', 'true');
+        // The marker the host CSS draws after the value, in the reader's words.
+        // See _MISSING_LABELS in dashboard_frame.py.
+        node.setAttribute('data-dashboard-missing-label', missingLabel);
         continue;
       }}
       node.removeAttribute('data-dashboard-missing');
+      node.removeAttribute('data-dashboard-missing-label');
       // Text, never markup. See _BOOTSTRAP_JS's own note in dashboard_frame.py.
       node.textContent = text(read.fields[name]);
       if (agentic[name]) node.setAttribute('data-dashboard-agentic', 'true');
       else node.removeAttribute('data-dashboard-agentic');
     }}
-    document.documentElement.setAttribute(
-      'data-dashboard-stale', read.stale ? 'true' : 'false'
-    );
     // A host that wraps compose_body writes its own root element, so the reader's
     // language is set here too, from the same read the page picks its words by.
     if (typeof read.locale === 'string' && read.locale) {{
       document.documentElement.lang = read.locale;
+    }}
+    markStale();
+  }}
+  // THE OUT-OF-DATE MARK, per bound ELEMENT (each `{BINDING_ATTRIBUTE}` node), never
+  // per card or block, so it holds whatever groups the page draws its fields in.
+  // Only a field the host gave a `stale_after` (preview on, agentic, written) can be
+  // marked, and `missing` wins: a cell already saying "not current" says enough.
+  // Re-run every minute while a mark is still due, so a page left open turns stale
+  // on time with no push from the host; with nothing due, no timer runs.
+  var staleTimer = 0;
+  var staleMarked = false;
+  function markStale() {{
+    // Preview off and nothing ever marked: no `stale_after`, so nothing to touch.
+    if (!own(read, 'stale_after') && !staleMarked) return;
+    var labels = {json.dumps(_STALE_LABELS)};
+    var words = own(labels, read.locale) ? labels[read.locale] : labels.en;
+    var now = Date.now();
+    var due = false;
+    var shown = false;
+    var nodes = document.querySelectorAll('[{BINDING_ATTRIBUTE}]');
+    for (var n = 0; n < nodes.length; n++) {{
+      var node = nodes[n];
+      var at = staleDue(node.getAttribute({BINDING_ATTRIBUTE!r}));
+      if (now < at) due = true;
+      if (now >= at && node.getAttribute('data-dashboard-missing') !== 'true') {{
+        // How old it is and what happens next, never a bare "out of date": the Bot's
+        // turn names the field, so the label can say the Bot is asked to update it.
+        var ago = writtenAgo(node.getAttribute({BINDING_ATTRIBUTE!r}), now);
+        node.setAttribute('data-dashboard-out-of-date', 'true');
+        node.setAttribute(
+          'data-dashboard-out-of-date-label',
+          ago ? words.aged.replace('{{age}}', ago) : words.plain
+        );
+        staleMarked = true;
+        shown = true;
+      }} else {{
+        node.removeAttribute('data-dashboard-out-of-date');
+        node.removeAttribute('data-dashboard-out-of-date-label');
+      }}
+    }}
+    // Kept while a mark is due OR shown: a shown label carries an age that grows.
+    if ((due || shown) && !staleTimer) staleTimer = setInterval(markStale, 60000);
+    else if (!due && !shown && staleTimer) {{
+      clearInterval(staleTimer);
+      staleTimer = 0;
     }}
   }}
   // THE REFILL, which is what makes this a live dashboard rather than a snapshot.
@@ -765,9 +1002,8 @@ _BOOTSTRAP_JS: Final[str] = f"""
     var arrivedGeneration = typeof arrived.generation === 'string' ? arrived.generation : '';
     // A SUPERSEDED FULL READ, dropped. Two gaps can be in flight at once, their
     // answers can arrive in either order, and a full read REPLACES -- so the older
-    // answer puts back the values the newer one already moved past, and reports
-    // `stale: false` while doing it, which is the one case where nothing on the page
-    // says the number is behind. Only the full read is fenced: a patch out of order is
+    // answer puts back the values the newer one already moved past, with nothing on
+    // the page saying the number is behind. Only the full read is fenced: a patch out of order is
     // the gap check's business one line below, and it asks for a fresh read.
     //
     // Same generation only. A re-armed page restarts the counter, so its first read is
@@ -803,11 +1039,27 @@ _BOOTSTRAP_JS: Final[str] = f"""
     }}
     held = version;
     generation = arrivedGeneration;
+    var moved = !sameRead(read, arrived);
     // The FROZEN global is replaced wholesale rather than mutated, for the reason
     // it is frozen: a page holding a reference to the old object keeps reading
     // consistent numbers from it, and nothing half-updates.
     read = arrived;
     publish(read);
+    // NOTHING MOVED, so nothing redraws. Most reads repeat what the page shows (a
+    // reconnect, the fallback, a full read after a patch), and refilling, calling
+    // back and firing the event for them rebuilt the page as if it had reloaded.
+    // THE CLOCK STILL TICKS: a page that draws "idle for 20 min" from `Date.now()`
+    // redraws on this event, so an unchanged read still fires it once a minute.
+    // Filled first, because a page's redraw may reformat the text the fill wrote
+    // (a shortened timestamp) and must start again from the recorded value.
+    if (!moved) {{
+      if (Date.now() - lastEvent < 60000) return;
+      lastEvent = Date.now();
+      fill();
+      window.dispatchEvent(new Event({'"kirocrew-dashboard"'}));
+      return;
+    }}
+    lastEvent = Date.now();
     fill();
     // AFTER the fill, so a callback that reads its own bound element finds the text
     // the host wrote for this push rather than the previous one's. Before the
@@ -816,7 +1068,8 @@ _BOOTSTRAP_JS: Final[str] = f"""
     // Notified with WHAT ARRIVED, never with the merged read: `deliver` fires on the
     // presence of a field, so handing it the merge would fire every subscriber on
     // every push and make the callback another spelling of the generic event.
-    notify(data.read);
+    // The merge rides beside it only so a field leaving `missing` unmoved is told.
+    notify(data.read, read);
     window.dispatchEvent(new Event({'"kirocrew-dashboard"'}));
   }});
   if (document.readyState === 'loading') addEventListener('DOMContentLoaded', fill);
@@ -834,11 +1087,11 @@ _BOOTSTRAP_JS: Final[str] = f"""
 #: ``window.kirocrew.subscribe`` (the bootstrap sets the flag itself, because a
 #: subscriber never registers a listener on ``window``). Every builtin template does.
 #: A page that does neither is re-minted on a new read, which is what every page got before, so
-#: a wrong NO costs a reload and never a stale value.
+#: a wrong NO costs a reload and never a stale value. A page with no script of its own
+#: is marked as one that refills right after the probe (:data:`_SCRIPTLESS_REFILL_JS`).
 #:
 #: Installed AFTER the bootstrap, so the bootstrap's own refill listener is not
-#: counted, and BEFORE the page. The band script after the page registers through
-#: the prototype, so it is not counted either. Not a security boundary: a page that
+#: counted, and BEFORE the page. Not a security boundary: a page that
 #: claims refills it does not handle only keeps its own numbers stale.
 _REFILL_PROBE_JS: Final[str] = f"""
 (function () {{
@@ -853,6 +1106,17 @@ _REFILL_PROBE_JS: Final[str] = f"""
   }};
 }})();
 """
+
+#: What makes a page one that runs script of its own: a ``<script`` tag, or an inline
+#: event handler (``onload=``, ``onerror=``), which can draw from ``window.kirocrew`` once
+#: as the page loads. Searched over the WHOLE page, text and comments included, so a
+#: doubtful page counts as one with script and keeps the probe and its reload.
+_OWN_SCRIPT = re.compile(rf"<script|[{_WS}/\"']on[a-z]++[{_WS}]*+=", _ASCII_FOLD)
+
+#: Added after the probe for a page with no script of its own (:data:`_OWN_SCRIPT`). Every
+#: value such a page shows is in a bound cell, which the refill fills, so it takes refills:
+#: a field write keeps the open document, and the reader's scroll position with it.
+_SCRIPTLESS_REFILL_JS: Final[str] = f"window[{_REFILL_FLAG!r}] = true;"
 
 #: The wire type of the host's refill message.
 DATA_MESSAGE_TYPE: Final[str] = "kirocrew-dashboard:data"
@@ -902,73 +1166,30 @@ _BEACON_JS: Final[str] = f"""
 }})();
 """
 
-#: The band the host draws when the data is stale.
-#:
-#: HOST MARKUP, above the page and never over it. Over the page it would cover
-#: whatever the last good read had painted -- including the numbers the reader is
-#: trying to judge -- so the honest shape is a band between the frame's top and the
-#: template's own first element. A template cannot suppress it: it is not in the
-#: fragment, and the page has no way to remove an element it did not create before
-#: the reader sees it.
-_STALE_BAND = (
-    '<div id="kirocrew-stale-band" role="status" hidden>'
-    #: The label says what the reader is looking at, not a property of the data: a
-    #: word for the data's state names a condition the reader has no act for. The
-    #: detail span carries which values are old and that the rest is current, so the
-    #: label's whole job is that some of what is on screen is older than the rest.
-    "<strong>Some numbers are older.</strong> "
-    "<span data-stale-detail></span>"
-    "</div>"
-)
-
+#: The frame's base styles. Type comes from three ROLE variables built only from CSS
+#: generic families, never a named typeface, so each system draws its own face:
+#: ``--font-sans`` (the default, for reading), ``--font-serif`` and ``--font-mono``
+#: (code, ids and aligned figures).
 _HOST_CSS = """
-:root { color-scheme: light dark; }
-body { margin: 0; padding: 12px; font: 13px/1.5 -apple-system, BlinkMacSystemFont,
-  'Segoe UI', sans-serif; color: var(--text, #e6e6e6); background: var(--bg, #12141a); }
-#kirocrew-stale-band { margin: 0 0 10px; padding: 6px 9px; border-radius: 6px;
-  font-size: 11px; color: var(--warn, #ffd230);
-  background: var(--warn-subtle, rgba(255, 210, 48, 0.1));
-  border: 1px solid var(--warn, #ffd230); }
-html[data-dashboard-stale='true'] #kirocrew-stale-band { display: block; }
+:root { color-scheme: light dark; --font-sans: system-ui, sans-serif;
+  --font-serif: ui-serif, serif; --font-mono: ui-monospace, monospace; }
+body { margin: 0; padding: 12px; font: 13px/1.5 var(--font-sans);
+  color: var(--text, light-dark(#1f2328, #e6e6e6));
+  background: var(--bg, light-dark(#ffffff, #12141a)); }
 [data-dashboard-agentic='true'] { border-bottom: 1px dotted var(--muted, #8b8b8b); }
 [data-dashboard-missing='true'] { opacity: 0.55; }
+[data-dashboard-missing='true']::after { content: attr(data-dashboard-missing-label);
+  display: inline-block; margin-inline-start: 0.4em; padding: 0 0.35em;
+  border: 1px dashed currentColor; border-radius: 3px; font-size: 0.8em;
+  line-height: 1.4; white-space: nowrap; vertical-align: baseline; }
+[data-dashboard-out-of-date='true']::after {
+  content: attr(data-dashboard-out-of-date-label);
+  display: inline-block; margin-inline-start: 0.4em; padding: 0 0.35em;
+  border: 1px dashed currentColor; border-radius: 3px; font-size: 11px;
+  font-weight: normal; line-height: 1.4; white-space: normal; max-width: 100%;
+  box-sizing: border-box; vertical-align: middle;
+  color: light-dark(#9a6700, #d29922); }
 """
-
-#: The band's own script, which reveals it and names what did not resolve.
-#:
-#: Separate from the bootstrap so the band is filled on every refill too: a read
-#: that goes from stale to current must take the band away, and one that goes the
-#: other way must raise it, or the band becomes a thing a reader learns to ignore.
-_BAND_JS: Final[str] = f"""
-(function () {{
-  var band = document.getElementById('kirocrew-stale-band');
-  if (!band) return;
-  var detail = band.querySelector('[data-stale-detail]');
-  function paint() {{
-    var read = window[{WINDOW_GLOBAL!r}] || {{}};
-    var missing = read.missing || [];
-    band.hidden = !read.stale;
-    if (!detail) return;
-    //: NAMED, not just counted. "2 values are from an earlier read" leaves the reader
-    //: scanning the page for which two, and the cells are already marked -- so the band
-    //: says the names and the marks confirm them. Capped at three with the rest
-    //: counted, because a band that grows with the failure stops being a band.
-    var shown = missing.slice(0, 3).join(', ');
-    var rest = missing.length - 3;
-    if (rest > 0) shown += ' and ' + rest + ' more';
-    detail.textContent = missing.length
-      ? shown + (missing.length === 1 ? ' is' : ' are') +
-        ' from an earlier read. Everything else on this page is current.'
-      : 'Some values are from an earlier read. Everything else on this page is current.';
-  }}
-  // Through the prototype, so the refill probe does not count the host's own
-  // listener as the page's.
-  EventTarget.prototype.addEventListener.call(window, {PAGE_EVENT!r}, paint);
-  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', paint);
-  else paint();
-}})();
-"""
-
 
 #: The language a page renders its own words in when the host names none it ships.
 DEFAULT_LOCALE: Final[str] = "en"
@@ -991,12 +1212,12 @@ def read_payload(
     fields: Mapping[str, Any],
     agentic: list[str] | tuple[str, ...] = (),
     seq: int = 0,
-    stale: bool = False,
     missing: list[str] | tuple[str, ...] = (),
     written_at: Mapping[str, str] | None = None,
     locale: object = DEFAULT_LOCALE,
     subject: str = "crewmate",
     last_user_at: object = "",
+    stale_after: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The object the page sees as ``window.kirocrew``.
 
@@ -1008,9 +1229,9 @@ def read_payload(
     describe the same read differently -- which is the bug a reader cannot detect,
     because a page filled once and refilled later looks the same either way.
 
-    ``missing`` is NAMED and not merely counted, because the band names the cells
-    that kept their last value; a count could not say which, and a reader told
-    "something is stale" on a page of twenty numbers has been told nothing.
+    ``missing`` is NAMED and not merely counted, because the bootstrap dims exactly
+    those cells; a count could not say which. No band is drawn for them: a field that
+    does not resolve is reported to the crewmate in its ``[DASHBOARD]`` turn block.
 
     ``written_at`` is when each agentic cell was written, from the record. A page
     that draws a crewmate's JUDGMENT needs it: a judgment is only current if nothing
@@ -1029,18 +1250,26 @@ def read_payload(
     written, which nothing else on the page can see: those messages never pass
     through the page. ``""`` when the host has no stamp to give,
     for the reason ``written_at`` is an empty map rather than an absent key.
+
+    ``stale_after`` is when each written agentic cell goes out of date
+    (``dashboard_agentic.stale_after_map``), the ``custom.latest`` row's spelling. The
+    bootstrap marks a bound element whose time has passed "may be out of date"
+    (:data:`_STALE_LABELS`). ``None`` -- the ``dashboard_stale_fields`` preview off --
+    leaves the key out, so the page gets exactly the read it got before the preview.
     """
-    return {
+    payload: dict[str, Any] = {
         "fields": dict(fields),
         "agentic": sorted(agentic),
         "seq": int(seq),
-        "stale": bool(stale),
         "missing": sorted(missing),
         "written_at": dict(written_at or {}),
         "locale": page_locale(locale),
         "subject": "session" if subject == "session" else "crewmate",
         "last_user_at": last_user_at if isinstance(last_user_at, str) else "",
     }
+    if stale_after is not None:
+        payload["stale_after"] = dict(stale_after)
+    return payload
 
 
 def compose(html: str, read: Mapping[str, Any], title: str = "") -> str:
@@ -1050,29 +1279,30 @@ def compose(html: str, read: Mapping[str, Any], title: str = "") -> str:
 
     1. the host's ``<head>`` -- charset, viewport, no-referrer, :data:`FRAME_CSP`,
        an escaped title and the host stylesheet;
-    2. the stale band, which is host markup above the page;
-    3. the inert data island, then the bootstrap that freezes it onto ``window``
+    2. the inert data island, then the bootstrap that freezes it onto ``window``
        and binds the fields -- both before the page, so the page's first inline
        script already sees its values;
-    4. the page, verbatim, inside ``<body>``;
-    5. the band's script and the readiness beacon, which only a page whose own
-       scripts survived reaches.
+    3. the page, verbatim, inside ``<body>``, which carries the scheme marker the tab's
+       frame puts on its own body (:data:`MODE_ATTRIBUTE`, :data:`OFFLINE_MODE`);
+    4. the readiness beacon, which only a page whose own scripts survived reaches.
+
+    The host draws no markup of its own above the page. A field that did not resolve
+    is the crewmate's to fix and reaches it through its turn block, not the reader.
 
     *html* is assumed VALIDATED. :func:`validate_page` runs where the author or the
     agent is still present to fix a refusal; re-running it on every read would
     refuse a stored page the operator cannot do anything about.
 
-    A read that will not serialize composes an EMPTY one marked stale, rather than
-    failing. The page is the template's work and the data is the host's half of the
-    bargain -- a value this module could not encode must not blank somebody's
-    dashboard, and a stale band over the template's own empty state is the honest
-    rendering of a read that could not be sent.
+    A read that will not serialize composes an EMPTY one rather than failing. The
+    page is the template's work and the data is the host's half of the bargain -- a
+    value this module could not encode must not blank somebody's dashboard, so the
+    template draws its own empty state.
     """
     try:
         blob = json.dumps(read, ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError):
         logger.warning("the dashboard read could not be serialized", exc_info=True)
-        blob = json.dumps(read_payload({}, stale=True))
+        blob = json.dumps(read_payload({}))
     # Re-checked here rather than trusted from the read: a caller that built its own
     # mapping instead of using read_payload must not put an unchecked tag in markup.
     lang = page_locale(read.get("locale") if isinstance(read, Mapping) else None)
@@ -1080,6 +1310,9 @@ def compose(html: str, read: Mapping[str, Any], title: str = "") -> str:
         f'<script type="application/json" id="{_DATA_ELEMENT_ID}">'
         f"{escape_json_for_html(blob)}</script>"
     )
+    # On the probe's last line, so the host lines above the page are the same for every
+    # page: the living-ui preview maps a page's error lines by that count.
+    probe = _REFILL_PROBE_JS + ("" if _OWN_SCRIPT.search(html) else _SCRIPTLESS_REFILL_JS)
     return (
         "<!doctype html>\n"
         f'<html lang="{lang}">\n'
@@ -1091,15 +1324,13 @@ def compose(html: str, read: Mapping[str, Any], title: str = "") -> str:
         f"<title>{_escape_html_text(title or 'Dashboard')}</title>\n"
         f"<style>{_HOST_CSS}</style>\n"
         "</head>\n"
-        "<body>\n"
-        f"{_STALE_BAND}\n"
+        f"{_BODY_OPEN}"
         f"{island}\n"
         # BEFORE the page, so an error in the page's first script is counted.
         f"<script>{_INIT_GUARD_JS}</script>\n"
         f"<script>{_BOOTSTRAP_JS}</script>\n"
-        f"<script>{_REFILL_PROBE_JS}</script>\n"
+        f"<script>{probe}</script>\n"
         f"{html}\n"
-        f"<script>{_BAND_JS}</script>\n"
         f"<script>{_BEACON_JS}</script>\n"
         "</body>\n"
         "</html>\n"
@@ -1148,9 +1379,9 @@ _NOT_BINDING = rf"(?!{BINDING_ATTRIBUTE}\s*=)"
 #:
 #: The opening tag is read the way an HTML tokenizer reads it, not with a ``[^>]`` run:
 #: each attribute value is a whole unit (see :data:`_CELL_VALUE`), so a ``>`` inside a
-#: quoted value is part of the value and does not end the tag early -- which, before this,
-#: corrupted the page when the quoted ``>`` came after the binding attribute and silently
-#: left the cell unfilled when it came before. The tag name and both attribute runs are
+#: quoted value is part of the value and does not end the tag early -- which would
+#: corrupt the page when the quoted ``>`` came after the binding attribute and silently
+#: leave the cell unfilled when it came before. The tag name and both attribute runs are
 #: possessive, and the first binding attribute is committed in an atomic group, so a start
 #: tag that repeats the attribute or never closes is read once rather than researched; and
 #: every run stops at ``<`` as well as ``>``, so the search never scans past the next tag.
@@ -1164,29 +1395,105 @@ _SIMPLE_BINDING_CELL = re.compile(
 )
 
 
+def _js_number(value: float) -> str:
+    """*value* spelled as JS ``String(number)`` spells it (ECMAScript ``Number::toString``).
+
+    The bootstrap reads the island as JSON, so ``3.0`` arrives as the number 3 and shows
+    ``3``, and ``1e-05`` shows ``0.00001``. Python's ``repr`` already gives the shortest
+    round-trip digits JS uses; only the placement of the point and exponent differs.
+    """
+    if math.isnan(value):
+        return "NaN"
+    if math.isinf(value):
+        return "Infinity" if value > 0 else "-Infinity"
+    if value == 0:
+        return "0"
+    sign, digits, raw_exponent = decimal.Decimal(repr(value)).as_tuple()
+    # NaN and the infinities returned above, so the exponent is an int here.
+    exponent = cast(int, raw_exponent)
+    text = "".join(map(str, digits)).rstrip("0")
+    exponent += len(digits) - len(text)
+    k = len(text)
+    n = exponent + k
+    if k <= n <= 21:
+        out = text + "0" * (n - k)
+    elif 0 < n <= 21:
+        out = text[:n] + "." + text[n:]
+    elif -6 < n <= 0:
+        out = "0." + "0" * -n + text
+    else:
+        mantissa = text if k == 1 else text[0] + "." + text[1:]
+        out = f"{mantissa}e{'+' if n - 1 >= 0 else '-'}{abs(n - 1)}"
+    return "-" + out if sign else out
+
+
+def _js_json(value: Any) -> str:
+    """*value* as JS ``JSON.stringify`` spells it after the bootstrap's JSON read."""
+    if isinstance(value, float):
+        return _js_number(value) if math.isfinite(value) else "null"
+    if isinstance(value, Mapping):
+        # A key is spelled as the island spells it: json turns 1 or True into "1"/"true".
+        items = (
+            json.dumps(next(iter(json.loads(json.dumps({key: None})))), ensure_ascii=False)
+            + ":"
+            + _js_json(item)
+            for key, item in value.items()
+        )
+        return "{" + ",".join(items) + "}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(_js_json(item) for item in value) + "]"
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _as_text(value: Any) -> str:
     """A value as the page would show it, matching the bootstrap's own ``text()``.
 
-    Spelled twice because the two run in different languages on the same contract; a
-    test pins them to the same three rules so a page filled here and a page filled by
-    the script cannot disagree about one value.
+    Spelled twice because the two run in different languages on the same contract, so
+    a page filled here and a page filled by the script must agree about one value. No
+    test runs the script's ``text()`` beside this one; a change to either side must
+    update the other by hand. A number is spelled the way JS spells
+    the number the bootstrap parsed, so ``3.0`` reads ``3`` on both pages.
     """
     if value is None:
         return "\u2014"
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, float):
+        return _js_number(value)
     if isinstance(value, (Mapping, list, tuple)):
-        return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+        return _js_json(value)
     return str(value)
+
+
+#: The mark the bootstrap's fill sets on a filled cell of a field the Bot wrote.
+_AGENTIC: Final[str] = "data-dashboard-agentic"
+
+
+#: One run of a start tag after its name, read as :data:`_SIMPLE_BINDING_CELL` reads it:
+#: white space or ``/``, or one attribute with its value.
+_TAG_PART = re.compile(
+    rf"[{_WS}/]++|(?P<name>[^{_WS}/<>=]++)(?:[{_WS}]*+=[{_WS}]*+(?:{_CELL_VALUE}))?+"
+)
+
+
+def _with_agentic_mark(opening: str, tag: str, marked: bool) -> str:
+    """A filled cell's start tag as the bootstrap's ``setAttribute`` / ``removeAttribute``
+    leave it: the page's own ``data-dashboard-agentic`` dropped, the host's added when
+    *marked*. Text between parts is kept as it is."""
+    head, attributes = opening[: len(tag) + 1], opening[len(tag) + 1 : -1]
+    attributes = _TAG_PART.sub(
+        lambda p: "" if (p["name"] or "").translate(_ASCII_LOWER) == _AGENTIC else p.group(0),
+        attributes,
+    )
+    return head + attributes + (f' {_AGENTIC}="true"' if marked else "") + ">"
 
 
 def fill_bindings_as_text(html: str, read: Mapping[str, Any]) -> str:
     """Fill each text binding in *html* with its value, HTML-ESCAPED.
 
     For the page that is served with no script. The bootstrap is what normally fills a
-    binding, so a page mounted without it drew every bound cell EMPTY while its stale
-    band stayed hidden -- an empty page that reads as a current one, which is the one
-    thing this surface must not do.
+    binding, so a page mounted without it drew every bound cell EMPTY -- an empty page
+    that reads as a current one, which is the one thing this surface must not do.
 
     The value is escaped before it is placed, so this path keeps the frame's own
     guarantee that a value can never become markup: it is the same promise the
@@ -1195,21 +1502,89 @@ def fill_bindings_as_text(html: str, read: Mapping[str, Any]) -> str:
     Only a cell with NO nested markup is filled. A binding is a text cell by
     definition, so an element holding tags was never one, and rewriting it would be
     this function guessing at a structure the contract does not describe.
+
+    A cell whose field the read names in ``missing`` keeps its own text and is marked
+    the way the bootstrap marks it (``data-dashboard-missing`` and the "not current"
+    label in the reader's language), so the host CSS dims it here too. As in the
+    bootstrap, ``missing`` wins over a value ``fields`` still carries.
+
+    A filled cell of a field the read names in ``agentic`` carries
+    ``data-dashboard-agentic``, as the bootstrap's fill sets it, so the host CSS marks a
+    value the Bot asserted here too.
     """
     fields = read.get("fields") if isinstance(read, Mapping) else None
     values = fields if isinstance(fields, Mapping) else {}
+    listed = read.get("missing") if isinstance(read, Mapping) else None
+    missing = {n for n in listed if isinstance(n, str)} if isinstance(listed, list) else set()
+    named = read.get("agentic") if isinstance(read, Mapping) else None
+    agentic = {n for n in named if isinstance(n, str)} if isinstance(named, list) else set()
+    locale = read.get("locale") if isinstance(read, Mapping) else None
+    label = _MISSING_LABELS.get(locale if isinstance(locale, str) else "", _MISSING_LABELS["en"])
+    marker = (
+        ' data-dashboard-missing="true" data-dashboard-missing-label="'
+        + _escape_html_text(label).replace('"', "&quot;")
+        + '"'
+    )
+
+    # The out-of-date label the bootstrap's `markStale` would draw (preview
+    # `dashboard_stale_fields`, so only when the read carries `stale_after`), decided at
+    # serve time: a page with no script has no timer, so a reload is what re-checks it.
+    # The age-free words, because the server has no `Intl` to phrase an age in the
+    # reader's language; the attribute value is escaped like any other.
+    out_of_date = _out_of_date_now(read)
+    words = _STALE_LABELS.get(page_locale(read.get("locale")), _STALE_LABELS["en"])
+    mark = (
+        ' data-dashboard-out-of-date="true" data-dashboard-out-of-date-label="'
+        + _escape_html_text(words["plain"]).replace('"', "&quot;")
+        + '"'
+    )
 
     def _fill(m: "re.Match[str]") -> str:
         name = m.group("dq") or m.group("sq") or m.group("bare") or ""
+        if name in missing:
+            return m.group(1)[:-1] + marker + ">" + m.group("body") + m.group("close")
         if name not in values:
             return m.group(0)
-        return m.group(1) + _escape_html_text(_as_text(values[name])) + m.group("close")
+        opening = m.group(1)
+        if name in out_of_date:
+            opening = opening[:-1] + mark + ">"
+        # The bootstrap's agentic mark, which the host CSS underlines: a value the Bot
+        # asserted reads differently from one the log recorded on this path too.
+        opening = _with_agentic_mark(opening, m.group("tag"), name in agentic)
+        return opening + _escape_html_text(_as_text(values[name])) + m.group("close")
 
     return _SIMPLE_BINDING_CELL.sub(_fill, html)
 
 
+def _out_of_date_now(read: Mapping[str, Any]) -> frozenset[str]:
+    """The fields of *read* whose ``stale_after`` has passed, on this host's clock.
+
+    Empty when the read carries no ``stale_after`` (the preview is off). A field named in
+    ``missing`` is left out: its cell already says it is not current. TOTAL.
+    """
+    import time
+    from datetime import datetime
+
+    stale_after = read.get("stale_after")
+    if not isinstance(stale_after, Mapping):
+        return frozenset()
+    missing = set(read.get("missing") or ())
+    now = time.time()
+    out = set()
+    for name, stamp in stale_after.items():
+        if name in missing or not isinstance(stamp, str):
+            continue
+        try:
+            when = datetime.fromisoformat(stamp)
+        except ValueError:
+            continue
+        if when.tzinfo is not None and now >= when.timestamp():
+            out.add(str(name))
+    return frozenset(out)
+
+
 def compose_body(html: str, read: Mapping[str, Any]) -> str:
-    """The body half of :func:`compose`: band, data island, bootstrap, page, band and beacon scripts.
+    """The body half of :func:`compose`: data island, bootstrap, page and beacon script.
 
     For a host that wraps the page in its OWN document -- the dashboard's sandbox
     frame builds the head (theme variables, its CSP, the height reporter) itself, so
@@ -1218,12 +1593,12 @@ def compose_body(html: str, read: Mapping[str, Any]) -> str:
     differently.
     """
     document = compose(html, read)
-    start = document.index("<body>\n") + len("<body>\n")
+    start = document.index(_BODY_OPEN) + len(_BODY_OPEN)
     end = document.rindex("</body>")
     # The host builds the HEAD, so everything this module puts there is dropped by the
     # slice -- including its own stylesheet, which is not decoration: it is what dims a
-    # missing cell, underlines an agentic one and makes the stale band a band rather
-    # than a line of plain text. Prepended rather than handed to the host separately,
+    # missing cell and underlines an agentic one. Prepended rather than handed to the
+    # host separately,
     # so the rules travel with the markup that depends on them and a host cannot
     # compose one without the other. A `<style>` in the body is valid and applies to
     # the whole document.

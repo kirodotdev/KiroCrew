@@ -16,6 +16,8 @@
  * instance. With no hook mounted the drain is a no-op -- there is no buffer.
  */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 let drain: (() => void) | null = null
 
 /** Register the hook's synchronous flush. Returns the unregister function
@@ -30,3 +32,9 @@ export function registerPendingChunkDrain(fn: () => void): () => void {
 export function drainPendingChunks(): void {
   drain?.()
 }
+
+/** Test seam: no drain registered, as at load. */
+export function __resetPendingChunkDrainForTests(): void {
+  drain = null
+}
+registerModuleStateReset(__resetPendingChunkDrainForTests)

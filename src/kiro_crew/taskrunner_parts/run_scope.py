@@ -6,7 +6,7 @@ auto-approve grant (the persisted intent flag and the SafetyOverride scope toget
 tears the run's sessions and shared runtime down on every exit path. New per-run state that
 must be bound at start or released at the end goes here.
 
-Instance fields written: none.
+Instance fields written: ``_run_session_keys``.
 
 Instance fields read: ``_ctx``, ``_sessions``.
 """
@@ -14,23 +14,33 @@ Instance fields read: ``_ctx``, ``_sessions``.
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.execution_context import ExecutionContext, bind_session_execution
 from kiro_crew.safety_override import safety_override
 from kiro_crew.task_models import SESSION_PREFIX, Project, TaskStatus
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.workflow_memory import capture_execution
 
 if TYPE_CHECKING:
+    from kiro_crew.session import SessionManager
     from kiro_crew.taskrunner import TaskRunner
 
 
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
-
-
 _SESSION_PREFIX = SESSION_PREFIX
+
+
+def _register_run_origin(self: TaskRunner, task_id: str, origin: str) -> None:
+    """Record the chat that started run *task_id*, before any turn runs under its keys.
+
+    Every key a run opens is ``_SESSION_PREFIX:<task_id>:...``, so registering the id is
+    registering all of them: the planning turn's ``:decompose`` key resolves to the chat
+    from its first tool call. Each place that makes a run calls this before it binds the
+    run's execution; it is the only writer of ``_run_session_keys``, which
+    ``test_run_origin_is_registered_at_mint`` pins.
+    """
+    if origin:
+        self._run_session_keys[task_id] = origin
 
 
 def _auto_approve_scope(task_id: str) -> str:
@@ -72,43 +82,57 @@ def _reset_incomplete_tasks(run: Project) -> None:
                 task.status = TaskStatus.CANCELLED
 
 
+_CLEANUPS_IN_FLIGHT: dict[tuple[int, str], asyncio.Task[object]] = {}
+
+
 async def _cleanup_run_sessions(self: TaskRunner, run: Project) -> None:
     """Cancel in-flight ops then kill sessions for a specific run only."""
-    prefix = f"{_SESSION_PREFIX}:{run.task_id}:"
-    keys = [k for k in list(self._sessions._sessions) if k.startswith(prefix)]
-    if not keys:
+    cleanup = asyncio.current_task()
+    in_flight = (id(self._sessions), run.task_id)
+    if cleanup is not None:
+        # A driver awaits this under ``shield``, so a cancel ends the driver while
+        # the cleanup goes on; ``release_unexecuted_run_runtime`` waits for it here.
+        _CLEANUPS_IN_FLIGHT[in_flight] = cleanup
+    try:
+        prefix = f"{_SESSION_PREFIX}:{run.task_id}:"
+        keys = [k for k in list(self._sessions._sessions) if k.startswith(prefix)]
+        if not keys:
+            await self._release_run_runtime(run)
+            return
+        logger.info("Cleaning up %d sessions for run %s", len(keys), run.task_id)
+        failed_keys: list[str] = []
+        for key in keys:
+            try:
+                await self._sessions.cancel_current(key)
+            except Exception:
+                logger.debug("cancel_current failed for %s", key, exc_info=True)
+        await asyncio.sleep(0.5)
+        for key in keys:
+            try:
+                self._sessions.release(key)
+            except Exception:
+                # One key that fails to release must not stop the others.
+                pass
+            try:
+                # Cancel cleanup: the run is over, so each step conversation ends and
+                # takes its sub-agent runs with it.
+                await self._sessions.reset(key, ends_conversation=True)
+            except (asyncio.CancelledError, Exception) as exc:
+                logger.warning("reset failed for session %s: %s", key, exc)
+                failed_keys.append(key)
+        if failed_keys:
+            run.error = f"Cancel cleanup failed for {len(failed_keys)} session(s)"
+            logger.warning(
+                "cleanup_run_sessions: %d session(s) failed to reset for %s",
+                len(failed_keys),
+                run.task_id,
+            )
+        # Kill the run's shared AcpRuntime after its per-step sessions are torn
+        # down (one kiro-cli process for the whole run).
         await self._release_run_runtime(run)
-        return
-    logger.info("Cleaning up %d sessions for run %s", len(keys), run.task_id)
-    failed_keys: list[str] = []
-    for key in keys:
-        try:
-            await self._sessions.cancel_current(key)
-        except Exception:
-            logger.debug("cancel_current failed for %s", key, exc_info=True)
-    await asyncio.sleep(0.5)
-    for key in keys:
-        try:
-            self._sessions.release(key)
-        except Exception:
-            pass
-        try:
-            # Cancel cleanup: the run is over, so each step conversation ends and
-            # takes its sub-agent runs with it.
-            await self._sessions.reset(key, ends_conversation=True)
-        except (asyncio.CancelledError, Exception) as exc:
-            logger.warning("reset failed for session %s: %s", key, exc)
-            failed_keys.append(key)
-    if failed_keys:
-        run.error = f"Cancel cleanup failed for {len(failed_keys)} session(s)"
-        logger.warning(
-            "cleanup_run_sessions: %d session(s) failed to reset for %s",
-            len(failed_keys),
-            run.task_id,
-        )
-    # Kill the run's shared AcpRuntime after its per-step sessions are torn
-    # down (one kiro-cli process for the whole run).
-    await self._release_run_runtime(run)
+    finally:
+        if _CLEANUPS_IN_FLIGHT.get(in_flight) is cleanup:
+            del _CLEANUPS_IN_FLIGHT[in_flight]
 
 
 async def _grant_run_trust(self: TaskRunner, run: Project, enabled: bool) -> None:
@@ -155,6 +179,55 @@ async def _release_run_runtime(self: TaskRunner, run: Project) -> None:
         safety_override().deactivate_scope(_auto_approve_scope(run.task_id))
     except Exception:
         logger.debug("deactivate auto-approve scope failed for %s", run.task_id, exc_info=True)
+
+
+async def release_unexecuted_run_runtime(sessions: SessionManager, task_id: str) -> None:
+    """Free the shared runtime a decomposition started, for a run that will not execute.
+
+    ``decompose`` opens its session on ``{prefix}:{task_id}:runtime``, which starts the
+    run's one process; otherwise only an executed run's ``_cleanup_run_sessions`` frees
+    it. Called when planning fails, when a planned run is cancelled, and when a run is
+    deleted. A no-op with nothing registered; the auto-approve grant is not touched.
+    A run cleanup still going on (its driver can end before it) is waited for first,
+    so the process is not killed under its resets. Shielded, so a cancel still
+    propagates while the release finishes.
+    """
+
+    caller = asyncio.current_task()
+
+    async def _release() -> None:
+        cleanup = _CLEANUPS_IN_FLIGHT.get((id(sessions), task_id))
+        if cleanup is not None and cleanup is not caller:
+            await asyncio.wait({cleanup})
+        await sessions.release_subagent_runtime(f"{_SESSION_PREFIX}:{task_id}:runtime")
+
+    try:
+        await asyncio.shield(_release())
+    except Exception:
+        logger.debug("release of an unexecuted run's runtime failed for %s", task_id, exc_info=True)
+
+
+_RELEASES_AFTER_DRIVER: set[asyncio.Task[None]] = set()
+
+
+def release_run_runtime_after(
+    sessions: SessionManager, task_id: str, driver: asyncio.Future[None]
+) -> None:
+    """Release *task_id*'s runtime once its cancelled *driver* and its cleanup have ended.
+
+    A driver that started frees the runtime in its shielded cleanup after resetting its
+    sessions, and a cancel can end the driver while that cleanup goes on, so releasing
+    before the cleanup ends would kill the process under it; this release then finds
+    nothing. A driver cancelled before its cleanup began (before it started, or while
+    ``run`` was still decomposing) never frees it, so this release is the one that does.
+    """
+
+    def _release(_driver: asyncio.Future[None]) -> None:
+        release = asyncio.ensure_future(release_unexecuted_run_runtime(sessions, task_id))
+        _RELEASES_AFTER_DRIVER.add(release)
+        release.add_done_callback(_RELEASES_AFTER_DRIVER.discard)
+
+    driver.add_done_callback(_release)
 
 
 async def _bound_history_key(self: TaskRunner, run: Project, legacy_key: str) -> str:

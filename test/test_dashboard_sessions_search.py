@@ -15,6 +15,7 @@ def _make_app(log: ConversationLog) -> web.Application:
     # handler depends on; adding a new one will raise a clear AttributeError
     # instead of inheriting real DashboardState behavior via __new__.
     from types import SimpleNamespace
+
     state = SimpleNamespace(conversation_log=log)
     app = web.Application()
     app["state"] = state
@@ -80,24 +81,67 @@ class TestSessionsSearchHandler:
         # Inject a title with a credential-like pattern via monkeypatch
         calls = []
 
-        def _fake_redact_creds(text):
-            calls.append(("creds", text))
-            return ("[REDACTED]", [])
+        def _fake_compose(text):
+            # Wraps rather than replaces: search matches the redacted text, so the
+            # query must still be found in it.
+            calls.append(text)
+            return ("[REDACTED] " + text, [], [])
 
-        def _fake_redact_urls(text):
-            calls.append(("urls", text))
-            return (text, [])
-
-        # Patched on `kiro_crew.security`, not on the `handlers` re-exports: the
-        # handler redacts through `security.redact`, which resolves both passes
-        # from security's own globals, so patching the handlers-level names would
-        # not reach it -- and this test's subject is that BOTH passes run
-        # over the title, which is what these two fakes assert.
-        monkeypatch.setattr("kiro_crew.security.redact_credentials", _fake_redact_creds)
-        monkeypatch.setattr("kiro_crew.security.redact_exfiltration_urls", _fake_redact_urls)
+        # Patched on the one composed pass that `security.redact` runs: it finds
+        # credential and outbound-URL spans together, so this one fake standing in
+        # for it is what proves the title goes through both.
+        monkeypatch.setattr("kiro_crew.security.pass_compose.compose", _fake_compose)
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get("/api/sessions/search?q=matches")
             sessions = (await resp.json())["sessions"]
-            assert sessions and sessions[0]["title"] == "[REDACTED]"
-            assert any(c[0] == "creds" for c in calls)
-            assert any(c[0] == "urls" for c in calls)
+            assert sessions and sessions[0]["title"].startswith("[REDACTED] ")
+            assert calls
+
+
+def _cut(snippet: str, marks: list[list[int]]) -> list[str]:
+    units = snippet.encode("utf-16-le")
+    return [units[2 * a : 2 * b].decode("utf-16-le") for a, b in marks]
+
+
+class TestSessionsSearchMarks:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "text, query, expected",
+        [
+            ("we retry the call because the budget is low", "retry budget", ["retry", "budget"]),
+            ("git push --force to main was rejected", "--force", ["--force"]),
+            ("wir mögen die STRASSE nicht, Straße", "strasse", ["STRASSE", "Straße"]),
+            ("修复了内存问题，另外还有泄漏", "内存泄漏", ["内存", "泄漏"]),
+        ],
+    )
+    async def test_a_row_names_the_spans_of_its_snippet_the_query_matched(
+        self, tmp_path, text, query, expected
+    ):
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("alpha", "user", text)
+        async with TestClient(TestServer(_make_app(log))) as client:
+            resp = await client.get("/api/sessions/search", params={"q": query})
+            [row] = (await resp.json())["sessions"]
+        assert _cut(row["snippet"], row.get("marks", [])) == expected
+
+    @pytest.mark.asyncio
+    async def test_a_snippet_the_search_declines_to_mark_says_so_with_an_empty_list(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("alpha", "user", "the x y z run")
+        async with TestClient(TestServer(_make_app(log))) as client:
+            resp = await client.get("/api/sessions/search", params={"q": "x z"})
+            [row] = (await resp.json())["sessions"]
+        # A one-character ASCII term would mark half the excerpt, so the search marks
+        # none; the page then marks nothing instead of falling back to the typed text.
+        assert row["snippet"] == "the x y z run"
+        assert row.get("marks") == []
+
+    @pytest.mark.asyncio
+    async def test_a_cut_snippet_never_marks_its_own_ellipsis(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("alpha", "user", "x" * 120 + " wait... " + "y" * 200)
+        async with TestClient(TestServer(_make_app(log))) as client:
+            resp = await client.get("/api/sessions/search", params={"q": "wait..."})
+            [row] = (await resp.json())["sessions"]
+        assert row["snippet"].startswith("…") and row["snippet"].endswith("…")
+        assert _cut(row["snippet"], row["marks"]) == ["wait..."]

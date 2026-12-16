@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import importlib as _importlib
 import logging
+import math
 import os
 import subprocess  # noqa: F401
 import sys
@@ -50,6 +51,7 @@ from . import ledger as L
 from . import pr_description as D  # noqa: F401
 from . import preflight as PF
 from .archive import Archive
+from .candidate_admission import admit_candidate
 from .contracts import TRACK_BUG, TRACK_PERF, BugGateResult, Proposal, TargetProfile
 from .driver_git import _git
 from .gate import Gate
@@ -137,8 +139,10 @@ class Driver:
         canary_advisory: bool = False,
         direct_commit: bool = False,
         prepush_review: bool = False,
+        candidate_admission: tuple[str, ...] | None = None,
     ):
         self.profile = profile
+        self.candidate_admission = candidate_admission
         # F10 DIRECT-COMMIT MODE (ROADMAP F10; operator opt-in per project). When True, a
         # VERIFIED winner is pushed straight to the operator-authorized feature branch
         # instead of filed as a CR. This deliberately relaxes the push-disabled invariant
@@ -147,7 +151,7 @@ class Driver:
         # protected/shared branch always falls back to the CR path). Default False = the
         # safe draft-CR path. The authorization is re-checked at push time, never assumed.
         self.direct_commit = bool(direct_commit)
-        # F6/F10: require a clean automated reviewer review BEFORE a direct push — an
+        # Require a clean automated reviewer review BEFORE a direct push — an
         # auto-pushed commit gets no human review, so the automated reviewer is its gate
         # (fail-closed: an unavailable/uncertain review BLOCKS the push). Only meaningful
         # with direct_commit on. Default False (no gate) to keep CR-path behavior intact.
@@ -269,14 +273,13 @@ class Driver:
         #: Nothing local can repair that -- the rollback is what was supposed to -- so this
         #: latches and publishing refuses from here on. This flag covers ONE PROCESS; the clone
         #: is also QUARANTINED on disk (`_quarantine_unrolled_clone`), because the refused commit
-        #: outlives the run and the clone is reused. Raised by the GPT review of this branch.
+        #: outlives the run and the clone is reused.
         self._rollback_failed = False
         # Terminal latch for a probe whose sandbox launcher crashed: set (then
         # re-raised) by `_retire_if_unsafe`. Some intermediate layers catch
         # broadly to keep a run alive (per-candidate error containment), so
         # `run()` re-raises this before returning stats — otherwise a run
         # aborted by a safety-probe failure would be recorded as STATUS_DONE.
-        # Raised by the GPT review of this branch.
         self._probe_failure: Exception | None = None
 
     def _retire_if_unsafe(self, stage: str) -> bool:
@@ -666,8 +669,7 @@ class Driver:
                 # Without this the noise-band comparison is hardcoded to minimize, so a
                 # ``maximize`` metric (throughput, hit rate) is judged with an INVERTED
                 # test: a real win reads as noise and a regression reads as a win. The
-                # keeper defaults to "minimize", so a profile that omits a direction
-                # behaves exactly as before.
+                # keeper defaults to "minimize" for a profile that omits a direction.
                 direction=self._metric_direction(),
             )
 
@@ -863,14 +865,18 @@ class Driver:
     def _apply_verdict(self, cycle, base_sha, verdict, archived, fresh_count, gated_sha) -> int:
         if self._publishing_is_halted():
             return 0
+        winner = verdict.winner if verdict.keep else None
+        # Ask before archiving: /progress trusts the row status, so a refused winner is not kept.
+        refused_id = None if winner is None or admit_candidate(self, winner) else winner.cand_id
         # Archive ALL survivors (the whole population is evolutionary memory). The kept
         # winner's diff_ref is reused as the CR's ``diff-ref`` (06_*.md §3.1/§3.2).
         winner_diff_ref = ""
         for prop, status, meas in archived:
+            row_status = L.STATUS_FAILED_VERIFY if prop.cand_id == refused_id else status
             diff_ref = self.archive.save_candidate(
                 cand_id=prop.cand_id,
                 diff=prop.diff,
-                detail={"proposal": prop, "status": status, "measurement": meas},
+                detail={"proposal": prop, "status": row_status, "measurement": meas},
             )
             if verdict.winner is not None and prop.cand_id == verdict.winner.cand_id:
                 winner_diff_ref = diff_ref
@@ -879,7 +885,7 @@ class Driver:
                     "cycle": cycle,
                     "cand_id": prop.cand_id,
                     "commit": "-",
-                    "status": status,
+                    "status": row_status,
                     "tests_pass": True,
                     "reps": self.measurer.reps,
                     "primary_delta": (meas.primary_delta if meas else ""),
@@ -906,12 +912,12 @@ class Driver:
                 # mislabeled the row AND permanently dedup-blocked a transient RH-probe miss.
                 self._record(prop, L.map_perf_discard_to_status(status), status)
 
-        if not verdict.keep or verdict.winner is None:
+        if winner is None:
             self.stats.not_kept += 1
             self.log.info("cycle %d: no keep (%s)", cycle, verdict.reason)
             return fresh_count
-
-        winner = verdict.winner
+        if refused_id is not None:
+            return fresh_count
         self.stats.kept += 1
         self.log.info(
             "cycle %d: KEPT %s (%s) — running REPRODUCE", cycle, winner.cand_id, verdict.reason
@@ -926,8 +932,7 @@ class Driver:
         # enough: ``git push HEAD:refs/heads/<b>`` sends the COMMIT that HEAD points at, and
         # `git apply` + `git add -A` only touch the index — verified against a local bare
         # repo, where a staged-but-uncommitted fix pushed the ORIGINAL file content. So the
-        # fix has to be a commit, not just staged. Raised by review of this branch after a
-        # first attempt that only staged.
+        # fix has to be a commit, not just staged.
         #
         # The commit message needs ``outcome.reproduce``, which only the pipeline produces,
         # so this lands a PLACEHOLDER message and `_finalize_winner_commit` amends it with
@@ -1013,7 +1018,6 @@ class Driver:
                     # commit while its push publishes both. Measured on a real repo: candidate
                     # A refused for a planted `AKIAIOSFODNN7EXAMPLE`, candidate B's scan range
                     # showed the credential = False while its pushed range showed it = True.
-                    # Raised by the GPT review of this branch.
                     self._reset_provisional(pre_sha)
                     self.stats.kept -= 1  # push refused/failed → not a realized outcome
                 else:
@@ -1041,10 +1045,9 @@ class Driver:
             )
             # DELIBERATELY NOT reset here, unlike the bug track's filed path.
             #
-            # Review asked for `_reset_provisional(pre_sha)` after this progress event, because
-            # a filed perf winner stays on the local branch and a LATER cycle's PR therefore
-            # carries it (measured: pushing whole HEAD for PR#2 included cycle 1's `FIX_1`).
-            # The observation is correct, but the remedy would break the perf track's premise:
+            # No `_reset_provisional(pre_sha)` after this progress event, even though a filed
+            # perf winner stays on the local branch and a LATER cycle's PR therefore carries
+            # it. Resetting would break the perf track's premise:
             # this loop is EVOLUTIONARY — "current best == HEAD" is its documented durable state
             # (see the module docstring), `base_sha = self.head_sha()` is re-read every cycle,
             # and every measurement is reported as "Δ vs current best". Resetting would make
@@ -1064,7 +1067,6 @@ class Driver:
             # Recorded as a known limitation instead (see the module spec). It is also latent
             # rather than live: the perf track has never kept a measured win on a real
             # repository, so no perf PR has been filed for a second cycle to contaminate.
-            # Raised by the GPT review of this branch.
         else:
             # Not reproduced / duplicate / draft error → do NOT advance the branch; the
             # ledger already carries the terminal outcome (the pipeline recorded it).
@@ -1091,26 +1093,27 @@ class Driver:
     # ── bug-track keep/draft (M4; 05_improvement_loop_bugfix.md §4) ───────────
 
     def _apply_bug_winner(self, cycle: int, winner: Proposal, bug_res: BugGateResult) -> None:
-        """Accept one bug fix that passed RED ∧ GREEN ∧ STAYGREEN: archive it,
-        commit-on-keep locally, draft a DRAFT-only CR with the correctness narrative,
-        and record ``filed`` in the shared ledger (05_*.md §4.2; 02_arch §3.2).
+        """Archive one bug fix that passed RED ∧ GREEN ∧ STAYGREEN (as ``failed_verify``, and stop,
+        if admission refuses it), commit-on-keep locally, draft a DRAFT-only CR with the correctness
+        narrative, and record ``filed`` in the shared ledger (05_*.md §4.2; 02_arch §3.2).
 
         This is the bug-track analogue of :meth:`_apply_verdict`'s keep path, but the
         CR trigger is the boolean RED/GREEN gate (the doubled-RED flake check is the
         reproduction analogue, §4.1) — there is no second A/B and no noise band."""
         if self._publishing_is_halted():
             return
+        status = KEPT if admit_candidate(self, winner) else L.STATUS_FAILED_VERIFY
         diff_ref = self.archive.save_candidate(
             cand_id=winner.cand_id,
             diff=winner.diff,
-            detail={"proposal": winner, "status": KEPT, "bug_gate": bug_res},
+            detail={"proposal": winner, "status": status, "bug_gate": bug_res},
         )
         self.archive.append_row(
             {
                 "cycle": cycle,
                 "cand_id": winner.cand_id,
                 "commit": "-",
-                "status": KEPT,
+                "status": status,
                 "tests_pass": True,
                 "reps": 0,  # no A/B reps for a bug fix (deterministic boolean gate)
                 "primary_delta": "",  # bug track has no measured delta (§6.1)
@@ -1120,15 +1123,15 @@ class Driver:
                 "metric": f"RED→GREEN→STAYGREEN ({bug_res.reason})",
             }
         )
-        # M5 PIPELINE (bug track): the RED/GREEN gate already verified+reproduced (the
-        # doubled-RED flake check IS the reproduce analogue, 06_*.md §1.1) — so emit the
-        # draft CR with the RED→GREEN correctness narrative (§4.2) via the same pipeline
-        # boundary. The pipeline dedups (defense-in-depth), authors the description, files
-        # the draft, and records the terminal ledger row.
-        # COMMIT first — same reason as the perf track: the recipe pushes this clone's
-        # HEAD, and HEAD is a COMMIT pointer, so a merely-staged fix is invisible to the
-        # draft. Provisional message; amended once the pipeline returns, reset if nothing
-        # was filed.
+        if status != KEPT:
+            return
+        # M5 PIPELINE (bug track): the RED/GREEN gate already verified+reproduced (the doubled-RED
+        # flake check IS the reproduce analogue, 06_*.md §1.1), so emit the draft CR with the
+        # RED→GREEN correctness narrative (§4.2) via the same pipeline boundary. The pipeline dedups
+        # (defense-in-depth), authors the description, files the draft, and records the terminal
+        # ledger row. COMMIT first, as on the perf track: the recipe pushes this clone's
+        # HEAD, and HEAD is a COMMIT pointer, so a merely-staged fix is invisible to the draft.
+        # Provisional message; amended once the pipeline returns, reset if nothing was filed.
         pre_sha = _git(["rev-parse", "HEAD"], self.clone).stdout.strip()
         if not self._commit_bug_winner_provisional(winner):
             self.ledger.record(
@@ -1157,7 +1160,7 @@ class Driver:
             # durable "tested against" provenance a reviewer reads, so recording the fix as its
             # own base is self-referential nonsense. `pre_sha` is the HEAD captured before the
             # commit — the revision the RED→GREEN gate actually ran against. The perf twin
-            # already anchors on its own `base_sha` for the same reason. Raised by the GPT review.
+            # already anchors on its own `base_sha` for the same reason.
             base_anchor=f"{self.branch} @ {pre_sha[:12]}",
         )
         if outcome.filed or outcome.committed_ready:
@@ -1204,7 +1207,7 @@ class Driver:
                     # bug path only increments `kept` inside the SUCCESS arm above (`+= 1` after
                     # a landed push). Decrementing here subtracts from a counter this path never
                     # added to, driving `stats.kept` negative or undercounted in the `/run`
-                    # result. Raised by the GPT review.
+                    # result.
                     self._reset_provisional(pre_sha)
                 return  # _apply_bug_winner returns None (no fresh_count in this scope)
             self.stats.kept += 1
@@ -1242,7 +1245,6 @@ class Driver:
             # verified, reproduced work for a bookkeeping problem — each fix is on a distinct
             # locus and has passed RED x2 -> GREEN -> STAYGREEN independently. Resetting keeps
             # every winner AND keeps each PR to its own change.
-            # Raised by the GPT review of this branch.
             self._reset_provisional(pre_sha)
         else:
             # Roll the PROVISIONAL commit back — it exists only so the draft could push a
@@ -1415,6 +1417,21 @@ class Driver:
 # ── CLI entry point (mirrors autoloop.py --dry-run / loop.py --self-test) ────
 
 
+def _finite_float(raw: str) -> float:
+    """argparse type for a budget cap: any finite float, refusing NaN and infinity.
+
+    The run loop stops on ``used > cap``. Every comparison with NaN is False and
+    nothing exceeds infinity, so a non-finite cap would never stop the run.
+    """
+    try:
+        value = float(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid float value: {raw!r}") from None
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"must be a finite number, got {raw!r}")
+    return value
+
+
 def _build_logger() -> logging.Logger:
     log = logging.getLogger("auto_improvement.driver")
     if not log.handlers:
@@ -1434,16 +1451,21 @@ def main(argv: list[str] | None = None) -> int:
         "--dry-run", action="store_true", help="exercise the full pipeline with a stub profile"
     )
     ap.add_argument("--max-cycles", type=int, default=1000)
-    ap.add_argument("--max-hours", type=float, default=10.0)
-    ap.add_argument("--max-cost", type=float, default=50.0, help="USD budget ceiling (hard stop)")
+    ap.add_argument("--max-hours", type=_finite_float, default=10.0)
+    ap.add_argument(
+        "--max-cost", type=_finite_float, default=50.0, help="USD budget ceiling (hard stop)"
+    )
     ap.add_argument("--quiesce", type=int, default=3, help="stop after N cycles with no keep")
     ap.add_argument("--clone", type=Path, help="path to the push-disabled target clone")
     ap.add_argument("--branch", default="auto_improvement/trunk-base")
     ap.add_argument(
         "--data-dir",
         type=Path,
-        default=Path("/tmp/auto_improvement_run"),
-        help="where the archive/ledger/pr_queue live",
+        default=None,
+        help=(
+            "where the archive/ledger/pr_queue live; a --dry-run without it uses a"
+            " throwaway directory inside its own temporary run root"
+        ),
     )
     args = ap.parse_args(argv if argv is not None else sys.argv[1:])
 
@@ -1478,45 +1500,45 @@ def _run_dry(args, caps: BudgetCaps, log: logging.Logger) -> int:
 
     Builds a real (tiny) git repo so the worktree/commit plumbing exercises real git,
     then runs the driver for one cycle. Mirrors ``autoloop.py --dry-run``."""
+    from .dry_run_root import remove_dry_root
     from .stub_profile import StubProfile
 
     tmp = Path(tempfile.mkdtemp(prefix="auto_improvement_dry_"))
     clone = tmp / "clone"
-    (clone / "src" / "mesh_pkg").mkdir(parents=True)
-    (clone / "src" / "mesh_pkg" / "__init__.py").write_text("# stub package\n")
-    _git(["init", "-q", "-b", "auto_improvement/trunk-base"], clone)
-    _git(["config", "user.email", "dry@example.com"], clone)
-    _git(["config", "user.name", "dry"], clone)
-    _git(["add", "-A"], clone)
-    _git(["commit", "-q", "-m", "stub base"], clone)
-    # disable push the way a profile would (no-op URL); the stub reports disabled.
-    _git(["remote", "add", "origin", "DISABLED_NO_PUSH"], clone)
+    try:
+        (clone / "src" / "mesh_pkg").mkdir(parents=True)
+        (clone / "src" / "mesh_pkg" / "__init__.py").write_text("# stub package\n")
+        _git(["init", "-q", "-b", "auto_improvement/trunk-base"], clone)
+        _git(["config", "user.email", "dry@example.com"], clone)
+        _git(["config", "user.name", "dry"], clone)
+        _git(["add", "-A"], clone)
+        _git(["commit", "-q", "-m", "stub base"], clone)
+        # disable push the way a profile would (no-op URL); the stub reports disabled.
+        _git(["remote", "add", "origin", "DISABLED_NO_PUSH"], clone)
 
-    # Honor --data-dir so the documented flag is live for --dry-run too: the spine
-    # writes its archive/ledger/pr_queue ONLY under this data dir (08_safety §6.3 —
-    # the dedup ledger lives at <data>/state/ledger.jsonl). When the caller did not
-    # pass --data-dir, fall back to a throwaway dir inside the ephemeral run root so
-    # a bare ``--dry-run`` stays self-cleaning. The clone/worktrees always live in the
-    # ephemeral root (never under the persisted data dir).
-    data = args.data_dir if getattr(args, "data_dir", None) else tmp / "data"
-    profile = StubProfile(clone_path=clone, queue_dir=data / "pr_queue")
-    driver = Driver(
-        profile=profile,  # type: ignore[arg-type]  # dev/CLI smoke stub duck-types TargetProfile
-        clone=clone,
-        branch="auto_improvement/trunk-base",
-        archive_root=data / "results",
-        ledger_path=data / "state" / "ledger.jsonl",
-        pr_queue_dir=data / "pr_queue",
-        worktree_root=tmp / "worktrees",
-        caps=caps,
-        logger=log,
-    )
-    stats = driver.run(dry_run=True)
-    print(f"\n[auto-improvement] --dry-run complete: {stats}")
-    print(f"  archive: {data / 'results'}")
-    print(f"  ledger:  {data / 'state' / 'ledger.jsonl'}")
-    print(f"  pr_queue:{data / 'pr_queue'}")
-    return 0
+        # The spine writes its archive/ledger/pr_queue ONLY under the data dir (08_safety
+        # §6.3). --data-dir keeps it; without one it sits in the run root, removed with it.
+        data = args.data_dir if getattr(args, "data_dir", None) else tmp / "data"
+        profile = StubProfile(clone_path=clone, queue_dir=data / "pr_queue")
+        driver = Driver(
+            profile=profile,  # type: ignore[arg-type]  # dev/CLI smoke stub duck-types TargetProfile
+            clone=clone,
+            branch="auto_improvement/trunk-base",
+            archive_root=data / "results",
+            ledger_path=data / "state" / "ledger.jsonl",
+            pr_queue_dir=data / "pr_queue",
+            worktree_root=tmp / "worktrees",
+            caps=caps,
+            logger=log,
+        )
+        stats = driver.run(dry_run=True)
+        print(f"\n[auto-improvement] --dry-run complete: {stats}")
+        print(f"  archive: {data / 'results'}")
+        print(f"  ledger:  {data / 'state' / 'ledger.jsonl'}")
+        print(f"  pr_queue:{data / 'pr_queue'}")
+        return 0
+    finally:
+        remove_dry_root(tmp, clone)
 
 
 # ── the owner family ─────────────────────────────────────────────────────

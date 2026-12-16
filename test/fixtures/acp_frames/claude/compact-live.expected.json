@@ -8,10 +8,12 @@
         }
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
+        "acp": true,
         "http": true,
         "sse": true
       },
@@ -26,15 +28,18 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
+        "status": {},
         "systemPrompt": {
           "mode": {
             "override": {}
           }
-        }
+        },
+        "title": {}
       }
     },
-    "agent_version": "0.93.0",
+    "agent_version": "0.113.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -44,48 +49,34 @@
     "frame": "_auth/status_update",
     "params": {
       "authStatus": {
-        "kind": "external",
-        "label": "AWS Bedrock"
+        "detail": "ANTHROPIC_API_KEY",
+        "kind": "api_key",
+        "label": "Anthropic API key"
       }
     }
   },
   {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "detail": "ANTHROPIC_API_KEY",
+              "kind": "api_key"
+            }
+          },
+          "active": true,
+          "description": "ANTHROPIC_API_KEY",
+          "label": "Anthropic API key"
+        }
+      ],
+      "state": "authenticated"
+    }
+  },
+  {
     "config_options": [
-      {
-        "category": "mode",
-        "currentValue": "auto",
-        "description": "Session permission mode",
-        "id": "mode",
-        "name": "Mode",
-        "options": [
-          {
-            "description": "Always ask before making changes",
-            "name": "Manual",
-            "value": "default"
-          },
-          {
-            "description": "Automatically accept all file edits",
-            "name": "Accept edits",
-            "value": "acceptEdits"
-          },
-          {
-            "description": "Create a plan before making changes",
-            "name": "Plan",
-            "value": "plan"
-          },
-          {
-            "description": "Claude handles permission decisions",
-            "name": "Auto",
-            "value": "auto"
-          },
-          {
-            "description": "Accepts all permissions",
-            "name": "Bypass permissions",
-            "value": "bypassPermissions"
-          }
-        ],
-        "type": "select"
-      },
       {
         "category": "model",
         "currentValue": "",
@@ -130,11 +121,74 @@
         "type": "select"
       },
       {
-        "currentValue": "",
-        "description": "Main-thread agent persona",
-        "id": "agent",
-        "name": "Agent",
-        "options": [],
+        "category": "speed",
+        "currentValue": "off",
+        "description": "Faster responses on supported models",
+        "id": "fast",
+        "name": "Fast mode",
+        "options": [
+          {
+            "name": "Off",
+            "value": "off"
+          },
+          {
+            "name": "On",
+            "value": "on"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "model_config",
+        "currentValue": "off",
+        "description": "Dynamic workflows on every task, at any effort level",
+        "id": "ultracode",
+        "name": "Ultracode",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "auto",
+        "description": "Session permission mode",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Always ask before making changes",
+            "name": "Manual",
+            "value": "default"
+          },
+          {
+            "description": "Automatically accept all file edits",
+            "name": "Accept edits",
+            "value": "acceptEdits"
+          },
+          {
+            "description": "Create a plan before making changes",
+            "name": "Plan",
+            "value": "plan"
+          },
+          {
+            "description": "Claude handles permission decisions",
+            "name": "Auto",
+            "value": "auto"
+          },
+          {
+            "description": "Accepts all permissions",
+            "name": "Bypass permissions",
+            "value": "bypassPermissions"
+          }
+        ],
         "type": "select"
       }
     ],
@@ -159,7 +213,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      28952,
+      31772,
       1000000
     ],
     "usage_cost": null
@@ -169,7 +223,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_bdrk_kacgv3lxyrsycnau2crrdslpnxfrxrqmc2a3biat637u7i22jtea",
+        "message_id": "msg_stub_001",
         "text": "ok"
       }
     ],
@@ -186,7 +240,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      28955,
+      31791,
       1000000
     ],
     "usage_cost": null
@@ -197,19 +251,19 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      28955,
+      31791,
       1000000
     ],
-    "usage_cost": 0.048380099999999995
+    "usage_cost": 0.20398
   },
   {
     "frame": "response",
-    "id": 5,
+    "id": 4,
     "prompt_tokens": [
-      3,
-      4,
-      17462,
-      11486
+      31771,
+      20,
+      0,
+      0
     ],
     "stop_reason": "end_turn"
   },
@@ -219,7 +273,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31164,
+      31799,
       1000000
     ],
     "usage_cost": null
@@ -229,7 +283,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_bdrk_uwivwve2vyqibyjhfylb5ag66wpollrj5mqdds25ordi4m4ee2wq",
+        "message_id": "msg_stub_003",
         "text": "ok"
       }
     ],
@@ -246,19 +300,30 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      31164,
+      31818,
       1000000
     ],
-    "usage_cost": 0.06541725
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      31818,
+      1000000
+    ],
+    "usage_cost": 0.331572
   },
   {
     "frame": "response",
-    "id": 6,
+    "id": 5,
     "prompt_tokens": [
-      3,
-      4,
-      28948,
-      2209
+      31798,
+      20,
+      0,
+      0
     ],
     "stop_reason": "end_turn"
   },
@@ -275,12 +340,6 @@
     ],
     "frame": "session/update",
     "session_update": "tool_call"
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_info_update"
   },
   {
     "action": "update",
@@ -301,9 +360,9 @@
       {
         "kind": "tool_result",
         "tool_call_id": "claude-tool-1",
-        "tool_output": "{\"trigger\": \"manual\", \"preTokens\": 31164, \"postTokens\": 4257, \"durationMs\": 5609}",
-        "tool_output_bytes": 81,
-        "tool_output_digest": "478303b0152a32e33c7a6b495024385ff3830ddd1953cafbc0ec77ebf353e748"
+        "tool_output": "{\"trigger\": \"manual\", \"preTokens\": 31818, \"postTokens\": 2685, \"durationMs\": 66}",
+        "tool_output_bytes": 79,
+        "tool_output_digest": "936ab4b4aaa102396539277517af34a0971c586c534e55f6ca5d20ca901d3d66"
       }
     ],
     "frame": "session/update",
@@ -315,14 +374,14 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      4257,
+      2685,
       1000000
     ],
     "usage_cost": null
   },
   {
     "frame": "response",
-    "id": 7,
+    "id": 6,
     "prompt_tokens": [
       0,
       0,
@@ -337,7 +396,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      25931,
+      14251,
       1000000
     ],
     "usage_cost": null
@@ -347,62 +406,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_bdrk_jir4ndqfr2z454nvwhikly5ilxjzjcfisx6idyttwfk5rhnshcoq",
-        "text": "amber"
+        "message_id": "msg_stub_007",
+        "text": "amber, cobalt"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "amber",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_bdrk_jir4ndqfr2z454nvwhikly5ilxjzjcfisx6idyttwfk5rhnshcoq",
-        "text": ","
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": ",",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_bdrk_jir4ndqfr2z454nvwhikly5ilxjzjcfisx6idyttwfk5rhnshcoq",
-        "text": " cob"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " cob",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_bdrk_jir4ndqfr2z454nvwhikly5ilxjzjcfisx6idyttwfk5rhnshcoq",
-        "text": "alt"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "alt",
+      "text": "amber, cobalt",
       "thinking": false
     }
   },
@@ -412,7 +423,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      25937,
+      14270,
       1000000
     ],
     "usage_cost": null
@@ -423,19 +434,19 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      25937,
+      14270,
       1000000
     ],
-    "usage_cost": 0.1293167
+    "usage_cost": 0.532596
   },
   {
     "frame": "response",
-    "id": 8,
+    "id": 7,
     "prompt_tokens": [
-      3,
-      7,
-      17462,
-      8465
+      14250,
+      20,
+      0,
+      0
     ],
     "stop_reason": "end_turn"
   }

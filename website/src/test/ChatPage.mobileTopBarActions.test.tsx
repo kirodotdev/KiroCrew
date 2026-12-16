@@ -7,7 +7,8 @@
  * props the bar hands them, so each assertion is about what the BAR does:
  *
  *  - Reveal clears the sidebar's auto-hide memory, opens the drawer and asks
- *    the store to reveal the row; Rename opens the shared title editor;
+ *    the store to reveal the row, and is offered only for a session the
+ *    Sessions list draws; Rename opens the shared title editor;
  *  - Auto-title runs one generation at a time, writes the server's title
  *    through the store, and narrates a failure (titled) through the page;
  *  - the editor's open/close and attempt callbacks drive the page's state;
@@ -21,12 +22,22 @@ import { render, screen, fireEvent, act, waitFor, cleanup } from '@testing-libra
 import type { ComponentProps, ReactNode } from 'react'
 
 vi.mock('../pages/chat/ChatHeaderMenu', () => ({
-  ChatHeaderMenu: (p: { onReveal: () => void; onRename: () => void; onAutoTitle: () => void; triggerLabel: ReactNode }) => (
+  ChatHeaderMenu: (p: {
+    onReveal?: () => void
+    onRename: () => void
+    onAutoTitle: () => void
+    triggerLabel: ReactNode
+    memoryMode?: string
+    onPromote?: () => void
+  }) => (
     <div data-testid="header-menu">
       <span data-testid="trigger-label">{p.triggerLabel}</span>
-      <button type="button" onClick={p.onReveal}>reveal</button>
+      {p.onReveal && <button type="button" onClick={p.onReveal}>reveal</button>}
       <button type="button" onClick={p.onRename}>rename</button>
       <button type="button" onClick={p.onAutoTitle}>auto-title</button>
+      {(p.memoryMode === 'incognito' || p.memoryMode === 'temporary') && p.onPromote && (
+        <button type="button" onClick={p.onPromote}>Keep this chat</button>
+      )}
     </div>
   ),
 }))
@@ -54,11 +65,24 @@ vi.mock('../api/client', async (importOriginal) => {
   return { ...actual, api: { ...actual.api, ...apiMock } }
 })
 
+// Milestones off in this file: the bar's own controls are under test.
+vi.mock('../components/milestones/useMilestones', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../components/milestones/useMilestones')>(),
+  useMilestones: () => ({ data: undefined }),
+}))
+
 import MobileTopBar from '../pages/chat/page/MobileTopBar'
 import { i18nT } from '../i18n/t'
 import { requestSlotReveal } from '../store/chatSlice'
+import { crewModeView, mateThreadsHidingSessions } from '../lib/crewMode'
 import { sseSlotTitle } from '../store/dashboardSlice'
 import type { ChatSlot } from '../types'
+
+// Placeholder Slack thread timestamps (the link builder needs ``\d{10}.\d{6}``);
+// expected permalinks are built from them, never written out.
+const TS2 = '1700000000.000002'
+const threadUrl = (channel: string, ts: string) =>
+  `https://slack.com/archives/${channel}/p${ts.replace('.', '')}`
 
 type Props = ComponentProps<typeof MobileTopBar>
 
@@ -94,6 +118,8 @@ function props(over: Partial<Props> = {}): Props {
     enterSplit: vi.fn(),
     mobileNewSessionItem: undefined,
     dispatch: vi.fn() as never,
+    onOpenSearch: vi.fn(),
+    personSlots: [{ key: 'slot-a', title: 'Release notes' } as ChatSlot],
     ...over,
   }
 }
@@ -110,7 +136,7 @@ beforeEach(() => {
   document.body.append(slot, trail)
   apiMock.generateTitle.mockReset()
 })
-afterEach(() => { cleanup(); slot.remove(); trail.remove() })
+afterEach(() => { cleanup(); slot.remove(); trail.remove(); vi.restoreAllMocks() })
 
 describe('leading cell', () => {
   it('renders the toggle then the title into the slot, marking an incognito session', () => {
@@ -166,6 +192,22 @@ describe('session menu actions', () => {
     expect(p.dispatch).toHaveBeenCalledWith(requestSlotReveal('slot-a'))
   })
 
+  it("offers no reveal for a Bot's session the Sessions list leaves out, and reveals it once listed", () => {
+    // The list's own filter (`crewModeView`, which `personChatPageSlots` applies).
+    const bot = { key: 'bot-1', mode: 'member' } as ChatSlot
+    const session = { key: 'slot-a', title: 'Release notes', mate_root: 'bot-1' } as ChatSlot
+    const rows = (store: ChatSlot[]) => crewModeView([session], false, mateThreadsHidingSessions(store), 'slot-a')
+    const { rerender } = render(<MobileTopBar {...props({ currentSlot: session, personSlots: rows([bot, session]) })} />)
+    expect(screen.getByTestId('header-menu')).toBeInTheDocument()
+    expect(screen.queryByText('reveal')).toBeNull()
+    // Show Bot sessions in Sessions on: the session has its row, so reveal lands on it.
+    const p = props({ currentSlot: session, personSlots: rows([{ ...bot, bot_sessions_listed: true }, session]) })
+    rerender(<MobileTopBar {...p} />)
+    fireEvent.click(screen.getByText('reveal'))
+    expect(p.openSidebar).toHaveBeenCalledTimes(1)
+    expect(p.dispatch).toHaveBeenCalledWith(requestSlotReveal('slot-a'))
+  })
+
   it('rename opens the shared title editor for the active session', () => {
     const p = props()
     render(<MobileTopBar {...p} />)
@@ -206,6 +248,30 @@ describe('session menu actions', () => {
     expect((p.setEditingTitleSlot as ReturnType<typeof vi.fn>).mock.calls).toEqual([[null], ['slot-a']])
     expect(p.setActionError).toHaveBeenCalledWith(null)
   })
+
+  it('offers promotion for an incognito session and calls the page handler', () => {
+    const onPromote = vi.fn()
+    const p = props({
+      currentSlot: { key: 'slot-a', memory_mode: 'incognito' } as ChatSlot,
+      onPromote,
+    })
+    render(<MobileTopBar {...p} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep this chat' }))
+
+    expect(onPromote).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not offer promotion for a persistent session', () => {
+    const onPromote = vi.fn()
+    const p = props({
+      currentSlot: { key: 'slot-a', memory_mode: 'persistent' } as ChatSlot,
+      onPromote,
+    })
+    render(<MobileTopBar {...p} />)
+
+    expect(screen.queryByRole('button', { name: 'Keep this chat' })).toBeNull()
+  })
 })
 
 describe('trailing ⋯ menu', () => {
@@ -224,6 +290,29 @@ describe('trailing ⋯ menu', () => {
     expect(p.enterSplit).toHaveBeenCalledWith('slot-a')
   })
 
+  it("opens the chat's history search from a Search row", async () => {
+    const p = props()
+    render(<MobileTopBar {...p} />)
+    await openMore()
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Search' }))
+    expect(p.onOpenSearch).toHaveBeenCalledTimes(1)
+  })
+
+  it('enters split view with the new pane below', async () => {
+    const p = props()
+    render(<MobileTopBar {...p} />)
+    await openMore()
+    fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('components.chatPane.split_down') }))
+    expect(p.enterSplit).toHaveBeenCalledWith('slot-a', 'down')
+  })
+
+  it('offers no Split down row while split view is already open', async () => {
+    render(<MobileTopBar {...props({ splitMode: true })} />)
+    await openMore()
+    await screen.findAllByRole('menuitem')
+    expect(screen.queryByRole('menuitem', { name: i18nT('components.chatPane.split_down') })).toBeNull()
+  })
+
   it('focuses the popped-out window, hides an open activity panel row, and returns to the split', async () => {
     const p = props({ activePoppedOut: true, activityOpen: true, splitAnchorForActive: 'slot-z' })
     render(<MobileTopBar {...p} />)
@@ -233,6 +322,8 @@ describe('trailing ⋯ menu', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('pages.chatPage.focus_popped_out_window') }))
     expect(p.focusActivePopout).toHaveBeenCalledWith('slot-a')
     await openMore()
+    // Returning to an existing split restores its saved layout, so no direction is offered.
+    expect(screen.queryByRole('menuitem', { name: i18nT('components.chatPane.split_down') })).toBeNull()
     fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('pages.chatPage.return_to_split_view') }))
     expect(p.enterSplit).toHaveBeenCalledWith('slot-z')
   })
@@ -249,10 +340,47 @@ describe('trailing ⋯ menu', () => {
     expect(rows[0].textContent).toBe('cut-row')
   })
 
+  it('offers the Slack link the phone draws no session header for', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const threadName = i18nT('components.codeChannelBadge.thread_open')
+    // A session started in a Slack thread: its thread, from the origin ids.
+    const born = { key: 'slot-a', title: 'Release notes', slack_linked: false, slack_origin_channel: 'C0ORIGIN1', slack_origin_thread_ts: '1700000000.000002' } as ChatSlot
+    const { unmount } = render(<MobileTopBar {...props({ currentSlot: born })} />)
+    await openMore()
+    fireEvent.click(await screen.findByRole('menuitem', { name: threadName }))
+    expect(open).toHaveBeenCalledWith(threadUrl('C0ORIGIN1', TS2), '_blank', 'noopener,noreferrer')
+    unmount()
+    // A code channel's session: the channel's own link, not a thread's.
+    const bound = {
+      key: 'slot-a', title: 'Release notes', slack_linked: true, slack_channel: 'C0CODE1', slack_thread_ts: '1700000000.000002',
+      code_channel: { channel_name: 'fix-it', status: 'active', web_url: 'https://slack.com/app_redirect?channel=C0CODE1&team=T0TEAM1' },
+    } as ChatSlot
+    const second = render(<MobileTopBar {...props({ currentSlot: bound })} />)
+    await openMore()
+    expect(screen.queryByRole('menuitem', { name: threadName })).toBeNull()
+    fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('components.codeChannelBadge.open_named', { channel: '#fix-it' }) }))
+    expect(open).toHaveBeenLastCalledWith('https://slack.com/app_redirect?channel=C0CODE1&team=T0TEAM1', '_blank', 'noopener,noreferrer')
+    second.unmount()
+    // No row for: malformed thread ids; a session still pending its code-channel
+    // lookup; a code channel whose link is malformed (no fallback to the
+    // thread, as the desktop header shows no thread link for it either).
+    for (const s of [
+      { ...born, slack_origin_thread_ts: 'javascript:1' },
+      { ...born, code_channel_pending: true },
+      { ...bound, code_channel: { ...bound.code_channel!, web_url: 'https://evil.example/?channel=C0CODE1' } },
+    ] as ChatSlot[]) {
+      const r = render(<MobileTopBar {...props({ currentSlot: s })} />)
+      await openMore()
+      expect(screen.queryByTestId('mobile-topbar-slack-link')).toBeNull()
+      r.unmount()
+    }
+  })
+
   it('offers no split row when the split feature is off, and enters split for the anchor itself', async () => {
     const { unmount } = render(<MobileTopBar {...props({ splitFeatureEnabled: false })} />)
     await openMore()
     expect(screen.queryByRole('menuitem', { name: i18nT('pages.chatPage.enter_split_view') })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: i18nT('components.chatPane.split_down') })).toBeNull()
     unmount()
     const p = props({ splitAnchorForActive: 'slot-a', activeIsSplitAnchor: true })
     render(<MobileTopBar {...p} />)

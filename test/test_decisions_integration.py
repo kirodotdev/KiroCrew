@@ -28,13 +28,14 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import time
 
 import pytest
+from test_decisions_points import _record_select_waits
 
 from kiro_crew import decisions as core
 from kiro_crew.decisions.points import skills_select as sel
 from kiro_crew.decisions.types import Answer
+from kiro_crew.testing.wait import async_wait_until
 
 BASELINE = "matcher"
 WIDENED = "unrelated"
@@ -307,17 +308,15 @@ async def test_an_expired_budget_keeps_the_baseline_and_leaves_no_task(
         return _answers(WIDENED)  # pragma: no cover - the sleep is cancelled
 
     monkeypatch.setattr(core, "decide", _slow)
+    waits = _record_select_waits(monkeypatch, lambda: observed.get("started"))
     builder = _builder(tmp_path, tree)
 
-    started = time.monotonic()
     message = await _message(builder)
-    waited = time.monotonic() - started
 
     assert _bodies(message) == [BASELINE]
-    assert waited < 10, "the message must not wait past the point's own budget"
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and not observed.get("cancelled"):
-        await asyncio.sleep(0.02)
+    # The fixture's budget is the 0.5s floor; the message waits for it exactly once.
+    assert waits == [sel.MIN_WAIT_SECS], f"the message waited {waits}, not the point's budget"
+    await async_wait_until(lambda: observed.get("cancelled"), describe=lambda: observed)
     assert observed == {"started": True, "cancelled": True}
     ours = [
         task
@@ -344,9 +343,7 @@ def test_a_builder_with_no_loop_keeps_the_baseline(tmp_path, tree, enabled, monk
     assert decide.calls == []
 
 
-# ---------------------------------------------------------------------------
 # The prior turns: read from the session's own transcript, on this thread
-# ---------------------------------------------------------------------------
 
 
 def _transcript(tmp_path, *rows):

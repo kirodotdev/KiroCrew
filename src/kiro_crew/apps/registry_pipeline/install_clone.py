@@ -4,7 +4,8 @@
 its result, refusals included, and restores the same-origin checkout itself when the
 build is interrupted. ``_clone_build_app_locked`` clones or pulls, refuses a checkout
 whose ``app.json`` names another app (``_refuse_identity_mismatch``) or that the
-admission policy rejects, runs the facade's build step, and puts a same-origin
+admission policy rejects, refuses an update to a version older than the installed
+one (``_downgrade_refusal``), runs the facade's build step, and puts a same-origin
 previous checkout back when the build fails. The streamed refusal lines name the
 run's verb (``_refusal_line``), and ``_report_retained_stale_checkouts`` reports the
 move-asides the install's exits leave retained.
@@ -21,6 +22,7 @@ from typing import Any, Literal
 from kiro_crew.apps.admission import app_admission_denied
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.registry_pipeline import _FACADE, _facade
+from kiro_crew.apps.registry_pipeline.catalog import _version_newer, get_app
 from kiro_crew.apps.registry_pipeline.checkout import (
     _git_clone_or_pull,
     _resolved_clone_commit,
@@ -42,6 +44,7 @@ from kiro_crew.apps.registry_pipeline.recovery import (
     app_source_dir,
 )
 from kiro_crew.sel import sel
+from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(_FACADE)
 
@@ -63,6 +66,28 @@ _REFUSAL_LINES: dict[str, str] = {
 }
 
 
+def _downgrade_refusal(app_name: str, incoming_version: str) -> str | None:
+    """The refusal for replacing *app_name* with an older *incoming_version*, else None.
+
+    A registry update runs whatever version the catalog row resolves to, and an
+    older one would run its code over data the installed version may have
+    migrated. Only two whole version strings are compared (``_version_newer``),
+    so a record or manifest whose version cannot be read is never refused, and a
+    fresh install, which has no record, never is either.
+    """
+    record = get_app(app_name)
+    if not record:
+        return None
+    installed_version = str(record.get("version", "") or "")
+    if not _version_newer(installed_version, incoming_version):
+        return None
+    return (
+        f"{app_name} v{incoming_version} is older than the installed "
+        f"v{installed_version}. Keep using v{installed_version} until the store "
+        "lists a newer version."
+    )
+
+
 def _refusal_line(verb: _InstallVerb, reason: object) -> str:
     """The streamed line that refuses a *verb* attempt for *reason*."""
     return _REFUSAL_LINES[verb].format(reason=reason)
@@ -75,6 +100,7 @@ async def _refuse_identity_mismatch(
     clone_root: Path,
     log_lines: list[str],
     *,
+    git_url: str,
     created_this_run: bool,
     pre_pull_commit: str = "",
     manifest_relpath: str = "app.json",
@@ -99,6 +125,10 @@ async def _refuse_identity_mismatch(
     pre-pull commit plus a manifest restore from HEAD, both edit-preserving):
     left at the renamed manifest, the prefetch would re-read it and re-reject
     every retry before a fixed remote could ever be pulled.
+
+    *git_url* is the credential-free URL *clone_root* was cloned or pulled from,
+    which the rollback's git commands are pinned to; *repo* only names the source
+    in the audit record.
 
     *appeared_layout* is given by the POST-SCRIPT caller only -- the package
     directory and the layout snapshot taken before ``setup.onInstall`` -- and
@@ -126,6 +156,7 @@ async def _refuse_identity_mismatch(
             app_source,
             clone_root,
             log_lines,
+            git_url=git_url,
             layout_before=layout_before,
             checkout_preexisted=not created_this_run,
             pre_pull_commit=pre_pull_commit,
@@ -138,6 +169,7 @@ async def _refuse_identity_mismatch(
             entry_name,
             clone_root,
             log_lines,
+            git_url=git_url,
             checkout_preexisted=not created_this_run,
             pre_pull_commit=pre_pull_commit,
             manifest_relpath=manifest_relpath,
@@ -341,7 +373,7 @@ async def _clone_build_app_locked(
         restorable_stale = []
     # Captured BEFORE the clone so a refusal below can tell a checkout this run
     # created (delete: no residue) from a pre-existing app workspace (preserve).
-    checkout_preexisted = (pkg_dir / ".git").is_dir()
+    checkout_preexisted = await asyncio.to_thread((pkg_dir / ".git").is_dir)
     # And the pre-pull commit, so an admission rejection can ROLL BACK a
     # pre-existing checkout: the prefetch prefers the local checkout, so a
     # checkout left sitting at a policy-rejected commit would make every retry
@@ -403,7 +435,9 @@ async def _clone_build_app_locked(
         app_source = contained
     cloned_manifest: dict[str, Any] | None = None
     try:
-        parsed = json.loads(await asyncio.to_thread((app_source / "app.json").read_text, "utf-8"))
+        parsed = loads_user_json(
+            await asyncio.to_thread((app_source / "app.json").read_text, "utf-8")
+        )
         if isinstance(parsed, dict):
             cloned_manifest = parsed
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
@@ -416,6 +450,7 @@ async def _clone_build_app_locked(
             entry_repo or git_url,
             pkg_dir,
             log_lines,
+            git_url=git_url,
             created_this_run=not checkout_preexisted,
             pre_pull_commit=pre_pull_commit,
             manifest_relpath=manifest_rel,
@@ -436,11 +471,19 @@ async def _clone_build_app_locked(
     # `AppManifest.from_json_file(...).to_dict()`), so a second, differently
     # normalized reading of these bytes is exactly the disagreement to avoid.
     cloned_app_manifest = AppManifest.from_dict(cloned_manifest)
-    denied = app_admission_denied(
-        app_name,
-        manifest=cloned_app_manifest,
-        action="install_from_registry",
-    )
+    # A lifecycle timeout `int()` cannot read is refused here too, before the build
+    # or `onInstall`: the cloned manifest can differ from the prefetch.
+    setup_errors = cloned_app_manifest.setup.validate()
+    denied: str | None
+    if setup_errors:
+        denied = f"invalid app.json: {'; '.join(setup_errors)}"
+    else:
+        denied = await asyncio.to_thread(
+            app_admission_denied,
+            app_name,
+            manifest=cloned_app_manifest,
+            action="install_from_registry",
+        )
     if denied:
         log_lines.append(_refusal_line(verb, f"blocked by admission policy: {denied}"))
         try:
@@ -458,6 +501,7 @@ async def _clone_build_app_locked(
             app_name,
             pkg_dir,
             log_lines,
+            git_url=git_url,
             checkout_preexisted=checkout_preexisted,
             pre_pull_commit=pre_pull_commit,
             manifest_relpath=manifest_rel,
@@ -469,6 +513,35 @@ async def _clone_build_app_locked(
             "name": app_name,
             "error": f"blocked by admission policy: {denied}",
         }
+
+    # DOWNGRADE GATE -- before the build too, so an older tree's build steps and
+    # `onInstall` never run, and with the admission gate's cleanup, so the
+    # checkout stays at the installed commit.
+    downgrade = await asyncio.to_thread(_downgrade_refusal, app_name, cloned_app_manifest.version)
+    if downgrade is not None:
+        log_lines.append(_refusal_line(verb, downgrade))
+        try:
+            sel().log_api_access(
+                caller="app_install_from_registry",
+                operation="update_downgrade",
+                outcome="rejected",
+                resources=f"name={app_name!r}",
+                error=downgrade,
+            )
+        except Exception as exc:  # an audit failure must never mask the refusal
+            logger.debug("SEL audit failed for %s downgrade refusal: %s", app_name, exc)
+        await _unpoison_rejected_checkout(
+            app_name,
+            pkg_dir,
+            log_lines,
+            git_url=git_url,
+            checkout_preexisted=checkout_preexisted,
+            pre_pull_commit=pre_pull_commit,
+            manifest_relpath=manifest_rel,
+            manifest_snapshot=pre_update_manifest,
+            restore_from=_restorable_or_none(pending_cleanup, restorable_stale),
+        )
+        return {"ok": False, "name": app_name, "error": downgrade, "code": "would_downgrade"}
 
     # Build in the directory that actually HOLDS the package, not the clone root.
     #
@@ -550,7 +623,7 @@ async def _clone_build_app_locked(
                     f"retained at: {stale_path}"
                 )
                 continue
-            if stale_path.exists():
+            if await asyncio.to_thread(stale_path.exists):
                 await _rmtree_force_settled(pkg_dir)
                 try:
                     await asyncio.to_thread(stale_path.rename, pkg_dir)

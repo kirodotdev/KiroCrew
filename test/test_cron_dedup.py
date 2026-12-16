@@ -32,6 +32,7 @@ def _make_gateway():
     gw._owner_id = "U000"
     gw.subagent_mgr = None
     gw._cron_injecting = {}
+    gw._cron_runs_holding = set()
     gw._no_crons = False
     gw.sessions.get_or_create = AsyncMock(return_value=(MagicMock(), True, False))
     gw.sessions.release = MagicMock()
@@ -178,8 +179,12 @@ class TestCronDedup:
         _run_callback(gw, job, stream_result="error: token expired")
         assert gw.dashboard_state.notify.called
         title = gw.dashboard_state.notify.call_args.args[1]
-        assert "🔇" in title
+        assert title.startswith("Cron: ") and "(dup #" in title
         assert "dup #1" in title
+        # It carries the stored result unchanged, so it names that result.
+        assert job.last_result_ts > 0
+        meta = gw.dashboard_state.notify.call_args.kwargs["meta"]
+        assert meta["result_ts"] == job.last_result_ts
 
     def test_different_result_resets_dedup(self) -> None:
         gw = _make_gateway()
@@ -236,7 +241,7 @@ class TestCronDedup:
         _run_callback(gw, job, stream_result="error: token expired")
         gw.slack.post_blocks.assert_not_called()
 
-        # Simulate 24h passing
+        # Third run, just past the 24h window.
         job.last_posted_at -= 86401
         gw.slack.post_blocks.reset_mock()
         import time
@@ -244,17 +249,16 @@ class TestCronDedup:
         before = time.time()
         _run_callback(gw, job, stream_result="error: token expired")
         gw.slack.post_blocks.assert_called_once()
-        # Verify reminder prefix in the posted text
         posted_text = gw.slack.post_blocks.call_args
-        assert "⚠️" in str(posted_text)
+        assert "Warning: " in str(posted_text)
+        # Its bell note carries the rewritten text, so it names no stored result.
+        assert "result_ts" not in gw.dashboard_state.notify.call_args.kwargs["meta"]
         # Dedup state should reset after successful reminder delivery
         assert job.consecutive_dupes == 0
         assert job.last_posted_at >= before
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Failure dedup
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 def _run_callback_raising(gw, job, exc):
@@ -303,7 +307,6 @@ class TestCronFailureDedup:
         gw.slack.post_message = AsyncMock()
         job = _make_job()
         _run_callback_raising(gw, job, RuntimeError("boom"))
-        # First failure always posts to Slack
         assert gw.slack.post_message.await_count == 1
         # The framework-level failure DM names the machine hostname so
         # multi-gateway setups can tell which machine's session failed.
@@ -324,11 +327,14 @@ class TestCronFailureDedup:
         _run_callback_raising(gw, job, exc)
         assert gw.slack.post_message.await_count == 1  # no new Slack post
         assert job.consecutive_failures == 2
-        # Dashboard still gets notified (with dup marker)
-        dup_calls = [
-            c for c in gw.dashboard_state.notify.call_args_list if "dup failure" in str(c)
+        # The bell still records it (with dup marker), with no sound for a repeat
+        dup_notes = [
+            c.args[0]
+            for c in gw.dashboard_state.notification_bus.push.call_args_list
+            if "dup failure" in c.args[0].title
         ]
-        assert dup_calls, "Expected a dup failure dashboard notification"
+        assert dup_notes, "Expected a dup failure dashboard notification"
+        assert [(n.no_sound, n.priority) for n in dup_notes] == [(True, None)]
 
     def test_different_failure_re_alerts(self) -> None:
         gw = _make_gateway()
@@ -356,7 +362,6 @@ class TestCronFailureDedup:
         assert job.consecutive_failures == 2
         job.last_failure_at -= 3601
         _run_callback_raising(gw, job, exc)
-        # Re-alerted after window expired
         assert gw.slack.post_message.await_count == 2
         # Counter continues from the suppressed count (3) and the re-alert message
         # should reflect the persistent-failure variant.
@@ -373,7 +378,6 @@ class TestCronFailureDedup:
         job = _make_job()
         _run_callback_raising(gw, job, RuntimeError("boom"))
         assert job.last_failure_hash != ""
-        # Successful run clears failure dedup state
         _run_callback(gw, job, stream_result="recovered")
         assert job.last_failure_hash == ""
         assert job.consecutive_failures == 0
@@ -416,11 +420,8 @@ class TestCronFailureDedup:
 class TestCronDeliveryFailureAutoPause:
     """Delivery-path failures feed the single failure accountant.
 
-    The turn-level ``except`` in the gateway's cron delivery path must route
-    the counter through ``CronJob.record_failure()`` so a job that fails by
-    raising reaches the auto-pause threshold like every other failure path,
-    and so a count accumulated by another writer (gate verdict, timeout)
-    survives a later raise instead of being reset to 1.
+    The delivery path's ``except`` goes through ``CronJob.record_failure()``, so a
+    count from another writer (gate verdict, timeout) survives a later raise.
     """
 
     def test_repeated_identical_delivery_exceptions_auto_pause(self) -> None:
@@ -615,9 +616,7 @@ class TestCronFailurePersistence:
         assert j.consecutive_failures == 0
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Silent flag respected on failure
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 class TestCronFailureRespectsSilent:
@@ -650,7 +649,7 @@ class TestCronFailureRespectsSilent:
         assert job.consecutive_failures == 2
 
     def test_non_silent_first_failure_still_rings_dashboard(self) -> None:
-        # Regression: the silent guard must not suppress the bell for normal crons.
+        # The silent guard must not suppress the bell for normal crons.
         gw = _make_gateway()
         gw.slack.post_message = AsyncMock()
         job = _make_job(silent=False)
@@ -658,7 +657,7 @@ class TestCronFailureRespectsSilent:
         gw.slack.post_message.assert_awaited_once()
         alert_calls = [
             c for c in gw.dashboard_state.notify.call_args_list
-            if "❌ Job failed" in str(c)
+            if "Error: Job failed" in str(c)
         ]
         assert alert_calls, "Non-silent cron failure must still ring the dashboard bell"
 

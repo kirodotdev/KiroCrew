@@ -11,15 +11,15 @@ conversion so both prompt paths share one implementation:
 * :meth:`kiro_crew.acp.client.AcpClient._send_prompt` -- the direct-client path.
 
 Keeping one builder matters: both paths need the same path-to-image
-conversion, so a single implementation stops any channel from shipping a
-filesystem path to the model as text.
+conversion, so a single implementation stops any channel from shipping an
+image to the model as a bare path it cannot see.
 
 Wire shape (per docs/reference/kiro-cli/acp.md):
 
 .. code-block:: json
 
     {"sessionId": "...", "prompt": [
-        {"type": "text",  "text": "look at this [image: shot.png]"},
+        {"type": "text",  "text": "look at this [image: shot.png] /tmp/shot.png"},
         {"type": "image", "data": "<base64>", "mimeType": "image/png"}
     ]}
 """
@@ -27,13 +27,17 @@ Wire shape (per docs/reference/kiro-cli/acp.md):
 from __future__ import annotations
 
 import base64
+import bisect
 import hashlib
 import json
 import logging
 import os
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
+from kiro_crew import model_registry
+from kiro_crew.acp.sheet_digest import sheet_digests
 from kiro_crew.hooks import (
     is_unc_shape,
     safe_read_file_bytes,
@@ -49,10 +53,15 @@ from kiro_crew.hooks import (
 # kiro_crew.acp. The pattern names are re-exported because this module and
 # its tests are where they have always been read from.
 from kiro_crew.image_refs import (  # noqa: F401 -- re-exported, see comment
+    _MASKED,
+    _MAX_PATH_SCAN_CHARS,
     _PATH_RE,
     _POSIX_PATH_RE,
     _WINDOWS_PATH_RE,
     STRIPPED_IMAGE_MARKER,
+    last_token_path_start,
+    mask_literal_spans,
+    mask_user_literal_text,
     strip_image_refs,
 )
 
@@ -67,6 +76,7 @@ from kiro_crew.imaging import (  # noqa: F401 -- constants re-exported, see comm
 )
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
 from kiro_crew.platform_compat import is_link_or_junction
+from kiro_crew.prompt_segments import SOURCE_USER, segments_of
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +119,132 @@ IMAGE_SIZE_NOTE = "[image not attached: image size limit]"
 #: ``promptCapabilities.image``, so the picture is never sent and never taken
 #: as seen.
 IMAGE_UNSUPPORTED_NOTE = "[image not attached: this agent does not accept images]"
+#: Written after a readable picture's path when the selected MODEL cannot read
+#: images even though the harness can carry them (Amazon Ergo). The harness's
+#: handshake flag alone would send a block the model rejects.
+IMAGE_MODEL_UNSUPPORTED_NOTE = "[image not attached: this model does not accept images]"
+#: Written after a picture's path when the session's conversation already holds
+#: the same bytes, so the model knows it has the picture without a second copy.
+ALREADY_SENT_NOTE = "[image not attached: already sent earlier in this conversation]"
+
+#: Distinct pictures one session's record holds. It bounds what the record
+#: retains, not what a conversation may be sent: what a conversation's replayed
+#: history may carry in total is the backend's contract, not this builder's. A
+#: picture committed past the bound reached the conversation but gets no row, so
+#: naming it again inlines it again, as it would with no record; each commit that
+#: leaves digests out logs how many, and a held digest is never evicted to make
+#: room. A hundred replayed pictures are about 160,000 tokens of every request,
+#: so a conversation that reaches this is near its window already.
+MAX_RECORDED_IMAGES = 100
+
+
+class SentImageLedger:
+    """The pictures one ACP session's conversation already holds, by the sha256
+    of their file bytes.
+
+    The backend keeps every image block a session was sent and replays it on
+    every later turn, so inlining the same bytes again only grows each request.
+    Text that recurs every cycle (a work-ledger snapshot, a nudge body, a quoted
+    reply) names the same path each time, and without this record each cycle
+    adds one more full-size block until the backend refuses every request.
+
+    :func:`build_prompt_blocks` reads the ledger, through one prompt's
+    :class:`StagedImages`, to leave a held picture as its path and note, and
+    stages the digests it inlined on that prompt's own staging. The owner of the
+    session commits a prompt's staging once the backend has answered that
+    prompt, so a prompt that never reached the conversation inlines its pictures
+    again on the next try, and forgets every digest when the conversation stops
+    carrying its pictures (a completed compaction, a clear, a new or
+    reloaded session). Different bytes at the same path are a different picture
+    and are inlined.
+    """
+
+    def __init__(self) -> None:
+        self._sent: set[str] = set()
+        # Bumped by every forget, so a staging taken before it cannot commit
+        # pictures into the conversation that replaced the one it was built for.
+        self._generation = 0
+
+    def holds(self, digest: str) -> bool:
+        """Whether the conversation already holds the picture with *digest*."""
+        return digest in self._sent
+
+    def staging(self) -> StagedImages:
+        """A fresh record for ONE prompt's inlined pictures.
+
+        Each prompt takes its own, so an abandoned build (a prompt cancelled
+        while its images were still being encoded on a worker thread) can only
+        ever write to the staging nobody will commit."""
+        return StagedImages(self, self._generation)
+
+    def forget(self) -> None:
+        """The conversation has dropped its pictures: hold nothing, and let no
+        staging taken before now commit."""
+        self._sent = set()
+        self._generation += 1
+
+    def _record(self, digests: frozenset[str], generation: int) -> None:
+        if generation != self._generation:
+            return
+        fresh = sorted(digests - self._sent)
+        room = max(0, MAX_RECORDED_IMAGES - len(self._sent))
+        if len(fresh) > room:
+            # The record is full: these pictures reached the conversation but
+            # are not held, so naming one again inlines it again. A held digest
+            # is not evicted to make room, and the count left out is logged.
+            logger.warning(
+                "acp prompt: %d sent picture(s) not recorded, past the record's limit of %d",
+                len(fresh) - room,
+                MAX_RECORDED_IMAGES,
+            )
+            fresh = fresh[:room]
+        self._sent.update(fresh)
+
+
+class StagedImages:
+    """The pictures one prompt inlined, waiting for the backend's answer to that
+    prompt.
+
+    The builder reads the session's ledger through it and stages what it inlined
+    on it; only :meth:`commit`, called by the owner when the backend answers this
+    same prompt, moves them into the ledger.
+    """
+
+    def __init__(self, ledger: SentImageLedger, generation: int) -> None:
+        self._ledger = ledger
+        self._generation = generation
+        self._digests: frozenset[str] = frozenset()
+
+    def holds(self, digest: str) -> bool:
+        """Whether the session's conversation already holds *digest*."""
+        return self._ledger.holds(digest)
+
+    def stage(self, digests: Iterable[str]) -> None:
+        """Record the digests this prompt inlined."""
+        self._digests = frozenset(digests)
+
+    def commit(self) -> None:
+        """The backend answered this prompt: its pictures are now held, unless
+        the conversation was compacted or cleared since this staging was taken."""
+        self._ledger._record(self._digests, self._generation)
+        self._digests = frozenset()
+
+
+def command_drops_pictures(command: str, *, compacts_inline: bool) -> bool:
+    """Whether the slash *command*, sent as prompt text, drops the
+    conversation's pictures inside its own turn with no frame the client reads
+    as a compaction: ``compact`` on a backend that compacts inside the turn
+    (*compacts_inline*).
+
+    ``clear`` is not here: no member of ``ACP_BACKENDS_SENT_IMAGE_RECORD`` runs it
+    in its own prompt handler. kiro runs it over its command channel and
+    reports it with a clear status, which forgets on arrival, and the dashboard
+    answers it itself on kas, claude and codex (``ACP_BACKENDS_LOCAL_CLEAR``).
+    goose, which does run it in its prompt handler, keeps no record. A command
+    that drops nothing costs one more copy of a picture, never a lost one.
+    """
+    return command == "compact" and compacts_inline
+
 
 #: A marker-shaped token the USER typed, in any case. Escaped before the builder
 #: writes its own, so only a marker this function produced reads as an
@@ -122,17 +258,21 @@ def build_prompt_blocks(
     *,
     allow_image: bool = True,
     agent_accepts_image: bool = True,
+    model: str | None = None,
     max_image_bytes: int = MAX_IMAGE_BYTES,
     max_image_edge: int = MAX_IMAGE_EDGE_PX,
     max_image_b64_bytes: int = MAX_IMAGE_B64_BYTES,
     max_prompt_image_blocks: int = MAX_PROMPT_IMAGE_BLOCKS,
     max_prompt_image_b64_bytes: int = MAX_PROMPT_IMAGE_B64_BYTES,
+    sent_images: StagedImages | None = None,
 ) -> list[dict]:
     """Return ACP prompt blocks for *message*.
 
     Each readable image path found in *message* becomes an ``image`` block and is
-    replaced in the text by ``[image: <name>]`` so the model still sees where the
-    attachment sat in the sentence. The marker lands only where the path grammar
+    replaced in the text by ``[image: <name>]`` followed by its path (absolute when
+    the file sits directly in the uploads folder, as written otherwise) so the
+    model still sees where the attachment sat in the sentence and where the file
+    is saved. The marker lands only where the path grammar
     matched -- never inside a URL's own path or a longer local path that merely
     contains the same characters; a local path quoted as a URL query value
     (``?src=/tmp/a.png``) is a path to the grammar and is rewritten like any
@@ -140,16 +280,40 @@ def build_prompt_blocks(
     ``[image: <name> (2)]``, and so on; the same bytes under two names are one
     block, marked both places with the first name. Past ``max_prompt_image_blocks``
     blocks or ``max_prompt_image_b64_bytes`` of base64 in one prompt, a further
-    picture stays a path in the text.
+    picture stays a path in the text. A path written as literal text -- in
+    fenced or inline code, on a 4-space-indented line that is not a list
+    item's content, or inside escaped ``\\![x](...)`` markup -- is not a reference: it stays as written and attaches
+    nothing (:func:`~kiro_crew.image_refs.mask_literal_spans`). Each user segment
+    is judged on its own, so a fence that injected text in front of it leaves
+    open cannot pair with the user's next fence line.
+
+    Only the user's own segments are read (:mod:`kiro_crew.prompt_segments`).
+    A :class:`~kiro_crew.prompt_segments.SegmentedPrompt` from ``build_message``
+    marks memory, lessons, rules and the other injected context as
+    ``SOURCE_INJECTED``, and that text is sent as written: no block is built from
+    it and no path or rule in it is rewritten. A typed ``[image`` marker is
+    escaped in every segment, since unescaped it claims an attachment. A plain
+    string is one user segment.
+
+    *sent_images* is this prompt's own staging on the session's record of the
+    pictures its conversation already holds (:meth:`SentImageLedger.staging`).
+    A picture whose bytes the conversation holds stays a path followed by
+    :data:`ALREADY_SENT_NOTE` instead of becoming a second block, and the
+    digests this call inlined are staged on it for the caller to commit once the
+    backend has answered this prompt. ``None`` (a one-off prompt with no session
+    record) inlines every readable picture.
 
     ``allow_image=False`` (the caller's text is ABOUT a session, not an
     attachment) leaves the path in the text untouched. ``agent_accepts_image=False``
     (the agent did not advertise ``promptCapabilities.image``) sends no image
     block either, but follows each readable picture's path with
-    ``IMAGE_UNSUPPORTED_NOTE`` so the model knows it was not attached; the path
-    stays, so a tool-capable agent can still open the file. The result is always
-    at least one text block, so a caller can pass it straight to
-    ``session/prompt``.
+    ``IMAGE_UNSUPPORTED_NOTE`` so the model knows it was not attached. *model*
+    answers the separate per-model question: a harness can carry an image to a
+    model that cannot read it (Amazon Ergo), and ``model_registry.supports_image``
+    then turns ``agent_accepts_image`` off for this prompt and uses
+    ``IMAGE_MODEL_UNSUPPORTED_NOTE``. The path stays in either case, so a
+    tool-capable agent can still open the file. The result is always at least
+    one text block, so a caller can pass it straight to ``session/prompt``.
 
     Inlined images are downscaled so their longest edge is at most
     ``max_image_edge`` px -- the server-side backstop for Anthropic's many-image
@@ -160,6 +324,26 @@ def build_prompt_blocks(
     """
     text = message
     images: list[dict] = []
+    # INVARIANT: only the user's own segments are upgraded. Every extra block
+    # (an image today; a file, PDF or resource_link later) is built from text in
+    # a SOURCE_USER segment, and every SOURCE_INJECTED segment -- memory,
+    # lessons, rules, steering, replay, ledger, notes -- goes out as written: no
+    # path or rule is rewritten. The single exception is the backslash before a
+    # typed ``[image`` marker, escaped in every segment because the model reads
+    # an unescaped one as "a picture is attached to this request". A plain string
+    # is one user segment. Pinned by test_injected_context_image_refs.TestTheInvariant.
+    user_spans = _user_spans(message)
+    # sha256 of each picture this call inlined, staged on *sent_images* below.
+    inlined_digests: list[str] = []
+
+    if not agent_accepts_image:
+        unsupported_note = IMAGE_UNSUPPORTED_NOTE
+    elif model_registry.supports_image(model or "") is False:
+        # The harness can carry images, the selected model cannot read them.
+        agent_accepts_image = False
+        unsupported_note = IMAGE_MODEL_UNSUPPORTED_NOTE
+    else:
+        unsupported_note = IMAGE_UNSUPPORTED_NOTE
 
     if allow_image:
         seen: set[str] = set()
@@ -181,12 +365,79 @@ def build_prompt_blocks(
         marker_count: dict[str, int] = {}
         prompt_b64_bytes = 0
         past_block_cap = 0
-        for match in _PATH_RE.finditer(message):
-            group = match.group(1)
-            raw = group.strip()
-            start = match.start(1) + (len(group) - len(group.lstrip()))
-            end = start + len(raw)
+        # Literal text (code, indented code, escaped ``\![x](...)``) is ABOUT a
+        # path, not an attachment: scan the view with it masked, the same view
+        # strip_image_refs reads, so the text stays as written and no block is
+        # attached. Offsets index straight into *message*. A fence the user
+        # left open stays unmasked: a channel's own attachment lines follow
+        # the user's text, and a dangling opener must not swallow them. Each
+        # user segment is judged on its own (mask_user_literal_text), so injected
+        # text ending inside an open fence cannot pair with the user's next
+        # fence line.
+        try:
+            scan = mask_user_literal_text(message)
+        except Exception:  # pragma: no cover - defensive: a scan must never break a turn
+            logger.debug("acp prompt: literal-span mask failed", exc_info=True)
+            scan = message
+        # The grammar's matches in text order, as a stack of (start, end, the raw
+        # of the span this one is the last token of, or None). A span's last
+        # token is pushed while the span is read, so it is read next.
+        # A picture written as a wrapped markdown destination (``![x](<...>)``)
+        # is read whole, as every destination reader does, so a grammar match
+        # inside one is only part of its name, never a reference of its own. A
+        # grammar match cannot cross the wrap's ``<`` or ``>``, so one that
+        # overlaps a wrap lies inside it.
+        wrapped = _wrapped_destinations(scan)
+        wrap_starts = [s for s, _ in wrapped]
+        wrap_ends = [e for _, e in wrapped]
+
+        def _in_wrap(offset: int) -> bool:
+            i = bisect.bisect_right(wrap_starts, offset) - 1
+            return i >= 0 and offset < wrap_ends[i]
+
+        pending: list[tuple[int, int, str | None]] = sorted(
+            [(start, end, None) for start, end in wrapped]
+            + [
+                (match.start(1), match.end(1), None)
+                for match in _PATH_RE.finditer(scan)
+                if not _in_wrap(match.start(1))
+            ]
+        )
+        pending.reverse()
+        # The spans that named a file this builder may read: the last token of
+        # such a span is part of its name, not a reference of its own.
+        read_whole: set[str] = set()
+        while pending:
+            span_start, span_end, whole = pending.pop()
+            if whole in read_whole:
+                continue
+            group = scan[span_start:span_end]
+            if _MASKED in group:
+                # Only reachable through a Windows UNC host segment, whose
+                # negated class admits the sentinel: a span touching literal
+                # text is not a reference.
+                continue
+            written = group.strip()
+            start = span_start + (len(group) - len(group.lstrip()))
+            end = start + len(written)
+            if not _inside(user_spans, start, end):
+                continue
+            target = wrapped.get((span_start, span_end))
+            # Keyed apart from a bare match of the same text: the wrap names its
+            # decoded path, which can differ.
+            raw = written if target is None else f"<{written}>"
             candidates.append((start, end, raw))
+            if target is None:
+                target = written
+                # Prose holding a path-like word can run into a picture's path as
+                # one spaced span. The span's last token, when it is a path on its
+                # own (the reference the replay scrubber takes from the same span),
+                # is read next unless the span itself is read whole below: refused
+                # by a probe gate or naming no file, it is not. A span skipped
+                # above pushes no token.
+                last = last_token_path_start(scan, start, end)
+                if last is not None:
+                    pending.append((last, end, raw))
             if raw in seen:
                 continue
             seen.add(raw)
@@ -195,9 +446,9 @@ def build_prompt_blocks(
             # to attacker-controlled text. POSIX has no such semantics (a
             # doubled leading slash is an ordinary local path), and _PATH_RE
             # is platform-gated anyway. See kiro_crew.hooks.unc_probe_allowed.
-            if os.name == "nt" and is_unc_shape(raw) and not unc_probe_allowed(raw):
+            if os.name == "nt" and is_unc_shape(target) and not unc_probe_allowed(target):
                 continue
-            path = Path(raw)
+            path = Path(target)
             suffix = path.suffix.lower()
             suffix_mime = IMAGE_MEDIA_TYPES.get(suffix)
             if suffix_mime is None:
@@ -237,11 +488,12 @@ def build_prompt_blocks(
                     continue
             except OSError:
                 continue
+            read_whole.add(raw)
             if not agent_accepts_image:
                 # Never inlined. A bounded sniff decides whether the note is
                 # true, so the whole file is never read just to refuse it.
                 if _sniffs_as_raster(path):
-                    notes[raw] = IMAGE_UNSUPPORTED_NOTE
+                    notes[raw] = unsupported_note
                 continue
             try:
                 size = path.stat().st_size
@@ -276,7 +528,13 @@ def build_prompt_blocks(
             if raw_digest in raw_digests:
                 # The same picture under another name: one block, marked both
                 # places -- a cap never turns a duplicate into a dropped picture.
-                markers[raw] = raw_digests[raw_digest]
+                markers[raw] = raw_digests[raw_digest] + _marker_path_suffix(path, written)
+                continue
+            if sent_images is not None and sent_images.holds(raw_digest):
+                # The conversation already holds these bytes and the backend
+                # replays them on every turn, so a second block only adds their
+                # full size to this and every later request.
+                notes[raw] = ALREADY_SENT_NOTE
                 continue
             # The suffix selects path CANDIDATES; the bytes decide what reaches
             # the wire. Require a complete sniff window so a truncated header
@@ -339,8 +597,9 @@ def build_prompt_blocks(
             nth = marker_count[path.name]
             marker = f"[image: {path.name}]" if nth == 1 else f"[image: {path.name} ({nth})]"
             images.append({"type": "image", "data": data, "mimeType": out_mime})
-            markers[raw] = marker
+            markers[raw] = marker + _marker_path_suffix(path, written)
             raw_digests[raw_digest] = marker
+            inlined_digests.append(raw_digest)
             prompt_b64_bytes += len(data)
         if past_block_cap:
             logger.warning(
@@ -350,12 +609,55 @@ def build_prompt_blocks(
                 max_prompt_image_blocks,
             )
         text = _rewrite_text(message, candidates, markers, notes)
+        # Off by default: a stored CSV or TSV gets a bounded digest, its typed markers escaped.
+        text += _rewrite_text(sheet_digests(scan, user_spans), [], {}, {})
     else:
         # The path stays as written, but a typed marker must not claim an
         # attachment on a backend that takes none either.
         text = _rewrite_text(message, [], {}, {})
 
-    return [{"type": "text", "text": text}, *images]
+    if sent_images is not None:
+        sent_images.stage(inlined_digests)
+    return [{"type": "text", "text": str(text)}, *images]
+
+
+def _marker_path_suffix(path: Path, raw: str) -> str:
+    """`` <path>`` the marker keeps after it, so the agent can open the original.
+
+    The marker alone hides the path, so the agent's file tools could not reach
+    the file and a conductor could not hand it on to a worker by path. A picture
+    stored directly in the uploads folder (one the person pasted) gets its
+    absolute path; any other gets the path as the person wrote it. Either is text
+    the person already sent, so this adds no read reach. A path the screen
+    refuses gets nothing.
+    """
+    from kiro_crew.config.paths import data_home
+    from kiro_crew.hooks import validate_file_path
+
+    # Both through the house path screen, which refuses a UNC host (and a link to
+    # one) before any probe, so neither canonicalization can reach an SMB share.
+    real = validate_file_path(str(path))
+    if real is None:
+        return ""
+    uploads = validate_file_path(str(data_home() / "uploads"))
+    if uploads is not None and Path(real).parent == Path(uploads):
+        return f" {real}"
+    return f" {raw}"
+
+
+def _user_spans(message: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of every user segment of *message*, in order."""
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    for source, segment in segments_of(message):
+        if source == SOURCE_USER:
+            spans.append((pos, pos + len(segment)))
+        pos += len(segment)
+    return spans
+
+
+def _inside(spans: list[tuple[int, int]], start: int, end: int) -> bool:
+    return any(s <= start and end <= e for s, e in spans)
 
 
 def _sniffs_as_raster(path: Path) -> bool:
@@ -379,6 +681,52 @@ def _sniffs_as_raster(path: Path) -> bool:
 _DESTINATION_TAIL_RE = re.compile(r">?(?:[ \t]+\"[^\"\n]*\")?\)")
 
 
+def _wrapped_destinations(scan: str) -> dict[tuple[int, int], str]:
+    """Each local picture destination written in angle form (``![x](<...>)``) in
+    *scan*, as ``(start, end)`` of the text inside the wrap -> the path it names.
+
+    Inside the wrap the whole text is the path, percent-decoded once, as
+    :func:`~kiro_crew.messaging.outbound_files.iter_image_destinations` reads it
+    for the replay scrubber and every other destination reader: ``#``, ``?`` and
+    ``%`` are name characters there (every writer wraps a path holding one),
+    while the path grammar ends a token at each. Only an image opener counts,
+    since the scrubber reads no other link, and only a wrap with no blank at
+    either end, as every writer emits it. A destination with a URL scheme, a
+    remote one, a relative one, or one that is not a picture's name is left to
+    the grammar. A bare path holding these characters is still cut at them:
+    outside a wrap nothing marks where such a path ends. An opener inside a
+    wrap already kept is part of that path's name, so the spans never overlap.
+    """
+    # Deferred: see the IMPORT RULE in kiro_crew.image_refs.
+    from kiro_crew.messaging.outbound_files import (
+        angle_wrap_close,
+        is_remote_destination,
+        iter_image_destinations,
+    )
+
+    found: dict[tuple[int, int], str] = {}
+    kept_end = 0
+    for opener, dest, _ in iter_image_destinations(scan):
+        inner = opener.end + 1
+        if not dest or scan[opener.end : inner] != "<" or inner < kept_end:
+            continue
+        close = angle_wrap_close(scan, inner, min(len(scan), inner + _MAX_PATH_SCAN_CHARS + 1))
+        if close == -1 or not _DESTINATION_TAIL_RE.match(scan, close):
+            continue
+        interior = scan[inner:close]
+        if (
+            interior
+            and interior == interior.strip()
+            and _MASKED not in interior
+            and not is_remote_destination(dest)
+            and os.path.isabs(dest)
+            and Path(dest).suffix.lower() in IMAGE_MEDIA_TYPES
+        ):
+            found[(inner, close)] = dest
+            kept_end = close
+    return found
+
+
 def _markdown_destination_close(message: str, start: int, end: int) -> int | None:
     """Index just past the ``)`` closing a markdown destination that holds
     ``message[start:end]``, or ``None`` when the span is not such a destination."""
@@ -399,6 +747,10 @@ def _rewrite_text(
 ) -> str:
     """*message* with inlined candidates replaced by their marker, kept-out
     pictures followed by their note, and typed marker-shaped tokens escaped.
+
+    Inlining and notes land only inside a user span. The one edit made in every
+    segment is the backslash before a typed ``[image`` token: wherever it sits, an
+    unescaped one reads to the model as a picture attached to this request.
 
     One pass over the grammar's own match spans plus the typed-marker spans, in
     text order, so a marker lands exactly where a candidate the grammar

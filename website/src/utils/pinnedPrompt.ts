@@ -1,7 +1,10 @@
+import type { ChatMessage } from '../types'
 import type { DisplayItem } from '../pages/chat/types'
-import { isSubagentCompletionMessage } from '../pages/chat/subagentCompletion'
+import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { mdImageDestToPath } from './fileTokens'
+import { displayBasename } from './pathBasename'
 import { type PasteBlock, expandAll } from './pasteTokens'
+import { withoutSessionSeed } from '../lib/crewSeed'
 
 /**
  * Geometry + selection helpers for the pinned-prompt banner (the most recent
@@ -50,6 +53,19 @@ export const ROW_PAD_Y = 4
  * subsequent one uses the measured height.
  */
 export const DEFAULT_PINNED_CARD_H = 46.75
+
+/**
+ * Height of the sender's name above another person's card: the transcript
+ * byline's line (`leading-5`, 20px) plus the gap under it (`mb-0.5`, 2px), the
+ * values `SenderLine` in MessageByline draws with. The card measures its own
+ * byline and reports it inside its resting height; this is what the geometry
+ * uses where no card can be measured: the seed for a named card's resting
+ * height, and the hand-off of a row that shows no name of its own
+ * (`pinBylineLead` in usePinnedPrompt).
+ * shortcut: a fixed px value, off by the difference if the root font size is
+ * ever scaled; have the card report its byline height once that ships.
+ */
+export const PINNED_BYLINE_H = 22
 
 /**
  * Viewport Y of the hand-off line: the card's own resting TOP edge. A prompt pins
@@ -102,11 +118,21 @@ export function pinHandoffY(foldY: number): number {
  * A subagent completion in OLDER scrollback was persisted under role `user`
  * (before the `subagent` role existed) and IS excluded, by SHAPE rather than by
  * role: the same completion-event parser the transcript card uses recognises it.
+ *
+ * A steer the person took back (`steerState: retracted`) is excluded too: it
+ * draws as a one-line note with no text, and it is not something they asked.
  */
 function isPrompt(item: DisplayItem | undefined): boolean {
-  if (!item || item.kind !== 'single') return false
-  const { msg } = item
-  return msg.role === 'user' && !isSubagentCompletionMessage(msg)
+  return !!item && item.kind === 'single' && isPromptMessage(item.msg)
+}
+
+/**
+ * The message-level form of the rule above: whether `msg` is a prompt the
+ * person typed. The one spelling of it, shared by the pinned banner and the
+ * session's initial prompt (`pages/chat/initialPrompt.ts`, #25977).
+ */
+export function isPromptMessage(msg: ChatMessage): boolean {
+  return msg.role === 'user' && !isSubagentCompletionMessage(msg) && msg.meta?.steerState !== 'retracted'
 }
 
 /**
@@ -130,6 +156,13 @@ export function findPinnedPromptIdx(items: DisplayItem[], handoffIdx: number): n
   }
   return -1
 }
+
+/**
+ * The `idx` of a pinned prompt that is older than every loaded row: the
+ * slot-detail read's `prompt_above` (usePinnedPrompt). It names no row, so the
+ * transcript hides none for it and a jump to it pages older history in.
+ */
+export const PROMPT_ABOVE_IDX = -1
 
 /** Display index of the first prompt after `afterIdx`, or -1 if none. */
 export function findNextPromptIdx(items: DisplayItem[], afterIdx: number): number {
@@ -397,8 +430,8 @@ function splitFences(content: string): { fence: boolean; text: string }[] {
  * them here and rendering nothing was the bug that made an image-only prompt pin
  * as a completely empty card.
  *
- * `[attached_file N] /abs/path` collapses to the basename and fenced code becomes
- * an ellipsis.
+ * `[attached_file N] /abs/path` collapses to the file name (a Windows drive or
+ * UNC path splits on `\` too) and fenced code becomes an ellipsis.
  */
 export function promptPreview(content: string): string {
   return content
@@ -410,7 +443,7 @@ export function promptPreview(content: string): string {
     // A hair space anywhere else is the user's and falls to the whitespace
     // pass below like any other space (fork GPT review).
     .replace(/\u200a(?=\[attached_file \d+\])/g, '')
-    .replace(/\[attached_file \d+\]\s*(\S+)\u200a?/g, (_m, p: string) => p.split('/').pop() || '')
+    .replace(/\[attached_file \d+\]\s*(\S+)\u200a?/g, (_m, p: string) => displayBasename(p))
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -557,7 +590,10 @@ function flattenWhitespace(s: string): string {
  * survives all three untouched and substituting into their output exempts the
  * paste from them exactly. With no blocks this is the previous behaviour.
  */
-export function derivePinnedPromptText(content: string, blocks: PasteBlock[]): PinnedPromptText {
+export function derivePinnedPromptText(raw: string, blocks: PasteBlock[], meta?: Record<string, unknown> | null): PinnedPromptText {
+  // A message another session delivered opens with its `[sent by session ...]`
+  // line, which is for the agent: the card shows the sender's text alone.
+  const content = withoutSessionSeed(raw, meta)
   // Computed from the ORIGINAL content on purpose: an image inside a paste is
   // pasted text, not an attachment.
   const images = promptImages(content)
@@ -577,6 +613,8 @@ export interface PinnedPromptState {
   raw: string
   full: string
   images: string[]
+  /** The row's meta. Its author stamp decides which side the card is drawn on. */
+  meta?: Record<string, unknown> | null
   bodyBeyondPreview: boolean
   push: number
   bannerH: number
@@ -618,6 +656,14 @@ export interface PinnedPromptState {
    * state only changes at the two edges where the marker flips.
    */
   stripUncovered?: boolean
+  /**
+   * The row's pinned mark (`data-message-pinned-mark`), which sits between the
+   * bubble and the strip, is under the card while the strip is still
+   * uncovered. The hosts write that stretch as the `strip` value of the marker,
+   * which re-shows the strip alone, so the covered mark stays hidden and out of
+   * the tab order. False when the row has no mark.
+   */
+  markCovered?: boolean
 }
 
 /** What the scroll recompute knows before any derivation is done. */
@@ -627,6 +673,8 @@ export interface PinnedPromptInput {
   /** Stored (collapsed) prompt content — the identity the derivation keys on. */
   raw: string
   pastes: PasteBlock[]
+  /** The row's meta, so a person's own row is never read as a delivered seed. */
+  meta?: Record<string, unknown> | null
   push: number
   bannerH: number
   /** See `PinnedPromptState.liveH`. Recomputed every scroll frame. */
@@ -635,6 +683,8 @@ export interface PinnedPromptInput {
   maxH?: number
   /** See `PinnedPromptState.stripUncovered`. Recomputed every scroll frame. */
   stripUncovered?: boolean
+  /** See `PinnedPromptState.markCovered`. Recomputed every scroll frame. */
+  markCovered?: boolean
 }
 
 /**
@@ -654,17 +704,19 @@ export function nextPinnedPromptState(
   prev: PinnedPromptState | null,
   input: PinnedPromptInput,
 ): PinnedPromptState {
-  const { idx, ts, raw, pastes, push, bannerH, liveH, maxH, stripUncovered } = input
+  const { idx, ts, raw, pastes, meta, push, bannerH, liveH, maxH, stripUncovered, markCovered } = input
   const sameMsg = prev !== null && prev.idx === idx && prev.raw === raw && prev.ts === ts
   if (sameMsg && prev.push === push && prev.bannerH === bannerH && prev.liveH === liveH
-    && prev.maxH === maxH && prev.stripUncovered === stripUncovered) return prev
+    && prev.maxH === maxH && prev.stripUncovered === stripUncovered
+    && prev.markCovered === markCovered) return prev
   // `liveH` DOES move every frame — that is the fold. It is carried on the
   // same-message path for exactly that reason, unlike `push`/`bannerH` which only
   // change when the geometry does. `stripUncovered` flips on a later frame of
   // the same pin (the strip slides under the resting card), so it rides here too,
-  // as does `maxH`, which moves when the pane or the dock does.
-  if (sameMsg) return { ...prev, push, bannerH, liveH, maxH, stripUncovered }
-  const { text, body: full, images } = derivePinnedPromptText(raw, pastes)
+  // as do `markCovered`, which flips a strip's height of scroll before it, and
+  // `maxH`, which moves when the pane or the dock does.
+  if (sameMsg) return { ...prev, push, bannerH, liveH, maxH, stripUncovered, markCovered }
+  const { text, body: full, images } = derivePinnedPromptText(raw, pastes, meta)
   return {
     idx,
     ts,
@@ -672,6 +724,7 @@ export function nextPinnedPromptState(
     raw,
     full,
     images,
+    meta,
     // By COMPARISON: a short multiline paste never clamps, so this flag is the
     // only thing that can reach its body.
     bodyBeyondPreview: full !== text,
@@ -680,6 +733,7 @@ export function nextPinnedPromptState(
     liveH,
     maxH,
     stripUncovered,
+    markCovered,
   }
 }
 

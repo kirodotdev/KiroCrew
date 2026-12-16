@@ -1,16 +1,10 @@
 """Canonical filenames of the agent configs KiroCrew generates.
 
-Single source of truth for the on-disk names KiroCrew writes into
-``~/.kiro/agents/`` (kiro specs). This is a **leaf module** (no intra-package
-imports) so both
-``agent.py`` (which writes these files) and ``browser/setup.py`` (whose
-Playwright convergence sweep must touch only KiroCrew-owned files) can import it
-without an import cycle — ``agent.py`` imports ``converge_playwright_servers``
-from ``browser/setup.py``, so ``browser/setup.py`` cannot import ``agent.py``.
+Single source of truth for the names Kiro Crew writes into ``~/.kiro/agents/``.
+A **leaf module** (no intra-package imports), so a module that cannot import
+``agent.py`` without a cycle still reads the names from here.
 
-Keeping the names here — rather than duplicating them as a literal in each
-consumer — means adding a new managed agent spec is a one-line change in ONE
-place: add its filename to ``OWNED_KIRO_AGENT_FILES`` and every consumer
+A new managed spec is added to ``OWNED_KIRO_AGENT_FILES`` and every consumer
 (including the boot-time self-heal sweep) picks it up.
 """
 
@@ -26,45 +20,59 @@ LITE_AGENT_FILENAME = "kirocrew-lite.json"
 GUEST_AGENT_FILENAME = "kirocrew-guest.json"
 CONDUCTOR_AGENT_FILENAME = "kirocrew-conductor.json"
 PIPELINE_CONDUCTOR_AGENT_FILENAME = "kirocrew-pipeline-conductor.json"
-# The goal conductor's work-ledger variant, and a SEPARATE spec rather than a flag
-# on ``kirocrew-conductor``. The ledger flow inverts that agent's dispatch order
-# (bind before seed) and replaces its patrol cycle (a ledger read instead of a
-# transcript read), so mounting it on the shipped conductor would move every
-# existing conductor user onto a different procedure without their asking. Same
-# installer and the same no-file-write properties; what differs is the
-# ``kirocrew-work`` mount and the prompt that drives it.
+# The goal conductor's work-ledger variant: a SEPARATE spec, not a flag on
+# ``kirocrew-conductor``, because the ledger flow inverts its dispatch order (bind
+# before seed) and patrols the ledger instead of transcripts; a flag would move
+# every existing conductor user onto a different procedure. It differs only in
+# the ``kirocrew-work`` mount and its prompt.
 LEDGER_CONDUCTOR_AGENT_FILENAME = "kirocrew-ledger-conductor.json"
 SECURITY_CONDUCTOR_AGENT_FILENAME = "kirocrew-security-conductor.json"
 WORKER_AGENT_FILENAME = "kirocrew-worker.json"
+# The mate conductor: the agent a crewmate's own chat runs on, derived from the
+# default template and written to ``~/.kiro/mates/agents/``. Unlike the mate
+# worker, no crewmate's own file is layered onto it.
+MATE_CONDUCTOR_AGENT_FILENAME = "kirocrew-mate-conductor.json"
+# The mate worker: the agent a crewmate's worker sessions run on (the session a
+# crewmate's own chat opens with ``session_create``). Source-defined like the
+# conductor; a crewmate's own file under ``~/.kiro/mates/agents/`` adds to it at
+# projection time (``kiro_crew.mate_worker``), never on disk here.
+MATE_WORKER_AGENT_FILENAME = "kirocrew-mate-worker.json"
+#: The two crewmate specs Crew generates. They live in ``~/.kiro/mates/agents/``
+#: beside the crewmates' own files, NOT in ``~/.kiro/agents/``: kiro-cli lists
+#: every spec in its agents folder, and these two are never picked by hand. The
+#: KAS projection resolves that folder after the user level, and reads these two
+#: names there first (``acp/harness/kas.resolve_projected_spec``). Being in that
+#: folder, their stems are reserved: no crewmate may own a file by either name
+#: (``mate_config.write_mate_spec``).
+MATE_SERVICE_AGENT_FILENAMES = (MATE_CONDUCTOR_AGENT_FILENAME, MATE_WORKER_AGENT_FILENAME)
+MATE_SERVICE_AGENT_NAMES = frozenset(f[: -len(".json")] for f in MATE_SERVICE_AGENT_FILENAMES)
+
+
+def is_mate_service_agent(name: object) -> bool:
+    """Whether *name* is the mate conductor or the mate worker (case-folded)."""
+    return isinstance(name, str) and name.casefold() in MATE_SERVICE_AGENT_NAMES
+
+
 # The dashboard-author crewmate: authors ONE dashboard template and lands it as a
-# pull request, writing no runtime code. Its own file because it is a dispatched,
-# worker-shaped agent with its own charter and tool surface -- it writes files and
-# drives git, but mounts neither the work-ledger set nor the publication surface, so
-# it is neither the default-mirroring worker nor a conductor. Its system prompt and
-# tool charter are the shipped ``dashboard-template/agent-spec.md`` (parsed at install);
-# its installer lives in ``worker_agent.py`` beside the other dispatched-agent installer.
+# pull request. Its own file because its tool surface fits neither the worker nor a
+# conductor: it writes files and drives git, but mounts neither the work-ledger set
+# nor the publication surface. Prompt and charter come from the shipped
+# ``dashboard-template/agent-spec.md``; the installer is in ``worker_agent.py``.
 DASHBOARD_AUTHOR_AGENT_FILENAME = "kirocrew-dashboard-author.json"
 KNOWLEDGE_AGENT_FILENAME = "kirocrew-knowledge.json"
 RESEARCH_AGENT_FILENAME = "kirocrew-research.json"
-# The team lead: owns a goal and does the focused work on it itself (running a
-# goal as a team is a planned follow-up). A DEFAULT agent beside research rather
-# than a kind of its own -- it derives the same ceiling, is written by the same
-# install sequence and is overwritten on every boot, so an operator who wants a
-# customized copy makes one under a different name.
+# The team lead: owns a goal and does the focused work on it itself. A DEFAULT
+# agent like research: same ceiling, same install sequence, overwritten on every
+# boot, so a customized copy needs a different name.
 TEAM_LEAD_AGENT_FILENAME = "kirocrew-team-lead.json"
 HEARTBEAT_AGENT_FILENAME = "kirocrew-heartbeat.json"
 DASHBOARD_MANAGER_AGENT_FILENAME = "kirocrew-dashboard-manager.json"
 
-# The dashboard manager's agent NAME, derived from its filename rather than spelled
-# a second time. kiro-cli resolves an agent by reading ``<agents dir>/<name>.json``,
-# so the two are the same string by construction -- and this one is also a wire
-# string in the member base prompt, which routes a crewmate's page work to it. A
-# name that drifts from the filename routes the member to an agent that does not
-# resolve, which fails the turn rather than the feature.
-#
-# It lives HERE, with the filenames, because this module imports nothing from the
-# package: ``context_assembly.member`` needs the name for the prompt it builds, and
-# reading it off ``agent.py`` would close an import cycle at module scope.
+# The dashboard manager's agent NAME, derived from its filename: kiro-cli resolves
+# ``<agents dir>/<name>.json``, so a spec whose ``name`` drifted from it cannot be
+# reached. No Bot prompt routes page work to this name: the gateway refuses a
+# subagent's dashboard calls (``no_dashboard_slot``). It lives here, beside the
+# filename, so a reader that cannot import ``agent.py`` can still import it.
 DASHBOARD_MANAGER_AGENT_NAME = DASHBOARD_MANAGER_AGENT_FILENAME[: -len(".json")]
 # The config key of the first crewmate every install creates once (shown as
 # Mate). An ordinary crewmate on the ordinary crewmate template: renameable,
@@ -72,7 +80,29 @@ DASHBOARD_MANAGER_AGENT_NAME = DASHBOARD_MANAGER_AGENT_FILENAME[: -len(".json")]
 # may change.
 ASSISTANT_MEMBER_NAME = "mate"
 #: The label the first crewmate shows while its ``display_name`` is empty.
-ASSISTANT_DEFAULT_DISPLAY_NAME = "Mate"
+ASSISTANT_DEFAULT_DISPLAY_NAME = "Bot"
+
+
+#: Agent names a chat session treats as "the kirocrew default" for context
+#: assembly. ``context_assembly`` guards workspace identity, the docs pointer and
+#: steering re-injection behind an ``is_custom`` check ("did a user replace the
+#: default agent"), keyed on NAME, not content. The mate conductor and mate
+#: worker are Crew-owned copies of the default template, so they are in the set;
+#: otherwise a crewmate's sessions would lose those blocks just for having their
+#: own filename. ``kirocrew-research``/``kirocrew-worker``/``kirocrew-team-lead``
+#: are backend loops with their own context rules and stay out.
+KIROCREW_DEFAULT_AGENT_NAMES = frozenset(
+    {
+        AGENT_FILENAME[: -len(".json")],
+        "kirocrew-mate-conductor",
+        MATE_WORKER_AGENT_FILENAME[: -len(".json")],
+    }
+)
+
+
+def is_kirocrew_default_agent(agent: object) -> bool:
+    """Whether *agent* is one of :data:`KIROCREW_DEFAULT_AGENT_NAMES`."""
+    return agent in KIROCREW_DEFAULT_AGENT_NAMES
 
 
 def is_assistant_member(name: object, entry: object) -> bool:
@@ -84,6 +114,26 @@ def is_assistant_member(name: object, entry: object) -> bool:
     """
     del entry
     return name == ASSISTANT_MEMBER_NAME
+
+
+def member_label(name: object, entry: object) -> str:
+    """The label a crew member is shown by: its ``display_name``, else its key.
+
+    The first crewmate is the exception: its key is ``mate``, an internal id
+    nobody chose, so with no ``display_name`` it reads
+    :data:`ASSISTANT_DEFAULT_DISPLAY_NAME`. Every surface that labels a member
+    calls this, which is what keeps the key out of one of them while the rest
+    say "Bot".
+
+    *entry* is the member's config row. A missing ``display_name``, an empty one
+    and one that is only spaces all read the same, so no surface can show a
+    label made of whitespace. The label is presentation only -- ``name`` stays
+    the identity every per-member route and binding is keyed on.
+    """
+    display = str(getattr(entry, "display_name", "") or "").strip()
+    if display:
+        return display
+    return ASSISTANT_DEFAULT_DISPLAY_NAME if is_assistant_member(name, entry) else str(name)
 
 
 # Collective allowlists — the EXACT filenames KiroCrew owns in each dir. Used by
@@ -99,6 +149,8 @@ OWNED_KIRO_AGENT_FILES = (
     LEDGER_CONDUCTOR_AGENT_FILENAME,
     SECURITY_CONDUCTOR_AGENT_FILENAME,
     WORKER_AGENT_FILENAME,
+    MATE_CONDUCTOR_AGENT_FILENAME,
+    MATE_WORKER_AGENT_FILENAME,
     DASHBOARD_AUTHOR_AGENT_FILENAME,
     KNOWLEDGE_AGENT_FILENAME,
     RESEARCH_AGENT_FILENAME,
@@ -106,6 +158,16 @@ OWNED_KIRO_AGENT_FILES = (
     HEARTBEAT_AGENT_FILENAME,
     DASHBOARD_MANAGER_AGENT_FILENAME,
 )
+
+#: The agent names Kiro Crew writes those specs under: its service agents and the
+#: ones it derives from the default spec.
+OWNED_KIRO_AGENT_NAMES = frozenset(f[: -len(".json")] for f in OWNED_KIRO_AGENT_FILES)
+
+
+def is_owned_agent_name(name: object) -> bool:
+    """Whether *name* is one of Kiro Crew's own agents (case-folded)."""
+    return isinstance(name, str) and name.casefold() in OWNED_KIRO_AGENT_NAMES
+
 
 # The specs that MUST exist for the product to work at all. kiro-cli resolves an
 # agent by reading ``<agents dir>/<name>.json``; with the file absent it answers
@@ -117,7 +179,7 @@ OWNED_KIRO_AGENT_FILES = (
 # The remaining OWNED_KIRO_AGENT_FILES entries are deliberately excluded because
 # each one only disables its own feature (guest replies, goal conducting,
 # Knowledge extraction, Research Lab, unattended heartbeat polling). Their
-# installer calls in ``agent.py`` degrade to ``logger.debug`` on failure, except
+# installer calls in ``agent_parts/spec_rebuild.py`` degrade to ``logger.debug`` on failure, except
 # ``kirocrew-guest.json``, which ``_install_aim_capabilities`` writes unguarded
 # after the lite fallback.
 REQUIRED_KIRO_AGENT_FILES = (
@@ -184,9 +246,12 @@ def kas_wire_agent_id(agent_id: str) -> str:
     advertised modes read back), so the rest of Kiro Crew keeps the crewmate's
     own id and kiro-cli, which reserves none of these, never sees the alias.
 
-    A session registers exactly one agent, so the alias cannot meet a second
-    entry of the same id in its batch; an on-disk spec that happens to carry it
-    is replaced by the wire definition (the ``kirocrew-conductor`` row above).
+    Only a session's own agent is sent under an alias: a sub-agent target with a
+    reserved id is not registered, and one named like the alias is dropped
+    (:mod:`kiro_crew.acp.kas_subagent_targets`), so the alias cannot meet a
+    second entry of the same id in its batch; an on-disk spec that happens to
+    carry it is replaced by the wire definition (the ``kirocrew-conductor`` row
+    above).
     """
     if agent_id in KAS_RESERVED_AGENT_IDS:
         return f"{agent_id}{KAS_WIRE_ID_SUFFIX}"

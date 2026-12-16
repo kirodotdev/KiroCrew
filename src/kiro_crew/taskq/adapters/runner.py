@@ -45,13 +45,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Awaitable, Callable, Iterable
 
 from kiro_crew.recovery.ladder import L3_ACP_RUNTIME, RecoveryDecision, RecoveryLadder
 
-from ..dependency import DependencyCoordinator, DependencySignal
+from ..dependency import DependencyCoordinator, DependencySignal, dependency_backoff
 from ..lanes import SYSTEM_LANE, lane_key_for  # noqa: F401
 from ..migrate import TASKRUNNER_ID_PREFIX  # noqa: F401
 from ..model import DONE  # noqa: F401
@@ -67,6 +69,7 @@ from ..model import (
     QUEUED,
     RECOVERING,
     RECOVERY_MAX_ATTEMPTS,
+    RETRY_WAIT,
     RUNNING,
     SIDE_EFFECT_IDEMPOTENT_KEY,
     SIDE_EFFECT_NONE,
@@ -183,6 +186,9 @@ class RunnerAdmission:
         #: worker -- see :meth:`on_wake`.
         self._wake_loops: dict[str, asyncio.AbstractEventLoop] = {}
         self._input_answers: dict[str, str | None] = {}
+        #: Dependency waits each row has spent in memory (no store, or one that
+        #: could not take the wait): the attempt a headerless signal backs off by.
+        self._local_waits: dict[str, int] = {}
         self._deferred = 0
         #: ``agent.task_queue_enabled``: with the queue ON, a missing store is
         #: a REFUSAL (typed), never a fall-back to lane-only admission whose
@@ -254,6 +260,7 @@ class RunnerAdmission:
         self._wakes.pop(task_id, None)
         self._wake_loops.pop(task_id, None)
         self._input_answers.pop(task_id, None)
+        self._local_waits.pop(task_id, None)
 
     def forget(self, task_id: str) -> None:
         self._drop_wake(task_id)
@@ -282,6 +289,51 @@ class RunnerAdmission:
         if store is None:
             return fn(*args, **kw)
         return await store.run(fn, *args, **kw)
+
+    async def _db_owned(
+        self, owned: Callable[[Any], tuple[str, int | None]], fn: Any, *args: Any, **kw: Any
+    ) -> Any:
+        """:meth:`_db` for a write whose result hands the caller a row: an accept,
+        a claim. *owned* names that row from the result as ``(task_id,
+        generation)``, the two values :meth:`_end_row_on_cancel` fences on.
+
+        A caller cancel cannot stop a job the writer thread has already started.
+        The write commits all the same and plain :meth:`_db` drops the result,
+        so the row is left queued or leased with nobody to drive it or end it,
+        and these kinds have no dispatcher to pick it up. Here the job is
+        shielded instead: a caller cancelled while it runs queues
+        :meth:`_end_row_on_cancel` for that row on the writer thread as soon as
+        the job lands. A job the writer had not started yet does nothing, so a
+        cancel that wins the race still writes nothing.
+        """
+        store = self.store
+        if store is None:
+            return fn(*args, **kw)
+        abandoned = threading.Event()
+
+        def job() -> Any:
+            return None if abandoned.is_set() else fn(*args, **kw)
+
+        landing = store.post(job)
+        try:
+            return await asyncio.shield(landing)
+        except asyncio.CancelledError:
+            abandoned.set()
+            landing.add_done_callback(partial(self._end_unreceived, store, owned))
+            raise
+
+    def _end_unreceived(
+        self,
+        store: TaskStore,
+        owned: Callable[[Any], tuple[str, int | None]],
+        landing: asyncio.Future[Any],
+    ) -> None:
+        """Done-callback of a :meth:`_db_owned` job whose caller was cancelled."""
+        if landing.cancelled() or landing.exception() is not None:
+            return
+        result = landing.result()
+        if result is not None:
+            store.post(self._end_row_on_cancel, store, *owned(result))
 
     def _refuse_if_store_required(self) -> None:
         if self._require_store and self.store is None:
@@ -447,8 +499,13 @@ class RunnerAdmission:
 
     async def accept_async(self, **kw: Any) -> TaskRecord | None:
         """:meth:`accept` for an event-loop caller: the whole accept on the
-        store's writer thread. ``RunnerAdmissionRefused`` propagates unchanged."""
-        return await self._db(self.accept, **kw)
+        store's writer thread. ``RunnerAdmissionRefused`` propagates unchanged.
+
+        A caller cancelled while the accept runs gets no row, and the row the
+        accept wrote is ended once it lands (:meth:`_db_owned`) if it is still
+        ``queued`` and unleased: the queued-orphan sweep skips a row this
+        incarnation accepted, so nothing else would end it."""
+        return await self._db_owned(lambda rec: (rec.id, None), self.accept, **kw)
 
     # -- admit ---------------------------------------------------------------
 
@@ -575,7 +632,12 @@ class RunnerAdmission:
                         self, task_id, kind, lane, 0, session_key=session_key, _state=STARTING
                     )
                 try:
-                    claimed = await self._db(store.claim, task_id)
+                    # Through _db_owned: a cancel landing while the claim runs leaves
+                    # the row ``admitted`` under this incarnation's lease, and the
+                    # cancel arm below sees no generation to end it with.
+                    claimed = await self._db_owned(
+                        lambda c: (c.record.id, c.generation), store.claim, task_id
+                    )
                 except TaskStoreUnavailable as exc:
                     self.lane.release(task_id)
                     slot_held = False
@@ -737,10 +799,18 @@ class RunnerAdmission:
         self, task_id: str, *, kind: str = KIND_TASKRUNNER_STEP, lane: str = LANE_SYSTEM
     ) -> "Admitted | None":
         """:meth:`claim_only` for an event-loop caller: the claim and the
-        ``starting`` write together on the store's writer thread."""
+        ``starting`` write together on the store's writer thread. A caller
+        cancelled while they run gets no handle, so the row they started is
+        ended once it lands (:meth:`_db_owned`)."""
         if self.store is None:
             return None
-        result = await self._db(self.claim_only, task_id, kind=kind, lane=lane)
+        result = await self._db_owned(
+            lambda handle: (handle.task_id, handle.generation),
+            self.claim_only,
+            task_id,
+            kind=kind,
+            lane=lane,
+        )
         return result if isinstance(result, Admitted) else None
 
     def claim_only(
@@ -911,6 +981,31 @@ class RunnerAdmission:
             self.on_wake(task_id)
         return woken
 
+    @staticmethod
+    def _cancel_woken_dependency(
+        store: TaskStore, task_id: str, generation: int, reason: str
+    ) -> None:
+        """End a dependency wake left unclaimed in ``retry_wait``.
+
+        A wake advances the handle's generation exactly once before its
+        coroutine reclaims the row. The state and generation fences identify
+        that handoff without reaching a later ``retry_wait`` epoch or a row an
+        admission moved to ``admitted``, ``starting`` or ``running``.
+        """
+        try:
+            store.cancel(
+                task_id,
+                reason=reason,
+                only_from=frozenset({RETRY_WAIT}),
+                generation=generation,
+            )
+        except Exception:  # noqa: BLE001 - the caller's cancellation must propagate
+            logger.warning(
+                "taskq runner: %s stayed in retry_wait after a cancelled dependency wait",
+                task_id,
+                exc_info=True,
+            )
+
     async def yield_dependency(
         self,
         handle: Admitted,
@@ -926,19 +1021,24 @@ class RunnerAdmission:
         instant; without one the row carries ``retry_at`` and :meth:`tick`
         wakes it. A terminal signal, a scope deadline or a cancel returns
         False: the row is already ``failed``/``cancelled`` and the step must
-        not retry.
+        not retry. So does a wait the store refused (the row is another
+        owner's or has ended): the caller's fenced terminal write settles the
+        handle.
 
-        A CALLER cancel delivered while the row is parked ends it: the awaiting
-        coroutine IS this incarnation's only wake path, so the wait it leaves
-        behind is one nothing can resume.
+        With the store reachable, a CALLER cancel delivered while the row is
+        parked ends it: the awaiting coroutine IS this incarnation's only wake
+        path, so the wait it leaves behind is one nothing can resume.
         """
         store = self.store
         handle.release_slot()
         ev = self._wake_event(handle.task_id)
         ev.clear()
         parked = True
+        store_down = False
+        owns_dependency_wake = False
         try:
             if self._coordinator is not None:
+                owns_dependency_wake = signal.retryable
                 verdict = await self._db(
                     self._coordinator.report,
                     handle.task_id,
@@ -946,11 +1046,13 @@ class RunnerAdmission:
                     generation=handle.generation,
                     from_state=RUNNING,
                 )
+                owns_dependency_wake = verdict.outcome == "wait"
                 if verdict.outcome != "wait":
                     self.forget(handle.task_id)
                     await handle.reacquire_slot()
                     return False
             elif store is not None:
+                owns_dependency_wake = True
                 record = WaitRecord.dependency(
                     signal.dependency_scope,
                     since=self.now(),
@@ -969,13 +1071,26 @@ class RunnerAdmission:
                     )
                 except TaskStoreUnavailable:
                     parked = False
+                    store_down = True
+                owns_dependency_wake = parked
             if store is None or not parked:
-                # Nothing persisted: honour the signal's own retry instant locally.
-                wait = (
-                    max(0.0, float(signal.retry_at or 0.0) - self.now()) if store is None else 0.0
-                )
+                if store is not None and not store_down:
+                    # Refused: the row is another owner's or ended, so re-running
+                    # the call here could run it twice.
+                    await handle.reacquire_slot()
+                    return False
+                # Nothing persisted: honour the signal's own retry instant locally,
+                # with no store or with one that could not take the write. A signal
+                # that names none means "back off" (``DependencySignal``): it waits
+                # the shared dependency schedule, by this row's own attempt count,
+                # rather than re-running into the same throttle at once. Every
+                # local wait counts toward that attempt, a stated instant too.
+                attempt = self._local_waits.get(handle.task_id, 0) + 1
+                self._local_waits[handle.task_id] = attempt
                 if signal.retry_at is not None:
-                    await self._sleep(wait)
+                    await self._sleep(max(0.0, float(signal.retry_at) - self.now()))
+                elif signal.retryable:
+                    await self._sleep(self._local_backoff(attempt))
                 await handle.reacquire_slot()
                 return signal.retryable
             handle._state = WAITING_DEPENDENCY
@@ -987,8 +1102,18 @@ class RunnerAdmission:
             # persisted on the row's wake event and the claimable row is
             # re-attached by ``accept``, so ending it would make the resumed
             # step ask the operator a second time.
-            handle.cancel("dependency wait cancelled")
+            reason = "dependency wait cancelled"
+            wake_generation = handle.generation + 1
+            if not handle.cancel(reason) and store is not None and owns_dependency_wake:
+                self._cancel_woken_dependency(store, handle.task_id, wake_generation, reason)
             raise
+
+    def _local_backoff(self, attempt: int) -> float:
+        """The delay of an in-memory dependency wait whose signal names no instant:
+        the coordinator's schedule (``dependency_backoff`` over the ladder's
+        policy) at the row's *attempt*-th local wait."""
+        policy = self._ladder.policy if self._ladder is not None else None
+        return dependency_backoff(policy).backoff_secs(attempt)
 
     async def _resume_after_wait(self, handle: Admitted) -> bool:
         """Re-attach *handle* to its row after a wake; True to carry the step on.
@@ -1010,8 +1135,9 @@ class RunnerAdmission:
             return False
         # Re-admission goes through capacity like any other start.
         await handle.reacquire_slot()
-        if rec.state == QUEUED or rec.state in CLAIMABLE:
-            # Parked in retry_wait / queued: take it back under a new claim.
+        if rec.state in CLAIMABLE:
+            # Claimable again (retry_wait, queued or recovering): take it back under a
+            # new claim.
             handle.release_slot()
             fresh = await self.admit(handle.task_id, kind=handle.kind, lane=handle.lane)
             handle.generation = fresh.generation

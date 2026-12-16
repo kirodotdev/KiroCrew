@@ -32,33 +32,37 @@ all enforced BEFORE the POST, in
 field bounds, and the OWNER-only rebroadcast. See :func:`api_computer_use_frame`.
 
 Blocking work is offloaded: the keystone/config reads and the governance profile
-walk touch the filesystem, the permission probe SHELLS OUT to
-``kirocrew computer doctor --json`` rather than calling ctypes in-process (a
-ctypes fault is not catchable in Python and would take the whole gateway — every
-chat session, the cron scheduler, the Slack socket — down with it), and the
-dispatch itself performs accessibility calls that block for tens of milliseconds.
+walk touch the filesystem, the permission probe SPAWNS
+``python -m kiro_crew.computer_use.permission_probe`` rather than calling ctypes
+in-process (a ctypes fault is not catchable in Python and would take the whole
+gateway down with it: every chat session, the cron scheduler, the Slack socket),
+and the dispatch itself performs accessibility calls that block for tens of
+milliseconds.
 None of it may run on the event loop.
 
 Two DIFFERENT pools, and the split matters: the config reads/writes use the default
-executor (short, bounded filesystem work), while the dispatch uses
-``executors.subprocess_executor`` — the bounded pool reserved for calls that can
-block on a wedged external resource, which is exactly a hung target application
-parking a worker for the driver's whole messaging timeout. See
+executor (short, bounded filesystem work), while the dispatch uses computer use's own
+bounded pool, because a hung target application holds a worker until it answers. See
 :func:`_dispatch_off_loop`.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
 from kiro_crew.computer_use import enable_state
 from kiro_crew.computer_use import overlay as cursor_overlay
+from kiro_crew.computer_use.dispatch_pool import run_dispatch
+from kiro_crew.computer_use.responsible import KEY_RESPONSIBLE, ResponsibleApp, from_wire
 from kiro_crew.computer_use.screencast import (
     COMPUTER_USE_FRAME_EVENT,
     build_frame_payload,
@@ -76,13 +80,22 @@ from kiro_crew.computer_use.types import (
     PLATFORM_MACOS,
     PLATFORM_WINDOWS,
     STATE_KEY_ALLOWED_APPS,
+    STATE_KEY_DESKTOP_AGENT_SCREENSHOTS,
     STATE_KEY_ENABLED,
     STATE_KEY_EXTRA_DENIED_APPS,
+    STATE_KEY_KEEP_SCREEN_AWAKE,
+    STATE_KEY_VIRTUAL_DESKTOP,
     PolicyConfig,
     PolicyStateError,
 )
-from kiro_crew.config.loader import computer_use_state_path, read_config_text
-from kiro_crew.executors import subprocess_executor
+from kiro_crew.config import loosening_provenance
+from kiro_crew.config.loader import (
+    PendingEditBlocksSave,
+    computer_use_state_path,
+    read_endorsed_config_text,
+)
+from kiro_crew.config.sections import COMPUTER_USE_LIVE_MAX_FPS_CHOICES
+from kiro_crew.edition_locks import LOCKED_BY_POLICY
 
 logger = logging.getLogger(__name__)
 
@@ -92,14 +105,16 @@ OP_CONFIG_SAVE = "computer_use.config_save"
 OP_INVOKE = "computer_use.invoke"
 OP_FRAME = "computer_use.frame"
 
-# The permission probe is a short-lived child running ``kirocrew computer doctor
-# --json``. Fixed argv, no shell, no agent-steerable input.
-DOCTOR_SUBCOMMAND = "computer"
-DOCTOR_ARGS: tuple[str, ...] = ("doctor", "--json")
-# Seconds to wait for it. The probe is two framework calls; anything slower means
-# a stalled TCC daemon, and the Settings page must render regardless — the rows
-# are advisory, so "unknown" is a fine answer and far better than a hung request.
-DOCTOR_TIMEOUT_SECS = 5.0
+# The permission probe is a short-lived child running the module named below under
+# the gateway's own interpreter. Fixed argv, no shell, no agent-steerable input. Not
+# ``kirocrew computer doctor --json``: starting the whole CLI alone can outlast the
+# timeout below. See the module's docstring.
+PERMISSION_PROBE_MODULE = "kiro_crew.computer_use.permission_probe"
+# Seconds to wait for it. The child imports the driver seam and makes two framework
+# calls; anything slower means a stalled TCC daemon, and the Settings page must
+# render regardless: the rows are advisory, so "unknown" is a fine answer and far
+# better than a hung request.
+PROBE_TIMEOUT_SECS = 5.0
 
 #: Platforms whose driver has a permission probe worth spawning a child for.
 #: Membership rather than an inequality, so a platform that gains a driver opts IN
@@ -129,6 +144,9 @@ _INT_LIMITS: dict[str, tuple[int, int]] = {
     "screenshot_jpeg_quality": (1, 100),
 }
 _BOOL_KEYS = ("attach_screenshot", "cursor_motion")
+#: The nested ``live`` object the PUT accepts, and the keys it may hold.
+_LIVE_KEY = "live"
+_LIVE_KEYS = frozenset({"enabled", "max_fps"})
 
 
 ERR_STATE_CORRUPT = "computer-use settings could not be updated because a settings file is corrupt"
@@ -152,9 +170,9 @@ def _sel():
     """Late-binding ``sel()`` for test monkeypatch compatibility.
 
     The function-local import is the deliberate circular-import exception every sibling
-    handler uses (``core.py``, ``sessions_parts/app_scope.py``, ``files.py``, ``cron_shared.py``,
-    ``memory.py``, ``agents.py``, ``hooks_scripts.py``, ``prompts_caller_gates.py``): this
-    module is
+    handler uses (``core_security.py``, ``sessions_parts/app_scope.py``, ``files.py``,
+    ``cron_shared.py``, ``memory.py``, ``agents.py``, ``hooks_scripts.py``,
+    ``prompts_caller_gates.py``): this module is
     imported BY ``handlers/__init__``, so a top-level ``from .. import sel`` would
     be a cycle. Resolving the package attribute per call is also what lets a test
     monkeypatch ``handlers.sel`` and have it take effect here.
@@ -200,45 +218,57 @@ async def _off_loop(fn):
     return await asyncio.get_running_loop().run_in_executor(None, fn)
 
 
-async def _dispatch_off_loop(fn):
-    """Run the blocking computer-use dispatch on the bounded subprocess pool.
+async def _dispatch_off_loop(fn, refuse):
+    """Run the blocking computer-use dispatch on computer use's own bounded pool.
 
-    Deliberately NOT :func:`_off_loop`. A dispatch performs accessibility
-    round-trips into ANOTHER process, and a hung target application parks the
-    worker for the driver's whole ``AX_MESSAGING_TIMEOUT_SECS`` — a call that can
-    block on a wedged external resource, which is precisely what
-    ``executors.subprocess_executor`` exists to contain. On the default pool a
-    handful of wedged desktop calls would starve every other
-    ``run_in_executor(None, …)`` user in the gateway *and* the event loop's own
-    ``getaddrinfo``, turning one unresponsive app into a gateway-wide stall.
+    Deliberately NOT :func:`_off_loop`. A dispatch calls into ANOTHER process, and
+    a hung target application holds the worker until it answers. On the default
+    pool a few wedged desktop calls would starve every other
+    ``run_in_executor(None, ...)`` user in the gateway and the event loop's own
+    ``getaddrinfo``. On ``executors.subprocess_executor`` they would starve the
+    gateway's teardown: the last chat save, the audit and log flushes before exit,
+    and every process kill on Windows. See
+    :mod:`kiro_crew.computer_use.dispatch_pool`.
 
     Matches ``computer_use.tools.dispatch``, which offloads onto the same pool for
     the same reason; this handler cannot simply call that coroutine because it
-    would then pay two executor hops per request.
+    would then pay two executor hops per request. Both go through
+    :func:`~kiro_crew.computer_use.dispatch_pool.run_dispatch`, so a call that has
+    not started when the gateway begins to stop answers ``refuse()`` instead, and the
+    stop waits only for the calls already running.
     """
-    return await asyncio.get_running_loop().run_in_executor(subprocess_executor(), fn)
+    return await run_dispatch(fn, refuse)
 
 
 # ── Permission probe (out-of-process, ADVISORY) ──
 
 
-def _permission_block(state: str) -> dict[str, str]:
+def _permission_block(state: str) -> dict[str, Any]:
     """A uniform permission block with both grants reported as *state*.
 
     ``unknown`` (rather than ``missing``) is the degrade value: the rows are
     advisory, and telling a user a grant is missing when we merely failed to ask
-    would send them to System Settings for nothing.
+    would send them to System Settings for nothing. ``responsible_hint`` stays in
+    the block, always empty: the responsible app is ``responsible``, a kind and a
+    name the page renders in the reader's language.
     """
-    return {"accessibility": state, "screen_recording": state, "responsible_hint": ""}
+    return {
+        "accessibility": state,
+        "screen_recording": state,
+        KEY_RESPONSIBLE: ResponsibleApp().as_dict(),
+        "responsible_hint": "",
+    }
 
 
-def _normalize_permissions(raw: object) -> dict[str, str]:
-    """Coerce the doctor's JSON into the payload's permission block.
+def _normalize_permissions(raw: object) -> dict[str, Any]:
+    """Coerce the probe child's JSON into the payload's permission block.
 
     Tolerant by construction: the probe is a separate process whose exact output
     shape must not be a hard dependency of the Settings page rendering. Accepts
     either a top-level object or one nested under ``permissions``; anything
-    unexpected degrades to ``unknown``.
+    unexpected degrades to ``unknown``. The responsible app is re-checked against
+    the closed kind set and its name cleaned and capped here too, because this is
+    where the child's output becomes the page's.
     """
     if not isinstance(raw, dict):
         return _permission_block(PERMISSION_UNKNOWN)
@@ -249,22 +279,26 @@ def _normalize_permissions(raw: object) -> dict[str, str]:
         value = block.get(key)
         if isinstance(value, str) and value:
             out[key] = value
-    hint = block.get("responsible_hint")
-    if isinstance(hint, str):
-        out["responsible_hint"] = hint
+    out[KEY_RESPONSIBLE] = from_wire(block.get(KEY_RESPONSIBLE)).as_dict()
     return out
 
 
-async def _probe_permissions(platform_id: str) -> dict[str, str]:
+async def _probe_permissions(platform_id: str) -> dict[str, Any]:
     """Probe the platform's capture/automation permissions OUT OF PROCESS.
 
-    Shells ``kirocrew computer doctor --json`` instead of calling the frameworks
-    here, and that is the whole point: a missing ctypes ``argtypes`` is a SIGSEGV,
-    not an exception, and in the gateway that
+    Spawns ``python -m kiro_crew.computer_use.permission_probe`` instead of calling
+    the frameworks here, and that is the whole point: a missing ctypes ``argtypes``
+    is a SIGSEGV, not an exception, and in the gateway that
     would take down every chat session, the cron scheduler, the Slack socket and
     the dashboard WebSocket at once. In a short-lived child the blast radius is a
     permission row that reads ``unknown``. The argument applies with MORE force to
     the Windows driver, whose whole surface is manual COM vtable dispatch.
+
+    The child is that module and not ``kirocrew computer doctor --json``, although
+    both ask the same ``probe_permissions``: the CLI's own start-up, plus the
+    doctor's agent-spec projection, can take longer than :data:`PROBE_TIMEOUT_SECS`
+    on a busy host, and a timed-out probe reads ``unknown`` on a host that holds
+    both grants.
 
     Runs for every platform that has a DRIVER, asking the backend rather than naming
     an OS — the same seam ``_payload`` reads. Gating this on macOS made
@@ -281,13 +315,10 @@ async def _probe_permissions(platform_id: str) -> dict[str, str]:
     if platform_id not in _PROBEABLE_PLATFORMS:
         return _permission_block(PERMISSION_UNSUPPORTED)
 
-    # Reuses the resolver the managed MCP servers use, so the probe runs the SAME
-    # install as the gateway (and falls back to ``<interpreter> -m kiro_crew``
-    # when no console script is on PATH — the systemd-user-service case).
-    from kiro_crew.agent import _kirocrew_mcp_invocation
-
-    exe, prefix = _kirocrew_mcp_invocation(DOCTOR_SUBCOMMAND)
-    argv = [exe, *prefix, *DOCTOR_ARGS]
+    # The gateway's own interpreter, so the probe runs the SAME install as the
+    # gateway with no PATH lookup; ``-P`` keeps the spawn directory off
+    # ``sys.path`` so nothing there can shadow the module.
+    argv = platform_compat.isolated_python_argv("-P", "-m", PERMISSION_PROBE_MODULE)
     proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -295,7 +326,12 @@ async def _probe_permissions(platform_id: str) -> dict[str, str]:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=DOCTOR_TIMEOUT_SECS)
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=PROBE_TIMEOUT_SECS)
+    except asyncio.CancelledError:
+        # A torn-down request must not leave the probe running with no owner.
+        if proc is not None:
+            await platform_compat.kill_and_reap(proc)
+        raise
     except (asyncio.TimeoutError, TimeoutError):
         # BOTH, deliberately. On Python 3.11+ these are the same class, but on 3.10
         # — which CI still gates on — ``asyncio.TimeoutError`` is a distinct class
@@ -304,9 +340,10 @@ async def _probe_permissions(platform_id: str) -> dict[str, str]:
         # same degraded block but SKIPS THE KILL, leaking one stalled child per
         # Settings poll.
         # Kill the child before giving up: leaving a stalled probe running would
-        # accumulate one process per Settings poll (the panel polls every 5s while
-        # a grant is missing).
-        logger.debug("computer-use permission probe timed out after %ss", DOCTOR_TIMEOUT_SECS)
+        # accumulate one process per Settings poll (on a supported Mac the panel
+        # polls every 5s while a grant is missing or unknown, and a timeout is
+        # exactly what reads unknown).
+        logger.debug("computer-use permission probe timed out after %ss", PROBE_TIMEOUT_SECS)
         if proc is not None:
             try:
                 proc.kill()
@@ -327,13 +364,17 @@ async def _probe_permissions(platform_id: str) -> dict[str, str]:
 
 def _read_state_strict() -> dict:
     """Read the keystone for a MUTATION: raise on corrupt, ``{}`` when absent."""
-    path = computer_use_state_path()
-    if not path.exists():
-        return {}
     try:
-        raw = path.read_text(encoding="utf-8")
+        # Mutate what load_state enforces, not a tampered file: where the namespace
+        # sandbox seals this keystone, a direct in-sandbox rewrite or delete reads as
+        # the gateway-endorsed copy, so this save cannot re-endorse it.
+        raw = loosening_provenance.reconciled_bytes(
+            loosening_provenance.LEAF_COMPUTER_USE, computer_use_state_path()
+        )
     except OSError as exc:
         raise StateCorruptError(str(exc)) from exc
+    if raw is None:
+        return {}
     try:
         loaded = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -354,6 +395,7 @@ def _snapshot() -> dict[str, Any]:
     from kiro_crew.config.loader import KiroCrewConfig
 
     state = enable_state.load_state()
+    locked = enable_state.locked_by_policy()
     # A malformed ``allowed_apps`` raises by DESIGN on the action path — refusing is
     # the safe direction for a value that was clearly meant to narrow something.
     # Here, on the READ path, it must not: letting it escape turned the Settings GET
@@ -392,6 +434,9 @@ def _snapshot() -> dict[str, Any]:
 
     return {
         "enabled": enable_state.is_enabled(state),
+        "locked_by_policy": locked,
+        # No policy term can lift the lock, so the page names the edition instead.
+        "locked_by_edition": locked and enable_state.locked_by_edition(),
         "supported": supported,
         "platform": platform_id,
         "reason": reason,
@@ -401,11 +446,25 @@ def _snapshot() -> dict[str, Any]:
         "attach_screenshot": limits.attach_screenshot,
         "screenshot_max_px": limits.screenshot_max_px,
         "screenshot_jpeg_quality": limits.screenshot_jpeg_quality,
-        # Cursor Motion: purely visual, macOS only, and reported with
-        # ``cursor_motion_supported`` so the panel can hide the row rather than
+        # Cursor Motion: purely visual, drawn on macOS and Windows, and reported
+        # with ``cursor_motion_supported`` so the panel can hide the row rather than
         # offer a toggle that draws nothing on this platform.
         "cursor_motion": limits.cursor_motion,
-        "cursor_motion_supported": platform_id == PLATFORM_MACOS,
+        "cursor_motion_supported": platform_id in (PLATFORM_MACOS, PLATFORM_WINDOWS),
+        # The owner's live view of the driven window: a display preference in
+        # ``config.json``, never an enable (``ComputerUseLiveConfig``).
+        "live": {
+            "enabled": limits.live.enabled,
+            "max_fps": limits.live.max_fps,
+            "max_fps_choices": list(COMPUTER_USE_LIVE_MAX_FPS_CHOICES),
+        },
+        "keep_screen_awake": enable_state.keep_screen_awake(state),
+        # A policy that pins ``capabilities.keep_screen_awake`` off: the toggle is
+        # shown locked and the PUT refuses turning it on.
+        "keep_screen_awake_locked_by_policy": enable_state.keep_screen_awake_locked_by_policy(),
+        # The desktop agent's screenshot switch: off unless the keystone holds a
+        # literal ``true``.
+        "desktop_agent_screenshots": enable_state.desktop_agent_screenshots(state),
         "allowed_apps": list(policy_cfg.allowed_apps),
         "extra_denied_apps": list(policy_cfg.extra_denied_apps),
         # Non-empty ONLY when the keystone's policy could not be parsed. The lists
@@ -413,10 +472,10 @@ def _snapshot() -> dict[str, Any]:
         # operator set no restriction — and the panel must be able to tell the two
         # apart rather than presenting a confidently empty allow-list.
         "policy_error": policy_error,
-        # There is deliberately NO ``read_only`` / governance-lock field here, and no
-        # ``409`` on the PUT. Computer use is one operator opt-in on the keystone:
-        # ``SCOPE_CATALOG`` carries no ``computer_use*`` row, so there is no ceiling
-        # to report and nothing for the panel to grey out.
+        # ``locked_by_policy`` and ``keep_screen_awake_locked_by_policy`` above are
+        # the only governance fields: the on/off ``capabilities.computer_use`` and
+        # ``capabilities.keep_screen_awake`` rows. Nothing finer is governed, so
+        # there is nothing else to grey out.
         # The write boundary that DOES hold is the app-token gate on the PUT (an app
         # token can never write the keystone); see ``api_computer_use_config_save``.
         # Ceilings, so the panel's number inputs bound themselves from the server
@@ -451,6 +510,87 @@ def _coerce_app_patterns(raw: object) -> "list[str] | None":
     return out
 
 
+#: Why the PUT and a reviewed hand edit refuse the private desktop's switch.
+ERR_VIRTUAL_DESKTOP_READ_ONLY = (
+    "virtual_desktop is set only by Start and Stop for the private desktop "
+    "in Settings > Computer Use"
+)
+
+
+class KeystoneFieldRefused(Exception):
+    """A keystone field the PUT would refuse: ``(resource, error, code, status)``."""
+
+    def __init__(self, resource: str, error: str, code: str, status: int = 400) -> None:
+        super().__init__(error)
+        self.resource, self.error, self.code, self.status = resource, error, code, status
+
+
+def keystone_patch(body: dict) -> dict[str, Any]:
+    """The keystone fields of *body*, validated as the PUT stores them. Synchronous.
+
+    The one validation of ``enabled`` / ``keep_screen_awake`` /
+    ``desktop_agent_screenshots`` / ``allowed_apps`` / ``extra_denied_apps``:
+    the PUT runs it on its body, and the Settings review of a hand-edited
+    ``computer_use.json`` (Settings > Security) runs it on the edited keys, so an
+    edit cannot store what the PUT refuses. Raises :class:`KeystoneFieldRefused`.
+
+    ``virtual_desktop`` is refused in any value: the private desktop's Start and Stop
+    setup actions are its only writers, and the read-modify-write keeps it.
+    """
+    if STATE_KEY_VIRTUAL_DESKTOP in body:
+        raise KeystoneFieldRefused(
+            f"{STATE_KEY_VIRTUAL_DESKTOP}=read_only",
+            ERR_VIRTUAL_DESKTOP_READ_ONLY,
+            "virtual_desktop_read_only",
+        )
+    patch: dict[str, Any] = {}
+    if "enabled" in body:
+        if not isinstance(body["enabled"], bool):
+            raise KeystoneFieldRefused(
+                "enabled=bad_type", "enabled must be a boolean", "invalid_field_type"
+            )
+        if body["enabled"] and enable_state.locked_by_policy(audit_tool="computer_use_enable"):
+            raise KeystoneFieldRefused("enabled=locked", LOCKED_BY_POLICY, "locked_by_policy", 409)
+        patch[STATE_KEY_ENABLED] = body["enabled"]
+    if STATE_KEY_KEEP_SCREEN_AWAKE in body:
+        if not isinstance(body[STATE_KEY_KEEP_SCREEN_AWAKE], bool):
+            raise KeystoneFieldRefused(
+                f"{STATE_KEY_KEEP_SCREEN_AWAKE}=bad_type",
+                f"{STATE_KEY_KEEP_SCREEN_AWAKE} must be a boolean",
+                "invalid_field_type",
+            )
+        if body[STATE_KEY_KEEP_SCREEN_AWAKE] and enable_state.keep_screen_awake_locked_by_policy(
+            audit_tool="computer_use_keep_screen_awake"
+        ):
+            raise KeystoneFieldRefused(
+                f"{STATE_KEY_KEEP_SCREEN_AWAKE}=locked", LOCKED_BY_POLICY, "locked_by_policy", 409
+            )
+        patch[STATE_KEY_KEEP_SCREEN_AWAKE] = body[STATE_KEY_KEEP_SCREEN_AWAKE]
+    if STATE_KEY_DESKTOP_AGENT_SCREENSHOTS in body:
+        # A JSON bool only: the reader honours a literal ``true``, so a string or a
+        # number stored here would read as off while the panel showed it on.
+        if not isinstance(body[STATE_KEY_DESKTOP_AGENT_SCREENSHOTS], bool):
+            raise KeystoneFieldRefused(
+                f"{STATE_KEY_DESKTOP_AGENT_SCREENSHOTS}=bad_type",
+                f"{STATE_KEY_DESKTOP_AGENT_SCREENSHOTS} must be a boolean",
+                "invalid_field_type",
+            )
+        patch[STATE_KEY_DESKTOP_AGENT_SCREENSHOTS] = body[STATE_KEY_DESKTOP_AGENT_SCREENSHOTS]
+    for key in _APP_LIST_KEYS:
+        if key not in body:
+            continue
+        patterns = _coerce_app_patterns(body[key])
+        if patterns is None:
+            raise KeystoneFieldRefused(
+                f"{key}=invalid",
+                f"{key} must be a list of at most {MAX_APP_PATTERNS} strings, "
+                f"each at most {MAX_APP_PATTERN_LEN} characters",
+                "invalid_app_patterns",
+            )
+        patch[key] = patterns
+    return patch
+
+
 def _read_config_strict() -> dict:
     """Read ``config.json`` for a MUTATION: raise on corrupt, ``{}`` when absent.
 
@@ -461,11 +601,13 @@ def _read_config_strict() -> dict:
     from kiro_crew.config.loader import config_path
 
     path: Path = config_path()
-    if not path.exists():
-        return {}
     try:
-        data = json.loads(read_config_text(path))
-    except (OSError, json.JSONDecodeError) as exc:
+        # The precheck sees what update_config_locked's read will: the load's view,
+        # with no exists() check first, so a deleted file serves its endorsed copy.
+        data = json.loads(read_endorsed_config_text(path))
+    except FileNotFoundError:
+        return {}  # neither the file nor an endorsed copy
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise StateCorruptError(f"config.json is not readable as a JSON object: {exc}") from exc
     if not isinstance(data, dict):
         raise StateCorruptError("config.json top level is not a JSON object")
@@ -483,7 +625,14 @@ def _assert_writable() -> None:
     It is not a transaction — two separate files cannot be updated atomically
     without a rewrite of both writers — but it removes the only failure the writes
     realistically have, which is a file that cannot be parsed.
+
+    A file pending owner review refuses here too, before either writer runs, so a
+    refused mixed save never leaves the limits half applied.
     """
+    from kiro_crew.config.loader import config_path
+
+    for path in (computer_use_state_path(), config_path()):
+        loosening_provenance.refuse_save_if_pending(loosening_provenance.leaf_for(path))
     _read_state_strict()
     _read_config_strict()
 
@@ -495,6 +644,8 @@ def _write_state(patch: dict[str, Any]) -> None:
     populated-but-unparseable ceiling file — resetting an operator's allow-list to
     defaults because we could not parse it would be a silent security downgrade.
     """
+    # Before the read: a stale endorsed copy must not be published over an Apply.
+    loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_COMPUTER_USE)
     state = _read_state_strict()
     state.update(patch)
     enable_state.save_state(state)
@@ -505,20 +656,51 @@ def _write_limits(patch: dict[str, Any]) -> None:
 
     Read-modify-write on the raw JSON (not ``KiroCrewConfig.to_dict()``) so an
     unrelated hand-edited or edition-contributed section is never rewritten by a
-    limits change. The caller holds the shared config lock.
+    limits change. The caller holds the in-process config lock; the write itself
+    goes through ``update_config_locked``, which holds the ``config.json.lock``
+    sidecar across the whole read-modify-write, so another process's locked
+    config write can neither land inside this one nor be reverted by it.
+    An unreadable file still raises :class:`StateCorruptError`.
     """
-    from kiro_crew.agent import _atomic_json_write
-    from kiro_crew.config.loader import config_path
+    from kiro_crew.config.loader import ConfigReadError, config_path, update_config_locked
 
-    path: Path = config_path()
-    data = _read_config_strict()
-    section = data.get("computer_use")
-    if not isinstance(section, dict):
-        section = {}
-    section.update(patch)
-    data["computer_use"] = section
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_json_write(path, data)
+    def _merge(data: dict) -> dict:
+        section = data.get("computer_use")
+        if not isinstance(section, dict):
+            section = {}
+        flat = {key: value for key, value in patch.items() if key != _LIVE_KEY}
+        section.update(flat)
+        if _LIVE_KEY in patch:
+            # Merged key by key, so saving the frame rate keeps the stored switch.
+            live = section.get(_LIVE_KEY)
+            section[_LIVE_KEY] = {**(live if isinstance(live, dict) else {}), **patch[_LIVE_KEY]}
+        data["computer_use"] = section
+        return data
+
+    try:
+        update_config_locked(config_path(), mutate=_merge)
+    except ConfigReadError as exc:
+        raise StateCorruptError(f"config.json is not readable as a JSON object: {exc}") from exc
+
+
+def _live_patch(raw: object) -> "tuple[dict[str, Any], str | None]":
+    """The ``computer_use.live`` keys *raw* sets, or the audit resource that refuses it.
+
+    Strict like the flat keys: ``enabled`` must be a real bool and ``max_fps`` one of
+    the choices, never a bool. An unknown key or an empty object is refused rather
+    than ignored, so a typo cannot read as a save.
+    """
+    if not isinstance(raw, dict) or not raw or not set(raw) <= _LIVE_KEYS:
+        return {}, "live=bad_shape"
+    if "enabled" in raw and not isinstance(raw["enabled"], bool):
+        return {}, "live.enabled=bad_type"
+    if "max_fps" in raw:
+        value = raw["max_fps"]
+        if not isinstance(value, int) or isinstance(value, bool):
+            return {}, "live.max_fps=bad_type"
+        if value not in COMPUTER_USE_LIVE_MAX_FPS_CHOICES:
+            return {}, "live.max_fps=bad_value"
+    return dict(raw), None
 
 
 async def _full_payload() -> dict[str, Any]:
@@ -539,14 +721,47 @@ async def api_computer_use_config_get(request: web.Request) -> web.Response:
 # ── PUT ──
 
 
+async def _refresh_app_agents() -> None:
+    """Rewrite every enabled app's agent configs after an enable flip. Never raises.
+
+    App agents copy the same gated ``kirocrew-computer`` entry as the host spec. Each
+    app is rewritten under its ``app_lifecycle_lock``, so an update, disable or
+    uninstall in flight is never interleaved, and outside the config lock, which is
+    taken inside that lock elsewhere. The keystone is read live under each app's lock
+    and every enable flip runs its own pass, so overlapping saves still end on the
+    final setting. A failure leaves that app on its old server set until the next
+    gateway start.
+    """
+    from kiro_crew.apps import bridges
+    from kiro_crew.apps.manager import app_lifecycle_lock
+
+    try:
+        apps = await asyncio.to_thread(bridges.list_apps)
+    except Exception:
+        logger.warning("app agent refresh skipped: cannot list apps", exc_info=True)
+        return
+    for info in apps:
+        name = info.get("name") or ""
+        if not name or not info.get("enabled"):
+            continue
+        try:
+            async with app_lifecycle_lock(name):
+                await asyncio.to_thread(bridges.refresh_app_agents_if_enabled, name)
+        except Exception:
+            logger.warning("app agent refresh failed for %s", name, exc_info=True)
+
+
 async def api_computer_use_config_save(request: web.Request) -> web.Response:
     """PUT /api/computer-use/config — write the enable (keystone) + limits (config).
 
-    Accepts any subset of ``{enabled, allowed_apps, extra_denied_apps}`` (keystone)
+    Accepts any subset of ``{enabled, keep_screen_awake, desktop_agent_screenshots,
+    allowed_apps, extra_denied_apps}`` (keystone)
     and ``{max_tree_nodes, max_tree_depth, text_limit, attach_screenshot,
-    screenshot_max_px, screenshot_jpeg_quality}`` (``config.json``). Returns the
+    screenshot_max_px, screenshot_jpeg_quality, cursor_motion}`` plus the nested
+    ``live`` object ``{enabled, max_fps}`` (``config.json``). Returns the
     refreshed GET payload so the panel re-renders from server truth rather than
-    from its own optimistic guess.
+    from its own optimistic guess. A body naming ``virtual_desktop`` is refused with
+    400 (:func:`keystone_patch`).
 
     **Dashboard-browser callers only.** An App-Kit-scoped token is refused with 403
     before the body is even read: ``request["user"]`` is truthy for an app token too,
@@ -560,11 +775,12 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     desktop automation. Same guard as ``handlers/kiro_prerequisite.py`` and
     ``messaging_api/agent_push.py``'s notification push.
 
-    **There is no governance ceiling on this route, and therefore no 409.** Computer
-    use is one operator opt-in: ``SCOPE_CATALOG`` carries no ``computer_use*`` row, so
-    there is nothing that can forbid a widening request (there is no ``status=409`` in
-    this module) — see ``docs/system-specs/modules/governance.md`` for why computer
-    use is deliberately ungoverned. Other outcomes: ``400`` for a malformed body or an
+    **The governance refusal is ``409 locked_by_policy``**, for ``enabled: true``
+    while the ``capabilities.computer_use`` row keeps the feature off
+    (``enable_state.locked_by_policy``) and for ``keep_screen_awake: true`` while
+    the ``capabilities.keep_screen_awake`` row keeps it off
+    (``enable_state.keep_screen_awake_locked_by_policy``); nothing finer is governed — see
+    ``docs/system-specs/modules/governance.md``. Other outcomes: ``400`` for a malformed body or an
     out-of-range value, ``403`` for an app token (above), and ``500`` for a corrupt
     keystone or ``config.json``, which is left byte-identical rather than clobbered
     (``StateCorruptError``, the ``ConfigCorruptError`` precedent).
@@ -611,34 +827,12 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
         )
 
     # ── Validate EVERYTHING before writing anything ──
-    state_patch: dict[str, Any] = {}
-    if "enabled" in body:
-        if not isinstance(body["enabled"], bool):
-            _audit(
-                request, operation=OP_CONFIG_SAVE, outcome="denied", resources="enabled=bad_type"
-            )
-            return web.json_response(
-                {"error": "enabled must be a boolean", "code": "invalid_field_type"},
-                status=400,
-            )
-        state_patch[STATE_KEY_ENABLED] = body["enabled"]
-    for key in _APP_LIST_KEYS:
-        if key not in body:
-            continue
-        patterns = _coerce_app_patterns(body[key])
-        if patterns is None:
-            _audit(request, operation=OP_CONFIG_SAVE, outcome="denied", resources=f"{key}=invalid")
-            return web.json_response(
-                {
-                    "error": (
-                        f"{key} must be a list of at most {MAX_APP_PATTERNS} strings, "
-                        f"each at most {MAX_APP_PATTERN_LEN} characters"
-                    ),
-                    "code": "invalid_app_patterns",
-                },
-                status=400,
-            )
-        state_patch[key] = patterns
+    try:
+        # Off the loop: the enable check resolves the governance ceiling from disk.
+        state_patch = await _off_loop(lambda: keystone_patch(body))
+    except KeystoneFieldRefused as exc:
+        _audit(request, operation=OP_CONFIG_SAVE, outcome="denied", resources=exc.resource)
+        return web.json_response({"error": exc.error, "code": exc.code}, status=exc.status)
 
     limits_patch: dict[str, Any] = {}
     for key, (low, high) in _INT_LIMITS.items():
@@ -673,6 +867,19 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
                 status=400,
             )
         limits_patch[key] = body[key]
+    if _LIVE_KEY in body:
+        live_patch, live_refusal = _live_patch(body[_LIVE_KEY])
+        if live_refusal is not None:
+            _audit(request, operation=OP_CONFIG_SAVE, outcome="denied", resources=live_refusal)
+            return web.json_response(
+                {
+                    "error": "live must be an object with a boolean enabled and a max_fps "
+                    f"of {', '.join(str(n) for n in COMPUTER_USE_LIVE_MAX_FPS_CHOICES)}",
+                    "code": "invalid_field_type",
+                },
+                status=400,
+            )
+        limits_patch[_LIVE_KEY] = live_patch
 
     if not state_patch and not limits_patch:
         _audit(request, operation=OP_CONFIG_SAVE, outcome="denied", resources="empty_patch")
@@ -681,9 +888,8 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
             status=400,
         )
 
-    # No governance step here, deliberately: the computer-use governance model
-    # (and the 409 it would have returned) does not exist. The write boundary
-    # that DOES hold is the app-token gate at the top of this handler.
+    # The only governance steps are the ``locked_by_policy`` 409s in the validation
+    # above. The write boundary that also holds is the app-token gate at the top.
 
     # ── Write ──
     # Read the CURRENT enable before mutating, so the session reset below fires only
@@ -719,6 +925,15 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
                 await _off_loop(lambda: _write_limits(limits_patch))
             if state_patch:
                 await _off_loop(lambda: _write_state(state_patch))
+        except PendingEditBlocksSave as exc:
+            _audit(
+                request,
+                operation=OP_CONFIG_SAVE,
+                outcome="denied",
+                resources="file_pending_review",
+                error=exc.leaf,
+            )
+            return web.json_response({"error": str(exc), "code": exc.code}, status=409)
         except StateCorruptError as exc:
             _audit(
                 request,
@@ -755,16 +970,13 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     resources = f"fields={fields}"
     if STATE_KEY_ENABLED in state_patch:
         resources = f"enabled={state_patch[STATE_KEY_ENABLED]} {resources}"
+    if STATE_KEY_KEEP_SCREEN_AWAKE in state_patch:
+        resources = f"keep_screen_awake={state_patch[STATE_KEY_KEEP_SCREEN_AWAKE]} {resources}"
+    if STATE_KEY_DESKTOP_AGENT_SCREENSHOTS in state_patch:
+        shots = state_patch[STATE_KEY_DESKTOP_AGENT_SCREENSHOTS]
+        resources = f"desktop_agent_screenshots={shots} {resources}"
     _audit(request, operation=OP_CONFIG_SAVE, outcome="ok", resources=resources)
 
-    # Flipping the ENABLE changes the shim's tool surface, and kiro-cli caches
-    # ``tools/list`` for the LIFETIME of a session — ACP has no
-    # ``tools/list_changed`` notification to push the new set. Without this, a user
-    # who enables computer use sees "0 tools" in the chat they are sitting in and
-    # concludes the feature is broken; the tools only appear in some later session.
-    # So reset sessions exactly the way ``POST /api/mcp/sync`` does when MCP
-    # routing changes — same primitive, same reason.
-    #
     # Only on the ENABLE key, and only when it actually changed: the budget knobs
     # are read per call and need no restart, and re-saving the same value must not
     # tear down the user's session.
@@ -772,49 +984,7 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     # None when the enable did not change, so no rebuild ran to report on.
     spec_rewritten: bool | None = None
     if STATE_KEY_ENABLED in state_patch and state_patch[STATE_KEY_ENABLED] != enabled_before:
-        # REBUILD THE AGENT SPEC FIRST. The enable is also a spec-emission gate
-        # (``agent._computer_use_spec_gate``): while it is off the server is not in
-        # ``mcpServers`` at all, so no backend is spawned. A reset alone would
-        # therefore restart every session into the SAME spec that omits the server
-        # — the tools would not appear until the next gateway start. Rebuilding
-        # here holds the user-visible contract: enable, sessions restart, tools
-        # are there.
-        #
-        # UNDER THE CONFIG LOCK, reacquired: the rebuild READS the keystone and
-        # WRITES the spec, so leaving it outside would let two overlapping PUTs
-        # interleave — an enable's slower rebuild could land its spec after a
-        # later disable's, leaving a spec that mounts (and spawns) the server the
-        # keystone now forbids. Holding the lock makes read-decide-write atomic
-        # against every keystone writer, so the rebuild that finishes last is the
-        # one that read the final state. The write block above has already exited
-        # its own acquisition, and ``rebuild_agent_config`` never takes this lock,
-        # so this cannot self-deadlock.
-        #
-        # A rebuild that fails or declines to write must not fail the SAVE: the
-        # write already landed and was audited. The response says the spec was
-        # not rewritten; the tool surface then appears on the next gateway start.
-        #
-        # ``rebuild_agent_spec`` resolves ``kiro_crew.agent`` at CALL time, so that
-        # module is the single place a test can substitute the rebuild, and the
-        # test guard that keeps the suite from rewriting the operator's real
-        # ``~/.kiro/agents`` reaches this call site.
-        # Pinned by ``test_patching_the_agent_module_REACHES_the_handler``.
-        from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
-
-        async with _get_config_lock():
-            spec_rewritten = await asyncio.to_thread(
-                rebuild_agent_spec, "computer-use enable change"
-            )
-
-        from kiro_crew.dashboard.handlers.sessions import _reset_all_sessions
-
-        try:
-            sessions_reset = await _reset_all_sessions(request)
-        except Exception:
-            # The write already landed and was audited; a restart failure must not
-            # report the SAVE as failed. Worst case: the new tool surface appears
-            # on the next cold session.
-            logger.exception("computer-use enable saved, but session reset failed")
+        spec_rewritten, sessions_reset = await apply_enable_change(request)
 
     payload = await _full_payload()
     payload["sessions_reset"] = sessions_reset
@@ -823,7 +993,92 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     return web.json_response(payload)
 
 
+async def apply_enable_change(request: web.Request) -> tuple[bool, int]:
+    """Rebuild the agent spec, then reset sessions, after the enable changed.
+
+    ``(spec_rewritten, sessions_reset)``. Call it after the write's own config-lock
+    hold has ended: it takes that lock again. Every writer of the enable calls it on
+    a real transition: this PUT and the Settings Apply of a pending
+    ``computer_use.json`` edit.
+
+    Flipping the ENABLE changes the shim's tool surface, and kiro-cli caches
+    ``tools/list`` for the LIFETIME of a session — ACP has no
+    ``tools/list_changed`` notification to push the new set. Without this, a user
+    who enables computer use sees "0 tools" in the chat they are sitting in and
+    concludes the feature is broken; the tools only appear in some later session.
+    So reset sessions exactly the way ``POST /api/mcp/sync`` does when MCP
+    routing changes — same primitive, same reason.
+    """
+    # REBUILD THE AGENT SPEC FIRST. The enable is also a spec-emission gate
+    # (``agent._computer_use_spec_gate``): while it is off the server is not in
+    # ``mcpServers`` at all, so no backend is spawned. A reset alone would
+    # therefore restart every session into the SAME spec that omits the server
+    # — the tools would not appear until the next gateway start. Rebuilding
+    # here holds the user-visible contract: enable, sessions restart, tools
+    # are there.
+    #
+    # UNDER THE CONFIG LOCK, reacquired: the rebuild READS the keystone and
+    # WRITES the spec, so leaving it outside would let two overlapping PUTs
+    # interleave — an enable's slower rebuild could land its spec after a
+    # later disable's, leaving a spec that mounts (and spawns) the server the
+    # keystone now forbids. Holding the lock makes read-decide-write atomic
+    # against every keystone writer, so the rebuild that finishes last is the
+    # one that read the final state. The caller's write has already exited
+    # its own acquisition, and ``rebuild_agent_config`` never takes this lock,
+    # so this cannot self-deadlock.
+    #
+    # A rebuild that fails or declines to write must not fail the SAVE: the
+    # write already landed and was audited. The response says the spec was
+    # not rewritten; the tool surface then appears on the next gateway start.
+    #
+    # ``rebuild_agent_spec`` resolves ``kiro_crew.agent`` at CALL time, so that
+    # module is the single place a test can substitute the rebuild, and the
+    # test guard that keeps the suite from rewriting the operator's real
+    # ``~/.kiro/agents`` reaches this call site.
+    # Pinned by ``test_patching_the_agent_module_REACHES_the_handler``.
+    from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
+    from kiro_crew.dashboard.handlers.agents import _get_config_lock
+
+    # Off the loop: the enable check resolves the governance ceiling from disk.
+    if not await _off_loop(enable_state.is_enabled):
+        # Turning Computer Use off stops a desktop agent run that is going or paused.
+        from kiro_crew.dashboard.handlers.computer_use_desktop_agent import (
+            computer_use_turned_off,
+        )
+
+        computer_use_turned_off()
+
+    async with _get_config_lock():
+        spec_rewritten = await asyncio.to_thread(rebuild_agent_spec, "computer-use enable change")
+    await _refresh_app_agents()
+
+    from kiro_crew.dashboard.handlers.sessions import _reset_all_sessions
+
+    sessions_reset = 0
+    try:
+        sessions_reset = await _reset_all_sessions(request)
+    except Exception:
+        # The write already landed and was audited; a restart failure must not
+        # report the SAVE as failed. Worst case: the new tool surface appears
+        # on the next cold session.
+        logger.exception("computer-use enable saved, but session reset failed")
+    return spec_rewritten, sessions_reset
+
+
 # ── POST /api/computer-use/invoke — the thin shim's loopback leg ──
+
+
+def _session_key_mismatch(declared: str, named: str, *, unresolved_prefix: str) -> str:
+    """Why the body's *named* key is refused against the *declared* header, or ``""``.
+
+    Refused: a body key that differs from the header, and a body key with no header
+    unless it is the shim's unresolved placeholder.
+    """
+    if declared and named and named != declared:
+        return "the body's session_key is not the X-Session-Key the request declared"
+    if named and not declared and not named.startswith(unresolved_prefix):
+        return "a session_key in the body needs the same X-Session-Key header"
+    return ""
 
 
 # NOTE: do NOT infer from ``~/.kiro/agents/*.json`` and ``hooks.auto_approve_tools``
@@ -865,17 +1120,21 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     classifies as a failed SEL outcome. Malformed requests (not from the real
     shim) still get 4xx.
 
-    The identity fields are not an authorization claim this handler trusts: the
-    ``session_key`` is resolved STRICTLY on the shim side (the gateway-injected
-    caller block, else ``KIROCREW_SESSION_KEY``, else ``KIROCREW_HOST_PID`` + the
-    HMAC sidecar). An unresolvable key is NOT refused there: the shim substitutes
-    its ``unresolved:<pid>[#<nonce>]`` placeholder in the body and sends no
-    ``X-Session-Key`` header at all, so the middleware's kernel peer check has no
-    claim to verify and the call proceeds unnamed (``mcp_computer._declares_identity``).
-    Passing them in the body is how the gateway learns which surface is calling; it
-    is the AUDIT identity and the ``SnapshotIndex`` namespace, not a permit. The
-    trust comes from the local-secret handshake plus the peer check on any key
-    that IS declared.
+    ONE caller identity per request. The ``session_key`` is resolved STRICTLY on the
+    shim side (the gateway-injected caller block, else ``KIROCREW_SESSION_KEY``, else
+    ``KIROCREW_HOST_PID`` + the HMAC sidecar) and sent in the body, and in the
+    ``X-Session-Key`` header the middleware's kernel peer check verifies whenever it is
+    a real identity. An unresolvable key is NOT refused there: the shim substitutes its
+    ``unresolved:<pid>[#<nonce>]`` placeholder in the body and sends no header at all
+    (``mcp_computer._declares_identity``). So this handler refuses, with 403
+    ``session_key_mismatch``, a body key that differs from the header, and a body key
+    other than that placeholder with no header; the key the call runs under is the
+    header's, else the body's. The key is attested when the header carried it and the
+    peer check verified it (``request["peer_verified"]``). Only the desktop agent's
+    treatment reads that (:func:`kiro_crew.computer_use.desktop_agent.desktop_caller`):
+    a key no transport attested never has a root, and is a desktop caller while a
+    desktop turn is live. For everything else the key is the AUDIT identity and the
+    ``SnapshotIndex`` namespace, not a permit.
 
     ``approval_recorded`` is passed as ``False`` and does not change any outcome:
     nothing reads it. It is not minted from the request body, because a body field
@@ -888,7 +1147,8 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     # computer-use service and (on macOS) the native driver, and this handler
     # module is imported by the handlers package at gateway boot. Keeping the boot
     # path free of that graph matters for a feature that is off by default.
-    from kiro_crew.computer_use.tools import dispatch_tool
+    from kiro_crew.computer_use.desktop_agent.identity import UNRESOLVED_PREFIX
+    from kiro_crew.computer_use.tools import dispatch_tool, refuse_while_stopping
 
     # AUTHORIZATION, before anything else is parsed: only the loopback machine
     # caller that presented the local secret may dispatch. ``internal_auth`` is
@@ -932,7 +1192,16 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     agent = body.get("agent")
     app = body.get("app")
 
-    resolved_session = session_key if isinstance(session_key, str) else ""
+    # The header is the key the middleware's peer check read; the body names the same
+    # caller or none.
+    declared = request.headers.get("X-Session-Key", "")
+    named = session_key if isinstance(session_key, str) else ""
+    mismatch = _session_key_mismatch(declared, named, unresolved_prefix=UNRESOLVED_PREFIX)
+    if mismatch:
+        _audit(request, operation=OP_INVOKE, outcome="denied", resources=tool, error=mismatch)
+        return web.json_response({"error": mismatch, "code": "session_key_mismatch"}, status=403)
+    resolved_session = declared or named
+    attested = bool(declared) and request.get("peer_verified") is True
     resolved_agent = agent if isinstance(agent, str) else ""
     resolved_app = app if isinstance(app, str) else ""
 
@@ -941,7 +1210,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     # worker thread where ``get_running_loop`` raises, and binding per request keeps
     # the reference from going stale across a gateway restart without adding
     # lifecycle wiring for a feature that ships off by default. A no-op unless the
-    # operator enabled ``computer_use.cursor_motion`` on macOS.
+    # operator enabled ``computer_use.cursor_motion`` on macOS or Windows.
     cursor_overlay.bind_gateway_loop()
 
     def _run() -> str:
@@ -951,13 +1220,25 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
         # exit, so a pooled worker never carries one surface's identity into the
         # next call — and a capture that happens with no scope (a CLI probe, or a
         # future caller that bypassed this handler) emits no frame at all.
-        with frame_scope(session_key=resolved_session, agent=resolved_agent, app=resolved_app):
+        #
+        # A desktop agent caller with its screenshot switch off gets no scope, so no
+        # capture of the call reaches a live view either. The check runs here, on the
+        # pool, because it can read the keystone.
+        from kiro_crew.computer_use import desktop_agent
+
+        scope = (
+            nullcontext()
+            if desktop_agent.screenshots_withheld(resolved_session, attested=attested)
+            else frame_scope(session_key=resolved_session, agent=resolved_agent, app=resolved_app)
+        )
+        with scope:
             return dispatch_tool(
                 tool,
                 args,
                 session_key=resolved_session,
                 agent=resolved_agent,
                 app=resolved_app,
+                attested=attested,
                 # ALWAYS False, and deliberately so. No inference from this process
                 # can establish that a human approved THIS call:
                 #
@@ -978,8 +1259,11 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
                 approval_recorded=False,
             )
 
+    refuse = functools.partial(
+        refuse_while_stopping, tool, session_key=resolved_session, agent=resolved_agent
+    )
     try:
-        text = await _dispatch_off_loop(_run)
+        text = await _dispatch_off_loop(_run, refuse)
     except Exception as exc:
         # The dispatcher is contracted never to raise, so reaching here is a bug —
         # but it must not become a 5xx the shim cannot relay, and the reason must
@@ -1018,8 +1302,9 @@ async def api_computer_use_frame(request: web.Request) -> web.Response:
       — ``Snapshot.has_secure``, the driver's own predicate;
     * a withheld ``screenshot`` channel emits no frame — resolved through
       ``gate.permitted_observation_channels``, the same evaluator the tool path and
-      the Settings snapshot use. It permits every channel today; the check is the
-      seam, not a live restriction;
+      the Settings snapshot use. It withholds the screenshot channel from a desktop
+      agent session while the keystone ``desktop_agent_screenshots`` leaf is not
+      literally ``true``, and narrows nothing else;
     * a capture with no published surface scope emits no frame, because a frame
       that cannot be attributed to a surface cannot be governed for one.
 
@@ -1032,9 +1317,9 @@ async def api_computer_use_frame(request: web.Request) -> web.Response:
     all-clients set, and a live view of the operator's desktop must not cross that
     boundary. Awaited rather than fire-and-forget so the reply reflects delivery.
     """
-    from kiro_crew.dashboard.origin import is_loopback
+    from kiro_crew.dashboard.origin import is_loopback, is_ssm_request
 
-    if not is_loopback(request.remote or ""):
+    if is_ssm_request(request) or not is_loopback(request.remote or ""):
         _audit(
             request,
             operation=OP_FRAME,
@@ -1086,9 +1371,11 @@ async def api_computer_use_frame(request: web.Request) -> web.Response:
 
 
 __all__ = [
+    "KeystoneFieldRefused",
     "StateCorruptError",
     "api_computer_use_config_get",
     "api_computer_use_config_save",
     "api_computer_use_frame",
     "api_computer_use_invoke",
+    "keystone_patch",
 ]

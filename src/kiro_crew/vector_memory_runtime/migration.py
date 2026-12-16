@@ -11,6 +11,7 @@ value from episode text. Nothing here opens the database.
 
 from __future__ import annotations
 
+import codecs
 import json
 import re
 from collections.abc import Iterator
@@ -18,7 +19,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.lesson_validation import authored_lesson_applies
+from kiro_crew.memory_history_stamps import is_history_stamp
 from kiro_crew.project_scope import scope_is_admissible
+from kiro_crew.user_json import strip_utf8_bom
 
 if TYPE_CHECKING:
     from kiro_crew.platform.interfaces import MemoryFiles
@@ -46,8 +49,25 @@ def legacy_lessons(path: Path) -> Iterator[tuple[Any, Any, Any, Any, str | None]
     is normalized READ-safely (``authored_lesson_applies``, not the write path's
     raising form): this reads the file directly, so a hand-edited or
     future-schema value must migrate the row as unstated rather than abort.
+    A leading UTF-8 byte-order mark is dropped first, as ``LessonStore`` does, so
+    the first row of a file saved "UTF-8 with BOM" migrates.
     """
-    for line in path.read_text(encoding="utf-8").splitlines():
+    content = path.read_bytes().removeprefix(codecs.BOM_UTF8)
+    try:
+        lines: list[str | None] = [raw.decode("utf-8") for raw in content.splitlines()]
+    except UnicodeDecodeError:
+        # One bad byte costs only its own line, like a line that does not parse;
+        # a file that decodes reads exactly as before.
+        lines = []
+        for raw in content.splitlines():
+            try:
+                lines.append(raw.decode("utf-8"))
+            except UnicodeDecodeError:
+                lines.append(None)
+    for line in lines:
+        if line is None:
+            yield SKIP
+            continue
         line = line.strip()
         if not line:
             continue
@@ -64,21 +84,31 @@ def legacy_lessons(path: Path) -> Iterator[tuple[Any, Any, Any, Any, str | None]
                 continue
             applies = authored_lesson_applies(data.get("applies"))
             category = data.get("category", "knowledge")
-        except (json.JSONDecodeError, KeyError):
+        except (json.JSONDecodeError, KeyError, RecursionError):
+            # RecursionError: a line nested past the interpreter's limit does not
+            # decode either, and would otherwise abort the whole migration.
             yield SKIP
             continue
         yield rule, category, negative, raw_scope, applies
 
 
 def preference_bullets(files: MemoryFiles, path: Path) -> Iterator[str]:
-    """The non-empty ``- `` bullet texts of ``preferences.md``, in file order."""
-    for line in files.read_text(path).splitlines():
+    """The non-empty ``- `` bullet texts of ``preferences.md``, in file order.
+
+    One leading UTF-8 byte-order mark is dropped: ``str.strip`` keeps U+FEFF, so it
+    would hide a bullet on line 1.
+    """
+    for line in strip_utf8_bom(files.read_text(path)).splitlines():
         line = line.strip()
         if not line.startswith("- "):
             continue
         text = line[2:].strip()
         if text:
             yield text
+
+
+#: The key :func:`parse_preference` maps every "I prefer X" bullet to, whatever X is.
+GENERAL_PREFERENCE_KEY = "pref.general"
 
 
 def parse_preference(text: str) -> tuple[str, str] | None:
@@ -94,27 +124,34 @@ def parse_preference(text: str) -> tuple[str, str] | None:
         return (key, match.group(2).strip())
     # Pattern 3: "I prefer X"
     if match := re.match(r"I prefer (.+)", text, re.IGNORECASE):
-        return ("pref.general", match.group(1).strip())
+        return (GENERAL_PREFERENCE_KEY, match.group(1).strip())
     return None
 
 
 def project_entries(files: MemoryFiles, path: Path) -> Iterator[tuple[str, str, str]]:
-    """``("project", name, "")`` or ``("detail", text, project)`` per ``projects.md`` bullet.
+    """``("project", name, bullet)`` or ``("detail", text, project)`` per ``projects.md`` bullet.
 
-    A ``- name: ...`` bullet opens a project; a later plain bullet is a detail of
+    A ``- name: ...`` bullet opens a project (*bullet* is its whole text, for a
+    project the migration keeps as an episode); a later plain bullet is a detail of
     the most recent one. A plain bullet before any project yields nothing, and a
     detail bullet whose text is blank yields ``("detail", "", project)``, which the
-    migration counts as skipped.
+    migration counts as skipped. One leading UTF-8 byte-order mark is dropped, as in
+    :func:`preference_bullets`.
     """
     current_project = ""
-    for line in files.read_text(path).splitlines():
+    for line in strip_utf8_bom(files.read_text(path)).splitlines():
         line = line.strip()
         if line.startswith("- ") and ":" in line:
             name = line[2:].split(":")[0].strip()
-            current_project = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
-            yield "project", name, ""
+            current_project = project_slug(name)
+            yield "project", name, line[2:].strip()
         elif line.startswith("- ") and current_project:
             yield "detail", line[2:].strip(), current_project
+
+
+def project_slug(name: str) -> str:
+    """The tag a ``projects.md`` project's episodes carry."""
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
 
 def history_paragraphs(
@@ -133,10 +170,15 @@ def history_paragraphs(
         # read wholly and validly is SKIPPED, rather than imported into the
         # vector store with replacement characters standing in for its text.
         content = files.read_entry(md_file).content
-        # Split on timestamp-like paragraphs
-        paragraphs = re.split(r"\n(?=\[[\d-]+)", content)
+        # Split on timestamp-like paragraphs: the legacy ``[YYYY-MM-DD`` lines and the
+        # ``#### HH:MM`` stamps ``append_history`` writes today.
+        paragraphs = re.split(r"\n(?=\[[\d-]+|#### )", content)
         for para in paragraphs:
             text = para.strip()
+            if text.startswith("#### "):
+                head, _, body = text.partition("\n")
+                # A bare stamp names no work; a titled heading is part of the entry.
+                text = body.strip() if is_history_stamp(head) else text[len("#### ") :]
             # Skip markdown headers, HTML comments, short text
             if not text or text.startswith("#") or text.startswith("<!--"):
                 continue
@@ -157,10 +199,16 @@ def cluster_episodes(rows: list, min_sim: float) -> dict[int, list[dict]]:
     np = vector_memory.np
     clusters: dict[int, list[dict]] = {}
     for i, row in enumerate(rows):
+        if len(row["embedding"]) % 4:
+            # Not a whole number of float32s, so it cannot be decoded: no cluster.
+            continue
         vec_i = np.frombuffer(row["embedding"], dtype=np.float32)
         found_cluster = False
         for cluster_id, members in clusters.items():
             vec_c = np.frombuffer(members[0]["embedding"], dtype=np.float32)
+            if vec_c.shape != vec_i.shape:
+                # Vectors of two widths are not comparable, so this one does not join.
+                continue
             sim = float(np.dot(vec_i, vec_c))
             if sim > min_sim:
                 members.append(dict(row))

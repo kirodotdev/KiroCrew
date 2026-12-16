@@ -136,6 +136,24 @@ describe('SessionsPage', () => {
     expect(screen.getByTestId('chat-sid')).toHaveTextContent('s1')
   })
 
+  it('labels an untitled session "Untitled session", never its key, and still opens the key (#20875)', async () => {
+    renderPage([
+      slot('chat-9-1785440411', '', NOW - 60_000),
+      slot('chat-8-1785440400', 'chat-8-1785440400', NOW - 120_000),
+      slot('s-named', 'Named work', NOW - 180_000),
+    ])
+    const untitled = await screen.findByTestId('sessions-row-chat-9-1785440411')
+    expect(untitled).toHaveTextContent('Untitled session')
+    expect(untitled.textContent).not.toContain('chat-9-1785440411')
+    const keyTitled = screen.getByTestId('sessions-row-chat-8-1785440400')
+    expect(keyTitled).toHaveTextContent('Untitled session')
+    expect(keyTitled.textContent).not.toContain('chat-8-1785440400')
+    expect(screen.getByTestId('sessions-row-s-named')).toHaveTextContent('Named work')
+
+    fireEvent.click(untitled)
+    expect(screen.getByTestId('chat-sid')).toHaveTextContent('chat-9-1785440411')
+  })
+
   it('never auto-selects or auto-creates: empty store renders empty state, no slot created', async () => {
     const { store } = renderPage([])
     expect(await screen.findByTestId('empty-state')).toBeInTheDocument()
@@ -162,13 +180,14 @@ describe('SessionsPage', () => {
     expect(screen.getByTestId('sessions-row-s1')).toBeInTheDocument()
   })
 
-  it('renders the page header title and marks the active chip with aria-pressed', async () => {
+  it('renders the page header title and marks the active chip as the checked radio', async () => {
     renderPage([slot('s1', 'A session', NOW - 60_000)], ['s1'])
     expect(await screen.findByTestId('page-title')).toHaveTextContent('All sessions')
     const unreadChip = screen.getByTestId('sessions-chip-unread')
-    expect(unreadChip).toHaveAttribute('aria-pressed', 'false')
+    expect(unreadChip).toHaveAttribute('role', 'radio')
+    expect(unreadChip).toHaveAttribute('aria-checked', 'false')
     fireEvent.click(unreadChip)
-    expect(unreadChip).toHaveAttribute('aria-pressed', 'true')
+    expect(unreadChip).toHaveAttribute('aria-checked', 'true')
   })
 
   it('Unread chip filters to unread sessions and toggles back to All', async () => {
@@ -231,6 +250,64 @@ describe('SessionsPage', () => {
     fireEvent.click(screen.getByTestId('sessions-chip-tag-review'))
     expect(screen.getByTestId('sessions-row-s1')).toBeInTheDocument()
     expect(screen.queryByTestId('sessions-row-s2')).toBeNull()
+  })
+
+  it('a search bypasses the Unread chip, and clearing the search resumes it (#14886)', async () => {
+    // Same rule as the sidebar: a query is a request for a specific session, so
+    // an active chip pauses instead of intersecting with it.
+    renderPage(
+      [slot('s1', 'Read alpha', NOW - 60_000), slot('s2', 'Unread', NOW - 120_000)],
+      ['s2'],
+    )
+    await screen.findByTestId('sessions-row-s1')
+    const search = screen.getByTestId('sessions-search')
+    // A search with no narrowing chip pauses nothing, so no caption.
+    fireEvent.change(search, { target: { value: 'alpha' } })
+    expect(screen.queryByTestId('filters-paused-caption')).toBeNull()
+    fireEvent.change(search, { target: { value: '' } })
+    fireEvent.click(screen.getByTestId('sessions-chip-unread'))
+    expect(screen.queryByTestId('sessions-row-s1')).toBeNull()
+    // A chip with an empty search box is not paused either.
+    expect(screen.queryByTestId('filters-paused-caption')).toBeNull()
+    fireEvent.change(search, { target: { value: 'alpha' } })
+    expect(screen.getByTestId('sessions-row-s1')).toBeInTheDocument()
+    // The search still narrows on its own terms.
+    expect(screen.queryByTestId('sessions-row-s2')).toBeNull()
+    // The chip stays on, paused: dimmed, with the paused text as tooltip and description.
+    const chip = screen.getByTestId('sessions-chip-unread')
+    expect(chip).toHaveAttribute('aria-checked', 'true')
+    // The sidebar's paused look (dashed border, dimmed).
+    expect(chip.className.split(/\s+/)).toContain('border-dashed')
+    // The hover text also tells a mouse user that a click clears the chip.
+    expect(chip).toHaveAttribute('title', 'Paused while searching · Clear Unread filter')
+    expect(chip).toHaveAccessibleDescription('Paused while searching')
+    // The reason is on screen, not only in the tooltip.
+    expect(screen.getByTestId('filters-paused-caption')).toHaveTextContent('Paused while searching')
+    fireEvent.change(search, { target: { value: '' } })
+    expect(screen.queryByTestId('filters-paused-caption')).toBeNull()
+    expect(screen.queryByTestId('sessions-row-s1')).toBeNull()
+    expect(screen.getByTestId('sessions-row-s2')).toBeInTheDocument()
+    expect(chip.className.split(/\s+/)).not.toContain('border-dashed')
+    expect(chip).not.toHaveAttribute('title')
+  })
+
+  it('a search bypasses an active tag chip (#14886)', async () => {
+    chatTags.mockResolvedValue([
+      { id: 'review', name: 'Review', color: '#a78bfa', order: 1, status: true },
+    ])
+    renderPage([
+      slot('s1', 'In review', NOW - 60_000, { tags: ['review'] }),
+      slot('s2', 'Plain beta', NOW - 120_000),
+    ])
+    fireEvent.click(await screen.findByTestId('sessions-chip-tag-review'))
+    expect(screen.queryByTestId('sessions-row-s2')).toBeNull()
+    fireEvent.change(screen.getByTestId('sessions-search'), { target: { value: 'beta' } })
+    expect(screen.getByTestId('sessions-row-s2')).toBeInTheDocument()
+    expect(screen.queryByTestId('sessions-row-s1')).toBeNull()
+    expect(screen.getByTestId('sessions-chip-tag-review')).toHaveAttribute('title', 'Paused while searching · Clear Review filter')
+    expect(screen.getByTestId('filters-paused-caption')).toHaveTextContent('Paused while searching')
+    // The All chip is not a narrowing and never reads as paused.
+    expect(screen.getByRole('radio', { name: 'All' })).not.toHaveAttribute('title')
   })
 
   it('excludes non-chat surfaces (app worker slots)', async () => {

@@ -10,11 +10,12 @@ writes it into every module holding the name.
 ``test/test_facade_mirror_guards.py`` holds every mirror facade to the shared contract.
 These tests pin what is particular to this one: every name the test trees patch through
 it reaches every module holding it; the owners are exactly the
-``skill_projection_parts`` modules, each importing only the owners before it; the family
-logs through one logger named for the facade; an exception class an owner defines still
-reports the facade's module; every project name the facade imported before its owners
-moved out stays bound on it; and every name it serves from outside the family is visible
-to a type checker through its ``TYPE_CHECKING`` imports.
+``skill_projection_parts`` modules, each importing only the owners before it; no module
+outside the family imports an owner; the family logs through one logger named for the
+facade; an exception class an owner defines still reports the facade's module; every
+project name the facade imported before its owners moved out stays bound on it; and every
+name it serves from outside the family is visible to a type checker through its
+``TYPE_CHECKING`` imports.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -34,6 +36,10 @@ from kiro_crew import _facade_mirror
 from kiro_crew.acp import skill_projection
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_skill_projection_facade")
+
+#: Checks ``test_facade_shared_checks.py`` runs against this module's helpers; each is
+#: the same for every facade, so it is written once there and parametrized per module.
+SHARED_FACADE_CHECKS = ("known_seams",)
 
 FACADE = "kiro_crew.acp.skill_projection"
 PARTS_DIR = Path(skill_projection.__file__).resolve().parent / "skill_projection_parts"
@@ -82,7 +88,7 @@ def _test_tree_files() -> list[Path]:
         rel = path.relative_to(root).as_posix()
         if rel == "conftest.py" or rel.startswith("test/"):
             found.append(path)
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py"
         ):
             found.append(path)
@@ -104,11 +110,6 @@ def _corpus_patched_names() -> set[str]:
                 continue
             names |= facade_mirror_scan.names_by_target(events, {FACADE}).get(FACADE, set())
     return names
-
-
-def test_the_patch_scan_finds_every_known_seam() -> None:
-    """Non-vacuity: a scan that finds nothing would pass the reach test over nothing."""
-    assert sorted(_KNOWN_SEAMS - _corpus_patched_names()) == []
 
 
 def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() -> None:
@@ -155,12 +156,12 @@ def test_the_owners_are_the_parts_package_in_layer_order() -> None:
     """``_OWNERS`` names every module of ``skill_projection_parts``, and each owner imports only
     owners listed before it: the order the facade loads them and a read resolves in."""
     owners = list(_index().owners)
+    assert owners, "the facade composes no owner"
     on_disk = {
         f"kiro_crew.acp.skill_projection_parts.{p.stem}": p
         for p in PARTS_DIR.glob("*.py")
         if p.name != "__init__.py"
     }
-    assert len(on_disk) == 8
     assert sorted(owners) == sorted(on_disk)
     late: dict[str, list[str]] = {}
     for position, owner in enumerate(owners):
@@ -170,6 +171,24 @@ def test_the_owners_are_the_parts_package_in_layer_order() -> None:
         if later:
             late[owner] = later
     assert late == {}
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # An owner importing a lower owner proves the scan reads real imports.
+    assert "acp/skill_projection_parts/alias_reclaim.py" in importers
+    assert importers - family == set()
 
 
 def test_the_facade_keeps_the_default_read_path_and_forwards_no_table() -> None:

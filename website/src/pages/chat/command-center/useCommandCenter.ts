@@ -2,17 +2,25 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../../api/client'
 import { CREW_BOARD_POLL_MS } from '../../../api/crewBoard'
+import { crewModeView } from '../../../lib/crewMode'
+import { useCrewMode } from '../../../hooks/usePreviewFlag'
 import { fmtList } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { useAppDispatch, useAppSelector } from '../../../store'
-import { isAnsweredQuestionEnding, markQuestionSettled } from '../../../store/chatSlice'
+import { isAnsweredQuestionEnding, markQuestionSettled, selectSubagentsBySlot, type WorkflowRunProgress } from '../../../store/chatSlice'
 import { answersAsText, questionName } from '../../../utils/questionAnswers'
 import { restoreToComposer } from '../../../utils/composerRestore'
-import type { SubagentActivity } from '../../../types'
-import { buildCommandCenter, effectiveApprovalMode, scopedSlots, slotKey, type PendingQuestion, type WorkItem } from './model'
+import { viewSubagentSlots } from '../../../lib/subagentReplayScope'
+import {
+  buildCommandCenter, COMMAND_CENTER_AGENT_FIELDS, crewWaitingApprovals, effectiveApprovalMode, mateWaitingThreads, scopedSlots, slotKey,
+  type CommandCenterAgent, type PendingQuestion, type WorkItem,
+} from './model'
 
 /** The work board as its route serves it: the folded value plus its revision. */
-type WorkProjection = { value?: { items: WorkItem[]; omitted?: number }; revision?: number }
+// `published_revision` is the read's delta base: the revision of the gateway's last
+// work publish, read before the fold. Kept on the cached entry, because a pushed
+// `slot_fold` delta applies only on exactly that base (hooks/websocket/workDelta.ts).
+type WorkProjection = { value?: { items: WorkItem[]; omitted?: number }; revision?: number; published_revision?: number }
 
 /** How often the panel re-reads the work board on its own.
  *
@@ -46,7 +54,29 @@ export function missingSourcesNotice(missing: readonly (keyof typeof MISSING_SOU
   if (!missing.length) return null
   return i18nT('commandCenter.partial_sources', { sources: fmtList(missing.map(name => i18nT(MISSING_SOURCE_KEYS[name]))) })
 }
-const EMPTY_AGENTS: Record<string, SubagentActivity> = {}
+const EMPTY_AGENTS: Record<string, CommandCenterAgent> = {}
+/** Every field of a live workflow run the model below reads. */
+const RUN_FIELDS = ['run_id', 'name', 'status', 'sessionKey', 'error'] as const
+type LiveRun = Pick<WorkflowRunProgress, typeof RUN_FIELDS[number]>
+
+/** Same keys in the same order (the model numbers its nodes in key order), and
+ * each value the same or `same` as its old one. */
+function sameMaps<T>(a: Record<string, T> | undefined, b: Record<string, T> | undefined, same: (x: T, y: T) => boolean): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const keys = Object.keys(a)
+  const next = Object.keys(b)
+  return keys.length === next.length && keys.every((k, i) => k === next[i] && (a[k] === b[k] || same(a[k], b[k])))
+}
+const sameOn = <T>(fields: readonly (keyof T)[]) => (x: T, y: T) => fields.every(f => x[f] === y[f])
+const sameAgent = sameOn<CommandCenterAgent>(COMMAND_CENTER_AGENT_FIELDS)
+const sameAgents = (a: Record<string, CommandCenterAgent>, b: Record<string, CommandCenterAgent>) => sameMaps(a, b, sameAgent)
+// Every slot is compared, not only the ones in scope: a kept map must not be
+// older than what the model would read for a slot that joins the scope later.
+const sameAgentsBySlot = (a: Record<string, Record<string, CommandCenterAgent>>, b: Record<string, Record<string, CommandCenterAgent>>) =>
+  sameMaps(a, b, sameAgents)
+const sameRun = sameOn<LiveRun>(RUN_FIELDS)
+const sameRuns = (a: Record<string, LiveRun> | undefined, b: Record<string, LiveRun> | undefined) => sameMaps(a, b, sameRun)
 /** One identity per card: a blocking ask by its ask_id, a stateless card by slot and
  * card_id, a session's trailing `[OPTIONS:]` ask by its slot alone. */
 const questionId = (q: PendingQuestion) => q.ask_id ? JSON.stringify(['ask', q.ask_id])
@@ -63,12 +93,33 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
   const slots = useAppSelector(s => s.dashboard.slots)
   const approvalMode = useAppSelector(s => s.dashboard.approvalMode)
   const activeSlot = useAppSelector(s => s.chat.activeSlot)
-  const liveAgents = useAppSelector(s => s.chat.subagents)
-  const background = useAppSelector(s => s.chat.slotActivity)
-  const liveWorkflows = useAppSelector(s => s.chat.workflowRuns)
+  // Typed as the fields the model reads and kept while none of them move, so a
+  // sub-agent's streamed text, a background tool row (`selectSubagentsBySlot`
+  // leaves those out) or a workflow log line neither rebuilds nor re-renders.
+  const liveAgents = useAppSelector((s): Record<string, CommandCenterAgent> => s.chat.subagents, sameAgents)
+  const background = useAppSelector((s): Record<string, Record<string, CommandCenterAgent>> => selectSubagentsBySlot(s), sameAgentsBySlot)
+  const liveWorkflows = useAppSelector((s): Record<string, LiveRun> | undefined => s.chat.workflowRuns, sameRuns)
   const connected = useAppSelector(s => s.dashboard.connected)
   const fleet = scope === 'fleet'
-  const scoped = useMemo(() => fleet ? slots : root ? scopedSlots(slots, root) : [], [slots, root, fleet])
+  // The fleet page lists the person's sessions: a Crew Mode worker is its
+  // conductor's, and its approval is decided on that conductor's card, so it gets
+  // no session card and no attention card here (edge review R2 F4).
+  const crewMode = useCrewMode()
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the read crewModeView makes
+  const scoped = useMemo(() => fleet ? crewModeView(slots) : root ? scopedSlots(slots, root) : [], [slots, root, fleet, crewMode])
+  // Read over the full slot set, before the workers are left out: the conductor
+  // of a worker waiting on approval reads as needing a tool decision (R3 Z2).
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the conductor mode read crewWaitingApprovals makes
+  const crewWaiting = useMemo(() => fleet ? crewWaitingApprovals(slots) : undefined, [slots, fleet, crewMode])
+  // A Bot's session the page leaves out still waits on the person: the Bot's row carries it.
+  const mateWaiting = useMemo(() => fleet ? mateWaitingThreads(slots) : undefined, [slots, fleet])
+  // These slots' subagent runs are drawn here, finished ones included, so the
+  // gateway's durable replay is asked for them (it covers only named slots).
+  const scopedKeys = useMemo(() => scoped.map(s => s.key).join('\n'), [scoped])
+  useEffect(() => {
+    if (!enabled || !scopedKeys) return
+    return viewSubagentSlots(scopedKeys.split('\n'))
+  }, [enabled, scopedKeys])
   const canRead = enabled && (fleet || !!root && scoped.length > 0)
   // The app-wide policy is never-stale; a finite staleTime here made every
   // window focus re-read all of these. Frames and reconnect own freshness; a
@@ -181,6 +232,8 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
     // let a high read revision reject newer pushes, dropping them silently until
     // the clock pull. The module's rule is "the ledger holds only revisions a
     // frame applied"; a read records none, so the next frame always applies.
+    // `published_revision` stays: it is comparable to a delta frame's base by
+    // construction, and is the base the next `slot_fold` delta applies on.
     queryFn: async (): Promise<WorkProjection> => {
       const { revision: _ignored, ...rest } = (await api.sessionWorkProjection(root!)) as WorkProjection
       return rest
@@ -191,7 +244,7 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
   })
   const model = useMemo(() => {
     const subagents = Object.fromEntries(scoped.map(s => [s.key,
-      s.key === activeSlot ? liveAgents : background?.[s.key]?.subagents || EMPTY_AGENTS,
+      s.key === activeSlot ? liveAgents : background[s.key] || EMPTY_AGENTS,
     ]))
     // REST restores completed runs after a reload; live events win until the next
     // authoritative snapshot read. Neither an unavailable endpoint nor an idle slot is success.
@@ -201,8 +254,8 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
         session_key: r.sessionKey || runs.get(r.run_id)?.session_key || '', error: r.error })
     }
     return buildCommandCenter({ root: fleet ? null : root, slots: scoped, subagents, approvalMode, workflows: [...runs.values()],
-      questions: visibleQuestions, approvals: approvals.data || [], work: work.isEnabled ? work.data?.value : undefined })
-  }, [root, scoped, activeSlot, liveAgents, background, liveWorkflows, workflows.data, visibleQuestions, approvals.data, work.data, work.isEnabled, approvalMode, fleet])
+      questions: visibleQuestions, approvals: approvals.data || [], work: work.isEnabled ? work.data?.value : undefined, crewWaiting, mateWaiting })
+  }, [crewWaiting, mateWaiting, root, scoped, activeSlot, liveAgents, background, liveWorkflows, workflows.data, visibleQuestions, approvals.data, work.data, work.isEnabled, approvalMode, fleet])
   // A pick in a trailing `[OPTIONS:]` ask is unsent text only while that ask is
   // offered; once the session moves on the card is gone and so is its draft,
   // never restored to the composer (the labels are the agent's, not typed text).

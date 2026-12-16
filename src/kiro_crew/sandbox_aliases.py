@@ -17,10 +17,16 @@ from pathlib import Path
 from typing import NamedTuple
 
 from kiro_crew import platform_compat
+from kiro_crew.apps import agent_readonly_dirs, credential_masks
 from kiro_crew.config.paths import config_dir
 from kiro_crew.identity_stores import AUTH_SQLITE_DB, AUTH_SQLITE_SIDECAR_SUFFIXES
-from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES, _CREW_HOME_PREFIXES, MD_NOTEBOOK_APP_NAME
-from kiro_crew.sandbox_precreate import _MD_NOTEBOOK_PRECREATE_CONTENT
+from kiro_crew.sandbox_leaves import (
+    _CREW_HIDDEN_LEAVES,
+    _CREW_HOME_PREFIXES,
+    _MD_NOTEBOOK_RETIRED_STATE_LEAVES,
+    _MD_NOTEBOOK_STATE_LEAVES,
+    MD_NOTEBOOK_APP_NAME,
+)
 from kiro_crew.sandbox_seals import SandboxCeilingUnsealable, _symlink_target_display
 from kiro_crew.terminal_safe import safe_terminal_line
 
@@ -62,11 +68,12 @@ _CREW_ALIAS_TOLERATED_LEAVES: frozenset[str] = frozenset({".env"})
 #: Masked leaves where a planted link at an INTERMEDIATE component DEGRADES instead of
 #: refusing, because a sibling control already answers that case.
 #:
-#: Derived from :data:`_MD_NOTEBOOK_PRECREATE_CONTENT`, not hand-listed, so the two cannot
-#: drift. Those leaves are the ones :func:`carveout_chain_has_planted_link` governs, and its
-#: docstring states the reasoning this set defers to: withholding the CARVE-OUT is the
-#: proportionate response, since while the chain holds a planted link the owning backend
-#: cannot write that state at all, so a leaf left unmasked has nothing to expose. Refusing
+#: The Notes builtin's retired bare state names under ``workspace/md-notebook``, the only
+#: multi-component md-notebook leaves left (the live state directory is a top-level name,
+#: so a link AT it refuses like any other). Nothing writes these names any more, and when
+#: their chain holds a planted link :func:`_md_notebook_degraded_mask_dirs` masks the whole
+#: ``workspace/md-notebook`` directory and the Notes backend does not start, so a stale copy
+#: under such a chain is hidden either way. Refusing
 #: the spawn instead would let one optional app's on-disk layout take every sandboxed
 #: process on the host down with it -- an operator who symlinks ``workspace/`` to another
 #: disk would find no agent could start, over a file they may never have created.
@@ -74,7 +81,7 @@ _CREW_ALIAS_TOLERATED_LEAVES: frozenset[str] = frozenset({".env"})
 #: Every OTHER multi-component masked leaf refuses, because no such compensating control
 #: exists for it: nothing withholds anything when ``apps/aws-control`` is a link, so the
 #: mask binds the referent while the writable alias name persists.
-_CREW_ALIAS_CHAIN_DEGRADE_LEAVES: frozenset[str] = frozenset(_MD_NOTEBOOK_PRECREATE_CONTENT)
+_CREW_ALIAS_CHAIN_DEGRADE_LEAVES: frozenset[str] = frozenset(_MD_NOTEBOOK_RETIRED_STATE_LEAVES)
 
 #: Masked leaves where an extra HARD LINK refuses the spawn rather than warning.
 #:
@@ -94,7 +101,8 @@ _CREW_ALIAS_CHAIN_DEGRADE_LEAVES: frozenset[str] = frozenset(_MD_NOTEBOOK_PRECRE
 #:
 #: Only a REGULAR FILE can carry a second hard link -- ``link(2)`` refuses a directory --
 #: so every directory leaf is outside this decision by shape rather than by judgement, and
-#: no entry here needs to name one.
+#: no entry here needs to name one. A file INSIDE a masked directory can be named, though:
+#: the mask hides the name, not the inode.
 #:
 #: * ``token_signing.key`` -- signs dashboard access and refresh tokens. The bytes forge
 #:   any session cookie, so a read is a full authentication bypass.
@@ -134,6 +142,10 @@ _CREW_HARDLINK_REFUSED_LEAVES: frozenset[str] = frozenset(
         AUTH_SQLITE_DB,
         *(f"{AUTH_SQLITE_DB}{suffix}" for suffix in AUTH_SQLITE_SIDECAR_SUFFIXES),
         ".env",
+        # The live PAT inside the wholly-masked state directory: a hard-linking backup
+        # of the data home makes a second, unmasked name for it all the same. And its old
+        # bare spelling, which may still hold a token on a host not yet moved.
+        _MD_NOTEBOOK_STATE_LEAVES[0],
         f"workspace/{MD_NOTEBOOK_APP_NAME}/pat",
         "ops_mission_control_secrets.json",
         "browser-cookies.txt",
@@ -141,6 +153,153 @@ _CREW_HARDLINK_REFUSED_LEAVES: frozenset[str] = frozenset(
         "playwright-extension-token",
     }
 )
+
+
+def _app_declared_leaves() -> tuple[str, ...]:
+    """The crew-home leaves apps declare in ``credentialMasks``: ``apps/<app>/data/<entry>``.
+
+    Read per call, through the module, so a manifest changed since the last spawn is seen
+    by the next one. Every entry is under its app's own data directory
+    (:mod:`kiro_crew.apps.credential_masks` refuses any other spelling).
+    """
+    return credential_masks.declared_crew_leaves()
+
+
+def _hidden_leaves() -> tuple[str, ...]:
+    """Every HIDDEN crew-home leaf for this spawn: the core table, then the app-declared masks."""
+    core = _CREW_HIDDEN_LEAVES
+    return (*core, *(leaf for leaf in _app_declared_leaves() if leaf not in core))
+
+
+def _hardlink_refused_leaves() -> frozenset[str]:
+    """Every leaf an extra hard link refuses on: the core set and every app-declared mask.
+
+    An app declares a mask because the file's bytes are a credential, which is this set's
+    membership rule, so every declared leaf is in it. A file entry that is a directory
+    refuses the spawn (:func:`_refuse_aliased_masked_leaves`), so no declared FILE hides
+    files these passes never judged. A directory entry is a directory by declaration and
+    these passes judge regular files only, so it gets what a core ``HIDDEN`` directory gets
+    (:mod:`kiro_crew.apps.credential_masks`).
+    """
+    return _CREW_HARDLINK_REFUSED_LEAVES | frozenset(_app_declared_leaves())
+
+
+def _app_declared_readonly_leaves() -> tuple[str, ...]:
+    """The crew-home leaves apps declare in ``agentReadOnlyDirs``, at ``data/`` and staged.
+
+    Read per call, through the module, so a manifest changed since the last spawn is seen
+    by the next one. Every entry is under its app's own data directory
+    (:mod:`kiro_crew.apps.agent_readonly_dirs` refuses any other spelling).
+    """
+    return agent_readonly_dirs.declared_crew_leaves()
+
+
+def _app_data_dir_settled(root: str, leaf: str) -> bool:
+    """Whether a declared directory may be created under *leaf*'s app data directory.
+
+    True only when ``apps/<name>/data`` is a real directory, so a spawn never creates
+    ``data/`` itself. The app lifecycle reads an owned ``data/`` as evidence of where the
+    app's data lives: ``install_app`` deletes a held-aside ``.<name>-data-tmp`` as stale
+    when it finds one beside it, so a ``data/`` made by a spawn after a keep-data
+    uninstall was interrupted past its move-aside would have the next install delete the
+    only copy. A ``data/`` that already stands decides that question the same way with or
+    without the declared directory inside it, so creating there changes nothing the
+    lifecycle reads, and nothing at the move-aside name is consulted: an agent can create
+    that name, and it must not be able to switch the seal off by doing so.
+    """
+    parts = leaf.split(credential_masks.ENTRY_SEPARATOR)
+    try:
+        data = os.lstat(os.path.join(root, *parts[:3]))
+    except OSError:
+        return False
+    return stat.S_ISDIR(data.st_mode)
+
+
+def _establish_app_readonly_dirs(established: list[str] | None = None) -> list[str]:
+    """Refuse a linked ``agentReadOnlyDirs`` directory, and create an absent one to seal.
+
+    For every declared spelling in the live data home: a symlink (or junction) at the
+    directory, or at a component between the data home and it, raises
+    :class:`SandboxCeilingUnsealable`. A seal binds, or names, what the path reaches, while
+    the name stays in the writable data home, so a planted link would move the fence off
+    the directory its app writes. The data home itself and its parents are not walked, as
+    for a masked leaf (a symlinked data home is supported).
+
+    Linux only, at the ``data/`` spelling, and only inside an app data directory that
+    already stands (:func:`_app_data_dir_settled`): an absent declared directory is
+    created (``mount(2)`` cannot seal an absent path, and an agent could otherwise
+    create it and write inside it), must then not be a link, and is
+    appended to *established* so the launcher requires it and carries its identity. The
+    staged spelling only exists while the lifecycle holds the data aside, so it is never
+    created, and neither is a spelling at or beneath a declared credential mask, which
+    names a file. Returns the paths created. Never removes or truncates anything.
+    """
+    root = str(config_dir())
+    created: list[str] = []
+    data_leaves = set(agent_readonly_dirs.declared_data_leaves())
+    mask_leaves = _app_declared_leaves()
+    for leaf in _app_declared_readonly_leaves():
+        target = os.path.join(root, *leaf.split(credential_masks.ENTRY_SEPARATOR))
+        linked = _first_linked_component_below(root, leaf)
+        if linked is None:
+            try:
+                info = os.lstat(target)
+            except FileNotFoundError:
+                info = None
+            except OSError as exc:
+                raise SandboxCeilingUnsealable(
+                    f"cannot stat the read-only app directory {safe_terminal_line(target)}: "
+                    f"{safe_terminal_line(str(exc))}. Refusing rather than sealing a path "
+                    "this cannot classify."
+                ) from exc
+            if info is not None and (
+                stat.S_ISLNK(info.st_mode) or platform_compat.is_link_or_junction(target)
+            ):
+                linked = target
+        if linked is not None:
+            raise SandboxCeilingUnsealable(
+                f"the path {safe_terminal_line(linked)} is a link, and an app declares "
+                f"{safe_terminal_line(target)} read-only to agents in its agentReadOnlyDirs. "
+                "A seal would land on whatever the link reaches while the name stays "
+                "replaceable. Replace the link with a real directory."
+            )
+        if established is None or leaf not in data_leaves:
+            continue
+        if any(
+            leaf == mask or leaf.startswith(mask + credential_masks.ENTRY_SEPARATOR)
+            for mask in mask_leaves
+        ):
+            # A credential mask names a FILE here, so a directory must never be created
+            # at or under it (validation refuses that declaration; a manifest that
+            # skipped validation must not refuse every spawn by it).
+            continue
+        if info is None and not _app_data_dir_settled(root, leaf):
+            continue
+        if info is None:
+            try:
+                os.makedirs(target, mode=0o700, exist_ok=True)
+            except OSError as exc:
+                raise SandboxCeilingUnsealable(
+                    f"cannot create the read-only app directory {safe_terminal_line(target)} "
+                    f"to seal it: {safe_terminal_line(str(exc))}. Refusing rather than "
+                    "leaving the name creatable by an agent."
+                ) from exc
+            created.append(target)
+        try:
+            made = os.lstat(target)
+        except OSError as exc:
+            raise SandboxCeilingUnsealable(
+                f"cannot stat the read-only app directory {safe_terminal_line(target)} after "
+                f"establishing it: {safe_terminal_line(str(exc))}."
+            ) from exc
+        if stat.S_ISLNK(made.st_mode):
+            raise SandboxCeilingUnsealable(
+                f"the read-only app directory {safe_terminal_line(target)} became a link "
+                "while it was being established; refusing rather than sealing what it "
+                "reaches."
+            )
+        established.append(target)
+    return created
 
 
 #: The tolerated leaves must BE masked leaves -- an entry naming something outside
@@ -321,7 +480,10 @@ def _inode_aliases_under(root: str, target: str, info: os.stat_result) -> _Inode
     exactly such a name, so dropping it silently refuses the spawn it was kept to rescue.
     """
     want = (info.st_dev, info.st_ino)
-    masked_leaves = {os.path.join(root, leaf) for leaf in _CREW_HIDDEN_LEAVES}
+    # An app-declared leaf is masked for every spawn but its own app's backend, and that
+    # backend's lift skips a file with a second name (``app_declared_mask_targets``), so
+    # a declared name covers a multi-linked inode exactly as a core leaf does.
+    masked_leaves = {os.path.join(root, leaf) for leaf in _hidden_leaves()}
     masked_dirs = tuple(
         os.path.join(root, leaf) + os.sep for leaf in _CREW_HIDDEN_LEAVES if "/" not in leaf
     )
@@ -429,7 +591,7 @@ def _refuse_multilinked_credential_leaves(
 
     A leaf reached through a linked INTERMEDIATE component is skipped with a warning, not
     refused. ``lstat`` leaves only the final component un-followed, so for a multi-component
-    leaf (``workspace/md-notebook/pat`` is the one such entry here) a planted link above it
+    leaf (the two Notes PAT spellings are the only such entries here) a planted link above it
     makes this read report the link count of a file somewhere else entirely -- refusing on
     that would fail every spawn over a number belonging to a file outside the data home.
     The chain case has its own control: :data:`_CREW_ALIAS_CHAIN_DEGRADE_LEAVES` records
@@ -447,8 +609,9 @@ def _refuse_multilinked_credential_leaves(
     # search narrower than this loop would miss it, come up short on the count, and refuse a
     # spawn over a name it could have masked.
     search_roots = list(_masked_crew_home_roots())
+    refused = sorted(_hardlink_refused_leaves())
     for root in search_roots:
-        for leaf in sorted(_CREW_HARDLINK_REFUSED_LEAVES):
+        for leaf in refused:
             target = os.path.join(root, leaf)
             try:
                 linked = _first_linked_component_below(root, leaf)
@@ -676,7 +839,10 @@ def _refuse_aliased_masked_leaves(
         raise SandboxCeilingUnsealable(
             f"cannot resolve the crew data home to check the masked leaves for an alias: {exc}"
         ) from exc
-    for leaf in _CREW_HIDDEN_LEAVES:
+    refused = _hardlink_refused_leaves()
+    declared = frozenset(_app_declared_leaves()).difference(_CREW_HIDDEN_LEAVES)
+    declared_dirs = credential_masks.declared_crew_dir_leaves().difference(_CREW_HIDDEN_LEAVES)
+    for leaf in _hidden_leaves():
         # TOLERATED leaves are VISITED, not excluded. Excluding them from the walk is what
         # made the exception silent: a symlinked ``.env`` -- live channel tokens, under the
         # same unlink-and-replace mechanism this pass exists to refuse -- got no refusal and
@@ -758,8 +924,26 @@ def _refuse_aliased_masked_leaves(
                 "reads and writes reached an unmasked target. Remove the link and keep a "
                 "real directory or file under this name."
             )
+        if leaf in declared_dirs and not stat.S_ISDIR(info.st_mode):
+            # A directory entry is masked as a directory, and its backend writes into it.
+            # Anything else at the name would be masked as what it is, so the backend's
+            # first write would fail, or land beside a mask of the wrong kind.
+            raise SandboxCeilingUnsealable(
+                f"the path {safe_terminal_line(target)} is not a DIRECTORY, but an app's "
+                "credentialMasks entry ending in '/' names one. Move it aside so the "
+                "directory can be created."
+            )
+        if leaf in declared and leaf not in declared_dirs and stat.S_ISDIR(info.st_mode):
+            # A file entry names a FILE. A directory there would be masked whole while
+            # the hard-link pass judges regular files only, so a second name for a file
+            # inside it would go unjudged.
+            raise SandboxCeilingUnsealable(
+                f"the path {safe_terminal_line(target)} is a DIRECTORY, but an app's "
+                "credentialMasks entry must name a file. Move the directory aside, or list "
+                "the files inside it in the app's manifest instead."
+            )
         if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
-            if leaf in _CREW_HARDLINK_REFUSED_LEAVES:
+            if leaf in refused:
                 # Refused by _refuse_multilinked_credential_leaves, which owns this
                 # condition across EVERY masked home rather than this loop's single one.
                 continue
@@ -837,13 +1021,14 @@ def _masked_leaf_alias_search_hint(target: str) -> str:
     # holding a space otherwise turns the remedy into a two-directory search that answers a
     # different question without erroring, so it has to survive being pasted.
     # The search directory is the DATA HOME, not the leaf's own parent. Every entry in
-    # _CREW_HARDLINK_REFUSED_LEAVES but one is a root-level name, for which the two
-    # coincide; ``workspace/<md-notebook>/pat`` is the exception, and using its parent there
+    # _CREW_HARDLINK_REFUSED_LEAVES but the two Notes PAT spellings is a root-level name, for
+    # which the two coincide; ``workspace/<md-notebook>/pat`` and ``md-notebook-staging/pat``
+    # are the exceptions, and using their parent there
     # would search one app's state directory while the sentence below promises the data home,
     # so a second name anywhere else under the home would report as absent. Strip whichever
     # leaf this target ends with to recover the home the caller was iterating.
     search_dir = os.path.dirname(target)
-    for leaf in _CREW_HARDLINK_REFUSED_LEAVES:
+    for leaf in _hardlink_refused_leaves():
         suffix = os.sep + leaf.replace("/", os.sep)
         if target.endswith(suffix):
             search_dir = target[: -len(suffix)]
@@ -889,8 +1074,9 @@ def masked_credential_leaf_aliases() -> list[tuple[str, int, str, bool]]:
     """
     found: list[tuple[str, int, str, bool]] = []
     search_roots = list(_masked_crew_home_roots())
+    refused = sorted(_hardlink_refused_leaves())
     for root in search_roots:
-        for leaf in sorted(_CREW_HARDLINK_REFUSED_LEAVES):
+        for leaf in refused:
             target = os.path.join(root, leaf)
             try:
                 if _first_linked_component_below(root, leaf) is not None:

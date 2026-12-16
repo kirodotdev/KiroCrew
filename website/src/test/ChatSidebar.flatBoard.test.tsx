@@ -46,7 +46,14 @@ vi.mock('framer-motion', async () => {
         }
         return React.createElement(tag, { ...clean, ref }, props.children)
       })
-  const motion = new Proxy({}, { get: (_t, tag: string) => make(tag) })
+  // One component per tag: a fresh type on every read would remount the subtree.
+  const byTag = new Map<string, ReturnType<typeof make>>()
+  const motion = new Proxy({}, {
+    get: (_t, tag: string) => {
+      if (!byTag.has(tag)) byTag.set(tag, make(tag))
+      return byTag.get(tag)
+    },
+  })
   return {
     motion,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
@@ -62,7 +69,7 @@ vi.mock('../components/FolderConfigModal', () => ({
     open ? (
       <button
         data-testid="stub-folder-modal-submit"
-        onClick={() => { void onSubmit({ name: 'New folder', touched: [] }) }}
+        onClick={() => { void onSubmit({ name: 'New folder', chatExpiryHours: '', touched: [] }) }}
       >
         submit
       </button>
@@ -211,12 +218,10 @@ describe('flat view inside the board', () => {
     // lane tells the user the press goes somewhere it does not. And with a board
     // configured the toggle flattens INSIDE each column, so it must still not promise
     // "all chats without folders" (one combined list).
-    expect(toggle.getAttribute('title')).toBe('Switch to flat view (hide folders in the board columns)')
     expect(toggle.getAttribute('aria-label')).toBe('Switch to flat view (hide folders in the board columns)')
     fireEvent.click(toggle)
     const on = getByTestId('flat-view-toggle')
-    expect(on.getAttribute('title')).toBe('Show folders in the board columns')
-    // The aria-label mirrors the tooltip rather than paraphrasing it.
+    // The hint shows this same name, so there is one string to keep right.
     expect(on.getAttribute('aria-label')).toBe('Show folders in the board columns')
   })
 

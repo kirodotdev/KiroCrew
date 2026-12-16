@@ -12,7 +12,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from chat_test_helpers import _make_app_with_agent_routes, _make_state, drain_background_tasks
+from chat_test_helpers import (
+    _make_app_with_agent_routes,
+    _make_state,
+    drain_background_tasks,
+)
 from dashboard_owner_helpers import as_owner
 
 from kiro_crew import agent, agent_discovery, agent_state
@@ -39,18 +43,27 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import chat_handlers, chat_runner
-from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
+from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
 from kiro_crew.dashboard.handlers.agent_capabilities import _SERVICE
 from kiro_crew.dashboard.routes.agents import register
 from kiro_crew.history import ConversationLog
-from kiro_crew.member_memory_auth import bind_private_session_store, read_private_session_store
+from kiro_crew.member_memory_auth import (
+    bind_private_session_store,
+    read_private_session_store,
+)
 from kiro_crew.memory import MemoryStore
 from kiro_crew.memory_stores import provision_member_memory
-from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent, LLMProvider
+from kiro_crew.providers.base import (
+    EVENT_COMPLETE,
+    EVENT_TEXT_CHUNK,
+    LLMEvent,
+    LLMProvider,
+)
 from kiro_crew.session import SessionManager
 from kiro_crew.session_agent_selection import session_agent_selection_kind
 from kiro_crew.session_capabilities import CapabilityStartupError, runtime_view
 from kiro_crew.skills import SkillsLoader
+from kiro_crew.testing.wait import await_until
 
 
 class FakeProvider(LLMProvider):
@@ -143,6 +156,22 @@ def save(service, member="A", *, enroll=False, prompt=None):
     return service.put(member, {**request, "preview_token": preview["preview_token"]})
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _drain_gc_cycles_before_module():
+    """Collect cycles left by earlier modules before this module's first test.
+
+    An earlier module on the same worker can leave asyncio transport or
+    PosixPath reference cycles behind.  If CPython collects them during a test
+    here, pytest's unraisablehook blames that test for the leak.  Two passes
+    cover chains of two-level cycles.
+    """
+    import gc
+
+    gc.collect()
+    gc.collect()
+    yield
+
+
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     home, specs, project = tmp_path / "home", tmp_path / "agents", tmp_path / "project"
@@ -218,6 +247,7 @@ def dashboard_capability_world(world, tmp_path, monkeypatch):
     monkeypatch.setattr(chat_runner, "generate_session_summary", AsyncMock())
     monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: 1)
+    monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: 1)
     monkeypatch.setattr(chat_runner, "_armed_prefetches", {})
     monkeypatch.setattr(chat_runner, "_arm_generation", 0)
     monkeypatch.setattr(chat_runner, "_eager_spawn_sem", asyncio.Semaphore(1))
@@ -269,12 +299,14 @@ def dashboard_capability_world(world, tmp_path, monkeypatch):
 
 async def _create_capability_dashboard_slot(state, name, selected, project):
     async with TestClient(TestServer(as_owner(_make_app_with_agent_routes(state)))) as client:
-        response = await asyncio.wait_for(
-            client.post(
-                "/api/chat/slots",
-                json={"name": name, "agent": selected, "project": str(project)},
+        response = await await_until(
+            asyncio.ensure_future(
+                client.post(
+                    "/api/chat/slots",
+                    json={"name": name, "agent": selected, "project": str(project)},
+                )
             ),
-            15,
+            what="POST /api/chat/slots",
         )
         assert response.status == 200, await response.text()
     return state._slots[name]
@@ -284,10 +316,16 @@ async def _close_capability_dashboards(world):
     """Join dashboard writers and real managers while the fixture homes still exist."""
     try:
         for state in world.states:
-            await asyncio.wait_for(drain_background_tasks(state), 15)
+            await await_until(
+                asyncio.ensure_future(drain_background_tasks(state)),
+                what="background tasks drained",
+            )
     finally:
         for state in world.states:
-            await asyncio.wait_for(state.sessions.close_all(drain_timeout=0), 15)
+            await await_until(
+                asyncio.ensure_future(state.sessions.close_all(drain_timeout=0)),
+                what="sessions closed",
+            )
 
 
 @pytest.mark.asyncio
@@ -301,11 +339,13 @@ async def test_dashboard_template_keeps_namespace_through_real_manager(
     state = world.new_state(supported=supported)
     key = "dashboard:template-chat"
     try:
-        slot = await asyncio.wait_for(
-            _create_capability_dashboard_slot(
-                state, "template-chat", world.template, world.project
+        slot = await await_until(
+            asyncio.ensure_future(
+                _create_capability_dashboard_slot(
+                    state, "template-chat", world.template, world.project
+                )
             ),
-            20,
+            what="template-chat slot created",
         )
         assert await asyncio.to_thread(session_agent_selection_kind, key, world.template) == (
             "template"
@@ -322,17 +362,34 @@ async def test_dashboard_template_keeps_namespace_through_real_manager(
                 {"agent": world.template, "project": str(world.project)},
             )
             state = world.new_state(supported=supported)
-            slot = _rehydrate_slot_from_history(state, "template-chat")
+            # The production restore path, which commits its tab-id backfill
+            # before returning: left in flight, that replace overlaps the
+            # turn's admission reads below.
+            slot = await await_until(
+                asyncio.ensure_future(rehydrate_slot_from_history_async(state, "template-chat")),
+                what="template-chat slot rehydrated",
+            )
             assert slot is not None
             assert slot.agent == world.template
         if entry == "eager":
-            await asyncio.wait_for(chat_runner._eager_spawn(state, slot), 20)
+            await await_until(
+                asyncio.ensure_future(chat_runner._eager_spawn(state, slot)), what="eager spawn"
+            )
         else:
-            await asyncio.wait_for(chat_runner._run_chat(state, slot, "Run this template."), 20)
-        await asyncio.wait_for(drain_background_tasks(state), 15)
+            await await_until(
+                asyncio.ensure_future(chat_runner._run_chat(state, slot, "Run this template.")),
+                what="run chat",
+            )
+        await await_until(
+            asyncio.ensure_future(drain_background_tasks(state)), what="background tasks drained"
+        )
 
         # Assert what the real allocation boundary gave the external process,
         # not just the agent argument that chat_runner gave SessionManager.
+        assert world.made, (
+            f"{entry}: no provider was allocated for selected template {world.template!r}; "
+            "the turn ended before allocation (see the captured log)"
+        )
         assert [provider.template for provider in world.made] == [world.template], (
             f"{entry}: real manager substituted default A's enrolled generation "
             f"{world.prepared['template']!r} for selected template {world.template!r}"
@@ -348,8 +405,14 @@ async def test_dashboard_template_keeps_namespace_through_real_manager(
         )
         if entry == "eager":
             assert world.prompts == []
-            await asyncio.wait_for(chat_runner._run_chat(state, slot, "Use the warm template."), 20)
-            await asyncio.wait_for(drain_background_tasks(state), 15)
+            await await_until(
+                asyncio.ensure_future(chat_runner._run_chat(state, slot, "Use the warm template.")),
+                what="run chat warm",
+            )
+            await await_until(
+                asyncio.ensure_future(drain_background_tasks(state)),
+                what="background tasks drained",
+            )
             assert world.made == [provider]
             assert provider.starts == 1
         assert [item[0] for item in world.prompts] == [provider]
@@ -370,12 +433,20 @@ async def test_dashboard_enrolled_member_controls_through_real_manager(
     state = world.new_state(supported=supported)
     key = "dashboard:A"
     try:
-        slot = await asyncio.wait_for(
-            _create_capability_dashboard_slot(state, "A", "A", world.project), 20
+        slot = await await_until(
+            asyncio.ensure_future(
+                _create_capability_dashboard_slot(state, "A", "A", world.project)
+            ),
+            what="A slot created",
         )
         assert await asyncio.to_thread(session_agent_selection_kind, key, "A") == "member"
-        await asyncio.wait_for(chat_runner._run_chat(state, slot, "Run the member."), 20)
-        await asyncio.wait_for(drain_background_tasks(state), 15)
+        await await_until(
+            asyncio.ensure_future(chat_runner._run_chat(state, slot, "Run the member.")),
+            what="run chat member",
+        )
+        await await_until(
+            asyncio.ensure_future(drain_background_tasks(state)), what="background tasks drained"
+        )
         assert len(world.made) == 1
         provider = world.made[0]
         assert provider.template == world.prepared["template"]
@@ -400,15 +471,34 @@ async def test_dashboard_enrolled_member_controls_through_real_manager(
             ]
             assert refusals and all(r.levelname == "WARNING" for r in refusals)
             assert not [r for r in caplog.records if "Dashboard chat error" in r.getMessage()]
-            # The row names the setting that decides, and the saved spec.
+            # A chat that is not a Bot's DM runs on Settings -> Agent Harness, so
+            # the row names that, and the saved spec, never the member setting.
             row = next(m for m in slot.messages if m.get("role") == "error")
-            assert "agent.member_acp_backend" in row["content"]
+            assert "in Settings → Agent Harness pick a harness that can (" in row["content"]
+            assert "agent.member_acp_backend" not in row["content"]
             assert "saved capabilities" in row["content"]
-            # The remedy names every backend that can load the spec, not a fixed pair.
-            for backend in ACP_BACKENDS_MEMBER_CAPABILITIES:
-                assert (backend or "kiro") in row["content"]
+            # The remedy names every selectable backend that can load the spec.
+            from kiro_crew.acp_backends import backend_to_stored, selectable_backends
+            from kiro_crew.crewmate_harness import harness_label
+
+            for backend in ACP_BACKENDS_MEMBER_CAPABILITIES & selectable_backends():
+                assert harness_label(backend_to_stored(backend)) in row["content"]
     finally:
         await _close_capability_dashboards(world)
+
+
+@pytest.mark.asyncio
+async def test_an_enrolled_member_given_no_cwd_starts_in_its_workspace_default(world):
+    """What a member chat whose project was cleared passes, so the clear lands where a fresh chat does."""
+    service, cfg, factory, made, project, stores, log = world
+    await asyncio.to_thread(save, service, enroll=True)
+    manager = SessionManager(cfg, provider_factory=factory)
+    try:
+        await manager.get_or_create("dashboard:A", agent="A", cwd=None)
+        assert made[-1]._cwd == config_loader.default_project_dir(cfg.agents["A"].workspace)
+        assert Path(made[-1]._cwd).resolve() == project.resolve()
+    finally:
+        await manager.close_all(drain_timeout=0)
 
 
 @pytest.mark.asyncio
@@ -731,7 +821,7 @@ async def test_real_acp_mode_ack_is_required_for_loaded_template(
         )
         if fault:
             with pytest.raises(AcpRuntimeError, match="failure"):
-                await asyncio.wait_for(start, 5)
+                await await_until(asyncio.ensure_future(start), what="session start with fault")
             assert len(handles) == 1
             handle = handles[0]
             dedicated = AcpSessionProvider(handle, runtime, owns_runtime=True)
@@ -747,17 +837,17 @@ async def test_real_acp_mode_ack_is_required_for_loaded_template(
             pre.assert_called_once_with(template, tmp_path)
             assert post.call_count == (1 if fault == "post" else 0)
             return
-        handle = await asyncio.wait_for(start, 5)
+        handle = await await_until(asyncio.ensure_future(start), what="session start")
         dedicated = AcpSessionProvider(handle, runtime, owns_runtime=True)
         shared = AcpSessionProvider(handle, runtime)
         assert "session/set_mode" in methods
         assert dedicated.loaded_capability_template == template
         assert shared.loaded_capability_template == ""
-        await asyncio.wait_for(handle.set_mode("another-mode"), 5)
+        await await_until(asyncio.ensure_future(handle.set_mode("another-mode")), what="set mode")
         assert dedicated.loaded_capability_template == ""
     finally:
         reader.feed_eof()
-        await asyncio.wait_for(pump, 5)
+        await await_until(pump, what="reader loop pump finished")
 
 
 @pytest.mark.asyncio
@@ -862,7 +952,12 @@ async def test_http_reports_observed_runtime_without_applying_preview(world):
         return await handler(request)
 
     app = web.Application(middlewares=[identity])
-    app["state"] = SimpleNamespace(owner_id="owner", sessions=manager, push_refresh=lambda _: None)
+    app["state"] = SimpleNamespace(
+        owner_id="owner",
+        sessions=manager,
+        push_refresh=lambda _: None,
+        _agent_folder_signatures={},
+    )
     app[_SERVICE] = service
     register(app)
     endpoint = "/api/agents/A/capabilities"
@@ -1119,7 +1214,11 @@ async def test_claude_saved_projection_requires_consumed_matching_spec(
 ):
     from kiro_crew.acp.client import AcpError
     from kiro_crew.providers.acp import AcpProvider
-    from kiro_crew.session_capabilities import loaded_stamp, prepare_runtime, verify_saved
+    from kiro_crew.session_capabilities import (
+        loaded_stamp,
+        prepare_runtime,
+        verify_saved,
+    )
 
     service, _, _, _, project, _, _ = world
     await asyncio.to_thread(save, service, enroll=True)
@@ -1324,14 +1423,16 @@ def test_the_kiro_construction_path_carries_no_member_confirmation():
     assert "await asyncio.to_thread(require_unchanged_derived_spec, sent_snapshot)" in init
 
     # The confirmation sits on ONE arm of the provider's existing backend split: the
-    # legacy AcpClient path. The Kiro/KAS arm above it reaches none of it.
+    # legacy AcpClient path. The Kiro/KAS arm above it reaches none of it. The split
+    # may widen the runtime arm with an ``or`` (a harness shared only for chats).
+    def _runtime_split(test: ast.expr) -> bool:
+        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+            test = test.values[0]
+        return isinstance(test, ast.Attribute) and test.attr == "is_acp_runtime_backend"
+
     tree = ast.parse(textwrap.dedent(inspect.getsource(AcpProvider.start)))
     split = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.If)
-        and isinstance(node.test, ast.Attribute)
-        and node.test.attr == "is_acp_runtime_backend"
+        node for node in ast.walk(tree) if isinstance(node, ast.If) and _runtime_split(node.test)
     ]
     assert len(split) == 1, "the provider's backend split is the arm this rides"
     client_arm = split[0].orelse
@@ -1413,6 +1514,7 @@ async def test_the_member_confirmation_covers_only_a_live_member_session(
     client._confirm_member_projection = MagicMock()
     await client.confirm_member_projection()
     assert client._confirm_member_projection.called is confirms
+    assert client._confirmed_capability_session == (session_id if confirms else "")
 
 
 @pytest.mark.asyncio
@@ -1433,21 +1535,22 @@ async def test_the_provider_confirms_from_its_client_arm_only(
     never reaches the call at all."""
     from kiro_crew.providers.acp import AcpProvider
 
-    provider = AcpProvider(work_dir=tmp_path, agent="saved-member", acp_backend=backend)
+    provider = AcpProvider(
+        work_dir=tmp_path, agent="saved-member", acp_backend=backend, member_context=True
+    )
     provider.memory_mode = "persistent"
     monkeypatch.setattr(provider, "_apply_effort_overlay", lambda: None)
     monkeypatch.setattr(provider, "_apply_tool_search_overlay", lambda: None)
     monkeypatch.setattr(provider, "_start_kiro_runtime", AsyncMock())
     monkeypatch.setattr(provider, "_apply_initial_effort", AsyncMock())
     provider._client.ensure_ready = AsyncMock()
-    provider._client.confirm_member_projection = AsyncMock()
+    provider._client._session_id = "live-session"
+    provider._client._confirm_member_projection = lambda _spec: None
 
     await provider.start()
 
-    if client_arm:
-        provider._client.confirm_member_projection.assert_awaited_once_with()
-    else:
-        provider._client.confirm_member_projection.assert_not_awaited()
+    # The real confirmation stamps the session it judged; the runtime arm never stamps.
+    assert provider._client._confirmed_capability_session == ("live-session" if client_arm else "")
 
 
 @pytest.mark.asyncio
@@ -1466,10 +1569,12 @@ async def test_a_confirmed_session_is_not_judged_again(tmp_path):
     await client.confirm_member_projection()
 
     assert client._confirm_member_projection.call_count == 1
+    assert client._confirmed_capability_session == "claude-live"
     # A new session is judged afresh.
     client._session_id = "claude-next"
     await client.confirm_member_projection()
     assert client._confirm_member_projection.call_count == 2
+    assert client._confirmed_capability_session == "claude-next"
 
 
 @pytest.mark.asyncio
@@ -1479,25 +1584,24 @@ async def test_a_confirmed_session_is_not_judged_again(tmp_path):
 async def test_member_confirmation_uses_adapter_routing_seam(
     monkeypatch, backend, mirror_used, member_context
 ):
-    from kiro_crew import acp_tool_gate
+    from kiro_crew import acp_tool_gate, agent_capabilities_consumed
     from kiro_crew.acp.session_handle import AcpSessionHandle
 
     runtime = _codex_runtime()
     runtime._acp_backend = backend
     runtime._member_context = member_context
-    runtime._confirm_member_projection = AsyncMock()
     handle = _codex_handle(None)
     handle._runtime = runtime
     handle.mirror_used = mirror_used
     handle.set_config_option = AsyncMock()
     monkeypatch.setattr(acp_tool_gate, "session_config_issue", lambda *_: None)
+    monkeypatch.setattr(agent_capabilities_consumed, "confirm_consumed_projection", lambda *_: ())
 
     await AcpSessionHandle.apply_session_permission_routing(handle)
 
-    if backend == ACP_BACKEND_CODEX and mirror_used and member_context:
-        runtime._confirm_member_projection.assert_awaited_once_with(handle)
-    else:
-        runtime._confirm_member_projection.assert_not_awaited()
+    # The real runtime confirmation records the saved template on the handle.
+    confirmed = backend == ACP_BACKEND_CODEX and mirror_used and member_context
+    assert handle.confirmed_projection_template == ("saved-member" if confirmed else "")
 
 
 def test_member_confirmation_gate_follows_the_mirrored_array():

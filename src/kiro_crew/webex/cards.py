@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.messaging.approval import INPUT_HIDDEN
 from kiro_crew.messaging.renderer import nonce_eq
 
 #: The attachment content type Webex (and Microsoft Teams) accept.
@@ -94,7 +95,9 @@ def _text(value: str, *, wrap: bool = True, weight: str = "") -> dict[str, Any]:
     return block
 
 
-def approval_card(tool: str, *, nonce: str, request_id: str) -> dict[str, Any]:
+def approval_card(
+    tool: str, *, nonce: str, request_id: str, identity: str = "", tool_input: str | None = ""
+) -> dict[str, Any]:
     """An Approve / Deny card for a tool-permission request.
 
     *tool* must already be neutralized by the renderer's ``_safe_tool_label``.
@@ -103,12 +106,27 @@ def approval_card(tool: str, *, nonce: str, request_id: str) -> dict[str, Any]:
     in a TextBlock" is NOT the safety property here; the sanitized input is. A tool
     title is model-influenced text, and this card is the one message the user is
     being asked to trust.
+
+    *identity* is the MCP server and tool line, neutralized the same way. Webex
+    treats a card message's text as the fallback for a client that cannot render
+    the card, so a client that can may show the card alone, and the card carries
+    the line too. ``""`` adds no block.
+
+    *tool_input* is the tool's arguments as the renderer shows them, with its
+    ``_card_tool_label`` word joiners: a monospace ``TextRun``, which renders no
+    markdown, so ``**x**`` or ``[a](b)`` stays literal. ``None`` puts the
+    :data:`INPUT_HIDDEN` line in its place; ``""`` adds no block.
     """
+    body = [_text("Approve this tool?", weight="Bolder"), _text(tool or "this tool")]
+    if identity:
+        body.append(_text(identity))
+    if tool_input is None:
+        body.append(_text(INPUT_HIDDEN))
+    elif tool_input:
+        run = {"type": "TextRun", "text": tool_input, "fontType": "Monospace"}
+        body.append({"type": "RichTextBlock", "inlines": [run]})
     return _card(
-        [
-            _text("Approve this tool?", weight="Bolder"),
-            _text(tool or "this tool"),
-        ],
+        body,
         [
             _submit("✅ Approve", KIND_APPROVAL, "approve", nonce, request_id),
             _submit("🚫 Deny", KIND_APPROVAL, "deny", nonce, request_id),
@@ -176,7 +194,10 @@ class LiveChoices:
         minted, choices = entry
         if not minted or not nonce or not nonce_eq(minted, nonce):
             return ""
-        if not index.isdigit():
+        # The press is client-supplied, so anything int() would raise on is
+        # refused here: "²".isdigit() is True while int("²") raises, and so does
+        # int() past sys.get_int_max_str_digits(). No slot needs four digits.
+        if not (index.isascii() and index.isdigit()) or len(index) > 3:
             return ""
         position = int(index)
         if not 0 <= position < len(choices):
@@ -199,10 +220,10 @@ def options_card(choices: list[str], *, nonce: str) -> dict[str, Any] | None:
 
     ``None`` when there is nothing to render.
 
-    The choice text rides both the button title and its ``data``, and the press
-    handler treats the returned value as an INDEX into the choices it rendered
-    rather than as text to act on, so a crafted value cannot become an
-    instruction.
+    The choice text rides only the button title (cut to 60 characters); its
+    ``data`` carries the choice's INDEX, and the press handler maps that back
+    into the choices it rendered rather than acting on text, so a crafted value
+    cannot become an instruction.
     """
     usable = usable_choices(choices)
     if not usable:

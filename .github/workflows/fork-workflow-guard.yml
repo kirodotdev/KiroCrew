@@ -67,7 +67,13 @@ concurrency:
 jobs:
   guard:
     name: Fork workflow-change guard
-    runs-on: ubuntu-latest
+    # Fork work cannot reach the CodeBuild fleet -- the `workflow_job` webhook
+    # payload carries no fork indicator, so the AWS side cannot admit it -- and
+    # the group is the only other capacity source. It is where the fork review
+    # lanes already run: a GitHub-hosted Ubuntu VM with no fleet credentials,
+    # and no fork code is checked out here on either runner.
+    runs-on:
+      group: kirocrew-runners
     timeout-minutes: 10
     # `checks: write` posts this guard's own check-run. The reads are all GETs:
     # `pull-requests: read` for the open-PR list and the changed-file list,
@@ -123,6 +129,13 @@ jobs:
           #     check-run POSTs, so nothing was published and no verdict is
           #     withheld. Report it and exit 0.
           # stderr is no longer discarded, so a failing query now says why.
+          # Every open PR is read, never a `head=<owner>:<ref>` page. That filter
+          # matches the head label, but the match below decides on the head
+          # repository, branch and SHA, so a filtered page can leave out an exact
+          # match whose label names another owner and end the step on a different
+          # answer than the full list gives.
+          # A page read after the open set changed can repeat a row an earlier
+          # page returned, so each match counts once, by PR number.
           if ! candidates="$(gh api "repos/$REPO/pulls?state=open&per_page=100" --paginate \
             | jq -rs --arg sha "$head_sha" --arg repo "$head_repo" --arg ref "$head_ref" '
                 [.[][]
@@ -130,6 +143,7 @@ jobs:
                            and .head.repo.full_name == $repo
                            and .head.ref == $ref
                            and .head.sha == $sha)]
+                | unique_by(.number)
               ')"; then
             echo "::error::could not query open PRs while resolving $head_sha - the query itself failed; see the error above"
             exit 1
@@ -207,7 +221,10 @@ jobs:
   # re-runs the guard job above and re-posts the (now failing) check.
   strip-stale-override:
     name: Strip stale workflow-change override
-    runs-on: ubuntu-latest
+    # Same reason as the guard job above: fork-only work the CodeBuild fleet
+    # cannot admit, so the group is the only way off the shared standard pool.
+    runs-on:
+      group: kirocrew-runners
     timeout-minutes: 10
     if: >-
       github.event_name == 'pull_request_target'

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import os
-import signal
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+from own_thread_patch_helpers import patch_on_this_thread
 
 from kiro_crew import platform_compat
 from kiro_crew.session_pid import (
@@ -29,6 +30,44 @@ _linux_only = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _signals_go_through_os_kill(_floor_monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Give the sweep's probe and kill seams their POSIX meaning on every host.
+
+    ``session_pid`` probes and signals through ``platform_compat``. On POSIX those
+    helpers call ``os.kill``, so the ``os.kill`` fakes below stand in for them; on
+    Windows they call OpenProcess and ``taskkill``, so the same fakes changed nothing
+    and a test read, or signalled, the host's real process table. A test that
+    reaches a signal without faking ``os.kill`` now fails instead, also when the
+    sweep's own ``except Exception`` swallows the refusal.
+    """
+    unfaked: list[int] = []
+
+    def signal_pid(pid: int, sig: int) -> None:
+        if not isinstance(os.kill, Mock):
+            unfaked.append(pid)
+            raise AssertionError(f"this test would signal real PID {pid}; fake os.kill")
+        os.kill(pid, sig)
+
+    def liveness(pid: int) -> str:
+        try:
+            signal_pid(pid, 0)
+        except ProcessLookupError:
+            return platform_compat.PID_DEAD
+        except PermissionError:
+            return platform_compat.PID_UNSIGNALABLE
+        return platform_compat.PID_ALIVE
+
+    _floor_monkeypatch.setattr(platform_compat, "pid_liveness", liveness)
+    _floor_monkeypatch.setattr(
+        platform_compat, "pid_exists", lambda pid: liveness(pid) != platform_compat.PID_DEAD
+    )
+    _floor_monkeypatch.setattr(platform_compat, "kill_pid", signal_pid)
+    _floor_monkeypatch.setattr(platform_compat, "kill_process_tree", signal_pid)
+    yield
+    assert not unfaked, f"reached a real signal for PIDs {unfaked}"
+
+
 @pytest.fixture()
 def session_pid_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     p = tmp_path / "kiro_session_pids.txt"
@@ -44,7 +83,7 @@ class TestKillPidTree:
         """pid <= 0 is catastrophic — must return immediately."""
         from kiro_crew.session_pid import _kill_pid_tree
 
-        with patch("os.kill") as mock_kill:
+        with patch_on_this_thread("os.kill") as mock_kill:
             assert _kill_pid_tree(0) == (0, False)
             assert _kill_pid_tree(-1) == (0, False)
             mock_kill.assert_not_called()
@@ -66,7 +105,7 @@ class TestKillPidTree:
 
         assert total == 1
         assert root_killed is True
-        assert (99999, signal.SIGKILL) in kills
+        assert (99999, platform_compat.SIGKILL) in kills
 
     def test_returns_root_killed_false_when_not_kiro(self) -> None:
         from kiro_crew.session_pid import _kill_pid_tree
@@ -176,7 +215,7 @@ class TestSweepPidEntries:
         """pid <= 0 is catastrophic for os.kill — must be pruned immediately."""
         from kiro_crew.session_pid import _sweep_pid_entries
 
-        with patch("os.kill") as mock_kill:
+        with patch_on_this_thread("os.kill") as mock_kill:
             killed, dead, _ = _sweep_pid_entries(
                 ["0", "-1", "1:0", "0:100", "1:-1"],
                 should_skip_tagged=lambda gw, p: False,
@@ -399,6 +438,11 @@ class TestSweepKillsASandboxedRoot:
                 "kiro_crew.session_pid.platform_compat.kill_pid",
                 side_effect=lambda pid, sig: signalled.append(pid),
             ),
+            # The root's kill on Windows, where it also reaps the tree.
+            patch(
+                "kiro_crew.session_pid.platform_compat.kill_process_tree",
+                side_effect=lambda pid, sig: signalled.append(pid),
+            ),
             patch("kiro_crew.acp.client._get_child_pids", return_value=list(children or ())),
             patch("kiro_crew.session_pid._is_our_descendant", return_value=True),
         ):
@@ -585,9 +629,6 @@ class TestKillConfirmedAndWriteback:
         mock_wb.assert_not_called()
 
 
-# ── Integration tests for _run_periodic_tasks sweep pipeline (L1574-L1628) ──
-
-
 class TestPeriodicSweepIntegration:
     """Integration tests covering the Phase 1 → 2a → 2b orchestration
     inside SessionManager._cleanup_loop's orphan sweep block."""
@@ -646,6 +687,59 @@ class TestPeriodicSweepIntegration:
         sess.provider.client = MagicMock(spec=[])  # no _pid attr
         pids, ok = _collect_active_pids({"s1": sess})
         assert ok is False
+
+    def test_skip_sweep_when_provider_has_no_client(self) -> None:
+        """A provider with no ``client`` and no process attribute (a proxy) hides
+        its live process, so the sweep must not run against it."""
+        from types import SimpleNamespace
+
+        from kiro_crew.session_pid import _collect_active_pids
+
+        known = self._make_session(pid=12345)
+        proxy = SimpleNamespace(provider=SimpleNamespace(client=None))
+        pids, ok = _collect_active_pids({"s1": known, "s2": proxy})
+        assert ok is False
+        no_attr = SimpleNamespace(provider=SimpleNamespace())
+        assert _collect_active_pids({"s1": no_attr})[1] is False
+
+    def test_provider_with_process_attributes_and_no_client_still_sweeps(self) -> None:
+        """A provider that carries its process as ``_proc``/``_active_proc`` is a
+        known shape: an idle one (both None) holds no process to protect."""
+        from types import SimpleNamespace
+
+        from kiro_crew.session_pid import _collect_active_pids
+        from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+        idle = SimpleNamespace(provider=SimpleNamespace(client=None, _proc=None, _active_proc=None))
+        live = SimpleNamespace(
+            provider=SimpleNamespace(_proc=SimpleNamespace(returncode=None, pid=UNALLOCATABLE_PID))
+        )
+        pids, ok = _collect_active_pids({"s1": idle, "s2": live})
+        assert ok is True
+        assert UNALLOCATABLE_PID in pids
+
+    def test_a_lease_on_a_shared_runtime_still_sweeps(self) -> None:
+        """A task-runner step session holds an ``AcpSessionProvider`` directly: no
+        ``client``, a lease on a shared runtime. That is a known shape, so the sweep
+        still runs, and nothing is read from the session's runtime: the runtime's own
+        owner shields its process (``test_session_cleanup.py``, ``TestCompanionRuntimeGuard``)."""
+        from types import SimpleNamespace
+
+        from kiro_crew.acp.session_provider import AcpSessionProvider
+        from kiro_crew.session_pid import _collect_active_pids
+
+        class _UnreadRuntime:
+            @property
+            def pid(self) -> int:
+                raise AssertionError("the collector read a shared runtime's pid")
+
+        lease = AcpSessionProvider.__new__(AcpSessionProvider)
+        lease._runtime = _UnreadRuntime()
+        assert getattr(lease, "client", None) is None, "the shape under test has no client"
+
+        pids, ok = _collect_active_pids({"s1": SimpleNamespace(provider=lease)})
+        assert ok is True
+        assert pids == set(), pids
 
     @pytest.mark.asyncio
     async def test_managed_pid_not_killed(self, session_pid_file: Path) -> None:
@@ -745,7 +839,7 @@ class TestPidAgeSeconds:
         age_desired = 30.0
         starttime_ticks = int((uptime_seconds - age_desired) * clk_tck)
 
-        # Create fake /proc/<pid>/stat
+        # Fake /proc/42/stat
         proc_dir = tmp_path / "42"
         proc_dir.mkdir()
         # comm with spaces and parens: "(kiro cli (v2))"
@@ -841,6 +935,7 @@ class TestPidAgeSeconds:
 
         with (
             patch("kiro_crew.session_pid.sys.platform", "darwin"),
+            patch("kiro_crew.session_pid.platform_compat.IS_WINDOWS", False),
             patch("kiro_crew.session_pid.platform_compat.get_process_start_id", return_value=None),
         ):
             assert _pid_age_seconds(1234) is None
@@ -851,6 +946,7 @@ class TestPidAgeSeconds:
         now = 1_000_000.0
         with (
             patch("kiro_crew.session_pid.sys.platform", "darwin"),
+            patch("kiro_crew.session_pid.platform_compat.IS_WINDOWS", False),
             patch(
                 "kiro_crew.session_pid.platform_compat.get_process_start_id",
                 return_value=f"{now - 42.5:.6f}",
@@ -929,6 +1025,7 @@ class TestPidInSpawnGrace:
 
         with (
             patch("kiro_crew.session_pid.sys.platform", "darwin"),
+            patch("kiro_crew.session_pid.platform_compat.IS_WINDOWS", False),
             patch("kiro_crew.session_pid._pid_age_seconds", return_value=30.0),
         ):
             assert _pid_in_spawn_grace(12345) is True
@@ -1047,6 +1144,7 @@ class TestSweepGraceIntegration:
             patch("os.kill"),  # alive
             patch("kiro_crew.session_pid._is_managed_agent_process", return_value=True),
             patch("kiro_crew.session_pid.sys.platform", "darwin"),
+            patch("kiro_crew.session_pid.platform_compat.IS_WINDOWS", False),
             # Older than SWEEP_SPAWN_GRACE_SECONDS → grace does not protect it.
             patch("kiro_crew.session_pid._pid_age_seconds", return_value=9999.0),
             patch("kiro_crew.acp.client._get_child_pids", return_value=[]),
@@ -1068,6 +1166,7 @@ class TestSweepGraceIntegration:
             patch("os.kill"),  # alive
             patch("kiro_crew.session_pid._is_managed_agent_process", return_value=True),
             patch("kiro_crew.session_pid.sys.platform", "darwin"),
+            patch("kiro_crew.session_pid.platform_compat.IS_WINDOWS", False),
             patch("kiro_crew.session_pid._pid_age_seconds", return_value=5.0),
             patch("kiro_crew.acp.client._get_child_pids", return_value=[]),
         ):

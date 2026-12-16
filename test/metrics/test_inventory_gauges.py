@@ -23,9 +23,7 @@ from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from kiro_crew.metrics import inventory_gauges as ig
 from kiro_crew.metrics.schema import validate_name
 
-# ---------------------------------------------------------------------------
 # helpers
-# ---------------------------------------------------------------------------
 
 
 def _collect(register=ig.register_inventory_gauges):
@@ -92,9 +90,7 @@ def _nudge_service(tmp_path, active_flags):
     return service
 
 
-# ---------------------------------------------------------------------------
 # raw readers — crons
-# ---------------------------------------------------------------------------
 
 
 def test_active_crons_counts_only_unpaused_jobs(tmp_path, monkeypatch):
@@ -164,9 +160,7 @@ def test_unparseable_crons_publishes_the_failure_series_and_no_count(tmp_path, m
         ig.reset_for_testing()
 
 
-# ---------------------------------------------------------------------------
 # raw readers — monitor loops
-# ---------------------------------------------------------------------------
 
 
 def test_monitor_loops_counts_armed_loops_only(tmp_path):
@@ -193,9 +187,7 @@ def test_monitor_loop_probe_reads_the_real_registry_shape(tmp_path):
     assert isinstance(loop.active, bool), "NudgeLoop.active is no longer a bool flag"
 
 
-# ---------------------------------------------------------------------------
 # raw readers — skills
-# ---------------------------------------------------------------------------
 
 
 def test_installed_skills_counts_the_loader_listing(tmp_path):
@@ -294,9 +286,7 @@ def test_ttl_cached_never_propagates_a_probe_exception():
         ig.reset_for_testing()
 
 
-# ---------------------------------------------------------------------------
 # raw readers — memory / config toggles
-# ---------------------------------------------------------------------------
 
 
 def test_memory_migrated_reports_the_config_bit():
@@ -347,8 +337,26 @@ def test_config_toggles_reports_zero_and_one():
     with patch.object(KiroCrewConfig, "load", return_value=cfg):
         toggles = ig.read_config_toggles()
     assert toggles
-    assert set(toggles) == {key for key, _, _ in ig.CONFIG_TOGGLES}
+    assert set(toggles) == {key for key, _, _ in ig.CONFIG_TOGGLES} | {
+        ig.PREVIEW_CHAT_RUNTIME_SHARING_KEY
+    }
     assert set(toggles.values()) <= {0, 1}
+
+
+def test_preview_toggle_reports_the_chat_runtime_sharing_preview():
+    """Adoption of the preview reads 1 only when stored True, and 0 in an LTS build."""
+    from kiro_crew.acp.chat_runtime_sharing import CHAT_RUNTIME_SHARING_PREVIEW
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    key = ig.PREVIEW_CHAT_RUNTIME_SHARING_KEY
+    cfg = KiroCrewConfig()
+    with patch.object(KiroCrewConfig, "load", return_value=cfg):
+        assert ig.read_config_toggles()[key] == 0
+    cfg.dashboard.feature_previews = {CHAT_RUNTIME_SHARING_PREVIEW: True}
+    with patch.object(KiroCrewConfig, "load", return_value=cfg):
+        assert ig.read_config_toggles()[key] == 1
+        with patch("kiro_crew.edition_locks.local_enable_locked", return_value=True):
+            assert ig.read_config_toggles()[key] == 0
 
 
 def test_config_toggles_omits_an_unresolvable_key():
@@ -357,12 +365,10 @@ def test_config_toggles_omits_an_unresolvable_key():
     cfg = KiroCrewConfig()
     with patch.object(ig, "CONFIG_TOGGLES", (("ghost", "telemetry", "no_such_field"),)):
         with patch.object(KiroCrewConfig, "load", return_value=cfg):
-            assert ig.read_config_toggles() is None
+            assert "ghost" not in ig.read_config_toggles()
 
 
-# ---------------------------------------------------------------------------
 # raw readers — knowledge / lessons
-# ---------------------------------------------------------------------------
 
 
 def _make_knowledge_db(root, source_count):
@@ -415,6 +421,30 @@ def test_knowledge_probe_never_creates_the_database(tmp_path):
             assert ig.read_knowledge_documents() is None
         assert not (tmp_path / "workspace" / "knowledge" / "knowledge.db").exists()
         assert not (tmp_path / "workspace").exists()
+    finally:
+        ig.reset_for_testing()
+
+
+def test_knowledge_probe_reads_the_exact_file_when_the_path_has_uri_characters(tmp_path):
+    """'#' and '%41' in the path must reach SQLite quoted, not as URI syntax.
+
+    '?' is left out because Windows forbids it in a file name.
+
+    Unquoted, '#' truncates the path (and ``mode=ro`` with it), so SQLite creates an
+    empty file beside the folder, and '%41' is decoded onto the sibling 'hasApct'.
+    """
+    ig.reset_for_testing()
+    try:
+        for name, sibling in (("has#hash", None), ("has%41pct", "hasApct")):
+            root = tmp_path / name
+            _make_knowledge_db(root, 3)
+            if sibling:
+                _make_knowledge_db(tmp_path / sibling, 7)
+            before = sorted(p.name for p in tmp_path.iterdir())
+            ig.reset_for_testing()
+            with patch("kiro_crew.config.paths.config_dir", return_value=root):
+                assert ig.read_knowledge_documents() == 3, name
+            assert sorted(p.name for p in tmp_path.iterdir()) == before, name
     finally:
         ig.reset_for_testing()
 
@@ -486,9 +516,7 @@ def test_lessons_absent_file_is_a_genuine_zero(tmp_path):
         ig.reset_for_testing()
 
 
-# ---------------------------------------------------------------------------
 # raw readers — MCP classes
-# ---------------------------------------------------------------------------
 
 
 def test_mcp_classes_split_managed_from_user_added():
@@ -522,9 +550,7 @@ def test_mcp_first_party_set_is_the_installer_constant_not_a_local_copy():
         assert name not in inspect.getsource(ig), f"{name!r} is restated in this module"
 
 
-# ---------------------------------------------------------------------------
 # raw readers — registered webhooks
-# ---------------------------------------------------------------------------
 
 
 def _hooks_home(monkeypatch, tmp_path):
@@ -606,6 +632,31 @@ def test_registered_webhooks_corrupt_file_is_a_gap_AND_a_counted_fault(tmp_path,
         ig.reset_for_testing()
 
 
+def test_registered_webhooks_corrupt_file_warns_once_across_export_intervals(
+    tmp_path, monkeypatch, caplog
+):
+    """The probe runs every export interval. A file that stays corrupt is reported
+    once, by the probe's own warn-once note, not once per read by the webhook store's
+    reader, which would also call ``hooks.json`` the "webhook store"."""
+    ig.reset_for_testing()
+    try:
+        path = _hooks_home(monkeypatch, tmp_path)
+        path.write_text("{not json", encoding="utf-8")
+        with caplog.at_level(logging.DEBUG):
+            for _ in range(3):
+                assert ig.read_registered_webhooks() is None
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == ig.logger.name and r.levelno >= logging.WARNING
+        ]
+        assert len(warnings) == 1, warnings
+        assert repr(ig.PROBE_WEBHOOKS) in warnings[0]
+        assert ig.read_probe_failures() == {ig.PROBE_WEBHOOKS: 3}
+    finally:
+        ig.reset_for_testing()
+
+
 def test_registered_webhooks_callback_never_raises_on_a_corrupt_file(tmp_path, monkeypatch):
     """End to end through a real pipeline: the fault is published as DATA and the
     exporter keeps running -- a raise in an observable callback would spam the SDK
@@ -668,9 +719,127 @@ def test_no_hook_identifier_or_summary_is_restated_in_this_module():
     assert "context_summary" not in source
 
 
-# ---------------------------------------------------------------------------
+# raw readers -- members (crewmates the person created)
+
+
+def _roster_config(agents):
+    """A real ``KiroCrewConfig`` whose ``agents`` are real crew records."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.sections_session import KiroCrewAgentConfig
+
+    cfg = KiroCrewConfig()
+    cfg.agents = {
+        name: KiroCrewAgentConfig(kiro_agent="kirocrew", **fields)
+        for name, fields in agents.items()
+    }
+    return cfg
+
+
+def _read_members_with(cfg):
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    with patch.object(KiroCrewConfig, "load", return_value=cfg):
+        return ig.read_members()
+
+
+def test_members_empty_roster_is_a_genuine_zero():
+    assert _read_members_with(_roster_config({})) == 0
+
+
+def test_members_counts_only_crewmates_the_person_created():
+    cfg = _roster_config(
+        {
+            "atlas": {"source": "kirocrew", "member_id": "atlas"},
+            "Dr. Eggbot": {"source": "kirocrew", "member_id": "dr-eggbot"},
+            "nova": {"source": "kirocrew", "member_id": "nova-2"},
+            # Shipped with the product, not made by the person.
+            "mate": {"source": "builtin", "member_id": "mate"},
+            # Written by the package sync.
+            "kirocrew-oncall": {"source": "package", "member_id": "oncall"},
+            # A legacy crew-manager row with no member memory allocated.
+            "legacy": {"source": "kirocrew"},
+            "blank-id": {"source": "kirocrew", "member_id": "   "},
+            # The reserved main member is never a created crewmate.
+            "default": {"source": "kirocrew", "member_id": "default"},
+        }
+    )
+    assert _read_members_with(cfg) == 3
+
+
+def test_members_skips_a_row_the_roster_cannot_address():
+    """A name or member id the roster drops never reaches the count either."""
+    cfg = _roster_config(
+        {
+            "atlas": {"source": "kirocrew", "member_id": "atlas"},
+            # member_slug refuses an id that is not a slug, so the roster skips it.
+            "broken": {"source": "kirocrew", "member_id": "Not A Slug!"},
+            # Not a dispatchable member name.
+            "": {"source": "kirocrew", "member_id": "empty"},
+        }
+    )
+    assert _read_members_with(cfg) == 1
+
+
+def test_members_count_agrees_with_the_roster_dashboard_created_rule():
+    """The gauge and the Crewmates roster share ONE predicate, so they cannot drift."""
+    import inspect
+
+    from kiro_crew.dashboard.handlers import members_roster
+
+    assert "is_person_created_crewmate" in inspect.getsource(members_roster._build_roster)
+    assert "count_person_created_crewmates" in inspect.getsource(ig.read_members)
+
+
+def test_members_unreadable_config_is_a_gap_and_a_counted_fault():
+    """A config read that raises yields no observation, never a crash or a fake 0."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    ig.reset_for_testing()
+    try:
+        with patch.object(KiroCrewConfig, "load", side_effect=OSError("unreadable")):
+            metrics = _collect()
+        assert ig.GAUGE_MEMBERS not in metrics or not metrics[ig.GAUGE_MEMBERS]
+        failures = {dp.attributes["probe"]: dp.value for dp in metrics[ig.GAUGE_PROBE_FAILURES]}
+        assert failures.get(ig.PROBE_MEMBERS) == 1, f"members fault not published: {failures}"
+    finally:
+        ig.reset_for_testing()
+
+
+def test_members_half_read_config_is_a_gap_not_a_false_count():
+    """An unreadable base or overlay file must not publish a short count.
+
+    The loader keeps going on a file it cannot parse, so the crewmates in that
+    file are simply absent from ``agents``; counting them would report a false
+    decrease (often a false 0) as data.
+    """
+    for flag in ("_base_unreadable", "_overlay_unreadable"):
+        cfg = _roster_config({"atlas": {"source": "kirocrew", "member_id": "atlas"}})
+        setattr(cfg, flag, True)
+        ig.reset_for_testing()
+        try:
+            assert _read_members_with(cfg) is None, flag
+            assert ig.read_probe_failures() == {ig.PROBE_MEMBERS: 1}, flag
+        finally:
+            ig.reset_for_testing()
+
+
+def test_members_publishes_a_bare_count_with_no_name_attribute():
+    secret = "acme-secret-crewmate"
+    cfg = _roster_config({secret: {"source": "kirocrew", "member_id": "acme"}})
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    ig.reset_for_testing()
+    try:
+        with patch.object(KiroCrewConfig, "load", return_value=cfg):
+            metrics = _collect()
+        (point,) = metrics[ig.GAUGE_MEMBERS]
+        assert point.value == 1
+        assert dict(point.attributes or {}) == {}
+    finally:
+        ig.reset_for_testing()
+
+
 # OTEL registration + collection
-# ---------------------------------------------------------------------------
 
 
 def test_all_names_pass_core_namespace_validation():
@@ -696,6 +865,9 @@ def test_lifetime_totals_are_declared_for_the_consumer_that_must_know():
 
 
 def test_collection_yields_every_instrument_with_the_expected_shape():
+    # The probe-failure counter is a process-lifetime module global; a probe that
+    # failed in an earlier test on this worker would otherwise publish here.
+    ig.reset_for_testing()
     with (
         patch.object(ig, "read_active_crons", return_value=3),
         patch.object(ig, "read_active_monitor_loops", return_value=1),
@@ -710,6 +882,7 @@ def test_collection_yields_every_instrument_with_the_expected_shape():
         ),
         patch.object(ig, "read_config_toggles", return_value={"beacon": 1, "stt": 0}),
         patch.object(ig, "read_registered_webhooks", return_value=5),
+        patch.object(ig, "read_members", return_value=7),
     ):
         metrics = _collect()
 
@@ -752,6 +925,11 @@ def test_collection_yields_every_instrument_with_the_expected_shape():
     (hooks,) = metrics[ig.GAUGE_WEBHOOKS_REGISTERED]
     assert hooks.value == 5
     assert dict(hooks.attributes or {}) == {}
+
+    # The Mates count rides in the value too; no crewmate name or id is an attribute.
+    (members,) = metrics[ig.GAUGE_MEMBERS]
+    assert members.value == 7
+    assert dict(members.attributes or {}) == {}
 
 
 def test_no_mcp_server_name_reaches_any_attribute():
@@ -844,10 +1022,24 @@ def test_first_probe_failure_warns_then_falls_back_to_debug(caplog):
     try:
         with caplog.at_level(logging.WARNING, logger=ig.logger.name):
             ig._note_probe_failure(ig.PROBE_SKILLS)
-            assert sum(1 for r in caplog.records if r.levelno == logging.WARNING) == 1
+            assert (
+                sum(
+                    1
+                    for r in caplog.records
+                    if r.name == ig.logger.name and r.levelno == logging.WARNING
+                )
+                == 1
+            )
             ig._note_probe_failure(ig.PROBE_SKILLS)
             ig._note_probe_failure(ig.PROBE_SKILLS)
-            assert sum(1 for r in caplog.records if r.levelno == logging.WARNING) == 1
+            assert (
+                sum(
+                    1
+                    for r in caplog.records
+                    if r.name == ig.logger.name and r.levelno == logging.WARNING
+                )
+                == 1
+            )
         assert ig.read_probe_failures()[ig.PROBE_SKILLS] == 3
     finally:
         ig.reset_for_testing()
@@ -906,19 +1098,22 @@ def test_claiming_the_role_is_idempotent_and_enables_publication():
         ig.reset_for_testing()
 
 
-def test_registration_failure_is_swallowed():
+def test_registration_failure_is_swallowed(caplog):
     """register_inventory_gauges never raises, even on a hostile meter."""
 
     class _HostileMeter:
         def __getattr__(self, name):
             raise RuntimeError("no instruments for you")
 
-    ig.register_inventory_gauges(_HostileMeter())  # must not raise
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.metrics.inventory_gauges"):
+        ig.register_inventory_gauges(_HostileMeter())  # must not raise
+    logged = [
+        r.getMessage() for r in caplog.records if r.name == "kiro_crew.metrics.inventory_gauges"
+    ]
+    assert logged == ["inventory gauge registration failed: no instruments for you"]
 
 
-# ---------------------------------------------------------------------------
 # gateway call site
-# ---------------------------------------------------------------------------
 
 
 def test_reporter_claim_is_unconditional():
@@ -970,9 +1165,7 @@ def test_reporter_claim_is_unconditional():
     )
 
 
-# ---------------------------------------------------------------------------
 # provider wiring
-# ---------------------------------------------------------------------------
 
 
 def _enable_telemetry(monkeypatch):
@@ -1026,3 +1219,59 @@ def test_inventory_failure_does_not_cost_the_process_gauges(monkeypatch):
                 process.assert_called_once()
     finally:
         provider_mod.reset_for_testing()
+
+
+# ── voice provider ───────────────────────────────────────────────────────────
+
+
+def _write_voice_config(data: dict) -> None:
+    import json
+
+    from kiro_crew.config.loader import _invalidate_config_cache, config_path
+
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data) + "\n", encoding="utf-8")
+    _invalidate_config_cache()
+
+
+def test_voice_providers_read_the_stored_choice() -> None:
+    _write_voice_config({"stt": {"provider": "transcribe"}, "voice_reply": {"provider": "polly"}})
+    assert ig.read_voice_providers() == {"stt": "transcribe", "tts": "polly"}
+
+
+def test_voice_providers_default_to_the_providers_in_use() -> None:
+    _write_voice_config({})
+    assert ig.read_voice_providers() == {"stt": "local", "tts": "system"}
+
+
+def test_voice_provider_labels_are_closed() -> None:
+    from kiro_crew.metrics import voice as voice_metrics
+
+    _write_voice_config({"stt": {"provider": "apple"}, "voice_reply": {"provider": "ploly"}})
+    values = ig.read_voice_providers()
+    assert values is not None
+    allowed_stt = set(voice_metrics.STT_PROVIDER_VALUES) | {"registered", "other"}
+    allowed_tts = set(voice_metrics.TTS_PROVIDER_VALUES) | {"registered", "other"}
+    assert values["stt"] in allowed_stt
+    # A typo resolves to the built-in default, as every reader resolves it.
+    assert values["tts"] in allowed_tts
+
+
+def test_an_invalid_reply_provider_reads_quietly(caplog) -> None:
+    """A collection must not repeat the resolver's invalid-value warning each interval."""
+    _write_voice_config({"voice_reply": {"provider": "ploly"}})
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.voice_reply"):
+        first = ig.read_voice_providers()
+        second = ig.read_voice_providers()
+    assert first == second
+    assert first is not None and first["tts"] == "system"
+    assert not [r for r in caplog.records if r.name == "kiro_crew.voice_reply"]
+
+
+def test_the_voice_provider_gauge_is_registered_and_exportable() -> None:
+    from kiro_crew.metrics.product_metrics import PRODUCT_METRICS
+
+    assert ig.GAUGE_VOICE_PROVIDER in ig.ALL_METRIC_NAMES
+    assert ig.PROBE_VOICE_PROVIDER in ig.ALL_PROBES
+    assert ig.GAUGE_VOICE_PROVIDER in PRODUCT_METRICS

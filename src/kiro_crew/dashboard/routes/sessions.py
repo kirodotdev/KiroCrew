@@ -12,7 +12,10 @@ from __future__ import annotations
 from aiohttp import web
 
 from kiro_crew.dashboard import chat, chat_voice, handlers, openai_compat
+from kiro_crew.dashboard.handlers import chat_elicitation
 from kiro_crew.dashboard.handlers import debug as debug_handlers
+from kiro_crew.dashboard.handlers import session_environments as session_environment_handlers
+from kiro_crew.dashboard.handlers import slot_question, title_prompt, yolo_ack, yolo_off
 
 
 def register(app: web.Application) -> None:
@@ -66,8 +69,32 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/capability/mcp/registry", handlers.api_capability_mcp_registry)
     app.router.add_post("/api/chat/slots/{slot}/resume", chat.api_chat_slot_resume)
     app.router.add_post("/api/chat/slots/{slot}/approve", chat.api_chat_slot_approve)
+    # The slot's own ask_question card, for its owner app (ChatEmbed) or the owner.
+    app.router.add_get("/api/chat/slots/{slot}/question", slot_question.api_chat_slot_question)
+    app.router.add_post(
+        "/api/chat/slots/{slot}/question/answer", slot_question.api_chat_slot_question_answer
+    )
+    # The native mid-turn card's two routes: steer its answer into the running
+    # turn (app provenance), and retire its needs_input status.
+    app.router.add_post(
+        "/api/chat/slots/{slot}/question/steer", slot_question.api_chat_slot_question_steer
+    )
+    app.router.add_post(
+        "/api/chat/slots/{slot}/question/dismiss", slot_question.api_chat_slot_question_dismiss
+    )
+    app.router.add_post(
+        "/api/chat/slots/{slot}/elicitation", chat_elicitation.api_chat_slot_elicitation
+    )
     app.router.add_post("/api/chat/mode", chat.api_chat_mode)
+    # The owner's acknowledgement of the YOLO confirmation, kept on the gateway so a
+    # fresh browser profile still skips it. Machine owner only, on both verbs.
+    app.router.add_get("/api/chat/yolo-ack", yolo_ack.api_yolo_ack_get)
+    app.router.add_put("/api/chat/yolo-ack", yolo_ack.api_yolo_ack_put)
+    # Settings > Security's Turn off: ends YOLO for every session, leaves each chat's mode.
+    app.router.add_post("/api/chat/yolo-off", yolo_off.api_chat_yolo_off)
     app.router.add_post("/api/chat/nav/resolve-links", chat.api_chat_nav_resolve_links)
+    # The built-in title prompt the Title instructions setting edits; machine owner only.
+    app.router.add_get("/api/chat/title-prompt", title_prompt.api_chat_title_prompt)
     app.router.add_post("/api/chat/slots/{slot}/generate-title", chat.api_chat_slot_generate_title)
     app.router.add_patch("/api/chat/slots/{slot}/title", chat.api_chat_slot_rename)
     app.router.add_post("/api/chat/slots/{slot}/regenerate", chat.api_chat_slot_regenerate)
@@ -79,11 +106,14 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/chat/folders", chat.api_chat_folder_create)
     # Deliberately OUTSIDE /api/chat: app API grants are prefix-matched, so a
     # pre-existing app permission for /api/chat/folders (folder CRUD) must not
-    # silently inherit host-filesystem enumeration. The scaffolder app is
-    # granted /api/project-scaffold and nothing else.
+    # silently inherit host-filesystem enumeration. An app that calls these
+    # declares /api/project-scaffold, and an approved entry inside that
+    # namespace is also what turns them on (chat_folder_scaffold).
     app.router.add_post("/api/project-scaffold/scan", chat.api_chat_folders_scan)
     app.router.add_post("/api/project-scaffold/create", chat.api_chat_folders_scaffold)
     app.router.add_patch("/api/chat/folders/{id}", chat.api_chat_folder_update)
+    # Auto-generate in the folder modal: returns an emoji, saves nothing.
+    app.router.add_post("/api/chat/folders/{id}/icon-preview", chat.api_chat_folder_icon_preview)
     # Atomic multi-folder reorder -- one transaction for a whole sidebar drag or
     # tool renumber, so a partial failure cannot leave a mix of old and new
     # order numbers. Registered BEFORE the "{id}" delete so its literal path is
@@ -92,11 +122,16 @@ def register(app: web.Application) -> None:
     # Bulk delete of folders that hold no live session (dry run first). A literal
     # path, registered before the "{id}" delete for the same reason as reorder.
     app.router.add_post("/api/chat/folders/cleanup", chat.api_chat_folders_cleanup)
+    # The sidebar's "Collapse all folders": one write, same literal-path rule.
+    app.router.add_post("/api/chat/folders/collapse-all", chat.api_chat_folders_collapse_all)
     app.router.add_delete("/api/chat/folders/{id}", chat.api_chat_folder_delete)
     app.router.add_patch("/api/chat/slots/{slot}/folder", chat.api_chat_slot_folder)
     app.router.add_patch("/api/chat/slots/{slot}/pin", chat.api_chat_slot_pin)
     app.router.add_patch("/api/chat/slots/{slot}/mutes-opened", chat.api_chat_slot_mutes_opened)
     app.router.add_patch("/api/chat/slots/{slot}/muted", chat.api_chat_slot_muted)
+    app.router.add_patch(
+        "/api/chat/slots/{slot}/source-links-off", chat.api_chat_slot_source_links_off
+    )
     app.router.add_patch("/api/chat/slots/{slot}/todo", chat.api_chat_slot_todo)
     # The whole pinned-session order in one atomic write (sidebar drag and the
     # dashboard MCP's chat_session_pin_move).
@@ -105,6 +140,46 @@ def register(app: web.Application) -> None:
     # only, no MCP tool.
     app.router.add_post("/api/chat/manual-order", chat.api_chat_manual_order)
     app.router.add_patch("/api/chat/slots/{slot}/mode", chat.api_chat_slot_mode)
+    app.router.add_get(
+        "/api/chat/slots/{slot}/environment",
+        session_environment_handlers.api_chat_slot_environment_get,
+    )
+    app.router.add_put(
+        "/api/chat/slots/{slot}/environment",
+        session_environment_handlers.api_chat_slot_environment_put,
+    )
+    app.router.add_get(
+        "/api/chat/slots/{slot}/environment/browse",
+        session_environment_handlers.api_chat_slot_environment_browse,
+    )
+    app.router.add_get(
+        "/api/chat/slots/{slot}/environment/health",
+        session_environment_handlers.api_chat_slot_environment_health,
+    )
+    app.router.add_put(
+        "/api/chat/slots/{slot}/environment/file",
+        session_environment_handlers.api_chat_slot_environment_file_put,
+    )
+    # Connected computers (feature preview): the connector socket and the
+    # enrolled computers' list, Disconnect and Remove. Every path is literal and under
+    # its own /api/connected-computers/ prefix, so nothing here is shadowed.
+    # Registered with the preview off too; the handlers import the socket, broker
+    # and credential code on first request, never here.
+    from kiro_crew.connected_computers.remote_routes import register_all as _connected_computers
+
+    _connected_computers(app)
+    app.router.add_post(
+        "/api/session-environments/check",
+        session_environment_handlers.api_session_environments_check,
+    )
+    app.router.add_get(
+        "/api/session-environments/workspaces",
+        session_environment_handlers.api_session_environments_workspaces_get,
+    )
+    app.router.add_get(
+        "/api/session-environments/templates",
+        session_environment_handlers.api_session_environments_templates_get,
+    )
     # Message pins
     app.router.add_get("/api/chat/pins", chat.api_chat_pins_list)
     app.router.add_post("/api/chat/pins", chat.api_chat_pins_create)
@@ -137,6 +212,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/chat/slots/{slot}/mirror-unlink", chat.api_chat_slot_mirror_unlink)
     app.router.add_post("/api/chat/slots/{slot}/mirror-pause", chat.api_chat_slot_mirror_pause)
     app.router.add_get("/api/chat/channel-targets", chat.api_channel_targets)
+    app.router.add_get("/api/chat/channel-topics", chat.api_channel_topics)
     app.router.add_get("/api/slack/channels", chat.api_slack_channels)
 
     # OpenAI-compatible API

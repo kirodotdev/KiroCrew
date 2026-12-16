@@ -1,11 +1,20 @@
-import { openActivityToTab, setAgentSwitchNotice, sideSendStatus } from '../../store/chatSlice'
+import { openActivityToTab, awaitSideRestore, setAgentSwitchNotice, sideSendStatus, sseSideQueue, takeSideQueueDroppedByClose, captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, forkSlot, requestSlotFolderOpen, switchSlot } from '../../store/chatSlice'
 import { api } from '../../api/client'
-import { sendTurn } from '../../chat-core/transport/sendTurn'
+import { queryClient } from '../../api/queryClient'
+import { i18nT } from '../../i18n/t'
+import { sendTurn, SEND_ABORT_MS } from '../../chat-core/transport/sendTurn'
 import { deliveryUnconfirmedCopy } from '../../chat-core/transport/receiptCopy'
+import { readSideChatDraft, writeSideChatDraft } from '../../chat-core/composer/sideChatDrafts'
+import { mergeIntoDraft } from '../../utils/chatDrafts'
 import { sideTurnWire } from './sideTurnWire'
-import type { AppDispatch } from '../../store'
+import type { AppDispatch, RootState } from '../../store'
 import { performAgentSlotSwitch } from '../../lib/agentSwitch'
 import { agentSwitchFailureMessage } from '../../utils/agentSwitchFeedback'
+import { forkFailureMessageForCode } from '../../utils/forkFailure'
+import { restoreToComposer } from '../../utils/composerRestore'
+import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { errMessage } from '../../utils/thunkError'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** `failed` marks a command that was recognized but could not run (no slot,
  *  side-open rejected, side-turn rejected — e.g. 409 while a side turn is in
@@ -16,14 +25,17 @@ import { agentSwitchFailureMessage } from '../../utils/agentSwitchFeedback'
  *  only the message was refused) — the caller's title must match the state
  *  the user can see. `agent` is a refused `/agent <name>` switch: its reason
  *  is already on the shared agent-switch notice (the picker's surface), so the
- *  caller only keeps the composer text.
+ *  caller only keeps the composer text. `fork` is a refused `/fork`: no fork
+ *  was made.
  *  `unconfirmed` is the one `failed` that is NOT a refusal: the turn answered
  *  2xx but its receipt could not be read. The composer is kept (the same
  *  reason as a failure: the question must stay recoverable), but the report is
  *  not an error — the side panel's own standing "delivery not confirmed"
- *  notice is set here, the SideChat transport policy for the same receipt. */
+ *  notice is set here, the SideChat transport policy for the same receipt.
+ *  A second `/fork` from a session whose fork is still being made reads the
+ *  same way: the first is still running, so the command stays, unreported. */
 export type SlashInterceptResult =
-  | { intercepted: true; failed?: boolean; error?: string; stage?: 'open' | 'turn' | 'agent'; unconfirmed?: boolean }
+  | { intercepted: true; failed?: boolean; error?: string; stage?: 'open' | 'turn' | 'agent' | 'fork'; unconfirmed?: boolean }
   | { intercepted: false }
 
 /** Caller hooks for commands whose no-slot behaviour lives in the caller. */
@@ -37,6 +49,12 @@ export interface SlashInterceptOptions {
    *  pane re-binding the panel) passes its own; `false` means it did not open,
    *  so the question is not sent into a Side Chat nobody can see. */
   openSide?: () => boolean | void | Promise<boolean | void>
+  /** Sends a `/fork` prompt into its fork, the session on screen, addressed
+   *  by key. `true`: the send owns the prompt (a failed send puts it back in
+   *  the fork's composer). Absent or `false`: it waits there, unsent. */
+  sendToFork?: (slot: string, prompt: string) => boolean
+  /** `/fork` is refused here, as the host's transcript hides Fork. */
+  forkUnavailable?: boolean
 }
 
 /** The message of a rejected side-chat request, for the caller's notice. The
@@ -72,6 +90,20 @@ export function agentSwitchTarget(trimmed: string): string | null {
   return name && !AGENT_SUBCOMMANDS.has(name.toLowerCase()) ? name : null
 }
 
+// `/fork <prompt>`: the session menu's Fork (the whole conversation, copied
+// into a new session) from the keyboard, with the prompt as the fork's first
+// message. A bare `/fork` only forks.
+const FORK_RE = /^\/fork(?:\s+([\s\S]+))?$/
+
+/** Sessions with a `/fork` still being made: a second Enter before the fork
+ *  opens is not a second fork. */
+const forking = new Set<string>()
+/** Test seam: no fork being made, as at load. */
+function __resetForkingForTests(): void {
+  forking.clear()
+}
+registerModuleStateReset(__resetForkingForTests)
+
 /** Whether trimmed composer text is a `/side` (or `/btw`) command. A host
  *  with no Side Chat surface refuses it before anything opens server-side. */
 export function isSideCommand(trimmed: string): boolean {
@@ -83,7 +115,48 @@ export function isSideCommand(trimmed: string): boolean {
  *  ChatPage's steer() — so this stays in lockstep with the matches below. */
 export function isInterceptedSlashCommand(raw: string): boolean {
   const trimmed = raw.trim()
-  return trimmed === '/onboarding' || SIDE_RE.test(trimmed) || agentSwitchTarget(trimmed) !== null
+  return trimmed === '/onboarding' || SIDE_RE.test(trimmed) || FORK_RE.test(trimmed) || agentSwitchTarget(trimmed) !== null
+}
+
+/** Forks `slot` at its end and opens the fork, as the session menu's Fork
+ *  does, then sends `prompt` there. A session the user opened while the fork
+ *  ran keeps the view (`forkMayOpen`), and the prompt then waits unsent in the
+ *  fork's own stored draft: a send carries what the composer on screen has
+ *  staged. */
+async function forkFromCommand(slot: string, prompt: string, dispatch: AppDispatch, sendToFork: SlashInterceptOptions['sendToFork']): Promise<SlashInterceptResult> {
+  const state = () => dispatch((_: AppDispatch, getState: () => RootState) => getState())
+  // Pending until the fork is active or failed, so the chat page does not open
+  // another session meanwhile; released once, before the fork's transcript
+  // loads (the same order as the transcript's Fork).
+  let released = false
+  const release = () => { if (!released) { released = true; dispatch(forkOpenSettled()) } }
+  // Direction-neutral, as the session menu's Fork words it: this path reads no
+  // `tail_fork_enabled`, so it cannot say which end holds the smaller slice.
+  const refused = (code: string | undefined, raw: string): SlashInterceptResult => {
+    const row = state().dashboard.slots.find(s => s.key === slot)
+    return { intercepted: true, failed: true, stage: 'fork', error: forkFailureMessageForCode(code, raw, 'unknown', 'offsite', row ? sessionDisplayTitle(row) : slot) }
+  }
+  dispatch(forkOpenStarted())
+  const origin = captureForkOrigin(state())
+  forking.add(slot)
+  try {
+    const result = await dispatch(forkSlot({ slot })).unwrap()
+    if (!result.ok) return refused(result.code, result.error ?? '')
+    if (forkMayOpen(state(), origin)) {
+      const switching = dispatch(switchSlot({ key: result.key, requestSeq: origin.seq }))
+      dispatch(requestSlotFolderOpen({ key: result.key, folder_id: result.folder_id }))
+      release()
+      await switching
+    }
+    if (prompt && !(state().chat.activeSlot === result.key && sendToFork?.(result.key, prompt))) restoreToComposer(result.key, prompt)
+    return { intercepted: true }
+  } catch (e: unknown) {
+    // A refusal is a non-2xx, so the thunk REJECTS: its code rides the payload.
+    return refused((e as { code?: string } | null)?.code, errMessage(e))
+  } finally {
+    forking.delete(slot)
+    release()
+  }
 }
 
 export async function interceptSlashCommand(
@@ -108,9 +181,13 @@ export async function interceptSlashCommand(
       // `announce`: the gateway appends the "Switched to agent" line the
       // split pane's in-turn command appends, so both surfaces read the same.
       await performAgentSlotSwitch(slot, agent, dispatch, 'template', { announce: true })
+      // The switch reset the session the cached answer was read from, as the
+      // agent pickers' own re-read says; without it the cached answer holds
+      // until the next poll.
+      void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities', slot] })
     } catch (e: unknown) {
       // The caller reports it on the composer's notice, above the kept draft.
-      const message = agentSwitchFailureMessage(e)
+      const message = agentSwitchFailureMessage(e, agent)
       return { intercepted: true, failed: true, error: message, stage: 'agent' }
     }
     return { intercepted: true }
@@ -124,6 +201,13 @@ export async function interceptSlashCommand(
     )
     return { intercepted: true }
   }
+  const fork = trimmed.match(FORK_RE)
+  if (fork) {
+    if (opts.forkUnavailable) return { intercepted: true, failed: true, stage: 'fork', error: i18nT('pages.chatPage.command_not_available_here', { command: '/fork' }) }
+    if (!slot) return { intercepted: true, failed: true, stage: 'fork', error: i18nT('components.sessionGridView.no_session_to_fork_yet') }
+    if (forking.has(slot)) return { intercepted: true, failed: true, unconfirmed: true }
+    return forkFromCommand(slot, fork[1]?.trim() ?? '', dispatch, opts.sendToFork)
+  }
   const match = trimmed.match(SIDE_RE)
   if (!match) {
     return { intercepted: false }
@@ -136,14 +220,39 @@ export async function interceptSlashCommand(
     return { intercepted: true, failed: true, stage: 'open' }
   }
   const message = match[1]?.trim() ?? ''
+  // Neither request below has a deadline of its own, so the command waits for
+  // each only until the send's deadline, as the panel's send does, and reports
+  // instead of waiting with no outcome. The open is idempotent, so `/side` sent
+  // again after an open that timed out simply asks again.
+  let openDeadline: ReturnType<typeof setTimeout> | undefined
   try {
-    await api.sideOpen(slot)
+    const opened = await Promise.race([
+      api.sideOpen(slot).then(() => true),
+      new Promise<false>(resolve => { openDeadline = setTimeout(() => resolve(false), SEND_ABORT_MS) }),
+    ])
+    if (!opened) return { intercepted: true, failed: true, stage: 'open' }
   } catch (e: unknown) {
     // Diagnostic breadcrumb; the user-facing report is the caller's notice,
     // fed by `error`.
     // eslint-disable-next-line no-console
     console.warn('[/side] sideOpen failed:', e)
     return { intercepted: true, failed: true, error: failureMessage(e), stage: 'open' }
+  } finally {
+    clearTimeout(openDeadline)
+  }
+  // After a page reload the gateway can hold a side conversation this page has not
+  // drawn yet, and the question joins it. Read it first, as the panel does; a read
+  // that fails, or is still outstanding at the deadline, holds the question back,
+  // so it is not sent into a conversation the panel cannot show. The command
+  // stays in the composer.
+  const restored = await dispatch(awaitSideRestore({ slot, ms: SEND_ABORT_MS })).unwrap()
+  if (restored !== 'restored') {
+    // eslint-disable-next-line no-console
+    console.warn('[/side] side conversation not loaded:', restored)
+    // Not the panel's `restore_failed`: that notice tells the reader to press
+    // Retry, and there is no Retry here. Nothing opened, so this reports in the
+    // composer's own terms, where the command is what stayed behind.
+    return { intercepted: true, failed: true, error: i18nT('pages.chat.sideChat.restore_failed_command'), stage: 'open' }
   }
   if (opts.openSide) {
     if ((await opts.openSide()) === false) return { intercepted: true, failed: true, stage: 'open' }
@@ -173,8 +282,24 @@ export async function interceptSlashCommand(
     const receipt = await sendTurn({ message, slot, wire: sideTurnWire(slot) })
     switch (receipt.status) {
       case 'dispatched':
-      case 'queued':
+      case 'queued': {
+        const res = receipt.body as Awaited<ReturnType<typeof api.sideTurn>>
+        if (res.queued && res.queue_id && (res.still_queued ?? true)) {
+          // Another tab's close drops a queue card whose raw text this tab does not
+          // hold, so the question goes on its card unredacted, as the panel's own
+          // composer does. A close that dropped it before this receipt arrived
+          // hands it to the slot's side draft instead, as it would the card.
+          const droppedByClose = takeSideQueueDroppedByClose(slot, res.queue_id)
+          const closed = dispatch((_: AppDispatch, getState: () => RootState) => getState().chat.slotSideClosed?.[slot] === true)
+          if (droppedByClose || closed) {
+            writeSideChatDraft(slot, mergeIntoDraft(readSideChatDraft(slot), message))
+          } else {
+            dispatch(sseSideQueue({ slot, action: 'push', queue_id: res.queue_id, content: message, raw: true }))
+            dispatch(sseSideQueue({ slot, action: 'edit', queue_id: res.queue_id, content: message, raw: true }))
+          }
+        }
         return { intercepted: true }
+      }
       case 'refused':
         // The server said no (409 a side turn is already in flight, 400 the
         // expanded question exceeds the byte limit). `failed` lets the caller

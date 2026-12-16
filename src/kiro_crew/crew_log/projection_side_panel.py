@@ -79,6 +79,7 @@ def _status_start() -> dict[str, Any]:
         "opened_at": None,
         "closed_at": None,
         "close_reason": None,
+        "close_by_self": False,
         "resumed": False,
         "previous": None,
         "seeded": False,
@@ -134,11 +135,15 @@ def _status_step(state: dict[str, Any], entry: Entry) -> None:
         # seen before it describes a life this entry has ended.
         state["closed_at"] = None
         state["close_reason"] = None
+        state["close_by_self"] = False
     elif kind == "session/seeded":
         state["seeded"] = True
     elif kind == "session/closed":
         state["closed_at"] = entry.time
         state["close_reason"] = _as_text_or_none(data.get("reason"))
+        # The session closed its own tab: the turn this close cancels is the one
+        # that asked for it (``session_status._lifecycle_is_closed``).
+        state["close_by_self"] = data.get("by") == "self"
         # The open turn is left ALONE. A close is not a turn ending: a session cut
         # off mid-turn has no ``turn/completed``, so clearing here would assert
         # that the turn finished when nothing recorded it doing so, and the one
@@ -194,6 +199,7 @@ def _status_render(state: dict[str, Any]) -> dict[str, Any]:
         "opened_at": state["opened_at"],
         "closed_at": state["closed_at"],
         "close_reason": state["close_reason"],
+        "close_by_self": state["close_by_self"],
         "resumed": state["resumed"],
         # The previous crew log of this SLOT, or null when this is its first one (or
         # when retention removed the segment that carried the edge). A reader
@@ -226,6 +232,37 @@ def _status_render(state: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
+#: The keys a timeline moment copies from its entry when the entry carries one.
+TIMELINE_DETAIL_KEYS: tuple[str, ...] = (
+    "turn",
+    "attempt",
+    "actor",
+    "stop_reason",
+    "reason",
+    "model",
+    "source",
+    "duration_ms",
+    # Both spellings of a measured duration: ``duration_ms`` is the turn entry's,
+    # ``ms`` is what the subagent closers and steps call theirs. Copying only one
+    # of the two keeps that half of the log's durations out of the timeline.
+    "ms",
+    "credits",
+    "freed_pct",
+    "dropped_count",
+    "agent_id",
+    "agent",
+    "resumed",
+    "count",
+    "approval_id",
+    "decision",
+    "by",
+    "tool",
+)
+#: Every key a ``timeline.moments`` row can carry: ``type`` is the crew-log entry type,
+#: which is what names the moment, and ``time`` its epoch-millisecond stamp.
+TIMELINE_MOMENT_KEYS: tuple[str, ...] = ("seq", "time", "type", *TIMELINE_DETAIL_KEYS)
+
+
 def _timeline_start() -> dict[str, Any]:
     # ``last_seq`` is the seq of the newest moment folded so far, or 0 before the
     # first. A crew log's seq is strictly increasing within one succession unit and
@@ -255,31 +292,7 @@ def _timeline_step(state: dict[str, Any], entry: Entry) -> None:
     state["last_seq"] = entry.seq
     moment: dict[str, Any] = {"seq": entry.seq, "time": entry.time, "type": entry.type}
     data = entry.data
-    for key in (
-        "turn",
-        "attempt",
-        "actor",
-        "stop_reason",
-        "reason",
-        "model",
-        "source",
-        "duration_ms",
-        # Both spellings of a measured duration: ``duration_ms`` is the turn entry's,
-        # ``ms`` is what the subagent closers and steps call theirs. Copying only one
-        # of the two keeps that half of the log's durations out of the timeline.
-        "ms",
-        "credits",
-        "freed_pct",
-        "dropped_count",
-        "agent_id",
-        "agent",
-        "resumed",
-        "count",
-        "approval_id",
-        "decision",
-        "by",
-        "tool",
-    ):
+    for key in TIMELINE_DETAIL_KEYS:
         value = data.get(key)
         if isinstance(value, str):
             # Retained in a bounded window, so its SIZE is part of that bound.
@@ -537,7 +550,7 @@ def _approvals_step(state: dict[str, Any], entry: Entry) -> None:
         if identified and request is None:
             state["unmatched_decisions"] += 1
         state["last"] = {
-            "approval_id": approval_id if identified else "",
+            "approval_id": approval_id,
             "decision": decision,
             "by": _as_str(data.get("by")),
             "cause": _as_str(data.get("cause")),

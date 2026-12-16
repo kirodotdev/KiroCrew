@@ -16,21 +16,33 @@ reaches it.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import math
 import time
+from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import fields
-from typing import TYPE_CHECKING, Callable
+from dataclasses import dataclass, fields
+from typing import TYPE_CHECKING, Awaitable, Callable, Iterator, Mapping, Sequence
 
-from kiro_crew.autonudge_service.maintenance import _maintenance_lock
+from kiro_crew.autonudge_service.maintenance import (
+    _DurabilityDrain,
+    _maintenance_lock,
+    _monitor_mutation_guard,
+)
 from kiro_crew.autonudge_service.model import (
     _MAX_IDLE_SECS,
     _MIN_IDLE_SECS,
+    SERVICE_SHUTTING_DOWN_MESSAGE,
+    MonitorCredentialFollowUpFailed,
+    MonitorCredentialRollbackFailed,
     MonitorUpdateConflict,
+    NudgeAdmissionReason,
     NudgeAdmissionRefused,
     NudgeLoop,
+    _MutationAdmission,
     _stopped_row_is_replaceable,
+    keep_monitor_budget_awake,
     new_goal_token,
     terminal_notification_delivery_matches,
 )
@@ -39,11 +51,22 @@ from kiro_crew.autonudge_service.timers import (
     _MONITOR_RETRY_BACKOFF_SECS,
     _MONITOR_RETRY_MAX_BACKOFF_SECS,
     _REARM_BACKOFF_MAX_SHIFT,
+    _current_task_or_none,
+    _drained_bookkeeping,
+    _run_admitted_transaction,
+)
+from kiro_crew.monitoring.also_wake import (
+    apply_also_wake_results,
+    claim_also_wake,
+    normalize_also_wake_on,
+    release_undelivered_also_wake,
+    replace_also_wake_on,
 )
 from kiro_crew.monitoring.decision import (
     decide_monitor,
     monitor_budget_reason,
     monitor_stall_reason,
+    monitor_supplemental_stop_reason,
     stamp_monitor_alerted,
 )
 from kiro_crew.monitoring.github_provider_errors import is_unattempted_probe
@@ -78,6 +101,32 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.autonudge")
 
 
+@dataclass
+class _MonitorUpdatePostCommitHandle:
+    """Mutable acknowledgement shared with the detached transaction context."""
+
+    callback: Callable[[NudgeLoop, NudgeLoop, _MutationAdmission], Awaitable[None]] | None
+    ran: bool = False
+
+
+_MONITOR_UPDATE_POST_COMMIT: contextvars.ContextVar[_MonitorUpdatePostCommitHandle | None] = (
+    contextvars.ContextVar("autonudge_monitor_update_post_commit", default=None)
+)
+
+
+@contextmanager
+def _monitor_update_post_commit(
+    callback: Callable[[NudgeLoop, NudgeLoop, _MutationAdmission], Awaitable[None]] | None,
+) -> Iterator[_MonitorUpdatePostCommitHandle]:
+    """Scope a continuation copied into the detached update transaction."""
+    handle = _MonitorUpdatePostCommitHandle(callback=callback)
+    token = _MONITOR_UPDATE_POST_COMMIT.set(handle if callback is not None else None)
+    try:
+        yield handle
+    finally:
+        _MONITOR_UPDATE_POST_COMMIT.reset(token)
+
+
 async def add_monitor(
     self: AutoNudgeService,
     *,
@@ -88,6 +137,8 @@ async def add_monitor(
     cadence_secs: int,
     budgets: MonitorBudgets,
     wake_instructions: str = "",
+    wake_on_terminal: bool = False,
+    also_wake_on: Sequence[str] = (),
     now: float | None = None,
     replace_existing: bool = True,
     replace_stopped: bool = False,
@@ -99,7 +150,13 @@ async def add_monitor(
     defer_replaced_trust_revocation: bool = False,
     creation_surface: MonitorCreationSurface = MonitorCreationSurface.DASHBOARD,
 ) -> NudgeLoop:
-    """Create one durable structured record without legacy prompt routing."""
+    """Create one durable structured record without legacy prompt routing.
+
+    A structured record carries no ``stop_sentinel_path`` and so has no default
+    stop file to retire; ``retire_stale_stop_sentinel`` belongs to the legacy
+    :func:`mutations.add` alone.
+    """
+    admission = self._admit_mutation()
     inner: "asyncio.Task[NudgeLoop]" = asyncio.ensure_future(
         self._add_monitor_locked(
             slot_key=slot_key,
@@ -109,6 +166,8 @@ async def add_monitor(
             cadence_secs=cadence_secs,
             budgets=budgets,
             wake_instructions=wake_instructions,
+            wake_on_terminal=wake_on_terminal,
+            also_wake_on=also_wake_on,
             now=now,
             replace_existing=replace_existing,
             replace_stopped=replace_stopped,
@@ -119,6 +178,7 @@ async def add_monitor(
             loop_id=loop_id,
             defer_replaced_trust_revocation=defer_replaced_trust_revocation,
             creation_surface=creation_surface,
+            admission=admission,
         )
     )
     self._inflight_adds.add(inner)
@@ -142,6 +202,8 @@ async def _add_monitor_locked(
     cadence_secs: int,
     budgets: MonitorBudgets,
     wake_instructions: str,
+    wake_on_terminal: bool = False,
+    also_wake_on: Sequence[str] = (),
     now: float | None,
     replace_existing: bool,
     replace_stopped: bool = False,
@@ -152,13 +214,22 @@ async def _add_monitor_locked(
     loop_id: str | None = None,
     defer_replaced_trust_revocation: bool = False,
     creation_surface: MonitorCreationSurface,
+    admission: _MutationAdmission | None = None,
 ) -> NudgeLoop:
     created = time.time() if now is None else now
     cadence = max(_MIN_IDLE_SECS, min(_MAX_IDLE_SECS, int(cadence_secs)))
     async with _maintenance_lock(self._base_dir):
         async with self._lock:
+            if not self._mutation_allowed(admission):
+                raise NudgeAdmissionRefused(
+                    SERVICE_SHUTTING_DOWN_MESSAGE,
+                    reason=NudgeAdmissionReason.SERVICE_SHUTTING_DOWN,
+                )
             if admission_check is not None and not admission_check():
-                raise NudgeAdmissionRefused("session changed before monitor arm committed")
+                raise NudgeAdmissionRefused(
+                    "session changed before monitor arm committed",
+                    reason=NudgeAdmissionReason.SESSION_CHANGED,
+                )
             existing = self._find_by_slot(slot_key)
             if expected_existing_monitor_id is not None:
                 existing_monitor = existing.monitor if existing is not None else None
@@ -176,17 +247,12 @@ async def _add_monitor_locked(
                 existing is not None and existing.default_patrol is True and existing.active
             )
             if existing:
-                # Same split as the legacy add: create-only refuses ANY
-                # record unless the caller opted into ``replace_stopped``,
-                # which under the owner's ruling displaces only
-                # SYSTEM-imposed stops (a spent bound, a finished subject).
-                # A consumer-recorded stop — including a USER_STOP record
-                # retained by monitor_stop — is preserved; the dashboard
-                # restart route (conditional replace) is the sanctioned way
-                # to succeed one. Dashboard creates never opt in, so their
-                # any-record 409 keeps retained evidence intact. The
-                # wake-in-flight guard below still covers a terminal record
-                # that owns an accepted, uncompleted wake.
+                # Create-only refuses ANY record unless the caller opted into
+                # ``replace_stopped``, which displaces only SYSTEM-imposed stops
+                # (a spent bound, a finished subject). A consumer stop, USER_STOP
+                # included, is kept; the dashboard restart route (conditional
+                # replace) succeeds one. The wake-in-flight guard below still
+                # covers a terminal record owning an uncompleted wake.
                 if (
                     not replace_existing
                     and not displaces_default
@@ -236,6 +302,7 @@ async def _add_monitor_locked(
             if not kind_supports_objective(kind, objective):
                 raise ValueError(f"no monitored kind {kind!r} supports objective {objective!r}")
             validate_runtime_secs(budgets.max_runtime_secs)
+            extras = normalize_also_wake_on(kind, target, also_wake_on) if also_wake_on else []
             monitor = MonitorState(
                 kind=kind,
                 target=target,
@@ -245,8 +312,11 @@ async def _add_monitor_locked(
                 budgets=budgets,
                 cadence_secs=cadence,
                 wake_instructions=wake_instructions,
+                wake_on_terminal=wake_on_terminal,
+                also_wake_on=extras,
                 next_probe_at=due,
             )
+            keep_monitor_budget_awake(monitor)
             loop = NudgeLoop(
                 id=self._mint_loop_id(loop_id),
                 slot_key=slot_key,
@@ -277,7 +347,10 @@ async def _add_monitor_locked(
                 ),
             }
             try:
-                await self._write_monitor_snapshot_locked(replacement_payload)
+                await self._write_monitor_snapshot_locked(
+                    replacement_payload,
+                    admission=admission,
+                )
             except BaseException:
                 if restore_prior_provider_credentials:
                     assert existing is not None
@@ -419,11 +492,13 @@ async def _persist_staged_monitor_locked(
     self: AutoNudgeService,
     loop: NudgeLoop,
     staged: NudgeLoop,
+    *,
+    admission: _MutationAdmission | None = None,
 ) -> None:
     """Persist a complete replacement before publishing it to live readers."""
     payload = self._monitor_snapshot_with_replacement(loop, staged)
     try:
-        await self._write_monitor_snapshot_locked(payload)
+        await self._write_monitor_snapshot_locked(payload, admission=admission)
     except asyncio.CancelledError:
         # The snapshot writer propagates cancellation only after draining
         # the executor write. Publish the state that is already durable
@@ -440,11 +515,16 @@ async def apply_monitor_probe(
     *,
     now: float,
     config_generation: int,
+    also_wake_results: Mapping[str, MonitorProbeResult] | None = None,
 ) -> MonitorVerdict:
     """Persist one probe decision and any wake claim as one transition.
 
     A refusal that never reaches the decision engine carries no entries: no
     observation was judged, so the verdict has nothing to name.
+
+    *also_wake_results* are this tick's reads of the open extras. They are folded
+    before the decision, and an extra owing a wake takes the tick's one wake only
+    when the target's own decision neither woke nor stopped.
     """
     async with self._lock:
         loop = self._loops.get(monitor_id)
@@ -456,11 +536,11 @@ async def apply_monitor_probe(
         assert staged_state is not None
         if state.config_generation != config_generation:
             self._set_monitor_deadline(staged, now + staged_state.cadence_secs)
-            decision = MonitorDecision.NO_CHANGE
-            verdict = MonitorVerdict(decision=decision)
+            verdict = MonitorVerdict(decision=MonitorDecision.NO_CHANGE)
         elif state.wake_in_flight:
             return MonitorVerdict(decision=MonitorDecision.NO_CHANGE)
         else:
+            apply_also_wake_results(staged_state, also_wake_results or {}, now=now)
             verdict = decide_monitor(staged_state, result.observation, now=now)
             decision = verdict.decision
             staged_state.probe_count += 1
@@ -471,16 +551,11 @@ async def apply_monitor_probe(
             staged_state.last_observation_reason_code = observation.reason_code
             provider_error = observation.provider_error or observation.supplemental_provider_error
             if is_unattempted_probe(observation):
-                # THE THIRD OUTCOME, and it moves neither counter, for the same
-                # reason ``shadow.apply_monitor_probe`` gives: the provider-error
-                # budget is finite and never refunded, so it has to measure
-                # refusals the HOST gave this watch. Charged for a request the
-                # probe declined to send, a shared cooldown that unrelated work
-                # opened retires a healthy watch on its own cadence; clearing the
-                # streak instead is the opposite error, because an outage
-                # interleaved with skips would never retire the watch it blinds.
-                # This is the PRODUCTION counting site, so the rule has to hold
-                # in both or it holds nowhere.
+                # An unattempted probe moves neither counter, as in
+                # ``shadow.apply_monitor_probe``: the finite provider-error budget
+                # measures HOST refusals, so charging a skipped request lets a
+                # shared cooldown retire a healthy watch, and clearing the streak
+                # lets an outage interleaved with skips never retire it.
                 pass
             elif provider_error is not None:
                 staged_state.provider_error_count += 1
@@ -529,10 +604,16 @@ async def apply_monitor_probe(
                 )
                 staged_state.stopped_reason = (
                     monitor_stall_reason(staged_state, now=now)
+                    or monitor_supplemental_stop_reason(observation)
                     or observation.reason_code
                     or "monitor_blocked"
                 )
                 staged_state.stopped_at = now
+            if claim_also_wake(staged_state, decision):
+                verdict = MonitorVerdict(
+                    decision=MonitorDecision.WAKE_ACTIONABLE, entries=verdict.entries
+                )
+                self._set_monitor_deadline(staged, 0.0)
         # Every probe advances durable inspection state and the next
         # deadline. Persist before publishing so a restart cannot restore
         # an overdue schedule and repeat an unchanged probe early.
@@ -541,6 +622,19 @@ async def apply_monitor_probe(
             self._sync_terminal_completion_timer(loop)
     self._emit("updated", loop)
     return verdict
+
+
+async def align_monitor_budget_clock(self: AutoNudgeService, monitor_id: str) -> None:
+    """Credit a suspend or a wall-clock step back to a watch before its tick reads the budget.
+
+    Under the service lock, so a transition that staged a copy of the watch before
+    the move cannot publish the old ``created_ts`` over it.
+    """
+    async with self._lock:
+        loop = self._loops.get(monitor_id)
+        state = loop.monitor if loop is not None else None
+        if state is not None and state.outcome is None:
+            keep_monitor_budget_awake(state)
 
 
 async def stop_monitor_if_budget_exhausted(
@@ -584,26 +678,51 @@ async def stop_monitor(
     user_reason: str = "",
 ) -> NudgeLoop | None:
     """Retain a structured record with a durable user-stop outcome."""
+    admission = self._admit_mutation()
+    return await _run_admitted_transaction(
+        self,
+        self._stop_monitor_admitted(
+            monitor_id,
+            now=now,
+            user_reason=user_reason,
+            admission=admission,
+        ),
+        cancel_callback_on_exit=True,
+        on_failure_log="AutoNudge: detached structured monitor stop failed",
+        expected=(NudgeAdmissionRefused,),
+    )
+
+
+async def _stop_monitor_admitted(
+    self: AutoNudgeService,
+    monitor_id: str,
+    *,
+    now: float | None,
+    user_reason: str,
+    admission: _MutationAdmission,
+) -> NudgeLoop | None:
+    """The user-stop transaction ``stop_monitor`` owns once admitted."""
     stopped_at = time.time() if now is None else now
-    async with self._lock:
-        loop = self._loops.get(monitor_id)
-        state = loop.monitor if loop is not None else None
-        if loop is None or state is None:
-            return None
-        if state.outcome is not None:
-            return loop
-        stopped = deepcopy(loop)
-        self._apply_monitor_user_stop(stopped, stopped_at=stopped_at)
-        assert stopped.monitor is not None
-        stopped.monitor.user_stop_reason = user_reason
-        # Keep the live state and timer untouched until the terminal
-        # snapshot is durable. A failed write must leave memory matching
-        # the still-active record on disk so restart cannot resurrect work
-        # the current process already considers stopped.
-        await self._persist_staged_monitor_locked(loop, stopped)
-        self._sync_terminal_completion_timer(loop)
-    self._emit("updated", loop)
-    return loop
+    async with _monitor_mutation_guard(self, monitor_id):
+        async with self._lock:
+            loop = self._loops.get(monitor_id)
+            state = loop.monitor if loop is not None else None
+            if loop is None or state is None:
+                return None
+            if state.outcome is not None:
+                return loop
+            stopped = deepcopy(loop)
+            self._apply_monitor_user_stop(stopped, stopped_at=stopped_at)
+            assert stopped.monitor is not None
+            stopped.monitor.user_stop_reason = user_reason
+            # Keep the live state and timer untouched until the terminal
+            # snapshot is durable. A failed write must leave memory matching
+            # the still-active record on disk so restart cannot resurrect work
+            # the current process already considers stopped.
+            await self._persist_staged_monitor_locked(loop, stopped, admission=admission)
+            self._sync_terminal_completion_timer(loop)
+        self._emit("updated", loop)
+        return loop
 
 
 async def mark_terminal_notification_delivered(
@@ -718,97 +837,208 @@ async def update_monitor(
     budget_patch: dict[str, int] | None = None,
     wake_instructions: str | None = None,
     creation_surface: MonitorCreationSurface | None = None,
+    also_wake_on: Sequence[str] | None = None,
     _prior_snapshot_out: list[NudgeLoop] | None = None,
 ) -> NudgeLoop | None:
-    """Patch an active structured record without implicit revival."""
+    """Patch an active structured record without implicit revival.
+
+    ``also_wake_on`` REPLACES the extras list (``[]`` clears it) and is allowed
+    while a wake is in flight: it touches neither ``last_wake_fingerprint`` nor
+    ``wake_in_flight``, and bumps ``config_generation`` so a racing probe is
+    declined. A retarget onto a listed extra drops that entry.
+    """
+    admission = self._admit_mutation(
+        allow_multiple_persistence=_MONITOR_UPDATE_POST_COMMIT.get() is not None
+    )
+    return await _run_admitted_transaction(
+        self,
+        self._update_monitor_admitted(
+            monitor_id,
+            target=target,
+            objective=objective,
+            cadence_secs=cadence_secs,
+            budgets=budgets,
+            budget_patch=budget_patch,
+            wake_instructions=wake_instructions,
+            creation_surface=creation_surface,
+            also_wake_on=also_wake_on,
+            _prior_snapshot_out=_prior_snapshot_out,
+            admission=admission,
+        ),
+        cancel_callback_on_exit=True,
+        on_failure_log="AutoNudge: detached structured monitor update failed",
+        expected=(
+            NudgeAdmissionRefused,
+            MonitorCredentialFollowUpFailed,
+            MonitorCredentialRollbackFailed,
+            MonitorUpdateConflict,
+            ValueError,
+        ),
+    )
+
+
+async def _update_monitor_admitted(
+    self: AutoNudgeService,
+    monitor_id: str,
+    *,
+    target: str | None,
+    objective: str | None,
+    cadence_secs: int | None,
+    budgets: MonitorBudgets | None,
+    budget_patch: dict[str, int] | None,
+    wake_instructions: str | None,
+    creation_surface: MonitorCreationSurface | None,
+    also_wake_on: Sequence[str] | None,
+    _prior_snapshot_out: list[NudgeLoop] | None,
+    admission: _MutationAdmission,
+) -> NudgeLoop | None:
+    """The structured patch ``update_monitor`` owns once admitted."""
     if budgets is not None and budget_patch is not None:
         raise ValueError("budgets and budget_patch are mutually exclusive")
-    async with self._lock:
-        loop = self._loops.get(monitor_id)
-        state = loop.monitor if loop is not None else None
-        if loop is None or state is None or state.outcome is not None:
-            return None
-        reset_baseline = (target is not None and target != state.target) or (
-            objective is not None and objective != state.objective
-        )
-        if reset_baseline and state.wake_in_flight:
-            raise MonitorUpdateConflict(
-                "target or objective cannot change while a wake is in flight"
+    async with _monitor_mutation_guard(self, monitor_id):
+        async with self._lock:
+            loop = self._loops.get(monitor_id)
+            state = loop.monitor if loop is not None else None
+            if loop is None or state is None or state.outcome is not None:
+                return None
+            reset_baseline = (target is not None and target != state.target) or (
+                objective is not None and objective != state.objective
             )
-        if _prior_snapshot_out is not None:
-            _prior_snapshot_out.append(deepcopy(loop))
-        staged = deepcopy(loop)
-        staged_state = staged.monitor
-        assert staged_state is not None
-        if target is not None:
-            staged_state.target = target
-        if creation_surface is not None:
-            staged_state.creation_surface = creation_surface
-        if objective is not None:
-            # The objective allowlist upstream is a union across every publicly
-            # armable kind, so it is a first filter and never the whole check.
-            # This is the boundary that knows BOTH halves -- the monitor's kind is
-            # already fixed -- so the pairing is refused here rather than
-            # discovered at probe time.
-            if not kind_supports_objective(staged_state.kind, objective):
-                raise ValueError(
-                    f"monitored kind {staged_state.kind!r} does not support "
-                    f"objective {objective!r}"
+            if reset_baseline and state.wake_in_flight:
+                raise MonitorUpdateConflict(
+                    "target or objective cannot change while a wake is in flight"
                 )
-            staged_state.objective = objective
-        if cadence_secs is not None:
-            cadence = max(_MIN_IDLE_SECS, min(_MAX_IDLE_SECS, int(cadence_secs)))
-            staged_state.cadence_secs = cadence
-            staged.idle_secs = cadence
-            if staged.active and not staged_state.wake_in_flight and staged.next_due_ts > 0:
-                self._set_monitor_deadline(staged, time.time() + cadence)
-        if budget_patch is not None:
-            budget_fields = {
-                "max_runtime_secs",
-                "max_agent_turns",
-                "max_tokens",
-                "max_provider_errors",
-            }
-            unknown = set(budget_patch) - budget_fields
-            if unknown:
-                raise ValueError(
-                    "unknown structured monitor budget fields: " + ", ".join(sorted(unknown))
+            prior = deepcopy(loop)
+            if _prior_snapshot_out is not None:
+                _prior_snapshot_out.append(deepcopy(prior))
+            staged = deepcopy(loop)
+            staged_state = staged.monitor
+            assert staged_state is not None
+            if target is not None:
+                staged_state.target = target
+            if creation_surface is not None:
+                staged_state.creation_surface = creation_surface
+            if objective is not None:
+                # The objective allowlist upstream is a union across every publicly
+                # armable kind, so it is a first filter and never the whole check.
+                # This is the boundary that knows BOTH halves -- the monitor's kind is
+                # already fixed -- so the pairing is refused here rather than
+                # discovered at probe time.
+                if not kind_supports_objective(staged_state.kind, objective):
+                    raise ValueError(
+                        f"monitored kind {staged_state.kind!r} does not support "
+                        f"objective {objective!r}"
+                    )
+                staged_state.objective = objective
+            if cadence_secs is not None:
+                cadence = max(_MIN_IDLE_SECS, min(_MAX_IDLE_SECS, int(cadence_secs)))
+                staged_state.cadence_secs = cadence
+                staged.idle_secs = cadence
+                if staged.active and not staged_state.wake_in_flight and staged.next_due_ts > 0:
+                    self._set_monitor_deadline(staged, time.time() + cadence)
+            if budget_patch is not None:
+                budget_fields = {
+                    "max_runtime_secs",
+                    "max_agent_turns",
+                    "max_tokens",
+                    "max_provider_errors",
+                }
+                unknown = set(budget_patch) - budget_fields
+                if unknown:
+                    raise ValueError(
+                        "unknown structured monitor budget fields: " + ", ".join(sorted(unknown))
+                    )
+                values = {field: getattr(staged_state.budgets, field) for field in budget_fields}
+                values.update(budget_patch)
+                staged_state.budgets = MonitorBudgets(**values)
+            elif budgets is not None:
+                staged_state.budgets = budgets
+            if budgets is not None or (
+                budget_patch is not None and "max_runtime_secs" in budget_patch
+            ):
+                validate_runtime_secs(staged_state.budgets.max_runtime_secs)
+            if wake_instructions is not None:
+                staged_state.wake_instructions = wake_instructions
+            extras = staged_state.also_wake_on
+            if also_wake_on is not None:
+                extras = normalize_also_wake_on(
+                    staged_state.kind, staged_state.target, also_wake_on
                 )
-            values = {field: getattr(staged_state.budgets, field) for field in budget_fields}
-            values.update(budget_patch)
-            staged_state.budgets = MonitorBudgets(**values)
-        elif budgets is not None:
-            staged_state.budgets = budgets
-        if budgets is not None or (budget_patch is not None and "max_runtime_secs" in budget_patch):
-            validate_runtime_secs(staged_state.budgets.max_runtime_secs)
-        if wake_instructions is not None:
-            staged_state.wake_instructions = wake_instructions
-        if reset_baseline:
-            staged_state.config_generation += 1
-            staged_state.last_observation = {}
-            staged_state.last_observation_status = None
-            staged_state.last_observation_reason_code = ""
-            staged_state.last_fingerprint = ""
-            staged_state.last_observed_at = 0.0
-            staged_state.last_decision = None
-            staged_state.last_wake_fingerprint = ""
-            staged_state.last_wake_reason_code = ""
-            staged_state.wake_in_flight = False
-            staged_state.wake_delivery = None
-            staged_state.completion_evidence_deadline = 0.0
-            staged_state.last_completion_fingerprint = ""
-            staged_state.consecutive_provider_errors = 0
-            staged_state.last_provider_error = None
-            staged_state.coalesce_windows = {}
-            staged_state.coalesce_alerted = {}
-            staged_state.stall_digest = ""
-            staged_state.stall_streak = 0
-            staged_state.stall_started_at = 0.0
-        await self._persist_staged_monitor_locked(loop, staged)
-        if loop.active and not state.wake_in_flight and loop.id not in self._firing:
-            self._arm_from_deadline(loop)
-    self._emit("updated", loop)
-    return loop
+            extras_changed = replace_also_wake_on(
+                staged_state, [extra for extra in extras if extra != staged_state.target]
+            )
+            if extras_changed and not reset_baseline:
+                staged_state.config_generation += 1
+            if reset_baseline:
+                staged_state.also_wake_claim = {}
+                staged_state.config_generation += 1
+                staged_state.last_observation = {}
+                staged_state.last_observation_status = None
+                staged_state.last_observation_reason_code = ""
+                staged_state.last_fingerprint = ""
+                staged_state.last_observed_at = 0.0
+                staged_state.last_decision = None
+                staged_state.last_wake_fingerprint = ""
+                staged_state.last_wake_reason_code = ""
+                staged_state.wake_in_flight = False
+                staged_state.wake_delivery = None
+                # The delivered marker names the OLD subject's terminal turn; kept,
+                # it would settle the new subject without observing it.
+                staged_state.terminal_delivered = ""
+                # Its re-probe count goes with it, or the new subject's first
+                # delivered terminal would skip the settlement-only re-probes.
+                self._terminal_reprobe_unknowns.pop(loop.id, None)
+                staged_state.completion_evidence_deadline = 0.0
+                staged_state.last_completion_fingerprint = ""
+                staged_state.consecutive_provider_errors = 0
+                staged_state.last_provider_error = None
+                staged_state.coalesce_windows = {}
+                staged_state.coalesce_alerted = {}
+                staged_state.stall_digest = ""
+                staged_state.stall_streak = 0
+                staged_state.stall_started_at = 0.0
+            await self._persist_staged_monitor_locked(loop, staged, admission=admission)
+            if loop.active and not state.wake_in_flight and loop.id not in self._firing:
+                with _monitor_update_post_commit(None):
+                    self._arm_from_deadline(loop)
+        post_commit = _MONITOR_UPDATE_POST_COMMIT.get()
+        try:
+            if post_commit is not None:
+                post_commit.ran = True
+                assert post_commit.callback is not None
+                await post_commit.callback(loop, prior, admission)
+        finally:
+            async with self._lock:
+                if self._loops.get(loop.id) is loop:
+                    self._emit("updated", loop)
+        return loop
+
+
+async def _rollback_monitor_update_locked(
+    svc: AutoNudgeService,
+    monitor_id: str,
+    prior: NudgeLoop,
+    failed_update: NudgeLoop,
+    *,
+    admission: _MutationAdmission | None = None,
+) -> bool:
+    """Restore the prior row if the caller owns ``svc._lock`` and no update won."""
+    loop = svc._loops.get(monitor_id)
+    if (
+        loop is None
+        or loop.monitor is None
+        or prior.id != monitor_id
+        or failed_update.id != monitor_id
+        or svc._serialize_loop(loop) != svc._serialize_loop(failed_update)
+    ):
+        return False
+    await svc._persist_staged_monitor_locked(loop, deepcopy(prior), admission=admission)
+    state = loop.monitor
+    assert state is not None
+    if loop.active and not state.wake_in_flight and loop.id not in svc._firing:
+        with _monitor_update_post_commit(None):
+            svc._arm_from_deadline(loop)
+    return True
 
 
 async def rollback_monitor_update(
@@ -819,22 +1049,15 @@ async def rollback_monitor_update(
 ) -> bool:
     """Restore an update only while the failed state is still current."""
     async with self._lock:
-        loop = self._loops.get(monitor_id)
-        if (
-            loop is None
-            or loop.monitor is None
-            or prior.id != monitor_id
-            or failed_update.id != monitor_id
-            or self._serialize_loop(loop) != self._serialize_loop(failed_update)
-        ):
-            return False
-        await self._persist_staged_monitor_locked(loop, deepcopy(prior))
-        state = loop.monitor
-        assert state is not None
-        if loop.active and not state.wake_in_flight and loop.id not in self._firing:
-            self._arm_from_deadline(loop)
-    self._emit("updated", loop)
-    return True
+        rolled_back = await _rollback_monitor_update_locked(
+            self,
+            monitor_id,
+            prior,
+            failed_update,
+        )
+    if rolled_back:
+        self._emit("updated", self._loops[monitor_id])
+    return rolled_back
 
 
 async def mark_monitor_action_in_flight(
@@ -890,19 +1113,92 @@ async def record_monitor_turn_completion(
     self: AutoNudgeService,
     completion: MonitorActionCompletion,
 ) -> None:
-    """Charge one correlated, completed action turn exactly once."""
+    """Charge one correlated action turn through the mutation drain.
+
+    Completion can start on a dashboard turn task outside the timer task tree.
+    A turn accepted before closure owns authority keyed to its monitor,
+    fingerprint and exact task; any other caller captures ordinary admission.
+    The transaction runs in the mutation drain, so shutdown (or
+    ``settle_admitted_writes`` after it) drains it. Caller cancellation reaches
+    the caller only after the transaction settles, or after the drain's bounded
+    post-cancellation window if the write is wedged.
+
+    The owned task carries the caller as ``_admitted_transaction_owner``, as in
+    :func:`_run_admitted_transaction`. A Slack wake runs its turn inside the timer
+    task; without the owner, ``_cancel_timer`` would cancel that timer mid-await,
+    cutting the reply post and turn-row write.
+    """
+    current = _current_task_or_none()
+    key = (completion.monitor_id, completion.fingerprint)
+    authority = self._accepted_monitor_completion_authorities.get(key)
+    if authority is not None and authority[0] is current:
+        self._accepted_monitor_completion_authorities.pop(key, None)
+        admission = authority[1]
+    else:
+        admission = self._admit_mutation()
+    owner_token = self._admitted_transaction_owner.set(current)
+    try:
+        inner = asyncio.create_task(
+            self._record_monitor_turn_completion_admitted(
+                completion,
+                admission=admission,
+            )
+        )
+    finally:
+        self._admitted_transaction_owner.reset(owner_token)
+    self._inflight_adds.add(inner)
+
+    def _finish(t: "asyncio.Task[None]") -> None:
+        self._inflight_adds.discard(t)
+        if not t.cancelled() and t.exception() is not None:
+            logger.warning(
+                "detached monitor completion accounting failed",
+                exc_info=t.exception(),
+            )
+
+    inner.add_done_callback(_finish)
+    try:
+        await asyncio.shield(inner)
+    except asyncio.CancelledError:
+        drain = _DurabilityDrain()
+        # The cancellation just received IS the caller's deadline signal, so
+        # the window opens now rather than on a second cancellation.
+        drain.note_cancelled()
+        await drain.settle(inner)
+        raise
+
+
+async def _record_monitor_turn_completion_admitted(
+    self: AutoNudgeService,
+    completion: MonitorActionCompletion,
+    *,
+    admission: _MutationAdmission,
+) -> None:
+    """Persist one admitted completion before publishing live accounting."""
     async with self._lock:
         if self._accepted_monitor_turns.get(completion.monitor_id) == completion.fingerprint:
             self._accepted_monitor_turns.pop(completion.monitor_id, None)
         loop = self._loops.get(completion.monitor_id)
-        state = loop.monitor if loop is not None else None
+        if loop is None:
+            # The row left the store while its wake was in flight -- an agent's own
+            # arm displacing the gateway's default patrol mid-wake, say. Nothing is
+            # charged, written or announced for it. The transaction resolves as soon
+            # as it holds the lock, without a write, so shutdown waits only for that.
+            logger.debug(
+                "AutoNudge: dropping the turn completion for %s -- the loop is no "
+                "longer in the store",
+                completion.monitor_id,
+            )
+            return
+        state = loop.monitor
         if (
-            loop is None
-            or state is None
+            state is None
             or not state.wake_in_flight
             or state.last_wake_fingerprint != completion.fingerprint
         ):
             return
+        if state.outcome is None:
+            keep_monitor_budget_awake(state)
         staged = deepcopy(loop)
         staged_state = staged.monitor
         assert staged_state is not None
@@ -915,6 +1211,7 @@ async def record_monitor_turn_completion(
             staged_state.wake_count += 1
         staged_state.wake_in_flight = False
         staged_state.wake_delivery = None
+        staged_state.also_wake_claim = {}
         staged_state.completion_evidence_deadline = 0.0
         staged_state.last_completion_fingerprint = completion.fingerprint
         staged_state.last_completion_disposition = disposition
@@ -935,20 +1232,18 @@ async def record_monitor_turn_completion(
                 reason,
                 stopped_at=completion.completed_ts,
             )
-        elif (
-            disposition is MonitorActionDisposition.APPROVAL_STALL and staged_state.outcome is None
-        ):
+        elif disposition is MonitorActionDisposition.APPROVAL_STALL:
             staged.active = False
             self._set_monitor_deadline(staged, 0.0)
             staged_state.outcome = MonitorOutcome.BLOCKED
             staged_state.stopped_reason = MONITOR_STOP_APPROVAL_STALL
             staged_state.stopped_at = completion.completed_ts
-        elif staged.active and staged_state.outcome is None:
+        elif staged.active:
             self._set_monitor_deadline(
                 staged,
                 completion.completed_ts + staged_state.cadence_secs,
             )
-        await self._persist_staged_monitor_locked(loop, staged)
+        await self._persist_staged_monitor_locked(loop, staged, admission=admission)
         if not loop.active:
             self._sync_terminal_completion_timer(loop)
         if loop.active and state.outcome is None:
@@ -1005,6 +1300,7 @@ def _retain_accepted_terminal_completion(
     )
     if not accepted:
         self._accepted_monitor_turns.pop(loop.id, None)
+        release_undelivered_also_wake(state)
         state.wake_in_flight = False
         state.wake_delivery = None
         state.completion_evidence_deadline = 0.0
@@ -1044,6 +1340,7 @@ def _sync_terminal_completion_timer(self: AutoNudgeService, loop: NudgeLoop) -> 
     self._cancel_timer(loop.id)
 
 
+@_drained_bookkeeping
 async def record_monitor_dispatch_failure(
     self: AutoNudgeService,
     monitor_id: str,
@@ -1068,6 +1365,7 @@ async def record_monitor_dispatch_failure(
         staged = deepcopy(loop)
         staged_state = staged.monitor
         assert staged_state is not None
+        release_undelivered_also_wake(staged_state)
         staged_state.wake_in_flight = False
         staged_state.completion_evidence_deadline = 0.0
         staged_state.wake_delivery = MonitorDispatchResult.UNAVAILABLE
@@ -1087,35 +1385,59 @@ async def monitor_dispatch_is_authorized(
     fingerprint: str,
 ) -> bool:
     """Revalidate a persisted claim immediately before transport handoff."""
-    async with self._lock:
-        loop = self._loops.get(monitor_id)
-        state = loop.monitor if loop is not None else None
-        return bool(
-            loop is not None
-            and state is not None
-            and loop.active
-            and state.outcome is None
-            and state.wake_in_flight
-            and state.last_wake_fingerprint == fingerprint
-            and state.wake_delivery is not MonitorDispatchResult.DISPATCHED
-        )
+    async with _monitor_mutation_guard(self, monitor_id):
+        async with self._lock:
+            loop = self._loops.get(monitor_id)
+            state = loop.monitor if loop is not None else None
+            return bool(
+                loop is not None
+                and state is not None
+                and loop.active
+                and state.outcome is None
+                and state.wake_in_flight
+                and state.last_wake_fingerprint == fingerprint
+                and state.wake_delivery is not MonitorDispatchResult.DISPATCHED
+            )
 
 
-def mark_monitor_turn_accepted(self: AutoNudgeService, monitor_id: str, fingerprint: str) -> None:
-    """Remember a claimed wake that crossed a channel's provider boundary."""
+def mark_monitor_turn_accepted(
+    self: AutoNudgeService,
+    monitor_id: str,
+    fingerprint: str,
+) -> None:
+    """Capture completion authority for the exact accepted turn task.
+
+    The turn task itself stays out of ``_inflight_adds``: a gateway stop never
+    waits on a delivery, so only the completion accounting it starts is drained.
+    """
     loop = self._loops.get(monitor_id)
     state = loop.monitor if loop is not None else None
     if (
-        loop is not None
-        and state is not None
-        and loop.active
-        and state.outcome is None
-        and state.wake_in_flight
-        and state.last_wake_fingerprint == fingerprint
+        loop is None
+        or state is None
+        or not loop.active
+        or state.outcome is not None
+        or not state.wake_in_flight
+        or state.last_wake_fingerprint != fingerprint
     ):
-        self._accepted_monitor_turns[monitor_id] = fingerprint
+        return
+
+    admission = self._admit_mutation()
+    owner = _current_task_or_none()
+    if owner is not None:
+        key = (monitor_id, fingerprint)
+        self._accepted_monitor_completion_authorities[key] = (owner, admission)
+
+        def release(completed_owner: asyncio.Task[object]) -> None:
+            authority = self._accepted_monitor_completion_authorities.get(key)
+            if authority is not None and authority[0] is completed_owner:
+                self._accepted_monitor_completion_authorities.pop(key, None)
+
+        owner.add_done_callback(release)
+    self._accepted_monitor_turns[monitor_id] = fingerprint
 
 
+@_drained_bookkeeping
 async def record_monitor_dispatch_busy(
     self: AutoNudgeService,
     monitor_id: str,
@@ -1161,6 +1483,7 @@ async def record_monitor_dispatch_busy(
     self._emit("updated", loop)
 
 
+@_drained_bookkeeping
 async def record_monitor_dispatched(
     self: AutoNudgeService,
     monitor_id: str,
@@ -1231,6 +1554,7 @@ async def record_monitor_completion_evidence_unavailable(
         assert staged_state is not None
         staged_state.wake_in_flight = False
         staged_state.wake_delivery = None
+        staged_state.also_wake_claim = {}
         staged_state.completion_evidence_deadline = 0.0
         if not terminal:
             staged.active = False
@@ -1252,6 +1576,7 @@ async def _deactivate_unwired_monitor(self: AutoNudgeService, loop_id: str) -> N
         staged = deepcopy(loop)
         staged.active = False
         assert staged.monitor is not None
+        release_undelivered_also_wake(staged.monitor)
         staged.monitor.wake_in_flight = False
         staged.monitor.wake_delivery = None
         staged.monitor.completion_evidence_deadline = 0.0

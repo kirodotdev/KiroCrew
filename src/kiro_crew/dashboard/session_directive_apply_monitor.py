@@ -16,7 +16,6 @@ import logging
 import time
 from typing import Any
 
-from kiro_crew.apps.builtins.auto_research.session_keys import is_owned_research_slot
 from kiro_crew.autonudge import (
     APPROVAL_STALL_REASON,
     AUTONUDGE_STOP_REASON,
@@ -26,6 +25,7 @@ from kiro_crew.autonudge import (
     is_channel_key,
 )
 from kiro_crew.autonudge_judge import screen_phrase
+from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase
 from kiro_crew.dashboard.session_directive_apply_outcome import (
     _describe_interval,
     _describe_next_wake,
@@ -223,6 +223,34 @@ class _StaleWakeStopGuard:
         )
 
 
+async def _default_cycle_cap(args: dict[str, Any], binding: str, cap: int) -> int:
+    """0 when the loop the tool capped by default observes a subject after all.
+
+    Infers the subject from the same inputs the service's own arm reads -- the
+    redacted message, the scrubbed judge, the watch and the session log -- so the
+    cap follows the gate the loop will actually get.
+    """
+    import asyncio
+
+    from kiro_crew import autonudge
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    message, _ = redact_exfiltration_urls(str(args.get("message") or ""))
+    message, _ = redact_credentials(message)
+    watch = str(args.get("watch") or "")
+    judge = args.get("judge") if isinstance(args.get("judge"), dict) else None
+    texts = await asyncio.to_thread(autonudge.read_session_texts, message, binding, watch)
+    observed = autonudge.infer_monitor(
+        message,
+        time.time(),
+        judge=autonudge.scrubbed_judge_spec(judge) if judge else None,
+        watch=watch,
+        slot_key=binding,
+        session_texts=texts,
+    )
+    return 0 if observed is not None else cap
+
+
 async def _monitor_start(
     state: Any,
     session_key: str,
@@ -252,6 +280,12 @@ async def _monitor_start(
     # the flag existed must not read as an opt-out.
     raw_gate = args.get("gate")
     gate = True if raw_gate is None else bool(raw_gate)
+    if args.get("max_cycles_default") and gate:
+        # The tool chose the default cap because its run saw no subject; a bare
+        # ``PR <n>`` resolves only against the session log, which the tool's replay
+        # does not read. Decide again with the log, read off the event loop, so a loop
+        # that is gated after all takes no cap, as its ack and schema say.
+        max_cycles = await _default_cycle_cap(args, binding, max_cycles)
     loop, error, status = await authorize_and_add_nudge(
         svc=svc,
         state=state,
@@ -320,8 +354,10 @@ async def _monitor_start(
             f"{screen_phrase()}, and a raised wake lands up to about one "
             "interval after the tick that saw it"
         )
+        cost = ""
     else:
         cadence = f"the message re-injects every {idle_secs}s"
+        cost = " " + ungated_cost_phrase()
     loop_id = str(getattr(loop, "id", "?"))
     first_wake = _describe_next_wake(loop)
     _surface_arm_success(
@@ -336,8 +372,12 @@ async def _monitor_start(
         f"(user messages defer a due fire "
         f"to their turn's end without restarting the countdown){cap}"
         + (f"; {first_wake}" if first_wake else "")
-        + ". End your turn now — the loop wakes you. Call autonudge_stop when the "
-        "exit condition is met."
+        + "."
+        + cost
+        + " Reply with one line saying the watch is armed, then end your turn — the "
+        "loop wakes you. When live state shows the exit condition is met, "
+        "send ONE final report, then call monitor_stop (or autonudge_stop) in a "
+        "later step."
     )
 
 
@@ -364,6 +404,16 @@ async def _monitor_watch(
     binding = _structured_binding(session_key)
     if not binding:
         raise _DirectiveDenied("monitor_watch is not supported from this session type.")
+    also_wake_on: list[str] = []
+    if args.get("also_wake_on") is not None:
+        from kiro_crew.monitoring.also_wake import normalize_also_wake_on
+
+        try:
+            also_wake_on = normalize_also_wake_on(
+                str(args["kind"]), str(args["target"]), list(args["also_wake_on"])
+            )
+        except (TypeError, ValueError) as exc:
+            raise _DirectiveDenied(f"Structured monitor NOT armed: {exc}") from exc
     budgets = MonitorBudgets(
         max_runtime_secs=int(args["max_runtime_secs"]),
         max_agent_turns=int(args["max_agent_turns"]),
@@ -378,6 +428,8 @@ async def _monitor_watch(
         budgets=budgets,
         cadence_secs=int(args["cadence_secs"]),
         wake_instructions=str(args.get("wake_instructions") or ""),
+        wake_on_terminal=bool(args.get("wake_on_terminal") or False),
+        also_wake_on=also_wake_on,
     )
     loop, error, status = await authorize_and_add_nudge(
         svc=svc,
@@ -497,6 +549,7 @@ async def _monitor_update(
             "max_tokens",
             "max_provider_errors",
             "wake_instructions",
+            "also_wake_on",
         }
     )
     if structured_only:
@@ -504,6 +557,19 @@ async def _monitor_update(
             "monitor_update cannot apply structured fields to a legacy loop: "
             + ", ".join(structured_only)
         )
+    # A work-ledger patrol takes no model-chosen bound or cadence (rfc-permanent-patrol.md):
+    # adding the watch, or touching a bound or the interval on a loop that has it, sets
+    # the one patrol interval, no cycle cap, and the operator's runtime ceiling (7 days
+    # as shipped) as the one backstop.
+    watches_ledger = getattr(getattr(loop, "monitor", None), "kind", "") == "work-ledger"
+    if patch.get("watch") == "work-ledger" or (
+        {"idle_secs", "max_cycles", "max_runtime_secs"} & set(patch) and watches_ledger
+    ):
+        from kiro_crew.conductor_patrol import PATROL_INTERVAL_SECS
+        from kiro_crew.monitoring.limits import runtime_ceiling_secs
+
+        patch["idle_secs"] = PATROL_INTERVAL_SECS
+        patch["max_cycles"], patch["max_runtime_secs"] = 0, runtime_ceiling_secs()
     cycle_count = int(getattr(loop, "cycle_count", 0) or 0)
     current_cap = int(getattr(loop, "max_cycles", 0) or 0)
     new_cap = patch.get("max_cycles", current_cap)
@@ -554,7 +620,7 @@ async def _monitor_update(
         # as one -- the same precedence the expiry notice states, read from the same
         # two fields, so the agent-facing and user-facing endings cannot disagree.
         #
-        # A channel-bound loop does not settle on observation: the probe records the
+        # A gated pull-request loop does not settle on observation: the probe records the
         # owed final turn in ``monitor.terminal_pending`` and leaves the loop active
         # with no ``outcome``. If that turn is refused (a busy thread, the ordinary
         # case) and the retry finds a bound spent, the loop deactivates tagged with
@@ -566,9 +632,18 @@ async def _monitor_update(
         #
         # Expressed ONCE, as a term in the revival decision itself, rather than as a
         # guard per branch: a per-branch guard loses this precedence as soon as a
-        # new bound is added ahead of it.
+        # new bound is added ahead of it. A turn that already LANDED keeps the same
+        # fact in ``terminal_delivered`` until its settlement runs, so both count.
         monitor = getattr(loop, "monitor", None)
-        owed = str(getattr(monitor, "terminal_pending", "") or "") if monitor else ""
+        owed = (
+            str(
+                getattr(monitor, "terminal_pending", "")
+                or getattr(monitor, "terminal_delivered", "")
+                or ""
+            )
+            if monitor
+            else ""
+        )
         terminal = reason == MONITOR_TERMINAL_REASON or bool(owed)
         # A settled outcome wins; the debt is the fallback that keeps the
         # merged-vs-closed distinction available before the settlement lands. Both
@@ -651,9 +726,8 @@ async def _monitor_update(
     # legacy chokepoint ``authorize_and_update_nudge`` holds an opaque loop id
     # and no session identity (its REST caller is user-token gated), so the mode
     # rule has to be applied HERE, where the provenance lives: ``message`` is
-    # the instruction every future wake executes, and before this PR a
-    # crew/member slot could hold no loop at all, so a revision of one is a
-    # NEW surface. Only the session's own turn (``self_arm_ok``) may revise it;
+    # the instruction every future wake executes. Only the session's own turn
+    # (``self_arm_ok``) may revise it;
     # a cron injection, an app-driven turn or a sub-agent sharing the slot is
     # refused with the same reason the arm path gives. Same predicate as the
     # arm path (``is_self_arm``) so the two never drift apart. The mode is read
@@ -766,7 +840,11 @@ async def _structured_monitor_update(
     # holds no brief, so the field has nowhere to go here -- and an owner who is told
     # their criterion was armed, while every tick keeps firing on the typed probe
     # alone, has no way to discover that from the acknowledgement.
-    legacy_only = sorted(set(patch) & {"message", "max_cycles", "active", "banner", "judge"})
+    #
+    # ``watch`` names a prompt loop's subject (``work-ledger``); a structured monitor
+    # keeps its own kind and target, so this path never reads it either.
+    fields = set(patch)
+    legacy_only = sorted(fields & {"message", "max_cycles", "active", "banner", "judge", "watch"})
     if legacy_only:
         raise _DirectiveDenied(
             "monitor_update cannot apply legacy fields to a structured monitor: "
@@ -795,6 +873,8 @@ async def _structured_monitor_update(
         structured["cadence_secs"] = int(patch["idle_secs"])
     if "wake_instructions" in patch:
         structured["wake_instructions"] = str(patch["wake_instructions"])
+    if "also_wake_on" in patch:
+        structured["also_wake_on"] = [str(extra) for extra in patch["also_wake_on"] or ()]
     budget_fields = {
         "max_runtime_secs",
         "max_agent_turns",
@@ -845,6 +925,26 @@ def _structured_stop_reason(args: dict[str, Any]) -> str:
     )
 
 
+def _keeps_stopped_loop(slot: Any, binding: str) -> bool:
+    """Whether a stop of the legacy loop on *binding* keeps its row for an app to read.
+
+    Asks the ``stopped_loop_tombstone`` seam (:mod:`kiro_crew.apps.seams`) with the
+    slot's persisted app provenance. With no provider nothing is kept, and a provider
+    that raises keeps nothing either, so the stop removes the row as it does for every
+    other legacy loop.
+    """
+    from kiro_crew.apps.seams import stopped_loop_tombstone
+
+    tombstone = stopped_loop_tombstone()
+    if tombstone is None:
+        return False
+    try:
+        return bool(tombstone.keeps_stopped_loop(binding, str(getattr(slot, "_app", "") or "")))
+    except Exception:
+        logger.warning("the stopped_loop_tombstone seam could not answer", exc_info=True)
+        return False
+
+
 async def _stop_resolved_loop(
     slot: Any,
     svc: Any,
@@ -863,9 +963,10 @@ async def _stop_resolved_loop(
 
     Routing is asymmetric because the data model is. A structured monitor goes
     through ``authorize_and_stop_monitor``, which RETAINS a terminal record for
-    later inspection. A legacy loop has no such record: a research-owned slot is
-    deactivated with a tombstone reason a Research Lab consumer reads, and every
-    other legacy loop is REMOVED, leaving no row behind. So a stop of a legacy
+    later inspection. A legacy loop has no such record: on a slot an app
+    keeps a tombstone for (:func:`_keeps_stopped_loop`) it is deactivated with a reason
+    that app's consumer reads, and every other legacy loop is REMOVED, leaving no
+    row behind. So a stop of a legacy
     loop cannot be inspected afterward -- ``monitor_inspect`` reports it as not
     armed; only the WARNING stop line in ``gateway.log`` says why it went (the
     agent's own explanation rides along on the removal path only). Callers that
@@ -894,8 +995,8 @@ async def _stop_resolved_loop(
             + (f" (reason: {reason})" if reason else "")
             + ". No further monitor wakes will fire."
         )
-    # Research Lab consumes a persisted stop record to distinguish deliberate
-    # completion from unreachable-session cleanup. The canonical name is not
+    # An app that drives a worker slot may consume a persisted stop record to tell
+    # deliberate completion from unreachable-session cleanup. A slot name is not
     # ownership evidence: users may give an ordinary dashboard slot the same
     # shape, while the slot's persisted app provenance cannot be user-selected.
     # Ordinary dashboard/channel monitors have no tombstone consumer, so retain
@@ -903,9 +1004,9 @@ async def _stop_resolved_loop(
     # SESSION'S binding names the slot, not the loop's own slot_key: they are the
     # same for a bound loop, and the binding is the identity the ownership check
     # reads.
-    # Both legacy writes take the guard: the tombstone is read by Research Lab
-    # as a deliberate finish, so stamping it over a person's pause would settle
-    # the campaign exactly as deleting the row would lose it.
+    # Both legacy writes take the guard: the tombstone is read by the app as a
+    # deliberate finish, so stamping it over a person's pause would settle the
+    # app's work exactly as deleting the row would lose it.
     # Only a RECORDED outcome decides. A refusal refuses. A row the service found
     # missing under the lock is success only if nothing replaced it (the guard's
     # ``on_absent`` checks the slot in that same hold); a replacement refuses,
@@ -923,7 +1024,7 @@ async def _stop_resolved_loop(
         absent_outcome.append("replaced" if replaced else "gone")
 
     on_absent = guard.on_absent if guard is not None else _mark_absent
-    if is_owned_research_slot(binding, str(getattr(slot, "_app", "") or "")):
+    if _keeps_stopped_loop(slot, binding):
         update_kwargs: dict[str, Any] = {
             "active": False,
             "stopped_reason": AUTONUDGE_STOP_REASON,

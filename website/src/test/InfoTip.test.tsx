@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import InfoTip, { HOVER_LEAVE_GRACE_MS, HOVER_OPEN_DELAY_MS } from '../components/InfoTip'
+import { pressMouse } from './mousePress'
 
 const TIP_W = 300 // matches tipW in InfoTip's pos()
 
@@ -42,7 +43,7 @@ describe('InfoTip', () => {
     // talks over the user and collides with real actions named inside it.
     // Closed, the text sits on `title` -- the native fallback, and nothing of it
     // is body copy; open, the visible tooltip is referenced instead and `title`
-    // is dropped so the browser cannot show a second tooltip over ours.
+    // is empty so the browser cannot show a second tooltip over ours.
     render(<InfoTip text="What this binding does" />)
     const btn = trigger()
     expect(btn).toHaveAttribute('aria-expanded', 'false')
@@ -52,7 +53,7 @@ describe('InfoTip', () => {
 
     fireEvent.click(btn)
     expect(btn).toHaveAttribute('aria-expanded', 'true')
-    expect(btn).not.toHaveAttribute('title')
+    expect(btn).toHaveAttribute('title', '')
     const tip = screen.getByRole('tooltip')
     expect(tip).toHaveTextContent('What this binding does')
     expect(btn.getAttribute('aria-describedby')).toBe(tip.id)
@@ -84,6 +85,27 @@ describe('InfoTip', () => {
     settle()
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     expect(btn).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('a mouse on the glyph empties its title at once, and a pass-through gets it back', () => {
+    // The browser reads the title under the pointer as it moves and shows it
+    // after its own delay, so the title has to be gone in the event that brings
+    // the mouse there, before the tip opens, or the native tooltip doubles it.
+    render(<InfoTip text="Pass-through help" />)
+    const btn = trigger()
+    expect(btn).toHaveAttribute('title', 'Pass-through help')
+    enter(btn)
+    expect(btn).toHaveAttribute('aria-expanded', 'false')
+    expect(btn).toHaveAttribute('title', '')
+    unhover(btn)
+    expect(btn).toHaveAttribute('title', 'Pass-through help')
+  })
+
+  it('a touch on the glyph keeps its title, which only a mouse would show', () => {
+    render(<InfoTip text="Touch help" />)
+    const btn = trigger()
+    fireEvent.pointerEnter(btn, { pointerType: 'touch' })
+    expect(btn).toHaveAttribute('title', 'Touch help')
   })
 
   it('a mouse that rests on the glyph past the open delay opens the tip', () => {
@@ -128,7 +150,20 @@ describe('InfoTip', () => {
     fireEvent.click(tip)
     expect(screen.getByRole('tooltip')).toBe(tip)
     expect(btn).toHaveAttribute('aria-expanded', 'true')
-    expect(btn).not.toHaveAttribute('title')
+    expect(btn).toHaveAttribute('title', '')
+  })
+
+  it('an open tip inside a titled element leaves no title for the browser to show', () => {
+    // A browser shows the nearest title at or above the hovered element. Open,
+    // the glyph's own title is empty rather than absent, so the row's title
+    // cannot appear as a second tooltip beside the bubble.
+    render(<span title="Row summary"><InfoTip text="Glance help" /></span>)
+    const btn = trigger()
+    expect(btn.closest('[title]')).toBe(btn)
+    hover(btn)
+    expect(btn).toHaveAttribute('aria-expanded', 'true')
+    expect(btn.closest('[title]')).toBe(btn)
+    expect(btn).toHaveAttribute('title', '')
   })
 
   it('stays open while the pointer moves from the glyph onto the bubble, and closes when it leaves', () => {
@@ -234,7 +269,7 @@ describe('InfoTip', () => {
     fireEvent.pointerLeave(tip, { pointerType: 'mouse' })
     settle()
     expect(screen.getByRole('tooltip')).toBe(tip)
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 
@@ -255,7 +290,7 @@ describe('InfoTip', () => {
     fireEvent.pointerLeave(tip, { pointerType: 'mouse' })
     settle()
     expect(screen.getByRole('tooltip')).toBeInTheDocument() // pinned: leaving does not close
-    fireEvent.mouseDown(document.body) // unpin
+    pressMouse(document.body) // unpin
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 
@@ -334,7 +369,7 @@ describe('InfoTip', () => {
     render(<InfoTip text="Tip content" />)
     fireEvent.click(trigger())
     expect(screen.getByRole('tooltip')).toBeInTheDocument()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 

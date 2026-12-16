@@ -19,6 +19,7 @@ The manager fields this module uses. Writes: ``_queued_listing_partial``. Reads:
 
 from __future__ import annotations
 
+import dataclasses as _dataclasses
 import functools as _functools
 import logging as _logging
 from typing import TYPE_CHECKING, Any, Collection, Mapping, Sequence
@@ -431,6 +432,54 @@ async def taskq_pending_ids_for_async(
     return ids
 
 
+def _conversation_row_id(store: "_taskq.TaskStore", conv_key: str, query: Mapping[str, Any]) -> str:
+    """Store read for :meth:`_TaskqBridgeMixin.taskq_conversation_pending_id_async`."""
+    # Lazy, as everywhere in this module: the bridge loads taskq on first use.
+    from kiro_crew import taskq as _taskq
+
+    try:
+        recs = store.list_pending(_taskq.KIND_SUBAGENT, **query)
+    except ValueError as exc:
+        _glue_logger.warning("taskq: a queued row is unreadable by this build: %s", exc)
+        raise _taskq.TaskStoreUnavailable("queued rows unreadable") from exc
+    for rec in recs:
+        # The same key ``_conversation_busy`` gives a window entry with none.
+        key = str((rec.params or {}).get("conversation_key") or "") or f"subagent:{rec.id}"
+        if key == conv_key:
+            return rec.id
+    return ""
+
+
+async def taskq_conversation_pending_id_async(self: _TaskqBridgeMixin, conv_key: str) -> str:
+    """The id of an accepted row with no run yet that continues *conv_key*, else ``""``.
+
+    A continuation the memory gate deferred lives only here: it is in neither
+    ``_agents`` nor the window, so ``_conversation_busy`` cannot see it. Only
+    live runs are left out: a window row, or one whose accept is still in
+    flight, may leave the window or land in the store while this read awaits,
+    so it is read here too rather than trusted to the later in-memory scan.
+    Raises :class:`QueuedReadUnavailable` when the store cannot be read, or is
+    required and did not open: its caller, the release, deletes session files
+    such a row needs, so it must refuse rather than read an outage as "nothing
+    queued". A queue that is deliberately off holds no rows and answers ``""``.
+    """
+    from kiro_crew import taskq as _taskq
+
+    store = self.taskq_store()
+    if store is None:
+        unavailable = self.taskq_required_but_unavailable()
+        if unavailable:
+            raise QueuedReadUnavailable(unavailable)
+        return ""
+    # shortcut: scans every unstarted sub-agent row and filters by key in Python;
+    # add a ``conversation_key`` filter to ``list_pending`` if releases get hot.
+    query = self._overflow_query(None, exclude_ids=self._live_run_ids())
+    try:
+        return str(await store.run(_conversation_row_id, store, conv_key, query))
+    except _taskq.TaskStoreUnavailable as exc:
+        raise QueuedReadUnavailable(str(exc)) from exc
+
+
 def _live_run_ids(self: _TaskqBridgeMixin) -> list[str]:
     """Ids with a live run in this process: the registry answers for them.
 
@@ -567,9 +616,10 @@ def _queued_run_from_row(
         resuming = RESUMING_AFTER_RESTART
     elif rec.state == _taskq.RETRY_WAIT and rec.attempts > 0:
         resuming = RESUMING_RETRY
-    return self._queued_run(
+    run = self._queued_run(
         rec.id, params, parent, rec.created_at, "" if resuming else detail, resuming
     )
+    return _dataclasses.replace(run, state=str(rec.state))
 
 
 def _queued_run(

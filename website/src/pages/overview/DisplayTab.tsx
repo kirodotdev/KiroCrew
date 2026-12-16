@@ -2,6 +2,7 @@ import { Monitor, Sun, Moon, Pencil } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useZoomCtx } from '../../hooks/ZoomProvider'
 import { useTheme } from '../../hooks/useTheme'
+import { useThemeSheetsPrewarm } from '../../hooks/themeSheetsPrewarm'
 import { Card, CardTitle } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
 import { useThemeEditor, ThemeEditorPanel } from '../../components/themeEditor'
@@ -33,7 +34,9 @@ const FONT_FAMILY_LABEL_KEY: Record<FontFamily, string> = {
 
 export default function DisplayTab() {
   const { zoom, zoomSupported, zoomIn, zoomOut, reset, family, setFontFamily } = useZoomCtx()
-  const { preference, setTheme, colorTheme, setColorTheme, allThemes } = useTheme()
+  const { preference, setTheme, colorTheme, setColorTheme, allThemes, prewarmThemeSheets } = useTheme()
+  // The colour theme buttons are on this tab: ready the installed packs once it is idle.
+  useThemeSheetsPrewarm(prewarmThemeSheets)
   const editor = useThemeEditor()
   const navigate = useNavigate()
   const modKey = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl'
@@ -69,7 +72,7 @@ export default function DisplayTab() {
           {family === 'custom' && (
             <button
               className={BTN + ' ' + active(true)}
-              onClick={() => navigate('/settings/display/zoom')}
+              onClick={() => navigate('/settings/display/appearance')}
               title={i18nT('pages.overview.displayTab.custom_font_configure_in_settings')}
             >
               <Pencil className="lucide-inline" /> {i18nT(FONT_FAMILY_LABEL_KEY.custom)}
@@ -92,13 +95,15 @@ export default function DisplayTab() {
         <div className="flex flex-wrap items-center gap-2">
           {allThemes.map(t => (
             <div key={t.value} className="relative group">
-              <button className={BTN + ' ' + active(colorTheme === t.value)} onClick={() => setColorTheme(t.value)}>
+              <button className={BTN + ' ' + active(colorTheme === t.value)} onClick={() => setColorTheme(t.value)}
+                translate={t.translated ? undefined : 'no'}
+                data-i18n-opaque={t.translated ? undefined : ''}>
                 {t.label}
               </button>
               {t.custom && (
                 <button
                   onClick={(e) => { e.stopPropagation(); editor.openEditTheme(t.value.replace('custom-', '')) }}
-                  className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-accent text-accent-fg text-[10px] leading-none flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                  className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-accent text-accent-fg text-[10px] leading-none flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
                   title={i18nT('pages.overview.displayTab.edit_theme')}
                 ><Pencil className="lucide-inline" /></button>
               )}

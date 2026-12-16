@@ -3,16 +3,16 @@
 //
 // SECURITY MODEL
 // ==============
-// The iframe uses sandbox="allow-scripts allow-popups
-// allow-popups-to-escape-sandbox" with srcdoc, giving it a null origin. The
-// LLM content runs in an isolated context — it cannot access parent DOM,
-// cookies, localStorage, or navigate the parent page. allow-popups (+escape)
-// lets target="_blank" links open in a real new tab; reverse-
-// tabnabbing stays blocked by the mandated rel="noopener noreferrer" on
-// widget links. A bare absolute link (no target) would otherwise navigate the
-// sandboxed frame itself, so EXTERNAL_LINK_TARGET_SHIM_BODY rewrites it to
-// _blank + noopener at click time (hosts that withhold allow-popups opt out
-// via rewriteBareLinks: false). Same security model as Claude's artifacts (Anthropic).
+// The iframe uses sandbox="allow-scripts" (AGENT_PAGE_SANDBOX) with no popup
+// grant, giving it a null origin. The LLM content runs in an isolated context —
+// it cannot access parent DOM, cookies, localStorage, navigate the parent page,
+// or open a window of its own. Links open through the host instead: the
+// `linkBridge` option injects LINK_BRIDGE_SHIM_BODY, which hands a `_blank` or
+// bare web link click, and `window.open`, to the host's `useFrameLinkBridge`,
+// gives each web link its URL as a hover title, and the host opens the URL after
+// a real click in that frame. Callers that do not set `linkBridge` (an exported copy, the mochi
+// pet frame) keep EXTERNAL_LINK_TARGET_SHIM_BODY or opt out of it with
+// `rewriteBareLinks: false`.
 //
 // DOMPurify is NOT applied because it strips <script> tags, which are
 // required for widget interactivity (Chart.js, D3, Tailwind CDN, etc.).
@@ -42,10 +42,41 @@
 
 import { parseCssColor, relativeLuminance } from './iconContrast'
 import { TAILWIND_RUNTIME_PATH as TAILWIND_RUNTIME_PATH_ROOT } from './vendorPaths'
-import { withBase } from './basePath'
-/** The runtime's served path under this build's base (the bare path in the stock build). */
-const TAILWIND_RUNTIME_PATH = withBase(TAILWIND_RUNTIME_PATH_ROOT)
+import { frameDocumentBase, withBase } from './basePath'
+// The pop-out tab's link bridge, emitted as written (see popoutLinkBridge.js).
+// no-inline: a small asset would otherwise become a data: URL, which a policy
+// admitting only 'self' refuses.
+import POPOUT_LINK_BRIDGE_URL from './popoutLinkBridge.js?url&no-inline'
+// The pop-out tab's frame loader (see popoutFrameLoader.js), emitted the same way.
+import POPOUT_FRAME_LOADER_URL from './popoutFrameLoader.js?url&no-inline'
+/** The runtime's served path under this build's base (the bare path in the stock
+ *  build). Never the relayed pane's base: this path is written into the frame
+ *  document, which must not carry the pane capability (frameDocumentBase). */
+const TAILWIND_RUNTIME_PATH = withBase(TAILWIND_RUNTIME_PATH_ROOT, frameDocumentBase())
 import { sanitizeCssValue } from './cssSanitize'
+import { SWIPE_GESTURE_IDLE_MS } from './trackpadGesture'
+import { HEIGHT_REPORTER_BODY } from './widgetHeightReporter'
+import { FRAGMENT_SCROLL_BODY } from './widgetFragmentScroll'
+
+/** The sandbox grants for every frame that holds an agent-written page: saved
+ * artifacts (`ArtifactBody`), library thumbnails (`ArtifactThumbs`), a teammate's
+ * shared artifact (`RemoteArtifactDetailPage`) and chat widgets (`WidgetFrame`,
+ * inline and popped out). The same grant as a crewmate's Dashboard frame
+ * (`CREW_DASHBOARD_SANDBOX`). No `allow-popups`: links leave through the host's
+ * link bridge (`linkBridge` here, `useFrameLinkBridge` in the host). Mirrored by
+ * the `/sandbox-doc/` response header in `dashboard/handlers/sandbox_doc.py`. */
+export const AGENT_PAGE_SANDBOX = 'allow-scripts'
+
+/** Marks the widget frame of a popped-out widget's wrapper page, the frame
+ * `openMintedPopout` (lib/widgetPopoutWindow.ts) loads the minted document into. */
+export const POPOUT_FRAME_ATTR = 'data-popout-frame'
+
+/** How long a click or key press stays a live user activation: 5 s in Chromium,
+ * and so in the desktop app. Within this long of a click or key outside the
+ * asking frame, the link bridges cannot tie a live activation to that frame, so
+ * they show the "Open <host>" button instead of opening. */
+export const ACTIVATION_LIFESPAN_MS = 5000
+
 
 /** CSS custom properties the parent app exposes to widgets. Resolved against
  * document.documentElement and serialized into the sandboxed srcdoc so widget
@@ -103,31 +134,17 @@ const BASE_BODY_CSS =
   "body { margin: 0; padding: 16px; font-family: -apple-system, " +
   "BlinkMacSystemFont, 'Segoe UI', sans-serif; }"
 
-/** Sub-threshold height jitter (px) the in-iframe reporter ignores. Animated
- * widgets (canvas, CSS transitions) reflow the body by a pixel or two every
- * frame; reporting those would flood the parent with postMessages. */
-const HEIGHT_REPORT_EPSILON_PX = 2
-/** A smaller height must hold this long (ms) before the iframe reports a
- * shrink. A reload / Tailwind JIT reflow / animation frame briefly reports a
- * smaller height before the content settles; an animated widget that bounces
- * between a low and high value keeps cancelling this timer, so the shrink
- * never fires and the reporter goes quiet on the high value. */
-const HEIGHT_REPORT_SHRINK_MS = 200
-/** How long the document may stay taller than the frame's viewport, with the
- * viewport height unchanged, before the reporter gives the frame back its own
- * vertical scroll. A self-sizing host grows the frame to a reported height
- * within a frame or two, and every viewport resize restarts this window, so
- * only a frame held at a fixed height (expanded view, popout, thumbnail)
- * outlasts it. */
-const HEIGHT_REPORT_FIT_GRACE_MS = 300
-/** How far (px) the rounded-up content height may exceed the frame's viewport
- * and still count as fitting. A frame's CSS height is a whole pixel, but its
- * viewport can come out up to a pixel shorter once the engine snaps it to
- * device pixels at a fractional display scale, and clientHeight rounds that
- * value either way. Without this slack a self-sizing frame sized to its exact
- * report reads as too short, gets its scrollbar back, and the loop the
- * overflow handling exists to break resumes. */
-const HEIGHT_REPORT_FIT_SLACK_PX = 1
+/** `cspFor`'s policy with `'unsafe-inline'` swapped for a nonce, so only a script
+ * the HOST built runs: page-authored <script>, inline handlers and javascript:
+ * URLs are all refused by the browser. A crewmate's report uses it
+ * (`pageScripts: false`): the page is a static snapshot by contract, and a page
+ * script could navigate its own frame to a host the crewmate's egress rules
+ * forbid. Throws rather than return a policy that still admits inline script. */
+function withScriptNonce(policy: string, nonce: string): string {
+  const inline = "script-src 'unsafe-inline' "
+  if (!policy.includes(inline)) throw new Error('cspFor no longer grants inline script; update withScriptNonce')
+  return policy.replace(inline, `script-src 'nonce-${nonce}' `)
+}
 
 /** How long the loading indicator waits before uncovering the widget anyway.
  * This is a HANG backstop, not a compile budget: the indicator normally clears
@@ -151,219 +168,25 @@ const TW_ERROR_EVENT = 'mc-tw-error'
 const TW_ERROR_INLINE_HANDLER =
   `window.__mcTwError=1;window.dispatchEvent(new Event('${TW_ERROR_EVENT}'))`
 
-/** Body of the height-reporter script. Defined as a string literal — the only
- * interpolation is the numeric tuning constants above (never LLM/user
- * content; the LLM `html` never reaches here). Set as a script element via
- * textContent below; the iframe re-parses and executes it via the standard
- * <script> mechanism.
- *
- * The reporter is deliberately quiet: it coalesces ResizeObserver bursts into
- * one measurement per animation frame, ignores sub-pixel jitter, applies
- * growth eagerly, and defers/cancels shrinks. The net effect is that a
- * continuously animating widget (lava lamp, starry night) reports its height
- * once and then stops posting, instead of feeding a per-frame resize loop back
- * to the parent. The one deliberate exception is the window `load` re-report
- * below: quietness must never extend across a load event the parent can
- * observe, because parent surfaces treat post-load silence as the frame no
- * longer showing this document.
- *
- * It also hides the frame's own vertical scrollbar while the frame holds the
- * whole document. A classic (space-taking) scrollbar is the one thing that
- * feeds the frame's size back into the content's height: a frame that is a
- * fraction of a pixel short of its content shows a scrollbar, the narrower
- * viewport re-wraps the text taller, the frame grows, the scrollbar goes, the
- * text re-wraps shorter, the frame shrinks, and the cycle repeats every half
- * second. With the vertical overflow hidden while everything fits, the width
- * the content lays out at does not depend on the frame's height, so the
- * height settles. Once the document stays taller than a viewport that is not
- * resizing (see HEIGHT_REPORT_FIT_GRACE_MS) the scroll comes back, so a
- * fixed-height frame keeps scrolling its content. */
-const HEIGHT_REPORTER_BODY = `(function(){
-  var EPS = ${HEIGHT_REPORT_EPSILON_PX};
-  var SHRINK_MS = ${HEIGHT_REPORT_SHRINK_MS};
-  var FIT_GRACE_MS = ${HEIGHT_REPORT_FIT_GRACE_MS};
-  var FIT_SLACK = ${HEIGHT_REPORT_FIT_SLACK_PX};
-  var lastSent = -1;      // last height actually posted to the parent
-  var shrinkTimer = null;
-  var rafId = 0;
-  var raf = window.requestAnimationFrame || function(cb){ return setTimeout(cb, 16); };
-  var unraf = window.cancelAnimationFrame || clearTimeout;
-  var root = document.documentElement;
-  // The document's own inline overflow-y, restored whenever the frame scrolls.
-  var authoredOverflowY = root.style.overflowY;
-  var clipped = false;
-  // Set when the grace window hands the scroll back; holds until the viewport
-  // changes height.
-  var released = false;
-  var fitTimer = null;
-  var viewH = root.clientHeight;
-  function send(h){
-    lastSent = h;
-    parent.postMessage({type:'mc-widget-height', height:h}, '*');
-  }
-  function measure(){
-    // The bottom of body's margin box, from the top of the document, rounded
-    // UP to a whole pixel. A frame sized to a rounded-down height is short of
-    // its content by a fraction of a pixel, which is enough to overflow.
-    //
-    // Measured on body, NOT documentElement: documentElement.scrollHeight is at
-    // least the iframe's own viewport height, so once the iframe grows it can
-    // never report smaller, ratcheting the frame taller and taller (capped at
-    // MAX_HEIGHT) and never shrinking back to the actual content. body is
-    // content-sized (no height), so its box tracks the real content and can
-    // shrink. The larger of its box and its scrollHeight covers content that
-    // overflows the box (absolutely positioned children, a fixed body height);
-    // its top offset covers its own margin, a child margin collapsed through
-    // its top edge, and any padding on html.
-    var b = document.body;
-    var r = b.getBoundingClientRect();
-    var top = r.top + (window.scrollY || 0);
-    var marginBottom = parseFloat(window.getComputedStyle(b).marginBottom) || 0;
-    return Math.ceil(top + Math.max(r.height, b.scrollHeight) + marginBottom);
-  }
-  function setClipped(on){
-    if (on === clipped) return;
-    clipped = on;
-    root.style.overflowY = on ? 'hidden' : authoredOverflowY;
-  }
-  function fits(h){
-    // clientHeight on the root element is the viewport height less any
-    // scrollbar, so a horizontal scrollbar never counts as room.
-    return h <= root.clientHeight + FIT_SLACK;
-  }
-  function fit(h){
-    if (fits(h)){
-      if (fitTimer){ clearTimeout(fitTimer); fitTimer = null; }
-      // Once the scroll is back, a fit while the scrollbar shows is not a fit
-      // at full width: content that keeps its aspect ratio gets shorter when
-      // the scrollbar narrows it, and clipping again would widen it past the
-      // viewport and toggle the scrollbar forever. Only a viewport resize
-      // (see the resize handler) clears the latch.
-      if (!released) setClipped(true);
-      return;
-    }
-    if (!clipped || fitTimer) return;
-    // Taller than the frame. A self-sizing host is about to grow it; give the
-    // scroll back only if the viewport has not resized by the time this fires.
-    fitTimer = setTimeout(function(){
-      fitTimer = null;
-      if (!fits(measure())){ released = true; setClipped(false); }
-    }, FIT_GRACE_MS);
-  }
-  function evaluate(){
-    rafId = 0;
-    var h = measure();
-    fit(h);
-    if (lastSent < 0){ send(h); return; }            // first measurement
-    if (Math.abs(h - lastSent) <= EPS){              // within deadband — ignore jitter
-      if (shrinkTimer){ clearTimeout(shrinkTimer); shrinkTimer = null; }
-      return;
-    }
-    if (h > lastSent){
-      // Growth applies eagerly so genuine expansion (streaming text, opening a
-      // section) isn't laggy. Cancel any pending shrink: an animated widget
-      // that oscillates low<->high bounces back here every frame, so the shrink
-      // below never commits and we stop posting once locked to the high value.
-      if (shrinkTimer){ clearTimeout(shrinkTimer); shrinkTimer = null; }
-      send(h);
-    } else {
-      // Shrink: defer until the smaller height has held for SHRINK_MS. Reset on
-      // every tick so a continuously oscillating widget never fires it.
-      if (shrinkTimer) clearTimeout(shrinkTimer);
-      shrinkTimer = setTimeout(function(){
-        shrinkTimer = null;
-        var cur = measure();
-        if (cur < lastSent && Math.abs(cur - lastSent) > EPS) send(cur);
-      }, SHRINK_MS);
-    }
-  }
-  function schedule(){
-    // Coalesce a burst of ResizeObserver callbacks (an animation can fire many
-    // per frame) into a single measurement per frame.
-    //
-    // Cancel-and-reschedule rather than an early return on a pending handle:
-    // requestAnimationFrame may return a handle whose callback never runs (a
-    // frame queued for a page the browser then puts in the back/forward cache is
-    // dropped), and latching on such a handle would stop this widget's height
-    // tracking permanently. Same defect and same fix as CliPanel's theme
-    // scheduler. NOTE this block lives inside a template literal, so it must
-    // carry neither a backtick nor a dollar-brace interpolation opener -- both
-    // terminate the literal, and the resulting parse error points here rather
-    // than at the string, which is why this warning is worth the two lines.
-    if (rafId) unraf(rafId);
-    rafId = raf(evaluate);
-  }
-  new ResizeObserver(schedule).observe(document.body);
-  window.addEventListener('resize', function(){
-    // A frame that changes height is being sized by its host: restart the
-    // grace window so a frame catching up with a growth never gets its
-    // scrollbar back. A height-only resize leaves body's box unchanged, so the
-    // ResizeObserver above does not see it; re-measure here to re-check fit.
-    var h = root.clientHeight;
-    if (h !== viewH){
-      viewH = h;
-      released = false;
-      if (fitTimer){ clearTimeout(fitTimer); fitTimer = null; }
-    }
-    schedule();
-  });
-  window.addEventListener('load', function(){
-    // Re-report UNCONDITIONALLY after load, bypassing the deadband. The parent
-    // surface re-arms its silence window on EVERY iframe load event (an engine
-    // renavigation onto a spent single-use url fires load with no reporter
-    // behind it, and silence within the grace window is its only signal -- see
-    // DOC_REPORT_GRACE_MS in ArtifactBody). A first measurement that raced
-    // ahead of the load event -- layout settles before images and fonts finish
-    // -- would otherwise be the LAST post this document ever makes: the parent
-    // discards it at load, the deadband swallows this re-check because the
-    // height is unchanged, and three seconds later a healthy, rendering
-    // document is flagged as no longer showing. Resetting lastSent routes the
-    // scheduled measurement through the first-measurement path, so every load
-    // the parent can observe is followed by a report.
-    setTimeout(function(){ lastSent = -1; schedule(); }, 100);
-  });
-  // Start without a vertical scrollbar, so a frame still growing to its first
-  // report never flashes one; fit() hands the scroll back if it stays short.
-  setClipped(true);
-  schedule();
-  document.addEventListener('click', function(e){
- // NOTE: this isTrusted check runs INSIDE the sandboxed iframe
-    // and is NOT the security trust boundary. LLM-emitted <script> in this same
-    // document can call parent.postMessage({type:'mc-widget-action',...})
-    // directly and skip this handler entirely. The real protection is on the
-    // parent side: a widget action only PRE-FILLS the composer (it never
-    // auto-submits a user-role turn). Do not treat this guard as authoritative.
-    if (!e.isTrusted) return;
-    var el = e.target.closest('[data-action]');
-    if (!el) return;
-    e.preventDefault();
-    var action = el.dataset.action;
-    var payload = {};
-    try { payload = JSON.parse(el.dataset.payload || '{}'); } catch(x){}
-    var inputs = document.querySelectorAll('input,select,textarea');
-    var formData = {};
-    inputs.forEach(function(inp){
-      var n = inp.name || inp.id || inp.getAttribute('data-field');
-      if (!n) return;
-      if (inp.type === 'checkbox') formData[n] = inp.checked;
-      else if (inp.type === 'radio') { if (inp.checked) formData[n] = inp.value; }
-      else formData[n] = inp.value;
-    });
-    if (Object.keys(formData).length) payload.formData = formData;
-    parent.postMessage({type:'mc-widget-action', action:action, payload:payload}, '*');
-  });
-})();`
+/** The attribute that marks the frame's colour scheme on <body>: `data-mode="dark"`
+ * or `data-mode="light"`. An attribute and not a class, because the body shares the
+ * page's class namespace: a page that styles its own `.light` or `.dark` element (a
+ * status dot, a dark chip) would style the body too, in whichever theme matches the
+ * name, and lay the whole page out inside that rule. Mirrored by the gateway's
+ * `dashboard_frame.MODE_ATTRIBUTE`, so an offline run marks its body the same way. */
+export const FRAME_MODE_ATTRIBUTE = 'data-mode'
 
-/** Tailwind v4 browser build: dark mode is driven by a `.dark` class on <body>
- * (set below) via a custom variant — NOT the v3 `tailwind.config` global, which
- * v4 removed. The @tailwindcss/browser runtime auto-injects preflight + theme +
+/** Tailwind v4 browser build: dark mode is driven by the body's `data-mode`
+ * attribute (set below) via a custom variant — NOT the v3 `tailwind.config` global,
+ * which v4 removed. The @tailwindcss/browser runtime auto-injects preflight + theme +
  * utilities on load (verified via headless render: base reset AND utilities apply
  * without an explicit `@import "tailwindcss"`), so this block only registers the
  * dark variant. Injected as a `<style type="text/tailwindcss">` block the runtime
  * compiles on load; it must precede the runtime script so the variant registers
- * before first paint. */
+ * before first paint. Kept a plain literal: the gateway pins its own copy to this
+ * text (`dashboard_snapshot_look.TAILWIND_DIRECTIVES`). */
 const TAILWIND_V4_DIRECTIVES =
-  '@custom-variant dark (&:where(.dark, .dark *));'
+  '@custom-variant dark (&:where([data-mode=dark], [data-mode=dark] *));'
 
 /** Highlight + bubble CSS for anchored comments rendered inside the iframe. */
 const COMMENT_HIGHLIGHT_CSS =
@@ -500,7 +323,11 @@ const CLIPBOARD_FALLBACK_SHIM_BODY = `(function(){
 
 /** Absolute web links inside the sandboxed document open OUTSIDE it.
  *
- * The frame's sandbox grants `allow-popups allow-popups-to-escape-sandbox`, so
+ * The default for a caller that sets neither `linkBridge` nor
+ * `rewriteBareLinks: false` -- today the exported copy the artifact page
+ * downloads. Every dashboard frame that holds an agent-written page sets
+ * `linkBridge` instead (see LINK_BRIDGE_SHIM_BODY). Where it runs, the frame or
+ * window is assumed to grant popups, so
  * a link with `target="_blank"` becomes a window-open request the host handles
  * -- in the desktop app that is `setWindowOpenHandler` -> `shell.openExternal`,
  * i.e. the user's own default browser with their own logins; in a plain browser
@@ -598,6 +425,146 @@ const FRAME_TOUCH_RELAY_BODY = `(function(){
   window.addEventListener('touchcancel',function(e){if(on){on=false;send('cancel',e);}},opts);
 })();`
 
+/** A wheel relay, for a host whose desktop trackpad swipe must be able to run
+ * over the frame (see hooks/useTrackpadSwipe). A gesture's axis is fixed by its
+ * first event, as the host's own reader fixes it, and a run ends after the same
+ * gap the host's does (SWIPE_GESTURE_IDLE_MS): a run that starts vertical, a
+ * pinch (`ctrlKey`), or a run over content that can still scroll that way is
+ * the frame's and posts nothing. Scrollers are found along the event's composed
+ * path, so one inside a shadow root (a web component) counts, not just its host.
+ * Whether a scroller has room is the host's own rule (`room`, a copy of
+ * lib/trackpadGesture `hasScrollRoomX`), right-to-left scrollers included. Every other run is posted, event by event, as
+ * `{type: 'mc-frame-wheel', dx, dy, mode, t, inv}`, where `t` is when the wheel
+ * happened, as `performance.timeOrigin + timeStamp` (epoch ms): the host's
+ * own receive time would squeeze a burst queued behind a stall into a few
+ * ms, and read slow fingers as a flick. `inv` is the wheel's own
+ * `webkitDirectionInvertedFromDevice` (WebKit only, else null), which the host
+ * needs to read the raw `dx` as the fingers. An event of such a run whose
+ * fingers move right is also cancelled here: the host can drive only its
+ * panel's close from this frame, which is that direction, and a parent cannot
+ * cancel the browser's history swipe for a wheel that landed in a frame. With
+ * Natural scrolling on that is `deltaX < 0`, with it off `deltaX > 0`
+ * (`sign`, a copy of lib/trackpadGesture `fingerSign`).
+ *
+ * Disarmed until the host says it is listening: the frame posts
+ * `{type: 'mc-frame-wheel-hello'}` when it starts, and relays (and cancels)
+ * only after the parent answers `{type: 'mc-frame-wheel-armed', on: true}`,
+ * which also carries `natural`, the desktop shell's Natural scrolling (or
+ * null) for a wheel that does not say. The
+ * host sends `on: false` when its swipe stops listening (a phone-width window,
+ * a creation surface), so the frame then leaves every wheel to the browser
+ * instead of cancelling a run nobody will act on. Only the parent may arm it. */
+const FRAME_WHEEL_RELAY_BODY = `(function(){
+  var armed=false,natural=null;
+  window.addEventListener('message',function(e){
+    var d=e.data;
+    if(e.source===parent&&d&&d.type==='mc-frame-wheel-armed'){armed=d.on===true;natural=typeof d.natural==='boolean'?d.natural:null;}
+  });
+  function sign(inv){
+    var on=typeof inv==='boolean'?inv:natural;
+    return on===false?-1:1;
+  }
+  parent.postMessage({type:'mc-frame-wheel-hello'},'*');
+  function room(sl,m,rtl,dx){
+    if(m<=1)return false;
+    if(!rtl)return dx>0?sl<m-1:sl>0;
+    return dx>0?sl<0:sl>-(m-1);
+  }
+  function can(n,dx){
+    var m=n.scrollWidth-n.clientWidth;
+    if(m>1){var cs=getComputedStyle(n),o=cs.overflowX;if((o==='auto'||o==='scroll')&&room(n.scrollLeft,m,cs.direction==='rtl',dx))return true;}
+    return false;
+  }
+  function scrolls(e,dx){
+    var p=e.composedPath?e.composedPath():[];
+    if(p.length){for(var i=0;i<p.length;i++){var c=p[i];if(c&&c.nodeType===1&&can(c,dx))return true;}}
+    else{for(var n=e.target;n&&n.nodeType===1;n=n.parentElement){if(can(n,dx))return true;}}
+    var s=document.scrollingElement;
+    if(s&&room(s.scrollLeft,s.scrollWidth-s.clientWidth,getComputedStyle(s).direction==='rtl',dx))return true;
+    return false;
+  }
+  var last=-1e9,axis='';
+  window.addEventListener('wheel',function(e){
+    if(!armed)return;
+    var now=e.timeStamp;if(now-last>${SWIPE_GESTURE_IDLE_MS})axis='';last=now;
+    var dx=e.deltaX,dy=e.deltaY;
+    if(!axis){
+      if(e.ctrlKey)axis='own';
+      else if(dx===0&&dy===0)return;
+      else axis=Math.abs(dx)>Math.abs(dy)&&!scrolls(e,dx)?'x':'own';
+    }
+    if(axis!=='x'||e.ctrlKey)return;
+    var inv=typeof e.webkitDirectionInvertedFromDevice==='boolean'?e.webkitDirectionInvertedFromDevice:null;
+    parent.postMessage({type:'mc-frame-wheel',dx:dx,dy:dy,mode:e.deltaMode,t:performance.timeOrigin+e.timeStamp,inv:inv},'*');
+    if(sign(inv)*dx<0&&Math.abs(dx)>Math.abs(dy))e.preventDefault();
+  },{passive:false,capture:true});
+})();`
+
+/** What the host posts into a frame built with `aliveReply`, and what the
+ *  frame posts back. See FRAME_ALIVE_REPLY_BODY. */
+export const FRAME_PING_MESSAGE_TYPE = 'mc-frame-ping'
+export const FRAME_ALIVE_MESSAGE_TYPE = 'mc-frame-alive'
+
+/** Answers the host's ping, so the host can tell this document from whatever
+ * else the frame holds after the browser reloads it on its own. A sandbox-doc
+ * URL is single-use, so such a reload gets the gateway's 404, which has no
+ * script and cannot answer (see `useFrameAliveRecovery`). Replies only to the
+ * parent, and carries nothing but its type. */
+export const FRAME_ALIVE_REPLY_BODY = `(function(){
+  window.addEventListener('message',function(e){
+    var d=e.data;
+    if(e.source!==parent||!d||d.type!=='${FRAME_PING_MESSAGE_TYPE}')return;
+    try{parent.postMessage({type:'${FRAME_ALIVE_MESSAGE_TYPE}'},'*');}catch(_){}
+  });
+})();`
+
+/** A static page's links do nothing when clicked. Installed (with the nonce) ahead
+ * of the page, as capture-phase listeners on the window that the page has no
+ * script to undo, so a click cannot navigate the frame to a host carrying the
+ * page's text. A click or auxclick loses its default action when any node on its
+ * path is an `a` or `area` (HTML or SVG), whatever its `href`, since an SVG
+ * animation can change the href a click follows. Every other click keeps its
+ * default, so a `<details>` still opens. The path is the whole tree: a static
+ * page has no shadow root, since its declarative ones are dropped (see
+ * STATIC_PAGE_DROPPED) and it has no script to attach one. */
+const STATIC_LINK_GUARD_BODY = `(function(){function stop(e){` +
+  `var p=e.composedPath?e.composedPath():[];for(var i=0;i<p.length;i++){` +
+  `var l=p[i]&&p[i].localName;if(l==='a'||l==='area'){e.preventDefault();return;}}}` +
+  `window.addEventListener('click',stop,true);window.addEventListener('auxclick',stop,true);})();`
+
+/** Page markup that leaves the frame with no script and no click: a refresh
+ * `meta`, a `link` hint, and `noscript`, which the host parses with scripting
+ * off and the frame with scripting on, so its content is read twice. Plus a
+ * declarative shadow root, which the host's parsers keep as a `template` and the
+ * frame's attaches, so markup inside it is out of the host's reach. */
+const STATIC_PAGE_DROPPED = 'meta, link, noscript, template[shadowrootmode], template[shadowroot]'
+/** Rounds of parse, drop and re-serialize before the page is given up. */
+const STATIC_PAGE_SETTLE_ROUNDS = 3
+
+/** The finished document, parsed exactly as the frame will parse it, with every
+ * {@link STATIC_PAGE_DROPPED} element in the body removed until a parse finds
+ * none. Checked on the final string rather than on the fragment, because markup
+ * can re-parse into a different tree than the one first built. A page that has
+ * not settled after {@link STATIC_PAGE_SETTLE_ROUNDS} keeps only the host's own
+ * scripts: the check fails closed. */
+function settleStaticPage(serialized: string, nonce: string): string {
+  let out = serialized
+  for (let round = 0; round < STATIC_PAGE_SETTLE_ROUNDS; round++) {
+    const parsed = new DOMParser().parseFromString(out, 'text/html')
+    const found = Array.from(parsed.body.querySelectorAll(STATIC_PAGE_DROPPED))
+    if (found.length === 0) return out
+    for (const el of found) el.remove()
+    out = `<!DOCTYPE html>\n${parsed.documentElement.outerHTML}`
+  }
+  const parsed = new DOMParser().parseFromString(out, 'text/html')
+  if (parsed.body.querySelectorAll(STATIC_PAGE_DROPPED).length === 0) return out
+  for (const child of Array.from(parsed.body.childNodes)) {
+    const host = child.nodeName === 'SCRIPT' && (child as Element).getAttribute('nonce') === nonce
+    if (!host) child.remove()
+  }
+  return `<!DOCTYPE html>\n${parsed.documentElement.outerHTML}`
+}
+
 const EXTERNAL_LINK_TARGET_SHIM_BODY = `(function(){
   window.addEventListener('click', function(e){
     var path = typeof e.composedPath === 'function' ? e.composedPath() : null;
@@ -612,6 +579,222 @@ const EXTERNAL_LINK_TARGET_SHIM_BODY = `(function(){
     a.setAttribute('rel', 'noopener noreferrer');
   }, true);
 })();`
+
+/** Links leave the frame through the host, never through a popup of its own.
+ *
+ * Injected by `linkBridge` for the frames that hold agent-written pages (saved
+ * artifacts, library thumbnails, a teammate's shared artifact, chat widgets, a
+ * crewmate's Dashboard page).
+ * Those frames are `sandbox="allow-scripts"` with no popup grant, so a page
+ * cannot open a window itself; this hands the request to the host instead, as
+ * `{type: 'kirocrew-dashboard:open', url}` -- the message the crew pages already
+ * post. The host (`useFrameLinkBridge`) opens it only for a web URL and only right
+ * after a real click in this frame, once per click.
+ *
+ *   - A middle-click on a web link is handled the same way (it asks for a new
+ *     tab whatever the target). A middle or modified click is posted with
+ *     `tab: true`, so the host opens it in a new tab even when it names a page
+ *     of the dashboard, which a plain click opens in place.
+ *   - A click on a link that would open a window (`target="_blank"` or any other
+ *     target but `_self`) or that would navigate this frame to another site (a
+ *     bare absolute `http(s)` link) is cancelled here and, when its href is an
+ *     absolute `http(s)` URL, posted to the host. A window-opening link to a
+ *     root-relative dashboard path (`/chat?sid=...`) is posted as that path,
+ *     which the host resolves against its own origin. Fragment and relative links
+ *     with no target keep their in-frame behaviour; other schemes on a
+ *     window-opening link are cancelled and not posted.
+ *   - `window.open` is replaced by the same post and returns null, so a page
+ *     that opens from script reaches the host too.
+ *   - `data-action` anchors are the composer pre-fill buttons; their own handler
+ *     owns them, so they are skipped.
+ *   - Each click or key in the frame is reported as
+ *     `{type: 'kirocrew-dashboard:input'}`, so the host does not open a SIBLING
+ *     frame's request at once on that click (it offers its "Open <host>"
+ *     button instead).
+ *
+ * A link click is decided a task after dispatch, after every page handler, so a
+ * page that cancels it keeps that and nothing is posted. A plain click is left to
+ * the sandbox, which refuses the window it would open (a bare web link is made
+ * window-opening first, so it cannot navigate this frame away); a middle or
+ * modified click, which opens a tab even without `allow-popups`, is cancelled at
+ * once. Does nothing when the document has no parent (a downloaded
+ * copy opened as a file, a document opened top-level), where ordinary links work.
+ * A web link without a title gets its resolved URL as one on hover or focus, so
+ * the URL shows before a click. Not a security boundary on its own: any page
+ * script can post the same message, which is why the host checks the frame, the
+ * URL and the gesture before opening.
+ */
+const LINK_BRIDGE_SHIM_BODY = `(function(){
+  if (window.parent === window) return;
+  var T = 'kirocrew-dashboard:open';
+  var P = window.parent;
+  // Each click or key here is reported, so the host can tell that a live
+  // activation may be this frame's when a sibling frame asks to open a link.
+  function input(){ try { P.postMessage({ type: 'kirocrew-dashboard:input' }, '*'); } catch (_) {} }
+  ['keydown', 'mousedown', 'pointerdown', 'pointerup', 'touchend'].forEach(function(t){
+    window.addEventListener(t, input, { capture: true, passive: true });
+  });
+  // A protocol-relative link (//host/path) takes the scheme of this document's
+  // base, as the browser resolves it: the dashboard's for a srcdoc frame. Only that
+  // form is resolved; a relative path stays the frame's own navigation.
+  function scheme(){
+    try { var b = new URL(document.baseURI); if (b.protocol === 'http:' || b.protocol === 'https:') return b.protocol; } catch (_) {}
+    return 'https:';
+  }
+  function web(raw){
+    var s = String(raw).trim(), u;
+    if (s.slice(0, 2) === '//') s = scheme() + s;
+    try { u = new URL(s); } catch (_) { return null; }
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
+  }
+  // A root-relative dashboard path (/chat?sid=...), sent as written: the host
+  // resolves it against its own origin. Parsed against a placeholder origin and
+  // returned only while it stays there, so //host and /\\host (another origin) and any
+  // scheme are refused. Used only for a link that opens a window, never a bare one.
+  function path(raw){
+    var s = String(raw).trim(), u, o = 'https://kirocrew-path.invalid';
+    if (s.charAt(0) !== '/') return null;
+    try { u = new URL(s, o); } catch (_) { return null; }
+    // A dot segment can normalise to //host (/.//host), which the host would read
+    // as another origin, so a pathname starting // is refused too.
+    if (u.origin !== o || u.pathname.slice(0, 2) === '//') return null;
+    return u.pathname + u.search + u.hash;
+  }
+  // tab: the click asked for a new tab (middle or modified), so the host does not
+  // open a dashboard page in place for it.
+  function post(url, tab){
+    var m = { type: T, url: url };
+    if (tab) m.tab = true;
+    try { P.postMessage(m, '*'); } catch (_) {}
+  }
+  function ask(raw){
+    var url = web(raw);
+    if (url) post(url);
+  }
+  // An SVG link may carry its address as xlink:href instead of href.
+  var XLINK = 'http://www.w3.org/1999/xlink';
+  function hrefOf(n){
+    return n.getAttribute('href') || (typeof n.getAttributeNS === 'function' ? n.getAttributeNS(XLINK, 'href') : '') || '';
+  }
+  function linkOf(e){
+    // The composed path crosses shadow roots, so a link that wraps a custom
+    // element's shadow content is still found; closest() alone stops at the root.
+    var path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
+    for (var i = 0; i < path.length; i++) {
+      var n = path[i];
+      if (n && n.nodeType === 1 && (n.localName === 'a' || n.localName === 'area')
+        && (n.hasAttribute('href') || (typeof n.hasAttributeNS === 'function' && n.hasAttributeNS(XLINK, 'href')))) return n;
+    }
+    return null;
+  }
+  // What a link event would do here: null to leave it to the frame, else the
+  // link, the URL to post (null for a non-web scheme) and whether it is bare.
+  function planOf(e, middle){
+    var a = linkOf(e);
+    if (!a || (typeof a.closest === 'function' && a.closest('[data-action]'))) return null;
+    var target = (a.getAttribute('target') || '').trim().toLowerCase();
+    var url = web(hrefOf(a));
+    if (!middle && target === '_self') return null;
+    if (!middle && !target && !url) return null;
+    if (!url) url = path(hrefOf(a));
+    if (middle && !url) return null;
+    return { a: a, url: url, bare: !middle && !target };
+  }
+  // A link click is decided a task after dispatch, so every page handler, a
+  // window-level one included, has run: a page that cancels it (an in-page panel,
+  // onclick="return false") keeps that and nothing is posted. A plain click is not
+  // cancelled here: the window it would open is refused by the sandbox, and a bare
+  // web link is made window-opening first so it cannot navigate this frame away.
+  // A middle or modified click opens a tab even without allow-popups, so that one
+  // must be cancelled before its default runs: by a listener added to window now,
+  // during capture, which therefore runs after every bubbling window listener the
+  // page registered. The page has had its say by then in whatever form
+  // (preventDefault, return false, returnValue), and defaultPrevented reads all of
+  // them. A page that stops the click before window keeps its own handling, and
+  // nothing is posted.
+  function decide(e, p, now){
+    if (!now) {
+      setTimeout(function(){ if (!e.defaultPrevented && p.url) post(p.url); }, 0);
+      return;
+    }
+    window.addEventListener(e.type, function(ev){
+      if (ev !== e || e.defaultPrevented) return;
+      e.preventDefault();
+      if (p.url) post(p.url, true);
+    }, { once: true });
+  }
+  window.addEventListener('click', function(e){
+    var p = planOf(e, false);
+    if (!p) return;
+    if (p.bare) { p.a.setAttribute('target', '_blank'); p.a.setAttribute('rel', 'noopener noreferrer'); }
+    decide(e, p, e.ctrlKey || e.metaKey || e.shiftKey || e.altKey);
+  }, true);
+  // Hover shows where a link goes, as in a session: a web link without a title
+  // gets its resolved URL as one. Some hosts (the desktop app) show no status
+  // bar for a framed link, so the title is the only place the URL appears.
+  function titleLink(e){
+    var a = linkOf(e);
+    if (!a || a.hasAttribute('title')) return;
+    var url = web(hrefOf(a));
+    if (url) a.setAttribute('title', url);
+  }
+  window.addEventListener('mouseover', titleLink, true);
+  window.addEventListener('focusin', titleLink, true);
+  // A middle-click asks for a new tab whatever the target, which the frame cannot open.
+  window.addEventListener('auxclick', function(e){
+    if (e.button !== 1) return;
+    var p = planOf(e, true);
+    if (p) decide(e, p, true);
+  }, true);
+  // A plain assignment, not a locked property: a page script that declares its
+  // own top-level open (function or const) must still run. The sandbox already
+  // refuses a native popup, and the host checks every request.
+  try { window.open = function(u){ ask(u); return null; }; } catch (_) {}
+})();`
+
+/** The host half of the link bridge for a widget popped out into its own tab
+ * (`WidgetFrame`'s "Open in new tab"). That tab is a wrapper page the dashboard
+ * writes, holding the widget in an `AGENT_PAGE_SANDBOX` frame, so React and
+ * `useFrameLinkBridge` are not there to answer the frame's open message. This
+ * script is: the same checks (the message comes from the frame, the URL is an
+ * `http(s)` URL with no user name or password, a dashboard path resolving
+ * against the dashboard as `webUrlOf` resolves it, the person just clicked
+ * with the frame focused), then a `noopener,noreferrer` open, once per click,
+ * when the click is tied to the frame: focus came into it from the tab, and no
+ * click or key in the tab itself (a Tab into the frame) is still live. Otherwise
+ * it shows the same "Open <host>" button as the dashboard (`FrameLinkChip`),
+ * whose click is the person's own in the tab.
+ *
+ * The script is a fixed file (lib/popoutLinkBridge.js) the tab loads from the
+ * dashboard's origin, so the tab carries no inline script. Its *label* (in
+ * which `%HOST%` stands for the link's host) and the dashboard's *origin* and
+ * *base* ride on the element as `data-` attributes. No widget content. */
+export function appendPopoutLinkBridge(doc: Document, label: string, origin: string = window.location.origin, base: string = frameDocumentBase()): void {
+  const script = doc.createElement('script')
+  // Absolute: a blob: page cannot resolve a path against its own URL.
+  script.setAttribute('src', new URL(POPOUT_LINK_BRIDGE_URL, document.baseURI).href)
+  script.setAttribute('data-popout-link-bridge', '')
+  script.setAttribute('data-label', label)
+  script.setAttribute('data-origin', origin)
+  script.setAttribute('data-base', base)
+  script.setAttribute('data-activation-ms', String(ACTIVATION_LIFESPAN_MS))
+  doc.body.appendChild(script)
+}
+
+/** The popped-out widget tab's frame loader: a fixed file the tab loads from
+ * the dashboard's origin (lib/popoutFrameLoader.js), which tells the dashboard
+ * the tab is ready and loads the minted URL it answers with into the tab's
+ * widget frame. *origin* is the origin that URL must be on; *severOpener* makes
+ * the tab drop `window.opener` before the widget loads. No widget content. */
+export function appendPopoutFrameLoader(doc: Document, { severOpener = false, origin = window.location.origin }: { severOpener?: boolean; origin?: string } = {}): void {
+  const script = doc.createElement('script')
+  // Absolute: a blob: page cannot resolve a path against its own URL.
+  script.setAttribute('src', new URL(POPOUT_FRAME_LOADER_URL, document.baseURI).href)
+  script.setAttribute('data-popout-frame-loader', '')
+  script.setAttribute('data-origin', origin)
+  if (severOpener) script.setAttribute('data-sever-opener', '')
+  doc.body.appendChild(script)
+}
 
 /** In-iframe comment bridge. Vanilla JS string — no LLM/user
  * interpolation (no `${}`), set via textContent and re-parsed by the iframe.
@@ -1001,11 +1184,25 @@ export function resolveWidgetTheme(
   return { themeVars, mode }
 }
 
+/** Common "surface" names no theme defines, pointed at the injected names they
+ * mean. A widget reaching for `var(--surface, #1e1e1e)` otherwise always gets
+ * its dark literal, which is unreadable under a light theme. Each alias is a
+ * `var()` reference, so it follows the theme (and the light-canvas fallback),
+ * and when its target is missing the widget's own fallback still applies. */
+const THEME_VAR_ALIASES: Readonly<Record<string, (typeof THEME_VAR_NAMES)[number]>> = {
+  '--surface': '--card',
+  '--surface-secondary': '--bg-elevated',
+}
+
 function buildThemeCss(vars: Record<string, string>, mode: 'dark' | 'light'): string {
-  const rootBody = Object.entries(vars).map(([k, v]) => `${k}:${v}`).join(';')
+  const declarations = Object.entries(vars).map(([k, v]) => `${k}:${v}`)
   // No readable vars means no theme to apply, and inventing one is worse than
   // the browser's own defaults — a guard pins that this path emits no `:root`.
-  if (!rootBody) return ''
+  if (!declarations.length) return ''
+  for (const [alias, target] of Object.entries(THEME_VAR_ALIASES)) {
+    if (!(alias in vars)) declarations.push(`${alias}:var(${target})`)
+  }
+  const rootBody = declarations.join(';')
   return (
     `:root{${rootBody};color-scheme:${mode}}` +
     // On the root element as well as the body: background propagates from html
@@ -1028,10 +1225,9 @@ function buildThemeCss(vars: Record<string, string>, mode: 'dark' | 'light'): st
  *
  * NOT a requirement of adopting untrusted HTML — the opposite. Adopting via
  * createContextualFragment leaves scripts inert, and calling this is an explicit
- * decision to make them live. The Meetings sketch frame used to call it and
- * deliberately does NOT any more: model script in that frame was a BLOCKING
- * DNS-prefetch exfiltration channel, and it strips scripts instead (see
- * apps/meetings/lib/sketchSrcdoc.ts). Do not "restore" that call. */
+ * decision to make them live. A frame that draws model markup without needing its
+ * script strips the scripts instead, as the Meetings app's sketch frame does: model
+ * script there is a BLOCKING DNS-prefetch exfiltration channel. */
 /**
  * The live values of `THEME_VAR_NAMES`, read off the document root.
  *
@@ -1068,6 +1264,13 @@ export function recloneScripts(root: ParentNode, doc: Document): void {
   }
 }
 
+/** 128 random bits as hex: a CSP nonce, so attribute-safe as written. */
+function mintScriptNonce(): string {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
 interface BuildSrcdocOptions {
   html: string
   themeVars: Record<string, string>
@@ -1091,6 +1294,13 @@ interface BuildSrcdocOptions {
    * `connect-src 'none'` does not close. Off by default, so no widget surface
    * changes. */
   offlineScripts?: boolean
+  /** Let the page's own scripts run. On by default. Set false by a crewmate's
+   * report: the document CSP then admits only the host's scripts, each carrying a
+   * nonce minted for this document, so a page script, inline handler or
+   * `javascript:` URL never runs while the height reporter and comment bridge do.
+   * The page's links are inert and its refresh `meta`, `link` and `noscript` are
+   * dropped (see settleStaticPage), so nothing moves the frame without a script. */
+  pageScripts?: boolean
   /** Localized label for that indicator. Required when `showLoadingOverlay` is
    * set — the iframe cannot reach the parent's i18n catalog, so an untranslated
    * default here would visibly flip to English mid-load in every non-English
@@ -1102,10 +1312,41 @@ interface BuildSrcdocOptions {
    * `allow-popups`: there a `_blank` link is a blocked popup (a dead click),
    * so in-frame navigation must be left alone. */
   rewriteBareLinks?: boolean
+  /** Hand links and `window.open` to the host's link bridge (see
+   * LINK_BRIDGE_SHIM_BODY) instead of opening them in the frame. Set by every
+   * host that frames an agent-written page with `AGENT_PAGE_SANDBOX` and renders
+   * `useFrameLinkBridge`. Replaces `rewriteBareLinks` when set. Off by default,
+   * so a downloaded or exported copy keeps ordinary links. */
+  linkBridge?: boolean
   /** Report the frame's touches to the parent (see FRAME_TOUCH_RELAY_BODY), for
    * a host whose drawer gesture must be able to start over the frame. Off by
    * default: nothing else listens for them. */
   relayTouches?: boolean
+  /** Report the frame's unowned horizontal wheel runs to the parent (see
+   * FRAME_WHEEL_RELAY_BODY), for a host whose desktop trackpad swipe must be
+   * able to run over the frame. Off by default. */
+  relayWheel?: boolean
+  /** Answer the host's ping (see FRAME_ALIVE_REPLY_BODY), for a host that
+   * re-mints a frame whose document stopped answering. Off by default. */
+  aliveReply?: boolean
+  /** The Tailwind runtime's own text, written inline instead of the same-origin
+   *  `<script src>`, for a document opened away from the dashboard (a saved file).
+   *  Unset by default, so no rendered surface changes. */
+  inlineRuntime?: string
+}
+
+/** *js* with every casing of `</script` written `<\/script`, so it cannot end the
+ *  inline element it is serialized into. A plain scan, not a pattern. */
+export function escapeScriptClose(js: string): string {
+  const close = '</script'
+  const lower = js.toLowerCase()
+  let out = ''
+  let from = 0
+  for (let at = lower.indexOf(close); at !== -1; at = lower.indexOf(close, at + close.length)) {
+    out += js.slice(from, at) + '<\\/' + js.slice(at + 2, at + close.length)
+    from = at + close.length
+  }
+  return out + js.slice(from)
 }
 
 /** Build the srcdoc HTML for a sandboxed widget iframe. The LLM `html`
@@ -1121,12 +1362,17 @@ export function buildSrcdoc({
   showLoadingOverlay = false,
   loadingLabel = '',
   rewriteBareLinks = true,
+  linkBridge = false,
   offlineScripts = false,
+  pageScripts = true,
   relayTouches = false,
+  relayWheel = false,
+  aliveReply = false,
+  inlineRuntime,
 }: BuildSrcdocOptions): string {
   // A widget hardcoded for a light canvas renders on a light canvas even when
   // the dashboard is dark -- see resolveWidgetTheme. Resolved once here so the
-  // DOM and SSR paths, the :root vars, color-scheme and the body class agree.
+  // DOM and SSR paths, the :root vars, color-scheme and the body's mode attribute agree.
   const { themeVars, mode } = resolveWidgetTheme(html, requestedThemeVars, requestedMode)
 
   // SSR / unit-test fallback: when there's no DOM (Node.js, vitest before
@@ -1162,10 +1408,20 @@ export function buildSrcdoc({
   // path returns above), so location.origin is always defined.
   const scriptOrigin = window.location.origin
 
+  // Minted per document and never derived from the page, so a page cannot carry it.
+  const nonce = pageScripts ? '' : mintScriptNonce()
+  const hostScript = (): HTMLScriptElement => {
+    const script = doc.createElement('script')
+    if (nonce) script.setAttribute('nonce', nonce)
+    return script
+  }
+
   // <meta CSP>
   const csp = doc.createElement('meta')
   csp.setAttribute('http-equiv', 'Content-Security-Policy')
-  csp.setAttribute('content', cspFor(scriptOrigin, offlineScripts))
+  csp.setAttribute('content', nonce
+    ? withScriptNonce(cspFor(scriptOrigin, offlineScripts), nonce)
+    : cspFor(scriptOrigin, offlineScripts))
   head.appendChild(csp)
 
   // Tailwind v4 dark-mode directives (compiled by the runtime on load). Placed
@@ -1198,10 +1454,19 @@ export function buildSrcdoc({
   // environments that lack a running dev server. Using a non-fetching placeholder
   // avoids the network dial entirely — the iframe's browser loads the script from
   // the serialized HTML string, never from a live DOM node in our process.
-  const tailwindPlaceholder = doc.createElement('meta')
-  tailwindPlaceholder.setAttribute('name', 'x-script-placeholder')
-  tailwindPlaceholder.setAttribute('data-src', scriptOrigin + TAILWIND_RUNTIME_PATH)
-  head.appendChild(tailwindPlaceholder)
+  if (inlineRuntime !== undefined) {
+    // A document that will be opened away from the dashboard (a saved file) cannot
+    // load the runtime by URL, so the caller hands in its text and it is written
+    // here, in the same place and under the same nonce as the script it replaces.
+    const runtime = hostScript()
+    runtime.textContent = escapeScriptClose(inlineRuntime)
+    head.appendChild(runtime)
+  } else {
+    const tailwindPlaceholder = doc.createElement('meta')
+    tailwindPlaceholder.setAttribute('name', 'x-script-placeholder')
+    tailwindPlaceholder.setAttribute('data-src', scriptOrigin + TAILWIND_RUNTIME_PATH)
+    head.appendChild(tailwindPlaceholder)
+  }
 
   // Loading overlay: shown while Tailwind JIT compiles, hidden once ready or
   // after a timeout. Only injected when showLoadingOverlay is set.
@@ -1231,14 +1496,15 @@ export function buildSrcdoc({
     head.appendChild(overlayStyle)
   }
 
-  // <body class="dark|light">
-  body.className = mode
+  // <body data-mode="dark|light">, the attribute the dark variant above reads. The
+  // body gets no class: see FRAME_MODE_ATTRIBUTE.
+  body.setAttribute(FRAME_MODE_ATTRIBUTE, mode)
 
   // Clipboard write-fallback shim. Installed BEFORE the LLM html below so an
   // on-load attempt sees the wrapper too; without user activation its fallback
   // still fails rather than gaining an ambient clipboard-write path.
   // textContent assignment only — no LLM/user content interpolated.
-  const clipboardShim = doc.createElement('script')
+  const clipboardShim = hostScript()
   clipboardShim.textContent = CLIPBOARD_FALLBACK_SHIM_BODY
   body.appendChild(clipboardShim)
 
@@ -1247,18 +1513,42 @@ export function buildSrcdoc({
   // capture-phase listener is registered ahead of any widget-authored one.
   // Skipped for hosts whose sandbox withholds popups, where the rewrite would
   // be a dead click. textContent assignment only.
-  if (rewriteBareLinks) {
-    const linkTargetShim = doc.createElement('script')
+  if (linkBridge) {
+    // The frame grants no popups: links and window.open go to the host's
+    // link bridge (see LINK_BRIDGE_SHIM_BODY). textContent assignment only.
+    const linkBridgeShim = hostScript()
+    linkBridgeShim.textContent = LINK_BRIDGE_SHIM_BODY
+    body.appendChild(linkBridgeShim)
+  } else if (rewriteBareLinks) {
+    const linkTargetShim = hostScript()
     linkTargetShim.textContent = EXTERNAL_LINK_TARGET_SHIM_BODY
     body.appendChild(linkTargetShim)
+  }
+
+  // A static page's links are inert (see STATIC_LINK_GUARD_BODY), registered
+  // ahead of the page. textContent assignment only.
+  if (nonce) {
+    const linkGuard = hostScript()
+    linkGuard.textContent = STATIC_LINK_GUARD_BODY
+    body.appendChild(linkGuard)
   }
 
   // Touch relay (see FRAME_TOUCH_RELAY_BODY), ahead of the LLM html so its
   // capture-phase listeners are registered first. textContent assignment only.
   if (relayTouches) {
-    const touchRelay = doc.createElement('script')
+    const touchRelay = hostScript()
     touchRelay.textContent = FRAME_TOUCH_RELAY_BODY
     body.appendChild(touchRelay)
+  }
+  if (relayWheel) {
+    const wheelRelay = hostScript()
+    wheelRelay.textContent = FRAME_WHEEL_RELAY_BODY
+    body.appendChild(wheelRelay)
+  }
+  if (aliveReply) {
+    const reply = hostScript()
+    reply.textContent = FRAME_ALIVE_REPLY_BODY
+    body.appendChild(reply)
   }
 
   // Parse LLM html into a document fragment via the typed DOM API. The
@@ -1288,7 +1578,7 @@ export function buildSrcdoc({
     overlay.appendChild(doc.createTextNode(loadingLabel))
     body.insertBefore(overlay, body.firstChild)
 
-    const revealScript = doc.createElement('script')
+    const revealScript = hostScript()
     revealScript.textContent = `(function(){
       var el=document.getElementById('mc-tw-loading');
       if(!el)return;
@@ -1317,14 +1607,19 @@ export function buildSrcdoc({
 
   // Height reporter (optional). textContent assignment, not template-literal.
   if (includeHeightReporter) {
-    const reporter = doc.createElement('script')
+    const reporter = hostScript()
     reporter.textContent = HEIGHT_REPORTER_BODY
     body.appendChild(reporter)
+    // A self-sized frame cannot scroll to its own fragment links; this asks the
+    // host to (lib/widgetFragmentScroll.ts).
+    const fragmentScroll = hostScript()
+    fragmentScroll.textContent = FRAGMENT_SCROLL_BODY
+    body.appendChild(fragmentScroll)
   }
 
   // Unsafe-centering guard: keeps the top of flex/grid-centered artifact
   // bodies reachable when the content overflows the iframe viewport.
-  const safeCenter = doc.createElement('script')
+  const safeCenter = hostScript()
   safeCenter.textContent = SAFE_CENTER_GUARD_BODY
   body.appendChild(safeCenter)
 
@@ -1334,7 +1629,7 @@ export function buildSrcdoc({
     const hlStyle = doc.createElement('style')
     hlStyle.textContent = COMMENT_HIGHLIGHT_CSS
     head.appendChild(hlStyle)
-    const bridge = doc.createElement('script')
+    const bridge = hostScript()
     bridge.textContent = COMMENT_BRIDGE_BODY
     body.appendChild(bridge)
   }
@@ -1368,10 +1663,16 @@ export function buildSrcdoc({
   //     body script executes, so only the element's own handler is free of
   //     that ordering hazard. Static trusted string — no LLM content.
   const serialized = `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`
-  return serialized.replace(
+  const finished = serialized.replace(
     /<meta name="x-script-placeholder" data-src="([^"]*)">/,
-    (_match, src) => `<script src="${src}" crossorigin="anonymous" onerror="${TW_ERROR_INLINE_HANDLER}"></script>`,
+    // With a nonce the inline `onerror` would be refused, so the tag drops it; the
+    // overlay's hang backstop still uncovers the page.
+    (_match, src) => nonce
+      ? `<script src="${src}" crossorigin="anonymous" nonce="${nonce}"></script>`
+      : `<script src="${src}" crossorigin="anonymous" onerror="${TW_ERROR_INLINE_HANDLER}"></script>`,
   )
+  // A static page also loses what navigates the frame without a script.
+  return nonce ? settleStaticPage(finished, nonce) : finished
 }
 
 /** SSR fallback for environments without a DOM. Used only by unit tests
@@ -1402,7 +1703,7 @@ function buildSrcdocSSR({ html, themeVars, mode, includeHeightReporter }: BuildS
     // document unthemed — and painted white — until the script lands.
     `<style>${styleCss}</style>` +
     `<script src="${TAILWIND_RUNTIME_PATH}" crossorigin="anonymous" onerror="${TW_ERROR_INLINE_HANDLER}"><\/script>` +
-    `</head><body class="${mode}">` +
+    `</head><body ${FRAME_MODE_ATTRIBUTE}="${mode}">` +
     `<!-- SSR fallback: LLM body omitted -->` +
     // NO clipboard shim here. This SSR builder is unreachable in production
     // (buildSrcdoc only enters it when there is no DOM — i.e. pre-jsdom unit

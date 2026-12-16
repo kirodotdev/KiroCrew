@@ -1,7 +1,8 @@
-import { ClipboardList, Anchor, Heart, Bot, Lock, GitBranch, Bell, Clock, BookOpen, Terminal } from 'lucide-react'
+import { ClipboardList, Anchor, Heart, Bot, Lock, GitBranch, Bell, Clock, BookOpen, Terminal, ArrowUpCircle } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { i18nT } from '../../i18n/t'
+import type { Notification } from '../../types'
 // Aliased: this module exports its own `fmtTime`/`fmtFull` wrappers that add the
 // unknown-date fallback on top of these.
 import { fmtTime as fmtClockTime, fmtDateTime, fmtDateFields, fmtRelative as fmtRelativeLocalized } from '../../i18n/format'
@@ -82,8 +83,14 @@ export const KIND_META: Record<string, { icon: ReactNode; color: string; label: 
   taskrunner: { icon: <ClipboardList className="lucide-inline" />, color: 'bg-accent/15 text-accent',  get label() { return i18nT('components.notifications.notifMeta.kind_task_runner') }, borderColor: 'border-l-accent' },
   skills:     { icon: <BookOpen className="lucide-inline" />, color: 'bg-warn/15 text-warn-text',      get label() { return i18nT('components.notifications.notifMeta.kind_skills') },       borderColor: 'border-l-warn' },
   terminal:   { icon: <Terminal className="lucide-inline" />, color: 'bg-warn/15 text-warn-text',      get label() { return i18nT('components.notifications.notifMeta.kind_terminal') },     borderColor: 'border-l-warn' },
+  // Both the gateway's own "a new Kiro Crew is out" notices and an installed
+  // app's "a new version is published" ones carry this kind, so the label is
+  // the generic noun rather than either source's wording. Informational tint:
+  // nothing is blocked and whatever is running keeps working on the version it
+  // has.
+  update:     { icon: <ArrowUpCircle className="lucide-inline" />, color: 'bg-info/15 text-info-text',      get label() { return i18nT('components.notifications.notifMeta.kind_update') },       borderColor: 'border-l-info' },
 }
-export const DEFAULT_META = { icon: <Bell className="lucide-inline" />, color: 'bg-muted/15 text-muted', get label() { return i18nT('components.notifications.notifMeta.kind_notification') }, borderColor: 'border-l-muted' }
+export const DEFAULT_META = { icon: <Bell className="lucide-inline" />, color: 'bg-bg-hover text-muted', get label() { return i18nT('components.notifications.notifMeta.kind_notification') }, borderColor: 'border-l-muted' }
 
 /** RFC Phase 3 priority tiers -- visual treatment per level (mockup 3):
  *  critical pops with a danger edge + marker, passive dims, default is
@@ -94,6 +101,197 @@ export type Priority = (typeof PRIORITIES)[number]
 
 export function notePriority(n: { priority?: string }): Priority {
   return n.priority === 'critical' || n.priority === 'passive' ? n.priority : 'default'
+}
+
+/** Catalog copy for the notes the gateway writes itself, by the `i18n.id` it
+ *  stamps on them, so the bell reads in the dashboard's language. The note keeps
+ *  its English `title`/`body` for every reader with no catalog, and an id these
+ *  maps do not hold falls back to them. */
+const SYSTEM_NOTE_TITLE_KEY = {
+  bot_limits_held: 'components.notifications.systemNote.bot_limits_held_title',
+  turn_limit: 'components.notifications.systemNote.turn_limit_title',
+  default_model_applied: 'components.notifications.systemNote.default_model_applied_title',
+  default_model_failed: 'components.notifications.systemNote.default_model_failed_title',
+  chat_stopped_signed_out: 'components.notifications.systemNote.chat_stopped_title',
+  chat_stopped_error: 'components.notifications.systemNote.chat_stopped_title',
+  chat_stopped_connection_dropped: 'components.notifications.systemNote.chat_stopped_title',
+  chat_stopped_agent_restarting: 'components.notifications.systemNote.chat_stopped_title',
+  chat_stopped_unrecovered: 'components.notifications.systemNote.chat_stopped_title',
+  chat_stopped_busy: 'components.notifications.systemNote.chat_stopped_title',
+  chat_stopped_refused: 'components.notifications.systemNote.chat_stopped_title',
+  chat_stopped_stalled: 'components.notifications.systemNote.chat_stopped_title',
+  folder_agent_label: 'components.notifications.systemNote.folder_agent_label_title',
+  folder_agent_key: 'components.notifications.systemNote.folder_agent_key_title',
+  repeated_failures: 'components.notifications.systemNote.repeated_failures_title',
+  mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_title',
+  app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_title',
+  moved_to_history_startup: 'components.notifications.systemNote.moved_to_history_title',
+  moved_to_history_idle: 'components.notifications.systemNote.moved_to_history_title',
+  relay_crew_added: 'components.notifications.systemNote.relay_crew_added_title',
+  relay_crews_available: 'components.notifications.systemNote.relay_crews_available_title',
+  crew_mode_chats_not_moved: 'components.notifications.systemNote.crew_mode_chats_not_moved_title',
+  crew_mode_agent_unusable: 'components.notifications.systemNote.crew_mode_agent_unusable_title',
+  heartbeat_result: 'components.notifications.systemNote.heartbeat_result_title',
+  knowledge_reset: 'components.notifications.systemNote.knowledge_reset_title',
+  skill_set_aside: 'components.notifications.systemNote.skill_set_aside_title',
+  kas_telemetry_unconfirmed: 'components.notifications.systemNote.kas_telemetry_unconfirmed_title',
+  kiro_cli_on_kas: 'components.notifications.systemNote.kiro_cli_on_kas_title',
+  bots_follow_settings_harness: 'components.notifications.systemNote.bots_follow_settings_harness_title',
+  terminal_exited_code: 'components.notifications.systemNote.terminal_exited_title',
+  terminal_exited_signal: 'components.notifications.systemNote.terminal_exited_title',
+  terminal_exited_signal_number: 'components.notifications.systemNote.terminal_exited_title',
+  trust_kept_after_restart: 'components.notifications.systemNote.trust_kept_after_restart_title',
+  reads_kept_after_restart: 'components.notifications.systemNote.reads_kept_after_restart_title',
+  trust_turned_off_by_restart: 'components.notifications.systemNote.trust_turned_off_by_restart_title',
+  reads_turned_off_by_restart: 'components.notifications.systemNote.reads_turned_off_by_restart_title',
+  auto_approve_kept_until_stop: 'components.notifications.systemNote.auto_approve_kept_title',
+  auto_approve_kept_timed: 'components.notifications.systemNote.auto_approve_kept_title',
+  auto_approve_dropped_hours: 'components.notifications.systemNote.auto_approve_dropped_title',
+  auto_approve_dropped_minutes: 'components.notifications.systemNote.auto_approve_dropped_title',
+  auto_approve_expired_unattended: 'components.notifications.systemNote.auto_approve_expired_unattended_title',
+  auto_approve_expired_unattended_policy: 'components.notifications.systemNote.auto_approve_expired_unattended_title',
+  resource_wake_budget_paused: 'components.notifications.systemNote.resource_wake_budget_paused_title',
+  overnight_update_not_installed: 'components.notifications.systemNote.overnight_update_not_installed_title',
+  slack_reply_not_delivered: 'components.notifications.systemNote.slack_reply_not_delivered_title',
+  slack_approval_not_posted: 'components.notifications.systemNote.slack_approval_not_posted_title',
+  slack_thread_not_tidied: 'components.notifications.systemNote.slack_thread_not_tidied_title',
+  slack_undelivered_text_named: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_text_dm: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_text_channel: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_voice_memo_named: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_voice_memo_dm: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_voice_memo_channel: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_attachment_named: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_attachment_dm: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_attachment_channel: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_message_named: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_message_dm: 'components.notifications.systemNote.slack_undelivered_title',
+  slack_undelivered_message_channel: 'components.notifications.systemNote.slack_undelivered_title',
+  cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_title',
+  cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_title',
+} as const
+type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
+/** A heartbeat note's body is the user's task and the agent's result, so only
+ *  its title is copy and its body shows as stored. */
+const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, string> = {
+  bot_limits_held: 'components.notifications.systemNote.bot_limits_held_body',
+  turn_limit: 'components.notifications.systemNote.turn_limit_body',
+  default_model_applied: 'components.notifications.systemNote.default_model_applied_body',
+  default_model_failed: 'components.notifications.systemNote.default_model_failed_body',
+  chat_stopped_signed_out: 'components.notifications.systemNote.chat_stopped_signed_out_body',
+  chat_stopped_error: 'components.notifications.systemNote.chat_stopped_error_body',
+  chat_stopped_connection_dropped: 'components.notifications.systemNote.chat_stopped_connection_dropped_body',
+  chat_stopped_agent_restarting: 'components.notifications.systemNote.chat_stopped_agent_restarting_body',
+  chat_stopped_unrecovered: 'components.notifications.systemNote.chat_stopped_unrecovered_body',
+  chat_stopped_busy: 'components.notifications.systemNote.chat_stopped_busy_body',
+  chat_stopped_refused: 'components.notifications.systemNote.chat_stopped_refused_body',
+  chat_stopped_stalled: 'components.notifications.systemNote.chat_stopped_stalled_body',
+  folder_agent_label: 'components.notifications.systemNote.folder_agent_label_body',
+  folder_agent_key: 'components.notifications.systemNote.folder_agent_key_body',
+  repeated_failures: 'components.notifications.systemNote.repeated_failures_body',
+  mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_body',
+  app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_body',
+  moved_to_history_startup: 'components.notifications.systemNote.moved_to_history_startup_body',
+  moved_to_history_idle: 'components.notifications.systemNote.moved_to_history_idle_body',
+  relay_crew_added: 'components.notifications.systemNote.relay_crew_added_body',
+  relay_crews_available: 'components.notifications.systemNote.relay_crews_available_body',
+  crew_mode_chats_not_moved: 'components.notifications.systemNote.crew_mode_chats_not_moved_body',
+  crew_mode_agent_unusable: 'components.notifications.systemNote.crew_mode_agent_unusable_body',
+  knowledge_reset: 'components.notifications.systemNote.knowledge_reset_body',
+  skill_set_aside: 'components.notifications.systemNote.skill_set_aside_body',
+  kas_telemetry_unconfirmed: 'components.notifications.systemNote.kas_telemetry_unconfirmed_body',
+  kiro_cli_on_kas: 'components.notifications.systemNote.kiro_cli_on_kas_body',
+  bots_follow_settings_harness: 'components.notifications.systemNote.bots_follow_settings_harness_body',
+  terminal_exited_code: 'components.notifications.systemNote.terminal_exited_code_body',
+  terminal_exited_signal: 'components.notifications.systemNote.terminal_exited_signal_body',
+  terminal_exited_signal_number: 'components.notifications.systemNote.terminal_exited_signal_number_body',
+  trust_kept_after_restart: 'components.notifications.systemNote.trust_kept_after_restart_body',
+  reads_kept_after_restart: 'components.notifications.systemNote.reads_kept_after_restart_body',
+  trust_turned_off_by_restart: 'components.notifications.systemNote.trust_turned_off_by_restart_body',
+  reads_turned_off_by_restart: 'components.notifications.systemNote.reads_turned_off_by_restart_body',
+  auto_approve_kept_until_stop: 'components.notifications.systemNote.auto_approve_kept_until_stop_body',
+  auto_approve_kept_timed: 'components.notifications.systemNote.auto_approve_kept_timed_body',
+  auto_approve_dropped_hours: 'components.notifications.systemNote.auto_approve_dropped_hours_body',
+  auto_approve_dropped_minutes: 'components.notifications.systemNote.auto_approve_dropped_minutes_body',
+  auto_approve_expired_unattended: 'components.notifications.systemNote.auto_approve_expired_unattended_body',
+  auto_approve_expired_unattended_policy: 'components.notifications.systemNote.auto_approve_expired_unattended_policy_body',
+  resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
+  overnight_update_not_installed: 'components.notifications.systemNote.overnight_update_not_installed_body',
+  slack_reply_not_delivered: 'components.notifications.systemNote.slack_reply_not_delivered_body',
+  slack_approval_not_posted: 'components.notifications.systemNote.slack_approval_not_posted_body',
+  slack_thread_not_tidied: 'components.notifications.systemNote.slack_thread_not_tidied_body',
+  slack_undelivered_text_named: 'components.notifications.systemNote.slack_undelivered_text_named_body',
+  slack_undelivered_text_dm: 'components.notifications.systemNote.slack_undelivered_text_dm_body',
+  slack_undelivered_text_channel: 'components.notifications.systemNote.slack_undelivered_text_channel_body',
+  slack_undelivered_voice_memo_named: 'components.notifications.systemNote.slack_undelivered_voice_memo_named_body',
+  slack_undelivered_voice_memo_dm: 'components.notifications.systemNote.slack_undelivered_voice_memo_dm_body',
+  slack_undelivered_voice_memo_channel: 'components.notifications.systemNote.slack_undelivered_voice_memo_channel_body',
+  slack_undelivered_attachment_named: 'components.notifications.systemNote.slack_undelivered_attachment_named_body',
+  slack_undelivered_attachment_dm: 'components.notifications.systemNote.slack_undelivered_attachment_dm_body',
+  slack_undelivered_attachment_channel: 'components.notifications.systemNote.slack_undelivered_attachment_channel_body',
+  slack_undelivered_message_named: 'components.notifications.systemNote.slack_undelivered_message_named_body',
+  slack_undelivered_message_dm: 'components.notifications.systemNote.slack_undelivered_message_dm_body',
+  slack_undelivered_message_channel: 'components.notifications.systemNote.slack_undelivered_message_channel_body',
+  cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_offer_body',
+  cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_body',
+}
+
+/** The note's title and body, in the dashboard's language when the gateway
+ *  named its copy, else as stored. */
+/** A refusal note that says what its rule guards against reads that line too. */
+const DENY_ABOUT_BODY_KEY = {
+  cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_offer_body_about',
+  cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_body_about',
+} as const
+
+export function noteText(n: Notification): { title: string; body: string } {
+  const id = n.i18n?.id
+  if (typeof id !== 'string' || !Object.hasOwn(SYSTEM_NOTE_TITLE_KEY, id)) return { title: n.title, body: n.body }
+  const copy = id as SystemNoteId
+  // A persisted row is untrusted: only its string and number params fill placeholders.
+  const raw = n.i18n?.params
+  const params = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? Object.fromEntries(Object.entries(raw).filter(([, v]) => typeof v === 'string' || typeof v === 'number'))
+    : undefined
+  const title = i18nT(SYSTEM_NOTE_TITLE_KEY[copy], params)
+  if (copy === 'heartbeat_result') return { title, body: n.body }
+  // A refusal note that says what its rule guards against reads that line too.
+  const aboutKey = Object.hasOwn(DENY_ABOUT_BODY_KEY, copy) ? DENY_ABOUT_BODY_KEY[copy as keyof typeof DENY_ABOUT_BODY_KEY] : undefined
+  if (aboutKey && typeof params?.about === 'string' && params.about) return { title, body: i18nT(aboutKey, params) }
+  return { title, body: i18nT(SYSTEM_NOTE_BODY_KEY[copy], params) }
+}
+
+/** The label of the button that follows a note's `url`, for a gateway note
+ *  whose link opens one named place. Any other note's button reads "Open". */
+const SYSTEM_NOTE_LINK_KEY: Partial<Record<SystemNoteId, string>> = {
+  mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_link',
+  app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_link',
+}
+
+export function noteLinkLabel(n: Notification): string {
+  const id = n.i18n?.id
+  const key = typeof id === 'string' && Object.hasOwn(SYSTEM_NOTE_LINK_KEY, id) ? SYSTEM_NOTE_LINK_KEY[id as SystemNoteId] : undefined
+  return i18nT(key ?? 'components.notifications.notificationDetailPanel.open')
+}
+
+/** The catalog labels of a gateway note's own actions, by action id. */
+const SYSTEM_NOTE_ACTION_KEY: Record<string, string> = {
+  open: 'components.notifications.notificationDetailPanel.open',
+  deny_review: 'components.notifications.systemNote.cron_deny_review_action',
+  // Names the rule it allows for good, from the note's own params.
+}
+
+/** An action button's label: a gateway note's own actions (`open`, and a refused
+ *  cron run's two allow actions) read in the dashboard's language, like
+ *  `noteLinkLabel`; every other action keeps the label its producer sent. */
+export function noteActionLabel(n: Notification, a: { id: string; label: string }): string {
+  const id = n.i18n?.id
+  if (Object.hasOwn(SYSTEM_NOTE_ACTION_KEY, a.id) && typeof id === 'string' && Object.hasOwn(SYSTEM_NOTE_TITLE_KEY, id)) {
+    // A persisted row is untrusted: only a string rule fills the placeholder.
+    const rule = n.i18n?.params && typeof n.i18n.params === 'object' ? (n.i18n.params as Record<string, unknown>).rule : undefined
+    return i18nT(SYSTEM_NOTE_ACTION_KEY[a.id], typeof rule === 'string' ? { rule } : undefined)
+  }
+  return a.label
 }
 
 /** RFC Phase 4 security: deep-links must be dashboard-internal routes only.
@@ -119,12 +317,14 @@ export function fmtFull(ts: string | number): string {
 /** Markdown → plain-text excerpt: images keep their alt text, links
  *  their label. Paired formatting delimiters are unwrapped; code contents and
  *  unpaired markers remain literal. Prose paragraphs are joined with a visible
- *  separator. Shared by notification previews and the transcript turn minimap. */
+ *  separator. Shared by notification previews, the transcript turn minimap,
+ *  and the desktop agent's caption under its mark. */
 export function stripMd(text: string): string {
   // A body arrives from persisted rows and the API, so the type is a hope,
   // not a guarantee: a legacy or corrupted row can carry a truthy non-string.
-  // Three consumers call this (OS banner, feed excerpt, minimap); guarding
-  // here keeps a bad row from throwing past any of them.
+  // Four consumers call this (OS banner, feed excerpt, minimap, the desktop
+  // agent's caption); guarding here keeps a bad row from throwing past any of
+  // them.
   if (typeof text !== 'string') return ''
   // The separator idiom the detail panel already uses between a label and a
   // session title. Punctuation, not copy.
@@ -265,3 +465,28 @@ export function fmtRelativeMinute(ts: string): string {
  *  token leads because the i18n lint recognises an arbitrary-value class
  *  cluster by its FIRST bracketed token carrying a comma or underscore. */
 export const MAC_ACTION_BTN_CLASS = 'bg-[color-mix(in_srgb,var(--bg-hover)_80%,transparent)] px-3 py-1 rounded-lg text-[12px] font-medium cursor-pointer font-body whitespace-nowrap transition-colors backdrop-blur border border-[color-mix(in_srgb,var(--border)_45%,transparent)] hover:bg-bg-hover'
+
+/** The sentence a failed Approve/Reject press shows, on a feed row and in the
+ *  detail panel alike. A quoted reason is the decide route's own sentence.
+ *  Anything else (a 5xx, or no response) may have landed. Every decide names
+ *  its request (slot and instance; a row that names none is refused with
+ *  nothing sent), and is refused once that request is settled, so it says
+ *  pressing again is safe. After a frame ended the request (`ended`, shown
+ *  beside "no longer pending") there is nothing to retry, so an unquoted
+ *  failure adds nothing beside that line. */
+export function decisionFailedCopy(reason: string, opts: { ended?: boolean } = {}): string | null {
+  if (reason) return i18nT('components.approvalCard.decision_not_recorded_error', { error: reason })
+  if (opts.ended) return null
+  return i18nT('components.notifications.notificationFeed.decision_failed_retry')
+}
+
+/** The sentence a stored note whose DELETE failed after a landed decision
+ *  shows, in the feed row and the detail panel alike. The retry is the
+ *  row's close control in the list, so the sentence names it both by the ✕
+ *  a sighted reader sees and by its accessible name, which a screen reader
+ *  announces for it. */
+export function decidedClearFailedCopy(): string {
+  return i18nT('components.notifications.notificationFeed.decided_clear_failed', {
+    button: i18nT('components.notifications.notificationFeed.dismiss_notification'),
+  })
+}

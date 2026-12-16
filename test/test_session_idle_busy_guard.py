@@ -99,20 +99,73 @@ class TestIdleSweepBusyGuard:
     async def test_reset_is_asked_to_skip_busy_sessions(self, cfg) -> None:
         """Closes the collect→reset race: a turn may start after the lock drops.
 
-        Pinned as a call-shape assertion so a later refactor cannot silently
-        drop the flag while the behavioural tests still pass.
+        The race is staged for real: a turn takes the permit after the sweep
+        collected the session and before its reset runs.
         """
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         await mgr.get_or_create("thread1")
         mgr.release("thread1")
         async with mgr._lock:
             mgr._sessions["thread1"].last_used = time.monotonic() - 10
-        mgr.reset = AsyncMock(return_value=True)  # type: ignore[method-assign]
+        real_reset = mgr.reset
+
+        async def _a_turn_starts_first(key, **kwargs):
+            await mgr._sessions[key].semaphore.acquire()
+            return await real_reset(key, **kwargs)
+
+        mgr.reset = _a_turn_starts_first  # type: ignore[method-assign]
 
         await mgr._expire_idle(timeout_secs=1)
 
-        mgr.reset.assert_awaited_once()
-        assert mgr.reset.await_args.kwargs["skip_if_busy"] is True
+        assert "thread1" in mgr._sessions, "a turn that started after collect was reaped"
+        mgr.release("thread1")
+        await mgr.close_all()
+
+
+class TestIdleExpiredSeam:
+    @pytest.mark.asyncio
+    async def test_an_idle_reset_tells_on_idle_expired_and_an_orphan_reap_does_not(
+        self, cfg
+    ) -> None:
+        """Only a reset on the idle clock is reported."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        told: list[str] = []
+        mgr.on_idle_expired = told.append
+        for key in ("dashboard:idle", "dashboard:closed"):
+            await mgr.get_or_create(key)
+            mgr.release(key)
+        mgr.set_active_dashboard_slots({"dashboard:idle", "dashboard:closed"})
+        mgr.set_active_dashboard_slots({"dashboard:idle"})  # its tab closed
+        async with mgr._lock:
+            mgr._sessions["dashboard:idle"].last_used = time.monotonic() - 10_000
+
+        await mgr._expire_idle(3600)
+
+        assert mgr.count == 0
+        assert told == ["dashboard:idle"]
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_a_raising_on_idle_expired_does_not_stop_the_sweep(self, cfg) -> None:
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+
+        told: list[str] = []
+
+        def _boom(key: str) -> None:
+            told.append(key)
+            raise RuntimeError("the chat could not be told")
+
+        mgr.on_idle_expired = _boom
+        for key in ("thread1", "thread2"):
+            await mgr.get_or_create(key)
+            mgr.release(key)
+            async with mgr._lock:
+                mgr._sessions[key].last_used = time.monotonic() - 10_000
+
+        await mgr._expire_idle(3600)
+
+        assert mgr.count == 0
+        assert sorted(told) == ["thread1", "thread2"]
         await mgr.close_all()
 
 

@@ -25,6 +25,7 @@ from conftest import make_dir_link, requires_symlinks
 from kiro_crew import context as context_module
 from kiro_crew import member_essential_context as _mec
 from kiro_crew import pinned_fs
+from kiro_crew.agent_sdk.drivers.acp import reads_project_agents_md
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP, PROVIDER_CLAUDE_CODE
 from kiro_crew.member_essential_context import MemberEssentialContextError
 
@@ -170,27 +171,51 @@ def test_declared_steering_glob_does_not_name_an_inside_link_it_would_never_read
 @pytest.mark.parametrize(
     "shape", ["file", "directory", "dangling", "unrelated-name", "steering-root"]
 )
-def test_declared_steering_glob_still_refuses_a_link_that_leaves_the_project(env, tmp_path, shape):
-    """Only a link that resolves inside the project may be left out; any other refuses."""
+def test_declared_steering_glob_names_a_link_that_leaves_the_project_unread(env, tmp_path, shape):
+    """A link out of the project is left out and named, as the implicit scan does."""
     _declare_steering_glob_only(env)
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret.md").write_text("OUTSIDE_SECRET", encoding="utf-8")
     steering = env.project / ".kiro" / "steering"
     if shape == "file":
-        (steering / "linked.md").symlink_to(outside / "secret.md")
+        link = steering / "linked.md"
+        link.symlink_to(outside / "secret.md")
     elif shape == "directory":
-        make_dir_link(steering / "shared", outside)
+        link = steering / "shared"
+        make_dir_link(link, outside)
     elif shape == "dangling":
-        (steering / "linked.md").symlink_to(outside / "gone.md")
+        link = steering / "linked.md"
+        link.symlink_to(outside / "gone.md")
     elif shape == "unrelated-name":
         (outside / "notes.txt").write_text("NOT_STEERING", encoding="utf-8")
-        (steering / "README.txt").symlink_to(outside / "notes.txt")
+        link = steering / "README.txt"
+        link.symlink_to(outside / "notes.txt")
     else:
         for child in steering.iterdir():
             child.rename(outside / child.name)
         steering.rmdir()
-        make_dir_link(steering, outside)
+        link = steering
+        make_dir_link(link, outside)
+    bodies = _snapshot_bodies(env)
+    assert "OUTSIDE_SECRET" not in bodies
+    assert "NOT_STEERING" not in bodies
+    if shape != "unrelated-name":  # naming a link the glob cannot use is not pinned
+        assert f"[Essential source: {_mec.ESSENTIAL_LINKED_SKIP_SOURCE}]" in bodies
+        assert str(link) in bodies
+
+
+@requires_symlinks
+def test_declared_steering_glob_still_refuses_a_link_the_path_screen_refuses(env):
+    """The data home is refused by the path screen, so a link into a member store
+    is not left out: it must not turn another member's store into a quiet skip."""
+    from kiro_crew.config import config_dir
+
+    _declare_steering_glob_only(env)
+    peer_store = config_dir() / "memory_stores" / "peer-member"
+    peer_store.mkdir(parents=True, exist_ok=True)
+    (peer_store / "secret.md").write_text("PEER_MEMORY_BODY", encoding="utf-8")
+    (env.project / ".kiro" / "steering" / "peer.md").symlink_to(peer_store / "secret.md")
     with pytest.raises(MemberEssentialContextError, match="linked document or directory"):
         _snapshot_bodies(env)
 
@@ -222,13 +247,14 @@ def test_projected_global_steering_glob_leaves_a_link_inside_home_out(operator_s
 
 
 @requires_symlinks
-def test_projected_steering_glob_still_refuses_a_link_outside_the_project(env, tmp_path):
+def test_projected_steering_glob_leaves_a_link_outside_the_project_out(env, tmp_path):
     (env.project / ".kiro" / "steering" / "linked.md").symlink_to(
         _steering_link_target(env, tmp_path, inside=False)
     )
     definition = {"id": "worker", "resources": ["file://.kiro/steering/**/*.md"]}
-    with pytest.raises(MemberEssentialContextError, match="linked document or directory"):
-        _mec.projected_resource_documents(definition, str(env.project))
+    documents = _mec.projected_resource_documents(definition, str(env.project))
+    assert "Always guide: explain assumptions." in documents.values()
+    assert not any("LINKED_TARGET_BODY" in body for body in documents.values())
 
 
 @requires_symlinks
@@ -452,15 +478,17 @@ def test_opt_out_binds_only_a_session_kiro_cli_serves(operator_steering, provide
 
     On any other harness the member keeps the operator's global steering,
     ``AGENTS.md`` and the project's always steering: the setting changes what a
-    member loads only on a session kiro-cli serves.
+    member loads only on a session kiro-cli serves. A harness that reads
+    ``AGENTS.md`` itself gets that one file from its own load instead.
     """
     env = operator_steering
     _write_kiro_settings(env.project / ".kiro", {"chat.disableInheritingDefaultResources": True})
     assert _OPERATOR_RULE not in _snapshot_bodies(env)
     bodies = _snapshot_bodies(env, provider_type=provider_type)
     assert _OPERATOR_RULE in bodies
-    for guide in _INHERITED_PROJECT_GUIDES:
-        assert guide in bodies
+    agents_md, always = _INHERITED_PROJECT_GUIDES
+    assert always in bodies
+    assert (agents_md in bodies) is not reads_project_agents_md(provider_type)
 
 
 def _count_setting_reads(monkeypatch) -> list[object]:
@@ -684,14 +712,17 @@ def test_folder_declared_steering_trees_reach_an_opted_out_member_once_on_anothe
     operator_steering, provider_type
 ):
     """The opted-out workspace is irrelevant off kiro-cli: the snapshot delivers
-    the trees, so the folder skips them and each guide arrives exactly once."""
+    the trees, so the folder skips them and each guide arrives exactly once. A
+    harness that reads ``AGENTS.md`` itself gets that file from its own load."""
     env = operator_steering
     _declare_project_steering_in_template(env)
     _write_kiro_settings(env.project / ".kiro", {"chat.disableInheritingDefaultResources": True})
     message = _envelope_with_folder_steering_trees(env, provider_type=provider_type)
     assert message.count(_OPERATOR_RULE) == 1
     assert message.count("Always guide: explain assumptions.") == 1
-    assert message.count("Project rules: run the review checks.") == 1
+    assert message.count("Project rules: run the review checks.") == (
+        0 if reads_project_agents_md(provider_type) else 1
+    )
     assert "MANUAL_SECRET" not in message
 
 

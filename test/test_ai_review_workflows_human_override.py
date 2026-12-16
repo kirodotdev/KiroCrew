@@ -13,14 +13,23 @@ from pathlib import Path
 import pytest
 from ai_review_workflows_helpers import (
     _bash,
+    _child_env,
     _fork_child_env,
     _line_containing,
     _proc_log,
+    _script_file,
     _step_script,
     _stub_path,
     _workflow,
     _write_stub,
 )
+from skill_script_helpers import load_skill_script
+from workflow_token_scopes import WORKFLOWS, load_workflow
+
+RELEASE_RECORD_PATH = (
+    Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release_record.py"
+)
+release_record = load_skill_script("release_record_under_test", RELEASE_RECORD_PATH)
 
 
 class TestOverrideHandlerReRunsTheBoundForkLaneRun:
@@ -49,9 +58,12 @@ class TestOverrideHandlerReRunsTheBoundForkLaneRun:
         self,
         tmp_path: Path,
         target: str,
-        check_runs: list,
+        check_runs: list | None,
         runs: dict,
         head_repo: str = "fork/repo",
+        listing: list | None = None,
+        is_fork: bool = True,
+        latest_check_runs: list | None = None,
     ):
         bash = _bash()
         if bash is None or os.name == "nt":
@@ -65,38 +77,50 @@ class TestOverrideHandlerReRunsTheBoundForkLaneRun:
         (data / "runs.json").write_text(
             json.dumps(
                 {
-                    "workflow_runs": [
-                        {
-                            "id": 900,
-                            "run_attempt": 2,
-                            "path": ".github/workflows/fast-gate.yml",
-                            "head_repository": {"full_name": "fork/repo"},
-                            "head_branch": "feature",
-                        },
-                        # Sibling pull requests' newer Fast Gates on the same head:
-                        # another fork, and the same fork's other branch.
-                        {
-                            "id": 950,
-                            "run_attempt": 1,
-                            "path": ".github/workflows/fast-gate.yml",
-                            "head_repository": {"full_name": "other/repo"},
-                            "head_branch": "feature",
-                        },
-                        {
-                            "id": 960,
-                            "run_attempt": 1,
-                            "path": ".github/workflows/fast-gate.yml",
-                            "head_repository": {"full_name": "fork/repo"},
-                            "head_branch": "other-branch",
-                        },
-                    ]
+                    "workflow_runs": (
+                        listing
+                        if listing is not None
+                        else [
+                            {
+                                "id": 900,
+                                "run_attempt": 2,
+                                "path": ".github/workflows/fast-gate.yml",
+                                "head_repository": {"full_name": "fork/repo"},
+                                "head_branch": "feature",
+                            },
+                            # Sibling pull requests' newer Fast Gates on the same head:
+                            # another fork, and the same fork's other branch.
+                            {
+                                "id": 950,
+                                "run_attempt": 1,
+                                "path": ".github/workflows/fast-gate.yml",
+                                "head_repository": {"full_name": "other/repo"},
+                                "head_branch": "feature",
+                            },
+                            {
+                                "id": 960,
+                                "run_attempt": 1,
+                                "path": ".github/workflows/fast-gate.yml",
+                                "head_repository": {"full_name": "fork/repo"},
+                                "head_branch": "other-branch",
+                            },
+                        ]
+                    )
                 }
             ),
             encoding="utf-8",
         )
-        (data / "checkruns.json").write_text(
-            json.dumps({"check_runs": check_runs}), encoding="utf-8"
+        if latest_check_runs is not None:
+            (data / "checkruns-latest.json").write_text(
+                json.dumps({"check_runs": latest_check_runs}), encoding="utf-8"
+            )
+        (data / "workflow-runs.json").write_text(
+            json.dumps({"workflow_runs": []}), encoding="utf-8"
         )
+        if check_runs is not None:  # None: the check-runs read fails
+            (data / "checkruns.json").write_text(
+                json.dumps({"check_runs": check_runs}), encoding="utf-8"
+            )
         for run_id, payload in runs.items():
             (data / f"run-{run_id}.json").write_text(json.dumps(payload), encoding="utf-8")
         _write_stub(
@@ -111,7 +135,14 @@ class TestOverrideHandlerReRunsTheBoundForkLaneRun:
             '    id="${args##*actions/runs/}"; id="${id%%/*}"\n'
             f'    touch "{calls}/cancelled-$id"; exit 0 ;;\n'
             f'  *"actions/runs?event=pull_request"*) cat "{data}/runs.json"; exit 0 ;;\n'
-            f'  *"/check-runs?"*) cat "{data}/checkruns.json"; exit 0 ;;\n'
+            f'  *"/actions/workflows/"*"/runs "*) cat "{data}/workflow-runs.json"; exit 0 ;;\n'
+            '  *"/check-runs?"*)\n'
+            # checkruns-latest.json, when present, is the default
+            # filter=latest answer: a sibling's newer row hides this PR's.
+            f'    if [[ "$args" != *filter=all* ]] && [ -f "{data}/checkruns-latest.json" ]; then\n'
+            f'      cat "{data}/checkruns-latest.json"; exit 0\n'
+            "    fi\n"
+            f'    cat "{data}/checkruns.json"; exit ;;\n'
             '  *"actions/runs/"*)\n'
             '    id="${args##*actions/runs/}"; id="${id%% *}"\n'
             "    filter=.\n"
@@ -157,7 +188,7 @@ class TestOverrideHandlerReRunsTheBoundForkLaneRun:
                 HEAD_REPO=head_repo,
                 HEAD_REF="feature",
                 TARGET=target,
-                IS_FORK="true",
+                IS_FORK="true" if is_fork else "false",
                 DEFAULT_BRANCH="main",
             ),
         )
@@ -242,6 +273,160 @@ class TestOverrideHandlerReRunsTheBoundForkLaneRun:
         assert "HTTP 404" in result.stdout
         assert "points at" not in result.stdout
 
+    def _job_row(self, run_id: int) -> dict:
+        """An Actions JOB's check-run on the head: Actions links it to its run."""
+        return {
+            "id": 5000 + run_id,
+            "name": "Fast Gate",
+            "status": "completed",
+            "conclusion": "success",
+            "details_url": f"https://github.com/example/repo/actions/runs/{run_id}/job/{6000 + run_id}",
+        }
+
+    def _fast_gate_run(self, run_id: int, head_sha: str | None = None) -> dict:
+        return {
+            "id": run_id,
+            "run_attempt": 2,
+            "event": "pull_request",
+            "head_sha": head_sha or self.HEAD,
+            "path": ".github/workflows/fast-gate.yml",
+            "status": "completed",
+            "head_repository": {"full_name": "fork/repo"},
+            "head_branch": "feature",
+        }
+
+    def test_an_empty_listing_reads_every_check_run_not_only_the_latest(
+        self, tmp_path: Path
+    ) -> None:
+        # A sibling pull request on the shared head has a newer same-named
+        # Fast Gate job, which is all the default filter=latest answers.
+        rows = [
+            self._check_run(11, "design", 2, "failure", self._marker("222")),
+            self._job_row(900),
+        ]
+        runs = {
+            "222": self._lane_run(222, "fork-design-review.yml"),
+            "900": self._fast_gate_run(900),
+        }
+        result, read = self._run(
+            tmp_path,
+            "design",
+            rows,
+            runs,
+            listing=[],
+            latest_check_runs=[self._job_row(950)],
+        )
+        assert result.returncode == 0, _proc_log(result)
+        assert "actions/runs/222/rerun" in read("rerun.txt"), _proc_log(result)
+        assert "Fast Gate has not run" not in result.stdout
+
+    def test_a_named_fast_gate_run_that_cannot_be_read_is_a_read_failure(
+        self, tmp_path: Path
+    ) -> None:
+        rows = [
+            self._check_run(11, "design", 2, "failure", self._marker("222")),
+            self._job_row(900),
+        ]
+        result, read = self._run(
+            tmp_path,
+            "design",
+            rows,
+            {"222": self._lane_run(222, "fork-design-review.yml")},
+            listing=[],
+        )
+        assert result.returncode == 0, _proc_log(result)
+        assert read("rerun.txt") == ""
+        assert "could not be read" in result.stdout, _proc_log(result)
+        assert "Fast Gate has not run" not in result.stdout
+        assert "Design Review" in read("notice.txt")
+
+    def test_a_named_run_for_another_head_or_event_does_not_bind(self, tmp_path: Path) -> None:
+        rows = [
+            self._check_run(11, "design", 2, "failure", self._marker("222")),
+            self._job_row(900),
+            self._job_row(901),
+        ]
+        runs = {
+            "222": self._lane_run(222, "fork-design-review.yml"),
+            "900": self._fast_gate_run(900, head_sha="f" * 40),
+            "901": {**self._fast_gate_run(901), "event": "push"},
+        }
+        result, read = self._run(tmp_path, "design", rows, runs, listing=[])
+        assert result.returncode == 0, _proc_log(result)
+        assert read("rerun.txt") == ""
+        assert "Fast Gate has not run" in result.stdout, _proc_log(result)
+
+    def test_an_empty_listing_with_no_job_check_runs_still_reads_not_run(
+        self, tmp_path: Path
+    ) -> None:
+        rows = [self._check_run(11, "design", 2, "failure", self._marker("222"))]
+        result, read = self._run(
+            tmp_path,
+            "design",
+            rows,
+            {"222": self._lane_run(222, "fork-design-review.yml")},
+            listing=[],
+        )
+        assert result.returncode == 0, _proc_log(result)
+        assert read("rerun.txt") == ""
+        assert "Fast Gate has not run" in result.stdout, _proc_log(result)
+
+    def _same_repo_lane_run(self, run_id: int, head_sha: str | None = None) -> dict:
+        return {
+            "id": run_id,
+            "event": "pull_request",
+            "head_sha": head_sha or self.HEAD,
+            "path": ".github/workflows/design-review.yml",
+            "status": "completed",
+            "pull_requests": [{"number": 7}],
+        }
+
+    def test_a_same_repo_empty_listing_re_runs_the_newest_named_lane_run(
+        self, tmp_path: Path
+    ) -> None:
+        # Two lane runs on one head (a reopen after the synchronize run):
+        # readiness scores the newest, so the override must re-run that one.
+        result, read = self._run(
+            tmp_path,
+            "design",
+            [self._job_row(321), self._job_row(400)],
+            {"321": self._same_repo_lane_run(321), "400": self._same_repo_lane_run(400)},
+            is_fork=False,
+        )
+        assert result.returncode == 0, _proc_log(result)
+        reruns = read("rerun.txt")
+        assert "actions/runs/400/rerun" in reruns, _proc_log(result)
+        assert "actions/runs/321/" not in reruns, reruns
+
+    def test_a_same_repo_named_run_that_cannot_be_read_is_a_read_failure(
+        self, tmp_path: Path
+    ) -> None:
+        result, read = self._run(tmp_path, "design", [self._job_row(321)], {}, is_fork=False)
+        assert result.returncode == 0, _proc_log(result)
+        assert read("rerun.txt") == ""
+        assert "could not be read" in result.stdout, _proc_log(result)
+        assert "no Design Review workflow run found" not in result.stdout
+
+    def test_a_same_repo_check_runs_read_failure_is_a_read_failure(self, tmp_path: Path) -> None:
+        result, read = self._run(tmp_path, "design", None, {}, is_fork=False)
+        assert result.returncode == 0, _proc_log(result)
+        assert read("rerun.txt") == ""
+        assert "could not be read" in result.stdout, _proc_log(result)
+
+    def test_a_same_repo_empty_listing_with_no_named_run_is_still_not_found(
+        self, tmp_path: Path
+    ) -> None:
+        result, read = self._run(
+            tmp_path,
+            "design",
+            [self._job_row(321)],
+            {"321": self._same_repo_lane_run(321, head_sha="e" * 40)},
+            is_fork=False,
+        )
+        assert result.returncode == 0, _proc_log(result)
+        assert read("rerun.txt") == ""
+        assert "no Design Review workflow run found" in result.stdout, _proc_log(result)
+
     def test_a_run_of_another_workflow_is_refused(self, tmp_path: Path) -> None:
         rows = [self._check_run(50, "design", 2, "failure", self._marker("888"))]
         result, read = self._run(
@@ -312,7 +497,7 @@ class TestHumanOverrideHandler:
         assert "actions/checkout@" not in workflow
         assert (
             "/ai-review override <fable|gpt|design|ux|first-principles|scope|all> "
-            "<current-sha>: <reason>" in workflow
+            "<current-sha> <class>[ #N]: <reason>" in workflow
         )
 
     def test_handler_covers_the_design_family_lanes(self) -> None:
@@ -321,7 +506,16 @@ class TestHumanOverrideHandler:
         # design-family targets and re-run those lanes -- the re-run's
         # human-override step then skips the model and the gate passes.
         workflow = _workflow("ai-review-human-override.yml")
-        assert "(fable|gpt|design|ux|first-principles|scope|all)" in workflow
+        # The command reader owns the lane list; the handler re-runs each one.
+        assert set(release_record.LANES) == {
+            "fable",
+            "gpt",
+            "design",
+            "ux",
+            "first-principles",
+            "scope",
+            "all",
+        }
         assert 'rerun_reviewer "design-review.yml"' in workflow
         assert 'rerun_reviewer "ux-review.yml"' in workflow
         assert 'rerun_reviewer "first-principles-review.yml"' in workflow
@@ -346,7 +540,9 @@ class TestHumanOverrideHandler:
         script = _step_script(workflow, "Re-run line reviewers with the human decision")
 
         assert 'if [ "$IS_FORK" = "true" ]; then' in script
-        assert ".details_url" not in script
+        lane_resolver = script[script.index("rerun_fork_lane() {") :]
+        lane_resolver = lane_resolver[: lane_resolver.index("\n}\n")]
+        assert ".details_url" not in lane_resolver
         assert '--arg path ".github/workflows/fast-gate.yml"' in script
         assert '"\\(.id)-\\(.run_attempt // 1)"' in script
         assert 'want="$lane-pr-$PR-$fork_trigger"' in script
@@ -402,16 +598,10 @@ class TestHumanOverrideHandler:
         assert "could not be re-run automatically" in script
 
     def test_fork_lanes_write_their_run_id_into_every_check_run_write(self) -> None:
-        # The only link from a PR head back to the workflow_run-keyed lane run
-        # is the lane-run marker in its check-run's output.text; the override
-        # handler's fork re-run path reads it back. GitHub stores an
-        # Actions-created check-run's details_url as the check-run's own page,
-        # so that field cannot carry it. EVERY write of the row carries the
-        # marker -- the opening POST, each completing PATCH and the finalize
-        # fallback POST -- because whichever write landed last is the row the
-        # handler reads. The fallback must also carry the external_id the
-        # handler and readiness bind on, or the one row holding the marker is
-        # never a candidate.
+        # The lane-run marker in output.text is the override handler's only link back
+        # to the run (an Actions check-run's details_url is its own page). Every write
+        # carries it, since the last one is what the handler reads, and the fallback
+        # POST also carries the external_id the handler and readiness bind on.
         marker = "<!-- ai-review-fork-lane run=%s -->"
         args = '"${GITHUB_SERVER_URL:-}" "$REPO" "${GITHUB_RUN_ID:-}" "${GITHUB_RUN_ID:-}")"'
         # `posts` is how many check-run POSTs the lane makes, and it is a
@@ -453,8 +643,9 @@ class TestHumanOverrideHandler:
         assert "collaborators/$ACTOR/permission" in workflow
         assert "admin|maintain|write) allowed=true" in workflow
         assert 'if [[ "$head" != "$requested_sha"* ]]; then' in workflow
-        assert 'if [ -z "$reason" ]; then' in workflow
-        assert 'if [ "${#reason}" -gt 500 ]; then' in workflow
+        # The reason bounds (20 to 500 characters) are release_record.py's, tested in
+        # test_release_record.py; the handler must read them from there.
+        assert 'python3 "$RELEASE_RECORD" parse' in workflow
         assert "only a repository writer" in workflow
 
     def test_permission_read_no_longer_swallows_its_exit_status(self) -> None:
@@ -479,6 +670,16 @@ class TestHumanOverrideHandler:
         return _step_script(
             _workflow("ai-review-human-override.yml"), "Validate and record the decision"
         )
+
+    def test_the_step_parses_under_bash_3_2(self) -> None:
+        # macOS runs these step tests under /bin/bash 3.2, which has no
+        # `${x,,}` / `${x^^}` case expansion ("bad substitution"). Linux CI's
+        # bash 5 accepts it, so only this pin catches it before macOS does.
+        code = [
+            line for line in self._override_step().splitlines() if not line.lstrip().startswith("#")
+        ]
+        offending = [line for line in code if ",,}" in line or "^^}" in line]
+        assert offending == []
 
     @pytest.mark.parametrize(
         ("perm_mode", "want_rc", "want_notice", "want_error_annotation"),
@@ -517,8 +718,8 @@ class TestHumanOverrideHandler:
         notices.touch()
         # Stub only the two calls this step makes, so a third call is a loud
         # failure rather than a silent pass.
-        (bin_dir / "gh").write_text(
-            "#!/usr/bin/env bash\n"
+        _write_stub(
+            bin_dir / "gh",
             'if [ "${1:-}" = "api" ] && [ "${2:-}" = "--method" ]; then\n'
             f'  cat >> "{notices}"\n'
             "  exit 0\n"
@@ -534,33 +735,34 @@ class TestHumanOverrideHandler:
             "esac\n"
             'echo "unexpected gh call: $*" >&2\n'
             "exit 9\n",
-            encoding="utf-8",
         )
         # Keep the bounded backoff from costing this test its own wall clock.
-        (bin_dir / "sleep").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-        for stub in ("gh", "sleep"):
-            (bin_dir / stub).chmod(0o755)
+        _write_stub(bin_dir / "sleep", "exit 0\n")
 
         out_file = tmp_path / "gh-output"
         out_file.touch()
         proc = subprocess.run(
-            [bash, "-e", "-c", self._override_step()],
+            [bash, "-e", _script_file(tmp_path, self._override_step())],
             check=False,
             capture_output=True,
             text=True,
             encoding="utf-8",
-            env={
-                **os.environ,
-                "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
-                "PERM_MODE": perm_mode,
-                "GH_TOKEN": "stub",
-                "REPO": "o/r",
-                "PR": "1",
-                "ACTOR": "someone",
-                "COMMENT_ID": "42",
-                "COMMENT_BODY": f"/ai-review override gpt {head}: a stated reason",
-                "GITHUB_OUTPUT": str(out_file),
-            },
+            env=_child_env(
+                {
+                    **os.environ,
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+                    "PERM_MODE": perm_mode,
+                    "GH_TOKEN": "stub",
+                    "REPO": "o/r",
+                    "PR": "1",
+                    "ACTOR": "someone",
+                    "COMMENT_AUTHOR": "someone",
+                    "COMMENT_ID": "42",
+                    "RELEASE_RECORD": str(RELEASE_RECORD_PATH),
+                    "COMMENT_BODY": f"/ai-review override gpt {head} false-positive: a stated reason that is long enough",
+                    "GITHUB_OUTPUT": str(out_file),
+                }
+            ),
             cwd=tmp_path,
         )
 
@@ -599,7 +801,7 @@ class TestLineReviewHumanOverrides:
         assert "steps.human_override.outputs.active != 'true'" in workflow
         assert "✅ human override accepted" in workflow
         assert "Human judgment by $OVERRIDE_ACTOR overrides Opus 5.5" in workflow
-        assert "/ai-review override fable $HEAD:" in workflow
+        assert "/ai-review override fable $HEAD false-positive:" in workflow
 
     @pytest.mark.parametrize(
         "name,target,lane",
@@ -645,7 +847,7 @@ class TestLineReviewHumanOverrides:
         )
         assert "✅ human override accepted" in workflow
         assert "Human judgment by $OVERRIDE_ACTOR overrides GPT 6.1" in workflow
-        assert "/ai-review override gpt $HEAD:" in workflow
+        assert "/ai-review override gpt $HEAD false-positive:" in workflow
 
 
 OVERRIDE_READ_LANES = (
@@ -666,13 +868,9 @@ PRIMARY_LIMIT_LANES = ("codex-review.yml",)
 class TestOverrideReadFailureFailsClosed:
     """Execute the ACTUAL override-record read from each lane with ``gh`` stubbed.
 
-    ``2>/dev/null || true`` collapses a failed comments read onto the
-    same empty string as "no override recorded", so a transient API failure
-    re-gates a verdict a human has already cleared with ``/ai-review
-    override``. These cases pin the three outcomes apart: a read that succeeds
-    resolves the recorded override, a transient failure is absorbed by the
-    bounded retry, and a read that never succeeds fails the step closed while
-    naming the read as the cause.
+    ``2>/dev/null || true`` would read a failure as "no override recorded" and re-gate a
+    cleared verdict. Success resolves the override, a transient failure is retried, and
+    a read that never succeeds fails the step closed, naming the read.
     """
 
     HEAD = "0" * 40
@@ -690,6 +888,7 @@ class TestOverrideReadFailureFailsClosed:
         gh_status: int = 0,
         fail_first: int = 0,
         gh_error: str = "gh: could not reach the API",
+        rate_limit_reset: int | None = None,
     ):
         bash = _bash()
         if bash is None:
@@ -705,14 +904,20 @@ class TestOverrideReadFailureFailsClosed:
         )
         attempts = tmp_path / "gh-attempts"
         gh = tmp_path / "gh"
-        stub = f'#!/bin/sh\nprintf x >> "{attempts}"\n'
+        stub = "#!/bin/sh\n"
+        if rate_limit_reset is not None:
+            # What `gh api rate_limit --jq ...` prints: the spent core bucket's
+            # reset epoch. It is not an attempt at the comments read, and `date`
+            # is pinned below so the wait it implies is exact.
+            stub += f'if [ "$2" = "rate_limit" ]; then echo {rate_limit_reset}; exit 0; fi\n'
+        stub += f'printf x >> "{attempts}"\n'
         if gh_status:
             # Stand in for an API failure on every attempt (5xx, rate limit).
             stub += f'echo "{gh_error}" >&2\nexit {gh_status}\n'
         elif fail_first:
             stub += (
                 f'if [ "$(wc -c < "{attempts}")" -le {fail_first} ]; then\n'
-                '  echo "gh: HTTP 502" >&2\n'
+                f'  echo "{gh_error}" >&2\n'
                 "  exit 1\n"
                 "fi\n"
                 f'cat "{reply}"\n'
@@ -722,15 +927,18 @@ class TestOverrideReadFailureFailsClosed:
         gh.write_text(stub, encoding="utf-8", newline="\n")
         gh.chmod(0o755)
         # The retry backoff is real in CI but pure latency in a test; stub it
-        # to a no-op so the failure cases do not sleep through the suite.
-        sleep_stub = tmp_path / "sleep"
-        sleep_stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="\n")
-        sleep_stub.chmod(0o755)
+        # to record each wait instead, so the failure cases do not sleep
+        # through the suite. Shell functions, not PATH stubs: Git for Windows'
+        # bash puts its own /usr/bin ahead of PATH, where the real `sleep` and
+        # `date` would win.
+        stubs = 'sleep() { printf \'%s\\n\' "$1" >> "$SLEEPS"; }\n'
+        if rate_limit_reset is not None:
+            stubs += "date() { echo 1000; }\n"
         out_file = tmp_path / "record-out.txt"
         # Reproduce the runner's own prologue (`bash -e`, no pipefail -- these
         # steps declare no `set` line), then persist `$record` so the assertion
         # reads what the rest of the step would have been handed.
-        script = self._read_block(lane) + f'\nprintf \'%s\' "$record" > "{out_file}"\n'
+        script = stubs + self._read_block(lane) + f'\nprintf \'%s\' "$record" > "{out_file}"\n'
         result = subprocess.run(
             [bash, "-e", "-c", script],
             check=False,
@@ -751,6 +959,7 @@ class TestOverrideReadFailureFailsClosed:
                 "PR": "1",
                 "HEAD": self.HEAD,
                 "TMPDIR": str(tmp_path),
+                "SLEEPS": str(tmp_path / "sleeps"),
             },
             cwd=tmp_path,
         )
@@ -778,6 +987,35 @@ class TestOverrideReadFailureFailsClosed:
         assert "re-run this job" in result.stdout
         assert attempts.read_text(encoding="utf-8") == "xxx"
         assert not out_file.exists(), "a record was emitted from a failed read"
+
+    @pytest.mark.parametrize(
+        ("reset", "fail_first", "gh_status", "want_rc", "want_sleeps", "want_attempts"),
+        [
+            # The reset is 100s away: one wait to 5s past it, then the read lands.
+            (1100, 1, 0, 0, "105\n", "xx"),
+            # The reset is past the 1200s budget: no long wait, and the read
+            # still fails closed after its three quick attempts.
+            (5000, 0, 1, 1, "1\n2\n", "xxx"),
+        ],
+    )
+    def test_scope_lane_waits_out_a_spent_rate_limit(
+        self, tmp_path: Path, reset, fail_first, gh_status, want_rc, want_sleeps, want_attempts
+    ):
+        # On the same-repo scope lane a failed read here fails the run, and that
+        # failure is a prior the per-head floor then keeps for the head.
+        result, attempts, out_file, body = self._run_read(
+            tmp_path,
+            "security-scope-review.yml",
+            gh_status=gh_status,
+            fail_first=fail_first,
+            gh_error="gh: API rate limit exceeded for installation ID 1. (HTTP 403)",
+            rate_limit_reset=reset,
+        )
+        assert result.returncode == want_rc, result.stdout + result.stderr
+        assert (tmp_path / "sleeps").read_text(encoding="utf-8") == want_sleeps
+        assert attempts.read_text(encoding="utf-8") == want_attempts
+        record = out_file.read_text(encoding="utf-8") if out_file.exists() else None
+        assert record == (body if want_rc == 0 else None), "a record came from a failed read"
 
     @pytest.mark.parametrize("lane", PRIMARY_LIMIT_LANES)
     def test_primary_rate_limit_is_not_retried(self, lane: str, tmp_path: Path):
@@ -1012,3 +1250,525 @@ class TestLedgerWriterGateFailsClosed:
         # name rather than folded into the unknown-failure arm.
         assert "HTTP 404|Not Found" in block
         assert "for attempt in 1 2 3; do" in block
+
+
+_CONTRACT_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "src"
+    / "kiro_crew"
+    / "builtin_skills"
+    / "kirocrew-dev"
+    / "kirocrew-prepare-pr"
+    / "scripts"
+    / "_review_contract.py"
+)
+review_contract = load_skill_script("review_contract_under_override_test", _CONTRACT_PATH)
+
+_GOOD_ISSUE = {
+    "state": "open",
+    "labels": [{"name": "deferred-finding"}],
+    "assignees": [{"login": "owner"}],
+    "body": "Due: 2031-01-01",
+    "milestone": None,
+}
+_LONG_REASON = "the finding does not apply to this change"
+
+
+class TestOverrideHandlerRecordsAClass:
+    """Execute the real "Validate and record" step against a stubbed GitHub API."""
+
+    HEAD = "a" * 40
+
+    def _run(
+        self,
+        tmp_path: Path,
+        body: str,
+        *,
+        actor: str = "writer",
+        pr_author: str = "author",
+        comment_author: str | None = None,
+        permission: str = "write",
+        issue: dict | str | None = None,
+        today: str = "2026-11-01",
+    ):
+        bash = _bash()
+        if bash is None or shutil.which("jq") is None:
+            pytest.skip("the handler step is Bash and shells out to jq")
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        notices = tmp_path / "notices.txt"
+        notices.touch()
+        reads = tmp_path / "issue-reads"
+        reads.touch()
+        issue_file = tmp_path / "issue.json"
+        if isinstance(issue, dict):
+            issue_file.write_text(json.dumps(issue), encoding="utf-8", newline="\n")
+        _write_stub(
+            bin_dir / "gh",
+            'case "$*" in\n'
+            f'  *"--method POST"*"/comments"*) cat >> "{notices}"; printf "\\n--\\n" >> "{notices}"; exit 0 ;;\n'
+            f'  */pulls/*) printf \'{{"head":{{"sha":"{self.HEAD}","repo":{{"full_name":"o/r"}}}},'
+            f'"user":{{"login":"{pr_author}"}}}}\'; exit 0 ;;\n'
+            f'  */permission*) printf "{permission}\\n"; exit 0 ;;\n'
+            "  */issues/*)\n"
+            f'    printf x >> "{reads}"\n'
+            '    case "$ISSUE_MODE" in\n'
+            f'      json) cat "{issue_file}"; exit 0 ;;\n'
+            '      notfound) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;\n'
+            '      *) echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1 ;;\n'
+            "    esac ;;\n"
+            "esac\n"
+            'echo "unexpected gh call: $*" >&2\n'
+            "exit 9\n",
+        )
+        _write_stub(bin_dir / "sleep", "exit 0\n")
+        out_file = tmp_path / "gh-output"
+        out_file.touch()
+        step = _step_script(
+            _workflow("ai-review-human-override.yml"), "Validate and record the decision"
+        )
+        proc = subprocess.run(
+            [bash, "-e", _script_file(tmp_path, step)],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=tmp_path,
+            env=_child_env(
+                {
+                    **os.environ,
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+                    "ISSUE_MODE": "json" if isinstance(issue, dict) else (issue or "none"),
+                    "RELEASE_RECORD": str(RELEASE_RECORD_PATH),
+                    "RELEASE_RECORD_TODAY": today,
+                    "GH_TOKEN": "stub",
+                    "REPO": "o/r",
+                    "PR": "1",
+                    "ACTOR": actor,
+                    "COMMENT_AUTHOR": actor if comment_author is None else comment_author,
+                    "COMMENT_ID": "42",
+                    "COMMENT_BODY": body,
+                    "GITHUB_OUTPUT": str(out_file),
+                }
+            ),
+        )
+        return (
+            proc,
+            notices.read_text(encoding="utf-8"),
+            out_file.read_text(encoding="utf-8"),
+            len(reads.read_text(encoding="utf-8")),
+        )
+
+    def _cmd(self, cls: str, reason: str = _LONG_REASON, issue: str = "") -> str:
+        number = f" #{issue}" if issue else ""
+        return f"/ai-review override gpt {self.HEAD} {cls}{number}: {reason}"
+
+    def _record_comment(self, notices: str) -> dict:
+        """The posted decision as the bot comment every reader sees."""
+        body = notices.split("\n--\n")[0]
+        return {
+            "user": {"type": "Bot", "login": "github-actions[bot]"},
+            "body": json.loads(body)["body"],
+        }
+
+    def test_a_class_is_recorded_on_a_second_hidden_line(self, tmp_path: Path) -> None:
+        proc, notices, out, _ = self._run(tmp_path, self._cmd("false-positive"))
+
+        assert proc.returncode == 0, _proc_log(proc)
+        lines = self._record_comment(notices)["body"].split("\n")
+        assert lines[0] == (
+            "<!-- ai-review-human-override target=gpt "
+            f"head={self.HEAD} actor=writer source=42 -->"
+        )
+        assert lines[1] == (
+            "<!-- ai-review-override-record class=false-positive issue=none "
+            "author_is_actor=false -->"
+        )
+        assert "class=false-positive" in out
+
+    def test_the_first_line_still_parses_as_the_override_marker(self, tmp_path: Path) -> None:
+        _proc, notices, _out, _ = self._run(tmp_path, self._cmd("not-applicable"))
+        comment = self._record_comment(notices)
+
+        assert review_contract.parse_override_record(comment) == ("gpt", self.HEAD, "writer")
+        assert review_contract.parse_override_class(comment) == {
+            "class": "not-applicable",
+            "issue": "",
+            "author_is_actor": False,
+        }
+
+    def test_the_actor_who_authored_the_pr_is_recorded_as_such(self, tmp_path: Path) -> None:
+        proc, notices, _out, _ = self._run(
+            tmp_path, self._cmd("false-positive"), actor="Author", pr_author="author"
+        )
+
+        assert proc.returncode == 0, _proc_log(proc)
+        assert "author_is_actor=true" in notices
+
+    def test_a_tracked_deferral_is_recorded_with_its_issue(self, tmp_path: Path) -> None:
+        proc, notices, _out, reads = self._run(
+            tmp_path, self._cmd("deferred", issue="1234"), issue=_GOOD_ISSUE
+        )
+
+        assert proc.returncode == 0, _proc_log(proc)
+        assert "class=deferred issue=1234 author_is_actor=false" in notices
+        assert reads == 1
+
+    @pytest.mark.parametrize(
+        ("change", "missing"),
+        [
+            ({"state": "closed"}, "closed"),
+            ({"labels": []}, "no deferred-finding label"),
+            ({"assignees": []}, "no assignee (owner)"),
+            ({"body": "nothing"}, "no due date"),
+        ],
+    )
+    def test_an_untracked_deferral_is_refused_naming_what_is_missing(
+        self, tmp_path: Path, change: dict, missing: str
+    ) -> None:
+        proc, notices, out, _ = self._run(
+            tmp_path, self._cmd("deferred", issue="9"), issue={**_GOOD_ISSUE, **change}
+        )
+
+        assert proc.returncode == 1, _proc_log(proc)
+        assert "issue #9 is not a tracked deferral" in notices
+        assert missing in notices
+        assert "ai-review-human-override target" not in notices
+        assert out == ""
+
+    def test_an_issue_that_does_not_exist_is_refused_as_such(self, tmp_path: Path) -> None:
+        proc, notices, _out, reads = self._run(
+            tmp_path, self._cmd("deferred", issue="9"), issue="notfound"
+        )
+
+        assert proc.returncode == 1
+        assert "#9 is not an issue in this repository" in notices
+        assert reads == 1, "a 404 is an answer, not a read to retry"
+
+    def test_an_unreadable_issue_is_a_retry_not_an_invalid_deferral(self, tmp_path: Path) -> None:
+        proc, notices, _out, reads = self._run(
+            tmp_path, self._cmd("deferred", issue="9"), issue="unreadable"
+        )
+
+        assert proc.returncode == 1
+        assert "could not be READ" in notices and "re-issue the command" in notices
+        assert "not a tracked deferral" not in notices
+        assert "ai-review-human-override target" not in notices
+        assert reads == 3
+        assert "::error::" in proc.stdout
+
+    def test_a_non_writer_never_causes_an_issue_read(self, tmp_path: Path) -> None:
+        proc, notices, _out, reads = self._run(
+            tmp_path, self._cmd("deferred", issue="9"), permission="read", issue=_GOOD_ISSUE
+        )
+
+        assert proc.returncode == 1
+        assert "only a repository writer" in notices
+        assert reads == 0
+
+    def test_an_edit_by_someone_else_is_never_recorded_as_the_authors(self, tmp_path: Path) -> None:
+        # The sender made the edit; the comment's author did not. Judging the
+        # edit as the author's would hand the sender's words the author's
+        # authority (and the author's `author_is_actor` for later policy).
+        proc, notices, out, reads = self._run(
+            tmp_path,
+            self._cmd("deferred", issue="9"),
+            actor="editor",
+            comment_author="writer",
+            issue=_GOOD_ISSUE,
+        )
+
+        assert proc.returncode == 1, _proc_log(proc)
+        assert "changed by @editor, not by its author @writer" in notices
+        assert "ai-review-human-override target" not in notices
+        assert out == ""
+        assert reads == 0
+
+    def test_an_author_who_edits_their_own_comment_is_still_recorded(self, tmp_path: Path) -> None:
+        # Logins compare without case, as the PR-author comparison does.
+        proc, notices, _out, _ = self._run(
+            tmp_path, self._cmd("false-positive"), actor="Writer", comment_author="writer"
+        )
+
+        assert proc.returncode == 0, _proc_log(proc)
+        assert "actor=Writer" in notices
+
+    def test_the_actor_is_the_event_sender_not_the_comment_author(self) -> None:
+        steps = load_workflow(WORKFLOWS / "ai-review-human-override.yml")["jobs"]["record"]["steps"]
+        env = next(
+            step["env"] for step in steps if step.get("name") == "Validate and record the decision"
+        )
+
+        assert env["ACTOR"] == "${{ github.event.sender.login }}"
+        assert env["COMMENT_AUTHOR"] == "${{ github.event.comment.user.login }}"
+
+    def test_the_edited_trigger_is_what_makes_the_sender_author_split_reachable(self) -> None:
+        """`edited` is load-bearing, not a convenience: an edit is the only way `ACTOR`
+        and `COMMENT_AUTHOR` can differ, because on `created` the sender IS the comment
+        author. Drop it and the sender-vs-author comparison, and its refusal notice,
+        become unreachable. Nothing else would say so: the handler still runs, no
+        refusal is posted, and the tests that cover the comparison drive the extracted
+        shell step directly, so they pass with the trigger gone.
+        """
+        wf = load_workflow(WORKFLOWS / "ai-review-human-override.yml")
+        # PyYAML reads the bare key `on` as the boolean True.
+        triggers = wf.get("on") or wf[True]
+
+        assert {"created", "edited"} <= set(triggers["issue_comment"]["types"])
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "/ai-review override gpt {head} bogus-class: {reason}",
+            "/ai-review override gpt {head} deferred: {reason}",
+            "/ai-review override gpt {head} pre-existing: {reason}",
+            "/ai-review override gpt {head} false-positive: too short",
+            "/ai-review override gpt {head} owner-decision: {reason}",
+        ],
+    )
+    def test_an_unknown_class_or_missing_requirement_posts_the_usage(
+        self, tmp_path: Path, body: str
+    ) -> None:
+        proc, notices, out, _ = self._run(
+            tmp_path, body.format(head=self.HEAD, reason=_LONG_REASON)
+        )
+
+        assert proc.returncode == 1, _proc_log(proc)
+        assert "AI-review override not recorded" in notices
+        assert "risk-release-records" in notices
+        assert "ai-review-human-override target" not in notices
+        assert out == ""
+
+    def test_a_stale_sha_is_still_refused(self, tmp_path: Path) -> None:
+        body = f"/ai-review override gpt {'b' * 40} false-positive: {_LONG_REASON}"
+        proc, notices, _out, _ = self._run(tmp_path, body)
+
+        assert proc.returncode == 1
+        assert "is not the current PR head" in notices
+
+    def test_the_old_grammar_is_recorded_with_a_warning_before_the_cutover(
+        self, tmp_path: Path
+    ) -> None:
+        body = f"/ai-review override gpt {self.HEAD}: ok"
+        proc, notices, out, _ = self._run(tmp_path, body, today="2026-11-01")
+
+        assert proc.returncode == 0, _proc_log(proc)
+        assert "class=legacy" in notices
+        assert "stops working on" in notices
+        assert "::warning::" in proc.stdout
+        assert "class=legacy" in out
+
+    def test_the_old_grammar_is_refused_from_the_cutover(self, tmp_path: Path) -> None:
+        body = f"/ai-review override gpt {self.HEAD}: ok"
+        proc, notices, out, _ = self._run(
+            tmp_path, body, today=release_record.LEGACY_CUTOVER.isoformat()
+        )
+
+        assert proc.returncode == 1
+        assert "retired" in notices and out == ""
+
+    def test_shell_text_in_the_comment_is_never_executed(self, tmp_path: Path) -> None:
+        # A bare name, not an absolute path: the step runs with `cwd=tmp_path`, so a command
+        # that ran would still create `tmp_path / "pwned"`. A Windows path has backslashes, and
+        # the notice file holds the comment as JSON, where each one is doubled, so a path in
+        # the reason could never be found again by a plain substring match.
+        canary = tmp_path / "pwned"
+        reason = "$(touch pwned) `touch pwned` ; touch pwned # and more words here"
+        proc, notices, _out, _ = self._run(tmp_path, self._cmd("false-positive", reason))
+
+        assert proc.returncode == 0, _proc_log(proc)
+        assert not canary.exists()
+        assert "$(touch pwned)" in self._record_comment(notices)["body"]
+
+    def test_the_comment_body_reaches_the_shell_only_through_env(self) -> None:
+        workflow = _workflow("ai-review-human-override.yml")
+
+        assert workflow.count("${{ github.event.comment.body }}") == 1
+        assert "COMMENT_BODY: ${{ github.event.comment.body }}" in workflow
+        for name in ("Load the release-record module", "Validate and record the decision"):
+            assert "${{" not in _step_script(workflow, name), name
+        assert "actions/checkout@" not in workflow
+
+    def test_the_module_is_read_from_the_commit_the_workflow_runs_from(self) -> None:
+        script = _step_script(
+            _workflow("ai-review-human-override.yml"), "Load the release-record module"
+        )
+
+        assert "contents/.github/scripts/release_record.py?ref=$WORKFLOW_SHA" in script
+        assert "WORKFLOW_SHA: ${{ github.sha }}" in _workflow("ai-review-human-override.yml")
+
+
+class TestLedgerCarriesTheReleaseClass:
+    """The GPT ledger keeps the class line, so a released finding is not re-raised blind."""
+
+    def _ledger_for(self, tmp_path: Path, comments: list) -> str:
+        bash = _bash()
+        if bash is None or shutil.which("jq") is None:
+            pytest.skip("the ledger build is Bash and shells out to jq")
+        script = _step_script(_workflow("codex-review.yml"), "Write review prompt")
+        section = script[script.index('ledger_full="') : script.index('ledger="$(printf')]
+        # The section is the production text, with two changes that only move where bytes
+        # travel, never what jq computes. The filter is read with `jq -f` from a file, so a
+        # multi-line program full of backslashes (`\n`, `\\s`) does not have to cross Git Bash's
+        # argv into a native jq.exe, a hop no other Windows-run jq harness here makes. And jq's
+        # stderr goes to a file instead of /dev/null, so a jq that fails says why instead of
+        # leaving an empty ledger.
+        opener = 'jq -r --argjson writers "$writers" \''
+        closer = "' 2>/dev/null || true)\""
+        first = section.index(opener) + len(opener)
+        last = section.index(closer)
+        filter_file = tmp_path / "ledger.jq"
+        filter_file.write_text(section[first:last], encoding="utf-8", newline="\n")
+        section = (
+            section[: first - 1]
+            + '-f "$LEDGER_FILTER" 2>"$LEDGER_JQ_ERR" || true)"'
+            + section[last + len(closer) :]
+        )
+        comments_file = tmp_path / "comments.json"
+        comments_file.write_text(json.dumps(comments), encoding="utf-8", newline="\n")
+        out_file = tmp_path / "ledger.txt"
+        out_file.touch()
+        jq_err = tmp_path / "jq-err.txt"
+        jq_err.touch()
+        program = (
+            'comments_json="$(cat "$COMMENTS_FILE")"\nwriters=\'[]\'\n'
+            + section
+            + '\nprintf \'%s\' "$ledger_full" > "$LEDGER_OUT"\n'
+        )
+        result = subprocess.run(
+            [bash, "-e", "-c", program],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=tmp_path,
+            env=_child_env(
+                {
+                    "PATH": _stub_path(tmp_path),
+                    "LC_ALL": "C",
+                    "COMMENTS_FILE": comments_file.as_posix(),
+                    "LEDGER_FILTER": filter_file.as_posix(),
+                    "LEDGER_JQ_ERR": jq_err.as_posix(),
+                    "LEDGER_OUT": out_file.as_posix(),
+                    "TMPDIR": tmp_path.as_posix(),
+                }
+            ),
+        )
+        assert result.returncode == 0, _proc_log(result)
+        assert jq_err.read_text(encoding="utf-8").strip() == "", _proc_log(result)
+        return out_file.read_text(encoding="utf-8")
+
+    @staticmethod
+    def _override(login: str, record: str) -> dict:
+        head = "a" * 40
+        return {
+            "created_at": "2026-11-01T00:00:00Z",
+            "user": {"login": login},
+            "body": (
+                f"<!-- ai-review-human-override target=gpt head={head} actor=w source=1 -->\n"
+                f"{record}\n## Human judgment recorded\n\n> the reason given\n"
+            ),
+        }
+
+    def test_a_deferred_record_keeps_its_class_and_issue(self, tmp_path: Path) -> None:
+        record = (
+            "<!-- ai-review-override-record class=deferred issue=1234 " "author_is_actor=false -->"
+        )
+        ledger = self._ledger_for(tmp_path, [self._override("github-actions[bot]", record)])
+
+        assert record in ledger
+        assert "> the reason given" in ledger
+
+    def test_a_forged_record_from_a_person_is_not_in_the_ledger(self, tmp_path: Path) -> None:
+        record = "<!-- ai-review-override-record class=deferred issue=1 author_is_actor=false -->"
+        ledger = self._ledger_for(tmp_path, [self._override("someone", record)])
+
+        assert record not in ledger
+
+    def test_the_ledger_header_explains_the_record_line(self) -> None:
+        script = _step_script(_workflow("codex-review.yml"), "Write review prompt")
+
+        assert "ai-review-override-record class=C issue=N" in script
+        assert "class=deferred issue=N means a" in script
+
+
+_REVIEW_CONTROL_WORKFLOWS = (
+    "ai-review-human-override.yml",
+    "disposition-deferral-check.yml",
+    "sensitive-change-review-comment.yml",
+)
+
+
+def _run_steps(name: str) -> "list[tuple[str, str]]":
+    jobs = load_workflow(WORKFLOWS / name)["jobs"]
+    return [
+        (step["name"], step["run"])
+        for job in jobs.values()
+        for step in job["steps"]
+        if isinstance(step.get("run"), str) and step.get("name")
+    ]
+
+
+class TestTheHandlerScriptsReadTheSameOnEveryCheckout:
+    """The step scripts reach bash from workflow text a Windows checkout may hand over as CRLF.
+
+    The Windows runner stopped the handler with "unexpected EOF while looking for
+    matching quote" after the script had grown, a failure only the success path
+    reached because bash parses a script one top-level command at a time. A
+    syntax-only parse of the WHOLE script (``bash -n``) reaches every path.
+    """
+
+    @pytest.mark.parametrize("name", _REVIEW_CONTROL_WORKFLOWS)
+    def test_the_extractor_gives_the_same_script_from_a_crlf_copy(self, name: str) -> None:
+        lf = _workflow(name)
+        crlf = lf.replace("\n", "\r\n")
+
+        assert "\r\n" in crlf
+        for step_name, _run in _run_steps(name):
+            got = _step_script(crlf, step_name)
+            assert "\r" not in got, step_name
+            assert got == _step_script(lf, step_name), step_name
+
+    @pytest.mark.parametrize("name", _REVIEW_CONTROL_WORKFLOWS)
+    def test_every_step_script_parses_whole_under_bash(self, name: str, tmp_path: Path) -> None:
+        bash = _bash()
+        if bash is None:
+            pytest.skip("the step scripts are Bash; skip where Bash is absent")
+        crlf = _workflow(name).replace("\n", "\r\n")
+
+        for step_name, _run in _run_steps(name):
+            script = _script_file(tmp_path, _step_script(crlf, step_name))
+            proc = subprocess.run(
+                [bash, "-n", script],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=_child_env({**os.environ}),
+            )
+            assert proc.returncode == 0, f"{name}: {step_name}\n{_proc_log(proc)}"
+
+    def test_a_handler_script_file_is_lf_only(self, tmp_path: Path) -> None:
+        path = _script_file(tmp_path, "echo a\r\necho b\r\n")
+
+        assert b"\r" not in Path(path).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "name, prefix",
+    [
+        ("ai-review-human-override.yml", "ai-review-human-override"),
+        ("pr-size-override.yml", "pr-size-override"),
+    ],
+)
+def test_each_comment_gets_its_own_concurrency_group(name: str, prefix: str) -> None:
+    # GitHub keeps one pending run per group and cancels the older pending one
+    # when a newer run joins. A per-PR group therefore dropped the middle of
+    # three override comments posted within seconds, and any plain comment
+    # could evict a pending one. Keying on the comment id gives every comment
+    # its own run.
+    concurrency = load_workflow(WORKFLOWS / name)["concurrency"]
+    assert concurrency["group"] == (
+        f"{prefix}-${{{{ github.event.issue.number }}}}-${{{{ github.event.comment.id }}}}"
+    )
+    assert concurrency["cancel-in-progress"] is False

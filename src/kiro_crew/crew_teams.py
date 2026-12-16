@@ -69,6 +69,7 @@ from kiro_crew.atomic_write import (
     replace_with_retry,
 )
 from kiro_crew.config.paths import data_home
+from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
 
 logger = logging.getLogger(__name__)
 
@@ -427,7 +428,9 @@ def _write_document(path: Path, teams: list[Team]) -> None:
         # Refused before anything lands: a document the read would refuse must
         # never be written, or every later route answers ``teams_unreadable``.
         raise TeamError("teams_too_large", "the team list is too large to store")
-    atomic_write(path, encoded, fsync=True)
+    # An explicit mode: ``teams_path()`` is resolved, so under a linked home it
+    # misses the lexical owner-only check and would take the umask's mode.
+    atomic_write(path, encoded, fsync=True, mode=OWNER_ONLY_FILE_MODE)
     # The rename that publishes the file and, on first save, the directory's own
     # entry live in directory metadata a power-off can still lose. BEST-EFFORT:
     # the rename above has already committed the write, so a failing directory
@@ -565,20 +568,20 @@ def prune_unknown(teams: list[Team], known: set[str]) -> list[Team]:
 def _validate_names(members: object) -> list[str]:
     """Shape and bounds only -- the list a write may RETAIN, registry aside."""
     if not isinstance(members, list):
-        raise TeamError("invalid_members", "members must be a list of crewmate names")
+        raise TeamError("invalid_members", "members must be a list of Bot names")
     if len(members) > TEAM_MEMBERS_MAX:
-        raise TeamError("too_many_members", f"a team lists at most {TEAM_MEMBERS_MAX} crewmates")
+        raise TeamError("too_many_members", f"a team lists at most {TEAM_MEMBERS_MAX} Bots")
     out: list[str] = []
     for member in members:
         if not isinstance(member, str) or not member:
-            raise TeamError("invalid_members", "members must be a list of crewmate names")
+            raise TeamError("invalid_members", "members must be a list of Bot names")
         # The read side refuses a member past MEMBER_NAME_MAX_CHARS or one UTF-8
         # cannot encode (_parse_teams), so the write side must refuse it FIRST,
         # before the registry lookup: a registry key that slipped past the
         # roster's grammar must never be retained into a document the reader
         # would then refuse whole.
         if len(member) > MEMBER_NAME_MAX_CHARS or not _utf8_encodable(member):
-            raise TeamError("invalid_members", "members must be a list of crewmate names")
+            raise TeamError("invalid_members", "members must be a list of Bot names")
         if member not in out:
             out.append(member)
     return out
@@ -588,7 +591,7 @@ def _validate_members(members: object, known: set[str]) -> list[str]:
     out = _validate_names(members)
     for member in out:
         if member not in known:
-            raise TeamError("unknown_member", f"no crewmate named {member!r}")
+            raise TeamError("unknown_member", f"no Bot named {member!r}")
     return out
 
 
@@ -669,9 +672,7 @@ def update_team(
             kept = [m for m in team.members if m not in clean_remove]
             joining = [m for m in clean_add if m not in kept]
             if len(kept) + len(joining) > TEAM_MEMBERS_MAX:
-                raise TeamError(
-                    "too_many_members", f"a team lists at most {TEAM_MEMBERS_MAX} crewmates"
-                )
+                raise TeamError("too_many_members", f"a team lists at most {TEAM_MEMBERS_MAX} Bots")
             _detach(teams, joining, keep=team.id)
             team.members = kept + joining
         write_teams(teams)

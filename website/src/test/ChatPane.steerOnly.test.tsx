@@ -49,6 +49,7 @@ vi.mock('../api/client', () => ({
     fileSearch: vi.fn().mockResolvedValue({ root: '/repo', results: [] }),
     chatSlotAgent: vi.fn().mockResolvedValue(undefined),
     editQueuedMessage: vi.fn().mockResolvedValue({ ok: true }),
+    holdQueuedMessageEdit: vi.fn().mockResolvedValue({ ok: true }),
     cancelQueuedMessage: vi.fn().mockResolvedValue({ ok: true }),
     interruptSlot: vi.fn().mockResolvedValue({ ok: true }),
     reorderQueuedMessages: vi.fn().mockResolvedValue({ ok: true }),
@@ -224,7 +225,8 @@ describe('ChatPane busyMode="steer-only" (Crew Members DM thread)', () => {
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
     Object.defineProperty(fileInput, 'files', { value: [new File(['x'], 'q3 report.pdf', { type: 'application/pdf' })] })
     fireEvent.change(fileInput)
-    expect(await screen.findByText('q3 report.pdf')).toBeInTheDocument()
+    // The staged file, not its upload chip, which shows the same name.
+    expect(await screen.findByRole('group', { name: '/tmp/uploads/q3 report.pdf' })).toBeInTheDocument()
     fireEvent.change(box, { target: { value: 'read this' } })
     fireEvent.keyDown(box, { key: 'Enter', code: 'Enter' })
     await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1))
@@ -259,6 +261,37 @@ describe('ChatPane busyMode="steer-only" (Crew Members DM thread)', () => {
     fireEvent.click(screen.getByTestId('busy-send-button'))
     await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1))
     expect(vi.mocked(api.sendChat).mock.calls[0][5]).toBe(true)
+  })
+
+  it('a send from an idle pane would start a turn, so Stop may cancel it', async () => {
+    const sendTurn = vi.spyOn(transport, 'sendTurn')
+    try {
+      renderPane('pane-idle-send', { running: false })
+      const idleBox = await composer()
+      fireEvent.change(idleBox, { target: { value: 'start a turn' } })
+      fireEvent.keyDown(idleBox, { key: 'Enter', code: 'Enter' })
+      await waitFor(() => expect(sendTurn).toHaveBeenCalledTimes(1))
+      expect(sendTurn.mock.calls[0][0]).toMatchObject({ slot: 'pane-idle-send' })
+      expect(sendTurn.mock.calls[0][0].stopHold).toBeInstanceOf(AbortController)
+    } finally {
+      sendTurn.mockRestore()
+    }
+  })
+
+  it('a follow-up queued behind a running turn is not one Stop may cancel', async () => {
+    const sendTurn = vi.spyOn(transport, 'sendTurn')
+    try {
+      renderPane('pane-running-send', { running: true })
+      const box = await composer()
+      fireEvent.change(box, { target: { value: 'after that, this' } })
+      // The split's alternate action queues instead of steering.
+      fireEvent.keyDown(box, { key: 'Enter', code: 'Enter', ctrlKey: true, metaKey: true })
+      await waitFor(() => expect(sendTurn).toHaveBeenCalledTimes(1))
+      expect(sendTurn.mock.calls[0][0].steer).toBeUndefined()
+      expect(sendTurn.mock.calls[0][0].stopHold).toBeUndefined()
+    } finally {
+      sendTurn.mockRestore()
+    }
   })
 
   it('a refused steer drops the bubble, reports on this pane, and hands the text back', async () => {
@@ -311,27 +344,4 @@ describe('ChatPane busyMode="steer-only" (Crew Members DM thread)', () => {
     const err = selectSlotMessages(store.getState() as RootState, 'member-framed').find(m => m.role === 'error')
     expect(err?.content).toBe("Couldn't send this message: slot agent mismatch. Your text is back in the composer.")
   })
-
-  /* The empty-thread placeholder centres on every width of the Members thread
-   * column. It is a `text-center` block that spans the full column, so on a
-   * narrow column (~252px: nav rail + roster leave the DM thread that wide) a
-   * sentence nearly as wide as the column leaves `text-center` no visible
-   * gutter and it sits flush under the header. Horizontal padding keeps a
-   * gutter at every width, so the line stays centred and wraps rather than
-   * touching the edges. Block centring here matches the sibling empty states
-   * (SideChat, the Members pick-a-member / opening-thread placeholders).
-   *
-   * jsdom has NO layout engine, so this pins only the CLASS (text-center +
-   * px-*); the rendered alignment is checked in a real browser via
-   * website/scripts/capture-members-empty-placeholder.mjs at 768x1024 and
-   * 1440x900. Mutation: drop the `px-*` gutter and this test goes red. */
-  it('empty thread: the "Session ready" placeholder is centred with a horizontal gutter', async () => {
-    renderPane('member-empty', { running: false, busyMode: 'steer-only' })
-    const ph = await screen.findByText('Session ready. Type a message to start.')
-    expect(ph).toHaveClass('text-center')
-    // The gutter that makes centring visible on a narrow column. Without it the
-    // centred sentence touches both edges and reads left-aligned under the header.
-    expect(ph.className).toMatch(/\bpx-\d/)
-  })
-
 })

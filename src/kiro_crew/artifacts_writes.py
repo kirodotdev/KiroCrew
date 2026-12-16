@@ -1,4 +1,5 @@
-"""Content writes of an ``ArtifactStore``: create, image create, update, settle-blank.
+"""Content writes of an ``ArtifactStore``: create (and ``check_create``, its refusals
+without the write), image create, update, settle-blank.
 
 Each write validates its fields, takes the store lock, writes the content (the store's
 copy or the live ``source_path`` file), records versions and lifecycle events, and
@@ -19,6 +20,8 @@ import hmac as _hmac
 import logging
 from typing import TYPE_CHECKING
 
+from kiro_crew import artifacts_source_link as _source_link
+from kiro_crew import milestones
 from kiro_crew.artifact_store import dashboard_package as _dashboard
 from kiro_crew.artifact_store import records as _records
 from kiro_crew.artifact_store import rules as _rules
@@ -26,6 +29,7 @@ from kiro_crew.artifact_store.images import _IMAGE_MIME_EXT, _sniff_image_dimens
 from kiro_crew.artifact_store.model import (
     Artifact,
     ArtifactConflictError,
+    ArtifactReplacedError,
     ArtifactValidationError,
     ImageMetadata,
 )
@@ -58,6 +62,84 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.artifacts")
 
 
+def _checked_fields(
+    name: str,
+    content: str,
+    kind: str | None,
+    source: str,
+    description: str,
+    tags: list[str] | None,
+    source_path: str,
+    source_root: str,
+) -> tuple[str, str, str, bool, str, str, list[str], str, str]:
+    """:func:`create`'s field checks: the stored form of each field, or the refusal.
+
+    Returns ``(name, content, kind, kind_auto, source, description, tags,
+    source_path, source_root)``.
+    """
+    name = _validate_name(name)
+    content = _validate_content(content)
+    source_path = _validate_source_path(source_path)
+    source_root = _validate_source_path(source_root, "source_root") if source_path else ""
+    # Infer the kind when the caller didn't pin one (explicit kind always
+    # wins). Runs after _validate_content because the sniff reads the content.
+    #
+    # A BLANK document, which the library's "New artifact" action creates, has
+    # nothing to sniff. Default it to markdown and mark the kind auto-assigned, so
+    # the first real content write can settle it into json / svg (see
+    # :func:`detect_editor_kind`).
+    kind_auto = kind is None and not source_path and not content.strip()
+    if kind_auto:
+        kind = "markdown"
+    kind = _validate_kind(_infer_kind(content, source_path, kind))
+    if kind == _dashboard.DASHBOARD_KIND:
+        # A dashboard artifact's content is a LAYOUT PACKAGE, so the write
+        # gate runs here rather than at each caller: every create reaches
+        # this line, and the stored bytes are the canonical form so a later
+        # layout comparison cannot be perturbed by the author's whitespace.
+        #
+        # A live file pointer is refused outright. The store validates what
+        # it writes, but a linked file is read back from disk on every get,
+        # where an edit made outside the store would reach the page as a
+        # package nothing checked.
+        if source_path:
+            raise ArtifactValidationError(
+                "a dashboard package is store-owned: kind='dashboard' takes no "
+                "source_path, because a linked file is read back unvalidated"
+            )
+        content = _dashboard.canonical_package_content(content)
+    source = _validate_source(source)
+    description = _validate_description(description)
+    tags_list = _validate_tags(tags)
+    return name, content, kind, kind_auto, source, description, tags_list, source_path, source_root
+
+
+def check_create(
+    self: ArtifactStore,
+    *,
+    name: str,
+    content: str,
+    slug: str | None = None,
+    kind: str | None = None,
+    source: str = "chat",
+    description: str = "",
+    tags: list[str] | None = None,
+    source_path: str = "",
+    source_root: str = "",
+) -> None:
+    """Raise what :meth:`create` would refuse these fields with, and write nothing.
+
+    For a caller with a step before the create that cannot be undone -- a save's
+    mkdir -p of the folder it names -- so a refused save is refused before that step.
+    The slug is checked, not claimed: a concurrent create can still take it.
+    """
+    name = _checked_fields(
+        name, content, kind, source, description, tags, source_path, source_root
+    )[0]
+    with self._lock:
+        self._claim_slug(slug, name)
+
+
 def create(
     self: ArtifactStore,
     *,
@@ -75,6 +157,9 @@ def create(
     session_key: str = "",
     webapp_metadata: "WebAppMetadata | None" = None,
     auto_registered: bool = False,
+    goal_report: bool = False,
+    created_by_grant: str = "",
+    created_by_app: str = "",
 ) -> Artifact:
     """Persist a new artifact and return it.
 
@@ -100,45 +185,26 @@ def create(
     chat-emitted widget, making it sweepable by
     :meth:`prune_auto_widgets` while it remains unpinned. Only
     :mod:`kiro_crew.widget_artifacts` should set it.
+
+    ``goal_report=True`` marks a crewmate's weekly report or monthly review
+    (:attr:`Artifact.goal_report`). Only
+    :func:`kiro_crew.dashboard.goal_reminder.save_report` should set it.
+
+    ``created_by_grant`` names the Crew API grant whose app credential creates the
+    artifact (:attr:`Artifact.created_by_grant`). Only
+    :mod:`kiro_crew.dashboard.crew_api_artifacts` should set it.
+
+    ``created_by_app`` names the installed app whose own app token creates the
+    artifact (:attr:`Artifact.created_by_app`). Only ``POST /api/artifacts``
+    (:func:`kiro_crew.dashboard.handlers.artifacts.creating_app`) should set it.
     """
-    name = _validate_name(name)
-    content = _validate_content(content)
-    source_path = _validate_source_path(source_path)
-    source_root = _validate_source_path(source_root, "source_root") if source_path else ""
-    # Infer the kind when the caller didn't pin one (explicit kind always
-    # wins). Validated content is needed for the inline content sniff, so
-    # this runs after _validate_content.
-    #
-    # A document created BLANK is the one case inference cannot help with —
-    # there is nothing to sniff — and it is exactly what the library's "New
-    # artifact" action creates. Default it to markdown (the editable prose
-    # default) and record that the kind was auto-assigned, so the first real
-    # content write can settle it into json / svg (see
-    # :func:`detect_editor_kind`). A caller that pinned a kind, or supplied
-    # real content or a source_path, has a genuine signal and is left alone.
-    kind_auto = kind is None and not source_path and not content.strip()
-    if kind_auto:
-        kind = "markdown"
-    kind = _validate_kind(_infer_kind(content, source_path, kind))
-    if kind == _dashboard.DASHBOARD_KIND:
-        # A dashboard artifact's content is a LAYOUT PACKAGE, so the write
-        # gate runs here rather than at each caller: every create reaches
-        # this line, and the stored bytes are the canonical form so a later
-        # layout comparison cannot be perturbed by the author's whitespace.
-        #
-        # A live file pointer is refused outright. The store validates what
-        # it writes, but a linked file is read back from disk on every get,
-        # where an edit made outside the store would reach the page as a
-        # package nothing checked.
-        if source_path:
-            raise ArtifactValidationError(
-                "a dashboard package is store-owned: kind='dashboard' takes no "
-                "source_path, because a linked file is read back unvalidated"
-            )
-        content = _dashboard.canonical_package_content(content)
-    source = _validate_source(source)
-    description = _validate_description(description)
-    tags_list = _validate_tags(tags)
+    name, content, kind, kind_auto, source, description, tags_list, source_path, source_root = (
+        _checked_fields(name, content, kind, source, description, tags, source_path, source_root)
+    )
+    if not isinstance(created_by_grant, str):
+        raise ArtifactValidationError("created_by_grant must be str")
+    if not isinstance(created_by_app, str):
+        raise ArtifactValidationError("created_by_app must be str")
 
     with self._lock:
         slug, collided_with = self._claim_slug(slug, name)
@@ -162,13 +228,15 @@ def create(
             folder_id=folder_id or "",
             session_key=session_key[:256] if session_key else "",
             auto_registered=bool(auto_registered),
+            goal_report=bool(goal_report),
+            created_by_grant=created_by_grant,
+            created_by_app=created_by_app,
             version_kinds={"1": kind},
             webapp_metadata=webapp_metadata,
             slug_collided_with=collided_with,
         )
-        # Lifecycle: emit `created` event. New artifacts are tagged
-        # `events_backfilled=True` because their history starts here —
-        # there is nothing pre-existing to synthesize.
+        # New artifacts get `events_backfilled=True`: their history starts here,
+        # so there is nothing earlier to synthesize.
         self._append_event(
             art,
             type="created",
@@ -181,14 +249,14 @@ def create(
             art.content_token = None
         logger.info("artifact created: slug=%s name=%s kind=%s", slug, name, kind)
     self._fire_change("upsert", slug)
-    # After the write, so a failed create contributes nothing. ``kind`` and
-    # ``source`` are the values ``_validate_kind`` / ``_validate_source``
-    # already restrict to closed sets, and ``kind_auto`` says whether the
-    # kind was inferred rather than pinned by the caller.
+    # After the write, so a failed create counts nothing. ``_validate_kind`` and
+    # ``_validate_source`` restrict ``kind`` and ``source`` to closed sets.
     emit_counter(
         ARTIFACTS_CREATED,
         {"kind": kind, "source": source, "kind_auto": bool(kind_auto)},
     )
+    # The "first widget" milestone. Best-effort and off the loop; never raises.
+    milestones.record("widgets")
     return art
 
 
@@ -210,12 +278,10 @@ def create_image(
 ) -> Artifact:
     """Persist a raster image as a first-class ``kind="image"`` artifact.
 
-    The bytes are stored in an ``asset.<ext>`` sidecar next to ``meta.json``;
-    ``current.html`` stays empty (image artifacts carry no text body). This
-    keeps the text store untouched — the same three-file directory shape,
-    the same slug/version/event machinery — with the bytes riding alongside
-    as an extra file that :meth:`delete`'s whole-directory ``_rmtree`` cleans
-    up for free.
+    The bytes go in an ``asset.<ext>`` sidecar next to ``meta.json``;
+    ``current.html`` stays empty. The directory shape and the slug/version/event
+    machinery are the text store's own, and :meth:`delete`'s whole-directory
+    ``_rmtree`` removes the sidecar too.
 
     ``mime`` must be one of the raster allowlist (:data:`_IMAGE_MIME_EXT`:
     png / jpeg / webp / gif). SVG is intentionally rejected — it is markup,
@@ -292,11 +358,9 @@ def create_image(
         try:
             self._write_image_artifact(art, data)
         except Exception:
-            # A half-written directory still reserves the slug, and the slug
-            # is deterministic — so every retry would raise
-            # ArtifactAlreadyExistsError and the image would be lost for
-            # good. Roll the reservation back, then let the caller see the
-            # real failure.
+            # A half-written directory still reserves the deterministic slug, so
+            # every retry would raise ArtifactAlreadyExistsError. Roll the
+            # reservation back, then re-raise the real failure.
             try:
                 self._rmtree(self._artifact_dir(slug))
             except Exception:  # pragma: no cover — cleanup is best-effort
@@ -330,6 +394,7 @@ def update(
     snapshot: bool = False,
     expected_token: str | None = None,
     snapshot_token: str | None = None,
+    expect_created_at: str | None = None,
 ) -> Artifact:
     """Update an artifact in place. Content writes always update the live
     state (source_path on disk for file-backed artifacts, current.html
@@ -363,6 +428,11 @@ def update(
     the ones it classified. It exists because a dashboard package may never be
     written against a snapshot that has moved on, and that is decided here --
     against the record as this lock finds it -- not by what the caller saw.
+
+    ``expect_created_at`` names the artifact GENERATION the caller decided to
+    change, as it does for :meth:`ArtifactStore.delete`: when the slug now holds
+    another one (deleted and made again meanwhile), this raises
+    :class:`ArtifactReplacedError` and writes nothing.
     """
     slug = _validate_slug(slug)
     for label, value in (
@@ -375,6 +445,12 @@ def update(
             )
     with self._lock:
         art = self._load_meta(slug)
+        if expect_created_at is not None and art.created_at != expect_created_at:
+            raise ArtifactReplacedError(
+                f"artifact {slug} was created at {art.created_at!r}, not "
+                f"{expect_created_at!r}: the artifact under this slug was replaced, "
+                "so nothing was written"
+            )
         # CONTENT IS NOT THE ONLY THING WORTH FENCING, for one kind.
         #
         # A content write is guarded because it replaces bytes. A metadata-only
@@ -398,7 +474,7 @@ def update(
         # whatever the slug held by then. A time-of-check guard in the caller
         # cannot close a time-of-use hole here. This is the time of use.
         #
-        # FAIL CLOSED ON ABSENT, which is the half the earlier fixes left open. A
+        # FAIL CLOSED ON ABSENT too, not only on a mismatch. A
         # caller repeatedly PATCHing a predictable empty slug spends most of its
         # time inside the read-to-write gap, so an owner creating a dashboard there
         # lands in it often, with nothing else having to line up. And `dashboard` is
@@ -436,16 +512,12 @@ def update(
                     f"artifact {slug!r} changed since it was read; refetch and re-base",
                     current_token=art.content_token,
                 )
-        # AND THE CALLER'S OWN COMPARE-AND-SET IS A SEPARATE QUESTION, asked of
-        # every kind including this one.
-        #
-        # The fence above asks whether the write names the record it is landing
-        # on, and a request-driven caller can always answer it with its own fresh
-        # read. ``expected_token`` asks something else: whether the record still
-        # holds what THAT client last saw. Satisfying the first and skipping the
-        # second let an owner's stale tab overwrite a newer layout with no
-        # conflict reported -- an agent and an open tab editing one dashboard is
-        # the ordinary case for this feature. So both run, independently.
+        # The caller's own compare-and-set is a separate check, run for every kind.
+        # The fence above asks whether the write names the record it lands on, which
+        # a caller can always answer with a fresh read. ``expected_token`` asks
+        # whether the record still holds what THAT client last saw, so a stale tab
+        # cannot overwrite a newer layout unreported (an agent and an open tab often
+        # edit one dashboard). Both run, independently.
         if expected_token is not None and not live_pointer and content is not None:
             self._ensure_content_token_locked(art)
             assert art.content_token is not None
@@ -455,11 +527,12 @@ def update(
                     current_token=art.content_token,
                 )
         changed_content = False
-        # True when this call READ art.content off source_path (snapshot path),
-        # which makes writing it back unsafe -- see the snapshot branch below.
+        # True when this call READ art.content off source_path (snapshot path), so
+        # it must not be written back; see the snapshot branch below.
         snapshot_derived = False
         name_changed = False
         kind_changed = False
+        rotate_for_kind = False
         if content is not None:
             content = _validate_content(content)
             changed_content = True
@@ -473,15 +546,19 @@ def update(
             name_changed = new_name != art.name
             art.name = new_name
         if kind is not None:
-            # Render kind may change on a pull (a widget's upstream bytes
-            # are an already-wrapped document → ``html``). A kind change
-            # alone does not bump the version; the per-version kind is
-            # recorded in the snapshot branch below when content changes.
+            # Render kind may change on a pull (a widget's upstream bytes are an
+            # already-wrapped document → ``html``). A kind change alone does not
+            # bump the version; the snapshot branch records the per-version kind.
             new_kind = _validate_kind(kind)
             kind_changed = new_kind != art.kind
+            # A masked canvas autosave made before the change must not land on the
+            # new kind unmerged: a kind-only change away from a canvas rotates the
+            # token (after validation, below) so that save answers 409. Other kinds
+            # keep theirs, so an editor that changes its own document's type still
+            # saves with its token.
+            rotate_for_kind = kind_changed and content is None and art.kind == "canvas"
             art.kind = new_kind
-            # An explicit kind is the caller's decision — stop re-detecting
-            # from content on subsequent saves.
+            # An explicit kind stops re-detection from content on later saves.
             art.kind_auto = False
         if webapp_metadata is not None:
             art.webapp_metadata = webapp_metadata
@@ -526,14 +603,11 @@ def update(
                 # also disarms the explicit-Snapshot path below, which would
                 # otherwise re-version the live package unchanged.
                 snapshot = False
-                # Disarming that path removes a SECOND thing it does: it is
-                # also where a snapshot-only update loads the live bytes off
-                # disk. A caller that asked for a snapshot and got a
-                # meta-only record back reads ``art.content`` as empty, and
-                # an auto-sync publisher then uploads that emptiness over a
-                # live dashboard and records the push as a success. So the
-                # package is loaded here instead: the caller gets the bytes
-                # it asked for, and the version count still does not move.
+                # That path is also where a snapshot-only update loads the live
+                # bytes, so load them here. Otherwise a caller that asked for a
+                # snapshot reads ``art.content`` as empty, and an auto-sync
+                # publisher uploads that emptiness over a live dashboard. The
+                # version count still does not move.
                 art.content = self._read_text(self._artifact_dir(slug) / "current.html")
             else:
                 stored_package = self._read_text(self._artifact_dir(slug) / "current.html")
@@ -543,42 +617,52 @@ def update(
                     content = _dashboard.canonical_package_content(content)
                 art.content = content
                 snapshot = _dashboard.layout_changed(stored_package, content)
-        # EVENT TYPE VALIDATED HERE, which is the FIRST point it can be: the
-        # effective ``snapshot`` flag is settled by the line above (a dashboard
-        # layout change forces it on) and nothing has been written yet.
-        #
-        # A REJECTED REQUEST MUST CHANGE NOTHING, and that is what fixes this spot.
-        # Everything downstream writes: the content token rotates, ``current.html``
-        # is replaced, the comment anchors are rescanned. A refusal raised from
-        # inside the version block further down therefore answers 400 for a write
-        # that has already landed, and landed with no version entry naming it. So
-        # the check belongs ahead of all three, not merely ahead of the version
-        # bump it guards.
-        #
-        # OUTSIDE the snapshot block on purpose, so the check does not depend on
-        # whether this particular write happens to version. An event type that is
-        # not a real lifecycle event is refused on every update, which is the
-        # honest answer to a caller naming one. ``None`` is not an event: it means
-        # "decide from the actor" and passes through.
+        # Validate ``event_type`` here: the effective ``snapshot`` flag is settled
+        # (a dashboard layout change forces it on) and nothing is written yet. A
+        # rejected request must change nothing, and everything below writes (the
+        # content token, ``current.html``, the comment anchors), so a refusal from
+        # the version block would answer 400 for a write that already landed.
+        # Checked on every update, not only versioned ones. ``None`` means "decide
+        # from the actor" and passes through.
         if event_type is not None and event_type not in _records.ALLOWED_EVENT_TYPES:
             raise ArtifactValidationError(
                 f"invalid event type {event_type!r}: "
                 f"must be one of {sorted(_records.ALLOWED_EVENT_TYPES)}"
             )
+        # ``from_version`` is checked before the first write too. It names the
+        # version a revert copied from, so it must be an int (never a bool) in
+        # 1..art.version, or the timeline would show "Reverted to v999".
+        if from_version is not None and (
+            isinstance(from_version, bool)
+            or not isinstance(from_version, int)
+            or not 1 <= from_version <= art.version
+        ):
+            # A number is echoed; anything else only by its TYPE. A caller may
+            # send any string here, and a 400 must not echo a credential-shaped
+            # one back to the client.
+            got = (
+                str(from_version)
+                if isinstance(from_version, int) and not isinstance(from_version, bool)
+                else f"a {type(from_version).__name__}"
+            )
+            raise ArtifactValidationError(
+                f"from_version must be an integer from 1 to {art.version}; got {got}"
+            )
+        if rotate_for_kind:
+            art.content_token = self._rotate_content_token_locked(slug)
         art.updated_at = _now_iso()
 
-        # Snapshot of current live state (no new content provided).
-        # the user can click Snapshot at any time
-        # to capture the live state — including after silent saves OR
-        # after the source file changed externally for file-backed
-        # artifacts. We read live content the same way get() does and
-        # then fall through to the changed_content branch below, which
-        # handles writing current.html, source_path, and the version
-        # snapshot uniformly.
+        # Snapshot with no new content: capture the live state (after silent saves,
+        # or after a file-backed source changed outside). Read it the way get()
+        # does, then fall through to the changed_content branch, which writes
+        # current.html, source_path and the version snapshot.
         if snapshot and not changed_content:
             # A copy owns its bytes: re-reading the original here would
             # overwrite the user's edits with the source file's content.
-            if art.source_path and not art.source_copy_only:
+            # A pending mirror means the file still holds the text this save
+            # replaced: snapshot the store's copy and retry the mirror with it.
+            mirror_pending = art.source_mirror_pending and not art.source_copy_only
+            if art.source_path and not art.source_copy_only and not mirror_pending:
                 live = self._try_read_source_path(art.source_path, art.source_root)
                 if live is not None:
                     art.content = live
@@ -587,33 +671,27 @@ def update(
                     # the fallback must not look like it captured live state.
                     art.source_missing = True
                     art.content = self._read_text(self._artifact_dir(slug) / "current.html")
+            elif mirror_pending:
+                art.content = _source_link.pending_save_text(self, slug)
             else:
                 art.content = self._read_text(self._artifact_dir(slug) / "current.html")
             changed_content = True  # treat as a change for the snapshot path
-            # This content came FROM disk, so mirroring it back is at best a
-            # no-op -- and at worst DATA LOSS: the live read is bounded at
-            # MAX_CONTENT_BYTES, so a source file larger than that yields a
-            # PREFIX, and writing the prefix back would truncate the user's
-            # file. A snapshot is a read operation; it must never write out.
-            snapshot_derived = True
+            # This content came FROM disk, so never mirror it back: the live read
+            # is bounded at MAX_CONTENT_BYTES, so a larger source yields a PREFIX,
+            # and writing that back would truncate the user's file.
+            snapshot_derived = not mirror_pending
 
         if changed_content:
-            # Always update the live state — current.html for chat-backed
-            # artifacts, plus source_path on disk for file-backed (so
-            # MarkdownPanel and the artifact viewer stay in sync).
-            # Use art.content (not the local ``content`` arg) because the
-            # snapshot-without-content path sets art.content from disk
-            # without populating ``content``.
+            # Update the live state: current.html, plus source_path for file-backed
+            # artifacts (so MarkdownPanel and the artifact viewer stay in sync).
+            # Use art.content, not ``content``: the snapshot path sets art.content
+            # from disk without setting ``content``.
             live_content = art.content or ""
-            # Settle an auto-assigned kind now that there is something to
-            # look at. A document created blank starts as markdown; the
-            # first save that makes it recognizably JSON or SVG re-types it
-            # so it gets the right renderer. Detection only ever returns an
-            # editable kind and returns None for anything unrecognized, so
-            # this can neither strand the user's editor nor flap the kind
-            # back on a mid-edit syntax error. An explicit ``kind`` on this
-            # call already cleared ``kind_auto`` above, so a pinned artifact
-            # is never touched here.
+            # Settle an auto-assigned kind: the first save that makes a blank
+            # document recognizably JSON or SVG re-types it for the right renderer.
+            # Detection returns only an editable kind, or None, so it can neither
+            # strand the editor nor flap on a mid-edit syntax error. An explicit
+            # ``kind`` on this call already cleared ``kind_auto``.
             if art.kind_auto:
                 detected = detect_editor_kind(live_content)
                 if detected and detected != art.kind:
@@ -627,55 +705,43 @@ def update(
             prev = self._artifact_dir(slug) / "current.html"
             if content is not None:
                 art.content_token = self._rotate_content_token_locked(slug)
+            prior = (
+                _source_link.pending_save_text(self, slug) if art.source_mirror_pending else None
+            )
             self._write_text(prev, live_content)
             # Never mirror back for a copy — editing it must not rewrite
             # the user's original file — and never for content this call
             # just READ off that same file (see snapshot_derived above).
+            # The outcome (written, pending on a busy file, or demoted to a copy
+            # on a refusal) is persisted below with the rest of the metadata.
             if art.source_path and not art.source_copy_only and not snapshot_derived:
-                if not self._try_write_source_path(art.source_path, live_content, art.source_root):
-                    # The mirror was REFUSED (read-only file, a concurrent save
-                    # that would have been clobbered, ownership we may not
-                    # reassign, a source too large to roll back, a path no
-                    # longer inside its authorizing root...). The user's edit is
-                    # already in current.html, but while this artifact still
-                    # claims to be a live pointer the next read prefers the
-                    # SOURCE -- which would serve the old text back and report
-                    # itself clean, silently discarding the edit.
-                    #
-                    # So the artifact takes ownership of its own copy. It keeps
-                    # source_path as provenance and stops pretending the file
-                    # tracks it. Persisted below with the rest of the metadata,
-                    # so the demotion survives a restart rather than being
-                    # re-attempted and re-lost on every save.
-                    logger.warning(
-                        "artifact %s could not mirror to %s; keeping the artifact's own "
-                        "copy authoritative (source_copy_only)",
-                        slug,
-                        art.source_path,
-                    )
-                    art.source_copy_only = True
-            # Content changed — re-validate comment anchors so threads
-            # whose quoted text is missing from the content get flagged as orphaned
-            # (and restored if the text comes back, e.g. on a revert).
-            # Every content write funnels through here: agent iterations,
-            # dashboard saves, reverts, and upstream pulls.
+                _source_link.mirror_to_source(self, art, live_content, prior)
+            # Re-validate comment anchors: a thread whose quoted text is gone is
+            # flagged orphaned, and restored if the text comes back (e.g. a revert).
+            # Every content write passes through here.
             self._rescan_comment_anchors_locked(slug, live_content)
 
             if snapshot:
-                # ``event_type`` is validated far earlier, ahead of this write's
-                # first side effect. See the check beside the snapshot flag: it
-                # must run before the content token and ``current.html``, both of
-                # which this block is downstream of.
-                # Bump version + capture the new state under
-                # versions/v{N}.html so it's preserved in history.
+                # ``event_type`` was validated before this write's first side effect.
                 art.version += 1
                 self._snapshot_version(slug, art.version, prev)
-                # Record the render kind for this version so a later revert
-                # restores the correct render-mode (widget vs html).
+                # The per-version render kind lets a revert restore widget vs html.
+                # A ``reverted`` save carries no ``kind``, so restore the one
+                # recorded for ``from_version``. A dashboard or webapp kind is
+                # never restored or left this way: their write gates above ran
+                # against the current kind, so a revert would skip them.
+                if event_type == "reverted" and from_version is not None:
+                    _reverted_kind = art.version_kinds.get(str(from_version))
+                    _gated = {_dashboard.DASHBOARD_KIND, "webapp"}
+                    if (
+                        _reverted_kind is not None
+                        and _reverted_kind not in _gated
+                        and art.kind not in _gated
+                    ):
+                        art.kind = _reverted_kind
                 art.version_kinds[str(art.version)] = art.kind
-                # Lifecycle event. Caller-specified event_type wins
-                # (revert flow uses 'reverted'); otherwise actor-based
-                # default: agent → iterated, user → edited.
+                # Caller's event_type wins (revert uses 'reverted'); otherwise
+                # agent → iterated, user → edited.
                 if event_type is not None:
                     resolved_event_type = event_type
                 elif actor == "agent":
@@ -691,10 +757,8 @@ def update(
                     from_version=from_version,
                 )
 
-        # Keep version_kinds bounded in lockstep with version-file pruning
-        # (we only ever ADD on snapshot; trim stale keys for pruned
-        # versions so meta.json doesn't grow unbounded on long-lived
-        # artifacts).
+        # Trim version_kinds keys of pruned versions, in step with version-file
+        # pruning, so meta.json stays bounded on long-lived artifacts.
         if len(art.version_kinds) > MAX_VERSIONS:
             cutoff = art.version - MAX_VERSIONS
             art.version_kinds = {
@@ -713,15 +777,11 @@ def update(
         )
         fire_upsert = changed_content or kind_changed
         fire_rename = name_changed and not fire_upsert
-    # A content change is worth re-ingesting; a metadata-only rename just
-    # refreshes the KB group label (no chunk churn). Description/tag-only
-    # updates fire nothing. Fire outside the lock so the listener may call
-    # get().
-    #
-    # A KIND change fires too, even with identical content: Knowledge
-    # eligibility is keyed on kind, so switching markdown → svg has to be
-    # reconciled or the obsolete chunks stay searchable. The listener owns
-    # that decision (re-ingest or remove); the store only reports the change.
+    # A content or KIND change re-ingests (Knowledge eligibility is keyed on kind,
+    # so markdown → svg must not leave obsolete chunks searchable; the listener
+    # decides re-ingest or remove). A rename only refreshes the KB group label;
+    # description/tag edits fire nothing. Fired outside the lock so the listener
+    # may call get().
     if fire_upsert:
         self._fire_change("upsert", slug)
     elif fire_rename:
@@ -745,13 +805,10 @@ def settle_blank(
     delete the empty shell they abandoned. This decides which, and acts, in a
     SINGLE lock acquisition.
 
-    That atomicity is the whole point. Deciding client-side means reading the
-    artifact, then acting on it, with a window in between — and a save landing
-    in that window from a popout window or an agent gets overwritten or
-    deleted. No amount of re-reading closes it, because the gap is between the
-    read and the write, not inside the read. :meth:`prune_auto_widgets` faces
-    the identical hazard and resolves it the same way: re-check and act without
-    letting go of the lock.
+    Deciding client-side leaves a window between the read and the write, and a
+    save landing there from a popout window or an agent gets overwritten or
+    deleted. :meth:`prune_auto_widgets` resolves the same hazard the same way:
+    re-check and act without letting go of the lock.
 
     "Untouched" means untouched on every axis the record can report:
 
@@ -826,11 +883,9 @@ def _write_settled_draft(self: ArtifactStore, art: Artifact, draft: str) -> None
     art.content_token = self._rotate_content_token_locked(art.slug)
     self._write_text(self._artifact_dir(art.slug) / "current.html", draft)
     art.content = draft
-    # A settled draft is this document's first content, so it gets the same
-    # kind detection an ordinary save would have applied. Without this, typing
-    # JSON into a blank and navigating away stored it as markdown and rendered
-    # it with the wrong viewer. Gated on ``kind_auto`` so a kind the user picked
-    # explicitly still wins.
+    # A settled draft is the first content, so it gets an ordinary save's kind
+    # detection (JSON typed into a blank must not render as markdown). Gated on
+    # ``kind_auto`` so a kind the user picked explicitly wins.
     if art.kind_auto:
         detected = detect_editor_kind(draft)
         if detected and detected != art.kind:

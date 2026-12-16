@@ -1,4 +1,9 @@
-"""Allowed hosts: per workspace, in a sealed leaf, relaxing only length/base64 checks."""
+"""Allowed hosts: per workspace, in a sealed leaf, relaxing only length/base64 checks.
+
+An allowed host decides only how a link renders: its links that only the
+query-length or base64 rules flagged render live again (``security.blocked_links``),
+and no text is ever changed for it.
+"""
 
 from __future__ import annotations
 
@@ -8,10 +13,11 @@ from typing import Iterator
 import pytest
 
 from kiro_crew.platform_compat import IS_POSIX
-from kiro_crew.security import redaction_allow
-from kiro_crew.security.exfil import redact_exfiltration_urls_with_records
+from kiro_crew.security import blocked_links, redaction_allow
+from kiro_crew.security.blocked_links import allowed_link_hosts, scoped_blocked_links
 
 _LONG = "https://reviews.corp.example/reviews?filter=" + "a" * 260
+_HOST = "reviews.corp.example"
 
 
 @pytest.fixture(autouse=True)
@@ -28,6 +34,17 @@ def _store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     if thread is not None:
         thread.join(timeout=10)
         assert not thread.is_alive(), "redaction-allow loader outlived its test"
+
+
+def _urls(records: list[dict]) -> list[str]:
+    return [record["url"] for record in records]
+
+
+def _shown(row_out: dict) -> list[str]:
+    """The addresses a prepared row draws as Blocked link chips."""
+    from kiro_crew.dashboard.chat_utils import BLOCKED_LINKS_KEY
+
+    return _urls((row_out.get("meta") or {}).get(BLOCKED_LINKS_KEY, []))
 
 
 def test_allow_list_and_revoke_round_trip(_store: Path) -> None:
@@ -59,42 +76,360 @@ def test_off_shape_host_is_refused() -> None:
     assert not redaction_allow.allow_host("ws1", "https://x.example")
 
 
-def test_a_corrupt_file_means_nothing_is_allowed(_store: Path) -> None:
+@pytest.mark.parametrize(
+    "host",
+    [
+        "127.0.0.1",
+        "10.0.0.5",
+        "[::1]",
+        "[::ffff:10.0.0.5]",
+        "git.example.com:8443",
+        "*.example.com",
+        "-bad.example.com",
+        "bad-.example.com",
+        "under_score.example.com",
+        "a..example.com",
+        "example",
+        "foo.localhost",
+        "api.dev.localhost",
+        "a." + "b" * 64,
+    ],
+)
+def test_ip_literals_ports_and_wildcards_are_refused(host: str) -> None:
+    assert not redaction_allow.valid_host(host)
+    assert not redaction_allow.allow_host("ws1", host)
+
+
+def test_a_dropped_entry_left_in_the_file_is_logged_and_audited_once(
+    _store: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import json
+
+    from kiro_crew.security import exfil
+
+    logged: list = []
+
+    class _Log:
+        def log(self, event) -> None:
+            logged.append(event)
+
+    monkeypatch.setattr(exfil, "SecurityEventLog", _Log)
+    monkeypatch.setattr(redaction_allow, "_DROPS_REPORTED", set())
     _store.parent.mkdir(parents=True)
-    _store.write_text("{not json")
+    _store.write_text(json.dumps({"ws1": ["10.0.0.5", "api.localhost", 7, "git.example.com"]}))
+    with caplog.at_level("WARNING", logger=redaction_allow.__name__):
+        assert redaction_allow.list_allowed() == {"ws1": ["git.example.com"]}
+        # A write re-reads the same file; its drops are not reported again.
+        assert redaction_allow.allow_host("ws1", "wiki.example.org")
+    [event] = logged
+    assert event.event_type == "redaction.allowed_hosts.dropped_invalid"
+    assert event.outcome == "removed"
+    assert event.metadata["count"] == 3
+    assert event.metadata["dropped"] == [
+        {"workspace": "ws1", "host": "10.0.0.5", "reason": "not_a_dns_name"},
+        {"workspace": "ws1", "host": "api.localhost", "reason": "loopback_name"},
+        {"workspace": "ws1", "host": "int", "reason": "not_a_dns_name"},
+    ]
+    assert [r.getMessage() for r in caplog.records if r.name == redaction_allow.__name__] == [
+        "allowed-hosts list: dropped 3 entries no longer allowed"
+    ]
+
+
+def test_rendering_an_allowed_link_live_is_audited_once_per_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.security import exfil
+
+    logged: list = []
+
+    class _Log:
+        def log(self, event) -> None:
+            logged.append(event)
+
+    monkeypatch.setattr(exfil, "SecurityEventLog", _Log)
+    monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDITED", set())
+    url = "https://wiki.example.org/page?state=" + "a" * 260
+    assert _urls(scoped_blocked_links(url)) == [url]
+
+    # An unlisted host lets nothing through and records nothing.
+    with allowed_link_hosts(frozenset({"git.example.com"}), "ws1"):
+        assert _urls(scoped_blocked_links(url)) == [url]
+    assert logged == []
+
+    allowed = frozenset({"wiki.example.org"})
+    for _ in range(3):
+        with allowed_link_hosts(allowed, "ws1"):
+            assert scoped_blocked_links(url) == []
+    [event] = logged
+    assert event.event_type == "redaction_allowed_host_used"
+    assert event.resources == "wiki.example.org"
+    assert event.metadata["rules"] == ["exfil_query_length"]
+    assert event.metadata["workspace"] == "ws1"
+
+    # The same host allowed in another workspace is a different allowance.
+    with allowed_link_hosts(allowed, "ws2"):
+        scoped_blocked_links(url)
+    assert [e.metadata["workspace"] for e in logged] == ["ws1", "ws2"]
+
+    # A revoke forgets the host, so its next use after a re-allow is audited.
+    assert redaction_allow.allow_host("ws1", "wiki.example.org")
+    assert redaction_allow.revoke_host("ws1", "wiki.example.org")
+    with allowed_link_hosts(allowed, "ws1"):
+        scoped_blocked_links(url)
+    assert [e.metadata["workspace"] for e in logged] == ["ws1", "ws2", "ws1"]
+
+
+def test_a_render_whose_snapshot_predates_a_revoke_is_not_remembered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A render in flight across a revoke must not hide the first use after a re-allow."""
+    from kiro_crew.security import exfil
+
+    logged: list = []
+
+    class _Log:
+        def log(self, event) -> None:
+            logged.append(event)
+
+    monkeypatch.setattr(exfil, "SecurityEventLog", _Log)
+    monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDITED", set())
+    url = "https://wiki.example.org/page?state=" + "a" * 260
+    assert redaction_allow.allow_host("ws1", "wiki.example.org")
+
+    # The render takes the epoch, then the hosts, as the display paths do.
+    epoch = blocked_links.allowed_host_audit_epoch()
+    snapshot = redaction_allow.allowed_hosts_for("ws1")
+    # The revoke lands between the snapshot and the render's audit.
+    assert redaction_allow.revoke_host("ws1", "wiki.example.org")
+    with allowed_link_hosts(snapshot, "ws1", epoch):
+        records = scoped_blocked_links(url)
+    # The stale render showed the link live, so it is audited, but not remembered.
+    assert records == [] and len(logged) == 1
+    assert blocked_links._ALLOWED_HOST_AUDITED == set()
+
+    # After a re-allow, the reader's first real view is audited.
+    assert redaction_allow.allow_host("ws1", "wiki.example.org")
+    epoch = blocked_links.allowed_host_audit_epoch()
+    hosts = redaction_allow.allowed_hosts_for("ws1")
+    with allowed_link_hosts(hosts, "ws1", epoch):
+        scoped_blocked_links(url)
+    assert len(logged) == 2
+    assert blocked_links._ALLOWED_HOST_AUDITED == {("ws1", "wiki.example.org")}
+
+
+def test_the_audit_memo_stops_growing_at_its_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.security import exfil
+
+    logged: list = []
+
+    class _Log:
+        def log(self, event) -> None:
+            logged.append(event)
+
+    monkeypatch.setattr(exfil, "SecurityEventLog", _Log)
+    full = {("ws1", "a.example.org"), ("ws1", "b.example.org")}
+    monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDITED", set(full))
+    monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDITED_MAX", 2)
+    url = "https://wiki.example.org/page?state=" + "a" * 260
+    for _ in range(2):
+        with allowed_link_hosts(frozenset({"wiki.example.org"})):
+            scoped_blocked_links(url)
+    # At the ceiling the host is not remembered, so each render is audited.
+    assert blocked_links._ALLOWED_HOST_AUDITED == full
+    assert len(logged) == 2
+
+
+def test_a_render_audit_waits_for_a_revoke_holding_the_memo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A revoke iterates the memo; a render adding to it mid-iteration would raise."""
+    import threading
+
+    from kiro_crew.security import exfil
+
+    class _Quiet:
+        def log(self, event) -> None:
+            pass
+
+    real = threading.Lock()
+    reached = threading.Event()
+
+    class _Signalling:
+        """The real lock, plus a signal the moment a caller starts to acquire it."""
+
+        def __enter__(self) -> None:
+            reached.set()
+            real.acquire()
+
+        def __exit__(self, *exc: object) -> None:
+            real.release()
+
+    lost_run_ceiling = 10.0
+    monkeypatch.setattr(exfil, "SecurityEventLog", _Quiet)
+    monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDITED", set())
+    monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDIT_LOCK", _Signalling())
+    worker = threading.Thread(
+        target=blocked_links._emit_allowed_host_used_event, args=("wiki.example.org", set())
+    )
+    real.acquire()  # the revoke, mid-iteration
+    try:
+        worker.start()
+        assert reached.wait(lost_run_ceiling), "render worker never reached the memo lock"
+        # The worker is at the lock and the lock is held, so it has not added.
+        assert blocked_links._ALLOWED_HOST_AUDITED == set()
+    finally:
+        real.release()
+    worker.join(timeout=lost_run_ceiling)
+    assert not worker.is_alive()
+    assert blocked_links._ALLOWED_HOST_AUDITED == {("", "wiki.example.org")}
+
+
+def test_a_failing_audit_does_not_change_the_decision(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.security import exfil
+
+    class _Broken:
+        def log(self, event) -> None:
+            raise OSError("disk full")
+
+    monkeypatch.setattr(exfil, "SecurityEventLog", _Broken)
+    monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDITED", set())
+    url = "https://wiki.example.org/page?state=" + "a" * 260
+    with allowed_link_hosts(frozenset({"wiki.example.org"})):
+        assert scoped_blocked_links(url) == []
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        pytest.param(b"{not json", "not valid JSON", id="invalid-json"),
+        pytest.param(b'\xef\xbb\xbf{"ws1": ["git.example.com"]}', "not valid JSON", id="bom"),
+        pytest.param(b'["git.example.com"]', "not an object", id="top-level-array"),
+        pytest.param(None, "unreadable", id="directory"),
+    ],
+)
+def test_a_corrupt_file_means_nothing_is_allowed(
+    _store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    content: bytes | None,
+    reason: str,
+) -> None:
+    from kiro_crew.security import exfil
+
+    logged: list = []
+
+    class _Log:
+        def log(self, event) -> None:
+            logged.append(event)
+
+    monkeypatch.setattr(exfil, "SecurityEventLog", _Log)
+    # raising=False keeps the assertions below reachable on a module without the memo.
+    monkeypatch.setattr(redaction_allow, "_UNLOADED_REPORTED", set(), raising=False)
+    _store.parent.mkdir(parents=True)
+    if content is None:
+        _store.mkdir()
+    else:
+        _store.write_bytes(content)
+    with caplog.at_level("WARNING", logger=redaction_allow.__name__):
+        assert redaction_allow.list_allowed() == {}
+        # A second load of the same file for the same reason reports nothing new.
+        redaction_allow.preload()
+        assert redaction_allow.allowed_hosts_for("ws1") == frozenset()
+    messages = [
+        record.getMessage() for record in caplog.records if record.name == redaction_allow.__name__
+    ]
+    assert len(messages) == 1, messages
+    assert str(_store) in messages[0] and reason in messages[0]
+    assert len(logged) == 1, logged
+    event = logged[0]
+    assert event.event_type == "redaction.allowed_hosts.load_failed"
+    assert (event.resources, event.metadata) == (str(_store), {"reason": reason})
+
+
+def test_a_missing_file_is_not_reported(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("WARNING", logger=redaction_allow.__name__):
+        assert redaction_allow.list_allowed() == {}
+    assert [r for r in caplog.records if r.name == redaction_allow.__name__] == []
+
+
+_TWO_HOSTS = '{"ws1": ["a.example.com", "b.example.com"]}'
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"\xef\xbb\xbf" + _TWO_HOSTS.encode(), id="utf8-bom"),
+        pytest.param(_TWO_HOSTS.encode("utf-16"), id="utf16-bom"),
+        pytest.param(_TWO_HOSTS.encode()[:20], id="truncated"),
+        pytest.param(b'["a.example.com", "b.example.com"]', id="top-level-array"),
+    ],
+)
+def test_an_allow_leaves_a_file_that_does_not_load_as_it_is(_store: Path, content: bytes) -> None:
+    """An Allow built on the empty answer a failed read gives would replace
+    every host in the file with the one new host."""
+    _store.parent.mkdir(parents=True)
+    _store.write_bytes(content)
+    with pytest.raises(OSError):
+        redaction_allow.allow_host("ws1", "c.example.com")
+    assert not redaction_allow.revoke_host("ws1", "a.example.com")
+    assert _store.read_bytes() == content
+
+
+def test_an_allow_after_a_read_that_failed_for_a_moment_keeps_every_host(
+    _store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file another process held without sharing fails the first read; the
+    next Allow reads it again instead of building on that failed read."""
+    _store.parent.mkdir(parents=True)
+    _store.write_text(_TWO_HOSTS, encoding="utf-8")
+    real_read_text = Path.read_text
+    held = [True]
+
+    def _read_text(self: Path, *args, **kwargs) -> str:
+        if self == _store and held:
+            held.pop()
+            raise PermissionError(13, "held by another process", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _read_text)
+    redaction_allow.preload()
     assert redaction_allow.allowed_hosts_for("ws1") == frozenset()
+    assert redaction_allow.allow_host("ws1", "c.example.com")
+    assert redaction_allow.list_allowed() == {
+        "ws1": ["a.example.com", "b.example.com", "c.example.com"]
+    }
 
 
-def test_an_allowed_host_keeps_its_long_query_link() -> None:
-    blocked, _, records = redact_exfiltration_urls_with_records(_LONG)
-    assert records and records[0]["rule"] == "exfil_query_length"
-    kept, _, none = redact_exfiltration_urls_with_records(
-        _LONG, extra_exempt_hosts=frozenset({"reviews.corp.example"})
-    )
-    assert kept == _LONG and none == []
+def test_an_allowed_host_renders_its_long_query_link_live() -> None:
+    [record] = blocked_links.blocked_links(_LONG)
+    assert record["rule"] == "exfil_query_length" and record["url"] == _LONG
+    assert blocked_links.blocked_links(_LONG, allowed_hosts=frozenset({_HOST})) == []
 
 
-def test_an_allowed_host_still_loses_a_credential() -> None:
+def test_an_allowed_host_still_blocks_a_credential_link() -> None:
     url = "https://reviews.corp.example/x?k=AKIA" + "IOSFODNN7EXAMPLE"
-    out, _, _ = redact_exfiltration_urls_with_records(
-        url, extra_exempt_hosts=frozenset({"reviews.corp.example"})
-    )
-    assert "AKIAIOSFODNN7EXAMPLE" not in out
+    [record] = blocked_links.blocked_links(url, allowed_hosts=frozenset({_HOST}))
+    assert record["url"] == url
+    assert record["rule"] not in blocked_links.ALLOWABLE_BLOCKED_LINK_RULES
+    assert record["withheld"] == "credential"
 
 
-def test_display_pass_keeps_an_allowed_link_only_inside_its_scope() -> None:
+def test_the_display_pass_lets_an_allowed_link_through_only_inside_its_scope() -> None:
     from kiro_crew.dashboard.chat_utils import (
         _clear_display_redaction_cache,
         redact_display_content,
+        with_blocked_links,
     )
-    from kiro_crew.security.exfil import scoped_exempt_hosts
 
     _clear_display_redaction_cache()
-    assert _LONG not in redact_display_content(_LONG)
-    with scoped_exempt_hosts(frozenset({"reviews.corp.example"})):
+    # The text is never changed for a blocked link, inside a scope or out of it.
+    assert redact_display_content(_LONG) == _LONG
+    assert _urls(with_blocked_links({}, _LONG)["link_blocks"]) == [_LONG]
+    with allowed_link_hosts(frozenset({_HOST})):
         assert redact_display_content(_LONG) == _LONG
-    # The cache is keyed on the scope, so the relaxed result does not leak out.
-    assert _LONG not in redact_display_content(_LONG)
+        assert with_blocked_links({}, _LONG) == {}
+    # The scope ends with its block, so the link is blocked again outside it.
+    assert _urls(with_blocked_links({}, _LONG)["link_blocks"]) == [_LONG]
 
 
 def test_prepare_messages_relaxes_the_slot_workspace_hosts() -> None:
@@ -102,31 +437,36 @@ def test_prepare_messages_relaxes_the_slot_workspace_hosts() -> None:
 
     _clear_display_redaction_cache()
     rows = [{"role": "assistant", "content": _LONG, "ts": "1"}]
-    assert _LONG not in _prepare_messages(rows, False, live_child="", workspace="ws1")[0]["content"]
-    redaction_allow.allow_host("ws1", "reviews.corp.example")
-    assert _prepare_messages(rows, False, live_child="", workspace="ws1")[0]["content"] == _LONG
-    assert _LONG not in _prepare_messages(rows, False, live_child="", workspace="ws2")[0]["content"]
+    [before] = _prepare_messages(rows, False, live_child="", workspace="ws1")
+    assert before["content"] == _LONG and _shown(before) == [_LONG]
+    redaction_allow.allow_host("ws1", _HOST)
+    [after] = _prepare_messages(rows, False, live_child="", workspace="ws1")
+    assert after["content"] == _LONG and _shown(after) == []
+    [other] = _prepare_messages(rows, False, live_child="", workspace="ws2")
+    assert other["content"] == _LONG and _shown(other) == [_LONG]
+    # Revoking blocks the link again.
+    assert redaction_allow.revoke_host("ws1", _HOST)
+    [again] = _prepare_messages(rows, False, live_child="", workspace="ws1")
+    assert _shown(again) == [_LONG]
 
 
 def test_a_variant_shows_an_allowed_link_like_its_row() -> None:
     from kiro_crew.dashboard.chat_utils import _clear_display_redaction_cache, _prepare_messages
 
     _clear_display_redaction_cache()
-    saved, _warnings, records = redact_exfiltration_urls_with_records(_LONG)
-    assert _LONG not in saved and records
-    variant = {"content": saved, "ts": "0", "blocked_links": records}
+    variant = {"content": _LONG, "ts": "0"}
     rows = [{"role": "assistant", "content": "current", "ts": "1", "variants": [variant]}]
     [before] = _prepare_messages(rows, False, live_child="", workspace="ws1")[0]["variants"]
-    assert _LONG not in before["content"] and before["blocked_links"]
-    redaction_allow.allow_host("ws1", "reviews.corp.example")
+    assert before["content"] == _LONG and _urls(before["link_blocks"]) == [_LONG]
+    redaction_allow.allow_host("ws1", _HOST)
     [after] = _prepare_messages(rows, False, live_child="", workspace="ws1")[0]["variants"]
     assert after["content"] == _LONG
-    assert "blocked_links" not in after
+    assert "link_blocks" not in after
 
 
 def test_what_is_saved_never_depends_on_the_allow_list() -> None:
-    """Saving and reloading redact every blocked link with its record whatever
-    the reader allowed, so a list that has not loaded yet cannot lose a link."""
+    """Saving and reloading keep every link as written whatever the reader allowed,
+    and save no record: the decision is made when a reply is shown."""
     import importlib
     import inspect
     import pkgutil
@@ -152,90 +492,74 @@ def test_what_is_saved_never_depends_on_the_allow_list() -> None:
     assert {owner.__name__.rpartition(".")[0] for owner in owners} == {
         package.__name__ for package in packages
     }
-    redaction_allow.allow_host("ws1", "reviews.corp.example")
+    redaction_allow.allow_host("ws1", _HOST)
     for module in (chat_persistence, chat_runner, *owners):
         src = inspect.getsource(module)
         assert "allowed_hosts_for" not in src
-        assert "scoped_exempt_hosts" not in src
+        assert "allowed_link_hosts" not in src
+        assert "blocked_links(" not in src
     row = {"role": "assistant", "content": _LONG, "ts": "1", "cls": "msg msg-a"}
-    assert _LONG not in chat_persistence._build_message_entry(dict(row))["content"]
+    entry = chat_persistence._build_message_entry(dict(row))
+    assert entry["content"] == _LONG
+    assert "link_blocks" not in (entry.get("meta") or {})
 
 
-def test_the_live_frame_restores_an_allowed_link(monkeypatch) -> None:
+def _state_for(monkeypatch: pytest.MonkeyPatch, sent: list[dict]):
     from types import SimpleNamespace
 
     from kiro_crew.dashboard.state import DashboardState
 
-    row = _saved_row()
-    sent: list[dict] = []
     state = DashboardState.__new__(DashboardState)
     monkeypatch.setattr(
         state, "get_slot", lambda _k: SimpleNamespace(workspace="ws1"), raising=False
     )
     monkeypatch.setattr(state, "_broadcast", sent.append, raising=False)
-    redaction_allow.allow_host("ws1", "reviews.corp.example")
+    return state
+
+
+def test_the_live_frame_renders_an_allowed_link_live(monkeypatch) -> None:
+    row = {"role": "assistant", "content": f"See [the reviews]({_LONG}).", "ts": "1"}
+    sent: list[dict] = []
+    state = _state_for(monkeypatch, sent)
     state._broadcast_chat_message("s1", row)
-    assert sent[-1]["content"] == f"See [the reviews]({_LONG})."
-    assert "blocked_links" not in (sent[-1].get("meta") or {})
-    assert _LONG not in row["content"]
+    assert sent[-1]["content"] == row["content"]
+    assert _urls(sent[-1]["meta"]["link_blocks"]) == [_LONG]
+    redaction_allow.allow_host("ws1", _HOST)
+    state._broadcast_chat_message("s1", row)
+    assert sent[-1]["content"] == row["content"]
+    assert "link_blocks" not in (sent[-1].get("meta") or {})
+    # The row itself is never touched.
+    assert row == {"role": "assistant", "content": f"See [the reviews]({_LONG}).", "ts": "1"}
 
 
-def _saved_row() -> dict:
-    """An assistant row as saved before its host was allowed."""
-    text, _, records = redact_exfiltration_urls_with_records(f"See [the reviews]({_LONG}).")
-    assert records and records[0]["url"] == _LONG
-    return {"role": "assistant", "content": text, "ts": "1", "meta": {"blocked_links": records}}
+def test_allowing_one_host_leaves_the_links_it_does_not_cover_blocked() -> None:
+    """Two hosts, and a credential link on the allowed one: only the allowed host's
+    long-query links render live."""
+    other = "https://other.corp.example/o?filter=" + "b" * 260
+    cred = "https://reviews.corp.example/k?key=AKIA" + "IOSFODNN7EXAMPLE"
+    second = "https://reviews.corp.example/second?filter=" + "c" * 260
+    text = f"one {_LONG} two {other} three {cred} four {second}"
+    allowed = frozenset({_HOST})
+    assert _urls(blocked_links.blocked_links(text)) == [_LONG, other, cred, second]
+    assert _urls(blocked_links.blocked_links(text, allowed_hosts=allowed)) == [other, cred]
 
 
-def test_a_saved_placeholder_shows_its_link_once_the_host_is_allowed() -> None:
-    from kiro_crew.dashboard.chat_utils import _clear_display_redaction_cache, _prepare_messages
-
-    _clear_display_redaction_cache()
-    row = _saved_row()
-    before = _prepare_messages([row], False, live_child="", workspace="ws1")[0]
-    assert _LONG not in before["content"] and before["meta"]["blocked_links"]
-    redaction_allow.allow_host("ws1", "reviews.corp.example")
-    after = _prepare_messages([row], False, live_child="", workspace="ws1")[0]
-    assert after["content"] == f"See [the reviews]({_LONG})."
-    assert "blocked_links" not in after["meta"]
-    # Another workspace, and the stored row itself, are untouched.
-    other = _prepare_messages([row], False, live_child="", workspace="ws2")[0]
-    assert _LONG not in other["content"]
-    assert _LONG not in row["content"]
+def test_an_allowed_outer_host_never_lets_an_embedded_flagged_link_through() -> None:
+    """A link on an allowed host that carries a flagged link to another host keeps
+    that inner link blocked: the allowance covers its own host alone."""
+    inner = "https://collector.example.net/c?d=" + "z" * 260
+    text = f"see https://reviews.corp.example/go?next={inner} now"
+    records = blocked_links.blocked_links(text, allowed_hosts=frozenset({_HOST}))
+    assert records and all(r["domain"] == "collector.example.net" for r in records)
+    assert records[0]["url"] in text
 
 
-def test_restore_keeps_links_the_allow_does_not_cover() -> None:
-    from kiro_crew.security.exfil import restore_allowed_links
-
-    text, _, records = redact_exfiltration_urls_with_records(f"a {_LONG} b")
-    assert len(records) == 1
-    out, left = restore_allowed_links(text, records, frozenset({"reviews.corp.example"}))
-    assert out == f"a {_LONG} b" and left == []
-    same, kept = restore_allowed_links(text, records, frozenset({"other.example"}))
-    assert same == text and kept == records
-    withheld = [{**r, "url": None} for r in records]
-    assert restore_allowed_links(text, withheld, frozenset({"reviews.corp.example"}))[0] == text
-    other_rule = [{**r, "rule": "exfil_credential"} for r in records]
-    assert restore_allowed_links(text, other_rule, frozenset({"reviews.corp.example"}))[0] == text
-
-
-def test_restore_leaves_a_host_whose_links_differ() -> None:
-    """A placeholder names only its host, so with two addresses on one host none
-    is restored rather than one landing where the other stood."""
-    from kiro_crew.security.exfil import restore_allowed_links
-
-    second = _LONG.replace("filter=", "sort=")
-    text, _, records = redact_exfiltration_urls_with_records(f"a {_LONG} b {_LONG} c {second}")
-    assert len(records) == 2
-    out, left = restore_allowed_links(text, records, frozenset({"reviews.corp.example"}))
-    assert out == text and left == records
-
-
-def test_an_allowed_host_is_neither_redacted_nor_reported() -> None:
-    text, warnings, records = redact_exfiltration_urls_with_records(
-        f"see {_LONG}", extra_exempt_hosts=frozenset({"reviews.corp.example"})
+def test_an_allowed_host_is_neither_blocked_nor_reported() -> None:
+    relaxed: dict[str, set[str]] = {}
+    records = blocked_links.blocked_links(
+        f"see {_LONG}", allowed_hosts=frozenset({_HOST}), relaxed_out=relaxed
     )
-    assert text == f"see {_LONG}" and warnings == [] and records == []
+    assert records == [] and relaxed == {_HOST: {"exfil_query_length"}}
 
 
 def test_the_allow_list_lives_in_a_sealed_read_only_leaf(monkeypatch) -> None:
@@ -299,17 +623,6 @@ def test_the_settings_list_reads_the_file_even_before_the_load_lands() -> None:
     redaction_allow._snapshot = None
     redaction_allow._loading = True
     assert redaction_allow.list_allowed() == {"ws1": ["reviews.corp.example"]}
-
-
-def test_restore_leaves_a_host_with_a_placeholder_no_record_stands_behind() -> None:
-    """A placeholder the model echoed in prose has no record, so it must not
-    become a link to an address that never stood there."""
-    from kiro_crew.security.exfil import restore_allowed_links
-
-    text, _, records = redact_exfiltration_urls_with_records(f"a {_LONG}")
-    echoed = text + " and again " + text.split("a ", 1)[1]
-    out, left = restore_allowed_links(echoed, records, frozenset({"reviews.corp.example"}))
-    assert out == echoed and left == records
 
 
 def test_the_file_edit_tool_cannot_write_the_allow_list(monkeypatch) -> None:

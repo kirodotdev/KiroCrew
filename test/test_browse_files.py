@@ -56,7 +56,7 @@ class TestBrowseFiles:
         (tmp_path / "readme.md").write_text("hello")
         (tmp_path / "code.py").write_text("pass")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={tmp_path}")
+            resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
             data = await resp.json()
             file_names = {f["name"] for f in data["files"]}
             dir_names = {d["name"] for d in data["dirs"]}
@@ -70,7 +70,7 @@ class TestBrowseFiles:
         (tmp_path / "mango").mkdir()
         (tmp_path / "apple_file.txt").write_text("x")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={tmp_path}")
+            resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
             data = await resp.json()
             # dirs listed first, then files; each group sorted case-insensitively.
             dir_names = [d["name"] for d in data["dirs"]]
@@ -87,12 +87,50 @@ class TestBrowseFiles:
         (tmp_path / ".hidden.txt").write_text("x")
         (tmp_path / "visible.txt").write_text("y")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={tmp_path}")
+            resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
             data = await resp.json()
             file_names = {f["name"] for f in data["files"]}
             dir_names = {d["name"] for d in data["dirs"]}
             assert file_names == {"visible.txt"}
             assert dir_names == {".worktrees"}
+
+    @pytest.mark.asyncio
+    async def test_hidden_param_lists_dot_files(self, tmp_path, mock_sel):
+        # The Files panel's "Show hidden files" toggle: ``hidden=1`` lists
+        # dot-files such as .env. The skip set still applies to directories.
+        (tmp_path / ".git").mkdir()
+        (tmp_path / ".env").write_text("K=v")
+        (tmp_path / "visible.txt").write_text("y")
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get(
+                "/api/browse-files", params={"path": str(tmp_path), "hidden": "1"}
+            )
+            data = await resp.json()
+            assert {f["name"] for f in data["files"]} == {".env", "visible.txt"}
+            assert {d["name"] for d in data["dirs"]} == set()
+
+    @pytest.mark.asyncio
+    @requires_symlinks
+    async def test_hidden_param_keeps_the_sensitive_fence(self, tmp_path, mock_sel):
+        # A dot-file link into a credential store stays out with the toggle on.
+        secret_target = tmp_path / "secret_target.ini"
+        secret_target.write_text("x")
+        os.symlink(secret_target, tmp_path / ".creds")
+        (tmp_path / ".env").write_text("K=v")
+
+        def is_sens(p: str) -> bool:
+            return os.path.realpath(p) == str(secret_target)
+
+        with patch(
+            "kiro_crew.dashboard.handlers.files.is_sensitive_canonical_path",
+            side_effect=is_sens,
+        ):
+            async with TestClient(TestServer(_make_app())) as client:
+                resp = await client.get(
+                    "/api/browse-files", params={"path": str(tmp_path), "hidden": "1"}
+                )
+                data = await resp.json()
+                assert {f["name"] for f in data["files"]} == {".env"}
 
     @pytest.mark.asyncio
     @requires_symlinks
@@ -108,7 +146,7 @@ class TestBrowseFiles:
             "kiro_crew.dashboard.handlers.files.is_sensitive_canonical_path", side_effect=is_sens
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 data = await resp.json()
         assert {d["name"] for d in data["dirs"]} == set()
 
@@ -118,7 +156,7 @@ class TestBrowseFiles:
             (tmp_path / d).mkdir()
         (tmp_path / "src").mkdir()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={tmp_path}")
+            resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
             data = await resp.json()
             assert {d["name"] for d in data["dirs"]} == {"src"}
 
@@ -154,7 +192,7 @@ class TestBrowseFiles:
         child = tmp_path / "child"
         child.mkdir()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={child}")
+            resp = await client.get("/api/browse-files", params={"path": str(child)})
             data = await resp.json()
             assert data["parent"] == str(tmp_path)
 
@@ -164,7 +202,7 @@ class TestBrowseFiles:
         (tmp_path / "secret.txt").write_text("AKIA...")
         with patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 assert resp.status == 403
 
     @pytest.mark.asyncio
@@ -173,7 +211,7 @@ class TestBrowseFiles:
         # refusal degraded to the generic retryable copy — the defect on the listing arm.
         with patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 assert (await resp.json())["code"] == "access_denied"
 
     @pytest.mark.asyncio
@@ -208,7 +246,7 @@ class TestBrowseFiles:
             side_effect=is_sens,
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 data = await resp.json()
                 names = {f["name"] for f in data["files"]} | {d["name"] for d in data["dirs"]}
                 assert "credentials_link" not in names
@@ -221,7 +259,7 @@ class TestBrowseFiles:
         restricted.chmod(0o000)
         try:
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={restricted}")
+                resp = await client.get("/api/browse-files", params={"path": str(restricted)})
                 data = await resp.json()
                 assert data["dirs"] == []
                 assert data["files"] == []
@@ -235,7 +273,7 @@ class TestBrowseFiles:
         (tmp_path / "alpha").mkdir()
         (tmp_path / "readme.md").write_text("hello")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/browse-files?path={tmp_path}")
+            resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
             data = await resp.json()
             for entry in data["dirs"] + data["files"]:
                 assert "mtime" in entry, entry
@@ -271,7 +309,7 @@ class TestBrowseFiles:
             return_value=[_OSErrorEntry()],
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 # The unstattable entry must not break the whole listing.
                 assert resp.status == 200
                 data = await resp.json()
@@ -312,7 +350,7 @@ class TestBrowseFiles:
             return_value=entries,
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 assert resp.status == 200
                 data = await resp.json()
                 assert {d["name"] for d in data["dirs"]} == {"alpha"}
@@ -349,7 +387,7 @@ class TestBrowseFiles:
             return_value=entries,
         ):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 assert resp.status == 200
                 data = await resp.json()
                 assert {d["name"] for d in data["dirs"]} == {"alpha"}
@@ -363,13 +401,13 @@ class TestBrowseFiles:
         loop_thread = threading.get_ident()
         ran_on: list[int] = []
 
-        def spy(base: str, skip: set[str]) -> tuple[list[dict], list[dict]]:
+        def spy(base: str, skip: set[str], show_hidden: bool) -> tuple[list[dict], list[dict]]:
             ran_on.append(threading.get_ident())
-            return _browse_files_sync(base, skip)
+            return _browse_files_sync(base, skip, show_hidden)
 
         with patch("kiro_crew.dashboard.handlers.files._browse_files_sync", spy):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/browse-files?path={tmp_path}")
+                resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
                 assert resp.status == 200
                 data = await resp.json()
                 assert {d["name"] for d in data["dirs"]} == {"alpha"}

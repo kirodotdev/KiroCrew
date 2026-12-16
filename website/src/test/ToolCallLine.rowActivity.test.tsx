@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, beforeEach } from 'vitest'
 import { screen, fireEvent, act, waitFor } from '@testing-library/react'
-import { appendMessage, resolveByApprovalId, setSlotRunning } from '../store/chatSlice'
+import { appendMessage, resolveApprovalRow, setSlotRunning } from '../store/chatSlice'
 import { renderWithProviders, createTestStore } from './helpers'
 import ToolCallLine from '../pages/chat/ToolCallLine'
 import TurnBlock from '../pages/chat/TurnBlock'
@@ -32,7 +32,7 @@ const toolMsg = (id = 'tc_1', ts = 1): ChatMessage =>
 const logEntry = (id: string, output?: string) =>
   ({ type: 'tool', text: `echo ${id}`, tool_call_id: id, input: 'x', ts: 1, ...(output !== undefined ? { output } : {}) })
 const pending = (id: string): ChatMessage =>
-  ({ role: 'permission', content: 'Approve?', cls: '', meta: { tool_call_id: id, approval_id: `ap-${id}` } })
+  ({ role: 'permission', content: 'Approve?', cls: '', meta: { tool_call_id: id, approval_id: `ap-${id}`, mid: `m-${id}` } })
 
 /** Live-report count for one row: reports minus undos. */
 function probe() {
@@ -44,7 +44,7 @@ function probe() {
 function renderPill(chat: Partial<ChatState>, p = probe()) {
   const store = createTestStore({ chat: { activeSlot: 'A', ...chat } as unknown as ChatState })
   renderWithProviders(
-    <RowActivityContext.Provider value={p.report}><ToolCallLine message={toolMsg()} running={!!chat.slotRunning} /></RowActivityContext.Provider>,
+    <RowActivityContext.Provider value={p.report}><ToolCallLine message={toolMsg()} /></RowActivityContext.Provider>,
     { store },
   )
   return p
@@ -55,6 +55,12 @@ const pill = () => screen.getAllByRole('button').find(b => b.hasAttribute('aria-
 describe('ToolCallLine reports itself live', () => {
   it('while it runs', () => {
     expect(renderPill({ messages: [toolMsg()], toolLog: [logEntry('tc_1')], slotRunning: true } as never).live()).toBe(1)
+  })
+
+  it('not once it returned while the tab did not watch the slot', () => {
+    // `tool_status` with `returned` marks the entry returned without its output.
+    const returned = { ...logEntry('tc_1'), output_partial: false }
+    expect(renderPill({ messages: [toolMsg()], toolLog: [returned], slotRunning: true } as never).live()).toBe(0)
   })
 
   it('when it mounts with its approval already pending', () => {
@@ -96,7 +102,7 @@ describe('an approval auto-open is not a choice', () => {
     const host: Record<string, boolean> = {}
     const ui = () => (
       <RowActivityContext.Provider value={p.report}>
-        <ToolCallLine message={toolMsg()} running disclosure={host.k} disclosureKey="k" onDisclosureChange={(k, v) => { host[k] = v }} />
+        <ToolCallLine message={toolMsg()} disclosure={host.k} disclosureKey="k" onDisclosureChange={(k, v) => { host[k] = v }} />
       </RowActivityContext.Provider>
     )
     return { host, ...renderWithProviders(ui(), { store }), ui }
@@ -111,7 +117,7 @@ describe('an approval auto-open is not a choice', () => {
       act(() => { store.dispatch(appendMessage(pending('tc_1'))) })
       rerender(ui())
       expect(p.live()).toBe(1)
-      act(() => { store.dispatch(resolveByApprovalId({ id: 'ap-tc_1', slot: 'A', decision: 'approved' })) })
+      act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-tc_1', slot: 'A', mid: 'm-tc_1' }, decision: 'approved' })) })
       act(() => { store.dispatch(setSlotRunning(false)) })
       rerender(ui())
       await waitFor(() => expect(p.live()).toBe(0))
@@ -134,7 +140,7 @@ describe('TurnBlock + ToolCallLine: a pending pill is never folded', () => {
     const items: TurnItem[] = msgs.map((msg, i) => ({ kind: 'single', msg, idx: i }))
     const turn: Extract<DisplayItem, { kind: 'turn' }> = { kind: 'turn', items, complete: false }
     const renderItem = (it: TurnItem) => it.kind === 'single'
-      ? <div data-testid={String(it.msg.meta?.tool_call_id)}><ToolCallLine message={it.msg} running /></div>
+      ? <div data-testid={String(it.msg.meta?.tool_call_id)}><ToolCallLine message={it.msg} /></div>
       : null
     renderWithProviders(<TurnBlock turn={turn} renderItem={renderItem} />, { store })
     expect(screen.getByTestId('tc_0').closest('[data-fold-row]')).not.toHaveAttribute('data-collapsed')

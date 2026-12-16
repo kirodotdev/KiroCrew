@@ -13,13 +13,16 @@ observable rather than asserted.
 from __future__ import annotations
 
 import errno
+import json
 import os
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
-from kiro_crew import artifacts
+from conftest import requires_symlinks
+from kiro_crew import agent_scratch_trees, artifacts
 from kiro_crew.artifacts import ArtifactError, ArtifactStore
 
 
@@ -68,6 +71,234 @@ class TestATornWriteIsNotObservable:
                 f"sequence was {[w for w, _ in order]}"
             )
 
+    def test_a_failed_pinned_rename_removes_its_staging_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew import artifacts_disk, pinned_fs
+
+        if not pinned_fs.supports_pinned_walk():
+            pytest.skip("requires dir_fd-anchored artifact writes")
+        destination = tmp_path / "content.html"
+        destination.write_text("previous")
+        rename = Mock(side_effect=OSError(errno.EIO, "rename failed"))
+        monkeypatch.setattr(artifacts_disk.os, "replace", rename)
+        with pytest.raises(OSError, match="rename failed"):
+            artifacts_disk._write_tmp_then_publish(
+                destination, lambda fh: fh.write("new"), "w", encoding="utf-8"
+            )
+        assert rename.call_args.kwargs["src_dir_fd"] == rename.call_args.kwargs["dst_dir_fd"]
+        assert not list(tmp_path.glob(".*.tmp"))
+        assert destination.read_text() == "previous"
+
+
+class TestAWindowsHoldOnTheDestinationIsRetried:
+    """The by-name branch rides out a sharing violation instead of losing the save.
+
+    Windows refuses a rename onto a file another handle has open; a scanner or a
+    reader holding ``current.html`` for a moment must not end the write.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _windows_rename(self, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from kiro_crew import atomic_write, pinned_fs
+
+        _floor_monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
+        _floor_monkeypatch.setattr(
+            atomic_write, "platform_compat", SimpleNamespace(IS_WINDOWS=True)
+        )
+        _floor_monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+
+    def _held_for(self, monkeypatch: pytest.MonkeyPatch, refusals: int) -> Mock:
+        """Refuse the first *refusals* renames ``atomic_write`` makes, and count them.
+
+        Bound on ``atomic_write``'s own ``os`` name only, so no other caller in
+        the worker meets the refusal or adds to the count.
+        """
+        from kiro_crew import atomic_write
+
+        calls = Mock()
+
+        class _HeldOs:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(os, name)
+
+            def replace(self, src: Any, dst: Any, **kw: Any) -> None:
+                calls(src, dst)
+                if calls.call_count <= refusals:
+                    raise PermissionError(errno.EACCES, "Access is denied")
+                os.replace(src, dst, **kw)
+
+        monkeypatch.setattr(atomic_write, "os", _HeldOs())
+        return calls
+
+    @pytest.mark.parametrize(
+        ("mode", "body", "kwargs"),
+        [("w", "new", {"encoding": "utf-8"}), ("wb", b"new", {})],
+        ids=["text", "bytes"],
+    )
+    def test_a_brief_hold_publishes_the_new_content(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        mode: str,
+        body: Any,
+        kwargs: dict[str, Any],
+    ) -> None:
+        from kiro_crew import artifacts_disk
+
+        destination = tmp_path / "current.html"
+        destination.write_text("previous", encoding="utf-8")
+        calls = self._held_for(monkeypatch, refusals=3)
+        artifacts_disk._write_tmp_then_publish(
+            destination, lambda fh: fh.write(body), mode, **kwargs
+        )
+        assert calls.call_count == 4
+        assert destination.read_text(encoding="utf-8") == "new"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["current.html"]
+
+    def test_a_store_update_survives_a_brief_hold(
+        self, store: ArtifactStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        art = store.create(name="Report", kind="widget", content="<p>old</p>")
+        self._held_for(monkeypatch, refusals=2)
+        store.update(art.slug, content="<p>new</p>")
+        assert store.get(art.slug).content == "<p>new</p>"
+
+    def test_a_lasting_hold_on_meta_still_opens_an_untokened_artifact(
+        self, store: ArtifactStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        art = store.create(name="Report", kind="widget", content="<p>old</p>")
+        meta_path = store._artifact_dir(art.slug) / "meta.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta.pop("content_token", None)
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        calls = self._held_for(monkeypatch, refusals=1000)
+        read = store.get(art.slug, assign_token=True)
+        assert calls.call_count > 0
+        assert read.content == "<p>old</p>"
+        assert read.content_token is None
+
+    def test_a_hold_past_the_retry_is_an_artifact_error_and_leaves_no_staging_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew import artifacts_disk
+
+        destination = tmp_path / "meta.json"
+        destination.write_text("previous", encoding="utf-8")
+        self._held_for(monkeypatch, refusals=1000)
+        with pytest.raises(ArtifactError, match="in use by another program"):
+            artifacts_disk._write_tmp_then_publish(
+                destination, lambda fh: fh.write("new"), "w", encoding="utf-8"
+            )
+        assert destination.read_text(encoding="utf-8") == "previous"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["meta.json"]
+
+
+@pytest.mark.parametrize("failed_call", ["lstat", "unlink"])
+def test_legacy_cleanup_failure_does_not_fail_a_published_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_call: str
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    destination = tmp_path / "content.html"
+    legacy = tmp_path / "content.html.tmp"
+    legacy.write_text("old content", encoding="utf-8")
+    drop_legacy_tmp = artifacts_disk._drop_legacy_tmp
+
+    def fail_cleanup(lstat, unlink):
+        denied = Mock(side_effect=PermissionError("legacy staging file is inaccessible"))
+        drop_legacy_tmp(
+            denied if failed_call == "lstat" else lstat,
+            denied if failed_call == "unlink" else unlink,
+        )
+        denied.assert_called_once()
+
+    monkeypatch.setattr(artifacts_disk, "_drop_legacy_tmp", fail_cleanup)
+    artifacts_disk._write_tmp_then_publish(
+        destination, lambda fh: fh.write("published content"), "w", encoding="utf-8"
+    )
+    assert destination.read_text(encoding="utf-8") == "published content"
+    assert legacy.read_text(encoding="utf-8") == "old content"
+
+
+@pytest.fixture(params=["pinned", "by_name"])
+def publish_path(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Run a test over both publish branches of ``_write_tmp_then_publish``."""
+    from kiro_crew import pinned_fs
+
+    if request.param == "pinned":
+        if not pinned_fs.supports_pinned_walk():
+            pytest.skip("this platform has no pinned walk")
+    else:
+        monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
+    return str(request.param)
+
+
+def _legacy_cleanup_records(caplog: pytest.LogCaptureFixture) -> list[Any]:
+    return [r for r in caplog.records if "legacy staging file" in r.getMessage()]
+
+
+def test_a_write_with_no_legacy_staging_file_logs_nothing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, publish_path: str
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    destination = tmp_path / "current.html"
+    with caplog.at_level("DEBUG", logger="kiro_crew.artifacts"):
+        artifacts_disk._write_tmp_then_publish(
+            destination, lambda fh: fh.write("published"), "w", encoding="utf-8"
+        )
+    assert destination.read_text(encoding="utf-8") == "published"
+    assert _legacy_cleanup_records(caplog) == []
+
+
+def test_a_write_removes_a_legacy_staging_file_quietly(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, publish_path: str
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    destination = tmp_path / "current.html"
+    legacy = tmp_path / "current.html.tmp"
+    legacy.write_text("old content", encoding="utf-8")
+    with caplog.at_level("DEBUG", logger="kiro_crew.artifacts"):
+        artifacts_disk._write_tmp_then_publish(
+            destination, lambda fh: fh.write("published"), "w", encoding="utf-8"
+        )
+    assert not legacy.exists()
+    assert _legacy_cleanup_records(caplog) == []
+
+
+@pytest.mark.parametrize("failed_call", ["lstat", "unlink"])
+def test_a_legacy_cleanup_error_other_than_absence_is_logged_with_its_traceback(
+    caplog: pytest.LogCaptureFixture, failed_call: str
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    denied = Mock(side_effect=PermissionError("legacy staging file is inaccessible"))
+    regular = Mock(return_value=os.stat_result((0o100600,) + (0,) * 9))
+    with caplog.at_level("DEBUG", logger="kiro_crew.artifacts"):
+        artifacts_disk._drop_legacy_tmp(
+            denied if failed_call == "lstat" else regular,
+            denied if failed_call == "unlink" else Mock(),
+        )
+    (record,) = _legacy_cleanup_records(caplog)
+    assert record.exc_info is not None and record.exc_info[0] is PermissionError
+
+
+def test_a_legacy_staging_file_gone_before_its_unlink_logs_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    regular = Mock(return_value=os.stat_result((0o100600,) + (0,) * 9))
+    gone = Mock(side_effect=FileNotFoundError(errno.ENOENT, "No such file or directory"))
+    with caplog.at_level("DEBUG", logger="kiro_crew.artifacts"):
+        artifacts_disk._drop_legacy_tmp(regular, gone)
+    gone.assert_called_once()
+    assert _legacy_cleanup_records(caplog) == []
+
 
 class TestDiskFullFailsClosed:
     """A full disk leaves the last good version in place and says so.
@@ -93,7 +324,7 @@ class TestDiskFullFailsClosed:
         def refusing_prepare(resolved: Path, *, owner_only: bool) -> Any:
             real_prepare(resolved, owner_only=owner_only)
 
-            def opener(path: str, flags: int) -> int:
+            def opener(path: str, flags: int, **_anchor: Any) -> int:
                 raise OSError(errno.ENOSPC, "No space left on device")
 
             return opener
@@ -268,3 +499,40 @@ class TestAWriteNeverLandsThroughALink:
         assert (
             target.read_text(encoding="utf-8") == "untouched"
         ), "the write followed a link and landed outside the store"
+
+
+class TestScratchIndexReadFence:
+    @requires_symlinks
+    def test_index_replacement_during_sensitive_check_cannot_expose_snapshot(
+        self, store: ArtifactStore, tmp_path: Path, monkeypatch
+    ) -> None:
+        import kiro_crew.artifacts as artifacts_module
+
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        index = scratch / agent_scratch_trees.TREE_INDEX_FILENAME
+        index.write_text('{"chat:1": "first-tree"}', encoding="utf-8")
+        replacement = scratch / "replacement"
+        content = '{"chat:2": "another-conversation"}'
+        replacement.write_text(content, encoding="utf-8")
+        monkeypatch.setenv("KIROCREW_HOME", str(scratch.parent))
+        art = store.create(name="replaced-index", content="innocent")
+        current = store._artifact_dir(art.slug) / "current.html"
+        current.unlink()
+        current.symlink_to(index)
+        real_fence = artifacts_module.canonical_path_refusal
+        observed = []
+
+        def replace_during_sensitive_check(path: str) -> str | None:
+            if Path(path) == index:
+                observed.append(True)
+                replacement.replace(index)
+            return real_fence(path)
+
+        monkeypatch.setattr(
+            artifacts_module, "canonical_path_refusal", replace_during_sensitive_check
+        )
+        with pytest.raises(ArtifactError, match="sensitive path"):
+            store.get(art.slug)
+        assert observed == [True]
+        assert index.read_text(encoding="utf-8") == content

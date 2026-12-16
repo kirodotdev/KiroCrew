@@ -26,9 +26,11 @@ import { fileURLToPath } from 'node:url'
 // path — resolve through fileURLToPath so this works regardless of cwd.
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
+// Tests are skipped wherever they live (`src/test/` or beside an app's code): a
+// `querySelector('.mc-x')` in one reads as a selector definition.
 function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
-    if (name === 'node_modules' || name === 'test') continue
+    if (name === 'node_modules' || name === 'test' || /\.test\.tsx?$/.test(name)) continue
     const full = join(dir, name)
     if (statSync(full).isDirectory()) walk(full, out)
     else out.push(full)
@@ -42,11 +44,7 @@ function walk(dir: string, out: string[] = []): string[] {
  * element that therefore renders with no styling — their owners should either add
  * the rule or drop the class. Do not add to this list to silence a new failure.
  */
-const KNOWN_UNSTYLED = new Set([
-  'mc-comment-tooltip',   // components/MarkdownPanel.tsx
-  'mc-fe-tab-file',       // apps/file-explorer/TabStrip.tsx
-  'mc-fe-tab-folder',     // apps/file-explorer/TabStrip.tsx
-])
+const KNOWN_UNSTYLED = new Set<string>([])
 
 const files = walk(SRC)
 const sources = files.filter(f => ['.ts', '.tsx'].includes(extname(f)))
@@ -72,8 +70,8 @@ function usedClasses(): Map<string, string> {
 
 /**
  * Selector definitions, from .css AND from CSS-in-TS (some app bundles ship their
- * stylesheet as an exported template string injected into a <style> block, e.g.
- * `apps/file-explorer/styles.ts`). A dotted kebab-case name cannot be a JS member
+ * stylesheet as an exported template string injected into a <style> block). A
+ * dotted kebab-case name cannot be a JS member
  * expression, so `.mc-a-b` is unambiguously a selector in either file type — no
  * need to parse.
  */

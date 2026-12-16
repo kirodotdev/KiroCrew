@@ -2,9 +2,10 @@
 
 Instance fields of ``DashboardState`` this module reads and writes:
 
-Reads only: ``_build_info``, ``context_builder``, ``lessons``, ``messages_received``,
-``no_crons``, ``sessions``, ``slack_client``, ``slack_socket_connected``,
-``start_time``, ``subagents``.
+Reads only: ``_build_info``, ``context_builder``, ``lessons``, ``no_crons``,
+``sessions``, ``slack_client``, ``slack_socket_connected``, ``start_time``,
+``subagents``. The message and tool-call counts come from the process-wide
+``Stats`` counters.
 
 A function whose first parameter is ``self`` is a ``DashboardState`` method: the
 class binds it under the same name (``state_parts/dashboard_state.py``), so it reads
@@ -18,8 +19,10 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.platform.update_capability import runs_in_container
 from kiro_crew.release_channel import channel as _release_channel_of_build
 from kiro_crew.safety_override import cached_disabled_approval_modes
+from kiro_crew.stats import Stats
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
@@ -30,6 +33,10 @@ if TYPE_CHECKING:
 #: exactly one served bundle per process, and the snapshot that reads it sits
 #: on the hot status path.
 _BUNDLE_ID_CACHE: dict[str, tuple[tuple[int, int], str]] = {}
+
+
+#: What a person on the host runs to get a sign-in link from a container gateway.
+_CONTAINER_SIGN_IN_COMMAND = "docker exec kirocrew kirocrew token"
 
 
 #: The entry point the gateway serves (``server.py``'s ``_DIST_DIR``).
@@ -77,17 +84,33 @@ def served_bundle_id(index: Path | None = None) -> str:
 
 
 def _count_lessons(self: DashboardState) -> int | None:
-    """Count available Global lessons without blocking the recovery dashboard."""
+    """Count available Global lessons without blocking the recovery dashboard.
+
+    One tier answers, the tier ``GET /api/lessons`` reads: the vector store
+    once it holds a lesson that decodes (a V2 store always), else the global
+    JSONL file. The boot migration copies ``lessons.jsonl`` into the vector
+    store and keeps the file, so the file's rows are not added to the store's.
+    Global rows only: the list's JSONL tier also shows workspace files, which
+    this does not read. On a V1 store with lessons the list's decode check
+    also runs; like the count, the store keeps its answer until a write.
+    Callers run this off the loop.
+    """
     from kiro_crew.memory_startup import MemoryStartupUnavailable
 
     try:
-        count = len(self.lessons.load_all())
-        if self.context_builder:
-            vs = self.context_builder.memory.vector_store
-            if vs:
-                # COUNT(*) keeps status polling from materializing lessons.
-                count += vs.count_lessons()
-        return count
+        # Read first: it raises MemoryStartupUnavailable for a store in recovery.
+        jsonl_count = len(self.lessons.load_all())
+        vs = self.context_builder.memory.vector_store if self.context_builder else None
+        if vs:
+            # COUNT(*) keeps status polling from materializing lessons.
+            count = vs.count_lessons()
+            if vs.algorithm_version == "v2":
+                return count
+            # The list's own test (cron_lessons._vector_tier_populated): a V1 store
+            # whose lesson rows all fail to decode leaves the list on the JSONL file.
+            if count > 0 and vs.has_any_decodable_lesson():
+                return count
+        return jsonl_count
     except MemoryStartupUnavailable:
         # The selected store's Recovery view supplies the diagnostic. Keep
         # the dashboard shell usable and do not misreport unavailable as 0.
@@ -106,19 +129,32 @@ def status_snapshot(
     update_latest_version: str = "",
     update_latest_version_display: str = "",
     update_channel: str = "",
+    update_upcoming: dict[str, Any] | None = None,
     update_channel_move_pending: bool = False,
     update_managed_by: str = "",
+    update_policy_file: str = "",
     update_commits_ahead: int = 0,
     update_commits_behind: int = 0,
     update_last_checked_at: float | None = None,
     update_check_interval_secs: int = 43200,
     update_required: bool = False,
     update_min_version: str = "",
+    update_required_by_policy: bool = False,
+    update_image_version: str = "",
+    update_image_command: str = "",
     update_can_arm: bool = False,
     update_auto_effect: str = "unknown",
+    update_auto_manual_only: bool = False,
     update_bundled_by_app: bool = False,
+    update_restart_ready: bool = False,
+    update_restart_ready_version: str = "",
+    update_restart_ready_reason: str = "",
+    update_armed_version: str | None = None,
+    update_armed_at: float | None = None,
+    pending_apply_error: str | None = None,
     version_display: str = "",
     bundle_id: str = "",
+    background_turns: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Core status fields shared by /api/status, SSE, and WebSocket pushes.
 
@@ -126,14 +162,20 @@ def status_snapshot(
     computed here: the only production caller is
     ``status_counts.cached_status_snapshot``, which loads both counts off
     the event loop through the shared count cache. Computing them inline
-    would run ``_count_lessons`` (a JSONL read plus a SQLite ``COUNT(*)``)
+    would run ``_count_lessons`` (a JSONL read plus SQLite reads)
     and ``crons.count_enabled_from_disk`` (a ``crons.json`` parse) on the
     loop thread -- the ``no-blocking-call-on-event-loop`` freeze class this
     emitter path exists to avoid. ``None`` means the count is unknown and
     renders as a loading skeleton, never an authoritative 0.
+
+    ``background_turns`` comes from the same caller for the same reason:
+    until the first unattended turn sizes the cap's semaphore,
+    :meth:`background_turn_stats` reads ``config.json`` for the cap. It is
+    computed here only when a caller passes none.
     """
     uptime = int(time.time() - self.start_time)
     branch, commit = self._build_info
+    counts = Stats().snapshot()
     return {
         "uptime": _fmt_duration(uptime),
         # Auto-approve modes forbidden by the ``approval_modes`` policy
@@ -142,7 +184,8 @@ def status_snapshot(
         "disabled_approval_modes": cached_disabled_approval_modes(),
         "start_time": self.start_time,
         "sessions": self.sessions.count,
-        "messages": self.messages_received,
+        "messages": counts["messages_received"] + counts["messages_admitted"],
+        "tool_calls": counts["tool_calls"],
         "cron_jobs": cron_jobs,
         "lessons": lessons,
         "subagents": self.subagents.count if self.subagents else 0,
@@ -184,6 +227,8 @@ def status_snapshot(
         # between switching channels and the new lane's build landing, so the
         # switcher must key on this one or it would snap back on every poll.
         "update_channel": update_channel,
+        # The About page's "Upcoming update" record (``None`` when there is none).
+        "update_upcoming": update_upcoming,
         # Is the running build ahead of everything ``update_channel``
         # publishes? True means that lane never shipped these bytes, so the
         # install is not on it yet and only re-running the installer moves
@@ -200,6 +245,9 @@ def status_snapshot(
         # command-managed host must not render self-managed installer
         # instructions its policy exists to bypass.
         "update_managed_by": update_managed_by,
+        # The policy file a user can edit to change who manages updates; empty
+        # unless it is the one owning them. Withheld from app sockets (ws.py).
+        "update_policy_file": update_policy_file,
         # Commit distance from a git checkout's upstream, both directions.
         # DIVERGED (both > 0) reports ``update_available: False`` exactly
         # like a current checkout — the destructive apply paths must never
@@ -211,9 +259,23 @@ def status_snapshot(
         # What an available update leads to on this install; see
         # ``update_capability.auto_update_effect``.
         "update_auto_effect": update_auto_effect,
+        # ``notify`` that a person's Update can still install; see
+        # ``update_capability.AutoUpdateEffect.manual_only``.
+        "update_auto_manual_only": update_auto_manual_only,
         # Whether the desktop app bundles this gateway; see
         # ``update_capability.bundled_by_desktop_app``.
         "update_bundled_by_app": update_bundled_by_app,
+        # An update waits for a restart a person chooses: staged beside the running
+        # install, or the served bundle gone. The unattended paths never restart a
+        # running gateway, so this is how the dashboard learns there is one to take.
+        "update_restart_ready": update_restart_ready,
+        "update_restart_ready_version": update_restart_ready_version,
+        "update_restart_ready_reason": update_restart_ready_reason,
+        # Armed for the next start (a click on Update), and how the last boot-time
+        # apply ended: ``kiro_crew.update_next_start``.
+        "update_armed_version": update_armed_version,
+        "update_armed_at": update_armed_at,
+        "pending_apply_error": pending_apply_error,
         "update_last_checked_at": update_last_checked_at,
         "update_check_interval_secs": update_check_interval_secs,
         # Mandatory-update verdict (enterprise governance pin OR the release
@@ -224,6 +286,12 @@ def status_snapshot(
         # mandatory.
         "update_required": update_required,
         "update_min_version": update_min_version,
+        # The policy floor binds: the prompt it requires is never closable.
+        "update_required_by_policy": update_required_by_policy,
+        # A container's newer pullable image and its pull command: what the
+        # mandatory prompt offers there, since a container reports no update.
+        "update_image_version": update_image_version,
+        "update_image_command": update_image_command,
         # The RUNNING build's version folded for display (clean base on
         # the stable channel; see `_display_version` in
         # handlers/updates_verdict.py). DISPLAY-ONLY sibling of the raw `version`
@@ -253,6 +321,10 @@ def status_snapshot(
         # The dashboard uses this to give prerelease users an obvious way to
         # report a bug; see release_channel.py for the full rule.
         "release_channel": _release_channel_of_build(),
+        # The sign-in command the dashboard names in place of its catalog's
+        # ``kirocrew token``, which does not exist on a container's host. ""
+        # keeps the catalog's command.
+        "sign_in_command": _CONTAINER_SIGN_IN_COMMAND if runs_in_container() else "",
         # True only when Socket Mode actually connected this session, not
         # merely that tokens were present at boot. slack_client is set
         # whenever tokens existed, even if connect() then failed
@@ -274,10 +346,12 @@ def status_snapshot(
         # fail-closed trip, integrity mismatch, or unverified policy this
         # session), or "unknown" (policy not yet loaded).  Pure in-memory read.
         "governance": _governance_status(),
-        # FIX 2: cap / in-flight / queued counts for unattended app-owned
+        # Cap / in-flight / queued counts for unattended app-owned
         # turns. Published so a fleet parked behind the cap is visibly
         # throttled rather than looking like a set of hung workers.
-        "background_turns": self.background_turn_stats(),
+        "background_turns": (
+            background_turns if background_turns is not None else self.background_turn_stats()
+        ),
     }
 
 

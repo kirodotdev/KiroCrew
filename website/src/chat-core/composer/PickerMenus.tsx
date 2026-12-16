@@ -31,11 +31,14 @@ export function ComposerPickerMenus({ pickers, value, onChange, composerAnchorRe
     slashMenuOpen, setSlashMenuOpen, filePickerOpen, setFilePickerOpen, fileQuery, setFileQuery,
     pathPickerOpen, setPathPickerOpen, pathQuery, setPathQuery, skillPickerOpen, setSkillPickerOpen, skillQuery, setSkillQuery,
     nextTrustRequestIdRef, activeTrustRequestIdRef, trustPrompt, setTrustPrompt, skillSlotKey, skillSlotKeyRef, skillProjectRef,
-    applyPickedToken,
+    applyPickedToken, openPickersForText, slotId,
   } = pickers
   return (
     <ComposerPickerSourceProvider value={source}>
-      {slashOn && <SlashCommandMenu input={value} anchorRef={composerAnchorRef} open={slashMenuOpen} hidden={hiddenCommands} sendOnEnter={sendOnEnter} onSelect={cmd => { onChange(cmd); setSlashMenuOpen(false) }} onClose={() => setSlashMenuOpen(false)} />}
+      {/* A pick is written without passing through the composer's own onChange,
+          so the gate is re-run on it here: picking `/workflow` goes straight on
+          to the saved-workflow list, every other pick closes the menu. */}
+      {slashOn && <SlashCommandMenu input={value} anchorRef={composerAnchorRef} open={slashMenuOpen} hidden={hiddenCommands} sendOnEnter={sendOnEnter} slotId={slotId} onSelect={cmd => { onChange(cmd); openPickersForText(cmd, cmd) }} onClose={() => setSlashMenuOpen(false)} />}
 
       {fileOn && onFileSelect && (
         <FilePickerMenu
@@ -93,7 +96,7 @@ export function ComposerPickerMenus({ pickers, value, onChange, composerAnchorRe
         onSelect={({ leaf }) => {
           // Token left literal — backend appends the skill body; the user still
           // sees their $token marker. Caret-relative replace via shared helper.
-          applyPickedToken(/(^|[\s])\$[a-z0-9/_-]*$/, `$${leaf} `)
+          applyPickedToken(/(^|[\s])[$\u00A5\uFFE5\uFF04][a-z0-9/_-]*$/u, `$${leaf} `)
           setSkillPickerOpen(false); setSkillQuery('')
         }}
         onTrustRequest={({ leaf }) => {
@@ -141,7 +144,7 @@ export function ComposerPickerMenus({ pickers, value, onChange, composerAnchorRe
           setTrustPrompt(null)
           // The grant makes the token resolvable, so insert it now — the user
           // asked for this skill and has just consented to its directory.
-          applyPickedToken(/(^|[\s])\$[a-z0-9/_-]*$/, `$${completedPrompt.leaf} `)
+          applyPickedToken(/(^|[\s])[$\u00A5\uFFE5\uFF04][a-z0-9/_-]*$/u, `$${completedPrompt.leaf} `)
         }}
       />}
     </ComposerPickerSourceProvider>

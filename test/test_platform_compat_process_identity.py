@@ -3,17 +3,21 @@
 ``get_ppid`` and ``process_matches`` against a real child, the whole-argv check
 behind reclaiming a recorded child (``process_argv_matches_exact``), the start
 time every PID-reuse guard compares, this process's own cached start identity,
-the three-way ``pid_liveness`` probe, and the thread-group-leader reads that
-narrow liveness on Linux. A topic of the ``test_platform_compat`` family; see
-``test_platform_compat.py``.
+the three-way ``pid_liveness`` probe, the thread-group-leader reads that
+narrow liveness on Linux, the ``supervision_shape_failure`` rule over
+stood-in readings of this process, and the uid at the other end of a unix
+socket (``unix_socket_peer_uid``). A topic of the ``test_platform_compat``
+family; see ``test_platform_compat.py``.
 """
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -21,6 +25,7 @@ import types
 from pathlib import Path
 
 import pytest
+from spawn_test_helpers import plain_sleeper_argv
 
 from kiro_crew import platform_compat as pc
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -240,13 +245,13 @@ class TestProcessArgvMatchesExact:
 
     def test_exact_argv_matches_and_near_misses_do_not(self):
         if pc.IS_POSIX:
-            # A plain binary that does NOT re-exec, so its kernel-visible argv
-            # is exactly the spawn argv on Linux AND macOS (a macOS framework
-            # python re-execs Python.app and rewrites argv[0], which is a
-            # property of the interpreter stand-in, not of the production
-            # targets — ssh and the aws v2 binary do not re-exec).
-            sleep_bin = shutil.which("sleep") or "/bin/sleep"
-            argv = [sleep_bin, "300"]
+            # A child that does NOT re-exec, so its kernel-visible argv is exactly
+            # the spawn argv on Linux AND macOS (a macOS framework python re-execs
+            # Python.app and rewrites argv[0], which is a property of the
+            # interpreter stand-in, not of the production targets — ssh and the
+            # aws v2 binary do not re-exec). ``sleep`` where it is a binary; where
+            # it is a script the helper picks this interpreter instead.
+            argv = plain_sleeper_argv(_PROBE_CHILD_LIFE_SECS)
             child = subprocess.Popen(argv, start_new_session=True, stderr=subprocess.DEVNULL)
         else:
             child, argv = self._spawn("kirocrew-argvexact-probe")
@@ -486,7 +491,7 @@ class TestProcessStartTime:
 
     @pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc contract")
     def test_linux_reports_stat_field_22(self):
-        stat_text = Path(f"/proc/{os.getpid()}/stat").read_text()
+        stat_text = Path(f"/proc/{os.getpid()}/stat").read_text(encoding="utf-8")
         expected = stat_text.rsplit(")", 1)[1].split()[19]
         assert pc.process_start_time(os.getpid()) == expected
 
@@ -598,17 +603,15 @@ class TestOwnProcessStartTime:
     after an in-process provider rebuild stitch into one stream.
     """
 
-    # flake-ok: no test in this class calls monkeypatch.undo(), so the shared monkeypatch cannot lift this pin
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- no test in this class calls monkeypatch.undo()
-    def _cold_cache(self, monkeypatch):
+    def _cold_cache(self, _floor_monkeypatch):
         """Start every test on a cold cache and restore the global after.
 
         Without this, whichever test runs first fills the module global for
         the rest of the worker session, making the first-read assertions
         order-dependent.
         """
-        monkeypatch.setattr(pc, "_OWN_START_TIME", None)
+        _floor_monkeypatch.setattr(pc, "_OWN_START_TIME", None)
 
     def test_matches_the_identity_token_and_is_stable(self):
         token = pc.own_process_start_time()
@@ -729,7 +732,110 @@ class TestOwnProcessStartTime:
                 return size
 
         monkeypatch.setattr(pc, "_darwin_libproc_handle", lambda: _FakeLib())
+        monkeypatch.setattr(pc, "_darwin_tb_frequency", lambda: 1_000_000_000)
         assert pc._darwin_process_cpu_nanos(4242) == 7_500_000_000
+
+    @staticmethod
+    def _taskinfo_lib(user: int, system: int):
+        class _FakeLib:
+            @staticmethod
+            def proc_pidinfo(_pid, _flavor, _arg, buf, size):
+                raw = bytearray(size)
+                raw[pc._DARWIN_PTI_TOTAL_USER_OFFSET : pc._DARWIN_PTI_TOTAL_USER_OFFSET + 8] = (
+                    user
+                ).to_bytes(8, "little")
+                raw[pc._DARWIN_PTI_TOTAL_SYSTEM_OFFSET : pc._DARWIN_PTI_TOTAL_SYSTEM_OFFSET + 8] = (
+                    system
+                ).to_bytes(8, "little")
+                buf.raw = bytes(raw)
+                return size
+
+        return _FakeLib()
+
+    def test_darwin_cpu_nanos_scales_mach_ticks_by_the_tb_frequency(self, monkeypatch):
+        """``proc_taskinfo`` counts Mach ticks. Apple Silicon's timebase runs at
+        24 MHz, so 180M ticks of CPU are 7.5 s, not 0.18 s."""
+        lib = self._taskinfo_lib(168_000_000, 12_000_000)
+        monkeypatch.setattr(pc, "_darwin_libproc_handle", lambda: lib)
+        monkeypatch.setattr(pc, "_darwin_tb_frequency", lambda: 24_000_000)
+        assert pc._darwin_process_cpu_nanos(4242) == 7_500_000_000
+
+    def test_darwin_cpu_nanos_without_a_tb_frequency_is_none(self, monkeypatch):
+        """An unscaled count would be wrong by the timebase factor: refuse it."""
+        lib = self._taskinfo_lib(7_000_000_000, 500_000_000)
+        monkeypatch.setattr(pc, "_darwin_libproc_handle", lambda: lib)
+        monkeypatch.setattr(pc, "_darwin_tb_frequency", lambda: None)
+        assert pc._darwin_process_cpu_nanos(4242) is None
+
+    @staticmethod
+    def _sysctl_libc(answers: dict, rc: int = 0, size: int = 8):
+        """A libc whose ``sysctlbyname`` answers *answers* and whose
+        ``mach_timebase_info`` answers 1/1, as Rosetta 2 does for an x86_64
+        process on Apple Silicon."""
+
+        class _FakeLibc:
+            asked: list = []
+
+            @staticmethod
+            def sysctlbyname(name, buf, size_ref, _newp, _newlen):
+                _FakeLibc.asked.append(name)
+                if rc != 0 or name not in answers:
+                    return rc or -1
+                ctypes.memmove(buf, answers[name].to_bytes(8, "little"), size)
+                size_ref._obj.value = size
+                return 0
+
+            @staticmethod
+            def mach_timebase_info(ref):
+                ref._obj.numer = 1
+                ref._obj.denom = 1
+                return 0
+
+        return _FakeLibc()
+
+    def test_tb_frequency_reads_the_sysctl(self, monkeypatch):
+        libc = self._sysctl_libc({b"hw.tbfrequency": 24_000_000})
+        monkeypatch.setattr(pc, "_darwin_sysctl_handle", lambda: libc)
+        assert pc._darwin_tb_frequency() == 24_000_000
+        assert libc.asked == [b"hw.tbfrequency"]
+
+    def test_tb_frequency_accepts_a_32_bit_answer(self, monkeypatch):
+        libc = self._sysctl_libc({b"hw.tbfrequency": 24_000_000}, size=4)
+        monkeypatch.setattr(pc, "_darwin_sysctl_handle", lambda: libc)
+        assert pc._darwin_tb_frequency() == 24_000_000
+
+    def test_rosetta_timebase_does_not_undercount_cpu(self, monkeypatch):
+        """Under Rosetta 2 ``mach_timebase_info`` answers 1/1 while
+        ``proc_taskinfo`` still counts native 24 MHz ticks. The reader takes the
+        scale from ``hw.tbfrequency``, so 1 s of CPU (24M ticks) reads 1 s, not
+        the 24 ms a 1/1 timebase would give -- which the 10 ms movement floor
+        would otherwise see as near idle."""
+        libc = self._sysctl_libc({b"hw.tbfrequency": 24_000_000})
+        monkeypatch.setattr(pc, "_darwin_sysctl_handle", lambda: libc)
+        monkeypatch.setattr(pc, "_darwin_libproc_handle", lambda: self._taskinfo_lib(24_000_000, 0))
+        assert pc._darwin_process_cpu_nanos(4242) == 1_000_000_000
+
+    @pytest.mark.parametrize(
+        ("answers", "rc", "size"),
+        [
+            ({b"hw.tbfrequency": 0}, 0, 8),
+            ({b"hw.tbfrequency": 24_000_000}, 5, 8),
+            ({b"hw.tbfrequency": 24_000_000}, 0, 2),
+            ({}, 0, 8),
+        ],
+    )
+    def test_tb_frequency_refuses_zero_a_failed_call_or_a_wrong_size(
+        self, monkeypatch, answers, rc, size
+    ):
+        libc = self._sysctl_libc(answers, rc=rc, size=size)
+        monkeypatch.setattr(pc, "_darwin_sysctl_handle", lambda: libc)
+        assert pc._darwin_tb_frequency() is None
+
+    def test_tb_frequency_without_a_libc_is_none(self, monkeypatch):
+        monkeypatch.setattr(pc, "_darwin_sysctl_handle", lambda: None)
+        assert pc._darwin_tb_frequency() is None
+        monkeypatch.setattr(pc, "_darwin_sysctl_handle", lambda: object())
+        assert pc._darwin_tb_frequency() is None
 
     def test_darwin_cpu_nanos_refuses_a_mismatched_struct_size(self, monkeypatch):
         """Same layout check as the start-time probe: a partial fill answers None."""
@@ -818,6 +924,21 @@ class TestPidLivenessPosix:
         monkeypatch.setattr(pc.os, "kill", fake_kill)
         assert pc.pid_liveness(10**100) == pc.PID_UNSIGNALABLE
         assert pc.pid_exists(10**100) is True
+
+    @pytest.mark.parametrize(
+        "pid", [2**32, 2**32 + 1, 10**100], ids=["2**32", "2**32+1", "10**100"]
+    )
+    def test_a_pid_wider_than_a_windows_dword_is_unknown(self, monkeypatch, pid):
+        """OpenProcess takes a DWORD: a wider stamp must not be truncated into another pid."""
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(
+            pc.ctypes,
+            "WinDLL",
+            lambda *_args, **_kwargs: pytest.fail("a pid wider than a DWORD reached kernel32"),
+            raising=False,
+        )
+        assert pc.pid_liveness(pid) == pc.PID_UNSIGNALABLE
+        assert pc.pid_exists(pid) is True
 
     def test_pid_exists_true_on_permission_error(self, monkeypatch):
         # pid_exists EPERM branch: a PID we exist-but-cannot-signal must still
@@ -950,3 +1071,132 @@ class TestIsThreadGroupLeader:
             "builtins.open", lambda *_a, **_k: io.StringIO("Name:\tx\nTgid:\tnotanumber\n")
         )
         assert pc.is_thread_group_leader(4242) is None
+
+
+class TestSupervisionShapeOffPosix:
+    def test_off_posix_the_shape_is_never_supervised(self, monkeypatch):
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+
+        assert pc.supervision_shape_failure() == pc.SUPERVISION_NOT_POSIX
+
+
+class _ShapeReadings:
+    """``os`` with this process's shape readings stood in; every other name is the real one.
+
+    *stdin_error* is the errno ``tcgetpgrp(0)`` raises, or ``None`` when stdin is this
+    process's controlling terminal and it answers the terminal's foreground group.
+    """
+
+    def __init__(self, *, stdin_error: int | None, pid: int, group: int, parent: int) -> None:
+        self._stdin_error = stdin_error
+        self.getpid = lambda: pid
+        self.getpgrp = lambda: group
+        self.getppid = lambda: parent
+
+    def tcgetpgrp(self, fd: int) -> int:
+        assert fd == 0
+        if self._stdin_error is None:
+            return self.getpgrp()
+        raise OSError(self._stdin_error, os.strerror(self._stdin_error))
+
+    def __getattr__(self, name: str):
+        return getattr(os, name)
+
+
+@pytest.mark.skipif(not pc.IS_POSIX, reason="process groups and terminals are POSIX")
+class TestSupervisionShapeReadings:
+    """The rule over stood-in readings of this process, one shape per case.
+
+    A process in a new session or a new group (``setsid``, ``start_new_session``, a
+    job-control job, a service manager's main process) leads its group; an orphan's
+    parent is its reaper, in another group.
+    """
+
+    @staticmethod
+    def _readings(monkeypatch, *, stdin_error=errno.ENOTTY, pid, group, parent, parent_group):
+        readings = _ShapeReadings(stdin_error=stdin_error, pid=pid, group=group, parent=parent)
+        monkeypatch.setattr(pc, "os", readings)
+        monkeypatch.setattr(pc, "pgroup_of", lambda p: parent_group if p == parent else None)
+
+    def test_a_child_in_its_parents_group_with_no_terminal_passes(self, monkeypatch):
+        self._readings(monkeypatch, pid=101, group=100, parent=100, parent_group=100)
+
+        assert pc.supervision_shape_failure() is None
+
+    def test_a_controlling_terminal_on_stdin_fails(self, monkeypatch):
+        self._readings(
+            monkeypatch, stdin_error=None, pid=101, group=100, parent=100, parent_group=100
+        )
+
+        assert pc.supervision_shape_failure() == pc.SUPERVISION_TERMINAL
+
+    def test_a_closed_stdin_is_no_terminal(self, monkeypatch):
+        self._readings(
+            monkeypatch, stdin_error=errno.EBADF, pid=101, group=100, parent=7, parent_group=100
+        )
+
+        assert pc.supervision_shape_failure() is None
+
+    def test_a_process_that_leads_its_group_fails(self, monkeypatch):
+        self._readings(monkeypatch, pid=100, group=100, parent=7, parent_group=7)
+
+        assert pc.supervision_shape_failure() == pc.SUPERVISION_OWN_GROUP
+
+    def test_a_group_leader_fails_even_when_its_parent_reads_as_in_its_group(self, monkeypatch):
+        self._readings(monkeypatch, pid=100, group=100, parent=7, parent_group=100)
+
+        assert pc.supervision_shape_failure() == pc.SUPERVISION_OWN_GROUP
+
+    def test_an_orphan_whose_reaper_is_in_another_group_fails(self, monkeypatch):
+        self._readings(monkeypatch, pid=101, group=100, parent=1, parent_group=1)
+
+        assert pc.supervision_shape_failure() == pc.SUPERVISION_OWN_GROUP
+
+    def test_a_parent_whose_group_cannot_be_read_fails(self, monkeypatch):
+        self._readings(monkeypatch, pid=101, group=100, parent=7, parent_group=None)
+
+        assert pc.supervision_shape_failure() == pc.SUPERVISION_OWN_GROUP
+
+    def test_a_parent_outside_the_pid_namespace_is_never_read(self, monkeypatch):
+        # The kernel names such a parent 0, and getpgid(0) would answer this
+        # process's own group, which the stand-in mirrors.
+        self._readings(monkeypatch, pid=1, group=5, parent=0, parent_group=5)
+
+        assert pc.supervision_shape_failure() == pc.SUPERVISION_OWN_GROUP
+
+
+needs_peercred = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="SO_PEERCRED is read on Linux only"
+)
+
+
+class _PeerCredAnswer:
+    """A socket whose ``SO_PEERCRED`` read raises or returns the given bytes."""
+
+    def __init__(self, answer: bytes | OSError) -> None:
+        self._answer = answer
+
+    def getsockopt(self, *_args: int) -> bytes:
+        if isinstance(self._answer, OSError):
+            raise self._answer
+        return self._answer
+
+
+class TestUnixSocketPeerUid:
+    @needs_peercred
+    def test_the_peer_of_a_socketpair_is_this_process(self):
+        left, right = socket.socketpair()
+        with left, right:
+            assert pc.unix_socket_peer_uid(left) == os.geteuid()
+
+    def test_off_linux_the_os_does_not_say(self, monkeypatch):
+        monkeypatch.setattr(pc, "IS_LINUX", False)
+        left, right = socket.socketpair()
+        with left, right:
+            assert pc.unix_socket_peer_uid(left) is None
+
+    @needs_peercred
+    def test_a_failed_or_short_read_is_unverifiable(self):
+        failed = _PeerCredAnswer(OSError(errno.ENOTCONN, "not connected"))
+        assert pc.unix_socket_peer_uid(failed) is None
+        assert pc.unix_socket_peer_uid(_PeerCredAnswer(bytes(8))) is None

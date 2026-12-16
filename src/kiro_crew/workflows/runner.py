@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
 import hashlib
 import inspect
 import json
@@ -40,9 +41,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
+from kiro_crew.feature_days import record_feature
 from kiro_crew.metrics.events import WORKFLOW_RUNS, emit_counter
+from kiro_crew.strict_json import json_plain
+from kiro_crew.tracing import provider as trace_provider
+from kiro_crew.tracing import surfaces as trace_surfaces
+from kiro_crew.tracing import workflows as trace_workflows
 
-from . import BudgetExceeded, WorkflowEvent
+from . import BudgetExceeded, WorkflowEvent, WorkflowStepInterrupted
+from .budget_watch import BudgetWatch
 from .context import DEFAULT_MAX_AGENTS_PER_RUN, AgentCounter, Budget, build_safe_globals
 from .dsl import _call_stage, _maybe_await
 from .dsl import parallel as _parallel
@@ -55,6 +62,7 @@ from .registry import (
     start_background_run,
 )
 from .schema import run_with_schema
+from .step_transcripts import StepTranscript
 from .validate import CORE_CTX_SURFACE, check_ctx_surface, validate
 
 # Optional dependency (gate F1): the SEL security event log lives in the app
@@ -78,7 +86,7 @@ except ImportError:  # pragma: no cover - security is app-layer optional
     _redact_credentials = None  # type: ignore[assignment]
     _redact_exfil = None  # type: ignore[assignment]
 
-# Wall-clock ceiling per run (matches ``_RUN_TIMEOUT_SECS`` in the spec).
+# Wall-clock ceiling per run (the spec's ``runner.DEFAULT_RUN_TIMEOUT_SECS``).
 DEFAULT_RUN_TIMEOUT_SECS = 3600
 
 # Bounds on a caller-supplied per-run ceiling. The ceiling is the runaway
@@ -90,6 +98,24 @@ MAX_RUN_TIMEOUT_SECS = 6 * 3600
 # Cap on a persisted per-agent failure description: enough to identify the fault,
 # short enough that a wide fan-out of failures can't bloat the run record.
 MAX_AGENT_ERROR_CHARS = 500
+
+# Cap on a run's own failure text (a script's exception, an authoring failure):
+# it is stored on the run, listed with it and sent back into the chat.
+MAX_RUN_ERROR_CHARS = 2000
+
+# Bounds on the ceiling error text (see ``_ceiling_error_text``). A run can fan
+# out over many agent calls with script-supplied (unbounded) labels; name only
+# the first few, truncate each label, and backstop the whole text at
+# ``MAX_AGENT_ERROR_CHARS`` so the stored/injected error can't bloat the record.
+CEILING_MAX_NAMED_AGENTS = 5
+CEILING_MAX_LABEL_CHARS = 60
+
+# ``agent_progress`` bounds. A call reports the first tool call it starts at once,
+# then its newest one at most this often: the run record is rewritten whole every
+# few events, so the stream grows by a bounded amount per running call. Each
+# reported tool title is cut to the sub-agent cards' length.
+PROGRESS_EVERY_SECS = 30.0
+PROGRESS_MAX_TOOL_CHARS = 80
 
 
 async def _drain_cleanup(task: asyncio.Future[Any]) -> bool:
@@ -138,6 +164,24 @@ def clamp_run_timeout(value: Optional[int], *, default: int = DEFAULT_RUN_TIMEOU
     return max(MIN_RUN_TIMEOUT_SECS, min(secs, MAX_RUN_TIMEOUT_SECS))
 
 
+def _redact_then_cut(text: str, limit: int) -> str:
+    """*text* with recognized secrets scrubbed, then cut to *limit* characters
+    with a visible "…".
+
+    Redact BEFORE cutting. Cutting first can slice a token in half, which
+    destroys the pattern the redactors match on — and the surviving prefix is
+    still real key material (see the note in security.redact_credentials about
+    never emitting even a short prefix).
+    """
+    if _redact_exfil is not None:
+        text, _ = _redact_exfil(text)
+    if _redact_credentials is not None:
+        text, _ = _redact_credentials(text)
+    if len(text) > limit:
+        text = text[:limit] + "…"
+    return text
+
+
 def describe_agent_error(exc: BaseException) -> str:
     """Bounded, redacted one-liner explaining why an agent call failed.
 
@@ -153,19 +197,80 @@ def describe_agent_error(exc: BaseException) -> str:
     and chat surfaces redact again on the way out); this is not a guarantee about
     arbitrary secret-looking text.
     """
-    text = f"{type(exc).__name__}: {exc}".strip()
-    # Redact BEFORE truncating. Truncating first can slice a token in half, which
-    # destroys the pattern the redactors match on — and the surviving prefix is
-    # still real key material (see the note in security.redact_credentials about
-    # never emitting even a short prefix). Order matters more than cost here:
-    # the text is one exception message, not a stream.
+    # Redacting the whole text costs more than cutting first, but it is one
+    # exception message, not a stream.
+    try:
+        text = f"{type(exc).__name__}: {exc}"
+    except Exception:  # noqa: BLE001 - a message that cannot be printed
+        text = f"{type(exc).__name__}: <unprintable>"
+    return _redact_then_cut(text.strip(), MAX_AGENT_ERROR_CHARS)
+
+
+def describe_run_error(exc: BaseException) -> str:
+    """``repr(exc)`` redacted, then cut to ``MAX_RUN_ERROR_CHARS``.
+
+    A script builds its own exception, so its ``repr`` can be any size, can hold
+    a secret, and can raise (an int past the interpreter's digit limit, a nested
+    value past the recursion limit); the type name stands in for a ``repr`` that
+    raises.
+    """
+    try:
+        text = repr(exc)
+    except Exception:  # noqa: BLE001 - any repr failure gets the same stand-in
+        text = f"{type(exc).__name__}(<unprintable>)"
+    return _redact_then_cut(text, MAX_RUN_ERROR_CHARS)
+
+
+def _fallback_label(prompt: str) -> str:
+    """Display label for an unlabeled agent call: the first 40 characters of its
+    prompt, taken AFTER redacting the complete prompt. Cutting first can leave a
+    fragment of a secret too short for any later redactor to match. Display only;
+    the prompt sent to the model is unchanged."""
     if _redact_exfil is not None:
-        text, _ = _redact_exfil(text)
+        prompt, _ = _redact_exfil(prompt)
     if _redact_credentials is not None:
-        text, _ = _redact_credentials(text)
-    if len(text) > MAX_AGENT_ERROR_CHARS:
-        text = text[:MAX_AGENT_ERROR_CHARS] + "…"
-    return text
+        prompt, _ = _redact_credentials(prompt)
+    return prompt[:40]
+
+
+def _ceiling_error_text(base: str, in_flight: list, last_event_s_ago: float) -> str:
+    """Build the ceiling ``run_failed`` error text so it names the stalled
+    agent(s), not just the wall-clock limit.
+
+    Keeps the ``run exceeded {N}s`` prefix (``base``) and appends which agent
+    calls were still running and how long the run had been silent, e.g.
+    ``run exceeded 3600s; agent a3 "compose" still running, no event for 3540s``.
+    With no call in flight (a script stuck in its own code), it reports
+    ``no agent call in flight, no event for Ns`` so the two cases read apart.
+
+    Bounded on purpose: a wide fan-out (``ctx.parallel`` over many
+    ``ctx.agent`` calls with no concurrency cap) can leave hundreds of calls in
+    flight, each with a script-supplied label of any length. This text is
+    stored on the run record and injected into chat, so it names at most
+    ``CEILING_MAX_NAMED_AGENTS`` calls ("and K more" for the rest), truncates
+    each label to ``CEILING_MAX_LABEL_CHARS`` (after redacting the full label),
+    and fits the whole string to ``MAX_AGENT_ERROR_CHARS`` by shrinking only the
+    label section, so the silence suffix is never cut.
+    """
+    suffix = f", no event for {last_event_s_ago}s"
+    more = ""
+    if in_flight:
+        shown = in_flight[:CEILING_MAX_NAMED_AGENTS]
+        parts = []
+        for c in shown:
+            label = _redact_then_cut(str(c["label"]), CEILING_MAX_LABEL_CHARS)
+            parts.append(f'agent {c["agent_id"]} "{label}" still running')
+        who = "; ".join(parts)
+        if len(in_flight) > len(shown):
+            more = f"; and {len(in_flight) - len(shown)} more"
+    else:
+        who = "no agent call in flight"
+    # Only the agent-label section shrinks to fit the cap; the prefix, the
+    # "and K more" count and the silence suffix always stay whole.
+    budget = MAX_AGENT_ERROR_CHARS - len(base) - len("; ") - len(more) - len(suffix)
+    if len(who) > budget:
+        who = who[: max(budget - 1, 0)] + "…"
+    return f"{base}; {who}{more}{suffix}"
 
 
 def _call_fingerprint(prompt: str, opts: dict, position: tuple) -> str:
@@ -286,7 +391,11 @@ def _result_hash(value: Any) -> str:
     try:
         blob = json.dumps(value, sort_keys=True, default=str)
     except Exception:  # noqa: BLE001
-        blob = repr(value)
+        try:
+            blob = repr(value)
+        except ValueError:
+            # ``repr`` refuses an int past the interpreter's digit limit.
+            blob = repr(json_plain(value))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
@@ -299,12 +408,10 @@ class RunResult:
     result: Any
     events: list[WorkflowEvent]
     error: Optional[str] = None
-    # Per-agent-call results (call_index → result), so a resume/restart-subtree
-    # can replay the unchanged prefix. Populated on EVERY terminal path —
-    # success, ceiling, cancel, budget, and script crash — so an interrupted run
-    # still hands back the work it already finished. ``result`` is the script's own
-    # return value and stays None when the script never got to return one; these
-    # are the parts, not the whole.
+    # Per-agent-call results (call_index → result) for resume/restart-subtree.
+    # Populated on EVERY terminal path (success, ceiling, cancel, budget, crash),
+    # so an interrupted run still hands back finished work even when ``result``
+    # stays None.
     agent_results: dict = field(default_factory=dict)
     # call_index → bounded, redacted reason a call failed (see
     # ``describe_agent_error``). Empty for runs where every call succeeded.
@@ -313,6 +420,18 @@ class RunResult:
     # authored it from an ``intent`` — surfaced so a background run can
     # store the authored script on its handle for rerun/restart.
     source: str = ""
+    # Operator-facing terminal error for the registry snapshot / Runs detail.
+    # ``error`` stays a stable compatibility sentinel (e.g. "timeout" on a
+    # ceiling, which status mapping keys off), while this carries the enriched
+    # text — the stalled agent and silence duration — that otherwise lives only
+    # on the ``run_failed`` event. A background run forwards THIS to the
+    # registry, so the Runs detail and completion summary show the same
+    # diagnostics the event stream does. Defaults to ``error`` when unset.
+    terminal_error: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.terminal_error is None:
+            self.terminal_error = self.error
 
 
 # Signature of the injected authoring step: intent -> {ok, source, errors}.
@@ -321,16 +440,13 @@ class RunResult:
 # plumbing. ``on_progress(msg)`` lets authoring stream human-readable progress.
 AuthorFn = Callable[..., Awaitable[dict]]
 
-# Signature of the per-call checkpoint hook, mirroring how ``on_source`` publishes
-# the authored script mid-run:
+# Signature of the per-call checkpoint hook:
 #   on_agent_result(call_index: int, *, result: Any, ok: bool, error: str,
 #                   fingerprint: str) -> None
-# Called as soon as EACH agent call settles, so the host can persist that payload
-# before the run reaches a terminal state. Without it, results would live only in
-# process memory until the run finished, and any interruption would throw them away.
-# ``fingerprint`` is the call's identity for replay (see ``_call_fingerprint``, ""
-# when it has none); it lands with the result, so a record that holds a result
-# also holds what a rerun needs to replay it.
+# Called as soon as EACH agent call settles, so the host can persist it before the
+# run ends and an interruption does not lose it. ``fingerprint`` (see
+# ``_call_fingerprint``, "" when it has none) lands with the result, so a record
+# holding a result also holds what a rerun needs to replay it.
 AgentResultFn = Callable[..., None]
 
 
@@ -405,6 +521,9 @@ class _RunContext:
         self._approve_fn = ports.get("approve")
         self._send_slack_fn = ports.get("send_slack")
         self._send_message_fn = ports.get("send_message")
+        self._open_session_fn = ports.get("open_session")
+        self._send_to_session_fn = ports.get("send_to_session")
+        self._set_session_mode_fn = ports.get("set_session_mode")
 
         self._run_id = run_id
         self._author = author
@@ -430,6 +549,7 @@ class _RunContext:
         # (``_CallScope``), so two branches that make the same call each get
         # their own result back. Every call in a run has its own position, so
         # no two calls of one run share a fingerprint.
+        #
         # fingerprint → the prior call index with that fingerprint. Only prior
         # calls before ``replay_before`` that carry a fingerprint are eligible;
         # any other call runs live.
@@ -440,10 +560,24 @@ class _RunContext:
             if prior_index < replay_before and isinstance(prior_fp, str) and prior_fp:
                 self._replay_indices.setdefault(prior_fp, prior_index)
         self.agent_results: dict[int, Any] = {}
+        # A rerun that replays earlier calls (``replay_before > 0``) cannot tell
+        # which sessions the prior run opened or which messages it delivered, so
+        # ``open_session`` / ``send_to_session`` are refused for the whole run
+        # rather than guessed at. A fresh or edited run (``replay_before == 0``)
+        # runs them live.
+        self._prefix_rerun = replay_before > 0
         self._root_scope = _CallScope(self, ())
+        self._failed_task_logs = 0
+        self._refusal_logs = 0
+        self._rerun_refusal_logs = 0
+        self._budget_watch = BudgetWatch(budget.total, run_id=run_id)
         # call_index → why that call failed (bounded/redacted). Kept alongside
         # agent_results so "no result" is always accompanied by a reason.
         self.agent_errors: dict[int, str] = {}
+        # The first step whose turn was stopped from outside (WorkflowStepInterrupted).
+        # The step still resolves to None so the script runs on, but a run holding
+        # one ends run_failed rather than run_finished.
+        self.interrupted_error = ""
         # Per-call durable checkpoint sink (see ``AgentResultFn``).
         self._on_agent_result = on_agent_result
         self._execution_guard: Optional[Callable[[], Awaitable[None]]] = None
@@ -457,6 +591,18 @@ class _RunContext:
         self._agent_slots: Optional[asyncio.Semaphore] = (
             asyncio.Semaphore(concurrency) if (concurrency and concurrency > 0) else None
         )
+        # Agent calls that have started but not settled, keyed by agent_id. The
+        # ceiling path reads this to name the calls that were in flight when a run
+        # ran out the clock; an entry stays until the call settles (or is dropped
+        # when the ceiling cancels the run mid-await, which is exactly what we
+        # want to report). Each value carries the call's monotonic start.
+        self._in_flight: dict[str, dict] = {}
+        # Shared one-element holder of the monotonic stamp of the run's most
+        # recent event, so the ceiling can say how long the run had been silent.
+        # The runner points this at the same list its lifecycle ``emit`` bumps,
+        # so in-script events (recorded here) and lifecycle events share one
+        # silence measurement. None until the runner wires it.
+        self._last_event_holder: Optional[list] = None
 
     @property
     def budget(self) -> Budget:
@@ -466,6 +612,11 @@ class _RunContext:
     # --- event sink (shared with the runner) ---
     def _record(self, event: WorkflowEvent) -> None:
         self._events.append(event)
+        # Stamp the run's last-activity time: in-script events (phase/log/agent)
+        # land here, lifecycle events land through the runner's ``emit``; both
+        # update the one holder so the ceiling reads a single run-wide silence.
+        if self._last_event_holder is not None:
+            self._last_event_holder[0] = time.monotonic()
         # Live fan-out: the registry / WS push consumes events as they happen.
         if self._on_event is not None:
             try:
@@ -487,12 +638,24 @@ class _RunContext:
         cwd: Optional[str] = None,
         session: Optional[str] = None,
         nudge: Optional[dict] = None,
+        backend: Optional[str] = None,
+        memory: bool = False,
     ) -> Any:
         # B6 cap + A4 ceiling are checked BEFORE the call so a script cannot run
         # past either limit. would_exceed lets us stop at the boundary cleanly.
         # Taken before the first await, so calls that start together in one
         # branch keep their start order.
         position = self._call_position()
+        # The phase is read before the first await as well: a call belongs to the
+        # phase current when it starts, not to one a sibling branch sets meanwhile.
+        use_phase = phase or self._current_phase
+        # The ordinal of the phase this call runs in; 0 when it names a phase of its
+        # own (``phase=``) or runs before any ``ctx.phase``.
+        phase_index = (
+            self._stream.phase_index
+            if self._current_phase and use_phase == self._current_phase
+            else 0
+        )
         guard = getattr(self, "_execution_guard", None)
         if guard is not None:
             await guard()
@@ -502,17 +665,29 @@ class _RunContext:
 
         call_index = self._counter.count - 1
         agent_id = f"a{call_index}"
-        use_phase = phase or self._current_phase
+        # str(): a script can pass a non-string prompt (a dict row, a number); the
+        # label is display-only, and the call's own try records what agent_fn does.
+        # json_plain: a script's label can be any value; the ceiling text and the
+        # refusal log build its text, which Python refuses for a very large int.
+        call_label = json_plain(label or _fallback_label(str(prompt)))
         self._record(
             self._stream.agent_started(
                 self.now,
                 agent_id=agent_id,
-                label=label or prompt[:40],
+                label=call_label,
                 phase=use_phase,
                 call_index=call_index,
+                phase_index=phase_index,
             )
         )
-        opts = {
+        # Mark this call in flight so the ceiling can name it if the run runs out
+        # the clock before the call settles. Dropped once it settles below.
+        self._in_flight[agent_id] = {
+            "agent_id": agent_id,
+            "label": call_label,
+            "started_mono": time.monotonic(),
+        }
+        opts: dict[str, Any] = {
             "label": label,
             "phase": use_phase,
             "schema": schema,
@@ -523,9 +698,42 @@ class _RunContext:
             "session": session,
             "nudge": nudge,
         }
+        # Only when named, so a call that names no backend keeps its fingerprint.
+        if backend:
+            opts["backend"] = backend
+        # Same rule for memory: only an asking call names it.
+        if memory is True:
+            opts["memory"] = True
         fingerprint = _call_fingerprint(prompt, opts, position)
         replay_index = self._replay_indices.pop(fingerprint, None) if fingerprint else None
+        # The executor reports each tool call the step starts through
+        # ``_on_progress`` and hands every event to the call's ``_transcript``
+        # (the run page's read-only step view), settled with the call. Added
+        # after the fingerprint, so a replay still matches; a replayed call reports
+        # and keeps none.
+        report_progress, stop_progress = self._progress_reporter(agent_id)
+        transcript = StepTranscript(
+            self._run_id, agent_id, lambda t: _redact_then_cut(t, PROGRESS_MAX_TOOL_CHARS)
+        )
+        opts = {
+            **opts,
+            "_on_progress": report_progress,
+            "_transcript": transcript,
+            # A line about the step's session (``subagent_backend_guards.say_once``),
+            # kept in the run's log when its chat has no tab to show it.
+            "_on_notice": lambda t: self._record(self._stream.log(self.now, message=t)),
+        }
         error = ""
+        # A live call is one turn under its phase in the run's trace; a replayed one
+        # streams nothing, so it emits nothing. Named by the script's own label or
+        # the call id: the fallback label is prompt text and never reaches a span.
+        trace_root = (
+            None
+            if replay_index is not None
+            else trace_workflows.bind_agent(
+                self._run_id, agent_id, label or agent_id, use_phase, phase_index
+            )
+        )
         try:
             if replay_index is not None:
                 # Resume: replay the prior run's result for this same call (same
@@ -539,9 +747,21 @@ class _RunContext:
                 # Structured output (C1–C3): re-ask until the model yields
                 # schema-valid JSON, or None after bounded retries. The producer
                 # is the same injected agent_fn (so prod/stub both flow through).
+                # Its text is what the schema validates, so a person-only directive
+                # refused in a turn that returns reaches the run's stream through
+                # ``_on_refusal`` instead (``agent_exec.step_text``). Added after
+                # the fingerprint, so a replay still matches.
+                step_opts = {
+                    **opts,
+                    "_on_refusal": lambda t: self._log_refusal(agent_id, call_label, t),
+                }
+
                 async def _produce(p: str) -> str:
-                    out = await self._agent_fn(p, opts)
-                    return out if isinstance(out, str) else json.dumps(out)
+                    out = await self._agent_fn(p, step_opts)
+                    text = out if isinstance(out, str) else json.dumps(out)
+                    # Each re-ask is its own model turn: meter the prompt it sent.
+                    self._note_spend(p, text)
+                    return text
 
                 async with _optional_slot(self._agent_slots):
                     result = await run_with_schema(_produce, prompt, schema)
@@ -559,13 +779,24 @@ class _RunContext:
                     error = "agent returned no result"
         except BudgetExceeded:
             raise
-        except Exception as exc:  # noqa: BLE001 - captured per call, never fails the run
+        except Exception as exc:  # noqa: BLE001 - captured per call
             result, ok = None, False
             error = describe_agent_error(exc)
+            if isinstance(exc, WorkflowStepInterrupted) and not self.interrupted_error:
+                self.interrupted_error = error
+        finally:
+            transcript.settle()
+            stop_progress()
+            trace_workflows.release_agent(trace_root)
+        # Settled: drop it from the in-flight set (only calls still running when
+        # the ceiling fires should appear in the ceiling error).
+        self._in_flight.pop(agent_id, None)
         # Record this call's result so a future resume can replay the prefix.
         self.agent_results[call_index] = result
         if error:
             self.agent_errors[call_index] = error
+        if replay_index is None and schema is None:
+            self._note_spend(prompt, result)  # a schema call metered each turn above
         # Checkpoint: hand the settled call to the host NOW so a later ceiling /
         # cancel / crash cannot discard work already paid for. The host records it
         # in memory; it reaches DISK on the record's existing write cadence, not
@@ -601,7 +832,12 @@ class _RunContext:
                 "error": error,
             },
         )
-        return result
+        # The script gets its own copy: editing a result in place must not change the
+        # value stored for this call, which a rerun replays and a prior run still holds.
+        try:
+            return copy.deepcopy(result)
+        except Exception:  # noqa: BLE001 - a result that cannot be copied is returned as is
+            return result
 
     # --- scheduling (delegate to the dsl combinators with the run's cap) ---
     # Each combinator bounds ITS OWN fan-out (which also covers non-agent thunks);
@@ -616,6 +852,11 @@ class _RunContext:
                 token = _CALL_SCOPE.set(_CallScope(self, group + (index,)))
                 try:
                     return await _maybe_await(thunk if inspect.isawaitable(thunk) else thunk())
+                except BudgetExceeded:
+                    raise
+                except Exception as exc:
+                    self._log_failed_task("parallel task", index, exc)
+                    raise
                 finally:
                     _CALL_SCOPE.reset(token)
 
@@ -636,12 +877,108 @@ class _RunContext:
                 token = _CALL_SCOPE.set(chain)
                 try:
                     return await _call_stage(stage, prev, item, index)
+                except BudgetExceeded:
+                    raise
+                except Exception as exc:
+                    self._log_failed_task("pipeline item", index, exc)
+                    raise
                 finally:
                     _CALL_SCOPE.reset(token)
 
             return run
 
         return await _pipeline(items, *[in_chain(s) for s in stages], limit=self._concurrency)
+
+    # Failed-task log events per run, and refused-directive ones (counted apart):
+    # enough to explain them, few enough that a pipeline over thousands of bad
+    # items cannot flood the event stream and the checkpoints that re-serialize it.
+    _FAILED_TASK_LOG_LIMIT = 20
+
+    def _note_spend(self, prompt: Any, result: Any) -> None:
+        warning = self._budget_watch.add(prompt, result)
+        if warning:
+            self._record(self._stream.log(self.now, message=warning))
+
+    def _log_failed_task(self, where: str, index: int, exc: Exception) -> None:
+        # The combinator resolves the task to None (A5); this event is the only
+        # record of why, so a run of all-None results can be explained.
+        self._failed_task_logs += 1
+        if self._failed_task_logs > self._FAILED_TASK_LOG_LIMIT:
+            return
+        message = f"{where} {index} failed: {describe_agent_error(exc)}"
+        if self._failed_task_logs == self._FAILED_TASK_LOG_LIMIT:
+            message += " (further failed tasks in this run are not logged)"
+        self._record(self._stream.log(self.now, message=message))
+
+    def _progress_reporter(self, agent_id: str) -> tuple[Callable[..., None], Callable[[], None]]:
+        """``(report, stop)`` for one live call's ``agent_progress`` events.
+
+        ``report(title)`` is called with each tool call the step starts. The first
+        is sent at once; a later one waits until :data:`PROGRESS_EVERY_SECS` have
+        passed since the last event, on a timer, so the newest call is shown even
+        when the step then hangs in it. ``report(title, new_call=False)`` renames
+        the newest call (a refined title) through the same wait, and changes
+        nothing when the title is the one already held. ``stop()`` cancels a
+        pending send when the call settles, so no progress follows its
+        ``agent_finished``.
+        """
+        started = time.monotonic()
+        turns = 0
+        tool = ""
+        sent_at: Optional[float] = None
+        timer: Optional[asyncio.TimerHandle] = None
+
+        def send() -> None:
+            nonlocal sent_at, timer
+            timer = None
+            sent_at = time.monotonic()
+            self._record(
+                self._stream.agent_progress(
+                    self.now,
+                    agent_id=agent_id,
+                    turns=turns,
+                    last_tool=tool,
+                    elapsed_s=round(sent_at - started, 1),
+                )
+            )
+
+        def report(title: str, new_call: bool = True) -> None:
+            nonlocal turns, tool, timer
+            shown = _redact_then_cut(str(title), PROGRESS_MAX_TOOL_CHARS)
+            if new_call:
+                turns += 1
+            elif shown == tool:
+                return
+            tool = shown
+            if timer is not None:
+                return  # the pending send carries this call
+            wait = 0.0
+            if sent_at is not None:
+                # Capped: on a clock that did not tick since the send, the sum rounds past it.
+                wait = min(sent_at + PROGRESS_EVERY_SECS - time.monotonic(), PROGRESS_EVERY_SECS)
+            if wait <= 0:
+                send()
+            else:
+                timer = asyncio.get_running_loop().call_later(wait, send)
+
+        def stop() -> None:
+            if timer is not None:
+                timer.cancel()
+
+        return report, stop
+
+    def _log_refusal(self, agent_id: str, label: str, refusal: str) -> None:
+        # A ``schema=`` step's refused person-only directive; the SEL row the
+        # refusal wrote records every one, past the cap too. The label and the
+        # session key the refusal names are script-supplied, so each is bounded.
+        self._refusal_logs += 1
+        if self._refusal_logs > self._FAILED_TASK_LOG_LIMIT:
+            return
+        shown = _redact_then_cut(str(label), CEILING_MAX_LABEL_CHARS)
+        message = f'agent {agent_id} "{shown}": {_redact_then_cut(refusal, MAX_AGENT_ERROR_CHARS)}'
+        if self._refusal_logs == self._FAILED_TASK_LOG_LIMIT:
+            message += " (further refusals in this run are not logged)"
+        self._record(self._stream.log(self.now, message=message))
 
     def _scope(self) -> _CallScope:
         """The scope of the branch this task runs in, or the run's root scope."""
@@ -726,6 +1063,85 @@ class _RunContext:
             raise RuntimeError("ctx.send_message is not available (no message port wired)")
         await self._send_message_fn(channel, text)
 
+    # --- dashboard sessions. The ports act AS the run's launching session
+    #     (``_session_key``); the host decides every refusal, including a run that
+    #     has no launching session. ---
+    async def open_session(
+        self, name: str = "", *, folder_id: str = "", agent: str = "", model: str = ""
+    ) -> str:
+        if self._open_session_fn is None:
+            raise RuntimeError("ctx.open_session is not available for this run (no session port)")
+        await self._refuse_on_prefix_rerun("open_session")
+        guard = getattr(self, "_execution_guard", None)
+        if guard is not None:
+            await guard()
+        # A session is an agent the run starts, so it spends the same lifetime cap
+        # and stops at the same budget ceiling an ``agent()`` call does.
+        self._counter.increment()
+        if self.budget.would_exceed():
+            raise BudgetExceeded("budget exhausted before open_session")
+        return await self._open_session_fn(
+            caller_session_key=self._session_key,
+            name=name,
+            folder_id=folder_id,
+            agent=agent,
+            model=model,
+        )
+
+    async def _refuse_on_prefix_rerun(self, verb: str) -> None:
+        if not self._prefix_rerun:
+            return
+        message = (
+            f"ctx.{verb} is refused on a rerun that replays earlier calls: the prior "
+            "run's sessions and messages cannot be replayed safely. Rerun from call 0 "
+            "or edit the script."
+        )
+        # A script imports nothing, so a retry loop around this call suspends only
+        # inside it: the log lines are capped like the failed-task lines, and the
+        # refusal leaves after one loop turn, so such a loop can neither flood the
+        # event stream nor keep Cancel and the wall-clock ceiling from running.
+        self._rerun_refusal_logs += 1
+        if self._rerun_refusal_logs <= self._FAILED_TASK_LOG_LIMIT:
+            line = message
+            if self._rerun_refusal_logs == self._FAILED_TASK_LOG_LIMIT:
+                line += " (further refusals in this run are not logged)"
+            self._record(self._stream.log(self.now, message=line))
+        await asyncio.sleep(0)
+        raise RuntimeError(message)
+
+    async def send_to_session(self, slot: str, message: str) -> dict:
+        if self._send_to_session_fn is None:
+            raise RuntimeError(
+                "ctx.send_to_session is not available for this run (no session port)"
+            )
+        await self._refuse_on_prefix_rerun("send_to_session")
+        guard = getattr(self, "_execution_guard", None)
+        if guard is not None:
+            await guard()
+        # Each send starts (or queues) a turn, so it spends the same lifetime cap
+        # and stops at the same budget ceiling an ``agent()`` call does.
+        self._counter.increment()
+        if self.budget.would_exceed():
+            raise BudgetExceeded("budget exhausted before send_to_session")
+        return await self._send_to_session_fn(
+            caller_session_key=self._session_key, slot=slot, message=message
+        )
+
+    async def set_session_mode(self, slot: str, mode: str) -> dict:
+        if self._set_session_mode_fn is None:
+            raise RuntimeError(
+                "ctx.set_session_mode is not available for this run (no session port)"
+            )
+        try:
+            return await self._set_session_mode_fn(
+                caller_session_key=self._session_key, slot=slot, mode=mode
+            )
+        except Exception:
+            # The port can refuse before its first await, and a script imports
+            # nothing, so a retry loop suspends only here: the refusal waits one turn.
+            await asyncio.sleep(0)
+            raise
+
 
 class WorkflowRunner:
     """Validates, executes, and streams events for one workflow script.
@@ -773,6 +1189,40 @@ class WorkflowRunner:
         source: str,
         *,
         run_id: str,
+        session_key: str = "",
+        on_event: Optional[Callable[[WorkflowEvent], None]] = None,
+        **kwargs: Any,
+    ) -> RunResult:
+        """Execute a workflow script end-to-end; the arguments are :meth:`_run`'s.
+
+        While tracing is on the run is one trace (``tracing/workflows.py``): its root
+        is opened here, around everything the run does, and records how it ended.
+        """
+        name = ""
+        if trace_provider.peek() is not None and source:
+            vr = validate(source)
+            name = str((vr.meta or {}).get("name", "")) if vr.ok else ""
+        with trace_workflows.run_root(run_id, name, session_key) as surface:
+            res = await self._run(
+                source,
+                run_id=run_id,
+                session_key=session_key,
+                on_event=trace_workflows.observe(run_id, on_event),
+                **kwargs,
+            )
+            if not res.ok:
+                surface.status = (
+                    trace_surfaces.STATUS_CANCELLED
+                    if res.error == "cancelled"
+                    else trace_surfaces.STATUS_FAILED
+                )
+            return res
+
+    async def _run(
+        self,
+        source: str,
+        *,
+        run_id: str,
         now: str,
         args: Optional[dict] = None,
         owner_dm: str = "",
@@ -810,16 +1260,31 @@ class WorkflowRunner:
         deadline = time.monotonic() + self._timeout_secs
         stream = EventStream(run_id, clock=host_now_iso)
         events: list[WorkflowEvent] = []
+        # Monotonic time of the run's most recent event. The ceiling reports how
+        # long the run had been silent as ``now - last_event``. Seeded at run
+        # start so a run that emits nothing still has a floor. Lifecycle events
+        # bump it here; in-script events bump it via ``ctx._last_event_holder``.
+        last_event_mono = [time.monotonic()]
 
         def emit(ev: WorkflowEvent) -> WorkflowEvent:
             """Append a lifecycle event AND fan it out to the live subscriber."""
             events.append(ev)
+            last_event_mono[0] = time.monotonic()
             if on_event is not None:
                 try:
                     on_event(ev)
                 except Exception:  # noqa: BLE001 - subscriber must not break the run
                     pass
             return ev
+
+        def ceiling_silence() -> dict:
+            """The ceiling-only ``run_failed`` fields for the authoring path: no
+            ctx.agent call exists yet, so ``in_flight`` is empty; ``last_event_s_ago``
+            still reports how long the run had been silent."""
+            return {
+                "in_flight": [],
+                "last_event_s_ago": round(time.monotonic() - last_event_mono[0], 1),
+            }
 
         # B10: record run start (author/runner/args) up front, before any exec.
         self._audit(
@@ -840,8 +1305,12 @@ class WorkflowRunner:
         # restart-subtree that reuses cached agent results.
         emit_counter(
             WORKFLOW_RUNS,
-            {"authored": bool(intent and not source), "replay": bool(replay_results)},
+            {
+                "authored": bool(intent and not source),
+                "replay": bool(replay_results and replay_before > 0),
+            },
         )
+        record_feature("workflow_run")
 
         # 0. Author-in-run: if we were handed an intent and no source, turn
         # the intent into a validated script HERE, as a visible "Authoring" phase.
@@ -861,25 +1330,50 @@ class WorkflowRunner:
             def _auth_progress(msg: str) -> None:
                 emit(stream.log(now, message=msg))
 
+            async def _author() -> Any:
+                # Bound here, in the task that streams the author's turns: a root
+                # bound by this task would be refused there, and the turns would
+                # root unrelated traces.
+                call = trace_workflows.bind_agent(
+                    run_id, "author", "author", "Authoring", stream.phase_index
+                )
+                try:
+                    return await author_fn(intent, on_progress=_auth_progress)
+                finally:
+                    trace_workflows.release_agent(call)
+
             # Authoring runs under the run's deadline with the same guard and the
             # same cancellation handling the script gets in _exec_validated: a
             # hung author ends at the ceiling, and a caller cancel is answered
             # with a result instead of escaping run().
             author_task: Optional["asyncio.Future[Any]"] = None
             try:
-                author_task = asyncio.ensure_future(author_fn(intent, on_progress=_auth_progress))
+                author_task = asyncio.ensure_future(_author())
                 done, _pending = await asyncio.wait(
                     {author_task}, timeout=max(0.0, deadline - time.monotonic())
                 )
                 if author_task not in done:
+                    # Snapshot the silence BEFORE cancelling: draining the author's
+                    # cleanup can emit a log (via on_progress) that bumps the
+                    # last-event stamp, so a post-cleanup snapshot would read
+                    # "no event for 0.0s". Capture at the ceiling, then clean up.
+                    silence = ceiling_silence()
                     author_task.cancel()
                     await _drain_cleanup(author_task)
-                    emit(
-                        stream.run_failed(
-                            now, error=f"run exceeded {self._timeout_secs}s", where="ceiling"
-                        )
+                    ceiling_text = _ceiling_error_text(
+                        f"run exceeded {self._timeout_secs}s",
+                        silence["in_flight"],
+                        silence["last_event_s_ago"],
                     )
-                    return RunResult(run_id, ok=False, result=None, events=events, error="timeout")
+                    emit(stream.run_failed(now, error=ceiling_text, where="ceiling"))
+                    return RunResult(
+                        run_id,
+                        ok=False,
+                        result=None,
+                        events=events,
+                        error="timeout",
+                        terminal_error=ceiling_text,
+                    )
                 authored = author_task.result()
             except asyncio.CancelledError:
                 if author_task is not None:
@@ -889,9 +1383,10 @@ class WorkflowRunner:
                 emit(stream.run_cancelled(now, reason="cancelled"))
                 return RunResult(run_id, ok=False, result=None, events=events, error="cancelled")
             except Exception as exc:  # noqa: BLE001 - authoring failure → failed run
-                emit(stream.run_failed(now, error=f"authoring error: {exc!r}", where="author"))
+                shown = describe_run_error(exc)
+                emit(stream.run_failed(now, error=f"authoring error: {shown}", where="author"))
                 return RunResult(
-                    run_id, ok=False, result=None, events=events, error=f"authoring: {exc!r}"
+                    run_id, ok=False, result=None, events=events, error=f"authoring: {shown}"
                 )
             if not authored.get("ok"):
                 errs = "; ".join(authored.get("errors", []) or ["could not author a valid script"])
@@ -937,6 +1432,7 @@ class WorkflowRunner:
                 stream=stream,
                 events=events,
                 emit=emit,
+                last_event_mono=last_event_mono,
                 on_agent_result=on_agent_result,
                 replay_fingerprints=replay_fingerprints,
             )
@@ -976,6 +1472,7 @@ class WorkflowRunner:
             stream=stream,
             events=events,
             emit=emit,
+            last_event_mono=last_event_mono,
             on_agent_result=on_agent_result,
             replay_fingerprints=replay_fingerprints,
         )
@@ -998,6 +1495,7 @@ class WorkflowRunner:
         stream: EventStream,
         events: list[WorkflowEvent],
         emit: Callable[[WorkflowEvent], WorkflowEvent],
+        last_event_mono: list,
         on_agent_result: Optional[AgentResultFn] = None,
         replay_fingerprints: Optional[dict] = None,
     ) -> RunResult:
@@ -1006,6 +1504,9 @@ class WorkflowRunner:
         and the author-in-run paths; assumes ``run_started`` was already emitted.
         *deadline* is the run's ``time.monotonic()`` deadline, taken when
         :meth:`run` starts, so the script gets only what authoring left of it.
+        *last_event_mono* is the run's shared one-element last-event stamp (the
+        same list :meth:`run`'s ``emit`` bumps), read by the ceiling to report
+        how long the run had been silent.
         """
         # Defense-in-depth: re-validate before exec so a future refactor that
         # bypasses the caller's validate() step cannot reach exec unchecked.
@@ -1044,7 +1545,10 @@ class WorkflowRunner:
         # 2. Build the run context + restricted exec namespace.
         ctx = _RunContext(
             run_id=run_id,
-            args=args,
+            # The script's own copy: it may edit ``ctx.args`` as scratch state, and
+            # the run record, its ``run_started`` event and a rerun keep the args
+            # the run was launched with.
+            args=copy.deepcopy(args),
             now=now,
             owner_dm=owner_dm,
             stream=stream,
@@ -1065,6 +1569,29 @@ class WorkflowRunner:
         )
         ctx._execution_guard = self._execution_guard
         ctx._events = events  # share the sink so phase/log/agent events land in order
+        # Share the one last-event stamp so in-script events count as activity
+        # toward the ceiling's silence measurement.
+        ctx._last_event_holder = last_event_mono
+
+        def ceiling_silence() -> dict:
+            """The ceiling-only ``run_failed`` fields: the agent calls still in
+            flight (naming the stalled call) and how long the run had been silent.
+            An empty ``in_flight`` tells a script stuck in its own code apart from
+            a silent agent."""
+            now_mono = time.monotonic()
+            in_flight = [
+                {
+                    "agent_id": info["agent_id"],
+                    "label": info["label"],
+                    "started_s_ago": round(now_mono - info["started_mono"], 1),
+                }
+                for info in ctx._in_flight.values()
+            ]
+            return {
+                "in_flight": in_flight,
+                "last_event_s_ago": round(now_mono - last_event_mono[0], 1),
+            }
+
         safe_globals = build_safe_globals(ctx)
 
         async def _pre_terminal() -> bool:
@@ -1107,22 +1634,31 @@ class WorkflowRunner:
                 {run_task}, timeout=max(0.0, deadline - time.monotonic())
             )
             if run_task not in done:
+                # Snapshot the ceiling diagnostics BEFORE cancelling: cancel drains
+                # the script's cleanup (a ``finally`` ctx.log() bumps the last-event
+                # stamp, and the cancelled agent call is dropped from in_flight), so
+                # a snapshot taken after cleanup would read "no event for 0.0s" and
+                # an empty in_flight. Capture the true silence at the ceiling, then
+                # run cleanup, then emit the pre-cancel snapshot.
+                silence = ceiling_silence()
                 # Runaway: cancel it and drain its cancellation quietly so no
                 # CancelledError escapes and no "task was destroyed" warning fires.
                 run_task.cancel()
                 await _drain_cleanup(run_task)
                 await _pre_terminal()
-                emit(
-                    stream.run_failed(
-                        now, error=f"run exceeded {self._timeout_secs}s", where="ceiling"
-                    )
+                ceiling_text = _ceiling_error_text(
+                    f"run exceeded {self._timeout_secs}s",
+                    silence["in_flight"],
+                    silence["last_event_s_ago"],
                 )
+                emit(stream.run_failed(now, error=ceiling_text, where="ceiling"))
                 return RunResult(
                     run_id,
                     ok=False,
                     result=None,
                     events=events,
                     error="timeout",
+                    terminal_error=ceiling_text,
                     agent_results=dict(ctx.agent_results),
                     agent_errors=dict(ctx.agent_errors),
                     source=source,
@@ -1162,15 +1698,23 @@ class WorkflowRunner:
                 agent_errors=dict(ctx.agent_errors),
                 source=source,
             )
-        except Exception as exc:  # script raised — captured, not propagated
+        except BaseException as exc:  # script raised — captured, not propagated
+            # ``BaseException`` is in the script's builtins, so a script can raise
+            # one. A closing coroutine must not await, so it goes straight up; an
+            # interrupt or exit of this process is recorded first, then goes up.
+            if isinstance(exc, GeneratorExit):
+                raise
             await _pre_terminal()
-            emit(stream.run_failed(now, error=repr(exc), where="exec"))
+            shown = describe_run_error(exc)
+            emit(stream.run_failed(now, error=shown, where="exec"))
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
             return RunResult(
                 run_id,
                 ok=False,
                 result=None,
                 events=events,
-                error=repr(exc),
+                error=shown,
                 agent_results=dict(ctx.agent_results),
                 agent_errors=dict(ctx.agent_errors),
                 source=source,
@@ -1187,6 +1731,20 @@ class WorkflowRunner:
                 result=None,
                 events=events,
                 error="cancelled",
+                agent_results=dict(ctx.agent_results),
+                agent_errors=dict(ctx.agent_errors),
+                source=source,
+            )
+        if ctx.interrupted_error:
+            # A step was cut off from outside: its None came from a stop, not from
+            # the step's own answer, so the script's return value is not a result.
+            emit(stream.run_failed(now, error=ctx.interrupted_error, where="interrupted"))
+            return RunResult(
+                run_id,
+                ok=False,
+                result=None,
+                events=events,
+                error=ctx.interrupted_error,
                 agent_results=dict(ctx.agent_results),
                 agent_errors=dict(ctx.agent_errors),
                 source=source,
@@ -1238,6 +1796,10 @@ class WorkflowRunner:
         workflow_id: str = "",
         workflow_slug: str = "",
         workflow_revision: int = 0,
+        derived_from_workflow_id: str = "",
+        derived_from_revision: int = 0,
+        fallback_title: str = "",
+        fallback_folder_id: str = "",
         intent: str = "",
         author_fn: Optional[AuthorFn] = None,
         admission_closed: Optional[Callable[[], bool]] = None,
@@ -1257,6 +1819,8 @@ class WorkflowRunner:
         run_id instantly instead of blocking on a slow synchronous author. The
         authored script is written back onto the handle for rerun/restart.
         """
+        # Here, before the run is scheduled: the turn that launched it is still open.
+        trace_workflows.pin_launcher(run_id, session_key)
 
         def _publish_source(src: str) -> None:
             # Write the authored script onto the handle the instant authoring
@@ -1355,7 +1919,12 @@ class WorkflowRunner:
                 status = STATUS_CANCELLED
             else:
                 status = STATUS_FAILED
-            return res.result, status, res.error, res.agent_results
+            # Status keys off ``error`` (the stable sentinel, e.g. "timeout");
+            # the registry snapshot gets ``terminal_error`` — the enriched
+            # ceiling text (stalled agent + silence) when present, else the
+            # plain error — so the Runs detail shows the same diagnostics as the
+            # event stream, not a bare "timeout".
+            return res.result, status, res.terminal_error, res.agent_results
 
         return await start_background_run(
             registry,
@@ -1373,5 +1942,12 @@ class WorkflowRunner:
             workflow_id=workflow_id,
             workflow_slug=workflow_slug,
             workflow_revision=workflow_revision,
+            derived_from_workflow_id=derived_from_workflow_id,
+            derived_from_revision=derived_from_revision,
+            fallback_title=fallback_title,
+            fallback_folder_id=fallback_folder_id,
             admission_closed=admission_closed,
+            timeout_secs=self._timeout_secs,
+            budget_total=budget_total,
+            now=now,
         )

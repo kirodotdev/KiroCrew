@@ -22,9 +22,12 @@ from aiohttp import web
 if TYPE_CHECKING:
     from kiro_crew.dashboard.server import (
         _TIME_WAIT_BUDGET_SECS,
+        AGENT_SOCKET_HOLDER_KEY,
+        BOOTING_PEER,
         FOREIGN_HOLDER,
         HEALTHY_PEER,
         NO_HOLDER,
+        RECLAIM_FAILED,
         RECLAIMED,
         SECONDARY_LOOPBACK_FOR,
         DashboardState,
@@ -33,7 +36,10 @@ if TYPE_CHECKING:
         logger,
         platform_compat,
         reclaim_stale_gateway_port,
+        register_agent_site_cleanup,
         release_site,
+        run_marker,
+        start_agent_site,
         subprocess_executor,
     )
 
@@ -120,6 +126,62 @@ def _resolved_bound_host(runner: web.AppRunner, requested: str) -> str:
     return requested if isinstance(requested, str) else ""
 
 
+def _port_wait_message(outcome: str) -> str:
+    """The "waiting" notice for a busy port, worded by what the probe found.
+
+    Only a free-looking port (``NO_HOLDER``: the TIME_WAIT or graceful-handover
+    signature) or a stale gateway that would not die is a previous gateway being
+    waited out. When the holder could not be identified at all (``UNAVAILABLE``,
+    or a probe error), the notice must not claim it is a gateway.
+    """
+    if outcome in (NO_HOLDER, RECLAIM_FAILED):
+        return "Port %d in use — waiting up to %.0fs for the previous gateway to release it…"
+    return (
+        "Port %d in use by an unidentified process — waiting up to %.0fs in case" " it is released…"
+    )
+
+
+def _log_port_still_in_use(port: int, waited: float, outcome: str) -> None:
+    """Log the final give-up error for a port that never freed, by holder kind.
+
+    *outcome* is the reclaim probe's verdict from the first EADDRINUSE. A
+    Kiro Crew holder gets ``kirocrew stop`` (which also stops an installed
+    systemd/launchd service, so no platform-specific command is named); a
+    holder known to be another program gets only the other-port remedy; an
+    unidentified holder gets both. Every branch names ``--port``, since starting
+    on another port works whoever holds this one.
+    """
+    alt = port + 1 if port < 65535 else port - 1
+    other_port = (
+        f"start on another port: kirocrew gateway --port {alt}  " f"(or set KIROCREW_PORT={alt})"
+    )
+    if outcome == FOREIGN_HOLDER:
+        logger.error(
+            "Port %d still in use after %.0fs — it is held by another program, "
+            "not a Kiro Crew gateway.\nFree it, or %s",
+            port,
+            waited,
+            other_port,
+        )
+    elif outcome in (HEALTHY_PEER, BOOTING_PEER, RECLAIMED, RECLAIM_FAILED):
+        logger.error(
+            "Port %d still in use after %.0fs — another Kiro Crew gateway holds it.\n"
+            "Stop it with: kirocrew stop\nOr %s",
+            port,
+            waited,
+            other_port,
+        )
+    else:
+        logger.error(
+            "Port %d still in use after %.0fs — held by another program or another "
+            "Kiro Crew gateway.\nIf it is a Kiro Crew gateway, stop it with: "
+            "kirocrew stop\nOtherwise, %s",
+            port,
+            waited,
+            other_port,
+        )
+
+
 async def _start_site(
     site: web.TCPSite,
     port: int,
@@ -141,6 +203,7 @@ async def _start_site(
     """
     _reclaim = reclaim if reclaim is not None else reclaim_stale_gateway_port
     last_exc: OSError | None = None
+    outcome = ""
     for attempt in range(retries):
         try:
             await site.start()
@@ -168,25 +231,15 @@ async def _start_site(
                         "Reclaimed port %d from a stale Kiro Crew gateway — rebinding.",
                         port,
                     )
-                elif outcome not in (HEALTHY_PEER, FOREIGN_HOLDER):
+                elif outcome not in (HEALTHY_PEER, BOOTING_PEER, FOREIGN_HOLDER):
                     # NO_HOLDER / UNAVAILABLE / RECLAIM_FAILED / reclaim error:
                     # nothing safely reclaimable, so wait for a possible graceful
-                    # handover. (A healthy peer / foreign holder won't release, so
+                    # handover. (A healthy or booting peer / foreign holder won't release, so
                     # we skip this misleading "waiting" message for those.)
-                    logger.warning(
-                        "Port %d in use — waiting up to %.0fs for the previous"
-                        " gateway to release it…",
-                        port,
-                        retries * delay,
-                    )
+                    logger.warning(_port_wait_message(outcome), port, retries * delay)
             if attempt < retries - 1:
                 await asyncio.sleep(delay)
-    logger.error(
-        "Port %d still in use after %.0fs — is another Kiro Crew gateway running?\n"
-        "Stop it with: kirocrew stop  or  sudo systemctl stop kirocrew",
-        port,
-        retries * delay,
-    )
+    _log_port_still_in_use(port, retries * delay, outcome)
     raise SystemExit(1) from last_exc
 
 
@@ -206,10 +259,12 @@ def _bind_once(host: str, port: int) -> socket.socket:
         ][0]
     sock = socket.socket(family, socket.SOCK_STREAM)
     try:
-        # Match asyncio.create_server's socket posture. SO_REUSEADDR on POSIX
-        # lets our next generation rebind through TIME_WAIT. Windows requires
-        # exclusive ownership because SO_REUSEADDR allows a co-resident process
-        # to overlap a live listener.
+        # POSIX matches asyncio.create_server: SO_REUSEADDR lets our next
+        # generation rebind through TIME_WAIT. Windows deliberately goes
+        # further than asyncio (which never sets SO_EXCLUSIVEADDRUSE) so no
+        # co-resident process can overlap-bind a live listener. Windows
+        # documents that such a port can stay refused while TIME_WAIT remnants
+        # linger; the primary reservation ladder's Windows stretch covers that.
         if os.name == "posix":
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -268,6 +323,7 @@ async def _reserve_dashboard_port(
     last_exc: OSError | None = None
     budget = retries
     attempt = 0
+    outcome = ""
     while attempt < budget:
         try:
             return await asyncio.to_thread(_bind_once, host, port)
@@ -289,7 +345,7 @@ async def _reserve_dashboard_port(
                         "Reclaimed port %d from a stale Kiro Crew gateway — rebinding.",
                         port,
                     )
-                elif outcome not in (HEALTHY_PEER, FOREIGN_HOLDER):
+                elif outcome not in (HEALTHY_PEER, BOOTING_PEER, FOREIGN_HOLDER):
                     # NO_HOLDER + EADDRINUSE is the TIME_WAIT signature: the
                     # previous generation's connections still pin the port in
                     # the kernel with no process to reclaim. On Windows the
@@ -306,21 +362,11 @@ async def _reserve_dashboard_port(
                     # process) keeps the short ladder and its fast exit.
                     if outcome == NO_HOLDER and os.name == "nt":
                         budget = max(budget, int(_TIME_WAIT_BUDGET_SECS / delay))
-                    logger.warning(
-                        "Port %d in use — waiting up to %.0fs for the previous"
-                        " gateway to release it…",
-                        port,
-                        budget * delay,
-                    )
+                    logger.warning(_port_wait_message(outcome), port, budget * delay)
             attempt += 1
             if attempt < budget:
                 await asyncio.sleep(delay)
-    logger.error(
-        "Port %d still in use after %.0fs — is another Kiro Crew gateway running?\n"
-        "Stop it with: kirocrew stop  or  sudo systemctl stop kirocrew",
-        port,
-        budget * delay,
-    )
+    _log_port_still_in_use(port, budget * delay, outcome)
     raise SystemExit(1) from last_exc
 
 
@@ -361,9 +407,16 @@ def _holds_every_loopback_family(state: DashboardState) -> bool:
     same answer. Fails closed before publication, when no claim is recorded yet:
     the gateway has nothing to prove coverage with, and a redirect suppressed
     during boot costs one un-canonicalized document.
+
+    A wildcard primary (``0.0.0.0`` or ``::``) never counts. Its second loopback
+    is the loopback of its own network namespace, and a container that publishes
+    only one family's port leaves the browser's other loopback free for anyone,
+    so its redirect stays withheld.
     """
     sidecars = getattr(state, "_listener_sidecars", None) or {}
     if "primary" not in sidecars or "secondary" not in sidecars:
+        return False
+    if sidecars["primary"][1] in ("0.0.0.0", "::"):
         return False
     for attr in ("_listener_guard", "_secondary_listener_guard"):
         guard = getattr(state, attr, None)
@@ -414,16 +467,31 @@ async def _start_secondary_loopback_site(
     send its secret, and falls through to the token prompt. That is one explicit
     sign-in, and it is the same cost a single-family gateway already pays.
 
+    A login link sends a credential to the name too, and it is the one sender
+    that cannot read the sidecars first. So when this gateway does not end up
+    holding the address -- the bind fails for any reason but this host lacking
+    the family, or the bound site cannot start -- it records the literal it does
+    hold (``run_marker.write_login_host``), every login link names that literal
+    instead of ``localhost`` (``urls.login_link_host``), and the failure is a
+    WARNING. A family the host does not have reaches nobody, so its links stay
+    ``localhost``.
+
     Deliberately NOT using the reclaim/retry ladder that guards the primary bind.
     A process already holding the other family's socket is precisely the threat
     this exists to exclude; reclaiming it would terminate a stranger's listener,
     and waiting for it would delay boot for a port the gateway does not need.
     One attempt, then degrade.
 
-    Only the two loopback literals have a counterpart. A wildcard or an
-    interface-specific bind is not a loopback family pair, and
-    ``KIROCREW_BIND=<something else>`` is an operator naming one listener on
-    purpose, so neither gets a second socket.
+    The two loopback literals have a counterpart, and so do both wildcards:
+    ``0.0.0.0`` already serves ``127.0.0.1``, so ``::1`` completes the pair the
+    name reaches; ``::`` is bound ``IPV6_V6ONLY`` (:func:`_bind_once`), so it
+    serves ``::1`` but not ``127.0.0.1``, and ``127.0.0.1`` completes that pair.
+    Without it a ``::`` gateway holds no v4 family at all, while the CLI dials
+    ``127.0.0.1`` and reads only v4 credentials, so ``kirocrew token`` either
+    reports the gateway not running or sends a dead generation's leftover
+    ``0.0.0.0`` credential and is refused. Any other ``KIROCREW_BIND`` (an
+    interface address) is one listener the operator named, and gets no second
+    socket.
 
     Returns the address actually bound together with its live site, or ``None``
     when there is no second listener -- which the caller treats as "publish one
@@ -432,6 +500,9 @@ async def _start_secondary_loopback_site(
     :func:`_arm_secondary_listener_guard`.
     """
     secondary = SECONDARY_LOOPBACK_FOR.get(primary_host)
+    # A record a crashed generation left must not outlive it; only an outcome below
+    # that leaves the other family unheld writes one.
+    await asyncio.to_thread(run_marker.write_login_host, port, "")
     if secondary is None:
         return None
     try:
@@ -439,13 +510,28 @@ async def _start_secondary_loopback_site(
         # and bind are blocking syscalls (no-blocking-call-on-event-loop).
         sock = await asyncio.to_thread(_bind_once, secondary, port)
     except OSError as exc:
-        logger.info(
-            "second loopback listener on [%s]:%d unavailable (%s); clients dialling a "
-            "name that resolves there will sign in explicitly",
+        if isinstance(exc, socket.gaierror) or exc.errno in (
+            errno.EADDRNOTAVAIL,
+            errno.EAFNOSUPPORT,
+        ):
+            logger.info(
+                "second loopback listener on [%s]:%d unavailable (%s); clients dialling a "
+                "name that resolves there will sign in explicitly",
+                secondary,
+                port,
+                exc,
+            )
+            return None
+        held = "127.0.0.1" if secondary == "::1" else "::1"
+        logger.warning(
+            "second loopback listener on [%s]:%d unavailable (%s), so login links name %s "
+            "instead of localhost",
             secondary,
             port,
             exc,
+            held,
         )
+        await asyncio.to_thread(run_marker.write_login_host, port, held)
         return None
     try:
         site = web.SockSite(runner, sock)
@@ -453,19 +539,45 @@ async def _start_secondary_loopback_site(
     except Exception as exc:
         with contextlib.suppress(OSError):
             sock.close()
-        logger.info(
+        # The address exists and this gateway does not hold it: the same outcome as
+        # a refused bind.
+        held = "127.0.0.1" if secondary == "::1" else "::1"
+        logger.warning(
             "second loopback listener on [%s]:%d could not start (%s); the primary "
-            "listener is unaffected",
+            "listener is unaffected, and login links name %s instead of localhost",
             secondary,
             port,
             exc,
+            held,
         )
+        await asyncio.to_thread(run_marker.write_login_host, port, held)
         return None
     logger.info("dashboard also listening on [%s]:%d", secondary, port)
     return SecondaryLoopback(secondary, site)
 
 
 async def _start_unix_site(runner: web.AppRunner, port: int) -> Path | None:
+    """Serve the internal API on the dashboard's unix socket and the agent socket.
+
+    Returns the dashboard socket's path (see :func:`_start_dashboard_unix_site`).
+    The agent socket (``dashboard/agent_ipc.py``) is started independently of it, so
+    either one failing leaves the other, and its path is recorded in the holder
+    :func:`_register_unix_socket_cleanup` put on the app for its own cleanup.
+    """
+    path = await _start_dashboard_unix_site(runner, port)
+    agent_path = await start_agent_site(runner, port)
+    holder = runner.app.get(AGENT_SOCKET_HOLDER_KEY) if runner.app is not None else None
+    if isinstance(holder, dict):
+        holder["path"] = agent_path
+    # The AWS hand-out listener (``aws_vend.listener``): its own socket and its own
+    # failure. Without it no spawn is wired for a hand-out.
+    from kiro_crew.aws_vend import listener as aws_listener
+
+    await aws_listener.start(port)
+    return path
+
+
+async def _start_dashboard_unix_site(runner: web.AppRunner, port: int) -> Path | None:
     """Additionally serve the internal API on a unix socket (POSIX only).
 
     Binds ``dashboard_socket_path(port)`` on the same :class:`web.AppRunner`
@@ -481,8 +593,18 @@ async def _start_unix_site(runner: web.AppRunner, port: int) -> Path | None:
     directory gate (created here if missing) and is itself tightened to 0600,
     mirroring ``mcp_gateway/transport`` conventions. Returns the bound path,
     or ``None`` when the transport is unavailable.
+
+    *port* must be the BOUND port (``_resolved_bound_port``), never a requested
+    ``0``: clients dial the socket named for the port they resolved, and the
+    stale-socket unlink is only safe for a name whose TCP port this process
+    holds. A ``0`` therefore degrades to TCP-only rather than binding
+    ``dashboard-0.sock``, a name every ``--port auto`` gateway in the data home
+    would share and unlink from under each other.
     """
     if platform_compat.IS_WINDOWS:
+        return None
+    if not port:
+        logger.warning("dashboard bound port unknown; internal API stays TCP-only")
         return None
     try:
         path = dashboard_socket_path(port)
@@ -525,7 +647,16 @@ def _register_unix_socket_cleanup(app: web.Application, holder: dict[str, Path |
         except Exception:  # pragma: no cover — cleanup must never break shutdown
             logger.debug("dashboard unix socket cleanup failed", exc_info=True)
 
+    async def _stop_aws_listener(app_: web.Application) -> None:
+        from kiro_crew.aws_vend import listener as aws_listener
+
+        await aws_listener.stop()
+
     app.on_cleanup.append(_unlink_unix_socket)
+    app.on_cleanup.append(_stop_aws_listener)
+    agent_holder: dict[str, Path | None] = {"path": None}
+    app[AGENT_SOCKET_HOLDER_KEY] = agent_holder
+    register_agent_site_cleanup(app, agent_holder)
 
 
 def _export_reserved_bind_evidence(sock: socket.socket) -> str:

@@ -21,6 +21,7 @@ from eager_spawn_helpers import (  # noqa: F401 -- fixtures are used by name
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.start_priority import StartPriority
 
 
 class TestRemoveIfUnclaimed:
@@ -90,9 +91,8 @@ class TestResumePrefetchWiring:
     """chat_runner's allow_resume path: flag pass-through and the TTL arm."""
 
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- no test in this module calls monkeypatch.undo()
-    def _no_debounce(self, monkeypatch):
-        monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
+    def _no_debounce(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
 
     @pytest.mark.asyncio
     async def test_allow_resume_passes_speculative_resume(self):
@@ -105,12 +105,51 @@ class TestResumePrefetchWiring:
         assert kwargs["speculative_resume"] is True
 
     @pytest.mark.asyncio
+    async def test_the_prefetch_claims_as_its_persons_turn(self):
+        """The tab's next turn is its person's, so a ``cron:`` batch it starts is one."""
+        from kiro_crew.agent_sdk.kas_project_hooks import PERSON_TURN
+
+        slot = _ChatSlot("t1")
+        state = _mock_state(slot)
+        seen: list[bool] = []
+
+        async def get_or_create(*_a, **_kw):
+            seen.append(PERSON_TURN.get())
+            return MagicMock(), True, False
+
+        state.sessions.get_or_create = AsyncMock(side_effect=get_or_create)
+        with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
+            await chat_runner._eager_spawn(state, slot)
+        assert seen == [True]
+
+    @pytest.mark.asyncio
     async def test_default_path_does_not_opt_in(self):
         slot = _ChatSlot("t1")
         state = _mock_state(slot)
         with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
             await chat_runner._eager_spawn(state, slot)
         assert state.sessions.get_or_create.await_args.kwargs["speculative_resume"] is False
+
+    @pytest.mark.asyncio
+    async def test_the_owners_return_reaches_the_allocation(self):
+        """The focus prefetch says a person is about to wait on this re-open."""
+        slot = _ChatSlot("t1")
+        state = _mock_state(slot)
+        with patch.object(chat_runner.KiroCrewConfig, "load", _native_resume_cfg()):
+            await chat_runner._eager_spawn(state, slot, allow_resume=True, focus_resume=True)
+        kwargs = state.sessions.get_or_create.await_args.kwargs
+        assert kwargs["focus_resume"] is True
+        # Its place in the start queues is unchanged.
+        assert kwargs["start_priority"] is StartPriority.BACKGROUND
+
+    @pytest.mark.asyncio
+    async def test_a_resume_start_that_is_not_the_owners_return_says_nobody_waits(self):
+        """A reload's respawn resumes too, and keeps the wait it always had."""
+        slot = _ChatSlot("t1")
+        state = _mock_state(slot)
+        with patch.object(chat_runner.KiroCrewConfig, "load", _native_resume_cfg()):
+            await chat_runner._eager_spawn(state, slot, allow_resume=True)
+        assert state.sessions.get_or_create.await_args.kwargs["focus_resume"] is False
 
     @pytest.mark.asyncio
     async def test_resumed_prefetch_arms_ttl(self):
@@ -135,14 +174,30 @@ class TestResumePrefetchWiring:
             await chat_runner._eager_spawn(state, slot, allow_resume=True)
         assert getattr(slot, "_prefetch_ttl_task", None) is None
 
+    @staticmethod
+    async def _unclaimed_prefetch(key: str):
+        """A real SessionManager holding one released, never-claimed speculative session."""
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.session import SessionManager
+
+        cfg = KiroCrewConfig()
+        cfg.agent.provider = "acp"
+        cfg.session.pool_size = 0
+        mgr = SessionManager(cfg, provider_factory=_stub_factory())
+        await mgr.get_or_create(key, speculative=True)
+        mgr.release(key)
+        chat_runner._armed_prefetches[key] = 1
+        return mgr
+
     @pytest.mark.asyncio
     async def test_prefetch_ttl_removes_unclaimed_session(self, monkeypatch):
         monkeypatch.setattr(chat_runner, "_RESUME_PREFETCH_TTL_SECS", 0)
         slot = _ChatSlot("t1")
         state = _mock_state(slot)
-        state.sessions.remove_if_unclaimed = AsyncMock(return_value=True)
+        state.sessions = await self._unclaimed_prefetch("dashboard:t1")
         await chat_runner._prefetch_ttl(state, slot, "dashboard:t1")
-        state.sessions.remove_if_unclaimed.assert_awaited_once_with("dashboard:t1")
+        assert "dashboard:t1" not in state.sessions._sessions
+        assert chat_runner._armed_prefetches == {}
 
     @pytest.mark.asyncio
     async def test_prefetch_ttl_bails_when_slot_replaced(self, monkeypatch):
@@ -151,9 +206,9 @@ class TestResumePrefetchWiring:
         slot = _ChatSlot("t1")
         state = _mock_state(slot)
         state.get_slot = MagicMock(return_value=_ChatSlot("t1"))  # replaced
-        state.sessions.remove_if_unclaimed = AsyncMock()
+        state.sessions = await self._unclaimed_prefetch("dashboard:t1")
         await chat_runner._prefetch_ttl(state, slot, "dashboard:t1")
-        state.sessions.remove_if_unclaimed.assert_not_awaited()
+        assert "dashboard:t1" in state.sessions._sessions
 
     @pytest.mark.asyncio
     async def test_prefetch_ttl_still_reaps_after_slot_deletion(self, monkeypatch):
@@ -167,9 +222,9 @@ class TestResumePrefetchWiring:
         slot = _ChatSlot("t1")
         state = _mock_state(slot)
         state.get_slot = MagicMock(return_value=None)  # slot deleted
-        state.sessions.remove_if_unclaimed = AsyncMock(return_value=True)
+        state.sessions = await self._unclaimed_prefetch("slack:12345.678")
         await chat_runner._prefetch_ttl(state, slot, "slack:12345.678")
-        state.sessions.remove_if_unclaimed.assert_awaited_once_with("slack:12345.678")
+        assert "slack:12345.678" not in state.sessions._sessions
 
 
 class TestToolSearchReplayPrefetchGate:
@@ -183,9 +238,8 @@ class TestToolSearchReplayPrefetchGate:
     """
 
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- no test in this module calls monkeypatch.undo()
-    def _no_debounce(self, monkeypatch):
-        monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
+    def _no_debounce(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
 
     @pytest.mark.asyncio
     async def test_replayed_resume_spawns_nothing(self, caplog):
@@ -216,6 +270,7 @@ class TestToolSearchReplayPrefetchGate:
             setattr(loader.return_value.agent, name, value)
         with patch.object(chat_runner.KiroCrewConfig, "load", loader):
             await chat_runner._eager_spawn(state, slot, allow_resume=True)
+        assert list(chat_runner._armed_prefetches) == ["dashboard:t1"]
         assert state.sessions.get_or_create.await_args.kwargs["speculative_resume"] is True
 
 
@@ -365,3 +420,80 @@ class TestSpecResumeFallbackMapGuard:
             with pytest.raises(SpeculativeResumeRefused):
                 await mgr.get_or_create(key, speculative=True, speculative_resume=True)
         dispatch.assert_called_once()
+
+
+class TestRefusedKasResumeIsNotRetried:
+    """A KAS resume prefetch whose load replayed no turn is remembered, so the next
+    focus starts nothing, while the next turn still resumes the mapped sid."""
+
+    @pytest.fixture
+    def cfg(self):
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        c = KiroCrewConfig()
+        c.agent.provider = "acp"
+        c.session.pool_size = 0
+        return c
+
+    @staticmethod
+    def _manager(cfg, monkeypatch, refused_sid: str):
+        from kiro_crew.acp.types import PROVIDER_LABEL_BY_BACKEND
+        from kiro_crew.session import SessionManager
+
+        built = []
+
+        def factory(session_key=None, agent=None, channel_id=None, **kwargs):
+            m = AsyncMock()
+            m.start = AsyncMock()
+            m.shutdown = AsyncMock()
+            m.context_usage_pct = lambda: 0.0
+            m.is_alive.return_value = True
+            m.is_process_alive = lambda: True
+            m.cwd = "/tmp"
+            m.client = MagicMock()
+            m.client.backend = ACP_BACKEND_KAS
+            m.client.resumed = False  # the load fell back to a fresh session
+            m.client._session_id = "empty-fallback-sid"
+            m._resume_refused_sid = refused_sid
+            built.append(m)
+            return m
+
+        monkeypatch.setattr("kiro_crew.providers.acp.AcpProvider", object)
+        mgr = SessionManager(cfg, provider_factory=factory)
+        return mgr, built, PROVIDER_LABEL_BY_BACKEND[ACP_BACKEND_KAS]
+
+    @pytest.mark.asyncio
+    async def test_replay_refusal_refuses_the_next_focus_and_the_next_turn_still_resumes(
+        self, cfg, monkeypatch
+    ):
+        from kiro_crew.session import SpeculativeResumeRefused
+
+        mgr, built, label = self._manager(cfg, monkeypatch, refused_sid="sess-empty")
+        key = "dashboard:refused-kas"
+        mgr._session_map.set(key, "sess-empty", provider=label)
+
+        for _ in range(2):
+            with pytest.raises(SpeculativeResumeRefused):
+                await mgr.get_or_create(key, speculative=True, speculative_resume=True)
+        assert len(built) == 1  # the second focus built no provider, so no second load
+
+        # The map is untouched, so the turn resumes the sid and rejoins what that
+        # chat recorded (its scratch tree, its folder) before any fallback.
+        assert mgr._session_map.get(key) == "sess-empty"
+        await mgr.get_or_create(key)
+        built[-1].client.set_resume_session_id.assert_called_once_with("sess-empty")
+        assert mgr._allocation_state.refused_resume_sids == {}
+
+    @pytest.mark.asyncio
+    async def test_no_recorded_refusal_lets_the_next_focus_load_again(self, cfg, monkeypatch):
+        """A fallback the provider recorded no refusal for (a lock may clear) is retried."""
+        from kiro_crew.session import SpeculativeResumeRefused
+
+        mgr, built, label = self._manager(cfg, monkeypatch, refused_sid="")
+        key = "dashboard:locked-kas"
+        mgr._session_map.set(key, "sess-locked", provider=label)
+
+        for _ in range(2):
+            with pytest.raises(SpeculativeResumeRefused):
+                await mgr.get_or_create(key, speculative=True, speculative_resume=True)
+        assert len(built) == 2

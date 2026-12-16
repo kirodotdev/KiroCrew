@@ -4,8 +4,8 @@
  *
  * Split out of `useTheme.tsx` so the i18n lint does not read stylesheet text as
  * user-visible copy — the same named-boundary idiom as
- * `apps/md-notebook/styles.ts` and `apps/spec-builder/inlineStyles.ts`, and this
- * module is ignored by path in `website/eslint.i18n.config.js`. The rest of
+ * `apps/spec-builder/inlineStyles.ts`, and this module is ignored by path in
+ * `website/eslint.i18n.config.js`. The rest of
  * `useTheme.tsx` stays fully gated, which is the point of the split: the theme
  * picker's 19 display names live there and must keep being reported.
  *
@@ -22,6 +22,7 @@
 
 import { sanitizeCssValue } from '../lib/cssSanitize'
 import { parseCssColor, relativeLuminance } from '../lib/iconContrast'
+import { sliceCodePoints } from '../utils/codePoints'
 import type { CustomThemeData } from './useTheme'
 
 // Allowlist of allowed CSS custom property names for themes.
@@ -45,9 +46,16 @@ export const ALLOWED_CSS_VARS = new Set([
   '--shadow-sm', '--shadow-md', '--shadow-lg',
   // Terminal ANSI hues a theme may override; the other fourteen entries the
   // built-in terminal needs are derived from --bg / --text / --danger / --ok /
-  // --warn / --info above. Kept in sync with _THEME_CSS_VARS on the backend
+  // --warn / --info above. --term-bg / --term-fg / --term-cursor /
+  // --term-selection let a pack colour the terminal surface independently of the
+  // agent chat; each falls back to --bg / --text / --accent / --accent-subtle
+  // when a pack omits it. Kept in sync with _THEME_CSS_VARS on the backend
   // (TestAllowlistParity asserts the two sets are equal).
   '--term-magenta', '--term-cyan',
+  '--term-bg', '--term-fg', '--term-cursor', '--term-selection',
+  // The lit top/bottom band of the Liquid Glass panes; never derived, so a pack
+  // that omits it keeps liquid-glass.css's polarity default.
+  '--glass-band-plain',
 ])
 
 /**
@@ -143,13 +151,13 @@ function mixHex(a: string, b: string, pct: number): string | null {
 
 /**
  * `variables.json` requires only `--bg`, `--text` and `--accent` per block, so a
- * pack may legitimately declare three of the 56 allowlisted tokens. Every token
+ * pack may legitimately declare three of the 61 allowlisted tokens. Every token
  * it leaves out inherits from `index.css`'s bare `:root`, and that selector
  * carries the DARK palette (`:root,[data-theme="dark"],[data-theme="amber-dark"]`)
  * — there is no light counterpart. A pack with a light `--bg` therefore renders
  * dark-mode surfaces and secondary text under its own light palette: `--card`
  * inherits `#181b22`, so its own dark `--text` lands on a dark card at 1.22:1,
- * and `--muted-fg` inherits `#fff`.
+ * and `--muted-fg` inherits the dark palette's `#000`.
  *
  * So fill the gaps HERE, where the pack's own palette is known, rather than
  * leaving a mode-blind inherit. Only tokens the pack omitted are emitted, so a
@@ -342,6 +350,11 @@ export const safeAssetPath = (p: string): string => {
 /** A `url()` CSS VALUE addressing one asset in an installed pack, for a custom property. */
 export const assetUrlValue = (slug: string, rel: string) => `url('${assetBase(slug)}/${rel}')`
 
+/** The font families a pack's @font-face rules declare, as `buildThemeFontCss` writes them. */
+export function themeFontFamilies(theme: CustomThemeData): string[] {
+  return (theme.assets?.fonts || []).map((f) => _safeFamily(f.family || '')).filter(Boolean)
+}
+
 /**
  * Build @font-face rules + the role font tokens for an installed theme, scoped to
  * that theme's data-theme selectors. Returns '' when no declared face is usable,
@@ -402,7 +415,8 @@ export function buildThemeFontCss(slug: string, theme: CustomThemeData): string 
 // ── §4.2/§5.1 runtime positive-selector scoper ──
 // A selector group from overrides.css is kept only if EVERY selector, after
 // stripping one optional leading [data-theme="…"] / html[data-theme…] scoping
-// prefix, targets one of the 10 allowlisted surfaces (optionally with extra
+// prefix, targets an allowlisted surface: an element in _ALLOWED_ELEMENTS or a
+// class in _ALLOWED_CLASSES (optionally with extra
 // chained classes/pseudo-classes on the SAME base — no descendant/child/sibling
 // combinators, no ids/attribute selectors, never the forbidden set).
 const _ALLOWED_ELEMENTS = new Set(['', 'body', 'button']) // blocks iframe/script/div/…
@@ -599,7 +613,7 @@ function _droppedRuleId(prelude: string, block: string, fontPin: boolean): strin
     )
     if (prop) id = `${sel} { ${prop} }`
   }
-  return id.length > _DROPPED_ID_MAX ? `${id.slice(0, _DROPPED_ID_MAX - 1)}…` : id
+  return id.length > _DROPPED_ID_MAX ? `${sliceCodePoints(id, 0, _DROPPED_ID_MAX - 1)}…` : id
 }
 
 export function scopeOverridesCss(css: string): {

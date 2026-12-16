@@ -12,31 +12,34 @@ organized for someone browsing the repository.
 | Doc | Covers |
 |---|---|
 | [getting-started.md](getting-started.md) | Install, first run, and background operation. |
+| [coming-from-kiro-cli.md](coming-from-kiro-cli.md) | How Kiro Crew relates to kiro-cli: what carries over, why a chat behaves differently, and how to get CLI-style behaviour. |
+| [coming-from-claude-code.md](coming-from-claude-code.md) | What Kiro Crew adds around Claude Code: the gateway, bots, conductors, ledgers and monitors in plain terms, and how to run Claude Code as the harness. |
 | [configuration.md](configuration.md) | Config file reference, environment variables, and sandbox modes. |
 | [use-cases.md](use-cases.md) | Real-world workflows. |
 | [troubleshooting.md](troubleshooting.md) | Common problems and fixes. |
 | [blocked-commands.md](blocked-commands.md) | Why a command was refused, what the agent is told to do instead, and how to check your credential setup. |
+| [tool-approvals.md](tool-approvals.md) | Stopping one MCP tool asking with the dashboard's Always allow, a KAS `permissions.yaml` rule when you need a pattern, and the settings that look like they would but do not. |
+| [security-model.md](security-model.md) | The defense-in-depth layers, what each one protects against, where they stop, and which posture fits a work vs. personal host. |
 
 ## Core capabilities
 
 | Doc | Covers |
 |---|---|
 | [agents.md](agents.md) | Switching between specialized agents per conversation, thread, or cron job. |
-| [crew-members.md](crew-members.md) | Named crewmates, their standing DM threads, and routing work to one with `select_crew` / `route_crew`. |
+| [crew-members.md](crew-members.md) | Named Bots, their standing DM threads, and routing work to one with `select_crew` / `route_crew`. |
 | [remote-crew.md](remote-crew.md) | Reaching other machines running their own Kiro Crew gateway: the transports, the pane switcher, sessions that run on one, and federated history search. Formerly [remote-instances.md](remote-instances.md), which now points here. |
 | [agent-spec-fields.md](agent-spec-fields.md) | Every agent-spec field, what it does, and how that differs per ACP backend. |
 | [skills.md](skills.md) | Drop-in markdown knowledge packs for domain-specific workflows. |
 | [steering-and-hooks.md](steering-and-hooks.md) | Steering files and their inclusion modes, the prompt library, and chat lifecycle hooks. |
+| [conductor-rules-and-worker-guidance.md](conductor-rules-and-worker-guidance.md) | `conductor.md` rules for conductor chats and the `workers/` guidance files a conductor can hand a worker (Feature preview). |
 | [monitoring.md](monitoring.md) | Token-efficient pull-request monitoring and finite legacy fallbacks. |
 | [cron-and-scheduling.md](cron-and-scheduling.md) | Scheduling recurring tasks. |
 | [subagents.md](subagents.md) | Spawning parallel background workers for fan-out work. |
 | [dynamic-subagent-sizing.md](dynamic-subagent-sizing.md) | How a free-memory floor, not a count, bounds concurrent sub-agents, with a fixed count ceiling above it. |
 | [task-runner.md](task-runner.md) | Autonomous multi-step execution from a spec file. |
-| [research-lab.md](research-lab.md) | Multi-cycle research campaigns with exportable reports. |
 | [memory-and-learning.md](memory-and-learning.md) | Persistent preferences, project context, and learned corrections. |
 | [knowledge-library-how-it-works.md](knowledge-library-how-it-works.md) | How the knowledge graph is built from your documents. |
 | [dashboard.md](dashboard.md) | The web dashboard: multi-session chat, memory management, live metrics. |
-| [issue-radar-pipeline.md](issue-radar-pipeline.md) | Which step of automated triage every issue is sitting in, how long it has been there, and what each agent session cost. |
 | [agent-questions.md](agent-questions.md) | Letting an agent pause mid-turn to ask a clickable question. |
 | [followup-suggestions.md](followup-suggestions.md) | Agent-proposed next steps above the composer. |
 | [feature-tips.md](feature-tips.md) | Personalized tips pointing at features you have not used. |
@@ -52,8 +55,9 @@ organized for someone browsing the repository.
 | [work-ledger.md](work-ledger.md) | The conductor/worker record: work items, acceptance conditions, and how a dispatched worker reports. |
 | [artifacts.md](artifacts.md) | Saving, versioning, and reverting generated UI and documents. |
 | [computer-use.md](computer-use.md) | Reading and driving native desktop applications; opt-in and off by default. |
-| [decisions.md](decisions.md) | Jev decisions: letting a small fast model pick the automatic skill for a sampled conversation and pick whether a mid-turn message steers or queues, with the shipped behaviour as the fallback; flagging a risky tool call on its own card in a session that approves its own calls, which changes no permission; and a basic diagnostic log for all of them. |
+| [decisions.md](decisions.md) | Jev decisions: letting a small fast model pick the automatic skill, the model for a chat turn, whether a mid-turn message steers or queues, which recalled memories reach the prompt and whether a watching loop wakes its session, each off by default with the shipped behaviour as the fallback; flagging a risky tool call on its own card, which changes no permission; hosted, SageMaker or local models; and a basic diagnostic log. |
 | [browser-control.md](browser-control.md) | Driving a real web page from the dashboard's Browser panel. |
+| [scripted-test-model.md](scripted-test-model.md) | Testing agent specs, hooks, cron scripts and apps against a stand-in model whose replies come from a file. |
 
 ## Channels
 

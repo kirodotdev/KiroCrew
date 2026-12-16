@@ -22,7 +22,7 @@ _CHAT = "dashboard:chat-1-1700000000"
 def _state(*, jobs: list[Any] | None = None, title: str | None = "Fix login") -> MagicMock:
     state = MagicMock()
     state.crons.list_jobs.return_value = jobs or []
-    slot = None if title is None else SimpleNamespace(display_title=title)
+    slot = None if title is None else SimpleNamespace(key="chat-1-1700000000", display_title=title)
     state.get_slot.side_effect = lambda key: slot if key == "chat-1-1700000000" else None
     return state
 
@@ -38,13 +38,13 @@ async def _send(
 ) -> list[str]:
     sent: list[str] = []
 
-    async def _dm(_state, _channel, text, *, caller_session):
+    async def _dm(_state, _channel, text, *, caller_session, markdown=False):
         sent.append(text)
         return True, "", ""
 
-    async def _own(_state, _key, text, *, channel_type=""):
+    async def _own(_state, _key, text, *, channel_type="", markdown=False):
         sent.append(text)
-        return True
+        return True, "", ""
 
     monkeypatch.setattr(mod, "_deliver_channel_dm", _dm)
     monkeypatch.setattr(mod, "_deliver_to_channel", _own)

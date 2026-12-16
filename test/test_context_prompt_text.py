@@ -106,6 +106,35 @@ class TestCurrentDateTimezone:
             ctx = builder.build_session_context()
         date_line = [ln for ln in ctx.splitlines() if ln.startswith("[CURRENT DATE]")][0]
         assert "UTC" in date_line
+        # A zone whose abbreviation is its own name is not named twice.
+        assert "(" not in date_line
+
+    @pytest.mark.parametrize("minimal", [False, True])
+    def test_current_date_names_the_zone_an_abbreviation_shares(
+        self, tmp_path, monkeypatch, minimal
+    ):
+        """``CST`` is both Shanghai and winter Chicago, so the line carries the IANA
+        name: a model converting a UTC stamp must know which one it is."""
+        from datetime import datetime, timezone
+
+        import kiro_crew.context as context_mod
+
+        winter = datetime(2026, 12, 2, 2, 26, tzinfo=timezone.utc)
+
+        class _Frozen(datetime):
+            @classmethod
+            def now(cls, tz=None):  # type: ignore[override]
+                return winter if tz is None else winter.astimezone(tz)
+
+        monkeypatch.setattr(context_mod, "datetime", _Frozen)
+        builder = self._make_builder(tmp_path)
+        lines = {}
+        for zone in ("Asia/Shanghai", "America/Chicago"):
+            with patch("kiro_crew.cron.published_config_timezone", return_value=zone):
+                ctx = builder.build_session_context(minimal_context=minimal)
+            lines[zone] = [ln for ln in ctx.splitlines() if ln.startswith("[CURRENT DATE]")][0]
+        assert lines["Asia/Shanghai"].endswith("10:26 CST (Asia/Shanghai)")
+        assert lines["America/Chicago"].endswith("20:26 CST (America/Chicago)")
 
 
 class TestLoadSteeringResources:
@@ -114,12 +143,10 @@ class TestLoadSteeringResources:
     def test_loads_md_files_from_resources(self, tmp_path):
         from kiro_crew.context import _load_steering_resources
 
-        # Create steering file
         steering_dir = tmp_path / ".kiro" / "steering"
         steering_dir.mkdir(parents=True)
         (steering_dir / "rules.md").write_text("# My Rules\nAlways be nice.")
 
-        # Create agent config with resources
         agents_dir = tmp_path / ".kiro" / "agents"
         agents_dir.mkdir(parents=True)
         import json
@@ -224,3 +251,101 @@ def test_critical_rules_forbid_assuming_a_persons_gender():
     rule = "Do not assume anyone's gender."
     assert rule in _CRITICAL_RULES
     assert rule in _CRITICAL_RULES_CHANNEL
+
+
+def test_critical_rules_require_a_live_read_before_any_status_claim():
+    """Every agent is told to read external state live, with any provider's tool."""
+    from kiro_crew.context import _CRITICAL_RULES_VARIANTS
+    from kiro_crew.context_assembly.output_contract import _LIVE_STATE_RULE
+
+    assert "read it live in this turn with whatever tool that system offers" in _LIVE_STATE_RULE
+    assert "Never report status from memory" in _LIVE_STATE_RULE
+    for clause in _LIVE_STATE_CLAUSES:
+        assert clause in _LIVE_STATE_RULE
+    assert _CRITICAL_RULES_VARIANTS
+    for rules in _CRITICAL_RULES_VARIANTS:
+        assert rules.count(_LIVE_STATE_RULE) == 1
+
+
+# An ask to act is held to the same live read as a status claim, an earlier
+# report from another session is not a live read, and a chat whose own tools
+# cannot read the system hands the read to one that can before giving up.
+_LIVE_STATE_CLAUSES = (
+    "or ask someone to act on it (approve, cancel, merge, re-run)",
+    "from another chat's or a worker's report",
+    "If you cannot read it yourself, have a chat or tool that can read it do so first",
+    "otherwise say you could not check and why",
+)
+
+
+@pytest.mark.parametrize(
+    ("agent", "session_key", "mode", "bot"),
+    [
+        ("kirocrew", "dashboard:plain", "", False),
+        ("kirocrew", "discord:plain", "", False),
+        ("kirocrew-conductor", "dashboard:lead", "", False),
+        ("kirocrew-conductor", "telegram:lead", "", False),
+        ("kirocrew-mate-conductor", "dashboard:mode-lead", "", False),
+        ("kirocrew-mate-conductor", "dashboard_member-atlas-bot", "member", True),
+        ("Atlas Bot", "discord:bot-thread", "", True),
+        ("kirocrew", "subagent:child", "", False),
+    ],
+)
+def test_first_message_of_every_session_kind_carries_the_live_state_rule(
+    tmp_path, monkeypatch, agent, session_key, mode, bot
+):
+    """A default, conductor, Bot and sub-agent session's first message holds every clause."""
+    from kiro_crew import context as ctx_mod
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.sections_session import KiroCrewAgentConfig
+    from kiro_crew.context_assembly.output_contract import _LIVE_STATE_RULE
+
+    cfg = KiroCrewConfig()
+    if bot:
+        cfg.agents["Atlas Bot"] = KiroCrewAgentConfig(member_id="atlas-bot", kiro_agent="Atlas Bot")
+    monkeypatch.setattr(ctx_mod.KiroCrewConfig, "load", lambda: cfg)
+    monkeypatch.setattr(ctx_mod, "_INCLUDE_CREW_CONTEXT_CACHE", {})
+    builder = ContextBuilder(
+        memory=MemoryStore(workspace=tmp_path / "ws"),
+        skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+        lessons=LessonStore(base_dir=tmp_path / "lessons"),
+        hooks=HookManager(),
+    )
+    text, _ = builder.build_message("hello", True, session_key, agent=agent, mode=mode)
+    assert text.count(_LIVE_STATE_RULE) == 1
+    for clause in _LIVE_STATE_CLAUSES:
+        assert clause in text
+
+
+@pytest.mark.parametrize(
+    ("agent", "session_key"),
+    [
+        ("kirocrew", "dashboard:a"),
+        ("kirocrew-conductor", "dashboard:b"),
+        ("kirocrew-pipeline-conductor", "dashboard:c"),
+        ("kirocrew-worker", "dashboard:d"),
+        ("kirocrew-mate-conductor", "dashboard:e"),
+        ("kirocrew-mate-worker", "dashboard:f"),
+        ("kirocrew-worker", "cron:g"),
+        ("kirocrew", "subagent:h"),
+        ("kirocrew-team-lead", "dashboard:i"),
+    ],
+)
+def test_shared_base_rules_tell_every_crew_agent_to_ask_only_when_needed(
+    tmp_path, monkeypatch, agent, session_key
+):
+    """Conductor, worker, Bot and conductor mode all start from the critical-rules block."""
+    from kiro_crew import context as ctx_mod
+
+    rule = "**Reroute first; ask only when you must.**"
+    for variant in ctx_mod._CRITICAL_RULES_VARIANTS:
+        assert rule in variant
+    monkeypatch.setattr(ctx_mod, "_INCLUDE_CREW_CONTEXT_CACHE", {})
+    builder = ContextBuilder(
+        memory=MemoryStore(workspace=tmp_path / "ws"),
+        skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+    )
+    ctx = builder.build_session_context(agent=agent, session_key=session_key)
+    assert rule in ctx
+    for clause in _LIVE_STATE_CLAUSES:
+        assert clause in ctx

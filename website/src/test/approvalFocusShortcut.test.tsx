@@ -1,15 +1,18 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 
 vi.mock("@radix-ui/react-dropdown-menu", async () => await import("./__mocks__/@radix-ui/react-dropdown-menu"))
 vi.mock("@radix-ui/react-popover", async () => await import("./__mocks__/@radix-ui/react-popover"))
 
-import { screen } from '@testing-library/react'
+import { act, screen } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts'
-import { queryPendingApprovalAction } from '../pages/chat/composerFocus'
+import { queryPendingApprovalAction, rejectPendingApproval, REJECT_APPROVAL_EVENT } from '../pages/chat/composerFocus'
 import { api } from '../api/client'
+import { markCrewWindowShown } from '../pages/chat/crew-window/crewWindowStore'
+import { setActiveId } from '../store/instancesSlice'
 import type { RootState } from '../store'
+import { reduceMotion } from './approvalCardFixtures'
 
 vi.mock('../api/client', () => {
   class MockApiError extends Error {
@@ -22,7 +25,7 @@ vi.mock('../api/client', () => {
   }
   return {
     api: {
-      resolveApproval: vi.fn(() => Promise.resolve({})),
+      decideApproval: vi.fn(() => Promise.resolve({})),
       approveChatSlot: vi.fn(() => Promise.resolve({})),
     },
     ApiError: MockApiError,
@@ -48,7 +51,8 @@ function pressChord(): KeyboardEvent {
   const ev = new KeyboardEvent('keydown', {
     code: 'Enter', key: 'Enter', altKey: true, shiftKey: true, bubbles: true, cancelable: true,
   })
-  document.dispatchEvent(ev)
+  // The chord moves focus, which re-renders the composer, so the dispatch is an action the test causes.
+  act(() => { document.dispatchEvent(ev) })
   return ev
 }
 
@@ -112,6 +116,20 @@ describe('queryPendingApprovalAction', () => {
     expect(queryPendingApprovalAction()?.textContent).toBe('Allow once')
   })
 
+  it('lands on the row\'s primary control, wherever the row puts it', () => {
+    // Allow once is the card's last control; a first-button probe would put a
+    // focus-approval chord on the Reject menu instead.
+    const pane = buildPane('idle', [{ text: 'Reject' }, { text: 'Trust' }, { text: 'Allow once' }])
+    pane.querySelectorAll('button')[2].setAttribute('data-approval-primary', '')
+    expect(queryPendingApprovalAction()?.textContent).toBe('Allow once')
+  })
+
+  it('answers nothing while the primary control is disabled, rather than a neighbour', () => {
+    const pane = buildPane('idle', [{ text: 'Reject' }, { text: 'Trust' }, { text: 'Allow once', disabled: true }])
+    pane.querySelectorAll('button')[2].setAttribute('data-approval-primary', '')
+    expect(queryPendingApprovalAction()).toBeNull()
+  })
+
   it('does not reach into another pane when the focused pane has nothing pending', () => {
     // The document-wide branch exists for the single-pane page, which mounts no
     // [data-chat-pane] at all. Letting it also fire when a pane IS resolved would
@@ -125,6 +143,174 @@ describe('queryPendingApprovalAction', () => {
     buildPane('other', [{ text: 'other pane allow' }])
     composer.focus()
     expect(queryPendingApprovalAction()).toBeNull()
+  })
+})
+
+describe('rejectPendingApproval', () => {
+  afterEach(() => {
+    for (const el of Array.from(document.querySelectorAll('[data-chat-pane]'))) el.remove()
+  })
+
+  it('sends the reject event to the focused pane row and never to another pane', () => {
+    // A refusal sent to the wrong pane would answer a prompt in a session the
+    // user is not looking at, so a quiet focused pane must send nothing at all.
+    const quiet = document.createElement('div')
+    quiet.setAttribute('data-chat-pane', 'focused')
+    const composer = document.createElement('textarea')
+    quiet.appendChild(composer)
+    document.body.appendChild(quiet)
+    const first = buildPane('first', [{ text: 'first allow' }])
+    const second = buildPane('second', [{ text: 'second allow' }])
+    const hits: string[] = []
+    first.querySelector('[data-approval-actions]')!.addEventListener(REJECT_APPROVAL_EVENT, () => hits.push('first'))
+    second.querySelector('[data-approval-actions]')!.addEventListener(REJECT_APPROVAL_EVENT, () => hits.push('second'))
+    composer.focus()
+    rejectPendingApproval()
+    expect(hits).toEqual([])
+    second.querySelector('textarea')!.focus()
+    rejectPendingApproval()
+    expect(hits).toEqual(['second'])
+  })
+
+  it('still refuses on a card that holds Allow once but keeps Reject (a cramped card)', () => {
+    const pane = buildPane('focused', [{ text: 'Reject' }, { text: 'Trust', disabled: true }, { text: 'Allow once', disabled: true }])
+    pane.querySelectorAll('button')[2].setAttribute('data-approval-primary', '')
+    const hits: string[] = []
+    pane.querySelector('[data-approval-actions]')!.addEventListener(REJECT_APPROVAL_EVENT, () => hits.push('row'))
+    pane.querySelector('textarea')!.focus()
+    rejectPendingApproval()
+    expect(hits).toEqual(['row'])
+  })
+
+  it('sends nothing while every control in the row is held for a decision in flight', () => {
+    const pane = buildPane('focused', [{ text: 'Reject', disabled: true }, { text: 'Allow once', disabled: true }])
+    const hits: string[] = []
+    pane.querySelector('[data-approval-actions]')!.addEventListener(REJECT_APPROVAL_EVENT, () => hits.push('row'))
+    pane.querySelector('textarea')!.focus()
+    rejectPendingApproval()
+    expect(hits).toEqual([])
+  })
+
+  it('sends nothing while the side chat composer has focus', () => {
+    // The side chat has no approval row of its own, so the lookup would fall
+    // back to the main conversation's prompt and refuse it from another chat.
+    const main = buildPane('focused', [{ text: 'main allow' }])
+    const hits: string[] = []
+    main.querySelector('[data-approval-actions]')!.addEventListener(REJECT_APPROVAL_EVENT, () => hits.push('main'))
+    const side = document.createElement('div')
+    side.setAttribute('data-side-chat-input', '')
+    const sideComposer = document.createElement('textarea')
+    side.appendChild(sideComposer)
+    document.body.appendChild(side)
+    onTestFinished(() => side.remove())
+    sideComposer.focus()
+    rejectPendingApproval()
+    expect(hits).toEqual([])
+  })
+})
+
+describe('approval chords ignore markers a message forges', () => {
+  // Rendered markdown keeps data attributes, so a message an agent or a channel
+  // wrote can carry the approval row's own markers. Each case puts the forgery
+  // in a message ahead of the real card, where a plain document-order lookup
+  // would take it.
+  afterEach(() => {
+    for (const el of Array.from(document.querySelectorAll('[data-chat-pane]'))) el.remove()
+  })
+
+  /** An element with *attrs* and *kids*, as a message's markdown would render it. */
+  function el(tag: string, attrs: Record<string, string>, ...kids: Array<Node | string>): HTMLElement {
+    const e = document.createElement(tag)
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v)
+    e.append(...kids)
+    return e
+  }
+
+  /** A rendered message (the markdown renderer's untrusted root) at the top of *pane*. */
+  function messageIn(pane: HTMLElement, content: HTMLElement): HTMLElement {
+    const message = el('div', { 'data-guide-untrusted': '' }, content)
+    pane.prepend(message)
+    return message
+  }
+
+  const forgedRow = () => el('div', { 'data-approval-actions': '' }, el('button', {}, 'Copy table'))
+
+  /** A card whose last control is its primary, as the approval card renders it. */
+  function cardPane(marker: string): HTMLElement {
+    const pane = buildPane(marker, [{ text: 'Reject' }, { text: 'Trust' }, { text: 'Allow once' }])
+    pane.querySelectorAll('button')[2].setAttribute('data-approval-primary', '')
+    return pane
+  }
+
+  it('the focus chord lands on the real Allow once, not a forged primary', () => {
+    const pane = cardPane('focused')
+    messageIn(pane, el('div', { 'data-approval-actions': '' },
+      el('details', {}, el('summary', { 'data-approval-primary': '' }, 'open me'))))
+    expect(queryPendingApprovalAction()?.textContent).toBe('Allow once')
+  })
+
+  it('the focus chord falls back to the real row, not buttons under a forged row', () => {
+    // A security-rule override card marks no primary, so the chord takes the
+    // row's first enabled control; a table renderer's copy button sits ahead of it.
+    const pane = buildPane('focused', [{ text: 'Review rule' }])
+    messageIn(pane, forgedRow())
+    expect(queryPendingApprovalAction()?.textContent).toBe('Review rule')
+  })
+
+  it('the reject chord answers through the real row, never a forged one', () => {
+    const pane = cardPane('focused')
+    const message = messageIn(pane, forgedRow())
+    const hits: string[] = []
+    message.querySelector('[data-approval-actions]')!.addEventListener(REJECT_APPROVAL_EVENT, () => hits.push('forged'))
+    pane.querySelector(':scope > [data-approval-actions]')!.addEventListener(REJECT_APPROVAL_EVENT, () => hits.push('real'))
+    rejectPendingApproval()
+    expect(hits).toEqual(['real'])
+  })
+
+  it('focus on a link inside a forged pane still resolves the real pane', () => {
+    const pane = cardPane('first')
+    const message = messageIn(pane, el('div', { 'data-chat-pane': 'x' }, el('a', { href: '#n' }, 'a link')))
+    message.querySelector('a')!.focus()
+    expect(queryPendingApprovalAction()?.textContent).toBe('Allow once')
+  })
+
+  /** The chat an installed app hosts on its routed page (the SDK's ChatPanel):
+   *  AppHost wraps the page in the app's guide root, which carries
+   *  `data-guide-untrusted` with `data-guide-app`. */
+  function inAppRoot(pane: HTMLElement): HTMLElement {
+    const root = el('div', { 'data-guide-untrusted': '', 'data-guide-app': 'ledger-lens' })
+    pane.replaceWith(root)
+    root.appendChild(pane)
+    return root
+  }
+
+  it('in a chat an app hosts, the focus chord lands on its card\'s Allow once', () => {
+    inAppRoot(cardPane('focused'))
+    expect(queryPendingApprovalAction()?.textContent).toBe('Allow once')
+  })
+
+  it('in a chat an app hosts, the reject chord answers through its card', () => {
+    const pane = cardPane('focused')
+    inAppRoot(pane)
+    const hits: string[] = []
+    pane.querySelector(':scope > [data-approval-actions]')!.addEventListener(REJECT_APPROVAL_EVENT, () => hits.push('real'))
+    rejectPendingApproval()
+    expect(hits).toEqual(['real'])
+  })
+
+  it('in a chat an app hosts, a message that marks itself an app root is still content', () => {
+    const pane = cardPane('focused')
+    inAppRoot(pane)
+    messageIn(pane, el('div', { 'data-guide-untrusted': '', 'data-guide-app': 'x' }, el('div', { 'data-approval-actions': '' },
+      el('details', {}, el('summary', { 'data-approval-primary': '' }, 'open me')))))
+    expect(queryPendingApprovalAction()?.textContent).toBe('Allow once')
+  })
+
+  it('a forged grid-focused marker does not hide the real focused pane', () => {
+    messageIn(buildPane('other', []), el('div', { 'data-chat-pane': 'focused' }))
+    cardPane('focused')
+    document.body.focus()
+    expect(queryPendingApprovalAction()?.textContent).toBe('Allow once')
   })
 })
 
@@ -187,6 +373,9 @@ describe('Alt+Shift+Enter focuses the pending approval', () => {
   beforeEach(() => { vi.clearAllMocks(); localStorage.clear() })
 
   it('lands on the row first control', () => {
+    // No fade, so the card takes focus from its first frame (the fade-in lock
+    // has its own tests in ChatInput.approvalTrust.test.tsx).
+    reduceMotion()
     renderWithProviders(<Harness />, { store: createTestStore(stateWithApproval()) })
     const allow = screen.getByRole('button', { name: /Allow once/ })
     pressChord()
@@ -198,9 +387,10 @@ describe('Alt+Shift+Enter focuses the pending approval', () => {
     // exemption ("works even from other inputs") and Alt+Shift+M states the
     // reason: a chord you reach for mid-sentence is dead if it bails out in the
     // composer. Safe here only because the chord moves focus and nothing else.
+    reduceMotion()
     renderWithProviders(<Harness />, { store: createTestStore(stateWithApproval()) })
     const composer = document.querySelector<HTMLTextAreaElement>('textarea[data-composer-input]')!
-    composer.focus()
+    act(() => { composer.focus() })
     expect(document.activeElement).toBe(composer)
     pressChord()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /Allow once/ }))
@@ -211,7 +401,7 @@ describe('Alt+Shift+Enter focuses the pending approval', () => {
     // one-shot endpoint or the slot-scoped trust endpoint.
     renderWithProviders(<Harness />, { store: createTestStore(stateWithApproval()) })
     pressChord()
-    expect(api.resolveApproval).not.toHaveBeenCalled()
+    expect(api.decideApproval).not.toHaveBeenCalled()
     expect(api.approveChatSlot).not.toHaveBeenCalled()
   })
 
@@ -227,6 +417,79 @@ describe('Alt+Shift+Enter focuses the pending approval', () => {
     const before = document.activeElement
     pressChord()
     expect(document.activeElement).toBe(before)
-    expect(api.resolveApproval).not.toHaveBeenCalled()
+    expect(api.decideApproval).not.toHaveBeenCalled()
+  })
+})
+
+/** Alt+Shift+R, as the document-level handler sees it. */
+function pressRejectChord(init: KeyboardEventInit = {}): KeyboardEvent {
+  const ev = new KeyboardEvent('keydown', {
+    code: 'KeyR', key: 'R', altKey: true, shiftKey: true, bubbles: true, cancelable: true, ...init,
+  })
+  act(() => { document.dispatchEvent(ev) })
+  return ev
+}
+
+/** The pending card naming its own row (`mid`), as every live native card
+ *  does: the chord decides only that row. A card with no row names no request,
+ *  and nothing is sent for it. */
+function stateWithRow() {
+  const state = stateWithApproval()
+  ;(state.chat as unknown as { messages: Array<{ meta?: Record<string, string> }> }).messages[1].meta!.mid = 'm-1'
+  return state
+}
+const ROW = { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'm-1' }
+
+describe('Alt+Shift+R rejects the pending approval once', () => {
+  beforeEach(() => { vi.clearAllMocks(); localStorage.clear() })
+
+  it('rejects once from inside the composer and approves nothing', () => {
+    // Reject ONCE, the narrower refusal: the rest of the batch keeps asking.
+    renderWithProviders(<Harness />, { store: createTestStore(stateWithRow()) })
+    act(() => { document.querySelector<HTMLTextAreaElement>('textarea[data-composer-input]')!.focus() })
+    expect(pressRejectChord().defaultPrevented).toBe(true)
+    expect(api.decideApproval).toHaveBeenCalledTimes(1)
+    expect(api.decideApproval).toHaveBeenCalledWith(ROW, 'reject_once', expect.any(String))
+    expect(api.approveChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('on the slot route, rejects once for its own card row', () => {
+    // A native request carries its card row (`mid`): the decide names that row
+    // (the slot route), and the verb there must still be the one-shot rejection.
+    renderWithProviders(<Harness />, { store: createTestStore(stateWithRow()) })
+    pressRejectChord()
+    expect(api.decideApproval).toHaveBeenCalledTimes(1)
+    expect(api.decideApproval.mock.calls[0][0]).toEqual(ROW)
+    expect(api.decideApproval.mock.calls[0][1]).toBe('reject_once')
+  })
+
+  it('is a no-op with no approval pending', () => {
+    renderWithProviders(<Harness />, { store: createTestStore(stateWithoutApproval()) })
+    pressRejectChord()
+    expect(api.decideApproval).not.toHaveBeenCalled()
+    expect(api.approveChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing on an auto-repeat, which would refuse the next prompt as it arrives', () => {
+    renderWithProviders(<Harness />, { store: createTestStore(stateWithRow()) })
+    expect(pressRejectChord({ repeat: true }).defaultPrevented).toBe(true)
+    expect(api.decideApproval).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing while a crew window covers the session', () => {
+    // This cover and the remote crew below keep the local pane mounted, so its row
+    // is still in the DOM: only the guards keep a refusal off a prompt nobody sees.
+    renderWithProviders(<Harness />, { store: createTestStore(stateWithRow()) })
+    onTestFinished(markCrewWindowShown(() => {}))
+    pressRejectChord()
+    expect(api.decideApproval).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing while a remote crew fills the page', () => {
+    const store = createTestStore(stateWithRow())
+    renderWithProviders(<Harness />, { store })
+    act(() => { store.dispatch(setActiveId('remote-1')) })
+    pressRejectChord()
+    expect(api.decideApproval).not.toHaveBeenCalled()
   })
 })

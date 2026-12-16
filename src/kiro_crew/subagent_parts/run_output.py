@@ -4,10 +4,14 @@ line, the delivery record a completion carries, and the per-run credit accountin
 
 from __future__ import annotations
 
+# Real import: ``format_subagent_usage`` also runs before the facade is loaded
+# (``kiro_crew.subagent_standalone.STANDALONE_READS``).
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.llm_helpers import provider_last_turn_usage
+from kiro_crew.subagent_completion_meta import emit_elapsed as _finite_nonnegative_number
 
 if TYPE_CHECKING:
     import time
@@ -17,7 +21,6 @@ if TYPE_CHECKING:
         SubagentInfo,
         _billing_stats,
         _sum_usage,
-        math,
         redact_and_truncate,
         redact_credentials,
         redact_exfiltration_urls,
@@ -62,8 +65,17 @@ def _describe_exception(exc: BaseException) -> str:
     followed only when it was not suppressed, matching how a traceback decides
     the same question, so an unrelated exception that merely happened to be in
     flight is not reported as this one's cause.
+
+    A cause whose text its wrapper already quotes is named by its class only,
+    so a remedy folded into each wrapper of the chain is written once. Only a
+    message of 16 characters or more counts as quoted.
     """
+    # A shorter cause message is written out even when an earlier link's text
+    # contains it: one such as ``0`` turns up inside an unrelated wrapper
+    # message by chance, so only a sentence-length message counts as quoted.
+    min_quoted_len = 16
     parts: list[str] = []
+    shown_messages: list[str] = []
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and len(parts) < _MAX_ERROR_CHAIN:
@@ -76,7 +88,14 @@ def _describe_exception(exc: BaseException) -> str:
         if module and module != "builtins":
             name = f"{module}.{name}"
         message = str(current).strip()
-        parts.append(f"{name}: {message}" if message else name)
+        quoted = len(message) >= min_quoted_len and any(
+            message in shown for shown in shown_messages
+        )
+        if message and not quoted:
+            parts.append(f"{name}: {message}")
+            shown_messages.append(message)
+        else:
+            parts.append(name)
         nxt = current.__cause__
         if nxt is None and not current.__suppress_context__:
             nxt = current.__context__
@@ -95,17 +114,6 @@ def _done_result(text: str) -> str:
     if len(redacted) <= _MAX_DONE_RESULT_LEN:
         return redacted
     return "…(truncated)\n" + redacted[-_MAX_DONE_RESULT_LEN:]
-
-
-def _finite_nonnegative_number(value: object) -> float | None:
-    """Return a safe numeric telemetry value, excluding booleans and NaN/inf."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        number = float(value)
-    except OverflowError:
-        return None
-    return number if math.isfinite(number) and number >= 0.0 else None
 
 
 def format_subagent_usage(credits: object, elapsed: object) -> str:
@@ -142,13 +150,35 @@ class SubagentDelivery:
     reconciler would have written, outcome included. Settling writes it in place
     of the ``delivered`` mark, so a cut-off or failed orphan is not relabelled
     completed, and *elapsed* and *credits* go unused.
+
+    *leaked_process* marks a COMPLETED run whose teardown could not end its
+    process (``SubagentInfo._leaked_process``). The ``delivered`` tombstone the
+    settle writes then carries the flag, so the next start ends the survivor
+    (``list_leaked_processes``); without it the tombstone ends the run and the
+    process is reached by nothing.
+
+    *notice_line* is the member's own line in the wave digest that holds it,
+    captured when the hold is taken. A digest the gateway gives up on names its
+    held members in the failure notice from this line, which carries the result
+    path or, for a run that keeps no result file, its kept answer (partial ones
+    labelled). The run's record may be gone by then, so the line is the copy.
+    It plays no part in identity.
+
+    *notice_only* marks a held member that owes no delivery mark: a stopped or
+    failed run already carries its own tombstone, whose post-mortem window a
+    ``delivered`` write would shorten. It travels with the digest only so a
+    give-up notice names it, and every settle skips it
+    (``_settle_owed_reports``).
     """
 
     agent_id: str
     elapsed: float
     credits: float
     report_owed: bool = False
+    leaked_process: bool = False
     tombstone: dict[str, Any] | None = field(default=None, hash=False)
+    notice_line: str = field(default="", compare=False, hash=False)
+    notice_only: bool = False
 
 
 #: What ``on_orphan_notify`` returns when it queued an orphan's notice for the
@@ -166,9 +196,22 @@ class _RunCreditAccounting:
     stats_before: object | None = None
     pending: bool = False
     total: Any = field(default_factory=lambda: provider_last_turn_usage(None))
+    # The sums kept on the run record beside credits and cost, by their
+    # ``TurnUsage`` names. Unannotated, so it is a class constant and no field.
+    _count_fields = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")
 
     def __post_init__(self) -> None:
         self.total.credits = self._valid_credits(self.info.credits) or 0.0
+        self.total.cost_usd = self._valid_credits(self.info.cost_usd) or 0.0
+        for name in self._count_fields:
+            setattr(self.total, name, self._valid_tokens(getattr(self.info, name, 0)))
+
+    @staticmethod
+    def _valid_tokens(value: object) -> int:
+        """A token count the record may hold: a whole number of zero or more, else 0."""
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 0
+        return value if value > 0 else 0
 
     @staticmethod
     def _valid_credits(value: object) -> float | None:
@@ -197,8 +240,27 @@ class _RunCreditAccounting:
         # before accumulation so they cannot poison persisted or JSON telemetry.
         if self._valid_credits(getattr(usage, "credits", None)) is None:
             return
-        self.total = _sum_usage(self.total, usage)
+        prior = self.total
+        self.total = _sum_usage(prior, usage)
         self.info.credits = self._valid_credits(self.total.credits) or 0.0
+        self.info.cost_usd = self._valid_credits(self.total.cost_usd) or 0.0
+        for name in self._count_fields:
+            # A turn's count is zero or more, so a sum never goes down: a
+            # negative count from a provider adds nothing to the run's sum.
+            count = max(
+                self._valid_tokens(getattr(prior, name, 0)),
+                self._valid_tokens(getattr(self.total, name, 0)),
+            )
+            setattr(self.total, name, count)
+            setattr(self.info, name, count)
+
+    def live_credits(self) -> float:
+        """Settled credits plus what the attempt in flight has billed so far."""
+        settled = self._valid_credits(self.info.credits) or 0.0
+        if not self.pending:
+            return settled
+        usage = provider_last_turn_usage(self.provider, since=self.stats_before, consume=False)
+        return settled + (self._valid_credits(getattr(usage, "credits", None)) or 0.0)
 
 
 def _timeout_context(

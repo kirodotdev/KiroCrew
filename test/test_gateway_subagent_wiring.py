@@ -20,15 +20,16 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterator
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 
 from kiro_crew import runtime_death
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.dashboard.chat_runner import _STARTED_QUEUE_IDS, _STARTED_TURN_CONSUMPTION
 from kiro_crew.dashboard.handlers import messaging as messaging_handlers
 from kiro_crew.slack import gateway as gw_mod
-from kiro_crew.subagent import SubagentInfo
+from kiro_crew.subagent import HostSpawnDecision, SubagentInfo
 
 #: Every wait in these tests is on a condition; this is only the lost-run guard.
 _LOST_RUN_SECS = 30.0
@@ -43,14 +44,27 @@ class _Slot:
         self.task: Any = None
         self.running = False
         self._pending_synthesis = False
+        self._synthesis_armers: set[str] = set()
         self._subagents_inline_collected: set[str] = set()
         self._subagent_deliveries_inflight = 0
         self._synthesis_completion_turns = 0
+        #: Every completion ever queued, in order; ``_queue`` is what is still waiting.
         self.queued: list[tuple[str, str, Any]] = []
+        self._queue: list[dict[str, Any]] = []
         self.owed: list[tuple[str, list[Any]]] = []
+        # The admission state ``idle_slot_admits_drain`` reads, all open.
+        self._lock = asyncio.Lock()
+        self._turn_admission_reserved = False
+        self.is_closing = False
+        self._last_turn_auth_required = False
+        self._stopping = False
+        self._stop_state = "idle"
 
-    def queue_append(self, text: str, *, kind: str, meta: Any) -> None:
+    def queue_append(self, text: str, *, kind: str = "", meta: Any = None) -> str:
         self.queued.append((text, kind, meta))
+        queue_id = f"q{len(self.queued)}"
+        self._queue.append({"id": queue_id, "content": text, "kind": kind})
+        return queue_id
 
     def note_pending_subagent_delivery(self, content: str, deliveries: list[Any]) -> None:
         self.owed.append((content, list(deliveries)))
@@ -88,23 +102,37 @@ class _Done:
         #: Answers for the parent's bound tab, used up first, one per lookup.
         self.bound_slots: list[Any] = []
         self.tabs: dict[str, str] = {"dashboard:main": "main"}
+        #: The tabs the queue drain was asked to start a turn on, in order.
+        self.drains: list[Any] = []
+        #: Makes the drain refuse, as it does during shutdown or memory preparation.
+        self.drain_refuses = False
 
         self.client = MagicMock(name="client")
         self.clients: list[Any] = [self.client]
+        #: Whether the parent's session is live, and the ``is_new`` a claim
+        #: answers: ``True`` is a session the claim started, the parent having ended.
+        self.parent_live = True
+        self.claim_is_new = False
         sessions = MagicMock(name="sessions")
+        sessions.has_session = MagicMock(side_effect=lambda _key: self.parent_live)
         sessions.get_or_create = AsyncMock(side_effect=self._get_or_create)
-        sessions.reset = AsyncMock(side_effect=lambda key: self.calls.append(("reset", key)))
+        sessions.reset = AsyncMock(side_effect=self._reset)
         sessions.cancel_current = AsyncMock(
             side_effect=lambda key, **_kw: self.calls.append(("cancel", key))
         )
-        sessions.release = MagicMock(side_effect=lambda key: self.calls.append(("release", key)))
+        sessions.release = MagicMock(
+            side_effect=lambda key, **_kw: self.calls.append(("release", key))
+        )
         sessions.get_thread = MagicMock(return_value=None)
         sessions.get_channel = MagicMock(return_value=None)
         self.sessions = sessions
 
         state = MagicMock(name="dashboard_state")
         state._background_tasks = _Tasks()
-        state.get_slot = MagicMock(return_value=None)
+        #: The dashboard's slot registry by key: each ``tab()``, and each tab
+        #: the parent's binding resolved to.
+        self.registry: dict[str, Any] = {}
+        state.get_slot = MagicMock(side_effect=lambda name: self.registry.get(name))
         self.state = state
 
         mgr = MagicMock(name="subagent_mgr")
@@ -135,9 +163,7 @@ class _Done:
         monkeypatch.setattr(gw_mod, "dashboard_slot_key", lambda key: self.tabs.get(key, ""))
         monkeypatch.setattr(messaging_handlers, "_slot_for_parent", self._slot_for_parent)
         monkeypatch.setattr(gw_mod, "load_window_off_loop", AsyncMock(side_effect=self._load))
-        monkeypatch.setattr(gw_mod, "_run_chat", self._run_chat)
-        monkeypatch.setattr(gw_mod, "bounded_chat_turn", self._bounded)
-        monkeypatch.setattr(gw_mod, "_arm_queued_delivery_settlement", MagicMock())
+        monkeypatch.setattr(gw_mod, "_start_next_queued_turn", self._drain_queue)
         monkeypatch.setattr(gw_mod, "_subagent_batch_pending", AsyncMock(return_value=True))
         monkeypatch.setattr(gw_mod, "_subagent_queued_count", AsyncMock(return_value=0))
         monkeypatch.setattr(gw_mod, "session_store_for_turn", AsyncMock(return_value="STORE"))
@@ -170,10 +196,19 @@ class _Done:
     async def _get_or_create(self, key: str, **_kw: Any) -> tuple[Any, bool, bool]:
         self.calls.append(("acquire", key))
         client = self.clients.pop(0) if len(self.clients) > 1 else self.clients[0]
-        return client, True, False
+        return client, self.claim_is_new, False
 
     def _slot_for_parent(self, _state: Any, _key: str) -> Any:
-        return self.bound_slots.pop(0) if self.bound_slots else self.bound_slot
+        slot = self.bound_slots.pop(0) if self.bound_slots else self.bound_slot
+        if slot is not None:
+            # The bound tab is the one the registry now holds under its key.
+            self.registry[slot.key] = slot
+        return slot
+
+    async def _reset(self, key: str, **_kw: Any) -> bool:
+        """An idle session's reset: recorded, and it happened."""
+        self.calls.append(("reset", key))
+        return True
 
     async def _load(self, slot: Any) -> None:
         self.calls.append(("load", slot.key))
@@ -184,8 +219,39 @@ class _Done:
         if self.chat_error is not None:
             raise self.chat_error
 
-    async def _bounded(self, coro: Any, **_kw: Any) -> Any:
-        return await coro
+    async def _drain_queue(self, state: Any, slot: Any) -> bool:
+        """``_start_next_queued_turn``: start the queue's head as the tab's turn."""
+        self.drains.append(slot)
+        if self.drain_refuses or not slot._queue:
+            return False
+        head = slot._queue.pop(0)
+        started = _STARTED_QUEUE_IDS.get()
+        if started is not None:
+            started.append(head["id"])
+        kwargs: dict[str, Any] = {"_turn_actor": "subagent"}
+        # As the drain does: a row that owes a delivery gets a consumption hook,
+        # whose per-turn cell it hands the route beside the started id.
+        if any(content == head["content"] and owed for content, owed in slot.owed):
+            consumed = [False]
+
+            def _note_consumed(value: bool = True) -> None:
+                consumed[0] = value
+
+            kwargs["_on_consumed"] = _note_consumed
+            cells = _STARTED_TURN_CONSUMPTION.get()
+            if cells is not None:
+                cells[head["id"]] = consumed
+        task = asyncio.create_task(self._run_chat(state, slot, head["content"], **kwargs))
+        slot.task = task
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+
+        def _clear(t: Any) -> None:
+            if slot.task is t:
+                slot.task = None
+
+        task.add_done_callback(_clear)
+        return True
 
     async def _build_message(self, fn: Any, *args: Any, **kwargs: Any) -> tuple[str, None]:
         self.calls.append(("build", args, kwargs))
@@ -214,7 +280,7 @@ class _Done:
     def tab(self, key: str = "main") -> _Slot:
         """A tab the folded slot name resolves to."""
         slot = _Slot(key)
-        self.state.get_slot = MagicMock(side_effect=lambda name: slot if name == slot.key else None)
+        self.registry[key] = slot
         return slot
 
     async def done(self, info: SubagentInfo) -> None:
@@ -366,6 +432,29 @@ async def test_a_restored_tab_loads_its_window_before_the_completion_lands(
     assert restored.task is None
 
 
+@pytest.mark.asyncio
+async def test_a_restored_tab_whose_window_cannot_be_read_takes_the_parents_own_route(
+    done: _Done, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    restored = _Slot("main")
+    restored.window_pending = True
+    done.bound_slot = restored
+    monkeypatch.setattr(
+        gw_mod, "load_window_off_loop", AsyncMock(side_effect=PermissionError(13, "in use"))
+    )
+    own_route = AsyncMock(name="_inject_subagent_into_channel_parent")
+    monkeypatch.setattr(done.orch, "_inject_subagent_into_channel_parent", own_route)
+
+    await done.done(make_info())
+    await done.drain()
+
+    own_route.assert_awaited_once()
+    assert own_route.await_args.kwargs["parent_key"] == "dashboard:main"
+    assert done.chats == [] and restored.queued == [] and restored.task is None
+    statuses = done.frames("subagent_status")
+    assert [(f["event"], f["slot"]) for f in statuses] == [("done", "evt:dashboard:main")]
+
+
 # ── records that route nothing ───────────────────────────────────────────────
 
 
@@ -408,9 +497,13 @@ async def test_yolo_is_read_from_the_safety_override_at_call_time(
 
 @pytest.mark.asyncio
 async def test_a_spawn_request_resolves_the_slot_its_parent_answers_to(done: _Done) -> None:
-    (resolver_kwargs, _tool_gate), (spawn_kwargs, _spawn_gate) = done.approvals
-    resolve = resolver_kwargs["slot_resolver"]
-    assert spawn_kwargs == {"slot_resolver": resolve, "raise_when_unreachable": True}
+    ((spawn_kwargs, _spawn_gate),) = done.approvals
+    resolve = spawn_kwargs["slot_resolver"]
+    assert spawn_kwargs == {
+        "slot_resolver": resolve,
+        "raise_when_unreachable": True,
+        "on_host_decision": ANY,
+    }
     done.mgr.get = MagicMock(
         side_effect=lambda agent_id: make_info(agent_id) if agent_id == "a9" else None
     )
@@ -418,7 +511,50 @@ async def test_a_spawn_request_resolves_the_slot_its_parent_answers_to(done: _Do
     assert resolve("spawn:a9") == "evt:dashboard:main"
     assert resolve("spawn:gone") == ""
     assert [c.args for c in done.mgr.get.call_args_list] == [("a9",), ("gone",)]
-    assert done.manager_kwargs["on_tool_approval"] is _tool_gate
+
+
+@pytest.mark.asyncio
+async def test_a_child_tool_prompt_the_gate_answered_with_nobody_asked_returns_a_host_decision(
+    done: _Done, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approve = done.manager_kwargs["on_tool_approval"]
+    event = MagicMock(request_id=1)
+    assert await approve(event, "dashboard:main") is True, "a person answered"
+    (spawn_kwargs, _spawn_gate), (tool_kwargs, tool_gate) = done.approvals
+    assert tool_kwargs == {"slot_resolver": spawn_kwargs["slot_resolver"], "on_host_decision": ANY}
+    tool_gate.assert_awaited_once_with(event, "dashboard:main")
+
+    def _alone(_orch: Any, _source: str, **kwargs: Any) -> Callable[..., Any]:
+        async def _expired(event: Any, _parent: str = "") -> bool:
+            kwargs["on_host_decision"](event.request_id, "approval_timeout")
+            return False
+
+        return _expired
+
+    monkeypatch.setattr(gw_mod.GatewayOrchestrator, "_interactive_approval", _alone)
+    answer = await approve(event, "dashboard:main")
+    assert isinstance(answer, HostSpawnDecision)
+    assert answer == (False, "approval_timeout")
+
+
+@pytest.mark.asyncio
+async def test_a_spawn_the_gate_answered_with_nobody_asked_returns_a_host_decision(
+    done: _Done, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gw_mod, "deliver_spawn_approval", AsyncMock(return_value=None))
+    approve = done.manager_kwargs["on_spawn_approval"]
+    spawn_kwargs, spawn_gate = done.approvals[0]
+
+    async def _expired(event: Any, _parent: str = "") -> bool:
+        spawn_kwargs["on_host_decision"](event.request_id, "approval_timeout")
+        return False
+
+    spawn_gate.side_effect = _expired
+    answer = await approve("spawn:a1", "run it", "dashboard:main")
+    assert isinstance(answer, HostSpawnDecision)
+    assert answer == (False, "approval_timeout")
+    spawn_gate.side_effect = None
+    assert await approve("spawn:a1", "run it", "dashboard:main") is True, "a person answered"
 
 
 @pytest.mark.asyncio
@@ -434,7 +570,7 @@ async def test_a_spawn_approval_asks_the_channel_seam_before_the_gate(
 
     monkeypatch.setattr(gw_mod, "deliver_spawn_approval", _seam)
     approve = done.manager_kwargs["on_spawn_approval"]
-    _kwargs, spawn_gate = done.approvals[1]
+    _kwargs, spawn_gate = done.approvals[0]
 
     assert await approve("spawn:a1", "run it", "telegram:9") is False
     spawn_gate.assert_not_awaited()
@@ -504,6 +640,88 @@ async def test_a_failed_injection_notice_lands_on_the_loaded_tab_and_queues_its_
 
 
 @pytest.mark.asyncio
+async def test_a_failed_digest_notice_owes_its_held_members_to_the_drain(done: _Done) -> None:
+    from kiro_crew.subagent import SubagentDelivery
+
+    tab = MagicMock(name="tab", window_pending=False, _pending_subagent_failures=[])
+    done.state.get_slot = MagicMock(return_value=tab)
+    held = [SubagentDelivery("h1", 1.0, 0.0), SubagentDelivery("h2", 2.0, 0.0)]
+
+    await done.manager_kwargs["on_event"](
+        "subagent_injection_failed",
+        make_info(),
+        {"error": "boom", "failure_msg": "report", "held_deliveries": held},
+    )
+
+    (content, deliveries), _kw = tab.note_pending_subagent_delivery.call_args
+    assert content == "report" and [d.agent_id for d in deliveries] == ["a1", "h1", "h2"]
+    assert "held in the same wave digest: `h1`, `h2`" in tab.append.call_args.args[1]
+    # Delivery records are the ledger's, not the UI frame's.
+    assert done.frames("subagent_injection_failed") == [
+        {"id": "a1", "slot": "evt:dashboard:main", "error": "boom", "failure_msg": "report"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_injection_card_cuts_its_task_between_words(done: _Done) -> None:
+    # At 100 characters a plain cut leaves ``.../pull/4316``: another, real link.
+    pr = "https://github.com/kirodotdev/KiroCrew/pull/43162"
+    task = f"You are a REPAIR subagent for one review finding on {pr}. Fix it and push."
+    tab = MagicMock(name="tab", window_pending=False, _pending_subagent_failures=[])
+    done.state.get_slot = MagicMock(return_value=tab)
+
+    await done.manager_kwargs["on_event"](
+        "subagent_injection_failed", make_info(task=task), {"error": "boom", "failure_msg": "m"}
+    )
+
+    card = tab.append.call_args.args[1]
+    assert "Task: You are a REPAIR subagent for one review finding on …\n" in card
+
+
+@pytest.mark.asyncio
+async def test_a_failed_injection_card_omits_credits_and_elapsed(done: _Done) -> None:
+    """The card is a delivery alert: the completion it reports may already be in
+    the transcript, so a figure on it could count the run twice."""
+    from kiro_crew.constants import SUBAGENT_COMPLETION_META_KEY
+
+    tab = MagicMock(name="tab", window_pending=False, _pending_subagent_failures=[])
+    done.state.get_slot = MagicMock(return_value=tab)
+
+    await done.manager_kwargs["on_event"](
+        "subagent_injection_failed",
+        make_info(),
+        {"error": "boom", "failure_msg": "m"},
+    )
+
+    tab.append.assert_called_once()
+    meta = tab.append.call_args.kwargs["meta"][SUBAGENT_COMPLETION_META_KEY]
+    assert "credits" not in meta and "elapsed" not in meta
+
+
+@pytest.mark.asyncio
+async def test_a_failed_injection_notice_whose_tab_cannot_be_read_still_reaches_the_ui(
+    done: _Done, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    restored = MagicMock(name="restored tab", window_pending=True, _pending_subagent_failures=[])
+    done.state.get_slot = MagicMock(return_value=restored)
+    monkeypatch.setattr(
+        gw_mod, "load_window_off_loop", AsyncMock(side_effect=PermissionError(13, "in use"))
+    )
+
+    await done.manager_kwargs["on_event"](
+        "subagent_injection_failed",
+        make_info(),
+        {"error": "boom", "failure_msg": "report"},
+    )
+
+    restored.append.assert_not_called()
+    assert restored._pending_subagent_failures == []
+    assert done.frames("subagent_injection_failed") == [
+        {"id": "a1", "slot": "evt:dashboard:main", "error": "boom", "failure_msg": "report"}
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_stalled_child_kicks_the_parents_parked_queue(
     done: _Done, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -540,6 +758,41 @@ async def test_an_orphan_notice_loads_a_restored_tab_first(done: _Done) -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_undrained_orphan_notice_announced_again_is_not_shown_twice(done: _Done) -> None:
+    shown = {
+        "role": "assistant",
+        "content": "cut off [R]",
+        "meta": {"subagentCompletion": {"agentId": "a1"}, "mid": "m1"},
+    }
+    tab = MagicMock(name="tab", window_pending=False, messages=[shown])
+    tab._pending_subagent_failures = []
+    done.state.get_slot = MagicMock(return_value=tab)
+    notify = done.manager_kwargs["on_orphan_notify"]
+
+    assert await notify("dashboard:main", "cut off SECRET", {"agentId": "a1"}) is True
+    tab.append.assert_not_called()
+    assert tab._pending_subagent_failures == ["cut off [R]"]
+
+    assert await notify("dashboard:main", "cut off SECRET", {"agentId": "a2"}) is True
+    tab.append.assert_called_once()
+    assert tab.append.call_args.args[1] == "cut off [R]"
+
+
+@pytest.mark.asyncio
+async def test_an_orphan_notice_whose_tab_cannot_be_read_falls_through_to_the_owner_dm(
+    done: _Done, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    restored = MagicMock(name="restored tab", window_pending=True, _pending_subagent_failures=[])
+    done.state.get_slot = MagicMock(return_value=restored)
+    monkeypatch.setattr(gw_mod, "load_window_off_loop", AsyncMock(side_effect=OSError("disk gone")))
+
+    assert await done.manager_kwargs["on_orphan_notify"]("dashboard:main", "lost") is False
+
+    restored.append.assert_not_called()
+    assert restored._pending_subagent_failures == []
+
+
+@pytest.mark.asyncio
 async def test_an_orphan_dm_that_reaches_no_surface_reports_it(done: _Done) -> None:
     done.state.notify = MagicMock(side_effect=RuntimeError("bell down"))
 
@@ -547,3 +800,15 @@ async def test_an_orphan_dm_that_reaches_no_surface_reports_it(done: _Done) -> N
     done.state.notify.assert_called_once_with(
         "subagent", "Sub-agent orphaned by restart", "orphaned [R]"
     )
+
+
+@pytest.mark.asyncio
+async def test_an_agent_only_notice_reaches_the_agent_and_adds_no_row(done: _Done) -> None:
+    tab = MagicMock(name="tab", window_pending=False, messages=[])
+    tab._pending_subagent_failures = []
+    done.state.get_slot = MagicMock(return_value=tab)
+    notify = done.manager_kwargs["on_orphan_notify"]
+
+    assert await notify("dashboard:main", "resumed SECRET", None, visible=False) is True
+    tab.append.assert_not_called()
+    assert tab._pending_subagent_failures == ["resumed [R]"]

@@ -18,8 +18,16 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from kiro_crew.messaging.link import is_channel_session_key
-from kiro_crew.session_surface import has_dashboard_surface
+# The directive families below stay served through the facade under these names.
+from kiro_crew.directive_origin import (  # noqa: F401
+    USER_ORIGIN_DIRECTIVES as _USER_ORIGIN_DIRECTIVES,
+)
+from kiro_crew.directive_origin import (  # noqa: F401
+    USER_SURFACE_DIRECTIVES as _USER_SURFACE_DIRECTIVES,
+)
+from kiro_crew.directive_origin import has_user_surface as _shared_has_user_surface
+from kiro_crew.messaging.link import is_channel_session_key  # noqa: F401
+from kiro_crew.session_surface import has_dashboard_surface  # noqa: F401
 
 logger = logging.getLogger("kiro_crew.dashboard.session_directive_apply")
 
@@ -46,18 +54,25 @@ class DirectiveOutcome:
     ``TERMINAL_DIRECTIVES`` applied its effect, so the runner skips the
     empty-response recovery for this turn. A refusal, an error and a delivery
     failure all leave it False — the model must then fall back to a plain reply.
+    ``applied`` mirrors the SEL audit: True only when the applier ran the
+    directive and audited it a success, so a refusal or an ``Error:`` result
+    leaves it False.
     """
 
     text: str
     ends_turn: bool = False
+    applied: bool = False
 
 
 # Card directives require a connected dashboard surface. ``set_project`` is
 # admitted by the dispatcher's user-surface provenance gate, then separately requires
 # the current turn to own the slot it would mutate. (``ask_question`` is not a
 # directive: it blocks and returns the answers as its own tool result.)
-_DASHBOARD_ONLY_DIRECTIVES = frozenset({"suggest_followup"})
-_USER_SURFACE_DIRECTIVES = frozenset({"set_project", "reset_conversation", "chat_tag"})
+_DASHBOARD_ONLY_DIRECTIVES = frozenset({"suggest_followup", "section_marker"})
+# ``_USER_SURFACE_DIRECTIVES`` (set_project, reset_conversation, chat_tag,
+# chat_rename) and the provenance set ``_USER_ORIGIN_DIRECTIVES`` live in
+# kiro_crew.directive_origin, so the prompt guidance reads the same gate without
+# importing the dashboard.
 # Directives whose effect is "this session will be woken later". A refusal of
 # one of these is the failure the caller can least observe: the MCP tool has
 # already answered "requested" over its own pipe by the time this consumer
@@ -88,8 +103,8 @@ _STOP_DIRECTIVES = frozenset({"monitor_stop", "autonudge_stop"})
 # Transcript row prefix for a refused arm. Fixed text so the frontend and tests
 # can match on it; the authorizer's reason follows the colon.
 ARM_REFUSAL_NOTICE_PREFIX = "⚠️ Automation loop NOT armed: "
-# ``meta.kind`` stamped on every arm/revision/stop refusal notice. The crewmate
-# chat's notice allowlist (``crewmateBubbles.CREWMATE_HIDDEN_NOTICE_KINDS``)
+# ``meta.kind`` stamped on every arm/revision/stop/person-only refusal notice.
+# The crewmate chat's notice allowlist (``crewmateBubbles.CREWMATE_HIDDEN_NOTICE_KINDS``)
 # hides a notice ONLY by its kind, so a refusal must carry one to be dropped
 # there; every other notice (a dropped queued message, a model-fallback hint)
 # keeps drawing. Fixed string, mirrored by that allowlist and the tests.
@@ -105,6 +120,14 @@ REVISION_REFUSAL_NOTICE_PREFIX = (
 # Same contract for a refused stop. Neither of the two above fits: nothing was
 # armed and nothing was revised, and the loop the refusal names is untouched.
 STOP_REFUSAL_NOTICE_PREFIX = "⚠️ Automation loop NOT stopped: "
+# Same contract for a person-only directive (``_USER_ORIGIN_DIRECTIVES``) the
+# user-origin gate refused: its tool answered "requested" too, so without a row
+# the agent reports a tag, title or project change that never landed.
+USER_ORIGIN_REFUSAL_NOTICE_PREFIX = "⚠️ NOT applied: "
+# Leads the applied outcome of a stop that was NOT refused, queued for the agent of a
+# session that cannot read notices: the stop tool only says "requested", so without it
+# that agent cannot tell a stopped loop from one that is still running.
+STOP_OUTCOME_NOTICE_PREFIX = "Automation loop stop applied: "
 
 # Live-only queue-entry meta keys that carry the ORIGINATING wake's provenance
 # across the re-routed refusal into the crewmate's successor turn. The refusal
@@ -155,7 +178,8 @@ def _surface_arm_refusal(
 
     ``prefix`` selects the wording for the class of directive that was refused
     (an arm by default, a revision for ``monitor_update``, a stop for
-    ``monitor_stop`` / ``autonudge_stop``). Only the leading
+    ``monitor_stop`` / ``autonudge_stop``, a person-only directive refused by
+    the user-origin gate). Only the leading
     text differs: the redaction, the row role and the best-effort contract are
     the same guarantees either way, which is why this is one helper.
 
@@ -201,7 +225,11 @@ def _deliver_refusal_to_crewmate(
 
     A crewmate's DM draws messages only and never replays a ``notice`` row to
     the model, so the ``notice`` written above reaches neither its reader nor
-    the crewmate. Only there is a second surface needed: the refusal is queued
+    the crewmate. A crewmate's worker session has the same blindness and no
+    reader at all: the crewmate learns of its worker only through the worker's
+    own reports, so a refusal the worker never sees is a watch lost until a
+    person happens to open the session. Only there is a second surface needed:
+    the refusal is queued
     with ``AUTOMATION_NOTICE_KIND`` so it drains as an ``inject`` row (never a
     ``user`` row shown as the person's own bubble) that the crewmate's next turn
     carries, and the crewmate can call ``monitor_stop`` + ``monitor_start``
@@ -222,22 +250,24 @@ def _deliver_refusal_to_crewmate(
     a user-message merge (``steer_queue``), so it is never counted as the person
     stepping in.
     """
-    from kiro_crew.dashboard.chat_utils import AUTOMATION_NOTICE_KIND
-    from kiro_crew.members import is_member_session_key
+    from kiro_crew.dashboard.chat_utils import AUTOMATION_NOTICE_KIND, TEXT_INJECTED_META_KEY
+    from kiro_crew.members import is_crewmate_worker_session, is_member_session_key
 
     key = session_key or getattr(slot, "key", "") or ""
-    if not is_member_session_key(key):
+    if not (is_member_session_key(key) or is_crewmate_worker_session(key)):
         return
     append = getattr(slot, "queue_append", None)
     if not callable(append):
         return
-    meta: dict[str, Any] | None = None
+    # The runtime's words, so the turn sends them as injected context: a picture
+    # the echoed directive arguments name stays a path.
+    meta: dict[str, Any] = {TEXT_INJECTED_META_KEY: True}
     if producer_is_self_wake:
         # Carry the originating wake's provenance to the successor turn, so a
         # retried stop from it still passes the stale-wake guard. Only when the
         # refused directive was itself a self-wake, so an ordinary refusal does
         # not fabricate wake authority.
-        meta = {REFUSAL_SELF_WAKE_META_KEY: True}
+        meta[REFUSAL_SELF_WAKE_META_KEY] = True
         if producer_wake_loop_id:
             meta[REFUSAL_WAKE_LOOP_ID_META_KEY] = producer_wake_loop_id
     append(f"[Automation notice] {text}", kind=AUTOMATION_NOTICE_KIND, meta=meta)
@@ -294,15 +324,9 @@ def _describe_next_wake(loop: Any, *, verb: str = "first wake") -> str:
     return f"{verb} in ~{remaining}s ({stamp})"
 
 
-# The provenance gate's set: the user-surface directives plus ``suggest_followup``,
-# whose surface gate alone (``_DASHBOARD_ONLY_DIRECTIVES``) only asks whether a tab
-# exists -- which a cron or sub-agent turn riding a user's slot satisfies.
-_USER_ORIGIN_DIRECTIVES = _USER_SURFACE_DIRECTIVES | frozenset({"suggest_followup"})
-
-
 def _has_user_surface(session_key: str) -> bool:
     """Return whether *session_key* names a user-facing conversation."""
-    return has_dashboard_surface(session_key) or is_channel_session_key(session_key)
+    return _shared_has_user_surface(session_key)
 
 
 class _DirectiveDenied(Exception):

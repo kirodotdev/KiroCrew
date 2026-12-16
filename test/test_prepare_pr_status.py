@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from types import ModuleType
 
+import pytest
 from prepare_pr_status_helpers import (
     _fake_git,
     _fake_git_with,
@@ -66,7 +67,11 @@ def test_bare_json_flag_is_not_read_as_the_pr_number() -> None:
         if args[:2] == ["gh", "api"] and "/issues/" in args[2] and "/comments" in args[2]:
             return 0, "[]", ""
         if args[:2] == ["gh", "api"] and "/actions/runs" in args[2]:
-            return 0, json.dumps({"total_count": 1, "workflow_runs": [{"event": "pull_request"}]}), ""
+            return (
+                0,
+                json.dumps({"total_count": 1, "workflow_runs": [{"event": "pull_request"}]}),
+                "",
+            )
         raise AssertionError("unexpected command: {}".format(args))
 
     module.run = fake_run
@@ -159,6 +164,7 @@ def test_same_check_name_in_two_workflows_does_not_collide_in_the_key(capsys) ->
     that change and a stall streak would run through a PR whose blocking check
     actually moved.
     """
+
     def payload(ci_fails: bool) -> str:
         return _pr_payload(
             [
@@ -454,18 +460,11 @@ def test_check_run_named_pr_readiness_cannot_mask_a_failure() -> None:
     assert module.main(["pr_status.py", "42"]) == 20
 
 
-def test_merged_pull_request_is_terminal_not_running() -> None:
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"], ids=["merged", "closed"])
+def test_pull_request_is_terminal_not_running(state: str) -> None:
     """A non-open PR must exit 20, not wait on mergeability GitHub never computes."""
     module = _load_script()
-    payload = _pr_payload([], state="MERGED", mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")
-    _install_fake_gh(module, payload)
-
-    assert module.main(["pr_status.py", "42"]) == 20
-
-
-def test_closed_pull_request_is_terminal_not_running() -> None:
-    module = _load_script()
-    payload = _pr_payload([], state="CLOSED", mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")
+    payload = _pr_payload([], state=state, mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")
     _install_fake_gh(module, payload)
 
     assert module.main(["pr_status.py", "42"]) == 20
@@ -481,6 +480,32 @@ def test_open_pull_request_with_unknown_mergeability_still_waits() -> None:
     _install_fake_gh(module, payload)
 
     assert module.main(["pr_status.py", "42"]) == 10
+
+
+def test_open_pull_request_with_unknown_merge_state_still_waits() -> None:
+    """GitHub reads mergeStateStatus UNKNOWN while it computes it, as it does mergeable."""
+    module = _load_script()
+    payload = _pr_payload(
+        [{"name": "Backend Tests", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+        mergeable="MERGEABLE",
+        mergeStateStatus="UNKNOWN",
+    )
+    _install_fake_gh(module, payload)
+
+    assert module.main(["pr_status.py", "42"]) == 10
+
+
+def test_open_pull_request_with_unrecognized_merge_state_fails_closed() -> None:
+    """Only GitHub's not-yet-computed placeholder waits; any other unknown value acts."""
+    module = _load_script()
+    payload = _pr_payload(
+        [{"name": "Backend Tests", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+        mergeable="MERGEABLE",
+        mergeStateStatus="NOT_A_GITHUB_STATE",
+    )
+    _install_fake_gh(module, payload)
+
+    assert module.main(["pr_status.py", "42"]) == 20
 
 
 def _check(

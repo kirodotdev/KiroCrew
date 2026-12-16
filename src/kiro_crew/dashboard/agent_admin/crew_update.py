@@ -10,6 +10,7 @@ from aiohttp import web
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.agents import (
         TEMPLATE_NAME_RE,
+        Any,
         CapabilityError,
         KiroCrewAgentConfig,
         KiroCrewConfig,
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
         _require_owner,
         _revalidate_crew_pin,
         _rollback_promoted_avatar,
+        _roster_mask,
         _safe_avatar,
         _safe_color,
         _sel,
@@ -69,13 +71,17 @@ def _effort_inputs(crew: KiroCrewAgentConfig | None) -> tuple[str, str] | None:
 
 
 async def _apply_member_approval_to_live_thread(request: web.Request, name: str, mode: str) -> None:
-    """Put crewmate ``name``'s live DM slot on ``mode`` through ``/api/chat/mode``'s path."""
+    """Put crewmate ``name``'s live DM slot and live workers on ``mode`` (``/api/chat/mode``'s path)."""
     from kiro_crew import members as members_mod
     from kiro_crew.dashboard.chat_handlers import apply_approval_mode
+    from kiro_crew.dashboard.crewmate_approval import apply_to_live_sessions
 
     state = request.app.get("state")
     if state is None:
         return
+    # Its workers follow the Profile too; a worker not live now takes the record
+    # at its next turn.
+    await apply_to_live_sessions(state, name, mode)
     slot = next(
         (
             s
@@ -87,9 +93,16 @@ async def _apply_member_approval_to_live_thread(request: web.Request, name: str,
     if slot is None:
         # No live thread: the next thread open seeds from the record.
         return
-    await apply_approval_mode(
+    from kiro_crew.approval_mode_policy import clamp_session_mode, ensure_resolved
+    from kiro_crew.config.sections import MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
+
+    # A final policy answer first: a passing deny must not refuse the saved choice.
+    await asyncio.to_thread(ensure_resolved)
+    # The thread lands on what the policy allows, as its workers and the open-time
+    # seed do (``clamp_session_mode``); a stored mode it now denies is not refused.
+    resp = await apply_approval_mode(
         state,
-        mode=mode,
+        mode=clamp_session_mode(mode or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE),
         slot=slot,
         slot_key=slot.key,
         request_app="",
@@ -97,24 +110,48 @@ async def _apply_member_approval_to_live_thread(request: web.Request, name: str,
         audit_caller=lambda label: "dashboard:member_profile",
     )
     # The thread now holds the record's choice; the open-time seed must not redo it.
-    slot._member_approval_seeded = True
+    # A refused apply leaves it unseeded, so a later open or turn seeds it.
+    if resp.status < 400:
+        slot._member_approval_seeded = True
 
 
 async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
-    """PUT /api/agents/{name} — update a Kiro Crew agent."""
+    """PUT /api/agents/{name} or PUT /api/agents — update a Kiro Crew agent.
+
+    In the first form the crew name comes from the URL path segment.  In the
+    second form (the proxy-safe alternative) it comes from a ``name`` field in
+    the JSON body: a reverse proxy that normalises percent-encoded paths decodes
+    ``%20`` to a literal space, which is the HTTP request-line delimiter and
+    produces a 502; putting the name in the body avoids that path entirely.
+    Both forms share the same handler; the route without ``{name}`` is
+    registered first so aiohttp's literal-path preference resolves it without
+    ambiguity.
+    """
 
     denied = await _require_owner(request, "agent.update")
     if denied is not None:
         return denied
-    name = request.match_info["name"]
+    url_name = request.match_info.get("name", "")
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     if not isinstance(body, dict):
         return web.json_response(
             {"error": "body must be an object", "code": "body_not_object"}, status=400
         )
+    # Body-form route: extract the name from the body BEFORE the mask-removal
+    # pass below so it is never treated as a crew-record field to persist.
+    if url_name:
+        name = url_name
+    else:
+        body_name = body.pop("name", None)
+        # Use verbatim: stripping would mismatch a stored key that differs only by
+        # edge whitespace. .strip() here checks only that the value is non-empty,
+        # not the key itself.
+        name = body_name if isinstance(body_name, str) and body_name.strip() else ""
+    if not name:
+        return web.json_response({"error": "name is required", "code": "name_required"}, status=400)
     # WRITE-SIDE HALF of the roster mask, and it runs FIRST -- immediately after
     # the body-object check, before any validation. `GET /api/agents` replaces a
     # value it cannot show verbatim with `_SENSITIVE_MASK` (`_roster_mask`), and
@@ -183,7 +220,13 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             async with _get_config_lock():
                 await asyncio.to_thread(_rebind_crew_locked, name, expected, new_target)
         except CapabilityError as exc:
-            return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)
+            error = exc.code
+            if exc.code == "capabilities_editor_required":
+                error = (
+                    f"Template '{stored_target}' is managed by this crew's Capabilities "
+                    "editor, so it cannot be switched here; change it in the Capabilities panel."
+                )
+            return web.json_response({"error": error, "code": exc.code}, status=exc.status)
         except _StaleBinding:
             return web.json_response(
                 {
@@ -281,6 +324,63 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "starred must be a boolean", "code": "invalid_starred"}, status=400
         )
+    from kiro_crew.config.sections_session import STAR_ORDER_MAX
+
+    if "star_order" in body and (
+        isinstance(body["star_order"], bool)
+        or not isinstance(body["star_order"], int)
+        or not 0 <= body["star_order"] <= STAR_ORDER_MAX
+    ):
+        return web.json_response(
+            {
+                "error": f"star_order must be an integer from 0 to {STAR_ORDER_MAX}",
+                "code": "invalid_star_order",
+            },
+            status=400,
+        )
+    from kiro_crew.config.sections_session import BOT_MAX_WORKERS_MAX, BOT_MAX_WORKERS_MIN
+
+    if "max_workers" in body and (
+        isinstance(body["max_workers"], bool)
+        or not isinstance(body["max_workers"], int)
+        or not BOT_MAX_WORKERS_MIN <= body["max_workers"] <= BOT_MAX_WORKERS_MAX
+    ):
+        return web.json_response(
+            {
+                "error": (
+                    f"max_workers must be an integer from {BOT_MAX_WORKERS_MIN} "
+                    f"to {BOT_MAX_WORKERS_MAX}"
+                ),
+                "code": "invalid_max_workers",
+            },
+            status=400,
+        )
+    # Strictly strings, like display_name: the loader reads each as a string and
+    # turns any other type into the default, but only on the NEXT load, so a
+    # stored int or list would sit in the live record until then.
+    for _text_field in ("workspace", "description", "triggers", "source"):
+        if _text_field in body and not isinstance(body[_text_field], str):
+            return web.json_response(
+                {"error": f"{_text_field} must be a string", "code": f"invalid_{_text_field}"},
+                status=400,
+            )
+    for _bool_field in ("dashboard_card_send", "show_sessions_in_list", "worker_conducts"):
+        if _bool_field in body and not isinstance(body[_bool_field], bool):
+            return web.json_response(
+                {"error": f"{_bool_field} must be a boolean", "code": f"invalid_{_bool_field}"},
+                status=400,
+            )
+    # Imported here, not at module level: every global an owner function reads
+    # must be bound on the agents facade, which has no line to spare.
+    from kiro_crew.config.sections_limits import crew_autocompact_pct_refusal
+
+    autocompact_reason = (
+        crew_autocompact_pct_refusal(body["autocompact_pct"]) if "autocompact_pct" in body else None
+    )
+    if autocompact_reason is not None:
+        return web.json_response(
+            {"error": autocompact_reason, "code": "invalid_autocompact_pct"}, status=400
+        )
     if "memory_store" in body:
         memory_store_reason = _crew_memory_store_rejected(body["memory_store"])
         if memory_store_reason:
@@ -290,53 +390,125 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
     if "provision_memory" in body:
         return web.json_response(
             {
-                "error": "Memory is initialized only when creating a new member. Restore missing member memory from backup.",
+                "error": "A bot's memory is set up only when the bot is created. Restore missing memory from a backup.",
                 "code": "member_memory_creation_only",
             },
             status=400,
         )
-    if "model" in body:
-        pending_reason = await _revalidate_crew_pin(pending_model, request)
+    # The crewmate's own harness pin: "" clears it, anything else must be a
+    # harness this gateway can start now. The model pins below are judged
+    # against the harness the record will hold after this save.
+    pending_backend: str | None = None
+    if "acp_backend" in body:
+        from kiro_crew.crewmate_harness import harness_pin_rejected
+
+        pin_config = await asyncio.to_thread(KiroCrewConfig.load)
+        backend_reason = await asyncio.to_thread(
+            harness_pin_rejected, body["acp_backend"], pin_config
+        )
+        if backend_reason:
+            return web.json_response(
+                {"error": backend_reason, "code": "invalid_acp_backend"}, status=400
+            )
+        pending_backend = body["acp_backend"].strip()
+    from kiro_crew.crewmate_harness import judges_a_model_edit
+
+    # A re-sent stored value is not judged unless the harness moves; the locked
+    # check below repeats this against the record it writes.
+    prior = None
+    if "model" in body or "worker_model" in body:
+        prior = (await asyncio.to_thread(KiroCrewConfig.load)).agents.get(name)
+    # The Bot's harness can depend on its files on disk; read that answer fresh,
+    # off the loop, before any model below is judged on it.
+    from kiro_crew.crewmate_harness import refresh_crew_verdict
+
+    await refresh_crew_verdict(name)
+    prior_moves = prior is None or (
+        pending_backend is not None and pending_backend != (prior.acp_backend or "")
+    )
+    if "model" in body and judges_a_model_edit(
+        pending_model, prior.model if prior else "", prior_moves
+    ):
+        pending_reason = await _revalidate_crew_pin(
+            pending_model, request, crew=name, acp_backend=pending_backend
+        )
         if pending_reason:
             return web.json_response({"error": pending_reason, "code": "invalid_model"}, status=400)
-    if "worker_model" in body:
-        pending_reason = await _revalidate_crew_pin(pending_worker_model, request, for_workers=True)
+    if "worker_model" in body and judges_a_model_edit(
+        pending_worker_model, prior.worker_model if prior else "", prior_moves
+    ):
+        pending_reason = await _revalidate_crew_pin(
+            pending_worker_model,
+            request,
+            for_workers=True,
+            crew=name,
+            acp_backend=pending_backend,
+        )
         if pending_reason:
             return web.json_response(
                 {"error": pending_reason, "code": "invalid_worker_model"}, status=400
             )
+    harness_changed = False
+    harness_refreshed = False
+    from kiro_crew.dashboard.bot_chat_follow import (
+        clear_tab_on_line,
+        follow_bot_save,
+        follow_mark,
+        follow_reload,
+    )
+
+    # Before the write: the config watcher sees it too, and a follow it makes after
+    # this mark means the chat is already on the saved value.
+    follow_since = follow_mark()
     async with _get_config_lock():
         cfg = KiroCrewConfig.load()
         if name not in cfg.agents:
             return web.json_response({"error": f"Agent '{name}' not found"}, status=404)
-        if "model" in body:
-            # Validated before the write, reusing the config loaded just above so
-            # this costs no extra read.
-            model_reason = _model_pin_rejected(
-                pending_model,
-                request,
-                cfg.agent.provider,
-                backend=_pin_entitlement_backend(cfg),
-            )
-            if model_reason:
-                return web.json_response(
-                    {"error": model_reason, "code": "invalid_model"}, status=400
+        from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+
+        # A harness change re-judges the STORED pins too: a model the record
+        # keeps but the new harness cannot serve would refuse every session.
+        harness_moves = pending_backend is not None and pending_backend != (
+            cfg.agents[name].acp_backend or ""
+        )
+        try:
+            # The editor sends `model` with every save. Without a harness move an
+            # inherit value or the stored value judges nothing, so a stored pin that
+            # has since become unstartable must not refuse an edit to an unrelated field.
+            checked_model = pending_model if "model" in body else cfg.agents[name].model
+            if judges_a_model_edit(checked_model, cfg.agents[name].model, harness_moves):
+                # Validated before the write, reusing the config loaded just above
+                # so this costs no extra read.
+                model_reason = _model_pin_rejected(
+                    checked_model,
+                    request,
+                    cfg.agent.provider,
+                    backend=_pin_entitlement_backend(cfg, name, pending_backend),
                 )
-        if "worker_model" in body:
-            # Judged against the WORKER's harness, not the crewmate's: a session
-            # the crewmate dispatches is never a member DM, so it runs on
-            # `agent.acp_backend`, and `create_session` trusts this pin for
-            # exactly that harness (`_inherited_pin_foreign_to_child`).
-            model_reason = _model_pin_rejected(
-                pending_worker_model,
-                request,
-                cfg.agent.provider,
-                backend=cfg.agent.acp_backend,
+                if model_reason:
+                    return web.json_response(
+                        {"error": model_reason, "code": "invalid_model"}, status=400
+                    )
+            checked_worker = (
+                pending_worker_model if "worker_model" in body else cfg.agents[name].worker_model
             )
-            if model_reason:
-                return web.json_response(
-                    {"error": model_reason, "code": "invalid_worker_model"}, status=400
+            if judges_a_model_edit(checked_worker, cfg.agents[name].worker_model, harness_moves):
+                # Judged against the WORKER's harness: a crewmate's worker runs on
+                # its crewmate's backend (`mate_worker.crewmate_worker_backend`),
+                # and `create_session` trusts this pin for exactly that harness
+                # (`_inherited_pin_foreign_to_child`).
+                model_reason = _model_pin_rejected(
+                    checked_worker,
+                    request,
+                    cfg.agent.provider,
+                    backend=_pin_entitlement_backend(cfg, name, pending_backend, for_workers=True),
                 )
+                if model_reason:
+                    return web.json_response(
+                        {"error": model_reason, "code": "invalid_worker_model"}, status=400
+                    )
+        except CrewmateHarnessUnavailable as exc:
+            return web.json_response({"error": str(exc), "code": exc.code}, status=409)
         agent = cfg.agents[name]
         # A change card's Undo arms the crewmate its apply wrote to. A
         # same-name recreate in another process is caught by
@@ -367,14 +539,20 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             try:
                 await asyncio.to_thread(require_unmanaged_template, agent.kiro_agent)
             except CapabilityError as exc:
-                return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)
+                error = exc.code
+                if exc.code == "capabilities_editor_required":
+                    error = (
+                        f"Template '{agent.kiro_agent}' is managed by this crew's Capabilities "
+                        "editor, so it cannot be switched here; change it in the Capabilities panel."
+                    )
+                return web.json_response({"error": error, "code": exc.code}, status=exc.status)
         prior_memory_store = agent.memory_store
-        # A binding is immutable in both directions -- a private store is never
-        # shared or rebound, and a live V1 binding is kept until the owner opts in
-        # -- with one exception: a V1 binding whose name no resolver composes
-        # (``unusable_legacy_binding``) may move to the global store. Nothing is
-        # protected on it: the name resolves no directory, so the member cannot
-        # run a turn on it, and the same name is what refused every repair.
+        # A binding is immutable in both directions: a private store is never
+        # shared or rebound, and a live V1 binding is kept until the owner opts
+        # in. Every changed value is refused, the global store included, and so
+        # is a V1 binding whose name no resolver composes
+        # (``unusable_legacy_binding``). The CLI's ``agent update`` refuses the
+        # same way.
         if "memory_store" in body and body["memory_store"] != prior_memory_store:
             return web.json_response(
                 {
@@ -385,6 +563,8 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             )
         # Captured BEFORE any mutation: what the effort chain reads today.
         effort_inputs_before = _effort_inputs(agent)
+        effort_before = agent.reasoning_effort
+        conducts_before = agent.worker_conducts
         # Best-effort per-member event log: snapshot the config-derived roster
         # fields before mutation so member/config can report which changed.
         _ev_before = {
@@ -398,6 +578,8 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             "display_name": agent.display_name,
         }
         changed: list[str] = []
+        warnings: list[str] = []
+        starters_answer: dict = {}
         if "kiro_agent" in body:
             try:
                 owner = await asyncio.to_thread(
@@ -422,8 +604,27 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                 )
             agent.kiro_agent = body["kiro_agent"]
             changed.append("kiro_agent")
-        if "workspace" in body:
-            agent.workspace = body["workspace"]
+        # Empty or whitespace keeps the current binding: "" is the create-only
+        # "a workspace of its own" sentinel and is never stored.
+        if "workspace" in body and body["workspace"].strip():
+            from kiro_crew.member_workspace import DEFAULT_WORKSPACE
+
+            _ws = body["workspace"]
+            # Saved as before, but a new name missing from ``workspaces`` falls
+            # back to another workspace's directory (which one depends on the
+            # reader), silently sharing it, so the caller is told. ``default``
+            # always resolves.
+            if (
+                _ws != agent.workspace
+                and _ws not in cfg.workspaces
+                and _ws not in (DEFAULT_WORKSPACE, cfg.default_workspace)
+            ):
+                logger.warning("crew %r bound to unconfigured workspace %r", name, _ws)
+                warnings.append(
+                    f"workspace '{_ws}' is not configured; "
+                    "the crew shares a fallback workspace directory"
+                )
+            agent.workspace = _ws
             changed.append("workspace")
         if "model" in body:
             # "auto"/"" both mean inherit; store the single "" spelling so the
@@ -443,6 +644,27 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         if "worker_reasoning_effort" in body:
             agent.worker_reasoning_effort = body["worker_reasoning_effort"].strip()
             changed.append("worker_reasoning_effort")
+        if "max_workers" in body:
+            # Validated above. Only this owner route writes it: no Bot tool does.
+            agent.max_workers = body["max_workers"]
+            changed.append("max_workers")
+        if pending_backend is not None:
+            # Validated above. "" clears the pin: the crewmate inherits again.
+            harness_changed = pending_backend != (agent.acp_backend or "")
+            agent.acp_backend = pending_backend
+            changed.append("acp_backend")
+        if "autocompact_pct" in body:
+            # Validated above. 0 inherits; the crew's sessions read it live
+            # (``crew_autocompact_pct``), a session's own override still wins.
+            agent.autocompact_pct = float(body["autocompact_pct"])
+            changed.append("autocompact_pct")
+        if "worker_conducts" in body:
+            # Validated above as a strict bool. Only this owner route writes it:
+            # no Bot tool does, as for ``max_workers``. Read at each worker's
+            # session start (``members.conducting_worker_session``); a change
+            # reloads the Bot's workers after the save, below.
+            agent.worker_conducts = body["worker_conducts"]
+            changed.append("worker_conducts")
         if "approval_mode" in body:
             # Compare-and-set: the profile sends the value it last read, and a
             # write made from a stale read is refused with the current value,
@@ -458,6 +680,22 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                     },
                     status=409,
                 )
+            from kiro_crew.approval_mode_policy import session_mode_permitted
+
+            # A NEW mode the ``permission_mode`` policy denies is refused; resending
+            # the stored one saves, and its live grant is clamped where it is seeded.
+            if body["approval_mode"] != agent.approval_mode and not session_mode_permitted(
+                body["approval_mode"]
+            ):
+                return web.json_response(
+                    {
+                        "error": f"approval mode {body['approval_mode']!r} is disabled by "
+                        "your organization's policy",
+                        "code": "mode_disabled_by_policy",
+                        "mode": body["approval_mode"],
+                    },
+                    status=403,
+                )
             # Validated above. Only ever a real choice: the profile never sends
             # "" back, so a pinned mode cannot fall back to the trust default.
             agent.approval_mode = body["approval_mode"]
@@ -465,6 +703,25 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         if "description" in body:
             agent.description = body["description"]
             changed.append("description")
+        if "starters" in body:
+            # The owner's button text, never a refusal: what passes is saved and each
+            # value left out, or kept without some characters, is named in ``warnings``;
+            # a non-list keeps the saved ones. The answer carries what was kept and the
+            # place and reason of each such value, with the characters taken out, so the
+            # editor shows the saved list and says why each line went or changed.
+            from kiro_crew.member_starters import clean_starters
+
+            if isinstance(body["starters"], list):
+                cleaned = clean_starters(body["starters"])
+                agent.starters = cleaned.kept
+                changed.append("starters")
+                warnings.extend(cleaned.warnings)
+                starters_answer = {
+                    "starters": list(cleaned.kept),
+                    "starters_left_out": [item._asdict() for item in cleaned.left_out],
+                }
+            else:
+                warnings.append("starters must be a list of text; the saved starters were kept")
         if "display_name" in body:
             # Presentation only, but strictly a string: a non-string here would
             # be stored verbatim and then rendered by every roster surface.
@@ -600,15 +857,32 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             # Already validated above, before any mutation.
             agent.starred = body["starred"]
             changed.append("starred")
+        if "star_order" in body:
+            agent.star_order = body["star_order"]
+            changed.append("star_order")
+        if not agent.starred and agent.star_order:
+            # An unstarred crew holds no dock position, so starring it again
+            # puts it at the bottom instead of back in its old slot.
+            agent.star_order = 0
+            if "star_order" not in changed:
+                changed.append("star_order")
+        if "dashboard_card_send" in body:
+            # Already validated above, before any mutation.
+            agent.dashboard_card_send = body["dashboard_card_send"]
+            changed.append("dashboard_card_send")
+        if "show_sessions_in_list" in body:
+            agent.show_sessions_in_list = body["show_sessions_in_list"]
+            changed.append("show_sessions_in_list")
         effort_inputs_after = _effort_inputs(agent)
         # Avatar rollback applies only to ordinary failure: cancellation may
         # arrive after the drained worker published the new avatar pin. Store
         # cleanup independently checks the current locked config, so a landed
         # memory binding survives even when the request was cancelled.
-        from kiro_crew.memory_stores import MemberApprovalConflict
+        from kiro_crew.memory_stores import MemberApprovalConflict, check_member_approval_mode
 
         expected_on_disk = body.get("expected_approval_mode") if "approval_mode" in body else None
-        try:
+
+        async def _persist() -> None:
             await _drained_to_thread(
                 lambda: persist_member_config(
                     cfg,
@@ -618,6 +892,166 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                     expected_approval_mode=expected_on_disk,
                 )
             )
+            if harness_changed:
+                from kiro_crew import members as members_mod
+
+                state = request.app.get("state")
+                log = getattr(state, "conversation_log", None)
+                if log is not None:
+                    slug = members_mod.member_slug(name, cfg)
+                    binding = await asyncio.to_thread(members_mod.read_dm_binding, slug)
+                    if (
+                        binding is not None
+                        and binding["member"] == name
+                        and binding["slot_key"] not in getattr(state, "_slots", {})
+                    ):
+                        # A closed DM inherits the new harness without opening its tab.
+                        # The guarded patch preserves history and cannot recreate it.
+                        key = members_mod.member_thread_session_alias(
+                            slug, binding.get("memory_store", "")
+                        )
+                        # A tab still open on it (a workflow result tab) holds the chat's picks.
+                        await clear_tab_on_line(state, key, {"model", "reasoning_effort"}, agent)
+                        await _drained_to_thread(
+                            lambda: log.update_metadata_if(
+                                key,
+                                {"model": "", "reasoning_effort": ""},
+                                lambda _meta: True,
+                                require_existing=True,
+                            )
+                        )
+
+        async def _save_onto_new_harness() -> tuple[web.Response | None, bool]:
+            """Write the record (``_persist``) inside a reload of the crewmate's live DM chat.
+
+            Lock order is config, then the slot locks, as member updates take them.
+            ``_persist`` runs in each reload's ``after_reset_in_lock`` hook: the busy
+            and sub-agent guards passed, the old process is gone, and the slot and
+            session locks are held, so a turn that cold-starts meanwhile waits on the
+            session lock and starts on the new harness, while a turn already running
+            makes the reset decline before anything is written. The same hook
+            refreshes the provider factory and clears the chat's own model and effort
+            picks. The transcript and resume pointer stay.
+
+            Returns ``(refusal, refreshed)``: a 409 ``crewmate_harness_busy`` with
+            nothing written, or ``None`` once the record is written.
+            """
+            import json
+
+            from kiro_crew import members as members_mod
+            from kiro_crew.dashboard.chat_handlers import (
+                _switch_target_busy,
+                effective_session_key,
+                reload_slot_session,
+            )
+
+            state = request.app.get("state")
+            slots = [
+                s
+                for s in list(getattr(state, "_slots", {}).values())
+                if s.mode == members_mod.DM_SLOT_MODE and s.agent == name
+            ]
+            if not slots:
+                await _persist()
+                return None, False
+            # The name the roster shows, never a stored value it would mask.
+            label = (agent.display_name or "").strip()
+            shown = label if label and _roster_mask(label) == label else name
+            # One reload per session: the session's switch lock is not reentrant.
+            order = list({effective_session_key(s): s for s in reversed(slots)}.values())
+            if len(order) > 1:
+                # A second chat's refusal would land after the first was torn down.
+                return (
+                    web.json_response(
+                        {
+                            "error": (
+                                f"{shown} has more than one chat open. Close the Bot's "
+                                "other chat, then change the agent harness."
+                            ),
+                            "code": "crewmate_harness_busy",
+                        },
+                        status=409,
+                    ),
+                    False,
+                )
+            # The write's permission check, run before the teardown it would follow.
+            await _drained_to_thread(check_member_approval_mode, name, expected_on_disk)
+
+            def _busy(slot: Any, session_key: str) -> bool:
+                provider = state.sessions.get_provider(session_key)
+                if provider is not None and provider.has_active_turn():
+                    return True
+                return bool(slot._queue) or _switch_target_busy(state, slot, session_key, provider)
+
+            def _refusal(response: web.Response) -> web.Response:
+                try:
+                    code = json.loads(response.text or "{}").get("code", "")
+                except (TypeError, ValueError, AttributeError):
+                    code = ""
+                if code == "slot_subagents_running":
+                    message = (
+                        f"{shown} has sub-agents running. Wait for them to finish, "
+                        "or stop them, then change the agent harness."
+                    )
+                elif code == "turn_in_flight":
+                    message = (
+                        f"{shown} is in the middle of a reply. Wait for it to finish, "
+                        "or stop it, then change the agent harness."
+                    )
+                else:
+                    message = f"{shown}'s chat changed during this save. Try again."
+                return web.json_response(
+                    {"error": message, "code": "crewmate_harness_busy"}, status=409
+                )
+
+            async def _reload(index: int) -> web.Response | None:
+                if index == len(order):
+                    await _persist()
+                    # The respawn starts on the saved model and effort: no follow restarts it.
+                    follow_reload(state, name, agent)
+                    await _refresh_session_defaults(request, name)
+                    for s in slots:
+                        # The chat's own picks were made for the old harness.
+                        s.model = ""
+                        s.jev_route = False
+                        s._model_pick_gen += 1
+                        s.reasoning_effort = ""
+                        s._deferred_model_switch_key = ""
+                        s._pending_model_pick = None
+                        s._dirty = True
+                    return None
+                slot = order[index]
+                inner: list[web.Response | None] = []
+
+                async def _after_teardown(_session_key: str) -> None:
+                    inner.append(await _reload(index + 1))
+
+                response = await reload_slot_session(
+                    state,
+                    slot,
+                    slot.key,
+                    still_ours=lambda _after: state._slots.get(slot.key) is slot,
+                    denied=lambda _session_key: None,
+                    busy=lambda session_key: _busy(slot, session_key),
+                    notice=(
+                        "Session reloaded so this Bot runs on its new agent harness. "
+                        "The conversation is kept."
+                    ),
+                    after_reset_in_lock=_after_teardown,
+                )
+                # Once the hook ran its answer stands: a guard after it refuses only
+                # the respawn, and the record is written by then.
+                return inner[0] if inner else _refusal(response)
+
+            refusal = await _reload(0)
+            return refusal, refusal is None
+
+        harness_refusal: web.Response | None = None
+        try:
+            if harness_changed:
+                harness_refusal, harness_refreshed = await _save_onto_new_harness()
+            else:
+                await _persist()
         except MemberApprovalConflict as conflict:
             # Lost to a write from another process: nothing was saved and the
             # live thread is not touched.
@@ -635,6 +1069,12 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             if isinstance(exc, Exception) and _avatar_promoted:
                 await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
             raise
+        if harness_refusal is not None:
+            # A reply or sub-agents are running on the crewmate's chat: nothing
+            # was saved and the live thread is untouched.
+            if _avatar_promoted:
+                await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
+            return harness_refusal
         if _avatar_promoted:
             await _drained_to_thread(_commit_promoted_avatar, name, _avatar_pin)
         if _remove_files_after_save:
@@ -644,6 +1084,33 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             # the saved permission here, under the same config lock as the
             # compare-and-set above, so no browser write can land out of order.
             await _apply_member_approval_to_live_thread(request, name, agent.approval_mode)
+        if "display_name" in changed:
+            # The mate's home folder carries its display name. Cleared back to
+            # blank, it carries the label the rest of the dashboard falls back
+            # to, so the first mate's folder reads "Bot" and not its key.
+            from kiro_crew.agent_files import member_label
+            from kiro_crew.dashboard.mate_folders import follow_display_name
+
+            await follow_display_name(
+                request.app.get("state"), name, agent.memory_store, member_label(name, agent)
+            )
+        if agent.worker_conducts is not conducts_before:
+            # A running worker keeps what its session start gave it, the kit and the
+            # parts read per call alike, until its next start. Reloading the Bot's
+            # workers brings that start now (an idle one at once, a busy one at its
+            # turn end, its conversation kept), as a worker-kit policy change does.
+            # Each says the setting changed: the reload's default notice says
+            # capabilities were added, which turning the switch off is not.
+            from kiro_crew.dashboard.crewmate_worker_reload import schedule_reload_workers
+
+            schedule_reload_workers(
+                request.app.get("state"),
+                name,
+                notice=(
+                    "Session reloaded so it picks up this Bot's changed worker setting. "
+                    "The conversation is kept."
+                ),
+            )
         # Best-effort per-member event log: the save succeeded, so emit a
         # config snapshot with the list of fields that actually changed.
         try:
@@ -699,8 +1166,32 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
     # cost a cold start on every unrelated crew edit. A re-bound kiro_agent counts
     # too -- the role default reads it. Outside the config lock, because the
     # refresh takes the session locks.
-    if effort_inputs_after != effort_inputs_before:
+    # A harness pin is read by the provider factory from the config it was built
+    # with, the same staleness the effort pin has, so it takes the same refresh,
+    # unless the chat's reload already ran it after the write.
+    # A changed Bot model takes the same refresh: a Bot that inherits a model
+    # reaches the session through the manager's own config, which the refresh
+    # replaces, so the chat's reset below does not restart on the old model.
+    model_changed = "model" in changed and agent.model != _ev_before["model"]
+    if (
+        effort_inputs_after != effort_inputs_before or harness_changed or model_changed
+    ) and not harness_refreshed:
         await _refresh_session_defaults(request, name)
+    # Only a field whose value changed: a save that repeats the stored model or
+    # effort (a rename in the editor, a card naming the current model) keeps the
+    # chat's own pick. After the refresh, so a turn that consumes the chat's reset
+    # restarts through a factory that already holds the saved effort.
+    followed = [
+        field
+        for field, before in (
+            # A hand-edited "auto" is stored back as "", the same inherit.
+            ("model", normalize_agent_model(_ev_before["model"])),
+            ("reasoning_effort", effort_before),
+        )
+        if field in changed and getattr(agent, field) != before
+    ]
+    if followed:
+        await follow_bot_save(request.app.get("state"), name, cfg, followed, since=follow_since)
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="agent.update",
@@ -708,5 +1199,8 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         source="dashboard",
         resources=f"{name} ({','.join(changed)})",
     )
-    result = {"ok": True, "name": name, "memory_store": agent.memory_store}
+    result: dict = {"ok": True, "name": name, "memory_store": agent.memory_store}
+    result.update(starters_answer)
+    if warnings:
+        result["warnings"] = warnings
     return web.json_response(result)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
+from denied_commands_security_helpers import _interpreter_work, _linear_work
 
 # Each test starts with the macOS libc and libproc handle caches unbuilt and puts them
 # back after, as every test of the test_denied_commands_security family does (see conftest.py).
@@ -229,7 +230,7 @@ class TestStdinProgramTextScoping:
         # ... and when that text names the mint surface the command is denied.
         assert security.is_denied("grep kiro_crew.cli src | head; python3 -") is not None
         # A left side that only MENTIONS the package is not a reach, so the same
-        # over-yield now costs nothing: the payload gate asks for the mint surface,
+        # over-yield costs nothing: the payload gate asks for the mint surface,
         # not for the package name.
         assert security.is_denied("grep kiro_crew src | head; python3 -") is None
 
@@ -296,8 +297,8 @@ class TestPythonStdinDetectorStepsOverOutputRedirects:
         ["12>&1", "<<<", "prog"],
         ["2>&-", "<<<", "prog"],
         ["2>&1-", "<<<", "prog"],
-        # The noclobber override and the {name} automatic descriptor (bash 4.1+), both
-        # raised in review. Measured in bash 5.2: every one runs the here-string.
+        # The noclobber override and the {name} automatic descriptor (bash 4.1+).
+        # Measured in bash 5.2: every one runs the here-string.
         ["2>|", "/dev/null", "<<<", "prog"],
         ["2>|/dev/null", "<<<", "prog"],
         [">|", "f", "<<<", "prog"],
@@ -496,7 +497,7 @@ class TestPythonStdinDetectorStepsOverOutputRedirects:
         Asserted DETERMINISTICALLY, not by timing: a doubling ratio false-reds on a
         starved shared runner whose scheduler noise exceeds the ratio's slack (see
         ``test_the_scan_is_linear_not_quadratic`` for the observed case), so what
-        makes the walk linear is asserted structurally instead. The fix's contract is
+        makes the walk linear is asserted structurally instead. The contract is
         that a chain word is walked ONCE, IN PLACE: ``_output_redirect_scan`` returns
         an index precisely so the caller can advance through the same string rather
         than re-slice it. A regression has to break one of these:
@@ -510,27 +511,46 @@ class TestPythonStdinDetectorStepsOverOutputRedirects:
              quadratic) hands the scan progressively shorter COPIES, each of which
              costs the slice that made it;
           3. THE START INDEX ADVANCES -- strictly increasing within the word, never
-             reset to 0, so each character is visited once.
+             reset to 0, so each character is visited once;
+          4. WORK FOR THE WHOLE CALL IS LINEAR -- the interpreter instructions the
+             call executes (``_interpreter_work``) grow by the same amount for each
+             equal step in the chain length, and that amount stays under a fixed
+             ceiling. This is what sees cost added OUTSIDE the scan, where the trace
+             cannot: a per-operator loop over the rest of the word, wherever in the
+             call it was added. It cannot see work inside one C call, which is what
+             (2) is for.
 
-        The absolute budget stays as the machine-independent catastrophic-blowup
-        backstop for cost added outside the scan, where the trace cannot see it.
+        Nothing here reads a clock: coverage's tracer multiplies the CPU of every
+        traced line, so a seconds budget reads the shard's instrumentation.
         """
-        import time
-
         from kiro_crew import security
 
-        # Backstop budget, measured BEFORE instrumenting (the tracing wrapper below
-        # would bill its own overhead against it). The input is built OUTSIDE the
-        # timed window, and one untimed small-size call warms the path first, so
-        # first-call cost is not billed against the budget when this test runs
-        # alone.
-        security._python_reads_stdin([">a" * 200, "<<<", "prog"])
-        tokens = [">a" * 1600, "<<<", "prog"]
-        start = time.perf_counter()
-        assert security._python_reads_stdin(tokens) is True
-        large = time.perf_counter() - start
-        # flake-ok: pre-existing 0.2 s backstop over a warmed path; the linearity is pinned by the traced scan starts below; moved verbatim, tracked for a de-flake pass
-        assert large < 0.2, f"1600 glued redirects took {large:.4f}s"
+        sizes = (400, 800, 1200)
+
+        # (4) Measured BEFORE the tracing wrapper below is installed, so its own
+        # instructions are not in it. Each input is built outside the measured call,
+        # and one unmeasured call on a size not measured warms the path first, so
+        # first-call work is not read as the walk's.
+        def work_of(k: int) -> int:
+            tokens = [">a" * k, "<<<", "prog"]
+            verdicts: "list[bool]" = []
+            work = _interpreter_work(lambda: verdicts.append(security._python_reads_stdin(tokens)))
+            # Reached through the measured call, or the work is counting nothing.
+            assert verdicts == [True]
+            return work
+
+        security._python_reads_stdin([">a" * 100, "<<<", "prog"])
+        work = [work_of(k) for k in sizes]
+        assert _linear_work(work), (
+            f"the call executed {work} instructions at {sizes} glued redirects -- each "
+            "operator costs more as the word grows, which is a walk over the rest of "
+            "the word per operator"
+        )
+        # Equal steps cannot see a slowdown that is the same for every operator, so
+        # what one more operator costs is held too, with room for another interpreter
+        # version: about 105 instructions as measured.
+        per_operator = (work[2] - work[0]) // (sizes[2] - sizes[0])
+        assert per_operator < 1_000, f"each glued redirect costs {per_operator} instructions"
 
         real_scan = security._output_redirect_scan
         trace: "list[tuple[int, int]]" = []  # (len(raw), start)
@@ -547,7 +567,6 @@ class TestPythonStdinDetectorStepsOverOutputRedirects:
             assert security._python_reads_stdin([word, "<<<", "prog"]) is True
             return list(trace)
 
-        sizes = (400, 800, 1200)
         walks = [walked(k) for k in sizes]
 
         # (1) One scan per operator: equal size steps, equal call increments.
@@ -598,7 +617,7 @@ class TestPythonStdinDetectorStepsOverOutputRedirects:
             f"python <<< '{payload}' 2>&1",
             f"echo '{payload}' | python 2>&1",
             f"python 2>&1 << 'PY'\n{payload}\nPY",
-            # Raised in review, measured in bash 5.2.
+            # Measured in bash 5.2.
             f"python 2>| /dev/null <<< '{payload}'",
             f"python >| out <<< '{payload}'",
             f"python {{fd}}>&1 <<< '{payload}'",
@@ -654,7 +673,7 @@ class TestOutputRedirectScanQuoting:
     it: at depth zero only a ``$``-prefixed opener starts a substitution span.
     Quote characters that reach the scan are DATA (the tokenizer already
     resolved quoting), so the walk must not read them as grammar either --
-    the review-found inverse defect.
+    the inverse defect.
     """
 
     def test_the_quoted_paren_bypass_is_denied_end_to_end(self):
@@ -695,10 +714,10 @@ class TestOutputRedirectScanQuoting:
         it."""
         from kiro_crew import security
 
-        # The issue's measured case: end was 19 (past the `<<<`), now 8.
+        # The measured case: the end stops at 8, before the `<<<` at 9.
         assert security._output_redirect_scan("> 'a(b' <<< payload") == (" 'a(b' ", 8)
         assert security._output_redirect_scan('> "a{b" <<< payload') == (' "a{b" ', 8)
-        # Glued heredoc after a quoted opener: end was 12 (marker absorbed), now 7.
+        # Glued heredoc after a quoted opener: the end stops at 7, before the marker.
         assert security._output_redirect_scan("2>'a(b'<<EOF") == ("'a(b'", 7)
         assert security._output_redirect_scan('2>"a{b"<<EOF') == ('"a{b"', 7)
         # An ESCAPED delimiter is one filename character too (`a\(b` is `a(b`).
@@ -711,7 +730,7 @@ class TestOutputRedirectScanQuoting:
         assert security._output_redirect_scan("2>$'a\\')'<<<x") == ("$'a\\')'", 9)
 
     def test_a_data_quote_is_not_read_as_grammar(self):
-        """The inverse direction, found in review (First Principles lane): the
+        """The inverse direction: the
         tokenizer resolves quoting, so a quote character that SURVIVES it is
         literal filename text (``2>"a'b"`` tokenizes to ``2>a'b``). A quoting
         state opened on that data quote consumed the ``<<<`` to the end of the
@@ -728,7 +747,7 @@ class TestOutputRedirectScanQuoting:
         assert security._output_redirect_scan("2>`'`a<<<X") == ("`'`a", 6)
 
     def test_the_unmoved_boundaries_do_not_move(self):
-        """Inverse controls, byte-identical before and after the fix: a real
+        """Inverse controls whose boundaries the quote handling must not move: a real
         substitution span still holds the walk open, a real backtick region
         still toggles, and an unterminated quote or trailing backslash is
         ordinary data to the end of the text."""

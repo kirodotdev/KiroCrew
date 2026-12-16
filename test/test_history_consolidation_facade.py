@@ -1,23 +1,9 @@
 """``history_consolidation.py`` keeps its BASE surface while the stages of a pass live in owners.
 
-``HistoryConsolidator`` is defined in :mod:`kiro_crew.history_consolidation`; twenty-three
-of its methods have their bodies in the sibling owners ``history_consolidation_span``,
-``_lease``, ``_memory``, ``_skills`` and ``_pass``, and the class binds each under its own
-name. These
-checks pin what callers, ``patch.object`` and the patch corpus rely on:
-
-* every module-level name the one-module file bound still resolves through the facade,
-  and a moved name is its owner's own object;
-* the class keeps every member with its BASE kind, coroutine flag and signature, and a
-  bound member is its owner's function, named and annotated as a method of the class;
-* the mirror holds one object per name, so every name the test trees patch through the
-  facade reaches every owner that reads it;
-* an owner never imports the facade at run time and imports only the owners before it,
-  and nothing else in ``src`` imports an owner;
-* moved code logs on ``kiro_crew.history``, and every review rule that covers the facade
-  covers its owners.
-
-Each structural check has a self-test that shows it can fail.
+Method bodies live in the owners ``history_consolidation_span``, ``_lease``, ``_memory``,
+``_skills`` and ``_pass``; ``_selection`` holds functions only. The checks pin what callers and ``patch.object`` rely on: names,
+member kinds and signatures, one object per mirrored name, the owners' import order, and
+logging on ``kiro_crew.history``. Each structural check has a self-test that can fail.
 """
 
 from __future__ import annotations
@@ -38,6 +24,10 @@ from kiro_crew.history_consolidation import HistoryConsolidator
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_history_consolidation_facade")
 
+#: Checks ``test_facade_shared_checks.py`` runs against this module's helpers; each is
+#: the same for every facade, so it is written once there and parametrized per module.
+SHARED_FACADE_CHECKS = ("class_body_check_can_fail",)
+
 _SRC = Path(kiro_crew.__file__).resolve().parent
 _ROOT = _SRC.parents[1]
 _FACADE = "kiro_crew.history_consolidation"
@@ -50,14 +40,19 @@ _BASE_MODULE_NAMES = frozenset("""
     Callable ClaimRefusal DISPLAY_ONLY_ROLES HistoryConsolidator
     LESSON_APPLIES_INSTRUCTION LESSON_APPLIES_ON_TOPIC NamedTuple SKILL_UPDATE
     TYPE_CHECKING ToolApprovalPolicy VERDICT_DUP VERDICT_NEW VERDICT_UPDATE
+    _BoundedTable _SEMANTIC_SNAPSHOT_PAGE _semantic_snapshot_in_pages
     _BoundedTable _CONSOLIDATION_BACKOFF_BASE_SECS _CONSOLIDATION_BACKOFF_MAX_SECS
     _CONSOLIDATION_MAX_ATTEMPTS _CONSOLIDATION_MAX_HEAD_SLICES _CONSOLIDATION_META_KEYS
     _CONSOLIDATION_PROMPT_BUDGET_CHARS _CONSOLIDATION_REFUSED
     _CONSOLIDATION_SUBOFFSET_META_KEYS _CONSOLIDATION_THRESHOLD
-    _ConsolidationNotDispatched _ConsolidationRefusedSentinel _CountClaim
+    _ConsolidationNotDispatched _ConsolidationRefusedSentinel _ConsolidationReplyUnusable
+    _CountClaim _v1_consolidation_metadata
     _EMBED_BUDGET_SECS_PER_PASS _EmbedBudget _HISTORY_LOGGER _INHERIT_GLOBAL
     _InheritGlobal _LessonDeleteDecision _LESSON_PASSTHROUGH_FIELDS
-    _MAX_EPISODIC_PER_CONSOLIDATION
+    _MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS _MAX_EPISODIC_PER_CONSOLIDATION
+    _OversizedItem _audit_oversized_semantic _refuse_oversized_semantic _v1_consolidation_confidence
+    _MAX_REFUSED_SEMANTIC_NOTES _REFUSED_SEMANTIC_NOTE_DAYS _REFUSED_SEMANTIC_NOTE_PREFIX
+    _refused_semantic_note _refused_semantic_notice _update_refused_semantic_note
     _MAX_LESSONS_PER_CONSOLIDATION _MAX_SEMANTIC_PER_CONSOLIDATION _PLACEHOLDER_BODIES
     _PersistenceDisabledMidRun _RunCommitState _SEEDED_PER_SWEEP _SEED_MAX_AGE_SECS
     _SEMANTIC_OMISSION_NOTICE _SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION
@@ -73,7 +68,7 @@ _BASE_MODULE_NAMES = frozenset("""
     extracted_lesson_applies frontmatter_value hashlib json live logging math re
     redact_credentials redact_exfiltration_urls run_in_embed_pool scope_is_admissible
     strip_image_refs timezone validate_skill_script
-    Iterator _CONSOLIDATION_BUSY _CONSOLIDATION_LEASE_CEILING_SECS
+    Iterator _CONSOLIDATION_BUSY _CONSOLIDATION_EMPTY _CONSOLIDATION_LEASE_CEILING_SECS
     _CONSOLIDATION_LEASE_RENEW_SECS _LEASE_INCARNATION _LEASE_MONOTONIC _LEASE_PID
     _LEASE_START _LEASE_TOKEN _LeaseLostMidRun _lease_holder_is_live _no_pass_ran os
     platform_compat uuid
@@ -134,19 +129,19 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         True,
         False,
-        "(self, key: 'str', include_history: 'bool' = True) -> '_ConsolidationRefusedSentinel | None'",
+        "(self, key: 'str', include_history: 'bool' = True, *, prefs_window: 'PrefsWindow | None' = None, defer_unattended: 'bool' = False) -> '_ConsolidationRefusedSentinel | None'",
     ),
     "_count_off_loop": (
         "function",
         True,
         False,
-        "(self, key: 'str', claim: '_CountClaim', *, floor: 'int | None') -> 'tuple[int, int] | None'",
+        "(self, key: 'str', claim: '_CountClaim', *, floor: 'int | None', floor_generation: 'int | None' = None) -> 'tuple[int, int, int] | None'",
     ),
     "_count_rows": (
         "function",
         False,
         False,
-        "(self, key: 'str', floor: 'int | None') -> 'tuple[int, int] | None'",
+        "(self, key: 'str', floor: 'int | None', floor_generation: 'int | None' = None) -> 'tuple[int, int, int] | None'",
     ),
     "_dedupe_candidate": (
         "function",
@@ -155,6 +150,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, slug: 'str', description: 'str', triggers: 'str') -> \"'tuple[str, str | None]'\"",
     ),
     "_dedupe_judge": ("function", True, False, "(self, prompt: 'str') -> 'str'"),
+    "_drain_history": (
+        "function",
+        True,
+        False,
+        "(self, key: 'str') -> '_ConsolidationRefusedSentinel | None'",
+    ),
     "_forget_key": ("function", False, False, "(self, key: 'str') -> 'None'"),
     "_heartbeat_consolidation_lease": (
         "function",
@@ -167,6 +168,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         False,
         "(self, item: 'dict') -> 'tuple[str | None, bool]'",
+    ),
+    "_history_position": (
+        "function",
+        False,
+        False,
+        "(self, key: 'str', *, hold_writer_lock: 'bool' = True) -> 'tuple[int, int, tuple[int, int, int]]'",
     ),
     "_idle_pass": (
         "function",
@@ -207,6 +214,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, live_body: 'str', description: 'str', triggers: 'str', procedure_md: 'str') -> \"'str | None'\"",
     ),
+    "_next_charge_abandons": (
+        "function",
+        False,
+        False,
+        "(self, key: 'str', span: 'AttemptedSpan') -> 'bool'",
+    ),
     "_note_environment_failure": (
         "function",
         True,
@@ -238,6 +251,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, key: 'str', token: 'str') -> 'None'",
     ),
     "_release_count": ("function", False, False, "(self, claim: '_CountClaim') -> 'None'"),
+    "_release_environment_backoff": ("function", False, False, "(self) -> 'None'"),
     "_renew_consolidation_lease": (
         "function",
         False,
@@ -254,7 +268,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, raw: 'object', vector_store: \"'VectorMemoryStore | None | _InheritGlobal'\" = <_InheritGlobal>, lesson_store: \"'LessonStore | None | _InheritGlobal'\" = <_InheritGlobal>, *, facets: \"'MemoryFacets | None'\" = None, key: 'str' = '', commit_state: '_RunCommitState | None' = None) -> 'None'",
+        "(self, raw: 'object', vector_store: \"'VectorMemoryStore | None | _InheritGlobal'\" = <_InheritGlobal>, lesson_store: \"'LessonStore | None | _InheritGlobal'\" = <_InheritGlobal>, *, facets: \"'MemoryFacets | None'\" = None, key: 'str' = '', commit_state: '_RunCommitState | None' = None, changes_out: 'dict[str, int] | None' = None) -> 'None'",
     ),
     "_scan_unconsolidated_transcripts": ("function", False, False, "(self) -> 'dict[str, float]'"),
     "_seed_last_activity": ("function", True, False, "(self) -> 'None'"),
@@ -280,7 +294,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, *, key: 'str', target_key: 'str', description: 'str', triggers: 'str', procedure_md: 'str', scripts: \"'list[dict] | None'\" = None, guard_publication: 'bool' = False, commit_state: '_RunCommitState | None' = None, refusal: 'ClaimRefusal | None' = None) -> 'None'",
+        "(self, *, key: 'str', target_key: 'str', description: 'str', triggers: 'str', procedure_md: 'str', scripts: \"'list[dict] | None'\" = None, rejected_scripts: \"'dict[str, list[str]] | None'\" = None, guard_publication: 'bool' = False, commit_state: '_RunCommitState | None' = None, refusal: 'ClaimRefusal | None' = None) -> 'None'",
     ),
     "_start_counted": (
         "function",
@@ -304,9 +318,14 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, result: 'dict', key: 'str', vector_store: \"'VectorMemoryStore | None | _InheritGlobal'\" = <_InheritGlobal>, *, facets: \"'MemoryFacets | None'\" = None, snapshot: 'dict | None' = None, visible_keys: 'frozenset[str] | None' = None, messages: 'list[dict] | None' = None, commit_state: '_RunCommitState | None' = None) -> 'None'",
+        "(self, result: 'dict', key: 'str', vector_store: \"'VectorMemoryStore | None | _InheritGlobal'\" = <_InheritGlobal>, *, facets: \"'MemoryFacets | None'\" = None, snapshot: 'dict | None' = None, visible_keys: 'frozenset[str] | None' = None, messages: 'list[dict] | None' = None, commit_state: '_RunCommitState | None' = None, changes_out: 'dict[str, int] | None' = None) -> 'None'",
     ),
-    "check_idle_sessions": ("function", False, False, "(self) -> 'None'"),
+    "check_idle_sessions": (
+        "function",
+        False,
+        False,
+        "(self, *, persistence_disabled: 'bool | None' = None) -> 'None'",
+    ),
     "consolidate_now": ("function", True, False, "(self, key: 'str') -> 'bool'"),
     "consolidate_session": ("function", False, False, "(self, key: 'str') -> 'None'"),
     "maybe_consolidate": ("function", False, False, "(self, key: 'str') -> 'None'"),
@@ -376,8 +395,8 @@ def _member_table(cls: type) -> dict[str, tuple[str, bool, bool, str]]:
 def _bound_functions(cls: type) -> dict[str, object]:
     """Class members whose function lives in an owner, not in the class body.
 
-    Selected by the owner prefix, not by ``cls.__module__``: ``history.py`` sets the
-    class's ``__module__`` to ``kiro_crew.history``, which no member function carries.
+    Selected by the owner prefix, not by ``cls.__module__``: the class's ``__module__`` is
+    ``kiro_crew.history``, the path callers import it from, which no member function carries.
     """
     out = {}
     for name in vars(cls):
@@ -557,7 +576,7 @@ def test_a_moved_exception_keeps_the_facade_module_and_other_moved_classes_name_
         line = traceback.format_exception_only(exc, exc("x"))[-1]
         assert line.startswith(f"{_FACADE}.{name}: x"), line
     owned = {
-        "_BoundedTable": "memory",
+        "_BoundedTable": "selection",
         "_EmbedBudget": "memory",
         "_InheritGlobal": "memory",
         "_LessonDeleteDecision": "memory",
@@ -622,14 +641,9 @@ def test_no_bound_member_depends_on_the_class_body_it_left() -> None:
     assert offenders == {}
 
 
-def test_the_class_body_check_can_fail() -> None:
-    source = "def f(self):\n    super().f()\n    print(__class__)\n    return self.__hidden\n"
-    assert sorted(_class_body_dependencies(source)) == ["__class__", "mangled __hidden", "super()"]
-
-
 # -- patch reach -----------------------------------------------------------------------
 
-_PATCH_TREES = (_ROOT / "test", _SRC / "apps" / "builtins")
+_PATCH_TREES = (_ROOT / "test", _SRC / "apps" / "builtins", _SRC / "crew_image")
 _STRING_TARGET = re.compile(r"""["']kiro_crew\.history_consolidation\.([A-Za-z_]\w*)""")
 _ALIASES = (
     re.compile(r"from kiro_crew import [^\n]*?\bhistory_consolidation\b(?: as (\w+))?"),

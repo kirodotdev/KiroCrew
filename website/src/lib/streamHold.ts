@@ -9,10 +9,10 @@
  * main-thread by nature. Starving those of their per-frame trigger is cheap
  * insurance on both paths.
  *
- * While a session streams, nearly all main-thread churn is the per-rAF flush
- * pipelines in `useWebSocket` (chunk / subagent-chunk / slot-activity), each of
- * which dispatches into the store and re-renders ChatPage once per frame. Those
- * pipelines already BUFFER between flushes, so deferring the flush costs
+ * While a session streams, nearly all main-thread churn is the per-rAF stream
+ * flush in `useWebSocket` (chunk / subagent-chunk / slot-activity buffers), which
+ * dispatches into the store and re-renders ChatPage once per frame. Those
+ * buffers already hold text between flushes, so deferring the flush costs
  * nothing but latency: this module is the shared clock that tells them to sit
  * out the slide. Nothing is ever dropped — a deferred flush delivers the whole
  * buffer when the hold lapses.
@@ -22,6 +22,8 @@
  * degrades to a short delay instead of a stuck firehose. `HOLD_MAX_MS` caps
  * hostile or buggy callers.
  */
+
+import { registerModuleStateReset } from './moduleStateReset'
 
 /** No single hold may exceed this. A slide is ~420ms; a full second of frozen
  *  transcript is already at the edge of what reads as "paused on purpose". */
@@ -46,6 +48,7 @@ export function holdStreamingFlushes(ms: number): void {
 export function releaseStreamingFlushes(): void {
   holdUntil = 0
 }
+registerModuleStateReset(releaseStreamingFlushes)
 
 /** How much longer flushes should stay quiet, in ms. 0 = not held. */
 export function streamingFlushHoldMs(): number {

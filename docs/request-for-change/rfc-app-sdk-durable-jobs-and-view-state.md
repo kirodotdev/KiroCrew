@@ -4,8 +4,8 @@ status: partial
 revision: v1
 author: Kiro Crew
 created: 2026-09-06
-last-audited: 2026-10-05
-audited-at: e281ecaf33
+last-audited: 2026-11-20
+audited-at: c157748343
 doc-pr:
 implementation-prs: [8403]
 tracking-issues: []
@@ -65,14 +65,17 @@ query. That reattachment is AWS Control's own code, not an SDK hook.
 
 ### Code Review Sage review runs
 
-Code Review Sage implements its own durable review-run registry. Its backend
+Code Review Sage implements its own durable review-run registry. It runs from
+its own repository, `KiroCrewCaptain/kirocrew-app-code-review-sage`, at the
+commit its adoption pin names (`src/kiro_crew/apps/adoption-pins.json`); the
+paths below are in that repository. Its backend
 stores lightweight run descriptors in `_RUNS`, writes the registry to
-`runs.json`, and reloads it at startup (`src/kiro_crew/apps/builtins/code_review_sage/backend/routes.py`,
-`_RUNS`, `_runs_file`, `_save_runs`, and `_load_runs`). On load,
+`runs.json`, and reloads it at startup (`_RUNS` in `backend/routes.py`;
+`_runs_file`, `_save_runs`, and `_load_runs` in `backend/routes_parts/registry.py`). On load,
 `_load_runs` marks a persisted `running` review as `interrupted` because the
 in-process driver did not survive the restart. The test
 `test_orphaned_running_becomes_interrupted_on_load` enforces that recovery
-rule (`src/kiro_crew/apps/builtins/code_review_sage/tests/test_backend_routes.py`).
+rule (`tests/test_backend_routes.py`).
 
 That recovery is load-bearing: leaving an orphaned run marked running would
 advertise work that no process can complete and could block follow-up actions.
@@ -80,20 +83,21 @@ The registry is an app implementation, not an App SDK surface.
 
 ### Dev Fleet runs
 
-Dev Fleet tracks run descriptors in the module-memory `_RUNS` registry and
-keeps active tasks and subprocesses in `_ACTIVE_RUNS`
-(`src/kiro_crew/apps/builtins/dev_fleet/runtime.py`, `_RUNS` and `_ACTIVE_RUNS`).
+Dev Fleet runs from its own repository (`KiroCrewCaptain/kirocrew-app-dev-fleet`,
+at the commit its row in `src/kiro_crew/apps/adoption-pins.json` names). It tracks
+run descriptors in the module-memory `_RUNS` registry and keeps active tasks and
+subprocesses in `_ACTIVE_RUNS` (`backend/runtime.py`, `_RUNS` and `_ACTIVE_RUNS`).
 Its fleet payload overlays `sync_run_id` and per-worktree provision run IDs at
 request time in `_with_live_run_pointers`; `DevFleetPage` uses those pointers
-to reattach a mounted page to a current run (`http_api.py`,
-`_with_live_run_pointers`; `website/src/pages/DevFleetPage.tsx`, sync and
+to reattach a mounted page to a current run (`backend/http_api.py`,
+`_with_live_run_pointers`; `ui/src/DevFleetPage.tsx`, sync and
 provision reattach effects).
 
 The run records and pointers are process memory, so this reattachment applies
 within the current gateway process rather than supplying restart durability.
 During `dev_fleet_cleanup`, the app closes admission for new runs, snapshots
-active work, and kills tracked process trees (`server.py`,
-`dev_fleet_cleanup`; `runtime.py`, `_kill_tree`). That cleanup prevents a stopped gateway
+active work, and kills tracked process trees (`backend/server.py`,
+`dev_fleet_cleanup`; `backend/runtime.py`, `_stop_tree`). That cleanup prevents a stopped gateway
 from leaving Dev Fleet subprocesses behind; it also shows why a durable record
 cannot imply that its original process is still executable.
 
@@ -111,8 +115,8 @@ An app declaring `backend.entryPoint` does not execute its work in that process.
 process with its own interpreter and rlimit profile
 (`src/kiro_crew/apps/backend.py`, `start_app_backend`), and that app's teardown
 hook runs on the backend's own aiohttp application rather than the gateway's
-(`src/kiro_crew/apps/builtins/dev_fleet/app.json`, `backend.entryPoint`;
-`dev_fleet/server.py`, `dev_fleet_cleanup` registered on `on_cleanup`).
+(Dev Fleet's `app.json`, `backend.entryPoint`; its `backend/server.py`,
+`dev_fleet_cleanup` registered on `on_cleanup`).
 `JobSDK.register` binds a kind to a Python callable held in the gateway
 (`job_sdk.py`, `JobSDK.register`), so a runner defined in a backend process has no
 registration path.
@@ -158,9 +162,10 @@ Builtin apps are mounted on the catch-all `/:builtinApp/*` route, and
 (`website/src/App.tsx`, builtin-app `Route`; `website/src/apps/BuiltinAppRoute.tsx`,
 `BuiltinAppRoute`). The host does not provide a builtin-app sub-route contract.
 
-Apps can already read URL search parameters: `CodeReviewSagePage` calls
-`useSearchParams` to select an initial run (`website/src/apps/code-review-sage/CodeReviewSagePage.tsx`,
-`CodeReviewSagePage`). The App SDK does not namespace, serialize, or synchronize
+Apps can already read URL search parameters: `CodeReviewSagePage` reads the
+`run` query parameter once, with `URLSearchParams` on `window.location.search`,
+to select an initial run (`ui/src/CodeReviewSagePage.tsx` in the app's
+repository, `CodeReviewSagePage`). The App SDK does not namespace, serialize, or synchronize
 view keys for apps, so each app that needs URL-backed state must define that
 contract itself.
 

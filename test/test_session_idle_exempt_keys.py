@@ -107,6 +107,7 @@ async def test_a_listed_key_that_never_had_a_tab_outlives_the_sweep() -> None:
     await manager.close_all()
 
 
+@pytest.mark.usefixtures("rss_runtimes_read_under_ceiling")
 @pytest.mark.asyncio
 async def test_the_rss_recycle_still_resets_a_listed_session() -> None:
     cfg = MagicMock()
@@ -118,6 +119,8 @@ async def test_the_rss_recycle_still_resets_a_listed_session() -> None:
     manager = SessionManager(cfg=cfg, provider_factory=None)
     session = MagicMock()
     session.semaphore.locked.return_value = False
+    # Its turn ended long before the RSS tick reads it (``RSS_SETTLE_SECS``).
+    session.last_used = float("-inf")
     manager._sessions[EXEMPT_KEY] = session
     manager.reset = AsyncMock(return_value=True)
     manager.get_pid = MagicMock(return_value=4242)
@@ -133,6 +136,7 @@ async def test_the_rss_recycle_still_resets_a_listed_session() -> None:
 
     manager.reset.assert_awaited_once()
     assert manager.reset.await_args.args[0] == EXEMPT_KEY
+    assert set(manager._cleanup_boundary().state.rss_recycled) == {EXEMPT_KEY}
 
 
 def test_the_loader_keeps_only_non_empty_key_strings() -> None:
@@ -164,7 +168,7 @@ def test_the_loader_keeps_only_the_first_bounded_number_of_keys(
         loaded = _build_session_config({"idle_exempt_keys": keys})
 
     assert loaded.idle_exempt_keys == keys[:IDLE_EXEMPT_KEYS_MAX]
-    assert len(caplog.records) == 1
+    assert len([r for r in caplog.records if r.name == "kiro_crew.config.loader"]) == 1
     assert f"and 3 past the {IDLE_EXEMPT_KEYS_MAX}-key limit" in caplog.text
 
 
@@ -180,7 +184,7 @@ def test_the_loader_drops_an_overlong_key_without_truncating_it(
 
     assert loaded.idle_exempt_keys == [exact, padded.strip()]
     assert overlong[:IDLE_EXEMPT_KEY_MAX_CHARS] not in loaded.idle_exempt_keys
-    assert len(caplog.records) == 1
+    assert len([r for r in caplog.records if r.name == "kiro_crew.config.loader"]) == 1
     assert f"dropped 1 key(s) longer than {IDLE_EXEMPT_KEY_MAX_CHARS} characters" in caplog.text
 
 
@@ -194,7 +198,7 @@ def test_an_overlong_key_does_not_consume_a_bounded_slot(
         loaded = _build_session_config({"idle_exempt_keys": [overlong, *valid]})
 
     assert loaded.idle_exempt_keys == valid
-    assert len(caplog.records) == 1
+    assert len([r for r in caplog.records if r.name == "kiro_crew.config.loader"]) == 1
 
 
 def test_a_list_within_both_bounds_loads_without_a_warning(
@@ -206,7 +210,7 @@ def test_a_list_within_both_bounds_loads_without_a_warning(
         loaded = _build_session_config({"idle_exempt_keys": keys})
 
     assert loaded.idle_exempt_keys == ["dashboard:a", "cron:b"]
-    assert caplog.records == []
+    assert [r for r in caplog.records if r.name == "kiro_crew.config.loader"] == []
 
 
 def test_config_json_reaches_the_session_config(tmp_path: Path) -> None:

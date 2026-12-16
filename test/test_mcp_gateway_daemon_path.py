@@ -1,36 +1,12 @@
 """gatewayd's own PATH must carry the MCP launcher dirs, not just ``~/.local/bin``.
 
-The field failure this pins: the dashboard reported an MCP server as "failed to
-start in this session" with ``JSON-RPC error: -32000: backend gone: exit
-rc=127`` for ``slack-mcp``, ``talos-web-mcp`` and ``local-chorus-mcp``, while
-every other pooled server on the same daemon came up fine.
+A wrapper script that exec's a BARE tool name exits 127 ("command not found") when the
+tool's dir is missing from PATH, and the session sees only "backend gone: exit rc=127".
 
-rc=127 is ``/bin/sh``'s "command not found", and the split between the failing
-and working servers is what names the cause. A server whose spec command is an
-absolute binary (``~/.toolbox/bin/builder-mcp``) needs no PATH lookup at all.
-The three failures are the ones whose command is a thin wrapper script that
-exec's a BARE tool name::
-
-    #!/bin/sh
-    exec <tool> <subcommand> local-chorus-mcp
-
-``GatewayManager._spawn_once`` built the daemon's env by prepending exactly ONE
-hand-picked directory (``~/.local/bin``), so a gateway launched from the desktop
-app handed gatewayd a PATH without the dir holding that tool. Every such wrapper
-then failed its exec, the backend exited 127 before writing a byte of protocol,
-and the only thing the session saw was "backend gone" -- no mention of PATH, of
-the wrapper, or of the tool it could not find.
-
-Three properties are pinned:
-
-* the daemon's PATH is built by :func:`kiro_crew.env.augmented_path` -- the same
-  helper the kiro-cli spawn path uses -- so the launcher dirs cannot drift apart
-  between the two spawn sites,
-* that build runs OFF the event loop, because on a cold cache it globs every
-  version-manager root for Node bin dirs, and
-* the mechanism itself: a bare-name wrapper really does exit 127 under the old
-  one-directory PATH and really does start under the fixed one. Without this last
-  test the first is just an assertion about a string.
+Pinned: the daemon's PATH comes from :func:`kiro_crew.env.augmented_path`, the same
+helper the kiro-cli spawn uses; it is built OFF the event loop (a cold cache globs every
+version-manager root); and a real bare-name wrapper exits 127 without the dir and starts
+with it.
 """
 
 from __future__ import annotations
@@ -50,6 +26,7 @@ import kiro_crew.env as env_mod
 from kiro_crew.env import augmented_path, emit_env, mcp_runtime_path, mcp_search_path
 from kiro_crew.mcp_gateway import gatewayd as gatewayd_mod
 from kiro_crew.mcp_gateway import manager as manager_mod
+from kiro_crew.mcp_gateway import rewriter_env
 from kiro_crew.mcp_gateway.backend import Backend
 from kiro_crew.mcp_gateway.manager import GatewayManager, GatewaySpec
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
@@ -58,11 +35,8 @@ from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 def _same_dir(a: str, b: str) -> bool:
     """Compare two PATH entries as DIRECTORIES, not as strings.
 
-    ``_EXTRA_PATH_DIRS`` spells its entries with forward slashes
-    (``"{home}/.toolbox/bin"``), so on Windows the built value mixes separators
-    while a test rebuilding the same directory with ``pathlib`` gets all
-    backslashes. The strings differ; the directory does not. ``normpath``
-    settles the separators, ``normcase`` the case-insensitivity.
+    A built entry and a ``Path``-built expectation can differ in separators and
+    case; ``normpath`` and ``normcase`` settle both.
     """
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
@@ -81,6 +55,9 @@ def _captured_daemon_env(monkeypatch, tmp_path: Path, inherited_path: str) -> di
 
     monkeypatch.setenv("PATH", inherited_path)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
+    # No agent.env: reading it from disk would load the real config, which
+    # publishes its own PATH dirs over the ones these tests published.
+    monkeypatch.setattr(rewriter_env, "_configured_agent_env", lambda: {})
 
     manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
     monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: tmp_path / "gatewayd.stdout")
@@ -159,7 +136,7 @@ async def _captured_backend_env(
     return dict(spawn.await_args.kwargs["env"])
 
 
-# ------------------------------------------------- the daemon's PATH is augmented
+# the daemon's PATH is augmented
 
 
 def test_the_daemon_inherits_the_augmented_launcher_path(monkeypatch, tmp_path) -> None:
@@ -208,15 +185,9 @@ def test_a_contributed_dir_that_duplicates_a_guess_leads_and_appears_once(
 ) -> None:
     """Membership alone would not catch a contributed dir landing dead last.
 
-    The fixture is a built-in guess that an operator ALSO names. It must appear
-    exactly once, at the front, and be dropped from its position inside the
-    built-in block; the rest of ``augmented_path`` keeps its relative order.
-
-    The fixture is read back out of ``augmented_path``'s own output rather than
-    rebuilt here, so it is byte-identical to the entry it has to collapse with.
-    Rebuilding it would make this test depend on which separator style the
-    module happens to spell its guesses with -- a different concern, and the
-    one ``_same_dir`` handles.
+    A built-in guess an operator ALSO names appears once, at the front; the rest of
+    ``augmented_path`` keeps its order. The fixture is read from ``augmented_path``'s own
+    output so it is byte-identical, whatever separator style the module uses.
     """
     monkeypatch.setattr(env_mod, "_config_path_dirs", ())
     monkeypatch.setattr(env_mod, "_registered_path_dirs", ())
@@ -239,14 +210,18 @@ def test_a_contributed_dir_that_duplicates_a_guess_leads_and_appears_once(
 def test_the_toolbox_bin_dir_reaches_the_daemon(monkeypatch, tmp_path) -> None:
     """The specific directory the field failure was missing.
 
-    ``~/.toolbox/bin`` holds the tool that every launcher wrapper exec's by bare
-    name. This is the assertion that goes red if someone narrows the
-    augmentation back to a hand-picked subset.
+    ``~/.toolbox/bin`` (``%LOCALAPPDATA%\\Toolbox\\bin`` on Windows) holds the
+    tool that every launcher wrapper exec's by bare name. This is the assertion
+    that goes red if someone narrows the augmentation back to a hand-picked subset.
     """
     minimal = os.pathsep.join(["/usr/bin", "/bin"])
     env = _captured_daemon_env(monkeypatch, tmp_path, minimal)
 
-    toolbox_bin = str(Path(os.path.expanduser("~")) / ".toolbox" / "bin")
+    home = os.path.expanduser("~")
+    if env_mod.platform_compat.IS_WINDOWS:
+        toolbox_bin = env_mod._windows_toolbox_bin_dir(home, None)
+    else:
+        toolbox_bin = str(Path(home) / ".toolbox" / "bin")
     assert any(_same_dir(entry, toolbox_bin) for entry in env["PATH"].split(os.pathsep))
 
 
@@ -307,6 +282,43 @@ def test_the_path_is_built_off_the_event_loop(monkeypatch, tmp_path) -> None:
     assert captured["PATH"] == mcp_runtime_path(os.pathsep.join(["/usr/bin", "/bin"]))
 
 
+def test_the_krb5_ccache_is_resolved_off_the_event_loop(monkeypatch, tmp_path) -> None:
+    """``resolve_krb5_ccname`` stats ccache files and may read the krb5 config,
+    so ``_spawn_once`` must run it in a worker thread, and its in-place edit of
+    the env must still reach the child."""
+    loop_thread: dict[str, int] = {}
+    resolve_thread: dict[str, int] = {}
+
+    def _spy(env: dict[str, str]) -> None:
+        resolve_thread["ident"] = threading.get_ident()
+        env["KRB5CCNAME"] = "FILE:/tmp/krb5cc_spy"
+
+    monkeypatch.setattr(manager_mod, "resolve_krb5_ccname", _spy)
+
+    captured: dict[str, str] = {}
+
+    async def _fake_spawn(*_argv, env=None, **_kwargs):
+        captured.update(env or {})
+        raise _SpawnCaptured
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
+
+    mgr = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+    monkeypatch.setattr(mgr, "_gatewayd_log_path", lambda: tmp_path / "gatewayd.stdout")
+    monkeypatch.setattr(mgr, "_credential_watch_paths", lambda: [])
+
+    async def _drive() -> None:
+        loop_thread["ident"] = threading.get_ident()
+        with pytest.raises(_SpawnCaptured):
+            await mgr._spawn_once()
+
+    asyncio.run(_drive())
+
+    assert resolve_thread.get("ident") is not None, "resolve_krb5_ccname was never called"
+    assert resolve_thread["ident"] != loop_thread["ident"]
+    assert captured["KRB5CCNAME"] == "FILE:/tmp/krb5cc_spy"
+
+
 @pytest.mark.asyncio
 async def test_declared_path_keeps_launcher_dirs_after_declared_entries(
     monkeypatch, tmp_path
@@ -352,19 +364,9 @@ async def test_emitted_declared_path_is_forwarded_verbatim_and_only_gains_dirs(
 ) -> None:
     """An ``emit_env``-expanded declaration is the backend PATH's verbatim prefix.
 
-    The agent config stores a declared ``env.PATH`` as the complete value
-    ``emit_env`` renders under the process that rebuilds it: the spec's pins,
-    then that process's augmented PATH. The rewriter forwards that stored value
-    into the sidecar, so what gatewayd receives has no readable authored
-    boundary. gatewayd therefore keeps the whole stored value first, byte for
-    byte, and only APPENDS the directories it does not carry: the contributed
-    ``mcp.extra_path_dirs`` ahead of the daemon-only inherited entries.
-
-    Consequence pinned here: every command name that resolves inside the stored
-    value resolves to the same binary the declaration alone selects, and a name
-    that resolves nowhere in it gains the operator's directory instead of
-    failing. The emit runs under one PATH and the spawn under a smaller one, as
-    a CLI-rendered config and a daemon spawn do.
+    The stored value has no readable authored boundary, so gatewayd keeps it first, byte
+    for byte, and only APPENDS ``mcp.extra_path_dirs`` then daemon-only inherited entries.
+    The emit runs under a larger PATH than the spawn, as a CLI config and a daemon do.
     """
     cli_path = os.pathsep.join(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])
     daemon_path = os.pathsep.join(["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
@@ -397,6 +399,129 @@ async def test_emitted_declared_path_is_forwarded_verbatim_and_only_gains_dirs(
     assert not set(tail) & set(stored)
     assert set(tail) - {override} <= set(daemon_path.split(os.pathsep))
     assert actual.count(pin) == 1
+
+
+def test_the_manager_hands_gatewayd_only_a_nonempty_registry(monkeypatch, tmp_path) -> None:
+    """No registered dir hands nothing, and a stale inherited value is not passed on."""
+    monkeypatch.setattr(env_mod, "_config_path_dirs", ())
+    monkeypatch.setattr(env_mod, "_registered_path_dirs", ())
+    monkeypatch.setenv(env_mod.REGISTERED_PATH_DIRS_ENV, str(tmp_path / "stale-bin"))
+    minimal = os.pathsep.join(["/usr/bin", "/bin"])
+
+    assert env_mod.REGISTERED_PATH_DIRS_ENV not in _captured_daemon_env(
+        monkeypatch, tmp_path, minimal
+    )
+
+
+@pytest.mark.parametrize("configured", [False, True], ids=["no-configured-dir", "configured-dir"])
+def test_handed_dirs_are_validated_and_append_after_every_entry(
+    monkeypatch, tmp_path, configured
+) -> None:
+    """Only a missing dir is appended; every composed entry keeps its place.
+
+    Both branches of ``mcp_search_path``: with nothing contributed, and with an
+    ``mcp.extra_path_dirs`` dir that sends it through the composed branch.
+    """
+    present, handed = str(tmp_path / "present-bin"), str(tmp_path / "handed-bin")
+    config_dir = str(tmp_path / "configured-bin")
+    monkeypatch.setattr(env_mod, "_config_path_dirs", (config_dir,) if configured else ())
+    monkeypatch.setattr(env_mod, "_registered_path_dirs", ())
+    monkeypatch.setattr(env_mod, "_handed_path_dirs", ())
+    monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin"]))
+    composed = mcp_search_path(present)
+    assert (config_dir in composed.split(os.pathsep)) is configured
+
+    env_mod.adopt_registered_path_dirs(None)
+    env_mod.adopt_registered_path_dirs("")
+    assert env_mod._handed_path_dirs == ()
+    env_mod.adopt_registered_path_dirs(os.pathsep.join([handed, present, handed, "relative-bin"]))
+
+    assert env_mod._handed_path_dirs == (handed, present)
+    assert mcp_search_path(present) == os.pathsep.join([composed, handed])
+    assert mcp_search_path(present).split(os.pathsep)[-1] == handed
+
+
+def test_gatewayd_main_adopts_the_handed_dirs_and_drops_the_key(tmp_path) -> None:
+    """``gatewayd.main`` keeps the handed dirs and removes the key before any backend.
+
+    The key is spelled out and the adopted dirs read with a default, so a daemon
+    that never adopts them fails on the assertion rather than on a missing name.
+    """
+    handed = str(tmp_path / "handed-bin")
+    key = "KIROCREW_MCP_REGISTERED_PATH_DIRS"
+    code = (
+        "import os, asyncio\n"
+        "import kiro_crew.env\n"
+        "from kiro_crew.mcp_gateway import gatewayd\n"
+        "gatewayd.ensure_data_home = lambda: None\n"
+        "gatewayd._prepare_telemetry = lambda: None\n"
+        "async def _amain():\n"
+        f"    print({key!r} in os.environ)\n"
+        "    print(os.pathsep.join(getattr(kiro_crew.env, '_handed_path_dirs', ())))\n"
+        "    return 0\n"
+        "gatewayd._amain = _amain\n"
+        "gatewayd.main()\n"
+    )
+    env = {
+        **os.environ,
+        "KIROCREW_HOME": str(tmp_path / "crew"),
+        key: handed,
+    }
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=120,  # flake-ok: bounds a child that only imports, not a wait
+    )
+
+    assert out.stdout.splitlines()[:2] == ["False", handed], out.stderr[-800:]
+    assert key == env_mod.REGISTERED_PATH_DIRS_ENV
+
+
+def test_a_registered_dir_reaches_a_declared_path_backend_in_the_daemon(
+    monkeypatch, tmp_path
+) -> None:
+    """gatewayd's own registry is empty: the dirs arrive only through the handoff.
+
+    The gateway registers a dir and spawns the daemon; the daemon starts with an
+    empty registry, pins the handed gateway part, adopts the handed dirs, and
+    composes a declared PATH: declared entries, the gateway part, then the dir.
+    """
+    from kiro_crew.mcp_gateway.hashing import GATEWAY_PATH_ENV
+
+    declared_dir = tmp_path / "spec-bin"
+    registered = str(tmp_path / "registered-bin")
+    host_path = os.pathsep.join(["/usr/bin", "/bin"])
+    monkeypatch.setattr(env_mod, "_config_path_dirs", ())
+    monkeypatch.setattr(env_mod, "_registered_path_dirs", ())
+    monkeypatch.setattr(env_mod, "_handed_path_dirs", ())
+    monkeypatch.setattr(env_mod, "_PINNED_GATEWAY_SPEC_PATH", None)
+    env_mod.register_mcp_path_dirs(registered)
+    daemon_env = _captured_daemon_env(monkeypatch, tmp_path, host_path)
+    assert daemon_env[env_mod.REGISTERED_PATH_DIRS_ENV] == registered
+
+    # gatewayd: a fresh process with no registration and another PATH of its own.
+    monkeypatch.setattr(env_mod, "_registered_path_dirs", ())
+    monkeypatch.setenv("PATH", str(tmp_path / "daemon-only-bin"))
+    env_mod.pin_gateway_spec_path(daemon_env[GATEWAY_PATH_ENV])
+    env_mod.adopt_registered_path_dirs(daemon_env[env_mod.REGISTERED_PATH_DIRS_ENV])
+    expected = [
+        *env_mod.dedup_path(
+            os.pathsep.join([str(declared_dir), daemon_env[GATEWAY_PATH_ENV]])
+        ).split(os.pathsep),
+        registered,
+    ]
+    captured = asyncio.run(
+        _captured_backend_env(
+            monkeypatch,
+            tmp_path,
+            {"PATH": host_path},
+            {"PATH": str(declared_dir)},
+        )
+    )
+    assert captured["PATH"].split(os.pathsep) == expected
 
 
 @pytest.mark.asyncio
@@ -457,11 +582,8 @@ async def test_no_declared_path_leaves_the_inherited_path_unchanged(monkeypatch,
 def test_a_bare_name_wrapper_exits_127_without_the_launcher_dir(tmp_path) -> None:
     """Reproduce the failure and its fix with a real wrapper and a real exec.
 
-    ``tool_dir`` stands in for the launcher tool's own bin dir and ``wrapper``
-    for the one-line script that exec's it by bare name. Under a PATH missing
-    ``tool_dir`` the exec fails and the process exits 127 -- exactly the code
-    the daemon reported as "backend gone". Adding the directory is the whole
-    difference.
+    ``wrapper`` exec's the tool in ``tool_dir`` by bare name; without that dir on PATH it
+    exits 127, the code the daemon reports as "backend gone".
     """
     tool_dir = tmp_path / "toolbox-bin"
     tool_dir.mkdir()

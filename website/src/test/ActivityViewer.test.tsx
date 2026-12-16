@@ -61,6 +61,7 @@ vi.mock('../components/MarkdownPanel', async () => {
 import ActivityViewer from '../pages/chat/ActivityViewer'
 import { api } from '../api/client'
 import { __resetPanelTabs } from '../hooks/usePanelTabs'
+import { formatCost } from '../utils/formatCost'
 
 function wrapper({ children }: { children: React.ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -151,6 +152,9 @@ describe('ActivityViewer', () => {
     expect(screen.queryByText('No files changed yet')).toBeNull()
     expect(screen.queryByText('/proj/foo.ts')).toBeNull()
     expect(screen.getByText(/No pull requests in this session yet/)).toBeInTheDocument()
+    // The empty state names what the tab lists and where edited files live,
+    // so "Changes" is not read as a list of edited files.
+    expect(screen.getByText('This tab lists the pull requests and merge requests this session links to. Edited files are in the Files tab.')).toBeInTheDocument()
   })
 
   it('Resources hides links present in the Changes tab (sources) and keeps the rest', () => {
@@ -340,6 +344,19 @@ describe('ActivityViewer — Artifacts tab', () => {
     // Auto-registered + unpinned is the sweepable state, so this row is the one
     // that offers to save it permanently.
     expect(screen.getByTestId('artifact-save-abc123')).toBeInTheDocument()
+  })
+
+  it('names each artifact in its save button label, so a screen reader can tell them apart', async () => {
+    vi.mocked(api.artifacts).mockResolvedValue({
+      artifacts: [
+        { slug: 'a1', name: 'Sales Chart', kind: 'widget', pinned: false, auto_registered: true },
+        { slug: 'a2', name: 'Roadmap', kind: 'widget', pinned: false, auto_registered: true },
+      ],
+    } as never)
+    render(<ActivityViewer {...artifactProps} />, { wrapper: routerWrapper })
+    const first = await screen.findByTestId('artifact-save-a1')
+    expect(first).toHaveAccessibleName(expect.stringContaining('Sales Chart'))
+    expect(screen.getByTestId('artifact-save-a2')).toHaveAccessibleName(expect.stringContaining('Roadmap'))
   })
 
   it('lists an auto-registered image artifact for this session', async () => {
@@ -759,6 +776,42 @@ describe('ActivityViewer — Artifacts tab', () => {
     expect(usage).toEqual(credits === 0.25
       ? expect.arrayContaining(['Used 0.25 credits', 'Used 12.5 credits'])
       : expect.arrayContaining(['Credit usage not reported', 'Used 12.5 credits']))
+  })
+
+  it.each([
+    { credits: 0, costUsd: 0.12, shown: `Used ${formatCost(0.12)}` },
+    { credits: 0, costUsd: 0.004, shown: `Used ${formatCost(0.004)}` },
+    { credits: 12.5, costUsd: 0.12, shown: 'Used 12.5 credits' },
+    { credits: 0, costUsd: 0, shown: 'Credit usage not reported' },
+    { credits: 0, costUsd: undefined, shown: 'Credit usage not reported' },
+  ])('a finished managed card with credits $credits and cost $costUsd reads "$shown"', ({ credits, costUsd, shown }) => {
+    const store = configureStore({
+      reducer: { chat: chatReducer, dashboard: dashboardReducer, notifications: notificationsReducer },
+    })
+    store.dispatch(openActivityToTab('subagents'))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={qc}>
+          <ActivityViewer
+            toolLog={[]}
+            open
+            onToggle={vi.fn()}
+            slot="test-slot"
+            subagents={{
+              billed: {
+                id: 'billed', task: 'billed task', agent: 'kirocrew', status: 'done',
+                streaming: '', lastTool: '', startedAt: 1_700_000_000_000,
+                elapsed: 12, credits, costUsd,
+              },
+            }}
+          />
+        </QueryClientProvider>
+      </Provider>,
+    )
+
+    fireEvent.click(screen.getByTestId('subagent-run-stats').closest('[aria-expanded]')!)
+    expect(screen.getByTestId('subagent-credit-usage').textContent).toBe(shown)
   })
 })
 

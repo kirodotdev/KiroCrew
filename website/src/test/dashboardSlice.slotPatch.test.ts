@@ -7,9 +7,9 @@
 import { describe, it, expect, vi } from 'vitest'
 import reducer, {
   sseSlots,
+  sseSlotsPartial,
   sseSlotPatch,
   markSlotUnread,
-  sseSubagentStatus,
   fetchSlots,
   removeSlotOptimistic,
   armConfirmedCloseHold,
@@ -26,7 +26,10 @@ const row = (key: string, extra: Partial<ChatSlot> = {}): ChatSlot => ({
   key, title: key, messages: 1, running: false, folder_id: '', pinned: false, ...extra,
 })
 
-const loaded = () => reducer(undefined, sseSlots([row('a'), row('b'), row('c')]))
+// A complete list, the way the hook delivers one: the frame's `slotsPartial`
+// label lands before its rows, and a frame without the label releases the
+// boot-time unread hold so a removal drains the key's badge.
+const loaded = () => reducer(reducer(undefined, sseSlotsPartial(false)), sseSlots([row('a'), row('b'), row('c')]))
 
 describe('sseSlotPatch', () => {
   it('merges only the named fields into the named row', () => {
@@ -100,16 +103,14 @@ describe('sseSlotPatch', () => {
     expect(state.durablyRemoved).toEqual({})
   })
 
-  it('removes a closed key and tears down its per-slot state like a full list', () => {
+  it('removes a closed key and tears down its unread state like a full list', () => {
     let state = loaded()
     state = reducer(state, markSlotUnread('b'))
-    state = reducer(state, sseSubagentStatus({ slot: 'b', running: 1 } as never))
     const before = state
     state = reducer(state, sseSlotPatch({ slots: [], removed: ['b'] }))
     expect(state.slots.map(s => s.key)).toEqual(['a', 'c'])
     expect(state.slots[0]).toBe(before.slots[0])
     expect(state.unreadSlots).not.toContain('b')
-    expect(state.subagentRunning.b).toBeUndefined()
   })
 
   it('re-states orphaned parents carried beside a removal', () => {
@@ -138,21 +139,34 @@ describe('sseSlotPatch', () => {
   it('tears down only the removed key while another close is still in flight', () => {
     let state = loaded()
     // A's DELETE is in flight: `pending` arms the hold, the thunk body drops the
-    // row. The server still runs A, so its sub-agent and unread frames keep coming.
+    // row. The server still runs A, so its unread frames keep coming.
     state = reducer(state, { type: 'chat/deleteSlot/pending', meta: { arg: 'a', requestId: 'del-a' } })
     state = reducer(state, removeSlotOptimistic('a'))
-    state = reducer(state, sseSubagentStatus({ slot: 'a', running: 1 } as never))
     state = reducer(state, markSlotUnread({ slot: 'a', ts: '2026-01-01T00:00:00Z' }))
-    state = reducer(state, sseSubagentStatus({ slot: 'b', running: 1 } as never))
     state = reducer(state, markSlotUnread({ slot: 'b', ts: '2026-01-01T00:00:00Z' }))
     state = reducer(state, sseSlotPatch({ slots: [], removed: ['b'] }))
     expect(state.slots.map(s => s.key)).toEqual(['c'])
     // B is gone for good; A's DELETE may still fail and bring the row back.
-    expect(state.subagentRunning.b).toBeUndefined()
     expect(state.unreadSlots).not.toContain('b')
-    expect(state.subagentRunning.a).toBe(1)
     expect(state.unreadSlots).toContain('a')
     expect(state.unreadSince?.a).toBe('2026-01-01T00:00:00Z')
+  })
+
+  it('drains an explicitly removed unread key while the partial-list hold is active', () => {
+    localStorage.clear()
+    let state = loaded()
+    state = reducer(state, markSlotUnread({ slot: 'a', ts: '2026-01-01T00:00:00Z' }))
+    state = reducer(state, markSlotUnread({ slot: 'b', ts: '2026-01-02T00:00:00Z' }))
+    state = reducer(state, sseSlotsPartial(true))
+
+    state = reducer(state, sseSlotPatch({ slots: [], removed: ['b'] }))
+
+    expect(state.unreadSlots).toEqual(['a'])
+    expect(state.unreadSince.b).toBeUndefined()
+    expect(state.unreadSince.a).toBe('2026-01-01T00:00:00Z')
+    expect(JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}')).toEqual({
+      a: '2026-01-01T00:00:00Z',
+    })
   })
 
   it('records a durable removal before the first snapshot without changing slot visibility', () => {
@@ -189,6 +203,18 @@ describe('chatSlice on sseSlotPatch', () => {
     expect(after.folderSuggestions?.a).toBeUndefined()
   })
 
+  it('keeps an applied card while the slot sits in its folder, and retires it once moved elsewhere', () => {
+    const initial = chatReducer(undefined, { type: '@@INIT' })
+    const applied = { ...initial, folderSuggestions: { a: { folderId: 'f', ts: 1, applied: true } } } as typeof initial
+    // The patch reporting the auto-apply's own filing, or a stale unfiled row,
+    // must not take the card away.
+    let s = chatReducer(applied, sseSlotPatch({ slots: [{ key: 'a', folder_id: 'f' }] }))
+    s = chatReducer(s, sseSlotPatch({ slots: [{ key: 'a', folder_id: '' }] }))
+    expect(s.folderSuggestions?.a).toMatchObject({ applied: true })
+    s = chatReducer(s, sseSlotPatch({ slots: [{ key: 'a', folder_id: 'g' }] }))
+    expect(s.folderSuggestions?.a).toBeUndefined()
+  })
+
   it('evicts a removed slot residue but never the active slot', () => {
     const initial = chatReducer(undefined, { type: '@@INIT' })
     const seeded = {
@@ -196,7 +222,8 @@ describe('chatSlice on sseSlotPatch', () => {
       activeSlot: 'keep',
       slotMessages: { gone: [], keep: [] },
     } as unknown as typeof initial
-    const after = chatReducer(seeded, sseSlotPatch({ slots: [], removed: ['gone', 'keep'] }))
+    const partial = chatReducer(seeded, sseSlotsPartial(true))
+    const after = chatReducer(partial, sseSlotPatch({ slots: [], removed: ['gone', 'keep'] }))
     const messages = (after as unknown as { slotMessages: Record<string, unknown> }).slotMessages
     expect(messages.gone).toBeUndefined()
     expect(messages.keep).toBeDefined()

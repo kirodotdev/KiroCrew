@@ -49,6 +49,10 @@ import { registerCapsuleSegment, getCapsuleSegments } from '../apps/capsuleSegme
 import { registerOverviewStatCards, getOverviewStatCards } from '../pages/overviewStatCards'
 import { registerOverviewPanel, getOverviewPanel } from '../pages/overviewPanel'
 import {
+  registerRegistryFetchNoticeFooter,
+  getRegistryFetchNoticeFooter,
+} from '../components/appstore/registryFetchNoticeFooter'
+import {
   suppressOverviewBuiltin,
   isOverviewBuiltinSuppressed,
 } from '../pages/overviewBuiltins'
@@ -62,6 +66,8 @@ import {
   getRemoteProvisionerRenderer,
   canRenderRemoteProvisionerKind,
 } from '../components/remoteProvisionerRenderers'
+import { registerCrewRowActions, getCrewRowActions } from '../components/remoteCrewRowActions'
+import type { InstanceView } from '../api/client'
 import { apiTransport } from '../api/apiTransport'
 // Importing the client installs the blessed transport (installApiTransport runs
 // at client module load), so `apiTransport` is populated for the test below.
@@ -377,6 +383,28 @@ describe('overviewPanel — lower-region single-owner slot', () => {
   })
 })
 
+describe('registryFetchNoticeFooter — App Store fetch notice single-owner slot', () => {
+  // Each test starts from an empty slot: the module registers its reset with
+  // moduleStateReset, which the vitest setup runs before every test.
+  it('is empty in the stock build until something claims it', () => {
+    expect(getRegistryFetchNoticeFooter()).toBeNull()
+  })
+
+  it('registers a footer and returns it', () => {
+    const Comp = () => null
+    registerRegistryFetchNoticeFooter({ id: 'testfooter:a', component: Comp })
+    expect(getRegistryFetchNoticeFooter()).toEqual({ id: 'testfooter:a', component: Comp })
+  })
+
+  it('throws on a second claim in dev/test; the first owner keeps the slot', () => {
+    registerRegistryFetchNoticeFooter({ id: 'testfooter:a', component: () => null })
+    expect(() =>
+      registerRegistryFetchNoticeFooter({ id: 'testfooter:b', component: () => null }),
+    ).toThrow(/already owns the registry fetch notice footer/)
+    expect(getRegistryFetchNoticeFooter()?.id).toBe('testfooter:a')
+  })
+})
+
 describe('overviewBuiltins — built-in suppression seam', () => {
   it('suppresses nothing in the stock build', () => {
     expect(isOverviewBuiltinSuppressed('tailnet-mobile')).toBe(false)
@@ -522,6 +550,65 @@ describe('remoteProvisionerRenderers — remote-instance provisioner form seam',
   })
 })
 
+describe('remoteCrewRowActions — row lifecycle controls for a contributed provisioner', () => {
+  // Module singleton, so each test uses its OWN provisioner id; the "core
+  // registers nothing" claim takes a fresh module.
+  const row = (over: Partial<InstanceView>): InstanceView =>
+    ({ id: 'r1', name: 'crew', provisioner_id: '', ...over }) as InstanceView
+
+  it('registers nothing of its own — a fresh registry is empty', async () => {
+    vi.resetModules()
+    const fresh = await import('../components/remoteCrewRowActions')
+    expect(fresh.getCrewRowActions(row({ provisioner_id: 'seam_rows_unlisted' }))).toBeUndefined()
+  })
+
+  it('a registered contribution applies to rows stamped with its provisioner id', () => {
+    const Items = () => null
+    registerCrewRowActions({ provisionerId: 'seam_rows_devspace', menuItems: Items })
+    expect(getCrewRowActions(row({ provisioner_id: 'seam_rows_devspace' }))?.menuItems).toBe(Items)
+    expect(getCrewRowActions(row({ provisioner_id: 'seam_rows_other' }))).toBeUndefined()
+    expect(getCrewRowActions(row({}))).toBeUndefined()
+  })
+
+  it('never applies to a chained row, whose stamp the announcing pane chose', () => {
+    registerCrewRowActions({ provisionerId: 'seam_rows_chained', detail: () => null })
+    expect(
+      getCrewRowActions(row({ provisioner_id: 'seam_rows_chained', via_instance_id: 'parent' })),
+    ).toBeUndefined()
+  })
+
+  it('refuses the built-in provisioner — EC2 lifecycle is a core action', () => {
+    expect(() => registerCrewRowActions({ provisionerId: 'aws_ec2', menuItems: () => null })).toThrow(
+      /built-in row actions/,
+    )
+    expect(getCrewRowActions(row({ provisioner_id: 'aws_ec2' }))).toBeUndefined()
+  })
+
+  it('refuses an id that could never match a stamp verbatim', () => {
+    for (const provisionerId of ['', '  ', ' padded ', 7 as unknown as string]) {
+      expect(() => registerCrewRowActions({ provisionerId, menuItems: () => null })).toThrow(
+        /non-empty provisioner id with no surrounding whitespace/,
+      )
+    }
+  })
+
+  it('refuses a contribution that draws nothing', () => {
+    expect(() => registerCrewRowActions({ provisionerId: 'seam_rows_empty' })).toThrow(
+      /neither menuItems nor detail/,
+    )
+    expect(getCrewRowActions(row({ provisioner_id: 'seam_rows_empty' }))).toBeUndefined()
+  })
+
+  it('throws on a duplicate id in dev/test; the first contribution keeps it', () => {
+    const first = () => null
+    registerCrewRowActions({ provisionerId: 'seam_rows_dup', menuItems: first })
+    expect(() => registerCrewRowActions({ provisionerId: 'seam_rows_dup', menuItems: () => null })).toThrow(
+      /already has row actions/,
+    )
+    expect(getCrewRowActions(row({ provisioner_id: 'seam_rows_dup' }))?.menuItems).toBe(first)
+  })
+})
+
 describe('autolinkRules — bare-token autolink seam', () => {
   afterEach(() => resetAutolinkRulesForTest())
 
@@ -650,6 +737,7 @@ describe('composition root — stock extensions.ts is empty', () => {
     expect(getCapsuleSegments().every(s => !s.id.startsWith('edition:'))).toBe(true)
     expect(getOverviewStatCards().every(c => !c.id.startsWith('edition:'))).toBe(true)
     expect(getOverviewPanel()?.id.startsWith('edition:') ?? false).toBe(false)
+    expect(getRegistryFetchNoticeFooter()?.id.startsWith('edition:') ?? false).toBe(false)
   })
 
   it('importing it adds no registrations beyond the seeded core state', async () => {

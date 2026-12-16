@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from non_utf8_comm import BAD_COMM, write_stat
+from pid_lifecycle_helpers import reaped_pid
 
 from kiro_crew import platform_compat
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -555,7 +556,8 @@ class TestResetStateUntracksParentPid:
 
         client = AcpClient.__new__(AcpClient)
         client._process = None
-        client._pid = 54321
+        gone = reaped_pid()
+        client._pid = gone
         # No identity was read at spawn: this pins the prefix-matched fallback,
         # which is what a root without a token keeps.
         client._spawn_start_token = None
@@ -584,7 +586,7 @@ class TestResetStateUntracksParentPid:
         assert len(client._stderr_lines) == 0
         assert client._stderr_task is None
         mock_task.cancel.assert_called_once()
-        mock_untrack.assert_called_once_with(54321)
+        mock_untrack.assert_called_once_with(gone)
 
     def test_reset_state_retires_by_identity_when_a_spawn_token_is_held(self, monkeypatch) -> None:
         """ "Confirmed dead" is a fact about the process, not its number: a root

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from typing import TYPE_CHECKING, cast
 
 from aiohttp import web
@@ -52,30 +53,79 @@ if TYPE_CHECKING:
     )
 
 
+async def _eager_copy_mate_config(name: str) -> str:
+    """Write crewmate *name*'s own custom-agent file and repoint its binding at it.
+
+    The eager copy of ``rfc-mate-owned-agent-config`` §5.4. Reads whatever the
+    crewmate's ``kiro_agent`` resolves to right now (its template, after the
+    mate-tools grant has run), copies it into ``~/.kiro/mates/agents/<name>.json``
+    with the prompt inlined as literal text, then repoints ``kiro_agent`` to
+    *name* so resolution finds the owned file and the picker never offers it.
+
+    Never raises; returns a short outcome code for the log. The create route
+    writes the own file and publishes the binding on it first, so there this
+    answers ``already_owned`` and no failure can leave the binding on the
+    template.
+
+    Runs with :mod:`kiro_crew.dashboard.handlers.agents`'s injected namespace, so
+    ``KiroCrewConfig``, ``persist_member_config``, ``_get_config_lock`` and
+    ``_drained_to_thread`` resolve there -- this helper is ALSO re-exported into
+    that module (the namespace-injection contract), or it NameErrors live.
+    """
+    from kiro_crew.mate_config import MateConfigError, adopt_own_file
+
+    try:
+        async with _get_config_lock():
+            # The one copy-and-repoint every creation path shares, which also
+            # publishes the file so the crewmate's first chat is on the conductor.
+            return await _drained_to_thread(adopt_own_file, name)
+    except MateConfigError:
+        logger.warning("Bot %s: Bot config copy failed; kept source pointer", name)
+        return "copy_failed"
+    except Exception:
+        logger.warning("Bot %s: Bot config copy errored; kept source pointer", name)
+        return "errored"
+
+
 async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Response:
-    """GET /api/agents/resolved-model?agent=NAME[&app=APP] — the model a new session uses.
+    """GET /api/agents/resolved-model?agent=NAME[&app=APP][&kind=KIND] — the model a new session uses.
 
     Serves the one backend resolver so the dashboard's model chip does not have
     to re-derive the precedence client-side (and drift from it). ``agent`` is a
     Kiro Crew agent name; omitted falls back to the configured default agent.
     ``app`` names the app that owns the session, so the answer includes that
     app's own model setting the way the session start does; a value that is not
-    an app name is ignored. ``model`` is "" when every tier defers to the
-    backend's own choice.
+    an app name is ignored. ``kind`` is the namespace a chat was stamped in
+    (``member`` or ``template``), so a template chat named like a Bot is answered
+    for the template its turns run; any other value is ignored, which resolves
+    a ``config.agents`` key as the Bot. ``model`` is "" when every tier defers to
+    the backend's own choice.
     """
     agent_name = request.query.get("agent", "").strip()
     app_name = request.query.get("app", "").strip()
+    kind = request.query.get("kind", "")
+    selection_kind = kind if kind in ("member", "template") else ""
     # The manifest's own name grammar, read where the answer is built: this module
     # takes its names from the agents facade, which carries no app vocabulary.
     from kiro_crew.apps.manifest import KEBAB_RE
+    from kiro_crew.config.loader import resolve_agent_tier_model
 
     app_kw = {"app_name": app_name} if KEBAB_RE.fullmatch(app_name) else {}
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     # Globs ~/.kiro/agents and may read the installed agent file — keep the
     # filesystem work off the event loop.
-    model = await asyncio.to_thread(resolve_effective_model, cfg, agent_name or None, **app_kw)
+    model = await asyncio.to_thread(
+        resolve_effective_model,
+        cfg,
+        agent_name or None,
+        selection_kind=selection_kind,
+        **app_kw,
+    )
+    agent_model = await asyncio.to_thread(
+        resolve_agent_tier_model, cfg, agent_name or None, selection_kind=selection_kind
+    )
     alias, kiro_agent, model_pin = await asyncio.to_thread(
-        resolve_agent_identity, cfg, agent_name or None
+        resolve_agent_identity, cfg, agent_name or None, selection_kind=selection_kind
     )
     # Effort resolves through its own chain, served from the SAME resolver the
     # provider factory calls so the pane cannot disagree with what a session will
@@ -85,20 +135,169 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
     # configured default crew rather than for no crew at all.
     crew_effort = cfg.crew_pinned_effort(None, alias)
     session_effort = cfg.resolve_session_effort(kiro_agent, alias)
-    return web.json_response(
-        {
-            "model": model,
-            "agent": agent_name,
-            "kiro_agent": kiro_agent,
-            # Whether the agent itself pins the model, vs inheriting it.
-            "pinned": bool(model_pin),
-            # The effort a new session on this crew starts at, and whether the
-            # crew pinned it or inherited a default. "" means no tier pins one
-            # and the model's own default applies.
-            "reasoning_effort": session_effort,
-            "effort_pinned": bool(crew_effort),
-        }
+    body: dict[str, object] = {
+        "model": model,
+        "agent": agent_name,
+        "kiro_agent": kiro_agent,
+        # Whether the agent itself pins the model, vs inheriting it.
+        "pinned": bool(model_pin),
+        # Whether `model` is the agent's own (its crew pin, its template setting or
+        # its template file's `model`), not an app setting or the Default Model.
+        "agent_model": bool(agent_model),
+        # The effort a new session on this crew starts at, and whether the
+        # crew pinned it or inherited a default. "" means no tier pins one
+        # and the model's own default applies.
+        "reasoning_effort": session_effort,
+        "effort_pinned": bool(crew_effort),
+    }
+
+    from kiro_crew.acp_backends import ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS
+    from kiro_crew.agent_sdk.drivers.acp import resolve_pin_spelling_on
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+    from kiro_crew.dashboard.handlers.agents_harness_effort import (
+        harness_effort,
+        own_models_backend,
     )
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+
+    try:
+        owner = is_owner_dashboard_request(request)
+    except (KeyError, AttributeError):
+        # No dashboard state to name an owner by: not an owner request.
+        owner = False
+    try:
+        # A crewmate's harness pin names the harness that judges its pins first. Only the
+        # owner reads the pin, so any other caller gets the member route's answer.
+        pin_backend: str | None = _pin_entitlement_backend(cfg, alias if owner else "")
+    except CrewmateHarnessUnavailable:
+        # The pinned harness cannot start: the harness readout below reports it.
+        pin_backend = None
+    if pin_backend is not None:
+        own = own_models_backend(pin_backend, cfg.agent.acp_backend)
+        # Only a pair-id harness (codex) answers for its build, which holds for any pick the
+        # editor makes; every other answer would be one model's, so the editor judges the pick.
+        effort = (
+            harness_effort(request.app.get("state"), pin_backend, None, alias, model_answers=False)
+            if pin_backend in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS
+            else {}
+        )
+        if "effort_levels" in effort:
+            # A pin saves through _crew_effort_rejected, which takes the shared vocabulary only.
+            effort["effort_levels"] = [
+                lvl for lvl in effort["effort_levels"] if lvl in EFFORT_VALUES
+            ]
+        # circular import: see _model_pin_rejected.
+        from kiro_crew.dashboard.handlers.core import _active_advertised_ids
+
+        advertised = (
+            _active_advertised_ids(request, backend=pin_backend)
+            if model_pin not in ("", "auto")
+            else None
+        )
+        # The backend whose list the editor offers, when the pin is judged by another
+        # harness's catalog than the configured one.
+        if own is not None:
+            body["models_backend"] = own
+        # The id that harness serves the crew's pin as ("" for none), off a live session's
+        # advertised list; absent while no session has advertised one.
+        if advertised is not None:
+            body["pin_served_as"] = resolve_pin_spelling_on(
+                model_pin, advertised, backend=pin_backend
+            )
+        # Whether and at which levels a pair-id harness's build takes an effort pin; null
+        # until a live session on it answers. Otherwise the editor judges the model.
+        body.update(effort)
+
+    # The crewmate's harness pin is served HERE and nowhere else on the dashboard
+    # (GET /api/agents and GET /api/members leave it out), and only to the owner.
+    def _crew_harness_readout(cfg: KiroCrewConfig, crew: str, app_kw: dict) -> dict[str, object]:
+        """The harness half of the resolved-model readout for crew *crew*. Blocking.
+
+        ``acp_backend`` is the stored pin (``""`` inherits); ``harness`` is what the
+        crewmate's chat runs on, in the same spelling, or ``""`` with ``harness_error``
+        when the pin cannot start; ``inherited_harness`` is what clearing the pin
+        would run; ``model`` is re-resolved for that harness, so an
+        inherited model reads as the one the pinned harness will get.
+        ``harness_model`` is the model resolved on the harness a crew with a
+        ``member_id`` starts its DM sessions on, pinned or not, so an Inherited
+        crewmate on a member route of another harness is judged by the model its
+        own sessions start with. It is absent for every other crew, whose readers
+        fall back to ``model``. An enrolled crew that is also the default agent is
+        judged by its DM, the member route.
+        """
+        from kiro_crew import members as members_mod
+        from kiro_crew.acp_backends import backend_to_stored, resolve_selected_backend
+        from kiro_crew.crewmate_harness import (
+            CrewmateHarnessUnavailable,
+            crewmate_backend_pin,
+            crewmate_harnesses,
+            crewmate_inherited_source,
+            crewmate_pin_for,
+            kas_pin_harnesses,
+            kas_pin_landing,
+            pinned_backend,
+            worker_harnesses,
+        )
+
+        pin = crewmate_pin_for(cfg, crew)
+        inherited = crewmate_inherited_source(cfg, crew)
+        out: dict[str, object] = {
+            "acp_backend": pin.display_stored if pin is not None else "",
+            # What Inherited gives, pinned or not, so the picker can always say it.
+            "inherited_harness": inherited.harness,
+            # Where Inherited comes from: the legacy agent.member_acp_backend, the
+            # Settings harness, KAS because Crew bots cannot run on that one, or
+            # KAS because it cannot apply this Crew bot's worker tool limits.
+            "inherited_source": inherited.source,
+            "settings_harness": inherited.settings_harness,
+            # The picker's choices: what a save accepts, bar a harness this host's
+            # sandbox refuses.
+            "harnesses": crewmate_harnesses(cfg),
+            # Known limit shown beside a choice: where workers run at all.
+            "worker_harnesses": worker_harnesses(cfg),
+            # A pin to one of these runs the Bot on KAS, so its models are KAS's.
+            "kas_pin_harnesses": kas_pin_harnesses(),
+            # Where such a pin lands: KAS, or the floor when a policy denies KAS.
+            "kas_pin_landing": kas_pin_landing(),
+        }
+        key: str | None = None
+        if getattr(cfg.agents[crew], "member_id", ""):
+            try:
+                key = members_mod.member_thread_session_alias(members_mod.member_slug(crew, cfg))
+            except ValueError:
+                key = None
+        try:
+            runtime = pinned_backend(
+                cfg, crew, resolve_selected_backend(cfg.agent.member_acp_backend)
+            )
+            # The backend session start picks for the crewmate's DM key, through the same gate.
+            session_backend = (
+                members_mod.select_provider_backend(
+                    key,
+                    cfg.agent.member_acp_backend,
+                    cfg.agent.acp_backend,
+                    crew_backend=crewmate_backend_pin(cfg, key),
+                    required_pick=None,
+                )
+                if key is not None
+                else None
+            )
+        except CrewmateHarnessUnavailable as exc:
+            out.update({"harness": "", "harness_error": str(exc)})
+            return out
+        out["harness"] = backend_to_stored(runtime)
+        if pin is not None:
+            out["model"] = resolve_effective_model(cfg, crew, backend=runtime, **app_kw)
+            out["agent_model"] = bool(resolve_agent_tier_model(cfg, crew, backend=runtime))
+        if session_backend is not None:
+            out["harness_model"] = resolve_effective_model(
+                cfg, crew, backend=session_backend, **app_kw
+            )
+        return out
+
+    if alias and alias in cfg.agents and owner:
+        body.update(await asyncio.to_thread(_crew_harness_readout, cfg, alias, app_kw))
+    return web.json_response(body)
 
 
 async def _refresh_session_defaults(request: web.Request, crew: str) -> None:
@@ -208,14 +407,13 @@ async def api_kirocrew_agents_create(request: web.Request) -> web.Response:
 
 async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
     """The create itself — see :func:`api_kirocrew_agents_create`."""
-
     denied = await _require_owner(request, "agent.create")
     if denied is not None:
         return denied
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     if not isinstance(body, dict):
         return web.json_response(
             {"error": "body must be an object", "code": "body_not_object"}, status=400
@@ -251,7 +449,7 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
         validate_member_name(name)
     except MemberNameError as exc:
         return web.json_response(
-            {"error": f"Invalid Crew Member name: {exc}", "code": "invalid_member_name"},
+            {"error": f"Invalid Bot name: {exc}", "code": "invalid_member_name"},
             status=400,
         )
     # The template pointer must be EXPLICIT. Defaulting it to "kirocrew" would
@@ -337,6 +535,19 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    if "approval_mode" in body and body["approval_mode"]:
+        from kiro_crew.approval_mode_policy import session_mode_permitted
+
+        if not session_mode_permitted(body["approval_mode"]):
+            return web.json_response(
+                {
+                    "error": f"approval mode {body['approval_mode']!r} is disabled by your "
+                    "organization's policy",
+                    "code": "mode_disabled_by_policy",
+                    "mode": body["approval_mode"],
+                },
+                status=403,
+            )
     approval_mode = body.get("approval_mode", "")
     # Same placement rule as the other pre-lock validations: refused before any
     # state is touched. Presentation only, but strictly a string — every roster
@@ -375,6 +586,28 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    # Provenance of a crewmate imported from a .crewmate file (rfc-crewmate-share.md
+    # §5.4 step 5). The caller names what it read; the instant is the gateway's.
+    imported: dict = {}
+    if "imported" in body:
+        from datetime import datetime, timezone
+
+        from kiro_crew.config.sections import safe_imported
+
+        raw_imported = body["imported"]
+        stamp = {
+            **(raw_imported if isinstance(raw_imported, dict) else {}),
+            "imported_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        imported = safe_imported(stamp) if isinstance(raw_imported, dict) else {}
+        if not imported or "imported_at" in raw_imported:
+            return web.json_response(
+                {
+                    "error": "imported must be {format_version, sender_label, sha256}",
+                    "code": "invalid_imported",
+                },
+                status=400,
+            )
     # Old clients still send default/empty on create. They now mean automatic
     # private allocation; no caller can choose or reuse another member's store.
     memory_store = body.get("memory_store", DEFAULT_MEMORY_STORE)
@@ -386,8 +619,23 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
     if memory_store not in ("", DEFAULT_MEMORY_STORE):
         return web.json_response(
             {
-                "error": "A new Crew Member receives its own empty member memory automatically",
+                "error": "A new bot gets its own empty memory automatically",
                 "code": "member_memory_required",
+            },
+            status=400,
+        )
+    # Start from a kept memory store instead of a fresh one: the store a deleted
+    # crewmate left behind, named explicitly (member_memory_adopt). Absent or
+    # empty keeps the fresh allocation; a name is checked against the store's
+    # recorded identity under the namespace lock, never matched by crew name.
+    adopt_store = body.get("adopt_memory_store", "")
+    if not isinstance(adopt_store, str) or (
+        adopt_store and memory_store_binding_defect(adopt_store) is not None
+    ):
+        return web.json_response(
+            {
+                "error": "adopt_memory_store must name a kept memory store",
+                "code": "invalid_adopt_memory_store",
             },
             status=400,
         )
@@ -400,20 +648,106 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
             {"error": "workspace must be a string", "code": "invalid_workspace"}, status=400
         )
     workspace = _raw_workspace.strip()
+    # Same rule as the update route: the loader reads these as strings, but
+    # only on the next load, so a wrong type is refused before it is stored.
+    for _text_field in ("description", "triggers", "source"):
+        if _text_field in body and not isinstance(body[_text_field], str):
+            return web.json_response(
+                {"error": f"{_text_field} must be a string", "code": f"invalid_{_text_field}"},
+                status=400,
+            )
+    # A UUID the caller mints for this create, so a repeat of it after a lost
+    # answer gets the member it made (see the `keyed.taken` branch below).
+    raw_request_id = body.get("request_id")
+    request_id = ""
+    if raw_request_id is not None:
+        try:
+            request_id = str(uuid.UUID(raw_request_id if isinstance(raw_request_id, str) else ""))
+        except ValueError:
+            return web.json_response(
+                {"error": "request_id must be a UUID", "code": "invalid_request_id"}, status=400
+            )
     pending_reason = await _revalidate_crew_pin(model, request)
     if pending_reason:
         return web.json_response({"error": pending_reason, "code": "invalid_model"}, status=400)
+    # Local: this owner runs on the agents facade's globals.
+    from kiro_crew.config.paths import data_home
+    from kiro_crew.data_home_owner import DATA_HOME_NOT_OWNED, check_data_home
+
+    access = await asyncio.to_thread(check_data_home, data_home())
+    if not access.ok:
+        # Files another account owns fail this create part way through with a
+        # bare permission error; say the cause, the owner and where the docs
+        # explain giving them back instead.
+        found = access.to_json()
+        return web.json_response(
+            {
+                "error": access.explain(),
+                "code": DATA_HOME_NOT_OWNED,
+                "home": found["home"],
+                "owner": found["owner"],
+                "help_url": found["help_url"],
+            },
+            status=409,
+        )
+    if adopt_store:
+        # The adopted thread key is the deleted Bot's: a slot still live there is
+        # closed before anything is published, or nothing is.
+        from kiro_crew.dashboard.handlers.members import retire_stale_member_slot
+
+        snapshot = await asyncio.to_thread(KiroCrewConfig.load)
+        if not await retire_stale_member_slot(request.app.get("state"), snapshot, adopt_store):
+            return web.json_response(
+                {
+                    "error": "The deleted bot's chat is still open and could not be closed; "
+                    "nothing was created",
+                    "code": "member_thread_busy",
+                },
+                status=409,
+            )
     async with _get_config_lock():
         cfg = KiroCrewConfig.load()
         # The config key is an id and the name the user typed is its label
         # (`members.key_new_crew`, shared with `kirocrew agent create`).
         keyed = key_new_crew(name, display_name, cfg.agents)
         if keyed.taken:
+            from kiro_crew.members import created_by_request, crew_showing
+
+            # The crew holding the key, else the one showing the taken name.
+            existing = (
+                keyed.key if keyed.key in cfg.agents else crew_showing(keyed.taken, cfg.agents)
+            )
+            replayed = request_id != "" and await asyncio.to_thread(
+                created_by_request, existing, request_id, config=cfg
+            )
+            if replayed:
+                return _created_response(cfg, existing)
             return web.json_response(
                 {"error": f"Agent '{keyed.taken}' already exists", "code": "agent_exists"},
                 status=409,
             )
         name, display_name = keyed.key, keyed.display_name
+        # Judged against the key, not the typed name: the key is what
+        # adopt_own_file compares the template with.
+        from kiro_crew.mate_config import start_template_refusal
+
+        template_refusal = start_template_refusal(kiro_agent, name)
+        if template_refusal:
+            return web.json_response(
+                {"error": template_refusal, "code": "mate_template_unsupported"}, status=400
+            )
+        # No avatar supplied -> the name-seeded default ICON the UI posts for the
+        # same name, rather than the trait ghost a missing override renders as.
+        # Seeded from the name the crew SHOWS (`display_name or name`), which is
+        # what the roster draws and what the UI preview seeds from. An explicitly
+        # supplied avatar is never overridden -- including an explicit ghost
+        # reset (`{"kind": "ghost"}` or all-empty traits), which `_safe_avatar`
+        # collapses to `{}` but `_is_ghost_shaped` marks as a deliberate choice of
+        # the name-derived ghost, so the icon default must not replace it.
+        if not avatar and not _is_ghost_shaped(_raw_avatar):
+            from kiro_crew.crew_avatar_seed import default_icon_avatar
+
+            avatar = default_icon_avatar(display_name or name)
         model_reason = _model_pin_rejected(
             model, request, cfg.agent.provider, backend=_pin_entitlement_backend(cfg)
         )
@@ -421,8 +755,8 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
             return web.json_response({"error": model_reason, "code": "invalid_model"}, status=400)
         # Checked INSIDE the config lock, immediately before the binding is
         # added: a fork recording lineage after a pre-lock validation must not
-        # slip another crew's private copy into this new binding (GPT
-        # round-34, same shape as the locked rebind's in-mutate check).
+        # slip another crew's private copy into this new binding (same shape
+        # as the locked rebind's in-mutate check).
         try:
             owner = await asyncio.to_thread(_foreign_private_copy_owner, name, kiro_agent)
         except _UnverifiableLineage as exc:
@@ -439,6 +773,21 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
                     "error": f"Template '{kiro_agent}' is crew '{owner}'s private copy; "
                     "it cannot be bound to another crew.",
                     "code": "foreign_private_copy",
+                },
+                status=409,
+            )
+        from kiro_crew.mate_config import user_agent_named
+
+        if kiro_agent == name or await asyncio.to_thread(user_agent_named, name):
+            # The crewmate's own file is resolved under its name, and a template
+            # of the same name would read as that file already being there (or,
+            # at the user level, win over it): the crewmate would run that
+            # template instead of its own copy.
+            return web.json_response(
+                {
+                    "error": f"A template is already named '{name}'; give this crew "
+                    "another name.",
+                    "code": "template_name_in_use",
                 },
                 status=409,
             )
@@ -463,6 +812,7 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
             source=body.get("source", "kirocrew"),
             session_color=session_color,
             avatar=avatar,
+            imported=imported,
         )
         # Provision against this snapshot; publish the agent, its owned store and
         # its own workspace together through persist_member_config's flocked delta
@@ -476,9 +826,50 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
         previous_member_id = new_agent.member_id
         previous_workspace = new_agent.workspace
         new_workspace = ""
+        # Local: this owner runs on the agents facade's globals, which bind
+        # neither name. Both, because the driver may be pysqlite3 or the stdlib.
+        from sqlite3 import Error as StdlibSQLiteError
+
+        from kiro_crew._sqlite_compat import sqlite3
+
+        # Only the store's own refusal tells the dialog to drop the pick; a host
+        # or storage failure leaves it, since the store is still there to take.
+        adopt_refused = False
+        name_clash = False
+        from kiro_crew.mate_config import (
+            MateConfigError,
+            capture_mate_config,
+            restore_mate_config,
+            user_agent_named,
+            write_mate_config,
+        )
+
+        # What the Bot's file, owner entry and snapshot entry were before the
+        # write; any failure after this puts all three back (restore_mate_config).
+        prior: dict[str, object] | None = None
         try:
             try:
-                await _drained_to_thread(provision_member_memory, cfg, name)
+                # The Bot's own file is written BEFORE the binding is published,
+                # and the binding names it from the start. A user-level agent of
+                # the same name (one that appeared since the check above) or a
+                # write that fails refuses the create, so no Bot is ever
+                # published running its template or another agent.
+                if await _drained_to_thread(user_agent_named, name):
+                    name_clash = True
+                    raise MateConfigError(f"a user-level agent is already named {name!r}")
+                prior = await _drained_to_thread(capture_mate_config, name)
+                await _drained_to_thread(lambda: write_mate_config(name, unbound=True))
+                new_agent.kiro_agent = name
+                if adopt_store:
+                    from kiro_crew.member_memory_adopt import adopt_member_memory
+
+                    try:
+                        await _drained_to_thread(adopt_member_memory, cfg, name, adopt_store)
+                    except UnknownMemoryStore:
+                        adopt_refused = True
+                        raise
+                else:
+                    await _drained_to_thread(provision_member_memory, cfg, name)
                 new_workspace = await _drained_to_thread(provision_member_workspace, cfg, name)
                 await _drained_to_thread(
                     lambda: persist_member_config(
@@ -486,11 +877,15 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
                     )
                 )
             except BaseException:
+                if prior is not None:
+                    # A no-op when the binding landed after all (or another create's did).
+                    await _drained_to_thread(restore_mate_config, name, prior)
                 retire_unpublished_workspace(
                     cfg, name, new_workspace, previous_workspace=previous_workspace
                 )
                 allocated = cfg.agents[name].memory_store
-                if allocated != previous_store:
+                # An adopted store was never allocated here: it stays as it was.
+                if allocated != previous_store and not adopt_store:
                     await _drained_to_thread(
                         lambda: retire_unpublished_allocation(
                             cfg,
@@ -510,6 +905,19 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": f"Agent '{name}' already exists", "code": "agent_exists"}, status=409
             )
+        except MateConfigError as exc:
+            if name_clash:
+                return web.json_response(
+                    {
+                        "error": f"A template is already named '{name}'; give this crew "
+                        "another name.",
+                        "code": "template_name_in_use",
+                    },
+                    status=409,
+                )
+            return web.json_response(
+                {"error": str(exc), "code": "bot_config_unwritable"}, status=409
+            )
         except teams_mod.TeamsUnavailable as exc:
             return web.json_response(
                 {
@@ -520,43 +928,94 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
-        except (OSError, UnknownMemoryStore) as exc:
-            return web.json_response(
-                {"error": str(exc), "code": "member_memory_unavailable"}, status=409
-            )
-    # A template without the crewmate's own tools gets them on the new member's
-    # private copy (member_mate_tools); the create stands whatever the outcome.
+        except (OSError, UnknownMemoryStore, sqlite3.Error, StdlibSQLiteError) as exc:
+            # A memory database the host could not create (locked, read-only,
+            # a disk I/O error) is the same refusal as a directory it could not
+            # make: said with its code instead of escaping as a bare 500.
+            code = "adopt_memory_unavailable" if adopt_refused else "member_memory_unavailable"
+            return web.json_response({"error": str(exc), "code": code}, status=409)
+    # Eager copy (``rfc-mate-owned-agent-config`` §5.4), FIRST. The crewmate owns
+    # a custom-agent file in ``~/.kiro/mates/agents/<name>.json``, copied from
+    # whatever ``kiro_agent`` resolves to right now (its chosen template), with
+    # its prompt inlined so no ``file://`` link back to the source survives, and
+    # the binding's ``kiro_agent`` is repointed to the crewmate id. This runs
+    # BEFORE the mate-tools grant so the grant has an owned file to edit directly
+    # (the severed-copy model): if the eager copy ran second it would re-copy the
+    # source AFTER the grant and the grant's additions would be lost, and if the
+    # grant ran first via the capability editor it would mint a ``crew-`` draft
+    # and repoint the binding to it, clobbering the mate id (the create-ordering
+    # bug the live pod surfaced).
+    #
+    # The own file was written and the binding published on it above, so here
+    # this answers ``already_owned``; it stays as the one shared adopt step.
+    mate_copy = await _eager_copy_mate_config(name)
+    logger.info("new Bot %s: bot-owned config %s", name, mate_copy)
+    # A template without the crewmate's own tools gets them on the member's OWNED
+    # config file (member_mate_tools edits ``mates/agents/<name>.json`` in place --
+    # no fork, no enroll, no ``crew-`` draft); the create stands whatever the
+    # outcome.
     from kiro_crew.member_mate_tools import grant_mate_tools_to_new_member
 
     async with _get_config_lock():
         mate_tools = await _drained_to_thread(grant_mate_tools_to_new_member, name)
     if mate_tools != "template_has_it":
-        logger.info("new crewmate %s: mate tools %s", name, mate_tools)
+        logger.info("new Bot %s: Bot tools %s", name, mate_tools)
     # A crew APPEARING changes what the effort chain resolves even with no pin of
     # its own: the factory's captured config does not know the crew, so it cannot
     # read the binding the role default keys on, and a scheduled or messaging
     # session naming that crew would take the chat default instead. Creation is
     # therefore always a change by `_effort_inputs` (None -> a tuple).
     await _refresh_session_defaults(request, name)
+    if adopt_store:
+        from kiro_crew import member_goals
+        from kiro_crew.member_memory_adopt import turn_off_kept_check_ins
+
+        try:
+            await asyncio.to_thread(turn_off_kept_check_ins, cfg.agents[name].member_id, name)
+        except (member_goals.GoalError, member_goals.GoalsUnreadable, OSError):
+            logger.warning("new Bot %s: could not turn off the kept check-ins", name, exc_info=True)
     if body.get("first_greeting") is True:
         await _mark_first_greeting_owed(name, cfg)
+    if request_id:
+        from kiro_crew.members import mark_create_request
+
+        # Last, so a repeat is answered only once the create has finished.
+        await asyncio.to_thread(mark_create_request, name, request_id, config=cfg)
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="agent.create",
         outcome="success",
         source="dashboard",
-        resources=name,
+        resources=f"{name} memory_store={adopt_store}" if adopt_store else name,
     )
-    # `member_id` is the crew's IMMUTABLE identity (allocated with its member
-    # memory; `member_config_for_id` resolves it and never a name or slug), so a
-    # client that must bind something to the crew it just made -- the Meet
-    # CrewMates flow's schedule -- can do so without going back through the
-    # mutable display name.
-    return web.json_response(
-        {
-            "ok": True,
-            "name": name,
-            "memory_store": cfg.agents[name].memory_store,
-            "member_id": cfg.agents[name].member_id,
-        }
-    )
+    return _created_response(cfg, name)
+
+
+def _created_response(cfg: KiroCrewConfig, name: str) -> web.Response:
+    """The answer to the create that made crew *name*, and to a repeat of it.
+
+    ``member_id`` is the crew's IMMUTABLE identity (allocated with its member
+    memory; ``member_config_for_id`` resolves it and never a name or slug), so a
+    client that must bind something to the crew it just made -- the Meet
+    CrewMates flow's schedule -- can do so without going back through the
+    mutable display name. A stored workspace that is not configured adds the
+    ``warnings`` line the update route answers.
+    """
+    from kiro_crew.member_workspace import DEFAULT_WORKSPACE
+
+    agent = cfg.agents[name]
+    result: dict[str, object] = {
+        "ok": True,
+        "name": name,
+        "memory_store": agent.memory_store,
+        "member_id": agent.member_id,
+    }
+    # Read from the stored record, not the request, so a repeat of the same
+    # request_id is answered with the same warning as the create.
+    ws = agent.workspace
+    if ws and ws not in cfg.workspaces and ws not in (DEFAULT_WORKSPACE, cfg.default_workspace):
+        logger.warning("crew %r bound to unconfigured workspace %r", name, ws)
+        result["warnings"] = [
+            f"workspace '{ws}' is not configured; the crew shares a fallback workspace directory"
+        ]
+    return web.json_response(result)

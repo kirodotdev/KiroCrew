@@ -1,19 +1,22 @@
 import { useEffect, useMemo, useRef, type MutableRefObject } from 'react'
 import { type QueryClient, useQueries } from '@tanstack/react-query'
 
-import type { useDeleteTerminalSession } from '../../../components/CliPanel'
+import type { useDeleteTerminalSession } from '../../../components/terminalSessions'
 import { normalizeUrl, setSessionPreviewPending } from '../../../components/WebPreviewPanel'
+import type { ComposeSendOutcome, ComposeSendResult } from '../../../components/chat/GrillCard'
 import { addTab as addDockTerminal } from '../../../hooks/useBottomTerminal'
+import { registerBrowserStageHost } from '../../../hooks/useBrowserLive.stage'
 import type { usePanelTabs } from '../../../hooks/usePanelTabs'
 import { useRunInTerminalBridge } from '../../../hooks/useRunInTerminalBridge'
+import { useSlotRunsHere } from '../../../components/sessionEnvironmentHooks'
 import { i18nT } from '../../../i18n/t'
 import type { AppDispatch } from '../../../store'
 import { openActivityPanel, refreshSlot, setPendingInput } from '../../../store/chatSlice'
-import type { ChatMessage, ChatSlot } from '../../../types'
+import type { ChatMessage } from '../../../types'
 import { mergeIntoDraft } from '../../../utils/chatDrafts'
 import { detectPreviewUrl, previewFeedDecision } from '../../../utils/detectPreviewUrl'
 import { RUN_IN_TERMINAL_READY_DEADLINE_MS } from '../../../utils/fenceShell'
-import { fetchFileRead, fileReadQueryKey, FILE_READ_STALE_MS, isPartialRead } from '../../../utils/fileReadQuery'
+import { fetchFileRead, fileReadFailureMessage, fileReadQueryKey, FILE_READ_STALE_MS, partialReadCause } from '../../../utils/fileReadQuery'
 import { safeSetItem } from '../../../utils/safeStorage'
 import { onTerminalReady, sendRawToTerminalSession } from '../../../utils/terminalRegistry'
 import { errMessage } from '../../../utils/thunkError'
@@ -22,9 +25,7 @@ type PanelTabs = ReturnType<typeof usePanelTabs>
 
 interface ChatEventBridgesOptions {
   activeSlot: string | null
-  activeSlotRef: MutableRefObject<string | null>
   messages: ChatMessage[]
-  slots: ChatSlot[]
   dispatch: AppDispatch
   queryClient: QueryClient
   showActionError: (message: string, title?: string) => void
@@ -39,6 +40,8 @@ interface ChatEventBridgesOptions {
   terminalCfgUnsettledRef: MutableRefObject<boolean>
   terminalCfgReadFailedRef: MutableRefObject<boolean>
   inputRef: MutableRefObject<string>
+  /** A reply card's send (the `[GRILL:]` discussion card): stages `text` for `slot`, or sends it (`pending`, then `onOutcome`); null when this page does not serve `slot`. `queue`: never steer. Stable. */
+  composeSend: (text: string, slot: string, onOutcome: (o: ComposeSendOutcome, reason?: string) => void, files?: readonly string[], queue?: boolean) => ComposeSendResult | null
 }
 
 /**
@@ -57,9 +60,7 @@ interface ChatEventBridgesOptions {
  */
 export function useChatEventBridges({
   activeSlot,
-  activeSlotRef,
   messages,
-  slots,
   dispatch,
   queryClient,
   showActionError,
@@ -70,6 +71,7 @@ export function useChatEventBridges({
   terminalCfgUnsettledRef,
   terminalCfgReadFailedRef,
   inputRef,
+  composeSend,
 }: ChatEventBridgesOptions) {
   // Feed the Web Preview tab from chat, by signal type (previewFeedDecision).
   // Neither path ever navigates the iframe: both hand the URL to the panel as a
@@ -114,81 +116,28 @@ export function useChatEventBridges({
       setSessionPreviewPending(slot, norm)      // heuristic offer: card only, no open, no load
     }
   }, [messages, activeSlot, dispatch, tabsCtlRef])
-  // Reachability: declare open chat slots to the Electron main process so the
-  // agent command channel polls for them (see listPanelIds) even before the Browser
-  // tab is ever opened — this is what makes the built-in browser the default for a
-  // fresh chat. It is NOT a grant: authorization to drive the built-in browser is
-  // Browser Mode (the Settings toggle), and the main-process gate is just the view
-  // precondition. There is no separate per-session consent registration — the
-  // command channel can only deliver an op for a session key it polls for, and it
-  // must poll before any URL is known, so gating reachability on a per-session
-  // grant would make the whole native path unreachable for a fresh chat.
-  //
-  // EVERY open chat is declared, not just the active one.
-  //
-  // The command channel can only deliver an op for a session key it polls for,
-  // and it must poll BEFORE any URL is known. Declaring only `activeSlot` made
-  // that a moving target, and both consequences were observed live in a diagnostic
-  // run:
-  //   * a chat created and messaged within seconds RACED the registration — the
-  //     navigate reached the gateway first, which answered `no-native-panel` (503)
-  //     because no poller held that key yet, so the proxy fell back to the
-  //     Playwright mirror for the whole turn (observed: slot created at T+0, the
-  //     navigate at T+15s, the key first reported 9 minutes later);
-  //   * a BACKGROUND chat was never reachable at all, even when it was the session
-  //     the agent was acting for.
-  //
-  // Declaring a key is NOT authorization — it grants nothing, and every op still
-  // runs the same gate — so there is no reason to report one key instead of all of
-  // them. Tracking is diffed rather than torn down per change: re-registering the
-  // same keys on every slot-list edit would churn IPC for no reason, and dropping
-  // them mid-turn is exactly the race above.
-  const trackedSlotsRef = useRef<Set<string>>(new Set())
-  const trackableSlotKeys = useMemo(
-    () => slots.map(s => s.key).filter((k): k is string => !!k),
-    [slots],
-  )
-  useEffect(() => {
-    const api = (window as unknown as {
-      browserAPI?: { trackSession?: (id: string, tracked: boolean) => Promise<unknown> }
-    }).browserAPI
-    if (!api?.trackSession) return      // plain browser (no bridge)
-    const want = new Set(trackableSlotKeys)
-    const tracked = trackedSlotsRef.current
-    for (const key of want) {
-      if (tracked.has(key)) continue
-      tracked.add(key)
-      void api.trackSession(key, true)
-    }
-    for (const key of [...tracked]) {
-      if (want.has(key)) continue
-      tracked.delete(key)
-      void api.trackSession(key, false)
-    }
-  }, [trackableSlotKeys])
-  // Native counterpart of the mirror auto-open above. When the agent opens a page
-  // in the BUILT-IN browser, the WebContentsView is created in the Electron main
-  // process but the dashboard owns layout — until the Browser panel mounts and
-  // reports its rect, the page is composited nowhere and the user sees nothing.
-  // So surface the panel on the main process's `browser:agent-opened` signal.
-  //
-  // Same active-slot guard as the mirror path: a background session's page must
-  // not open another session's panel.
-  useEffect(() => {
-    const api = window.browserAPI
-    if (!api?.onAgentOpened) return      // plain browser (no preload bridge)
-    return api.onAgentOpened(({ panelId }) => {
-      if (!panelId || panelId !== activeSlotRef.current) return
-      dispatch(openActivityPanel())
-      tabsCtlRef.current.openView('browser')
-    })
-  }, [dispatch, activeSlotRef, tabsCtlRef])
+  // The live-browser card's Expand and Replay: this page can show the agent's
+  // browser big in its side panel's Preview tab, so it registers as the stage's
+  // host. Without a host (the app-sdk embed) the card opens a full-screen sheet.
+  useEffect(() => registerBrowserStageHost(() => {
+    dispatch(openActivityPanel())
+    tabsCtlRef.current.openView('browser')
+  }), [dispatch, tabsCtlRef])
   // "Run in terminal" from this page's code blocks (useRunInTerminalBridge).
   // The page also answers unscoped requests, as it always has.
+  // The active chat's placement: a chat on a Session Environment runs in its
+  // workspace, so its code blocks must not run in a dock shell here.
+  const runsHere = useSlotRunsHere(activeSlot)
+  const runsHereRef = useRef(runsHere)
+  runsHereRef.current = runsHere
+  const activeSlotRef = useRef(activeSlot)
+  activeSlotRef.current = activeSlot
   const runInTerminalScope = useRunInTerminalBridge({
     queryClient,
     showActionError,
     cwdRef: currentProjectRef,
+    runsHereRef,
+    slotRef: activeSlotRef,
     acceptUnscoped: true,
     deleteTerminalSessionRef,
     terminalReuseRef,
@@ -207,7 +156,6 @@ export function useChatEventBridges({
         window.dispatchEvent(new CustomEvent('mc:prefill-terminal-result', { detail: { reqId, ok } }))
       if (typeof command !== 'string' || !command || /[\r\n]/.test(command)) { emit(false); return }
       const sessionId = addDockTerminal(currentProjectRef.current ?? undefined)
-      if (!sessionId) { emit(false); return }
       let settled = false
       const unsub = onTerminalReady(sessionId, () => {
         settled = true
@@ -229,11 +177,24 @@ export function useChatEventBridges({
     window.addEventListener('mc:prefill-composer', handler)
     return () => window.removeEventListener('mc:prefill-composer', handler)
   }, [dispatch, inputRef])
-  // A redaction card's "Allow for this host" (or its Undo): the reply was saved
-  // with the link removed, and the server shows allowed hosts' links again when
-  // it serves the slot, so reload it to show the link in place of the chip.
-  // `messageTs` names the card's reply so the reload re-serves that row even
-  // when it sits above the newest page (#17023).
+  // A reply card's Start / No thanks (GrillCard): sent whatever Quick Send says
+  // (see the page's `composeSend`). `result` tells the card what the page did
+  // for the card's own chat, and a send reports back through `onOutcome`; with
+  // no result, the card stays open.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { text?: unknown; slot?: unknown; result?: unknown; onOutcome?: unknown; files?: unknown; queue?: unknown } | undefined
+      if (!detail || detail.result || typeof detail.text !== 'string' || !detail.text || typeof detail.slot !== 'string' || typeof detail.onOutcome !== 'function') return
+      const files = Array.isArray(detail.files) ? detail.files.filter((f): f is string => typeof f === 'string' && !!f) : []
+      detail.result = composeSend(detail.text, detail.slot, detail.onOutcome as (o: ComposeSendOutcome, reason?: string) => void, files, detail.queue === true)
+    }
+    window.addEventListener('mc:compose-send', handler)
+    return () => window.removeEventListener('mc:compose-send', handler)
+  }, [composeSend])
+  // A Blocked link card's "Allow for this host" (or its Undo): the server
+  // decides which links render live when it serves the slot, so reload it to
+  // show the link in place of the chip. `messageTs` names the card's reply so
+  // the reload re-serves that row even when it sits above the newest page.
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail
@@ -299,17 +260,16 @@ export function useColdFileTabHydration({ tabsCtl, showActionError }: {
         const text = r.data.ok ? r.data.text : i18nT('pages.chatPage.file_not_found_on_disk_it_may_have_been_moved_or')
         // The verdict is re-established by the same read that refills the
         // buffer -- it was stripped from persistence alongside the content.
-        tabsCtl.patchTab(t.id, { content: text, savedContent: text, binary: r.data.ok && r.data.binary, partial: r.data.ok && isPartialRead(r.data) })
+        tabsCtl.patchTab(t.id, { content: text, savedContent: text, binary: r.data.ok && r.data.binary, partial: r.data.ok && partialReadCause(r.data), placeholder: !r.data.ok })
       } else if ((r.data || r.isError) && !reportedColdReadsRef.current.has(t.id)) {
         // The tab stays cold (its buffer untouched, so the next chip/tree click
         // retries the read) and the failure is reported above the composer.
         // Writing the error sentence into the tab made it look like the file's
         // own text — and a clean, saveable one at that.
         reportedColdReadsRef.current.add(t.id)
-        const reason = r.isError
-          ? (errMessage(r.error) || i18nT('pages.chatPage.unknown_error'))
-          : i18nT('pages.chatPage.http_status', { status: r.data!.status })
-        showActionError(i18nT('pages.chatPage.could_not_read_file_reason', { path: t.path!, reason }))
+        showActionError(r.isError
+          ? i18nT('pages.chatPage.could_not_read_file_reason', { path: t.path!, reason: errMessage(r.error) || i18nT('pages.chatPage.unknown_error') })
+          : fileReadFailureMessage(t.path!, r.data!))
       }
     })
   }, [coldFileResults, coldFileTabs, tabsCtl, showActionError])

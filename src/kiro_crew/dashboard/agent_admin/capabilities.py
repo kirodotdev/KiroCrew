@@ -39,7 +39,7 @@ def _is_valid_capability_package(name: str) -> bool:
         return False
     if ".." in name:  # reject path traversal even if it matches the charset
         return False
-    return bool(_VALID_CAPABILITY_PACKAGE_RE.match(name))
+    return bool(_VALID_CAPABILITY_PACKAGE_RE.fullmatch(name))
 
 
 def _audit_capability(operation: str, outcome: str, resource: str) -> None:
@@ -86,7 +86,10 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
-    server_id = body.get("server_id", "").strip()
+    # A non-string value (``{"server_id": 1}``) is a 400 like a missing one, not
+    # an AttributeError -> 500; ``_mutate_agent_package`` guards the same way.
+    server_id = body.get("server_id")
+    server_id = server_id.strip() if isinstance(server_id, str) else ""
     if not server_id:
         return web.json_response({"error": "server_id required"}, status=400)
     # Ownership BEFORE the first mutation: the package manager runs ahead of
@@ -107,6 +110,7 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
         if not res.ok:
             return web.json_response({"error": (res.message or "install failed")[:500]}, status=500)
         from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
+            _mark_live_sessions,
             _sync_mcp_to_agent,
         )
 
@@ -126,8 +130,11 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
                 )
 
                 return _agent_home_not_owned_response(server_id)
+        _mark_live_sessions(request)
         state: DashboardState = request.app["state"]
-        state.push_refresh("agents")
+        from kiro_crew.dashboard import agent_folders
+
+        await agent_folders.announce_written(state)
         return web.json_response({"ok": True, "server_id": server_id})
     except Exception as exc:
         return _err500(exc)
@@ -142,7 +149,10 @@ async def api_capability_mcp_uninstall(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
-    server_id = body.get("server_id", "").strip()
+    # A non-string value (``{"server_id": 1}``) is a 400 like a missing one, not
+    # an AttributeError -> 500; ``_mutate_agent_package`` guards the same way.
+    server_id = body.get("server_id")
+    server_id = server_id.strip() if isinstance(server_id, str) else ""
     if not server_id:
         return web.json_response({"error": "server_id required"}, status=400)
     # Ownership BEFORE the first mutation: the package manager runs ahead of
@@ -150,7 +160,18 @@ async def api_capability_mcp_uninstall(request: web.Request) -> web.Response:
     # package uninstalled while the spec still mounts it.
     from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
         _agent_home_not_owned,
+        _app_owned_server_refusal,
+        _builtin_server_refusal,
     )
+
+    # Kiro Crew's own servers are never uninstalled, and an app's server only
+    # goes with its app: the rebuild would write it back.
+    builtin = await _builtin_server_refusal(server_id)
+    if builtin is not None:
+        return builtin
+    app_owned = await _app_owned_server_refusal(server_id)
+    if app_owned is not None:
+        return app_owned
 
     not_owned = await asyncio.to_thread(_agent_home_not_owned, server_id)
     if not_owned is not None:
@@ -165,6 +186,7 @@ async def api_capability_mcp_uninstall(request: web.Request) -> web.Response:
                 {"error": (res.message or "uninstall failed")[:500]}, status=500
             )
         from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
+            _mark_live_sessions,
             _sync_mcp_to_agent,
         )
 
@@ -182,8 +204,11 @@ async def api_capability_mcp_uninstall(request: web.Request) -> web.Response:
                 )
 
                 return _agent_home_not_owned_response(server_id)
+        _mark_live_sessions(request)
         state: DashboardState = request.app["state"]
-        state.push_refresh("agents")
+        from kiro_crew.dashboard import agent_folders
+
+        await agent_folders.announce_written(state)
         return web.json_response({"ok": True, "server_id": server_id})
     except Exception as exc:
         return _err500(exc)
@@ -214,7 +239,10 @@ async def api_capability_skills_install(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
-    package = body.get("package", "").strip()
+    # A non-string value (``{"package": []}``) is a 400 like a missing one, not
+    # an AttributeError -> 500; ``_mutate_agent_package`` guards the same way.
+    package = body.get("package")
+    package = package.strip() if isinstance(package, str) else ""
     if not package:
         return web.json_response({"error": "package required"}, status=400)
     mgr = _capability_manager()
@@ -233,7 +261,9 @@ async def api_capability_skills_install(request: web.Request) -> web.Response:
         # installed but the agent spec may still carry the previous skill paths.
         spec_rewritten = await asyncio.to_thread(rebuild_agent_spec, "skill install")
         state: DashboardState = request.app["state"]
-        state.push_refresh("agents")
+        from kiro_crew.dashboard import agent_folders
+
+        await agent_folders.announce_written(state)
         return web.json_response(
             {"ok": True, "package": package, "agent_spec_rewritten": spec_rewritten}
         )
@@ -250,7 +280,10 @@ async def api_capability_skills_uninstall(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
-    package = body.get("package", "").strip()
+    # A non-string value (``{"package": []}``) is a 400 like a missing one, not
+    # an AttributeError -> 500; ``_mutate_agent_package`` guards the same way.
+    package = body.get("package")
+    package = package.strip() if isinstance(package, str) else ""
     if not package:
         return web.json_response({"error": "package required"}, status=400)
     mgr = _capability_manager()
@@ -268,7 +301,9 @@ async def api_capability_skills_uninstall(request: web.Request) -> web.Response:
         # the package was removed but the agent spec may still mount it.
         spec_rewritten = await asyncio.to_thread(rebuild_agent_spec, "skill uninstall")
         state: DashboardState = request.app["state"]
-        state.push_refresh("agents")
+        from kiro_crew.dashboard import agent_folders
+
+        await agent_folders.announce_written(state)
         return web.json_response(
             {"ok": True, "package": package, "agent_spec_rewritten": spec_rewritten}
         )
@@ -299,11 +334,13 @@ async def _mutate_agent_package(request: web.Request, *, install: bool) -> web.R
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     # A body that is valid JSON but not an object (or carries a non-string
     # ``package``) must be a 400, not an unhandled AttributeError -> 500.
     if not isinstance(body, dict):
-        return web.json_response({"error": "body must be an object"}, status=400)
+        return web.json_response(
+            {"error": "body must be an object", "code": "body_not_object"}, status=400
+        )
     package = body.get("package")
     if not isinstance(package, str):
         return web.json_response({"error": "package required"}, status=400)
@@ -326,9 +363,9 @@ async def _mutate_agent_package(request: web.Request, *, install: bool) -> web.R
             _audit_capability(f"capability_agent_{verb}", "error", package)
             # The message is edition subprocess output in all but name: it can
             # echo a registry URL with an embedded token, so it is redacted (both
-            # scans) and length-bounded before reaching the dashboard.
-            message = (res.message or f"{verb} failed")[:500]
-            return web.json_response({"error": _redact_external(message)}, status=500)
+            # scans) and then length-bounded before reaching the dashboard.
+            message = _redact_external(res.message or f"{verb} failed")[:500]
+            return web.json_response({"error": message}, status=500)
         # Filesystem-heavy config rebuild — offload so it never blocks the asyncio
         # event loop (chat turn + liveness heartbeat) on a slow FS. REPORT whether
         # it landed: the package op above already landed and survives a declined
@@ -343,7 +380,9 @@ async def _mutate_agent_package(request: web.Request, *, install: bool) -> web.R
         # when the shared-home guard declined to rewrite the generated spec.
         clear_list_agents_cache()
         state: DashboardState = request.app["state"]
-        state.push_refresh("agents")
+        from kiro_crew.dashboard import agent_folders
+
+        await agent_folders.announce_written(state)
         _audit_capability(f"capability_agent_{verb}", "ok", package)
         return web.json_response(
             {"ok": True, "package": package, "agent_spec_rewritten": spec_rewritten}
@@ -399,17 +438,17 @@ async def api_capability_plugins_sync(request: web.Request) -> web.Response:
         res = await mgr.sync_plugins()
         if not res.ok:
             _audit_capability("capability_plugins_sync", "error", "*")
-            message = (res.message or "sync failed")[:500]
-            return web.json_response({"error": _redact_external(message)}, status=500)
+            message = _redact_external(res.message or "sync failed")[:500]
+            return web.json_response({"error": message}, status=500)
         state: DashboardState = request.app["state"]
-        state.push_refresh("agents")
+        from kiro_crew.dashboard import agent_folders
+
+        await agent_folders.announce_written(state)
         _audit_capability("capability_plugins_sync", "ok", "*")
         # Redacted AND length-bounded on the success path too: this message names
         # what was reconciled and can carry edition subprocess output, so it gets
         # the same treatment as the failure path rather than passing through raw.
-        return web.json_response(
-            {"ok": True, "message": _redact_external((res.message or "")[:500])}
-        )
+        return web.json_response({"ok": True, "message": _redact_external(res.message or "")[:500]})
     except Exception as exc:
         return _err500(exc)
 

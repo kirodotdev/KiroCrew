@@ -29,7 +29,7 @@ from typing import Any, Optional
 from . import BudgetExceeded
 from .validate import SAFE_BUILTINS
 
-# Lifetime agent-call backstop per run (matches ``_MAX_AGENTS_PER_RUN`` in spec).
+# Lifetime agent-call backstop per run (the spec's ``DEFAULT_MAX_AGENTS_PER_RUN``).
 DEFAULT_MAX_AGENTS_PER_RUN = 1000
 
 
@@ -38,8 +38,10 @@ class Budget:
 
     ``total`` is the ceiling (None = unbounded). ``charge(cost)`` accumulates
     spend and raises ``BudgetExceeded`` the moment cumulative spend would meet or
-    exceed ``total`` — the runner calls it before/around each ``agent()`` so a
-    script cannot spend past the target. Satisfies the frozen ``Budget`` Protocol.
+    exceed ``total``. Nothing in the engine calls ``charge()``: the runner checks
+    ``would_exceed()`` before each ``agent()``, so with ``spent()`` at 0 only a
+    ``total`` of 0 or less stops a run (the module spec's ``Budget`` open
+    question). Satisfies the frozen ``Budget`` Protocol.
     """
 
     def __init__(self, total: Optional[int] = None) -> None:

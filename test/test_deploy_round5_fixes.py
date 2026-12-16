@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from conftest import requires_symlinks
+from kiro_crew.testing.module_table import patched_sys_modules
 
 SCRIPTS_DIR = Path(__file__).parent.parent / "src" / "kiro_crew" / "deploy" / "skills" / "artifact-deploy" / "scripts"
 
@@ -49,14 +50,15 @@ class TestAttachBackendTOCTOU:
             self.mod._validate_secret_file_path(link)
         assert exc.value.code == 2
 
-    def test_regular_file_accepted_in_fallback_mode(self, tmp_path: Path):
+    def test_regular_file_accepted_in_fallback_mode(self, tmp_path: Path, capsys):
         """A regular file with correct ownership/perms passes validation."""
         secret = tmp_path / "good_secret"
         secret.write_text("s3cr3t")
         os.chmod(secret, 0o600)
 
-        # Should not raise
-        self.mod._validate_secret_file_path(secret)
+        assert self.mod._validate_secret_file_path(secret) is None
+        assert capsys.readouterr().err == ""
+        assert secret.read_text() == "s3cr3t"
 
     @requires_symlinks
     def test_safe_read_file_rejects_symlink_atomically(self, tmp_path: Path):
@@ -175,7 +177,6 @@ class TestReaperOACPending:
     def _setup(self):
         # The reaper lambda imports boto3 at module top-level. Mock it to avoid
         # needing a real AWS environment.
-        import sys
         mock_boto3 = MagicMock()
         mock_botocore = MagicMock()
         mock_botocore_exceptions = MagicMock()
@@ -191,7 +192,7 @@ class TestReaperOACPending:
         mock_botocore.exceptions = mock_botocore_exceptions
 
         with patch.dict(os.environ, {"BUCKET": "test-bucket", "DIST_ID": "E123TEST"}), \
-             patch.dict(sys.modules, {
+             patched_sys_modules({
                  "boto3": mock_boto3,
                  "botocore": mock_botocore,
                  "botocore.exceptions": mock_botocore_exceptions,
@@ -219,7 +220,6 @@ class TestReaperOACPending:
         mock_s3.delete_object = MagicMock()
         mock_s3.put_object = MagicMock()
 
-        # Patch the module globals
         with patch.object(self.mod, "cf", mock_cf), \
              patch.object(self.mod, "s3", mock_s3), \
              patch.object(self.mod, "botocore") as mock_bc:

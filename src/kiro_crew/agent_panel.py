@@ -103,6 +103,7 @@ from typing import Any, Callable, Iterator
 from kiro_crew import conductor_board_contract, pipeline_board_contract, platform_compat
 from kiro_crew.atomic_write import atomic_write, read_json_or
 from kiro_crew.config.paths import data_home
+from kiro_crew.lock_deadline_record import try_lock_at_deadline
 from kiro_crew.platform_compat import release_lock, try_acquire_lock
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.validation import sanitize_string
@@ -179,9 +180,7 @@ class PanelError(ValueError):
         self.code = code
 
 
-# --------------------------------------------------------------------------
 # paths
-# --------------------------------------------------------------------------
 
 
 def shipped_templates_dir() -> Path:
@@ -199,8 +198,8 @@ def override_templates_dir() -> Path:
     return _real_dir_under_data_home(TEMPLATES_DIRNAME)
 
 
-#: Mirrors ``members.MEMBERS_DIR_NAME`` and ``members._SLUG_RE`` rather than
-#: importing them, and a test pins the two pairs equal so they cannot drift.
+#: Mirrors ``members._SLUG_RE`` rather than importing it, and a test pins the two
+#: equal so they cannot drift.
 #:
 #: Mirrored because ``members`` reaches ``artifacts -> hooks -> webhooks ->
 #: validation``, which imports ``artifacts`` back. That cycle is LATENT while
@@ -368,9 +367,7 @@ def panel_path(slug: str) -> Path:
     return target
 
 
-# --------------------------------------------------------------------------
 # templates
-# --------------------------------------------------------------------------
 
 
 def available_templates() -> list[str]:
@@ -383,7 +380,9 @@ def available_templates() -> list[str]:
     in ``resolve_template``, so a linked directory is a coded refusal the operator
     sees on the templates route and on publish, never a silent fall-through to the
     shipped templates that would hide their override being ignored. Pinned by
-    ``test_a_linked_template_dir_is_a_coded_refusal_not_a_500``.
+    ``test_a_linked_template_dir_is_a_coded_refusal_not_a_500``. An entry linked
+    to a file outside its directory is not offered, because ``resolve_template``
+    would not serve it.
     """
     found: set[str] = set()
     for root in (shipped_templates_dir(), override_templates_dir()):
@@ -392,9 +391,16 @@ def available_templates() -> list[str]:
         except OSError:
             continue
         for entry in entries:
+            # ``is_file()`` first: it is False for a symlink loop, where
+            # ``resolve()`` raises ``RuntimeError`` on Python 3.12.
             if entry.suffix != ".html" or not entry.is_file():
                 continue
-            if TEMPLATE_ID_RE.match(entry.stem):
+            try:
+                if _contained(root, entry) is None:
+                    continue
+            except OSError:
+                continue
+            if TEMPLATE_ID_RE.fullmatch(entry.stem):
                 found.add(entry.stem)
     return sorted(found)
 
@@ -426,19 +432,24 @@ def template_for_crew(name: str) -> str:
     table and no per-crew config: installing ``<crew-name>.html`` is the whole
     act of wiring it up. Everything else falls back to the generic template.
 
-    The name is SLUGIFIED, not merely lowercased. Lowercasing alone made that
-    promise true only for a crew whose name is a single already-lowercase word:
-    every multi-word name kept its spaces, ``TEMPLATE_ID_RE`` rejects a space,
-    and the match therefore fell back to the generic template no matter what was
-    installed. A crew called ``Pipeline Conductor`` could not reach
-    ``pipeline-conductor.html`` -- the mechanism was dead for exactly the names
-    a bespoke template is worth writing for. Slugifying also makes this agree
-    with how the crew's own record path is addressed, which was already a slug.
+    The name is SLUGIFIED, not merely lowercased: ``TEMPLATE_ID_RE`` rejects a
+    space, so ``Pipeline Conductor`` reaches ``pipeline-conductor.html`` only as a
+    slug. It also matches how the crew's own record path is addressed.
     """
     candidate = _slug_candidate(name)
-    if TEMPLATE_ID_RE.match(candidate) and candidate in available_templates():
+    if TEMPLATE_ID_RE.fullmatch(candidate) and candidate in available_templates():
         return candidate
     return DEFAULT_TEMPLATE_ID
+
+
+def _contained(root: Path, candidate: Path) -> Path | None:
+    """*candidate* resolved, or ``None`` when a link takes it outside *root*.
+
+    ``resolve_template`` and ``available_templates`` both apply it, so the two
+    agree on which links are followed.
+    """
+    resolved = candidate.resolve()
+    return resolved if resolved.is_relative_to(root.resolve()) else None
 
 
 def resolve_template(template_id: str) -> str:
@@ -452,7 +463,7 @@ def resolve_template(template_id: str) -> str:
     exist, so a typo in a publish call is reported rather than rendering the
     fallback and looking like the template is broken.
     """
-    if not TEMPLATE_ID_RE.match(template_id or ""):
+    if not TEMPLATE_ID_RE.fullmatch(template_id or ""):
         raise PanelError("bad_template_id", f"invalid template id: {template_id!r}")
     for root in (override_templates_dir(), shipped_templates_dir()):
         candidate = root / f"{template_id}.html"
@@ -460,8 +471,8 @@ def resolve_template(template_id: str) -> str:
             # The id is already pinned to a traversal-free pattern; this second
             # check catches a symlink inside the override directory pointing
             # somewhere else entirely.
-            resolved = candidate.resolve()
-            if not resolved.is_relative_to(root.resolve()):
+            resolved = _contained(root, candidate)
+            if resolved is None:
                 continue
             return resolved.read_text(encoding="utf-8")
         except (OSError, ValueError):
@@ -469,9 +480,7 @@ def resolve_template(template_id: str) -> str:
     raise PanelError("unknown_template", f"no such template: {template_id!r}")
 
 
-# --------------------------------------------------------------------------
 # validation
-# --------------------------------------------------------------------------
 
 
 def _check_depth(value: Any, limit: int) -> None:
@@ -519,9 +528,7 @@ def _clamp(value: Any, limit: int) -> str:
     return value[:limit]
 
 
-# --------------------------------------------------------------------------
 # the escaping boundary
-# --------------------------------------------------------------------------
 
 #: Escaped inside the JSON string literals so the serialized data cannot end the
 #: script element that carries it, cannot open a tag, and cannot terminate a
@@ -575,9 +582,7 @@ def compose(template_html: str, data_json: str) -> str:
     return template_html.replace(DATA_MARKER, island, 1)
 
 
-# --------------------------------------------------------------------------
 # read and write
-# --------------------------------------------------------------------------
 
 
 @contextmanager
@@ -600,6 +605,8 @@ def _locked(lock_path: Path) -> Iterator[None]:
         deadline = time.monotonic() + _LOCK_TIMEOUT_SECS
         while not try_acquire_lock(fd, exclusive=True):
             if time.monotonic() >= deadline:
+                if try_lock_at_deadline(fd, lock_path.name, _LOCK_TIMEOUT_SECS, logger):
+                    break
                 raise OSError("panel lock is held by another process; try again")
             time.sleep(_LOCK_POLL_SECS)
         try:
@@ -613,17 +620,10 @@ def _locked(lock_path: Path) -> Iterator[None]:
 def _now_iso() -> str:
     """The publish time as UTC with an explicit ``+00:00`` offset.
 
-    Zone-LESS local time was wrong for a value that leaves the host: the drawer
-    hands ``published_at`` to ``new Date()``, which reads an offset-free string as
-    the BROWSER's local time. On the loopback dashboard that is the same clock that
-    wrote it and the bug is invisible; from a remote browser in another zone every
-    age is skewed by the offset between them, so `2m ago` could read as hours.
-
-    Fixed now rather than later because schema v1 has no consumers yet, so this
-    costs nothing today and would be a migration once a stored record has readers.
-    An offset-carrying stamp also parses identically in JS, Python
-    (``datetime.fromisoformat``) and CLDR, so no reader needs to know the
-    convention.
+    The drawer hands ``published_at`` to ``new Date()``, which reads an
+    offset-free string as the BROWSER's local time, so a remote browser in another
+    zone would skew every age. An offset-carrying stamp parses identically in JS,
+    Python (``datetime.fromisoformat``) and CLDR.
     """
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -783,21 +783,15 @@ def publish(
     not unique, and ``record_activity`` matches on BOTH the session and the exact
     ``member`` name for exactly this reason.
     """
-    if not TEMPLATE_ID_RE.match(template or ""):
+    if not TEMPLATE_ID_RE.fullmatch(template or ""):
         raise PanelError("bad_template_id", f"invalid template id: {template!r}")
     # SHAPE AND DEPTH BEFORE ANYTHING RECURSES.
     #
     # ``_scrub_published`` walks the payload with no depth limit of its own, so a
-    # 1000-level nested object blew the stack inside the SCRUBBER -- an uncaught
-    # RecursionError and a 500, on a payload the depth cap exists to refuse
-    # politely. Adding redaction is what inverted the order that made the cap
-    # meaningful, so the cap now runs first.
-    #
-    # Safe to run first precisely because ``_check_depth`` is bounded: it counts
-    # DOWN from the limit and raises on reaching zero, so it never descends further
-    # than the cap allows. ``_validate_data`` re-checks the scrubbed copy -- it is
-    # the canonical validator and has other callers -- and the second pass is
-    # cheap once this one has already bounded the input.
+    # deeply nested object would raise RecursionError (a 500) inside the scrubber
+    # instead of the polite ``data_too_deep`` refusal. ``_check_depth`` is bounded
+    # (it counts DOWN and raises at zero), so it is safe to run first;
+    # ``_validate_data`` re-checks the scrubbed copy cheaply.
     if not isinstance(data, dict):
         raise PanelError("data_not_object", "panel data must be a JSON object")
     _check_depth(data, _MAX_DATA_DEPTH)
@@ -935,14 +929,14 @@ def read(slug: str) -> dict[str, Any] | None:
         path = panel_path(slug)
         if path.stat().st_size > _MAX_RECORD_BYTES:
             return None
-    # ``MemberSlugError`` is a ``ValueError``, so a bad slug is caught here too;
+    # ``CrewSlugError`` is a ``ValueError``, so a bad slug is caught here too;
     # a stat that fails (absent file) reads as "no panel published".
     except (OSError, ValueError):
         return None
     raw = read_json_or(path, None, logger=logger, what="crew panel record")
     if not isinstance(raw, dict) or not isinstance(raw.get("data"), dict):
         return None
-    if not TEMPLATE_ID_RE.match(str(raw.get("template", ""))):
+    if not TEMPLATE_ID_RE.fullmatch(str(raw.get("template", ""))):
         return None
     return raw
 
@@ -967,10 +961,8 @@ def render_record(record: dict[str, Any] | None) -> str | None:
     """Compose an ALREADY-READ record, or ``None`` when it is absent.
 
     Takes an already-read record so a caller that also needs the record's fields
-    can serve both halves from ONE snapshot. Reading twice -- once here and once
-    for the metadata -- let a publish land in between and returned the OLD document
-    beside the NEW summary: the docked chip and the expanded view would then
-    disagree, which is the one thing a drawer showing both must not do.
+    serves both halves from ONE snapshot: two reads let a publish land between them,
+    and the docked chip and the expanded view would disagree.
 
     Composition still happens on READ rather than at publish, so an edited template
     takes effect on the next drawer open with no republish. Composition failures
@@ -982,8 +974,7 @@ def render_record(record: dict[str, Any] | None) -> str | None:
     # ``board`` when a provider derived one, else ``data`` as published. The two keys
     # serve the two surfaces: the DOCUMENT renders whatever the provider computed, while
     # the drawer's native docked card walks ``data`` and prints its leading keys, so a
-    # derived board placed there would headline the reader's least useful numbers. A
-    # record with no ``board`` is every other crew's, and composes exactly as before.
+    # derived board placed there would headline the reader's least useful numbers.
     island = record.get("board")
     if not isinstance(island, dict):
         island = record["data"]

@@ -7,8 +7,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from chat_test_helpers import _make_state
 from dashboard_chat_helpers import _provider_mock
+from real_session_manager import real_sessions
+from redaction_structured_cases import github_classic
 
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
+from kiro_crew.acp.types_stop import STOP_REASON_END_TURN
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 
 
@@ -156,8 +159,9 @@ class TestBroadcastCompactionResultBackoff:
 
         state, slot = self._make_slot_and_state(tmp_path, monkeypatch)
 
-        _broadcast_compaction_result(state, slot, self._failed_event())
+        msg = _broadcast_compaction_result(state, slot, self._failed_event())
 
+        assert msg is not None and msg.startswith("Error: "), msg
         assert not [
             c for c in state.broadcast_ws.call_args_list if c.args and c.args[0] == "context_usage"
         ]
@@ -165,9 +169,9 @@ class TestBroadcastCompactionResultBackoff:
     def test_notice_prefixes_pin_the_frontend_parser_contract(self, tmp_path, monkeypatch):
         """The dashboard folds the compaction row by parsing its TEXT: the
         frontend (``website/src/pages/chat/CompactionCard.tsx``,
-        ``parseCompactionNotice``) keys on the exact ``✅ Conversation compacted``
-        lead (colon or period) for the folded card and on a ``❌`` lead for the
-        error notice, and the row is tagged ``kind="compaction"`` so the registry
+        ``parseCompactionNotice``) keys on the ``Conversation compacted`` lead
+        (colon or period, with or without the older U+2705) for the folded card
+        and on an ``Error:`` (or older U+274C) lead for the error notice, and the row is tagged ``kind="compaction"`` so the registry
         can claim it. Nothing else pins the writer side, so a wording change here
         would silently unfold a multi-KB summary back into a plain notice. This
         test is that pin — change both sides together."""
@@ -178,11 +182,11 @@ class TestBroadcastCompactionResultBackoff:
         with_summary = _broadcast_compaction_result(
             state, slot, self._completed_event("## Goal\nship")
         )
-        assert with_summary == "\u2705 Conversation compacted: ## Goal\nship"
+        assert with_summary == "Conversation compacted: ## Goal\nship"
         without_summary = _broadcast_compaction_result(state, slot, self._completed_event(""))
-        assert without_summary == "\u2705 Conversation compacted."
+        assert without_summary == "Conversation compacted."
         failed = _broadcast_compaction_result(state, slot, self._failed_event("too large"))
-        assert failed is not None and failed.startswith("\u274c Compaction failed: ")
+        assert failed is not None and failed.startswith("Error: Compaction failed: ")
 
         tagged = [m for m in slot.messages if m.get("role") == "assistant"]
         assert tagged and all((m.get("meta") or {}).get("kind") == "compaction" for m in tagged)
@@ -193,21 +197,29 @@ class TestBroadcastCompactionResultBackoff:
         (``STATUS_LEAD_RE`` in ``CompactionCard.tsx``: 🔄 U+1F504, ♻ U+267B,
         ⏳ U+23F3) and one ⚠-led failure it routes to the error surface. A glyph
         swap here (⏳ U+23F3 vs ⌛ U+231B was a real review-round slip) would
-        leave a raw emoji beside the card's icon with nothing red on this side."""
+        leave a raw emoji beside the card's icon with nothing red on this side.
+
+        The RSS hold notice leads with ⚠️ U+26A0 U+FE0F, which ``NoticeCard.tsx``'s
+        ``LEAD_EMOJI_RE`` strips into its warn tone. No compaction wording follows
+        it, so ``FAILED_LEAD_RE`` leaves it a notice."""
         from kiro_crew.dashboard import state as st
+        from kiro_crew.dashboard.state_parts.session_events import rss_hold_notice
+        from kiro_crew.session_rss_rebound import RssHold
 
         assert st._AUTO_COMPACT_NOTICE.startswith("\U0001f504 ")
         assert st._SESSION_RECYCLED_NOTICE.startswith("\u267b\ufe0f ")
         assert st.stuck_turn_notice(120).startswith("\u23f3 ")
         assert st._AUTO_COMPACT_FAILED_NOTICE.startswith("\u26a0 Auto-compact failed")
+        hold = RssHold(rss_mb=2100, ceiling_mb=1536, limit_mb=4200, recycles=3)
+        assert rss_hold_notice(hold).startswith("\u26a0\ufe0f The watchdog stopped recycling")
 
 
 class TestRunChatCompactDeferredWait:
-    """The deferred-compaction wait at the end of _run_chat is a kiro-cli-only
-    protocol step. claude-agent-acp performs /compact synchronously inside
-    session/prompt and never emits ``_kiro.dev/compaction/status``, so the
-    handler must skip ``wait_for_compaction`` for that backend or it sits
-    blocked for 30 minutes and finally surfaces "Compaction timed out."
+    """The deferred-compaction wait in ``_turn_compact_command`` (slash_commands) is a
+    kiro-cli-only protocol step. claude-agent-acp performs /compact synchronously inside
+    session/prompt and never emits ``_kiro.dev/compaction/status``, so the handler must
+    skip ``wait_for_compaction`` for that backend or it sits blocked for 30 minutes and
+    finally surfaces "Compaction timed out."
     """
 
     @staticmethod
@@ -244,7 +256,8 @@ class TestRunChatCompactDeferredWait:
         immediately and never call ``wait_for_compaction``."""
         from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
 
-        events = [LLMEvent(kind=EVENT_COMPLETE)]
+        # The harness's own end boundary is what an inline compaction is judged on.
+        events = [LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)]
 
         state = self._make_state_for_run_chat(tmp_path, monkeypatch)
         slot = state.get_or_create_slot("s1")
@@ -252,8 +265,8 @@ class TestRunChatCompactDeferredWait:
         client = self._make_mock_client(events)
         # The claude backend finishes compaction inside the prompt turn, so the
         # double carries that backend's capability record. Set on the client, not
-        # patched at module scope: ``capabilities_of`` serves three call sites in
-        # ``_run_chat`` and patching it would answer for all three.
+        # patched at module scope: ``capabilities_of`` serves several call sites in the turn
+        # (``_on_complete``, ``_turn_compact_command``), and patching it would answer for all.
         client.capabilities = capabilities_for(ACP_BACKEND_CLAUDE)
         state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
 
@@ -343,13 +356,14 @@ class TestRunChatCompactDeferredWait:
                 LLMEvent(kind=EVENT_COMPLETE),
             ]
         )
-        state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+        state.sessions = real_sessions(client)
 
         from kiro_crew.dashboard.chat import _run_chat
 
         await _run_chat(state, slot, "continue after provider compaction")
 
-        state.sessions.mark_needs_reinjection.assert_called_once_with("dashboard:s1")
+        assert state.sessions.consume_needs_reinjection("dashboard:s1") is True
+        assert state.sessions.consume_needs_reinjection("dashboard:s1") is False
 
     @pytest.mark.asyncio
     async def test_kiro_backend_broadcasts_real_post_compaction_usage(self, tmp_path, monkeypatch):
@@ -476,6 +490,52 @@ class TestRunChatCompactDeferredWait:
         assert notices[0]["content"].startswith("Nothing to compact yet")
         assert not any("timed out" in m.get("content", "") for m in slot.messages)
 
+    @pytest.mark.asyncio
+    async def test_fresh_session_compact_returns_without_waiting(self, tmp_path, monkeypatch):
+        """A /compact as the first message of a brand-new chat ends now.
+
+        No ordinary prompt has reached the fresh provider session, so its
+        first-turn history debt is still armed and it holds no conversation:
+        kiro-cli answers "Conversation too short to compact." with ``end_turn``
+        and never sends a compaction status. Waiting for one strands the chat
+        for the whole compaction timeout and then reports a timeout. The debt
+        must stay armed for the next ordinary prompt, and no reinjection is
+        armed because nothing was compacted.
+        """
+        from kiro_crew.dashboard.chat_turn.recovery import COMPACT_FRESH_SESSION_NOTICE
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+        state = self._make_state_for_run_chat(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        client = self._make_mock_client(
+            [
+                LLMEvent(kind=EVENT_TEXT_CHUNK, text="Conversation too short to compact.\n"),
+                LLMEvent(kind=EVENT_COMPLETE),
+            ]
+        )
+        client.capabilities = capabilities_for(ACP_BACKEND_KIRO)
+        state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+        state.sessions.provider_switch_replay_pending = MagicMock(return_value=False)
+        state.sessions.first_turn_history_owed_pending = MagicMock(return_value=True)
+        state.sessions.consume_first_turn_history_owed = MagicMock(return_value=True)
+
+        from kiro_crew.dashboard.chat import _run_chat
+
+        await _run_chat(state, slot, "/compact")
+
+        client.wait_for_compaction.assert_not_called()
+        state.sessions.mark_needs_reinjection.assert_not_called()
+        state.sessions.consume_first_turn_history_owed.assert_not_called()
+        compacting_frames = [
+            c
+            for c in state.broadcast_ws.call_args_list
+            if c.args and c.args[0] == "chat_message" and c.args[1].get("role") == "compacting"
+        ]
+        assert compacting_frames == []
+        notices = [m for m in slot.messages if m.get("meta", {}).get("kind") == "compaction"]
+        assert [n["content"] for n in notices] == [COMPACT_FRESH_SESSION_NOTICE]
+        assert not any("timed out" in m.get("content", "") for m in slot.messages)
+
     @staticmethod
     def _compaction_notice(slot) -> str:
         """The text of the compaction notice appended to the transcript."""
@@ -524,7 +584,7 @@ class TestRunChatCompactDeferredWait:
             tmp_path, monkeypatch, "context too large to summarize"
         )
         assert self._compaction_notice(slot) == (
-            "❌ Compaction failed: context too large to summarize"
+            "Error: Compaction failed: context too large to summarize"
         )
 
     @pytest.mark.asyncio
@@ -533,7 +593,7 @@ class TestRunChatCompactDeferredWait:
     ):
         """No reason means no dangling colon — the old wording stands."""
         slot = await self._run_failed_compaction(tmp_path, monkeypatch, None)
-        assert self._compaction_notice(slot) == "❌ Compaction failed."
+        assert self._compaction_notice(slot) == "Error: Compaction failed."
 
     @pytest.mark.asyncio
     async def test_failed_compaction_blank_reason_keeps_the_bare_notice(
@@ -541,7 +601,7 @@ class TestRunChatCompactDeferredWait:
     ):
         """A whitespace-only reason is treated as absent, not printed."""
         slot = await self._run_failed_compaction(tmp_path, monkeypatch, "   ")
-        assert self._compaction_notice(slot) == "❌ Compaction failed."
+        assert self._compaction_notice(slot) == "Error: Compaction failed."
 
     @pytest.mark.asyncio
     async def test_failed_compaction_reason_is_redacted(self, tmp_path, monkeypatch):
@@ -550,11 +610,12 @@ class TestRunChatCompactDeferredWait:
         Same redact pair as the sibling `completed` branch, which already treats
         the provider's text as untrusted.
         """
+        secret = github_classic(seed=13)
         slot = await self._run_failed_compaction(
-            tmp_path, monkeypatch, "auth failed for AKIAIOSFODNN7EXAMPLE key"
+            tmp_path, monkeypatch, f"auth failed for {secret} key"
         )
         notice = self._compaction_notice(slot)
-        assert "AKIAIOSFODNN7EXAMPLE" not in notice
+        assert secret not in notice
         assert "Compaction failed:" in notice
 
     @pytest.mark.asyncio

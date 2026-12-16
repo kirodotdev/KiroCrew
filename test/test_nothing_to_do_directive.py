@@ -42,6 +42,7 @@ from kiro_crew.dashboard.chat_utils import EMPTY_TURN_NOTICE_KIND
 from kiro_crew.mcp_tools import control
 from kiro_crew.messaging import TransportCapabilities, TurnDriver
 from kiro_crew.messaging.renderer import Renderer
+from kiro_crew.testing.wait import await_until
 from kiro_crew.validation import MAX_SHORT_STRING
 
 pytestmark = pytest.mark.xdist_group("nothing_to_do_directive")
@@ -56,13 +57,29 @@ class TestNothingToDoTool:
         assert "nothing_to_do" in control.HANDLERS
         assert any(t["name"] == "nothing_to_do" for t in control.schemas())
 
+    def test_the_tool_text_names_who_reads_the_note_and_its_language(self):
+        """The dashboard shows the note in the chat's steps pane and a linked thread
+        may post it, so the text the agent receives names those readers and asks
+        for the reply language."""
+        from kiro_crew import mcp_core
+
+        tool = next(t for t in mcp_core._list_tools() if t["name"] == "nothing_to_do")
+        text = tool["description"]
+        assert "The user can see the optional note in the chat's steps pane" in text
+        assert "not as a chat reply" in text
+        assert "a linked thread may post it" in text
+        assert "Write it in your reply language" in text
+        assert "not a message to them" not in text
+        note = tool["inputSchema"]["properties"]["note"]["description"]
+        assert "transcript step only" not in note
+
     def test_returns_a_decodable_marker_with_the_note(self):
         out = control.nothing_to_do("nothing_to_do", {"note": "patrol: no new activity"})
         assert session_directive.decode(out, "nothing_to_do") == {"note": "patrol: no new activity"}
         # The human line tells the model the turn is OVER, and says the quiet
         # step is the consumer's to record — never that it already happened.
         human = session_directive.strip_marker(out)
-        assert "Write nothing and call nothing" in human
+        assert f"Reply with exactly {session_directive.QUIET_END_TOKEN} and nothing else" in human
         assert "requested" in human.lower()
 
     def test_no_note_encodes_an_empty_payload(self):
@@ -85,6 +102,42 @@ class TestNothingToDoTool:
         """The runner's dropped-effect row names what did not happen for EVERY
         directive, the new one included, or it falls to the generic fallback."""
         assert set(_DIRECTIVE_NOT_APPLIED_OUTCOMES) == set(session_directive.DIRECTIVE_TOOLS)
+
+
+class TestQuietEndAfterText:
+    """The result tells the model its text was shown only when the gateway says
+    the running turn already streamed reply text."""
+
+    @staticmethod
+    def _call(monkeypatch, reply):
+        from kiro_crew import mcp_core
+
+        def _post(path, body=None, **_kw):
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        monkeypatch.setattr(mcp_core, "current_call_name", lambda: "nothing_to_do")
+        monkeypatch.setattr(mcp_core, "current_call_raw_args", lambda: {"note": "n"})
+        monkeypatch.setattr(mcp_core, "_post", _post)
+        return control.nothing_to_do("nothing_to_do", {"note": "n"})
+
+    def test_a_turn_that_wrote_text_gets_the_reminder_and_keeps_its_marker(self, monkeypatch):
+        from kiro_crew.mcp_tools.control_parts.directive import QUIET_END_AFTER_TEXT_REMINDER
+
+        plain = self._call(monkeypatch, {"ok": True, "turn_wrote_text": False})
+        out = self._call(monkeypatch, {"ok": True, "turn_wrote_text": True})
+        assert QUIET_END_AFTER_TEXT_REMINDER not in plain
+        assert session_directive.strip_marker(out).endswith(QUIET_END_AFTER_TEXT_REMINDER)
+        assert session_directive.decode(out, "nothing_to_do") == {"note": "n"}
+        assert session_directive.is_vouched(out)
+
+    @pytest.mark.parametrize(
+        "reply", [{"ok": True}, {"error": "x"}, {"turn_wrote_text": "yes"}, OSError("down")]
+    )
+    def test_no_text_or_no_answer_leaves_the_result_unchanged(self, monkeypatch, reply):
+        plain = self._call(monkeypatch, {"ok": True, "turn_wrote_text": False})
+        assert self._call(monkeypatch, reply) == plain
 
 
 # ── the frontend mirror ──────────────────────────────────────────────────────
@@ -553,7 +606,89 @@ async def _drive_turn(state, slot, events, monkeypatch, *, self_wake: bool = Tru
     return queue_calls
 
 
+def _crewmate_worker(state, key: str):
+    """A worker slot *key* created by a busy crewmate thread, so a report it
+    records stays pending where the test can read it."""
+    from kiro_crew import members as members_mod
+
+    mate = state.get_or_create_slot("chat-mate-thread")
+    mate.mode = members_mod.DM_SLOT_MODE
+    mate.agent = "atlas"
+    mate._turn_admission_reserved = True
+    worker = state.get_or_create_slot(key)
+    worker._titled = True
+    worker._created_by = mate.key
+    worker._lineage_minted = True
+    return mate, worker
+
+
+async def _pending_reports(state, mate) -> dict:
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    for task in list(getattr(state, "_mate_wake_tasks", {}).values()):
+        await await_until(task)
+    return dict(wakes._pending(state).get(mate.key) or {})
+
+
 class TestDashboardRunnerHonoursTheSignal:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("self_wake", [True, False])
+    async def test_a_crewmate_s_worker_reports_only_a_turn_that_did_not_end_quietly(
+        self, tmp_path, monkeypatch, self_wake
+    ):
+        """A worker's applied quiet end records no report for its crewmate; the
+        quiet end refused on a person's turn still reports."""
+        state = _stub_state(tmp_path)
+        mate, worker = _crewmate_worker(state, "worker-quiet-end")
+        await _drive_turn(state, worker, _quiet_turn_events(), monkeypatch, self_wake=self_wake)
+        reports = await _pending_reports(state, mate)
+        if self_wake:
+            assert reports == {}, "a quiet worker end recorded a report"
+        else:
+            assert list(reports) == [worker.key]
+
+    @pytest.mark.asyncio
+    async def test_a_worker_that_wrote_text_before_its_quiet_end_still_reports(
+        self, tmp_path, monkeypatch
+    ):
+        """The tool call flushes the text out of the reply, so the report is
+        decided by what the turn wrote, not by the reply left at its end."""
+        from kiro_crew.dashboard.state_parts.transcript_rows import is_quiet_end_row
+
+        state = _stub_state(tmp_path)
+        mate, worker = _crewmate_worker(state, "worker-text-then-quiet-end")
+        events = [
+            AcpEvent(kind=EVENT_TEXT_CHUNK, text="CI went red on #12, opened a fix PR."),
+            *_quiet_turn_events(),
+        ]
+        await _drive_turn(state, worker, events, monkeypatch)
+        assert any(is_quiet_end_row(m) for m in worker.messages), "the quiet end was not applied"
+        assert list(await _pending_reports(state, mate)) == [worker.key]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("text", "wrote"), [("Nothing to do.", True), ("  \n", False)])
+    async def test_the_slot_says_whether_the_running_turn_wrote_text(
+        self, tmp_path, monkeypatch, text, wrote
+    ):
+        """What ``POST /api/session-directive`` reads while the tool runs: set by
+        visible reply text, not by whitespace, and cleared when the turn ends."""
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("wrote-text")
+        slot._titled = True
+        slot._turn_wrote_text = True  # left over from an earlier turn
+        seen: list[bool] = []
+
+        def _events():
+            seen.append(slot._turn_wrote_text)
+            yield AcpEvent(kind=EVENT_TEXT_CHUNK, text=text)
+            yield _core_call("nothing_to_do")
+            seen.append(slot._turn_wrote_text)
+            yield from _quiet_turn_events()[1:]
+
+        await _drive_turn(state, slot, _events(), monkeypatch)
+        assert seen == [False, wrote]
+        assert slot._turn_wrote_text is False
+
     @pytest.mark.asyncio
     async def test_quiet_end_skips_the_empty_response_ladder(self, tmp_path, monkeypatch):
         """The acceptance: a tool-only turn that ends on
@@ -695,6 +830,35 @@ class TestDashboardRunnerHonoursTheSignal:
         assert is_turn_interrupted(slot.messages) is True
 
     @pytest.mark.asyncio
+    async def test_a_refused_quiet_end_s_recovery_asks_for_a_text_reply(
+        self, tmp_path, monkeypatch
+    ):
+        """The continuation after a refused quiet end says why the turn looks
+        unanswered. The generic body only says "answer now", and a model read it
+        as licence to call the refused ``nothing_to_do`` again, so the recovery
+        turn ended silent too and the slot settled as interrupted."""
+        from kiro_crew.dashboard.chat_utils import (
+            _ACTIVITY_NO_REPLY_CONTINUE_MSG,
+            _QUIET_END_REFUSED_CONTINUE_MSG,
+        )
+
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("person-turn-recovery")
+        slot._titled = True
+        events = [
+            _core_call("nothing_to_do", "tc-quiet"),
+            _result(
+                session_directive.encode("nothing_to_do", {}, "Quiet end requested."), "tc-quiet"
+            ),
+            AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+        ]
+        queue_calls = await _drive_turn(state, slot, events, monkeypatch, self_wake=False)
+        bodies = [args[1] for args, _kwargs in queue_calls if len(args) > 1]
+        assert bodies == [_QUIET_END_REFUSED_CONTINUE_MSG], bodies
+        assert _ACTIVITY_NO_REPLY_CONTINUE_MSG not in bodies
+        assert "Do NOT call nothing_to_do again" in _QUIET_END_REFUSED_CONTINUE_MSG
+
+    @pytest.mark.asyncio
     async def test_a_bare_tool_stop_still_gets_recovery(self, tmp_path, monkeypatch):
         """Counterfactual for the test above: the same turn WITHOUT the directive
         is a turn-end contract violation and keeps today's recovery — which is
@@ -720,6 +884,10 @@ class TestDashboardRunnerHonoursTheSignal:
         queue_calls = await _drive_turn(state, slot, events, monkeypatch)
         assert queue_calls, "the bare tool stop was not recovered"
         assert slot._empty_response_retries > 0
+        from kiro_crew.dashboard.chat_utils import _ACTIVITY_NO_REPLY_CONTINUE_MSG
+
+        # No quiet end was refused, so the continuation keeps the generic body.
+        assert [args[1] for args, _kwargs in queue_calls] == [_ACTIVITY_NO_REPLY_CONTINUE_MSG]
         # Every recovery card the ladder writes is tagged, so the Crewmate chat
         # can drop it by the tag rather than by matching its words.
         notices = [m for m in slot.messages if m.get("role") == "notice"]
@@ -886,6 +1054,99 @@ class TestDashboardRunnerHonoursTheSignal:
             assert violations == []
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("echo", ["before_reply", "at_terminal", "none"])
+    async def test_a_reply_to_a_steer_keeps_its_text_and_tool_rows_in_order(
+        self, tmp_path, monkeypatch, echo
+    ):
+        """Text, a tool call, then more text after a quiet end, with a person's
+        steer pending: the transcript keeps the model's order in every echo order
+        (kiro-cli echoes before the reply, codex only at the terminal). Text written
+        before a tool call is the model's work, so it goes out with that call even
+        when the echo never comes; only the text after the last tool call is then
+        dropped, as a held placeholder is."""
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("steer-order-" + echo)
+        slot._titled = True
+        steer = "are you still there?"
+        admit = object()
+        consumed = AcpEvent(kind=EVENT_STEER_CONSUMED, text=steer)
+        events = [
+            _core_call("nothing_to_do", "tc-quiet"),
+            _result(
+                session_directive.encode("nothing_to_do", {}, "Quiet end requested."), "tc-quiet"
+            ),
+            admit,
+            *([consumed] if echo == "before_reply" else []),
+            AcpEvent(kind=EVENT_TEXT_CHUNK, text="Let me look."),
+            _core_call("read", "tc-read"),
+            _result("file body", "tc-read"),
+            AcpEvent(kind=EVENT_TEXT_CHUNK, text="Found it."),
+            *([consumed] if echo == "at_terminal" else []),
+            AcpEvent(
+                kind=EVENT_COMPLETE, stop_reason="cancelled" if echo == "none" else "end_turn"
+            ),
+        ]
+
+        def _stream():
+            for ev in events:
+                if ev is admit:
+                    slot._pending_steers.append(steer)
+                    continue
+                yield ev
+
+        await _drive_turn(state, slot, _stream(), monkeypatch)
+        rows = [
+            (m["role"], m["content"])
+            for m in slot.messages
+            if m.get("role") in ("assistant", "tool")
+        ]
+        reply = [("assistant", "Let me look."), ("tool", "Tool: read"), ("assistant", "Found it.")]
+        assert rows == [
+            ("tool", "Tool: nothing_to_do"),
+            *reply[: 2 if echo == "none" else 3],
+        ], slot.messages
+
+    @pytest.mark.asyncio
+    async def test_text_held_for_a_requeued_steer_is_dropped(self, tmp_path, monkeypatch, caplog):
+        """A person steered into a quiet-ended turn, the model wrote the filler,
+        and the turn ended cancelled with no consumption echo. The steer is
+        requeued and answered by its own turn, so the filler held for it is no
+        answer: not streamed, not saved as an assistant row, only counted."""
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("steer-requeued")
+        slot._titled = True
+        steer = "are you still there?"
+        admit = object()
+        events = [
+            _core_call("nothing_to_do", "tc-quiet"),
+            _result(
+                session_directive.encode("nothing_to_do", {}, "Quiet end requested."), "tc-quiet"
+            ),
+            admit,
+            AcpEvent(kind=EVENT_TEXT_CHUNK, text="(No assistant response was recorded.)"),
+            AcpEvent(kind=EVENT_COMPLETE, stop_reason="cancelled"),
+        ]
+
+        def _stream():
+            for ev in events:
+                if ev is admit:
+                    slot._pending_steers.append(steer)
+                    continue
+                yield ev
+
+        with caplog.at_level("WARNING", logger="kiro_crew.dashboard.chat_runner"):
+            queue_calls = await _drive_turn(state, slot, _stream(), monkeypatch)
+        assert [m for m in slot.messages if m.get("role") == "assistant"] == [], slot.messages
+        assert not any("No assistant response" in str(m.get("content", "")) for m in slot.messages)
+        assert not any(
+            c.args and c.args[0] == "chat_chunk" for c in state.broadcast_ws.call_args_list
+        )
+        assert slot._pending_steers == []
+        assert any(steer in args for args, _kwargs in queue_calls), queue_calls
+        violations = [r for r in caplog.records if "Turn-end contract violation" in r.getMessage()]
+        assert len(violations) == 1 and "1 model event(s)" in violations[0].getMessage()
+
+    @pytest.mark.asyncio
     async def test_a_compacted_quiet_end_queues_no_continuation(self, tmp_path, monkeypatch):
         """An automatic compaction completed mid-turn, then the turn ended on
         ``nothing_to_do`` and the model echoed the filler. The dropped text
@@ -918,7 +1179,7 @@ class TestDashboardRunnerHonoursTheSignal:
         assert recovery == [], recovery
         # The compaction notice is the only assistant row; the filler is gone.
         assistant = [m["content"] for m in slot.messages if m.get("role") == "assistant"]
-        assert all(c.startswith("✅ Conversation compacted") for c in assistant), assistant
+        assert all(c.startswith("Conversation compacted") for c in assistant), assistant
         assert not any("No assistant response" in c for c in assistant)
 
 
@@ -1018,6 +1279,20 @@ class TestQuietEndWithoutABackendToolName:
         assert is_turn_interrupted(slot.messages) is False
         assert _is_interrupted(slot) is False
         assert slot.to_dict().get("interrupted") is not True
+
+    @pytest.mark.asyncio
+    async def test_a_kas_worker_quiet_end_records_no_report(self, tmp_path, monkeypatch):
+        state = _stub_state(tmp_path)
+        mate, worker = _crewmate_worker(state, "kas-worker-quiet-end")
+        events = [
+            _kas_call("nothing_to_do", "tc-quiet"),
+            _result("Quiet end requested for this turn.", "tc-quiet"),
+            AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+        ]
+        await _drive_turn(
+            state, worker, _parked_kas_stream(worker, "nothing_to_do", events), monkeypatch
+        )
+        assert await _pending_reports(state, mate) == {}
 
     @pytest.mark.asyncio
     async def test_a_kas_turn_that_died_after_a_tool_is_still_interrupted(

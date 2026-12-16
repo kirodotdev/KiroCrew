@@ -17,7 +17,6 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import json
-import time
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest import mock
@@ -26,6 +25,8 @@ import pytest
 
 from kiro_crew.apps.builtins.aws_control.backend import library
 from kiro_crew.deploy.engine import AWSError
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 
 ACCOUNT = "123456789012"
 
@@ -125,7 +126,8 @@ class TestListPushable:
         )
         newer = NS(
             slug="fresh",
-            name="key=AKIAIOSFODNN7EXAMPLEKEYX secret",
+            # A 40-char AWS secret; an AWS key ID is kept visible, so it cannot stand in.
+            name=f"aws_secret_access_key={SAMPLE_AWS_SECRET} secret",
             kind="markdown",
             version=1,
             updated_at="2026-06-01T00:00:00Z",
@@ -139,7 +141,7 @@ class TestListPushable:
         # Newest updatedAt sorts first.
         assert [r["slug"] for r in rows] == ["fresh", "pushed"]
         # The credential-shaped fragment in the name is redacted away.
-        assert "AKIAIOSFODNN7EXAMPLEKEYX" not in rows[0]["name"]
+        assert SAMPLE_AWS_SECRET not in rows[0]["name"]
         # An un-pushed artifact carries null push-state; the pushed one carries
         # the ledger's version.
         assert rows[0]["pushedVersion"] is None
@@ -341,15 +343,17 @@ class TestPushArtifact:
             content="plain body",
         )
         marks: dict[str, dt.datetime] = {}
+        clock = ManualClock()
+        clock.install(monkeypatch, library, time=False, datetime=True)
 
         def _slow_upload(*_a, **_kw):
-            # Sleep FIRST, then mark: the mark has to land in a LATER second than
+            # Advance FIRST, then mark: the mark has to land in a LATER second than
             # the sidecar's pre-upload stamp, or second-flooring makes the two
             # indistinguishable and this test stops discriminating between them.
             # A listing taken at the mark is AFTER the push began and BEFORE the
             # record exists -- the window the pre-upload stamp got wrong.
-            time.sleep(1.1)
-            marks.setdefault("mid_upload", dt.datetime.now(dt.timezone.utc))
+            clock.advance(1.1)
+            marks.setdefault("mid_upload", clock.now(dt.timezone.utc))
 
         with (
             mock.patch.object(library, "get_default_store") as store,
@@ -751,6 +755,8 @@ class TestLibraryRemove:
         # that really are in the bucket. Popping it would leave objects with no
         # record and report a removal that did not fully happen.
         path = _ledger_at(monkeypatch, tmp_path)
+        clock = ManualClock()
+        clock.install(monkeypatch, library, time=False, datetime=True)
 
         def _sweep(*_a, **_kw):
             # Stands in for the other gateway's push landing past the sweep's
@@ -764,7 +770,7 @@ class TestLibraryRemove:
                         ACCOUNT: {
                             "doc": {
                                 "version": 9,
-                                "pushedAt": dt.datetime.now(dt.timezone.utc).isoformat(
+                                "pushedAt": clock.now(dt.timezone.utc).isoformat(
                                     timespec="seconds"
                                 ),
                             }
@@ -773,7 +779,7 @@ class TestLibraryRemove:
                 ),
                 encoding="utf-8",
             )
-            time.sleep(1.1)
+            clock.advance(1.1)
             return 1
 
         with (

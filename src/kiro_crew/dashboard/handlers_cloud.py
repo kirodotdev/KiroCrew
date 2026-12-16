@@ -8,7 +8,8 @@ Like the instances control plane, every route is **owner-only, never reachable
 via Slack**, and emits a SEL audit event. Provisioning is a deliberate
 **human/installer action** (the owner clicking Launch is the consent), which is
 exactly the caller ``cloud.aws.assert_human_action`` permits — the gateway
-process carries no ``KIROCREW_SESSION_KEY``, so the destructive verbs
+process carries none of the agent markers ``cloud.aws._in_agent_session``
+reads, so the destructive verbs
 (stop/start/destroy) are allowed here but blocked from any agent subprocess.
 
 POSIX-only: the deploy engine shells to ``bash``/``aws``; Windows returns 400.
@@ -23,7 +24,9 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
+import json
 import logging
+import shlex
 import sys
 import threading
 import time
@@ -31,24 +34,41 @@ from typing import TYPE_CHECKING, Mapping, Optional
 
 from aiohttp import web
 
+from kiro_crew import github_runner
 from kiro_crew.cloud import connect as connect_mod
 from kiro_crew.cloud import ec2, iam
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.cloud import login as login_mod
+from kiro_crew.cloud import sizes
 from kiro_crew.cloud import source as source_mod
 from kiro_crew.cloud import ssm
-from kiro_crew.cloud.aws import AWSError, CloudActionDenied
+from kiro_crew.cloud.aws import AWSError, CloudActionDenied, service_error_code
 from kiro_crew.cloud.launch_engine import RealLaunchEngine
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError, target_from_whoami
+from kiro_crew.dashboard.cloud_launch_controls import (
+    _cancels,
+    _register_cancel,
+    _register_skip,
+    _release_cancel,
+    _release_skip,
+)
 from kiro_crew.dashboard.handlers._shared import _owner_denial_response
 from kiro_crew.dashboard.handlers.sessions import fetch_local_identity
 from kiro_crew.dashboard.handlers.source_providers import (
     is_owner_dashboard_request,
 )
+from kiro_crew.dashboard.handlers_cloud_paused import mark_cloud_stopped
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform.defaults import RecipientMoved
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
-from kiro_crew.sandbox import SandboxCeilingUnsealable
+from kiro_crew.platform.provisioner_listing import offered_provisioners
+from kiro_crew.sandbox import (
+    REMEDY_APPARMOR_USERNS,
+    REMEDY_USERNS_CAP_ZERO,
+    SandboxCeilingUnsealable,
+    SandboxUnavailableError,
+    _bundled_cli_invocation,
+)
 from kiro_crew.sel import sel
 from kiro_crew.validation import ValidationError
 
@@ -129,6 +149,43 @@ def _guard(
     return None
 
 
+#: Lanes whose cloud routes are the machine owner's alone, as their own routes are: a
+#: Shared Crew teammate who passes the owner gate above is refused (403 ``owner_only``).
+#: The built-in EC2 lane is not listed and keeps the owner gate alone.
+_HOST_OWNER_ONLY_LANES = ("kiro_managed_env",)
+
+
+def _lane_hidden_from(request: web.Request, provider_id: str) -> bool:
+    """Is *provider_id* a host-owner-only lane this caller reached only as a teammate?"""
+    if provider_id not in _HOST_OWNER_ONLY_LANES:
+        return False
+    from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
+
+    return teammate_passes_owner_gate(request)
+
+
+def _already_running(request: web.Request, active: lj.LaunchJob, message: str) -> web.Response:
+    """409 for a running job; the job itself is left out when the caller may not read it."""
+    if _lane_hidden_from(request, active.provider_id):
+        return web.json_response({"error": message, "code": "launch_already_running"}, status=409)
+    return web.json_response(
+        {"error": message, "code": "launch_already_running", "job": active.to_dict()},
+        status=409,
+    )
+
+
+def _lane_owner_refusal(
+    request: web.Request, provider_id: str, operation: str
+) -> Optional[web.Response]:
+    """A refusal for a teammate on a host-owner-only lane, or None."""
+    if not _lane_hidden_from(request, provider_id):
+        return None
+    _audit(operation, "denied", error=f"teammate on lane {provider_id}")
+    return web.json_response(
+        {"error": "Only this Crew's owner can do this.", "code": "owner_only"}, status=403
+    )
+
+
 def _store(state: "DashboardState") -> lj.LaunchJobStore:
     """The store object only — constructing it touches no disk."""
     store = getattr(state, "cloud_launch_store", None)
@@ -143,37 +200,59 @@ async def _astore(state: "DashboardState") -> lj.LaunchJobStore:
 
     The reap globs the job dir and rewrites what it finds, so it must not run on
     the event loop — the first cloud request after a restart would otherwise
-    stall every other request and the heartbeat behind it. The flag is set before
-    awaiting so a burst of concurrent requests triggers exactly one reap.
+    stall every other request and the heartbeat behind it. Every request that
+    arrives before it ends waits on ``_reap_lock``, so exactly one reap runs and
+    none reads a job it is about to rewrite.
+
+    A launch the restart stopped mid-setup is resumed first when its engine can
+    (:func:`_resume_launch`); the worker owns it, so the reap leaves it alone.
     """
     store = _store(state)
-    if not getattr(state, "cloud_launch_reaped", False):
-        state.cloud_launch_reaped = True
-        try:
-            await _in_executor(store.reap_orphans)
-        except OSError as e:  # a read-only or missing store must not break the route
-            logger.warning("Could not reap orphaned launch jobs: %s", e)
+    if getattr(state, "cloud_launch_reaped", False):
+        return store
+    async with _reap_lock(state):
+        if not getattr(state, "cloud_launch_reaped", False):
+            try:
+                for job in await _in_executor(store.interrupted_launches):
+                    await _resume_launch(state, job)
+                await _in_executor(store.reap_orphans)
+            except OSError as e:  # a read-only or missing store must not break the route
+                logger.warning("Could not reap orphaned launch jobs: %s", e)
+            finally:
+                state.cloud_launch_reaped = True
     return store
 
 
-def _provisioners() -> list:
-    """The deployment's provisioners, from the CPP ``remote_provisioners`` seam.
+def _reap_lock(state: "DashboardState") -> LoopBoundLock:
+    """Held across the first request's resume and reap; see :func:`_astore`.
 
-    ``safe_context_call`` fallback is the built-in descriptor alone: a degraded
-    seam read keeps today's AWS tab working rather than emptying it, which is
-    the fail-safe direction for a listing (nothing here mints or bills). Rows
-    with a blank id or kind are dropped, never shadowed. Synchronous; called via
-    ``_in_executor`` from a handler because context resolution can touch disk.
+    Not ``_launch_lock``: create and sign-in restart call ``_astore`` holding that
+    one, and it is not re-entrant.
     """
-    from kiro_crew.platform.context import current_context, safe_context_call
-    from kiro_crew.platform.defaults import BUILTIN_REMOTE_PROVISIONER
+    lock = getattr(state, "cloud_launch_reap_lock", None)
+    if lock is None:
+        lock = LoopBoundLock()
+        state.cloud_launch_reap_lock = lock
+    return lock
 
-    rows = safe_context_call(
-        lambda: list(current_context().remote_provisioners.provisioners()),
-        fallback_factory=lambda: [BUILTIN_REMOTE_PROVISIONER],
-        log_message="remote_provisioners.provisioners degraded; offering the built-in lane only",
-    )
-    return [r for r in rows if getattr(r, "id", "") and getattr(r, "kind", "")]
+
+async def _resume_launch(state: "DashboardState", job: lj.LaunchJob) -> None:
+    """Drive *job* again when its lane's engine has ``resume_provision``.
+
+    A lane without one, or any fault resolving it, leaves the job to the reap,
+    which fails it as before.
+    """
+    try:
+        engine = await _in_executor(functools.partial(_engine, state, job.provider_id))
+        if getattr(engine, "resume_provision", None) is not None:
+            _start_worker(state, job, engine)
+    except Exception:  # noqa: BLE001 - one lane's fault must not stop the reap
+        logger.warning("Could not resume launch job %s; reaping it", job.id, exc_info=True)
+
+
+def _provisioners() -> list:
+    """The deployment's provisioners; see :func:`offered_provisioners`."""
+    return offered_provisioners()
 
 
 def _provisioner_dict(p) -> dict:
@@ -319,42 +398,6 @@ def _launch_lock(state: "DashboardState") -> LoopBoundLock:
     return lock
 
 
-def _cancels(state: "DashboardState") -> dict:
-    cancels = getattr(state, "cloud_launch_cancels", None)
-    if cancels is None:
-        cancels = {}
-        state.cloud_launch_cancels = cancels
-    return cancels
-
-
-#: Serialises the register/release pair on ``_cancels``. Registration happens on
-#: the event loop and release on a worker thread, so a compare-then-delete
-#: without it could still read one worker's event and delete the next one's.
-_CANCELS_GUARD = threading.Lock()
-
-
-def _register_cancel(state: "DashboardState", job_id: str, cancel: threading.Event) -> None:
-    with _CANCELS_GUARD:
-        _cancels(state)[job_id] = cancel
-
-
-def _release_cancel(state: "DashboardState", job_id: str, cancel: threading.Event) -> None:
-    """Drop the registered event for *job_id* only if it is still *cancel*.
-
-    A worker releases its event AFTER persisting its terminal result -- and the
-    restart route admits a new retry for the same job as soon as the file reads
-    terminal, registering a new event under the same id. An unconditional pop in
-    the finishing worker's ``finally`` therefore raced that registration and could
-    delete the NEW worker's event: a cancel then found nothing to set, wrote
-    CANCELLED, and the new worker overwrote it with its result -- the cancel was
-    silently ignored. Releasing only our own event closes that.
-    """
-    with _CANCELS_GUARD:
-        cancels = _cancels(state)
-        if cancels.get(job_id) is cancel:
-            del cancels[job_id]
-
-
 def _start_worker(
     state: "DashboardState", job: lj.LaunchJob, engine: Optional[lj.LaunchEngine] = None
 ) -> None:
@@ -367,15 +410,18 @@ def _start_worker(
     if engine is None:
         engine = _engine(state, job.provider_id)
     cancel = threading.Event()
+    skip = lj.SigninSkip()
     _register_cancel(state, job.id, cancel)
+    _register_skip(state, job.id, skip)
     # Claim the job for this process, so a later reap_orphans() does not mistake
     # a launch we are actively driving for one abandoned by a restart.
     store.adopt(job.id)
 
     def _run() -> None:
         try:
-            lj.run_launch(job, store, engine, cancel=cancel)
+            lj.run_launch(job, store, engine, cancel=cancel, skip_signin=skip)
         finally:
+            _release_skip(state, job.id, skip)
             _release_cancel(state, job.id, cancel)
 
     if getattr(state, "cloud_launch_sync", False):
@@ -389,7 +435,106 @@ async def _in_executor(func, *args):
     return await asyncio.get_event_loop().run_in_executor(None, func, *args)
 
 
+def _apparmor_fix_command() -> str:
+    """The install guide's fix for an AppArmor userns denial, for this launch.
+
+    ``service install`` attaches its profile to the kirocrew launcher, which an
+    AppImage launch never runs, and an AppImage puts no ``kirocrew`` on the
+    user's PATH. So an AppImage gets its bundled CLI by absolute path and
+    ``sandbox install-profile`` for the AppImage file, quoted for a shell, as the
+    sandbox's own refusal text names them.
+    """
+    from kiro_crew.service.apparmor import default_exec_path
+
+    appimage = default_exec_path()
+    if appimage is None:
+        return "kirocrew service install"
+    cli = _bundled_cli_invocation() or "kirocrew"
+    return f"{cli} sandbox install-profile --path {shlex.quote(appimage)}"
+
+
+def _sandbox_unavailable_response(
+    op: str, exc: SandboxUnavailableError, what: str, *, request_id: str = ""
+) -> web.Response:
+    """The typed 503 for an ``aws`` call the sandbox refused to start.
+
+    Every cloud call runs the CLI through ``cloud.aws.run_aws``, which wraps it
+    with ``wrap_argv``. On a host with no sandbox backend and
+    ``allow_unsandboxed_exec`` unset that raises ``SandboxUnavailableError``
+    before any AWS request is made. The refusal stands, but uncaught it reaches
+    the browser as aiohttp's bare "500 Internal Server Error" page, and the setup
+    tab would blame credentials nobody read.
+    Same shape as deploy-web's profile discovery answer for the same
+    condition (``deploy/handlers.py``): a ``code`` the dashboard keys on, plus
+    the probe ``detail`` and ``remedy`` the exception carries.
+
+    The sentence follows ``exc.kind``: only ``no_backend`` means this host has no
+    sandbox. ``transient`` clears on a retry, and ``foreign_sandbox`` means an
+    outer sandbox confines the gateway while the host's own sandbox is fine. A
+    ``REMEDY_USERNS_CAP_ZERO`` remedy is named first, for any kind: the probe read
+    ``user.max_user_namespaces`` as 0, so no retry clears it. A
+    ``REMEDY_APPARMOR_USERNS`` remedy carries its fix as ``fix_command``, for the
+    setup alert to offer as a command to copy.
+    """
+    logger.warning(
+        "cloud %s: aws call refused by the sandbox (kind=%s, detail=%s); returning 503",
+        op,
+        exc.kind,
+        exc.detail,
+    )
+    _audit(op, "failure", request_id=request_id, error=f"sandbox_unavailable: {exc.detail}")
+    not_sent = "nothing was sent to AWS and your credentials were not checked."
+    fix_command = None
+    if exc.remedy == REMEDY_USERNS_CAP_ZERO:
+        reason = (
+            "user namespaces are disabled on this host (user.max_user_namespaces=0), so "
+            f"the sandbox for the aws command cannot start and {not_sent} Run "
+            "`kirocrew doctor` in a terminal for the fix."
+        )
+    elif exc.kind == "transient":
+        reason = (
+            "the sandbox for the aws command hit a temporary limit, so "
+            f"{not_sent} Try again in a moment."
+        )
+    elif exc.kind == "foreign_sandbox":
+        reason = (
+            "another sandbox already confines this gateway, so it cannot start its "
+            f"own sandbox for the aws command and {not_sent} Start the gateway "
+            "outside that sandbox."
+        )
+    elif exc.remedy == REMEDY_APPARMOR_USERNS:
+        fix_command = _apparmor_fix_command()
+        reason = (
+            "an AppArmor setting on this computer stops the sandbox for the aws "
+            f"command, so {not_sent} Run `{fix_command}` in a terminal (it asks "
+            "for your sudo password), then restart the gateway."
+        )
+    else:
+        reason = (
+            f"this computer has no sandbox for the aws command, so {not_sent} "
+            "Run `kirocrew doctor` in a terminal for the fix."
+        )
+    return web.json_response(
+        {
+            "error": f"{what} could not run: {reason}",
+            "code": "sandbox_unavailable",
+            "kind": exc.kind,
+            "detail": exc.detail,
+            "remedy": exc.remedy,
+            "fix_command": fix_command,
+        },
+        status=503,
+    )
+
+
 # ── read endpoints ───────────────────────────────────────────────────────
+
+
+def _named_components(refusal: ssm.PluginRefusal | None) -> list[dict[str, str]]:
+    """``ssm.refused_components_to_name`` as JSON rows, [] without a refusal."""
+    if refusal is None:
+        return []
+    return [{"path": p, "reason": r} for p, r in ssm.refused_components_to_name(refusal)]
 
 
 async def api_cloud_preflight(request: web.Request) -> web.Response:
@@ -399,12 +544,18 @@ async def api_cloud_preflight(request: web.Request) -> web.Response:
         return denied
     profile = request.query.get("profile", "")
     region = request.query.get("region", "")
-    reach = await _in_executor(iam.reachability_check, profile, region)
+    try:
+        reach = await _in_executor(iam.reachability_check, profile, region)
+    except SandboxUnavailableError as exc:
+        return _sandbox_unavailable_response("preflight", exc, "The AWS check")
     plugin = await _in_executor(ssm.session_manager_plugin_installed)
     # Installed but refused by the provenance check is not "not installed": the
     # install command would reinstall the same refused file. The row then shows the
     # refusal reason and, when one is known, the command that clears it.
     refusal = None if plugin else await _in_executor(ssm.session_manager_plugin_refusal)
+    # Accepted but out of reach of the children that run it by name: the row says
+    # where and why. It stays installed for Launch, which goes ahead as before.
+    left_off = await _in_executor(ssm.session_manager_plugin_left_off) if plugin else None
     # The remedy is resolved server-side: this process knows which OS the check ran
     # on, and the browser does not (a remote gateway can be Linux while the user is
     # on a Mac). Empty when the platform has no one-liner — the UI then shows only
@@ -431,11 +582,22 @@ async def api_cloud_preflight(request: web.Request) -> web.Response:
             "session_manager_plugin_refused_code": refusal.code if refusal else "",
             "session_manager_plugin_refused_owner": refusal.owner if refusal else "",
             "session_manager_plugin_refused_owner_uid": refusal.owner_uid if refusal else None,
+            # Every file and folder the ownership check refuses on the way, each with its
+            # path and the check's own reason; empty when the reason names the only one.
+            "session_manager_plugin_refused_components": _named_components(refusal),
+            "session_manager_plugin_left_off_path": left_off.path if left_off else "",
+            "session_manager_plugin_left_off_folder": left_off.directory if left_off else "",
+            "session_manager_plugin_left_off_reason": left_off.reason if left_off else "",
+            # Under the strict policy the row's step names that policy's rules, not other accounts.
+            "session_manager_plugin_left_off_code": (
+                "strict_policy" if left_off and github_runner.strict_provider_bins() else ""
+            ),
             "aws_cli_refused_path": cli_refusal.path if cli_refusal else "",
             "aws_cli_refused_reason": cli_refusal.reason if cli_refusal else "",
             "aws_cli_refused_code": cli_refusal.code if cli_refusal else "",
             "aws_cli_refused_owner": cli_refusal.owner if cli_refusal else "",
             "aws_cli_refused_owner_uid": cli_refusal.owner_uid if cli_refusal else None,
+            "aws_cli_refused_components": _named_components(cli_refusal),
         }
     )
 
@@ -446,7 +608,30 @@ async def api_cloud_iam_policy(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     _audit("iam_policy", "success")
-    return web.json_response({"policy": iam.policy_json()})
+    body: dict = {"policy": iam.policy_json()}
+    # The edition's host-policy addendum, a second policy to apply beside the
+    # first; absent when the edition adds none. An invalid descriptor is
+    # reported rather than raised, the same refusal a launch would give.
+    # ``host_policies_notice`` is the status line the setup tab shows beside its
+    # copy button, so a dashboard user learns the second policy exists;
+    # ``host_policies_error`` is shown as an error when it cannot be built.
+    try:
+        addendum = iam.host_policy_document()
+    except AWSError as exc:
+        body["host_policies_error"] = str(exc)
+    else:
+        if addendum is not None:
+            body["host_policies"] = json.dumps(addendum, indent=2)
+            body["host_policies_notice"] = _HOST_POLICIES_NOTICE
+    return web.json_response(body)
+
+
+#: Shown beside the copied main policy when the edition attaches host policies.
+_HOST_POLICIES_NOTICE = (
+    "This build also attaches host policies to each instance role, so apply a "
+    "second policy beside this one: run `kirocrew cloud iam-policy --host-policies` "
+    "and attach its output too."
+)
 
 
 async def api_cloud_identity(request: web.Request) -> web.Response:
@@ -531,6 +716,10 @@ async def api_cloud_launch_list(request: web.Request) -> web.Response:
     # grows with history and would stall the whole gateway on the event loop.
     store = await _astore(request.app["state"])
     jobs = await _in_executor(store.list)
+    from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
+
+    if teammate_passes_owner_gate(request):
+        jobs = [j for j in jobs if j.provider_id not in _HOST_OWNER_ONLY_LANES]
     _audit("launch_list", "success")
     return web.json_response({"jobs": [j.to_dict() for j in jobs]})
 
@@ -544,6 +733,8 @@ async def api_cloud_launch_get(request: web.Request) -> web.Response:
     job = await _in_executor(store.get, request.match_info["id"])
     if job is None:
         return web.json_response({"error": "not found", "code": "launch_job_not_found"}, status=404)
+    if (refused := _lane_owner_refusal(request, job.provider_id, "launch_get")) is not None:
+        return refused
     _audit("launch_get", "success", request_id=job.id)
     return web.json_response(job.to_dict())
 
@@ -603,6 +794,8 @@ async def api_cloud_launch_task(request: web.Request) -> web.Response:
     job = await _in_executor(store.get, request.match_info["id"])
     if job is None:
         return web.json_response({"error": "not found", "code": "launch_job_not_found"}, status=404)
+    if (refused := _lane_owner_refusal(request, job.provider_id, "launch_task")) is not None:
+        return refused
     if not job.instance_id:
         _audit("launch_task", "denied", request_id=job.id, error="no task recorded")
         return web.json_response(
@@ -652,6 +845,8 @@ async def api_cloud_launch_task(request: web.Request) -> web.Response:
     except AWSError as e:
         _audit("launch_task", "failure", request_id=job.id, error=str(e))
         return web.json_response({"error": str(e), "code": "aws_call_failed"}, status=502)
+    except SandboxUnavailableError as exc:
+        return _sandbox_unavailable_response("launch_task", exc, "The AWS call", request_id=job.id)
     _audit("launch_task", "success", request_id=job.id)
     return web.json_response(
         {
@@ -669,8 +864,10 @@ async def api_cloud_launch_task(request: web.Request) -> web.Response:
 async def api_cloud_launch_create(request: web.Request) -> web.Response:
     """POST /api/cloud/launch — start a launch job.
 
-    Body: ``{provider_id?, profile, region, size_key, subnet_id?, login_target?,
-    confirm_recipient?}``. ``subnet_id`` pins a built-in EC2 launch to that subnet.
+    Body: ``{provider_id?, profile, region, size_key, subnet_id?, instance_type?,
+    login_target?, confirm_recipient?}``. ``subnet_id`` pins a built-in EC2 launch to
+    that subnet; ``instance_type`` launches a type the Region offers instead of the
+    ``size_key`` tier (see ``handlers_cloud_instance_types``).
     ``confirm_recipient`` is the credential recipient the operator confirmed, required by any
     lane whose launch delivers a credential to something its own configuration names (the
     Fargate lane refuses an empty or stale one and names both values); the built-in EC2 lane
@@ -704,6 +901,12 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
     # handler has no way to know what a lane's recipient looks like, and a check that
     # guessed would be a second rule to keep in step with the engine's.
     confirm_recipient = str(body.get("confirm_recipient") or "")
+    # Launch without the Kiro sign-in: a crew on another harness needs none.
+    skip_signin = body.get("skip_signin", False)
+    if not isinstance(skip_signin, bool):
+        return web.json_response(
+            {"error": "skip_signin must be true or false", "code": "invalid_body"}, status=400
+        )
     # The Kiro identity the crew signs in as — validated HERE, at the owner-only
     # HTTP boundary, before anything is persisted or reaches a remote shell.
     # An absent block is the Builder ID default (a pre-seam client body launches
@@ -732,6 +935,8 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
         _audit("launch_create", "denied", error=f"invalid subnet: {e}")
         return web.json_response({"error": str(e), "code": "invalid_subnet"}, status=400)
     provisioner = next((p for p in await _in_executor(_provisioners) if p.id == provider_id), None)
+    if (refused := _lane_owner_refusal(request, provider_id, "launch_create")) is not None:
+        return refused
     if provisioner is None:
         _audit("launch_create", "denied", error=f"unknown provisioner {provider_id!r}")
         return web.json_response(
@@ -773,6 +978,44 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    # After the POSIX refusal: checking a custom type reads AWS, and a host that
+    # cannot launch must answer posix_host_required without touching AWS.
+    from kiro_crew.dashboard.handlers_cloud_instance_types import check_requested_instance_type
+
+    instance_type, refused = await check_requested_instance_type(body, provider_id)
+    if refused is not None:
+        return refused
+    tier = sizes.TIERS_BY_KEY.get(size_key)
+    if subnet_id and (instance_type or tier is not None):
+        # The same check ec2.deploy runs, here so a subnet the launch would refuse is
+        # reported under its field before anything is set up. Outside the launch lock:
+        # these are AWS calls, and holding it would stall cancel and the sign-in retry.
+        # An unknown size skips it; store.create below refuses that request. A custom
+        # type replaces the tier's, so the subnet's zone must offer that one.
+        subnet_type = instance_type or (tier.instance_type if tier else "")
+
+        def _check_subnet() -> None:
+            region = ec2.validate_region(str(body.get("region", "")) or lj._default_region())
+            profile = ec2.validate_profile(str(body.get("profile", "")))
+            ec2.resolve_explicit_subnet(subnet_id, profile, region, subnet_type)
+
+        try:
+            await _in_executor(_check_subnet)
+        except ValidationError as e:
+            _audit("launch_create", "denied", error=str(e))
+            return web.json_response(
+                {"error": str(e), "code": "invalid_cloud_parameter"}, status=400
+            )
+        except AWSError as e:
+            # Only the subnet's own refusals go under its field: the check's own, or AWS
+            # naming the id. A credential, permission or network failure is the account's.
+            if e.stderr and not service_error_code(e.stderr).startswith("InvalidSubnetID"):
+                _audit("launch_create", "failure", error=str(e))
+                return web.json_response({"error": str(e), "code": "aws_call_failed"}, status=502)
+            _audit("launch_create", "denied", error=f"invalid subnet: {e}")
+            return web.json_response({"error": str(e), "code": "invalid_subnet"}, status=400)
+        except SandboxUnavailableError as exc:
+            return _sandbox_unavailable_response("launch_create", exc, "The subnet check")
     # One launch at a time. Without this a double-click or a retried request
     # creates two jobs with two tags and two CloudFormation stacks — two billed
     # instances, and the client cannot undo that after the fact. The check, the
@@ -780,17 +1023,31 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
     # itself awaits: two POSTs arriving together would otherwise both pass it.
     async with _launch_lock(state):
         store = await _astore(state)
-        existing = await _in_executor(store.list)
+        # One read of each job file answers both checks: two scans would let a
+        # worker's save() land between them, so a running job could be missed by both.
+        existing, unreadable = await _in_executor(store.snapshot)
+        if unreadable:
+            # A record the list skips may be a launch still running: refuse, as
+            # a launch already running is refused, rather than risk a second one.
+            _audit("launch_create", "denied", request_id=unreadable[0], error="unreadable job")
+            return web.json_response(
+                {
+                    "error": (
+                        "a crew setup record cannot be read, so a setup may still be "
+                        "running; remove the launch job file "
+                        f"{unreadable[0]}.json before starting another"
+                    ),
+                    "code": "launch_record_unreadable",
+                },
+                status=409,
+            )
         active = next((j for j in existing if not j.terminal), None)
         if active is not None:
             _audit("launch_create", "denied", request_id=active.id, error="already running")
-            return web.json_response(
-                {
-                    "error": "a crew setup is already running; cancel it before starting another",
-                    "code": "launch_already_running",
-                    "job": active.to_dict(),
-                },
-                status=409,
+            return _already_running(
+                request,
+                active,
+                "a crew setup is already running; cancel it before starting another",
             )
         # Resolve the engine BEFORE the job exists: an id the provider lists but
         # cannot back must not leave a PENDING job file that a restart then reaps
@@ -833,6 +1090,8 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
                     step_labels=dict(provisioner.step_labels or ()),
                     login_target=login_target,
                     subnet_id=subnet_id,
+                    skip_signin=skip_signin,
+                    instance_type=instance_type,
                 )
             )
         except KeyError as e:  # unknown size
@@ -856,6 +1115,8 @@ async def api_cloud_launch_cancel(request: web.Request) -> web.Response:
     job = await _in_executor(store.get, job_id)
     if job is None:
         return web.json_response({"error": "not found", "code": "launch_job_not_found"}, status=404)
+    if (refused := _lane_owner_refusal(request, job.provider_id, "launch_cancel")) is not None:
+        return refused
     # Under the launch lock: the restart route registers its cancel event and
     # persists RUNNING under this same lock, so a cancel cannot slip between those
     # two writes, find no event, and terminalize a job whose worker is about to
@@ -863,6 +1124,9 @@ async def api_cloud_launch_cancel(request: web.Request) -> web.Response:
     async with _launch_lock(state):
         ev = _cancels(state).get(job_id)
         if ev is not None:
+            # On the file before the 200: a restart before the worker acts on the
+            # event would otherwise resume the launch with the cancel gone.
+            await _in_executor(store.keep_request, job_id, "cancel_requested")
             ev.set()
         else:
             # No worker in this process owns a job the file still calls active, so
@@ -890,22 +1154,31 @@ async def api_cloud_launch_cancel(request: web.Request) -> web.Response:
     return web.json_response(updated.to_dict())
 
 
-def _preserved_code_may_be_approved(job: lj.LaunchJob) -> bool:
-    """Is this the one shape where the box can be signed in behind our back?
+def _unsigned_crew_may_be_reprobed(job: lj.LaunchJob) -> bool:
+    """Is this a crew whose recorded "not signed in" may be out of date?
 
-    A sign-in that ran out of time deliberately KEEPS its device code and leaves
-    the remote login polling, so the user can still approve it from the browser
-    tab that is already open. Nothing re-probes the instance after that, so an
-    approval that lands then signs the crew in while the job still reads
-    ``signin_detected=False`` — badged "Needs sign-in" forever, with Connect held.
+    ``signin_detected`` is written once, when the launch (or a retry) ends. The
+    box can be signed in after that by paths this job never sees: a preserved
+    device code approved from the open browser tab, a sign-in on the crew's own
+    dashboard, ``kirocrew kas login`` or ``kiro-cli login`` in a shell on it.
+    Nothing re-probes the instance afterwards, so such a crew read
+    ``signin_detected=False`` -- badged "Needs sign-in" forever while it served
+    chats. The dashboard asks once per unsigned crew row (the route below), so
+    the badge shows only what the box says now.
 
     True only for: terminal (no worker owns it, so nothing else is writing it),
-    registered with an instance to probe, not already signed in, and still
-    holding the surviving prompt that makes the approval possible. Deliberately
-    narrow — this must never become a blanket poll of every job, and never touch
-    a job a worker is driving.
+    registered with an instance to probe, and not already signed in. Never a job
+    a worker is driving, and never a signed-in one: this is one probe per unsigned
+    crew the owner is looking at, not a poll of every job.
+
+    Only on the built-in lane: the probe asks over SSM with the job's
+    ``instance_id`` and ``profile``, which hold an EC2 instance and an AWS profile
+    only there. Another lane stores its own values in them, so the probe could
+    only fail, and that lane's crew is signed in again through its own engine.
     """
-    if not job.terminal or job.signin_detected or not job.instance_id or not job.signin:
+    if job.provider_id != BUILTIN_PROVISIONER_ID:
+        return False
+    if not job.terminal or job.signin_detected or not job.instance_id:
         return False
     if lj.target_is_unreadable(job):
         # `from_dict` substituted the DEFAULT identity for one it could not parse,
@@ -930,10 +1203,11 @@ def _probe_signin_on_box(state: "DashboardState", job: lj.LaunchJob) -> Optional
     :func:`_record_probed_signin` owns the write -- on the loop, under the lock.
     """
     try:
-        return bool(
-            login_mod.is_logged_in(
-                job.instance_id, job.profile, job.region, target=job.login_target
-            )
+        # `signin_state`, not `is_logged_in`: the latter answers False for a box it
+        # could not reach, and the row would then tell the owner a crew it never
+        # asked is signed out.
+        return login_mod.signin_state(
+            job.instance_id, job.profile, job.region, target=job.login_target
         )
     except Exception:  # noqa: BLE001 - a probe failure is not a launch failure
         logger.info("could not re-probe the Kiro sign-in for %s", job.id, exc_info=True)
@@ -957,7 +1231,7 @@ async def _record_probed_signin(state: "DashboardState", job: lj.LaunchJob) -> b
         fresh = await _in_executor(store.get, job.id)
         if fresh is None:
             return False
-        if not _preserved_code_may_be_approved(fresh):
+        if not _unsigned_crew_may_be_reprobed(fresh):
             logger.info("dropping a stale sign-in probe result for %s: the job moved on", job.id)
             return False
         lj.mark_signed_in(fresh)
@@ -973,12 +1247,15 @@ async def api_cloud_launch_signin(request: web.Request) -> web.Response:
     The job auto-polls for approval; this returns the URL + code to display (and
     409 when no sign-in is pending), so the UI has a dedicated fetch for it.
 
-    A terminal job that still holds a PRESERVED code is re-probed first: nothing
-    else re-checks the box after the job goes terminal, so a code approved out of
-    band left the crew signed in while the job said it was not. The probe runs
-    only on that narrow shape (see :func:`_preserved_code_may_be_approved`) and
-    answers ``signin_already_complete``, with the corrected job, instead of the
-    bare "no sign-in pending" that hid it.
+    A terminal, registered, unsigned job is re-probed first, with or without a
+    preserved code: nothing else re-checks the box after the job goes terminal,
+    so a crew signed in later (an approved code, a sign-in on the crew itself)
+    stayed "not signed in" here. The probe runs only on that shape (see
+    :func:`_unsigned_crew_may_be_reprobed`). Three answers: signed in ->
+    ``signin_already_complete`` with the corrected job; the box said it is NOT
+    signed in -> ``no_signin_pending``; the box could not be asked ->
+    ``signin_probe_failed`` (502), which the dashboard shows as unknown, never as
+    "Needs sign-in".
     """
     denied = _guard(request, "launch_signin")
     if denied is not None:
@@ -988,8 +1265,10 @@ async def api_cloud_launch_signin(request: web.Request) -> web.Response:
     job = await _in_executor(store.get, request.match_info["id"])
     if job is None:
         return web.json_response({"error": "not found", "code": "launch_job_not_found"}, status=404)
+    if (refused := _lane_owner_refusal(request, job.provider_id, "launch_signin")) is not None:
+        return refused
     if job.status != lj.AWAITING_SIGNIN or not job.signin:
-        if _preserved_code_may_be_approved(job):
+        if _unsigned_crew_may_be_reprobed(job):
             # Query off the loop, write on it under the lock. Both halves must
             # succeed to report the crew signed in: a probe that says yes but whose
             # write is dropped means another writer moved the job on, and the
@@ -1146,6 +1425,10 @@ async def api_cloud_launch_signin_restart(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "not found", "code": "launch_job_not_found"}, status=404
             )
+        if (
+            refused := _lane_owner_refusal(request, job.provider_id, "launch_signin_restart")
+        ) is not None:
+            return refused
         if job.signin_detected:
             # A stale tab asking to restart a sign-in that another tab (or the
             # re-probe) has since confirmed. Admitting it would clear
@@ -1192,7 +1475,22 @@ async def api_cloud_launch_signin_restart(request: web.Request) -> web.Response:
                 },
                 status=400,
             )
-        existing = await _in_executor(store.list)
+        existing, unreadable = await _in_executor(store.snapshot)
+        if unreadable:
+            # A job file the list skips may be a launch or sign-in still running on
+            # this instance; refuse, as launch create does, rather than race it.
+            _audit("launch_signin_restart", "denied", request_id=job_id, error="unreadable job")
+            return web.json_response(
+                {
+                    "error": (
+                        "a crew setup record cannot be read, so a setup or sign-in may "
+                        "still be running; remove the launch job file "
+                        f"{unreadable[0]}.json before trying again"
+                    ),
+                    "code": "launch_record_unreadable",
+                },
+                status=409,
+            )
         # Only a job that can reach THIS instance can race this sign-in: one already
         # on it, or a launch whose instance is unknown until `provision` returns. A
         # sign-in on another crew, or a launch already on its own instance, runs on.
@@ -1206,13 +1504,10 @@ async def api_cloud_launch_signin_restart(request: web.Request) -> web.Response:
         )
         if active is not None:
             _audit("launch_signin_restart", "denied", request_id=job_id, error="already running")
-            return web.json_response(
-                {
-                    "error": "a crew setup or sign-in is already running; wait for it or cancel it",
-                    "code": "launch_already_running",
-                    "job": active.to_dict(),
-                },
-                status=409,
+            return _already_running(
+                request,
+                active,
+                "a crew setup or sign-in is already running; wait for it or cancel it",
             )
         try:
             engine = _engine(state, job.provider_id)
@@ -1300,7 +1595,7 @@ def _start_teardown_watch(
     ).start()
 
 
-def _lane_of(store: "lj.LaunchJobStore", tag: str) -> str:
+def _lane_of(jobs: "list[lj.LaunchJob]", tag: str) -> str:
     """Which provisioner created the crew carrying *tag*.
 
     From the launch job, which is server-owned state: the tag in the URL is the
@@ -1312,7 +1607,7 @@ def _lane_of(store: "lj.LaunchJobStore", tag: str) -> str:
     has always had rather than being refused.
     """
     return next(
-        (j.provider_id for j in store.list() if j.tag == tag and j.provider_id),
+        (j.provider_id for j in jobs if j.tag == tag and j.provider_id),
         BUILTIN_PROVISIONER_ID,
     )
 
@@ -1331,15 +1626,36 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
     store = _store(state)  # constructing it touches no disk
     sync_teardown = bool(getattr(state, "cloud_launch_sync", False))
 
-    # Which lane created this crew decides what these verbs can even mean. Read off
-    # the loop because `list()` reads the job files.
+    # A job file `list()` skips may be the record of THIS crew, and the lane and the
+    # destroy fallback's instance id both come from it. Reading it as absent would
+    # run the built-in EC2 path against a crew another lane created, so refuse, as
+    # launch create does, until the file is removed. The lane and the instance-id
+    # fallback below read the same snapshot, so no save() lands between the checks.
+    jobs, unreadable = await _in_executor(store.snapshot)
+    if unreadable:
+        _audit(op, "denied", request_id=tag, error="unreadable job")
+        return web.json_response(
+            {
+                "error": (
+                    "a crew setup record cannot be read, so which lane runs this crew "
+                    "is unknown; remove the launch job file "
+                    f"{unreadable[0]}.json before trying again"
+                ),
+                "code": "launch_record_unreadable",
+            },
+            status=409,
+        )
+
+    # Which lane created this crew decides what these verbs can even mean.
     #
     # Without this the three verbs all ran the built-in EC2 lane's CloudFormation
     # path, which looks for a stack named after the tag that only THAT lane creates.
     # A crew from any other lane has no such stack, so the operator was told their
     # credentials could not describe a stack that was never meant to exist -- a
     # report that reads as a broken profile rather than a verb that does not apply.
-    lane = await _in_executor(lambda: _lane_of(store, tag))
+    lane = _lane_of(jobs, tag)
+    if (refused := _lane_owner_refusal(request, lane, op)) is not None:
+        return refused
     if lane != BUILTIN_PROVISIONER_ID and op in ("stop", "start"):
         # These two are the EC2 lane's reversible pair: stop parks an instance and
         # keeps its disk, start brings the same disk back. A lane whose engine offers
@@ -1364,6 +1680,21 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
             },
             status=409,
         )
+    if lane in _HOST_OWNER_ONLY_LANES and op == "destroy":
+        # This lane deletes through its own route, by ledger id; the
+        # person removes the crew rows with the core Remove.
+        _audit(op, "denied", request_id=tag, error=f"lane {lane} deletes elsewhere")
+        return web.json_response(
+            {
+                "error": (
+                    f"Nothing was deleted: {tag} is a managed environment. Delete it with "
+                    "Delete environment on its Remote Crew row."
+                ),
+                "code": "lane_delete_elsewhere",
+                "provisioner_id": lane,
+            },
+            status=409,
+        )
 
     def _work() -> dict:
         if op == "stop":
@@ -1379,9 +1710,7 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
             # The registry row still has to go, exactly as the built-in path's watcher
             # does it, and the id comes from the job rather than the caller for the
             # reason the comment below gives.
-            registered = next(
-                (j.instance_id for j in store.list() if j.tag == tag and j.instance_id), ""
-            )
+            registered = next((j.instance_id for j in jobs if j.tag == tag and j.instance_id), "")
             if ok and registered:
                 connect_mod.unregister_instance(registered)
             return {"ok": ok, "cleanup": "done" if ok else "skipped", "provisioner_id": lane}
@@ -1411,7 +1740,7 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
             # as a no-op, resolves no id, and skips the unregister AGAIN, so the row can
             # never be cleared from this panel. The launch job that created this tag
             # persists its instance id: still server-owned state, never caller input.
-            iid = next((j.instance_id for j in store.list() if j.tag == tag and j.instance_id), "")
+            iid = next((j.instance_id for j in jobs if j.tag == tag and j.instance_id), "")
         # destroy: issue the delete and return; do not block the request on
         # DELETE_COMPLETE (minutes). A later status / the reaper reflects it.
         out = ec2.destroy(tag, profile, region, wait=False)
@@ -1441,7 +1770,7 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
         # ``KeyError`` for a provider id with no launch engine. The row exists and
         # the request is well formed, so this is a 400, not an unaudited 500 that
         # would also leave the running crew undeletable from the panel. Same arm
-        # ``api_launch_task`` carries for the same resolution.
+        # ``api_cloud_launch_task`` carries for the same resolution.
         _audit(op, "denied", request_id=tag, error=f"no engine for lane {lane!r}")
         return web.json_response(
             {"error": f"lane {lane!r} has no teardown engine", "code": "unknown_provisioner"},
@@ -1456,6 +1785,15 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
     except AWSError as e:
         _audit(op, "failure", request_id=tag, error=str(e))
         return web.json_response({"error": str(e), "code": "aws_call_failed"}, status=502)
+    except SandboxUnavailableError as exc:
+        return _sandbox_unavailable_response(op, exc, "The AWS call", request_id=tag)
+    if op in ("stop", "start"):
+        unsaved = await mark_cloud_stopped(
+            state, str(result.get("instance_id") or ""), tag, op == "stop"
+        )
+        if unsaved is not None:
+            _audit(op, "failure", request_id=tag, error="cloud state not saved")
+            return unsaved
     _audit(op, "success", request_id=tag)
     return web.json_response(result)
 

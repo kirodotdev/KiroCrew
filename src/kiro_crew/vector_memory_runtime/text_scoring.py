@@ -1,10 +1,13 @@
 """Lexical scoring shared by every vector-memory retrieval path.
 
-Word stemming and the per-row token memo, the keyword and hybrid scores, the
-Jaccard-based MMR rerank, the dense-script keyword floor used by the episodic
-LIKE fallback, and the literal Unicode predicate the list endpoints filter
-with. Everything here is a pure function of its arguments: no store, no lock and
-no database handle. ``kiro_crew.vector_memory`` re-exports every name.
+Word stemming and the per-row token memo, the keyword and hybrid scores and the
+semantic-row score built from them, the Jaccard-based MMR rerank, the
+dense-script keyword floor used by the episodic LIKE fallback, and the literal
+Unicode predicate the list endpoints filter with. Everything here is a pure
+function of its arguments: no store, no lock and no database handle.
+``kiro_crew.vector_memory`` re-exports every name but the two semantic-row
+helpers (``_semantic_key_words``, ``_semantic_row_score``), which only the
+runtime scorers read.
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ from __future__ import annotations
 import functools
 import heapq
 import json
+import math
 import re
 import threading
 import unicodedata
@@ -78,8 +82,9 @@ _MMR_LAMBDA = 0.6  # relevance vs diversity tradeoff (higher = more relevance)
 # changes results — it only guards against pathological pool sizes (a vector search
 # returning thousands of rows) so the rerank can't blow up unbounded. It sits far
 # above any realistic episodic-recall pool, so in practice MMR reranks the full
-# candidate set. The real cost reduction comes from memoizing the query-independent
-# pairwise Jaccard inside _mmr_rerank (see comment there), not from shrinking the pool.
+# candidate set. The cost stays low because _mmr_rerank compares each pair at most once
+# and stops scanning where relevance alone cannot win (see comment there), not because
+# the pool shrinks.
 _MMR_MAX_POOL = 1000
 
 
@@ -114,6 +119,43 @@ def _hybrid_score(keyword: float, vector: float, *, query_has_vector: bool = Fal
     if vector > 0 or query_has_vector:
         return _SEMANTIC_VECTOR_WEIGHT * vector + _SEMANTIC_KEYWORD_WEIGHT * keyword
     return keyword
+
+
+def _semantic_key_words(label: str, row_tokens: Callable[[str], frozenset[str]]) -> frozenset[str]:
+    """Key-side tokens of a semantic row, from its *label*.
+
+    *label* is the row's key, or the key with its recorded identity as
+    ``fact_label`` renders it. ``_`` and ``.`` read as word breaks, so
+    ``project.zz_boat`` holds ``boat``. *row_tokens* is the caller's row tokenizer
+    (``_row_stem_tokens_for_scan``'s, or a resident set's memo), keyed on the
+    label with its breaks applied.
+    """
+    return row_tokens(label.replace("_", " ").replace(".", " "))
+
+
+def _semantic_row_score(
+    query_words: set[str],
+    key_words: frozenset[str],
+    val_words: frozenset[str],
+    cosine: float,
+    *,
+    query_has_vector: bool,
+) -> float:
+    """Hybrid score of one semantic row against a query's stemmed *query_words*.
+
+    Each query word the key side holds (``_semantic_key_words``) counts 3 and each
+    the value holds counts 1, so a word both hold counts 4; ``_keyword_score``
+    normalizes the sum and ``_hybrid_score`` blends it with *cosine*. The chat
+    path's V1 candidates and the consolidation scorer both score rows here, so
+    the two cannot weigh one row apart.
+
+    *cosine* is used as given. A caller clamps a stored-vector cosine at zero
+    first (``_stored_similarity_scorer`` returns it raw), since with
+    *query_has_vector* a negative cosine would pull a merely dissimilar row below
+    its keyword-only floor.
+    """
+    keyword = _keyword_score(3 * len(query_words & key_words) + len(query_words & val_words))
+    return _hybrid_score(keyword, cosine, query_has_vector=query_has_vector)
 
 
 # snowballstemmer's pure-Python stemmers keep the word being stemmed as
@@ -197,18 +239,41 @@ def _stem_words(words: set[str]) -> set[str]:
 _ROW_STEM_CACHE_SIZE = 4_096
 
 
-def _row_stem_tokens_uncached(text: str) -> frozenset[str]:
-    """Word + stem tokens of a stored row's *text*.
+class _RowTokens(frozenset):
+    """A row's word + stem tokens, plus its number of distinct words.
+
+    Lesson ranking divides by that count for every row on every query; carrying
+    it here means it is derived from the same ``re.findall`` as the tokens, once
+    per text through the memo and once per row on a scan too wide for it.
+    Everything else reads it as the frozenset it is.
+    """
+
+    __slots__ = ("distinct_words",)
+    distinct_words: int
+
+
+def _row_stem_tokens_uncached(text: str) -> _RowTokens:
+    """Word + stem tokens of a stored row's *text*, carrying its distinct-word count.
 
     The caller still owns case folding, because the key and value sides fold
     differently.
     """
-    return frozenset(_stem_words(set(re.findall(r"\w+", text))))
+    words = set(re.findall(r"\w+", text))
+    tokens = _RowTokens(_stem_words(words))
+    tokens.distinct_words = len(words)
+    return tokens
 
 
 #: Memoized on the text itself, so a row whose value changes hashes to a different
 #: entry and no write path owns an invalidation step.
 _row_stem_tokens = functools.lru_cache(maxsize=_ROW_STEM_CACHE_SIZE)(_row_stem_tokens_uncached)
+
+
+def _row_distinct_words(tokens: frozenset[str], text: str) -> int:
+    """Distinct ``\\w+`` words of *text*, read from *tokens* when the row tokenizer built them."""
+    if type(tokens) is _RowTokens:
+        return tokens.distinct_words
+    return len(set(re.findall(r"\w+", text)))
 
 
 def _row_stem_tokens_for_scan(entries_touched: int) -> Callable[[str], frozenset[str]]:
@@ -281,30 +346,43 @@ def _mmr_rerank(
     max_score = max(c[score_key] for c in candidates)
     if max_score <= 0:
         max_score = 1.0
-    token_cache = [_tokenize(c.get(text_key, "")) for c in candidates]
+    n = len(candidates)
+    texts = [c.get(text_key, "") for c in candidates]
+    token_cache: list[set[str] | None] = [None] * n
+    if not all(type(t) is str for t in texts):
+        # A non-str text raises in _tokenize; tokenizing every row up front raises
+        # it before any score is divided, exactly where the eager pass does.
+        token_cache = [_tokenize(t) for t in texts]
 
-    # The cost driver is the diversity term: each MMR iteration recomputes
-    # _jaccard(idx, s) for every remaining idx against every already-selected s. But
-    # candidate↔candidate Jaccard is QUERY-INDEPENDENT — it depends only on the two
-    # token sets, not the request — and the same (idx, s) pair recurs across iterations.
-    # Memoize it by unordered index-pair so each pair is computed at most once. This
-    # collapses the repeated set-intersection work (the profiler hot spot) while
-    # preserving the full pool, so recall is unchanged. (Per-pair MinHash/LSH or a
-    # cross-request id-pair cache is a possible further optimization if the pool grows.)
-    sim_cache: dict[tuple[int, int], float] = {}
+    def _tokens(i: int) -> set[str]:
+        tokens = token_cache[i]
+        if tokens is None:
+            tokens = token_cache[i] = _tokenize(texts[i])
+        return tokens
 
-    def _pair_sim(i: int, j: int) -> float:
-        key = (i, j) if i < j else (j, i)
-        cached = sim_cache.get(key)
-        if cached is None:
-            cached = _jaccard(token_cache[i], token_cache[j])
-            sim_cache[key] = cached
-        return cached
+    if min(limit, n) <= 0:
+        return []
 
+    # bounds[i] is the relevance term, an upper bound on candidate i's MMR value when
+    # 1 - lam >= 0: the diversity penalty (1 - lam) * max_sim is then >= 0 because
+    # Jaccard is in [0, 1], and a float a - b with b >= 0 never exceeds a. Scanning
+    # candidates by descending bound, a candidate whose bound is strictly below the
+    # best MMR found in the step cannot win or tie, and neither can any after it.
+    # A NaN or infinite bound breaks that ordering, so such pools scan every row.
+    bounds = [lam * (c[score_key] / max_score) for c in candidates]
+    can_stop = lam <= 1 and all(math.isfinite(b) for b in bounds)
+    order = sorted(range(n), key=lambda i: (-bounds[i], i)) if can_stop else range(n)
+
+    # max_sim[i] is the largest Jaccard between i and selected[:covered[i]]; a scan
+    # extends it only over the rows picked since i was last visited, so every pair
+    # is compared at most once and only rows the scan reaches are tokenized.
+    max_sim = [0.0] * n
+    covered = [0] * n
+    chosen = [False] * n
     selected: list[int] = []
-    remaining = set(range(len(candidates)))
+    penalty_weight = 1 - lam
 
-    for _ in range(min(limit, len(candidates))):
+    for _ in range(min(limit, n)):
         best_idx = -1
         # Initialize to -inf, not -1.0: with negative scores (see the max_score guard
         # above) relevance is negative, so an MMR value of 0.6*relevance - 0.4*max_sim
@@ -312,20 +390,30 @@ def _mmr_rerank(
         # -1.0 floor with strict `>` would then select nothing, hit `best_idx < 0`, and
         # break early — silently returning fewer results than `limit`.
         best_mmr = -float("inf")
-        for idx in remaining:
-            relevance = candidates[idx][score_key] / max_score
-            if selected:
-                max_sim = max(_pair_sim(idx, s) for s in selected)
-            else:
-                max_sim = 0.0
-            mmr = lam * relevance - (1 - lam) * max_sim
-            if mmr > best_mmr:
+        for idx in order:
+            if chosen[idx]:
+                continue
+            bound = bounds[idx]
+            if can_stop and bound < best_mmr:
+                break
+            if covered[idx] < len(selected):
+                sim = max_sim[idx]
+                tokens = _tokens(idx)
+                for s in selected[covered[idx] :]:
+                    pair = _jaccard(tokens, _tokens(s))
+                    if pair > sim:
+                        sim = pair
+                max_sim[idx] = sim
+                covered[idx] = len(selected)
+            mmr = bound - penalty_weight * max_sim[idx]
+            # Equal MMR values go to the lowest index, whatever order the scan uses.
+            if mmr > best_mmr or (mmr == best_mmr and 0 <= best_idx and idx < best_idx):
                 best_mmr = mmr
                 best_idx = idx
         if best_idx < 0:
             break
         selected.append(best_idx)
-        remaining.discard(best_idx)
+        chosen[best_idx] = True
 
     return [candidates[i] for i in selected]
 

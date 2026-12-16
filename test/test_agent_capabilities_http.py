@@ -260,7 +260,11 @@ async def test_resolved_removals_respect_ambient_mcp(
         (["--", "-e", "DB_PASSWORD=p7!=tail=", "--user", "demo:ordinary"], [2]),
         (["--", "--api-key", "ordinary", "--user", "demo:ordinary", "MODE=dev"], []),
         (["DB_PASSWORD=", "MODE=dev", "PASSWORD", "ordinary"], []),
-        (["9DB_PASSWORD=ordinary", "DB.PASSWORD=ordinary"], []),
+        # Neither name is an environment variable, so no argument rule masks the
+        # value. Both still read as credential labels to the rule table (a name that
+        # ends in ``PASSWORD``, a properties-file label), which masks a written value
+        # of 8 or more characters after them; ``p7!`` is shorter.
+        (["9DB_PASSWORD=p7!", "DB.PASSWORD=p7!"], []),
     ],
 )
 async def test_argument_only_credentials_http_roundtrip(editor, capability_app, args, masked):
@@ -944,6 +948,13 @@ async def test_legacy_guard_http_healthy_controls(
         else:
             response = await _legacy_guard_request(client, action)
         assert response.status == (409 if enrolled else 200), await response.text()
+        if enrolled:
+            # The refusal by design, never a stale binding that says to retry.
+            refusal = await response.json()
+            assert refusal["code"] == "capabilities_editor_required"
+            if action != "patch":
+                assert f"Template '{target}' is managed" in refusal["error"]
+                assert "Capabilities panel" in refusal["error"]
     if enrolled:
         assert await asyncio.to_thread(_capability_data_snapshot, home) == before
     elif action == "patch":

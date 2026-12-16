@@ -45,7 +45,7 @@ def _package_sources() -> Iterator[tuple[Path, str]]:
     gates' rule-shaped assertions only ever look at one file at a time anyway. The
     ``agent.py`` exclusion stays in the gates' own helper rather than in the shared
     ``source_corpus`` one, because which files a gate polices is that gate's contract
-    (and ``agent.py``, defining every name these gates hunt for, would match them all).
+    (and ``agent.py``, binding every name these gates hunt for, would match them all).
     """
     for path, text in iter_source_texts():
         if path.name != "agent.py":
@@ -53,8 +53,7 @@ def _package_sources() -> Iterator[tuple[Path, str]]:
 
 
 @pytest.fixture(autouse=True)
-# nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- no test in the test_worker_agent*.py modules calls monkeypatch.undo()
-def _accepting_kiro_cli(monkeypatch):
+def _accepting_kiro_cli(_floor_monkeypatch):
     """Pin an ACCEPTING kiro-cli for every worker test by default.
 
     The worker writer now gates its ``permissions`` write on the installed
@@ -64,7 +63,7 @@ def _accepting_kiro_cli(monkeypatch):
     reason rather than a code one. The one test that exercises the gate itself
     re-pins a refusing and an unknown version over this default.
     """
-    _pin_spec_permissions_cli(monkeypatch, "accepts")
+    _pin_spec_permissions_cli(_floor_monkeypatch, "accepts")
 
 
 #: A default agent spec shaped the way a real one is after a user has used the

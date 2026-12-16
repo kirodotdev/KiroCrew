@@ -3,18 +3,21 @@
 
 Reports repo / current-branch / base-branch / gh-auth / dirty / divergence /
 existing-PR / write permission, and gates on blockers so the agent never
-commits on the base branch, acts unauthenticated, or works a PR it cannot
-publish to. Write permission is the gh ``viewerPermission`` answer plus a
-dry-run transport probe of the remote; either can exit 30.
+commits on the base branch, acts unauthenticated, works a PR it cannot
+publish to, or runs the loop where another ref named ``origin/<base>``
+stands in for the remote base. Write permission is the gh
+``viewerPermission`` answer plus a dry-run transport probe of the remote;
+either can exit 30.
 
 Portable: stdlib only; shells out to git/gh via argument lists (no shell
 pipelines), so it runs on macOS, Linux, and Windows wherever Kiro Crew's
 python3 plus git/gh are available.
 
 Usage:  python3 preflight.py
-Exit:   0 READY | 30 BLOCKER (see printed reason) | 2 environment error
+Exit:   0 READY | 30 BLOCKER (see printed reason) | 2 environment or usage error
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -25,6 +28,7 @@ import sys
 from push_guard import (
     DEFAULT_MAX_AHEAD,
     GIT_TIMEOUT_S,
+    SSH_AUTH_REFUSAL,
     _remote_ref,
     _Terminated,
     child_env,
@@ -36,6 +40,26 @@ from push_guard import (
     run_child,
     ssh_batch_env,
 )
+
+
+def _sibling(filename, name):
+    """``filename`` beside this script, loaded by path and without writing bytecode."""
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    )
+    if spec is None or spec.loader is None:  # pragma: no cover - defensive
+        raise ImportError("cannot import kirocrew-prepare-pr sibling " + filename)
+    module = importlib.util.module_from_spec(spec)
+    writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = writes_bytecode
+    return module
+
+
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _sibling("_bounded_run.py", "_prepare_pr_preflight_bounded_run")
 
 _WORKTREE_ROOT_UNRESOLVED = object()
 _WORKTREE_ROOT = _WORKTREE_ROOT_UNRESOLVED
@@ -60,7 +84,7 @@ def _resolve_worktree_root():
         _WORKTREE_ROOT = ""
         return _WORKTREE_ROOT
     try:
-        proc = subprocess.run(
+        proc = _bounded_run.run(
             [git_exe_abs, "rev-parse", "--show-toplevel"],
             env=child_env(),
             capture_output=True,
@@ -109,7 +133,8 @@ def run(args, extra_env=None, timeout=None, stall=None):
     (CVE-2024-24576, "BatBadBut").  Arguments here can carry values read from
     the cloned repo's own config (remote URLs, branch names), so when the
     resolved target is a batch launcher, any argument containing a cmd.exe
-    metacharacter fails closed as rc 126 instead of being passed through.
+    metacharacter fails closed as rc 126 instead of being passed through
+    (``push_guard.run_child``, which launches it, refuses it).
 
     On Windows the PATH search also visits the CURRENT DIRECTORY, and this
     script runs inside the cloned repo - so a checkout carrying its own
@@ -133,17 +158,6 @@ def run(args, extra_env=None, timeout=None, stall=None):
                 ("{}: refusing executable resolved inside the working " "tree".format(args[0])),
             )
         rest = list(args[1:])
-        if exe_abs.lower().endswith((".cmd", ".bat")):
-            bad = [a for a in rest if any(ch in a for ch in '^&|<>%!"\r\n')]
-            if bad:
-                return (
-                    126,
-                    "",
-                    (
-                        "{}: refusing batch-file launch with cmd.exe "
-                        "metacharacters in arguments".format(args[0])
-                    ),
-                )
         # push_guard's runner: files instead of pipes, so a hook's background
         # child cannot hold the call open, and a child stopped at its bound is
         # reaped before this returns.
@@ -235,19 +249,28 @@ _PUSH_REJECTED_RE = re.compile(r"non-fast-forward|fetch first|\[rejected\]", re.
 
 # Definitive denials whose missing piece is a NON-INTERACTIVE PUSH CREDENTIAL
 # rather than repo permission.  The remedy is credential setup, not a fork -
-# a fork push rides the same absent/locked credential.
+# a fork push rides the same absent, locked, or rejected credential.  An
+# authentication failure (``authentication failed``, HTTP 401 Unauthorized) is
+# a presented-but-rejected credential: the same missing piece as ``could not
+# read Username``, so it routes to the credential remedy, not the fork one.
 _PUSH_NO_CREDENTIAL_RE = re.compile(
-    r"could not read (?:Username|Password)|permission denied \(publickey", re.IGNORECASE
+    r"could not read (?:Username|Password)|"
+    + SSH_AUTH_REFUSAL
+    + r"|authentication failed|HTTP 401\b|returned error: 401\b",
+    re.IGNORECASE,
 )
 
 # Git Credential Manager under GCM_INTERACTIVE=never with an expired token: a
 # credential to refresh, not a denial.
 _GCM_NO_PROMPT_RE = re.compile(r"interactivity has been disabled", re.IGNORECASE)
 
-# Definitive permission/authentication denials from the transport.
+# Definitive repo-permission denials from the transport: the credential was
+# accepted but the account cannot push here (HTTP 403 Forbidden, a named
+# denial).  The remedy is a fork, since a different credential, not the same
+# one refreshed, is what a fork push needs.
 _PUSH_DENIED_RE = re.compile(
-    r"permission denied|denied to |not authorized|authentication failed"
-    r"|repository not found|HTTP 40[13]\b|returned error: 40[13]\b",
+    r"permission denied|denied to |not authorized"
+    r"|repository not found|HTTP 403\b|returned error: 403\b",
     re.IGNORECASE,
 )
 
@@ -260,11 +283,12 @@ def _classify_push_probe_error(stderr):
     surfaced.
 
     A non-fast-forward rejection is WRITER: the remote evaluated the ref
-    update, which it only does for an accepted credential.  A missing
-    non-interactive credential (``could not read Username`` under
+    update, which it only does for an accepted credential.  A missing or
+    rejected non-interactive credential (``could not read Username`` under
     ``GIT_TERMINAL_PROMPT=0``, ``Permission denied (publickey)`` under batch
-    mode) is a definitive denial with a credential-setup remedy.  Other
-    permission/authentication shapes are definitive denials with the fork
+    mode, ``authentication failed`` / HTTP 401 from a rejected credential) is
+    a definitive denial with a credential-setup remedy.  A repo-permission
+    denial (HTTP 403, a named denial) is a definitive denial with the fork
     remedy.  Anything else (network, DNS, odd transport) is transient and
     reads as unknown.
     """
@@ -330,7 +354,62 @@ def push_transport_verdict(branch):
     return _classify_push_probe_error(stderr)
 
 
-def main():
+# A name a printed remedy can carry as is: nothing in it that a shell expands.
+_PLAIN_REF = re.compile(r"[A-Za-z0-9._/-]+")
+
+
+def base_namesakes(base):
+    """(ref, remedy) for each ref git's lookup of a short ``origin/<base>`` reads
+    before the remote base, in gitrevisions(7) order, or None when git cannot
+    list them.
+
+    A name outside refs/ is a file in the COMMON git dir, also when a linked
+    worktree writes it (outside refs/, git keeps only all-caps names such as HEAD
+    per worktree): ``git update-ref origin/<base>`` writes one there but refuses
+    to delete a ref by that name, so its remedy deletes the file. ``for-each-ref`` runs with its
+    default output rather than a ``--format``: run() refuses a cmd.exe
+    metacharacter such as ``%`` in any argument when git is a batch launcher. A
+    remedy is a command only for a plain name, so pasting it cannot run
+    anything the name smuggles in.
+    """
+    name = "origin/" + base  # short-origin-ok: a namesake of the base is called this
+    rc, common_dir, _ = run(["git", "rev-parse", "--git-common-dir"])
+    if rc != 0 or not common_dir:
+        return None
+    namesakes = []
+    ref_file = os.path.abspath(os.path.join(common_dir, name))
+    if os.path.isfile(ref_file):
+        namesakes.append(
+            (name, "delete the file {} (git refuses to delete it by name)".format(ref_file))
+        )
+    under_refs = ["refs/" + name, "refs/tags/" + name, "refs/heads/" + name]
+    rc, listed, _ = run(["git", "for-each-ref"] + under_refs)
+    if rc != 0:
+        return None
+    # Each line of the default output is "<object> <type>\t<refname>".
+    existing = {line.split("\t", 1)[1] for line in listed.splitlines() if "\t" in line}
+    for ref in under_refs:
+        if ref not in existing:
+            continue
+        if not _PLAIN_REF.fullmatch(ref):
+            namesakes.append((ref, "rename or delete it by hand; its name holds shell characters"))
+        elif ref.startswith("refs/heads/"):
+            namesakes.append((ref, "git branch -m {} <new-name>".format(name)))
+        else:
+            namesakes.append((ref, "git update-ref -d " + ref))
+    return namesakes
+
+
+def main(argv=None):
+    argv = sys.argv if argv is None else argv
+    if any(a in ("-h", "--help") for a in argv[1:]):
+        print(__doc__)
+        return 0
+    unknown = [a for a in argv[1:] if a.startswith("-")]
+    if unknown:
+        # The checks take no flags; running them would fetch and probe the remote.
+        err("ERROR: unrecognized argument '{}'. Run with --help for usage.".format(unknown[0]))
+        return 2
     previous = install_termination_handlers()
     try:
         return _main()
@@ -429,8 +508,8 @@ def _main():
 
     # Divergence vs base (non-destructive fetch).  The fetch MUST succeed —
     # without a fresh origin/<base> ref every subsequent merge-base/rebase
-    # operates on a potentially stale local copy (root cause of the clobber
-    # incident where a force-push carried 114 duplicate commits).
+    # operates on a potentially stale local copy, and a force-push from it can
+    # carry many duplicate commits.
     # Uses an explicit refspec so the remote-tracking ref is always updated
     # regardless of the clone's configured remote.origin.fetch (single-branch
     # clones, narrow CI checkouts).
@@ -445,6 +524,19 @@ def _main():
         )
         if rc == 0 and len(out.split()) == 2:
             behind, ahead = out.split()
+
+    # git's lookup of a short origin/<base> tries a ref of that name outside refs/,
+    # then refs/origin/<base>, a tag and a branch of that name, all before
+    # refs/remotes/origin/<base> (gitrevisions(7)), so any of them would stand in
+    # for the base in every gate and recipe that spells it short.  rev-parse names
+    # the remote ref only when nothing shadows it; beside a namesake it prints the
+    # namesake, or nothing when both exist.  --verify keeps it from echoing back a
+    # working-tree path of that name when no ref has it.
+    short_base = "origin/" + base  # short-origin-ok: the probe asks what this name resolves to
+    rc, named_base, _ = run(
+        ["git", "rev-parse", "--verify", "--quiet", "--symbolic-full-name", short_base]
+    )
+    base_shadowed = rc == 0 and named_base != _remote_ref(base)
 
     print("repo:            " + root)
     print("current branch:  " + cur)
@@ -524,6 +616,21 @@ def _main():
             # or credential-helper error messages that no URL-shape scrubber
             # can redact; round-13 lesson).
             print("  error class: " + fetch_diagnostic(fetch_rc, fetch_err).replace("<base>", base))
+        blocked = True
+    if base_shadowed:
+        print(
+            "BLOCKER: origin/{0} does not name {1}: git's ref lookup reads another ref "
+            "called origin/{0} first, so every gate and recipe that spells the base "
+            "short would read it. Remove each one:".format(base, _remote_ref(base))
+        )
+        namesakes = base_namesakes(base)
+        if namesakes is None:
+            print("  git could not list them; see gitrevisions(7) for where it looks")
+        elif namesakes:
+            for ref, remedy in namesakes:
+                print("  {}: {}".format(ref, remedy))
+        else:
+            print("  none found under refs/ or as a file in the git dir; see gitrevisions(7)")
         blocked = True
     # Stale-base guard: if the branch is implausibly far ahead of origin/<base>
     # (more than DEFAULT_MAX_AHEAD commits for a single-commit PR workflow),

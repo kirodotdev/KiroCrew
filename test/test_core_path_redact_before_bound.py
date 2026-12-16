@@ -27,6 +27,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from redaction_structured_cases import github_classic, session_token
+
 from kiro_crew.acp import _dispatch as acp_dispatch
 from kiro_crew.dashboard.handlers import artifacts as artifacts_handlers
 from kiro_crew.security import redact_credentials
@@ -34,8 +36,9 @@ from kiro_crew.telegram import renderer as tg_renderer
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# A fake AWS access key id: matches (?:AKIA|ASIA)[A-Z0-9]{16}, asserted absent.
-_TOKEN = "AKIA" + "STRADDLE0123456A"
+# A fake GitHub classic token with a valid checksum, asserted absent. Not an AWS
+# key ID: those are kept visible as identifiers.
+_TOKEN = github_classic(seed=11)
 
 
 class TestTelegramOptionLabelStraddle:
@@ -75,7 +78,8 @@ class TestArtifactSnippetStraddle:
         """
         max_len = artifacts_handlers._SNIPPET_MAX_LEN
         window = max_len * 3
-        secret_label = "SecretAccessKey=" + "A1b2" * 100
+        # A long labelled session token: a valid shape that redacts to the tag.
+        secret_label = "SessionToken=" + session_token(length=400)
         pad = "x" * (window - 10 - len(secret_label) - 1)
         stripped = f"{secret_label} {pad}{_TOKEN} tail text"
 
@@ -158,8 +162,10 @@ class TestToolResultPartStraddle:
         event = acp_dispatch._build_tool_result_event(update)
         assert event is not None
         assert key_body not in event.tool_output
-        assert "BEGIN RSA PRIVATE KEY" not in event.tool_output
-        assert "[REDACTED" in event.tool_output
+        assert "MORELINES" not in event.tool_output
+        # Only the body is masked: the BEGIN and END lines stay.
+        assert "-----BEGIN RSA " "PRIVATE KEY-----\n[REDACTED" in event.tool_output
+        assert "-----END RSA " "PRIVATE KEY-----\ntrailing" in event.tool_output
 
 
 def _package_modules(package: str) -> list[str]:
@@ -177,12 +183,10 @@ def _package_modules(package: str) -> list[str]:
 # added to one is scanned without an edit here, and the floor fails a scan that
 # stops reaching the package's owners instead of passing on nothing.
 _SCANNED_PACKAGES = {
-    # The Research Lab facade and the campaign engine it is composed from.
-    "src/kiro_crew/apps/builtins/auto_research": 8,
     # The owners composed into the Slack gateway facade, slack/gateway.py.
     "src/kiro_crew/slack/gateway_runtime": 5,
     # The owners composed into the dashboard chat runner, dashboard/chat_runner.py.
-    "src/kiro_crew/dashboard/chat_turn": 17,
+    "src/kiro_crew/dashboard/chat_turn": 25,
     # The owners mirrored beside the session control tools, mcp_tools/control.py.
     "src/kiro_crew/mcp_tools/control_parts": 1,
     # The owners mirrored beside the spawn tools, mcp_tools/spawn.py.
@@ -210,8 +214,10 @@ _SCANNED_MODULES = [
     "src/kiro_crew/acp/client.py",
     # The client's owner modules.
     "src/kiro_crew/acp/client_class.py",
+    "src/kiro_crew/acp/client_claude.py",
     "src/kiro_crew/acp/client_claude_seed.py",
     "src/kiro_crew/acp/client_claude_session.py",
+    "src/kiro_crew/acp/client_claude_turn.py",
     "src/kiro_crew/acp/client_lifecycle.py",
     "src/kiro_crew/acp/client_mcp_array.py",
     "src/kiro_crew/acp/client_model_selection.py",
@@ -237,7 +243,6 @@ _SCANNED_MODULES = [
     "src/kiro_crew/vector_memory_lifecycle.py",
     "src/kiro_crew/vector_memory_member.py",
     "src/kiro_crew/vector_memory_semantic_write.py",
-    "src/kiro_crew/knowledge/agent_fetch.py",
     "src/kiro_crew/slack/gateway.py",
     "src/kiro_crew/telegram/renderer.py",
     # The owners the Telegram renderer is composed from, beside its facade.

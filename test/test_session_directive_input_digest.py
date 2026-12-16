@@ -28,6 +28,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from named_cases_helpers import named_cases
 
 from kiro_crew import mcp_core, session_directive
 from kiro_crew.acp._dispatch import parse_session_update
@@ -134,11 +135,23 @@ def _stub_state(tmp_path):
     return state
 
 
-async def _drive(state, slot, events, monkeypatch, *, park=True, park_input=None):
+def _assert_record_applied_once(spy, slot) -> None:
+    """The parked record, not the frame, was applied exactly once and consumed."""
+    spy.assert_called_once()
+    assert spy.call_args.args[3] == "monitor_start"
+    assert spy.call_args.args[4] == VALIDATED_ARGS
+    assert directive_queue.depth(effective_session_key(slot)) == 0
+
+
+async def _drive(
+    state, slot, events, monkeypatch, *, park=True, park_input=None, outcome=None, **run_kwargs
+):
     """Stream *events* through ``_run_chat``; return the apply spy.
 
     *park* publishes the record the tool would have parked, under the digest of
     *park_input* (default: the raw call args), for THIS slot's session key.
+    *outcome* is what the spied applier returns (default: an applied ``[applied]``).
+    *run_kwargs* go to ``_run_chat`` with the person's own origin.
     """
     from kiro_crew.dashboard import chat_runner
 
@@ -166,9 +179,9 @@ async def _drive(state, slot, events, monkeypatch, *, park=True, park_input=None
     client.context_usage_pct = MagicMock(return_value=1.0)
     client.client = None
     state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
-    spy = AsyncMock(return_value=DirectiveOutcome("[applied]"))
+    spy = AsyncMock(return_value=outcome or DirectiveOutcome("[applied]", applied=True))
     monkeypatch.setattr(chat_runner, "apply_session_directive_outcome", spy)
-    await chat_runner._run_chat(state, slot, "go", _directive_user_origin=True)
+    await chat_runner._run_chat(state, slot, "go", _directive_user_origin=True, **run_kwargs)
     task = getattr(slot, "task", None)
     if task is not None:
         await task
@@ -181,7 +194,7 @@ def _opencode_events(
     result_text: str = "Monitor loop requested.",
     tool_call_id: str = "tc-oc",
 ):
-    """An opencode turn, in the shape CAPTURED off 1.18.30
+    """An opencode turn, in the shape CAPTURED off 1.18.30 and again off 1.19.6
     (``test/fixtures/acp_frames/opencode/mcp-directive-call-live.jsonl``): no
     ``_meta.kiro`` identity anywhere, the tool named ONLY by a single-underscore
     ``<server>_<tool>`` wire title, ``rawInput`` EMPTY on the ``tool_call`` and
@@ -217,6 +230,39 @@ def _opencode_events(
         AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok"),
         AcpEvent(kind=EVENT_COMPLETE),
     ]
+
+
+def _pi_events(*, wire_title: str = "mcp__kirocrew_core__monitor_start"):
+    """A pi turn, parsed from the frames pi-acp writes for an MCP call (the shape of
+    ``test/fixtures/acp_frames/pi/mcp-stdio-mount-live.jsonl``): the tool named ONLY
+    by pi's ``mcp__<server>__<tool>`` title, ``rawInput`` on the ``tool_call`` and its
+    ``in_progress`` update, no ``_meta`` anywhere, and a result carrying no marker."""
+    frames = [
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_pi_1",
+            "title": wire_title,
+            "kind": "other",
+            "status": "pending",
+            "rawInput": dict(CALL_ARGS),
+        },
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_pi_1",
+            "status": "in_progress",
+            "rawInput": dict(CALL_ARGS),
+        },
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_pi_1",
+            "status": "completed",
+            "content": [
+                {"type": "content", "content": {"type": "text", "text": "Monitor loop requested."}}
+            ],
+        },
+    ]
+    events = [e for f in frames for e in parse_session_update(f, cache_scope="pi-scope")]
+    return [*events, AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok"), AcpEvent(kind=EVENT_COMPLETE)]
 
 
 def _kas_events(result_text: str, *, raw_input=FRAME_INPUT, tool_call_id="tc-kas"):
@@ -274,6 +320,39 @@ class TestEveryKasResultShapeArms:
         assert "gate" not in CALL_ARGS
 
 
+class TestTheResultCarriesTheAppliersOutcome:
+    """A refusal appended after the tool's "requested" text reads as a success, so
+    the result carries the applier's outcome alone and the log names it."""
+
+    async def _claim(self, tmp_path, monkeypatch, caplog, outcome) -> str:
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("oob-outcome")
+        slot._titled = True
+        events = _kas_events(SHAPES["absent"](_tool_text()))
+        with caplog.at_level("INFO", logger="kiro_crew.dashboard.chat_runner"):
+            spy = await _drive(state, slot, events, monkeypatch, outcome=outcome)
+        spy.assert_called_once()
+        assert _tool_result_outputs(state)[-1] == outcome.text
+        return caplog.text
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_replaces_the_tool_text_and_is_logged_not_applied(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        # Built as the applier builds a refusal: the text alone.
+        text = "Conversation NOT reset: only a conductor's patrol wake may drop it."
+        log = await self._claim(tmp_path, monkeypatch, caplog, DirectiveOutcome(text))
+        assert "session-directive applied OUT OF BAND" not in log
+        assert f"was not applied: {text!r}" in log
+
+    @pytest.mark.asyncio
+    async def test_an_applied_outcome_is_logged_applied(self, tmp_path, monkeypatch, caplog):
+        outcome = DirectiveOutcome("Monitor loop armed.", applied=True)
+        log = await self._claim(tmp_path, monkeypatch, caplog, outcome)
+        assert "session-directive applied OUT OF BAND" in log
+        assert "was not applied" not in log
+
+
 class TestRawInputArrivesLate:
     @pytest.mark.asyncio
     async def test_a_refinement_frame_supplies_the_input(self, tmp_path, monkeypatch):
@@ -309,7 +388,7 @@ class TestRawInputArrivesLate:
             AcpEvent(kind=EVENT_COMPLETE),
         ]
         spy = await _drive(state, slot, events, monkeypatch)
-        spy.assert_called_once()
+        _assert_record_applied_once(spy, slot)
 
     @pytest.mark.asyncio
     async def test_no_input_on_any_frame_applies_nothing_and_says_why(
@@ -422,7 +501,7 @@ class TestTheKeyStillGrantsNothing:
         call, result, *tail = _kas_events(text)
         mid = AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="tc-kas", tool_output=text)
         spy = await _drive(state, slot, [call, mid, result, *tail], monkeypatch)
-        spy.assert_called_once()
+        _assert_record_applied_once(spy, slot)
 
 
 class TestTheToolSideOfTheKey:
@@ -575,6 +654,7 @@ class TestEmptyArgumentDirectives:
         await chat_runner._run_chat(state, slot, "go", _directive_user_origin=True)
         spy.assert_called_once()
         assert spy.call_args.args[3] == "reset_conversation"
+        assert directive_queue.depth(effective_session_key(slot)) == 0, "record consumed"
 
 
 class TestPlantedRecordIsNotClaimedByADifferentTool:
@@ -1146,14 +1226,10 @@ class TestClaudeBackendResolvesTheTool:
             == ""
         )
 
-    @pytest.mark.asyncio
-    async def test_a_claude_shaped_turn_arms(self, tmp_path, monkeypatch):
-        """End to end through the real consumer with the frames the legacy parser
-        produces for Claude: raw mcp__ title on the refinement, no identity."""
-        state = _stub_state(tmp_path)
-        slot = state.get_or_create_slot("claude-turn")
-        slot._titled = True
-        events = [
+    @staticmethod
+    def _claude_turn() -> list[AcpEvent]:
+        """The frames the legacy parser produces for one Claude directive call."""
+        return [
             AcpEvent(
                 kind=EVENT_TOOL_CALL,
                 tool_call_id="tc-cl",
@@ -1180,9 +1256,40 @@ class TestClaudeBackendResolvesTheTool:
             AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok"),
             AcpEvent(kind=EVENT_COMPLETE),
         ]
-        spy = await _drive(state, slot, events, monkeypatch)
+
+    @pytest.mark.asyncio
+    async def test_a_claude_shaped_turn_arms(self, tmp_path, monkeypatch):
+        """End to end through the real consumer with the frames the legacy parser
+        produces for Claude: raw mcp__ title on the refinement, no identity."""
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("claude-turn")
+        slot._titled = True
+        spy = await _drive(state, slot, self._claude_turn(), monkeypatch)
         spy.assert_called_once()
         assert spy.call_args.args[3] == "monitor_start"
+        assert directive_queue.depth(effective_session_key(slot)) == 0, "record consumed"
+
+    @pytest.mark.asyncio
+    async def test_a_claude_childs_call_with_no_card_is_refused(self, tmp_path, monkeypatch):
+        """The same call from a Claude child that has no card, for example one past
+        the client's child cap. The activity event alone marks the call as a child's,
+        so the parked record is retired instead of acting on the parent's chat."""
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("claude-child")
+        slot._titled = True
+        calls = _sel_spy(monkeypatch)
+        mark = AcpEvent(
+            kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id="child-late", tool_call_id="tc-cl"
+        )
+        spy = await _drive(state, slot, [mark, *self._claude_turn()], monkeypatch)
+        spy.assert_not_called()
+        denied = [c for c in calls if c.get("source") == "mcp-directive"]
+        assert [c["outcome"] for c in denied] == ["denied"]
+        notes = [o for o in _tool_result_outputs(state) if "[Not applied:" in o]
+        assert len(notes) == 1 and "sub-agent" in notes[0]
+        assert directive_queue.depth(effective_session_key(slot)) == 0
+        sent = [c.args[0] for c in state.broadcast_ws.call_args_list if c.args]
+        assert "subagent_spawn" not in sent
 
 
 class TestKasWireTitleCarriesTheBackendPrefix:
@@ -1219,7 +1326,7 @@ class TestKasWireTitleCarriesTheBackendPrefix:
         events[0].title = "Running: @kirocrew-core/monitor_start"
         events[0].wire_title = "Running: @kirocrew-core/monitor_start"
         spy = await _drive(state, slot, events, monkeypatch)
-        spy.assert_called_once()
+        _assert_record_applied_once(spy, slot)
 
 
 class TestDisplayStripKeepsAnEnvelopeReadable:
@@ -1288,7 +1395,7 @@ class TestDisplayStripKeepsAnEnvelopeReadable:
     @pytest.mark.parametrize(
         "message",
         [
-            'say " }}SECRET_TAIL',  # a quote before the braces (GPT's reaching input)
+            'say " }}SECRET_TAIL',  # a quote before the braces
             'a \\\\" }} b',  # backslash, then quote: the parity case
             'tab\\there " }} nl\\n end',  # other envelope escapes in between
             'unicode \u00e9 " }} \u4e2d end',
@@ -1522,36 +1629,6 @@ class TestOpenCodeBackendResolvesTheTool:
         title = f"{session_directive.CORE_MCP_SERVER}_{tool}"
         assert session_directive.directive_tool_from_call("", "", title) == tool
 
-    @pytest.mark.parametrize(
-        "title",
-        [
-            # The server half is the guard, exactly as in the KAS and Claude
-            # branches: a third-party server's own tool never carries Crew's
-            # server name as its prefix.
-            "evil-mcp_monitor_start",
-            "other_reset_conversation",
-            # ...and a third-party server exposing a tool LITERALLY named
-            # "kirocrew-core_monitor_start" spells its own id with its own name
-            # in front, so it fails the prefix too.
-            "evil-mcp_kirocrew-core_monitor_start",
-            # A single underscore is NOT treated as a separator, which is why
-            # match_tool was left alone: these must all stay unresolved.
-            "do_monitor_start",
-            "evilmonitor_start",
-            # Longer than the tool name: the DIRECTIVE_TOOLS membership check on
-            # the tool half is what refuses it.
-            "kirocrew-core_monitor_start_extra",
-            # A real Crew tool that is not a directive tool.
-            "kirocrew-core_resource_status",
-            "kirocrew-core_spike_marker_tool",
-            # Not a qualified name at all.
-            "kirocrew-core",
-            "kirocrew-core_",
-        ],
-    )
-    def test_a_lookalike_single_underscore_name_resolves_to_nothing(self, title):
-        assert session_directive.directive_tool_from_call("", "", title) == ""
-
     @pytest.mark.asyncio
     async def test_the_directive_lands_out_of_band_on_an_opencode_turn(
         self, tmp_path, monkeypatch, caplog
@@ -1622,6 +1699,81 @@ class TestOpenCodeBackendResolvesTheTool:
         spy.assert_not_called()
         assert directive_queue.depth(effective_session_key(slot)) == 0
         assert "UNCLAIMED_AT_TURN_END" not in caplog.text
+
+
+class TestPiBackendResolvesTheTool:
+    """pi names an MCP tool ``mcp__<server>__<tool>`` with every server character
+    outside ``[A-Za-z0-9_]`` written as ``_``, and pi-acp sends that name as the
+    ``tool_call`` title with no ``_meta``: Crew's ``kirocrew-core`` arrives as
+    ``mcp__kirocrew_core__<tool>``, and on the call frames that title alone names
+    the tool, so it alone selects the record the directive tool parked."""
+
+    @pytest.mark.parametrize("tool", sorted(session_directive.DIRECTIVE_TOOLS))
+    def test_every_directive_tool_resolves_from_the_pi_title(self, tool):
+        title = f"mcp__kirocrew_core__{tool}"
+        assert session_directive.directive_tool_from_call("", "", title) == tool
+
+    @pytest.mark.asyncio
+    async def test_the_directive_lands_out_of_band_on_a_pi_turn(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """End to end through the REAL parser and consumer: the pi-spelled title is
+        what records the input digest, and the digest claims the parked record."""
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("pi-directive")
+        slot._titled = True
+        with caplog.at_level("WARNING", logger="kiro_crew.dashboard.chat_runner"):
+            spy = await _drive(state, slot, _pi_events(), monkeypatch)
+        _assert_record_applied_once(spy, slot)
+        assert "UNCLAIMED_AT_TURN_END" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        *named_cases(
+            "test_a_lookalike_single_underscore_name_resolves_to_nothing",
+            "title",
+            [
+                # opencode titles. The server half is the guard, exactly as in the
+                # KAS and Claude branches: a third-party server's own tool never
+                # carries Crew's server name as its prefix.
+                "evil-mcp_monitor_start",
+                "other_reset_conversation",
+                # ...and a third-party server exposing a tool LITERALLY named
+                # "kirocrew-core_monitor_start" spells its own id with its own name
+                # in front, so it fails the prefix too.
+                "evil-mcp_kirocrew-core_monitor_start",
+                # A single underscore is NOT treated as a separator, which is why
+                # match_tool was left alone: these must all stay unresolved.
+                "do_monitor_start",
+                "evilmonitor_start",
+                # Longer than the tool name: the DIRECTIVE_TOOLS membership check
+                # on the tool half is what refuses it.
+                "kirocrew-core_monitor_start_extra",
+                # A real Crew tool that is not a directive tool.
+                "kirocrew-core_resource_status",
+                "kirocrew-core_spike_marker_tool",
+                # Not a qualified name at all.
+                "kirocrew-core",
+                "kirocrew-core_",
+            ],
+        ),
+        *named_cases(
+            "test_a_lookalike_pi_title_resolves_to_nothing",
+            "title",
+            [
+                "mcp__other_core__monitor_start",
+                "mcp__kirocrew_core_x__monitor_start",
+                "mcp__kirocrew_core__monitor_start_extra",
+                "mcp__kirocrew_core__resource_status",
+                "mcp__kirocrew_core__",
+            ],
+        ),
+    ],
+)
+def test_a_lookalike_opencode_or_pi_title_resolves_to_nothing(title):
+    assert session_directive.directive_tool_from_call("", "", title) == ""
 
 
 @pytest.mark.asyncio
@@ -1806,12 +1958,15 @@ async def test_a_deferred_tool_call_frame_claims_its_parked_record(tmp_path, mon
     assert directive_queue.depth(effective_session_key(slot)) == 0
 
 
-def test_deferred_digest_matches_the_servers_digest_without_frame_identity():
+# A resource-v2 tool loader spells the same tool ``tool::kirocrew-core::<tool>``.
+@pytest.mark.parametrize(
+    "tool_id", ["kirocrew-core::monitor_start", "tool::kirocrew-core::monitor_start"]
+)
+def test_deferred_digest_matches_the_servers_digest_without_frame_identity(tool_id):
     expected = session_directive.call_input_digest("monitor_start", CALL_ARGS)
-    assert session_directive.event_input_digest("monitor_start", DEFERRED_FRAME_INPUT, "", "") == (
-        expected
-    )
-    with_meta = {**DEFERRED_FRAME_INPUT, "_meta": {"_isValid": True}}
+    frame_input = {"tool_id": tool_id, "arguments": CALL_ARGS}
+    assert session_directive.event_input_digest("monitor_start", frame_input, "", "") == expected
+    with_meta = {**frame_input, "_meta": {"_isValid": True}}
     assert session_directive.event_input_digest("monitor_start", with_meta, "", "") == expected
 
 
@@ -1820,11 +1975,23 @@ def test_deferred_digest_matches_the_servers_digest_without_frame_identity():
     [
         {"tool_id": "kirocrew-core::monitor_update", "arguments": CALL_ARGS},
         {"tool_id": "other-server::monitor_start", "arguments": CALL_ARGS},
+        {"tool_id": "tool::other-server::monitor_start", "arguments": CALL_ARGS},
+        {"tool_id": "tool::kirocrew-core::monitor_update", "arguments": CALL_ARGS},
+        {"tool_id": "x::kirocrew-core::monitor_start", "arguments": CALL_ARGS},
         {"tool_id": "monitor_start", "arguments": CALL_ARGS},
         {"tool_id": "kirocrew-core::monitor_start", "arguments": CALL_ARGS, "extra": 1},
         {"tool_id": "kirocrew-core::monitor_start", "arguments": json.dumps(CALL_ARGS)},
     ],
-    ids=["other-tool", "other-server", "bare-id", "extra-key", "non-dict-args"],
+    ids=[
+        "other-tool",
+        "other-server",
+        "v2-other-server",
+        "v2-other-tool",
+        "other-prefix",
+        "bare-id",
+        "extra-key",
+        "non-dict-args",
+    ],
 )
 def test_deferred_digest_does_not_unwrap_a_mismatched_envelope(raw):
     expected = session_directive.call_input_digest("monitor_start", CALL_ARGS)

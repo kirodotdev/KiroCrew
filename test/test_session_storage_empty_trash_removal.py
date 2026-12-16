@@ -23,8 +23,14 @@ from session_storage_helpers import (  # noqa: F401 -- fixtures are requested by
     stores_fixture,
 )
 
-from kiro_crew import session_storage
+from kiro_crew import platform_compat, session_storage
 from kiro_crew.session_storage import SessionStorageError
+from kiro_crew.testing.links import make_dir_link
+
+
+def _locked_unlink(self: platform_compat.PinnedDirectory, name: str) -> None:
+    """Refuse every file removal, the way a file held open does on Windows."""
+    raise PermissionError(13, "the file is held open", name)
 
 
 class TestEmptyTrashRemoval:
@@ -36,12 +42,8 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """ "It is only a link" describes what the scan saw, not what the name holds now.
 
-        The link pass removes recorded links on the reasoning that removing one destroys
-        nothing. That holds for the link that was scanned; it does not hold for whatever
-        occupies the name by the time the unlink runs. A regular file moved there in
-        between is data, and unlinking it would be exactly the loss the file pass's
-        identity check exists to prevent -- so the link pass now demands the same thing:
-        still a link, and still the one recorded.
+        A regular file moved onto the name before the unlink is data, so the link pass
+        unlinks only if the name is still a link and still the one recorded.
         """
         if not session_storage._FD_SAFE_DELETE:
             pytest.skip("needs the descriptor-bound delete path")
@@ -77,14 +79,13 @@ class TestEmptyTrashRemoval:
         assert planted.is_file(), "a file that took a link's name must not be unlinked"
         assert planted.read_bytes() == b"ONLY COPY"
 
-    def test_deletes_only_what_the_manifest_names(self, stores: tuple[Path, Path]) -> None:
+    def test_deletes_only_what_the_manifest_names(
+        self, stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Files are named by the manifest, never discovered by walking the batch.
 
-        A walk has to decide per entry whether to descend, and on Windows a junction
-        is not a symlink -- os.path.islink reports False for one, so os.walk would
-        descend into it and unlink the files it points at, outside the trash. Naming
-        the files means traversal never happens. Asserted here with a symlinked
-        subdirectory, the portable stand-in for that shape.
+        On Windows os.path.islink is False for a junction, so os.walk would descend into
+        it and unlink files outside the trash. A symlinked subdirectory stands in here.
         """
         _, kiro_home = stores
         _cli_half(kiro_home, "aaaa1111", log_bytes=64, age_days=40)
@@ -97,18 +98,92 @@ class TestEmptyTrashRemoval:
         outside.mkdir()
         victim = outside / "keep.jsonl"
         victim.write_bytes(b"NOT THE TRASH")
-        # A LINKED DIRECTORY inside the batch. Note it does not trip the
-        # unlisted-file guard: that guard walks for files, and a link to a
-        # directory is not one -- which is precisely why the delete must not be the
-        # thing that decides whether to descend.
-        (staged / "link").symlink_to(outside, target_is_directory=True)
+        # A LINKED DIRECTORY inside the batch, planted once the unlisted-file guard has
+        # passed: one there before it is reported and keeps the batch. After it, only
+        # the delete stands between the link and the files it points at, which is why
+        # the delete must not be the thing that decides whether to descend.
+        real_unlisted = session_storage._unlisted_files
+        planted: list[bool] = []
+
+        def _screen_then_plant(target: Path) -> list[Path]:
+            found = real_unlisted(target)
+            (staged / "link").symlink_to(outside, target_is_directory=True)
+            planted.append(True)
+            return found
+
+        monkeypatch.setattr(session_storage, "_unlisted_files", _screen_then_plant)
 
         freed = session_storage.empty_trash([batch.batch_id])
 
+        assert planted == [True], "the link must land inside the window under test"
         assert freed >= 64
         assert not staged.exists(), "the batch itself is still removed"
         assert victim.read_bytes() == b"NOT THE TRASH"
         assert outside.is_dir()
+
+    @pytest.mark.parametrize("walk", ["fwalk", "walk"])
+    def test_an_unlisted_link_to_a_directory_keeps_the_batch(
+        self, stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, walk: str
+    ) -> None:
+        """Both walks list a link to a directory with the directories, not the files.
+
+        So the guard reads it there, or the batch looks fully accounted for and the delete
+        unlinks an entry nothing lists. ``walk`` hides ``os.fwalk`` so the fallback runs
+        on every host; on Windows, where it is the only branch, the link is a junction.
+        """
+        if walk == "fwalk" and getattr(os, "fwalk", None) is None:
+            pytest.skip("this platform has no os.fwalk")
+        _, kiro_home = stores
+        _cli_half(kiro_home, "aaaa1111", log_bytes=64, age_days=40)
+        batch = session_storage.move_to_trash(
+            ["aaaa1111"], reason="manual", index=_index(), now=_NOW
+        )
+        staged = session_storage.trash_root() / batch.batch_id
+        target = kiro_home.parent / "linked"
+        target.mkdir()
+        link = staged / "link"
+        make_dir_link(link, target)
+        if walk == "walk":
+            monkeypatch.setattr(session_storage.os, "fwalk", None, raising=False)
+
+        assert session_storage._unlisted_files(staged) == [link]
+        skips: list[str] = []
+        assert session_storage.empty_trash([batch.batch_id], on_skip=skips.append) == 0
+        assert skips == [session_storage.SKIP_UNLISTED_FILES]
+        assert platform_compat.is_link_or_junction(link)
+
+    def test_a_linked_directory_is_reported_and_never_entered(
+        self, stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The name walk prunes a link, so the target's files never count as staged.
+
+        On Windows ``os.walk``'s own link test misses a junction and descends into it.
+        Making ``os.walk`` follow links reproduces that descent on every host, so the
+        guard must prune the link itself; a plain subdirectory is still walked.
+        """
+        _, kiro_home = stores
+        _cli_half(kiro_home, "aaaa1111", log_bytes=64, age_days=40)
+        batch = session_storage.move_to_trash(
+            ["aaaa1111"], reason="manual", index=_index(), now=_NOW
+        )
+        staged = session_storage.trash_root() / batch.batch_id
+        target = kiro_home.parent / "linked"
+        target.mkdir()
+        (target / "sentinel.txt").write_bytes(b"outside the trash")
+        link = staged / "jlink"
+        make_dir_link(link, target)
+        (staged / "sub").mkdir()
+        loose = staged / "sub" / "loose.bin"
+        loose.write_bytes(b"x")
+        real_walk = os.walk
+
+        def _entering_walk(top, **kwargs):  # type: ignore[no-untyped-def]
+            return real_walk(top, **{**kwargs, "followlinks": True})
+
+        monkeypatch.setattr(session_storage.os, "fwalk", None, raising=False)
+        monkeypatch.setattr(session_storage.os, "walk", _entering_walk)
+
+        assert sorted(session_storage._unlisted_files(staged)) == sorted([link, loose])
 
     @pytest.mark.parametrize(
         "rel",
@@ -209,15 +284,10 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """A batch mid-staging must not be selectable, so it cannot grow before delete.
 
-        `list_trash` does not take the mutation lock, so an unlocked read can see a
-        batch whose directory and manifest header exist while its sessions are still
-        moving in. Selecting that id makes the delete wait for staging to finish and
-        then destroy the FINISHED batch - sessions the user never saw included.
-
-        Asserted on the mechanism rather than by racing staging, which on a quiet
-        machine would pass either way: while the snapshot is reading, a FRESH
-        descriptor on the same lock file must not be able to take it, which is exactly
-        what excludes a concurrent `move_to_trash`.
+        An unlocked `list_trash` could show a batch still being filled, and deleting it
+        would destroy sessions the user never saw. Asserted on the mechanism, since a
+        race passes either way on a quiet machine: while the snapshot reads, a fresh
+        descriptor on the lock file cannot take it.
         """
         pytest.importorskip("fcntl")
         import fcntl
@@ -257,11 +327,8 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """A NUL is the one bad name that raised ValueError, not OSError.
 
-        JSON can carry `\\u0000`, so a tampered or corrupted manifest can hold one, and
-        every `os` call then raises ValueError - which the delete's `except OSError` did
-        not catch. It escaped mid-loop, after earlier files were already unlinked, so an
-        irreversible operation stopped halfway. Two guards now: the validator refuses the
-        name, and the loop treats an unusable name as costing its own file only.
+        A manifest can carry `\\u0000`, and an escaping ValueError would stop the delete
+        halfway. The validator refuses the name, and the loop skips only that file.
         """
         assert session_storage._plain_parts("a\x00b") is None
         assert session_storage._plain_parts("ok/a\x00b") is None
@@ -312,7 +379,7 @@ class TestEmptyTrashRemoval:
     def test_the_coarse_path_reports_only_bytes_that_went_away(
         self, stores: tuple[Path, Path]
     ) -> None:
-        """Windows takes rmtree with `ignore_errors`, which can leave the batch standing.
+        """Windows takes a sweep that carries on past a locked file, leaving the batch standing.
 
         The freed figure has to be measured after the attempt, not before it, or a
         locked file is reported as space reclaimed while it is still on disk.
@@ -326,9 +393,9 @@ class TestEmptyTrashRemoval:
 
         skips: list[str] = []
         with pytest.MonkeyPatch.context() as patched:
-            # Force the coarse path, and let rmtree fail the way a lock does: quietly.
+            # Force the coarse path, and let every file refuse the way a lock does.
             patched.setattr(session_storage, "_FD_SAFE_DELETE", False)
-            patched.setattr(session_storage.shutil, "rmtree", lambda *a, **k: None)
+            patched.setattr(platform_compat.PinnedDirectory, "unlink", _locked_unlink)
             freed = session_storage.empty_trash([batch.batch_id], on_skip=skips.append)
 
         assert staged.is_dir(), "the batch must still be there for this to mean anything"
@@ -338,10 +405,10 @@ class TestEmptyTrashRemoval:
     def test_a_batch_that_survives_a_coarse_delete_reports_a_reason(
         self, stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The coarse path re-checks the directory, because rmtree tells it nothing.
+        """The coarse path re-checks the directory, because its sweep only logs survivors.
 
-        `rmtree(ignore_errors=True)` reports nothing, so a tree it could not remove left
-        the batch on the user's screen while the job said the delete had succeeded.
+        A tree the sweep could not remove would otherwise leave the batch on the user's
+        screen while the job said the delete had succeeded.
         """
         _, kiro_home = stores
         _cli_half(kiro_home, "aaaa1111", log_bytes=16, age_days=40)
@@ -350,7 +417,7 @@ class TestEmptyTrashRemoval:
         )
 
         monkeypatch.setattr(session_storage, "_FD_SAFE_DELETE", False)
-        monkeypatch.setattr(session_storage.shutil, "rmtree", lambda *a, **k: None)
+        monkeypatch.setattr(platform_compat.PinnedDirectory, "unlink", _locked_unlink)
         skips: list[str] = []
         session_storage.empty_trash([batch.batch_id], on_skip=skips.append)
 
@@ -362,12 +429,8 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """The mechanism, not the outcome: no staged file is removed BY PATH.
 
-        This is what closes the swap race, and it is not observable from the result -
-        a path-based unlink deletes the same file on a quiet system. So it is asserted
-        directly: every removal names a file relative to an already-open directory
-        descriptor, which is a handle to the directory that was opened, not a name
-        re-resolved at unlink time. `Path.unlink()` cannot satisfy this, which is why
-        a resolve-then-unlink version fails this test.
+        This closes the swap race but is invisible in the result on a quiet system, so
+        every removal must name a file relative to an already-open directory descriptor.
         """
         if not session_storage._FD_SAFE_DELETE:
             pytest.skip("this platform cannot delete by descriptor; it takes rmtree")
@@ -494,11 +557,8 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """The manifest is not deletable as one of its own entries.
 
-        Same defect as keeping it out of the sweep, by a different route: an entry
-        reading `manifest.jsonl` passes the plain-name check, so the per-file loop
-        would unlink it before the sweep proved the batch empty - and a batch with no
-        readable manifest is omitted from `list_trash()`, so any file that survived
-        becomes data the user can neither see nor restore.
+        An entry reading `manifest.jsonl` passes the plain-name check. Unlinking it early
+        hides the batch from `list_trash()`, stranding any file that survives.
         """
         if not session_storage._FD_SAFE_DELETE:
             pytest.skip("this platform cannot delete by descriptor; it takes rmtree")
@@ -541,11 +601,8 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """Deleting the manifest early strands data: visible nowhere, restorable never.
 
-        The manifest is the only thing that makes a batch restorable - `list_trash()`
-        omits a batch without a readable one. Removing it before the sweep proved the
-        batch empty meant a listed file that survived (unwritable staged directory, a
-        file held open) left the user with data on disk they could neither see nor put
-        back. So it goes last, and only if nothing else remains.
+        `list_trash()` omits a batch without a readable manifest, so the manifest goes
+        last, and only if nothing else remains.
         """
         if not session_storage._FD_SAFE_DELETE:
             pytest.skip("this platform cannot delete by descriptor; it takes rmtree")
@@ -628,13 +685,10 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """The descriptor path knows from its own sweep - no second look needed.
 
-        Its files can all go and the final `rmdir` still fail, which is the same
-        outcome for the user: a batch still listed after asking for it to be destroyed.
+        Its files can all go and the final `rmdir` still fail, leaving the batch listed.
 
-        The removal addresses a staging name rather than the batch id -- the batch is
-        renamed and re-pinned first -- so the refusal here has to recognise both, or it
-        would stop simulating anything and the test would pass on a batch that was
-        happily deleted.
+        The batch is renamed before removal, so the refusal must match the staging name
+        too, or it would simulate nothing.
         """
         if not session_storage._FD_SAFE_DELETE:
             pytest.skip("this platform cannot delete by descriptor; it takes rmtree")
@@ -665,14 +719,10 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """The batch's own name gets the same treatment its interior directories get.
 
-        The final scan proves the batch empty by DESCRIPTOR; a removal that addressed a
-        NAME instead would let a swap in between remove an empty replacement. That is the
-        worst of the name-addressed removals rather than the mildest: by then the
-        manifest has already been moved aside, so the real batch is left holding data
-        with nothing to list it -- and the caller reports success.
+        Removing by NAME would let a swap remove an empty replacement, while the real
+        batch, its manifest already moved aside, keeps data nothing lists.
 
-        Here the manifest move is the trigger, which puts the swap exactly in that
-        interval.
+        The manifest move triggers the swap, putting it exactly in that interval.
         """
         if not session_storage._FD_SAFE_DELETE:
             pytest.skip("this platform cannot delete by descriptor; it takes rmtree")
@@ -715,13 +765,15 @@ class TestEmptyTrashRemoval:
         assert (elsewhere / session_storage.MANIFEST_NAME).is_file()
 
     def test_a_swapped_directory_component_is_refused_not_followed(
-        self, stores: tuple[Path, Path]
+        self, stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A staged directory that is a link is not followed into a live store.
 
         The outcome half of the guard above. Pre-swapped rather than raced, so it
         pins the behaviour for a batch that ALREADY holds a link where a directory
         belongs; the race itself is closed structurally by never re-resolving a path.
+        The swap lands once the unlisted-file guard has passed: a link there before it
+        is reported and keeps the batch, so the delete would never be reached.
         """
         _, kiro_home = stores
         _cli_half(kiro_home, "aaaa1111", log_bytes=32, age_days=40)
@@ -743,11 +795,21 @@ class TestEmptyTrashRemoval:
         for rel in listed:
             victim = elsewhere / PurePosixPath(rel).name
             victim.write_bytes(b"LIVE DATA")
-        shutil.rmtree(holder)
-        holder.symlink_to(elsewhere, target_is_directory=True)
+        real_unlisted = session_storage._unlisted_files
+        swapped: list[bool] = []
+
+        def _screen_then_swap(target: Path) -> list[Path]:
+            found = real_unlisted(target)
+            shutil.rmtree(holder)
+            holder.symlink_to(elsewhere, target_is_directory=True)
+            swapped.append(True)
+            return found
+
+        monkeypatch.setattr(session_storage, "_unlisted_files", _screen_then_swap)
 
         session_storage.empty_trash([batch.batch_id])
 
+        assert swapped == [True], "the swap must land inside the window under test"
         for rel in listed:
             assert (
                 elsewhere / PurePosixPath(rel).name
@@ -758,11 +820,8 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """`O_NOFOLLOW` refuses a LINK; a renamed real directory is not a link.
 
-        Pinning the batch does not pin its interior - the batch inode is unchanged by a
-        rename that happens inside it - so moving a live directory onto a staged
-        directory's name redirected the per-file unlinks at live files sharing a staged
-        name. Each component is now admitted only as the inode its pinned parent
-        reported for that name.
+        Pinning the batch does not pin its interior, so each component is admitted only
+        as the inode its pinned parent reported for that name.
         """
         if not session_storage._FD_SAFE_DELETE:
             pytest.skip("this platform cannot delete by descriptor; it takes rmtree")
@@ -858,11 +917,8 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """The manifest and the batch directory go together, or neither goes.
 
-        A file created after the sweep read clear makes the final `rmdir` fail. Unlinking
-        the manifest before that point turned the failure into silent loss: the batch
-        disappeared from `list_trash()` with that file inside it, unreachable and
-        unrestorable. The manifest is moved aside instead, and renamed back when the
-        removal does not complete.
+        A file created after the sweep makes the final `rmdir` fail, so the manifest is
+        moved aside and renamed back when the removal does not complete.
         """
         if not session_storage._FD_SAFE_DELETE:
             pytest.skip("this platform cannot delete by descriptor; it takes rmtree")
@@ -896,12 +952,9 @@ class TestEmptyTrashRemoval:
     def test_the_coarse_path_also_refuses_a_swapped_batch(self, stores: tuple[Path, Path]) -> None:
         """Dropping the check on the weakest removal is the wrong way round.
 
-        The coarse path has no descriptor to bind to, so it renames the batch first and
-        verifies the RENAMED directory: a swap that happened before the rename is caught,
-        the impostor is put back rather than destroyed, and the name finally removed is one
-        that existed for microseconds. Refusing outright instead would make emptying the
-        Trash impossible on that platform, which is a worse answer than a window an
-        attacker has to guess their way into.
+        With no descriptor, it renames the batch and verifies the RENAMED directory, so
+        an earlier swap is caught and the impostor put back. Refusing outright would make
+        emptying the Trash impossible on that platform.
         """
         _, kiro_home = stores
         _cli_half(kiro_home, "aaaa1111", log_bytes=64, age_days=40)
@@ -955,11 +1008,8 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """The approval fixes the interior too, not just the batch directory.
 
-        This is the real window: the mutation lock is released between the snapshot the
-        user acted on and the worker's open, and a map built at DELETE time records
-        whatever is there by then - impostor included - so it cannot be what authorises
-        the delete. No patching here; the swap simply happens between the two calls, which
-        is exactly what an actor with write access to the trash gets for free.
+        The lock is released between the user's snapshot and the worker's open, so a map
+        built at delete time would record an impostor. The swap happens between the calls.
         """
         if not session_storage._FD_SAFE_DELETE:
             pytest.skip("this platform cannot delete by descriptor; it takes rmtree")
@@ -1002,16 +1052,10 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """The removal must not be handed the name whose identity was checked.
 
-        Checking a path and then handing the SAME path to `rmtree` re-resolves it, so a
-        swap in between is followed. The rename removes that: by the time anything is
-        removed the approved name does not exist, and the name being removed is one that
-        existed for microseconds.
+        Handing the checked path to `rmtree` re-resolves it, so a swap would be followed.
 
-        Asserted structurally rather than by racing. A test that tries to land a swap
-        between the check and the removal has to intercept a syscall to find that instant,
-        and an earlier attempt at exactly that fired on an unrelated `stat` under a
-        different Python. The observable property is "the removal is given a staging name,
-        and the approved name is already gone".
+        Asserted structurally, since landing a race needs a syscall hook that is fragile
+        across Pythons: the removal gets a staging name and the approved name is gone.
         """
         _, kiro_home = stores
         _cli_half(kiro_home, "aaaa1111", log_bytes=64, age_days=40)
@@ -1043,11 +1087,8 @@ class TestEmptyTrashRemoval:
     def test_a_deeply_nested_batch_does_not_break_the_walk(self, stores: tuple[Path, Path]) -> None:
         """A deep staged tree must not raise `RecursionError`.
 
-        It is not `OSError`, so it escaped every caller that turns a failed read into a
-        refusal and reached the request handler as an unexplained snapshot failure - and
-        that handler would answer a named selection by deleting it unchecked. Depth is
-        reachable by anything that can write into the trash, so the walk is iterative:
-        deep enough still fails, but with `EMFILE`, which is an `OSError` and is handled.
+        It is not `OSError`, so it would escape the refusal path. The walk is iterative:
+        deep enough still fails, but with `EMFILE`, an `OSError` that is handled.
         """
         if not session_storage._FD_SAFE_DELETE:
             pytest.skip("this platform cannot delete by descriptor; it takes rmtree")
@@ -1137,15 +1178,9 @@ class TestEmptyTrashRemoval:
     ) -> None:
         """The check and the removal must not address the same name.
 
-        The sibling test above swaps BEFORE the removal pass, which the chain check
-        catches. This one swaps inside the pass -- after that check has passed and before
-        the directory goes -- which is the interval a plain `rmdir` by name leaves open:
-        it would remove whatever holds the name by then, on the approval of a different
-        directory.
-
-        The removal now renames the name to one nothing can predict and re-checks the
-        identity there, so a swap in that interval gets the intruder moved within its own
-        parent rather than deleted, and is then put back under the listed name.
+        This swaps inside the removal pass, after the chain check, where a plain `rmdir`
+        by name would remove whatever holds the name. The removal renames to an
+        unpredictable name and re-checks identity, so an intruder is put back.
         """
         if not session_storage._FD_SAFE_DELETE:
             pytest.skip("needs the descriptor-bound delete path")

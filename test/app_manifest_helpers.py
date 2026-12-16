@@ -7,9 +7,7 @@ keyword overrides on top, so each test spells out only the fields it changes.
 
 from __future__ import annotations
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
 
 
 def _valid_manifest(**overrides) -> dict:

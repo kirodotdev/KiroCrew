@@ -11,8 +11,10 @@ The contract pinned here:
   every child, a child's ``kirocrew/status`` is rejected (``child_origin``), a
   child cannot be resumed independently, and a late child frame after the turn
   resurrects nothing;
-* the Claude backend exposes no per-child identity, so its counter stays 0 and
-  the liveness oracle still bounds the parent (declared gap, not a defect);
+* a Claude Task call on a session that does not declare ``subagents`` carries no
+  per-child identity, so the handle's counter stays 0 and the liveness oracle still
+  bounds the parent; with the declaration the per-session ``AcpClient`` reads the
+  child form (``test_claude_native_subagent_cards.py``);
 * a Kiro Crew ``spawn_run`` child is the boundary for its OWN native
   grandchildren -- they are counted on that child's handle only;
 * a 200-child parent inflates neither ``HostBudget`` nor the adaptive
@@ -22,7 +24,10 @@ The contract pinned here:
   store at most ``NATIVE_CHILD_ROSTER_CAP`` distinct ids, count what they
   refuse, and answer a frame from a child past the cap the same way (an update
   is a counted drop; a permission request is refused at once under a reason
-  that names the cap).
+  that names the cap). ``AcpClient``'s Claude child set takes the same cap and
+  overflow count; on that one-session client a past-cap child's text is
+  dropped, and its tool calls and permission requests take the session's
+  ordinary path (``test_claude_native_subagent_cards.py``).
 
 SPEC-ADDENDUM §10 scenarios about native subtasks -> tests:
 
@@ -102,6 +107,7 @@ from kiro_crew.adaptive.signals import SIGNAL_TIMEOUTS, classify
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.mcp_gateway.host_budget import HostBudget, HostBudgetExhausted, HostBudgetLimits
 from kiro_crew.metrics.events import CHILD_PERMISSION_DENIED
+from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -155,9 +161,10 @@ def _status_meta(**fields) -> dict:
 
 
 def _claude_task_call(tool_call_id: str = "task-1") -> dict:
-    """What the Claude adapter emits for its in-harness Task tool: an ordinary
-    ``tool_call`` on the PARENT sessionId. No child sessionId, no roster, no
-    ``_meta.kiro`` -- the child has no identity Kiro Crew can name."""
+    """What the Claude adapter emits for its in-harness Task tool to a client that
+    does not declare ``subagents``: an ordinary ``tool_call`` on the PARENT sessionId.
+    No child sessionId, no roster, no ``_meta.kiro`` -- the child has no identity
+    Kiro Crew can name."""
     return {
         "sessionUpdate": "tool_call",
         "toolCallId": tool_call_id,
@@ -202,16 +209,34 @@ def _feed_children(handle: AcpSessionHandle, n: int, prefix: str = "sub") -> lis
 
 
 class _SilentQueue:
-    """A queue that never yields a frame: the tool the parent dispatched has
-    gone silent. Each poll advances wall time a little so the (tiny) stall
-    window is crossed deterministically."""
+    """A queue that never yields a frame but the answer to a cancel: the tool the
+    parent dispatched has gone silent. Each poll advances wall time a little so
+    the (tiny) stall window is crossed deterministically."""
+
+    def __init__(self) -> None:
+        self._items: list[JsonRpcMessage] = []
 
     async def get(self):
+        if self._items:
+            return self._items.pop(0)
         await asyncio.sleep(0.06)
         raise asyncio.TimeoutError
 
+    def put_nowait(self, item: JsonRpcMessage) -> None:
+        self._items.append(item)
+
     def qsize(self) -> int:
-        return 0
+        return len(self._items)
+
+
+def _answer_the_cancel(handle: AcpSessionHandle) -> None:
+    """The engine ends the cancelled prompt (request 1), as kiro-cli does."""
+
+    async def _note(method: str, *args: object, **kwargs: object) -> None:
+        if method == "session/cancel":
+            handle._queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "cancelled"}))
+
+    handle._runtime.send_notification.side_effect = _note
 
 
 _FAST_WD = WatchdogSettings(check_after_secs=0.01, tool_stall_suspect_secs=0.05)
@@ -539,6 +564,7 @@ async def test_parent_stall_is_bounded_with_two_hundred_children():
     assert handle._tool_dispatched is True
     handle._stale_eligible = False
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
 
     events = [ev async for ev in handle._dispatch_events(req_id=1, timeout=30.0)]
 
@@ -610,16 +636,17 @@ def test_late_child_frame_after_the_turn_resurrects_nothing():
     assert handle.is_turn_active is False
 
 
-# ── (3) Claude backend: no per-child identity -- declared gap H16 ────────────
+# ── (3) Claude backend without ``subagents``: no per-child identity (H16) ────
 
 
 @pytest.mark.asyncio
 async def test_claude_backend_counts_no_children_but_oracle_still_bounds_the_parent():
-    """The Claude adapter's Task tool is an ordinary tool call on the parent:
-    no child sessionId, no roster, no ``_meta.kiro``. The counter stays 0 --
-    not because there are no children, but because the harness exposes none
-    (parity row H16, a declared capability gap). The stall watchdog still
-    bounds the parent turn with the same single session-scoped cancel."""
+    """Undeclared, the Claude adapter's Task tool is an ordinary tool call on the
+    parent: no child sessionId, no roster, no ``_meta.kiro``. The counter stays 0 --
+    not because there are no children, but because the frames name none (parity row
+    H16). The stall watchdog still bounds the parent turn with the same single
+    session-scoped cancel. The declared form is read on ``AcpClient``, where the
+    Claude backend runs: ``test_claude_native_subagent_cards.py``."""
     rt = _runtime(ACP_BACKEND_CLAUDE)
     handle = AcpSessionHandle(PARENT, asyncio.Queue(), rt, watchdog=_FAST_WD)
     events = handle._handle_update(_update_msg(_claude_task_call()))
@@ -642,6 +669,7 @@ async def test_claude_backend_counts_no_children_but_oracle_still_bounds_the_par
 
     handle._stale_eligible = False
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     events = [ev async for ev in handle._dispatch_events(req_id=1, timeout=30.0)]
     rt.send_notification.assert_awaited_once()
     assert rt.send_notification.call_args.args[0] == "session/cancel"
@@ -881,7 +909,7 @@ async def _await_frame(queue: asyncio.Queue, method: str) -> JsonRpcMessage:
     and nothing to settle. The method is asserted because an EARLIER frame
     arriving instead would satisfy the wait while proving nothing.
     """
-    msg = await asyncio.wait_for(queue.get(), timeout=_FRAME_CEILING_SECS)
+    msg = await finished(queue.get(), "the owner's next frame", timeout=_FRAME_CEILING_SECS)
     assert msg.method == method, f"the owner's next frame was {msg.method}, not {method}"
     return msg
 

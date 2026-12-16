@@ -49,6 +49,7 @@ from typing import Any
 
 from kiro_crew import platform_compat
 from kiro_crew.sandbox import (
+    app_backend_secret_mask_targets,
     cgroup_scope_argv,
     create_subprocess_limited,
     wrap_argv,
@@ -133,22 +134,38 @@ async def _run_app_build(
     app that needs no build still installs cleanly.
     """
     build_cmds: list[list[str]] = []
+    build_env = minimal_env()
 
-    if (build_dir / "package.json").is_file():
+    if await asyncio.to_thread((build_dir / "package.json").is_file):
         # Resolve to a full path, mirroring the pip branch below: on Windows npm
         # is ``npm.CMD``, which shutil.which finds but CreateProcess cannot spawn
         # by the bare name "npm".
         npm = shutil.which("npm")
+        if not npm:
+            # Off PATH, the backend's lookup finds both, and its node goes on npm's
+            # PATH. Imported here: backend imports this module. Off the loop: the
+            # nvm step can run a shell.
+            from kiro_crew.apps.backend import _find_node_binary, _find_npm_binary, _npm_child_path
+
+            npm = await asyncio.to_thread(_find_npm_binary)
+            node = await asyncio.to_thread(_find_node_binary) if npm else None
+            if node:
+                build_env["PATH"] = _npm_child_path(node, build_env.get("PATH", ""))
         if npm:
             build_cmds.append([npm, "install"])
             try:
-                pkg = json.loads((build_dir / "package.json").read_text("utf-8"))
+                pkg = json.loads(
+                    await asyncio.to_thread((build_dir / "package.json").read_text, "utf-8")
+                )
                 if (pkg.get("scripts") or {}).get("build"):
                     build_cmds.append([npm, "run", "build"])
             except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                 pass
         else:
-            log_lines.append("npm not found on PATH — skipping JavaScript build step")
+            log_lines.append(
+                "npm not found on PATH or in the Node.js install directories"
+                " — skipping JavaScript build step"
+            )
     elif platform_compat.is_bundled_interpreter():
         # The desktop gate decides for the bundled interpreter, ahead of the
         # `is_file` detection the pip branch below uses, because it decides on
@@ -199,9 +216,9 @@ async def _run_app_build(
         # Nothing here that would build (or a requirements.txt entry nothing
         # reads): no build step, reported below like any source-as-is checkout.
     elif (
-        (build_dir / "pyproject.toml").is_file()
-        or (build_dir / "setup.py").is_file()
-        or (build_dir / "requirements.txt").is_file()
+        await asyncio.to_thread((build_dir / "pyproject.toml").is_file)
+        or await asyncio.to_thread((build_dir / "setup.py").is_file)
+        or await asyncio.to_thread((build_dir / "requirements.txt").is_file)
     ):
         # `sys.executable -m pip`, NOT `shutil.which("pip")`.
         #
@@ -290,8 +307,9 @@ async def _run_app_build(
             )
         else:
             pip_cmd = platform_compat.isolated_python_argv("-m", "pip")
-            if (build_dir / "requirements.txt").is_file() and not (
-                (build_dir / "pyproject.toml").is_file() or (build_dir / "setup.py").is_file()
+            if await asyncio.to_thread((build_dir / "requirements.txt").is_file) and not (
+                await asyncio.to_thread((build_dir / "pyproject.toml").is_file)
+                or await asyncio.to_thread((build_dir / "setup.py").is_file)
             ):
                 build_cmds.append([*pip_cmd, "install", "-r", "requirements.txt"])
             else:
@@ -303,7 +321,20 @@ async def _run_app_build(
 
     for cmd in build_cmds:
         log_lines.append(f"Running {' '.join(cmd)} in {build_dir}...")
-        sandboxed_cmd, _cleanup = await wrap_argv_async(cmd, mode="standard", _prepare=wrap_argv)
+        # The build runs third-party hooks (npm lifecycle scripts, a pip source build).
+        # ``npm install`` and ``pip install .`` write into the checkout, which sits under
+        # the read-only ``app-sources`` root: re-open that one checkout, never the root.
+        from kiro_crew.apps.registry_pipeline import recovery as _recovery
+
+        sandboxed_cmd, _cleanup = await wrap_argv_async(
+            cmd,
+            mode="standard",
+            _prepare=wrap_argv,
+            extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
+            extra_writable_dirs=await asyncio.to_thread(
+                _recovery.checkout_write_carveout, build_dir
+            ),
+        )
         sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
         proc = await create_subprocess_limited(
             *sandboxed_cmd,
@@ -312,7 +343,7 @@ async def _run_app_build(
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=platform_compat.IS_POSIX,
             creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-            env=minimal_env(),
+            env=build_env,
         )
         assert proc.stdout is not None
 
@@ -330,6 +361,13 @@ async def _run_app_build(
                 "name": app_name,
                 "error": f"build timed out after {_BUILD_TIMEOUT}s ({' '.join(cmd)})",
             }
+        except asyncio.CancelledError:
+            # The build runs in its own session, so once this coroutine stops
+            # awaiting it nothing else will stop it: no timeout is left.
+            # kill_and_reap shields the kill, so a repeated cancel cannot skip it.
+            if proc.returncode is None:
+                await platform_compat.kill_and_reap(proc)
+            raise
 
         if proc.returncode != 0:
             return {
@@ -482,9 +520,12 @@ _PART_MODULES: tuple[str, ...] = tuple(
     for leaf in (
         "subprocess_env",
         "git_targets",
+        "gh_credential",
         "caches",
         "sources",
         "recovery",
+        "clone_metadata",
+        "process_wait",
         "checkout",
         "store_art",
         "indexes",
@@ -573,35 +614,55 @@ if _typing.TYPE_CHECKING:
         _BLOB_CACHE_GC_MAX_ENTRIES,
         _CACHE_EXPIRY_BACKDATE_SLACK,
         _EXTERNAL_REGISTRY_CACHE_TTL,
-        _FACADE,
+        _EXTERNAL_REGISTRY_FAILURE_CLOCK_SLACK,
+        _EXTERNAL_REGISTRY_FAILURE_MAX_BYTES,
+        _EXTERNAL_REGISTRY_FAILURE_TTL,
         _MANIFEST_CACHE_GC_GRACE,
         _MANIFEST_CACHE_TTL,
+        _MANIFEST_NEGATIVE_CACHE_TTL,
         _MANIFEST_SOURCE_SUBDIR,
+        _PREWARM_BUDGET_MARK_TTL,
         PinnedPathRefusal,
         _blob_cache_dir,
+        _clear_external_registry_failure,
+        _clear_prewarm_budget_mark,
         _credential_free_external_registry_entries,
         _credential_free_external_registry_value,
         _expire_cache_file,
         _external_registry_cache_identity,
         _external_registry_cache_path,
         _external_registry_cache_path_for_identity,
+        _external_registry_failure_path,
+        _external_registry_fetch_status,
         _facade,
         _gc_blob_cache_dir,
         _gc_blob_cache_sweep_fd,
         _gc_blob_cache_sweep_lstat,
         _gc_manifest_cache_dir,
+        _installed_manifest_cache_path,
         _legacy_external_registry_cache_path,
         _log_blob_gc_depth_ceiling,
         _manifest_cache_dir,
         _manifest_cache_path,
+        _manifest_negative_cache_path,
         _manifest_source_coordinates,
+        _prewarm_budget_mark_path,
         _read_external_registry_cache,
+        _read_external_registry_failure,
+        _read_external_registry_failure_cause,
+        _read_installed_manifest_cache,
         _read_manifest_cache,
+        _read_manifest_negative_cache,
+        _read_prewarm_budget_mark,
         _remove_legacy_credential_registry_cache,
         _remove_legacy_name_keyed_registry_cache,
         _safe_cache_stem,
         _write_external_registry_cache,
+        _write_external_registry_failure,
+        _write_installed_manifest_cache,
         _write_manifest_cache,
+        _write_manifest_negative_cache,
+        _write_prewarm_budget_mark,
         atomic_write,
         config_dir,
         open_pinned_descendant_dir,
@@ -610,10 +671,21 @@ if _typing.TYPE_CHECKING:
         time,
     )
     from kiro_crew.apps.registry_pipeline.catalog import (  # noqa: F401
+        _LISTING_MANIFEST_BUDGET,
+        _MANIFEST_BATCHES,
+        _MANIFEST_FETCH_GATE,
+        _MANIFEST_FETCHES,
+        _MANIFEST_FETCHES_MAX,
+        _MANIFEST_RESOLVE_CONCURRENCY,
+        _UNCOPYABLE_ROW_ERRORS,
+        _VERSION_RELEASE_RE,
+        _VERSION_STRING_RE,
         FIRST_PARTY_AUTHORS,
+        NATIVE_WINDOWS_SHELL_REFUSAL,
         SOURCE_REGISTRY_PREFIX,
         _append_external_registry_apps,
         _apply_trust_fields,
+        _bare_listing_row,
         _catalog_installable_rows,
         _catalog_row_supersedes_seed,
         _detect_installed_probe,
@@ -622,17 +694,30 @@ if _typing.TYPE_CHECKING:
         _external_registry_repos,
         _external_registry_row,
         _fold_author,
+        _forget_manifest_fetch,
+        _gather_bounded,
+        _gather_listing_manifests,
         _identity,
         _is_catalog_row,
         _is_external_row,
+        _is_prerelease,
+        _join_manifest_fetch,
+        _manifest_shell_platform_refusal,
+        _moved_between_pinned_registries,
+        _own_listing_row,
+        _parse_version,
         _pinned_registry_entry,
         _platform,
         _registry_app_candidates,
         _resolve_install_entry,
+        _resolve_manifest_once,
         _resolve_registry_row,
+        _seed_respelled_by_catalog,
         _seed_row,
+        _stale_manifest_row,
         _trust_repository_bindings,
         _version_newer,
+        _waiter_listing_row,
         app_execution_denied,
         datetime,
         get_app,
@@ -656,41 +741,120 @@ if _typing.TYPE_CHECKING:
     from kiro_crew.apps.registry_pipeline.checkout import (  # noqa: F401
         _CLONE_TIMEOUT,
         _COMMIT_SHA_RE,
-        _HEAD_READ_LIMIT,
+        _GIT_REPO_ENV_KEYS,
         _HOOKS_NEUTRALIZER_ARGV,
         _KILL_GRACE_PERIOD,
-        _PACKED_REFS_READ_LIMIT,
-        _clone_branch_matches,
+        _OWNER_TLS_CONFIG_KEYS,
+        _STRICT_SSH_ROUTE_CODE,
+        _STRICT_SSH_ROUTE_ERROR,
+        _STRICT_SSH_ROUTE_REGISTRY_ERROR,
+        Callable,
+        _append_git_config_pairs,
+        _clone_carveout,
+        _clone_carveout_settled,
         _clone_origin_matches,
         _clone_origin_url,
-        _communicate_with_timeout,
+        _config_record,
+        _ensure_directory,
+        _exists_sync,
         _git_clone_or_pull,
+        _git_clone_or_pull_with_gh,
         _git_fetch_branch,
         _git_fetch_commit,
         _git_fetch_ref,
-        _read_clone_branch,
-        _read_git_metadata_bounded,
+        _is_checkout,
+        _kill_group_members,
+        _local_checkout,
+        _mkdtemp_settled,
+        _names_a_missing_ref,
+        _probe_settled,
+        _read_owner_transfer_config,
         _resolved_clone_commit,
         _rmtree_force_settled,
+        _rmtree_force_waiting,
+        _strict_ssh_route_failure,
+        _transfer_env,
+        _trusted_git,
+        _with_network_hint,
+        _with_redirect_hint,
+    )
+    from kiro_crew.apps.registry_pipeline.clone_metadata import (  # noqa: F401
+        _HEAD_READ_LIMIT,
+        _PACKED_REFS_READ_LIMIT,
+        _clone_branch_matches,
+        _read_clone_branch,
+        _read_git_metadata_bounded,
+    )
+    from kiro_crew.apps.registry_pipeline.gh_credential import (  # noqa: F401
+        _GH_AUDIT_CALLER,
+        _GH_HOST,
+        _GH_OWNER_RE,
+        _GH_PROBE_TIMEOUT,
+        _GH_REPO_RE,
+        _GH_URL_PATH_RE,
+        _gh_access,
+        _gh_credential_env,
+        _gh_refusal_sentence,
+        _github_https_repo,
+        _github_runner,
+        _private_github_shaped,
+        _resolve_gh_git,
+        _run_gh_probe,
+        _shlex,
+        _subprocess,
+        _urlsplit,
     )
     from kiro_crew.apps.registry_pipeline.git_targets import (  # noqa: F401
+        _FETCH_CAUSE_AUTH,
+        _FETCH_CAUSE_DNS,
+        _FETCH_CAUSE_GH_MISSING,
+        _FETCH_CAUSE_GH_NO_ACCESS,
+        _FETCH_CAUSE_GH_SIGNED_OUT,
+        _FETCH_CAUSE_GH_STRICT,
+        _FETCH_CAUSE_HOST_KEY,
+        _FETCH_CAUSE_NETWORK,
+        _FETCH_CAUSE_NO_ACCESS,
+        _FETCH_CAUSE_OTHER,
+        _FETCH_CAUSE_TIMEOUT,
+        _GH_FETCH_CAUSES,
         _GIT_AUTH_FAILURE_MARKERS,
+        _GIT_DNS_FAILURE_MARKERS,
         _GIT_EXEC_NEUTRALIZER_PAIRS,
         _GIT_FAILURE_CLASS_LABELS,
+        _GIT_HOST_KEY_FAILURE_MARKERS,
+        _GIT_NETWORK_FAILURE_HINT,
+        _GIT_NETWORK_FAILURE_MARKERS,
+        _GIT_NO_ACCESS_FAILURE_MARKERS,
         _GIT_NO_FSMONITOR_PAIR,
         _GIT_NO_HOOKS_PAIR,
+        _GIT_NO_REDIRECTS_PAIR,
+        _GIT_PROXY_FAILURE_MARKERS,
+        _GIT_REDIRECT_LABEL,
+        _GIT_REDIRECT_MARKERS,
+        _GIT_REPOSITORY_NOT_FOUND_LABEL,
         _PUBLIC_GIT_HOSTS,
+        _REGISTRY_FETCH_CAUSES,
+        _SSH_METHOD_CHARS,
+        _SSH_REFUSAL_PREFIX,
         IPv6Address,
+        _classify_registry_fetch_failure,
         _clone_sandbox_mode,
         _entry_git_url,
+        _git_network_failure_hint,
         _git_output_is_auth_shaped,
+        _git_output_is_redirect,
+        _git_output_is_ssh_name_unresolved,
         _git_target_has_ambiguous_scp_prefix,
         _git_target_has_ambiguous_ssh_userinfo,
         _git_target_has_query_or_fragment,
         _git_target_is_unsupported,
         _git_transport_env,
         _git_url_host,
+        _grant_repository,
+        _has_git_suffix,
+        _is_ssh_auth_refusal,
         _is_ssh_git_url,
+        _lfs_endpoint_pin_argv,
         _loggable_git_transport_output,
         _looks_like_git_url,
         _normalize_git_target,
@@ -699,26 +863,39 @@ if _typing.TYPE_CHECKING:
         _redact_url_userinfo,
         _redacted_git_failure_class,
         _same_git_target,
+        _same_git_url_text,
+        _ssh_method_list_closes,
         _strip_git_target_userinfo,
         _valid_git_port,
         re,
     )
     from kiro_crew.apps.registry_pipeline.indexes import (  # noqa: F401
+        _FETCH_FAILURE_CAUSES,
         _apply_configured_branch,
         _fetch_and_cache_external_registry,
         _fetch_external_registry_index,
         _load_external_registries,
+        _load_index_entries_sync,
         _owner_tier_confirmed,
+        _registry_fetch_failure,
     )
     from kiro_crew.apps.registry_pipeline.install import (  # noqa: F401
+        _SCRIPT_LOG_TAIL_CHARS,
         _SCRIPT_TIMEOUT,
+        NATIVE_WINDOWS_HOOK_REFUSAL,
         RESERVED_APP_NAME_CODE,
+        Awaitable,
         StreamingLogLines,
+        _adoption_pending,
+        _clear_earlier_memory_consent,
+        _install_script_platform_refusal,
         _official_entry,
+        _redact_log_via_context,
         _remote_controlled_url,
         _retained_startup_refusal,
         _trust_grant_would_stay_local,
         app_name_error,
+        git_unavailable_refusal,
         install_app,
         install_from_registry,
         install_receipt,
@@ -735,6 +912,7 @@ if _typing.TYPE_CHECKING:
         Literal,
         _clone_build_app,
         _clone_build_app_locked,
+        _downgrade_refusal,
         _refuse_identity_mismatch,
         _report_retained_stale_checkouts,
         app_admission_denied,
@@ -742,17 +920,21 @@ if _typing.TYPE_CHECKING:
     )
     from kiro_crew.apps.registry_pipeline.install_desktop_gate import (  # noqa: F401
         _DESKTOP_BUILD_REFUSAL,
+        REQUIREMENTS_TXT_MAX_BYTES,
         Iterator,
         _absent,
         _desktop_build_refusal,
         _installed_tree_preview,
+        _packaging_file_refusal,
         _provisioning_declared,
         _requirements_owned_by_the_runtime,
+        _unreadable_requirements_refusal,
         contextmanager,
         copy_app_tree_as_installed,
         is_module_style_entry_point,
         preserved_data_awaits,
         requirements_in_tree,
+        requirements_verdict,
         runtime_provisions_requirements,
         spawn_launches_entry_point_as_python,
     )
@@ -767,10 +949,22 @@ if _typing.TYPE_CHECKING:
     )
     from kiro_crew.apps.registry_pipeline.manifests import (  # noqa: F401
         _REGISTRY_ROW_KEYS,
+        _SSH_DESTINATION_MAX_CHARS,
+        _SSH_SIGN_IN_REFUSED,
+        _SSH_SIGN_IN_REFUSED_MAX,
+        _anonymous_ssh_destination,
         _fetch_app_manifest,
+        _is_ssh_sign_in_refusal,
         _merge_manifest,
         _resolve_manifest,
         official_catalog,
+        sanitize_links,
+    )
+    from kiro_crew.apps.registry_pipeline.process_wait import (  # noqa: F401
+        _CLONE_CEILING,
+        _TRANSFER_OUTPUT_TAIL,
+        _communicate_while_progressing,
+        _communicate_with_timeout,
     )
     from kiro_crew.apps.registry_pipeline.recovery import (  # noqa: F401
         _STALE_CHECKOUT_PATTERN,
@@ -786,6 +980,7 @@ if _typing.TYPE_CHECKING:
         _sweep_stale_checkouts,
         _sweep_stale_checkouts_sync,
         app_source_dir,
+        checkout_write_carveout,
         uuid,
     )
     from kiro_crew.apps.registry_pipeline.sources import (  # noqa: F401
@@ -804,18 +999,21 @@ if _typing.TYPE_CHECKING:
         Iterable,
         PlatformCompositionError,
         _configured_registry_hosts,
+        _configured_rows,
         _context_clone_sandbox_mode,
         _edition_registry_rows,
         _effective_registries,
         _granted_owner_repos,
         _install_coordinates,
         _is_owner_designated_repo,
+        _is_pinned_registry_move,
         _is_supported_registry_transport,
         _load_registry_file,
         _log_claim_overflow,
         _operator_granted_owner,
         _owner_designated_repo_target,
         _pinned_registries,
+        _registry_grantable,
         _registry_identity_key,
         _registry_trust_tier,
         _registry_trust_tier_of,
@@ -824,6 +1022,7 @@ if _typing.TYPE_CHECKING:
         _sel_credential_decision,
         _sel_credential_grant,
         _sel_fn,
+        copy,
         current_context,
         is_clone_host_trusted,
     )
@@ -843,6 +1042,7 @@ if _typing.TYPE_CHECKING:
         _PREWARM_CONCURRENCY,
         _PREWARM_FIELD_MAX_LEN,
         _PREWARM_MAX_ROWS,
+        _PREWARM_NEXT_ROW,
         _PREWARM_ROW_FIELDS,
         _REWARM_AGE,
         _SAFE_BRANCH_RE,
@@ -855,6 +1055,7 @@ if _typing.TYPE_CHECKING:
         _clone_failure_reason,
         _contained_join,
         _copy_declared_art,
+        _declared_art_present,
         _declared_store_art,
         _detach_prewarm_cleanup,
         _dropped_list_art_paths,
@@ -868,8 +1069,10 @@ if _typing.TYPE_CHECKING:
         _read_clone_failure,
         _read_pinned_sidecar,
         _read_unobtainable_art,
+        _retrieve_batch_cancellation,
         _servable_art_path,
         _slim_prewarm_row,
+        _stale_row_art_present,
         _store_art_cache_path,
         _store_asset_path,
         _store_assets_warm,
@@ -877,22 +1080,38 @@ if _typing.TYPE_CHECKING:
         _write_clone_failure,
         _write_unobtainable_art,
         is_reparse_point,
+        loads_user_json,
         posixpath,
         tempfile,
         threading,
     )
     from kiro_crew.apps.registry_pipeline.subprocess_env import (  # noqa: F401
         _DETECT_PROBE_ENV_KEYS,
+        _FACADE,
         _GIT_CLONE_LOCALE,
         _GIT_CREDENTIAL_ENV_KEYS,
+        _GIT_NETWORK_ENV_KEYS,
+        _GIT_PROXY_ENV_KEYS,
         _SAFE_ENV_KEYS,
         _detect_probe_env,
+        _found_agent_socket,
+        _git_network_env,
+        _git_network_step_env,
         _is_probe_env_key,
         _is_safe_env_key,
+        _proxy_env_has_credentials,
+        _uses_http_proxy,
+        _with_windows_longpaths,
+        agent_socket_refusal,
         anonymous_git_env,
+        contextlib,
+        isolated_git_home,
+        mkdtemp,
         os,
+        resolve_ssh_auth_sock,
         scrub_env,
         sys,
+        transfer_home,
     )
 else:
 

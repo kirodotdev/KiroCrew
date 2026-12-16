@@ -21,14 +21,18 @@ exit code. The families here hold the rest:
   the pod session bus, the dashboard's bind and auth, and whether the gateway answers
 * :mod:`~kiro_crew.doctor_checks.resources` -- memory pressure, tmpfs headroom,
   installer residue and the agents directory
+* :mod:`~kiro_crew.doctor_checks.scratch` -- the scratch root's ownerless folders the
+  sweep keeps
 * :mod:`~kiro_crew.doctor_checks.workload` -- cron health, the task queue, overload
   bounds and loop-stall history
 * :mod:`~kiro_crew.doctor_checks.channels` -- Slack, Discord, WhatsApp and every other
   channel
-* :mod:`~kiro_crew.doctor_checks.features` -- vector memory and speech-to-text
+* :mod:`~kiro_crew.doctor_checks.features` -- vector memory, speech-to-text and
+  saved prompts a built-in command shadows
 
 The orchestrator imports these when a health report runs (``--bundle`` prints no
-report and imports none of them), so ``import kiro_crew.cli`` never pays for them.
+report and imports ``services``, with the ``render`` helpers it imports, for the gateway
+version its bundle records), so ``import kiro_crew.cli`` never pays for them.
 Because a family loads on that first use, it binds no project module by name but the
 facade and its sibling families: it reads every other one through the facade at call
 time (``cli_doctor.sandbox``), so the moment it loads cannot capture a module a test

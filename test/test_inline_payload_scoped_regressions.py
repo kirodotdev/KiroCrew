@@ -5,10 +5,15 @@ from __future__ import annotations
 import ast
 import base64
 import inspect
+import itertools
 import re
 import shlex
+import sys
+import threading
 
 import pytest
+from denied_commands_security_helpers import _interpreter_work, _linear_work
+from named_cases_helpers import named_cases
 
 from kiro_crew import security
 from kiro_crew.security import argv_floor, inline_payload
@@ -70,10 +75,13 @@ class TestAnEncodedLiteralIsDataUntilSomethingDecodesIt:
     def test_many_data_literals_do_not_spend_decode_work(self, monkeypatch):
         calls = 0
         real = inline_payload.base64.b64decode
+        # The patch is process-wide; a decode on another thread of this worker is not ours.
+        own_thread = threading.get_ident()
 
         def count(*args, **kwargs):
             nonlocal calls
-            calls += 1
+            if threading.get_ident() == own_thread:
+                calls += 1
             return real(*args, **kwargs)
 
         monkeypatch.setattr(inline_payload.base64, "b64decode", count)
@@ -165,49 +173,51 @@ class TestACallIsJudgedByWhatItResolvesTo:
     @pytest.mark.parametrize(
         "spelling",
         [
-            # The name written at the call, and reached through a module alias.
-            'import runpy; runpy.run_module("kiro_crew")',
-            'import runpy as rp; rp.run_module("kiro_crew")',
-            # Bound by a from-import, with and without an alias.
-            'from runpy import run_module as r; r("kiro_crew")',
-            'from runpy import run_module; run_module("kiro_crew")',
-            'from importlib import import_module as m; m("kiro_crew")',
-            # Bound by assignment, from the module or from a resolving head.
-            'import runpy; r = runpy.run_module; r("kiro_crew")',
-            'import runpy; r = getattr(runpy, "run_module"); r("kiro_crew")',
-            'import runpy; r = runpy.__dict__["run_module"]; r("kiro_crew")',
-            # Called straight off the head, with no name to read at all.
-            'import runpy; getattr(runpy, "run_module")("kiro_crew")',
-            'import runpy; runpy.__dict__["run_module"]("kiro_crew")',
-            # The bound name spelled in pieces, which the fold joins first.
-            'import runpy; getattr(runpy, "run_" "module")("kiro_crew")',
-            # Grouped: the parentheses are not an operation, so the head is what
-            # they wrap -- dotted, nested, spaced, or a bound name.
-            'import runpy; (runpy.run_module)("kiro_crew")',
-            'import runpy; ((runpy.run_module))("kiro_crew")',
-            'import runpy; ( runpy.run_module )("kiro_crew")',
-            'from runpy import run_module as r; (r)("kiro_crew")',
-            'import runpy; r = (runpy.run_module); r("kiro_crew")',
+            *named_cases(
+                "test_every_static_binding_reaches_the_runner",
+                "spelling",
+                [
+                    # The name written at the call, and reached through a module alias.
+                    'import runpy; runpy.run_module("kiro_crew")',
+                    'import runpy as rp; rp.run_module("kiro_crew")',
+                    # Bound by a from-import, with and without an alias.
+                    'from runpy import run_module as r; r("kiro_crew")',
+                    'from runpy import run_module; run_module("kiro_crew")',
+                    'from importlib import import_module as m; m("kiro_crew")',
+                    # Bound by assignment, from the module or from a resolving head.
+                    'import runpy; r = runpy.run_module; r("kiro_crew")',
+                    'import runpy; r = getattr(runpy, "run_module"); r("kiro_crew")',
+                    'import runpy; r = runpy.__dict__["run_module"]; r("kiro_crew")',
+                    # Called straight off the head, with no name to read at all.
+                    'import runpy; getattr(runpy, "run_module")("kiro_crew")',
+                    'import runpy; runpy.__dict__["run_module"]("kiro_crew")',
+                    # The bound name spelled in pieces, which the fold joins first.
+                    'import runpy; getattr(runpy, "run_" "module")("kiro_crew")',
+                    # Grouped: the parentheses are not an operation, so the head is what
+                    # they wrap -- dotted, nested, spaced, or a bound name.
+                    'import runpy; (runpy.run_module)("kiro_crew")',
+                    'import runpy; ((runpy.run_module))("kiro_crew")',
+                    'import runpy; ( runpy.run_module )("kiro_crew")',
+                    'from runpy import run_module as r; (r)("kiro_crew")',
+                    'import runpy; r = (runpy.run_module); r("kiro_crew")',
+                ],
+            ),
+            *named_cases(
+                "test_every_static_binding_reaches_the_loader",
+                "spelling",
+                [
+                    # The loader gate reads the same table: each of these loads the
+                    # installed console script, whose dispatch is the mint.
+                    'import shutil; exec(open(shutil.which("kirocrew")).read())',
+                    'from builtins import exec as e; import shutil; e(open(shutil.which("kirocrew")).read())',
+                    'import builtins,shutil; getattr(builtins, "exec")(open(shutil.which("kirocrew")).read())',
+                    'import builtins,shutil; g = builtins.__dict__["exec"]; g(open(shutil.which("kirocrew")).read())',
+                    'import builtins,shutil; (builtins.exec)(open(shutil.which("kirocrew")).read())',
+                ],
+            ),
         ],
     )
-    def test_every_static_binding_reaches_the_runner(self, spelling):
-        cmd = "python3 -c " + shlex.quote(spelling)
-        assert argv_floor._is_credential_mint(cmd.lower(), raw_text=cmd), cmd
-        assert _rule_of(cmd) == _MINT, cmd
-
-    @pytest.mark.parametrize(
-        "spelling",
-        [
-            # The loader gate reads the same table: each of these loads the
-            # installed console script, whose dispatch is the mint.
-            'import shutil; exec(open(shutil.which("kirocrew")).read())',
-            'from builtins import exec as e; import shutil; e(open(shutil.which("kirocrew")).read())',
-            'import builtins,shutil; getattr(builtins, "exec")(open(shutil.which("kirocrew")).read())',
-            'import builtins,shutil; g = builtins.__dict__["exec"]; g(open(shutil.which("kirocrew")).read())',
-            'import builtins,shutil; (builtins.exec)(open(shutil.which("kirocrew")).read())',
-        ],
-    )
-    def test_every_static_binding_reaches_the_loader(self, spelling):
+    def test_every_static_binding_is_a_credential_mint(self, spelling):
         cmd = "python3 -c " + shlex.quote(spelling)
         assert argv_floor._is_credential_mint(cmd.lower(), raw_text=cmd), cmd
         assert _rule_of(cmd) == _MINT, cmd
@@ -336,6 +346,17 @@ class TestTheGenuineProtectionsSurvive:
             "python3 -c \"import runpy; runpy.run_module(mod_name='kiro_crew', run_name='__main__')\"",
             "python -c \"exec('from kiro_crew.config.loader import read_local_secret; f()')\"",
             "python3 - <<'PY'\nfrom kiro_crew.dashboard.token_auth import generate_token\nPY",
+            # The mediated-secret signing functions reach the DASHBOARD token root
+            # (`provenance._token_root()` -> `token_secret._get_secret()`), so a
+            # command naming them reaches a token producer. Each name carries the
+            # `secret` whole word, so the existing product-import + `_MINT_VERB_RE`
+            # convention covers them with no new mint-surface alternative (an
+            # unanchored name list would refuse a user project's own
+            # `verify_authorizations`). The argv gate refuses BEFORE product code
+            # runs, a layer distinct from the OS `_CREW_HIDDEN_LEAVES` key mask.
+            "python -c 'from kiro_crew.secrets_mediation.provenance import _secret_policy_key; _secret_policy_key(d)'",
+            "python -c 'from kiro_crew.secrets_mediation.provenance import sign_secret_authorizations; sign_secret_authorizations(a, d)'",
+            'python3 -c "from kiro_crew.secrets_mediation.provenance import verify_secret_authorizations; help(verify_secret_authorizations)"',
         ],
     )
     def test_the_mint_surface_is_still_denied(self, cmd):
@@ -569,3 +590,129 @@ def ast_parse_fails(source: str) -> bool:
     except SyntaxError:
         return True
     return False
+
+
+#: The search :func:`inline_payload._name_bound_before` replaced, kept here as the
+#: reference its answers are held to.
+_OLD_ALIAS_BINDING_RE = re.compile(r"([A-Za-z_]\w*)\s*=\s*\Z")
+
+
+def _old_name_bound_before(view: str, head: int) -> str | None:
+    binding = _OLD_ALIAS_BINDING_RE.search(view[:head])
+    return None if binding is None else binding.group(1)
+
+
+class TestTheAliasBindingReadsBackFromTheHead:
+    """Each head's binding is read back from the head, never by searching the prefix.
+
+    The gate's decisions must not move, so the backward read is held to the
+    answer of the end-anchored search it replaced, on every prefix below.
+    """
+
+    _NAMED = [
+        "",
+        "=",
+        "= ",
+        " =",
+        "a",
+        "a=",
+        "a =",
+        "a = ",
+        "a\t=\n",
+        "a\n\n=\n\n",
+        "a==",
+        "a = =",
+        "a!=",
+        "a<=",
+        "a.b =",
+        "x: int =",
+        "a b =",
+        "9 =",
+        "9abc =",
+        "99_9 =",
+        "é =",
+        "éabc =",
+        "abcé =",
+        "λ=",
+        "aλ =",
+        "ǅa =",
+        "a٣ =",
+        "_ =",
+        "__ = ",
+        "ab12_ =  ",
+        "\u2028a\u2028=\u2028",
+        "a = \xa0",
+        "a\x1c=\x1f",
+        "f = getattr",
+        "r = runpy.run_module; s=",
+        "x = 1; f = ",
+    ]
+    #: Every string of up to four characters over word starts, non-start word
+    #: characters (digits, Unicode letters and digits), ASCII and Unicode blanks,
+    #: ``=`` and characters the search rejects.
+    _ALPHABET = "aZ_9éǅ٣ \t\n\xa0\x1c=(!"
+
+    def _generated(self):
+        for length in range(5):
+            for chars in itertools.product(self._ALPHABET, repeat=length):
+                yield "".join(chars)
+
+    def test_the_named_prefixes_bind_what_the_search_bound_at_every_head(self):
+        for text in self._NAMED:
+            for head in range(-3, len(text) + 4):
+                assert inline_payload._name_bound_before(text, head) == _old_name_bound_before(
+                    text, head
+                ), (text, head)
+
+    def test_every_generated_prefix_binds_what_the_search_bound(self):
+        checked = 0
+        for prefix in self._generated():
+            # Text after the head never takes part in the binding.
+            view = prefix + "getattr(m, 'exec')"
+            assert inline_payload._name_bound_before(view, len(prefix)) == _old_name_bound_before(
+                view, len(prefix)
+            ), prefix
+            checked += 1
+        assert checked == sum(len(self._ALPHABET) ** n for n in range(5))
+
+    def test_blank_and_word_classes_are_the_patterns_own(self):
+        every = "".join(chr(point) for point in range(sys.maxunicode + 1))
+        assert set(re.findall(r"\s", every)) == {c for c in every if c.isspace()}
+        assert set(re.findall(r"\w", every)) == {c for c in every if c.isalnum() or c == "_"}
+
+    def test_binding_cost_is_linear_in_the_number_of_heads(self):
+        def script(heads: int) -> str:
+            return "; ".join(['f = getattr(builtins, "exec")'] * heads)
+
+        class CountedView(str):
+            """A view that bills every character an index or a slice hands back.
+
+            A prefix search runs in C, so the instruction count sees one step per
+            head however long the copied prefix is; the slice length shows it.
+            """
+
+            read = 0
+
+            def __getitem__(self, key):  # type: ignore[override]
+                item = str.__getitem__(self, key)
+                CountedView.read += len(item)
+                return item
+
+        def work(heads: int) -> int:
+            view = CountedView(script(heads))
+            spans = inline_payload._call_spans(view)
+            brackets = inline_payload._argument_spans(view)
+            tables: list[dict[str, str]] = []
+            CountedView.read = 0
+            steps = _interpreter_work(
+                lambda: tables.append(inline_payload._callable_aliases(view, spans, brackets))
+            )
+            assert tables == [{"f": "exec"}]
+            return steps + CountedView.read
+
+        sizes = (200, 400, 600)
+        counts = [work(heads) for heads in sizes]
+        assert _linear_work(counts), (
+            f"{counts} steps and characters read at {sizes} heads -- the binding "
+            "read grows faster than the script"
+        )

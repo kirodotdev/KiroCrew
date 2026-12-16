@@ -11,6 +11,7 @@ import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 from cron_gateway_integration_helpers import (
     _make_command_job,
     _make_gw,
@@ -21,6 +22,30 @@ from cron_gateway_integration_helpers import (
     _run_llm_callback,
     _run_script_callback,
 )
+
+from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.testing.wait import finished
+
+
+def _usage_rows(monkeypatch, tmp_path):
+    """Point the usage shards at *tmp_path*; return a reader of the rows written."""
+    import json
+
+    import kiro_crew.dashboard.handlers.usage as usage_mod
+
+    shard_dir = tmp_path / "usage" / "tokens"
+    monkeypatch.setattr(usage_mod, "_TOKEN_USAGE_DIR", shard_dir)
+
+    def rows():
+        return [
+            json.loads(line)
+            for shard in sorted(shard_dir.glob("*.jsonl"))
+            for line in shard.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+    return rows
+
 
 # ── Per-job model override: _acquire_with_model_fallback / _annotate_model_downgrade ──
 
@@ -43,7 +68,7 @@ class TestLlmCronAdmission:
             return original(key, execution)
 
         monkeypatch.setattr(execution_context, "bind_session_execution", bind)
-        result, _ = await asyncio.wait_for(_run_llm_callback(gw, job), 10)
+        result, _ = await finished(_run_llm_callback(gw, job), "the LLM callback", timeout=10)
         assert result == "Agent response here"
         # Mode publication also tightens the same canonical record.
         assert len(bindings) == (2 if with_modes else 1)
@@ -76,7 +101,9 @@ class TestLlmCronAdmission:
         assert job.run_never_started is True
         assert job.last_status == "error"
         assert job.last_error == "gateway admission is closed"
-        assert job.last_result == ""
+        # A message job keeps the previous result: it is the next run's
+        # "do NOT repeat" context.
+        assert job.last_result == "stale result"
         assert job.consecutive_failures == 2
         stream.assert_not_awaited()
 
@@ -87,13 +114,9 @@ class TestLlmCronAdmission:
     ):
         """The upgrade's capture and the old build's session record agree at dispatch.
 
-        0.7.0-insider.1 to .5 fired a member schedule once and left
-        ``{memory_store, agent: <member selector>}`` under ``cron:<id>``. The
-        start-of-process capture keeps the ``agent_id`` the schedule named, and
-        the single-agent fire then binds that capture under the same stable key
-        with ``replace_existing`` False -- which refused the record until the
-        capture reconciled it. Driven through the real callback: the fire runs,
-        dispatches the named agent, and the record carries the capture.
+        The stored record is ``{memory_store, agent: <member selector>}`` under ``cron:<id>``,
+        as 0.7.0-insider.1 to .5 left it. The fire binds the capture with
+        ``replace_existing`` False, so the capture must reconcile with that record.
         """
         import json
         import os
@@ -139,15 +162,22 @@ class TestLlmCronAdmission:
             "member_id": "alice",
             "memory_store": "member-alice",
         }
-        (store_dir / "crons.json").write_text(
+        (store_dir / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (store_dir / _CRONS_FILE).write_text(
             json.dumps({"version": 2, "jobs": [record]}), encoding="utf-8"
         )
-        ConversationLog().update_metadata(
-            "cron:lj1", {"memory_store": "member-alice", "agent": legacy_agent}
+        # Both session-record writes run on a worker thread, as the gateway's
+        # memory worker runs the migration: on the loop a transcript rename or
+        # flock gets a single attempt, and the migration swallows the fault as
+        # "left uncaptured" instead of retrying.
+        await asyncio.to_thread(
+            ConversationLog().update_metadata,
+            "cron:lj1",
+            {"memory_store": "member-alice", "agent": legacy_agent},
         )
 
-        assert migrate_legacy_member_schedules(store_dir) == ["lj1"]
-        saved = json.loads((store_dir / "crons.json").read_text(encoding="utf-8"))["jobs"][0]
+        assert await asyncio.to_thread(migrate_legacy_member_schedules, store_dir) == ["lj1"]
+        saved = json.loads((store_dir / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"][0]
         job = _job_from_record(saved)
         assert job.agent_id == "named-template"
         assert job.persistent_session is True
@@ -277,7 +307,7 @@ class TestModelFallback:
             return (provider_mock, True, False)
 
         result, _ = await _run_llm_callback(gw, job, get_or_create_side_effect=_side_effect)
-        assert result.startswith("⚠️")
+        assert result.startswith("Warning:")
         assert "claude-fancy-model" in result
         assert "Agent response here" in result
 
@@ -339,11 +369,14 @@ class TestThrottleFallbackCronWiring:
         assert "Agent response here" in result
 
     @pytest.mark.asyncio
-    async def test_fallback_served_run_blanks_pinned_model_in_usage_row(self):
+    async def test_fallback_served_run_blanks_pinned_model_in_usage_row(
+        self, monkeypatch, tmp_path
+    ):
         """A pinned job.model must NOT be billed while a fallback served the
         turn — the usage row blanks it so model_source reports what ran."""
         from kiro_crew.llm_helpers import TURN_FALLBACK_ATTR
 
+        rows = _usage_rows(monkeypatch, tmp_path)
         gw = _make_gw_for_llm()
         job = _make_llm_job(model="pinned-model")
         provider_mock = MagicMock()
@@ -352,25 +385,17 @@ class TestThrottleFallbackCronWiring:
         async def _side_effect(*args, **kwargs):
             return (provider_mock, True, False)
 
-        with patch(
-            "kiro_crew.slack.gateway.persist_token_record_async", new_callable=AsyncMock
-        ) as persist_mock:
-            await _run_llm_callback(gw, job, get_or_create_side_effect=_side_effect)
-        assert persist_mock.await_count >= 1
-        # Positional arg 1 is the model; blank = defer to model_source.
-        assert persist_mock.await_args.args[1] == ""
+        await _run_llm_callback(gw, job, get_or_create_side_effect=_side_effect)
+        assert [(r["surface"], r["model"]) for r in rows()] == [("cron", "")]
 
     @pytest.mark.asyncio
-    async def test_unswapped_run_still_bills_pinned_model(self):
+    async def test_unswapped_run_still_bills_pinned_model(self, monkeypatch, tmp_path):
         """No fallback marker -> the explicit pin is recorded unchanged."""
+        rows = _usage_rows(monkeypatch, tmp_path)
         gw = _make_gw_for_llm()
         job = _make_llm_job(model="pinned-model")
-        with patch(
-            "kiro_crew.slack.gateway.persist_token_record_async", new_callable=AsyncMock
-        ) as persist_mock:
-            await _run_llm_callback(gw, job)
-        assert persist_mock.await_count >= 1
-        assert persist_mock.await_args.args[1] == "pinned-model"
+        await _run_llm_callback(gw, job)
+        assert [(r["surface"], r["model"]) for r in rows()] == [("cron", "pinned-model")]
 
     def test_annotate_noop_without_marker(self):
         from types import SimpleNamespace
@@ -435,6 +460,7 @@ class TestThrottleFallbackCronWiring:
             patch("kiro_crew.slack.gateway.run_in_embed_pool", _embed_mock),
             patch("kiro_crew.slack.gateway.stream_and_collect", _stream_mock),
             patch("kiro_crew.slack.gateway.sel"),
+            inline_cron_gate_pool(),
             patch("kiro_crew.slack.gateway.build_cron_session_context") as mock_ctx,
         ):
             mock_ctx.return_value = (f"cron:{job.id}", job.message)
@@ -465,15 +491,18 @@ class TestThrottleFallbackCronWiring:
             with pytest.raises(AcpError):
                 await captured_cb(job)
 
-        bodies = [
-            str(c.args[2]) for c in gw.dashboard_state.notify.call_args_list if len(c.args) >= 3
+        # The first alert sounds through notify(); the suppressed repeat is
+        # pushed on the bus with no_sound set.
+        ds = gw.dashboard_state
+        bodies = [str(c.args[2]) for c in ds.notify.call_args_list if len(c.args) >= 3] + [
+            c.args[0].body for c in ds.notification_bus.push.call_args_list if c.args[0].no_sound
         ]
         assert any(
             "primary-m throttled" in b and "fb-1, fb-2 also unavailable" in b for b in bodies
         ), f"expected the chain story in a failure alert, got {bodies!r}"
         # The delivered detail stays bounded by the cap even with the story
         # appended (the budget trims the error part). +60 absorbs the fixed
-        # "❌ Job failed:\n" / "❌ Job failed (suppressed — same error):\n"
+        # "Error: Job failed:\n" / "Error: Job failed (suppressed — same error):\n"
         # prefixes around exc_detail — the bound under test is exc_detail's.
         from kiro_crew.slack.gateway import _CRON_FAILURE_DETAIL_CAP
 
@@ -521,14 +550,13 @@ class TestCronUsageRow:
         assert kwargs["context_window"] == 200000
 
     @pytest.mark.asyncio
-    async def test_cron_row_records_resolved_agent_not_requested(self):
+    async def test_cron_row_records_resolved_agent_not_requested(self, monkeypatch, tmp_path):
         """The agent that served the turn wins over the configured alias."""
+        rows = _usage_rows(monkeypatch, tmp_path)
         gw = _make_gw_for_llm()
         job = _make_llm_job(model="claude-opus-4-8")
 
-        persist = AsyncMock()
         with (
-            patch("kiro_crew.slack.gateway.persist_token_record_async", persist),
             patch(
                 "kiro_crew.slack.gateway.read_context_tokens",
                 MagicMock(return_value=(10, 100)),
@@ -536,18 +564,19 @@ class TestCronUsageRow:
             ),
             patch(
                 "kiro_crew.slack.gateway.read_effective_agent",
-                MagicMock(return_value="kirocrew"),
+                MagicMock(return_value="served-agent"),
                 create=True,
             ),
         ):
             await _run_llm_callback(gw, job)
 
-        persist.assert_awaited_once()
-        assert persist.await_args.kwargs["agent"] == "kirocrew"
+        # The job names no agent, so the configured one is the default `kirocrew`.
+        assert [(r["surface"], r["agent"]) for r in rows()] == [("cron", "served-agent")]
 
     @pytest.mark.asyncio
-    async def test_downgraded_cron_does_not_record_rejected_model(self):
+    async def test_downgraded_cron_does_not_record_rejected_model(self, monkeypatch, tmp_path):
         """A model that was refused never ran, so it must not be attributed."""
+        rows = _usage_rows(monkeypatch, tmp_path)
         gw = _make_gw_for_llm()
         job = _make_llm_job(model="claude-nonexistent-9")
         provider_mock = MagicMock()
@@ -560,21 +589,15 @@ class TestCronUsageRow:
                 raise RuntimeError("model 'claude-nonexistent-9' not found")
             return (provider_mock, True, False)
 
-        persist = AsyncMock()
-        with (
-            patch("kiro_crew.slack.gateway.persist_token_record_async", persist),
-            patch(
-                "kiro_crew.slack.gateway.read_context_tokens",
-                MagicMock(return_value=(10, 100)),
-                create=True,
-            ),
+        with patch(
+            "kiro_crew.slack.gateway.read_context_tokens",
+            MagicMock(return_value=(10, 100)),
+            create=True,
         ):
             await _run_llm_callback(gw, job, get_or_create_side_effect=_side_effect)
 
-        persist.assert_awaited_once()
-        # Positional arg 1 is the model; blank defers to model_source, which
-        # reports the model that actually served the turn.
-        assert persist.await_args.args[1] == ""
+        # Blank defers to model_source, which names the model that served the turn.
+        assert [(r["surface"], r["model"]) for r in rows()] == [("cron", "")]
 
     @pytest.mark.asyncio
     async def test_script_cron_writes_no_usage_row(self):
@@ -583,9 +606,12 @@ class TestCronUsageRow:
 
         persist = AsyncMock()
         with patch("kiro_crew.slack.gateway.persist_token_record_async", persist):
-            await _run_script_callback(gw, job, {"status": "ok"})
+            result, mock_run = await _run_script_callback(gw, job, {"status": "ok"})
 
         persist.assert_not_awaited()
+        # The script did run, so the missing row is not a skipped fire.
+        assert mock_run.call_count == 1
+        assert result == "ok"
 
     @pytest.mark.asyncio
     async def test_command_cron_writes_no_usage_row(self):
@@ -594,8 +620,11 @@ class TestCronUsageRow:
 
         persist = AsyncMock()
         with patch("kiro_crew.slack.gateway.persist_token_record_async", persist):
-            await _run_command_callback(
+            result, mock_run = await _run_command_callback(
                 gw, job, {"status": "ok", "output": "hello\n", "exit_code": 0}
             )
 
         persist.assert_not_awaited()
+        # The command did run, so the missing row is not a skipped fire.
+        assert mock_run.call_count == 1
+        assert result == "hello\n"

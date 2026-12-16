@@ -14,6 +14,7 @@ import logging
 
 from aiohttp import web
 
+from kiro_crew.edition_locks import POLICY_ONLY_SCOPES
 from kiro_crew.executors import governance_executor
 from kiro_crew.platform.context import current_context
 from kiro_crew.platform.governance import (
@@ -30,6 +31,7 @@ from kiro_crew.platform.governance import (
     ScopedRuleset,
     _AndRuleset,
     _compose_controls,
+    policy_level_control,
 )
 from kiro_crew.platform.governance_profiles import (
     HOST_SESSION_KEY,
@@ -262,8 +264,16 @@ def build_governance_policy_snapshot() -> dict:
             # would be a permanently-ungoverned duplicate row.
             if scope in _SCOPE_ALIASES:
                 continue
-            policy_control = ceiling.get(scope) if ceiling is not None else None
-            profile_control = profile.get(scope) if profile is not None else None
+            # The policy level as ``resolve`` enforces it: in an LTS build an
+            # unnamed scope reports the built-in baseline, not "ungoverned".
+            policy_control = policy_level_control(ceiling, scope)
+            # A policy-only scope is enforced from the ceiling alone, so a host
+            # profile row for it changes nothing and must not be shown in force.
+            profile_control = (
+                profile.get(scope)
+                if profile is not None and scope not in POLICY_ONLY_SCOPES
+                else None
+            )
 
             if policy_control is not None and profile_control is not None:
                 source = "policy+profile"
@@ -388,4 +398,9 @@ async def build_governance_policy_snapshot_async() -> dict:
 
 async def api_governance_policy(request: web.Request) -> web.Response:
     """GET /api/governance/policy — effective ceiling across all scopes (read)."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "governance.policy")
+    if denied is not None:
+        return denied
     return web.json_response(await build_governance_policy_snapshot_async())

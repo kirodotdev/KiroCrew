@@ -8,16 +8,27 @@ an outbound iLink send through the shared TurnDriver.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew.dashboard.chat_runner import _resolve_channel_target
+from kiro_crew.messaging.commands import COMPACT_ACCOUNT_CHANGED_REPLY_ZH
 from kiro_crew.messaging.driver import APPROVAL_AUTO
+from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.session_allocation import SessionClosingError
-from kiro_crew.weixin.client import ContextTokenStore, TypingTicketCache
+from kiro_crew.testing.wait import await_until
+from kiro_crew.weixin.client import (
+    TYPING_START,
+    ContextTokenStore,
+    TypingTicketCache,
+    WeixinClient,
+)
 from kiro_crew.weixin.commands import parse_command
-from kiro_crew.weixin.transport import WEIXIN_CAPABILITIES
+from kiro_crew.weixin.transport import WEIXIN_CAPABILITIES, WeixinTransport
 from kiro_crew.weixin.transport_dispatch import WeixinDispatcher
 from kiro_crew.weixin.turn_renderer import WeixinRenderer
 
@@ -112,6 +123,7 @@ class FakeSessions:
         self.channels: dict[str, str] = {}
         self.acquired = False
         self.mirror_links: dict[str, object] = {}
+        self.origin_links: dict[str, object] = {}
         self.opted_out = False
         self.reserved_generations: list[str] = []
 
@@ -146,8 +158,17 @@ class FakeSessions:
         return 10.0
 
     async def try_acquire(self, key):
+        if self.retiring:
+            return False
         self.acquired = True
         return True
+
+    #: True models a session the Kiro account check flagged: ``try_acquire``
+    #: refuses it while it stays registered.
+    retiring = False
+
+    def is_retiring(self, key) -> bool:
+        return self.retiring
 
     def has_session(self, key):
         return True
@@ -172,6 +193,9 @@ class FakeSessions:
 
     def set_mirror_link(self, key, location):
         self.mirror_links[key] = location
+
+    def set_origin_link(self, key, location):
+        self.origin_links[key] = location
 
     def compact_wait_budget_secs(self) -> float:
         """The real manager's resolved ``session.compact_wait_secs`` (unset: 300 s)."""
@@ -288,6 +312,52 @@ def test_renderer_close_without_done_emits_error_text(tmp_path):
     assert "出错" in client.sent[0]["text"]
 
 
+def test_a_cancel_landing_while_the_typing_indicator_stops_still_ends_the_turn(tmp_path):
+    """The turn runs on the poll task, which closing the channel cancels. That cancel
+    can land while the renderer waits for its typing task to unwind. The typing
+    task's own cancellation is absorbed there; the turn's must go on up, or the poll
+    loop survives the close and keeps polling the session it shuts."""
+    client = FakeClient()
+
+    async def scenario() -> asyncio.Future[Any]:
+        typing_on = asyncio.Event()
+        unwinding = asyncio.Event()
+
+        async def send_typing(*, to_user_id, typing_ticket, status):
+            client.typing.append(status)
+            if status != TYPING_START:
+                return
+            typing_on.set()
+            try:
+                await asyncio.Event().wait()  # the indicator request, in flight
+            except asyncio.CancelledError:
+                unwinding.set()
+                await asyncio.Event().wait()  # and still unwinding when the turn's cancel lands
+                raise
+
+        client.send_typing = send_typing  # type: ignore[method-assign]
+        r = WeixinRenderer(
+            client,
+            "userA",
+            WEIXIN_CAPABILITIES,
+            ctx_store=ContextTokenStore(str(tmp_path)),
+            account_id="acct1",
+        )
+        await r.on_turn_start()
+        await await_until(typing_on, what="the typing indicator to start")
+        finishing = asyncio.ensure_future(r.on_done())
+        await await_until(unwinding, what="the typing task to start unwinding")
+        finishing.cancel()
+        await await_until(
+            asyncio.ensure_future(asyncio.gather(finishing, return_exceptions=True)),
+            what="the cancelled finish to return",
+        )
+        return finishing
+
+    finishing = asyncio.run(scenario())
+    assert finishing.cancelled(), "the turn's cancellation was absorbed with the typing task's"
+
+
 def test_renderer_renders_options_as_numbered_text_in_the_reply(tmp_path):
     client = FakeClient()
     r = WeixinRenderer(
@@ -382,6 +452,15 @@ def test_dispatcher_sets_channel_id_for_a_new_session(tmp_path):
     assert list(sessions.channels.values()) == ["weixin:userB"]
 
 
+def test_a_turn_binds_the_peers_dm_as_its_sessions_origin_and_mirror(tmp_path):
+    """Without the binding a file_send or a dashboard-side turn reaches nobody here."""
+    d, _, sessions = _make(tmp_path)
+    asyncio.run(d.handle_message(_msg(user="userB")))
+    key = d._session_key("userB")
+    assert sessions.origin_links == {key: ChannelLink("weixin", channel_id="userB")}
+    assert sessions.mirror_links[key] == ChannelLink("weixin", channel_id="userB")
+
+
 def test_dispatcher_session_key_is_namespaced_and_stable(tmp_path):
     d, _, _ = _make(tmp_path)
     k1 = d._session_key("userA")
@@ -450,6 +529,78 @@ def test_update_pause_spools_new_before_generation_side_effects(tmp_path, monkey
     assert refused.text == "/new"
 
 
+def _file_and_image_msg():
+    msg = _msg(text="see these")
+    msg.attachments = [
+        {"type": 4, "file_item": {"file_name": "a.pdf", "media": {"encrypt_query_param": "p0"}}},
+        {"type": 2, "image_item": {"media": {"encrypt_query_param": "p1"}}},
+    ]
+    return msg
+
+
+def test_a_refused_callback_spools_the_attachment_names(tmp_path, monkeypatch):
+    import kiro_crew.messaging.dispatch as dispatch
+
+    d, _client, sessions = _make(tmp_path)
+    sessions.reserve_inbound_callback = lambda: None
+    spooled: list[Any] = []
+
+    async def capture(*, channel_type, route):
+        spooled.append(route)
+
+    monkeypatch.setattr(dispatch, "spool_refused_turn", capture)
+
+    asyncio.run(d.handle_message(_file_and_image_msg()))
+
+    assert [(r.attachments_dropped, r.attachment_names) for r in spooled] == [
+        (2, ("a.pdf", "image.jpg"))
+    ]
+
+
+def test_a_url_shaped_file_name_is_spooled_without_a_mime_guess(tmp_path, monkeypatch):
+    """``mimetypes.guess_type`` raises on this name; naming must not, or the message is lost."""
+    import kiro_crew.messaging.dispatch as dispatch
+
+    d, _client, sessions = _make(tmp_path)
+    sessions.reserve_inbound_callback = lambda: None
+    spooled: list[Any] = []
+
+    async def capture(*, channel_type, route):
+        spooled.append(route)
+
+    monkeypatch.setattr(dispatch, "spool_refused_turn", capture)
+    msg = _msg(text="see this")
+    msg.attachments = [{"type": 4, "file_item": {"file_name": "//[broken]/report.pdf"}}]
+
+    asyncio.run(d.handle_message(msg))
+
+    assert [r.attachment_names for r in spooled] == [("//[broken]/report.pdf",)]
+
+
+def test_the_turn_route_names_the_attachments_ingestion_consumed(tmp_path, monkeypatch):
+    """Ingestion clears ``inbound.attachments``, so the names are taken before it."""
+    import kiro_crew.weixin.transport_dispatch as td
+
+    seen: dict[str, Any] = {}
+
+    async def fake_drive_turn(turn, **_kw):
+        seen["route"] = turn.inbound_route
+
+    async def fake_ingest(inbound, _user_id, text):
+        inbound.attachments = []
+        return f"{text}\n/tmp/kc-att/a.pdf", [], []
+
+    monkeypatch.setattr(td, "drive_turn", fake_drive_turn)
+    d, _client, _sessions = _make(tmp_path)
+    monkeypatch.setattr(d, "_ingest_or_refuse", fake_ingest)
+
+    asyncio.run(d.handle_message(_file_and_image_msg()))
+
+    route = seen["route"]
+    assert (route.text, route.attachments_dropped) == ("see these", 2)
+    assert route.attachment_names == ("a.pdf", "image.jpg")
+
+
 def test_compact_command_compacts_without_a_turn(tmp_path):
     provider = FakeProvider()
     d, client, sessions = _make(tmp_path, provider=provider)
@@ -457,6 +608,18 @@ def test_compact_command_compacts_without_a_turn(tmp_path):
     assert provider.compacted is True
     assert provider.prompts == []
     assert sessions.released == 1  # acquired for compaction, then released
+
+
+def test_compact_on_a_flagged_session_says_the_account_changed(tmp_path):
+    # The Kiro account check flagged the session without retiring it, so try_acquire
+    # refuses it while has_session still answers True. No reply is running.
+    provider = FakeProvider()
+    d, client, sessions = _make(tmp_path, provider=provider)
+    sessions.retiring = True
+    asyncio.run(d.handle_message(_msg("/compact")))
+    assert provider.compacted is False
+    assert sessions.released == 0
+    assert [s["text"] for s in client.sent] == [COMPACT_ACCOUNT_CHANGED_REPLY_ZH]
 
 
 @pytest.mark.parametrize(
@@ -580,7 +743,7 @@ def test_a_mid_turn_caption_still_reaches_the_running_turn(tmp_path, monkeypatch
         def has_active_turn(self):
             return True
 
-        async def steer(self, text):
+        async def steer(self, text, *, origin: str = "user"):
             self.steered.append(text)
             return True
 
@@ -633,7 +796,7 @@ def test_a_turn_starting_during_the_download_still_refuses_the_attachment(tmp_pa
         def has_active_turn(self):
             return True
 
-        async def steer(self, text):
+        async def steer(self, text, *, origin: str = "user"):
             self.steered.append(text)
             return True
 
@@ -738,7 +901,7 @@ def test_delivery_failure_is_not_recorded_as_success(tmp_path):
             raise RuntimeError("ilink send timeout")
 
     class Log:
-        def append(self, key, role, text, agent=None, mid=None):
+        def append(self, key, role, text, agent=None, mid=None, ingested_images=()):
             rows.append((role, text))
 
         def set_title(self, key, title):
@@ -762,7 +925,7 @@ def test_persist_turn_writes_user_and_assistant_rows(tmp_path):
             self.rows: list[tuple[str, str]] = []
             self.title = ""
 
-        def append(self, key, role, text, agent=None, mid=None):
+        def append(self, key, role, text, agent=None, mid=None, ingested_images=()):
             self.rows.append((role, text))
 
         def set_title(self, key, title):
@@ -809,6 +972,24 @@ def test_governance_deny_drops_the_message_before_any_turn(tmp_path, monkeypatch
     assert provider.prompts == []  # no turn ran
     assert client.sent == []  # and nothing was sent back
     assert sessions.successes == 0
+
+
+def test_a_typed_stop_survives_a_governance_deny(tmp_path, monkeypatch):
+    """Weixin has no buttons: a typed /stop is its only off-switch."""
+    import kiro_crew.messaging.dispatch as mod
+
+    provider = FakeProvider()
+    d, client, _ = _make(tmp_path, provider=provider, busy=True)
+
+    async def deny(_channel_type):
+        return False
+
+    monkeypatch.setattr(mod, "channel_inbound_permitted", deny)
+    # A cancel word another channel spells is no stop here: it keeps the gate.
+    asyncio.run(d.handle_message(_msg("!stop")))
+    assert provider.cancelled == [] and client.sent == []
+    asyncio.run(d.handle_message(_msg("/stop")))
+    assert provider.cancelled == [0]
 
 
 def test_governance_permit_allows_the_turn(tmp_path, monkeypatch):
@@ -865,6 +1046,7 @@ def test_pipeline_enforces_the_gate_even_if_a_channel_forgets(tmp_path, monkeypa
                 user_text="should never run",
                 renderer=SpyRenderer(),
                 approval_mode=APPROVAL_AUTO,
+                owner="",
             ),
             sessions=sessions,
             ctx_builder=d.ctx_builder,
@@ -973,6 +1155,61 @@ def test_weixin_help_lists_no_link_command():
     assert "/link" not in build_help()
 
 
+def test_a_failed_dashboard_link_is_audited_and_sends_no_link(tmp_path, monkeypatch):
+    import kiro_crew.dashboard.token_auth as token_auth
+    import kiro_crew.weixin.transport_dispatch as td
+
+    provider = FakeProvider()
+    d, client, _sessions = _make(tmp_path, provider=provider)
+    d.transport = WeixinTransport(
+        client, account_id="acct1", ctx_store=d.ctx_store, allowed_user_ids=["userA"]
+    )
+
+    def no_secret(*_a, **_kw):
+        raise OSError("token secret unreadable")
+
+    audited: list[dict] = []
+    recorder = SimpleNamespace(log_api_access=lambda **kw: audited.append(kw))
+    monkeypatch.setattr(token_auth, "generate_token", no_secret)
+    # raising=False: with the command's code reverted (prove.py) there is no
+    # ``sel`` here, and the assertion below, not this patch, must catch that.
+    monkeypatch.setattr(td, "sel", lambda: recorder, raising=False)
+
+    asyncio.run(d.handle_message(_msg("/dashboard")))
+
+    assert [(a["operation"], a["outcome"]) for a in audited] == [
+        ("weixin.dashboard_token", "error")
+    ]
+    assert "?token=" not in client.sent[-1]["text"]
+    assert provider.prompts == [], "a command must not spend a turn"
+
+
+def test_the_local_dashboard_link_names_the_held_loopback_literal(tmp_path, monkeypatch):
+    """With no ``dashboard.url`` the link falls back to the local port. While
+    another process holds the loopback family the gateway could not bind, it
+    names the literal the gateway holds rather than ``localhost``."""
+    import kiro_crew.dashboard.token_auth as token_auth
+    import kiro_crew.weixin.transport_dispatch as td
+    from kiro_crew.dashboard.urls import parse_dashboard_url
+    from kiro_crew.instances import run_marker
+
+    monkeypatch.delenv("KIROCREW_PORT", raising=False)
+    _, port = parse_dashboard_url("")
+    # ``getattr``: prove.py runs this against the base, which has no writer.
+    getattr(run_marker, "write_login_host", lambda *_a: None)(port, "127.0.0.1")
+    d, client, _sessions = _make(tmp_path, provider=FakeProvider())
+    d.transport = WeixinTransport(
+        client, account_id="acct1", ctx_store=d.ctx_store, allowed_user_ids=["userA"]
+    )
+    d.cfg.dashboard = SimpleNamespace(url="")
+    monkeypatch.setattr(token_auth, "generate_token", lambda *_a, **_kw: "tok123")
+    monkeypatch.setattr(td, "sel", lambda: SimpleNamespace(log_api_access=lambda **_kw: None))
+
+    asyncio.run(d.handle_message(_msg("/dashboard")))
+
+    assert f"http://127.0.0.1:{port}/?token=tok123" in client.sent[-1]["text"]
+
+
 def test_help_replies_with_the_card_and_runs_no_turn(tmp_path):
     provider = FakeProvider()
     d, client, sessions = _make(tmp_path, provider=provider)
@@ -1054,9 +1291,6 @@ def test_stop_with_nothing_running_says_so(tmp_path):
         # The cancel WAS written; only the ack is outstanding, which is what
         # "stopping" already describes.
         ("timeout", "正在停止"),
-        # The provider disagrees with is_busy -- the turn finished in between --
-        # so "nothing running" is the accurate answer, not a failure.
-        ("no_turn", "没有正在生成"),
         # AcpRuntimeDead and any other internal failure come back as "error"
         # rather than raising, so a try/except alone would have reported
         # "stopping" for a cancel that never happened.
@@ -1086,6 +1320,32 @@ def test_stop_reports_the_cancel_OUTCOME_not_merely_that_the_call_returned(
     assert any(expected in m["text"] for m in client.sent), [m["text"] for m in client.sent]
 
 
+@pytest.mark.parametrize(
+    "still_held,expected",
+    [
+        # A turn still building its prompt holds the session with no provider
+        # turn; the recorded Stop ends it before the prompt goes out.
+        (True, "正在停止"),
+        # The turn finished during the cancel and gave the session back.
+        (False, "没有正在生成"),
+    ],
+)
+def test_stop_on_a_no_turn_cancel_follows_whether_the_session_is_still_held(
+    tmp_path, still_held, expected
+):
+    class NoTurn(FakeProvider):
+        async def cancel(self, *, wait_ack_timeout: float = 0.0):
+            self.cancelled.append(wait_ack_timeout)
+            sessions._busy = still_held
+            return "no_turn"
+
+    d, client, sessions = _make(tmp_path, provider=NoTurn(), busy=True)
+
+    asyncio.run(d.handle_message(_msg("/stop")))
+
+    assert [expected in m["text"] for m in client.sent] == [True], client.sent
+
+
 def test_stop_reports_failure_when_the_provider_raises(tmp_path):
     # The other shape the contract allows to reach here: a provider that raises
     # instead of returning an outcome must still not read as success.
@@ -1109,35 +1369,33 @@ def test_stop_never_releases_a_semaphore_it_did_not_acquire(tmp_path):
     assert sessions.released == 0, "drive_turn's finally owns the release"
 
 
-# ── origin-mirror binding: deliberately NOT automatic ─────────────────────────
-def test_a_turn_does_not_auto_bind_the_conversation_as_a_mirror(tmp_path):
-    """An inbound turn must NOT bind its conversation as the session's mirror.
+# ── origin-mirror binding: a revoked peer gets nothing through it ─────────────
+def test_a_revoked_peer_gets_nothing_through_the_mirror_its_turn_bound(tmp_path):
+    """The mirror an inbound turn binds outlives the roster that admitted its peer.
 
-    Binding it would be convenient -- a cron result or subagent reply for a
-    channel-born session reaches nobody unless the user ran ``/link`` -- but the
-    mirror is PERSISTED and the outbound path never re-checks the channel's
-    allow-list. ``chat_runner._resolve_channel_target`` gates on governance, a
-    registered transport and ``supports_proactive_send``, and none of those answers
-    "is this recipient still allowed?". A user removed from ``weixin.allowed_users``
-    would keep receiving session content through a binding their first message
-    created.
-
-    The gap is not created by an auto-bind -- it is a property of mirror bindings,
-    and ``/link`` and Discord's own auto-bind share it -- but auto-binding WIDENS
-    who is exposed from "users who linked" to "everyone who ever sent a message",
-    and that is not a widening to ship without the recipient check.
-
-    Pinned as a test rather than left as an absence, so re-adding the bind is a
-    deliberate act: the fix is an authorization re-check at the outbound send
-    boundary, alongside the other channels that share the gap.
+    The binding is PERSISTED, so a cron result, a file_send or a dashboard-side
+    turn keeps resolving it after the peer is taken off ``weixin.allowed_user_ids``.
+    What makes binding every sender safe is the recipient re-check on the outbound
+    send ladder (``_resolve_channel_target`` asking the transport's live
+    ``may_send_to``): the same row must resolve while the peer is allowed and
+    resolve to nothing once it is revoked.
     """
-    d, client, sessions = _make(tmp_path, provider=FakeProvider())
+    d, _, sessions = _make(tmp_path)
     asyncio.run(d.handle_message(_msg("hi", "userA")))
-    assert sessions.mirror_links == {}, (
-        "an inbound turn bound a mirror; see this test's docstring -- the outbound "
-        "path does not re-check the allow-list, so a revoked user would keep "
-        "receiving session content"
+    key = d._session_key("userA")
+    link = sessions.mirror_links[key]
+    transport = WeixinTransport(
+        WeixinClient(token="t"),
+        account_id="acct1",
+        ctx_store=ContextTokenStore(str(tmp_path)),
+        allowed_user_ids=["userA"],
     )
+    state = MagicMock(sessions=sessions)
+    state.get_channel_transport.return_value = transport
+
+    assert _resolve_channel_target(state, key, link) == (link, transport)
+    transport.reconfigure(SimpleNamespace(allowed_user_ids=[], dm_policy="allowlist"))
+    assert _resolve_channel_target(state, key, link) is None
 
 
 def test_renderer_follows_a_redacted_answer_with_one_notice(tmp_path):

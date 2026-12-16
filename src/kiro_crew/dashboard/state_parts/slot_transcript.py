@@ -7,13 +7,14 @@ its OPTIONS parsing.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_channel_window_mtime``, ``_dirty_flag``, ``_dirty_gen``,
-``_disk_older_count``, ``_disk_older_durable_count``, ``_disk_tail_ts``,
-``_disk_window_len``, ``_foreign_reported``, ``_frozen_prefix_cache``,
+``_disk_older_count``, ``_disk_older_durable_count``, ``_disk_older_generation``,
+``_disk_tail_ts``, ``_disk_window_len``, ``_foreign_reported``, ``_frozen_prefix_cache``,
 ``_guarded_history_writes``, ``_lazy_tail``, ``_lazy_window``, ``_messages``,
 ``_metadata_persist_inflight``, ``_pending_rewrite``, ``_question_pending``,
-``_resumed_count``, ``_unknown_row_fields_bytes``, ``_window_loader_thread``,
-``total_messages``.
-Reads only: ``_buffers``, ``_coordinator_approvals``, ``_on_card_event``,
+``_resumed_count``, ``_row_links_memo``, ``_row_redacted_memo``,
+``_row_summary_memo``, ``_slot_links_memo``, ``_unknown_row_fields_bytes``,
+``_window_loader_thread``, ``total_messages``.
+Reads only: ``_buffers``, ``_coordinator_approvals``, ``_full_chat_waits``, ``_on_card_event``,
 ``_on_message``, ``_on_question_retired``, ``_on_row``, ``_pending``, ``_projection``,
 ``event``, ``key``.
 
@@ -32,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.config.loader import resolve_effective_agent
 from kiro_crew.constants import OPTIONS_RE_LINE
+from kiro_crew.dashboard.slot_row_memo import ROW_MEMO
 from kiro_crew.dashboard.state_parts.source_links import (
     _budgeted_source_links,
     _project_source_links,
@@ -40,11 +42,17 @@ from kiro_crew.dashboard.state_parts.transcript_rows import (
     _TRANSIENT_ROLES,
     _WIRE_ONLY_ROLES,
     durable_row_count,
+    holds_conversation,
+    is_interruption_stale,
     is_turn_interrupted,
+    newest_error_is_sign_in,
     parse_cls_meta,
 )
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.history import latest_transcript_ts, mint_row_mid, monotonic_transcript_ts
+from kiro_crew.option_marker_scan import option_labels
+from kiro_crew.shared_crew.attribution import with_request_author
+from kiro_crew.shared_crew.participants import note_author
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
@@ -111,9 +119,14 @@ _QUESTION_RETIRING_ROLES = frozenset({"user"})
 #: Roles that carry an inbound PROMPT -- the rows that ask this session to do
 #: something, as opposed to the rows produced while it works. ``user`` is a human
 #: send from any surface; ``inject`` is automation delivering a cron notification
-#: or a subagent completion event. They rank a session by when its work was
-#: requested while the answer is still streaming (``to_dict``'s ``last_turn_ts``).
-_PROMPT_ROLES = frozenset({"user", "inject"})
+#: or an app or resource wake; ``nudge`` opens an auto-nudge cycle or a monitor
+#: wake, and ``subagent`` a finished sub-agent's wake of its parent. They rank a
+#: session by when its work was requested while the answer is still streaming
+#: (``to_dict``'s ``last_turn_ts``), so a wake turn ranks by the row that opened it.
+#: The same set as ``slot_persistence.turn_marker._LOCAL_TURN_PROMPT_ROLES``, the
+#: roles that open a local turn; importing it here would close an import cycle
+#: (that module imports ``dashboard.state``), so a test pins the two equal.
+_PROMPT_ROLES = frozenset({"user", "inject", "nudge", "subagent"})
 
 
 # [OPTIONS: a | b | c] — the marker ends a LINE here, so use the MULTILINE/
@@ -172,14 +185,13 @@ def _strip_options(text: str) -> str:
 
 
 def _parse_options(text: str) -> list[str]:
-    """Extract pipe-separated choices from the LAST [OPTIONS: A | B | C] in text."""
+    """The choices of the LAST ``[OPTIONS:]`` marker in *text*, split as the web splits them."""
     if _OPTIONS_HEAD not in text:
         return []
     matches = list(_OPTIONS_RE.finditer(text))
     if not matches:
         return []
-    parts = [p.strip() for p in matches[-1].group("labels").split("|")]
-    return [p for p in parts if p]
+    return option_labels(matches[-1].group("labels"))
 
 
 def init_transcript_fields(self: _ChatSlot) -> None:
@@ -213,6 +225,11 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # retraction of this slot's name must order itself after the real write,
     # so it waits on these futures, which complete with the worker.
     self._guarded_history_writes = set()
+    # The sidebar-row memos (``dashboard/slot_row_memo.py``); ``None`` is no memo.
+    self._row_summary_memo = None
+    self._row_redacted_memo = None
+    self._row_links_memo = None
+    self._slot_links_memo = None
     # Transcript mtime the in-memory window was last brought up to date
     # against. Only meaningful for a slot bound to a channel session, whose
     # transcript the channel also writes to (see channel_slots).
@@ -220,6 +237,9 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     self._disk_older_count = (
         0  # count of disk messages OLDER than in-memory window (stable, set at restore/resume)
     )
+    # The transcript's ``rotation_generation`` that count describes; a save on
+    # another one counts the prefix again (write_guards.prefix_rows_after_rotation).
+    self._disk_older_generation = 0
     # Bytes of newer-build row fields the messages keep (an upper bound; see
     # slot_persistence.message_entries.MAX_UNKNOWN_ROW_FIELDS_SLOT_BYTES).
     self._unknown_row_fields_bytes = 0
@@ -260,8 +280,13 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # _disk_older_count) so a 5s flush is O(window), not O(file). The
     # (mtime, size) pair also doubles as the "did another process write this
     # file since we last saved?" signal that gates the cross-process
-    # foreign-append merge. See chat_persistence._save_*.
+    # foreign-append merge. See chat_persistence_parts.save_transaction._save_slot_to_history.
     self._frozen_prefix_cache = None
+    # What the last committed save left on disk (path, file identity,
+    # disk_older, metadata line, window digests, first file-change row), so
+    # the next save can append its new rows instead of rewriting the file.
+    # None: the next save rewrites.
+    self._append_basis = None
     # Hashes of kept foreign lines already logged, so a re-scan stays quiet.
     self._foreign_reported = frozenset()
     # Set by rewind/regenerate after they TRUNCATE the window. While set,
@@ -299,7 +324,17 @@ def append(
     broadcast_user: bool = False,
     meta: dict | None = None,
     mint_mid: bool = True,
+    note_participant: bool = True,
 ) -> dict[str, Any]:
+    # A durable row ends the segment a permission request held open, so the
+    # reply's text lands above it. Cleared first: the cut appends a row too.
+    owed_cut = getattr(self, "_owed_segment_cut", None)
+    if owed_cut is not None and role not in _WIRE_ONLY_ROLES:
+        self._owed_segment_cut = None
+        try:
+            owed_cut()
+        except Exception:
+            logger.warning("owed segment cut failed for slot %s", self.key, exc_info=True)
     # A live row the person typed makes any in-flight return summary stale.
     # The local import avoids a state -> warm_task_brief -> state cycle, and
     # replay appends (broadcast=False) deliberately do not cancel current work.
@@ -350,6 +385,7 @@ def append(
             try:
                 self._on_question_retired(self.key, retired)  # type: ignore[operator]
             except Exception:
+                # A failing listener must not stop the append.
                 pass
     msg: dict[str, Any] = {
         "role": role,
@@ -377,6 +413,15 @@ def append(
             datetime.now(timezone.utc),
         ),
     }
+    if role == "user" and broadcast:
+        # Shared Crew: a live user row written by a request handler names
+        # that request's server-derived author unless it already names one.
+        meta = with_request_author(meta)
+        # The row's author, if a person, joins the session's participants. A
+        # resume replaying stored rows live passes ``note_participant=False``:
+        # reopening a session is not writing in it.
+        if note_participant:
+            note_author(self, meta)
     if meta:
         msg["meta"] = meta
     # Stamp a per-row delivery identity. A client sees the SAME row through
@@ -423,9 +468,25 @@ def append(
             "mid": mint_row_mid(),
         }
     self.messages.append(msg)
-    self.invalidate_source_links()
     self.total_messages += 1
-    self._dirty = True
+    # A wire-only row (``chunk``/``done``/``streaming``) is never persisted
+    # (``_build_message_entry`` returns ``None`` for it) and carries no
+    # source link, so neither marking the slot dirty nor invalidating the
+    # source-link cache buys anything for it -- and both are expensive during
+    # a stream. ``chunk`` is appended once per streamed token, so dirtying the
+    # slot makes the 5-second flush re-serialize and fsync the WHOLE transcript
+    # every cycle a reply is streaming, putting the same durable bytes back on
+    # disk (a 6-8 MB transcript is tens of ms of JSON on a GIL-holding worker),
+    # and invalidating per token makes the next slots broadcast rescan the
+    # whole window for PR/issue links. The durable row ``_flush_segment`` writes
+    # when the segment closes still marks the slot dirty, so the reply is
+    # persisted exactly once. ``chat_fork`` and ``_save_slot_to_history``'s
+    # resumed-slot guard read ``_dirty`` as "unpersisted DURABLE state exists",
+    # which a wire-only row is not -- a fork taken mid-stream drops nothing,
+    # because the dropped rows were never going to reach disk.
+    if role not in _WIRE_ONLY_ROLES:
+        self.invalidate_source_links()
+        self._dirty = True
     self._pending.append(msg)
     self.event.set()
     if broadcast and self._on_card_event and role in {"user", "assistant", "error", "done"}:
@@ -468,42 +529,12 @@ def append(
             self._on_row(self.key, msg)  # type: ignore[operator]
         except Exception:
             logger.debug("slot row hook failed", exc_info=True)
-    # Trim old messages to bound memory usage
-    if len(self.messages) > _MAX_SLOT_MESSAGES:
-        excess = len(self.messages) - _MAX_SLOT_MESSAGES
-        # A trimmed leading window message may only join the frozen prefix
-        # once it is actually on disk. Credit _disk_older_count only
-        # for the persisted portion; the unpersisted overflow (should not
-        # happen between 5s flushes) is logged rather than silently counted
-        # as on-disk, which would have stranded those turns.
-        persisted_trim = min(excess, self._disk_window_len)
-        # The durable counter counts the WHOLE evicted slice, including the
-        # unpersisted overflow the disk counter excludes. The two draw
-        # different lines because they answer different questions:
-        # ``_disk_older_count`` claims on-disk lines (its save contract), so
-        # counting a row that never reached disk would corrupt the frozen
-        # prefix. ``_disk_older_durable_count`` is a POSITION base with no
-        # disk contract — if a durable row leaves the window uncounted,
-        # every later absolute position shifts down and a poller's cursor
-        # silently skips rows. Counting the lost rows instead makes a cursor
-        # that pointed at them refuse loudly (``since < base``), which is
-        # the recoverable outcome. Counted BEFORE the ``del`` below —
-        # afterwards the slice is gone.
-        durable_trim = durable_row_count(self.messages[:excess])
-        del self.messages[:excess]
-        self._resumed_count = max(0, self._resumed_count - excess)
-        self._disk_older_count += persisted_trim
-        self._disk_older_durable_count += durable_trim
-        self._disk_window_len = max(0, self._disk_window_len - excess)
-        if persisted_trim < excess:
-            logger.warning(
-                "Slot %s trimmed %d messages not yet flushed to disk; "
-                "they will not be recoverable from history",
-                self.key,
-                excess - persisted_trim,
-            )
-        # The frozen prefix grew → its cached bytes are stale.
-        self._frozen_prefix_cache = None
+    # Trim old messages to bound memory usage. Held while a Regenerate swap is
+    # in flight: a trim would credit a row the swap is retiring to the frozen
+    # prefix after the swap removed it from disk. The first append after the
+    # swap trims the whole excess.
+    if len(self.messages) > _MAX_SLOT_MESSAGES and not self._swap_in_flight:
+        _fold_head(self, len(self.messages) - _MAX_SLOT_MESSAGES)
     # Hand back the row as appended (id included): a dual-writer that also
     # persists this message through ``ConversationLog.append`` needs the
     # ``meta.mid`` minted above so BOTH copies carry the same identity —
@@ -511,6 +542,94 @@ def append(
     # ids for one logical message. Read the id off the return with
     # :func:`row_mid`, never an inline ``meta`` poke.
     return msg
+
+
+def _fold_head(self: _ChatSlot, excess: int) -> None:
+    """Drop the oldest *excess* window rows, crediting the saved ones to the frozen prefix."""
+    # A trimmed leading window message may only join the frozen prefix
+    # once it is actually on disk. Credit _disk_older_count only
+    # for the persisted portion; the unpersisted overflow (should not
+    # happen between 5s flushes) is logged rather than silently counted
+    # as on-disk, which would have stranded those turns.
+    persisted_trim = min(excess, self._disk_window_len)
+    # The durable counter counts the WHOLE evicted slice, including the
+    # unpersisted overflow the disk counter excludes. The two draw
+    # different lines because they answer different questions:
+    # ``_disk_older_count`` claims on-disk lines (its save contract), so
+    # counting a row that never reached disk would corrupt the frozen
+    # prefix. ``_disk_older_durable_count`` is a POSITION base with no
+    # disk contract — if a durable row leaves the window uncounted,
+    # every later absolute position shifts down and a poller's cursor
+    # silently skips rows. Counting the lost rows instead makes a cursor
+    # that pointed at them refuse loudly (``since < base``), which is
+    # the recoverable outcome. Counted BEFORE the ``del`` below —
+    # afterwards the slice is gone.
+    durable_trim = durable_row_count(self.messages[:excess])
+    # The prefix counts transcript LINES, and a transient row (a permission
+    # card, a queued placeholder) is never written as one, so only the durable
+    # rows of the saved part move the line count. Crediting the row count would
+    # put the first window row inside the prefix and the next rewrite would
+    # write it twice.
+    persisted_lines = durable_row_count(self.messages[:persisted_trim])
+    del self.messages[:excess]
+    self._resumed_count = max(0, self._resumed_count - excess)
+    self._disk_older_count += persisted_lines
+    self._disk_older_durable_count += durable_trim
+    self._disk_window_len = max(0, self._disk_window_len - excess)
+    if persisted_trim < excess:
+        logger.warning(
+            "Slot %s trimmed %d messages not yet flushed to disk; "
+            "they will not be recoverable from history",
+            self.key,
+            excess - persisted_trim,
+        )
+    # The frozen prefix grew → its cached bytes are stale.
+    self._frozen_prefix_cache = None
+
+
+def release_saved_head(self: _ChatSlot, keep: int) -> int:
+    """Fold every saved row older than the newest *keep* into the frozen prefix.
+
+    The slot then holds the window a restart would load for it, and its older
+    rows are read from disk like any restored slot's. Nothing is written: the
+    file already holds those rows, only the window boundary moves. Runs only
+    when the whole window is on disk, alone in its region of the file (the last
+    save's append basis matches it), and nothing is rewriting it (a dirty or
+    pending window, a Regenerate swap, a truncating rewrite still owed, a
+    guarded metadata write), so every row it drops can be read back. The title
+    refresh mark is re-based as a restore re-bases it. Returns how many rows it
+    dropped. LOOP-AFFINE, like :func:`append`.
+    """
+    if (
+        self._lazy_window is not None
+        or self._dirty
+        or self._swap_in_flight
+        or self._pending_rewrite
+        or self._metadata_persist_inflight
+        or self._guarded_history_writes
+    ):
+        return 0
+    excess = len(self._messages) - keep
+    if excess <= 0 or self._disk_window_len != len(self._messages):
+        return 0
+    # The fold counts lines from the front of the window region, which is only
+    # right when that region holds this window's rows and nothing else. A save
+    # that kept another writer's rows there leaves no append basis, and one that
+    # wrote a different window or prefix leaves a basis that does not match.
+    basis = self._append_basis
+    if basis is None or basis[2] != self._disk_older_count or len(basis[4]) != len(self._messages):
+        return 0
+    _fold_head(self, excess)
+    # The window now holds what a restore loads, so the title refresh mark is
+    # re-based the way a restore re-bases it; left above the user turns the
+    # window holds, it would keep the refresh cadence silent.
+    # circular import: metadata_values -> chat_title -> state -> here
+    from kiro_crew.dashboard.slot_persistence.metadata_values import (
+        _rebase_rehydrated_refresh_mark,
+    )
+
+    _rebase_rehydrated_refresh_mark(self)
+    return excess
 
 
 def update_message(
@@ -626,11 +745,33 @@ def to_dict(
     coordinator_pending: list[dict] = (
         coordinator_approvals(self.key) if coordinator_approvals is not None else []
     )
+    full_chat_waits = self._full_chat_waits
+    needs_full_chat = full_chat_waits(self.key) is True if full_chat_waits is not None else False
+    projected: list[dict] | None = None
+    ctx = ROW_MEMO.get()
+    if not include_check_status and not dashboard_user and ctx is not None:
+        # The bare audience reads no status cache and audits nothing, so its
+        # chips are a pure function of the extracted links. That list is
+        # rebuilt (a new object) whenever extraction reruns, so its identity
+        # keys the memo; holding it keeps the identity from being reused.
+        memo = self._row_links_memo
+        if memo is not None and memo[0] is source_links:
+            ctx.counts["chips_hit"] += 1
+        else:
+            ctx.counts["chips_miss"] += 1
+            memo = (
+                source_links,
+                _project_source_links(_budgeted_source_links(source_links), False),
+            )
+            self._row_links_memo = memo
+        # Fresh dicts per row, as the projection itself returns.
+        projected = [dict(link) for link in memo[1]]
     return self._projection.to_dict(
         self,
         include_check_status=include_check_status,
         source_links=source_links,
         coordinator_pending=coordinator_pending,
+        needs_full_chat=needs_full_chat,
         prompt_roles=_PROMPT_ROLES,
         transient_roles=_TRANSIENT_ROLES,
         redact=_redact,
@@ -638,6 +779,9 @@ def to_dict(
         strip_options=_strip_options,
         parse_cls_meta=parse_cls_meta,
         is_turn_interrupted=is_turn_interrupted,
+        holds_conversation=holds_conversation,
+        is_interruption_stale=is_interruption_stale,
+        newest_error_is_sign_in=newest_error_is_sign_in,
         is_system_notice=is_system_notice,
         latest_transcript_ts=latest_transcript_ts,
         last_message_preview=_last_message_preview,
@@ -651,4 +795,5 @@ def to_dict(
         project_source_links=(
             lambda links, incl: _project_source_links(links, incl, dashboard_user=dashboard_user)
         ),
+        source_links_projected=projected,
     )

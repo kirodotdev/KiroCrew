@@ -17,6 +17,10 @@ builds them and an adjustment is a single-file edit.
    by Kiro Crew -- in its process, behind its own deny floor and governance gate
    -- rather than by the backend. The handshake does not announce the surface
    (see ``KAS_CLIENT_CAPABILITIES``), so today the backend asks none of them.
+3. The **structured-question** surface, ``_kiro/userInput`` (see
+   :data:`METHOD_USER_INPUT`): the backend asks it only of a client that
+   announces it. Only the wire names are defined here; nothing announces or
+   answers the surface yet.
 
 The literals below are only what Kiro Crew must match to route a frame or answer
 a request; the backend's own internals are not documented here.
@@ -53,7 +57,7 @@ from kiro_crew.hooks import (
     HOOK_EVENT_STOP,
     HOOK_EVENT_USER_PROMPT_SUBMIT,
     TOOL_DENY,
-    _tool_matches,
+    _hook_tool_matches,
     hook_gate_kwargs,
 )
 from kiro_crew.sel import sel
@@ -78,14 +82,22 @@ KIND_STEERING_CLEARED = "steering_cleared"
 KIND_AGENT_SUBTASK = "agent-subtask"  # hyphenated, not underscored
 # Sent once per prompt, right after KAS stores the user row: names that row's id.
 KIND_USER_MESSAGE_ID_ASSIGNED = "user_message_id_assigned"
+# The engine's own turn boundaries on a session. A turn the client prompted ends
+# on its ``session/prompt`` response; a turn the ENGINE started on its own (a
+# workflow run waking its parent chat) has no request to answer, so these frames
+# are the only start and end it has (parsed by :func:`turn_boundary`).
+KIND_TURN_START = "turn_start"
+KIND_TURN_END = "turn_end"
+# A prompt parked behind another session's turn, waiting for the engine's one
+# active model slot (``AgentExecutionWaitingForActiveSlot``; carries
+# ``activeSessionId``). From 0.66.104 only a spec-generation turn waits there.
+KIND_QUEUED = "queued"
 
 # Summarization maps to Crew's compaction status; steering to mid-turn steer.
 SUMMARIZATION_KINDS = frozenset(
     {KIND_SUMMARIZATION_STARTED, KIND_SUMMARIZATION_COMPLETED, KIND_SUMMARIZATION_FAILED}
 )
-STEERING_KINDS = frozenset(
-    {KIND_STEERING_QUEUED, KIND_STEERING_INJECTED, KIND_STEERING_CLEARED}
-)
+STEERING_KINDS = frozenset({KIND_STEERING_QUEUED, KIND_STEERING_INJECTED, KIND_STEERING_CLEARED})
 
 # ── Payload fields Crew reads ──
 FIELD_KIND = "kind"
@@ -94,11 +106,17 @@ FIELD_CONVERSATION_SUMMARY = "conversationSummary"
 FIELD_CONTENT = "content"
 FIELD_PROMPT_TURN_SUMMARIES = "promptTurnSummaries"
 FIELD_AGENT_SUBTASK_ID = "agentSubtaskId"
+# A permission request's asker (:func:`requesting_subagent`).
+FIELD_REQUESTER = "requester"
+FIELD_SUBAGENT = "subagent"
+FIELD_AGENT_NAME = "agentName"
+FIELD_DEPTH = "depth"
 FIELD_PIPELINE = "pipeline"
 FIELD_STAGES = "stages"
 FIELD_UNIT = "unit"
 FIELD_USAGE = "usage"
 FIELD_USER_MESSAGE_ID = "userMessageId"
+FIELD_STOP_REASON = "stopReason"
 UNIT_CREDIT = "credit"
 # ``initialize``'s ``agentCapabilities._meta.kiro`` flag that announces the
 # ``_kiro/checkpoint/*`` verbs (``METHOD_KAS_CHECKPOINT_REVERT``).
@@ -116,6 +134,48 @@ def kiro_meta(update: dict) -> dict[str, Any] | None:
     meta = update.get(META_KEY)
     kiro = meta.get(KIRO_KEY) if isinstance(meta, dict) else None
     return kiro if isinstance(kiro, dict) else None
+
+
+def requesting_subagent(params: object) -> tuple[object, object] | None:
+    """The ``(name, depth)`` of the sub-agent a ``session/request_permission`` names, or ``None``.
+
+    The engine puts ``requester.subagent`` under the request's ``_meta.kiro`` when a
+    sub-agent raised it: ``agentName`` is the name it resolved that sub-agent's
+    definition by (:data:`FIELD_AGENT_NAME`) and ``depth`` how far under the
+    session's own agent it runs, 1 for one that agent started
+    (:data:`FIELD_DEPTH`). ``None`` when any hop is missing or not an object: the
+    session's own request, and every request of an engine that does not send the
+    field (0.66.117 and earlier do not; 0.66.119 does). The two values are returned
+    as the engine sent them, a missing one as ``None``; the reader checks their
+    types.
+    """
+    kiro = kiro_meta(params) if isinstance(params, dict) else None
+    requester = kiro.get(FIELD_REQUESTER) if kiro is not None else None
+    subagent = requester.get(FIELD_SUBAGENT) if isinstance(requester, dict) else None
+    if not isinstance(subagent, dict):
+        return None
+    return subagent.get(FIELD_AGENT_NAME), subagent.get(FIELD_DEPTH)
+
+
+def turn_boundary(update: object) -> tuple[str, str] | None:
+    """``(kind, stopReason)`` for a ``session_info_update`` turn boundary, else None.
+
+    *kind* is :data:`KIND_TURN_START` or :data:`KIND_TURN_END`; *stopReason* is
+    the end's own reason (``""`` for a start, or for an end that names none).
+    Any other frame -- another discriminant, another ``_meta.kiro`` kind, a
+    malformed blob -- answers None.
+    """
+    if not isinstance(update, dict) or update.get("sessionUpdate") != "session_info_update":
+        return None
+    kiro = kiro_meta(update)
+    kind = kiro.get(FIELD_KIND) if kiro is not None else None
+    if kind == KIND_TURN_START:
+        return KIND_TURN_START, ""
+    if kind == KIND_TURN_END:
+        assert kiro is not None
+        reason = kiro.get(FIELD_STOP_REASON)
+        return KIND_TURN_END, reason.strip() if isinstance(reason, str) else ""
+    return None
 
 
 def turn_credits(kiro: dict) -> float | None:
@@ -151,6 +211,26 @@ def turn_credits(kiro: dict) -> float | None:
 METHOD_HOOKS_LIST = "_kiro/hooks/list"
 METHOD_HOOKS_SESSION_START = "_kiro/hooks/sessionStart"
 METHOD_HOOKS_EXECUTE = "_kiro/hooks/executeHook"
+
+# ── The structured-question surface (``_kiro/userInput``) ──
+#
+# With ``_meta.kiro.userInput: true`` (:data:`CAPABILITY_USER_INPUT`) in the
+# initialize ``clientCapabilities``, the backend asks its ``user_input``
+# tool's question as a server->client REQUEST of this method on the asking
+# session, instead of on the legacy ``session/request_permission`` bridge:
+#
+#   params  {sessionId, toolCallId, question,
+#            options: [{title, description?, recommended?,
+#                       subOptionsLabel?, subOptions?: [{title, description?}]}]}
+#   result  {action: "answered", answer: str} | {action: "dismissed"}
+#
+# An empty ``options`` is a free-form question (the person types the answer);
+# picked sub-options ride the answer as ``"Title [a, b]"``. A dismissal, an
+# error answer or a method-not-found all read as "no answer" to the backend,
+# which moves the asking turn on.
+METHOD_USER_INPUT = "_kiro/userInput"
+#: The ``_meta.kiro`` key that announces the surface.
+CAPABILITY_USER_INPUT = "userInput"
 
 #: JSON-RPC error code for an execute request Kiro Crew REFUSED. A refusal is
 #: answered as an error, never as a result: a result carries an ``exitCode``, and a
@@ -356,28 +436,36 @@ def normalize_script_hook(hook: Any) -> NormalizedHook | None:
         command=command,
         matcher=matcher,
         timeout=timeout,
-        # The literal boolean, not truthiness. The store persists this field
-        # uncoerced -- ``ScriptHook.from_dict`` takes ``data.get("enabled", True)``
-        # as written -- so a hand-edited ``"enabled": "false"`` arrives as that
-        # string, and a truthiness test would read the operator's "off" as "on".
+        # The literal boolean, not truthiness. ``ScriptHook.from_dict`` coerces a
+        # hand-edited value on load (``"false"`` loads off, an unrecognised value
+        # loads on with a warning), so a loaded hook holds a real bool; the
+        # identity test stays as a guard for any hook object built another way.
         # Anything that is not ``True`` is treated as off, which is the direction
         # that cannot list a hook its owner switched off.
         enabled=getattr(hook, "enabled", True) is True,
     )
 
 
-def crew_hooks() -> list[NormalizedHook]:
-    """Every Crew hook this surface can serve, normalized.
+def crew_hooks(session_key: str = "") -> list[NormalizedHook]:
+    """Every Crew hook this surface can serve to *session_key*, normalized.
 
     The store is the one the dashboard's hook UI writes. When it has not been
     initialized there are no hooks to serve, which answers as an empty list
     rather than an error: an unanswered request would park the agent's turn.
+    A hook scoped to a bot or a folder (:mod:`kiro_crew.hook_scope`)
+    is served only to a session in its scope.
     """
+    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+
     store = hooks_mod.get_global_hook_store()
     if store is None:
         return []
+    hooks = store.list_all()
+    scope = scope_of(session_key) if any(is_scoped(h) for h in hooks) else ("", "")
     out: list[NormalizedHook] = []
-    for hook in store.list_all():
+    for hook in hooks:
+        if is_scoped(hook) and not in_scope(hook, scope, session_key):
+            continue
         normalized = normalize_script_hook(hook)
         if normalized is not None:
             out.append(normalized)
@@ -422,7 +510,7 @@ def select_hooks(
         if hook.matcher:
             if trigger not in _TOOL_TRIGGERS or not tool_id:
                 continue
-            if not _tool_matches(hook.matcher, tool_id):
+            if not _hook_tool_matches(hook.matcher, tool_id):
                 continue
         if len(out) >= HOOKS_LIST_MAX:
             truncated += 1
@@ -565,7 +653,7 @@ def hooks_list_response(
     tool_id = _str_param(params, "toolId")
     include_disabled = params.get("includeDisabled") is True
     selected = select_hooks(
-        crew_hooks(),
+        crew_hooks(session_key),
         trigger=trigger,
         tool_id=tool_id,
         include_disabled=include_disabled,
@@ -675,6 +763,11 @@ def _resolve_listed_hook(session_key: str, hook_id: str, listed: ListedHookStore
         raise HookExecuteRefused("hook not found")
     if not normalized.enabled:
         raise HookExecuteRefused("hook is disabled")
+    from kiro_crew.hook_scope import hook_in_scope, is_scoped
+
+    # Scope is read again here: a scope narrowed since the list answer stops the run.
+    if is_scoped(hook) and not hook_in_scope(hook, session_key=session_key):
+        raise HookExecuteRefused("hook is not scoped to this session")
     return hook
 
 
@@ -823,7 +916,10 @@ async def hooks_execute(
        an unowned session has no surface to resolve;
     2. the id was listed for that session and still resolves to an enabled hook;
     3. the command clears the tool gate (:func:`_gate_hook_command`);
-    4. ``capabilities.script_hooks`` permits it on that session's key.
+    4. ``capabilities.script_hooks`` permits it on that session's key, for the
+       stored hook's event (``hook_event_governance.event_refusal``) and, when
+       the policy names a ``hooks`` list, for the hook itself
+       (``hook_event_governance.hook_refusal``).
 
     The spawn itself is ``run_script_hook`` on the same snapshot the gates judged:
     the same sandbox, environment allowlist, output cap, redaction and timeout a
@@ -838,11 +934,22 @@ async def hooks_execute(
             raise HookExecuteRefused("no owning Kiro Crew session for this ACP session")
         if not hook_id:
             raise HookExecuteRefused("hookId is missing")
-        hook = _resolve_listed_hook(session_key, hook_id, listed)
+        # Off the loop: a scoped hook names the caller's bot from the config.
+        hook = await asyncio.to_thread(_resolve_listed_hook, session_key, hook_id, listed)
         label = f"kas_execute_hook:{hook.name or hook.id}"
         refusal = await asyncio.to_thread(
             _gate_hook_command, hook.command, session_key=session_key, agent=agent
         )
+        if refusal is None:
+            from kiro_crew.hook_event_governance import event_refusal
+
+            # The policy's ``events`` list, asked for the stored hook's event.
+            refusal = await asyncio.to_thread(event_refusal, session_key, hook.event)
+        if refusal is None:
+            from kiro_crew.hook_event_governance import hook_refusal
+
+            # The policy's ``hooks`` list, asked for the stored hook.
+            refusal = await asyncio.to_thread(hook_refusal, session_key, hook)
         if refusal is not None:
             raise HookExecuteRefused(refusal)
         prompt = sanitize_string(_str_param(params, "userPrompt"))

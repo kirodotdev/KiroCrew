@@ -450,6 +450,58 @@ class TestForumQueueDrain:
         assert sess.successes == ["telegram:kirocrew:direct:7"]
 
 
+class TestDrainedReplyActivation:
+    """``forum_activation = "mention"`` decides a queued message when it arrives.
+
+    A reply to one of the bot's messages addresses it, so the gate serves that reply
+    and it queues behind the running turn. The drain replays the queued text in an
+    envelope with no reply target and no entity list, so asking the gate again there
+    would read the reply as unaddressed and drop it after "Now answering".
+    """
+
+    _KEY = "telegram:kirocrew:forum:-1001234567890:5"
+
+    @staticmethod
+    def _topic() -> tuple[Any, FakeClient, Any]:
+        d, cli, sess = _dispatcher({7}, forum_activation="mention")
+        d.bot_username = "KiroCrewBot"
+        d.bot_id = 555
+        sess._busy = True
+        return d, cli, sess
+
+    @staticmethod
+    def _reply(text: str, reply_to: int) -> TelegramInboundMessage:
+        return TelegramInboundMessage(
+            channel_type="telegram",
+            user_id="7",
+            conversation_id="-1001234567890",
+            text=text,
+            chat_type="supergroup",
+            thread_id="5",
+            message_id=1,
+            reply_to_user_id=reply_to,
+        )
+
+    def test_a_queued_reply_to_the_bot_is_answered_at_the_drain(self) -> None:
+        d, _cli, sess = self._topic()
+
+        async def go() -> None:
+            await d.handle_message(self._reply("/queue and the other one?", reply_to=555))
+            assert [t for _ts, t, _ in sess.queued] == ["and the other one?"]
+            sess._busy = False
+            await d._drain_queue(self._KEY)
+
+        asyncio.run(go())
+        assert sess.successes == [self._KEY]
+        assert sess.queued == []
+
+    def test_an_unaddressed_message_is_still_dropped_before_it_queues(self) -> None:
+        d, cli, sess = self._topic()
+        asyncio.run(d.handle_message(self._reply("/queue what do you all think?", reply_to=0)))
+        assert sess.queued == []
+        assert cli.sent == [], "no receipt for a message the gate dropped"
+
+
 class TestForumCallbackGate:
     """Fix C: forum callbacks are honored ONLY when the same gate
     transport.receive enforces passes (allow_forum AND chat_id allow-listed).

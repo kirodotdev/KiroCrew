@@ -1,16 +1,33 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, onTestFinished } from 'vitest'
 import {
   fuzzyMatch,
   compareByScoreThenName,
   makeScoreThenNameComparator,
+  snippetIndices,
   type FuzzyMatchResult,
 } from './fuzzyMatch'
+import { i18next } from '../i18n/all'
 
 // Helper: assert a match happened and narrow the type from `… | null`.
 function expectMatch(result: FuzzyMatchResult | null): FuzzyMatchResult {
   expect(result).not.toBeNull()
   return result as FuzzyMatchResult
 }
+
+describe('snippetIndices', () => {
+  it('takes the gateway spans, skipping one the page cannot slice', () => {
+    expect(snippetIndices('retry budget', 'we retry the budget', [[3, 8], [40, 50], [12, 18]])).toEqual([3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17])
+  })
+
+  it('marks nothing when the gateway sent an empty list, not the typed text', () => {
+    expect(snippetIndices('#4411', 'see #44110 merged', [])).toEqual([])
+  })
+
+  it('reads the whole query as one literal when the gateway sent no spans', () => {
+    expect(snippetIndices('retry the', 'we retry the budget')).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect(snippetIndices('retry budget', 'we retry the budget')).toEqual([])
+  })
+})
 
 describe('fuzzyMatch — empty / neutral query', () => {
   it('returns a neutral { score: 0, indices: [] } for an empty query', () => {
@@ -156,5 +173,15 @@ describe('makeScoreThenNameComparator — generic accessors', () => {
       { relevance: 10, title: 'alpha' },
     ].sort(cmp)
     expect(sorted.map((r) => r.title)).toEqual(['gamma', 'alpha', 'beta'])
+  })
+})
+
+describe('name tie-break follows the app language, not the host locale', () => {
+  it('orders Chinese names by pinyin when the app runs in Chinese', async () => {
+    // Restored even when the test times out, which skips a `finally`.
+    onTestFinished(async () => { await i18next.changeLanguage('en') })
+    await i18next.changeLanguage('zh-CN')
+    const names = ['上海', '北京', '广州'].map(name => ({ name, score: 1 }))
+    expect(names.sort(compareByScoreThenName).map(n => n.name)).toEqual(['北京', '广州', '上海'])
   })
 })

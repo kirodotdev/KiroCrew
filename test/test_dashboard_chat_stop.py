@@ -11,6 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_ready_kiro_prerequisite, _make_state
 from dashboard_chat_helpers import _provider_mock
 
+from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.history import ConversationLog
 
@@ -66,6 +67,7 @@ class TestStopReasonCancelled:
 
         state.sessions.record_success.assert_not_called()
         state.sessions.record_failure.assert_not_called()
+        assert [m["content"] for m in slot.messages if m.get("role") == "assistant"] == ["partial"]
 
     @staticmethod
     def _wire_reinjection(state, tmp_path, monkeypatch):
@@ -89,9 +91,19 @@ class TestStopReasonCancelled:
             lambda text, *a, **kw: (text, MagicMock(action=None, text="")),
         )
         state.context_builder = ctx_builder
-        state.sessions.consume_needs_reinjection = MagicMock(return_value=True)
-        state.sessions.mark_needs_reinjection = MagicMock()
-        return state
+        # A flag store with the session manager's consume/mark semantics, so a
+        # test reads the flag the turn left behind instead of the calls it made.
+        flagged: set[str] = set()
+
+        def _consume(key: str) -> bool:
+            if key in flagged:
+                flagged.discard(key)
+                return True
+            return False
+
+        state.sessions.consume_needs_reinjection = MagicMock(side_effect=_consume)
+        state.sessions.mark_needs_reinjection = MagicMock(side_effect=flagged.add)
+        return flagged
 
     @pytest.mark.asyncio
     async def test_cancelled_turn_restores_the_reinjection_flag(self, tmp_path, monkeypatch):
@@ -111,15 +123,17 @@ class TestStopReasonCancelled:
             LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED),
         ]
         state = self._make_state_for_run_chat(tmp_path, monkeypatch)
-        self._wire_reinjection(state, tmp_path, monkeypatch)
+        flags = self._wire_reinjection(state, tmp_path, monkeypatch)
         slot = state.get_or_create_slot("s1")
+        flags.add(effective_session_key(slot))
         client = self._make_mock_client(events)
         state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
 
         await _run_chat(state, slot, "hello")
 
-        state.sessions.consume_needs_reinjection.assert_called()
-        state.sessions.mark_needs_reinjection.assert_called_once()
+        state.sessions.consume_needs_reinjection.assert_called_with(effective_session_key(slot))
+        state.sessions.mark_needs_reinjection.assert_called_once_with(effective_session_key(slot))
+        assert flags == {effective_session_key(slot)}
 
     @pytest.mark.asyncio
     async def test_exception_mid_turn_restores_the_reinjection_flag(self, tmp_path, monkeypatch):
@@ -129,8 +143,9 @@ class TestStopReasonCancelled:
         from kiro_crew.dashboard.chat import _run_chat
 
         state = self._make_state_for_run_chat(tmp_path, monkeypatch)
-        self._wire_reinjection(state, tmp_path, monkeypatch)
+        flags = self._wire_reinjection(state, tmp_path, monkeypatch)
         slot = state.get_or_create_slot("s1")
+        flags.add(effective_session_key(slot))
 
         client = MagicMock()
 
@@ -144,7 +159,8 @@ class TestStopReasonCancelled:
 
         await _run_chat(state, slot, "hello")
 
-        state.sessions.mark_needs_reinjection.assert_called_once()
+        state.sessions.mark_needs_reinjection.assert_called_once_with(effective_session_key(slot))
+        assert flags == {effective_session_key(slot)}
 
     @pytest.mark.asyncio
     async def test_landed_turn_does_not_restore_the_reinjection_flag(self, tmp_path, monkeypatch):
@@ -158,15 +174,19 @@ class TestStopReasonCancelled:
             LLMEvent(kind=EVENT_COMPLETE),
         ]
         state = self._make_state_for_run_chat(tmp_path, monkeypatch)
-        self._wire_reinjection(state, tmp_path, monkeypatch)
+        flags = self._wire_reinjection(state, tmp_path, monkeypatch)
         slot = state.get_or_create_slot("s1")
+        flags.add(effective_session_key(slot))
         client = self._make_mock_client(events)
         state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
         state.sessions.record_success = MagicMock()
 
         await _run_chat(state, slot, "hello")
 
+        state.sessions.consume_needs_reinjection.assert_called_with(effective_session_key(slot))
         state.sessions.mark_needs_reinjection.assert_not_called()
+        assert flags == set()
+        state.sessions.record_success.assert_called_once_with(effective_session_key(slot))
 
     @pytest.mark.asyncio
     async def test_handler_stop_reason_cancelled_skips_consolidation(self, tmp_path, monkeypatch):
@@ -187,6 +207,7 @@ class TestStopReasonCancelled:
         await _run_chat(state, slot, "hello")
 
         state.consolidator.maybe_consolidate.assert_not_called()
+        assert [m["content"] for m in slot.messages if m.get("role") == "assistant"] == ["partial"]
 
     @pytest.mark.asyncio
     async def test_handler_stop_reason_end_turn_preserves_existing_behavior(
@@ -209,8 +230,12 @@ class TestStopReasonCancelled:
 
         await _run_chat(state, slot, "hello")
 
-        state.sessions.record_success.assert_called_once()
-        state.consolidator.maybe_consolidate.assert_called_once()
+        assert [(m["role"], m["content"]) for m in slot.messages] == [
+            ("assistant", "done"),
+            ("done", ""),
+        ]
+        state.sessions.record_success.assert_called_once_with(effective_session_key(slot))
+        state.consolidator.maybe_consolidate.assert_called_once_with(effective_session_key(slot))
 
     @pytest.mark.asyncio
     async def test_monitor_wake_turn_does_not_write_user_memory(self, tmp_path, monkeypatch):
@@ -231,7 +256,13 @@ class TestStopReasonCancelled:
 
         await _run_chat(state, slot, f"{MONITOR_WAKE_PREFIX}\nChecks failed.")
 
-        state.sessions.record_success.assert_called_once()
+        # The wake's reply still lands in the transcript and the turn closes.
+        assert [(m["role"], m["content"]) for m in slot.messages] == [
+            ("assistant", "monitor action complete"),
+            ("done", ""),
+        ]
+
+        state.sessions.record_success.assert_called_once_with(effective_session_key(slot))
         state.consolidator.maybe_consolidate.assert_not_called()
 
     @pytest.mark.asyncio
@@ -369,6 +400,8 @@ class TestStopTurnSlotState:
         WS-echoed stop_state, which lags on a slow connection; the backend's
         own soft_pending state is authoritative, so any second press escalates.
         """
+        import json
+
         state = self._make_state(tmp_path, monkeypatch)
         slot = state.get_or_create_slot("s1")
         slot.task = asyncio.ensure_future(asyncio.sleep(999))
@@ -392,10 +425,56 @@ class TestStopTurnSlotState:
             resp = await client.post("/api/chat/slots/s1/stop")
             assert resp.status == 200
 
-        # Backend escalated to a hard kill anyway.
+        # Backend escalated to a hard kill anyway, and the card says it was forced.
         assert force_called == [True]
         assert slot._stop_state == "idle"
+        cards = [json.loads(m["cls"]) for m in slot.messages if "stop_event" in m.get("cls", "")]
+        assert [(c["state"], c["outcome"]) for c in cards] == [("force_stopped", "hard")]
         slot.task.cancel()
+
+    @pytest.mark.asyncio
+    async def test_older_stop_idle_outcome_keeps_newer_stop_posture(self, tmp_path, monkeypatch):
+        """A late "idle" from an older stop must not reset a newer stop's posture.
+
+        Stop #1 awaits ``stop_turn``; the turn ends and stop #2 claims a new
+        generation; then #1 answers "idle". #2 still owns ``soft_pending``, so
+        the third press escalates to the hard kill instead of starting over.
+        """
+        from kiro_crew.dashboard.chat_api.turn_stop import stop_slot_turn
+        from kiro_crew.testing.wait import await_until
+
+        state = self._make_state(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        slot._turn_admission_reserved = True
+        calls: asyncio.Queue[tuple[bool, asyncio.Future]] = asyncio.Queue()
+
+        async def fake_stop_turn(
+            key, *, force=False, preserve_queue=False, on_soft=None, on_hard=None
+        ):
+            gate = asyncio.get_running_loop().create_future()
+            await calls.put((force, gate))
+            return await gate
+
+        state.sessions.stop_turn = fake_stop_turn
+
+        async def next_call() -> tuple[bool, asyncio.Future]:
+            return await await_until(asyncio.ensure_future(calls.get()), what="a stop_turn call")
+
+        first = asyncio.create_task(stop_slot_turn(state, slot, cancel_key="s1"))
+        force1, gate1 = await next_call()
+        slot._stopping = False  # the turn ends; the next one runs
+        second = asyncio.create_task(stop_slot_turn(state, slot, cancel_key="s1"))
+        force2, gate2 = await next_call()
+        gate1.set_result("idle")
+        await await_until(first, what="stop #1")
+
+        assert slot._stop_state == "soft_pending"
+        third = asyncio.create_task(stop_slot_turn(state, slot, cancel_key="s1"))
+        force3, gate3 = await next_call()
+        assert (force1, force2, force3) == (False, False, True)
+        gate2.set_result("soft")
+        gate3.set_result("hard")
+        await await_until(asyncio.gather(second, third), what="stops #2 and #3")
 
     @pytest.mark.asyncio
     async def test_stop_turn_first_press_preserves_queue(self, tmp_path, monkeypatch):
@@ -560,7 +639,6 @@ class TestStopTurnSlotState:
         async def fake_stop_turn(
             key, *, force=False, preserve_queue=False, on_soft=None, on_hard=None
         ):
-            # Verify the stop_event was inserted before callbacks
             stop_msgs = [m for m in slot.messages if _is_stop_event(m)]
             assert len(stop_msgs) == 1
             pre_data = json.loads(stop_msgs[0]["content"])
@@ -652,12 +730,8 @@ class TestStopHistoryBanner:
 class TestStopDuringSessionPrep:
     """A Stop pressed while the turn is still being prepared must not open it.
 
-    During ``get_or_create``'s cold start the session is not registered yet,
-    so ``SessionManager.stop_turn`` answers ``"idle"`` and the stop resolves
-    without cancelling anything. The dispatch gate in ``_run_chat`` is what
-    honors that stop: it compares ``slot._stop_generation`` against the
-    turn-entry snapshot and refuses to open the turn ([Stopped] card
-    shown while the response streams to completion).
+    During cold start ``stop_turn`` answers ``"idle"``, so ``_run_chat`` compares
+    ``slot._stop_generation`` with its turn-entry snapshot and refuses to open the turn.
     """
 
     def _make_state_and_slot(self, tmp_path):
@@ -697,11 +771,8 @@ class TestStopDuringSessionPrep:
     async def test_stop_during_get_or_create_aborts_dispatch(self, tmp_path: Path) -> None:
         """Stop lands mid-cold-start → the turn never opens, nothing streams.
 
-        The stop is simulated exactly as the /stop handler leaves it for this
-        race: ``_stop_state`` flips idle → soft_pending (bumping
-        ``_stop_generation``) and, because ``stop_turn`` found no session and
-        answered "idle", snaps straight back to idle. A point-in-time state
-        check at dispatch sees nothing — only the generation delta survives.
+        ``_stop_state`` goes idle → soft_pending → idle, as /stop leaves it here, so only
+        the ``_stop_generation`` delta survives to dispatch.
         """
         state, slot, _run_chat = self._make_state_and_slot(tmp_path)
         stream_calls: list[str] = []
@@ -719,7 +790,7 @@ class TestStopDuringSessionPrep:
 
         assert stream_calls == [], (
             "the turn was dispatched despite a Stop during session prep — "
-            "the full response would stream behind a [Stopped] card (#5464)"
+            "the full response would stream behind a [Stopped] card"
         )
 
     @pytest.mark.asyncio
@@ -753,6 +824,83 @@ class TestStopDuringSessionPrep:
         assert completion.accepted is False
         accepted.assert_not_called()
         assert stream_calls == []
+
+    @pytest.mark.asyncio
+    async def test_a_conductor_mode_pause_during_prep_aborts_dispatch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Pause all lands while the turn is prepared: it never opens, on any path."""
+        from kiro_crew import crew_pause
+
+        state, slot, _run_chat = self._make_state_and_slot(tmp_path)
+        stream_calls: list[str] = []
+        client = self._make_client(stream_calls)
+        paused = {"on": False}
+        monkeypatch.setattr(crew_pause, "holds_slot", lambda sl: paused["on"])
+
+        async def _paused_meanwhile(*args, **kwargs):
+            paused["on"] = True
+            return client, True, False
+
+        state.sessions.get_or_create = AsyncMock(side_effect=_paused_meanwhile)
+        owed: list[str] = []
+        monkeypatch.setattr(crew_pause, "owe_turn", lambda key: owed.append(key) or True)
+
+        await _run_chat(state, slot, "hello")
+
+        assert stream_calls == []
+        # The prompt is already in the transcript: Resume all must continue it.
+        assert owed == [slot.key]
+
+    @pytest.mark.asyncio
+    async def test_a_turn_right_after_a_restart_waits_for_the_stored_pause(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The startup preload has not read the pause file yet: the gate reads it
+        (off the loop) before it asks, so a crew paused before the restart holds."""
+        from kiro_crew import crew_pause
+
+        state, slot, _run_chat = self._make_state_and_slot(tmp_path)
+        stream_calls: list[str] = []
+        client = self._make_client(stream_calls)
+        stored = {"read": False}
+        monkeypatch.setattr(crew_pause, "holds_slot", lambda sl: stored["read"])
+
+        async def _ensure_loaded() -> None:
+            stored["read"] = True  # the stored pause is now in memory
+
+        monkeypatch.setattr(crew_pause, "ensure_loaded", _ensure_loaded)
+        monkeypatch.setattr(crew_pause, "owe_turn", lambda key: True)
+        state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+
+        await _run_chat(state, slot, "hello")
+
+        assert stream_calls == []
+
+    @pytest.mark.asyncio
+    async def test_a_pause_lifted_before_the_turn_is_owed_lets_it_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Resume all drops the record while the gate writes the obligation:
+        nothing would continue the turn, so it runs instead of ending."""
+        from kiro_crew import crew_pause
+
+        state, slot, _run_chat = self._make_state_and_slot(tmp_path)
+        stream_calls: list[str] = []
+        client = self._make_client(stream_calls)
+        paused = {"on": True}
+        monkeypatch.setattr(crew_pause, "holds_slot", lambda sl: paused["on"])
+
+        def _resumed_meanwhile(key: str) -> bool:
+            paused["on"] = False  # Resume all popped the record first
+            return False
+
+        monkeypatch.setattr(crew_pause, "owe_turn", _resumed_meanwhile)
+        state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+
+        await _run_chat(state, slot, "hello")
+
+        assert len(stream_calls) == 1
 
     @pytest.mark.asyncio
     async def test_no_stop_dispatches_normally(self, tmp_path: Path) -> None:

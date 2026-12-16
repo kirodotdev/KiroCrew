@@ -3,13 +3,37 @@
  *  `slotRun` entry with its receipt tick, the turn-start epoch, the failed-
  *  switch origin snapshot, and the navigation MRU. */
 import type { PayloadAction } from '@reduxjs/toolkit'
-import type { TurnIdentityFields } from '../../types'
+import type { ToolActivity, TurnIdentityFields } from '../../types'
 import type { ChatState, EndedTurn, SlotState, SlotStatusDetail } from './state'
+import { settleUnreturnedToolCalls } from './activity'
 import { isUnsafeKey, safeKey } from './wire'
-import { finalizeTrailingStreaming } from './transcript'
-import { parkActiveTranscript, setPagingCursor } from './slotCache'
+import { jsonEqual } from '../../utils/structuralEqual'
+import { boundSlotWindow, parkActiveTranscript, setPagingCursor } from './slotCache'
+
+/** A new parent turn on *slot* adopts its still-running subagents again, so the
+ *  "parent stopped" mark a Stop left on them is lifted. Both maps, as
+ *  `sseParentStopped` marks both. */
+function clearParentStopped(state: ChatState, slot: string) {
+  if (isUnsafeKey(slot)) return
+  const key = safeKey(slot)
+  const maps = [state.slotActivity[key]?.subagents, key === state.activeSlot ? state.subagents : undefined]
+  for (const subs of maps) {
+    for (const a of Object.values(subs ?? {})) if (a.parentStopped) delete a.parentStopped
+  }
+}
+
+/** *list* without *key*, or *list* itself when it does not hold *key*.
+ *
+ *  Components select these lists by reference, so a filter that removes
+ *  nothing must not hand them a new array: a slot closing elsewhere would then
+ *  re-render every reader of the navigation MRU for no change. */
+export function withoutKey<T extends string>(list: T[], key: string): T[] {
+  return list.includes(key as T) ? list.filter(k => k !== key) : list
+}
 
 export function pushHistory(history: string[], key: string): string[] {
+  // Already the newest entry and listed once: the MRU is unchanged.
+  if (history[history.length - 1] === key && history.indexOf(key) === history.length - 1) return history
   const deduped = history.filter(k => k !== key)
   deduped.push(key)
   return deduped.length > 50 ? deduped.slice(-50) : deduped
@@ -30,12 +54,16 @@ export function syncOriginRun(state: ChatState, slot: string, runState: SlotStat
   o.run = { state: runState, running: runState !== 'idle', stopping: runState === 'stopping' }
 }
 
-/** Count one turn START for `slot` (see `ChatState.runEpoch`). */
+/** Count one turn START for `slot` (see `ChatState.runEpoch`). Every detected
+ *  turn start comes through here (a local send, an inject frame, a cron or
+ *  Slack turn seen by the slots sync), so it also lifts the "parent stopped"
+ *  mark: the new parent turn owns the slot's subagents again. */
 export function bumpRunEpoch(state: ChatState, slot: string | null): void {
   if (!slot || isUnsafeKey(slot)) return
   if (!state.runEpoch) state.runEpoch = {}
   const k = safeKey(slot)
   state.runEpoch[k] = (state.runEpoch[k] ?? 0) + 1
+  clearParentStopped(state, slot)
 }
 
 /** The ONE writer of an OBSERVED `slotRun` state transition (see the field's
@@ -113,12 +141,15 @@ export const historyReportsRunning = (
   return running && !(identity && turnAlreadyEnded(state, slot, identity))
 }
 
-/** Finalize the last streaming row with turn-end semantics.
+/** Finalize the last streaming row with turn-end semantics, and settle the
+ *  turn's calls that never returned (`settleUnreturnedToolCalls`) in the
+ *  slot's tool log `log`.
  *
  *  Deliberately not `finalizeTrailingStreaming`: that segment-boundary helper
  *  drops placeholder rows such as "…" and "---", while `_done` preserves them.
  *  Live-slot settlement must leave the same transcript as `_done` alone. */
-const finalizeTurnTranscript = (messages: ChatState['messages']): void => {
+const finalizeEndedTurn = (messages: ChatState['messages'], log: ToolActivity[] | undefined): void => {
+  settleUnreturnedToolCalls(log)
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === 'streaming') {
       const msg = messages[i]
@@ -134,7 +165,7 @@ const finalizeTurnTranscript = (messages: ChatState['messages']): void => {
  *  the next turn starts. */
 export const finalizeActiveTurn = (state: ChatState): void => {
   state.slotState = 'idle'
-  finalizeTurnTranscript(state.messages)
+  finalizeEndedTurn(state.messages, state.toolLog)
   state.slotRunning = false
   state.slotStopping = false
 }
@@ -148,8 +179,27 @@ export const settleEndedBackgroundTurn = (state: ChatState, slot: string): void 
   const messages = state.slotMessages?.[key] ?? []
   const settled = ((state.slotRun ??= {})[key] ??= { state: 'idle' })
   setRunState(settled, 'idle')
+  // The turn a parked send was waiting on has ended, as `_done` clears the
+  // active slot's mark; the other background idle writers drop it too.
+  delete settled.pendingTurn
   syncOriginRun(state, slot, 'idle')
-  finalizeTurnTranscript(messages)
+  finalizeEndedTurn(messages, state.slotActivity?.[key]?.toolLog)
+  // A completed background turn is where this slot's array grows one assistant
+  // row at a time -- a monitor loop in a background pane does it forever -- so
+  // trim it to the retention window here (#11139). `boundSlotWindow` leaves a
+  // hydrated pane whole and no-ops while within the bound.
+  boundSlotWindow(state, slot)
+}
+
+/** Whether an idle row ends the turn `slot`'s pending local send waits on:
+ *  it is newer than the last turn this tab knows ended in the row's gateway
+ *  generation. With none known (a new chat, or a restarted gateway whose
+ *  counters begin again) the baseline is turn 0: the counter advances when a
+ *  turn task is assigned, so no turn carries 0. */
+export const rowEndsPendingTurn = (state: ChatState, slot: string, identity: EndedTurn | null): boolean => {
+  const known = state.endedTurn?.[safeKey(slot)]
+  const baseline = identity && known?.gen === identity.gen ? known.turn : 0
+  return !!identity && identity.turn > baseline
 }
 
 /** Idle the active slot when a live `slots` frame reports its turn ended.
@@ -161,11 +211,9 @@ export const settleEndedBackgroundTurn = (state: ChatState, slot: string): void 
  * slot's buffered chunks before dispatching the row, so finalization cannot
  * strand a text tail below the finished reply.
  *
- * A local send awaiting confirmation stays protected when the row carries no
- * identity, belongs to another gateway generation, or is no newer than the
- * turn already known ended. If the row is newer in the same generation, it is
- * the pending send's own terminal row and may settle it. HTTP slot-list replies
- * never call this helper because they have no ordering against live frames. */
+ * A local send awaiting confirmation is released only by a row
+ * `rowEndsPendingTurn` accepts. HTTP slot-list replies never call this helper
+ * because they have no ordering against live frames. */
 export const settleEndedActiveTurn = (
   state: ChatState,
   payload: readonly (TurnIdentityFields & { key: string; running?: boolean })[],
@@ -175,23 +223,16 @@ export const settleEndedActiveTurn = (
   const row = payload.find(s => s.key === slot)
   if (!row || row.running !== false) return
   if (state.slotState === 'idle' && !state.slotRunning) return
-  const identity = wireTurnIdentity(row)
-  const known = state.endedTurn?.[safeKey(slot)]
-  // The pending send's turn is newer than the last turn this tab knows ended
-  // in the row's gateway generation. With none known (a new chat, or a
-  // restarted gateway whose counters begin again) the baseline is turn 0: the
-  // counter advances when a turn task is assigned, so no turn carries 0. The
-  // `sseSlots` reducer records the row after this, so refusing a row that
+  // The `sseSlots` reducer records the row after this, so refusing a row that
   // ends the pending turn would fence that turn's own `_done`.
-  const baseline = identity && known?.gen === identity.gen ? known.turn : 0
-  const rowEndsPendingTurn = !!identity && identity.turn > baseline
-  if (state.pendingTurnSlot === slot && !rowEndsPendingTurn) return
+  if (state.pendingTurnSlot === slot && !rowEndsPendingTurn(state, slot, wireTurnIdentity(row))) return
   finalizeActiveTurn(state)
   if (state.pendingTurnSlot === slot) state.pendingTurnSlot = null
 }
 
 /** THE way `activeSlot` moves to `target`: hands the outgoing slot's run
- *  mirror back to its keyed entry, assigns, and records the entry epoch.
+ *  mirror back to its keyed entry, assigns, and records the entry epoch. A
+ *  change of chat also sets the chat a held-off side panel reopens.
  *  Fused into one setter so a future `activeSlot` writer cannot skip the
  *  hand-back -- the same structural shape `setRunState` gives the tick bump.
  *
@@ -217,14 +258,20 @@ export const settleEndedActiveTurn = (
  *  the mirror, so a busy entry parked here would keep the background pane's
  *  indicator on and its composer locked for a turn that never started. Such a
  *  send parks idle; its first frame (or a warm that finds it running)
- *  promotes the entry through the ordered writers.
+ *  promotes the entry through the ordered writers. Its mark parks with it
+ *  (`pendingTurn`) and comes back into `pendingTurnSlot` when the slot is
+ *  entered again, so the send stays guarded until the server confirms it.
  *
  *  Two `activeSlot` writers are deliberately NOT routed here, and leave no
  *  slot worth handing back to: `deleteSlot.fulfilled` (the outgoing slot was
  *  just evicted; a hand-back would recreate its entry) and the
  *  `switchSlot.rejected` origin restore (the slot being left is the 404'd
- *  target, which has no entry and never will). */
-export function enterActiveSlot(state: ChatState, target: string | null): void {
+ *  target, which has no entry and never will). Neither sets the side panel's
+ *  reopen the way a chat change here does. The restore puts back the value
+ *  `switchSlot.pending` saved in `slotSwitchOrigin`. A delete can leave the
+ *  evicted chat's key, which matches nothing while `activeSlot` is null, and
+ *  the next entry here replaces it. */
+export function enterActiveSlot(state: ChatState, target: string | null, automatic: boolean | 'request' = false): void {
   const outgoing = state.activeSlot
   if (outgoing !== null && outgoing !== target && !isUnsafeKey(outgoing)) {
     const runs = (state.slotRun ??= {})
@@ -234,7 +281,22 @@ export function enterActiveSlot(state: ChatState, target: string | null): void {
     const observed = mirrorState !== entryState
       || (state.runEpoch?.[safeKey(outgoing)] ?? 0) !== (state.activeRunEpochAtEntry ?? 0)
     if (observed) setRunState(runs[safeKey(outgoing)] ??= { state: 'idle' }, mirrorState)
+    if (unconfirmedSend) (runs[safeKey(outgoing)] ??= { state: 'idle' }).pendingTurn = true
   }
+  if (outgoing !== target) {
+    const incoming = target !== null && !isUnsafeKey(target) ? state.slotRun?.[safeKey(target)] : undefined
+    state.pendingTurnSlot = incoming?.pendingTurn ? target : null
+    if (incoming) delete incoming.pendingTurn
+  }
+  // `'request'`: a create, fork or resume opening its session as it answers.
+  if (outgoing !== target && automatic === 'request') state.activeSlotRequestMoves = (state.activeSlotRequestMoves ?? 0) + 1
+  else if (outgoing !== target && automatic) state.activeSlotAutoMoves = (state.activeSlotAutoMoves ?? 0) + 1
+  else if (outgoing !== target) state.activeSlotMoves = (state.activeSlotMoves ?? 0) + 1
+  // A chat entered while a phone or an embedded chat holds Keep side panel
+  // open off opens its panel when the hold lifts, because without the hold it
+  // would have entered open. Any other chat change leaves nothing to reopen
+  // (see `sidePanelReopenSlot`).
+  if (outgoing !== target) state.sidePanelReopenSlot = state.sidePanelAlwaysOpenSetting === true && !state.sidePanelAlwaysOpen ? target : null
   state.activeSlot = target
   state.activeRunEpochAtEntry = target !== null && !isUnsafeKey(target) ? (state.runEpoch?.[safeKey(target)] ?? 0) : 0
 }
@@ -244,27 +306,55 @@ export const runStateReducers = {
     // New Chat clears the selection here before `createSlot` lands, so this is
     // the last point at which the chat being left can be cached.
     if (action.payload !== state.activeSlot) parkActiveTranscript(state)
-    enterActiveSlot(state, action.payload); state.slotState = 'idle'; state.pendingTurnSlot = null
+    enterActiveSlot(state, action.payload); state.slotState = 'idle'
   },
+  /** `setActiveSlot(null)` for the chat page itself, when its list no longer
+   *  has the active chat (closed elsewhere, dropped by a frame, another mode).
+   *  The user did not move, so it counts in `activeSlotAutoMoves`. */
+  dropActiveSlot(state: ChatState) {
+    if (state.activeSlot !== null) parkActiveTranscript(state)
+    enterActiveSlot(state, null, true); state.slotState = 'idle'
+  },
+  /** A fork that may open its child started (`pendingForkOpens`). Every
+   *  caller pairs it with exactly one `forkOpenSettled`, after its own
+   *  switch to the child, so the count stays raised from the click until
+   *  the child is active. */
+  forkOpenStarted(state: ChatState) {
+    state.pendingForkOpens = (state.pendingForkOpens ?? 0) + 1
+    state.requestSeq = (state.requestSeq ?? 0) + 1
+    state.requestBurst = (state.requestBurst ?? 0) + 1
+  },
+  forkOpenSettled(state: ChatState) { state.pendingForkOpens = Math.max(0, (state.pendingForkOpens ?? 0) - 1) },
   clearSlotState(state: ChatState) {
-    state.messages = []; state.toolLog = []; state.subagents = {}; state.activityTab = 'changes'; state.slotRunning = false; state.slotStopping = false; state.slotState = 'idle'; setPagingCursor(state, false, 0); state.loadingOlder = false; state.lastChunkSeq = undefined; state.lastChunkGen = undefined; state._wsChunkedDuringFetch = false; state.slotStatusDetail = {}; state.voicePlaying = false; state.voiceAudio = null; if (state.activeSlot) delete state.pendingQuestions?.[state.activeSlot]
+    state.messages = []; state.toolLog = []; state.subagents = {}; state.activityTab = 'changes'; state.slotRunning = false; state.slotStopping = false; state.slotState = 'idle'; setPagingCursor(state, false, 0); state.loadingOlder = false; state.lastChunkSeq = undefined; state.lastChunkGen = undefined; state._wsChunkedDuringFetch = false; if (state.activeSlot) delete state.slotStatusDetail[state.activeSlot]; state.voicePlaying = false; state.voiceAudio = null; if (state.activeSlot) delete state.pendingQuestions?.[state.activeSlot]
+    // Only the active slot's status line goes: another slot's line is set by
+    // its `chat_phase` and `tool_status` frames, sent once per change, so
+    // wiping it would leave that sidebar row blank until its next transition.
     // This clears only the active mirror, not the slot's cached identity. Keep
     // ended-turn identity so a late `_done` remains guarded while the slot is
     // live; `evictSlotState` removes it when the slot is gone.
     state.pendingTurnSlot = null
   },
   setSlotRunning(state: ChatState, action: PayloadAction<boolean>) {
+    // Only an idle -> running flip is a new parent turn; a repeat `true` while a
+    // Stop is still settling must not lift the parent-stopped mark.
+    if (action.payload && !state.slotRunning && state.activeSlot) clearParentStopped(state, state.activeSlot)
     state.slotRunning = action.payload
     if (!action.payload) state.pendingTurnSlot = null
   },
   /** Optimistically start a turn for `slot` after a local send. Marks it
    *  pending so the slots-sync won't clobber running=true before the server
-   *  catches up. Only the active slot drives the visible footer. */
+   *  catches up. Only the active slot drives the visible footer; a slot that
+   *  is not on screen keeps its mark on its run entry. */
   startLocalTurn(state: ChatState, action: PayloadAction<string>) {
     const slot = action.payload
-    state.pendingTurnSlot = slot
     bumpRunEpoch(state, slot)
-    if (slot === state.activeSlot) state.slotRunning = true
+    if (slot === state.activeSlot) {
+      state.pendingTurnSlot = slot
+      state.slotRunning = true
+    } else if (!isUnsafeKey(slot)) {
+      ((state.slotRun ??= {})[safeKey(slot)] ??= { state: 'idle' }).pendingTurn = true
+    }
   },
   /** A turn the gateway started on `slot` at this tab's request, with no
    *  transcript row to announce it (Mate's first greeting). Until its first
@@ -296,6 +386,7 @@ export const runStateReducers = {
   endLocalTurn(state: ChatState, action: PayloadAction<string>) {
     const slot = action.payload
     if (state.pendingTurnSlot === slot) state.pendingTurnSlot = null
+    if (!isUnsafeKey(slot)) delete state.slotRun?.[safeKey(slot)]?.pendingTurn
     if (slot === state.activeSlot) state.slotRunning = false
   },
   /** Reconcile the active slot's running state from a WS slots broadcast.
@@ -332,11 +423,12 @@ export const runStateReducers = {
       // nothing left to stop, whatever flag the cancel left behind.
       setRunState(run, 'idle')
       run.lastChunkSeq = undefined
+      delete run.pendingTurn
       syncOriginRun(state, slot, 'idle')
       // The `_done` this settlement stands in for would also have finalized
       // the trailing streaming row; a reply left as `streaming` hides its
       // final-only rendering and actions (GPT round 3).
-      finalizeTrailingStreaming(state.slotMessages?.[safeKey(slot)] ?? [])
+      finalizeEndedTurn(state.slotMessages?.[safeKey(slot)] ?? [], state.slotActivity?.[safeKey(slot)]?.toolLog)
       return
     }
     if (running) {
@@ -364,8 +456,8 @@ export const runStateReducers = {
    *  it (the active mirror or a background slot's `slotRun`), so the
    *  composer stops offering a Stop button that can never do anything and
    *  the press has a visible result (#9547). */
-  settleStopNotRunning(state: ChatState, action: PayloadAction<{ slot: string; epoch?: number }>) {
-    const { slot, epoch } = action.payload
+  settleStopNotRunning(state: ChatState, action: PayloadAction<{ slot: string; epoch?: number; sendCancelled?: boolean }>) {
+    const { slot, epoch, sendCancelled } = action.payload
     if (isUnsafeKey(slot)) return
     // A turn that STARTED after the press was made is not the one the
     // backend answered about: a delayed reply must not idle it.
@@ -377,23 +469,32 @@ export const runStateReducers = {
       // the composer mid-send and invite a duplicate turn; the same guard
       // syncSlotRunningFromServer applies to a stale snapshot applies to this
       // answer. startLocalTurn/endLocalTurn and the first live frame own the
-      // mark's lifecycle.
-      if (state.pendingTurnSlot === slot) return
+      // mark's lifecycle. A Stop that cancelled that send settles it too: a
+      // POST that still reached the gateway turns the pane busy again with its
+      // first live frame.
+      if (state.pendingTurnSlot === slot) {
+        if (!sendCancelled) return
+        state.pendingTurnSlot = null
+      }
       state.slotRunning = false
       state.slotStopping = false
       state.slotState = 'idle'
       state.lastChunkSeq = undefined
-      finalizeTrailingStreaming(state.messages)
+      finalizeEndedTurn(state.messages, state.toolLog)
       return
     }
     const run = state.slotRun?.[safeKey(slot)]
+    // A send this Stop cancelled leaves no pending mark behind, even when the
+    // slot was switched away from while the stop was in flight.
+    if (run && sendCancelled) delete run.pendingTurn
     if (!run || run.state === 'idle') return
     setRunState(run, 'idle')
     run.lastChunkSeq = undefined
+    delete run.pendingTurn
     syncOriginRun(state, slot, 'idle')
     // Stand-in for the `_done` that never came: finalize the trailing
     // streaming row as that frame would have (GPT round 3).
-    finalizeTrailingStreaming(state.slotMessages?.[safeKey(slot)] ?? [])
+    finalizeEndedTurn(state.slotMessages?.[safeKey(slot)] ?? [], state.slotActivity?.[safeKey(slot)]?.toolLog)
   },
   setStopPressedAt(state: ChatState, action: PayloadAction<{ slotId: string; ts: number }>) {
     if (isUnsafeKey(action.payload.slotId)) return
@@ -404,10 +505,14 @@ export const runStateReducers = {
    *  `toolCallId` it describes so a later refinement of the SAME call can be
    *  merged into it (see the `tool_call` case in useWebSocket) without a
    *  refinement of one call inheriting a sibling's purpose when tools run in
-   *  parallel. */
+   *  parallel. A write equal to the stored entry is skipped, so a repeated
+   *  status or an `is_update` refinement that resolves to the same fields
+   *  keeps the map's identity and every row selecting it stays put. */
   setSlotStatusDetail(state: ChatState, action: PayloadAction<SlotStatusDetail & { slot: string }>) {
     const { slot, ...detail } = action.payload
     if (isUnsafeKey(slot)) return
-    state.slotStatusDetail[safeKey(slot)] = detail
+    const key = safeKey(slot)
+    if (jsonEqual(state.slotStatusDetail[key], detail)) return
+    state.slotStatusDetail[key] = detail
   },
 }

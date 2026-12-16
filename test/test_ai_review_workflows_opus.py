@@ -29,6 +29,7 @@ from ai_review_workflows_helpers import (
     _step_script,
     _workflow,
 )
+from skill_script_helpers import skill_text
 
 PREPARE_PR_SKILL = (
     ROOT
@@ -52,7 +53,7 @@ PREPARE_PR_FINDINGS = (
 
 
 def _prepare_pr_skill() -> str:
-    return PREPARE_PR_SKILL.read_text(encoding="utf-8")
+    return skill_text(PREPARE_PR_SKILL)
 
 
 class TestPreparePrPreSubmitReview:
@@ -82,7 +83,7 @@ class TestPreparePrPreSubmitReview:
         findings = PREPARE_PR_FINDINGS.read_text(encoding="utf-8")
 
         assert "fix all legitimate Critical/High" in skill
-        assert "advisory unless a human escalates them" in skill
+        assert "do not block unless a human escalates them" in skill
         assert "one focused verifier" in skill
         assert "fix every legitimate Critical/High finding + failing check" in findings
         assert "fix every legitimate High/Medium" not in findings
@@ -163,6 +164,20 @@ class TestClaudeReviewCodeOnlyScope:
         for stage in ("opus-discovery", "opus-validate"):
             assert "gh pr diff" not in _review_prompt(stage)
 
+    def test_both_stages_state_there_is_no_shell(self) -> None:
+        """Both stages run with Read/Grep/Glob only, the grant the tests above pin.
+
+        A prompt that leaves a shell path open makes the model spend its pass on
+        denied Bash calls and quit before its marker line, which fails the capture
+        closed. So each prompt says there is no shell, names the tools it does
+        have, and never offers "a command to run".
+        """
+        for stage in ("opus-discovery", "opus-validate"):
+            flat = _flat(_review_prompt(stage))
+            assert "You have no shell" in flat, stage
+            assert "Use Read, Glob and Grep" in flat, stage
+            assert "a command to run" not in flat, stage
+
     def test_rescan_is_scaled_to_diff_size(self) -> None:
         discovery = _review_prompt("opus-discovery")
 
@@ -230,7 +245,10 @@ class TestOpusTwoStageArchitecture:
             # Line-anchored: the surrounding prose names the number too, and a
             # comment is not a budget.
             budgets = re.findall(r"(?m)^ *--max-turns (\d+) *$", _workflow(lane))
-            assert budgets == [str(self.TURN_BUDGET)] * 2, (lane, budgets)
+            # The fork lane carries a third copy: validation's rate-limit retry,
+            # whose inputs are pinned identical to validation's.
+            stages = 3 if lane == "fork-opus-review.yml" else 2
+            assert budgets == [str(self.TURN_BUDGET)] * stages, (lane, budgets)
 
     def test_the_job_wall_leaves_room_for_two_exhausted_stages(self) -> None:
         """Both stages share one job, so the wall bounds their SUM."""
@@ -285,7 +303,7 @@ class TestOpusTwoStageArchitecture:
         # And the precision enforcement really lives in validation.
         vflat, dflat = _flat(validate), _flat(discovery)
         assert "Keep only survivors at 80 or above" in vflat
-        assert "Nothing else blocks" in vflat
+        assert "A BLOCKING item is not demoted on fix cost" in vflat
         # Discovery is pushed the other way.
         assert "Recall is yours" in dflat
         assert "Err on the side of recording" in dflat
@@ -328,60 +346,37 @@ class TestOpusTwoStageArchitecture:
         # And the old prohibition must not creep back in beside the permission.
         assert "You may NOT add findings of your own" not in vflat
 
-    def test_a_fix_outside_the_diff_is_demoted_not_dropped(self) -> None:
-        """The old FIX BAR deleted these findings outright. Keep the signal,
-        just refuse to gate the merge on work the author cannot land here."""
+    def test_a_fix_outside_the_diff_is_never_a_reason_to_demote(self) -> None:
+        """There is no soft tier to demote into: a survivor whose minimal fix needs
+        new machinery or an untouched file stays BLOCKING, and the adjudication
+        pass weighs proportionality downstream."""
         validate = _review_prompt("opus-validate")
         flat = _flat(validate)
-        assert "did not touch" in flat
-        assert "**Do not drop it**" in flat
-        # ...but a regression the diff CAUSED still blocks when the author can
-        # actually land the remedy here. Without that carve-out the demotion
-        # swallows exactly the class this reform exists to surface -- a deleted
-        # guard whose tidier fix-forward happens to live in an untouched helper.
-        assert "stays BLOCKING when reverting the hunk really is available" in flat
-        assert "the fix-forward fits inside the changed lines" in flat
-        # The carve-out must NOT price every remedy as a revert, though. Revert
-        # is only a remedy for a hunk the PR can do without; for a hunk the PR
-        # NEEDS, "revert it" is abandoning the change, and pricing the fix that
-        # way is precisely how a demand to build new machinery arrives stamped
-        # BLOCKING -- the over-engineering pressure this lane is meant to resist.
-        assert "ONLY when the hunk is a pure addition" in flat
-        assert "revert is not a remedy the author can ship" in flat
+        assert "A BLOCKING item is not demoted on fix cost" in flat
+        assert "stays BLOCKING and the fix clause names that remedy" in flat
+        assert "weighed downstream, by the adjudication pass" in flat
+        # Revert is only a remedy for a hunk the PR can do without; for a hunk the
+        # PR NEEDS, "revert it" is abandoning the change.
+        assert "only when the hunk is a pure addition" in flat
         assert "makes every fix look free" in flat
-        # When the PR needs the hunk AND the fix-forward needs new machinery,
-        # the demotion stands -- with the remedy still named, never dropped.
-        assert "the override stands and it is a **FINDING**" in flat
-        # One class is exempt from that weighing because its harm has no
-        # ceiling: a cheap remedy is not the reason it blocks.
-        assert "harm has no ceiling for a cost to be weighed against" in flat
-        assert "no matter what the remedy costs or where it lives" in flat
-        # The plain demotion keeps its narrow scope.
-        assert "Reserve the plain demotion for a defect the diff merely exposes" in flat
+        assert "**FINDING**" not in flat
 
-    def test_gpt_lanes_defer_proportionality_to_adjudication_not_the_fix_bar(self) -> None:
+    def test_gpt_lanes_defer_proportionality_to_adjudication_not_a_fix_bar(self) -> None:
         """The GPT lanes feed the Opus adjudication pass, so proportionality is
         weighed THERE, on the full evidence and behind the security fence -- never
-        by demoting a blocking defect to advisory at the review stage. An earlier
-        draft let the FIX BAR demote a WHAT-BLOCKS finding (e.g. a reachable crash
-        whose fix touches an untouched helper) to advisory, which silently
-        bypassed adjudication. The opposite lane -- opus-validate, which has NO
-        adjudication downstream -- keeps its own in-lane demotion valve and is
-        deliberately NOT changed here."""
+        by demoting a defect at the review stage."""
         core = _review_prompt("gpt-review-core")
         mandate = _review_prompt("gpt-falsification-mandate")
-        # The FIX BAR's drop rule is scoped to advisory findings only.
-        assert "FIX BAR (advisory findings only)" in core
-        # A WHAT-BLOCKS finding is exempt and stays blocking regardless of cost.
-        assert "A finding that meets WHAT BLOCKS is NOT subject to that bar" in core
+        assert "FIX BAR" not in core
+        assert "A BLOCKING item is not subject to a cost test on its fix" in core
         assert "weighed DOWNSTREAM, by the adjudication pass" in _flat(core)
-        # The old clause that demoted a WHAT-BLOCKS finding on fix cost is gone.
-        assert "FIX BAR applies even to a finding that meets WHAT BLOCKS" not in _flat(core)
-        # Falsification: a BLOCKING candidate is not dropped/demoted on fix cost.
+        # Falsification: a BLOCK-BAR candidate is not dropped/demoted on fix cost.
         assert "NOT dropped or demoted on fix cost" in mandate
         assert "weighed DOWNSTREAM by the adjudication pass" in mandate
-        # The drop-on-FIX-BAR kill is now scoped to advisory candidates.
-        assert "any ADVISORY candidate" in mandate
+        # The only candidates it drops outright fail the impact floor or lack a
+        # re-derived Trigger and Outcome.
+        assert "IMPACT FLOOR" in mandate
+        assert "lacks a Trigger line or an Outcome line" in mandate
 
     def test_a_cleared_review_comment_defuses_the_block_merge_marker(self) -> None:
         """pr_status.py greps comment text for `[BLOCK-MERGE] <sha>`. When
@@ -420,13 +415,10 @@ class TestOpusTwoStageArchitecture:
             assert "exit 1" in script, lane
 
     def test_an_oversized_candidate_list_fails_closed(self) -> None:
-        """Truncating the candidate list was the third fail-open in this lane.
+        """An oversized candidate list fails the step instead of being truncated.
 
-        A real candidate emitted past the byte cap never reached validation, so
-        the validator emitted a clean [OPUS-REVIEWED] verdict for a review that
-        had not seen it. Bound the size by FAILING, never by silently cutting the
-        tail -- and keep the cap generous, since candidates cross the stage
-        boundary as a file rather than as a command-line argument.
+        A cut tail never reaches validation, which then reports a clean [OPUS-REVIEWED].
+        The cap is generous because candidates cross stages as a file.
         """
         for lane in self.LANES:
             workflow = _workflow(lane)
@@ -450,12 +442,8 @@ class TestOpusTwoStageArchitecture:
     def test_scratch_dirs_are_removed_before_extraction(self) -> None:
         """`mkdir -p` alone leaves PR-committed content at these paths in place.
 
-        A tracked symlink between the two extraction targets -- say
-        `.review-base-rules/AUTOSDE.yaml` pointing at
-        `.review-prompts/opus-discovery.md` -- makes the prompt write land on the
-        rule snapshot's inode. The reviewer then loads a prompt as its rule set,
-        so every rule violation in that PR escapes BOTH stages. Deleting the
-        trees first forces each redirect to create a fresh regular file.
+        A tracked symlink from `.review-base-rules/AUTOSDE.yaml` to a prompt file would
+        make the reviewer load a prompt as its rule set. Deleting first forces fresh files.
         """
         for lane in self.LANES:
             script = _step_script(
@@ -466,13 +454,10 @@ class TestOpusTwoStageArchitecture:
             assert rm_at < mk_at, f"{lane}: must remove before creating"
 
     def test_a_missing_discovery_marker_fails_closed(self) -> None:
-        """A discovery pass that exits 0 but emits nothing usable must not be
-        allowed to produce a clean verdict.
+        """A discovery pass that exits 0 but emits no marker fails the step.
 
-        Without this, an empty candidate file makes validation legitimately
-        report "No findings." plus [OPUS-REVIEWED], and the gate PASSES on a
-        review that never happened -- the exact silent-clean failure this split
-        exists to remove.
+        An empty candidate file would let validation report "No findings." plus
+        [OPUS-REVIEWED] for a review that never happened.
         """
         for lane in self.LANES:
             script = _step_script(_workflow(lane), "Capture discovery candidates")
@@ -645,6 +630,10 @@ class TestOpusTurnBudgetOutcome:
         assert "no blocking findings" not in result.stdout
         summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
         assert "turn budget spent, needs human review" in summary
+        # A re-run cannot pass, so the failure names the per-head way out.
+        override = f"/ai-review override fable {self.HEAD} <class>: <reason, 20 to 500 characters>"
+        assert override in result.stdout, _proc_log(result)
+        assert override in summary
 
     def test_same_repo_gate_unchanged_without_a_spent_budget(self, tmp_path: Path) -> None:
         clean = self._gate(tmp_path / "clean", budget="")
@@ -719,6 +708,10 @@ class TestOpusTurnBudgetOutcome:
         assert "conclusion=failure" in argv, argv
         assert "output[title]=Opus 5.5 Review — turn budget spent, needs human review" in argv
         assert any("discovery stage stopped at --max-turns" in a for a in argv), argv
+        override = (
+            f"`/ai-review override fable {self.HEAD} <class>: <reason, 20 to 500 characters>`"
+        )
+        assert any(override in a for a in argv), argv
 
     def test_fork_finalize_unchanged_without_a_spent_budget(self, tmp_path: Path) -> None:
         argv = self._finalize(tmp_path / "clean", budget="")
@@ -828,19 +821,11 @@ def _diag_values(output: str) -> dict[str, str]:
 
 
 class TestOpusDiscoveryCaptureExecutes:
-    """Run the ACTUAL `Capture discovery candidates` step from both Opus lanes,
-    with the real jq and the real redaction, against execution files of every
-    shape the extraction accepts.
+    """Run the real `Capture discovery candidates` step from both Opus lanes.
 
-    The structural tests above prove the failing branch exists and exits
-    nonzero; only executing the step proves the extraction still selects the
-    result on each accepted shape, that the cap fails rather than truncates,
-    and -- the property that matters most on this branch -- that the
-    diagnostics printed when the marker is missing carry NOTHING the model or a
-    tool wrote. A transcript echoes the diff and whatever `Read` returned, so a
-    diagnostic that quoted even its tail would be a payload leak on a public
-    repo. Every fixture therefore plants sentinel strings in exactly those
-    places and the assertion is over the whole of stdout and stderr.
+    Above all, the missing-marker diagnostics must carry nothing the model or a tool
+    wrote: a transcript echoes the diff and `Read` output, so fixtures plant sentinels
+    there and the assertion covers all of stdout and stderr.
     """
 
     LANES = ("claude-review.yml", "fork-opus-review.yml")
@@ -974,15 +959,10 @@ class TestOpusDiscoveryCaptureExecutes:
     def test_marker_in_an_earlier_assistant_message_is_reported_not_rescued(
         self, lane: str, tmp_path: Path
     ) -> None:
-        """The prompt says the marker ends the LAST message. A model that writes
-        candidates plus the marker, then keeps working and closes with a short
-        note, leaves the extraction a final `.result` with no marker. The gate
-        must still fail (the file stage 2 would read has no marker, and nothing
-        may lift the marker out of an earlier message into it), and the
-        diagnostics must say the marker WAS written -- the one boolean that
-        separates this fixture from one with no marker in scanned assistant
-        text blocks. The assistant text is model output, so its sentinel must
-        stay out of the log like the rest."""
+        """A marker only in an earlier message still fails, and diagnostics say it was seen.
+
+        The marker must end the LAST message; nothing may lift it from an earlier one.
+        The assistant text is model output, so its sentinel stays out of the log."""
         messages = _capture_messages("Re-checked the two call sites; SENTINEL_RESULT_TEXT")
         messages.insert(
             -1,
@@ -1020,14 +1000,10 @@ class TestOpusDiscoveryCaptureExecutes:
     def test_diagnostics_stay_one_token_per_key_under_a_padding_wc(
         self, lane: str, tmp_path: Path
     ) -> None:
-        """BSD `wc` (macOS) prints its count right-aligned in a padded field,
-        `     294` rather than `294`. Substituted raw into the diagnostics line
-        that padding split `captured_bytes=` from its value and every reader of
-        the line saw a token with no `=` (20 failures on the macOS CI matrix,
-        job 103815720826). The producer must normalise the number; the parser
-        stays strict, so a regression is a failure here and not a tolerated
-        shape. The control is deterministic on every host: a `wc` shim that pads
-        exactly as BSD does is placed ahead of PATH for the step only."""
+        """BSD `wc` pads its count (`     294`), which would split `captured_bytes=`.
+
+        The producer normalises the number and the parser stays strict. A `wc` shim
+        that pads like BSD goes ahead of PATH so this runs on every host."""
         bash = _bash()
         real_wc = shutil.which("wc")
         if bash is None or real_wc is None:
@@ -1076,14 +1052,10 @@ class TestOpusDiscoveryCaptureExecutes:
     def test_denials_are_counted_by_exact_tool_name_and_never_echoed(
         self, lane: str, tmp_path: Path
     ) -> None:
-        """`permission_denials` alone could not say WHICH tool the reviewer was
-        refused (4 denials on the run that lost its marker). The split counts
-        match `tool_name` exactly against the four tools the lane allows and
-        fold everything else into `other`: a name outside the four, a
-        lower-case variant, a non-string name, an entry with no name, and an
-        entry that is not an object at all. The five sum to the total. Tool
-        names and arguments are model-chosen text, so they are planted as
-        sentinels and must not reach stdout or stderr."""
+        """Denials are split by exact `tool_name` over the four allowed tools plus `other`.
+
+        Lower-case, non-string, missing names and non-objects go to `other`; the five
+        sum to the total. Names and arguments are model text, so they are sentinels."""
         messages = _capture_messages("CANDIDATE 1 — a.py:1 — SENTINEL_RESULT_TEXT")
         messages[-1]["permission_denials"] = [
             {"tool_name": "Read", "tool_input": {"file_path": "/x/SENTINEL_TOOL_ARG_PATH"}},
@@ -1342,13 +1314,10 @@ class TestOpusDiscoveryCaptureExecutes:
 
 
 class TestClaudeReviewQualityDimensions:
-    """The reviewer covers logic/quality, not just the AUTOSDE security rules --
-    but broadening what it LOOKS AT must not broaden what BLOCKS.
+    """The reviewer looks at logic and quality, but what it looks at does not widen what blocks.
 
-    The contract lives in `.github/review-prompts/*.md`
-    (discovery looks, validation decides), so each assertion follows the clause to
-    whichever stage owns it. A stage losing its
-    clause still fails here.
+    Each assertion follows its clause to the `.github/review-prompts/*.md` stage that
+    owns it (discovery looks, validation decides).
     """
 
     def test_all_seven_dimensions_present(self) -> None:
@@ -1370,13 +1339,13 @@ class TestClaudeReviewQualityDimensions:
         # candidate list, which is untrusted notes from the discovery stage.
         assert "re-derived all three of these" in validate
 
-    def test_quality_dimensions_are_advisory_only(self) -> None:
-        """The blocking set stays closed; everything else is advisory."""
+    def test_a_note_never_gates(self) -> None:
+        """A point with no Trigger and no Outcome is a note, and a note never gates."""
         validate = _flat(_prompt("opus-validate.md"))
-        assert "Advisory, never blocks" in validate
-        assert "Never emit `[BLOCK-MERGE]` for an advisory FINDING" in validate
+        assert "the gate never reads it" in validate
+        assert "Never emit `[BLOCK-MERGE]` for a `Notes:` bullet" in validate
         # The rule's own flag decides, never the reviewer's sense of severity.
-        assert "FLAG IS AUTHORITATIVE" in validate
+        assert "WITHOUT `blocking: true` is judged by the Step 1 bar" in validate
 
     def test_finding_budget_is_capped(self) -> None:
         """Validation caps BLOCKING so a noisy round cannot bury the real one."""
@@ -1389,7 +1358,8 @@ class TestClaudeReviewQualityDimensions:
         validate = _flat(_prompt("opus-validate.md"))
         assert "NO methodology narration" in validate
         assert "NO praise" in validate
-        assert "FINDING — file:line" in validate
+        assert "`Trigger: <the input or condition that occurs in practice" in validate
+        assert "`Outcome: <the observable wrong result>`" in validate
 
     def test_no_contradictory_linter_exclusion(self) -> None:
         """What the mechanical checks own is not this reviewer's to report."""
@@ -1399,13 +1369,10 @@ class TestClaudeReviewQualityDimensions:
         assert "Judge" in disco and "behaviour, not form" in disco
 
     def test_retired_single_user_premise_is_gone(self) -> None:
-        """Both opus lanes must not carry the retired 'single-user tool ...
-        proportional to that shape' premise. The deployment-neutral framing
-        replaces it, and the two shared prompt files must not lag the four
-        workflow-inline reviewer prompts -- a lane reading the same repo must
-        not contradict another. The replacement text still quotes "single-user
-        tool" once, as an example of forbidden reasoning -- that is intentional and
-        not the retired premise.
+        """The shared Opus prompts carry the deployment-neutral framing, not a user count.
+
+        The text still quotes "single-user tool" once, as an example of forbidden
+        reasoning.
         """
         for stage in ("opus-discovery", "opus-validate"):
             text = _flat(_review_prompt(stage))

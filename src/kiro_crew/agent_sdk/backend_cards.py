@@ -134,8 +134,9 @@ preference:
   do it -- seven of them are equal to ``frozenset({""})`` today, so equality
   proves nothing about which name was meant.
 * a value bound at import time does not follow a test that injects a synthetic
-  harness by patching the DEFINING module (``test_member_memory_auth`` does
-  exactly that). The patch would land on an attribute nothing reads, and the card
+  harness by patching the DEFINING module
+  (``test_backend_cards.py::test_a_new_backend_renders_a_complete_card_with_no_card_edit``
+  does exactly that). The patch would land on an attribute nothing reads, and the card
   would answer from production membership while the test believed otherwise.
 
 The MCP half, which is a projection over another source
@@ -167,7 +168,7 @@ own -- the same shape, and for the same reason, as
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, Mapping, Tuple
+from typing import Dict, FrozenSet, Mapping, Optional, Tuple
 
 from kiro_crew.agent_sdk import backends
 from kiro_crew.agent_sdk.backend_mcp_ability import ability_payload
@@ -226,9 +227,9 @@ NOTE_HARNESS_MODEL_LIST = "harness_model_list"
 #: Off the card, on the same terms: which channel carries a slash command. A
 #: non-member is not command-less -- opencode and pi publish their own built-ins as
 #: an ``available_commands_update`` -- so the difference is the channel rather than
-#: the feature. Its input set stays a capability-line input (it is the kiro-family
-#: marker), which is why the decision is recorded here rather than in
-#: :data:`OFF_CARD_SETS`.
+#: the feature. Its input set stays a capability-line input (the reasoning-effort
+#: line's slash-command channel), which is why the decision is recorded here rather
+#: than in :data:`OFF_CARD_SETS`.
 NOTE_CREW_COMMAND_CHANNEL = "crew_command_channel"
 
 #: The auth declaration, rather than a membership set, decides a line.
@@ -265,13 +266,11 @@ USER_FACING_LINES: Tuple[_LineSpec, ...] = (
     # harness in NEITHER has none of Crew's tools in its sessions, which is the
     # single most consequential thing this card says.
     #
-    # ``ACP_BACKENDS_KIRO_SLASH_COMMANDS`` is the kiro-family marker and stands for
-    # that family here. The runtime set does NOT: codex is served by the shared
-    # runtime for TRANSPORT reasons while reading none of Crew's agent spec, so a
-    # line keyed on it would hand codex this claim by the wrong route.
-    _LineSpec(
-        LINE_CREW_TOOLS, ("ACP_BACKENDS_SESSION_MCP_ARRAY", "ACP_BACKENDS_KIRO_SLASH_COMMANDS")
-    ),
+    # ``ACP_BACKENDS_KIRO_FAMILY`` names that family here. The runtime set does
+    # NOT: codex is served by the shared runtime for TRANSPORT reasons while reading
+    # none of Crew's agent spec, so a line keyed on it would hand codex this claim
+    # by the wrong route.
+    _LineSpec(LINE_CREW_TOOLS, ("ACP_BACKENDS_SESSION_MCP_ARRAY", "ACP_BACKENDS_KIRO_FAMILY")),
     _LineSpec(LINE_MEMBER_THREAD_TOOLS, ("ACP_BACKENDS_MEMBER_DISPATCH",)),
     _LineSpec(LINE_SIDE_CHAT_TOOLS, ("ACP_BACKENDS_SIDE_READONLY",)),
     # Three verbs carry a user's mid-turn message: kiro-cli's ``_session/steer``,
@@ -289,20 +288,32 @@ USER_FACING_LINES: Tuple[_LineSpec, ...] = (
     _LineSpec(LINE_MANUAL_COMPACT, ("ACP_BACKENDS_COMPACT",)),
     # Effort travels down one of two channels, and neither set alone answers the
     # question a user asks. The config-option members advertise an ``effort``
-    # option; the kiro family changes effort by slash command and is absent from
-    # that set entirely, so reading the config set alone would report the default
-    # harness as unable to do what it has always done.
+    # option; kiro-cli changes effort by the ``/effort`` slash command and is absent
+    # from that set entirely, so reading the config set alone would report the
+    # default harness as unable to do what it has always done. KAS takes effort as
+    # a config option, so it answers through the first set.
+    # A launch-effort harness (Strands) changes its level by relaunching the
+    # process and reloading the session, which is still a change on a live chat.
     _LineSpec(
         LINE_REASONING_EFFORT,
-        ("ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION", "ACP_BACKENDS_KIRO_SLASH_COMMANDS"),
+        (
+            "ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION",
+            "ACP_BACKENDS_KIRO_SLASH_COMMANDS",
+            "ACP_BACKENDS_EFFORT_AT_LAUNCH",
+        ),
     ),
     # Same shape for the model: the config-option members take a switch as
     # ``session/set_config_option``, and the kiro family takes it as the native
-    # set-model request no membership set names positively -- so the kiro-family
-    # marker stands for it, as on the first line above.
+    # set-model request -- so the kiro-family set stands for it, as on the first
+    # line above.
+    # The model-at-launch set stands for a switch by relaunch, as above.
     _LineSpec(
         LINE_MODEL_SWITCH,
-        ("ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION", "ACP_BACKENDS_KIRO_SLASH_COMMANDS"),
+        (
+            "ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION",
+            "ACP_BACKENDS_KIRO_FAMILY",
+            "ACP_BACKENDS_MODEL_AT_LAUNCH",
+        ),
     ),
 )
 
@@ -336,7 +347,14 @@ DETAIL_LINES: Tuple[_LineSpec, ...] = (
 #: of the four (the sandbox stand-down, and Crew handing over its credential)
 #: describe a boundary moving, and the sandbox one fails OPEN by design.
 SECURITY_LINES: Tuple[_LineSpec, ...] = (
-    _LineSpec(NOTE_CREW_SANDBOX_STANDS_DOWN, ("ACP_BACKENDS_INTERNAL_SANDBOX",)),
+    # A union: KAS's default relay route is the kiro-cli process and stands Crew's
+    # sandbox down exactly as kiro-cli does. Its bundle route does not, and a card
+    # cannot show a per-route fact, so the line errs toward naming the boundary
+    # that can move rather than hiding it on the route most KAS sessions take.
+    _LineSpec(
+        NOTE_CREW_SANDBOX_STANDS_DOWN,
+        ("ACP_BACKENDS_INTERNAL_SANDBOX", "ACP_BACKENDS_RELAY_INTERNAL_SANDBOX"),
+    ),
     _LineSpec(NOTE_REFUSES_UNCLASSIFIED_TOOLS, ("ACP_BACKENDS_META_IDENTITY",)),
     _LineSpec(NOTE_HOST_CREDENTIAL_TO_CHILD, ("ACP_BACKENDS_HOST_AUTH_CALLBACK",)),
     _LineSpec(NOTE_POD_HOME_RELOCATED, ("ACP_BACKENDS_POD_HOME_REMAP",)),
@@ -361,6 +379,65 @@ OPERATOR_LINES: Tuple[_LineSpec, ...] = (
 #: DEFECT rather than an absent feature, and a card that listed defect classes in
 #: front of someone choosing a harness would be worse than one line shorter.
 OFF_CARD_SETS: Mapping[str, str] = {
+    "ACP_BACKENDS_CREW_OAUTH_BRIDGE": (
+        "which harness reaches a Crew-held Connection through the gateway bridge. It is "
+        "behind the crew_oauth preview, and the Connections page states which sign-in "
+        "each card uses, so a harness card line would repeat it"
+    ),
+    "ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED": (
+        "whether a deny-rule refusal on the direct client may become an override "
+        "card. A non-member keeps today's refusal, which the person already meets "
+        "with its own reason, and the card appears where it applies, so a card "
+        "line would repeat what the refusal says"
+    ),
+    "ACP_BACKENDS_PERMISSION_REQUESTS_NAME_CHILD": (
+        "whether the native-crew auto-approve rung may answer a request raised "
+        "while a sub-agent card is open. A non-member asks on the usual approval "
+        "card, so a card line would only say a sub-agent's call may ask once more"
+    ),
+    "ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED": (
+        "whether a deny-rule refusal on the shared runtime may become an override "
+        "card. A non-member keeps today's refusal, which the person already meets "
+        "with its own reason, and the card appears where it applies, so a card "
+        "line would repeat what the refusal says"
+    ),
+    "ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL": (
+        "which advertised model vocabulary the picker sends. A wrong membership "
+        "accepts a write that leaves the model unchanged, so it is a defect rather "
+        "than a missing feature a user would choose a harness by"
+    ),
+    "ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY": (
+        "whether a custom agent's session/new array gets Crew's own servers, as Crew's "
+        "default agent's does on every array host (the Crew-tools line). A non-member "
+        "runs that spec as written, a parity gap the agent-host contract names per "
+        "harness rather than a feature anyone picks a harness by"
+    ),
+    "ACP_BACKENDS_TEMPLATE_ADDITIONS_AT_SPAWN": (
+        "whether a server the user approved for a template Crew does not own reaches "
+        "that template's sessions here. The approval card asks the same question for "
+        "the session it is raised in and refuses with its own reason, so a card line "
+        "would repeat a refusal the user already meets where it applies"
+    ),
+    "ACP_BACKENDS_MATE_WORKER_KIT": (
+        "whether a Bot's worker may run here with its kit. A worker always runs "
+        "on its Bot's backend, so the choice it depends on is the member "
+        "backend, and a non-member refuses the hand-off with an error that names "
+        "the backends that can carry it. Nothing runs without its kit, so a card "
+        "line would describe a refusal the user meets with its own remedy"
+    ),
+    "ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT": (
+        "which channel carries a Bot worker's prompt: the context block or the "
+        "wire spec. The worker gets the same prompt either way, so there is nothing "
+        "for a user choosing a harness to weigh"
+    ),
+    "ACP_BACKENDS_STEER_RETRACT": (
+        "whether a pending steer can be taken back (the dashboard's Unsend, Edit and "
+        "Queue instead). The steer itself is the mid-turn-steer line's claim, and these "
+        "controls are drawn only on a steer the running harness can take back, so no "
+        "reader is promised an undo the harness lacks. A wrong membership offers a "
+        "control whose clear names nothing, which leaves the steer to run, and is a "
+        "defect"
+    ),
     "ACP_BACKENDS_SERIAL_SESSION_STARTS": (
         "which backend's process answers session starts and mode switches one at a "
         "time. It decides only what a timed-out start's error says about the "
@@ -390,12 +467,111 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "reader loses by choosing another harness. A wrong membership forwards a "
         "command the acquired provider cannot serve, which is a defect"
     ),
+    "ACP_BACKENDS_PLAN_CHECKLIST": (
+        "which wire frame carries the agent's checklist to the task progress bar -- "
+        "an ACP plan update for this set, a todo tool result for kiro-cli -- and so "
+        "that a member's bar is read-only and its turns get no todo_list sync block. "
+        "The bar is the same either way, so the membership selects a reader rather "
+        "than a feature someone choosing a harness gains. A wrong membership is a "
+        "defect: a member's checklist never reaches the bar, or a non-checklist plan "
+        "is drawn as one"
+    ),
+    "ACP_BACKENDS_HARNESS_NOTICES": (
+        "which wire frames carry a harness's own advisories and mode changes to the "
+        "chat's notice rows -- an ACP notice and current_mode_update for this set, "
+        "frames of its own for kiro-cli. Every harness's chat draws notice rows, so the "
+        "membership selects a reader rather than a feature someone choosing a harness "
+        "gains. A wrong membership is a defect: a member's advisory is lost, or a "
+        "tripwire's mode report is drawn as a routine change"
+    ),
+    "ACP_BACKENDS_RAW_SDK_TASKS": (
+        "which wire frames carry a harness's background work to the Subagents panel "
+        "and the chat's notice rows -- Claude Code's raw SDK task and retry messages "
+        "for this set, frames of their own for kiro-cli. The panel and the rows are "
+        "the same on every harness, so the membership selects a reader rather than a "
+        "feature someone choosing a harness gains. A wrong membership is a defect: a "
+        "member's Workflow agents get no cards, or a session asks a harness for "
+        "messages it does not send"
+    ),
+    "ACP_BACKENDS_READ_PATH_ARG": (
+        "which argument of a harness's read tool names the file a tool row previews "
+        "-- file_path for this set, operations[].image_paths for kiro-cli. The "
+        "thumbnail strip is the same on every harness, so the membership selects a "
+        "reader rather than a feature someone choosing a harness gains. A wrong "
+        "membership is a defect: a member's image read shows no thumbnail, or a "
+        "non-member's argument is read as the file it read"
+    ),
+    "ACP_BACKENDS_SUMMARIZED_THINKING": (
+        "whether the launch asks a harness for summarized thinking text, through a "
+        "variable of its process environment. The chat's thinking rows are the same "
+        "on every harness that sends thinking text, so the membership selects a "
+        "launch default rather than a feature someone choosing a harness gains. A "
+        "wrong membership is a defect: a member's chat shows no thinking, or a "
+        "non-member's launch carries a variable it never reads"
+    ),
+    "ACP_BACKENDS_NATIVE_CHILD_CANCEL": (
+        "which request a Stop on a harness-native child's Subagents card sends -- "
+        "session/cancel naming that child for this set, none elsewhere, where the "
+        "card alone is closed. The card and its Stop are the same on every harness, "
+        "so the membership selects a request path rather than a feature someone "
+        "choosing a harness gains. A wrong membership is a defect: a member's child "
+        "runs on after its card closes, or a non-member is sent a cancel naming a "
+        "session it does not know"
+    ),
+    "ACP_BACKENDS_TOOL_TITLE_REFINEMENT": (
+        "which frame names a call on a Crew-spawned subagent's Subagents card and on a "
+        "channel turn's task card -- the tool_call_update that refines the call's first "
+        "title for this set, the tool_call (and, on the Subagents card, its permission "
+        "request) alone elsewhere. The card's tool list is the same on every harness, "
+        "so the membership selects a reader rather than a feature someone choosing a "
+        "harness gains. A wrong membership is a defect: a member's card keeps a generic "
+        "title, or a non-member's better title is replaced by a bare tool name"
+    ),
+    "ACP_BACKENDS_COMPACTION_SUMMARY": (
+        "which frames carry a harness's compaction summary to the chat's compaction card "
+        "-- a native compaction_update's summary and its compaction_summary_chunk "
+        "updates for this set, the compaction status notification for kiro-cli. The card "
+        "is the same on every harness, so the membership selects a reader rather than a "
+        "feature someone choosing a harness gains. A wrong membership is a defect: a "
+        "member's card shows no summary, or a non-member's text is folded as one"
+    ),
+    "ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS": (
+        "whether the dashboard forwards every leading-slash word to the harness raw, "
+        "rather than only kiro-cli's command names. It selects a command-dispatch path "
+        "for a harness that resolves its own commands, not a feature a reader gains by "
+        "choosing it. A wrong membership either sends prompt text to the harness as a "
+        "command with no context, or hands one of its own commands to the model as "
+        "text, which is a defect"
+    ),
+    "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (
+        "whether a message that is only a prompt the session advertised, such as an "
+        "agent SOP's /<name>, reaches the harness raw so the harness runs it. It "
+        "selects a dispatch path for the harness's own prompts, not a feature a reader "
+        "picks a harness by. A wrong membership either sends a prompt name to the model "
+        "as text, or hands the harness a command it has no prompt for, which is a defect"
+    ),
+    "ACP_BACKENDS_NATIVE_WORKFLOWS": (
+        "whether workflows run on the harness's own engine instead of Crew's. "
+        "Workflows run on every harness either way, and while the native route is "
+        "behind a developer opt-in, someone choosing a harness cannot yet act on "
+        "the difference. A wrong membership sends workflow calls to an engine "
+        "that does not serve them, which is a defect. It earns a card line when "
+        "the opt-in becomes a default"
+    ),
     "ACP_BACKENDS_LOCAL_CLEAR": (
         "whether the dashboard answers /clear itself or hands it to the harness. "
         "/clear drops the conversation on every harness either way, so a reader "
         "choosing a harness loses nothing. A wrong membership either sends /clear "
         "to the model as text, or answers a harness that would have run it, which "
         "is a defect"
+    ),
+    "ACP_BACKENDS_LOCAL_HARNESS_COMMANDS": (
+        "whether the dashboard answers every harness command itself and leaves the "
+        "ones it cannot serve out of the / menu. It names a harness with no command "
+        "channel rather than a feature a reader gains, and the commands that matter "
+        "for choosing a harness already have lines of their own. A wrong membership "
+        "either hides commands a harness would have run, or offers rows that only "
+        "ever reach the model as text, which is a defect"
     ),
     "ACP_BACKENDS_HOOKS_LIST": (
         "which backend's agent may ask its client for the hooks matching a trigger, and "
@@ -412,11 +588,40 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "a request the backend never sends, or leave a KAS server unable to sign in, "
         "which is a defect"
     ),
+    "ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS": (
+        "who enforces the agent spec's toolsSettings shell and write allowlists: the "
+        "harness, or Crew's gate for a harness that never reads them. The allowlist "
+        "holds either way, so a reader choosing a harness loses nothing; a wrong "
+        "membership refuses commands the harness allows or drops the allowlist, "
+        "which is a defect"
+    ),
     "ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS": (
         "who runs the agent spec's own hooks: the harness, or Crew's turn loop for a "
         "harness that never receives them. The hooks run either way, so a reader "
         "choosing a harness loses nothing; a wrong membership runs every hook twice "
         "or not at all, which is a defect"
+    ),
+    "ACP_BACKENDS_CREW_LOADS_SPEC_STEERING": (
+        "who loads the default agent's steering files: the harness, or Crew's prompt "
+        "text on a harness that is handed no spec. Where neither does, the chat's "
+        "steering list marks each file harness_has_no_path and a custom agent's own "
+        "entries get a session-start notice, so the loss is told where it applies; a "
+        "wrong membership sends every document twice or not at all, which is a defect"
+    ),
+    "ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD": (
+        "who reads the project's AGENTS.md on a harness Crew loads steering for: the "
+        "harness from its working directory, or Crew's load (on claude, Claude Code "
+        "itself when the project's CLAUDE.md imports it). The file arrives either "
+        "way, so a reader choosing a harness loses nothing; a wrong membership sends "
+        "it twice or not at all, which is a defect"
+    ),
+    "ACP_BACKENDS_CREW_FIRES_SPEC_OBSERVER_HOOKS": (
+        "who runs the agent spec's hooks that cannot refuse a tool call: the harness, "
+        "or Crew's turn loop. They run either way. What a reader loses on claude and "
+        "codex, the spec's preToolUse hooks, is already on the card as a setting that "
+        "has no effect (backend_mcp_ability.HOOKS_PRE_TOOL_USE_CARD_ID), so a line here "
+        "would repeat it; a wrong membership runs a hook twice or not at all, which is "
+        "a defect"
     ),
     "ACP_BACKENDS_HARNESS_OWNED_SESSIONS": (
         "whose disk the transcript sits on. Crew holds a non-member's transcript under "
@@ -433,6 +638,12 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "different question, and it is on the card as an ineffective setting where it "
         "holds"
     ),
+    "ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE": (
+        "how soon Crew's saved model list drops a model the harness stopped "
+        "advertising. A wrong membership offers a model the account is not served, or "
+        "drops one on a single cut-down answer, so it is a defect rather than a "
+        "feature a user would choose a harness by"
+    ),
     "ACP_BACKENDS_ACP_RUNTIME": (
         "which transport starts a session: one shared process demuxed by AcpRuntime, or "
         "one process per session. The user gets a session either way; a wrong membership "
@@ -442,11 +653,37 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "whether the teardown verb Crew sends disposes a session on the shared process. "
         "Invisible when right, a memory leak when wrong, which is a defect"
     ),
+    "ACP_BACKENDS_CLIENT_NEW_CONVERSATION": (
+        "whether a reused workflow worker, a consolidation pass or a knowledge pool "
+        "worker starts its fresh conversation on the live process or by kill and "
+        "respawn. Both give the same empty conversation, so a reader choosing a harness "
+        "loses nothing; a wrong membership leaves an old session resident, which is a "
+        "defect"
+    ),
     "ACP_BACKENDS_MEMBER_TOOL_LIMITS": (
         "whether a saved member spec's per-tool tool switch-off is honoured. A "
         "non-member refuses such a spec before spawn with an error naming the fix, "
         "so nothing runs wider than it was saved; the card's saved-agent line already "
         "says whether the spec loads at all"
+    ),
+    "ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS": (
+        "whether a Bot worker's single-tool switch-offs are honoured. A worker "
+        "with such limits on a non-member is refused before spawn with an error naming "
+        "the fix, so it never runs wider than its Bot saved; a worker without "
+        "them runs, and the card's saved-agent line already says whether it loads"
+    ),
+    "ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS": (
+        "whether the MCP half of a Bot worker's single-tool switch-offs is honoured. "
+        "A worker with such limits on a non-member is refused before spawn with an "
+        "error naming the fix, so it never runs wider than its Bot saved; the "
+        "single-tool line above already covers a native-tool switch-off"
+    ),
+    "ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS": (
+        "whether a Bot worker's native-tool switch-offs, such as no shell or no file "
+        "writes, are honoured. A worker with such limits on a non-member is refused before "
+        "spawn with an error naming the fix, so it never runs wider than its Bot saved; on "
+        "claude such a worker keeps only the built-ins of the native tools it keeps, so a "
+        "built-in Crew has not mapped is left out too"
     ),
     "ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE": (
         "which channel carries the agent spec's own servers to the session, read by the "
@@ -469,6 +706,19 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "which frame shape the compaction parser reads; the compaction itself is "
         "the manual_compact line"
     ),
+    "ACP_BACKENDS_SENT_IMAGE_RECORD": (
+        "whether a picture a later prompt names again is re-sent or left as its path "
+        "with a note. The model has the picture either way; outside the set each turn "
+        "carries one more copy, and a wrong membership is a defect -- a picture a "
+        "silent compaction dropped would be withheld"
+    ),
+    "ACP_BACKENDS_COMPACTION_REPORTED": (
+        "whether the engine is sent the reply-format rules and the unchanged [RUNTIME] "
+        "and [PROJECT] lines once per conversation and again after a compaction, or "
+        "with every message. The model has them either way; outside the set each "
+        "message carries one more copy, and a wrong membership is a defect -- rules "
+        "a silent compaction dropped would not return"
+    ),
     "ACP_BACKENDS_HARNESS_MANAGED_COMPACTION": (
         "what answers a full context on a harness Crew cannot hand /compact to. The "
         "card already reports whether /compact works, which is the part a reader "
@@ -487,6 +737,38 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "asking the registry about a harness whose model ids it does not carry hides a "
         "control that works, and asking the option on a harness whose level rides the "
         "model offers one the model will refuse"
+    ),
+    "ACP_BACKENDS_DEFAULT_PSEUDO_MODEL": (
+        "which fact answers whether an unpinned session takes an effort level -- the "
+        "option the adapter built for the model it serves, or Crew's model registry. "
+        "The card already reports whether effort can be changed on this harness at all, "
+        "and a wrong membership is a defect, not an absent feature a card could mark: "
+        "outside it the control is hidden on every session that serves no concrete id"
+    ),
+    "ACP_BACKENDS_ULTRACODE_CONFIG_OPTION": (
+        "whether the session's advertised ultracode switch is read and written. The "
+        "switch shows only while the adapter advertises it, so a member needs no card "
+        "line, and a wrong membership is a defect, not a feature a card could mark: a "
+        "hidden switch, or a write to another harness's option of the same id"
+    ),
+    "ACP_BACKENDS_APPROVE_FOR_ME": (
+        "whether a session may opt into its engine approving tool calls on its own. "
+        "The approval-mode picker offers it only on a member and only where the "
+        "approval_modes policy names it, and the picker row itself says what it "
+        "gives up, so a card line would repeat it"
+    ),
+    "ACP_BACKENDS_FAST_MODE_CONFIG_OPTION": (
+        "whether the session's advertised Fast mode switch is read and written. The "
+        "switch shows only while the adapter advertises it, so a member needs no card "
+        "line, and a wrong membership is a defect, not a feature a card could mark: a "
+        "hidden switch, or a write to another harness's option of the same id"
+    ),
+    "ACP_BACKENDS_AGENT_STARTED_TURNS": (
+        "whether a turn the agent starts on its own between prompts is read when it "
+        "happens. It is a transport detail of one adapter, not a choice a reader "
+        "makes: a member missing from it shows that turn under the next message, and "
+        "a harness added without the end-of-turn marker holds its slot until the "
+        "stale-turn gate or the prompt timeout, so either wrong membership is a defect"
     ),
     "ACP_BACKENDS_SEED_LOCAL_SETTINGS": (
         "whether a settings file is re-seeded on a model switch. Invisible when "
@@ -523,9 +805,20 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "which verb restores a session, and which capability advertises it. The "
         "user reopens a chat either way"
     ),
+    "ACP_BACKENDS_CWD_BOUND_SESSIONS": (
+        "whether a chat moved to another folder restores its native session or "
+        "replays the transcript as text in a fresh one. The conversation comes back "
+        "either way"
+    ),
     "ACP_BACKENDS_FORK_AT_MESSAGE": (
         "whether an edited message's rewind forks the native session or replays "
         "the transcript as text. The edit runs either way"
+    ),
+    "ACP_BACKENDS_RELOAD_DISPOSED_SESSION": (
+        "whether Crew reads one harness's own error for a session it disposed in a "
+        "live process, and reloads that session in a fresh one before the next "
+        "prompt. Recovery from a harness's failure mode, not a feature: a harness "
+        "without that failure mode loses nothing by being outside the set"
     ),
     "ACP_BACKENDS_SELF_SERVED_ACP": (
         "whether a harness's whole launch is a row of ACP_BACKEND_LAUNCH, so the "
@@ -544,6 +837,20 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "wrong membership either shows a failure as an answer or an answer as a "
         "failure, which is a defect"
     ),
+    "ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR": (
+        "whether the text a harness sends just before a credential error is shown "
+        "as a reply or kept on the error row. It decides where a failure's text is "
+        "drawn, not what a harness can do, so a reader choosing a harness loses "
+        "nothing; a wrong membership either shows a failure twice or delays a reply's "
+        "first chunk by one frame"
+    ),
+    "ACP_BACKENDS_REPORT_USAGE": (
+        "whether a turn that reports no usage billed nothing, read by memory consolidation "
+        "to decide whether an empty reply spends one of its attempts. The chat surfaces "
+        "already show what each harness reports, so a reader choosing a harness loses "
+        "nothing; a wrong membership either charges a throttled turn or retries a span "
+        "without end, which is a defect"
+    ),
     "ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL": (
         "whether a kindless permission frame takes its tool_call's kind so the "
         "gate's kind-keyed tiers see the harness's classification. Both states are "
@@ -551,9 +858,43 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "vetoed read or an unrouted delete, which is a defect, not a feature the "
         "reader would choose a harness by"
     ),
+    "ACP_BACKENDS_TOOL_SILENCE_TIMER": (
+        "whether each non-shell tool call gets its own silence timer, which needs a "
+        "harness whose tool frames name the MCP server of every MCP-served call. Both "
+        "states recover a call the harness lost, the timer within minutes and the "
+        "liveness windows later, and neither cuts a call that reports progress; a wrong "
+        "membership cuts a quiet MCP call at the built-in bound or recovers a lost call "
+        "late, which is a defect, not a feature the reader would choose a harness by"
+    ),
+    "ACP_BACKENDS_SPAWN_CALL_RECEIPTS": (
+        "whether a brokered spawn_sub_agents reply's relayed mark is held until the "
+        "harness reports that call with the same reply, which needs a stubbed "
+        "kirocrew-core. Both states deliver every child's result: a member skips the "
+        "completion turn of a reply it confirmed, a non-member plays it. A wrong "
+        "membership holds a mark that no report confirms, so its completions arrive "
+        "when the turn ends, which is a defect, not a feature the reader would choose "
+        "a harness by"
+    ),
     "ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS": (
         "whether an advertised <model>[<effort>] id is applied as two writes. The "
         "model switch either lands or is refused, which its own line already says"
+    ),
+    "ACP_BACKENDS_MODEL_PER_SESSION": (
+        "whether a sub-agent started on a model of its own takes a session on its "
+        "parent's process or a process of its own. It runs on that model either "
+        "way; a wrong membership leaves a shared sub-agent off the model it was "
+        "started on, which is a defect, not a feature a harness is picked by"
+    ),
+    "ACP_BACKENDS_SPEC_FILE_GRANTS": (
+        "whether a start on a crew-bound spec Kiro Crew does not own is refused "
+        "while that file's grants exceed the ceiling, because the host reads them. "
+        "Both states hold the governance ceiling, so it is no feature a reader "
+        "would choose a harness for"
+    ),
+    "ACP_BACKENDS_MODEL_SELECT_UNCHECKED": (
+        "who checks a model value against the advertised select, the harness or "
+        "the client. Either way an unadvertised value is refused rather than "
+        "applied, so the model-switch line reads the same"
     ),
     "ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY": (
         "which directory a host resolves its agent specs from, and therefore "
@@ -572,6 +913,23 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "caller asks the right path; a wrong membership is a spawn under the "
         "WRONG IDENTITY -- kas or codex under a bare kiro-cli spawn -- which is a "
         "defect, not an absent feature a reader choosing a harness acts on"
+    ),
+    "ACP_BACKENDS_REMOTE_MCP_OAUTH": (
+        "whether a remote MCP entry's oauth block (a pre-registered OAuth "
+        "client) reaches the engine. The Connections page already says it where "
+        "it matters, on each pre-registered provider's card, and the answer "
+        "covers only those providers: a server that registers its own client "
+        "signs in on every backend that serves remote MCP at all. KAS from "
+        "0.66.104 takes a public client; a confidential one signs in only on an "
+        "engine that takes its secret (0.66.135, with sign-ins kept in Crew's "
+        "vault), which the page cannot tell before a chat starts. Every "
+        "pre-registered provider is confidential, so KAS is not a member"
+    ),
+    "ACP_BACKENDS_NO_MCP_INIT_FRAMES": (
+        "whether the drain after session/new folds only the frames already "
+        "buffered, because the harness reports no MCP server state over ACP. A "
+        "start-path timing detail, not a capability a reader choosing a harness "
+        "gains or loses: the servers and their tools are the same either way"
     ),
     "ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP": (
         "whether a session/new stdio element whose command cannot be found is left "
@@ -592,6 +950,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "admits a backend whose native tools stay live under a spec that meant to "
         "deny them, which is a defect"
     ),
+    "ACP_BACKENDS_UNASKED_NATIVE_TOOLS": (
+        "whether some of the harness's own tools run with no permission request "
+        "under the asking posture Crew seeds. An input to the zero-tool-ban rule "
+        "above and nothing else; the reader-facing half, how and whether this "
+        "harness is made to ask, is the `tool_approval` line, so a card line here "
+        "would say the same thing twice"
+    ),
     "ACP_BACKENDS_MCP_CONFIG_HOT_RELOAD": (
         "whether a freshly installed MCP server reaches a RUNNING session. The one "
         "set whose membership this card cannot honestly project: it is version-gated "
@@ -599,6 +964,39 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "no version -- so an available mark would promise a session the runtime "
         "still resets on a build below that floor, and two levels cannot say "
         "on a recent enough release"
+    ),
+    "ACP_BACKENDS_MCP_WIRE_REINJECT": (
+        "the OTHER half of the same fact -- whether a freshly installed MCP server "
+        "reaches a RUNNING session, here by Crew re-sending the projection rather "
+        "than by the harness watching a file. Its membership is not version-gated, "
+        "but a card that stated this half for KAS beside an off-card hot-reload set "
+        "would read as kiro-cli lacking what it has; one fact needs one line, and "
+        "that line cannot be projected while the other half cannot"
+    ),
+    "ACP_BACKENDS_MCP_RELAUNCH_RELOAD": (
+        "a third half of the same fact -- whether a freshly installed MCP server "
+        "reaches a RUNNING session, here by Crew relaunching the process with the "
+        "new launch file and loading the same session. Off the card for the reason "
+        "the re-sent projection is: the fact needs one line, and that line cannot be "
+        "projected while the version-gated hot-reload half cannot"
+    ),
+    "ACP_BACKENDS_CHAT_RUNTIME_SHARING": (
+        "whether a top-level dashboard chat slot may share one process with other "
+        "chat slots, behind the off-by-default chat_runtime_sharing feature preview. "
+        "A reader choosing a harness loses nothing when it is out: their chat gets "
+        "its own process, which is exactly what happens with the preview off, and "
+        "its resume record is kept either way -- the gate exists so a backend whose "
+        "chat teardown has not been proven to keep that record does NOT share "
+        "(harness-parity H6, decided separately from the subagent "
+        "ACP_BACKENDS_SESSION_SHARING). A wrong membership is invisible when it "
+        "withholds and a lost resume record when it grants, which is a defect rather "
+        "than an absent feature a card could mark"
+    ),
+    "ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS": (
+        "which chat-sharing members move onto the shared runtime only for a chat that "
+        "shares, keeping their own process for every other session. A transport "
+        "choice made per start, invisible to a reader choosing a harness: the chat "
+        "behaves the same on either process"
     ),
 }
 
@@ -611,10 +1009,11 @@ MEMBERSHIP_FLOOR_SET = "ACP_BACKENDS_KNOWN"
 #: The set that marks the kiro family, for the union lines that stand on it.
 #:
 #: Two lines read it as "the family that loads Crew's agent spec and takes the
-#: native set-model request", and no set says that positively. The runtime set
-#: cannot stand in for it: it is a TRANSPORT property, and codex sits in it while
-#: reading no agent spec of Crew's. A test holds both lines to reading THIS set.
-KIRO_FAMILY_MARKER_SET = "ACP_BACKENDS_KIRO_SLASH_COMMANDS"
+#: native set-model request". The runtime set cannot stand in for it: it is a
+#: TRANSPORT property, and codex sits in it while reading no agent spec of Crew's.
+#: Nor can the command-verb set: KAS refuses that verb but is in the family. A test
+#: holds both lines to reading THIS set.
+KIRO_FAMILY_MARKER_SET = "ACP_BACKENDS_KIRO_FAMILY"
 
 #: A capability the harness's own source says it serves, which no live run has
 #: confirmed -- the evidence CLASS the deciding set holds its members to.
@@ -675,6 +1074,21 @@ ADVERTISED_FIELD_BY_LINE: Mapping[str, str] = {
     # The model select, in ``acp.session_handle_model_selection.model_select_envelope``.
     LINE_MODEL_SWITCH: "session.configOptions[model] or session.models.availableModels",
 }
+
+#: The (harness, line) cells whose runtime gate is the line's ``initialize`` field.
+#:
+#: Keyed by harness constant NAME, as :data:`DECLARED_UNMEASURED` is and for the same
+#: reasons. Only the two ``_session/steering`` speakers: claude through
+#: ``AcpClient._steering_request_ready``, codex through ``AcpSessionHandle``. Both
+#: refuse the steer when their handshake lacks the field, so :func:`card_for`, given
+#: that handshake, says the same. kiro-cli, KAS, goose, pi and opencode steer on a
+#: verb that advertises nothing, so their membership stays the whole answer.
+ADVERTISED_BY_HARNESS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("ACP_BACKEND_CLAUDE", LINE_MID_TURN_STEER),
+        ("ACP_BACKEND_CODEX", LINE_MID_TURN_STEER),
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -812,7 +1226,35 @@ def _unmeasured_lines(backend: str) -> Dict[str, UnmeasuredLine]:
     return by_backend.get(backend, {})
 
 
-def _card_lines(backend: str, specs: Tuple[_LineSpec, ...]) -> Tuple[CardLine, ...]:
+def _advertised(init: Mapping[str, object], wire_path: str) -> bool:
+    """Whether *init* carries a literal ``true`` at *wire_path*.
+
+    *wire_path* is an ``initialize.``-rooted dotted path from
+    :data:`ADVERTISED_FIELD_BY_LINE`. Any missing step, non-object step or value
+    other than ``True`` reads False, the runtime's own fail-closed reading.
+    """
+    node: object = init
+    for key in wire_path.split(".")[1:]:
+        node = node.get(key) if isinstance(node, dict) else None
+    return node is True
+
+
+def _gated_lines(backend: str) -> FrozenSet[str]:
+    """The line ids :data:`ADVERTISED_BY_HARNESS` gates for *backend*.
+
+    Resolved by name on every call, as :func:`_unmeasured_lines` resolves its keys.
+    """
+    by_backend: Dict[str, set] = {}
+    for harness_name, line_id in ADVERTISED_BY_HARNESS:
+        by_backend.setdefault(getattr(backends, harness_name), set()).add(line_id)
+    return frozenset(by_backend.get(backend, ()))
+
+
+def _card_lines(
+    backend: str,
+    specs: Tuple[_LineSpec, ...],
+    init: Optional[Mapping[str, object]] = None,
+) -> Tuple[CardLine, ...]:
     """Every line of *specs* for *backend*, in server order.
 
     Membership decides first and the declared table only ever SOFTENS a negative:
@@ -820,12 +1262,20 @@ def _card_lines(backend: str, specs: Tuple[_LineSpec, ...]) -> Tuple[CardLine, .
     demonstrated the capability keeps its available mark whatever the table says.
     That ordering is what stops a stale entry from withdrawing a real capability;
     the entry being stale at all is separately a test failure.
+
+    With *init*, a member line in :data:`ADVERTISED_BY_HARNESS` also needs its
+    handshake field. A line that field withdraws is measured: the session's own
+    handshake is the measurement.
     """
     declared = _unmeasured_lines(backend)
+    gated = _gated_lines(backend) if init is not None else frozenset()
     produced = []
     for spec in specs:
-        available = _holds(backend, spec)
-        entry = None if available else declared.get(spec.id)
+        held = _holds(backend, spec)
+        available = held
+        if held and spec.id in gated:
+            available = _advertised(init or {}, ADVERTISED_FIELD_BY_LINE[spec.id])
+        entry = None if held else declared.get(spec.id)
         produced.append(
             CardLine(
                 id=spec.id,
@@ -837,8 +1287,13 @@ def _card_lines(backend: str, specs: Tuple[_LineSpec, ...]) -> Tuple[CardLine, .
     return tuple(produced)
 
 
-def card_for(backend: str) -> BackendCard:
+def card_for(backend: str, init: Optional[Mapping[str, object]] = None) -> BackendCard:
     """The card for *backend*, complete for any id -- known to this build or not.
+
+    *init* is a live session's ``initialize`` result. Given one, a line the runtime
+    gates on a handshake field (:data:`ADVERTISED_BY_HARNESS`) is available only
+    when membership says so AND that handshake carries the field. Without one the
+    card is membership alone, which is what ``GET /api/acp-backends`` serves.
 
     Total: no raise, no I/O, no dependence on a live session. An id outside every
     set answers False on every capability line and ``unverified`` on tool
@@ -856,8 +1311,8 @@ def card_for(backend: str) -> BackendCard:
     return BackendCard(
         backend=backend,
         policy_id=_policy_id(backend),
-        capabilities=_card_lines(backend, USER_FACING_LINES),
-        details=_card_lines(backend, DETAIL_LINES),
+        capabilities=_card_lines(backend, USER_FACING_LINES, init),
+        details=_card_lines(backend, DETAIL_LINES, init),
         security_notes=tuple(spec.id for spec in SECURITY_LINES if _holds(backend, spec)),
         operator_notes=tuple(spec.id for spec in OPERATOR_LINES if _holds(backend, spec)),
         tool_approval=backends.routing_for(backend).value,

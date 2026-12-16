@@ -10,29 +10,29 @@ from typing import Iterator
 from unittest.mock import patch
 
 import pytest
+from test_cron_call_tool_scan import (
+    ACCOUNT_RESOURCE,
+    CODEDEPLOY_TARGET,
+    CONFIRM_TOKEN,
+    DRIVE_ID,
+    GRAPH_MESSAGE_ID,
+)
 
 from conftest import forget_env_at_teardown
 from kiro_crew.cli_commands import _cron_preview
+from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET, github_classic
+
+#: A GitHub token with a valid checksum: the scan refuses a call that carries it.
+GITHUB_TOKEN = github_classic(seed=66)
 
 
 @pytest.fixture(autouse=True)
 def _bytecode_stays_in_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Keep the bytecode of the script each test imports inside ``tmp_path``.
 
-    ``_cron_preview`` loads the script with ``spec.loader.exec_module``, and CPython
-    writes its ``.pyc`` under ``sys.pycache_prefix`` -- the suite-wide redirect the
-    rootdir conftest installs, ``<cache root>/kirocrew/pycache`` -- mirrored under the
-    script's ABSOLUTE path. That mirror is keyed on ``tmp_path``, a directory that is
-    new on every run, so each run minted a fresh
-    ``<cache>/<basetemp>/<test>0/s.cpython-312.pyc`` that no later run ever reads and
-    nothing ever reclaims: the host that found this carried 14,800 such files (5.3 GB)
-    under its per-user cache. The prefix is the seam the import system reads, so
-    pointing it at ``tmp_path`` for the test's duration puts the bytecode beside its
-    source, where pytest's own ``tmp_path`` retention removes it.
-
-    The teardown assertion is what turns a regression into a red test rather than a
-    directory on someone's disk: it checks the pyc for the script the test wrote
-    both RESOLVES under ``tmp_path`` and was actually WRITTEN there.
+    The conftest's suite-wide ``sys.pycache_prefix`` mirrors the script's absolute path,
+    which is a new ``tmp_path`` each run, so a ``.pyc`` would pile up per run and never be
+    reclaimed. The teardown checks the pyc was written under ``tmp_path``.
     """
     monkeypatch.setattr(sys, "pycache_prefix", str(tmp_path / "pycache"))
     yield
@@ -129,6 +129,49 @@ class TestCronPreviewError:
         assert "ValueError" in out
 
 
+class TestCronPreviewEndsTheProcess:
+    """A script that ends the process previews as the failed run a scheduled run makes of it.
+
+    A scheduled run's launcher child ends with the script, before its status line, so
+    the gateway files a failed run: ``Bad output:`` (``test_cron_script_status_line.py``)
+    or ``Script exited with code N``, whose ``Next:`` line names this preview.
+    """
+
+    @pytest.mark.parametrize(
+        "ending",
+        ["sys.exit(0)", "sys.exit()", "raise SystemExit", "sys.exit(3)", "sys.exit('stop')"],
+    )
+    def test_a_function_that_ends_the_process_is_reported_and_audited(
+        self, tmp_path: Path, capsys, ending: str
+    ):
+        p = _write_script(tmp_path, "s.py", f"import sys\ndef run(ctx):\n    {ending}\n")
+        with _patch_resolve(tmp_path), patch("kiro_crew.cli_commands.sel") as sel:
+            with pytest.raises(SystemExit) as exc:
+                _cron_preview(_make_args(f"{p}:run"))
+        out = capsys.readouterr().out
+        assert out.count("❌ Error: the function ended the process (SystemExit: ") == 1, out
+        assert "Completed" not in out
+        assert exc.value.code == 1
+        sel.return_value.log_api_access.assert_called_once()
+        assert sel.return_value.log_api_access.call_args.kwargs["outcome"] == "error"
+
+    def test_a_script_that_ends_the_process_on_import_is_reported_and_audited(
+        self, tmp_path: Path, capsys
+    ):
+        # Not named s.py: the bytecode fixture checks only s.py.
+        _write_script(tmp_path, "exits.py", "import sys\nsys.exit(0)\ndef run(ctx): pass\n")
+        with _patch_resolve(tmp_path, name="exits.py"), patch("kiro_crew.cli_commands.sel") as sel:
+            with pytest.raises(SystemExit) as exc:
+                _cron_preview(_make_args(f"{tmp_path / 'exits.py'}:run"))
+        out = capsys.readouterr()
+        assert out.err.startswith(f"Error: cannot load {tmp_path / 'exits.py'}: SystemExit: 0\n")
+        assert out.out == ""
+        assert exc.value.code == 1
+        sel.return_value.log_api_access.assert_called_once()
+        assert sel.return_value.log_api_access.call_args.kwargs["outcome"] == "error"
+        assert "_cron_preview_module" not in sys.modules
+
+
 class TestCronPreviewValidation:
     def test_invalid_format_no_colon(self):
         with pytest.raises(SystemExit):
@@ -146,20 +189,91 @@ class TestCronPreviewValidation:
         ):
             with pytest.raises(SystemExit):
                 _cron_preview(_make_args("~/.kirocrew/crons/bad.py:run"))
-        assert "blocked" in capsys.readouterr().out
+        out = capsys.readouterr()
+        assert out.out == ""
+        assert out.err == "Error: blocked by policy\n"
 
-    def test_missing_function(self, tmp_path: Path):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            RuntimeError("Symlink loop from '/home/u/.kiro/crew/crons/loop.py'"),
+            OSError(36, "File name too long"),
+        ],
+        ids=["symlink-loop", "name-too-long"],
+    )
+    def test_a_script_path_the_resolver_cannot_follow_is_refused(self, capsys, error):
+        """The errors cron add already refuses with one line end preview the same way."""
+        outcome: object = None
+        with patch("kiro_crew.cron_script.resolve_script_path", side_effect=error):
+            try:
+                _cron_preview(_make_args("~/.kiro/crew/crons/loop.py:run"))
+            except SystemExit as exc:
+                outcome = exc.code
+            except (RuntimeError, OSError) as exc:
+                outcome = f"escaped as {type(exc).__name__}"
+        assert outcome == 1
+        out = capsys.readouterr()
+        assert out.out == ""
+        assert out.err == f"Error: {error}\n"
+
+    def test_unloadable_script_refused_on_stderr(self, tmp_path: Path, capsys):
+        # Not named s.py: the bytecode fixture expects s.py to be imported,
+        # and this script never is.
+        _write_script(tmp_path, "unloadable.py", "def run(ctx): pass\n")
+        with (
+            _patch_resolve(tmp_path, name="unloadable.py"),
+            patch("importlib.util.spec_from_file_location", return_value=None),
+        ):
+            with pytest.raises(SystemExit) as exc:
+                _cron_preview(_make_args(f"{tmp_path / 'unloadable.py'}:run"))
+        assert exc.value.code == 1
+        out = capsys.readouterr()
+        assert out.out == ""
+        assert out.err.startswith("Error: cannot load ")
+
+    def test_script_that_fails_to_import_is_reported_and_audited(self, tmp_path: Path, capsys):
+        # Not named s.py: the bytecode fixture checks only s.py.
+        _write_script(
+            tmp_path, "broken.py", "import kirocrew_no_such_module_xyz\ndef run(ctx): pass\n"
+        )
+        with _patch_resolve(tmp_path, name="broken.py"), patch(
+            "kiro_crew.cli_commands.sel"
+        ) as sel:
+            try:
+                _cron_preview(_make_args(f"{tmp_path / 'broken.py'}:run"))
+            except SystemExit as exc:
+                code = exc.code
+            except Exception as exc:
+                pytest.fail(f"the load error escaped the CLI as a traceback: {exc!r}")
+            else:
+                pytest.fail("a script that fails to import must exit 1")
+        assert code == 1
+        out = capsys.readouterr()
+        assert out.out == ""
+        assert out.err.startswith(
+            f"Error: cannot load {tmp_path / 'broken.py'}: ModuleNotFoundError: "
+        )
+        sel.return_value.log_api_access.assert_called_once()
+        assert sel.return_value.log_api_access.call_args.kwargs["outcome"] == "error"
+        assert "_cron_preview_module" not in sys.modules
+
+    def test_missing_function(self, tmp_path: Path, capsys):
         _write_script(tmp_path, "s.py", "def other(ctx): pass\n")
         with _patch_resolve(tmp_path, func="run"):
             with pytest.raises(SystemExit):
                 _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
+        out = capsys.readouterr()
+        assert out.out == ""
+        assert "Error: function 'run' not found in " in out.err
 
     def test_async_function_rejected(self, tmp_path: Path, capsys):
         _write_script(tmp_path, "s.py", "async def run(ctx): pass\n")
         with _patch_resolve(tmp_path):
             with pytest.raises(SystemExit):
                 _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
-        assert "async" in capsys.readouterr().out
+        out = capsys.readouterr()
+        assert out.out == ""
+        assert "Error: function 'run' is async" in out.err
 
 
 class TestCronPreviewEnv:
@@ -238,7 +352,7 @@ class TestCronPreviewCallToolPath:
         events: list[str] = []
 
         class _FakeClient:
-            def __init__(self, server, session_key=""):
+            def __init__(self, server, session_key="", answer_by=None):
                 events.append(f"start {server} session_key={session_key!r}")
 
             def call_tool(self, tool, args):
@@ -261,6 +375,74 @@ class TestCronPreviewCallToolPath:
             "call InternalSearch",
             "close",
         ]
+
+    def test_call_tool_sends_identifiers_as_written_and_refuses_a_credential(
+        self, tmp_path: Path, capsys
+    ):
+        """The production scan: ids reach the server byte-identical, and a call the scan
+        would change is refused by path before the server, its value never printed."""
+        calls = [
+            {"message_id": GRAPH_MESSAGE_ID},
+            {"driveId": DRIVE_ID},
+            {"targetNames": [ACCOUNT_RESOURCE]},
+            {"targetNames": [CODEDEPLOY_TARGET]},
+        ]
+        _write_script(
+            tmp_path, "s.py",
+            "from kiro_crew.cron_script import Report\n"
+            "def run(ctx):\n"
+            f"    for args in {calls!r}:\n"
+            "        ctx.call_tool('srv', 'get', args)\n"
+            "    try:\n"
+            f"        ctx.call_tool('srv', 'post', {{'text': 'rotate ' + {GITHUB_TOKEN!r}}})\n"
+            "    except ValueError as exc:\n"
+            "        raise Report(str(exc))\n"
+            "    raise Report('sent')\n")
+        received = []
+        mock_client = type("MC", (), {
+            "call_tool": lambda self, tool, args: (received.append(args), "result")[1],
+            "is_running": lambda self: True,
+            "close": lambda self: None,
+        })()
+        with _patch_resolve(tmp_path):
+            with patch("kiro_crew.cron_script.McpToolClient", return_value=mock_client):
+                _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
+        out = capsys.readouterr().out
+        assert received == calls
+        assert "not sent: args.text reads as a credential" in out
+        assert GITHUB_TOKEN not in out
+
+    def test_call_tool_sends_a_server_its_own_confirm_token_back(self, tmp_path: Path, capsys):
+        """The production rule: a token that reads as a credential only beside ``token`` is
+        refused until the same server has returned it, then sent to it as written."""
+        _write_script(
+            tmp_path, "s.py",
+            "from kiro_crew.cron_script import Report\n"
+            "def run(ctx):\n"
+            "    try:\n"
+            f"        ctx.call_tool('srv', 'confirm', {{'token': {CONFIRM_TOKEN!r}}})\n"
+            "    except ValueError as exc:\n"
+            "        print('first:', exc)\n"
+            "    minted = ctx.call_tool('srv', 'begin', {})\n"
+            "    ctx.call_tool('srv', 'confirm', {'token': minted})\n"
+            "    raise Report('sent')\n")
+        received = []
+        mock_client = type("MC", (), {
+            "call_tool": lambda self, tool, args: (
+                received.append((tool, args)), CONFIRM_TOKEN if tool == "begin" else "ok"
+            )[1],
+            "is_running": lambda self: True,
+            "close": lambda self: None,
+        })()
+        with _patch_resolve(tmp_path):
+            with patch("kiro_crew.cron_script.McpToolClient", return_value=mock_client):
+                _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
+        out = capsys.readouterr().out
+        refused = "first: call_tool('srv', 'confirm') not sent: args.token reads as a credential"
+        assert f"{refused} beside its name" in out
+        assert CONFIRM_TOKEN not in out
+        assert received == [("begin", {}), ("confirm", {"token": CONFIRM_TOKEN})]
+        assert "Report:\nsent" in out
 
     def test_notify_prints_suppressed(self, tmp_path: Path, capsys):
         """ctx.notify() prints suppression message instead of delivering."""
@@ -335,14 +517,75 @@ class TestCronPreviewNotifyParity:
             "s.py",
             "from kiro_crew.cron_script import Report\n"
             "def run(ctx):\n"
-            "    ctx.notify('leak aws_secret_access_key=AKIAIOSFODNN7EXAMPLE',\n"
-            "               detail='aws_secret_access_key=wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY')\n"
+            "    ctx.notify('leak aws_secret_access_key=" "Qh4Tm2Vx9KpRc/Z8Nw3Hd/" "Jf1Lb5Gs0Ye9Ua2WkE',\n"
+            f"               detail='token {GITHUB_TOKEN}')\n"
             "    raise Report('done')\n",
         )
         with _patch_resolve(tmp_path):
             _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
         out = capsys.readouterr().out
-        assert "AKIAIOSFODNN7EXAMPLE" not in out
-        # The kwarg value is redacted too, not just the text.
-        assert "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY" not in out
+        assert SAMPLE_AWS_SECRET not in out
+        # The kwarg value is redacted too, not just the text. A labelled AWS secret
+        # inside the kwargs' JSON string is an assignment in a quoted string, which
+        # the rule table does not read; a token by its format is read anywhere.
+        assert GITHUB_TOKEN not in out
         assert "REDACTED" in out
+
+
+class TestCronPreviewMatchesScriptContext:
+    """A script that runs as a cron must preview: same methods, same parameters."""
+
+    def test_every_public_method_has_production_parameters(self, tmp_path: Path, capsys):
+        _write_script(
+            tmp_path,
+            "s.py",
+            "import inspect\n"
+            "from kiro_crew.cron_script import Report, ScriptContext\n"
+            "def shape(fn):\n"
+            "    params = inspect.signature(fn).parameters.values()\n"
+            "    return [(p.name, p.kind, p.default) for p in params if p.name != 'self']\n"
+            "def run(ctx):\n"
+            "    methods = inspect.getmembers(ScriptContext, inspect.isfunction)\n"
+            "    drift = [name for name, fn in methods if not name.startswith('_')\n"
+            "             and (not hasattr(ctx, name) or shape(fn) != shape(getattr(ctx, name)))]\n"
+            "    raise Report(f'drift={drift}')\n",
+        )
+        with _patch_resolve(tmp_path):
+            _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
+        assert "drift=[]" in capsys.readouterr().out
+
+    def test_session_and_crew_log_calls_print_redacted_and_return_stand_ins(
+        self, tmp_path: Path, capsys
+    ):
+        _write_script(
+            tmp_path,
+            "s.py",
+            "from kiro_crew.cron_script import Report\n"
+            "def run(ctx):\n"
+            "    folders = ctx.list_session_folders()\n"
+            "    folder = ctx.create_session_folder('Reports')\n"
+            "    slot = ctx.open_session('Daily', folder_id=folder['id'])\n"
+            "    key = 'aws_secret_access_key=' + 'Qh4Tm2Vx9KpRc/Z8Nw3Hd/' 'Jf1Lb5Gs0Ye9Ua2WkE'\n"
+            "    sent = ctx.send_to_session(slot, key)['ok']\n"
+            "    mode = ctx.set_session_mode(slot, 'trust_reads')['mode']\n"
+            "    closed = ctx.close_session(slot)['ok']\n"
+            "    logged = ctx.crew_log_append('note', {'text': key}, max_age_s=120)\n"
+            "    logged = logged['recorded']['type']\n"
+            "    raise Report(f'{len(folders)} {slot} {sent} {mode} {closed} {logged}')\n",
+        )
+        with _patch_resolve(tmp_path):
+            _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
+        out = capsys.readouterr().out
+        for method in (
+            "list_session_folders",
+            "create_session_folder",
+            "open_session",
+            "send_to_session",
+            "set_session_mode",
+            "close_session",
+            "crew_log_append",
+        ):
+            assert f"[{method} suppressed]" in out, out
+        assert SAMPLE_AWS_SECRET not in out
+        assert "REDACTED" in out
+        assert "0 preview-dry-run-slot True trust_reads True note" in out, out

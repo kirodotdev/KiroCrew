@@ -23,7 +23,7 @@ from urllib.parse import quote
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from kiro_crew.config import loader as config_loader
-from kiro_crew.dashboard.handlers import _shared
+from kiro_crew.dashboard import upstream_read
 from kiro_crew.dashboard.source_providers import (
     LOGGER_NAME,
     contract,
@@ -38,6 +38,7 @@ from kiro_crew.dashboard.source_providers.contract import (
     SourceProviderNotConfigured,
     SourceRef,
 )
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.secrets import SecretVault
 
 logger = logging.getLogger(LOGGER_NAME)
@@ -46,11 +47,10 @@ _ResultT = TypeVar("_ResultT")
 
 _FETCH_TIMEOUT_SECS = 15
 #: The token used when exactly one Bitbucket Server host is listed.
-GLOBAL_TOKEN_NAME = "BITBUCKET_SERVER_TOKEN"
+GLOBAL_TOKEN_NAME = contract.BITBUCKET_SERVER_TOKEN_NAME
 _PAGE_LIMIT = projection._SECONDARY_PAGE_SIZE
 _CHANGES_PAGE_LIMIT = 500
 _MAX_COMMENTS = 300
-_MAX_REPLY_DEPTH = 8
 _SHA_RE = re.compile(r"[0-9a-fA-F]{7,64}")
 _STATE_MAP = {"OPEN": "OPEN", "MERGED": "MERGED", "DECLINED": "CLOSED"}
 _CHECK_BUCKETS = {
@@ -112,6 +112,18 @@ def _token_secret_name(host: str) -> str:
     return host_token_name(host)
 
 
+def token_secret_names() -> frozenset[str]:
+    """Every vault name a token error can tell the reader about, from config alone.
+
+    One per listed host, by the rule :func:`_token_secret_name` names them. A
+    value on a provider error ships to the client as ``secretName`` only when it
+    is one of these: its shape cannot prove it is a name and not an opaque token
+    the provider repeated in its own text, but a name derived from the operator's
+    allowlist carries nothing a provider supplied.
+    """
+    return frozenset(_token_secret_name(host) for host in hosts._allowed_bitbucket_server_hosts())
+
+
 def _setup_guidance(host: str) -> str:
     name = _token_secret_name(host)
     if name == GLOBAL_TOKEN_NAME:
@@ -150,6 +162,12 @@ def _person(value: Any) -> str:
     return str(user.get("displayName") or user.get("name") or user.get("slug") or "")
 
 
+def _account(value: Any) -> str:
+    """The stable account key of *value*; two accounts can share a display name."""
+    user = projection._as_dict(value)
+    return str(user.get("name") or user.get("slug") or "")
+
+
 class _Client:
     """One fetch's view of one instance: the base URL and an open session."""
 
@@ -174,18 +192,28 @@ class _Client:
         host = self.ref.host
         _require_listed(host)
         try:
-            async with self.session.get(url, allow_redirects=False) as resp:
+            proxy = await asyncio.to_thread(resolve_proxy, url)
+            async with self.session.get(url, allow_redirects=False, proxy=proxy) as resp:
                 if resp.status in {401, 403}:
+                    # Every remedy here names the token's vault entry, so it also
+                    # rides as its own field: with two or more hosts listed the
+                    # per-host name runs past 60 characters, and the panel shows
+                    # it as copyable text rather than inside the wrapped sentence.
+                    secret_name = _token_secret_name(host)
                     if not self.has_token:
-                        raise SourceProviderNotConfigured(_setup_guidance(host))
+                        raise SourceProviderNotConfigured(
+                            _setup_guidance(host), secret_name=secret_name
+                        )
                     if resp.status == 401:
                         raise SourceProviderError(
                             f"Bitbucket Server at {host} rejected the configured token. "
-                            f"{_replace_token_guidance(host)}"
+                            f"{_replace_token_guidance(host)}",
+                            secret_name=secret_name,
                         )
                     raise SourceProviderError(
                         f"The Bitbucket Server token for {host} cannot read this pull request. "
-                        f"{_replace_token_guidance(host)}"
+                        f"{_replace_token_guidance(host)}",
+                        secret_name=secret_name,
                     )
                 if resp.status == 404:
                     raise SourceProviderError(
@@ -195,7 +223,7 @@ class _Client:
                     raise SourceProviderError(
                         f"Bitbucket Server at {host} returned HTTP {resp.status}. Try again later."
                     )
-                body = await _shared.read_capped_response(resp, cap)
+                body = await upstream_read.read_capped_response(resp, cap)
         except SourceProviderError:
             raise
         except (ClientError, asyncio.TimeoutError) as exc:
@@ -334,24 +362,63 @@ def _file_rows(changes: Any, diff: Any, partial: list[str]) -> list[dict[str, An
                 "additions": additions,
                 "deletions": deletions,
                 "patch": patch,
+                # The changes page carries no file mode.
+                "symlink": False,
             }
         )
     return rows
 
 
-def _comment_rows(client: _Client, activities: Any, partial: list[str]) -> list[dict[str, Any]]:
+def _cleared_accounts(pr: dict[str, Any]) -> set[str]:
+    """Accounts the pull request itself reads as having no verdict (``UNAPPROVED``).
+
+    Clearing "needs work" writes no activity, so only ``reviewers[].status`` and
+    ``participants[].status`` on the pull request show it. An account any list
+    shows with another status keeps its verdict.
+    """
+    cleared: set[str] = set()
+    standing: set[str] = set()
+    for entry in (
+        *projection._as_list(pr.get("reviewers")),
+        *projection._as_list(pr.get("participants")),
+    ):
+        member = projection._as_dict(entry)
+        account = _account(member.get("user"))
+        if not account:
+            continue
+        if str(member.get("status") or "").upper() == "UNAPPROVED":
+            cleared.add(account)
+        else:
+            standing.add(account)
+    return cleared - standing
+
+
+def _comment_rows(
+    client: _Client, activities: Any, partial: list[str], pr: dict[str, Any]
+) -> list[dict[str, Any]]:
     """Flatten the activity stream into comment, inline and review rows, oldest first."""
     page = projection._as_dict(activities)
     if page.get("isLastPage", True) is False:
         projection._mark_partial(partial, "review discussions")
     rows: list[dict[str, Any]] = []
+    verdicts: dict[str, list[dict[str, Any]]] = {}
 
-    def add_comment(
-        comment: dict[str, Any], thread: str, anchor: dict[str, Any], depth: int
-    ) -> None:
-        if len(rows) >= _MAX_COMMENTS:
-            projection._mark_partial(partial, "review discussions")
-            return
+    def add_thread(root: dict[str, Any], thread: str, anchor: dict[str, Any]) -> None:
+        # Each reply nests inside the one it answers, so a back-and-forth grows a
+        # level per message. The walk keeps its own stack, in the order a
+        # recursive walk takes, so depth costs no interpreter stack and needs no
+        # cap: the row cap stops it, and marks the section partial when it drops
+        # a reply.
+        pending = [root]
+        while pending:
+            if len(rows) >= _MAX_COMMENTS:
+                projection._mark_partial(partial, "review discussions")
+                return
+            comment = pending.pop()
+            add_comment(comment, thread, anchor)
+            pending.extend(reversed(projection._as_list(comment.get("comments"))))
+
+    def add_comment(comment: dict[str, Any], thread: str, anchor: dict[str, Any]) -> None:
         comment_id = str(comment.get("id") or "")
         path = str(anchor.get("path") or "")
         line = anchor.get("line")
@@ -371,22 +438,23 @@ def _comment_rows(client: _Client, activities: Any, partial: list[str]) -> list[
                 "resolved": False,
             }
         )
-        if depth >= _MAX_REPLY_DEPTH:
-            return
-        for reply in projection._as_list(comment.get("comments")):
-            add_comment(reply, thread, anchor, depth + 1)
 
     for activity in reversed(projection._as_list(page.get("values"))):
         action = str(activity.get("action") or "")
         if action == "COMMENTED":
             comment = projection._as_dict(activity.get("comment"))
             if comment:
-                add_comment(
+                add_thread(
                     comment,
                     str(comment.get("id") or ""),
                     projection._as_dict(activity.get("commentAnchor")),
-                    0,
                 )
+        elif action == "UNAPPROVED":
+            # A withdrawal leaves the reviewer with no verdict, so their earlier
+            # review rows are dropped. Keyed by account, not display name.
+            account = _account(activity.get("user"))
+            for row in verdicts.pop(account, []) if account else []:
+                rows.remove(row)
         elif action in _REVIEW_STATES:
             if len(rows) >= _MAX_COMMENTS:
                 projection._mark_partial(partial, "review discussions")
@@ -407,6 +475,15 @@ def _comment_rows(client: _Client, activities: Any, partial: list[str]) -> list[
                     "resolved": False,
                 }
             )
+            verdicts.setdefault(_account(activity.get("user")), []).append(rows[-1])
+    # A reviewer the pull request reads as UNAPPROVED has no verdict, even when
+    # the stream still holds their REVIEWED entry (a cleared "needs work").
+    # shortcut: the pull request and the stream are read separately, so a review
+    # submitted between the two reads is dropped until the next fetch; compare
+    # activity dates with the pull request's if that window ever matters.
+    for account in _cleared_accounts(pr):
+        for row in verdicts.pop(account, []):
+            rows.remove(row)
     return rows
 
 
@@ -431,6 +508,7 @@ async def _fetch_pull_request(ref: SourceRef) -> dict[str, Any]:
     async def work(client: _Client) -> dict[str, Any]:
         pr = await client.pull_request()
         partial: list[str] = []
+        failed: list[str] = []
         head = _head_sha(pr)
         commits, changes, diff, activities, builds = await asyncio.gather(
             client.get(
@@ -463,7 +541,7 @@ async def _fetch_pull_request(ref: SourceRef) -> dict[str, Any]:
             if isinstance(value, BaseException):
                 if isinstance(value, SourceProviderNotConfigured):
                     raise value
-                projection._mark_partial(partial, section)
+                projection._mark_failed(partial, failed, section)
         commit_page = projection._or_empty(commits)
         if projection._as_dict(commit_page).get("isLastPage", True) is False:
             projection._mark_partial(partial, "commits")
@@ -499,9 +577,10 @@ async def _fetch_pull_request(ref: SourceRef) -> dict[str, Any]:
             "changedFiles": len(files),
             "commits": _commit_rows(client, commit_page),
             "checks": checks,
-            "comments": _comment_rows(client, projection._or_empty(activities), partial),
+            "comments": _comment_rows(client, projection._or_empty(activities), partial, pr),
             "files": files,
             "partialSections": partial,
+            "failedSections": failed,
         }
 
     return await _with_client(ref, work)
@@ -516,7 +595,7 @@ async def _fetch_checks(ref: SourceRef) -> list[dict[str, Any]]:
 
 
 async def _fetch_chip_status(ref: SourceRef) -> dict[str, str]:
-    """The chip's ``{state, ci}``, from the same reads the full payload projects."""
+    """The chip's ``{state, ci, ciPending}``, from the same reads the full payload projects."""
 
     async def work(client: _Client) -> dict[str, str]:
         pr = await client.pull_request()
@@ -528,11 +607,14 @@ async def _fetch_chip_status(ref: SourceRef) -> dict[str, str]:
             rows, _complete = await client.build_statuses(_head_sha(pr))
         except SourceProviderNotConfigured:
             raise
-        except SourceProviderError:
+        except SourceProviderError as exc:
+            # The lifecycle is read and only the builds are not. A refused token
+            # names its vault entry and stays refused until it is replaced, so it
+            # clears the glyph; any other failure keeps the one the chip knew.
+            if not exc.secret_name:
+                status[projection.CI_UNAVAILABLE_KEY] = "1"
             return status
-        ci = projection._rollup_ci([row["bucket"] for row in rows])
-        if ci is not None:
-            status["ci"] = ci
+        projection._record_ci(status, rows)
         return status
 
     return await _with_client(ref, work)

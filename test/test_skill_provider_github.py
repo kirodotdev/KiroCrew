@@ -26,6 +26,7 @@ import json
 from unittest.mock import patch
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew.skill_providers import github as gh
 from kiro_crew.skill_providers.base import SkillProvider, SkillProviderError
@@ -247,10 +248,75 @@ class TestParseRepoSpec:
         assert gh.parse_repo_spec("https://github.com/acme/widgets/tree/main/a%00b") is None
         assert gh.parse_repo_spec("https://github.com/acme/widgets/tree/%2e%2e/x") is None
 
+    @pytest.mark.parametrize(
+        ("raw", "ref", "path"),
+        [
+            # Copied from the browser bar: GitHub appends a query or a fragment.
+            ("https://github.com/acme/widgets?tab=readme-ov-file", "", ""),
+            ("https://github.com/acme/widgets#readme", "", ""),
+            ("https://github.com/acme/widgets/?tab=readme-ov-file#x", "", ""),
+            ("https://github.com/acme/widgets/tree/main/skills/x?plain=1", "main", "skills/x"),
+            ("https://github.com/acme/widgets/blob/main/skills#L3", "main", "skills"),
+            ("github.com/acme/widgets/tree/v2/skills?x=1", "v2", "skills"),
+            # The one scheme/host spelling the prefix list missed.
+            ("http://www.github.com/acme/widgets", "", ""),
+            ("HTTP://WWW.GITHUB.COM/acme/widgets/tree/main/skills", "main", "skills"),
+        ],
+    )
+    def test_a_browser_copied_url_parses(self, raw, ref, path):
+        spec = gh.parse_repo_spec(raw)
+        assert spec is not None
+        assert (spec.repo_slug, spec.ref, spec.path) == ("acme/widgets", ref, path)
+
+    def test_query_and_fragment_are_only_dropped_from_a_url(self):
+        # No part of an address may hold ``?`` or ``#``, so a bare address that
+        # carries one is still refused rather than silently trimmed.
+        assert gh.parse_repo_spec("acme/widgets?tab=readme") is None
+        assert gh.parse_repo_spec("acme/widgets#readme") is None
+        assert gh.parse_repo_spec("acme/widgets@main:skills?x") is None
+        # The cut runs before the percent-decode, so an encoded ``?`` is judged
+        # by the path rules, not dropped.
+        assert gh.parse_repo_spec("https://github.com/acme/widgets/tree/main/a%3Fb") is None
+        # A query on a URL is still not a way to slip ``..`` past the path rules.
+        assert gh.parse_repo_spec("https://github.com/acme/widgets/tree/main/../x?y") is None
+
     def test_pasted_blob_url(self):
         spec = gh.parse_repo_spec("https://github.com/acme/widgets/blob/main/skills")
         assert spec is not None
         assert spec.ref == "main" and spec.path == "skills"
+
+    @pytest.mark.parametrize(
+        ("raw", "path"),
+        [
+            # "Copy link" on a skill's own instruction file: the natural way to share
+            # one skill. The address is the directory that holds the file.
+            (
+                "https://github.com/acme/widgets/blob/main/skills/reviewer/SKILL.md",
+                "skills/reviewer",
+            ),
+            (
+                "https://github.com/acme/widgets/blob/main/skills/reviewer/AGENTS.md",
+                "skills/reviewer",
+            ),
+            ("https://github.com/acme/widgets/blob/main/SKILL.md", ""),
+            (
+                "https://github.com/acme/widgets/blob/main/skills/reviewer/SKILL.md#L3",
+                "skills/reviewer",
+            ),
+            # Any other file still reads as a directory and is refused by the
+            # listing, as before: only the two instruction files name a skill.
+            (
+                "https://github.com/acme/widgets/blob/main/skills/reviewer/notes.md",
+                "skills/reviewer/notes.md",
+            ),
+            # A tree URL never names a file, so nothing is trimmed from it.
+            ("https://github.com/acme/widgets/tree/main/skills/SKILL.md", "skills/SKILL.md"),
+        ],
+    )
+    def test_a_blob_url_to_an_instruction_file_addresses_its_directory(self, raw, path):
+        spec = gh.parse_repo_spec(raw)
+        assert spec is not None
+        assert (spec.ref, spec.path) == ("main", path)
 
     def test_tree_url_combined_with_at_ref_is_refused(self):
         # Two refs in one address have no defensible resolution order, so it is
@@ -341,7 +407,8 @@ class TestProviderShape:
         assert p.api_base == "https://api.github.com"
         # Always available: unauthenticated, so nothing can be unconfigured. The
         # discovery policy gate in _build_registry is what disables the provider,
-        # and test_a_refused_policy_keeps_the_provider_unregistered covers that.
+        # and test_skill_discovery_seam.py's
+        # test_a_refused_policy_keeps_the_github_provider_unregistered covers that.
         assert p.is_available()
 
 
@@ -386,6 +453,23 @@ class TestSearch:
             f"acme/widgets@{_COMMIT}:skills/releaser",
             f"acme/widgets@{_COMMIT}:skills/reviewer",
         ]
+
+    @pytest.mark.asyncio
+    async def test_skills_the_path_rules_refuse_do_not_use_up_the_limit(self):
+        # Directories sort before "skills/" when they start with "." -- the
+        # ".claude/skills" and ".kiro/skills" layouts -- and the path rules refuse
+        # every one of them. They are dropped either way; they must not also take
+        # the result slots, or a repository with enough of them lists nothing.
+        refused = [(f".claude/skills/s{i}/SKILL.md", 10) for i in range(3)]
+        fake = _Fake(
+            json_routes={"/git/trees/": _tree(*refused, ("skills/reviewer/SKILL.md", 10))},
+            text_routes={"/commits/": _COMMIT, "/SKILL.md": _SKILL_MD},
+        )
+        with fake.install():
+            results = await gh.GitHubRepoProvider().search("acme/widgets", limit=2)
+        assert [r.id for r in results] == [f"acme/widgets@{_COMMIT}:skills/reviewer"]
+        # A refused directory is not fetched either: its row was never going to exist.
+        assert not any("/.claude/" in u for u in fake.text_urls)
 
     @pytest.mark.asyncio
     async def test_row_carries_frontmatter_and_pinned_urls(self):
@@ -435,6 +519,47 @@ class TestSearch:
         assert row.description == ""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(_SKILL_MD.encode(), id="no-bom"),
+            pytest.param(b"\xef\xbb\xbf" + _SKILL_MD.encode(), id="bom"),
+            pytest.param(b"\xef\xbb\xbf" + _SKILL_MD.replace("\n", "\r\n").encode(), id="bom-crlf"),
+            pytest.param(
+                b"\xef\xbb\xbf" + _SKILL_MD.replace("Body text.", "Body \ufefftext.").encode(),
+                id="bom-and-mark-in-body",
+            ),
+        ],
+    )
+    async def test_a_byte_order_mark_does_not_hide_the_frontmatter(self, body):
+        # A Windows "UTF-8 with BOM" save is valid UTF-8 whose leading U+FEFF is
+        # not content; the installed skill's loader strips it, so the row must too.
+        fake = _Fake(
+            json_routes={"/git/trees/": _tree(("skills/review-helper/SKILL.md", len(body)))},
+            text_routes={"/commits/": _COMMIT, "/SKILL.md": body},
+        )
+        with fake.install():
+            (row,) = await gh.GitHubRepoProvider().search("acme/widgets")
+        assert (row.name, row.description) == ("reviewer", "Reviews a diff for missing tests.")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(b"\xef\xbb\xbf# Reviewer\n\nNo frontmatter.\n", id="bom-no-frontmatter"),
+            pytest.param(b"\xff\xfe-\x00-\x00-\x00", id="not-utf-8"),
+        ],
+    )
+    async def test_a_skill_md_without_readable_frontmatter_keeps_its_folder_name(self, body):
+        fake = _Fake(
+            json_routes={"/git/trees/": _tree(("skills/review-helper/SKILL.md", len(body)))},
+            text_routes={"/commits/": _COMMIT, "/SKILL.md": body},
+        )
+        with fake.install():
+            (row,) = await gh.GitHubRepoProvider().search("acme/widgets")
+        assert (row.name, row.description) == ("review-helper", "")
+
+    @pytest.mark.asyncio
     async def test_root_skill_falls_back_to_repo_name(self):
         fake = _Fake(
             json_routes={"/git/trees/": _tree(("SKILL.md", 10))},
@@ -469,7 +594,8 @@ class TestSearch:
     async def test_unresolvable_ref_yields_nothing(self):
         fake = _Fake(json_routes={}, text_routes={})  # /commits/ returns None
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().search("acme/widgets@nope"), "unavailable")
+            msg = await _raises(gh.GitHubRepoProvider().search("acme/widgets@nope"), "unavailable")
+        assert msg == "GitHub gave no usable commit for acme/widgets@nope."
 
     @pytest.mark.asyncio
     async def test_non_sha_commit_response_is_refused(self):
@@ -481,7 +607,9 @@ class TestSearch:
                 text_routes={"/commits/": bogus},
             )
             with fake.install():
-                await _raises(gh.GitHubRepoProvider().search("acme/widgets"), "unavailable")
+                msg = await _raises(gh.GitHubRepoProvider().search("acme/widgets"), "unavailable")
+            assert msg == "GitHub gave no usable commit for acme/widgets.", bogus
+            assert fake.json_urls == [], bogus
 
     @pytest.mark.asyncio
     async def test_a_ref_named_like_a_commit_is_refused(self):
@@ -495,10 +623,15 @@ class TestSearch:
             text_routes={"/commits/": other, "/SKILL.md": _SKILL_MD},
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().search(f"acme/widgets@{_COMMIT}"), "refused")
-            await _raises(
+            searched = await _raises(
+                gh.GitHubRepoProvider().search(f"acme/widgets@{_COMMIT}"), "refused"
+            )
+            fetched = await _raises(
                 gh.GitHubRepoProvider().fetch_skill_bundle(f"acme/widgets@{_COMMIT}"), "refused"
             )
+        for msg in (searched, fetched):
+            assert "GitHub resolved it to a different one" in msg
+        assert fake.json_urls == []
 
     @pytest.mark.asyncio
     async def test_a_branch_ref_still_resolves_to_whatever_it_points_at(self):
@@ -539,7 +672,9 @@ class TestSearch:
             text_routes={"/commits/": _COMMIT},
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().search("acme/widgets"), "refused")
+            msg = await _raises(gh.GitHubRepoProvider().search("acme/widgets"), "refused")
+        assert "listed only part of acme/widgets" in msg
+        assert [u for u in fake.text_urls if "SKILL.md" in u] == []
 
     @pytest.mark.asyncio
     async def test_malformed_tree_payload_yields_nothing(self):
@@ -549,7 +684,8 @@ class TestSearch:
                 text_routes={"/commits/": _COMMIT},
             )
             with fake.install():
-                await _raises(gh.GitHubRepoProvider().search("acme/widgets"), "unavailable")
+                msg = await _raises(gh.GitHubRepoProvider().search("acme/widgets"), "unavailable")
+            assert msg == "GitHub gave no usable file list for acme/widgets.", payload
 
     @pytest.mark.asyncio
     async def test_an_unwritable_tree_path_refuses_before_any_fetch(self):
@@ -615,6 +751,20 @@ class TestSearch:
         assert any(f"{_COMMIT}:skills/reviewer" in u for u in fake.json_urls)
 
     @pytest.mark.asyncio
+    async def test_pasted_skill_md_blob_url_finds_its_skill(self):
+        # "Copy link" on skills/reviewer/SKILL.md gives a blob URL. It names the
+        # reviewer skill, so search lists that directory rather than asking GitHub
+        # for a tree rooted at a file, which answers 404/422 ("no directory").
+        fake = _one_skill_repo()
+        with fake.install():
+            (row,) = await gh.GitHubRepoProvider().search(
+                "https://github.com/acme/widgets/blob/main/skills/reviewer/SKILL.md"
+            )
+        assert row.id == f"acme/widgets@{_COMMIT}:skills/reviewer"
+        assert any(u.endswith(f"{_COMMIT}:skills/reviewer?recursive=1") for u in fake.json_urls)
+        assert not any("SKILL.md?recursive" in u for u in fake.json_urls)
+
+    @pytest.mark.asyncio
     async def test_blobs_are_fetched_from_the_raw_host_pinned_to_the_commit(self):
         fake = _one_skill_repo()
         with fake.install():
@@ -668,9 +818,10 @@ class TestFetchBundle:
 
     @pytest.mark.asyncio
     async def test_repo_copy_of_the_pin_filename_refuses_the_bundle(self):
-        # Our pin is appended AFTER the collision check, so the check has to
-        # RESERVE the name. Dropping the repository's file instead would be one
-        # more silent omission; overwriting it would be worse.
+        # Our pin is appended AFTER the collision check, so the repository's own
+        # copy has to refuse the bundle: the path allowlist admits no leading dot.
+        # Dropping the repository's file instead would be one more silent
+        # omission; overwriting it would be worse.
         fake = _Fake(
             json_routes={"/git/trees/": _tree(("SKILL.md", 10), (gh.PIN_FILENAME, 10))},
             text_routes={
@@ -680,7 +831,11 @@ class TestFetchBundle:
             },
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert f"{gh.PIN_FILENAME!r} cannot be imported" in msg
+        assert not any(gh.PIN_FILENAME in u for u in fake.text_urls)
 
     @pytest.mark.asyncio
     async def test_a_case_variant_of_the_pin_filename_also_refuses(self):
@@ -718,7 +873,11 @@ class TestFetchBundle:
             },
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert "'rules/tests.md\\n' cannot be imported" in msg
+        assert not any("rules/tests.md" in u for u in fake.text_urls)
 
     @pytest.mark.asyncio
     async def test_nested_skill_files_are_excluded(self):
@@ -816,7 +975,10 @@ class TestFetchBundle:
             },
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert msg.endswith(f"its files total over {gh._BUNDLE_MB} MB.")
 
     @pytest.mark.asyncio
     async def test_file_count_ceiling_refuses_the_bundle(self):
@@ -828,7 +990,12 @@ class TestFetchBundle:
             text_routes={"/commits/": _COMMIT, ".md": "body"},
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        held = gh._MAX_BUNDLE_FILES + 21
+        assert f"it holds {held} files, over the {gh._MAX_BUNDLE_FILES} ceiling" in msg
+        assert [u for u in fake.text_urls if "/commits/" not in u] == []
 
     @pytest.mark.asyncio
     async def test_a_bundle_at_the_file_ceiling_is_accepted(self):
@@ -857,7 +1024,10 @@ class TestFetchBundle:
             },
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert msg.endswith("'logo.png' is not UTF-8 text.")
 
     @pytest.mark.asyncio
     async def test_a_failed_fetch_refuses_the_bundle(self):
@@ -869,7 +1039,10 @@ class TestFetchBundle:
             text_routes={"/commits/": _COMMIT, "/SKILL.md": _SKILL_MD},
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert msg.endswith("'rules/a.md' could not be fetched.")
 
     @pytest.mark.asyncio
     async def test_case_colliding_paths_refuse_the_bundle(self):
@@ -887,7 +1060,11 @@ class TestFetchBundle:
             },
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert "name one file where case is ignored" in msg
+        assert not any(u.endswith(("/Rules.md", "/rules.md")) for u in fake.text_urls)
 
     @pytest.mark.asyncio
     async def test_an_empty_instruction_file_refuses_the_bundle(self):
@@ -898,7 +1075,10 @@ class TestFetchBundle:
             text_routes={"/commits/": _COMMIT, "/SKILL.md": ""},
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert msg.endswith("its SKILL.md is empty.")
 
     @pytest.mark.asyncio
     async def test_bundle_without_an_instruction_file_is_refused(self):
@@ -909,7 +1089,10 @@ class TestFetchBundle:
             text_routes={"/commits/": _COMMIT},
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert msg.endswith("'SKILL.md' could not be fetched.")
 
     @pytest.mark.asyncio
     async def test_bad_address_is_refused_before_any_request(self):
@@ -1029,14 +1212,22 @@ class TestNetworkGuards:
         # A provider that reached the shared fetch with the WRONG allowlist would
         # look identical in every behavioural test above, so pin the wiring.
         with patch.object(gh._http, "sync_fetch_json", return_value={"ok": 1}) as m:
-            gh._sync_fetch_json("https://api.github.com/x")
+            assert gh._sync_fetch_json("https://api.github.com/x") == {"ok": 1}
         assert m.call_args.kwargs["allowed_hosts"] is gh._ALLOWED_HOSTS
         assert m.call_args.kwargs["internal_check"] is gh._is_internal_url
 
         with patch.object(gh._http, "sync_fetch_text", return_value="x") as m:
-            gh._sync_fetch_text("https://raw.githubusercontent.com/x", "text/plain")
+            assert gh._sync_fetch_text("https://raw.githubusercontent.com/x", "text/plain") == "x"
         assert m.call_args.kwargs["allowed_hosts"] is gh._ALLOWED_HOSTS
         assert m.call_args.kwargs["internal_check"] is gh._is_internal_url
+
+        # Unpatched, each seam refuses an internal address itself, before the
+        # opener (which this module's fixture turns into an AssertionError).
+        with patch.object(gh, "_audit_ssrf_blocked"):
+            for seam in (gh._sync_fetch_json, gh._sync_fetch_text, gh._sync_fetch_bytes):
+                with pytest.raises(gh._http.FetchError) as caught:
+                    seam("http://169.254.169.254/latest/meta-data/")
+                assert caught.value.reason == "blocked", seam.__name__
 
     def test_commit_resolution_asks_for_the_sha_media_type(self):
         # The commit OBJECT carries the commit's whole file list, which for a
@@ -1177,9 +1368,20 @@ class TestMaterialisation:
 
     @pytest.mark.parametrize(
         "path",
-        ["CON.md", "con", "PRN.txt", "aux", "NUL", "com1.md", "lpt9.md", "rules/con.md"],
+        [
+            *named_cases(
+                "test_reserved_device_names_are_refused_at_every_level",
+                "path",
+                ["CON.md", "con", "PRN.txt", "aux", "NUL", "com1.md", "lpt9.md", "rules/con.md"],
+            ),
+            *named_cases(
+                "test_a_reserved_stem_with_several_extensions_is_still_reserved",
+                "path",
+                ["con.d.md", "rules/nul.tar.gz"],
+            ),
+        ],
     )
-    def test_reserved_device_names_are_refused_at_every_level(self, path):
+    def test_a_reserved_device_name_is_refused(self, path):
         # Windows reserves these with ANY extension and in every directory, so the
         # write raises -- after the old skill has already been removed.
         assert gh._path_problem(path)
@@ -1191,12 +1393,6 @@ class TestMaterialisation:
         # The reservation is on the whole stem, not on a prefix: refusing
         # ``console.md`` would make an ordinary repository unimportable for nothing.
         assert gh._path_problem(path) == ""
-
-    @pytest.mark.parametrize("path", ["con.d.md", "rules/nul.tar.gz"])
-    def test_a_reserved_stem_with_several_extensions_is_still_reserved(self, path):
-        # Windows reads the device name as the component before the FIRST dot, so
-        # ``con.d.md`` is ``CON`` carrying an extension, not a name called "con.d".
-        assert gh._path_problem(path)
 
     def test_a_name_used_as_both_file_and_directory_is_refused(self):
         # Legal in one git tree, impossible on a case-insensitive filesystem: the
@@ -1234,7 +1430,10 @@ class TestMaterialisation:
             text_routes={"/commits/": _COMMIT, "/SKILL.md": _SKILL_MD},
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert "need 'rules' to be both a file and a directory" in msg
 
     @pytest.mark.asyncio
     async def test_a_reserved_name_refuses_the_bundle(self):
@@ -1243,7 +1442,10 @@ class TestMaterialisation:
             text_routes={"/commits/": _COMMIT, "/SKILL.md": _SKILL_MD},
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert "'CON.md' uses the reserved device name 'con'" in msg
 
 
 class TestInstructionFileMustBeUsable:
@@ -1259,7 +1461,10 @@ class TestInstructionFileMustBeUsable:
             text_routes={"/commits/": _COMMIT, "/SKILL.md": "", "/AGENTS.md": _SKILL_MD},
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert msg.endswith("its SKILL.md is empty.")
 
     @pytest.mark.asyncio
     async def test_a_whitespace_only_skill_md_is_refused(self):
@@ -1268,7 +1473,10 @@ class TestInstructionFileMustBeUsable:
             text_routes={"/commits/": _COMMIT, "/SKILL.md": "  \n\t "},
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert msg.endswith("its SKILL.md is empty.")
 
     @pytest.mark.asyncio
     async def test_an_empty_agents_md_alone_is_refused(self):
@@ -1277,7 +1485,10 @@ class TestInstructionFileMustBeUsable:
             text_routes={"/commits/": _COMMIT, "/AGENTS.md": ""},
         )
         with fake.install():
-            await _raises(gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused")
+            msg = await _raises(
+                gh.GitHubRepoProvider().fetch_skill_bundle("acme/widgets"), "refused"
+            )
+        assert msg.endswith("it has no usable instruction file.")
 
     @pytest.mark.asyncio
     async def test_a_good_agents_md_alone_still_imports(self):

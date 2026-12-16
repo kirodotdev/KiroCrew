@@ -1,6 +1,7 @@
 """How a pooled backend process is spawned, probed for liveness and torn down.
 
 These tests pin ``spawn_backend`` with the subprocess seam faked: the spawn env markers and pipes,
+the PATHEXT match a Windows extension-less path starts,
 the start id read before any await, no stderr drain without a stderr pipe, and a child killed when
 its pipes are missing. The contained temp dir it injects puts ``TMPDIR``, ``TMP`` and ``TEMP`` under
 the managed root and overrides ambient keys; an unsealed declaration is honored and a partial one
@@ -32,6 +33,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import shutil
 import sys
 import threading
 import time
@@ -57,6 +60,7 @@ from kiro_crew.mcp_gateway.backend import (
     send_initialize,
     spawn_backend,
 )
+from kiro_crew.testing.wait import await_until
 
 # --- Cancellation / recycle / shutdown -------------------------------------
 
@@ -153,6 +157,8 @@ class TestRecycleIfIdle:
         backend = _make_backend()
         assert await backend.recycle_if_idle() is False
         assert backend.dead_reason is None
+        # No signal was sent, so a later death of its own is still named.
+        assert backend._gateway_ending is False
 
     @pytest.mark.asyncio
     async def test_tree_kill_failure_falls_back_to_pid_kill(
@@ -232,22 +238,28 @@ class TestRecycleIfIdle:
         assert "kill failed" not in (backend.dead_reason or "")
 
 
+async def _parked_until_cancelled() -> None:
+    """A pump that never ends on its own; the code under test or the test cancels it."""
+    await asyncio.Event().wait()
+
+
 class TestBackgroundTasksAndShutdown:
     @pytest.mark.asyncio
     async def test_cancel_background_tasks_clears_both_pumps(self) -> None:
         backend = _make_backend()
-        # flake-ok: pre-existing never-ending stand-in task the code under test cancels, moved verbatim
-        backend._stdout_task = asyncio.create_task(asyncio.sleep(3600))
-        # flake-ok: pre-existing never-ending stand-in task the code under test cancels, moved verbatim
-        backend._stderr_task = asyncio.create_task(asyncio.sleep(3600))
+        backend._stdout_task = asyncio.create_task(_parked_until_cancelled())
+        backend._stderr_task = asyncio.create_task(_parked_until_cancelled())
         await backend._cancel_background_tasks()
         assert backend._stdout_task is None and backend._stderr_task is None
 
     @pytest.mark.asyncio
-    async def test_shutdown_of_exited_process_is_a_fast_noop(self) -> None:
+    async def test_shutdown_of_exited_process_closes_nothing_and_records_its_exit(self) -> None:
         backend = _make_backend(returncode=0)
         await backend.shutdown()
         cast(Any, backend.stdin).close.assert_not_called()
+        # Nothing saw the process go before this, so the early return records
+        # its own exit, never a shutdown reason.
+        assert backend.dead_reason == "exit rc=0"
 
     @pytest.mark.asyncio
     async def test_graceful_shutdown_closes_stdin_and_records_reason(self) -> None:
@@ -279,8 +291,9 @@ class TestBackgroundTasksAndShutdown:
         backend = _make_backend()
         # timeout=0 makes the first wait_for fail synchronously.
         await backend.shutdown(timeout=0)
-        tree_kill.assert_awaited_once()
+        tree_kill.assert_awaited_once_with(backend.process.pid, backend_mod.platform_compat.SIGKILL)
         cast(Any, backend.process).kill.assert_not_called()
+        assert backend.dead_reason == "shutdown rc=None"
 
     @pytest.mark.asyncio
     async def test_tree_kill_failure_falls_back_to_process_kill(
@@ -294,6 +307,7 @@ class TestBackgroundTasksAndShutdown:
         backend = _make_backend()
         await backend.shutdown(timeout=0)
         cast(Any, backend.process).kill.assert_called_once()
+        assert backend.dead_reason == "shutdown rc=None"
 
     @pytest.mark.asyncio
     async def test_process_kill_of_vanished_pid_is_tolerated(
@@ -448,8 +462,50 @@ class TestSpawnBackend:
         assert backend.pid == 5150
         assert backend._last_ping_response_mono > 0
         assert backend._stderr_task is not None
-        # flake-ok: pre-existing await of the stderr drain, which ends at the fake pipe's EOF, moved verbatim
-        await backend._stderr_task
+        await await_until(backend._stderr_task, what="stderr drain ends at the fake pipe EOF")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("beside", "managed"),
+        [(True, False), (False, False), (True, True)],
+        ids=["exe-beside", "no-match", "managed-control-plane"],
+    )
+    async def test_windows_starts_the_pathext_match_of_an_extensionless_path(
+        self,
+        fake_spawn: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        beside: bool,
+        managed: bool,
+    ) -> None:
+        """CreateProcess adds no extension to a path, so a POSIX launcher ``srv``
+        with ``srv.exe`` beside it would fail with WinError 193: the spawn starts
+        the PATHEXT match, as cmd.exe does, and the path as given when none exists.
+        A managed control plane starts the binary the daemon attested, as given."""
+        fake_spawn["with_stderr"] = False
+        (tmp_path / "srv").write_text("#!/bin/sh\n")
+        if beside:
+            (tmp_path / "srv.exe").write_bytes(b"MZ")
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+
+        def _windows_which(cmd: str, mode: int = os.F_OK | os.X_OK, path: Any = None) -> Any:
+            # Windows' answer for a path: the PATHEXT match, extension spelled as PATHEXT has it.
+            return cmd + ".EXE" if os.path.isfile(cmd + ".exe") else None
+
+        monkeypatch.setattr(shutil, "which", _windows_which)
+        command = str(tmp_path / "srv")
+        await spawn_backend(
+            _pool_key(),
+            command,
+            ["--stdio"],
+            {},
+            "/nonexistent-work-dir",
+            managed_control_plane=managed,
+        )
+        started = str(tmp_path / "srv.exe") if beside and not managed else command
+        assert fake_spawn["program"] == started
+        assert fake_spawn["args"] == ["--stdio"]
+        assert fake_spawn["kwargs"]["env"][backend_mod.POOLED_RESPAWN_COMMAND_ENV] == command
 
     @pytest.mark.asyncio
     async def test_spawn_captures_the_start_id_before_any_await(
@@ -468,8 +524,33 @@ class TestSpawnBackend:
         assert backend.start_id == "spawn-5150"
         assert seen == [5150]
         if backend._stderr_task is not None:
-            # flake-ok: pre-existing await of the stderr drain, which ends at the fake pipe's EOF, moved verbatim
-            await backend._stderr_task
+            await await_until(backend._stderr_task, what="stderr drain ends at the fake pipe EOF")
+
+    @pytest.mark.asyncio
+    async def test_posix_spawn_arms_the_cold_start_floor(
+        self, fake_spawn: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The floor reaches the Backend the daemon spawns, not just the helper:
+        a POSIX spawn on the shipped 10s default arms a 30s first-handshake
+        deadline, and an explicit larger value is kept."""
+        fake_spawn["with_stderr"] = False
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", False)
+        backend = await spawn_backend(
+            _pool_key(),
+            "cmd",
+            [],
+            {},
+            "/nonexistent-work-dir",
+            initialize_timeout_secs=backend_mod._DEFAULT_INITIALIZE_TIMEOUT_SECS,
+        )
+        assert (
+            backend.initialize_timeout_secs == backend_mod._INITIALIZE_TIMEOUT_COLD_START_FLOOR_SECS
+        )
+        higher = backend_mod._INITIALIZE_TIMEOUT_COLD_START_FLOOR_SECS + 15.0
+        backend = await spawn_backend(
+            _pool_key(), "cmd", [], {}, "/nonexistent-work-dir", initialize_timeout_secs=higher
+        )
+        assert backend.initialize_timeout_secs == higher
 
     @pytest.mark.asyncio
     async def test_no_stderr_pipe_means_no_drain_task(self, fake_spawn: dict[str, Any]) -> None:
@@ -525,16 +606,17 @@ class TestSendInitialize:
     @pytest.mark.asyncio
     async def test_refuses_to_race_a_running_stdout_pump(self) -> None:
         backend = _make_backend()
-        # flake-ok: pre-existing never-ending stand-in pump task that the test's finally cancels, moved verbatim
-        task = asyncio.create_task(asyncio.sleep(3600))
+        task = asyncio.create_task(_parked_until_cancelled())
         backend._stdout_task = task
         try:
             with pytest.raises(RuntimeError, match="must run before the stdout pump"):
                 await send_initialize(backend)
         finally:
             task.cancel()
-            # flake-ok: pre-existing await of the stand-in task the finally just cancelled, moved verbatim
-            await asyncio.gather(task, return_exceptions=True)
+            await await_until(
+                asyncio.gather(task, return_exceptions=True),
+                what="stand-in pump task after the cancel",
+            )
 
     @pytest.mark.asyncio
     async def test_error_response_raises_value_error(self) -> None:
@@ -580,7 +662,7 @@ class TestBackendTmpContainment:
         await spawn_backend(_pool_key(), "/usr/bin/example-mcp", [], {}, "/nonexistent-work-dir")
 
         env = fake_spawn["kwargs"]["env"]
-        root = home / "run" / "mcp-tmp"
+        root = home / "run" / "t"
         for key in ("TMPDIR", "TMP", "TEMP"):
             assert Path(env[key]).parent == root, key
         assert env["TMPDIR"] == env["TMP"] == env["TEMP"]
@@ -614,9 +696,7 @@ class TestBackendTmpContainment:
         env = fake_spawn["kwargs"]["env"]
         assert env["TMPDIR"] == "/mnt/bigdisk/tmp"
         assert "tmpdir" not in env
-        assert not (home / "run" / "mcp-tmp").exists() or not any(
-            (home / "run" / "mcp-tmp").iterdir()
-        )
+        assert not (home / "run" / "t").exists() or not any((home / "run" / "t").iterdir())
 
     @pytest.mark.asyncio
     async def test_sealed_declaration_uses_managed_temp_and_warns(
@@ -650,7 +730,7 @@ class TestBackendTmpContainment:
 
         env = fake_spawn["kwargs"]["env"]
         managed = Path(env["TMPDIR"])
-        assert managed.parent == home / "run" / "mcp-tmp"
+        assert managed.parent == home / "run" / "t"
         assert env["TMP"] == env["TEMP"] == str(managed)
         assert declared not in env.values()
         assert classifier_threads and all(thread != loop_thread for thread in classifier_threads)
@@ -687,7 +767,7 @@ class TestBackendTmpContainment:
 
         env = fake_spawn["kwargs"]["env"]
         managed = Path(env["TMPDIR"])
-        assert managed.parent == home / "run" / "mcp-tmp"
+        assert managed.parent == home / "run" / "t"
         assert declared not in env.values()
 
     @pytest.mark.asyncio
@@ -751,7 +831,7 @@ class TestBackendTmpContainment:
 
         env = fake_spawn["kwargs"]["env"]
         managed = Path(env["TMPDIR"])
-        assert managed.parent == home / "run" / "mcp-tmp"
+        assert managed.parent == home / "run" / "t"
         assert declared not in env.values()
         warning = next(
             record.getMessage()
@@ -822,18 +902,16 @@ class TestBackendTmpContainment:
         env = fake_spawn["kwargs"]["env"]
         assert "TMPDIR" not in env
         assert env["TMP"] == "/mnt/bigdisk/tmp"
-        assert not (home / "run" / "mcp-tmp").exists() or not any(
-            (home / "run" / "mcp-tmp").iterdir()
-        )
+        assert not (home / "run" / "t").exists() or not any((home / "run" / "t").iterdir())
 
     @pytest.mark.asyncio
     async def test_ambient_temp_does_not_suppress_containment(
         self, fake_spawn, monkeypatch, tmp_path
     ) -> None:
-        # Regression: the resolver folds the daemon's own inherited environ
-        # into the spawn env, and macOS always exports TMPDIR (Windows: TMP /
-        # TEMP). An env-membership gate read that ambient value as an operator
-        # declaration and disabled containment on those platforms entirely.
+        # The resolver folds the daemon's own inherited environ into the spawn
+        # env, and macOS always exports TMPDIR (Windows: TMP / TEMP). An
+        # env-membership gate would read that ambient value as an operator
+        # declaration and disable containment on those platforms entirely.
         # Ambient keys must be OVERRIDDEN by the managed triple.
         from pathlib import Path
 
@@ -853,7 +931,7 @@ class TestBackendTmpContainment:
         )
 
         env = fake_spawn["kwargs"]["env"]
-        root = home / "run" / "mcp-tmp"
+        root = home / "run" / "t"
         for key in ("TMPDIR", "TMP", "TEMP"):
             assert Path(env[key]).parent == root, key
         assert Path(env["TMPDIR"]).is_dir()
@@ -899,7 +977,7 @@ class TestBackendTmpContainment:
                 _pool_key(), "/usr/bin/example-mcp", [], {}, "/nonexistent-work-dir"
             )
 
-        root = home / "run" / "mcp-tmp"
+        root = home / "run" / "t"
         assert not root.exists() or list(root.iterdir()) == []
 
     @pytest.mark.asyncio

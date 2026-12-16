@@ -48,7 +48,11 @@ Lifecycle::
   selection scope), never which entity anyone picked.
 * One tab owns an active guide, on a lease renewed by heartbeat. A lapsed lease
   returns the guide to ``offered``; another tab takes it over only by an explicit
-  claim (``take_over`` is an explicit human action in the UI).
+  claim (``take_over`` is an explicit human action in the UI). A claim at the
+  revision the lapse moved the guide on from still lands, and a lapse or claim
+  keeps a missing step's reason.
+* The person's Cancel (``cancelled_by_user``) always succeeds, from any tab and
+  at any revision; on a guide that already ended it answers it as it stands.
 * A ``ui`` step advances on the owning tab's report. A ``commit`` step advances
   ONLY through :meth:`GuideStore.begin_commit` / :meth:`GuideStore.finish_commit`,
   called by the real owner-only mutation route after IT succeeded, with the
@@ -76,6 +80,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from kiro_crew import guide_catalog as catalog
+from kiro_crew.dashboard.guide_tab import clean_socket_tab
 
 GUIDE_TTL_SECONDS = 30 * 60
 TAB_LEASE_SECONDS = 45
@@ -118,7 +123,7 @@ TAB_REFUSE_REASONS = frozenset({REASON_BUILD_MISMATCH})
 #: ``target_missing`` because a runtime predicate the step's control needs
 #: (``UI_RUNTIME_PREDICATES``) is unmet, so the control cannot be drawn.
 REASON_PREDICATE_UNMET = "predicate_unmet"
-#: ``target_missing`` on a ``gate`` step: the gate (developer mode, a preview
+#: ``target_missing`` on a ``gate`` step: the gate (the terminal, a preview
 #: flag) is off. The guide carries ``blocker: {kind, gate, setting_id}`` so the
 #: agent can propose turning it on; the guide resumes once it is on.
 REASON_GATE_OFF = "gate_off"
@@ -136,6 +141,9 @@ _MISSING_DETAILS = {
     "selection_empty": REASON_NEEDS_SELECTION,
     "not_found": REASON_NOT_FOUND,
 }
+#: Every reason a ``target_missing`` report can leave on a guide. A claim or a
+#: lease lapse keeps it: it describes the step, not who owns the guide.
+_MISSING_REASONS = frozenset({"target_missing", *_MISSING_DETAILS.values()})
 #: Which step kind each blocker reason may be reported on.
 _DETAIL_STEP_KIND = {
     "gate_off": catalog.STEP_KIND_GATE,
@@ -149,7 +157,12 @@ TAB_CANCEL_REASONS = frozenset({REASON_CANCELLED_BY_USER, REASON_SAVED_WITHOUT_G
 #: A newer offer in the same conversation replaced this unfinished guide.
 REASON_SUPERSEDED = "superseded"
 
-_TAB_ID_MAX = 128
+#: Slot prefix of a guide a person opened from a guide link (``open_for_tab``).
+#: Such a guide belongs to one tab, not to a conversation: no chat shows it, a
+#: closed conversation does not retire it, and once its tab goes quiet it ends
+#: instead of waiting to be claimed again.
+LINK_SLOT_PREFIX = "guide-link:"
+
 _GUIDE_ID_MAX = 64
 
 
@@ -184,6 +197,13 @@ class _Guide:
     dismissed: bool = False
     intro: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
+    #: The revision a lease lapse moved the guide on from, while nothing else
+    #: has moved it since; ``None`` otherwise. A claim made at it is answered as
+    #: one made at the current revision (see :meth:`GuideStore.claim`).
+    lapsed_from_revision: int | None = None
+    #: A tab claimed it: the person pressed Start. Kept when a lease lapse moves
+    #: the guide back to ``offered``, so a background offer still cannot replace it.
+    started: bool = False
 
     def current_step_meta(self) -> dict[str, Any] | None:
         """The current ``ui.show`` step's ``select`` / ``gate`` entry, if it has one."""
@@ -237,11 +257,12 @@ class _Guide:
 
 
 def _clean_tab(tab_id: object) -> str:
-    if not isinstance(tab_id, str) or not tab_id or len(tab_id) > _TAB_ID_MAX:
-        raise GuideError(400, "invalid_tab_id", "tab_id is required")
-    if any(ord(ch) < 0x21 or ch == "\x7f" for ch in tab_id):
-        raise GuideError(400, "invalid_tab_id", "tab_id has invalid characters")
-    return tab_id
+    tab = clean_socket_tab(tab_id)
+    if not tab:
+        raise GuideError(
+            400, "invalid_tab_id", "tab_id is required, at most 128 printable characters"
+        )
+    return tab
 
 
 def _clean_revision(revision: object) -> int:
@@ -269,6 +290,7 @@ class GuideStore:
 
     def _touch(self, g: _Guide, *, reason: str | None = None) -> None:
         g.revision += 1
+        g.lapsed_from_revision = None
         if reason is not None:
             g.reason = reason
 
@@ -300,13 +322,32 @@ class GuideStore:
             # after a reload) can claim; the revision bump makes the lapsed tab's
             # next write stale. An in-flight commit stays associated: the save it
             # belongs to was submitted under a valid lease.
+            # A missing step keeps WHY it is missing (several controls carry the
+            # name, a gate is off): the tab that takes it over draws that, not a
+            # bare "stopped". Nothing about the step moved, only who owns it.
+            if g.slot_key.startswith(LINK_SLOT_PREFIX):
+                # A link's guide has no offer card to be started from again, and
+                # a reloaded tab is a new tab: it ends here.
+                self._finish(g, STATUS_CANCELLED, "lease_lapsed")
+                return True
             g.owner_tab = None
             g.lease_expires_at = None
             if g.status == STATUS_ACTIVE:
                 g.status = STATUS_OFFERED
-            self._touch(g, reason="lease_lapsed")
+            before = g.revision
+            self._touch(g, reason=self._kept_missing_reason(g, "lease_lapsed"))
+            # The lapse is the gateway's own move, made in the same request as
+            # the write that found it (routes sweep before they act), so no tab
+            # could have read it yet: a claim at the revision before it is not
+            # stale. Any later move clears this (:meth:`_touch`).
+            g.lapsed_from_revision = before
             return True
         return False
+
+    @staticmethod
+    def _started(g: _Guide) -> bool:
+        """The person pressed Start on *g* (it may since have lapsed back to an offer)."""
+        return g.started or g.status != STATUS_OFFERED
 
     def sweep(self) -> list[dict[str, Any]]:
         """Refresh every guide and prune old terminal ones. Returns changed guides."""
@@ -343,7 +384,14 @@ class GuideStore:
     # ── agent side (caller already verified; slot derived from its session) ──
 
     def start_superseding(
-        self, *, slot_key: str, session_key: str, actions: object, intro: object = None
+        self,
+        *,
+        slot_key: str,
+        session_key: str,
+        actions: object,
+        intro: object = None,
+        app_targets: Callable[[str], dict[str, dict[str, str]] | None] | None = None,
+        replace_started: bool = True,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Offer a new guide in *slot_key*, replacing its unfinished one.
 
@@ -353,7 +401,12 @@ class GuideStore:
         alone), so the agent never checks or cancels first; the caller
         broadcasts the superseded ones. A guide whose save is in flight is the
         one exception: the human is mid save, and that is refused as
-        ``guide_saving``.
+        ``guide_saving``. *app_targets* is what ``app.show`` validates against
+        (:func:`kiro_crew.guide_catalog.validate_actions`). Without
+        *replace_started* (a turn the person did not send) only a guide that is
+        still an offer nobody started is replaced; one the person started, even
+        after its tab's lease lapsed, is refused as ``guide_in_progress``, so a
+        background turn never takes away the guide they are following.
         """
         self.sweep()
         live_here = [
@@ -365,13 +418,19 @@ class GuideStore:
                 "guide_saving",
                 "this session's guide is saving a change; try again once it finishes",
             )
+        if not replace_started and any(self._started(g) for g in live_here):
+            raise GuideError(
+                409,
+                "guide_in_progress",
+                "the user is following a guide in this session; offer a new one after it ends",
+            )
         live_elsewhere = sum(
             1 for g in self._guides.values() if g.status in LIVE_STATUSES and g.slot_key != slot_key
         )
         if live_elsewhere >= MAX_LIVE_GUIDES:
             raise GuideError(429, "too_many_guides", "too many guides are in progress")
         try:
-            records = catalog.validate_actions(actions)
+            records = catalog.validate_actions(actions, app_targets=app_targets)
             intro_text = catalog.validate_intro(intro)
         except catalog.GuideCatalogError as exc:
             raise GuideError(400, exc.code, exc.message) from None
@@ -419,6 +478,28 @@ class GuideStore:
         live = [g for g in mine if g.status in LIVE_STATUSES]
         return (live or mine)[-1].to_public()
 
+    def holds_live_guide(self, slot_key: str) -> bool:
+        """Whether *slot_key* has a guide offer still live, without running the sweep.
+
+        Live is a status in :data:`LIVE_STATUSES` before the guide's expiry, the
+        same test :meth:`_refresh` applies; this read changes nothing.
+        """
+        now = self._clock()
+        return any(
+            g.slot_key == slot_key and g.status in LIVE_STATUSES and now < g.expires_at
+            for g in self._guides.values()
+        )
+
+    def next_lapse_in(self) -> float | None:
+        """Seconds until the first live guide offer expires, else ``None``. Changes nothing."""
+        now = self._clock()
+        ahead = [
+            g.expires_at - now
+            for g in self._guides.values()
+            if g.status in LIVE_STATUSES and now < g.expires_at
+        ]
+        return min(ahead) if ahead else None
+
     def owner_tab_for_slot(self, slot_key: str) -> tuple[str, str] | None:
         """``(guide_id, owner_tab)`` of *slot_key*'s running guide, or ``None``.
 
@@ -435,10 +516,22 @@ class GuideStore:
                 return g.guide_id, g.owner_tab
         return None
 
-    def cancel_by_caller(self, *, slot_key: str, guide_id: object) -> dict[str, Any]:
+    def cancel_by_caller(
+        self, *, slot_key: str, guide_id: object, user_sent: bool = True
+    ) -> dict[str, Any]:
+        """Cancel the caller's own guide.
+
+        Without *user_sent* (a turn the person did not send) a guide they
+        started is refused as ``guide_in_progress``, the same rule
+        :meth:`start_superseding` holds, so cancelling first is no way around it.
+        """
         g = self._owned_by_caller(guide_id, slot_key)
         if g.status in TERMINAL_STATUSES:
             raise GuideError(409, "guide_finished", f"guide is already {g.status}")
+        if not user_sent and self._started(g):
+            raise GuideError(
+                409, "guide_in_progress", "the user is following this guide; leave it to them"
+            )
         self._finish(g, STATUS_CANCELLED, "cancelled_by_agent")
         return g.to_public()
 
@@ -448,6 +541,8 @@ class GuideStore:
         """Retire hints whose originating conversation was closed."""
         retired = []
         for guide in self._guides.values():
+            if guide.slot_key.startswith(LINK_SLOT_PREFIX):
+                continue
             if guide.status in LIVE_STATUSES and not has_slot(guide.slot_key):
                 self._finish(guide, STATUS_CANCELLED, "slot_closed")
                 retired.append(guide.to_public())
@@ -516,6 +611,8 @@ class GuideStore:
             )
         now = self._clock()
         g.status = STATUS_OFFERED
+        # Offered again, not started: the person presses Start anew.
+        g.started = False
         g.action_index = 0
         g.step_index = 0
         # A replay is claimed afresh, by whichever tab (viewport) starts it.
@@ -532,10 +629,26 @@ class GuideStore:
         self._touch(g, reason="")
         return g.to_public()
 
-    def _check_revision(self, g: _Guide, revision: object) -> None:
+    def _check_revision(self, g: _Guide, revision: object, *, lapse_ok: bool = False) -> None:
+        """Refuse a write made at a revision the guide has moved on from.
+
+        *lapse_ok*: the revision the last lease lapse moved the guide on from
+        also passes, while nothing else has moved it (a claim: the lapse only
+        freed the guide, which is what the claim asks for).
+        """
         rev = _clean_revision(revision)
-        if rev != g.revision:
-            raise GuideError(409, "stale_revision", "the guide changed; reload it")
+        if rev == g.revision:
+            return
+        if lapse_ok and g.lapsed_from_revision is not None and rev == g.lapsed_from_revision:
+            return
+        raise GuideError(409, "stale_revision", "the guide changed; reload it")
+
+    @staticmethod
+    def _kept_missing_reason(g: _Guide, otherwise: str) -> str:
+        """*g*'s reason when it says why a missing step is missing, else *otherwise*."""
+        if g.status == STATUS_TARGET_MISSING and g.reason in _MISSING_REASONS:
+            return g.reason
+        return otherwise
 
     def _require_live(self, g: _Guide) -> None:
         if g.status in TERMINAL_STATUSES:
@@ -599,7 +712,10 @@ class GuideStore:
         g = self._get(guide_id)
         tab = _clean_tab(tab_id)
         self._require_live(g)
-        self._check_revision(g, revision)
+        # A reloaded tab takes the guide over at the revision it read; the lease
+        # of the tab it replaces may lapse before the press arrives, which moves
+        # the revision without anything the claim depends on changing.
+        self._check_revision(g, revision, lapse_ok=True)
         if take_over is not True and take_over is not False:
             raise GuideError(400, "invalid_take_over", "take_over must be a boolean")
         if g.owner_tab is not None and g.owner_tab != tab and not take_over:
@@ -609,11 +725,57 @@ class GuideStore:
         for i, update in self._placement_updates(g, placements).items():
             g.actions[i].update(update)
         g.owner_tab = tab
+        g.started = True
         g.lease_expires_at = self._clock() + TAB_LEASE_SECONDS
         if g.status == STATUS_OFFERED:
             g.status = STATUS_ACTIVE
-        self._touch(g, reason="")
+        self._touch(g, reason=self._kept_missing_reason(g, ""))
         return g.to_public()
+
+    def open_for_tab(
+        self, *, tab_id: object, actions: list[dict[str, Any]], placements: object = None
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Open a guide the person asked for from a guide link, already claimed by *tab_id*.
+
+        The caller has checked *actions* against the link rules
+        (:mod:`kiro_crew.guide_link_policy`) and *tab_id* against the caller's own
+        sockets. One press is the whole start: no offer, no Start. The guide this
+        tab was walking, in any conversation, is replaced once the new one is
+        valid and claimed. Returns ``(claimed guide, replaced guides)``.
+        """
+        tab = _clean_tab(tab_id)
+        self.sweep()
+        mine = [
+            g
+            for g in self._guides.values()
+            if g.status in LIVE_STATUSES
+            and (g.owner_tab == tab or g.slot_key == LINK_SLOT_PREFIX + tab)
+        ]
+        if any(g.pending_commit is not None for g in mine):
+            raise GuideError(
+                409,
+                "guide_saving",
+                "this tab's guide is saving a change; try again once it finishes",
+            )
+        guide, superseded = self.start_superseding(
+            slot_key=LINK_SLOT_PREFIX + tab, session_key="", actions=actions
+        )
+        try:
+            claimed = self.claim(
+                guide_id=guide["guide_id"],
+                tab_id=tab,
+                revision=guide["revision"],
+                placements=placements,
+            )
+        except GuideError:
+            self._finish(self._guides[guide["guide_id"]], STATUS_CANCELLED, "claim_refused")
+            raise
+        done = {g["guide_id"] for g in superseded}
+        for old in mine:
+            if old.guide_id not in done and old.status in LIVE_STATUSES:
+                self._finish(old, STATUS_CANCELLED, REASON_SUPERSEDED)
+                superseded.append(old.to_public())
+        return claimed, superseded
 
     def heartbeat(self, *, guide_id: object, tab_id: object, revision: object) -> dict[str, Any]:
         g = self._get(guide_id)
@@ -835,17 +997,30 @@ class GuideStore:
         ``saved_without_guide``: the action's own save went through without the
         guide's association (the tab had not caught up), so the guide has no
         evidence to complete on and ends saying the change was made outside it.
+        It is the owning tab's own automatic close, so it keeps the
+        compare-and-set and the owner check.
+
+        ``cancelled_by_user`` (the default) is the person pressing Cancel, in
+        whichever of their tabs shows the guide, and always succeeds: a guide
+        that already ended is answered as it stands, and neither the revision
+        the tab read nor which tab owns the guide is checked, because a lapsed
+        lease or a reload moves both without the person's intent changing.
         """
         g = self._get(guide_id)
         tab = _clean_tab(tab_id)
-        self._require_live(g)
-        self._check_revision(g, revision)
-        if g.owner_tab is not None:
-            self._require_owner_tab(g, tab)
         if reason is None:
             reason = REASON_CANCELLED_BY_USER
         if not isinstance(reason, str) or reason not in TAB_CANCEL_REASONS:
             raise GuideError(400, "invalid_reason", "unknown cancel reason")
+        if reason == REASON_CANCELLED_BY_USER:
+            _clean_revision(revision)
+            if g.status in TERMINAL_STATUSES:
+                return g.to_public()
+        else:
+            self._require_live(g)
+            self._check_revision(g, revision)
+            if g.owner_tab is not None:
+                self._require_owner_tab(g, tab)
         self._finish(g, STATUS_CANCELLED, str(reason))
         return g.to_public()
 

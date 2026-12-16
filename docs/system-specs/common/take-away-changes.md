@@ -34,15 +34,18 @@ stricter validator): the rule above still applies to those. The shapes name
 today's seams (`extra_hidden_dirs`, `config.agents`); a PR that renames one
 updates the detector in the same commit.
 
-Check it locally before pushing:
+Check it locally before pushing. Read the diff with the flags PR Hygiene passes,
+plus `--no-color`: a plain `git diff` follows your own git config, and with
+`color.ui=always` or an external diff tool set the check finds no take-away shape.
 
 ```bash
-git diff "$(git merge-base origin/main HEAD)" HEAD > /tmp/pr.diff
+git diff --text --no-color --no-textconv --no-ext-diff "$(git merge-base origin/main HEAD)" HEAD > /tmp/pr.diff
 PR_BODY="$(cat pr-body.md)" python3 .github/scripts/take_away_check.py /tmp/pr.diff
 ```
 
-`diff_signals.py --check-body` in the prepare-pr skill runs only
-`pr-description-check.sh`, not this check.
+`diff_signals.py --check-body` in the prepare-pr skill runs its own body checks
+(`pr-description-check.sh`, the sibling-sweep and proof-line checks, and
+others), not this one.
 
 Design Review also runs a TAKE-AWAY CHECK and blocks on a reader it finds broken
 and unlisted; a reader a `Breaking:` line names counts as listed. That lane is
@@ -61,7 +64,7 @@ The reader line it should have carried, with the test that now pins it:
 Reader: src/kiro_crew/cron_script.py:run_script_sandboxed -- app -- test_app_script_cron_sibling_import.py::TestAScriptCronNamingTheBundle
 ```
 
-**#12798, delete.** It pruned sync-generated crewmate `config.agents` rows after
+**#12798, delete.** It pruned sync-generated Bot `config.agents` rows after
 checking only the Crew page. Chat resume, subagent continue/spawn and the prompt
 builder still read those rows. Fixed by #16016 and #16033. Its reader lines:
 

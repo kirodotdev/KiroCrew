@@ -3,8 +3,8 @@ title: Agent self-tagging on the board — governed self-tagging via a protected
 status: partial
 author: jeeshofone
 created: 2026-09-16
-last-audited: 2026-09-24
-audited-at: c079a117d
+last-audited: 2026-11-20
+audited-at: c157748343
 doc-pr: null
 implementation-prs: [7779, 12983]
 tracking-issues: [7774]
@@ -110,8 +110,9 @@ records the default the lane reads from the base branch.
 
 - Let an agent move its **own** session between workflow states and manage
   non-state labels, under a policy it cannot rewrite.
-- Give the agent its **first** tag read surface (the directive's result reports
-  the resulting tag list).
+- Give the agent its **first** tag read surface: the trusted `[BOARD]` line of
+  its turn context lists the session's tags (the directive's own result only
+  confirms the request).
 - Make the authorization record unforgeable by construction, and fail closed on
   every ambiguity.
 
@@ -259,7 +260,9 @@ has no tags, and `(none)` renders when all tags are human-only.
   `not_a_status_tag:<id>` (`set_state` on a non-status tag),
   `status_identity_unprotected:<id>` (a vocabulary status tag with no protected
   row on an upgraded install), and a `no_op` that still returns the current tag
-  list (the READ path).
+  list. The applier writes these on the call's row in the dashboard chat; the
+  agent's own tool result only confirms the request, so the agent reads its
+  tags from the `[BOARD]` line.
 - **Surface gating.** `chat_tag` is in `_USER_SURFACE_DIRECTIVES`, so a headless
   caller (cron injection, sub-agent sharing the slot) is refused, and a
   slot-less channel turn is refused because the effect targets the slot.

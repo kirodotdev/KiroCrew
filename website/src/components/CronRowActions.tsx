@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import { MoreHorizontal, Check, Clock, Pause, Play, MessageSquare, Folder, FolderPlus } from 'lucide-react'
+import { useState, type RefObject } from 'react'
+import { useMenuOpensDialog } from '../hooks/useMenuOpensDialog'
+import { MoreHorizontal, Check, Clock, Pause, Play, MessageSquare, Folder, FolderPlus, Trash2 } from 'lucide-react'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
   DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent,
@@ -12,20 +13,17 @@ import { i18nT } from '../i18n/t'
 /**
  * Overflow menu for a job row's secondary actions.
  *
- * The row used to carry SIX controls (Strict, Run/Cancel, View/Continue,
- * Pause/Resume, Move-to-folder, Delete) in a 210px cell. They did not fit — the
- * column was clipped under the old wrapping layout and pushed clean off the
- * horizontal scroll area once cells stopped wrapping. Only the two the user acts
- * on per-glance stay in the row (Run/Cancel, Delete); the rest live here.
- *
- * `Delete` deliberately does NOT move in: it is an arm→Confirm state machine on
- * the row button itself, and a menu that closes on select cannot host the armed
- * state. Folder moves are a SUBMENU rather than a reuse of `CronJobMoveMenu`,
- * which is a standalone dropdown (still used by the batch bar) and cannot nest.
+ * Only the action the user takes per glance stays in the row (Run, or Cancel
+ * while a run is in flight); the rest live here. Delete is the last item, set
+ * apart in the danger colour: a red Delete on every row would draw a red
+ * stripe down the page. The menu closes on select, so the caller confirms the delete in a
+ * dialog (`onDelete`), never with an armed second click. Folder moves are a
+ * SUBMENU rather than a reuse of `CronJobMoveMenu`, which is a standalone
+ * dropdown and cannot nest.
  */
 export default function CronRowActions({
   job, folders, running, cancelling, onRun, onCancelRun, onOpenInChat, onToggleEnabled,
-  onToggleStrict, onMove, onNewFolder,
+  onToggleStrict, onMove, onNewFolder, deleting, onDelete,
 }: {
   job: CronJob
   folders: CronFolder[]
@@ -38,8 +36,16 @@ export default function CronRowActions({
   onToggleStrict: () => void
   onMove: (folderId: string) => void
   onNewFolder: (moveTo?: boolean) => Promise<string | undefined> | void
+  /** True while this job's delete is in flight. */
+  deleting: boolean
+  /** Asks the user to confirm, then deletes the job. `returnFocusTo` is the
+   *  menu's trigger, where the confirm hands focus back when it closes. */
+  onDelete: (returnFocusTo: RefObject<HTMLElement | null>) => void
 }) {
   const [open, setOpen] = useState(false)
+  // Delete opens a confirm dialog from a closing menu: defer the open past the
+  // menu's close and keep the menu from pulling focus back to its trigger.
+  const layer = useMenuOpensDialog()
   const sortedFolders = [...folders].sort((a, b) => a.order - b.order)
   const hasResult = !!job.has_result || !!job.has_slot
 
@@ -59,11 +65,14 @@ export default function CronRowActions({
           className="!px-1.5"
           aria-label={i18nT('pages.schedulePage.actions')}
           title={i18nT('pages.schedulePage.actions')}
+          onPointerDown={layer.rememberOpener}
+          onKeyDown={layer.rememberOpener}
+          onClick={layer.rememberOpener}
         >
           <MoreHorizontal size={14} />
         </Btn>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-[190px]">
+      <DropdownMenuContent align="end" className="min-w-[190px]" onCloseAutoFocus={layer.onCloseAutoFocus}>
         {/* Run / Cancel is also in the row; repeated here so the menu is a
             complete account of what can be done to the job. */}
         {job.is_running ? (
@@ -84,9 +93,7 @@ export default function CronRowActions({
         </DropdownMenuItem>
         <DropdownMenuItem
           disabled={!hasResult}
-          title={job.has_slot
-            ? i18nT('pages.schedulePage.go_to_chat')
-            : job.has_result ? i18nT('pages.schedulePage.view_last_result') : i18nT('pages.schedulePage.no_result')}
+          title={hasResult ? undefined : i18nT('pages.schedulePage.no_result')}
           onSelect={onOpenInChat}
         >
           <MessageSquare size={13} className="shrink-0 text-muted" />
@@ -95,15 +102,12 @@ export default function CronRowActions({
 
         <DropdownMenuSeparator />
 
-        <DropdownMenuItem
-          title={job.strict_schedule
-            ? i18nT('pages.schedulePage.disable_strict_schedule_allow_jitter')
-            : i18nT('pages.schedulePage.enable_strict_schedule_no_jitter')}
-          onSelect={onToggleStrict}
-        >
+        {/* Names what a click does, with the batch Actions menu's words. */}
+        <DropdownMenuItem onSelect={onToggleStrict}>
           <Clock size={13} className="shrink-0 text-muted" />
-          <span>{i18nT('pages.schedulePage.strict')}</span>
-          {job.strict_schedule && <Check size={13} className="ml-auto shrink-0 text-accent" />}
+          <span>{job.strict_schedule
+            ? i18nT('pages.schedulePage.disable_strict_schedule_allow_jitter')
+            : i18nT('pages.schedulePage.enable_strict_schedule_no_jitter')}</span>
         </DropdownMenuItem>
 
         <DropdownMenuSub>
@@ -141,6 +145,13 @@ export default function CronRowActions({
             </DropdownMenuItem>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+
+        <DropdownMenuSeparator />
+
+        <DropdownMenuItem disabled={deleting} onSelect={() => layer.openLayer(() => onDelete(layer.openerRef))}>
+          <Trash2 size={13} className="shrink-0 text-danger" />
+          <span className="text-danger">{i18nT('pages.schedulePage.delete')}</span>
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )

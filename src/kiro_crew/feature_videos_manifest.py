@@ -54,6 +54,7 @@ from kiro_crew import asset_downloader, pinned_fs, platform_compat
 from kiro_crew import sel as _sel_mod
 from kiro_crew.apps.version import parse_version
 from kiro_crew.config.paths import config_dir
+from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform import governance_profiles as _governance_profiles
 from kiro_crew.platform.feed_trust import verify_document_signature
 from kiro_crew.tips_allowlist import TIP_DOC_ALLOWLIST
@@ -274,6 +275,42 @@ def download_permitted_cached() -> bool:
     return not download_denied()
 
 
+def host_denied(url: str) -> bool:
+    """Whether the ceiling forbids fetching *url*'s host. Blocking, audited, fail-closed.
+
+    Asks :data:`DOWNLOAD_SCOPE` for ``hosts:<host>``, so a policy can name the exact
+    CDN or mirror hosts. A gate pinned off denies every host; a policy with no
+    ``hosts`` ruleset permits every one, as before the list existed. Called next to
+    :func:`download_denied` before each manifest, poster and clip request, and does
+    not touch its memo: one refused host does not turn the whole feature off.
+
+    Every host a client could read *url* as is asked (``url_policy_hosts``), and
+    the request is permitted only when all are, so a parser disagreement cannot
+    reach a host the list refused.
+    """
+    from kiro_crew.platform.governance_parts.matching import url_policy_hosts
+
+    try:
+        decisions = [
+            _governance_profiles.vet_and_audit(
+                DOWNLOAD_SCOPE,
+                f"hosts:{host}",
+                session_key=DASHBOARD_SURFACE_KEY,
+                tool_name=AUDIT_TOOL,
+                log_warning=False,
+                fail_closed=True,
+            )
+            for host in url_policy_hosts(url)
+        ]
+    except Exception as exc:
+        # The type only: the url can carry a credential, and a traceback would
+        # render the exception's own text, which may quote it.
+        logger.debug("feature-video host governance probe failed (%s); denying", type(exc).__name__)
+        _audit_unevaluable()
+        return True
+    return not all(getattr(d, "permitted", False) for d in decisions)
+
+
 def _audit_unevaluable() -> None:
     """Best-effort SEL record for the path ``vet_and_audit`` never reached."""
     try:
@@ -358,7 +395,7 @@ def release_dir(release: str) -> Path:
     from a validated manifest or from the running version, so an unsafe value is
     a bug in this module and must not silently resolve to a path.
     """
-    if not _RELEASE_RE.match(release):
+    if not _RELEASE_RE.fullmatch(release):
         raise ValueError(f"unsafe release folder name: {release!r}")
     return cache_root() / release
 
@@ -477,7 +514,7 @@ def ensure_cache_dir(release: str) -> Path:
     # The root by name: mkdir never writes THROUGH a link (an existing target only
     # makes it a no-op), and a root that became a link is refused by the pinned
     # open and the witness below. The release folder is never created by name.
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    mkdirs_owner_only(root)
     # Early, readable refusal for a link already there (a junction included); the
     # no-follow opens and the descriptor witnesses below are what settle it.
     _refuse_link(path, "feature-video release folder")
@@ -611,8 +648,8 @@ def _create_release_dir_held(root: Path, release: str) -> int:
             #
             # Matched on the CONDITION, not on the class. CPython maps a not-found
             # ``winerror`` onto ``FileNotFoundError``, but nothing here needs to
-            # depend on that: review asked whether the subclass really arrives on a
-            # real Windows host, and a translation that silently never fires is worse
+            # depend on that: whether the subclass really arrives on a real Windows
+            # host is unverified, and a translation that silently never fires is worse
             # than one errno test. Anything that is not a not-found propagates
             # unchanged, exactly as it did before.
             if exc.errno != errno.ENOENT and getattr(exc, "winerror", None) not in _WIN_NOT_FOUND:
@@ -645,7 +682,7 @@ def _tighten_held_dir(fd: int, path: Path) -> None:
         else:
             platform_compat.restrict_dir_to_owner(path)
     except OSError:
-        logger.warning("could not restrict %s to owner-only", path, exc_info=True)
+        logger.warning("SECURITY: could not restrict %s to owner-only", path, exc_info=True)
 
 
 def _same_location(real: str, expected: Path) -> bool:
@@ -708,7 +745,7 @@ def is_safe_media_name(name: object) -> bool:
     route asks the union of those through :func:`served_content_type`, so a URL
     can only name a file the parser could have admitted.
     """
-    return isinstance(name, str) and bool(_SAFE_BASENAME_RE.match(name)) and ".." not in name
+    return isinstance(name, str) and bool(_SAFE_BASENAME_RE.fullmatch(name)) and ".." not in name
 
 
 #: What the serving route answers for each suffix the parser admits. A fixed
@@ -829,7 +866,7 @@ def _parse_entry(
         return None
     video_id = raw.get("id")
     reason = ""
-    if not isinstance(video_id, str) or not _SAFE_BASENAME_RE.match(video_id):
+    if not isinstance(video_id, str) or not _SAFE_BASENAME_RE.fullmatch(video_id):
         logger.warning("hosted feature video dropped: unsafe id %r", video_id)
         return None
     clip = _safe_media_name(raw.get("file"), (_CLIP_SUFFIX,))
@@ -842,9 +879,9 @@ def _parse_entry(
         reason = f"unsafe file {raw.get('file')!r}"
     elif not poster:
         reason = f"unsafe poster {raw.get('poster')!r}"
-    elif not isinstance(sha, str) or not _SHA256_RE.match(sha):
+    elif not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha):
         reason = "sha256 is not a 64-character lowercase hex digest"
-    elif not isinstance(poster_sha, str) or not _SHA256_RE.match(poster_sha):
+    elif not isinstance(poster_sha, str) or not _SHA256_RE.fullmatch(poster_sha):
         reason = "poster_sha256 is not a 64-character lowercase hex digest"
     elif isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= _MAX_ENTRY_BYTES:
         reason = f"bytes {size!r} outside 1..{_MAX_ENTRY_BYTES}"
@@ -913,7 +950,7 @@ def parse_manifest(raw: object) -> "VideoManifest | None":
         logger.warning("feature-video manifest rejected: schema %r", raw.get("schema"))
         return None
     release = raw.get("release")
-    if not isinstance(release, str) or not _RELEASE_RE.match(release):
+    if not isinstance(release, str) or not _RELEASE_RE.fullmatch(release):
         logger.warning("feature-video manifest rejected: release %r", raw.get("release"))
         return None
     cdn_base = raw.get("cdn_base")
@@ -1028,7 +1065,12 @@ def _fetch_json(url: str, *, operator_url: bool = False) -> "dict | None":
         # build_opener, never urlopen: the url was authorized against ONE host, and
         # urlopen's default handler would follow a cross-host redirect and spend
         # that authorization on a destination the CDN chose.
-        opener = asset_downloader.build_opener(allow_cross_host_redirects=operator_url)
+        # Every hop is held to the policy's ``hosts`` list as the first url was, so
+        # an operator mirror that redirects cannot reach a host the list omits.
+        opener = asset_downloader.build_opener(
+            allow_cross_host_redirects=operator_url,
+            redirect_allowed=lambda target: not host_denied(target),
+        )
         # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- manifest_url enforces https://, redirects are pinned (host-pinned unless the operator's own env url), and the document is signature-verified before use
         with opener.open(request, timeout=_MANIFEST_TIMEOUT_SECS) as resp:
             body = resp.read(_MANIFEST_MAX_BYTES + 1)
@@ -1063,7 +1105,7 @@ def _fetch_json(url: str, *, operator_url: bool = False) -> "dict | None":
         # diagnosis anyway (timeout vs refused vs malformed), and it cannot carry
         # one. No `exc_info=True` for the same reason: a traceback renders the
         # exception's own `str()`, which would relocate the leak rather than close
-        # it. Same rule as papyrus/tectonic.py's download path.
+        # it.
         logger.info(
             "could not fetch the feature-video manifest from %s: %s",
             asset_downloader.redact_url(url),
@@ -1164,6 +1206,10 @@ def fetch_manifest(version: str) -> "tuple[VideoManifest | None, dict]":
         if download_denied():
             logger.info("feature-video manifest fetch stopped: downloading withdrawn mid-walk")
             return None, {}
+        if host_denied(url):
+            # Every candidate shares one host, so the walk ends here too.
+            logger.info("feature-video manifest fetch stopped: the policy does not permit its host")
+            return None, {}
         raw = _fetch_json(url, operator_url=overridden)
         if raw is None:
             continue
@@ -1199,6 +1245,7 @@ __all__ = [
     "checked_cache_root",
     "download_denied",
     "download_permitted_cached",
+    "host_denied",
     "ensure_cache_dir",
     "fetch_manifest",
     "is_safe_media_name",

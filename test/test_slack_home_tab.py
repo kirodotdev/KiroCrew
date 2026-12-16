@@ -11,10 +11,10 @@ import pytest
 
 from kiro_crew.slack import events as events_mod
 from kiro_crew.slack.events import _publish_home_tab
+from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import finished
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -35,6 +35,9 @@ class FakeCronService:
 
     def list_jobs(self, include_disabled: bool = False) -> list:
         return self._jobs
+
+    def raise_if_store_unreadable(self) -> None:
+        return None
 
 
 class FakeLessonStore:
@@ -75,9 +78,7 @@ def _make_orch(
     return orch
 
 
-# ---------------------------------------------------------------------------
 # Tests
-# ---------------------------------------------------------------------------
 
 
 class TestPublishHomeTabHappyPath:
@@ -174,10 +175,13 @@ class TestPublishHomeTabErrorHandling:
 
     @pytest.mark.asyncio
     @patch("kiro_crew.slack.events.is_yolo_mode", return_value=False)
-    async def test_slack_none_logs_warning(self, _yolo):
+    async def test_slack_none_logs_warning(self, _yolo, caplog):
+        caplog.set_level("WARNING", logger="kiro_crew.slack.events")
         orch = _make_orch(slack=None)
-        # Should not raise
         await _publish_home_tab(orch, "U123")
+        msgs = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.slack.events"]
+        assert "Cannot publish home tab — Slack client is None" in msgs
+        assert not any(m.startswith("Failed to publish home tab") for m in msgs)
 
 
 class TestViewTypeAlwaysHome:
@@ -387,9 +391,7 @@ class TestPublishHomeTabVectorStore:
         assert "always do X" in text
 
 
-# ---------------------------------------------------------------------------
 # Sessions section
-# ---------------------------------------------------------------------------
 
 
 def _write_session_jsonl(path, *, title="", agent="", messages=None):
@@ -420,9 +422,7 @@ class TestPublishHomeTabSessions:
         within a ``with patch(...)`` block.
         """
         monkeypatch.setattr("kiro_crew.slack.events.is_owner", lambda _: True)
-        monkeypatch.setattr(
-            "kiro_crew.slack.events.is_allowed_user", lambda _: True
-        )
+        monkeypatch.setattr("kiro_crew.slack.events.is_allowed_user", lambda _: True)
 
     @pytest.mark.asyncio
     @patch("kiro_crew.slack.events.is_yolo_mode", return_value=False)
@@ -551,9 +551,7 @@ class TestPublishHomeTabSessions:
         new_callable=AsyncMock,
         return_value="*SSO:* ✅",
     )
-    async def test_uses_section_blocks_not_task_card(
-        self, _mw, _fmt, _yolo, tmp_path, monkeypatch
-    ):
+    async def test_uses_section_blocks_not_task_card(self, _mw, _fmt, _yolo, tmp_path, monkeypatch):
         """Slack ``views.publish`` rejects ``task_card`` blocks with
         ``unsupported type: task_card``. The Home Tab MUST render sessions
         as plain ``section`` blocks. Regression test for the rendering
@@ -617,16 +615,11 @@ class TestPublishHomeTabSessions:
         new_callable=AsyncMock,
         return_value="*SSO:* ✅",
     )
-    async def test_collector_failure_emits_error_sel_audit(
-        self, _mw, _fmt, _yolo, monkeypatch
-    ):
+    async def test_collector_failure_emits_error_sel_audit(self, _mw, _fmt, _yolo, monkeypatch):
         """SEL audit records the data-access attempt on the Home Tab path.
 
-        SEL audit must record the data-access attempt even when the collector
-        raises, so a failure mode can't silently bypass the audit trail. The
-        success-path audit fires INSIDE the try block AFTER the collector,
-        so an exception skips it — the except branch is the only place the
-        audit fires in that case.
+        The success audit fires after the collector inside the try, so when it raises
+        the except branch is the only place the audit fires.
         """
         orch = _make_orch()
         with (
@@ -673,7 +666,7 @@ class TestPublishHomeTabSessions:
         ordering across all three surfaces.
         """
         orch = _make_orch()
-        leaked_key = "AKIAIOSFODNN7EXAMPLE"
+        leaked_key = github_classic(seed=93)
         with (
             patch(
                 "kiro_crew.slack.sessions_view._collect_recent_sessions",
@@ -707,11 +700,8 @@ class TestPublishHomeTabSessions:
     ):
         """Defense-in-depth authorization gate on the Home Tab path.
 
-        Defense-in-depth: even though the dispatcher already gates app_home_opened
-        events via is_allowed_user, the Sessions section must also enforce
-        deny-by-default. An unauthorized user_id (e.g. via a future refactor that
-        bypasses the dispatcher gate) must NOT see session contents and MUST emit
-        a denied SEL audit. Mirrors the slash command's defense-in-depth gate.
+        The dispatcher already gates app_home_opened, but the Sessions section also
+        denies by default: no session contents and a denied SEL audit.
         """
         sess_dir = tmp_path / "sessions"
         sess_dir.mkdir()
@@ -799,9 +789,7 @@ class TestHomeTabCollectorConcurrency:
             self._tracking_collector(observed),
         )
 
-        await asyncio.gather(*(
-            _publish_home_tab(_make_orch(), f"U{i}") for i in range(6)
-        ))
+        await asyncio.gather(*(_publish_home_tab(_make_orch(), f"U{i}") for i in range(6)))
 
         assert observed, "the collector never ran"
         assert max(observed) == 1, f"collectors overlapped: {observed}"
@@ -827,9 +815,7 @@ class TestHomeTabCollectorConcurrency:
         )
         orchs = [_make_orch() for _ in range(4)]
 
-        await asyncio.gather(*(
-            _publish_home_tab(o, f"U{i}") for i, o in enumerate(orchs)
-        ))
+        await asyncio.gather(*(_publish_home_tab(o, f"U{i}") for i, o in enumerate(orchs)))
 
         assert len(observed) == 4
         for o in orchs:
@@ -865,7 +851,9 @@ class TestHomeTabCollectorConcurrency:
             "_collect_recent_sessions_off_loop",
             self._tracking_collector(observed),
         )
-        await asyncio.wait_for(_publish_home_tab(_make_orch(), "U2"), timeout=5)
+        await finished(
+            _publish_home_tab(_make_orch(), "U2"), "the second home-tab publish", timeout=5
+        )
 
         assert observed == [1]
 
@@ -910,6 +898,43 @@ async def test_home_tab_skill_loader_and_listing_run_off_loop(tmp_path, monkeypa
         loader.close()
 
 
+@pytest.mark.asyncio
+async def test_home_tab_mcp_server_listing_runs_off_loop(monkeypatch):
+    """``list_servers`` reads the agent config, ``mcp.json`` and every
+    provider's global config (``~/.claude.json`` is routinely megabytes), so
+    opening the Home tab must not run it on the event loop thread. The
+    disabled filter still applies to what the worker thread returns."""
+    import threading
+
+    loop_thread = threading.get_ident()
+    threads = []
+
+    def list_servers():
+        threads.append(threading.get_ident())
+        return [
+            SimpleNamespace(name="builder-mcp", disabled=False),
+            SimpleNamespace(name="figma", disabled=True),
+        ]
+
+    loader = MagicMock()
+    loader.list_skills.return_value = []
+    monkeypatch.setattr(events_mod, "list_servers", list_servers)
+    monkeypatch.setattr(events_mod, "_get_skills_loader", lambda: loader)
+    monkeypatch.setattr(events_mod, "is_yolo_mode", lambda: False)
+    monkeypatch.setattr("kiro_crew.sso_status.get_sso_status_line", AsyncMock(return_value="ready"))
+    orch = _make_orch(slack=SimpleNamespace(views_publish=AsyncMock()))
+
+    await _publish_home_tab(orch, "U123")
+
+    orch.slack.views_publish.assert_awaited_once()
+    assert len(threads) == 1
+    assert threads[0] != loop_thread
+    text = str(orch.slack.views_publish.call_args[1]["view"]["blocks"])
+    assert "MCP Integrations (1)" in text
+    assert "builder-mcp" in text
+    assert "figma" not in text
+
+
 @dataclass
 class FakeCronJobTZ:
     """A cron job that carries its own timezone, like the real CronJob."""
@@ -941,11 +966,7 @@ class TestPublishHomeTabCronTimezone:
             captured["tz_name"] = tz_name
             return "0 9 * * *"
 
-        cfg = SimpleNamespace(timezone="America/New_York")
-        with (
-            patch("kiro_crew.slack.events.format_schedule", side_effect=_capture),
-            patch("kiro_crew.slack.events.KiroCrewConfig.load", return_value=cfg),
-        ):
+        with patch("kiro_crew.slack.events.format_schedule", side_effect=_capture):
             await _publish_home_tab(orch, "U123")
 
         assert captured.get("tz_name") == "Asia/Seoul"
@@ -957,22 +978,38 @@ class TestPublishHomeTabCronTimezone:
         new_callable=AsyncMock,
         return_value="*SSO:* ✅",
     )
-    async def test_falls_back_to_configured_zone_when_job_has_none(self, _mw, _yolo):
-        """A job with no timezone falls back to the existing App Home zone."""
+    async def test_a_job_with_no_zone_renders_in_the_zone_the_scheduler_fires_it_in(
+        self, _mw, _yolo
+    ):
+        """A job with no timezone reaches format_schedule with no zone, so it is
+        resolved the scheduler's way (configured zone, else the host's), never as
+        the viewer's Slack zone, which would show a different instant."""
         orch = _make_orch(
             cron_svc=FakeCronService([FakeCronJobTZ(timezone="")]),
         )
+        orch.slack.get_user_profile = AsyncMock(return_value={"timezone": "Asia/Seoul"})
         captured: dict = {}
 
         def _capture(_schedule, tz_name=""):
             captured["tz_name"] = tz_name
             return "0 9 * * *"
 
-        cfg = SimpleNamespace(timezone="America/New_York")
-        with (
-            patch("kiro_crew.slack.events.format_schedule", side_effect=_capture),
-            patch("kiro_crew.slack.events.KiroCrewConfig.load", return_value=cfg),
-        ):
+        with patch("kiro_crew.slack.events.format_schedule", side_effect=_capture):
             await _publish_home_tab(orch, "U123")
 
-        assert captured.get("tz_name") == "America/New_York"
+        assert captured.get("tz_name") == ""
+        orch.slack.get_user_profile.assert_not_called()
+
+
+class TestHomeTabCommandName:
+    @pytest.mark.asyncio
+    @patch("kiro_crew.slack.events.is_yolo_mode", return_value=False)
+    async def test_commands_name_the_live_slack_command(self, _yolo):
+        """The Home tab has no payload to read a typed name from, so it names
+        ``orch.slack_command``: the live ``slack.command`` the applier refreshes."""
+        orch = _make_orch()
+        orch.slack_command = "kirocrew-alice"
+        await _publish_home_tab(orch, "U123")
+        text = str(orch.slack.views_publish.call_args[1]["view"]["blocks"])
+        assert "/kirocrew-alice " in text
+        assert "/kirocrew " not in text

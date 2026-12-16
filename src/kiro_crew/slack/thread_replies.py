@@ -13,7 +13,9 @@ call and hands them to ``ContextBuilder.build_message`` as
 last ran a turn for in the thread (:func:`note_turn`, called only once a turn
 whose replies read succeeded has landed), and, when that is not known (a
 restart), the newest reply this app posted there. A session with no
-turn in the thread at all sees every earlier reply. The set is bounded either
+turn in the thread at all sees every earlier reply. A message a person steered
+into a turn that landed (:func:`note_steer`) is left out too: the agent read it
+in that turn. The set is bounded either
 way: of the replies one ``conversations.replies`` page returns, the newest
 :data:`MAX_REPLIES`, at most :data:`TEXT_CAP` characters each, at most
 :data:`BYTE_CAP` bytes together.
@@ -35,6 +37,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.security import audit_injection_dropped, contains_injection, redact
 from kiro_crew.slack.enterprise import validated_self_bot_id
+from kiro_crew.slack.events_block_text import _SLACK_BLOCK_FALLBACKS, _extract_blocks_text
 
 if TYPE_CHECKING:
     from kiro_crew.slack.client import SlackClientOps
@@ -56,8 +59,17 @@ _WATERMARK_SLOTS = 4096
 
 _WITHHELD = "[withheld: this reply matched a prompt-injection pattern]"
 
+#: What Slack appends to its plain ``text`` copy of a message whose content
+#: lives in blocks (a streamed reply with a table, for one). Not content.
+_BLOCKS_TEXT_TAIL = ", with interactive elements"
+
 #: ``(session_key, thread_ts)`` -> ts of the message the last turn answered.
 _last_turn: OrderedDict[tuple[str, str], str] = OrderedDict()
+#: ``(session_key, thread_ts)`` -> ts of messages steered into the running turn.
+_steered: dict[tuple[str, str], set[str]] = {}
+#: ``(session_key, thread_ts)`` -> ts of steered messages the last landed turn
+#: read after its watermark; the next turn leaves them out.
+_read_steers: OrderedDict[tuple[str, str], frozenset[str]] = OrderedDict()
 
 
 @dataclass(frozen=True)
@@ -78,8 +90,70 @@ def note_turn(session_key: str, thread_ts: str, msg_ts: str) -> None:
     key = (session_key, thread_ts)
     _last_turn[key] = msg_ts
     _last_turn.move_to_end(key)
+    _keep_read_steers(key, _read_steers.get(key, ()))
     while len(_last_turn) > _WATERMARK_SLOTS:
         _last_turn.popitem(last=False)
+
+
+def note_steer(session_key: str, thread_ts: str, msg_ts: str) -> None:
+    """Remember that *msg_ts* is being steered into the turn running in *thread_ts*.
+
+    The agent reads it there, so once that turn lands (:func:`settle_steers`) the
+    next turn's replies leave it out. A turn that does not land leaves it shown.
+    """
+    key = (session_key, thread_ts)
+    steers = _steered.setdefault(key, set())
+    steers.add(msg_ts)
+    # shortcut: past one read's page of steers in a thread whose turns never land,
+    # the oldest is shown again; a per-thread queue would keep every one.
+    if len(steers) > _FETCH_LIMIT:
+        steers.discard(min(steers, key=_ts))
+    while len(_steered) > _WATERMARK_SLOTS:
+        _steered.pop(next(iter(_steered)))
+
+
+def drop_steer(session_key: str, thread_ts: str, msg_ts: str) -> None:
+    """Forget *msg_ts* from :func:`note_steer`: the steer did not go through.
+
+    Its turn may have settled already, so it leaves the read steers too.
+    """
+    key = (session_key, thread_ts)
+    steers = _steered.get(key)
+    if steers is not None:
+        steers.discard(msg_ts)
+        if not steers:
+            del _steered[key]
+    read = _read_steers.get(key)
+    if read is not None and msg_ts in read:
+        _keep_read_steers(key, read - {msg_ts})
+
+
+def settle_steers(session_key: str, thread_ts: str, *, landed: bool) -> None:
+    """Settle the steers into the turn that just ended in *thread_ts*.
+
+    A turn that landed read them, whether or not its replies read succeeded, so the
+    next turn leaves them out. A turn that did not land never answered them: they
+    stay shown, and no later turn marks them read for it.
+    """
+    key = (session_key, thread_ts)
+    steers = _steered.pop(key, ())
+    if landed and steers:
+        _keep_read_steers(key, [*_read_steers.get(key, ()), *steers])
+        # Steers at or below the watermark leave nothing to keep.
+        if key in _read_steers:
+            _read_steers.move_to_end(key)
+        while len(_read_steers) > _WATERMARK_SLOTS:
+            _read_steers.popitem(last=False)
+
+
+def _keep_read_steers(key: tuple[str, str], steers) -> None:
+    """Keep the newest page of *steers* above the thread's watermark as read."""
+    floor = _ts(_last_turn.get(key))
+    kept = sorted((ts for ts in steers if _ts(ts) > floor), key=_ts)[-_FETCH_LIMIT:]
+    if kept:
+        _read_steers[key] = frozenset(kept)
+    else:
+        _read_steers.pop(key, None)
 
 
 def has_noted_turn(session_key: str, thread_ts: str) -> bool:
@@ -117,18 +191,46 @@ def _author_name(msg: dict, own_bot_id: str) -> str:
     return name or user or "someone"
 
 
-def _line(msg: dict, own_bot_id: str, *, session_key: str, channel: str, thread_ts: str) -> str:
+def _body(msg: dict) -> str:
+    """*msg*'s text: Slack's ``text`` copy, or its blocks rendered when that copy is incomplete.
+
+    Slack marks a ``text`` copy that leaves block content out: it is empty or a
+    generic placeholder, or it ends with :data:`_BLOCKS_TEXT_TAIL` (a streamed
+    reply with a table, for one). Only such a copy is replaced by the blocks,
+    rendered in order by the one Block Kit renderer, with the copy minus its tail
+    as the fallback. Any other copy is the reply as its poster wrote it, blocks or
+    not, and the renderer (which knows no ``header`` block and skips section
+    fields) must not shorten it.
+    """
+    text = str(msg.get("text") or "").rstrip()
+    blocks = msg.get("blocks")
+    incomplete = not text or text in _SLACK_BLOCK_FALLBACKS or text.endswith(_BLOCKS_TEXT_TAIL)
+    if not blocks or not incomplete:
+        return text
+    return _extract_blocks_text(blocks) or text.removesuffix(_BLOCKS_TEXT_TAIL)
+
+
+def _line(
+    msg: dict,
+    own_bot_id: str,
+    *,
+    session_key: str,
+    channel: str,
+    thread_ts: str,
+    text_cap: int = TEXT_CAP,
+    surface: str = "slack_thread_replies",
+) -> str:
     when = datetime.fromtimestamp(_ts(msg.get("ts")), tz=timezone.utc).strftime(
         "%Y-%m-%d %H:%M UTC"
     )
-    text = redact(str(msg.get("text") or "")).strip() or "[no text]"
-    if len(text) > TEXT_CAP:
-        text = text[:TEXT_CAP] + "…[truncated]"
+    text = redact(_body(msg)).strip() or "[no text]"
+    if len(text) > text_cap:
+        text = text[:text_cap] + "…[truncated]"
     line = f"[{when}] {redact(_author(msg, own_bot_id))}: {text}"
     # Screened as one string: the author name is as attacker-settable as the text.
     if contains_injection(line):
         audit_injection_dropped(
-            surface="slack_thread_replies",
+            surface=surface,
             session_key=session_key,
             channel_id=channel,
             thread_ts=thread_ts,
@@ -195,6 +297,9 @@ async def replies_since_last_turn(
                 newest_own = max(own_ts)
                 replies = [m for m in replies if _ts(m.get("ts")) > newest_own]
         replies = [m for m in replies if not _is_own(m, own)]
+    # A landed turn read these, also one whose read failed before any watermark.
+    read = _read_steers.get((session_key, thread_ts), frozenset())
+    replies = [m for m in replies if str(m.get("ts")) not in read]
     if not replies:
         return ThreadReplies(text=None, read_ok=True)
 
@@ -214,3 +319,99 @@ async def replies_since_last_turn(
     if omitted:
         kept.insert(0, _omitted_header(omitted))
     return ThreadReplies(text="\n".join(kept), read_ok=True)
+
+
+# ── A code channel's own history, for a session that starts in a channel it joined ──
+
+#: Newest channel messages kept for a code channel's first turn.
+CHANNEL_MAX_MESSAGES = 30
+#: Longest text kept from one channel message: another agent's summary runs long.
+CHANNEL_TEXT_CAP = 4000
+#: Most UTF-8 bytes the formatted channel messages may take together.
+CHANNEL_BYTE_CAP = 16000
+#: One ``conversations.history`` page.
+_CHANNEL_FETCH_LIMIT = 50
+#: Message subtypes that are someone saying something (join, topic and rename
+#: notices carry no conversation).
+_SPOKEN_SUBTYPES = frozenset({"", "bot_message", "thread_broadcast", "file_share", "me_message"})
+
+
+async def channel_messages_before(
+    slack: "SlackClientOps", channel: str, before_ts: str, *, session_key: str
+) -> str | None:
+    """The code channel's newest messages before *before_ts*, formatted oldest first.
+
+    For a session that starts in a code channel this app did not open (Slack's
+    lifecycle guide: read the channel before answering the mention that adds the
+    agent). Every author's message counts, other apps' included: another agent's
+    investigation is the point. Each line is redacted and screened like a thread
+    reply (one matching a prompt-injection pattern is withheld and audited),
+    bounded by :data:`CHANNEL_MAX_MESSAGES`, :data:`CHANNEL_TEXT_CAP` and
+    :data:`CHANNEL_BYTE_CAP`. Thread replies under those messages are not read.
+    None when the read failed or found nothing.
+    """
+    if not channel or not before_ts:
+        return None
+    try:
+        msgs = await slack.fetch_channel_messages(
+            channel, latest=before_ts, limit=_CHANNEL_FETCH_LIMIT
+        )
+    except Exception:
+        logger.debug("channel history: fetch failed %s", channel, exc_info=True)
+        return None
+    ceiling = _ts(before_ts)
+    # Each message as Slack sent it: ``_line`` reads its text through ``_body``,
+    # which recovers block content (a streamed table) that the ``text`` copy drops.
+    spoken = [
+        m
+        for m in msgs or []
+        if isinstance(m, dict)
+        and str(m.get("subtype") or "") in _SPOKEN_SUBTYPES
+        and _ts(m.get("ts")) < ceiling
+    ]
+    spoken.sort(key=lambda m: _ts(m.get("ts")))
+    if not spoken:
+        return None
+    own = validated_self_bot_id()
+    omitted = max(0, len(spoken) - CHANNEL_MAX_MESSAGES)
+    kept: list[str] = []
+    used = len(_omitted_channel_header(len(spoken)).encode("utf-8")) + 1
+    for msg in reversed(spoken[-CHANNEL_MAX_MESSAGES:]):
+        line = _line(
+            msg,
+            own,
+            session_key=session_key,
+            channel=channel,
+            thread_ts="",
+            text_cap=CHANNEL_TEXT_CAP,
+            surface="slack_code_channel_history",
+        )
+        size = len(line.encode("utf-8")) + 1
+        if used + size > CHANNEL_BYTE_CAP:
+            break
+        kept.append(line)
+        used += size
+    omitted += min(len(spoken), CHANNEL_MAX_MESSAGES) - len(kept)
+    kept.reverse()
+    if omitted:
+        kept.insert(0, _omitted_channel_header(omitted))
+    return "\n".join(kept)
+
+
+def screened(text: str, *, channel: str) -> str:
+    """One piece of channel-authored text (a code channel's title) as a line may
+    show it: redacted, and withheld whole when it matches a prompt-injection pattern."""
+    shown = redact(str(text or "")).strip()[:TEXT_CAP]
+    if shown and contains_injection(shown):
+        audit_injection_dropped(
+            surface="slack_code_channel_history", channel_id=channel, sample=shown
+        )
+        return "[withheld: this text matched a prompt-injection pattern]"
+    return shown
+
+
+def _omitted_channel_header(omitted: int) -> str:
+    return (
+        f"[{omitted} earlier message{'' if omitted == 1 else 's'} not shown — "
+        "use the Slack MCP server's channel-reading tool to read them]"
+    )

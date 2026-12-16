@@ -37,6 +37,20 @@ vi.mock('../pages/ChatPage', () => ({
   PREFILL_STORAGE_KEY: 'kirocrew_prefill',
 }))
 
+// A text body renders through `PierreCode`, which shows its plain light-DOM
+// text only until the lazy Pierre chunk loads, then swaps in Pierre's shadow DOM
+// that `selectInBody` cannot walk. Whether the chunk has loaded depends on which
+// earlier test in this worker pulled it in, so the body is pinned to the plain
+// render here.
+vi.mock('../pierre', async importOriginal => {
+  const actual = await importOriginal<typeof import('../pierre')>()
+  const { PlainCodeFallback } = await import('../pierre/PlainCodeFallback')
+  return {
+    ...actual,
+    PierreCode: ({ file }: { file: { contents: string } }) => <PlainCodeFallback text={file.contents} />,
+  }
+})
+
 // Narrow-viewport scenes flip this; the default is the desktop layout.
 const viewport = { mobile: false }
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => viewport.mobile }))
@@ -158,7 +172,7 @@ describe('ArtifactDetailPage anchored comments', () => {
     const anchor = body.anchor as { quote: string; prefix?: string; suffix?: string; start_offset?: number; end_offset?: number }
     expect(anchor).toBeDefined()
     expect(anchor.quote).toBe('beta')
-    // The neighbours travel with the quote: `rangeForAnchor` scores a repeated
+    // The neighbours travel with the quote: `rangesForAnchor` scores a repeated
     // quote by them, so a comment on the second "beta" must re-anchor to the
     // second, not the first. The body is "alpha beta gamma", so the prefix ends
     // in "alpha " and the suffix opens with " gamma".
@@ -321,18 +335,18 @@ describe('ArtifactDetailPage anchored comments', () => {
     // The bridge only trusts messages whose `source` is the frame's contentWindow.
     const source = { postMessage: vi.fn() }
     Object.defineProperty(frame, 'contentWindow', { value: source, configurable: true })
-    window.dispatchEvent(new MessageEvent('message', {
+    act(() => { window.dispatchEvent(new MessageEvent('message', {
       data: { type: 'mc-comment-select', quote: 'widget body', prefix: 'before ', suffix: ' after', startOffset: 7, endOffset: 18, rect: { x: 20, y: 40 } },
       source: source as unknown as Window,
-    }))
+    })) })
 
     fireEvent.change(await screen.findByLabelText(COMPOSER_INPUT), { target: { value: 'from the frame' } })
     // A second drag-select inside the frame while the draft is open: the box
     // keeps its passage, and so must the anchor the comment is posted with.
-    window.dispatchEvent(new MessageEvent('message', {
+    act(() => { window.dispatchEvent(new MessageEvent('message', {
       data: { type: 'mc-comment-select', quote: 'other passage', prefix: 'x ', suffix: ' y', startOffset: 1, endOffset: 14, rect: { x: 20, y: 90 } },
       source: source as unknown as Window,
-    }))
+    })) })
     fireEvent.click(screen.getByLabelText('Add comment'))
     await waitFor(() => expect(vi.mocked(api).postArtifactComment).toHaveBeenCalledTimes(1))
     expect(vi.mocked(api).postArtifactComment.mock.calls[0][1].anchor).toEqual({ quote: 'widget body', prefix: 'before ', suffix: ' after' })
@@ -343,19 +357,29 @@ describe('ArtifactDetailPage anchored comments', () => {
     // not annotatable, so the bridge's selection must not open the composer.
     vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ kind: 'widget', content: '<p>widget body</p>' }))
     vi.mocked(api).artifactVersion = vi.fn().mockResolvedValue(mkArtifact({ kind: 'widget', version: 1, content: '<p>old widget body</p>' }))
-    vi.mocked(api.sandboxDocUrl).mockResolvedValue({ url: '/sandbox-doc/test/tok' })
+    // Each version's document is minted separately, so the v1 frame carries its
+    // own url: that url on the <iframe> is the signal the snapshot frame exists.
+    vi.mocked(api.sandboxDocUrl).mockImplementation(async (html: string) => (
+      { url: html.includes('old widget body') ? '/sandbox-doc/test/v1' : '/sandbox-doc/test/tok' }
+    ))
     const { container } = renderPage()
     await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
     fireEvent.click(screen.getByRole('combobox', { name: /Version/i }))
     fireEvent.click(await screen.findByRole('option', { name: 'v1' }))
     await waitFor(() => expect(screen.getByRole('button', { description: /revert to v1/i })).toBeInTheDocument())
-    const frame = container.querySelector('iframe') as HTMLIFrameElement
+    // The snapshot body mounts with no document and renders its <iframe> only
+    // once the v1 mint settles, after the header's revert button is already up.
+    const frame = await waitFor(() => {
+      const node = container.querySelector('iframe')
+      expect(node?.getAttribute('src')).toBe('/sandbox-doc/test/v1')
+      return node as HTMLIFrameElement
+    })
     const source = { postMessage: vi.fn() }
     Object.defineProperty(frame, 'contentWindow', { value: source, configurable: true })
-    window.dispatchEvent(new MessageEvent('message', {
+    act(() => { window.dispatchEvent(new MessageEvent('message', {
       data: { type: 'mc-comment-select', quote: 'old widget body', prefix: '', suffix: '', startOffset: 0, endOffset: 15, rect: { x: 20, y: 40 } },
       source: source as unknown as Window,
-    }))
+    })) })
     await settle()
     expect(screen.queryByLabelText(COMPOSER_INPUT)).toBeNull()
   })
@@ -501,10 +525,10 @@ describe('ArtifactDetailPage anchored comments', () => {
     })
     const source = { postMessage: vi.fn() }
     Object.defineProperty(frame, 'contentWindow', { value: source, configurable: true })
-    window.dispatchEvent(new MessageEvent('message', {
+    act(() => { window.dispatchEvent(new MessageEvent('message', {
       data: { type: 'mc-comment-select', quote: 'widget body', prefix: '', suffix: '', startOffset: 0, endOffset: 11, rect: { x: 20, y: 40 } },
       source: source as unknown as Window,
-    }))
+    })) })
     fireEvent.change(await screen.findByLabelText(COMPOSER_INPUT), { target: { value: 'from the frame' } })
 
     fireEvent.click(await findMoreItem('Send to a session'))

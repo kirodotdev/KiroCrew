@@ -15,8 +15,9 @@
 
 import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react'
 import { captureAnchorCandsFrom, captureTopAnchorFrom, rowTopFrom } from './anchorGeometry'
-import { heightAnchorStillUsable, shiftCompensationAllowed } from './FollowController'
+import { heightAnchorClampedToCeiling, heightAnchorStillUsable, shiftCompensationAllowed } from './FollowController'
 import { planHeightRetirement, type HeightIndex } from './HeightIndex'
+import { readingPositionHeld } from '../../utils/panelSlide'
 import type { WindowRange } from './WindowCalculator'
 import type { FollowState, Pinning } from './followPolicy'
 import type { ReadingPositionEntry } from './readingPosition'
@@ -75,12 +76,17 @@ type HeightAnchor = { cands: { key: string; top: number }[]; at: number; scrollT
 
 export interface ShiftCapture {
   shiftAnchorRef: Ref<{ key: string; top: number } | null>
-  shiftStageRef: Ref<'awaiting-rebase' | 'rebased' | 'ready' | null>
+  shiftStageRef: Ref<'awaiting-rebase' | 'ready' | null>
   prependCountRef: Ref<number>
   shiftInsertedRef: Ref<number>
   prependPreScrollTopRef: Ref<number>
   prependNetRef: Ref<number>
-  rebaseScheduledRef: Ref<boolean>
+  /** Where the previous first row sits after the landing, or -1 when its
+   *  identity did not survive; see prependFirstShiftRef in useShiftCapture. */
+  prependFirstShiftRef: Ref<number>
+  /** Set when the host re-based the window in the capture render itself, so
+   *  part 1 must not shift it a second time. */
+  rebasedInRenderRef: Ref<boolean>
   heightAnchorPendingRef: Ref<HeightAnchor | null>
   /** TRIGGER 6's invalidation key (see its doc below). */
   spliceCommit: number
@@ -225,18 +231,20 @@ export function useShiftCapture<T>(ctx: {
    * rows by 1500).
    *
    * Staged, because trigger 1 needs an extra commit before it can measure:
-   *   'awaiting-rebase' — prepend captured; the window must be re-based first
-   *                       (part 1) so the anchor row is still mounted to measure.
-   *   'rebased'         — re-base committed; correct, then re-derive the window.
-   *   'ready'           — window shift captured; correct only. No re-derive:
-   *                       the shift already is the window's own decision.
+   *   'awaiting-rebase' — prepend captured; the host re-bases the window in this
+   *                       same render (useVirtualChat), so the anchor row is
+   *                       still mounted to measure, and part 1 promotes it.
+   *   'ready'           — correct. Only a trigger-1 correction re-derives the
+   *                       window; a window shift already is the window's own
+   *                       decision.
    */
   const shiftAnchorRef = useRef<{ key: string; top: number } | null>(null)
-  const shiftStageRef = useRef<'awaiting-rebase' | 'rebased' | 'ready' | null>(null)
+  const shiftStageRef = useRef<'awaiting-rebase' | 'ready' | null>(null)
   /** How far DOWN the anchored row moved in the list (new index minus old), set
    *  by TRIGGER 1's capture and consumed by part 1. Equal to the net count growth
    *  only for a pure front insert. */
   const prependCountRef = useRef(0)
+  const rebasedInRenderRef = useRef(false)
   /**
    * TRIGGER 6's invalidation key for part 2, bumped in the render that captures a
    * swap anchor. Every other trigger rides a key part 2 already watches — a
@@ -280,11 +288,11 @@ export function useShiftCapture<T>(ctx: {
    *  path re-bases by the DISPLACEMENT in prependCountRef instead, which
    *  equals the net only for a pure front insert. */
   const prependNetRef = useRef(0)
-  /** Set by part 1 in the commit it schedules a re-base in, cleared by part 2 in
-   *  that same commit. Part 2 now also watches `itemCount` (for trigger 3), so
-   *  it shares a commit with part 1 and would otherwise consume a prepend anchor
-   *  before the re-base kept its row mounted — see part 2. */
-  const rebaseScheduledRef = useRef(false)
+  /** The landing's displacement of the rows below the previous first row:
+   *  that row's new index, or -1 when its identity did not survive. Part 1's
+   *  arithmetic fallback moves a retained range by this rather than by the net
+   *  count, which also counts growth at the live tail in the same render. */
+  const prependFirstShiftRef = useRef(-1)
   /** Keys of rows that LEFT the list in this render, handed to the height owner,
    *  which drains them later in this same render (see useHeightOwner). */
   const retiredKeysRef = useRef<string[] | null>(null)
@@ -363,6 +371,8 @@ export function useShiftCapture<T>(ctx: {
     // of a native correction DOUBLES the compensation.
     const inserted = itemCount - prependPrev.count
     prependNetRef.current = inserted
+    const prevFirst = prependPrev.items[0]
+    prependFirstShiftRef.current = prevFirst === undefined ? -1 : (newIndexById.get(idOfPrev(prevFirst, 0)) ?? -1)
     prependPreScrollTopRef.current = prependEl ? prependEl.scrollTop : -1
     if (prependAnchor) {
       prependShift = newIndexById.get(prependAnchor.key)! - prependAnchor.index
@@ -621,7 +631,6 @@ export function useShiftCapture<T>(ctx: {
   // nothing, so the consumer's cost there is the read alone.
   if (
     !anchorCapturedThisRender &&
-    shiftStageRef.current !== 'rebased' &&
     windowRange.start !== windowRangeRef.current.start &&
     !stickRef.current
   ) {
@@ -778,11 +787,12 @@ export function useShiftCapture<T>(ctx: {
   return {
     shiftAnchorRef,
     shiftStageRef,
+    rebasedInRenderRef,
     prependCountRef,
     shiftInsertedRef,
     prependPreScrollTopRef,
     prependNetRef,
-    rebaseScheduledRef,
+    prependFirstShiftRef,
     heightAnchorPendingRef,
     spliceCommit,
     retiredKeysRef,
@@ -813,27 +823,39 @@ export function useShiftCompensation<T>(ctx: {
   itemsRef: Ref<T[]>
   anchorIdOf: (item: T, index: number) => string
   setWindowRange: SetWindowRange
+  /** Moves a host's retained range (a native selection's rows) by the
+   *  displacement part 1 re-based the window with; see WindowState. */
+  shiftRetainedRange: (delta: number) => void
   shift: ShiftCapture
   follow: Pick<FollowState, 'stickRef' | 'writeScrollTop'>
   pinning: Pick<Pinning, 'prePaintRepin'>
   reading: Pick<ReadingPositionEntry, 'settleMeasuringRef'>
-  ops: Pick<WindowOperations, 'recomputeWindow'>
+  ops: Pick<WindowOperations, 'recomputeWindow' | 'stageLeadingOverscan'>
 }): ShiftCompensation {
   const {
     itemCount, windowRange, heightCommit, offsetIndex, scrollerRef, elIndexRef, itemsRef, anchorIdOf, setWindowRange,
+    shiftRetainedRange,
   } = ctx
   const {
     shiftAnchorRef, shiftStageRef, prependCountRef, shiftInsertedRef, prependPreScrollTopRef, prependNetRef,
-    rebaseScheduledRef, heightAnchorPendingRef, spliceCommit, captureAnchorCands,
+    prependFirstShiftRef, heightAnchorPendingRef, spliceCommit, captureAnchorCands, rebasedInRenderRef,
   } = ctx.shift
   const { stickRef, writeScrollTop } = ctx.follow
   const { prePaintRepin } = ctx.pinning
   const { settleMeasuringRef } = ctx.reading
-  const { recomputeWindow } = ctx.ops
+  const { recomputeWindow, stageLeadingOverscan } = ctx.ops
 
   /** The owner whose announcements the height-sync consumer is paying -- an
    *  identity change there is the width-scope swap, not a reprice. */
   const heightOwnerSeenRef = useRef<HeightIndex>(offsetIndex)
+  /** scrollTop in the render of the commit that consumes a pending height-sync
+   *  capture: before this commit's DOM changes, so before any engine clamp it
+   *  forces. Read only while a capture is pending, so an idle render pays no
+   *  layout read. React commits a render in the task that rendered it, so this
+   *  is the last scrollTop input could have moved before the consumer runs. */
+  const preCommitScrollTopRef = useRef<number | null>(null)
+  preCommitScrollTopRef.current =
+    heightAnchorPendingRef.current && scrollerRef.current ? scrollerRef.current.scrollTop : null
 
   const compensateAboveFold = useCallback((el: HTMLDivElement, aboveFoldReprice: number): boolean => {
     // Hold a RELEASED reader against a reprice above them, in this fire. The
@@ -851,6 +873,9 @@ export function useShiftCompensation<T>(ctx: {
     // A restore owns the position while its gate is up (see the shift-consume
     // effect): repricing rows above the fold shifts the reader to stay still,
     // which fights an absolute placement rather than preserving it.
+    // A side panel's slide anchor holds this reader itself (utils/panelSlide):
+    // one mechanism corrects at a time.
+    if (readingPositionHeld(el)) return false
     if (shiftCompensationAllowed({ stick: stickRef.current, settleMeasuring: settleMeasuringRef.current }) && Math.abs(aboveFoldReprice) > 0.5) {
       writeScrollTop(el, el.scrollTop + aboveFoldReprice, 'auto', 'pin', 'abovefold')
       return true
@@ -859,18 +884,35 @@ export function useShiftCompensation<T>(ctx: {
   }, [writeScrollTop, stickRef, settleMeasuringRef])
 
   /**
-   * Part 1 — TRIGGER 1 only: re-base the window by the anchored row's own
-   * displacement so the rows being read stay mounted, including the anchor row
-   * that part 2 has to measure. Runs pre-paint, so the shifted-but-uncorrected frame is never
-   * shown. A window shift needs no equivalent: it IS a range change already.
+   * Part 1 — TRIGGER 1 only: the host already re-based the window by the
+   * anchored row's own displacement in the capture render, so the rows being
+   * read, the anchor row part 2 has to measure included, are mounted in this
+   * commit. Part 1 hands that anchor to part 2, or, with no anchor to measure,
+   * compensates by arithmetic. Runs pre-paint, so the shifted-but-uncorrected
+   * frame is never shown. A window shift needs no equivalent: it IS a range
+   * change already.
    */
   useLayoutEffect(() => {
     const armed = shiftStageRef.current === 'awaiting-rebase'
     const net = prependNetRef.current
     prependNetRef.current = 0
+    const firstShift = prependFirstShiftRef.current
+    prependFirstShiftRef.current = -1
     if (!armed && net <= 0) return
+    // A reader landing an older page: every window write until the stages
+    // finish mounts the rows above them a few per frame (LANDING_LEADING_STEPS),
+    // armed BEFORE this commit's recomputes so none of them takes the whole
+    // overscan in this task. A followed reader is at the tail, nowhere near.
+    if (net > 0 && !stickRef.current) stageLeadingOverscan()
     const shift = prependCountRef.current
     prependCountRef.current = 0
+    const rebasedInRender = rebasedInRenderRef.current
+    rebasedInRenderRef.current = false
+    // The retained range names rows, so it moves by how far this landing moved
+    // them: the capture render's displacement here, the previous first row's
+    // in the arithmetic fallback below. Moved at COMMIT, like the mirrors: a
+    // render React discards has not renumbered anything.
+    if (rebasedInRender) shiftRetainedRange(shift)
     const el = scrollerRef.current
     // Every exit from 'awaiting-rebase' clears the slot: an anchor left in that
     // stage is one part 2 never consumes.
@@ -888,10 +930,15 @@ export function useShiftCompensation<T>(ctx: {
         // lurch). Same-commit pre-paint: rebase the window so mounted rows
         // keep their identity, then advance scrollTop by the block just
         // inserted above the reader.
-        setWindowRange((r) => ({
-          start: Math.min(itemCount, r.start + net),
-          end: Math.min(itemCount, r.end + net),
-        }))
+        if (!rebasedInRender) {
+          // The net count also counts growth at the live tail in this render;
+          // it stands in only when the previous first row did not survive.
+          shiftRetainedRange(firstShift >= 0 ? firstShift : net)
+          setWindowRange((r) => ({
+            start: Math.min(itemCount, r.start + net),
+            end: Math.min(itemCount, r.end + net),
+          }))
+        }
         let insertedPx = 0
         for (let i = 0; i < net; i++) insertedPx += offsetIndex.getHeight(i)
         // Reading scrollTop forces layout, which is also when native scroll
@@ -907,13 +954,11 @@ export function useShiftCompensation<T>(ctx: {
       shiftStageRef.current = null
       return
     }
-    shiftStageRef.current = 'rebased'
+    // The capture render already mounted the re-based rows (the host re-bases
+    // in every render that arms this stage), so this commit IS the re-based
+    // one: hand straight to the consumer below.
     shiftInsertedRef.current = net
-    rebaseScheduledRef.current = true
-    // Signed: the anchored row's displacement, so the re-based range contains it
-    // whichever way it moved. Clamped to the list on both ends.
-    const clamp = (i: number) => Math.max(0, Math.min(itemCount, i))
-    setWindowRange((r) => ({ start: clamp(r.start + shift), end: clamp(r.end + shift) }))
+    shiftStageRef.current = 'ready'
     // itemCount is the ONLY trigger by design: offsetIndex re-syncs in the
     // same render that changes itemCount (its memo keys on it), and the
     // scroller/write helpers are stable -- re-running on their identity
@@ -921,23 +966,6 @@ export function useShiftCompensation<T>(ctx: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [itemCount])
 
-  /**
-   * Trigger-1 stage promotion: 'rebased' -> 'ready' on the commit whose
-   * windowRange change IS part 1's re-base landing (rebaseScheduledRef
-   * marks it). Keying on windowRange -- not on effect-run counting -- is
-   * what makes the promotion immune to extra effect ticks: however many
-   * times the consumer re-runs between part 1 and the re-based commit,
-   * the stage stays 'rebased' and the anchor stays uncommitted until the
-   * re-based rows are really in the DOM.
-   */
-  useLayoutEffect(() => {
-    if (rebaseScheduledRef.current && shiftStageRef.current === 'rebased') {
-      rebaseScheduledRef.current = false
-      shiftStageRef.current = 'ready'
-    }
-    // windowRange is the invalidation key: the promotion must observe the
-    // commit that applied part 1's setWindowRange.
-  }, [windowRange, rebaseScheduledRef, shiftStageRef])
 
   /**
    * Part 2 — the single consumer for TRIGGERS 1-6: re-read the anchor row in
@@ -947,8 +975,8 @@ export function useShiftCompensation<T>(ctx: {
    *
    * Gated on the stage, not on this effect having run: the deps include
    * `recomputeWindow`, whose identity changes as heights are measured, so an
-   * ungated read here would consume a prepend anchor before part 1 had re-based
-   * the window to keep its row mounted.
+   * ungated read here would consume a prepend anchor before part 1 had handed
+   * it over on the commit that keeps its row mounted.
    *
    * The scrollTop write is recorded in lastWriteTopRef so the passive scroll
    * listener classifies it as a self-scroll (isSelfScroll / SELF_SCROLL_EPSILON)
@@ -963,17 +991,12 @@ export function useShiftCompensation<T>(ctx: {
    * window's own decision, and recomputing it here would fight the scroll.
    */
   useLayoutEffect(() => {
-    // Consume at 'ready' ONLY. A trigger-1 anchor is promoted to 'ready'
-    // by the effect above, keyed on the windowRange commit that actually
-    // mounted the re-based rows. The previous protocol accepted 'rebased'
-    // here behind a one-shot stand-down flag; under a throttled CPU the
-    // flag was consumed by an earlier same-flush run and the anchor was
-    // then measured against the TRANSITIONAL DOM -- new items over the old
-    // commit's node indices -- whose mixed coordinates either mis-bound at
-    // the captured position (delta 0: correction swallowed, the landing
-    // showed as a full-page lurch) or bound across the spacer (a
-    // kilopixel over-correction, snapped back a frame later). Phone rig:
-    // both signatures, per-landing.
+    // Consume at 'ready' ONLY. A trigger-1 anchor reaches 'ready' in part 1,
+    // on the commit whose DOM already holds the re-based rows. Measuring it
+    // against a TRANSITIONAL DOM -- new items over the old commit's node
+    // indices -- mis-binds at the captured position (delta 0: correction
+    // swallowed, the landing shows as a full-page lurch) or binds across
+    // the spacer (a kilopixel over-correction, snapped back a frame later).
     const stage = shiftStageRef.current
     if (stage !== 'ready') return
     shiftStageRef.current = null
@@ -1114,11 +1137,8 @@ export function useShiftCompensation<T>(ctx: {
       // ceiling coincidence the clamp and nothing else.
       const pending = heightAnchorPendingRef.current
       const el = scrollerRef.current
-      if (pending && el) {
-        const ceiling = el.scrollHeight - el.clientHeight
-        if (pending.scrollTop > ceiling && heightAnchorStillUsable(ceiling, el.scrollTop)) {
-          heightAnchorPendingRef.current = { ...pending, scrollTop: el.scrollTop }
-        }
+      if (pending && el && heightAnchorClampedToCeiling(pending.scrollTop, el)) {
+        heightAnchorPendingRef.current = { ...pending, scrollTop: el.scrollTop }
       }
       return
     }
@@ -1152,7 +1172,21 @@ export function useShiftCompensation<T>(ctx: {
     // further hard input, so an input-timestamp gate would miss it), or
     // Chromium's native anchoring (which has already absorbed the shift, so
     // the correction is a no-op worth skipping anyway).
-    if (!heightAnchorStillUsable(pending.scrollTop, el.scrollTop)) return
+    //
+    // One move of the viewport is NOT the reader's: the engine clamp a shrinking
+    // commit forces when the capture now sits past the maximum (see
+    // heightAnchorClampedToCeiling). The candidates' tops still carry the whole
+    // move, so the correction below stays exact from the clamped position.
+    // A reader who scrolled to the very bottom after the capture lands on the
+    // same ceiling, so the clamp is honoured only when scrollTop had not moved
+    // by this commit's render, before its DOM changed: past that point only
+    // this commit's own layout can move it.
+    const preCommit = preCommitScrollTopRef.current
+    const engineClamped =
+      preCommit !== null &&
+      heightAnchorStillUsable(pending.scrollTop, preCommit) &&
+      heightAnchorClampedToCeiling(pending.scrollTop, el)
+    if (!heightAnchorStillUsable(pending.scrollTop, el.scrollTop) && !engineClamped) return
     // Released reader: the correction IS the candidates, so an empty list is
     // nothing to consume (the followed path above uses a candidate-free
     // sentinel and has already returned by here).

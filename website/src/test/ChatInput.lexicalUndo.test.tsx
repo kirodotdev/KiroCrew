@@ -4,6 +4,7 @@ import { $createRangeSelection, $getRoot, $getSelection, $isRangeSelection, $isT
 import { useState } from 'react'
 import { renderWithProviders } from './helpers'
 import ChatInput from '../components/ChatInput'
+import { clickOptimize } from './optimizeRow'
 
 // The Lexical composer sits behind ChatInput's React.lazy boundary
 // (components/chat-input/engine.tsx). A cold chunk import on a loaded CI
@@ -98,7 +99,7 @@ describe('ChatInput Lexical composer: undo uses the snapshot history', () => {
     renderWithProviders(<Host />)
     const input = await screen.findByRole('textbox', undefined, LAZY_COMPOSER_MOUNT)
     expect(input).toHaveAttribute('data-lexical-composer')
-    fireEvent.click(screen.getByRole('button', { name: 'Optimize prompt' }))
+    clickOptimize()
     await waitFor(() => expect(shown()).toBe(OPTIMIZED))
 
     fireEvent.keyDown(input, { key: 'z', code: 'KeyZ', ctrlKey: true })
@@ -111,6 +112,9 @@ describe('ChatInput Lexical composer: undo uses the snapshot history', () => {
   it('Ctrl+Z after typing into the Lexical composer undoes the typed text through the same history', async () => {
     renderWithProviders(<Host />)
     const input = await screen.findByRole('textbox', undefined, LAZY_COMPOSER_MOUNT)
+    // Flush the useEffect that registers the Lexical undo-history plugin
+    // so the history entry exists before any keydown fires.
+    await act(async () => {})
     const editor = (input as unknown as { __lexicalEditor: LexicalEditor }).__lexicalEditor
     act(() => { editor.update(() => $getRoot().selectEnd(), { discrete: true }) })
     // One bulk insert is its own undo boundary in the snapshot history.
@@ -139,7 +143,7 @@ describe('ChatInput Lexical composer: undo uses the snapshot history', () => {
     })
     observer.observe(document.body, { childList: true, characterData: true, subtree: true })
     try {
-      fireEvent.click(screen.getByRole('button', { name: 'Optimize prompt' }))
+      clickOptimize()
       await waitFor(() => expect(pressed).toBe(true))
       await waitFor(() => expect(shown()).toBe(ORIGINAL))
     } finally {

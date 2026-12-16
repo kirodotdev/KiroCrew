@@ -2,7 +2,7 @@ import { createContext, memo, useContext, useId, useMemo, useRef, useState, useC
 import { useIsMobile } from '../hooks/useIsMobile'
 import {
   MessageSquare, X, RefreshCw, Send, Bot, CheckCircle2, Eye, CornerDownRight,
-  AlertTriangle, ChevronRight, Sparkles, Plus, RotateCcw, Link2, Pencil,
+  AlertTriangle, ChevronRight, Sparkles, Plus, RotateCcw, Link2, Pencil, AppWindow, Loader2,
 } from 'lucide-react'
 import type { ArtifactComment } from '../types'
 import Clickable from './Clickable'
@@ -25,6 +25,8 @@ function fmtTs(ts: string): string {
 
 /** Display name for a comment author. */
 function authorName(c: ArtifactComment): string {
+  // An app's comment is stored under the fixed author `app`; say what it is.
+  if (c.from_app) return i18nT('components.commentsSidebar.from_app')
   if (c.author) return c.author
   return c.is_agent ? i18nT('components.commentsSidebar.agent') : i18nT('components.commentsSidebar.unknown')
 }
@@ -71,9 +73,53 @@ function syncWarnText(state: string): string | undefined {
  *  `sync_state`). Resolved at the call site, which runs during render. */
 const ORPHAN_WARN_KEY = 'components.commentsSidebar.anchor_text_no_longer_found_in_content'
 
+/** What a host's comment write hands back: nothing (the box closes now), or a promise of
+ *  whether the write landed (the box closes only when it did, so a refused write keeps
+ *  what was typed). */
+export type CommentWrite = void | Promise<boolean>
+
+/** One box's write. `run` closes the box once the write landed and only while this box
+ *  is still mounted and has not called `forget` since, so a write that lands after the
+ *  box was cancelled and reopened never closes the newer box. One write is on the wire
+ *  at a time, and `pending` lets the box hold its text read-only for the flight. */
+export function useCommentWrite() {
+  const [pending, setPending] = useState(false)
+  const busy = useRef(false)
+  const flight = useRef(0)
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const run = useCallback((write: () => CommentWrite, close: () => void) => {
+    if (busy.current) return
+    const result = write()
+    if (!(result instanceof Promise)) { close(); return }
+    busy.current = true
+    setPending(true)
+    const mine = ++flight.current
+    void result.then(ok => ok, () => false).then(ok => {
+      if (!mounted.current || mine !== flight.current) return
+      busy.current = false
+      setPending(false)
+      if (ok) close()
+    })
+  }, [])
+  /** Lets go of the write on the wire: the box is free at once and its answer closes nothing. */
+  const forget = useCallback(() => { flight.current++; busy.current = false; setPending(false) }, [])
+  return { pending, run, forget }
+}
+
+/** A box's send glyph: a spinner while its write is on the wire, so the locked
+ *  button reads as sending rather than switched off. */
+function CommentSendIcon({ pending }: { pending: boolean }) {
+  return pending
+    ? <Loader2 size={11} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+    : <Send size={11} aria-hidden="true" />
+}
+
 /** A small inline reply composer used under a root thread. */
-export function ReplyBox({ onSubmit, onCancel }: { onSubmit: (text: string) => void; onCancel: () => void }) {
+export function ReplyBox({ onSubmit, onCancel }: { onSubmit: (text: string) => CommentWrite; onCancel: () => void }) {
   const [text, setText] = useState('')
+  const { pending, run } = useCommentWrite()
+  const send = () => { const t = text.trim(); if (t) run(() => onSubmit(t), onCancel) }
   useReportDraft(text.trim() !== '')
   const ref = useRef<HTMLTextAreaElement>(null)
   const ime = useImeGuard()
@@ -84,15 +130,18 @@ export function ReplyBox({ onSubmit, onCancel }: { onSubmit: (text: string) => v
       <textarea
         ref={ref}
         value={text}
+        readOnly={pending}
+        aria-busy={pending}
         rows={2}
         placeholder={i18nT('components.commentsSidebar.reply')}
+        aria-label={i18nT('components.commentsSidebar.reply_2')}
         onChange={e => setText(e.target.value)}
         {...ime.bindComposition()}
         onKeyDown={e => {
           // The emptiness test stays OUTSIDE the claim: on a blank box this Enter is not
           // a submit at all, and taking it would cost the newline it means there.
           if (e.key === 'Enter' && !e.shiftKey && text.trim()) {
-            if (ime.claimEnter(e)) onSubmit(text.trim())
+            if (ime.claimEnter(e)) send()
           }
           if (e.key === 'Escape') { e.preventDefault(); onCancel() }
         }}
@@ -106,10 +155,11 @@ export function ReplyBox({ onSubmit, onCancel }: { onSubmit: (text: string) => v
         >{i18nT('components.commentsSidebar.cancel')}</button>
         <button
           type="button"
-          disabled={!text.trim()}
-          onClick={() => text.trim() && onSubmit(text.trim())}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border border-accent text-accent-fg bg-accent cursor-pointer hover:bg-accent-hover disabled:opacity-40 disabled:cursor-default"
-        ><Send size={11} /> {i18nT('components.commentsSidebar.reply_2')}</button>
+          disabled={!text.trim() || pending}
+          aria-busy={pending || undefined}
+          onClick={send}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border border-accent text-accent-fg bg-accent cursor-pointer hover:bg-accent-hover disabled:cursor-default ${pending ? '' : 'disabled:opacity-40'}`}
+        ><CommentSendIcon pending={pending} /> {i18nT('components.commentsSidebar.reply_2')}</button>
       </div>
     </div>
   )
@@ -118,8 +168,10 @@ export function ReplyBox({ onSubmit, onCancel }: { onSubmit: (text: string) => v
 /** Inline editor for a comment body (mirrors ReplyBox, seeded with the current
  *  text). Enter saves, Escape cancels. Rendered in place of the body inside the
  *  comment card, so it carries no left indent. */
-export function EditBox({ initial, onSubmit, onCancel }: { initial: string; onSubmit: (text: string) => void; onCancel: () => void }) {
+export function EditBox({ initial, onSubmit, onCancel }: { initial: string; onSubmit: (text: string) => CommentWrite; onCancel: () => void }) {
   const [text, setText] = useState(initial)
+  const { pending, run } = useCommentWrite()
+  const send = () => { const t = text.trim(); if (t) run(() => onSubmit(t), onCancel) }
   useReportDraft(text !== initial)
   const ref = useRef<HTMLTextAreaElement>(null)
   const ime = useImeGuard()
@@ -130,13 +182,16 @@ export function EditBox({ initial, onSubmit, onCancel }: { initial: string; onSu
       <textarea
         ref={ref}
         value={text}
+        readOnly={pending}
+        aria-busy={pending}
         rows={2}
         placeholder={i18nT('components.commentsSidebar.edit_comment')}
+        aria-label={i18nT('components.commentsSidebar.edit_comment_2')}
         onChange={e => setText(e.target.value)}
         {...ime.bindComposition()}
         onKeyDown={e => {
           if (e.key === 'Enter' && !e.shiftKey && text.trim()) {
-            if (ime.claimEnter(e)) { e.stopPropagation(); onSubmit(text.trim()) }
+            if (ime.claimEnter(e)) { e.stopPropagation(); send() }
           }
           if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel() }
         }}
@@ -150,10 +205,11 @@ export function EditBox({ initial, onSubmit, onCancel }: { initial: string; onSu
         >{i18nT('components.commentsSidebar.cancel')}</button>
         <button
           type="button"
-          disabled={!text.trim()}
-          onClick={() => text.trim() && onSubmit(text.trim())}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border border-accent text-accent-fg bg-accent cursor-pointer hover:bg-accent-hover disabled:opacity-40 disabled:cursor-default"
-        ><Send size={11} /> {i18nT('components.commentsSidebar.save')}</button>
+          disabled={!text.trim() || pending}
+          aria-busy={pending || undefined}
+          onClick={send}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border border-accent text-accent-fg bg-accent cursor-pointer hover:bg-accent-hover disabled:cursor-default ${pending ? '' : 'disabled:opacity-40'}`}
+        ><CommentSendIcon pending={pending} /> {i18nT('components.commentsSidebar.save')}</button>
       </div>
     </div>
   )
@@ -180,7 +236,7 @@ export function CommentRow({
   onBodyClick?: (c: ArtifactComment) => void
   editing?: boolean
   onEdit?: (c: ArtifactComment) => void
-  onEditSubmit?: (text: string) => void
+  onEditSubmit?: (text: string) => CommentWrite
   onEditCancel?: () => void
 }) {
   const quote = comment.anchor?.quote
@@ -223,7 +279,7 @@ export function CommentRow({
         <span
           className="flex items-center justify-center w-5 h-5 rounded-full bg-bg-elevated text-[10px] font-semibold text-muted shrink-0"
           aria-hidden="true"
-        >{initials(comment)}</span>
+        >{comment.from_app ? <AppWindow size={11} /> : initials(comment)}</span>
         <span className="text-[12px] font-semibold text-text-strong truncate">{authorName(comment)}</span>
         <span className="text-[10px] text-muted shrink-0">{fmtTs(comment.created_at)}</span>
         {comment.is_agent && <Bot size={11} className="text-accent shrink-0" aria-label={i18nT('components.commentsSidebar.ai_agent')} />}
@@ -241,7 +297,7 @@ export function CommentRow({
       {isEditing ? (
         <EditBox
           initial={comment.body}
-          onSubmit={onEditSubmit as (text: string) => void}
+          onSubmit={onEditSubmit as (text: string) => CommentWrite}
           onCancel={onEditCancel || (() => {})}
         />
       ) : (
@@ -266,8 +322,13 @@ export function CommentRow({
       ) : (
         <div className={bodyClass}>{body}</div>
       )}
-      {/* actions — always visible, comfortable touch targets */}
-      <div className="flex items-center gap-1 mt-1.5 px-0.5" style={isEditing ? { display: 'none' } : undefined}>
+      {/* actions — always visible, comfortable touch targets. The row wraps:
+          in the 360px thread popover on a phone, five actions do not fit on
+          one line, and the popover's overflow-hidden would clip the last.
+          Delete stays in the left-to-right flow (no ml-auto): pushed to the
+          right edge on a wrapped line, it sat alone above the reply card and
+          read as the reply's Delete. */}
+      <div className="flex flex-wrap items-center gap-1 mt-1.5 px-0.5" style={isEditing ? { display: 'none' } : undefined}>
         <button
           type="button"
           onClick={() => onReply(comment)}
@@ -313,7 +374,7 @@ export function CommentRow({
         <button
           type="button"
           onClick={() => onDelete(comment)}
-          className="inline-flex items-center gap-1 text-[12px] px-2 py-1 rounded-md text-muted hover:text-danger-text hover:bg-danger-subtle bg-transparent border-none cursor-pointer transition-colors ml-auto"
+          className="inline-flex items-center gap-1 text-[12px] px-2 py-1 rounded-md text-muted hover:text-danger-text hover:bg-danger-subtle bg-transparent border-none cursor-pointer transition-colors"
           title={i18nT('components.commentsSidebar.delete')}
           style={(restrictActions || hideDeleteEff) ? { display: 'none' } : undefined}
         ><X size={13} /> {i18nT('components.commentsSidebar.delete')}</button>
@@ -333,8 +394,8 @@ export interface CommentsSidebarProps {
   mutationError?: string | null
   onDismissMutationError?: () => void
   /** Doc-level add (no anchor). Anchored adds happen via the inline popover. */
-  onAdd: (text: string) => void
-  onReply: (parentId: string, text: string) => void
+  onAdd: (text: string) => CommentWrite
+  onReply: (parentId: string, text: string) => CommentWrite
   onResolve: (id: string) => void
   onMarkReview: (id: string) => void
   onDelete: (id: string) => void
@@ -370,7 +431,7 @@ export interface CommentsSidebarProps {
   onReopen?: (id: string) => void
   /** Edit a comment's body in place. Local comments always; provider-origin
    *  comments push the edit remotely when the provider supports it. Omit to disable the Edit affordance. */
-  onEditComment?: (id: string, text: string) => void
+  onEditComment?: (id: string, text: string) => CommentWrite
   /** Persistently-highlighted active comment: the matching row
    *  gets a selected style and is scrolled into view. Unlike flashCommentId
    *  (a transient pulse), this stays applied until the active comment changes. */
@@ -450,6 +511,7 @@ export const CommentsSidebar = memo(function CommentsSidebar(props: CommentsSide
     if (!activeCommentId) return
     rowRefs.current.get(activeCommentId)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }, [activeCommentId])
+  const { pending: addPending, run: runAdd, forget: forgetAdd } = useCommentWrite()
   const [adding, setAdding] = useState(false)
   const [addText, setAddText] = useState('')
   const [replyTo, setReplyTo] = useState<string | null>(null)
@@ -478,11 +540,12 @@ export const CommentsSidebar = memo(function CommentsSidebar(props: CommentsSide
   useEffect(() => {
     if (discardSignal === seenDiscardRef.current) return
     seenDiscardRef.current = discardSignal
+    forgetAdd()
     setAdding(false)
     setAddText('')
     setReplyTo(null)
     setEditingId(null)
-  }, [discardSignal])
+  }, [discardSignal, forgetAdd])
 
   // Group into root threads + replies (one level deep). A comment is a reply
   // when parent_id points at another comment in the set; everything else is a
@@ -521,10 +584,8 @@ export const CommentsSidebar = memo(function CommentsSidebar(props: CommentsSide
   const submitAdd = useCallback(() => {
     const t = addText.trim()
     if (!t) return
-    onAdd(t)
-    setAddText('')
-    setAdding(false)
-  }, [addText, onAdd])
+    runAdd(() => onAdd(t), () => { setAddText(''); setAdding(false) })
+  }, [addText, onAdd, runAdd])
 
   // Resolved threads are hidden by default with a toggle to reveal them.
   // Replying to a resolved comment auto-reopens it (handled by
@@ -616,7 +677,7 @@ export const CommentsSidebar = memo(function CommentsSidebar(props: CommentsSide
               onDelete={c => onDelete(c.id)}
               editing={editingId === root.id}
               onEdit={onEditComment ? c => setEditingId(c.id) : undefined}
-              onEditSubmit={onEditComment ? text => { onEditComment(root.id, text); setEditingId(null) } : undefined}
+              onEditSubmit={onEditComment ? text => onEditComment(root.id, text) : undefined}
               onEditCancel={() => setEditingId(null)}
               onBodyClick={() => { if (root.anchor?.quote) onCommentClick?.(root.id); else setReplyTo(root.id) }}
             />
@@ -637,7 +698,7 @@ export const CommentsSidebar = memo(function CommentsSidebar(props: CommentsSide
                   onDelete={c => onDelete(c.id)}
                   editing={editingId === r.id}
                   onEdit={onEditComment ? c => setEditingId(c.id) : undefined}
-                  onEditSubmit={onEditComment ? text => { onEditComment(r.id, text); setEditingId(null) } : undefined}
+                  onEditSubmit={onEditComment ? text => onEditComment(r.id, text) : undefined}
                   onEditCancel={() => setEditingId(null)}
                   onBodyClick={() => { if (root.anchor?.quote) onCommentClick?.(root.id); else setReplyTo(root.id) }}
                 />
@@ -645,7 +706,7 @@ export const CommentsSidebar = memo(function CommentsSidebar(props: CommentsSide
             ))}
             {replyTo === root.id && (
               <ReplyBox
-                onSubmit={text => { onReply(root.id, text); setReplyTo(null) }}
+                onSubmit={text => onReply(root.id, text)}
                 onCancel={() => setReplyTo(null)}
               />
             )}
@@ -655,9 +716,12 @@ export const CommentsSidebar = memo(function CommentsSidebar(props: CommentsSide
           <button
             type="button"
             onClick={() => setShowResolved(v => !v)}
+            aria-expanded={showResolved}
             className="w-full inline-flex items-center justify-center gap-1 text-[11px] text-muted hover:text-text bg-transparent border-none cursor-pointer py-1.5 transition-colors"
           >
-            <CheckCircle2 size={12} /> {showResolved ? i18nT('components.commentsSidebar.hide') : i18nT('components.commentsSidebar.show')} {resolvedCount} {i18nT('components.commentsSidebar.resolved')}
+            <CheckCircle2 size={12} aria-hidden="true" /> {showResolved
+              ? i18nT('components.commentsSidebar.hide_resolved_count', { count: resolvedCount })
+              : i18nT('components.commentsSidebar.show_resolved_count', { count: resolvedCount })}
           </button>
         )}
       </div>
@@ -670,30 +734,34 @@ export const CommentsSidebar = memo(function CommentsSidebar(props: CommentsSide
             <textarea
               ref={addRef}
               value={addText}
+              readOnly={addPending}
+              aria-busy={addPending}
               rows={2}
               placeholder={i18nT('components.commentsSidebar.add_a_comment_on_the_whole_artifact')}
+              aria-label={i18nT('components.commentsSidebar.add_comment')}
               onChange={e => setAddText(e.target.value)}
               {...ime.bindComposition()}
               onKeyDown={e => {
                 if (e.key === 'Enter' && !e.shiftKey && addText.trim()) {
                   if (ime.claimEnter(e)) submitAdd()
                 }
-                if (e.key === 'Escape') { e.preventDefault(); setAdding(false); setAddText('') }
+                if (e.key === 'Escape') { e.preventDefault(); forgetAdd(); setAdding(false); setAddText('') }
               }}
               className="w-full bg-bg-elevated border border-border rounded-md px-2 py-1.5 text-text text-[13px] font-body outline-hidden resize-none focus-ring leading-[18px]"
             />
             <div className="flex items-center justify-end gap-1.5 mt-1">
               <button
                 type="button"
-                onClick={() => { setAdding(false); setAddText('') }}
+                onClick={() => { forgetAdd(); setAdding(false); setAddText('') }}
                 className="px-2 py-0.5 rounded text-[11px] text-muted hover:text-text bg-transparent border-none cursor-pointer"
               >{i18nT('components.commentsSidebar.cancel')}</button>
               <button
                 type="button"
-                disabled={!addText.trim()}
+                disabled={!addText.trim() || addPending}
+                aria-busy={addPending || undefined}
                 onClick={submitAdd}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border border-accent text-accent-fg bg-accent cursor-pointer hover:bg-accent-hover disabled:opacity-40 disabled:cursor-default"
-              ><Send size={11} /> {i18nT('components.commentsSidebar.comment')}</button>
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border border-accent text-accent-fg bg-accent cursor-pointer hover:bg-accent-hover disabled:cursor-default ${addPending ? '' : 'disabled:opacity-40'}`}
+              ><CommentSendIcon pending={addPending} /> {i18nT('components.commentsSidebar.comment')}</button>
             </div>
           </div>
         ) : (

@@ -39,6 +39,8 @@ vi.mock('framer-motion', async () => {
   }
 })
 
+// The raised-by label reads the Shared Crew decisions; this file is about the card's own answers.
+vi.mock('../pages/chat/shared-crew/useRaisedBy', () => ({ useRaisedBy: () => '' }))
 import PendingQuestionCard from '../components/PendingQuestionCard'
 import { createTestStore } from './helpers'
 import { ApiError } from '../api/client'
@@ -143,7 +145,7 @@ describe('PendingQuestionCard — round 6 findings', () => {
     // While ask-OLD's response is in flight, a newer ask replaces it in the very
     // same slot. Clearing by slot would wipe ask-NEW and leave it blocked with
     // no card until its own timeout.
-    realDispatch(setQuestionCard({ slot: 'chat-1', ask_id: 'ask-NEW', questions: QUESTIONS }) as never)
+    act(() => { realDispatch(setQuestionCard({ slot: 'chat-1', ask_id: 'ask-NEW', questions: QUESTIONS }) as never) })
     release({ ok: true })
 
     await waitFor(() => expect(dispatched).toContain('chat/resolveQuestionCard'))
@@ -285,15 +287,18 @@ describe('PendingQuestionCard — round 6 findings', () => {
     expect(pendingOf(store)).toBeUndefined()
   })
 
-  it('does not touch the status route when dismissing a BLOCKING card', () => {
+  it('does not touch the status route when dismissing a BLOCKING card', async () => {
     // The answer endpoint owns that lifecycle: the status retires when the wait
     // resolves. Calling the stateless route here would report the session as
     // unblocked while its tool call is still parked.
     vi.spyOn(api, 'answerQuestion').mockResolvedValue({ ok: true } as never)
     const dismissStatus = vi.spyOn(api, 'dismissQuestionCard')
-    renderCard(withCard('ask-1'))
+    const store = withCard('ask-1')
+    renderCard(store)
 
     fireEvent.click(screen.getByLabelText('Dismiss question without answering'))
+    // The resolved wait retires the card; only then has the whole dismissal run.
+    await waitFor(() => expect(pendingOf(store)).toBeUndefined())
 
     expect(dismissStatus).not.toHaveBeenCalled()
   })
@@ -836,5 +841,113 @@ describe('durable question notices keep failures distinct from restored answers'
     expect(store.getState().chat.restoredQuestionNotices?.['chat-1']).toBeUndefined()
     expect(pendingOf(store)).toBeDefined()
     expect(screen.queryByTestId('pending-question-notice')).toBeNull()
+  })
+})
+
+/** A host that holds the card closed (the desktop agent's panel, from the
+ *  person's Stop until the run ends): `locked` disables the controls, and
+ *  `canAnswer` is read at every press, so a press that lands before the
+ *  locking render is refused too. Every chat's card passes neither. */
+describe('PendingQuestionCard: a host lock', () => {
+  beforeEach(() => { vi.restoreAllMocks() })
+
+  const renderWith = (store: ReturnType<typeof createTestStore>, lock: { locked?: boolean; canAnswer?: () => boolean }) => {
+    const onFallbackSend = vi.fn()
+    const onDirectSend = vi.fn()
+    render(
+      <Provider store={store}>
+        <PendingQuestionCard slotKey="chat-1" onFallbackSend={onFallbackSend} onDirectSend={onDirectSend} {...lock} />
+      </Provider>,
+    )
+    return { onFallbackSend, onDirectSend }
+  }
+  const submitButton = () => screen.getByRole('button', { name: /Submit/ }) as HTMLButtonElement
+  const dismissButton = () => screen.getByLabelText('Dismiss question without answering') as HTMLButtonElement
+  const enterInAnswerField = () => fireEvent.keyDown(screen.getByPlaceholderText('Or type a custom answer...'), { key: 'Enter', code: 'Enter' })
+
+  it('locked: Submit and Dismiss are disabled, and no click or Enter answers a card with a wait', () => {
+    const answer = vi.spyOn(api, 'answerQuestion').mockResolvedValue({ ok: true } as never)
+    const store = withCard('ask-1')
+    renderWith(store, { locked: true })
+    pick('Carve-out')
+    expect(submitButton()).toBeDisabled()
+    expect(dismissButton()).toBeDisabled()
+    fireEvent.click(submitButton())
+    fireEvent.click(dismissButton())
+    enterInAnswerField()
+    expect(answer).not.toHaveBeenCalled()
+    expect(pendingOf(store)?.ask_id).toBe('ask-1')
+  })
+
+  it('locked: a card with no wait sends no message and posts no dismissal', () => {
+    const dismissStatus = vi.spyOn(api, 'dismissQuestionCard').mockResolvedValue({ ok: true } as never)
+    const store = withCard()
+    const { onDirectSend, onFallbackSend } = renderWith(store, { locked: true })
+    pick('Carve-out')
+    expect(submitButton()).toBeDisabled()
+    expect(dismissButton()).toBeDisabled()
+    fireEvent.click(submitButton())
+    fireEvent.click(dismissButton())
+    enterInAnswerField()
+    expect(onDirectSend).not.toHaveBeenCalled()
+    expect(onFallbackSend).not.toHaveBeenCalled()
+    expect(dismissStatus).not.toHaveBeenCalled()
+    expect(pendingOf(store)?.serverCardId).toBe('card-1')
+  })
+
+  it.each([
+    ['Submit', () => fireEvent.click(submitButton())],
+    ['Dismiss', () => fireEvent.click(dismissButton())],
+    ['Enter in the answer field', enterInAnswerField],
+  ])('canAnswer saying no refuses %s before the locking render, on a card with a wait', (_, press) => {
+    const answer = vi.spyOn(api, 'answerQuestion').mockResolvedValue({ ok: true } as never)
+    const store = withCard('ask-1')
+    let open = true
+    renderWith(store, { canAnswer: () => open })
+    pick('Carve-out')
+    expect(submitButton()).not.toBeDisabled()
+    open = false
+    press()
+    expect(answer).not.toHaveBeenCalled()
+    expect(pendingOf(store)?.ask_id).toBe('ask-1')
+  })
+
+  it.each([
+    ['Submit', () => fireEvent.click(submitButton())],
+    ['Dismiss', () => fireEvent.click(dismissButton())],
+    ['Enter in the answer field', enterInAnswerField],
+  ])('canAnswer saying no refuses %s before the locking render, on a card with no wait', (_, press) => {
+    const dismissStatus = vi.spyOn(api, 'dismissQuestionCard').mockResolvedValue({ ok: true } as never)
+    const store = withCard()
+    let open = true
+    const { onDirectSend, onFallbackSend } = renderWith(store, { canAnswer: () => open })
+    pick('Carve-out')
+    open = false
+    press()
+    expect(onDirectSend).not.toHaveBeenCalled()
+    expect(onFallbackSend).not.toHaveBeenCalled()
+    expect(dismissStatus).not.toHaveBeenCalled()
+    expect(pendingOf(store)?.serverCardId).toBe('card-1')
+  })
+
+  it('with neither, as on every chat page, Submit and Dismiss stay enabled and answer', async () => {
+    const answer = vi.spyOn(api, 'answerQuestion').mockResolvedValue({ ok: true } as never)
+    const store = withCard('ask-1')
+    renderWith(store, {})
+    pick('Carve-out')
+    expect(submitButton()).not.toBeDisabled()
+    expect(dismissButton()).not.toBeDisabled()
+    submit()
+    expect(answer).toHaveBeenCalledExactlyOnceWith('ask-1', { 'Pick a trust model': 'Carve-out' })
+    await waitFor(() => expect(pendingOf(store)).toBeUndefined())
+  })
+
+  it('canAnswer saying yes leaves the card answering as before', () => {
+    const store = withCard()
+    const { onDirectSend } = renderWith(store, { locked: false, canAnswer: () => true })
+    pick('Carve-out')
+    submit()
+    expect(onDirectSend).toHaveBeenCalledExactlyOnceWith('Carve-out')
+    expect(pendingOf(store)).toBeUndefined()
   })
 })

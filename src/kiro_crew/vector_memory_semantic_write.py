@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from kiro_crew import memory_record_metadata as record_meta
@@ -29,6 +31,37 @@ if TYPE_CHECKING:
 
 # The store's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.vector_memory")
+
+# The V1 conflict rule's gap: a less confident automated write needs a gap under this.
+_CONFIDENCE_GAP = Decimal("0.1")
+
+
+def _less_confident_by_a_tenth(stored: float, incoming: float) -> bool:
+    """Whether *incoming* is at least a tenth below *stored*, on the decimals passed.
+
+    The gap is taken on each value's shortest decimal form (0.9, not its binary
+    value): on raw floats 0.9 - 0.8 is just under 0.1 and 0.8 - 0.7 just over it,
+    so an exact tenth would refuse or overwrite depending on the pair. A value
+    with no decimal form (an infinity or NaN) keeps the float comparison.
+    """
+    if not (math.isfinite(stored) and math.isfinite(incoming)):
+        return stored - incoming >= float(_CONFIDENCE_GAP)
+    return Decimal(repr(float(stored))) - Decimal(repr(float(incoming))) >= _CONFIDENCE_GAP
+
+
+def _log_kept_value(key: str, reason: str, event_id: int | None) -> None:
+    """Log which ``memory_events`` row holds a refused write, so the lost value can be found.
+
+    The returned reason stays as it is: it reaches API callers and the dashboard.
+    """
+    if event_id is not None:
+        logger.warning(
+            "Semantic write for %r kept the stored value: %s; memory_events #%d holds"
+            " the stored value, the rejected value and the rejected source",
+            key,
+            reason,
+            event_id,
+        )
 
 
 def _write_semantic(
@@ -90,11 +123,11 @@ def _write_semantic(
                         reason = (
                             "Existing entry set by user cannot be overwritten by automated source"
                         )
-                    elif confidence <= old_conf and abs(confidence - old_conf) >= 0.1:
+                    elif _less_confident_by_a_tenth(old_conf, confidence):
                         reason = f"Existing entry has higher confidence ({old_conf:.2f} vs {confidence:.2f})"
                 if reason:
                     self.db.rollback()
-                    self._log_event(
+                    event_id = self._log_event(
                         "conflict_skip",
                         "semantic",
                         key,
@@ -102,12 +135,25 @@ def _write_semantic(
                         value_json,
                         source,
                     )
+                    _log_kept_value(key, reason, event_id)
                     return reason
             before = dict(existing) if existing is not None else None
             kind = "directive" if key.startswith("lesson.") else "fact"
             current = record_meta.get_record_metadata(self.db, f"key:{key}")
             if expected_revision is not None and expected_revision != current.get("revision", 0):
                 if _consolidation:
+                    if (
+                        existing is not None
+                        and not existing["is_deleted"]
+                        and existing["source"] == source
+                        and _semantic._json_value_equal(existing["value_json"], value_json)
+                    ):
+                        # The row holds this value from this session's consolidation, and
+                        # one pass of a session runs at a time (its lease), so an earlier
+                        # item of this span wrote it. This copy is skipped whole, that
+                        # item's value and metadata standing, rather than failing the
+                        # span. Any other change since the snapshot fails it.
+                        return "Memory already holds this value"
                     raise ValueError("Memory changed since extraction")
                 self.db.rollback()
                 return "Memory changed since it was read; reload before correcting"
@@ -162,8 +208,9 @@ def _write_semantic(
                 )
                 if not _consolidation:
                     self.db.commit()
+                reason = f"Conflicting update saved for review (proposal {proposal_id}); current fact retained"
                 if not _consolidation:
-                    self._log_event(
+                    event_id = self._log_event(
                         "conflict_skip",
                         "semantic",
                         key,
@@ -171,7 +218,8 @@ def _write_semantic(
                         value_json,
                         source,
                     )
-                return f"Conflicting update saved for review (proposal {proposal_id}); current fact retained"
+                    _log_kept_value(key, reason, event_id)
+                return reason
             if private_policy and existing and not changed and source != "user_explicit":
                 # A model reaffirming an owner fact must not erase its origin.
                 if metadata:
@@ -200,6 +248,9 @@ def _write_semantic(
                 source,
                 metadata=metadata,
                 operation="update" if existing else "create",
+                new_value=bool(
+                    existing and not _semantic._json_value_equal(existing["value_json"], value_json)
+                ),
             )
             if private_policy:
                 self.db.execute(
@@ -215,14 +266,14 @@ def _write_semantic(
                         now,
                     ),
                 )
-            # Invalidate the resident scoring set for BOTH paths: the
+            # Bring the resident scoring set up to date for BOTH paths: the
             # semantic row was applied to this connection above, so the
             # cache is stale even when the commit is deferred to the
             # consolidation caller. An own-connection commit does not move
             # data_version, so without this a consolidation would hide its
             # new facts from recall until an unrelated write or a restart.
             # The commit itself stays deferred for consolidation batches.
-            self._invalidate_semantic_scoring()
+            self._invalidate_semantic_scoring(key)
             if not _consolidation:
                 self.db.commit()
         except (ValueError, sqlite3.IntegrityError) as exc:
@@ -244,11 +295,18 @@ def _write_semantic(
             if isinstance(old_text, str) and len(old_text) >= 3:
                 with self._db_lock:
                     retired = 0
-                    for row in self.db.execute(
-                        "SELECT * FROM episodic_memories WHERE is_deleted=0 ORDER BY created_at DESC,id"
+                    # The scan reads only the text the predicate checks. The full row,
+                    # embedding included, is the before-image and is read per match,
+                    # before its UPDATE.
+                    for match in self.db.execute(
+                        "SELECT id, text FROM episodic_memories WHERE is_deleted=0 "
+                        "ORDER BY created_at DESC,id"
                     ).fetchall():
-                        if not memory_v2.superseded_value_is_asserted(row["text"], key, old_text):
+                        if not memory_v2.superseded_value_is_asserted(match["text"], key, old_text):
                             continue
+                        row = self.db.execute(
+                            "SELECT * FROM episodic_memories WHERE id=?", (match["id"],)
+                        ).fetchone()
                         self.db.execute(
                             "UPDATE memory_items SET is_deleted=1 WHERE id=?", (row["id"],)
                         )

@@ -34,6 +34,7 @@ class HookResult:
 
     action: str  # HOOK_PASSTHROUGH, HOOK_REPLY, HOOK_MODIFY, HOOK_INJECT_CONTEXT
     text: str = ""
+    original_text_range: tuple[int, int] | None = None
 
     @staticmethod
     def passthrough() -> HookResult:
@@ -44,8 +45,12 @@ class HookResult:
         return HookResult(action=HOOK_REPLY, text=text)
 
     @staticmethod
-    def modify(text: str) -> HookResult:
-        return HookResult(action=HOOK_MODIFY, text=text)
+    def modify(text: str, *, original_text_range: tuple[int, int] | None = None) -> HookResult:
+        return HookResult(
+            action=HOOK_MODIFY,
+            text=text,
+            original_text_range=original_text_range,
+        )
 
     @staticmethod
     def inject_context(text: str) -> HookResult:
@@ -140,9 +145,11 @@ class ToolHookResult:
             logger.debug("approval decision counter failed", exc_info=True)
 
     @staticmethod
-    def allow() -> ToolHookResult:
+    def allow(note: str = "") -> ToolHookResult:
+        """No verdict: the call asks. *note*, when set, says why for the person
+        answering the prompt; it decides nothing."""
         ToolHookResult._count(TOOL_ALLOW, False)
-        return ToolHookResult(action=TOOL_ALLOW)
+        return ToolHookResult(action=TOOL_ALLOW, reason=note)
 
     @staticmethod
     def auto_approve(*, identity_grant: bool = False, read_only: bool = False) -> ToolHookResult:
@@ -246,6 +253,17 @@ class HooksConfig:
     """Loaded from config.json ``hooks`` section."""
 
     auto_approve_tools: list[str] = field(default_factory=list)
+    #: Exact ``@server/tool`` grants that the approval card's "Always allow this
+    #: tool" and the MCP tool list's toggle write. The gate matches them only
+    #: against a VERIFIED MCP identity, never a title, and ``confirm_tools``
+    #: outranks them as it outranks ``auto_approve_tools``.
+    auto_approve_tool_identities: list[str] = field(default_factory=list)
+    #: The launch ids (``tool_grant_launch_audit.launch_id``) each exact
+    #: ``@server/tool`` grant was given for, written with the grant. A grant with
+    #: an entry here approves only a call whose server launches are all in it
+    #: (matched case-sensitively); a grant without one keeps the stage-1 match.
+    #: A malformed entry reads as bound to nothing, so it never approves.
+    auto_approve_tool_identity_launches: dict[str, frozenset[str]] = field(default_factory=dict)
     auto_approve_sources: list[str] = field(default_factory=list)
     auto_approve_subagent_spawn: bool = False
     auto_approve_subagent_tools: bool = False
@@ -257,6 +275,13 @@ class HooksConfig:
     #: ``auto_approve_tools`` grant. Empty by default: nothing changes unless the
     #: operator lists something.
     confirm_tools: list[str] = field(default_factory=list)
+    #: The batch write guard (``acp.batch_guard``): refuse a write-class tool call
+    #: sent in the same parallel batch as a read-class call. On by default; only
+    #: an explicit ``false`` turns it off.
+    batch_write_guard: bool = True
+    #: Extra shell write-command prefixes for that guard (``"tool upload"``), for
+    #: tools a local install knows and the built-in table does not. Empty by default.
+    batch_write_guard_commands: list[str] = field(default_factory=list)
     #: Set when the load could not read a config file that names
     #: ``confirm_tools`` (``governance.confirm_tools_unknown``), whatever list it
     #: kept. The gate then withholds every ``auto_approve_tools`` grant, since the
@@ -265,8 +290,11 @@ class HooksConfig:
     auto_replies: list[AutoReplyHook] = field(default_factory=list)
     transforms: list[TransformHook] = field(default_factory=list)
     context_rules: list[ContextRule] = field(default_factory=list)
-    # User-configurable denied-command opt-out state (Settings > Security),
-    # persisted nested under the ``hooks.denied_commands`` sub-object.
+    # User-configurable denied-command state (Settings > Security), persisted in the
+    # keystone ``denied_commands.json``. A built-in rule ships off: it is enforced
+    # only while its id is in ``enabled_ids`` (and not in ``disabled_ids``, with
+    # ``disable_all`` false) or a governance pin names it.
+    denied_commands_enabled_ids: list[str] = field(default_factory=list)
     denied_commands_disabled_ids: list[str] = field(default_factory=list)
     denied_commands_disable_all: bool = False
     denied_commands_user_added: list[UserDeniedPattern] = field(default_factory=list)
@@ -305,13 +333,74 @@ class HooksConfig:
                 return []
             return [s for s in value if isinstance(s, str)]
 
+        def _launch_bindings() -> dict[str, frozenset[str]]:
+            """``{ref: launch ids}``; a value that is not a list of strings binds nothing.
+
+            A map that is present but not an object, an explicit ``null``
+            included, binds every identity grant to nothing: which grants it
+            bound cannot be read, so none falls back to the unbound match. Only
+            an absent key means no grant is bound.
+            """
+            key = "auto_approve_tool_identity_launches"
+            if key not in data:
+                return {}
+            value = data[key]
+            if not isinstance(value, dict):
+                refs = _str_list(data.get("auto_approve_tool_identities", []))
+                return {ref: frozenset() for ref in refs}
+            out: dict[str, frozenset[str]] = {}
+            for ref, ids in value.items():
+                if not isinstance(ref, str):
+                    continue
+                ok = isinstance(ids, list) and all(isinstance(i, str) for i in ids)
+                # Fail closed: an unreadable binding must not turn the grant
+                # back into an unbound one.
+                out[ref] = frozenset(ids) if ok else frozenset()
+            return out
+
+        # ``on_message`` lowercases every pattern and trigger on each message, so
+        # what it cannot read is skipped here, with a warning, rather than raising
+        # on every chat turn.
+        def _readable_pattern(key: str) -> list:
+            """The *key* entries whose ``pattern`` is a string; the rest are skipped."""
+            kept = []
+            for h in _dict_items(key):
+                if isinstance(h.get("pattern", ""), str):
+                    kept.append(h)
+                else:
+                    logger.warning("hooks.%s: skipped a rule whose pattern is not text", key)
+            return kept
+
+        def _triggers(value) -> list:
+            """A rule's triggers: a lone string is one trigger, not its characters.
+
+            A lone ``""`` stays no trigger, as when its characters were iterated.
+            """
+            if isinstance(value, str):
+                return [value] if value else []
+            kept = _str_list(value)
+            if not isinstance(value, list) or len(kept) != len(value):
+                logger.warning("hooks.context_rules: skipped triggers that are not text")
+            return kept
+
+        def _readable_context_rules() -> list:
+            """The context rules whose ``context`` is text; ``on_message`` joins them."""
+            kept = []
+            for r in _dict_items("context_rules"):
+                if isinstance(r.get("context", ""), str):
+                    kept.append(r)
+                else:
+                    logger.warning("hooks.context_rules: skipped a rule whose context is not text")
+            return kept
+
         auto_replies = [
             AutoReplyHook(
                 pattern=h.get("pattern", ""),
                 reply=h.get("reply", ""),
-                exact=h.get("exact", False),
+                # A hand-written false word is false; any other value reads as before.
+                exact=_coerce_bool(h.get("exact", False), bool(h.get("exact", False))),
             )
-            for h in _dict_items("auto_replies")
+            for h in _readable_pattern("auto_replies")
         ]
         transforms = [
             TransformHook(
@@ -319,14 +408,14 @@ class HooksConfig:
                 prefix=h.get("prefix", ""),
                 suffix=h.get("suffix", ""),
             )
-            for h in _dict_items("transforms")
+            for h in _readable_pattern("transforms")
         ]
         context_rules = [
             ContextRule(
-                triggers=r.get("triggers", []),
+                triggers=_triggers(r.get("triggers", [])),
                 context=r.get("context", ""),
             )
-            for r in _dict_items("context_rules")
+            for r in _readable_context_rules()
         ]
         user_approve = _str_list(data.get("auto_approve_tools", []))
         merged_approve = list(dict.fromkeys(_BUNDLED_AUTO_APPROVE_TOOLS + user_approve))
@@ -350,8 +439,16 @@ class HooksConfig:
         if not isinstance(raw_disabled_ids, list):
             raw_disabled_ids = []
         disabled_ids = [str(i) for i in raw_disabled_ids if isinstance(i, str) and i]
+        # Fail safe toward the default: anything but a list of non-empty strings
+        # turns nothing on.
+        raw_enabled_ids = dc.get("enabled_ids", [])
+        if not isinstance(raw_enabled_ids, list):
+            raw_enabled_ids = []
+        enabled_ids = [str(i) for i in raw_enabled_ids if isinstance(i, str) and i]
         return cls(
             auto_approve_tools=merged_approve,
+            auto_approve_tool_identities=_str_list(data.get("auto_approve_tool_identities", [])),
+            auto_approve_tool_identity_launches=_launch_bindings(),
             auto_approve_sources=_str_list(data.get("auto_approve_sources", [])),
             # Fail safe: malformed auto-approve flags must NOT silently widen
             # approval (a string "false" is truthy under plain bool()) — default
@@ -364,13 +461,22 @@ class HooksConfig:
             ),
             auto_deny_tools=_str_list(data.get("auto_deny_tools", [])),
             confirm_tools=_str_list(data.get("confirm_tools", [])),
+            # On unless the value is ``false``; a missing or unreadable value keeps
+            # the default. A config.json load drops a quoted ``"false"`` in
+            # validation (with a hint) before it gets here, so only the JSON
+            # boolean is the documented opt-out.
+            batch_write_guard=_coerce_bool(data.get("batch_write_guard", True), default=True),
+            batch_write_guard_commands=[
+                c for c in _str_list(data.get("batch_write_guard_commands", [])) if c.strip()
+            ],
             auto_replies=auto_replies,
             transforms=transforms,
             context_rules=context_rules,
+            denied_commands_enabled_ids=enabled_ids,
             denied_commands_disabled_ids=disabled_ids,
             # Fail safe: a malformed ``disable_all`` (incl. the string "false",
             # which is truthy under plain bool()) must NOT silently disable every
-            # built-in protection — unknown junk defaults to False (denies stay on).
+            # built-in rule the owner turned on — unknown junk defaults to False.
             denied_commands_disable_all=_coerce_bool(dc.get("disable_all", False), default=False),
             denied_commands_user_added=user_added,
         )
@@ -387,11 +493,17 @@ class HooksConfig:
             "auto_approve_tools": [
                 t for t in self.auto_approve_tools if t not in _BUNDLED_AUTO_APPROVE_TOOLS
             ],
+            "auto_approve_tool_identities": list(self.auto_approve_tool_identities),
+            "auto_approve_tool_identity_launches": {
+                k: sorted(v) for k, v in self.auto_approve_tool_identity_launches.items()
+            },
             "auto_approve_sources": list(self.auto_approve_sources),
             "auto_approve_subagent_spawn": self.auto_approve_subagent_spawn,
             "auto_approve_subagent_tools": self.auto_approve_subagent_tools,
             "auto_deny_tools": list(self.auto_deny_tools),
             "confirm_tools": list(self.confirm_tools),
+            "batch_write_guard": self.batch_write_guard,
+            "batch_write_guard_commands": list(self.batch_write_guard_commands),
             "auto_replies": [asdict(h) for h in self.auto_replies],
             "transforms": [asdict(h) for h in self.transforms],
             "context_rules": [asdict(r) for r in self.context_rules],
@@ -405,8 +517,9 @@ class HooksConfig:
         }
 
     def denied_commands_state(self) -> dict:
-        """The opt-out state as the keystone ``denied_commands.json`` object."""
+        """The denied-command state as the keystone ``denied_commands.json`` object."""
         return {
+            "enabled_ids": list(self.denied_commands_enabled_ids),
             "disabled_ids": list(self.denied_commands_disabled_ids),
             "disable_all": self.denied_commands_disable_all,
             "user_added": [p.to_dict() for p in self.denied_commands_user_added],

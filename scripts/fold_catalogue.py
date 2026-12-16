@@ -107,6 +107,11 @@ _ANSWERS: dict[str, str] = {
         "does not keep -- and how many turns it has started per actor: the counts "
         "the OTel usage export reads to mint session and turn counters"
     ),
+    "otel_session_tree": (
+        "How many creators stood above this session in the session tree when it "
+        "opened, and how many child sessions it has created -- the numbers the OTel "
+        "export reads to count sessions by tree depth and children by ordinal"
+    ),
     "outline": (
         "The conversation one row per turn: the first line the human typed and the "
         "reply the turn settled on, both clipped, with no injected context and no "
@@ -116,20 +121,44 @@ _ANSWERS: dict[str, str] = {
         "One workstream's goal, phase and next step, what was tried and rejected, and "
         "its artifacts"
     ),
-    "radar": "An issue crew's items, counts, phase lines and recorded skips",
     "work": "A conductor's board: the header, every work item, and what the fold dropped",
     "panel": "The publisher's own record, in the shape the crew drawer consumes",
     "agentic": (
-        "Which dashboard fields this crewmate filled itself, with what value, of what "
+        "Which dashboard fields this Bot filled itself, with what value, of what "
         "declared type and when"
     ),
     "mistakes": (
-        "Which dashboard writes of this crewmate's were refused, grouped by reason and "
+        "Which dashboard writes of this Bot's were refused, grouped by reason and "
         "field, how often, and what worked instead"
     ),
     "workstreams": (
-        "Every workstream this crewmate is running: each board's goal and counts, each "
+        "Every workstream this Bot is running: each board's goal and counts, each "
         "task's result, and what each task cost its own worker session"
+    ),
+    "goal": (
+        "This Bot's goal record as the gateway last recorded it: its goals, each "
+        "milestone's target and latest reading, whether it is met, and the counts"
+    ),
+    "waiting": (
+        "What this Bot waits on the person for: its open questions and the cards "
+        "still waiting on a button, newest first, with the count"
+    ),
+    "custom": (
+        "The latest record per type a script cron bound to this Bot appended with "
+        "ctx.crew_log_append: the record's data, when it landed, which job wrote it, "
+        "when it goes stale and whether that job's run has failed since"
+    ),
+    "objects": (
+        "What gateway code last read about each object outside the session, such as "
+        "a pull request: per producer, its facts and when they were read"
+    ),
+    "workers": (
+        "The worker sessions this Bot created: each one's task, whether it is "
+        "running, between turns, done, blocked, failed or closed, and what it last said"
+    ),
+    "worker": (
+        "One worker session's own row, the part of `workers` read from that worker's "
+        "own log; not bound by a page"
     ),
     "worktree": (
         "The shape of a fleet: every work board the tree reaches, which board each one "

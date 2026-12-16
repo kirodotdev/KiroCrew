@@ -19,8 +19,11 @@ async-gen fixture: the CI-pinned ``pytest-asyncio`` is incompatible with the
 pinned ``pytest`` for async fixtures.
 
 This module pins the config GET and PUT, the permission probe, the invoke leg and its
-loopback secret, the route wiring, the config section and the machine-readable error
-codes. The live-view frame ingress and relay live in ``test_computer_use_api_frame.py``;
+loopback secret, the route wiring, the config section, the machine-readable error
+codes, and ``computer_use.live``: the owner's live view setting, a display preference
+in ``config.json`` that fails toward off (a value that is not a real ``true`` reads as
+off, a frame rate nobody can read falls back to the default ceiling) and that the
+strict Settings PUT refuses rather than writes when malformed. The live-view frame ingress and relay live in ``test_computer_use_api_frame.py``;
 the keystone save's guards (app tokens, an all-or-nothing mixed save, the session restart
 and spec rebuild an enable flip triggers, a malformed keystone) in
 ``test_computer_use_api_keystone.py``; the shared fixtures and app builders in
@@ -31,6 +34,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -60,6 +64,12 @@ from kiro_crew.computer_use.types import (
     PLATFORM_MACOS,
     STATE_KEY_ALLOWED_APPS,
     STATE_KEY_ENABLED,
+)
+from kiro_crew.config.sections_computer_use import (
+    COMPUTER_USE_LIVE_MAX_FPS_DEFAULT,
+    ComputerUseConfig,
+    ComputerUseLiveConfig,
+    computer_use_live_max_fps_resolution,
 )
 from kiro_crew.dashboard.handlers import computer_use as cu_api
 
@@ -187,11 +197,10 @@ class TestPermissionProbe:
     async def test_a_successful_probe_is_parsed(self, monkeypatch):
         payload = json.dumps(
             {
-                "permissions": {
-                    "accessibility": "missing",
-                    "screen_recording": PERMISSION_GRANTED,
-                    "responsible_hint": "Grant them to Terminal",
-                }
+                "accessibility": "missing",
+                "screen_recording": PERMISSION_GRANTED,
+                "responsible": {"kind": "terminal", "name": "Terminal"},
+                "responsible_hint": "Grant them to Terminal",
             }
         ).encode()
         proc = MagicMock()
@@ -203,17 +212,22 @@ class TestPermissionProbe:
         proc.communicate = _communicate
 
         async def _spawn(*argv, **_kw):
-            # Fixed argv, no shell, nothing request-derived.
-            expected = (cu_api.DOCTOR_SUBCOMMAND, *cu_api.DOCTOR_ARGS)
-            assert argv[-len(expected) :] == expected
+            # Fixed argv, no shell, nothing request-derived: this interpreter running
+            # the probe module, never the ``kirocrew`` CLI, whose start-up alone can
+            # outlast the probe timeout.
+            assert argv[0] == sys.executable
+            assert argv[-2:] == ("-m", cu_api.PERMISSION_PROBE_MODULE)
             return proc
 
         monkeypatch.setattr("asyncio.create_subprocess_exec", _spawn)
         result = await _REAL_PROBE(PLATFORM_MACOS)
+        # The responsible app is passed on as a kind and a name; English from the
+        # child never reaches the page, so the hint field stays empty.
         assert result == {
             "accessibility": "missing",
             "screen_recording": PERMISSION_GRANTED,
-            "responsible_hint": "Grant them to Terminal",
+            "responsible": {"kind": "terminal", "name": "Terminal"},
+            "responsible_hint": "",
         }
 
     @pytest.mark.asyncio
@@ -307,6 +321,83 @@ class TestConfigSave:
         assert data["agent"]["model"] == "keep-me"
         assert data["her_section"] == {"x": 1}
         assert data["computer_use"]["text_limit"] == 42
+
+    def test_limits_write_waits_for_a_concurrent_locked_writer(
+        self, config_file: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A limits save takes the ``config.json.lock`` sidecar.
+
+        A second writer holds ``update_config_locked`` after its read. Without the
+        sidecar, ``_write_limits`` lands at once and the holder's rename of its
+        older snapshot then reverts the limit. With it, the limits write waits and
+        both changes survive.
+
+        Ordered by events, not by sleeps: the holder keeps the lock until the
+        limits thread has either asked for the sidecar lock or finished without
+        asking.
+        """
+        import threading
+
+        from kiro_crew import platform_compat
+        from kiro_crew.config.loader import update_config_locked
+
+        config_file.write_text(
+            json.dumps({"unrelated_setting": "keep", "computer_use": {"max_tree_depth": 3}}),
+            encoding="utf-8",
+        )
+        holder_read = threading.Event()
+        # Set when the limits thread either asks for the sidecar lock or finishes.
+        limits_moved = threading.Event()
+        limits_done = threading.Event()
+        limits_done_while_held: list[bool] = []
+        errors: list[BaseException] = []
+        real_file_lock = platform_compat.file_lock
+
+        def _file_lock(*args, **kwargs):
+            if threading.current_thread().name == "limits":
+                limits_moved.set()
+            return real_file_lock(*args, **kwargs)
+
+        monkeypatch.setattr(platform_compat, "file_lock", _file_lock)
+
+        def _hold(data: dict) -> dict:
+            data["probe_holder"] = 1
+            holder_read.set()
+            limits_moved.wait(30)
+            limits_done_while_held.append(limits_done.is_set())
+            return data
+
+        def _run(fn, done: threading.Event | None = None) -> None:
+            try:
+                fn()
+            except BaseException as exc:  # surfaced by the assertion below
+                errors.append(exc)
+            finally:
+                if done is not None:
+                    done.set()
+                    limits_moved.set()
+
+        holder = threading.Thread(
+            target=_run, args=(lambda: update_config_locked(config_file, mutate=_hold),)
+        )
+        holder.start()
+        assert holder_read.wait(30)
+        limits = threading.Thread(
+            target=_run,
+            args=(lambda: cu_api._write_limits({"max_tree_depth": 7}), limits_done),
+            name="limits",
+        )
+        limits.start()
+        holder.join(30)
+        limits.join(30)
+        assert not holder.is_alive() and not limits.is_alive()
+        assert not errors
+        # The limits write must not finish while another writer holds the lock.
+        assert limits_done_while_held == [False]
+        data = json.loads(config_file.read_text(encoding="utf-8"))
+        assert data["probe_holder"] == 1
+        assert data["unrelated_setting"] == "keep"
+        assert data["computer_use"]["max_tree_depth"] == 7
 
     @pytest.mark.asyncio
     async def test_app_lists_are_lowercased_and_deduped(self, state_file: Path):
@@ -415,6 +506,7 @@ class TestInvoke:
                     "session_key": "dashboard:slot1",
                     "agent": "kirocrew",
                 },
+                headers={"X-Session-Key": "dashboard:slot1"},
             )
             body = await resp.json()
         assert resp.status == 200
@@ -475,6 +567,7 @@ class TestInvoke:
             resp = await client.post(
                 "/api/computer-use/invoke",
                 json={"tool": "computer_click", "session_key": "dashboard:slot1"},
+                headers={"X-Session-Key": "dashboard:slot1"},
             )
             body = await resp.json()
         assert resp.status == 200
@@ -505,6 +598,7 @@ class TestInvoke:
                     "session_key": "dashboard:slot1",
                     "approval_recorded": True,
                 },
+                headers={"X-Session-Key": "dashboard:slot1"},
             )
         assert seen["approval_recorded"] is False
 
@@ -652,7 +746,10 @@ class TestInvokeSecretEnforcement:
             resp = await client.post(
                 "/api/computer-use/invoke",
                 json={"tool": "computer_list_apps", "session_key": "dashboard:slot1"},
-                headers={"X-Internal-Secret": "the-real-secret"},
+                headers={
+                    "X-Internal-Secret": "the-real-secret",
+                    "X-Session-Key": "dashboard:slot1",
+                },
             )
             body = await resp.json()
         assert resp.status == 200
@@ -719,7 +816,12 @@ class TestConfigSection:
         # Exhaustive on purpose: a new field here has to be a deliberate edit, so
         # nobody can add a security-relevant one to the agent-writable file by
         # accident. ``cursor_motion`` is purely visual (a drawn overlay), which is
-        # why it is allowed to live here rather than on the keystone.
+        # why it is allowed to live here rather than on the keystone. ``refresh_diff``
+        # only shapes the reply: the same actions are allowed with it on or off.
+        # ``live`` is the owner's live view, a display preference that grants no
+        # capability. ``desktop_agent`` holds the desktop agent panel's mode and
+        # spoken replies, preferences that grant nothing; its screenshot switch is a
+        # keystone leaf.
         assert names == {
             "max_tree_nodes",
             "max_tree_depth",
@@ -728,6 +830,9 @@ class TestConfigSection:
             "screenshot_max_px",
             "screenshot_jpeg_quality",
             "cursor_motion",
+            "refresh_diff",
+            "live",
+            "desktop_agent",
         }
 
     def test_section_is_known_and_round_trips(self, home):
@@ -796,8 +901,13 @@ class TestErrorCodes:
     def test_the_ratchet_can_actually_fail(self) -> None:
         """Self-check: a scan matching nothing would pass the assertion above vacuously."""
         coded = [f for f in self._findings() if f.bucket == "compliant"]
-        assert len(coded) == 20, f"scanner reached {len(coded)} coded sites, expected 20"
-        assert all(f.code_value for f in coded)
+        # 22: the twenty-second is the invoke leg's refusal of a body session key the
+        # X-Session-Key header does not name.
+        assert len(coded) == 22, f"scanner reached {len(coded)} coded sites, expected 22"
+        # The PUT's keystone-field refusal answers with the code ``keystone_patch``
+        # raised (``KeystoneFieldRefused.code``), and its pending-file refusal with
+        # ``PendingEditBlocksSave.code``, so those two sites have no literal.
+        assert sum(1 for f in coded if not f.code_value) == 2
 
     # -- PUT /api/computer-use/config --
 
@@ -947,3 +1057,230 @@ class TestErrorCodes:
             assert status == 400, payload
             assert isinstance(body.get("code"), str) and body["code"], payload
             assert isinstance(body.get("error"), str) and body["error"], payload
+
+
+# ── The capabilities.computer_use governance row ──
+
+
+class TestPolicyLock:
+    """A policy pinning ``capabilities.computer_use`` off: GET reports it, PUT 409s."""
+
+    @pytest.fixture
+    def pinned_off(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from kiro_crew.platform import context as pc
+        from kiro_crew.platform import governance_profiles
+        from kiro_crew.platform.governance import parse_policy
+
+        doc = {"version": 1, "boot": {}, "capabilities": {"computer_use": {"enabled": False}}}
+        ctx = SimpleNamespace(governance=parse_policy(doc))
+        monkeypatch.setattr(pc, "current_context", lambda: ctx)
+        monkeypatch.setattr(pc, "installed_context", lambda: ctx)
+        monkeypatch.setattr(governance_profiles, "resolve_active_scope", lambda *a, **k: None)
+
+    @pytest.mark.asyncio
+    async def test_get_reports_the_lock(self, state_file: Path, pinned_off):
+        state_file.write_text(json.dumps({STATE_KEY_ENABLED: True}), encoding="utf-8")
+        async with _client() as client:
+            body = await (await client.get("/api/computer-use/config")).json()
+        assert body["locked_by_policy"] is True
+        assert body["enabled"] is False
+
+    @pytest.mark.asyncio
+    async def test_enable_is_refused_and_writes_nothing(
+        self, state_file: Path, mock_sel, pinned_off
+    ):
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"enabled": True})
+            body = await resp.json()
+        assert resp.status == 409
+        assert body["code"] == "locked_by_policy"
+        assert not state_file.exists()
+
+    @pytest.mark.asyncio
+    async def test_no_policy_reports_no_lock(self, home):
+        async with _client() as client:
+            body = await (await client.get("/api/computer-use/config")).json()
+        assert body["locked_by_policy"] is False
+        assert body["keep_screen_awake_locked_by_policy"] is False
+
+
+class TestKeepScreenAwakePolicyLock:
+    """A policy pinning ``capabilities.keep_screen_awake`` off while Computer Use stays allowed."""
+
+    @pytest.fixture
+    def pinned_off(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from kiro_crew.platform import context as pc
+        from kiro_crew.platform import governance_profiles
+        from kiro_crew.platform.governance import parse_policy
+
+        doc = {
+            "version": 1,
+            "boot": {},
+            "capabilities": {
+                "computer_use": {"enabled": True},
+                "keep_screen_awake": {"enabled": False},
+            },
+        }
+        ctx = SimpleNamespace(governance=parse_policy(doc))
+        monkeypatch.setattr(pc, "current_context", lambda: ctx)
+        monkeypatch.setattr(pc, "installed_context", lambda: ctx)
+        monkeypatch.setattr(governance_profiles, "resolve_active_scope", lambda *a, **k: None)
+
+    @pytest.mark.asyncio
+    async def test_get_reports_the_setting_locked_and_off(self, state_file: Path, pinned_off):
+        state_file.write_text(
+            json.dumps({STATE_KEY_ENABLED: True, "keep_screen_awake": True}), encoding="utf-8"
+        )
+        async with _client() as client:
+            body = await (await client.get("/api/computer-use/config")).json()
+        assert body["keep_screen_awake_locked_by_policy"] is True
+        assert body["keep_screen_awake"] is False
+        assert body["locked_by_policy"] is False
+        assert body["enabled"] is True
+
+    @pytest.mark.asyncio
+    async def test_turning_it_on_is_refused_and_writes_nothing(
+        self, state_file: Path, mock_sel, pinned_off
+    ):
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"keep_screen_awake": True})
+            body = await resp.json()
+        assert resp.status == 409
+        assert body["code"] == "locked_by_policy"
+        assert not state_file.exists()
+
+    @pytest.mark.asyncio
+    async def test_turning_it_off_is_still_allowed(self, state_file: Path, mock_sel, pinned_off):
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"keep_screen_awake": False})
+        assert resp.status == 200
+        assert json.loads(state_file.read_text(encoding="utf-8"))["keep_screen_awake"] is False
+
+
+# ── the live view setting ──
+
+
+class TestTheSetting:
+    def test_defaults_are_off_at_five_frames(self) -> None:
+        live = ComputerUseConfig().live
+        assert live.enabled is False
+        assert live.max_fps == COMPUTER_USE_LIVE_MAX_FPS_DEFAULT == 5
+
+    @pytest.mark.parametrize("raw", [None, [], "on", 1, {}])
+    def test_a_missing_or_malformed_section_builds_the_defaults(self, raw: object) -> None:
+        assert ComputerUseLiveConfig.from_raw(raw) == ComputerUseLiveConfig()
+
+    @pytest.mark.parametrize("value", ["true", 1, "yes", None, [True]])
+    def test_only_a_real_true_turns_it_on(self, value: object) -> None:
+        assert ComputerUseLiveConfig.from_raw({"enabled": value}).enabled is False
+        assert ComputerUseLiveConfig.from_raw({"enabled": True}).enabled is True
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [(1, 1), (2, 2), (5, 5), (2.0, 2), ("2", 2), (" 1 ", 1)],
+    )
+    def test_each_accepted_spelling_of_a_choice(self, value: object, expected: int) -> None:
+        assert computer_use_live_max_fps_resolution(value) == expected
+
+    @pytest.mark.parametrize("value", [True, False, 0, 3, 10, 60, 2.5, "fast", "²", "9" * 50, None])
+    def test_anything_else_reads_as_the_default(self, value: object) -> None:
+        assert computer_use_live_max_fps_resolution(value) == COMPUTER_USE_LIVE_MAX_FPS_DEFAULT
+
+    def test_unknown_keys_are_ignored(self) -> None:
+        built = ComputerUseLiveConfig.from_raw({"enabled": True, "max_fps": 2, "audience": "all"})
+        assert built == ComputerUseLiveConfig(enabled=True, max_fps=2)
+
+    def test_the_loader_builds_it_from_config_json(self) -> None:
+        from kiro_crew.config import section_builders
+
+        built = section_builders._build_computer_use_config(
+            {"live": {"enabled": True, "max_fps": 1}}
+        )
+        assert built.live == ComputerUseLiveConfig(enabled=True, max_fps=1)
+        assert section_builders._build_computer_use_config({}).live == ComputerUseLiveConfig()
+
+    def test_it_round_trips_through_to_dict(self) -> None:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        assert KiroCrewConfig().to_dict()["computer_use"]["live"] == {
+            "enabled": False,
+            "max_fps": 5,
+        }
+
+
+class TestSettingsReadsAndSavesIt:
+    @pytest.mark.asyncio
+    async def test_get_reports_the_stored_values_and_the_choices(self, config_file: Path) -> None:
+        config_file.write_text(
+            json.dumps({"computer_use": {"live": {"enabled": True, "max_fps": 2}}}),
+            encoding="utf-8",
+        )
+        async with _client() as client:
+            body = await (await client.get("/api/computer-use/config")).json()
+        assert body["live"] == {"enabled": True, "max_fps": 2, "max_fps_choices": [1, 2, 5]}
+
+    @pytest.mark.asyncio
+    async def test_put_merges_into_the_nested_object(self, config_file: Path) -> None:
+        config_file.write_text(
+            json.dumps({"computer_use": {"cursor_motion": True, "live": {"max_fps": 2}}}),
+            encoding="utf-8",
+        )
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"live": {"enabled": True}})
+            body = await resp.json()
+        assert resp.status == 200, body
+        stored = json.loads(config_file.read_text(encoding="utf-8"))["computer_use"]
+        # The frame rate saved earlier and the sibling key both survive.
+        assert stored["live"] == {"enabled": True, "max_fps": 2}
+        assert stored["cursor_motion"] is True
+        assert body["live"]["enabled"] is True
+
+    @pytest.mark.asyncio
+    async def test_put_over_a_non_object_live_value_replaces_it(self, config_file: Path) -> None:
+        config_file.write_text(json.dumps({"computer_use": {"live": "on"}}), encoding="utf-8")
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"live": {"max_fps": 1}})
+        assert resp.status == 200
+        stored = json.loads(config_file.read_text(encoding="utf-8"))["computer_use"]
+        assert stored["live"] == {"max_fps": 1}
+
+    @pytest.mark.parametrize(
+        "live",
+        [
+            "on",
+            True,
+            [],
+            {},
+            {"enabled": "true"},
+            {"enabled": 1},
+            {"max_fps": 3},
+            {"max_fps": True},
+            {"max_fps": 2.0},
+            {"max_fps": "2"},
+            {"enabled": True, "audience": "everyone"},
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_put_refuses_a_malformed_live_value_and_writes_nothing(
+        self, config_file: Path, live: object
+    ) -> None:
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"live": live})
+            body = await resp.json()
+        assert resp.status == 400, body
+        assert body["code"] == "invalid_field_type"
+        assert not config_file.exists()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_live_value_refuses_the_whole_save(self, config_file: Path) -> None:
+        async with _client() as client:
+            resp = await client.put(
+                "/api/computer-use/config",
+                json={"cursor_motion": True, "live": {"enabled": "yes"}},
+            )
+        assert resp.status == 400
+        assert not config_file.exists()

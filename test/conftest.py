@@ -16,15 +16,10 @@ import sys
 import time
 import urllib.error
 import urllib.parse
-import warnings
+from collections.abc import Iterator
 
 import pytest
 from hypothesis import HealthCheck, settings
-
-from kiro_crew.safety_override import reset_singleton as _reset_safety_override
-from kiro_crew.safety_override import reset_yolo_policy_state as _reset_yolo_policy_state
-from kiro_crew.slack.client import SlackClientOps
-from kiro_crew.slack.handler import _PHASE_EMOJIS, _build_phase_emojis
 
 if os.name == "nt":
 
@@ -100,7 +95,9 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None):
     the test that left it. A hook rather than an autouse fixture because it must read
     the state after the test's ``monkeypatch`` has undone; autouse fixtures in one
     conftest are set up in alphabetical order and an earlier one already requests
-    ``monkeypatch``, so a fixture here would be torn down first.
+    ``monkeypatch``, so a fixture here would be torn down first. For the same reason
+    it empties the boot-checked caches (``forget_home_bound_caches``) here, and
+    releases a finished ``tree_scan`` group's module memos (``release_tree_scan_memos``).
     """
     leaked: list[str] = []
     try:
@@ -111,6 +108,8 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None):
             if getattr(module, name, None) is not value:
                 setattr(module, name, value)
                 leaked.append(f"{module.__name__}.{name}")
+        forget_home_bound_caches()
+        release_tree_scan_memos(item, nextitem)
     if leaked:
         pytest.fail(f"test left {', '.join(leaked)} rebound (restored)", pytrace=False)
     return result
@@ -224,7 +223,10 @@ def posix_test_shell() -> str:
 # macOS reuses the same file-driven mechanism (macos-collect-ignore.txt). macOS is
 # POSIX, so the reasons that fill the Windows list do not apply there; that list is
 # expected to stay short or empty, and a file exists so a whole-file exclusion has
-# one documented home instead of an inline literal.
+# one documented home instead of an inline literal. The hook, and why it is a hook
+# rather than a ``collect_ignore`` list, is in platform_collect_ignore_helpers.py.
+from platform_collect_ignore_helpers import pytest_ignore_collect  # noqa: E402,F401
+
 from kiro_crew import platform_compat  # noqa: E402
 
 
@@ -249,149 +251,480 @@ def bundled_python_with_user_site(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(platform_compat, "is_bundled_interpreter", lambda: True)
 
 
-def _collect_ignore_from(listname: str) -> list:
-    """Bare test filenames listed in ``test/<listname>``, comments stripped."""
-    path = os.path.join(os.path.dirname(__file__), listname)
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return [name for name in (ln.split("#", 1)[0].strip() for ln in fh) if name]
-    except OSError:  # pragma: no cover - list file absent in a partial checkout
-        return []
+# The per-test guards run behind these fixtures; ``seal_guards`` at the end of this
+# file sorts the guards bound here into them.
+from conftest_guards import (  # noqa: E402,F401 -- bound for pytest and importers
+    _b_guards,
+    _e_guards,
+    _h_guards,
+    _j_guards,
+    _o_guards,
+    per_test_guard,
+    seal_guards,
+)
 
+# Helpers and opt-in fixtures tests import or request by name.
+from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importers
+    absent_sysconf,
+    ample_host_free_memory,
+    ample_host_resources,
+    cap_node_module_walk,
+    cap_project_root_walk,
+    close_skills_loaders,
+    close_subagent_managers,
+    command_crons_run_here,
+    drain_breadcrumb_writes,
+    forget_env_at_teardown,
+    healthy_host_memory,
+    host_abs,
+    in_process_path_resolution,
+    interpreter_root,
+    isolate_mcp_host_paths,
+    make_escaping_link,
+    named_cron_caller,
+    opened,
+    plant_day_link,
+    rss_runtimes_read_under_ceiling,
+    short_sock_dir,
+)
 
-if platform_compat.IS_WINDOWS:
-    # Read from windows-collect-ignore.txt rather than an inline list: the CI
-    # reduced-scope selector (scripts/ci-surface-tests.py) has to apply the same
-    # exclusion, because naming a file explicitly on the pytest command line
-    # bypasses collect_ignore. One file, two readers, no drift.
-    collect_ignore = _collect_ignore_from("windows-collect-ignore.txt")
-elif platform_compat.IS_MACOS:
-    collect_ignore = _collect_ignore_from("macos-collect-ignore.txt")
+# The thread-CPU ReDoS check and its budgets, read as ``from conftest import ...``.
+from conftest_redos import (  # noqa: E402,F401 -- bound for pytest and importers
+    REDOS_BASELINE_SPAN_SECONDS,
+    REDOS_LARGE_BUDGET_SECONDS,
+    REDOS_LARGE_PUMPS,
+    REDOS_SCALING_FLOOR_SECONDS,
+    REDOS_SCALING_RATIO,
+    REDOS_SMALL_BUDGET_SECONDS,
+    REDOS_SMALL_PUMPS,
+    assert_rejected_without_backtracking,
+)
 
+# Per-test resets of process-global kiro_crew state, and the network fences.
+from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importers
+    _approve_every_mcp_launch,
+    _boot_pacer_reads_an_ample_host,
+    _cold_source_link_settings,
+    _cold_vault_read_audit,
+    _disarm_agent_slice_memory_high,
+    _drop_live_config_snapshot,
+    _ensure_event_loop,
+    _fake_computer_use_backend,
+    _forget_app_declared_row_listings,
+    _forget_app_turn_approver,
+    _forget_declared_mcp_not_ready_notes,
+    _forget_enterprise_profile_pin,
+    _forget_gatewayd_telemetry_override,
+    _forget_hook_tool_regex_answers,
+    _forget_legacy_auth_sweep_clean_roots,
+    _forget_mount_source_sweep_pacing,
+    _forget_observed_people,
+    _forget_offered_instance_types,
+    _forget_pending_trace_links,
+    _forget_pinned_gateway_spec_path,
+    _forget_registry_ssh_sign_in_refusals,
+    _forget_sandbox_launch_mark,
+    _forget_shared_crew_capability_sources,
+    _forget_tracing_switch,
+    _forget_usage_account,
+    _fresh_aws_bin_dir_trust,
+    _fresh_config_load_debug_memories,
+    _fresh_hardlink_spec_warnings,
+    _fresh_harness_floor_warnings,
+    _fresh_orphan_scan_skip_warning,
+    _fresh_reexec_environment,
+    _fresh_unhashable_agents_dir_warnings,
+    _history_cleanup_throttle_closed,
+    _inline_taskq_pump,
+    _isolate_advertised_model_cache,
+    _isolate_builtin_manifest_listing,
+    _isolate_context_store_caches,
+    _isolate_display_verdicts,
+    _isolate_kiro_window_cache,
+    _isolate_member_identity_cache,
+    _isolate_member_records_seal,
+    _ledger_create_ignores_live_memory,
+    _no_boot_heap_freeze,
+    _no_boot_sandbox_sweep,
+    _no_carried_auto_update_effect,
+    _no_host_posture_published,
+    _no_inherited_git_proxy_env,
+    _no_live_catalog_network,
+    _no_live_kernel_memory_pressure,
+    _no_managed_venv_override,
+    _no_release_feed_network,
+    _no_restart_ready_timeout_override,
+    _published_redaction_verdict_on,
+    _release_source_corpus_after_module,
+    _release_stt_engine,
+    _reset_app_scope_grant_facts,
+    _reset_browser_host_approvals,
+    _reset_browser_media_watches,
+    _reset_builtin_discovery_scan,
+    _reset_channel_turn_ceiling,
+    _reset_chromium_opt_in_record,
+    _reset_cjk_segmenter,
+    _reset_code_channel_owner_only_notices,
+    _reset_create_rate_limit_buckets,
+    _reset_degraded_config_observations,
+    _reset_env_boot_record_and_ownership,
+    _reset_kas_machine_fence_config,
+    _reset_live_execution_records,
+    _reset_materialized_agents_snapshot,
+    _reset_persisted_truncation_reports,
+    _reset_resource_subscription_state,
+    _reset_runtime_ownership_tables,
+    _reset_safety_override_between_tests,
+    _reset_session_switch_locks,
+    _reset_subagent_memory_price_holders,
+    _reset_subagent_not_due_memo,
+    _reset_waiting_sends,
+    _reset_ws_close_log_budget,
+    _restore_autonudge_singleton,
+    _restore_default_child_watcher,
+    _session_memory_scope_sample_unshared,
+    _shut_down_shared_pools_in_session,
+    _small_default_host,
+    forget_home_bound_caches,
+)
 
-def make_escaping_link(inside: pathlib.Path, outside: pathlib.Path) -> str:
-    """Create a reparse link inside ``inside`` pointing at ``outside``.
+# Per-test resets of process-global kiro_crew.acp state.
+from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and importers
+    _drop_abandoned_load_barriers_of_closed_loops,
+    _end_skill_projections_a_test_left,
+    _forget_acp_plain_caches,
+    _isolate_advertised_models_listener,
+    _isolate_kas_approve_for_me,
+    _isolate_kas_model_catalog_recording,
+    _kas_projection_relays_no_runner_auth_env,
+    _reset_kas_agent_config_error_reports,
+    _reset_kas_parent_notes,
+    _reset_kas_secret_storage_unknown_kind_warnings,
+    _reset_kas_skill_facts,
+    _reset_live_requested_auto_clients,
+    _reset_mcp_reinject_load_timed_out,
+    _reset_seed_provenance,
+    _reset_usage_limit_pause,
+    _reset_user_rate_limit_pause,
+    _reset_verdict_log,
+    _stop_frame_recorder_a_test_left,
+)
+from conftest_resets_agent_fields import _fresh_agent_field_warnings  # noqa: E402,F401
+from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_agent_turn_pool_bounds,
+    _fresh_app_agent_bindings,
+)
+from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_third_party_agent_tools,
+)
+from conftest_resets_app_present import _reset_app_present  # noqa: E402,F401
+from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_registry_prewarm_window,
+    _no_host_ssh_agent_in_registry_git_env,
+)
+from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_app_auto_update_state,
+    _forget_crew_api_stops_in_memory,
+    _forget_hook_load_backoff,
+    _forget_host_exec_grant_cards,
+    _forget_parsed_app_declarations,
+)
+from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_aws_vend_state,
+)
+from conftest_resets_bot_chat import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_bot_chat_app_tools_state,
+)
+from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
+from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_browser_host_lookups,
+)
+from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_browser_windows,
+)
+from conftest_resets_chat_slot_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_chat_slot_crew_log_budgets,
+)
+from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
+    _fresh_command_line_unread_warnings,
+)
+from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fake_computer_use_display_hold,
+    _fresh_computer_use_driver_runtime,
+    _fresh_computer_use_gateway_facts,
+    _fresh_computer_use_warning,
+    _fresh_macos_keyboard_layout,
+    _fresh_windows_uia_client_facts,
+)
+from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
+    _unset_published_config_timezone,
+)
+from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_connected_computers_state,
+)
+from conftest_resets_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_crew_log_carriers,
+    _reset_crew_log_child_closers_owed,
+    _reset_crew_log_session_key_probe,
+)
+from conftest_resets_crew_log_caches import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_crew_log_tracing_caches,
+)
+from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_capability_reads,
+    _fresh_crew_mode_conductor,
+)
+from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_bound_harness_bell,
+    _reset_crewmate_worker_slots,
+    _reset_roster_goal_facts,
+)
+from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_cron_turn_agents,
+)
+from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _isolate_cron_auto_vouch_state,
+)
+from conftest_resets_cron_deny_allow import _forget_cron_deny_allow_once  # noqa: E402,F401
+from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
+from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_app_event_declarations,
+    _forget_chat_event_streams,
+    _forget_chat_list_event_books,
+    _forget_chat_turn_event_writes,
+    _forget_dashboard_plain_caches,
+    _forget_open_mcp_questions,
+    _forget_seen_notifications_file,
+    _fresh_kas_workflow_dashboard_state,
+    _isolate_builtin_template_scan,
+    _no_full_chat_lapse_timers,
+    _reset_creator_titles,
+    _reset_crew_workers_cache,
+)
+from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_decision_model_offers,
+    _fresh_decision_provider_error_warnings,
+    _fresh_spawn_guard_locks,
+    _fresh_telegram_approval_nonces,
+)
+from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_discord_component_registries,
+    _forget_discord_intent_answers,
+)
+from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
+    _forget_retained_essential_receipts,
+)
+from conftest_resets_feature_days import _reset_feature_days  # noqa: E402,F401
 
-    Returns the ``inside``-relative path of a file reached THROUGH the link, for
-    tests asserting that a canonical-containment check (resolve +
-    is_relative_to) catches a link escaping a sandbox root. ``outside`` must
-    already contain a file named ``secret.py``.
+# MCP-gateway per-test resets, split from conftest_resets for the file-line cap.
+from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_stub_agent_bindings,
+)
+from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_cutover_service_reads,
+)
+from conftest_resets_gh_pr import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_gh_pr_run_workflows,
+)
+from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_declared_fallback_recorded_yet,
+)
+from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_history_archive_segment_memo,
+)
+from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_frozen_host_grants_warning,
+)
+from conftest_resets_identity_store import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_identity_store_reads,
+)
+from conftest_resets_injection_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_unreceipted_stamp_pacing,
+)
+from conftest_resets_kas_auth import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_refused_refresh_tokens,
+)
+from conftest_resets_kas_workflows import _fresh_kas_workflow_state  # noqa: E402,F401
+from conftest_resets_kiro_cli import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_host_unservable_backends,
+    _no_kiro_signin_hold,
+    _registry_governance_reachability_unknown,
+    _relay_unless_a_test_opens_the_kas_route,
+    _tool_deferral_state_starts_empty,
+)
+from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_resolved_bins,
+    _no_background_launcher_check,
+    _undecided_opt2_launch,
+)
+from conftest_resets_lesson_triggers import _reset_lesson_triggers  # noqa: E402,F401
+from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_managed_env_shared_client,
+)
+from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and importers
+    _cold_registry_loopback,
+    _fresh_backend_tmp_socket_room_warnings,
+    _fresh_kas_env_left_out_marks,
+    _no_backend_sandbox,
+    _no_first_sight_measure,
+    _no_mcp_auto_share,
+    _project_mcp_walk_stays_in_basetemp,
+    _reset_handed_mcp_path_dirs,
+    _reset_light_wait_resumed,
+    _reset_live_broker_manager,
+    _reset_managed_server_tool_spellings,
+    _reset_mcp_folder_scope_folders,
+    _reset_mcp_probe_same_process_locks,
+    _reset_mcp_sources_read_snapshot,
+    _reset_operator_deny_unlisted_servers,
+)
+from conftest_resets_memory_edit import _isolate_memory_edit_caches  # noqa: E402,F401
+from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_memory_graph_redactions,
+    _forget_memory_graphs,
+)
+from conftest_resets_memory_guard_hold import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_guard_inputs_published,
+    _no_stall_signal_carried,
+)
+from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
+from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
+from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_pool_idle_stop_in_session,
+    _path_resolver_pool_keeps_its_import_size,
+)
+from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
+from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_pod_host_lend_cache,
+)
+from conftest_resets_proxy import _reset_proxy_environment  # noqa: E402,F401
+from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
+    _drop_buffered_recall_uses,
+)
+from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_relay_host_credential_or_slack_route,
+    _no_relay_service_handlers,
+    _no_seen_slack_clicks,
+    _reset_unsaved_relay_instance_ids,
+)
+from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_pending_close_scans,
+    _forget_remote_crew_versions,
+)
+from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_required_harness_session_picks,
+)
+from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_running_build,
+    _reset_restart_pending_holds,
+)
+from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
+from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_sandbox_exec_failure,
+    _hide_host_session_bus_from_plans,
+    _pin_scope_oom_policy_answer,
+)
+from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_git_config_walks,
+)
+from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_aws_key_drop_log,
+)
+from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_unpersisted_scratch_refusals,
+    _fresh_released_sessions_warning,
+    _fresh_update_ownership,
+)
+from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_moving_picture_reads,
+    _reset_bedrock_kb_client_setups,
+    _reset_chat_search_cache_stores,
+    _reset_search_shown_text_memo,
+)
+from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_session_control_replays,
+)
+from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_mcp_listing_logs,
+    _forget_session_listing_memo,
+    _forget_session_vector_legs,
+)
+from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_ssm_invite_store,
+)
+from conftest_resets_skill_catalog import (  # noqa: E402,F401 -- bound for pytest and importers
+    _patient_cold_skill_catalog,
+)
+from conftest_resets_slack_role_files import _fresh_slack_role_file_warnings  # noqa: E402,F401
+from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_shared_session_marks,
+)
+from conftest_resets_slack_thread_replies import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_thread_reply_watermarks,
+)
+from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_text_as_written,
+)
+from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_not_a_pull_request_answers,
+)
+from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_spawn_call_receipts,
+)
+from conftest_resets_stop_declines import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_stop_declines_in_flight,
+)
+from conftest_resets_taskq import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_open_task_stores,
+    _forget_taskq_journal_choices,
+)
+from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_crew_api_chat_places,
+    _forget_gateway_instance_log,
+    _fresh_would_refuse_session_key_log,
+    _reset_crew_api_grant_sessions,
+)
+from conftest_resets_unreadable_files import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_unreadable_file_warnings,
+)
+from conftest_resets_workflows import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_workflow_steps,
+)
 
-    A file symlink needs SeCreateSymbolicLinkPrivilege on Windows, which an
-    unelevated developer shell lacks (WinError 1314) even though CI runners hold
-    it. A directory junction needs NO privilege and resolves through the same
-    reparse machinery, so the containment assertion stays exercised locally
-    instead of being skipped.
-    """
-    if platform_compat.IS_WINDOWS:
-        import _winapi
-
-        _winapi.CreateJunction(str(outside), str(inside / "linked"))
-        return "linked/secret.py"
-    (inside / "link.py").symlink_to(outside / "secret.py")
-    return "link.py"
-
+# The in-memory Slack client and the Slack state resets.
+from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importers
+    MockSlackClient,
+    _clean_emojis,
+    _clean_sender_trust_grants,
+    _clean_slack_thread_state,
+    _enterprise_bypass,
+    _no_board_host_name_lookup,
+    _reset_channel_handler_locks,
+    _reset_channel_handler_threads,
+    _reset_code_channel_audience,
+    _reset_code_channel_senders,
+    _reset_conductor_thread_notices,
+    _reset_options_control_state,
+    _reset_permission_cards,
+    _reset_thread_board,
+    _reset_thread_messages,
+    _reset_thread_openers,
+)
 
 # ``make_dir_link`` lives in kiro_crew.testing.links so the app-embedded test
 # packages, which never see this conftest, share the one copy. Re-exported so
 # ``from conftest import make_dir_link`` keeps working.
 from kiro_crew.testing.links import make_dir_link  # noqa: E402,F401
 
-
-def plant_day_link(link: pathlib.Path, secret_file: pathlib.Path) -> None:
-    """Plant a reparse point at the dated history name ``link`` that leads outside.
-
-    The property under test is that a memory reader never publishes bytes that
-    live outside the memory tree when the agent-writable dated ``.md`` name is a
-    reparse point. On POSIX the planted shape is a FILE symlink to
-    ``secret_file``, the exact credential-exfiltration vector. On Windows a file
-    symlink needs SeCreateSymbolicLinkPrivilege, so the stand-in is a directory
-    JUNCTION at ``link`` pointing at ``secret_file.parent``: a junction needs no
-    privilege, is a reparse point at the same dated name, and the guarded reader
-    refuses it through ``is_link_or_junction`` and its non-regular check, so the
-    outside directory's contents can never be read as a day. Both variants keep
-    the assertion running on every CI platform instead of skipping it.
-    """
-    if platform_compat.IS_WINDOWS:
-        import _winapi
-
-        _winapi.CreateJunction(str(secret_file.parent), str(link))
-        return
-    link.symlink_to(secret_file)
-
-
-def host_abs(*parts: str) -> str:
-    """A fixture path that is absolute on THIS host: ``/opt/shims`` or ``C:\\opt\\shims``.
-
-    Production filters and validates paths with ``os.path.isabs`` -- spec PATH
-    entries, trusted binaries, upload references, socket paths -- and from
-    Python 3.13 ``ntpath.isabs`` rejects a bare leading slash (a path
-    without a drive is relative to the current drive). A POSIX literal such as
-    ``"/usr/bin"`` therefore changes meaning per interpreter on Windows: absolute
-    on 3.12, relative on 3.13, so a test written with one silently exercises the
-    rejection branch there. Spell fixtures through this helper instead; it touches
-    no filesystem, and its result is what ``os.path.isabs`` accepts everywhere.
-    """
-    return os.path.abspath(os.path.join(os.sep, *parts))
-
-
-def forget_env_at_teardown(monkeypatch, *names: str) -> None:
-    """Make ``monkeypatch`` remove *names* from ``os.environ`` at teardown.
-
-    For a variable the code under test is about to WRITE (a saved channel token
-    exported for the running gateway, a ``PORT`` a booted server publishes, a
-    ``--env`` a CLI applies), neither obvious spelling restores the environment:
-
-    * ``monkeypatch.delenv(name, raising=False)`` BEFORE the write records nothing
-      when the variable is absent -- pytest only records an undo for a key that
-      existed -- so the value written later survives the test;
-    * ``monkeypatch.delenv(name)`` AFTER the write records the written value as
-      the thing to restore, so teardown puts the token BACK.
-
-    Both shapes were found leaking across tests in a full run. This records the
-    current state (absent or present) as the undo, so teardown returns the
-    variable to exactly what it was before the test, whatever the test wrote.
-    """
-    for name in names:
-        if name in os.environ:
-            monkeypatch.delenv(name)
-        else:
-            monkeypatch.setenv(name, "")  # records "was absent" as the undo
-            monkeypatch.delenv(name)
-
-
-#: Thread-CPU budget for ONE rejection of a pump in the SMALL ramp. The shipped
-#: grammars spend under one clock tick here; the exponential class a shared character
-#: between two adjacent quantified classes produces measured 4.3 s at 24 characters
-#: and doubles per character, so it is more than a decade over.
-REDOS_SMALL_BUDGET_SECONDS = 0.5
-#: Pump lengths for the small ramp, ONE unit at a time. Ramping (not one fixed size)
-#: is what bounds the cost of catching a regression: the mutant with the steepest
-#: growth measured (~8x per pumped block) spends at most ~growth x budget on the
-#: first size that overruns, and the ramp stops there. A single 24-unit probe
-#: against that mutant would not return inside pytest's ``--timeout``.
-REDOS_SMALL_PUMPS = tuple(range(1, 25))
-#: Thread-CPU budget for one rejection of a pump in the LARGE ramp. The shipped
-#: grammars measured 0.03 s at 20 000; a quadratic regression is 4e8 steps there.
-REDOS_LARGE_BUDGET_SECONDS = 2.0
-#: Pump lengths for the polynomial class, ascending so a cubic overruns at 2 000
-#: (8e9 steps) before 20 000 is ever attempted.
-REDOS_LARGE_PUMPS = (200, 2_000, 20_000)
-#: Each long pump is 10x the one before, so a linear scan costs about 10x as much
-#: and a quadratic one about 100x. The absolute budget alone cannot see the
-#: difference for a quadratic scan whose steps are cheap: a C-level rescan of the
-#: rest of the text per opener measured 1.8 s at 20 000, under 2.0 s.
-REDOS_SCALING_RATIO = 25
-#: Below this the ratio is not asserted: a cost this small is a few clock ticks on
-#: Windows (15.6 ms), where the cheaper reading can round to zero. The shipped
-#: grammars measured 0.06 s or less at 20 000.
-REDOS_SCALING_FLOOR_SECONDS = 0.25
+# Pinned memory's per-test reset, on its own line apart from the sorted lists above.
+from conftest_resets_pinned_memory import _reset_pinned_memory  # noqa: E402,F401  # isort: skip
 
 # The PEM anchor is ASSEMBLED from fragments and split mid-word, so no source line
 # here carries a whole BEGIN...KEY header for the internal content scan to flag.
 # The runtime value is byte-identical to the marker the redactor matches.
 _PEM_DASHES = "-" * 5
 _PEM_TAIL_HALF = f"ATE KEY{_PEM_DASHES}\nMIIBOgIBAAJBAKJ2\n"
+
 
 #: Credential shapes a message cap can SEVER. Each half is clean on its own, so
 #: scrubbing the two pieces separately sees nothing, while a reader shown them one
@@ -406,182 +739,55 @@ _PEM_TAIL_HALF = f"ATE KEY{_PEM_DASHES}\nMIIBOgIBAAJBAKJ2\n"
 #: Shared because two suites pin the same table -- the primitive that decides where
 #: a cut may fall (``test_display_split_safety.py``) and the renderer that applies
 #: it (``test_wecom_renderer.py``) -- and a duplicated fixture table drifts.
-CREDENTIAL_STRADDLE_SHAPES = [
-    pytest.param("[AKIA](https://ex.test/a,b)", "IOSFODNN7EXAMPLE", id="link-target-comma"),
-    pytest.param(
-        "Authorization: Bearer",
-        " abcdefghijklmnopqrstuvwxyz0123456789",
-        id="header-whitespace",
-    ),
-    pytest.param("AKIAIOSF_", "_ODNN7EXAMPLE", id="underscore-emphasis"),
-    pytest.param("AKIAIOSF~", "~ODNN7EXAMPLE", id="tilde-emphasis"),
-    pytest.param("https://evil.test/?q=AKIAIOSFODNN7", "EXAMPLE.", id="url-punctuation"),
-    pytest.param("[l](https://ex.test/x/AKIAIOSF", "ODNN7EXAMPLE)", id="cut-inside-a-url"),
-    pytest.param(f"{_PEM_DASHES}BEGIN RSA PRIV", _PEM_TAIL_HALF, id="pem-anchor"),
-    pytest.param(f"{_PEM_DASHES}BEG**IN** RSA PRIV", _PEM_TAIL_HALF, id="pem-anchor-markup-split"),
-    pytest.param("AKIAIOSF", "ODNN7EXAMPLE", id="no-markup-at-all"),
-]
+#:
+#: The key-shaped rows split a synthetic Google API key the redactor removes by its
+#: published format (``AIza`` and 35 letters and digits, so no half carries markup of
+#: its own); a bare 40-character run and an AWS key ID stay visible and would prove
+#: nothing here.
+#:
+#: Read as ``from conftest import CREDENTIAL_STRADDLE_SHAPES``. Built on first read
+#: by the module ``__getattr__`` below, so collecting a file that never asks for it
+#: does not import the redaction stack ``synthetic_credentials`` reaches
+#: (test/test_conftest_import_budget.py holds that line).
+def _credential_straddle_shapes() -> list:
+    from kiro_crew.testing import synthetic_credentials as _synthetic_credentials
+
+    _STRADDLE_KEY = "AIza" + _synthetic_credentials.synth(35, seed=17)
+    return [
+        pytest.param(
+            f"[{_STRADDLE_KEY[:4]}](https://ex.test/a,b)", _STRADDLE_KEY[4:], id="link-target-comma"
+        ),
+        pytest.param(
+            "Authorization: Bearer",
+            " abcdefghijklmnopqrstuvwxyz0123456789",
+            id="header-whitespace",
+        ),
+        pytest.param(f"{_STRADDLE_KEY[:8]}_", f"_{_STRADDLE_KEY[8:]}", id="underscore-emphasis"),
+        pytest.param(f"{_STRADDLE_KEY[:8]}~", f"~{_STRADDLE_KEY[8:]}", id="tilde-emphasis"),
+        pytest.param(
+            f"https://evil.test/?q={_STRADDLE_KEY[:14]}",
+            f"{_STRADDLE_KEY[14:]}.",
+            id="url-punctuation",
+        ),
+        pytest.param(
+            f"[l](https://ex.test/x/{_STRADDLE_KEY[:8]}",
+            f"{_STRADDLE_KEY[8:]})",
+            id="cut-inside-a-url",
+        ),
+        pytest.param(f"{_PEM_DASHES}BEGIN RSA PRIV", _PEM_TAIL_HALF, id="pem-anchor"),
+        pytest.param(
+            f"{_PEM_DASHES}BEG**IN** RSA PRIV", _PEM_TAIL_HALF, id="pem-anchor-markup-split"
+        ),
+        pytest.param(_STRADDLE_KEY[:8], _STRADDLE_KEY[8:], id="no-markup-at-all"),
+    ]
 
 
-def assert_rejected_without_backtracking(
-    reject, build_pump, *, budget_seconds: float = REDOS_LARGE_BUDGET_SECONDS
-) -> None:
-    """Assert a marker grammar handles an adversarial pump in linear CPU time.
-
-    ``build_pump(n)`` returns an input with an ``n``-unit pump (a run of tabs, ``n``
-    repeated heads or blocks); ``reject(text)`` runs the grammar and asserts its own
-    outcome (a refusal, or the one legitimate match the shape has). Replaces the
-    ``elapsed < 1.0`` wall-clock shape, which flaked in one of five full runs:
-    ``perf_counter`` charges the time this worker spent DESCHEDULED behind nine
-    siblings to a regex that took 0.15 s of CPU (class 5 in testing-conventions),
-    and a ``monotonic()`` ratio read 16x from a 15.6 ms clock tick. Four properties:
-
-    * **Thread CPU, not wall clock.** ``time.thread_time`` counts this thread's
-      own execution, so another worker's slice cannot inflate it; the regex runs
-      in C, so coverage instrumentation does not either.
-    * **A one-unit ramp FIRST, and it is what catches the real regression.** A
-      shared character between two adjacent quantified classes in these grammars
-      is not polynomial but EXPONENTIAL (measured: 0.27 s at 20 characters, 4.3 s
-      at 24, doubling per character; an interior that admits every bracket grows
-      ~8x per block), so the 200 000-character input the old tests used would never
-      return under a regression and the worker would be killed at ``--timeout`` --
-      a lost run (class 6), not a red test. Ramping one unit at a time means the
-      first over-budget size costs at most ~growth x budget, and the assertion
-      fires there; only when the whole ramp passes is a long pump tried at all.
-    * **Ascending long pumps** for the polynomial class, so a cubic overruns at
-      2 000 before 20 000 is attempted. Each must also cost at most
-      ``REDOS_SCALING_RATIO`` times the one before (above a small floor): a
-      quadratic scan built from cheap steps stays under the absolute budget at
-      20 000 but grows ~100x per 10x of input where a linear one grows ~10x.
-    * **Minimum of two readings, and the second is taken only if the first
-      overran.** A gen-2 garbage collection charged to this thread mid-search is
-      the one thing that can still spend CPU here; it cannot hit two consecutive
-      readings, so a first reading under budget is a verdict on its own and two
-      over-budget readings are a verdict the other way. A long pump is held to
-      the absolute budget and, past the first, to the ratio bound as well; two
-      readings over either line end that size, so the measurement never pays a
-      regression's cost more than twice per size. A long pump the next one is
-      compared against otherwise takes three readings, since its cheapest is
-      that comparison's baseline.
-
-    The budgets are generous on purpose (a decade or more over the shipped cost):
-    a real complexity regression is orders of magnitude, and a tight bound only
-    turns runner variance into red. ``budget_seconds`` is the long pumps' absolute
-    budget; a converted guard passes the constant it already carried, since a
-    ratchet may only tighten.
-    """
-    import time
-
-    def cheapest(text: str, budget: float) -> float:
-        start = time.thread_time()
-        reject(text)
-        first = time.thread_time() - start
-        if first < budget:
-            return first
-        start = time.thread_time()
-        reject(text)
-        return min(first, time.thread_time() - start)
-
-    for n in REDOS_SMALL_PUMPS:
-        cost = cheapest(build_pump(n), REDOS_SMALL_BUDGET_SECONDS)
-        assert cost < REDOS_SMALL_BUDGET_SECONDS, (
-            f"handling a {n}-unit pump cost {cost:.2f}s of CPU -- the grammar "
-            "backtracks catastrophically (a body class now shares a character with "
-            "an adjacent quantified run, or two alternatives can consume one span?)"
-        )
-
-    def refused(cost: float, bound: float) -> bool:
-        return cost >= budget_seconds or cost > bound
-
-    def floor_of_readings(text: str, settle_below: float, bound: float) -> float:
-        # Up to three readings; stop at the first one under ``settle_below``, and
-        # stop after two once both are over the line this size is held to (a verdict).
-        best = float("inf")
-        for attempt in range(3):
-            start = time.thread_time()
-            reject(text)
-            best = min(best, time.thread_time() - start)
-            if best < settle_below or (attempt and refused(best, bound)):
-                break
-        return best
-
-    previous: tuple[int, float] | None = None
-    for n in REDOS_LARGE_PUMPS:
-        bound = budget_seconds
-        if previous is not None:
-            bound = max(REDOS_SCALING_RATIO * previous[1], REDOS_SCALING_FLOOR_SECONDS)
-        # A size the next one is compared against keeps all three readings: its
-        # cheapest is the baseline, and an inflated baseline would hide a regression.
-        settle_below = bound if n == REDOS_LARGE_PUMPS[-1] else 0.0
-        cost = floor_of_readings(build_pump(n), settle_below, bound)
-        assert cost < budget_seconds, (
-            f"handling a {n}-unit pump cost {cost:.2f}s of CPU -- superlinear in the " "pump length"
-        )
-        if previous is not None:
-            assert cost <= bound, (
-                f"handling a {n}-unit pump cost {cost:.3f}s of CPU against "
-                f"{previous[1]:.4f}s at {previous[0]} units -- "
-                f"{cost / max(previous[1], 1e-9):.0f}x for {n // previous[0]}x the "
-                f"input, past the {REDOS_SCALING_RATIO}x a linear scan stays under"
-            )
-        previous = (n, cost)
-
-
-def cap_project_root_walk(monkeypatch, ceiling: pathlib.Path) -> None:
-    """Make ``kiro_crew.artifact_source`` see NO project root above ``ceiling``.
-
-    ``classify_source`` walks up from a file looking for ``PROJECT_ROOT_MARKERS``
-    (``.git``, ``Makefile``, ``package.json``, ``.kiro``, ...), so a test that
-    asserts COPY for "a plain directory" under ``tmp_path`` is also asserting
-    that nothing ABOVE ``tmp_path`` carries a marker. That is not the test's to
-    decide: pytest's temp root sits wherever ``TMPDIR`` points, and a checkout or
-    a ``.kiro`` workspace a few levels up turns the whole temp tree into a
-    project. Observed with ``TMPDIR`` under ``~/.kiro/crew/workspace``: every
-    such assertion answered LINK to that workspace instead of COPY.
-
-    Directories outside ``ceiling`` report no marker; inside it the real probe
-    runs, so the markers a test plants (``proj/.git``) still count. Pair it with
-    the ``_tempdir`` narrowing these tests already do -- the two seams together
-    make the rest of ``tmp_path`` ordinary, UNMARKED filesystem.
-    """
-    from kiro_crew import artifact_source
-
-    real_marker = artifact_source.project_root_marker
-    top = os.path.normcase(os.path.realpath(str(ceiling)))
-
-    def _capped(directory: str) -> str | None:
-        here = os.path.normcase(os.path.realpath(directory))
-        if here != top and not here.startswith(top + os.sep):
-            return None
-        return real_marker(directory)
-
-    monkeypatch.setattr(artifact_source, "project_root_marker", _capped)
-
-
-def cap_node_module_walk(monkeypatch, ceiling: pathlib.Path) -> None:
-    """Make the ACP adapter resolvers' ``node_modules`` walk stop at ``ceiling``.
-
-    ``acp.client._node_module_search_dirs`` walks every ancestor of an adapter
-    entry's real path the way Node resolves a bare import -- to the filesystem
-    root. A test that asserts "this adapter's dependency is reachable NOWHERE" is
-    therefore also asserting that no ``node_modules`` above ``tmp_path`` holds it,
-    which is the host's to decide, not the test's: a ``TMPDIR`` inside a checkout
-    that ran ``npm install`` at its root would make the refusal pass. Directories
-    outside ``ceiling`` are dropped from the walk; inside it the real walk runs, so
-    the ``node_modules`` a test plants beside a link target still counts.
-    """
-    from kiro_crew.acp import client as acp_client
-
-    real_walk = acp_client._node_module_search_dirs
-    top = os.path.normcase(os.path.realpath(str(ceiling)))
-
-    def _capped(start: pathlib.Path):
-        for node_modules in real_walk(start):
-            here = os.path.normcase(os.path.realpath(str(node_modules)))
-            if here == top or here.startswith(top + os.sep):
-                yield node_modules
-
-    monkeypatch.setattr(acp_client, "_node_module_search_dirs", _capped)
+def __getattr__(name: str):
+    if name == "CREDENTIAL_STRADDLE_SHAPES":
+        shapes = _credential_straddle_shapes()
+        globals()[name] = shapes
+        return shapes
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 #: ``pytest_collection_modifyitems`` -- which applies the
@@ -597,71 +803,86 @@ def cap_node_module_walk(monkeypatch, ceiling: pathlib.Path) -> None:
 #: where it is.
 
 
-@pytest.fixture(autouse=True)
-def _fresh_update_ownership(_floor_monkeypatch):
-    """Give every test its own update-ownership registry, and fail one that leaks a step.
+@per_test_guard
+def _cold_sessionless_log_window(_floor_monkeypatch):
+    """Give each test fresh session-less log counts and last-emission timestamps.
 
-    ``update_ownership`` keeps process-wide state that production paths a test
-    drives fill; a leftover entry would make a later test in the same worker see
-    a gap owner that belongs to an earlier one. The registry is REBOUND, not
-    cleared: ``step()`` removes its entry from the list it joined, so a step an
-    earlier test left open unwinds against its own list, and the inherited state
-    is put back at teardown. A step still open when this test ends is a task it
-    never finished, which would own the gap in whatever test runs next, so that
-    fails the test that left it.
+    A row one test wrote must not suppress a later test's first row or count toward
+    its total. Patched only when the module is already imported.
     """
-    from kiro_crew import update_ownership
+    from collections import Counter
 
-    registry: list = []
-    _floor_monkeypatch.setattr(update_ownership, "_live", registry)
-    _floor_monkeypatch.setattr(update_ownership, "_deferred_restart_until", None)
-    _floor_monkeypatch.setattr(update_ownership, "_restart_refusal", None)
-    yield
-    open_steps = [entry.step.label for entry in registry]
-    assert not open_steps, f"the test left update steps open: {open_steps}"
+    module = sys.modules.get("kiro_crew.dashboard.token_auth_sessionless")
+    if module is not None:
+        _floor_monkeypatch.setattr(module, "_SESSIONLESS_COUNTS", Counter())
+        _floor_monkeypatch.setattr(module, "_sessionless_log_last", {})
+        _floor_monkeypatch.setattr(module, "_SESSIONLESS_UNCHECKED", Counter())
+        _floor_monkeypatch.setattr(module, "_sessionless_unchecked_last", {})
+        _floor_monkeypatch.setattr(module, "_log_lookups_in_flight", 0)
 
 
-@pytest.fixture(autouse=True)
-def _small_default_host(_floor_monkeypatch):
-    """Size every ``"auto"`` start limit from a fixed small host, not this machine.
+@per_test_guard
+def _krb5_keyring_check_done(_floor_monkeypatch):
+    """Mark the once-per-process KEYRING ccache check as already run, for every test.
 
-    ``session_start_sizing`` reads the host once per process and caches it, so
-    without a pin the first test on a worker to resolve ``"auto"`` decides the
-    start widths every later test on that worker sees: 16 on a 128-core
-    workstation, 2 on a CI runner. Tests that build a default ``SessionManager``
-    and count its permits would then pass or fail by machine and by order. The
-    pinned host sizes ``session_start_concurrency`` to 2, so the cold-start
-    queues get their historical 4 / 2. A test about sizing overrides this.
-
-    It also clears the runtime spawn width a ``SessionManager`` publishes for the
-    process, so a manager one test built does not size another test's admission.
+    Every spawn a test drives reaches ``env.resolve_krb5_ccname``, which runs the
+    check in ``env_krb5_keyring``. Left armed, the first one on a worker would read
+    the HOST's krb5 config, log a WARNING into whichever test is capturing, and flip
+    the module flag for the rest of the run, so the outcome would depend on the host
+    and on test order. Tests of the check
+    itself re-arm it through their own ``monkeypatch``.
     """
-    from kiro_crew import cold_start_sizing, session_start_sizing
+    from kiro_crew import env_krb5_keyring
 
-    _floor_monkeypatch.setattr(cold_start_sizing, "_configured_runtime_spawn_width", None)
-
-    _floor_monkeypatch.setattr(
-        session_start_sizing,
-        "_host_cached",
-        session_start_sizing.HostCapacity(
-            affinity_cpus=8, quota_cpus=None, cpus=8, available_gb=16.0
-        ),
-    )
+    _floor_monkeypatch.setattr(env_krb5_keyring, "_KRB5_KEYRING_CHECKED", True)
 
 
-@pytest.fixture(autouse=True)
-def _fresh_reexec_environment(_floor_monkeypatch):
-    """Start every test with nothing kept for an exec successor.
+@per_test_guard
+def _fresh_mcp_oauth_provenance(_floor_monkeypatch):
+    """Give every test its own record of the MCP sign-in links children sent.
 
-    Consuming the managed-service launch marker keeps it in
-    ``platform_compat._KEPT_FOR_REEXEC`` for the gateway's own exec restart, and
-    ``launched_as_managed_service`` reads it there; a value one test's launch
-    consumed must not make a later test's gateway read as service-launched, nor
-    be written into the environment by a later test's stubbed exec.
+    ``mcp_oauth_provenance`` is process state that every emitted banner adds to,
+    and a read shows a banner's link only for a recorded URL. Rebound per test, so
+    a link one test emitted is not vouched for in the next.
     """
-    from kiro_crew import platform_compat
+    from collections import OrderedDict
 
-    _floor_monkeypatch.setattr(platform_compat, "_KEPT_FOR_REEXEC", {})
+    from kiro_crew.dashboard import mcp_oauth_provenance
+
+    _floor_monkeypatch.setattr(mcp_oauth_provenance, "_emitted", OrderedDict())
+
+
+@per_test_guard
+def _no_kiro_telemetry_destination(_floor_monkeypatch):
+    """Keep the built-in Kiro telemetry destination out of every test.
+
+    The public provider returns it next to the configured entries, and it posts to
+    a real endpoint. Off here, so a test that builds a live recorder never reaches
+    the network and every existing destination count stays what it was. The tests
+    of the destination turn it back on with their own ``monkeypatch``.
+    """
+    from kiro_crew.metrics import kiro_export
+
+    _floor_monkeypatch.setattr(kiro_export, "_suppressed_for_tests", True)
+    _floor_monkeypatch.setattr(kiro_export, "_last_build_kept", False)
+
+
+@per_test_guard
+def _config_content_check_off_unless_a_test_turns_it_on(_floor_monkeypatch):
+    """Turn the config content check off for tests that do not ask for it.
+
+    The real answer is "on" on a Linux runner with user namespaces and "off" elsewhere,
+    so whether every
+    config read serves the endorsed copy would differ between a Linux and a macOS or
+    Windows run. The provenance tests force the check on with
+    ``monkeypatch.setattr(lp, "enforcement_active", ...)``. The cached host answer is
+    pre-set too, so a gateway boot's ``prime_host_verdict`` never runs a real namespace
+    probe; a test that wants the probe sets ``lp._host_verdict`` back to ``None``.
+    """
+    from kiro_crew.config import loosening_provenance
+
+    _floor_monkeypatch.setattr(loosening_provenance, "enforcement_active", lambda: False)
+    _floor_monkeypatch.setattr(loosening_provenance, "_host_verdict", False)
 
 
 @pytest.fixture
@@ -730,45 +951,6 @@ def _a_shared_monkeypatch_first(monkeypatch):  # flake-ok: patches nothing; only
 
 
 @pytest.fixture(autouse=True)
-def _approve_every_mcp_launch(request, _floor_monkeypatch):
-    """Treat every gatewayd launch as operator-approved, except where it is the subject.
-
-    gatewayd refuses a target command or declared env the operator has not
-    approved (``mcp_gateway.launch_approval``), and a hermetic home has no
-    approval store, so every resolver and forwarding test would otherwise
-    exercise the refusal instead of the behaviour it pins. The stub toggle and
-    seeding resolve the launch they approve from the agent specs, which a
-    hermetic home does not carry either, so each name resolves to one stand-in
-    launch. A module that tests the approval itself sets
-    ``ENFORCE_LAUNCH_APPROVAL = True``.
-    """
-    if getattr(request.module, "ENFORCE_LAUNCH_APPROVAL", False):
-        return
-    try:
-        from kiro_crew.mcp_gateway import launch_approval, launch_resolve
-    except ImportError:
-        return
-    monkeypatch = _floor_monkeypatch
-    monkeypatch.setattr(launch_approval, "launch_approved", lambda *_a, **_k: True)
-
-    def _stand_in_launches(names, **_kwargs):
-        env_hash = launch_approval.env_fingerprint({})
-        return {
-            n: [
-                launch_approval.ResolvedLaunch(
-                    launch_approval.launch_fingerprint(n, []),
-                    n,
-                    (),
-                    frozenset({env_hash}),
-                )
-            ]
-            for n in names
-        }
-
-    monkeypatch.setattr(launch_resolve, "resolve_launches", _stand_in_launches)
-
-
-@pytest.fixture(autouse=True)
 def _windows_restrict_to_owner_stub(request, _floor_monkeypatch):
     """On Windows, no-op the secret lockdown for hermetic tests.
 
@@ -814,6 +996,7 @@ def _windows_restrict_to_owner_stub(request, _floor_monkeypatch):
         # (where the fixture is inert) and silently asserting nothing on Windows.
         "test_platform_compat_coverage_filesystem",
         "test_config_rmw_preserves_settings",
+        "test_sel_log_lockdown",
         "test_spawn_audit",
     ):
         yield
@@ -823,71 +1006,41 @@ def _windows_restrict_to_owner_stub(request, _floor_monkeypatch):
     yield
 
 
-@pytest.fixture(autouse=True, scope="module")
-def _release_source_corpus_after_module():
-    """Drop ``test/source_corpus.py``'s cached file list at every module's teardown.
+@pytest.fixture(autouse=True)
+def _windows_harness_mask_absent(request, _floor_monkeypatch):
+    """On Windows, start every test on a host the Windows harness mask says nothing about.
 
-    The corpus helper streams file text (read, normalise, filter, parse, drop --
-    one file live at a time) and memoizes only the sorted path list of the tree
-    (a megabyte of ``Path`` objects), so what this hook releases is small. It
-    stays because that list is an ``lru_cache`` global that would otherwise live
-    for the rest of the xdist worker, and a module that plants a file under
-    ``src/`` to prove its ratchet still fails needs the next module to re-walk.
-    Module scope keeps the sharing the ratchets rely on while bounding the
-    retention to the module that needed it. Import is deferred and tolerant so a
-    module that never touches the corpus pays nothing.
+    The enforced-harness floor tests pin "no sandbox backend" and expect a refusal.
+    On a Windows runner the harness mask (``kiro_crew.sandbox_windows``) would answer
+    for the real machine and admit three of those harnesses, so their verdict would
+    depend on the runner. ``test_sandbox_windows_mask`` owns the mask's coverage and
+    sets the verdict itself. Inert off Windows, where the verdict is ``None`` already.
     """
+    if platform_compat.IS_WINDOWS and request.module.__name__ != "test_sandbox_windows_mask":
+        from kiro_crew import sandbox_windows
+
+        _floor_monkeypatch.setattr(sandbox_windows, "mask_refusal", lambda mode: None)
     yield
-    try:
-        from source_corpus import _clear_caches
-    except ImportError:  # pragma: no cover - a partial checkout without the helper
-        return
-    _clear_caches()
 
 
-@pytest.fixture(autouse=True)
-def _drop_live_config_snapshot():
-    """Give every test an unstarted process watcher, and leave none behind.
+@per_test_guard
+def _no_inherited_admission_service(_floor_monkeypatch):
+    """Start every test without a Shared Crew admission service another test built.
 
-    ``kiro_crew.config.live`` keeps ONE process-global watcher, and every
-    point-of-use reader (``SkillsLoader._max_triggered_now``, the channel
-    dispatchers' ``_live_cfg``) prefers its snapshot over the config it was
-    constructed with. A test that primes it and does not reset therefore sets the
-    live config for every later test on the same xdist worker -- measured as a
-    ``max_triggered`` of 0 leaking into ``test_explain_for_skill`` from an
-    unrelated module. The reset is a lock and a ``None`` store, so it costs the
-    ~57k tests that never prime nothing measurable.
-
-    Reset on BOTH sides, so a test asserting on the subscription registry starts
-    from an empty one whatever ran before it on this worker -- the registry is
-    process-global too, and an entry another test left in it is indistinguishable
-    from one the test under way registered.
+    ``admission_gate`` keeps the gateway's service process-wide. A chat send a
+    test drives builds one, and a later test in the same worker would then run
+    every turn through it, config re-reads included. Rebound only when the
+    module is already imported; the inherited value is restored at teardown.
     """
-    from kiro_crew.config import live
-
-    live.reset_for_tests()
+    gate = sys.modules.get("kiro_crew.shared_crew.admission_gate")
+    if gate is not None:
+        _floor_monkeypatch.setattr(gate, "_SERVICE", None)
+        _floor_monkeypatch.setattr(gate, "_SERVICE_LOOP", None)
+        _floor_monkeypatch.setattr(gate, "_SERVICE_LOCK", gate.LoopBoundLock())
     yield
-    live.reset_for_tests()
 
 
-@pytest.fixture(autouse=True)
-def _inline_taskq_pump(_floor_monkeypatch):
-    """Run the subagent pump and the store open inline for the suite.
-
-    In production the pump is a coroutine whose store reads run on the task
-    store's writer thread, and a manager built on a running loop opens its
-    store on a worker; the suite's harnesses settle with ``sleep(0)`` loops
-    and virtual clocks, and construct a manager and spawn on the next line,
-    which cannot wait for a thread hop. Both off-loop paths are pinned by their
-    own tests, which turn the switches back on.
-    """
-    from kiro_crew.subagent_manager.admission import SpawnAdmissionCoordinator
-
-    _floor_monkeypatch.setattr(SpawnAdmissionCoordinator, "pump_off_loop", False)
-    _floor_monkeypatch.setattr(SpawnAdmissionCoordinator, "open_store_off_loop", False)
-
-
-@pytest.fixture(autouse=True)
+@per_test_guard
 def _isolate_aim_skills_dir(_floor_monkeypatch):
     """Prevent SkillsLoader from discovering edition-contributed skill roots.
 
@@ -905,6 +1058,64 @@ def _isolate_aim_skills_dir(_floor_monkeypatch):
     from kiro_crew.platform.defaults import DefaultMcpToolingProvider
 
     _floor_monkeypatch.setattr(DefaultMcpToolingProvider, "extra_skills", lambda self: [])
+
+
+#: The per-test timeout of every test in a ``tree_scan_*`` xdist group that carries no
+#: ``pytest.mark.timeout`` of its own. Those groups hold the gates that parse or walk a
+#: whole tree. Most take 10-37 s of CPU alone on a fast host, and a hosted runner is
+#: about three times slower, which is past the suite-wide ``--timeout=120``. 300 s is
+#: eight times 37.5 s. A scan measured above 37.5 s carries its own larger timeout.
+#: ``test/test_tree_scan_budget.py`` pins this hook.
+TREE_SCAN_TIMEOUT_SECS = 300
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _drop_facade_scan_text_caches() -> Iterator[None]:
+    """Drop ``facade_mirror_scan``'s per-text caches after each module, so a corpus guard's
+    readings of the whole test tree are not held for the rest of the worker. Only clears
+    when a module has imported the scanner."""
+    yield
+    scan = sys.modules.get("facade_mirror_scan")
+    if scan is not None:
+        scan.clear_text_caches()
+
+
+from conftest_tree_scan import (  # noqa: E402 -- the hooks below call these
+    in_tree_scan_group,
+    release_tree_scan_memos,
+)
+
+
+def timeout_mark_value(marker: pytest.Mark) -> object:
+    """The seconds a ``pytest.mark.timeout`` names, positional or ``timeout=``; None if none."""
+    return marker.args[0] if marker.args else marker.kwargs.get("timeout")
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Give each ``tree_scan`` test with no timeout of its own the group default.
+
+    pytest-timeout reads only the closest ``timeout`` mark. An explicit value is left
+    alone, so a scan that needs more than the default keeps its own budget. A closest
+    mark with no value (``timeout(method="thread")``) would fall back to the suite-wide
+    ``--timeout``, so it takes the closest explicit value at any level (a module's
+    ``timeout(600)``), or the default when there is none. That value is put in front
+    of it and its ``method`` is kept.
+    """
+    for item in items:
+        closest = item.get_closest_marker("timeout")
+        if closest is not None and timeout_mark_value(closest) is not None:
+            continue
+        if not in_tree_scan_group(item):
+            continue
+        kwargs: dict[str, object] = {}
+        seconds: object = TREE_SCAN_TIMEOUT_SECS
+        if closest is not None:
+            kwargs = {k: v for k, v in closest.kwargs.items() if k != "timeout"}
+            if len(closest.args) >= 2:
+                kwargs["method"] = closest.args[1]
+            valued = (timeout_mark_value(m) for m in item.iter_markers("timeout"))
+            seconds = next((v for v in valued if v is not None), TREE_SCAN_TIMEOUT_SECS)
+        item.add_marker(pytest.mark.timeout(seconds, **kwargs), append=False)
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -955,7 +1166,10 @@ def pytest_configure(config: pytest.Config) -> None:
 # State lives at module level on the controller only: ``pytest_testnodedown``
 # and ``pytest_handlecrashitem`` are controller-side xdist hooks that never
 # fire inside a worker, and ``pytest_internalerror`` only emits when a crash
-# was recorded, so a non-xdist internal error is reported exactly as before.
+# was recorded or a worker finished while still assigned work, so a
+# non-xdist internal error is reported exactly as before.
+
+from conftest_xdist_clean_finish import format_clean_finish_report  # noqa: E402
 
 _crashed_workers: list[tuple[str, str]] = []  # (worker id, error text)
 _crash_victims: list[str] = []  # test nodeids running when their worker died
@@ -1025,7 +1239,8 @@ def _format_abandoned_run_report(crashes: list[tuple[str, str]], victims: list[s
 
 
 def pytest_internalerror(excrepr, excinfo) -> None:
-    """Replay recorded worker crashes when an INTERNALERROR kills the run.
+    """Replay recorded worker crashes, or name a clean finish with work still
+    assigned, when an INTERNALERROR kills the run.
 
     Written to ``sys.stderr`` directly rather than through the terminal
     reporter: this hook runs on a path where pytest's own reporting machinery
@@ -1034,6 +1249,9 @@ def pytest_internalerror(excrepr, excinfo) -> None:
     ``INTERNALERROR>`` traceback and exits 3 -- the goal is a diagnosable red,
     not a green.
     """
+    clean_finish = format_clean_finish_report(excinfo)
+    if clean_finish is not None:
+        print(clean_finish, file=sys.stderr, flush=True)
     if not _crashed_workers:
         return
     print(
@@ -1043,193 +1261,7 @@ def pytest_internalerror(excrepr, excinfo) -> None:
     )
 
 
-@pytest.fixture(autouse=True)
-def _release_stt_engine():
-    """Never let a loaded speech model outlive the test that loaded it.
-
-    ``kiro_crew.stt.engine`` keeps ONE recogniser per process on purpose: the
-    whole point of the module is that an utterance does not pay for a model load.
-    Under xdist that same property makes it cross-test state, and the instance
-    carries the idle-eviction window the first caller passed, so a later test
-    reading a different setting would silently get the earlier one.
-    """
-    yield
-    from kiro_crew.stt import engine as stt_engine
-
-    stt_engine._engine = None
-
-
-def absent_sysconf(name):
-    """Stand-in for a missing ``os.sysconf`` (Windows has none).
-
-    A test that fakes ONE ``os.sysconf`` name must delegate every other name to
-    the real function -- and on Windows there is no real function to delegate to.
-    Capturing ``getattr(os, "sysconf", absent_sysconf)`` gives the delegating fake
-    the same "unavailable" answer production sees there, instead of an
-    ``AttributeError`` at capture time.
-    """
-    raise ValueError(f"os.sysconf unavailable for {name!r}")
-
-
-def drain_breadcrumb_writes(timeout: float = 5.0) -> None:
-    """Block until every queued safety-override breadcrumb publish has run.
-
-    ``safety_override.flush_breadcrumb_writes`` is production's best-effort
-    drain and reports a bool; a test that relies on the drain to prove the
-    write landed inside its own context needs certainty, so a drain that does
-    not complete raises instead of returning a value a fixture could ignore.
-    """
-    from kiro_crew.safety_override import flush_breadcrumb_writes
-
-    if not flush_breadcrumb_writes(timeout):
-        raise TimeoutError(
-            f"breadcrumb worker did not drain within {timeout}s; a queued publish "
-            "may still run after this test's fixtures tear down"
-        )
-
-
-@pytest.fixture(autouse=True)
-def _reset_safety_override_between_tests():
-    """Reset the SafetyOverride singleton between tests to prevent state leaking.
-
-    The pushed ``approval_modes`` verdict is reset WITH it, because it is the same
-    leak wearing different clothes. That verdict is a module-level flag resolved when
-    a platform context is installed, and this suite installs contexts constantly
-    (~30 files call ``set_context``/``reset_context``). A DENY pushed by an earlier
-    test therefore keeps refusing yolo arms in a later one that never configured a
-    policy, which surfaces as INTERMITTENT failures in files that never touch
-    governance — which tests share an xdist worker decides whether the stale flag is
-    present. Resetting it here makes the next reader resolve the ceiling actually
-    installed.
-    """
-    _reset_safety_override()
-    _reset_yolo_policy_state()
-    yield
-    # Drained BEFORE the reset below, and (by pytest's fixture teardown order --
-    # finalizers run in reverse of setup order, so a fixture set up AFTER this
-    # one, e.g. a test's own ``monkeypatch.setenv("KIROCREW_HOME", ...)``, tears
-    # down BEFORE this line runs) while any KIROCREW_HOME the test itself set is
-    # still in effect. A publish enqueued mid-test resolves ``config_dir()`` on
-    # the CALLING thread at enqueue time (see ``_sync_breadcrumb``), but the
-    # worker that runs the write is on its own thread and can still be
-    # mid-flight when the test function returns. Waiting here for that worker to
-    # finish, before this fixture's own KIROCREW_HOME-independent state reset,
-    # closes the window that let a delayed write land on the real operator home
-    # instead of the test's temp dir (found in review).
-    drain_breadcrumb_writes()
-    _reset_safety_override()
-    _reset_yolo_policy_state()
-
-
-@pytest.fixture(autouse=True)
-def _reset_degraded_config_observations():
-    """Forget the loader's process-sticky malformed-config observations.
-
-    ``kiro_crew.config.loader`` remembers every malformed config section it has
-    ever seen for the LIFE OF THE PROCESS (deliberately: ``load()``'s migration
-    repairs the file on first read, so the observation is the only surviving
-    evidence, and the publish gate fails closed on it). Tests share one
-    interpreter, so without this reset any test that writes a malformed
-    ``config.json`` — loader error-path tests do — makes the publish/deploy
-    gate deny in every LATER test in the same worker, failing tests in files
-    that never touched the config (seen as ``TestPending`` 4xx refusals in
-    ``test_deploy_handlers_coverage.py`` under random orderings).
-
-    ``reset_degraded_observations`` documents tests as its only legitimate
-    caller; this fixture is that caller.
-    """
-    from kiro_crew.config.loader import reset_degraded_observations
-
-    reset_degraded_observations()
-    yield
-    reset_degraded_observations()
-
-
-@pytest.fixture(autouse=True)
-def _reset_channel_turn_ceiling():
-    """Forget the channel turn ceiling's process-global per-conversation counts.
-
-    ``kiro_crew.messaging.turn_ceiling`` keeps ONE counter for the whole process
-    (``_SHARED``), keyed by session key, so a counted turn outlives the test that
-    drove it. Tests share one interpreter and the Slack, Telegram and Discord
-    inbound routes all drive the same handful of session keys, so a worker that
-    runs more gated channel turns under one key than the ceiling allows latches
-    that conversation for the rest of the worker: every LATER test on the same key
-    gets a refused turn instead of the behaviour it asserts, in files that never
-    mention the ceiling. A wide shard reaches the default of 90 and reds
-    ``test_slack_success_after_delivery_10050.py``, whose native-route tests then
-    book neither success nor failure because the handler returns at the gate.
-
-    The notification sink is module-global for the same reason and is cleared with
-    it, so a test that registers an observer cannot be heard by the next one.
-    """
-    from kiro_crew.messaging.turn_ceiling import set_notification_sink, shared_ceiling
-
-    shared_ceiling().clear()
-    set_notification_sink(None)
-    yield
-    shared_ceiling().clear()
-    set_notification_sink(None)
-
-
-@pytest.fixture(autouse=True)
-def _restore_autonudge_singleton():
-    """Floor under ``autonudge._INSTANCE`` — the process-global service reference.
-
-    ``AutoNudgeService.start()`` publishes itself here and ``stop()`` clears it, so a test
-    that starts the service (or drives a dashboard handler that does) leaves a live
-    instance behind, holding timer TASKS created on that test's event loop. Every later
-    test in the same worker then reaches those tasks through the singleton, on a loop that
-    has since closed — which is how `test_dashboard_chat_session_authority.py`'s
-    ``TestCloseBroadcastDurability`` came to answer 500 with no production-code change,
-    from a leak in a file that has nothing to do with it.
-
-    Restores what the test INHERITED rather than a pristine ``None``, so a leak from an
-    earlier test is not re-reported against every test after it. Restores silently rather
-    than failing: production really does publish this singleton, and a test driving that
-    code cannot avoid inheriting it — the damage is to other tests, and stopping it
-    propagating is the part that is never optional.
-
-    Retiring the leaked instance's timers goes through ``_cancel_timer``, which is the one
-    place that knows a task on a closed loop must be dropped rather than cancelled.
-    """
-    from kiro_crew import autonudge as _an
-
-    inherited = _an._INSTANCE
-    try:
-        yield
-    finally:
-        leaked = _an._INSTANCE
-        if leaked is not None and leaked is not inherited:
-            for loop_id in list(getattr(leaked, "_timers", {})):
-                try:
-                    leaked._cancel_timer(loop_id)
-                except Exception:  # noqa: BLE001 - teardown must not mask the test result
-                    pass
-        _an._INSTANCE = inherited
-
-
-@pytest.fixture(autouse=True)
-def _reset_cjk_segmenter():
-    """Forget session search's registered Chinese segmenter around each test.
-
-    ``history_search.register_cjk_segmenter`` fills one process-global slot, and
-    the gateway boot fills it (``_init_services``). Tests share one interpreter, so
-    a test that boots the gateway would leave every LATER test in the worker parsing
-    Chinese queries into dictionary words, and the character-path tests would red
-    depending on which tests shared the worker. Read from ``sys.modules`` so a test
-    that never imports search pays nothing.
-    """
-    module = sys.modules.get("kiro_crew.history_search")
-    if module is not None:
-        module.reset_cjk_segmenter_for_tests()
-    yield
-    module = sys.modules.get("kiro_crew.history_search")
-    if module is not None:
-        module.reset_cjk_segmenter_for_tests()
-
-
-@pytest.fixture(autouse=True)
+@per_test_guard
 def _reset_reasoning_effort_globals():
     """Snapshot + restore the process-global reasoning-effort allowlist around
     each test. The allowlist is union-only/monotonic by design (persistence
@@ -1248,6 +1280,90 @@ def _reset_reasoning_effort_globals():
         _cp._reasoning_effort_ordered = saved_ordered
 
 
+@per_test_guard
+def _reset_overlay_refresher():
+    """Clear the MCP broker's overlay-refresh hook after each test.
+
+    A test that starts a broker registers its orchestrator's refresh in a module
+    global; left set, a later test's app registration would call into it. The module
+    is read through ``sys.modules``: one never imported holds no hook, and an import
+    here would run while the test's own ``sys.modules`` patches still hold.
+    """
+    yield
+    overlay_refresh = sys.modules.get("kiro_crew.mcp_gateway.overlay_refresh")
+    if overlay_refresh is not None:
+        overlay_refresh.set_overlay_refresher(None)
+
+
+@per_test_guard
+def _undetected_host_timezone():
+    """Give every test a host zone that was never detected (``kiro_crew.host_timezone``).
+
+    An unset cron or config zone follows the host's zone, which is the zone of
+    whichever machine runs the suite. Undetected, it resolves to UTC on every
+    machine, as an unset zone did before ``local`` existed. A test about the
+    host zone publishes one (``publish_host_timezone``) or detects it
+    (``detect_host_timezone``, which this does not touch).
+    """
+    from kiro_crew import host_timezone
+
+    host_timezone.reset_host_timezone()
+    host_timezone.freeze_host_timezone("")
+    yield
+    host_timezone.reset_host_timezone()
+
+
+@per_test_guard
+def _reset_main_spec_episode_globals():
+    """Clear the unreadable-main-spec episode's process globals around each test.
+
+    ``agent._main_spec_unreadable`` holds the rebuild open for a retry and the
+    skip generation bounds the episode's sibling pass. A test that hits the
+    unreadable-spec skip without monkeypatching them would leave the hold open
+    for whichever test runs next on the worker.
+    """
+    import kiro_crew.agent as _agent
+
+    def _clear() -> None:
+        _agent._main_spec_unreadable = False
+        _agent._main_spec_episode_revision = 0
+        _agent._main_spec_skip_generation = None
+        _agent._main_spec_held_pass_at = None
+        _agent._main_spec_warned.clear()
+
+    _clear()
+    try:
+        yield
+    finally:
+        _clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_queue_drains():
+    """Give every test an EMPTY mid-turn drain registry (``messaging.queue_drain``).
+
+    Every DM dispatcher registers its drain process-wide when it is built, and a drain
+    that sets aside another transport's queue entry wakes whatever is registered under
+    that transport. Left over, the drain a later test's wake calls belongs to an earlier
+    test's dispatcher, bound to that test's sessions and finished event loop; one that
+    cannot finish parks the waking test until the per-test timeout. The wake's
+    in-flight and owed-wake records are cleared with it. Read from ``sys.modules``
+    rather than imported, like ``_reset_creator_titles``.
+    """
+    import sys as _sys
+
+    def _reset() -> None:
+        mod = _sys.modules.get("kiro_crew.messaging.queue_drain")
+        if mod is not None:
+            mod.reset_drains()
+
+    _reset()
+    try:
+        yield
+    finally:
+        _reset()
+
+
 #: ``_isolation_root`` / ``_isolation_dirs`` / ``_isolate_kirocrew_home`` live in the
 #: ROOTDIR ``conftest.py``, not here. The data home has to be pinned for every
 #: testpath, including the ~108 test modules that ship inside the package under
@@ -1255,127 +1371,7 @@ def _reset_reasoning_effort_globals():
 #: below still request ``_isolation_dirs`` and resolve it up the hierarchy.
 
 
-@pytest.fixture(autouse=True)
-def _disable_dev_fleet_background_tasks(_floor_monkeypatch):
-    """Stop dev-fleet's app-startup hook from starting its background loops.
-
-    A test that boots the real app via ``dev_fleet.server.create_app()`` (to
-    exercise middleware, for instance) otherwise starts ``_status_refresher``,
-    a genuine network ``git fetch``, as a fire-and-forget task. That task can
-    still be running when the test's client tears down, and cancelling it then
-    is what leaked into unrelated tests and flaked the macOS backend job. A
-    test that wants the real refresher overrides this itself
-    via ``monkeypatch.setattr(worktree_ops, "_background_tasks_disabled", lambda: False)``.
-    """
-    _floor_monkeypatch.setenv("KIROCREW_DEVFLEET_NO_BACKGROUND", "1")
-
-
-@pytest.fixture(autouse=True)
-def _no_restart_ready_timeout_override(_floor_monkeypatch):
-    """Keep a developer's ``KIROCREW_RESTART_READY_TIMEOUT`` out of every test.
-
-    ``kirocrew restart`` reads it on every call, and several test files drive
-    ``cli_server._restart`` directly.
-    """
-    _floor_monkeypatch.delenv("KIROCREW_RESTART_READY_TIMEOUT", raising=False)
-
-
-@pytest.fixture(autouse=True)
-def _no_managed_venv_override(_floor_monkeypatch):
-    """Keep a developer's ``KIROCREW_VENV`` out of every test.
-
-    ``wheel_engine.managed_venv_layout`` reads it first, so an exported value
-    would make a test that takes the real update lock create and hold
-    ``${KIROCREW_VENV}.update.lock`` beside the operator's managed venv, racing
-    that install's own updates. Without it the layout sits beside the test's
-    scratch ``KIROCREW_HOME``. A test that needs a layout sets the variable itself.
-    """
-    _floor_monkeypatch.delenv("KIROCREW_VENV", raising=False)
-
-
-@pytest.fixture(autouse=True)
-def _isolate_kiro_window_cache():
-    """Give every test an EMPTY ``model_registry._KIRO_WINDOWS``, then restore it.
-
-    The kiro-list window cache is process-global module state with two ways to
-    couple tests:
-
-    * **Test-to-test leak** — a test that exercises ``/api/models`` (which calls
-      ``refresh_kiro_windows``) or seeds the cache directly would otherwise leave
-      entries behind, e.g. a GPT window seeded here makes a "non-registry model
-      is unknown" test in another module wrongly see GPT as known.
-    * **Import-time host leak** — ``model_registry`` calls ``_load_kiro_windows()``
-      at import, which reads ``<config_dir>/model_windows.json``. On a developer
-      box that file holds the operator's real cached windows (e.g. a locally
-      served ``deepseek-3.2`` at a non-registry value), so a test asserting the
-      static supplementary floor for that same id fails ONLY on that machine —
-      green in CI (no such file), red locally. Snapshotting-then-restoring alone
-      preserved that polluted baseline for the duration of each test body.
-
-    Clearing before the test (and restoring the original snapshot after) makes
-    every test start from the same empty cache regardless of what the host had on
-    disk — so a local run matches CI. Tests that need entries seed them in their
-    own body. The operator-declared windows (``_OPERATOR_WINDOWS``) get the same
-    treatment, so a declaration one test applies never reaches the next.
-    """
-    import kiro_crew.model_registry as _mr
-
-    saved = dict(_mr._KIRO_WINDOWS)
-    saved_operator = _mr._OPERATOR_WINDOWS
-    _mr._KIRO_WINDOWS.clear()
-    _mr._OPERATOR_WINDOWS = {}
-    try:
-        yield
-    finally:
-        _mr._KIRO_WINDOWS.clear()
-        _mr._KIRO_WINDOWS.update(saved)
-        _mr._OPERATOR_WINDOWS = saved_operator
-
-
-@pytest.fixture(autouse=True)
-def _history_cleanup_throttle_closed(_floor_monkeypatch):
-    """Keep ``history``'s hourly retention sweep closed unless a test opens it.
-
-    The sweep runs on the first archive write after ``_last_cleanup`` is an hour old,
-    and the module starts it at ``0.0``, so on each worker only the FIRST test that
-    archived anything also expired sessions under whatever retention its home
-    resolved: an order-dependent side effect. Pinned to infinity the throttle is
-    always closed; a test of the sweep opens it with ``monkeypatch.setattr(history,
-    "_last_cleanup", 0.0)`` and wins, and a raw assignment is undone after the test.
-    """
-    import math
-
-    from kiro_crew import history
-
-    _floor_monkeypatch.setattr(history, "_last_cleanup", math.inf)
-
-
-@pytest.fixture(autouse=True)
-def _isolate_advertised_model_cache(_floor_monkeypatch):
-    """Keep one session's advertised model spellings inside its own test."""
-    from kiro_crew import model_registry
-
-    _floor_monkeypatch.setattr(model_registry, "_ADVERTISED_MODELS", {})
-
-
-@pytest.fixture(autouse=True)
-def _isolate_display_verdicts():
-    """Turn ``display_verdicts`` persistence off after every test.
-
-    Any test that boots the dashboard's startup hooks turns it on for the whole
-    process, and nothing turns it off. A later test in the same worker then gets
-    the persistent MAC key instead of the per-process salt, and the cache-key
-    tests in ``test_chat_utils`` fail depending on test order.
-    """
-    try:
-        yield
-    finally:
-        from kiro_crew.dashboard import display_verdicts as _dv
-
-        _dv.disable_for_tests()
-
-
-@pytest.fixture(autouse=True)
+@per_test_guard
 def _isolate_message_entry_cache():
     """Give every test an EMPTY ``chat_persistence`` persisted-entry cache.
 
@@ -1416,118 +1412,6 @@ def _isolate_message_entry_cache():
         _cp._entry_cache_bounds_read_warned = False
 
 
-@pytest.fixture(autouse=True)
-def _disarm_agent_slice_memory_high():
-    """Disarm the agent-slice ``MemoryHigh`` reconcile for every test.
-
-    ``cgroup_scope_argv`` reconciles ``MemoryHigh`` on the shared agent slice
-    via a real ``systemctl --user set-property`` before wrapping a spawn. On a
-    Linux host WITH cgroup delegation the probe passes for real, so any test
-    that reaches ``cgroup_scope_argv`` (spawn-audit, the real pids.max
-    enforcement test, integration paths) would mutate the developer's live
-    user manager — exactly the class of side effect the root conftest's
-    host-service guard refuses (``set-property`` is a mutating verb), turning
-    those tests into guard failures. Pre-disarm via the module's own kill
-    switch and restore all four state globals after, so tests of the
-    reconciler itself can re-arm explicitly in their own body.
-    """
-    import kiro_crew.sandbox as _sb
-
-    saved_disabled = _sb._SLICE_MEMHIGH_DISABLED
-    saved_applied = _sb._SLICE_MEMHIGH_APPLIED
-    saved_events_seen = _sb._SLICE_MEMHIGH_EVENTS_SEEN
-    saved_climb_warned = _sb._SLICE_MEMHIGH_CLIMB_WARNED
-    _sb._SLICE_MEMHIGH_DISABLED = True
-    try:
-        yield
-    finally:
-        _sb._SLICE_MEMHIGH_DISABLED = saved_disabled
-        _sb._SLICE_MEMHIGH_APPLIED = saved_applied
-        _sb._SLICE_MEMHIGH_EVENTS_SEEN = saved_events_seen
-        _sb._SLICE_MEMHIGH_CLIMB_WARNED = saved_climb_warned
-
-
-@pytest.fixture(autouse=True)
-def _reset_live_execution_records():
-    """A reused temporary home must not inherit another test's live records."""
-
-    def clear():
-        for name, attribute in (
-            ("kiro_crew.execution_context", "_LIVE_EXECUTIONS"),
-            ("kiro_crew.execution_context", "_VOUCHED_EXECUTIONS"),
-            ("kiro_crew.subagent_persistence", "_LIVE_RUN_STATES"),
-        ):
-            module = sys.modules.get(name)
-            if module is not None:
-                getattr(module, attribute).clear()
-        # The overflow throttle is scalar process state, not a container, so it
-        # needs its own reset. A test that leaves the flag ARMED makes the next
-        # test's first episode silent, which reads as a missing log line rather
-        # than as leaked state.
-        execution = sys.modules.get("kiro_crew.execution_context")
-        if execution is not None:
-            execution._vouched_overflow_reported = False
-            execution._vouched_overflow_count = 0
-
-    clear()
-    try:
-        yield
-    finally:
-        clear()
-
-
-@pytest.fixture(autouse=True)
-def _reset_runtime_ownership_tables(request):
-    """A kill gate must answer for THIS test's leases, not a neighbour's.
-
-    ``runtime_ownership`` keeps one process-wide lease table and one tenancy
-    table -- there is one registry per gateway -- and the kill gate refuses any
-    pid found in either. Test doubles reuse a handful of pids (``4242`` appears
-    in about two hundred files), so a lease or tenancy left behind by an
-    earlier test on the same xdist worker makes a later reaper test read
-    ``runtime still leased by another tenant`` and ``outcome == "refused"`` in
-    place of the failed-kill wording it asserts. Measured under a macOS
-    sweep as three same-worker reds in one run (``test_cron_reaper``,
-    ``test_subagent_force_stop_audit`` x2) that passed in the other four.
-    Reset on both sides, like the per-module resets those suites already carry,
-    so a test that raises mid-lease cannot hand its pid to the next one.
-
-    A file whose last test READS the table to prove the file left it clean -- the
-    positive control beside ``test_runtime_reconcile_tenancy``'s leak scan -- must see the
-    table as its own tests left it, or that read passes vacuously against a table
-    the predecessor's teardown wiped. Such a file opts out MODULE-WIDE with
-    ``pytestmark = pytest.mark.keep_runtime_ownership_tables`` and carries its own
-    intra-file resets; marking the reading test alone would not do, since the
-    wipe that matters is the one at the previous test's teardown.
-    """
-    if request.node.get_closest_marker("keep_runtime_ownership_tables") is not None:
-        yield
-        return
-
-    def clear():
-        module = sys.modules.get("kiro_crew.runtime_ownership")
-        if module is not None:
-            module._reset_for_tests()
-
-    clear()
-    try:
-        yield
-    finally:
-        clear()
-
-
-@pytest.fixture(autouse=True)
-def _reset_session_switch_locks(_floor_monkeypatch):
-    """Tests reuse session keys across loops; the gateway has one serving loop."""
-    import weakref
-
-    from kiro_crew import llm_helpers
-
-    _floor_monkeypatch.setattr(
-        llm_helpers, "_slot_switch_session_locks", weakref.WeakValueDictionary()
-    )
-
-
 @pytest.fixture(autouse=True, scope="session")
 def _knowledge_store_cross_thread_close():
     """Let ``KnowledgeStore._close_all_for_tests()`` close other threads' handles.
@@ -1547,181 +1431,6 @@ def _knowledge_store_cross_thread_close():
         knowledge_store._ALLOW_CROSS_THREAD_CLOSE_FOR_TESTS = previous
 
 
-@pytest.fixture
-def opened():
-    """Close every store a test hands it, whichever way the test ends.
-
-    ``store = opened(VectorMemoryStore(...))`` / ``opened(KnowledgeStore(...))`` /
-    ``opened(SkillsLoader(...))``: the object comes back unchanged and is closed
-    at teardown in reverse order of registration. An unclosed
-    ``sqlite3.Connection`` is a reference cycle on CPython 3.11+ (its statement
-    cache is an ``lru_cache`` wrapping the connection itself), so a store that is
-    merely dropped keeps its ``db``/``-wal``/``-shm`` descriptors until the cyclic
-    collector runs -- the tenth hygiene pass measured 52 tests at +5..+9
-    descriptors from exactly that. A ``KnowledgeStore`` hands each THREAD its own
-    connection, and ``close()`` releases only the calling thread's, so for it the
-    test-only every-thread seam is used; every other store closes through
-    ``close()``.
-    """
-    stores: list = []
-
-    def _track(store):
-        stores.append(store)
-        return store
-
-    yield _track
-    for store in reversed(stores):
-        closer = getattr(store, "_close_all_for_tests", None) or store.close
-        closer()
-
-
-@pytest.fixture
-def close_skills_loaders(monkeypatch):
-    """Close every ``SkillsLoader`` built while the test runs, the default one included.
-
-    Construction opens the skill search index (a SQLite connection: ``db`` +
-    ``-wal`` + ``-shm``) and the first discovery starts the ``skill-catalog-refresh``
-    worker; production closes both by exiting, and a ``ContextBuilder`` built
-    inline in a test never does, so every builder leaked three descriptors and a
-    thread -- sixty of each from the twenty examples of one property test. Tracks
-    every instance through ``SkillsLoader.__init__`` and releases it at teardown,
-    the shape ``test_spawn_reasoning_effort`` uses for managers. Opt-in, not
-    autouse: patching the constructor for all 126k tests to serve the few dozen
-    that build loaders inline is not worth its cost, so a module that builds
-    ``ContextBuilder``s requests it from a one-line module-level autouse fixture.
-    """
-    from kiro_crew.skills import SkillsLoader
-
-    created: list = []
-    orig_init = SkillsLoader.__init__
-
-    def _tracking_init(self, *args, **kwargs):
-        orig_init(self, *args, **kwargs)
-        created.append(self)
-
-    monkeypatch.setattr(SkillsLoader, "__init__", _tracking_init)
-    try:
-        yield
-    finally:
-        for loader in created:
-            loader.close()
-        # ``close()`` wakes the ``skill-catalog-refresh`` worker to exit but does
-        # not join it, by design (a daemon walk may outlive a short-lived loader
-        # in production). A per-test thread probe reads the still-exiting worker
-        # as a leak, so the join here -- bounded -- is what proves it left.
-        for loader in created:
-            worker = loader._catalog_worker
-            if worker is not None:
-                worker.join(timeout=_CATALOG_WORKER_JOIN_SECS)
-
-
-#: Ceiling for joining a closed loader's catalog worker; it exits on its next wake.
-_CATALOG_WORKER_JOIN_SECS = 5.0
-
-
-@pytest.fixture
-def close_subagent_managers(monkeypatch):
-    """Close every ``SubagentManager`` built while the test runs.
-
-    Construction opens the durable task queue (``tasks.db`` + ``-wal`` + ``-shm``,
-    inline under the ``open_store_off_loop=False`` floor above) and ``cancel_all``
-    never releases it, so a manager a test merely drops keeps three descriptors
-    until the cyclic collector runs -- a macOS sweep measured +3..+9
-    per test, GC-timed, across four files that build managers inline. Tracks every
-    instance through ``SubagentManager.__init__`` and calls ``close()`` at
-    teardown. Opt-in like ``close_skills_loaders`` and for the same reason; a
-    module that builds managers inline requests it from a one-line module-level
-    autouse fixture instead of carrying its own copy of this body.
-    """
-    import kiro_crew.subagent as _subagent_mod
-
-    created: list = []
-    orig_init = _subagent_mod.SubagentManager.__init__
-
-    def _tracking_init(self, *args, **kwargs):
-        orig_init(self, *args, **kwargs)
-        created.append(self)
-
-    monkeypatch.setattr(_subagent_mod.SubagentManager, "__init__", _tracking_init)
-    try:
-        yield
-    finally:
-        for mgr in created:
-            try:
-                mgr.close()
-            except Exception:  # pragma: no cover - a half-built manager
-                pass
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _shut_down_shared_pools_in_session():
-    """Reap the lazily created shared executors before the session ends.
-
-    ``executors.path_resolve_executor()`` is a process-lifetime
-    ``SubprocessPoolExecutor`` created by whichever test first resolves a path
-    after the previous teardown; its reaper thread (``mc-pathres-reaper``) spawns
-    two children that live until ``atexit``. A sweep attributed
-    those children to 73 unrelated tests across 17 files as ``leaked_child``,
-    because the pool's own shutdown ran after every per-test observation. Closing
-    it here puts the reap inside the session, where the leak reporting can see
-    it, and leaves nothing for ``atexit`` to do.
-    """
-    yield
-    from kiro_crew import executors as _executors
-
-    _executors.shutdown_maintenance_executor()
-
-
-@pytest.fixture(autouse=True)
-def _no_boot_sandbox_sweep(_floor_monkeypatch):
-    """A real ``SessionManager`` must not sweep the host's sandbox profiles from a test.
-
-    ``SessionManager.get_or_create`` arms the cleanup loop, whose boot reclaim
-    submits ``kiro_crew.session.cleanup_stale_sandbox_profiles`` -- the REAL
-    ``/proc`` pin scan over the data home -- to the shared ``mc-maint`` executor.
-    ``close_all()`` cancels the asyncio task but cannot stop the executor
-    thread, so on a loaded xdist worker the scan finishes seconds later, inside
-    whichever test is then running, and logs at WARNING on
-    ``kiro_crew.sandbox`` (the tenth sweep caught it as a second record in an
-    unrelated test's ``caplog``). The seam is the name the session module
-    rebinds at import, so the module is imported here rather than looked up in
-    ``sys.modules``: a guard on "already loaded" would let the first test on a
-    worker that imports the session module inside its body reach the real
-    sweep. This conftest's own imports already load it, so the import costs
-    nothing extra. A test of the sweep itself patches the same name inside its
-    body (``TestCleanupLoop``) and so overrides this.
-    """
-    from kiro_crew import session as session_mod
-
-    _floor_monkeypatch.setattr(session_mod, "cleanup_stale_sandbox_profiles", lambda *a, **kw: 0)
-
-
-@pytest.fixture(autouse=True)
-def _reset_options_control_state():
-    """Clear the per-message OPTIONS registries between tests.
-
-    ``kiro_crew.slack.outbound`` holds two process-global maps keyed by
-    ``(channel, ts)``: the per-message edit lock, and the once-only answer claim
-    that stops a second Send click dispatching a duplicate turn. Both are
-    correct as process state in the gateway, where a control's ts is unique and
-    lives as long as the message does.
-
-    Tests are the opposite: fixtures reuse a fixed pair like ``("CH1", "msg1")``
-    across unrelated cases, so without this the first test to submit claims the
-    control and every later test's click is silently dropped as a duplicate.
-    Reset per test rather than making production defensive about it.
-    """
-    from kiro_crew.slack import outbound
-
-    outbound._ANSWERED.clear()
-    outbound._EDIT_LOCKS.clear()
-    outbound._LOCK_USERS.clear()
-    yield
-    outbound._ANSWERED.clear()
-    outbound._EDIT_LOCKS.clear()
-    outbound._LOCK_USERS.clear()
-
-
 #: ``_isolate_subagents_dir``, ``_no_model_download`` and
 #: ``_isolate_agent_state_sidecar`` live in the ROOTDIR ``conftest.py``. Each one
 #: protects a real HOST path (the subagent registry a running gateway sweeps as
@@ -1731,100 +1440,7 @@ def _reset_options_control_state():
 
 
 @pytest.fixture(autouse=True)
-def _ensure_event_loop():
-    """Ensure a USABLE (open) event loop exists for tests that call
-    ``asyncio.get_event_loop().run_until_complete(...)`` (e.g. test_knowledge).
-
-    Two failure modes this guards, both seen on the loaded CI farm under xdist:
-      * no current loop set (``RuntimeError``) — Python 3.9 Semaphore default_factory; and
-      * a current loop that is set but CLOSED — left behind by a prior test in the same
-        worker that ran ``asyncio.run(...)`` (which on 3.12 closes its loop at teardown).
-        ``get_event_loop()`` returns that closed loop WITHOUT raising, so the next
-        ``run_until_complete`` blows up with ``RuntimeError: Event loop is closed``. We
-        detect a closed/absent loop and install a fresh open one so each test starts clean.
-    """
-    created_loop = None
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_closed():
-            created_loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(created_loop)
-    except RuntimeError:
-        created_loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(created_loop)
-
-    yield
-
-    # ``asyncio.run`` clears the policy's current loop, so the next test needs a
-    # replacement.  On Windows each ProactorEventLoop owns a socketpair; leaving
-    # every replacement open eventually exhausts the ephemeral-port range and
-    # makes ``new_event_loop()`` hang until pytest kills every xdist worker.
-    if created_loop is not None and not created_loop.is_closed():
-        created_loop.close()
-    try:
-        if asyncio.get_event_loop() is created_loop:
-            asyncio.set_event_loop(None)
-    except RuntimeError:
-        pass
-
-
-@pytest.fixture(autouse=True)
-def _restore_default_child_watcher():
-    """Restore a FRESH ThreadedChildWatcher after every test.
-
-    Some tests install a real, non-default asyncio child watcher via the
-    gateway's ``_install_child_watcher()`` -- notably
-    ``test_cli_main_entry.py::test_real_subprocess_works_after_install_on_linux``, which on
-    Linux installs a ``PidfdChildWatcher`` and runs ``asyncio.run``. On exit,
-    ``asyncio.run`` detaches the watcher's loop, leaving a loop-less watcher in
-    the global policy. Two distinct failures follow from that leak, and which
-    one bites depends purely on xdist sharding, so adding or removing unrelated
-    tests can flip a green run red with no production-code change:
-
-    * On 3.10 the leaked watcher's ``is_active()`` is False, so the NEXT
-      subprocess-spawning test fails with "asyncio.get_child_watcher() is not
-      activated, subprocess support is not available".
-    * On 3.12 the leaked watcher is still ATTACHED to callbacks bound to a loop
-      that later closes. ``set_event_loop`` calls ``watcher.attach_loop()``,
-      which reaps already-exited children and fires their callbacks -- against
-      the closed loop -- raising ``RuntimeError: Event loop is closed``. Since
-      pytest-asyncio calls ``set_event_loop`` when setting up every test that
-      needs a loop, ONE leaked watcher fails every later test in that worker.
-
-    The condition is therefore derived from whether the watcher API EXISTS, not
-    from a version number: child watchers were only DEPRECATED in 3.12 and are
-    removed in 3.14. A previous ``sys.version_info >= (3, 12): return`` guard
-    skipped this cleanup on exactly the version where the second failure mode
-    lives, which is what turned one leaked watcher into thousands of cascading
-    failures in a full parallel run.
-    """
-    yield
-    get_watcher = getattr(asyncio, "get_child_watcher", None)
-    set_watcher = getattr(asyncio, "set_child_watcher", None)
-    threaded = getattr(asyncio, "ThreadedChildWatcher", None)
-    if not (get_watcher and set_watcher and threaded):
-        # 3.14+, or a platform with no child watchers at all -- nothing to do.
-        return
-    try:
-        with warnings.catch_warnings():
-            # 3.12 deprecates these; the call is still the only way to clear the
-            # leak on 3.12, so silence the warning rather than skip the fix.
-            warnings.simplefilter("ignore", DeprecationWarning)
-            current = get_watcher()
-            # Install a FRESH watcher when the current one is the wrong type OR
-            # is still holding pid->callback entries: those callbacks are bound
-            # to a loop that may already be closed, and matching on type alone
-            # would leave them in place.
-            if not isinstance(current, threaded) or getattr(current, "_callbacks", None):
-                set_watcher(threaded())
-    except Exception:  # noqa: BLE001 -- isolation cleanup must never fail a test
-        # Test-isolation cleanup must never fail a test; worst case is the
-        # pre-existing leak, which the next test's loop setup also tolerates.
-        pass
-
-
-@pytest.fixture(autouse=True)
-def _git_identity(_floor_monkeypatch) -> None:
+def _git_identity(_floor_monkeypatch, _git_global_config) -> None:
     """Make git tests hermetic: pin identity AND neutralize host global/system config.
 
     Two independent host-environment bleeds must be closed for git-backed tests
@@ -1836,76 +1452,18 @@ def _git_identity(_floor_monkeypatch) -> None:
     2. Global/system config — the host's ``~/.gitconfig`` (via
        ``core.excludesFile`` → e.g. ``~/.gitignore_global`` containing ``*.png``)
        silently makes ``git add -A`` skip files, so a "commit a binary file"
-       test sees an empty tree and gets an empty sha. Point
-       ``GIT_CONFIG_GLOBAL``/``GIT_CONFIG_SYSTEM`` at ``/dev/null`` so no
-       host-level config (excludes, aliases, hooks, signing) leaks into tests.
+       test sees an empty tree and gets an empty sha. Point ``GIT_CONFIG_SYSTEM``
+       at ``/dev/null`` and ``GIT_CONFIG_GLOBAL`` at the root conftest's hermetic
+       file, which holds only the keys that turn git's auto maintenance off, so
+       no host-level config (excludes, aliases, hooks, signing) leaks into tests.
     """
     _floor_monkeypatch.setenv("GIT_AUTHOR_NAME", "Test")
     _floor_monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.com")
     _floor_monkeypatch.setenv("GIT_COMMITTER_NAME", "Test")
     _floor_monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
-    # Isolate from the host's global/system git config (Git >= 2.32). An empty
-    # file (/dev/null) means git reads no global or system settings.
-    _floor_monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    # Isolate from the host's global/system git config (Git >= 2.32).
+    _floor_monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(_git_global_config))
     _floor_monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
-
-
-@pytest.fixture(autouse=True)
-def _enterprise_bypass(_floor_monkeypatch) -> None:
-    """Set a default validated team_id so _route_message doesn't reject messages."""
-    _floor_monkeypatch.setattr("kiro_crew.slack.enterprise._validated_team_id", "TTEST")
-    _floor_monkeypatch.setattr("kiro_crew.slack.enterprise._validated_enterprise_id", "ETEST")
-    _floor_monkeypatch.setattr("kiro_crew.slack.enterprise._allowed_team_ids", {"TTEST"})
-
-
-@pytest.fixture(autouse=True)
-def _clean_emojis():
-    """Reset _PHASE_EMOJIS to defaults before each test (suppresses local config)."""
-    original = dict(_PHASE_EMOJIS)
-    _PHASE_EMOJIS.clear()
-    _PHASE_EMOJIS.update(_build_phase_emojis({})[0])
-    yield
-    _PHASE_EMOJIS.clear()
-    _PHASE_EMOJIS.update(original)
-
-
-@pytest.fixture(autouse=True)
-def _clean_slack_thread_state():
-    """Reset the ``handler`` module-global thread-state maps between tests.
-
-    ``handler`` keeps process-global maps for per-thread privacy and routing
-    state: ``_thread_temporary`` / ``_thread_incognito`` (drive
-    ``_is_slack_restricted`` — the memory-write gate consulted by ``!title``,
-    consolidation, etc.), ``_titled_threads`` (auto-title claim), and
-    ``_thread_agents`` (per-thread agent override). Nothing clears these
-    globally, so a test that marks a thread restricted — including one that
-    drives the real ``handle_message_transport`` drain path against a
-    ``MagicMock`` session map, whose ``_hydrate_conv_flags`` reads truthy mock
-    flags and calls ``_mark_incognito`` / ``_mark_temporary`` — leaves e.g.
-    ``"thread1"`` in ``_thread_incognito`` forever. Under ``pytest -n auto``
-    (``--dist load`` interleaves tests across files on each worker) a later
-    ``test_title_updates_conversation_log`` then sees
-    ``_is_slack_restricted("thread1") is True`` and skips ``set_title``,
-    failing with no production-code change — a classic order-dependent flake.
-    Clearing before and after every test makes each hermetic regardless of
-    scheduling. Idempotent with per-file fixtures that already clear a subset.
-    """
-    from kiro_crew.slack import handler as _h
-    from kiro_crew.slack import thread_override_slots as _slots
-
-    _maps = (
-        _h._thread_temporary,
-        _h._thread_incognito,
-        _h._titled_threads,
-        _h._thread_agents,
-        _slots._order,
-        _slots._pinned,
-    )
-    for _m in _maps:
-        _m.clear()
-    yield
-    for _m in _maps:
-        _m.clear()
 
 
 #: ``_isolate_sel_default_dir`` lives in the ROOTDIR ``conftest.py`` too, and for a
@@ -1914,551 +1472,11 @@ def _clean_slack_thread_state():
 #: the directory that test resolved.
 
 
-class MockSlackClient(SlackClientOps):
-    """In-memory mock for testing."""
-
-    def __init__(self):
-        self.actions: list[tuple[str, dict]] = []
-        self._next_ts = 1000000
-        self._fetch_message_result: str | None = None
-        self._fetch_thread_replies_result: list[dict] = []
-
-    async def post_message(self, channel, text, thread_ts=None):
-        ts = f"{self._next_ts}.000000"
-        self._next_ts += 1
-        self.actions.append(
-            ("post", {"channel": channel, "text": text, "thread_ts": thread_ts, "ts": ts})
-        )
-        return ts
-
-    async def post_blocks(self, channel, blocks, text, thread_ts=None):
-        ts = f"{self._next_ts}.000000"
-        self._next_ts += 1
-        self.actions.append(
-            (
-                "blocks",
-                {
-                    "channel": channel,
-                    "blocks": blocks,
-                    "text": text,
-                    "thread_ts": thread_ts,
-                    "ts": ts,
-                },
-            )
-        )
-        return ts
-
-    async def update_message(self, channel, ts, text):
-        self.actions.append(("update", {"channel": channel, "ts": ts, "text": text}))
-
-    async def delete_message(self, channel, ts):
-        self.actions.append(("delete", {"channel": channel, "ts": ts}))
-
-    async def add_reaction(self, channel, ts, emoji, raise_on_error=False):
-        self.actions.append(("react", {"channel": channel, "ts": ts, "emoji": emoji}))
-
-    async def remove_reaction(self, channel, ts, emoji, raise_on_error=False):
-        self.actions.append(("unreact", {"channel": channel, "ts": ts, "emoji": emoji}))
-
-    async def open_dm(self, user_id):
-        self.actions.append(("open_dm", {"user_id": user_id}))
-        return f"D{user_id}"
-
-    async def post_ephemeral(self, channel, user_id, text, blocks=None, thread_ts=None):
-        self.actions.append(
-            (
-                "ephemeral",
-                {
-                    "channel": channel,
-                    "user_id": user_id,
-                    "text": text,
-                    "blocks": blocks,
-                    "thread_ts": thread_ts,
-                },
-            )
-        )
-
-    async def views_publish(self, user_id, view):
-        self.actions.append(("views_publish", {"user_id": user_id, "view": view}))
-
-    async def views_open(self, trigger_id, view):
-        self.actions.append(("views_open", {"trigger_id": trigger_id, "view": view}))
-
-    async def views_update(self, view_id, view):
-        self.actions.append(("views_update", {"view_id": view_id, "view": view}))
-
-    async def upload_file(self, channel, thread_ts, file, filename, title):
-        self.actions.append(
-            (
-                "upload_file",
-                {
-                    "channel": channel,
-                    "thread_ts": thread_ts,
-                    "file": file,
-                    "filename": filename,
-                    "title": title,
-                },
-            )
-        )
-
-    async def start_stream(self, channel, thread_ts, initial_text=None, team_id=None, user_id=None):
-        if not getattr(self, "_stream_enabled", False) or getattr(
-            self, "_start_stream_fails", False
-        ):
-            return None
-        ts = f"{self._next_ts}.000000"
-        self._next_ts += 1
-        self.actions.append(
-            (
-                "start_stream",
-                {
-                    "channel": channel,
-                    "thread_ts": thread_ts,
-                    "text": initial_text,
-                    "ts": ts,
-                },
-            )
-        )
-        return ts
-
-    async def append_stream(self, channel, ts, text):
-        self.actions.append(("append_stream", {"channel": channel, "ts": ts, "text": text}))
-        return True
-
-    async def append_task(self, channel, ts, task_id, title, status, details="", output=""):
-        self.actions.append(
-            (
-                "append_task",
-                {
-                    "channel": channel,
-                    "ts": ts,
-                    "task_id": task_id,
-                    "title": title,
-                    "status": status,
-                    "details": details,
-                },
-            )
-        )
-        return True
-
-    async def stop_stream(self, channel, ts, final_text=None):
-        self.actions.append(("stop_stream", {"channel": channel, "ts": ts, "text": final_text}))
-        return True
-
-    async def set_thread_title(self, channel, thread_ts, title):
-        self.actions.append(
-            ("set_thread_title", {"channel": channel, "thread_ts": thread_ts, "title": title})
-        )
-
-    async def set_thread_status(self, channel, thread_ts, status):
-        self.actions.append(
-            ("set_thread_status", {"channel": channel, "thread_ts": thread_ts, "status": status})
-        )
-
-    async def fetch_message(self, channel: str, ts: str) -> str | None:
-        self.actions.append(("fetch_message", {"channel": channel, "ts": ts}))
-        return self._fetch_message_result
-
-    async def fetch_thread_replies(
-        self, channel: str, thread_ts: str, limit: int = 200, warn_on_pagination: bool = True
-    ) -> list[dict]:
-        self.actions.append(
-            (
-                "fetch_thread_replies",
-                {
-                    "channel": channel,
-                    "thread_ts": thread_ts,
-                    "limit": limit,
-                    "warn_on_pagination": warn_on_pagination,
-                },
-            )
-        )
-        return self._fetch_thread_replies_result
-
-
-@pytest.fixture(autouse=True, scope="module")
-def _fake_computer_use_backend():
-    """Register the shipped FAKE computer-use backend for the whole suite.
-
-    Computer use reads another application's accessibility tree, captures its
-    window pixels, and synthesizes clicks/keystrokes into it. CI must never do
-    any of that, so this is one of the TWO mechanisms that keep the native path
-    unreachable in tests:
-
-    1. this process-wide registration, so ``get_shared_backend()`` always
-       returns ``FakeComputerUseBackend`` (``platform_id == "fake"``);
-    2. structural — the package has no module-scope ``CDLL``/``find_library``, so
-       importing it on a Linux runner loads nothing native.
-
-    Both are asserted: ``test_computer_use_backend.py::
-    test_ci_never_selects_a_native_backend`` pins (1) and
-    ``test_computer_use_unsupported.py`` pins (2).
-
-    MODULE-scoped, not function-scoped, deliberately: the registration is a
-    single module-global assignment plus a singleton drop, and paying that (plus
-    the ``kiro_crew.testing.fake_computer_use`` import) on all ~16k tests would
-    be pure overhead. Any test that swaps the backend itself is responsible for
-    restoring it (see that file's ``restore_registry`` fixture) — a
-    function-scoped fixture here would paper over such a leak instead of letting
-    it fail.
-    """
-    from kiro_crew.computer_use.backend import (
-        register_computer_use_backend,
-        reset_shared_backend,
-    )
-    from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
-
-    register_computer_use_backend(FakeComputerUseBackend)
-    reset_shared_backend()
-    yield
-    register_computer_use_backend(None)
-    reset_shared_backend()
-
-
 # ``_reset_platform_context`` (the per-test PlatformContext reset and the
 # ``KIROCREW_PROFILE=standalone`` pin) lives in the ROOTDIR conftest, not here:
 # the ~108 test modules under ``src/kiro_crew/apps/builtins/*/tests/`` never see
 # this file, and an inherited enterprise ``KIROCREW_PROFILE`` failed 150+ of them
 # closed on an operator's box while ``test/`` stayed green.
-
-
-@pytest.fixture
-def short_sock_dir(tmp_path):
-    """A temp dir short enough to hold an AF_UNIX socket path.
-
-    ``sockaddr_un.sun_path`` caps a unix-socket path at ~104 bytes on macOS (108
-    on Linux). pytest's ``tmp_path`` is derived from the platform temp root plus
-    the test name, and on macOS that root is ``/private/var/folders/<...>/T``,
-    which already blows the cap before a filename is appended — so binding under
-    ``tmp_path`` fails with ``OSError: AF_UNIX path too long`` on a developer
-    machine while passing in CI (Linux, short ``/tmp``).
-
-    Yields a short-rooted dir instead, cleaned up afterwards. Falls back to
-    ``tmp_path`` where no short root exists (notably Windows, where AF_UNIX tests
-    are skipped anyway), so this never hard-fails on an unusual platform.
-
-    The root comes from ``tmpdir_helpers.short_tmp_base()`` -- the ONE seam the suite
-    has for "short enough for ``sun_path``" -- and not from a literal ``/tmp`` spelled
-    here. A second spelling of the same platform rule is what let the two drift: this
-    fixture kept creating ``/tmp/kcsock-XXXX`` directories that no run owned, while the
-    helper was the place the run-owned short root could be introduced once.
-    """
-    import tempfile
-
-    from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
-
-    short_root = short_tmp_base()
-    if short_root is None or not os.path.isdir(short_root):
-        yield tmp_path
-        return
-    path = tempfile.mkdtemp(dir=short_root, prefix=SHORT_TMP_PREFIX + "unixsock-")
-    try:
-        yield pathlib.Path(path)
-    finally:
-        shutil.rmtree(path, ignore_errors=True)
-
-
-@pytest.fixture(autouse=True)
-def _no_release_feed_network(_floor_monkeypatch) -> None:
-    """Make the update check's network seam unreachable for the whole suite.
-
-    ``handlers.updates._do_update_check`` now has a second branch: any install
-    that is NOT a git checkout is compared against the release-channel feed on the
-    CDN. Two ordinary things reach it without a test asking to — ``/api/status``
-    fires ``_do_update_check`` as a background task once
-    ``_UPDATE_CHECK_INTERVAL`` has elapsed (and ``_last_update_check`` starts at
-    ``0.0``, so the first call always qualifies), and any direct call in a test
-    env with no ``KIROCREW_PROJECT_DIR`` takes the feed branch by definition.
-
-    Without this fixture the suite would make real HTTPS requests to
-    ``updates.crew.kiro.dev`` — slow, flaky, offline-hostile, and CI traffic
-    nobody asked for. Tests that WANT a feed response stub this same seam, which
-    overrides the fixture for that test.
-
-    The refusal is an ``AssertionError`` because that is the loudest signal
-    available, but note ``_do_update_check``'s outer ``except Exception`` net will
-    convert it into ``error="unknown"`` rather than failing the test — so this is
-    a NETWORK guard first and a diagnostic second. A test that means to exercise
-    the feed branch must stub the seam and assert on the result.
-    """
-
-    async def _refuse(url: str) -> tuple[int, bytes]:
-        raise AssertionError(
-            f"test reached the real release feed ({url}) — stub "
-            "kiro_crew.dashboard.handlers.updates._fetch_feed_bytes instead"
-        )
-
-    _floor_monkeypatch.setattr(
-        "kiro_crew.dashboard.handlers.updates._fetch_feed_bytes", _refuse, raising=True
-    )
-
-
-@pytest.fixture(autouse=True)
-def _no_carried_auto_update_effect(_floor_monkeypatch) -> None:
-    """Start every test with no derived ``auto_update_effect`` on the status frame.
-
-    The gateway's update loop records the effect it acts on, and a recorded one
-    arms the status path's background re-derivation (git probes, policy reads).
-    Left over from one test, it changes the status field the next test reads and
-    can start that derivation inside an unrelated test's event loop.
-    """
-    from kiro_crew.dashboard.handlers import updates
-
-    _floor_monkeypatch.setattr(updates, "_auto_effect", None)
-    _floor_monkeypatch.setattr(updates, "_auto_effect_task", None)
-    _floor_monkeypatch.setattr(updates, "_shape_effect", None)
-
-
-@pytest.fixture(autouse=True)
-def _no_live_kernel_memory_pressure(_floor_monkeypatch) -> None:
-    """Pin the macOS kernel memory-pressure level to "unknown" for the suite.
-
-    ``resource_status.probe`` reads it, and through the probe so do
-    ``prewarm_allowance``, the posture surfaces and the subagent gate's pressure
-    hold. On a macOS runner the live level is whatever the machine is under, so
-    without this pin a busy runner at WARN would hold spawns and zero the prewarm
-    allowance in tests that never asked about pressure. ``None`` is the value
-    every caller fails open on, so it is what a non-macOS host already reads.
-    A test about the level patches it in its own body, on top of this; the
-    reader's own tests capture the real function at import. Patched through the
-    floor's own ``MonkeyPatch`` so a test's ``monkeypatch.undo()`` cannot lift it.
-    """
-    _floor_monkeypatch.setattr(
-        "kiro_crew.platform_compat.memory_pressure_level", lambda: None, raising=True
-    )
-    # On a macOS runner that pinned None would otherwise make the probe log its
-    # once-per-process "level unreadable" WARNING into whichever test came first.
-    _floor_monkeypatch.setattr(
-        "kiro_crew.resource_status._pressure_unreadable_reported", True, raising=True
-    )
-
-
-@pytest.fixture(autouse=True)
-def _no_live_catalog_network(_floor_monkeypatch):
-    """Make the official app catalog's network seam unreachable for the suite.
-
-    ``official_catalog._open_catalog`` is THE seam every catalog fetch goes
-    through (its own docstring says tests must intercept there). Two paths
-    reach it without a test asking to: the install path's
-    ``inventory_for_install`` performs a fresh, deliberately UNCACHED HTTPS
-    fetch of ``official-registry.json`` on every call, and store
-    listings can trigger ``load_official_catalog``. Without this fixture,
-    any test that walks either path makes a real HTTPS request to the live
-    CDN — slow, offline-hostile, and nondeterministic: the test's verdict
-    then depends on the CI runner's network, and one transient failure also
-    poisons the module's on-disk failure memory for the rest of the worker.
-
-    Tests that want a catalog answer stub a higher seam
-    (``fetch_document``, ``fetch_inventory_entries``, or
-    ``inventory_for_install``), which keeps this fixture from ever being
-    reached. A test that genuinely needs the real opener — e.g. against a
-    loopback server it started itself — must opt in explicitly: request
-    this fixture by name and monkeypatch ``_open_catalog`` back to the
-    original it yields.
-
-    The refusal is an ``AssertionError`` — deliberately OUTSIDE the
-    exception family ``fetch_document`` degrades on — but note the install
-    path's fail-closed ``except Exception`` in
-    ``registry._resolve_registry_row`` will convert it into a catalog
-    refusal rather than failing the test with this message. Like
-    ``_no_release_feed_network`` above, this is a NETWORK guard first and a
-    diagnostic second.
-    """
-    from kiro_crew.apps import official_catalog
-
-    original = official_catalog._open_catalog
-
-    def _refuse(req: object) -> None:
-        url = getattr(req, "full_url", repr(req))
-        raise AssertionError(
-            f"test reached the live app catalog ({url}) — stub "
-            "kiro_crew.apps.official_catalog.fetch_document (or a higher "
-            "seam such as inventory_for_install) instead"
-        )
-
-    _floor_monkeypatch.setattr(official_catalog, "_open_catalog", _refuse, raising=True)
-    yield original
-
-
-@pytest.fixture
-def named_cron_caller(monkeypatch):
-    """Give the calling test an identity the cron MCP server can resolve.
-
-    ``mcp_cron`` refuses a WRITE from a caller it cannot name (see
-    ``_unidentified_caller_refusal``): on a pooled backend an unidentified stub
-    shares the process with identified ones, so granting it authority over stored
-    rows would let it reach another session's jobs.
-
-    Tests about cron's FIELD handling -- schedules, channels, models, validation
-    -- have always assumed a caller the gateway vouches for; they simply never
-    said so. This
-    states the precondition. A test that is actually ABOUT the unidentified
-    caller must not use this fixture.
-
-    Yields the key it set, so a test that mocks ``CronService`` can stamp the same
-    owner onto its fake job instead of hardcoding this value.
-    """
-    key = "dashboard:conftest-slot"
-    monkeypatch.setenv("KIROCREW_SESSION_KEY", key)
-    return key
-
-
-#: Comfortably clear of the memory floor ``SubagentManager.spawn`` admits on at
-#: defaults (``agent.spawn_min_memory_gb``, 2 GB after a start of up to 1 GB,
-#: plus the starts still warming). A HEALTHY host, not an infinite one: the
-#: floor still compares against this figure, so a test asking for more than it
-#: is refused the way a real 8 GB host would refuse it.
-_HEALTHY_AVAILABLE_GB = 8.0
-
-
-@pytest.fixture
-def healthy_host_memory(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the host-memory reading ``SubagentManager.spawn`` consults.
-
-    ``spawn`` queues -- returning before it registers anything in ``_tasks`` --
-    whenever the machine looks short of memory: the absolute floor
-    (``check_memory_available`` against ``agent.spawn_min_memory_gb``). It reads
-    the host the suite happens to be running on, so without this the verdict is
-    the operator's machine rather than the test's own input.
-
-    The failure it produces is misleading, which is why it is worth a shared
-    fixture: a queued spawn IS a ``SubagentInfo``, so ``assert info is not None``
-    still passes and the test dies one line later on ``mgr._tasks[info.id]``
-    with a bare ``KeyError``. Measured on a CI runner with ~0.5 GB free.
-
-    Only the HOST reading is pinned: a caller that names its own ``path`` is
-    feeding the ``/proc/meminfo`` parser a fixture file rather than asking about
-    this machine, so it still runs the real function and a parser regression
-    still goes red. A test that is actually ABOUT the guard patches it in its
-    own body, which lands on top of this and reverts to it.
-
-    The pinned host has ``_HEALTHY_AVAILABLE_GB`` free and the floor is still
-    compared against it: ``(8.0 >= min_gb, 8.0)``, the real reader's answer on
-    such a host. Answering ``True`` whatever was asked would let a test pass on
-    a bar no 8 GB machine clears -- a wave whose reserve outgrew the host would
-    read as admitted here and as queued on the operator's.
-    """
-    import kiro_crew.subagent as subagent
-    from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB
-
-    real_check = subagent.check_memory_available
-
-    def _pinned_check(min_gb: float | None = None, path: str | None = None) -> tuple[bool, float]:
-        if path is None:
-            floor = DEFAULT_SPAWN_MIN_MEMORY_GB if min_gb is None else min_gb
-            return (_HEALTHY_AVAILABLE_GB >= floor, _HEALTHY_AVAILABLE_GB)
-        if min_gb is None:
-            return real_check(path=path)
-        return real_check(min_gb=min_gb, path=path)
-
-    monkeypatch.setattr(subagent, "check_memory_available", _pinned_check)
-
-
-@pytest.fixture
-def isolate_mcp_host_paths(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep ``apply_import``'s MCP sidecar lock off the real ``~/.kiro/settings``.
-
-    ``_write_mcp`` takes the dashboard handler's lock, whose paths the handler
-    binds from ``Path.home()`` when it is imported. The host floor rebinds them
-    only when that module is already loaded, so without this the first MCP write
-    in a worker reaches the operator's real files. A test that patches these names
-    itself still wins, because its own patch runs after this one.
-
-    Opt in per module with
-    ``pytestmark = pytest.mark.usefixtures("isolate_mcp_host_paths")``; the
-    onboarding-import test modules do.
-    """
-    import importlib
-
-    mcp_handlers = importlib.import_module("kiro_crew.dashboard.handlers.mcp")
-    global_mcp = tmp_path / "host-kiro-settings" / "mcp.json"
-    monkeypatch.setattr(mcp_handlers, "_GLOBAL_MCP_JSON", global_mcp)
-    monkeypatch.setattr(mcp_handlers, "_MCP_LOCK_PATH", global_mcp.with_suffix(".lock"))
-
-
-@pytest.fixture
-def ample_host_free_memory(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the free-memory reading behind the memory posture to a healthy host.
-
-    ``resource_status._read_available_gb`` is the live input of the posture
-    that ``admission_check`` and ``prewarm_allowance`` act on. While it reads
-    critical, the cron due-scan defers interval and one-shot firings and the
-    chat runner holds no eager pre-warm session. A test that fires a cron job
-    or an eager spawn then fails on a runner with 2 GB or less free, with no
-    hint that memory is involved: ``svc._claims[job_id]`` raises a bare
-    ``KeyError``, a wait times out, or ``get_or_create`` is awaited 0 times.
-    Seen on the v0.9.0-insider.1 release run (8 failures that pass on a host
-    with free memory).
-
-    The reading is pinned, not ``probe`` itself, because ``prewarm_allowance``
-    reads it without going through ``probe``. Only this reading is pinned: a
-    test about the slice, cgroup or host readers below it must not opt in,
-    since this hides them. A test about the posture patches the reader in its
-    own body, on top of this.
-
-    Opt in per module with
-    ``pytestmark = pytest.mark.usefixtures("ample_host_free_memory")``.
-    """
-    import kiro_crew.resource_status as resource_status
-
-    monkeypatch.setattr(resource_status, "_read_available_gb", lambda: _HEALTHY_AVAILABLE_GB)
-
-
-@pytest.fixture
-def ample_host_resources(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin ``resource_status.probe`` to AMPLE so no turn gains a ``[RESOURCES]`` line.
-
-    ``ContextBuilder.build_message`` prepends a ``[RESOURCES]`` advisory whenever
-    the host's own memory reading is tight or critical. Every test that asserts on
-    the SHAPE of a built turn -- that it opens with the user's text, with a hook
-    prefix, or with nothing at all -- therefore has the runner's free memory as a
-    hidden input, and fails with the advisory glued to the front of the string it
-    compared.
-
-    Not a platform gap: a macos-15 runner under a 3-way xdist split is simply the
-    first host observed under the threshold, and a loaded Linux runner reaches the
-    same state. The probe is imported INSIDE ``build_message``, so patching it on
-    its own module is what that call resolves.
-
-    A test that is actually ABOUT the advisory patches the probe in its own body,
-    which lands on top of this and reverts to it.
-    """
-    import kiro_crew.resource_status as resource_status
-
-    def _ample(cfg: object | None = None) -> "resource_status.ResourceStatus":
-        return resource_status.ResourceStatus(
-            available_gb=_HEALTHY_AVAILABLE_GB,
-            cpu_count=4,
-            load_per_cpu=0.1,
-            posture=resource_status.POSTURE_AMPLE,
-            pressure_gb=4.0,
-            critical_gb=2.0,
-        )
-
-    monkeypatch.setattr(resource_status, "probe", _ample)
-
-
-@pytest.fixture(autouse=True)
-def _reset_create_rate_limit_buckets():
-    """Clear the session/folder creation rate limiter between tests.
-
-    ``kiro_crew.dashboard.create_rate_limit`` keeps its per-(verb, caller)
-    buckets in MODULE-LEVEL state (deliberately: the production guard needs no
-    durable state), so every session-creating test in a pytest process
-    accumulates timestamps under shared caller keys. A shard whose test
-    composition performs more than the per-window budget of creates within one
-    wall-clock window then refuses a legitimate test create with
-    ``create_rate_limited`` — a pass/fail outcome decided by shard composition
-    and runner speed, not the code under test. The limiter's own direct tests build their scenarios on
-    top of a clean slate, so clearing between tests changes nothing for them.
-    """
-    from kiro_crew.dashboard import create_rate_limit
-
-    with create_rate_limit._lock:
-        create_rate_limit._buckets.clear()
-    yield
-    with create_rate_limit._lock:
-        create_rate_limit._buckets.clear()
 
 
 #: Test modules that own direct coverage of ``mcp_core``'s HTTP plumbing itself.
@@ -2471,11 +1489,13 @@ def _reset_create_rate_limit_buckets():
 #: deterministic local failure instead of dialling the operator's gateway.
 _REAL_MCP_POST_MODULES = frozenset(
     {
+        "test_artifact_comment_mcp_identity",
         "test_ephemeral_sessions",
         "test_ephemeral_sessions_recognition",
         "test_mcp_api_base_resolution",
         "test_mcp_core",
         "test_mcp_core_coverage",
+        "test_mcp_deploy_artifact_refusals",
         "test_mcp_internal_caller",
         "test_session_token_header_parity",
     }
@@ -2503,9 +1523,10 @@ class _InertGatewayPosts(list):
 def _exported_gateway_ports() -> frozenset[int]:
     """Client ports the shell that started pytest exports, read once at import.
 
-    ``KIROCREW_PORT`` is the first step of the client's port resolution and the
-    floor does not clear it, so a developer who exports it to reach their own
-    gateway sends every unconfigured test there. ``KIROCREW_BOUND_PORT`` names the
+    ``KIROCREW_PORT`` is the first step of the client's port resolution. The floor
+    clears it for each test, but a session or module fixture runs outside that, so a
+    developer who exports it to reach their own gateway can still send a test there.
+    ``KIROCREW_BOUND_PORT`` names the
     gateway that spawned the run when an agent session runs the suite. Read here,
     before any test edits the environment, so a test that sets either variable to
     its own server's port is not mistaken for the shell's choice.
@@ -2639,6 +1660,8 @@ def gateway_posts(request, _floor_monkeypatch):
     have failed (and ``_emit_directive`` would have silently swallowed it). The
     stub returns ``{}``: falsy for ``.get("ok")`` readers and free of
     ``"error"``, it invents no success shape the real ``_post`` never promised.
+    The one exception is ``/api/sessions/history-access``, which answers the
+    ``{"ok": true}`` the gateway gives every unmarked session.
 
     Opting back in stays explicit and layered: a test's own
     ``monkeypatch.setattr(mcp_core, "_post", ...)`` simply replaces this stub
@@ -2683,7 +1706,9 @@ def gateway_posts(request, _floor_monkeypatch):
 
     def _capture(path: str, body: dict | None = None, **kwargs) -> dict:
         posted.append((path, json.loads(json.dumps(body)) if body is not None else None))
-        return {}
+        # The conversation tools read a transcript only on the gateway's own
+        # ``{"ok": true}`` for an unmarked session (dashboard/shared_turn.py).
+        return {"ok": True} if path == "/api/sessions/history-access" else {}
 
     _floor_monkeypatch.setattr(mcp_core, "_post", _capture)
     _floor_monkeypatch.setattr(
@@ -2699,7 +1724,7 @@ def gateway_posts(request, _floor_monkeypatch):
     yield posted
 
 
-@pytest.fixture(autouse=True)
+@per_test_guard
 def _no_leaked_interleave_hook():
     """Fail a test that INHERITED a set ``chat_handlers._test_interleave``.
 
@@ -2731,3 +1756,129 @@ def _no_leaked_interleave_hook():
             "earlier test leaked it (this test is the victim, not the cause). "
             "Set it with monkeypatch.setattr so it reverts even on failure."
         )
+
+
+#: Markers Kiro Crew sets on the processes it spawns for an agent or a cron job's
+#: script. ``cloud.aws._in_agent_session`` reads the session key, runtime agent and
+#: host pid to refuse cloud mutations, and the MCP identity checks read the session
+#: token as an identity channel the gateway wired. A suite run from such a process
+#: inherits them, so the cloud guard would read every "human terminal" test as an
+#: agent and the identity checks would find a channel in every "no channel" test.
+#: CI never has them; hiding them here makes a local agent-run suite see what CI sees.
+_INHERITED_AGENT_MARKERS = (
+    "KIROCREW_SESSION_KEY",
+    "KIROCREW_RUNTIME_AGENT",
+    "KIROCREW_HOST_PID",
+    "KIROCREW_STUB_SESSION_TOKEN",
+)
+
+# Also cleared once for the whole run: a module- or session-scoped fixture is set up
+# before the per-test guard below, and a child interpreter it starts runs the import-time
+# read of the session token in ``kiro_crew/__init__``.
+for _marker in _INHERITED_AGENT_MARKERS:
+    os.environ.pop(_marker, None)
+
+
+@per_test_guard
+def _cloud_guard_ignores_the_runners_agent_markers(_floor_monkeypatch):
+    """Hide the runner's own agent markers and confinement from the cloud guard.
+
+    The env markers go through the floor's stack, so a test's own ``setenv`` of
+    one still wins and a mid-test ``monkeypatch.undo()`` does not bring the
+    runner's value back. The confinement half (the remembered sandbox marker,
+    the agents cgroup) is pinned off only for ``cloud.aws`` and only once that
+    module is loaded, so the probes themselves keep their real behaviour
+    everywhere else. A test of the guard re-pins ``aws._agent_confinement``.
+    """
+    for name in _INHERITED_AGENT_MARKERS:
+        _floor_monkeypatch.delenv(name, raising=False)
+    aws_mod = sys.modules.get("kiro_crew.cloud.aws")
+    if aws_mod is not None and hasattr(aws_mod, "_agent_confinement"):
+        _floor_monkeypatch.setattr(aws_mod, "_agent_confinement", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def release_engine_installs(_floor_monkeypatch):
+    """Record the KAS engine step of every release apply instead of running it.
+
+    ``release_apply.apply_release`` ends each update with the new release's own
+    ``kirocrew kas install --if-in-use``, a child that downloads a few hundred MB
+    from the release bucket whenever the install uses KAS -- and a stock test home
+    does, since KAS is the default backend. Every update-path test that stubs only
+    the package install would otherwise spawn that download. Stubbing it here makes
+    the engine step opt-in for the whole suite: the recorder returns as a successful
+    install does, and a test can request this fixture by name to assert on the
+    ``(interpreter, trusted_env)`` pairs. A test of the step itself patches
+    ``release_apply._install_engine`` again, or holds the real function it imported
+    at collection time.
+    """
+    from kiro_crew.platform import release_apply
+
+    calls: list[tuple[pathlib.Path, bool]] = []
+
+    def _record(python: pathlib.Path, ctx) -> None:
+        calls.append((pathlib.Path(python), bool(ctx.trusted_env)))
+
+    _floor_monkeypatch.setattr(release_apply, "_install_engine", _record)
+    yield calls
+
+
+@per_test_guard
+def _drain_dashboard_verify_slot() -> None:
+    """A verify thread that outlived its route's reply window still owns its browser
+    profile; the test that started it waits for it so the profile is removed within
+    the test's own scope.
+
+    ``dashboard_verify._SLOT`` is the authoritative drain signal: ``shutil.rmtree``
+    runs inside ``_drive``'s ``finally`` block before ``_SLOT.release()`` is called
+    in ``_run_in_slot``, so ``_SLOT.locked() == False`` means the profile is already
+    gone. This fixture covers every file that exercises the dashboard save, snapshot
+    or verify paths, including ``test_dashboard_save_tool*.py``,
+    ``test_dashboard_snapshot.py``, ``test_dashboard_verify.py``,
+    ``test_agent_panel_routes_dashboard.py``, ``test_agent_panel_routes_page.py``,
+    ``test_dashboard_preview_keep.py``, ``test_dashboard_gallery_approvals.py``,
+    ``test_session_dashboard.py`` and ``test_change_cards_settings.py``.
+
+    The import is deferred so the ~34 k tests that never touch the dashboard
+    browser runner pay no import cost: ``sys.modules`` lookup at teardown is
+    effectively free. ``wait_until`` is bound before the ``yield``, since an import
+    at teardown would run while the test's own ``sys.modules`` patches still hold.
+    """
+    from kiro_crew.testing.wait import wait_until
+
+    yield
+    dv = sys.modules.get("kiro_crew.dashboard_verify")
+    if dv is None or not dv._SLOT.locked():
+        return
+    wait_until(
+        lambda: not dv._SLOT.locked(),
+        timeout=dv.RUN_TIMEOUT_SECONDS + 5.0,
+        describe=lambda: "dashboard verify slot still locked after test ended",
+    )
+
+
+@pytest.fixture
+def held_flag(monkeypatch):
+    """Restore the rebuild's held-spec memo after the test changes it."""
+    import kiro_crew.agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "_conductor_spec_held", False)
+    monkeypatch.setattr(agent_mod, "_main_spec_unreadable", False)
+    monkeypatch.setattr(agent_mod, "_main_spec_episode_revision", 0)
+    monkeypatch.setattr(agent_mod, "_main_spec_skip_generation", None)
+    monkeypatch.setattr(agent_mod, "_main_spec_held_pass_at", None)
+    return agent_mod
+
+
+@pytest.fixture
+def no_ambient_kiro_api_key(monkeypatch):
+    """Run the credit-pill refresh as an install with no ``KIRO_API_KEY``.
+
+    With the key set the refresh publishes the ``api_key`` marker and reads no balance
+    (sessions bill the key, not kiro-cli's login), so a test of the reading itself must
+    not inherit an operator's key from the shell that launched pytest.
+    """
+    monkeypatch.delenv("KIRO_API_KEY", raising=False)
+
+
+seal_guards(globals())

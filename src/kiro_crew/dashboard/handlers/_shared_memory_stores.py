@@ -15,7 +15,10 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.dashboard.handlers._shared_access import require_owner_dashboard_request
+from kiro_crew.dashboard.handlers._shared_access import (
+    require_owner_dashboard_request,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers._shared_member_scope import (
     member_request_scope,
     require_private_memory_session,
@@ -49,6 +52,11 @@ def _session_memory_store(state: DashboardState, session_key: str) -> str:
     from kiro_crew.context import store_of_session
 
     return store_of_session(state.conversation_log, session_key)
+
+
+def lesson_store_owner_only(store: str) -> bool:
+    """Whether browser reads of *store* require the dashboard owner."""
+    return bool(store)
 
 
 async def resolve_lesson_memory_store(
@@ -91,7 +99,7 @@ async def resolve_lesson_memory_store(
             },
             status=503,
         )
-    if store and request.get("internal_auth") is not True:
+    if lesson_store_owner_only(store) and request.get("internal_auth") is not True:
         denial = await require_owner_dashboard_request(request, operation)
         if denial is not None:
             return "", denial
@@ -135,9 +143,12 @@ async def resolve_requested_memory_store(
 ) -> tuple[str, web.Response | None]:
     """Route internal tools through their captured execution; owners may select a store.
 
-    Browser requests without a store retain the Global default. An explicit
-    store parameter always requires the ordinary owner permission, including
-    when it names Global. Unknown selections never fall back to another store.
+    Browser requests without a store retain the Global default, for the owner
+    and an admitted teammate only: the Global store is the owner's, so any other
+    dashboard session is refused. An app caller keeps the controls that already
+    govern it. An explicit store parameter always requires the ordinary owner
+    permission, including when it names Global. Unknown selections never fall
+    back to another store.
     """
     from kiro_crew.memory_stores import (
         DEFAULT_MEMORY_STORE,
@@ -158,6 +169,10 @@ async def resolve_requested_memory_store(
                     status=409,
                 )
             store = scope.store or ""
+        else:
+            denied = await require_owner_for_dashboard_caller(request, operation)
+            if denied is not None:
+                return "", denied
         refusal = (
             memory_startup_refusal(store, allow_failed=allow_failed) if require_ready else None
         )
@@ -168,7 +183,7 @@ async def resolve_requested_memory_store(
         return "", denial
 
     requested = request.query[MEMORY_STORE_PARAM].strip() or DEFAULT_MEMORY_STORE
-    if requested not in declared_store_names():
+    if requested not in await asyncio.to_thread(declared_store_names):
         return "", web.json_response(
             {
                 "error": f"no memory store named {requested!r} is declared",
@@ -349,7 +364,7 @@ async def _admin_store(
         raw = body[MEMORY_STORE_PARAM]
         # ``""`` is never a declared name, so a non-string lands on the 404 below.
         requested = (raw.strip() or DEFAULT_MEMORY_STORE) if isinstance(raw, str) else ""
-        if requested not in declared_store_names():
+        if requested not in await asyncio.to_thread(declared_store_names):
             return "", web.json_response(
                 {
                     "error": f"no memory store named {requested!r} is declared",

@@ -28,6 +28,7 @@ import os
 import sys
 
 import pytest
+from adopted_notes_helpers import adopted_notes_lift
 from sandbox_governance_mask_helpers import _no_host_ssh_probe  # noqa: F401
 from sandbox_governance_mask_helpers import _POSIX_ONLY
 from test_sandbox_launcher_program import RecordingLibc, launch, refusal
@@ -81,6 +82,16 @@ def _crew_sensitive_paths() -> list[str]:
         for rel in security.sensitive_home_dirs()
         if rel.startswith(_CREW_PREFIXES)
     ]
+
+
+def _sealed(path: str, readonly: set[str]) -> bool:
+    """*path* is sealed read-only: named itself, or inside a read-only DIRECTORY bind.
+
+    The endorsed copies of the read+write leaves sit inside ``config-provenance``,
+    which every sandbox binds read-only as a directory, so no entry of their own is
+    needed for the shell to be unable to write them.
+    """
+    return path in readonly or any(path.startswith(entry + os.sep) for entry in readonly)
 
 
 def _expected_exceptions() -> set[str]:
@@ -179,24 +190,35 @@ class TestKeystonesAreSealedInEveryMode:
         "computer_use.json",
         "oauth_endpoints.json",
         "aws_service_consent.json",
+        # The owner's Shared Crew switch: a writable record would let an agent open
+        # the Crew to other people on its next start.
+        "shared_crew_preview.json",
         # Recorded consent to send conversation state to the external decision
         # provider. Same class: the seal is what makes "the owner consents to
         # the egress, never the agent" true.
         "decisions_consent.json",
-        # Recorded consent to deliver a scanner-flagged file. Sealing it
-        # is the load-bearing half of the whole design: the deny-list tiers can
-        # be evaded by runtime path construction, so only a kernel write denial
-        # makes "the owner consents, never the agent" true rather than merely
-        # intended.
-        "file_delivery_consent.json",
-        # Gateway-executed browser launcher. Agent shells must read and run it,
-        # but a write would choose the binary the unsandboxed gateway executes.
-        "playwright-cli",
+        # The steering files each chat switched off: a writable record would let
+        # an agent switch off, for its own chat, a rule the operator wrote.
+        "chat_steering_off.json",
+        # The owner's acknowledgement of the YOLO confirmation: a writable record
+        # would let an agent pre-satisfy the confirmation the owner's YOLO pick shows.
+        "yolo_ack.json",
+        # The Browser Harness prefix the unsandboxed gateway executes: a write
+        # would choose the interpreter and the Chromium the gateway runs.
+        "browser-harness",
         # The app dev-mode authorization record: sealing it is what
         # makes the operator-attestation flag unforgeable from an agent shell
         # — a sandboxed process cannot mint a grant however the toggle was
         # spelled.
         "apps/.dev-grants.json",
+        # The host-exec grant directory: a marker here authorizes running a "pod"
+        # OUTSIDE the sandbox, so a writable (or renamable-around) grant would let an
+        # agent authorize its own break-out. Only the gateway writes it.
+        "host-exec-grants",
+        # The worktree leftover receipts: a receipt authorizes deleting the folder at
+        # a derived worktree path, so a writable one would let an agent have the
+        # gateway delete the user's own folder. Only the gateway writes it.
+        "worktree-leftovers",
         # The cloud launcher's config. Its `fargate.image` names the container a launch
         # runs and the task's execution role delivers the model credential into that
         # container, so a write here selects WHO RECEIVES the credential -- which is as
@@ -387,6 +409,9 @@ class TestSecretsAreMaskedInEveryMode:
         # Same model as ledger, two parties: the worker agent carries the full file
         # toolset, so an unmasked work-ledger lets it reach any conductor's records.
         "work-ledger",
+        # Each crewmate's rules, goals and DM binding: written by the gateway on a
+        # person's action and read by nothing in a sandbox.
+        "member-records",
         "backup",
         "browser-cookies.txt",
         "playwright-storage-state.json",
@@ -394,6 +419,8 @@ class TestSecretsAreMaskedInEveryMode:
         "ops_mission_control_secrets.json",
         "whatsapp",
         "apps/aws-control/data",
+        "transfer-staging",
+        # Kept beside it until no host still holds data under it.
         "aws-control-staging",
         "workspace/md-notebook/pat",
         "data.sqlite3",
@@ -468,7 +495,7 @@ class TestTheReconciliationIsComplete:
         unaccounted = [
             path
             for path in _crew_sensitive_paths()
-            if path not in hidden and path not in readonly and path not in exceptions
+            if path not in hidden and not _sealed(path, readonly) and path not in exceptions
         ]
         assert not unaccounted, (
             "crew-home paths the tool gate fences but the OS sandbox does not, and that "
@@ -486,7 +513,9 @@ class TestTheReconciliationIsComplete:
         """
         hidden, readonly, _files = _launcher_sets(mode)
         unrestricted = {
-            path for path in _crew_sensitive_paths() if path not in hidden and path not in readonly
+            path
+            for path in _crew_sensitive_paths()
+            if path not in hidden and not _sealed(path, readonly)
         }
         declared = _expected_exceptions()
 
@@ -563,16 +592,21 @@ class TestTheReconciliationIsComplete:
             sandbox._CREW_CHILD_WITHHELD_LEAVES
         )
 
-    def test_the_gateway_launcher_is_a_top_level_readonly_leaf(self) -> None:
+    def test_the_browser_engine_is_a_top_level_readonly_leaf(self) -> None:
         """A nested leaf can be bypassed by renaming its writable parent.
 
         The Linux bind mount follows the moved parent, leaving the original path
         free for an agent-planted replacement. A top-level leaf has no extra
-        agent-writable ancestor inside the data home.
+        agent-writable ancestor inside the data home. The retired browser CLI's
+        ``playwright-cli`` leaf is gone with the CLI: nothing the gateway executes
+        lives there any more, and the doctor only reports a leftover directory.
         """
-        assert "playwright-cli" in sandbox._CREW_READONLY_LEAVES
-        assert "playwright-cli" in sandbox._CREW_NOFOLLOW_READONLY_DIR_LEAVES
-        assert "tools/playwright-cli" not in sandbox._CREW_READONLY_LEAVES
+        assert "browser-harness" in sandbox._CREW_READONLY_LEAVES
+        assert "browser-harness" in sandbox._CREW_NOFOLLOW_READONLY_DIR_LEAVES
+        assert "tools/browser-harness" not in sandbox._CREW_READONLY_LEAVES
+        assert "playwright-cli" not in sandbox._CREW_READONLY_LEAVES
+        assert "playwright-cli" not in sandbox._CREW_NOFOLLOW_READONLY_DIR_LEAVES
+        assert "playwright-cli" not in sandbox._CREW_CHILD_READABLE_LEAVES
 
     @pytest.mark.parametrize("mode", _MODES)
     def test_every_mode_carries_the_derived_set(self, mode: str) -> None:
@@ -716,25 +750,30 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
             assert ".local/share/amazon-q" not in listing
 
 
+def _notes_backend_targets(mode: str = "standard") -> tuple[str, ...]:
+    """What the adopted Notes backend's spawn gets back: its installed manifest's declaration."""
+    return adopted_notes_lift(mode)
+
+
 class TestAppBackendOwnedLeaves:
     """An app's OWN backend gets its state leaves back; nothing else changes.
 
-    The md-notebook leaves are masked to fence agent subprocesses, but the Notes
-    backend is itself a sandboxed spawn and is those files' only legitimate
-    reader/writer. Masking it from itself made every attach/clone fail on the
-    registry's final atomic rename. The spawn passes the resolved leaf paths as
-    ``extra_visible_dirs``; these tests pin that the exemption lifts exactly those
-    targets, on both platform builders, and that a default build keeps the mask.
+    The Notes state is masked to fence agent subprocesses, but the Notes backend is
+    itself a sandboxed spawn and is those files' only legitimate reader/writer. Its
+    manifest declares the directory (``credentialMasks: ["state/"]``) and the spawn passes
+    what that declaration lifts as ``extra_visible_dirs``; these tests pin that it lifts
+    exactly that directory, on both platform builders, that a default build keeps the
+    mask, and that core hands the backend nothing of its own any more.
     """
 
-    LEAVES = (
-        "workspace/md-notebook/pat",
-        "workspace/md-notebook/vaults.json",
-        "workspace/md-notebook/settings.json",
-    )
+    #: The Notes backend owns one masked DIRECTORY, which holds all three state files.
+    LEAVES = ("apps/md-notebook/data/state",)
+
+    def test_core_hands_the_notes_backend_nothing_by_name(self) -> None:
+        assert sandbox.app_backend_visible_targets("md-notebook") == ()
 
     def test_the_helper_resolves_both_home_spellings(self) -> None:
-        targets = sandbox.app_backend_visible_targets("md-notebook")
+        targets = _notes_backend_targets()
 
         for prefix in _CREW_PREFIXES:
             for leaf in self.LEAVES:
@@ -749,17 +788,19 @@ class TestAppBackendOwnedLeaves:
         plan = sandbox._spawn_plan(
             sandbox_plan.BACKEND_NAMESPACE,
             "standard",
-            extra_visible_dirs=sandbox.app_backend_visible_targets("md-notebook"),
+            extra_visible_dirs=_notes_backend_targets(),
         )
         hidden = set(plan.sensitive_dirs)
 
         for prefix in _CREW_PREFIXES:
             for leaf in self.LEAVES:
                 assert _crew_path(prefix, leaf) not in hidden, f"{leaf} still masked"
+            # The previous state directory stays masked for the backend as well.
+            assert _crew_path(prefix, "md-notebook-staging") in hidden
 
     def test_macos_drops_every_rule_for_the_owned_leaves(self) -> None:
         profile = sandbox._build_seatbelt_profile(
-            "standard", extra_visible_dirs=sandbox.app_backend_visible_targets("md-notebook")
+            "standard", extra_visible_dirs=_notes_backend_targets()
         )
 
         for prefix in _CREW_PREFIXES:
@@ -798,6 +839,49 @@ class TestAppBackendOwnedLeaves:
         src = inspect.getsource(backend_mod._start_app_backend_body)
         assert "app_backend_visible_targets(app_name)" in src
         assert "is_builtin_app(app_root=execution_path, app_name=app_name)" in src
+
+
+class TestTheSealedAppRecordFolderStaysReadOnly:
+    """The folder ``ctx.sealed_record`` writes keeps its READONLY disposition.
+
+    The record lives in ``host-exec-grants``, which already carries the disposition (a
+    keystone above, pre-created and no-follow), so nothing about the seal changes for
+    it. Pinned here: the seam's folder IS that leaf, so a record moved to another folder
+    has to bring a seal with it, and the carve-outs an app backend's own spawn passes
+    (its declared leaves, under its data directory) do not lift the seal for that spawn.
+    """
+
+    LEAF = "host-exec-grants"
+    #: What an app backend's spawn hands ``wrap_argv`` for a leaf its manifest declares.
+    OWN = tuple(_crew_path(prefix, "apps/record-app/data/state") for prefix in _CREW_PREFIXES)
+
+    def test_the_record_folder_is_the_sealed_keystone(self) -> None:
+        from kiro_crew.apps import sealed_record_sdk
+
+        assert sealed_record_sdk.GRANTS_LEAF == self.LEAF
+        assert self.LEAF in TestKeystonesAreSealedInEveryMode.KEYSTONES
+        assert self.LEAF in sandbox._CREW_READONLY_LEAVES
+        assert self.LEAF in sandbox._CREW_PRECREATE_READONLY_DIR_LEAVES
+        assert self.LEAF in sandbox._CREW_NOFOLLOW_READONLY_DIR_LEAVES
+
+    @_POSIX_ONLY
+    @pytest.mark.parametrize("prefix", _CREW_PREFIXES)
+    def test_linux_keeps_it_read_only_for_an_app_backends_spawn(self, prefix: str) -> None:
+        plan = sandbox._spawn_plan(
+            sandbox_plan.BACKEND_NAMESPACE, "standard", extra_visible_dirs=self.OWN
+        )
+        target = _crew_path(prefix, self.LEAF)
+
+        assert target in set(plan.readonly), "the app backend could write its own record"
+        assert target not in set(plan.sensitive_dirs)
+
+    @pytest.mark.parametrize("prefix", _CREW_PREFIXES)
+    def test_macos_keeps_denying_writes_for_an_app_backends_spawn(self, prefix: str) -> None:
+        profile = sandbox._build_seatbelt_profile("standard", extra_visible_dirs=self.OWN)
+        target = _crew_path(prefix, self.LEAF)
+
+        assert f'(deny file-write* (subpath "{target}"))' in profile
+        assert f'(deny file-link (subpath "{target}"))' in profile
 
 
 class TestForeignMaskShadowGuard:
@@ -845,10 +929,10 @@ class TestForeignMaskShadowGuard:
         spawn and is dropped from a strict one."""
         monkeypatch.setattr(sandbox.Path, "home", staticmethod(lambda: tmp_path))
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / ".aws" / "relocated-crew"))
-        reloc = str(tmp_path / ".aws" / "relocated-crew" / "workspace" / "md-notebook" / "pat")
+        reloc = str(tmp_path / ".aws" / "relocated-crew" / "apps/md-notebook/data/state")
 
-        assert reloc in sandbox.app_backend_visible_targets("md-notebook")
-        assert reloc not in sandbox.app_backend_visible_targets("md-notebook", mode="strict")
+        assert reloc in _notes_backend_targets()
+        assert reloc not in _notes_backend_targets(mode="strict")
 
     def test_a_governance_floor_clamps_the_check_up(self, monkeypatch) -> None:
         """A ``sandbox.min_level`` floor raises the tier the masks are built for,
@@ -1026,8 +1110,8 @@ class TestForeignMaskShadowGuard:
     def test_every_crew_home_carveout_producer_asks_the_guard(self) -> None:
         """The guard's worth is the SET of producers that call it.
 
-        Four crew-home carve-out producers exist, and each asks the guard before
-        handing a spelling to a spawn. A fifth that forgets is the defect this
+        Five crew-home carve-out producers exist, and each asks the guard before
+        handing a spelling to a spawn. A sixth that forgets is the defect this
         test catches. Structural, like the two sibling tests in this class, so
         deleting a call reds here instead of silently unmasking a tree.
 
@@ -1043,6 +1127,7 @@ class TestForeignMaskShadowGuard:
 
         for name, obj in (
             ("app_backend_visible_targets", sandbox.app_backend_visible_targets),
+            ("app_declared_mask_targets", sandbox.app_declared_mask_targets),
             ("policy-cache spawn", backend_mod._start_app_backend_body),
             ("aws-control preview staging", storage_mod.get_object_head_bytes),
             ("pod Azure provider CLI spawn", provider_cli_mod.run_provider_cli),
@@ -1078,20 +1163,19 @@ class TestForeignMaskShadowGuard:
         # Positive first, so the absence loop below cannot pass vacuously: the
         # relocated spelling really is minted by the resolver and really does
         # trip the guard.
-        shadowed_leaf = str(
-            tmp_path / ".gnupg" / "relocated-crew" / "workspace" / "md-notebook" / "pat"
-        )
-        assert shadowed_leaf in sandbox._relocated_crew_targets(("workspace/md-notebook/pat",))
+        leaf = "apps/md-notebook/data/state"
+        shadowed_leaf = str(tmp_path / ".gnupg" / "relocated-crew" / leaf)
+        assert shadowed_leaf in sandbox._relocated_crew_targets((leaf,))
         assert sandbox.carveout_shadowed_by_foreign_mask(shadowed_leaf)
 
-        targets = sandbox.app_backend_visible_targets("md-notebook")
+        targets = _notes_backend_targets()
 
         shadowed_root = str(tmp_path / ".gnupg") + os.sep
         assert targets, "the default home spellings must survive the refusal"
         for target in targets:
             assert not target.startswith(shadowed_root), f"{target} would unmask ~/.gnupg"
         # The refusal is per-spelling: the default-home entries are still carved.
-        assert os.path.join(str(tmp_path), ".kiro/crew/workspace/md-notebook/pat") in targets
+        assert os.path.join(str(tmp_path), f".kiro/crew/{leaf}") in targets
 
     def test_the_cache_site_guards_its_carveout(self) -> None:
         """`apps/backend.py` must thread the cache path through the shadow guard.
@@ -1251,8 +1335,11 @@ class TestAPodChildsRemappedHomeIsMasked:
         monkeypatch.delenv("KIROCREW_OS_HOME", raising=False)
         ordinary = self._masked(backend)
         monkeypatch.setenv("KIROCREW_POD", "1")
+        # A pod also masks the host data home's secrets; that rule has its own file
+        # (``test_sandbox_pod_host_secret_mask``), so it is set aside here.
+        host_secrets = set(sandbox._pod_host_crew_secret_targets())
 
-        assert self._masked(backend) == ordinary
+        assert [m for m in self._masked(backend) if m not in host_secrets] == ordinary
 
     @pytest.mark.parametrize("backend", _BACKENDS)
     def test_a_remap_target_equal_to_the_real_home_adds_no_duplicate(
@@ -1266,8 +1353,11 @@ class TestAPodChildsRemappedHomeIsMasked:
         monkeypatch.delenv("KIROCREW_POD", raising=False)
         ordinary = self._masked(backend)
         monkeypatch.setenv("KIROCREW_POD", "1")
+        # A pod also masks the host data home's secrets; that rule has its own file
+        # (``test_sandbox_pod_host_secret_mask``), so it is set aside here.
+        host_secrets = set(sandbox._pod_host_crew_secret_targets())
 
-        assert self._masked(backend) == ordinary
+        assert [m for m in self._masked(backend) if m not in host_secrets] == ordinary
 
     @pytest.mark.parametrize("backend", _BACKENDS)
     def test_both_mask_builders_mask_the_remapped_home(
@@ -1358,3 +1448,95 @@ class TestTheModelsSealRefusesAWritableCarveout:
         )
 
         assert (os.path.normpath(str(own)) in plan.writable) is approved
+
+
+class TestTheBotMoveLedgerIsSealedInEveryMode:
+    """The Bot-move ledger the gateway's approval gates read a moved Bot's held limits
+    from is read-only for every sandboxed child, its parent rename-guarded."""
+
+    @staticmethod
+    def _ledger() -> str:
+        from kiro_crew import mate_config_migration
+
+        return os.path.normpath(str(mate_config_migration._ledger_path()))
+
+    def test_the_resolver_names_the_ledger_the_gate_reads(self) -> None:
+        assert sandbox._resolved_mate_ledger_targets() == [self._ledger()]
+
+    @_POSIX_ONLY
+    def test_a_linked_kiro_home_seals_the_resolved_ledger_too(self, tmp_path, monkeypatch):
+        """Seatbelt matches the resolved path, so a write through a linked ``~/.kiro``
+        meets no rule naming only the lexical spelling."""
+        from kiro_crew.config import paths
+
+        real = tmp_path / "real-kiro"
+        (real / "mates").mkdir(parents=True)
+        (real / "mates" / "migrated.json").write_text("{}\n", encoding="utf-8")
+        link = tmp_path / "kiro-link"
+        link.symlink_to(real, target_is_directory=True)
+        monkeypatch.setattr(paths, "_mate_agents_dir_override", lambda: link / "mates" / "agents")
+        lexical = str(link / "mates" / "migrated.json")
+        resolved = str(real / "mates" / "migrated.json")
+        assert self._ledger() == lexical
+
+        assert sandbox._resolved_mate_ledger_targets() == [lexical, resolved]
+        profile = sandbox._build_seatbelt_profile("strict")
+        assert f'(deny file-write* (literal "{resolved}"))' in profile
+
+    @_POSIX_ONLY
+    @pytest.mark.parametrize("mode", _MODES)
+    def test_linux_seals_the_ledger_read_only(self, mode: str) -> None:
+        hidden, readonly, files = _launcher_sets(mode)
+        ledger = self._ledger()
+
+        assert ledger in readonly, f"the ledger is writable through the {mode} sandbox"
+        assert ledger not in hidden and ledger not in files, "the ledger must stay readable"
+
+    @pytest.mark.parametrize("mode", _MODES)
+    def test_macos_denies_writes_to_the_ledger(self, mode: str) -> None:
+        profile = sandbox._build_seatbelt_profile(mode)
+        ledger = self._ledger()
+
+        assert f'(deny file-write* (literal "{ledger}"))' in profile
+        assert f'(deny file-write* (subpath "{ledger}"))' in profile
+        assert f'(deny file-read* (subpath "{ledger}"))' not in profile
+
+    @_POSIX_ONLY
+    @pytest.mark.parametrize(
+        "backend", (sandbox_plan.BACKEND_NAMESPACE, sandbox_plan.BACKEND_SEATBELT)
+    )
+    def test_the_ledger_parent_cannot_be_renamed(self, backend: str) -> None:
+        mates = os.path.dirname(self._ledger())
+        os.makedirs(mates, exist_ok=True)
+        host = sandbox._live_plan_host(
+            sandbox_plan.SandboxRequest(tier="standard", backend=backend)
+        )
+
+        assert mates in host.readonly_ancestor_guards
+
+    @_POSIX_ONLY
+    def test_an_absent_ledger_is_created_empty_so_the_seal_has_a_file(self) -> None:
+        """A bind needs a file, and the first Bot move can come after a sandbox started."""
+        from kiro_crew import mate_config_migration, mate_held_rules
+
+        ledger = self._ledger()
+        assert not os.path.lexists(ledger)
+
+        assert sandbox._materialize_mate_ledger() == [ledger]
+        with open(ledger, "rb") as fh:
+            assert fh.read() == b"{}\n"
+        assert os.stat(ledger).st_mode & 0o777 == 0o600
+        assert mate_config_migration._read_ledger() == {}
+        assert mate_held_rules._held_entries() == {}
+        assert mate_config_migration.moved_from_agents() == frozenset()
+        spec = {"allowedTools": ["shell"]}
+        assert mate_held_rules.strip_held_approvals(spec, "m-1", "ada") == {
+            "allowedTools": ["shell"]
+        }
+
+        recorded = b'{\n  "migrated": ["ada"]\n}\n'
+        with open(ledger, "wb") as fh:
+            fh.write(recorded)
+        assert sandbox._materialize_mate_ledger() == []
+        with open(ledger, "rb") as fh:
+            assert fh.read() == recorded

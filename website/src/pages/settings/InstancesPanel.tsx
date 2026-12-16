@@ -12,7 +12,7 @@
  * tab strip can obtain the iframe token independently without sharing in-memory
  * state with this panel.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Server,
@@ -30,12 +30,16 @@ import { api, ApiError, type InstanceView, type InstanceTunnelStatus } from '../
 import { isInstancesDisabledError } from '../../utils/instancesDisabled'
 import { WARM_SET_CAP_AUTO_CEILING, usesSsmTransport } from '../../utils/remoteCrew'
 import { Card, Btn } from '../../components/ui'
-import { useAppDispatch, useAppSelector } from '../../store'
+import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
+import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
+import { useConnected } from '../../hooks/useConnected'
+import { offlineProps } from '../../utils/offline'
 import { removeWarm, setCrewAddForm } from '../../store/instancesSlice'
 
 import { i18nT } from '../../i18n/t'
 import { fmtDuration, fmtUnit } from '../../i18n/format'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
+import { clearConnectBackoff } from '../../lib/connectBackoff'
 import { Trans } from 'react-i18next'
 
 import { SettingRef } from '../../components/settingRef/SettingRef'
@@ -43,7 +47,9 @@ import {
   InstanceFormFields,
   useInstanceFormState,
   isBlankInstanceForm,
+  instanceFormFromLink,
   EMPTY_INSTANCE_FORM,
+  newInstanceForm,
 } from './InstanceFormFields'
 const STATE_DOT: Record<InstanceTunnelStatus['state'], string> = {
   connected: 'bg-ok',
@@ -75,18 +81,36 @@ export function humanizeSecs(secs: number): string {
   return fmtUnit(secs, 'second', { maximumFractionDigits: 0 })
 }
 
-export function StatusBadge({ status }: { status: InstanceTunnelStatus }) {
-  const dot = STATE_DOT[status.state] ?? 'bg-muted'
+/** `pending` names a teardown in flight (Deleting…, Stopping…): it replaces the
+ *  tunnel's state, which reads Connected until the machine is gone. */
+export function StatusBadge({ status, pending }: { status: InstanceTunnelStatus; pending?: string }) {
+  const dot = pending ? 'bg-warn' : STATE_DOT[status.state] ?? 'bg-muted'
   return (
     <span className="inline-flex items-center gap-1.5 text-[13px] text-muted">
       <span className={`inline-block w-2 h-2 rounded-full ${dot}`} aria-hidden />
-      <span>{i18nT(STATE_LABEL_KEY[status.state])}</span>
+      <span>{pending ?? i18nT(STATE_LABEL_KEY[status.state])}</span>
       {/* The tunnel's own error from the backend. `askAgent` is safe: the crew
           record is already persisted, and every draft either host holds (the
           add form here, the add/edit forms in RemoteCrewPanel) lives in the
-          store, so the hand-off's navigation loses nothing. Props are unchanged
-          on purpose — RemoteCrewPanel renders this badge on its rows too. */}
+          store, so the hand-off's navigation loses nothing. */}
       <ErrorNotice variant="inline" className="max-w-[240px]" message={status.error} askAgent />
+    </span>
+  )
+}
+
+/** The "enabled, but not active yet" banner text, shared by this panel and
+ *  Remote Crew. One catalog sentence with the command as a tag, so it says
+ *  where to run the restart (a terminal on the gateway's computer) and what
+ *  works afterwards, in every word order. */
+export function RestartToActivateText() {
+  return (
+    <span>
+      <Trans
+        i18nKey="pages.settings.instancesPanel.restart_to_activate"
+        components={{
+          restartCmd: <code className="text-text">{i18nT('pages.settings.instancesPanel.kirocrew_restart')}</code>,
+        }}
+      />
     </span>
   )
 }
@@ -96,8 +120,24 @@ export function AddInstanceForm({ onAdded }: { onAdded: () => void }) {
   // per mount: a later read would fight the live form state.
   const dispatch = useAppDispatch()
   const stored = useAppSelector(s => s.instances.crewForms?.add ?? null)
-  const [restored] = useState(() => stored)
-  const form = useInstanceFormState(EMPTY_INSTANCE_FORM, restored)
+  // A `kirocrew://remote-crew/add` link the values started from
+  // (`prefillCrewAddForm`). Read live, so the line naming it goes once a
+  // successful add or a cleared form drops it.
+  const link = useAppSelector(s => s.instances.crewForms?.addLink ?? null)
+  const [restored] = useState(() => stored ?? (link ? instanceFormFromLink(link) : null))
+  const platform = useGatewayPlatform()
+  // A link names an SSH host, so a form that mounts with one is measured against the SSH form.
+  const [blank] = useState(() => (link ? EMPTY_INSTANCE_FORM : newInstanceForm(platform)))
+  const form = useInstanceFormState(blank, restored)
+  // The link opened this page for this form, which sits below the crew list, so
+  // it comes into view once: on the mount that takes the link's values.
+  const [openedByLink] = useState(() => stored === null && link !== null)
+  const appStore = useAppStore()
+  const [mountLinkSeq] = useState(() => appStore.getState().instances.crewForms?.addLinkSeq ?? 0)
+  const linkNoticeRef = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (openedByLink) linkNoticeRef.current?.scrollIntoView?.({ block: 'start' })
+  }, [openedByLink])
 
   // Hold the values on every change, not only when this card's own banner hands
   // off. The navigation unmounts the WHOLE panel, so the crew rows above carry
@@ -111,16 +151,22 @@ export function AddInstanceForm({ onAdded }: { onAdded: () => void }) {
   useEffect(() => {
     // Erasing the form erases the held values, or navigating away and back would
     // restore text the user deliberately cleared.
-    dispatch(setCrewAddForm(isBlankInstanceForm(form.values) ? null : { ...form.values }))
-  }, [form.values, dispatch])
+    dispatch(setCrewAddForm(isBlankInstanceForm(form.values, blank) ? null : { ...form.values }))
+  }, [form.values, blank, dispatch])
 
+  // Adding writes to the gateway, so it is refused while the dashboard is offline.
+  const online = useConnected()
   const addMutation = useMutation({
     mutationFn: () => api.addInstance(form.body()),
     onSuccess: () => {
       // The values described a crew that now exists; keeping them would pre-fill
-      // the next add with the one just created.
-      dispatch(setCrewAddForm(null))
-      form.reset(EMPTY_INSTANCE_FORM)
+      // the next add with the one just created. A newer add link that remounted
+      // the form while this request was in flight owns the draft now, so its
+      // values and the line naming the link stay.
+      if ((appStore.getState().instances.crewForms?.addLinkSeq ?? 0) === mountLinkSeq) {
+        dispatch(setCrewAddForm(null))
+        form.reset(blank)
+      }
       onAdded()
     },
   })
@@ -135,6 +181,12 @@ export function AddInstanceForm({ onAdded }: { onAdded: () => void }) {
       <div className="flex items-center gap-2 mb-3 text-text font-medium">
         <Plus className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.add_instance')}
       </div>
+      {link && (
+        <p ref={linkNoticeRef} className="mb-3 flex items-start gap-1.5 text-[12px] text-warn">
+          <AlertTriangle className="lucide-inline mt-0.5 shrink-0" aria-hidden />
+          <span>{i18nT('pages.settings.instancesPanel.filled_in_from_a_link')}</span>
+        </p>
+      )}
       <InstanceFormFields idPrefix="add-instance" form={form} />
       {/* `askAgent` is safe here BECAUSE the typed values live above the route: the
           hand-off navigates away and unmounts this form, and a first-time user has
@@ -146,7 +198,8 @@ export function AddInstanceForm({ onAdded }: { onAdded: () => void }) {
         askAgent
       />
       <div className="mt-3">
-        <Btn primary onClick={() => addMutation.mutate()} disabled={addMutation.isPending || !form.valid}>
+        <Btn primary onClick={() => addMutation.mutate()} disabled={addMutation.isPending || !form.valid || !online}
+          {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.instancesPanel.add_remote_crew'))}>
           {addMutation.isPending ? i18nT('pages.settings.instancesPanel.adding') : i18nT('pages.settings.instancesPanel.add_remote_crew')}
         </Btn>
       </div>
@@ -187,7 +240,7 @@ function InstanceRow({
           </span>{' '}
           {usesSsmTransport(inst) ? inst.ssm_target : inst.ssh_host}
           {usesSsmTransport(inst) && inst.aws_region ? ` (${inst.aws_region})` : ''}{' '}
-          {i18nT('pages.settings.instancesPanel.port_2')} {inst.remote_port} {i18nT('pages.settings.instancesPanel.ttl')} {inst.ttl}
+          {i18nT('pages.settings.instancesPanel.remote_port_ttl', { port: inst.remote_port, ttl: inst.ttl })}
           {typeof ttl === 'number' ? ' ' + i18nT('pages.settings.instancesPanel.token_left', { time: humanizeSecs(ttl) }) : ''}
         </div>
         <div className="mt-1"><StatusBadge status={inst.status} /></div>
@@ -262,7 +315,11 @@ export function InstancesPanel() {
 
   const connectMutation = useMutation({
     mutationFn: (id: string) => api.connectInstance(id),
-    onMutate: clearNotices,
+    onMutate: (id: string) => {
+      clearNotices()
+      // A person asked for this crew, so auto-connect's backoff starts over.
+      clearConnectBackoff(id)
+    },
     onSuccess: (st, id) => {
       if (st.state === 'connected') {
         const name = instances.find(i => i.id === id)?.name || id
@@ -347,10 +404,7 @@ export function InstancesPanel() {
         {restartPending && (
           <div role="status" className="flex items-start gap-2 px-3 py-2 mb-3 text-[13px] rounded-md bg-warn/10 text-warn-text border border-warn/30">
             <AlertTriangle size={14} className="lucide-inline mt-0.5 shrink-0" />
-            <span>
-              {i18nT('pages.settings.instancesPanel.disabled_in_config_restart_the_gateway')}<code className="text-text">{i18nT('pages.settings.instancesPanel.kirocrew_restart')}</code>){' '}
-              {i18nT('pages.settings.instancesPanel.to_fully_tear_down_any_tunnels_still_running_fro')}
-            </span>
+            <span><Trans i18nKey="pages.settings.instancesPanel.disabled_restart_to_tear_down_tunnels" components={{ cmd: <code className="text-text">{i18nT('pages.settings.instancesPanel.kirocrew_restart')}</code> }} /></span>
           </div>
         )}
         <Btn primary onClick={() => setEnabledMutation.mutate(true)} disabled={setEnabledMutation.isPending}>
@@ -379,7 +433,7 @@ export function InstancesPanel() {
           <span className={`inline-block w-2 h-2 rounded-full ${active ? 'bg-ok' : 'bg-warn'}`} aria-hidden />
           <span className="text-muted">
             {i18nT('pages.settings.instancesPanel.multi_instance_management_is')} <span className="text-text font-medium">{i18nT('pages.settings.instancesPanel.enabled')}</span>
-            {active ? '' : ' — not active until restart'}
+            {active ? '' : ` ${i18nT('pages.settings.instancesPanel.not_active_until_restart')}`}
           </span>
         </div>
         <Btn onClick={() => setEnabledMutation.mutate(false)} disabled={setEnabledMutation.isPending} aria-label={i18nT('pages.settings.instancesPanel.disable_multi_instance_management')}>
@@ -389,10 +443,7 @@ export function InstancesPanel() {
       {!active && (
         <div role="status" className="flex items-start gap-2 px-3 py-2 text-[13px] rounded-md bg-warn/10 text-warn-text border border-warn/30">
           <AlertTriangle size={14} className="lucide-inline mt-0.5 shrink-0" />
-          <span>
-            {i18nT('pages.settings.instancesPanel.enabled_but_not_active_yet_restart_the_gateway')}<code className="text-text">{i18nT('pages.settings.instancesPanel.kirocrew_restart')}</code>){' '}
-            {i18nT('pages.settings.instancesPanel.to_start_the_ssh_tunnel_manager_and_activate_ins')}
-          </span>
+          <RestartToActivateText />
         </div>
       )}
       {connectedNote && (
@@ -441,11 +492,13 @@ export function InstancesPanel() {
               mounted in this branch. Retry stays as a sibling — it covers a
               momentary drop, the hand-off covers everything else. */}
           <ErrorNotice message={error} askAgent />
-          <div className="mt-2">
-            <Btn onClick={() => reload()}>
-              <RefreshCw className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.retry')}
-            </Btn>
-          </div>
+          <HiddenWhileWaiting message={error}>
+            <div className="mt-2">
+              <Btn onClick={() => reload()}>
+                <RefreshCw className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.retry')}
+              </Btn>
+            </div>
+          </HiddenWhileWaiting>
         </Card>
       ) : (
         <>
@@ -473,8 +526,11 @@ export function InstancesPanel() {
                 ))}
               </div>
               <p className="mt-2 text-[12px] text-muted">
-                {i18nT('pages.settings.instancesPanel.up_to')} {warmCap} {i18nT('pages.settings.instancesPanel.instances_stay_warm_live_tunnel_at_once_the_rest')}{' '}
-                <SettingRef configKey="instances.warm_set_cap" />.
+                <Trans
+                  i18nKey="pages.settings.instancesPanel.warm_cap_tune_with"
+                  count={warmCap}
+                  components={{ setting: <SettingRef configKey="instances.warm_set_cap" /> }}
+                />
               </p>
             </Card>
           ) : (

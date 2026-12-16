@@ -2,12 +2,21 @@
  * Lazy boundary for the `@pierre/trees` workspace tree — keeps the trees
  * runtime out of the eager bundle, mirroring `./index` for `@pierre/diffs`.
  */
-import { Suspense, lazy } from 'react'
+import type { ComponentProps } from 'react'
+import { lazyRetry } from '../components/lazyRetry'
 import { i18nT } from '../i18n/t'
+import type { PierreWorkspaceTreeImpl as PierreWorkspaceTreeImplType } from './PierreWorkspaceTreeImpl'
 
-const TreeImpl = lazy(() =>
-  import('./PierreWorkspaceTreeImpl').then(m => ({ default: m.PierreWorkspaceTreeImpl })),
-)
+// A chunk that fails to load shows its notice where the tree would be, with Try
+// Again, while the rest of the Files tab or folder tab stays usable.
+// No hand-off: the chat composer and the open files beside the tree may hold
+// unsaved drafts.
+const TreeImpl = lazyRetry<ComponentProps<typeof PierreWorkspaceTreeImplType>>(() => import('./PierreWorkspaceTreeImpl').then(m => ({ default: m.PierreWorkspaceTreeImpl })), {
+  layout: 'block',
+  title: () => i18nT('pages.chat.activityViewer.workspace_load_failed'),
+  scope: 'workspace-tree',
+  askAgent: false,
+})
 
 /** Tree-shaped shimmer placeholder: [indent px, row width]. Varied depths and
  *  widths so the skeleton reads as a file tree, not a generic list. Shared by
@@ -42,12 +51,18 @@ export interface TreeReveal {
   nonce: number
 }
 
-export function PierreWorkspaceTree({ projectDir, onFileOpen, onAddToContext, searchQuery, mode, selectedPath, persistExpansion, onOpenFolder, reveal, onRevealed }: {
+export function PierreWorkspaceTree({ projectDir, onFileOpen, onAddToContext, onUploadRequest, onNewFileRequest, searchQuery, mode, selectedPath, persistExpansion, onOpenFolder, reveal, onRevealed, active }: {
   projectDir: string
   onFileOpen?: (absPath: string) => void
   /** Right-click "Add to context" on a row — forwards the ABSOLUTE path and
    *  whether it is a file or a directory to the host composer. */
   onAddToContext?: (absPath: string, kind: 'file' | 'dir') => void
+  /** Right-click "Upload files…" on a directory row — forwards the ABSOLUTE
+   *  directory path so the host can open the OS file picker for it. */
+  onUploadRequest?: (absDirPath: string) => void
+  /** Right-click "New file…" on a row — forwards the ABSOLUTE directory the
+   *  new file goes in (a directory row's own path, a file row's folder). */
+  onNewFileRequest?: (absDirPath: string) => void
   /** Forwarded into the tree's search session (null clears it). */
   searchQuery?: string | null
   /** 'all' (default) = full workspace; 'changed' = only working-tree changes. */
@@ -64,6 +79,9 @@ export function PierreWorkspaceTree({ projectDir, onFileOpen, onAddToContext, se
   reveal?: TreeReveal | null
   /** The reveal has been acted on; the host clears it. */
   onRevealed?: () => void
+  /** Whether the user can see the tree. A host that keeps it mounted while
+   *  hidden passes false to pause its polling. Defaults to true. */
+  active?: boolean
 }) {
   // Remount on mode change: initial expansion is fixed at model creation.
   // A persisting host also remounts on an in-place projectDir change — the
@@ -73,8 +91,6 @@ export function PierreWorkspaceTree({ projectDir, onFileOpen, onAddToContext, se
   // keep the mode-only key, and with it their exact current behavior.
   const key = persistExpansion ? [mode ?? 'all', projectDir].join('\u0000') : (mode ?? 'all')
   return (
-    <Suspense fallback={<TreeSkeleton />}>
-      <TreeImpl key={key} projectDir={projectDir} onFileOpen={onFileOpen} onAddToContext={onAddToContext} searchQuery={searchQuery} mode={mode} selectedPath={selectedPath} persistExpansion={persistExpansion} onOpenFolder={onOpenFolder} reveal={reveal} onRevealed={onRevealed} />
-    </Suspense>
+    <TreeImpl key={key} loading={<TreeSkeleton />} projectDir={projectDir} onFileOpen={onFileOpen} onAddToContext={onAddToContext} onUploadRequest={onUploadRequest} onNewFileRequest={onNewFileRequest} searchQuery={searchQuery} mode={mode} selectedPath={selectedPath} persistExpansion={persistExpansion} onOpenFolder={onOpenFolder} reveal={reveal} onRevealed={onRevealed} active={active} />
   )
 }

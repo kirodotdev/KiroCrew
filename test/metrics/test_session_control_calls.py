@@ -60,6 +60,10 @@ EXPECTED_AGENT_KINDS = frozenset(
         "team_lead",
         "heartbeat",
         "dashboard_manager",
+        # A crewmate's conductor and its own worker (kirocrew-mate-conductor /
+        # kirocrew-mate-worker, both in OWNED_KIRO_AGENT_FILES).
+        "mate_conductor",
+        "mate_worker",
         "default",
         "crewmate",
         "other",
@@ -124,14 +128,14 @@ class _State:
         return self._slots.get(name)
 
 
-# ---------------------------------------------------------------------------
 # op
-# ---------------------------------------------------------------------------
 
 
 class TestOpEnum:
-    def test_the_closed_list_is_the_rfcs_eighteen(self):
-        assert len(scc.SESSION_CONTROL_OPS) == 18
+    def test_the_closed_list_is_non_empty_and_excludes_the_fold(self):
+        # Which ops exist is read off the live router in ``TestRouteOps``.
+        assert scc.SESSION_CONTROL_OPS
+        assert scc.OP_OTHER not in scc.SESSION_CONTROL_OPS
 
     @pytest.mark.parametrize("op", sorted(scc.SESSION_CONTROL_OPS))
     def test_a_named_op_passes_through(self, op):
@@ -151,9 +155,7 @@ class TestOpEnum:
         assert "history" not in scc.SESSION_CONTROL_OPS
 
 
-# ---------------------------------------------------------------------------
 # caller
-# ---------------------------------------------------------------------------
 
 
 class TestCallerEnum:
@@ -267,9 +269,7 @@ class TestCallerFromARequest:
         )
 
 
-# ---------------------------------------------------------------------------
 # outcome + exactly-once
-# ---------------------------------------------------------------------------
 
 
 class TestOutcome:
@@ -286,7 +286,7 @@ class TestExactlyOnce:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("op", sorted(scc.SESSION_CONTROL_OPS))
     async def test_one_completed_call_is_one_count(self, rec, op):
-        """Every one of the eighteen ops, end to end through the real wrapper."""
+        """Every one of the nineteen ops, end to end through the real wrapper."""
 
         @handler._counted(op)
         async def route(_request):
@@ -373,13 +373,17 @@ class TestExactlyOnce:
         assert response.status == 200
         assert _calls(rec)[0]["attrs"]["caller"] == "other"
 
-    def test_a_failing_recorder_does_not_raise(self):
+    def test_a_failing_recorder_does_not_raise(self, caplog):
         class _Boom:
             def counter(self, *_a, **_k):
                 raise RuntimeError("recorder down")
 
+        name = "kiro_crew.metrics.session_control_calls"
         with patch("kiro_crew.metrics.provider.get_recorder", return_value=_Boom()):
-            scc.record_session_control_call("send", caller="worker", outcome="ok")
+            with caplog.at_level("DEBUG", logger=name):
+                scc.record_session_control_call("send", caller="worker", outcome="ok")
+        logged = [r.getMessage() for r in caplog.records if r.name == name]
+        assert logged == ["session-control call counter emit failed"]
 
     def test_an_out_of_set_attribute_is_folded_at_the_emit_site(self, rec):
         """The emit site is the only place that has to be right about the bound."""
@@ -387,15 +391,13 @@ class TestExactlyOnce:
         assert _calls(rec)[0]["attrs"] == {"op": "other", "caller": "other", "outcome": "error"}
 
 
-# ---------------------------------------------------------------------------
 # the route table
-# ---------------------------------------------------------------------------
 
 
 class TestRouteOps:
     @pytest.mark.asyncio
     async def test_every_registered_route_counts_its_own_verb(self, rec):
-        """Derived from the live router, so a 21st route or a mistyped op reds here.
+        """Derived from the live router, so a route counting another route's verb reds here.
 
         A decorator carrying the wrong verb is the one error a reader cannot see
         by eye -- it emits a plausible count for a call that never happened.
@@ -426,34 +428,36 @@ class TestRouteOps:
                 assert len(emitted) == 1, f"{path} emitted {len(emitted)} counts, want 1"
                 found[path] = emitted[0]["attrs"]["op"]
 
-        # ``revive`` and ``history`` appear here as ``other``: that IS what the
-        # counter records for them, which is the fact worth pinning.
-        assert found == {
-            "/api/session-control/create": "create",
-            "/api/session-control/fork": "fork",
-            "/api/session-control/stop": "stop",
-            "/api/session-control/end-wait": "end_wait",
-            "/api/session-control/retry": "retry",
-            "/api/session-control/continue": "continue",
-            "/api/session-control/set-model": "set_model",
-            "/api/session-control/reload": "reload",
-            "/api/session-control/rename": "rename",
-            "/api/session-control/generate-title": "generate_title",
-            "/api/session-control/close": "close",
-            "/api/session-control/revive": "other",
-            "/api/session-control/history": "other",
-            "/api/session-control/send": "send",
-            "/api/session-control/broadcast": "broadcast",
-            "/api/session-control/status": "status",
-            "/api/session-control/adopt": "adopt",
-            "/api/session-control/release": "release",
-            "/api/session-control/read": "read_message",
-            "/api/session-control/summary": "summary",
+        assert found, "no /api/session-control/ route was registered"
+        # Review list: the routes counted as ``other`` on purpose. Every other route
+        # counts its own verb: the path's last segment, ``-`` written ``_``, is the op
+        # or its leading word (``/read`` counts ``read_message``). So an op dropped
+        # from SESSION_CONTROL_OPS, which folds its route into ``other``, fails here.
+        folded_on_purpose = {
+            f"/api/session-control/{verb}"
+            for verb in (
+                "set-color",
+                "set-note",
+                "revive",
+                "history",
+                "queue",
+                "crews",
+                "run-queued",
+                "worker-capabilities",
+            )
         }
+        wrong = {
+            path: op
+            for path, op in found.items()
+            if (op == scc.OP_OTHER) != (path in folded_on_purpose)
+            or (op != scc.OP_OTHER and not op.startswith(path.rsplit("/", 1)[1].replace("-", "_")))
+        }
+        assert wrong == {}, f"route(s) that do not count their own verb: {wrong}"
+        assert folded_on_purpose <= set(found), "a route recorded as folded is gone"
 
     @pytest.mark.asyncio
     async def test_every_named_op_is_reachable_from_a_real_route(self, rec):
-        """The eighteen ops are the routes' own verbs, not an aspiration.
+        """The named ops are the routes' own verbs, not an aspiration.
 
         Reds if an op is named in the enum but no route ever emits it -- a value
         the dashboard would wait for forever.
@@ -475,9 +479,7 @@ class TestRouteOps:
         assert emitted - scc.SESSION_CONTROL_OPS == {scc.OP_OTHER}
 
 
-# ---------------------------------------------------------------------------
 # privacy + consent
-# ---------------------------------------------------------------------------
 
 
 class TestPrivacy:
@@ -508,9 +510,9 @@ class TestPrivacy:
                 assert secret not in value
 
     def test_the_whole_series_space_is_bounded_and_small(self):
-        """19 ops (18 named plus ``other``) x 16 caller kinds x 2 outcomes."""
+        """20 ops (19 named plus ``other``) x 18 caller kinds x 2 outcomes."""
         space = (len(scc.SESSION_CONTROL_OPS) + 1) * len(scc.SESSION_CONTROL_CALLER_KINDS) * 2
-        assert space <= 700
+        assert space <= 720
 
 
 class TestTelemetryOff:

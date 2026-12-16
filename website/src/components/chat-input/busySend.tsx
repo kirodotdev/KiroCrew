@@ -7,10 +7,13 @@ import { haptic } from '../../lib/haptic'
 import { useOverLimitSendConfirm } from '../useOverLimitSendConfirm'
 import type { PasteBlock } from '../../utils/pasteTokens'
 import { offlineProps } from '../../utils/offline'
+import { useGatewayConnecting } from '../../hooks/useConnected'
 import type { SendMode } from '../../pages/chat/ChatSettings'
 import { i18nT } from '../../i18n/t'
 import { StopControls } from './StopControls'
+import type { StopControlKind } from './stopControl'
 import type { ComposerBusyMode } from './props'
+import { slotRowByKey } from '../../store/slotIndex'
 
 /* The composer's send path: `fireComposer` is every Enter and Send, idle or
    busy (it holds the send while a batch dictation transcribes, and holds an
@@ -78,11 +81,12 @@ export function busySteerFlag({ slotKey, busy, turnRunning, stopState, jevAutoCo
   return steerActive ? (steerAuto ? 'auto' : true) : undefined
 }
 
-/** `busySteerFlag` for a slot read from the store. The active slot reads what
- *  its composer reads; any other slot may have no live run state yet after a
+/** `busySteerFlag` for a slot read from the store. The caller passes the
+ *  composer's busy mode when it has one. The active slot reads what its
+ *  composer reads; any other slot may have no live run state yet after a
  *  reload, so its slots-stream row counts as running too. */
-export function slotBusySteer(state: RootState, slot: string, jevAutoConsented: boolean): true | 'auto' | undefined {
-  const row = state.dashboard.slots.find(s => s.key === slot)
+export function slotBusySteer(state: RootState, slot: string, jevAutoConsented: boolean, busyMode?: ComposerBusyMode): true | 'auto' | undefined {
+  const row = slotRowByKey(state.dashboard.slots, slot)
   const active = slot === state.chat.activeSlot
   const rowRunning = !active && !!row?.running
   return busySteerFlag({
@@ -91,6 +95,7 @@ export function slotBusySteer(state: RootState, slot: string, jevAutoConsented: 
     turnRunning: (active ? !!state.chat.slotRunning : selectSlotStreamState(state, slot) !== 'idle') || rowRunning,
     stopState: row?.stop_state,
     jevAutoConsented,
+    busyMode,
   })
 }
 
@@ -183,19 +188,15 @@ export function useComposerSend({ slotId, busyMode, isRunning, stopState, canSte
     else onFollowUpSend?.(text, sourceKeyAtClick)
   }, [disabled, steerActive, steerAuto, onSteer, onFollowUpSend])
 
-  return { effectiveBusyMode, setBusySendMode, steerOnly, overLimitPending, fireComposer, stopWithTap, sendFollowUp }
+  return { effectiveBusyMode, setBusySendMode, steerOnly, steerActive, steerAuto, overLimitPending, fireComposer, stopWithTap, sendFollowUp }
 }
 
 /** The send slot while a turn runs or a stop is in progress. Stop escalates
  *  from a soft stop to a force kill; a draft offers steer or queue. */
-export function BusySendControls({ stopState, killingEscaped, stopWithTap, isQueued, composerHasDraft, canSteer, onSteer, steerOnly, fireComposer, disabled, holdSend, holdSendReason, connected, effectiveBusyMode, setBusySendMode, onBusyModePicked, sendOnEnter, jevAutoAvailable, onStop, stopDeclinedArmed = false, terminalActive = false }: {
-  stopState?: 'idle' | 'soft_pending' | 'killing'
-  /** The press before this one was declined (compaction); the backend treats
-   *  the next press as the force stop, and the armed Stop's hint says so. */
-  stopDeclinedArmed?: boolean
-  killingEscaped: boolean
+export function BusySendControls({ stop, stopWithTap, composerHasDraft, canSteer, onSteer, steerOnly, fireComposer, disabled, holdSend, holdSendReason, connected, effectiveBusyMode, setBusySendMode, onBusyModePicked, sendOnEnter, jevAutoAvailable, stopKey = null, terminalActive = false }: {
+  /** The stop control on screen (`composerSendSlot`); `none` draws the send side. */
+  stop: StopControlKind
   stopWithTap: () => void
-  isQueued: boolean
   composerHasDraft: boolean
   canSteer?: boolean
   onSteer?: (opts?: { auto?: boolean }) => void
@@ -211,21 +212,36 @@ export function BusySendControls({ stopState, killingEscaped, stopWithTap, isQue
   onBusyModePicked?: () => boolean
   sendOnEnter: SendMode
   jevAutoAvailable: boolean
-  onStop?: () => void
+  /** The user's stop-reply chord, named in the armed Stop's tooltip (`useStopTurnShortcut`). */
+  stopKey?: string | null
   terminalActive?: boolean
 }) {
+  const gatewayConnecting = useGatewayConnecting()
   const heldBusyAction = effectiveBusyMode === 'queue'
     ? i18nT('components.chatInput.queue_message')
     : effectiveBusyMode === 'auto'
       ? i18nT('components.chatInput.auto_jev')
       : i18nT('components.chatInput.steer')
   return (
-    stopState === 'killing' || stopState === 'soft_pending' ? (
-      <StopControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} terminalActive={terminalActive} />
-    ) : isQueued ? (
+    stop === 'force-stop' || stop === 'killing' || stop === 'force-reset' ? (
+      <StopControls stopState={stop === 'force-stop' ? 'soft_pending' : 'killing'} killingEscaped={stop === 'force-reset'} stopWithTap={stopWithTap} terminalActive={terminalActive} />
+    ) : stop === 'stopping' ? (
       <button className="w-8 h-8 rounded-full bg-warn text-warn-fg border-none flex items-center justify-center cursor-pointer hover:bg-warn/80 transition-all" onClick={stopWithTap} title={i18nT('components.chatInput.stopping')} aria-label={i18nT('components.chatInput.stopping_2')}>
         <Loader2 size={18} className="animate-spin" />
       </button>
+    ) : stop === 'declined-force' ? (
+      // The press before this one was declined (compaction); the backend treats
+      // the next press as the force stop, and the hint names the cost before
+      // the user finds out by pressing. min-w-0 + wrap: a long localized hint
+      // shrinks beside the fixed control instead of overflowing a narrow composer.
+      <div className="flex items-center gap-1.5 min-w-0">
+        <button className="w-8 h-8 shrink-0 rounded-lg bg-transparent border-none text-danger hover:text-danger-text hover:bg-danger/10 flex items-center justify-center cursor-pointer transition-all" onClick={stopWithTap} title={i18nT('components.chatInput.force_kill_discards_in_progress_work_and_queued')} aria-label={i18nT('components.chatInput.force_kill_session_discards_in_progress_work_and')} data-testid="stop-button-armed">
+          <Square size={18} fill="currentColor" />
+        </button>
+        <span className="text-[13px] leading-4 text-muted min-w-0 break-words" data-testid="stop-declined-hint">{i18nT('components.chatInput.click_again_to_force_stop_resets_session')}</span>
+      </div>
+    ) : stop === 'stop' ? (
+      <StopControls stopState="idle" killingEscaped={false} stopWithTap={stopWithTap} stopKey={stopKey} />
     ) :
     // Deliberately NOT gated on hasSessionRefs, unlike the idle send
     // button the composer renders in this slot. This branch is the mid-turn split button, whose
@@ -249,7 +265,7 @@ export function BusySendControls({ stopState, killingEscaped, stopWithTap, isQue
             title={holdSend ? `${i18nT('components.chatInput.send')} — ${holdSendReason}` : undefined}
             aria-label={i18nT('components.chatInput.send')}
             data-testid="steer-only-send"
-            {...offlineProps(connected, i18nT('utils.offline.send'), i18nT('components.chatInput.send'))}
+            {...offlineProps(connected, i18nT('utils.offline.send'), i18nT('components.chatInput.send'), gatewayConnecting)}
           >
             <ArrowUp size={18} />
           </button>
@@ -270,19 +286,6 @@ export function BusySendControls({ stopState, killingEscaped, stopWithTap, isQue
           <ArrowUpFromLine size={18} />
         </button>
       )
-    ) : onStop && stopDeclinedArmed ? (
-      // The press before this one was declined (compaction); the backend treats
-      // the next press as the force stop, and the hint names the cost before
-      // the user finds out by pressing. min-w-0 + wrap: a long localized hint
-      // shrinks beside the fixed control instead of overflowing a narrow composer.
-      <div className="flex items-center gap-1.5 min-w-0">
-        <button className="w-8 h-8 shrink-0 rounded-lg bg-transparent border-none text-danger hover:text-danger-text hover:bg-danger/10 flex items-center justify-center cursor-pointer transition-all" onClick={stopWithTap} title={i18nT('components.chatInput.force_kill_discards_in_progress_work_and_queued')} aria-label={i18nT('components.chatInput.force_kill_session_discards_in_progress_work_and')} data-testid="stop-button-armed">
-          <Square size={18} fill="currentColor" />
-        </button>
-        <span className="text-[13px] leading-4 text-muted min-w-0 break-words" data-testid="stop-declined-hint">{i18nT('components.chatInput.click_again_to_force_stop_resets_session')}</span>
-      </div>
-    ) : onStop ? (
-      <StopControls stopState="idle" killingEscaped={false} stopWithTap={stopWithTap} />
     ) : steerOnly ? (
       // Same shape-stability rule as the split case below, with the
       // surface's own (plain) send button.

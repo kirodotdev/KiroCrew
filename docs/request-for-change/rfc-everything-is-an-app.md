@@ -3,8 +3,8 @@ title: Everything is an App — the core/app boundary and what makes a surface r
 status: partial
 author: zezhexu
 created: 2026-08-18
-last-audited: 2026-09-22
-audited-at: 80bd0a81f
+last-audited: 2026-11-20
+audited-at: cdb601611f
 doc-pr:
 implementation-prs: []
 tracking-issues: []
@@ -77,9 +77,9 @@ customize":
 
 - **There is no overview surface.** `/overview` is a redirect to
   `/settings?tab=overview` (the `/overview` route in `website/src/App.tsx`). Overview is a settings
-  tab reached through `website/src/pages/settings/OverviewPanel.tsx:1-4`.
-- **It is one fixed layout for everyone.** The six stat tiles are a hardcoded
-  literal with no conditional (`website/src/pages/OverviewPage.tsx:193-198`).
+  tab reached through `OverviewPanel` (`website/src/pages/settings/OverviewPanel.tsx`), which only renders `OverviewPage`.
+- **It is one fixed layout for everyone.** The stat tiles are a hardcoded
+  literal with no conditional (`website/src/pages/OverviewPage.tsx::OverviewPage`).
   There is no per-user, per-role, or per-workspace variation on it or on any
   sibling summary surface. The four variation mechanisms that exist are all
   install-global: an edition registry, a per-provider capability flag, a
@@ -88,7 +88,7 @@ customize":
   `registerOverviewStatCards` is documented edition seam 7
   (`website/docs/extension-seams.md:26`), populated at module load, explicitly
   non-reactive (`website/docs/extension-seams.md:371`), and **empty in the stock
-  build** (`website/src/pages/overviewStatCards.tsx:32`). It composes cards into a
+  build** (`OVERVIEW_STAT_CARDS` in `website/src/pages/overviewStatCards.tsx`). It composes cards into a
   page rather than letting anyone own the page, and it is build-time, so an
   installed app cannot contribute to it.
 - **Job-family overviews are already being built — inside apps.** `ops-mission-control`
@@ -108,17 +108,17 @@ definitions — returns eleven, at `e6b06685e`:
 
 | Field | Declared | Status |
 |---|---|---|
-| `jobFamilies` | `src/kiro_crew/apps/manifest.py:1010` | Parsed, serialized, echoed to the client. No consumer. |
-| `sops` | `manifest.py:976` | `bridges.register_app` (`apps/bridges_register.py`) registers MCP servers, agents, skills, crons. There is no `_register_sops`. Declaring `sops` copies nothing. |
-| `backend.routes` | `manifest.py:386` | No reader. `apps/routes.py:2336` still carries a comment describing it. The prefix is hardcoded at `apps/route_registry.py:122`. |
-| `permissions.mcpTools` | `manifest.py:442` | Declarative only. `check_tool_permission` (`apps/permissions.py:71`) has no non-test caller. |
-| `permissions.network` | `manifest.py:444` | Not enforced. An app makes outbound calls regardless. |
-| `permissions.memory` | `manifest.py:445` | Not enforced. There is no `ctx.memory` on `AppContext` (`apps/context.py:51-67`). |
-| `setup.configSchema` | `manifest.py:515` | Parsed, serialized, no reader. |
-| `platform.arch` | `manifest.py:712` | No reader. Only `os` is gated (`manifest.py:718-763`). |
-| `platform.clientInstall.postInstall` | `manifest.py:664` | Parsed, serialized, no reader. |
-| `ui.pages[].iconInactiveUrl` | `manifest.py:247` | No reader outside serialization. |
-| `ui.pages[].mountFunction` | `manifest.py:249` | No reader outside serialization. |
+| `jobFamilies` | `src/kiro_crew/apps/manifest.py::AppManifest` | Parsed, serialized, echoed to the client. No consumer. |
+| `sops` | `src/kiro_crew/apps/manifest.py::AppManifest` | `bridges.register_app` (`apps/bridges_register.py`) registers MCP servers, agents, skills, crons. There is no `_register_sops`. Declaring `sops` copies nothing. |
+| `backend.routes` | `src/kiro_crew/apps/manifest_sections.py::BackendConfig` | No reader. `_resolve_app_backend_url` (`apps/routes_proxy.py`) still carries a comment describing it. The prefix is hardcoded in `apps/route_registry.py::RouteRegistry.ensure_catch_all`. |
+| `permissions.mcpTools` | `src/kiro_crew/apps/manifest_sections.py::Permissions` | Declarative only. `check_tool_permission` (`apps/permissions.py::check_tool_permission`) has no non-test caller. |
+| `permissions.network` | `src/kiro_crew/apps/manifest_sections.py::Permissions` | Not enforced. An app makes outbound calls regardless. |
+| `permissions.memory` | `src/kiro_crew/apps/manifest_sections.py::Permissions` | Not enforced. There is no `ctx.memory` on `AppContext` (`apps/context.py::AppContext`). |
+| `setup.configSchema` | `src/kiro_crew/apps/manifest_sections.py::SetupConfig` | Parsed, serialized, no reader. |
+| `platform.arch` | `src/kiro_crew/apps/manifest_sections.py::PlatformConfig` | No reader. Only `os` is gated (`PlatformConfig.supports_platform`). |
+| `platform.clientInstall.postInstall` | `src/kiro_crew/apps/manifest_sections.py::ClientInstallConfig` | Parsed, serialized, no reader. |
+| `ui.pages[].iconInactiveUrl` | `src/kiro_crew/apps/manifest_sections.py::UIPage` | No reader outside serialization. Since given one: the sidebar's not-selected icon (#21344), so Phase 1 no longer removes it. |
+| `ui.pages[].mountFunction` | `src/kiro_crew/apps/manifest_sections.py::UIPage` | No reader outside serialization. |
 
 The whole of `src/kiro_crew/apps/permissions.py` is dead in production:
 `validate_permissions` (`:34`), `check_tool_permission` (`:71`) and
@@ -150,7 +150,7 @@ built **against a prompt-injected agent operating through the tool surface**. Th
 are not built against app code, because app code is not on the other side of
 them:
 
-> `src/kiro_crew/apps/module_loader.py:34-39` — "The app permission system only
+> `src/kiro_crew/apps/module_loader.py::_warn_third_party_execution` — "The app permission system only
 > gates the SDK tool surface passed to the app context — it does NOT restrict
 > `import`, filesystem, network, or access to in-memory credentials. Installing an
 > app is therefore equivalent to granting it full gateway-process privileges."
@@ -158,27 +158,27 @@ them:
 Consequences, each grep-verified rather than demonstrated:
 
 - The keystone list is a module-level Python list mutated at import
-  (`src/kiro_crew/security.py:4436`), not frozen. In-process code can read and
+  (`_SENSITIVE_HOME_DIRS`, extended with `+=` in `src/kiro_crew/security/paths_lists.py`), not frozen. In-process code can read and
   write the keystone files directly, `security_policy.json` included.
 - The SEL chain's integrity rests on the HMAC key living outside the log
   directory (`src/kiro_crew/sel_trust_root.py`, `_TRUST_SUBDIR`). That defeats an actor with
   log-directory write access, which is narrower access than an app has.
 - Audit failure never changes a decision, by explicit policy
-  (`apps/execution.py:459-460`, `admission.py:154-156`), so suppressing the record
+  (`apps/execution.py::app_execution_denied`, `apps/admission.py::load_app_admission_policy`), so suppressing the record
   is free.
-- App admission (`apps/admission.py:200`) is the one control that acts while an
+- App admission (`apps/admission.py::app_admission_denied`) is the one control that acts while an
   app is still inert, and an **absent** policy file admits, documented as accepted
-  risk at `apps/admission.py:25-30`.
+  risk in the `apps/admission.py` module docstring.
 
 Meanwhile the *declarative* surface is strictly add-only. An app cannot take a
 position in any core flow: `HookManager` is constructed solely from the `hooks`
-section of `config.json` (`src/kiro_crew/hooks.py:931`, callers at
-`_run_task` in `cli_server.py`, `slack/gateway.py:653`) and has no registration path; the
+section of `config.json` (`hooks_config_from_config_dict`, now in `src/kiro_crew/hook_runtime/denied_commands.py`; callers at
+`_run_task` in `cli_server.py` and `_init_services` in `slack/gateway_runtime/service_boot.py`) and has no registration path; the
 app `EventBus` is publish-only, with no `subscribe` anywhere in
 `apps/event_bus.py`; notification **routing** transports register through
 `DashboardState.register_channel_transport` (in `dashboard/state_parts/session_events.py`) whose only
 callers are first-party gateways; HTTP routes are confined to
-`/api/apps/<own-name>/*` by a hardcoded prefix (`apps/route_registry.py:122`).
+`/api/apps/<own-name>/*` by a hardcoded prefix (`apps/route_registry.py::RouteRegistry.ensure_catch_all`).
 
 So the current state is inverted from the intuition. The declarative surface is
 too narrow to build a real surface on, and the executable surface is unbounded.
@@ -271,7 +271,7 @@ A surface is app-shaped when all four hold. Each is checkable:
 2. It reads no private core wiring. Of the four endpoints the overview page calls
    today, three are private core wiring: `/api/status` returns `yolo`,
    `owner_id_hash`, `update_progress` and host facts, and **mutates on read** by
-   firing a background update check (`dashboard/handlers_system.py:168-172`);
+   firing a background update check (`dashboard/handlers_system.py::api_status`);
    `/api/tunnel/status` and `/api/memory/settings` are gateway internals. A
    surface that needs these needs a narrower public endpoint first, and that is
    the defect to file.
@@ -358,7 +358,7 @@ if the tenet is declined, and the tenet stands on its own if these phases are.
 ### Phase 1 — subtract what nothing will read
 
 Remove `sops`, `backend.routes`, `setup.configSchema`, `platform.arch`,
-`platform.clientInstall.postInstall`, `ui.pages[].iconInactiveUrl`,
+`platform.clientInstall.postInstall`,
 `ui.pages[].mountFunction`, the dead `apps/permissions.py` module, and
 `governance.register_matcher` / `register_scope`. Give `lifecycle`, `resources`,
 `openCommand` and `heroImage*` real dataclass fields with validation, since they
@@ -400,7 +400,7 @@ Let an app we did not write own a core surface.
 - Exit: an installed third-party app can own the overview slot without holding
   gateway-process privileges.
 - Exit: app admission fails closed on an absent policy file, reversing the
-  accepted risk at `apps/admission.py:25-30`.
+  accepted risk in the `apps/admission.py` module docstring.
 - Blocked on: [`rfc-app-sandbox-isolation.md`](rfc-app-sandbox-isolation.md)
   Phases 1–3. Do not start this phase while §2.4 holds.
 
@@ -417,8 +417,8 @@ than a failed install. Phase 2 changes where the overview renders and must keep
 One gap is worth naming because this RFC makes it load-bearing: the compatibility
 contract is one-directional. `minKiroCrewVersion` is a floor an app declares about
 the gateway, checked only at install and update (`_check_min_version` in `apps/manager_tree.py`,
-`apps/routes.py:503`, `install_from_registry` (`apps/registry_pipeline/install.py`)) and never at enable or boot, and it
-fails **open** on a malformed value (`apps/version.py:32-33`). The platform
+`handle_install_app` (`apps/routes.py`), `install_from_registry` (`apps/registry_pipeline/install.py`)) and never at enable or boot, and it
+fails **open** on a malformed value (`apps/version.py::check_min_version`). The platform
 declares no version for its own app-facing surface, so withdrawing a seam carries
 no signal in the other direction. Phase 1 removes seams. If that ordering feels
 uncomfortable, that discomfort is the argument for a platform-side version, and it

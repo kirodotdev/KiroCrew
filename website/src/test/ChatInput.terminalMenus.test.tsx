@@ -6,6 +6,7 @@ import { api } from '../api/client'
 import { ComposerVoiceSliceOverride } from '../chat-core/composer/Composer'
 import ChatInput from '../components/ChatInput'
 import { renderWithProviders } from './helpers'
+import { LAZY_COMPOSER_MOUNT } from './lazyComposerReady'
 
 beforeEach(() => {
   localStorage.clear()
@@ -53,7 +54,7 @@ function Host({
 }
 
 async function typeInto(value: string) {
-  const input = await screen.findByRole('textbox', { name: 'Message input' })
+  const input = await screen.findByRole('textbox', { name: 'Message input' }, LAZY_COMPOSER_MOUNT)
   if (input instanceof HTMLTextAreaElement) {
     fireEvent.change(input, { target: { value } })
   } else {
@@ -82,17 +83,17 @@ function moveCaret(input: HTMLElement, position: 'start' | 'end') {
 }
 
 describe.each([false, true])('terminal completion ownership (Lexical: %s)', lexicalComposer => {
-  it.each(['! ./build.sh', '! cat @literal', '! echo $review', '! echo $HOME'])('recalls history and restores literal %s', async draft => {
+  it.each(['! ./build.sh', '! cat @literal', '! echo $review', '! echo $HOME'])('keeps literal %s when ↑ is pressed at its start', async draft => {
     const onSend = vi.fn()
     renderWithProviders(<Host lexicalComposer={lexicalComposer} onSend={onSend} />)
     const input = await typeInto(draft)
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
     moveCaret(input, 'start')
     fireEvent.keyDown(input, { key: 'ArrowUp' })
-    await waitFor(() => expect(screen.getByTestId('draft')).toHaveTextContent('previous question'))
-    moveCaret(input, 'end')
-    fireEvent.keyDown(input, { key: 'ArrowDown' })
-    await waitFor(() => expect(screen.getByTestId('draft').textContent).toBe(draft))
+    // A draft is never replaced by history, so no picker revives and the
+    // literal stays as typed.
+    expect(screen.getByTestId('draft').textContent).toBe(draft)
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
     expect(onSend).not.toHaveBeenCalled()
   })
 
@@ -125,9 +126,9 @@ describe.each([false, true])('terminal completion ownership (Lexical: %s)', lexi
     await typeInto('! pwd')
     fireEvent.click(screen.getByLabelText('Add files & options'))
     expect(await screen.findByText('Upload file')).toBeVisible()
-    expect(screen.queryByTitle('Reference a file')).not.toBeInTheDocument()
+    expect(screen.queryByText('Reference a file')).not.toBeInTheDocument()
     expect(screen.queryByTitle('Slash commands')).not.toBeInTheDocument()
-    expect(screen.queryByTitle('Use a skill')).not.toBeInTheDocument()
+    expect(screen.queryByText('Use a skill')).not.toBeInTheDocument()
     expect(screen.getByTestId('draft').textContent).toBe('! pwd')
   })
 

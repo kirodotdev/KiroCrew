@@ -70,7 +70,7 @@ def _home(tmp_path, _floor_monkeypatch):
     )
     _floor_monkeypatch.setattr(routes, "_member_names_for_slug", lambda cfg, slug: [MEMBER])
     _floor_monkeypatch.setattr(routes, "_deny_app_caller", _none)
-    _floor_monkeypatch.setattr(routes, "_owner_only", _none)
+    _floor_monkeypatch.setattr(routes, "require_owner_dashboard_request", _none)
     _floor_monkeypatch.setattr(routes, "_write_session", lambda slug, member: "")
     _floor_monkeypatch.setattr(routes, "_render", lambda *a, **k: None)
     yield
@@ -159,16 +159,20 @@ async def test_a_page_staged_in_the_same_millisecond_is_not_the_one_shown(
 
 
 @pytest.mark.asyncio
-async def test_keep_refuses_when_the_layout_is_locked() -> None:
+async def test_keep_lands_with_a_leftover_lock_file() -> None:
+    """The structure lock was removed; a lock file it left behind refuses nothing."""
+    from kiro_crew import agent_panel
+
     instance.adopt(SLUG, "fixture-board")
     staged_ms = _stage()
-    instance.set_structure_lock(SLUG, True)
+    legacy = agent_panel.panel_dir() / f"{SLUG}.dashboard-lock"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("{}", encoding="utf-8")
     async with _client() as (client, _):
         resp = await client.post(KEEP_URL, json={"staged_ms": staged_ms})
-        assert resp.status == 423
-        assert (await resp.json())["code"] == "dashboard_locked"
-    assert instance.read(SLUG).html == PAGE
-    assert instance.staged_preview(SLUG) is not None
+        assert resp.status == 200, await resp.text()
+    assert instance.read(SLUG).html != PAGE
+    assert instance.staged_preview(SLUG) is None
 
 
 @pytest.mark.asyncio
@@ -213,7 +217,7 @@ async def test_a_non_owner_is_refused(url: str, _floor_monkeypatch) -> None:
     async def deny(_request: Any, _operation: str) -> web.Response:
         return web.json_response({"error": "no", "code": "owner_only"}, status=403)
 
-    _floor_monkeypatch.setattr(routes, "_owner_only", deny)
+    _floor_monkeypatch.setattr(routes, "require_owner_dashboard_request", deny)
     instance.adopt(SLUG, "fixture-board")
     staged_ms = _stage()
     async with _client() as (client, _):
@@ -228,7 +232,9 @@ async def test_a_non_owner_is_refused(url: str, _floor_monkeypatch) -> None:
 async def test_the_real_owner_gate_guards_keep(_floor_monkeypatch) -> None:
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
-    _floor_monkeypatch.setattr(routes, "_owner_only", require_owner_dashboard_request)
+    _floor_monkeypatch.setattr(
+        routes, "require_owner_dashboard_request", require_owner_dashboard_request
+    )
 
     @asynccontextmanager
     async def as_user(user: str):

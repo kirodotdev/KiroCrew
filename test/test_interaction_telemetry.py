@@ -1,4 +1,7 @@
-"""Tests for per-interaction telemetry at the two chat-success sites.
+"""Tests for per-interaction telemetry at the dashboard and Slack chat sites.
+
+Every other landed-turn engine is pinned structurally by
+``test_interaction_telemetry_surfaces.py``.
 
 A stub ``TelemetryProvider`` installed via a test ``PlatformContext`` must
 receive exactly one ``interaction`` event per successful dashboard turn and per
@@ -197,6 +200,8 @@ class TestDashboardInteractionTelemetry:
 
             await _run_chat(state, slot, "hello")
 
+            replies = [m["content"] for m in slot.messages if m["role"] == "assistant"]
+            assert replies == ["hello"]
             state.sessions.record_success.assert_called_once()
         finally:
             reset_context()
@@ -278,7 +283,7 @@ class _FakeSessionManager:
     async def close_all(self):
         pass
 
-    async def remove(self, key):
+    async def remove(self, key, *, forget_unused_start=False):
         pass
 
     async def destroy(self, key):

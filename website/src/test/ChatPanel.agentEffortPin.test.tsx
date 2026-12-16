@@ -45,12 +45,13 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 import { Provider } from 'react-redux'
 import { createTestStore } from './helpers'
 
 function wrap() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(<MemoryRouter initialEntries={['/settings?tab=chat&sub=models']}><Provider store={createTestStore()}><QueryClientProvider client={qc}><ChatPanel /></QueryClientProvider></Provider></MemoryRouter>)
+  render(<MemoryRouter initialEntries={['/settings?tab=chat&sub=models']}><Provider store={createTestStore()}><QueryClientProvider client={qc}><UIModeProvider><ChatPanel /></UIModeProvider></QueryClientProvider></Provider></MemoryRouter>)
   return qc
 }
 
@@ -116,7 +117,7 @@ describe('ChatPanel — default agent reasoning-effort pin notice', () => {
     const notice = await screen.findByTestId('agent-effort-pin-notice', {}, CHAIN)
     expect(notice).toHaveAttribute('role', 'status')
     expect(notice).toHaveTextContent(
-      'New chats on the default agent use its own pinned reasoning effort Max, not this setting. You can pin an effort again later under Customize → Crewmates.'
+      'New chats on the default agent use its own pinned reasoning effort Max, not this setting. You can pin an effort again later under Customize → Bots.'
     )
     expect(screen.getByRole('button', CLEAR_BUTTON)).toBeEnabled()
     // The model notice is a separate row and stays hidden: the model matches.

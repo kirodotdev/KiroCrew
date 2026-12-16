@@ -36,9 +36,7 @@ def _memory_cfg(monkeypatch):
     return cfg
 
 
-# ---------------------------------------------------------------------------
 # bulk_duty_cycle
-# ---------------------------------------------------------------------------
 
 
 def test_duty_defaults_to_a_fifth(_memory_cfg):
@@ -87,9 +85,7 @@ def test_an_integer_too_wide_for_a_double_does_not_abort_the_sweep(_memory_cfg):
     assert emb.bulk_pace_delay(0.5) == pytest.approx(2.0)
 
 
-# ---------------------------------------------------------------------------
 # bulk_pace_delay
-# ---------------------------------------------------------------------------
 
 
 def test_default_duty_idles_four_times_the_work(_memory_cfg):
@@ -125,15 +121,14 @@ def test_one_pathological_row_cannot_park_the_sweep(_memory_cfg):
     assert emb.bulk_pace_delay(30.0) == pytest.approx(emb._MAX_BULK_PACE_SLEEP)
 
 
-# ---------------------------------------------------------------------------
 # bulk_embed_threads
-# ---------------------------------------------------------------------------
 
 
 def test_bulk_threads_default_to_one(_memory_cfg):
     _memory_cfg["embedding_threads"] = 4
     assert emb.bulk_embed_threads() == 1
-    assert emb._embed_threads() == 4
+    # 4 is the declared default, so the pinned 16-core host gets its large-host 6.
+    assert emb._embed_threads() == 6
 
 
 def test_explicit_zero_inherits_the_interactive_count(_memory_cfg):
@@ -155,7 +150,7 @@ def test_bulk_threads_override_is_honoured(_memory_cfg):
     _memory_cfg["embedding_threads"] = 4
     _memory_cfg["embedding_bulk_threads"] = 6
     assert emb.bulk_embed_threads() == 6
-    assert emb._embed_threads() == 4
+    assert emb._embed_threads() == 6
 
 
 def test_bulk_threads_clamped_to_cores(_memory_cfg, monkeypatch):
@@ -180,9 +175,7 @@ def test_bulk_threads_clamped_to_the_cpu_set(_memory_cfg, monkeypatch):
     assert emb.bulk_embed_threads() == 2
 
 
-# ---------------------------------------------------------------------------
 # _apply_thread_class — the per-job reprogramming
-# ---------------------------------------------------------------------------
 
 
 class _FakeCtx:

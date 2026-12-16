@@ -13,17 +13,23 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
+import logging
 import os
 import signal
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from test_mcp_gateway_pool_integ import _FAKE_SERVER, _drive_initialize, _reap, _spawn_stub
 
-from kiro_crew import platform_compat, process_identity
+from kiro_crew import atomic_write, platform_compat, process_identity
 from kiro_crew.mcp_gateway import backend_record
+from kiro_crew.mcp_gateway import gatewayd as gw
+from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.testing.ids import unallocatable_pids
 from kiro_crew.testing.wait import async_wait_until, finished
 
@@ -192,7 +198,10 @@ async def test_reap_skips_a_pid_that_is_gone(tmp_path: Path) -> None:
         patch.object(platform_compat, "kill_process_group") as kill,
         patch.object(platform_compat, "kill_process_tree_pinned") as kill_win,
     ):
-        await backend_record.reap(path, reason="test")
+        signalled = await backend_record.reap(path, reason="test")
+    assert signalled == 0
+    # The record describes a generation that is gone, so it is dropped either way.
+    assert not path.exists()
     kill.assert_not_called()
     kill_win.assert_not_called()
 
@@ -217,8 +226,87 @@ async def test_reap_sigkills_a_matching_pid(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_reap_logs_why_each_entry_was_left(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The summary line names each entry it did not kill by outcome, so a backend
+    still answering to its recorded identity is not reported as recycled."""
+    path = tmp_path / "gw.sock.backends"
+    path.write_text("111 s\n222 old\n333\n444 s\n555 s\n666 s\n", encoding="utf-8")
+    live = {222: "new", 444: "s", 555: "s", 666: "s"}  # 111 is gone; 444 leads no group
+
+    def _killpg(pgid: int, sig: int) -> bool:
+        if pgid == 555:
+            raise PermissionError("not ours to signal")
+        return True
+
+    with (
+        patch.object(platform_compat, "IS_WINDOWS", False),
+        patch.object(platform_compat, "get_process_start_id", side_effect=live.get),
+        patch.object(
+            process_identity,
+            "isolated_group_of",
+            side_effect=lambda pid, start: pid if pid in (555, 666) else None,
+        ),
+        patch.object(platform_compat, "kill_process_group", side_effect=_killpg),
+        caplog.at_level(logging.WARNING, logger=backend_record.__name__),
+    ):
+        assert await backend_record.reap(path, reason="test") == 1
+    [line] = [r.getMessage() for r in caplog.records if r.name == backend_record.__name__]
+    assert line.endswith(
+        "left 5 entr(ies): not_found=[111] identity_mismatch=[222] no_identity=[333] "
+        "unconfirmed=[444] refused:PermissionError=[555]"
+    ), line
+
+
+@pytest.mark.asyncio
 async def test_reap_with_no_record_is_a_no_op(tmp_path: Path) -> None:
     assert await backend_record.reap(tmp_path / "absent.backends", reason="test") == 0
+
+
+@pytest.mark.asyncio
+async def test_reap_reads_the_record_off_the_event_loop(tmp_path: Path) -> None:
+    """The manager reaps on the dashboard gateway's loop, and the record sits
+    beside the socket in the data home: a read that blocks there would stall
+    every session, so it runs on a worker thread."""
+    import threading
+
+    path = tmp_path / "gw.sock.backends"
+    path.write_text("111 s1\n", encoding="utf-8")
+    loop_thread = threading.get_ident()
+    read_threads: list[int] = []
+    real_read_text = Path.read_text
+
+    def _read_text(self: Path, *args, **kwargs) -> str:
+        read_threads.append(threading.get_ident())
+        return real_read_text(self, *args, **kwargs)
+
+    with (
+        patch.object(Path, "read_text", _read_text),
+        patch.object(platform_compat, "IS_WINDOWS", False),
+        patch.object(process_identity, "isolated_group_of", side_effect=lambda pid, start: pid),
+        patch.object(platform_compat, "kill_process_group", return_value=True) as kill,
+    ):
+        assert await backend_record.reap(path, reason="test") == 1
+    assert len(read_threads) == 1
+    assert read_threads[0] != loop_thread
+    assert [c.args for c in kill.call_args_list] == [(111, platform_compat.SIGKILL)]
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_reap_of_an_unreadable_record_is_a_no_op(tmp_path: Path) -> None:
+    """An OSError from the worker-thread read still reaches the caller as 0,
+    never as a raise, and leaves the record in place."""
+    path = tmp_path / "gw.sock.backends"
+    path.write_text("111 s1\n", encoding="utf-8")
+    with (
+        patch.object(Path, "read_text", side_effect=PermissionError("denied")),
+        patch.object(platform_compat, "kill_process_group") as kill,
+    ):
+        assert await backend_record.reap(path, reason="test") == 0
+    kill.assert_not_called()
+    assert path.exists()
 
 
 @posix_only
@@ -287,7 +375,8 @@ async def test_supervisor_reap_goes_through_the_identity_check(tmp_path: Path) -
         patch.object(platform_compat, "kill_process_group") as kill,
         patch.object(platform_compat, "kill_process_tree_pinned") as kill_win,
     ):
-        await manager._reap_orphaned_backends()
+        await manager._reap_orphaned_backends("test")
+    assert not backend_record.record_path(sock).exists()
     kill.assert_not_called()
     kill_win.assert_not_called()
 
@@ -301,7 +390,7 @@ async def test_a_new_daemon_reaps_the_record_a_crashed_one_left(
 ) -> None:
     """The crash / OOM-kill / outside-SIGKILL path: no supervisor kills
     anything, a replacement daemon simply starts on the same socket. It must
-    reap the previous generation's backends before its first heartbeat
+    reap the previous generation's backends before its record writer
     overwrites the record that names them."""
     from kiro_crew.mcp_gateway import gatewayd as gw
     from kiro_crew.mcp_gateway import transport
@@ -539,3 +628,310 @@ def test_pool_publishes_each_backends_spawn_identity_across_all_three_sets() -> 
     pool._exclusive["t"] = private  # type: ignore[assignment]
     with patch.object(platform_compat, "get_process_start_id", side_effect=AssertionError):
         assert pool.live_backend_identities() == [(p1, "a"), (p2, "b"), (p3, None)]
+
+
+# ── the writer: the record follows the pool ──────────────────────────────
+
+
+def _key(server: str, work_dir: Path) -> PoolKey:
+    return PoolKey(
+        server_name=server,
+        command_args_hash="a" * 8,
+        effective_env_hash="e" * 8,
+        work_dir=str(work_dir),
+        binary_version="1.0",
+        os_uid=0,
+    )
+
+
+def _on_record(path: Path) -> list[tuple[int, str | None]]:
+    return backend_record.parse(path.read_text(encoding="utf-8"))
+
+
+async def _until_on_record(
+    path: Path, holds: Callable[[list[tuple[int, str | None]]], bool]
+) -> None:
+    # The writer replaces the file from a thread: read off the loop, and retry a
+    # read that meets the replace (no file yet, or a Windows sharing violation).
+    await async_wait_until(
+        lambda: holds(_on_record(path)),
+        off_loop=True,
+        ignoring=(FileNotFoundError, PermissionError),
+    )
+
+
+@pytest.mark.xdist_group("mcp_gateway")
+@pytest.mark.asyncio
+async def test_a_daemon_puts_a_backend_on_record_before_any_heartbeat(
+    tmp_path: Path, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A daemon that dies undrained between a spawn and its next heartbeat still
+    leaves that backend for the reap, so the record names it from the moment the
+    pool holds it. No heartbeat runs here, so a record that waited for one would
+    never name the backend."""
+    from kiro_crew.mcp_gateway import transport
+
+    async def _no_heartbeat(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(gw, "_heartbeat_sweeper", _no_heartbeat)
+    work_dir = tmp_path / "ws"
+    work_dir.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    launches = tmp_path / "launches.txt"
+    sock = short_sock_dir / "gw.sock"
+
+    def _resolver(_unused: object) -> tuple[str, list[str], dict[str, str], str]:
+        return (sys.executable, [str(_FAKE_SERVER), str(launches)], {}, str(work_dir))
+
+    stop = asyncio.Event()
+    daemon = asyncio.create_task(
+        gw.run_gatewayd(
+            sock,
+            max_backends=2,
+            idle_timeout_secs=3600,  # flake-ok: keeps the idle sweep off the one backend; not a wait bound
+            stop_event=stop,
+            target_resolver=_resolver,
+        )
+    )
+    procs: list[asyncio.subprocess.Process] = []
+    try:
+        await async_wait_until(
+            lambda: transport.endpoint_exists(sock),
+            off_loop=True,
+            describe=lambda: "gatewayd never bound its endpoint",
+        )
+        procs.append(
+            await _spawn_stub(
+                socket_path=sock, server="fake", agent="kirocrew", work_dir=work_dir, home=home
+            )
+        )
+        assert "result" in await _drive_initialize(procs[0], req_id=1)
+        # The fake server records each launch in a file named for its own pid.
+        [served] = [int(Path(name).stem) for name in os.listdir(f"{launches}.d")]
+
+        def _names_the_backend() -> bool:
+            [(pid, start)] = _on_record(backend_record.record_path(sock))
+            assert start == platform_compat.get_process_start_id(pid)
+            return served in (pid, *platform_compat.process_descendants(pid))
+
+        await async_wait_until(
+            _names_the_backend,
+            off_loop=True,
+            ignoring=(FileNotFoundError, PermissionError, ValueError),
+            describe=lambda: "the spawned backend never reached the record",
+        )
+    finally:
+        await _reap(procs)
+        stop.set()
+        await finished(daemon, "gatewayd")
+
+
+@pytest.mark.asyncio
+async def test_the_record_follows_the_pool_and_a_burst_costs_one_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Backends the pool takes together reach the record in one write, one it
+    drops leaves the record on the next, and each entry is the identity its
+    backend captured at spawn, never one read again."""
+    writes: list[str] = []
+    real_write = atomic_write.atomic_write
+
+    def _counted(path: Path, content: str) -> None:
+        real_write(path, content)
+        writes.append(content)
+
+    monkeypatch.setattr("kiro_crew.mcp_gateway.daemon.sweepers.atomic_write", _counted)
+    pool = BackendPool(max_backends=4)
+    record = tmp_path / "gw.sock.backends"
+    p1, p2 = unallocatable_pids(2)
+    one, two = _key("one", tmp_path), _key("two", tmp_path)
+    writer = asyncio.create_task(gw._backend_record_writer(pool, record, 3600.0))
+    try:
+        with patch.object(platform_compat, "get_process_start_id", side_effect=AssertionError):
+            await pool.add(one, SimpleNamespace(pid=p1, start_id="a"))  # type: ignore[arg-type]
+            await pool.add(two, SimpleNamespace(pid=p2, start_id="b"))  # type: ignore[arg-type]
+            await async_wait_until(
+                lambda: writes == [backend_record.render([(p1, "a"), (p2, "b")])]
+            )
+            await pool.evict(one)
+            await async_wait_until(lambda: len(writes) == 2)
+        assert _on_record(record) == [(p2, "b")]
+    finally:
+        writer.cancel()
+        await finished(writer, "record writer")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_write_leaves_the_last_record_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full disk must not truncate the only list of what to reap: the record
+    keeps its last content, and the next change writes the backend that failed."""
+    real_write_all = atomic_write._write_all
+    refused: list[Path] = []
+
+    def _disk_full_once(fd: int, data: bytes, path: Path) -> None:
+        if not refused:
+            refused.append(path)
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        real_write_all(fd, data, path)
+
+    pool = BackendPool(max_backends=4)
+    record = tmp_path / "gw.sock.backends"
+    p1, p2 = unallocatable_pids(2)
+    one, two = _key("one", tmp_path), _key("two", tmp_path)
+    writer = asyncio.create_task(gw._backend_record_writer(pool, record, 3600.0))
+    try:
+        await pool.add(one, SimpleNamespace(pid=p1, start_id="a"))  # type: ignore[arg-type]
+        await _until_on_record(record, lambda entries: entries == [(p1, "a")])
+        before = record.read_bytes()
+        monkeypatch.setattr(atomic_write, "_write_all", _disk_full_once)
+        await pool.add(two, SimpleNamespace(pid=p2, start_id="b"))  # type: ignore[arg-type]
+        await async_wait_until(lambda: bool(refused))
+        assert record.read_bytes() == before
+        await pool.evict(one)
+        await _until_on_record(record, lambda entries: entries == [(p2, "b")])
+    finally:
+        writer.cancel()
+        await finished(writer, "record writer")
+
+
+@pytest.mark.asyncio
+async def test_a_backend_leaves_the_record_only_once_it_is_down(tmp_path: Path) -> None:
+    """A daemon that dies while a released backend is still shutting down must
+    still name it for the reap: the record drops a backend once its shutdown has
+    finished, not when the pool lets it go."""
+    down = asyncio.Event()
+    stopping: list[float] = []
+
+    class _SlowToStop(SimpleNamespace):
+        async def shutdown(self, timeout: float) -> None:
+            stopping.append(timeout)
+            await down.wait()
+
+    pool = BackendPool(max_backends=4)
+    record = tmp_path / "gw.sock.backends"
+    p1, p2 = unallocatable_pids(2)
+    released = _SlowToStop(pid=p1, start_id="a")
+
+    async def _spawn() -> _SlowToStop:
+        return released
+
+    writer = asyncio.create_task(gw._backend_record_writer(pool, record, 3600.0))
+    try:
+        private = _key("one", tmp_path)
+        await pool.acquire_exclusive(private, "stub-1", _spawn)  # type: ignore[arg-type]
+        await _until_on_record(record, lambda entries: entries == [(p1, "a")])
+        # The stub's disconnect, as the connection teardown runs it.
+        orphan = await pool.release_exclusive("stub-1")
+        assert orphan is released
+        reap = pool.spawn_shutdown(orphan)
+        await async_wait_until(lambda: bool(stopping))
+        # Another change makes the writer render the pool mid-shutdown.
+        kept = SimpleNamespace(pid=p2, start_id="b")
+        await pool.add(_key("two", tmp_path), kept)  # type: ignore[arg-type]
+        await _until_on_record(record, lambda entries: (p2, "b") in entries)
+        assert _on_record(record) == [(p2, "b"), (p1, "a")]
+        down.set()
+        await finished(reap, "the released backend's reap")
+        await _until_on_record(record, lambda entries: entries == [(p2, "b")])
+    finally:
+        down.set()
+        writer.cancel()
+        await finished(writer, "record writer")
+
+
+@pytest.mark.asyncio
+async def test_draining_backends_one_tick_reaps_stay_on_record_until_down(tmp_path: Path) -> None:
+    """A tick that reaps several draining backends hands every one of them to a
+    tracked shutdown at once, so none leaves the record before it is down."""
+    down = asyncio.Event()
+    stopping: list[int] = []
+
+    class _Draining(SimpleNamespace):
+        async def shutdown(self, timeout: float) -> None:
+            stopping.append(self.pid)
+            await down.wait()
+
+    pool = BackendPool(max_backends=4)
+    record = tmp_path / "gw.sock.backends"
+    p1, p2, p3 = unallocatable_pids(3)
+    first = _Draining(pid=p1, start_id="a", refcount=0)
+    second = _Draining(pid=p2, start_id="b", refcount=0)
+    both = sorted([(p1, "a"), (p2, "b")])
+    writer = asyncio.create_task(gw._backend_record_writer(pool, record, 3600.0))
+    try:
+        await pool.add(_key("one", tmp_path), first)  # type: ignore[arg-type]
+        await pool.add(_key("two", tmp_path), second)  # type: ignore[arg-type]
+        assert await pool.drain_matching_to_bluegreen(lambda _backend: True) == 2
+        await _until_on_record(record, lambda entries: sorted(entries) == both)
+        reap = asyncio.create_task(pool.reap_draining())
+        await async_wait_until(lambda: sorted(stopping) == sorted([p1, p2]))
+        # Another change makes the writer render the pool mid-reap.
+        kept = SimpleNamespace(pid=p3, start_id="c")
+        await pool.add(_key("three", tmp_path), kept)  # type: ignore[arg-type]
+        await _until_on_record(record, lambda entries: (p3, "c") in entries)
+        assert sorted(_on_record(record)) == sorted([*both, (p3, "c")])
+        down.set()
+        assert await finished(reap, "the draining reap") == [first, second]
+        await _until_on_record(record, lambda entries: entries == [(p3, "c")])
+    finally:
+        down.set()
+        writer.cancel()
+        await finished(writer, "record writer")
+
+
+@pytest.mark.asyncio
+async def test_a_backend_the_heartbeat_recycles_stays_on_record_until_down(
+    tmp_path: Path,
+) -> None:
+    """A wedged backend is alive by definition, so one the heartbeat recycles
+    must stay named for the reap until its shutdown has finished: a daemon that
+    dies mid-shutdown would otherwise leak it."""
+    down = asyncio.Event()
+    stopping: list[float] = []
+
+    class _Wedged(SimpleNamespace):
+        async def _heartbeat_once(self, now: float) -> str:
+            return "wedged"
+
+        async def shutdown(self, timeout: float) -> None:
+            stopping.append(timeout)
+            await down.wait()
+
+        def lifecycle_fields(self, event: str, reason: str) -> str:
+            return f"{event} {reason}"
+
+    pool = BackendPool(max_backends=4)
+    record = tmp_path / "gw.sock.backends"
+    p1, p2 = unallocatable_pids(2)
+    key = _key("one", tmp_path)
+    wedged = _Wedged(
+        pid=p1, start_id="a", pool_key=key, created_at=0.0, process=SimpleNamespace(returncode=None)
+    )
+    stop = asyncio.Event()
+    writer = asyncio.create_task(gw._backend_record_writer(pool, record, 3600.0))
+    heartbeat: asyncio.Task[None] | None = None
+    try:
+        await pool.add(key, wedged)  # type: ignore[arg-type]
+        await _until_on_record(record, lambda entries: entries == [(p1, "a")])
+        heartbeat = asyncio.create_task(gw._heartbeat_sweeper(pool, 0.01, stop))
+        await async_wait_until(lambda: bool(stopping))
+        assert await pool.get(key) is None
+        # Another change makes the writer render the pool mid-shutdown.
+        kept = SimpleNamespace(pid=p2, start_id="b")
+        await pool.add(_key("two", tmp_path), kept)  # type: ignore[arg-type]
+        await _until_on_record(record, lambda entries: (p2, "b") in entries)
+        assert _on_record(record) == [(p2, "b"), (p1, "a")]
+        stop.set()
+        down.set()
+        await _until_on_record(record, lambda entries: entries == [(p2, "b")])
+    finally:
+        stop.set()
+        down.set()
+        if heartbeat is not None:
+            await finished(heartbeat, "heartbeat")
+        writer.cancel()
+        await finished(writer, "record writer")

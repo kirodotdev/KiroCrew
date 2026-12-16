@@ -63,10 +63,14 @@ from pathlib import PurePosixPath
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CODEX,
+    ACP_BACKEND_COPILOT,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_LAUNCH,
+    ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
+    ACP_BACKEND_STRANDS,
     Readback,
     Routing,
     gate_probe_command_for,
@@ -125,6 +129,7 @@ UNENFORCED_CONTROLS = (
 #: their own: neither has a launch record, and the name an operator knows the harness
 #: by is not its adapter's package name.
 _LABELS: dict = {
+    ACP_BACKEND_ANTIGRAVITY: "Google Antigravity",
     ACP_BACKEND_CODEX: "OpenAI Codex",
     ACP_BACKEND_PI: "Pi",
     **{backend: record.label for backend, record in sorted(ACP_BACKEND_LAUNCH.items())},
@@ -261,6 +266,13 @@ ADAPTER_EXPOSED_CREDENTIAL_LEAVES: dict = {
     ACP_BACKEND_CODEX: (".aws/config",),
 }
 
+#: Re-exposed READ-ONLY for EVERY enforced harness, home-relative, beside the table
+#: above: the public host keys the launcher's ``GIT_SSH_COMMAND`` names as
+#: ``UserKnownHostsFile``. Without them ssh cannot verify a host under the ``~/.ssh``
+#: mask, even with the ssh-agent forward consented. The strict tier keeps the same
+#: file inside its own ``~/.ssh`` mask; private keys and ``config`` stay hidden.
+ADAPTER_EXPOSED_HOST_TRUST_LEAVES = (".ssh/known_hosts",)
+
 
 class Verdict(str, Enum):
     """Whether a harness's tool decisions reach Kiro Crew's gate.
@@ -321,11 +333,12 @@ def adapter_hidden_credential_dirs(backend: str) -> tuple:
     file tools from each leaf, so the controls cover different readers rather than
     cancelling each other.
 
-    ``.ssh`` arrives through the floor and it has a cost: git-over-SSH inside such
-    a session stops working, because the private key is unreadable to the child.
-    That is accepted rather than worked around -- leaving private keys readable would
-    not close what this exists to close, and a harness landing new has no
-    established workflow to break.
+    ``.ssh`` arrives through the floor and it has a cost: the private key is
+    unreadable to the child, so git-over-SSH works only through the ssh-agent forward
+    the operator consents to. That is accepted rather than worked around -- leaving
+    private keys readable would not close what this exists to close. ``known_hosts``
+    comes back read-only through :func:`adapter_expose_files`, so a forwarded agent
+    can still verify the host.
 
     Empty for a harness this core does not enforce, so the first-class path and
     every unenforced harness keep byte-identical sandbox arguments. Returns
@@ -392,11 +405,13 @@ def adapter_expose_files(backend: str, hidden: tuple) -> tuple:
     """Absolute files to re-expose READ-ONLY inside *backend*'s masked dirs.
 
     The companion to :func:`adapter_hidden_credential_dirs`: that mask hides a
-    whole credential directory, and this names the one file inside it the
-    adapter must still read to authenticate. Both sandbox backends carry the
-    primitive -- the Linux launcher restores a 0444 copy into the empty bind
-    mount, the Seatbelt profile carves a ``require-not (literal ...)`` out of
-    the subpath deny -- so the posture is the same on every platform:
+    whole credential directory, and this names the files inside it the child
+    must still read: the one the adapter authenticates with, and
+    ``~/.ssh/known_hosts`` (:data:`ADAPTER_EXPOSED_HOST_TRUST_LEAVES`) for every
+    enforced harness. Both sandbox backends carry the primitive -- the Linux
+    launcher restores a 0444 copy into the empty bind mount, the Seatbelt profile
+    carves a ``require-not (literal ...)`` out of the subpath deny -- so the
+    posture is the same on every platform:
     ``~/.aws/config`` readable, ``~/.aws/credentials`` and the SSO cache not.
 
     *hidden* is the mask :func:`adapter_hidden_credential_dirs` already resolved
@@ -422,7 +437,10 @@ def adapter_expose_files(backend: str, hidden: tuple) -> tuple:
     # exposes a file silently.
     home = os.path.expanduser("~")
     exposed = []
-    for leaf in ADAPTER_EXPOSED_CREDENTIAL_LEAVES.get(backend, ()):
+    for leaf in (
+        *ADAPTER_EXPOSED_CREDENTIAL_LEAVES.get(backend, ()),
+        *ADAPTER_EXPOSED_HOST_TRUST_LEAVES,
+    ):
         full = os.path.join(home, *PurePosixPath(leaf).parts)
         if _sits_under_any(full, hidden):
             exposed.append(full)
@@ -483,38 +501,67 @@ def enforce_sandbox_floor(backend: str, mode: str) -> None:
     Returns for a harness this core does not enforce, so the first-class path and
     every unenforced harness reach the spawn unchanged.
 
-    Native Windows has no Crew OS sandbox backend that can apply the mask, so the
-    refusal there names that limitation and points at Kiro CLI rather than at
+    Native Windows has no Crew OS sandbox backend that can apply the mask. A harness
+    on :data:`WINDOWS_MASK_STATE_FOLDERS` is masked there by the Windows harness mask
+    instead (``kiro_crew.sandbox_windows``), and is refused only when that mask
+    cannot be applied, with its reason. For every other enforced harness the refusal
+    names the missing backend and points at Kiro CLI rather than at
     ``agent.sandbox``: changing the configured tier cannot enable a backend this
     host does not have. The generic set-standard-or-strict remedy is kept for
-    hosts where a backend can exist. Neither message consults
+    hosts where a backend can exist. No message consults
     ``sandbox_allow_unsandboxed_exec``.
     """
+    reason = sandbox_floor_refusal(backend, mode)
+    if reason:
+        raise ToolGateUnroutable(reason)
+
+
+def sandbox_floor_refusal(backend: str, mode: str) -> str:
+    """The sentence :func:`enforce_sandbox_floor` refuses *backend* with at *mode*, or ``""``.
+
+    The launch's verdict without the launch, for the surfaces that offer or save a
+    harness before any session starts (the Agent Harness rows, the
+    ``agent.acp_backend`` PATCH, a crewmate's harness pin save): reading this one
+    predicate is what keeps the rows from offering, and the saves from storing, a
+    choice every session start then refuses. Blocking -- the mask question can
+    probe for a sandbox backend.
+    """
     if not is_enforced(backend):
-        return
+        return ""
     # Local import for the same reason as the mask builder: this is a leaf that
     # ``acp/client.py`` imports at import time.
     from kiro_crew.sandbox import credential_mask_applies
 
     # Ask whether the mask WILL BE APPLIED, never whether one particular tier is
-    # selected. An earlier revision tested ``effective_sandbox_mode(mode) != "off"``
-    # and so covered only one of the two paths that hand back an unwrapped child: a
-    # host with no sandbox backend and ``sandbox_allow_unsandboxed_exec`` opted in
-    # resolves to a non-``off`` tier, passed the guard, and still spawned the adapter
-    # with its credential mask dropped.
+    # selected. Testing ``effective_sandbox_mode(mode) != "off"`` covers only one of
+    # the two paths that hand back an unwrapped child: a host with no sandbox backend
+    # and ``sandbox_allow_unsandboxed_exec`` opted in resolves to a non-``off`` tier,
+    # passes that guard, and still spawns the adapter with its credential mask dropped.
     if credential_mask_applies(mode):
-        return
+        return ""
     # Platform copy only: the verdict above already decided the session cannot
     # start. Recommending standard/strict is advice that cannot succeed on native
     # Windows, where Crew has no OS sandbox backend to apply the mask.
     if platform_compat.IS_WINDOWS:
-        raise ToolGateUnroutable(
+        if backend in WINDOWS_MASK_STATE_FOLDERS:
+            # No backend, but this harness has the Windows harness mask. Its verdict
+            # is ``None`` off a real Windows host, where the sentence below stands.
+            from kiro_crew import sandbox_windows
+
+            reason = sandbox_windows.mask_refusal(mode)
+            if reason == "":
+                return ""
+            if reason:
+                return "{} cannot start on this Windows host: {}.".format(
+                    label_for(backend), reason
+                )
+        return (
             "{} cannot run on native Windows because Kiro Crew has no supported OS "
             "sandbox backend here to protect credential files; changing agent.sandbox "
             "cannot enable it. Select Kiro CLI in Settings → Agent Harness and start "
             "a new session.".format(label_for(backend))
         )
-    raise ToolGateUnroutable(
+    return (
         "{} routes tool calls through an enforced permission route whose "
         "compensating control is an OS-level credential mask, but this session would "
         "spawn it unsandboxed -- either agent.sandbox is 'off', or no sandbox backend "
@@ -524,6 +571,183 @@ def enforce_sandbox_floor(backend: str, mode: str) -> None:
         "select this harness, or select a harness whose tool calls reach the gate "
         "directly.".format(label_for(backend))
     )
+
+
+#: The enforced harnesses the Windows harness mask admits, each with the folders it
+#: keeps its own state in on Windows.
+#:
+#: Native Windows has no sandbox backend, so :func:`sandbox_floor_refusal` refuses
+#: every enforced harness there. A harness on this table is started instead as a
+#: standard user at Low integrity, with its credential mask labelled unreadable from
+#: there (``kiro_crew.sandbox_windows``). A Low process can write only where a folder
+#: is labelled Low, so the launcher has to know where the harness writes: its
+#: project and scratch come from the spawn, and these are the rest.
+#:
+#: A recipe is ``{"env": NAME, "home": [segments] | None, "leaf": NAME}``: the
+#: variable the harness itself reads, where it looks under the user folder when that
+#: is unset, and the folder below either. The launcher resolves them from the
+#: environment the harness is started with.
+#:
+#: Membership is a claim that the harness was driven live under the mask on a
+#: Windows host. An enforced harness that is not here keeps the refusal.
+WINDOWS_MASK_STATE_FOLDERS: dict = {
+    ACP_BACKEND_CODEX: (
+        {"env": "CODEX_HOME", "home": [".codex"], "leaf": ""},
+        {"env": "CODEX_SQLITE_HOME", "home": None, "leaf": ""},
+    ),
+    ACP_BACKEND_COPILOT: (
+        {"env": "COPILOT_HOME", "home": [".copilot"], "leaf": ""},
+        {"env": "LOCALAPPDATA", "home": ["AppData", "Local"], "leaf": "copilot"},
+    ),
+    ACP_BACKEND_OPENCODE: (
+        {"env": "XDG_DATA_HOME", "home": [".local", "share"], "leaf": "opencode"},
+        {"env": "XDG_STATE_HOME", "home": [".local", "state"], "leaf": "opencode"},
+        {"env": "XDG_CACHE_HOME", "home": [".cache"], "leaf": "opencode"},
+        {"env": "XDG_CONFIG_HOME", "home": [".config"], "leaf": "opencode"},
+    ),
+}
+
+
+#: Crew-home leaves on the credential mask that the Windows harness mask leaves
+#: unlabelled, because they hold PROGRAMS: the Browser Harness prefix
+#: (``browser_harness.install.PREFIX_LEAF``), its venv and its Chromium.
+#:
+#: A hide label is not a per-process mask: it refuses every process below Medium
+#: integrity on the host. Crew's browser starts its own sandboxed helpers below
+#: Medium, and they load the browser's program files from this folder, so
+#: labelling it would stop the owner's browser, not only the harness. Nothing here
+#: becomes writable: a Low-integrity harness cannot write an unlabelled folder.
+WINDOWS_MASK_UNHIDDEN_LEAVES = ("browser-harness",)
+
+
+def windows_mask_hidden(hidden: tuple) -> tuple:
+    """*hidden* without the program folders of :data:`WINDOWS_MASK_UNHIDDEN_LEAVES`."""
+    return tuple(
+        path
+        for path in hidden
+        if os.path.basename(os.path.normpath(path)) not in WINDOWS_MASK_UNHIDDEN_LEAVES
+    )
+
+
+def windows_mask_state(backend: str, mode: str) -> tuple | None:
+    """*backend*'s state-folder recipes when the Windows harness mask is what masks it.
+
+    ``None`` when it is not: off Windows, for a harness not on
+    :data:`WINDOWS_MASK_STATE_FOLDERS`, where a sandbox backend applies the mask
+    itself, or where the Windows mask cannot be applied at *mode*. Every child of an
+    enforced harness is started by asking this once, so the session host and the
+    version and read-back children its driver starts cannot disagree about which
+    mechanism masks them. Blocking, like :func:`sandbox_floor_refusal`.
+    """
+    recipes = WINDOWS_MASK_STATE_FOLDERS.get(backend)
+    if recipes is None or not platform_compat.IS_WINDOWS:
+        return None
+    from kiro_crew import sandbox_windows
+    from kiro_crew.sandbox import credential_mask_applies
+
+    if credential_mask_applies(mode) or sandbox_windows.mask_refusal(mode) != "":
+        return None
+    return recipes
+
+
+def windows_mask_other_state(backend: str) -> tuple:
+    """The state-folder recipes of every masked harness but *backend*.
+
+    One integrity level cannot keep two harnesses apart: once a harness has run
+    under the mask its state folder is writable from Low. The launcher leaves such a
+    folder as it finds it instead of hiding the sign-in file inside, which would
+    break that harness's running session.
+    """
+    return tuple(
+        recipe
+        for other, recipes in sorted(WINDOWS_MASK_STATE_FOLDERS.items())
+        if other != backend
+        for recipe in recipes
+    )
+
+
+def windows_mask_expose_files(backend: str, hidden: tuple, extra: tuple = ()) -> tuple:
+    """Every file the Windows harness mask keeps readable inside *hidden* for *backend*.
+
+    The leaves this harness is granted on every platform, the host-trust leaves, and
+    *extra* (the files this one spawn asked for). Another harness's leaves are not
+    added: ``~/.aws/config`` is Codex's, and an OpenCode or Copilot CLI session must
+    not read it because Codex exists. Two live sessions of different harnesses do not
+    relabel each other's files back and forth either way: each launcher keeps readable
+    what any LIVE plan exposes (``sandbox_windows_launcher.exposed_by_plans``).
+    """
+    home = os.path.expanduser("~")
+    leaves = set(ADAPTER_EXPOSED_CREDENTIAL_LEAVES.get(backend, ())) | set(
+        ADAPTER_EXPOSED_HOST_TRUST_LEAVES
+    )
+    files = [os.path.join(home, *PurePosixPath(leaf).parts) for leaf in sorted(leaves)]
+    return tuple(dict.fromkeys(path for path in (*files, *extra) if _sits_under_any(path, hidden)))
+
+
+#: The ``agent.harness_sandbox`` values that raise a tier, in ``agent.sandbox``'s own
+#: words. ``off`` and an absent entry mean no floor.
+HARNESS_SANDBOX_FLOORS = ("auto", "strict")
+#: (harness, value) pairs already warned about, so a bad entry is logged once, not per spawn.
+_FLOOR_WARNED: set[tuple[str, str]] = set()
+
+
+def harness_sandbox_mode(backend: str, mode: str, floors: object) -> str:
+    """The tier a session of *backend* starts at: *mode* raised to its ``agent.harness_sandbox`` floor.
+
+    The floor only raises: ``auto`` lifts ``off`` to the standard tier and ``strict``
+    lifts ``off`` or ``auto`` to strict, ranked on the governance ``sandbox`` scale as
+    the ``sandbox.min_level`` clamp ranks them (that clamp still applies at the wrap).
+    It is read for an enforced harness only, the ones :func:`enforce_sandbox_floor`
+    refuses unwrapped; any other harness, and an entry holding any other value, keeps
+    *mode*.
+
+    No I/O, so the caller that picks a session's backend resolves its tier ONCE: the
+    credential-mask preflight and the wrap both read that one tier, and the preflight
+    cannot pass on a tier the wrap does not apply.
+    """
+    if not is_enforced(backend) or not isinstance(floors, dict):
+        return mode
+    floor = floors.get(backend)
+    if floor in (None, "", "off"):
+        return mode
+    if floor not in HARNESS_SANDBOX_FLOORS:
+        if (backend, repr(floor)) not in _FLOOR_WARNED:
+            _FLOOR_WARNED.add((backend, repr(floor)))
+            logger.warning(
+                "agent.harness_sandbox.%s = %r is not 'auto', 'strict' or 'off'; no floor applied",
+                backend,
+                floor,
+            )
+        return mode
+    # Local import: this leaf is imported by ``acp/client.py`` at import time.
+    from kiro_crew.sandbox_tiers import _SANDBOX_MODE_ALIASES, _clamp_sandbox_mode_to_floor
+
+    return _clamp_sandbox_mode_to_floor(mode, _SANDBOX_MODE_ALIASES.get(floor, floor))
+
+
+def configured_harness_sandbox_mode(backend: str) -> str:
+    """:func:`harness_sandbox_mode` over the configured ``agent.sandbox`` and floors.
+
+    For the surfaces that judge a harness before any session (the Agent Harness rows,
+    the ``agent.acp_backend`` PATCH, a crewmate's harness pin, first-run setup), so
+    they read the tier the provider factory starts that harness at. Blocking: reads
+    the config. An unreadable config sets no floor.
+    """
+    from kiro_crew import sandbox
+
+    mode = sandbox.configured_sandbox_mode()
+    if not is_enforced(backend):
+        return mode
+    try:
+        # Local import, as ``sandbox_tiers.configured_sandbox_mode`` does: this leaf must
+        # not pull the config loader in at import time.
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        floors = KiroCrewConfig.load().agent.harness_sandbox
+    except Exception:
+        logger.warning("Could not read agent.harness_sandbox; no floor for %s", backend)
+        return mode
+    return harness_sandbox_mode(backend, mode, floors)
 
 
 def label_for(backend: str) -> str:
@@ -821,6 +1045,7 @@ def gate_marker_issue(
     nonce: str,
     *,
     child_scrub_names: Sequence[str] = (),
+    key_flag_names: Sequence[str] = (),
 ) -> str:
     """Why *backend*'s gate plugin is not loaded, from the marker it writes on load.
 
@@ -861,6 +1086,10 @@ def gate_marker_issue(
     (an unset canary observes nothing), none may have reached the child, and the
     child must have run. A missing or malformed private Cordis shape refuses rather
     than treating an unverified route as intact.
+
+    On Strands, *key_flag_names* are the preset flags Crew wrote into the key file
+    beside the vault names: not secrets, so not withheld, but the gate must report
+    having read exactly those too.
     """
     if routing_for(backend) is not Routing.VERIFIED_GATE_EXTENSION:
         return ""
@@ -932,18 +1161,101 @@ def gate_marker_issue(
                 "transport whose programs reach Node's own APIs around the gate"
             )
         return _deepseek_child_env_issue(marker.get("child_env"), child_scrub_names)
+    if backend == ACP_BACKEND_STRANDS:
+        # The Strands gate module proves the same property on a child of the local
+        # sandbox it patched, in the same proof shape, and also proves the keys
+        # reached it through the one-time file rather than a launch environment.
+        return _deepseek_child_env_issue(
+            marker.get("child_env"),
+            child_scrub_names,
+            mapping="agent.strands_env",
+            quote_names=False,
+        ) or _strands_keys_route_issue(marker.get("keys"), [*child_scrub_names, *key_flag_names])
     return ""
 
 
-def _deepseek_child_env_issue(proof: object, expected_names: Sequence[str]) -> str:
+#: The status words the Strands gate module's ``_make_non_dumpable`` reports; a
+#: failure carries ``:<detail>`` after its word, which is never echoed.
+_STRANDS_DUMPABLE_STATUSES = frozenset(
+    {
+        "linux-non-dumpable",
+        "prctl-failed",
+        "darwin-deny-attach",
+        "ptrace-failed",
+        "unavailable",
+        "none-on-this-platform",
+    }
+)
+
+
+def _strands_keys_route_issue(proof: object, expected_names: Sequence[str]) -> str:
+    """Why the Strands marker does not prove the one-time key route, or ``""``.
+
+    A launch environment stays readable from ``/proc/<pid>/environ`` by every shell
+    the process's descendants run, so the keys must arrive by file, the file must be
+    gone, neither the worker's nor the Node CLI's launch environment may carry them,
+    and on Linux the worker must have made itself non-dumpable. Names only, never
+    values, in every message.
+    """
+    expected = sorted(set(expected_names))
+    if not expected:
+        return ""
+    if not isinstance(proof, dict):
+        return "the gate's load marker carries no key-route proof"
+    # The messages carry counts, never the names: they derive from the vault mapping,
+    # and the marker that reports them is the child's to write.
+    if proof.get("loaded") != expected:
+        return (
+            "the gate loaded a different set of provider settings from the key file than "
+            f"the {len(expected)} agent.strands_env configures"
+        )
+    if proof.get("file_left") is not False:
+        return "the gate left the one-time provider key file in place"
+    for field, owner in (("launch_env", "worker"), ("parent_launch_env", "Strands CLI")):
+        held = proof.get(field)
+        if held:
+            count = len(held) if isinstance(held, (list, tuple)) else 1
+            return (
+                f"the {owner}'s launch environment carries {count} provider setting(s), "
+                "which every shell the agent runs could read"
+            )
+        if held is None and platform_compat.IS_LINUX:
+            return f"the gate could not read the {owner}'s launch environment to prove it clean"
+    dumpable = proof.get("dumpable")
+    if platform_compat.IS_LINUX and dumpable != "linux-non-dumpable":
+        # Only the gate's own status words are echoed; anything else is the child's
+        # text and is not.
+        word = dumpable.split(":", 1)[0] if isinstance(dumpable, str) else ""
+        status = word if word in _STRANDS_DUMPABLE_STATUSES else "an unrecognised status"
+        return (
+            f"the gate could not make its worker non-dumpable ({status}), so a shell "
+            "could read the keys from its memory"
+        )
+    return ""
+
+
+def _deepseek_child_env_issue(
+    proof: object,
+    expected_names: Sequence[str],
+    *,
+    mapping: str = "agent.deepseek_env",
+    quote_names: bool = True,
+) -> str:
     """Why the marker's child-env proof does not clear the vault-fed names, or ``""``.
 
     *proof* is the plugin's ``child_env`` snapshot; *expected_names* the names Crew
     asked it to check. Each field is judged for the reason
     :func:`gate_marker_issue` gives, and the messages name only the operator's own
     env-var KEYS -- never a vault name and never a value -- so they are safe on the
-    log and in the chat error card.
+    log and in the chat error card. With *quote_names* False they carry counts
+    instead: a caller whose names are read straight off the vault mapping keeps
+    them out of the log altogether.
     """
+
+    def shown(values: Sequence[str]) -> str:
+        unique = sorted(set(values))
+        return repr(unique) if quote_names else f"{len(unique)} name(s)"
+
     if not isinstance(proof, dict):
         return (
             "the gate's load marker carries no child-environment proof, so nothing "
@@ -966,27 +1278,28 @@ def _deepseek_child_env_issue(proof: object, expected_names: Sequence[str]) -> s
         )
     error = proof.get("error")
     if error is not None:
+        # The child's own exception text may quote the names it was handed.
+        detail = f" ({str(error)[:200]!r})" if quote_names else ""
         return (
-            "the gate could not run its child-environment check "
-            f"({str(error)[:200]!r}), so nothing shows the harness withholds the provider "
-            "key from the shells it spawns"
+            f"the gate could not run its child-environment check{detail}, so nothing "
+            "shows the harness withholds the provider key from the shells it spawns"
         )
     expected = sorted(set(expected_names))
     if sorted(set(names)) != expected:
         return (
-            f"the gate's child-environment proof covers {sorted(set(names))!r} rather than "
-            f"the configured agent.deepseek_env names {expected!r}, so it does not vouch "
+            f"the gate's child-environment proof covers {shown(names)} rather than "
+            f"the configured {mapping} {shown(expected)}, so it does not vouch "
             "for the key this session would inject"
         )
     if parent_missing:
         return (
-            f"the gate's child-environment check never saw {sorted(parent_missing)!r} in "
+            f"the gate's child-environment check never saw {shown(parent_missing)} in "
             "the harness's own environment, so it could not observe whether the harness "
             "withholds them from its shells"
         )
     if child_visible:
         return (
-            f"the harness forwarded {sorted(child_visible)!r} into a child it spawned, so "
+            f"the harness forwarded {shown(child_visible)} into a child it spawned, so "
             "the provider key would be readable from every shell the model runs; this "
             "harness release no longer withholds credential-shaped names from its children"
         )
@@ -1115,20 +1428,30 @@ __all__ = [
     "ADAPTER_EXPOSED_CREDENTIAL_LEAVES",
     "ADAPTER_OWN_CREDENTIAL_LEAVES",
     "ENFORCED_ROUTINGS",
+    "HARNESS_SANDBOX_FLOORS",
     "UNENFORCED_CONTROLS",
+    "WINDOWS_MASK_STATE_FOLDERS",
+    "WINDOWS_MASK_UNHIDDEN_LEAVES",
     "ToolGateUnroutable",
     "Verdict",
     "adapter_expose_files",
     "adapter_hidden_credential_dirs",
+    "configured_harness_sandbox_mode",
     "deepseek_read_only_owner_issue",
     "enforce_runtime_routing",
     "enforce_sandbox_floor",
     "gate_extension_issue",
     "gate_marker_issue",
+    "harness_sandbox_mode",
     "is_enforced",
     "label_for",
     "remediation_for",
     "routing_verdict",
+    "sandbox_floor_refusal",
     "seeded_setting_issue",
     "session_config_issue",
+    "windows_mask_expose_files",
+    "windows_mask_hidden",
+    "windows_mask_other_state",
+    "windows_mask_state",
 ]

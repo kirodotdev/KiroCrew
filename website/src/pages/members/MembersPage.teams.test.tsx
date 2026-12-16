@@ -11,6 +11,7 @@ import { renderWithProviders } from '../../test/helpers'
 import { NavigationLeaveGuardProvider } from '../../components/NavigationLeaveGuard'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { sseConnected, sseDisconnected, sseSlots } from '../../store/dashboardSlice'
+import { sseSubagentQueued } from '../../store/chatSlice'
 import { __resetPaneDraftsForTests, readPaneDraft, writePaneDraft } from '../../utils/chatPaneDrafts'
 import { _resetViewedThreadForTests } from '../../lib/viewedThread'
 import {
@@ -25,13 +26,14 @@ import {
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
+    viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     // The roster's team grouping reads the team list; "no teams" keeps the
     // list flat, which is the shape every case here was written against.
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })), create: vi.fn(), update: vi.fn(), remove: vi.fn() },
     // The warm greeting's read of the crewmate's work ledger. No ledger is the
     // state every case not about the greeting wants: the chat opens bare.
     crewBoard: vi.fn(() => Promise.reject(Object.assign(new Error('no_ledger'), { status: 404 }))),
-    memberRecap: vi.fn(() => Promise.reject(new Error('no recap in this test'))),
     memberThread: vi.fn(),
     // Mate's first greeting: the server decides, so the page only asks.
     memberGreet: vi.fn(() => Promise.resolve({ outcome: 'started' })),
@@ -209,8 +211,10 @@ vi.mock('../../components/WebPreviewPanel', () => ({
   ),
 }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -218,7 +222,6 @@ vi.mock('../../utils/terminalRegistry', () => ({
   useTerminalEnabled: () => true,
   useTerminalTitle: () => 'Terminal',
 }))
-vi.mock('../../hooks/useDevMode', () => ({ useDevMode: () => false }))
 
 // The profile settings write the live slot; the stub shows which slot the page
 // handed it, so a refused thread is proven to get none.
@@ -235,13 +238,12 @@ const CrewComposerRef = vi.hoisted(() => ({ current: null as unknown }))
 const chatPaneMounts = vi.hoisted(() => ({ count: 0 }))
 vi.mock('../../components/ChatPane', async () => {
   const { useEffect } = await import('react')
-  function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, crewmateGreeting, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown; crewmateGreeting?: import('react').ReactNode } & Record<string, unknown>) {
+  function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown } & Record<string, unknown>) {
     // Mount count: the New crewmate card must HIDE the pane, never unmount it.
     useEffect(() => { chatPaneMounts.count += 1 }, [])
     return (
       <div data-testid="chat-pane-stub" data-agent-locked={agentLocked ? '1' : '0'} data-follow-content-width={followContentWidth ? '1' : '0'} data-busy-mode={busyMode ?? 'split'} data-top-inset={topInset ?? ''} data-crew-composer={composerInput === CrewComposerRef.current ? '1' : '0'}>
         {slotKey}
-        {crewmateGreeting}
         {/* A static opening card is gone: no host may pass one. */}
         {'assistantWelcome' in rest && <div data-testid="assistant-welcome-stub" />}
         {/* Stands in for rendered transcript links (markdown anchors). */}
@@ -287,6 +289,9 @@ vi.mock('react-router-dom', async (importOriginal) => {
 })
 
 import { api } from '../../api/client'
+import { TEAMS_QUERY_KEY } from '../../api/teamsQuery'
+import type { QueryClient } from '@tanstack/react-query'
+import { AUTONUDGE_LOOPS_QUERY_KEY } from '../../components/autoNudgeLoop'
 import { resetDashboardOnLoad } from './dashboardOnLoad'
 import MembersPage from './MembersPage'
 import { resetFirstGreetingRequests } from './useFirstGreeting'
@@ -315,9 +320,6 @@ beforeEach(() => {
   resetFirstGreetingRequests()
   // The remembered member must not leak between cases.
   localStorage.clear()
-  // The page is reached only with the Crewmates preview on; the cases that
-  // pin what happens with it off turn it off themselves.
-  localStorage.setItem('mc-preview-crew', '1')
   // Nor the crewmate-created receipts (browser-session record).
   sessionStorage.clear()
   chatPaneMounts.count = 0
@@ -352,8 +354,8 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // door returning is a revert rather than a rewrite.
     const item = await openAddMenu()
     expect(item).toBeInTheDocument()
-    // New crewmate only; no team door.
-    expect(within(screen.getByTestId('member-add-menu')).getAllByRole('menuitem')).toHaveLength(1)
+    // New crewmate and Import from file only; no team door.
+    expect(within(screen.getByTestId('member-add-menu')).getAllByRole('menuitem')).toHaveLength(2)
     expect(screen.queryByTestId('member-add-team')).toBeNull()
     await closeAddMenu()
     expect(screen.queryByTestId('team-dialog-body')).toBeNull()
@@ -434,7 +436,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(within(card).getByTestId('team-inbox-option')).toHaveTextContent('Merge as is')
     expect(within(card).getByTestId('team-inbox-option-more')).toBeInTheDocument()
     // The chip's effect is written where the reader looks, not only in a tooltip.
-    expect(within(card).getByTestId('team-inbox-option-lead')).toHaveTextContent(/drafts a reply in oncall's chat; nothing is sent until you do/i)
+    expect(within(card).getByTestId('team-inbox-option-lead')).toHaveTextContent(/^drafts a reply in oncall's chat\.$/i)
     writePaneDraft('member-oncall', { text: 'Find the race', files: ['/workspace/note.txt'], pastes: [] })
     fireEvent.click(within(card).getByTestId('team-inbox-option'))
     expect(readPaneDraft('member-oncall')).toEqual({
@@ -585,7 +587,50 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(counts.className.split(/\s+/)).toEqual(expect.arrayContaining(['hidden', 'sm:inline']))
   })
 
-  it('a team with no crewmates keeps its header and opens an empty team view', async () => {
+  it('the status strip counts a routed delegation once, by its run', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 8, 22, 12, 0, 0) })
+    const now = Date.now() / 1000
+    memberProjectionStore.apply('oncall', 'activity', {
+      recent: [
+        { ts: now - 60, via: 'spawn', project: '' },
+        { ts: now - 120, via: 'select_crew', project: '' },
+        { ts: now - 8 * 86400, via: 'spawn', project: '' },
+      ],
+      today: 2,
+      week: 2,
+    }, 1)
+    vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
+    await renderPage([row({ name: 'oncall', slug: 'oncall' })])
+    await rosterRow('oncall')
+    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    const counts = await within(await screen.findByTestId('team-view')).findByTestId('team-status-counts')
+    expect(counts).toHaveTextContent('Runs: 1 today · 1 this week')
+  })
+
+  it('the week feed names a delegated run as a run, not a chat', async () => {
+    const now = Date.now() / 1000
+    vi.mocked(api.memberActivity).mockResolvedValue({
+      slug: 'oncall',
+      member: 'oncall',
+      capped: false,
+      entries: [
+        { ts: now - 60, via: 'spawn', project: '' },
+        { ts: now - 120, via: 'spawn', project: '/home/me/crew/workspace' },
+      ],
+    })
+    vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
+    await renderPage([row({ name: 'oncall', slug: 'oncall' })])
+    await rosterRow('oncall')
+    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    const rows = await within(await screen.findByTestId('team-view')).findAllByTestId('team-week-row')
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringContaining('Delegated run'),
+      expect.stringContaining('Delegated run in project workspace'),
+    ])
+    expect(rows.some((r) => /Chat/.test(r.textContent ?? ''))).toBe(false)
+  })
+
+  it('a team with no mates keeps its header and opens an empty team view', async () => {
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Release', members: [] }] })
     await renderPage([row({ name: 'oncall', slug: 'oncall' })])
     await rosterRow('oncall')
@@ -594,14 +639,26 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // Edit team, so it stays -- at "0 crewmates" -- above the No-team group.
     expect(headers.map((h) => h.dataset.team)).toEqual(['abc123abc123', 'no-team'])
     expect(headers[0]).toHaveTextContent('Release')
-    expect(headers[0]).toHaveTextContent('0 crewmates')
+    expect(headers[0]).toHaveTextContent('0 bots')
     fireEvent.click(headers[0])
     const view = await screen.findByTestId('team-view')
     expect(within(view).getByTestId('team-empty')).toBeInTheDocument()
     expect(within(view).getByTestId('team-edit')).toBeInTheDocument()
   })
 
-  it('a crewmate waiting on the user with no question in its tail gets a plain waiting card', async () => {
+  it('a team with no mates, read from a roster that loaded, still says nothing is waiting and no runs this week', async () => {
+    vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Release', members: [] }] })
+    await renderPage([row({ name: 'oncall', slug: 'oncall' })])
+    await rosterRow('oncall')
+    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    const view = await screen.findByTestId('team-view')
+    expect(within(view).getByTestId('team-empty')).toBeInTheDocument()
+    expect(within(view).getByTestId('team-subtitle')).toHaveTextContent('0 bots')
+    expect(await within(view).findByTestId('team-inbox-empty')).toHaveTextContent('Nothing waiting on you.')
+    expect(await within(view).findByTestId('team-week-empty')).toHaveTextContent('No runs this week.')
+  })
+
+  it('a mate waiting on the user with no question in its tail gets a plain waiting card', async () => {
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
     vi.mocked(api.chatSlotDetail).mockResolvedValue({
       messages: [{ role: 'assistant', content: 'Running the approval now.', ts: '2026-09-22T10:05:00Z' }],
@@ -689,7 +746,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(screen.getAllByTestId('team-group-header')[0]).toHaveTextContent('Release')
   })
 
-  it('a crewmate moved between teams leaves its old team in the cache too, so a failed refetch cannot show it twice', async () => {
+  it('a mate moved between teams leaves its old team in the cache too, so a failed refetch cannot show it twice', async () => {
     const triage = { id: 'aaaaaaaaaaaa', name: 'Triage', members: ['oncall', 'scribe'] }
     const release = { id: 'bbbbbbbbbbbb', name: 'Release', members: ['fixer'] }
     // First read answers; the refetch the save starts fails, so what the
@@ -725,17 +782,22 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
   it('an initial roster failure is said in an open team pane instead of calling the team empty', async () => {
     vi.mocked(api.members).mockRejectedValue(new Error('boom'))
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
+    // The roster read retries on its own (`retryThroughRestart`); no backoff,
+    // so the failure shows at once.
     renderWithProviders(
       <NavigationLeaveGuardProvider><MembersPage /></NavigationLeaveGuardProvider>,
-      { route: '/members?team=abc123abc123' },
+      { route: '/members?team=abc123abc123', queryDefaults: { retryDelay: 0 } },
     )
     const notice = await screen.findByTestId('team-view-roster-error')
-    expect(notice).toHaveTextContent(/Could not load your crewmates/i)
+    expect(notice).toHaveTextContent(/Could not load your Bots/i)
     // The roster column stands beside a team view from md up and carries its
     // own copy of the notice, so the pane's copy is the below-md one.
     expect(notice.closest('.md\\:hidden')).not.toBeNull()
     expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex')
     expect(screen.queryByTestId('team-empty')).toBeNull()
+    expect(screen.queryByTestId('team-inbox-empty')).toBeNull()
+    expect(screen.queryByTestId('team-week-empty')).toBeNull()
+    expect(screen.queryByTestId('team-subtitle')).toBeNull()
   })
 
   it('a failed team read is said in the open team pane too, where the roster that carries the notice is hidden below md', async () => {
@@ -814,7 +876,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(update).toHaveBeenCalledWith('abc123abc123', { add: ['scribe'], remove: ['oncall'] })
   })
 
-  it('the team view confirms a bound crewmate\'s thread once per open and never again on a window focus', async () => {
+  it('the team view confirms a bound mate\'s thread once per open and never again on a window focus', async () => {
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
     vi.mocked(api.chatSlotDetail).mockResolvedValue({ messages: [] } as never)
     await renderPage([row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' })])
@@ -898,17 +960,17 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(JSON.parse(localStorage.getItem('mc-members-teams-collapsed') ?? '[]')).toEqual(['abc123abc123'])
   })
 
-  it('the empty-state hero\'s "New crewmate" opens the card folded; its Advanced link opens it with Advanced settings unfolded', async () => {
+  it('the empty-state hero\'s "New bot" opens the card folded; its Advanced link opens it with Advanced settings unfolded', async () => {
     await renderPage([])
     const [cta] = await screen.findAllByTestId('crewmate-empty-cta')
-    expect(cta).toHaveTextContent('New crewmate')
+    expect(cta).toHaveTextContent('New bot')
     fireEvent.click(cta)
     expect(await screen.findByTestId('crewmate-create-look')).toBeInTheDocument()
     expect(screen.getByTestId('crewmate-create-advanced-toggle')).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByRole('combobox', { name: 'Built from' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: 'Goal' })).toBeNull()
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }))
     fireEvent.click((await screen.findAllByTestId('crewmate-empty-advanced'))[0])
-    expect(await screen.findByRole('combobox', { name: 'Built from' })).toBeInTheDocument()
+    expect(await screen.findByRole('textbox', { name: 'Goal' })).toBeInTheDocument()
     expect(screen.getByTestId('crewmate-create-advanced-toggle')).toHaveAttribute('aria-expanded', 'true')
     expect(navigateSpy).not.toHaveBeenCalledWith(expect.stringContaining('/capabilities'))
   })
@@ -1057,6 +1119,26 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(screen.queryByTestId('member-presence-dot')).toBeNull()
   })
 
+  it('keeps a member present while its only children are queued, then clears it', async () => {
+    // A child held behind the spawn caps has not started, so the slots frame
+    // reports subagents_running false; the queued depth still marks the session busy.
+    const { store } = await renderPage([
+      row({ bound: true, slot_key: 'member-oncall', running: false }),
+    ])
+    act(() => {
+      store.dispatch(sseSlots([{
+        key: 'member-oncall', mode: 'member', running: false,
+        subagents_running: false, messages: 0,
+      }] as never))
+      store.dispatch(sseSubagentQueued({ slot: 'member-oncall', queued: 2 } as never))
+    })
+    expect(screen.getAllByTestId('member-presence-dot')).toHaveLength(1)
+    act(() => {
+      store.dispatch(sseSubagentQueued({ slot: 'member-oncall', queued: 0 } as never))
+    })
+    expect(screen.queryByTestId('member-presence-dot')).toBeNull()
+  })
+
   it('the search box filters the roster by name', async () => {
     await renderPage([
       row({ name: 'radar', slug: 'radar', dashboard_created: true }),
@@ -1070,5 +1152,48 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(roster().getByText('scribe')).toBeTruthy()
     fireEvent.change(box, { target: { value: '' } })
     expect(roster().getByText('radar')).toBeTruthy()
+  })
+
+  // The notices above an open DM take the floating header's inset from the
+  // chat pane while they show. A notice that unmounted for the length of a
+  // re-read moved that inset into the pane and back, and the transcript under
+  // the reader jumped by the header's height (the failed team read re-reads
+  // every 30s). A re-read of a list that never loaded clears `error` while it
+  // runs, so the notice has to hold through it.
+  describe('a failed read above an open DM', () => {
+    // resetApiMocks in the file's beforeEach resets these too; the reset here
+    // keeps the answers these cases set visibly local to them.
+    afterEach(() => {
+      vi.mocked(api.teams.list).mockReset()
+      vi.mocked(api.autonudgeList).mockReset()
+    })
+
+    const openWithNotice = async (testId: string) => {
+      const { queryClient } = await renderPage([row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' })], 'kirocrew', { route: '/members?member=oncall' })
+      await screen.findByTestId(testId, undefined, PANE_READY)
+      return queryClient
+    }
+    // Starts a re-read that stays in flight, then checks the notice is still up.
+    const rereadKeepsNotice = async (queryClient: QueryClient, read: { mock: { calls: unknown[] } }, testId: string, key: readonly unknown[]) => {
+      const calls = read.mock.calls.length
+      void queryClient.refetchQueries({ queryKey: key })
+      await waitFor(() => expect(read.mock.calls.length).toBe(calls + 1))
+      expect(queryClient.getQueryState(key)?.fetchStatus).toBe('fetching')
+      expect(screen.getByTestId(testId)).toBeTruthy()
+    }
+
+    it('a failed team read keeps its notice while it re-reads', async () => {
+      vi.mocked(api.teams.list).mockRejectedValue(new Error('boom'))
+      const queryClient = await openWithNotice('member-main-teams-error')
+      vi.mocked(api.teams.list).mockImplementation(() => new Promise<never>(() => {}))
+      await rereadKeepsNotice(queryClient, vi.mocked(api.teams.list), 'member-main-teams-error', TEAMS_QUERY_KEY)
+    })
+
+    it('a failed patrol read keeps its notice while it re-reads', async () => {
+      vi.mocked(api.autonudgeList).mockRejectedValue(new Error('boom'))
+      const queryClient = await openWithNotice('member-main-patrol-error')
+      vi.mocked(api.autonudgeList).mockImplementation(() => new Promise<never>(() => {}))
+      await rereadKeepsNotice(queryClient, vi.mocked(api.autonudgeList), 'member-main-patrol-error', AUTONUDGE_LOOPS_QUERY_KEY)
+    })
   })
 })

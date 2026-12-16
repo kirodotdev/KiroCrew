@@ -37,7 +37,9 @@ if TYPE_CHECKING:
 # short window instead of burning the full 2h human-approval window. Subagent
 # approvals are NOT background: they route to the dashboard where the spawning
 # human is present (via the parent slot), so they keep the long interactive window.
-_BACKGROUND_APPROVAL_SOURCES = frozenset({"cron", "heartbeat", "taskrunner", "autonudge", ""})
+_BACKGROUND_APPROVAL_SOURCES = frozenset(
+    {"cron", "heartbeat", "taskrunner", "autonudge", "app", ""}
+)
 
 
 # Tool-name prefixes treated as read-only by the --approval reads flag.
@@ -283,8 +285,9 @@ def _build_heartbeat_hooks(user_hooks: HookManager) -> HookManager:
         from the read-only tier, so it reaches ``_heartbeat_approval`` too
 
     They drop:
-      - ``auto_approve_tools`` (set to empty so the heartbeat allowlist in
-        ``_is_heartbeat_safe_tool`` is the sole approval authority)
+      - ``auto_approve_tools`` and ``auto_approve_tool_identities`` (left
+        empty so the heartbeat allowlist in ``_is_heartbeat_safe_tool`` is the
+        sole approval authority)
       - ``auto_replies`` / ``transforms`` / ``context_rules`` (chat-only)
       - the gate's read-only classifier tier (``defer_reads_to_approver``): it
         auto-approves on the ACP ``kind``, the title and ``is_shell``, all of
@@ -297,6 +300,7 @@ def _build_heartbeat_hooks(user_hooks: HookManager) -> HookManager:
     through takes the ``on_tool_approval`` branch, where ``_heartbeat_approval``
     enforces the strict allowlist + SEL audit.
     """
+    user_hooks._follow_denied_file()  # noqa: SLF001 -- carry the current keystone state
     user_cfg = user_hooks._config  # noqa: SLF001 -- internal hooks state by design
     scoped = HooksConfig(
         auto_approve_tools=[],
@@ -305,9 +309,10 @@ def _build_heartbeat_hooks(user_hooks: HookManager) -> HookManager:
         # what a heartbeat settles without the allowlist, never widen it.
         confirm_tools=list(user_cfg.confirm_tools),
         confirm_tools_unknown=user_cfg.confirm_tools_unknown,
-        # Denied-command opt-out state carries over: denies can only narrow what
-        # runs in a heartbeat session, never widen it, so the effective built-in
-        # ruleset (and user-added denies) must apply here too.
+        # Denied-command state carries over: denies can only narrow what runs in
+        # a heartbeat session, never widen it, so the built-in rules the owner
+        # turned on (and user-added denies) must apply here too.
+        denied_commands_enabled_ids=list(user_cfg.denied_commands_enabled_ids),
         denied_commands_disabled_ids=list(user_cfg.denied_commands_disabled_ids),
         denied_commands_disable_all=user_cfg.denied_commands_disable_all,
         denied_commands_user_added=list(user_cfg.denied_commands_user_added),

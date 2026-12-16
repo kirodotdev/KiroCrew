@@ -35,19 +35,46 @@ that:
 Adding the next quick prompt is one row in :data:`QUICK_PROMPTS` plus one
 description key in the composer menu. It is never a new code path.
 
+A user adds their own row without patching the install: a saved prompt in the
+global prompt library, ``~/.kiro/prompts/<name>.md``, whose frontmatter carries
+``slash_command: true`` expands as ``/<name>`` (see :func:`user_quick_prompt`).
+
 A quick-prompt token must NOT collide with a command some surface parses AHEAD of
 the funnel — ``_SLASH_COMMANDS`` in ``dashboard/chat_utils.py``, or a channel's own
 alias set in ``<channel>/commands.py``. A colliding token would be handled by that
 surface and never expand: per-surface drift, the exact thing this layer exists to
-end. A test unions every one of those sets and pins the disjointness.
+end. A test unions every one of those sets and pins the disjointness, and the same
+union is :data:`_RESERVED_TOKENS`, which a user prompt may not claim.
 """
 
 from __future__ import annotations
 
+import codecs
+import logging
+import os
 import re
+import stat
+import threading
 from dataclasses import dataclass
+from pathlib import Path
 
-__all__ = ["QUICK_PROMPTS", "QuickPrompt", "expand_quick_prompt"]
+from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
+from kiro_crew.security import redact
+from kiro_crew.skills import SkillsLoader
+from kiro_crew.user_json import wide_bom_reason
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "QUICK_PROMPTS",
+    "QuickPrompt",
+    "UserQuickPrompt",
+    "expand_quick_prompt",
+    "user_quick_prompt",
+    "user_quick_prompt_menu",
+    "wide_encoded_user_prompts",
+]
 
 
 # Shared by every row: the shape of the answer, as distinct from its subject.
@@ -174,12 +201,245 @@ def expand_quick_prompt(text: str) -> str | None:
     if not match:
         return None
     token = match.group(1).lower()
+    arg = (match.group(2) or "").strip()
+    header = _HEADER.format(token=token)
     row = QUICK_PROMPTS.get(token)
     if row is None:
-        return None
-    arg = (match.group(2) or "").strip()
+        user = user_quick_prompt(token)
+        if user is None:
+            return None
+        # The user's own prompt is the whole instruction: no style contract.
+        # An argument with no ``{arg}`` to land in is appended, not dropped.
+        body = user.body.replace("{arg}", arg) if "{arg}" in user.body else f"{user.body}\n\n{arg}"
+        return f"{header}\n{body.strip()}\n"
     # str.replace, not str.format: the argument is the user's own text and may
     # legitimately contain braces (a JSON blob, an f-string, a Rust generic).
     # format() would raise KeyError/ValueError on those and lose the turn.
     body = row.with_arg.replace("{arg}", arg) if arg else row.zero_arg
-    return f"{_HEADER.format(token=token)}\n{body.strip()}\n\n{_STYLE_CONTRACT.strip()}\n"
+    return f"{header}\n{body.strip()}\n\n{_STYLE_CONTRACT.strip()}\n"
+
+
+# ── User quick prompts ────────────────────────────────────────────────────────
+# Opt-in, because ``~/.kiro/prompts`` is also the ``@prompt`` library and most of
+# it is not meant to be a command. Read by exact name on every use, so an edit
+# applies to the next turn and nothing is cached.
+
+# The frontmatter key that turns a saved prompt into ``/<file name>``.
+_USER_PROMPT_FLAG = "slash_command"
+
+# The cap the ``@prompt`` read applies (``prompts_authoring.MAX_PROMPT_BYTES``).
+_USER_PROMPT_MAX_BYTES = 100_000
+
+# The token shape, checked before the token names a file: no dot, no separator.
+_USER_TOKEN_RE = re.compile(r"/[a-z][a-z0-9-]*")
+
+# Every token a surface handles BEFORE ``build_message``: the dashboard's slash
+# gate and composer, the commands the Claude harness lists, and each channel's
+# own aliases. A user prompt with one of these names would expand on some
+# surfaces only, so it is not a quick prompt at all. ``test_quick_prompts.py``
+# pins this set against every source.
+_RESERVED_TOKENS = frozenset(QUICK_PROMPTS) | frozenset("""
+    /agent /agents /bg /bot /bots /btw /cancel /changelog /chat /clear /code /commands
+    /compact /context /cron /crons /dashboard /editor /exit /experiment /fork /goal
+    /help /hooks /incognito /init /issue /kb /kirocrew /link /logdump /mcp
+    /model /models /new /onboarding /paste /ping /prompts /q /queue /quit
+    /reply /reset /review /security-review /session /sessions /side /spawn
+    /start /status /steer /stop /tangent /task /tasks /temporary /title /todos
+    /tools /unlink /usage /voice /workflow /workflows /yolo
+    """.split())
+
+
+@dataclass(frozen=True)
+class UserQuickPrompt:
+    """An opted-in saved prompt: its menu description and its body."""
+
+    description: str
+    body: str
+
+
+# Each saved prompt already warned about as UTF-16 or UTF-32, so the menu scan
+# that reads every prompt does not log the same line again. A read that finds
+# nothing to warn about removes its entry, so a file saved wide again is named
+# again. The lock makes the check and the add one step across worker threads.
+_WARNED_WIDE: set[str] = set()
+_WARNED_WIDE_LOCK = threading.Lock()
+
+
+def _user_prompts_dir() -> Path:
+    return Path.home() / ".kiro" / "prompts"
+
+
+def _wide_slash_reason(path: Path, raw: bytes) -> str | None:
+    """The re-save reason when *path* would be a slash command once saved as UTF-8.
+
+    ``None`` unless *raw* is UTF-16 or marked UTF-32 text
+    (:func:`~kiro_crew.user_json.wide_bom_reason`), the lowercased file name is a
+    token (token-shaped, not a built-in command), and the text, decoded as that
+    encoding, opts in with ``slash_command: true``.
+    """
+    reason = wide_bom_reason(raw)
+    if reason is None:
+        return None
+    token = f"/{path.stem.lower()}"
+    if token in _RESERVED_TOKENS or not _USER_TOKEN_RE.fullmatch(token):
+        return None
+    if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        encoding = "utf-32"
+    elif raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding = "utf-16"
+    else:
+        # Unmarked UTF-16: the NUL follows an ASCII byte in little-endian text.
+        encoding = "utf-16-le" if raw[:1] != b"\0" else "utf-16-be"
+    try:
+        meta = parse_frontmatter(raw.decode(encoding, errors="replace"), SKILL_LOADER)
+    except ValueError:
+        return None
+    if meta.get(_USER_PROMPT_FLAG, "").strip().lower() != "true":
+        return None
+    return reason
+
+
+def _warn_wide_once(path: Path, raw: bytes) -> None:
+    """Log once that *path* would be a slash command if it were saved as UTF-8."""
+    reason = _wide_slash_reason(path, raw)
+    key = str(path)
+    with _WARNED_WIDE_LOCK:
+        if reason is None:
+            _WARNED_WIDE.discard(key)
+            return
+        if key in _WARNED_WIDE:
+            return
+        _WARNED_WIDE.add(key)
+    logger.warning(
+        "saved prompt ~/.kiro/prompts/%s is not read as a slash command: %s", path.name, reason
+    )
+
+
+def _read_user_prompt(path: Path, root: str) -> UserQuickPrompt | None:
+    """*path* as a quick prompt, or ``None`` unless its frontmatter opts in.
+
+    Read through the same no-link, size-capped gate as an ``@prompt`` mention,
+    and redacted like one, because the body is spliced into the turn.
+    """
+    try:
+        raw = safe_read_file_bytes_nolink(
+            str(path), within_root=root, max_bytes=_USER_PROMPT_MAX_BYTES
+        )
+    except FileTooLargeError:
+        return None
+    if raw is None:
+        return None
+    # The read below still runs: a wide file finds no column-0 fence and stays
+    # opted out, so only the warning is added.
+    _warn_wide_once(path, raw)
+    # ``utf-8-sig`` drops one leading byte-order mark, which a file saved
+    # "UTF-8 with BOM" (Notepad, PowerShell ``Set-Content -Encoding UTF8``)
+    # carries. Left in, the mark sits in front of the column-0 ``---`` fence,
+    # so the frontmatter parses as empty and the opt-in is lost; it would also
+    # land in the spliced body. A file without the mark decodes as before.
+    text = raw.decode("utf-8-sig", errors="replace")
+    try:
+        meta = parse_frontmatter(text, SKILL_LOADER)
+    except ValueError:
+        return None
+    if meta.get(_USER_PROMPT_FLAG, "").strip().lower() != "true":
+        return None
+    body = redact(SkillsLoader.strip_frontmatter(text))
+    first_line = next((line for line in body.splitlines() if line.strip()), "")
+    description = redact(meta.get("description", "")) or first_line.strip().lstrip("#").strip()
+    return UserQuickPrompt(description=description, body=body)
+
+
+def user_quick_prompt(token: str) -> UserQuickPrompt | None:
+    """The opted-in ``~/.kiro/prompts/<name>.md`` behind *token*, or ``None``.
+
+    File IO: callers on the event loop run it in a thread.
+    """
+    token = token.lower()
+    if token in _RESERVED_TOKENS or not _USER_TOKEN_RE.fullmatch(token):
+        return None
+    prompts_dir = _user_prompts_dir()
+    try:
+        root = str(prompts_dir.resolve())
+    except (OSError, RuntimeError):
+        return None
+    return _read_user_prompt(prompts_dir / f"{token[1:]}.md", root)
+
+
+def user_quick_prompt_menu() -> list[dict[str, str]]:
+    """``GET /api/slash-commands`` rows for the opted-in prompts in ``~/.kiro/prompts``.
+
+    Each name goes through :func:`user_quick_prompt`, so the menu offers exactly
+    what would expand. A directory scan: callers on the event loop run it in a
+    thread.
+    """
+    tokens = sorted({f"/{path.stem.lower()}" for path in _user_prompts_dir().glob("*.md")})
+    return [
+        {"name": t, "description": p.description} for t in tokens if (p := user_quick_prompt(t))
+    ]
+
+
+def reserved_user_prompts() -> list[Path]:
+    """The opted-in prompts in ``~/.kiro/prompts`` that a built-in command shadows.
+
+    A file named after a reserved token never expands and has no menu row, so
+    ``kirocrew doctor`` names it and asks for a rename. A directory scan.
+    """
+    prompts_dir = _user_prompts_dir()
+    try:
+        root = str(prompts_dir.resolve())
+    except (OSError, RuntimeError):
+        return []
+    return [
+        path
+        for path in sorted(prompts_dir.glob("*.md"))
+        if f"/{path.stem.lower()}" in _RESERVED_TOKENS and _read_user_prompt(path, root)
+    ]
+
+
+def wide_encoded_user_prompts() -> list[tuple[Path, str]]:
+    """The prompts in ``~/.kiro/prompts`` that a UTF-8 re-save would make slash commands.
+
+    The read is UTF-8, so a UTF-16 or marked UTF-32 file's ``slash_command``
+    opt-in is never seen: it has no menu row and its name is sent as typed.
+    ``kirocrew doctor`` names each with the re-save reason of
+    :func:`~kiro_crew.user_json.wide_bom_reason` (see :func:`_wide_slash_reason`
+    for which files qualify). A directory scan.
+    """
+    prompts_dir = _user_prompts_dir()
+    try:
+        root = str(prompts_dir.resolve())
+    except (OSError, RuntimeError):
+        return []
+    found: list[tuple[Path, str]] = []
+    for path in sorted(prompts_dir.glob("*.md")):
+        try:
+            # shortcut: the cap applies to the wide bytes, so a UTF-16 file of
+            # 100-200 KB that would fit once re-saved as UTF-8 is not named;
+            # name it as too large if users hit that.
+            raw = safe_read_file_bytes_nolink(
+                str(path), within_root=root, max_bytes=_USER_PROMPT_MAX_BYTES
+            )
+        except FileTooLargeError:
+            continue
+        reason = None if raw is None else _wide_slash_reason(path, raw)
+        if reason is None:
+            continue
+        # The loader opens ``<lowercase token>.md``: a mixed-case name is named
+        # only where that is this very file (a case-insensitive filesystem).
+        if _same_file(prompts_dir / f"{path.stem.lower()}.md", path):
+            found.append((path, reason))
+    return found
+
+
+def _same_file(loaded_as: Path, path: Path) -> bool:
+    """Whether the loader's *loaded_as* opens *path* itself, following no link."""
+    if loaded_as.name == path.name:
+        return True
+    try:
+        a, b = os.lstat(loaded_as), os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(a.st_mode):
+        return False
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)

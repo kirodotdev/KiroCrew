@@ -12,7 +12,12 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.dashboard.system_notices import (
+    is_harness_advisory_row,
+    is_system_notice,
+    newest_first_past_file_changes_row,
+)
+from kiro_crew.history_schema import transcript_sort_key
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
@@ -34,6 +39,11 @@ def parse_cls_meta(cls_val: str) -> dict | None:
     (live WS push) so the frontend sees an identical ``meta`` structure.
     """
     if not cls_val:
+        return None
+    # Only a JSON object becomes meta, and its text opens with "{" after any
+    # whitespace. Most rows carry a CSS class ("msg msg-a"), answered here
+    # without a json.loads that can only fail.
+    if isinstance(cls_val, str) and not cls_val.lstrip().startswith("{"):
         return None
     try:
         meta = json.loads(cls_val)
@@ -59,7 +69,7 @@ def chat_message_frame(note: dict, *, include_metadata: bool) -> dict[str, Any]:
     """Serialise a broadcast note into the wire ``chat_message`` frame.
 
     ONE serialiser for both delivery doors — the WebSocket arm in
-    ``_broadcast_note`` and the SSE arm in ``handlers/updates_streams.py:api_stream``.
+    ``slots_push._broadcast`` and the SSE arm in ``handlers/updates_streams.py:api_stream``.
     They are fed the same note by ``_broadcast()``, so a field added here
     reaches both; building the frame twice is how the SSE door drifts into
     dropping ``meta`` while the WS one carries it.
@@ -149,13 +159,14 @@ def is_quiet_end_row(m: dict) -> bool:
     return tool in (None, "", QUIET_END_TOOL) and server in (None, "", QUIET_END_SERVER)
 
 
-def chat_message_note(slot_key: str, msg: dict, *, workspace: str | None) -> dict[str, Any]:
+def chat_message_note(slot_key: str, msg: dict, *, workspace: str | None = None) -> dict[str, Any]:
     """Build the ``chat_message`` broadcast note for an appended row.
 
     The ONE builder shared by the append door (``_broadcast_chat_message``) and
     the reader-suppressed frame in ``append_and_surface``, so a row leaves the
     backend in one form whichever door delivers it. *workspace* scopes the
-    allowed-link hosts, as in ``_prepare_messages``.
+    allowed link hosts of the row's blocked-link records, as in
+    ``_prepare_messages``.
     """
     role = msg.get("role", "")
     content = msg.get("content", "")
@@ -174,23 +185,10 @@ def chat_message_note(slot_key: str, msg: dict, *, workspace: str | None) -> dic
     from kiro_crew.dashboard.chat_utils import (
         redact_display_content,
         serialize_wire_content,
-        with_allowed_links_restored,
     )
 
-    restored_meta: dict | None = None
     if role != "user" and content:
-        # The same allowed-host scope as _prepare_messages, so the live
-        # frame and the history agree on an allowed link: its placeholder
-        # becomes the address again, then the display pass runs.
-        from kiro_crew.security.exfil import scoped_exempt_hosts
-        from kiro_crew.security.redaction_allow import allowed_hosts_for
-
-        with scoped_exempt_hosts(allowed_hosts_for(workspace)):
-            if isinstance(content, str) and isinstance(msg.get("meta"), dict):
-                shown = with_allowed_links_restored({"content": content, "meta": msg["meta"]})
-                content = shown["content"]
-                restored_meta = shown["meta"]
-            content = redact_display_content(content)
+        content = redact_display_content(content)
     else:
         # The wire-string invariant covers EVERY row: a structured user
         # row or a falsy container serializes to text without redaction.
@@ -215,14 +213,10 @@ def chat_message_note(slot_key: str, msg: dict, *, workspace: str | None) -> dic
     # Deliberately NOT redacted here, unlike the `cls` branch above (which is
     # sanitised by parse_cls_meta). Two reasons, both load-bearing:
     #
-    # 1. This is the LIVE oauth banner's egress path. _emit_mcp_oauth_request
-    #    appends the banner with a real `oauth_url`, already gated by
-    #    security.oauth_url_contains_credential — the shared security gate, which
-    #    exempts standard high-entropy OAuth values only at exact code-owned
-    #    authorization endpoints while scanning everything else fail-closed.
-    #    Running _redact_meta_for_role here would blank a genuine
-    #    Google/GitHub consent URL and break the user's ability to authorize
-    #    an MCP server.
+    # 1. Generic redaction would blank a real consent URL, which is high
+    #    entropy by design. An `mcp_oauth` row is the one exception, and it is
+    #    gated below by _redact_meta_for_role, whose URL gate is the same one the
+    #    emit site applies, so a live banner keeps its link.
     # 2. chat_utils imports from this module, so importing the redactors the
     #    other way would be a cycle.
     #
@@ -231,18 +225,50 @@ def chat_message_note(slot_key: str, msg: dict, *, workspace: str | None) -> dic
     # in per-role. Both restore loops pass broadcast=False, and the ONE
     # exception is refresh_channel_window, which replays a channel
     # transcript's tail and passes broadcast_user=True so a message typed in
-    # Slack renders at all (nothing rendered it optimistically here). That
-    # exception cannot carry unredacted meta: ConversationLog.append writes
-    # only role/content/ts/source_thread/source_user for such a row -- no
-    # meta dict -- so the arm below never fires for it, and the row's
-    # content is human-typed, which is deliberately raw at every other
-    # boundary too. The invariant is pinned by
+    # Slack renders at all (nothing rendered it optimistically here).
+    # ConversationLog.append writes only role/content/ts/source_thread/
+    # source_user for such a row -- no meta dict -- and the row's content is
+    # human-typed, which is deliberately raw at every other boundary too. A
+    # line written by anything other than that writer can carry meta, which
+    # is why the `mcp_oauth` arm below gates the link it would draw. The invariant is pinned by
     # test_rehydrate_does_not_broadcast_replayed_messages and
     # test_restore_recent_sessions_does_not_broadcast_either. Do not relax
     # it further without re-checking that meta is still absent.
-    direct_meta = restored_meta if restored_meta is not None else msg.get("meta")
+    direct_meta = msg.get("meta")
     if direct_meta and isinstance(direct_meta, dict):
         payload["meta"] = {**(payload.get("meta") or {}), **direct_meta}
+    # The blocked-link records of the text this frame sends, under the same
+    # allowed-host scope as _prepare_messages, so the live frame and the history
+    # agree on which links render as a Blocked link card. A value the row's meta
+    # carries under the key is dropped either way (with_blocked_links).
+    from kiro_crew.dashboard.chat_utils import allowed_hosts_for, with_blocked_links
+    from kiro_crew.security.blocked_links import allowed_host_audit_epoch, allowed_link_hosts
+    from kiro_crew.security.redaction_allow import normalize_workspace
+
+    held = payload.get("meta")
+    base = held if isinstance(held, dict) else {}
+    from kiro_crew.dashboard.chat_utils_display import _renders_links
+
+    if _renders_links(role, content):
+        epoch = allowed_host_audit_epoch()
+        with allowed_link_hosts(
+            allowed_hosts_for(workspace), normalize_workspace(workspace), epoch
+        ):
+            shown = with_blocked_links(base, content)
+    else:
+        shown = with_blocked_links(base, None)
+    if shown is not base:
+        payload["meta"] = shown
+    if role == "mcp_oauth" and isinstance(payload.get("meta"), dict):
+        # An `mcp_oauth` row's meta carries the Authorize link the client draws.
+        # A replayed transcript line (refresh_channel_window broadcasts the
+        # rows it re-appends) can be agent-written, cls and meta alike, so the
+        # link leaves here only under the same provenance and shape gates as
+        # the HTTP history path. A banner the emit site just appended is
+        # recorded before its append and passes unchanged.
+        from kiro_crew.dashboard.chat_utils import _redact_meta_for_role
+
+        payload["meta"] = _redact_meta_for_role(role, payload["meta"])
     return payload
 
 
@@ -301,7 +327,17 @@ def is_stop_event_row(m: dict) -> bool:
 #: turn; here the question is whether a dispatch happened that got no reply,
 #: and a recovery or replay dispatch that died is exactly such a turn.
 _TURN_INJECT_KINDS: frozenset[str] = frozenset(
-    {"cron", "mcp_app", "recovery", "user_replay", "synthesis", "automation_notice"}
+    {
+        "cron",
+        "mcp_app",
+        "resource",
+        "recovery",
+        "user_replay",
+        "synthesis",
+        "automation_notice",
+        "workflow",
+        "heartbeat",
+    }
 )
 
 
@@ -317,6 +353,31 @@ TURN_OPENING_INJECT_KINDS: frozenset[str] = _TURN_INJECT_KINDS - _TURN_CONTINUIN
 def _is_turn_inject(meta: object) -> bool:
     """Whether an ``inject`` row's meta says it dispatched a turn."""
     return isinstance(meta, dict) and meta.get("injectKind") in _TURN_INJECT_KINDS
+
+
+#: ``chat_utils.MODEL_UNAVAILABLE_KIND``, spelled here because ``chat_utils``
+#: imports this module (``test_model_unavailable_settles_turn.py`` pins the two
+#: equal, and ``MODEL_UNAVAILABLE_KIND`` in ``website/src/lib/modelUnavailable.ts``
+#: is the frontend twin).
+_MODEL_UNAVAILABLE_KIND = "model_unavailable"
+
+
+def is_model_unavailable_row(m: dict) -> bool:
+    """True when *m* is the terminal card a spent ladder leaves on a refused model.
+
+    The row a capacity or rollout refusal ends on once the retry ladder and the
+    ``agent.fallback_model`` chain are spent. It SETTLES the turn rather than
+    interrupting it: the backend has already refused the same turn on the same
+    model several times, so Resume would only repeat it, and the fix is the
+    model picker the card offers. Read from ``meta.kind`` (every row appended
+    with ``meta=``) or a top-level ``kind`` (a rebuilt row), never from prose.
+    """
+    if m.get("role") != "error":
+        return False
+    if m.get("kind") == _MODEL_UNAVAILABLE_KIND:
+        return True
+    meta = m.get("meta")
+    return isinstance(meta, dict) and meta.get("kind") == _MODEL_UNAVAILABLE_KIND
 
 
 def is_turn_interrupted(messages: list[dict]) -> bool:
@@ -344,6 +405,10 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     deliberately BOTH halves -- the tag alone cannot decide, because an
     automatic compaction can write the same tagged row inside an ordinary turn
     whose real reply never arrived, and that tail is a genuine interruption.
+    A third shape settles the turn the same way: the terminal card a spent ladder
+    leaves when the backend refused the selected model for capacity or a rollout
+    (:func:`is_model_unavailable_row`). Resume would send the same turn to the
+    same refused model, so the card offers the model picker instead.
 
     Selects the wording injected for the model (``_MANUAL_RESUME_MSG`` vs
     ``_MANUAL_CONTINUE_MSG``), gates whether the composer offers the Resume
@@ -370,6 +435,12 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     # act and must not close it -- a gateway that died in that later work
     # would otherwise hide behind it.
     saw_later_tool = False
+    # A drained sub-agent completion (role ``subagent``) opens a turn of its own,
+    # so a refused-model card older than it settles only its own turn.
+    saw_later_opener = False
+    # A harness's advisory of the newest turn answers it as an assistant row does,
+    # whichever side of an error row the runner landed it on.
+    saw_advisory = False
     for m in reversed(messages):
         role = m.get("role")
         meta = m.get("meta") or {}
@@ -409,13 +480,18 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
                 saw_compaction_result = True
             continue
         if role == "inject" and m.get("content") and _is_turn_inject(meta):
-            return True
+            return saw_trailing_error if saw_advisory else True
+        if role == "subagent":
+            saw_later_opener = True
         # A monitor loop's cycle row always dispatches a turn; unanswered, it
         # is the same shape as an unanswered user row.
         if role == "nudge" and m.get("content"):
-            return True
+            return saw_trailing_error if saw_advisory else True
+        if is_harness_advisory_row(m) and m.get("content"):
+            saw_advisory = True
+            continue
         if role in ("user", "assistant") and m.get("content"):
-            if role != "user":
+            if role != "user" or saw_advisory:
                 return saw_trailing_error
             # A ``/compact`` answered by its compaction notice is a FINISHED
             # turn -- unless an error row trails the notice, which is the same
@@ -431,6 +507,12 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
                 return saw_trailing_error
             return True
         if role == "error":
+            # The card a refused model's spent ladder ends on settles the turn,
+            # like a Stop: Resume would send it to the same refused model again.
+            # Only reached as the newest turn's terminator, because a later
+            # user, inject or assistant row returns above first.
+            if is_model_unavailable_row(m) and not saw_later_opener:
+                return False
             saw_trailing_error = True
     # The walk ran off the start of the window without meeting a conversational
     # row: a long turn can push its own opener and reply into the frozen prefix,
@@ -438,6 +520,92 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     # the assistant branch above honors -- the turn ended in it and nothing
     # newer proves completion -- so it decides the same way.
     return saw_trailing_error
+
+
+def holds_conversation(messages: list[dict], *, older_rows: bool) -> bool:
+    """True when *messages*, a slot's window, hold a real turn to continue FROM.
+
+    The conversation's floor qualifies: a user or assistant row with content
+    (a system notice such as a compaction notice is scaffolding), or a heartbeat
+    prompt's ``inject`` row, which delivered to an unused chat is the only
+    request there. Rows are walked with the same skip rules as
+    ``is_turn_interrupted``, so the two cannot disagree about what the floor is.
+
+    With *older_rows* (rows older than the window are on disk), a ``tool`` row
+    qualifies too: a long turn pushes its own opener and reply out of the window
+    and leaves its tool rows here. An error row or notices alone are no turn of
+    their own and never qualify.
+    """
+    saw_tool = False
+    for m in messages:
+        role = m.get("role")
+        meta = m.get("meta")
+        if is_system_notice(role, meta):
+            continue
+        if role in ("user", "assistant") and m.get("content"):
+            return True
+        if (
+            role == "inject"
+            and m.get("content")
+            and isinstance(meta, dict)
+            and meta.get("injectKind") == "heartbeat"
+        ):
+            return True
+        saw_tool = saw_tool or role == "tool"
+    return older_rows and saw_tool
+
+
+#: How long an interrupted turn stays on offer to the bulk Resume: a week, the
+#: same window an ``[OPTIONS:]`` ending keeps its session in Waiting. A
+#: transcript is restored with its tail on every boot, so a turn cut short once
+#: would otherwise be offered for as long as the session exists.
+INTERRUPTED_BULK_RESUME_MAX_AGE_SECS = 7 * 24 * 3600
+
+
+def is_interruption_stale(messages: list[dict], now: float) -> bool:
+    """True when the newest durable row is older than the bulk-Resume window.
+
+    Only the bulk Resume (the sidebar's "Resume N sessions" row and
+    ``POST /api/chat/slots/resume-all``) reads this. The session still counts as
+    interrupted everywhere else, so its own composer keeps offering Resume.
+
+    The newest durable row is the same row the sidebar sorts by (``last_ts``):
+    a session someone touched since the turn was cut short is not stale. An
+    unreadable stamp is never stale, so the session stays on offer as before.
+    """
+    for m in reversed(messages):
+        if m.get("role") in _TRANSIENT_ROLES:
+            continue
+        bucket, at = transcript_sort_key(m.get("ts") or "")
+        return bucket == 0 and now - at > INTERRUPTED_BULK_RESUME_MAX_AGE_SECS
+    return False
+
+
+#: ``chat_utils.AUTH_REQUIRED_KIND`` and ``KIRO_CLI_SIGN_IN_KIND``, spelled here for the
+#: reason ``_MODEL_UNAVAILABLE_KIND`` is (``test_newest_error_is_sign_in.py`` pins them equal).
+_SIGN_IN_KINDS = ("auth_required", "kiro_cli_sign_in")
+
+
+def newest_error_is_sign_in(messages: list[dict]) -> bool:
+    """True when the newest error row is a sign-in error and no reply or new turn follows it.
+
+    The sidebar's twin of ``authRequiredIsNewest`` in
+    ``website/src/pages/chat/transcriptRenderers.tsx``, so an interrupted
+    session's row names the sign-in first, as the composer's hint does.
+    ``test/fixtures/sign_in_newest_rows.json`` holds both to the same answers.
+    """
+    for m in newest_first_past_file_changes_row(messages):
+        role = m.get("role")
+        meta = m.get("meta")
+        if not isinstance(meta, dict):
+            meta = {}
+        if role == "error":
+            return m.get("kind") in _SIGN_IN_KINDS or meta.get("kind") in _SIGN_IN_KINDS
+        if role in ("assistant", "nudge", "subagent") or (role == "user" and not meta.get("steer")):
+            return False
+        if role == "inject" and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS:
+            return False
+    return False
 
 
 def _mark_permission_resolved(
@@ -485,7 +653,7 @@ def _mark_permission_resolved(
 #: count the durable rows it folds into the frozen prefix — and re-exported by
 #: ``chat_persistence`` as ``_TRANSIENT_ROLES`` for its readers, so there is one
 #: definition rather than two that can drift.
-_TRANSIENT_ROLES = frozenset({"chunk", "done", "streaming", "queued", "permission"})
+_TRANSIENT_ROLES = frozenset({"chunk", "done", "streaming", "queued", "permission", "elicitation"})
 
 
 def durable_row_count(rows: Iterable[dict]) -> int:

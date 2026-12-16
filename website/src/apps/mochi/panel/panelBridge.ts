@@ -23,8 +23,11 @@ import {
 } from '../api'
 import { approvalRoute } from './approvalActions'
 import { noteStaleOwnerResponse } from '../../../api/staleOwnerSignal'
+import { SilenceWatchdog } from '../../../utils/socketSilenceWatchdog'
+import { jittered, provedHealthy } from '../../../utils/reconnectBackoff'
 import { purposeFromToolArgs } from '../../../utils/toolPurpose'
 import { readSendReceipt } from '../../../utils/sendDelivery'
+import { chunkScopeCapability } from '../../../lib/chunkScopeCapability'
 import type { NotificationPayload, PetMood, PetState } from '../src/shared/types'
 import type { PackManifest, PackMeta } from '../src/shared/appearanceTypes'
 
@@ -345,7 +348,7 @@ export function isRenderableChatRole(role: unknown): boolean {
  *
  * The pet's turn runs on this dashboard slot, and — unlike Slack/background
  * approvals, which emit a dedicated `approval` frame via `state.request_approval`
- * — `chat_runner` surfaces an interactive tool approval as a `permission`-role
+ * — `_on_permission_prompt` (chat_turn/permission_prompt.py) surfaces an interactive tool approval as a `permission`-role
  * `chat_message` whose `cls` field holds the approval metadata
  * (`request_id` / `tool_title` / `tool_input`, and `resolved` once answered).
  * The panel drops `permission` as a non-renderable role, so without this the
@@ -440,11 +443,13 @@ export function permissionApprovalFromFrame(
     purpose?: string
     target?: ApprovalTarget
   } = { id, tool }
-  if (typeof m.tool_input === 'string' && m.tool_input) {
-    req.toolInput = m.tool_input
-    const purpose = purposeFromToolInput(m.tool_input)
-    if (purpose !== undefined) req.purpose = purpose
-  }
+  if (typeof m.tool_input === 'string' && m.tool_input) req.toolInput = m.tool_input
+  // The gateway reads `tool_purpose` through a Tool Search envelope, which the
+  // raw input's top level does not show; the raw read covers a row without it.
+  const purpose =
+    (typeof m.tool_purpose === 'string' && m.tool_purpose.trim()) ||
+    (req.toolInput ? purposeFromToolInput(req.toolInput) : undefined)
+  if (purpose) req.purpose = purpose
   if (typeof m.full_command === 'string' && m.full_command) req.fullCommand = m.full_command
   if (typeof m.base_command === 'string' && m.base_command) req.baseCommand = m.base_command
   // Proof is server-authored on the pending card. Scope strings are display
@@ -543,6 +548,41 @@ let wsOnline = false
 let socket: WebSocket | null = null
 let reconnectDelay = 1000
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+/** When the live socket opened; null while none is open. */
+let socketOpenedAt: number | null = null
+
+/**
+ * Replace a socket that stays OPEN but has stopped delivering frames (a phone
+ * off-network, an OS-frozen tab): the same silence check the dashboard socket
+ * uses, through the one shared helper so they cannot drift. `isOpen` reads this
+ * module's live socket; `onDead` closes it and reopens at once (bypassing the
+ * backoff, exactly as the onclose path's first retry would), so the fresh
+ * socket's onopen re-seeds every push.
+ */
+const silenceWatchdog = new SilenceWatchdog({
+  isOpen: () => socket?.readyState === WebSocket.OPEN,
+  onDead: () => forceSilentReconnect(),
+})
+
+/** Close a silent-but-open socket and reconnect now. */
+function forceSilentReconnect(): void {
+  const dead = socket
+  socket = null
+  if (provedHealthy(socketOpenedAt, Date.now())) reconnectDelay = 1000
+  socketOpenedAt = null
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
+  setOnline(false)
+  // Drop the handler so its onclose cannot schedule a second, backed-off
+  // reconnect that would race the immediate one below.
+  if (dead) {
+    dead.onclose = null
+    try { dead.close() } catch { /* already closing */ }
+  }
+  connect()
+}
 
 /** Fire status subscribers only on an actual transition. */
 function setOnline(next: boolean): void {
@@ -554,15 +594,21 @@ function setOnline(next: boolean): void {
 function connect(): void {
   if (socket !== null) return
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const ws = new WebSocket(`${proto}//${location.host}/api/ws`)
+  // The pet renders only its own slot's stream, so it asks for that slot's
+  // stream frames alone (`chunk_scope.1`); an older gateway ignores both.
+  const ws = new WebSocket(`${proto}//${location.host}/api/ws?caps=${chunkScopeCapability}`)
   socket = ws
 
   ws.onopen = () => {
-    reconnectDelay = 1000
+    socketOpenedAt = Date.now()
     setOnline(true)
+    ws.send(JSON.stringify({ type: 'chunk_watch', slots: [MOCHI_SLOT] }))
+    silenceWatchdog.markOpen()
+    silenceWatchdog.start()
   }
 
   ws.onmessage = (ev) => {
+    silenceWatchdog.markFrame()
     let msg: { type?: string; data?: Record<string, unknown> }
     try {
       msg = JSON.parse(ev.data as string)
@@ -686,6 +732,19 @@ function connect(): void {
         if (!isRenderableChatRole(data.role)) break
         for (const cb of messageListeners) cb(normaliseChatMessage(data))
         break
+      case 'chat_message_update': {
+        // New content for a row the panel already committed, named by its
+        // `mid`: the gateway holds the last run of text before a tool call or
+        // an approval prompt off that row until the text after it shows the run
+        // is not half of a credential, then gives it back as this patch. A
+        // frame keyed by `tool_call_id` patches a tool row, which the panel
+        // does not render.
+        const mid = data.mid
+        if (typeof mid === 'string' && mid && typeof data.content === 'string') {
+          for (const cb of messageListeners) cb({ _patch: mid, content: data.content })
+        }
+        break
+      }
       case 'chat_done':
         reportPetEvent('task_complete')
         for (const cb of doneListeners) cb()
@@ -701,12 +760,14 @@ function connect(): void {
   const reopen = () => {
     socket = null
     setOnline(false)
-    // Capped backoff; the panel may outlive a gateway restart. Held in a
-    // handle so retryConnect() can cancel it and reconnect immediately.
+    if (provedHealthy(socketOpenedAt, Date.now())) reconnectDelay = 1000
+    socketOpenedAt = null
+    // Capped, jittered backoff; the panel may outlive a gateway restart. Held in
+    // a handle so retryConnect() can cancel it and reconnect immediately.
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null
       connect()
-    }, reconnectDelay)
+    }, jittered(reconnectDelay))
     reconnectDelay = Math.min(reconnectDelay * 2, 30_000)
   }
   ws.onclose = reopen
@@ -1634,12 +1695,14 @@ export async function getSlotModel(): Promise<string> {
 /**
  * Result of a slot-model switch. `ok: false` alone is a generic failure;
  * `code` carries the gateway's machine-readable refusal when the body names
- * one (`turn_in_flight`: a turn is running mid-switch, retry after it ends).
+ * one. A pick made while a response runs is `ok: true`: the gateway commits
+ * it and applies it from the next message (`deferred: true` in its body), so
+ * the pet's running reply finishes on the model it started with.
  *
- * This deliberately widens the original preload's bare-boolean signature: the
- * gateway refuses a mid-turn switch with a 409 whose only useful content is
- * the structured code, and a bare `false` collapsed that into "failed for no
- * stated reason". Truthiness call sites keep working (`{ ok: true }` vs
+ * This deliberately widens the original preload's bare-boolean signature: a
+ * gateway refusal (`turn_in_flight` from the route's last-instant busy
+ * re-check, for one) is a 409 whose only useful content is the structured
+ * code, and a bare `false` collapsed that into "failed for no stated reason". Truthiness call sites keep working (`{ ok: true }` vs
  * `{ ok: false }` is what the one caller reads).
  */
 export interface SetModelResult {

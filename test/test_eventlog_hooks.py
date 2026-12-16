@@ -11,6 +11,7 @@ import pytest
 
 import kiro_crew.eventlog.service as svc_mod
 from kiro_crew import eventlog_hooks
+from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.members import member_slot_key, slug_for_name
 
 
@@ -43,8 +44,11 @@ def test_emit_swallows_a_raising_service(monkeypatch):
             raise NotImplementedError
 
     monkeypatch.setattr(svc_mod, "get_service", lambda: _Raiser())
-    # Must not raise despite ensure() blowing up.
-    eventlog_hooks.emit("some-slug", "Some Name", "member/message", {"ts": 1.0, "preview": "hi"})
+    # Must not raise despite ensure() blowing up, and must report the drop.
+    landed = eventlog_hooks.emit(
+        "some-slug", "Some Name", "member/message", {"ts": 1.0, "preview": "hi"}
+    )
+    assert landed is False
 
 
 def test_emit_calls_ensure_then_append(monkeypatch):
@@ -69,13 +73,11 @@ def test_emit_no_slug_is_noop(monkeypatch):
         raise AssertionError("get_service must not be called for an empty slug")
 
     monkeypatch.setattr(svc_mod, "get_service", _boom)
-    eventlog_hooks.emit("", "Name", "member/message", {})
-    eventlog_hooks.emit(None, "Name", "member/message", {})
+    assert eventlog_hooks.emit("", "Name", "member/message", {}) is False
+    assert eventlog_hooks.emit(None, "Name", "member/message", {}) is False
 
 
-# ---------------------------------------------------------------------------
 # member_name_for_slug: turning a slot's slug back into the member's exact NAME
-# ---------------------------------------------------------------------------
 class _Cfg:
     """Minimal stand-in for the config object these helpers read."""
 
@@ -181,7 +183,7 @@ def test_member_name_for_slug_survives_a_config_without_agents(monkeypatch):
 class TestV2MemberSlotKeys:
     """A member who opts into a memory store still gets durable events.
 
-    ``dm_slot_key`` appends ``.memory-<store>`` for such a member, and a reader
+    ``member_slot_key`` appends ``.memory-<store>`` for such a member, and a reader
     that treats the whole tail as the slug hands ``validate_slug`` a string with
     a ``.`` in it. That is refused, the hook answers None, and every message,
     slot and patrol event for that member is dropped -- silently, because each
@@ -263,7 +265,11 @@ class TestEmitAnswersWhetherTheEventLanded:
             landed = eventlog_hooks.emit("alice", "Alice", "member/message", {"text": "hi"})
 
         assert landed is False
-        reported = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        reported = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.eventlog_hooks" and r.levelno >= logging.WARNING
+        ]
         assert reported, "a dropped event was not reported above debug"
         assert "DROPPED" in reported[0] and "alice" in reported[0]
 
@@ -281,7 +287,11 @@ class TestEmitAnswersWhetherTheEventLanded:
             landed = eventlog_hooks.emit("alice", "Alice", MEMBER_MESSAGE, {"text": "hi"})
 
         assert landed is True
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.eventlog_hooks" and r.levelno >= logging.WARNING
+        ]
         assert get_service().last_seq("alice") >= 0
 
 
@@ -317,7 +327,11 @@ class TestThePendingQueueIsBounded:
             eventlog_hooks.drain_for_shutdown()
 
         assert pending <= 4
-        reported = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        reported = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.eventlog_hooks" and r.levelno >= logging.WARNING
+        ]
         assert reported, "an overflowing append queue was not reported"
         assert "DROPPED" in reported[0]
         # ONE line per episode, not one per dropped append: a deep burst would
@@ -338,7 +352,11 @@ class TestThePendingQueueIsBounded:
             eventlog_hooks.drain_for_shutdown()
 
         assert len(ran) == 5
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.eventlog_hooks" and r.levelno >= logging.WARNING
+        ]
 
 
 class TestThisProcessDoesNotRetainAMemberLogsWriteLease:
@@ -368,6 +386,75 @@ class TestThisProcessDoesNotRetainAMemberLogsWriteLease:
 
         svc.history("probe-member", before=None, limit=None)
         assert not lease._held, "a read took a lease at all"
+
+    @pytest.mark.parametrize(
+        ("payload", "raised"),
+        [
+            pytest.param({"ts": "x" * (70 * 1024)}, CrewLogError, id="over-the-size-ceiling"),
+            pytest.param({"ts": b"not json"}, ValueError, id="not-json-serializable"),
+        ],
+    )
+    def test_a_refused_append_does_not_keep_the_lease(self, payload, raised):
+        # The store claims the lease before it serializes the entry, so these two
+        # refusals land after the claim; the handle stays cached on the way out.
+        from kiro_crew.crew_log import lease
+        from kiro_crew.eventlog.service import get_service
+        from kiro_crew.eventlog.types import ACTIVITY_RECORD
+
+        svc = get_service()
+        svc.ensure("probe-member", "Probe Member")
+        with pytest.raises(raised):
+            svc.append("probe-member", ACTIVITY_RECORD, {"member": "Probe Member", **payload})
+        assert not lease._held, "a refused append left a lease held"
+        assert svc.history("probe-member", before=None, limit=None) == []
+
+        # The cached handle still writes: the next append claims afresh.
+        svc.append("probe-member", ACTIVITY_RECORD, {"member": "Probe Member", "ts": "z"})
+        assert not lease._held, "the append after a refusal left a lease held"
+        assert [e["data"]["ts"] for e in svc.history("probe-member", limit=None)] == ["z"]
+
+    @pytest.mark.parametrize(
+        "rollback_fails", [False, True], ids=["write-failed", "rollback-failed"]
+    )
+    def test_a_failed_write_does_not_keep_the_lease(self, monkeypatch, rollback_fails):
+        # The write itself fails after the claim: the fsync raises, and the rollback
+        # either cuts the bytes back (the original OSError leaves) or fails too
+        # (IndeterminateAppend). Neither exit reloads, so the handle must let go.
+        import os
+
+        from kiro_crew.crew_log import lease, store
+        from kiro_crew.crew_log.errors import IndeterminateAppend
+        from kiro_crew.eventlog.service import get_service
+        from kiro_crew.eventlog.types import ACTIVITY_RECORD
+
+        svc = get_service()
+        svc.ensure("probe-member", "Probe Member")
+
+        real_fsync = os.fsync
+        fails = [True]
+
+        def _fsync_fails(fd):
+            # Only the append's own sync fails; the rollback's must be able to run.
+            if fails[0]:
+                fails[0] = False
+                raise OSError(28, "No space left on device")
+            real_fsync(fd)
+
+        def _rollback_fails(_path, _size):
+            raise OSError(5, "Input/output error")
+
+        with monkeypatch.context() as broken:
+            broken.setattr(os, "fsync", _fsync_fails)
+            if rollback_fails:
+                broken.setattr(store, "_rollback_append", _rollback_fails)
+            with pytest.raises(IndeterminateAppend if rollback_fails else OSError):
+                svc.append("probe-member", ACTIVITY_RECORD, {"member": "Probe Member", "ts": "x"})
+        assert not lease._held, "a failed write left a lease held"
+
+        # With the fault gone the next append lands, and a torn tail is repaired.
+        svc.append("probe-member", ACTIVITY_RECORD, {"member": "Probe Member", "ts": "z"})
+        assert not lease._held, "the append after a failed write left a lease held"
+        assert [e["data"]["ts"] for e in svc.history("probe-member", limit=None)][-1] == "z"
 
     def test_the_lease_module_can_report_a_holder_at_all(self):
         # CONTROL. Asserting an EMPTY holder table proves nothing unless that table
@@ -1320,20 +1407,41 @@ class TestTheDrainWaitsForAReservationNotJustARegisteredFuture:
 
     def test_a_drain_with_nothing_outstanding_still_returns_at_once(self, monkeypatch):
         # CONTROL. Polling until the deadline whatever the state would satisfy the
-        # test above and add the full drain timeout to every clean shutdown.
-        import time
-
+        # test above and add the full drain timeout to every clean shutdown. "At
+        # once" is asserted as no wait at all: either way the drain can wait (a
+        # sleep between polls, a wait on the futures) is refused if it is taken.
         import kiro_crew.eventlog_hooks as hooks
 
         monkeypatch.setattr(hooks, "_reserved", 0)
         hooks._inflight.clear()
+        waits: list[str] = []
 
-        started = time.monotonic()
+        def _refuse(name: str):
+            def wait(*args: object, **kwargs: object) -> object:
+                waits.append(name)
+                raise AssertionError(f"a clean drain called {name}, so it waited")
+
+            return wait
+
+        class _With:
+            """*real*, except for the names given; every other name reads through."""
+
+            def __init__(self, real: object, **override: object) -> None:
+                self._real = real
+                self.__dict__.update(override)
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(self._real, name)
+
+        # Every other name the module reads stays the real one.
+        futures = _With(hooks.concurrent.futures, wait=_refuse("concurrent.futures.wait"))
+        monkeypatch.setattr(hooks, "time", _With(hooks.time, sleep=_refuse("time.sleep")))
+        monkeypatch.setattr(hooks, "concurrent", _With(hooks.concurrent, futures=futures))
+
         answer = hooks.drain_for_shutdown(timeout=5.0)
-        elapsed = time.monotonic() - started
 
         assert answer is True
-        assert elapsed < 0.5, f"a clean drain took {elapsed:.2f}s, so it polled needlessly"
+        assert waits == []
 
 
 class TestTheCeilingHoldsWhenTwoCallersInterleave:
@@ -1390,3 +1498,18 @@ class TestTheCeilingHoldsWhenTwoCallersInterleave:
             assert hooks.submit(lambda: None) is True
             hooks._inflight.clear()
         assert hooks._reserved == 0
+
+    def test_a_pool_that_cannot_be_built_releases_only_its_own_reservation(self, monkeypatch):
+        # A first worker the host refuses to start raises from ``io_executor()``; the
+        # handler must not give back a reservation another caller still holds.
+        import kiro_crew.eventlog_hooks as hooks
+
+        def refused():
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(hooks, "_overflowing", False)
+        monkeypatch.setattr(hooks, "_reserved", 1)  # another caller's, mid-submit
+        hooks._inflight.clear()
+        monkeypatch.setattr(hooks, "io_executor", refused)
+        assert hooks.submit(lambda: None) is False
+        assert hooks._reserved == 1, "the refused call released another caller's slot"

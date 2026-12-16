@@ -44,12 +44,14 @@ ENFORCE_LAUNCH_APPROVAL = True
 _GATEWAY_LAUNCH_FIXTURE_EXEMPTIONS = frozenset(
     {
         "test_adaptive_controller.py",
+        "test_mcp_folder_scope.py",
         "test_mcp_gateway_cluster_fixes.py",
         "test_mcp_gateway_control_plane_repair.py",
         "test_mcp_gateway_shutdown_and_env.py",
         "test_mcp_gateway_spawn_gate.py",
         "test_mcp_gateway_stub_session_token.py",
         "test_mcp_gatewayd_coverage.py",
+        "test_mcp_gatewayd_coverage_acquire_respawn.py",
         "test_runloop_integration.py",
     }
 )
@@ -154,8 +156,10 @@ def test_boot_persists_launch_state_only_after_process_readiness(tmp_path):
             if task.get_name() == "mcp-launch-approval-persist"
         )
         orch._mcp_launch_approval_ready.set()
-        # flake-ok: pre-existing unbounded await of the gateway's own persist task, released by the readiness event the test sets first, moved verbatim; tracked for a de-flake pass
-        await persist
+        # The persist task is released by the readiness event set above. The ceiling only names a hang.
+        _done, pending = await asyncio.wait({persist}, timeout=30.0)
+        assert not pending, "persist task did not finish after readiness was signalled"
+        persist.result()
 
     with (
         patch("kiro_crew.slack.gateway.is_gateway_supported", return_value=True),
@@ -203,6 +207,40 @@ def test_gateway_rewrite_and_target_filter_share_a_maintenance_worker(tmp_path):
     assert [name for name, _thread in calls] == ["rewrite", "filter"]
     assert calls[0][1] == calls[1][1]
     assert calls[0][1] != event_loop_thread
+
+
+def test_gateway_start_derives_its_rewrite_inputs_off_the_loop(tmp_path):
+    """The per-chat check behind the inputs reads every declaration: not on the loop."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.mcp_gateway.launch_resolve import rewrite_kwargs
+    from kiro_crew.slack import gateway as gw
+
+    cfg = KiroCrewConfig()
+    cfg.mcp_gateway.stub_servers = ["srv"]
+    with patch.object(cfg, "load_credentials", return_value={"KIROCREW_OWNER_ID": "U"}):
+        orch = gw.GatewayOrchestrator(cfg, no_dashboard=True, no_crons=True, no_open=True)
+    manager = MagicMock()
+    manager.start = AsyncMock(return_value=False)
+    event_loop_thread = threading.get_ident()
+    threads: list[int] = []
+
+    def _inputs(*args):
+        threads.append(threading.get_ident())
+        return rewrite_kwargs(*args)
+
+    with (
+        patch("kiro_crew.slack.gateway.is_gateway_supported", return_value=True),
+        patch("kiro_crew.slack.gateway.rewrite_kwargs", side_effect=_inputs),
+        patch("kiro_crew.slack.gateway.rewrite_agents", return_value=(None, {})),
+        patch("kiro_crew.slack.gateway.GatewayManager", return_value=manager),
+    ):
+        asyncio.run(orch._init_mcp_gateway())
+
+    assert len(threads) == 1
+    assert threads[0] != event_loop_thread
 
 
 def test_the_toggle_resolves_with_the_inputs_the_gateway_start_rewrites_with(tmp_path):
@@ -279,6 +317,7 @@ async def test_re_approving_a_running_server_keeps_its_declared_env_forwarded(
         json.dumps(
             {
                 "name": "a",
+                "tools": ["*"],
                 "mcpServers": {"srv": {"command": _APPROVED_CMD, "args": [], "env": declared}},
             }
         )

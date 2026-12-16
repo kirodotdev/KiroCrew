@@ -35,13 +35,14 @@ from typing import TYPE_CHECKING, Any, cast
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
 
-from kiro_crew import name_grant, runtime_death
+from kiro_crew import name_grant, redaction_seams, runtime_death
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.acp.client import AcpError, AcpProcessDied, AcpPromptBusy, AcpTimeoutError
 from kiro_crew.acp.types import (
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_END_TURN,
+    STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
 )
 from kiro_crew.agent_discovery import (
@@ -51,26 +52,43 @@ from kiro_crew.agent_discovery import (
     project_agent_name,
     read_agent_spec_strict,
 )
-from kiro_crew.agent_sdk import CONTEXT_EVENT_COMPACTION
+from kiro_crew.agent_sdk import CONTEXT_EVENT_COMPACTION, capabilities_of
+from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401 - read by the owners
+    continue_timed_out_calls,
+)
 from kiro_crew.agent_spec_format import is_markdown_spec, iter_agent_spec_files
 from kiro_crew.agent_switch_command import (  # noqa: F401 - read by the owners
     agent_switch_target,
 )
+from kiro_crew.channel_spec_hooks import (  # noqa: F401 - read by the owners
+    pre_tool_refusal as spec_pre_tool_refusal,
+)
+from kiro_crew.channel_spec_hooks import turn_spec as spec_turn  # noqa: F401 - read by the owners
+from kiro_crew.config.live import ConfigChange, ConfigDeferred  # noqa: F401 - read by the owners
 from kiro_crew.config.loader import (  # noqa: F401 - read by the owners
     ACTIVATION_REVIEW,
     KIRO_CLI_BUILTIN_AGENTS,
     ConfigReadError,
+    ConfigWriteRefused,
     KiroCrewConfig,
+    config_local_path,
     config_path,
+    overlay_pins,
     read_config_text,
+    read_merged_config_files,
     update_config_locked,
 )
 from kiro_crew.config.paths import kiro_agents_dir, peek_data_home
+from kiro_crew.config.resolution import _deep_merge  # noqa: F401 - read by the owners
 from kiro_crew.constants import (  # noqa: F401 - read by the owners
     DENY_CAUSE_APPROVAL_TIMEOUT,
     DENY_CAUSE_POLICY,
+    MARKER_WRAPPERS,
+    OPTIONS_RE_LINE,
     STEER_NOTICE_BOUND_SECS,
+    _FenceWalk,
     is_control_tag_tail,
+    relocate_glued_tail_marker,
     strip_control_comments,
 )
 from kiro_crew.context import (
@@ -94,8 +112,13 @@ from kiro_crew.dashboard.state import (  # noqa: F401 - read by the owners
     load_window_off_loop,
 )
 from kiro_crew.dashboard.turn_dispatch import tool_approval_timeout_secs
-from kiro_crew.deny_notice import steer_refusal_notice
-from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
+from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
+from kiro_crew.executors import (
+    TURN_BUILD_ADMISSION_TIMEOUT_SECS,
+    EmbedAdmissionTimeout,
+    run_in_embed_pool,
+    run_in_tool_gate_pool,
+)
 from kiro_crew.history import (  # noqa: F401 - read by the owners
     HUMAN_TURN_META_KEY,
     ConversationLog,
@@ -117,13 +140,21 @@ from kiro_crew.llm_helpers import (
     SESSION_NOT_FOUND_RETRY_NOTICE,
     acp_error_is_session_not_found,
     acp_error_needs_fresh_credentials,
+    annotate_model_fallback,
     credential_give_up_text,
     record_interaction_event,
     save_conversation_turn_off_loop,
 )
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging import auto_title, privacy_mode, turn_ceiling
+from kiro_crew.messaging.alternation_echo import (  # noqa: F401 - read by the owners
+    could_be_echo,
+    drop_echo,
+    echo_prefix_len,
+    is_echo,
+)
 from kiro_crew.messaging.commands import (  # noqa: F401 - read by the owners
+    COMPACT_ACCOUNT_CHANGED_TEXT,
     compact_unsupported_backend,
     compact_unsupported_reply,
     cron_command_reply,
@@ -136,15 +167,25 @@ from kiro_crew.messaging.dispatch import (
     await_replay_gap,
     consume_reinjection,
     rearm_reinjection,
+    reinjection_landed,
     rollback_skill_bodies,
     session_stop_generation,
     stop_reason_landed,
 )
 from kiro_crew.messaging.display_safety import redact_for_display
+from kiro_crew.messaging.driver import _SteeringMarkerFilter  # noqa: F401 - read by the owners
+from kiro_crew.messaging.driver_quoted_markers import (  # noqa: F401 - read by the owners
+    QuotedDirectiveFilter,
+)
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.inbound_spool import InboundRoute
 from kiro_crew.messaging.link import canonical_key
-from kiro_crew.messaging.renderer import count_redaction_tags, redaction_notice
+from kiro_crew.messaging.renderer import (  # noqa: F401 - read by the owners
+    count_redaction_tags,
+    mcp_identity_line,
+    redaction_notice,
+    trusted_mcp_identity,
+)
 from kiro_crew.messaging.session_trust import _trusted_sessions as _shared_trusted_sessions
 from kiro_crew.messaging.session_trust import (  # noqa: F401 - read by the owners
     add_trusted_session as _add_trusted_session,
@@ -152,16 +193,25 @@ from kiro_crew.messaging.session_trust import (  # noqa: F401 - read by the owne
 from kiro_crew.messaging.session_trust import (  # noqa: F401 - read by the owners
     clear_trusted_sessions,
     is_session_trusted,
+    trust_permitted,
 )
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
+from kiro_crew.mrkdwn_title import slack_title_text  # noqa: F401 - read by the owners
+from kiro_crew.option_marker_scan import (  # noqa: F401 - read by the owners
+    LINE_BREAKS,
+    FencePairing,
+)
+from kiro_crew.parent_turns import note_turn_landed, settle_turn
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
 from kiro_crew.platform import current_context
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_UPDATE,
     LLMEvent,
     LLMProvider,
 )
@@ -182,6 +232,7 @@ from kiro_crew.security import (  # noqa: F401 - read by the owners
     redact_exfiltration_urls,
     redact_local_paths,
 )
+from kiro_crew.security.text_redaction import ends_plain_sentence  # noqa: F401 - read by the owners
 from kiro_crew.sel import sel
 from kiro_crew.session import (
     _CIRCUIT_BREAKER_THRESHOLD,
@@ -194,17 +245,41 @@ from kiro_crew.session_lifecycle import (  # noqa: F401 - read by the owners
     consume_stop_declined,
     decline_stop,
 )
+from kiro_crew.slack import channel_handler  # noqa: F401 - read by the owners
+from kiro_crew.slack import script_hooks as slack_script_hooks  # noqa: F401 - read by the owners
+from kiro_crew.slack.agent_sessions.fence import (  # noqa: F401 - read by the owners
+    _Reset as _TurnScopeReset,
+)
+from kiro_crew.slack.agent_sessions.fence import (
+    enter_turn,
+    exit_turn,
+)
 from kiro_crew.slack.blocks import (  # noqa: F401 - read by the owners
     build_working_blocks,
     deprecation_warning_block,
 )
+from kiro_crew.slack.channel_crew import (  # noqa: F401 - read by the owners
+    bind_bot_memory,
+    bot_label,
+    bots_text,
+    chat_runs_bot,
+    context_template,
+    crew_bots,
+    memory_binding_refusal,
+    resolve_bot_name,
+    resolve_channel_crew,
+)
+from kiro_crew.slack.channel_policy import channel_refusal
 from kiro_crew.slack.client import SlackClientOps
+from kiro_crew.slack.conductor_thread import THREAD_SWITCH_COMMANDS
 from kiro_crew.slack.format import (  # noqa: F401 - read by the owners
     SLACK_MSG_LIMIT,
     TRUNCATION_NOTICE,
     _convert_tables,
+    escape_mrkdwn,
     extract_options,
     is_wait_identity,
+    markdown_table_parts,
     render_one_for_slack,
     split_message,
     strip_thinking_tags,
@@ -220,6 +295,7 @@ from kiro_crew.slack.handler_runtime import inbound as _owner_inbound
 from kiro_crew.slack.handler_runtime import permission_ladder as _owner_permission_ladder
 from kiro_crew.slack.handler_runtime import reactions as _owner_reactions
 from kiro_crew.slack.handler_runtime import stream as _owner_stream
+from kiro_crew.slack.handler_runtime import stream_holds as _owner_stream_holds
 from kiro_crew.slack.handler_runtime import turn as _owner_turn
 from kiro_crew.slack.handler_runtime import turn_context as _owner_turn_context
 from kiro_crew.slack.handler_runtime import voice as _owner_voice
@@ -236,6 +312,8 @@ from kiro_crew.slack.handler_runtime.access import (  # noqa: F401
     is_allowed_user,
     is_open_channel,
     is_owner,
+    is_shared_listed,
+    is_shared_user,
     is_slack_session_trusted,
     is_tracked_channel,
     is_yolo_mode,
@@ -265,19 +343,23 @@ from kiro_crew.slack.handler_runtime.approvals import (  # noqa: F401
     _LinkedApprovalEvent,
     _PendingApproval,
     _resolve_linked_click,
+    grant_own_trust,
+    mcp_identity_text,
     post_linked_approval,
     resolve_linked_approval,
 )
 from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _bang_agent,
-    _bang_allowlist,
+    _bang_bot,
     _bang_channel,
+    _bang_conductor,
     _bang_dashboard,
     _bang_link_to_dashboard,
     _bang_project,
     _bang_stop,
     _bang_thread_agent,
     _bang_title,
+    _bang_trust,
     _bang_voice,
     _bang_yolo,
     _handle_compact_command,
@@ -294,10 +376,16 @@ from kiro_crew.slack.handler_runtime.delivery import (  # noqa: F401
 from kiro_crew.slack.handler_runtime.dispatch import (  # noqa: F401
     _dispatch_before_turn,
     _handle_sessions_command,
+    _is_bang_command,
+    _is_control_message,
+    _message_command_text,
     maybe_handle_keyword_command,
 )
 from kiro_crew.slack.handler_runtime.finalize import (  # noqa: F401
     _append_footer_actions,
+    _backfill_late_link,
+    _block_texts,
+    _footer_landed,
     _maybe_auto_title_slack,
     _mirror_to_dashboard,
     _post_review_draft,
@@ -305,8 +393,10 @@ from kiro_crew.slack.handler_runtime.finalize import (  # noqa: F401
     _review_drafts_pop,
     _review_drafts_set,
     build_timing_footer,
+    seal_stream,
 )
 from kiro_crew.slack.handler_runtime.inbound import (  # noqa: F401
+    LinkedRoute,
     _apply_privacy_mode,
     _get_agent_for_session,
     _get_default_agent,
@@ -316,13 +406,25 @@ from kiro_crew.slack.handler_runtime.inbound import (  # noqa: F401
     _is_slack_restricted,
     _persist_channel_config,
     _read_thread_overrides,
+    _recorded_selection,
+    _route_linked_thread,
     _set_default_agent,
+    adopt_dashboard_thread_agent,
     adopt_default_agent,
+    channel_agent_mismatch,
+    channel_pinned_agent,
+    closed_dashboard_owner_refused,
+    link_agent_mismatch,
+    linked_slot_channel_mismatch,
     maybe_apply_privacy_modifiers,
     maybe_route_linked_thread,
+    read_link_record,
+    route_linked_thread,
+    shared_user_refused_for_session,
 )
 from kiro_crew.slack.handler_runtime.permission_ladder import (  # noqa: F401
     _answer_permission_request,
+    _batch_refusal_outcome,
     _reject_orphaned_tool,
     _request_approval,
     _screen_tool_call,
@@ -332,22 +434,31 @@ from kiro_crew.slack.handler_runtime.permission_ladder import (  # noqa: F401
 )
 from kiro_crew.slack.handler_runtime.reactions import (  # noqa: F401
     StatusReactionController,
-    _add_phase_reaction,
-    _tool_to_phase,
     phase_emojis,
     refresh_phase_emojis,
 )
 from kiro_crew.slack.handler_runtime.stream import (  # noqa: F401
     _add_to_rich_text,
     _AnswerStream,
-    _at_tag_line_start,
     _blocks_with_run,
-    _comment_hold_is_protocol,
-    _filter_options_brackets,
-    _resolve_comment_hold,
+    _final_update_landed,
     _safe_final_update,
     _safe_update,
+    _shown_tool_name,
+    _tool_line,
     _ts_before,
+)
+from kiro_crew.slack.handler_runtime.stream_holds import (  # noqa: F401
+    _at_tag_line_start,
+    _comment_hold_is_protocol,
+    _could_open_marker_line,
+    _end_fenced,
+    _filter_options_brackets,
+    _filter_streamed,
+    _resolve_comment_hold,
+    _resolve_options_hold,
+    _settle_fenced,
+    _settle_marker_line,
 )
 from kiro_crew.slack.handler_runtime.turn import (  # noqa: F401
     _run_turn,
@@ -358,18 +469,39 @@ from kiro_crew.slack.handler_runtime.turn_context import (  # noqa: F401
     _thread_meta_fallback,
 )
 from kiro_crew.slack.handler_runtime.voice import (  # noqa: F401
+    _adopt_voice_reply,
     _reply_by_voice,
     _safe_voice_reply,
     _str_or_default,
+    apply_voice_reply_change,
     load_voice_reply_config,
 )
+from kiro_crew.slack.linked_thread_images import (  # noqa: F401 - read by the owners
+    pictures_for_row as linked_thread_row_pictures,
+)
+from kiro_crew.slack.linked_thread_images import (  # noqa: F401 - read by the owners
+    store_for_slot as store_linked_thread_images,
+)
+from kiro_crew.slack.no_stream_reply import edit_into_markdown  # noqa: F401 - read by the owners
 from kiro_crew.slack.outbound import PostedOptions
+from kiro_crew.slack.reply_pieces import _append_pieces  # noqa: F401 - read by the owners
 from kiro_crew.slack.sessions_view import (  # noqa: F401 - read by the owners
     SESSIONS_INCLUDE_ENDED_ARGS,
     _build_sessions_blocks,
     _collect_recent_sessions_off_loop,
     _message_surface_limit,
     sessions_include_ended,
+)
+from kiro_crew.slack.shared_access import (  # noqa: F401 - read by the owners
+    SHARED_OWNER_ONLY_TEXT,
+    shared_command_refused,
+)
+from kiro_crew.slack.stream_window import (  # noqa: F401 - read by the owners
+    CONTINUES_BELOW,
+    message_landed_since,
+    messages_noted,
+    stream_clock,
+    stream_due_for_renewal,
 )
 from kiro_crew.slack.thread_parent import (  # noqa: F401 - read by the owners
     fetch_thread_parent,
@@ -389,21 +521,18 @@ from kiro_crew.stats import Stats
 from kiro_crew.subagent import SubagentManager
 from kiro_crew.task import Task
 from kiro_crew.taskrunner import TaskRunner
+from kiro_crew.tool_call_title import format_raw_command  # noqa: F401 - read by the owners
 from kiro_crew.tool_gate_busy import hook_gate_busy
 from kiro_crew.voice_reply import (  # noqa: F401 - read by the owners
     DEFAULT_PROVIDER,
-    PROVIDER_PIPER,
+    PROVIDER_POLLY,
     PROVIDER_SYSTEM,
 )
 from kiro_crew.voice_reply import is_available as _tts_available  # noqa: F401 - read by the owners
 from kiro_crew.voice_reply import (  # noqa: F401 - read by the owners
     resolve_configured_provider,
-)
-from kiro_crew.voice_reply import (  # noqa: F401 - read by the owners
-    validate_length_scale as _validate_length_scale,
-)
-from kiro_crew.voice_reply import (  # noqa: F401 - read by the owners
     validated_config_string,
+    validated_language_code,
 )
 from kiro_crew.voice_reply import voice_reply as _voice_reply_fn  # noqa: F401 - read by the owners
 
@@ -422,17 +551,30 @@ def _display_redactor(text: str) -> str:
     return redact_credentials(text)[0]
 
 
-# Mapping of bang commands to their /kirocrew slash equivalents.
-_BANG_TO_SLASH: dict[str, str] = {
+# Bang commands with no slash equivalent that the native router still answers in a thread
+# linked to a dashboard chat, so they are never delivered to it as a chat message: the
+# words that change what a thread is (``!bot``, ``!conductor``) and ``!trust``, which
+# changes its session's approval mode.
+_NATIVE_BANG_COMMANDS: frozenset[str] = THREAD_SWITCH_COMMANDS | {"!trust"}
+
+# The bang commands, each mapped to the /kirocrew slash command a deprecation
+# notice names as its replacement. A value is a sub-command of
+# ``events_slash.SLASH_REGISTRY``. None: the bang acts on the thread it is typed
+# in (`!voice on`, `!stop`), and a slash command arrives with no thread, so there
+# is no replacement and the bang is not deprecated. ``!ta`` sets this thread's
+# agent, while ``/kirocrew agent`` sets the default agent for every conversation.
+# ``!channel`` also sets a channel's Bot or Conductor and shows its status, which
+# the ``/kirocrew channels`` modal cannot, so it is not deprecated either.
+_BANG_TO_SLASH: dict[str, str | None] = {
     "!yolo": "/kirocrew yolo",
-    "!stop": "/kirocrew stop",
-    "!voice": "/kirocrew voice",
+    "!stop": None,
+    "!voice": None,
     "!agent": "/kirocrew agent",
     "!dashboard": "/kirocrew dashboard",
-    "!ta": "/kirocrew agent",
+    "!ta": None,
     # "!allowlist" removed — multi-user access disabled for security
-    "!channel": "/kirocrew channel",
-    "!link-to-dashboard": "/kirocrew link-to-dashboard",
+    "!channel": None,
+    "!link-to-dashboard": None,
     "!restart": "/kirocrew restart",
 }
 
@@ -464,6 +606,9 @@ _TRUNCATION_MARKER = "\n… [truncated]"
 # Slack UX strings
 _THINKING = "_Thinking…_"
 _THINKING_PLACEHOLDER = "💭 _Thinking…_"
+_WORKING = "Working…"
+#: Row meta key naming the Slack message a thread import read the row from.
+_SLACK_TS_META = "slack_ts"
 _CURSOR = " ▍"
 _NO_RESPONSE = "_No response._"
 _STATUS_WORKING = "is working on your request"
@@ -536,17 +681,21 @@ _pending_approvals: dict[str, _PendingApproval] = {}
 # exactly while the loop is unwinding.
 _orphan_rejects: "set[asyncio.Task[bool]]" = set()
 
-# ── Phase-aware reaction constants ──────────────────────────────────────
+# ── Status reaction constants ───────────────────────────────────────────
 
+# A Slack turn wears at most ONE reaction on the message it answers: the
+# ``queued`` ack while it works, and only where Slack shows no native thread
+# status, then nothing once the reply lands (the reply is the done signal) --
+# or the ``error`` reaction when the turn failed.
 _DEFAULT_PHASE_EMOJIS: dict[str, str] = {
     "queued": "eyes",
-    "thinking": "thinking_face",
-    "coding": "man_technologist",
-    "browsing": "globe_with_meridians",
-    "tool": "wrench",
-    "done": "lobster",
     "error": "scream",
 }
+
+# ``slack.reactions`` keys of the retired per-phase trail (thinking, coding,
+# browsing, tool) and its ``done`` reaction. A config written for that trail
+# still loads: these are accepted and ignored rather than reported as unknown.
+_RETIRED_PHASES: frozenset[str] = frozenset({"thinking", "coding", "browsing", "tool", "done"})
 
 
 def _build_phase_emojis(
@@ -554,19 +703,19 @@ def _build_phase_emojis(
 ) -> tuple[dict[str, str | None], list[str]]:
     """Return ``(phase_emoji_dict, unknown_keys)`` with optional overrides applied.
 
-    A phase value may be ``None`` to suppress that phase entirely (no emoji
-    will be added or swapped in for it).  Stall emojis and transitions from
-    other phases are unaffected.
+    A phase value may be ``None`` to suppress that reaction entirely.
 
     Unknown keys are collected and returned so callers can surface them
     to the user (e.g. startup warning) rather than silently dropping them.
+    Keys of the retired trail (``_RETIRED_PHASES``) are neither applied nor
+    reported.
     """
     result: dict[str, str | None] = dict(_DEFAULT_PHASE_EMOJIS)
     unknown: list[str] = []
     for key, value in (overrides or {}).items():
         if key in _DEFAULT_PHASE_EMOJIS:
             result[key] = value
-        else:
+        elif key not in _RETIRED_PHASES:
             unknown.append(key)
     return result, unknown
 
@@ -593,25 +742,6 @@ if _unknown_phases:
         ", ".join(sorted(_DEFAULT_PHASE_EMOJIS)),
     )
 del _unknown_phases
-
-
-_STALL_EMOJI_SOFT = "yawning_face"
-_STALL_EMOJI_HARD = "fearful"
-
-_STALL_SOFT_SECS = 15.0
-_STALL_HARD_SECS = 45.0
-_PHASE_DEBOUNCE_SECS = 0.7
-
-_TERMINAL_PHASES = frozenset({"done", "error"})
-_IMMEDIATE_PHASES = frozenset({"queued"})
-
-_CODING_TOOLS: frozenset[str] = frozenset(
-    {"Bash", "Write", "Edit", "Read", "Glob", "Grep", "NotebookEdit"}
-)
-_WEB_TOOLS: frozenset[str] = frozenset({"WebFetch", "WebSearch", "Browser"})
-
-_CODING_KINDS: frozenset[str] = frozenset(t.lower() for t in _CODING_TOOLS)
-_WEB_KINDS: frozenset[str] = frozenset(t.lower() for t in _WEB_TOOLS)
 
 
 # Trust/YOLO state
@@ -641,6 +771,8 @@ class _VoiceConfig:
     sessions: set[str] = None  # type: ignore[assignment]  # threads with voice on
     global_enabled: bool = False
     auto_speak: bool = False
+    # Dashboard auto-speak reads aloud only the reply to a dictated message.
+    auto_speak_after_dictation: bool = False
     voices: dict[str, str] = None  # type: ignore[assignment]
     engines: dict[str, str] = None  # type: ignore[assignment]
     rates: dict[str, str] = None  # type: ignore[assignment]
@@ -657,14 +789,12 @@ class _VoiceConfig:
     # paid AWS service under whatever the ambient credential chain resolves to.
     # Sourced from the single constant so the two cannot drift.
     provider: str = DEFAULT_PROVIDER
-    # Piper-specific (ignored by the other providers):
-    piper_binary: str = ""
-    piper_model: str = ""
-    piper_model_config: str = ""
-    piper_length_scale: float = 1.0
     # Built-in-engine voice. Empty means the OS default voice, which is the
     # right answer whenever the host language matches the reply language.
     system_voice: str = ""
+    # BCP-47 language for spoken replies, handed to edition TTS providers. Empty
+    # means each provider's own default language.
+    language_code: str = ""
     # If True, a message carrying voice input (a transcribed voice memo)
     # automatically receives a voice reply, even without `!voice on`. The
     # config-load default follows ``enabled`` (see ``set_orch_cfg``); the
@@ -687,6 +817,9 @@ _owner_id: str = ""
 
 # Tracked channel IDs for member_joined_channel monitoring.
 _tracking_channels: set[str] = set()
+# Ids with an owner's remove still saving, and how many: ``is_tracked_channel``
+# refuses them and an add that saved first leaves them out (interactions_settings).
+_removes_in_flight: dict[str, int] = {}
 _open_channels: set[str] = set()
 
 # Live reference to the orchestrator's config — set by events.py, reloaded
@@ -754,6 +887,9 @@ class _CompactionReplay:
     # Set on the one replay that follows a lost backend session; a second loss
     # inside it ends on a clear error instead of replaying again.
     session_reloaded: bool = False
+    # The first attempt's Hooks-page turn, so a replay neither fires
+    # UserPromptSubmit again nor drops the context it added.
+    hook_turn: Any = None
 
 
 # The privacy-mode machinery lives in ``messaging.privacy_mode`` so a second
@@ -823,7 +959,8 @@ def _iter_cc_agent_names(cc_plugins_dir: Path | None = None) -> Iterator[str]:
             raw = safe_read_file_bytes(str(md_file))
             if raw is None:
                 continue
-            content = raw.decode("utf-8")
+            # utf-8-sig: an editor that saves "UTF-8 with BOM" puts U+FEFF before the fence.
+            content = raw.decode("utf-8-sig")
             if not content.startswith("---"):
                 continue
             frontmatter = content[3 : content.index("---", 3)]
@@ -834,6 +971,7 @@ def _iter_cc_agent_names(cc_plugins_dir: Path | None = None) -> Iterator[str]:
             if agent_name:
                 yield agent_name
         except Exception:
+            # One unreadable or malformed agent file must not hide the rest.
             continue
 
 
@@ -851,6 +989,9 @@ _OUTCOME_REJECTED = "rejected"
 _ACTION_APPROVE = "approve_tool"
 _ACTION_TRUST = "trust_tool"
 _ACTION_REJECT = "reject_tool"
+#: What ``handle_interaction`` answers when a shared user's Trust press granted
+#: Trust for that person's own turns only. Never a button's action id.
+_ACTION_TRUST_OWN = "trust_own_turns"
 
 
 #: The Slack-owned attributes of :class:`KiroCrewConfig` that a reload copies
@@ -924,8 +1065,11 @@ async def handle_message(
     had_voice_input: bool = False,
     spool_text: str | None = None,
     spool_attachments: int = 0,
+    spool_attachment_names: tuple[str, ...] = (),
     _compaction_replay: _CompactionReplay | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    user_meta: dict[str, Any] | None = None,
+    interpret_commands: bool = True,
 ) -> None:
     """Route a Slack message through ACP with streaming and tool approval.
 
@@ -944,11 +1088,17 @@ async def handle_message(
     *channel_agent* overrides the default agent for this channel (set via
     per-channel config in ``slack.channels``).
 
+    *interpret_commands* says whether *text* may run as a command: a ``!`` command,
+    a privacy modifier or a keyword command. An OPTIONS answer passes ``False``: the
+    label is model-authored, so it reaches the agent as the answer and never runs.
+
     *spool_text* / *spool_attachments* are what the user sent before voice-memo
     transcription and file ingestion rewrote *text*. The shutdown spool records
     these, never the ingested *text*, which inlines turn-owned temp paths (dead
     after a restart) and extracted file contents. ``None`` means *text* was not
     ingested (button and interaction re-dispatches), so it is spooled as is.
+    *spool_attachment_names* is Slack's name for each of those files, which the
+    restart notice lists.
 
     *_compaction_replay* is set only by this function's own turn, when it re-runs a
     message whose previous attempt was abandoned after a transient compaction
@@ -958,6 +1108,19 @@ async def handle_message(
     attachment files the original text refers to -- their cleanup runs when the
     OUTER call's task ends, after this nested call has returned.
     """
+    # Shared Crew fair admission: with it on, a model message re-enters this
+    # handler inside its admitted run. Control commands keep their sender gates.
+    _sc_args = dict(locals())
+    from kiro_crew.shared_crew import turn_gate as _sc_turn_gate
+
+    if (
+        _compaction_replay is None
+        and not (interpret_commands and _is_control_message(text))
+        and not _sc_turn_gate.in_channel_turn()
+        and await _sc_turn_gate.admission_on()
+    ):
+        await _sc_turn_gate.run_slack_message(handle_message, _sc_args)
+        return
     Stats().inc_message_received()
     _t0 = time.monotonic()
     # reply_ts is the true Slack thread timestamp (used for posting replies and
@@ -978,7 +1141,9 @@ async def handle_message(
     # hot-reloads by mtime). Default OSS build (no policy) permits, so behavior is
     # unchanged. Silently drop on deny — matching how an unauthorized user is
     # ignored — before any hook/command/turn processing.
-    if not await channel_inbound_permitted("slack"):
+    if not (
+        await channel_inbound_permitted("slack") and not channel_refusal(channel, caller=user_id)
+    ):
         logger.info("slack inbound dropped: denied by channels governance policy")
         return
 
@@ -996,6 +1161,7 @@ async def handle_message(
             thread_id=reply_ts,
             message_id=msg_ts,
             attachments_dropped=spool_attachments,
+            attachment_names=spool_attachment_names,
         ),
         restricted=_is_slack_restricted(session_key),
     ):
@@ -1032,14 +1198,33 @@ async def handle_message(
         had_voice_input=had_voice_input,
         spool_text=spool_text,
         spool_attachments=spool_attachments,
+        spool_attachment_names=spool_attachment_names,
         _compaction_replay=_compaction_replay,
         start_priority=start_priority,
+        user_meta=user_meta,
+        interpret_commands=interpret_commands,
         _t0=_t0,
         reply_ts=reply_ts,
         session_key=session_key,
     )
-    if await _dispatch_before_turn(turn) and await _run_turn(turn):
-        await _deliver_answer(turn)
+    try:
+        # Everything the turn posts is channel egress, which the owner switch governs.
+        with redaction_seams.output_seam(redaction_seams.CHANNELS):
+            if await _dispatch_before_turn(turn) and await _run_turn(turn):
+                await _deliver_answer(turn)
+                await turn.fire_stop_hooks()
+    except asyncio.CancelledError:
+        # A cancel (``!stop``, warm-pool reclaim, shutdown) can land at any await
+        # in any phase, and ``CancelledError`` passes every ``except Exception``
+        # arm, so the hand-listed clears in the turn and delivery phases never
+        # run. This is the one exit every phase shares. The clear is a tracked
+        # task, not an await, so the cancel re-raises at once; at gateway
+        # shutdown ``cancel_background_tasks`` may stop it, best-effort.
+        track_background_task(asyncio.create_task(turn.clear_working_indicators()))
+        raise
+    finally:
+        # Native Stop's write fence, opened by _run_turn, closes after the answer.
+        turn.close_turn_scope()
 
 
 # ── Slack thread auto-title ─────────────────────────────────────────────
@@ -1069,6 +1254,7 @@ _facade_compose(
         _owner_permission_ladder,
         _owner_reactions,
         _owner_stream,
+        _owner_stream_holds,
         _owner_turn,
         _owner_turn_context,
         _owner_voice,

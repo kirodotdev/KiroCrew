@@ -2,21 +2,30 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, MessageCircleQuestionMark, RotateCcw, CornerUpRight } from 'lucide-react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
-import { sendTurn, type SendReceipt } from '../../chat-core/transport/sendTurn'
+import { sendTurn, SEND_ABORT_MS, type SendReceipt } from '../../chat-core/transport/sendTurn'
 import { sendFailureCopy, deliveryUnconfirmedCopy } from '../../chat-core/transport/receiptCopy'
 import { sideTurnWire } from './sideTurnWire'
-import { useAppSelector, useAppDispatch } from '../../store'
-import { sideClose, sideOptimisticAppend, sideOptimisticRollback, sseSideQueue, sideReleaseConsumed, sideSendStatus, queueEditBroadcastAt, stageToMainComposer, type SideStandingNotice } from '../../store/chatSlice'
+import { useAppSelector, useAppDispatch, useAppStore } from '../../store'
+import { beginSideQueueEdit, finishSideQueueEdit, forgetSideSteerSubmittedText, noteSideQueueCancelWaiting, readSideSteerSubmittedText, recordSideSteerSubmittedText, setSideQueueEditDraft, sideClose, sideOptimisticAccepted, sideOptimisticAppend, sideOptimisticRollback, restoreSideConversation, resyncWaitingSideConversations, awaitSideRestore, sseSideQueue, sideReleaseConsumed, sideSendStatus, queueEditBroadcastAt, stageToMainComposer, takeSideQueueDroppedByClose, takeSideQueueDroppedByResyncThenClose, takeSideSteerDroppedByClose, transcriptTsMs, type SideStandingNotice } from '../../store/chatSlice'
 import QueueStack from '../../components/QueueStack'
 import ChatMessageList from '../../app-sdk/ChatMessageList'
+import { renderAssistantBubble, type MessageRenderer } from '../../app-sdk/messageRenderers'
 import FollowUpBar from '../../components/FollowUpBar'
 import { deriveFollowUpOptions } from '../../app-sdk/protocol'
 import { useComposerDraft, draftByteSize } from '../../app-sdk/useComposerDraft'
 import ChatInput from '../../components/ChatInput'
 import ErrorNotice from '../../components/ErrorNotice'
+import { GUIDE_KEEP_CLEAR } from '../../guide/trustRoot'
+import StatusNotice from '../../components/StatusNotice'
+import InfoTip from '../../components/InfoTip'
 import { SlotProvider } from '../../providers/SlotContext'
 import { useConnected } from '../../hooks/useConnected'
-import { consumeSideChatSeed, readSideChatDraft, restoreSideChatDraft, writeSideChatDraft, writeSideChatPastes, useSideChatDraft } from '../../chat-core/composer/sideChatDrafts'
+import { consumeSideChatSeed, readSideChatDraft, restoreSideChatDraft, writeSideChatDraft, writeSideChatFiles, writeSideChatPastes, useSideChatDraft } from '../../chat-core/composer/sideChatDrafts'
+import { useSelectionQuoteAsk } from '../../chat-core/composer/selectionActions'
+import FlyingQuote from '../../components/FlyingQuote'
+import { focusComposerElement } from './composerFocus'
+import { isTouchDevice } from '../../utils/isTouchDevice'
+import { useSideChatUploads } from './useSideChatUploads'
 import type { PasteBlock } from '../../utils/pasteTokens'
 import { buildOutgoingTurn, isEmptyTurn } from '../../chat-core/composer/outgoingTurn'
 import { mergeIntoDraft as appendToDraft } from '../../utils/chatDrafts'
@@ -26,6 +35,8 @@ import type { ChatMessage } from '../../types'
 import { searchableText } from '../../utils/searchableText'
 
 import { i18nT } from '../../i18n/t'
+import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
+import { useUserRowSpeaker } from './shared-crew/MessageByline'
 import { fmtNumber } from '../../i18n/format'
 const MAX_QUESTION_BYTES = 32_768
 // Max auto-grow height (px) for the side-question input before it scrolls.
@@ -56,9 +67,10 @@ type SideSubmit = { q: string; steer: boolean; optimistic: boolean; slot: string
   /** True when `q` came from a follow-up chip rather than the composer, so the draft the
    *  user is still writing must survive the send. */
   override?: boolean
-  /** The composer's TOKEN text and the blocks behind it, when `q` was expanded from a
-   *  collapsed paste — what a failed submit hands back, so the pill returns as a pill. */
-  display?: string; pastes?: PasteBlock[] }
+  /** The composer's TOKEN text, the blocks behind it and the staged attachments, when
+   *  `q` was expanded from a collapsed paste or carries staged attachments — what a
+   *  failed submit hands back, so the pill returns as a pill and a file as its chip. */
+  display?: string; pastes?: PasteBlock[]; files?: string[] }
 
 /** Put `released` text back in the composer without discarding what is there.
  *
@@ -66,11 +78,8 @@ type SideSubmit = { q: string; steer: boolean; optimistic: boolean; slot: string
  *  released text has no other home (its card or its request is already gone), so
  *  it cannot be the one dropped. Appending keeps both and leaves the user to
  *  edit — visible, undoable by hand, and never a silent loss. */
-/** Raw submitted texts retained for restore-on-cancel. Only the recent past can
+/** Raw queued texts retained for restore-on-cancel. Only the recent past can
  *  still be cancelled, so a small window is enough. */
-/** Namespaces steer-ledger keys in `submittedRaw` so they cannot collide with
- *  queue ids. */
-const STEER_RAW_PREFIX = 'steer:'
 const MAX_SUBMITTED_RAW = 50
 
 function relativeTime(iso: string): string | null {  const diff = Date.now() - new Date(iso).getTime()
@@ -79,12 +88,12 @@ function relativeTime(iso: string): string | null {  const diff = Date.now() - n
   if (diff < 24 * 3600_000) return `${Math.floor(diff / 3600_000)}h`
   return `${Math.floor(diff / (24 * 3600_000))}d`
 }
-type SendRecovery = { text?: string; pastes?: PasteBlock[]; error?: string; notice?: SideStandingNotice }
+type SendRecovery = { text?: string; pastes?: PasteBlock[]; files?: string[]; error?: string; notice?: SideStandingNotice }
 /** What a send that was not accepted hands back to the composer: the payload as
- *  the user SAW it (collapsed paste tokens plus their blocks) when the submit
- *  carried one, else the text that went on the wire. */
-function handBack(vars: SideSubmit): Pick<SendRecovery, 'text' | 'pastes'> {
-  return vars.pastes?.length && vars.display ? { text: vars.display, pastes: vars.pastes } : { text: vars.q }
+ *  the user SAW it (collapsed paste tokens plus their blocks, and its staged
+ *  files) when the submit carried one, else the text that went on the wire. */
+function handBack(vars: SideSubmit): Pick<SendRecovery, 'text' | 'pastes' | 'files'> {
+  return vars.display !== undefined ? { text: vars.display, pastes: vars.pastes, files: vars.files } : { text: vars.q }
 }
 
 
@@ -92,7 +101,7 @@ function handBack(vars: SideSubmit): Pick<SendRecovery, 'text' | 'pastes'> {
  *  lazy-loading (the Lexical editor) before it gives up on placing the caret. */
 const SEED_FOCUS_WAIT_MS = 5000
 
-export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
+export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpen }: {
   slot: string
   /** Open a path named in a side reply as a Files tab of the panel this chat
    *  sits in — the same opener the host hands the main transcript. Capability
@@ -100,12 +109,16 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
    *  OS reveal (a clipboard copy on a remote dashboard), a path link stays a
    *  plain link. */
   onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void
+  /** Open a folder named in a side reply as a folder tab of the same panel;
+   *  absent, the folder chip takes the same OS-reveal fallback. */
+  onFolderOpen?: (path: string) => void
   /** Open an artifact link as an artifact tab of the same panel; absent, the
    *  link navigates away from the chat. */
   onArtifactOpen?: (slug: string) => void
 }) {
   const connected = useConnected()
   const dispatch = useAppDispatch()
+  const chatStore = useAppStore()
   // The footer describes what the backend enforces, so it asks the gateway the
   // question the side turn asks itself: the selected harness, and on claude
   // whether the installed adapter honours the read-only session options. Keyed
@@ -120,6 +133,26 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
   })
   const postureError = sideToolsQ.data?.config_unavailable === true
   const readOnlyToolsAvailable = sideToolsQ.data?.read_only_tools === true
+  // A page reload empties this panel, but the gateway keeps the side
+  // conversation, and the next question joins it. So the panel reads the
+  // gateway's copy once per page and merges it in (`restoreSideConversation`),
+  // and shows the conversation the model is in. Every send waits for that read
+  // (`sendMutation` below), so no question joins a conversation this panel has
+  // not drawn; while the read has failed, a send hands its text back.
+  const sideRestored = useAppSelector(s => s.chat.slotSideRestored?.[slot] === true)
+  const restoreQ = useQuery({
+    queryKey: ['sideRestore', slot],
+    queryFn: async () => {
+      await dispatch(restoreSideConversation(slot)).unwrap()
+      return true
+    },
+    enabled: !!slot && !sideRestored,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+  const restoreFailed = restoreQ.isError && !sideRestored
   const reduxSide = useAppSelector(s => s.chat.slotSide[slot])
   const parentTurnCount = useAppSelector(s =>
     s.chat.messages.filter(m => m.role === 'user' || m.role === 'assistant').length
@@ -139,6 +172,16 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
   // for a user who looks back after the TTL, and the text would be resent.
   // Lives in the store, per slot, beside the text it explains (see SideState.sendStatus).
   const sendStatus = reduxSide?.sendStatus
+  // Another tab's Refresh context closed this conversation while this tab showed it.
+  // Kept outside the slot's side state, which `sideClose` dropped.
+  const closedElsewhere = useAppSelector(s => s.chat.slotSideClosedElsewhere?.[slot] === true)
+
+  // The error of a failed cancel, edit or Stop belongs to the conversation another
+  // tab closed. Left in place it outranks the status strip and would hide the
+  // closed-in-another-tab line for as long as that line lasts.
+  useEffect(() => {
+    if (closedElsewhere) setLocalError(null)
+  }, [closedElsewhere])
 
   // Retire the transient notice on its own so it cannot outlive the moment it
   // describes.
@@ -175,14 +218,57 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
     () => messages.map((m, i) => {
       const streaming = i === lastIdx && isStreamingLast
       const role = m.role === 'user' ? 'user' : m.is_error ? 'error' : streaming ? 'streaming' : 'assistant'
-      return { role, content: m.content, cls: `msg msg-${role}`, ts: m.ts }
+      // A finished answer's records ride in `meta`, where the shared bubble reads
+      // a main chat row's, so a flagged link draws as its chip and a removed
+      // credential as its lock tag.
+      const records = role === 'assistant' && (m.link_blocks !== undefined || m.redactions !== undefined)
+        ? { meta: { link_blocks: m.link_blocks, redactions: m.redactions } }
+        : {}
+      return { role, content: m.content, cls: `msg msg-${role}`, ts: m.ts, ...records }
     }),
     [messages, lastIdx, isStreamingLast]
   )
 
+  /** The side routes always serve this gateway's own slot, so a reply draws its
+   *  lock tags and its Blocked link card's Allow on the chat page's local-slot
+   *  rule. A streaming row passes no `messageTs`: its `ts` moves with each delta
+   *  and would re-version its local image URLs. */
+  const renderers = useMemo<readonly MessageRenderer[]>(() => [{
+    id: 'assistant',
+    roles: ['assistant', 'streaming'],
+    render: (m, ctx) => {
+      const bubble = renderAssistantBubble(m, ctx, undefined, {
+        redactionSlot: slot,
+        messageTs: m.role === 'streaming' ? undefined : m.ts,
+        quoteHint: i18nT('components.selectionToolbar.quote_hint_side'),
+      })
+      return bubble === null ? null : ctx.wrapper(bubble)
+    },
+  }], [slot])
+
+  // A Blocked link card's Allow or Undo on this slot changes how the gateway
+  // serves its answers, so read them again.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      if ((e as CustomEvent).detail?.slot === slot) void dispatch(resyncWaitingSideConversations(slot))
+    }
+    window.addEventListener('mc:redaction-hosts-changed', handler)
+    return () => window.removeEventListener('mc:redaction-hosts-changed', handler)
+  }, [dispatch, slot])
+
   // Stage exactly what the transcript renders: hidden widget bodies and protocol
   // markers stay out of the composer, trailing whitespace is removed, and leading
   // indentation remains intact for whitespace-sensitive Markdown.
+  // The transcript's one live region, the same decision the main chat makes:
+  // a side answer is spoken once when it lands, and the side question when it
+  // is sent. The shared scroller is not a live region, so without this a side
+  // answer would arrive in silence. Only the reader and the agent write a side
+  // conversation, so its first rows are its baseline.
+  const sideApprovals = useMemo(() => pendingApprovalsOf(transcript), [transcript])
+  const sideUserSpeaker = useUserRowSpeaker(transcript[transcript.length - 1]?.meta ?? undefined, slot, transcript[transcript.length - 1]?.content)
+  const { announcement, announceSent } = useTranscriptAnnouncement(
+    announcementTail(transcript), isBusy, undefined, `side:${slot}`, sideApprovals, transcript.length, sideUserSpeaker, transcript.length > 0,
+  )
   const renderedLastAnswer = transcript[lastIdx]?.role === 'assistant'
     ? searchableText(transcript[lastIdx])
     : ''
@@ -238,7 +324,14 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
   // restores text into the store while the panel may be bound elsewhere, and
   // a cache then hid that restored text (and the next keystroke overwrote it)
   // when the panel came back.
-  const { text: storedDraft, seedTick, pastes: pasteBlocks } = useSideChatDraft(slot)
+  const { text: storedDraft, seedTick, pastes: pasteBlocks, files: stagedFiles } = useSideChatDraft(slot)
+  // Attachments: the main composer's upload flow under this panel's own side
+  // key, so a side upload holds only the side Send. Finished paths are staged
+  // on the slot's side draft beside the text (`stagedFiles`).
+  const {
+    uploadError, setUploadError, uploadHint, setUploadHint, sendHeld, uploadMutation,
+    uploadFiles, dropTargetProps, uploadKey,
+  } = useSideChatUploads(slot)
   const onDraftChange = useCallback((next: string) => { writeSideChatDraft(slot, next); setLengthHint(null) }, [slot])
   // The collapsed paste blocks behind the `[ Paste #N · M lines ]` tokens in
   // the draft — the sidecar ChatInput needs before it collapses a large paste
@@ -281,8 +374,9 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
    *
    *  This is the ONLY way an async callback may write a draft. Every writer
    *  of the draft, and why each lands on the right slot:
-   *  - typing / follow-up chips / `send`'s clear → `setDraft` → the slot the
-   *    panel shows at that moment, which is the slot the user is acting on;
+   *  - typing / follow-up chips / a selection Quote / `send`'s clear →
+   *    `setDraft` → the slot the panel shows at that moment, which is the slot
+   *    the user is acting on;
    *  - the Select-to-Ask seed → `seedSideChatDraft(slot, …)` writes the store
    *    entry of the slot that was asked about, mounted panel or not;
    *  - a cancelled queue card's release → read from `slotSide[slot]` for the
@@ -311,7 +405,7 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
   // blocks (`restoreSideChatDraft` carries them in) -- never as the expanded
   // lines, which would lose the tokens' identity on the retry.
   const recoverFor = useCallback((forSlot: string, r: SendRecovery) => {
-    if (r.text && r.pastes?.length) restoreSideChatDraft(forSlot, r.text, r.pastes)
+    if (r.pastes?.length || r.files?.length) restoreSideChatDraft(forSlot, r.text ?? '', r.pastes, r.files)
     else if (r.text) restoreDraftTo(forSlot, r.text)
     if (r.error || r.notice) dispatch(sideSendStatus({ slot: forSlot, error: r.error, notice: r.notice }))
   }, [restoreDraftTo, dispatch])
@@ -321,14 +415,28 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
    *  dedicated ref prop on ChatInput. */
   const composerWrapRef = useRef<HTMLDivElement | null>(null)
 
+  // Quote on selected side-reply text: the main chat's seam
+  // (chat-core/composer/selectionActions) bound to THIS composer, so the quote
+  // lands here, unsent, with the same blockquote and flight. No Ask: it would
+  // seed the panel the reader is already in.
+  const revealSideComposer = useCallback(() => {
+    requestAnimationFrame(() => {
+      const el = composerWrapRef.current?.querySelector<HTMLElement>('[data-composer-input]')
+      if (!el) return
+      if (isTouchDevice()) el.scrollIntoView?.({ block: 'nearest' })
+      else focusComposerElement(el)
+    })
+  }, [])
+  const { onQuote, quoteFlight, endQuoteFlight } = useSelectionQuoteAsk({ setInput: setDraft, revealComposer: revealSideComposer })
+
   // Drain any text a cancel released, from EITHER convergence path. Merged, not
   // replaced: the released text has no other home once the server let it go, and
   // an in-progress draft is typed work too — so neither may be discarded.
   // queue_id -> the RAW text this client submitted for it. Broadcast payloads
-  // are redacted on the wire, so for a credential-bearing question the frames
-  // are the wrong source to restore from; the submission itself is the only
-  // place the raw text exists on the client. A ref, not state: it feeds an
-  // event handler and must never trigger a render.
+  // are redacted on the wire, so for a credential-bearing queued question the
+  // submission itself is the only honest restore source. A ref, not state: it
+  // feeds event handlers and must never trigger a render. Requeued steer text
+  // lives in the per-slot module record because this panel may be unmounted.
   const submittedRaw = useRef<Map<string, string>>(new Map())
   const releasedText = reduxSide?.releasedText
   // The release this component has already merged, so draining is idempotent.
@@ -358,17 +466,19 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
     dispatch(sideReleaseConsumed({ slot, consumed: releasedText }))
   }, [releasedText, slot, dispatch, mergeIntoDraft])
 
-  // A requeued steer's card arrives from the socket with its content REDACTED, and the
-  // reducer's cancel path releases the card's own content — it cannot reach the raw-text
-  // map, which lives in a ref here. Rewrite the card as soon as both halves are known.
-  // Fixing the CARD rather than each reader is what makes every path correct at once.
+  // A requeued steer's card can arrive from the socket with its content redacted or
+  // identical to the submitted text, but without the `raw` ownership marker. Rewrite
+  // the card as soon as both halves are known, and only while it lacks the marker: a
+  // marked card already holds this tab's latest wording, a saved edit included. The
+  // module record survives a slot switch or unmount so the socket close path can apply
+  // the same ownership repair when this effect cannot see the card.
   const sideQueue = reduxSide?.queue
   useEffect(() => {
     if (!sideQueue?.length) return
     for (const entry of sideQueue) {
       if (!entry.steerId) continue
-      const raw = submittedRaw.current.get(STEER_RAW_PREFIX + entry.steerId)
-      if (raw && entry.content !== raw) {
+      const raw = readSideSteerSubmittedText(slot, entry.steerId)
+      if (raw && !entry.raw) {
         dispatch(sseSideQueue({ slot, action: 'edit', queue_id: entry.id, content: raw, raw: true }))
       }
     }
@@ -380,8 +490,22 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
   // `sendTurn` never rejects; the mutation's error slot is kept for the truly
   // unexpected throw only.
   const sendMutation = useMutation({
-    mutationFn: ({ q, steer, slot: target }: SideSubmit): Promise<SendReceipt> =>
-      sendTurn({ message: q, slot: target, wire: sideTurnWire(target, steer) }),
+    // The restore read lands before the turn is asked, the way `/side` waits for
+    // it: a question sent ahead of it would join the gateway's conversation before
+    // this panel shows it. A read in flight is shared, so this usually waits
+    // milliseconds, and never longer than the send's own deadline. A read that
+    // fails or overruns sends nothing, and one that overruns stops being shared,
+    // so the next send asks the gateway again (`awaitSideRestore`). Its receipt is
+    // `refused`, the status for a send that definitely did not go out, so the text
+    // is handed back. Its `reason` says the conversation has not loaded, which is
+    // true in both cases: after a failed read, the restore notice and its Retry sit
+    // beside it; while the read is still in flight past the deadline, nothing else
+    // says why the text came back.
+    mutationFn: async ({ q, steer, slot: target }: SideSubmit): Promise<SendReceipt> => {
+      const restored = await dispatch(awaitSideRestore({ slot: target, ms: SEND_ABORT_MS })).unwrap()
+      if (restored !== 'restored') return { status: 'refused', body: {}, reason: i18nT('pages.chat.sideChat.send_blocked_not_loaded') }
+      return sendTurn({ message: q, slot: target, wire: sideTurnWire(target, steer) })
+    },
     onMutate: ({ q, optimistic, slot: target, override }: SideSubmit) => {
       setLocalError(null)
       setLocalNotice(null)
@@ -395,7 +519,8 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
       // text, so clearing here would throw away a draft the user has not sent yet.
       // The blocks go with the text: `writeSideChatDraft('')` prunes every block
       // whose token left the text, which for an empty text is all of them.
-      if (!override) setDraft('')
+      // Staged attachments are part of that composer submit and clear with it.
+      if (!override) { setDraft(''); writeSideChatFiles(target, []) }
     },
     onSuccess: (receipt, vars) => {
       // Receipt policy for the side panel:
@@ -462,6 +587,31 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
       // cancel. An older backend omits the field, so treat absent as true and
       // keep the round-4 behaviour rather than silently dropping the card.
       const stillQueued = res.still_queued ?? true
+      // A pending steer stays in the running turn unless that turn requeued it and
+      // the close dropped its card. A dropped-card record for its steer id is the
+      // proof that the text is owned by neither the running turn nor the queue.
+      if (res.steer_id && !res.queued && takeSideSteerDroppedByClose(vars.slot, res.steer_id)) {
+        recoverFor(vars.slot, handBack(vars))
+        return
+      }
+      if (vars.optimistic && res.run_id && !res.queued) {
+        dispatch(sideOptimisticAccepted({ slot: vars.slot, content: vars.q, runId: res.run_id }))
+      }
+      // Another tab closed the conversation while this question was on its way, and
+      // the gateway dropped the queue with it. The close records each dropped card's
+      // queue id and, for a requeued steer, its steer id because a demoted receipt has
+      // no queue id. That record survives a replacement conversation that reopens the
+      // slot before this receipt arrives. The slot's closed flag covers a close whose
+      // card never reached this tab. A chip's question comes back too because the close
+      // took the suggestion with the transcript.
+      const droppedByClose = res.queued && stillQueued && (
+        (!!res.queue_id && takeSideQueueDroppedByClose(vars.slot, res.queue_id))
+        || (!!res.steer_id && takeSideSteerDroppedByClose(vars.slot, res.steer_id))
+      )
+      if (res.queued && stillQueued && (droppedByClose || chatStore.getState().chat.slotSideClosed[vars.slot])) {
+        recoverFor(vars.slot, handBack(vars))
+        return
+      }
       if (res.queued && res.queue_id) {
         // Record the raw text even when the entry has already drained: a cancel
         // racing the response still needs somewhere honest to restore from.
@@ -484,12 +634,12 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
       // card the turn already made comes back `demoted`, not `pending`, and that reply
       // is the only place its ledger id is ever offered.
       if (res.steer_id) {
-        submittedRaw.current.set(STEER_RAW_PREFIX + res.steer_id, vars.q)
+        recordSideSteerSubmittedText(vars.slot, res.steer_id, vars.q)
         const correlated = res.steer_id
         setCorrelatedSteerIds(prev => {
           const next = new Set(prev)
           next.add(correlated)
-          // Bounded like `submittedRaw`, oldest first — insertion order is Set order.
+          // Bounded like the submitted-text record, oldest first.
           while (next.size > MAX_SUBMITTED_RAW) {
             const oldest = next.values().next().value
             if (oldest === undefined) break
@@ -497,27 +647,22 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
           }
           return next
         })
-        while (submittedRaw.current.size > MAX_SUBMITTED_RAW) {
-          const oldest = submittedRaw.current.keys().next().value
-          if (oldest === undefined) break
-          submittedRaw.current.delete(oldest)
-        }
       }
-      // If the requeued card already arrived on the socket it holds the REDACTED
-      // copy, and the reducer's own cancel path reads the card, not this map. Repair
-      // the card now so every consumer sees raw text.
+      // If the requeued card already arrived on the socket, its content can be
+      // redacted or identical while still lacking the `raw` ownership marker. The
+      // reducer's cancel path reads the card, not this map, so mark and repair it.
       if (res.steer_id) {
         const existing = reduxSide?.queue?.find(e => e.steerId === res.steer_id)
-        if (existing && existing.content !== vars.q) {
+        if (existing && !existing.raw) {
           dispatch(sseSideQueue({ slot: vars.slot, action: 'edit', queue_id: existing.id, content: vars.q, raw: true }))
           setCorrelatedQueueIds(prev => new Set(prev).add(existing.id))
         }
       }
       // The client guessed idle (`optimistic: !isBusy`) but the SERVER is
-      // authoritative and says it queued this. They disagree after a reload, before
-      // the first frame restores `streaming`. Retract the bubble: while queued, the
-      // question belongs to its queue card, and claiming a transcript row would say
-      // it had already been asked.
+      // authoritative and says it queued this. They disagree after a reload, while
+      // a restored turn's deltas wait for its final frame. Retract the bubble:
+      // while queued, the question belongs to its queue card, and claiming a
+      // transcript row would say it had already been asked.
       if (res.queued && vars.optimistic) dispatch(sideOptimisticRollback(vars.slot))
       if (res.queued && res.queue_id && stillQueued) {
         dispatch(sseSideQueue({ slot: vars.slot, action: 'push', queue_id: res.queue_id, content: vars.q, raw: true }))
@@ -542,17 +687,14 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
       // dispatching the bubble flips the side to busy, so re-deriving it in this
       // callback would read the post-submit state and skip the rollback.
       if (vars.optimistic) dispatch(sideOptimisticRollback(vars.slot))
-      // Nothing was accepted, so hand the text back — merged, not chosen: the
-      // user may have started a new draft while the request was in flight.
-      // Back to the slot it was SUBMITTED for (`vars.slot`), not whichever slot
-      // this panel shows now: a host can re-bind the panel while the request
-      // is in flight (split view's Ask, a member switch), and handing A's
-      // question to B's draft would lose it for A and corrupt B.
-      // A paste that was collapsed goes back collapsed — token text plus its
-      // blocks (restoreSideChatDraft carries them in) — never as the expanded
-      // lines, which would lose the tokens' identity on the retry.
-      if (vars.pastes?.length && vars.display) restoreSideChatDraft(vars.slot, vars.display, vars.pastes)
-      else restoreDraftTo(vars.slot, vars.q)
+      // Nothing was accepted, so the text goes back exactly as a refusal's does:
+      // merged into the draft of the slot it was SUBMITTED for, a collapsed paste
+      // still collapsed, with a row saying it was not sent (`recoverFor`). A chip
+      // send never took the composer's text, so none goes back.
+      recoverFor(vars.slot, {
+        ...(vars.override ? {} : handBack(vars)),
+        error: sendFailureCopy(undefined, !vars.override),
+      })
     },
   })
 
@@ -561,11 +703,11 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
   // races the first and returns 404 — reporting a failure for an action that
   // worked. Tracked per id rather than as one flag so two cards stay independent.
   const [pendingQueueIds, setPendingQueueIds] = useState<ReadonlySet<string>>(() => new Set())
-  // Steer ids whose raw text this client has cached. Mirrors the `steer:` keys in
-  // `submittedRaw`, which is a ref and so cannot re-render the card when it fills.
+  // Steer ids whose raw text this client has cached in the per-slot module record.
+  // The record is not state, so this set re-renders the card when the text arrives.
   const [correlatedSteerIds, setCorrelatedSteerIds] = useState<ReadonlySet<string>>(() => new Set())
-  // Queue ids whose raw text this client has cached, for the same reason `correlatedSteerIds`
-  // exists: `submittedRaw` is a ref and cannot re-render a card when it fills.
+  // Queue ids whose raw text this client has cached. `submittedRaw` is a ref and
+  // cannot re-render a card when it fills, so this set carries that correlation.
   const [correlatedQueueIds, setCorrelatedQueueIds] = useState<ReadonlySet<string>>(() => new Set())
   const markQueuePending = useCallback((queueId: string, pending: boolean) => {
     setPendingQueueIds(prev => {
@@ -589,21 +731,42 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
   const cancelQueued = useMutation({
     mutationFn: ({ queueId, slot: target }: { queueId: string; slot: string }) =>
       api.sideQueueCancel(target, queueId),
-    onMutate: ({ queueId }: { queueId: string; slot: string }) => { markQueuePending(queueId, true) },
+    onMutate: ({ queueId, slot: target }: { queueId: string; slot: string }) => {
+      markQueuePending(queueId, true)
+      noteSideQueueCancelWaiting(target, queueId, true)
+    },
     onSuccess: (res, { queueId, slot: target }) => {
       // The reducer stashes the released text and the effect above drains it, so
-      // this path and the WS frame share ONE release — restoring the draft here
-      // as well would double-append it.
+      // on an open slot this path and the WS frame share ONE release — restoring
+      // the draft here as well would double-append it. A card from a closed
+      // conversation is the exception handled below: the reducer would not
+      // release it, so that branch is the only release.
       // Prefer the raw text THIS client submitted. Both the card and the frame can
       // hold a redacted rendering (broadcasts are scrubbed on the wire), and for a
       // credential-bearing question that is a permanently corrupted restore. The
       // submission is the only place the raw text still exists here.
       // A requeued steer's card was never submitted AS a queue entry, so nothing is
-      // stored under its id — fall back to the steer it came from, which the card
-      // carries precisely so this lookup can succeed.
+      // stored under its id. Its steer id reaches the per-slot record that survives
+      // a slot switch or unmount.
       const entry = reduxSide?.queue?.find(e => e.id === queueId)
       const raw = submittedRaw.current.get(queueId)
-        ?? (entry?.steerId ? submittedRaw.current.get(STEER_RAW_PREFIX + entry.steerId) : undefined)
+        ?? (entry?.steerId ? readSideSteerSubmittedText(target, entry.steerId) : undefined)
+      submittedRaw.current.delete(queueId)
+      if (entry?.steerId) forgetSideSteerSubmittedText(target, entry.steerId)
+      // A re-read dropped this card and the conversation then closed. The reducer
+      // ignores a closed slot, and a conversation opened since then has no card
+      // with this id, so the cancel's text goes back to the composer from the
+      // record the close kept, once, and the cancel is not applied to the newer
+      // conversation.
+      const now = chatStore.getState().chat
+      const closed = !!now.slotSideClosed[target]
+      const shown = !!now.slotSide[target]?.queue?.some(e => e.id === queueId)
+      const dropped = shown ? undefined : takeSideQueueDroppedByResyncThenClose(target, queueId)
+      if (closed || dropped) {
+        const released = dropped ? raw ?? (dropped.content || res.content || '') : ''
+        if (released) restoreDraftTo(target, released)
+        return
+      }
       dispatch(sseSideQueue({
         slot: target,
         action: 'cancel',
@@ -613,41 +776,47 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
         // server and is scrubbed, so marking that raw would defeat the preference.
         ...(raw !== undefined ? { raw: true } : {}),
       }))
-      submittedRaw.current.delete(queueId)
-      if (entry?.steerId) submittedRaw.current.delete(STEER_RAW_PREFIX + entry.steerId)
     },
     onError: () => {
       setLocalError(i18nT('pages.chat.sideChat.queue_cancel_failed'))
     },
-    onSettled: (_d, _e, { queueId }) => { markQueuePending(queueId, false) },
+    onSettled: (_d, _e, { queueId, slot: target }) => {
+      markQueuePending(queueId, false)
+      noteSideQueueCancelWaiting(target, queueId, false)
+    },
   })
 
   const editQueued = useMutation({
     mutationFn: ({ queueId, content, slot: target }: { queueId: string; content: string; slot: string }) =>
       api.sideQueueEdit(target, queueId, content),
-    onMutate: ({ queueId, slot: target }: { queueId: string; content: string; slot: string }) => {
+    onMutate: ({ queueId, content, slot: target }: { queueId: string; content: string; slot: string }) => {
       markQueuePending(queueId, true)
+      beginSideQueueEdit(target, queueId, content)
       return { broadcastAt: queueEditBroadcastAt(target, queueId) }
     },
     onSuccess: (_res, vars) => {
+      finishSideQueueEdit(vars.slot, vars.queueId)
       // The edit supersedes what this client had cached for the card. A cancel PREFERS
       // the cached copy over the card's content, so leaving it stale would restore the
       // pre-edit text and throw the user's newer wording away.
       //
-      // Any `steer:<id>` fallback for the same card is deliberately left in place. It is
-      // only consulted once this entry has been evicted, and at that point it holds the
-      // last unredacted copy of the question — pre-edit raw text beats handing the
-      // composer the card's scrubbed rendering.
+      // The submitted-steer fallback for the same card remains until the card is
+      // handled. If this queue-id copy is evicted first, the unredacted question is
+      // still safer to restore than the card's scrubbed rendering.
       submittedRaw.current.set(vars.queueId, vars.content)
       dispatch(sseSideQueue({ slot: vars.slot, action: 'edit', queue_id: vars.queueId, content: vars.content, raw: true }))
     },
     onError: (_err, vars, ctx) => {
+      // A close already returned this submitted edit while removing its card. The
+      // request result cannot return it again, whichever path settled the edit.
+      if (finishSideQueueEdit(vars.slot, vars.queueId)) return
       // The server broadcast an edit for this card after the request went out, so the edit DID
       // land and only its response was lost. Restoring here would leave the question both
-      // queued and in the composer, and it would be asked twice. The cache is refreshed
-      // instead, because a later cancel prefers it and the server now holds this wording.
+      // queued and in the composer, and it would be asked twice. Refresh both the cache
+      // and the card because a later cancel or close must use the wording the server holds.
       if (queueEditBroadcastAt(vars.slot, vars.queueId) > (ctx?.broadcastAt ?? 0)) {
         submittedRaw.current.set(vars.queueId, vars.content)
+        dispatch(sseSideQueue({ slot: vars.slot, action: 'edit', queue_id: vars.queueId, content: vars.content, raw: true }))
         return
       }
       setLocalError(i18nT('pages.chat.sideChat.queue_edit_failed'))
@@ -786,14 +955,18 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
    *  arrive here as the override. */
   const send = useCallback((override?: string, steerRequested = false) => {
     const typed = (override ?? draft).trim()
-    if (isEmptyTurn({ text: typed }) || sendMutation.isPending || !slot) return
+    // Staged attachments belong to the composer submit, never to a chip's override.
+    const files = override != null ? [] : stagedFiles
+    if (isEmptyTurn({ text: typed, files }) || sendMutation.isPending || !slot) return
     // Collapsed pastes expand for the model here, on both the send and the
     // steer branch (one path): the side chat is the text-only channel of
     // `buildOutgoingTurn`. The side transcript carries no per-message meta, so
     // the bubble shows the expanded text as well — what the server stores and
     // re-serves. Only a composer submit owns the composer's blocks: an
     // override (a follow-up chip) supplies its own text and has none.
-    const { wire: q, pastes: blocks } = buildOutgoingTurn({ text: typed, pastes: override != null ? [] : pasteBlocks }, 'steer')
+    // Staged images become leading `![image](path)` lines of the question, which
+    // the side turn's prompt builder attaches as image blocks.
+    const { wire: q, pastes: blocks } = buildOutgoingTurn({ text: typed, files, pastes: override != null ? [] : pasteBlocks }, 'steer')
     if (exceedsByteLimit(q)) {
       // The limit is enforced in UTF-8 bytes (server contract), but a byte count is
       // not actionable to the user — report a character target instead, derived
@@ -822,15 +995,20 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
     // STARTS — a steer's bubble has to land above the streaming answer and a
     // queued one is a card, so the server frame places both.
     const steer = isBusy && steerRequested
-    sendMutation.mutate({ q, steer, optimistic: !isBusy, slot, override: override != null, ...(blocks.length ? { display: typed, pastes: blocks } : {}) })
-  }, [draft, pasteBlocks, slot, sendMutation, isBusy, exceedsByteLimit])
+    sendMutation.mutate({ q, steer, optimistic: !isBusy, slot, override: override != null, ...(blocks.length || files.length ? { display: typed, pastes: blocks, files } : {}) })
+    announceSent(q)
+  }, [draft, pasteBlocks, stagedFiles, slot, sendMutation, isBusy, exceedsByteLimit, announceSent])
 
-  const sendErr = sendMutation.error
-  const displayError = sendErr
-    ? (sendErr instanceof Error ? sendErr.message : String(sendErr))
-    : (sendStatus?.error ?? localError)
+  const displayError = sendStatus?.error ?? localError
 
-  const turnsBehind = reduxSide ? parentTurnCount - reduxSide.openedAtTurnCount : 0
+  // A restored conversation opened before this page loaded, so its banner counts
+  // the parent turns newer than its start, read when the panel renders: the parent
+  // transcript can arrive after the restore.
+  const openedAtMs = reduxSide?.countsTurnsSinceCreated ? transcriptTsMs(reduxSide.createdAt) : null
+  const turnsSinceOpened = useAppSelector(s => openedAtMs === null ? null : s.chat.messages.filter(m =>
+    (m.role === 'user' || m.role === 'assistant') && (transcriptTsMs(m.ts) ?? -Infinity) > openedAtMs
+  ).length)
+  const turnsBehind = reduxSide ? (turnsSinceOpened ?? parentTurnCount - reduxSide.openedAtTurnCount) : 0
   const age = reduxSide?.createdAt ? relativeTime(reduxSide.createdAt) : null
   const showBanner = !!reduxSide && messages.length > 0
   const isStale = turnsBehind >= 10 || (reduxSide?.createdAt && Date.now() - new Date(reduxSide.createdAt).getTime() >= 4 * 3600_000)
@@ -843,6 +1021,10 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
     refreshMutation.mutate({ slot })
   }, [refreshMutation, slot])
 
+  const handleQueueEditDraft = useCallback((queueId: string, content: string | undefined) => {
+    setSideQueueEditDraft(slot, queueId, content)
+  }, [slot])
+
   // Fire-and-forget: the terminal frame the backend broadcasts drives the UI
   // back to idle, so there is nothing to await here.
   const handleStop = useCallback(() => {
@@ -854,42 +1036,49 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
       {showBanner && (
         <div className={`flex items-center justify-between px-3 py-1.5 text-[12px] border-b border-border shrink-0 ${isStale ? 'bg-warn/10 text-warn-text' : 'bg-bg-hover/50 text-muted'}`}>
           <span className="italic">
-            {i18nT('pages.chat.sideChat.context_from')} {i18nT('pages.chat.sideChat.turn', { count: turnsBehind })} {i18nT('pages.chat.sideChat.ago')}{age ? ` · ${age}` : ''}
+            {i18nT('pages.chat.sideChat.context_from_turns_ago', { count: turnsBehind })}{age ? ` · ${age}` : ''}
           </span>
-          <button
-            onClick={() => void handleRefresh()}
-            title={
-              queue.length > 0
-                ? i18nT('pages.chat.sideChat.refresh_blocked_queued')
-                : isBusy
-                  ? i18nT('pages.chat.sideChat.refresh_blocked_busy')
-                  : undefined
-            }
-            // Disabled WHILE a turn runs: a running turn can hold an accepted
-            // but unconsumed steer that has no queue card, so the empty-queue
-            // check cannot see it and a mid-turn Refresh would silently drop
-            // it. The hung-turn escape is the Stop control, which cancels the
-            // turn and settles the panel; once that clears (`is_complete` flips,
-            // `isBusy` falls), Refresh becomes reachable the ordinary way. So
-            // the steer-loss collateral never exists and Stop is the single
-            // in-flight escape.
-            disabled={isBusy || refreshMutation.isPending || queue.length > 0}
-            className="flex items-center gap-1 text-[11px] font-medium text-accent hover:text-accent-hover disabled:opacity-50 bg-transparent border-none cursor-pointer disabled:cursor-not-allowed"
-          >
-            <RotateCcw size={11} className={refreshMutation.isPending ? 'animate-spin' : ''} />
-            {i18nT('pages.chat.sideChat.refresh_context')}
-          </button>
+          <span className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={() => void handleRefresh()}
+              title={
+                queue.length > 0
+                  ? i18nT('pages.chat.sideChat.refresh_blocked_queued')
+                  : isBusy
+                    ? i18nT('pages.chat.sideChat.refresh_blocked_busy')
+                    : undefined
+              }
+              // Disabled WHILE a turn runs: a running turn can hold an accepted
+              // but unconsumed steer that has no queue card, so the empty-queue
+              // check cannot see it and a mid-turn Refresh would silently drop
+              // it. The hung-turn escape is the Stop control, which cancels the
+              // turn and settles the panel; once that clears (`is_complete` flips,
+              // `isBusy` falls), Refresh becomes reachable the ordinary way. So
+              // the steer-loss collateral never exists and Stop is the single
+              // in-flight escape.
+              disabled={isBusy || refreshMutation.isPending || queue.length > 0}
+              className="flex items-center gap-1 text-[11px] font-medium text-accent hover:text-accent-hover disabled:opacity-50 bg-transparent border-none cursor-pointer disabled:cursor-not-allowed"
+            >
+              <RotateCcw size={11} className={refreshMutation.isPending ? 'animate-spin' : ''} />
+              {i18nT('pages.chat.sideChat.refresh_context')}
+            </button>
+            <InfoTip text={i18nT('pages.chat.sideChat.refresh_context_hint')} />
+          </span>
         </div>
       )}
       <ChatMessageList
         messages={transcript}
         running={isBusy}
+        renderers={renderers}
         // The host's own openers, so a path or artifact named in a side reply
         // opens where the main transcript opens it: a tab of this panel.
         onFileOpen={onFileOpen}
+        onFolderOpen={onFolderOpen}
         onArtifactOpen={onArtifactOpen}
+        onQuote={onQuote}
         transcript={{
           sessionId: `side:${slot}`,
+          announcement,
           scrollerStyle: { paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8 },
           aboveRows: messages.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full text-muted gap-2 py-8">
@@ -912,6 +1101,27 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
           ) : undefined,
         }}
       />
+      {restoreFailed && (
+        <div className="px-3 py-1 border-t border-border">
+          {/* No hand-off: the unsent side-question draft in this panel's
+              composer is unsaved local state, and a navigation would discard it.
+              Retry is the recovery; until it lands, a send hands its text back. */}
+          <ErrorNotice
+            message={i18nT('pages.chat.sideChat.restore_failed')}
+            testId="side-chat-restore-failed"
+            footer={
+              <button
+                type="button"
+                onClick={() => { void restoreQ.refetch() }}
+                disabled={restoreQ.isFetching}
+                className="text-[12px] font-medium text-accent hover:text-accent-hover bg-transparent border-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed px-0"
+              >
+                {i18nT('pages.chat.sideChat.restore_retry')}
+              </button>
+            }
+          />
+        </div>
+      )}
       {displayError && (
         <div className="px-3 py-1 border-t border-border">
           {/* No hand-off: the side-chat composer draft (the failed question is
@@ -923,11 +1133,12 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
       {!displayError && lengthHint && (
         <div className="px-3 py-1 text-[12px] text-warn border-t border-border" role="status" data-testid="side-chat-length-hint">{lengthHint}</div>
       )}
-      {!displayError && !lengthHint && (sendStatus?.notice || localNotice) && (
+      {!displayError && !lengthHint && (sendStatus?.notice || localNotice || closedElsewhere) && (
         // The standing unconfirmed notice carries a decision ("check the
         // conversation above before sending it again"), so it reads at body
-        // weight; the transient demote notice keeps the muted strip.
-        <div className={`px-3 py-1 text-[12px] border-t border-border ${sendStatus?.notice ? 'text-text' : 'text-muted'}`} role="status">{sendStatus?.notice?.text ?? localNotice}</div>
+        // weight; the transient demote notice and the note that another tab
+        // cleared the conversation keep the muted strip.
+        <div className={`px-3 py-1 text-[12px] border-t border-border ${sendStatus?.notice ? 'text-text' : 'text-muted'}`} role="status">{sendStatus?.notice?.text ?? localNotice ?? i18nT('pages.chat.sideChat.closed_in_another_tab')}</div>
       )}
       {queueCards.length > 0 && (
         <div className="shrink-0 pt-1">
@@ -937,6 +1148,7 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
             pendingIds={blockedQueueIds}
             onCancel={qid => { if (!blockedQueueIds.has(qid)) cancelQueued.mutate({ queueId: qid, slot }) }}
             onEdit={(qid, content) => { if (!blockedQueueIds.has(qid)) editQueued.mutate({ queueId: qid, content, slot }) }}
+            onEditDraft={handleQueueEditDraft}
           />
         </div>
       )}
@@ -971,20 +1183,27 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
           />
         </div>
       )}
+      {/* Quote transit: the selection flies into this composer (the main chat's flight). */}
+      {quoteFlight && <FlyingQuote text={quoteFlight.text} from={quoteFlight.from} targetRef={composerWrapRef} onComplete={endQuoteFlight} />}
       {/* The REAL native composer, scoped to this session's slot. The wrapper
           carries the Select-to-Ask mount signal (an attribute, not the
           aria-label: the label is translated, so a selector built from its
           English text matches in one language out of twelve); the seed handler
           resolves the textarea through a wrapper query. Capability shaping is by
-          omission: no upload/voice/agent/model props, so the slim surface
-          renders none of that chrome — same component, fewer capabilities. */}
+          omission: no voice/agent/model props, so the slim surface renders none
+          of that chrome — same component, fewer capabilities. Attachments are
+          wired (`useSideChatUploads`), so a question can carry an image. */}
       {/* Tinted band: two composers can share one screen (the thread's and this
           one — on the Members page they sit side by side, same send arrow). One
           is off the record, the other steers a live run, so the off-record one
           must read differently at a glance, not only from the panel header. */}
       {/* `data-side-chat-slot` is a test / capture-harness hook naming the slot
           this composer belongs to (nothing in production reads it). */}
-      <div ref={composerWrapRef} data-side-chat-input="" data-side-chat-slot={slot} className="border-t border-accent/30 bg-accent/5 p-2 shrink-0">
+      {/* The band owns the file drag, as the main pane's root does: the hook
+          counts each dragenter here against the composer's dragleaves, so
+          crossing the composer's children neither ends the drag nor forgets
+          an Escape that cancelled it. */}
+      <div ref={composerWrapRef} data-side-chat-input="" data-side-chat-slot={slot} className="border-t border-accent/30 bg-accent/5 p-2 shrink-0" {...dropTargetProps}>
         {/* The band says what it is IN WORDS: the blind read of the tint alone
             was "two filled-in boxes that look almost identical". Same icon as
             the toolbar's Ask, so the seeded composer is recognisably where
@@ -1009,7 +1228,32 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
             typedCommandMenus={false}
             slotApprovalChrome={false}
             promptOptimizer={false}
+            promptStash={false}
             connected={connected}
+            onUploadFiles={uploadFiles}
+            uploadSlot={uploadKey}
+            pendingFiles={stagedFiles}
+            onRemoveFile={path => { writeSideChatFiles(slot, stagedFiles.filter(f => f !== path)) }}
+            uploading={uploadMutation.isPending || sendHeld}
+            holdSend={sendHeld}
+            onDrop={dropTargetProps.onDrop}
+            onDragOver={dropTargetProps.onDragOver}
+            onDragLeave={dropTargetProps.onDragLeave}
+          />
+          {/* The composer's notices are kept clear like the composer itself. */}
+          <div data-testid="side-chat-composer-notices" {...GUIDE_KEEP_CLEAR}>
+          <StatusNotice
+            className="mx-1 mt-1.5 mb-0"
+            testId="side-chat-upload-hint"
+            message={uploadHint}
+            onDismiss={() => setUploadHint('')}
+          />
+          {/* No hand-off: the side question's draft in this composer is unsaved. */}
+          <ErrorNotice
+            className="mx-1 mt-1.5 mb-0"
+            testId="side-chat-upload-error"
+            message={uploadError}
+            onDismiss={() => setUploadError('')}
           />
           {postureError ? (
             // No hand-off: navigating to the main chat would unmount Side Chat and
@@ -1033,15 +1277,17 @@ export default function SideChat({ slot, onFileOpen, onArtifactOpen }: {
             />
           ) : sideToolsQ.isSuccess ? (
             <div role="note" className="px-1 pt-1.5 text-[11px] leading-4 text-muted">
-              {i18nT(
-                readOnlyToolsAvailable
-                  ? 'pages.chat.sideChat.context_only_tools_unavailable'
-                  : sideToolsQ.data?.claude_adapter_outdated === true
-                    ? 'pages.chat.sideChat.context_only_claude_adapter_outdated'
-                    : 'pages.chat.sideChat.context_only_tools_unavailable_backend',
-              )}
+              {readOnlyToolsAvailable
+                ? i18nT('pages.chat.sideChat.context_only_tools_unavailable')
+                : sideToolsQ.data?.claude_adapter_outdated === true
+                  ? i18nT('pages.chat.sideChat.context_only_claude_adapter_outdated', {
+                      version: sideToolsQ.data.claude_adapter_min_version,
+                      command: sideToolsQ.data.claude_adapter_update_command,
+                    })
+                  : i18nT('pages.chat.sideChat.context_only_tools_unavailable_backend')}
             </div>
           ) : null}
+          </div>
         </SlotProvider>
       </div>
     </div>

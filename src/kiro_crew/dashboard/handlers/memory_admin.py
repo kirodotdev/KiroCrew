@@ -44,11 +44,13 @@ from aiohttp import web
 from kiro_crew import memory_backup, memory_schema
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.memory_provider import resolver
 from kiro_crew.memory_stores import (
     DEFAULT_MEMORY_STORE,
     declared_store_names,
     owned_store_path,
 )
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.validation import clamp_query_offset
 
 from ._shared import (
@@ -163,7 +165,7 @@ def _probe_store_blocking(name: str) -> dict[str, Any]:
     table cannot be counted, so both report ``false`` with null counts instead of
     three zeros.
 
-    The connection is READ-ONLY, and through ``memory_backup``'s own URI builder
+    The connection is READ-ONLY, and through the shared ``sqlite_uri`` builder
     so the two readers escape a data-home path identically: interpolating one into
     ``file:...`` lets a ``?`` or ``#`` in it be parsed as the URI's query or
     fragment, truncating the path so a DIFFERENT database is opened. A probe of
@@ -178,7 +180,10 @@ def _probe_store_blocking(name: str) -> dict[str, Any]:
     if path is None:
         return row
     try:
-        backups = memory_backup.list_backups(path)
+        # Stamped names only, as retention and restore read them: a file such as
+        # ``memory.pre-upgrade.db`` has no taken-at time, so it is neither the
+        # newest backup nor one of the backups the rotation keeps.
+        backups = memory_backup.list_backups(path, stamped_only=True)
     except OSError:
         # An unreadable backups directory costs the backup summary, not the
         # counts: the two answers are independent and one of them is still real.
@@ -195,7 +200,7 @@ def _probe_store_blocking(name: str) -> dict[str, Any]:
         return row
     if not path.is_file():
         return row
-    with closing(sqlite3.connect(memory_backup._read_only_uri(path), uri=True)) as db:
+    with closing(sqlite3.connect(read_only_uri(path), uri=True)) as db:
         lineage = memory_schema.detect_lineage(db)
         if lineage is None:
             return row
@@ -239,8 +244,9 @@ def _list_stores_blocking() -> list[dict[str, Any]]:
         # reserved so a new same-named member cannot claim the old memory), but
         # no route can read it: every content request fails the member lookup.
         # Listing it under the dead crew's name gives the picker a row whose
-        # every click is a 503, so the picker omits it; ``kirocrew memory scan``
-        # and ``doctor`` still see the record.
+        # every click is a 503, so the picker omits it. The record stays in
+        # ``memory_stores``, so ``kirocrew memory backups`` still lists it;
+        # ``memory backup`` and ``doctor`` cover living members' stores only.
         owner_id = getattr(record, "owner_member_id", "")
         if getattr(record, "memory_version", 1) == 2 and (
             not isinstance(owner_id, str) or owner_id not in living_ids
@@ -259,7 +265,13 @@ def _list_stores_blocking() -> list[dict[str, Any]]:
         # A store UUID is storage identity, never the seed for a different face.
         member = config.agents.get(owner)
         rows[-1]["owner_avatar"] = member.avatar if member is not None else {}
+        # Read from config on every call and never stored with the store, so a
+        # renamed bot's store shows the new name on the next read.
+        rows[-1]["owner_display_name"] = member.display_name if member is not None else ""
         rows[-1]["memory_version"] = getattr(record, "memory_version", 1)
+        # A copy into this store would be refused (`provider_active_refusal`),
+        # so the copy picker shows it and does not offer it.
+        rows[-1]["provider_replaces"] = not resolver.builtin_writes_allowed(name, config=config)
     return rows
 
 
@@ -292,6 +304,26 @@ async def api_memory_stores(request: web.Request) -> web.Response:
         return denial
     stores = await asyncio.to_thread(_list_stores_blocking)
     return web.json_response({"stores": stores, "active": DEFAULT_MEMORY_STORE})
+
+
+async def api_memory_ownerless_stores(request: web.Request) -> web.Response:
+    """GET /api/memory/ownerless-stores — kept member stores a new crewmate can start from.
+
+    The stores the picker above omits: a deleted crewmate's V2 store that no
+    configured crewmate owns. Each row is ``name`` and ``former_owner`` (the
+    name the deleted Bot showed, for display only). The create flow offers them, and
+    ``POST /api/agents`` with ``adopt_memory_store`` binds one to the new
+    crewmate (``member_memory_adopt``). Owner-gated like every route here: it
+    enumerates stores, and nothing is read from inside them.
+    """
+    denial = await require_owner_dashboard_request(request, "memory.stores.ownerless")
+    if denial is not None:
+        return denial
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.member_memory_adopt import ownerless_member_stores
+
+    stores = await asyncio.to_thread(lambda: ownerless_member_stores(KiroCrewConfig.load()))
+    return web.json_response({"stores": stores})
 
 
 async def api_memory_retired(request: web.Request) -> web.Response:
@@ -346,9 +378,11 @@ async def api_memory_retired(request: web.Request) -> web.Response:
 async def api_memory_retired_restore(request: web.Request) -> web.Response:
     """POST /api/memory/retired/restore — clear one episode's tombstone in place.
 
-    Restores rather than re-inserting, so the row keeps its id, its text, its
-    vector and its ``created_at``; a re-insert would look like a new memory and
-    would re-enter the similarity dedup that may have been what removed it.
+    Restores rather than re-inserting, so the row keeps its id, its text and its
+    ``created_at``; a re-insert would look like a new memory and would re-enter
+    the similarity dedup that may have been what removed it. A tombstone whose
+    vector the daily reclaim already cleared (``memory_disk``) comes back with
+    none, and the repair loop embeds it again.
     """
     denial = await require_owner_dashboard_request(request, "memory.retired.restore")
     if denial is not None:
@@ -358,6 +392,11 @@ async def api_memory_retired_restore(request: web.Request) -> web.Response:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
     store, refusal = await _admin_store(request, "memory.retired.restore", body)
+    if refusal is not None:
+        return refusal
+    from kiro_crew.dashboard.handlers.memory_provider import provider_active_refusal
+
+    refusal = await provider_active_refusal(store or "")
     if refusal is not None:
         return refusal
     raw = body.get("id")
@@ -579,9 +618,36 @@ def _resolve_backup_name(db_path: Path, name: str) -> Path | None:
     return candidate
 
 
+def _compressed_twin(db_path: Path, backup: Path) -> Path | None:
+    """The ``.db.gz`` the disk reclaim keeps in place of a plain V1 *backup*, if any.
+
+    ``memory_disk.reclaim_all_stores`` gzips every V1 backup but the newest under the
+    same stamp, so a plain name a page listed before that pass still names one
+    recovery point. The compressed name goes through :func:`_resolve_backup_name`
+    like a name the caller sent, so a link planted at it is refused the same way.
+    """
+    if backup.suffix != ".db":
+        return None
+    packed = _resolve_backup_name(db_path, backup.name + memory_backup.COMPRESSED_SUFFIX)
+    return packed if packed is not None and packed.is_file() else None
+
+
+def _backup_on_disk(db_path: Path, backup: Path) -> bool:
+    """Whether *backup*, or its compressed twin, is there to restore from."""
+    return backup.is_file() or _compressed_twin(db_path, backup) is not None
+
+
 def _restore_blocking(db_path: Path, backup: Path, store: str) -> str | None:
     """Stage recovery without displacing a live database or its WAL."""
-    memory_backup.restore_from_backup(backup, store)
+    try:
+        memory_backup.restore_from_backup(backup, store)
+    except (FileNotFoundError, sqlite3.OperationalError):
+        # The disk reclaim compressed it since the page listed it, or between the
+        # restore's own check and SQLite's open of it.
+        packed = None if backup.exists() else _compressed_twin(db_path, backup)
+        if packed is None:
+            raise
+        memory_backup.restore_from_backup(packed, store)
     return None
 
 
@@ -623,7 +689,7 @@ async def api_memory_restore(request: web.Request) -> web.Response:
             },
             status=400,
         )
-    if not backup.is_file():
+    if not await asyncio.to_thread(_backup_on_disk, db_path, backup):
         return web.json_response(
             {"error": "no such backup for this memory store", "code": "backup_not_found"},
             status=404,
@@ -631,7 +697,7 @@ async def api_memory_restore(request: web.Request) -> web.Response:
     try:
         superseded = await asyncio.to_thread(_restore_blocking, db_path, backup, _store_name(store))
     except FileNotFoundError:
-        # Raced a prune between the is_file() above and the restore itself.
+        # Raced a prune between the check above and the restore itself.
         return web.json_response(
             {"error": "no such backup for this memory store", "code": "backup_not_found"},
             status=404,

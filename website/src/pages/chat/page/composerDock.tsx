@@ -1,12 +1,22 @@
 import { useMemo } from 'react'
+import { SendRaceNotice } from '../shared-crew/SendRaceNotice'
+import { SessionCollabStrip } from '../shared-crew/SessionCollabStrip'
+import { composerTypingSignal } from '../shared-crew/typingSignal'
 import { AnimatePresence } from 'framer-motion'
+import { FolderGit2 } from 'lucide-react'
 
 import ErrorNotice from '../../../components/ErrorNotice'
+import { Glass } from '../../../components/Glass'
+import { COMPOSER_RADIUS } from '../../../components/composerRadius'
+import { setMovedSlot, useMovedSlot } from '../../../hooks/useMoveSlotToFolder'
+import { pathBasename } from '../../../utils/pathBasename'
 import { TipCard, type useTipTrigger } from '../../../components/TipCard'
 import VoicePlaybackBar from '../../../components/VoicePlaybackBar'
+import { VoiceSpeedProvider, VoiceSpeedSaveNotice } from '../../../components/VoiceSpeedControl'
 import { i18nT } from '../../../i18n/t'
 import type { RootState } from '../../../store'
 import FolderSuggestionCard from '../FolderSuggestionCard'
+import { folderProjectMismatch } from '../../../utils/folderAgent'
 import type { useComposerSessionControls } from './sessionControls'
 
 /**
@@ -26,9 +36,21 @@ interface ComposerAboveBandOptions {
   /** Whether the sidebar (and its folder-order banner) is on this screen. */
   sidebarOnScreen: boolean
   folderSuggestionAccept: (folderId: string) => void
+  /** Undo an auto-applied filing. */
+  folderSuggestionUndo: () => void
   folderSuggestionDecline: () => void
+  /** The active session's folder and project, for the folder-project hint. */
+  slotFolderId: string | undefined
+  slotProject: string | undefined
+  setProject: (path: string) => Promise<void>
+  /** The project picker's lock (sub-agents attached); the hint's rebind obeys it. */
+  projectLocked: boolean
   activeTip: ReturnType<typeof useTipTrigger>['tip']
   dismissTip: ReturnType<typeof useTipTrigger>['dismiss']
+  /** Why this turn's tip read failed, or null. */
+  tipError: ReturnType<typeof useTipTrigger>['error']
+  /** Send now after a lost send race: a new send of the session's draft. */
+  onSendNow: (sessionKey: string) => void
 }
 
 /** The element ChatInput renders above the composer (`aboveComposer`). */
@@ -39,19 +61,38 @@ export function useComposerAboveBand({
   activeSlot,
   sidebarOnScreen,
   folderSuggestionAccept,
+  folderSuggestionUndo,
   folderSuggestionDecline,
+  slotFolderId,
+  slotProject,
+  setProject,
+  projectLocked,
   activeTip,
   dismissTip,
+  tipError,
+  onSendNow,
 }: ComposerAboveBandOptions) {
   const { sessionControls, sessionControlsError, sessionControlStatusError, chatFolders, chatFoldersError, folderSortMode, folderSortError } = controls
   // Memoized so the composer's memo holds across page renders that change
   // nothing it shows (a pin, a streamed frame): JSX written inline in the prop
   // is a new element on every render. `langGen`: i18nT labels inside.
+  // A move never rewrites a session's project, so the hint says when the two
+  // disagree for the session the user just moved. It stays until they press
+  // Keep, switch projects, or move another session. A session created into the
+  // folder may differ on purpose (a follow-up worktree), so it is never flagged.
+  const movedSlot = useMovedSlot()
+  const folderDir = activeSlot && activeSlot === movedSlot
+    ? folderProjectMismatch(chatFolders, slotFolderId, slotProject) : undefined
   return useMemo(() => {
     void langGen
     return (
     <>
-      <VoicePlaybackBar />
+      <VoiceSpeedProvider>
+        <VoicePlaybackBar />
+        <VoiceSpeedSaveNotice />
+      </VoiceSpeedProvider>
+      <SessionCollabStrip sessionKey={activeSlot} typing={composerTypingSignal} />
+      <SendRaceNotice sessionKey={activeSlot} onSendNow={onSendNow} />
       {/* Session-control failures surface HERE, beside the chips they
           are about, rather than on the chat. Both hooks fail closed —
           a failed `/api/apps` renders no chips, a failed status probe
@@ -71,20 +112,29 @@ export function useComposerAboveBand({
           failure can be seen at all. It is gated on a control
           actually existing, though: with no chips on screen a folder
           failure is not a session-control problem, and calling it one
-          would put an unexplained notice on every composer. */}
+          would put an unexplained notice on every composer.
+
+          This notice and the folder-order one below sit on the dock's
+          glass at the `thick` step, like the Read aloud bar: on their own
+          they are bare text or a translucent tint, which lets the
+          transcript scrolling under the dock show through their words.
+          This pane takes no hue: the red text on a red-mixed pane falls
+          below AA in some dark palettes. */}
       {(sessionControlsError
         || sessionControlStatusError
         || (chatFoldersError && sessionControls.length > 0)) && (
         <div className="pt-1.5" key="session-controls-error">
-          <ErrorNotice
-            title={i18nT('components.sessionControlHost.controls_unavailable')}
-            message={
-              (sessionControlsError || sessionControlStatusError || chatFoldersError)
-                ?.message
-            }
-            askAgent
-            variant="inline"
-          />
+          <Glass variant="chip" thickness="thick" radius={8} className="flex px-3 py-1.5">
+            <ErrorNotice
+              title={i18nT('components.sessionControlHost.controls_unavailable')}
+              message={
+                (sessionControlsError || sessionControlStatusError || chatFoldersError)
+                  ?.message
+              }
+              askAgent
+              variant="inline"
+            />
+          </Glass>
         </div>
       )}
       {/* In-flow tip inside the composer's own width wrapper: shares
@@ -95,6 +145,33 @@ export function useComposerAboveBand({
        tipSuppressed). ChatInput renders this slot LAST in the
        above-composer stack, so the card stays flush against the
        input box and an options row sits above it. */}
+      {folderDir && (
+        <div className="pt-1.5" key="folder-project-hint">
+          <Glass variant="chip" radius={COMPOSER_RADIUS} role="status" data-testid="folder-project-hint"
+            className="glass-accent glass-shadow w-full flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-4 py-2 text-xs">
+            <FolderGit2 size={14} className="shrink-0" aria-hidden="true" style={{ color: 'var(--accent)' }} />
+            <span className="flex-1 text-[12px] leading-tight min-w-0 break-words" style={{ color: 'var(--text)' }}>
+              {i18nT('components.folderProjectHint.differs', { current: pathBasename(slotProject || '') || '—', folder: pathBasename(folderDir) })}
+            </span>
+            <div className="ml-auto flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+              <button onClick={() => { void setProject(folderDir) }} disabled={projectLocked} data-testid="folder-project-hint-use"
+                title={projectLocked ? i18nT('components.chatInput.project_locked_while_subagents_run') : folderDir}
+                className="max-w-full min-w-0 break-words whitespace-normal text-left px-2.5 py-1 rounded text-[11px] font-medium hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed"
+                style={{ color: 'var(--accent)', background: 'color-mix(in srgb, var(--accent) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)' }}>
+                {i18nT('components.folderProjectHint.use_folder_project', { folder: pathBasename(folderDir) })}
+              </button>
+              <button onClick={() => setMovedSlot(null)} data-testid="folder-project-hint-dismiss" title={slotProject}
+                className="max-w-full min-w-0 break-words whitespace-normal text-left px-2.5 py-1 rounded text-[11px] transition-colors hover:bg-[var(--bg-hover)]" style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}>
+                {i18nT('components.folderProjectHint.keep_current', { current: pathBasename(slotProject || '') || '—' })}
+              </button>
+            </div>
+            <span className="basis-full text-[11px] leading-snug min-w-0 break-words" style={{ color: 'var(--muted)' }} data-testid="folder-project-hint-note">
+              {projectLocked ? i18nT('components.chatInput.project_locked_while_subagents_run')
+                : i18nT('components.folderProjectHint.switch_note', { path: folderDir })}
+            </span>
+          </Glass>
+        </div>
+      )}
       <AnimatePresence>
         {folderSuggestion && activeSlot ? (
           <div className="pt-1.5" key="folder-suggestion">
@@ -109,16 +186,21 @@ export function useComposerAboveBand({
             not saved until Accept, and the hand-off navigates
             away and unmounts it -- so the line under the notice
             is the one phrase every surface uses for this failure
-            plus where the hand-off lives. */}
+            plus where the hand-off lives.
+            `nested`: the glass frames it, so it draws no box of its
+            own. Its top rule and padding are the pane's top edge,
+            which is why the pane pads only the other three sides.
+            Radius and inset match the suggestion card below it. */}
         {folderSortError !== null && !sidebarOnScreen && (
-          <ErrorNotice
-            title={i18nT('pages.chatSidebar.folder_order_unavailable')}
-            message={folderSortError}
-            messagePlacement="below"
-            footer={i18nT('pages.chatSidebar.folder_order_unavailable_detail_picker_ask')}
-            className="mb-1.5"
-            testId="folder-suggestion-order-unavailable"
-          />
+          <Glass variant="chip" thickness="thick" radius={COMPOSER_RADIUS} className="glass-danger mb-1.5 px-4 pb-2.5">
+            <ErrorNotice
+              nested
+              title={i18nT('pages.chatSidebar.folder_order_unavailable')}
+              message={folderSortError}
+              footer={i18nT('pages.chatSidebar.folder_order_unavailable_detail_picker_ask')}
+              testId="folder-suggestion-order-unavailable"
+            />
+          </Glass>
         )}
             {/* Keyed by the suggestion's ts: a replacement card
                 remounts the component, so its dropdown re-prefills
@@ -136,7 +218,9 @@ export function useComposerAboveBand({
               folders={chatFolders}
           folderSortMode={folderSortMode}
               onAccept={folderSuggestionAccept}
+              onUndo={folderSuggestionUndo}
               onDecline={folderSuggestionDecline}
+              applied={folderSuggestion.applied}
             />
           </div>
         ) : activeTip && (
@@ -145,7 +229,16 @@ export function useComposerAboveBand({
           </div>
         )}
       </AnimatePresence>
+      {tipError && (
+        <div className="pt-1.5" key="tip-load-error">
+          {/* No hand-off: this sits above the chat composer, whose draft is
+              unsaved local state the hand-off's navigation would discard. */}
+          <Glass variant="chip" thickness="thick" radius={8} className="flex px-3 py-1.5">
+            <ErrorNotice variant="inline" impact="minor" message={tipError} testId="tip-load-error" />
+          </Glass>
+        </div>
+      )}
     </>
     )
-  }, [sessionControlsError, sessionControlStatusError, chatFoldersError, sessionControls.length, folderSuggestion, activeSlot, chatFolders, folderSortMode, folderSortError, sidebarOnScreen, folderSuggestionAccept, folderSuggestionDecline, activeTip, dismissTip, langGen])
+  }, [sessionControlsError, sessionControlStatusError, chatFoldersError, sessionControls.length, folderSuggestion, activeSlot, chatFolders, folderSortMode, folderSortError, sidebarOnScreen, folderSuggestionAccept, folderSuggestionUndo, folderSuggestionDecline, folderDir, slotProject, setProject, projectLocked, activeTip, dismissTip, tipError, langGen, onSendNow])
 }

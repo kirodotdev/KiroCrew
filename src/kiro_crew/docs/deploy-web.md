@@ -31,8 +31,9 @@ Artifact Deploy shells out to the `aws` CLI **from the gateway process**, so the
 to be configured on the machine running the Kiro Crew gateway, not on your laptop if the gateway
 runs somewhere else. Running `aws configure sso` on a different machine has no effect.
 
-Deploy needs a POSIX shell. On Windows every deploy endpoint returns an error asking you to run
-the gateway under WSL.
+Deploy needs a POSIX shell. On native Windows the deploy page shows a banner asking you to run
+the gateway under WSL, and deploy, verify, pending confirm, the config save and the profile
+routes refuse with HTTP 403 `cloud_deployment_denied` and an error that says the same.
 
 ### 1.2 AWS CLI v2 is required for SSO
 
@@ -105,7 +106,7 @@ agent can conform the app to the deploy layout, ship it, and debug failures in p
 hand-off redeploys an expired card. The script path the skill uses puts many apps
 behind one shared per-account base stack (`kirocrew-deploy-base`: one private bucket plus one global distribution), each served under its own `/<slug>/` prefix.
 
-The `deploy_artifact` MCP tool is preview-only: it records a pending confirmation but never creates public infrastructure. Dashboard confirmation performs the deployment. For a `kind="webapp"` artifact, control-card metadata uses `{slug, origin_session, deploy_target, architecture, lifecycle, cost, teardown}`; set `lifecycle.status` to `"draft"` before deployment.
+The `deploy_artifact` MCP tool is preview-only: it records a pending confirmation but never creates public infrastructure. Dashboard confirmation performs the deployment. A pending confirmation expires 1 hour after the preview: the tool reply states the confirm-by time in UTC, `GET /api/deploy/pending` returns `expires_at_epoch` on each entry, and each row under Pending confirmations on `/deploy` shows the time left. This window is separate from the site TTL. For a `kind="webapp"` artifact, control-card metadata uses `{slug, origin_session, deploy_target, architecture, lifecycle, cost, teardown}`; set `lifecycle.status` to `"draft"` before deployment.
 
 ### The first deploy is slow, once
 
@@ -210,6 +211,7 @@ to serve content from a bucket that is never itself public.
 
 ### 6.1 Credentials never touch Kiro Crew
 - The local registry stores a **profile name**, region, last-verified account metadata, and the selected default in `~/.kiro/crew/deploy/profiles.json`; it does not store credentials.
+- A registry entry whose name or region is malformed is ignored on load (a warning log names it), and a default that pointed at such an entry is cleared on load rather than moved to another profile. The next registry write (adding, editing or removing any profile) saves the filtered list, so the malformed entry is then removed from `profiles.json` for good; that write may also pick a new default under the editing route's own rules (removing a profile in the AWS control app fills an empty default with the first remaining profile).
 - Every AWS call runs through the **`aws` CLI as a subprocess** with `--profile` rather than an
   in-process SDK, so credential resolution stays in your OS credential store.
 - Kiro Crew **never writes IAM** and never creates or manages accounts, users, or roles. You apply

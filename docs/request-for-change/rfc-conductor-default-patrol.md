@@ -1,13 +1,13 @@
 ---
 title: Conductor default patrol -- a dispatch (bind or session_create) arms a work-ledger watch when the caller has no live loop
-status: partial
+status: implemented
 revision: v2
 author: iamwhatever, with kirocrew-worker
 created: 2026-10-05
-last-audited: 2026-10-13
-audited-at: ac8a96a242
+last-audited: 2026-11-20
+audited-at: c157748343
 doc-pr: 17079
-implementation-prs: [17069, 19742]
+implementation-prs: [17069, 19742, 27948]
 tracking-issues: [17051, 19741]
 supersedes: []
 superseded-by: []
@@ -15,11 +15,12 @@ superseded-by: []
 
 # RFC: Conductor default patrol
 
-- Status: partial. Phase 1 (arm on bind, section 8) is on main from [#17069](https://github.com/kirodotdev/KiroCrew/pull/17069). Phase 2 (section 9: the system-stopped re-arm for any loop, arming on `session_create`, the no-ledger note, the reply reason) is open in [#19742](https://github.com/kirodotdev/KiroCrew/pull/19742). That PR's First Principles lane reads an RFC's status off the base branch, so this revision lands on its own first, as GOVERNANCE.md asks of an RFC, and the implementation rebases onto it. Where the implementation PR also edits this file, this document is the source of truth.
+- Status: implemented. Phase 1 (arm on bind, section 8) is on main from [#17069](https://github.com/kirodotdev/KiroCrew/pull/17069). Phase 2 (section 9: the system-stopped re-arm for any loop, arming on `session_create`, the no-ledger note, the reply reason) merged in [#19742](https://github.com/kirodotdev/KiroCrew/pull/19742), and the section 10 amendment in [#27948](https://github.com/kirodotdev/KiroCrew/pull/27948). That PR's First Principles lane reads an RFC's status off the base branch, so this revision lands on its own first, as GOVERNANCE.md asks of an RFC, and the implementation rebases onto it. Where the implementation PR also edits this file, this document is the source of truth.
 - Decisions: the bind-time arm was decided by the operator who owns the conductor patrol (2026-10-05). The phase 2 decisions in section 9 were made by the same maintainer (2026-10-13) and are recorded here as accepted.
 - Amends [rfc-conductor-work-ledger.md](rfc-conductor-work-ledger.md) in one place, named in section 3: arming the `work-ledger` watch is no longer only the conductor's own act.
-- Related: [rfc-crew-log-wake.md](rfc-crew-log-wake.md) (how a worker's report wakes the conductor) and the goal-conductor skill's `scripts/patrol_budget.py` (the bounds a patrol must pass).
+- Related: [rfc-crew-log-wake.md](rfc-crew-log-wake.md) (how a worker's report wakes the conductor) and the goal-conductor skill's `scripts/patrol_budget.py` (the bounds a patrol must pass; since removed by #33599).
 - Sections 1 to 8 were measured at `a92dde1a6c`. Section 9 was measured at `ac8a96a242`.
+- Amended 2026-11-02 (section 10): a crewmate's own thread takes the default patrol. This supersedes section 9.2 decisions 4 and 5 and the section 9.7 option C rejection for that one arm only. The amendment lands on its own first, as GOVERNANCE.md asks; the implementation is [#27948](https://github.com/kirodotdev/KiroCrew/pull/27948), which rebases onto it.
 
 ## 1. Problem
 
@@ -49,12 +50,12 @@ Non-goals:
 | Field | Value |
 |---|---|
 | `watch` | `work-ledger`, gated |
-| interval | 600 s (inside the conductor's 300..900 s band) |
+| interval | 300 s (`PATROL_INTERVAL_SECS`; a conductor's own `watch="work-ledger"` arm is forced to it too) |
 | `max_cycles` | 300 |
 | `max_runtime_secs` | 86400 |
 | message | fixed gateway text: read the ledger compactly, verify `done` with `accept_eval.py`, answer `question` and `blocked` |
 
-The bounds pass `patrol_budget.py check`. The arm is create-only. A stopped row is left alone, with one exception: the gateway's own default patrol that the system stopped (its budget or cap ran out, the same `_stopped_row_is_replaceable` allowlist a directive re-arm uses) is replaced by a fresh default, because a new bind means new work. A person's stop of the default stays evidence. A refusal is logged at WARNING, and the bind still succeeds. The bind reply carries `patrol: armed | existing | refused | unsupported`, plus a `patrol_note` whenever no `work-ledger` watch is active after the bind, telling the conductor to arm its own `monitor_start` in the same turn. Section 9 widens the stopped-row exception and adds the create route.
+The bounds pass `patrol_budget.py check`. The arm is create-only. A stopped row is left alone, with one exception: the gateway's own default patrol that the system stopped (its budget or cap ran out, the same `_stopped_row_is_replaceable` allowlist a directive re-arm uses) is replaced by a fresh default, because a new bind means new work. A person's stop of the default stays evidence. A refusal is logged at WARNING, and the bind still succeeds. The bind reply carries `patrol: armed | existing | refused | unsupported`, plus a `patrol_note` whenever no `work-ledger` watch is active after the bind, telling the conductor to arm its own `monitor_start` in the same turn (after a kept stop, to arm none: section 9.3). Section 9 widens the stopped-row exception and adds the create route.
 
 **The agent's arm wins.** The default loop is stored with `default_patrol: true`. That tag is the one exception to create-only. ANY create-only arm of a loop that is not itself a default patrol displaces an ACTIVE default patrol instead of answering 409, even while its wake is in flight. That covers the conductor's own `monitor_start`, and equally a person's dashboard create or a channel arm on that slot: each is an explicit choice, and the default is only a fallback. The conductor's own `monitor_start` therefore replaces the default with its own message, exit condition and bounds, and starts its own cycle count. A stopped default patrol keeps the ordinary retained-row rules, so a person's stop of it stays evidence. One default never displaces another.
 
@@ -151,7 +152,7 @@ flowchart TD
 | `unsupported` | `no-ledger` | create from a ledger-less caller |
 | `unsupported` | `autonudge-disabled`, `session-cannot-host-loop` | no loop service, or no slot |
 
-Both routes return `patrol`, `patrol_reason` and, when the caller is not patrolled afterwards, `patrol_note`. With a ledger, patrolled means an active `work-ledger` watch. Without one, any active loop counts. Both MCP replies end with one line, `patrol=<outcome> (<reason>)`, then the note if any. A reply that lacks `patrol` reads `patrol=unknown` with the arm-yourself note, so a dispatch never looks patrolled when nothing says it is.
+Both routes return `patrol`, `patrol_reason` and, when the caller is not patrolled afterwards, `patrol_note`. With a ledger, patrolled means an active `work-ledger` watch. Without one, any active loop counts. Both MCP replies end with one line, `patrol=<outcome> (<reason>)`, then the note if any. A reply that lacks `patrol` reads `patrol=unknown` with the arm-yourself note, so a dispatch never looks patrolled when nothing says it is. After `refused (user-stopped)` the note says the loop was stopped and is kept, so the caller arms none and asks the user to resume or clear it in the goal popover: a re-arm over a kept stop is always refused.
 
 The goal-conductor skill's Patrol section gains one short paragraph, "dispatch means monitor". The member operating-mode block gains one clause: the gateway cannot arm a loop on this thread, so arm your own.
 
@@ -165,7 +166,7 @@ The goal-conductor skill's Patrol section gains one short paragraph, "dispatch m
 
 ### 9.5 How to undo it
 
-- **One loop, now.** `autonudge_stop` or the dashboard stop button on the session. That stop is a person's stop, so later dispatches leave it stopped and answer `refused (user-stopped)`.
+- **One loop, now.** Pause it from the session's goal popover. That pause is kept, so later dispatches leave it stopped, answer `refused (user-stopped)` and tell the conductor to arm none. The agent's own `autonudge_stop` removes the default patrol instead, so the next dispatch arms a fresh one.
 - **Use your own loop instead.** Call `monitor_start`. It replaces an active default patrol (section 3).
 - **The whole phase.** Revert the phase 2 implementation PR. Bind falls back to phase 1, and `session_create` arms and adds nothing. No stored data needs a migration: the arm writes ordinary loop rows, tagged `default_patrol`, that phase 1 already reads. This document then returns to `status: implemented` with this section marked withdrawn.
 
@@ -194,3 +195,37 @@ Each is pinned by a test in the phase 2 implementation PR:
 - A create from a ledger-less caller arms nothing, keeps any stopped row, and carries the no-ledger note.
 - A member or crew caller that holds a ledger is refused on both routes with `outside-arm-refused`; a ledger-less one gets `no-ledger`. Either way no loop row and no trust record is written, and the reply carries the note.
 - Both MCP replies end with `patrol=<outcome> (<reason>)`, including `patrol=unknown` when the route sent no outcome.
+
+## 10. Amendment (2026-11-02): the default patrol on a crewmate's own thread
+
+Decided by the repository owner on 2026-11-02. This section supersedes section 9.2 decisions 4 and 5 and the option C rejection in section 9.7 for ONE arm only: the default patrol on a crewmate's (`member`) own thread. Every other outside arm on a member slot, and every outside arm on a crew slot, stays refused as those sections say. Measured at `9b3374bebf`.
+
+### 10.1 Why
+
+A crewmate that dispatched work had no patrol it could rely on. Its conductor never got the default patrol, because a member slot refuses every outside arm. A loop it armed itself ran ungated or ran out at its cap, and the ledger-only help (`_extend_for_open_ledger`, the person-wait hold) never applied. The owner wants the same guarantee the root conductor already has: once a crewmate dispatches work, a patrol is running.
+
+### 10.2 The admitted arm
+
+`autonudge_authz.admits_member_default_patrol` admits the arm on a `member` slot only when every one of these holds:
+
+- the caller is `conductor-patrol` and the loop is tagged `default_patrol`;
+- it is a plain prompt loop (no structured monitor, judge, banner or stop file), gated, watching `work-ledger`, with the fixed `PATROL_MESSAGE` and the fixed section 3 bounds;
+- the target slot is the attested caller's own thread. `conductor_patrol.attested_caller_slot` reads it from the dispatch request itself: the transport must vouch for the session key (the Unix-socket peer check or the signed per-session token), and the session's execution record must name a member. The slot it answers is derived from that attested session alone, and the authorizer compares it with the patrol's target, so a patrol aimed at any other thread is refused. The `X-Session-Key` header alone is never enough;
+- the route is a ledger `bind`, or a `session_create` while the caller holds a ledger (section 9.2 decision 3 still applies).
+
+The admitted loop gets a default-patrol grant in the keystone-gated trust record (`autonudge_selfarm.record_self_arm(..., default_patrol=True)`), not a self-arm entry. The fire-time crew/member guard admits its wakes only while the stored loop still carries the fixed patrol (`conductor_patrol.is_fixed_patrol_payload`), because the loop store is agent-writable and a row rewritten after the arm must not inherit the grant. An edit of that patrol's message, banner, judge or watch is refused (`DEFAULT_PATROL_EDIT_REFUSAL` in `authorize_and_update_nudge`) and points to `monitor_start`, so the patrol is never left active but unable to wake; its interval, limits and pause or resume still update. The grant never answers `is_recorded_self_arm`, so it vouches for no conversation reset (see the 2026-11-02 note in [rfc-conductor-round-reset.md](rfc-conductor-round-reset.md)). The crewmate's own later `monitor_start` replaces it, as section 3 already says for any default patrol. A loop a person stopped is still kept (`user-stopped`).
+
+### 10.3 The residual, and why it is accepted
+
+Section 9.7 rejected option C because a cron, app or sub-agent turn on the slot would then arm the member's thread. That stays true for this one arm. Such a turn runs in the thread's own session, so its `bind` is attested like the crewmate's own. The owner accepts this. The worst it can do is arm the fixed patrol. That costs at most one wasted gated cycle, after which the crewmate stops the loop itself. The arm carries no agent input: its text, watch and bounds are written by the gateway. So nothing beyond that patrol is opened.
+
+### 10.4 Exit criteria
+
+These replace the member half of the sixth bullet in section 9.8:
+
+- An attested member-slot bind returns `armed`. The loop is tagged `default_patrol`, its wakes are admitted while the stored row still carries the fixed patrol and refused once it is rewritten, and the crewmate's own later `monitor_start` replaces it. An attested member `session_create` with a ledger arms it too.
+- A cron, app, REST, workflow or other-session arm on the same member slot, an unattested request, a request whose execution record is not a member's, and any arm whose fields differ from the fixed patrol are still refused with `outside-arm-refused`.
+- A default patrol aimed at another crewmate's thread, from a crewmate's attested request, is refused.
+- A crew slot is unchanged: refused even when attested.
+- A person-stopped loop is still kept.
+- With an open item, a spent cap on the member patrol is raised by `_extend_for_open_ledger`.

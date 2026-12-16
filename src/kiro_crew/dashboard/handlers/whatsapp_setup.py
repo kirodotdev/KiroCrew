@@ -9,7 +9,13 @@ from typing import Any, Dict
 
 from aiohttp import web
 
-from kiro_crew.config.loader import KiroCrewConfig, update_config_locked
+from kiro_crew.config.loader import (
+    ConfigReadError,
+    ConfigWriteRefused,
+    KiroCrewConfig,
+    PendingEditBlocksSave,
+    update_config_locked,
+)
 from kiro_crew.dashboard.channel_folders import (
     channel_restart_required,
     clean_session_folder,
@@ -19,8 +25,13 @@ from kiro_crew.dashboard.channel_folders import (
 from kiro_crew.dashboard.handlers.agents import _get_config_lock
 from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
 from kiro_crew.dashboard.handlers.messaging import _channel_sdk_status, is_direct_local_request
+from kiro_crew.whatsapp.jids import USER_SERVER
 
 logger = logging.getLogger(__name__)
+
+#: What people type between the digits of a phone number besides spaces. A dot is
+#: left out: a JSON number such as ``447700900000.0`` would turn into another number.
+_WA_ID_SEPARATORS = str.maketrans("", "", "-()")
 
 
 def _live_client(request: web.Request) -> Any:
@@ -33,6 +44,12 @@ def _live_client(request: web.Request) -> Any:
 
 async def whatsapp_config_get(request: web.Request) -> web.Response:
     """GET /api/whatsapp/config: status + policy (the channel has no secrets)."""
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.config.read")
+    if owner_denied is not None:
+        return owner_denied
 
     def _read() -> "tuple[Any, tuple[bool, bool, str]]":
         # One thread hop for both filesystem reads: the config, and the SDK
@@ -47,6 +64,9 @@ async def whatsapp_config_get(request: web.Request) -> web.Response:
             "configured": bool(wa.enabled and getattr(state, "whatsapp_connected", False)),
             "connected": bool(getattr(state, "whatsapp_connected", False)),
             "connect_error": str(getattr(state, "whatsapp_connect_error", ""))[:120],
+            # Whether connect_error describes a failure or a step still to take
+            # (the pairing instruction); written beside it by the gateway.
+            "connect_failed": bool(getattr(state, "whatsapp_connect_failed", False)),
             "state": str(getattr(client, "state", "unpaired")),
             "read_only": not is_direct_local_request(request),
             "enabled": bool(wa.enabled),
@@ -65,8 +85,41 @@ async def whatsapp_config_get(request: web.Request) -> web.Response:
     )
 
 
+def _clean_wa_ids(raw: list) -> list[str]:
+    """Each typed number in the form the config loader keeps: digits only.
+
+    The loader drops every entry that is not all digits, so a number stored with
+    its ``+``, with spaces or dashes, or as a ``<number>@s.whatsapp.net`` JID
+    would admit nobody. Raises ``ValueError`` naming an entry that is still not a
+    number once those are removed.
+    """
+    out: list[str] = []
+    for item in raw:
+        typed = str(item).strip()
+        if not typed:
+            continue
+        number = typed
+        if number.lower().endswith(f"@{USER_SERVER}"):
+            number = number[: -len(USER_SERVER) - 1]
+        number = "".join(number.removeprefix("+").split()).translate(_WA_ID_SEPARATORS)
+        if not (number.isascii() and number.isdigit()):
+            raise ValueError(
+                f"invalid WhatsApp number: {typed} (digits with the country code, "
+                "such as 447700900000)"
+            )
+        if number not in out:
+            out.append(number)
+    return out
+
+
 async def whatsapp_config_save(request: web.Request) -> web.Response:
     """PUT /api/whatsapp/config: persist policy fields (config-lock serialized)."""
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.config.update")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response(
             {
@@ -101,6 +154,21 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "groups must be a list", "code": "groups_not_list"}, status=400
         )
+    # A group's own list is cleaned like the global one; one that is not a list
+    # is stored as sent, because the loader reads it as an empty list on purpose.
+    try:
+        allowed_wa_ids = _clean_wa_ids(body.get("allowed_wa_ids", []))
+        groups = [
+            (
+                {**g, "allowed_wa_ids": _clean_wa_ids(g["allowed_wa_ids"])}
+                if isinstance(g.get("allowed_wa_ids"), list)
+                else g
+            )
+            for g in body.get("groups", [])
+            if isinstance(g, dict)
+        ]
+    except ValueError as exc:
+        return web.json_response({"error": str(exc), "code": "invalid_wa_id"}, status=400)
     session_folder = ""
     if "session_folder" in body:
         try:
@@ -130,11 +198,9 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
         if "dm_policy" in body:
             wa["dm_policy"] = str(body["dm_policy"])
         if "allowed_wa_ids" in body:
-            wa["allowed_wa_ids"] = [
-                str(u).strip() for u in body["allowed_wa_ids"] if str(u).strip()
-            ]
+            wa["allowed_wa_ids"] = allowed_wa_ids
         if "groups" in body:
-            wa["groups"] = [g for g in body["groups"] if isinstance(g, dict)]
+            wa["groups"] = groups
         if "session_folder" in body:
             wa["session_folder"] = session_folder
         # Read back inside the lock: the folder reconciliation below needs the
@@ -145,12 +211,27 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
     async with _get_config_lock():
         try:
             await asyncio.to_thread(lambda: update_config_locked(mutate=_apply))
-        except Exception:
+        except PendingEditBlocksSave:
+            # config.json has a change pending owner review: the dashboard chain
+            # answers 409 with the code the UI links to the pending card.
+            raise
+        except ConfigReadError:
             # `on_corrupt="fail"` by default, so a corrupt file raises here rather
             # than being silently reset over the operator's other settings.
-            logger.warning("whatsapp: config write failed", exc_info=True)
+            logger.warning("whatsapp: config.json is unreadable", exc_info=True)
             return web.json_response(
                 {"error": "config.json is corrupt", "code": "config_corrupt"}, status=500
+            )
+        except ConfigWriteRefused as exc:
+            # The publish floor refused the document and nothing reached disk. The
+            # message names env-var keys only, never a value: it is the instruction.
+            return web.json_response({"error": str(exc), "code": exc.code}, status=400)
+        except OSError:
+            # A valid file that could not be written (a read-only folder, a full disk).
+            logger.warning("whatsapp: config write failed", exc_info=True)
+            return web.json_response(
+                {"error": "failed to write config file", "code": "config_write_failed"},
+                status=500,
             )
         _folder_name = stored_folder_name(stored.get("session_folder"))
         if _folder_name:
@@ -182,6 +263,12 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
 
 async def whatsapp_qr_start(request: web.Request) -> web.Response:
     """POST /api/channels/whatsapp/qr/start (pairing runs on the live client)."""
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.qr.start")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response({"error": "local machine only", "code": "local_only"}, status=403)
     client = _live_client(request)
@@ -198,6 +285,12 @@ async def whatsapp_qr_start(request: web.Request) -> web.Response:
 
 async def whatsapp_qr_status(request: web.Request) -> web.Response:
     """GET /api/channels/whatsapp/qr/status — current rotating QR as data URL."""
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.qr_status.read")
+    if owner_denied is not None:
+        return owner_denied
     client = _live_client(request)
     if client is None:
         return web.json_response(
@@ -272,6 +365,12 @@ def _render_qr(code: str) -> "str | None":
 
 async def whatsapp_unlink(request: web.Request) -> web.Response:
     """POST /api/channels/whatsapp/unlink: logout, then delete the session DB."""
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.unlink")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response({"error": "local machine only", "code": "local_only"}, status=403)
     client = _live_client(request)
@@ -331,6 +430,12 @@ async def whatsapp_unlink(request: web.Request) -> web.Response:
 
 async def whatsapp_groups_get(request: web.Request) -> web.Response:
     """GET /api/whatsapp/groups: joined groups for the Settings picker."""
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.groups.read")
+    if owner_denied is not None:
+        return owner_denied
     client = _live_client(request)
     if client is None or not client.is_connected:
         return web.json_response({"groups": []})

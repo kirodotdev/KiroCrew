@@ -103,6 +103,21 @@ describe('createScopedApi (via AppApiProvider) — session identity', () => {
     expect(sent.get('Content-Type')).toBe('application/json')
     expect(sent.get('X-Session-Key')).toBe('dashboard:chat-2')
   })
+
+  it('names the app on a session create, so its uninstall resets that conversation', async () => {
+    // The create carries the person's session, so the gateway learns which app's page
+    // began the conversation only from this field. No other path gets it from this client.
+    const api = getScopedApi(['/api/chat/slots'])
+    await api.post('/api/chat/slots', { name: 'test-app-abc', agent: '' })
+    await api.post('/api/chat/./slots')
+    await api.post('/api/chat/slots/test-app-abc/approve', { a: 1 })
+    const bodies = fetchMock.mock.calls.map(c => JSON.parse(String((c[1] as RequestInit).body)))
+    expect(bodies).toEqual([
+      { name: 'test-app-abc', agent: '', embed_app: 'test-app' },
+      { embed_app: 'test-app' },
+      { a: 1 },
+    ])
+  })
 })
 
 describe('createScopedApi (via AppApiProvider) — SSRF / permission guard', () => {
@@ -142,6 +157,21 @@ describe('createScopedApi (via AppApiProvider) — SSRF / permission guard', () 
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('permits a backslash inside a query value (path portion carries no authority)', async () => {
+    const api = getScopedApi(['/api/apps/test'])
+    await api.get('/api/apps/test/items?q=a\\b')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/apps/test/items?q=a\\b')
+  })
+
+  it('rejects percent-encoded `..` traversal that escapes the allowlist', async () => {
+    const api = getScopedApi(['/api/apps/test'])
+    // The WHATWG URL parser resolves %2e as `.` during dot-segment removal,
+    // so this normalizes outside the declared scope.
+    await expect(api.get('/api/apps/test/%2e%2e/secret')).rejects.toThrow(/not permitted to access/)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('rejects paths outside the declared allowlist', async () => {
     const api = getScopedApi(['/api/apps/test'])
     await expect(api.get('/api/apps/other/secrets')).rejects.toThrow(/not permitted to access/)
@@ -159,6 +189,36 @@ describe('createScopedApi (via AppApiProvider) — SSRF / permission guard', () 
     const api = getScopedApi(['/api/apps/test'])
     await expect(api.get('/api/apps/test-evil')).rejects.toThrow(/not permitted to access/)
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('matches an entry marked exact on that path alone, query included', async () => {
+    const api = getScopedApi(['=/api/apps'])
+    await api.get('/api/apps')
+    await api.get('/api/apps?view=list')
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual(['/api/apps', '/api/apps?view=list'])
+    for (const refused of ['/api/apps/install', '/api/apps/', '/api/appsx', '/api/apps/x/../../apps/registry']) {
+      await expect(api.get(refused)).rejects.toThrow(/not permitted to access/)
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads no wildcard inside an entry marked exact', async () => {
+    const api = getScopedApi(['=/api/apps/*', '=/api/chat*'])
+    for (const refused of ['/api/apps', '/api/apps/x', '/api/chat', '/api/chatx']) {
+      await expect(api.get(refused)).rejects.toThrow(/not permitted to access/)
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('reads an inner `*` part as one path segment, as the gateway does', async () => {
+    const api = getScopedApi(['/api/crons/*/enable'])
+    await api.post('/api/crons/j1/enable', { enabled: true })
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual(['/api/crons/j1/enable'])
+    await expect(api.del('/api/crons/j1')).rejects.toThrow(/not permitted to access/)
+    for (const refused of ['/api/crons/j1/run', '/api/crons/j1/x/enable', '/api/crons//enable', '/api/crons/enable']) {
+      await expect(api.post(refused, {})).rejects.toThrow(/not permitted to access/)
+    }
+    expect(fetchMock).toHaveBeenCalledOnce()
   })
 
   it('permits a declared path and forwards the normalized path to fetch', async () => {
@@ -193,6 +253,12 @@ describe('createScopedApi (via AppApiProvider) — SSRF / permission guard', () 
     fetchMock.mockResolvedValueOnce(new Response('', { status: 200, headers: { 'content-type': 'application/json' } }))
     const api = getScopedApi(['/api/apps/test'])
     await expect(api.post('/api/apps/test/action')).resolves.toBeUndefined()
+  })
+
+  it('returns undefined for a 205 Reset Content response', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 205 }))
+    const api = getScopedApi(['/api/apps/test'])
+    await expect(api.del('/api/apps/test/item/1')).resolves.toBeUndefined()
   })
 
   it('still parses a normal JSON body', async () => {
@@ -345,6 +411,14 @@ describe('scoped request options and HTTP errors', () => {
     await expect(api.request('/api/apps/test/item', { method: 'POST' })).rejects.toMatchObject({
       name: 'AppApiError', status: 409, body, message: `API 409: ${body}`,
     })
+  })
+
+  it('marks the gateway signed-out 403 as authRequired, and no other 403 (#20398)', async () => {
+    const api = getScopedApi(['/api/apps/test'])
+    fetchMock.mockResolvedValueOnce(new Response('{"error":"auth required"}', { status: 403, headers: { 'X-Auth-Required': 'true' } }))
+    await expect(api.post('/api/apps/test/item', {})).rejects.toMatchObject({ status: 403, authRequired: true })
+    fetchMock.mockResolvedValueOnce(new Response('{"error":"forbidden"}', { status: 403 }))
+    await expect(api.post('/api/apps/test/item', {})).rejects.toMatchObject({ status: 403, authRequired: false })
   })
 
   it('uses statusText if the error body cannot be read', async () => {

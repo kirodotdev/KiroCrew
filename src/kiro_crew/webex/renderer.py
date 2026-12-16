@@ -44,6 +44,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew.constants import strip_control_comments
+from kiro_crew.messaging.approval import approval_input_block, approval_input_text
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.outbound_files import (
     ExtractLimits,
@@ -54,12 +55,14 @@ from kiro_crew.messaging.outbound_files import (
 from kiro_crew.messaging.renderer import (
     Renderer,
     apply_options_cap,
+    chunk_for_transport,
     count_redaction_tags,
+    mcp_identity_line,
     new_approval_nonce,
     redaction_notice,
     split_options_trailer,
+    take_back_buffered,
 )
-from kiro_crew.messaging.split import bounded_for_delivery, chunk_utf8_bytes
 from kiro_crew.messaging.tables import TABLE_POLICY_CARDS
 from kiro_crew.messaging.transport import TransportCapabilities
 from kiro_crew.preview_text import drop_format_chars
@@ -72,26 +75,20 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Webex allows 10 edits per message. Split that budget ONCE, here, so the
-# arithmetic is readable rather than implied by a single constant: status frames
-# get the first slice and the rest is held back for the final answer. A status
-# frame that FAILS burns the whole remaining status budget (an edit-cap or
-# rate-limit 400 means further status edits will fail too), so the final edit
-# can never race the cap.
+# Webex allows 10 edits per message, split here: status frames get the first
+# slice, the rest is kept for the final answer. A FAILED status edit spends the
+# whole status budget (an edit-cap or rate-limit 400 means more would fail too),
+# so the final edit never races the cap.
 _WEBEX_EDIT_CAP = 10
 # One edit for the answer itself, plus one of margin: a follow-up chunk is a new
 # message rather than an edit, so the answer path spends exactly one.
 _RESERVED_FINAL_EDITS = 2
 _STATUS_EDIT_BUDGET = _WEBEX_EDIT_CAP - _RESERVED_FINAL_EDITS
 
-# Status frames are paced by a DOUBLING interval, not a flat one. The budget is
-# a handful of edits against a turn that can run for minutes, so a flat throttle
-# spends every frame in the first few seconds and then the indicator is frozen
-# for the rest of the turn — the exact window where the user most needs to know
-# something is still happening. Doubling from _STATUS_THROTTLE_S spreads the
-# budget across roughly eight minutes, dense early (when a turn usually
-# resolves) and sparse later (when it has not). The growth needs no ceiling of
-# its own: _STATUS_EDIT_BUDGET bounds how many times it can double.
+# Status frames are paced by a DOUBLING interval: a flat throttle would spend the
+# few edits in the first seconds and freeze the indicator for the rest of a long
+# turn. Doubling spreads the budget over roughly eight minutes; _STATUS_EDIT_BUDGET
+# bounds how many times it can double, so it needs no ceiling of its own.
 _STATUS_THROTTLE_S = 2.0
 
 # How much of the forming answer rides a status frame. Small on purpose: the
@@ -104,6 +101,10 @@ _STATUS_TAIL_CHARS = 600
 # from becoming a 100 MB post, and the aggregate bounds the memory a single
 # message can hold while its uploads are in flight.
 _UPLOAD_LIMITS = ExtractLimits(max_file_bytes=8 * 1024 * 1024, max_total_bytes=32 * 1024 * 1024)
+
+# The final answer's split budget: Webex's byte cap and nothing else, whatever
+# capabilities a renderer was built with, so the cap stays this client's own.
+_BYTE_CAP = TransportCapabilities(max_message_bytes=WEBEX_MAX_TEXT)
 
 
 def _redact_all(text: str) -> str:
@@ -125,13 +126,16 @@ def _bounded_chunks(content: str) -> list[str]:
     a key, which is its fail-closed answer and costs the caller a chunk over the
     budget. This client's cap is hard -- it truncates a larger payload and the
     answer's tail goes with no notice -- so the sequence is graded once more and,
-    when the grade repairs it, cut again to the budget. The repair is safe to bound
-    again by contract, which is what makes one pass enough here.
+    when the grade repairs it, cut again to the budget.
+
+    The byte path of ``chunk_for_transport``, the one the mirror and proactive
+    legs already take: the fence-aware ``split_markdown_bytes`` under the byte
+    cap, so a code fence spanning a cut is sealed and reopened rather than
+    leaving the next chunk's code to render as prose.
 
     Runs on a worker thread: the grade rescans the text per candidate boundary.
     """
-    chunks = chunk_utf8_bytes(content, WEBEX_MAX_TEXT, redactor=_redact_all)
-    return bounded_for_delivery(chunks, WEBEX_MAX_TEXT, _redact_all, chunk_utf8_bytes)
+    return chunk_for_transport(content, _BYTE_CAP, redactor=_redact_all)
 
 
 def webex_display_safe(text: str) -> str:
@@ -238,7 +242,9 @@ def _card_tool_label(label: str) -> str:
     clickable target in the one card the user is asked to trust. A word joiner
     after every ``:`` and ``&`` and before every dot breaks each link shape (and
     any HTML entity) while the text reads the same. Card only: the text prompt wraps the label in a code span,
-    which no client links.
+    which no client links. The card's copy of the tool's arguments gets the same
+    joiners, but not the label's NFKC fold, so a compatibility dot (``．``, ``｡``)
+    in them keeps none.
     """
     return _AUTOLINK_SEP_RE.sub(
         lambda m: m.group() + _WJ if m.group() in ":&" else _WJ + m.group(), label
@@ -309,6 +315,41 @@ class WebexRenderer(Renderer):
         self._buf.append(text)
         await self._status_frame()
 
+    async def retract_text(self) -> None:
+        """Drop the buffered notices, and take them off the status frame if it shows them.
+
+        The placeholder goes back to what a frame without text reads, at the cost
+        of one edit from the same status budget; with the budget spent it keeps
+        its frame, and the final answer replaces it either way.
+        """
+        self._buf.clear()
+        await self._refresh_status_frame()
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        """Drop the refused text, and take it off the status frame if it shows it."""
+        if not take_back_buffered(self._buf, text):
+            return False
+        await self._refresh_status_frame()
+        return True
+
+    async def _refresh_status_frame(self) -> None:
+        """Redraw the status frame from what the buffer holds now, within the edit budget."""
+        if (
+            not self._last_frame
+            or self._placeholder_id is None
+            or self._edits_used >= _STATUS_EDIT_BUDGET
+        ):
+            return
+        frame = webex_display_safe(self._frame_text() or _THINKING)
+        if frame == self._last_frame:
+            return
+        if await self._client.edit_message(self._placeholder_id, self._room_id, frame):
+            self._edits_used += 1
+            self._last_frame = frame
+        else:
+            # Burned whole on a failure, as a status frame's failure is.
+            self._edits_used = _STATUS_EDIT_BUDGET
+
     async def on_thinking(self, text: str) -> None:
         # Webex does not surface reasoning inline: the 10-edit cap is spent on
         # tool progress and the final answer, so a reasoning edit would cost one of
@@ -355,7 +396,23 @@ class WebexRenderer(Renderer):
         # affordance, and it always ships. The card rides alongside it because the
         # inbound half of a press travels over the undocumented device websocket:
         # if that frame never arrives, a typed 1/2 still resolves the prompt.
-        text = f"🔐 Approve `{tool}`?\n\nReply **1** to approve or **2** to deny."
+        # The trusted server and tool, so the operator sees where the call goes. Not
+        # model text, but each name still passes the label sanitiser so it cannot
+        # style, link or overflow: a code span in the text, de-autolinked in the card.
+        identity = mcp_identity_line(
+            *self.prompt_mcp_identity, fmt=lambda name: f"`{_safe_tool_label(name)}`"
+        )
+        card_identity = mcp_identity_line(
+            *self.prompt_mcp_identity, fmt=lambda name: _card_tool_label(_safe_tool_label(name))
+        )
+        asked = f"🔐 Approve `{tool}`?\n{identity}" if identity else f"🔐 Approve `{tool}`?"
+        # The request's own arguments, so the operator sees WHAT runs: a code block
+        # in the text, a monospace run on the card. Off-loop: the screen can read a
+        # whole large write.
+        shown = await asyncio.to_thread(approval_input_text, tool_input)
+        if shown != "":
+            asked = f"{asked}\n{approval_input_block(shown)}"
+        text = f"{asked}\n\nReply **1** to approve or **2** to deny."
         attachments = None
         if self.capabilities.rich_blocks and self._mint_approval_nonce is not None:
             # The nonce is minted by the approval REGISTRY, against the pending
@@ -366,7 +423,11 @@ class WebexRenderer(Renderer):
             # already looked the decision up.
             attachments = [
                 approval_card(
-                    _card_tool_label(tool), nonce=self._mint_approval_nonce(rid), request_id=rid
+                    _card_tool_label(tool),
+                    nonce=self._mint_approval_nonce(rid),
+                    request_id=rid,
+                    identity=card_identity,
+                    tool_input=None if shown is None else _card_tool_label(shown),
                 )
             ]
         await self._client.send_message(
@@ -387,17 +448,11 @@ class WebexRenderer(Renderer):
             return
         self._finalized = True
         ok = stop_reason != "error"
-        # The BUFFERED default: this renderer sends the answer once, so an
-        # unfinished ``[OPTIONS`` tail here is the assistant's own prose and
-        # cutting it would be permanent -- a reply ending ``see the [OPTIONS
-        # section`` keeps its last four words. The status frame above trades the
-        # other way, because a frame is transient.
-        # Control-tag lines are peeled BEFORE the outer whitespace trim: the trim
-        # would erase the indentation that marks a quoted, 4-space-indented tag
-        # as code, and the tail grammar would then read it as protocol. Both
-        # sides of the trailer (a message carrying both puts one of them last);
-        # complete tags only, for the same reason as the trailer: the answer is
-        # sent once, so a partial tail here is prose and stays.
+        # Complete tags only: the answer is sent once, so an unfinished ``[OPTIONS``
+        # tail is the assistant's own prose and stays (the transient status frame
+        # hides partials instead). Control-tag lines are peeled on both sides of
+        # the trailer and BEFORE the whitespace trim, which would erase the
+        # indentation that marks a quoted tag as code.
         body, choices = split_options_trailer(strip_control_comments("".join(self._buf)))
         body = strip_control_comments(body).strip()
         # Cap the choices for the widget and degrade the remainder to numbered
@@ -429,34 +484,15 @@ class WebexRenderer(Renderer):
         uploads: list[Any] = []
         if self._uploads_enabled():
             body, uploads = await self._extract_uploads(body)
-        content = webex_display_safe(body) or ("…" if ok else _ERROR_TEXT)
+        content = webex_display_safe(body) or self.empty_turn_notice or ("…" if ok else _ERROR_TEXT)
         if self._steered:
             content = f"{content}\n\n{_STEER_NOTE}"
-        # Byte-aware and LOSSLESS: Webex caps messages in UTF-8 BYTES, so the
-        # neutral character-based splitter could hand the client an oversized
-        # chunk that gets tail-truncated (silent data loss). Losslessness is the
-        # property the table path needs — an oversized safe-raw grid is chunked
-        # here and must reassemble exactly, which a line-oriented splitter cannot
-        # promise because it consumes the boundary whitespace. Pinned by
-        # test_channel_table_rendering.py::TestDeliveryFraming.
-        #
-        # The SHARED primitive, not a local copy: it carries two termination
-        # guards (a non-positive budget, and a single code point wider than the
-        # budget) that a hand-rolled copy of this loop spins forever on. And
-        # deliberately the FENCE-BLIND one, not ``split_markdown_bytes``: the
-        # answer path above re-seals its own fences.
-        # OFFLOADED, like every other site that hands this splitter a redactor:
-        # the grade redacts and rescans the text once per candidate boundary and
-        # the search tries many budgets, so a final answer where no cut is clean
-        # holds the thread for seconds. This gateway runs every channel, every turn
-        # and the liveness heartbeat on one loop, and the watchdog exits the
-        # process when that loop goes quiet.
-        #
-        # RE-BOUND after the grade, because this transport's cap is hard: when no
-        # budget cuts safely the splitter declines to cut and answers with the text
-        # whole, and this client truncates anything over its byte cap, which would
-        # drop the answer's tail with no notice. ``repaired_for_delivery`` makes a
-        # sequence safe to bound again, so the result can be re-cut to the budget.
+        # Byte-aware (Webex caps messages in UTF-8 bytes and tail-truncates the
+        # rest) and fence-aware (a cut inside a code fence closes it in one chunk
+        # and reopens it in the next). Off-loop: the redacting grade rescans each
+        # candidate boundary and can take seconds, and the watchdog exits the
+        # process when the shared loop stalls. ``_bounded_chunks`` re-cuts a
+        # whole-text answer.
         chunks = await asyncio.to_thread(_bounded_chunks, content) or ["…"]
         # The chunks that ship, not the source they were cut from: a boundary repair
         # can add a placeholder of its own, which the notice below has to count.
@@ -472,38 +508,24 @@ class WebexRenderer(Renderer):
             if delivered and self._placeholder_id is not None:
                 await self._client.delete_message(self._placeholder_id)
         if not delivered:
-            # Both the edit and the fallback send failed (transient Webex
-            # outage). Posting the follow-up chunks anyway would deliver a
-            # response that starts mid-answer — abort instead so the failure
-            # is all-or-prefix, never a headless tail.
+            # Edit and fallback send both failed: abort so the failure is
+            # all-or-prefix, never a headless tail.
             logger.warning(
                 "Webex: final answer delivery failed (edit + send); "
                 "suppressing %d follow-up chunk(s)",
                 len(rest),
             )
             return
-        # The ANSWER completes before anything else goes out. An upload or a card
-        # posted between two chunks of one answer reads as an interruption: the
-        # user sees part 1, then images, then "pick one of the options above", then
-        # part 2 resuming mid-sentence — a card asking for a choice before the
-        # question has finished arriving.
+        # The whole answer goes out before any upload or card, so a card never
+        # asks for a choice before the question has finished arriving.
         for chunk in rest:
             sent = await self._client.send_message(self._room_id, chunk, parent_id=self._thread_id)
             if sent is None:
-                # Stop at the first failed follow-up: the delivered prefix is
-                # coherent, and skipping ahead would splice a gap into the middle
-                # of the answer. BREAK rather than return, because the uploads and
-                # the card below belong to the prefix that DID land — and the card
-                # holds the only copy of the kept choices, since the answer text
-                # had them stripped precisely so widget and text are not one
-                # duplicated list. Returning here would leave the user reading a
-                # question with no visible answers anywhere.
-                #
-                # The truncation is ANNOUNCED for the same reason it is not fatal:
-                # what makes a trailing card incoherent is not that it arrives, but
-                # that it would otherwise attach to an answer the user believes is
-                # complete. Best-effort — this path is already a send failure, so a
-                # second failure changes nothing.
+                # Stop at the first failed follow-up so no gap is spliced into the
+                # answer. Break, not return: the uploads and the card belong to the
+                # prefix that landed, and the card holds the only copy of the kept
+                # choices. The truncation is announced (best-effort) so the card
+                # does not attach to an answer the user believes is complete.
                 logger.warning("Webex: follow-up chunk delivery failed; stopping")
                 await self._client.send_message(
                     self._room_id, _TRUNCATED_NOTE, parent_id=self._thread_id
@@ -512,19 +534,12 @@ class WebexRenderer(Renderer):
         if uploads:
             await self._report_failed_uploads(await self._send_uploads(uploads))
         if card is not None:
-            # Its OWN message: Webex refuses to edit a message once it carries an
-            # attachment, so folding the card into the answer would forfeit the
-            # answer's final edit AND leave the card unretireable. Threaded with
-            # the answer so a choice does not appear detached in the room root.
-            # The numbered choices ride the card message's own markdown, which is
-            # the FALLBACK Webex requires alongside an attachment — and cards.py's
-            # stated invariant is that a card is an addition, never the only
-            # affordance. Without them a client that cannot render Adaptive Cards
-            # receives "pick one of the options above" with no options anywhere:
-            # the answer text had them stripped precisely because the card was
-            # carrying them. A card-capable client sees the buttons and the same
-            # list numbered beneath, which is coherent because the numbers ARE the
-            # button order.
+            # A separate message, threaded with the answer: Webex will not edit a
+            # message with an attachment, so a card folded into the answer would
+            # block its edit and could never be retired. The numbered choices go
+            # in the card message's markdown (the fallback Webex requires next to
+            # an attachment), so clients without cards still see them; numbers
+            # match the button order.
             sent = await self._client.send_message(
                 self._room_id,
                 self._numbered_text(_CHOICE_PROMPT, kept),
@@ -532,26 +547,19 @@ class WebexRenderer(Renderer):
                 parent_id=self._thread_id,
             )
             if sent is None:
-                # The card carried the ONLY copy of the kept choices — the answer
-                # text has them stripped precisely so widget and text do not
-                # duplicate one list. A failed card would therefore leave the user
-                # reading a question with no visible answers, so the numbered form
-                # is posted as the fallback it always was. Sent only on failure:
-                # posting both unconditionally is the duplication the shared
-                # apply_options_cap contract exists to prevent.
+                # The card carried the only copy of the kept choices, so post them
+                # as numbered text. Only on failure: posting both would be the
+                # duplication apply_options_cap exists to prevent.
                 logger.warning("Webex: options card send failed; posting the choices as text")
                 await self._client.send_message(
                     self._room_id,
                     self._numbered_text("", kept).lstrip("\n"),
                     parent_id=self._thread_id,
                 )
-        # Post-answer redaction notice, counted over the assembled answer the
-        # chunks above were cut from (the reference shape iMessage uses). A
-        # follow-up chunk that failed already announced its truncation, so a
-        # count over the full content can at most describe a placeholder the
-        # reader did not receive — the safe direction. Best-effort by the
-        # shared contract: the answer is out, so a failed notice send is
-        # logged, never raised.
+        # Redaction notice, counted over the whole answer the chunks came from
+        # (as iMessage does). If a follow-up chunk failed, the count may include
+        # a placeholder the reader never got, which errs safe. Best-effort: the
+        # answer is out, so a failed send is logged, never raised.
         cred_count, url_count = count_redaction_tags(delivered_text)
         if cred_count or url_count:
             try:
@@ -580,16 +588,11 @@ class WebexRenderer(Renderer):
         frame would spend an edit to change nothing, and edits are the scarcest
         resource on this channel.
 
-        The throttle window closes as soon as it OPENS, before the frame is even
-        built, and that ordering is load-bearing. Closing it only on a successful
-        edit leaves the window open for every later chunk whenever the frame stops
-        changing — and the frame stops changing often, because it shows only the
-        last ``_STATUS_TAIL_CHARS`` of the answer. Each of those chunks would then
-        rebuild the whole buffer and re-run the trailer regex, so a long stream of
-        repetitive output (a wide markdown table, a run of blank lines, an
-        unterminated ``[OPTIONS`` trailer) turns a per-turn cost into a
-        per-chunk one. Deferring an unchanged frame to the next window loses
-        nothing: by definition there was nothing new to show.
+        The throttle window closes as soon as it opens, before the frame is built.
+        Closing it only on a successful edit would leave it open whenever the frame
+        stops changing (it shows only the last ``_STATUS_TAIL_CHARS``), so every
+        later chunk would rebuild the buffer and re-run the trailer regex. An
+        unchanged frame has nothing new to show, so deferring it loses nothing.
         """
         if self._placeholder_id is None or self._edits_used >= _STATUS_EDIT_BUDGET:
             return

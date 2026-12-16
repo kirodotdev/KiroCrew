@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from skills_helpers import _settled
 
 from kiro_crew import context as ctx
 from kiro_crew.config.loader import KiroCrewConfig
@@ -83,7 +84,9 @@ def seed_skill(root: Path, name: str, *, always=False, body="Synthetic procedure
 
 class TestDefaultMemory:
     def test_fresh_ordinary_context_keeps_preferences_and_bounded_activity(self, rig):
-        builder, memory, _, _, _ = rig
+        builder, memory, _, _, cfg = rig
+        # The relevance rule would drop the unrelated projects section; this pins its cap.
+        cfg.memory.relevance_rule = "off"
         memory.write_preferences("# Preferences\nAlways preserve approved safety controls.\n")
         memory.write_projects("# Payment migration\n" + "Details stay on demand.\n" * 100)
         text, _ = builder.build_message("Fix today's task", True, session_key="dashboard:synthetic")
@@ -291,24 +294,47 @@ class TestAdmissionAndSkills:
 
     def test_default_discovery_is_bounded_and_full_skills_remain_loadable(self, rig):
         builder, _, skills, _, _ = rig
-        for i in range(80):
+        # Enough rows to outgrow the index allowance: the old 4,950-character
+        # share dropped most of 80 names, the fixed allowance names them all.
+        total = 400
+        for i in range(total):
             seed_skill(skills._dir, f"procedure-{i}")
+        _settled(skills)
         text = builder.build_session_context()
-        shown = [i for i in range(80) if f"- **procedure-{i}**:" in text]
-        assert 0 < len(shown) < 80
+        shown = [i for i in range(total) if f"- **procedure-{i}**:" in text]
+        assert 80 < len(shown) < total
         # The entry names what it drops, by count and by family, and points at the
         # tool that reaches them.
-        assert f"{80 - len(shown)} more skill(s) not shown here" in text
+        assert f"{total - len(shown)} more skill(s) not shown here" in text
         assert "skill_search" in text
         assert "Families not shown: procedure-* (" in text
         assert "[Skills:]" in text and "Synthetic procedure" not in text
-        hidden = next(i for i in range(80) if i not in shown)
+        hidden = next(i for i in range(total) if i not in shown)
         matches = skills.search_skills(f"procedure-{hidden}")
         assert any(s["name"] == f"procedure-{hidden}" for s in matches)
         assert "Synthetic procedure" in skills.load_skill(f"procedure-{hidden}")
-        matches = skills.search_skills("procedure-79")
-        assert any(s["name"] == "procedure-79" for s in matches)
-        assert "Synthetic procedure" in skills.load_skill("procedure-79")
+        matches = skills.search_skills(f"procedure-{total - 1}")
+        assert any(s["name"] == f"procedure-{total - 1}" for s in matches)
+        assert "Synthetic procedure" in skills.load_skill(f"procedure-{total - 1}")
+
+    def test_index_allowance_names_a_large_library_outside_the_pool(self, rig):
+        """80 skills all reach the model by name, and the memory pool is untouched.
+
+        The index is an authored block: its allowance is ``caps.skills``, not a
+        share of the 33,000-character pool, so a large library neither loses names
+        nor crowds the memory blocks out (the context may exceed the pool by at
+        most the index itself).
+        """
+        builder, _, skills, _, _ = rig
+        for i in range(80):
+            seed_skill(skills._dir, f"procedure-{i}")
+        text = builder.build_session_context()
+        assert all(f"- **procedure-{i}**:" in text for i in range(80))
+        assert "more skill(s) not shown here" not in text
+        assert "Context budget: omitted" not in text
+        index_chars = text.index("[End of skills]") - text.index("[Skills:]")
+        assert index_chars <= ctx._SKILLS_CAP
+        assert len(text) - index_chars <= ctx._CONTEXT_BUDGET_BASE
 
     def test_short_entry_names_at_most_eight_when_selected(self, rig):
         """`skills.lazy_load = false` selects the shorter eight-name entry."""
@@ -334,11 +360,12 @@ class TestAdmissionAndSkills:
     def test_native_mapped_skills_receive_only_scoped_discovery(self, rig, monkeypatch):
         builder, _, skills, _, _ = rig
         mapped = seed_skill(skills._dir, "mapped")
-        seed_skill(skills._dir, "outside")
+        # Named so no fixed prompt text contains it: "outside" is in a critical rule.
+        seed_skill(skills._dir, "unscoped-zebra")
         monkeypatch.setattr(ctx, "agent_skill_globs", lambda agent, **kwargs: [str(mapped)])
         text = builder.build_session_context(agent="kirocrew", provider_type="acp")
         assert "skill_search" in text and "mapped" in text
-        assert "outside" not in text
+        assert "unscoped-zebra" not in text
         assert "Synthetic procedure" not in text
 
     def test_lazy_setting_does_not_expand_admission(self, rig):
@@ -348,8 +375,91 @@ class TestAdmissionAndSkills:
         for lazy in (False, True):
             cfg.skills.lazy_load = lazy
             text = builder.build_session_context()
-            assert len(text) <= ctx._CONTEXT_BUDGET_BASE
+            # The index rides its own allowance; everything else stays in the pool.
+            index_chars = text.index("[End of skills]") - text.index("[Skills:]")
+            assert index_chars <= ctx._SKILLS_CAP
+            assert len(text) - index_chars <= ctx._CONTEXT_BUDGET_BASE
             assert "skill_search" in text
+
+
+class TestAuthoredBlocksOutsideThePool:
+    """The rule tier and preferences have their own startup allowances.
+
+    Neither is charged to the 33,000-character background pool, so a store that
+    uses the allowances the code grants still leaves room for the
+    ``[Memory activity]`` block.
+    """
+
+    def test_large_preferences_leave_room_for_the_activity_block(self, rig):
+        builder, memory, _, _, _ = rig
+        # Inside the preference allowance, but larger than the whole pool.
+        preference = "Keep this standing preference.\n" * (ctx._CONTEXT_BUDGET_BASE // 30 + 50)
+        memory.write_preferences(preference)
+        memory.write_projects("# Payment migration\nOwner and open asks.\n")
+
+        text = builder.build_session_context(session_key="dashboard:synthetic")
+
+        assert preference in text
+        assert "Payment migration" in text
+        assert "omitted background context" not in text
+
+    def test_large_rule_tier_leaves_room_for_the_activity_block(self, rig):
+        builder, memory, _, lessons, _ = rig
+        rows = [
+            {
+                "ts": f"2026-03-{index + 1:02d}T00:00:00+00:00",
+                "rule": f"STANDING RULE {index:02d} " + ("keep " * 280),
+                "category": "tool",
+                "negative": None,
+                "repo_scope": None,
+            }
+            for index in range(24)
+        ]
+        lessons.path.parent.mkdir(parents=True, exist_ok=True)
+        lessons.path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        memory.write_projects("# Payment migration\nOwner and open asks.\n")
+
+        text = builder.build_session_context(session_key="dashboard:synthetic")
+
+        rule_block = text[text.index("[Learned corrections") :]
+        assert len(rule_block) > ctx._CONTEXT_BUDGET_BASE
+        assert "STANDING RULE 23" in text
+        assert "Payment migration" in text
+        assert "omitted background context" not in text
+
+    def test_other_protected_content_still_uses_the_pool(self):
+        from kiro_crew.context_assembly import budget as _budgets
+
+        caps = _budgets._resolve_caps_cached(_budgets._effective_window(None))
+        blocks = _budgets.ContextParts()
+        blocks.append_authored("R" * 900)
+        blocks.append_required("I" * 60)
+        blocks.parts.append("optional " + "o" * 30)
+        protected = sum(len(blocks.parts[index]) for index in blocks.protected)
+
+        admitted = _budgets.admit_background(
+            blocks,
+            protected_chars=protected,
+            max_context_chars=100,
+            caps=caps,
+            compressed_history=None,
+        )
+        assert "optional" in admitted
+
+        crowded = _budgets.ContextParts()
+        crowded.append_authored("R" * 900)
+        crowded.append_required("I" * 90)
+        crowded.parts.append("optional " + "o" * 30)
+        protected = sum(len(crowded.parts[index]) for index in crowded.protected)
+        admitted = _budgets.admit_background(
+            crowded,
+            protected_chars=protected,
+            max_context_chars=100,
+            caps=caps,
+            compressed_history=None,
+        )
+        assert "optional" not in admitted
+        assert "omitted background context" in admitted
 
 
 class TestSelectedEvidence:
@@ -373,7 +483,7 @@ class TestSelectedEvidence:
         store = VectorMemoryStore(db_path=tmp_path / "lessons.db")
         store.init()
         try:
-            rule = ("Never deploy without approval. " + "Complete safety rule. " * 100).strip()
+            rule = ("Never deploy without approval. " + "Complete safety rule. " * 20).strip()
             store.write_lesson(rule, category=category, source=source)
             store.embed_fn = Mock(side_effect=AssertionError("background model call"))
             # cap=0 is ceiling-only admission (no ordinary budget, no hard_cap
@@ -508,7 +618,7 @@ class TestBackgroundBudget:
         # this test. With a rule set far larger than the startup allowance, the
         # rendered ``[Learned corrections]`` block must be bound at
         # ``caps.lessons_startup`` (~37,000): greater than the ordinary
-        # ``caps.lessons`` (~7,458, the pre-fix regression this PR undoes) and no
+        # ``caps.lessons`` (~7,458, the cap that must not apply here) and no
         # larger than ``caps.lessons_startup`` plus header/footer framing (so not
         # the ceiling). At the 200K window used here the ceiling is 100,000, well
         # above 37,000, so only the startup allowance can bind.
@@ -632,7 +742,7 @@ def test_overflow_keeps_mandatory_framing_not_optional_skills(rig, monkeypatch):
     cfg.skills.lazy_load = True
     memory.write_preferences("Required preference.\n" * ctx._CONTEXT_BUDGET_BASE)
     seed_skill(skills._dir, "optional-summary")
-    monkeypatch.setattr(ctx, "_member_backend_can_dispatch", lambda cfg: True)
+    monkeypatch.setattr(ctx, "_member_backend_can_dispatch", lambda cfg, crew="": True)
     builder.conversation_log = Mock()
     builder.conversation_log.recent_with_provenance.return_value = []
     builder.conversation_log.recent.return_value = [
@@ -739,8 +849,10 @@ def test_agent_skill_search_entry_finds_omitted_catalog(rig, monkeypatch):
 
     builder, _, skills, _, _ = rig
     seed_skill(skills._dir, "notebookquartz")
-    for i in range(80):
+    # Past the index allowance, so the entry has something to omit.
+    for i in range(400):
         seed_skill(skills._dir, f"filler-{i}")
+    _settled(skills)
     greeting, _ = builder.build_message("hi", True)
     # The entry is bounded, so it names the tool that reaches what it omits.
     assert "skill_search" in greeting

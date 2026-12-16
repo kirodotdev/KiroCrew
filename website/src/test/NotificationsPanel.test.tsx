@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest'
+vi.mock('@radix-ui/react-select', async () => await import('./__mocks__/@radix-ui/react-select'))
 import { render as rtlRender, fireEvent, screen, act } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -22,6 +23,21 @@ vi.mock('../hooks/useNotificationSound', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../hooks/useNotificationSound')>()
   return { ...actual, playPreset: vi.fn() }
 })
+
+// Mock the push hook so PushSection renders deterministically (supported, not
+// subscribed) without needing serviceWorker/PushManager in the test DOM.
+const mockPush = {
+  supported: true,
+  needsInstall: false,
+  subscribed: false,
+  busy: false,
+  error: null as string | null,
+  subscribe: vi.fn(() => Promise.resolve()),
+  unsubscribe: vi.fn(() => Promise.resolve()),
+}
+vi.mock('../hooks/usePushSubscription', () => ({
+  usePushSubscription: () => mockPush,
+}))
 
 const STORAGE_KEY = 'mc-notification-sound'
 
@@ -67,6 +83,100 @@ describe('NotificationsPanel', () => {
     expect(saved.enabled).toBe(false)
   })
 
+  it('mutes sounds until a chosen time, reads Off once the mute runs out, and Off ends one early', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const start = new Date(2026, 10, 6, 21, 0).getTime()
+    vi.setSystemTime(start)
+    render(<NotificationsPanel />)
+    const mute = () => screen.getByRole('combobox', { name: 'Mute sounds' })
+    const choose = (name: RegExp) => { fireEvent.click(mute()); fireEvent.click(screen.getByRole('option', { name })) }
+    expect(mute().textContent).toBe('Off')
+
+    choose(/^For 1 hour$/)
+    expect(loadSoundSettings().mutedUntil).toBe(start + 3_600_000)
+    expect(mute().textContent).toMatch(/^Muted until /)
+    act(() => { vi.advanceTimersByTime(3_600_000) })
+    expect(mute().textContent).toBe('Off')
+
+    choose(/^Until /)
+    expect(loadSoundSettings().mutedUntil).toBe(new Date(2026, 10, 7, 8, 0).getTime())
+    choose(/^Off$/)
+    expect(loadSoundSettings().mutedUntil).toBeUndefined()
+    expect(mute().textContent).toBe('Off')
+  })
+
+  it('sets weekly sound hours per day, keeps a day\'s end after its start, and keeps the days when switched off', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(new Date(2026, 10, 28, 10, 0)) // a Saturday, outside the default hours
+    render(<NotificationsPanel />)
+    const hoursSwitch = () => screen.getByRole('switch', { name: 'Play sounds only during set hours' })
+    const choose = (combobox: string, option: RegExp) => {
+      fireEvent.click(screen.getByRole('combobox', { name: combobox }))
+      fireEvent.click(screen.getByRole('option', { name: option }))
+    }
+    expect(hoursSwitch().getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByRole('switch', { name: 'Sound on Monday' })).toBeNull()
+
+    fireEvent.click(hoursSwitch())
+    const workday = { from: 8 * 60, to: 18 * 60 }
+    expect(loadSoundSettings().schedule).toEqual({ on: true, days: [workday, workday, workday, workday, workday, null, null] })
+    expect(screen.getByRole('combobox', { name: 'Monday: sound from' }).textContent).toMatch(/^8:00\sAM$/)
+    expect(screen.getByRole('switch', { name: 'Sound on Saturday' }).getAttribute('aria-checked')).toBe('false')
+    // Outside the hours is not a timed mute, so that select still reads Off.
+    expect(screen.getByRole('combobox', { name: 'Mute sounds' }).textContent).toBe('Off')
+
+    choose('Monday: sound from', /^7:00\sPM$/)
+    expect(loadSoundSettings().schedule?.days[0]).toEqual({ from: 19 * 60, to: 19 * 60 + 30 })
+    fireEvent.click(screen.getByRole('switch', { name: 'Sound on Saturday' }))
+    choose('Saturday: sound until', /^1:00\sPM$/)
+    expect(loadSoundSettings().schedule?.days[5]).toEqual({ from: 8 * 60, to: 13 * 60 })
+    fireEvent.click(screen.getByRole('switch', { name: 'Sound on Tuesday' }))
+    expect(loadSoundSettings().schedule?.days[1]).toBeNull()
+
+    const days = loadSoundSettings().schedule?.days
+    fireEvent.click(hoursSwitch())
+    expect(loadSoundSettings().schedule).toEqual({ on: false, days })
+    expect(screen.queryByRole('switch', { name: 'Sound on Monday' })).toBeNull()
+  })
+
+  it('chooses the shortest turn that earns a desktop toast, stays locked until the toast is on, and keeps a saved odd value visible', () => {
+    render(<NotificationsPanel />, 'alerts')
+    const minTurn = () => screen.getByRole('combobox', { name: 'Only notify for longer turns' })
+    expect(minTurn().textContent).toBe('Every turn')
+    expect(minTurn().hasAttribute('data-disabled')).toBe(true)
+
+    fireEvent.click(screen.getByRole('switch', { name: /Notify when a background chat finishes/i }))
+    expect(minTurn().hasAttribute('data-disabled')).toBe(false)
+    fireEvent.click(minTurn())
+    fireEvent.click(screen.getByRole('option', { name: /1\s+minute/ }))
+    expect(localStorage.getItem('mc-notify-min-turn-seconds')).toBe('60')
+    expect(minTurn().textContent).toMatch(/1\s+minute/)
+
+    fireEvent.click(minTurn())
+    fireEvent.click(screen.getByRole('option', { name: /^Every turn$/ }))
+    expect(localStorage.getItem('mc-notify-min-turn-seconds')).toBe('0')
+  })
+
+  it('Silence chats opened by Bots and scheduled jobs starts off and saves each flip to this browser', () => {
+    render(<NotificationsPanel />, 'alerts')
+    const quiet = () => screen.getByRole('switch', { name: /Silence chats opened by Bots and scheduled jobs/ })
+    expect(quiet().getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(quiet())
+    expect(localStorage.getItem('mc-notify-quiet-worker-chats')).toBe('1')
+    expect(quiet().getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(quiet())
+    expect(localStorage.getItem('mc-notify-quiet-worker-chats')).toBe('0')
+    expect(quiet().getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('shows a saved length that is not one of the presets', () => {
+    localStorage.setItem('mc-notify-min-turn-seconds', '45')
+    render(<NotificationsPanel />, 'alerts')
+    expect(screen.getByRole('combobox', { name: 'Only notify for longer turns' }).textContent).toMatch(/45\s+seconds/)
+  })
+
   it('changing volume persists the new value (0.5) to localStorage', () => {
     const { container } = render(<NotificationsPanel />)
     const slider = container.querySelector('input[type="range"]') as HTMLInputElement
@@ -102,13 +212,13 @@ describe('NotificationsPanel', () => {
   it('describes the turn sound as a conversation handoff, not an every-turn chime', () => {
     const { container } = render(<NotificationsPanel />, 'percategory')
     // The chime fires when a conversation hands control back to the user, so
-    // the row must not promise audio on every turn. An explicit question plays the approval sound instead, and
-    // the tip says so. The sentence is the row's info tip (its `title` while
-    // closed).
+    // the row must not promise audio on every turn. A turn that stops on a
+    // question or an error plays the approval sound instead, and the tip says
+    // so. The sentence is the row's info tip (its `title` while closed).
     expect(screen.getByText('Conversation handoffs')).toBeTruthy()
     expect(
       screen.getByTitle(
-        'When a conversation finishes and hands control back to you. Agent questions use the “Approvals and questions” sound instead.',
+        'When a conversation finishes and hands control back to you. A turn that stops on a question or an error uses the “Approvals and questions” sound instead.',
       ),
     ).toBeTruthy()
     expect(container.textContent).not.toContain('pauses for your input')
@@ -118,10 +228,11 @@ describe('NotificationsPanel', () => {
 
   it('describes the approval sound as covering questions too', () => {
     const { container } = render(<NotificationsPanel />, 'percategory')
-    // A question card plays the same attention sound as a tool approval, so
-    // the row names both instead of reading as tool-approval-only.
+    // A question card, and a turn that stops on an error, play the same
+    // attention sound as a tool approval, so the row names them instead of
+    // reading as tool-approval-only.
     expect(screen.getByText('Approvals and questions')).toBeTruthy()
-    expect(screen.getByTitle('When the agent needs a tool approval or an answer')).toBeTruthy()
+    expect(screen.getByTitle('When the agent needs a tool approval or an answer, or a turn stops on an error')).toBeTruthy()
     expect(container.textContent).not.toContain('Tool approval requests')
   })
 
@@ -347,5 +458,104 @@ describe('NotificationsPanel', () => {
     expect(saved.volume).toBe(0.55)
     expect(saved.perCategory.cron).toBe('ding')
     expect(saved.perCategory.all).toBe('chime')
+  })
+
+  it('renders the push toggle and calls subscribe on enable', () => {
+    render(<NotificationsPanel />, 'alerts')
+    const toggle = screen.getByRole('switch', { name: /Notify me even when .* is closed/i })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+    expect(mockPush.subscribe).toHaveBeenCalledOnce()
+  })
+
+  it('disables the push toggle and describes it with the blocked hint when permission is denied', () => {
+    const g = globalThis as unknown as { Notification?: unknown }
+    const original = g.Notification
+    g.Notification = { permission: 'denied', requestPermission: vi.fn(() => Promise.resolve('denied')) }
+    mockPush.subscribe.mockClear()
+    try {
+      render(<NotificationsPanel />, 'alerts')
+      const toggle = screen.getByRole('switch', { name: /Notify me even when .* is closed/i })
+      expect(toggle.getAttribute('aria-disabled')).toBe('true')
+      const describedBy = toggle.getAttribute('aria-describedby')
+      expect(describedBy).toBeTruthy()
+      // The row's own text is described first; the blocked hint is the last id.
+      const hint = document.getElementById(describedBy!.split(' ').pop()!)
+      // The hint is a SHORT back-reference to the System notifications row above
+      // (#23984), not a second copy of that row's full "blocked" sentence: the
+      // same page already shows the full sentence once, and repeating it read
+      // as two separate problems.
+      expect(hint?.textContent).toBe('Blocked in your browser — see above.')
+      expect(screen.getAllByText(/Turn it back on in the site's permission settings/i)).toHaveLength(1)
+      fireEvent.click(toggle)
+      fireEvent.keyDown(toggle, { key: ' ' })
+      expect(mockPush.subscribe).not.toHaveBeenCalled()
+    } finally {
+      if (original === undefined) delete g.Notification
+      else g.Notification = original
+    }
+  })
+
+  // The hook sets `busy` only inside subscribe()/unsubscribe() and leaves
+  // `subscribed` as it was until the call ends, so the pair tells the two
+  // directions apart with no extra state (#23984).
+  it('says "Turning on…" under the disabled push toggle while subscribing', () => {
+    mockPush.busy = true
+    mockPush.subscribed = false
+    try {
+      render(<NotificationsPanel />, 'alerts')
+      const toggle = screen.getByRole('switch', { name: /Notify me even when .* is closed/i })
+      expect(toggle.getAttribute('aria-disabled')).toBe('true')
+      // The switch shows where it is going, matching the line under it.
+      expect(toggle.getAttribute('aria-checked')).toBe('true')
+      const status = screen.getByRole('status')
+      expect(status.textContent).toBe('Turning on…')
+    } finally {
+      mockPush.busy = false
+    }
+  })
+
+  it('says "Turning off…" under the disabled push toggle while unsubscribing', () => {
+    mockPush.busy = true
+    mockPush.subscribed = true
+    try {
+      render(<NotificationsPanel />, 'alerts')
+      const toggle = screen.getByRole('switch', { name: /Notify me even when .* is closed/i })
+      expect(toggle.getAttribute('aria-disabled')).toBe('true')
+      expect(toggle.getAttribute('aria-checked')).toBe('false')
+      const status = screen.getByRole('status')
+      expect(status.textContent).toBe('Turning off…')
+    } finally {
+      mockPush.busy = false
+      mockPush.subscribed = false
+    }
+  })
+
+  it('keeps an empty status region under the push toggle when nothing is in flight', () => {
+    render(<NotificationsPanel />, 'alerts')
+    screen.getByRole('switch', { name: /Notify me even when .* is closed/i })
+    expect(screen.getByTestId('push-busy-status').textContent).toBe('')
+  })
+
+  // A live region that mounts already holding its text is not announced by
+  // every screen reader, so the same element must exist before it is filled.
+  it('fills the already-mounted status region when a subscribe starts', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = () => (
+      <MemoryRouter initialEntries={['/settings?tab=notifications&sub=alerts']}>
+        <QueryClientProvider client={qc}><NotificationsPanel /></QueryClientProvider>
+      </MemoryRouter>
+    )
+    const view = rtlRender(tree())
+    const before = screen.getByTestId('push-busy-status')
+    mockPush.busy = true
+    try {
+      view.rerender(tree())
+      const after = screen.getByTestId('push-busy-status')
+      expect(after).toBe(before)
+      expect(after.textContent).toBe('Turning on…')
+    } finally {
+      mockPush.busy = false
+    }
   })
 })

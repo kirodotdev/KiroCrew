@@ -23,7 +23,9 @@ from typing import Any, Callable
 
 import pytest
 
+import kiro_crew.config.paths as paths_mod
 from kiro_crew import agent, agent_state
+from kiro_crew.agent_files import MATE_SERVICE_AGENT_FILENAMES
 from kiro_crew.agent_materialization import (
     auto_approve,
     conductor_agents,
@@ -42,12 +44,11 @@ _PACKAGE = Path(auto_approve.__file__).resolve().parent
 #: ``_refresh_dynamic_fields`` ``includeMcpJson`` pin) rather than a derived one.
 _PRIMARY_SPEC_WRITER = "default_spec_commit.py"
 
-#: ``(module, function)`` writers outside the tail by design. The shared-template
-#: pass re-filters a user's own template in place: it runs the two grant passes
-#: (``fork_refresh._apply_governance_passes``) and leaves the user's ``mcp.json``
-#: merge and KAS block as written, so the full tail would rewrite fields it does not
-#: own.
-_USER_TEMPLATE_WRITERS = frozenset({("fork_refresh.py", "_govern_json_spec")})
+#: ``(module, function)`` writers outside the tail by design. None: the shared-template
+#: pass never writes a spec Kiro Crew does not own
+#: (``fork_refresh.require_shared_template_within_ceiling`` refuses a kiro-cli start on
+#: one the ceiling would narrow instead).
+_USER_TEMPLATE_WRITERS: frozenset[tuple[str, str]] = frozenset()
 
 
 @pytest.fixture(autouse=True)
@@ -138,6 +139,8 @@ _INSTALLERS: dict[str, Callable[[], object]] = {
     "kirocrew-security-conductor.json": conductor_agents._install_security_conductor_agent,
     "kirocrew-worker.json": worker_agent._install_worker_agent,
     "kirocrew-research.json": service_agents._install_research_agent,
+    "kirocrew-mate-conductor.json": service_agents._install_mate_conductor_agent,
+    "kirocrew-mate-worker.json": service_agents._install_mate_worker_agent,
     "kirocrew-dashboard-manager.json": service_agents._install_dashboard_manager_agent,
     "kirocrew-lite.json": service_agents._install_lite_agent_fallback,
     "kirocrew-guest.json": service_agents._install_guest_agent,
@@ -155,7 +158,16 @@ def agents_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(agent, "build_agent_config", lambda *a, **k: _overridden_template())
     monkeypatch.setattr(agent, "_kirocrew_mcp_invocation", lambda sub: ("/resolved/kc", [sub]))
     monkeypatch.setattr(worker_agent, "_installed_default_spec", lambda: None)
+    monkeypatch.setattr(paths_mod, "mate_agents_dir", lambda: tmp_path / "mates" / "agents")
     return tmp_path
+
+
+def _written(agents_dir: Path, filename: str) -> dict[str, Any]:
+    """The spec *filename*'s installer wrote; the two mate specs go to the crewmate folder."""
+    folder = (
+        agents_dir / "mates" / "agents" if filename in MATE_SERVICE_AGENT_FILENAMES else agents_dir
+    )
+    return json.loads((folder / filename).read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("filename", sorted(_INSTALLERS))
@@ -163,7 +175,7 @@ def test_every_installer_pins_the_global_mcp_json_merge_off(
     agents_dir: Path, filename: str
 ) -> None:
     _INSTALLERS[filename]()
-    spec = json.loads((agents_dir / filename).read_text(encoding="utf-8"))
+    spec = _written(agents_dir, filename)
     assert spec["includeMcpJson"] is False
     assert "useLegacyMcpJson" not in spec
 
@@ -185,7 +197,7 @@ def test_every_installer_strips_an_ungoverned_auto_approve(
         lambda servers: strict(servers, honour_owner_written=False),
     )
     _INSTALLERS[filename]()
-    spec = json.loads((agents_dir / filename).read_text(encoding="utf-8"))
+    spec = _written(agents_dir, filename)
     for name, entry in (spec.get("mcpServers") or {}).items():
         assert "session_stop" not in (entry.get("autoApprove") or []), name
 
@@ -197,7 +209,7 @@ def test_every_installer_strips_an_ungoverned_auto_approve(
 def test_every_granting_installer_derives_its_kas_block(agents_dir: Path, filename: str) -> None:
     """An inherited ``allow`` never survives: the allow rules are the derivation's alone."""
     _INSTALLERS[filename]()
-    spec = json.loads((agents_dir / filename).read_text(encoding="utf-8"))
+    spec = _written(agents_dir, filename)
     assert spec["permissions"] != _STALE_PERMISSIONS
     assert spec["permissions"] == _derive(spec, filename)
 
@@ -232,6 +244,21 @@ def test_the_research_spec_keeps_an_inherited_deny_and_ask(
     assert spec["permissions"]["rules"] == [_DENY_FETCH, _ASK_SERVER, *derived]
 
 
+@pytest.mark.parametrize("filename", sorted(MATE_SERVICE_AGENT_FILENAMES))
+def test_the_mate_specs_keep_an_inherited_deny(
+    agents_dir: Path, monkeypatch: pytest.MonkeyPatch, filename: str
+) -> None:
+    """An ``agent.json`` ``web_fetch`` deny reaches the crewmate conductor and worker."""
+
+    def _template() -> dict[str, Any]:
+        return {**_overridden_template(), "permissions": _NARROWING_PERMISSIONS}
+
+    monkeypatch.setattr(agent, "build_agent_config", lambda *a, **k: _template())
+    _INSTALLERS[filename]()
+    rules = _written(agents_dir, filename)["permissions"]["rules"]
+    assert _DENY_FETCH in rules and _ASK_SERVER in rules
+
+
 # -- the tail itself ---------------------------------------------------------------
 
 
@@ -258,8 +285,7 @@ def test_inherit_narrowing_keeps_deny_and_ask_and_drops_allow() -> None:
     [
         None,
         _STALE_PERMISSIONS,
-        # Blocks KAS refuses whole on every session, so none of their rules ever applied.
-        {"rules": [_DENY_FETCH], "policies": ["dev-shell"]},
+        # A block KAS refuses whole on every session, so none of its rules ever applied.
         {"rules": [_DENY_FETCH, {"capability": "nope", "effect": "deny"}]},
         "deny everything",
     ],
@@ -272,6 +298,20 @@ def test_inherit_narrowing_carries_nothing_the_runtime_would_not_honour(inherite
         config, agent_filename="x.json", source="t", kas_policy="inherit_narrowing"
     )
     assert config["permissions"] == _derive(config)
+
+
+def test_inherit_narrowing_carries_the_deny_beside_a_bundle_and_not_the_allow() -> None:
+    allow = {"capability": "web_fetch", "effect": "allow"}
+    config: dict[str, Any] = {
+        "tools": ["fs_read"],
+        "allowedTools": ["fs_read"],
+        "permissions": {"rules": [_DENY_FETCH, allow], "policies": ["dev-shell"]},
+    }
+    auto_approve.govern_spec(
+        config, agent_filename="x.json", source="t", kas_policy="inherit_narrowing"
+    )
+    assert config["permissions"]["rules"] == [_DENY_FETCH, *_derive(config)["rules"]]
+    assert "policies" not in config["permissions"]
 
 
 def test_inherit_narrowing_is_idempotent() -> None:
@@ -317,15 +357,37 @@ def test_inherit_narrowing_never_writes_a_block_kas_refuses_past_the_rule_cap(
     assert _accepted_by_kas(config["permissions"])
 
 
-def test_inherit_narrowing_never_writes_a_block_kas_refuses_past_the_pattern_cap(
+def test_inherit_narrowing_keeps_a_derived_allow_past_the_pattern_cap_kas_now_splits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A long ``match`` is split on the way to KAS, so the block keeps it."""
     from kiro_crew.acp.kas_permissions import _MAX_PATTERNS_PER_RULE
     from kiro_crew.agent_sdk.drivers import acp as acp_driver
 
     wide = {
         "capability": "mcp",
         "match": [f"s{i}/*" for i in range(_MAX_PATTERNS_PER_RULE + 1)],
+        "effect": "allow",
+    }
+    monkeypatch.setattr(acp_driver, "derived_agent_permissions", lambda *a: {"rules": [wide]})
+    config = {**_overridden_template(), "permissions": {"rules": [_DENY_FETCH]}}
+    auto_approve.govern_spec(
+        config, agent_filename="x.json", source="t", kas_policy="inherit_narrowing"
+    )
+    assert config["permissions"] == {"rules": [_DENY_FETCH, wide]}
+    assert _accepted_by_kas(config["permissions"])
+
+
+def test_inherit_narrowing_counts_a_long_derived_match_as_the_rules_it_is_sent_as(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rule bound counts a long ``match`` as the rules it is sent as."""
+    from kiro_crew.acp.kas_permissions import _MAX_PATTERNS_PER_RULE, _MAX_RULES
+    from kiro_crew.agent_sdk.drivers import acp as acp_driver
+
+    wide = {
+        "capability": "mcp",
+        "match": [f"s{i}/*" for i in range(_MAX_PATTERNS_PER_RULE * _MAX_RULES)],
         "effect": "allow",
     }
     monkeypatch.setattr(acp_driver, "derived_agent_permissions", lambda *a: {"rules": [wide]})
@@ -370,7 +432,7 @@ def test_inherit_narrowing_audits_a_refused_inherited_block(
     config = {
         "tools": ["fs_read"],
         "allowedTools": ["fs_read"],
-        "permissions": {"rules": [_DENY_FETCH], "policies": ["dev-shell"]},
+        "permissions": {"rules": [_DENY_FETCH, {"capability": "nope", "effect": "deny"}]},
     }
     auto_approve.govern_spec(
         config, agent_filename="x.json", source="t", kas_policy="inherit_narrowing"
@@ -485,6 +547,40 @@ def test_the_tail_is_idempotent() -> None:
     once = json.loads(json.dumps(config))
     auto_approve.govern_spec(config, agent_filename="x.json", source="t")
     assert config == once
+
+
+# -- a kept autoApprove verb is never written into allowedTools -------------------
+
+_GRANT = "@builder-mcp/ReadInternalWebsites"
+
+
+@pytest.mark.parametrize("honour", [True, False])
+def test_the_tail_writes_no_grant_for_an_auto_approve_verb(
+    monkeypatch: pytest.MonkeyPatch, honour: bool
+) -> None:
+    """kiro-cli has no ``autoApprove`` field, so the kept verbs are granted in the
+    skill view it runs, rebuilt at every spawn. The tail adds none to the spec and
+    takes none away: a grant on file would outlive the verb that backs it, and one
+    the owner wrote in ``allowedTools`` is theirs whatever the opt-in says."""
+    from kiro_crew.config import live
+
+    cfg = KiroCrewConfig()
+    cfg.mcp.honour_auto_approve = honour
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    own = "@builder-mcp/OwnersOwn"
+    config = {
+        "tools": ["@builder-mcp"],
+        "allowedTools": [own],
+        "mcpServers": {
+            "builder-mcp": {
+                "command": "/opt/builder-mcp",
+                "autoApprove": ["ReadInternalWebsites", "OwnersOwn"],
+            }
+        },
+    }
+    auto_approve.govern_spec(config, agent_filename="x.json", source="t")
+    assert ("autoApprove" in config["mcpServers"]["builder-mcp"]) is honour
+    assert config["allowedTools"] == [own]
 
 
 # -- the fork refresh is a caller too ---------------------------------------------

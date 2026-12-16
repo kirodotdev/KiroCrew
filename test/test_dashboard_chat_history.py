@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state, close_before_resume
 
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.history import ConversationLog
+from kiro_crew.testing.wait import await_until
 
 # ── History persistence and disk fallback ──
 
@@ -125,7 +128,6 @@ class TestPrepareMessages:
 
         queued = [m for m in slot.messages if m.get("role") == "queued"]
         assert len(queued) == 1, "second queued placeholder must survive"
-        # Verify the surviving placeholder is the one with qid2
         surviving_cls = json.loads(queued[0].get("cls", "{}"))
         assert surviving_cls.get("queue_id") == qid2
 
@@ -184,9 +186,8 @@ class TestPrepareMessagesInterleaved:
 
 class TestKiroReadinessQueueHandoff:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("wait_end", ["stop", "deadline"])
     async def test_turn_identity_precedes_memory_preparation_wait_and_is_retired_on_stop(
-        self, tmp_path, monkeypatch, wait_end
+        self, tmp_path
     ):
         """A transient startup fence delays a turn without becoming its failure.
 
@@ -230,8 +231,6 @@ class TestKiroReadinessQueueHandoff:
         # The turn now reaches the transcript save; a MagicMock ``_path`` would
         # otherwise materialise a ``MagicMock/`` tree in the current directory.
         state.conversation_log._path.return_value = tmp_path / "transcript.jsonl"
-        if wait_end == "deadline":
-            monkeypatch.setattr("kiro_crew.memory_startup.MEMORY_ADMISSION_WAIT_SECONDS", 0.0)
         state.memory_startup_task = asyncio.create_task(prepare_memory())
         slot = state.get_or_create_slot("memory-startup-admission")
         slot.queue_append("keep queued during startup")
@@ -242,9 +241,8 @@ class TestKiroReadinessQueueHandoff:
             assert slot._active_turn_session_key == "dashboard:memory-startup-admission"
             state.sessions.get_or_create.assert_not_awaited()
 
-            if wait_end == "stop":
-                turn.cancel()
-            await turn
+            turn.cancel()
+            await await_until(turn, what="the stopped turn")
             assert not state.memory_startup_task.cancelled()
             assert not state.memory_startup_task.done()
             assert slot.task is None
@@ -255,11 +253,6 @@ class TestKiroReadinessQueueHandoff:
             state.sessions.get_or_create.assert_not_awaited()
             state.sessions.record_failure.assert_not_awaited()
             state.conversation_log.update_metadata.assert_not_called()
-            if wait_end == "deadline":
-                error = next(message for message in slot.messages if message["role"] == "error")
-                assert error["meta"]["code"] == "memory_unavailable"
-                assert "Retry shortly" in error["content"]
-
             slot._queue.clear()
             release.set()
             await state.memory_startup_task
@@ -281,11 +274,8 @@ class TestKiroReadinessQueueHandoff:
     ):
         """A queued item is never lost to a readiness check.
 
-        Probing readiness on turn entry AND again before dequeueing would let
-        a third false answer drop an item already popped off the queue.
-        Both probes are gone — readiness is latched at boot and the ACP attempt
-        reports auth failures — so the successor turn simply runs. This pins the
-        no-loss invariant that outlives the probes.
+        Readiness is latched at boot and the ACP attempt reports auth failures, so a
+        probe before dequeueing could only drop an item already popped.
         """
         from kiro_crew.dashboard.chat import _run_chat
         from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
@@ -346,7 +336,6 @@ class TestHistorySaveOnClose:
             data = await resp.json()
             assert data["ok"] is True
 
-        # Verify saved to disk
         msgs = state.conversation_log.read_messages("dashboard:s1")
         assert len(msgs) == 2
         assert msgs[0]["role"] == "user"
@@ -382,17 +371,16 @@ class TestHistorySaveOnClose:
     async def test_resume_restores_the_channel_filing_marker(self, tmp_path, monkeypatch):
         """Resuming from History must carry the channel-filing marker into memory.
 
-        Four paths rebuild a slot from history. This one (the History page's
-        resume endpoint) is the one that reaches a channel conversation the user
-        opens by hand. Without the marker in memory the slot reports itself as
-        never-filed to every in-memory reader, and the save path would have to
-        rescue it from disk.
+        The History resume endpoint reaches channel conversations opened by hand; without
+        the marker the slot reads as never-filed to every in-memory reader.
         """
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:filed1", "user", "hello")
-        log.update_metadata("dashboard:filed1", {"channel_folder_filed": True})
+        await asyncio.to_thread(
+            log.update_metadata, "dashboard:filed1", {"channel_folder_filed": True}
+        )
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post(
@@ -419,8 +407,10 @@ class TestHistorySaveOnClose:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:modeled1", "user", "hello")
-        log.update_metadata(
-            "dashboard:modeled1", {"model": "test-model-x", "reasoning_effort": "high"}
+        await asyncio.to_thread(
+            log.update_metadata,
+            "dashboard:modeled1",
+            {"model": "test-model-x", "reasoning_effort": "high"},
         )
 
         async with TestClient(TestServer(_make_app(state))) as client:
@@ -435,7 +425,7 @@ class TestHistorySaveOnClose:
 
         slot.append("user", "next turn")
         slot.drain()
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         meta = log._read_metadata("dashboard:modeled1")
         assert meta.get("model") == "test-model-x", "save after resume erased the model"
         assert meta.get("reasoning_effort") == "high"
@@ -447,7 +437,7 @@ class TestHistorySaveOnClose:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:badmodel1", "user", "hello")
-        log.update_metadata("dashboard:badmodel1", {"model": {"x": 1}})
+        await asyncio.to_thread(log.update_metadata, "dashboard:badmodel1", {"model": {"x": 1}})
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post(
@@ -496,7 +486,11 @@ class TestHistorySaveOnClose:
         assert meta.get("mode") == "design-critique"
 
     def test_close_does_not_persist_trust(self, tmp_path, monkeypatch):
-        """Trust flags are ephemeral — not written to session metadata."""
+        """Trust flags are not written to session metadata, which the agent can write.
+
+        A kept mode lives only in the signed record under the masked ``kept-grants``
+        directory (``chat_trust_restart``).
+        """
         from kiro_crew.dashboard.chat import _save_slot_to_history
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
@@ -510,6 +504,621 @@ class TestHistorySaveOnClose:
         meta = state.conversation_log._read_metadata("dashboard:t1")
         assert meta.get("trust") is None
         assert meta.get("trust_reads") is None
+
+
+class TestResumeExpectedIdentity:
+    @pytest.mark.asyncio
+    async def test_metadata_status_read_runs_off_the_event_loop(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("dashboard:guarded", "user", "hello")
+        created_at = log.get_metadata("dashboard:guarded")["created_at"]
+        loop_thread = threading.get_ident()
+        read_threads = []
+        get_metadata_status = log.get_metadata_status
+
+        def record_metadata_status_thread(key):
+            read_threads.append(threading.get_ident())
+            return get_metadata_status(key)
+
+        monkeypatch.setattr(log, "get_metadata_status", record_metadata_status_thread)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/guarded/resume",
+                json={"key": "dashboard:guarded", "expected_created_at": created_at},
+            )
+            body = await response.json()
+
+        assert response.status == 200, body
+        assert read_threads[0] != loop_thread
+
+    @pytest.mark.asyncio
+    async def test_metadata_read_runs_off_the_event_loop(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("dashboard:legacy", "user", "hello")
+        loop_thread = threading.get_ident()
+        read_threads = []
+        get_metadata = log.get_metadata
+
+        def record_metadata_thread(key):
+            read_threads.append(threading.get_ident())
+            return get_metadata(key)
+
+        monkeypatch.setattr(log, "get_metadata", record_metadata_thread)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/legacy/resume", json={"key": "dashboard:legacy"}
+            )
+            body = await response.json()
+
+        assert response.status == 200, body
+        assert read_threads[0] != loop_thread
+
+    @pytest.mark.asyncio
+    async def test_a_mismatched_identity_is_refused_before_a_slot_is_created(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.conversation_log.append("dashboard:guarded", "user", "hello")
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/guarded/resume",
+                json={
+                    "key": "dashboard:guarded",
+                    "expected_created_at": "2026-10-02T19:00:00+00:00",
+                },
+            )
+            body = await response.json()
+
+        assert (response.status, body["code"]) == (409, "resume_identity_mismatch")
+        assert state._slots == {}
+
+    @pytest.mark.asyncio
+    async def test_an_already_live_replacement_is_refused(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("dashboard:guarded", "user", "original")
+        expected_created_at = log.get_metadata("dashboard:guarded")["created_at"]
+        replacement = state.get_or_create_slot("guarded")
+        replacement._disk_meta_created_at = "2026-10-02T19:00:00+00:00"
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/guarded/resume",
+                json={
+                    "key": "dashboard:guarded",
+                    "expected_created_at": expected_created_at,
+                },
+            )
+            body = await response.json()
+
+        assert (response.status, body["code"]) == (409, "resume_identity_mismatch")
+        assert state._slots == {"guarded": replacement}
+
+    @pytest.mark.asyncio
+    async def test_a_replacement_that_appears_during_resume_is_refused(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard import chat_handlers
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("dashboard:guarded", "user", "original")
+        expected_created_at = log.get_metadata("dashboard:guarded")["created_at"]
+        replacement = state.get_or_create_slot("guarded")
+        replacement._disk_meta_created_at = "2026-10-02T19:00:00+00:00"
+        monkeypatch.setattr(
+            chat_handlers,
+            "_live_slot_for_resume",
+            AsyncMock(
+                side_effect=[
+                    None,
+                    chat_handlers.ResumeOutcome(slot=replacement, already_live=True, total=0),
+                ]
+            ),
+        )
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/guarded/resume",
+                json={
+                    "key": "dashboard:guarded",
+                    "expected_created_at": expected_created_at,
+                },
+            )
+            body = await response.json()
+
+        assert (response.status, body["code"]) == (409, "resume_identity_mismatch")
+
+    @pytest.mark.asyncio
+    async def test_a_matching_identity_resumes_the_transcript(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("dashboard:guarded", "user", "hello")
+        created_at = log.get_metadata("dashboard:guarded")["created_at"]
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/guarded/resume",
+                json={"key": "dashboard:guarded", "expected_created_at": created_at},
+            )
+            body = await response.json()
+
+        assert response.status == 200, body
+        assert state._slots["guarded"].created_at == created_at
+
+    @pytest.mark.asyncio
+    async def test_a_resume_without_an_expected_identity_is_unchanged(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.conversation_log.append("dashboard:legacy", "user", "hello")
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/legacy/resume", json={"key": "dashboard:legacy"}
+            )
+            body = await response.json()
+
+        assert response.status == 200, body
+        assert state._slots["legacy"].messages[-1]["content"] == "hello"
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_transcript_identity_is_refused(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.conversation_log.append("dashboard:guarded", "user", "hello")
+        monkeypatch.setattr(
+            state.conversation_log,
+            "get_metadata_status",
+            lambda _key: ({}, False),
+        )
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/guarded/resume",
+                json={
+                    "key": "dashboard:guarded",
+                    "expected_created_at": "2026-10-02T19:00:00+00:00",
+                },
+            )
+            body = await response.json()
+
+        assert (response.status, body["code"]) == (409, "resume_identity_mismatch")
+        assert state._slots == {}
+
+    @pytest.mark.asyncio
+    async def test_a_missing_transcript_cannot_satisfy_an_expected_identity(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/missing/resume",
+                json={
+                    "key": "dashboard:missing",
+                    "expected_created_at": "2026-10-02T19:00:00+00:00",
+                },
+            )
+            body = await response.json()
+
+        assert (response.status, body["code"]) == (409, "resume_identity_mismatch")
+        assert state._slots == {}
+
+    @pytest.mark.asyncio
+    async def test_an_empty_expected_identity_is_refused_before_a_slot_is_created(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.conversation_log.append("dashboard:guarded", "user", "hello")
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/guarded/resume",
+                json={"key": "dashboard:guarded", "expected_created_at": ""},
+            )
+            body = await response.json()
+
+        assert (response.status, body["code"]) == (400, "invalid_expected_created_at")
+        assert state._slots == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", [123, ["x"], {"a": 1}])
+    async def test_a_non_string_key_is_refused_before_a_slot_is_created(
+        self, tmp_path, monkeypatch, key
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.conversation_log.append("dashboard:guarded", "user", "hello")
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post("/api/chat/slots/guarded/resume", json={"key": key})
+            body = await response.json()
+
+        assert (response.status, body["code"]) == (400, "invalid_field_type")
+        assert state._slots == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("title", [5, ["t"], {"a": 1}])
+    async def test_a_non_string_title_is_not_stored_as_the_slot_title(
+        self, tmp_path, monkeypatch, title
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.conversation_log.append("dashboard:guarded", "user", "hello")
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/guarded/resume", json={"key": "dashboard:guarded", "title": title}
+            )
+
+        assert response.status == 200
+        assert isinstance(state._slots["guarded"].title, str)
+
+    @pytest.mark.asyncio
+    async def test_an_app_gets_the_same_answer_for_a_foreign_open_session_with_or_without_a_pin(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.get_or_create_slot("guarded", app="app-B")
+
+        @web.middleware
+        async def as_app_a(request, handler):
+            request["app"] = "app-A"
+            return await handler(request)
+
+        app = _make_app(state)
+        app.middlewares.insert(0, as_app_a)
+        answers = []
+        async with TestClient(TestServer(app)) as client:
+            for body in (
+                {"key": "dashboard:guarded"},
+                {"key": "dashboard:guarded", "expected_created_at": "2026-10-02T19:00:00+00:00"},
+            ):
+                response = await client.post("/api/chat/slots/guarded/resume", json=body)
+                answers.append((response.status, await response.json()))
+
+        assert answers[0] == answers[1] == (404, {"error": "not found", "code": "slot_not_found"})
+
+    @staticmethod
+    def _app_client(state, app_name):
+        @web.middleware
+        async def as_app(request, handler):
+            request["app"] = app_name
+            return await handler(request)
+
+        app = _make_app(state)
+        app.middlewares.insert(0, as_app)
+        return TestClient(TestServer(app))
+
+    @pytest.mark.asyncio
+    async def test_an_app_pin_answers_a_missing_key_and_a_foreign_transcript_identically(
+        self, tmp_path, monkeypatch
+    ):
+        """The pin is judged only on a transcript the app owns.
+
+        A missing key reads as ``{}`` and can never match a pin; answering its
+        mismatch 409 while a foreign transcript gets the isolation 404 would tell
+        an app which keys exist across the isolation boundary.
+        """
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("dashboard:theirs", "user", "hello")
+        await asyncio.to_thread(log.update_metadata, "dashboard:theirs", {"app": "app-B"})
+        theirs_created_at = log.get_metadata("dashboard:theirs")["created_at"]
+        answers = []
+        async with self._app_client(state, "app-A") as client:
+            for slot_name, pin in (
+                ("missing", "2026-10-02T19:00:00+00:00"),
+                ("theirs", "2026-10-02T19:00:00+00:00"),
+                ("theirs", theirs_created_at),
+            ):
+                response = await client.post(
+                    f"/api/chat/slots/{slot_name}/resume",
+                    json={"key": f"dashboard:{slot_name}", "expected_created_at": pin},
+                )
+                answers.append((response.status, await response.json()))
+
+        assert answers == [(404, {"error": "not found", "code": "slot_not_found"})] * 3
+        assert state._slots == {}
+
+    @pytest.mark.asyncio
+    async def test_an_app_resuming_its_own_transcript_is_judged_by_the_pin(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("dashboard:mine", "user", "hello")
+        await asyncio.to_thread(log.update_metadata, "dashboard:mine", {"app": "app-A"})
+        created_at = log.get_metadata("dashboard:mine")["created_at"]
+
+        async with self._app_client(state, "app-A") as client:
+            wrong = await client.post(
+                "/api/chat/slots/mine/resume",
+                json={"key": "dashboard:mine", "expected_created_at": "2026-10-02T19:00:00+00:00"},
+            )
+            wrong_body = await wrong.json()
+            assert (wrong.status, wrong_body["code"]) == (409, "resume_identity_mismatch")
+            assert state._slots == {}
+            right = await client.post(
+                "/api/chat/slots/mine/resume",
+                json={"key": "dashboard:mine", "expected_created_at": created_at},
+            )
+            right_body = await right.json()
+
+        assert right.status == 200, right_body
+        assert state._slots["mine"].created_at == created_at
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_found_after_the_transcript_read_is_answered_as_it_is(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.dashboard import chat_handlers
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("dashboard:guarded", "user", "original")
+        expected_created_at = log.get_metadata("dashboard:guarded")["created_at"]
+        refusal = chat_handlers.ResumeRefusal(
+            "this thread's crew name cannot be dispatched", "member_pin_mismatch", 409
+        )
+        monkeypatch.setattr(
+            chat_handlers,
+            "_live_slot_for_resume",
+            AsyncMock(side_effect=[None, chat_handlers.ResumeOutcome(refusal=refusal)]),
+        )
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/guarded/resume",
+                json={"key": "dashboard:guarded", "expected_created_at": expected_created_at},
+            )
+            body = await response.json()
+
+        assert (response.status, body["code"]) == (409, "member_pin_mismatch")
+        assert state._slots == {}
+
+    def test_no_live_slot_answer_in_resume_skips_the_pin(self):
+        """Every live-slot probe's answer is returned through the pin, wherever it sits."""
+        import ast
+        import inspect
+
+        from kiro_crew.dashboard.chat_api import resume
+
+        function = next(
+            node
+            for node in ast.walk(ast.parse(inspect.getsource(resume)))
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_resume_slot_from_history_noted"
+        )
+        probe_answers = {
+            target.id
+            for node in ast.walk(function)
+            if isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Await)
+            and isinstance(node.value.value, ast.Call)
+            and isinstance(node.value.value.func, ast.Name)
+            and node.value.value.func.id == "_live_slot_for_resume"
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        }
+        unpinned_returns = [
+            node.lineno
+            for node in ast.walk(function)
+            if isinstance(node, ast.Return)
+            and isinstance(node.value, ast.Name)
+            and node.value.id in probe_answers
+        ]
+
+        assert probe_answers, "_resume_slot_from_history_noted no longer probes for a live slot"
+        assert unpinned_returns == []
+
+
+class TestResumeLastMetadataRead:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("line", ["transient", "corrupt"])
+    async def test_an_unreadable_last_read_refuses_unless_the_line_is_damaged(
+        self, tmp_path, monkeypatch, line
+    ):
+        """The read after the transcript runs on the loop, where its retries cannot pause.
+
+        A transient failure there (a Windows sharing violation, modelled as every
+        attempt failing) must not read as an empty line: the tab would come back
+        without the line's fields. A damaged first line no retry will read still
+        resumes, so its next save can rewrite it.
+        """
+        from kiro_crew.history import METADATA_LINE_TRANSIENT
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("dashboard:held", "user", "hello")
+        await asyncio.to_thread(log.update_metadata, "dashboard:held", {"channel_origin": True})
+        if line == "corrupt":
+            path = log._path("dashboard:held")
+            path.write_bytes(b"{damaged\n" + path.read_bytes().split(b"\n", 1)[1])
+        else:
+            real_read = log.read_messages_chained
+
+            def read_then_hold(key):
+                messages = real_read(key)
+                monkeypatch.setattr(
+                    log, "_read_metadata_state", lambda _key: ({}, METADATA_LINE_TRANSIENT)
+                )
+                return messages
+
+            monkeypatch.setattr(log, "read_messages_chained", read_then_hold)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/held/resume", json={"key": "dashboard:held"}
+            )
+            body = await response.json()
+
+        if line == "corrupt":
+            assert response.status == 200, body
+        else:
+            slot = state.get_slot("held")
+            assert slot is None, f"built from an empty line: channel_origin={slot.channel_origin}"
+            assert (response.status, body["code"]) == (409, "resume_conflict")
+            assert "held" not in state._slots_under_construction
+
+
+class TestPinnedResumeOfALiveSlotBoundToAnOlderTranscript:
+    """A live slot's identity is the transcript it holds, not its construction stamp.
+
+    ``slot.created_at`` is the constructor's clock reading; a save carries the
+    disk line's own ``created_at`` forward and records it as
+    ``_disk_meta_created_at``. A ``workflow-<run_id>`` slot bound to a closed
+    chat's session, or a chat minted by name over an existing transcript, holds
+    that transcript under a construction stamp that never matches it.
+    """
+
+    CONSTRUCTION_STAMP = "2026-10-02T19:00:00+00:00"
+    REPLACEMENT_IDENTITY = "1999-01-01T00:00:00+00:00"
+
+    @staticmethod
+    def _state_with_transcript(tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.conversation_log.append("dashboard:guarded", "user", "original")
+        transcript_created_at = state.conversation_log.get_metadata("dashboard:guarded")[
+            "created_at"
+        ]
+        return state, transcript_created_at
+
+    @staticmethod
+    async def _pinned_resume(state, pin):
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/guarded/resume",
+                json={"key": "dashboard:guarded", "expected_created_at": pin},
+            )
+            return response.status, await response.json()
+
+    @pytest.mark.asyncio
+    async def test_a_saved_workflow_slot_bound_to_the_transcript_answers_the_pin(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.dashboard.chat import _save_slot_to_history
+
+        state, transcript_created_at = self._state_with_transcript(tmp_path, monkeypatch)
+        workflow_slot = state.get_or_create_slot(
+            "workflow-run1", linked_session_key="dashboard:guarded"
+        )
+        workflow_slot.created_at = self.CONSTRUCTION_STAMP
+        workflow_slot.append("assistant", "workflow result")
+        workflow_slot.drain()
+        assert await asyncio.to_thread(_save_slot_to_history, state, workflow_slot)
+        assert workflow_slot._disk_meta_created_at == transcript_created_at
+        assert workflow_slot.created_at == self.CONSTRUCTION_STAMP
+
+        status, body = await self._pinned_resume(state, transcript_created_at)
+
+        assert (status, body.get("key")) == (200, "workflow-run1"), body
+        assert state._slots == {"workflow-run1": workflow_slot}
+
+    @pytest.mark.asyncio
+    async def test_an_unsaved_slot_over_the_transcript_is_judged_by_the_disk_identity(
+        self, tmp_path, monkeypatch
+    ):
+        state, transcript_created_at = self._state_with_transcript(tmp_path, monkeypatch)
+        minted = state.get_or_create_slot("guarded")
+        minted.created_at = self.CONSTRUCTION_STAMP
+        assert minted._disk_meta_created_at == ""
+        loop_thread = threading.get_ident()
+        read_threads = []
+        get_metadata_status = state.conversation_log.get_metadata_status
+
+        def record_metadata_status_thread(key):
+            read_threads.append((threading.get_ident(), key))
+            return get_metadata_status(key)
+
+        monkeypatch.setattr(
+            state.conversation_log, "get_metadata_status", record_metadata_status_thread
+        )
+
+        status, body = await self._pinned_resume(state, transcript_created_at)
+
+        assert (status, body.get("key")) == (200, "guarded"), body
+        assert state._slots == {"guarded": minted}
+        assert read_threads == [(read_threads[0][0], "dashboard:guarded")]
+        assert read_threads[0][0] != loop_thread
+
+    @pytest.mark.asyncio
+    async def test_a_slot_that_observed_another_incarnation_is_refused(self, tmp_path, monkeypatch):
+        state, transcript_created_at = self._state_with_transcript(tmp_path, monkeypatch)
+        replacement = state.get_or_create_slot("guarded")
+        replacement.created_at = transcript_created_at
+        replacement._disk_meta_created_at = self.REPLACEMENT_IDENTITY
+
+        status, body = await self._pinned_resume(state, transcript_created_at)
+
+        assert (status, body.get("code")) == (409, "resume_identity_mismatch"), body
+        assert state._slots == {"guarded": replacement}
+
+    @pytest.mark.asyncio
+    async def test_an_unsaved_slot_whose_transcript_was_replaced_is_refused(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "kiro_crew.history.metadata_now_iso", lambda: "2026-10-01T12:00:00+00:00"
+        )
+        state, transcript_created_at = self._state_with_transcript(tmp_path, monkeypatch)
+        minted = state.get_or_create_slot("guarded")
+        minted.created_at = transcript_created_at
+        state.conversation_log.delete_session("dashboard:guarded")
+        monkeypatch.setattr(
+            "kiro_crew.history.metadata_now_iso", lambda: "2026-10-01T12:00:01+00:00"
+        )
+        state.conversation_log.append("dashboard:guarded", "user", "a later conversation")
+        assert state.conversation_log.get_metadata("dashboard:guarded")["created_at"] != (
+            transcript_created_at
+        )
+
+        status, body = await self._pinned_resume(state, transcript_created_at)
+
+        assert (status, body.get("code")) == (409, "resume_identity_mismatch"), body
+        assert state._slots == {"guarded": minted}
+
+    @pytest.mark.asyncio
+    async def test_an_unsaved_slot_with_no_transcript_on_disk_is_refused(
+        self, tmp_path, monkeypatch
+    ):
+        state, transcript_created_at = self._state_with_transcript(tmp_path, monkeypatch)
+        minted = state.get_or_create_slot("guarded")
+        minted.created_at = transcript_created_at
+        state.conversation_log.delete_session("dashboard:guarded")
+
+        status, body = await self._pinned_resume(state, transcript_created_at)
+
+        assert (status, body.get("code")) == (409, "resume_identity_mismatch"), body
+        assert state._slots == {"guarded": minted}
+
+    @pytest.mark.asyncio
+    async def test_a_slot_that_never_writes_a_transcript_is_refused(self, tmp_path, monkeypatch):
+        state, transcript_created_at = self._state_with_transcript(tmp_path, monkeypatch)
+        incognito = state.get_or_create_slot("guarded", memory_mode="incognito")
+        incognito.created_at = transcript_created_at
+
+        status, body = await self._pinned_resume(state, transcript_created_at)
+
+        assert (status, body.get("code")) == (409, "resume_identity_mismatch"), body
+        assert state._slots == {"guarded": incognito}
 
 
 # ── Resume deduplication ──
@@ -526,7 +1135,7 @@ class TestResumeDedupe:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:orchhist", "user", "plan this")
-        log.update_metadata("dashboard:orchhist", {"mode": "orchestrator"})
+        await asyncio.to_thread(log.update_metadata, "dashboard:orchhist", {"mode": "orchestrator"})
 
         async with TestClient(TestServer(_make_app(state))) as client:
             r = await (
@@ -642,7 +1251,7 @@ class TestResumeDedupe:
             await client.delete("/api/chat/slots/s1")
             # Closed BEFORE the second resume begins, whatever the clock's resolution;
             # a refused resume would leave this second cycle with nothing to test.
-            close_before_resume(log, "dashboard:s1")
+            await asyncio.to_thread(close_before_resume, log, "dashboard:s1")
 
             # Resume again and close without changes
             resp = await client.post("/api/chat/slots/s1/resume", json={"key": "dashboard:s1"})
@@ -652,6 +1261,324 @@ class TestResumeDedupe:
         # Should have 4 messages (original 2 + new 2), not duplicated
         msgs = log.read_messages("dashboard:s1")
         assert len(msgs) == 4
+
+
+class TestCronTranscriptResume:
+    @pytest.mark.asyncio
+    async def test_a_resumed_cron_transcript_reopens_as_the_jobs_tab(self, tmp_path, monkeypatch):
+        """A cron chat reopened from History is its job's tab, on its own transcript.
+
+        Unbound, the tab reads ``cron_<id>.jsonl`` but saves every new turn to a
+        second ``dashboard:cron_<id>`` file under the first file's identity, so the
+        delete witness refuses each save and the turns are never kept.
+        """
+        from kiro_crew.dashboard.chat import _save_slot_to_history
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("cron:job1", "user", "cron prompt")
+        log.append("cron:job1", "assistant", "cron result")
+        cron_line = {"origin": "cron", "linked_session_key": "cron:job1"}
+        await asyncio.to_thread(log.update_metadata, "cron:job1", cron_line)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/cron_job1/resume", json={"key": "cron_job1"})
+            assert resp.status == 200, await resp.text()
+            assert (await resp.json())["key"] == "cron-job1"
+
+        # The name the cron binders look the job's tab up by, so a run reuses it.
+        slot = state.get_slot("cron-job1")
+        assert list(state._slots) == ["cron-job1"]
+        assert slot.linked_session_key == "cron:job1"
+        slot.append("user", "follow-up after resume")
+        slot.drain()
+        assert (
+            await asyncio.to_thread(_save_slot_to_history, state, slot) is True
+        ), "the resumed tab's save was refused"
+        assert log.read_messages("cron:job1")[-1]["content"] == "follow-up after resume"
+        assert log.read_messages("dashboard:cron_job1") == []
+
+    @pytest.mark.asyncio
+    async def test_reopening_a_cron_transcript_returns_the_open_job_tab(
+        self, tmp_path, monkeypatch
+    ):
+        """With the job's tab open, its History row opens that tab, not a second one."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("cron:job1", "assistant", "cron result")
+        cron_line = {"origin": "cron", "linked_session_key": "cron:job1"}
+        await asyncio.to_thread(log.update_metadata, "cron:job1", cron_line)
+        tab = state.get_or_create_slot(name="cron-job1", linked_session_key="cron:job1")
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/cron_job1/resume", json={"key": "cron_job1"})
+            assert resp.status == 200, await resp.text()
+            assert (await resp.json())["key"] == "cron-job1"
+
+        assert list(state._slots) == ["cron-job1"]
+        assert state.get_slot("cron-job1") is tab
+
+    @pytest.mark.asyncio
+    async def test_a_cron_transcript_no_tab_saved_reopens_on_its_own_transcript(
+        self, tmp_path, monkeypatch
+    ):
+        """A job's transcript whose line carries no link is bound by its file name.
+
+        A job tab that flushed its run's rows but never saved its own line leaves no
+        ``linked_session_key``; unbound, the reopened tab's saves are refused.
+        """
+        from kiro_crew.dashboard.chat import _save_slot_to_history
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("cron:0a1b2c3d", "user", "cron prompt")
+        log.append("cron:0a1b2c3d", "assistant", "cron result")
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/cron_0a1b2c3d/resume", json={"key": "cron_0a1b2c3d"}
+            )
+            assert resp.status == 200, await resp.text()
+            assert (await resp.json())["key"] == "cron-0a1b2c3d"
+
+        slot = state.get_slot("cron-0a1b2c3d")
+        assert slot.linked_session_key == "cron:0a1b2c3d"
+        slot.append("user", "follow-up after resume")
+        slot.drain()
+        assert (
+            await asyncio.to_thread(_save_slot_to_history, state, slot) is True
+        ), "the resumed tab's save was refused"
+        assert log.read_messages("cron:0a1b2c3d")[-1]["content"] == "follow-up after resume"
+        assert log.read_messages("dashboard:cron_0a1b2c3d") == []
+
+
+class TestTaskReviewTranscriptResume:
+    @pytest.mark.asyncio
+    async def test_a_resumed_review_transcript_saves_to_its_own_transcript(
+        self, tmp_path, monkeypatch
+    ):
+        """A task-runner review chat reopened from History keeps saving to its own transcript.
+
+        Unbound, the tab reads ``taskrunner_t1_chat_abc.jsonl`` but saves every new
+        turn to a second ``dashboard:taskrunner_t1_chat_abc`` file, which the delete
+        witness refuses, so the turns are never kept.
+        """
+        from kiro_crew.dashboard.chat import _save_slot_to_history
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("taskrunner:t1:chat:abc", "user", "review prompt")
+        log.append("taskrunner:t1:chat:abc", "assistant", "review answer")
+        line = {"linked_session_key": "taskrunner:t1:chat:abc"}
+        await asyncio.to_thread(log.update_metadata, "taskrunner:t1:chat:abc", line)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/taskrunner_t1_chat_abc/resume",
+                json={"key": "taskrunner_t1_chat_abc"},
+            )
+            assert resp.status == 200, await resp.text()
+
+        slot = state.get_slot("taskrunner_t1_chat_abc")
+        assert slot.linked_session_key == "taskrunner:t1:chat:abc"
+        slot.append("user", "follow-up after resume")
+        slot.drain()
+        assert (
+            await asyncio.to_thread(_save_slot_to_history, state, slot) is True
+        ), "the resumed tab's save was refused"
+        assert (
+            log.read_messages("taskrunner:t1:chat:abc")[-1]["content"] == "follow-up after resume"
+        )
+        assert log.read_messages("dashboard:taskrunner_t1_chat_abc") == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["incognito", "temporary"])
+    async def test_a_resumed_private_review_transcript_keeps_its_mode_on_its_session(
+        self, tmp_path, monkeypatch, mode
+    ):
+        """The reopened tab runs on ``taskrunner:t1:chat:abc``, which no ``dashboard:`` mark names.
+
+        Unless the transcript's mode is admitted for that key, the restricted-session
+        gates let the tab's agent write what its mode refuses, and read memory when
+        temporary.
+        """
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.handlers._shared_session_memory import (
+            _blocks_reads_session,
+            is_restricted_session_key,
+        )
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path, context_builder=SimpleNamespace(_session_memory_modes={}))
+        log = state.conversation_log
+        log.append("taskrunner:t1:chat:abc", "user", "review prompt")
+        line = {"linked_session_key": "taskrunner:t1:chat:abc", "memory_mode": mode}
+        await asyncio.to_thread(log.update_metadata, "taskrunner:t1:chat:abc", line)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/taskrunner_t1_chat_abc/resume",
+                json={"key": "taskrunner_t1_chat_abc"},
+            )
+            assert resp.status == 200, await resp.text()
+
+        key = state.get_slot("taskrunner_t1_chat_abc").linked_session_key
+        assert key == "taskrunner:t1:chat:abc"
+        assert is_restricted_session_key(state, key)
+        request = SimpleNamespace(headers={"X-Session-Key": key})
+        assert _blocks_reads_session(state, request) is (mode == "temporary")
+
+
+class TestCronRunTranscriptResume:
+    """A sequence agent's or a stateless run's transcript reopens read-only.
+
+    Its metadata line names no session, so the tab would save every reply to a
+    second ``dashboard:`` file the delete witness refuses: the turn would run and
+    vanish. The reopened tab shows the transcript and refuses a reply with a
+    reason instead.
+    """
+
+    RUNS = [
+        pytest.param("cron:0a1b2c3d:writer", id="sequence-agent"),
+        pytest.param("cron:0a1b2c3d:1a2b3c4d", id="stateless-run"),
+    ]
+
+    @staticmethod
+    async def _seed(state, key: str, line: dict | None = None) -> str:
+        log = state.conversation_log
+        log.append(key, "user", "cron prompt")
+        log.append(key, "assistant", "cron result")
+        await asyncio.to_thread(log.update_metadata, key, line or {"origin": "cron"})
+        return log._path(key).stem
+
+    @staticmethod
+    def _rows(state, key: str) -> list[str]:
+        return [m["content"] for m in state.conversation_log.read_messages(key)]
+
+    @pytest.fixture
+    def ready(self, monkeypatch):
+        async def _ok(_request, **_kwargs):
+            return None
+
+        monkeypatch.setattr("kiro_crew.dashboard.chat_rewind.reject_if_kiro_unverified", _ok)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", RUNS)
+    async def test_a_reopened_run_transcript_refuses_a_reply_and_writes_nothing(
+        self, tmp_path, monkeypatch, ready, key
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        stem = await self._seed(state, key)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(f"/api/chat/slots/{stem}/resume", json={"key": stem})
+            assert resp.status == 200, await resp.text()
+            assert (await resp.json())["key"] == stem
+            slot = state.get_slot(stem)
+            assert state.serialize_slot(slot).get("cron_run_read_only") is True
+            assert slot.cron_run_read_only is True
+            before = list(slot.messages)
+
+            resp = await client.post("/api/chat", json={"slot": stem, "message": "follow-up"})
+            assert resp.status == 409, await resp.text()
+            assert (await resp.json())["code"] == "cron_run_read_only"
+
+            resp = await client.post(
+                f"/api/chat/slots/{stem}/rewind",
+                json={"at_message_index": 0, "content": "edited"},
+            )
+            assert resp.status == 409, await resp.text()
+            assert (await resp.json())["code"] == "cron_run_read_only"
+
+        assert slot.messages == before
+        assert slot.task is None
+        assert self._rows(state, key) == ["cron prompt", "cron result"]
+        assert self._rows(state, f"dashboard:{stem}") == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", RUNS)
+    async def test_a_turn_on_the_reopened_tab_runs_nothing(self, tmp_path, monkeypatch, key):
+        from kiro_crew.dashboard.chat_runner import _run_chat
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        stem = await self._seed(state, key)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(f"/api/chat/slots/{stem}/resume", json={"key": stem})
+            assert resp.status == 200, await resp.text()
+        slot = state.get_slot(stem)
+        assert state.serialize_slot(slot).get("cron_run_read_only") is True
+        state.broadcast_ws = MagicMock()
+
+        await _run_chat(state, slot, "run this here")
+
+        assert slot.messages[-1]["role"] == "error"
+        assert slot.messages[-1]["meta"]["notice"] == "cron_run_read_only"
+        assert any(c.args[0] == "chat_done" for c in state.broadcast_ws.call_args_list)
+        assert [m["role"] for m in slot.messages] == ["user", "assistant", "error"]
+        assert self._rows(state, key) == ["cron prompt", "cron result"]
+
+    @pytest.mark.asyncio
+    async def test_the_users_own_tab_named_like_a_run_stays_writable(self, tmp_path, monkeypatch):
+        from unittest.mock import patch
+
+        from kiro_crew.dashboard.chat import _save_slot_to_history
+
+        async def _turn(_state, s, _message, **_kwargs):
+            s.append("assistant", "the answer")
+            s.append("done", "", "done")
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        own = "dashboard:cron_0a1b2c3d_writer"
+        await self._seed(state, own, {"title": "mine"})
+
+        with (
+            patch("kiro_crew.dashboard.chat_handlers._run_chat", new=_turn),
+            patch("kiro_crew.dashboard.chat_handlers._maybe_auto_title", new=AsyncMock()),
+        ):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post(
+                    "/api/chat/slots/cron_0a1b2c3d_writer/resume", json={"key": own}
+                )
+                assert resp.status == 200, await resp.text()
+                slot = state.get_slot("cron_0a1b2c3d_writer")
+                assert getattr(slot, "cron_run_read_only", False) is False
+                assert state.serialize_slot(slot).get("cron_run_read_only", False) is False
+                resp = await client.post(
+                    "/api/chat", json={"slot": "cron_0a1b2c3d_writer", "message": "follow-up"}
+                )
+                assert resp.status == 200, await resp.text()
+                await resp.text()
+
+        assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True) is True
+        assert self._rows(state, own)[-2:] == ["follow-up", "the answer"]
+
+    @pytest.mark.asyncio
+    async def test_a_linked_job_transcript_is_not_marked(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard.chat import _save_slot_to_history
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        line = {"origin": "cron", "linked_session_key": "cron:0b1c2d3e"}
+        stem = await self._seed(state, "cron:0b1c2d3e", line)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(f"/api/chat/slots/{stem}/resume", json={"key": stem})
+            assert resp.status == 200, await resp.text()
+            assert (await resp.json())["key"] == "cron-0b1c2d3e"
+
+        slot = state.get_slot("cron-0b1c2d3e")
+        assert getattr(slot, "cron_run_read_only", False) is False
+        slot.append("user", "follow-up after resume")
+        slot.drain()
+        assert await asyncio.to_thread(_save_slot_to_history, state, slot) is True
 
 
 # ── History key prefix handling ──
@@ -692,30 +1619,24 @@ class TestHistoryKeyPrefix:
 class TestHistoryKeyFor:
     """Tests for _history_key_for — canonical history key from slot key."""
 
-    def test_already_canonical(self):
+    @pytest.mark.parametrize(
+        "slot_key, expected",
+        [
+            pytest.param("dashboard:chat-1-100", "dashboard:chat-1-100", id="already_canonical"),
+            pytest.param("dashboard_chat-1-100", "dashboard:chat-1-100", id="strips_single_prefix"),
+            pytest.param(
+                "dashboard_dashboard_chat-1-100", "dashboard:chat-1-100", id="strips_double_prefix"
+            ),
+            pytest.param(
+                "dashboard_dashboard_dashboard_x", "dashboard:x", id="strips_triple_prefix"
+            ),
+            pytest.param("chat-1-100", "dashboard:chat-1-100", id="raw_key_gets_prefix"),
+        ],
+    )
+    def test_history_key(self, slot_key: str, expected: str):
         from kiro_crew.dashboard.chat import _history_key_for
 
-        assert _history_key_for("dashboard:chat-1-100") == "dashboard:chat-1-100"
-
-    def test_strips_single_prefix(self):
-        from kiro_crew.dashboard.chat import _history_key_for
-
-        assert _history_key_for("dashboard_chat-1-100") == "dashboard:chat-1-100"
-
-    def test_strips_double_prefix(self):
-        from kiro_crew.dashboard.chat import _history_key_for
-
-        assert _history_key_for("dashboard_dashboard_chat-1-100") == "dashboard:chat-1-100"
-
-    def test_strips_triple_prefix(self):
-        from kiro_crew.dashboard.chat import _history_key_for
-
-        assert _history_key_for("dashboard_dashboard_dashboard_x") == "dashboard:x"
-
-    def test_raw_key_gets_prefix(self):
-        from kiro_crew.dashboard.chat import _history_key_for
-
-        assert _history_key_for("chat-1-100") == "dashboard:chat-1-100"
+        assert _history_key_for(slot_key) == expected
 
 
 class TestHistoryResumeInterruptedTurnMarker:
@@ -737,7 +1658,8 @@ class TestHistoryResumeInterruptedTurnMarker:
 
     @pytest.mark.asyncio
     async def test_resume_reconciles_partial_assistant_and_tool_tail(self, tmp_path, monkeypatch):
-        state = self._saved_state(
+        state = await asyncio.to_thread(
+            self._saved_state,
             tmp_path,
             monkeypatch,
             "resume-interrupted",
@@ -770,7 +1692,8 @@ class TestHistoryResumeInterruptedTurnMarker:
 
     @pytest.mark.asyncio
     async def test_resume_preserves_a_deliberate_stop(self, tmp_path, monkeypatch):
-        state = self._saved_state(
+        state = await asyncio.to_thread(
+            self._saved_state,
             tmp_path,
             monkeypatch,
             "resume-stopped",
@@ -800,7 +1723,8 @@ class TestHistoryResumeInterruptedTurnMarker:
 
     @pytest.mark.asyncio
     async def test_resume_ignores_a_malformed_boolean_marker(self, tmp_path, monkeypatch):
-        state = self._saved_state(
+        state = await asyncio.to_thread(
+            self._saved_state,
             tmp_path,
             monkeypatch,
             "resume-malformed",
@@ -808,8 +1732,10 @@ class TestHistoryResumeInterruptedTurnMarker:
             generation=0,
         )
         assert state.conversation_log is not None
-        state.conversation_log.update_metadata(
-            "dashboard:resume-malformed", {"turn_in_flight_generation": True}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            "dashboard:resume-malformed",
+            {"turn_in_flight_generation": True},
         )
 
         async with TestClient(TestServer(_make_app(state))) as client:

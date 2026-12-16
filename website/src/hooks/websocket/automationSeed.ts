@@ -10,6 +10,7 @@ import { api } from '../../api/client'
 import { AUTONUDGE_LOOPS_QUERY_KEY } from '../../components/autoNudgeLoop'
 import {
   dashboardAutomationSlotKey,
+  isAutomationRunning,
   isFullLegacyAutomationRecord,
   normalizeAutomationRecord,
 } from '../../monitoring/automation'
@@ -38,6 +39,11 @@ export function useAutomationSeed(dispatch: AppDispatch, queryClient: QueryClien
 
   return useMemo<AutomationSeed>(() => ({
     seedAutomations() {
+      // The seed below reads its own key and may drop a slot from the live
+      // store (a loop paused while the socket was down), which sends the Bots
+      // roster back to the registry rows. A running loop's frame does not
+      // re-read them, so every (re)connect does.
+      void queryClient.invalidateQueries({ queryKey: AUTONUDGE_LOOPS_QUERY_KEY })
       // React Query coalesces equal in-flight fetches. Reuse the matching
       // orchestration too, or a reconnect would capture a newer watermark for an
       // older response and could resurrect a live tombstone. A reconnect still
@@ -125,13 +131,36 @@ export function useAutomationSeed(dispatch: AppDispatch, queryClient: QueryClien
               if (queryKey.length !== 2 || typeof queryKey[1] !== 'string') continue
               const slotKey = dashboardAutomationSlotKey(queryKey[1])
               const cachedUpdates = queryClient.getQueryState(queryKey)?.dataUpdateCount
-              if (cachedUpdates !== cacheUpdatesAtStart.get(slotKey)) {
+              // Protect only a per-slot read that has actually RESOLVED (a record
+              // or a `null` tombstone), never one still in flight. A pending read
+              // has no data to be fresher than this snapshot, yet its mere
+              // fetch-state change used to protect its slot — which dropped the
+              // slot's authoritative list record from `records` AND left the
+              // carry-across below nothing to carry (`cached` is undefined). The
+              // open session hits this every connect: its composer re-reads the
+              // per-slot key, so its armed loop fell out of the Redux set the
+              // sidebar reads while the composer above still showed it (#30331).
+              if (queryClient.getQueryData(queryKey) !== undefined
+                && cachedUpdates !== cacheUpdatesAtStart.get(slotKey)) {
                 protectedSlotSet.add(slotKey)
               }
             }
             const protectedSlots = [...protectedSlotSet]
             const records = [...legacyRecords, ...structuredSnapshotRecords.filter(record => record.active)]
               .filter(record => stillFresh(record) && !protectedSlotSet.has(record.slotKey))
+            // A slot protected only because its per-slot cold read landed during
+            // the seed holds a record newer than this snapshot, but that read
+            // writes the query cache, not Redux. Carry a running one across, or
+            // the sidebar (Redux only) drops the chip the header still shows.
+            // A live frame already wrote Redux, so those slots are left alone.
+            for (const [, cached] of queryClient.getQueriesData<
+              ReturnType<typeof normalizeAutomationRecord>
+            >({ queryKey: ['session-automation'] })) {
+              if (cached && protectedSlotSet.has(cached.slotKey) && stillFresh(cached)
+                && isAutomationRunning(cached)) {
+                records.push(cached)
+              }
+            }
             const terminalRecords = new Map(structuredSnapshotRecords
               .filter(record => !record.active && stillFresh(record)
                 && !protectedSlotSet.has(record.slotKey))
@@ -216,15 +245,26 @@ export function useAutomationSeed(dispatch: AppDispatch, queryClient: QueryClien
         if (record) {
           // The live projection is already authoritative and normalized;
           // cache it directly instead of issuing one REST request for
-          // every probe frame.
+          // every probe frame. A cold read still in flight predates this
+          // frame, so cancel it first: its late answer must not replace the
+          // frame, or a reconnect seed would carry that stale record.
+          void queryClient.cancelQueries({ queryKey: ['session-automation', slot] })
           queryClient.setQueryData(['session-automation', slot], record)
           dispatch(sseAutomation(record))
+          // The registry's reader (the Bots roster) consults its rows only
+          // for a slot the live store holds no record for. A running loop's
+          // record was just stored, so a re-read would fetch a row nobody
+          // looks at, on every quiet tick. A failed last read is still
+          // retried here so the roster's failure notice can clear.
+          if (
+            isAutomationRunning(record)
+            && queryClient.getQueryState(AUTONUDGE_LOOPS_QUERY_KEY)?.status !== 'error'
+          ) return
         }
       }
-      // Readers of the FULL registry (the Crew Members drawer's patrol
-      // block needs banner, which does not ride a plain loop's frame)
-      // re-read it in place rather than merging a partial payload — one
-      // seed path, not a third copy of the merge.
+      // Any other frame can change what the registry fallback shows (a
+      // paused legacy loop leaves the live store), so re-read the registry
+      // in place rather than merging a partial payload into it.
       queryClient.invalidateQueries({ queryKey: AUTONUDGE_LOOPS_QUERY_KEY })
     },
   }), [dispatch, queryClient])

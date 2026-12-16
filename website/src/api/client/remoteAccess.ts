@@ -41,12 +41,15 @@ export interface TailnetStatusData {
  * `handlers/tailnet_mobile._derive_step`) so this list is rendered, never
  * re-computed here — one owner for the state machine.
  *
+ * - `policy_off` — an LTS build whose policy does not turn tailnet on. Dead end.
  * - `pinned` — an administrator's policy forbids tailnet access. Dead end.
- * - `untrusted_cli` / `install` / `start_daemon` / `sign_in` / `enable_magicdns`
- *   — the ways there is no usable tailnet name, kept apart because each is a
- *   different errand for the operator. `untrusted_cli` means Tailscale IS
- *   installed, at a path the gateway refuses to run (user-writable), so the
- *   remedy is `dashboard.url` rather than a download.
+ * - `untrusted_cli` / `install` / `start_daemon` / `sign_in` / `approve_device` /
+ *   `enable_magicdns` — the ways there is no usable tailnet name, kept apart
+ *   because each is a different errand for the operator. `untrusted_cli` means
+ *   Tailscale IS installed, at a path the gateway refuses to run
+ *   (user-writable), so the remedy is `dashboard.url` rather than a download.
+ *   `approve_device` is signed in but waiting for an admin to approve this
+ *   device, which another sign-in cannot do.
  * - `enable_https` — the tailnet has not granted certificate provisioning for
  *   that name; this requires one-time tailnet administrator consent.
  * - `trust_off` — a name exists but the gateway will not accept it as an origin
@@ -59,11 +62,13 @@ export interface TailnetStatusData {
  * - `ready` — published and trusted.
  */
 export type TailnetMobileStep =
+  | 'policy_off'
   | 'pinned'
   | 'untrusted_cli'
   | 'install'
   | 'start_daemon'
   | 'sign_in'
+  | 'approve_device'
   | 'enable_magicdns'
   | 'enable_https'
   | 'trust_off'
@@ -121,6 +126,15 @@ export interface TailnetMobileConfigure {
   restart_required: boolean
 }
 
+/** One `config.local.json` key a `409 config_overlay_conflict` setup answer
+ *  names: the value that file holds and the `config.json` value that applies
+ *  once it is removed. */
+export interface TailnetMobileOverride {
+  field: string
+  local: unknown
+  applies: unknown
+}
+
 /** A minted mobile-access QR. Carries a LIVE session token in both fields, so
  *  it is fetched only on explicit user action and never cached. */
 export interface TailnetMobileQr {
@@ -135,7 +149,39 @@ export interface TailnetMobileQr {
   link_window_secs: number
 }
 
-export function createRemoteAccessEndpoints({ get, post, j }: ClientTransport) {
+/**
+ * GET/PUT /api/remote-control: personal Remote Control, whose one control is
+ * `tunnel.relay_enabled`. `requested` is what config asks for. `locked` says this
+ * build ignores the setting (an LTS build's tunnel lock), so no restart connects.
+ * `running` says the relay client is connected now, so other devices can reach this
+ * Crew. `relayed` says this page reached the Crew through the Kiro relay, where the
+ * server refuses the off (it could only be undone at the machine), so the card
+ * shows the state read-only. The dashboard can only turn it off; turning it on is
+ * the terminal command.
+ */
+/** The one key of the `/api/remote-control` read (the card and the settings search). */
+export const REMOTE_CONTROL_QUERY_KEY = ['remote-control'] as const
+
+export interface RemoteControlState {
+  requested: boolean
+  locked: boolean
+  running: boolean
+  /** Not connected yet but on its way (starting, or waiting for a host token): no restart needed. */
+  connecting?: boolean
+  /** On, but this gateway runs no relay client (turned on since it started), or config names
+   *  changed lease settings that pass the relay's settings check while its relay runs but is not
+   *  connected, or after a start its lease settings refused: only a restart connects it. */
+  restart_needed?: boolean
+  /** A personal Crew on only by default that cannot host yet: nothing is connected. */
+  cannot_host_yet?: boolean
+  relayed?: boolean
+  /** Why config keeps a requested relay from starting, in plain words; absent otherwise. */
+  problem?: string
+  /** Why the relay stopped and does not retry, as the Tunnel tile says it; absent otherwise. */
+  stop_reason?: string
+}
+
+export function createRemoteAccessEndpoints({ get, post, put, j }: ClientTransport) {
   const mobileAccess = {
     // `sessionKey` MUST carry the active slot's key (`dashboard:<slot>`) when one
     // is active: the server's restricted-session guard reads X-Session-Key, and
@@ -146,6 +192,9 @@ export function createRemoteAccessEndpoints({ get, post, j }: ClientTransport) {
       post('/api/auth/mobile-link', undefined, sessionKey).then(j) as Promise<{
       url: string
       expires_in: number
+      /** The same link as a PNG data URI QR code, rendered server-side. Absent
+       *  when the encode failed: the link alone still works. A credential. */
+      image?: string
     }>,
     // Phone-connection methods available on this deployment under the current
     // governance ceiling (CPP mobile_connect seam). Descriptor-only: minting the
@@ -163,6 +212,12 @@ export function createRemoteAccessEndpoints({ get, post, j }: ClientTransport) {
     tailnetMobile: () => get('/api/tailnet/mobile').then(j) as Promise<TailnetMobileData>,
     tailnetMobileConfigure: () =>
       post('/api/tailnet/mobile/configure', {}).then(j) as Promise<TailnetMobileConfigure>,
+    // Removes only the listed keys from config.local.json; the card calls it
+    // after the owner confirms the overrides a setup conflict listed.
+    tailnetMobileClearOverrides: (fields: string[]) =>
+      post('/api/tailnet/mobile/clear-overrides', { fields }).then(j) as Promise<{
+        removed: string[]
+      }>,
     tailnetMobilePublish: () =>
       post('/api/tailnet/mobile/publish', {}).then(j) as Promise<TailnetMobileMutation>,
     tailnetMobileUnpublish: () =>
@@ -173,6 +228,10 @@ export function createRemoteAccessEndpoints({ get, post, j }: ClientTransport) {
     // it instead of the shared `dashboard:ui` placeholder.
     tailnetMobileQr: (sessionKey?: string) =>
       post('/api/tailnet/mobile/qr', {}, sessionKey).then(j) as Promise<TailnetMobileQr>,
+    remoteControl: () => get('/api/remote-control').then(j) as Promise<RemoteControlState>,
+    /** One-click off writes an explicit `false`, so it stays off across a restart. */
+    turnOffRemoteControl: () =>
+      put('/api/remote-control', { enabled: false }).then(j) as Promise<RemoteControlState>,
   }
 
   return { mobileAccess }

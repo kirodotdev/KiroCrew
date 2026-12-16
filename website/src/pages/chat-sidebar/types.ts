@@ -1,11 +1,14 @@
 /** View types the sidebar's owners share. `Slot` is the sidebar's narrowed view of a
  *  chat slot; the wire type is `ChatSlot` in ../../types. */
-import type { SessionLink, SourceProviderId } from '../../types'
+import type { CodeChannelInfo, CrewWorkFacts, SessionLink, SourceProviderId, WorkAggregate } from '../../types'
+import type { PublicPrincipal, SessionAttribution } from '../../api/sharedCrew'
 
 export interface Slot {
   key: string
   title?: string
   running: boolean
+  /** Shared Crew: the running turn still waits in fair admission and has not started. */
+  admission_queued?: boolean
   /**
    * The session that OPENED this one through `session_create`, or null when nobody
    * did. Comes straight off the slots broadcast (`_attach_slot_parents`).
@@ -21,13 +24,21 @@ export interface Slot {
    * nearest session above it that is still open. The row then wears the same
    * closed-creator glyph an orphan does, one level in.
    */
-  parent?: { slot?: string; key?: string | null; ancestor?: boolean } | null
+  parent?: { slot?: string; key?: string | null; ancestor?: boolean; title?: string } | null
   /** Present and true while the gateway's lineage projection is still seeding for the
    *  current store, which makes THIS frame's `parent` provisional rather than final.
    *  Absent on an ordinary frame, and absent when there is nothing to wait for (the
    *  crew log is off), so it never asks a client to come back for an answer that will
    *  not change. */
   lineage_pending?: boolean
+  /** A Crew Mode root (`crew_mode.stamp_rows`): the Crew Mode chip matches it. */
+  crew_mode_root?: boolean
+  /** Who opened the session (the gateway's `SlotOrigin`): `"cron"` on a scheduled
+   *  job's tab and on a chat a job opened, which the Scheduled jobs chip matches. */
+  origin?: string
+  /** On a session a Crew Mode root dispatched: the root's key. Such rows are left
+   *  out of the list before it is built (`crewModeView`). */
+  crew_root?: string
   /** Peer OWNERSHIP, present ONLY on a row sourced from a connected remote
    *  instance's live slot list (see `useInstanceSessions`). Absent on every local
    *  slot, so a consumer tests presence to decide whether the local-only
@@ -73,14 +84,25 @@ export interface Slot {
   // Newest-reply-only by construction — any later turn that talks over the
   // marker clears it, so a superseded ask can never be resurrected (#10615).
   has_options?: boolean
+  /** This session's work ledger in brief (`ChatSlot.crew_work`). */
+  crew_work?: CrewWorkFacts
   // The transcript shows the last turn ending without a reply (trailing error
   // row or unanswered user row) — the state behind the composer's Resume
   // button. Always false while a turn runs. Read by the goal-loop subtitle so a
   // stalled loop stops pulsing as if it were working.
   interrupted?: boolean
+  // `interrupted`, but for a turn cut short longer ago than the bulk Resume
+  // offers (`is_interruption_stale`). The row and the composer still treat the
+  // session as interrupted; only the "Resume N sessions" row leaves it out.
+  interrupted_stale?: boolean
+  // The interrupted turn ended on a sign-in error with nothing after it
+  // (`newest_error_is_sign_in`), so the row names the sign-in first.
+  interrupted_by_sign_in?: boolean
   // The slot snapshot can report live child work before the detailed activity
   // map hydrates after reconnect. Never present that gap as an idle interruption.
   subagents_running?: boolean
+  // Sub-agents queued for this session, as the slots push last published them.
+  subagents_queued?: number
   // Queued turns are also a server-rejected Resume state, even when the slot's
   // own turn is currently idle.
   queue_depth?: number
@@ -101,6 +123,8 @@ export interface Slot {
   // positive claim only: a falsy value never means "mismatch".
   effective_agent?: string
   model?: string  // '' / absent = provider-default ("auto")
+  /** The session's own effort level; '' / absent = runs at the configured default. */
+  reasoning_effort?: string
   // Message count from the slot payload. Already carried by every ChatSlot
   // (redux seeds it in addSlotOptimistic and SessionGridView renders it); it was
   // simply never declared on this local view of the type.
@@ -112,7 +136,15 @@ export interface Slot {
    *  matter what the backend sends. */
   executor?: 'local' | 'remote'
   instance_id?: string
+  /** A read-only cron run transcript — see `ChatSlot` in ../../types. */
+  cron_run_read_only?: boolean
   created?: string
+  /** Shared Crew creator, when the gateway records one. Display only. */
+  attribution?: SessionAttribution | null
+  /** Shared Crew: who has written here, creator first (`shared_crew.participants`). Display only. */
+  participants?: PublicPrincipal[]
+  /** How many people the gateway's capped `participants` list dropped. */
+  participants_dropped?: number
   last_ts?: string
   // Settled activity instant: the last prompt or turn completion, NOT every
   // streamed row. What the list is ordered, segmented and labelled by — see
@@ -121,6 +153,10 @@ export interface Slot {
   last_message?: string
   slack_linked?: boolean
   links?: SessionLink[]
+  /** The Slack code channel this session runs in; absent for every other row. */
+  code_channel?: CodeChannelInfo
+  /** The crew's work-ledger summary (see `WorkAggregate`); null with no workers. */
+  work_aggregate?: WorkAggregate | null
   color_index?: number | null
   color_hex?: string | null
   memory_mode?: 'persistent' | 'incognito' | 'temporary'
@@ -128,6 +164,10 @@ export interface Slot {
   pinned?: boolean
   /** The per-row mute (see ChatSlot.muted); drawn as a marker at rest. */
   muted?: boolean
+  /** The per-session chip switch (see ChatSlot.source_links_off). */
+  source_links_off?: boolean
+  /** A worker tab's process: `released` once the idle sweep stopped it. */
+  process?: 'live' | 'released'
   tags?: string[]
   forked_from?: string | null
   source_links?: Array<{
@@ -142,6 +182,9 @@ export interface Slot {
     // the gateway it talks to must keep rendering. See `chipLabel`.
     label?: string
     ci?: 'running' | 'passed' | 'failed' | null
+    // `'1'` when `ci` is `failed` but other checks are still running. See
+    // `PullRequestStatus.ciPending`.
+    ciPending?: string
     state?: 'open' | 'draft' | 'merged' | 'closed'
     // Owner-gated chips spread the whole cached chip-status entry, which also
     // carries the settled merge pair. Present only once the provider settled it.
@@ -182,9 +225,11 @@ export interface AgentInfo {
   session_color?: string
   /** The roster namespace (`/api/agents/catalog`); `member` is a crewmate. */
   selection_kind?: 'member' | 'template'
+  /** A crewmate's presentation label, shown in place of `name`. */
+  display_name?: string
 }
 
-export type SessionFilterKey = 'unread' | 'running' | 'pinned' | 'recent'
+export type SessionFilterKey = 'unread' | 'running' | 'pinned' | 'recent' | 'cron' | 'crew'
 
 /**
  * Which session lane the list renders. One persisted preference, three values.
@@ -225,6 +270,13 @@ export interface FilterDimension {
    *  folder filter: counting it would strand every folder as an empty
    *  "New chat in <name>" shell while one is hidden). */
   narrows: (() => boolean) | null
+  /** Does a pinned row pass this dimension whatever it says? Read by
+   *  `pinnedExemptNarrowing`, so the pinned-band caption follows the same
+   *  rule `filtersRow` applies instead of restating it. */
+  exemptsPinned: boolean
+  /** Is this the search box rather than a filter? Read by `filtersNarrowing`,
+   *  which the search lane's "Clear filters" asks: that action keeps the query. */
+  isSearch: boolean
   /** Does this dimension hide THIS row from a reveal? `excluded` reports list
    *  membership, for dimensions (search, status) that rank against backend
    *  state a single row cannot answer for alone. Non-nullable on purpose,

@@ -18,9 +18,10 @@ from kiro_crew.dashboard import goal_reminder
 from kiro_crew.dashboard.handlers import guide as guide_routes
 from kiro_crew.dashboard.handlers import member_goals as goal_routes
 from kiro_crew.dashboard.handlers import member_self as self_routes
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 #: A credential-shaped string the goal text must never carry through.
-TOKEN = "ghp_" + "a" * 36
+TOKEN = github_classic(seed=403)
 DEFAULT = "kirocrew"
 
 
@@ -150,7 +151,7 @@ def _owner(state: FakeState, method: str, path: str, body: dict | None = None) -
 
 
 def _rules_dir() -> Path:
-    return data_home() / "trust" / members_mod.RULES_DIR_NAME
+    return data_home() / "member-records" / members_mod.RULES_DIR_NAME
 
 
 def _reminder_state(tmp_path: Path) -> FakeState:

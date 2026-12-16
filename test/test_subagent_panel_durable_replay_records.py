@@ -1,13 +1,7 @@
 """What one run folder rebuilds into on the subagent panel.
 
-The persisted fallback answers for the runs a replacement gateway never tracked. These
-tests pin what a rebuilt record carries and what it must refuse to invent: live state wins
-over disk, native and non-persistent runs get no card, the tombstone's own outcome
-classifies the ending, every retained field and the row count are bounded and a cut tail is
-counted, equality keys refuse the record rather than clamp it, ownership follows the app a
-run was recorded under, the carry-forward read stays off the loop, a later write keeps the
-recorded outcome, elapsed measures the run rather than the delivery wait, and a detached
-settle batch survives a cancelled waiter. The shared helpers live in
+The persisted fallback answers for runs a replacement gateway never tracked. These tests pin
+what a rebuilt record carries and what it must refuse to invent. Shared helpers are in
 ``subagent_panel_durable_replay_helpers.py``.
 """
 
@@ -17,6 +11,7 @@ import asyncio
 import json
 import os
 import pathlib
+import threading
 import time
 from types import SimpleNamespace
 
@@ -53,6 +48,7 @@ from kiro_crew.subagent_persistence import (
     settle_delivered_batch,
     write_tombstone,
 )
+from kiro_crew.testing.wait import async_wait_until
 
 
 class TestLiveStateWins:
@@ -114,11 +110,8 @@ class TestLiveStateWins:
 class TestNativeCardsAreNotInvented:
     """Native slot-tracked cards have no durable record anywhere.
 
-    ``create_agent_folder`` is reached only from the manager's admission pump, so
-    a native run writes no folder. The fallback discovers records by walking
-    folders, and these pin that the walk cannot conjure one: a native card that
-    vanished with its gateway stays gone rather than reappearing as a card the
-    panel cannot address.
+    ``create_agent_folder`` is reached only from the admission pump, so a native run writes
+    no folder and the fallback's folder walk must not conjure a card the panel cannot address.
     """
 
     def test_empty_registry_yields_nothing(self, agent_root):
@@ -284,6 +277,39 @@ class TestEndingClassification:
         write_record(agent_root, "path111", tombstone_cause="error", detail="boom")
         assert classify_persisted_ending(agent_root / "path111") == ("failed", "boom", False)
         assert classify_persisted_ending(agent_root / "absent") == ("", "", False)
+
+    def test_one_poll_reads_each_tombstone_once_and_classifies_it_unchanged(
+        self, agent_root, monkeypatch
+    ):
+        """The record's own tombstone reading is the one the classifier uses."""
+        from kiro_crew import subagent_persistence
+
+        endings = {
+            "end111": {"tombstone_cause": "reaped", "outcome": "completed"},
+            "end222": {"tombstone_cause": "user_stop", "outcome": "stopped"},
+            "end333": {"tombstone_cause": "delivered"},
+            "end444": {"tombstone_cause": "gateway_restart"},
+            "end555": {"tombstone_cause": CORRUPT},
+            "end666": {"tombstone_cause": None},
+        }
+        for agent_id, ending in endings.items():
+            write_record(agent_root, agent_id, **ending)
+        reads: list[str] = []
+        real = subagent_persistence._read_tombstone_at
+        monkeypatch.setattr(
+            subagent_persistence,
+            "_read_tombstone_at",
+            lambda path: (reads.append(path.parent.name), real(path))[1],
+        )
+        records = panel(keep=10, max_age_secs=DAY)
+        assert sorted(reads) == sorted(endings)
+        assert {r["id"]: (r["outcome"], r["error"], r["stopped"]) for r in records} == {
+            "end111": ("completed", "", False),
+            "end222": ("stopped", "", True),
+            "end333": ("completed", "", False),
+            "end444": ("failed", "Orphaned: gateway_restart", False),
+            "end555": ("failed", "Orphaned (unknown cause)", False),
+        }
 
     def test_elapsed_spans_start_to_death(self, agent_root):
         moment = time.time()
@@ -528,11 +554,8 @@ class TestCorruptFolders:
 class TestReusedSlotKeyOwnership:
     """A slot key an app's run was recorded under can later belong to another app.
 
-    Slot keys are caller-supplied and are not namespaced by app, and the per-frame
-    scope gate authorizes against the slot's CURRENT owner -- which for a reused
-    key is not the owner the run belonged to. Within the replay window that hands
-    the new owner the previous owner's task, agent name and error text, delivered
-    once with no recall. So the run's own recorded app is compared here.
+    Slot keys are not namespaced by app and the scope gate checks the slot's current owner,
+    so the run's own recorded app is compared to keep its task and errors from the new owner.
     """
 
     def slot(self, app: str):
@@ -568,17 +591,20 @@ class TestReusedSlotKeyOwnership:
         state = self.state({})
         assert persisted_replay_denial_reason(state, "chat-1", {"app": ""}) == "slot_missing"
 
-    def test_an_empty_slot_key_denies(self):
-        state = self.state({"chat-1": self.slot("")})
-        assert persisted_replay_denial_reason(state, "", {"app": ""}) == "slot_missing"
-
-    def test_an_empty_slot_key_denies_even_if_a_slot_is_registered_under_it(self):
-        """The empty key is refused on its own, not merely by finding no slot.
-
-        A record whose parent resolves to nothing carries an empty slot, and a
-        lookup would otherwise hand it whatever sits under that key.
-        """
-        state = self.state({"": self.slot("")})
+    @pytest.mark.parametrize(
+        "registered_key",
+        [
+            pytest.param("chat-1", id="test_an_empty_slot_key_denies"),
+            # The empty key is refused on its own, not merely by finding no slot.
+            # A record whose parent resolves to nothing carries an empty slot, and
+            # a lookup would otherwise hand it whatever sits under that key.
+            pytest.param(
+                "", id="test_an_empty_slot_key_denies_even_if_a_slot_is_registered_under_it"
+            ),
+        ],
+    )
+    def test_an_empty_slot_key_is_refused(self, registered_key):
+        state = self.state({registered_key: self.slot("")})
         assert persisted_replay_denial_reason(state, "", {"app": ""}) == "slot_missing"
 
     def test_a_missing_app_key_on_the_record_reads_as_no_app(self):
@@ -704,18 +730,19 @@ class TestOverflowIsCountedNotHidden:
         assert result.overflow == 0
         assert result.overflow_is_lower_bound is False
 
-    def test_overflow_counts_exactly_what_the_cap_cut(self, agent_root):
-        self.seed(agent_root, 7)
-        result = read_panel_records(keep=4, max_age_secs=DAY)
-        assert len(result.records) == 4
-        assert result.overflow == 3
-
-    def test_one_past_the_cap_is_reported(self, agent_root):
-        """The case the finding named: 51 eligible, 50 shown."""
-        self.seed(agent_root, 6)
-        result = read_panel_records(keep=5, max_age_secs=DAY)
-        assert len(result.records) == 5
-        assert result.overflow == 1
+    @pytest.mark.parametrize(
+        ("seeded", "keep", "overflow"),
+        [
+            pytest.param(7, 4, 3, id="test_overflow_counts_exactly_what_the_cap_cut"),
+            # One past the cap, the shape of 51 eligible with 50 shown.
+            pytest.param(6, 5, 1, id="test_one_past_the_cap_is_reported"),
+        ],
+    )
+    def test_overflow_is_counted(self, agent_root, seeded, keep, overflow):
+        self.seed(agent_root, seeded)
+        result = read_panel_records(keep=keep, max_age_secs=DAY)
+        assert len(result.records) == keep
+        assert result.overflow == overflow
 
     def test_overflow_counts_only_admissible_records(self, agent_root):
         """A folder past the cap that would have been skipped is not overflow."""
@@ -794,17 +821,9 @@ class TestOverflowIsCountedNotHidden:
 class TestTheCarryForwardReadIsNeverOnTheLoop:
     """The carry-forward added a disk READ to a write that already wrote.
 
-    The invariant is REACHABILITY, not enclosure: a SYNC function called from a
-    coroutine still runs on the loop, so checking only whether the immediate
-    enclosing ``def`` is ``async`` passes a hole one level down. That is exactly
-    how a settlement helper -- sync itself, awaited from two coroutines -- kept a
-    synchronous write on the loop after the directly-async sites were fixed.
-
-    So the property asserted here is: from every coroutine in the manager, no
-    call path reaches the tombstone write without crossing an offload. Checked
-    structurally over the call graph, because what regresses is a call site losing
-    its offload or a new one arriving without one -- a property of the source, and
-    a new site is the case a runtime test on today's set could not see.
+    The rule is reachability, not enclosure: a sync helper called from a coroutine still runs
+    on the loop. So no call path from a manager coroutine may reach the tombstone write without
+    an offload, checked over the call graph so a new call site is caught too.
     """
 
     MODULES = (
@@ -841,8 +860,12 @@ class TestTheCarryForwardReadIsNeverOnTheLoop:
                 for node in ast.walk(fn):
                     if not isinstance(node, ast.Call):
                         continue
-                    if getattr(node.func, "attr", "") == "to_thread" and node.args:
-                        first = node.args[0]
+                    # ``_write_record_in_order(runs, writer, ...)`` offloads its
+                    # writer too, behind the runs' earlier record writes.
+                    offload = getattr(node.func, "attr", "")
+                    at = {"to_thread": 0, "_write_record_in_order": 1}.get(offload)
+                    if at is not None and len(node.args) > at:
+                        first = node.args[at]
                         nm = getattr(first, "id", None) or getattr(first, "attr", None)
                         if nm:
                             off.add(nm)
@@ -896,12 +919,8 @@ class TestTheCarryForwardReadIsNeverOnTheLoop:
     def test_the_offload_uses_the_name_an_impl_method_can_resolve(self):
         """Shape is not enough: the module the offload names has to be in scope.
 
-        A method whose name ends in ``_impl`` runs with the manager facade's
-        globals, not its own module's, so a module-private alias such as
-        ``_asyncio`` is NOT defined inside one -- the call raises ``NameError`` at
-        runtime and a surrounding ``except Exception`` swallows it, leaving the
-        write silently undone. The reachability assertion above passes either way,
-        which is why this one exists beside it.
+        An ``_impl`` method runs with the manager facade's globals, so an alias such as
+        ``_asyncio`` raises ``NameError`` there, which an ``except Exception`` swallows.
         """
         import ast
 
@@ -914,22 +933,27 @@ class TestTheCarryForwardReadIsNeverOnTheLoop:
                 for node in ast.walk(fn):
                     if not isinstance(node, ast.Call):
                         continue
-                    if getattr(node.func, "attr", "") != "to_thread" or not node.args:
+                    offload = getattr(node.func, "attr", "")
+                    at = {"to_thread": 0, "_write_record_in_order": 1}.get(offload)
+                    if at is None or len(node.args) <= at:
                         continue
-                    first = node.args[0]
+                    first = node.args[at]
                     nm = getattr(first, "id", None) or getattr(first, "attr", None)
                     if nm not in self.WRITERS:
                         continue
-                    module = getattr(node.func.value, "id", "")
-                    assert module == "asyncio", (
-                        f"{rel}:{node.lineno} offloads {nm} via {module!r};"
-                        " an _impl method resolves 'asyncio' only"
-                    )
+                    if offload == "to_thread":
+                        module = getattr(node.func.value, "id", "")
+                        assert module == "asyncio", (
+                            f"{rel}:{node.lineno} offloads {nm} via {module!r};"
+                            " an _impl method resolves 'asyncio' only"
+                        )
                     checked += 1
-        # Seven offloads live in _impl methods: the delivery path, the leaked
-        # delivery's mark, the two gateway_restart writes, the digest-hold
-        # settlement, and the drained queue's two (the delivered mark, and a
-        # restart orphan's carried record), the pattern the others follow.
+        # Seven offloads live in _impl methods. Four write a ``delivered``
+        # tombstone through the runs' writer queue (``_write_record_in_order``):
+        # the delivery path, the leaked delivery's mark, the digest-hold
+        # settlement and the drained queue's delivered mark. Three go straight to
+        # ``asyncio.to_thread``: the two gateway_restart writes and a restart
+        # orphan's carried record, whose runs have no live writer here.
         assert checked == 7, f"expected 7 _impl offloads, found {checked}"
 
     def test_the_source_reads_do_not_depend_on_the_working_directory(self, tmp_path, monkeypatch):
@@ -952,13 +976,8 @@ class TestTheCarryForwardReadIsNeverOnTheLoop:
 class TestATerminalOutcomeSurvivesALaterWrite:
     """A recorded outcome is not erased by a write that carries none.
 
-    ``write_tombstone`` REPLACES the file and only ``extra`` can supply
-    ``outcome``, so a caller with no opinion about the outcome -- a delivery
-    acknowledgement is the ordinary one -- would drop what an earlier write
-    recorded. The reader then derives an outcome from ``cause``, and
-    ``cause="delivered"`` derives ``completed``, so a user stop reads as a
-    success. The run side reaching its delivery claim after the stop is recorded
-    is the ordinary sequence, not an exotic interleaving.
+    ``write_tombstone`` replaces the file, so a delivery acknowledgement would drop the
+    outcome, and ``cause="delivered"`` would then read a user stop as ``completed``.
     """
 
     def folder(self, agent_root, agent_id: str):
@@ -966,7 +985,7 @@ class TestATerminalOutcomeSurvivesALaterWrite:
         return agent_root / agent_id
 
     def tombstone(self, agent_root, agent_id: str) -> dict:
-        return json.loads((agent_root / agent_id / "tombstone.json").read_text())
+        return json.loads((agent_root / agent_id / "tombstone.json").read_text(encoding="utf-8"))
 
     def test_a_delivered_write_after_a_stop_keeps_the_stop(self, agent_root):
         self.folder(agent_root, "keep111")
@@ -1000,16 +1019,13 @@ class TestATerminalOutcomeSurvivesALaterWrite:
 class TestElapsedMeasuresTheRunNotTheDeliveryWait:
     """A card's duration is the run's, not the wait before its result was read.
 
-    ``died`` is stamped at every write, and a delivery acknowledgement lands
-    whenever the parent got round to the result -- a busy parent queues the
-    announce and the drain settles it later. Two things keep the duration honest:
-    a write at the ending has its ``died`` carried across later writes, and where
-    no write happened at the ending at all, the run's own output file is the
-    completion evidence that remains on disk.
+    ``died`` is stamped at every write, including a late delivery acknowledgement. So an
+    ending's ``died`` is carried forward, and with no ending write the output file's time is
+    the evidence.
     """
 
     def tombstone(self, agent_root, agent_id: str) -> dict:
-        return json.loads((agent_root / agent_id / "tombstone.json").read_text())
+        return json.loads((agent_root / agent_id / "tombstone.json").read_text(encoding="utf-8"))
 
     def test_a_later_write_does_not_move_a_recorded_ending(self, agent_root):
         moment = time.time()
@@ -1086,12 +1102,8 @@ class TestElapsedMeasuresTheRunNotTheDeliveryWait:
     def test_only_a_write_with_no_outcome_reads_the_prior_tombstone(self, agent_root, monkeypatch):
         """The carry costs a disk read, so it is taken on one condition only.
 
-        This function is synchronous and is reached from coroutines through sync
-        helpers, so a read it takes lands on the event loop unless that caller
-        offloads it. A caller supplying an outcome is recording an ending -- its
-        own stamp IS the ending -- so taking the read there would put file I/O on
-        paths that never had it, for a value that is not wanted. Counted in both
-        directions, because the whole point is which callers pay it.
+        The read can land on the event loop, and a caller supplying an outcome is itself the
+        ending, so it must not pay for it. Counted in both directions.
         """
         import kiro_crew.subagent_persistence as persistence
 
@@ -1113,7 +1125,9 @@ class TestElapsedMeasuresTheRunNotTheDeliveryWait:
         mark_delivered("read111")
         assert len(reads) == 1, f"the acknowledgement did not take the carry read: {reads}"
         assert (
-            json.loads((agent_root / "read111" / "tombstone.json").read_text())["outcome"]
+            json.loads((agent_root / "read111" / "tombstone.json").read_text(encoding="utf-8"))[
+                "outcome"
+            ]
             == "failed"
         )
 
@@ -1121,17 +1135,11 @@ class TestElapsedMeasuresTheRunNotTheDeliveryWait:
 class TestADetachedSettleBatchSurvivesCancellation:
     """A batch taken off its owner must not be lost when the waiter is cancelled.
 
-    The settle detaches its held deliveries irrevocably before suspending, so
-    awaiting the write once per delivery would make every one after the first a
-    cancellation point -- and ``CancelledError`` is not an ``Exception``, so the
-    usual per-delivery guard does not catch it. Each one not reached keeps no
-    ``delivered`` tombstone, which is the marker restart reconciliation uses to
-    EXCLUDE a folder, so it replays as a duplicate completion. Handing the batch to
-    one worker operation is what makes the loss impossible rather than unlikely.
+    The batch is detached before suspending, and ``CancelledError`` is not an ``Exception``,
+    so per-delivery awaits would lose every tombstone after the first (each then replays as a
+    duplicate). One worker operation writes the whole batch.
 
-    The batch carries the DELIVERIES, not bare ids, because the tombstone records
-    the run's terminal usage: settling by id would write a delivered tombstone with
-    no usage, so a held wave member would show none while its siblings carry theirs.
+    The batch carries deliveries, not bare ids, so each tombstone keeps the run's usage.
     """
 
     def delivery(self, agent_id: str, elapsed: float = 1.5, credits: float = 0.25):
@@ -1146,14 +1154,16 @@ class TestADetachedSettleBatchSurvivesCancellation:
             write_record(agent_root, agent_id, tombstone_cause=None)
         settle_delivered_batch(tuple(self.delivery(agent_id) for agent_id in ids))
         for agent_id in ids:
-            data = json.loads((agent_root / agent_id / "tombstone.json").read_text())
+            data = json.loads(
+                (agent_root / agent_id / "tombstone.json").read_text(encoding="utf-8")
+            )
             assert data["cause"] == "delivered", f"{agent_id} was not settled"
 
     def test_the_batch_carries_each_runs_terminal_usage(self, agent_root):
         """Offloading the write must not cost the tombstone its elapsed and credits."""
         write_record(agent_root, "usage11", tombstone_cause=None)
         settle_delivered_batch((self.delivery("usage11", elapsed=12.5, credits=3.25),))
-        data = json.loads((agent_root / "usage11" / "tombstone.json").read_text())
+        data = json.loads((agent_root / "usage11" / "tombstone.json").read_text(encoding="utf-8"))
         assert data["cause"] == "delivered"
         assert data["elapsed"] == 12.5, "the held member's runtime did not reach its tombstone"
         assert data["credits"] == 3.25, "the held member's credits did not reach its tombstone"
@@ -1170,7 +1180,9 @@ class TestADetachedSettleBatchSurvivesCancellation:
             )
         )
         for agent_id in ("batch444", "batch555"):
-            data = json.loads((agent_root / agent_id / "tombstone.json").read_text())
+            data = json.loads(
+                (agent_root / agent_id / "tombstone.json").read_text(encoding="utf-8")
+            )
             assert data["cause"] == "delivered", f"{agent_id} was stranded"
 
     def test_a_cancelled_waiter_still_leaves_the_whole_batch_written(self, agent_root):
@@ -1185,7 +1197,9 @@ class TestADetachedSettleBatchSurvivesCancellation:
             write_record(agent_root, agent_id, tombstone_cause=None)
         deliveries = tuple(self.delivery(agent_id) for agent_id in ids)
 
-        started = asyncio.Event()
+        # The worker thread signals through a threading.Event: an asyncio.Event is
+        # not thread-safe, and setting one off the loop does not wake the loop.
+        started = threading.Event()
 
         def slow_batch(batch):
             started.set()
@@ -1193,19 +1207,23 @@ class TestADetachedSettleBatchSurvivesCancellation:
 
         async def drive() -> None:
             task = asyncio.create_task(asyncio.to_thread(slow_batch, deliveries))
-            # flake-ok: the worker thread sets this event as its first statement, so the wait returns; pre-existing, moved verbatim
-            await started.wait()
+            await async_wait_until(
+                started.is_set,
+                describe=lambda: "the settle worker never started the batch",
+            )
             task.cancel()
-            # The waiter is gone; the worker is not, so give it room to finish.
-            for _ in range(200):
-                if all((agent_root / a / "tombstone.json").exists() for a in ids):
-                    break
-                # flake-ok: a bounded poll (200 x 10 ms) for the tombstones the worker writes, not a barrier; pre-existing, moved verbatim
-                await asyncio.sleep(0.01)
+            # The waiter is gone; the worker is not, so wait for it to finish.
+            await async_wait_until(
+                lambda: all((agent_root / a / "tombstone.json").exists() for a in ids),
+                off_loop=True,
+                describe=lambda: f"tombstones written: {[a for a in ids if (agent_root / a / 'tombstone.json').exists()]}",
+            )
 
         asyncio.run(drive())
         for agent_id in ids:
-            data = json.loads((agent_root / agent_id / "tombstone.json").read_text())
+            data = json.loads(
+                (agent_root / agent_id / "tombstone.json").read_text(encoding="utf-8")
+            )
             assert data["cause"] == "delivered", (
                 f"{agent_id} lost its delivered tombstone when the waiter was cancelled, "
                 "so restart reconciliation would replay it as a duplicate completion"
@@ -1233,12 +1251,15 @@ class TestADetachedSettleBatchSurvivesCancellation:
             node
             for node in ast.walk(settle)
             if isinstance(node, ast.Call)
-            and getattr(node.func, "attr", "") == "to_thread"
+            and getattr(node.func, "attr", "") in ("to_thread", "_write_record_in_order")
             and node.args
         ]
         assert len(offloads) == 1, f"expected one offload, found {len(offloads)}"
         (offload,) = offloads
-        assert getattr(offload.args[0], "id", "") == "settle_delivered_batch", (
+        # Through the members' writer queue: its first argument is the runs, its
+        # second the write it hands to one worker.
+        assert getattr(offload.func, "attr", "") == "_write_record_in_order"
+        assert getattr(offload.args[1], "id", "") == "settle_delivered_batch", (
             "the settle offloads something other than the batch helper, so a"
             " cancellation could abandon part of a detached batch"
         )

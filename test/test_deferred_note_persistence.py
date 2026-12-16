@@ -28,6 +28,7 @@ What these tests pin, per the issue's regression gates:
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -39,6 +40,7 @@ from chat_test_helpers import _make_state
 from kiro_crew.dashboard.chat_handlers import (
     _persist_deferred_note_hold,
     api_chat_slot_note,
+    deliver_note,
 )
 from kiro_crew.dashboard.chat_persistence import (
     _rehydrate_slot_from_history,
@@ -46,25 +48,34 @@ from kiro_crew.dashboard.chat_persistence import (
 )
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.slot_buffers import (
+    AWAITING_DURABLE_WRITE,
     MAX_DEFERRED_NOTE_CHARS,
     MAX_DEFERRED_NOTES,
     DeferredHoldFull,
     DeferredHoldOutcome,
     DeferredHoldRebound,
     NoteEvidence,
-    drop_committed_restored_notes,
+    _sanitize_restored_context,
     persist_deferred_notes_sync,
-    sanitize_restored_deferred_notes,
+    persist_held_markers_sync,
     serialize_deferred_notes,
+    stamp_consumed_merge_cards_sync,
 )
-from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.slot_persistence.metadata_line import _stamp_delivered_merge_cards
+from kiro_crew.dashboard.state import _MAX_PENDING_CONTEXT, DashboardState
+from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
+from kiro_crew.history import TRANSCRIPT_HEADER_MAX_BYTES, TranscriptWithheld
+from kiro_crew.session_directive import SECTION_MARKER_ROLE
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
-def _seeded_slot(state: DashboardState, name: str):
+def _seeded_slot(state: DashboardState, name: str, *, created_at: str | None = None):
     """A slot with a metadata line on disk — the durable identity the hold
     attaches to (the persist guard refuses to upsert a line that a concurrent
     deletion may just have removed)."""
     slot = state.get_or_create_slot(name)
+    if created_at is not None:
+        slot.created_at = created_at
     slot._titled = True
     slot.append("user", "kick off the long turn")
     slot.drain()
@@ -121,7 +132,7 @@ class TestEnqueueDurability:
     async def test_200_means_the_hold_is_already_durable(self, tmp_path: Path, monkeypatch):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "s1")
+        slot = await asyncio.to_thread(_seeded_slot, state, "s1")
         slot.task = asyncio.get_running_loop().create_future()
         try:
             async with self._make_client(state) as client:
@@ -141,13 +152,38 @@ class TestEnqueueDurability:
             slot.task = None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("sent", [None, "false", 0])
+    async def test_a_non_bool_ephemeral_still_restores_its_context(
+        self, tmp_path: Path, monkeypatch, sent
+    ):
+        """The restore drops a context whose ``ephemeral`` is not a bool, so the
+        entry is built with a real bool and the 200 survives a restart."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = await asyncio.to_thread(_seeded_slot, state, "s1")
+        slot.task = asyncio.get_running_loop().create_future()
+        try:
+            async with self._make_client(state) as client:
+                resp = await client.post(
+                    "/api/chat/slots/s1/note",
+                    json={"content": "note during turn", "ephemeral": sent},
+                )
+                assert resp.status == 200
+
+            persisted = _meta(state, slot).get("deferred_notes")
+            assert isinstance(persisted, list) and len(persisted) == 1
+            assert _sanitize_restored_context(persisted[0]["context"]) is not None
+        finally:
+            slot.task = None
+
+    @pytest.mark.asyncio
     async def test_failed_durable_write_rolls_back_and_answers_503(
         self, tmp_path: Path, monkeypatch
     ):
         """No 200 may promise durability the write did not deliver."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "s2")
+        slot = await asyncio.to_thread(_seeded_slot, state, "s2")
         slot.task = asyncio.get_running_loop().create_future()
 
         def _boom(conversation_log, s, ensure, authorized_history_key):
@@ -166,13 +202,159 @@ class TestEnqueueDurability:
             slot.task = None
 
     @pytest.mark.asyncio
+    async def test_notes_wait_behind_a_durable_write_and_keep_their_order(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A turn-end flush cannot let a later note overtake a durable card."""
+        from threading import Event
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = await asyncio.to_thread(_seeded_slot, state, "ordered-success")
+        running = asyncio.get_running_loop().create_future()
+        slot.task = running
+        entered, release = Event(), Event()
+        write = persist_deferred_notes_sync
+
+        def _blocked_write(*args, **kwargs):
+            entered.set()
+            assert release.wait(10), "the durable write was not released"
+            return write(*args, **kwargs)
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_handlers.persist_deferred_notes_sync", _blocked_write
+        )
+        posting = asyncio.create_task(
+            deliver_note(
+                state,
+                slot,
+                content="durable card",
+                source="merge",
+                durable=True,
+            )
+        )
+        await async_wait_until(entered.is_set, describe=lambda: "the write never entered its hold")
+        _hold_note(slot, "later note")
+        running.cancel()
+        slot.task = None
+
+        assert slot.flush_deferred_notes(markers_only=False) == 0
+        assert [note["content"] for note in slot._deferred_notes] == [
+            "durable card",
+            "later note",
+        ]
+
+        release.set()
+        delivery = await await_until(posting, what="the durable card write")
+        assert not isinstance(delivery, web.Response)
+
+        injected = [row["content"] for row in slot.messages if row.get("role") == "inject"]
+        assert injected == ["durable card", "later note"]
+        assert slot._deferred_notes == []
+
+    @pytest.mark.asyncio
+    async def test_failed_durable_write_releases_the_notes_behind_it(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A failed card is removed before its ordered suffix is flushed."""
+        from threading import Event
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = await asyncio.to_thread(_seeded_slot, state, "ordered-failure")
+        running = asyncio.get_running_loop().create_future()
+        slot.task = running
+        entered, release = Event(), Event()
+
+        def _failed_write(*args, **kwargs):
+            entered.set()
+            assert release.wait(10), "the failed durable write was not released"
+            raise OSError("disk full")
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_handlers.persist_deferred_notes_sync", _failed_write
+        )
+        posting = asyncio.create_task(
+            deliver_note(
+                state,
+                slot,
+                content="failed card",
+                source="merge",
+                durable=True,
+            )
+        )
+        await async_wait_until(entered.is_set, describe=lambda: "the write never entered its hold")
+        _hold_note(slot, "later note")
+        running.cancel()
+        slot.task = None
+
+        assert slot.flush_deferred_notes(markers_only=False) == 0
+        assert [note["content"] for note in slot._deferred_notes] == [
+            "failed card",
+            "later note",
+        ]
+
+        release.set()
+        refusal = await await_until(posting, what="the failed durable card write")
+        assert isinstance(refusal, web.Response)
+        assert refusal.status == 503
+
+        injected = [row["content"] for row in slot.messages if row.get("role") == "inject"]
+        assert injected == ["later note"]
+        assert slot._deferred_notes == []
+
+    @pytest.mark.asyncio
+    async def test_a_withheld_durable_write_releases_the_notes_behind_it(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A card refused for privacy is removed before the notes behind it are flushed."""
+        from threading import Event
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = await asyncio.to_thread(_seeded_slot, state, "ordered-withheld")
+        running = asyncio.get_running_loop().create_future()
+        slot.task = running
+        entered, release = Event(), Event()
+
+        def _withheld_write(*args, **kwargs):
+            entered.set()
+            assert release.wait(10), "the withheld durable write was not released"
+            raise TranscriptWithheld("the source was made private")
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_handlers.persist_deferred_notes_sync", _withheld_write
+        )
+        posting = asyncio.create_task(
+            deliver_note(
+                state,
+                slot,
+                content="withheld card",
+                source="merge",
+                durable=True,
+            )
+        )
+        await async_wait_until(entered.is_set, describe=lambda: "the write never entered its hold")
+        _hold_note(slot, "later note")
+        running.cancel()
+        slot.task = None
+
+        release.set()
+        with pytest.raises(TranscriptWithheld):
+            await await_until(posting, what="the withheld durable card write")
+
+        injected = [row["content"] for row in slot.messages if row.get("role") == "inject"]
+        assert injected == ["later note"]
+        assert slot._deferred_notes == []
+
+    @pytest.mark.asyncio
     async def test_rollback_removes_the_failed_note_by_identity(self, tmp_path: Path, monkeypatch):
         """Two same-content notes from a capped source are byte-identical dicts
         (context None). An equality rollback would evict the sibling that
         already holds a durable 200; identity rollback removes THIS note."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "s2b")
+        slot = await asyncio.to_thread(_seeded_slot, state, "s2b")
         session = effective_session_key(slot)
         earlier = {"content": "same", "cls": "reconcile-note", "context": None, "session": session}
         failing = {"content": "same", "cls": "reconcile-note", "context": None, "session": session}
@@ -200,7 +382,7 @@ class TestEnqueueDurability:
         committed into the foreign transcript's metadata."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "rb1")
+        slot = await asyncio.to_thread(_seeded_slot, state, "rb1")
         authorized_key = slot_history_key(slot)
         note = {
             "id": "rebound00001",
@@ -225,6 +407,54 @@ class TestEnqueueDurability:
         ), "nothing may be written into the transcript the rebind installed"
 
     @pytest.mark.asyncio
+    async def test_an_unbound_channel_slot_persists_its_held_marker(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A slot whose session key is a phantom must still reach its own transcript.
+
+        An unbound channel slot resolves ``effective_session_key`` to ``dashboard:<name>``
+        while its rows live in the channel file, so the two keys differ with NO rebind in
+        play. Authorizing the write with the session key made the guard read that
+        difference as a foreign transcript and refuse, leaving the marker held and
+        undurable through exactly the crash window this seam exists to close.
+        """
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        # The slot NAME is the channel transcript's stem, which is what makes
+        # slot_history_key resolve the channel file rather than a dashboard key.
+        slot = _seeded_slot(state, "slack_1785370133.085469")
+        slot.channel_origin = True
+        slot.linked_session_key = ""
+        transcript_key = slot_history_key(slot)
+        session_key = effective_session_key(slot)
+        assert session_key != transcript_key, (
+            "this slot does not reproduce the mismatch, so the test cannot see the bug: "
+            f"session={session_key!r} transcript={transcript_key!r}"
+        )
+        slot._deferred_notes.append(
+            {
+                "id": "unboundmark1",
+                "content": "— End of section: Phase one —",
+                "role": SECTION_MARKER_ROLE,
+                "cls": "section-marker",
+                "context": None,
+                "session": session_key,
+            }
+        )
+
+        # The guard compares TRANSCRIPT keys, so authorizing with the session key
+        # reads as a foreign transcript and is refused.
+        with pytest.raises(DeferredHoldRebound):
+            persist_held_markers_sync(state.conversation_log, slot, session_key)
+
+        # The transcript key -- what the seam now captures at admission -- is accepted,
+        # so the marker gets its durable copy instead of staying undurable.
+        persist_held_markers_sync(state.conversation_log, slot, transcript_key)
+        # Positive control: the hold is still HELD, not drained -- a release here would
+        # land the row before the re-queued turn's reply and move the boundary.
+        assert slot._deferred_notes, "the marker was released instead of persisted in place"
+
+    @pytest.mark.asyncio
     async def test_rebind_dropped_note_is_refused_not_acknowledged(
         self, tmp_path: Path, monkeypatch
     ):
@@ -236,7 +466,7 @@ class TestEnqueueDurability:
         no live row, no durable entry, no committed row."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "rbdrop")
+        slot = await asyncio.to_thread(_seeded_slot, state, "rbdrop")
         authorized_key = slot_history_key(slot)
         note = {
             "id": "rebounddrop1",
@@ -270,7 +500,7 @@ class TestEnqueueDurability:
         replay."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "twindrop")
+        slot = await asyncio.to_thread(_seeded_slot, state, "twindrop")
         key = slot_history_key(slot)
         note = {
             "id": "twindropid01",
@@ -303,7 +533,7 @@ class TestEnqueueDurability:
         answer would make the caller re-post a line the user already saw."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "liverow")
+        slot = await asyncio.to_thread(_seeded_slot, state, "liverow")
         note = {
             "id": "liverowid001",
             "content": "delivered mid-persist",
@@ -337,7 +567,7 @@ class TestEnqueueDurability:
         same as the generic failure branch."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "hf2")
+        slot = await asyncio.to_thread(_seeded_slot, state, "hf2")
         note = {
             "id": "deliveredrace",
             "content": "drained by the flush mid-persist",
@@ -414,7 +644,7 @@ class TestEnqueueDurability:
         note. Immediate (non-held) notes keep the larger shared bound."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "s5")
+        slot = await asyncio.to_thread(_seeded_slot, state, "s5")
         slot.task = asyncio.get_running_loop().create_future()
         try:
             async with self._make_client(state) as client:
@@ -430,6 +660,182 @@ class TestEnqueueDurability:
             slot.task = None
 
     @pytest.mark.asyncio
+    async def test_serialized_header_limit_refuses_new_cjk_note_without_evicting(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """Admission uses the exact metadata serialization written under the lock.
+
+        Default ``ensure_ascii=True`` doubles a held CJK note into escaped visible
+        and context copies. The first notes remain intact when the next merge would
+        cross the export reader's header ceiling.
+        """
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = await asyncio.to_thread(_seeded_slot, state, "header-full")
+        slot.task = asyncio.get_running_loop().create_future()
+        accepted: list[dict] = []
+        refused = None
+        try:
+            async with self._make_client(state) as client:
+                for index in range(MAX_DEFERRED_NOTES):
+                    response = await client.post(
+                        "/api/chat/slots/header-full/note",
+                        json={
+                            "content": "\u4e2d" * 1000,
+                            "source": f"cjk-header-{index}",
+                        },
+                    )
+                    if response.status != 200:
+                        refused = response
+                        break
+                    accepted = json.loads(json.dumps(_meta(state, slot)["deferred_notes"]))
+
+                assert len(accepted) >= 2
+                assert refused is not None
+                assert refused.status == 413
+                assert (await refused.json())["code"] == "deferred_note_header_full"
+
+            persisted = _meta(state, slot)["deferred_notes"]
+            assert persisted == accepted, "the refusal must not evict acknowledged notes"
+            assert [note["id"] for note in slot._deferred_notes] == [
+                note["id"] for note in accepted
+            ]
+            header = (
+                state.conversation_log._path(slot_history_key(slot))
+                .read_bytes()
+                .splitlines(keepends=True)[0]
+            )
+            assert len(header) <= TRANSCRIPT_HEADER_MAX_BYTES
+            assert all(note["content"] == "\u4e2d" * 1000 for note in persisted)
+            assert all(note["context"]["content"] == "\u4e2d" * 1000 for note in persisted)
+        finally:
+            slot.task = None
+
+    @pytest.mark.parametrize("overflow", [0, 1])
+    def test_serialized_header_body_matches_reader_boundary(
+        self, tmp_path: Path, monkeypatch, overflow: int
+    ):
+        """The reader counts the JSON body without its trailing newline."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = _seeded_slot(state, f"header-boundary-{overflow}")
+        key = slot_history_key(slot)
+        note = {
+            "id": f"boundary{overflow:04d}",
+            "content": "boundary note",
+            "cls": "reconcile-note",
+            "context": None,
+            "session": effective_session_key(slot),
+        }
+        slot._deferred_notes.append(note)
+        candidate = {
+            **_meta(state, slot),
+            "padding": "",
+            "deferred_notes": serialize_deferred_notes([note]),
+        }
+        padding = (
+            TRANSCRIPT_HEADER_MAX_BYTES + overflow - len(json.dumps(candidate).encode("utf-8"))
+        )
+        assert padding > 0
+        state.conversation_log.update_metadata(key, {"padding": "x" * padding})
+
+        if overflow:
+            with pytest.raises(DeferredHoldFull) as raised:
+                _persist(state, slot)
+            assert raised.value.code == "deferred_note_header_full"
+            assert "deferred_notes" not in _meta(state, slot)
+        else:
+            assert _persist(state, slot).written is True
+            body = state.conversation_log._path(key).read_bytes().split(b"\n", 1)[0]
+            assert len(body) == TRANSCRIPT_HEADER_MAX_BYTES
+
+    @pytest.mark.parametrize("overflow", [0, 1])
+    def test_merge_card_header_reserves_both_future_stamps(
+        self, tmp_path: Path, monkeypatch, overflow: int
+    ):
+        """An admitted merge card remains readable after both unguarded stamps."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = _seeded_slot(state, f"stamp-boundary-{overflow}")
+        key = slot_history_key(slot)
+        note_id = f"stampcard{overflow:03d}"
+        note = {
+            "id": note_id,
+            "content": "merge card",
+            "cls": "reconcile-note",
+            "context": None,
+            "session": effective_session_key(slot),
+            "merged_from": {"session": "dashboard:fork"},
+        }
+        slot._deferred_notes.append(note)
+        serialized = serialize_deferred_notes([note])
+        fully_stamped = [{**serialized[0], "consumed": True, "delivered": True}]
+        candidate = {
+            **_meta(state, slot),
+            "padding": "",
+            "deferred_notes": fully_stamped,
+        }
+        padding = (
+            TRANSCRIPT_HEADER_MAX_BYTES + overflow - len(json.dumps(candidate).encode("utf-8"))
+        )
+        assert padding > 0
+        state.conversation_log.update_metadata(key, {"padding": "x" * padding})
+
+        if overflow:
+            with pytest.raises(DeferredHoldFull) as raised:
+                _persist(state, slot)
+            assert raised.value.code == "deferred_note_header_full"
+            return
+
+        assert _persist(state, slot).written is True
+        assert stamp_consumed_merge_cards_sync(state.conversation_log, [(note_id, key)]) == [
+            (note_id, key)
+        ]
+        stamped = _stamp_delivered_merge_cards(_meta(state, slot)["deferred_notes"], {note_id})
+        state.conversation_log.update_metadata(key, {"deferred_notes": stamped})
+        body = state.conversation_log._path(key).read_bytes().split(b"\n", 1)[0]
+        assert len(body) == TRANSCRIPT_HEADER_MAX_BYTES
+
+    def test_corrupt_header_guard_measures_the_healed_record(self, tmp_path: Path, monkeypatch):
+        """A corrupt first line includes every field its healing write creates."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = _seeded_slot(state, "corrupt-header-boundary")
+        key = slot_history_key(slot)
+        note = _hold_note(slot, "\u4e2d" * 5_000)
+        note.update(id="corruptguard", source="")
+        serialized = serialize_deferred_notes([note])
+        healed = {
+            "_type": "metadata",
+            "last_consolidated": 0,
+            "memory_mode": STRICTEST_MEMORY_MODE,
+            "deferred_notes": serialized,
+        }
+        padding = TRANSCRIPT_HEADER_MAX_BYTES + 1 - len(json.dumps(healed).encode("utf-8"))
+        assert padding > 0
+        note["source"] = "x" * padding
+        serialized = serialize_deferred_notes([note])
+        assert (
+            len(
+                json.dumps(
+                    {"memory_mode": STRICTEST_MEMORY_MODE, "deferred_notes": serialized}
+                ).encode("utf-8")
+            )
+            <= TRANSCRIPT_HEADER_MAX_BYTES
+        )
+        healed["deferred_notes"] = serialized
+        assert len(json.dumps(healed).encode("utf-8")) == TRANSCRIPT_HEADER_MAX_BYTES + 1
+
+        path = state.conversation_log._path(key)
+        _, separator, rest = path.read_bytes().partition(b"\n")
+        assert separator
+        path.write_bytes(b"{broken\n" + rest)
+        with pytest.raises(DeferredHoldFull) as raised:
+            _persist(state, slot)
+        assert raised.value.code == "deferred_note_header_full"
+        assert path.read_bytes().startswith(b"{broken\n")
+
+    @pytest.mark.asyncio
     async def test_failed_write_keeps_the_200_when_a_sibling_already_persisted(
         self, tmp_path: Path, monkeypatch
     ):
@@ -441,7 +847,7 @@ class TestEnqueueDurability:
         rolled back."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "sib1")
+        slot = await asyncio.to_thread(_seeded_slot, state, "sib1")
         session = effective_session_key(slot)
         key = slot_history_key(slot)
         note = {
@@ -453,8 +859,10 @@ class TestEnqueueDurability:
         }
         slot._deferred_notes.append(note)
         # The sibling's merge writer already committed the whole live list.
-        state.conversation_log.update_metadata(
-            key, {"deferred_notes": serialize_deferred_notes([note])}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            key,
+            {"deferred_notes": serialize_deferred_notes([note])},
         )
 
         def _boom(conversation_log, s, ensure, authorized_history_key):
@@ -477,7 +885,7 @@ class TestEnqueueDurability:
         so the endpoint answers its uniform not-found shape instead."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "delwon")
+        slot = await asyncio.to_thread(_seeded_slot, state, "delwon")
         key = slot_history_key(slot)
         note = _hold_note(slot, "racing a permanent delete")
         note["id"] = "deletewonrace"
@@ -507,12 +915,14 @@ class TestEnqueueDurability:
         back."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "rebsib")
+        slot = await asyncio.to_thread(_seeded_slot, state, "rebsib")
         key = slot_history_key(slot)
         note = _hold_note(slot, "persisted before the rebind was seen")
         note["id"] = "rebindsibling"
-        state.conversation_log.update_metadata(
-            key, {"deferred_notes": serialize_deferred_notes([note])}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            key,
+            {"deferred_notes": serialize_deferred_notes([note])},
         )
 
         def _rebound(conversation_log, s, ensure, authorized_history_key):
@@ -556,7 +966,7 @@ class TestEnqueueDurability:
         assert len(content) <= MAX_DEFERRED_NOTE_CHARS
 
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "rg1")
+        slot = await asyncio.to_thread(_seeded_slot, state, "rg1")
         slot.task = asyncio.get_running_loop().create_future()
         try:
             async with self._make_client(state) as client:
@@ -585,9 +995,137 @@ class TestEnqueueDurability:
         finally:
             slot.task = None
 
+    @pytest.mark.asyncio
+    async def test_an_immediate_note_refused_for_a_full_queue_writes_nothing(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A caller that refuses a full queue is answered before an idle slot's row lands."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = await asyncio.to_thread(_seeded_slot, state, "full-queue")
+        for index in range(_MAX_PENDING_CONTEXT):
+            seated = slot.append_pending_context(
+                {"content": f"queued {index}", "source": f"caller-{index}", "ephemeral": True}
+            )
+            assert seated, f"seat {index} was refused before the queue was full"
+        rows_before = list(slot.messages)
+        refusal = web.json_response({"code": "queue_full"}, status=429)
+
+        delivery = await deliver_note(
+            state,
+            slot,
+            content="nothing lands while the queue is full",
+            source="merge",
+            on_context_full=lambda: refusal,
+        )
+
+        assert delivery is refusal
+        assert slot.messages == rows_before
+        assert len(slot._pending_context) == _MAX_PENDING_CONTEXT
+
 
 class TestRestartRoundTrip:
     """Gates (a) and (b): survive one restart, deliver once, retire via the save."""
+
+    def test_only_its_own_write_makes_a_note_awaiting_it_durable(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = _seeded_slot(state, "own")
+        waiting = _hold_note(slot, "derived, awaiting its write")
+        waiting.update(id="waiting1", **{AWAITING_DURABLE_WRITE: True})
+        sibling = _hold_note(slot, "a plain note")
+        sibling["id"] = "sibling1"
+
+        # A sibling's write and a full save leave the waiting note off disk.
+        assert _persist(state, slot, ensure=sibling).written is True
+        _save_slot_to_history(state, slot, closed=False)
+        assert [entry["id"] for entry in _meta(state, slot)["deferred_notes"]] == ["sibling1"]
+        # Its own write puts it down, in the order the notes are held.
+        assert _persist(state, slot, ensure=waiting).written is True
+        assert [entry["id"] for entry in _meta(state, slot)["deferred_notes"]] == [
+            "waiting1",
+            "sibling1",
+        ]
+
+    def test_an_empty_window_save_leaves_a_note_awaiting_its_write_off_disk(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("empty")
+        # A session with a metadata line and no messages yet, as a fresh chat has.
+        state.conversation_log.update_metadata(slot_history_key(slot), {"title": "empty"})
+        waiting = _hold_note(slot, "derived, awaiting its write")
+        waiting.update(id="waiting1", **{AWAITING_DURABLE_WRITE: True})
+        plain = _hold_note(slot, "a plain note")
+        plain["id"] = "plain1"
+
+        _save_slot_to_history(state, slot, closed=False, force=True)
+
+        assert [entry["id"] for entry in _meta(state, slot)["deferred_notes"]] == ["plain1"]
+
+    def test_a_note_awaiting_its_write_keeps_later_notes_held(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = _seeded_slot(state, "kept")
+        waiting = _hold_note(slot, "waits for its write")
+        waiting[AWAITING_DURABLE_WRITE] = True
+        later = _hold_note(slot, "delivers later")
+
+        assert slot.flush_deferred_notes(markers_only=False) == 0
+
+        assert slot._deferred_notes == [waiting, later]
+        assert not any(row.get("role") == "inject" for row in slot.messages)
+
+    def test_failed_card_flush_restores_its_context_before_a_save(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = _seeded_slot(state, "card-fail")
+        note = _hold_note(slot, "merge context")
+        note["id"] = "cardflush001"
+        note["merged_from"] = {
+            "session": "dashboard:fork",
+            "slot": "fork",
+            "title": "Fork",
+            "createdAt": "2026-10-02T18:00:00+00:00",
+            "after": "",
+            "through": "message-1",
+            "digest": "ab" * 32,
+            "messages": 1,
+        }
+        assert _persist(state, slot).written is True
+        pending_before = list(slot._pending_context)
+
+        def no_room(*args, **kwargs):
+            raise OSError("no room")
+
+        monkeypatch.setattr(type(slot), "append", no_room)
+        with pytest.raises(OSError):
+            slot.flush_deferred_notes(markers_only=False)
+
+        assert slot._pending_context == pending_before
+        assert slot._deferred_notes[0]["context"]["content"] == "merge context"
+        _save_slot_to_history(state, slot, closed=False)
+        [persisted] = _meta(state, slot)["deferred_notes"]
+        assert persisted["context"]["content"] == "merge context"
+
+    def test_a_hold_is_not_merged_into_a_transcript_recreated_on_its_key(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = _seeded_slot(state, "gone", created_at="2026-10-01T12:00:00+00:00")
+        _hold_note(slot, "for the deleted chat")
+        # A permanent delete, then another chat on the same key.
+        del state._slots["gone"]
+        state.conversation_log.delete_session(slot_history_key(slot))
+        stranger = _seeded_slot(state, "gone", created_at="2026-10-01T12:00:01+00:00")
+        assert stranger._disk_meta_created_at not in ("", slot._disk_meta_created_at)
+
+        assert _persist(state, slot).written is False
+        assert not _meta(state, stranger).get("deferred_notes")
 
     def test_note_survives_restart_and_first_flush_delivers_exactly_once(
         self, tmp_path: Path, monkeypatch
@@ -608,7 +1146,7 @@ class TestRestartRoundTrip:
 
         # First flush after the restart delivers exactly one copy.
         restored._titled = True
-        assert restored.flush_deferred_notes() == 1
+        assert restored.flush_deferred_notes(markers_only=False) == 1
         injected = [m for m in restored.messages if m.get("role") == "inject"]
         assert len(injected) == 1
         assert injected[0]["content"] == "survives the restart"
@@ -654,7 +1192,7 @@ class TestRestartRoundTrip:
         restored = _rehydrate_slot_from_history(state, "rt2")
         assert restored is not None
         restored._titled = True
-        assert restored.flush_deferred_notes() == 1
+        assert restored.flush_deferred_notes(markers_only=False) == 1
         # No save happens: the "crash". The window (with the delivered row)
         # dies here; the durable hold on disk is what survives.
 
@@ -688,7 +1226,7 @@ class TestRestartRoundTrip:
         assert _meta(state, slot).get("deferred_notes")
 
         # Drop at the rebind seam: memory drains, the disk copy stays.
-        assert slot.flush_deferred_notes() == 0
+        assert slot.flush_deferred_notes(markers_only=False) == 0
         assert slot._deferred_notes == []
         assert _meta(state, slot).get(
             "deferred_notes"
@@ -700,7 +1238,7 @@ class TestRestartRoundTrip:
         assert restored is not None
         assert len(restored._deferred_notes) == 1
         restored._titled = True
-        assert restored.flush_deferred_notes() == 0
+        assert restored.flush_deferred_notes(markers_only=False) == 0
         assert not any(m.get("role") == "inject" for m in restored.messages)
 
         # The save retires the dropped entry (the live hold is empty).
@@ -734,7 +1272,7 @@ class TestRestartRoundTrip:
 
         # The turn-end flush delivers A into the in-memory window; no save yet.
         slot._titled = True
-        assert slot.flush_deferred_notes() == 1
+        assert slot.flush_deferred_notes(markers_only=False) == 1
 
         # A new note lands and persists while A's row is still unsaved.
         slot._deferred_notes.append(
@@ -782,7 +1320,7 @@ class TestRestartRoundTrip:
         )
         assert _persist(state, slot).written is True
         slot._titled = True
-        assert slot.flush_deferred_notes() == 1  # A's row is now in the window
+        assert slot.flush_deferred_notes(markers_only=False) == 1  # A's row is now in the window
 
         # B lands durably AFTER the flush — the racing enqueue: on disk (and
         # held live), its row nowhere.
@@ -830,7 +1368,7 @@ class TestRestartRoundTrip:
             }
         )
         assert _persist(state, slot).written is True
-        assert slot.flush_deferred_notes() == 0  # dropped at the rebind seam
+        assert slot.flush_deferred_notes(markers_only=False) == 0  # dropped at the rebind seam
         assert slot._dropped_note_ids == {"droppedid001"}
 
         real_atomic_write = cp.atomic_write
@@ -875,447 +1413,29 @@ class TestRestartRoundTrip:
         )
 
 
-class TestRestoreTrustBoundary:
-    """Gate (d): persisted metadata is validated, capped, and fail-closed."""
+class TestRebindDropArmsTheSave:
+    """Gate (b) corollary: dropping a held note at the rebind seam must mark the
+    slot dirty, so the save that retires the note's durable entry is armed.
 
-    def test_restore_is_a_trust_boundary(self, tmp_path: Path, monkeypatch):
-        """Persisted notes are sanitized and capped at the durable CEILING
-        (not the live cap — every durable entry is a 200-acknowledged note,
-        and a restore that kept only the live cap's worth would silently
-        discard acknowledged content); a note without an authorization
-        session is dropped, never delivered unconditionally."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    The terminal ``done`` row the queue cycle appends after
+    ``flush_deferred_notes`` is wire-only and does not mark the slot dirty, so
+    the drop itself has to arm the save -- otherwise the dropped-note id sits
+    only in memory, a restart replays the note, and it is dropped again every
+    cycle until the hold's ceiling fills.
+    """
+
+    def test_dropped_note_at_rebind_seam_dirties_the_slot(self, tmp_path: Path):
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "tb1")
-        session = effective_session_key(slot)
-        ceiling = 2 * MAX_DEFERRED_NOTES
-        raw = [
-            "not a dict",
-            {"content": "", "session": session},  # empty content: dropped
-            {"content": "no session"},  # unconditional delivery: dropped
-            {"content": "bad session", "session": 7},  # non-str session: dropped
-        ] + [
-            {"content": f"n{i}", "session": session, "cls": "", "context": "not-a-dict"}
-            for i in range(ceiling + 5)
-        ]
-        state.conversation_log.update_metadata(slot_history_key(slot), {"deferred_notes": raw})
+        slot = _seeded_slot(state, "rebind-drop")
 
-        del state._slots["tb1"]
-        restored = _rehydrate_slot_from_history(state, "tb1")
-        assert restored is not None
-        notes = restored._deferred_notes
-        assert len(notes) == ceiling, "a restore is bounded by the durable ceiling"
-        assert [n["content"] for n in notes] == [f"n{i}" for i in range(ceiling)]
-        for note in notes:
-            assert note["session"] == session
-            assert note["cls"] == "reconcile-note"  # empty cls falls back
-            assert note["context"] is None  # non-dict context dropped
+        note = _hold_note(slot)
+        note["id"] = "rebinddirty1"
+        # Authorize the note for a different session than the slot routes to.
+        note["session"] = effective_session_key(slot) + "-stale"
 
-    def test_restore_replays_every_acknowledged_entry_up_to_the_ceiling(
-        self, tmp_path: Path, monkeypatch
-    ):
-        """A durable hold at the 2x ceiling (10 delivered-but-unsaved retained
-        + 10 live) is a documented, supported state. A restore must replay ALL
-        of it: the newest half are undelivered 200-acknowledged notes whose
-        callers were told not to re-post, so capping the restore at the live
-        cap would silently discard exactly those."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "tb2")
-        session = effective_session_key(slot)
-        ceiling = 2 * MAX_DEFERRED_NOTES
-        entries = [
-            {
-                "id": f"ack{i:09d}",
-                "content": f"acked {i}",
-                "cls": "reconcile-note",
-                "session": session,
-            }
-            for i in range(ceiling)
-        ]
-        state.conversation_log.update_metadata(slot_history_key(slot), {"deferred_notes": entries})
+        slot._dirty = False
+        dropped = slot.flush_deferred_notes(markers_only=False)
 
-        del state._slots["tb2"]
-        restored = _rehydrate_slot_from_history(state, "tb2")
-        assert restored is not None
-        assert len(restored._deferred_notes) == ceiling
-        restored._titled = True
-        assert (
-            restored.flush_deferred_notes() == ceiling
-        ), "the first flush must deliver every restored acknowledged note"
-        # The save that commits the delivered rows retires all of them.
-        restored.drain()
-        _save_slot_to_history(state, restored, closed=False)
-        assert "deferred_notes" not in _meta(state, restored)
-
-    def test_restored_context_is_schema_validated(self):
-        """A malformed context half must be dropped ALONE (visible note kept):
-        a non-numeric maxAge/injectedAt raises TypeError inside
-        context_entry_expired at promotion, and a missing content KeyErrors at
-        drain — a poison pill that re-raises at every flush seam."""
-        good_ctx = {
-            "content": "ctx",
-            "source": "note",
-            "ephemeral": True,
-            "injectedAt": 123.0,
-            "maxAge": 60,
-            "noteSession": "stale:stamp",  # must be discarded on rebuild
-        }
-        raw = [
-            {"content": "bad maxAge", "session": "s", "context": {**good_ctx, "maxAge": "bad"}},
-            {
-                "content": "bad injectedAt",
-                "session": "s",
-                "context": {**good_ctx, "injectedAt": None},
-            },
-            {
-                "content": "no ctx content",
-                "session": "s",
-                "context": {"source": "note", "injectedAt": 1.0, "ephemeral": True},
-            },
-            {
-                "content": "bool injectedAt",
-                "session": "s",
-                "context": {**good_ctx, "injectedAt": True},
-            },
-            {"content": "good", "session": "s", "context": dict(good_ctx)},
-        ]
-        notes = sanitize_restored_deferred_notes(raw)
-        assert [n["content"] for n in notes] == [
-            "bad maxAge",
-            "bad injectedAt",
-            "no ctx content",
-            "bool injectedAt",
-            "good",
-        ]
-        assert [n["context"] for n in notes[:4]] == [None, None, None, None]
-        kept = notes[4]["context"]
-        assert kept == {
-            "content": "ctx",
-            "source": "note",
-            "ephemeral": True,
-            "injectedAt": 123.0,
-            "maxAge": 60,
-        }, "a valid context is rebuilt with exactly the known keys"
-
-    def test_serialized_hold_is_verbatim(self):
-        """The durable copy replays exactly what the 200 accepted — content is
-        never truncated or altered. The size problem is solved at the enqueue
-        boundary (413) instead."""
-        content = "x" * MAX_DEFERRED_NOTE_CHARS
-        note = {
-            "content": content,
-            "cls": "reconcile-note",
-            "context": {"content": content, "source": "note", "ephemeral": True, "injectedAt": 1.0},
-            "session": "s",
-        }
-        [entry] = serialize_deferred_notes([note])
-        assert entry["content"] == content
-        assert entry["context"]["content"] == content
-
-    def test_restore_drops_over_bound_content_instead_of_truncating(self):
-        """The enqueue boundary rejects oversized deferred notes before any
-        200, so an over-bound persisted entry can only be tampering or
-        corruption — dropped fail-closed, never altered."""
-        oversized = "x" * (MAX_DEFERRED_NOTE_CHARS + 1)
-        raw = [
-            {"content": oversized, "session": "s"},
-            {"content": "kept", "session": "s", "context": None},
-        ]
-        notes = sanitize_restored_deferred_notes(raw)
-        assert [n["content"] for n in notes] == ["kept"]
-
-    def test_hold_full_refuses_instead_of_evicting(self, tmp_path: Path, monkeypatch):
-        """A retained entry is the only durable copy of an acknowledged note.
-        When the union would exceed the ceiling, the NEW note is refused
-        (DeferredHoldFull -> the handler's 429), never an eviction."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "hf1")
-        session = effective_session_key(slot)
-        # Fill the durable hold to the 2x ceiling with retained entries.
-        retained = [
-            {"id": f"ret{i:09d}", "content": f"r{i}", "cls": "reconcile-note", "session": session}
-            for i in range(2 * MAX_DEFERRED_NOTES)
-        ]
-        state.conversation_log.update_metadata(slot_history_key(slot), {"deferred_notes": retained})
-        slot._deferred_notes.append(
-            {
-                "id": "new000000001",
-                "content": "one too many",
-                "cls": "reconcile-note",
-                "context": None,
-                "session": session,
-            }
-        )
-        with pytest.raises(DeferredHoldFull):
-            _persist(state, slot)
-        persisted = _meta(state, slot)["deferred_notes"]
-        assert len(persisted) == 2 * MAX_DEFERRED_NOTES, "no retained entry may be evicted"
-        assert all(entry["id"].startswith("ret") for entry in persisted)
-
-    def test_ensure_pins_a_note_a_racing_flush_already_drained(self, tmp_path: Path, monkeypatch):
-        """F2: the POST's note can be drained by a turn-end flush before the
-        worker thread reads the live hold. The write must still contain that
-        note's entry — otherwise the 200 acknowledges a note with no durable
-        copy anywhere."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "en1")
-        note = {
-            "id": "racedrained1",
-            "content": "drained before the persist read",
-            "cls": "reconcile-note",
-            "context": None,
-            "session": effective_session_key(slot),
-        }
-        # The racing flush already drained it: the live hold is empty and the
-        # note was never on disk.
-        assert slot._deferred_notes == []
-        assert _persist(state, slot, ensure=note).written is True
-        persisted = _meta(state, slot)["deferred_notes"]
-        assert [entry["id"] for entry in persisted] == ["racedrained1"]
-
-    def test_non_finite_ttl_fields_are_dropped_fail_closed(self):
-        """NaN/Infinity pass isinstance and sign checks (NaN comparisons are
-        all False), producing restored context that never expires. The
-        sanitizer drops the context half fail-closed while keeping the
-        visible note, same as any other malformed context."""
-        base = {
-            "content": "note body",
-            "session": "dashboard:x",
-            "cls": "reconcile-note",
-        }
-
-        def entry(ctx_overrides):
-            ctx = {
-                "content": "ctx",
-                "source": "note",
-                "ephemeral": True,
-                "injectedAt": 1_000.0,
-            }
-            ctx.update(ctx_overrides)
-            return dict(base, id="ttlprobe0001", context=ctx)
-
-        for bad in (
-            {"injectedAt": float("nan")},
-            {"injectedAt": float("inf")},
-            {"maxAge": float("nan")},
-            {"maxAge": float("inf")},
-            {"maxAge": 0},
-            {"maxAge": -1},
-            {"maxAge": 10**400},
-        ):
-            restored = sanitize_restored_deferred_notes([entry(bad)])
-            assert len(restored) == 1, f"visible note must survive {bad}"
-            assert restored[0]["context"] is None, f"context must drop for {bad}"
-        good = sanitize_restored_deferred_notes([entry({"maxAge": 60})])
-        assert good[0]["context"] is not None
-
-    def test_restore_drops_an_entry_whose_row_is_already_committed(
-        self, tmp_path: Path, monkeypatch
-    ):
-        """The rows-only handover save commits the delivered row (meta.noteId)
-        while deferring the metadata rewrite, so a restart in that window
-        sees BOTH the committed row and the stale on-disk hold. Restoring
-        that hold would deliver the acknowledged note a second time — the
-        restore drops entries the transcript already owns."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "rowwin")
-        key = slot_history_key(slot)
-        note = {
-            "id": "rowcommitted",
-            "content": "delivered; save was rows-only; hold is stale",
-            "cls": "reconcile-note",
-            "context": None,
-            "session": effective_session_key(slot),
-        }
-        slot._deferred_notes.append(note)
-        slot._titled = True
-        # Deliver the row and commit it with a full save...
-        assert slot.flush_deferred_notes() == 1
-        slot.drain()
-        _save_slot_to_history(state, slot, closed=False)
-        # ...then recreate the rows-only window: the stale hold is still on
-        # the metadata line even though the row is committed.
-        state.conversation_log.update_metadata(
-            key, {"deferred_notes": serialize_deferred_notes([note])}
-        )
-        del state._slots["rowwin"]
-        restored = _rehydrate_slot_from_history(state, "rowwin")
-        assert restored is not None
-        assert restored._deferred_notes == [], "a committed row's hold must not replay"
-        # The filtered entry's row lives in the already-committed transcript,
-        # which a later save's own window may never carry (rows-only handover
-        # commits into the frozen prefix). The restore must record the id for
-        # row-less retirement, and the next full save must actually retire
-        # the entry — otherwise it survives every retirement pass and
-        # permanently consumes one of the durable hold's ceiling slots.
-        assert "rowcommitted" in restored._dropped_note_ids
-        restored._titled = True
-        restored.append("user", "next turn after restore")
-        restored.drain()
-        _save_slot_to_history(state, restored, closed=False)
-        leftover = state.conversation_log._read_metadata(key).get("deferred_notes") or []
-        assert all(
-            entry.get("id") != "rowcommitted" for entry in leftover
-        ), "the committed entry must be retired by the next full save, not retained forever"
-
-    @pytest.mark.asyncio
-    async def test_recorded_drop_dominates_durable_evidence(self, tmp_path: Path, monkeypatch):
-        """A durable entry whose id the flush recorded DROPPED is already
-        scheduled for row-less retirement: the next save removes it with no
-        delivered row. Counting it as evidence would back a 200 with an entry
-        the save destroys — a loss the caller never retries. The refusal must
-        stand even when a sibling's merge writer put the entry on disk."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "dropdur")
-        key = slot_history_key(slot)
-        note = {
-            "id": "dropdurable1",
-            "content": "sibling persisted it; flush dropped it",
-            "cls": "reconcile-note",
-            "context": None,
-            "session": "app:some-other-session",
-        }
-        # A sibling's merge writer committed the whole live list first...
-        state.conversation_log.update_metadata(
-            key, {"deferred_notes": serialize_deferred_notes([note])}
-        )
-        # ...then the turn-end flush dropped the note at its seam.
-        slot._dropped_note_ids.add("dropdurable1")
-        assert slot._deferred_notes == []
-        assert slot_history_key(slot) == key
-
-        resp = await _persist_deferred_note_hold(state, slot, note, key)
-        assert resp is not None, "a drop-marked durable entry is not delivery evidence"
-        assert resp.status == 404
-
-    @pytest.mark.asyncio
-    async def test_delete_landing_before_the_probe_is_still_refused(
-        self, tmp_path: Path, monkeypatch
-    ):
-        """A permanent delete can land BEFORE the durable-identity probe runs,
-        so a point-in-time file check sees 'no file' and misreads the slot as
-        never-persisted — a 200 for a note that cannot survive restart. The
-        slot-side flag is monotonic: once the slot has observed its on-disk
-        identity, a no-line outcome is refused no matter when the delete
-        landed."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "earlydel")
-        key = slot_history_key(slot)
-        assert slot._disk_meta_observed is True, "the full save proves the identity"
-        note = _hold_note(slot, "racing an earlier permanent delete")
-        note["id"] = "earlydelete01"
-        # The delete lands BEFORE _persist_deferred_note_hold's probe.
-        state.conversation_log._path(key).unlink()
-
-        def _no_line(conversation_log, s, ensure, authorized_history_key):
-            return DeferredHoldOutcome(written=False, evidence=NoteEvidence(False, False))
-
-        monkeypatch.setattr(
-            "kiro_crew.dashboard.chat_handlers.persist_deferred_notes_sync", _no_line
-        )
-        resp = await _persist_deferred_note_hold(state, slot, note, key)
-        assert resp is not None and resp.status == 404
-        assert note not in slot._deferred_notes
-
-    def test_committed_row_filter_is_pure_over_the_loaded_window(self):
-        """The restore-time dedup must scan the message window the restore
-        already loaded — never re-open the transcript on the event loop. The
-        filter drops exactly the entries whose noteId a loaded row carries,
-        and an empty/absent window keeps everything (duplicate direction,
-        never loss)."""
-        notes = [
-            {"id": "aaa111", "content": "x", "session": "s"},
-            {"id": "bbb222", "content": "y", "session": "s"},
-        ]
-        messages = [
-            {"role": "reconcile-note", "content": "x", "meta": {"noteId": "aaa111"}},
-            {"role": "user", "content": "unrelated"},
-            "not-a-dict",
-        ]
-        kept = drop_committed_restored_notes(messages, list(notes))
-        assert [entry["id"] for entry in kept] == ["bbb222"]
-        assert drop_committed_restored_notes([], list(notes)) == notes
-        assert drop_committed_restored_notes(None, list(notes)) == notes
-
-    def test_late_ensure_does_not_resurrect_a_committed_note(self, tmp_path: Path, monkeypatch):
-        """A delayed persist worker must not re-add a hold whose delivered row
-        a flush+save pair already COMMITTED and retired — the restore would
-        replay a second copy of a line the transcript permanently carries.
-        Under the lock, an ensure whose noteId is already in the committed
-        transcript is skipped."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "le1")
-        note = {
-            "id": "committed0001",
-            "content": "delivered, saved, retired — then the worker wakes",
-            "cls": "reconcile-note",
-            "context": None,
-            "session": effective_session_key(slot),
-        }
-        slot._deferred_notes.append(note)
-        slot._titled = True
-        # The flush delivers the row and the save commits + retires it —
-        # all BEFORE the enqueue's persist worker gets scheduled.
-        assert slot.flush_deferred_notes() == 1
-        slot.drain()
-        _save_slot_to_history(state, slot, closed=False)
-        assert "deferred_notes" not in _meta(state, slot)
-
-        # The late worker finally runs, with the note it was told to ensure.
-        assert _persist(state, slot, ensure=note).written is True
-        assert not _meta(state, slot).get(
-            "deferred_notes"
-        ), "a committed note's hold must not be resurrected"
-        # And a restart replays nothing extra: exactly one copy in the rows.
-        del state._slots["le1"]
-        restored = _rehydrate_slot_from_history(state, "le1")
-        assert restored is not None
-        assert restored._deferred_notes == []
-        copies = [
-            m
-            for m in restored.messages
-            if m.get("role") == "inject" and "then the worker wakes" in str(m.get("content"))
-        ]
-        assert len(copies) == 1
-
-    def test_empty_window_merge_save_unions_instead_of_shrinking(self, tmp_path: Path, monkeypatch):
-        """F1's merge-path sibling: a forced save of an empty-window slot must
-        not mirror the (possibly just-drained) live hold over a disk entry
-        whose delivered row this save does not write. Merge writers union;
-        only the full save's paired snapshot retires."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-        slot = state.get_or_create_slot("mw1")
-        slot._titled = True
-        key = slot_history_key(slot)
-        state.conversation_log.update_metadata(
-            key,
-            {
-                "deferred_notes": [
-                    {
-                        "id": "keepme000001",
-                        "content": "delivered into an unsaved window",
-                        "cls": "reconcile-note",
-                        "session": effective_session_key(slot),
-                    }
-                ]
-            },
-        )
-        assert slot.messages == [] and slot._deferred_notes == []
-        _save_slot_to_history(state, slot, force=True)
-        persisted = _meta(state, slot).get("deferred_notes")
-        assert (
-            persisted and persisted[0]["id"] == "keepme000001"
-        ), "the empty-window merge save must retain the disk entry"
-
-    def test_sanitizer_rejects_non_list_values(self):
-        assert sanitize_restored_deferred_notes(None) == []
-        assert sanitize_restored_deferred_notes("[]") == []
-        assert sanitize_restored_deferred_notes({"content": "x"}) == []
+        assert dropped == 0, "a rebound note is dropped, not delivered"
+        assert "rebinddirty1" in slot._dropped_note_ids
+        assert slot._dirty is True, "recording the dropped id must arm the save"

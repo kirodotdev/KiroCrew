@@ -31,11 +31,13 @@ from kiro_crew.dashboard.chat_tags_policy import (
 )
 from kiro_crew.dashboard.chat_tags_store import (
     _bump_slot_tags_revision,
+    _next_order,
     _order_key,
     _tags_write_lock,
 )
 from kiro_crew.dashboard.chat_tags_vocabulary import _refuse_vocabulary_write
 from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.create_rate_limit import TAG_COLUMN_CREATE, allow_create
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.slot_ownership import (
@@ -50,6 +52,7 @@ from kiro_crew.dashboard.token_auth import (
     refuse_unattributable_caller,
     request_origin,
 )
+from kiro_crew.hooks import dispatch_session_lane_changed_bulk
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_tags")
@@ -69,6 +72,57 @@ _VALID_STATE_KEYS = {"needs_approval", "waiting", "working", "idle"}
 
 
 # ── Slot tag assignment ────────────────────────────────────────────────────
+
+
+def _tag_vocabulary(state: DashboardState) -> dict[str, dict]:
+    """``{id: tag}`` over the live vocabulary, for resolving a slot's tag ids.
+
+    ``slot.tags`` holds ids; the ``status`` field that makes an id a LANE lives on
+    the tag object here. Built per dispatch rather than cached: ``state._tags`` is
+    mutated under ``_tags_write_lock`` by the tag CRUD, and a stale view would
+    classify a freshly promoted label as not-a-lane. The slot create is the one
+    dispatch that awaits after the lock before it fires, so it takes the lock
+    again to build this view.
+    """
+    return {
+        tag_id: tag
+        for tag in state._tags
+        if isinstance(tag, dict) and isinstance(tag_id := tag.get("id"), str)
+    }
+
+
+async def _persisted_tag_write(
+    state: DashboardState, slot, *, expected_history_key: str | None
+) -> tuple[bool, bool]:
+    """Persist a tag mutation; return ``(written, confirmed)``.
+
+    ``best_effort=True`` swallows a lock timeout or I/O error, marks the slot dirty
+    for the periodic flush and returns ``True`` -- a return its own docstring says
+    "does NOT prove a committed write", so a lane hook fired on it takes close-out
+    action for a transition that is not on disk. This takes the CONFIRMING mode and
+    re-arms that flush itself: the acknowledged edit is still retried and the
+    response unchanged, while the caller learns the write failed. ``written`` stays
+    the save's refused-without-writing signal.
+    """
+    try:
+        return (
+            await save_slot_off_loop(
+                state,
+                slot,
+                force=True,
+                best_effort=False,
+                expected_history_key=expected_history_key,
+            ),
+            True,
+        )
+    except Exception:  # noqa: BLE001 - mirrors the best_effort re-arm it replaces
+        slot._dirty = True
+        logger.warning(
+            "chat_tags: tag save failed slot=%s, holding lane hooks back",
+            slot.key,
+            exc_info=True,
+        )
+        return True, False
 
 
 async def api_chat_slot_tags(request: web.Request) -> web.Response:
@@ -101,7 +155,10 @@ async def api_chat_slot_tags(request: web.Request) -> web.Response:
     # the app guard below is a no-op for it and would let it tag ANY session.
     # Lazy import avoids a module-load cycle (session_control imports
     # chat_folders). A non-member caller makes this a no-op.
-    from kiro_crew.dashboard.chat_folders import member_slot_write_refused
+    from kiro_crew.dashboard.chat_folders import (
+        member_slot_write_refused,
+        refuse_channel_reachable_agent,
+    )
 
     refused = member_slot_write_refused(state, request, slot, "chat.slot_tags")
     if refused is not None:
@@ -109,6 +166,8 @@ async def api_chat_slot_tags(request: web.Request) -> web.Response:
     request_app = effective_request_app(state, request)
     if (denied := deny_app_slot_access(request_app, slot, slot.key, "chat.slot_tags")) is not None:
         return denied
+    if (refused := refuse_channel_reachable_agent(request, "chat.slot_tags", name)) is not None:
+        return refused
     # Capture the transcript key the lookup above just covered, BEFORE the
     # body-parse and lock awaits: ``linked_session_key`` is rebound on
     # already-live slots with no ``running`` gate (cron completions, workflow
@@ -255,9 +314,10 @@ async def api_chat_slot_tags(request: web.Request) -> web.Response:
         prior_tags_revision = slot.tags_revision
         slot.tags = new_tags
         written_tags_revision = _bump_slot_tags_revision(slot)
-        if not await save_slot_off_loop(
-            state, slot, force=True, expected_history_key=authorized_history_key
-        ):
+        written, persist_confirmed = await _persisted_tag_write(
+            state, slot, expected_history_key=authorized_history_key
+        )
+        if not written:
             # Refused without writing: the session was permanently deleted or
             # rebound mid-persist. Roll back the live field — but only while
             # it still holds THIS request's value: the write span awaits, so
@@ -274,8 +334,8 @@ async def api_chat_slot_tags(request: web.Request) -> web.Response:
                 # must adopt; broadcast it so they reconverge now.
                 _bump_slot_tags_revision(slot)
             # The UNPINNED periodic flush may have persisted the provisional
-            # value to the slot's current transcript while this save awaited
-            # (review-caught): mark dirty so the next flush reconverges the
+            # value to the slot's current transcript while this save awaited:
+            # mark dirty so the next flush reconverges the
             # durable record to the rolled-back live state.
             slot._dirty = True
             state.push_slots_update()
@@ -309,6 +369,17 @@ async def api_chat_slot_tags(request: web.Request) -> web.Response:
             )
 
     state.push_slots_update()
+    # The write is persisted and answered by here, so a hook cannot veto it and a
+    # hook that breaks cannot wedge the board. The rollback branch above returns
+    # before this point, which is what keeps a refused write silent, and
+    # ``persist_confirmed`` keeps a SWALLOWED save failure silent too.
+    if persist_confirmed:
+        await dispatch_session_lane_changed_bulk(
+            [(slot.key, prior_tags, new_tags)],
+            tags_by_id=_tag_vocabulary(state),
+            session_keys={slot.key: effective_session_key(slot)},
+            request=request,
+        )
     sel().log_api_access(
         caller="dashboard",
         operation="chat.slot_tags",
@@ -356,7 +427,9 @@ def _normalize_column(
             return None
         if not all(isinstance(t, str) and t in valid_ids for t in tag_ids):
             return None
-        cleaned["tag_ids"] = [str(t) for t in tag_ids]
+        # A repeated id keeps its first place, as the slot and folder tag
+        # writers dedupe: a doubled id would also miss the ensure twin match.
+        cleaned["tag_ids"] = list(dict.fromkeys(str(t) for t in tag_ids))
     if "mode" in raw:
         mode = str(raw.get("mode") or "any")
         if mode not in _VALID_MODES:
@@ -371,8 +444,19 @@ def _normalize_column(
                 cleaned["order"] = int(order_val)
             except (TypeError, ValueError):
                 pass
+            except OverflowError:
+                # JSON's 1e400 parses as infinity, which no position can hold:
+                # refused as an invalid payload rather than raised as a 500.
+                return None
     if "include_untagged" in raw:
-        cleaned["include_untagged"] = bool(raw.get("include_untagged"))
+        # A spelled "false"/"0"/"no"/"off" means False, as in the folder
+        # route; any other value keeps the truthiness it was always saved with.
+        # Imported here: this module is facade-mirrored and takes no new
+        # top-level name.
+        from kiro_crew.config.fields import _coerce_bool
+
+        include = raw.get("include_untagged")
+        cleaned["include_untagged"] = _coerce_bool(include, bool(include))
     if "source" in raw:
         source = str(raw.get("source") or "tags")
         if source not in _VALID_SOURCES:
@@ -403,7 +487,22 @@ def _normalize_column(
 async def api_chat_tag_columns(request: web.Request) -> web.Response:
     """GET /api/chat/tag-columns — list sidebar column layout."""
     state: DashboardState = request.app["state"]
+    await _reread_failed_tag_boards(state)
     return web.json_response(sorted(state._tag_boards, key=_order_key))
+
+
+async def _reread_failed_tag_boards(state: DashboardState) -> None:
+    """Re-read ``tag_boards.json`` before a column write or list when its last load failed.
+
+    A file that was only held at boot is intact, so the write works on its columns
+    instead of refusing until a restart. The write lock keeps another column write
+    from reading the list while it is replaced. A file that still cannot be read
+    stays refused: the write that follows fails exactly as it does without this.
+    """
+    if getattr(state, "_tag_boards_load_failed", False) is not True:
+        return
+    async with _tags_write_lock(state):
+        await asyncio.to_thread(state._reload_tag_boards_if_load_failed)
 
 
 def _state_lane_owner(
@@ -464,12 +563,13 @@ async def api_chat_tag_column_create(request: web.Request) -> web.Response:
     # The create budget is charged further down, only on an actual append, so
     # an ``ensure`` retry that finds its twin (or an existing lane) costs nothing.
     rl_source, rl_caller = request_origin(request, what="tag column write", log=logger)
+    await _reread_failed_tag_boards(state)
     body, body_err = await read_bounded_json(request)
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
     async with _tags_write_lock(state):
-        column = _normalize_column(state, {**body, "order": len(state._tag_boards)})
+        column = _normalize_column(state, {**body, "order": _next_order(state._tag_boards)})
         if column is None:
             return web.json_response(
                 {"error": "invalid column payload", "code": "invalid_column_payload"}, status=400
@@ -537,6 +637,10 @@ async def api_chat_tag_column_create(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "persist failed", "code": "persist_failed"}, status=500
             )
+    # An open tab learns of the column write through the tags generation
+    # on the slots frame, so the frame has to go out now.
+    state.bump_tags_generation()
+    state.push_slots_update()
     sel().log_api_access(
         caller=rl_caller,
         operation="chat.tag_column_create",
@@ -555,6 +659,7 @@ async def api_chat_tag_column_update(request: web.Request) -> web.Response:
         return refused
     rl_source, rl_caller = request_origin(request, what="tag column write", log=logger)
     cid = request.match_info["id"]
+    await _reread_failed_tag_boards(state)
     column = next((c for c in state._tag_boards if c.get("id") == cid), None)
     if not column:
         return web.json_response({"error": "not found", "code": "not_found"}, status=404)
@@ -601,6 +706,10 @@ async def api_chat_tag_column_update(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "persist failed", "code": "persist_failed"}, status=500
             )
+    # An open tab learns of the column write through the tags generation
+    # on the slots frame, so the frame has to go out now.
+    state.bump_tags_generation()
+    state.push_slots_update()
     sel().log_api_access(
         caller=rl_caller,
         operation="chat.tag_column_update",
@@ -619,6 +728,7 @@ async def api_chat_tag_column_delete(request: web.Request) -> web.Response:
         return refused
     rl_source, rl_caller = request_origin(request, what="tag column write", log=logger)
     cid = request.match_info["id"]
+    await _reread_failed_tag_boards(state)
     if not any(c.get("id") == cid for c in state._tag_boards):
         return web.json_response({"error": "not found", "code": "not_found"}, status=404)
     async with _tags_write_lock(state):
@@ -636,6 +746,10 @@ async def api_chat_tag_column_delete(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "persist failed", "code": "persist_failed"}, status=500
             )
+    # An open tab learns of the column write through the tags generation
+    # on the slots frame, so the frame has to go out now.
+    state.bump_tags_generation()
+    state.push_slots_update()
     sel().log_api_access(
         caller=rl_caller,
         operation="chat.tag_column_delete",
@@ -653,6 +767,7 @@ async def api_chat_tag_columns_reorder(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     rl_source, rl_caller = request_origin(request, what="tag column write", log=logger)
+    await _reread_failed_tag_boards(state)
     body, body_err = await read_bounded_json(request)
     if body_err is not None:
         return body_err
@@ -683,7 +798,9 @@ async def api_chat_tag_columns_reorder(request: web.Request) -> web.Response:
                     status=409,
                 )
         original_order = [(col.get("id"), col.get("order", 0)) for col in state._tag_boards]
-        order_map = {str(cid): i for i, cid in enumerate(ids)}
+        # A repeated id keeps its first place, like the pinned-order writer's
+        # dedupe: positions then run 0..n-1 with no gap and no shared value.
+        order_map = {cid: i for i, cid in enumerate(dict.fromkeys(str(c) for c in ids))}
         # Push columns not present in the reorder payload past the explicit
         # ordering so they don't collide with the new sequential indices.
         next_order = len(order_map)
@@ -710,6 +827,10 @@ async def api_chat_tag_columns_reorder(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "persist failed", "code": "persist_failed"}, status=500
             )
+    # An open tab learns of the column write through the tags generation
+    # on the slots frame, so the frame has to go out now.
+    state.bump_tags_generation()
+    state.push_slots_update()
     sel().log_api_access(
         caller=rl_caller,
         operation="chat.tag_columns_reorder",
@@ -757,7 +878,10 @@ async def api_chat_slot_drop(request: web.Request) -> web.Response:
     refused = refuse_unattributable_caller(state, request, "chat.slot_drop")
     if refused is not None:
         return refused
-    from kiro_crew.dashboard.chat_folders import member_slot_write_refused
+    from kiro_crew.dashboard.chat_folders import (
+        member_slot_write_refused,
+        refuse_channel_reachable_agent,
+    )
 
     refused = member_slot_write_refused(state, request, slot, "chat.slot_drop")
     if refused is not None:
@@ -765,6 +889,8 @@ async def api_chat_slot_drop(request: web.Request) -> web.Response:
     request_app = effective_request_app(state, request)
     if (denied := deny_app_slot_access(request_app, slot, slot.key, "chat.slot_drop")) is not None:
         return denied
+    if (refused := refuse_channel_reachable_agent(request, "chat.slot_drop", name)) is not None:
+        return refused
     # Capture the transcript key the lookup above just covered, BEFORE the
     # body-parse await — the same rebind window PUT /tags documents. The
     # re-check below and the save's expected_history_key pin together keep
@@ -819,7 +945,7 @@ async def api_chat_slot_drop(request: web.Request) -> web.Response:
 
     # Serialize the whole resolve/re-check/mutate/persist/rollback span under
     # the same lock every other tags writer holds (PUT /tags, the tag-delete
-    # strip, auto-tag). Two reasons, both review-caught: (1) with awaits
+    # strip, auto-tag). Two reasons: (1) with awaits
     # inside the span, a second concurrent writer would capture this one's
     # value as its rollback snapshot, and value-based rollback cannot tell
     # "my write survived" from "someone else wrote the same value" — a
@@ -924,9 +1050,10 @@ async def api_chat_slot_drop(request: web.Request) -> web.Response:
                 )
         slot.tags = written_tags
         written_tags_revision = _bump_slot_tags_revision(slot)
-        if not await save_slot_off_loop(
-            state, slot, force=True, expected_history_key=authorized_history_key
-        ):
+        written, persist_confirmed = await _persisted_tag_write(
+            state, slot, expected_history_key=authorized_history_key
+        )
+        if not written:
             # Refused without writing: the session was permanently deleted or
             # rebound mid-persist. Roll back the live field — but only while
             # it still holds THIS request's value, so a non-endpoint writer's
@@ -941,12 +1068,21 @@ async def api_chat_slot_drop(request: web.Request) -> web.Response:
                 # rejected tags.
                 _bump_slot_tags_revision(slot)
             # The UNPINNED periodic flush may have persisted the provisional
-            # value while this save awaited (review-caught): mark dirty so the
+            # value while this save awaited: mark dirty so the
             # next flush reconverges the durable record to the live state.
             slot._dirty = True
             state.push_slots_update()
             return _rejected("session was deleted or rebound", "session_gone")
     state.push_slots_update()
+    # Same placement and the same reason as ``api_chat_slot_tags``: past the
+    # rollback branch, after a CONFIRMED persist, before the response is built.
+    if persist_confirmed:
+        await dispatch_session_lane_changed_bulk(
+            [(slot.key, prior_tags, written_tags)],
+            tags_by_id=_tag_vocabulary(state),
+            session_keys={slot.key: effective_session_key(slot)},
+            request=request,
+        )
     sel().log_api_access(
         caller=audit_caller,
         operation="chat.slot_drop",
@@ -970,6 +1106,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.chat_tags_store import (  # noqa: F401
         _TAGS_WRITE_LOCKS,
         TagGrantStoreBlocked,
+        _commit_tags_snapshot,
         _reconcile_failed_tag_create,
         _tag_by_id,
         _valid_color,
@@ -991,6 +1128,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew.dashboard.body_numbers import (  # noqa: F401
+        body_int,
+    )
     from kiro_crew.dashboard.chat_tag_grants import (  # noqa: F401
         GrantsSnapshot,
         has_grant_row,
@@ -1001,14 +1141,22 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         revoke_grant,
         store_write_blocked,
     )
+    from kiro_crew.dashboard.chat_utils import (  # noqa: F401
+        run_to_completion,
+    )
     from kiro_crew.dashboard.create_rate_limit import (  # noqa: F401
         TAG_CREATE,
     )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         _owner_denial_response,
+        string_field_error,
     )
     from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401
         is_owner_dashboard_request,
+    )
+    from kiro_crew.dashboard.snapshot_commit import (  # noqa: F401
+        VocabularyDeleteCancellations,
+        slots_with_a_close_in_flight,
     )
     from kiro_crew.dashboard.state import (  # noqa: F401
         mint_tags_revision,

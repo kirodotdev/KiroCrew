@@ -62,10 +62,14 @@ class ProcessStartIdentity(NamedTuple):
 # with six uint64 fields — ``pti_virtual_size``, ``pti_resident_size``,
 # ``pti_total_user``, ``pti_total_system``, ``pti_threads_user``,
 # ``pti_threads_system`` (48 bytes) — followed by twelve int32 counters (48),
-# for a struct size of 96. Only the two total-CPU fields matter here, and both
-# are already NANOSECONDS; the total size doubles as the layout check.
+# for a struct size of 96. The readers use ``pti_resident_size`` (bytes) and the
+# two total-CPU fields; the total size doubles as the layout check. The CPU
+# fields are in MACH TICKS, not nanoseconds: the two coincide on Intel (1 GHz
+# timebase), but on Apple Silicon one tick is 125/3 ns (24 MHz), so the reader
+# scales them by ``hw.tbfrequency``.
 _DARWIN_PROC_PIDTASKINFO = 4
 _DARWIN_PROC_TASKINFO_SIZE = 96
+_DARWIN_PTI_RESIDENT_SIZE_OFFSET = 8
 _DARWIN_PTI_TOTAL_USER_OFFSET = 16
 _DARWIN_PTI_TOTAL_SYSTEM_OFFSET = 24
 
@@ -79,6 +83,13 @@ _DARWIN_PTI_TOTAL_SYSTEM_OFFSET = 24
 _DARWIN_RUSAGE_INFO_V2 = 2
 _DARWIN_RUSAGE_INFO_V2_SIZE = 16 + 18 * 8
 _DARWIN_RI_PHYS_FOOTPRINT_OFFSET = 16 + 7 * 8
+# ``ri_pageins`` is the fifth uint64 in ``rusage_info_v2`` (user time, system
+# time, the two wakeup counters, then pageins), so 16 bytes of ``ri_uuid`` plus
+# four uint64 fields. It counts the disk pageins this process has taken since it
+# started -- a monotonic process-wide counter, NOT per-thread, and it does NOT
+# include compressor decompressions (macOS serves most memory pressure from the
+# compressor, so this can stay flat while the process stalls paging).
+_DARWIN_RI_PAGEINS_OFFSET = 16 + 4 * 8
 
 _darwin_libproc: Any = None
 _darwin_libproc_loaded = False
@@ -228,6 +239,44 @@ def proc_phys_footprint_bytes_for_pid(pid: int) -> int | None:
     return _darwin_process_phys_footprint_bytes(pid)
 
 
+def _darwin_process_pageins(pid: int) -> int | None:
+    """macOS ``ri_pageins`` of *pid* via ``proc_pid_rusage``, or None when unreadable.
+
+    The count of disk pageins the process has taken since it started: a
+    monotonic, process-wide counter. It is NOT per-thread, and it does NOT
+    count compressor decompressions, so under memory pressure served entirely
+    from the compressor it can stay flat while the process stalls paging.
+    Needs no entitlement for a same-uid process and never spawns a subprocess.
+    """
+    lib = _darwin_libproc_handle()
+    rusage = getattr(lib, "proc_pid_rusage", None) if lib is not None else None
+    if rusage is None:
+        return None
+    try:
+        buf = ctypes.create_string_buffer(_DARWIN_RUSAGE_INFO_V2_SIZE)
+        if rusage(pid, _DARWIN_RUSAGE_INFO_V2, buf) != 0:
+            return None
+        off = _DARWIN_RI_PAGEINS_OFFSET
+        # Both x86_64 and arm64 macOS are little-endian.
+        return int.from_bytes(buf.raw[off : off + 8], "little")
+    except Exception:
+        return None
+
+
+def proc_pageins_for_pid(pid: int) -> int | None:
+    """``ri_pageins`` of *pid* on macOS; None elsewhere or unreadable.
+
+    The process-wide disk page-in count (see ``_darwin_process_pageins``). Other
+    platforms have no equivalent and answer None. A rise between two readings of
+    one silence is the macOS analogue of the Linux loop-stall watchdog's
+    per-thread major-fault delta -- coarser, because it is process-wide, which
+    is why the deferral it feeds uses a shorter grace cap.
+    """
+    if not IS_MACOS:
+        return None
+    return _darwin_process_pageins(pid)
+
+
 def darwin_libproc_available() -> bool:
     """True when ``libproc`` loads, so the macOS memory and tree probes can answer."""
     return _darwin_libproc_handle() is not None
@@ -245,9 +294,15 @@ def darwin_footprint_tree_mb(
     attach a stranger's subtree. A pid in *exclude_pids* is skipped with its
     subtree, and a descendant whose footprint cannot be read adds nothing.
 
+    The members of *pid*'s session (:func:`darwin_session_pids`) are counted
+    with their subtrees too: a runtime is spawned as a session leader, and a
+    job its timed-out shell command left running is reparented to launchd,
+    out of every child list, while it keeps that session id.
+
     None when the root itself cannot be read: "unknown, do not judge", the
     contract :func:`proc_rss_tree_mb_for_pid` keeps on Windows. In-process
-    libproc calls only, one or two per process; executor thread, never the loop.
+    libproc calls only, one or two per process, plus one host-wide process
+    listing for the session; executor thread, never the loop.
     """
     if not IS_MACOS:
         return None
@@ -258,6 +313,12 @@ def darwin_footprint_tree_mb(
         return None
     seen = {pid}
     frontier = [pid]
+    for member in darwin_session_pids(pid) or ():
+        if member in seen or member in exclude_pids:
+            continue
+        seen.add(member)
+        total += _darwin_process_phys_footprint_bytes(member) or 0
+        frontier.append(member)
     while frontier:
         for child in darwin_child_pids(frontier.pop()) or ():
             if child in seen or child in exclude_pids:
@@ -274,6 +335,37 @@ def _darwin_process_start_microtime(pid: int) -> str | None:
     return identity.start_id if identity is not None else None
 
 
+def _darwin_tb_frequency() -> int | None:
+    """Mach ticks per second from ``sysctlbyname("hw.tbfrequency")``, or None.
+
+    ``hw.tbfrequency`` is the kernel's own timebase frequency: 1 GHz on Intel
+    (one tick is one nanosecond) and 24 MHz on Apple Silicon. It is read rather
+    than ``mach_timebase_info`` because Rosetta 2 answers that call with 1/1 for
+    an x86_64 process on Apple Silicon while ``proc_taskinfo`` still counts the
+    native ticks, which would undercount CPU about 41.7x; the sysctl is not
+    translated. psutil reads ``proc_taskinfo`` CPU the same way.
+
+    Read through the cached libc handle on every sample (a plain kernel read,
+    nothing cached here). The value is a 64-bit integer; a 32-bit answer is
+    accepted too. A failed call, any other size or a zero frequency reads as
+    unreadable.
+    """
+    libc = _darwin_sysctl_handle()
+    if libc is None:
+        return None
+    try:
+        buf = ctypes.create_string_buffer(8)
+        size = ctypes.c_size_t(8)
+        if libc.sysctlbyname(b"hw.tbfrequency", buf, ctypes.byref(size), None, 0) != 0:
+            return None
+        if size.value not in (4, 8):
+            return None
+        frequency = int.from_bytes(buf.raw[: size.value], "little")
+        return frequency if frequency > 0 else None
+    except Exception:
+        return None
+
+
 def _darwin_process_cpu_nanos(pid: int) -> int | None:
     """macOS total (user+system) CPU nanoseconds of *pid* via ``libproc``.
 
@@ -281,9 +373,18 @@ def _darwin_process_cpu_nanos(pid: int) -> int | None:
     same-uid process, nothing is exec'd, and a fill size other than the exact
     struct size means the assumed layout does not hold, so the answer is
     refused rather than sliced out of the wrong place.
+
+    ``proc_taskinfo`` reports Mach ticks, which are nanoseconds only on Intel;
+    the sum is scaled by ``hw.tbfrequency`` so the answer is real nanoseconds
+    on Apple Silicon too, including under Rosetta 2. When the frequency cannot
+    be read the answer is refused for the same reason: an unscaled count would
+    be wrong by the timebase factor without saying so.
     """
     lib = _darwin_libproc_handle()
     if lib is None:
+        return None
+    frequency = _darwin_tb_frequency()
+    if frequency is None:
         return None
     try:
         buf = ctypes.create_string_buffer(_DARWIN_PROC_TASKINFO_SIZE)
@@ -304,7 +405,40 @@ def _darwin_process_cpu_nanos(pid: int) -> int | None:
             buf.raw[_DARWIN_PTI_TOTAL_SYSTEM_OFFSET : _DARWIN_PTI_TOTAL_SYSTEM_OFFSET + 8],
             "little",
         )
-        return user + system
+        return (user + system) * 1_000_000_000 // frequency
+    except Exception:
+        return None
+
+
+def darwin_resident_bytes_for_pid(pid: int) -> int | None:
+    """macOS resident set size of *pid* in bytes; None elsewhere or unreadable.
+
+    Reads ``pti_resident_size`` from ``proc_pidinfo(PROC_PIDTASKINFO)``: the
+    figure ``ps -o rss=`` prints, in bytes rather than KiB. Same contract as
+    the CPU probe above: no entitlement for a same-uid process, nothing is
+    exec'd, and a fill size other than the exact struct size is refused. It
+    needs no ``ps``, which is setuid and cannot run when a sandbox strips the
+    elevation.
+    """
+    if not IS_MACOS:
+        return None
+    lib = _darwin_libproc_handle()
+    if lib is None:
+        return None
+    try:
+        buf = ctypes.create_string_buffer(_DARWIN_PROC_TASKINFO_SIZE)
+        filled = lib.proc_pidinfo(
+            pid,
+            _DARWIN_PROC_PIDTASKINFO,
+            0,
+            buf,
+            _DARWIN_PROC_TASKINFO_SIZE,
+        )
+        if filled != _DARWIN_PROC_TASKINFO_SIZE:
+            return None
+        off = _DARWIN_PTI_RESIDENT_SIZE_OFFSET
+        # Both x86_64 and arm64 macOS are little-endian.
+        return int.from_bytes(buf.raw[off : off + 8], "little")
     except Exception:
         return None
 
@@ -348,8 +482,12 @@ _DARWIN_PROCARGS_ENV_BUFSIZE = 1024 * 1024
 # layout these offsets assume does not hold, so the answer is refused rather
 # than sliced out of the wrong place (the rule the libproc probes follow). A pid
 # that does not exist is not an error: the call succeeds with a zero-length
-# answer. ``KERN_PROC_PGRP`` lists every member of a process group the same way.
+# answer. ``KERN_PROC_PGRP`` lists every member of a process group the same way,
+# and ``KERN_PROC_ALL`` every process on the host. xnu has no session selector:
+# ``sysctl_prochandle`` answers ``KERN_PROC_SESSION`` (3) with ENOTSUP, so a
+# session's members are read as ``KERN_PROC_ALL`` filtered by ``getsid``.
 _DARWIN_KERN_PROC = 14
+_DARWIN_KERN_PROC_ALL = 0
 _DARWIN_KERN_PROC_PID = 1
 _DARWIN_KERN_PROC_PGRP = 2
 _DARWIN_KINFO_PROC_SIZE = 648
@@ -867,10 +1005,45 @@ def darwin_pgroup_members(pgid: int) -> list[DarwinKinfoProc] | None:
     """
     if pgid <= 0:
         return None
+    return _darwin_kinfo_members(_DARWIN_KERN_PROC_PGRP, pgid)
+
+
+def darwin_session_pids(sid: int) -> list[int] | None:
+    """Running processes whose session id is *sid* on macOS; None when unreadable.
+
+    xnu lists no process by session (see ``_DARWIN_KERN_PROC_ALL``), so this
+    reads every process on the host once and keeps those ``getsid`` places in
+    *sid*. ``getsid`` answers for any process, with no permission check
+    (``bsd/kern/kern_prot.c``). A zombie, or a process that exits before it is
+    asked, is left out.
+    """
+    if not IS_MACOS or sid <= 1:
+        return None
+    members = _darwin_kinfo_members(_DARWIN_KERN_PROC_ALL, 0)
+    if members is None:
+        return None
+    pids: list[int] = []
+    for member in members:
+        if member.zombie:
+            continue
+        try:
+            if os.getsid(member.pid) == sid:
+                pids.append(member.pid)
+        except OSError:
+            continue
+    return pids
+
+
+def _darwin_kinfo_members(selector: int, arg: int) -> list[DarwinKinfoProc] | None:
+    """Every ``kinfo_proc`` record ``KERN_PROC/<selector>/<arg>`` lists, or None.
+
+    The sized, retried read :func:`darwin_pgroup_members` describes, for any
+    selector that answers a list.
+    """
     libc = _darwin_sysctl_handle()
     if libc is None:
         return None
-    mib = (ctypes.c_int * 4)(_DARWIN_CTL_KERN, _DARWIN_KERN_PROC, _DARWIN_KERN_PROC_PGRP, pgid)
+    mib = (ctypes.c_int * 4)(_DARWIN_CTL_KERN, _DARWIN_KERN_PROC, selector, arg)
     slack = _DARWIN_KINFO_PGRP_SLACK
     for _attempt in range(_DARWIN_KINFO_PGRP_ATTEMPTS):
         try:
@@ -879,9 +1052,7 @@ def darwin_pgroup_members(pgid: int) -> list[DarwinKinfoProc] | None:
                 return None
         except Exception:
             return None
-        raw = _darwin_kinfo_query(
-            _DARWIN_KERN_PROC_PGRP, pgid, size.value + slack * _DARWIN_KINFO_PROC_SIZE
-        )
+        raw = _darwin_kinfo_query(selector, arg, size.value + slack * _DARWIN_KINFO_PROC_SIZE)
         if raw is not None:
             members: list[DarwinKinfoProc] = []
             for start in range(0, len(raw), _DARWIN_KINFO_PROC_SIZE):
@@ -975,7 +1146,8 @@ def flock_owner_pid(path: str | os.PathLike | os.stat_result) -> int | None:
     :func:`pids_holding_file` for candidates and do not present them as owners.
 
     Returns ``None`` on non-Linux, when ``/proc`` is unreadable, or when no
-    ``FLOCK`` entry matches the file. Blocked waiters (``->`` rows) are skipped.
+    ``FLOCK`` entry matches the file with an owner the kernel can name (an owner
+    printed as ``0`` names nobody). Blocked waiters (``->`` rows) are skipped.
 
     Matching is on the full ``major:minor:inode`` triple that ``/proc/locks``
     prints, because inode numbers are only unique WITHIN a filesystem -- an
@@ -1022,6 +1194,13 @@ def _flock_acquirer_row(fields: list[str], want: tuple[int, int, int]) -> int | 
     ``"23: FLOCK ADVISORY WRITE 39542 103:01:146872 0 EOF"``. A blocked waiter is
     ``"23: -> FLOCK ..."`` and owns nothing; other lock types, short rows and
     unparsable fields are skipped the same way.
+
+    An owner of ``0`` (or below) names nobody. The kernel prints the acquirer as
+    seen from the reader's pid namespace, and it prints ``0`` when it cannot: the
+    acquirer has exited and its pid is released (seen on Linux 6.1 for a flock a
+    forked child inherited), or it lives in a namespace the reader cannot see.
+    pid 0 is never a process, so such a row is a lock with no nameable owner and
+    the caller gets its "holder could not be identified" answer.
     """
     if len(fields) < 6 or "->" in fields[:2] or fields[1] != "FLOCK":
         return None
@@ -1031,7 +1210,7 @@ def _flock_acquirer_row(fields: list[str], want: tuple[int, int, int]) -> int | 
         found = (int(major, 16), int(minor, 16), int(ino))
     except (ValueError, IndexError):
         return None
-    return pid if found == want else None
+    return pid if found == want and pid > 0 else None
 
 
 def _flock_acquirer_in_proc_locks(want: tuple[int, int, int]) -> int | None:
@@ -1205,6 +1384,36 @@ def _parse_ppid(stat: bytes) -> "int | None":
     return _stat_token_int(_stat_tokens(stat), 1)
 
 
+#: One read's size for a small ``/proc`` file. A ``stat`` line is a few hundred bytes.
+_PROC_READ_CHUNK = 4096
+
+
+def _read_proc_file(path: str) -> bytes:
+    """The bytes of one small ``/proc`` file, read with ``os.open``, ``os.read`` and ``os.close``.
+
+    For the passes that read a file of every process on the host. Each syscall
+    releases the GIL and then waits to take it back, so on a gateway whose other
+    threads keep the GIL busy the number of syscalls, not the kernel, sets the
+    cost. A buffered ``open(path, "rb").read()`` makes several more syscalls
+    around its read. Measured on one loaded host, a pass over 1,500 processes
+    with four CPU-bound threads took 7.0 s that way and 2.8 s this way (0.06 s
+    and 0.04 s with none). A read that fills the chunk is followed by more, so a
+    longer file still comes back whole. Raises ``OSError`` as ``open`` does.
+    """
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        chunk = os.read(fd, _PROC_READ_CHUNK)
+        if len(chunk) < _PROC_READ_CHUNK:
+            return chunk
+        chunks = [chunk]
+        while chunk:
+            chunk = os.read(fd, _PROC_READ_CHUNK)
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 class ProcStat(NamedTuple):
     """Fields of one ``/proc/<pid>/stat`` line.
 
@@ -1292,26 +1501,76 @@ def linux_pgroup_members(
     None -- off Linux, and when ``/proc`` cannot be listed -- means "unknown",
     never "empty". *proc_root* substitutes a fixture process table on every host.
     """
+    return _linux_stat_members(2, pgid, proc_root, "linux_pgroup_members")
+
+
+def linux_session_members(
+    sid: int, *, proc_root: "Path | None" = None
+) -> "dict[int, int | None] | None":
+    """``{pid: start_ticks}`` for every RUNNING process in session *sid*. Linux only.
+
+    :func:`linux_pgroup_members` keyed on the session (``stat`` field 6) instead
+    of the group, with the same reads and the same None. A process can only be
+    in a session by inheriting it from a process already in it, so every member
+    descends from the leader; and the kernel does not hand the leader's pid to a
+    new process while any member keeps the session, so *sid* names one session
+    for as long as it has members, leader alive or not.
+    """
+    return _linux_stat_members(3, sid, proc_root, "linux_session_members")
+
+
+def linux_session_snapshot(
+    sid: int, *, proc_root: "Path | None" = None
+) -> "tuple[dict[int, int | None], dict[int, list[int]]] | None":
+    """Session *sid*'s members and every process's children, from ONE pass over ``/proc``. Linux only.
+
+    ``(members, children)``: *members* is what :func:`linux_session_members`
+    answers, and *children* is :func:`proc_child_map`'s parent map, both taken
+    from the same ``stat`` read of each process. A caller that needs the session
+    and the tree under its leader reads the host once instead of twice. None
+    means "unknown", as for the two it replaces.
+    """
+    children: dict[int, list[int]] = {}
+    members = _linux_stat_members(3, sid, proc_root, "linux_session_snapshot", children=children)
+    return None if members is None else (members, children)
+
+
+def _linux_stat_members(
+    index: int,
+    value: int,
+    proc_root: "Path | None",
+    caller: str,
+    *,
+    children: "dict[int, list[int]] | None" = None,
+) -> "dict[int, int | None] | None":
+    """Running processes whose post-``comm`` ``stat`` token *index* is *value*.
+
+    With *children*, every process read is also added under its parent there,
+    whatever its state, as :func:`proc_child_map` does.
+    """
     proc_root = _linux_proc_root(proc_root)
     if proc_root is None:
         return None
     try:
         names = os.listdir(proc_root)
     except OSError:
-        logger.debug("linux_pgroup_members: cannot list %s", proc_root, exc_info=True)
+        logger.debug("%s: cannot list %s", caller, proc_root, exc_info=True)
         return None
     members: dict[int, int | None] = {}
     for name in names:
         if not name.isdigit():
             continue
         try:
-            with open(f"{proc_root}/{name}/stat", "rb") as fh:
-                tokens = _stat_tokens(fh.read())
+            tokens = _stat_tokens(_read_proc_file(f"{proc_root}/{name}/stat"))
         except OSError:
             continue  # exited between the listing and the read
+        if children is not None:
+            ppid = _stat_token_int(tokens, 1)
+            if ppid is not None:
+                children.setdefault(ppid, []).append(int(name))
         if (
             tokens
-            and _stat_token_int(tokens, 2) == pgid
+            and _stat_token_int(tokens, index) == value
             and tokens[0].decode("ascii", "replace") not in _LINUX_EXITED_STATES
         ):
             members[int(name)] = _stat_token_int(tokens, 19)
@@ -1344,8 +1603,21 @@ def read_proc_status_int(pid: int, label: str, *, proc_root: "Path | None" = Non
     return None
 
 
-def proc_child_map(*, proc_root: "Path | None" = None) -> "dict[int, list[int]] | None":
+def proc_child_map(
+    *, proc_root: "Path | None" = None, session_members: bool = False
+) -> "dict[int, list[int]] | None":
     """Every live process's children, from ONE pass over ``/proc``. Linux only.
+
+    ``session_members=True`` also lists every process under the leader of its
+    session (``stat`` field 6) when that leader is not already its parent. It is
+    for MEASURING a runtime started with ``start_new_session``: a job left behind
+    by a timed-out shell command is reparented to init and drops out of the
+    parent walk, but keeps the runtime's session id. The edge is sound
+    because a process can only enter a session by inheriting it from a process
+    already in it (``setsid`` makes a NEW session, never joins one), so every
+    member descends from the leader, and the kernel does not reuse the leader's
+    pid while the session has members. It is never set on a path that signals
+    anything: those walk real parent edges only.
 
     For the caller that needs the subtrees of MANY roots at once. Asking the
     kernel per root (:func:`_proc_children`) costs one read per THREAD of every
@@ -1409,14 +1681,20 @@ def proc_child_map(*, proc_root: "Path | None" = None) -> "dict[int, list[int]] 
         if not name.isdigit():
             continue
         try:
-            with open(f"{proc_root}/{name}/stat", "rb") as fh:
-                raw = fh.read()
+            raw = _read_proc_file(f"{proc_root}/{name}/stat")
         except OSError:
             # Exited between the listing and the open: it is in no live tree.
             continue
-        ppid = _parse_ppid(raw)
+        tokens = _stat_tokens(raw)
+        ppid = _stat_token_int(tokens, 1)
         if ppid is not None:
             children.setdefault(ppid, []).append(int(name))
+        if session_members:
+            pid = int(name)
+            sid = _stat_token_int(tokens, 3)
+            # sid 0 is a kernel thread; a leader is not its own member.
+            if sid and sid != pid and sid != ppid:
+                children.setdefault(sid, []).append(pid)
     return children
 
 

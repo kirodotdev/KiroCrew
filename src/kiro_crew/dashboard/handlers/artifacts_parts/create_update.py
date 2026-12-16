@@ -6,6 +6,7 @@ gate, write through the store off the event loop, audit and broadcast the change
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from aiohttp import web
@@ -23,6 +24,11 @@ from kiro_crew.artifacts import (
     has_unthemed_hardcoded_colors,
     webapp_metadata_from_dict,
 )
+from kiro_crew.dashboard.artifact_masked_merge import (
+    MaskedMergeError,
+    carries_placeholder,
+    restore_masked_values,
+)
 from kiro_crew.dashboard.handlers._shared import _is_restricted_session
 from kiro_crew.dashboard.handlers.artifacts_parts.dashboard_package_gate import (
     _SNAPSHOT_ABSENT,
@@ -36,12 +42,16 @@ from kiro_crew.dashboard.handlers.artifacts_parts.dashboard_package_gate import 
     _promote_verdict,
     _stored_snapshot_for,
 )
-from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import _serialize
+from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
+    _redact_text,
+    _serialize,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _artifact_source_for_request,
     _audit,
     _clean_origin_session_key,
     _err,
+    _is_agent_call,
     _json_response,
     _non_owner_refusal,
     _notify_artifact_update,
@@ -50,9 +60,20 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _resolve_folder_ref_off_loop,
     _run_off_loop,
     _set_folder_and_reload,
+    creating_app,
     logger,
 )
 from kiro_crew.dashboard.handlers.artifacts_parts.session_documents import _collision_report
+
+
+def _keep_masked_canvas_values(slug: str, stored_content: str, content: str) -> str:
+    """*content* with the values a masked canvas read hid put back; other kinds as sent.
+
+    Blocking file IO, so callers run it off the event loop.
+    """
+    if get_default_store().get(slug).kind != "canvas":
+        return content
+    return restore_masked_values(stored_content, content, _redact_text)
 
 
 def _validate_inbound_webapp_metadata(body: dict[str, Any]) -> str | None:
@@ -135,7 +156,9 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
     if source_path:
         store = get_default_store()
         try:
-            existing = store.find_by_source_path(source_path)
+            # Off the loop: it takes the store lock, which a write holds across
+            # its fsyncs, and then reads every meta.json in the store.
+            existing = await _run_off_loop(lambda: store.find_by_source_path(source_path))
         except (ArtifactError, OSError) as exc:
             # find_by_source_path scans meta.json files; on a corrupt store
             # we fall through to the regular create path rather than
@@ -180,12 +203,11 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
                 )
 
             # Same auth-based actor inference as api_artifact_update — if the
-            # caller is MCP (X-Internal-Secret header), the lifecycle event
-            # gets tagged 'iterated' (agent), not 'edited' (user). Without
-            # this, MCP-driven re-saves would silently misattribute on the
-            # activity timeline.
-            is_mcp = request.headers.get("X-Internal-Secret") is not None
-            actor = "agent" if is_mcp else "user"
+            # caller is the agent (``_is_agent_call``: internal secret or agent
+            # socket), the lifecycle event gets tagged 'iterated' (agent), not
+            # 'edited' (user). Without this, agent re-saves would silently
+            # misattribute on the activity timeline.
+            actor = "agent" if _is_agent_call(request) else "user"
 
             submitted_content = (
                 promoted_content if promoted_content is not None else body.get("content")
@@ -273,6 +295,11 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
             # would be replaced. `update` decides what to do with it under its lock.
             if dedup_token:
                 update_kwargs["snapshot_token"] = dedup_token
+            # The CALLER's own compare-and-set, as on the update route: the file
+            # panel re-promotes a copy against the read it versioned, so a save
+            # landing after that read is refused (409) rather than overwritten.
+            if body.get("expected_token") is not None:
+                update_kwargs["expected_token"] = body["expected_token"]
             if body.get("name"):
                 update_kwargs["name"] = body["name"]
             if body.get("tags") is not None:
@@ -337,10 +364,9 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
             )
             # 200 OK signals "bumped existing"; the create path below returns 201.
             _notify_artifact_update(state, art.slug, art.version)
-            return _json_response(_serialize(art, include_content=True), status=200)
-    # Resolve an optional folder placement (id or human path; mkdir -p missing
-    # segments) so a save can file the artifact in one call. Off the
-    # event loop — mkdir -p may persist new folders (blocking fsync).
+            return _json_response(
+                await asyncio.to_thread(_serialize, art, include_content=True), status=200
+            )
     merr = _validate_inbound_webapp_metadata(body)
     if merr:
         _audit(tool="artifact_save", request=request, outcome="denied", error=merr)
@@ -376,10 +402,6 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
             error="dashboard package binding",
         )
         return _err(refused, status=403)
-    folder_id, ferr = await _resolve_folder_ref_off_loop(body.get("folder"), create_missing=True)
-    if ferr:
-        _audit(tool="artifact_save", request=request, outcome="denied", error=ferr)
-        return _err(ferr)
     # A new package always declares a binding for the first time, so there is no
     # previous one to compare against and every create is checked. Gated on the
     # DECLARED kind, which is also what makes the store validate the content as a
@@ -400,27 +422,39 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
     # authorizes later reads is recorded with it. source_path is validated here
     # rather than stored as a raw string: an unvalidated project file outside
     # $HOME yields a pointer the store then refuses to read.
+    fields: dict[str, Any] = {
+        "name": body.get("name", ""),
+        "content": promoted_content if promoted_content is not None else body.get("content", ""),
+        "slug": body.get("slug"),
+        "kind": body.get("kind"),
+        # Honor an explicitly-supplied source (MCP tool / import path); for
+        # UI saves that omit it, derive the ACTUAL session origin
+        # (dashboard/slack/cli/cron/subagent/...) rather than "manual".
+        "source": body.get("source") or _artifact_source_for_request(request),
+        "description": body.get("description", ""),
+        "tags": body.get("tags") or [],
+        "source_path": link_source_path,
+        "source_root": link_source_root,
+    }
     try:
+        # An optional folder placement (id or human path) files the artifact in
+        # one call. Its mkdir -p saves every new segment at once, so what the
+        # create refuses (a 400, a taken slug) is refused before it.
+        if body.get("folder"):
+            await _run_off_loop(lambda: get_default_store().check_create(**fields))
+        folder_id, ferr = await _resolve_folder_ref_off_loop(
+            body.get("folder"), create_missing=True
+        )
+        if ferr:
+            _audit(tool="artifact_save", request=request, outcome="denied", error=ferr)
+            return _err(ferr)
         # Off the loop: a create writes the record, its first version and the
         # index, and each of those syncs its bytes to the device before it
         # renames. On slow or busy storage that is long enough to stall chat
         # turns and heartbeats if it runs here.
         art = await _run_off_loop(
             lambda: get_default_store().create(
-                name=body.get("name", ""),
-                content=(
-                    promoted_content if promoted_content is not None else body.get("content", "")
-                ),
-                slug=body.get("slug"),
-                kind=body.get("kind"),
-                # Honor an explicitly-supplied source (MCP tool / import path); for
-                # UI saves that omit it, derive the ACTUAL session origin
-                # (dashboard/slack/cli/cron/subagent/...) rather than "manual".
-                source=(body.get("source") or _artifact_source_for_request(request)),
-                description=body.get("description", ""),
-                tags=body.get("tags") or [],
-                source_path=link_source_path,
-                source_root=link_source_root,
+                **fields,
                 source_copy_only=link_copy_only,
                 folder_id=folder_id,
                 # Originating chat session for the Source column. Only a real slot
@@ -429,6 +463,11 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
                 # collapses to "".
                 session_key=_clean_origin_session_key(body.get("origin_session_key")),
                 webapp_metadata=webapp_metadata_from_dict(body.get("webapp_metadata")),
+                # The app whose own token made it, from the verified claim alone, so
+                # that app may later delete it. Only here, on a genuine create: the
+                # `source_path` dedup above updates an artifact someone else made and
+                # leaves its mark, or its lack of one, as it was.
+                created_by_app=creating_app(request),
             )
         )
     except ArtifactValidationError as exc:
@@ -476,13 +515,13 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
     # Report a de-duplicated slug to the CLI and the MCP tool, both of which are
     # HTTP clients and so cannot see the store's log line. Create-only: the value
     # describes this call, and a GET or LIST would carry it empty forever.
-    payload = _serialize(art, include_content=True)
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
     payload["slug_collided_with"] = _collision_report(art)
     # Theme-contrast verdict for the clients, same relay pattern as
     # ``slug_collided_with``: computed once here at the convergence point so
     # EVERY authoring surface (MCP tool, CLI, dashboard) sees the same
-    # verdict -- the motivating incident traveled the CLI, which never runs
-    # the MCP-layer hint. Scans ``art.content`` (what was actually persisted),
+    # verdict -- the CLI never runs the MCP-layer hint. Scans ``art.content``
+    # (what was actually persisted),
     # not the request body: a file-promoted save persists the server-read
     # bytes, and the client's copy can be stale or redacted. Advisory only;
     # the save has already succeeded.
@@ -511,12 +550,13 @@ async def api_artifact_update(request: web.Request) -> web.Response:
         return _err(str(exc))
     try:
         # Determine actor authoritatively from how the request was authed,
-        # NOT from the body. MCP-originated calls carry X-Internal-Secret
-        # (validated by upstream middleware before we see them); browser
-        # dashboard calls don't. Tagging by auth method is both more
+        # NOT from the body. Agent calls carry X-Internal-Secret or come over
+        # the agent socket (``_is_agent_call``; both verified by upstream
+        # middleware before we see them); browser dashboard calls carry
+        # neither. Tagging by auth method is both more
         # accurate (the agent's MCP layer doesn't have to remember to set
         # actor='agent') and more secure (a body field could be spoofed).
-        is_mcp = request.headers.get("X-Internal-Secret") is not None
+        is_mcp = _is_agent_call(request)
         actor = "agent" if is_mcp else "user"
         # Session correlation: MCP calls carry X-Session-Key with a real
         # chat-slot key; the dashboard's browser client sets it to the
@@ -551,11 +591,10 @@ async def api_artifact_update(request: web.Request) -> web.Response:
         event_type = raw_event_type if isinstance(raw_event_type, str) and raw_event_type else None
         if event_type == "reverted":
             snapshot = True
-        raw_from_version = body.get("from_version")
-        try:
-            from_version = int(raw_from_version) if raw_from_version is not None else None
-        except (TypeError, ValueError):
-            from_version = None
+        # Passed through as sent: store.update() refuses anything that is not a
+        # real version of this record (wrong type or out of range) with a 400,
+        # rather than coercing it here and recording a version that never was.
+        from_version = body.get("from_version")
         # Explicit render-kind change (the type control on the artifact page).
         # Restricted to the inline-editable kinds: `widget` / `html` render in a
         # sandboxed iframe and are NOT editable, so letting a caller select one
@@ -717,6 +756,81 @@ async def api_artifact_update(request: web.Request) -> web.Response:
         # compare-and-set for every other kind, untouched, because the editor's
         # autosave depends on a prose write not being fenced it never asked for.
         expected_token = body.get("expected_token")
+        content = body.get("content")
+        # The canvas editor builds its autosave from a masked read, so the save
+        # carries placeholders where the stored document holds credential values.
+        # It says so by naming that read in ``placeholders_token``, which no other
+        # writer sends and which main's editor cannot build; only such a save is
+        # merged, against the version it names (any other answers 409 below), for
+        # the owner's dashboard (an app token's save is never merged: it could confirm a
+        # guess at a hidden value). Every other save, literal placeholder text
+        # included, is written as sent. A page that opened a canvas hiding nothing
+        # never sends the marker.
+        placeholders_token = body.get("placeholders_token")
+        marked = (
+            not is_mcp
+            and not request.get("app")
+            and isinstance(content, str)
+            and raw_kind is None
+            and isinstance(placeholders_token, str)
+            and bool(placeholders_token)
+            and carries_placeholder(content)
+        )
+        if marked and stored_state == _SNAPSHOT_UNREADABLE:
+            # Nothing to merge against: writing the page's placeholders would replace
+            # the stored values, so a marked save is refused instead.
+            _audit(
+                tool="artifact_update",
+                request=request,
+                outcome="denied",
+                error="the stored canvas could not be read",
+                extra={"slug": slug},
+            )
+            return web.json_response(
+                {
+                    "error": "the stored canvas could not be read; nothing was written",
+                    "code": "masked_merge_refused",
+                },
+                status=400,
+            )
+        if (
+            marked
+            and isinstance(content, str)
+            and isinstance(stored_content, str)
+            and expected_token
+            and expected_token == stored_token
+        ):
+            # A marked save is checked even when the stored canvas hides nothing
+            # (an undo of the last hidden value's deletion): a placeholder
+            # with no value behind it is refused, one the store already held stays.
+            # The placeholders line up only with the masked read they came from. A
+            # save built from another read (a "Keep mine" over a newer version)
+            # could pair a placeholder with another writer's value, so it is refused
+            # when the stored canvas hides a value; literal text pairs nothing.
+            # The code names the cause, so the page says which edit to undo: a stale
+            # save can only reload.
+            try:
+                if placeholders_token != expected_token and await _run_off_loop(
+                    lambda: _redact_text(stored_content) != stored_content
+                ):
+                    raise MaskedMergeError(
+                        "this save's hidden-text placeholders come from an older version",
+                        "masked_merge_stale",
+                    )
+                content = await _run_off_loop(
+                    lambda: _keep_masked_canvas_values(slug, stored_content, content)
+                )
+            except MaskedMergeError as exc:
+                _audit(
+                    tool="artifact_update",
+                    request=request,
+                    outcome="denied",
+                    error=str(exc),
+                    extra={"slug": slug},
+                )
+                return web.json_response(
+                    {"error": f"{exc}; nothing was written", "code": exc.code}, status=400
+                )
         # OFF the event loop: update() writes current.html, a version snapshot
         # and -- for a linked artifact -- the source file itself, so running it
         # inline stalls the gateway for every other session on a large file or a
@@ -727,7 +841,7 @@ async def api_artifact_update(request: web.Request) -> web.Response:
             lambda: get_default_store().update(
                 slug,
                 kind=raw_kind,
-                content=body.get("content"),
+                content=content,
                 description=body.get("description"),
                 tags=body.get("tags"),
                 name=body.get("name"),
@@ -855,16 +969,20 @@ async def api_artifact_update(request: web.Request) -> web.Response:
     # Inert in the public edition (empty registry -> push_version_by_slug's
     # provider resolve raises PublishUnavailableError, swallowed here).
     if content_changed and snapshot and art.publication is not None and art.publication.auto_sync:
-        if _publish_governance_denied(request, art.publication.provider) is None:
+        if (
+            await _run_off_loop(
+                lambda: _publish_governance_denied(request, art.publication.provider)
+            )
+        ) is None:
             try:
                 await publish_sync.push_version_by_slug(art.slug)
             except Exception as exc:  # noqa: BLE001 - best-effort egress
                 logger.info("auto-sync push after snapshot failed for %s: %s", art.slug, exc)
-    payload = _serialize(art, include_content=True)
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
     # Same relay as the save path's ``theme_contrast_warning``: a
     # content-carrying update gets the verdict computed here at the
-    # convergence point, so the CLI's PATCH (the motivating incident's
-    # path) hears it too. Unlike save, PATCH never file-promotes, so the
+    # convergence point, so the CLI's PATCH hears it too. Unlike save, PATCH never
+    # file-promotes, so the
     # body IS the persisted content -- and scanning the body (not
     # ``art.content``) keeps metadata-only updates (rename/retag) from
     # warning about pre-existing content they didn't touch.

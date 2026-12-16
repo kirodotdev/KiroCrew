@@ -140,7 +140,9 @@ class TestLessonExtractionSwitch:
         from kiro_crew.context import ContextBuilder
         from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 
-        _write_config({} if enabled else {"lesson_extraction_enabled": False})
+        # Kind routing off: its default label call and stamp are not what this pins.
+        routing = {"kind_routing": "off"}
+        _write_config(routing if enabled else {**routing, "lesson_extraction_enabled": False})
         cons, vector_store = _lesson_consolidator()
         vector_store.algorithm_version = "v2"
         vector_store.consolidation_receipt.return_value = None
@@ -234,10 +236,13 @@ class TestWritesSwitch:
         args = argparse.Namespace(
             learn_action="add", rule="Always frobnicate", category="tool", negative=None
         )
-        cli_commands._learn(args)
-        out = capsys.readouterr().out
-        assert "NOT saved" in out
-        assert "memory.writes_enabled" in out
+        with pytest.raises(SystemExit) as exc:
+            cli_commands._learn(args)
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "NOT saved" in captured.err
+        assert "memory.writes_enabled" in captured.err
         assert LessonStore().load_all() == []
         assert not (config_dir() / "memory.db").exists()
 

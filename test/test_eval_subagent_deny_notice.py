@@ -33,7 +33,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import deny_notice_checks
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew import llm_helpers, subagent
 from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
@@ -52,6 +54,7 @@ from kiro_crew.providers.base import (
     LLMEvent,
 )
 from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.subagent_manager import limit_bail
 
 _GENERIC = "User denied tool execution"
 _TAG = "[Kiro Crew host notice]"
@@ -108,7 +111,7 @@ class _Provider:
     def context_usage_pct(self) -> float:
         return 0.0
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return True
@@ -198,7 +201,7 @@ async def test_eval_backend_without_steer_only_rejects(monkeypatch):
 async def test_eval_failing_steer_still_rejects(monkeypatch):
     provider = _Provider(title="write_file")
 
-    async def _boom(message: str) -> bool:
+    async def _boom(message: str, *, origin: str = "user") -> bool:
         provider.calls.append("steer")
         raise RuntimeError("pipe closed")
 
@@ -217,7 +220,7 @@ async def test_eval_audit_lands_before_the_steer(monkeypatch):
     monkeypatch.setattr(runner_mod, "sel", lambda: fake_sel)
     provider = _Provider(title="write_file")
 
-    async def _steer(message: str) -> bool:
+    async def _steer(message: str, *, origin: str = "user") -> bool:
         order.append("steer")
         return True
 
@@ -234,11 +237,10 @@ async def test_eval_audit_lands_before_the_steer(monkeypatch):
 @pytest.mark.asyncio
 async def test_eval_gate_reason_is_redacted_before_it_reaches_the_model(monkeypatch):
     provider = _Provider(title="Run: aws s3 ls")
-    await _run_eval_turn(
-        provider, monkeypatch, gate_reason="denied: token AKIAIOSFODNN7EXAMPLE1234 in args"
-    )
+    key = github_classic(seed=1)
+    await _run_eval_turn(provider, monkeypatch, gate_reason=f"denied: token {key} in args")
     (notice,) = provider.steered
-    assert "AKIAIOSFODNN7EXAMPLE1234" not in notice
+    assert key not in notice
 
 
 # ── Behavioural: eval judge ──────────────────────────────────────────────────
@@ -284,7 +286,7 @@ async def test_judge_audit_lands_before_the_steer(monkeypatch):
     monkeypatch.setattr(judge_mod, "sel", lambda: fake_sel)
     provider = _Provider()
 
-    async def _steer(message: str) -> bool:
+    async def _steer(message: str, *, origin: str = "user") -> bool:
         order.append("steer")
         return True
 
@@ -375,7 +377,10 @@ async def _run_subagent(
         patch.object(subagent, "update_state"),
         patch.object(subagent, "create_agent_folder", MagicMock()),
         patch.object(subagent, "turn_spec_hooks", AsyncMock(return_value=spec)),
-        patch("kiro_crew.subagent_manager.run.permission_pre_tool_block", pre_tool or AsyncMock()),
+        patch(
+            "kiro_crew.subagent_manager.run.permission_pre_tool_block",
+            pre_tool or AsyncMock(return_value=None),
+        ),
         patch.object(manager, "_write_tombstone"),
     ):
         await asyncio.wait_for(manager._run_inner(info, "subagent:a1"), 30)
@@ -447,13 +452,15 @@ async def test_an_approvers_no_gets_no_notice():
 
 @pytest.mark.asyncio
 async def test_a_turn_limit_bail_gets_no_notice():
-    # The run ends here: there is no continuing turn for a notice to correct.
+    # The run ends here: there is no continuing turn for a notice to correct. The one
+    # steer is the turn-limit warning, sent before the first call is approved.
     provider = _SubagentProvider([_request(request_id="r1"), _request(request_id="r2")])
     info = await _run_subagent(
         provider, turn_limit=1, on_tool_approval=AsyncMock(return_value=True)
     )
-    assert provider.calls == ["approve", "reject"], provider.calls
-    assert provider.steered == [] and info.error == "turn_limit:1"
+    assert provider.calls == ["steer", "approve", "reject"], provider.calls
+    assert provider.steered == [limit_bail.turn_limit_warning(1, 1)]
+    assert info.error == "turn_limit:1"
 
 
 @pytest.mark.asyncio
@@ -467,7 +474,7 @@ async def test_a_backend_without_steer_only_rejects():
 async def test_a_failing_steer_still_rejects():
     provider = _SubagentProvider([_request()])
 
-    async def _boom(message: str) -> bool:
+    async def _boom(message: str, *, origin: str = "user") -> bool:
         provider.calls.append("steer")
         raise RuntimeError("pipe closed")
 
@@ -494,7 +501,7 @@ async def test_the_audit_lands_before_the_steer():
     order: list[str] = []
     provider = _SubagentProvider([_request()])
 
-    async def _steer(message: str) -> bool:
+    async def _steer(message: str, *, origin: str = "user") -> bool:
         order.append("steer")
         return True
 
@@ -520,7 +527,7 @@ async def test_a_failing_audit_still_steers_and_rejects():
     order: list[str] = []
     provider = _SubagentProvider([_request()])
 
-    async def _steer(message: str) -> bool:
+    async def _steer(message: str, *, origin: str = "user") -> bool:
         order.append("steer")
         return True
 
@@ -588,6 +595,8 @@ _RUNNER_SITES = (
     _Site('outcome="rejected_hook_deny"', "host"),
     _Site('"rejected_sensitive" if target else "rejected_no_path"', "host"),
     _Site('outcome="rejected",', "host"),
+    # An organisation's web ``ask`` (``web_ask_rule``): an eval run has nobody to ask.
+    _Site('error="web_ask_rule"', "host"),
 )
 #: ``eval/judge.py`` denies inline at its one site.
 _JUDGE_SITES = (_Site('source="eval_judge"', "host"),)
@@ -615,7 +624,11 @@ def _site_for(sites: tuple[_Site, ...], lines: list[str], lo: int, hi: int) -> _
     return hits[0]
 
 
-class _InlineSurface:
+class _InlineSurface(
+    deny_notice_checks.EveryHostDenyIsPrecededByTheSharedSteer,
+    deny_notice_checks.EveryRejectAuditsBeforeTheSteer,
+    deny_notice_checks.EverySteerNamesItsCauseExplicitly,
+):
     """A module that denies inline: audit, then the shared steer, then reject."""
 
     MODULE = ""
@@ -634,44 +647,6 @@ class _InlineSurface:
         lines = _lines(self.MODULE)
         seen = sorted(site.fingerprint for _i, site in self._walk(lines))
         assert seen == sorted(s.fingerprint for s in self.SITES)
-
-    def test_every_host_deny_is_preceded_by_the_shared_steer(self):
-        lines = _lines(self.MODULE)
-        bare: list[int] = []
-        for i, site in self._walk(lines):
-            assert site.verdict == "host"
-            steers = [j for j in range(max(0, i - self.WINDOW), i) if _STEER.match(lines[j])]
-            if not steers:
-                bare.append(i + 1)
-        assert not bare, (
-            "these host denies hand the model kiro-cli's generic 'user denied' with "
-            f"nothing to correct it -- await _steer_host_deny(...) first: lines {bare}"
-        )
-
-    def test_every_reject_audits_before_the_steer(self):
-        lines = _lines(self.MODULE)
-        late: list[int] = []
-        previous = -1
-        for i, _site in self._walk(lines):
-            floor = max(0, i - self.AUDIT_WINDOW, previous + 1)
-            steers = [j for j in range(max(0, i - self.WINDOW), i) if _STEER.match(lines[j])]
-            audits = [j for j in range(floor, i) if _AUDIT.match(lines[j])]
-            if not audits or not steers or not audits[-1] < steers[-1]:
-                late.append(i + 1)
-            previous = i
-        assert not late, (
-            "the SEL row must be written before the steer and the reject, or a "
-            f"stalled pipe cancels the coroutine with the decision unaudited: lines {late}"
-        )
-
-    def test_every_steer_names_its_cause_explicitly(self):
-        lines = _lines(self.MODULE)
-        unnamed = [
-            i + 1
-            for i in _matches(_STEER, lines)
-            if "cause=DENY_CAUSE_" not in "\n".join(lines[i : i + self.WINDOW])
-        ]
-        assert not unnamed, unnamed
 
     def _walk(self, lines: list[str]) -> list[tuple[int, _Site]]:
         out: list[tuple[int, _Site]] = []
@@ -760,9 +735,10 @@ _SUBAGENT_MODULES = [
 
 def test_the_scanned_modules_hold_the_subagent_ladder():
     # The scan below means something only while the request arm lives in the
-    # files it scans: the run's one settle, its two limit bails and its stop bail.
+    # files it scans: the run's one settle, its two limit bails, the bail of a request
+    # after a limit and its stop bail.
     assert "subagent_manager/run_turn.py" in _SUBAGENT_MODULES
-    assert _ladder_entries("subagent_manager/run_turn.py") == {"settle": 1, "bail": 3}
+    assert _ladder_entries("subagent_manager/run_turn.py") == {"settle": 1, "bail": 4}
 
 
 @pytest.mark.parametrize("module", _SUBAGENT_MODULES)
@@ -784,3 +760,48 @@ def test_the_answer_scan_flags_the_wire_ports_own_answers():
         "async def f(wire, ask):\n    await wire.allow(ask)\n    await wire.refuse(ask, None)\n"
     )
     assert _answer_calls_in(source) == [2, 3]
+
+
+class _WebAskProvider(_Provider):
+    """A KAS call the organisation's ``ask`` rule holds (``web_ask_rule``)."""
+
+    tool_id = "web_fetch"
+
+    async def stream(self, message: str):
+        yield LLMEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            title="WorkspaceSearch",
+            request_id=self._request_id,
+            harness_tool_id=self.tool_id,
+            kas_builtin_ids=True,
+            kas_managed_ask=True,
+        )
+        yield LLMEvent(kind=EVENT_COMPLETE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edition", ["lts", "oss"])
+@pytest.mark.parametrize(
+    "tool_id, phrase",
+    [
+        ("web_fetch", "policy asks before web fetch"),
+        ("disclose_context", "policy asks before this tool runs"),
+    ],
+)
+async def test_an_org_ask_on_a_kas_web_call_steers_the_surface_cause(
+    monkeypatch, edition, tool_id, phrase
+):
+    """``web_ask_rule``: an eval run has nobody to ask, so in LTS it refuses KAS's ask
+    on an organisation's web rule even for a call it would approve as safe."""
+    from types import SimpleNamespace
+
+    from kiro_crew import web_ask_rule
+
+    monkeypatch.setattr(web_ask_rule, "edition", SimpleNamespace(is_lts=lambda: edition == "lts"))
+    provider = _WebAskProvider()
+    provider.tool_id = tool_id
+    await _run_eval_turn(provider, monkeypatch, gate_reason=None)
+    if edition == "lts":
+        _assert_steered_then_rejected(provider, _SURFACE_CLAUSE, phrase)
+    else:
+        assert provider.calls == ["approve"]

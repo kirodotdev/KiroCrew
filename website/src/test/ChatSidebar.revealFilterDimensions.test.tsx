@@ -16,7 +16,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { render, fireEvent, waitFor } from '@testing-library/react'
+import { render, fireEvent, waitFor, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -43,7 +43,14 @@ vi.mock('framer-motion', async () => {
       }
       return React.createElement(tag, { ...clean, ref }, props.children as React.ReactNode)
     })
-  const motion = new Proxy({}, { get: (_t, tag: string) => make(tag) })
+  // One component per tag: a fresh type on every read would remount the subtree.
+  const byTag = new Map<string, ReturnType<typeof make>>()
+  const motion = new Proxy({}, {
+    get: (_t, tag: string) => {
+      if (!byTag.has(tag)) byTag.set(tag, make(tag))
+      return byTag.get(tag)
+    },
+  })
   return {
     motion,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
@@ -151,7 +158,7 @@ describe('reveal-in-sidebar drops every registered filter dimension', () => {
       // Precondition: the target really is excluded before the reveal.
       await waitFor(() => expect(utils.queryByText('beta session')).toBeNull())
 
-      utils.store.dispatch(requestSlotReveal('k-beta'))
+      act(() => { utils.store.dispatch(requestSlotReveal('k-beta')) })
 
       await waitFor(() => expect(utils.queryByText('beta session')).not.toBeNull())
       expect(search).toHaveValue('')
@@ -165,7 +172,7 @@ describe('reveal-in-sidebar drops every registered filter dimension', () => {
       await waitFor(() => expect(utils.queryByText('beta session')).toBeNull())
       expect(utils.queryByText('alpha session')).not.toBeNull()
 
-      utils.store.dispatch(requestSlotReveal('k-beta'))
+      act(() => { utils.store.dispatch(requestSlotReveal('k-beta')) })
 
       await waitFor(() => expect(utils.queryByText('beta session')).not.toBeNull())
       // Persisted, not just state: the sidebar unmounts when the drawer
@@ -181,7 +188,7 @@ describe('reveal-in-sidebar drops every registered filter dimension', () => {
       const utils = renderSidebar()
       await waitFor(() => expect(utils.queryByText('beta session')).toBeNull())
 
-      utils.store.dispatch(requestSlotReveal('k-beta'))
+      act(() => { utils.store.dispatch(requestSlotReveal('k-beta')) })
 
       await waitFor(() => expect(utils.queryByText('beta session')).not.toBeNull())
       expect(localStorage.getItem(RUNNING_ONLY_LS_KEY)).toBe('0')
@@ -202,7 +209,7 @@ describe('reveal-in-sidebar drops every registered filter dimension', () => {
       ])
       await waitFor(() => expect(utils.queryByText('beta session')).not.toBeNull())
 
-      utils.store.dispatch(requestSlotReveal('k-beta'))
+      act(() => { utils.store.dispatch(requestSlotReveal('k-beta')) })
 
       await waitFor(() => expect(utils.queryByText('beta session')).not.toBeNull())
       expect(JSON.parse(localStorage.getItem(TAG_FILTER_LS_KEY) || '[]')).toEqual(['t1'])
@@ -212,9 +219,8 @@ describe('reveal-in-sidebar drops every registered filter dimension', () => {
   it('leaves a status chip in place when the reveal target is a pinned row the search dropped', async () => {
     await withScrollStub(async () => {
       // `k-beta` is pinned and not running, so the Running chip exempts it; the
-      // search is what hides it. `excluded` is list membership, so a status
-      // `hides` that did not restate the exemption would read the row as
-      // hidden by the chip and clear it. Only the search must clear.
+      // search is what hides it. The status `hides` asks the chip's own predicate
+      // and the exemption, never list membership, so only the search must clear.
       localStorage.setItem(RUNNING_ONLY_LS_KEY, '1')
       const utils = renderSidebar([
         SLOTS[0],
@@ -225,11 +231,59 @@ describe('reveal-in-sidebar drops every registered filter dimension', () => {
       fireEvent.change(search, { target: { value: 'alpha' } })
       await waitFor(() => expect(utils.queryByText('beta session')).toBeNull())
 
-      utils.store.dispatch(requestSlotReveal('k-beta'))
+      act(() => { utils.store.dispatch(requestSlotReveal('k-beta')) })
 
       await waitFor(() => expect(utils.queryByText('beta session')).not.toBeNull())
       expect(search).toHaveValue('')
       expect(localStorage.getItem(RUNNING_ONLY_LS_KEY)).toBe('1')
+    })
+  })
+
+  it('clears the chips a search had paused, so the revealed row survives the search clearing', async () => {
+    // While a search is typed, the tag and status chips are inert (they filter
+    // nothing) but the reveal still has to clear them: the reveal effect makes
+    // ONE pass over the registry, and clearing the search resumes the chips on
+    // the next commit. A `hides` that went inert with the filter would leave
+    // the chips on, and the resumed chips would hide the row the pass revealed.
+    await withScrollStub(async () => {
+      localStorage.setItem(RUNNING_ONLY_LS_KEY, '1')
+      localStorage.setItem(TAG_FILTER_LS_KEY, JSON.stringify(['t1']))
+      const utils = renderSidebar()
+      await waitFor(() => expect(utils.queryByText('beta session')).toBeNull())
+      // The search names alpha only, so beta stays out for a third reason.
+      const search = utils.getByPlaceholderText('Search sessions…')
+      fireEvent.change(search, { target: { value: 'alpha' } })
+      await waitFor(() => expect(utils.queryByText('alpha session')).not.toBeNull())
+      expect(utils.queryByText('beta session')).toBeNull()
+
+      utils.store.dispatch(requestSlotReveal('k-beta'))
+
+      await waitFor(() => expect(utils.queryByText('beta session')).not.toBeNull())
+      expect(search).toHaveValue('')
+      expect(localStorage.getItem(RUNNING_ONLY_LS_KEY)).toBe('0')
+      expect(JSON.parse(localStorage.getItem(TAG_FILTER_LS_KEY) || '[]')).toEqual([])
+    })
+  })
+
+  it('leaves the paused chips set when the reveal target is a row the search kept', async () => {
+    // The search bypass shows beta although neither chip matches it. The row is
+    // on screen, so the reveal clears nothing and the chips resume when the
+    // search clears.
+    await withScrollStub(async () => {
+      localStorage.setItem(RUNNING_ONLY_LS_KEY, '1')
+      localStorage.setItem(TAG_FILTER_LS_KEY, JSON.stringify(['t1']))
+      const utils = renderSidebar()
+      const search = utils.getByPlaceholderText('Search sessions…')
+      fireEvent.change(search, { target: { value: 'beta' } })
+      await waitFor(() => expect(utils.queryByText('beta session')).not.toBeNull())
+
+      utils.store.dispatch(requestSlotReveal('k-beta'))
+
+      await waitFor(() => expect(utils.store.getState().chat.revealRequest).toBeNull())
+      await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
+      expect(search).toHaveValue('beta')
+      expect(localStorage.getItem(RUNNING_ONLY_LS_KEY)).toBe('1')
+      expect(JSON.parse(localStorage.getItem(TAG_FILTER_LS_KEY) || '[]')).toEqual(['t1'])
     })
   })
 })

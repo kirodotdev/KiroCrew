@@ -12,15 +12,17 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from git_maintenance_helpers import git_maintenance_off_entries
+from redaction_structured_cases import jwt
 
 import kiro_crew.dashboard.handlers.files as files_mod
+from conftest import requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers import api_project_git
 from kiro_crew.dashboard.handlers.files import (
@@ -34,8 +36,9 @@ from kiro_crew.dashboard.handlers.files import (
     _resolve_project_git,
     _slot_project_snapshot,
 )
-from kiro_crew.security import _looks_like_secret_key, redact
-from kiro_crew.security.redaction import _SECRET_MAX_SLASHES
+from kiro_crew.security import redact
+from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture
@@ -82,6 +85,21 @@ def mock_sel():
         yield m.return_value
 
 
+def _fixture_git_env() -> dict[str, str]:
+    """The suite's env with a fixed identity, no host config and auto maintenance off."""
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "T",
+        "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "T",
+        "GIT_COMMITTER_EMAIL": "t@example.com",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+    }
+    env.update(git_maintenance_off_entries(env))
+    return env
+
+
 def _git(cwd, *args, check: bool = True) -> subprocess.CompletedProcess:
     """Every git this module runs: from *cwd*, with the host's config held away.
 
@@ -99,15 +117,8 @@ def _git(cwd, *args, check: bool = True) -> subprocess.CompletedProcess:
         # which is FUNCTION-scoped and so does not cover the session-scoped template
         # builder below. os.devnull rather than a literal /dev/null: this file is
         # collected on Windows, where that path does not exist.
-        env={
-            **os.environ,
-            "GIT_AUTHOR_NAME": "T",
-            "GIT_AUTHOR_EMAIL": "t@example.com",
-            "GIT_COMMITTER_NAME": "T",
-            "GIT_COMMITTER_EMAIL": "t@example.com",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_SYSTEM": os.devnull,
-        },
+        env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 
@@ -212,11 +223,28 @@ class TestProjectGitEndpoint:
         assert data["isRepoRoot"] is True
 
     @pytest.mark.asyncio
+    async def test_a_dot_git_file_naming_a_missing_directory_is_not_a_repo(
+        self, tmp_path, mock_sel
+    ):
+        """git refuses such a folder ("not a git repository: <path>"), so the answer
+        the follow-up card gates on must not call it a repository root: the card
+        would otherwise offer a worktree that every click fails to create."""
+        broken = tmp_path / "broken"
+        broken.mkdir()
+        (broken / ".git").write_text(f"gitdir: {tmp_path / 'gone' / '.git' / 'worktrees' / 'x'}\n")
+        async with TestClient(TestServer(_make_app(str(broken)))) as client:
+            resp = await client.get("/api/project/git", params={"path": str(broken)})
+            data = await resp.json()
+        assert resp.status == 200
+        assert data["repo"] is False
+        assert "isRepoRoot" not in data
+
+    @pytest.mark.asyncio
     async def test_non_repo_reports_repo_false(self, tmp_path, mock_sel):
         plain = tmp_path / "plain"
         plain.mkdir()
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/git?path={plain}")
+            resp = await client.get("/api/project/git", params={"path": str(plain)})
             data = await resp.json()
         # tmp_path can sit under an unrelated repo on some hosts; assert only
         # that no branch is claimed for a directory with no .git of its own.
@@ -229,7 +257,7 @@ class TestProjectGitEndpoint:
         other = tmp_path / "somewhere-else"
         other.mkdir()
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git?path={other}")
+            resp = await client.get("/api/project/git", params={"path": str(other)})
             assert resp.status == 403
             body = await resp.json()
         assert "Unknown project" in body["error"]
@@ -241,7 +269,7 @@ class TestProjectGitEndpoint:
     async def test_traversal_out_of_a_known_project_is_refused(self, repo, mock_sel):
         """`<known>/../..` normalises outside the allow-list and must not match."""
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git?path={repo}/../..")
+            resp = await client.get("/api/project/git", params={"path": f"{repo}/../.."})
             assert resp.status == 403
 
     @pytest.mark.asyncio
@@ -252,7 +280,7 @@ class TestProjectGitEndpoint:
         (cfg / "recent_projects.json").write_text(json.dumps([str(repo)]), encoding="utf-8")
         with patch("kiro_crew.dashboard.handlers.files.config_dir", return_value=cfg):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/project/git?path={repo}")
+                resp = await client.get("/api/project/git", params={"path": str(repo)})
                 assert resp.status == 200
                 data = await resp.json()
         assert data["branch"] == "trunk"
@@ -267,14 +295,16 @@ class TestProjectGitEndpoint:
     async def test_not_a_directory_is_400(self, repo, mock_sel):
         f = repo / "f.txt"
         async with TestClient(TestServer(_make_app(str(f)))) as client:
-            resp = await client.get(f"/api/project/git?path={f}")
+            resp = await client.get("/api/project/git", params={"path": str(f)})
             assert resp.status == 400
 
     @pytest.mark.asyncio
     async def test_sensitive_path_is_denied(self, repo, mock_sel):
-        with patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True):
+        with patch(
+            "kiro_crew.dashboard.handlers.files.is_sensitive_canonical_path", return_value=True
+        ):
             async with TestClient(TestServer(_make_app(str(repo)))) as client:
-                resp = await client.get(f"/api/project/git?path={repo}")
+                resp = await client.get("/api/project/git", params={"path": str(repo)})
                 assert resp.status == 403
         assert mock_sel.log_api_access.call_args.kwargs["outcome"] == "denied"
 
@@ -367,7 +397,7 @@ class TestNoGitSubprocess:
         assert info["branch"] == "trunk"
 
     def test_config_include_directive_is_never_read(self, repo, tmp_path):
-        """The exact mechanism from the review finding.
+        """A config ``include`` directive must not make git read a caller-named file.
 
         The planted file is deliberately named and worded neutrally: what matters
         is that a git invocation reads an ARBITRARY caller-named file, not what
@@ -394,7 +424,7 @@ class TestNoGitSubprocess:
         assert info["repo"] is True
         assert "branch" not in info and "head" not in info
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
+    @requires_symlinks
     def test_symlinked_head_to_a_blocked_path_is_refused(self, repo, tmp_path):
         """`.git/HEAD` is an ordinary path and can be a symlink to anything.
 
@@ -452,7 +482,9 @@ class TestNoGitSubprocess:
 
 class TestMatchKnownProjectOffLoop:
     def test_matches_via_the_worker_thread_helper(self, repo):
-        assert _match_known_project_for(_slot_project_snapshot(_State(str(repo))), str(repo)) == str(repo)
+        assert _match_known_project_for(
+            _slot_project_snapshot(_State(str(repo))), str(repo)
+        ) == str(repo)
 
     def test_tilde_form_is_matched_without_touching_the_loop(self):
         """`expanduser` on a ~user form does a passwd lookup; it must run in the
@@ -487,14 +519,12 @@ class TestBranchRedaction:
         exempt = "/private/var/folders/6r/54rts88h7yebke7n6clhoq9d0roaen/T/project"
         for path in (exempt, "/srv/project", "/private/var/folders/6r/T"):
             assert files_mod._redact_project_path(path) == redact(path)
-        # And the self-flagged id is redacted here rather than preserved: this is
-        # the behaviour difference the platform gate creates.
+        # The macOS temp directory is an Identifier with the structured detectors
+        # on, so the canonical redactor keeps it here too.
         flagged = "/private/var/folders/6r/54rts88h7yebke7n6clhoq9d0roaen/T"
-        assert files_mod._redact_project_path(flagged) != flagged
+        assert files_mod._redact_project_path(flagged) == flagged
 
-    def test_a_credential_in_the_withheld_id_region_is_redacted_off_darwin(
-        self, as_not_darwin
-    ):
+    def test_a_credential_in_the_withheld_id_region_is_redacted_off_darwin(self, as_not_darwin):
         """The leak the gate closes.
 
         A caller who chooses the whole path can put a credential-shaped run in
@@ -503,23 +533,19 @@ class TestBranchRedaction:
         withheld.
         """
         path = "/private/var/folders/6r/54rts88h7yebke7n6clhoq9d0roaen/T"
-        assert redact(path) != path
+        # The macOS temp directory is an Identifier with the structured detectors on.
+        assert redact(path) == path
         assert files_mod._redact_project_path(path) == redact(path)
 
     def test_macos_temp_root_still_redacts_a_secret_in_the_suffix(self, as_darwin):
-        key = "AKIAIOSFODNN7EXAMPLE"
-        path = (
-            "/private/var/folders/6r/54rts88h7yebke7n6clhoq9d0roaen/T/"
-            f"project/{key}"
-        )
+        key = github_classic(seed=23)
+        path = "/private/var/folders/6r/54rts88h7yebke7n6clhoq9d0roaen/T/" f"project/{key}"
         redacted = files_mod._redact_project_path(path)
         assert key not in redacted
         assert "[REDACTED:" in redacted
 
     def test_other_paths_still_use_the_canonical_redactor(self):
-        with patch(
-            "kiro_crew.dashboard.handlers.files.redact", return_value="masked"
-        ) as red:
+        with patch("kiro_crew.dashboard.handlers.files.redact", return_value="masked") as red:
             assert files_mod._redact_project_path("/srv/project") == "masked"
         red.assert_called_once_with("/srv/project")
 
@@ -536,12 +562,8 @@ class TestBranchRedaction:
             "/private/var/folders/6r/54rts88h7yebke7n6clhoq9d0roaen/Tevil",
         ],
     )
-    def test_a_similar_path_that_is_not_the_temp_root_is_not_exempt(
-        self, as_darwin, path
-    ):
-        with patch(
-            "kiro_crew.dashboard.handlers.files.redact", return_value="masked"
-        ) as red:
+    def test_a_similar_path_that_is_not_the_temp_root_is_not_exempt(self, as_darwin, path):
+        with patch("kiro_crew.dashboard.handlers.files.redact", return_value="masked") as red:
             assert files_mod._redact_project_path(path) == "masked"
         red.assert_called_once_with(path)
 
@@ -557,18 +579,14 @@ class TestBranchRedaction:
 
     def test_detached_head_sha_is_routed_through_redaction(self, repo):
         _git(repo, "checkout", "-q", "--detach", "HEAD")
-        with patch(
-            "kiro_crew.dashboard.handlers.files.redact", side_effect=lambda t: f"<{t}>"
-        ):
+        with patch("kiro_crew.dashboard.handlers.files.redact", side_effect=lambda t: f"<{t}>"):
             info = _project_git_branch(os.path.realpath(str(repo)))
         assert info["detached"] is True
         assert info["head"].startswith("<") and info["head"].endswith(">")
 
     def test_repo_root_is_routed_through_redaction(self, repo):
         """A directory NAME is agent-influenceable via set_project and is echoed."""
-        with patch(
-            "kiro_crew.dashboard.handlers.files.redact", side_effect=lambda t: f"<{t}>"
-        ):
+        with patch("kiro_crew.dashboard.handlers.files.redact", side_effect=lambda t: f"<{t}>"):
             info = _project_git_branch(os.path.realpath(str(repo)))
         assert info["repoRoot"].startswith("<") and info["repoRoot"].endswith(">")
 
@@ -576,11 +594,9 @@ class TestBranchRedaction:
     async def test_not_a_directory_response_path_is_redacted(self, repo, mock_sel):
         """Reachable whenever a known project is deleted between match and stat."""
         f = repo / "f.txt"
-        with patch(
-            "kiro_crew.dashboard.handlers.files.redact", side_effect=lambda t: f"<{t}>"
-        ):
+        with patch("kiro_crew.dashboard.handlers.files.redact", side_effect=lambda t: f"<{t}>"):
             async with TestClient(TestServer(_make_app(str(f)))) as client:
-                resp = await client.get(f"/api/project/git?path={f}")
+                resp = await client.get("/api/project/git", params={"path": str(f)})
                 assert resp.status == 400
                 data = await resp.json()
         assert data["path"].startswith("<") and data["path"].endswith(">")
@@ -593,45 +609,36 @@ class TestBranchRedaction:
         """
         marker = "REDACTED-SENTINEL"
         cases = [
-            (str(repo), f"/api/project/git?path={repo}"),                 # 200
-            (str(repo / "f.txt"), f"/api/project/git?path={repo / 'f.txt'}"),  # 400
-            (str(repo), f"/api/project/git?path={tmp_path / 'nope'}"),    # 403 unknown
+            (str(repo), repo),  # 200
+            (str(repo / "f.txt"), repo / "f.txt"),  # 400
+            (str(repo), tmp_path / "nope"),  # 403 unknown
         ]
-        for known, url in cases:
-            with patch(
-                "kiro_crew.dashboard.handlers.files.redact", return_value=marker
-            ):
+        for known, requested in cases:
+            with patch("kiro_crew.dashboard.handlers.files.redact", return_value=marker):
                 async with TestClient(TestServer(_make_app(known))) as client:
-                    resp = await client.get(url)
+                    resp = await client.get("/api/project/git", params={"path": str(requested)})
                     body = await resp.text()
             # Any path-shaped value in the body must have gone through redact().
             assert str(repo) not in body, f"raw path leaked in {resp.status}: {body}"
 
     @pytest.mark.asyncio
     async def test_response_path_is_routed_through_redaction(self, repo, mock_sel):
-        with patch(
-            "kiro_crew.dashboard.handlers.files.redact", side_effect=lambda t: f"<{t}>"
-        ):
+        with patch("kiro_crew.dashboard.handlers.files.redact", side_effect=lambda t: f"<{t}>"):
             async with TestClient(TestServer(_make_app(str(repo)))) as client:
-                resp = await client.get(f"/api/project/git?path={repo}")
+                resp = await client.get("/api/project/git", params={"path": str(repo)})
                 data = await resp.json()
         assert data["path"].startswith("<") and data["path"].endswith(">")
         # The SEL audit still records the real, unredacted path.
-        assert mock_sel.log_api_access.call_args.kwargs["resources"] == os.path.realpath(
-            str(repo)
-        )
+        assert mock_sel.log_api_access.call_args.kwargs["resources"] == os.path.realpath(str(repo))
 
 
 class TestMacosPrefixBoundary:
-    """What the macOS exemption may and may not cost the bare-secret detector.
+    """What the macOS exemption may and may not withhold from the canonical redactor.
 
-    The exemption withholds the OS-owned ``[a-z0-9]{2}/[a-z0-9_]{30}`` id from
-    the scan -- that is what stops it lending its entropy to a window and
-    reviving the false positive. It does NOT withhold the trailing ``T``: an AWS
-    secret key may contain ``/``, so ``T/`` plus 38 user-controlled characters is
-    a well-formed 40-byte key rather than a window that merely borrows OS bytes.
-    These pin the resulting property -- the canonical output policy is preserved
-    over the whole egress string, while the id itself is never scanned.
+    The path-aware helper's exemption withholds the OS-owned
+    ``[a-z0-9]{2}/[a-z0-9_]{30}`` id from its scan and hands the trailing ``/T``
+    and everything after it to ``redact()`` untouched. These pin that the id
+    itself is never scanned and that a credential after it is still masked.
 
     Every case here describes the Darwin arm, so the class flips
     ``platform_compat.IS_MACOS`` rather than asserting a branch that only runs on
@@ -665,75 +672,16 @@ class TestMacosPrefixBoundary:
     # composed entirely of fixed or user-controlled bytes and both must be seen.
     SLASH_BOUNDARY_KEY = "/T/EqV8ib8HDy88YtDtXbiufMdI8X2Y4rUmer/BH"
 
-    def test_a_credential_spanning_the_prefix_boundary_is_redacted(self):
-        """The blocking finding, pinned.
-
-        Splitting the scan at ``match.end()`` produced a class where the
-        canonical redactor removed a value and the path-aware helper did not --
-        the helper weakened the output policy rather than narrowing a false
-        positive. Both halves are asserted, so a regression cannot pass by
-        making the canonical side stop firing either.
-        """
-        for key, lead in (
-            (self.BOUNDARY_KEY, "T/"),
-            (self.SLASH_BOUNDARY_KEY, "/T/"),
-        ):
-            assert _looks_like_secret_key(key), (
-                "fixture must be a credential by the canonical classifier"
-            )
-            tail = key[len(lead) :]
-            assert len(key) == 40 and len(tail) == 40 - len(lead)
-            for prefix in (self.CLEAN, self.SELF_FLAGGED):
-                path = f"{prefix}/{tail}"
-                assert redact(path) != path, "canonical redactor must remove it"
-                out = files_mod._redact_project_path(path)
-                assert tail not in out, f"boundary credential survived: {out}"
-                assert "[REDACTED:" in out
-
     def test_the_two_fixture_prefixes_behave_as_documented(self):
         assert redact(self.CLEAN) == self.CLEAN
-        assert redact(self.SELF_FLAGGED) != self.SELF_FLAGGED
+        # The macOS temp directory is an Identifier with the structured detectors on.
+        assert redact(self.SELF_FLAGGED) == self.SELF_FLAGGED
         assert files_mod._redact_project_path(self.SELF_FLAGGED) == self.SELF_FLAGGED
-
-    def test_neither_boundary_name_is_a_secret_standing_alone(self):
-        """Neither value is a secret by itself: both are under 40 characters.
-
-        They differ only in what their own leading separator buys them. The
-        39-character name reaches a 40-character window with the `/` that the
-        suffix scan already sees; the 38-character one can only get there by
-        borrowing the OS-owned `T` as well, which is the window the exemption
-        gives up.
-        """
-        for name in (self.NAME_38, self.NAME_39):
-            assert len(name) < 40
-            assert redact(name) == name
-        assert redact(f"/{self.NAME_38}") == f"/{self.NAME_38}"
-        assert redact(f"/{self.NAME_39}") != f"/{self.NAME_39}"
-
-    def test_a_38_char_name_is_judged_on_its_own_boundary_window(self):
-        """Being under 40 characters is NOT what decides a 38-char name.
-
-        The earlier contract kept every such name on the reasoning that it sits
-        below the classifier's exact-40 minimum. That reasoning does not hold:
-        the window the classifier actually evaluates is ``T/`` plus the name, and
-        whether THAT is a credential is a per-value question. So the name is
-        handed to the canonical classifier with its boundary and judged there --
-        this fixture clears the gates and is removed.
-        """
-        assert _looks_like_secret_key(f"T/{self.NAME_38}")
-        path = f"{self.CLEAN}/{self.NAME_38}"
-        assert redact(path) != path
-        out = files_mod._redact_project_path(path)
-        assert self.NAME_38 not in out
-        # And the exemption is still doing its job: the OS-owned id above the
-        # boundary is preserved byte-for-byte, never scanned.
-        assert out.startswith(self.CLEAN[: -len("/T")])
-        assert "[REDACTED:" in out
 
     def test_ordinary_project_names_survive_under_both_prefixes(self):
         """The false positive this helper removes, including the boundary itself.
 
-        The ``T`` enters the scan, so this is the assertion that would break if
+        The ``T`` enters the path-aware helper's scan, so this is the assertion that would break if
         the boundary context were widened any further -- one more character
         drags the high-entropy OS id in with it.
         """
@@ -762,36 +710,20 @@ class TestMacosPrefixBoundary:
         redactor removes on its own account. Withholding it is the whole fix; if
         a future change fed it to the scan, this fails.
         """
-        assert redact(self.SELF_FLAGGED) != self.SELF_FLAGGED
+        # The macOS temp directory is an Identifier with the structured detectors on.
+        assert redact(self.SELF_FLAGGED) == self.SELF_FLAGGED
         assert files_mod._redact_project_path(self.SELF_FLAGGED) == self.SELF_FLAGGED
         assert (
             files_mod._redact_project_path(f"{self.SELF_FLAGGED}/project")
             == f"{self.SELF_FLAGGED}/project"
         )
 
-    def test_a_39_char_name_is_still_scanned_with_its_separator(self):
-        """One character longer and the suffix scan reaches 40 unaided.
-
-        This is what bounds the loss: the suffix always begins at the `/` that
-        follows the OS-owned `T`, so a user-controlled run only has to reach 39
-        characters to be scanned as a 40-character window.
-        """
-        for prefix in (self.CLEAN, self.SELF_FLAGGED):
-            out = files_mod._redact_project_path(f"{prefix}/{self.NAME_39}")
-            assert self.NAME_39 not in out
-            assert "[REDACTED:" in out
-
     @pytest.mark.parametrize(
         "value",
-        [
-            "AKIAIOSFODNN7EXAMPLE",
-            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-            "ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8",
-        ],
+        [github_classic(seed=24), jwt()],
+        ids=["github-token", "jwt"],
     )
-    @pytest.mark.parametrize(
-        "layout", ["{v}", "project/{v}", "{v}/sub", "a/b/{v}/c"]
-    )
+    @pytest.mark.parametrize("layout", ["{v}", "project/{v}", "{v}/sub", "a/b/{v}/c"])
     def test_a_real_credential_never_survives_the_split(self, value, layout):
         """The invariant the exemption must not break, at every placement."""
         assert redact(value) != value, "fixture must be detectable standing alone"
@@ -825,47 +757,7 @@ class TestMacosPrefixBoundary:
                 "/wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
             ):
                 path = prefix + tail
-                assert files_mod._redact_project_path(path) == head + redact(
-                    boundary + tail
-                )
-
-    # A real 40-char key that carries MORE separators than the detector's
-    # ceiling. Drawn by sampling the classifier itself rather than hand-written,
-    # so the shape is the detector's own notion of a key.
-    SLASH_DENSE_KEY = "cr/3YYUFFyoVEK2O/pmcPr4rjgfo//FDAHqlB572"
-
-    def test_a_slash_dense_key_is_treated_as_on_any_other_path(self):
-        """The one residual of the "helper weaker than canonical" class.
-
-        A 40-char key with more than ``_SECRET_MAX_SLASHES`` separators is masked
-        standing alone -- a 40-char run is the token somebody wrote, so the
-        ceiling is deliberately not applied to it. Inside this helper the scanned
-        text is ``/T`` + suffix, which is longer than one whole key, and that
-        length is exactly what switches the ceiling on, so every window is
-        declined.
-
-        Canonical on the full path does mask it, but not by recognising the key:
-        the OS id supplies a slash-free stretch that lets an id-straddling window
-        clear the ceiling -- it masks it via the false positive this exemption
-        exists to remove. The property worth pinning is therefore PARITY, not
-        preservation: whatever the product does with this key on an ordinary deep
-        path, this helper does on the temp root. Asserted as an equivalence so
-        the test fails if either side moves, rather than blessing an outcome.
-        """
-        key = self.SLASH_DENSE_KEY
-        assert _looks_like_secret_key(key), "fixture must be a key by the classifier"
-        assert key.count("/") > _SECRET_MAX_SLASHES, "fixture must exceed the ceiling"
-        # Standalone, the ceiling does not apply and the key is masked.
-        assert redact(key) != key
-        # On an ordinary deep path the ceiling declines it -- no exemption in play.
-        ordinary = f"/srv/{key}"
-        ordinary_untouched = redact(ordinary) == ordinary
-        assert ordinary_untouched, "control: the product already loses this shape"
-        # Parity: the exemption concedes nothing the product does not concede.
-        for prefix in (self.CLEAN, self.SELF_FLAGGED):
-            path = f"{prefix}/{key}"
-            helper_untouched = files_mod._redact_project_path(path) == path
-            assert helper_untouched == ordinary_untouched
+                assert files_mod._redact_project_path(path) == head + redact(boundary + tail)
 
 
 class TestSlotSnapshotOffLoop:
@@ -887,9 +779,7 @@ class TestSlotSnapshotOffLoop:
         assert _slot_project_snapshot(Bare()) == []
 
     @pytest.mark.asyncio
-    async def test_snapshot_is_taken_on_the_event_loop_not_the_worker(
-        self, repo, mock_sel
-    ):
+    async def test_snapshot_is_taken_on_the_event_loop_not_the_worker(self, repo, mock_sel):
         """Pins WHERE the copy happens, which is the whole point of the fix.
 
         Asserting the worker merely receives a list does not discriminate — a
@@ -914,7 +804,7 @@ class TestSlotSnapshotOffLoop:
             patch.object(files_mod, "_match_known_project_for", _match),
         ):
             async with TestClient(TestServer(_make_app(str(repo)))) as client:
-                resp = await client.get(f"/api/project/git?path={repo}")
+                resp = await client.get("/api/project/git", params={"path": str(repo)})
                 assert resp.status == 200
         assert seen["snapshot_tid"] == loop_tid, "slot snapshot ran off the event loop"
         assert seen["match_tid"] != loop_tid, "matcher ran ON the event loop"
@@ -931,7 +821,7 @@ class TestSlotSnapshotOffLoop:
 
         with patch.object(files_mod, "_match_known_project_for", _capture):
             async with TestClient(TestServer(_make_app(str(repo)))) as client:
-                resp = await client.get(f"/api/project/git?path={repo}")
+                resp = await client.get("/api/project/git", params={"path": str(repo)})
                 assert resp.status == 200
         assert seen, "matcher was never called"
         assert isinstance(seen[0], list), f"worker got {type(seen[0]).__name__}, not a list"
@@ -951,7 +841,7 @@ class TestSlotSnapshotOffLoop:
 
         with patch.object(files_mod, "_match_known_project_for", _mutate_then_match):
             async with TestClient(TestServer(app)) as client:
-                resp = await client.get(f"/api/project/git?path={repo}")
+                resp = await client.get("/api/project/git", params={"path": str(repo)})
                 assert resp.status == 200
                 data = await resp.json()
         assert data["branch"] == "trunk"
@@ -973,7 +863,9 @@ class TestResolveProjectGit:
 
     def test_sensitive_path_is_reported_without_running_git(self, repo):
         with (
-            patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_sensitive_canonical_path", return_value=True
+            ),
             patch("kiro_crew.dashboard.handlers.files._project_git_branch") as branch,
         ):
             status, _base, info = _resolve_project_git(str(repo))

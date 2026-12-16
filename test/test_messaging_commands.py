@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import errno
 import threading
 import time
 from collections.abc import Iterator
@@ -24,8 +25,10 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from taskrunner_switch_helpers import turn_task_runner_off
 
 import kiro_crew.messaging.commands as commands
+from kiro_crew import cron_inflight
 from kiro_crew.cron import CronJob, CronSchedule, CronStoreBusy
 from kiro_crew.dashboard.token_auth import parse_duration
 from kiro_crew.messaging.commands import (
@@ -50,6 +53,7 @@ from kiro_crew.messaging.commands import (
 )
 from kiro_crew.messaging.queue_drain import owner_token
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, receipt_text
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 class _Surface:
@@ -261,7 +265,13 @@ class TestRunYoloCommand:
 
     def test_on_arms_the_shared_grant_and_audits_it(self, grant: Any, audit: _Sel) -> None:
         reply = asyncio.run(
-            run_yolo_command("on", source="telegram", caller="7", phrasing=YOLO_PHRASING_PLAIN)
+            run_yolo_command(
+                "on",
+                source="telegram",
+                caller="7",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_PLAIN,
+            )
         )
         assert grant.is_active() is True
         assert reply.startswith("🟢 YOLO ON (")
@@ -282,7 +292,11 @@ class TestRunYoloCommand:
         grant.activate("test")
         reply = asyncio.run(
             run_yolo_command(
-                "on", source="teams", caller="u@example.com", phrasing=YOLO_PHRASING_MARKDOWN
+                "on",
+                source="teams",
+                caller="u@example.com",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_MARKDOWN,
             )
         )
         assert reply.startswith("🟢 YOLO is already ON (")
@@ -292,20 +306,91 @@ class TestRunYoloCommand:
     def test_off_revokes_and_reports(self, grant: Any, audit: _Sel) -> None:
         grant.activate("test")
         reply = asyncio.run(
-            run_yolo_command("off", source="telegram", caller="7", phrasing=YOLO_PHRASING_PLAIN)
+            run_yolo_command(
+                "off",
+                source="telegram",
+                caller="7",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_PLAIN,
+            )
         )
         assert reply == "🔴 YOLO OFF — tools ask for approval again."
         assert grant.is_active() is False
         assert audit.rows[0]["resources"] == "yolo_off"
 
+    def test_off_is_confirmed_only_once_its_record_is_off_the_disk(
+        self, grant: Any, audit: _Sel, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew import kept_grants
+
+        grant.activate("test")
+        active_at_sync: list[bool] = []
+
+        async def _settled() -> bool:
+            active_at_sync.append(grant.is_active())
+            return True
+
+        monkeypatch.setattr(kept_grants, "settle", _settled, raising=False)
+        reply = asyncio.run(
+            run_yolo_command(
+                "off",
+                source="telegram",
+                caller="7",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_PLAIN,
+            )
+        )
+        # Synced after the off, before the reply that confirms it.
+        assert active_at_sync == [False]
+        assert reply == "🔴 YOLO OFF — tools ask for approval again."
+
+    def test_off_the_disk_did_not_save_is_not_confirmed_for_good(
+        self, grant: Any, audit: _Sel, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from kiro_crew import kept_grants
+
+        grant.activate("test")
+
+        def _refused(path: Any, *, best_effort: bool = False) -> None:
+            # As the real helper: a best-effort sync swallows the error.
+            if not best_effort:
+                raise OSError(errno.EIO, "I/O error")
+
+        monkeypatch.setattr(kept_grants, "kept_dir", lambda home=None: tmp_path)
+        monkeypatch.setattr(kept_grants, "fsync_dir", _refused)
+        reply = asyncio.run(
+            run_yolo_command(
+                "off",
+                source="telegram",
+                caller="7",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_PLAIN,
+            )
+        )
+        # Off in memory, and the answer says the disk may not keep it off.
+        assert grant.is_active() is False
+        assert reply == "🔴 YOLO OFF — tools ask for approval again.\n⚠️ " + kept_grants.NOT_SAVED
+
     def test_renew_on_an_inactive_grant_names_the_channels_own_command(
         self, grant: Any, audit: _Sel
     ) -> None:
         plain = asyncio.run(
-            run_yolo_command("renew", source="telegram", caller="7", phrasing=YOLO_PHRASING_PLAIN)
+            run_yolo_command(
+                "renew",
+                source="telegram",
+                caller="7",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_PLAIN,
+            )
         )
         coded = asyncio.run(
-            run_yolo_command("renew", source="teams", caller="u", phrasing=YOLO_PHRASING_MARKDOWN)
+            run_yolo_command(
+                "renew",
+                source="teams",
+                caller="u",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_MARKDOWN,
+            )
         )
         assert plain == "🔴 YOLO is not active — use /yolo on first."
         assert coded == "🔴 YOLO is not active — use `/yolo on` first."
@@ -324,7 +409,13 @@ class TestRunYoloCommand:
             ),
         )
         reply = asyncio.run(
-            run_yolo_command("on", source="telegram", caller="7", phrasing=YOLO_PHRASING_PLAIN)
+            run_yolo_command(
+                "on",
+                source="telegram",
+                caller="7",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_PLAIN,
+            )
         )
         assert reply == "❌ Couldn't turn YOLO on (audit system unavailable)."
         assert audit.rows[0]["outcome"] == "denied"
@@ -336,7 +427,13 @@ class TestRunYoloCommand:
         # An unrecognised word must never arm the grant, and a status read is not
         # a security event, so it writes no row.
         reply = asyncio.run(
-            run_yolo_command(arg, source="telegram", caller="7", phrasing=YOLO_PHRASING_PLAIN)
+            run_yolo_command(
+                arg,
+                source="telegram",
+                caller="7",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_PLAIN,
+            )
         )
         assert reply == "YOLO is OFF 🔴.\nUsage: /yolo on | off | renew"
         assert grant.is_active() is False
@@ -345,7 +442,13 @@ class TestRunYoloCommand:
     def test_status_reports_the_live_lifetime_when_armed(self, grant: Any, audit: _Sel) -> None:
         grant.activate("test")
         reply = asyncio.run(
-            run_yolo_command("", source="teams", caller="u", phrasing=YOLO_PHRASING_MARKDOWN)
+            run_yolo_command(
+                "",
+                source="teams",
+                caller="u",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_MARKDOWN,
+            )
         )
         assert reply.startswith("YOLO is ON 🟢 (")
         assert reply.endswith("Usage: `/yolo on` | `off` | `renew`")
@@ -371,7 +474,11 @@ class TestRunYoloCommand:
         async def go() -> None:
             loop_thread = threading.get_ident()
             await run_yolo_command(
-                "on", source="telegram", caller="7", phrasing=YOLO_PHRASING_PLAIN
+                "on",
+                source="telegram",
+                caller="7",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_PLAIN,
             )
             assert ran_on and loop_thread not in ran_on
 
@@ -562,11 +669,27 @@ class TestLayering:
         """The module the channel reply reads the kinds from imports nothing from
         ``kiro_crew`` itself, so reading it can never grow into the edge above;
         and it agrees with what ``kiro_crew.subagent`` re-exports."""
-        import importlib
+        import kiro_crew.subagent_wait_reasons as leaf
 
-        leaf = importlib.import_module("kiro_crew.subagent_wait_reasons")
-        tree = ast.parse(Path(leaf.__file__).read_text(encoding="utf-8"))
-        edges = [
+        assert self._kiro_crew_imports(leaf.__file__) == []
+        from kiro_crew import subagent as sub
+
+        assert sub.DEFERRED_QUEUED_REASONS is leaf.DEFERRED_QUEUED_REASONS
+        assert leaf.QUEUED_REASON_CONCURRENCY_LIMIT not in leaf.DEFERRED_QUEUED_REASONS
+
+    def test_the_host_spawn_decision_comes_from_a_leaf_module(self) -> None:
+        """The spawn-approval seam returns ``HostSpawnDecision`` from a module that
+        imports nothing from ``kiro_crew``, the same class the facade re-exports."""
+        import kiro_crew.subagent_host_decision as leaf
+        from kiro_crew import subagent as sub
+
+        assert self._kiro_crew_imports(leaf.__file__) == []
+        assert sub.HostSpawnDecision is leaf.HostSpawnDecision
+
+    @staticmethod
+    def _kiro_crew_imports(path: str | None) -> list[str]:
+        tree = ast.parse(Path(str(path)).read_text(encoding="utf-8"))
+        return [
             (node.module or "")
             for node in ast.walk(tree)
             if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("kiro_crew")
@@ -577,11 +700,6 @@ class TestLayering:
             for a in node.names
             if a.name.startswith("kiro_crew")
         ]
-        assert edges == [], edges
-        from kiro_crew import subagent as sub
-
-        assert sub.DEFERRED_QUEUED_REASONS is leaf.DEFERRED_QUEUED_REASONS
-        assert leaf.QUEUED_REASON_CONCURRENCY_LIMIT not in leaf.DEFERRED_QUEUED_REASONS
 
     def test_the_allowed_edge_list_has_no_stale_entries(self) -> None:
         """An exception that does not exist must be deleted, not left to rot.
@@ -604,7 +722,9 @@ class TestLayering:
         assert not stale, f"remove these from _ALLOWED_SURFACE_EDGES: {stale}"
 
 
-_AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
+# A synthetic 40-char AWS secret the credential plan redacts.
+#: A GitHub token: a bare 40-character run is no credential by itself.
+_TOKEN = github_classic(seed=88)
 
 #: A non-Slack conversation key. Namespaced rather than a bare id because this is
 #: the shape every channel's session key has, and the value is forwarded verbatim.
@@ -701,6 +821,17 @@ class TestSpawn:
         assert reply.startswith("⚠️ Subagent `r2` was not started: waiting for memory")
 
     @pytest.mark.asyncio
+    async def test_a_spawn_stopped_before_it_started_is_not_announced(self) -> None:
+        """Stopped while it waited: queued, done and user-stopped with no error.
+        Nothing runs, so the reply must not announce a start."""
+        manager = MagicMock(max_concurrent=2)
+        manager.spawn.return_value = SimpleNamespace(
+            id="s1", queued=True, done=True, user_stopped=True, error=""
+        )
+        reply = await spawn_task_reply("do it", manager) or ""
+        assert reply == "⚠️ Subagent `s1` was stopped before it started; nothing ran."
+
+    @pytest.mark.asyncio
     async def test_an_empty_argument_declines(self) -> None:
         assert await spawn_task_reply("", MagicMock()) is None
         assert await spawn_command_reply("spawn    ", MagicMock()) is None
@@ -728,14 +859,14 @@ class TestSpawn:
         # task is free-form text a user typed or an LLM proposed.
         manager = MagicMock(max_concurrent=2)
         manager.spawn.return_value = SimpleNamespace(id="r1")
-        out = await spawn_task_reply(f"push with {_AWS_KEY}", manager) or ""
-        assert _AWS_KEY not in out
+        out = await spawn_task_reply(f"push with {_TOKEN}", manager) or ""
+        assert _TOKEN not in out
 
     @pytest.mark.asyncio
     async def test_a_listed_task_is_redacted(self) -> None:
-        agent = SimpleNamespace(id="a1", started=time.time(), task=f"key {_AWS_KEY}")
+        agent = SimpleNamespace(id="a1", started=time.time(), task=f"key {_TOKEN}")
         out = await spawn_task_reply("list", MagicMock(running=[agent])) or ""
-        assert _AWS_KEY not in out
+        assert _TOKEN not in out
 
 
 class TestCron:
@@ -757,8 +888,22 @@ class TestCron:
     @pytest.mark.asyncio
     async def test_a_job_message_is_redacted_in_the_listing(self) -> None:
         svc = MagicMock()
-        svc.list_jobs.return_value = [_job("j1", message=f"post {_AWS_KEY}")]
-        assert _AWS_KEY not in (await cron_command_reply("cron list", svc) or "")
+        svc.list_jobs.return_value = [_job("j1", message=f"post {_TOKEN}")]
+        assert _TOKEN not in (await cron_command_reply("cron list", svc) or "")
+
+    @pytest.mark.asyncio
+    async def test_a_job_with_a_live_run_marker_is_listed_as_running(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        cron_inflight.write_marker(tmp_path, "j1", "nightly digest", 1_700_000_000.0, run="r1")
+        svc = MagicMock()
+        svc.list_jobs.return_value = [_job("j1"), _job("j2")]
+        lines = (await cron_command_reply("cron list", svc) or "").splitlines()
+        busy = next(line for line in lines if "`j1`" in line)
+        idle = next(line for line in lines if "`j2`" in line)
+        assert "✓ [running since 22:13 UTC] | ⏭" in busy
+        assert "running since" not in idle
 
     @pytest.mark.parametrize(
         "verb,enabled,mark",
@@ -803,9 +948,9 @@ class TestCron:
     @pytest.mark.asyncio
     async def test_remove_all_redacts_each_job_name(self) -> None:
         svc = MagicMock()
-        svc.list_jobs.return_value = [_job("j1", name=f"leak {_AWS_KEY}")]
+        svc.list_jobs.return_value = [_job("j1", name=f"leak {_TOKEN}")]
         svc.remove_jobs = AsyncMock(return_value=(["j1"], []))
-        assert _AWS_KEY not in (await cron_remove_all_reply(svc) or "")
+        assert _TOKEN not in (await cron_remove_all_reply(svc) or "")
 
     @pytest.mark.asyncio
     async def test_every_channel_forwards_delete_attribution_not_only_slack(self) -> None:
@@ -821,9 +966,13 @@ class TestCron:
         svc.remove_job_async = AsyncMock(return_value=True)
 
         with patch("kiro_crew.messaging.commands.sel") as mock_sel:
-            await cron_command_reply("cron remove all", svc, source="telegram", caller="7")
-            await cron_command_reply("cron remove j1", svc, source="telegram", caller="7")
+            all_out = await cron_command_reply(
+                "cron remove all", svc, source="telegram", caller="7"
+            )
+            one_out = await cron_command_reply("cron remove j1", svc, source="telegram", caller="7")
 
+        assert "Removed 1 cron job(s)" in (all_out or "") and "`j1`" in (all_out or "")
+        assert one_out == "✅ Removed cron job `j1`"
         svc.remove_jobs.assert_awaited_once_with(["j1"], actor="7", source="telegram")
         svc.remove_job_async.assert_awaited_once_with("j1", actor="7", source="telegram")
         mock_sel.return_value.log_api_access.assert_not_called()
@@ -838,8 +987,9 @@ class TestCron:
         svc.remove_jobs = AsyncMock(return_value=(["j1"], []))
 
         with patch("kiro_crew.messaging.commands.sel") as mock_sel:
-            await cron_command_reply("cron remove all", svc, source="webex")
+            out = await cron_command_reply("cron remove all", svc, source="webex")
 
+        assert "Removed 1 cron job(s)" in (out or "") and "`j1`" in (out or "")
         svc.remove_jobs.assert_awaited_once_with(["j1"], actor="webex", source="webex")
         mock_sel.return_value.log_api_access.assert_not_called()
 
@@ -861,18 +1011,14 @@ class TestCron:
 
 class TestTaskRunner:
     @pytest.mark.asyncio
-    async def test_a_disabled_task_runner_app_refuses_the_start(self, tmp_path: Any) -> None:
+    async def test_task_runner_turned_off_refuses_the_start(self, tmp_path: Any) -> None:
         spec = tmp_path / "plan.yaml"
         spec.write_text("steps: []", encoding="utf-8")
         runner = MagicMock(running=False)
         runner.start_background = AsyncMock()
-        with patch(
-            "kiro_crew.apps.manager._read_installed",
-            return_value=SimpleNamespace(enabled=False),
-        ) as read:
-            out = await task_command_reply(f"task run {spec}", runner) or ""
-        assert "Task Runner is disabled" in out
-        read.assert_called_once_with("projects")
+        turn_task_runner_off()
+        out = await task_command_reply(f"task run {spec}", runner) or ""
+        assert "Task Runner is turned off" in out
         runner.start_background.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -937,9 +1083,9 @@ class TestTaskRunner:
         spec = tmp_path / "plan.yaml"
         spec.write_text("steps: []", encoding="utf-8")
         runner = MagicMock(running=False)
-        runner.start_background = AsyncMock(side_effect=RuntimeError(f"bad {_AWS_KEY}"))
+        runner.start_background = AsyncMock(side_effect=RuntimeError(f"bad {_TOKEN}"))
         out = await task_command_reply(f"task run {spec}", runner) or ""
-        assert "Failed to start" in out and _AWS_KEY not in out
+        assert "Failed to start" in out and _TOKEN not in out
 
     @pytest.mark.asyncio
     async def test_the_keyword_grammar_carries_the_session_key(self, tmp_path: Any) -> None:

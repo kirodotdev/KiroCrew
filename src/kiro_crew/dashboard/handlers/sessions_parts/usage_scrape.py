@@ -12,13 +12,16 @@ ACP layer. New parsing or identity rules for the usage reading go here.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
 
 from kiro_crew.cloud.login_target import parse_whoami_output
+from kiro_crew.config.loader import inject_kiro_cli_api_key
+from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.kiro_cli import kiro_cli_version_at, pin_kiro_cli
+from kiro_crew.kiro_cli import chat_agent_engines_at, pin_kiro_cli
 from kiro_crew.kiro_prerequisite import spawn_supervised_oneshot
 from kiro_crew.platform_compat import _SUBPROCESS_NO_WINDOW, kill_and_reap
 from kiro_crew.sandbox import (
@@ -35,12 +38,18 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
 
 _MAX_BONUS_GRANTS = 32
 _MAX_BONUS_NAME_CHARS = 100
-_MAX_BONUS_CREDITS = 1_000_000.0
+# One bound for every bonus-grant source: the usage API's credit cap.
+_MAX_BONUS_CREDITS = kiro_usage_api._MAX_CREDITS
 _MAX_BONUS_DAYS_LEFT = 3_650
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 _BONUS_DASH_RE = re.compile(r"^([\d.]+)/([\d.]+)\s+used\s+\((\d+)\s+days?\s+left\)$")
 _BONUS_COLON_RE = re.compile(
     r"^(.+?):\s*([\d.]+)/([\d.]+)\s*\(expires\s+in\s+(\d+)\s+days?\)$",
+    re.IGNORECASE,
+)
+#: The current kiro-cli line: "name: used/total credits used, expires in N days".
+_BONUS_USED_RE = re.compile(
+    r"^(.+?):\s*([\d.]+)/([\d.]+)\s+credits\s+used,\s*expires\s+in\s+(\d+)\s+days?$",
     re.IGNORECASE,
 )
 
@@ -115,14 +124,17 @@ def _parse_usage(raw: str) -> dict[str, object]:
                 if rate is not None:
                     result["overage_rate"] = rate
 
-    # Kiro CLI has shipped both "name: used/total (expires in N days)" and
-    # "name - used/total used (N days left)". Parse both bounded formats and
-    # retain every active grant; one malformed line must not poison the rest.
+    # Kiro CLI has shipped "name: used/total (expires in N days)",
+    # "name - used/total used (N days left)" and, today, a "Bonus credits" header
+    # with no colon over "name: used/total credits used, expires in N days". Parse
+    # every bounded format and retain every active grant; one malformed line must
+    # not poison the rest.
     bonus_credits: list[dict[str, object]] = []
     in_bonus_section = False
     for raw_line in usage_lines:
         line = raw_line.strip()
-        if "bonus credits:" in line.casefold():
+        folded = line.casefold()
+        if "bonus credits:" in folded or folded == "bonus credits":
             in_bonus_section = True
             continue
         if not in_bonus_section:
@@ -136,7 +148,7 @@ def _parse_usage(raw: str) -> dict[str, object]:
             match = _BONUS_DASH_RE.fullmatch(usage_text.strip())
             values = match.groups() if match else None
         else:
-            match = _BONUS_COLON_RE.fullmatch(line)
+            match = _BONUS_COLON_RE.fullmatch(line) or _BONUS_USED_RE.fullmatch(line)
             if match:
                 name = match.group(1)
                 values = match.group(2), match.group(3), match.group(4)
@@ -202,7 +214,13 @@ def _normalize_text_usage(parsed: dict[str, object]) -> dict[str, object]:
     return out
 
 
-def _same_identity(cached: dict[str, object], identity: dict[str, object]) -> bool:
+def _same_identity(
+    cached: dict[str, object],
+    identity: dict[str, object],
+    *,
+    cached_user_id: str | None = None,
+    user_id: str | None = None,
+) -> bool:
     """True only when ``cached`` provably belongs to the current ``identity``.
 
     Matches on BOTH the account email AND the SSO ``start_url`` (the IAM
@@ -218,6 +236,13 @@ def _same_identity(cached: dict[str, object], identity: dict[str, object]) -> bo
     B's refresh) from keeping A's usage AND A's email on screen — including the
     same-email-different-org case — without it, preserving the prior cache would
     leak the previous account's data.
+
+    Two users of ONE Identity Center org can still match on both fields, so the
+    IdC userId decides as well: ``cached_user_id`` is the one the cached reading
+    was published for, ``user_id`` the one kiro-cli's own store holds now (both
+    from :attr:`kiro_usage_api.UsageResult.user_id`). When both are non-empty
+    they must be equal. When either side has none, email and ``start_url``
+    decide alone, as before: kiro-cli's store does not always carry a userId.
     """
 
     def _red(v: object) -> object:
@@ -228,6 +253,8 @@ def _same_identity(cached: dict[str, object], identity: dict[str, object]) -> bo
         b = _red(identity.get(key))
         if not (isinstance(a, str) and isinstance(b, str) and a and a == b):
             return False
+    if cached_user_id and user_id and cached_user_id != user_id:
+        return False
     return True
 
 
@@ -280,8 +307,198 @@ def _whoami_agreement(before: dict[str, object], after: dict[str, object]) -> st
     return _WHOAMI_SAME if proven else _WHOAMI_UNPROVEN
 
 
+#: Unavailable-marker ``reason`` for a sign-in whose whoami names its provider
+#: and no user (see :func:`_account_type_only`).
+_REASON_ACCOUNT_UNPROVEN = "account_unproven"
+
+#: Pill ``reason`` for an auth-class usage failure: no live credential could be
+#: read, or the API refuses the one that was. The remedy is a fresh sign-in.
+_REASON_SIGNIN_REQUIRED = "signin_required"
+#: Pill ``reason`` when the usage API answered with a used amount and no credit
+#: limit for the account (:attr:`kiro_usage_api.UsageResult.plan_without_limit`),
+#: so there is no balance to show.
+_REASON_PLAN_WITHOUT_LIMIT = "plan_without_limit"
+
+
+def _unavailable_reason(
+    api_result: kiro_usage_api.UsageResult, *, same_account: bool
+) -> str | None:
+    """Pick the pill's ``reason`` for a refresh that ends without a reading.
+
+    An auth-class ``auth_state`` (no live credential was readable, or the API
+    rejected the one that was) reports ``signin_required``: the free API was
+    never answered about this account, and the ``/usage`` scrape needs the same
+    sign-in, so the one remedy is signing in again. An answer that reports no
+    credit limit reports ``plan_without_limit``, but only when ``same_account``
+    (the caller proved the account signed in now is the one the API read about):
+    unlike "sign in again", it describes that account. Anything else reports no
+    reason -- a spurious "sign in again" on a working sign-in would be the same
+    class of defect in the other direction.
+
+    This is a message only; the scrape decision does not consult it. An empty
+    candidate list does NOT prove kiro-cli cannot authenticate, because kiro-cli
+    may authenticate from a store this module does not enumerate (see
+    :func:`_identity_matches_account`), so the scrape still runs and its own
+    outcome decides what the pill shows.
+    """
+    if api_result.auth_state in (
+        kiro_usage_api.AUTH_NO_CREDENTIAL,
+        kiro_usage_api.AUTH_REJECTED,
+    ):
+        return _REASON_SIGNIN_REQUIRED
+    if api_result.plan_without_limit and same_account:
+        return _REASON_PLAN_WITHOUT_LIMIT
+    return None
+
+
+def _credential_rejected(api_result: kiro_usage_api.UsageResult) -> bool:
+    """True when the API refused a credential it was shown, not when none was read.
+
+    Rides the ``signin_required`` marker as ``credential_rejected`` so the
+    dashboard can tell a failed sign-in from a missing one.
+    """
+    return api_result.auth_state == kiro_usage_api.AUTH_REJECTED
+
+
+#: Pill ``reason`` when the sessions run on a ``KIRO_API_KEY`` while kiro-cli's own
+#: login is a different identity. Neither ``whoami`` nor ``/usage`` reports the key's
+#: account in that state (kiro-cli answers both from its stored login), so any
+#: balance read here would belong to the login and not to the credits being spent.
+_REASON_API_KEY = "api_key"
+
+
+def _kiro_api_key_configured() -> bool:
+    """Whether a ``KIRO_API_KEY`` is set for the Kiro sessions this gateway spawns.
+
+    Looks where the spawn paths do: the process environment first (the ``.env``
+    line is propagated into it at boot, and live), then the data home's ``.env``
+    itself, which is where a Docker install keeps it after the entrypoint scrubs
+    the environment. An unreadable ``.env`` answers ``False``, as the spawn paths'
+    own read does. Blocking file IO; call off the event loop.
+    """
+    from kiro_crew.config.loader import CRED_KIRO_API_KEY, read_env_file_credential
+
+    if (os.environ.get(CRED_KIRO_API_KEY) or "").strip():
+        return True
+    try:
+        return bool(read_env_file_credential(CRED_KIRO_API_KEY).strip())
+    except Exception:  # noqa: BLE001 - an unreadable .env proves no key
+        logger.debug("could not read KIRO_API_KEY from .env for the usage meter", exc_info=True)
+        return False
+
+
+def _identity_matches_account(api_arn: object, identity: dict[str, object]) -> bool:
+    """True only when ``identity`` provably describes the account billed for the credits.
+
+    ``fetch_usage_limits`` tries several candidate credentials (IDE cache first,
+    then the kiro-cli store) and keeps whichever the API accepted, while
+    ``kiro-cli whoami`` always reports kiro-cli's own identity. With two
+    different accounts signed in those are different accounts — showing one's
+    email above the other's overage would misattribute a bill.
+
+    The ONLY accepted proof is a matching profile ARN on both sides. In
+    particular, "there was just one credential we could read" is NOT proof:
+    kiro-cli may authenticate from a store this module does not enumerate (e.g.
+    a platform-specific app-data path), so a lone readable credential does not
+    establish that whoami used it.
+
+    Consequence: accounts with no profile ARN at all (individual / Builder ID)
+    cannot be proven THIS way. Under-reporting an identity is a cosmetic gap;
+    mislabelling whose overage bill this is, is not. That is why the ARN match is
+    required here -- but it is not the only same-account proof available: see
+    :func:`_arnless_email_fields`, which carries the email proof the ARN check
+    structurally cannot apply to an account that has no ARN.
+    """
+    whoami_arn = identity.get("_profile_arn")
+    return isinstance(api_arn, str) and isinstance(whoami_arn, str) and api_arn == whoami_arn
+
+
+def _arnless_email_fields(
+    api_arn: object, api_email: object, identity: dict[str, object]
+) -> dict[str, object]:
+    """The whoami identity fields to attach to an ARN-less reading, tied to the bill.
+
+    The ARN match in :func:`_identity_matches_account` is the proof for an
+    account that has a profile ARN, and it rejects every account that does not --
+    an individual / Builder ID account, which reports no ARN on either side. This
+    names that account instead, and only when the name provably belongs to the
+    credential that was billed.
+
+    The tie is ``api_email``: the e-mail GetUsageLimits returned for the token it
+    actually read (``isEmailRequired``, requested on the ARN-less path in
+    :func:`kiro_crew.dashboard.handlers.kiro_usage_api.fetch_usage_limits`). That
+    is the billing account's own address, so attaching a whoami e-mail only when
+    it EQUALS ``api_email`` ties the displayed identity to the credential that
+    supplied the numbers -- not to a whoami that merely stayed unchanged across
+    the read.
+
+    That extra tie matters because the before/after whoami bracket
+    (:func:`_whoami_agreement`) proves whoami did not change during the read, NOT
+    that the credential :func:`...kiro_usage_api.fetch_usage_limits` selected
+    belongs to that whoami account. On the ARN-less path that credential is
+    chosen by SOURCE ANCHORING -- it must come from kiro-cli's own store
+    (``from_cli_store``) -- which narrows but does not uniquely pin the account:
+    a host with two trusted kiro-cli stores (the Windows Local and legacy Roaming
+    locations) can rank a still-valid token from the signed-out account first, so
+    the numbers can be one account's while whoami names another. Requiring the
+    billed e-mail to match closes that gap; if source anchoring were ever widened
+    (e.g. re-admitting an IDE cache), this equality check would still refuse a
+    mismatch rather than mislabel the bill.
+
+    Returns exactly ``email`` and the ``account_type`` the provider badge renders
+    from (never ``start_url`` or the private ``_profile_arn``), or ``{}`` to
+    attach nothing -- when the account has an ARN (:func:`_identity_matches_account`), when whoami
+    carries no e-mail, when the API returned no billed e-mail, or when the two
+    differ. An ARN-less reading that attaches nothing still publishes its numbers
+    alone, exactly as before this change.
+    """
+    if api_arn is not None:
+        return {}
+    whoami_email = identity.get("email")
+    if not (isinstance(whoami_email, str) and whoami_email):
+        return {}
+    if not (isinstance(api_email, str) and api_email and api_email == whoami_email):
+        return {}
+    fields: dict[str, object] = {"email": _redact_strings(whoami_email)}
+    account_type = identity.get("account_type")
+    if isinstance(account_type, str) and account_type:
+        fields["account_type"] = _redact_strings(account_type)
+    return fields
+
+
+def _account_type_only(identity: dict[str, object]) -> bool:
+    """True when an external identity provider whoami names no user.
+
+    The external identity provider shape: ``{"accountType":"ExternalIdP",
+    "email":""}``. A type names a provider, not a user, and nothing kiro-cli
+    prints or stores for that sign-in is evidenced to name the user: the stored
+    credential's stable claims (``client_id``, ``scopes``) belong to the IdP
+    registration every user of it shares. No reading from either source can
+    therefore be tied to the user (:func:`_whoami_agreement` never returns
+    ``same`` for two such snapshots), so the refresh shows the account and
+    reports the balance unavailable without publishing one.
+
+    Only ExternalIdP. Any other type reporting only itself (a lapsed Builder ID
+    or Identity Center sign-in, a future type) takes the ordinary path, which
+    also refuses an unproven reading and keeps its ``signin_required`` remedy.
+    """
+    account_type = identity.get("account_type")
+    return (
+        isinstance(account_type, str)
+        # Normalized like the API-key check: kiro-cli and its token store
+        # spell the type ``ExternalIdP`` and ``ExternalIdp``.
+        and re.sub(r"[^a-z0-9]", "", account_type.lower()) == "externalidp"
+        and all(identity.get(key) is None for key in ("email", "start_url", "_profile_arn"))
+    )
+
+
 def _text_scrape_regresses_api_value(
-    prev: object, new: dict[str, object], identity: dict[str, object]
+    prev: object,
+    new: dict[str, object],
+    identity: dict[str, object],
+    *,
+    prev_user_id: str | None = None,
+    user_id: str | None = None,
 ) -> bool:
     """True when a fresh text-scrape would clobber a richer API-sourced value.
 
@@ -307,7 +524,7 @@ def _text_scrape_regresses_api_value(
     """
     if not isinstance(prev, dict) or prev.get("source") != "api":
         return False
-    if not _same_identity(prev, identity):
+    if not _same_identity(prev, identity, cached_user_id=prev_user_id, user_id=user_id):
         return False
     # Preserve ONLY within the same, provable billing cycle: both reset dates
     # must be present, non-empty, and equal. A missing date on either side
@@ -374,41 +591,70 @@ def _wrap_argv_at_configured_tier(argv: list[str]) -> tuple[list[str], str | Non
     return wrap_argv(argv, mode=configured_sandbox_mode(), is_kiro_cli=True)
 
 
-#: Lowest kiro-cli release verified to accept ``chat --agent-engine v2``. Below
-#: it the scrape keeps the plain argv: an unknown flag fails the whole command,
-#: while an unpinned scrape fails only for a user whose global engine is V3.
-#: Lowering it once an older release is verified is a one-line change.
-USAGE_SCRAPE_ENGINE_PIN_MIN_VERSION: tuple[int, int, int] = (2, 28, 0)
+#: The one kiro-cli engine that answers ``/usage`` as a local slash command. V3
+#: sends it to the model as a prompt (verified on kiro-cli 2.35.1: the reply is
+#: the model saying the command "came through to me as a chat message").
+USAGE_SCRAPE_ENGINE = "v2"
 
 
-def _usage_scrape_argv(kiro_bin: str) -> list[str]:
-    """The ``/usage`` scrape argv, with the V2 engine pinned where it is accepted.
+def _usage_scrape_argv(kiro_bin: str) -> list[str] | None:
+    """The ``/usage`` scrape argv, or ``None`` when no engine here answers it.
 
-    Without a pin kiro-cli uses the user's global ``chat.agentEngine``. On V3,
-    ``/usage`` is not a slash command: it goes to the model as a prompt, spends
-    a model turn and prints no usage table.
+    The engine is chosen from what this kiro-cli's ``chat --help`` lists for
+    ``--agent-engine`` (:func:`chat_agent_engines_at`), never assumed:
 
-    The version read runs ``--version`` outside the sandbox, so it runs only on
-    the :func:`pin_kiro_cli` binary, and only when that is the binary being
-    spawned. *kiro_bin* may come off the inherited ``PATH``, which can lead with
-    an agent-writable directory; a binary from there gets the plain argv and is
-    never run unsandboxed. Blocking: the pin stats install directories, and the
-    version read is a bounded spawn on its first call per binary identity.
+    - V2 listed: pin it. Without a pin kiro-cli uses the user's global
+      ``chat.agentEngine``, and on V3 ``/usage`` spends a model turn and prints
+      no usage table.
+    - A selector that lists engines but not V2 (V2 retired): ``None``. No engine
+      left answers ``/usage`` locally, so the scrape must not run at all; the
+      ``GetUsageLimits`` API read is the only source.
+    - No selector, or the probe could not run: the plain argv, as before the
+      selector existed. An unknown flag would fail the whole command.
+
+    The probe runs only on the
+    :func:`pin_kiro_cli` binary, inside the sandbox, and only when that is the
+    binary being spawned.
+    *kiro_bin* may come off the inherited ``PATH``, which can lead with an
+    agent-writable directory; a binary from there gets the plain argv and is
+    not probed. Blocking: the pin stats install directories, and the
+    probe is a bounded spawn on its first call per binary identity.
     """
     argv = [kiro_bin, "chat", "--no-interactive"]
-    version = None
+    engines: tuple[str, ...] | None = None
     pinned, _unpinned = pin_kiro_cli()
     if pinned is not None and os.path.realpath(pinned) == os.path.realpath(kiro_bin):
-        version = kiro_cli_version_at(pinned)
-    if version is not None and version >= USAGE_SCRAPE_ENGINE_PIN_MIN_VERSION:
-        argv += ["--agent-engine", "v2"]
+        engines = chat_agent_engines_at(pinned)
+    if engines:
+        if USAGE_SCRAPE_ENGINE not in engines:
+            return None
+        argv += ["--agent-engine", USAGE_SCRAPE_ENGINE]
     return argv + ["--agent", "kirocrew-lite", "/usage"]
 
 
-def _wrap_argv_usage_scrape(kiro_bin: str) -> tuple[list[str], str | None]:
+def _wrap_argv_usage_scrape(kiro_bin: str) -> tuple[list[str] | None, str | None]:
     """Executor entrypoint for the ``/usage`` scrape's wrap (see
-    :func:`_wrap_argv_at_configured_tier` for why this runs off the loop)."""
-    return _wrap_argv_at_configured_tier(_usage_scrape_argv(kiro_bin))
+    :func:`_wrap_argv_at_configured_tier` for why this runs off the loop).
+
+    ``(None, None)`` when :func:`_usage_scrape_argv` finds no engine that answers
+    ``/usage``: nothing is wrapped and nothing will be spawned."""
+    argv = _usage_scrape_argv(kiro_bin)
+    if argv is None:
+        return None, None
+    return _wrap_argv_at_configured_tier(argv)
+
+
+def _kiro_cli_child_env(env: dict[str, str]) -> dict[str, str]:
+    """The environment the ``whoami`` and ``/usage`` children start with, from *env*.
+
+    *env* is the caller's copy of the gateway's environment. kiro-cli's own
+    ``KIRO_API_KEY`` is added to it (``config.loader.inject_kiro_cli_api_key``) before
+    the agent scrub, in the order the ``/api/models`` spawn uses: the Docker entrypoint
+    keeps the key only in the data home's ``.env``, and kiro-cli reads it from its own
+    environment. Blocking (reads ``.env``): call off the event loop.
+    """
+    inject_kiro_cli_api_key(env)
+    return scrub_agent_subprocess_env(env)
 
 
 def _wrap_argv_whoami(kiro_bin: str) -> tuple[list[str], str | None]:
@@ -431,6 +677,22 @@ async def _fetch_whoami(kiro_bin: str) -> dict[str, object]:
     "no identity" uses :func:`_fetch_whoami_or_none`.
     """
     return (await _fetch_whoami_or_none(kiro_bin)) or {}
+
+
+def _whoami_says_signed_out(raw: str) -> bool:
+    """True when whoami's leading JSON object is ``{"account": null}``.
+
+    Only that exact shape: any other key, or an ``account`` that is not null, is
+    not a positive signed-out answer.
+    """
+    start = raw.find("{")
+    if start < 0:
+        return False
+    try:
+        data, _end = json.JSONDecoder().raw_decode(raw[start:])
+    except ValueError:
+        return False
+    return data == {"account": None}
 
 
 async def _fetch_whoami_or_none(kiro_bin: str) -> dict[str, object] | None:
@@ -458,13 +720,14 @@ async def _fetch_whoami_or_none(kiro_bin: str) -> dict[str, object] | None:
             subprocess_executor(), _wrap_argv_whoami, kiro_bin
         )
         argv = cgroup_scope_argv(argv)
+        env = await asyncio.to_thread(_kiro_cli_child_env, dict(os.environ))
         # Supervised so the call ends what it leaves behind (see
         # spawn_supervised_oneshot).
         proc = await spawn_supervised_oneshot(
             argv,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=scrub_agent_subprocess_env(),
+            env=env,
             # Windows: the gateway has no console, so a helper spawned without
             # CREATE_NO_WINDOW gets a fresh console allocated and flashes on
             # screen ~every 30s. Suppress it (no-op on POSIX, where the flag is
@@ -479,8 +742,15 @@ async def _fetch_whoami_or_none(kiro_bin: str) -> dict[str, object] | None:
         out_map: dict[str, object] = dict(parse_whoami_output(raw))
         if not out_map:
             # Nonzero without an identity: an expired or broken session, a CLI
-            # fault -- nothing is known. A clean exit with no identity is known.
-            return None if proc.returncode else {}
+            # fault -- nothing is known. A clean exit with no identity is known,
+            # and so is kiro-cli 3.x's signed-out answer, `{"account":null}` with
+            # exit 1: it names the absence instead of failing. Read as unknown,
+            # it put "sign-in could not be read" on the launch form of every
+            # machine whose kiro-cli is simply signed out (a KAS host whose
+            # Crew sign-in is empty, a host running another harness).
+            if proc.returncode and not _whoami_says_signed_out(raw):
+                return None
+            return {}
         # whoami's own profile ARN, printed in the trailing (non-JSON) "Profile:"
         # block. Private (leading underscore): used only to prove this identity
         # belongs to the same account the credit numbers came from, and stripped
@@ -500,6 +770,7 @@ async def _fetch_whoami_or_none(kiro_bin: str) -> dict[str, object] | None:
             try:
                 await kill_and_reap(proc, timeout=5)
             except Exception:
+                # Cleanup in ``finally`` must not replace the answer being returned.
                 pass
         if cleanup:
             try:

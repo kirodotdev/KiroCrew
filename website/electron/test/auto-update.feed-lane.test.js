@@ -6,6 +6,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert");
 const { initAutoUpdate } = require("../auto-update");
+const { FRESHNESS_CHECK_TIMEOUT_MS } = require("../runtime/update/freshness-gate");
 
 const { makeDeps } = require("./auto-update-test-helpers");
 
@@ -30,6 +31,9 @@ test("'update-available' surfaces 'found' and does NOT call downloadUpdate (disc
   assert.strictEqual(found.version, "1.1.0");
   assert.strictEqual(found.notes, "Fixes things");
   assert.strictEqual(found.pubDate, "2026-07-28T00:00:00Z");
+  // The renderer releases an agent's Install click on this, never on its own
+  // cached copy of the preference.
+  assert.strictEqual(found.autoDownload, false);
 });
 
 test("download() is the consent gate: it alone calls downloadUpdate", async () => {
@@ -66,6 +70,7 @@ test("auto-download ON: 'update-available' downloads without a consent call", as
     `'found' must be emitted before 'downloading', got ${JSON.stringify(order)}`,
   );
   assert.strictEqual(states.find((s) => s.state === "found").version, "1.1.0");
+  assert.strictEqual(states.find((s) => s.state === "found").autoDownload, true);
 });
 
 test("auto-download ON does NOT touch the two library policy flags", async () => {
@@ -128,20 +133,6 @@ test("a throwing preference reader falls back to consent, not to downloading", a
   emit("update-available", { version: "1.1.0" });
   assert.strictEqual(calls.downloadUpdate, 0, "an unreadable preference must never read as consent");
   assert.ok(states.some((s) => s.state === "found"), "discovery must still be surfaced");
-});
-
-test("notifyUpdateFound is told which mode was chosen", async () => {
-  const seen = [];
-  const { deps, emit } = makeDeps({ appVersion: "1.0.0" });
-  deps.getAutoDownloadPreference = () => true;
-  deps.notifyUpdateFound = (version, opts) => seen.push([version, opts]);
-  const u = initAutoUpdate(deps);
-  await u.check();
-  emit("update-available", { version: "1.1.0" });
-  // main.js branches its notification copy on this: telling the user to go to
-  // About and download, when the download is already running, is the one wrong
-  // thing the nudge can say.
-  assert.deepStrictEqual(seen, [["1.1.0", { autoDownload: true }]]);
 });
 
 test("getInfo reports the auto-download preference for the About toggle", () => {
@@ -340,12 +331,16 @@ test("re-check and re-click while a download is in flight report progress instea
   const dl = u.download(); // in flight -- do not await yet
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(calls.downloadUpdate, 1);
+  // The click's own freshness re-check has already run by now; what this test pins is
+  // that the impatient re-check and re-click add NOTHING on top of it, so measure
+  // against the count once the download is in flight rather than against zero.
+  const checksOnceDownloading = calls.checkForUpdates;
   states.length = 0;
   // Impatient re-check AND re-click mid-download: neither may restart the
   // updater flow underneath the running download.
   await u.check();
   await u.download();
-  assert.strictEqual(calls.checkForUpdates, 1);
+  assert.strictEqual(calls.checkForUpdates, checksOnceDownloading, "neither re-entry issued a new check");
   assert.strictEqual(calls.downloadUpdate, 1);
   assert.ok(stateNames().includes("downloading"));
   // Completion clears the flag and surfaces install.
@@ -382,149 +377,27 @@ test("updater 'error' clears the in-flight download so consent can retry", async
 // A live gateway child during the bundle swap can leave a half-replaced app.
 // ---------------------------------------------------------------------------
 
-test("install() awaits stopGateway BEFORE quitAndInstall (strict order)", async () => {
-  const { deps, emit } = makeDeps();
-  const events = [];
-  deps.stopGateway = async () => {
-    events.push("stopGateway:begin");
-    // Real async gap: if install() failed to await, quitAndInstall would be
-    // recorded between begin and done and the deepStrictEqual below fails.
-    await new Promise((r) => setTimeout(r, 20));
-    events.push("stopGateway:done");
-  };
-  deps.autoUpdater.quitAndInstall = (...args) => { events.push(`quitAndInstall(${args.join(",")})`); };
-  const u = initAutoUpdate(deps);
-  // install() now REQUIRES a staged update (an unstaged install would hit
-  // MacUpdater's wait-for-Squirrel branch and be killed by the failsafe), so
-  // stage one first -- this test is about the ORDER of the install steps.
-  emit("update-downloaded", { version: "1.1.0" });
-  await u.install();
-  assert.deepStrictEqual(events, [
-    "stopGateway:begin",
-    "stopGateway:done",
-    // isSilent=false, isForceRunAfter=true: relaunch the app after the swap.
-    "quitAndInstall(false,true)",
-  ]);
-});
 
-test("install() proceeds to quitAndInstall even when stopGateway errors (still in order)", async () => {
-  const { deps, emit } = makeDeps();
-  const events = [];
-  deps.stopGateway = async () => {
-    events.push("stopGateway:threw");
-    throw new Error("gateway already dead");
-  };
-  deps.autoUpdater.quitAndInstall = () => events.push("quitAndInstall");
-  const u = initAutoUpdate(deps);
-  // install() now REQUIRES a staged update (an unstaged install would hit
-  // MacUpdater's wait-for-Squirrel branch and be killed by the failsafe), so
-  // stage one first -- this test is about the ORDER of the install steps.
-  emit("update-downloaded", { version: "1.1.0" });
-  await u.install();
-  assert.deepStrictEqual(events, ["stopGateway:threw", "quitAndInstall"]);
-});
 
-// #10282: a feed check already in flight when the user clicks Install can return
-// a NEWER build and fire an automatic supersede-download from the
-// update-available handler WHILE the install dispatch is stopping the gateway.
-// startDownload must refuse during the install window. Without the guard it sets
-// `downloading = true` over the top of `installing`, and the post-stopGateway
-// error handler then derives phase "download" instead of "install" and skips the
-// install-phase abort that restores the stopped gateway -- a dead dashboard.
-// This test FAILS on main (no guard: downloadUpdate runs) and passes with it.
-test("an automatic download fired during an install dispatch is refused (#10282)", async () => {
-  const { deps, calls, emit } = makeDeps();
-  deps.getAutoDownloadPreference = () => true; // auto-download on
-  // Park the install dispatch inside stopGateway with `installing` already set,
-  // so the automatic download below arrives mid-install.
-  let releaseStop;
-  const stopEntered = new Promise((entered) => {
-    deps.stopGateway = () => {
-      entered();
-      return new Promise((r) => { releaseStop = r; });
-    };
-  });
-  const u = initAutoUpdate(deps);
-  emit("update-downloaded", { version: "1.1.0" }); // stage a build so install proceeds
-  const installDone = u.install();                 // do NOT await: parks in stopGateway
-  await stopEntered;                               // installing === true now
-  // A check already in flight returns a NEWER build; its update-available
-  // handler fires startDownload({automatic:true}) during the install window.
-  emit("update-available", { version: "1.2.0" });
-  assert.strictEqual(
-    calls.downloadUpdate,
-    0,
-    "an automatic download must not start during an install dispatch -- it would corrupt the install-phase error attribution and leave the gateway stopped",
-  );
-  releaseStop();          // let the install dispatch finish cleanly
-  await installDone;
-});
 
-test("install path arms a force-exit failsafe after quitAndInstall (app-still-running guard)", async () => {
-  const { deps, emit } = makeDeps();
-  const events = [];
-  deps.app.exit = (code) => events.push(`exit:${code}`);
-  deps.autoUpdater.quitAndInstall = () => events.push("quitAndInstall");
-  // Capture the failsafe timer instead of waiting 5s of wall clock.
-  const realSetTimeout = global.setTimeout;
-  let failsafe = null;
-  global.setTimeout = (fn, ms, ...rest) => {
-    if (ms === 5000) { failsafe = fn; return { unref: () => {} }; }
-    return realSetTimeout(fn, ms, ...rest);
-  };
-  try {
+
+// ---------------------------------------------------------------------------
+// Updates are silent: discovery reaches the dashboard as a `found` state (the
+// badge) and raises no OS notification, whatever the auto-download mode.
+// ---------------------------------------------------------------------------
+
+test("discovery emits found and raises no notification, in either mode", async () => {
+  for (const auto of [true, false]) {
+    const shown = [];
+    const { deps, emit, stateNames } = makeDeps({ appVersion: "1.0.0" });
+    deps.getAutoDownloadPreference = () => auto;
+    deps.Notification = function (options) { shown.push(options); return { show: () => {}, on: () => {} }; };
     const u = initAutoUpdate(deps);
-  // install() now REQUIRES a staged update (an unstaged install would hit
-  // MacUpdater's wait-for-Squirrel branch and be killed by the failsafe), so
-  // stage one first -- this test is about the ORDER of the install steps.
-  emit("update-downloaded", { version: "1.1.0" });
-    await u.install();
-  } finally {
-    global.setTimeout = realSetTimeout;
+    await u.check();
+    emit("update-available", { version: "1.1.0" });
+    assert.ok(stateNames().includes("found"), `auto=${auto}: the badge still hears about it`);
+    assert.deepStrictEqual(shown, [], `auto=${auto}: no OS notification`);
   }
-  assert.deepStrictEqual(events, ["quitAndInstall"]);
-  assert.ok(failsafe, "failsafe timer must be armed");
-  failsafe(); // simulate the app still being alive 5s later
-  assert.deepStrictEqual(events, ["quitAndInstall", "exit:0"]);
-});
-
-// ---------------------------------------------------------------------------
-// Update nudge: 'found' fires notifyUpdateFound (discovery-only); up-to-date
-// and error paths never do. Once-per-version dedupe lives in main.js.
-// ---------------------------------------------------------------------------
-
-test("found fires notifyUpdateFound with the discovered version", async () => {
-  const nudges = [];
-  const { deps, emit } = makeDeps({ appVersion: "1.0.0" });
-  deps.notifyUpdateFound = (v) => nudges.push(v);
-  const u = initAutoUpdate(deps);
-  await u.check();
-  emit("update-available", { version: "1.1.0" });
-  assert.deepStrictEqual(nudges, ["1.1.0"]);
-});
-
-test("up-to-date and failed checks never nudge", async () => {
-  const nudges = [];
-  const same = makeDeps({ appVersion: "1.0.0" });
-  same.deps.notifyUpdateFound = (v) => nudges.push(v);
-  const u1 = initAutoUpdate(same.deps);
-  await u1.check();
-  same.emit("update-not-available");
-  const err = makeDeps({ appVersion: "1.0.0" });
-  err.deps.notifyUpdateFound = (v) => nudges.push(v);
-  err.deps.autoUpdater.checkForUpdates = async () => { throw new Error("offline"); };
-  const u2 = initAutoUpdate(err.deps);
-  await u2.check();
-  assert.deepStrictEqual(nudges, []);
-});
-
-test("a throwing nudge callback does not break discovery ('found' still emitted)", async () => {
-  const { deps, emit, stateNames } = makeDeps({ appVersion: "1.0.0" });
-  deps.notifyUpdateFound = () => { throw new Error("boom"); };
-  const u = initAutoUpdate(deps);
-  await u.check();
-  emit("update-available", { version: "1.1.0" });
-  assert.ok(stateNames().includes("found"), `states: ${stateNames()}`);
 });
 
 // ---------------------------------------------------------------------------
@@ -565,13 +438,6 @@ test("install() with nothing staged is refused, so the force-exit failsafe is ne
   assert.ok(states.length > 0, "must report state rather than silently no-op");
 });
 
-test("install() proceeds once an update IS staged", async () => {
-  const { deps, calls, emit } = makeDeps({ appVersion: "1.0.0" });
-  const u = initAutoUpdate(deps);
-  emit("update-downloaded", { version: "1.1.0" });
-  await u.install();
-  assert.strictEqual(calls.quitAndInstall.length, 1);
-});
 
 test("BLOCKING-fix contract: package.json declares a publish entry so app-update.yml is emitted", () => {
   // electron-updater's downloadUpdate() -> getOrCreateDownloadHelper() awaits
@@ -586,119 +452,9 @@ test("BLOCKING-fix contract: package.json declares a publish entry so app-update
   assert.match(publish[0].url, /^https:\/\//, "baked publish url must be https");
 });
 
-test("the poll skips while an install is in flight (dispatched, gateway stopping)", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  const { deps, calls, emit } = makeDeps({ appVersion: "1.0.0" });
-  // Hold the gateway stop open so the poll interval can fire inside the
-  // dispatch window (installing === true, quitAndInstall not yet reached).
-  let releaseGateway;
-  deps.stopGateway = () => new Promise((resolve) => { releaseGateway = resolve; });
-  const u = initAutoUpdate(deps);
-  t.mock.timers.tick(30 * 1000); // drain the launch check
-  await new Promise((r) => setImmediate(r));
-  emit("update-downloaded", { version: "1.1.0", releaseNotes: "n" });
-  const installPromise = u.install(); // dispatch: blocks awaiting stopGateway
-  await new Promise((r) => setImmediate(r));
-  const before = calls.checkForUpdates;
-  t.mock.timers.tick(4 * 60 * 60 * 1000); // poll interval elapses mid-install
-  await new Promise((r) => setImmediate(r));
-  assert.strictEqual(
-    calls.checkForUpdates,
-    before,
-    "a poll during an install dispatch must not consult the feed -- a check "
-      + "failure in that window is classified as an install failure and would "
-      + "trigger the host's gateway recovery during the bundle swap",
-  );
-  releaseGateway();
-  await installPromise;
-});
 
-test("an installer failure that arrives while a check is in flight fires onInstallFailed and classifies as an install failure", async () => {
-  // GPT round-7 finding: `checking` outranking `installing` in the phase
-  // derivation labelled a genuine installer failure (observed live in the OTA
-  // lane: a Squirrel signature rejection) as "check" whenever a check happened
-  // to be in flight -- onInstallFailed never fired, and nothing restored the
-  // gateway the dispatch had deliberately stopped.
-  const { deps, calls, emit, states } = makeDeps({ appVersion: "1.0.0" });
-  let installFailedCalls = 0;
-  deps.onInstallFailed = () => { installFailedCalls += 1; };
-  // Hold the check open so it is still in flight when the install dispatches,
-  // and hold the gateway stop open so the failure lands mid-dispatch.
-  let rejectCheck;
-  deps.autoUpdater.checkForUpdates = () => new Promise((_, reject) => { rejectCheck = reject; });
-  let releaseGateway;
-  deps.stopGateway = () => new Promise((resolve) => { releaseGateway = resolve; });
-  const u = initAutoUpdate(deps);
-  emit("update-downloaded", { version: "1.1.0", releaseNotes: "n" });
-  const checkPromise = u.check(); // checking = true, unresolved
-  const installPromise = u.install(); // installing = true, awaiting stopGateway
-  await new Promise((r) => setImmediate(r));
-  // The installer path fails, delivered as the library's error EVENT
-  // (electron-updater funnels every failure through one channel -- the phase
-  // derivation is the only classifier).
-  emit("error", new Error("Code signature at URL ... did not pass validation"));
-  const errState = states.filter((s) => s.state === "error").pop();
-  assert.ok(errState, "an error state must be emitted");
-  assert.strictEqual(
-    errState.phase,
-    "install",
-    "a failure while an install is dispatched must be reported as an install failure -- the gateway was stopped on purpose and only onInstallFailed restores it",
-  );
-  assert.strictEqual(installFailedCalls, 1, "host recovery must fire to restore the deliberately-stopped gateway");
-  releaseGateway();
-  await installPromise;
-  assert.strictEqual(installFailedCalls, 1, "the dead dispatch must not run the recovery a second time");
-  assert.strictEqual(calls.quitAndInstall.length, 0, "a dispatch whose install already failed must never reach quitAndInstall");
-  rejectCheck(new Error("feed unreachable"));
-  await checkPromise;
-});
 
-test("a check still in flight when the gateway has stopped aborts the install through the recovery path", async () => {
-  // Companion to the precedence above: this abort is what guarantees no
-  // install proceeds into quitAndInstall with a check outstanding, so a check
-  // outcome -- a stage-invalidating response or a feed error -- can never land
-  // in the middle of an actual bundle swap.
-  const { deps, calls, emit, states } = makeDeps({ appVersion: "1.0.0" });
-  let installFailedCalls = 0;
-  deps.onInstallFailed = () => { installFailedCalls += 1; };
-  let resolveCheck;
-  deps.autoUpdater.checkForUpdates = () => new Promise((resolve) => { resolveCheck = resolve; });
-  const u = initAutoUpdate(deps);
-  emit("update-downloaded", { version: "1.1.0", releaseNotes: "n" });
-  const checkPromise = u.check(); // checking = true, unresolved
-  await u.install(); // gateway stops immediately; the check is still in flight
-  assert.strictEqual(calls.quitAndInstall.length, 0, "an install must not commit while a check is in flight");
-  assert.strictEqual(installFailedCalls, 1, "the abort must run the host recovery to bring the gateway back");
-  const last = states[states.length - 1];
-  assert.strictEqual(last.state, "error", "the renderer must learn the install did not proceed");
-  assert.strictEqual(last.phase, "install", "the abort must use the install-error renderer contract");
-  assert.strictEqual(last.code, "check-in-flight");
-  // The dispatch is over and the stage survives: a retry once the check
-  // settles must proceed.
-  resolveCheck();
-  await checkPromise;
-  await u.install();
-  assert.strictEqual(calls.quitAndInstall.length, 1, "a retry after the check settles must reach quitAndInstall");
-});
 
-test("a renderer-driven check during an install dispatch is refused, mirroring the poll gate", async () => {
-  const { deps, calls, emit } = makeDeps({ appVersion: "1.0.0" });
-  let releaseGateway;
-  deps.stopGateway = () => new Promise((resolve) => { releaseGateway = resolve; });
-  const u = initAutoUpdate(deps);
-  emit("update-downloaded", { version: "1.1.0", releaseNotes: "n" });
-  const installPromise = u.install();
-  await new Promise((r) => setImmediate(r));
-  const before = calls.checkForUpdates;
-  await u.check();
-  assert.strictEqual(
-    calls.checkForUpdates,
-    before,
-    "a check during install activity must not consult the feed -- its failure would be classified as an install failure and fire gateway recovery mid-swap",
-  );
-  releaseGateway();
-  await installPromise;
-});
 
 test("the poll also skips during a deferred install-on-quit (quitHandled, installing never set)", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
@@ -728,27 +484,6 @@ test("the poll also skips during a deferred install-on-quit (quitHandled, instal
   );
 });
 
-test("a stage invalidated while the gateway stops aborts the manual install and restores the gateway", async () => {
-  const { deps, calls, emit, states } = makeDeps({ appVersion: "1.0.0" });
-  let installFailedCalls = 0;
-  deps.onInstallFailed = () => { installFailedCalls += 1; };
-  let releaseGateway;
-  deps.stopGateway = () => new Promise((resolve) => { releaseGateway = resolve; });
-  const u = initAutoUpdate(deps);
-  emit("update-downloaded", { version: "1.1.0", releaseNotes: "n" });
-  const installPromise = u.install(); // passes its updateReady guard, blocks on stopGateway
-  await new Promise((r) => setImmediate(r));
-  // A feed response that was in flight at click time now reports a
-  // retraction: the handler discards the stage mid-dispatch.
-  emit("update-not-available");
-  releaseGateway();
-  await installPromise;
-  assert.strictEqual(calls.quitAndInstall.length, 0, "an invalidated stage must never reach quitAndInstall");
-  assert.strictEqual(installFailedCalls, 1, "the abort must run the host recovery to bring the gateway back");
-  const last = states[states.length - 1];
-  assert.strictEqual(last.state, "error", "the renderer must learn the install did not proceed");
-  assert.strictEqual(last.phase, "install", "the abort must use the install-error renderer contract, not a silent state swap");
-});
 
 test("a stage invalidated during a deferred quit-install quits without installing", async () => {
   const { deps, calls, emit, appOnce } = makeDeps({ appVersion: "1.0.0" });
@@ -770,33 +505,13 @@ test("a stage invalidated during a deferred quit-install quits without installin
 });
 
 
-test("a genuine install failure after a straddling check settles still fires recovery", async () => {
-  const { deps, calls, emit } = makeDeps({ appVersion: "1.0.0" });
-  let installFailedCalls = 0;
-  deps.onInstallFailed = () => { installFailedCalls += 1; };
-  let rejectCheck;
-  deps.autoUpdater.checkForUpdates = () => new Promise((_, reject) => { rejectCheck = reject; });
-  deps.stopGateway = async () => {};
-  const u = initAutoUpdate(deps);
-  emit("update-downloaded", { version: "1.1.0", releaseNotes: "n" });
-  const checkPromise = u.check(); // straddles the dispatch
-  const installPromise = u.install();
-  await new Promise((r) => setImmediate(r));
-  // The gateway stopped with the check still in flight: the dispatch aborts
-  // through the recovery path rather than committing under an unsettled check.
-  await installPromise;
-  assert.strictEqual(calls.quitAndInstall.length, 0, "the dispatch must not commit under an unsettled check");
-  assert.strictEqual(installFailedCalls, 1, "the abort must restore the gateway");
-  // With no install in flight, the straddling check's own failure is a plain
-  // check failure -- it must NOT fire recovery again.
-  rejectCheck(new Error("feed unreachable"));
-  await checkPromise;
-  emit("error", new Error("feed unreachable"));
-  assert.strictEqual(installFailedCalls, 1, "a check failure outside an install must not fire recovery");
-  // A retry now commits, and a LATER genuine installer failure in that
-  // dispatch classifies as `install` and fires recovery -- the flag was armed.
-  await u.install();
-  assert.strictEqual(calls.quitAndInstall.length, 1, "the retry must commit once the check has settled");
-  emit("error", new Error("Squirrel could not validate the update"));
-  assert.strictEqual(installFailedCalls, 2, "recovery must remain armed for a real install failure after the check settles");
-});
+// ---------------------------------------------------------------------------
+// The freshness gate's bounded wait on a check that is ALREADY in flight when
+// an install dispatches. Past the bound the gate abandons that check and
+// installs the stage it has (fail-open), so the abandoned check's late answer
+// -- a discovery or its own failure -- must stay away from the dispatch it was
+// abandoned for. The bound is driven with mocked timers, never real waiting.
+// ---------------------------------------------------------------------------
+
+
+

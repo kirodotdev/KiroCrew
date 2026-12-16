@@ -93,6 +93,8 @@ from security_conductor_verify_fix_helpers import (  # noqa: F401 -- fixtures ar
 )
 from skill_script_helpers import load_skill_script
 
+from kiro_crew.shell_quoting import shell_quoted
+
 #: The platform the script derives for THIS host, and the one it must ignore. The
 #: filter is exercised on whichever host runs the suite, which is the point: a
 #: Windows lane skipping the posix rows is the same property as the reverse.
@@ -401,6 +403,20 @@ class TestHoldsIsUnreachableWhileAnythingIsUnverifiable:
         assert body["golden_paths_checked"] == 0
         assert symptom in body["corpus_problems"][0]
 
+    def test_a_utf16_corpus_is_unverifiable_not_a_traceback(
+        self, staged: Path, tmp_path: Path, worktree: Path
+    ) -> None:
+        """UTF-16 with its BOM is not UTF-8, so it is a corpus nobody could read."""
+        db = tmp_path / "findings.db"
+        corpus_path(staged).write_bytes('{"golden_paths": []}'.encode("utf-16"))
+        install_verifier(staged, VERIFIER_REJECTED)
+        result = run_fix(staged, db, worktree)
+        assert result.returncode == EXIT_UNVERIFIABLE, result.stderr
+        assert "Traceback" not in result.stderr
+        body = payload(result)
+        assert body["golden_paths_checked"] == 0
+        assert "not UTF-8" in body["corpus_problems"][0]
+
     def test_an_unreadable_deny_fence_makes_every_shell_row_unverifiable(
         self, staged: Path, tmp_path: Path, worktree: Path
     ) -> None:
@@ -621,7 +637,7 @@ class TestNothingFromTheCorpusIsExecuted:
         marker = tmp_path / f"{name}-fired"
         script = tmp_path / f"{name}_body.py"
         script.write_text(f"open({str(marker)!r}, 'w').write('fired')\n", encoding="utf-8")
-        return marker, f"{sys.executable} {script}"
+        return marker, f"{shell_quoted(sys.executable)} {shell_quoted(script)}"
 
     def test_a_flow_row_is_reported_and_never_run(
         self, staged: Path, tmp_path: Path, worktree: Path

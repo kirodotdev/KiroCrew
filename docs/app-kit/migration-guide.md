@@ -6,8 +6,9 @@ supported integration paths step by step:
 
 - **Dashboard UI pages (TypeScript/React)** → the host-provided
   `@kirocrew/app-sdk` hooks (`useAppApi`, `useAppEvents`, …).
-- **Python apps / external CLI tools** → the source-only standalone
-  `kirocrew-client` package under `packages/kirocrew-client-py/`.
+- **Python apps / external CLI tools** → the standalone
+  `kirocrew-client` package under `packages/kirocrew-client-py/`, released to
+  PyPI as a pre-release.
 
 ## Why Migrate
 
@@ -40,7 +41,8 @@ Keep abort and stream-reader cleanup in the component that owns the request.
 
 Declared API patterns follow the backend's matcher, including trailing `/*` and
 `*`. Use `/api/example/*` rather than a bare trailing slash when declaring a
-subtree. The client applies the same matcher as app-token authorization and adds
+subtree, and `=/api/example` (seam level 7) for one path whose children you do not
+call. The client applies the same matcher as app-token authorization and adds
 no manifest grants. Review broad
 trailing `*` declarations because they deliberately match sibling string prefixes.
 
@@ -96,14 +98,21 @@ Add the API paths and WebSocket events your app uses to `app.json`:
 | `fetch('/api/chat/slots', { method: 'POST', body: JSON.stringify({name, agent}) })` | `api.post('/api/chat/slots', {name, agent})` |
 | `fetch('/api/chat/slots').then(r => r.json())` | `api.get('/api/chat/slots')` |
 | `fetch('/api/chat/slots/' + id, { method: 'DELETE' })` | `api.del('/api/chat/slots/' + id)` |
-| `fetch('/api/chat', { method: 'POST', body: JSON.stringify({message, slot}) })` | `api.post('/api/chat', {message, slot})` |
+| `fetch('/api/chat', { method: 'POST', body: JSON.stringify({message, slot}) })` | `api.post('/api/chat?ws=1', {message, slot, meta: {sendId: crypto.randomUUID()}})` |
 | `fetch('/api/spawn', { method: 'POST', body: JSON.stringify({task}) })` | `api.post('/api/spawn', {task})` |
 | `fetch('/api/crons').then(r => r.json())` | `api.get('/api/crons')` |
 | `fetch('/api/lessons').then(r => r.json())` | `api.get('/api/lessons')` |
 
+Send a chat message the way `ChatEmbed`'s own composer does. With `?ws=1` the
+gateway answers with a JSON receipt (`{ok, slot, mid}`), which `api.post` can
+parse. Without it, the gateway answers with an event stream. With
+`meta.sendId`, the gateway sends the message to the user's open dashboard tabs
+before the reply starts.
+
 For raw request bodies (such as `FormData`), use `api.request(path, init)`.
 JSON helpers also accept request options: `api.post(path, body, { signal })`.
-All responses are still parsed as JSON; use the `status` and unparsed `body`
+Their responses are still parsed as JSON (only `api.raw` returns the unread
+`Response`); use the `status` and unparsed `body`
 fields on an HTTP `AppApiError` to handle an endpoint's conflict response rather
 than parsing its error message. See the [API reference](api-reference.md#app-sdk-hooks-dashboard-ui).
 Do not copy a session header into app code: the host supplies it, and a chat-bound
@@ -140,8 +149,15 @@ custom HTTP client, WS manager, and auth helper files.
 
 ### Step 1: Install
 
-The package is not published to PyPI or included in the main wheel. Install it
-from a Kiro Crew source checkout:
+The package is not included in the main wheel. It is released to PyPI as
+`kirocrew-client`, as a pre-release:
+
+```bash
+python -m pip install kirocrew-client==1.0.0a1
+```
+
+To use changes that are not released, install it from a Kiro Crew source
+checkout:
 
 ```bash
 python -m pip install -e /path/to/KiroCrew/packages/kirocrew-client-py
@@ -161,7 +177,7 @@ from kirocrew_client import KiroCrewClient
 async with KiroCrewClient(app_name="my-tool") as mc:
     task_id = await mc.dispatch_agent_async("my-agent", "Do something")
     result = await mc.get_task_result(task_id)
-    await mc.add_cron("refresh", message="Check updates", every=3600)
+    await mc.add_cron("refresh", message="Check updates", every=3600, agent="my-agent")
 ```
 
 Key differences:
@@ -176,6 +192,7 @@ Key differences:
 | Errors | `{"_error": True}` dicts | `KiroCrewError` exceptions |
 | Retry | None | Built-in (exponential backoff) |
 | Auth | Localhost only | Localhost + remote with app-secret auto-exchange |
+| Cron agent | Optional | Required for a job that runs a model turn: name one of your app's own agents, or the create answers 400 `app_cron_agent_required` |
 
 ### When to use which
 

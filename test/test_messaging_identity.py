@@ -9,15 +9,45 @@ turn.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from kiro_crew import platform_compat, session_pid_sig
 from kiro_crew.messaging import identity
+from kiro_crew.session_pid_sig import read_session_pid_mapping
+
+
+@pytest.fixture(name="pid_home")
+def pid_home_fixture(tmp_path: Path):
+    """A private mapping dir, so the real writer runs and its file is read back.
+
+    The start token is pinned to ``None``: the fake pid 4242 can be a live process
+    on the test host, and a real token would change the bytes being read.
+    """
+    (tmp_path / "sel_hmac.key").write_bytes(b"\x01" * 32)
+    with (
+        patch.object(session_pid_sig, "config_dir", return_value=tmp_path),
+        patch.object(session_pid_sig, "_sel_hmac_key_bytes", return_value=None),
+        patch.object(platform_compat, "get_process_start_id", return_value=None),
+        patch.object(session_pid_sig, "sel_hmac_key_path", return_value=tmp_path / "sel_hmac.key"),
+    ):
+        yield tmp_path
+
+
+def _spy_publish():
+    """Patch the publisher with a spy that still writes the real mapping."""
+    return patch.object(identity, "publish_session_pid", wraps=session_pid_sig.publish_session_pid)
 
 
 class _Sessions:
-    def __init__(self, pid: object, rows: list[dict] | None = None) -> None:
+    def __init__(
+        self, pid: object, rows: list[dict] | None = None, shared: tuple[str, ...] = ()
+    ) -> None:
         self._pid = pid
         self._rows = rows
+        self._shared = shared
 
     def get_pid(self, key: str) -> object:
         return self._pid
@@ -27,8 +57,11 @@ class _Sessions:
             raise RuntimeError("no process-identity snapshot")
         return self._rows
 
+    def shared_session_keys_on_pid(self, pid: int) -> tuple[str, ...]:
+        return self._shared if pid == self._pid else ()
 
-def test_publishes_with_host_pid_and_key() -> None:
+
+def test_publishes_with_host_pid_and_key(pid_home: Path) -> None:
     """A sole tenant is published with today's call, argument for argument.
 
     Wave 1 changes who a mapping is ATTRIBUTED to, not what a 1:1 pid produces,
@@ -37,37 +70,105 @@ def test_publishes_with_host_pid_and_key() -> None:
     exception and a silently missing publish rather than as an error.
     """
     sessions = _Sessions(4242)
-    with patch.object(identity, "publish_session_pid") as pub:
+    with _spy_publish() as pub:
         asyncio.run(identity.publish_turn_identity(sessions, "telegram:kirocrew:direct:7"))
         pub.assert_called_once_with(4242, "telegram:kirocrew:direct:7")
+    mapping = read_session_pid_mapping(4242, pid_home)
+    assert mapping.session_key == "telegram:kirocrew:direct:7"
+    assert not mapping.shared
 
 
-def test_publishes_every_session_sharing_the_pid() -> None:
+def test_publishes_every_session_sharing_the_pid(pid_home: Path) -> None:
     """One kiro-cli process hosts several ACP sessions; the mapping names one.
 
     The publisher records the whole set so a reader on that pid declines to
     resolve a session rather than answering with whoever published last.
 
-    Rows carry ``sid`` because the manager's per-session rows do. The fixture
-    matches the producer deliberately: a shape production never emits would let
-    this pass while the real snapshot was filtered away.
+    Each source is shaped as its producer emits it, because a shape production
+    never emits would let this pass while the real tenants were dropped. The
+    snapshot rows carry ``sid`` as the manager's per-session rows do, and here
+    two task-run steps share one run runtime, both registered with the manager.
+    A shared ``spawn_run`` child is never in that snapshot: it comes from
+    ``shared_session_keys_on_pid``, exercised against the real managers in
+    ``test_shared_child_pid_tenants.py``.
     """
     rows = [
-        {"key": "dashboard:chat-1", "sid": "s1", "pid": 4242},
-        {"key": "subagent:chat-1-child", "sid": "s2", "pid": 4242},
+        {"key": "taskrunner:run-1:task1", "sid": "s1", "pid": 4242},
+        {"key": "taskrunner:run-1:task2", "sid": "s2", "pid": 4242},
         {"key": "dashboard:chat-2", "sid": "s3", "pid": 9999},
     ]
     sessions = _Sessions(4242, rows)
-    with patch.object(identity, "publish_session_pid") as pub:
-        asyncio.run(identity.publish_turn_identity(sessions, "dashboard:chat-1"))
+    with _spy_publish() as pub:
+        asyncio.run(identity.publish_turn_identity(sessions, "taskrunner:run-1:task1"))
         pub.assert_called_once_with(
             4242,
-            "dashboard:chat-1",
-            co_tenants=["dashboard:chat-1", "subagent:chat-1-child"],
+            "taskrunner:run-1:task1",
+            co_tenants=["taskrunner:run-1:task1", "taskrunner:run-1:task2"],
         )
+    mapping = read_session_pid_mapping(4242, pid_home)
+    assert mapping.session_key == ""
+    assert mapping.tenants == ("taskrunner:run-1:task1", "taskrunner:run-1:task2")
+    assert mapping.tenant_count == 2
 
 
-def test_a_companion_runtime_row_does_not_make_a_sole_tenant_shared() -> None:
+def test_a_shared_child_alone_makes_its_parents_pid_shared(pid_home: Path) -> None:
+    """The snapshot lists only the parent; the shared child still counts."""
+    rows = [{"key": "dashboard:chat-1", "sid": "s1", "pid": 4242}]
+    sessions = _Sessions(4242, rows, shared=("subagent:child",))
+    with _spy_publish() as pub:
+        asyncio.run(identity.publish_turn_identity(sessions, "dashboard:chat-1"))
+        pub.assert_called_once_with(
+            4242, "dashboard:chat-1", co_tenants=["dashboard:chat-1", "subagent:child"]
+        )
+    assert read_session_pid_mapping(4242, pid_home).shared
+
+
+def test_a_stalled_older_publication_cannot_overwrite_a_newer_tenant_set(pid_home: Path) -> None:
+    """A write older than one already written is dropped, across event loops.
+
+    The first publication stalls in its write while a child joins and a second
+    publication, on another thread's event loop, runs. Without ordering the
+    stalled parent-only write lands last and the live child's pid reads as the
+    parent's alone.
+    """
+    import threading
+
+    rows = [{"key": "dashboard:chat-1", "sid": "s1", "pid": 4242}]
+    sessions = _Sessions(4242, rows)
+    release = threading.Event()
+    first_started = threading.Event()
+    real = identity._write_if_newest
+
+    def _stalled(*args, **kwargs):
+        # The worker thread is late to start the write: the window where an
+        # older snapshot could replace a newer one.
+        if not first_started.is_set():
+            first_started.set()
+            assert release.wait(10)
+        return real(*args, **kwargs)
+
+    def _publish() -> None:
+        asyncio.run(identity.publish_turn_identity(sessions, "dashboard:chat-1"))
+
+    with _spy_publish() as pub, patch.object(identity, "_write_if_newest", _stalled):
+        first = threading.Thread(target=_publish)
+        first.start()
+        assert first_started.wait(10)
+        sessions._shared = ("subagent:child",)
+        second = threading.Thread(target=_publish)
+        second.start()
+        second.join(10)
+        assert not second.is_alive()
+        release.set()
+        first.join(10)
+        # The stalled older snapshot was dropped, not written over the newer one.
+        assert pub.call_count == 1
+    mapping = read_session_pid_mapping(4242, pid_home)
+    assert mapping.shared
+    assert mapping.tenants == ("dashboard:chat-1", "subagent:child")
+
+
+def test_a_companion_runtime_row_does_not_make_a_sole_tenant_shared(pid_home: Path) -> None:
     """HEADLINE: the snapshot's trailing rows are RUNTIMES, not sessions.
 
     ``runtime_pids`` appends one row per manager-owned companion runtime, and a
@@ -85,29 +186,34 @@ def test_a_companion_runtime_row_does_not_make_a_sole_tenant_shared() -> None:
         {"key": "Background runtime", "pid": 4242},
     ]
     sessions = _Sessions(4242, rows)
-    with patch.object(identity, "publish_session_pid") as pub:
+    with _spy_publish() as pub:
         asyncio.run(identity.publish_turn_identity(sessions, "dashboard:chat-1"))
         pub.assert_called_once_with(4242, "dashboard:chat-1")
         assert "co_tenants" not in pub.call_args.kwargs
+    mapping = read_session_pid_mapping(4242, pid_home)
+    assert mapping.session_key == "dashboard:chat-1"
+    assert not mapping.shared
 
 
-def test_a_genuine_co_tenant_still_counts_beside_a_companion_row() -> None:
+def test_a_genuine_co_tenant_still_counts_beside_a_companion_row(pid_home: Path) -> None:
     """The converse, so the filter cannot be widened into "ignore extra rows":
     a second real session on the pid is still recorded, and only the runtime row
     beside it is dropped."""
     rows = [
         {"key": "dashboard:chat-1", "sid": "s1", "pid": 4242},
         {"key": "Subagent runtime (dashboard:chat-1)", "pid": 4242},
-        {"key": "subagent:chat-1-child", "sid": "s2", "pid": 4242},
     ]
-    sessions = _Sessions(4242, rows)
-    with patch.object(identity, "publish_session_pid") as pub:
+    sessions = _Sessions(4242, rows, shared=("subagent:chat-1-child",))
+    with _spy_publish() as pub:
         asyncio.run(identity.publish_turn_identity(sessions, "dashboard:chat-1"))
         pub.assert_called_once_with(
             4242,
             "dashboard:chat-1",
             co_tenants=["dashboard:chat-1", "subagent:chat-1-child"],
         )
+    mapping = read_session_pid_mapping(4242, pid_home)
+    assert mapping.tenants == ("dashboard:chat-1", "subagent:chat-1-child")
+    assert mapping.tenant_count == 2
 
 
 def test_the_companion_producer_still_omits_the_field_the_filter_tests() -> None:
@@ -142,7 +248,7 @@ def test_the_companion_producer_still_omits_the_field_the_filter_tests() -> None
         assert row["pid"] == _UNALLOCATABLE_PID
 
 
-def test_an_unreadable_snapshot_records_no_tenant_set() -> None:
+def test_an_unreadable_snapshot_records_no_tenant_set(pid_home: Path) -> None:
     """An unanswerable snapshot must read as UNKNOWN, not as a sole tenant.
 
     Recording a set of one would make every reader confident about a pid the
@@ -152,26 +258,31 @@ def test_an_unreadable_snapshot_records_no_tenant_set() -> None:
     actually named more than one session.
     """
     sessions = _Sessions(4242, None)  # runtime_pids raises
-    with patch.object(identity, "publish_session_pid") as pub:
+    with _spy_publish() as pub:
         asyncio.run(identity.publish_turn_identity(sessions, "dashboard:chat-1"))
         pub.assert_called_once_with(4242, "dashboard:chat-1")
         assert "co_tenants" not in pub.call_args.kwargs
+    mapping = read_session_pid_mapping(4242, pid_home)
+    assert mapping.session_key == "dashboard:chat-1"
+    assert mapping.tenants == ()
 
 
-def test_no_publish_when_pid_unavailable() -> None:
+def test_no_publish_when_pid_unavailable(pid_home: Path) -> None:
     sessions = _Sessions(None)  # session not spawned yet -> get_pid None
-    with patch.object(identity, "publish_session_pid") as pub:
+    with _spy_publish() as pub:
         asyncio.run(identity.publish_turn_identity(sessions, "slack:kirocrew:C1:T1"))
         pub.assert_not_called()
+    assert sorted(p.name for p in pid_home.glob("session_pid_*")) == []
 
 
-def test_swallows_get_pid_error() -> None:
+def test_swallows_get_pid_error(pid_home: Path) -> None:
     sessions = MagicMock()
     sessions.get_pid.side_effect = RuntimeError("boom")
-    with patch.object(identity, "publish_session_pid") as pub:
+    with _spy_publish() as pub:
         # A get_pid / filesystem failure must never propagate out of a turn.
         asyncio.run(identity.publish_turn_identity(sessions, "discord:kirocrew:g:t"))
         pub.assert_not_called()
+    assert sorted(p.name for p in pid_home.glob("session_pid_*")) == []
 
 
 # ── Inbound channels-governance gate (HIGH: enforce on inbound dispatch) ──
@@ -249,7 +360,7 @@ def test_inbound_reraises_platform_composition_error(monkeypatch) -> None:
 
 
 def test_inbound_governed_deny_is_sel_audited(monkeypatch, tmp_path) -> None:
-    # HIGH (GPT pass 1 #3): a GOVERNED inbound decision must leave a durable SEL
+    # A GOVERNED inbound decision must leave a durable SEL
     # audit record (the blocking governance-audit rule). A host profile that
     # allows only slack → discord denied → one governance_decision SEL written.
     import json

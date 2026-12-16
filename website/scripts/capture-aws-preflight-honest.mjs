@@ -142,7 +142,7 @@ const openRow = async (theme, title) => {
   await stubDashboardApi(page, { extra, theme })
   logPageProblems(page)
   await page.goto(`${base}/settings?tab=instances`, { waitUntil: 'domcontentloaded' })
-  await page.getByRole('button', { name: /Set up a new one/i }).click()
+  await page.getByRole('radio', { name: /Set up a new one/i }).click()
   const row = page.locator('li').filter({ has: page.getByText(title, { exact: true }) })
   await row.first().waitFor({ timeout: 20000 })
   await page.waitForTimeout(400)
@@ -205,7 +205,7 @@ for (const theme of ['dark', 'light']) {
   }
   const alert = row.locator('[role="alert"]')
   const alertText = await alert.innerText()
-  if (!/belongs to another account \(user ID 1501, which has no name on the computer that runs /.test(alertText)) {
+  if (!/belongs to another user account \(user ID 1501, which has no name on the computer that runs /.test(alertText)) {
     fail(`${theme}: the alert must give the reason in its own words: ${JSON.stringify(alertText)}`)
   }
   if ((await alert.locator('.font-mono', { hasText: 'owned by another user (uid 1501)' }).count()) !== 1) {
@@ -242,13 +242,14 @@ for (const theme of ['dark', 'light']) {
   const { page, row } = await openRow(theme, 'Session Manager plugin')
   const text = await row.innerText()
   const alertText = await row.locator('[role="alert"]').innerText()
-  if (!/belongs to another account \(builder, user ID 502\)/.test(alertText)) {
+  if (!/belongs to another user account \(builder, user ID 502\)/.test(alertText)) {
     fail(`${theme}: the alert must name the owning account and its user ID: ${JSON.stringify(alertText)}`)
   }
-  if (!/Fix the file’s ownership or permissions, then re-check\. If you are not sure how, use “Ask the agent”\./.test(text)) {
-    fail(`${theme}: the row must name the remedy and the hand-off`)
+  if (!/Install a copy with AWS’s own installer, then re-check\..+If a folder such as \/usr\/local\/bin belongs to the other account, an administrator must make root its owner first\./.test(text)) {
+    fail(`${theme}: the row must name the step that clears another account's copy`)
   }
-  if (/Fix the file’s ownership/.test(alertText)) fail(`${theme}: the next step must sit outside the alert`)
+  if (/Fix the file’s ownership/.test(text)) fail(`${theme}: another account's file must not be made trusted`)
+  if (/Install a copy/.test(alertText)) fail(`${theme}: the next step must sit outside the alert`)
   if (/Run it in a terminal/.test(text)) fail(`${theme}: no command note without a command`)
   if (await row.getByRole('button', { name: /Copy command/i }).count()) {
     fail(`${theme}: no Copy button with no command to copy`)
@@ -275,7 +276,7 @@ for (const theme of ['dark', 'light']) {
   if (!/the strict check \(KIROCREW_PROVIDER_BIN_STRICT\) is on, and it accepts only a file and folders that only root can change, at a path with no symbolic links/.test(alertText)) {
     fail(`${theme}: the alert must say the strict policy refused it: ${JSON.stringify(alertText)}`)
   }
-  if (!/Install it where only root can change the file and its folders, at a path with no symbolic links, then re-check\./.test(text)) {
+  if (!/A program in \/usr\/local\/bin is used only if its path there goes through no symbolic link, and only root can change it and every folder above it\. An administrator has to set that up; then re-check\./.test(text)) {
     fail(`${theme}: the strict refusal needs its own next step`)
   }
   if (/Fix the file’s ownership or permissions/.test(text)) fail(`${theme}: the ownership step cannot clear a strict refusal`)

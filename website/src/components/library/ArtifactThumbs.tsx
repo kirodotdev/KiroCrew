@@ -1,22 +1,28 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { Cloud, ImageOff, Rocket } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { api } from '../../api/client'
 import { widgetHeightKey, getWidgetHeight, setWidgetHeight, estimateWidgetHeight } from '../../utils/widgetHeights'
 import { getImageDims, rememberImageDims } from '../../utils/imageDims'
-import { sanitize } from '../../api/helpers'
 import { useTheme } from '../../hooks/useTheme'
 import { framablePreviewUrl } from '../../lib/safeUrl'
 import { useCloudDeploymentEnabled } from '../../hooks/useCloudDeploymentEnabled'
 import { useAppPreview } from '../WebAppArtifactCard'
 import { buildSrcdoc, readThemeVars } from '../../lib/widgetSrcdoc'
+import { artifactFrame } from '../../lib/artifactFrame'
 import MarkdownRenderer from '../MarkdownRenderer'
+import ErrorNotice from '../ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { stripMd } from '../notifications/notifMeta'
 import { useSandboxDoc } from '../../hooks/useSandboxDoc'
 import { useFrameSrc } from '../../hooks/useFrameSrc'
+import { useFrameAliveRecovery } from '../../hooks/useFrameAliveRecovery'
 import { useSilentLoadWatch } from '../../hooks/useSilentLoadWatch'
 import { useNearViewport } from '../../hooks/useNearViewport'
 import type { Artifact } from '../../types'
-import { guideUntrusted, stripGuideMarkers } from '../../guide/untrustedContent'
+import { SvgShadow } from '../SvgShadow'
+import { CanvasThumb } from '../canvas/lazyCanvas'
+import { THUMB_SVG_CSS } from './artifactThumbSvgCss'
 
 /** Read the current computed theme CSS vars (capped to the known set, each
  * value sanitized) so a sandboxed preview iframe matches the dashboard theme.
@@ -31,7 +37,14 @@ const THUMB_HEIGHT_SPACE = 'thumb900'
  * thumbnail: the iframe lays out at a fixed desktop width (BASE_W) so the
  * widget looks normal, then the whole frame is CSS-scaled to fit the column —
  * a minified webpage, not a cramped narrow render. */
-export function WidgetThumb({ content, slug }: { content: string; slug: string }) {
+export function WidgetThumb({ content, slug, goalReport }: {
+  content: string
+  slug: string
+  /** The artifact's server-side `goal_report`: a crewmate's report previews in
+   *  the same sandbox it opens in (lib/artifactFrame.ts). Required, so no caller
+   *  falls back to the library frame by leaving it out. */
+  goalReport: boolean
+}) {
   const BASE_W = 900
   // Fixed iframe viewport height (in BASE_W space). The iframe NEVER grows past
   // this — it only shrinks for genuinely short flow-content. This makes
@@ -42,9 +55,17 @@ export function WidgetThumb({ content, slug }: { content: string; slug: string }
   const { theme, colorTheme, themeVersion } = useTheme()
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const themeVars = useMemo(() => readThemeVars(), [theme, colorTheme, themeVersion])
+  const frame = artifactFrame({ goal_report: goalReport })
   const srcdoc = useMemo(
-    () => (content ? buildSrcdoc({ html: content, themeVars, mode: theme, includeHeightReporter: true }) : null),
-    [content, themeVars, theme],
+    () => (content
+      ? buildSrcdoc({
+        html: content, themeVars, mode: theme, includeHeightReporter: true,
+        offlineScripts: frame.offlineScripts, rewriteBareLinks: false,
+        pageScripts: frame.pageScripts,
+        aliveReply: true,
+      })
+      : null),
+    [content, themeVars, theme, frame.offlineScripts, frame.pageScripts],
   )
   // Reserve the height this content had last time, or the median of thumbnails
   // already measured, before falling back to the viewport ceiling.
@@ -85,9 +106,16 @@ export function WidgetThumb({ content, slug }: { content: string; slug: string }
   // gateway has to hold in flight simultaneously — with image-bearing artifacts
   // that is megabytes, and the stash then has to refuse mints it could otherwise
   // have served. Deferring keeps the pressure proportional to what is on screen.
-  const { url: blobUrl, failed } = useSandboxDoc(near ? srcdoc : null)
+  const { url: blobUrl, failed, retry } = useSandboxDoc(near ? srcdoc : null)
   // Later documents replace the first in place (hooks/useFrameSrc.ts).
   const frameSrc = useFrameSrc(iframeRef, blobUrl)
+  // The browser can reload this frame by itself onto its spent url: re-mint when
+  // the document stops answering (both artifactFrame grants allow scripts).
+  useFrameAliveRecovery(iframeRef, blobUrl, true, retry)
+  // No link bridge: every render site wraps the thumbnail in `pointer-events-none`
+  // (the card's own click opens the artifact) and the frame is `tabIndex={-1}`,
+  // so no click ever reaches it. `rewriteBareLinks: false` because the frame
+  // grants no popups.
   // Gated on the FIRST document only, and deliberately NOT reset when a new url
   // lands. A re-mint navigates the frame again, and re-hiding on every new url
   // leaves the thumb blank until the next `load` fires — long enough to read as
@@ -166,7 +194,7 @@ export function WidgetThumb({ content, slug }: { content: string; slug: string }
         <iframe
           ref={iframeRef}
           src={frameSrc}
-          sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+          sandbox={frame.sandbox}
           title={i18nT('pages.artifactsPage.preview', { slug })}
           tabIndex={-1}
           className="border-none bg-card block"
@@ -224,7 +252,14 @@ export function ContentThumb({ content, kind, mini = false }: {
   kind: Artifact['kind']
   mini?: boolean
 }) {
+  // No content yet (the full read is loading or failed) shows the neutral tile for
+  // every kind. A saved canvas, even an empty one, is non-empty JSON.
   if (!content.trim()) return <div className="h-[64px] bg-bg-elevated" />
+
+  // A canvas draws its shapes, empty or not: its JSON is never something to read.
+  // Its drawing code loads with the first canvas shown; the neutral tile holds
+  // the card's place until then.
+  if (kind === 'canvas') return <CanvasThumb content={content} mini={mini} loading={<div className="h-[64px] bg-bg-elevated" />} />
 
   if (mini && kind === 'markdown') {
     // stripMd drops heading / emphasis / list markers but keeps table pipes, and
@@ -285,13 +320,10 @@ export function ContentThumb({ content, kind, mini = false }: {
   }
 
   if (kind === 'svg') {
-    const clean = stripGuideMarkers(sanitize(content))
     return (
-      <div
-        className="px-3 py-3 max-h-[300px] overflow-hidden bg-card flex items-center justify-center [&>svg]:max-w-full [&>svg]:max-h-[280px] [&>svg]:h-auto"
-        {...guideUntrusted}
-        dangerouslySetInnerHTML={{ __html: clean }}
-      />
+      <div className="px-3 py-3 max-h-[300px] overflow-hidden bg-card flex items-center justify-center">
+        <SvgShadow content={content} css={THUMB_SVG_CSS} />
+      </div>
     )
   }
 
@@ -460,6 +492,55 @@ export function WebAppThumb({ art, mini = false }: { art: Artifact; mini?: boole
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+/** Fixed-height preview tile for one artifact, picking the right thumb for its
+ *  kind. It lazily fetches the full artifact under the shared
+ *  ['artifact', slug] key the masonry cards and detail page use, because the
+ *  list payload carries no content. A folder card shows three as "a glimpse of
+ *  what's inside"; the Artifacts home rows show one per card, taller, through
+ *  `className`. */
+export function ArtifactMiniThumb({ a, className = 'h-[84px] rounded-md border border-border' }: { a: Artifact; className?: string }) {
+  // The card grid is not virtualized, so a library of hundreds of cards would
+  // otherwise fetch every artifact's full content on first paint. Fetch only
+  // once the tile nears the viewport; the thumbs below gate their own frames.
+  const tileRef = useRef<HTMLDivElement>(null)
+  const near = useNearViewport(tileRef)
+  const { data: full, error } = useQuery<Artifact>({
+    queryKey: ['artifact', a.slug],
+    queryFn: () => api.artifact(a.slug),
+    staleTime: 60_000,
+    enabled: !!a.slug && near,
+  })
+  const hasPreview = a.kind === 'widget' || a.kind === 'html'
+  const content = full?.content || ''
+  if (error) {
+    // A content read that failed is said, not drawn as an empty preview. A
+    // tile sits inside click-through preview areas (a folder card's) and under
+    // a card's full-size open button, so this one takes pointer events back
+    // and stacks above that button: the hand-off must receive its own click.
+    // The hand-off is on: a library tile holds no unsaved input. The tile keeps
+    // its caller's fixed height, so it scrolls rather than clips: in a narrow
+    // folder card the wrapped notice is taller than the tile, and clipping would
+    // hide the hand-off with no way to reach it.
+    return (
+      <div ref={tileRef} className={`${className} relative z-10 pointer-events-auto overflow-auto overscroll-contain bg-bg-elevated p-2`} title={a.name} data-testid="artifact-preview-error">
+        <ErrorNotice
+          variant="inline"
+          messagePlacement="below"
+          className="relative z-10 whitespace-normal"
+          title={i18nT('pages.artifactsPage.preview_failed')}
+          message={error instanceof Error ? error.message : String(error)}
+          askAgent
+        />
+      </div>
+    )
+  }
+  return (
+    <div ref={tileRef} className={`${className} overflow-hidden bg-bg-elevated pointer-events-none`} title={a.name}>
+      {a.kind === 'webapp' ? <WebAppThumb art={full ?? a} mini /> : a.kind === 'image' ? <ImageThumb a={a} /> : hasPreview ? <WidgetThumb content={content} slug={a.slug} goalReport={a.goal_report === true} /> : <ContentThumb content={content} kind={a.kind} mini />}
     </div>
   )
 }

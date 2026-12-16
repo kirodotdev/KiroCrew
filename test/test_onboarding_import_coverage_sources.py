@@ -19,12 +19,17 @@ from typing import Any
 
 import pytest
 from onboarding_import_coverage_helpers import _POSIX_FS_ONLY, _reasons, _scan
+from redaction_structured_cases import github_classic
 
 from kiro_crew import onboarding_plan, onboarding_scan, onboarding_sources
+from kiro_crew.dashboard.handlers import onboarding_import as onboarding_handler
 from kiro_crew.onboarding_sources import codex as codex_source
 from kiro_crew.onboarding_sources import hermes as hermes_source
 from kiro_crew.onboarding_sources import lineage as lineage_source
 from kiro_crew.onboarding_sources import openclaw as openclaw_source
+
+#: A synthetic GitHub token with a valid checksum, which the credential plan redacts.
+_TOKEN = github_classic(seed=46)
 
 # Keep apply_import's MCP sidecar lock off the real ~/.kiro/settings (see the
 # shared fixture in test/conftest.py).
@@ -416,6 +421,31 @@ class TestScanSourceAndSummary:
         assert "symlink_rejected" in _reasons(scan)
         assert all(not items for items in scan.items.values())
 
+    @pytest.mark.parametrize(
+        ("prefix", "newline"),
+        [(b"", b"\n"), (b"\xef\xbb\xbf", b"\n"), (b"\xef\xbb\xbf", b"\r\n")],
+        ids=["no-bom", "bom", "bom-crlf"],
+    )
+    def test_a_codex_config_toml_imports_with_or_without_a_utf8_bom(
+        self, tmp_path: Path, prefix: bytes, newline: bytes
+    ) -> None:
+        # Windows editors and PowerShell 5.1 write the BOM; the table must be the
+        # same as for the plain file, as `_read_json` already gives a BOM-led JSON.
+        home = tmp_path / "home"
+        root = home / ".codex"
+        root.mkdir(parents=True)
+        lines = ["[mcp_servers.local]", 'command = "local-mcp"', 'args = ["--flag"]']
+        (root / "config.toml").write_bytes(
+            prefix + newline.join(s.encode() for s in lines) + newline
+        )
+
+        scan = onboarding_sources._scan_source("codex", root, home)
+
+        by_name = {item.payload["name"]: item.payload["spec"] for item in scan.items["mcp_servers"]}
+        assert by_name["local"]["command"] == "local-mcp"
+        assert by_name["local"]["args"] == ["--flag"]
+        assert "invalid_config" not in _reasons(scan)
+
     def test_duplicate_items_are_collapsed(self, tmp_path: Path) -> None:
         scan = _scan(tmp_path, "codex")
         scan.add("workspaces", "same", "/a")
@@ -531,7 +561,7 @@ class TestLineageMemoryDatabase:
         scan = _scan(tmp_path, "predecessor")
         _lineage_db(
             scan.root / "memory.db",
-            semantic=[("pref.key", '"AKIAIOSFODNN7EXAMPLE"', 1.0, 0, "default", None)],
+            semantic=[("pref.key", f'"{_TOKEN}"', 1.0, 0, "default", None)],
         )
 
         lineage_source._scan_lineage_memory_db(scan)
@@ -554,6 +584,25 @@ class TestLineageMemoryDatabase:
         lineage_source._scan_lineage_memory_db(scan)
 
         assert "invalid_memory_record" in _reasons(scan)
+
+    def test_undecodable_json_reaches_the_review_as_a_failure(self, tmp_path: Path) -> None:
+        scan = _scan(tmp_path, "predecessor")
+        # The same code from a deliberate type check, recorded first, must not hide it.
+        scan.diagnostic("memories", "invalid_memory_record")
+        _lineage_db(
+            scan.root / "memory.db",
+            semantic=[
+                ("pref.k", "{oops", 1.0, 0, "", None),
+                ("pref.key", f'"{_TOKEN}"', 1.0, 0, "", None),
+            ],
+        )
+
+        lineage_source._scan_lineage_memory_db(scan)
+        plan = {"sources": [], "skipped": scan.skipped}
+        rows = {row["reason"]: row for row in onboarding_handler._scan_response(plan)["skipped"]}
+
+        assert rows["invalid_memory_record"].get("failed") is True
+        assert "failed" not in rows["credential_bearing_memory"]
 
     def test_secret_fields_inside_a_decoded_value_are_omitted(self, tmp_path: Path) -> None:
         scan = _scan(tmp_path, "predecessor")
@@ -603,6 +652,38 @@ class TestLineageMemoryDatabase:
         )
         assert scan.items["memories"] == []
 
+    @pytest.mark.parametrize(
+        "value",
+        ["Always pin. " * 50, {"rule": "Always pin.", "negative": "Not in a lockfile. " * 30}],
+        ids=["rule", "negative"],
+    )
+    def test_a_lesson_semantic_row_over_the_new_lesson_cap_is_imported(
+        self, tmp_path: Path, value: Any
+    ) -> None:
+        from kiro_crew import onboarding_import
+        from kiro_crew.constants import MAX_SHORT_STRING
+
+        # The import keeps its own limits, not the cap on a lesson the model writes.
+        assert len(json.dumps(value)) > MAX_SHORT_STRING
+        scan = _scan(tmp_path, "predecessor")
+        _lineage_db(
+            scan.root / "memory.db",
+            semantic=[("lesson.long", json.dumps(value), 1.0, 0, "default", None)],
+        )
+
+        lineage_source._scan_lineage_memory_db(scan)
+
+        (planned,) = scan.items["memories"]
+        assert planned.payload["key"] == "lesson.long"
+        from kiro_crew.vector_memory import VectorMemoryStore
+
+        store = VectorMemoryStore(db_path=tmp_path / "m.db", embedding_dim=4)
+        store.init()
+        try:
+            assert onboarding_import._write_memory(planned, tmp_path, store).status == "imported"
+        finally:
+            store.close()
+
     def test_a_mistyped_episodic_text_is_an_invalid_record(self, tmp_path: Path) -> None:
         scan = _scan(tmp_path, "predecessor")
         _lineage_db(scan.root / "memory.db", episodic=[("e1", b"raw bytes", 0.5, 0, "", None)])
@@ -615,7 +696,7 @@ class TestLineageMemoryDatabase:
         scan = _scan(tmp_path, "predecessor")
         _lineage_db(
             scan.root / "memory.db",
-            episodic=[("e1", "the key is AKIAIOSFODNN7EXAMPLE", 0.5, 0, "", None)],
+            episodic=[("e1", f"the key is {_TOKEN}", 0.5, 0, "", None)],
         )
 
         lineage_source._scan_lineage_memory_db(scan)
@@ -870,7 +951,7 @@ class TestSkillPackaging:
     def test_a_credential_bearing_asset_drops_the_package(self, tmp_path: Path) -> None:
         scan = _scan(tmp_path, "codex")
         manifest = self._skill(scan.root, "demo")
-        (manifest.parent / "notes.md").write_text("AKIAIOSFODNN7EXAMPLE", encoding="utf-8")
+        (manifest.parent / "notes.md").write_text(_TOKEN, encoding="utf-8")
 
         assert onboarding_scan._skill_package(scan, scan.root, manifest) is None
         assert "credential_bearing_skill" in _reasons(scan)
@@ -889,6 +970,31 @@ class TestSkillPackaging:
 
         assert onboarding_scan._skill_package(scan, scan.root, manifest) is None
         assert "automatic_activation_excluded" in _reasons(scan)
+
+    def test_a_bom_prefixed_always_on_skill_is_excluded(self, tmp_path: Path) -> None:
+        scan = _scan(tmp_path, "codex")
+        manifest = self._skill(scan.root, "demo", "\ufeff---\nalways: true\n---\nBody\n")
+
+        assert onboarding_scan._skill_package(scan, scan.root, manifest) is None
+        assert "automatic_activation_excluded" in _reasons(scan)
+
+    def test_a_bom_prefixed_triggers_skill_is_excluded(self, tmp_path: Path) -> None:
+        scan = _scan(tmp_path, "codex")
+        manifest = self._skill(scan.root, "demo", "\ufeff---\ntriggers: build\n---\nBody\n")
+
+        assert onboarding_scan._skill_package(scan, scan.root, manifest) is None
+        assert "automatic_activation_excluded" in _reasons(scan)
+
+    def test_a_bom_prefixed_skill_without_activation_imports_verbatim(self, tmp_path: Path) -> None:
+        raw = "\ufeff---\nname: demo\ndescription: safe\n---\nBody\n".encode("utf-8")
+        scan = _scan(tmp_path, "codex")
+        manifest = self._skill(scan.root, "demo")
+        manifest.write_bytes(raw)
+
+        files = onboarding_scan._skill_package(scan, scan.root, manifest)
+        assert files is not None
+        assert files["SKILL.md"].encode("utf-8") == raw
+        assert "automatic_activation_excluded" not in _reasons(scan)
 
     def test_a_triggers_key_also_excludes_the_skill(self, tmp_path: Path) -> None:
         scan = _scan(tmp_path, "codex")

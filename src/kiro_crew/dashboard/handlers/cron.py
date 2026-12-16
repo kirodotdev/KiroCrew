@@ -16,7 +16,9 @@ from kiro_crew import _facade_mirror
 #   ``cron_shared`` -- the refusals, limits and caller checks several cron routes share
 #   ``cron_caller_session`` -- recognizing the session a member-scoped call comes from
 #   ``cron_lesson_supersede`` -- retiring the lessons a new rule contradicts
+#   ``cron_lesson_autopin`` -- pinning a lesson a person taught to the chat they taught it in
 #   ``cron_lessons`` -- the lesson routes: create, delete and list
+#   ``cron_app_agent`` -- the app a caller's session runs for, and whether its job names an agent
 #   ``cron_jobs`` -- creating, updating, enabling and deleting jobs, and the cron tools route
 #   ``cron_script_source`` -- reading and rendering a script job's source
 #   ``cron_secret_grants`` -- approving, denying and revoking a job's secret grant
@@ -27,7 +29,9 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.cron_shared",
     "kiro_crew.dashboard.handlers.cron_caller_session",
     "kiro_crew.dashboard.handlers.cron_lesson_supersede",
+    "kiro_crew.dashboard.handlers.cron_lesson_autopin",
     "kiro_crew.dashboard.handlers.cron_lessons",
+    "kiro_crew.dashboard.handlers.cron_app_agent",
     "kiro_crew.dashboard.handlers.cron_jobs",
     "kiro_crew.dashboard.handlers.cron_script_source",
     "kiro_crew.dashboard.handlers.cron_secret_grants",
@@ -43,15 +47,26 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.dashboard.handlers.cron_app_agent import (  # noqa: F401
+        _app_tool_schedule_lacks_agent,
+        _session_app,
+    )
     from kiro_crew.dashboard.handlers.cron_board import (  # noqa: F401
+        _FOLDER_ID_SHAPE,
+        _LIST_TEXT_PREVIEW,
         _cron_folders_lock,
         _get_cron_folders_lock,
+        _job_snapshot,
+        _jobs_response,
         api_cron_folders,
         api_cron_folders_create,
         api_cron_folders_delete,
         api_cron_folders_update,
+        api_cron_get,
         api_crons,
+        create_or_adopt_cron_folder,
         logger,
+        wire_app_cron_folder_creator,
     )
     from kiro_crew.dashboard.handlers.cron_caller_session import (  # noqa: F401
         _headless_mode_refusal,
@@ -59,15 +74,29 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _recognize_session,
     )
     from kiro_crew.dashboard.handlers.cron_jobs import (  # noqa: F401
+        _APP_AUTO_RESETTING_FIELDS,
+        _COERCED_BOOL_FLAGS,
+        _ENABLED_IGNORED_WARNING,
         _MAX_BATCH_DELETE,
         _MAX_CRON_BODY_BYTES,
         _T,
+        _channel_target_kwargs,
         _ChatFolderGone,
+        _coerce_bool_flag,
+        _invalid_new_chat_per_run,
+        _member_store,
         _persist_holding_folder,
+        _refuse_app_auto_approval,
+        _refuse_mate_home_chat_folder,
+        _removal_actor,
         _resolve_chat_folder_id,
         _resolve_one_shot_at,
+        _resolve_target_session,
         _schema_field,
+        _target_session_refusal,
         _unknown_chat_folder_response,
+        _warn_only_bool_flag,
+        _with_schedule_warnings,
         api_cron_batch_delete,
         api_cron_delete,
         api_cron_enable,
@@ -75,29 +104,54 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_cron_update,
         api_crons_create,
     )
+    from kiro_crew.dashboard.handlers.cron_lesson_autopin import (  # noqa: F401
+        _STANDING,
+        _person_in_turn,
+        _read_by_turn,
+        _stored_tier,
+        maybe_pin,
+    )
     from kiro_crew.dashboard.handlers.cron_lesson_supersede import (  # noqa: F401
         _CONTRADICTION_MODEL,
+        _CONTRADICTION_NOTICE_CAP,
+        _CONTRADICTION_NOTICES,
+        _CONTRADICTION_NOTICES_DROPPED,
         _CONTRADICTION_PROMPT,
         _CONTRADICTION_TIMEOUT,
+        _candidate_sweepable_source,
         _classify_contradiction,
+        _record_contradiction_notice,
         _resolve_and_supersede,
         _resolve_contradictions,
+        _take_contradiction_notices,
     )
     from kiro_crew.dashboard.handlers.cron_lessons import (  # noqa: F401
         _LESSON_EMBED_DEADLINE_SECS,
         _candidate_applies,
         _embed_lesson_bounded,
+        _is_operator_browser,
         _lesson_jsonl_store,
         _lesson_list_page,
+        _lesson_replace_refusal,
         _lesson_scope_selector,
         _load_workspace_lessons,
+        _parse_lesson_replaces,
         _prepare_member_lesson_store,
+        _stamp_agent_page,
         _surface_lesson_saved,
+        _vector_tier_populated,
         api_lessons,
         api_lessons_create,
         api_lessons_delete,
+        api_lessons_trigger,
+        api_lessons_update,
     )
     from kiro_crew.dashboard.handlers.cron_runs import (  # noqa: F401
+        _HISTORY_PAGE_MAX,
+        _ack_job,
+        _history_page,
+        _member_own_job_guard,
+        _run_target_missing,
         api_cron_ack,
         api_cron_cancel,
         api_cron_history,
@@ -114,13 +168,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.cron_secret_grants import (  # noqa: F401
         _SHA256_HEX_RE,
+        _expected_ts_value,
         _is_str_mapping,
         _promote_pending_grant,
+        _unrepresentable_ts_response,
         api_cron_secret_grant,
     )
     from kiro_crew.dashboard.handlers.cron_shared import (  # noqa: F401
         _CRON_BUSY_BODY,
         _CRON_BUSY_STATUS,
+        _OWN_SESSION_OPERATIONS,
         _app_caller,
         _audit_app_cron,
         _audit_unavailable_response,
@@ -134,6 +191,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import (  # noqa: F401
         model_registry,
     )
+    from kiro_crew.config.fields import _coerce_bool  # noqa: F401
     from kiro_crew.config.loader import (  # noqa: F401
         KiroCrewConfig,
         config_dir,
@@ -150,8 +208,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         CronStoreBusy,
         CronStoreUnreadable,
         is_valid_timezone,
+        never_fires_warning,
         parse_time_string,
     )
+    from kiro_crew.cron_history import history_job_name  # noqa: F401
     from kiro_crew.cron_script import (  # noqa: F401
         _read_script_body,
         bump_grant_epoch,
@@ -162,19 +222,42 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         resolve_script_path,
         validate_secret_env_grant,
     )
+    from kiro_crew.cron_service.model import (  # noqa: F401
+        validate_alert_after_failures,
+        validate_auto_pause_after_failures,
+    )
+    from kiro_crew.cron_service.removed_runs import end_removed_runs  # noqa: F401
     from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
         _restore_dismissed_source_links,
     )
     from kiro_crew.dashboard.cron_inject import (  # noqa: F401
+        apply_cron_source_links_off,
         apply_cron_turn_timeout,
         chat_folder_exists,
+        chat_folder_move_refuses_store,
+        chat_folder_refuses_store,
         hydrate_slot_from_history,
         inject_cron_result_to_dashboard,
         move_cron_job_tab,
         prefetch_cron_dismissed,
+        read_cron_tab_rows,
         restore_cron_turn_timeout,
+        seed_minted_cron_tab,
+        stored_cron_line,
+        take_stored_created_at,
+    )
+    from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
+        cron_item_already_recorded,
+        cron_note_transition,
+        mark_cron_item_recorded,
+        new_ack_id,
+    )
+    from kiro_crew.dashboard.cron_timeout_field import (  # noqa: F401
+        timeout_secs_from_body,
     )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
+        RouteGuard,
+        _audit_member_scope_decision,
         _blocks_reads_session,
         _get_active_workspace,
         _get_lessons,
@@ -183,9 +266,16 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _owner_denial_response,
         _probe_persisted_session,
         _redact_memory_field,
+        closed_dashboard_session_blocks_reads,
+        dashboard_owner_surface_guard,
         guard_owner_surface_routes,
+        internal_memory_scope,
+        member_request_scope,
+        member_scope_denied_refusal,
+        owner_surface_guard,
         read_bounded_json,
         require_owner_dashboard_request,
+        require_owner_for_dashboard_caller,
         resolve_lesson_memory_store,
     )
     from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401
@@ -194,10 +284,16 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.slot_ownership import (  # noqa: F401
         app_holds_gateway_key,
     )
+    from kiro_crew.dashboard.slot_persistence.metadata_values import (  # noqa: F401
+        _mark_source_links_off_unread,
+    )
     from kiro_crew.dashboard.state import (  # noqa: F401
         DashboardState,
         SlotOrigin,
         note_crew_log_class,
+    )
+    from kiro_crew.dashboard.token_auth_callers import (  # noqa: F401
+        effective_request_app,
     )
     from kiro_crew.executors import (  # noqa: F401
         discovery_executor,
@@ -208,6 +304,14 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.hooks import (  # noqa: F401
         FileTooLargeError,
         safe_read_file_bytes_nolink,
+    )
+    from kiro_crew.lesson_events import (  # noqa: F401
+        LESSON_REMOVED,
+        LESSON_SOURCE_USER,
+        LESSON_UPDATED,
+        emit_lessons_changed,
+        lesson_write_action,
+        lesson_writer_is_automatic,
     )
     from kiro_crew.lesson_validation import (  # noqa: F401
         LESSON_APPLIES_ON_TOPIC,
@@ -241,6 +345,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.security import (  # noqa: F401
         redact_credentials,
         redact_exfiltration_urls,
+        refuses,
     )
     from kiro_crew.validation import (  # noqa: F401
         _MODEL_NAME_RE,
@@ -249,6 +354,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         CHANNEL_MAX_LEN,
         CRON_ADD_SCHEMA,
         LEARN_ADD_SCHEMA,
+        LEARN_UPDATE_SCHEMA,
         LESSON_LIST_LIMIT,
         LESSON_LIST_LIMIT_MAX,
         MAX_CRON_MESSAGE,

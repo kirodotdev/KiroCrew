@@ -1,18 +1,21 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Copy, Check, Smartphone, X, ArrowRight } from 'lucide-react'
+import { Copy, Check, Circle, ArrowRight } from 'lucide-react'
 import { api } from '../api/client'
 import { Btn } from './ui'
 import { settingsPath } from './settingsPath'
 import { useAppSelector } from '../store'
-import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { copyToClipboard } from '../utils/clipboard'
 import { findReport, parseErrorCode } from '../utils/errorReport'
 import ErrorBoundary from './ErrorBoundary'
 import ErrorNotice from './ErrorNotice'
+import { MobileConnectFrame } from './mobileConnect'
 import { getMobileConnectRenderers } from './mobileConnectRenderers'
+import { TailnetDirectLink, tailnetDirectActive } from './TailnetDirectLink'
+import { useSharedCrewCapabilities } from '../hooks/sharedCrew/useSharedCrew'
+import { sharedCrewPreviewOn } from '../api/sharedCrewUi'
 
 /** Machine-readable code from a mint error's JSON body (same shape as the
  *  Settings card's helper): lets the UI blame configuration only when the
@@ -23,12 +26,10 @@ const linkErrorCode = (error: unknown): string | undefined =>
     : undefined
 
 /**
- * Handler error code → catalog key, for the SECOND consumer of
- * `api.mobileLoginLink` (the Settings card is the first, and carries the same
- * map). Both dialogs mint through one handler, so a code that retrying cannot
- * clear has to name its action in both places or the defect only half moves.
+ * Handler error code → catalog key, for the one consumer of
+ * `api.mobileLoginLink`. A code that retrying cannot clear names its action.
  *
- * The two 403s reuse the Settings card's keys rather than duplicating the
+ * The two 403s reuse the `mobileLoginCard` catalog keys rather than duplicating the
  * sentences into this namespace: the copy is identical, the strings are already
  * translated in all thirteen catalogs, and a component reading a `pages.*` core
  * key is the established shape here (`ApprovalModePicker`, `AddJobSplitButton`).
@@ -46,13 +47,21 @@ const LINK_ERROR_KEYS = {
   caller_session_expired: 'pages.settings.mobileLoginCard.session_expired_sign_in_again_to_create_a_link',
 } as const
 
+/** Handler error code → catalog key for the phone-access QR mint. A code
+ *  missing here gets the generic "try again" line, so only codes a retry can
+ *  never clear are listed. */
+const QR_ERROR_KEYS = {
+  governance_denied: 'components.mobileConnect.phone_connection_is_disabled_by_policy_on_this_dep',
+  caller_device_bound: 'components.mobileConnect.this_session_is_tied_to_this_device_so_a_code_made',
+} as const
+
 /**
  * "Connect your phone" — the sidebar entry's centered dialog (mockup A1).
  *
  * Renders one section per governed method the `/api/mobile-connect/methods`
  * endpoint returned (the CPP `mobile_connect` seam). The core draws two kinds
  * itself: `tailnet_qr` (server-rendered QR carrying a live session token,
- * minted ONLY on explicit click) and `login_link` (one-time sign-in URL). A
+ * minted ONLY on explicit click) and `login_link` (a sign-in URL, reusable inside its link window). A
  * downstream edition's kinds are drawn by the renderer seam in
  * `mobileConnectRenderers.tsx`, and those sections come first: a deployment
  * that contributes a method offers it as the primary way in, so the built-in
@@ -62,112 +71,87 @@ const LINK_ERROR_KEYS = {
  *
  * Credentials are minted on demand and never on mount: the QR/link responses
  * carry live tokens, so nothing here fetches one until the user asks.
+ *
+ * The whole dialog: `MobileConnectFrame` (`mobileConnect.tsx`) around
+ * `MobileConnectBody`. The shell draws the frame from its own bundle and loads
+ * only the body from this chunk, so a body that fails to load leaves the frame
+ * on screen with the failure inside it.
  */
-export default function MobileConnectModal({
-  kinds,
-  onClose,
-}: {
-  kinds: string[]
-  onClose: () => void
-}) {
-  const { t } = useTranslation()
-  const dialogRef = useRef<HTMLDivElement>(null)
-  // The repo's modal keyboard contract: focus-in on mount, focus-restore on
-  // close, Tab trapped inside the dialog, Escape dismisses.
-  useDialogFocusTrap(dialogRef, onClose)
-  // Dismiss on any pointer-down OUTSIDE the dialog. The dialog layer is
-  // pointer-events-none, so a click anywhere outside the panel falls through to
-  // whatever paints underneath — the backdrop, the main content, or the nav
-  // rail, which renders ABOVE the backdrop so a click on empty sidebar space
-  // never reaches the backdrop (the dead zone this closes). A nav row's own
-  // click still fires, so clicking a tab both dismisses and navigates. Attached
-  // from an effect (after mount) so the very click that opened the dialog —
-  // already dispatched before this runs — cannot immediately close it; capture
-  // phase so a child that stops propagation can't hide the outside click from
-  // us.
-  useEffect(() => {
-    const onPointerDown = (e: PointerEvent) => {
-      const dialog = dialogRef.current
-      if (dialog && !dialog.contains(e.target as Node)) onClose()
-    }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    return () => document.removeEventListener('pointerdown', onPointerDown, true)
-  }, [onClose])
+export default function MobileConnectModal({ kinds, onClose }: { kinds: string[]; onClose: () => void }) {
+  return (
+    <MobileConnectFrame onClose={onClose}>
+      <MobileConnectBody kinds={kinds} onClose={onClose} />
+    </MobileConnectFrame>
+  )
+}
 
+/** The dialog's sections, under the frame's title. */
+export function MobileConnectBody({ kinds, onClose }: { kinds: string[]; onClose: () => void }) {
+  const { t } = useTranslation()
   const hasQr = kinds.includes('tailnet_qr')
   // Only renderers whose kind this deployment actually offers: the endpoint has
   // already filtered every id through `capabilities.mobile_connect`, so a
   // registered renderer for a denied or absent method draws nothing.
   const editionSections = getMobileConnectRenderers().filter(r => kinds.includes(r.kind))
+  // A plain tailnet link needs no token, so when the gateway serves one it
+  // leads, and the token-carrying methods move under an Advanced fold for
+  // devices that are not on the tailnet.
+  const caps = useSharedCrewCapabilities()
+  const direct = caps.capabilities.tailnet_direct
+  // The direct link is a sharing surface: it shows only under the Shared Crew preview.
+  const directActive = sharedCrewPreviewOn(caps.capabilities) && tailnetDirectActive(direct)
 
-  // Two sibling layers, the same split Modal.tsx uses for its backdrop and
-  // dialog wrapper. The BACKDROP stays on the chat-pane ceiling (z-50): the
-  // desktop nav rail (navRail.tsx, `focus-chrome-rail`) is a DOM-later z-50 sibling
-  // in the shell's stacking context, so it wins the tie and stays clickable —
-  // a nav-row click both dismisses (the outside-pointerdown handler above) and
-  // navigates. The DIALOG LAYER sits at z-[65]: ABOVE every piece of chat
-  // chrome the panel must cover — the sessions flyout (z-[59]), its drawer
-  // morph (z-[60]), the rail toggle and focus-peek layers (z-[61]), the
-  // focus-mode rail (inline zIndex 62) and its mac drag strips (inline
-  // zIndex 63) — and BELOW the shell's z-[70] toast/menu band and its z-[100]
-  // full-screen takeovers (the "Installing update…" surface, the update-error
-  // and changelog dialogs), which must always paint over an open panel.
-  // Modal.tsx's z-[100] is NOT the reference here: Modal portals to
-  // document.body, a different stacking context, while this component renders
-  // inside the App shell's `relative z-[1]` root, where z-[100] only ties
-  // with the shell's own DOM-earlier takeovers and wins on document order.
-  // The layer is pointer-events-none (only the panel is pointer-events-auto)
-  // so every click outside the panel passes through to what is underneath.
+  const tokenSections = (
+    <>
+      {hasQr && (
+        <p className="text-[12.5px] text-muted leading-relaxed mb-4">
+          {t('components.mobileConnect.scan_with_your_phone_camera_to_continue_with_the_s')}
+        </p>
+      )}
+      {/* Edition sections, each in its own ErrorBoundary so a throwing
+          renderer disables only itself. Deliberately WITHOUT `fallback={null}`,
+          unlike the Overview stat-card slot: a card that vanishes leaves a grid
+          of siblings, but a registered section here can be the dialog's ONLY
+          content, and silently emptying it would strand a user who reached it
+          from a nav row that promised a way in. The default boundary keeps the
+          section occupied, which is also what makes counting these sections a
+          sound input to `standalone` below. */}
+      {editionSections.map(r => (
+        <ErrorBoundary key={r.kind} scope={`mobile-connect:${r.kind}`}>
+          <r.component onClose={onClose} />
+        </ErrorBoundary>
+      ))}
+      {hasQr && <TailnetQrSection onClose={onClose} />}
+      {kinds.includes('login_link') && (
+        <LoginLinkSection standalone={!hasQr && editionSections.length === 0} onClose={onClose} />
+      )}
+    </>
+  )
+
   return (
     <>
-      <div
-        className="fixed inset-0 z-50 bg-bg/80 backdrop-blur-xs animate-rise"
-        role="presentation"
-      />
-      <div className="fixed inset-0 z-[65] flex items-center justify-center pointer-events-none animate-rise">
-        <div
-          ref={dialogRef}
-          tabIndex={-1}
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('components.mobileConnect.use_kiro_crew_on_your_phone')}
-          className="bg-card border border-border rounded-xl shadow-xl w-[440px] max-w-[90vw] max-h-[85vh] overflow-y-auto outline-hidden p-6 relative pointer-events-auto"
-        >
-          <button
-            onClick={onClose}
-            aria-label={t('components.mobileConnect.close')}
-            className="absolute top-3 right-3 text-muted hover:text-text bg-transparent border-none cursor-pointer p-1"
-          >
-            <X size={16} />
-          </button>
-          <div className="flex items-center gap-2 text-[15px] font-semibold text-text-strong mb-1.5">
-            <Smartphone size={16} className="shrink-0" />
-            {t('components.mobileConnect.use_kiro_crew_on_your_phone')}
-          </div>
-          {hasQr && (
-            <p className="text-[12.5px] text-muted leading-relaxed mb-4">
-              {t('components.mobileConnect.scan_with_your_phone_camera_to_continue_with_the_s')}
-            </p>
-          )}
-          {/* Edition sections, each in its own ErrorBoundary so a throwing
-              renderer disables only itself. Deliberately WITHOUT `fallback={null}`,
-              unlike the Overview stat-card slot: a card that vanishes leaves a grid
-              of siblings, but a registered section here can be the dialog's ONLY
-              content, and silently emptying it would strand a user who reached it
-              from a nav row that promised a way in. The default boundary keeps the
-              section occupied, which is also what makes counting these sections a
-              sound input to `standalone` below. */}
-          {editionSections.map(r => (
-            <ErrorBoundary key={r.kind} scope={`mobile-connect:${r.kind}`}>
-              <r.component onClose={onClose} />
-            </ErrorBoundary>
-          ))}
-          {hasQr && <TailnetQrSection onClose={onClose} />}
-          {kinds.includes('login_link') && (
-            <LoginLinkSection standalone={!hasQr && editionSections.length === 0} onClose={onClose} />
-          )}
-        </div>
+    {caps.isError && (
+      <div className="mb-4">
+        <ErrorNotice
+          message={caps.error instanceof Error ? caps.error.message : t('sharedCrew.session_state_failed')}
+          askAgent
+          onHandoff={onClose}
+          testId="mobile-connect-capabilities-error"
+        />
+        <Btn onClick={() => { void caps.refetch() }}>{t('components.mobileConnect.try_again')}</Btn>
       </div>
+    )}
+    {directActive && (
+      <div className="mb-4">
+        <TailnetDirectLink direct={direct} />
+      </div>
+    )}
+    {directActive ? (
+      <details className="border-t border-border pt-3" data-testid="mobile-connect-advanced">
+        <summary className="cursor-pointer text-[12.5px] text-muted mb-2">{t('sharedCrew.direct_link_advanced')}</summary>
+        {tokenSections}
+      </details>
+    ) : tokenSections}
     </>
   )
 }
@@ -216,6 +200,8 @@ function TailnetQrSection({ onClose }: { onClose: () => void }) {
   const [qrCopyFailed, setQrCopyFailed] = useState(false)
 
   const ready = status?.step === 'ready'
+  // Settings cannot lift a policy block, so the card must not route there.
+  const blockedByPolicy = status?.step === 'pinned' || status?.step === 'policy_off'
   return (
     <div className="mb-4">
       {probing && (
@@ -291,18 +277,26 @@ function TailnetQrSection({ onClose }: { onClose: () => void }) {
         <ErrorNotice
           variant="inline"
           className="text-[11.5px] mb-2"
-          message={linkErrorCode(mintQr.error) === 'governance_denied'
-            ? t('components.mobileConnect.phone_connection_is_disabled_by_policy_on_this_dep')
-            : t('components.mobileConnect.could_not_generate_a_code_try_again')}
+          message={t(
+            QR_ERROR_KEYS[linkErrorCode(mintQr.error) as keyof typeof QR_ERROR_KEYS] ||
+              'components.mobileConnect.could_not_generate_a_code_try_again',
+          )}
           askAgent
           report={findReport(mintQr.error?.message)}
           onHandoff={onClose}
           testId="mobile-connect-qr-error"
         />
       )}
-      {status && !ready && (
+      {status && blockedByPolicy && (
+        <p className="w-full bg-bg-elevated border border-border rounded-lg px-3 py-2.5 mb-2 text-[12px] text-muted">
+          {status.step === 'pinned'
+            ? t('components.tailnetMobile.pinned_body')
+            : t('components.tailnetMobile.policy_off_body')}
+        </p>
+      )}
+      {status && !ready && !blockedByPolicy && (
         <button
-          onClick={() => { onClose(); navigate(settingsPath({ tab: 'overview' })) }}
+          onClick={() => { onClose(); navigate(settingsPath({ tab: 'instances' })) }}
           className="w-full flex items-center justify-between gap-2 bg-bg-elevated border border-border rounded-lg px-3 py-2.5 mb-2 text-left cursor-pointer hover:bg-bg-hover transition-colors"
         >
           <span className="text-[12px] text-muted">
@@ -314,7 +308,7 @@ function TailnetQrSection({ onClose }: { onClose: () => void }) {
       {ready && mintQr.data && (
         <div className="flex items-center justify-between gap-2">
           <p className="text-[11.5px] text-muted">
-            <span className="text-accent">● </span>
+            <Circle className="lucide-inline text-accent scale-75" fill="currentColor" strokeWidth={0} />{' '}
             {t('components.mobileConnect.the_code_signs_you_in_automatically_and_expires_in', {
               // The SCAN window (link_window_secs), not the session TTL: the
               // QR stops being redeemable long before the session it opens
@@ -331,7 +325,7 @@ function TailnetQrSection({ onClose }: { onClose: () => void }) {
   )
 }
 
-/** One-time login link for the configured external origin. `standalone` means
+/** Sign-in link for the configured external origin. `standalone` means
  *  the QR section is absent (link-only editions / governance): no divider, and
  *  an intro that does not presuppose a camera alternative. */
 function LoginLinkSection({ standalone, onClose }: { standalone: boolean; onClose: () => void }) {
@@ -342,6 +336,7 @@ function LoginLinkSection({ standalone, onClose }: { standalone: boolean; onClos
   const sessionKey = activeSlot ? `dashboard:${activeSlot}` : undefined
   const createLink = useMutation({ mutationFn: () => api.mobileLoginLink(sessionKey) })
   const [linkCopyFailed, setLinkCopyFailed] = useState(false)
+  const showLinkQr = Boolean(createLink.data?.image)
 
   return (
     <div className={standalone ? '' : 'border-t border-border pt-3'}>
@@ -356,6 +351,19 @@ function LoginLinkSection({ standalone, onClose }: { standalone: boolean; onClos
             ? t('components.mobileConnect.creating')
             : t('components.mobileConnect.create_sign_in_link')}
         </Btn>
+      )}
+      {showLinkQr && (
+        <div className="flex justify-center mb-3">
+          <div className="bg-white p-2.5 rounded-lg leading-none">
+            {/* Same natural-size, pixelated rendering as TailnetQrSection's code:
+                a phone camera needs whole-pixel modules. Carries a live token. */}
+            <img
+              src={createLink.data?.image}
+              alt={t('components.mobileConnect.qr_code_for_the_sign_in_link')}
+              className="block max-w-full h-auto [image-rendering:pixelated]"
+            />
+          </div>
+        </div>
       )}
       {createLink.data && (
         <div className="flex items-center gap-2">
@@ -405,9 +413,12 @@ function LoginLinkSection({ standalone, onClose }: { standalone: boolean; onClos
       )}
       {createLink.data && (
         <p className="text-[11.5px] text-muted mt-2">
-          {t('components.mobileConnect.the_link_works_once_and_expires_in_about_minutes', {
-            minutes: Math.max(1, Math.round((createLink.data.expires_in ?? 900) / 60)),
-          })}
+          {t(
+            showLinkQr
+              ? 'components.mobileConnect.the_code_and_link_expire_in_about_minutes_minute'
+              : 'components.mobileConnect.the_link_works_once_and_expires_in_about_minutes',
+            { minutes: Math.max(1, Math.round((createLink.data.expires_in ?? 900) / 60)) },
+          )}
         </p>
       )}
     </div>

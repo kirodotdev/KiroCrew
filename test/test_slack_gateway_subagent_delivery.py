@@ -14,6 +14,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from real_session_manager import open_session, real_sessions
+from redaction_structured_cases import aws_secret
 from slack_gateway_helpers import _restore_update_check_cache  # noqa: F401
 from slack_gateway_helpers import (
     _make_orchestrator,
@@ -21,6 +23,12 @@ from slack_gateway_helpers import (
     _mock_dashboard_state,
     _mock_sessions,
 )
+
+from kiro_crew.history import ConversationLog
+
+# A synthetic AWS secret key: an AWS key ID in the secret's place stays
+# visible as an identifier, so the value here has the secret key's shape.
+_AWS_SECRET = aws_secret(seed=41)
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Tests: Subagent Slack injection timeout
@@ -30,9 +38,9 @@ from slack_gateway_helpers import (
 class TestSubagentSlackInjection:
     """Subagent injection into Slack sessions."""
 
-    def _setup(self):
+    def _setup(self, sessions=None):
         orch = _make_orchestrator(slack_enabled=True, owner_id="U1")
-        orch.sessions = _mock_sessions()
+        orch.sessions = _mock_sessions() if sessions is None else sessions
         orch.ctx_builder = _mock_context_builder()
         orch.ctx_builder.hooks = MagicMock()
         orch.ctx_builder.build_message = MagicMock(return_value=("msg", None))
@@ -79,16 +87,28 @@ class TestSubagentSlackInjection:
             "kiro_crew.slack.gateway.stream_and_collect",
             new_callable=AsyncMock,
             side_effect=asyncio.TimeoutError,
-        ):
+        ) as mock_stream:
             await on_done(info)
 
-        # Should have notified injection failed
-        orch.subagent_mgr.notify_injection_failed.assert_called()
+        assert mock_stream.await_count == 2
+        assert orch.sessions.reset.await_args_list == [
+            ((info.parent_session_key,),),
+            ((info.parent_session_key,),),
+        ]
+        orch.subagent_mgr.notify_injection_failed.assert_called_once()
+        failed_info = orch.subagent_mgr.notify_injection_failed.call_args.args[0]
+        reason = orch.subagent_mgr.notify_injection_failed.call_args.kwargs["reason"]
+        assert failed_info is info
+        assert "attempt 1 timed out" in reason
+        assert "attempt 2 timed out" in reason
+        orch.slack.post_message.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_cron_injection_timeout(self):
         """Cron injection timeout → notifies failure."""
-        orch, mock_sm = self._setup()
+        orch, mock_sm = self._setup(real_sessions())
+        # The cron run's live session: a completion continues it.
+        await open_session(orch.sessions, "cron:job1")
         on_done = mock_sm.call_args[1]["on_done"]
         orch.subagent_mgr.running = []
 
@@ -111,7 +131,12 @@ class TestSubagentSlackInjection:
         ):
             await on_done(info)
 
-        orch.subagent_mgr.notify_injection_failed.assert_called()
+        from kiro_crew.subagent_parts.run_limits import INJECTION_TIMEOUT
+
+        orch.subagent_mgr.notify_injection_failed.assert_called_once_with(
+            info, reason=f"injection timed out after {int(INJECTION_TIMEOUT)}s"
+        )
+        assert not orch.sessions.has_session("cron:job1")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -122,9 +147,9 @@ class TestSubagentSlackInjection:
 class TestInjectWithRetry:
     """_inject_with_retry error handling."""
 
-    def _setup(self):
+    def _setup(self, sessions=None):
         orch = _make_orchestrator(slack_enabled=True, owner_id="U1")
-        orch.sessions = _mock_sessions()
+        orch.sessions = _mock_sessions() if sessions is None else sessions
         orch.ctx_builder = _mock_context_builder()
         orch.ctx_builder.hooks = MagicMock()
         orch.ctx_builder.build_message = MagicMock(return_value=("msg", None))
@@ -154,7 +179,8 @@ class TestInjectWithRetry:
         """AcpProcessDied during injection → resets session."""
         from kiro_crew.acp.client import AcpProcessDied
 
-        orch, mock_sm = self._setup()
+        orch, mock_sm = self._setup(real_sessions())
+        await open_session(orch.sessions, "C123:ts.1")
         on_done = mock_sm.call_args[1]["on_done"]
 
         info = MagicMock()
@@ -173,17 +199,23 @@ class TestInjectWithRetry:
             "kiro_crew.slack.gateway.stream_and_collect",
             new_callable=AsyncMock,
             side_effect=AcpProcessDied("dead"),
-        ):
+        ) as mock_stream:
             await on_done(info)
 
-        orch.subagent_mgr.notify_injection_failed.assert_called()
+        mock_stream.assert_awaited_once()
+        assert not orch.sessions.has_session(info.parent_session_key)
+        orch.subagent_mgr.notify_injection_failed.assert_called_once_with(
+            info, reason="ACP process died"
+        )
+        orch.slack.post_message.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_prompt_busy_exhausted(self):
         """PromptBusyExhaustedError → resets session."""
         from kiro_crew.llm_helpers import PromptBusyExhaustedError
 
-        orch, mock_sm = self._setup()
+        orch, mock_sm = self._setup(real_sessions())
+        await open_session(orch.sessions, "C123:ts.2")
         on_done = mock_sm.call_args[1]["on_done"]
 
         info = MagicMock()
@@ -202,10 +234,15 @@ class TestInjectWithRetry:
             "kiro_crew.slack.gateway.stream_and_collect",
             new_callable=AsyncMock,
             side_effect=PromptBusyExhaustedError("exhausted"),
-        ):
+        ) as mock_stream:
             await on_done(info)
 
-        orch.subagent_mgr.notify_injection_failed.assert_called()
+        mock_stream.assert_awaited_once()
+        assert not orch.sessions.has_session(info.parent_session_key)
+        orch.subagent_mgr.notify_injection_failed.assert_called_once_with(
+            info, reason="provider dead after prompt-busy retries"
+        )
+        orch.slack.post_message.assert_not_awaited()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -216,9 +253,9 @@ class TestInjectWithRetry:
 class TestSlackSubagentCompletionPersistence:
     """Verify subagent completions injected into Slack sessions are persisted."""
 
-    def _setup(self):
+    def _setup(self, sessions=None):
         orch = _make_orchestrator(slack_enabled=True, owner_id="U1")
-        orch.sessions = _mock_sessions()
+        orch.sessions = _mock_sessions() if sessions is None else sessions
         orch.ctx_builder = _mock_context_builder()
         orch.ctx_builder.hooks = MagicMock()
         orch.ctx_builder.build_message = MagicMock(return_value=("msg", None))
@@ -277,28 +314,29 @@ class TestSlackSubagentCompletionPersistence:
         ):
             await on_done(info)
 
-        # conv_log.append should have been called (via save_conversation_turn)
         assert orch.conv_log.append.call_count == 2
         user_call = orch.conv_log.append.call_args_list[0]
         assistant_call = orch.conv_log.append.call_args_list[1]
-        # First call: user role (the subagent completion event)
         assert user_call[0][0] == info.parent_session_key
         assert user_call[0][1] == "user"
         assert "[Subagent completion event]" in user_call[0][2]
-        # Second call: assistant role (the LLM response)
         assert assistant_call[0][0] == info.parent_session_key
         assert assistant_call[0][1] == "assistant"
         assert assistant_call[0][2] == "synthesized response"
 
     @pytest.mark.asyncio
-    async def test_slack_subagent_redacts_response_before_persist(self):
-        """LLM response is redacted (credentials/exfil URLs) before persisting,
-        since the dashboard replay is an external surface."""
+    async def test_slack_subagent_redacts_response_before_persist(self, tmp_path):
+        """The sub-agent completion reaches disk through the write boundary, so a
+        credential in the LLM response is not stored: the dashboard replay is an
+        external surface."""
+        from kiro_crew.history import ConversationLog
+
         orch, mock_sm = self._setup()
+        orch.conv_log = ConversationLog(tmp_path)
         on_done = mock_sm.call_args[1]["on_done"]
         info = self._make_info()
         # Response carries a credential-shaped token that must not reach disk raw.
-        leaked = "result aws_secret_" "access_key=AKIAIOSFODNN7EXAMPLE done"
+        leaked = "result aws_secret_" f"access_key={_AWS_SECRET} done"
 
         with (
             patch(
@@ -311,50 +349,47 @@ class TestSlackSubagentCompletionPersistence:
         ):
             await on_done(info)
 
-        assert orch.conv_log.append.call_count == 2
-        persisted_response = orch.conv_log.append.call_args_list[1][0][2]
-        # The raw secret value must not be persisted verbatim.
-        assert "AKIAIOSFODNN7EXAMPLE" not in persisted_response
+        rows = orch.conv_log.read_messages(info.parent_session_key)
+        assert [row["role"] for row in rows] == ["user", "assistant"]
+        assert rows[1]["content"].startswith("result ")
+        assert all(_AWS_SECRET not in row["content"] for row in rows)
 
     @pytest.mark.asyncio
-    async def test_slack_subagent_skips_persistence_for_temporary_thread(self):
-        """Temporary (restricted) threads should not be persisted."""
+    @pytest.mark.parametrize(
+        "temporary, incognito",
+        [
+            # Temporary (restricted) threads.
+            pytest.param(
+                True, False, id="test_slack_subagent_skips_persistence_for_temporary_thread"
+            ),
+            pytest.param(
+                False, True, id="test_slack_subagent_skips_persistence_for_incognito_thread"
+            ),
+        ],
+    )
+    async def test_slack_subagent_skips_persistence_for_restricted_thread(
+        self, temporary, incognito, tmp_path
+    ):
+        """Temporary and incognito threads are delivered but never persisted."""
         orch, mock_sm = self._setup()
         on_done = mock_sm.call_args[1]["on_done"]
         info = self._make_info()
+        orch.conv_log = ConversationLog(base_dir=tmp_path)
 
         with (
             patch(
                 "kiro_crew.slack.gateway.stream_and_collect",
                 new_callable=AsyncMock,
                 return_value="response",
-            ),
-            patch("kiro_crew.slack.gateway.is_thread_temporary", return_value=True),
-            patch("kiro_crew.slack.gateway.is_thread_incognito", return_value=False),
+            ) as mock_stream,
+            patch("kiro_crew.slack.gateway.is_thread_temporary", return_value=temporary),
+            patch("kiro_crew.slack.gateway.is_thread_incognito", return_value=incognito),
         ):
             await on_done(info)
 
-        orch.conv_log.append.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_slack_subagent_skips_persistence_for_incognito_thread(self):
-        """Incognito threads should not be persisted."""
-        orch, mock_sm = self._setup()
-        on_done = mock_sm.call_args[1]["on_done"]
-        info = self._make_info()
-
-        with (
-            patch(
-                "kiro_crew.slack.gateway.stream_and_collect",
-                new_callable=AsyncMock,
-                return_value="response",
-            ),
-            patch("kiro_crew.slack.gateway.is_thread_temporary", return_value=False),
-            patch("kiro_crew.slack.gateway.is_thread_incognito", return_value=True),
-        ):
-            await on_done(info)
-
-        orch.conv_log.append.assert_not_called()
+        mock_stream.assert_awaited_once()
+        assert orch.slack.post_message.await_args.args[:2] == ("D_U1", "response")
+        assert orch.conv_log.read_messages(info.parent_session_key) == []
 
     @pytest.mark.asyncio
     async def test_slack_subagent_persistence_failure_does_not_break_flow(self):
@@ -373,11 +408,10 @@ class TestSlackSubagentCompletionPersistence:
             patch("kiro_crew.slack.gateway.is_thread_temporary", return_value=False),
             patch("kiro_crew.slack.gateway.is_thread_incognito", return_value=False),
         ):
-            # Should not raise
             await on_done(info)
 
-        # Slack posting should still have happened
-        orch.slack.post_message.assert_called()
+        orch.conv_log.append.assert_called_once()
+        assert orch.slack.post_message.await_args.args[:2] == ("D_U1", "response")
 
     @pytest.mark.asyncio
     async def test_slack_subagent_no_persistence_without_conv_log(self):
@@ -392,19 +426,18 @@ class TestSlackSubagentCompletionPersistence:
             new_callable=AsyncMock,
             return_value="response",
         ):
-            # Should not raise
             await on_done(info)
 
-        # Slack posting should still work
-        orch.slack.post_message.assert_called()
+        assert orch.slack.post_message.await_args.args[:2] == ("D_U1", "response")
 
     @pytest.mark.asyncio
-    async def test_slack_subagent_persists_even_when_slack_post_fails(self):
+    async def test_slack_subagent_persists_even_when_slack_post_fails(self, tmp_path):
         """Persistence is gated on ACP injection, not Slack delivery: a failed
         Slack post must NOT prevent the completion turn from being persisted."""
         orch, mock_sm = self._setup()
         on_done = mock_sm.call_args[1]["on_done"]
         info = self._make_info()
+        orch.conv_log = ConversationLog(base_dir=tmp_path)
         # Slack delivery fails (best-effort), but injection already succeeded.
         orch.slack.post_message = AsyncMock(side_effect=RuntimeError("slack down"))
 
@@ -417,22 +450,20 @@ class TestSlackSubagentCompletionPersistence:
             patch("kiro_crew.slack.gateway.is_thread_temporary", return_value=False),
             patch("kiro_crew.slack.gateway.is_thread_incognito", return_value=False),
         ):
-            # Must not raise despite the Slack failure.
             await on_done(info)
 
-        # Slack post was attempted and failed...
-        orch.slack.post_message.assert_called()
-        # ...yet the turn was still persisted because injection succeeded.
-        assert orch.conv_log.append.call_count == 2
-        assert orch.conv_log.append.call_args_list[0][0][1] == "user"
-        assert orch.conv_log.append.call_args_list[1][0][1] == "assistant"
+        orch.slack.post_message.assert_awaited()
+        rows = orch.conv_log.read_messages(info.parent_session_key)
+        assert [r["role"] for r in rows] == ["user", "assistant"]
+        assert rows[1]["content"] == "synthesized response"
 
     @pytest.mark.asyncio
-    async def test_slack_subagent_persists_exactly_once_after_timeout_retry(self):
+    async def test_slack_subagent_persists_exactly_once_after_timeout_retry(self, tmp_path):
         """Unit guard: persistence fires once across a timeout-retry cycle."""
         orch, mock_sm = self._setup()
         on_done = mock_sm.call_args[1]["on_done"]
         info = self._make_info()
+        orch.conv_log = ConversationLog(base_dir=tmp_path)
 
         with (
             patch(
@@ -447,15 +478,18 @@ class TestSlackSubagentCompletionPersistence:
         ):
             await on_done(info)
 
-        # Exactly ONE completion persisted (2 appends: user + assistant), not 4.
-        assert orch.conv_log.append.call_count == 2
+        # Exactly ONE completion persisted (a user row and an assistant row), not two.
+        rows = orch.conv_log.read_messages(info.parent_session_key)
+        assert [r["role"] for r in rows] == ["user", "assistant"]
+        assert rows[1]["content"] == "response text"
 
     @pytest.mark.asyncio
-    async def test_taskrunner_parent_injects_without_slack_post(self):
+    async def test_taskrunner_parent_injects_without_slack_post(self, tmp_path):
         """A machine parent keeps the synthesized turn but is not a Slack thread."""
         orch, mock_sm = self._setup()
         on_done = mock_sm.call_args[1]["on_done"]
         info = self._make_info("taskrunner:TASK_example:review")
+        orch.conv_log = ConversationLog(base_dir=tmp_path)
 
         with (
             patch(
@@ -468,7 +502,9 @@ class TestSlackSubagentCompletionPersistence:
         ):
             await on_done(info)
 
-        assert orch.conv_log.append.call_count == 2
+        rows = orch.conv_log.read_messages(info.parent_session_key)
+        assert [r["role"] for r in rows] == ["user", "assistant"]
+        assert rows[1]["content"] == "synthesized response"
         orch.slack.open_dm.assert_not_awaited()
         orch.slack.post_message.assert_not_awaited()
         orch.slack.post_blocks.assert_not_awaited()
@@ -528,7 +564,7 @@ class TestSubagentChannelTransportDelivery:
             kind, _, value = target_id.partition(":")
             return (value, None) if kind == "user" and value else None
 
-        return SimpleNamespace(
+        transport = SimpleNamespace(
             channel_type=channel_type,
             capabilities=SimpleNamespace(
                 supports_proactive_send=proactive,
@@ -545,6 +581,9 @@ class TestSubagentChannelTransportDelivery:
             # test_channel_transport_outbound_authz owns the refusal path.
             may_send_to=lambda conversation_id, thread_id=None, principal="": True,
         )
+        # The base transport's ``send_markdown`` is the plain send.
+        transport.send_markdown = lambda *args, **kwargs: transport.send_message(*args, **kwargs)
+        return transport
 
     def _make_info(self, parent_key):
         info = MagicMock()
@@ -595,6 +634,31 @@ class TestSubagentChannelTransportDelivery:
         )
         orch.slack.post_message.assert_not_awaited()
         orch.slack.open_dm.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_synthesized_reply_is_sent_as_markdown(self):
+        """The reply is the agent's markdown, so it takes the transport's markdown send."""
+        transport = self._fake_transport("telegram")
+        transport.send_markdown = AsyncMock(return_value="mid-1")
+        orch, mock_sm = self._setup(parent_channel="telegram:12345", transport=transport)
+        orch.sessions.get_thread = MagicMock(return_value="")
+        on_done = mock_sm.call_args[1]["on_done"]
+        info = self._make_info("telegram:kirocrew:direct:12345")
+
+        with (
+            patch(
+                "kiro_crew.slack.gateway.stream_and_collect",
+                new_callable=AsyncMock,
+                return_value="**synthesized** reply",
+            ),
+            self._permit_governance(),
+        ):
+            await on_done(info)
+
+        transport.send_markdown.assert_awaited_once_with(
+            "12345", "**synthesized** reply", thread_id=None
+        )
+        transport.send_message.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_origin_link_wins_over_stored_channel(self):
@@ -659,8 +723,11 @@ class TestSubagentChannelTransportDelivery:
         ):
             await on_done(info)
 
+        orch.dashboard_state.get_channel_transport.assert_called()
         orch.slack.post_message.assert_not_awaited()
-        orch.dashboard_state.notify.assert_called()
+        orch.slack.open_dm.assert_not_awaited()
+        orch.dashboard_state.notify.assert_called_once()
+        assert orch.dashboard_state.notify.call_args.args[0] == "subagent"
 
     @pytest.mark.asyncio
     async def test_transport_send_failure_never_raises(self):
@@ -679,9 +746,11 @@ class TestSubagentChannelTransportDelivery:
             ),
             self._permit_governance(),
         ):
-            await on_done(info)  # must not raise
+            await on_done(info)
 
-        orch.dashboard_state.notify.assert_called()
+        transport.send_message.assert_awaited_once()
+        orch.dashboard_state.notify.assert_called_once()
+        assert orch.dashboard_state.notify.call_args.args[0] == "subagent"
 
     @pytest.mark.asyncio
     async def test_target_snapshotted_before_injection_survives_session_reset(self):
@@ -752,7 +821,7 @@ class TestSubagentChannelTransportDelivery:
         orch, mock_sm = self._setup(parent_channel="telegram:12345", transport=transport)
         on_done = mock_sm.call_args[1]["on_done"]
         info = self._make_info("telegram:kirocrew:direct:12345")
-        leaked = "result aws_secret_" "access_key=AKIAIOSFODNN7EXAMPLE done"
+        leaked = "result aws_secret_" f"access_key={_AWS_SECRET} done"
 
         with (
             patch(
@@ -766,7 +835,7 @@ class TestSubagentChannelTransportDelivery:
 
         transport.send_message.assert_awaited_once()
         sent_text = transport.send_message.await_args[0][1]
-        assert "AKIAIOSFODNN7EXAMPLE" not in sent_text
+        assert _AWS_SECRET not in sent_text
 
     @pytest.mark.asyncio
     async def test_forum_parent_without_links_degrades_to_notification(self):
@@ -783,13 +852,16 @@ class TestSubagentChannelTransportDelivery:
                 "kiro_crew.slack.gateway.stream_and_collect",
                 new_callable=AsyncMock,
                 return_value="synthesized reply",
-            ),
+            ) as mock_stream,
             self._permit_governance(),
         ):
             await on_done(info)
 
+        mock_stream.assert_awaited_once()
         transport.send_message.assert_not_awaited()
-        orch.dashboard_state.notify.assert_called()
+        orch.slack.post_message.assert_not_awaited()
+        orch.dashboard_state.notify.assert_called_once()
+        assert orch.dashboard_state.notify.call_args.args[0] == "subagent"
 
     @pytest.mark.asyncio
     async def test_mirror_link_delivers_into_forum_topic(self):
@@ -890,8 +962,10 @@ class TestSubagentChannelTransportDelivery:
         ):
             await on_done(info)
 
+        transport.resolve_configured_target.assert_awaited_once_with("user:user@example.com")
         transport.send_message.assert_not_awaited()
-        orch.dashboard_state.notify.assert_called()
+        orch.dashboard_state.notify.assert_called_once()
+        assert orch.dashboard_state.notify.call_args.args[0] == "subagent"
 
     @pytest.mark.asyncio
     async def test_governance_denial_blocks_the_send(self):
@@ -910,12 +984,15 @@ class TestSubagentChannelTransportDelivery:
             patch(
                 "kiro_crew.platform.governance_profiles.vet_and_audit",
                 return_value=SimpleNamespace(permitted=False),
-            ),
+            ) as mock_vet,
         ):
             await on_done(info)
 
+        mock_vet.assert_called()
         transport.send_message.assert_not_awaited()
-        orch.dashboard_state.notify.assert_called()
+        orch.slack.post_message.assert_not_awaited()
+        orch.dashboard_state.notify.assert_called_once()
+        assert orch.dashboard_state.notify.call_args.args[0] == "subagent"
 
     @pytest.mark.asyncio
     async def test_long_reply_is_chunked_to_the_transport_limit(self):

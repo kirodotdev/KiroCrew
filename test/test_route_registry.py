@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -17,17 +19,18 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import kiro_crew.apps.route_registry as route_registry_module
+from kiro_crew.apps.context import AppHealthStatus
 from kiro_crew.apps.route_registry import (
+    AppRoute,
     RouteRegistry,
     _compile_pattern,
     _has_params,
     _match_path_pattern,
     _RegisteredRoute,
 )
+from kiro_crew.apps.routes_kiro import register_kiro_call_routes
 
-# ---------------------------------------------------------------------------
 # Strategies
-# ---------------------------------------------------------------------------
 
 
 def _app_name() -> st.SearchStrategy[str]:
@@ -44,9 +47,7 @@ def _method() -> st.SearchStrategy[str]:
     return st.sampled_from(["GET", "POST", "PUT", "DELETE", "PATCH"])
 
 
-# ---------------------------------------------------------------------------
 # Property 1: Route prefix enforcement
-# ---------------------------------------------------------------------------
 
 
 class TestRoutePrefixEnforcement:
@@ -95,9 +96,7 @@ class TestRoutePrefixEnforcement:
         assert full_a != full_b
 
 
-# ---------------------------------------------------------------------------
 # Property 2: Route deregistration completeness
-# ---------------------------------------------------------------------------
 
 
 class TestRouteDeregistration:
@@ -144,13 +143,13 @@ class TestRouteDeregistration:
         mock_app = MagicMock()
         mock_app.router = MagicMock()
         registry = RouteRegistry(mock_app)
+        registry._routes["other-app"] = [MagicMock()]
         # Should not raise
         registry.deregister_app_routes("nonexistent-app")
+        assert registry.get_registered_apps() == ["other-app"]
 
 
-# ---------------------------------------------------------------------------
 # Path pattern matching tests
-# ---------------------------------------------------------------------------
 
 
 class TestPathPatternMatching:
@@ -186,9 +185,7 @@ class TestPathPatternMatching:
         assert not pattern.match("/items/foo/sub/")
 
 
-# ---------------------------------------------------------------------------
 # Handler exception boundary
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -240,7 +237,11 @@ class TestHandlerExceptionBoundary:
             "app": "secretary",
             "route": "GET /boom",
         }
-        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.apps.route_registry" and r.levelno >= logging.WARNING
+        ]
         assert len(warnings) == 1
         msg = warnings[0].getMessage()
         assert "secretary" in msg and "GET /boom" in msg
@@ -264,7 +265,7 @@ class TestHandlerExceptionBoundary:
         ):
             await registry.dispatch(_request())
 
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == "kiro_crew.apps.route_registry"] == []
         assert [r["outcome"] for r in sel_rows] == ["ok"]
 
     @pytest.mark.asyncio
@@ -276,3 +277,46 @@ class TestHandlerExceptionBoundary:
         with pytest.raises(asyncio.CancelledError):
             await registry.dispatch(_request())
         assert [r["outcome"] for r in sel_rows] == ["ok"]
+
+
+# A core route answering an app route first
+
+
+@pytest.mark.asyncio
+async def test_an_app_route_a_core_route_answers_first_logs_one_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Core's ``POST /api/apps/{name}/kiro/{operation}`` answers the app's own POST there.
+
+    Its GET under the same segment still reaches the app, so only the POST is named;
+    the app stays healthy, since a degraded mark here would tear its wiring down.
+    """
+
+    async def handler(request, ctx):
+        return web.json_response({})
+
+    gateway = web.Application()
+    register_kiro_call_routes(gateway)
+    registry = RouteRegistry(gateway)
+    registry.ensure_catch_all()
+    routes = [
+        AppRoute("POST", "/kiro/{operation}", handler),
+        AppRoute("GET", "/kiro/status", handler),
+        AppRoute("POST", "/items", handler),
+    ]
+    monkeypatch.setattr(route_registry_module, "load_app_module", lambda *_: lambda ctx: routes)
+    ctx = SimpleNamespace(health=AppHealthStatus())
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.apps.route_registry"):
+        registered = await registry.register_app_routes(
+            "reviewer", Path("unused"), "backend.routes:register_routes", ctx
+        )
+
+    assert len(registered) == 3
+    assert ctx.health.status == "healthy"
+    messages = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.apps.route_registry"]
+    assert messages == [
+        "App reviewer route POST /api/apps/reviewer/kiro/{operation} is answered by the "
+        "gateway's own route /api/apps/{name}/kiro/{operation} first, so the app's handler "
+        "is not reached at that path"
+    ]

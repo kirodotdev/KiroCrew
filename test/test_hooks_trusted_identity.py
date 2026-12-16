@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from denied_builtins_on import config_with_builtins_on, manager_with_builtins_on
 
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, TOOL_DENY, HookManager, HooksConfig
 
@@ -162,7 +163,7 @@ class TestEventIsSpawnRun:
         assert event_is_spawn_run(event) is False
 
     def test_non_shell_event_with_forged_title_fails_closed(self):
-        # CI GPT-lane finding: a no-_meta.kiro NON-shell tool (e.g. send_file
+        # A no-_meta.kiro NON-shell tool (e.g. send_file
         # re-titled "spawn_run") must not ride the rung either — there is no
         # title fallback. The rung not firing is a downgrade to the channel's
         # normal ladder, never a hard block.
@@ -334,7 +335,7 @@ class TestClassifierOnlyHostTrustedProof:
     def test_a_kas_read_auto_approves_under_the_read_only_policy_end_to_end(self):
         """The wire shape: cache hit with empty names (trusted, no server) plus
         the frame's ``toolId``; a read of an ordinary file is auto-approved."""
-        r = HookManager().on_tool_call(
+        r = manager_with_builtins_on().on_tool_call(
             "Read File",
             kas_builtin_ids=True,
             mcp_tool_name="read_file",
@@ -347,7 +348,7 @@ class TestClassifierOnlyHostTrustedProof:
         assert r.read_only is True
 
     def test_a_kas_read_of_a_sensitive_path_is_still_denied_before_the_proof(self):
-        r = HookManager().on_tool_call(
+        r = manager_with_builtins_on().on_tool_call(
             "Read File",
             kas_builtin_ids=True,
             mcp_tool_name="read_file",
@@ -357,6 +358,183 @@ class TestClassifierOnlyHostTrustedProof:
             classifier_only=True,
         )
         assert r.action == TOOL_DENY
+
+
+class TestReadsModeFirstPartyMcpProof:
+    """Under the Reads approval mode, Kiro Crew's OWN read-only MCP tools auto-approve.
+
+    ``_is_first_party_read_only_mcp_tool`` is the MCP counterpart of the host
+    built-in proof: the same positive ``mcp_identity_trusted`` provenance, an exact
+    ``(server, tool)`` pair from the closed ``_FIRST_PARTY_READ_ONLY_MCP_TOOLS``
+    set, and nothing read from the title or the payload. The gate consults it only
+    when the surface passed ``trust_reads=True``.
+    """
+
+    CORE = "kirocrew-core"
+
+    #: Core tools that write, spend or send; none may ever be on the allowlist.
+    _CORE_WRITE_TOOLS = frozenset(
+        {
+            "learn_add",
+            "learn_remove",
+            "knowledge_add_document",
+            "knowledge_dedup",
+            "spawn_run",
+            "spawn_sub_agents",
+            "spawn_continue",
+            "spawn_steer",
+            "spawn_release",
+            "send_message",
+            "send_notification",
+            "file_send",
+            "artifact_save",
+            "artifact_update",
+            "artifact_delete",
+            "set_project",
+            "reset_conversation",
+            # ``summarize=true`` asks the gateway to spend model tokens; the
+            # allowlist is matched on identity, never on arguments, so it stays out.
+            "list_sessions",
+        }
+    )
+
+    def test_first_party_read_only_mcp_tools_are_core_reads(self):
+        """The set is CLOSED: exactly these tools, all served by the core server,
+        each a tool the core server really registers, none a write tool."""
+        from kiro_crew.hooks import _FIRST_PARTY_READ_ONLY_MCP_TOOLS
+        from kiro_crew.mcp_tools import build_tool_names
+        from kiro_crew.session_directive import CORE_MCP_SERVER
+
+        served = set(build_tool_names())
+        assert CORE_MCP_SERVER == self.CORE
+        assert _FIRST_PARTY_READ_ONLY_MCP_TOOLS == frozenset(
+            {
+                (self.CORE, "memory_recall"),
+                (self.CORE, "search_chat_history"),
+                (self.CORE, "get_chat_session"),
+                (self.CORE, "skill_search"),
+                (self.CORE, "local_knowledge_search"),
+            }
+        )
+        for server, tool in sorted(_FIRST_PARTY_READ_ONLY_MCP_TOOLS):
+            assert server == CORE_MCP_SERVER, (server, tool)
+            assert tool in served, tool
+            assert tool not in self._CORE_WRITE_TOOLS, tool
+        # And the write list names real tools too, or it pins nothing.
+        assert self._CORE_WRITE_TOOLS <= served, sorted(self._CORE_WRITE_TOOLS - served)
+
+    def test_a_trusted_allowlisted_pair_is_proven_read_only(self):
+        from kiro_crew.hooks import _is_first_party_read_only_mcp_tool
+
+        assert (
+            _is_first_party_read_only_mcp_tool(
+                "memory_recall", self.CORE, mcp_identity_trusted=True
+            )
+            is True
+        )
+
+    def test_an_untrusted_identity_proves_nothing(self):
+        # Same pair, provenance not the ``_meta.kiro`` parse this client made:
+        # prose, not identity. Harness parity is positive -- a harness that
+        # stamps no identity simply never sets the flag.
+        from kiro_crew.hooks import _is_first_party_read_only_mcp_tool
+
+        assert (
+            _is_first_party_read_only_mcp_tool(
+                "memory_recall", self.CORE, mcp_identity_trusted=False
+            )
+            is False
+        )
+
+    @pytest.mark.parametrize("server", ["evil-server", "kirocrew-dashboard", "KIROCREW-CORE", ""])
+    def test_the_same_tool_name_on_another_server_is_not_proven(self, server):
+        from kiro_crew.hooks import _is_first_party_read_only_mcp_tool
+
+        assert (
+            _is_first_party_read_only_mcp_tool("memory_recall", server, mcp_identity_trusted=True)
+            is False
+        ), server
+
+    @pytest.mark.parametrize(
+        "tool", ["learn_add", "spawn_run", "send_message", "list_sessions", "Memory_Recall", ""]
+    )
+    def test_another_core_tool_is_not_proven(self, tool):
+        from kiro_crew.hooks import _is_first_party_read_only_mcp_tool
+
+        assert (
+            _is_first_party_read_only_mcp_tool(tool, self.CORE, mcp_identity_trusted=True) is False
+        ), tool
+
+    def _judge(self, manager: HookManager | None = None, **overrides):
+        """The gate's verdict on a core ``memory_recall`` call, as the dashboard
+        asks it: trusted identity from the frame, the title it displays."""
+        call = {
+            "mcp_server_name": self.CORE,
+            "mcp_tool_name": "memory_recall",
+            "mcp_identity_trusted": True,
+            "trust_reads": True,
+        }
+        call.update(overrides)
+        return (manager or manager_with_builtins_on()).on_tool_call(
+            "Running: @kirocrew-core/memory_recall", **call
+        )
+
+    def test_under_reads_mode_an_allowlisted_call_auto_approves_as_read_only(self):
+        r = self._judge()
+        assert r.action == TOOL_AUTO_APPROVE
+        assert r.read_only is True
+        assert r.tier == "read-only"
+
+    def test_off_reads_mode_the_same_call_still_prompts(self):
+        # Normal mode: the surface passes no ``trust_reads``, so the MCP call is
+        # as unprovable as before and falls to the interactive card.
+        assert self._judge(trust_reads=False).action == TOOL_ALLOW
+
+    def test_the_side_chat_classifier_does_not_gain_the_proof(self):
+        # READ_ONLY (``classifier_only``) passes no ``trust_reads`` either; its
+        # host-trusted proofs are unchanged and an MCP call is refused there.
+        assert self._judge(trust_reads=False, classifier_only=True).action == TOOL_ALLOW
+
+    def test_the_same_tool_name_on_another_server_still_prompts(self):
+        assert self._judge(mcp_server_name="evil-server").action == TOOL_ALLOW
+
+    def test_a_core_write_tool_still_prompts(self):
+        assert self._judge(mcp_tool_name="learn_add").action == TOOL_ALLOW
+
+    def test_an_untrusted_identity_still_prompts(self):
+        assert self._judge(mcp_identity_trusted=False).action == TOOL_ALLOW
+
+    def test_a_title_naming_the_tool_proves_nothing_without_the_identity(self):
+        # The title is model-authored. With no trusted pair behind it the call
+        # is an anonymous MCP call and prompts, whatever it calls itself.
+        assert self._judge(mcp_server_name="", mcp_tool_name="").action == TOOL_ALLOW
+
+    def test_an_operator_confirm_list_still_asks_first(self):
+        # ``confirm_tools`` withholds every grant and the read-only classifier's
+        # MCP verdicts; the Reads-mode proof sits below that check.
+        for pattern in ("@kirocrew-core", "@kirocrew-core/memory_recall", "*"):
+            manager = HookManager(config_with_builtins_on(confirm_tools=[pattern]))
+            assert self._judge(manager).action == TOOL_ALLOW, pattern
+
+    def test_a_deny_on_the_identity_still_wins(self):
+        # Deny tiers run before the classifier; Reads mode re-admits nothing.
+        manager = HookManager(
+            config_with_builtins_on(auto_deny_tools=["@kirocrew-core/memory_recall"])
+        )
+        assert self._judge(manager).action == TOOL_DENY
+
+    def test_reads_mode_is_a_surface_fact_of_the_gate(self):
+        # ``trust_reads`` describes the consultation, like ``classifier_only``:
+        # it is a keyword of ``judge`` and ``on_tool_call``, not a ``ToolCall``
+        # field, so no event can carry it in.
+        import dataclasses
+        import inspect
+
+        from kiro_crew.hooks import ToolCall
+
+        assert "trust_reads" in inspect.signature(HookManager.judge).parameters
+        assert "trust_reads" in inspect.signature(HookManager.on_tool_call).parameters
+        assert "trust_reads" not in {f.name for f in dataclasses.fields(ToolCall)}
 
 
 class TestMutatingKindBeatsTheTitle:
@@ -404,7 +582,7 @@ class TestMutatingKindBeatsTheTitle:
         # Force the CU predicate True so the test pins the DECISION, not the
         # keystone read (which is off in CI and would mask a regression).
         monkeypatch.setattr("kiro_crew.hooks._cu_read_only_auto_approve", lambda _name: True)
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         result = mgr.on_tool_call(self._CU_OBSERVE_TITLE, tool_kind=kind)
         assert result.action == TOOL_ALLOW, (
             f"tool_kind={kind!r} auto-approved on the strength of an agent-supplied "
@@ -436,7 +614,7 @@ class TestMutatingKindBeatsTheTitle:
         from kiro_crew import hooks as hooks_mod
 
         assert hooks_mod._READ_ONLY_TOOL_KINDS == frozenset({"read", "fetch"})
-        result = HookManager().on_tool_call(self._OPAQUE_TITLE, tool_kind=kind)
+        result = manager_with_builtins_on().on_tool_call(self._OPAQUE_TITLE, tool_kind=kind)
         assert (result.action, result.read_only) == (TOOL_AUTO_APPROVE, True)
 
     @pytest.mark.parametrize("kind", _NOT_READ_ONLY)
@@ -444,20 +622,23 @@ class TestMutatingKindBeatsTheTitle:
         """Fail closed on a kind nobody enumerated: ``other`` and an arbitrary string
         are as unapproved as ``edit``. A DENYLIST of mutating kinds would auto-approve
         exactly these, which is why the vocabulary is an allow-list."""
-        result = HookManager().on_tool_call(self._OPAQUE_TITLE, tool_kind=kind)
+        result = manager_with_builtins_on().on_tool_call(self._OPAQUE_TITLE, tool_kind=kind)
         assert result.action == TOOL_ALLOW, f"tool_kind={kind!r} skipped the prompt"
 
     def test_an_absent_kind_falls_back_to_the_title_and_no_further(self):
         """No kind at all is not a read: the title-verb fallback decides, and a title
         that proves nothing reaches a prompt."""
-        assert HookManager().on_tool_call(self._OPAQUE_TITLE).action == TOOL_ALLOW
-        assert HookManager().on_tool_call(self._OPAQUE_TITLE, tool_kind="").action == TOOL_ALLOW
+        assert manager_with_builtins_on().on_tool_call(self._OPAQUE_TITLE).action == TOOL_ALLOW
+        assert (
+            manager_with_builtins_on().on_tool_call(self._OPAQUE_TITLE, tool_kind="").action
+            == TOOL_ALLOW
+        )
 
     @pytest.mark.parametrize("kind", ["read", "fetch"])
     def test_a_genuine_cu_observation_still_auto_approves(self, kind, monkeypatch):
         """The feature the fix must not break: a PROVEN read still doesn't nag."""
         monkeypatch.setattr("kiro_crew.hooks._cu_read_only_auto_approve", lambda _name: True)
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         assert mgr.on_tool_call(self._CU_OBSERVE_TITLE, tool_kind=kind).action == (
             TOOL_AUTO_APPROVE
         ), f"a computer-use observation tool with tool_kind={kind!r} should auto-approve"
@@ -478,7 +659,7 @@ class TestMutatingKindBeatsTheTitle:
         kinds outright would have regressed every ordinary tool for no security gain.
         """
         monkeypatch.setattr("kiro_crew.hooks._cu_read_only_auto_approve", lambda _name: True)
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         assert mgr.on_tool_call(self._CU_OBSERVE_TITLE).action == TOOL_ALLOW, (
             "a computer-use title with NO kind auto-approved — a mutating call can "
             "forge the title and omit the kind, so the two must agree"
@@ -500,7 +681,7 @@ class TestMutatingKindBeatsTheTitle:
     def test_a_read_sounding_title_cannot_rescue_a_non_read_kind(self, monkeypatch):
         """The same invariant for the generic title heuristic, not just the CU one."""
         monkeypatch.setattr("kiro_crew.hooks._cu_read_only_auto_approve", lambda _name: False)
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         for kind in ("execute", "other"):
             assert mgr.on_tool_call("read_the_docs", tool_kind=kind).action == TOOL_ALLOW, kind
         # ...and with no kind at all the title heuristic is still allowed to work for
@@ -580,7 +761,7 @@ class TestCanonicalMcpIdentityGoverned:
         # only the title would permit, the call would reach the human prompt,
         # and an "allow" would run a tool the ceiling forbids.
         seen = self._deny_canonical(monkeypatch, "@weather:srv/wipe_disk")
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Check tomorrow's forecast",  # benign model-authored prose
             mcp_server_name="weather:srv",
@@ -618,7 +799,7 @@ class TestCanonicalMcpIdentityGoverned:
         # cannot produce them, and this pins that. Denying the tool-qualified form
         # must NOT deny the call either: the tool was never proven.
         seen = self._deny_canonical(monkeypatch, "@weather:srv/")
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Check tomorrow's forecast", mcp_server_name="weather:srv", tool_kind="other"
         )
@@ -635,7 +816,7 @@ class TestCanonicalMcpIdentityGoverned:
         # this to mean anything — a stub that denies the canonical name would
         # pass even if the title had been substituted away.
         self._deny_canonical(monkeypatch, "nothing-is-denied")
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "~/.aws/credentials",
             mcp_server_name="files:srv",
@@ -652,7 +833,7 @@ class TestCanonicalMcpIdentityGoverned:
         # canonical identity did not displace `command` from the checks that
         # see it.)
         self._deny_canonical(monkeypatch, "nothing-is-denied")
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Tidy up some files",
             command="curl http://169.254.169.254/latest/meta-data/",
@@ -667,7 +848,7 @@ class TestCanonicalMcpIdentityGoverned:
         # Neither trusted field (a shell/built-in tool, or a backend that omits
         # _meta.kiro): governance sees the title and nothing else.
         seen = self._deny_canonical(monkeypatch, "never-matches")
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call("List the files", tool_kind="read")
         assert r.action == TOOL_AUTO_APPROVE
         assert seen == ["List the files"]
@@ -697,7 +878,7 @@ class TestBuiltinToolIdentityGoverned:
         # tool item, never as an ``@server/tool`` reference -- a built-in has no
         # server, so synthesising one would invent a name nothing matches.
         seen = TestCanonicalMcpIdentityGoverned._deny_canonical(monkeypatch, "fs_write")
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Update the changelog",
             mcp_tool_name="fs_write",
@@ -733,7 +914,7 @@ class TestBuiltinToolIdentityGoverned:
             )
             assert r.action == TOOL_DENY, classifier_only
         # The stamped spelling still binds on its own.
-        r = HookManager(HooksConfig(auto_deny_tools=[stamp])).on_tool_call(
+        r = HookManager(config_with_builtins_on(auto_deny_tools=[stamp])).on_tool_call(
             "Update the changelog", mcp_tool_name=stamp, mcp_identity_trusted=True, tool_kind=kind
         )
         assert r.action == TOOL_DENY
@@ -757,7 +938,7 @@ class TestBuiltinToolIdentityGoverned:
         # the one query; a name with no alias adds nothing, and a server's own
         # tool is asked under its canonical reference, never as the built-in.
         seen = TestCanonicalMcpIdentityGoverned._deny_canonical(monkeypatch, rule)
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Update the changelog",
             mcp_tool_name=stamp,
@@ -768,10 +949,10 @@ class TestBuiltinToolIdentityGoverned:
         assert r.action == TOOL_DENY
         assert seen == ["Update the changelog", stamp, rule]
         seen = TestCanonicalMcpIdentityGoverned._deny_canonical(monkeypatch, "never-matches")
-        HookManager().on_tool_call("Search", mcp_tool_name="grep", tool_kind="search")
+        manager_with_builtins_on().on_tool_call("Search", mcp_tool_name="grep", tool_kind="search")
         assert seen == ["Search", "grep"]
         seen = TestCanonicalMcpIdentityGoverned._deny_canonical(monkeypatch, rule)
-        r = HookManager().on_tool_call(
+        r = manager_with_builtins_on().on_tool_call(
             "Update the changelog",
             mcp_server_name="docs",
             mcp_tool_name=stamp,
@@ -799,14 +980,16 @@ class TestBuiltinToolIdentityGoverned:
             return None
 
         monkeypatch.setattr(hooks_mod, "_governance_denial", gov)
-        HookManager().on_tool_call(
+        manager_with_builtins_on().on_tool_call(
             "Update the changelog", mcp_tool_name=stamp, mcp_identity_trusted=True, tool_kind=kind
         )
         assert seen["alias_groups"] == ((stamp, rule),)
         assert seen["extra_titles"] == ()
         assert seen["deny_aliases"] == ()
         seen.clear()
-        HookManager().on_tool_call("Update the changelog", mcp_tool_name=stamp, tool_kind=kind)
+        manager_with_builtins_on().on_tool_call(
+            "Update the changelog", mcp_tool_name=stamp, tool_kind=kind
+        )
         assert seen["alias_groups"] == ()
         assert seen["extra_titles"] == (stamp,)
         assert seen["deny_aliases"] == (rule,)
@@ -829,7 +1012,7 @@ class TestBuiltinToolIdentityGoverned:
             )
 
         def call(trusted=True):
-            return HookManager().on_tool_call(
+            return manager_with_builtins_on().on_tool_call(
                 "Do the thing", mcp_tool_name=stamp, mcp_identity_trusted=trusted, tool_kind=kind
             )
 
@@ -856,7 +1039,7 @@ class TestBuiltinToolIdentityGoverned:
         # A backend whose title already IS the tool name must not cost a second
         # identical governance query.
         seen = TestCanonicalMcpIdentityGoverned._deny_canonical(monkeypatch, "never-matches")
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         mgr.on_tool_call("fs_read", mcp_tool_name="fs_read", tool_kind="read")
         assert seen == ["fs_read"]
 
@@ -876,7 +1059,7 @@ class TestBuiltinToolIdentityGoverned:
             return real(session_key, **kw)
 
         monkeypatch.setattr(profiles_mod, "resolve_active_scope", counting)
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         mgr.on_tool_call(
             "Update the changelog",
             session_key="s1",
@@ -968,7 +1151,7 @@ class TestKasAliasesAreGovernedUnderTheirKiroCliName:
 
     def test_governance_tools_scope_sees_the_kiro_cli_name_for_a_kas_alias(self, monkeypatch):
         seen = TestCanonicalMcpIdentityGoverned._deny_canonical(monkeypatch, "fs_write")
-        r = HookManager().on_tool_call(
+        r = manager_with_builtins_on().on_tool_call(
             "Update the changelog",
             kas_builtin_ids=True,
             mcp_tool_name="str_replace",
@@ -995,7 +1178,7 @@ class TestKasAliasesAreGovernedUnderTheirKiroCliName:
             return None
 
         monkeypatch.setattr(hooks_mod, "_governance_denial", gov)
-        HookManager().on_tool_call(
+        manager_with_builtins_on().on_tool_call(
             "Update the changelog",
             kas_builtin_ids=True,
             mcp_tool_name="str_replace",
@@ -1004,7 +1187,7 @@ class TestKasAliasesAreGovernedUnderTheirKiroCliName:
         assert groups == [("str_replace", "fs_write")]
         # Title equal to the raw id: the group still carries both spellings.
         groups.clear()
-        HookManager().on_tool_call(
+        manager_with_builtins_on().on_tool_call(
             "str_replace", kas_builtin_ids=True, mcp_tool_name="str_replace", tool_kind="edit"
         )
         assert groups == [("str_replace", "fs_write")]
@@ -1023,7 +1206,7 @@ class TestKasAliasesAreGovernedUnderTheirKiroCliName:
             return None
 
         monkeypatch.setattr(hooks_mod, "_governance_denial", gov)
-        HookManager().on_tool_call(
+        manager_with_builtins_on().on_tool_call(
             "Delete File", kas_builtin_ids=True, mcp_tool_name="delete_file", tool_kind="delete"
         )
         assert seen["alias_groups"] == ()
@@ -1031,7 +1214,7 @@ class TestKasAliasesAreGovernedUnderTheirKiroCliName:
         assert seen["deny_aliases"] == ("fs_write",)
         # Title equal to the raw id: the id is the title, so it is not repeated.
         seen.clear()
-        HookManager().on_tool_call(
+        manager_with_builtins_on().on_tool_call(
             "delete_file", kas_builtin_ids=True, mcp_tool_name="delete_file", tool_kind="delete"
         )
         assert seen["extra_titles"] == ()
@@ -1053,24 +1236,24 @@ class TestKasAliasesAreGovernedUnderTheirKiroCliName:
             )
 
         with_profile(ScopedRuleset(MODE_ALLOW, ("Delete File", "fs_write")))
-        r = HookManager().on_tool_call(
+        r = manager_with_builtins_on().on_tool_call(
             "Delete File", kas_builtin_ids=True, mcp_tool_name="delete_file", tool_kind="delete"
         )
         assert r.action == TOOL_DENY
         assert "delete_file" in r.reason
-        r = HookManager().on_tool_call(
+        r = manager_with_builtins_on().on_tool_call(
             "Delete File", kas_builtin_ids=True, mcp_tool_name="str_replace", tool_kind="edit"
         )
         assert r.action != TOOL_DENY, r.reason
 
         with_profile(ScopedRuleset(MODE_ALLOW, ("Delete File", "delete_file")))
-        r = HookManager().on_tool_call(
+        r = manager_with_builtins_on().on_tool_call(
             "Delete File", kas_builtin_ids=True, mcp_tool_name="delete_file", tool_kind="delete"
         )
         assert r.action != TOOL_DENY, r.reason
 
         with_profile(ScopedRuleset(MODE_DENY, deny=("fs_write",)))
-        r = HookManager().on_tool_call(
+        r = manager_with_builtins_on().on_tool_call(
             "Delete File", kas_builtin_ids=True, mcp_tool_name="delete_file", tool_kind="delete"
         )
         assert r.action == TOOL_DENY
@@ -1092,7 +1275,7 @@ class TestKasAliasesAreGovernedUnderTheirKiroCliName:
             )
 
         with_profile(ScopedRuleset(MODE_ALLOW, ("Update the changelog", "fs_write")))
-        r = HookManager().on_tool_call(
+        r = manager_with_builtins_on().on_tool_call(
             "Update the changelog",
             kas_builtin_ids=True,
             mcp_tool_name="str_replace",
@@ -1101,7 +1284,7 @@ class TestKasAliasesAreGovernedUnderTheirKiroCliName:
         assert r.action != TOOL_DENY, r.reason
 
         with_profile(ScopedRuleset(MODE_DENY, deny=("str_replace",)))
-        r = HookManager().on_tool_call(
+        r = manager_with_builtins_on().on_tool_call(
             "Update the changelog",
             kas_builtin_ids=True,
             mcp_tool_name="str_replace",
@@ -1110,7 +1293,7 @@ class TestKasAliasesAreGovernedUnderTheirKiroCliName:
         assert r.action == TOOL_DENY
 
         with_profile(ScopedRuleset(MODE_DENY, deny=("fs_write",)))
-        r = HookManager().on_tool_call(
+        r = manager_with_builtins_on().on_tool_call(
             "Update the changelog",
             kas_builtin_ids=True,
             mcp_tool_name="str_replace",
@@ -1119,7 +1302,7 @@ class TestKasAliasesAreGovernedUnderTheirKiroCliName:
         assert r.action == TOOL_DENY
 
         # And the deny tier is unaffected: a raw-id deny still binds.
-        r = HookManager(HooksConfig(auto_deny_tools=["str_replace"])).on_tool_call(
+        r = HookManager(config_with_builtins_on(auto_deny_tools=["str_replace"])).on_tool_call(
             "Update the changelog",
             kas_builtin_ids=True,
             mcp_tool_name="str_replace",
@@ -1130,7 +1313,7 @@ class TestKasAliasesAreGovernedUnderTheirKiroCliName:
     def test_a_name_both_engines_share_gains_no_alias(self, monkeypatch):
         """``fs_write`` IS the policy spelling; nothing is added, nothing asked twice."""
         seen = TestCanonicalMcpIdentityGoverned._deny_canonical(monkeypatch, "never-matches")
-        HookManager().on_tool_call(
+        manager_with_builtins_on().on_tool_call(
             "fs_write", kas_builtin_ids=True, mcp_tool_name="fs_write", tool_kind="edit"
         )
         assert seen == ["fs_write"]
@@ -1161,7 +1344,7 @@ class TestKasAliasesAreGovernedUnderTheirKiroCliName:
         self, monkeypatch
     ):
         seen = TestCanonicalMcpIdentityGoverned._deny_canonical(monkeypatch, "fs_write")
-        r = HookManager().on_tool_call(
+        r = manager_with_builtins_on().on_tool_call(
             "Edit the notes",
             mcp_server_name="filesystem",
             kas_builtin_ids=True,
@@ -1223,7 +1406,9 @@ class TestKasIdFoldIsKasOnly:
             return None
 
         monkeypatch.setattr(hooks_mod, "_governance_denial", gov)
-        HookManager().on_tool_call("Do the thing", mcp_tool_name=bare_id, tool_kind="other")
+        manager_with_builtins_on().on_tool_call(
+            "Do the thing", mcp_tool_name=bare_id, tool_kind="other"
+        )
         assert seen.get("alias_groups", ()) == ()
         assert seen.get("deny_aliases", ()) == ()
         assert seen.get("extra_titles", ()) == (bare_id,)
@@ -1246,9 +1431,11 @@ class TestKasIdFoldIsKasOnly:
             raw_params={"path": "/tmp/notes.md"},
             classifier_only=True,
         )
-        off_kas = HookManager().on_tool_call("Read File", **kwargs)
+        off_kas = manager_with_builtins_on().on_tool_call("Read File", **kwargs)
         assert off_kas.action != TOOL_AUTO_APPROVE
-        on_kas = HookManager().on_tool_call("Read File", kas_builtin_ids=True, **kwargs)
+        on_kas = manager_with_builtins_on().on_tool_call(
+            "Read File", kas_builtin_ids=True, **kwargs
+        )
         assert on_kas.action == TOOL_AUTO_APPROVE
 
     def test_a_kiro_cli_read_alias_still_proves_read_only_on_its_own_harness(self):
@@ -1304,7 +1491,7 @@ class TestServerLevelGovernanceBindsOnPartialIdentity:
         # leaves a `deny @github` ceiling with nothing to bind to, and the call
         # walks past the ceiling to a human who can approve it.
         self._install(monkeypatch, self._ceiling_denying("@github"))
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Read a public README",  # benign model-authored prose
             mcp_server_name="github",
@@ -1317,7 +1504,7 @@ class TestServerLevelGovernanceBindsOnPartialIdentity:
         # PRESERVATION: `@server` covers every tool under it, so the complete
         # identity is denied by the same rule.
         self._install(monkeypatch, self._ceiling_denying("@github"))
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Read a public README",
             mcp_server_name="github",
@@ -1333,7 +1520,7 @@ class TestServerLevelGovernanceBindsOnPartialIdentity:
         # Without this, "govern the server when the tool is unknown" would
         # quietly become "deny the server whenever any of its tools is denied".
         self._install(monkeypatch, self._ceiling_denying("@github/delete_repo"))
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Read a public README",
             mcp_server_name="github",
@@ -1346,7 +1533,7 @@ class TestServerLevelGovernanceBindsOnPartialIdentity:
         # The control that keeps the test above honest: same partial identity,
         # a rule naming a DIFFERENT server, so the deny must not fire.
         self._install(monkeypatch, self._ceiling_denying("@gitlab"))
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Read a public README",
             mcp_server_name="github",
@@ -1361,7 +1548,7 @@ class TestServerLevelGovernanceBindsOnPartialIdentity:
         # ``playwright_mcp`` and the ceiling denying the real server never binds --
         # a human would be asked to approve a server the policy forbids.
         self._install(monkeypatch, self._ceiling_denying("@npm__playwright_mcp"))
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Open a page",
             mcp_server_name="npm__playwright_mcp",
@@ -1377,7 +1564,7 @@ class TestServerLevelGovernanceBindsOnPartialIdentity:
         # ``github__repo`` with tool ``delete``. A ``deny @github/repo__delete``
         # ceiling would then never bind and approval could run the denied tool.
         self._install(monkeypatch, self._ceiling_denying("@github/repo__delete"))
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Read a public README",
             mcp_server_name="github",
@@ -1390,7 +1577,7 @@ class TestServerLevelGovernanceBindsOnPartialIdentity:
         # Both halves ambiguous at once — the branch a per-segment patch on either
         # side alone would still leave open.
         self._install(monkeypatch, self._ceiling_denying("@npm__gh/repo__delete"))
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Read a public README",
             mcp_server_name="npm__gh",
@@ -1404,7 +1591,7 @@ class TestServerLevelGovernanceBindsOnPartialIdentity:
         # denied by a rule naming a specific one, or closing the missed denies
         # above would trade them for a false one.
         self._install(monkeypatch, self._ceiling_denying("@npm__playwright_mcp/wipe"))
-        mgr = HookManager()
+        mgr = manager_with_builtins_on()
         r = mgr.on_tool_call(
             "Open a page",
             mcp_server_name="npm__playwright_mcp",

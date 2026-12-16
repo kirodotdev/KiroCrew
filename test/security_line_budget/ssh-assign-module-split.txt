@@ -1,0 +1,8 @@
++27
+Line-cap split of `argv_floor_ssh.py`: the same-line variable-assignment reader (the
+shell variable name and value definitions, the flat-sequence check, and the resolver)
+moved into the new leaf module `argv_floor_ssh_assign.py`. The moved lines are
+net-neutral; this delta is the overhead the split adds: the new module's docstring and
+imports, the re-export block `argv_floor_ssh.py` serves the moved names through, and
+the facade registration in `argv_floor.py` (the `_OWNERS` entry and its
+`TYPE_CHECKING` manifest block). It is a pure move plus registration and changes no rule.

@@ -1,5 +1,6 @@
 import type React from 'react'
 import { createContext } from 'react'
+import type { GatewayPlatform } from '../../hooks/useGatewayPlatform'
 
 /**
  * The React contexts the markdown pipeline's modules share.
@@ -7,7 +8,8 @@ import { createContext } from 'react'
  * The six exported through `MarkdownRenderer.tsx` are public API: callers wrap
  * the renderer in their providers and the element overrides consume them. Each
  * is created exactly once, here, so a provider and the component reading it can
- * never hold two different objects. The other four carry the renderer root's
+ * never hold two different objects. `ChatProjectDirCtx` is provided by the chat
+ * transcript hosts, which import it from here. The other four carry the renderer root's
  * (and `MdAnchor`'s) state down to overrides that react-markdown instantiates
  * deep inside its own tree, where no prop can reach. The one context kept out of
  * this module, `MediaApprovedCtx`, is private to `remoteMedia.tsx`: its provider
@@ -16,6 +18,19 @@ import { createContext } from 'react'
 
 /** Context providing the viewed file's directory path for resolving bare relative image paths. */
 export const BasePathCtx = createContext<string | null>(null)
+
+/**
+ * The project folder of the chat whose transcript is being rendered.
+ *
+ * A relative path the agent writes (`run/checkin.sh`) is relative to the chat's
+ * own project, but the backend's `resolve=1` joins it to the gateway-wide
+ * project directory, which in the desktop app is the app bundle. A chat
+ * transcript provides its slot's project here, so path chips and links join
+ * the relative text to it before they probe or open. `null` (the default, and
+ * a chat with no project or one that runs on another machine) keeps the
+ * backend's resolution.
+ */
+export const ChatProjectDirCtx = createContext<string | null>(null)
 
 /**
  * When true, markdown images render as small previews (a compact thumbnail the
@@ -29,10 +44,22 @@ export const CompactImagesCtx = createContext<boolean>(false)
 /**
  * When true, every fenced code block in the subtree renders copy-only (the
  * plain CodeBlock), as the `readOnlyCode` prop does for one renderer. For a
- * transcript whose code is another machine's (a crew window): Edit and Run in
- * terminal would act on THIS machine. Default false.
+ * transcript whose code is another machine's (a crew window): Run in terminal
+ * would act on THIS machine. And for a user's own message
+ * (`renderUserContent`): the message's own edit is Edit & resend.
+ * Default false.
  */
 export const ReadOnlyCodeCtx = createContext<boolean>(false)
+
+/**
+ * When true, the subtree is a copy of another row's text (the sent quote
+ * card), so nothing in it may load or mount: widget blocks render nothing and
+ * images render as their alt text. The original row's per-row checks
+ * (`meta.link_blocks`) do not travel with the copy. The renderer's own block
+ * parser still decides what a widget is, so a tag inside code stays text.
+ * Default false.
+ */
+export const QuotedContentCtx = createContext<boolean>(false)
 
 /**
  * A per-message token appended to local image URLs.
@@ -59,6 +86,13 @@ export const ImageVersionCtx = createContext<string | null>(null)
  *  alone cannot distinguish producer-encoded content from a legacy raw path
  *  that happens to contain `%XX` (which must be preserved verbatim). */
 export const MdSourceCtx = createContext<string | null>(null)
+
+/** The document line the block handed to ReactMarkdown starts on. The renderer
+ *  splits a document into blocks at code fences and parses each on its own, so
+ *  a node's `position.start.line` counts from its block. Text comments add this
+ *  offset through `data-block-start`; ImgWithFallback adds it from here, so an
+ *  image below a fence gets its document line. */
+export const MdBlockStartCtx = createContext(1)
 
 /**
  * Per-consumer override for rendered markdown LINKS.
@@ -122,13 +156,19 @@ export type InsideLink = false | 'external' | 'local'
 export const InsideLinkCtx = createContext<InsideLink>(false)
 
 /**
- * Whether inline-code chips may issue stat probes.
+ * Whether inline-code chips and path links may issue stat probes on render.
  *
- * False while a message streams. Mid-stream a path arrives one chunk at a time,
- * and the prefixes are themselves valid candidates — `/Users` is a real
- * directory on the way to `/Users/me/project/file.ts` — so probing every chunk
- * would burn requests and briefly render the wrong affordance before settling.
- * Chips stay inert until the text stops moving.
+ * Set per markdown block (`MarkdownBlock`), false only for the text a
+ * streaming message is still typing: its open markdown block, every paragraph
+ * piece of it, while that block ends the message. There a path arrives one
+ * chunk at a time, and the prefixes are themselves valid candidates (`/Users`
+ * is a real directory on the way to `/Users/me/project/file.ts`), so probing
+ * every chunk would burn requests and briefly render the wrong affordance
+ * before settling. A block the assembler has closed (a fence or widget
+ * follows it, open or not) no longer moves, so it probes while the turn still
+ * runs. Where it is false, a path-shaped inline-code span is probed on demand
+ * instead (`InlineCode`): when the pointer comes to it. It becomes the path
+ * chip if it names a file or directory, and until then its click copies.
  */
 export const PathProbeCtx = createContext<boolean>(true)
 
@@ -187,8 +227,9 @@ export const SessionActionCtx = createContext<SessionActions>({})
 export type ClosedSessionActions = {
   lookup?: (key: string) => Promise<{ key: string; title: string } | null>
   /** Resumes the session after checking again that it still exists, and says
-   *  so itself when it cannot. `gone` tells the chip to drop. */
-  open?: (session: { key: string; title: string }) => Promise<'opened' | 'gone' | 'failed'>
+   *  so itself when it cannot. `gone` tells the chip to drop; `superseded`
+   *  (a later pick owns the pane) ends the click quietly. */
+  open?: (session: { key: string; title: string }) => Promise<'opened' | 'gone' | 'failed' | 'superseded'>
 }
 export const ClosedSessionCtx = createContext<ClosedSessionActions>({})
 
@@ -228,3 +269,20 @@ export const SidebarFolderCtx = createContext<SidebarFolderActions>({})
  * session reference, and only then, so other paragraphs keep their exact DOM.
  */
 export const ParagraphNoticeSlotCtx = createContext<HTMLElement | null>(null)
+
+/**
+ * The jump a sent message's `>` quote offers back to the reply it quotes.
+ * Called with the quote's markdown source; returns the jump, or null when no
+ * reply holds those words. Provided only by a sent message (`UserMessage`)
+ * whose host offers the jump, so a quote everywhere else gets no jump control.
+ */
+export type QuoteJumpFor = (quoted: string) => (() => void) | null
+export const QuoteJumpCtx = createContext<QuoteJumpFor | null>(null)
+
+/**
+ * The gateway host's platform (`useGatewayPlatform`), which words the path
+ * chip's reveal hint. Read once per markdown block (`MarkdownBlock`) and handed
+ * down, so a message full of code spans holds one query observer, not one per
+ * span. `'other'` (the generic wording) outside a block.
+ */
+export const GatewayPlatformCtx = createContext<GatewayPlatform>('other')

@@ -10,6 +10,10 @@ declare global {
     platform?: string
     isElectron?: boolean
     linuxFrameless?: boolean
+    /** This shell answers frameless-Linux application-menu IPC. Optional:
+     *  absent on a shell older than the feature, whose `menuItems` guard is
+     *  still Windows-only and returns `[]` for a Linux window. */
+    linuxAppMenu?: boolean
     getPathForFile?: (file: File) => string
     windowControl?: (action: string) => void
   }
@@ -19,6 +23,16 @@ declare global {
     usedHeapKB: number | null
     limitHeapKB: number | null
     externalKB: number | null
+  }
+
+  /** What the remote Crews loaded in this window cost (`remote-crew:usage`). */
+  interface RemoteCrewUsage {
+    /** Remote Crews loaded now, SSH and relay. */
+    panes: number
+    /** Of those, panes in the main window's own process: counted, not measured. */
+    sharedPanes: number
+    memoryMb: number
+    cpuPercent: number
   }
 
   interface ElectronMenuSeparator {
@@ -32,6 +46,17 @@ declare global {
     label: string
     accelerator: string
     enabled: boolean
+    /**
+     * True when THIS ROW was disabled by the app-menu:* per-action gate
+     * (LOCAL_ONLY_* set membership and a remote sender). False when a row is
+     * disabled for any other reason — Electron's own dispatch marks role
+     * items disabled based on runtime state (an `undo` role with no history,
+     * a `paste` role for a WebContents that lost text-selection focus,
+     * etc.). The renderer scopes its "unavailable from this window —
+     * shortcut still works here" affordance to `gated: true` rows only,
+     * because that message is only accurate for gate-caused disables.
+     */
+    gated: boolean
     checked: boolean
   }
 
@@ -39,6 +64,8 @@ declare global {
 
   interface ElectronGlobalHotkeyInfo {
     accelerator: string
+    /** Optional: absent on an older shell. */
+    requested?: string
     default: string
   }
 
@@ -47,6 +74,9 @@ declare global {
     onBootReady: (cb: () => void) => () => void
     bootComplete: () => void
     setThemeAccent: (hex: string) => void
+    /** Hand the shell the active theme pack's boot-splash art, or null when it
+     *  ships none. Optional: absent on a shell older than the feature. */
+    setThemeSplash?: (image: { type: string; bytes: Uint8Array } | null) => void
     setThemeMode: (pref: string) => void
     setTitleBarOverlayTheme: (mode: string) => void
     setFocusModeChrome: (visible: boolean) => void
@@ -58,18 +88,52 @@ declare global {
     watchCursorAway?: (cb: (away: boolean) => void) => (() => void) | undefined
     setDevMode: (enabled: boolean) => void
     getAppMenuItems: (id: string) => Promise<ElectronAppMenuItem[]>
-    executeAppMenuItem: (id: string, index: number) => void
+    /**
+     * Answers whether the per-action gate dispatched the click. Returns `void`
+     * on a shell older than that gate, whose bridge is still a fire-and-forget
+     * `send` — it has already forwarded the command and cannot answer. A
+     * caller must therefore treat a non-thenable answer as dispatched and
+     * require strict `true` only of one that acknowledges.
+     */
+    executeAppMenuItem: (id: string, index: number) => Promise<boolean> | void
     onNavigate: (cb: (path: string) => void) => () => void
     /** View > Toggle Focus Mode. Optional: absent on a shell older than the menu item. */
     onToggleFocusMode?: (cb: () => void) => () => void
-    onFullScreenChanged: (cb: (isFullScreen: boolean) => void) => () => void
+    /** The OS session locked (macOS and Windows only). Optional: absent in a
+     *  browser and on an older shell. */
+    onSessionLocked?: (cb: () => void) => () => void
+    /** The OS refused to open an http(s) link the page asked for. */
+    onExternalOpenFailed?: (cb: (url: string) => void) => () => void
+    /** A macOS swipe the shell relays as one route-history step (-1 Back,
+     *  1 Forward). Optional: absent in a browser and on an older shell. */
+    onHistoryStep?: (cb: (delta: unknown) => void) => () => void
+    /** The trackpad's real finger-down (`begin`) and finger-up (`end`), from
+     *  Chromium's gesture-scroll events (macOS only). Optional: absent in a
+     *  browser and on an older shell. See lib/scrollTouch. */
+    onScrollTouch?: (cb: (phase: unknown) => void) => () => void
+    /** macOS Natural scrolling: `true` on, `false` off, `null` not known yet
+     *  (macOS only). Optional: absent in a browser and on an older shell. See
+     *  lib/scrollTouch `shellNaturalScrolling`. */
+    getNaturalScrolling?: () => unknown
+    /** `menuBarOverlap` is false when macOS placed the fullscreen window below
+     *  the menu bar (a notched display), so no band needs keeping clear. */
+    onFullScreenChanged: (cb: (isFullScreen: boolean, menuBarOverlap: boolean, pageRaised: boolean) => void) => () => void
     setBadgeCount: (count: number) => void
     reportMicDenied: () => void
     reportMemorySample: (sample: ElectronMemorySample) => void
     heapStatisticsKB: () => { usedHeapKB: number | null } | null
     getGlobalHotkey: () => Promise<ElectronGlobalHotkeyInfo>
+    /** Store and bind a recorded summon hotkey ("" turns it off); resolves what is bound afterwards.
+     *  Absent on a remote gateway window and an older shell, where the config file is the way to change it. */
+    setGlobalHotkey?: (accelerator: string) => Promise<ElectronGlobalHotkeyInfo>
     /** Evict the HTTP cache of one loopback pane origin; resolves to whether a purge ran. */
     clearPaneHttpCache?: (origin: string) => Promise<boolean>
+    /** A remote-crew pane failed to load a document (its URL). Absent on a remote gateway window and an older shell. */
+    onPaneLoadFailed?: (cb: (url: string) => void) => () => void
+    /** Memory and CPU of the remote Crews loaded in this window. Absent on a remote gateway window and an older shell. */
+    remoteCrewUsage?: (origins: string[]) => Promise<RemoteCrewUsage>
+    /** Copy the image drawn at a main-frame point (CSS pixels). Optional: absent on an older shell. */
+    copyImageAt?: (x: number, y: number) => Promise<boolean>
   }
 
   interface LocalGatewayAPI {
@@ -77,8 +141,153 @@ declare global {
     set: (enabled: boolean) => Promise<boolean>
   }
 
+  type CloseAction = 'background' | 'quit'
+
+  interface CloseActionAPI {
+    get: () => Promise<CloseAction>
+    set: (action: CloseAction) => Promise<CloseAction>
+  }
+
+  /** Whether the tray icon shows, and whether it may be hidden right now
+   *  (on Windows and Linux, only while the close button quits). */
+  interface TrayIconState {
+    show: boolean
+    canHide: boolean
+  }
+
+  interface TrayIconAPI {
+    get: () => Promise<TrayIconState>
+    set: (show: boolean) => Promise<TrayIconState>
+  }
+
+  /** Whether minimizing hides the window to the tray. Offered on Windows, and
+   *  on Linux when the desktop has a tray; it can be turned on only while the
+   *  tray icon shows. */
+  interface MinimizeToTrayState {
+    on: boolean
+    offered: boolean
+    canEnable: boolean
+  }
+
+  interface MinimizeToTrayAPI {
+    get: () => Promise<MinimizeToTrayState>
+    set: (on: boolean) => Promise<MinimizeToTrayState>
+  }
+
+  /** Whether the desktop pets' overlays are hidden from screen capture. On by
+   *  default; the answer is the value the main process holds. */
+  interface PetContentProtectionAPI {
+    get: () => Promise<boolean>
+    set: (on: boolean) => Promise<boolean>
+  }
+
+  /** First-run setup's "connect to a crew on another machine" exit. `start`
+   *  opens the desktop app's remote-crew form; on "switching" the window is
+   *  about to leave this page for the crew's dashboard. */
+  interface RemoteCrewSetupAPI {
+    available: () => Promise<boolean>
+    start: () => Promise<'switching' | 'cancelled' | 'unavailable'>
+  }
+
+  /** Settings → About's Restart gateway for the gateway this desktop app runs.
+   *  `available` is true only where `restart` can work; "restarting" means the
+   *  app is replacing this page with its splash and will reconnect. Absent in
+   *  plain browsers and in windows on another machine's gateway. */
+  interface GatewayRestartAPI {
+    available: () => Promise<boolean>
+    restart: () => Promise<'restarting' | 'unavailable'>
+  }
+
+  /** Signs the page back in before the session banner shows
+   *  (electron/sign-in-again.js): the app mints a token for the gateway it runs
+   *  and exchanges it in this window's own session. Resolves two facts about
+   *  that exchange, never the token. Absent in plain browsers and in windows on
+   *  another machine's gateway. */
+  interface DesktopSignInAPI {
+    signInAgain: () => Promise<{ tokenAccepted: boolean; ownerOk: boolean }>
+  }
+
+  /** Has macOS ask for Computer Use's Accessibility grant, from a setup click,
+   *  for the gateway the desktop app runs (`electron/computer-use-grant.js`).
+   *  Resolves one word; see `GrantAnswer` in pages/settings/computerUseSetup.ts.
+   *  macOS desktop app only. */
+  interface ComputerUseGrantAPI {
+    ask: (grant: 'accessibility') => Promise<string>
+  }
+
+  /** The desktop agent's shortcut and setup, as the app holds them
+   *  (electron-store `desktopAgent.*`). `offered` is false when this app did
+   *  not spawn the gateway the window loads. */
+  interface DesktopAgentConfig {
+    enabled: boolean
+    hotkey: string
+    suggested: string
+    offered: boolean
+  }
+
+  /** Why the app refused a shortcut: `reserved` when another owner holds it,
+   *  `unavailable` when macOS would not register it, `invalid` when it does not
+   *  parse. Empty on success. */
+  type DesktopAgentConfigError = '' | 'reserved' | 'unavailable' | 'invalid'
+
+  type DesktopAgentMicStatus = 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown'
+
+  /** The desktop agent's bridge (`electron/` desktop agent owner): its
+   *  shortcut, the panel window, the microphone and the tray Stop. macOS
+   *  desktop app that spawned its own gateway only; every listener returns its
+   *  unsubscribe. */
+  interface DesktopAgentAPI {
+    getConfig: () => Promise<DesktopAgentConfig>
+    setConfig: (cfg: { enabled?: boolean; hotkey?: string }) => Promise<{ ok: boolean; error: DesktopAgentConfigError }>
+    /** The shortcut was pressed; the panel decides what it means. */
+    onShortcut: (cb: () => void) => () => void
+    /** What the panel is doing, for the tray Stop item and the shortcut.
+     *  Resolves true once the app has applied it, false when it refused it
+     *  (the panel's document went away while it waited, or the app's gate
+     *  refused the sender): the panel asks for a run only after a live report
+     *  the app took, so the app can stop that run if the panel goes away. */
+    reportState: (state: { live: boolean; listening: boolean }) => Promise<boolean>
+    hidePanel: () => void
+    /** Never prompts. */
+    getMicStatus: () => Promise<DesktopAgentMicStatus>
+    /** Asks macOS for the microphone, from a setup click only. */
+    askMic: () => Promise<{ granted: boolean; error: '' | 'no_recent_input' | 'unavailable' }>
+    /** The shell sent a stop (the tray's Stop, the shortcut during a run):
+     *  the panel ends its listening and sends and sends no stop of its own. */
+    onShellStop: (cb: () => void) => () => void
+    /** The panel started listening: a dashboard window's dictation stops. */
+    onStopOtherVoice: (cb: () => void) => () => void
+    /** The panel takes the microphone; the app tells every other window. */
+    claimMic: () => void
+    /** The size of what the panel shows; the app clamps it and resizes the
+     *  panel window, top edge and horizontal center fixed. Resolves true once
+     *  the window has taken it, false when it was refused. Absent in an app
+     *  that predates it. */
+    setPanelSize?: (size: { width: number; height: number }) => Promise<boolean>
+  }
+
+  /** Remote Crew pane ports the desktop app's managed SSH forward carries in
+   *  client-only mode. `forwardPorts` names the ports this window's panes load
+   *  and resolves once each has been tried: `up` or `down` per port, or null
+   *  where the app keeps no forward. See lib/paneForward.ts. */
+  interface RemoteCrewPaneAPI {
+    forwardPorts: (ports: number[]) => Promise<Record<string, 'up' | 'down'> | null>
+  }
+
+  /** The count of new crashes, the newest one's time and, when the file log is
+   *  off, its cause code; never a path, file name, module name, exception code
+   *  or logs directory. */
+  interface CrashReportsSummary {
+    newCount: number
+    /** ISO 8601 UTC time of the newest new crash, or null when none parses.
+     *  Optional: absent on an older shell. */
+    lastCrashAt?: string | null
+    /** Why Chromium's file log is off this launch, as a cause code; absent when it is on. */
+    nativeLogOff?: 'disk_full' | 'no_access' | 'in_use' | 'unreadable' | 'other'
+  }
+
   interface CrashReportsAPI {
-    get: () => Promise<{ newCount: number }>
+    get: () => Promise<CrashReportsSummary>
     reveal: () => Promise<{ ok: boolean; error?: string }>
   }
 
@@ -103,14 +312,22 @@ declare global {
   }
 
   /**
-   * The OS-native folder chooser (desktop shell only). Neither call takes an
-   * argument: the dialog's options are fixed in the main process.
+   * The OS-native folder chooser (desktop shell only). The dialog's options are
+   * fixed in the main process; the page can only suggest where it starts.
    */
   interface FolderPickAPI {
     /** Whether this window's gateway runs on this machine, so a pick can work. */
     available: () => Promise<boolean>
-    /** The chosen absolute folder, or null when the user cancels; rejects when no dialog could be shown. */
-    pick: () => Promise<string | null>
+    /**
+     * The chosen absolute folder, or null when the user cancels; rejects when no dialog could be shown.
+     * `startFolder` is where the dialog opens; the shell uses the home folder unless it is an existing local directory.
+     */
+    pick: (startFolder?: string) => Promise<string | null>
+  }
+
+  interface WakaTimeConnectAPI {
+    /** Opens this dashboard's WakaTime panel in the system browser; false when the OS hand-off failed. */
+    openInBrowser: () => Promise<boolean>
   }
 
   interface ZoomAPI {
@@ -188,10 +405,6 @@ declare global {
     setInactive: (panelId: string, inactive: boolean) => Promise<NativeBrowserState | null>
     close: (panelId: string) => Promise<NativeBrowserState | null>
     getState: (panelId: string) => Promise<NativeBrowserState | null>
-    setAgentAct: (panelId: string, enabled: boolean) => Promise<{ ok: boolean } | null>
-    setControlOwner: (panelId: string, owner: string) => Promise<unknown>
-    getControl: (panelId: string) => Promise<unknown>
-    control: (panelId: string, operation: string, args: unknown) => Promise<unknown>
     /** Element annotation on the native page. Optional: absent on a desktop
      *  shell older than the feature, which is what hides the button. */
     annotate?: (
@@ -205,8 +418,6 @@ declare global {
       | { ok: true; url?: string; title?: string }
       | null
     >
-    trackSession: (panelId: string, tracked: boolean) => Promise<unknown>
-    onAgentOpened: (cb: (event: NativeBrowserEvent) => void) => () => void
     onDidNavigate: (cb: (event: NativeBrowserEvent) => void) => () => void
     onTitleUpdated: (cb: (event: NativeBrowserEvent) => void) => () => void
   }
@@ -216,6 +427,12 @@ declare global {
     version?: string
     notes?: string
     pubDate?: string
+    // On the feed lane's `found`: whether the automatic download follows, as the
+    // main process decided it. Absent from an older shell and from the managed lane.
+    autoDownload?: boolean
+    // On `downloaded`: the user armed this update, so it installs when they quit
+    // (never while the app runs). Absent from an older shell.
+    armed?: boolean
     channel?: string
     message?: string
     phase?: 'check' | 'download' | 'install'
@@ -230,6 +447,15 @@ declare global {
     laneVersion?: string
     runningAheadOfLane?: boolean | null
     replayed?: boolean
+    /** The main process's confirmed governance verdict — true only when the
+     *  local bundled gateway's policy provider was accepted via the three-gate
+     *  assertLocalDashboard check. False for remote (SSH-tunneled) gateways. */
+    policyGoverned?: boolean
+    /** `'edition'`: the install's EXTERNALLY-MANAGED marker says the edition's
+     *  own update widget is the update surface, so the core opens neither its
+     *  "update available" popup nor its "update ready" dialog for this lane.
+     *  Absent on every other install. */
+    updatePrompts?: 'edition'
   }
 
   interface UpdateInfo {
@@ -237,6 +463,10 @@ declare global {
     channel?: string
     stampedChannel?: string | null
     channelSwitchable?: boolean
+    // The organization's policy sets the channel (an LTS build).
+    channelLockedByPolicy?: boolean
+    // The channel the policy requires, "" when none.
+    requiredChannel?: string
     channelPreference?: string
     autoDownload?: boolean
     platform?: string
@@ -245,8 +475,16 @@ declare global {
     disabled?: string
     managedBy?: string
     updateCommand?: string
+    /** Same as `UpdateState.updatePrompts`. */
+    updatePrompts?: 'edition'
     laneVersion?: string
     runningAheadOfLane?: boolean | null
+    /** The main process's confirmed policy governance verdict — true only when
+     *  the local bundled gateway's policy provider was accepted via the
+     *  three-gate assertLocalDashboard check. */
+    policyGoverned?: boolean
+    /** The version an overnight restart did not bring in; "" when none. */
+    overnightFailed?: string
   }
 
   interface UpdateResult {
@@ -259,19 +497,44 @@ declare global {
     onState: (cb: (state: UpdateState) => void) => () => void
     check: () => Promise<UpdateResult>
     download?: () => Promise<UpdateResult>
+    /** True when `install` only arms the update. Absent on an older shell, whose
+     *  `install` applies the update at once and stops the gateway. */
+    armsOnQuit?: boolean
+    /** Arms the update: it installs when the user quits, never while the app runs. */
     install: () => Promise<UpdateResult>
+    /** A plain quit and relaunch with no update command of its own; an armed
+     *  update is applied by the quit it triggers. Absent on an older shell. */
+    relaunch?: () => Promise<UpdateResult>
+    /** Whether `relaunch` would be accepted from this window: false where the
+     *  shell's local-dashboard gate refuses it. Absent on an older shell. */
+    canRelaunch?: () => Promise<boolean>
     getInfo?: () => Promise<(UpdateInfo & { lastState?: UpdateState | null }) | undefined>
     setChannel?: (channel: string) => Promise<UpdateResult>
     setAutoDownload?: (enabled: boolean) => Promise<UpdateResult>
+    /** Notify the main process that a security policy provider now governs (or
+     *  no longer governs) this install's updates. Fire-and-forget; no return.
+     *  Absent on shells that predate the feature. */
+    notifyPolicyGoverned?: (governed: boolean) => void
   }
 
   interface Window {
     kirocrew?: KiroCrewBridge
     electronAPI?: ElectronAPI
     localGatewayAPI?: LocalGatewayAPI
+    closeActionAPI?: CloseActionAPI
+    trayIconAPI?: TrayIconAPI
+    minimizeToTrayAPI?: MinimizeToTrayAPI
+    petContentProtectionAPI?: PetContentProtectionAPI
+    remoteCrewSetupAPI?: RemoteCrewSetupAPI
+    gatewayRestartAPI?: GatewayRestartAPI
+    desktopSignInAPI?: DesktopSignInAPI
+    computerUseGrantAPI?: ComputerUseGrantAPI
+    desktopAgentAPI?: DesktopAgentAPI
+    remoteCrewPaneAPI?: RemoteCrewPaneAPI
     crashReportsAPI?: CrashReportsAPI
     wslAPI?: WslAPI
     folderPickAPI?: FolderPickAPI
+    wakatimeConnectAPI?: WakaTimeConnectAPI
     zoomAPI?: ZoomAPI
     browserAPI?: BrowserAPI
     updateAPI?: UpdateAPI

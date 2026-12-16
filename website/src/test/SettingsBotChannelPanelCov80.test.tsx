@@ -4,7 +4,7 @@
 // optional second credential / allow-all / thread allow-list blocks, the
 // threshold guard, the secret-clear paths and the save result messages.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import {
   BotChannelPanel,
@@ -35,7 +35,6 @@ function makeSpec(overrides: Partial<BotChannelSpec> = {}): BotChannelSpec {
     queryKey: `cov80-bot-${seq++}`,
     namespace: 'discord',
     logo: <span data-testid="brand-logo" />,
-    description: 'zz-description',
     host: 'zz.invalid',
     setupGuide: 'https://example.invalid/guide',
     guideBody: 'zz-guide-body',
@@ -196,6 +195,96 @@ describe('BotChannelPanel optional blocks', () => {
 })
 
 describe('BotChannelPanel save', () => {
+  it('keeps an allow-list entry added while the save was in flight', async () => {
+    let finish: (v: unknown) => void = () => {}
+    let loads = 0
+    const spec = makeSpec({
+      getConfig: () => { loads += 1; return Promise.resolve(config(loads > 1 ? { connected: true } : {})) },
+      saveConfig: vi.fn().mockReturnValue(new Promise(res => { finish = res })),
+    })
+    renderPanel(spec)
+    await screen.findByText('Allowed user IDs')
+    await act(async () => { fireEvent.click(await saveBtn()) })
+    const entry = screen.getByPlaceholderText('123')
+    fireEvent.change(entry, { target: { value: '777' } })
+    fireEvent.keyDown(entry, { key: 'Enter' })
+    await act(async () => { finish({ ok: true, restart_required: false, verify_warning: '' }) })
+    // The invalidation refetches a changed config (now connected) that only holds
+    // '42'; the entry added during the save must stay.
+    await waitFor(() => expect(loads).toBeGreaterThan(1))
+    expect(await screen.findByText('Connected')).toBeInTheDocument()
+    expect(screen.getByText('777')).toBeInTheDocument()
+  })
+
+  it('keeps a replacement token typed while the save was in flight on screen', async () => {
+    let finish: (v: unknown) => void = () => {}
+    let loads = 0
+    const saveConfig = vi.fn().mockReturnValueOnce(new Promise(res => { finish = res }))
+    const spec = makeSpec({
+      getConfig: () => { loads += 1; return Promise.resolve(config(loads > 1 ? { connected: true } : {})) },
+      saveConfig,
+    })
+    renderPanel(spec)
+    await screen.findByText('Allowed user IDs')
+    await act(async () => { fireEvent.click(await saveBtn()) })
+    fireEvent.click(screen.getByRole('button', { name: /^Replace/ }))
+    fireEvent.change(screen.getByPlaceholderText('zz-token-placeholder'), { target: { value: 'zz-new-token' } })
+    await act(async () => { finish({ ok: true, restart_required: false, verify_warning: '' }) })
+    expect(await screen.findByText('Connected')).toBeInTheDocument()
+    // The field stays open on the typed token rather than collapsing to the
+    // stored preview, so the next save sends something the user can see.
+    expect(screen.getByPlaceholderText('zz-token-placeholder')).toHaveValue('zz-new-token')
+  })
+
+  it('collapses a replaced token to its preview while a second credential typed during the save stays', async () => {
+    let finish: (v: unknown) => void = () => {}
+    let loads = 0
+    renderPanel(makeSpec({
+      secondCredential: { label: 'Zz bot ID', description: 'zz-id-desc', placeholder: 'zz-id' },
+      getConfig: () => {
+        loads += 1
+        return Promise.resolve(config(loads > 1
+          ? { connected: true, bot_token_preview: 'zz11…new9', bot_id_set: false }
+          : { bot_id_set: false }))
+      },
+      saveConfig: vi.fn().mockReturnValueOnce(new Promise(res => { finish = res })),
+    }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Replace/ }))
+    fireEvent.change(screen.getByPlaceholderText('zz-token-placeholder'), { target: { value: 'zz-new-token' } })
+    await act(async () => { fireEvent.click(await saveBtn()) })
+    fireEvent.change(screen.getByLabelText('Zz bot ID'), { target: { value: 'zz-id-during' } })
+    await act(async () => { finish({ ok: true, restart_required: false, verify_warning: '' }) })
+    expect(await screen.findByText('Connected')).toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('zz-token-placeholder')).not.toBeInTheDocument()
+    expect(screen.getByText('zz11…new9')).toBeInTheDocument()
+    expect(screen.getByLabelText('Zz bot ID')).toHaveValue('zz-id-during')
+  })
+
+  it('collapses a replaced second credential while a token removal marked during the save stays pending', async () => {
+    let finish: (v: unknown) => void = () => {}
+    let loads = 0
+    renderPanel(makeSpec({
+      secondCredential: { label: 'Zz bot ID', description: 'zz-id-desc', placeholder: 'zz-id' },
+      getConfig: () => {
+        loads += 1
+        return Promise.resolve(config(loads > 1
+          ? { connected: true, bot_id_set: true, bot_id_preview: 'zzid…new9' }
+          : { bot_id_set: true, bot_id_preview: 'zzid…old1' }))
+      },
+      saveConfig: vi.fn().mockReturnValueOnce(new Promise(res => { finish = res })),
+    }))
+    const idField = (await screen.findByText('Zz bot ID')).closest('[data-setting-label]') as HTMLElement
+    fireEvent.click(within(idField).getByRole('button', { name: /^Replace/ }))
+    fireEvent.change(screen.getByLabelText('Zz bot ID'), { target: { value: 'zz-new-id' } })
+    await act(async () => { fireEvent.click(await saveBtn()) })
+    fireEvent.click(screen.getByLabelText('Remove'))
+    await act(async () => { finish({ ok: true, restart_required: false, verify_warning: '' }) })
+    expect(await screen.findByText('Connected')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Zz bot ID')).not.toBeInTheDocument()
+    expect(screen.getByText('zzid…new9')).toBeInTheDocument()
+    expect(screen.getByText('Will be removed on save.')).toBeInTheDocument()
+  })
+
   it('refuses a threshold outside 1-100 without calling the API', async () => {
     const saveConfig = vi.fn()
     renderPanel(makeSpec({ saveConfig }))
@@ -203,8 +292,14 @@ describe('BotChannelPanel save', () => {
     fireEvent.change(screen.getByPlaceholderText('80'), { target: { value: '0' } })
     const btn = await saveBtn()
     await act(async () => { fireEvent.click(btn) })
-    expect(await screen.findByText(/must be a number between 1 and 100/)).toBeInTheDocument()
+    const error = await screen.findByText(/must be a number between 1 and 100/)
     expect(saveConfig).not.toHaveBeenCalled()
+    // Announced, and tied to the field it is about.
+    const alert = error.closest('[role="alert"]') as HTMLElement
+    expect(alert).not.toBeNull()
+    const field = screen.getByPlaceholderText('80')
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+    expect(field).toHaveAttribute('aria-describedby', alert.id)
   })
 
   it('refuses a non-numeric threshold', async () => {
@@ -216,6 +311,30 @@ describe('BotChannelPanel save', () => {
     await act(async () => { fireEvent.click(btn) })
     expect(await screen.findByText(/must be a number between 1 and 100/)).toBeInTheDocument()
     expect(saveConfig).not.toHaveBeenCalled()
+  })
+
+  // `parseInt` reads only the leading digits, so it turns each of these into a
+  // number the reader never typed (50, 1). The panel reads the whole string.
+  it.each(['50.9', '1e3'])('refuses %s instead of saving its leading digits', async (typed) => {
+    const saveConfig = vi.fn()
+    renderPanel(makeSpec({ saveConfig }))
+    await screen.findByText('Allowed user IDs')
+    fireEvent.change(screen.getByPlaceholderText('80'), { target: { value: typed } })
+    const btn = await saveBtn()
+    await act(async () => { fireEvent.click(btn) })
+    expect(await screen.findByText(/must be a number between 1 and 100/)).toBeInTheDocument()
+    expect(saveConfig).not.toHaveBeenCalled()
+  })
+
+  it('saves a whole-number threshold as typed', async () => {
+    const saveConfig = vi.fn().mockResolvedValue({ ok: true, restart_required: false, verify_warning: '' })
+    renderPanel(makeSpec({ saveConfig }))
+    await screen.findByText('Allowed user IDs')
+    fireEvent.change(screen.getByPlaceholderText('80'), { target: { value: '65' } })
+    const btn = await saveBtn()
+    await act(async () => { fireEvent.click(btn) })
+    await waitFor(() => expect(saveConfig).toHaveBeenCalled())
+    expect(saveConfig.mock.calls[0][0]).toMatchObject({ soft_threshold_pct: 65 })
   })
 
   it('marks a stored token for removal instead of sending a blank one', async () => {
@@ -304,5 +423,67 @@ describe('BotChannelPanel save', () => {
     await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
     await act(async () => { vi.advanceTimersByTime(6500) })
     expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+})
+
+describe('BotChannelPanel the notices follow the latest save', () => {
+  const press = async () => {
+    const btn = await saveBtn()
+    await act(async () => { fireEvent.click(btn) })
+  }
+  const THRESHOLD_NOTICE = /must be a number between 1 and 100/
+
+  it('drops the Saved line when the next save is rejected', async () => {
+    const saveConfig = vi.fn()
+      .mockResolvedValueOnce({ ok: true, restart_required: false, verify_warning: '' })
+      .mockRejectedValueOnce(new Error('zz-second-reason'))
+    renderPanel(makeSpec({ saveConfig }))
+    await press()
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
+    await press()
+    await waitFor(() => expect(screen.getByText('zz-second-reason')).toBeInTheDocument())
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
+  it('drops the Saved line when the next save fails the threshold check', async () => {
+    renderPanel(makeSpec())
+    await press()
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
+    fireEvent.change(screen.getByPlaceholderText('80'), { target: { value: '0' } })
+    await press()
+    expect(await screen.findByText(THRESHOLD_NOTICE)).toBeInTheDocument()
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
+  it("keeps the second save's line for its own six seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderPanel(makeSpec())
+    await press()
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+    await press()
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument())
+    // Seven seconds after the first save, three after the second.
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(screen.getByText('Saved.')).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(3500) })
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
+  it("keeps the second threshold notice for its own eight seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderPanel(makeSpec())
+    await screen.findByText('Allowed user IDs')
+    fireEvent.change(screen.getByPlaceholderText('80'), { target: { value: '0' } })
+    await press()
+    expect(await screen.findByText(THRESHOLD_NOTICE)).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    await press()
+    expect(await screen.findByText(THRESHOLD_NOTICE)).toBeInTheDocument()
+    // Nine seconds after the first notice, four after the second.
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+    expect(screen.getByText(THRESHOLD_NOTICE)).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(4500) })
+    expect(screen.queryByText(THRESHOLD_NOTICE)).not.toBeInTheDocument()
   })
 })

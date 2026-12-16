@@ -15,6 +15,21 @@ const mkJob = (id: string, name: string, folderId?: string): CronJob => ({
   folder_id: folderId || '',
 } as CronJob)
 
+// The batch move is a submenu of the batch bar's Actions menu (Radix needs keyboard-open in jsdom).
+const openBatchMove = async () => {
+  fireEvent.keyDown(screen.getByLabelText('Actions for the checked jobs'), { key: 'Enter' })
+  const subTrigger = await screen.findByText('Move to folder')
+  fireEvent.keyDown(subTrigger, { key: 'ArrowRight' })
+  return screen.findByRole('menuitem', { name: 'Ungrouped' })
+}
+const pickFolder = async (name: string) => {
+  await waitFor(() => {
+    const item = screen.getAllByRole('menuitem').find(el => el.textContent?.includes(name))
+    expect(item).toBeTruthy()
+    fireEvent.click(item!)
+  })
+}
+
 vi.mock('../api/client', () => ({
   api: {
     crons: vi.fn(),
@@ -107,6 +122,24 @@ describe('SchedulePage cron folders', () => {
     expect(screen.queryByText('Hidden Job')).not.toBeInTheDocument()
   })
 
+  it('the folder toggle says whether the folder is open', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).cronFolders.mockResolvedValue([{ id: 'f1', name: 'Production', order: 1 }])
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob('j1', 'Hidden Job', 'f1')],
+    })
+
+    renderWithProviders(<SchedulePage />)
+    // Folders load from their own query, so the job row can show before its folder header.
+    const toggle = await screen.findByLabelText('Collapse folder Production')
+    expect(screen.getByText('Hidden Job')).toBeInTheDocument()
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+    fireEvent.click(toggle)
+    expect(screen.queryByText('Hidden Job')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Expand folder Production')).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('renders folder actions menu button for each folder header', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).cronFolders.mockResolvedValue([{ id: 'f1', name: 'To Delete', order: 1 }])
@@ -180,6 +213,14 @@ describe('SchedulePage cron folders', () => {
 
     // Confirm row should appear
     await waitFor(() => expect(screen.getByText(/Delete “My Folder”\? Jobs will be ungrouped\./)).toBeInTheDocument())
+
+    // The stock transparent Btn has no edge on the row's danger tint until hovered.
+    const row = within(screen.getByText(/Delete “My Folder”\?/).closest('tr')!)
+    for (const name of ['Delete "My Folder"', 'Cancel']) {
+      expect(row.getByRole('button', { name })).toHaveClass('bg-bg-elevated', 'border-border-strong')
+      expect(row.getByRole('button', { name })).not.toHaveClass('bg-transparent')
+      expect(row.getByRole('button', { name })).not.toHaveClass('border-border')
+    }
   })
 
   it('hides empty folders when filter is active (omitEmpty)', async () => {
@@ -237,6 +278,67 @@ describe('SchedulePage cron folders', () => {
     expect(input).toHaveValue('Bad Folder')
   })
 
+  it('a quick second Enter or click while the create is in flight sends one POST', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).cronFolders.mockResolvedValue([])
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob('j1', 'Some Job')] })
+    // Hold the create open so the repeat lands while it is still in flight.
+    let settle: (v: { id: string; name: string; order: number }) => void = () => {}
+    vi.mocked(api).createCronFolder.mockImplementation(
+      () => new Promise(resolve => { settle = resolve }),
+    )
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('Some Job')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /New folder/ }))
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+
+    const input = screen.getByLabelText('New folder name')
+    fireEvent.change(input, { target: { value: 'Twice' } })
+    const createBtn = within(screen.getByRole('dialog')).getByRole('button', { name: 'Create' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.click(createBtn)
+
+    expect(api.createCronFolder).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(createBtn).toBeDisabled())
+    // The button says the create is running, not merely switched off.
+    expect(createBtn).toHaveTextContent('Creating…')
+    // The dialog holds until the POST settles: Escape and Cancel do not drop it.
+    const cancelBtn = within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' })
+    expect(cancelBtn).toBeDisabled()
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+
+    settle({ id: 'f-new', name: 'Twice', order: 1 })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(api.createCronFolder).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failed create re-enables submit and keeps the typed name', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).cronFolders.mockResolvedValue([])
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob('j1', 'Some Job')] })
+    vi.mocked(api).createCronFolder.mockRejectedValueOnce(new Error('Network error'))
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('Some Job')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /New folder/ }))
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
+
+    const input = screen.getByLabelText('New folder name')
+    fireEvent.change(input, { target: { value: 'Retry Me' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByText('Network error')).toBeInTheDocument())
+    const createBtn = within(screen.getByRole('dialog')).getByRole('button', { name: 'Create' })
+    expect(createBtn).toBeEnabled()
+    expect(input).toHaveValue('Retry Me')
+
+    // The retry goes through: the guard was released.
+    fireEvent.click(createBtn)
+    await waitFor(() => expect(api.createCronFolder).toHaveBeenCalledTimes(2))
+  })
+
   it('bypasses collapsed folder state when filter is active', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).cronFolders.mockResolvedValue([{ id: 'f1', name: 'Production', order: 1 }])
@@ -281,11 +383,11 @@ describe('SchedulePage cron folders', () => {
     expect(input.className).toContain('focus-ring')
   })
 
-  it('keeps the row action cell to three controls so the column fits', async () => {
+  it('keeps the row action cell to two controls so the column fits', async () => {
     // The width contract. Six controls per row (Strict, Run, View, Pause, Move,
-    // Delete) did not fit a 10-column table: the cell was clipped, and once
-    // cells stopped wrapping the whole column left the viewport. Only Run,
-    // Delete and the ⋯ menu may live in the row.
+    // Delete) did not fit the table: the cell was clipped, and once cells
+    // stopped wrapping the whole column left the viewport. Only Run (or Cancel)
+    // and the ⋯ menu may live in the row; Delete is the menu's last item.
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob('j1', 'Ordered Job')] })
     vi.mocked(api).cronFolders.mockResolvedValue([{ id: 'f1', name: 'Folder', order: 1 }])
@@ -297,7 +399,9 @@ describe('SchedulePage cron folders', () => {
     const actionCell = overflow.closest('td')!
     const labels = Array.from(actionCell.querySelectorAll('button'))
       .map(b => b.textContent?.trim() || b.getAttribute('aria-label'))
-    expect(labels).toEqual(['Run', 'Delete', 'Actions'])
+    expect(labels).toEqual(['Run', 'Actions'])
+    fireEvent.keyDown(overflow, { key: 'Enter' })
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeInTheDocument()
   })
 
   it('folder headers visible with zero jobs when cronFolders exist', async () => {
@@ -477,6 +581,14 @@ describe('SchedulePage cron folders', () => {
     await waitFor(() => expect(screen.getByText(/Delete “DeleteMe”\? Jobs will be ungrouped\./)).toBeInTheDocument())
     expect(vi.mocked(api).deleteCronFolder).not.toHaveBeenCalled()
 
+    // The stock transparent Btn has no edge on the confirm's danger tint until hovered.
+    const confirmRow = within(screen.getByText(/Delete “DeleteMe”\?/).parentElement!)
+    for (const name of ['Delete "DeleteMe"', 'Cancel']) {
+      expect(confirmRow.getByRole('button', { name })).toHaveClass('bg-bg-elevated', 'border-border-strong')
+      expect(confirmRow.getByRole('button', { name })).not.toHaveClass('bg-transparent')
+      expect(confirmRow.getByRole('button', { name })).not.toHaveClass('border-border')
+    }
+
     // Confirm the delete
     const confirmDeleteBtn = screen.getAllByRole('button').find(b => b.textContent === 'Delete "DeleteMe"' && b.className.includes('danger'))
     expect(confirmDeleteBtn).toBeTruthy()
@@ -522,15 +634,14 @@ describe('SchedulePage cron folders', () => {
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Job A')).toBeInTheDocument())
 
-    // Select two jobs
-    const checkboxes = screen.getAllByRole('checkbox', { name: /Select/ })
-    fireEvent.click(checkboxes[0])
-    fireEvent.click(checkboxes[1])
+    fireEvent.click(screen.getByLabelText('Select Job A'))
+    fireEvent.click(screen.getByLabelText('Select Job B'))
 
-    // Batch toolbar should show "Move to folder" button
-    const batchMoveBtn = screen.getAllByLabelText('Move to folder')
-    // At least one in the batch toolbar
-    expect(batchMoveBtn.length).toBeGreaterThanOrEqual(1)
+    await openBatchMove()
+    await pickFolder('Target')
+    await waitFor(() => expect(vi.mocked(api).updateCron).toHaveBeenCalledWith('j1', { folder_id: 'f1' }))
+    expect(vi.mocked(api).updateCron).toHaveBeenCalledWith('j2', { folder_id: 'f1' })
+    expect(vi.mocked(api).updateCron).not.toHaveBeenCalledWith('j3', expect.anything())
   })
 
   it('CronJobMoveMenu with zero folders has no double separator', async () => {
@@ -543,24 +654,12 @@ describe('SchedulePage cron folders', () => {
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Some Job')).toBeInTheDocument())
 
-    // Exercised through the BATCH toolbar: that is `CronJobMoveMenu`'s remaining
-    // call site. The row's own move affordance is now a submenu inside the ⋯
-    // menu (see CronRowActions), which builds its items separately.
     fireEvent.click(screen.getByRole('checkbox', { name: /Select Some Job/ }))
-    const moveBtn = await screen.findByLabelText('Move to folder')
-    fireEvent.keyDown(moveBtn, { key: 'Enter' })
+    const ungrouped = await openBatchMove()
 
-    // Wait for menu to open
-    await waitFor(() => expect(screen.getByText('Ungrouped')).toBeInTheDocument())
-
-    // Count separators (role=separator in Radix)
-    const menuContent = moveBtn.closest('[data-radix-popper-content-wrapper]') ||
-      document.querySelector('[role="menu"]')
-    if (menuContent) {
-      const separators = menuContent.querySelectorAll('[role="separator"]')
-      // With zero folders: should be exactly 1 separator (between Ungrouped and New folder)
-      expect(separators.length).toBe(1)
-    }
+    // With zero folders: exactly 1 separator (between Ungrouped and New folder).
+    const submenu = ungrouped.closest('[role="menu"]')!
+    expect(submenu.querySelectorAll('[role="separator"]').length).toBe(1)
   })
 
   it('batch-move error renders near batch toolbar', async () => {
@@ -580,20 +679,8 @@ describe('SchedulePage cron folders', () => {
     fireEvent.click(screen.getByLabelText('Select Job A'))
     fireEvent.click(screen.getByLabelText('Select Job B'))
 
-    // Open batch move menu (Radix needs keyboard-open in jsdom). Scope to the
-    // selection toolbar -- per-row move buttons share the same aria-label.
-    const toolbarLabel = screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent === '2 selected')
-    const toolbar = toolbarLabel.parentElement as HTMLElement
-    const batchMoveBtn = within(toolbar).getByLabelText('Move to folder')
-    fireEvent.keyDown(batchMoveBtn, { key: 'Enter' })
-
-    // Click the folder option
-    await waitFor(() => {
-      const menuItems = screen.getAllByRole('menuitem')
-      const targetItem = menuItems.find(el => el.textContent?.includes('Target'))
-      expect(targetItem).toBeTruthy()
-      fireEvent.click(targetItem!)
-    })
+    await openBatchMove()
+    await pickFolder('Target')
 
     // Error should render near the toolbar, through the shared ErrorNotice
     // (role="alert"; the message no longer sits on a text-danger span of its own).
@@ -602,5 +689,50 @@ describe('SchedulePage cron folders', () => {
       expect(errorEl).toHaveAttribute('role', 'alert')
       expect(errorEl).toHaveTextContent(/could not be moved/)
     })
+  })
+
+  it('clears the batch-move error once a retry of the failed jobs succeeds', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).cronFolders.mockResolvedValue([{ id: 'f1', name: 'Target', order: 1 }])
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob('j1', 'Job A'), mkJob('j2', 'Job B')],
+    })
+    vi.mocked(api).updateCron.mockRejectedValueOnce(new Error('Move failed'))
+    vi.mocked(api).updateCron.mockResolvedValue({})
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('Job A')).toBeInTheDocument())
+    fireEvent.click(screen.getByLabelText('Select Job A'))
+    fireEvent.click(screen.getByLabelText('Select Job B'))
+    await openBatchMove()
+    await pickFolder('Target')
+    await screen.findByTestId('schedule-batch-move-error')
+
+    // The failed job stays selected; moving it again works.
+    await openBatchMove()
+    await pickFolder('Target')
+    await waitFor(() => expect(vi.mocked(api).updateCron).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.queryByTestId('schedule-batch-move-error')).toBeNull())
+  })
+
+  it('clears a single job move error once a retried move succeeds', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).cronFolders.mockResolvedValue([{ id: 'f1', name: 'Target', order: 1 }])
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob('j1', 'Moving Job')] })
+    vi.mocked(api).updateCron.mockRejectedValueOnce(new Error('zz-move-refused'))
+    vi.mocked(api).updateCron.mockResolvedValue({})
+    const moveViaRow = async () => {
+      fireEvent.keyDown(screen.getByLabelText('Actions'), { key: 'Enter' })
+      fireEvent.keyDown(await screen.findByText('Move to folder'), { key: 'ArrowRight' })
+      await pickFolder('Target')
+    }
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('Moving Job')).toBeInTheDocument())
+    await moveViaRow()
+    expect(await screen.findByText(/zz-move-refused/)).toBeInTheDocument()
+    await moveViaRow()
+    await waitFor(() => expect(vi.mocked(api).updateCron).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByText(/zz-move-refused/)).toBeNull())
   })
 })

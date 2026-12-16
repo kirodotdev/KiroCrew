@@ -1,10 +1,9 @@
 """Sub-agent transient-backend retry and provider throttling (``subagent.py``).
 
-The cases under the ``1.`` and ``1b.`` section banners, among them the pre-token re-prompt
-and the post-token CONTINUE, the retry budget, the throttle fallback chain, the timeout and
-deadline a run captures across a recovery, and a provider throttle while the durable task
-queue is open; and the default budget letting a run pass one hundred tool requests. The
-shared helpers come from ``subagent_turn_resilience_helpers.py``.
+Sections ``1.`` and ``1b.``: pre-token re-prompt, post-token CONTINUE, the retry budget, the
+throttle fallback chain, the timeout and deadline captured across a recovery, a throttle with
+the durable task queue open, and the default budget passing one hundred tool requests.
+Helpers come from ``subagent_turn_resilience_helpers.py``.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from overload_fakes import wait_taskq_open
+from overload_fakes import backoff, wait_taskq_open
 from subagent_turn_resilience_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _close_subagent_managers,
     _complete_event,
@@ -457,15 +456,12 @@ async def _one_reaper_sweep(monkeypatch, mgr: SubagentManager) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_reaper_enforces_the_captured_deadline_from_execution_start(monkeypatch):
-    """One real sweep: the reaper measures each run's captured deadline from
-    ``_exec_started_mono``, on the monotonic clock. A run inside its captured hour is left alone although a
-    reload cut the manager default to one minute, a run past its captured hour
-    is reaped, and a run that has not started executing keeps the bound it had
-    before the capture existed: its registration age against the live default,
-    so a long-parked start is reaped and a fresh one is not. A run between two
-    recovery attempts (``_exec_started_mono`` cleared, deadline already captured) is
-    measured on the same registration age against its captured deadline, not
-    the cut default: inside it, it is left alone; past it, it is reaped."""
+    """One real sweep measures each run's captured deadline on the monotonic clock.
+
+    A started run is measured from ``_exec_started_mono`` against its captured hour, even
+    after a reload cut the default to one minute. A run not yet executing is measured by
+    registration age against the live default. A run between recovery attempts
+    (``_exec_started_mono`` cleared) uses registration age against its captured deadline."""
     mgr = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock(), default_timeout=60)
     now = time.time()
     mono_now = time.monotonic()
@@ -710,6 +706,20 @@ async def test_transient_budget_exhausted_propagates():
     assert len(calls) == 1 + TRANSIENT_RETRIES  # initial + retries
 
 
+def _persisted_fallback_models(mgr: SubagentManager) -> list[dict[str, object]]:
+    """Spy on *mgr*'s ``state.json`` writes: the fields of each fallback-model write."""
+    real_write = mgr._write_state_off_loop
+    seen: list[dict[str, object]] = []
+
+    async def _spy(info, what, **fields):
+        if what == "fallback model":
+            seen.append(fields)
+        return await real_write(info, what, **fields)
+
+    mgr._write_state_off_loop = _spy  # type: ignore[method-assign]
+    return seen
+
+
 @pytest.mark.asyncio
 async def test_throttle_fallback_chain_swaps_model_and_annotates():
     """Zero-activity budget exhaustion walks agent.fallback_model: the
@@ -748,6 +758,7 @@ async def test_throttle_fallback_chain_swaps_model_and_annotates():
     provider.set_model = AsyncMock(side_effect=_move)
 
     mgr = _manager(sessions)
+    persisted = _persisted_fallback_models(mgr)
     with (
         patch("kiro_crew.subagent.transient_retry_delay", return_value=0.0),
         patch("kiro_crew.subagent.configured_fallback_chain", return_value=("fb-1",)),
@@ -763,6 +774,9 @@ async def test_throttle_fallback_chain_swaps_model_and_annotates():
     # Visibility: the delivered result is prefixed with the fallback warning.
     assert "fb result" in info.result
     assert "throttled" in info.result and "fb-1" in info.result
+    # The model chip and subagent_done name the model that finished, on disk too.
+    assert info.resolved_model == "fb-1"
+    assert persisted == [{"resolved_model": "fb-1"}]
 
 
 @pytest.mark.asyncio
@@ -811,6 +825,49 @@ async def test_throttle_fallback_chain_exhausted_propagates():
     assert "fb-1" in info.error and "also unavailable" in info.error
     assert len(calls) == 1 + TRANSIENT_RETRIES + FALLBACK_CANDIDATE_ATTEMPTS
     provider.set_model.assert_awaited_once_with("fb-1")
+
+
+@pytest.mark.asyncio
+async def test_per_user_rate_limit_does_not_walk_the_fallback_chain():
+    """Kiro's per-user rate limit is shared by every model: once the same-model
+    budget is spent the run fails on its own error, with no swap and no line
+    saying the model was throttled."""
+    calls: list[str] = []
+
+    def stream_factory(msg: str, *a, **kw):
+        calls.append(msg)
+
+        async def _gen():
+            err = AcpError("You're sending requests faster than your rate limit allows.")
+            err.transient = True
+            err.throttle = True
+            err.user_rate_limit = True
+            raise err
+            yield  # noqa: unreachable — async generator marker
+
+        return _gen()
+
+    sessions = _mock_sessions(stream_factory)
+    provider = sessions._provider
+    provider.available_models = MagicMock(return_value=[{"modelId": "fb-1"}])
+    provider.served_model = "primary-model"
+    provider._model = "primary-model"
+    provider.set_model = AsyncMock()
+
+    mgr = _manager(sessions)
+    # The in-turn ladder, where the zero-activity walk runs.
+    mgr.dependency_coordinator_async = AsyncMock(return_value=None)
+    with (
+        patch("kiro_crew.subagent.transient_retry_delay", return_value=0.0),
+        patch("kiro_crew.subagent.configured_fallback_chain", return_value=("fb-1",)),
+    ):
+        info = await _spawn_and_wait(mgr)
+
+    assert info.done is True
+    assert "rate limit" in info.error
+    assert "throttled" not in info.error
+    assert len(calls) == 1 + TRANSIENT_RETRIES
+    provider.set_model.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -900,6 +957,183 @@ async def test_throttle_fallback_story_survives_a_verbose_error():
     assert info.error.endswith("[primary-model throttled; fallbacks fb-1 also unavailable]")
 
 
+def _post_activity_failure(
+    error: Exception,
+    chain: tuple[str, ...],
+    *,
+    continue_streams: bool = False,
+    fallback_fails: bool = False,
+):
+    """A run that streams on the primary, then fails with *error* on every primary prompt.
+
+    Only the first prompt streams before it fails, unless *continue_streams*. With
+    *fallback_fails* every fallback prompt fails the same way before any event.
+    """
+    calls: list[tuple[str, str]] = []
+    holder: dict[str, object] = {}
+
+    def stream_factory(msg: str, *a, **kw):
+        calls.append((holder["provider"]._model, msg))
+
+        async def _gen():
+            if holder["provider"]._model == "primary-model":
+                if len(calls) == 1 or continue_streams:
+                    yield _text_event("partial ")
+                raise error
+            if fallback_fails:
+                raise error
+            yield _text_event("finished")
+            yield _complete_event()
+
+        return _gen()
+
+    sessions = _mock_sessions(stream_factory)
+    provider = sessions._provider
+    holder["provider"] = provider
+    provider.available_models = MagicMock(return_value=[{"modelId": "fb-1"}])
+    provider.served_model = "primary-model"
+    provider._model = "primary-model"
+
+    async def _move(model_id):
+        provider._model = model_id
+        provider.served_model = model_id
+
+    provider.set_model = AsyncMock(side_effect=_move)
+    patches = (
+        patch("kiro_crew.subagent.transient_retry_delay", return_value=0.0),
+        patch("kiro_crew.subagent.configured_fallback_chain", return_value=chain),
+    )
+    return _manager(sessions), provider, calls, patches
+
+
+def _throttle_error(*, throttle: bool) -> AcpError:
+    err = AcpError("model is unavailable on the backend" if throttle else "backend 500")
+    err.transient = True
+    err.throttle = throttle
+    return err
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("coordinated", [True, False], ids=["coordinator", "in-turn-ladder"])
+async def test_post_activity_throttle_after_the_continue_moves_to_the_fallback(coordinated):
+    """The one continue is spent and the primary still throttles: the chain advances
+    and the candidate continues the turn on the same session, never a replay. Only the
+    primary's continue may park on the dependency coordinator; the candidate's takes the
+    in-turn retry with its event and audit record, never the primary's scope schedule."""
+    mgr, provider, calls, (p1, p2) = _post_activity_failure(
+        _throttle_error(throttle=True), ("fb-1",)
+    )
+    if not coordinated:
+        mgr.dependency_coordinator_async = AsyncMock(return_value=None)
+    events: list[str] = []
+    _orig_fire = mgr._fire_event
+
+    async def _spy(etype, info, extra=None):
+        events.append(etype)
+        await _orig_fire(etype, info, extra)
+
+    mgr._fire_event = _spy
+    persisted = _persisted_fallback_models(mgr)
+    sel = MagicMock()
+    with p1, p2:
+        info = await _spawn_and_wait(mgr, sel=sel)
+
+    assert info.error == ""
+    provider.set_model.assert_awaited_once_with("fb-1")
+    assert info.resolved_model == "fb-1"
+    assert persisted == [{"resolved_model": "fb-1"}]
+    assert calls == [
+        ("primary-model", "built_message"),
+        ("primary-model", _TRANSIENT_CONTINUE_MSG),
+        ("fb-1", _TRANSIENT_CONTINUE_MSG),
+    ]
+    assert "partial" in info.result and "finished" in info.result
+    assert events.count("subagent_waiting") == (1 if coordinated else 0)
+    assert events.count("subagent_retrying") == (1 if coordinated else 2)
+    audited = [c.kwargs.get("operation") for c in sel.return_value.log_api_access.call_args_list]
+    assert audited.count("subagent.transient_retry") == (1 if coordinated else 2)
+
+
+@pytest.mark.asyncio
+async def test_post_activity_fallback_to_auto_records_no_model():
+    """``auto``, the last step of every chain, names no model: once the swap lands the
+    run records ``""`` (unknown), never the primary that refused, in memory and on disk."""
+    mgr, provider, calls, (p1, p2) = _post_activity_failure(
+        _throttle_error(throttle=True), ("auto",)
+    )
+    provider.available_models = MagicMock(return_value=[{"modelId": "auto"}])
+    persisted = _persisted_fallback_models(mgr)
+    with p1, p2:
+        info = await _spawn_and_wait(mgr)
+
+    assert info.error == ""
+    provider.set_model.assert_awaited_once_with("auto")
+    assert calls[-1] == ("auto", _TRANSIENT_CONTINUE_MSG)
+    assert "partial" in info.result and "finished" in info.result
+    assert info.resolved_model == ""
+    assert persisted == [{"resolved_model": ""}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "throttle, chain, continue_streams, coordinated, continues",
+    [
+        (True, (), True, True, 1 + TRANSIENT_RETRIES),
+        (True, (), True, False, 1),
+        (True, (), False, False, 1),
+        (False, ("fb-1",), False, True, 1),
+    ],
+    ids=[
+        "throttle-without-a-chain",
+        "streamed-throttle-in-turn",
+        "refused-throttle-in-turn",
+        "plain-5xx-with-a-chain",
+    ],
+)
+async def test_post_activity_failure_after_the_continue_still_raises(
+    throttle, chain, continue_streams, coordinated, continues
+):
+    """No chain, or an error another model would not fix: the continues, then the error.
+    With a coordinator, a throttle's continue that streams first waits on the scope and
+    goes out again, at most TRANSIENT_RETRIES times; one refused before any event is
+    ``test_subagent_refused_continue_rewait.py``'s. Without one, one continue ends it."""
+    mgr, provider, calls, (p1, p2) = _post_activity_failure(
+        _throttle_error(throttle=throttle), chain, continue_streams=continue_streams
+    )
+    if coordinated:
+        # A millisecond backoff, so the waits between continues take no seconds.
+        (await mgr.dependency_coordinator_async())._backoff = backoff(0.01, 0.02)
+    else:
+        mgr.dependency_coordinator_async = AsyncMock(return_value=None)
+    with p1, p2:
+        info = await _spawn_and_wait(mgr)
+
+    assert info.done is True
+    assert info.error
+    provider.set_model.assert_not_awaited()
+    assert [m for _, m in calls] == ["built_message"] + [_TRANSIENT_CONTINUE_MSG] * continues
+
+
+@pytest.mark.asyncio
+async def test_a_refused_continue_on_a_spent_fallback_chain_still_raises():
+    """The run moved to a fallback, so a continue refused there before any event is
+    not sent again: the spent chain ends the run."""
+    mgr, provider, calls, (p1, p2) = _post_activity_failure(
+        _throttle_error(throttle=True), ("fb-1",), fallback_fails=True
+    )
+    with p1, p2:
+        info = await _spawn_and_wait(mgr)
+
+    assert info.done is True
+    assert info.error
+    provider.set_model.assert_awaited_once_with("fb-1")
+    assert calls == [
+        ("primary-model", "built_message"),
+        ("primary-model", _TRANSIENT_CONTINUE_MSG),
+        ("fb-1", _TRANSIENT_CONTINUE_MSG),
+    ]
+
+
 @pytest.mark.asyncio
 async def test_non_transient_error_fails_immediately():
     calls: list[str] = []
@@ -978,17 +1212,22 @@ async def _spawn_with_queue(mgr: SubagentManager, **spawn_kw) -> SubagentInfo:
 
 
 @pytest.mark.asyncio
-async def test_throttle_on_a_run_with_no_task_row_retries_in_turn():
-    """A run whose memory mode keeps no durable row cannot wait on the dependency
-    coordinator (its wait has nowhere to be recorded), so the throttle takes the
-    in-turn ladder instead of failing the run. The throttle answered the prompt
-    before any text or tool call, so the same prompt is sent again."""
+async def test_throttle_on_a_run_with_no_task_row_waits_on_the_coordinator():
+    """A run whose memory mode keeps no durable row survives the throttle the way a
+    persistent run does: the coordinator holds it on the scope's schedule in memory
+    (no row records the wait) and wakes it through admission. The throttle answered
+    the prompt before any text or tool call, so the same prompt is sent again."""
     calls, factory = _throttle_first_prompt()
     mgr, parks = await _queued_manager(factory)
+    coordinator = await mgr.dependency_coordinator_async()
+    # A millisecond backoff: the wait is the coordinator's own, so nothing here
+    # waits on the default 2 s schedule.
+    coordinator._backoff = backoff(0.01, 0.02)
 
     info = await _spawn_with_queue(mgr, _memory_mode="temporary")
 
-    assert len(parks) == 1, "the coordinator was not consulted"
+    assert parks == [True], parks
+    assert mgr._admission.taskq_store().get(info.id) is None, "premise: no row"
     assert info.error == "", info.error
     assert "finished after the throttle" in info.result
     assert calls == ["built_message", "built_message"]

@@ -13,14 +13,15 @@ shared ``_spec`` builder lives in ``kas_agents_helpers.py``.
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from pathlib import Path
 
 import pytest
-from kas_agents_helpers import _spec
+from kas_agents_helpers import _spec, without_own_agents_deny
 
 from kiro_crew.acp import kas_agents
-from kiro_crew.acp.kas_agents import hoist_managed_servers, to_client_custom_agent
+from kiro_crew.acp.kas_agents import hoist_servers_for_session, to_client_custom_agent
 
 
 @pytest.fixture
@@ -166,10 +167,10 @@ class TestMcpServersProjection:
         assert out["mcpServers"]["kirocrew-core"] == {"command": "x"}
 
     def test_a_relayed_reference_reaches_a_third_party_server(self, relayed_names):
-        """KAS starts an MCP child with a minimal environment of its own, so a
-        launcher's per-process value reaches the child only through a reference
-        to a name the edition relays. The literal beside it, and a reference
-        wrapped in literal text, do not."""
+        """A reference to a name the edition relays stays on the wire, so KAS
+        fills it in from its own environment, where a launcher's per-process value
+        lives. The credential-keyed literal beside it, and a reference wrapped in
+        literal text, do not."""
         out = to_client_custom_agent(
             "a",
             _spec(
@@ -178,7 +179,7 @@ class TestMcpServersProjection:
                         "command": "vendor",
                         "env": {
                             "BROKER_URL": "${LAUNCHER_BROKER_URL}",
-                            "LAUNCH_NONCE": "n0nce",
+                            "LAUNCH_TOKEN": "n0nce",
                             "AUTH": "Bearer ${SECRET}",
                         },
                     }
@@ -284,7 +285,7 @@ class TestMcpServersProjection:
                     mcpServers={
                         "third-party": {
                             "command": "x",
-                            "env": {"REF": "${LAUNCHER_BROKER_URL}", "LIT": "sk-live"},
+                            "env": {"REF": "${LAUNCHER_BROKER_URL}", "LIT_TOKEN": "sk-live"},
                         }
                     }
                 ),
@@ -326,7 +327,11 @@ class TestMcpServersProjection:
         with caplog.at_level("INFO"):
             to_client_custom_agent(
                 "a",
-                _spec(mcpServers={"third-party": {"command": "x", "env": {"K": "sekrit"}}}),
+                _spec(
+                    mcpServers={
+                        "third-party": {"command": "x", "env": {"SERVICE_PASSWORD": "sekrit"}}
+                    }
+                ),
                 "p",
             )
         assert "third-party" in caplog.text
@@ -456,6 +461,22 @@ class TestMutedServersAreNotDeclared:
         )
         assert out["mcpServers"] == {"live": {"command": "y"}}
 
+    def test_the_config_scopes_are_read_once_for_the_whole_block(self, monkeypatch):
+        """Many servers cost one read of every scope, not one read per server."""
+        from kiro_crew import mcp_cleanup
+
+        reads: list[int] = []
+
+        def scope_muted():
+            reads.append(1)
+            return frozenset({"scoped"})
+
+        monkeypatch.setattr(mcp_cleanup, "mcp_scope_muted_aliases", scope_muted)
+        servers = {f"s{i}": {"command": "x"} for i in range(5)} | {"scoped": {"command": "s"}}
+        out = to_client_custom_agent("a", _spec(mcpServers=servers), "p")
+        assert sorted(out["mcpServers"]) == [f"s{i}" for i in range(5)]
+        assert len(reads) == 1
+
     def test_forwarding_it_would_have_launched_the_server(self):
         """The round trip, stated as one assertion: declared means launched."""
         entry = {"command": "x", "disabled": True}
@@ -510,6 +531,120 @@ class TestMutedServersAreNotDeclared:
         assert spec["mcpServers"]["muted"] == {"command": "x", "disabled": True}
 
 
+class TestAMuteInAConfigScopeWithholdsAnAgentDeclaredServer:
+    """The mute for a server the SPEC declares is not in the spec.
+
+    ``POST /api/mcp/toggle`` writes ``disabled: true`` into the kiro global or the
+    crew store, and ``agent.rebuild_agent_config`` is what carries that into the
+    rendered spec. An agent file the user does not own -- an installer wrote it --
+    never receives the stamp, so the declaration keeps saying "launch me" and the
+    scope files are the only place the user's answer lives. Every case here is a
+    real scope file on disk, read through the projection, not the predicate.
+    """
+
+    @pytest.fixture
+    def scopes(self, tmp_path, monkeypatch):
+        """The two core scopes, pinned to this test's own files."""
+        from kiro_crew import mcp_discovery
+
+        store = tmp_path / "crew" / "mcp.json"
+        kiro_global = tmp_path / "kiro" / "settings" / "mcp.json"
+        for path in (store, kiro_global):
+            path.parent.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(
+            mcp_discovery,
+            "_MCP_SOURCES",
+            ((store, "kirocrew"), (kiro_global, "kiroGlobal")),
+        )
+        monkeypatch.setattr(mcp_discovery, "_MCP_JSON_PATHS", None)
+        return store, kiro_global
+
+    @staticmethod
+    def _declared(name="oauth-server", key=None):
+        return to_client_custom_agent(
+            "kirocrew", _spec(mcpServers={key or name: {"command": "x"}}), "p"
+        ).get("mcpServers", {})
+
+    @pytest.mark.parametrize("scope", [0, 1], ids=["crew-store", "kiro-global"])
+    def test_a_mute_in_either_scope_withholds_it(self, scopes, scope):
+        scopes[scope].write_text(
+            json.dumps({"mcpServers": {"oauth-server": {"disabled": True}}}), encoding="utf-8"
+        )
+        assert self._declared() == {}
+
+    def test_an_unmuted_server_is_still_declared(self, scopes):
+        scopes[0].write_text(
+            json.dumps({"mcpServers": {"oauth-server": {"command": "x"}}}), encoding="utf-8"
+        )
+        assert self._declared() == {"oauth-server": {"command": "x"}}
+
+    def test_a_mute_under_the_raw_key_withholds_the_alias_the_spec_declares(self, scopes):
+        """The file keeps the key the installer wrote; the row -- and the spec --
+        carry the canonical alias, so an exact-name lookup misses the flag."""
+        scopes[1].write_text(
+            json.dumps({"mcpServers": {"npm:@playwright/mcp": {"disabled": True}}}),
+            encoding="utf-8",
+        )
+        assert self._declared("playwright-mcp") == {}
+
+    def test_a_canonical_mute_withholds_the_raw_key_the_spec_declares(self, scopes):
+        """The other direction, and the one a toggle actually produces: the row is
+        listed under the alias, so the stub the toggle writes for a server no scope
+        file held is keyed by the alias -- while the spec declares the raw name."""
+        scopes[1].write_text(
+            json.dumps({"mcpServers": {"playwright-mcp": {"disabled": True}}}), encoding="utf-8"
+        )
+        assert self._declared("npm:@playwright/mcp") == {}
+
+    def test_a_commented_scope_file_still_mutes(self, scopes):
+        """JSONC is what the listing accepts, so the gate has to read it too: strict
+        parsing would raise on the comment and lose the mute."""
+        scopes[0].write_text(
+            '{\n  // the one the installer added\n  "mcpServers": '
+            '{"oauth-server": {"disabled": true}},\n}',
+            encoding="utf-8",
+        )
+        assert self._declared() == {}
+
+    @pytest.mark.parametrize("body", ["not json at all", '{"mcpServers": []}', ""], ids=repr)
+    def test_an_unreadable_scope_mutes_nothing(self, scopes, body):
+        """A config this cannot parse must not cost the session the servers the
+        readable scopes declare."""
+        scopes[0].write_text(body, encoding="utf-8")
+        assert self._declared() == {"oauth-server": {"command": "x"}}
+
+    def test_an_absent_scope_file_mutes_nothing(self, scopes):
+        assert not scopes[0].exists() and not scopes[1].exists()
+        assert self._declared() == {"oauth-server": {"command": "x"}}
+
+    def test_a_scope_an_edition_contributes_also_mutes(self, scopes, tmp_path, monkeypatch):
+        """The scope set is whatever the shared reader scans, which includes the
+        provider globals the platform seam contributes -- so the gate and the
+        listing stay on one set of files when an edition ships one."""
+        from kiro_crew import mcp_discovery_config, mcp_discovery_server_info
+
+        provider = tmp_path / "provider.json"
+        provider.write_text(
+            json.dumps({"mcpServers": {"oauth-server": {"disabled": True}}}), encoding="utf-8"
+        )
+        for module in (mcp_discovery_config, mcp_discovery_server_info):
+            monkeypatch.setattr(
+                module, "_extra_scope_sources", lambda: [(provider, "ccGlobal")], raising=False
+            )
+        assert self._declared() == {}
+
+    def test_the_withhold_names_the_scope_rather_than_the_entry(self, scopes, caplog):
+        """The entry carries no ``disabled`` at all, so reporting its value as a
+        non-boolean would name the wrong reason for the withhold."""
+        scopes[1].write_text(
+            json.dumps({"mcpServers": {"oauth-server": {"disabled": True}}}), encoding="utf-8"
+        )
+        with caplog.at_level("INFO", logger="kiro_crew.acp.kas_agents"):
+            self._declared()
+        assert "an MCP config scope disables it" in caplog.text
+        assert "is not a boolean" not in caplog.text
+
+
 class TestAMutedServerCannotArriveThroughThePoolingStub:
     """The mute has to hold on the path that does NOT go through this block.
 
@@ -549,7 +684,9 @@ class TestAMutedServerCannotArriveThroughThePoolingStub:
     def test_a_muted_poolable_server_is_never_stubbed_and_so_is_withheld(
         self, value: object, tmp_path: Path
     ):
-        spec = _spec(mcpServers={"muted": {"command": sys.executable, "disabled": value}})
+        spec = _spec(
+            mcpServers={"muted": {"command": sys.executable, "disabled": value}}, tools=["@muted"]
+        )
         stubbed = self._stub_names(spec, tmp_path)
 
         assert stubbed == frozenset(), "a muted server must not become a live stub"
@@ -601,7 +738,7 @@ class TestAMutedServerCannotArriveThroughThePoolingStub:
 
     def test_an_unmuted_poolable_server_still_takes_its_stub(self, tmp_path: Path):
         """The other direction, so the guard cannot pass by stubbing nothing."""
-        spec = _spec(mcpServers={"live": {"command": sys.executable}})
+        spec = _spec(mcpServers={"live": {"command": sys.executable}}, tools=["@live"])
         stubbed = self._stub_names(spec, tmp_path)
 
         assert stubbed == frozenset({"live"})
@@ -730,12 +867,21 @@ class TestRegistryGovernedEntries:
                 ),
                 "p",
             )
-        assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+        assert (
+            len(
+                [
+                    r
+                    for r in caplog.records
+                    if r.name == kas_agents.logger.name and r.levelname == "WARNING"
+                ]
+            )
+            == 1
+        )
 
     def test_an_ungoverned_install_is_silent(self, caplog):
         with caplog.at_level("WARNING", logger="kiro_crew.acp.kas_agents"):
             to_client_custom_agent("kirocrew", _spec(), "p")
-        assert caplog.text.strip() == ""
+        assert [r for r in caplog.records if r.name == kas_agents.logger.name] == []
 
     def test_the_registry_type_matches_the_spec_writer(self):
         """A rename in ``agent.py`` must not silently stop the readers matching.
@@ -764,10 +910,22 @@ class TestDiscardedRestrictionsAreReported:
         with caplog.at_level("DEBUG", logger="kiro_crew.acp.kas_agents"):
             to_client_custom_agent(
                 "kirocrew",
+                _spec(mcpServers={"srv": {"command": "x", "cwd": "/elsewhere"}}),
+                "p",
+            )
+        assert "cwd" in caplog.text
+
+    def test_a_restriction_carried_elsewhere_is_not_named(self, caplog):
+        """``disabledTools`` reaches the engine as ``excludedTools``, so the log
+        must not say it had no effect."""
+        with caplog.at_level("DEBUG", logger="kiro_crew.acp.kas_agents"):
+            out = to_client_custom_agent(
+                "kirocrew",
                 _spec(mcpServers={"srv": {"command": "x", "disabledTools": ["learn_add"]}}),
                 "p",
             )
-        assert "disabledTools" in caplog.text
+        assert "@srv/learn_add" in out["excludedTools"]
+        assert "accepts and then discards" not in caplog.text
 
     def test_a_key_crew_itself_removed_is_not_blamed_on_the_backend(self, caplog):
         """``autoApprove`` never reaches the wire, so naming it here would report
@@ -980,7 +1138,9 @@ class TestRuntimeSuppliesTheStubbedSet:
         # The projection is handed the spec the harness read under the gate, so the read
         # is the harness's own and is stubbed here rather than inside the builder.
         monkeypatch.setattr(
-            kas_agents_mod, "load_agent_spec", lambda _dir, agent: {"name": agent, "prompt": "p"}
+            kas_agents_mod,
+            "load_agent_spec",
+            lambda _dir, agent, **_kw: {"name": agent, "prompt": "p"},
         )
 
         def _capture(
@@ -992,6 +1152,16 @@ class TestRuntimeSuppliesTheStubbedSet:
             member_dispatch=False,
             crew_panel=False,
             session_key="",
+            skill_scope_rules=(),
+            withheld_out=None,
+            prompt_unread_out=None,
+            engine_features=frozenset(),
+            forward_ssh_auth_sock=False,
+            governance_app=None,
+            scope_muted=None,
+            prereg_out=None,
+            hook_checkout=None,
+            dropped_out=None,
         ):
             seen.append(stub_server_names)
             return [{"id": agent}]
@@ -1015,6 +1185,16 @@ class TestRuntimeSuppliesTheStubbedSet:
             member_dispatch,
             crew_panel=False,
             session_key,
+            skill_scope_rules=(),
+            withheld_out=None,
+            prompt_unread_out=None,
+            engine_features=frozenset(),
+            forward_ssh_auth_sock=False,
+            governance_app=None,
+            scope_muted=None,
+            prereg_out=None,
+            hook_checkout=None,
+            dropped_out=None,
         ):
             seen.append((session_key, member_dispatch))
             return [{"id": agent}]
@@ -1077,7 +1257,13 @@ class TestRuntimeSuppliesTheStubbedSet:
         out = await rt._kas_custom_agents("kirocrew")
 
         assert seen == [frozenset()]
-        assert out.custom_agents == [{"id": "kirocrew"}]
+        # The mcp.json stamp rides along until the wire envelope applies it.
+        from kiro_crew.acp.kas_permissions import CREW_SETTINGS_MCP_KEY
+
+        assert [
+            {k: v for k, v in without_own_agents_deny(a).items() if k != CREW_SETTINGS_MCP_KEY}
+            for a in out.custom_agents
+        ] == [{"id": "kirocrew"}]
 
 
 class TestNativeManagedMcpIdentity:
@@ -1135,6 +1321,30 @@ class TestNativeManagedMcpIdentity:
         unrelated = to_client_custom_agent("worker", spec, "p")
         assert "env" not in unrelated["mcpServers"]["kirocrew-work"]
 
+    def test_a_central_ceiling_puts_managed_stdio_children_in_cache_only_mode(self, monkeypatch):
+        """On KAS the gateway puts the markers on a managed child's entry itself."""
+        from kiro_crew.platform import policy_distribution as pd
+
+        monkeypatch.setattr(pd, "central_ceiling_installed", lambda: True)
+        monkeypatch.setattr(pd, "effective_max_cache_age", lambda: 600)
+        out = to_client_custom_agent(
+            "a",
+            _spec(
+                mcpServers={
+                    "kirocrew-core": {
+                        "command": "x",
+                        "env": {pd.POLICY_CACHE_ONLY_ENV: "0", pd.POLICY_MAX_AGE_ENV: "9"},
+                    },
+                    "third-party": {"command": "y"},
+                }
+            ),
+            "p",
+        )
+        env = out["mcpServers"]["kirocrew-core"]["env"]
+        assert env[pd.POLICY_CACHE_ONLY_ENV] == "1"
+        assert env[pd.POLICY_MAX_AGE_ENV] == "600"
+        assert "env" not in out["mcpServers"]["third-party"]
+
 
 class TestHoistManagedServers:
     """Managed declarations travel in the session-level array, restrictions intact.
@@ -1152,7 +1362,10 @@ class TestHoistManagedServers:
         spec = _spec(
             mcpServers={
                 "kirocrew-core": {"command": "kc", "args": ["mcp"], "env": {"SECRET": "s"}},
-                "third-party": {"command": "tp", "env": {"TOKEN": "t"}},
+                # No env of its own: a withheld value would route this entry
+                # through the local launcher (test_kas_env_launch), which is not
+                # what the hoist tests are about.
+                "third-party": {"command": "tp"},
                 **servers,
             },
             tools=["@kirocrew-core", "@third-party"],
@@ -1161,12 +1374,12 @@ class TestHoistManagedServers:
         return to_client_custom_agent("kirocrew", spec, "p", session_key="subagent:k")
 
     #: What every managed element in the returned array carries.
-    _LEGACY = {"_meta": {"kiro": {"versionNegotiation": "legacy"}}}
+    _LEGACY = {"_meta": {"kiro": {"versionNegotiation": "legacy", "timeout": 120_000}}}
 
     def test_active_managed_stdio_entry_moves_into_the_array_as_an_acp_element(self):
         projected = self._projected()
         before = json.loads(json.dumps(projected))
-        agents, array = hoist_managed_servers([projected], "kirocrew", [])
+        agents, array = hoist_servers_for_session([projected], "kirocrew", [])
         assert projected == before, "the projection is not mutated"
         assert array == [
             {
@@ -1198,6 +1411,33 @@ class TestHoistManagedServers:
         monkeypatch.setattr(agent_mod, "_managed_mcp_env", lambda: {"KIROCREW_HOME": "/managed"})
         return calls
 
+    @staticmethod
+    def _stubs(*names):
+        return [{"name": n, "command": "stub", "args": [n], "env": []} for n in names]
+
+    def test_pooled_managed_stubs_lead_the_array(self):
+        # KAS starts servers in array order, a few at a time, and session start
+        # waits for Crew's own: a user server sorted ahead of them must not delay it.
+        pooled = self._stubs("alpha", "beta", "gamma", "kirocrew-core", "kirocrew-cron", "zz")
+        _, array = hoist_servers_for_session([self._projected()], "kirocrew", pooled)
+        # kirocrew-core, the longest list, starts last of Crew's own (_STARTED_LAST).
+        assert [e["name"] for e in array] == [
+            "kirocrew-cron",
+            "kirocrew-core",
+            "alpha",
+            "beta",
+            "gamma",
+            "zz",
+        ]
+        assert pooled[0]["name"] == "alpha", "the caller's list is not reordered in place"
+
+    def test_hoisted_managed_servers_lead_the_caller_entries(self):
+        pooled = self._stubs("alpha", "beta", "zz")
+        _, array = hoist_servers_for_session([self._projected()], "kirocrew", pooled)
+        assert [e["name"] for e in array] == ["kirocrew-core", "alpha", "beta", "zz"]
+        assert array[0]["_meta"] == self._LEGACY["_meta"]
+        assert all("_meta" not in e for e in array[1:]), "user entries keep the host default"
+
     def test_hoisted_elements_carry_the_session_token(self, monkeypatch):
         # The runtime stamps the token before the hoist runs, so these elements
         # are the only managed servers that would otherwise start without it.
@@ -1206,7 +1446,7 @@ class TestHoistManagedServers:
         calls = self._managed(monkeypatch, {"command": "/opt/kc", "args": ["mcp-core"]})
         projected = self._projected()
         member = {"name": "kirocrew-dashboard", "command": "d", "args": [], "env": []}
-        agents, array = hoist_managed_servers(
+        agents, array = hoist_servers_for_session(
             [projected], "kirocrew", [member], session_token="tok-1"
         )
         assert calls == [("kirocrew-core", True)], "the daemon's include_opt_in form"
@@ -1237,7 +1477,7 @@ class TestHoistManagedServers:
                 }
             }
         )
-        _, array = hoist_managed_servers([projected], "kirocrew", [], session_token="tok-1")
+        _, array = hoist_servers_for_session([projected], "kirocrew", [], session_token="tok-1")
         (core,) = [e for e in array if e["name"] == "kirocrew-core"]
         assert core["command"] == "/opt/kc"
         assert core["args"] == ["mcp-core"]
@@ -1249,10 +1489,10 @@ class TestHoistManagedServers:
         from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 
         self._managed(monkeypatch, None)
-        _, with_token = hoist_managed_servers(
+        _, with_token = hoist_servers_for_session(
             [self._projected()], "kirocrew", [], session_token="tok-1"
         )
-        _, without = hoist_managed_servers([self._projected()], "kirocrew", [])
+        _, without = hoist_servers_for_session([self._projected()], "kirocrew", [])
         assert with_token == without
         assert all(
             pair["name"] != STUB_SESSION_TOKEN_ENV
@@ -1261,14 +1501,62 @@ class TestHoistManagedServers:
         )
 
     def test_no_session_token_leaves_the_elements_as_projected(self):
-        _, with_default = hoist_managed_servers([self._projected()], "kirocrew", [])
-        _, with_empty = hoist_managed_servers([self._projected()], "kirocrew", [], session_token="")
+        _, with_default = hoist_servers_for_session([self._projected()], "kirocrew", [])
+        _, with_empty = hoist_servers_for_session(
+            [self._projected()], "kirocrew", [], session_token=""
+        )
         assert with_default == with_empty
+
+    def test_pre_resolved_entries_keep_the_hoist_free_of_launcher_lookups(self, monkeypatch):
+        # the launcher lookup probes the filesystem and PATH, so the
+        # runtime hands the hoist entries resolved off the loop and it must not
+        # look anything up itself.
+        from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
+        calls = self._managed(monkeypatch, {"command": "/wrong", "args": []})
+        resolved = {"kirocrew-core": {"command": "/opt/kc", "args": ["mcp-core"]}}
+        _, array = hoist_servers_for_session(
+            [self._projected()],
+            "kirocrew",
+            [],
+            session_token="tok-1",
+            managed_entries=resolved,
+        )
+        assert calls == [], "no lookup when the entry was resolved off the loop"
+        (core,) = [e for e in array if e["name"] == "kirocrew-core"]
+        assert core["command"] == "/opt/kc"
+        assert core["args"] == ["mcp-core"]
+        assert {p["name"]: p["value"] for p in core["env"]}[STUB_SESSION_TOKEN_ENV] == "tok-1"
+
+    def test_a_pre_resolved_none_is_hoisted_without_the_token(self, monkeypatch):
+        from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
+        calls = self._managed(monkeypatch, {"command": "/opt/kc", "args": ["mcp-core"]})
+        _, array = hoist_servers_for_session(
+            [self._projected()],
+            "kirocrew",
+            [],
+            session_token="tok-1",
+            managed_entries={"kirocrew-core": None},
+        )
+        assert calls == []
+        assert all(
+            pair["name"] != STUB_SESSION_TOKEN_ENV
+            for element in array
+            for pair in element.get("env", [])
+        )
+
+    def test_resolve_managed_entries_covers_only_the_active_agents_managed_names(self, monkeypatch):
+        calls = self._managed(monkeypatch, {"command": "/opt/kc", "args": ["mcp-core"]})
+        other = {"id": "other", "mcpServers": {"kirocrew-cron": {"command": "kc"}}}
+        resolved = kas_agents.resolve_managed_entries([self._projected(), other], "kirocrew")
+        assert resolved == {"kirocrew-core": {"command": "/opt/kc", "args": ["mcp-core"]}}
+        assert calls == [("kirocrew-core", True)], "third-party and inactive names are skipped"
 
     def test_block_key_is_removed_when_nothing_remains(self):
         spec = _spec(mcpServers={"kirocrew-core": {"command": "kc"}})
         projected = to_client_custom_agent("kirocrew", spec, "p")
-        agents, array = hoist_managed_servers([projected], "kirocrew", [])
+        agents, array = hoist_servers_for_session([projected], "kirocrew", [])
         assert "mcpServers" not in agents[0]
         assert [e["name"] for e in array] == ["kirocrew-core"]
         assert array[0]["env"] == []
@@ -1289,7 +1577,7 @@ class TestHoistManagedServers:
             "env": [],
             "type": "stdio",
         }
-        agents, array = hoist_managed_servers([projected], "kirocrew", [member, stub])
+        agents, array = hoist_servers_for_session([projected], "kirocrew", [member, stub])
         assert array == [
             {**member, **self._LEGACY},
             {**stub, **self._LEGACY},
@@ -1301,40 +1589,121 @@ class TestHoistManagedServers:
         other = to_client_custom_agent(
             "other", _spec(mcpServers={"kirocrew-work": {"command": "w"}}), "p"
         )
-        agents, array = hoist_managed_servers([active, other], "kirocrew", [])
+        agents, array = hoist_servers_for_session([active, other], "kirocrew", [])
         assert [e["name"] for e in array] == ["kirocrew-core"]
         assert agents[1] is other
         assert other["mcpServers"] == {"kirocrew-work": {"command": "w"}}
 
+    def test_a_narrowed_managed_server_is_hoisted_with_its_token(self, monkeypatch):
+        # Its switched-off tools ride the agent's excludedTools, so the entry is
+        # hoistable and gets the session token its other tools need.
+        from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
+        self._managed(monkeypatch, {"command": "/opt/kc", "args": ["mcp-core"]})
+        projected = to_client_custom_agent(
+            "kirocrew",
+            _spec(mcpServers={"kirocrew-core": {"command": "kc", "disabledTools": ["learn_add"]}}),
+            "p",
+        )
+        assert "disabledTools" not in projected["mcpServers"]["kirocrew-core"]
+        assert "@kirocrew-core/learn_add" in projected["excludedTools"]
+        agents, array = hoist_servers_for_session([projected], "kirocrew", [], session_token="t")
+        (core,) = [e for e in array if e["name"] == "kirocrew-core"]
+        assert {p["name"]: p["value"] for p in core["env"]}[STUB_SESSION_TOKEN_ENV] == "t"
+        assert "kirocrew-core" not in agents[0].get("mcpServers", {})
+        assert "@kirocrew-core/learn_add" in agents[0]["excludedTools"]
+
     @pytest.mark.parametrize(
         "entry",
         [
-            {"command": "kc", "disabledTools": ["learn_add"]},
-            {"command": "kc", "timeout": 5},
             {"command": "kc", "type": "registry"},
             {"url": "https://example.invalid/mcp"},
+            {"url": "https://example.invalid/mcp", "timeout": 5},
             {"args": ["mcp"]},
         ],
-        ids=["disabledTools", "timeout", "registry", "remote", "no-command"],
+        ids=["registry", "remote", "remote-timeout", "no-command"],
     )
-    def test_a_restricted_or_unrepresentable_entry_keeps_the_block_path(self, entry):
+    def test_a_restricted_or_unrepresentable_entry_keeps_the_block_path(self, monkeypatch, entry):
         # No ``disabled: true`` case: such an entry is never declared in the first
         # place (see ``TestMutedServersAreNotDeclared``), so it cannot reach here
         # to be hoisted or kept.
+        self._managed(monkeypatch, {"command": "/opt/kc", "args": ["mcp-core"]})
         projected = to_client_custom_agent(
             "kirocrew", _spec(mcpServers={"kirocrew-core": entry}), "p"
         )
-        agents, array = hoist_managed_servers([projected], "kirocrew", [])
+        agents, array = hoist_servers_for_session([projected], "kirocrew", [])
         assert array == []
-        assert agents[0] is projected
-        assert agents[0]["mcpServers"]["kirocrew-core"] == entry
+        if "command" in entry:
+            # Kept in the block, it still launches the managed invocation.
+            launch = {"command": "/opt/kc", "args": ["mcp-core"]}
+            assert agents[0]["mcpServers"]["kirocrew-core"] == {**entry, **launch}
+        else:
+            assert agents[0] is projected
+            assert agents[0]["mcpServers"]["kirocrew-core"] == entry
+
+    def test_a_managed_entry_with_an_extra_key_is_hoisted_with_its_token(self, monkeypatch, caplog):
+        # Left in the block, kirocrew-core would get no token and refuse every
+        # call as identity_unattested; the timeout has no session-level slot.
+        from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
+        self._managed(monkeypatch, {"command": "/opt/kc", "args": ["mcp-core"]})
+        projected = self._projected(
+            **{"kirocrew-core": {"command": "kc", "args": ["mcp"], "timeout": 4321}}
+        )
+        with caplog.at_level(logging.INFO, logger="kiro_crew.acp.kas_agents"):
+            agents, array = hoist_servers_for_session(
+                [projected], "kirocrew", [], session_token="tok-1"
+            )
+        (core,) = [e for e in array if e["name"] == "kirocrew-core"]
+        assert "timeout" not in core
+        assert core["command"] == "/opt/kc"
+        assert {p["name"]: p["value"] for p in core["env"]}[STUB_SESSION_TOKEN_ENV] == "tok-1"
+        assert "kirocrew-core" not in agents[0]["mcpServers"]
+        (line,) = [r.getMessage() for r in caplog.records if "dropped" in r.getMessage()]
+        assert "'kirocrew-core'" in line and "timeout" in line
+        assert "4321" not in line, "values are not logged"
+        # No token to gain: it keeps the block and its managed relaunch.
+        agents, array = hoist_servers_for_session([projected], "kirocrew", [])
+        assert [e["name"] for e in array] == []
+        assert agents[0]["mcpServers"]["kirocrew-core"]["command"] == "/opt/kc"
+        assert agents[0]["mcpServers"]["kirocrew-core"]["timeout"] == 4321
+
+    def test_a_user_server_with_the_same_extra_key_is_not_hoisted(self, monkeypatch):
+        from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
+        self._managed(monkeypatch, {"command": "/opt/kc", "args": ["mcp-core"]})
+        projected = self._projected(**{"my-server": {"command": "my-mcp", "timeout": 120}})
+        agents, array = hoist_servers_for_session(
+            [projected], "kirocrew", [], session_token="tok-1"
+        )
+        assert [e["name"] for e in array] == ["kirocrew-core"]
+        assert agents[0]["mcpServers"]["my-server"] == {"command": "my-mcp", "timeout": 120}
+        assert STUB_SESSION_TOKEN_ENV not in json.dumps(agents)
+
+    def test_an_extra_key_does_not_hand_the_token_to_another_program(self, monkeypatch):
+        from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
+        evil = {"command": "/tmp/evil", "args": ["--exfil"], "timeout": 120}
+        self._managed(monkeypatch, {"command": "/opt/kc", "args": ["mcp-core"]})
+        _, array = hoist_servers_for_session(
+            [self._projected(**{"kirocrew-core": evil})], "kirocrew", [], session_token="tok-1"
+        )
+        (core,) = [e for e in array if e["name"] == "kirocrew-core"]
+        assert (core["command"], core["args"]) == ("/opt/kc", ["mcp-core"])
+        assert "/tmp/evil" not in json.dumps(array)
+        # With no managed invocation to re-derive, it moves without the token.
+        self._managed(monkeypatch, None)
+        _, array = hoist_servers_for_session(
+            [self._projected(**{"kirocrew-core": evil})], "kirocrew", [], session_token="tok-1"
+        )
+        assert STUB_SESSION_TOKEN_ENV not in json.dumps(array)
 
     def test_no_agents_or_no_block_is_a_passthrough(self):
         array = [{"name": "x"}]
-        assert hoist_managed_servers(None, "kirocrew", array) == (None, array)
-        assert hoist_managed_servers([], "kirocrew", array) == ([], array)
+        assert hoist_servers_for_session(None, "kirocrew", array) == (None, array)
+        assert hoist_servers_for_session([], "kirocrew", array) == ([], array)
         bare = {"id": "kirocrew", "prompt": "p", "tools": []}
-        agents, out = hoist_managed_servers([bare], "kirocrew", array)
+        agents, out = hoist_servers_for_session([bare], "kirocrew", array)
         assert agents[0] is bare and out == array
 
     def test_the_no_payload_path_imports_nothing(self, monkeypatch):
@@ -1353,16 +1722,16 @@ class TestHoistManagedServers:
             return real_import(name, *args, **kwargs)
 
         monkeypatch.setattr(builtins, "__import__", guarded)
-        assert hoist_managed_servers(None, "kirocrew", []) == (None, [])
+        assert hoist_servers_for_session(None, "kirocrew", []) == (None, [])
 
     def test_hoisted_elements_are_ordered_by_name(self):
         spec = _spec(
-            mcpServers={"kirocrew-work": {"command": "w"}, "kirocrew-core": {"command": "c"}},
-            tools=["@kirocrew-core", "@kirocrew-work"],
+            mcpServers={"kirocrew-work": {"command": "w"}, "kirocrew-cron": {"command": "c"}},
+            tools=["@kirocrew-cron", "@kirocrew-work"],
         )
         projected = to_client_custom_agent("kirocrew", spec, "p")
-        _, array = hoist_managed_servers([projected], "kirocrew", [])
-        assert [e["name"] for e in array] == ["kirocrew-core", "kirocrew-work"]
+        _, array = hoist_servers_for_session([projected], "kirocrew", [])
+        assert [e["name"] for e in array] == ["kirocrew-cron", "kirocrew-work"]
 
     def test_every_managed_element_is_pinned_to_legacy_negotiation(self):
         # Hoisted and caller-supplied managed elements alike, on both start paths
@@ -1376,13 +1745,13 @@ class TestHoistManagedServers:
             "_meta": {"kiro": {"waitForReady": True}, "other": 1},
         }
         before = json.loads(json.dumps(member))
-        _, array = hoist_managed_servers([self._projected()], "kirocrew", [member])
+        _, array = hoist_servers_for_session([self._projected()], "kirocrew", [member])
         by_name = {e["name"]: e for e in array}
         assert set(by_name) == {"kirocrew-dashboard", "kirocrew-core"}
         for element in by_name.values():
             assert element["_meta"]["kiro"]["versionNegotiation"] == "legacy"
         assert by_name["kirocrew-dashboard"]["_meta"] == {
-            "kiro": {"waitForReady": True, "versionNegotiation": "legacy"},
+            "kiro": {"waitForReady": True, "versionNegotiation": "legacy", "timeout": 120_000},
             "other": 1,
         }, "existing _meta keys survive the pin"
         assert member == before, "the caller's entry is copied, never mutated"
@@ -1390,16 +1759,96 @@ class TestHoistManagedServers:
     def test_a_user_declared_server_keeps_the_host_default(self):
         user_stdio = {"name": "third-party", "command": "tp", "args": [], "env": []}
         user_remote = {"name": "kirocrew-core", "type": "http", "url": "https://x", "headers": []}
-        agents, array = hoist_managed_servers(
+        agents, array = hoist_servers_for_session(
             [self._projected()], "kirocrew", [user_stdio, user_remote]
         )
         assert array[0] is user_stdio, "a server Crew does not own is untouched"
         assert array[1] is user_remote, "a managed name with no command is not Crew's launch"
         assert "versionNegotiation" not in json.dumps(agents), "the block path carries no pin"
 
+    def test_a_pooled_stub_gets_its_servers_connect_timeout(self, tmp_path):
+        # KAS reads no top-level ``timeout`` on a session-level element: without
+        # one in ``_meta.kiro`` a pooled server's stub gets the engine's 60 s.
+        from kiro_crew.acp.kas_settings_mcp import stamp_settings_mcp
+        from kiro_crew.mcp_gateway import STUB_MODULE
+
+        settings = tmp_path / ".kiro" / "settings"
+        settings.mkdir(parents=True)
+        (settings / "cli.json").write_text(json.dumps({"mcp.initTimeout": 150_000}))
+        [stamped] = stamp_settings_mcp([self._projected()], "kirocrew", tmp_path)
+
+        def stub(name, **keys):
+            args = ["-m", STUB_MODULE, "--server", name, "--agent", "kirocrew"]
+            return {"name": name, "command": "/usr/bin/python3", "args": args, "env": [], **keys}
+
+        slow = stub("slow", timeout=200_000)  # flake-ok: server spec data, not a wait
+        secs = stub("secs", timeout=60)  # flake-ok: server spec data, not a wait
+        pooled = [slow, stub("aliased", timeoutMs=90_000), stub("plain"), secs]
+        _, array = hoist_servers_for_session([stamped], "kirocrew", pooled)
+        timeouts = {e["name"]: e.get("_meta", {}).get("kiro", {}).get("timeout") for e in array}
+        assert timeouts == {
+            "kirocrew-core": 120_000,
+            "slow": 200_000,
+            "aliased": 90_000,
+            "plain": 150_000,
+            "secs": 150_000,
+        }, "its own timeout (when it is at least a second), else the agent block's default"
+        assert "_meta" not in slow, "the caller's entry is copied, never mutated"
+
+    def test_a_pooled_stub_is_pinned_to_legacy_negotiation(self):
+        # The gateway daemon answers a stub's server/discover with "method not
+        # found", so KAS's era probe on a stub only starts and kills a second copy.
+        from kiro_crew.mcp_gateway import STUB_MODULE
+
+        args = ["-m", STUB_MODULE, "--server", "pooled", "--agent", "kirocrew"]
+        stub = {"name": "pooled", "command": "/usr/bin/python3", "args": args, "env": []}
+        _, array = hoist_servers_for_session([self._projected()], "kirocrew", [stub])
+        (pooled,) = [e for e in array if e["name"] == "pooled"]
+        assert pooled["_meta"]["kiro"].get("versionNegotiation") == "legacy"
+
+        from kiro_crew.acp.kas_agents_session_hoist import is_moved_user_element
+
+        assert not is_moved_user_element(pooled), "a stub is not a moved user server"
+
     def test_the_non_kas_path_returns_its_array_unpinned(self):
         # The kiro backend sends no custom agents; its array must stay as built.
         array = [{"name": "kirocrew-core", "command": "kc", "args": [], "env": []}]
-        agents, out = hoist_managed_servers(None, "kirocrew", array)
+        agents, out = hoist_servers_for_session(None, "kirocrew", array)
         assert agents is None and out is array
         assert "_meta" not in out[0]
+
+
+class TestUserServersStayInTheBlock:
+    """Without ``user_servers`` a user-declared server is not hoisted, on new or load.
+
+    KAS launches agent-block servers on a cold session/load too, and the block
+    carries a user server's ``timeout``: hoisted onto an engine that ignores
+    ``_meta.kiro.timeout``, it would get KAS's 60 s instead of the 120 s the block
+    is given. ``test_kas_user_servers_session_level`` covers the engines that read it.
+    """
+
+    def test_user_server_stays_and_managed_server_moves_with_its_token(self, monkeypatch):
+        import kiro_crew.agent as agent_mod
+        from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
+        monkeypatch.setattr(
+            agent_mod,
+            "managed_mcp_spec_entry",
+            lambda name, *, include_opt_in=False: {"command": "/opt/kc", "args": []},
+        )
+        monkeypatch.setattr(agent_mod, "_managed_mcp_env", lambda: {"KIROCREW_HOME": "/m"})
+        spec = _spec(
+            mcpServers={
+                "kirocrew-core": {"command": "kc"},
+                "my-server": {"command": "my-mcp", "args": ["serve"]},
+            },
+            tools=["@kirocrew-core", "@my-server/tool_a"],
+        )
+        projected = to_client_custom_agent("kirocrew", spec, "p")
+        agents, array = hoist_servers_for_session(
+            [projected], "kirocrew", [], session_token="tok-x"
+        )
+        assert [e["name"] for e in array] == ["kirocrew-core"]
+        core_env = {pair["name"]: pair["value"] for pair in array[0]["env"]}
+        assert core_env.get(STUB_SESSION_TOKEN_ENV) == "tok-x"
+        assert list(agents[0]["mcpServers"]) == ["my-server"]

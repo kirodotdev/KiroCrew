@@ -2,13 +2,17 @@
  *  folder, clears what hides the target, opens its ancestors, then scrolls to and
  *  flashes it with a bounded retry. */
 import { useRef, useState, useEffect, useCallback, type Dispatch, type SetStateAction, type RefObject } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { api } from '../../api/client'
+import { invalidateFoldersWhenIdle } from '../../api/chatFoldersWrite'
 import { useAppSelector, type AppDispatch } from '../../store'
 import { clearSlotReveal } from '../../store/chatSlice'
 import type { ChatFolder } from '../../types'
 import { safeSetItem } from '../../utils/safeStorage'
 import { sessionRowIdentity } from './rowIdentity'
 import { HIDDEN_FOLDERS_LS_KEY } from './persistence'
-import type { SortKey } from '../chat/sessionOrder'
+import { FOLDER_BODY_COLLAPSE_MS } from '../../components/FolderBody'
+import { staleCollapseApplies, type SortKey } from '../chat/sessionOrder'
 import type { Slot, RevealBlockingFilter } from './types'
 
 /**
@@ -50,10 +54,14 @@ const REVEAL_FLASH_HOLD_MS = 1600
  *  the classes are removed at HOLD + FADE + slack, so shortening this below
  *  the CSS duration snaps the outline off mid-fade. */
 const REVEAL_FLASH_FADE_MS = 500
+/** Margin past the folder-body open animation before a retried reveal scrolls. */
+const REVEAL_SETTLE_SLACK_MS = 50
 
 /** Consumes session and folder reveal requests and flashes the target row. */
-export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealBlockingFilters, staleCollapseMs, sortKey, isStaleExempt, slotFolders, setStaleExpanded, expandFolderAncestors, expandConductorAncestors, folders, setSlotFilter, setFilterHiddenFolders, setRevealForcedVisible, setFlatView }: {
+export function useSidebarReveal({ sidebarRootRef, rowsWithheld, dispatch, localSlots, revealBlockingFilters, staleCollapseMs, sortKey, isStaleExempt, slotFolders, setStaleExpanded, expandFolderAncestors, expandConductorAncestors, folders, drawnFolders, foldersSettled, clearSearch, setFilterHiddenFolders, setRevealForcedVisible, setFlatView, hideEmptyFolders }: {
   sidebarRootRef: RefObject<HTMLDivElement>
+  /** Board columns are still loading, so reveal targets are not stable yet. */
+  rowsWithheld: boolean
   dispatch: AppDispatch
   localSlots: Slot[]
   revealBlockingFilters: RevealBlockingFilter[]
@@ -65,10 +73,21 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
   expandFolderAncestors: (folderId: string) => void
   expandConductorAncestors: (key: string) => void
   folders: ChatFolder[]
-  setSlotFilter: Dispatch<SetStateAction<string>>
+  /** The folders the Sessions list draws (`folders` minus a hidden Bot home).
+   *  A folder reveal looks its target up here, so a folder with no row ends the
+   *  request before the text filter or the flat view is touched. */
+  drawnFolders: ChatFolder[]
+  /** The folder query is idle and its last fetch succeeded, so a folder
+   *  missing from `folders` is missing on the server too. False while the
+   *  query is in error, because a failed fetch does not show that. */
+  foldersSettled: boolean
+  /** Drop the search box's text and the folder scope ("Search in this folder"). */
+  clearSearch: () => void
   setFilterHiddenFolders: Dispatch<SetStateAction<Set<string>>>
   setRevealForcedVisible: Dispatch<SetStateAction<Set<string>>>
   setFlatView: (on: boolean) => void
+  /** `ChatConfig.hideEmptyFolders`: folder reveals accumulate instead of replacing the last one. */
+  hideEmptyFolders: boolean
 }) {
   // Reveal-in-sidebar: consume the pending request held in the store (set by
   // the session header menu). Store state rather than a window event on
@@ -78,6 +97,27 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
   // well as on change (#912 D1). The nonce makes repeat reveals of the same
   // row distinct requests, so the effect re-fires even when the key repeats.
   const revealRequest = useAppSelector(s => s.chat.revealRequest)
+  const queryClient = useQueryClient()
+  // A folder-path open whose folder is not listed yet: the request this
+  // sidebar made its own folder read for. Keyed by the request object, which a
+  // new request replaces. See the `openFoldersOnly` branch below.
+  const folderWaitRef = useRef<{ request: object } | null>(null)
+  // The current request, read by that folder read when it answers, so an
+  // answer never clears a newer request.
+  const revealRequestRef = useRef(revealRequest)
+  revealRequestRef.current = revealRequest
+  // A closed sidebar or drawer keeps this list mounted but out of the
+  // document (SessionsSidebarChrome). A request that arrives then waits for
+  // the list to come back, as it waited for the mount when closing unmounted
+  // it: `shownTick` re-runs the reveal effects when the root is back.
+  const [shownTick, setShownTick] = useState(0)
+  useEffect(() => {
+    const el = sidebarRootRef.current
+    if (!el || !revealRequest || el.isConnected || typeof ResizeObserver !== 'function') return
+    const ro = new ResizeObserver(() => { if (el.isConnected) setShownTick(t => t + 1) })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [revealRequest, sidebarRootRef])
   // Serial + pending timer for the in-flight reveal: a newer reveal cancels
   // the older retry loop, and unmount stops the pending timer outright.
   const revealRunRef = useRef<{ seq: number; timer: number | null }>({ seq: 0, timer: null })
@@ -95,6 +135,10 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
     const run = revealRunRef.current
     if (run.timer != null) clearTimeout(run.timer)
     revealFlashTimersRef.current.forEach(clearTimeout)
+    // A folder read still in flight answers to nobody once this sidebar is
+    // gone: its callback finds no wait and does nothing, so it cannot clear a
+    // request made after the unmount. The next sidebar makes its own read.
+    folderWaitRef.current = null
   }, [])
   /**
    * Scroll a revealed row into view and flash it, retrying until the row exists.
@@ -130,6 +174,7 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
     const seq = run.seq
     if (run.timer != null) { clearTimeout(run.timer); run.timer = null }
     let attempt = 0
+    let settled = false
     const tryScroll = () => {
       if (revealRunRef.current.seq !== seq) return
       let el: HTMLElement | null = null
@@ -161,6 +206,17 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
         else console.debug('reveal-in-sidebar: row never became visible for', kind, key)
         return
       }
+      // A row found on a RETRY was waiting for something to open, usually a
+      // collapsed ancestor whose FolderBody is still animating its track open.
+      // Measured now, the row sits about where the closed body was, and the
+      // opening body then pushes it past a short sidebar's edge. Scroll once the
+      // open has finished. Same serial check as the retry, so a newer reveal
+      // still cancels this one.
+      if (attempt > 0 && !settled) {
+        settled = true
+        run.timer = window.setTimeout(tryScroll, FOLDER_BODY_COLLAPSE_MS + REVEAL_SETTLE_SLACK_MS)
+        return
+      }
       const reduce = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
       if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' })
       // Visible confirmation even when the row never moved (#912 D4): an
@@ -183,14 +239,76 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
   }, [sidebarRootRef])
   useEffect(() => {
     if (!revealRequest) return
+    // Rows are temporarily replaced by a loading body; keep the request for the
+    // dependency change that mounts the list again.
+    if (rowsWithheld) return
+    // Off screen: wait for the list to come back (see `shownTick`).
+    if (sidebarRootRef.current?.isConnected === false) return
     // One field carries both kinds, so each effect answers for its own and leaves
     // the other's request alone. Two pending requests can no longer exist, which is
     // what removes the ordering hazard the old field pair had.
     if (revealRequest.kind !== 'session') return
     const key = revealRequest.target
+    const slot = localSlots.find(s => s.key === key)
+    // A new chat's or an opened fork's request (see `revealRequest.openFoldersOnly`):
+    // open the folder path and stop. The user created or forked a chat; they did
+    // not ask to drop their search or filters, so a row a filter hides stays
+    // hidden until they clear it, exactly as after a folder "+" create. A new
+    // chat is never stale-collapsed and has no conductor, and the row needs no
+    // flash to be found, so the steps below do not apply.
+    //
+    // Runs before the row lookup and prefers the request's `folderId`, because
+    // the listed row can be missing or stale when the request runs, and the
+    // folder path must open either way.
+    if (revealRequest.openFoldersOnly) {
+      const folderId = revealRequest.folderId ?? slot?.folder_id
+      // `expandFolderAncestors` walks the folder list and does nothing for an id
+      // it cannot find. Until the folder query settles that list is the empty
+      // default, which is the case when a closed mobile drawer first mounts the
+      // sidebar after the fork. So the request stays pending until the folder is
+      // listed, and this effect runs again when `folders` changes. A failed fetch
+      // keeps it pending too, for the retry or the websocket seed.
+      //
+      // A settled list can also predate the folder. An import from a new sender
+      // creates its `from <sender>` folder, and a command-bar run can create its
+      // command's folder, and the list only learns of either from a later slots
+      // frame. So a settled list without the folder makes ONE server read of its
+      // own. The read goes to the API, not through the query cache, because a
+      // folder write's optimistic `setQueryData` and its `cancelQueries` also
+      // move the cache, and neither is a server answer. Only that read can drop
+      // the request: if it lacks the folder, the folder is gone. If it lists the
+      // folder, the cache is asked to refetch and the request waits for the
+      // list to carry it. A failed read keeps the request for the next change.
+      if (folderId && !folders.some(f => f.id === folderId)) {
+        if (!foldersSettled) return
+        if (folderWaitRef.current?.request === revealRequest) return
+        const request = revealRequest
+        folderWaitRef.current = { request }
+        api.chatFolders().then(
+          (listed: ChatFolder[]) => {
+            if (folderWaitRef.current?.request !== request) return
+            if (listed.some(f => f.id === folderId)) {
+              invalidateFoldersWhenIdle(queryClient)
+              return
+            }
+            folderWaitRef.current = null
+            if (revealRequestRef.current !== request) return
+            dispatch(clearSlotReveal())
+            // eslint-disable-next-line no-console -- the folder named by a create or fork no longer exists, and nothing else records that the path was not opened
+            console.debug('reveal-in-sidebar: no folder for id', folderId)
+          },
+          () => {
+            if (folderWaitRef.current?.request === request) folderWaitRef.current = null
+          },
+        )
+        return
+      }
+      dispatch(clearSlotReveal())
+      if (folderId) expandFolderAncestors(folderId)
+      return
+    }
     // Consume immediately: the request must not survive to a later remount.
     dispatch(clearSlotReveal())
-    const slot = localSlots.find(s => s.key === key)
     if (!slot) {
       // Stale key or a session outside this surface's slot list. Not user-visible
       // (there is nothing to highlight), so leave a trace for bug reports.
@@ -212,7 +330,7 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
     // container's section pre-opened whenever the collapse next re-engages.
     // Deliberately NOT gated on `listNarrowed`: the filter clearing two lines
     // up has not committed yet, so it would still read true here.
-    if (staleCollapseMs > 0 && sortKey === 'date-desc' && !isStaleExempt(slot)) {
+    if (staleCollapseMs > 0 && staleCollapseApplies(sortKey) && !isStaleExempt(slot)) {
       const container = slotFolders[key] || 'root'
       setStaleExpanded(prev => (prev.has(container) ? prev : new Set(prev).add(container)))
     }
@@ -236,7 +354,7 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
     // session could scroll to the peer's row instead. `slot` above is resolved
     // from the LOCAL `slots` prop, so its identity is the right target.
     runReveal('session', key, sessionRowIdentity(slot))
-  }, [revealRequest, dispatch, localSlots, revealBlockingFilters, expandFolderAncestors, expandConductorAncestors, runReveal, isStaleExempt, slotFolders, staleCollapseMs, sortKey, setStaleExpanded])
+  }, [revealRequest, rowsWithheld, shownTick, sidebarRootRef, dispatch, queryClient, localSlots, folders, foldersSettled, revealBlockingFilters, expandFolderAncestors, expandConductorAncestors, runReveal, isStaleExempt, slotFolders, staleCollapseMs, sortKey, setStaleExpanded])
   // ── Reveal a FOLDER row ───────────────────────────────────────────────────
   // The folder twin of the session reveal above, driven by the command launcher's
   // Folders group and the palette's Folders tab ("search a folder, land on it").
@@ -248,13 +366,16 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
   // ChatSidebar.revealFilterDimensions pins that).
   useEffect(() => {
     if (!revealRequest) return
+    if (rowsWithheld) return
     if (revealRequest.kind !== 'folder') return
+    if (sidebarRootRef.current?.isConnected === false) return
     const folderId = revealRequest.target
     // Consume immediately: the request must not survive to a later remount.
     dispatch(clearSlotReveal())
-    const target = folders.find(f => f.id === folderId)
+    const target = drawnFolders.find(f => f.id === folderId)
     if (!target) {
-      // Deleted folder, or a request that outlived the folder list it named.
+      // Deleted folder, a request that outlived the folder list it named, or a
+      // Bot home the Sessions list does not draw (#39653).
       // eslint-disable-next-line no-console -- a reveal's only success signal is the scroll+flash, so this early return is the one path where the user's click provably did nothing and nothing else records it
       console.debug('reveal-in-sidebar: no folder for id', folderId)
       return
@@ -262,15 +383,16 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
     // A text filter hides every folder whose subtree has no match, so a reveal
     // arriving while the box holds an unrelated query would scroll to nothing.
     // Clearing it is the same "reveal means show me this row" rule the session
-    // reveal applies to its own filter dimensions.
-    setSlotFilter('')
+    // reveal applies to its own filter dimensions. A folder scope narrows the list
+    // the same way, even with an empty box, so it goes too.
+    clearSearch()
     // Un-hide the folder and its ancestors from the flat lane. Hiding a parent
     // hides the subtree (`filterHiddenSubtree`), so clearing only the target
     // itself would leave it hidden behind an ancestor.
     const chain = new Set<string>()
-    for (let cur: ChatFolder | undefined = target, guard = 0; cur && guard < folders.length + 1; guard += 1) {
+    for (let cur: ChatFolder | undefined = target, guard = 0; cur && guard < drawnFolders.length + 1; guard += 1) {
       chain.add(cur.id)
-      cur = cur.parent_id ? folders.find(f => f.id === cur!.parent_id) : undefined
+      cur = cur.parent_id ? drawnFolders.find(f => f.id === cur!.parent_id) : undefined
     }
     setFilterHiddenFolders(prev => {
       if (![...chain].some(id => prev.has(id))) return prev
@@ -286,8 +408,9 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
     // server. The rule still describes what the user wants on their next visit --
     // they asked to see this folder now, not to stop hiding it -- so a persisted
     // write would answer a question they did not ask, and could not be undone from
-    // the row it reveals.
-    setRevealForcedVisible(chain)
+    // the row it reveals. With empty folders hidden, each folder just created is
+    // revealed and must stay shown, so reveals add up; otherwise one replaces the last.
+    setRevealForcedVisible(prev => (hideEmptyFolders ? new Set([...prev, ...chain]) : chain))
     // Expand the folder and every collapsed ancestor. The folder ITSELF opening is
     // part of the destination here: landing on a folder means seeing what is in it.
     expandFolderAncestors(folderId)
@@ -299,6 +422,6 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
     // their preference comes back on reload.
     setFlatView(false)
     runReveal('folder', folderId, folderId)
-  }, [revealRequest, dispatch, folders, expandFolderAncestors, runReveal, setSlotFilter, setFilterHiddenFolders, setFlatView, setRevealForcedVisible])
+  }, [revealRequest, rowsWithheld, shownTick, sidebarRootRef, dispatch, drawnFolders, expandFolderAncestors, runReveal, clearSearch, setFilterHiddenFolders, setFlatView, setRevealForcedVisible, hideEmptyFolders])
   return { revealFlash }
 }

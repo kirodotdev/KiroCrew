@@ -131,6 +131,49 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
         # A non-object entry occupies the name as the user's.
         assert config["mcpServers"]["user-nulled"] is None
 
+    def test_edition_extra_env_keys_restored_user_values_kept(self):
+        """An entry that lost the edition's env keys gets them back on refresh.
+
+        A same-named server the user added by hand can replace the bundled entry's
+        env (an older build merged the user's command unit over it). The edition
+        needs its env keys to run the server as shipped, so a missing key is
+        restored; a key the user set keeps the user's value.
+        """
+        from kiro_crew.agent import _refresh_dynamic_fields
+
+        extra = {
+            "edition-extra": {
+                "command": "/v2/python3",
+                "env": {"MODE": "full", "REGION": "a"},
+            },
+            "no-env": {"command": "/v2/tool"},
+        }
+        config = {
+            "mcpServers": {
+                "edition-extra": {"command": "/v1/python3", "env": {"REGION": "mine"}},
+                "no-env": {"command": "/v1/tool", "env": {"K": "v"}},
+            }
+        }
+        with patch("kiro_crew.agent._extra_mcp_servers", return_value=extra):
+            _refresh_dynamic_fields(config)
+        entry = config["mcpServers"]["edition-extra"]
+        assert entry["env"] == {"REGION": "mine", "MODE": "full"}
+        # The edition's own dict is not aliased into the user's entry.
+        assert extra["edition-extra"]["env"] == {"MODE": "full", "REGION": "a"}
+        # An edition spec with no env leaves the user's env alone.
+        assert config["mcpServers"]["no-env"]["env"] == {"K": "v"}
+
+    def test_edition_extra_env_restored_when_entry_has_none(self):
+        """An entry with no env at all takes a copy of the edition's env."""
+        from kiro_crew.agent import _refresh_dynamic_fields
+
+        extra = {"edition-extra": {"command": "/v2/python3", "env": {"MODE": "full"}}}
+        config = {"mcpServers": {"edition-extra": {"command": "/v1/python3"}}}
+        with patch("kiro_crew.agent._extra_mcp_servers", return_value=extra):
+            _refresh_dynamic_fields(config)
+        assert config["mcpServers"]["edition-extra"]["env"] == {"MODE": "full"}
+        assert config["mcpServers"]["edition-extra"]["env"] is not extra["edition-extra"]["env"]
+
     def test_refresh_strips_legacy_denied_commands(self):
         # Upgrade path: an existing config injected by an older build carries a
         # stale toolsSettings.deniedCommands + autoAllowReadonly that kiro-cli
@@ -304,6 +347,39 @@ class TestMigrateRelocatedSkillUris:
         assert migrate_relocated_skill_uris() == 0
         assert json.loads(spec.read_text(encoding="utf-8"))["resources"] == [old]
 
+    def test_asks_for_state_only_for_a_spec_it_would_rewrite(self, env, monkeypatch) -> None:
+        # Each get_capabilities call reads and parses the whole capability
+        # sidecar, and this pass runs on every agent-config rebuild.
+        from kiro_crew.agent import migrate_relocated_skill_uris
+
+        _skills, agents = env
+        for i in range(3):
+            (agents / f"helper{i}.json").write_text(
+                json.dumps(
+                    {
+                        "name": f"helper{i}",
+                        "resources": [
+                            "file://AGENTS.md",
+                            "skill://~/.kiro/crew/skills/x/SKILL.md",
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+        spec = self._write(agents, [f"skill://~/.kiro/crew/skills/{self.OLD}/SKILL.md"])
+        asked: list[str] = []
+
+        def get_capabilities(name):
+            asked.append(name)
+            return None
+
+        monkeypatch.setattr("kiro_crew.agent_state.get_capabilities", get_capabilities)
+        assert migrate_relocated_skill_uris() == 1
+        assert json.loads(spec.read_text(encoding="utf-8"))["resources"] == [
+            f"skill://~/.kiro/crew/skills/{self.NEW}/SKILL.md"
+        ]
+        assert asked == [json.loads(spec.read_text(encoding="utf-8"))["name"]]
+
     def test_leaves_workspace_relative_and_wildcard_uris_alone(self, env) -> None:
         from kiro_crew.agent import migrate_relocated_skill_uris
 
@@ -382,25 +458,31 @@ class TestRefreshDynamicFieldsSyncsConfigModel:
             _refresh_dynamic_fields(config)
         assert config["model"] == "claude-opus-4.8"
 
-    def test_auto_sentinel_does_not_clobber_agent_model(self, tmp_path: Path):
+    @pytest.mark.parametrize(
+        ("config_model", "spec_model"),
+        [
+            # "auto" defers to managed/shipped resolution; it must not overwrite
+            # the existing agent-file model with the literal "auto".
+            pytest.param(
+                "auto", "claude-haiku-4.5", id="test_auto_sentinel_does_not_clobber_agent_model"
+            ),
+            pytest.param(
+                None,
+                "claude-sonnet-4.6",
+                id="test_no_config_model_leaves_agent_model_untouched",
+            ),
+        ],
+    )
+    def test_a_deferring_config_model_leaves_the_agent_model_untouched(
+        self, tmp_path: Path, config_model: str | None, spec_model: str
+    ):
         from kiro_crew.agent import _refresh_dynamic_fields
 
-        # "auto" defers to managed/shipped resolution; it must not overwrite
-        # the existing agent-file model with the literal "auto".
-        mc = self._write_mc_config(tmp_path, "auto")
-        config = {"name": "kirocrew", "model": "claude-haiku-4.5"}
+        mc = self._write_mc_config(tmp_path, config_model)
+        config = {"name": "kirocrew", "model": spec_model}
         with patch("kiro_crew.agent._mc_config_path", return_value=mc):
             _refresh_dynamic_fields(config)
-        assert config["model"] == "claude-haiku-4.5"
-
-    def test_no_config_model_leaves_agent_model_untouched(self, tmp_path: Path):
-        from kiro_crew.agent import _refresh_dynamic_fields
-
-        mc = self._write_mc_config(tmp_path, None)
-        config = {"name": "kirocrew", "model": "claude-sonnet-4.6"}
-        with patch("kiro_crew.agent._mc_config_path", return_value=mc):
-            _refresh_dynamic_fields(config)
-        assert config["model"] == "claude-sonnet-4.6"
+        assert config["model"] == spec_model
 
 
 class TestResetAgentModel:

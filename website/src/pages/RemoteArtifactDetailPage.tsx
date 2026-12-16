@@ -4,7 +4,7 @@ import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query'
 import { ArrowLeft, ExternalLink, GitFork, Loader2, User, MessageSquare, RotateCw, Eye } from 'lucide-react'
 import { useTheme } from '../hooks/useTheme'
 import { safeHttpUrl } from '../lib/safeUrl'
-import { buildSrcdoc, readThemeVars } from '../lib/widgetSrcdoc'
+import { AGENT_PAGE_SANDBOX, buildSrcdoc, readThemeVars } from '../lib/widgetSrcdoc'
 import { api } from '../api/client'
 import { PageHeader, Card, Badge, Btn } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
@@ -22,7 +22,9 @@ import type { ArtifactComment } from '../types'
 
 import { i18nT } from '../i18n/t'
 import { useSandboxDoc } from '../hooks/useSandboxDoc'
+import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
 import { useFrameSrc } from '../hooks/useFrameSrc'
+import { useFrameAliveRecovery } from '../hooks/useFrameAliveRecovery'
 import { useSilentLoadWatch } from '../hooks/useSilentLoadWatch'
 
 /** The selection an open comment composer annotates, resolved while it was
@@ -195,8 +197,8 @@ export default function RemoteArtifactDetailPage() {
     setOrphanedPostError(null)
     postMut.reset(); replyMut.reset(); markReviewMut.reset(); deleteMut.reset()
   }, [postMut, replyMut, markReviewMut, deleteMut])
-  const onAdd = useCallback((text: string) => { setOrphanedPostError(null); postMut.mutate({ text }) }, [postMut])
-  const onReply = useCallback((parentId: string, text: string) => { setOrphanedPostError(null); replyMut.mutate({ parentId, text }) }, [replyMut])
+  const onAdd = useCallback((text: string) => { setOrphanedPostError(null); return postMut.mutateAsync({ text }).then(() => true, () => false) }, [postMut])
+  const onReply = useCallback((parentId: string, text: string) => { setOrphanedPostError(null); return replyMut.mutateAsync({ parentId, text }).then(() => true, () => false) }, [replyMut])
   const onMarkReview = useCallback((id: string) => { setOrphanedPostError(null); markReviewMut.mutate(id) }, [markReviewMut])
   const onDelete = useCallback((id: string) => { setOrphanedPostError(null); deleteMut.mutate(id) }, [deleteMut])
   const noop = useCallback(() => {}, [])
@@ -260,7 +262,7 @@ export default function RemoteArtifactDetailPage() {
   const isHtml = ctype.includes('html')
   const isMarkdown = ctype.includes('markdown') || ctype.includes('text/md')
   const srcdoc = useMemo(
-    () => (isHtml && art?.content ? buildSrcdoc({ html: art.content, themeVars, mode: theme, enableComments: true }) : null),
+    () => (isHtml && art?.content ? buildSrcdoc({ html: art.content, themeVars, mode: theme, enableComments: true, linkBridge: true, aliveReply: true }) : null),
     [isHtml, art?.content, themeVars, theme],
   )
   // A gateway-served document, not a `blob:` URL — the same reason the artifact
@@ -269,6 +271,12 @@ export default function RemoteArtifactDetailPage() {
   const { url: blobUrl, failed, pending, retry } = useSandboxDoc(srcdoc)
   // Later documents replace the first in place (hooks/useFrameSrc.ts).
   const frameSrc = useFrameSrc(iframeRef, blobUrl)
+  // The browser can reload this frame by itself onto its spent url: re-mint when
+  // the document stops answering (AGENT_PAGE_SANDBOX grants scripts).
+  useFrameAliveRecovery(iframeRef, blobUrl, true, retry)
+  // Links in a shared page open through the host after a real click in this
+  // frame (the frame itself grants no popups), or through the button it returns.
+  const linkChip = useFrameLinkBridge([iframeRef])
   // A mint can succeed while the frame never fires `load` — a visible-but-blank
   // frame here, since this surface has no opacity gate. `silent` overlays the
   // same notice + retry the mint-`failed` branch uses so the blank is explained
@@ -426,11 +434,16 @@ export default function RemoteArtifactDetailPage() {
                 <ExternalLink size={13} /> {i18nT('pages.remoteArtifactDetailPage.open_original')}
               </Btn>
             )}
+            {/* aria-disabled, not disabled: a disabled button leaves the tab
+                order, so a keyboard Fork would drop focus to the page while
+                it runs and stay lost on a refused fork. The classes repeat a
+                disabled primary's look. */}
             <Btn
               type="button"
               primary
-              onClick={handleFork}
-              disabled={forking}
+              onClick={() => { if (!forking) handleFork() }}
+              aria-disabled={forking || undefined}
+              className="aria-disabled:bg-bg-hover aria-disabled:text-muted aria-disabled:border-transparent aria-disabled:shadow-none aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
               title={i18nT('pages.remoteArtifactDetailPage.fork_into_your_local_artifacts_editable_copy')}
             >
               {forking ? <Loader2 size={13} className="animate-spin" /> : <GitFork size={13} />} {i18nT('pages.remoteArtifactDetailPage.fork')}
@@ -471,13 +484,14 @@ export default function RemoteArtifactDetailPage() {
           <div className="flex-1 min-w-0">
             {isHtml ? (
               <div ref={iframeBodyRef} className="relative rounded-xl border border-border bg-card overflow-hidden" style={{ minHeight: 480 }}>
+                {linkChip}
                 {blobUrl ? (
                   /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- onLoad is a frame-load lifecycle handler (it clears the silent-load watch), not a user interaction; the frame's own content is what a keyboard reaches, and nothing here can be triggered from one */
                   <iframe
                     ref={iframeRef}
                     src={frameSrc}
                     onLoad={onFrameLoaded}
-                    sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+                    sandbox={AGENT_PAGE_SANDBOX}
                     // NO clipboard-write delegation here, deliberately. These frames host
                     // agent-generated HTML whose scripts run on load, so a delegated
                     // permission would let one overwrite the user's clipboard with no Copy
@@ -500,7 +514,17 @@ export default function RemoteArtifactDetailPage() {
                 ) : failed ? (
                   <div className="p-6 flex items-center gap-3 text-text">
                     <span>{i18nT('components.artifactBody.could_not_render')}</span>
-                    <Btn onClick={retry} disabled={pending} className="flex items-center gap-1">
+                    {/* aria-disabled + aria-busy, not native disabled: a disabled
+                        button leaves the tab order, so a keyboard Retry would drop
+                        focus to the page while the re-mint runs. The guard ignores
+                        a second press; the classes repeat the default disabled
+                        look so busy looks unchanged. */}
+                    <Btn
+                      onClick={() => { if (!pending) retry() }}
+                      aria-disabled={pending || undefined}
+                      aria-busy={pending || undefined}
+                      className="flex items-center gap-1 aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
+                    >
                       <RotateCw className="lucide-inline" />
                       {i18nT('components.artifactBody.retry')}
                     </Btn>
@@ -554,7 +578,15 @@ export default function RemoteArtifactDetailPage() {
                           : 'components.artifactBody.no_longer_showing')}
                       </span>
                     )}
-                    <Btn onClick={retry} disabled={pending} className="flex items-center gap-1">
+                    {/* aria-disabled + aria-busy, not native disabled: see the
+                        in-flow Retry above. Keeps the button focusable while the
+                        re-mint runs and ignores a second press. */}
+                    <Btn
+                      onClick={() => { if (!pending) retry() }}
+                      aria-disabled={pending || undefined}
+                      aria-busy={pending || undefined}
+                      className="flex items-center gap-1 aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:active:scale-100"
+                    >
                       {failed ? <RotateCw className="lucide-inline" /> : <Eye className="lucide-inline" />}
                       {i18nT(failed
                         ? 'components.artifactBody.retry'
@@ -566,7 +598,7 @@ export default function RemoteArtifactDetailPage() {
             ) : (
               <div ref={mdScrollerRef} className="relative rounded-xl border border-border bg-card overflow-auto p-5" style={{ minHeight: 480, height: 'calc(100vh - 240px)' }}>
                 {isMarkdown
-                  ? <div ref={mdPreviewRef} className="msg-content text-sm leading-relaxed"><MarkdownRenderer content={art.content ?? ''} /></div>
+                  ? <div ref={mdPreviewRef} data-hl-scope="" className="msg-content text-sm leading-relaxed"><MarkdownRenderer content={art.content ?? ''} /></div>
                   : <pre className="text-[13px] text-text whitespace-pre-wrap break-words font-mono">{art.content ?? ''}</pre>}
                 {isMarkdown && comments.length > 0 && (
                   <InlineCommentOverlay
@@ -594,6 +626,8 @@ export default function RemoteArtifactDetailPage() {
 
           {sidebarOpen && (
             <CommentsSidebar
+              // Per artifact, like the toolbars above: a box left open on A must not post to B.
+              key={`${provider}/${externalId}`}
               comments={comments}
               loading={commentsQuery.isFetching}
               remoteSyncError={remoteSyncError}

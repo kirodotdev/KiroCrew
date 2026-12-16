@@ -4,7 +4,7 @@ Building each row with ``{**dataclasses.asdict(agent_cfg)}`` would make its
 response contract "every field ``KiroCrewAgentConfig`` has, plus every field
 anyone adds later", automatically — a field added by someone who never looked
 at this endpoint would ship to the browser by omission. Both row sources use an
-explicit allowlist instead, mirroring the rule ``handlers/members.py`` already
+explicit allowlist instead, mirroring the rule ``handlers/members_roster.py`` already
 documents for ``GET /api/members``.
 
 These tests are the half that keeps it converted. The key set is pinned as a
@@ -26,6 +26,7 @@ from typing import cast
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from redaction_structured_cases import B64URL, github_classic, synth
 
 from kiro_crew.config.sections import KiroCrewAgentConfig, _safe_avatar
 from kiro_crew.dashboard.handlers.agents import (
@@ -36,7 +37,8 @@ from kiro_crew.dashboard.handlers.agents import (
 )
 
 # The EXACT key set every row carries, from BOTH sources (the ``cfg.agents``
-# rows and the project-scope rows). ``name`` and ``scope`` are handler-added;
+# rows and the project-scope rows). ``name``, ``scope``, ``owns_mate_file`` and
+# ``own_model`` are handler-added;
 # the rest are allowlisted record fields. Changing this set is a
 # network-boundary contract change: check the frontend consumers first
 # (``website/src/components/AgentSelector.tsx`` declares the ``KiroCrewAgent``
@@ -45,10 +47,12 @@ ROSTER_ROW_KEYS = frozenset(
     {
         "name",
         "scope",
+        "owns_mate_file",
         "kiro_agent",
         "workspace",
         "memory_store",
         "model",
+        "own_model",
         "reasoning_effort",
         "display_name",
         "description",
@@ -58,6 +62,9 @@ ROSTER_ROW_KEYS = frozenset(
         "avatar",
     }
 )
+
+# The keys the handler writes rather than copies off the record.
+HANDLER_ADDED_KEYS = frozenset({"name", "scope", "owns_mate_file", "own_model"})
 
 # Record fields deliberately withheld, each verified to have no consumer in
 # ``website/src``: the two watchdog windows and the compaction default are
@@ -69,6 +76,9 @@ ROSTER_ROW_KEYS = frozenset(
 WITHHELD_RECORD_FIELDS = frozenset(
     {
         "member_id",
+        # A crewmate's harness pin: read only by the owner, through
+        # GET /api/agents/resolved-model, never on this roster.
+        "acp_backend",
         "watchdog_tool_stall_suspect_secs",
         "watchdog_tool_stall_hard_cap_secs",
         # Per-agent compaction default: read by the session manager and shown
@@ -76,6 +86,14 @@ WITHHELD_RECORD_FIELDS = frozenset(
         "autocompact_pct",
         "telegram_account",
         "starred",
+        # The starred crew's left-dock position: same home as ``starred``,
+        # read only from ``GET /api/members`` by the dock.
+        "star_order",
+        # The Profile tab's one-click-card-send switch: shipped on GET /api/members
+        # (the profile card's own read), not here, so the crew editor does not
+        # round-trip it.
+        "dashboard_card_send",
+        "show_sessions_in_list",
         # Shipped on GET /api/members (the profile card's own read), not here:
         # the crew editor echoes this row back, and must not round-trip it.
         "approval_mode",
@@ -83,6 +101,18 @@ WITHHELD_RECORD_FIELDS = frozenset(
         # read by `session_create`, which the crew editor never shows.
         "worker_model",
         "worker_reasoning_effort",
+        # Same home and same reason: the profile card's Workers at once limit,
+        # read by `session_create`.
+        "max_workers",
+        # The .crewmate provenance stamp (rfc-crewmate-share.md §5.4 step 5):
+        # written once by the import's create, rendered by nothing yet.
+        "imported",
+        # Same home and same reason: the owner's Workers can conduct switch,
+        # read at each worker's session start (``members.conducting_worker_session``).
+        "worker_conducts",
+        # The Bot's empty-chat prompts: shipped on GET /api/members (the chat's own
+        # read), not here, so the crew editor does not round-trip them.
+        "starters",
     }
 )
 
@@ -206,9 +236,9 @@ class TestRosterRowKeySet:
         The row-level tests cover ``redact=`` directly; this one covers the
         WIRING -- that the handler reads the caller class off the request at all.
         A middleware sets ``request["app"]``, which is what ``token_auth`` does
-        for a verified app token and what ``members.py::_deny_app_caller`` reads.
+        for a verified app token and what ``members_access.py::_deny_app_caller`` reads.
         """
-        probe = "AKIAIOSFODNN7EXAMPLE"
+        probe = github_classic(seed=28)
         seed = _seed_config_with_every_field_set()
         seed["agents"]["roster-probe"]["description"] = f"see {probe}"
         tmp = tmp_path / "config.json"
@@ -248,7 +278,7 @@ class TestRosterRowIsAnAllowlistNotASpread:
         unclassified = record_fields - ROSTER_ROW_KEYS - WITHHELD_RECORD_FIELDS
         assert not unclassified, (
             f"KiroCrewAgentConfig grew {sorted(unclassified)}. GET /api/agents is an "
-            "explicit allowlist (#8454), so decide deliberately: add the field to "
+            "explicit allowlist, so decide deliberately: add the field to "
             "_agent_roster_row AND ROSTER_ROW_KEYS if the dashboard needs it, or to "
             "WITHHELD_RECORD_FIELDS if it must not leave the process."
         )
@@ -256,7 +286,7 @@ class TestRosterRowIsAnAllowlistNotASpread:
         # stop classifying anything and let the next added field through.
         assert WITHHELD_RECORD_FIELDS <= record_fields
         # And the allowlist must not claim a record field that does not exist.
-        assert ROSTER_ROW_KEYS - {"name", "scope"} <= record_fields
+        assert ROSTER_ROW_KEYS - HANDLER_ADDED_KEYS <= record_fields
 
     def test_an_attribute_the_allowlist_does_not_name_is_dropped(self) -> None:
         """Behavioral proof, not just a literal comparison.
@@ -297,7 +327,7 @@ class TestRosterRowIsAnAllowlistNotASpread:
 class TestUnshowableValuesAreMasked:
     """The read half: nothing that cannot be shown verbatim leaves as content."""
 
-    PROBE = "AKIAIOSFODNN7EXAMPLE"
+    PROBE = github_classic(seed=28)
     # The five declared-``str`` record fields a roster row ships besides the
     # ones with their own inline guard. The loader now pins all of them to
     # their default on a non-string (``_safe_str``), so the mask below is
@@ -311,7 +341,7 @@ class TestUnshowableValuesAreMasked:
     # ``TestAvatarIsShapeAllowlistedNotMasked``. Excluded here rather than
     # softening these assertions, so the rule for every other field stays
     # "the sentinel, exactly".
-    RECORD_FIELDS_SHIPPED = tuple(sorted(ROSTER_ROW_KEYS - {"name", "scope", "avatar"}))
+    RECORD_FIELDS_SHIPPED = tuple(sorted(ROSTER_ROW_KEYS - HANDLER_ADDED_KEYS - {"avatar"}))
 
     def _full(self) -> KiroCrewAgentConfig:
         return KiroCrewAgentConfig(
@@ -356,16 +386,21 @@ class TestUnshowableValuesAreMasked:
         """`dict[str, object]` is honest about exactly one field, not a loophole.
 
         Every value is a `str` but `avatar`, which is a `dict` the dashboard needs
-        verbatim. Asserting the exception BY NAME means a second structured field
-        cannot appear without this test failing.
+        verbatim, and `owns_mate_file`, a handler-computed `bool`. Asserting the
+        exceptions BY NAME means another non-string field cannot appear without
+        this test failing.
         """
         cfg = KiroCrewAgentConfig()
         object.__setattr__(cfg, "description", {"nested": "object"})
         for redact in (False, True):
             row = _agent_roster_row("probe", "global", cfg, redact=redact)
             assert isinstance(row["avatar"], dict)
+            assert row["owns_mate_file"] is False
             non_str = {k for k, v in row.items() if not isinstance(v, str)}
-            assert non_str == {"avatar"}, f"unexpected structured value(s): {non_str}"
+            assert non_str == {
+                "avatar",
+                "owns_mate_file",
+            }, f"unexpected non-string value(s): {non_str}"
 
     def test_owner_keeps_name_addressable_but_app_token_does_not_need_it(self) -> None:
         """``name`` survives only where something can actually address it.
@@ -430,7 +465,9 @@ class TestAvatarIsShapeAllowlistedNotMasked:
     nothing, and a masked ``kind`` loses ghost-vs-image.
     """
 
-    PROBE = "AKIAIOSFODNN7EXAMPLE"
+    # Avatar strings are cut to 32 characters, so the probe is a credential that
+    # fits whole: a GitLab token is 26.
+    PROBE = "glpat-" + synth(20, B64URL, 14)
     FILE_PIN = "0123456789abcdef.png"
 
     def test_a_credential_shaped_trait_value_is_masked(self) -> None:
@@ -630,7 +667,7 @@ class TestCredentialShapedNamesAreRefusedAtCreation:
     logs, error messages and telemetry. Refusing it at creation closes the source.
     """
 
-    PROBE = "AKIAIOSFODNN7EXAMPLE"
+    PROBE = github_classic(seed=28)
 
     def test_the_create_rule_is_keyed_to_the_read_rule(self) -> None:
         """One detector, so the two halves cannot drift apart.
@@ -720,7 +757,7 @@ class TestCredentialShapedNamesAreRefusedAtCreation:
 class TestCallerClassIsTheOwnerPredicate:
     """Who counts as the owner is delegated, not hand-rolled per caller class."""
 
-    PROBE = "AKIAIOSFODNN7EXAMPLE"
+    PROBE = github_classic(seed=28)
 
     def _app(self, *, user: str, owner_id: str) -> web.Application:
         """An app whose requests carry a dashboard identity and an owner_id.
@@ -841,7 +878,7 @@ class TestCallerClassIsTheOwnerPredicate:
 class TestMaskIsTreatedAsUnchangedOnWrite:
     """The write half, without which the read half destroys stored config."""
 
-    PROBE = "AKIAIOSFODNN7EXAMPLE"
+    PROBE = github_classic(seed=28)
 
     @pytest.fixture(autouse=True)
     def _as_owner(self, monkeypatch):

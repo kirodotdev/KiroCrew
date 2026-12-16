@@ -1,10 +1,13 @@
 import React from 'react'
 import { useSearchParams, useLocation, useNavigate } from 'react-router-dom'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
+import { MoreBelowCue } from './MoreBelowCue'
+import { keepRowInMenuView } from '../lib/menuRowReveal'
 import { NavBackBar } from './NavBackBar'
 import { useRegisterNavigationLeaveGuard, usePublishNavigationStake } from './NavigationLeaveGuard'
 import { hasSubSelection, deleteSubSelection, COARSE_TOUCH_TARGET, SUBNAV_PUSH_STATE, toPathSegment, parsePathSegments } from './subNavParams'
 import { useIsMobile } from '../hooks/useIsMobile'
+import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { useVisualViewport } from '../hooks/useVisualViewport'
 import { useBottomTerminalOpen, useTerminalPosition } from '../hooks/useBottomTerminal'
@@ -14,17 +17,28 @@ import { safeGetSessionItem, safeSetSessionItem } from '../utils/safeStorage'
 
 import { i18nT } from '../i18n/t'
 import { Glass } from './Glass'
+import { guideAnchor } from '../uiLocations/targetRegistry'
 export interface SidePanelTab {
   key: string
   label: string
   icon: React.ReactNode
   /** Background of a coloured rounded tile drawn behind `icon` (a `--tile-*`
    *  token), the way System Settings marks each section. Omitted: the bare icon
-   *  in `--muted`, as every other host of this layout renders it. */
+   *  in `--muted`, as every other host of this layout renders it. The tile
+   *  sizes a Lucide `svg` and a masked brand glyph (`BrandGlyph`'s `span`, whose
+   *  inline size it overrides) alike. */
   tile?: string
   description?: string
+  /** The pane draws its own visible header (Settings > Kiro account's centered
+   *  account header), so the layout's title row with `label`, `description`
+   *  and a `header`-docked `headerRight` is left out. The label stays as a
+   *  visually hidden heading, so a screen reader still meets the tab's title
+   *  first. */
+  ownHeader?: boolean
   /** Presence dot after the label (e.g. About while an update is available). */
   dot?: boolean
+  /** The dot's accessible name; defaults to "update available". */
+  dotLabel?: string
   /** Count pill after the label, for items waiting on the user inside this tab
    *  (e.g. Skills while generated skill candidates wait for review). Nothing
    *  renders at a count of 0. `label` names what is counted, count included,
@@ -40,10 +54,9 @@ export interface SidePanelTab {
   /** Contain THIS tab's pane to the viewport instead of letting the page grow:
    *  the tab's own header stays put and the pane's `overflow-y-auto` children
    *  do the scrolling. Per-tab because a page can legitimately mix the two —
-   *  Settings is one long scrolling form on sixteen tabs and a two-column
-   *  archive with its own rail on one, and a page-wide switch would have to
-   *  break one of them. The page-level `fixedContent` prop still forces it for
-   *  every tab. */
+   *  long scrolling forms beside a two-column pane with its own rail — and a
+   *  page-wide switch would have to break one of them. The page-level
+   *  `fixedContent` prop still forces it for every tab. */
   fixedContent?: boolean
   /** THIS tab's pane hosts a SettingsSubNav, so a second-level selection param
    *  (?sub= or a legacy alias) means a deeper level is showing its own back
@@ -53,6 +66,10 @@ export interface SidePanelTab {
    *  adding an unrelated ?section= param would silently lose its mobile
    *  chrome, and nothing on that page would flag it. */
   hostsSubNav?: boolean
+  /** Query params holding THIS tab's own drill-in (Settings > Overview's
+   *  `?view=usage`). Every rail selection drops them, like a SubNav
+   *  selection, so a picked tab opens at its root. */
+  drillInParams?: readonly string[]
 }
 
 interface SidePanelLayoutProps {
@@ -112,8 +129,24 @@ interface SidePanelLayoutProps {
 export const SidePanelDockContext = React.createContext<'header' | 'bottom-float' | 'nav'>('header')
 
 /** A mounted pane's answer to "may I leave you?". `true` allows the switch,
- *  `false` keeps the pane exactly where it is. */
-export type SidePanelLeaveGuard = () => boolean
+ *  `false` keeps the pane exactly where it is. A guard that refuses so it can
+ *  ask in an in-app dialog calls `proceed` once the person confirms, which
+ *  finishes the leave they started. `proceed` is present for a leave this layout
+ *  owns and for an app-shell leave whose asker passed a continuation (a sidebar
+ *  row, the command palette); it is absent when the asker passed none (browser
+ *  Back among them), and the person repeats that leave. */
+export type SidePanelLeaveGuard = (proceed?: () => void) => boolean
+
+/** Ask `guards` from index `from` on; `true` when none refuses. A refusing
+ *  guard's `proceed` asks the guards after it and then runs `leave`, so a
+ *  later draft still gets its own question. */
+function askLeaveGuards(guards: SidePanelLeaveGuard[], from: number, leave?: () => void): boolean {
+  for (let i = from; i < guards.length; i++) {
+    const proceed = leave && (() => { if (askLeaveGuards(guards, i + 1, leave)) leave() })
+    if (guards[i](proceed) === false) return false
+  }
+  return true
+}
 
 /** How a pane hands its guard to the shell. Null outside a SidePanelLayout, so
  *  the hook below is a no-op for a pane rendered standalone (tests, embedded
@@ -121,6 +154,18 @@ export type SidePanelLeaveGuard = () => boolean
 const SidePanelLeaveGuardContext = React.createContext<
   ((guard: SidePanelLeaveGuard) => () => void) | null
 >(null)
+
+/** The layout's own ask, for a second-level list inside a pane (`SettingsSubNav`)
+ *  whose selection also unmounts what the pane holds. Null outside a layout. */
+const SidePanelMayLeaveContext = React.createContext<((leave: () => void) => boolean) | null>(null)
+
+/** `mayLeavePane` of the enclosing `SidePanelLayout`, for an exit the layout does
+ *  not own. Call it from an event handler only. True means no guard refused and
+ *  the caller leaves now; false means a guard asked, and it runs `leave` itself
+ *  once the person confirms. */
+export function useMayLeaveSidePanelPane() {
+  return React.useContext(SidePanelMayLeaveContext)
+}
 
 /**
  * Let the mounted pane veto a tab switch that would unmount it.
@@ -186,7 +231,7 @@ export function useSidePanelLeaveGuard(guard: SidePanelLeaveGuard, atStake = fal
   useRegisterNavigationLeaveGuard(() => (alsoGuardAppShell && !register ? latest.current() : true))
   React.useEffect(() => {
     if (!register) return
-    return register(() => latest.current())
+    return register(proceed => latest.current(proceed))
   }, [register])
 }
 
@@ -211,15 +256,22 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
   const [params, setParams] = useSearchParams()
   const location = useLocation()
   const navigate = useNavigate()
+  const renderedLocationIsCurrent = useRenderedLocationIsCurrent()
   const isMobile = useIsMobile()
   // "More below" cue under the desktop tab list. Settings has twenty rows, so
-  // on a laptop-height window the last few (Developer, Releases, About) sit
+  // on a laptop-height window the last few (Developer, About) sit
   // below the fold, and the overlay scrollbar stays hidden until hovered: the
   // list read as complete and a first-time user could not find Developer. The
   // cue says so while rows are hidden below, in its own strip outside every
   // row. `attachContent` watches the rows themselves, so a tab appearing or a
   // late font changing a row's height re-measures too.
   const [attachTabList, tabListEdges, , attachTabListContent] = useScrollEdgesY<HTMLDivElement>()
+  // The cue scrolls this list when clicked.
+  const tabListRef = React.useRef<HTMLDivElement | null>(null)
+  const attachTabListNode = React.useCallback((node: HTMLDivElement | null) => {
+    tabListRef.current = node
+    attachTabList(node)
+  }, [attachTabList])
   // Keyboard avoidance for the bottom-float dock. iOS Safari shrinks only the
   // VISUAL viewport when the keyboard opens (the layout viewport `fixed`
   // resolves against keeps its height — see CommandPalette.tsx), so a
@@ -298,6 +350,28 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
   )
 
   const tab = rawTab && tabs.some(t => t.key === rawTab) ? rawTab : (fallbackTab || first)
+  // Keep the open tab's row inside the list. A page opened on a tab below the
+  // fold (a deep link such as /settings/security/docs) otherwise leaves the
+  // highlighted row clipped at the bottom of the scroller. The rail mounts only
+  // on desktop, so a switch from the phone layout starts the reveal too. Only this list's
+  // scrollTop moves, never the page. The helper also follows the list's own
+  // resize, which covers the "More below" strip mounting after the first
+  // measurement, and stops at the person's first wheel, touch, key or press.
+  React.useLayoutEffect(() => {
+    const list = tabListRef.current
+    if (!list) return
+    const stop = keepRowInMenuView(list, () => list.querySelector<HTMLElement>('[aria-current="page"]'))
+    // The "More below" cue sits beside the list, outside it, and scrolls it with
+    // scrollBy, so the helper's own listeners never see that click or its key.
+    // Listen on the enclosing nav too, so the person's own scroll is never undone.
+    const nav = list.parentElement
+    const takeovers = ['pointerdown', 'keydown'] as const
+    for (const type of takeovers) nav?.addEventListener(type, stop, { passive: true })
+    return () => {
+      stop()
+      for (const type of takeovers) nav?.removeEventListener(type, stop)
+    }
+  }, [tab, tabs.length, isMobile])
   // Mobile is a two-level iOS-style navigation: NO explicit ?tab= means the
   // ROOT LIST (all tabs, grouped, tap to drill), an explicit one means the
   // drilled-in detail. The remembered tab deliberately does NOT auto-drill on
@@ -305,48 +379,63 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
   // teleports into last week's tab reads as being lost, not resumed.
   const mobileTab = rawTab && tabs.some(t => t.key === rawTab) ? rawTab : null
 
-  // The pane currently on screen may publish ONE veto. A single slot rather than
-  // a registry: this layout renders exactly one pane at a time, so two
-  // simultaneous registrants cannot exist, and a set sized for a case with no
-  // instances is speculation. Cleanup is identity-checked, which is not
-  // speculative: it is what stops an outgoing pane's unmount from clearing the
-  // incoming pane's guard if the two ever interleave.
-  const leaveGuard = React.useRef<SidePanelLeaveGuard | null>(null)
+  // The pane on screen is one tab, but one tab can compose several components
+  // that each guard their own draft (Settings > Developer > Config mounts the
+  // workspace list and the agent config editor together). Each registrant gets
+  // its own entry, so a later one never replaces an earlier one's veto.
+  const leaveGuards = React.useRef(new Set<SidePanelLeaveGuard>())
   const registerLeaveGuard = React.useCallback((guard: SidePanelLeaveGuard) => {
-    leaveGuard.current = guard
-    return () => { if (leaveGuard.current === guard) leaveGuard.current = null }
+    leaveGuards.current.add(guard)
+    return () => { leaveGuards.current.delete(guard) }
   }, [])
   /** Ask the mounted pane before an action that would unmount it. A pane with
-   *  nothing at stake registers no guard and this is a bare `true`. The guard
-   *  may show a confirm, so this must only ever be called from an event
-   *  handler — never during render. */
-  const mayLeavePane = () => leaveGuard.current?.() !== false
+   *  nothing at stake registers no guard and this is a bare `true`. Guards are
+   *  asked in registration order and the first refusal stops the leave
+   *  without asking the rest. `leave` is the action itself, handed to the
+   *  refusing guard as its `proceed`. A guard may show a confirm, so this must
+   *  only ever be called from an event handler — never during render. */
+  const mayLeavePane = React.useCallback((leave?: () => void) => askLeaveGuards([...leaveGuards.current], 0, leave), [])
   // The pane's guard answers for exits this layout owns. An in-app route change
   // unmounts this whole layout and takes the pane's draft with it, and that click
   // belongs to the app shell. Forwarding the SAME guard keeps a pane registering
   // its dirtiness in ONE place: it publishes one answer, and every asker wired to
   // the channel — the rail here, the global sidebar, the command palette — reads
-  // it. An in-app navigation surface that has NOT been wired still bypasses it;
-  // see PromptsTab for what that leaves open.
-  useRegisterNavigationLeaveGuard(mayLeavePane)
+  // it. The continuation an asker passes goes on to the panes as their `proceed`,
+  // so a confirmed Discard finishes that asker's leave; an asker that passes none
+  // leaves the panes without one. An in-app navigation surface that has NOT been
+  // wired still bypasses it; see PromptsTab for what that leaves open.
+  useRegisterNavigationLeaveGuard(resume => mayLeavePane(resume))
   /** The pane, with the leave-guard channel open to it. A function, not a
    *  precomputed element: the mobile root list renders no pane, and building
    *  one there would start invoking the host's render prop on a branch that
    *  never called it before. */
   const renderPane = () => (
     <SidePanelLeaveGuardContext.Provider value={registerLeaveGuard}>
-      {children(tab)}
+      <SidePanelMayLeaveContext.Provider value={mayLeavePane}>
+        {children(tab)}
+      </SidePanelMayLeaveContext.Provider>
     </SidePanelLeaveGuardContext.Provider>
   )
 
+  /** A rail selection lands on a tab's root: drop the SubNav selection and
+   *  every tab's declared drill-in. */
+  const dropTabSelections = (next: URLSearchParams) => {
+    deleteSubSelection(next)
+    for (const declared of tabs) for (const p of declared.drillInParams ?? []) next.delete(p)
+  }
   const setTab = (t: string) => {
     // Before anything else: switching tabs unmounts the pane, and the pane may
-    // hold work the user has not saved. Gated on the tab actually CHANGING —
-    // the desktop rail calls this for the tab already shown, which unmounts
-    // nothing, so an unqualified ask would pop a discard-confirm over a click
-    // that was never going to destroy anything. (PromptsTab's own row select
-    // carries the same caveat for re-clicking the selected row.)
-    if (t !== tab && !mayLeavePane()) return
+    // hold work the user has not saved. Gated on the click unmounting
+    // something — the desktop rail calls this for the tab already shown, which
+    // unmounts nothing unless it drops that tab's drill-in, so an unqualified
+    // ask would pop a discard-confirm over a click that was never going to
+    // destroy anything. (PromptsTab's own row select carries the same caveat
+    // for re-clicking the selected row.)
+    const leavesDrillIn = (tabs.find(x => x.key === tab)?.drillInParams ?? []).some(p => params.has(p))
+    if ((t !== tab || leavesDrillIn) && !mayLeavePane(() => switchTab(t))) return
+    switchTab(t)
+  }
+  const switchTab = (t: string) => {
     // Synchronously, in the same batched update as the param write: picking the
     // FIRST tab deletes the param, so a fallback still holding the previous tab
     // would render it for a frame AND get re-written into the URL by the sync
@@ -361,7 +450,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
       // path IS the root list there), and mobile drill-in is a PUSH carrying
       // the SUBNAV_PUSH_STATE marker so the back control can pop it.
       const next = new URLSearchParams(params)
-      deleteSubSelection(next)
+      dropTabSelections(next)
       const search = next.toString()
       const seg = toPathSegment(t)
       navigate(
@@ -378,7 +467,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
       // A second-level selection is scoped to the tab that hosts it. One that
       // rides across a tab change strands a phone view whose new tab hosts no
       // SubNav: the chrome yields to a back bar that never renders.
-      deleteSubSelection(next)
+      dropTabSelections(next)
       // Mobile always writes the param explicitly — the param-less state IS the
       // root list there, so the desktop convention (first tab = no param) would
       // make the first tab unreachable.
@@ -401,7 +490,10 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
     // The mobile back bar is the other exit that unmounts the pane: the root
     // list replaces it entirely. Same ask as a tab switch — a phone user one
     // thumb-width from the back bar loses the same draft.
-    if (!mayLeavePane()) return
+    if (!mayLeavePane(goBackToRoot)) return
+    goBackToRoot()
+  }
+  const goBackToRoot = () => {
     if ((location.state as Record<string, unknown> | null)?.[SUBNAV_PUSH_STATE]) {
       navigate(-1)
       return
@@ -454,9 +546,11 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
   // Deliberately a passive effect, NOT useLayoutEffect: react-router 7 drops
   // navigations fired from a layout effect during the initial mount (its ready
   // flag is set in a passive effect) — see the same note on SettingsPage's
-  // legacy tab remap.
+  // legacy tab remap. The write is skipped while a newer navigation is still
+  // pending, so it never replaces the entry that navigation created.
   React.useEffect(() => {
     if (isMobile || !rememberKey || rawTab || !tab || tab === first) return
+    if (!renderedLocationIsCurrent()) return
     if (basePath) {
       const seg = toPathSegment(tab)
       if (seg != null) navigate({ pathname: `${basePath}/${seg}`, search: location.search }, { replace: true })
@@ -467,7 +561,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
       next.set('tab', tab)
       return next
     }, { replace: true })
-  }, [isMobile, rememberKey, rawTab, tab, first, setParams, basePath, navigate, location.search])
+  }, [isMobile, rememberKey, rawTab, tab, first, setParams, basePath, navigate, location.search, renderedLocationIsCurrent])
 
   // Remember the tab that is effectively shown — in component state, so an
   // in-place param drop has something to fall back to, and in sessionStorage,
@@ -500,14 +594,14 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
             <div className="text-2xl font-bold tracking-tight text-text-strong">{title}</div>
             {headerRight && headerRightDock === 'header' && headerRight}
           </div>
-          {/* role=list, not listbox: these rows NAVIGATE (push a level), they
-            * are not a selection — and a listbox may contain only options and
-            * groups, which the separators and headers here are not. Groups
-            * carry the header text as their accessible name; the visual header
-            * stays aria-hidden so it is not announced twice. No row is
-            * `aria-current`: nothing is open at the root, and `tab` is only the
-            * default for the pane. */}
-          <div role="list" aria-label={title} className="flex flex-col gap-0.5 pb-2">
+          {/* A group of lists, not one list and not a listbox: these rows
+            * NAVIGATE (push a level), they are not a selection, and a list may
+            * own only listitems, so the section groups cannot sit between the
+            * list and its items. Each section is a labelled group holding its
+            * own list; the visual header stays aria-hidden so it is not
+            * announced twice. No row is `aria-current`: nothing is open at the
+            * root, and `tab` is only the default for the pane. */}
+          <div role="group" aria-label={title} className="flex flex-col gap-0.5 pb-2">
             {groupedTabs.map(({ group, items }, gi) => {
               const rows = items.map(t => (
                 <div key={t.key} role="listitem">
@@ -517,10 +611,10 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
                     onClick={() => setTab(t.key)}
                   >
                     {t.tile
-                      ? <span className="w-[30px] h-[30px] shrink-0 flex items-center justify-center rounded-[8px] text-[color:var(--tile-fg)] [&_svg]:w-4 [&_svg]:h-4" style={{ background: t.tile }}>{t.icon}</span>
+                      ? <span className="w-[30px] h-[30px] shrink-0 flex items-center justify-center rounded-[8px] text-[color:var(--tile-fg)] [&_svg]:w-4 [&_svg]:h-4 [&>span]:!w-4 [&>span]:!h-4" style={{ background: t.tile }}>{t.icon}</span>
                       : <span className="w-5 h-5 shrink-0 flex items-center justify-center text-muted">{t.icon}</span>}
                     <span className="flex-1 min-w-0 truncate">{t.label}</span>
-                    {t.dot && <span className="w-2 h-2 bg-accent rounded-full shrink-0" role="status" aria-label={i18nT('components.sidePanelLayout.update_available')} />}
+                    {t.dot && <span className="w-2 h-2 bg-accent rounded-full shrink-0" role="status" aria-label={t.dotLabel ?? i18nT('components.sidePanelLayout.update_available')} />}
                     <TabCountBadge badge={t.badge} />
                     <ChevronRight size={15} className="text-muted-strong shrink-0" />
                   </button>
@@ -531,10 +625,10 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
                   <div className="text-[11px] text-muted uppercase tracking-wider font-medium px-2.5 pt-3 pb-1 select-none" aria-hidden="true">
                     {group}
                   </div>
-                  {rows}
+                  <div role="list">{rows}</div>
                 </div>
               ) : (
-                <React.Fragment key={`g${gi}`}>{rows}</React.Fragment>
+                <div key={`g${gi}`} role="list" className="flex flex-col gap-0.5">{rows}</div>
               )
             })}
           </div>
@@ -576,7 +670,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
 
   return (
     <div className="flex-1 min-h-0 flex overflow-hidden">
-      {!isMobile && <nav className="w-[200px] shrink-0 border-r border-border bg-bg pt-1 pb-3 px-3 flex flex-col">
+      {!isMobile && <nav aria-label={title} className="w-[200px] shrink-0 border-r border-border bg-bg pt-1 pb-3 px-3 flex flex-col">
           <div data-testid="side-panel-nav-title" className="text-sm font-semibold text-muted px-2.5 py-2 mb-1 shrink-0">{title}</div>
           {/* Pinned sidebar-top slot: stays put while the tab list scrolls. The
             * dropdown it may open renders full-rail-width and downward (dock
@@ -588,7 +682,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
           )}
           {/* Only the tab list scrolls — the title and navTop above and the
             * footer below stay fixed. */}
-          <div ref={attachTabList} data-testid="side-panel-tab-list" className="flex-1 min-h-0 overflow-y-auto scrollbar-overlay scrollbar-overlay-thin">
+          <div ref={attachTabListNode} data-testid="side-panel-tab-list" className="flex-1 min-h-0 overflow-y-auto">
           <div ref={attachTabListContent} className="flex flex-col gap-0.5">
           {tabs.map((t, i) => (
             <React.Fragment key={t.key}>
@@ -599,7 +693,10 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
                 </div>
               )}
               <button
-                className={`flex items-center gap-2.5 w-full px-2.5 py-2 rounded-md text-[13px] text-left font-medium cursor-pointer border-none transition-all ${
+                // `focus-visible:outline-offset-[-2px]` draws the focus ring inside the
+                // row: the list scrolls (`overflow-y-auto` clips the x axis too) and has
+                // no side padding, so a ring outside a full-width row loses its sides.
+                className={`flex items-center gap-2.5 w-full px-2.5 py-2 rounded-md text-[13px] text-left font-medium cursor-pointer border-none transition-all focus-visible:outline-offset-[-2px] ${
                   tab === t.key
                     ? 'bg-accent-subtle text-accent'
                     : 'bg-transparent text-muted hover:text-text hover:bg-bg-hover'
@@ -610,12 +707,12 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
                 onClick={() => setTab(t.key)}
               >
                 {t.tile
-                  ? <span className="w-5 h-5 shrink-0 flex items-center justify-center rounded-[5px] text-[color:var(--tile-fg)] [&_svg]:w-3 [&_svg]:h-3" style={{ background: t.tile }}>{t.icon}</span>
+                  ? <span className="w-5 h-5 shrink-0 flex items-center justify-center rounded-[5px] text-[color:var(--tile-fg)] [&_svg]:w-3 [&_svg]:h-3 [&>span]:!w-3 [&>span]:!h-3" style={{ background: t.tile }}>{t.icon}</span>
                   : <span className={`w-4 h-4 shrink-0 flex items-center justify-center ${tab === t.key ? 'text-accent' : 'text-muted'}`}>
                       {t.icon}
                     </span>}
                 {t.label}
-                {t.dot && <span className="ml-auto w-2 h-2 bg-accent rounded-full shrink-0" role="status" aria-label={i18nT('components.sidePanelLayout.update_available')} />}
+                {t.dot && <span className="ml-auto w-2 h-2 bg-accent rounded-full shrink-0" role="status" aria-label={t.dotLabel ?? i18nT('components.sidePanelLayout.update_available')} />}
                 {/* The dot, when present, already holds the row's right edge. */}
                 <TabCountBadge badge={t.badge} className={t.dot ? '' : 'ml-auto'} />
               </button>
@@ -623,32 +720,23 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
           ))}
           </div>
           </div>
-          {/* A label, not a control: its own strip under the last row, so it
-            * reads as the list's edge rather than part of any row. The strip
-            * keeps its height for as long as the list overflows at all and
-            * only its text hides at the end, so reaching the last row does not
-            * resize the list and jump it. Decorative: every row it points at is
-            * already in the tab order and the accessibility tree. Accent text
-            * and a hairline because a muted caption over the footer was easy
-            * to miss. */}
+          {/* Its own strip under the last row, so it reads as the list's edge
+            * rather than part of any row. The strip keeps its height for as
+            * long as the list overflows at all. */}
           {(tabListEdges.top || tabListEdges.bottom) && (
-            <div
-              aria-hidden="true"
-              data-testid="side-panel-tab-list-more"
-              className={`shrink-0 flex items-center justify-center gap-1 pt-1.5 pb-1 border-0 border-t border-solid border-border text-[12px] font-medium text-accent select-none ${tabListEdges.bottom ? '' : 'invisible'}`}
-            >
-              {i18nT('components.sidePanelLayout.more_below')}
-              <ChevronDown size={14} />
-            </div>
+            <MoreBelowCue visible={tabListEdges.bottom} testId="side-panel-tab-list-more" scrollerRef={tabListRef} />
           )}
           {footer && <div className="shrink-0 pt-3 px-2.5">{footer}</div>}
         </nav>}
 
       <div className={`flex-1 min-w-0 min-h-0 flex flex-col ${fixed ? 'overflow-hidden' : 'overflow-y-auto'}`}>
         {isMobile && !subDrilled && <NavBackBar label={title} onBack={backToRoot} />}
-        {!subDrilled && <div data-testid={isMobile ? 'mobile-detail-header' : 'side-panel-header'} className={`flex items-end justify-between gap-4 shrink-0 ${isMobile ? 'px-4 pb-2' : 'px-6 pt-2 pb-3'}`}>
+        {!subDrilled && meta?.ownHeader && <h2 className="sr-only" data-testid="side-panel-header-hidden">{meta.label}</h2>}
+        {!subDrilled && !meta?.ownHeader && <div data-testid={isMobile ? 'mobile-detail-header' : 'side-panel-header'} className={`flex items-end justify-between gap-4 shrink-0 ${isMobile ? 'px-4 pb-2' : 'px-6 pt-2 pb-3'}`}>
           <div>
-            <div className="text-2xl font-bold tracking-tight text-text-strong">{meta?.label || ''}</div>
+            {/* A heading, so the tab's title is the page's first heading for a
+                screen reader rather than plain text above its cards. */}
+            <h2 className="text-2xl font-bold tracking-tight text-text-strong">{meta?.label || ''}</h2>
             {meta?.description && <div className="text-muted text-sm mt-1">{meta.description}</div>}
           </div>
           {/* Only the 'header' dock renders here. 'bottom-float' lives in the
@@ -656,7 +744,8 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
             * page using either does NOT also stamp headerRight in this row. */}
           {headerRightDock === 'header' && headerRight}
         </div>}
-        <div data-testid="side-panel-pane" className={`${isMobile ? 'px-4 pt-1' : 'px-6'} ${fixed ? 'flex-1 min-h-0 flex flex-col' : 'flex-1 pb-8'}`}>
+        {/* The tab the page shows open, which a guide's page-tab find waits for: a URL can name a tab this page does not draw. */}
+        <div data-testid="side-panel-pane" {...guideAnchor(`open-tab:${tab}`)} className={`${isMobile ? 'px-4 pt-1' : 'px-6'} ${fixed ? 'flex-1 min-h-0 flex flex-col' : 'flex-1 pb-8'}`}>
           {renderPane()}
         </div>
       </div>

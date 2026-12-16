@@ -6,6 +6,10 @@ happened by reading their transcripts. These five tools replace that inference
 with a record: a worker writes a schema-bounded status against the ONE work item
 it was bound to, and the conductor reads that record as data.
 
+One more tool, ``accept_eval`` (:data:`CHECK_TOOLS`), runs the goal-conductor
+skill's bundled acceptance check in-process so a verify cycle needs no shell; it
+reads nothing from the ledger and writes nothing to it.
+
 Why this is a store and not a message. ``session_send`` would let a worker push a
 line into the conductor's session, and it is withheld from workers for a reason
 that does not weaken with care: the text becomes the conductor's next prompt,
@@ -57,36 +61,60 @@ binding.
 
 from __future__ import annotations
 
+import functools
+import importlib.util
 import json
 import logging
+import os
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
+from types import ModuleType
 from typing import Any
 from urllib.parse import urlencode
 
-# Same cross-module reuse as ``mcp_dashboard``: the authenticated loopback client
-# to the gateway lives in ``mcp_core``, and its heavy dependencies are
-# function-local so importing it here is cheap.
-from kiro_crew.mcp_core import _get, _post, _resolve_session_key, require_strict_session_key
+# The authenticated loopback client to the gateway lives in ``mcp_core_parts``.
+# Import it from there, not from the ``mcp_core`` facade: the facade loads the
+# whole core server, about 460 more modules and 23 MB in every chat.
+from kiro_crew import mcp_work_once, work_preview, work_verify
+from kiro_crew.mcp_core_parts.gateway import _get, _post
+from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
-from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.validation import (
-    MCP_WORK_SCHEMAS,
-    clamp_report,
-    sanitize_string,
-    validate_tool_args,
+from kiro_crew.mcp_work_tool_list import (  # noqa: F401 - served as this module's own
+    _CHECK_TOOL_DEFINITIONS,
+    _REPLY_SENTENCE,
+    _REPLY_WAKES,
+    SERVER,
+    SERVER_NAME,
+    SERVER_VERSION,
+    _base_tool_definitions,
+    _ledger_tool_definitions,
+    _list_tools,
+    _redeem_pickup,
+    _tool_definitions,
 )
+from kiro_crew.platform import redact_via_context as redact
+from kiro_crew.validation_parts.field_engine import clamp_report, validate_tool_args
+from kiro_crew.validation_parts.opt_in_server_schemas import (
+    MCP_WORK_SCHEMAS,
+    WORK_REPORT_REMOTE_DISPATCH_SCHEMA,
+)
+from kiro_crew.validation_parts.text_sanitizer import sanitize_string
 
 logger = logging.getLogger(__name__)
-
-SERVER_NAME = "kirocrew-work"
-SERVER_VERSION = "1.0.0"
 
 #: The worker half. Named as a tuple so the channel-agent block list and the
 #: registration tests can enumerate the surface without parsing the definitions.
 WORKER_TOOLS: tuple[str, ...] = ("work_brief", "work_report")
 
-#: The conductor half.
-CONDUCTOR_TOOLS: tuple[str, ...] = ("work_ledger_read", "work_ledger_rebuild", "work_ledger_record")
+#: The conductor half. ``work_ask_record`` is its own tool so it stays out of every
+#: agent's job tools: deferred, it costs no schema tokens until a conductor loads it.
+CONDUCTOR_TOOLS: tuple[str, ...] = (
+    "work_ledger_read",
+    "work_ledger_rebuild",
+    "work_ask_record",
+    "work_ledger_record",
+)
 
 #: Read off the schema that ENFORCES it rather than spelled again here. The
 #: ``work_report`` reply and the tool description both quote this number back to
@@ -95,13 +123,48 @@ SUMMARY_CAP: int = next(
     f.max_len for f in MCP_WORK_SCHEMAS["work_report"].fields if f.name == "summary"
 )
 
-WORK_TOOLS: tuple[str, ...] = WORKER_TOOLS + CONDUCTOR_TOOLS
+#: The conductor's fixed check: goal-conductor's bundled ``accept_eval.py``,
+#: IMPORTED and called in-process with typed arguments. It exists so a verify
+#: cycle needs no ``execute_bash``, whose grant cannot be narrowed to one script.
+#: It takes no command, path to run or shell string: only the ``accept_batch``
+#: document (whose kinds build their own argv, and which refuses ``cmd``). It does
+#: not touch the ledger.
+CHECK_TOOLS: tuple[str, ...] = ("accept_eval",)
+
+WORK_TOOLS: tuple[str, ...] = WORKER_TOOLS + CONDUCTOR_TOOLS + CHECK_TOOLS
 
 _BRIEF_PATH = "/api/work-ledger/brief"
 _REPORT_PATH = "/api/work-ledger/report"
 _READ_PATH = "/api/work-ledger"
 _RECORD_PATH = "/api/work-ledger/record"
 _REBUILD_PATH = "/api/work-ledger/rebuild"
+#: A code channel's conductor's ``accept_eval``, evaluated by the gateway.
+_ACCEPT_EVAL_PATH = "/api/work-ledger/accept-eval"
+
+#: The ceiling of the GETs that wait on the board lock: the ``_READ_PATH`` ledger
+#: read and the ``_BRIEF_PATH`` brief. ``_get``'s 10s default is sized for a
+#: telemetry read, and the ledger read does real work behind it: it waits on the board
+#: lock the Crew board's build also takes, pulls remote items when remote dispatch
+#: is on, and reads every shown item's event tail. The value is the write path's
+#: (``_post``'s default), so a read is never given less than a ``work_ledger_record``
+#: on the same board.
+_LEDGER_READ_TIMEOUT_S = 30.0
+
+#: The ledger read's refusals of the CALLER: this session owns no ledger, or is not
+#: a session that can reach one. Only these mean a check tool was called from the
+#: wrong session. Any other error is a read that did not complete (a timeout, an
+#: unreachable gateway, ``ledger_unreadable``, ``cache_dirty``), and the caller may
+#: well hold a ledger.
+_LEDGER_GATE_CODES = frozenset(
+    {
+        "no_ledger",
+        "unknown_session",
+        "missing_session_key",
+        "restricted_session",
+        "channel_session",
+        "internal_auth_required",
+    }
+)
 
 #: Fields ``work_ledger_record`` forwards. The action selects which of them it
 #: REQUIRES; a field an action has no use for is generally IGNORED rather than
@@ -122,14 +185,18 @@ _RECORD_FIELDS: tuple[str, ...] = (
     "goal",
     "round",
     "fails",
-    "item_cap",
     "concurrency_cap",
     "new_goal",
+    "reason",
+    "pending_wake_at",
 )
 
 #: Fields ``work_ledger_read`` forwards as a query string. Same defence as
 #: :data:`_RECORD_FIELDS`: a key that got past the schema never reaches the wire.
 _READ_FIELDS: tuple[str, ...] = ("events", "item_id", "state", "since", "compact")
+
+#: Fields ``work_ask_record`` forwards, as the record route's ``ask`` write.
+_ASK_FIELDS: tuple[str, ...] = ("item_id", "what", "why", "options", "pick", "pick_why")
 
 #: The most characters a ``work_ledger_read`` reply may be, measured on the text
 #: the model receives (:func:`_render`). kiro-cli cuts a tool result at 100,000
@@ -239,11 +306,13 @@ def fit_ledger(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
     for row in rows:
         if row.get("events"):
             row["events"] = []
+    # With no tail emptied the doc only gained ``truncated`` and its hint, so it
+    # cannot fit where it did not: render again only when a tail went.
     if emptied:
         doc["dropped_events_for"] = emptied
-    text = _render(doc)
-    if len(text) <= budget:
-        return text
+        text = _render(doc)
+        if len(text) <= budget:
+            return text
 
     # 2. Oversized acceptances, before any row is dropped.
     elided: list[str] = []
@@ -271,26 +340,42 @@ def fit_ledger(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
     victims = [str(e.get("id", "")) for e in batch if str(e.get("id", "")) not in row_ids]
     victims += [str(r.get("item_id", "")) for r in sorted(rows, key=_drop_rank)][:-1]
 
+    rendered: dict[int, str] = {}
+
     def _drop(count: int) -> str:
-        # Render with the first ``count`` victims dropped. Fewer rows never
-        # renders larger, so the smallest fitting count is found by bisection:
-        # O(log n) renders instead of one per dropped row.
-        gone = set(victims[:count])
-        doc["items"] = [r for r in rows if str(r.get("item_id", "")) not in gone]
-        if isinstance(batch_doc, dict) and batch:
-            batch_doc["items"] = [e for e in batch if str(e.get("id", "")) not in gone]
-        doc["omitted_items"] = victims[:count]
-        return _render(doc)
+        # Render with the first ``count`` victims dropped, once per count: each
+        # render redacts and sanitises the whole reply.
+        if count not in rendered:
+            gone = set(victims[:count])
+            doc["items"] = [r for r in rows if str(r.get("item_id", "")) not in gone]
+            if isinstance(batch_doc, dict) and batch:
+                batch_doc["items"] = [e for e in batch if str(e.get("id", "")) not in gone]
+            doc["omitted_items"] = victims[:count]
+            rendered[count] = _render(doc)
+        return rendered[count]
 
     if victims and len(fitted := _drop(len(victims))) <= budget:
-        low, high = 1, len(victims)
-        while low < high:
-            mid = (low + high) // 2
-            if len(_drop(mid)) <= budget:
-                high = mid
+        # Fewer rows never renders larger, so the smallest fitting count lies in
+        # (low, high]. Rows are alike in size, so the next count is interpolated on
+        # the rendered lengths; a step that does not halve the range is followed by
+        # a plain bisection step, which keeps the worst case O(log n) renders.
+        low, high = 0, len(victims)
+        over, under = len(text), len(fitted)
+        bisect = False
+        while high - low > 1:
+            span = high - low
+            if bisect:
+                mid = (low + high) // 2
             else:
-                low = mid + 1
-        return fitted if low == len(victims) else _drop(low)
+                mid = low + (over - budget) * span // max(over - under, 1)
+                mid = min(max(mid, low + 1), high - 1)
+            size = len(_drop(mid))
+            if size <= budget:
+                high, under = mid, size
+            else:
+                low, over = mid, size
+            bisect = not bisect and (high - low) * 2 > span
+        return _drop(high)
 
     # Nothing left to trim that fits: a minimal envelope, ids as many as fit.
     ids = all_ids
@@ -319,336 +404,186 @@ def fit_ledger(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
 _fit_ledger = fit_ledger
 
 
-def _tool_definitions() -> list[dict[str, Any]]:
-    """The tool surface this server advertises."""
-    return [
-        {
-            "name": "work_brief",
-            "description": (
-                "Read the ONE work item this session was dispatched for: its title, its "
-                "acceptance condition, the round it belongs to, the conductor's latest "
-                "decision, and your own last reported status. Call it before starting "
-                "work and treat title + acceptance as the definition of done. Takes no "
-                "arguments — which item you are bound to is resolved from your own "
-                "session, not supplied. It does not return the conductor's goal or any "
-                "sibling item: you have neither. Answers 'not_bound' when this session "
-                "is not a dispatched worker."
-            ),
-            "inputSchema": {"type": "object", "properties": {}},
-        },
-        {
-            "name": "work_report",
-            "description": (
-                "Report your status against your own work item, as data the conductor "
-                "reads without interpreting it. Call it at each real milestone rather "
-                "than on a timer. 'progress' is informational; 'blocked' means an "
-                "external dependency stopped the work; 'question' means the conductor's "
-                "own decision is needed (the two differ by who must act). THIS IS THE "
-                "ONLY THING THAT WAKES YOUR CONDUCTOR: 'blocked', 'question' and 'done' "
-                "wake it, 'progress' does not, and a turn that ends without a report "
-                "wakes nobody — so before you stop, say why you stopped. A pause you "
-                "expect to be resumed from is a 'progress' report: it records where you "
-                "stopped and spends your conductor no turn. On 'blocked' "
-                "or 'question', set reason when only a person can move it: 'approval' "
-                "when a tool approval timed out or is waiting, 'needs_human' when only "
-                "a person can unblock you; leave it unset for a build or service. A "
-                "ledger whose open items all wait on a person holds the conductor's "
-                "patrol until something changes. 'done' claims "
-                "the acceptance condition is met — put the evidence in artifacts and any "
-                "pull-request number in pr. A 'done' with neither is refused "
-                "done_without_evidence; a check that could not run is still recorded "
-                "as an artifact that says so. A 'done' is a claim the conductor verifies, "
-                "never an acceptance: nothing here can write a verdict. Write facts and "
-                "pointers to what you produced, not requests. Which item this lands on "
-                "is resolved from your own session — there is no item parameter."
-                " The whole report is one 64 KB crew-log line as JSON (a non-ASCII "
-                "character can count up to twelve bytes), so a report at every field cap with "
-                "non-ASCII text can be refused work_entry_too_large before anything is "
-                "written; keep summary and artifacts to what a reader needs. An item "
-                "from before the record whose committed acceptance is itself wider "
-                "than a line is refused work_item_too_large, which no shorter report "
-                "cures: the refusal names the conductor's accept as the remedy."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "status": {
-                        "type": "string",
-                        "enum": ["progress", "done", "blocked", "question"],
-                        "description": "Where the work stands, in one of four values.",
-                    },
-                    "summary": {
-                        "type": "string",
-                        "description": (
-                            "Your own account of where the work is, <= 500 chars. Facts "
-                            "and artifact pointers. A longer one is accepted and cut to "
-                            "the cap, not refused: the stored value and the reply both "
-                            "say how much was dropped, so write it to fit."
-                        ),
-                    },
-                    "artifacts": {
-                        "type": "object",
-                        "description": (
-                            "String->string pointers to what you produced (pr, commit, "
-                            "branch, paths). <= 16 keys, key <= 64, value <= 512."
-                        ),
-                    },
-                    "pr": {
-                        "type": "integer",
-                        "description": (
-                            "A pull-request number you produced. A CLAIM only: the "
-                            "conductor promotes it into the acceptance bar explicitly, "
-                            "so naming a number does not move your own bar."
-                        ),
-                    },
-                    "reason": {
-                        "type": "string",
-                        "enum": ["approval", "needs_human"],
-                        "description": (
-                            "On 'blocked' or 'question': the person this waits on. Refused "
-                            "with 'progress' or 'done'. Each report replaces it."
-                        ),
-                    },
-                },
-                "required": ["status", "summary"],
-            },
-        },
-        {
-            "name": "work_ledger_read",
-            "description": (
-                "Read the work ledger this conductor session owns: the conductor "
-                "record, every item with all its fields, each item's derived 'orphaned', "
-                "'stale', 'acceptance_concrete', 'unpatrolled' and 'pending_overdue' "
-                "flags, the newest events per item, and "
-                "a ready-to-pipe 'accept_batch' document for the goal-conductor skill's "
-                "accept_eval.py. The ledger is your own. With no arguments that is the "
-                "whole board, each item with its last 20 events; every argument NARROWS "
-                "it. compact=true is the cheap patrol read: per item only item_id, title, "
-                "state, created_at, status, reason, summary, decision, verdict, pr, worker_session_key, "
-                "last_report_at and the five flags — no events, acceptance or "
-                "accept_batch. item_id=<id> reads one item in full; state= and since= "
-                "select rows (accept_batch is always the whole board); events=<n> "
-                "shortens the tails. A reply over the tool-result budget is trimmed to "
-                "valid JSON with truncated=true: event tails emptied, then oversized "
-                "acceptances elided, then rows dropped (closed first, then open "
-                "oldest-created; the newest open item is kept), each step named in "
-                "dropped_events_for / elided_acceptance_for / omitted_items. accept_batch "
-                "is built from each item's acceptance ALONE and deliberately ignores a "
-                "worker's claimed pr, so a worker cannot point your bar at someone else's "
-                "green pull request. It also leaves out every terminal item, and any "
-                "item whose bar is not concrete yet — an unknown kind, or a placeholder ('TBD', blank) or wrong type in a "
-                "field the evaluator reads for that kind, such as a pr_checks pr that is "
-                "not a positive integer — because accept_eval.py can only answer 'error' "
-                "to those; a placeholder in a field it never reads costs an item nothing. "
-                "For an open item, its 'acceptance_concrete' flag is why it is missing, and an "
-                "'accept' write puts it back. Each entry carries that item's status so you can "
-                "apply your own 'done only' filter without a second lookup; the batch is "
-                "not filtered for you. An item is stale only when it has gone quiet AND "
-                "its session is not running AND its last report still left the move with "
-                "the worker, so a worker in a long build is never flagged and neither is "
-                "a 'done' item waiting on you — though a 'done' item you ruled "
-                "verdict=fail on and left open counts again, since that hands the retry "
-                "back to the worker. A worker session that has closed after at least one "
-                "report counts as quiet at once, without waiting out the window. "
-                "An item is pending_overdue once its acceptance has read 'pending' for "
-                "24 hours on end (never for a human_approval bar): ask the user, then "
-                "either write its bar again with action=accept, which starts a fresh "
-                "run, or close it. Answers 'no_ledger' when this session owns "
-                "none yet."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "events": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 20,
-                        "description": "Newest events per item (default and max 20).",
-                    },
-                    "item_id": {
-                        "type": "string",
-                        "description": "Return only this item (it_<8 hex>).",
-                    },
-                    "state": {
-                        "type": "string",
-                        "enum": ["open", "accepted", "rejected", "abandoned"],
-                        "description": "Return only items in this state.",
-                    },
-                    "since": {
-                        "type": "string",
-                        "description": (
-                            "ISO-8601 stamp; only items created, reported on or closed "
-                            "at or after it."
-                        ),
-                    },
-                    "compact": {
-                        "type": "boolean",
-                        "description": (
-                            "Status columns and the orphaned / stale / "
-                            "acceptance_concrete / unpatrolled / pending_overdue flags "
-                            "only — no events, acceptance or accept_batch."
-                        ),
-                    },
-                },
-            },
-        },
-        {
-            "name": "work_ledger_rebuild",
-            "description": (
-                "Rebuild the work ledger this conductor session owns from the crew log: "
-                "every accepted write was recorded there, so the ledger files are a cache "
-                "of that record. Rewrites the conductor record, every item and its events "
-                "from the crew log and removes any item file the record does not know. Use "
-                "it when the ledger reads as damaged or missing. Takes no arguments -- the "
-                "ledger is your own. Refuses when the crew log is off."
-            ),
-            "inputSchema": {"type": "object", "properties": {}},
-        },
-        {
-            "name": "work_ledger_record",
-            "description": (
-                "Write one conductor-owned field set on your own ledger. One action per "
-                "call, because the field sets are disjoint: 'goal' sets the goal and "
-                "round (and opens the ledger); 'create' mints an item from title + "
-                "acceptance; 'bind' attaches a worker session key to an item — do this "
-                "BEFORE seeding that session, so the worker never starts unbound. When "
-                "your session has no active loop (none, or one the system stopped), a "
-                "bind also arms a default work-ledger patrol on it; a loop a person "
-                "stopped is kept. The reply always ends 'patrol=<armed|existing|"
-                "refused|unsupported> (<reason>)', plus what to do when none runs; your "
-                "own monitor_start replaces that default; "
-                "'decide' records what you decided and why (the one field a worker reads "
-                "as an instruction); 'verdict' records accept_eval.py's verdict and the "
-                "fail count; 'accept' promotes a worker's claimed pr into the item's "
-                "acceptance once you have checked it; 'close' stamps a terminal state. "
-                "Caps refuse rather than truncate, naming the field. The whole write is "
-                "one 64 KB crew-log line as JSON (a non-ASCII character can count up to twelve "
-                "bytes), so a write at every field cap with non-ASCII text can be "
-                "refused work_entry_too_large before anything is written. A write about "
-                "an item from before the record whose committed acceptance is wider "
-                "than a line is refused work_item_too_large until an accept with a "
-                "smaller acceptance records the item whole."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": [
-                            "create",
-                            "bind",
-                            "decide",
-                            "verdict",
-                            "close",
-                            "goal",
-                            "accept",
-                        ],
-                        "description": "Which write to perform.",
-                    },
-                    "item_id": {
-                        "type": "string",
-                        "description": (
-                            "The server-minted it_<8 hex> id from a create, for every "
-                            "action but create and goal."
-                        ),
-                    },
-                    "title": {
-                        "type": "string",
-                        "description": "create: what the item is, <= 200 chars.",
-                    },
-                    "acceptance": {
-                        "type": "object",
-                        "description": (
-                            "create / accept: the accept_eval.py condition object, stored "
-                            'verbatim — e.g. {"kind": "pr_checks", "pr": 123, '
-                            '"repo": "owner/name"}.'
-                        ),
-                    },
-                    "worker_session_key": {
-                        "type": "string",
-                        "description": "bind: the worker session's key from session_create.",
-                    },
-                    "decision": {
-                        "type": "string",
-                        "description": (
-                            "decide / close: what you decided and why, <= 2000 chars. The "
-                            "worker reads this as an instruction."
-                        ),
-                    },
-                    "verdict": {
-                        "type": "string",
-                        "enum": ["pass", "fail", "pending", "refused", "error"],
-                        "description": "verdict: accept_eval.py's own five-value answer.",
-                    },
-                    "state": {
-                        "type": "string",
-                        "enum": ["accepted", "rejected", "abandoned"],
-                        "description": "close: the terminal disposition.",
-                    },
-                    "goal": {
-                        "type": "string",
-                        "description": "goal: the goal this ledger serves, <= 2000 chars.",
-                    },
-                    "round": {
-                        "type": "integer",
-                        "description": "goal / decide / create: the patrol round counter.",
-                    },
-                    "fails": {
-                        "type": "integer",
-                        "description": "verdict: acceptance attempts that came back fail.",
-                    },
-                    "item_cap": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 256,
-                        "description": (
-                            "goal: how many items this goal is expected to create in "
-                            "total, every round included; default 20. Advisory: nothing "
-                            "is refused past it; work_ledger_read reports "
-                            "cap_exceeded=true and you tell the user."
-                        ),
-                    },
-                    "concurrency_cap": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 32,
-                        "description": (
-                            "goal: how many items this goal may hold open at once; "
-                            "default 6. A create past it is refused "
-                            "goal_concurrency_cap_reached: wait for an item to land, or "
-                            "ask the user and raise it here."
-                        ),
-                    },
-                    "new_goal": {
-                        "type": "boolean",
-                        "description": (
-                            "goal: true only when the user gave a NEW goal; starts its "
-                            "item count again. Needs `goal`. Rewording keeps the count."
-                        ),
-                    },
-                },
-                "required": ["action"],
-            },
-        },
-    ]
+@functools.lru_cache(maxsize=None)
+def _skill_script(name: str) -> ModuleType:
+    """Import one of goal-conductor's bundled scripts from the PACKAGED skill.
 
-
-def _list_tools() -> list[dict[str, Any]]:
-    """The tool surface, unconditionally.
-
-    Reaching this process at all means an agent spec referenced this server, so
-    the assignment already happened. What a caller may DO with a tool is decided
-    by what it resolves to at call time, not by hiding half the list: a
-    second-level conductor legitimately reaches all five, and a list that varied
-    by identity would make a worker's missing conductor tools look like a broken
-    install rather than a refusal it can read.
+    Loaded by file location because the skill directory is not a package, and from
+    the install's own ``builtin_skills`` tree (never a user skills root), so the
+    code run is the code shipped. No ``__pycache__`` is left beside it.
     """
-    return _tool_definitions()
+    from kiro_crew.skills import _BUILTIN_SKILLS_DIR
+
+    path = Path(_BUILTIN_SKILLS_DIR) / "goal-conductor" / "scripts" / f"{name}.py"
+    # Not under ``kiro_crew.``: the script is a stdlib-only skill file, not
+    # package code, and coverage's ``--cov=kiro_crew`` matches by module name.
+    spec = importlib.util.spec_from_file_location(f"_goal_conductor_{name}", path)
+    if spec is None or spec.loader is None:  # pragma: no cover - a broken install
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    return module
+
+
+#: The acceptance kinds whose spec names a local path, and that path's field.
+_SCREENED_PATH_FIELDS: dict[str, str] = {"file": "path", "git_commit": "repo"}
+
+
+def _screen_file_item(item: Any) -> tuple[Any, dict[str, str] | None]:
+    """An item with its local path screened, or the ``refused`` result in its place.
+
+    The evaluator stats a ``file`` path, and runs ``git -C`` on a ``git_commit``
+    repo, as given. Run as an auto-approved tool, nobody reads that path first,
+    so it goes through the same screen the dashboard's file I/O uses before
+    anything probes it: a sensitive path or an untrusted UNC share (whose probe
+    would open an SMB connection on Windows) is refused, and the evaluator reads
+    only the canonical path. A relative ``git_commit`` repo is left as given,
+    for the evaluator's own refusal.
+    """
+    accept = item.get("accept") if isinstance(item, dict) else None
+    if not isinstance(accept, dict):
+        return item, None
+    kind = accept.get("kind")
+    # A non-string kind (a list, say) is unhashable; it is the evaluator's own
+    # per-item error, and must not abort the batch here.
+    field = _SCREENED_PATH_FIELDS.get(kind) if isinstance(kind, str) else None
+    if field is None:
+        return item, None
+    path = accept.get(field)
+    if not isinstance(path, str) or not path:
+        return item, None  # the evaluator's own "needs a path" error
+    # The evaluator's own test, so every repo it would run on is screened here.
+    if field == "repo" and not os.path.isabs(path):
+        return item, None
+    from kiro_crew import hooks
+
+    canonical = hooks.validate_file_path(path)
+    if canonical is None:
+        refused = {
+            "id": str(item.get("id", "")),
+            "verdict": "refused",
+            "evidence": "this path is not one the evaluator may check (a sensitive "
+            "path or an untrusted network share); name a path in the workspace",
+        }
+        return None, refused
+    return {**item, "accept": {**accept, field: canonical}}, None
+
+
+_ANSWERS_HINT = (
+    "Over the reply budget. Stored acceptances were left out first, then every "
+    "other field carried beside an answer, then the last results, whose ids are "
+    "under 'omitted'. Every answer still here is complete. Read one item's row "
+    "with work_ledger_read item_id=<id>; check an omitted item with accept_eval "
+    "item_id=<id>."
+)
+
+
+def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
+    """Render a ledger-fed evaluator reply under *budget* chars, as valid JSON.
+
+    What rides beside an answer comes from the ledger, where a stored bar can be
+    tens of thousands of characters and a board can hold hundreds of items, so the
+    reply is fitted the way :func:`fit_ledger` fits a read: a cut by the transport
+    would tear the JSON and lose the last items' answers. An answer that stays
+    keeps its own ``id``, ``verdict``, ``evidence`` and ``why`` whole. While the
+    text is over budget, and saying so in the reply (``truncated``,
+    ``truncation_hint``):
+
+    1. every stored ``acceptance`` goes (``elided_acceptance_for`` names the items);
+    2. every other row fact goes (``row_facts_omitted``);
+    3. results go from the end, their ids listed under ``omitted``, so the caller
+       can ask for each by ``item_id``. Skip reasons stay: at the store's item cap
+       they are a fraction of the budget.
+    """
+    text = _render(document)
+    if len(text) <= budget:
+        return text
+    answers = [*document["results"], *document.get("skipped", [])]
+    document["truncated"] = True
+    document["truncation_hint"] = _ANSWERS_HINT
+    elided = [str(answer.get("id")) for answer in answers if "acceptance" in answer]
+    for answer in answers:
+        answer.pop("acceptance", None)
+    if elided:
+        document["elided_acceptance_for"] = elided
+        text = _render(document)
+        if len(text) <= budget:
+            return text
+    for answer in answers:
+        for key in work_verify.ROW_FACT_KEYS:
+            answer.pop(key, None)
+    document["row_facts_omitted"] = True
+    text = _render(document)
+    if len(text) <= budget:
+        return text
+    results = document["results"]
+
+    def _keep(count: int) -> str:
+        document["results"] = results[:count]
+        document["omitted"] = [str(result.get("id")) for result in results[count:]]
+        return _render(document)
+
+    # Fewer results never render larger, so the most that fit is found by bisection.
+    kept, upper = 0, len(results)
+    while kept < upper:
+        middle = (kept + upper + 1) // 2
+        if len(_keep(middle)) <= budget:
+            kept = middle
+        else:
+            upper = middle - 1
+    return _keep(kept)
+
+
+def _accept_eval(args: dict[str, Any], board: dict[str, Any] | None = None) -> str:
+    """Evaluate ``args["items"]``, or with none the ``done`` items of *board*.
+
+    *board* is the caller's own full ledger read. Which of its items are evaluated
+    is :func:`kiro_crew.work_verify.select_done`'s rule, and the ones it leaves out
+    ride back under ``skipped`` beside the evaluator's ``results``. Each answer about
+    a board item also carries :func:`kiro_crew.work_verify.row_facts` for it, so a
+    caller that made no read of its own still sees what the worker reported, and
+    that reply is fitted to the read budget (:func:`_fit_answers`).
+    """
+    skipped: list[dict[str, Any]] = []
+    if board is None:
+        items = args["items"]
+    else:
+        items, skipped = work_verify.select_done(board, args.get("item_id"))
+    screened = [_screen_file_item(item) for item in items]
+    document, code = _skill_script("accept_eval").evaluate_document(
+        {"items": [item for item, refused in screened if refused is None]}
+    )
+    if code == 0:
+        evaluated = iter(document["results"])
+        document = {
+            "results": [
+                refused if refused is not None else next(evaluated) for _, refused in screened
+            ]
+        }
+        if skipped:
+            document["skipped"] = skipped
+        if board is not None:
+            facts = work_verify.row_facts(board)
+            for answer in (*document["results"], *skipped):
+                answer.update(facts.get(str(answer.get("id")), {}))
+            return _fit_answers(document)
+    # Evidence quotes gh / edition output, so it is redacted like every reply here.
+    return redact(json.dumps(document, indent=2, ensure_ascii=False))
 
 
 def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
-    """Validate tool arguments against schema. Returns cleaned args."""
+    """Validate tool arguments against schema. Returns cleaned args.
+
+    ``work_report`` admits ``reply`` only while ``work_ledger.remote_dispatch`` is on;
+    the gateway route and the store decide the same way on their own read.
+    """
     schema = MCP_WORK_SCHEMAS.get(name)
+    if name == "work_report" and work_preview.remote_dispatch():
+        schema = WORK_REPORT_REMOTE_DISPATCH_SCHEMA
     if schema:
         return validate_tool_args(args, schema)
     return args
@@ -681,8 +616,64 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     if not caller_key:
         return strict_err
 
+    if name in CHECK_TOOLS:
+        # Auto-approved, so the channel block (matched on a permission prompt)
+        # never runs for them. Admission is the gateway's ledger gate instead: the
+        # channel, restricted-session and unknown-session refusals every ledger
+        # route applies. A caller with no ledger has no batch to evaluate.
+        #
+        # With no document the same read is taken whole: it is also where the bars
+        # come from, so the caller's own ledger gate admits the call and feeds it.
+        from_ledger = name == "accept_eval" and args.get("items") is None
+        if from_ledger:
+            resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
+        else:
+            resp = _get(
+                f"{_READ_PATH}?compact=true",
+                session_key=caller_key,
+                timeout=_LEDGER_READ_TIMEOUT_S,
+            )
+        if resp.get("error"):
+            if resp.get("code") not in _LEDGER_GATE_CODES:
+                return _refusal("could not read your work ledger", resp)
+            return _refusal(f"{name} runs only for a session that holds a work ledger", resp)
+
+    if name == "accept_eval":
+        if args.get("items") is not None and args.get("item_id") is not None:
+            return (
+                "Error: item_id picks one item of your own ledger; leave it out when "
+                "you pass a document as items [invalid_value, field=item_id]"
+            )
+        if from_ledger and resp.get("published_fields_only"):
+            # A code channel's conductor reads published fields only (a derived
+            # state, no status and no bars), so its own read has nothing to
+            # evaluate. The gateway evaluates the stored bars and answers verdicts.
+            # It runs each done item's checks in turn (up to three subprocesses: a
+            # pr_checks bar reads the PR head around its check, and a pending draft
+            # adds a probe in place of the second read; each is bounded by the
+            # evaluator's own timeout), so the read waits for them all.
+            # shortcut: capped at an hour; a board that needs longer is evaluated by
+            # item_id, one item per call.
+            rows = resp.get("items") or []
+            done = sum(1 for row in rows if isinstance(row, dict) and row.get("state") == "done")
+            if args.get("item_id") is not None:
+                done = 1
+            per_item = 3 * _skill_script("accept_eval").TIMEOUT_SECS
+            wait = min(3600, 30 + per_item * max(done, 1))
+            if args.get("item_id") is not None:
+                one = urlencode({"item_id": args["item_id"]})
+                resp = _get(f"{_ACCEPT_EVAL_PATH}?{one}", session_key=caller_key, timeout=wait)
+            else:
+                resp = _get(_ACCEPT_EVAL_PATH, session_key=caller_key, timeout=wait)
+            if resp.get("error"):
+                return _refusal("could not evaluate your work ledger", resp)
+            return _render(resp)
+        return _accept_eval(args, resp if from_ledger else None)
+
     if name == "work_brief":
-        resp = _get(_BRIEF_PATH, session_key=caller_key)
+        # The brief route reads under the board lock the writes and the ledger read
+        # take, so it waits as long as they do.
+        resp = _get(_BRIEF_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         if resp.get("error"):
             return _refusal("could not read your work brief", resp)
         brief = resp.get("brief") or {}
@@ -693,11 +684,25 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
 
     if name == "work_report":
         payload = {
-            k: v for k, v in args.items() if k in ("status", "summary", "artifacts", "pr", "reason")
+            k: v
+            for k, v in args.items()
+            if k in ("status", "summary", "artifacts", "pr", "reason", "wake_at", "discussion")
         }
-        resp = _post(_REPORT_PATH, payload, session_key=caller_key)
+        sent = mcp_work_once.post_once(
+            lambda body, wait: _post(_REPORT_PATH, body, session_key=caller_key, timeout=wait),
+            payload,
+            mcp_work_once.call_deadline(),
+        )
+        resp = sent.resp
         if resp.get("error"):
-            return _refusal("could not record your report", resp)
+            return _write_refusal(
+                "could not record your report",
+                resp,
+                "Your report",
+                "read work_brief, and send it again only if its status and summary "
+                "are not this report's",
+                tries=sent.tries,
+            )
         # A summary over the cap is clamped rather than refused, so the only place
         # the worker can learn its text was cut is this reply: the success frame
         # carries no summary to read it off. Reported here with both lengths so
@@ -714,7 +719,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             )
         return (
             f"Recorded. status={resp.get('status') or '(unset)'} "
-            f"item={resp.get('item_id') or '(unknown)'}{note}"
+            f"item={resp.get('item_id') or '(unknown)'}{note}{_double_note(sent)}"
         )
 
     if name == "work_ledger_read":
@@ -722,9 +727,13 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # auth guard can resolve it; a bound variable would hide it.
         query = _read_query(args)
         if query:
-            resp = _get(f"{_READ_PATH}?{urlencode(query)}", session_key=caller_key)
+            resp = _get(
+                f"{_READ_PATH}?{urlencode(query)}",
+                session_key=caller_key,
+                timeout=_LEDGER_READ_TIMEOUT_S,
+            )
         else:
-            resp = _get(_READ_PATH, session_key=caller_key)
+            resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         if resp.get("error"):
             return _refusal("could not read your work ledger", resp)
         # The ledger holds worker-authored prose written from untrusted work, and a
@@ -735,32 +744,136 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     if name == "work_ledger_rebuild":
         resp = _post(_REBUILD_PATH, {}, session_key=caller_key)
         if resp.get("error"):
-            return _refusal("could not rebuild the work ledger", resp)
+            return _write_refusal(
+                "could not rebuild the work ledger",
+                resp,
+                "The rebuild",
+                "read work_ledger_read before you run it again",
+            )
         return (
             f"Rebuilt the work ledger from the crew log. items={resp.get('items', 0)} "
             f"events={resp.get('events', 0)} removed={resp.get('removed', 0)}"
         )
 
+    if name == "work_ask_record":
+        # The record route's own ``ask`` write, sent as the caller: the store
+        # stamps ``written_at`` and checks every cap and that ``pick`` is a label.
+        payload = {"action": "ask", **{k: v for k, v in args.items() if k in _ASK_FIELDS}}
+        sent = mcp_work_once.post_once(
+            lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
+            payload,
+            mcp_work_once.call_deadline(),
+        )
+        resp = sent.resp
+        if resp.get("error"):
+            return _write_refusal(
+                "could not record the ask",
+                resp,
+                "The ask",
+                f"read {_item_read(payload.get('item_id'))}, and record it again only "
+                "if the item's ask is not this one",
+                tries=sent.tries,
+            )
+        item = resp.get("item") or {}
+        return (
+            f"Recorded ask. item={item.get('item_id') or '(unknown)'} "
+            f"state={item.get('state') or '(unset)'}{_double_note(sent)}"
+        )
+
     if name == "work_ledger_record":
         payload = {k: v for k, v in args.items() if k in _RECORD_FIELDS}
-        resp = _post(_RECORD_PATH, payload, session_key=caller_key)
+        if payload.get("action") == "close" and payload.get("verdict") is not None:
+            # A close that carries the evaluator's answer is the two writes the
+            # conductor made one model round trip apart, in their one valid order:
+            # the verdict, then the close it justifies. Each is this tool's own
+            # write on its own route, sent as the caller. A refused verdict stops
+            # here, so an item is never closed on an answer that did not land.
+            verdict = {k: payload.pop(k) for k in ("verdict", "fails") if k in payload}
+            # One deadline for both writes, each under its own request id, so the
+            # pair stays inside one tool call's budget.
+            deadline = mcp_work_once.call_deadline()
+            first = mcp_work_once.post_once(
+                lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
+                {"action": "verdict", "item_id": payload.get("item_id"), **verdict},
+                deadline,
+            )
+            read = _item_read(payload.get("item_id"))
+            if first.resp.get("error"):
+                return _write_refusal(
+                    "could not record the verdict, so the item was not closed",
+                    first.resp,
+                    "The verdict",
+                    f"the item was not closed. Read {read}: if it shows this verdict, "
+                    "send the close alone, otherwise send the verdict and the close again",
+                    tries=first.tries,
+                )
+            sent = mcp_work_once.post_once(
+                lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
+                payload,
+                deadline,
+            )
+            resp = sent.resp
+            if resp.get("error"):
+                # Said apart from a plain refused write: the verdict is on the
+                # item now, so the retry is the close alone. A verdict whose resend
+                # ran as a new write still says so.
+                return _write_refusal(
+                    "the verdict was recorded but the item was not closed",
+                    resp,
+                    "The verdict was recorded. The close",
+                    f"read {read}, and send the close alone only if the item is still open",
+                    tries=sent.tries,
+                ) + _double_note(first)
+            doubled = _double_note(first, sent)
+        else:
+            sent = mcp_work_once.post_once(
+                lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
+                payload,
+                mcp_work_once.call_deadline(),
+            )
+            resp = sent.resp
+            doubled = _double_note(sent)
         if resp.get("error"):
-            return _refusal("could not write the work ledger", resp)
+            return _write_refusal(
+                "could not write the work ledger",
+                resp,
+                f"This {payload.get('action') or 'write'}",
+                f"read {_item_read(payload.get('item_id'))}, and send it again only if "
+                "it is not there",
+                tries=sent.tries,
+            )
         item = resp.get("item") or {}
         action = resp.get("action") or payload.get("action") or ""
         if item:
             line = (
                 f"Recorded {action}. item={item.get('item_id') or '(unknown)'} "
                 f"state={item.get('state') or '(unset)'} "
-                f"verdict={item.get('verdict') or '(none)'}"
+                # A code channel's projection names the verdict ``ci``.
+                f"verdict={item.get('verdict') or item.get('ci') or '(none)'}"
             )
             if action == "bind":
                 from kiro_crew.conductor_patrol import reply_line
 
                 line += reply_line(resp)
-            return line
+            warning = str(resp.get("warning") or "")
+            if warning:
+                line += f"\nWarning: {warning}"
+            remote = resp.get("remote_decide")
+            if isinstance(remote, dict):
+                # A remote item: the local decision is recorded either way, and
+                # whether the worker's crew got it is said here.
+                if remote.get("ok") is True:
+                    line += "\nThe decision reached the worker's crew."
+                else:
+                    code = str(remote.get("code") or "unknown")[:64]
+                    line += (
+                        f"\nThe decision is recorded here but did NOT reach the worker's "
+                        f"crew ({code}); the worker still has the old one. Record the "
+                        "decide again to retry."
+                    )
+            return line + doubled
         conductor = resp.get("conductor") or {}
-        return f"Recorded {action}. round={conductor.get('round', '(unset)')}"
+        return f"Recorded {action}. round={conductor.get('round', '(unset)')}{doubled}"
 
     return f"Error: unknown tool '{name}'"  # pragma: no cover - guarded above
 
@@ -781,6 +894,48 @@ def _refusal(what: str, resp: dict[str, Any]) -> str:
     return redact(detail)
 
 
+def _write_refusal(
+    what: str, resp: dict[str, Any], subject: str, check: str, *, tries: int = 1
+) -> str:
+    """:func:`_refusal` for a write, unless its reply was lost on the way back.
+
+    ``transport_error`` means the post reached the gateway and its reply did not
+    come back, most often this client's read timeout while the route still waits
+    for the board lock. The route goes on and records the write after this call
+    stopped waiting, so "could not" would be false: the caller resends a write that
+    is already on the item and the conductor is woken for it twice. *subject* names
+    what may have landed and *check* says which read shows it, as ``learn_add`` and
+    the cron tools answer the same failure. *tries* is how many posts went out under
+    the write's one request id (``mcp_work_once``), which also sets the flag for a
+    route that raised instead of answering. A refused connection never sets the flag,
+    because nothing was sent.
+    """
+    if not resp.get("transport_error"):
+        return _refusal(what, resp)
+    after = f" after {tries} tries" if tries > 1 else ""
+    return redact(
+        f"Error: no reply from the gateway{after} ({resp['error']}). {subject} may still "
+        "be recorded: the gateway can finish it after this call stopped waiting. Do NOT "
+        f"send it again yet: {check}."
+    )
+
+
+def _double_note(*sent: mcp_work_once.Sent) -> str:
+    """The warning for a write a resend may have recorded a second time."""
+    if not any(one.resent_unprotected for one in sent):
+        return ""
+    return (
+        "\nWarning: the first reply was lost and the gateway ran the resend as a new "
+        "write (a gateway restart, an older gateway or a full replay table), so it may "
+        "be recorded twice."
+    )
+
+
+def _item_read(item_id: Any) -> str:
+    """The ``work_ledger_read`` call that shows *item_id*, or the whole board."""
+    return f"work_ledger_read item_id={item_id}" if item_id else "work_ledger_read"
+
+
 def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
     """Guarded entry point — schema validation and SEL audit live in the wrapper."""
     return call_tool_with_logging(
@@ -793,15 +948,16 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
     )
 
 
-ADVERTISE_CALLER_IDENTITY = True
+ADVERTISE_CALLER_IDENTITY = SERVER.advertise_caller_identity
 
 
 def run_mcp_server() -> None:
     """Run the MCP stdio server — reads JSON-RPC from stdin, writes to stdout."""
+    # An enforced harness hands this server a one-time pickup in place of the secret
+    # it withholds (``agent_ipc_client``); redeem it before the first request, since
+    # listing the tools already reads the tool policy. A no-op once the early answers
+    # ran it (``mcp_entry.EARLY_ANSWERS``).
+    _redeem_pickup()
     run_mcp_stdio_loop(
-        SERVER_NAME,
-        SERVER_VERSION,
-        _list_tools,
-        _call_tool,
-        advertise_caller_identity=ADVERTISE_CALLER_IDENTITY,
+        SERVER.name, SERVER.version, _list_tools, _call_tool, **SERVER.loop_options()
     )

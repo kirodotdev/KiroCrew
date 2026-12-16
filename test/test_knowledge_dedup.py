@@ -7,6 +7,7 @@ import sqlite3
 
 import pytest
 
+from kiro_crew.knowledge import dedup as dedup_module
 from kiro_crew.knowledge.dedup import (
     DocRef,
     _match_reason,
@@ -32,8 +33,8 @@ def _add_upload(store, name, content_hash, vec, sig="sig1",
         title=name, content="body", item_type="document", source_id=sid,
         content_hash=content_hash, embedding=floats_to_bytes(vec))
     store.db.execute(
-        "UPDATE items SET embedding_sig = ?, created_at = ? WHERE id = ?",
-        (sig, created_at, iid))
+        "UPDATE items SET embedding_sig = ?, created_at = ?, updated_at = ? WHERE id = ?",
+        (sig, created_at, created_at, iid))
     store.db.execute("UPDATE sources SET updated_at = ? WHERE id = ?", (created_at, sid))
     store.db.commit()
     return sid, iid
@@ -56,8 +57,8 @@ def _add_folder_file(store, file_path, content_hash, vec, sig="sig1", mtime=1000
         title=file_path.rsplit("/", 1)[-1], content="body", item_type="document",
         source_id=sid, content_hash=content_hash, embedding=floats_to_bytes(vec))
     store.db.execute(
-        "UPDATE items SET embedding_sig = ?, created_at = ? WHERE id = ?",
-        (sig, created_at, iid))
+        "UPDATE items SET embedding_sig = ?, created_at = ?, updated_at = ? WHERE id = ?",
+        (sig, created_at, created_at, iid))
     store.db.execute(
         "INSERT INTO folder_file_state "
         "(source_id, file_path, content_hash, mtime, item_ids, last_seen, status) "
@@ -105,6 +106,12 @@ class TestFilenameMatch:
             "Report 2025-13-01.docx", "Report 2025-25-01.docx"
         )
 
+    def test_a_zero_padded_counter_read_as_year_zero_does_not_crash(self):
+        # "00000105" reads as ISO year 0000, month 01, day 05; `date()` refuses
+        # year 0, and that ValueError must not fail the whole dedup sweep.
+        assert filename_near_match("Scan_00000105.pdf", "Scan_00000106.pdf")
+        assert not filename_near_match("Scan_00000105.pdf", "Scan_00001205.pdf")
+
     def test_iso_date_ranges_keep_their_explicit_years(self):
         # A numeric date (04-01-2024) whose span only partly overlaps an
         # over-matched ISO span (2024_04-30) must keep its explicit year, so two
@@ -148,6 +155,44 @@ class TestFilenameMatch:
         assert not filename_near_match(
             "Weekly_Report_04_14.docx", "Weekly_Report_05_14.docx")
 
+    def test_a_word_that_starts_with_a_month_name_is_not_a_date(self):
+        # "Marketing", "Deck", "Decision", "Novel", "Marché" begin with a month's
+        # first three letters. Read as a month they gave both names a shared
+        # date, which opened the gate for a monthly series, and were stripped
+        # from the stem, which merged different titles.
+        assert not filename_near_match(
+            "Marketing update 2026-01-05.md", "Marketing update 2026-04-05.md")
+        assert not filename_near_match(
+            "MARKETING UPDATE 2026-01-05.md", "MARKETING UPDATE 2026-04-05.md")
+        assert not filename_near_match(
+            "Pitch deck 2026-01-15.md", "Pitch deck 2026-06-15.md")
+        assert not filename_near_match("Decision log.md", "December log.md")
+        assert not filename_near_match("Marketing plan.md", "March plan.md")
+        assert not filename_near_match("Novel draft.md", "November draft.md")
+        assert not filename_near_match(
+            "Marché quarterly financial plan.md", "March quarterly financial plan.md")
+        # Every real spelling still reads as a month.
+        assert filename_near_match("Notes Sept 3.md", "Notes Sept 4.md")
+        assert filename_near_match("Plan April 29.md", "Plan April 30.md")
+        assert filename_near_match("Notes Dec25.md", "Notes Dec25 copy.md")
+        assert filename_near_match("REPORT APR 2026.md", "REPORT APR 2026 (1).md")
+
+    @pytest.mark.parametrize(("a", "b"), [
+        ("Marketing plan 2025.md", "Marketing plan 2026.md"),
+        ("MARKETING plan 2025.md", "MARKETING plan 2026.md"),
+        ("Decision plan 2025.md", "Decision plan 2026.md"),
+        ("Novel plan 2025.md", "Novel plan 2026.md"),
+        ("SepMonthly plan 2025.md", "SepMonthly plan 2026.md"),
+        ("SepMonthlyEngineeringProgramReview.docx", "OctMonthlyEngineeringProgramReview.docx"),
+        ("Status SepMonthlyReview 2025.docx", "Status SepMonthlyReview 2026.docx"),
+    ])
+    def test_strict_month_check_never_adds_a_merge(self, a, b):
+        # Pairs the existing match keeps apart, which a single corrected month
+        # grammar would join: read as an ordinary word, "Marketing" lengthens
+        # the stems past the similarity floor. The strict check only rejects,
+        # so they stay apart, as every pair the existing match keeps apart does.
+        assert not filename_near_match(a, b)
+
     def test_dateless_names_unaffected_by_date_gate(self):
         # No dates on either side -> the date gate never blocks a stem match.
         assert filename_near_match("Report.docx", "Report (1).docx")
@@ -158,6 +203,85 @@ class TestFilenameMatch:
 
     def test_normalize_strips_extension_and_case(self):
         assert normalize_filename("My File.DOCX") == normalize_filename("my  file")
+
+
+class _RecordingPattern:
+    """Wraps a compiled pattern and records the text each ``sub`` call receives."""
+
+    def __init__(self, pattern):
+        self._pattern = pattern
+        self.texts: list[str] = []
+
+    def sub(self, repl, text, *args, **kwargs):
+        self.texts.append(text)
+        return self._pattern.sub(repl, text, *args, **kwargs)
+
+
+def _longest_whitespace_run(text: str) -> int:
+    longest = run = 0
+    for ch in text:
+        run = run + 1 if ch.isspace() else 0
+        longest = max(longest, run)
+    return longest
+
+
+# Names pinned to the strings normalize_filename returned before whitespace runs were
+# collapsed, so the collapse is held to "same result, bounded work".
+_NORMALIZED_NAMES = [
+    ("Report copy.docx", "report"),
+    ("Report  copy.docx", "report"),
+    ("Report \t copy.docx", "report"),
+    ("Report - copy.docx", "report"),
+    ("Report  -  copy 2.docx", "report"),
+    ("Report copy of.docx", "report of"),
+    ("copy of Report.docx", "report"),
+    ("Report (1).docx", "report"),
+    ("Report  (1).docx", "report"),
+    ("Report (copy).docx", "report"),
+    ("Report\n\ncopy\n\n2.pdf", "report"),
+    ("Plan   Apr 2026.docx", "plan"),
+    ("Plan \u00a0\u00a0 2026-04-14.docx", "plan"),
+    (" copy\nof\ncopyreport", "of copyreport"),
+    ("notes  \t  x.txt", "notes x"),
+    ("My   File.DOCX", "my file"),
+    ("a \u3000\u3000 - \u3000 copy", "a"),
+    ("dir\\sub\\Q3  Budget  (copy).xlsx", "q3 budget"),
+    ("Weekly  Update  04-14.md", "weekly update"),
+    ("Final \n copy \n 3.txt", "final"),
+]
+
+
+class TestWhitespaceRunInName:
+    @staticmethod
+    def _record_copy_modifier_input(monkeypatch):
+        recorder = _RecordingPattern(dedup_module._COPY_MODIFIER_RE)
+        monkeypatch.setattr(dedup_module, "_COPY_MODIFIER_RE", recorder)
+        return recorder
+
+    def test_copy_modifier_pass_never_sees_a_whitespace_run(self, monkeypatch):
+        recorder = self._record_copy_modifier_input(monkeypatch)
+        assert normalize_filename("notes" + " " * 1500 + "x.txt") == "notes x"
+        assert recorder.texts
+        assert all(_longest_whitespace_run(text) <= 1 for text in recorder.texts)
+
+    def test_mixed_whitespace_run_is_one_run(self, monkeypatch):
+        recorder = self._record_copy_modifier_input(monkeypatch)
+        assert normalize_filename("notes" + " \t\n\u00a0\u3000" * 300 + "x.txt") == "notes x"
+        assert all(_longest_whitespace_run(text) <= 1 for text in recorder.texts)
+
+    def test_dedup_pass_over_a_library_with_such_a_name_stays_bounded(
+            self, tmp_path, monkeypatch, opened):
+        store = opened(_mk_store(tmp_path))
+        _add_upload(store, "notes" + " " * 1200 + "x.txt", "H-hostile", [1.0, 0.0, 0.0, 0.0])
+        sid, _ = _add_upload(store, "plan.txt", "H-plain", [0.0, 1.0, 0.0, 0.0])
+        recorder = self._record_copy_modifier_input(monkeypatch)
+        assert dedup_document(store, sid, content_hash="H-plain", apply=False) == []
+        assert recorder.texts
+        assert all(_longest_whitespace_run(text) <= 1 for text in recorder.texts)
+
+    @pytest.mark.parametrize(("name", "expected"), _NORMALIZED_NAMES)
+    def test_normalized_names_are_unchanged(self, name, expected):
+        assert normalize_filename(name) == expected
 
 
 class TestPriority:
@@ -177,21 +301,20 @@ class TestPriority:
         assert winner.source_id == "f"
         assert loser.source_id == "u"
 
-    def test_newest_wins_within_class(self):
+    @pytest.mark.parametrize(
+        "recency, resident_since, want",
+        [
+            pytest.param(2.0, 1.0, "b", id="newest_wins_within_class"),
+            pytest.param(1.0, 5.0, "a", id="oldest_resident_breaks_mtime_tie"),
+        ],
+    )
+    def test_pick_winner(self, recency, resident_since, want):
         a = self._doc(source_id="a", source_type="local_file", filename="x",
                       recency=1.0, resident_since=1.0)
         b = self._doc(source_id="b", source_type="local_file", filename="x",
-                      recency=2.0, resident_since=1.0)
+                      recency=recency, resident_since=resident_since)
         winner, _ = pick_winner(a, b)
-        assert winner.source_id == "b"
-
-    def test_oldest_resident_breaks_mtime_tie(self):
-        a = self._doc(source_id="a", source_type="local_file", filename="x",
-                      recency=1.0, resident_since=1.0)
-        b = self._doc(source_id="b", source_type="local_file", filename="x",
-                      recency=1.0, resident_since=5.0)
-        winner, _ = pick_winner(a, b)
-        assert winner.source_id == "a"
+        assert winner.source_id == want
 
     def test_cross_format_prefers_better_recall_format(self):
         # Same doc as docx + pdf, both in folders (persistent); the pdf is NEWER.
@@ -540,6 +663,73 @@ class TestDedupDocument:
         assert dedup_document(store, up_sid, apply=True) == []
         assert _n_uploads(store) == 1
         store.db.close()
+
+    @staticmethod
+    def _library(tmp_path, size):
+        """*size* documents of each enumerated kind (folder file, upload, agent row),
+        none a duplicate of another, plus the folder file a scan just changed."""
+        store = KnowledgeStore(str(tmp_path / f"k{size}.db"))
+        agent = store.add_source(name="Auto-added", source_type="agent", uri="agent://a")
+        for i in range(size):
+            _add_folder_file(store, f"/p/f{i}.md", f"F{i}", [1.0, 0.0])
+            _add_upload(store, f"u{i}.md", f"U{i}", [0.0, 1.0], sig=None)
+            iid = store.add_item(title=f"a{i}", content="body", item_type="document",
+                                 source_id=agent, content_hash=f"A{i}")
+            store.db.execute(
+                "INSERT INTO agent_item_state (source_id, slug, content_hash, item_ids, "
+                "updated_at, name) VALUES (?, ?, ?, ?, '2026-01-01T00:00:00', ?)",
+                (agent, f"a{i}", f"A{i}", json.dumps([iid]), f"a{i}.md"))
+        sid, _ = _add_folder_file(store, "/p/changed.md", "NEW", [1.0, 0.0])
+        return store, sid
+
+    def test_one_changed_file_costs_the_same_statements_at_any_library_size(
+            self, tmp_path):
+        counts = []
+        for size in (3, 9):
+            store, sid = self._library(tmp_path, size)
+            statements: list[str] = []
+            store.db.set_trace_callback(statements.append)
+            try:
+                assert dedup_document(store, sid, file_path="/p/changed.md",
+                                      apply=True) == []
+            finally:
+                store.db.set_trace_callback(None)
+                store.db.close()
+            counts.append(len(statements))
+        assert counts[0] == counts[1], (
+            f"statements for one changed file grew with the Library: {counts}")
+
+    def test_batched_item_read_builds_what_a_per_document_read_built(self, tmp_path):
+        store, _ = self._library(tmp_path, 2)
+        sid = _folder_source(store)
+        ids = [store.add_item(title="multi.md", content=f"c{c}", item_type="document",
+                              source_id=sid, content_hash=h)
+               for c, h in enumerate(("", "M1", "M2"))]
+        for iid, sig, created in zip(ids, (None, "s1", "s2"),
+                                     ("2026-03-01T00:00:00", "2026-02-01T00:00:00",
+                                      "2026-04-01T00:00:00")):
+            store.db.execute("UPDATE items SET embedding_sig = ?, created_at = ?, "
+                             "updated_at = ? WHERE id = ?", (sig, created, created, iid))
+        store.db.execute(
+            "INSERT INTO folder_file_state (source_id, file_path, content_hash, mtime, "
+            "item_ids, last_seen, status) VALUES (?, '/p/multi.md', 'b', 1.0, ?, "
+            "'2026-01-01', 'done')",
+            (sid, json.dumps(sorted(ids, reverse=True) + ["gone"])))
+        store.db.commit()
+        try:
+            docs = dedup_module.enumerate_docs(store)
+            assert any(d.file_path == "/p/multi.md" for d in docs)
+            for d in docs:
+                rows = store.db.execute(
+                    f"SELECT content_hash, embedding_sig, created_at FROM items "  # noqa: S608
+                    f"WHERE id IN ({','.join('?' * len(d.item_ids))})",
+                    d.item_ids).fetchall()
+                assert (d.content_hash, d.embedding_sig, d.resident_since) == (
+                    next((r[0] for r in rows if r[0]), None),
+                    next((r[1] for r in rows if r[1]), None),
+                    min(dedup_module._iso_to_epoch(r[2]) for r in rows)), d.filename
+        finally:
+            store.db.close()
 
     def test_aggregate_ingest_path_collapses_the_duplicate_not_the_survivor(self, tmp_path):
         # dedup_document(source_id) runs on EVERY artifact save (ingestion.py's
@@ -1006,7 +1196,8 @@ class TestOneDocumentManyLocations:
                  patch.object(dd, "find_duplicates", return_value=fake), \
                  patch.object(dd, "_audit_collapse"), \
                  patch.object(dd, "_collapse_doc",
-                              side_effect=lambda st, lo, wi: collapsed.append(lo.source_id)):
+                              side_effect=lambda st, lo, wi: (
+                                  collapsed.append(lo.source_id) or True)):
                 results = dedup_sweep(store, apply=True, certain_only=True)
 
             assert collapsed == ["l1"], "only the exact match may be applied"
@@ -1151,12 +1342,10 @@ class TestOneDocumentManyLocations:
     def test_ownership_lookups_work_when_text_differs_from_bytes(self, tmp_path):
         """A folder row is related to items by the TEXT hash, not the file's bytes.
 
-        `folder_file_state.content_hash` is sha256 of the file's raw bytes -- right
-        for change detection, which must not have to run an extraction pass. Items
-        are keyed by sha256 of the EXTRACTED TEXT. For .md/.txt those strings are
-        equal, which is why plaintext fixtures never caught this; for a PDF, DOCX or
-        HTML file they differ and every state-to-item lookup silently matched nothing,
-        leaving the location bookkeeping inert for exactly those documents.
+        `folder_file_state.content_hash` hashes the raw bytes (change detection
+        without extraction); items are keyed by the EXTRACTED TEXT hash. The two
+        match for .md/.txt but differ for PDF, DOCX or HTML, so this needs a file
+        whose text differs from its bytes.
         """
         store = _mk_store(tmp_path)
         try:
@@ -1256,7 +1445,7 @@ class TestSweepIsNotQuadratic:
             recency=float(idx) if recency is None else recency,
             resident_since=float(idx))
 
-    # ---- equivalence with the dense reference, over randomized corpora ----
+    # equivalence with the dense reference, over randomized corpora
 
     def _random_corpus(self, rng, n):
         """Mix every feature that steers _match_reason: shared hashes, near-typo
@@ -1338,7 +1527,7 @@ class TestSweepIsNotQuadratic:
         assert any(a.reason.startswith("fuzzy:") for a in got), (
             "the long-name near-duplicates must still collapse")
 
-    # ---- the quadratic path is gone ----
+    # fuzzy tier stays sub-quadratic
 
     @staticmethod
     def _distinct_names(n):
@@ -1693,3 +1882,24 @@ class TestSweepIsNotQuadratic:
         assert sum(len(index.candidates_after(i)) for i in range(len(docs))) == 0
         assert _action_tuples(dd.find_duplicates(object(), list(docs), 0.95)) == \
             _action_tuples(_find_duplicates_reference(object(), list(docs), 0.95))
+
+
+def test_collapse_audit_names_the_document_not_the_source(monkeypatch) -> None:
+    """An artifact loser has no file path; the audit names it, not a whole source."""
+    from unittest.mock import MagicMock
+
+    import kiro_crew.knowledge.dedup as dedup_mod
+
+    recorder = MagicMock()
+    monkeypatch.setattr(dedup_mod, "sel", lambda: recorder)
+    loser = DocRef(source_id="art", source_type="artifacts", filename="release-notes",
+                   item_ids=["i1"], content_hash="h1", embedding_sig=None,
+                   recency=0.0, resident_since=0.0)
+    winner = DocRef(source_id="fold", source_type="local_folder", filename="notes.md",
+                    item_ids=["i2"], content_hash="h1", embedding_sig=None,
+                    recency=0.0, resident_since=0.0, file_path="/docs/notes.md")
+    action = dedup_mod.DedupAction(winner=winner, loser=loser, reason="exact")
+    dedup_mod._audit_collapse(action)
+    resources = recorder.log_tool_invocation.call_args.kwargs["resources"]
+    assert "loser_file=release-notes " in resources
+    assert "whole-source" not in resources

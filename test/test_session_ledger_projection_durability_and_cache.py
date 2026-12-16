@@ -1,13 +1,7 @@
 """Tests for the session ledger's durability answer and the caches a read goes through.
 
-An entry is on disk before ``record`` returns, and ``record_update`` reports ``durable``
-from this unit's own growth, so a refused or unlanded append is never called durable,
-and an update too large for one entry is refused before the append. The slot map sees a
-unit whose header lands late or that replaces another, and a stray directory does not
-break its scan. The fold cache answers what a cold fold would: it is bounded in resident
-bytes, rebuilt for a new unit, and not stale after an older unit grows or an append
-lands during a read. A timestamp no datetime can hold does not crash the fold. The
-constants, the autouse home fixture, ``_unit`` and ``_entries`` live in
+``durable`` comes from this append's own receipt, so a refused or unlanded append is
+never called durable; the fold cache answers what a cold fold would. Shared helpers are in
 ``session_ledger_projection_helpers.py``.
 """
 
@@ -20,6 +14,7 @@ import threading
 from dataclasses import replace
 
 import pytest
+from crew_log_drain import assert_drained
 from session_ledger_projection_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     LATER_SESSION,
     SESSION,
@@ -37,44 +32,57 @@ from kiro_crew.crew_log import projection as crew_log
 from kiro_crew.crew_log import store
 
 
-def test_a_refusal_during_the_append_is_not_reported_durable():
-    """The refusal count brackets the append, so an INLINE refusal is visible.
+def test_a_refusal_during_the_append_is_not_reported_durable(monkeypatch):
+    """The writer job's receipt is this append's own outcome, so a refusal is visible.
 
-    A second gateway owning the unit appends inline rather than queueing, so the
-    counter moves during the append; a sample taken afterwards folds that move into
-    the baseline and calls a refused write durable.
+    A second gateway owning the unit refuses the append as it is made. Its writer job
+    settles the receipt unlanded, which no process-wide counter can say about THIS
+    write.
     """
+    from kiro_crew.crew_log.errors import CODE_NO_LEDGER, CrewLogError
+
     _unit(SESSION)
-    refused = [0]
-    real_emit = crew_log_emit.on_ledger_recorded
 
-    def _refusing(session_id, data):
-        refused[0] += 1  # the append is refused as it is made, not queued
+    class _Refusing:
+        """SESSION's log, refusing the ledger append and nothing else."""
 
-    crew_log_emit.on_ledger_recorded = _refusing  # type: ignore[assignment]
-    real_dropped = crew_log_emit.dropped_writes
-    crew_log_emit.dropped_writes = lambda: refused[0]  # type: ignore[assignment]
-    try:
-        _state, durable = sl.record_update(SLOT, session_id=SESSION, goal="g")
-    finally:
-        crew_log_emit.on_ledger_recorded = real_emit  # type: ignore[assignment]
-        crew_log_emit.dropped_writes = real_dropped  # type: ignore[assignment]
+        def __init__(self, inner):
+            self._inner = inner
+
+        def append(self, entry_type, data, **kwargs):
+            if entry_type == sl.LEDGER_ENTRY_TYPE:
+                raise CrewLogError("another gateway owns this unit", code=CODE_NO_LEDGER)
+            return self._inner.append(entry_type, data, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    real_handle = crew_log_emit._handle
+    monkeypatch.setattr(
+        crew_log_emit,
+        "_handle",
+        lambda unit: _Refusing(real_handle(unit)) if unit == SESSION else real_handle(unit),
+    )
+    _state, durable = sl.record_update(SLOT, session_id=SESSION, goal="g")
     assert durable is False
 
 
-def test_durability_is_answered_from_this_units_own_growth():
+def test_durability_is_answered_from_this_units_own_append(monkeypatch):
     """A process-wide counter cannot say whether THIS append landed.
 
-    An append that never reaches the file leaves the unit's newest seq where it was,
-    which is evidence about this write rather than about every session in the process.
+    An append that never reaches the file leaves its receipt unlanded, which is evidence
+    about this write rather than about every session in the process.
     """
+    from kiro_crew.crew_log import late_writes
+
     _unit(SESSION)
-    real = crew_log_emit.on_ledger_recorded
-    crew_log_emit.on_ledger_recorded = lambda session_id, data: None  # never written
-    try:
+    with monkeypatch.context() as never_written:
+        never_written.setattr(
+            crew_log_emit,
+            "on_ledger_recorded",
+            lambda session_id, data, **kwargs: late_writes.Receipt(session_id),
+        )
         _state, durable = sl.record_update(SLOT, session_id=SESSION, goal="g")
-    finally:
-        crew_log_emit.on_ledger_recorded = real  # type: ignore[assignment]
     assert durable is False
 
     crew_log.forget_slot_folds()
@@ -180,6 +188,18 @@ def test_a_permanently_unprovable_child_does_not_break_the_scan():
     _unit()
     assert store.session_units_for_slot(SLOT) == (SESSION,)
     assert store.session_units_for_slot(SLOT) == (SESSION,)
+
+
+def test_a_stray_file_in_the_session_root_refuses_no_strict_listing():
+    """A file beside the units (a desktop's ``.DS_Store``) cannot hold a unit.
+
+    The strict listing refuses a child that cannot be proved while it holds entries, and
+    a regular file is never a unit, so it is skipped rather than read as one whose
+    contents could not be listed.
+    """
+    _unit()
+    (store.crew_log_root(lg.KIND_SESSION) / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+    assert store.session_units_for_slot(SLOT, strict=True) == (SESSION,)
 
 
 # --------------------------------------------------------------------------- #
@@ -335,11 +355,8 @@ def test_a_same_count_unit_swap_invalidates_the_slot_map():
 def test_an_append_landing_during_a_fold_survives_the_next_read():
     """An entry the pass read but the pre-read sample missed stays in the record.
 
-    The heights a read samples are its READ PLAN, never the cell's claim about itself.
-    An append landing during a read is folded in while sitting outside that sample, so a
-    cell that remembered the sample would describe itself as one entry short and send
-    every later read back to the file for a tail it has already folded. Both halves are
-    checked here: the entry is in the answer, and the next read opens no unit.
+    The sampled heights are the READ PLAN, not the cell's size; remembering them would send
+    every later read back for a tail already folded. The next read opens no unit.
     """
     _unit(SESSION)
     for goal in ("first", "second", "third"):
@@ -350,8 +367,7 @@ def test_an_append_landing_during_a_fold_survives_the_next_read():
     # why they go through the emitter rather than through ``record``.
     for goal in ("fourth", "fifth"):
         crew_log_emit.on_ledger_recorded(SESSION, {"slot": SLOT, "goal": goal})
-    # flake-ok: the 5 s cap only names a stuck writer; flush returns as soon as the queue drains
-    assert crew_log_emit.flush(timeout=5.0)
+    assert_drained()
     # Every committed entry wakes the eager folder, which folds this unit's slot AND
     # session folds on its own thread through the same module attributes the probes
     # below replace. Settled first, and both probes count only THIS thread: otherwise
@@ -410,11 +426,8 @@ def test_an_append_landing_during_a_fold_survives_the_next_read():
 def test_an_update_too_large_for_one_entry_is_refused_before_the_append():
     """A refused append is permanent, so the update must not be reported as taken.
 
-    The writer counts an over-ceiling entry and drops it, which reaches the caller as
-    ``durable=False`` -- the very same value a writer that is merely still busy gives,
-    and that update IS recorded. So a caller acting on ``durable`` alone cannot tell a
-    record that will land from one that can never land, and the one that can never land
-    would be reported recorded and then be absent from the slot at the next read.
+    A dropped over-ceiling entry gives ``durable=False``, the same as a busy writer whose
+    update will still land, so ``durable`` alone cannot tell them apart.
     """
     _unit()
     # The CLAMPS' own worst case, not an arbitrary big value: each key and value is

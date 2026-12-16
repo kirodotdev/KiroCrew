@@ -17,8 +17,9 @@ import time
 from typing import Any
 
 from kiro_crew.agent_sdk.drivers.acp import provider_error_client
-from kiro_crew.agent_sdk.drivers.acp_turn_vocab import AcpError, AcpPromptBusy
+from kiro_crew.agent_sdk.drivers.acp_turn_vocab import AcpAuthRequired, AcpError, AcpPromptBusy
 from kiro_crew.credential_errors import is_credential_propagation_delay
+from kiro_crew.platform.context import redact_via_context
 
 _PROMPT_BUSY_RETRIES = 2
 _PROMPT_BUSY_DELAY = 1.5  # seconds between retries
@@ -34,14 +35,10 @@ _TRANSIENT_DELAY = 2.0  # base seconds; exponential backoff + jitter
 # 2 s gap rarely outlasts the throttle window; one KAS attempt's length does.
 THROTTLE_RETRY_BASE_DELAY = 6.0
 
-# Per-process RNG for retry jitter, auto-seeded from os.urandom at import. The
-# entropy seed spreads jitter uniformly *across* processes/machines — so a
-# fleet-wide transient (e.g. several gateways hitting the same backend 5xx at the
-# same minute) doesn't retry in lockstep and re-thunder the recovering backend.
-# Auto-seeding (rather than os.getpid()) is container-safe: under Docker/ECS/K8s
-# the gateway is commonly PID 1, so a PID seed would be identical fleet-wide and
-# collapse the spread. Tests that need determinism patch asyncio.sleep (so the
-# jitter value is never observed) or reseed _JITTER_RNG in a fixture.
+# Per-process RNG for retry jitter, seeded from os.urandom so gateways hit by the
+# same backend 5xx do not retry in lockstep. Not seeded from os.getpid(): in a
+# container the gateway is often PID 1, so every host would draw the same jitter.
+# Tests patch asyncio.sleep or reseed _JITTER_RNG for determinism.
 _JITTER_RNG = random.Random()
 
 # Substrings (lowercased) that mark a RETRYABLE transient backend failure.
@@ -65,23 +62,16 @@ _TRANSIENT_MARKERS = (
     "connectionreset",
     "dispatch failure",  # AWS SDK connector-level I/O failure (conn/DNS/TLS drop)
     "dispatchfailure",  # Rust DispatchFailure variant (unspaced)
-    # Model-unavailable capacity/rollout, matched against _format_acp_error's
-    # wording. Two phrasings are listed: the current "on the backend" text
-    # and the pre-2026-08 "on Bedrock" one, so a transcript or log line
-    # written by an older gateway still classifies. Any future rewording of
-    # that branch must add its marker here.
-    #
-    # Deliberately does NOT cover the sibling unentitled-model branch: that one
-    # is terminal by design (_model_is_unentitled), so a marker matching it
-    # would retry a model the account cannot use, which never succeeds.
+    # Model-unavailable capacity/rollout, in _format_acp_error's wording. The
+    # "on bedrock" spelling keeps transcripts from older gateways classifying;
+    # a rewording of that branch must add its marker here. The unentitled-model
+    # branch is terminal (_model_is_unentitled) and must not match: retrying a
+    # model the account cannot use never succeeds.
     "is unavailable on the backend",
     "is unavailable on bedrock",
-    # kiro-cli >= 2.16 nameless capacity wording ("The model you've selected
-    # is temporarily unavailable..."). The formatter now rewrites it into the
-    # "on the backend" prose above, but a transcript or history line written
-    # by a pre-rewrite gateway carries the raw passthrough — this marker keeps
-    # those classifying. Deliberately skips the "you've" apostrophe so
-    # straight and typographic quotes both match the substring.
+    # kiro-cli >= 2.16 raw capacity wording ("The model you've selected is
+    # temporarily unavailable..."), as stored transcripts may still carry it.
+    # Starts after "you've" so straight and typographic apostrophes both match.
     "selected is temporarily unavailable",
     "transient error (http 5xx)",  # _format_acp_error's generic-5xx message
     # kiro-cli's post-stream wrapper ("The service failed to process the
@@ -130,6 +120,16 @@ _CONNECTION_MARKERS = (
 _PROVIDER_ANSWER_MARKERS = tuple(m for m in _TRANSIENT_MARKERS if m not in _CONNECTION_MARKERS)
 
 
+def _kas_gateway_worded(exc: BaseException) -> bool:
+    """Whether *exc* is a KAS model-gateway error that no text rule here may read.
+
+    ``AcpError.kas_gateway_error`` (``acp/kas_gateway_errors.py``): its text is KAS's
+    and the gateway's, so a phrase or status in it says nothing about this session.
+    """
+    error_type = getattr(exc, "kas_gateway_error", "")
+    return isinstance(error_type, str) and bool(error_type)
+
+
 def _is_transient_acp_error(msg: str) -> bool:
     """True iff an AcpError message looks like a retryable transient backend
     failure. Auth failures are explicitly excluded (they need re-auth, not retry)."""
@@ -153,14 +153,11 @@ def _is_transient_acp_error(msg: str) -> bool:
 
 # ── Public reuse surface for callers with their own stream loop ──
 #
-# stream_and_collect owns the transient retry for unattended callers, but the
-# interactive dashboard/Slack path (dashboard.chat_runner) consumes the ACP
-# stream directly and cannot funnel through stream_and_collect. These thin
-# wrappers let it reuse the SAME classifier, retry budget, and backoff curve —
-# one source of truth, no duplicated heuristics.
+# The interactive path (dashboard.chat_runner) reads the ACP stream directly
+# instead of through stream_and_collect, so it imports these to share the same
+# classifier, retry budget and backoff curve.
 
-# Public name for the transient retry budget (number of retries after the
-# initial attempt). Re-exported so external callers don't import the private.
+# Retries after the initial attempt.
 TRANSIENT_RETRIES = _TRANSIENT_RETRIES
 
 
@@ -174,30 +171,29 @@ def is_transient_backend_error(msg: str) -> bool:
 def is_prompt_busy(exc: BaseException) -> bool:
     """True when *exc* says the backend already holds an in-flight prompt.
 
-    Structural first, with the substring as a fallback: ``_format_acp_error``
-    rewrites the backend's "prompt already in progress" into friendly prose that
-    drops the marker, so a string-only check silently loses the recovery for
-    every producer that formats before raising — which the shared-runtime
-    ``AcpSessionHandle`` does. The fallback still covers unformatted /
-    history-restored messages, and stays scoped to ``AcpError`` so an unrelated
-    exception that happens to mention progress is never mistaken for a wedge.
+    Structural first: ``_format_acp_error`` rewrites "prompt already in progress"
+    into prose without the marker, and ``AcpSessionHandle`` formats before
+    raising. The substring fallback covers unformatted and history-restored
+    messages, scoped to ``AcpError`` so an unrelated exception is never a wedge.
 
-    Shared with ``channel.run_channel_agent``, whose recovery is the same
-    contract (replace the session, replay once) reached from a different surface.
-    One predicate, so the two cannot come to disagree about what a wedge IS —
-    and so a consumer outside this module never needs the ACP layer to ask.
+    ``channel.run_channel_agent`` shares this predicate for the same recovery
+    (replace the session, replay once), so the two surfaces agree on a wedge.
     """
     return isinstance(exc, AcpPromptBusy) or (
-        isinstance(exc, AcpError) and "already in progress" in str(exc)
+        isinstance(exc, AcpError)
+        and not _kas_gateway_worded(exc)
+        and "already in progress" in str(exc)
     )
 
 
 # The provider's refusal of a request larger than the model's window, in the
 # spellings the ACP backends answer with: kiro's typed "context window
-# overflowed", the claude adapter's "Prompt is too long", and the OpenAI-style
+# overflowed", the claude adapter's "Prompt is too long", the model service's
+# "Request exceeds the maximum allowed size" byte cap, and the OpenAI-style
 # "maximum context length" a compatible endpoint returns through it.
 _RE_CONTEXT_OVERFLOW_TEXT = re.compile(
-    r"prompt is too long|context window overflowed|maximum context length",
+    r"prompt is too long|context window overflowed|maximum context length"
+    r"|request exceeds the maximum allowed size",
     re.IGNORECASE,
 )
 
@@ -207,7 +203,7 @@ def is_context_overflow_error(exc: BaseException) -> bool:
 
     Structural first: the raise-time classifier's ``context_overflow`` tag, which
     owns the claude adapter's ``message``-borne refusal through the anchored
-    ``_RE_ADAPTER_INPUT_TOO_LONG`` in ``acp/transport_errors.py``. The text match
+    ``_RE_ADAPTER_INPUT_TOO_LONG`` in ``acp/oversized_request_errors.py``. The text match
     is the fallback for a frame that classifier cannot read (a non-dict error,
     formatted ``Prompt error: <raw>``), for an ``AcpError`` built from text, and for the
     OpenAI-style "maximum context length", which no captured frame places yet, so
@@ -216,7 +212,7 @@ def is_context_overflow_error(exc: BaseException) -> bool:
     The only consumer forces a ``_bg`` recycle, so a false positive costs one
     provider respawn.
     """
-    if not isinstance(exc, AcpError):
+    if not isinstance(exc, AcpError) or _kas_gateway_worded(exc):
         return False
     return getattr(exc, "context_overflow", False) is True or bool(
         _RE_CONTEXT_OVERFLOW_TEXT.search(str(exc))
@@ -242,34 +238,52 @@ def acp_error_is_transient(exc: BaseException) -> bool:
     return is_transient_backend_error(str(exc))
 
 
+def acp_error_is_pipe_death(exc: BaseException) -> bool:
+    """True when an ACP error says the agent process itself has gone away.
+
+    Matched on the client's own wording ("ACP process exited (code=N)",
+    "ACP process not running"). A JSON-RPC error frame never counts, whatever
+    its text: a process that answered a request is alive. The claude adapter
+    answers a failed Claude Code start with ``-32603`` and "Claude Code process
+    exited with code 1", which a fresh process reproduces, so treating it as a
+    death retried the turn behind "Connection lost — retrying…" until "Session
+    stuck" and never showed the adapter's own words. Nor does an error its raise
+    site ruled not transient: its text can quote the child's stderr (a start that
+    exited during ``initialize``), and that site already said a retry cannot help.
+    """
+    if (
+        not isinstance(exc, AcpError)
+        or getattr(exc, "code", None) is not None
+        or getattr(exc, "transient", None) is False
+    ):
+        return False
+    msg = str(exc)
+    return "process exited" in msg or "not running" in msg
+
+
 def acp_error_is_session_not_found(exc: BaseException) -> bool:
     """True when the live backend cannot serve this chat and only a fresh process can.
 
-    Two raw answers share that remedy, so both read True here:
+    Two raw answers share that remedy:
 
-    - A live backend holds no session under the id it was sent (the phrase is
-      the adapter's own answer to a prompt). The process answered, so nothing
-      marks it dead and the dead-provider eviction never fires; the binding
-      keeps naming a session the backend has dropped, and every later prompt
-      draws the same answer. The backend session's transcript is usually
-      intact, so the remedy is a fresh process that re-loads the SAME id --
-      not a retry on this one.
-    - The frame names ``cloud_credential_error`` (``AcpError.credential_reload``,
-      set from the structured ``data.errorKind`` in
-      ``acp.transport_errors._raise_acp_error``): the process cached
-      credentials it cannot re-load, so a retry on THIS process
-      re-draws the answer while a chat started fresh in the same window works.
-      The remedy is the same fresh process, so the tag rides this same
-      reset-and-reload-once path with its one-retry budget and the
-      no-replay-after-tool-activity rule intact.
+    - "session not found", or the ACP SDK's unknown-session frame
+      (``AcpError.session_unknown``, from ``code -32002`` with a
+      ``data.sessionId``): the live backend dropped the session. The process
+      still answers, so dead-provider eviction never fires and every later
+      prompt draws the same answer. The transcript is usually intact, so the
+      remedy is a fresh process that re-loads the SAME id, not a retry here.
+    - ``cloud_credential_error`` (``AcpError.credential_reload``, from
+      ``data.errorKind`` in ``acp.transport_errors._raise_acp_error``): the
+      process cached credentials it cannot re-load, so only a fresh process
+      helps. It takes the same reset-and-reload-once path, with its one-retry
+      budget and no replay after tool activity.
 
-    Scoped to ``AcpError``: the phrase is the adapter's own answer to a prompt,
-    and an unrelated exception that mentions a missing session elsewhere (an
-    HTTP 404 body, a dashboard lookup) must never reset a chat.
+    Scoped to ``AcpError`` so an unrelated exception that mentions a missing
+    session (an HTTP 404 body, a dashboard lookup) never resets a chat.
     """
-    if not isinstance(exc, AcpError):
+    if not isinstance(exc, AcpError) or _kas_gateway_worded(exc):
         return False
-    if "session not found" in str(exc).lower():
+    if "session not found" in str(exc).lower() or getattr(exc, "session_unknown", False) is True:
         return True
     return acp_error_needs_fresh_credentials(exc)
 
@@ -284,18 +298,79 @@ def acp_error_needs_fresh_credentials(exc: BaseException) -> bool:
     return isinstance(exc, AcpError) and getattr(exc, "credential_reload", False) is True
 
 
+#: AWS exception names that say a credential expired: signing in again clears them.
+_EXPIRED_TOKEN_CODES = frozenset({"ExpiredToken", "ExpiredTokenException"})
+
+
+def acp_error_needs_sign_in(exc: BaseException) -> bool:
+    """True when *exc* says the harness needs a new sign-in, read from typed data only.
+
+    The harness reported itself signed out (``AcpAuthRequired``); the frame was a
+    session-expiry answer ``_raise_acp_error`` tagged ``sign_in_needed`` (any
+    harness) or ``auth_required`` (the KAS sign-in card); or its ``auth_error_code`` (the AWS exception name, read from
+    the raw frame at raise time) is an expired token. The message is never read,
+    so expiry wording in any other error is not a sign-out. ``is True`` keeps a
+    stand-in with a truthy attribute out.
+    """
+    if isinstance(exc, AcpAuthRequired):
+        return True
+    if not isinstance(exc, AcpError) or _kas_gateway_worded(exc):
+        return False
+    code = getattr(exc, "auth_error_code", "")
+    # ``sign_in_needed`` is set on every harness; ``auth_required`` only on one that
+    # signs in through Crew (KAS), so reading that alone missed kiro-cli/Claude/BYO.
+    return (
+        getattr(exc, "sign_in_needed", False) is True
+        or getattr(exc, "auth_required", False) is True
+        or (isinstance(code, str) and code in _EXPIRED_TOKEN_CODES)
+    )
+
+
+#: The frame's structured ``data`` as the ACP formatter appends it to the provider
+#: text (``...try again.: {'errorKind': 'cloud_credential_error'}``). Machine data
+#: that tells the reader nothing, so the give-up line ends on the provider's words.
+#: The match starts at the ``:`` (not at whitespace before it), so a long
+#: whitespace run in provider text cannot make the scan quadratic; the space
+#: before the ``:`` is stripped after the substitution.
+_FRAME_DATA_TAIL_RE = re.compile(
+    r""":\s*\{\s*['"]errorKind['"]\s*:\s*['"][A-Za-z0-9_]*['"]\s*\}\s*$"""
+)
+
+
 def credential_give_up_text(exc: BaseException | str) -> str:
     """The dead end of a credential failure that the fresh process drew too.
 
     The helper itself is broken (an expired SSO login, a revoked role), so no
     restart or new chat can fix it: the provider's own instruction is the only
-    actionable line, and it is carried verbatim. Each surface appends its own
-    next step.
+    actionable line. Each surface appends its own next step.
+
+    The provider text is redacted here, through the egress redaction path, so
+    every surface that shows the line gets it scrubbed: the dashboard row and the
+    channel post do not redact on their own. That path finds link and credential
+    spans on the original text and rewrites it once, so a value one pass would
+    leave once the other had rewritten its surroundings is still removed. The
+    frame's trailing ``data`` repr is dropped.
     """
     return (
         "The agent still could not load its cloud credentials after a restart. "
-        f"Fix them first. The provider said: {exc}"
+        f"Fix them first. The provider said: {credential_give_up_detail(exc)}"
     )
+
+
+def credential_give_up_detail(exc: BaseException | str) -> str:
+    """The provider's text that :func:`credential_give_up_text` quotes, redacted.
+
+    The text the harness sent before its error (``AcpError.harness_failure_text``)
+    when there was one, else the error's own message without the frame's
+    trailing ``data`` repr.
+    """
+    held = getattr(exc, "harness_failure_text", "")
+    if isinstance(held, str) and held:
+        return redact_via_context(held)
+    detail, dropped = _FRAME_DATA_TAIL_RE.subn("", str(exc))
+    if dropped:
+        detail = detail.rstrip()
+    return redact_via_context(detail)
 
 
 #: Set by :func:`stream_and_collect` on an ``AcpError`` it propagates: True when a
@@ -347,14 +422,12 @@ def throttle_retry_delay(attempt: int) -> float:
 
 # ── Network-drop recovery window (interactive turns) ──
 #
-# A dropped network path (Wi-Fi off and on, a VPN reconnect, a laptop waking up)
-# usually lasts tens of seconds to a couple of minutes, longer than the ~14s the
-# fixed TRANSIENT_RETRIES ladder backs off for. A connection failure therefore
-# keeps re-prompting past that count until CONNECTION_RECOVERY_WINDOW_SECS have
-# passed since the ladder's first retry, with the backoff capped at
-# CONNECTION_RETRY_MAX_DELAY so the turn resumes soon after the network does.
-# Provider answers (5xx, throttle, capacity) keep the fixed count unchanged: a
-# provider that is answering with errors is not helped by waiting longer.
+# A dropped network path (Wi-Fi, VPN reconnect, laptop wake) usually lasts longer
+# than the ~14s the TRANSIENT_RETRIES ladder covers. A connection failure keeps
+# retrying until CONNECTION_RECOVERY_WINDOW_SECS after the first retry, backoff
+# capped at CONNECTION_RETRY_MAX_DELAY so the turn resumes soon after the network.
+# Provider answers (5xx, throttle, capacity) keep the fixed count: waiting longer
+# does not help a provider that is answering with errors.
 CONNECTION_RECOVERY_WINDOW_SECS = 300.0
 CONNECTION_RETRY_MAX_DELAY = 30.0
 
@@ -394,6 +467,34 @@ def acp_error_is_throttle(exc: BaseException) -> bool:
     if client is None:
         return False
     return bool(client.classify_provider_error(str(exc)).kind == client.PROVIDER_ERROR_THROTTLE)
+
+
+def acp_error_is_server_error(exc: BaseException) -> bool:
+    """True when *exc* is a transient provider 5xx; same sources as the throttle verdict."""
+    if not acp_error_is_transient(exc):
+        return False
+    flag = getattr(exc, "server_error", None)
+    if isinstance(flag, bool):
+        return flag
+    client: Any = provider_error_client()
+    if client is None:
+        return False
+    return bool(client.classify_provider_error(str(exc)).kind == client.PROVIDER_ERROR_HTTP_5XX)
+
+
+def acp_error_is_capacity_or_throttle(exc: BaseException) -> bool:
+    """True when *exc* is a transient failure another model may serve.
+
+    A provider throttle (:func:`acp_error_is_throttle`) or a capacity/rollout
+    refusal of the selected model (the raise-time ``AcpError.model_unavailable``
+    flag). A plain 5xx or a dropped connection is neither, and neither is Kiro's
+    per-user rate limit (``AcpError.user_rate_limit``), which every model shares.
+    """
+    if getattr(exc, "user_rate_limit", False) is True:
+        return False
+    if acp_error_is_throttle(exc):
+        return True
+    return acp_error_is_transient(exc) and getattr(exc, "model_unavailable", False) is True
 
 
 def connection_recovery_open(

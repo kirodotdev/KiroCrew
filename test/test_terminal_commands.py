@@ -10,15 +10,18 @@ No test here runs a real `gh`/`git`; the protocol parsers are fed captured outpu
 import asyncio
 import contextlib
 import os
+import re
 import stat
 import sys
 import threading
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from conftest import host_abs
 from kiro_crew.dashboard import terminal_commands as tc
+from kiro_crew.testing.wait import finished
 
 
 @pytest.fixture(autouse=True)
@@ -122,6 +125,39 @@ class TestParseArgv:
         # Refusing a path is what stops a planted `./gh` in the session's cwd from
         # ever being the file that runs.
         assert tc.parse_argv([name]) is None
+
+
+_CLIENT_TS = (
+    Path(__file__).resolve().parents[1] / "website" / "src" / "utils" / "terminalCompletion.ts"
+)
+
+
+class TestClientMirrorsParseArgv:
+    """The dashboard asks the command tier only for an argv `parse_argv` accepts
+    (`isProbeArgv` in terminalCompletion.ts), so a typed `./gradlew bui` earns no
+    400. If the two copies of these rules drift, normal typing earns refusals again
+    or loses completions the server would have answered."""
+
+    @staticmethod
+    def _client_const(name: str) -> str:
+        found = re.search(
+            rf"^const {name} = (.+)$", _CLIENT_TS.read_text(encoding="utf-8"), re.M
+        )
+        assert found, f"terminalCompletion.ts no longer defines `const {name} = ...`"
+        return found.group(1)
+
+    def test_the_command_name_pattern_is_the_servers(self):
+        assert self._client_const("COMMAND_NAME") == f"/{tc._COMMAND_NAME_RE.pattern}/"
+
+    @pytest.mark.parametrize("name", ["ARGV_MAX_WORDS", "ARGV_MAX_WORD_LEN"])
+    def test_the_word_limits_are_the_servers(self, name):
+        assert int(self._client_const(name)) == getattr(tc, name)
+
+    def test_the_unsafe_character_class_is_the_servers(self):
+        # The client spells the class `[\p{Cc}\p{Cs}]`: Cc is exactly U+0000-001F
+        # and U+007F-009F, and Cs under the `u` flag is a lone surrogate.
+        assert tc._UNSAFE_WORD_RE.pattern == r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]"
+        assert self._client_const("UNSAFE_NAME") == r"/[\p{Cc}\p{Cs}]/u"
 
 
 class TestProtocolFor:
@@ -301,10 +337,9 @@ class TestSanitizedPath:
         # writable by anything that can write the project — including the agent. A
         # planted `gh` there would run the moment the user types `gh`, before Enter.
         #
-        # The trusted-chain test is stubbed out so this isolates its own subject.
-        # Asserting against real system directories made it depend on host
-        # ownership, and it broke on CI runners where `/usr/local/bin` is not
-        # root-owned — a true fact about the runner, not about this filter.
+        # The trusted-chain check is stubbed so this tests only the location
+        # filter: real system directories would make it depend on who owns
+        # `/usr/local/bin` on the host, which differs across CI runners.
         monkeypatch.setattr(tc, "_is_trusted_dir", lambda _d: True)
         usr_bin, usr_local_bin = host_abs("usr", "bin"), host_abs("usr", "local", "bin")
         monkeypatch.setenv("PATH", os.pathsep.join([
@@ -325,9 +360,9 @@ class TestSanitizedPath:
         assert tc._is_project_local("/usr/lib/build-helpers") is False
 
     def test_matches_either_separator_on_any_host(self):
-        # Regression: splitting on `os.sep` alone made this silently stop matching
-        # POSIX-shaped paths on Windows — a security filter that quietly returns
-        # False while its own tests still pass on the authoring host.
+        # A filter that splits on `os.sep` alone stops matching POSIX-shaped
+        # paths on Windows: a security filter that quietly returns False while
+        # its tests still pass on the authoring host.
         assert tc._is_project_local(r"C:\Users\u\proj\.venv\Scripts") is True
         assert tc._is_project_local(r"C:\proj\node_modules\.bin") is True
         assert tc._is_project_local("/home/u/proj/.venv/bin") is True
@@ -487,6 +522,15 @@ class TestSanitizedPath:
         assert tc._within(str(sibling), roots) is False
         assert tc._within(str(inside), roots) is True
         assert tc._within(str(root), roots) is True
+
+    def test_a_drive_root_contains_every_path_below_it(self, tmp_path):
+        # A project dir at a drive root (`H:\`, or `/`) keeps its trailing separator
+        # through `realpath`; `root + os.sep` would then prefix nothing, and every
+        # agent-writable PATH entry below it would count as outside.
+        inside = tmp_path / "repo" / "bin"
+        inside.mkdir(parents=True)
+        drive_root = os.path.splitdrive(os.path.realpath(str(tmp_path)))[0] + os.sep
+        assert tc._within(str(inside), (drive_root,)) is True
 
     def test_an_undetermined_root_set_refuses_every_entry(self, tmp_path, monkeypatch):
         # Fail CLOSED: a lookup that failed must not quietly drop the root it could
@@ -831,11 +875,13 @@ class TestCompleteOrchestration:
     async def test_runs_the_probe_in_the_vetted_session_directory(self):
         # `gh` finds the repo from the cwd, so a probe that ignored it would answer
         # for the wrong repository.
-        run = AsyncMock(return_value="pr\tx\n:4\n")
+        async def probe(_argv, cwd):
+            return "pr\tx\n:4\n" if cwd == "/w/proj" else ":0\n"
+
         with patch.object(tc, "_resolve_and_vet", return_value=self._resolved(cwd="/w/proj")), \
-             patch.object(tc, "_run_probe", run):
-            await tc.complete(["gh"], "", "/w/proj")
-        assert run.await_args.args[1] == "/w/proj"
+             patch.object(tc, "_run_probe", AsyncMock(side_effect=probe)):
+            entries, reason = await tc.complete(["gh"], "", "/w/proj")
+        assert ([e.name for e in entries], reason) == (["pr"], "cmd_listed")
 
     @pytest.mark.asyncio
     async def test_narrows_a_cached_listing_without_a_second_probe(self):
@@ -852,71 +898,75 @@ class TestCompleteOrchestration:
         assert [e.name for e in third] == ["create"]
         assert run.await_count == 1
 
+    # Each probe below answers differently, so the second call's entries name the
+    # probe that served it: a fresh one, or the cached first.
+
     @pytest.mark.asyncio
     async def test_probes_again_for_a_different_position_in_the_tree(self):
-        run = AsyncMock(return_value="x\td\n:4\n")
+        run = AsyncMock(side_effect=["create\td\n:4\n", "clone\td\n:4\n"])
         with patch.object(tc, "_resolve_and_vet", return_value=self._resolved()), \
              patch.object(tc, "_run_probe", run):
             await tc.complete(["gh", "pr"], "", None)
-            await tc.complete(["gh", "repo"], "", None)
-        assert run.await_count == 2
+            entries, _ = await tc.complete(["gh", "repo"], "", None)
+        assert [e.name for e in entries] == ["clone"]
 
     @pytest.mark.asyncio
     async def test_flags_and_subcommands_are_cached_separately(self):
-        run = AsyncMock(return_value="--repo\td\n:4\n")
+        run = AsyncMock(side_effect=["create\td\n:4\n", "--repo\td\n:4\n"])
         with patch.object(tc, "_resolve_and_vet", return_value=self._resolved()), \
              patch.object(tc, "_run_probe", run):
-            await tc.complete(["gh", "pr"], "", None)
-            await tc.complete(["gh", "pr"], "--", None)
-        assert run.await_count == 2
+            subs, _ = await tc.complete(["gh", "pr"], "", None)
+            flags, _ = await tc.complete(["gh", "pr"], "--", None)
+        assert [e.name for e in subs] == ["create"]
+        assert [e.name for e in flags] == ["--repo"]
 
     @pytest.mark.asyncio
     async def test_a_new_binary_identity_invalidates_the_cache(self):
         # Upgrading the tool (or a version manager repointing a shim) must not keep
         # serving the previous version's subcommands.
-        run = AsyncMock(return_value="pr\td\n:4\n")
+        run = AsyncMock(side_effect=["pr\td\n:4\n", "repo\td\n:4\n"])
         with patch.object(tc, "_run_probe", run):
             with patch.object(tc, "_resolve_and_vet",
                               return_value=(("/usr/bin/gh", ("/usr/bin/gh", 1, 2)), None)):
                 await tc.complete(["gh"], "", None)
             with patch.object(tc, "_resolve_and_vet",
                               return_value=(("/usr/bin/gh", ("/usr/bin/gh", 99, 2)), None)):
-                await tc.complete(["gh"], "", None)
-        assert run.await_count == 2
+                entries, _ = await tc.complete(["gh"], "", None)
+        assert [e.name for e in entries] == ["repo"]
 
     @pytest.mark.asyncio
     async def test_a_negative_result_is_cached_too(self):
         # Otherwise the failed probe is paid again on every keystroke.
-        run = AsyncMock(return_value=None)
+        run = AsyncMock(side_effect=[None, "pr\td\n:4\n"])
         with patch.object(tc, "_resolve_and_vet", return_value=self._resolved()), \
              patch.object(tc, "_run_probe", run):
             await tc.complete(["gh"], "", None)
-            await tc.complete(["gh"], "", None)
-        assert run.await_count == 1
+            second = await tc.complete(["gh"], "", None)
+        assert second == ([], "cmd_none")
 
     @pytest.mark.asyncio
     async def test_a_negative_result_expires_sooner_than_a_positive_one(self, monkeypatch):
-        run = AsyncMock(return_value=None)
+        run = AsyncMock(side_effect=[None, "pr\td\n:4\n"])
         clock = [1000.0]
         monkeypatch.setattr(tc.time, "monotonic", lambda: clock[0])
         with patch.object(tc, "_resolve_and_vet", return_value=self._resolved()), \
              patch.object(tc, "_run_probe", run):
             await tc.complete(["gh"], "", None)
             clock[0] += tc.CACHE_NEGATIVE_TTL_S + 1
-            await tc.complete(["gh"], "", None)
-        assert run.await_count == 2
+            entries, reason = await tc.complete(["gh"], "", None)
+        assert ([e.name for e in entries], reason) == (["pr"], "cmd_listed")
 
     @pytest.mark.asyncio
     async def test_a_positive_result_survives_the_negative_ttl(self, monkeypatch):
-        run = AsyncMock(return_value="pr\td\n:4\n")
+        run = AsyncMock(side_effect=["pr\td\n:4\n", "repo\td\n:4\n"])
         clock = [1000.0]
         monkeypatch.setattr(tc.time, "monotonic", lambda: clock[0])
         with patch.object(tc, "_resolve_and_vet", return_value=self._resolved()), \
              patch.object(tc, "_run_probe", run):
             await tc.complete(["gh"], "", None)
             clock[0] += tc.CACHE_NEGATIVE_TTL_S + 1
-            await tc.complete(["gh"], "", None)
-        assert run.await_count == 1
+            entries, _ = await tc.complete(["gh"], "", None)
+        assert [e.name for e in entries] == ["pr"]
 
     @pytest.mark.asyncio
     async def test_the_cache_is_bounded(self):
@@ -948,9 +998,17 @@ def _sandbox_backend_available() -> bool:
     actually run, so they are skipped there rather than asserting a degradation
     they are not about. `TestProbeWithoutASandbox` covers that degradation and
     runs everywhere.
+
+    It runs at collection, before the isolation floor clears the sandbox markers a
+    Kiro Crew agent session exports. With them set the wrapper passes through as
+    a nested child and the probe says yes on a host where every test then fails,
+    so it clears them too.
     """
     try:
-        _, _, cleanup = tc.sandboxed_spawn_argv(["/bin/true"], "strict")
+        with patch.dict(os.environ):
+            for marker in ("KIROCREW_SANDBOX_ACTIVE", "KIROCREW_SANDBOX_LEVEL"):
+                os.environ.pop(marker, None)
+            _, _, cleanup = tc.sandboxed_spawn_argv(["/bin/true"], "strict")
     except Exception:
         return False
     if cleanup:
@@ -1044,6 +1102,24 @@ class TestProbeWithoutASandbox:
         await tc._run_probe(["/bin/echo", "x"], None)
         assert "thread" in seen, "sandbox prep was never reached"
         assert seen["thread"] != threading.current_thread().name
+
+
+def test_the_collection_probe_does_not_see_an_agent_sessions_sandbox_markers(monkeypatch):
+    monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
+    monkeypatch.setenv("KIROCREW_SANDBOX_LEVEL", "standard")
+    seen = []
+
+    def record(*_a, **_kw):
+        seen.append(
+            (os.environ.get("KIROCREW_SANDBOX_ACTIVE"), os.environ.get("KIROCREW_SANDBOX_LEVEL"))
+        )
+        return [], None, None
+
+    monkeypatch.setattr(tc, "sandboxed_spawn_argv", record)
+    assert _sandbox_backend_available()
+    assert seen == [(None, None)]
+    assert os.environ["KIROCREW_SANDBOX_ACTIVE"] == "1"
+    assert os.environ["KIROCREW_SANDBOX_LEVEL"] == "standard"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="probes are POSIX-only")
@@ -1173,9 +1249,14 @@ class TestRunProbe:
         # test_sandbox_gradle_daemon.py::test_sets_the_flag_when_gradle_opts_is_absent.
         # `KIROCREW_SANDBOX_TOOL` is the tool-tree marker the chokepoint stamps on every
         # tree it spawns, for the runtime reconciler to read back.
+        # `_KIROCREW_USERNS_FAILURE` is the Linux launcher's permanent userns verdict,
+        # written only when this process recorded one (a sandboxed host, or one whose
+        # kernel refuses unshare). `_set_inherited_userns_failure` overwrites or drops
+        # any parent value, so it never carries an inherited one.
         sandbox_injected = {"KIROCREW_HOST_PID", "KIROCREW_SANDBOX_ACTIVE",
                             "KIROCREW_SANDBOX_LEVEL", "KIROCREW_SANDBOX_TOOL",
-                            "KIROCREW_SPAWNED", "GIT_SSH_COMMAND", "GRADLE_OPTS"}
+                            "KIROCREW_SPAWNED", "GIT_SSH_COMMAND", "GRADLE_OPTS",
+                            "_KIROCREW_USERNS_FAILURE"}
         shell_added = {"PWD", "SHLVL", "_"}
         # macOS injects __CF_USER_TEXT_ENCODING into every spawned process
         # unconditionally (CoreFoundation per-user encoding preference). This is
@@ -1267,6 +1348,6 @@ class TestRunProbe:
         with pytest.raises(asyncio.CancelledError):
             await task
         # The slot is free again, so a following probe is not blocked.
-        assert await asyncio.wait_for(
-            tc._run_probe(["/bin/echo", "ok"], None), timeout=5,
+        assert await finished(
+            tc._run_probe(["/bin/echo", "ok"], None), "the following probe", timeout=5,
         ) == "ok\n"

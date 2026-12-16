@@ -1,14 +1,7 @@
 """Coverage for ``dashboard/handlers/core.py``: the STT runtime endpoints.
 
-STT status, prepare, prewarm, the ffmpeg download and the transcribe endpoint, with
-their error branches and cold paths.
-
-Style and isolation follow ``test_dashboard_handlers_core_coverage.py``: direct
-handler calls against a ``MagicMock(spec=web.Request)``, a real aiohttp ``TestClient``
-where the handler needs a genuine request body or streaming response, and every write
-under the autouse-isolated ``KIROCREW_HOME`` from ``conftest.py``; nothing here touches
-the network, downloads a model, or spawns a process. Shared stubs and fixtures come
-from ``dashboard_handlers_core_coverage_helpers.py``.
+STT status, prepare, prewarm, ffmpeg download and transcribe, with their error branches
+and cold paths. Shared stubs come from ``dashboard_handlers_core_coverage_helpers.py``.
 """
 
 from __future__ import annotations
@@ -17,7 +10,10 @@ import asyncio
 import json
 import os
 import platform
+import re
+import tempfile
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -26,10 +22,12 @@ from aiohttp import web
 from dashboard_handlers_core_coverage_helpers import fake_sel_fixture  # noqa: F401
 from dashboard_handlers_core_coverage_helpers import seeded_config_fixture  # noqa: F401
 from dashboard_handlers_core_coverage_helpers import _json_req, _req, _seed_stt
+from redaction_structured_cases import github_classic
 
 from kiro_crew import transcribe as transcribe_mod
 from kiro_crew.dashboard.handlers import core as core_mod
 from kiro_crew.stt import models as stt_models
+from kiro_crew.testing.wait import finished
 
 # ── STT status / prepare / prewarm ──────────────────────────────────────
 
@@ -37,11 +35,7 @@ from kiro_crew.stt import models as stt_models
 async def _drain_stt_background() -> list:
     """Await the handler's detached tasks and return their outcomes.
 
-    The prepare/prewarm endpoints answer before their work finishes, so the task
-    is still pending when the handler returns. Draining it here is both the
-    assertion (it really was scheduled) and the hygiene: an un-awaited task
-    outlives the test's event loop, and an unretrieved exception surfaces later
-    as a warning attributed to whichever test happened to run next.
+    An un-awaited task would outlive the loop and blame its exception on the next test.
     """
     tasks = list(core_mod._stt_background_tasks)
     return await asyncio.gather(*tasks, return_exceptions=True)
@@ -74,11 +68,33 @@ def stt_background(monkeypatch) -> set:
     return tasks
 
 
+@pytest.fixture
+def as_the_owner(_floor_monkeypatch) -> None:
+    """Every request is the owner's own: status, prepare, prewarm and the decoder
+    fetch ask the owner gate, which reads the caller's subject against the gateway's
+    owner."""
+    import sys
+
+    module = sys.modules[__name__]
+
+    def owner(build):
+        def request(*args, **kwargs):
+            kwargs.setdefault("user", "local-app")
+            kwargs.setdefault("app", {"state": SimpleNamespace(owner_id="")})
+            return build(*args, **kwargs)
+
+        return request
+
+    _floor_monkeypatch.setattr(module, "_req", owner(_req))
+    _floor_monkeypatch.setattr(module, "_json_req", owner(_json_req))
+
+
 def _availability(ok: bool, code: str = "", detail: str = ""):
     """Build the shape ``availability_detail`` returns, without probing the host."""
     return core_mod.stt.Availability(ok, code, detail)
 
 
+@pytest.mark.usefixtures("as_the_owner")
 class TestSttStatus:
     """``GET /api/stt/status`` is the runtime half of the settings surface.
 
@@ -89,32 +105,28 @@ class TestSttStatus:
     """
 
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- no test in the test_dashboard_handlers_core_coverage*.py modules calls monkeypatch.undo()
-    def _quiet_probes(self, monkeypatch):
-        monkeypatch.setattr(core_mod, "availability_detail", lambda _cfg: _availability(True))
-        monkeypatch.setattr("kiro_crew.stt.models.is_present", lambda _m: False)
-        monkeypatch.setattr(
+    def _quiet_probes(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(
+            core_mod, "availability_detail", lambda _cfg: _availability(True)
+        )
+        _floor_monkeypatch.setattr("kiro_crew.stt.models.is_present", lambda _m: False)
+        _floor_monkeypatch.setattr(
             "kiro_crew.stt.engine.shared_engine", lambda *a, **k: SimpleNamespace(loaded=False)
         )
         # The decoder probe stats the operator's real package directories and can
         # hash an 80 MB executable, so the default answer is pinned; the tests
         # that assert on it override this.
-        monkeypatch.setattr(core_mod, "ensure_ffmpeg_in_path", lambda: None)
-        monkeypatch.setattr(core_mod, "ffmpeg_source", lambda: None)
+        _floor_monkeypatch.setattr(core_mod, "ensure_ffmpeg_in_path", lambda: None)
+        _floor_monkeypatch.setattr(core_mod, "ffmpeg_source", lambda: None)
 
     @pytest.mark.asyncio
     async def test_voice_off_reports_no_backend_and_does_not_load_the_library(
         self, seeded_config, monkeypatch, model_store
     ) -> None:
-        """Opening Settings must not dlopen the speech library to answer a question
-        about a feature that is switched off.
+        """Opening Settings with voice off does not dlopen the speech library.
 
-        Reading the acceleration calls ``whisper_print_system_info()``, which on macOS
-        runs ``ggml_metal_device_init`` -- measured at +31.8 MB resident held for the
-        process lifetime, and a one-off 6.4 s library build on a cold cache. The
-        provider is already excluded; ``enabled`` has to be too, or every operator who
-        turned voice off still pays that for one visit to the panel. The field is
-        ABSENT rather than null, so the panel renders nothing instead of an unknown.
+        On macOS ``whisper_print_system_info()`` costs +31.8 MB resident for the process
+        lifetime. The field is absent rather than null, so the panel renders nothing.
         """
         probed = []
         monkeypatch.setattr(
@@ -158,16 +170,9 @@ class TestSttStatus:
     ) -> None:
         """A materialised package attribute must not shadow the real function.
 
-        ``kiro_crew.stt`` re-exports its surface through a lazy ``__getattr__``, and
-        that indirection stops working for any name the package itself comes to
-        hold: a ``monkeypatch.setattr(stt, "is_present", ...)`` anywhere in the
-        suite writes the original back as a real attribute on teardown, after which
-        every reader of ``stt.is_present`` is pinned to the value captured then.
-
-        This handler therefore reads ``stt.models.is_present``. The test recreates
-        the materialised attribute deliberately, because the bug it guards against
-        was order-dependent and silent: the endpoint reported every model absent on
-        a host where the files were present, and only in a full-suite run.
+        A ``monkeypatch.setattr(stt, "is_present", ...)`` teardown writes a real attribute
+        past the lazy ``__getattr__``, so the handler reads ``stt.models.is_present``. The
+        test recreates that attribute because the failure shows only in full-suite order.
         """
         monkeypatch.setattr(core_mod.stt, "is_present", lambda _m: False, raising=False)
         monkeypatch.setattr("kiro_crew.stt.models.is_present", lambda _m: True)
@@ -203,6 +208,38 @@ class TestSttStatus:
             "kiro_crew.stt.engine.shared_engine", lambda *a, **k: SimpleNamespace(loaded=True)
         )
         assert json.loads((await core_mod.api_stt_status(_req())).body)["engine_loaded"] is True
+
+    @pytest.mark.asyncio
+    async def test_timings_show_no_decode_of_a_model_other_than_the_selected_one(
+        self, seeded_config, monkeypatch, model_store
+    ) -> None:
+        """A Settings switch writes `stt.model` and loads nothing, so right after it
+        `last_load` still names the old model and its decodes are not shown under the
+        new name. The model that ran them, selected here by its alias, reads exactly as
+        the plain snapshot."""
+        from kiro_crew.stt import telemetry
+
+        recorder = telemetry.Recorder()
+        monkeypatch.setattr(telemetry, "_recorder", recorder)
+        recorder.record_load("large-v3-turbo", 1_624_555_275, 540.0)
+        recorder.record_decode(
+            telemetry.DecodeSample(
+                kind=telemetry.KIND_FINAL, audio_ms=11_000.0, wall_ms=12_000.0, rtf=1.09
+            )
+        )
+        _seed_stt(seeded_config, model="turbo")
+        unchanged = json.loads((await core_mod.api_stt_status(_req())).body)["timings"]
+        assert unchanged == recorder.snapshot()
+        assert unchanged["last_final"]["wall_ms"] == 12_000.0
+
+        _seed_stt(seeded_config, model="base")
+        switched = json.loads((await core_mod.api_stt_status(_req())).body)["timings"]
+        assert (switched["last_final"], switched["last_decode"], switched["decodes"]) == (
+            None,
+            None,
+            [],
+        )
+        assert switched["last_load"] == unchanged["last_load"]
 
     @pytest.mark.asyncio
     async def test_status_republishes_the_live_download_block(
@@ -326,6 +363,7 @@ class TestSttStatus:
         assert resp.status == 403
 
 
+@pytest.mark.usefixtures("as_the_owner")
 class TestSttPrepare:
     """``POST /api/stt/prepare`` starts, or joins, the one-time model download."""
 
@@ -334,8 +372,7 @@ class TestSttPrepare:
         """Every test here asserts on what was scheduled, so the set must be ours."""
 
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- no test in the test_dashboard_handlers_core_coverage*.py modules calls monkeypatch.undo()
-    def _no_real_download(self, monkeypatch):
+    def _no_real_download(self, _floor_monkeypatch):
         """Record the requested model instead of fetching 148 MB over the wire."""
         self.requested: list[str] = []
 
@@ -343,7 +380,7 @@ class TestSttPrepare:
             self.requested.append(name)
             return True
 
-        monkeypatch.setattr("kiro_crew.stt.session.ensure_model", _fake_ensure)
+        _floor_monkeypatch.setattr("kiro_crew.stt.session.ensure_model", _fake_ensure)
 
     @pytest.mark.asyncio
     async def test_prepare_answers_202_and_starts_the_transfer(
@@ -434,20 +471,12 @@ class TestSttPrepare:
         assert self.requested == []
 
 
+@pytest.mark.usefixtures("as_the_owner")
 class TestSttResolveStaysOffTheLoop:
     """Neither STT handler may resolve a model name on the gateway's event loop.
 
-    ``resolve`` has two behaviours. For a catalog name it is a pure in-memory
-    lookup, so calling it inline from an ``async def`` costs nothing. For
-    :data:`~kiro_crew.stt.models.CUSTOM_MODEL` it reads and
-    validates ``config.json`` to find the pinned URL and digest. Called inline
-    that stat-and-parse runs on the single loop these two polled endpoints share
-    with every other session and with the heartbeat, which the repository's
-    ``no-blocking-call-on-event-loop`` rule forbids.
-
-    Asserted on the THREAD, not on a duration: a resolve that lands on the loop's
-    own thread is the defect whatever it cost on this host, and a timing bound for
-    something this fast is a flake.
+    For :data:`~kiro_crew.stt.models.CUSTOM_MODEL` ``resolve`` reads ``config.json``.
+    Asserted on the thread, not a duration, because a timing bound this small flakes.
     """
 
     @pytest.fixture(autouse=True)
@@ -499,6 +528,7 @@ class TestSttResolveStaysOffTheLoop:
         assert all(t is not loop_thread for t in resolved_on), resolved_on
 
 
+@pytest.mark.usefixtures("as_the_owner")
 class TestSttFfmpegDownload:
     """``POST /api/stt/ffmpeg/download`` fetches the audio decoder into the store.
 
@@ -512,8 +542,7 @@ class TestSttFfmpegDownload:
         """Every test here asserts on what was scheduled, so the set must be ours."""
 
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- no test in the test_dashboard_handlers_core_coverage*.py modules calls monkeypatch.undo()
-    def decoder_store(self, monkeypatch):
+    def decoder_store(self, _floor_monkeypatch):
         """Give the test its own decoder store, and never let it reach the network.
 
         The real one is a process global holding live transfer state, so a test
@@ -528,8 +557,10 @@ class TestSttFfmpegDownload:
             return None
 
         store.ensure = _fake_ensure  # type: ignore[method-assign]
-        monkeypatch.setattr(core_mod.stt_decoder, "_store", store)
-        monkeypatch.setattr(core_mod.platform_compat, "is_bundled_interpreter", lambda: False)
+        _floor_monkeypatch.setattr(core_mod.stt_decoder, "_store", store)
+        _floor_monkeypatch.setattr(
+            core_mod.platform_compat, "is_bundled_interpreter", lambda: False
+        )
         return store
 
     @pytest.mark.asyncio
@@ -625,6 +656,7 @@ class TestSttFfmpegDownload:
         assert ("POST", "/api/stt/ffmpeg/download") in paths
 
 
+@pytest.mark.usefixtures("as_the_owner")
 class TestSttPrewarm:
     """``POST /api/stt/prewarm`` pays the load while the user is still speaking."""
 
@@ -636,20 +668,27 @@ class TestSttPrewarm:
     async def test_prewarm_answers_202_without_waiting_for_the_load(
         self, seeded_config, monkeypatch
     ) -> None:
-        """A first-ever load compiles a GPU pipeline, so awaiting it here would
-        stall the request that exists precisely to get ahead of that cost. The
-        fake stays blocked until after the response is asserted, so a handler that
-        awaited it would never reach the assertion at all.
+        """Prewarm answers before the first load, which compiles a GPU pipeline.
 
-        Both configured values are non-default, so this also proves the warm-up
-        targets the operator's selection rather than the catalog default.
+        The fake stays blocked until after the response is asserted. Non-default config
+        values prove the warm-up targets the operator's selection.
         """
-        _seed_stt(seeded_config, model="small", language_code="fr-FR")
+        _seed_stt(
+            seeded_config,
+            model="small",
+            language_code="fr-FR",
+            threads=32,
+            idle_evict_secs=0,
+            timeout_secs=900,  # flake-ok: a setting the handler forwards, not a wait
+        )
         seen: dict = {}
         release = asyncio.Event()
 
-        async def _fake_prewarm(*, model_name: str = "", language: str = ""):
-            seen.update({"model_name": model_name, "language": language})
+        async def _fake_prewarm(
+            *, model_name: str = "", language: str = "", threads: int | None = None, **bounds
+        ):
+            seen.update({"model_name": model_name, "language": language, "threads": threads})
+            seen.update(bounds)
             await release.wait()
             return _availability(True)
 
@@ -663,6 +702,54 @@ class TestSttPrewarm:
         # The BCP-47 config value is reduced to the bare language code the
         # recogniser names its languages by.
         assert seen["language"] == "fr"
+        # The configured count, so a warm-up after a settings change loads the
+        # context the next session will use instead of one it would rebuild.
+        assert seen["threads"] == 32
+        # And the configured idle window and load ceiling.
+        assert (seen["idle_evict_secs"], seen["timeout_secs"]) == (0, 900)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("setting", "built_before", "ceiling", "released"),
+        [
+            ({"idle_evict_secs": 0, "timeout_secs": 900}, False, 900, True),
+            ({"idle_evict_secs": 0, "timeout_secs": 900}, True, 900, True),
+            ({}, False, 300, False),
+        ],
+        ids=["first-caller", "after-a-settings-change", "no-setting"],
+    )
+    async def test_the_warmed_model_is_held_under_the_configured_window(
+        self, seeded_config, monkeypatch, setting, built_before, ceiling, released
+    ) -> None:
+        """The dashboard leaves a press with no recording to the gateway's idle timer.
+
+        So the warm holds the model under ``stt.idle_evict_secs`` and loads it under
+        ``stt.timeout_secs``, whether it builds the recogniser (the boot warm skipped)
+        or an earlier dictation built it with the previous window. With no setting
+        both stay at the package defaults (600 s, 300 s).
+        """
+        from kiro_crew.stt import engine as engine_mod
+
+        monkeypatch.setattr(engine_mod, "_engine", None)
+        if built_before:
+            engine_mod.shared_engine(
+                idle_evict_secs=engine_mod.DEFAULT_IDLE_EVICT_SECS,
+                timeout_secs=engine_mod.DEFAULT_TIMEOUT_SECS,  # flake-ok: a setting, not a wait
+            )
+        ceilings: list[int] = []
+
+        async def _load(eng, _model_name: str, _language: str):
+            ceilings.append(eng._timeout_secs)
+            eng._model, eng._last_used = object(), time.monotonic()
+            return engine_mod.Availability(True)
+
+        monkeypatch.setattr(engine_mod.WhisperEngine, "prewarm", _load)
+        _seed_stt(seeded_config, provider="local", **setting)
+        assert (await core_mod.api_stt_prewarm(_req())).status == 202
+        assert [o for o in await _drain_stt_background() if isinstance(o, BaseException)] == []
+        assert ceilings == [ceiling]
+        # The idle sweep's own check, one tick after the press.
+        assert await engine_mod.shared_engine().maybe_evict() is released
 
     @pytest.mark.asyncio
     async def test_prewarm_failure_does_not_fail_the_request(
@@ -718,15 +805,32 @@ class TestSttTranscribe:
     """
 
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- no test in the test_dashboard_handlers_core_coverage*.py modules calls monkeypatch.undo()
-    def _backend_ready(self, monkeypatch):
+    def _backend_ready(self, _floor_monkeypatch):
         """Pin the availability probe, which imports an optional extra.
 
         Left real, every test in this class would answer differently on a host
         with the ``voice`` extra installed than on one without.
         """
-        monkeypatch.setattr(core_mod, "availability_detail", lambda _cfg: _availability(True))
-        monkeypatch.setattr(core_mod, "audio_exceeds_secs", AsyncMock(return_value=False))
+        _floor_monkeypatch.setattr(
+            core_mod, "availability_detail", lambda _cfg: _availability(True)
+        )
+        _floor_monkeypatch.setattr(core_mod, "audio_exceeds_secs", AsyncMock(return_value=False))
+
+    @pytest.fixture(autouse=True)
+    def _as_the_owner(self, _floor_monkeypatch):
+        """Every request here is the owner's own: transcription asks the owner gate
+        first, which reads the caller's subject against the gateway's owner."""
+        import sys
+
+        module = sys.modules[__name__]
+        plain = _req
+
+        def owner_req(**kwargs):
+            kwargs.setdefault("user", "local-app")
+            kwargs.setdefault("app", {"state": SimpleNamespace(owner_id="")})
+            return plain(**kwargs)
+
+        _floor_monkeypatch.setattr(module, "_req", owner_req)
 
     @pytest.mark.asyncio
     async def test_unavailable_backend_is_503_naming_the_reason(self, monkeypatch) -> None:
@@ -756,6 +860,23 @@ class TestSttTranscribe:
         body = json.loads(resp.body)
         assert body["code"] == "stt_unavailable"
         assert body["error"] == "STT not available"
+
+    @pytest.mark.asyncio
+    async def test_a_body_that_is_not_multipart_is_400(self) -> None:
+        req = _req()
+        req.content_type = "application/json"
+        resp = await core_mod.api_stt_transcribe(req)
+        assert resp.status == 400
+        assert json.loads(resp.body)["code"] == "not_multipart"
+
+    @pytest.mark.asyncio
+    async def test_a_multipart_type_with_no_boundary_is_400(self) -> None:
+        req = _req()
+        req.content_type = "multipart/form-data"
+        req.multipart = AsyncMock(side_effect=ValueError("boundary missing"))
+        resp = await core_mod.api_stt_transcribe(req)
+        assert resp.status == 400
+        assert json.loads(resp.body)["code"] == "not_multipart"
 
     @pytest.mark.asyncio
     async def test_missing_audio_field_is_400(self) -> None:
@@ -829,9 +950,11 @@ class TestSttTranscribe:
         """A dictated credential must not come back in the response body: speech
         reaches this endpoint from a microphone, so nothing upstream of it has had
         a chance to screen what was said."""
+        # An AWS key ID is an Identifier with the structured detectors on.
+        secret = github_classic(seed=27)
         monkeypatch.setattr(
             "kiro_crew.transcribe.transcribe_audio",
-            AsyncMock(return_value="the key is AKIAIOSFODNN7EXAMPLE thanks"),
+            AsyncMock(return_value=f"the key is {secret} thanks"),
         )
         field = SimpleNamespace(
             name="audio",
@@ -841,7 +964,7 @@ class TestSttTranscribe:
         resp = await core_mod.api_stt_transcribe(_multipart_req(field))
         assert resp.status == 200
         text = json.loads(resp.body)["text"]
-        assert "AKIAIOSFODNN7EXAMPLE" not in text
+        assert secret not in text
         # The surrounding speech survives: redaction replaces the secret, it does
         # not discard the transcript the user is waiting for.
         assert text.startswith("the key is ")
@@ -877,6 +1000,57 @@ class TestSttTranscribe:
         await core_mod.api_stt_transcribe(_multipart_req(field))
 
         assert len(seen) == 1
+        assert not os.path.exists(seen[0])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("filename", "suffix"),
+        [
+            ("rec.webm:x", ".webmx"),
+            ("rec.webm::$DATA", ".webmDATA"),
+            ("rec.ogg:x.part", ".part"),
+            ("..\\..\\evil.exe", ".exe"),
+            ("../../evil.webm", ".webm"),
+            ("rec.WEBM", ".WEBM"),
+            ("rec.mp4", ".mp4"),
+            ("rec.ogg", ".ogg"),
+            ("rec.wav", ".wav"),
+            ("rec.wave", ".wave"),
+            ("rec.caf", ".caf"),
+            ("rec.mkv", ".mkv"),
+            ("rec.3gp", ".3gp"),
+            ("rec.m4b", ".m4b"),
+            ("rec.abcdefghi", ".abcdefghi"),
+            ("rec.wébm", ".wbm"),
+            ("rec", ".webm"),
+            ("rec.", ".webm"),
+            (".webm", ".webm"),
+            ("rec.web m", ".webm"),
+        ],
+    )
+    async def test_temp_name_takes_only_a_plain_suffix(self, monkeypatch, filename, suffix) -> None:
+        """The client's filename must not shape the temp path: on Windows a colon
+        in the suffix names an NTFS stream, the publish rename fails with a 500,
+        and a zero-byte base file is left in the temp folder."""
+        seen: list[str] = []
+
+        async def transcribe(path, _cfg):
+            seen.append(path)
+            return "hello"
+
+        monkeypatch.setattr("kiro_crew.transcribe.transcribe_audio", transcribe)
+        field = SimpleNamespace(
+            name="audio",
+            filename=filename,
+            read_chunk=AsyncMock(side_effect=[b"audio-bytes", b""]),
+        )
+
+        resp = await core_mod.api_stt_transcribe(_multipart_req(field))
+
+        assert resp.status == 200
+        name = os.path.basename(seen[0])
+        assert os.path.dirname(seen[0]) == tempfile.gettempdir()
+        assert re.fullmatch(r"kc_stt_[0-9a-f]{32}" + re.escape(suffix), name)
         assert not os.path.exists(seen[0])
 
     @pytest.mark.asyncio
@@ -936,3 +1110,29 @@ class TestSttTranscribe:
         assert body["error"] == "transcription failed"
         assert body["code"] == "stt_transcription_failed"
         assert "recogniser exploded" not in json.dumps(body)
+
+    @pytest.mark.asyncio
+    async def test_a_departed_uploader_cancels_the_decode(self, monkeypatch) -> None:
+        """An aborted upload stops the recogniser instead of decoding to the end."""
+        cancelled = asyncio.Event()
+
+        async def _decode_forever(_path, _cfg):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        monkeypatch.setattr("kiro_crew.transcribe.transcribe_audio", _decode_forever)
+        field = SimpleNamespace(
+            name="audio",
+            filename="recording.webm",
+            read_chunk=AsyncMock(side_effect=[b"x", b""]),
+        )
+        req = _multipart_req(field)
+        req.transport = SimpleNamespace(is_closing=lambda: True)
+        resp = await finished(
+            core_mod.api_stt_transcribe(req), "the transcribe handler after its client left"
+        )
+        assert cancelled.is_set()
+        assert resp.status == 400

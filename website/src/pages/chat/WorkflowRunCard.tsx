@@ -28,8 +28,8 @@ import { api } from '../../api/client'
 import Modal from '../../components/Modal'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Btn, Input } from '../../components/ui'
-import { useRunSnapshot } from '../../apps/workflows/useRunSnapshot'
-import WorkflowSourceCode from '../../apps/workflows/WorkflowSourceCode'
+import { useRunSnapshot } from '../../components/workflows/useRunSnapshot'
+import WorkflowSourceCode from '../../components/workflows/WorkflowSourceCode'
 import { useAppSelector, useAppDispatch } from '../../store'
 import { openActivityToTab, switchSlot } from '../../store/chatSlice'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
@@ -142,7 +142,7 @@ const WorkflowRunCard = memo(function WorkflowRunCard({
     // The Workflows panel is mounted for `activeSlot`, which split view never
     // moves with pane focus — so opening from a background pane must make this
     // card's session active first, or the panel belongs to another session.
-    if (slot && slot !== activeSlot) dispatch(switchSlot({ key: slot, announceOnMissing: true }))
+    if (slot && slot !== activeSlot) dispatch(switchSlot({ key: slot, announceOnMissing: true, gesture: true }))
     dispatch(openActivityToTab('workflows'))
   }
 
@@ -236,19 +236,20 @@ const WorkflowRunCard = memo(function WorkflowRunCard({
         {(status === 'failed' || status === 'cancelled') && errMsg && (
           <ErrorNotice variant="inline" message={errMsg} askAgent className="mt-1" testId="workflow-run-card-error" />
         )}
+        {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
         {status === 'finished' && (
           <div className="mt-2 pt-2 border-t border-accent/15 flex justify-end">
             {savedSlug ? (
               <Btn
                 onClick={() => navigate('/capabilities?tab=workflows')}
-                className="font-mono"
+                className="font-mono border-border-strong bg-bg-elevated"
               >
                 {i18nT('pages.chat.workflowRunCard.saved_as', {
                   command: `/workflow ${savedSlug}`,
                 })}
               </Btn>
             ) : (
-              <Btn onClick={beginSave} disabled={sourceLoading}>
+              <Btn className="border-border-strong bg-bg-elevated" onClick={beginSave} disabled={sourceLoading}>
                 {sourceLoading ? (
                   <Loader2 className="lucide-inline animate-spin" />
                 ) : (

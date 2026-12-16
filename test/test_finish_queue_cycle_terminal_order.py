@@ -10,9 +10,10 @@ server's terminal step, the non-synthesis branch of ``chat_runner.py``
 1. every content frame of the turn has already been emitted (``_run_chat``
    flushes chunks, segments and tool rows before its ``finally`` reaches here);
 2. ``slot.append("done", ...)``;
-3. ``slot.task = None`` -- so ``slot.turn_running`` is False and the projected
-   row (``slot_projection.py`` ``"running": slot.turn_running``) reads
-   ``running: false``;
+3. ``slot.task = None`` -- so ``slot.turn_running`` is False, and with no send
+   holding a reservation on the slot the projected row
+   (``slot_projection.py`` ``"running": turn_in_flight(slot)``, the slot's own
+   ``running`` or the linked session's lease) reads ``running: false``;
 4. ``state.push_slots_update()`` -- the frame the frontend settles on;
 5. exactly one ``chat_done`` broadcast.
 
@@ -187,6 +188,39 @@ async def test_ordinary_cycle_emits_done_then_idle_slots_then_one_chat_done(tmp_
     ), f"no content frame may follow the idle slots push; {_FRONTEND}: {content_after_push}"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reached_provider", [True, False])
+async def test_turn_end_pushes_one_coalesced_refresh_only_after_the_provider(
+    tmp_path, monkeypatch, reached_provider
+):
+    """A turn that reached the provider pushes one ``turn_end`` refresh after
+    ``chat_done``; one that never did pushes none. ``history`` is never pushed
+    here: the Older Sessions listing drops open slots, so a turn cannot change it.
+    The first turn end sees the agents folders for the first time, which counts as
+    a move, so its folder check pushes one ``agents`` after the ``turn_end``."""
+    state, slot, events = _recorded_cycle(tmp_path, monkeypatch)
+    slot._cycle_reached_provider = reached_provider
+    state.refresh_slot_source_status = MagicMock()  # type: ignore[method-assign]
+    state.push_refresh = MagicMock(  # type: ignore[method-assign]
+        side_effect=lambda *kinds: events.append(("push_refresh", kinds))
+    )
+
+    await cr._finish_queue_cycle(state, slot)
+    await _drain_background(state)
+
+    refreshes = [i for i, (kind, *_) in enumerate(events) if kind == "push_refresh"]
+    if not reached_provider:
+        assert refreshes == [], events
+        return
+    assert [events[i][1] for i in refreshes] == [("turn_end",), ("agents",)], events
+    chat_done_at = next(
+        i
+        for i, event in enumerate(events)
+        if event[0] == "broadcast_ws" and event[1] == "chat_done"
+    )
+    assert chat_done_at < refreshes[0], events
+
+
 # ── The synthesis branch never shows the frontend an idle slot ──────────────
 
 
@@ -233,7 +267,7 @@ async def test_synthesis_dispatch_keeps_slot_running_and_emits_no_chat_done(tmp_
         await _drain_background(state)
 
 
-# ── The projection column the frontend reads is ``turn_running`` ────────────
+# ── The projection column the frontend reads is the slot's ``running`` rule ─────
 
 
 def _projected_row(*, turn_running: bool, task, admission_running: bool) -> dict:
@@ -260,6 +294,9 @@ def _projected_row(*, turn_running: bool, task, admission_running: bool) -> dict
         strip_options=lambda text: text,
         parse_cls_meta=lambda cls: None,
         is_turn_interrupted=lambda messages: False,
+        holds_conversation=lambda messages, older_rows: False,
+        is_interruption_stale=lambda messages, now: False,
+        newest_error_is_sign_in=lambda messages: False,
         is_system_notice=lambda role, meta: False,
         latest_transcript_ts=lambda *stamps: "",
         last_message_preview=lambda text: text,
@@ -270,21 +307,26 @@ def _projected_row(*, turn_running: bool, task, admission_running: bool) -> dict
     return row
 
 
-def test_projected_running_is_turn_running_not_task_or_admission_running():
-    """``slots[].running`` mirrors ``slot.turn_running`` alone. It must not be
-    re-derived from ``slot.task`` (``task is not None`` reads a finished but
-    not-yet-cleared task as running) or from the admission predicate
-    ``slot.running`` (true while turn admission is reserved), or
-    ``_finish_queue_cycle``'s
-    ``slot.task = None`` would stop producing the ``running: false`` frame the
-    frontend settles on."""
+def test_projected_running_is_the_slots_running_rule_not_task():
+    """``slots[].running`` is the slot's own ``running`` (``turn_running``, or a
+    send's reservation before its task is published) or the linked session's
+    lease. It must not be re-derived from ``slot.task``: ``task is not None``
+    reads a finished but not-yet-cleared task as running, and
+    ``_finish_queue_cycle``'s ``slot.task = None`` would stop producing the
+    ``running: false`` frame the frontend settles on. The send handler drops its
+    reservation when it publishes the task, and any other reservation pushes a
+    frame when it ends, so the last frame reads ``turn_running``."""
     assert (
-        _projected_row(turn_running=False, task=_live_task(), admission_running=True)["running"]
+        _projected_row(turn_running=False, task=_live_task(), admission_running=False)["running"]
         is False
-    ), f"running must follow turn_running, not task/running; {_FRONTEND}"
+    ), f"running must follow slot.running, not task; {_FRONTEND}"
     assert (
-        _projected_row(turn_running=True, task=None, admission_running=False)["running"] is True
-    ), f"running must follow turn_running, not task/running; {_FRONTEND}"
+        _projected_row(turn_running=True, task=None, admission_running=True)["running"] is True
+    ), f"running must follow slot.running, not task; {_FRONTEND}"
+    # A reserved slot whose task is not published yet is a turn on its way.
+    assert (
+        _projected_row(turn_running=False, task=None, admission_running=True)["running"] is True
+    ), f"running must follow slot.running, reservation included; {_FRONTEND}"
 
 
 def test_projected_row_carries_turn_identity():
@@ -373,6 +415,29 @@ async def test_a_frame_that_does_not_end_the_turn_carries_no_identity(tmp_path):
     assert "turn" not in payload
     assert "turn_gen" not in payload
     assert payload["continuing"] is True
+
+
+@pytest.mark.asyncio
+async def test_restored_cards_the_user_has_not_sent_are_not_continuing_work(tmp_path):
+    """No drain runs a restored card on its own, so a queue holding only those
+    ends the turn: the done frame must not suppress the turn-done chime."""
+    from kiro_crew.dashboard.slot_queue_repository import (
+        RESTORED_SEND_CHOSEN_KEY,
+        sanitize_restored_queue,
+    )
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-done-restored")
+    slot._queue = sanitize_restored_queue([{"id": "old", "content": "restored request"}])
+
+    assert (await cu.chat_done_payload(state, slot))["continuing"] is False
+
+    slot._queue[0][RESTORED_SEND_CHOSEN_KEY] = True
+    assert (await cu.chat_done_payload(state, slot))["continuing"] is True
+
+    slot._queue[0].pop(RESTORED_SEND_CHOSEN_KEY)
+    slot.queue_append("fresh user request", directive_user_origin=True)
+    assert (await cu.chat_done_payload(state, slot))["continuing"] is True
 
 
 class _DeferredCompactProvider(ScriptedProvider):

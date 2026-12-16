@@ -18,6 +18,12 @@ kinds, number sizes, date and id formats, the words of the closed vocabularies, 
 keys the page names -- and invented values. The browser is handed the copy alone, and every error it reports
 quotes invented values. :attr:`Verification.data` says so.
 
+The one exception is a snapshot of the page IN FORCE (``real_record=True``, asked for by
+``dashboard_snapshot`` and nothing else). That page has been applied and the tab already
+serves it this record, after the same redaction pass, so the run hands it the same read
+the tab gets and :attr:`Verification.data` says ``record``. A page that is only saved is
+never run over the record.
+
 What runs
 ---------
 The document is :func:`kiro_crew.dashboard_frame.compose` over that copy, so the page sees
@@ -101,6 +107,19 @@ program the gateway runs. That rule is why the check runs on Linux only: ``/Appl
 on macOS is group-writable by every administrator account, so no browser installed there
 can pass it.
 
+A picture of the page
+---------------------
+With ``capture=True`` the run also takes a PNG of the first paint once the page has
+settled (:mod:`kiro_crew.dashboard_page_image`), in the same browser and under the same
+limit, and :attr:`Verification.image` holds it or the reason there is none. Only a run
+that loaded the page and was judged ``passed`` or ``failed`` carries a picture: a skipped,
+timed-out or crashed run drew nothing worth showing, and a page whose script stopped at a
+library the run could not fetch would be shown without that library. The picture is of
+whatever the run was handed: the record for a snapshot of the page in force. Right after
+the picture the run reads the whole page's rendered text with the frame's own marks
+(:func:`kiro_crew.dashboard_page_image.read_text`) into :attr:`Verification.text`, on
+every run that loaded the page and did not crash, the CDN-library skip included.
+
 Result
 ------
 :class:`Verification` has a status of ``passed``, ``failed``, ``timed_out`` or
@@ -130,13 +149,29 @@ from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlsplit
 
-from kiro_crew import dashboard_frame, dashboard_synth, github_runner, platform_compat
-from kiro_crew.browser_cli.launcher import _SANDBOX_MARKERS
+from kiro_crew import (
+    dashboard_frame,
+    dashboard_page_image,
+    dashboard_synth,
+    github_runner,
+    platform_compat,
+)
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB
+from kiro_crew.platform.context import redact_via_context
 
 logger = logging.getLogger(__name__)
 
+#: Chromium's own stderr lines when it cannot set up its process sandbox (no
+#: unprivileged user namespaces). Matched against the verify browser's log to
+#: name the cause instead of quoting a stack.
+_SANDBOX_MARKERS = (
+    "No usable sandbox",
+    "sandbox initialization failed",
+    "Failed to initialize sandbox.",
+)
+
 __all__ = [
+    "DATA_RECORD",
     "DATA_SYNTHETIC",
     "REPLY_SECONDS",
     "RUN_TIMEOUT_SECONDS",
@@ -160,6 +195,10 @@ STATUS_TIMED_OUT: Final[str] = "timed_out"
 
 #: What :attr:`Verification.data` says when the page ran over a synthetic copy.
 DATA_SYNTHETIC: Final[str] = "synthetic"
+
+#: What :attr:`Verification.data` says when the page ran over the record itself: only a
+#: snapshot of the page in force, which the tab already serves that record.
+DATA_RECORD: Final[str] = "record"
 
 #: The hard limit on one run, counted from the save: the record is read and copied, and the
 #: browser must start, be handed the page and finish loading it, inside this, or its whole
@@ -204,6 +243,16 @@ MAX_MESSAGE_CHARS: Final[int] = 300
 _MAX_URL_CHARS: Final[int] = 300
 _MAX_BLOCKED_URLS: Final[int] = 20
 
+#: How much of one page message, and of one refused URL, is scrubbed and redacted. The
+#: page chooses their length (a message up to :data:`_MAX_MESSAGE_BYTES`, a URL up to the
+#: browser's own limit) and only the first few hundred characters are shown, so the work
+#: per event stays small. A longer one shows none of itself: a cut anywhere can split a
+#: secret, or drop the context a redaction rule needs to know one, so no part of it is
+#: safe to show without redacting all of it.
+_SCAN_MESSAGE_CHARS: Final[int] = 64 * 1024
+_SCAN_URL_CHARS: Final[int] = 4 * 1024
+
+
 #: Largest single DevTools message kept. A page can make the browser send an arbitrarily
 #: large one (a huge ``console.error`` argument); the rest of such a message is read and
 #: thrown away, so the gateway holds at most this plus one read of it. A message dropped
@@ -239,6 +288,19 @@ _NO_EGRESS_JS: Final[str] = (
     "for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel']) {"
     " try { Object.defineProperty(window, name, { value: undefined, configurable: false }); }"
     " catch (err) {} }"
+)
+
+#: Run before any page script too. The bootstrap catches a ``subscribe`` callback's throw
+#: so the page's other callbacks still run, which leaves the browser nothing to report; the
+#: hook it hands such a throw to reports it as an uncaught error (a thrown ``Error`` with
+#: the stack it was thrown with), so a page that draws from a callback and throws on its
+#: data fails here as a top-level throw does. ``reportError`` is the one read before the
+#: page, so a page that replaces it or defines the hook itself does not silence the report.
+_REPORT_CALLBACK_THROW_JS: Final[str] = (
+    "(function (report) {"
+    f" window[{dashboard_frame.CALLBACK_THREW_HOOK!r}] = function (err) {{"
+    " if (typeof report === 'function') report(err); };"
+    " })(window.reportError);"
 )
 
 #: Switches shared by every browser build. ``--no-sandbox`` is never among them.
@@ -334,8 +396,14 @@ class Verification:
     omitted: int = 0
     elapsed_ms: int = 0
     #: What the page was given: :data:`DATA_SYNTHETIC` when it ran over the synthetic
-    #: copy, empty when it was never given anything.
+    #: copy, :data:`DATA_RECORD` when it ran over the record itself, empty when it was
+    #: never given anything.
     data: str = ""
+    #: The picture a ``capture=True`` run took, or why it has none; ``None`` when no
+    #: picture was asked for or the run never got as far as one. Never on the wire.
+    image: dashboard_page_image.PageImage | None = None
+    #: The page's rendered text a ``capture=True`` run read, or ``None``. Never on the wire.
+    text: dashboard_page_image.PageText | None = None
 
     def wire(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -433,7 +501,6 @@ class _Document:
     html: str
     #: Zero-based line of the composed document on which the page's first line sits.
     first_line: int
-    #: Lines the page occupies.
     page_lines: int
 
     def locate(self, line: int | None, column: int | None) -> tuple[int | None, int | None]:
@@ -550,6 +617,8 @@ class _Pipe:
         os.set_blocking(self._in, False)
         self._selector = selectors.DefaultSelector()
         self._buffer = b""
+        #: The largest message kept. Raised only while the page's picture is read back.
+        self.max_message_bytes = _MAX_MESSAGE_BYTES
         #: True while the tail of an oversize message is being read and dropped.
         self._discarding = False
         #: How many oversize messages were dropped.
@@ -610,7 +679,7 @@ class _Pipe:
                 if isinstance(message, dict):
                     return message
                 continue
-            if self._discarding or len(self._buffer) > _MAX_MESSAGE_BYTES:
+            if self._discarding or len(self._buffer) > self.max_message_bytes:
                 if not self._discarding:
                     self.dropped += 1
                 self._discarding = True
@@ -667,28 +736,35 @@ class _Raw:
 
 
 def _clip(text: str) -> str:
-    text = " ".join(text.split())
+    """*text* on one line, redacted whole and then cut: a cut first can keep the start of
+    a secret too short for the redactor to know."""
+    text = redact_via_context(" ".join(text.split()))
     return text if len(text) <= MAX_MESSAGE_CHARS else text[: MAX_MESSAGE_CHARS - 1] + "\u2026"
+
+
+#: A URL and its query or fragment, which :func:`_without_queries` cuts off.
+_URL_AND_QUERY: Final[re.Pattern[str]] = re.compile(r"(https?://[^\s'\"?#]+)(?:[?#][^\s'\"]*)?")
 
 
 def _without_queries(text: str) -> str:
     """*text* with the query and fragment cut off every URL in it. A page that builds a
     URL out of its data would otherwise have that data echoed back in an error.
 
-    Quadratic in the length of *text* when it holds many ``http://`` and no query, so a
-    caller hands it a bounded text."""
-    return re.sub(r"(https?://[^\s'\"?#]+)[?#][^\s'\"]*", r"\1", text)
-
-
-#: How much of a page's message is scrubbed for URL queries. The page chooses the message
-#: and its length, and what the agent is shown is clipped to :data:`MAX_MESSAGE_CHARS`
-#: anyway, so the scrub looks at a bounded stretch and the work stays small.
-_SCRUB_CHARS: Final[int] = 2048
+    Callers run it before redacting, since a redaction placeholder ends a URL early.
+    Linear: a URL with no query also matches, so the search never restarts inside it."""
+    return _URL_AND_QUERY.sub(r"\1", text)
 
 
 def _message(text: str) -> str:
-    """Page-controlled *text* as the agent reads it: no URL query, one line, clipped."""
-    return _clip(_without_queries(" ".join(text.split())[:_SCRUB_CHARS]))
+    """Page-controlled *text* as the agent reads it: no URL query, one line, redacted,
+    clipped; or, past :data:`_SCAN_MESSAGE_CHARS`, a note that it was too long to show,
+    after the label :meth:`_Collector._console` put in front of it, if any."""
+    if len(text) > _SCAN_MESSAGE_CHARS:
+        label = next(
+            (p for p in ("console.error: ", "console.assert failed: ") if text.startswith(p)), ""
+        )
+        return f"{label}(message of {len(text)} characters, too long to show)"
+    return _clip(_without_queries(text))
 
 
 def _first_frame(stack: Any) -> tuple[int | None, int | None, str]:
@@ -738,14 +814,19 @@ def _defined_by(name: str, url: str) -> bool:
     Read from the URL alone, because nothing was fetched: ``Chart`` for ``.../chart.js@4``,
     ``d3`` for ``.../d3/7.8.5/d3.min.js``, ``ReactDOM`` for ``.../react-dom``. A name the
     URL does not suggest is the page's own, so a typo on a page that loads a library is
-    still reported.
+    still reported. ``js`` is filler on its own but joins a neighbouring library word, so
+    ``jsyaml`` for ``.../js-yaml`` and ``videojs`` for ``.../video.js@8``.
     """
-    words = [
-        word
-        for word in re.sub(r"[^a-z0-9]+", " ", urlsplit(url).path.lower()).split()
-        if word not in _URL_FILLER
-    ]
+    try:
+        path = urlsplit(url).path
+    except ValueError:  # a redacted userinfo leaves brackets in the host
+        return False
+    every = re.sub(r"[^a-z0-9]+", " ", path.lower()).split()
+    words = [word for word in every if word not in _URL_FILLER]
     words += [a + b for a, b in zip(words, words[1:])]
+    words += [
+        a + b for a, b in zip(every, every[1:]) if "js" in (a, b) and not {a, b} <= _URL_FILLER
+    ]
     return any(
         word == wanted or (len(wanted) >= 4 and word.startswith(wanted))
         for wanted in _LIBRARY_ALIASES.get(name) or (name.lower(),)
@@ -773,12 +854,33 @@ class _Collector:
         self.committed = False
         self.loaded = False
         self.crashed = False
+        #: The picture of the settled page, when one was asked for and the page loaded.
+        self.image: dashboard_page_image.PageImage | None = None
+        self.text: dashboard_page_image.PageText | None = None
         self._seen: set[tuple[str, str, int | None]] = set()
 
     def refuse(self, url: str, resource_type: str) -> None:
         """Note a request that was refused. The page chooses the URL, so how many are kept
-        and how long each is are bounded here."""
-        kept = url[:_MAX_URL_CHARS]
+        and how long each is are bounded here: one of up to :data:`_SCAN_URL_CHARS` has its
+        query cut and is redacted and then cut to :data:`_MAX_URL_CHARS`. A longer http(s)
+        one whose query or fragment starts inside that bound keeps the same: its part
+        before the query, redacted whole, which is the text the redactor reads for a
+        shorter URL with that start. Any other is listed as an ellipsis, after the frame's
+        own origin it was sent to, if any: a host the page names can itself hold a secret
+        the dropped path would have exposed."""
+        if len(url) <= _SCAN_URL_CHARS:
+            kept = redact_via_context(_without_queries(url))[:_MAX_URL_CHARS]
+        elif (head := _URL_AND_QUERY.match(url[:_SCAN_URL_CHARS])) and head[0] != head[1]:
+            kept = redact_via_context(head[1])[:_MAX_URL_CHARS]
+        else:
+            kept = next(
+                (
+                    o + "/\u2026"
+                    for o in dashboard_frame.RESOURCE_ORIGINS
+                    if url.startswith(o + "/")
+                ),
+                "\u2026",
+            )
         if kept not in self.blocked:
             if len(self.blocked) < _MAX_BLOCKED_URLS:
                 self.blocked.append(kept)
@@ -825,7 +927,9 @@ class _Collector:
         if isinstance(description, str) and description:
             message = description.split("\n", 1)[0]
         elif "value" in exception:
-            message = f"{text} {exception['value']}"
+            value = exception["value"]
+            shown = value if isinstance(value, str) else json.dumps(value, default=str)
+            message = f"{text} {shown}"
         else:
             message = text
         line, column, url = _first_frame(details.get("stackTrace"))
@@ -867,7 +971,7 @@ class _Collector:
 
 
 def _short_url(url: str) -> str:
-    url = _without_queries(url)
+    """A refused URL as :meth:`_Collector.refuse` stored it (query cut, redacted), cut."""
     return url if len(url) <= 120 else url[:119] + "\u2026"
 
 
@@ -928,6 +1032,23 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
         logger.warning("the verification browser did not exit after SIGKILL")
 
 
+def _remove_profile(profile: str, end: float) -> None:
+    """Delete the throwaway profile, going over it again until *end* while it is still there.
+
+    A helper the browser starts in a session of its own, such as its crash handler, is
+    missed by the group kill, and an entry it writes while the tree is being removed leaves
+    the directory behind.
+    """
+    while True:
+        shutil.rmtree(profile, ignore_errors=True)
+        if not os.path.lexists(profile):
+            return
+        if time.monotonic() >= end:
+            logger.warning("the page check could not remove its browser profile %s", profile)
+            return
+        time.sleep(0.02)
+
+
 def _exited(proc: subprocess.Popen[bytes], seconds: float) -> bool:
     """Whether *proc* has exited within *seconds*, without reaping it.
 
@@ -974,10 +1095,13 @@ def _exit_reason(proc: subprocess.Popen[bytes], profile: str) -> str:
 class _Run:
     """One page load: the request filter, the event stream and the settle wait."""
 
-    def __init__(self, pipe: _Pipe, document: _Document, deadline: float) -> None:
+    def __init__(
+        self, pipe: _Pipe, document: _Document, deadline: float, *, capture: bool = False
+    ) -> None:
         self._pipe = pipe
         self._document = document
         self._deadline = deadline
+        self._capture = capture
         self._session = ""
         self._served = False
         #: Set once the browser has answered a command.
@@ -1048,6 +1172,7 @@ class _Run:
             ("Log.enable", {}),
             ("Emulation.setDeviceMetricsOverride", _VIEWPORT),
             ("Page.addScriptToEvaluateOnNewDocument", {"source": _NO_EGRESS_JS}),
+            ("Page.addScriptToEvaluateOnNewDocument", {"source": _REPORT_CALLBACK_THROW_JS}),
             ("Fetch.enable", {"patterns": [{"urlPattern": "*"}]}),
         ):
             pipe.call(method, params, session=self._session, deadline=deadline)
@@ -1071,11 +1196,52 @@ class _Run:
                     "(a very large console.error or thrown value)",
                 )
             )
+        if self._capture and collector.loaded and not collector.crashed:
+            # After the oversize count above, so the picture's own large reply is never
+            # mistaken for a message the page made the browser send.
+            collector.image = self._picture()
+            collector.text = self._read_text()
         return collector
 
+    def _picture(self) -> dashboard_page_image.PageImage:
+        """A PNG of the settled page, or why there is none. Never raises."""
+        pipe = self._pipe
 
-def _drive(python: str, browser: str, document: _Document, deadline: float) -> _Collector:
-    """Load the document in *browser* and collect what the page raises.
+        def call(params: Mapping[str, Any]) -> Mapping[str, Any]:
+            return pipe.call(
+                "Page.captureScreenshot", params, session=self._session, deadline=self._deadline
+            )
+
+        pipe.max_message_bytes = dashboard_page_image.MAX_REPLY_BYTES
+        try:
+            return dashboard_page_image.capture(call, (_VIEWPORT["width"], _VIEWPORT["height"]))
+        except _TimedOut:
+            reason = "the check reached its time limit before the picture was taken"
+        except _BrowserGone:
+            reason = "the browser closed before the picture was taken"
+        except _CdpError:
+            reason = "the browser could not take the picture"
+        finally:
+            pipe.max_message_bytes = _MAX_MESSAGE_BYTES
+        return dashboard_page_image.PageImage(reason=reason)
+
+    def _read_text(self) -> dashboard_page_image.PageText | None:
+        """The settled page's text, or ``None``: a failed read leaves the verdict alone."""
+        try:
+            return dashboard_page_image.read_text(
+                lambda params: self._pipe.call(
+                    "Runtime.evaluate", params, session=self._session, deadline=self._deadline
+                )
+            )
+        except (_TimedOut, _BrowserGone, _CdpError):
+            return None
+
+
+def _drive(
+    python: str, browser: str, document: _Document, deadline: float, capture: bool = False
+) -> _Collector:
+    """Load the document in *browser* and collect what the page raises, and with
+    *capture* a picture of it.
 
     Each descriptor is closed exactly once, by this function: a number closed twice can
     by then belong to another thread's file.
@@ -1105,20 +1271,22 @@ def _drive(python: str, browser: str, document: _Document, deadline: float) -> _
         release(commands_read)
         release(replies_write)
         pipe = _Pipe(commands_write, replies_read)
-        run = _Run(pipe, document, deadline)
+        run = _Run(pipe, document, deadline, capture=capture)
         return run.execute()
     except _BrowserGone as exc:
         reason = _exit_reason(proc, profile) if proc is not None else ""
         starting = run is None or not run.started
         raise _BrowserGone(reason or str(exc), failed_to_start=bool(reason) and starting) from None
     finally:
+        # The kill and the profile's removal share the one reap limit REPLY_SECONDS counts.
+        reaped_by = time.monotonic() + _REAP_SECONDS
         if proc is not None:
             _stop(proc)
         if pipe is not None:
             pipe.close()
         for fd in list(owned):
             release(fd)
-        shutil.rmtree(profile, ignore_errors=True)
+        _remove_profile(profile, reaped_by)
 
 
 # --------------------------------------------------------------------------- #
@@ -1185,8 +1353,11 @@ _BUSY: Final[str] = (
 )
 
 
-def _verdict(collector: _Collector, document: _Document, started: float) -> Verification:
+def _verdict(
+    collector: _Collector, document: _Document, started: float, data: str = DATA_SYNTHETIC
+) -> Verification:
     raws, missing = _split_missing_library(collector)
+    text = None if collector.crashed else collector.text
     errors = [
         PageError(raw.kind, raw.message, *document.locate(raw.line, raw.column)) for raw in raws
     ]
@@ -1212,7 +1383,7 @@ def _verdict(collector: _Collector, document: _Document, started: float) -> Veri
             notes=notes,
             omitted=collector.omitted,
             elapsed_ms=_ms_since(started),
-            data=DATA_SYNTHETIC,
+            data=data,
         )
     if missing:
         if not errors:
@@ -1227,14 +1398,15 @@ def _verdict(collector: _Collector, document: _Document, started: float) -> Veri
                 ),
                 notes=notes,
                 elapsed_ms=_ms_since(started),
-                data=DATA_SYNTHETIC,
+                data=data,
+                text=text,
             )
         notes += (
             f"Not listed above: {_undefined(missing)}, most likely because a script the page "
             "loads from a CDN origin was not fetched by this offline check.",
         )
     status = STATUS_FAILED if errors else STATUS_PASSED
-    if errors:
+    if errors and data == DATA_SYNTHETIC:
         notes += (_INVENTED_NOTE,)
     return Verification(
         status,
@@ -1242,8 +1414,36 @@ def _verdict(collector: _Collector, document: _Document, started: float) -> Veri
         notes=notes,
         omitted=collector.omitted,
         elapsed_ms=_ms_since(started),
-        data=DATA_SYNTHETIC,
+        data=data,
+        image=_image_to_keep(collector, missing),
+        text=text,
     )
+
+
+def _image_to_keep(
+    collector: _Collector, missing: list[str]
+) -> dashboard_page_image.PageImage | None:
+    """The picture the run may hand back: none for a crashed page, and none for a page
+    that loads a library the run could not fetch, which says so instead.
+
+    Any refused library script counts, not only one whose name an error then named: a page
+    that guards its drawing with ``if (window.Chart)`` raises nothing and still draws
+    without it, which is not the page the tab shows."""
+    if collector.crashed or collector.image is None:
+        return None
+    if missing or collector.library_refused:
+        which = (
+            _undefined(missing)
+            if missing
+            else ", ".join(_short_url(url) for url in collector.library_urls[:3])
+        )
+        return dashboard_page_image.PageImage(
+            reason=(
+                "the page loads a library from a CDN origin that this offline run does not "
+                f"fetch ({which}), so a picture would leave that part out"
+            )
+        )
+    return collector.image
 
 
 def _limit_reason() -> str:
@@ -1301,14 +1501,20 @@ def _copy_of_record(
     read: Mapping[str, Any] | Callable[[], Mapping[str, Any]],
     model: Mapping[str, Any] | None,
     page: str,
+    real_record: bool = False,
 ) -> dict[str, Any]:
     """Read the record and copy it. This is the one place the real record is held: what
-    comes back is the copy, and the record is released when this returns."""
+    comes back is the copy, and the record is released when this returns.
+
+    With *real_record* the record itself comes back, uncopied: a snapshot of the page
+    in force, which the tab already serves this record (see :func:`verify_page`)."""
     try:
         record = read() if callable(read) else read
     except Exception as exc:
         logger.warning("dashboard: the record for a page check could not be read", exc_info=True)
         raise _ReadFailed from exc
+    if real_record:
+        return dict(record)
     return dashboard_synth.synthesize(record, model=model, page=page)
 
 
@@ -1320,8 +1526,11 @@ def _run_in_slot(
     python: str,
     started: float,
     end: float,
+    capture: bool = False,
+    real_record: bool = False,
 ) -> Verification:
     """The check proper, while this thread holds the slot."""
+    data = DATA_RECORD if real_record else DATA_SYNTHETIC
     if time.monotonic() >= end:
         return Verification(
             STATUS_TIMED_OUT,
@@ -1332,10 +1541,10 @@ def _run_in_slot(
     if known is not None and time.monotonic() - known[0] < _UNUSABLE_SECONDS:
         return _skipped(f"the browser could not start: {known[1]}", started)
     try:
-        copy = _copy_of_record(read, model, page_html)
+        copy = _copy_of_record(read, model, page_html, real_record)
     except _ReadFailed:
         return _skipped(
-            "this crewmate's current data could not be read, so the page was not run", started
+            "this Bot's current data could not be read, so the page was not run", started
         )
     except dashboard_synth.SynthesisRefused as exc:
         return _skipped(f"the record could not be copied for the check ({exc})", started)
@@ -1346,25 +1555,25 @@ def _run_in_slot(
             STATUS_TIMED_OUT,
             reason="the check ran out of time reading the record, so no browser was started",
             elapsed_ms=_ms_since(started),
-            data=DATA_SYNTHETIC,
+            data=data,
         )
     document = _compose(page_html, copy)
     if len(document.html.encode("utf-8")) > _MAX_DOCUMENT_BYTES:
         return _skipped("the page and its data are too large to run here", started)
     try:
-        collector = _drive(python, browser, document, end)
+        collector = _drive(python, browser, document, end, capture)
     except _TimedOut:
         return Verification(
             STATUS_TIMED_OUT,
             reason=_limit_reason() + " before the page was loaded",
             elapsed_ms=_ms_since(started),
-            data=DATA_SYNTHETIC,
+            data=data,
         )
     except _BrowserGone as exc:
         if exc.failed_to_start:
             _UNUSABLE[browser] = (time.monotonic(), str(exc))
         raise
-    return _verdict(collector, document, started)
+    return _verdict(collector, document, started, data)
 
 
 def verify_page(
@@ -1374,6 +1583,8 @@ def verify_page(
     model: Mapping[str, Any] | None = None,
     timeout: float = RUN_TIMEOUT_SECONDS,
     deadline: float | None = None,
+    capture: bool = False,
+    real_record: bool = False,
 ) -> Verification:
     """Run *page_html* once over a synthetic copy of *read* and report what it raised.
 
@@ -1393,6 +1604,10 @@ def verify_page(
     *timeout* from now. It lets a caller that queued the check count the wait against the
     same limit.
 
+    *capture* also takes a picture of the settled page (:attr:`Verification.image`; see
+    "A picture of the page" above). *real_record* hands the page *read* itself instead of
+    a copy; only a snapshot of the page in force asks for that.
+
     Blocking: it reads, copies, starts a process and waits on it, so a caller on the event
     loop offloads it to a thread. Never raises.
     """
@@ -1406,20 +1621,26 @@ def verify_page(
         if browser is None:
             return _skipped(
                 "no system-installed Chromium or Chrome was found on this machine (the gateway "
-                "runs only a browser that this account cannot modify)",
+                "runs only a browser that this account cannot modify, at one of: "
+                f"{', '.join(_SYSTEM_BROWSERS)}). To fix it, install Google Chrome or the "
+                "distribution's Chromium package system-wide, not as a snap",
                 started,
             )
         python = find_launcher_python()
         if python is None:
             return _skipped(
                 "no system-installed Python was found to start the browser (the gateway runs "
-                "only a Python that this account cannot modify)",
+                "only a Python that this account cannot modify, at one of: "
+                f"{', '.join(_SYSTEM_PYTHONS)}). To fix it, install the distribution's python3 "
+                "package system-wide",
                 started,
             )
         if not _SLOT.acquire(blocking=False):
             return _skipped(_BUSY, started)
         try:
-            verdict = _run_in_slot(page_html, read, model, browser, python, started, end)
+            verdict = _run_in_slot(
+                page_html, read, model, browser, python, started, end, capture, real_record
+            )
         finally:
             _SLOT.release()
         logger.info(

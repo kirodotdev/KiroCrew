@@ -24,6 +24,7 @@ from kiro_crew.slack.outbound import (
     encode_options_token,
     expire_options,
     mark_options_terminal,
+    options_answer_settled,
     options_edit_lock,
 )
 
@@ -65,8 +66,8 @@ def slack_options_slot(state: DashboardState, session_key: str) -> _ChatSlot | N
         # key folded is unreachable through it. A cron slot is named
         # ``cron-<id>`` while its session key is ``cron:<id>``, which folds to
         # ``cron_<id>`` and matches nothing — so a persistent cron's OPTIONS
-        # control was never tracked at all, and the follow-up turn had nothing
-        # to expire, leaving it clickable into a superseded question.
+        # control would go untracked, the follow-up turn would have nothing
+        # to expire, and the control would stay clickable into a superseded question.
         #
         # Such a slot still knows its own identity (``linked_session_key``), so
         # ask the slots rather than guessing at more spellings. Only on a miss,
@@ -356,6 +357,10 @@ async def options_control_is_stale(
     conversation stood at the time; the transcript on disk says where it stands
     now. A conversation that has moved on has superseded its own question.
 
+    "Now" is the newest SPEECH row, not the newest row: a compaction or
+    watchdog-recycle notice appended after the answer says nothing of the
+    conversation, and counting it struck a card nobody had answered.
+
     Nothing in gateway memory takes part, which is what makes this survive a
     restart -- the token is in the Slack message and the comparand is a persisted
     transcript row, so neither half is lost when the process dies. The counter a
@@ -386,7 +391,7 @@ async def options_control_is_stale(
         log = getattr(state, "conversation_log", None)
         if log is None:
             return False
-        current_ts = await asyncio.to_thread(log.last_row_ts, asker_key)
+        current_ts = await asyncio.to_thread(log.last_speech_row_ts, asker_key)
         if not current_ts:
             return False
         return transcript_sort_key(current_ts) > transcript_sort_key(minted_ts)
@@ -395,11 +400,31 @@ async def options_control_is_stale(
         return False
 
 
+def _forget_slack_options_message(state: DashboardState | None, channel: str, ts: str) -> None:
+    """Drop the record of the control posted as *ts* in *channel*, whoever filed it.
+
+    A message is the control's real identity, and it does not depend on which
+    session the record sits under. Resolving that session from the clicked
+    message's thread misses whenever the card is not in its conversation's
+    thread: a card posted top-level carries no ``thread_ts``, so the thread a
+    click falls back to is the card's own ts, which no session owns -- and the
+    record left behind is struck through by the next turn, over the answer.
+    """
+    store = getattr(state, "_slack_options_by_key", None) if state is not None else None
+    if not isinstance(store, dict) or not channel or not ts:
+        return
+    for key, records in list(store.items()):
+        kept = tuple(p for p in records if not (p.channel == channel and p.ts == ts))
+        if len(kept) != len(records):
+            set_options_records(state, key, kept)
+
+
 def forget_slack_options_for_thread(
     state: DashboardState | None,
     thread_ts: str,
     ts: str | None = None,
     keys: tuple[str, ...] | None = None,
+    channel: str | None = None,
 ) -> None:
     """Drop the recorded control for the conversation living in *thread_ts*.
 
@@ -416,9 +441,15 @@ def forget_slack_options_for_thread(
     between reading ownership and clearing it — a relink during that window would
     otherwise leave the previous owner's record behind. Omitting *keys* resolves
     now, which is right only for a caller that has not awaited.
+
+    Pass *channel* with *ts* and the control posted as that message is also
+    dropped under every OTHER key it may be filed under: a top-level card's
+    thread names no session at all, so the keys alone cannot reach its record.
     """
     for key in keys if keys is not None else slack_options_session_keys(state, thread_ts):
         forget_slack_options(state, key, ts)
+    if channel and ts:
+        _forget_slack_options_message(state, channel, ts)
 
 
 async def expire_slack_options(
@@ -486,6 +517,14 @@ async def expire_slack_options(
         # that check trustworthy; the check is what makes the lock useful.
         async with options_edit_lock(posted.channel, posted.ts):
             if posted not in options_records(state, session_key):
+                continue
+            if options_answer_settled(posted.channel, posted.ts):
+                # Answered, and the answer is on screen in place of the buttons:
+                # there is no control left to spend. Striking the choices through
+                # now would erase the "chose" line the user's click rendered, so
+                # drop the record without editing -- whichever key it was filed
+                # under, the click's own forget may not have reached it.
+                settled.append(posted)
                 continue
             if await expire_options(slack, posted):
                 # Retire the control for clicks too, not just for our records. A

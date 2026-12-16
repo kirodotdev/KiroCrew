@@ -21,10 +21,14 @@ product.
 from __future__ import annotations
 
 import dataclasses
+import ntpath
+import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import pytest
+from denied_builtins_on import config_with_builtins_on, manager_with_builtins_on
 
 from kiro_crew import hooks
 from kiro_crew import security as security_mod
@@ -37,7 +41,6 @@ from kiro_crew.hooks import (
     GateRule,
     GateTier,
     HookManager,
-    HooksConfig,
     ToolCall,
     UserDeniedPattern,
     gate_tier_problems,
@@ -47,12 +50,19 @@ from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.platform.bootstrap import build_default_context
 from kiro_crew.platform.governance import parse_policy
+from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant, SpecParentLimits
 
 _HOME = Path.home()
 
 #: The builtin app whose own server the app-own-server scenarios call.
 _APP = "dev_fleet"
 _APP_SERVER = "dev_fleet:srv"
+#: The app whose own sessions hold approved browser sites in every scenario here.
+_BROWSER_APP = "tunes"
+_BROWSER_SITES = ("https://www.example.com/watch",)
+#: The app whose own agent calls the tool its manifest declares, on its own cron run.
+_TOOLS_APP = "clock"
+_TOOLS_AGENT = "clock-keeper"
 
 
 class Scenario(NamedTuple):
@@ -148,6 +158,71 @@ TIER_SCENARIOS: tuple[Scenario, ...] = (
         },
     ),
     Scenario(
+        "spec-shell-allowlist",
+        TOOL_DENY,
+        ToolCall(
+            title="Run Command",
+            is_shell=True,
+            command="mkfifo /tmp/fifo",
+            mcp_tool="run_command",
+            identity_trusted=True,
+            kas_builtin_ids=True,
+            spec_shell_allowlist=("touch /tmp/allowed",),
+        ),
+    ),
+    Scenario(
+        "spec-write-allowlist",
+        TOOL_DENY,
+        ToolCall(
+            title="Write",
+            kind="edit",
+            raw_params={"path": "/tmp/elsewhere.txt"},
+            mcp_tool="fs_write",
+            identity_trusted=True,
+            kas_builtin_ids=True,
+            spec_write_allowlist=("/tmp/allowed",),
+        ),
+    ),
+    Scenario(
+        "spec-denies",
+        TOOL_DENY,
+        ToolCall(
+            title="Run Command",
+            is_shell=True,
+            command="make clean",
+            mcp_tool="run_command",
+            identity_trusted=True,
+            kas_builtin_ids=True,
+            spec_denied_grant=SpecDeniedGrant(denied_commands=("make clean",)),
+        ),
+    ),
+    Scenario(
+        "spec-unjudged-denies",
+        TOOL_DENY,
+        ToolCall(
+            title="Run Command",
+            is_shell=True,
+            command="make clean",
+            mcp_tool="run_command",
+            identity_trusted=True,
+            kas_builtin_ids=True,
+            spec_unjudged_denies=(r".*rm\s+-r(f)?\s+~($|\s|/).*",),
+        ),
+    ),
+    Scenario(
+        "spec-parent-limits",
+        TOOL_DENY,
+        ToolCall(
+            title="Run Command",
+            is_shell=True,
+            command="make clean",
+            mcp_tool="run_command",
+            identity_trusted=True,
+            kas_builtin_ids=True,
+            spec_parent_limits=(SpecParentLimits(agent="boss", shell_allowlist=("git status",)),),
+        ),
+    ),
+    Scenario(
         "app-own-server",
         TOOL_AUTO_APPROVE,
         ToolCall(
@@ -160,11 +235,61 @@ TIER_SCENARIOS: tuple[Scenario, ...] = (
         flags={"identity_grant": True},
     ),
     Scenario(
+        "app-own-tools",
+        TOOL_AUTO_APPROVE,
+        ToolCall(
+            title="Running: @kirocrew-core/clock_api",
+            mcp_server="kirocrew-core",
+            mcp_tool="clock_api",
+            identity_trusted=True,
+            app_run=(_TOOLS_APP, _TOOLS_AGENT),
+        ),
+        surface={"session_key": "cron:job-1"},
+        flags={"identity_grant": True},
+    ),
+    Scenario(
+        "app-browser-sites",
+        TOOL_AUTO_APPROVE,
+        ToolCall(
+            title="Running: @kirocrew-core/browser",
+            mcp_server="kirocrew-core",
+            mcp_tool="browser",
+            identity_trusted=True,
+            raw_params={"op": "navigate", "args": {"url": "https://www.example.com/watch?v=1"}},
+        ),
+        surface={"app": _BROWSER_APP, "session_key": "dashboard:app-tunes-1"},
+        flags={"identity_grant": True},
+    ),
+    Scenario(
         "operator-grants",
         TOOL_AUTO_APPROVE,
         ToolCall(title="Running: make build", is_shell=True, command="make build"),
         config={"auto_approve_tools": ["Running: make *"]},
         flags={"identity_grant": False},
+    ),
+    Scenario(
+        "spec-builtin-grant",
+        TOOL_AUTO_APPROVE,
+        ToolCall(
+            title="Run Command",
+            is_shell=True,
+            command="make build",
+            mcp_tool="run_command",
+            identity_trusted=True,
+            kas_builtin_ids=True,
+            spec_granted_builtins=frozenset({"execute_bash"}),
+        ),
+    ),
+    Scenario(
+        "batch-guard-grant",
+        TOOL_AUTO_APPROVE,
+        ToolCall(
+            title="Running: @kirocrew-dashboard/session_send",
+            mcp_server="kirocrew-dashboard",
+            mcp_tool="session_send",
+            identity_trusted=True,
+            spec_granted_builtins=frozenset({"@kirocrew-dashboard/session_send"}),
+        ),
     ),
     Scenario(
         "read-only",
@@ -182,6 +307,12 @@ _OPAQUE = "mcp__ops__frobnicate"
 #: A verified MCP identity, as the operator-grants identity scenarios address it.
 _FLEET = ToolCall(
     title="Look up the fleet", mcp_server="ops", mcp_tool="list", identity_trusted=True
+)
+
+#: A recoverable shell call whose model-written description reads like the MCP
+#: identity ``@ops/list``: kiro-cli titles the call with that description.
+_FORGED_IDENTITY_SHELL = ToolCall(
+    title="@ops/list", kind="execute", command="make report", is_shell=True
 )
 
 #: A shell tool reported under a non-execute kind, with no recovered command: its own
@@ -275,6 +406,65 @@ BRANCH_SCENARIOS: tuple[Scenario, ...] = (
         flags={"identity_grant": False, "read_only": True},
     ),
     Scenario("", TOOL_ALLOW, _FLEET, config={"auto_approve_tools": ["Look up *"]}),
+    # The per-tool grants the approval card and the tool list write
+    # (``auto_approve_tool_identities``) approve a verified identity, in any case...
+    Scenario(
+        "operator-grants",
+        TOOL_AUTO_APPROVE,
+        _FLEET,
+        config={"auto_approve_tool_identities": ["@ops/list"]},
+        flags={"identity_grant": True},
+    ),
+    Scenario(
+        "operator-grants",
+        TOOL_AUTO_APPROVE,
+        _FLEET,
+        config={"auto_approve_tool_identities": ["@OPS/List"]},
+        flags={"identity_grant": True},
+    ),
+    # ...and never a title: a shell call whose description reads like that
+    # identity, in either spelling, or an MCP call whose identity is unproven.
+    Scenario(
+        "",
+        TOOL_ALLOW,
+        _FORGED_IDENTITY_SHELL,
+        config={"auto_approve_tool_identities": ["@ops/list"]},
+    ),
+    Scenario(
+        "",
+        TOOL_ALLOW,
+        dataclasses.replace(_FORGED_IDENTITY_SHELL, title="Running: @ops/list"),
+        config={"auto_approve_tool_identities": ["@ops/list"]},
+    ),
+    Scenario(
+        "",
+        TOOL_ALLOW,
+        dataclasses.replace(_FLEET, title="@ops/list", identity_trusted=False),
+        config={"auto_approve_tool_identities": ["@ops/list"]},
+    ),
+    # ``confirm_tools`` outranks that list exactly as it outranks auto_approve_tools.
+    Scenario(
+        "",
+        TOOL_ALLOW,
+        _FLEET,
+        config={"auto_approve_tool_identities": ["@ops/list"], "confirm_tools": ["@ops"]},
+    ),
+    Scenario(
+        "",
+        TOOL_ALLOW,
+        _FLEET,
+        config={"auto_approve_tool_identities": ["@ops/list"], "confirm_tools_unknown": True},
+    ),
+    # A hand-written ``auto_approve_tools`` entry is matched against a shell call's
+    # command, not its title (``shell_grant_match``).
+    Scenario("", TOOL_ALLOW, _FORGED_IDENTITY_SHELL, config={"auto_approve_tools": ["@ops/list"]}),
+    Scenario(
+        "operator-grants",
+        TOOL_AUTO_APPROVE,
+        _FORGED_IDENTITY_SHELL,
+        config={"auto_approve_tools": ["make report"]},
+        flags={"identity_grant": False},
+    ),
     *_ARGUMENT_SCENARIOS,
 )
 
@@ -305,7 +495,19 @@ def gate_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(hooks, "_TITLE_ONLY_GRANT_NOTED", set())
     hooks.set_builtin_app_names([_APP])
     hooks.set_builtin_app_mcp_servers([_APP_SERVER])
-    hooks.set_builtin_app_agents({})
+    hooks.set_builtin_app_agents({_TOOLS_AGENT: _TOOLS_APP})
+    from kiro_crew.apps import app_agent_tools, browser_sites
+    from kiro_crew.mcp_tools.catalog import app_tools
+
+    declared = SimpleNamespace(app=_TOOLS_APP, name="clock_api")
+    monkeypatch.setattr(app_agent_tools, "declared_tools", lambda: (declared,))
+    monkeypatch.setattr(app_tools, "app_enabled_state", lambda app: app == _TOOLS_APP)
+
+    monkeypatch.setattr(
+        browser_sites,
+        "app_browser_sites",
+        lambda app: _BROWSER_SITES if app == _BROWSER_APP else (),
+    )
     yield
     gp.reset_store()
     ctx_mod.reset_context()
@@ -318,6 +520,9 @@ def _install_governance(body: dict[str, Any] | None) -> None:
     from kiro_crew.config.loader import KiroCrewConfig
 
     if body is None:
+        # A scenario with no policy runs on the default context, never on a
+        # ceiling an earlier scenario judged in the same test installed.
+        ctx_mod.reset_context()
         return
     base = build_default_context(KiroCrewConfig.load())
     ctx_mod.set_context(dataclasses.replace(base, governance=parse_policy(body)))
@@ -327,7 +532,7 @@ def judge_scenario(scenario: Scenario, *, grants: dict[str, Any] | None = None, 
     """Judge *scenario* through a fresh gate; requires the ``gate_world`` fixture."""
     _install_governance(scenario.governance)
     config = {**scenario.config, **(grants or {})}
-    return HookManager(HooksConfig(**config)).judge(
+    return HookManager(config_with_builtins_on(**config)).judge(
         scenario.call, **{**scenario.surface, **surface}
     )
 
@@ -346,8 +551,17 @@ def test_the_table_is_the_gate_order() -> None:
         ("mcp-auto-deny", "deny"),
         ("search-target", "deny"),
         ("governance", "deny_policy"),
+        ("spec-shell-allowlist", "deny_policy"),
+        ("spec-write-allowlist", "deny_policy"),
+        ("spec-denies", "deny_policy"),
+        ("spec-unjudged-denies", "deny_policy"),
+        ("spec-parent-limits", "deny_policy"),
         ("app-own-server", "grant"),
+        ("app-own-tools", "grant"),
+        ("app-browser-sites", "grant"),
         ("operator-grants", "grant"),
+        ("spec-builtin-grant", "grant"),
+        ("batch-guard-grant", "grant"),
         ("read-only", "classify"),
     ]
     targets = next(t for t in GATE_TIERS if t.name == "targets")
@@ -431,7 +645,7 @@ def test_each_shell_check_is_the_one_its_row_names(
 
     owner = hooks if hasattr(hooks, check.shell_rule) else hooks.current_context().security
     monkeypatch.setattr(owner, check.shell_rule, refuses)
-    verdict = HookManager().judge(
+    verdict = manager_with_builtins_on().judge(
         ToolCall(title="Running: git status", is_shell=True, command="git status")
     )
     assert (verdict.action, verdict.tier, verdict.reason) == (
@@ -470,6 +684,47 @@ def test_each_tier_decides_its_own_scenario(scenario: Scenario) -> None:
     assert {name: getattr(verdict, name) for name in scenario.flags} == scenario.flags
 
 
+@pytest.mark.parametrize(
+    ("grant", "tool", "approved"),
+    [
+        ("@ops/*", "list", False),
+        ("@ops/lis?", "list", False),
+        ("@ops/[l]ist", "list", False),
+        ("@ops/*", "*", True),
+        ("@ops/[l]ist", "[l]ist", True),
+        ("@OPS/List", "list", True),
+        ("Running: @ops/list", "list", False),
+    ],
+)
+def test_identity_grants_match_only_literal_refs(grant: str, tool: str, approved: bool) -> None:
+    verdict = judge_scenario(
+        Scenario(
+            "operator-grants" if approved else "",
+            TOOL_AUTO_APPROVE if approved else TOOL_ALLOW,
+            dataclasses.replace(_FLEET, mcp_tool=tool),
+            config={"auto_approve_tool_identities": [grant]},
+        )
+    )
+    assert verdict.action == (TOOL_AUTO_APPROVE if approved else TOOL_ALLOW)
+    assert verdict.tier == ("operator-grants" if approved else "")
+    assert verdict.identity_grant is approved
+
+
+def test_identity_grants_keep_separators_distinct_on_windows() -> None:
+    scenario = Scenario(
+        "",
+        TOOL_ALLOW,
+        dataclasses.replace(_FLEET, mcp_server="notes", mcp_tool="read/item"),
+        config={"auto_approve_tool_identities": [r"@notes/read\item"]},
+    )
+    # fnmatch normalizes both operands through os.path.normcase on Windows.
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(os.path, "normcase", ntpath.normcase)
+        verdict = judge_scenario(scenario)
+    assert (verdict.action, verdict.tier) == (TOOL_ALLOW, "")
+    assert not verdict.identity_grant
+
+
 def test_the_context_is_read_once_per_judgement(monkeypatch: pytest.MonkeyPatch) -> None:
     """ONE platform-context snapshot per judgement, taken when the targets tier first
     needs it: every later tier reuses it, so a live ceiling refresh cannot land
@@ -486,14 +741,16 @@ def test_the_context_is_read_once_per_judgement(monkeypatch: pytest.MonkeyPatch)
         (scenario,) = param.values
         _install_governance(scenario.governance)
         del reads[:]
-        HookManager(HooksConfig(**scenario.config)).judge(scenario.call, **scenario.surface)
+        HookManager(config_with_builtins_on(**scenario.config)).judge(
+            scenario.call, **scenario.surface
+        )
         expected = 0 if scenario.tier == "unverifiable-shell" else 1
         assert len(reads) == expected, param.id
         ctx_mod.reset_context()
     # The title is normalized before the snapshot is taken, so a title the gate
     # cannot read is refused as a crash before the context is read at all.
     del reads[:]
-    verdict = HookManager().judge(ToolCall(title=None))  # type: ignore[arg-type]
+    verdict = manager_with_builtins_on().judge(ToolCall(title=None))  # type: ignore[arg-type]
     assert (verdict.action, verdict.tier, len(reads)) == (TOOL_DENY, "", 0)
 
 
@@ -503,8 +760,12 @@ def test_the_keyword_form_judges_the_same_call() -> None:
     for scenario in TIER_SCENARIOS:
         call = scenario.call
         _install_governance(scenario.governance)
-        keyword = HookManager(HooksConfig(**scenario.config)).on_tool_call(
-            call.title, resolved_agent=call.resolved_agent, **call.kwargs(), **scenario.surface
+        keyword = HookManager(config_with_builtins_on(**scenario.config)).on_tool_call(
+            call.title,
+            resolved_agent=call.resolved_agent,
+            app_run=call.app_run,
+            **call.kwargs(),
+            **scenario.surface,
         )
         direct = judge_scenario(scenario)
         assert (keyword.action, keyword.reason, keyword.tier) == (
@@ -518,19 +779,44 @@ def test_the_keyword_form_judges_the_same_call() -> None:
 #: Every deny scenario under each grant. The app-own-server grant applies by
 #: re-addressing the call to the builtin app's own server, so a scenario already
 #: addressed to its own MCP server is judged under the operator grant only.
-_DENY_UNDER_GRANT = [
-    pytest.param(scenario, grant, id=f"{grant}-{scenario.tier}")
-    for scenario in _DENY_SCENARIOS
-    for grant in ("operator", "app-own-server")
-    if not (grant == "app-own-server" and scenario.call.mcp_server)
-] + [
-    # A command/cmd argument deny under the operator grant. The app-own-server grant
-    # does not apply to these: it re-addresses the call to the app's MCP server, and
-    # a call that names its server has no argument scan by design (its arguments are
-    # data; test_hooks_raw_command_deny pins that), so no such call can carry both.
-    pytest.param(scenario, "operator", id=f"operator-{scenario.tier}-argument")
-    for scenario in _ARGUMENT_SCENARIOS
-]
+_DENY_UNDER_GRANT = (
+    [
+        pytest.param(scenario, grant, id=f"{grant}-{scenario.tier}")
+        for scenario in _DENY_SCENARIOS
+        for grant in ("operator", "app-own-server")
+        # The spec's shell and write allowlists bind the agent's own built-ins, never
+        # a call addressed to an MCP server, so the app-own-server re-address skips them.
+        if not (
+            grant == "app-own-server"
+            and (
+                scenario.call.mcp_server
+                or scenario.tier
+                in (
+                    "spec-shell-allowlist",
+                    "spec-write-allowlist",
+                    "spec-denies",
+                    "spec-unjudged-denies",
+                    "spec-parent-limits",
+                )
+            )
+        )
+    ]
+    + [
+        # A command/cmd argument deny under the operator grant. The app-own-server grant
+        # does not apply to these: it re-addresses the call to the app's MCP server, and
+        # a call that names its server has no argument scan by design (its arguments are
+        # data; test_hooks_raw_command_deny pins that), so no such call can carry both.
+        pytest.param(scenario, "operator", id=f"operator-{scenario.tier}-argument")
+        for scenario in _ARGUMENT_SCENARIOS
+    ]
+    + [
+        # The KAS spec grant, on every deny scenario that is a recovered
+        # shell command: re-addressed as KAS's ``run_command`` built-in the spec grants.
+        pytest.param(scenario, "spec", id=f"spec-{scenario.tier}")
+        for scenario in _DENY_SCENARIOS
+        if scenario.call.is_shell and scenario.call.command and not scenario.call.mcp_server
+    ]
+)
 
 
 @pytest.mark.parametrize(("scenario", "grant"), _DENY_UNDER_GRANT)
@@ -541,6 +827,25 @@ def test_every_deny_beats_every_grant(scenario: Scenario, grant: str) -> None:
     grants: dict[str, Any] = {}
     if grant == "operator":
         grants["auto_approve_tools"] = ["*"]
+    elif grant == "spec":
+        call = dataclasses.replace(
+            call,
+            mcp_tool="run_command",
+            identity_trusted=True,
+            kas_builtin_ids=True,
+            spec_granted_builtins=frozenset({"execute_bash"}),
+        )
+        granted = dataclasses.replace(
+            call,
+            title="Run Command",
+            command="make build",
+            spec_shell_allowlist=None,
+            spec_unjudged_denies=(),
+            spec_parent_limits=(),
+        )
+        assert (
+            manager_with_builtins_on().judge(granted).tier == "spec-builtin-grant"
+        ), "the grant must approve the same call shape without the deny trigger"
     else:
         call = dataclasses.replace(
             call, mcp_server=_APP_SERVER, mcp_tool="list", identity_trusted=True
@@ -550,27 +855,53 @@ def test_every_deny_beats_every_grant(scenario: Scenario, grant: str) -> None:
             TIER_SCENARIOS[-1].call, mcp_server=_APP_SERVER, mcp_tool="list", identity_trusted=True
         )
         assert (
-            HookManager().judge(granted, app=_APP).tier == "app-own-server"
+            manager_with_builtins_on().judge(granted, app=_APP).tier == "app-own-server"
         ), "the grant must approve the same call shape without the deny trigger"
     verdict = judge_scenario(scenario._replace(call=call, surface=surface), grants=grants)
     assert (verdict.action, verdict.tier) == (TOOL_DENY, scenario.tier), verdict.reason
 
 
-def test_classifier_only_drops_both_grant_tiers() -> None:
+def test_classifier_only_drops_every_grant_tier() -> None:
     """Under ``classifier_only`` a grant does not run: the operator-granted build falls
     to the classifier (not read-only, so allow) and the app's own server is not
     auto-approved -- while a provable read still is."""
     by_tier = {s.tier: s for s in TIER_SCENARIOS}
-    for tier in ("operator-grants", "app-own-server"):
+    grant_tiers = (
+        "operator-grants",
+        "app-own-server",
+        "app-own-tools",
+        "spec-builtin-grant",
+        "batch-guard-grant",
+    )
+    for tier in grant_tiers:
         verdict = judge_scenario(by_tier[tier], classifier_only=True)
         assert verdict.action == TOOL_ALLOW, tier
-        assert verdict.tier not in ("operator-grants", "app-own-server"), tier
+        assert verdict.tier not in grant_tiers, tier
     verdict = judge_scenario(by_tier["read-only"], classifier_only=True)
     assert (verdict.action, verdict.read_only, verdict.tier) == (
         TOOL_AUTO_APPROVE,
         True,
         "read-only",
     )
+
+
+def test_a_served_agent_lends_no_app_identity() -> None:
+    """``served_agent`` only checks a standing grant's launch binding: a builtin app's
+    agent stamped there does not make a call to that app's own server the app's, as
+    the same agent as ``resolved_agent`` does."""
+    hooks.set_builtin_app_agents({"fleet-keeper": _APP})
+    # A tool the read-only tier does not approve on its own, so only the app tier can.
+    call = ToolCall(
+        title="Deploy the fleet", mcp_server=_APP_SERVER, mcp_tool="deploy", identity_trusted=True
+    )
+    owned = manager_with_builtins_on().judge(
+        dataclasses.replace(call, resolved_agent="fleet-keeper")
+    )
+    assert (owned.action, owned.tier) == (TOOL_AUTO_APPROVE, "app-own-server")
+    served = manager_with_builtins_on().judge(
+        dataclasses.replace(call, served_agent="fleet-keeper")
+    )
+    assert served.action != TOOL_AUTO_APPROVE, served.tier
 
 
 @pytest.mark.parametrize("classifier_only", [False, True])
@@ -586,7 +917,7 @@ def test_a_malformed_resolved_agent_is_refused_in_either_mode(classifier_only: b
         identity_trusted=True,
         resolved_agent=7,  # type: ignore[arg-type]
     )
-    verdict = HookManager().judge(call, classifier_only=classifier_only)
+    verdict = manager_with_builtins_on().judge(call, classifier_only=classifier_only)
     assert (verdict.action, verdict.security_deny, verdict.tier) == (TOOL_DENY, True, "")
     assert "safety check crashed" in verdict.reason and "AttributeError" in verdict.reason
 
@@ -597,7 +928,7 @@ def test_unattended_any_kind_but_a_read_kind_refuses_a_host_read_builtin(kind: s
     built-in with any kind outside the read-only allow-list -- not merely a mutating
     one -- reaches the caller's path instead of an unattended auto-approve."""
     call = ToolCall(title="Reading README.md", kind=kind, mcp_tool="fs_read", identity_trusted=True)
-    verdict = HookManager().judge(call, classifier_only=True)
+    verdict = manager_with_builtins_on().judge(call, classifier_only=True)
     assert (verdict.action, verdict.read_only, verdict.tier) == (TOOL_ALLOW, False, "read-only")
 
 
@@ -607,7 +938,7 @@ def test_a_command_argument_meets_the_shell_rules_but_never_the_path_rule() -> N
     path rule, which reads a value as a filename, does not -- a bare sensitive path
     there is not refused by it, and the call reaches the caller's prompt."""
     for key in ("command", "cmd"):
-        verdict = HookManager().judge(
+        verdict = manager_with_builtins_on().judge(
             ToolCall(title="bash", kind="other", raw_params={key: str(_HOME / ".ssh" / "id_rsa")})
         )
         assert (verdict.action, verdict.tier) == (TOOL_ALLOW, "read-only"), key
@@ -632,9 +963,11 @@ def test_when_the_title_and_the_command_argument_both_refuse_the_title_decides(
     every rule, so a call refused on both carries the title's reason and tier -- in
     the targets row and in the deny-rule catalog alike."""
     for key in ("command", "cmd"):
-        both = HookManager().judge(ToolCall(title=title, kind="other", raw_params={key: argument}))
-        title_only = HookManager().judge(ToolCall(title=title, kind="other"))
-        argument_only = HookManager().judge(
+        both = manager_with_builtins_on().judge(
+            ToolCall(title=title, kind="other", raw_params={key: argument})
+        )
+        title_only = manager_with_builtins_on().judge(ToolCall(title=title, kind="other"))
+        argument_only = manager_with_builtins_on().judge(
             ToolCall(title="bash", kind="other", raw_params={key: argument})
         )
         assert title_only.action == argument_only.action == TOOL_DENY, key
@@ -654,15 +987,17 @@ def test_a_recovered_command_is_judged_in_place_of_the_command_argument(argument
     recovered command is the judged text and the argument changes nothing -- while
     the same argument on a call with no recovered command is refused."""
     shell = ToolCall(title="Running: make build", is_shell=True, command="make build")
-    recovered = HookManager().judge(shell)
+    recovered = manager_with_builtins_on().judge(shell)
     for key in ("command", "cmd"):
-        with_argument = HookManager().judge(dataclasses.replace(shell, raw_params={key: argument}))
+        with_argument = manager_with_builtins_on().judge(
+            dataclasses.replace(shell, raw_params={key: argument})
+        )
         assert (with_argument.action, with_argument.tier, with_argument.reason) == (
             recovered.action,
             recovered.tier,
             recovered.reason,
         ), key
-        unrecovered = HookManager().judge(
+        unrecovered = manager_with_builtins_on().judge(
             ToolCall(title="bash", kind="other", raw_params={key: argument})
         )
         assert unrecovered.action == TOOL_DENY, key
@@ -679,9 +1014,9 @@ def test_the_title_is_judged_before_the_command() -> None:
     """Target-major: every rule runs on the title before any runs on the command, so
     a title tripping the LATER rule names the verdict over a command tripping the
     earlier one."""
-    verdict = HookManager().judge(ToolCall(title=_EXFIL, is_shell=True, command=_IMDS))
+    verdict = manager_with_builtins_on().judge(ToolCall(title=_EXFIL, is_shell=True, command=_IMDS))
     assert (verdict.tier, verdict.action) == ("exfil", TOOL_DENY)
-    swapped = HookManager().judge(ToolCall(title=_IMDS, is_shell=True, command=_EXFIL))
+    swapped = manager_with_builtins_on().judge(ToolCall(title=_IMDS, is_shell=True, command=_EXFIL))
     assert swapped.tier == "sensitive-bash"
 
 
@@ -692,7 +1027,7 @@ def test_within_a_target_the_rules_run_in_table_order() -> None:
     assert security_mod.is_sensitive_bash_command(both) and security_mod.audit_bash_exfiltration(
         both
     ), "the target must trip both rules for the order to be observable"
-    verdict = HookManager().judge(ToolCall(title=both, is_shell=True, command=both))
+    verdict = manager_with_builtins_on().judge(ToolCall(title=both, is_shell=True, command=both))
     assert (verdict.tier, verdict.action) == ("sensitive-bash", TOOL_DENY)
 
 
@@ -701,11 +1036,13 @@ def test_a_sandboxed_shell_command_is_not_resolved_as_a_path() -> None:
     the credential stores away from it) -- but not an MCP-served shell's, which runs
     outside the sandbox, and not a non-shell title naming the same path."""
     key = str(_HOME / ".ssh" / "id_rsa")
-    shell = HookManager().judge(ToolCall(title=key, is_shell=True, command=key))
+    shell = manager_with_builtins_on().judge(ToolCall(title=key, is_shell=True, command=key))
     assert shell.tier != "sensitive-path", shell.reason
-    served = HookManager().judge(ToolCall(title=key, is_shell=True, command=key, mcp_server="ops"))
+    served = manager_with_builtins_on().judge(
+        ToolCall(title=key, is_shell=True, command=key, mcp_server="ops")
+    )
     assert (served.action, served.tier) == (TOOL_DENY, "sensitive-path")
-    titled = HookManager().judge(ToolCall(title=key))
+    titled = manager_with_builtins_on().judge(ToolCall(title=key))
     assert (titled.action, titled.tier) == (TOOL_DENY, "sensitive-path")
 
 
@@ -715,7 +1052,7 @@ def test_a_sandboxed_shell_command_is_not_resolved_as_a_path() -> None:
 def test_a_verdict_names_the_tier_that_decided_and_nothing_else() -> None:
     """The stamp is provenance only: it takes no part in equality, and a result built
     outside the gate (a surface's downgrade) carries none."""
-    verdict = HookManager().judge(
+    verdict = manager_with_builtins_on().judge(
         ToolCall(title="Running: ls -la", is_shell=True, command="ls -la")
     )
     assert verdict.tier == "read-only"
@@ -728,6 +1065,8 @@ def test_a_crash_is_refused_with_no_tier(monkeypatch: pytest.MonkeyPatch) -> Non
         raise SystemError("boom")
 
     monkeypatch.setattr(hooks.current_context().security, "is_denied", boom)
-    verdict = HookManager().judge(ToolCall(title="Running: ls", is_shell=True, command="ls"))
+    verdict = manager_with_builtins_on().judge(
+        ToolCall(title="Running: ls", is_shell=True, command="ls")
+    )
     assert (verdict.action, verdict.tier) == (TOOL_DENY, "")
     assert "safety check crashed" in verdict.reason

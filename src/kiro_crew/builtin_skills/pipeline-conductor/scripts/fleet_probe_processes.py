@@ -27,8 +27,9 @@ from pathlib import Path
 #: host: ``setup.cfg`` documents that ``auto`` is bounded by the rootdir
 #: conftest's ``pytest_xdist_auto_num_workers`` hook, which sizes the pool by
 #: available memory and by what concurrent runs on the host already hold, and
-#: that "an explicit ``-n <N>`` bypasses the budget" -- the hook is
-#: ``firstresult`` and only ever answers ``auto``. The gate runner
+#: that an explicit ``-n <N>`` bypasses the memory budget (it still claims the
+#: shared host slots) -- the hook is ``firstresult`` and only ever answers
+#: ``auto``. The gate runner
 #: (``scripts/run_scoped_tests.py::pytest_parallel_args``) therefore emits
 #: ``-n auto`` and cannot pass a number, and the default ``addopts`` supply
 #: ``-n auto`` to a pytest carrying no ``-n`` at all.
@@ -478,20 +479,26 @@ def _under(child: str, root: str) -> bool:
     return child == root or child.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def _program_path(cmd: str) -> str:
-    """The program path out of a joined cmdline, or ``""``.
+def _program_path(argv: list[str]) -> str:
+    """The program path out of a process's argv, or ``""``.
 
     ``/proc/<pid>/cmdline`` is world-readable where the ``cwd`` and ``exe``
     symlinks are not -- both of those need the same access a debugger would, so
     they fail for another user's process while the cmdline still reads. That
     asymmetry is the only reason this fallback is worth having.
 
+    The path is ``argv[0]`` whole, read from the argv ``/proc`` separates with NUL.
+    The space-joined command line cannot say where a program path holding a space
+    ends: cut at its first space, ``/work/wt-a old/.venv/bin/python`` reads as the
+    fleet root ``/work/wt-a`` itself, and ``/work/My Projects/.venv/bin/python`` as
+    ``/work/My``, which attributes nothing.
+
     Reading argv is not the same as PRINTING it. A secret can ride in an
     argument, so the command line is still never emitted -- but the program PATH
     is structural, so it can be compared for a decision and dropped. The next
     reader will otherwise assume argv was excluded from being read at all.
     """
-    return cmd.split(" ", 1)[0] if cmd else ""
+    return argv[0] if argv else ""
 
 
 #: Shells that take the program to run as a command STRING in an argument. A
@@ -609,7 +616,7 @@ def _kernel_program_path(proc_entry: Path) -> str | None:
     # discarding its in-flight work. Stripping it can only NARROW the false-BANNED
     # direction: the name behind the marker still has to be a shell AND still has to
     # sit in a trusted directory, and a deleted ``/usr/bin/pytest`` reduces to
-    # ``pytest``, which is reported exactly as before.
+    # ``pytest``, which is still reported.
     if normalized.endswith(_PROCFS_DELETED_MARKER):
         normalized = normalized[: -len(_PROCFS_DELETED_MARKER)]
     return normalized
@@ -618,7 +625,7 @@ def _kernel_program_path(proc_entry: Path) -> str | None:
 def _is_shell_command_wrapper(argv: list[str], exe_base: str | None) -> bool:
     """Is *argv* a known shell running a command string rather than the tool it names?
 
-    The banned-operation rules are matched against the whole joined cmdline, which
+    The banned-operation rules are matched against the joined cmdline, which
     is what makes an arg-shaped rule expressible at all -- ``\\bvitest\\b\\s+run\\s*$``
     is a statement about the ARGUMENTS, and the pytest rule reads the worker count
     out of them. The cost of matching that far is that a wrapper's argument is read
@@ -1261,7 +1268,7 @@ def _venv_root(program: str) -> str | None:
     return parent if os.path.isfile(os.path.join(parent, "pyvenv.cfg")) else None
 
 
-def _program_class(cmd: str, fleet: list[str]) -> str:
+def _program_class(argv: list[str], fleet: list[str]) -> str:
     """The ownership class implied by the program path alone, for use when the
     cwd could not be read. See ``_owner_class`` for why the two directions of
     this comparison do not carry the same weight.
@@ -1274,8 +1281,11 @@ def _program_class(cmd: str, fleet: list[str]) -> str:
     """
     if not fleet:
         return "unknown"
-    program = _program_path(cmd)
-    if not program:
+    program = _program_path(argv)
+    # A relative program, such as the bare ``python3`` a PATH lookup leaves in argv,
+    # would resolve against the PROBE's working directory rather than the scanned
+    # process's, so it says nothing about where that process runs.
+    if not program or not os.path.isabs(program):
         return "unknown"
     try:
         literal = _norm_path(program)
@@ -1297,7 +1307,7 @@ def _program_class(cmd: str, fleet: list[str]) -> str:
     return "foreign"
 
 
-def _owner_class(proc_entry: Path, fleet: list[str], cmd: str = "") -> str:
+def _owner_class(proc_entry: Path, fleet: list[str], argv: list[str] | None = None) -> str:
     """``fleet``, ``foreign`` or ``unknown`` for the process at *proc_entry*.
 
     ``/proc/<pid>/cwd`` is a symlink to the working directory, so the link TARGET
@@ -1347,7 +1357,7 @@ def _owner_class(proc_entry: Path, fleet: list[str], cmd: str = "") -> str:
         # to buy quieter output on a path that is already correct. The PROGRAM
         # path is a different trade: cmdline is world-readable, so it costs no
         # new primitive and no portability risk, and it is asked below.
-        return _program_class(cmd, fleet)
+        return _program_class(argv or [], fleet)
     if not fleet:
         return "unknown"
     try:

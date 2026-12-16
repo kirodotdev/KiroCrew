@@ -49,6 +49,14 @@ log.
 > talks to people you name — and only in private chats.
 
 - Trusted numeric IDs go in `allowed_user_ids`; an empty list means nobody.
+- **Everyone on `allowed_user_ids` runs your tools.** Their turns follow
+  `agent.approval_mode`: under the default `auto`, their tool calls run without a
+  prompt, as yours do. The deny rules, sensitive-path checks, governance ceiling
+  and OS sandbox still apply to them as they do to you. Only add people you would
+  let run your tools. To have their calls that need approval denied, set
+  `agent.approval_mode` to `interactive` and `telegram.owner_user_id` to your own
+  ID, then restart the gateway: you get the prompt for your own calls, and theirs
+  are denied (see [Approving a tool](#approving-a-tool)).
 - Direct messages always work. A **group** is served only when it is a supergroup
   with Topics on, `allow_forum` is `true`, AND its `chat_id` is in
   `allowed_forum_chat_ids` — then each Topic becomes its own conversation, the
@@ -61,7 +69,7 @@ log.
 At startup the bot publishes the menu commands from `COMMAND_SPEC` through `setMyCommands`, so typing `/` in Telegram offers autocomplete. `COMMAND_SPEC` also drives `/help`; commands that need an argument appear in the help footer instead of the menu.
 
 - `/new` (or `/start`) — start a fresh conversation
-- `/compact` — free up room when the context fills
+- `/compact` — free up room when the context fills. Text after it (`/compact keep the API decisions`) is passed to the compaction; the KAS backend's compaction takes no instructions, so there the text is ignored
 - `/model` (or `/models`) — pick the model from an inline-button list. Button-only on purpose:
   the choices are what this account's backend actually advertised, so there is
   no model name to guess and no typo to reject mid-conversation. The pick is
@@ -78,7 +86,9 @@ At startup the bot publishes the menu commands from `COMMAND_SPEC` through `setM
   is global by nature, and an operator who turns auto-approve off expects it off
   everywhere rather than off in whichever surface they happened to type it in. It
   does not weaken the PreToolUse gate: sensitive-path, governance-ceiling and
-  deny-list blocks still refuse a tool.
+  deny-list blocks still refuse a tool. Only the owner can change it: the ID in
+  `telegram.owner_user_id`, or, when that is unset, the one ID in
+  `allowed_user_ids`. Anyone else can read the status.
 - `/link` / `/unlink` — resume or stop mirroring dashboard replies here; a
   conversation is its own mirror by default, so `/link` only withdraws an
   earlier `/unlink`
@@ -89,11 +99,40 @@ At startup the bot publishes the menu commands from `COMMAND_SPEC` through `setM
   it after the current turn (overrides `queue_mode` for this message)
 - `/agent` (or `/agents`) — pick the agent from an inline-button list of the specs installed on
   this machine, except Kiro Crew's own internal agents and app-installed
-  (`<app>--<agent>`) agents. It shows at most 24; a final inert
+  (`<app>--<agent>`) agents. A Bot's own copy of a template is labelled with the
+  Bot's name as the Bots page shows it. It shows at most 24; a final inert
   "… and N more not shown" row counts the rest. Button-only for the same reason `/model` is. Unlike a model, an
   agent cannot be swapped inside a running session — the spec decides which MCP
   servers and skills that process loaded at spawn — so a pick opens a fresh
   conversation. The previous one is not destroyed: switching back returns to it.
+- `/bots` (or `/bot`) — pick one of your **bots** from an inline-button list,
+  each marked 🤖 with its display name, the built-in `default` bot included (the
+  Default row goes back to the default agent template). A bot picked here runs
+  that conversation as the bot: its own agent, workspace folder and memory, the
+  same as Slack's `!bot`. Like an `/agent` pick, it opens a fresh conversation.
+  Only a `/bots` pick runs as a bot: a template picked with `/agent` stays a
+  template even when a bot has the same name.
+  With forum Topics on, each Topic keeps its own pick, so one forum can give
+  every bot a Topic of its own. As on Slack, a bot run outside its thread on the
+  **Bots** page has no worker, so abilities added to the bot do not reach it. A
+  pick is kept in memory: after a gateway restart a Topic is back on the default
+  agent until you pick again. Bots are owner-only, because a bot pick opens
+  that bot's memory to everyone in the Topic: `/bots`, a press on a bot row, a
+  bot's turn and a message sent while it runs (a `/steer` or a queued follow-up)
+  are all refused unless the owner sends them: `telegram.owner_user_id`, or, when
+  that is unset, the one ID in `telegram.allowed_user_ids`, the same owner who
+  answers approvals and turns `/yolo` on. On a bot's conversation every command
+  that acts on it (`/compact`, `/model` and its buttons, `/stop`, `/new`,
+  `/spawn`, `/task run` and the rest) is owner-only too, while `/help`, `/ping`,
+  `/status` and the listings still answer everyone. A
+  conversation bound to a bot's memory only runs as that bot: reached any other
+  way (an `/agent` pick of the bot's name, say) it is refused, and `/new` starts
+  a fresh one. This holds for a bot on Global memory too: its first turn records
+  the conversation as the bot's. A bot and a template that share a name keep
+  separate conversations: switching to one, or pressing **Default** when the
+  default template has the bot's name, never lands on the other's. Under
+  `messaging.dm_scope: unified` a bot conversation stays Telegram-only: it never
+  joins the shared cross-channel conversation, so no other channel reaches it.
 - `/status` — uptime, message counts, tool decisions, sessions
 - `/ping` — answers `pong`. Answered by the gateway itself, never by the model,
   so it still works when the thing that is wedged is the model.
@@ -120,7 +159,9 @@ At startup the bot publishes the menu commands from `COMMAND_SPEC` through `setM
 - `/spawn <task>` (or `/bg`) — run a task in a background subagent.
   `/spawn list` shows what is running.
 - `/task` (or `/tasks`) `run <spec> | status | cancel` — drive the unattended task runner.
-- `/kirocrew dashboard [<N>h|<N>m]` — get a dashboard login link (DM only).
+- `/kirocrew dashboard [<N>h|<N>m]` — get a dashboard login link (DM only). The
+  link opens your own dashboard session, chat included, only when your ID is
+  `telegram.owner_user_id`; anyone else's link cannot chat in your sessions.
 - `/temporary` — this conversation reads and saves no memory: no memories or
   lessons are added to the prompt, and nothing is written to the transcript. A bare
   `/temporary` just marks the conversation; `/temporary <question>` marks it and
@@ -160,7 +201,9 @@ When the agent wants to run something that needs your say-so, you get three
 buttons: **Approve** this one, **Deny** it, or **Trust this conversation** —
 which auto-approves the rest of this conversation's tools. The prompt shows the
 tool's actual arguments, so "approve bash?" becomes "approve `rm -rf
-/tmp/build`?", which is the difference between a decision and a guess.
+/tmp/build`?", which is the difference between a decision and a guess. These
+prompts appear only while `agent.approval_mode` is `interactive`; under the
+default `auto`, no prompt is shown.
 
 Trust is the same per-session grant Slack's Trust button gives, and it is
 narrower than `/yolo`: one conversation, held in memory only, gone on restart.
@@ -168,6 +211,14 @@ Each prompt's buttons carry a one-time value, so a button left in your scrollbac
 cannot approve a later tool even if the agent restarts and reuses the same
 internal request number: pressing an old one reports that it expired.
 Neither weakens the security gate — a denied-by-policy tool is still refused.
+
+Only the owner (the same person `/yolo` names) answers these prompts. A turn
+someone else on `allowed_user_ids` started gets no prompt, so a tool that needs
+approval is denied, and their press on Approve or Trust counts as Deny. The same
+holds while the owner's `/yolo` grant is on or the conversation is trusted: neither
+approves a tool for someone else on the list. Teams and Webex keep the same owner
+rule but still post the prompt, in the chat the turn runs in, and anyone else's
+press there counts as Deny.
 
 Answer-choice buttons are tied to the conversation that created them. If you
 start a new conversation, switch agents, or press an old button after that
@@ -199,6 +250,41 @@ including on the turn where the context warning finally matters.
 Scheduled jobs report back **here**. A cron you create from Telegram delivers its
 result to this conversation, not only to the dashboard bell.
 
+With topics on in your private chat, a topic is a destination of its own:
+`topic:<your user id>:<topic id>`, where the topic id is the
+`message_thread_id` Telegram puts on every message in that topic. Use it
+wherever a Telegram target id is accepted (for example, ask the agent to send a
+job's report there). Only a topic in the private chat of a user in
+`allowed_user_ids` is accepted.
+
+On the **Schedule** page, a job's **Telegram destination** sends what the job
+reports to your private chat or one of its topics. An agent job's results and
+every job's failure alerts go there in place of the chat that created the job and
+of your Slack DM, which gets them only if Telegram refuses the send. A script's
+`Report` and `Done` go there as well as to the dashboard chat that created the
+job. All of it still shows on the dashboard. A command job, or one that runs
+several crews in turn, reports only its failures. A
+script's own `ctx.notify(...)` and an agent's `send_message` still go where they
+are addressed. Editing the destination keeps the job's id, history
+and times. Telegram does not let the bot list your topics, so the list shows the
+topics that have a conversation open on the dashboard: create the topic in
+Telegram, send one message there, and it appears. A job has one destination, so
+picking one empties its Slack **Channel ID**, and filling in a Channel ID turns
+the Telegram destination off.
+
+To point several jobs at one topic, check them on the **Schedule** page and pick
+**Actions** → **Set Telegram destination**, then the chat or topic. The menu row
+shows how many of the checked jobs it changes, and after you pick, a line says
+how many jobs now report to that chat or topic. A job with a Slack
+**Channel ID** keeps it; it is listed as not updated, with any job whose update
+failed, and those jobs stay checked.
+
+Proactive messages (a cron's report, an agent's `send_message`) are plain text by
+default, so `**bold**` arrives with its asterisks. Pass `format="markdown"` to
+`send_message`, or to `ctx.notify(...)` in a cron script, to get bold, italics,
+code and links rendered. In that mode a `*` or `_` in the text itself (a file
+name, a figure) is read as markup too.
+
 ## Settings reference
 
 Everything lives in the `telegram` section of `config.json`:
@@ -206,7 +292,7 @@ Everything lives in the `telegram` section of `config.json`:
 | Setting | Default | What it does |
 |---|---|---|
 | `enabled` | `false` | Turns the channel on |
-| `allowed_user_ids` | `[]` | Numeric IDs allowed to chat (empty = nobody) |
+| `allowed_user_ids` | `[]` | Numeric IDs allowed to use this Crew; they run your tools (empty = nobody) |
 | `soft_threshold_pct` | `80` | Context % where the bot suggests `/compact` |
 | `show_thinking` | `false` | Post the model's reasoning after each answer as a collapsed, expandable quote. Off by default: Telegram's rate limit is per chat and shared with the streaming edits the answer already spends, so this costs one extra message per turn |
 | `voice_replies` | `false` | Speak each answer as a voice/audio message alongside the text, using the global `voice_reply` provider settings. The default for a new conversation; toggle one conversation with `/voice on\|off`. Off because it costs a second message per turn and TTS may not be installed |
@@ -214,6 +300,7 @@ Everything lives in the `telegram` section of `config.json`:
 | `allowed_forum_chat_ids` | `[]` | Supergroup `chat_id`s allowed to do that (they are NEGATIVE, e.g. `-1001234567890`); empty = no group at all |
 | `forum_activation` | `"always"` | When to answer inside an allow-listed Topic: `always`, `mention` (only when `@YourBot` is used or one of its own messages is replied to), or `off`. Slack's channel equivalent defaults to `mention`; this defaults to `always` so an existing forum keeps working after an upgrade. A value that is present but unrecognized falls back to `mention`, not `always`, so a typo cannot widen who the bot answers in a shared Topic. Never applies to a 1:1 DM, which is always served |
 | `session_folder` | `""` | Sidebar folder these conversations are filed into |
+| `max_text_inject_kb` | `50` | How much of an attached text file or document is put into the model's prompt, in KiB. A longer one is cut with a marker that says how much was shown, and the agent gets its whole text as a temporary file it can read for that turn. Raise it to put a long CSV or log in the prompt whole. At least `1` |
 | `bot_token` | `""` | Token fallback if `TELEGRAM_BOT_TOKEN` isn't set |
 | `accounts` | `{}` | Deprecated compatibility map for former named bots; it is parsed but starts no channel |
 

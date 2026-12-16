@@ -4,8 +4,8 @@ status: partial
 kind: framework
 author: Raymond Chen (chenmingwei23)
 created: 2026-09-07
-last-audited: 2026-10-06
-audited-at: 9348a25a34
+last-audited: 2026-11-19
+audited-at: fc89562d69
 doc-pr:
 implementation-prs: [9223]
 tracking-issues: []
@@ -158,7 +158,7 @@ The secret-valued half is load-bearing, and the two secrets are load-bearing
 differently. `KIRO_IDENTITY` carries the model identity and the container refuses to
 boot without it: the supervisor writes the delivered document into the crew's vault
 and `require_model_identity` in
-`src/kiro_crew/apps/builtins/aws_control/crew/runtime/container/supervisor/backend.py`
+`src/kiro_crew/crew_image/runtime/container/supervisor/backend.py`
 then reads that vault at startup. `SMC_CONTROL_SECRET` separates the owner's
 control surface from a customer turn and is NOT a boot requirement -- a task
 started without it boots and then refuses every control route, because the check
@@ -183,7 +183,7 @@ call in the owner's own account, and the task is not published to the internet a
 has no external DNS name. Two routes answer without the control secret, a turn
 endpoint and a liveness check; every other path requires `SMC_CONTROL_SECRET`. The
 front layer's contract is
-[aws-control](../system-specs/modules/aws-control.md).
+[cloud, "The front layer"](../system-specs/modules/cloud.md#the-front-layer).
 
 The option not taken was a port-forward into the task with no listener at all,
 which is what EC2 remote instances use. It was rejected for this phase because the

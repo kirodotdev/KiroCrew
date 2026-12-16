@@ -1,15 +1,17 @@
 /** The chat state's shape: `ChatState`, the entity types it is built from, the
  *  initial value, and the one persisted key family it seeds from
  *  (`mc-activity-open:<slot>`). */
-import { safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import type { PhaseDetail, ToolPhaseDetail } from '../../utils/toolStatusLabel'
 import type { ChatMessage, SessionInfo, SubagentActivity, ToolActivity } from '../../types'
 import type { SubagentQueuedReason } from '../../pages/chat/subagentQueuedReason'
 import type { McpAppRenderPayload } from '../../lib/mcpAppSrcdoc'
 import type { AutomationRecord } from '../../monitoring/automation'
 import type { ErrorReport } from '../../utils/errorReport'
+import type { AgentSwitchNotice } from '../../utils/agentSwitchFeedback'
 import type { HistoryDeleteRefusal } from '../../utils/historyDeleteRefusal'
 import type { ParkedThinking } from './thinking'
+import type { PasteBlock } from '../../utils/pasteTokens'
 
 /** Per-slot activity-panel open/closed state, persisted to localStorage so the
  *  panel's open/closed choice survives a full page reload — keeping it
@@ -21,8 +23,8 @@ const ACTIVITY_OPEN_PREFIX = 'mc-activity-open:'          // one key per slot
 /** Read every persisted per-slot activityOpen flag (mc-activity-open:<slot>). */
 const loadActivityOpenMap = (): Record<string, boolean> => {
   const out: Record<string, boolean> = {}
-  if (typeof localStorage === 'undefined') return out
   try {
+    if (typeof localStorage === 'undefined') return out
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
       if (!k || !k.startsWith(ACTIVITY_OPEN_PREFIX)) continue
@@ -36,6 +38,31 @@ export const persistActivityOpen = (slot: string | null, open: boolean): void =>
   if (!slot) return
   safeSetItem(ACTIVITY_OPEN_PREFIX + slot, String(open))
 }
+/** Whether `slot` has a saved panel open/closed choice: the panel was opened or
+ *  closed in that chat at least once. */
+export const hasSavedActivityOpen = (slot: string): boolean => safeGetItem(ACTIVITY_OPEN_PREFIX + slot) !== null
+/** The page draws its phone form: `data-layout-form`, which `useIsMobile` keeps
+ *  on <html>. An embed frame is never in it. */
+const phoneForm = (): boolean => typeof document !== 'undefined' && document.documentElement.dataset.layoutForm === 'phone'
+/** The panel state a chat is entered with: its own saved choice (closed when it
+ *  has none), or open while Keep side panel open is on and the entry CHANGES the
+ *  chat. Re-entering the chat already shown (a return to the chat page, a switch
+ *  that fell back to it) keeps that state, so a panel the user closed stays
+ *  closed until a chat switch. On a phone an entry that changes the chat lands
+ *  on the chat: the panel is a sheet over it there, so an open sheet is a
+ *  per-visit choice (as the Members page keeps its phone overlay), and a chat
+ *  left with its sheet up does not come back covered. A press that opens the
+ *  panel after the switch still opens it. */
+export const entryActivityOpen = (state: ChatState, changesChat: boolean, cached: { activityOpen?: boolean } | undefined): boolean =>
+  (state.sidePanelAlwaysOpen && changesChat) || (!(changesChat && phoneForm()) && (cached?.activityOpen ?? false))
+/** Put every chat's panel back on its own saved choice. Keep side panel open
+ *  saves no choice, but a chat entered while it was on holds `true` in its
+ *  in-memory bucket, and would reopen with it until the next reload. */
+export function restoreSavedActivityOpen(state: ChatState): void {
+  const saved = loadActivityOpenMap()
+  for (const [slot, bucket] of Object.entries(state.slotActivity)) bucket.activityOpen = saved[slot] ?? false
+  if (state.activeSlot) state.activityOpen = saved[state.activeSlot] ?? false
+}
 /** Seed the per-slot activity buckets from the persisted open map so the first
  *  switchSlot on cold load restores each chat's panel open/closed state (the
  *  bucket's toolLog/subagents are runtime-only and start empty). */
@@ -46,6 +73,11 @@ const seedSlotActivity = (): ChatState['slotActivity'] =>
 
 export type SlotState = 'idle' | 'streaming' | 'tool_running' | 'stopping' | 'compacting'
 export type EndedTurn = { gen: string; turn: number }
+/** One prompt this tab submitted: the bubble text, the send's own id and the
+ *  paste blocks its tokens name. */
+export type SendAttempt = { text: string; sendId: string; pastes?: PasteBlock[] }
+/** Retention bound for `ChatState.sendAttempts`, per slot. */
+export const SEND_ATTEMPTS_PER_SLOT_MAX = 50
 
 /** Live progress entry for a dynamic-workflow run. Folded from workflow_run_event
  *  WS messages so the chat can show status while a run executes. */
@@ -64,13 +96,26 @@ export interface SideMessage {
   content: string
   ts: string
   run_id?: string
+  /** The gateway's id for the stored row, from the frame's `message_id` or the
+   *  restore read. A streaming answer has none until its final frame lands. */
+  id?: string
   is_error?: boolean
   /** Injected into a turn that was already running, not asked from idle. */
   steer?: boolean
+  /** A finished answer's blocked-link records, raw from its final frame or the
+   *  restore read (`link_blocks`): the links its bubble draws as a Blocked link
+   *  card. Validated where they are drawn. */
+  link_blocks?: unknown
+  /** A stored answer's credential records, raw from its final frame or the read
+   *  (`redactions`): what its lock tags draw from. Validated where they are drawn. */
+  redactions?: unknown
   /** Shown before the server confirmed it, so it can be found again by identity.
    *  Position is not usable: an in-flight turn's frames interleave, and both the
    *  reconcile and the rollback used to guess this row was simply the last one. */
   optimistic?: boolean
+  /** The run the gateway started for this optimistic question, from its send
+   *  receipt. The row stays optimistic until its user frame or a read settles it. */
+  acceptedRunId?: string
 }
 
 /** One side question held behind an in-flight side turn. */
@@ -85,6 +130,9 @@ export interface SideQueueEntry {
   /** This client typed the content, so it is unredacted. A scrubbed broadcast edit cannot
    *  overwrite it — see the edit branch of `sseSideQueue`. */
   raw?: boolean
+  /** Pushed to the head of the queue (a `front` frame). A restore keeps such an entry
+   *  ahead of the read's older entries, because the gateway runs it first. */
+  front?: boolean
 }
 
 /** A notice that describes a STANDING state; `restoredDraft` marks the variant
@@ -119,8 +167,26 @@ export interface SideState {
    *  answer is already stale by the time the callback runs. Bounded, because
    *  only the recent past can still be raced. */
   removedQueueIds?: string[]
+  /** The latest text of queued entries another tab edited while this tab's restore
+   *  read was in flight, for entries this tab had no card for. The read can have
+   *  been answered before the edit, so its copy of the entry is the old text; the
+   *  restore puts this text on it instead, unless the read's copy carries a
+   *  `rev` at least as new as the one the edit's frame carried. Bounded like
+   *  `removedQueueIds`. */
+  editedBeforeRestore?: { id: string; content: string; rev?: number }[]
   openedAtTurnCount: number
   createdAt: string
+  /** The banner counts the parent turns newer than `createdAt` instead of
+   *  comparing with `openedAtTurnCount`, because the count this tab held when the
+   *  conversation began is no baseline: the conversation was restored, its
+   *  first row landed in an empty state made earlier, or it began while this tab
+   *  was showing another slot or still loading this one. Counted at render: the
+   *  parent transcript can load later. */
+  countsTurnsSinceCreated?: boolean
+  /** The answer of this run streamed before this tab joined it, so its deltas
+   *  begin part-way through. They are held back until the run's final frame,
+   *  which carries the whole text. Set by `sideRestore`. */
+  awaitingFinalRunId?: string
 }
 
 /**
@@ -148,7 +214,7 @@ export interface FollowupItem {
  *  server-supplied status carries its `label`. Purpose and label are separate
  *  fields so a reader cannot paint one for the other; `toolStatusLabel`
  *  resolves any of them into the string a row shows. */
-export type SlotStatusDetail = ((ToolPhaseDetail & { toolCallId?: string }) | PhaseDetail) & { ts: number }
+export type SlotStatusDetail = (ToolPhaseDetail & { toolCallId?: string }) | PhaseDetail
 
 export interface QuestionNotice {
   message: string
@@ -159,6 +225,58 @@ export interface ChatState {
   recoveryRevision?: number
   lastRecoveryRequestId?: string
   activeSlot: string | null
+  /** Count of moves of `activeSlot` to a different session, bumped by
+   *  `enterActiveSlot`. A request that may take the view when it settles
+   *  (a fork) compares it with the count at its start: equal `activeSlot`
+   *  alone cannot tell "never moved" from "moved away and came back". */
+  activeSlotMoves?: number
+  /** Moves the chat page made on its own (`dropActiveSlot` and its
+   *  `automatic` auto-select). Kept apart from `activeSlotMoves`, which then
+   *  counts only moves the user asked for. */
+  activeSlotAutoMoves?: number
+  /** Moves made by a create, fork or resume opening its session when it
+   *  answered. Also kept apart from `activeSlotMoves`: such a move is a
+   *  request the user made earlier, so it does not undo a later click. */
+  activeSlotRequestMoves?: number
+  /** Counts the opens the person asked for that no move count records when
+   *  they start: a switch marked `pick` (see `SwitchSlotArg`), a session asked
+   *  for by a link or from another window, the active one included; and a
+   *  foreground create they started, whatever it settles to. The chat page's
+   *  own create (`automatic`) does not count. `noLaterPick` reads it. */
+  pickedOpens?: number
+  /** Counts the creates, forks and resumes started in this window, so each
+   *  request's origin (`captureForkOrigin`) records how many started before
+   *  it. */
+  requestSeq?: number
+  /** Bumped when a resume or fork starts. Creates started with the same
+   *  value are one burst of New clicks with no other request between them,
+   *  and the first of them to open keeps the view. */
+  requestBurst?: number
+  /** The `requestSeq` origin of the newest request that has opened its
+   *  session. A request whose origin is older does not take the view back
+   *  from it (`forkMayOpen`): the click made later wins. */
+  activatedRequestSeq?: number
+  /** The resume that opened its session last, and the session that was
+   *  active when it did, so a caller can tell whether its own resume took
+   *  the view. `leaveSplit` marks a resume whose caller
+   *  asked the chat page to leave Split View once it takes the view. */
+  lastResumeActivation?: { requestId: string; replaced: string | null; leaveSplit?: boolean } | null
+  /** The last session the user OPENED by a gesture, set when that open starts
+   *  (`switchSlot.pending` for a switch marked `gesture`, which only
+   *  user-initiated opens set; see `SwitchSlotArg`). `landed` turns true when
+   *  its transcript load lands (`switchSlot.fulfilled`); a failed or
+   *  superseded load never sets it. `seq` counts the opens, so opening the
+   *  same session again is a new value. A restore or an automatic move never
+   *  sets it. Read by `useAckCronNotesInView`: opening a cron run's chat is
+   *  what marks its bell note read (#23564). */
+  userOpen?: { key: string; seq: number; landed: boolean }
+  /** Bumped when a slot switch asks the chat page to leave Split View. */
+  leaveSplitSeq?: number
+  /** Forks started in this window that will open their child when they
+   *  succeed and `forkMayOpen` allows it. Creates are tracked by
+   *  `foregroundCreateId`. While either is pending, the chat page does not
+   *  auto-open another session after it lost its own. */
+  pendingForkOpens?: number
   messages: ChatMessage[]
   slotRunning: boolean
   slotStopping: boolean
@@ -213,6 +331,14 @@ export interface ChatState {
      *  running-but-not-yet-streaming turn legitimately reads state 'idle'
      *  while running is true, so deriving one from the other drops it. */
     run: { state: SlotState; running: boolean; stopping: boolean }
+    /** `sidePanelReopenSlot` before `enterActiveSlot` moved it to the target.
+     *  The restore puts it back while the field still names the gone target.
+     *  If the hold lifted during the read, a saved value naming the origin
+     *  opens the origin's panel instead. A toggle or the setting turning off
+     *  during the read clears it (see `toggleActivity` and
+     *  `setSidePanelAlwaysOpen`). A hold that starts, or lifts and comes back,
+     *  during the read is not covered (see `switchSlot.rejected`). */
+    sidePanelReopenSlot: string | null
   } | null
   /** A user-facing switch gesture hit a session the server no longer has
    *  (#6372). ChatPage renders it through the pane-level ErrorNotice — the
@@ -220,9 +346,20 @@ export interface ChatState {
    *  NAME, not the sentence, so the copy re-resolves on locale switch; ''
    *  when the slot list no longer knew the title. The optional report keeps
    *  the API endpoint, status, and backend code available to Ask the agent
-   *  while the displayed sentence stays localized. Cleared by the next
-   *  `switchSlot.pending` or the notice's dismiss. */
-  switchSlotGone: { name: string; kind: 'gone' | 'failed'; report?: ErrorReport } | null
+   *  while the displayed sentence stays localized. `closed` is a Back/Forward
+   *  onto a session this tab saw closed (#14762). Cleared by the next
+   *  announced (user-gesture) `switchSlot.pending` or the notice's dismiss;
+   *  a programmatic switch leaves it. A `failed` record carries the `key` it
+   *  is about: the pane shows it, with a Retry, only while that chat is the
+   *  active one, and a load of that chat (`switchSlot` or `refreshSlot`)
+   *  clears it. Its `reason` is the failure's own message (the host's `error`
+   *  text, or the client's status line), shown under the sentence. */
+  switchSlotGone: { name: string; kind: 'gone' | 'failed' | 'closed'; key?: string; reason?: string; report?: ErrorReport } | null
+  /** The key whose last open failed transiently and stayed selected with an
+   *  empty pane (`switchSlot.rejected`), until a load of it lands. Unlike
+   *  `switchSlotGone` a notice dismiss does not clear it: the sidebar row reads
+   *  it so a click on that open chat retries instead of toggling the panel. */
+  slotOpenFailed: string | null
   loadingOlder: boolean
   /** Last older-history fetch was rejected; surfaced on the top-of-transcript bar. */
   slotOlderError: boolean
@@ -294,6 +431,16 @@ export interface ChatState {
    *  sequence ref, which could only order ITS OWN clicks -- a palette resume
    *  racing a sidebar resume was unordered before. */
   lastResumeRequestId: string | null
+  /** Every resume still on its way, by requestId: the history key it asked
+   *  for and when it started. A second resume of a key with an entry younger
+   *  than PENDING_OPEN_LEASE_MS is dropped (a double click on a slow resume),
+   *  whichever resumes ran in between; an older entry is treated as hung and
+   *  no longer blocks the row. The chat page counts a non-empty map like a
+   *  pending create or fork. Ordering stays with `lastResumeRequestId`.
+   *  `origin` is where the user stood at the last click that asked for this
+   *  resume, re-taken when a repeat is dropped; the fulfilled reducer asks
+   *  `forkMayOpen` against it. */
+  pendingResumes?: Record<string, { key: string; startedAt: number; origin: { activeSlot: string | null; moves: number; autoMoves: number; requestMoves: number; seq: number; burst: number } }>
   /** A history delete the gateway REFUSED (409 with a `code`), sibling of
    *  `unresumableResume` above and rendered at the same site. The row is still
    *  in `history` -- nothing was deleted -- so without this the click looked
@@ -303,6 +450,13 @@ export interface ChatState {
    *  for ErrorNotice's agent hand-off. Cleared on dismiss or on the next attempt. */
   undeletableHistory: HistoryDeleteRefusal | null
   pendingInput: string | null
+  /** True when `pendingInput` was staged to be SENT (`stagePendingSend`), not
+   *  just seeded. An in-window caller stages the text and then navigates to
+   *  `/chat?autoSend=1`, but the router commits that navigation in a transition,
+   *  so a mounted ChatPage sees the text a render before the query and would
+   *  seed it instead. The flag carries the send with the text. Only app code can
+   *  set it, so a URL alone still only seeds. */
+  pendingInputSend: boolean
   /** Text staged from the Side Chat into the main composer, keyed by the slot
    *  it belongs to. Kept apart from `pendingInput` because it APPENDS to the
    *  live composer rather than replacing it, and keyed by `slot` because a Side
@@ -316,7 +470,7 @@ export interface ChatState {
   /** Transient feedback for agent-rebind failures shared by the picker and
    *  global cycle shortcuts, and for a new chat that could not get its own
    *  session folder. The App shell owns rendering and expiry. */
-  agentSwitchNotice: { message: string } | null
+  agentSwitchNotice: AgentSwitchNotice | null
   // True while a createSlot POST is in flight. Lets every New Chat entry
   // point show a pending state so the UI never looks dead on click.
   creatingSlot: boolean
@@ -329,7 +483,7 @@ export interface ChatState {
    *  cleared when the next foreground create starts. ChatPage carries text
    *  typed during a create only on this activation, and only when the
    *  requestId matches its snapshot (see ChatPage's create-carry note). */
-  lastCreatedActivation: { slot: string; requestId: string } | null
+  lastCreatedActivation: { slot: string; requestId: string; seq?: number; burst?: number } | null
   slotContextPct: Record<string, number>
   // Real token counts behind the context ring (from the adapter usage_update),
   // keyed by slot. Used for the ring tooltip so "44%" shows its absolute
@@ -340,10 +494,12 @@ export interface ChatState {
    *  knows the window but not a measured used-count, and both consumers render
    *  an absent `used` as an approximation (a `~` prefix, derived from pct)
    *  rather than asserting a precise figure. */
-  slotContextTokens: Record<string, { used?: number; window: number }>
+  slotContextTokens: Record<string, { used?: number; window?: number }>
   voicePlaying: boolean
   /** A speech request for the active slot is waiting for its first audio. */
   voicePreparing: boolean
+  /** The listener paused the reading; the position is held until they resume or stop. */
+  voicePaused: boolean
   voiceAudio: string | null  // base64 stitched MP3 for replay
   subagents: Record<string, SubagentActivity>
   /** Aggregate "waiting to start" count per slot — agents accepted but queued
@@ -357,6 +513,15 @@ export interface ChatState {
    *  gateway, or nothing labelled), and the chips then keep their default
    *  "queued behind the concurrency limit" text. Cleared with the count. */
   subagentQueuedReason: Record<string, SubagentQueuedReason>
+  /** What the gateway's durable replay left out of a slot's finished runs, from
+   *  `subagent_replay_truncated`: `n` runs past its row cap, and `atLeast` when
+   *  the log's own retain limit makes `n` a floor. Absent when nothing was cut.
+   *  Cleared on a new subscription and by "Dismiss done". */
+  subagentReplayCut?: Record<string, { n: number; atLeast: boolean }>
+  /** Ids of the cards held when a subagent replay began that the replay has
+   *  not named yet. `subagentReplayDone` drops what is left. Null outside a
+   *  replay. No surface reads it. */
+  subagentReplayUnconfirmed?: Record<string, true> | null
   /** The authoritative automation record for each bare slot key.
    *
    * Structured monitors remain here after reaching a terminal outcome so the
@@ -374,6 +539,31 @@ export interface ChatState {
    *  `workflow_run_event` WS broadcasts; consumed by WorkflowProgressBar. */
   workflowRuns: Record<string, WorkflowRunProgress>
   activityOpen: boolean
+  /** Keep side panel open (`dashboard.side_panel_always_open`), as the chat page
+   *  dispatches it: off on a phone, where the panel covers the chat. While true,
+   *  entering a chat opens its panel without saving that as the chat's choice
+   *  (`mc-activity-open:<slot>`), so turning it off brings each choice back. */
+  sidePanelAlwaysOpen: boolean
+  /** The user's Keep side panel open setting as the full chat page last
+   *  reported it, or null before its first report: the page reports it only
+   *  once the dashboard config read has returned data, so a failed read
+   *  reports nothing, like a pending one. It lives in the store, which
+   *  outlives the chat page, because the setting turns on in Settings: a
+   *  sibling route that unmounts the page. A page that mounts again reads the
+   *  turn-on from this. A toggle of the panel before the first report sets it
+   *  to true, so that report opens nothing: the user chose before the setting
+   *  was known. */
+  sidePanelAlwaysOpenSetting: boolean | null
+  /** The chat whose panel opens when a phone or embed hold lifts
+   *  (`sidePanelAlwaysOpen` off while the setting stays on), or null. The hold
+   *  sets it to the chat whose open panel it closed. A chat change during the
+   *  hold sets it to the chat entered, which the setting would have opened. A
+   *  switch that falls back because the chat it entered is gone gives the
+   *  origin its reopen back (see `slotSwitchOrigin` for the case it misses). So a trip through
+   *  the hold does not close a panel the setting opened. A toggle of the panel
+   *  and the setting itself turning off cancel the reopen, also the one a
+   *  switch in flight saved to give back. */
+  sidePanelReopenSlot: string | null
   activityTab: 'changes' | 'issues' | 'subagents' | 'workflows' | 'logs' | 'links' | 'side' | 'artifacts'
   /** Monotonic counter bumped ONLY by `openActivityToTab` — i.e. only when
    *  something deliberately asks for a view (a slash command, a sub-agent /
@@ -399,8 +589,21 @@ export interface ChatState {
    *  effects run in declaration order, an older request could execute last and
    *  cancel a newer one's retry loop. With one field there is only ever one pending
    *  reveal, so the ordering is a property of the state rather than something a
-   *  cross-field nonce comparison has to restore. */
-  revealRequest: { kind: 'session' | 'folder'; target: string; nonce: number } | null
+   *  cross-field nonce comparison has to restore.
+   *
+   *  `openFoldersOnly` marks a request the user did not ask for: the one a
+   *  default-folder create or an opened fork raises so its new row is not left
+   *  inside a collapsed folder. It opens the row's folder path, the same
+   *  visibility a folder "+" create gives, and nothing else: no filter, search
+   *  or hide is cleared, and there is no scroll or flash.
+   *
+   *  `folderId` is the folder the server filed the new row in, read from its
+   *  create or fork response. The folder-path open uses it instead of the
+   *  sidebar's row, because the row can be missing or stale when the request
+   *  runs: a slots frame can predate the new key or still carry an older copy
+   *  of the row. The sidebar keeps the request pending until the folder query
+   *  lists that folder, and drops it once the query settles without it. */
+  revealRequest: { kind: 'session' | 'folder'; target: string; nonce: number; openFoldersOnly?: boolean; folderId?: string } | null
   /** Never-reset counter feeding `revealRequest.nonce`, so revealing the same
    *  session (or folder) twice produces two distinct requests (a key-only request
    *  would make the second reveal indistinguishable from the first). Monotonic
@@ -417,6 +620,20 @@ export interface ChatState {
   slotActivity: Record<string, { toolLog: ToolActivity[]; subagents: Record<string, SubagentActivity>; activityTab?: 'changes' | 'issues' | 'subagents' | 'workflows' | 'logs' | 'links' | 'side' | 'artifacts'; activityOpen?: boolean }>
   slotSide: Record<string, SideState>
   slotSideClosed: Record<string, boolean>
+  /** Slots whose side conversation this page has already settled against the
+   *  gateway: restored from `GET .../side`, or closed here. Outlives `sideClose`
+   *  on purpose, so a read still in flight when the user closed the panel cannot
+   *  bring the closed conversation back. */
+  slotSideRestored: Record<string, boolean>
+  /** Slots whose restore read (`GET .../side`) is in flight. Only then does a
+   *  queue edit for an entry this tab has no card for get kept
+   *  (`SideState.editedBeforeRestore`). */
+  slotSideReading?: Record<string, boolean>
+  /** Slots whose side conversation another tab closed (`chat.side_closed` naming
+   *  another tab) while this tab showed it or held one of its questions, so the
+   *  panel says why it emptied. `sideClose` and a new conversation clear it, so
+   *  this tab's own Refresh context shows nothing new. */
+  slotSideClosedElsewhere?: Record<string, boolean>
   slotMessages: Record<string, ChatMessage[]>
   /** Fresh `has_more` for a BACKGROUND pane, written by every bounded warm.
    *  The pane's own query is staleTime:Infinity, so its has_more freezes at
@@ -465,6 +682,12 @@ export interface ChatState {
   /** Reasoning blocks whose anchoring row is above the loaded window, per slot.
    *  Client-only, so this is their only copy until the anchor pages back in. */
   thinkingOrphans: Record<string, Array<ParkedThinking<ChatMessage>>>
+  /** Prompts whose optimistic bubble this tab minted, per slot, oldest first
+   *  (capped at `SEND_ATTEMPTS_PER_SLOT_MAX`). Client-only. ↑/↓ recall reads
+   *  it so a prompt whose row later vanished from the transcript (a refresh
+   *  that dropped the optimistic row, a send that never landed) can still be
+   *  recalled; an attempt whose `sendId` is on a row is skipped there. */
+  sendAttempts?: Record<string, SendAttempt[]>
   /** Path B: per-slot live stream state so a non-active pane shows its own
    *  streaming/tool/idle indicator (mirrors slotActivity for tool events).
    *  `tick` is the entry's receipt order: `state` is written only through
@@ -480,8 +703,9 @@ export interface ChatState {
    *  consumed the tick would make a NEWER snapshot read as stale. Warm
    *  against warm is ordered by `runWarmSeq`, the `warmSeq` of the newest
    *  warm whose run-state verdict was applied; an older warm landing after
-   *  it declines. */
-  slotRun: Record<string, { state: SlotState; lastChunkSeq?: number; lastChunkGen?: string; tick?: number; runWarmSeq?: number }>
+   *  it declines. `pendingTurn` is `pendingTurnSlot` for a slot that is not
+   *  on screen: a local send still awaiting server confirmation. */
+  slotRun: Record<string, { state: SlotState; lastChunkSeq?: number; lastChunkGen?: string; tick?: number; runWarmSeq?: number; pendingTurn?: true }>
   /** Path B: per-slot one-time hydration guard so the server history is
    *  prepended exactly once even if a WS frame seeds slotMessages first. */
   slotHydrated: Record<string, boolean>
@@ -494,6 +718,12 @@ export interface ChatState {
    *  empty frame, which must not tear anything down, from a genuinely empty
    *  list, which must. */
   slotsSnapshotSeen: boolean
+  /** Whether the current gateway slot list is explicitly partial. */
+  slotListPartial: boolean
+  /** Known omitted keys protected after the global partial hold clears. */
+  slotListHeldKeys: string[]
+  /** Hold every channel-origin key when channel session discovery is unavailable. */
+  slotListHoldChannels: boolean
   stopPressedAt: Record<string, number | null>
   /** Per-slot count of turn STARTS this tab has seen: a non-steer user frame,
    *  an inject row (cron / continue / auto-nudge), a local send, the active
@@ -524,7 +754,7 @@ export interface ChatState {
   /** Pending ask_question cards keyed by slot. Keyed (rather than a single
    *  card) so concurrent ask_question calls from two slots cannot evict each
    *  other — the losing agent would block until its timeout. */
-  pendingQuestions: Record<string, { slot: string; ask_id?: string; questions: Array<{ question: string; header?: string; options: Array<{ label: string; description?: string }>; multiSelect?: boolean }>; serverCardId?: string; native?: boolean; draftActive?: boolean; draftAnswers?: Record<string, string> }>
+  pendingQuestions: Record<string, { slot: string; ask_id?: string; questions: Array<{ question: string; header?: string; options: Array<{ label: string; description?: string }>; multiSelect?: boolean; choicesOnly?: boolean }>; serverCardId?: string; native?: boolean; draftActive?: boolean; draftAnswers?: Record<string, string> }>
   questionRequestsInFlight: Record<string, true | 'composer' | 'queued'>
   /** Ask ids whose successful settlement must suppress draft recovery on every surface. */
   questionsSettled: Record<string, true>
@@ -561,20 +791,34 @@ export interface ChatState {
   // rest of the session (see FOLDER_SUGGESTION_MAX_TURNS). Ignoring a suggestion
   // IS an answer — the user who keeps typing has declined by conduct — and the
   // backend needs no telling because it never re-offers this slot anyway.
-  folderSuggestions: Record<string, { folderId: string; folderName: string; breadcrumb: string; ts: number; turns: number }>
-  // Slot with a locally-started turn awaiting server confirmation. While set,
-  // the slots-sync ignores a server running=false for it (the snapshot may
-  // predate the send). Cleared on server confirmation or turn end.
+  // `applied`: the backend already filed the session (auto-apply), so the card
+  // reports the move and offers an undo instead of asking.
+  folderSuggestions: Record<string, { folderId: string; folderName: string; breadcrumb: string; ts: number; turns: number; applied?: boolean }>
+  // The active slot, while it has a locally-started turn awaiting server
+  // confirmation. While set, the slots-sync ignores a server running=false for
+  // it (the snapshot may predate the send). Cleared on server confirmation or
+  // turn end. Leaving the slot parks the mark on its `slotRun` entry
+  // (`pendingTurn`) and entering it brings the mark back (`enterActiveSlot`),
+  // so each slot keeps its own; `selectPendingTurn` reads either place.
   pendingTurnSlot: string | null
   // The last close the server refused, so the row that came back is explained.
   // Set by `deleteSlot` itself, so every close path (sidebar X, any session
   // menu, Cmd+W) reports it; the sidebar renders it. `historyWrite` is the
   // server's "still saving" refusal; anything else is a plain failed close.
-  closeRefused: { key: string; title: string; reason: 'historyWrite' | 'failed' } | null
+  /** `title` is null for a found, untitled session; the notice localizes it at render. */
+  closeRefused: { key: string; title: string | null; reason: 'historyWrite' | 'failed' } | null
 }
 
 export const initialState: ChatState = {
   activeSlot: null,
+  activeSlotMoves: 0,
+  activeSlotAutoMoves: 0,
+  activeSlotRequestMoves: 0,
+  pickedOpens: 0,
+  requestSeq: 0,
+  requestBurst: 0,
+  activatedRequestSeq: 0,
+  lastResumeActivation: null,
   messages: [],
   slotRunning: false,
   slotStopping: false,
@@ -588,6 +832,7 @@ export const initialState: ChatState = {
   slotSwitchLatestRequestId: null,
   slotSwitchOrigin: null,
   switchSlotGone: null,
+  slotOpenFailed: null,
   loadingOlder: false,
   slotOlderError: false,
   lastChunkSeq: undefined,
@@ -601,26 +846,35 @@ export const initialState: ChatState = {
   historyOffset: 0,
   unresumableResume: null,
   lastResumeRequestId: null,
+  pendingResumes: {},
   undeletableHistory: null,
   pendingInput: null,
+  pendingInputSend: false,
   mainComposerAppend: null,
   agentSwitchNotice: null,
   creatingSlot: false,
   foregroundCreateId: null,
+  pendingForkOpens: 0,
   lastCreatedActivation: null,
   slotContextPct: {},
   slotContextTokens: {},
   voicePlaying: false,
   voicePreparing: false,
+  voicePaused: false,
   voiceAudio: null,
   subagents: {},
   subagentQueued: {},
   subagentQueuedReason: {},
+  subagentReplayCut: {},
+  subagentReplayUnconfirmed: null,
   automations: {},
   selectedSubagentId: null,
   toolLog: [],
   workflowRuns: {},
   activityOpen: false,
+  sidePanelAlwaysOpen: false,
+  sidePanelAlwaysOpenSetting: null,
+  sidePanelReopenSlot: null,
   activityTab: 'changes' as const,
   activityTabRequest: 0,
   revealRequest: null,
@@ -639,8 +893,12 @@ export const initialState: ChatState = {
   slotLoading: false,
   slotSide: {},
   slotSideClosed: {},
+  slotSideRestored: {},
   slotHistory: [],
   slotsSnapshotSeen: false,
+  slotListPartial: false,
+  slotListHeldKeys: [],
+  slotListHoldChannels: false,
   pendingQuestions: {},
   questionRequestsInFlight: {},
   questionsSettled: {},

@@ -4,7 +4,7 @@ import { SourceBadge } from './SourceBadge'
 import ErrorNotice from './ErrorNotice'
 import { PanelSectionHeader } from './ui'
 import CrewAvatar from './CrewAvatar'
-import { crewDisplayName } from './AgentSelector'
+import { agentRowLabel } from './AgentSelector'
 import { MarkdownOnlyBadge } from './MarkdownOnlyBadge'
 import type { MarkdownBlock } from '../lib/markdownAgents'
 import { Star, Check, Users } from 'lucide-react'
@@ -34,7 +34,7 @@ export interface AgentItem {
    *  (see `rowMemoryTag`); never rendered. */
   memory_store?: string
   /** Set by `useAgents` when this markdown-only agent cannot run on the
-   *  harness this chat uses; the row wears the "KAS only" pill. */
+   *  harness this chat uses; the row wears the "Kiro Agent only" pill. */
   markdown_block?: MarkdownBlock
 }
 
@@ -63,9 +63,7 @@ function AgentButton({ a, active, isDefault, memoryTag, showSource, activeRef, o
     if (idx === -1) return text
     return <>{text.slice(0, idx)}<mark className="bg-warn/30 text-text rounded-sm">{text.slice(idx, idx + filter.length)}</mark>{text.slice(idx + filter.length)}</>
   }
-  // A crewmate reads under its label, like every other surface that names it;
-  // a template has no label.
-  const label = a.selection_kind === 'template' ? a.name : crewDisplayName(a)
+  const label = agentRowLabel(a)
 
   return (
     <button
@@ -73,7 +71,10 @@ function AgentButton({ a, active, isDefault, memoryTag, showSource, activeRef, o
       role="option"
       aria-selected={active}
       tabIndex={-1}
-      className={`w-full text-left px-2.5 py-2 flex flex-col gap-0.5 rounded-md transition-all cursor-pointer
+      // The row is flush with the host's `overflow-y-auto` listbox, so the global
+      // outset focus ring is clipped at the scroller's edge; the inset ring is
+      // drawn inside the row and stays whole on the first and last rows.
+      className={`w-full text-left px-2.5 py-2 flex flex-col gap-0.5 rounded-md transition-all cursor-pointer focus-ring-accent-inset
         ${active ? 'list-selected bg-accent-subtle' : 'hover:bg-bg-hover'}
       `}
       // A name-only row keeps the one-argument call its callers were written for.
@@ -102,13 +103,12 @@ function AgentButton({ a, active, isDefault, memoryTag, showSource, activeRef, o
           </span>
         )}
       </div>
-      {memoryTag && (
+      {memoryTag === 'shared' && (
         // The row's second line, ahead of the author's description: the two rows
-        // of a same-name pair read the same name, and this is what they differ in.
+        // of a same-name pair read the same name, and this tag on the one that
+        // runs on Global memory is what tells them apart.
         <span data-testid="agent-row-memory-tag" className="text-[11px] font-medium text-muted leading-tight">
-          {memoryTag === 'own'
-            ? i18nT('components.agentDropdownList.own_memory')
-            : i18nT('components.agentDropdownList.shared_memory')}
+          {i18nT('components.agentDropdownList.shared_memory')}
         </span>
       )}
       {a.description && (

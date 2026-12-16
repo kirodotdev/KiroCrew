@@ -46,10 +46,12 @@ no file.
 ## Profiling a running gateway (needs py-spy)
 
 With no `--call`, the sampler attaches to another process: `--pid`, or the
-running gateway's PID read from `$KIROCREW_HOME/gateway.lock`.
+running gateway's PID read from `$KIROCREW_HOME/gateway.lock`. Where the lock hides
+that PID (Windows), it comes from the gateway's run record for its port, the record
+`kirocrew stop` reads.
 
 ```bash
-pip install 'py-spy>=0.3,<1'
+pip install "py-spy>=0.3,<1"
 KIROCREW_DEBUG=1 kirocrew perf sample --seconds 30 --output /tmp/gateway.folded
 ```
 
@@ -59,7 +61,9 @@ usual install locations first (`/opt/homebrew/bin`, `/usr/local/bin`,
 `~/.cargo/bin`, `~/.local/bin`) and only then `PATH` — a process launched by the
 desktop app or launchd gets a minimal `PATH` with no shell profile sourced, so a
 `PATH`-only lookup reports "not installed" on machines that have it. The same
-list lives in `website/electron/pyspy-dump.js`; keep them in sync.
+list lives in `website/electron/pyspy-dump.js`; keep them in sync. Neither side
+probes it on Windows, where the binary is `py-spy.exe` and the `PATH` lookup is
+the only discovery.
 
 On macOS py-spy also needs elevated privileges, because the OS denies
 `task_for_pid` otherwise — the same constraint that led `loop_watchdog` to prefer
@@ -143,13 +147,11 @@ Nightly builds install under their own product name (`KiroCrew Nightly`), so the
 log to a sibling directory -- `~/Library/Logs/KiroCrew Nightly/` on macOS, and
 `kirocrew-desktop-nightly` in place of `kirocrew-desktop` on Linux and Windows,
 where the directory follows the npm package name rather than the product name.
-The CLI probes product-name directories (`KiroCrew` and `KiroCrew Nightly`)
-and selects the **newest** artifact found. On Linux and Windows these differ
-from the npm-name directories above, so pass the artifact's full path with
-`kirocrew desktop metrics --path "<artifact-path>"`. That gap is tracked as
-issue #13105; the explicit path stops being necessary once the probe is fixed.
+The CLI probes the release, nightly and LTS (`KiroCrew LTS`, `kirocrew-desktop-lts`)
+directories for the platform it runs on and
+selects the **newest** artifact found.
 
-Pass `--path` for an artifact from somewhere else too (one attached to a bug
+Pass `--path` for an artifact from somewhere else (one attached to a bug
 report, for instance). `--json` emits the raw document; `--top N` changes how many
 processes are listed.
 
@@ -188,9 +190,10 @@ paths and the home-directory prefix are dropped. This holds for both sampling
 strategies: the in-process sampler builds labels that way, and py-spy's own output
 is rewritten through the same shortening before it is saved. Output is
 additionally run through the standard credential and exfiltration-URL redactors,
-and written `0o600`, because a profile describes code paths and file layout from
-the user's machine. It is still diagnostic data about a real system — review it
-before attaching it to a public issue.
+and written owner-only (`0o600`, plus an owner-only access list on Windows),
+because a profile describes code paths and file layout from the user's machine.
+It is still diagnostic data about a real system — review it before attaching it
+to a public issue.
 
 ## Options
 

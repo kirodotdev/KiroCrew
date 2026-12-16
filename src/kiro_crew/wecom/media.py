@@ -12,11 +12,11 @@ connection encrypts each media object with **AES-256-CBC**, PKCS#7-padded to a
 32-byte multiple, using the first 16 bytes of the object's own key as the IV.
 
 That is deliberately NOT the same scheme as Weixin's (`weixin/media.py`, AES-128-
-**ECB** with a shared key), and the two must not be merged: the mode differs, the
-key length differs, and WeCom's key is **per object** rather than per app. A
-per-object key is the safer shape — one leaked key exposes one object — but it
-also means there is no long-lived secret to cache, so the key travels with the
-item and is used once.
+**ECB**, no IV), and the two must not be merged: the mode, the key length and the
+IV all differ. What they share is that each object carries its **own** key. That
+is the safer shape — one leaked key exposes one object — but it also means there
+is no long-lived secret to cache, so the key travels with the item and is used
+once.
 
 The URL is valid for about five minutes, which is why a download failure is
 reported rather than retried indefinitely: by the time a long retry would
@@ -35,6 +35,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from kiro_crew import link_unfurl
+from kiro_crew.http_proxy import ProxyUnavailable, proxy_for_url
 
 logger = logging.getLogger(__name__)
 
@@ -55,16 +56,14 @@ WECOM_MAX_PLAINTEXT_BYTES = 20 * 1024 * 1024
 #: ``Content-Length`` — a header is attacker-influenced and a lying one would let
 #: an unbounded body through.
 #:
-#: It is the plaintext ceiling PLUS the padding, because what is read here is
-#: CIPHERTEXT. PKCS#7 to a 32-byte multiple always adds between 1 and 32 bytes
-#: (a length that is already a multiple gets a full extra block, which is what
-#: makes the unpadding unambiguous), so a file at exactly the platform's maximum
-#: arrives as 20 MiB + up to 32 bytes. Capping at the plaintext figure rejected
-#: it before decryption — a local-only refusal of an attachment WeCom itself
-#: carried, and the largest files are exactly where it bit.
+#: What is read is CIPHERTEXT: PKCS#7 to a 32-byte multiple adds 1 to 32 bytes,
+#: so a file at the platform's maximum arrives as 20 MiB + up to 32 bytes. Hence
+#: the plaintext ceiling PLUS the padding.
 MAX_MEDIA_BYTES = WECOM_MAX_PLAINTEXT_BYTES + _PAD_BITS // 8
 
-_DOWNLOAD_TIMEOUT_SECS = 60
+#: A silent peer is cut at the idle bound; the total fits ``MAX_MEDIA_BYTES`` at ~0.3 Mbit/s.
+_DOWNLOAD_TIMEOUT_SECS = 600
+_DOWNLOAD_IDLE_SECS = 60
 
 
 class WeComMediaError(Exception):
@@ -242,11 +241,19 @@ async def download_media(
     pinned to the address the vet approved, so a second DNS answer cannot move the
     socket to an internal address. ``session`` is still the transport for the
     proxied case, so the signature and every caller stay unchanged.
+
+    A host the operator lists in ``NO_PROXY`` is fetched directly, on the pinned
+    session, as the client's own reply and WebSocket requests are.
     """
     if not url:
         raise WeComMediaError("media item carries no url")
     # Off the loop: the vet performs one `getaddrinfo`, which blocks.
     vetted = await asyncio.to_thread(_vet_media_url, url)
+    try:
+        proxy = proxy_for_url(proxy, vetted.url)
+    except ProxyUnavailable as exc:
+        # Reported in this function's own error type, like a transport failure below.
+        raise WeComMediaError(f"media download failed: {type(exc).__name__}") from exc
     key = decode_aes_key(aeskey)
 
     async def _read(resp: Any) -> bytes:
@@ -271,7 +278,11 @@ async def download_media(
     # the answer is per-hop re-vetting (`teams/client.py::_stream_attachment` is
     # the shape), not re-enabling blind following.
     get_kwargs: dict[str, Any] = {
-        "timeout": aiohttp.ClientTimeout(total=_DOWNLOAD_TIMEOUT_SECS),
+        "timeout": aiohttp.ClientTimeout(
+            total=_DOWNLOAD_TIMEOUT_SECS,
+            sock_connect=_DOWNLOAD_IDLE_SECS,
+            sock_read=_DOWNLOAD_IDLE_SECS,
+        ),
         "allow_redirects": False,
     }
     try:

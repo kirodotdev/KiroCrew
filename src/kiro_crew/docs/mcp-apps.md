@@ -8,21 +8,43 @@ other servers ship PDF viewers, forms, and dashboards the same way. This is the
 [SEP-1865](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
 `ui` extension — Kiro Crew targets the **Stable 2026-01-26** revision — and it works with any conforming command-based stdio server: nothing is hardcoded per vendor.
 
-If you just want it working: **Developer → MCP Management → route the server → on**. Routing adds the server to `mcp_gateway.stub_servers`; the rest of this page explains what that changes and what to check when a render does not appear.
+If you just want it working: **MCP Servers → Sharing → the server's Share switch (Enable MCP sharing) → on**. That switch is what this page calls routing: it adds the server to `mcp_gateway.stub_servers`. The rest of this page explains what that changes and what to check when a render does not appear.
+
+## Adding a server
+
+Open **MCP Servers** and click **Add Server**.
+Search for a server, select it, and review its install plan before installing.
+Every official-registry install lands disabled: installation alone does not
+start it. In the MCP Servers list, review the installed server's spec, set any
+required environment variables, and explicitly enable it there.
+An installed-but-disabled server stays listed, but its tools are not available
+until it is enabled.
+
+To use a vault credential, save it under **Settings > Secrets** and use
+`secret://KEY` as the environment value. Route the server through **MCP
+Management**, approve the launch, and restart Crew before using it; only the
+MCP gateway resolves that reference. Routing works for command-based stdio
+servers, not URL-based HTTP/SSE servers. On an MCP registry-governed install
+(`agent.mcp_registry_mode`), no `secret://` reference is resolved for your own
+servers while that mode is on, routed or not: Kiro Crew does not start such a
+server, and routing it does not change that. Only a server the organization's
+MCP registry lists runs in that mode: remove the server, or ask the registry's
+administrator to list it.
 
 ## Enabling it
 
 Routing is the required gate: the gateway daemon intercepts a routed server's tool result and resolves its `ui://` resource. Backend sharing is a separate optional pool-wide setting; neither requires hand-editing config.
 
-> **Platform:** the shared gateway is supported on macOS, Linux, and Windows. It uses a Unix-domain socket on POSIX and a named pipe on Windows.
+> **Platform:** the shared gateway is supported on macOS, Linux, and Windows. It uses a Unix-domain socket on POSIX and, on Windows, a named pipe that accepts local connections only.
 
 ### From the dashboard
 
-Both live on the **Developer** page (sidebar → **Developer**), which appears once
-Developer Mode is on:
+Both live in **MCP Management**, on the **Sharing** view of **MCP Servers**:
 
-1. **Route the server through the gateway** in MCP Management. Turning the switch on shows the exact command, arguments and environment the server will launch with, and you approve that launch there. This adds the server to `mcp_gateway.stub_servers`; applying the routing change rebuilds affected agent MCP toolsets, so do it between tasks.
-2. **Share backends across sessions** is optional. `mcp_gateway.enabled` controls whether already routed stdio servers share backends across sessions; it is independent of whether their `ui://` resources render.
+1. **Route the server through the gateway**: turn on the server's **Share** switch (**Enable MCP sharing**). Turning it on approves the exact command, arguments and environment the server launches with; the row's **Details** shows them. This adds the server to `mcp_gateway.stub_servers`; applying the routing change rebuilds affected agent MCP toolsets, so do it between tasks.
+2. **Turn on MCP server sharing**, the switch on the **Share MCP servers across chats** card at the top, is optional. `mcp_gateway.enabled` controls whether already routed stdio servers share backends across sessions; it is independent of whether their `ui://` resources render.
+
+What each row's state and the **Pre-install npm servers** control mean: [Sharing MCP servers across chats](connections.md#sharing-mcp-servers-across-chats).
 
 Routing needs that approval. The approval is tied to the server's launch
 (command, arguments and environment), so a server listed in
@@ -30,8 +52,44 @@ Routing needs that approval. The approval is tied to the server's launch
 since you approved it, is refused: it is left unwrapped, runs directly inside each
 session, and its results render as plain text. MCP Management lists it as needing
 approval (`added_outside_dashboard`) or re-approval (`changed_needs_reapproval`).
+The MCP Servers list names each refused server with a link to
+MCP Management (`/mcp?view=sharing`, in
+MCP Servers → Sharing), and `kirocrew doctor` reports it
+as an issue. An approval takes effect for new
+chats after the gateway restarts.
 
-Only command-based stdio entries can be routed through a stub. URL-based HTTP/SSE entries remain direct and cannot render MCP Apps through this host.
+Only command-based stdio entries can be routed through a stub. On kiro-cli, URL-based HTTP/SSE entries remain direct and cannot render MCP Apps.
+
+### On KAS: servers the engine connects
+
+On the KAS backend, apps also render for the servers the engine starts and
+connects itself: the ones in the agent's own MCP config, URL-based HTTP/SSE
+servers included, and a Power's servers. Nothing needs turning on, and there is
+no setting for it; the two off switches below (`KIROCREW_MCP_APPS` and a stored
+`mcp_gateway.apps_enabled = false`) turn it off too, and take effect for agents
+started after the change. A server you share through the gateway keeps rendering
+through the gateway, exactly as above, and the same tool call never renders twice.
+With an off switch set, a shared server is not told about apps when it next
+starts, even by an agent that was already running.
+
+An app's own calls back to its server go through the engine, with no permission
+prompt, like a web page calling its own backend: the server decides which tools
+an app may call (`_meta.ui.visibility`), and your organization's MCP policy still
+applies. If the chat's agent is not running when an app calls its server, the app
+is told to send a message in the chat to resume it.
+
+When a sub-agent the engine runs (the **KAS sub-agents** feature preview) calls a
+tool that has an app, the app appears in the chat among the turn's steps, above
+the reply. Its header names the sub-agent before the server and tool, and the
+app's own calls work as they do for the agent's.
+
+When a server asks you something during an app's call (an MCP elicitation, such
+as a form to fill in or a link to open), the question appears as a card at the
+end of the chat, even when the agent is idle, and the app's call waits for your
+answer. It names the server and the tool the app called. If the call ends first,
+or you don't answer within the chat's approval window, the question is cancelled.
+If the server needs you to sign in, its **Authorize** banner appears in the chat
+the same way, and the app's call is retried once you have signed in.
 
 Optionally, to render apps in the right side panel instead of inline, turn on
 **Settings → Chat → Side panel → "MCP Apps in Side Panel."** No restart or refresh
@@ -74,7 +132,7 @@ preference, but two ways to say **no** hold:
 |---|---|
 | `KIROCREW_MCP_APPS` = `0`/`false`/`no`/`off` | disabled (explicit kill-switch, wins over everything) |
 | stored `mcp_gateway.apps_enabled` = `false` | disabled, even with `KIROCREW_MCP_APPS` on — a released opt-out is still honoured |
-| config unreadable | disabled (fails closed — the stored preference cannot be confirmed) |
+| config unreadable or not parseable, or a non-object `mcp_gateway` | disabled (fails closed — the stored preference cannot be confirmed) |
 | `KIROCREW_MCP_APPS` = `1`/`true`/`yes`, no stored opt-out | enabled (explicit override — tests, e2e harness) |
 | nothing set | enabled — reaching the gate already means the server was stubbed |
 
@@ -84,7 +142,8 @@ install never has it. It is read in exactly one direction: an operator-written
 an opt-out.
 
 Read live per call, so toggling the feature takes effect without restarting the
-daemon.
+daemon. A file that does not parse keeps it off while it stays unparseable; a
+non-object `mcp_gateway` keeps it off until Kiro Crew restarts.
 
 ### Worked example: excalidraw diagrams
 
@@ -281,6 +340,11 @@ stabilises.
 
 Useful when something renders as text and you need to find where the chain broke:
 
+For a server the KAS engine connects itself, steps 1-3 differ: the engine names
+the app on the finished tool call, and the dashboard reads the `ui://` resource
+through the engine, retrying a failed read for up to 20 seconds, then writes the
+same spool file. There is no marker; steps 4 and 5 are the same.
+
 1. The model calls the tool. The gateway sees the `tools/call` result.
 2. If the result (or the tool's definition) names a `ui://` resource, the gateway
    issues its own out-of-band `resources/read` to fetch it. **Best-effort with a
@@ -311,7 +375,7 @@ app HTML is **server-controlled code running in your dashboard**.
   never reads the payload file — only deterministic code does.
 - **Missing, corrupt, or oversized spool files are tolerated**, so a bad payload
   cannot crash a turn.
-- **The dashboard CSP allows `https://esm.sh`.** `srcdoc` iframes inherit the parent's CSP header, and apps commonly load their module graph from esm.sh via importmap — without that allowance the app's scripts never execute and you get a blank frame.
+- **The app document is served, not inline.** The dashboard stashes the app's HTML and loads it from a single-use `/sandbox-doc/` URL whose CSP header carries the app's frame grants and, as a second policy, the dashboard's own CSP. That second policy allows `https://esm.sh`, which apps commonly load their module graph from via importmap — without that allowance the app's scripts never execute and you get a blank frame.
 - **Per-app CSP is additive and sanitized.** Resource metadata can request `resourceDomains`, `connectDomains`, `frameDomains`, and `baseUriDomains`; the host accepts only `https://` origin tokens, emits a CSP meta tag before app HTML, and otherwise starts from a deny-by-default policy. Web Workers created from `blob:` URLs are always allowed (`worker-src 'self' blob:`); remote worker scripts are not. The parent response CSP can only further restrict that policy.
 - The host declares a limited capability set to the app (`serverTools`,
   `openLinks`, and `message` for text-only `ui/message`). Link opening is gated
@@ -321,9 +385,11 @@ app HTML is **server-controlled code running in your dashboard**.
 
 | Symptom | Most likely cause |
 |---|---|
-| Tool output renders as plain text | the server has no stub in MCP Management, or `KIROCREW_MCP_APPS` is set to an off value |
+| Tool output renders as plain text | the server has no stub in MCP Management (on kiro-cli), or `KIROCREW_MCP_APPS` is set to an off value. On KAS, also check the gateway log for `mcp-apps: no app for`, which names why the view could not be read |
+| An app says the chat's agent isn't running | the agent behind that chat stopped or restarted; send a message in the chat, then use the app again |
 | MCP Management says the server needs approval | it was listed in `mcp_gateway.stub_servers` outside the dashboard, so its launch was never approved and it runs unwrapped — check the command shown and approve it |
 | MCP Management says the command changed | the server's command, arguments or environment differ from what you approved — review the new launch and approve it again |
+| MCP Management says a new launch is waiting to be approved | the launch you approved did not change, but the server is also declared another way (for example by a second agent with its own arguments). Review the new launch in Details and press **Approve update** |
 | Still text with all of those right | the broker did not start — check the gateway log for `mcp-gateway: broker ready`, which reports how many servers are stubbed and whether backend sharing is on |
 | The gateway toggle is unavailable | confirm the gateway process and local IPC endpoint can start; the broker supports macOS, Linux, and Windows |
 | A server cannot be routed | only command-based stdio entries can receive a stub; URL-based HTTP/SSE entries stay direct |

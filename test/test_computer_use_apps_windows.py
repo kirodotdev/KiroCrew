@@ -20,9 +20,11 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 import pytest
+from computer_use_identity_helpers import FRAME_HOST, stage_program_files
 
-from kiro_crew.computer_use import apps_windows, policy
+from kiro_crew.computer_use import apps_windows, enable_state, policy
 from kiro_crew.computer_use import windows_ffi as ffi
+from kiro_crew.computer_use.app_identity import ANCHOR_HOST_TITLE
 from kiro_crew.computer_use.types import AppRef, ComputerUseError, PolicyConfig
 
 
@@ -35,6 +37,7 @@ def _info(
     cls: str = "Cls",
     exe: str = "app.exe",
     bounds: "tuple[float, float, float, float] | None" = (0.0, 0.0, 100.0, 100.0),
+    image: str = "",
 ) -> ffi.WindowInfo:
     return ffi.WindowInfo(
         hwnd=hwnd,
@@ -44,6 +47,7 @@ def _info(
         class_name=cls,
         exe_name=exe,
         bounds=bounds,
+        image_path=image,
     )
 
 
@@ -136,6 +140,23 @@ class TestTransientPopupsAreNotApplications:
         assert [app.window_title for app in apps] == ["Kiro Crew"]
         assert policy.check_app(apps[0], PolicyConfig()) is not None
 
+    def test_a_renamed_bots_dashboard_window_keeps_its_slot(self, monkeypatch) -> None:
+        monkeypatch.setattr(enable_state, "dashboard_bot_name", lambda: "Atlas")
+        denied = _info(
+            hwnd=7,
+            pid=901,
+            title="Settings — Atlas - Google Chrome",
+            cls="Microsoft.UI.Content.PopupWindowSiteBridge",
+            exe="chrome.exe",
+        )
+        sibling = _info(
+            hwnd=7, pid=901, title="Innocuous", cls="Chrome_WidgetWin_1", exe="chrome.exe"
+        )
+        monkeypatch.setattr(ffi, "window_list", lambda: (denied, sibling))
+        apps = apps_windows.list_apps()
+        assert [app.window_title for app in apps] == ["Settings — Atlas - Google Chrome"]
+        assert policy.check_app(apps[0], PolicyConfig(bot_name="Atlas")) is not None
+
 
 class TestFindWindowFor:
     """The launch verb's non-raising lookup, on both of its questions."""
@@ -151,6 +172,7 @@ class TestFindWindowFor:
         not fire (so the model opens a SECOND copy) and the post-launch poll burns its
         whole timeout reporting "no window appeared" for a window that is on screen.
         """
+        stage_program_files(monkeypatch)
         monkeypatch.setattr(
             ffi,
             "window_list",
@@ -161,6 +183,7 @@ class TestFindWindowFor:
                     title="Microsoft Store",
                     cls="ApplicationFrameWindow",
                     exe="ApplicationFrameHost.exe",
+                    image=FRAME_HOST,
                 ),
             ),
         )
@@ -291,7 +314,7 @@ class TestResolveApp:
             lambda: (
                 _info(hwnd=1, title="Untitled - Notepad", exe="notepad.exe"),
                 _info(hwnd=2, title="Some Page - Google Chrome", exe="chrome.exe"),
-                _info(hwnd=3, title="Settings", exe="ApplicationFrameHost.exe"),
+                _info(hwnd=3, title="Settings", exe="ApplicationFrameHost.exe", image=FRAME_HOST),
             ),
         )
 
@@ -309,6 +332,7 @@ class TestResolveApp:
     def test_it_resolves_the_expected_window(
         self, monkeypatch, query: str, expect_hwnd: int
     ) -> None:
+        stage_program_files(monkeypatch)
         self._apps(monkeypatch)
         assert apps_windows.resolve_app(query).window_id == expect_hwnd
 
@@ -323,12 +347,19 @@ class TestResolveApp:
 class TestHostedWindowIdentity:
     """A host process's name identifies no application."""
 
-    def test_both_policy_matched_fields_carry_the_title(self) -> None:
-        ref = apps_windows._app_ref(_info(exe="ApplicationFrameHost.exe", title="Settings"))
+    def test_both_policy_matched_fields_carry_the_title(self, monkeypatch) -> None:
+        stage_program_files(monkeypatch)
+        ref = apps_windows._app_ref(
+            _info(exe="ApplicationFrameHost.exe", title="Settings", image=FRAME_HOST)
+        )
         assert (ref.name, ref.bundle_id) == ("Settings", "Settings")
 
-    def test_a_deny_rule_on_the_real_app_now_matches(self) -> None:
-        ref = apps_windows._app_ref(_info(exe="ApplicationFrameHost.exe", title="Settings"))
+    def test_a_deny_rule_on_the_real_app_now_matches(self, monkeypatch) -> None:
+        stage_program_files(monkeypatch)
+        ref = apps_windows._app_ref(
+            _info(exe="ApplicationFrameHost.exe", title="Settings", image=FRAME_HOST)
+        )
+        assert ref.anchor == ANCHOR_HOST_TITLE
         assert policy.check_app(ref, PolicyConfig(extra_denied_apps=["Settings"])) is not None
 
     def test_an_ordinary_app_keeps_its_exe_name(self) -> None:

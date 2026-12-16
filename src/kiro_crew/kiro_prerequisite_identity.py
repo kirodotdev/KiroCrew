@@ -1,7 +1,8 @@
 """Which account the credential sources name, as one fingerprint.
 
 :func:`identity_fingerprint` digests the stable claims of kiro-cli's store, audited and
-failing closed; the API-key and Crew-vault components join it as separate components
+failing closed, and :func:`store_identity_fingerprint` reuses its answer while the
+store's files are unchanged; the API-key and Crew-vault components join it as separate components
 (:func:`_combine_identity_fingerprints`) so a lost component drops out rather than
 turning into a different value.
 """
@@ -13,6 +14,8 @@ import hashlib
 import json
 import logging
 import os
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -92,8 +95,9 @@ def identity_fingerprint(path: Path, *, definitive: list[bool] | None = None) ->
 
     ``definitive``, when given, receives ONE bool: whether this answer fully
     describes the store. True only when the store was read and audited and
-    every credential row in it was identified, or when there is no store file
-    at all. Every failure returns the same ``""`` as a genuine sign-out, and a
+    every credential row in it (a row whose value is a JSON object; any other
+    row names no login and is ignored) was identified, or when there is no
+    store file at all. Every failure returns the same ``""`` as a genuine sign-out, and a
     store holding a credential row with no stable claim (a social login) can
     also come out ``""`` or omit that row; a caller that must not mistake
     either for "nobody is signed in here" reads this flag.
@@ -131,6 +135,9 @@ def identity_fingerprint(path: Path, *, definitive: list[bool] | None = None) ->
             if "auth_kv" in present:
                 for key, value in connection.execute("SELECT key, value FROM auth_kv").fetchall():
                     claims = _identity_claims(str(key), value)
+                    if claims is None:
+                        # Not a credential blob (e.g. kiro-cli's refresh timestamp).
+                        continue
                     if not claims:
                         # A row carrying NO stable claim is deliberately skipped
                         # ENTIRELY -- its key name is not recorded either. Recording
@@ -173,6 +180,79 @@ def identity_fingerprint(path: Path, *, definitive: list[bool] | None = None) ->
         logger.warning("Kiro identity fingerprint discarded: terminal audit unavailable")
         return _done(False)
     return _done(not unidentified, hashlib.sha256("\n".join(sorted(parts)).encode()).hexdigest())
+
+
+#: The store files whose stat says the store is unchanged: the database and the
+#: sidecars a commit lands in (``-wal`` in WAL mode, ``-journal`` in rollback mode).
+#: ``-shm`` is mapped shared memory, not a write record.
+_STORE_STAT_SUFFIXES = ("", "-wal", "-journal")
+#: Longest a definitive answer is reused while the store's stat is unchanged.
+_STORE_READ_MAX_AGE_SECS = 60.0
+# Per store path: (stat key, when the read began, fingerprint). Process-wide, so the
+# readiness service and the KAS route check reuse one another's reads.
+_store_reads: dict[str, tuple[tuple[object, ...], float, str]] = {}
+_store_reads_lock = threading.Lock()
+
+
+def _store_stat_key(path: Path) -> tuple[object, ...] | None:
+    """``(st_ino, st_size, st_mtime_ns, st_ctime_ns)`` of each store file, ``None`` per missing file.
+
+    ``None`` overall when a file cannot be stat'ed for any other reason: a store whose
+    stat is unknown is read, never reused.
+    """
+    key: list[object] = []
+    for suffix in _STORE_STAT_SUFFIXES:
+        try:
+            st = os.stat(f"{path}{suffix}")
+        except FileNotFoundError:
+            key.append(None)
+            continue
+        except (OSError, ValueError):
+            return None
+        key.append((st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+    return tuple(key)
+
+
+def store_identity_fingerprint(
+    path: Path, *, definitive: list[bool] | None = None, fresh: bool = False
+) -> str:
+    """:func:`identity_fingerprint`, reused while the store's files are unchanged.
+
+    The status polls ask every few seconds while the store changes rarely, and each
+    read writes two SEL rows. A definitive answer is reused while the stat of
+    :data:`_STORE_STAT_SUFFIXES` is unchanged and it is younger than
+    :data:`_STORE_READ_MAX_AGE_SECS`; otherwise the store is read and audited as
+    always. *fresh* always reads (a caller acting on the answer), and its answer is
+    kept for the next caller. An answer that is not definitive (an unauditable or
+    unreadable store, a login no claim identifies) is never reused.
+
+    The stat is taken before the read, so a write landing during the read changes
+    the key the next caller sees and is read then. shortcut: a rewrite that keeps
+    all four stat fields of every file (same size, inode and timestamps: two writes
+    inside one tick of the filesystem clock, a filesystem that defers its timestamp
+    update, or a cached network-filesystem stat) is seen at the max age.
+    """
+    key = _store_stat_key(path)
+    now = time.monotonic()
+    slot = str(path)
+    if not fresh and key is not None:
+        with _store_reads_lock:
+            kept = _store_reads.get(slot)
+        if kept is not None and kept[0] == key and now - kept[1] < _STORE_READ_MAX_AGE_SECS:
+            if definitive is not None:
+                definitive.append(True)
+            return kept[2]
+    seen: list[bool] = []
+    fingerprint = identity_fingerprint(path, definitive=seen)
+    is_definitive = bool(seen) and seen[-1]
+    if definitive is not None:
+        definitive.append(is_definitive)
+    with _store_reads_lock:
+        if key is not None and is_definitive:
+            _store_reads[slot] = (key, now, fingerprint)
+        else:
+            _store_reads.pop(slot, None)
+    return fingerprint
 
 
 #: Separator between the kiro-cli store's fingerprint and the Crew vault's in the
@@ -246,7 +326,7 @@ def _api_key_identity_claim(
     """The hashed identity claim of Kiro CLI's own API-key credential, or ``""``.
 
     A host authenticated by :data:`CRED_KIRO_API_KEY` keeps NOTHING about that
-    identity in the kiro-cli store -- ``auth_kv`` holds only SSO/social blobs --
+    identity in the kiro-cli store -- no ``auth_kv`` row names it --
     so :func:`identity_fingerprint` reads such a store as signed out. Absent is
     never reconciled as a baseline, so without this component every turn on an
     API-key host re-sweeps and retires idle sessions along with their running
@@ -319,21 +399,22 @@ def _claim_digest(value: object) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _identity_claims(key: str, value: object) -> list[str]:
-    """Return hashed STABLE claims from one ``auth_kv`` blob.
+def _identity_claims(key: str, value: object) -> list[str] | None:
+    """Return hashed STABLE claims from one ``auth_kv`` blob, or ``None`` for a non-blob row.
 
-    Anything that is not a JSON object contributes nothing: the row's key name is
-    already recorded by the caller, and guessing at an opaque value risks pulling
-    in a rotating one. Fields outside :data:`_IDENTITY_CLAIM_FIELDS` are skipped
-    whatever their name.
+    Only a JSON object is a credential blob. Any other value (a timestamp, a flag,
+    text that is not JSON) is ``None``: it names no login, and guessing at an
+    opaque value risks pulling in a rotating one. A blob with no stable claim is
+    ``[]``. Fields outside :data:`_IDENTITY_CLAIM_FIELDS` are skipped whatever
+    their name.
     """
 
     try:
         blob = json.loads(value if isinstance(value, (str, bytes)) else str(value))
     except (ValueError, TypeError):
-        return []
+        return None
     if not isinstance(blob, dict):
-        return []
+        return None
     claims: list[str] = []
     for claim in sorted(_IDENTITY_CLAIM_FIELDS):
         if claim not in blob:

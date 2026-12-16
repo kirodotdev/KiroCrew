@@ -1,4 +1,4 @@
-"""Core LLM runner — _run_chat, segment flushing, prompt expansion."""
+"""Core LLM runner — _run_chat and its stream loop, composed from the ``chat_turn`` owners."""
 
 from __future__ import annotations
 
@@ -16,8 +16,6 @@ import stat as stat_module  # noqa: F401
 import time
 import uuid
 import weakref
-from collections.abc import Iterable
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import (  # noqa: F401
     Any,
@@ -31,12 +29,20 @@ from typing import (  # noqa: F401
 
 from kiro_crew import (  # noqa: F401
     context_omissions,
+    injection_receipts,
+    mcp_apps_kas,
     mcp_apps_render,
+    memory_usage,
     model_registry,
+    prompt_segments,
+    prompt_trace,
+    redaction_seams,
     resource_status,
+    running_bot_turns,
     runtime_death,
     session_directive,
     shutdown_event,
+    turn_timing,
 )
 from kiro_crew.acp.client import (
     AcpAuthRequired,
@@ -50,18 +56,21 @@ from kiro_crew.acp.client import (
     resolve_pin_spelling,
 )
 from kiro_crew.acp.types import (
-    ACP_BACKENDS_MEMBER_CAPABILITIES,
     EVENT_AGENT_SWITCHED,
     EVENT_CLEAR_STATUS,
     EVENT_COMPACTION_STATUS,
+    EVENT_HARNESS_NOTICE,
     EVENT_MCP_OAUTH_REQUEST,
     EVENT_MCP_SERVER_INIT_FAILURE,
     EVENT_MCP_SERVER_INITIALIZED,
+    EVENT_MODEL_FALLBACK,
     EVENT_STEER_CONSUMED,
+    EVENT_STEER_DROPPED,
     STOP_CLASS_FAILED,
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_END_TURN,
+    STOP_REASON_MAX_TURN_REQUESTS,
     STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TOOL_STALL,
@@ -77,46 +86,28 @@ from kiro_crew.acp.types import (
 from kiro_crew.acp_backends import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_PROMPT_HANDLER_COMMANDS,
     ACP_BACKENDS_COMPACT,
     ACP_BACKENDS_LOCAL_CLEAR,
-    Routing,
-    routing_for,
+    ACP_BACKENDS_LOCAL_HARNESS_COMMANDS,
 )
-from kiro_crew.agent_capabilities import CapabilityError
 from kiro_crew.agent_discovery import (
     agent_welcome_message,
-    served_provider_label,
     session_skill_globs,
     warm_project_agent_names,
 )
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name  # noqa: F401
-from kiro_crew.agent_sdk.capabilities import (
-    SessionCapabilities,
-    capabilities_for,
-    capabilities_of,
-)
-from kiro_crew.agent_sdk.provider_identity import is_claude_code
+from kiro_crew.agent_sdk.capabilities import capabilities_of
+from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout
 from kiro_crew.agent_sdk.spec_hooks import (
-    crew_fired_spec_hooks,
     invalidate_stale_kas_session,
     refuse_stale_switch,
     reproject_claimed_session,
-    session_agent,
-    spec_hook_events,
-    spec_hooks_run_nowhere,
-    spec_project_dir,
-    withheld_project_spec_hooks,
 )
-from kiro_crew.agent_sdk.tool_search import resume_takes_tool_search_replay
-from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
-from kiro_crew.agent_switch_command import agent_switch_target, switch_announcement
-from kiro_crew.autonudge import FINISHED_LOOP_REASONS, get_instance, reason_in
-from kiro_crew.autonudge_authz import normalize_banner
+from kiro_crew.autonudge import get_instance
 from kiro_crew.config.loader import (  # noqa: F401
     KiroCrewConfig,
     data_home,
-    normalize_agent_model,
-    oauth_endpoints_path,
     refresh_materialized_agents,
     resolve_agent_bindings,
     resolve_effective_model,
@@ -124,461 +115,336 @@ from kiro_crew.config.loader import (  # noqa: F401
 from kiro_crew.config.sections import ResolvedBindings
 from kiro_crew.connections import get_visible_providers  # noqa: F401
 from kiro_crew.constants import strip_control_comments  # noqa: F401
-from kiro_crew.constants import (
-    STEER_NOTICE_BOUND_SECS,
-    reflow_and_label_glued_option_marker,
-)
-from kiro_crew.context import embed_startup_query, prepare_store_vectors
-from kiro_crew.context_blocks import (
-    PHASE_PER_TURN,
-    PHASE_SESSION_START,
-    USER_LABEL,
-    attributable_user_chars,
-    split_blocks,
+from kiro_crew.constants import STEER_NOTICE_BOUND_SECS, crew_log_enabled
+from kiro_crew.context import (
+    embed_startup_query,
+    prefetch_session_memory,
 )
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import chat_turn as _chat_turn
+from kiro_crew.dashboard import deferred_steer as _deferred_steer
+from kiro_crew.dashboard import full_chat_waits  # noqa: F401 -- read by elicitation_prompt
 from kiro_crew.dashboard import directive_queue
+from kiro_crew.dashboard import engine_fallback as _engine_fallback
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches
-from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
-    COMMANDS_OFF_META_KEY,
-    STEER_STATE_CONSUMED,
-    STEER_STATE_REQUEUED,
-)
+from kiro_crew.dashboard import run_clock as _run_clock
+from kiro_crew.dashboard import trace_binding
+from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY  # noqa: F401
+from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY as _TURN_ACTOR_META_KEY
-from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
-    attachment_meta,
-    find_written_steer_row,
-    queue_entry_is_user_origin,
-    queued_text_for_display,
-    quote_meta,
-)
-from kiro_crew.dashboard.chat_folders import (
-    _resolve_folder_steering_dirs,
-    slot_steering_principal,
-)
-from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
-    local_turn_prompt_within_bounds,
-    register_guarded_history_write,
-    save_slot_off_loop,
-)
+from kiro_crew.dashboard.chat_folders_paths import _share_as_drive  # noqa: F401
+from kiro_crew.dashboard.chat_persistence import save_slot_off_loop  # noqa: F401
 from kiro_crew.dashboard.chat_summary import generate_session_summary
-from kiro_crew.dashboard.chat_tag_grants import refresh_cache as refresh_tag_grants_cache
-from kiro_crew.dashboard.chat_tags import resolve_board_tags
-from kiro_crew.dashboard.chat_title import (
-    RESTORED_TURN_META_KEY,
-    title_then_refresh,
-)
+from kiro_crew.dashboard.chat_title import title_then_refresh
 from kiro_crew.dashboard.chat_turn.account_identity import (
     _mark_kiro_signed_out,
     _retire_sessions_on_identity_change,
+    install_acquire_identity_check,
 )
 from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
-    _POISON_CANARY_PROMPT,
-    _POISON_CANARY_TIMEOUT_SECS,
     _binding_rebuild_allowed,
-    _recover_posttoken_transient,
+    _on_acp_binding_mismatch,
+    _on_acp_image_unsupported,
+    _on_acp_posttoken_fallback,
+    _on_acp_posttoken_transient,
+    _on_acp_retryable,
+    _on_acp_session_not_found,
+    _on_acp_transient_exhausted,
+    _on_acp_transient_retry,
+    _on_process_died,
+    _on_request_timeout,
+    _pre_token_transient_step,
 )
+from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
+    _ask_the_owed_cancel_answered,
+    _close_agent_turn_stream,
+    _send_owed_agent_cancel,
+    is_agent_started_row,
+)
+from kiro_crew.dashboard.chat_turn.app_agent_binding import app_agent_binding_applies  # noqa: F401
 from kiro_crew.dashboard.chat_turn.app_agent_binding import (
-    _app_agent_host_allowed,
-    _app_agent_start_dirs,
-    _app_agent_turn_host_allowed,
+    _on_app_agent_not_loaded,
     _recover_app_agent_binding,
-    _retire_app_agent_session,
-    app_agent_binding_applies,
 )
 from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
     PENDING_CHANNEL_ATTR,
     _crew_log_class,
-    _crew_log_inherited_parent,
-    _crew_log_lineage,
-    _crew_log_model,
-    _crew_log_seed_tree,
     _crew_log_workspace,
     _slot_predecessor_store,
+    _turn_close_crew_log,
 )
-from kiro_crew.dashboard.chat_turn.decisions_hooks import (
-    _JEV_ROUTE_AUTO_MODELS,
-    _discard_stale_decision,
-    _jev_route_armed,
-    _jev_route_turn_ok,
-    _route_model_for_turn,
-    _settle_jev_route,
-    _tool_risk_meta,
-)
-from kiro_crew.dashboard.chat_turn.deny_chokepoints import (
+from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
+from kiro_crew.dashboard.chat_turn.deny_chokepoints import (  # noqa: F401
     _redact_display_text,
-    _reject_attributed,
-    _reject_hook_blocked,
-    _reject_hook_error,
-    _reject_invalid_tool,
     _steer_policy_notice,
-    _steer_repeat_loop_notice,
 )
-from kiro_crew.dashboard.chat_turn.directives import (  # noqa: F401
-    _DIRECTIVE_NOT_APPLIED_FALLBACK,
-    _DIRECTIVE_NOT_APPLIED_OUTCOMES,
-    _MONITOR_DIRECTIVE_TOOLS,
-    UNCLAIMED_DIRECTIVE_NOTICE,
-    _directive_recovery_instruction,
-    _report_unclaimed_directives,
-    unverified_directive_notice,
-    unverified_directive_outcome,
-)
-from kiro_crew.dashboard.chat_turn.eager_spawn import (
-    _EAGER_SPAWN_DEBOUNCE_SECS,
-    _RESUME_PREFETCH_MAX_LIVE,
-    _RESUME_PREFETCH_TTL_SECS,
-    _clear_eager_spawn_failures,
-    _eager_spawn_held_off,
-    _is_pre_spawn_refusal,
-    _note_eager_spawn_failure,
+from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
+    _keep_claimed_session,
+    _resolve_slot_bindings,
+    _runs_on_a_session_environment,
+    _slot_binding,
+    _slot_claim,
+    _slot_session_start,
+    eager_spawn_is_starting,
+    hold_eager_spawn,
+    prewarms_beyond,
+    release_eager_spawn,
     schedule_eager_spawn,
     stop_eager_spawns,
+    trim_prefetches_for_pressure,
 )
-from kiro_crew.dashboard.chat_turn.file_changes import (  # noqa: F401
-    _MAX_RECONSTRUCT_BYTES,
-    _PATH_TRUNCATION_MARKER,
-    _apply_turn_snapshot_budget,
-    _budgeted_opcodes,
-    _classify_str_replace_before,
-    _disk_digest,
-    _excerpt_pair,
-    _failed_write_entries,
-    _flush_file_changes,
-    _forget_entries,
-    _line_change_input,
-    _note_reply_row,
-    _pending_str_replace_payload,
-    _read_turn_afters,
-    _record_turn_snapshot,
-    _resolve_pending_str_replace,
-    _safe_read_file_text,
-    _safe_read_snapshot,
-    _settle_failed_write,
-    _Snapshot,
-    _snapshot_write_target,
-    _truncate_snapshot,
-    _turn_after_reads,
-    _turn_line_changes,
-    _turn_rows,
+from kiro_crew.dashboard.chat_turn.elicitation_prompt import (  # noqa: F401
+    ELICITATION_AUDIT_TOOL,
+    _on_elicitation_request,
+    _put_elicitation,
 )
+from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
+    _client_cwd,
+    _snapshot_tool_writes,
+)
+from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  # noqa: F401
+from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
+    _kas_step_identity_reader,
+    _kas_step_mode_reader,
+    _kas_turn_channel_reader,
+)
+from kiro_crew.dashboard.chat_turn.live_session_settle import _live_session_stale  # noqa: F401
+from kiro_crew.dashboard.chat_turn.live_session_settle import _settle_live_session  # noqa: F401
 from kiro_crew.dashboard.chat_turn.mcp_session import (  # noqa: F401
-    _approve_discovered_mcp_oauth_endpoint,
-    _connections_managed_mcp_names,
-    _drain_session_init_oauth_requests,
-    _emit_mcp_oauth_request,
-    _mark_mcp_oauth_completed,
-    _mcp_server_name_is_ambiguous,
-    _publish_session_mcp_report,
-    _record_session_mcp_event,
+    _on_mcp_oauth_request,
+    _on_mcp_server_init_failure,
+    _on_mcp_server_initialized,
+    notice_mcp_restart_to_load,
 )
 from kiro_crew.dashboard.chat_turn.model_fallback import (  # noqa: F401
     _agent_fallback_chain,
-    _app_allocation_kwargs,
-    _backfill_canonical_model,
     _clear_fallback_sticky_state,
-    _configured_refusal_fallback,
     _fallback_swap_for_turn,
-    _inherited_default_model,
-    _probe_fallback_restore_for_slot,
-    _probe_fallback_restore_for_slot_locked,
-    _record_refused_cycle,
-    _refusal_fallback_retry,
-    _refusal_fallback_swap,
-    _resolve_refusal_fallback_target,
-    _restore_refusal_fallback,
-    _settle_session_model,
+    _on_acp_model_access,
     _sync_served_model,
 )
 from kiro_crew.dashboard.chat_turn.native_cards import (
-    _append_native_output,
-    _native_subagent_close_all,
-    _native_subagent_sync,
-    _post_native_question_card,
-    _retain_terminal_native,
-    _safe_native_crew_debug_title,
+    _expect_background_draw,
+    _on_subagent_activity,
+    _on_subagent_list,
 )
+from kiro_crew.dashboard.chat_turn.permission_prompt import _on_permission_prompt
 from kiro_crew.dashboard.chat_turn.prompt_assembly import (  # noqa: F401
-    _checklist_resync,
-    _expand_dollar_skills,
     _expand_prompt_mention,
-    _resolve_prompt_mention,
-    _scrub_dashboard_prefix,
-    _session_replay_history,
-    _slot_prompt_project,
-    _surface_prompt_chip,
+    _turn_build_prompt,
+    _turn_settle_debts,
 )
 from kiro_crew.dashboard.chat_turn.queue_cycle import (
     TURN_FAILED_META,
+    _arm_synthesis_recheck,
     _end_turn_tail,
+    _hand_off_unstarted_turn,
     _note_failed_before_the_try,
-    _send_chat_done,
+    _turn_record_outcome,
     _TurnExit,
-    _TurnOutcome,
+    note_message_failed_before_start,
 )
-from kiro_crew.dashboard.chat_turn.queue_drain import (
-    _RECOVERY_TURN_META_KEY,
+from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     _REPLAYS_COMPLETION_KEY,
-    TURN_ACTOR_META_KEY,
+    _RESTORED_DRAIN_IDS,
+    _STARTED_QUEUE_IDS,
+    _STARTED_TURN_CONSUMPTION,
     _arm_queued_delivery_settlement,
+    _drain_parked_queues,
     _start_next_queued_turn,
     drain_idle_parent_queue_for_stall,
+    idle_slot_admits_drain,
+    read_tab_notices,
     settle_drained_subagent_notices,
     subagents_hold_user_messages,
 )
+from kiro_crew.dashboard.chat_turn.queue_hold import turn_end_starts  # noqa: F401
 from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
-    _attested_peer,
-    _audit_admission_refusal,
+    MIRROR_ECHO_OWED_META_KEY,
     _authorize_recipient,
-    _deliver_cross_surface_reply,
-    _deliver_cross_surface_user_message,
-    _deliver_linked_slack_message,
-    _link_principal,
-    _log_once,
-    _marker_digest,
-    _prepare_mirror_msg,
+    _mirror_upload_roots,
+    _name_local_attachments,
     _recipient_principal,
     _resolve_channel_target,
     _resolve_mirror_target,
     _session_principal,
-    cross_surface_withheld,
-    slack_publication_withheld,
 )
 from kiro_crew.dashboard.chat_turn.recovery import (  # noqa: F401
-    _COMPACT_FAIL_REASON_MAX_CHARS,
-    _COMPACTION_FAILED_RETRIES,
-    COMPACT_REPLAY_PENDING_NOTICE,
     _answer_text_only,
-    _count_turn_retry,
     _current_turn_carries_image_ref,
-    _discard_unanswered_attempt,
-    _drop_queued_replay,
-    _drop_revoked_replays,
-    _empty_auto_continue_enabled,
-    _empty_max_auto_continues,
-    _forget_swept_replays,
-    _model_unentitled_meta,
-    _note_cycle_failure,
-    _note_cycle_start_failure,
-    _notice_compaction_after_turn,
-    _purge_superseded_continuations,
-    _rearm_allowances,
-    _rearm_turn_episode,
-    _recovery_delay,
-    _refresh_genuine_turn_allowances,
-    _replay_live,
-    _replay_vetoed_at_consume,
-    _requeue_after_prompt_busy,
-    _requeue_auth_retry,
-    _session_stop_generation_for,
-    _shared_dependency_delay,
     _should_suppress_requeue,
-    _terminal_error_meta,
-    _turn_retry_outcomes,
-    refusal_card_text,
 )
-from kiro_crew.dashboard.chat_turn.segment_flush import (
-    _accumulate_segment_raw,
-    _append_command_reply,
-    _cleared_segment_text,
+from kiro_crew.dashboard.chat_turn.regenerate_swap import (  # noqa: F401
+    RegenerateTarget,
+    release_regenerate_on_done,
+)
+from kiro_crew.dashboard.chat_turn.segment_flush import (  # noqa: F401
+    _TOOL_GROUP_ROLES,
+    _commit_reveals,
     _flush_segment,
-    _redact_delta,
-    _redact_segment,
-    _reflow_label_and_audit,
-    _reset_segment_copy,
-    _segment_row_meta,
+    _redact_segment_text,
+    _turn_settle_answer,
 )
-from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset
-from kiro_crew.dashboard.chat_turn.slash_commands import (
+from kiro_crew.dashboard.chat_turn.session_events import (
+    _arm_first_event_notice,
+    _disarm_first_event_notice,
+    _disarming_first_event_notice,
+    _finish_harness_notices,
+    _keep_cleared_turns,
+    _on_agent_switched,
+    _on_clear_status,
+    _on_compaction_status,
+    _on_harness_notice,
+    _on_model_fallback,
+    _on_todo_update,
+    _restore_refused_text,
+)
+from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset  # noqa: F401
+from kiro_crew.dashboard.chat_turn.session_reset import _owed_teardown_stops_session  # noqa: F401
+from kiro_crew.dashboard.chat_turn.session_reset import (
+    _arm_pending_reset_retry,
+    _turn_release_session,
+    _wake_pending_reset_retry,
+)
+from kiro_crew.dashboard.chat_turn.slash_commands import (  # noqa: F401
     _answer_slash_without_channel,
-    _handle_agent_command,
-    _handle_goal_command,
-    _handle_workflow_command,
-    _refuse_blocked_slash,
+    _begin_compact_command,
+    _forwards_harness_command,
     _slash_command_backend,
+    _turn_compact_command,
     _turn_slash_gate,
 )
 from kiro_crew.dashboard.chat_turn.steer_queue import (  # noqa: F401
-    _QUEUE_KIND_ACTORS,
-    _actor_for_queue_items,
-    _drop_stale_admissions,
     _has_user_queued_followup,
-    _mark_steer_row_state,
-    _queue_entry_is_orchestration,
+    _on_steer_consumed,
+    _on_steer_dropped,
     _requeue_unconsumed_steers,
-    _settle_consumed_steers,
+)
+from kiro_crew.dashboard.chat_turn.stop_recovery import (
+    _turn_persist_and_settle,
+    _turn_release_held_markers,
+    _turn_stop_recovery,
+)
+from kiro_crew.dashboard.chat_turn.stream_chunks import (
+    _on_text_chunk,
+    _on_thinking_chunk,
+    _release_held_text,
+    _settle_echo_hold,
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
-    _CREDENTIAL_HINT_CLASSES,
-    _SPEC_HOOKS_UNREADABLE_BLOCK,
-    _audit_name_grant_refusal,
     _auto_approve_reason,
-    _credential_tool_hint_for,
-    _name_grant_refusal_for,
-    _native_crew_should_auto_approve,
+    _fold_host_refusals,
+    _on_permission_request,
+    _operator_confirms_call,
     _persistable_session_policy,
-    _pre_tool_block_reason,
-    _pre_tool_hooks_should_block,
     _slot_is_trusted,
-    _spec_confirm_hooks_notice,
-    _spec_hooks_run_nowhere_notice,
-    _spec_keys_notice,
-    _spec_withheld_hooks_notice,
+)
+from kiro_crew.dashboard.chat_turn.tool_results import (
+    _on_child_tool_finished,
+    _on_tool_result,
+    _render_subagent_app,
 )
 from kiro_crew.dashboard.chat_turn.tool_rows import (
     _MAX_TCID_SOURCES,
-    _persist_tool_result_rows,
-    _refined_tool_row_content,
+    _on_tool_call,
+    _on_tool_call_update,
     _tcid_identity_key,
     _tool_call_ws_payload,
     _tool_meta,
 )
+from kiro_crew.dashboard.chat_turn.turn_admission import _chat_binding  # noqa: F401
 from kiro_crew.dashboard.chat_turn.turn_admission import (
-    _check_owner,
-    _current_binding,
-    _release_dispatch_lock,
-    _require_current_binding,
+    _channels_judging_turn,
+    _refuse_channel_turn,
+    _source_channel_mismatch,
     _turn_admit,
 )
-from kiro_crew.dashboard.chat_turn.turn_context import (  # noqa: F401
-    _detach_appended_context,
-    _dm_member_binding_changed,
-    _folder_steering_turn,
-    _message_rewritten_before_build,
-    _read_and_tighten_turn_execution,
-    _require_session_memory_assignment,
-    _restore_skills_context_after_compaction,
-    _startup_query_prewarm_applies,
-    drain_pending_context,
-    unavailable_agent_message,
-)
+from kiro_crew.dashboard.chat_turn.turn_context import hand_merge_cards_to_open_twin  # noqa: F401
 from kiro_crew.dashboard.chat_turn.turn_dispatch_gates import (
     _turn_dispatch_gates,
     _turn_dispatch_prep,
 )
+from kiro_crew.dashboard.chat_turn.turn_ending import _turn_ending_chain
 from kiro_crew.dashboard.chat_turn.turn_entry import (
-    _directive_producer_is_channel,
-    _session_stop_generation,
     _stop_pressed,
+    _turn_flush_file_changes,
     _turn_open,
+    _turn_release_handles,
 )
-from kiro_crew.dashboard.chat_turn.turn_ledgers import (
-    _queue_recovery,
-    _record_terminal_directive,
-    _replay_owes_delivery,
-    _report_consumed,
-    _requeue_owed_completion,
-    _wt_collect,
-    _wt_maybe_cadence,
-    _wt_note_approved,
+from kiro_crew.dashboard.chat_turn.turn_failures import (  # noqa: F401
+    _on_acp_error_card,
+    _on_auth_required,
+    _on_cancelled,
+    _on_error,
+    _on_prompt_busy,
+    _on_session_closing,
 )
+from kiro_crew.dashboard.chat_turn.turn_ledgers import _replay_owes_delivery
 from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
 from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
-    _LOCAL_TURN_OPENER_ROLES,
-    _LOCAL_TURN_PROMPT_META_KEYS,
-    _begin_local_turn_marker,
     _clear_local_turn_marker,
     _gateway_shutdown_requested,
-    _local_turn_generation_for,
-    _local_turn_opening_row,
-    _retire_local_turn_marker,
+    register_turn_observer,
+    unanswered_turn_opener,
 )
-from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
-    _emit_error,
-    _emit_stale,
-    _emit_stall,
-    _flush_text_stream,
-    _flush_thinking_stream,
-    _persist_partial_reply,
-    _steer_segment_cut,
-)
-from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (
-    _fire,
-    _prepare_spec_hooks,
-    _surface_agent_welcome,
+from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_thinking_stream, _notify_turn_died
+from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (  # noqa: F401
+    _PROJECT_HOOK_ROWS,
+    PROJECT_HOOKS_NOTICE_OFF,
+    _cut_hook_command,
+    _project_hook_rows,
+    _turn_stop_hook,
 )
 from kiro_crew.dashboard.chat_turn.turn_stats import (  # noqa: F401
     _MAX_MODEL_ID_LEN,
-    _attach_owned_turn_stats,
-    _attach_turn_stats,
+    _broadcast_live_context,
     _context_usage_payload,
-    _emit_recovery_outcome,
-    _emit_turn_metric,
+    _emit_ttft_metric,
     _FirstVisibleClock,
-    _turn_clock,
-    _turn_outcome,
+    _on_complete,
+    _turn_context_usage,
     turn_stats_meta,
 )
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     _BLOCKED_SLASH_COMMANDS,
-    _KIRO_ONLY_BLOCKED_SLASH_COMMANDS,
     _MAX_TOOL_PURPOSE,
-    STEER_INTENT_META,
-    STEER_POSSIBLY_DELIVERED_META,
-    STEER_POSSIBLY_DELIVERED_NOTE,
-    TURN_END_WIRE_CLS,
-    ResetCause,
-    _append_compaction_notice,
-    _apply_incognito_prefix,
-    _broadcast_auto_tool,
-    _broadcast_compaction_result,
-    _broadcast_expired_oauth_banners,
     _dequeue_next_message,
     _dequeue_next_system_message,
     _maybe_consolidate,
     _maybe_inject_persona,
-    _normalize_model,
     _redact_for_display,
-    _redact_meta_for_role,
     _redact_tool_field,
-    _remove_queued_by_id,
-    _stamped_turn_actor,
-    _tool_identity_fields,
     _validate_tool_name,
-    build_recovery_requeue,
     chat_done_payload,
-    chunk_generation,
-    drained_to_thread,
     effective_session_key,
     expire_slack_options,
-    is_harness_slash_command,
-    is_system_injection_item,
+    mark_signout_retained,
     mirror_is_paused,
-    open_construct_at_end,
-    parse_workflow_command,
-    remember_slack_options,
-    restore_replacement_if_handover_did_not_land,
     run_to_completion,
-    slack_mirror_is_paused,
-    slot_history_key,
-    tighten_live_slot_memory_mode,
-    tighten_replacement_to_restricted_original,
-    user_text_span,
-    with_bounded_redaction_records,
+    signout_hold_active,
+    teardown_hold_active,
+    variant_from_row,
 )
+from kiro_crew.dashboard.crew_api_app_turn import grant_of as _grant_of
 from kiro_crew.dashboard.handlers import (
     MAX_PROMPT_BYTES,
     _find_prompt,
     _get_skills,
     _list_aim_prompts,
-    _prompt_read_within_root,
 )
+from kiro_crew.dashboard.handlers._shared import is_restricted_session_key
 from kiro_crew.dashboard.handlers.usage import (
     persist_token_record_async,
     read_context_tokens,
     read_effective_agent,
     read_turn_model,
 )
+from kiro_crew.dashboard.live_thinking import clear_live_thinking
+from kiro_crew.dashboard.mate_thread_wakes import note_turn_end as _note_mate_wakes
 from kiro_crew.dashboard.poisoned_escalation import POISONED_SESSION_CYCLES  # noqa: F401
-from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
+from kiro_crew.dashboard.prompt_handoff import prompt_answered, prompt_handed_off
 from kiro_crew.dashboard.recovery_replays import SESSION_NOT_FOUND_CANCELLED_TEXT  # noqa: F401
-from kiro_crew.dashboard.recovery_replays import (
-    ReplayFamily,
-    ReplayRevocation,
-    cancel_notice,
-    replays_of,
-)
+from kiro_crew.dashboard.recovery_replays import ReplayFamily
 
 # ``apply_session_directive`` is part of the
 # runner's base-names surface (``_BASE_NAMES`` in
@@ -586,192 +452,105 @@ from kiro_crew.dashboard.recovery_replays import (
 # ``chat_runner`` directly; the ratchet keeps it bound here even though the
 # turn loop itself consumes the structured outcome.
 from kiro_crew.dashboard.session_directive_apply import (  # noqa: F401
-    REFUSAL_SELF_WAKE_META_KEY,
-    REFUSAL_WAKE_LOOP_ID_META_KEY,
-    DirectiveOutcome,
-    _reset_conversation,
     apply_session_directive,
     apply_session_directive_outcome,
 )
-from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
+from kiro_crew.dashboard.session_health import RAW_FRAME_LOG_LABEL
+from kiro_crew.dashboard.skill_read_ahead import read_beside_claim  # noqa: F401
+from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
+    DeferredHoldFull,
+    DeferredHoldRebound,
+    persist_held_markers_sync,
+)
 from kiro_crew.dashboard.state import (  # noqa: F401
+    _MAX_CONSUMED_MERGE_CARDS,
+    _MAX_CONTEXT_PER_SOURCE,
+    _MAX_PENDING_CONTEXT,
     _MAX_SLOT_MESSAGES,
-    _TURN_CONTINUING_INJECT_KINDS,
     CRON_NOTIFY_PREFIX,
-    CRON_NOTIFY_RE,
-    DENY_CAUSE_APPROVAL_NO_BUDGET,
-    DENY_CAUSE_APPROVAL_TIMEOUT,
-    DENY_CAUSE_APPROVAL_UNDELIVERABLE,
-    DENY_CAUSE_BATCH_CASCADE,
-    DENY_CAUSE_HOOK_ERROR,
-    DENY_CAUSE_INVALID_NAME,
-    DENY_CAUSE_POLICY,
-    HOOK_CONTINUATION_RECOVERY_PREFIX,
-    HOOK_HALTED_RECOVERY_PREFIX,
-    MONITOR_WAKE_PREFIX,
     NATIVE_SUBAGENT_DONE_RESULT_CAP,
     NATIVE_SUBAGENT_DONE_TRUNC_MARKER,
     NATIVE_SUBAGENT_OUTPUT_HARD,
     NATIVE_SUBAGENT_OUTPUT_TAIL,
     NATIVE_SUBAGENT_TERMINAL_KEEP,
     NATIVE_SUBAGENT_TERMINAL_TTL_SECS,
-    REFUSAL_INBAND_RECOVERY_PREFIX,
-    REFUSAL_RECOVERY_PREFIX,
-    STALE_RECOVERY_PREFIX,
-    SUBAGENT_COMPLETION_PREFIXES,
-    SUBAGENT_SYNTHESIS_PREFIX,
-    SUBAGENT_SYNTHESIS_PROMPT,
-    TOOL_STALL_RECOVERY_PREFIX,
-    TURN_OPENING_INJECT_KINDS,
-    CrewLogPrevious,
     DashboardState,
     _ChatSlot,
-    _is_turn_inject,
-    _mark_permission_resolved,
+    _ConsumedMergeCard,
+    _log_task_exception,
     append_and_surface,
     build_infra_retry_prompt,
-    build_refusal_recovery_prompt,
-    build_refusal_steer_notice,
     build_stale_recovery_prompt,
-    build_tool_stall_recovery_prompt,
     context_entry_expired,
-    durable_row_count,
-    parse_hook_continuations,
-    row_mid,
-    should_queue_hook_continuation,
-    should_queue_refusal_recovery,
 )
-from kiro_crew.dashboard.steer_settle import settle_consumed_steers
+from kiro_crew.dashboard.steer_settle import (
+    possibly_consumed_steers,
+    settle_consumed_steers,
+)
 from kiro_crew.dashboard.turn_dispatch import (
-    format_approval_no_budget_card,
-    format_approval_timeout_card,
     spawn_guarded_turn,
     tool_approval_timeout_secs,
 )
-from kiro_crew.dashboard.urls import is_loopback
 from kiro_crew.deny_guidance import (  # noqa: F401
     DENY_CLASS_AWS_CREDENTIAL,
     DENY_CLASS_SSO_CREDENTIAL,
-    classify_deny,
-    resolve_credential_tool_hint,
 )
 from kiro_crew.execution_context import (  # noqa: F401
-    canonical_memory_mode,
     read_session_execution,
-    stricter_memory_mode,
     tighten_live_session_execution,
 )
-from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool, subprocess_executor
-from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.executors import subprocess_executor
 from kiro_crew.hooks import (  # noqa: F401
-    HOOK_EVENT_AGENT_SPAWN,
     HOOK_EVENT_POST_TOOL_USE,
-    HOOK_EVENT_PRE_TOOL_USE,
-    HOOK_EVENT_STOP,
-    HOOK_EVENT_USER_PROMPT_SUBMIT,
-    TOOL_ALLOW,
-    TOOL_AUTO_APPROVE,
-    TOOL_DENY,
-    FileTooLargeError,
-    ToolHookResult,
     fire_tool_hooks,
-    hook_gate_kwargs,
-    identity_grant_covers_child,
-    pre_tool_match_names,
     safe_read_file,
-    safe_read_file_bytes_nolink,
     validate_file_path,
 )
 from kiro_crew.image_artifacts import register_images_off_loop
+from kiro_crew.kas_workflows.engine import kas_workflows_enabled  # noqa: F401
 from kiro_crew.llm_helpers import (  # noqa: F401
-    _NO_PRIOR_STATS,
-    CREDENTIAL_RELOAD_RETRY_NOTICE,
-    ROUTE_BASELINE_ATTR,
     TRANSIENT_RETRIES,
-    TURN_FALLBACK_ATTR,
-    FallbackState,
     PromptBusyExhaustedError,
-    _billing_stats,
-    acp_error_is_connection_failure,
+    acp_error_is_capacity_or_throttle,
+    acp_error_is_pipe_death,
     acp_error_is_session_not_found,
-    acp_error_is_throttle,
     acp_error_is_transient,
-    acp_error_needs_fresh_credentials,
     advance_fallback_candidate,
-    configured_fallback_chain,
     connection_recovery_open,
-    connection_retry_delay,
-    credential_give_up_text,
     fallback_rewound_transient_budget,
     first_advertised_fallback,
-    latch_route_baseline,
-    pick_epoch_host,
+    is_prompt_busy,
     probe_fallback_restore,
-    provider_active_model,
-    provider_advertised_ids,
-    provider_fallback_active,
     provider_last_turn_usage,
-    provider_raw_model,
+    reactive_model_candidate,
     record_interaction_event,
-    resolve_substitute_set_model,
-    route_baseline_latch,
     run_bg_oneliner,
     slot_switch_session_lock,
     throttle_retry_delay,
     transient_retry_delay,
-    usage_has_billing,
 )
 from kiro_crew.mcp_discovery import kirocrew_managed_names  # noqa: F401
 from kiro_crew.members import (
-    DM_SLOT_MODE,
-    is_dispatchable_member_name,
-    member_lifecycle,
     record_activity,
     select_provider_backend,
 )
-from kiro_crew.memory_stores import UnknownMemoryStore
-from kiro_crew.messaging.commands import compact_unsupported_backend, compact_unsupported_reply
-from kiro_crew.messaging.dispatch import (
-    consume_reinjection,
-    rearm_reinjection,
-    rollback_skill_bodies,
-)
-from kiro_crew.messaging.display_safety import redact_for_display
-from kiro_crew.messaging.egress import channel_egress_parts, send_channel_parts
-from kiro_crew.messaging.empty_turn_copy import (
-    EMPTY_TURN_NOTICE,
-    EMPTY_TURN_NOTICE_AFTER_RECOVERY,
-    EMPTY_TURN_NOTICE_AFTER_WORK,
-)
+from kiro_crew.messaging.empty_turn_copy import EMPTY_TURN_NOTICE_AFTER_RECOVERY
 from kiro_crew.messaging.identity import publish_turn_identity
 from kiro_crew.messaging.link import (  # noqa: F401
-    CHAT_TYPE_DIRECT,
     SLACK_NAMESPACE,
-    parse_session_key,
     telemetry_channel_of,
 )
 from kiro_crew.messaging.renderer import chunk_for_transport  # noqa: F401
-from kiro_crew.metrics.events import TURN_TIMEOUT_CAUSE, emit_counter
 from kiro_crew.metrics.provider import get_recorder
-from kiro_crew.metrics.turns import emit_turn_duration, emit_turn_usage, turn_outcome
-from kiro_crew.mirror_admission import admission_required, verify_mirror_admission  # noqa: F401
-from kiro_crew.monitoring.completion import (
-    MonitorCompletionHook,
-    disposition_for_stop_reason,
-    is_monitor_completion_evidence,
-)
+from kiro_crew.monitoring.completion import MonitorCompletionHook
 from kiro_crew.name_grant import (  # noqa: F401
     Refusal,
-    log_decline,
     pin_human_approval,
     refusal_for_command_off_loop,
-    shell_command_for_event,
-    should_log_decline,
 )
-from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
-from kiro_crew.platform import redact_log_via_context, redact_via_context
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
+    EVENT_ELICITATION_REQUEST,
     EVENT_PERMISSION_REQUEST,
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_SUBAGENT_LIST,
@@ -784,42 +563,19 @@ from kiro_crew.providers.base import (
     LLMEvent,
     SessionMcpReport,
 )
-from kiro_crew.quick_prompts import QUICK_PROMPTS
-from kiro_crew.recovery.ladder import (
-    L1_TOOL_CALL,
-    SESSION_RECOVERY_MAX_ATTEMPTS,
-    InfraError,
-    default_ladder,
-)
 from kiro_crew.repeat_loop import RepeatLoopTracker
 from kiro_crew.safety_override import safety_override  # noqa: F401
 from kiro_crew.security import (
-    EXFILTRATION_REDACTION_TAG_PREFIX,
     REDACTED_CREDENTIAL_TAG,
-    StreamRedactor,
     is_sensitive_path,
     oauth_url_contains_credential,
-    redact,
-    redact_and_truncate,
     redact_credentials,
     redact_exfiltration_urls,
-    redact_exfiltration_urls_with_records,
-    sanitized_oauth_endpoint,
-    sanitized_oauth_endpoint_display,
 )
-from kiro_crew.security.credential_sources import credential_records
-from kiro_crew.security.readonly_bash import (
-    command_invokes_git,
-    is_read_only_bash,
-    unsafe_bash_reason,
-)
-from kiro_crew.security.redaction import redact_credentials_with_records
-from kiro_crew.sel import SecurityEvent, sel, sel_is_warm
-from kiro_crew.session import process_shutdown_requested  # noqa: F401
+from kiro_crew.sel import sel, sel_is_warm
 from kiro_crew.session import (
     SessionBusyError,
     SessionClosingError,
-    SessionEndingError,
     SpeculativeResumeRefused,
 )
 from kiro_crew.session_agent_selection import (  # noqa: F401
@@ -829,33 +585,30 @@ from kiro_crew.session_agent_selection import (  # noqa: F401
     restore_agent_selection,
     session_agent_selection_kind,
 )
-from kiro_crew.session_capabilities import CapabilityStartupError
-from kiro_crew.slack.handler import post_linked_approval, resolve_linked_approval
-from kiro_crew.slack.outbound import PostedOptions
-from kiro_crew.start_priority import StartPriority, person_priority
-from kiro_crew.tool_gate_busy import hook_gate_busy
+from kiro_crew.session_idle_compaction import provider_prompt_cache_lifetime  # noqa: F401
+from kiro_crew.slack.code_channels.approval_picker import keep_card as keep_code_channel_card
+from kiro_crew.slack.code_channels.binding import mirror_post_thread as code_channel_post_thread
+from kiro_crew.slack.code_channels.binding import notify_turn_end as notify_code_channel_turn_end
+from kiro_crew.slack.code_channels.binding import (
+    notify_turn_start as notify_code_channel_turn_start,
+)
+from kiro_crew.slack.code_channels.worker_approvals import finish as finish_worker_approval
+from kiro_crew.slack.code_channels.worker_approvals import start as start_worker_approval_relay
+from kiro_crew.slack.handler import _reply_by_voice, post_linked_approval
+from kiro_crew.start_priority import StartPriority
+from kiro_crew.steering_plan import entries_matching_a_file
+from kiro_crew.tracing import turns as trace_turns
+from kiro_crew.tracing.turn_anomalies import is_visible_output
 from kiro_crew.trust_patterns import (  # noqa: F401 -- compatibility re-export
-    GrantDeadline,
-    GrantEnded,
     _mask_quoted_separators,
-    approval_command,
-    approval_display_command,
 )
 from kiro_crew.trust_patterns import extract_base_command as _extract_base_command
-from kiro_crew.trust_patterns import extract_bash_command as _extract_bash_command
 from kiro_crew.trust_patterns import extract_full_command as _extract_full_command
-from kiro_crew.trust_patterns import live_trusted_patterns as _live_trusted_patterns
 from kiro_crew.trust_patterns import matches_trusted_pattern as _matches_trusted_pattern
-from kiro_crew.trust_patterns import redirect_outside_grant as _redirect_outside_grant
 from kiro_crew.trust_patterns import (  # noqa: F401 -- compatibility re-export
     split_command_segments as _split_command_segments,
 )
-from kiro_crew.trust_patterns import timed_grant_deadline as _timed_grant_deadline
-from kiro_crew.validation import ValidationError, validate_ask_user_question
 from kiro_crew.wakatime.heartbeats import (  # noqa: F401
-    CADENCE_MIN_INTERVAL_SECS,
-    is_coding_event,
-    line_changes_from_file_changes,
     note_coding_activity,
     note_coding_cadence,
 )
@@ -866,31 +619,31 @@ from kiro_crew.widget_artifacts import register_widgets_off_loop
 #: The dashboard shows its own localized copy and fix button per code.
 _SESSION_START_REFUSAL_TEXT = {
     "materialization_changed": (
-        "This crew member's agent file changed outside the Capabilities page. "
+        "This Bot's agent file changed outside the Capabilities page. "
         "Open Capabilities, review the change and save it, then start a new chat."
     ),
     "parent_identity_changed": (
-        "This crew member's parent template was moved or replaced. Open "
+        "This Bot's parent template was moved or replaced. Open "
         "Capabilities and stop following the parent, or put the parent back, "
         "then start a new chat."
     ),
     "foreign_private_copy": (
-        "This crew member uses another member's private agent. Open the crew "
+        "This Bot uses another member's private agent. Open the crew "
         "member and pick a different agent under Built from, then start a new chat."
     ),
     "project_identity_changed": (
-        "This crew member's saved capabilities belong to the project {project}. "
+        "This Bot's saved capabilities belong to the project {project}. "
         "Start the chat in {project}."
     ),
     "private_template_shadowed": (
         "Rename or remove {file} in the .kiro/agents folder of {project}, then "
-        "start a new chat. That project file hides this crew member's own agent file."
+        "start a new chat. That project file hides this Bot's own agent file."
     ),
 }
 #: ``project_identity_changed`` when the member saved with no project to name.
 _PROJECT_CHANGED_OTHER_TEXT = (
-    "This crew member's saved capabilities belong to another project. "
-    "Start the chat in the crew member's own project."
+    "This Bot's saved capabilities belong to another project. "
+    "Start the chat in the Bot's own project."
 )
 
 logger = logging.getLogger(__name__)
@@ -909,68 +662,16 @@ SESSION_NOT_FOUND_GIVE_UP_TEXT = (
 # classify them identically to the turn logic here). Re-exported here so
 # callers importing them from chat_runner resolve them.
 from kiro_crew.dashboard.chat_utils import (  # noqa: E402, F401
-    _ACTIVITY_NO_REPLY_CONTINUE_MSG,
-    _BUSY_RECOVER_MSG,
-    _COMPACTION_CONTINUE_MSG,
-    _CONN_RECOVER_MSG,
-    _EMPTY_AUTO_CONTINUE_MSG,
-    _MANUAL_RESUME_MSG,
     _POSTTOKEN_RECOVER_MSG,
-    _PROMISE_ONLY_CONTINUE_MSG,
-    _REFUSAL_FALLBACK_RESUME_MSG,
-    _SYNTHETIC_RECOVERY_MSGS,
-    APP_AGENT_REFUSED_KIND,
-    AUTH_REQUIRED_KIND,
-    AUTOMATION_NOTICE_KIND,
-    CONTEXT_OVERFLOW_KIND,
     CRON_NOTIFICATION_KIND,
-    EMPTY_RUNG_CONTINUE,
-    EMPTY_RUNG_GIVE_UP,
-    EMPTY_RUNG_REPLAY,
-    EMPTY_TURN_NOTICE_KIND,
-    FALSE_TOOL_BLOCKER_REPLAY_KIND,
-    KIRO_CLI_MISSING_KIND,
-    MCP_APP_MESSAGE_KIND,
-    MODEL_UNENTITLED_KIND,
-    SESSION_START_FAILED_KIND,
-    SPEC_HOOKS_NOTICE_KIND,
+    SEED_DECLINED_NOTICE_KIND,
     SUBAGENT_COMPLETION_KIND,
-    SUBAGENT_DELIVERY_KINDS,
     SYNTHESIS_CLEAR,
-    SYNTHESIS_HELD,
-    SYNTHESIS_UNKNOWN,
     SYNTHETIC_RECOVERY_KIND,
-    TRANSIENT_GIVE_UP_TEXT,
-    TRANSIENT_NOTICE_GIVE_UP,
-    TRANSIENT_NOTICE_META_KEY,
-    TRANSIENT_NOTICE_RESUMING,
-    TRANSIENT_NOTICE_RETRYING,
-    TRANSIENT_RESUMING_TEXT,
-    TRANSIENT_RETRY_KIND,
-    TRANSIENT_RETRYING_TEXT,
-    USAGE_LIMIT_KIND,
-    EmptyTurnActivity,
-    RecoveryPayload,
-    app_inject_row,
-    classify_empty_turn,
-    has_leaked_tool_call,
-    has_unfinished_progress_claim,
-    is_false_current_tool_blocker,
-    is_false_current_tool_blocker_near_miss,
-    is_promise_only_terminal,
-    is_synthetic_payload_item,
-    is_synthetic_recovery_item,
-    mint_options_token,
-    normalize_stop_reason,
-    payload_for_replay,
-    should_continue_after_compaction,
-    should_notice_compaction_dropped_leak,
-    should_notice_leaked_tool_call,
-    should_notice_mixed_turn_leak,
+    background_wake_absent,
     should_recover_promise_only,
     subagents_attached_async,
     synthesis_fire_verdict,
-    tool_calls_are_read_only_preparation,
 )
 
 # Consumption contract carried inside every pending-context frame, between the
@@ -1038,51 +739,10 @@ _RECIPIENT_LOGGED_CAP = 512
 _name_grant_refusal_off_loop = refusal_for_command_off_loop
 
 
-def _member_capable_backend_names() -> str:
-    """The ``agent.member_acp_backend`` values that can load a member's saved spec.
-
-    Read from :data:`ACP_BACKENDS_MEMBER_CAPABILITIES` so the remedy a refused member
-    chat shows names the set the refusal was judged against. kiro-cli's id is the
-    empty string, so it is spelled ``kiro``, the name the other remedies use.
-    """
-    names = sorted(backend or "kiro" for backend in ACP_BACKENDS_MEMBER_CAPABILITIES)
-    return ", ".join(names[:-1]) + " or " + names[-1] if len(names) > 1 else names[0]
-
-
-async def _expand_prompt_mention_off_loop(
-    message: str,
-    state: DashboardState,
-    slot: _ChatSlot,
-    *,
-    project: str | None = None,
-) -> tuple[str, str]:
-    """:func:`_expand_prompt_mention` with the filesystem half on a worker thread.
-
-    The resolve-and-read half walks the prompt roots and reads the matched file;
-    the project's ``.kiro/prompts`` is not the gateway's own directory, may be
-    network-backed, and its local half is uncacheable, so on the loop one
-    ``@mention`` on slow storage stalls every other request and the heartbeat
-    with it. Only that half is offloaded — the chip append is a loop-owned
-    mutation (see :func:`_surface_prompt_chip`) and runs here, after the
-    ``await``, which is also what keeps it ordered ahead of whatever the caller
-    appends next.
-    """
-    expanded, status, chip = await asyncio.to_thread(
-        _resolve_prompt_mention, message, _slot_prompt_project(slot, project)
-    )
-    _surface_prompt_chip(state, slot, chip)
-    return expanded, status
-
-
-# One retry task per slot key, deduped — a decline observed by the retry task
-# itself re-enters _arm_pending_reset_retry and must not stack a second task.
-_pending_reset_retries: dict[str, tuple["_ChatSlot", asyncio.Task]] = {}
-
-
 # Global cap on concurrent speculative spawns. Bounds the process/RSS burst
-# when many slots fire signals at once (bulk restore, slot surfing); a spawn
-# that cannot get a permit simply skips — the first message cold-starts as
-# it does today, so the cap only ever degrades back to current behavior.
+# when many slots fire signals at once (bulk restore, slot surfing); a
+# speculative spawn that cannot get a permit skips and the first message
+# cold-starts. The focus prefetch and FOREGROUND starts wait for a permit.
 _EAGER_SPAWN_MAX_CONCURRENT = 2
 _eager_spawn_sem = asyncio.Semaphore(_EAGER_SPAWN_MAX_CONCURRENT)
 
@@ -1093,6 +753,11 @@ _eager_spawn_sem = asyncio.Semaphore(_EAGER_SPAWN_MAX_CONCURRENT)
 # on TTL fire, on eviction, or lazily when an eviction attempt finds the
 # session already claimed/gone.
 _armed_prefetches: "dict[str, object]" = {}
+
+_starting_spawns: "dict[asyncio.Task[Any], str]" = {}
+_superseded_starts: "set[asyncio.Task[Any]]" = set()
+_start_registrations: "dict[asyncio.Task[Any], object]" = {}
+_focus_holders: "dict[asyncio.Task[Any], int]" = {}
 
 # Bumped at every registration (_cap_armed_prefetches). An admission carries
 # the generation current when its SLOT SIGNAL arrived and may only evict
@@ -1105,78 +770,11 @@ _armed_prefetches: "dict[str, object]" = {}
 _arm_generation = 0
 
 
-def _turn_start_priority(
-    *, user_origin: bool, crew_log_actor: str, provenance_restored: bool
-) -> StartPriority:
-    """The start priority of a turn's cold start (rule: ``kiro_crew.start_priority``).
-
-    FOREGROUND only for a turn a person sent: authenticated-human provenance this
-    process observed, owned by the user -- the same predicate the crew-log gates
-    use (``_crew_log_actor == "user" and not _turn_provenance_restored``). That
-    covers a typed turn, a person's Resume/Continue press and the runner's requeue
-    of a person's failed turn; a self-wake, a dispatch-named actor (cron, sub-agent,
-    gateway, app, crew) or a restored queue entry starts BACKGROUND.
-    """
-    return person_priority(user_origin and crew_log_actor == "user" and not provenance_restored)
-
-
 #: How long the first message's early embedding may wait for the shared embedder.
 #: It outlasts a cold session start plus the longest wait a build may join it for
 #: (``STARTUP_RECALL_TIMEOUT_MAX_SECS``). Past it a queued embed is dropped and the
 #: build embeds for itself; an embed already running finishes and is cached.
 _STARTUP_QUERY_PREWARM_SECS = 30.0
-
-
-async def _prewarm_startup_query(
-    state: "DashboardState",
-    slot: "_ChatSlot",
-    text: str,
-    *,
-    memory_store: str | None,
-    execution_context: Any,
-) -> None:
-    """Start embedding a turn's first message ahead of its session-start build.
-
-    Runs beside whatever the turn does next (``session/new`` on a cold start). The
-    build then reads the cached vector, or joins the running embed and waits for it
-    up to ``memory.startup_recall_timeout_secs``, ranking by keyword past it.
-    """
-    builder = state.context_builder
-    if not _startup_query_prewarm_applies(builder, slot, text, execution_context):
-        return
-    task = asyncio.create_task(
-        _embed_startup_query_off_loop(
-            builder, text, workspace=slot.workspace or None, memory_store=memory_store
-        )
-    )
-    state._background_tasks.add(task)
-    task.add_done_callback(state._background_tasks.discard)
-    # One loop step: the task submits its embed to the recall pool before the caller
-    # submits the build, so the build usually finds that embed in flight and joins it
-    # within its own deadline. A pool too busy to start it first leaves the build to
-    # embed for itself, as it does without this.
-    await asyncio.sleep(0)
-
-
-async def _embed_startup_query_off_loop(
-    builder: Any, text: str, *, workspace: str | None, memory_store: str | None
-) -> None:
-    """Run ``embed_startup_query`` on the recall pool. A failure only costs the head start."""
-    from kiro_crew.embeddings import PRIORITY_INTERACTIVE, EmbeddingWork, embedding_work
-
-    # A deadline of its own also routes the job to the recall pool, so the embed
-    # never holds a worker a prompt build needs.
-    token = embedding_work.set(
-        EmbeddingWork(time.monotonic() + _STARTUP_QUERY_PREWARM_SECS, priority=PRIORITY_INTERACTIVE)
-    )
-    try:
-        await run_in_embed_pool(
-            embed_startup_query, builder, text, workspace=workspace, memory_store=memory_store
-        )
-    except Exception:  # noqa: BLE001 - the build embeds for itself when this does not
-        logger.debug("First-message embedding was not started early", exc_info=True)
-    finally:
-        embedding_work.reset(token)
 
 
 # One entry per gateway memory-preparation task that has parked at least one
@@ -1188,6 +786,56 @@ _PARKED_FOR_MEMORY: "weakref.WeakKeyDictionary[Any, dict[str, bool]]" = weakref.
 
 
 _P = ParamSpec("_P")
+
+
+def _segment_user_span(turn: Any, full_message: str) -> str:
+    """*full_message* as a :class:`~kiro_crew.prompt_segments.SegmentedPrompt`.
+
+    ``build_message`` marked its prompt's provenance (``turn._prompt_segments``)
+    and every later step is a pure prepend, so the new prefix is injected and the
+    marked segments follow it unchanged. A prompt that no context builder
+    assembled is the user's own message and goes out as it is. A turn whose text
+    the person did not write (``turn._text_injected``) is injected throughout.
+
+    Never a plain string once segments exist: a plain string reads as all user,
+    which would upgrade every injected path. If the sent tail differs from what
+    was assembled, the whole prompt is marked injected and nothing is upgraded.
+    """
+    if getattr(turn, "_text_injected", False) is True:
+        return prompt_segments.SegmentedPrompt([(prompt_segments.SOURCE_INJECTED, full_message)])
+    segments = getattr(turn, "_prompt_segments", ())
+    if not segments:
+        return full_message
+    assembled = "".join(text for _, text in segments)
+    if full_message.endswith(assembled):
+        prefix = full_message[: len(full_message) - len(assembled)]
+        return prompt_segments.SegmentedPrompt(
+            [(prompt_segments.SOURCE_INJECTED, prefix), *segments]
+        )
+    logger.warning("prompt segments: the assembled prompt is not the sent tail; upgrading nothing")
+    return prompt_segments.SegmentedPrompt([(prompt_segments.SOURCE_INJECTED, full_message)])
+
+
+def _sent_text_names_a_picture(turn: Any, message: str, is_slash: bool) -> bool:
+    """Whether the text this turn sent as the person's names a picture to attach.
+
+    ``build_prompt_blocks`` attaches only from the prompt's ``user`` segments, so
+    only those are read, segmented as :func:`_segment_user_span` sent them and each
+    judged alone: injected text (a recovery the runner wrote, a cancelled turn's
+    preamble, queued context) names no picture this turn attached. A command goes
+    out as typed, and a turn that failed before it assembled a prompt sent none,
+    so both are read whole. The prompt is read off the instance because a declared
+    turn field that is not bound yet raises on attribute access.
+    """
+    full_message = vars(turn).get("full_message")
+    if is_slash or full_message is None:
+        return _current_turn_carries_image_ref(message)
+    sent = _segment_user_span(turn, full_message)
+    return any(
+        _current_turn_carries_image_ref(text)
+        for source, text in prompt_segments.segments_of(sent)
+        if source == prompt_segments.SOURCE_USER
+    )
 
 
 def _hands_off_queue_on_exit(
@@ -1213,12 +861,51 @@ def _hands_off_queue_on_exit(
         turn_exit = _TurnExit()
         closing = False
         setup_failed = False
+        # A Dashboard card's turn is registered for its whole length, so the spawn gate
+        # can tell that the parent is one (see card_send.card_turn). Not read off the
+        # session's approval policy: other writers rewrite that.
+        from kiro_crew.dashboard import card_send
+
+        card_mark = (
+            card_send.card_turn(effective_session_key(slot))
+            if kwargs.get("_card_origin") is True or _grant_of(slot)
+            else None
+        )
+        if card_mark is not None:
+            card_mark.__enter__()
+        # The owner's own dashboard words end a Slack shared user's hold on the
+        # session's owner-data tools (slack.turn_requester).
+        from kiro_crew.slack.turn_requester import note_dashboard_turn
+
+        note_dashboard_turn(state, slot, kwargs)
+        # A Stop pressed while fair admission or the turn's preparation waits
+        # finds this runner here and ends it (``_preparing_turn``). An
+        # agent-started turn is left out: its cycle already runs natively, and
+        # only its own stream can cancel it.
+        turn_exit.runner = asyncio.current_task()
+        if kwargs.get("_agent_started") is not True:
+            slot._preparing_turn = turn_exit
         try:
-            await fn(state, slot, turn_exit, *args, **kwargs)
+            # Shared Crew fair admission for a turn no admitted work started
+            # (shared_crew.turn_gate); a pass-through when admission is off.
+            from kiro_crew.shared_crew.turn_gate import gate_turn
+
+            # The turn is the chat output seam: with the owner's redaction setting
+            # off, nothing it streams, saves or shows is redacted (redaction_seams).
+            with redaction_seams.output_seam(redaction_seams.CHAT):
+                await gate_turn(
+                    state,
+                    slot,
+                    args[0] if args else "",
+                    kwargs,
+                    lambda: fn(state, slot, turn_exit, *args, **kwargs),
+                    stop_reason=lambda: turn_exit.stop_reason,
+                )
         except GeneratorExit:
             closing = True
             raise
         except Exception:
+            turn_exit.failed = True
             if turn_exit.outcome is None and not turn_exit.handed_off:
                 _note_failed_before_the_try(slot, turn_exit)
                 # A local command's handler failing is that entry's own failure;
@@ -1227,6 +914,12 @@ def _hands_off_queue_on_exit(
                 setup_failed = not turn_exit.local_command
             raise
         finally:
+            # Released FIRST, before anything that can await: the turn's own work is
+            # over, and a cancel the tail below defers and re-raises must not skip it.
+            if card_mark is not None:
+                card_mark.__exit__(None, None, None)
+            if getattr(slot, "_preparing_turn", None) is turn_exit:
+                slot._preparing_turn = None
             if not closing and not turn_exit.handed_off:
                 try:
                     # A cancel landing inside the tail is deferred until the
@@ -1242,35 +935,6 @@ def _hands_off_queue_on_exit(
                     )
 
     return guarded
-
-
-def _emit_ttft_metric(t0: float, session_key: str, *, is_new: bool, resumed: bool) -> None:
-    """Emit the user-message → first-visible-token latency histogram.
-
-    Best-effort, one point per top-level user prompt. ``first_turn`` splits the
-    cold-path population eager spawn targets (the slot's first message) from
-    steady-state turns, and ``resumed`` separates ``session/load`` costs — the
-    same attribution axes as the startup metric, so the two histograms can be
-    read side by side.
-    """
-    try:
-        # Re-read at call time even though the module also imports it at the
-        # top: the rebind is what lets a test patching
-        # ``kiro_crew.metrics.provider.get_recorder`` reach this emit.
-        from kiro_crew.metrics.provider import get_recorder  # noqa: F811
-
-        get_recorder().histogram(
-            "kirocrew.chat.first_token.duration",
-            (time.monotonic() - t0) * 1000.0,
-            unit="ms",
-            attrs={
-                "channel": telemetry_channel_of(session_key),
-                "first_turn": bool(is_new),
-                "resumed": bool(resumed),
-            },
-        )
-    except Exception:
-        logger.debug("TTFT metric emission failed", exc_info=True)
 
 
 class _MemoryUnavailable(RuntimeError):
@@ -1302,116 +966,6 @@ _TODO_BLOCK_READ_EVENT_KINDS = frozenset(
 )
 
 
-class _AbnormalTurnEvent:
-    """Minimal ``event`` carrier for the abnormal-end usage row.
-
-    ``_build_token_record`` reads a turn's billing off ``event.usage`` and its
-    terminal reason off ``event.stop_reason`` -- the same two attributes an
-    ``AcpEvent`` exposes at ``EVENT_COMPLETE``. A turn that ends through
-    ``_persist_partial_reply`` never produced that event, so this wraps the
-    recovered :class:`TurnUsage` and the turn's stop reason in the shape the
-    record builder already reads, and nothing more.
-    """
-
-    __slots__ = ("usage", "stop_reason")
-
-    def __init__(self, usage: TurnUsage, stop_reason: str) -> None:
-        self.usage = usage
-        self.stop_reason = stop_reason
-
-
-async def _persist_abnormal_turn_usage(
-    slot: "_ChatSlot",
-    client: object,
-    session_key: str,
-    *,
-    elapsed_ms: int,
-    stop_reason: str,
-    since: object = _NO_PRIOR_STATS,
-    usage: TurnUsage | None = None,
-) -> bool:
-    """Write the usage row for a turn ending without ``EVENT_COMPLETE``.
-
-    The dashboard's one ``persist_token_record_async`` call sits in the
-    ``EVENT_COMPLETE`` branch, so every turn that ends through
-    ``_persist_partial_reply`` instead -- the turn ceiling, the Stop button, a
-    signed-out CLI mid-turn, and the other recovery paths that share that seam
-    -- records no credits however much it billed. This is the accounting half of
-    that gap: it recovers the turn's billing from the still live provider
-    (``provider_last_turn_usage`` reads the credits kiro-cli accumulated on
-    ``last_prompt_stats``) and writes the same row the complete path writes,
-    keyed and attributed the same way. This seam persists the row ONLY -- it
-    emits no histogram sample. The row's persist opts out of the metric
-    (``emit_metric=False``) because the persist would key the sample on
-    ``slot.key``, filing a linked-channel abnormal turn under ``dashboard``
-    instead of its channel surface; abnormal-turn sampling is out of this
-    change's scope, so the sample is simply not emitted rather than re-keyed.
-
-    ``client`` is the OUTER provider wrapper (``providers/acp`` /
-    ``acp/session_provider``): attribution reads -- ``provider_seam``,
-    ``read_context_tokens``, the effective agent -- live there, so the inner
-    ``AcpClient`` would label every row ``provider="acp"`` with a ``(0, 0)``
-    context window. The caller passes the inner handle only to decide liveness,
-    and runs this before the ``finally`` drops ``slot._acp_client`` -- the one
-    point the credits are still reachable.
-
-    ``since`` is the per-turn stats object snapshotted BEFORE the turn's
-    cancellable work: a dispatch that dies before the runtime installs fresh
-    stats (a busy session, a dead runtime, an expired credential) leaves the
-    PREVIOUS turn's object in place, still carrying credits already recorded, and
-    ``provider_last_turn_usage``'s identity check against ``since`` reports
-    nothing rather than billing that earlier turn a second time.
-
-    Gated by ``usage_has_billing`` for the same reason the ``EVENT_COMPLETE``
-    call is: a turn that billed nothing writes no row. Returns ``True`` once the
-    row has been written, so the caller marks the turn recorded and this stays
-    once-per-turn across the seam's callers. Never raises -- these are
-    best-effort analytics, as the complete path's own persist is.
-
-    ``usage`` is the turn's billing when the caller already read it (the Stop
-    footer shares the one read, because ``provider_last_turn_usage`` consumes
-    the accumulated total); ``None`` reads it here.
-    """
-    try:
-        if usage is None:
-            usage = provider_last_turn_usage(client, since=since)
-        if not usage_has_billing(usage):
-            return False
-        _provider_name = capabilities_of(client).provider_seam
-        _record_model = read_turn_model(client) or slot.model
-        _ctx_used, _ctx_window = read_context_tokens(client)
-        await persist_token_record_async(
-            slot.key,
-            _record_model,
-            _AbnormalTurnEvent(usage, stop_reason),
-            provider=_provider_name,
-            surface=telemetry_channel_of(session_key),
-            agent=read_effective_agent(client) or slot.agent or "",
-            context_used=_ctx_used,
-            context_window=_ctx_window,
-            app=getattr(slot, "_app", "") or "",
-            elapsed_ms=elapsed_ms,
-            model_source=client,
-            # Abnormal-turn histogram sampling is out of this change's scope
-            # (the usage ROW is the deliverable); opt the row's persist out of
-            # the metric so it does not file a sample under slot.key, which for a
-            # linked-channel turn would mis-attribute to session_source=dashboard.
-            emit_metric=False,
-        )
-        return True
-    except asyncio.CancelledError:
-        # This runs inside the turn's CancelledError teardown, so its own
-        # analytics I/O can be cancelled in turn. Swallow it: the row and sample
-        # are best-effort, and re-raising here would escape _run_chat's recovery
-        # handler and strand the durable completion the finally block still owes
-        # (test_raw_complete_survives_cancellation_during_token_persistence).
-        logger.debug("Abnormal-turn usage write cancelled for slot %s", slot.key)
-        return False
-    except Exception:
-        logger.debug("Failed to persist abnormal-turn usage for slot %s", slot.key, exc_info=True)
-        return False
-
-
 @_hands_off_queue_on_exit
 async def _run_chat(
     state: DashboardState,
@@ -1436,6 +990,15 @@ async def _run_chat(
     # list. Optional so the many existing callers and test doubles stay valid.
     _attachment_meta: "dict[str, list[str]] | None" = None,
     _synthetic_payload: bool = False,
+    # Text the person did not write: it goes out as injected context (_segment_user_span).
+    _text_injected: bool = False,
+    # The words typed beside an @mention whose prompt body is context: the only
+    # text of the turn that goes out as the person's (``_ChatTurn._mention_typed_words``).
+    _typed_beside_mention: str | None = None,
+    # The one user segment of the API request this turn retries, which its skill
+    # expansion reads (``_ChatTurn._carried_user_segment``). The queue drain and
+    # Regenerate set it.
+    _carried_user_segment: str | None = None,
     # The recovery replays this dispatch IS: the families whose recorded queue id
     # the drained entry carries (``RecoveryReplays.claim``). Identity travels as a
     # parameter because the message TEXT cannot carry it -- the drain redacts
@@ -1456,6 +1019,10 @@ async def _run_chat(
     # completion (marked by ``_queue_recovery``), not runner-written text such as
     # a continuation or a retry prompt. Only the queue drain sets it.
     _replays_completion: bool = False,
+    # The drained recovery replays a person's request: the sender line its first
+    # attempt stamped, kept out of the requeued text. Only the queue drain sets
+    # it, from an entry key ``_queue_recovery`` wrote.
+    _recovery_sender: str = "",
     # The drained entry is a steer that may already have been delivered
     # (``STEER_POSSIBLY_DELIVERED_META``): the model input, and only it, is led
     # by ``STEER_POSSIBLY_DELIVERED_NOTE``.
@@ -1463,12 +1030,22 @@ async def _run_chat(
     _responsive_human: bool = False,
     _responsive_protected: bool = False,
     _directive_user_origin: bool = False,
+    # *message* is what the person typed, so it may name an unsigned KAS MCP
+    # server to sign in to. False for a prompt composed from other text, such
+    # as the OpenAI-compatible endpoint's flattened conversation, whose system
+    # and assistant turns could name a server the person never asked for.
+    _message_is_typed: bool = True,
     # This turn was drained from a queue entry a PREVIOUS process accepted
     # (`slot_queue_repository.RESTORED_QUEUE_KEY`). Its provenance therefore
     # rests on an ordinary writable file rather than on anything this process
     # observed, and a restored entry carries no actor at all -- which reads as
     # `user`. Only the queue drain sets it, and it is never persisted.
     _turn_provenance_restored: bool = False,
+    # Every consumed queue entry asked for a BACKGROUND cold start
+    # (``START_BACKGROUND_META_KEY`` in its meta). A person's provenance stays as
+    # it is; only the start priority drops, for a turn a person started without
+    # waiting on it (the bulk Resume). Only the queue drain sets it.
+    _turn_start_background: bool = False,
     # This turn is the delivered wake of a nudge/monitor loop bound to THIS slot
     # (set only by ``GatewayOrchestrator._fire_dashboard_nudge``). It is the
     # second producer the session-directive consumer admits as "the session's
@@ -1493,13 +1070,64 @@ async def _run_chat(
     # deactivate a loop whose config advanced since (the A->B->A race that a
     # message-value key could not tell apart). Captured by the fire path.
     _directive_loop_gen: int = 0,
+    # The drained synthetic-recovery entry was queued by a loop's own cycle (marked
+    # by ``_queue_recovery``), or is a loop's requeued steered wake: that loop's
+    # ``(id, config generation)``. It grants no wake authority; a fault that ends
+    # this turn is charged to that loop as its cycle's. Only the queue drain sets it.
+    _recovered_wake: tuple[str, int] | None = None,
+    # The text skill triggers match on a loop's wake, when it is not the
+    # message: a plain nudge passes the loop's own message, without the cycle
+    # header the fire path prepends. ``None`` matches the turn's own text. Set
+    # only by ``_fire_dashboard_nudge``.
+    _skill_trigger_text: str | None = None,
     _directive_channel_origin: bool = False,
+    # The Slack channels a channel-origin turn's words were typed in, stamped by
+    # the producer that knew them. Turn admission checks the turn against these
+    # channels' configured agents whether or not the thread is still linked, so
+    # an unlink or relink while the turn waits cannot move it off that check.
+    _directive_source_channels: tuple[str, ...] = (),
+    # Whether the OWNER's own dashboard request dispatched this turn
+    # (`is_host_owner_dashboard_request`; a Shared Crew teammate's is not the
+    # owner's), declared by the dashboard send, regenerate
+    # and rewind handlers and by the queue drain. It rides this call rather than
+    # the slot, so it ends with the dispatch it belongs to: a dispatch that never
+    # starts takes it with it, and one that does not declare starts from False.
+    # Adopted into `_turn_owner_sent` only for a turn the person sent.
+    _directive_owner_origin: bool = False,
     # The message is turn CONTENT and its first word is never read as a dashboard
     # command: set by the drain for an entry the channel hand-off stamped
     # (``COMMANDS_OFF_META_KEY``). A channel's own queue already replays every
     # entry this way; without the switch, a channel's queued "/clear" would be the
     # one queued "/clear" in the system that ran instead of being said.
     _commands_off: bool = False,
+    # The message's ``@prompt`` and ``$skill`` mentions stay text: a chat option
+    # tap's label, or a drained entry stamped ``EXPANSIONS_OFF_META_KEY``.
+    _expansions_off: bool = False,
+    # A verbatim recovery replay of a dashboard prompt whose first attempt died
+    # before the mirror posted its echo. Set only by the drain, from the entry's
+    # ``MIRROR_ECHO_OWED_META_KEY`` stamp, so the replay is echoed once.
+    _recovery_echo_owed: bool = False,
+    # The turn runs a Dashboard card's reply (``card_send``): words a page chose, not
+    # words the person typed. It never inherits an auto-approval, so every tool call
+    # it makes reaches the approval card, whatever the thread's trust, trust-reads,
+    # trusted patterns, hook auto-approve list or YOLO say (``_on_permission_request``).
+    # Stamped by ``api_chat``, carried through a recovery requeue by the entry's
+    # ``cardOrigin`` meta, and read by nothing else.
+    _card_origin: bool = False,
+    # The prompt is already in the linked channel conversation (``channel_prompt``):
+    # the mirror does not quote it there again. Stamped by ``api_chat`` and carried
+    # through the queue by the entry's ``promptOnChannel`` meta.
+    _prompt_on_channel: bool = False,
+    # A Bot's Heartbeat wake (``mate_welcome.dispatch_hidden_turn``), or a Slack thread
+    # reply that names the bot nowhere (``route_linked_thread``): a linked thread
+    # or channel gets only the final reply -- no "Thinking…" placeholder, no task
+    # stream, and no outcome line for a quiet end.
+    _mirror_reply_only: bool = False,
+    # The Slack message this turn answers, routed from its linked thread
+    # (``route_linked_thread``): the thread's session key, the sender, and whether
+    # it was a voice memo. The mirror speaks the answer there as an unlinked
+    # thread's is spoken. None (every other turn) keeps the mirror text-only.
+    _slack_voice: tuple[str, str, bool] | None = None,
     # Who caused this turn, from the dispatch that knows -- a consumed queue
     # entry's enqueue-time ``kind`` tag, or an injector calling this runner
     # directly. Recorded in the session's log, so it must not be derivable from
@@ -1507,18 +1135,25 @@ async def _run_chat(
     # crew log's whole premise is that a reader takes it as fact. Empty means no
     # dispatch claimed it, which the crew log records as ``user``.
     _turn_actor: str = "",
+    # Sound-only server provenance for a queued batch or a peer session's
+    # ``session_send``. ``None`` lets the structural actor decide; a queue drain
+    # passes True or False because its per-entry all() outranks the batch actor.
+    _sound_automation: bool | None = None,
+    # The agent started this turn itself between prompts (``agent_started``): the
+    # turn sends no prompt and reads the session's pending turn instead. Set only
+    # by ``agent_started._on_agent_turn``, with an empty *message*.
+    _agent_started: bool = False,
     regenerate_hint: str = "",
     _on_consumed: "Callable[[bool], None] | None" = None,
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None" = None,
     monitor_completion: MonitorCompletionHook | None = None,
     _current_message: dict | None = None,
+    # The queue entries this turn was drained from, put back on a sign-in failure.
+    _queued_entries: "tuple[dict, ...]" = (),
 ) -> None:
     """Stream LLM response into *slot*.  Survives browser disconnect."""
-    _crew_log_terminal: "dict | None"
-    _spec_hooks: list
-    _spec_hooks_cwd: str | None
-    _trusted_prompt_tail: str | None
-    slot_ctx_omitted: dict[str, dict[str, Any]]
+    # An app wrote a grant's prompt, so nothing marks it as the person's words or act.
+    _app_wrote = bool(_grant_of(slot))
     turn = _ChatTurn(
         state=state,
         slot=slot,
@@ -1528,560 +1163,216 @@ async def _run_chat(
         _attachments=_attachments,
         _attachment_meta=_attachment_meta,
         _synthetic_payload=_synthetic_payload,
+        _text_injected=_text_injected or _app_wrote,
+        _typed_beside_mention=_typed_beside_mention,
+        _carried_user_segment=_carried_user_segment,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
+        _recovery_sender=_recovery_sender,
         _steer_possibly_delivered=_steer_possibly_delivered,
         _responsive_human=_responsive_human,
         _responsive_protected=_responsive_protected,
-        _directive_user_origin=_directive_user_origin,
+        _directive_user_origin=_directive_user_origin and not _app_wrote,
         _turn_provenance_restored=_turn_provenance_restored,
+        _turn_start_background=_turn_start_background,
         _directive_self_wake=_directive_self_wake,
         _directive_loop_id=_directive_loop_id,
         _directive_loop_gen=_directive_loop_gen,
-        _directive_channel_origin=_directive_channel_origin,
-        _commands_off=_commands_off,
-        _turn_actor=_turn_actor,
+        _recovered_wake=_recovered_wake,
+        _skill_trigger_text=_skill_trigger_text,
+        _directive_channel_origin=_directive_channel_origin and not _app_wrote,
+        _directive_source_channels=_directive_source_channels,
+        _directive_owner_origin=_directive_owner_origin and not _app_wrote,
+        # Nor is its first word a dashboard command, nor do its mentions name the
+        # owner's prompts or skills.
+        _commands_off=_commands_off or _app_wrote,
+        _expansions_off=_expansions_off or _app_wrote,
+        _recovery_echo_owed=_recovery_echo_owed,
+        _card_origin=_card_origin or _app_wrote,
+        _prompt_on_channel=_prompt_on_channel,
+        _mirror_reply_only=_mirror_reply_only,
+        _slack_voice=_slack_voice,
+        _turn_actor=_turn_actor or ("app" if _app_wrote and not _directive_self_wake else ""),
+        _sound_automation=_sound_automation,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
         _on_irreversibly_consumed=_on_irreversibly_consumed,
         monitor_completion=monitor_completion,
         _current_message=_current_message,
+        _agent_started=_agent_started,
+        _queued_entries=_queued_entries,
+        _message_is_typed=_message_is_typed and not _app_wrote,
     )
+    # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
+    # same population as the TTFT histogram.
+    _timed = _prompt_depth == 0 and not _synthetic_payload and not _agent_started
+    if _timed:
+        turn_timing.ensure(slot.key, "runner")
     _flow = await _turn_open(turn)
     if _flow is _Flow.END:
+        if _timed:
+            turn_timing.emit("ended_at_open")
         return
-    from kiro_crew.dashboard import responsive_chat
 
-    _activity_after_terminal = turn._activity_after_terminal
-    _compaction_completed = turn._compaction_completed
-    _compaction_dropped_leak = turn._compaction_dropped_leak
-    _compaction_notice_chunks = turn._compaction_notice_chunks
-    _compaction_started = turn._compaction_started
-    _current_replay_message = turn._current_replay_message
-    _deferred_cut_text = turn._deferred_cut_text
-    _dir_consumed_out = turn._dir_consumed_out
-    _escalation = turn._escalation
-    _failed_write_calls = turn._failed_write_calls
-    _incoming_message = turn._incoming_message
-    _l1_escalated = turn._l1_escalated
-    _l1_interrupted = turn._l1_interrupted
-    _leak_card_posted = turn._leak_card_posted
-    _native_card_output = turn._native_card_output
-    _native_card_output_len = turn._native_card_output_len
-    _native_result_seen = turn._native_result_seen
-    _native_tc_card = turn._native_tc_card
-    _native_tracker = turn._native_tracker
-    _noticed_leak = turn._noticed_leak
-    _pending_dir_for_digest = turn._pending_dir_for_digest
-    _pending_dir_tool = turn._pending_dir_tool
-    _pending_input_digest = turn._pending_input_digest
-    _pending_tools = turn._pending_tools
-    _person_steered_turn = turn._person_steered_turn
-    _recovering_compaction = turn._recovering_compaction
-    _recovering_infra = turn._recovering_infra
-    _recovering_promise = turn._recovering_promise
-    _refusal_notices = turn._refusal_notices
-    _refusal_notices_settled = turn._refusal_notices_settled
-    _refusal_reasons = turn._refusal_reasons
-    _replay_accepted_this_turn = turn._replay_accepted_this_turn
-    _responsive_owner = turn._responsive_owner
-    _responsive_recovery = turn._responsive_recovery
-    _responsive_turn = turn._responsive_turn
-    _retrying_empty = turn._retrying_empty
-    _rows_before_turn = turn._rows_before_turn
-    _saw_terminal_event = turn._saw_terminal_event
-    _saw_text_chunk = turn._saw_text_chunk
-    _seen_tool_identity = turn._seen_tool_identity
-    _shell_tool_calls = turn._shell_tool_calls
-    _stop_gen_turn_start = turn._stop_gen_turn_start
     _tcid_collapsed = turn._tcid_collapsed
     _tcid_first_source = turn._tcid_first_source
-    _terminal_directive_tcids = turn._terminal_directive_tcids
-    _terminal_synthetic = turn._terminal_synthetic
-    _thinkred = turn._thinkred
     _ttft_t0 = turn._ttft_t0
-    _ttft_visible = turn._ttft_visible
-    _turn_billed = turn._turn_billed
-    _turn_emitted = turn._turn_emitted
-    _turn_flushed_visible_text = turn._turn_flushed_visible_text
-    _turn_started = turn._turn_started
-    _turn_successful_tool_call_ids = turn._turn_successful_tool_call_ids
-    _turn_thought = turn._turn_thought
-    _turn_tool_calls = turn._turn_tool_calls
-    _turn_tool_identities = turn._turn_tool_identities
-    _wsred = turn._wsred
-    _wt_pending_coding = turn._wt_pending_coding
-    _wt_pending_dropped = turn._wt_pending_dropped
-    in_tool_group = turn.in_tool_group
-    last_heartbeat = turn.last_heartbeat
-    saw_compaction = turn.saw_compaction
     session_key = turn.session_key
     _flow = await _turn_slash_gate(turn)
     if _flow is _Flow.END:
+        if _timed:
+            turn_timing.emit("ended_at_slash_gate")
         return
-    _batch_cascade_steered = turn._batch_cascade_steered
-    _compact_after_turn_noticed = turn._compact_after_turn_noticed
-    _is_monitor_wake = turn._is_monitor_wake
-    _is_synthetic = turn._is_synthetic
-    _mirror_active_task = turn._mirror_active_task
-    _mirror_active_task_title = turn._mirror_active_task_title
-    _mirror_task_counter = turn._mirror_task_counter
-    _repeat_loop = turn._repeat_loop
-    _this_turn_is_clear = turn._this_turn_is_clear
-    first_word = turn.first_word
     is_slash = turn.is_slash
+    # Where the most recent compaction started inside `assistant_text`. A
+    # synthesized terminal arrives only at turn end, so the accumulator still
+    # holds any unfinished pre-compaction fragment, and the continuation gate
+    # judges only the text after this offset. A segment cut empties the
+    # accumulator and the next segment is wholly post-compaction, so the first
+    # chunk appended to an empty accumulator zeroes the offset: no cut site has
+    # to clear it, and a cut with no text after it leaves nothing to judge.
+    _compaction_text_offset = 0
+    turn._compaction_text_offset = _compaction_text_offset
+    # The merge-card state below is bound here, after the phases that run
+    # before the outer try and before it, so the phases cut from _run_chat, the
+    # except arms and the finally all read a defined value on every exit. It
+    # lives on the turn, which is the one storage cell those phases and this
+    # frame share.
+    # True only when an empty-response verdict found no productive activity, so
+    # the prompt is still unanswered even if the recovery ladder gives up.
+    turn._empty_verdict_left_prompt_unanswered = False
+    # Merge-card context is consumed once the prompt carrying it has reached the
+    # model's native session and stays there (``_merge_cards_reached_the_model``);
+    # every other exit returns it to the draining slot from ``_turn_record_outcome``
+    # (chat_turn/queue_cycle.py), the first phase of the finally below.
+    turn._drained_merge_contexts = []
+    turn._merge_contexts_completed = False
+    # Whether this turn lands, decided after the stream by _turn_ending_chain;
+    # bound here so the finally reads a defined value on every exit, including
+    # one that never reached the decision.
+    turn._turn_lands = False
+    # What a verbatim replay of this turn re-queues: the message without the
+    # merge-card frames the drain below prepends (``TurnContext.prefix_without_cards``);
+    # ``_queue_recovery`` substitutes it for a requeue of ``message``.
+    _message_without_merge_cards = message
+    turn._message_without_merge_cards = _message_without_merge_cards
+    # This turn's id roots the ACP turns it streams, or joins the run it reports
+    # on (dashboard/trace_binding.py). Awaited before anything below needs undoing:
+    # it binds nothing until its reads are done.
+    _trace_root = await trace_binding.bind_turn(
+        state, slot, getattr(turn, "_recovery_turn_id", ""), top=_prompt_depth == 0
+    )
+    # A turn that is not timed (a nested ``/prompts get`` turn shares its outer
+    # turn's task and context) hides the open record from every gate and phase
+    # it reaches, and gives it back on the way out.
+    _timing_hidden = None if _timed else turn_timing.suspend()
     try:
+        if _timed:
+            turn_timing.mark("admit_start")
         _flow = await _turn_admit(turn)
         if _flow is _Flow.END:
             return
-        _builtin_identity_trusted = turn._builtin_identity_trusted
-        _context_is_new = turn._context_is_new
-        _crew_log_sid = turn._crew_log_sid
-        _crew_log_turn_no = turn._crew_log_turn_no
-        _is_quick_prompt = turn._is_quick_prompt
-        _local_turn_marker_generation = turn._local_turn_marker_generation
         _replay_pending = turn._replay_pending
-        _turn_project = turn._turn_project
-        agent_model = turn.agent_model
         client = turn.client
-        execution_context = turn.execution_context
         is_new = turn.is_new
-        kiro_agent = turn.kiro_agent
-        memory_store = turn.memory_store
-        needs_session_reset = turn.needs_session_reset
-        private_member = turn.private_member
-        prompt_expanded = turn.prompt_expanded
-        provider_name = turn.provider_name
         resumed = turn.resumed
-        selected_binding = turn.selected_binding
-        user_typed_len = turn.user_typed_len
         await _turn_dispatch_prep(turn)
-        _jev_route_text = turn._jev_route_text
-        _provider_has_history = turn._provider_has_history
-        _request_prefix_context = turn._request_prefix_context
-        _user_span = turn._user_span
+        await _turn_build_prompt(turn)
         message = turn.message
-        if is_slash:
-            full_message = message
-            turn.full_message = full_message
-            sel().log_tool_invocation(
-                session_key=session_key,
-                agent=slot.agent or "kirocrew",
-                source="dashboard",
-                tool_name="slash_command",
-                tool_kind="slash",
-                outcome="bypass",
-                metadata={"command": first_word, "slot": slot.key},
-            )
-        elif state.context_builder:
-
-            # Length of the message as the user's text stands NOW (after any
-            # @prompt/$skill expansion, before the context this branch prepends).
-            # The difference against len(message) at build_message time is how
-            # far the user's text was pushed down — its offset for split_blocks.
-            _core_msg_len = len(message)
-
-            # Record that a non-slash context-bearing turn ASSEMBLED its history
-            # replay — this is the ``elif state.context_builder:`` arm, so a slash
-            # command (the ``if is_slash:`` arm above) never reaches it. The build
-            # arm's replay only reaches the provider when the stream starts, so a
-            # pre-output backend 5xx fails AFTER assembly and the re-queue needs the
-            # debt — the finally settles it (gated on this flag) only once the
-            # provider durably keeps the prompt. The suppression arm (a reset asked
-            # to forget) pays the debt directly inside the helper.
-            if _context_is_new and not _provider_has_history:
-                _first_turn_history_assembled = True
-                turn._first_turn_history_assembled = _first_turn_history_assembled
-            compressed = await _session_replay_history(
-                state,
-                state.context_builder,
-                slot,
-                client,
-                session_key,
-                _context_is_new=_context_is_new,
-                _provider_has_history=_provider_has_history,
-                _current_replay_message=_current_replay_message,
-            )
-            # After a soft-cancel, kiro-cli drops the cancelled turn from its
-            # conversation log — but everything BEFORE the cancel is preserved.
-            # Re-inject just the cancelled turn (user prompt + partial assistant)
-            # as a preamble so the LLM remembers what was interrupted, without
-            # duplicating older history. Flag lives on the session (set by
-            # SessionManager.stop_turn), consumed one-shot here. Use getattr
-            # for prev_turn_cancelled so test doubles don't raise on access.
-            _session = getattr(state.sessions, "_sessions", {}).get(session_key)
-            if _session is not None and getattr(_session, "prev_turn_cancelled", False):
-                _session.prev_turn_cancelled = False
-                if (
-                    not _responsive_recovery
-                    and state.context_builder
-                    and state.context_builder.conversation_log
-                ):
-                    from kiro_crew.context import (
-                        build_cancelled_turn_preamble,  # circular: context -> dashboard.chat -> chat_runner (can't top-level: context imports chat at module load); circular: context -> chat -> chat_runner; circular: context -> chat
-                    )
-
-                    preamble = build_cancelled_turn_preamble(
-                        state.context_builder.conversation_log, session_key
-                    )
-                    if preamble:
-                        message = preamble + "\n\n" + message
-                        turn.message = message
-            # A turn that CONTINUES an interrupted one, on a session this turn
-            # natively resumed (session/load). kiro-cli logs a prompt only once it
-            # is answered, so the turn cut off by the process dying is missing
-            # from what the load restored, and a resumed session gets no replay
-            # above. Re-inject that turn from the slot's own transcript, or the
-            # model is told to finish a request it cannot see.
-            if (
-                is_new
-                and _provider_has_history
-                and _synthetic_recovery_turn
-                and message in (_MANUAL_RESUME_MSG, _CONN_RECOVER_MSG, _BUSY_RECOVER_MSG)
-            ):
-                from kiro_crew.context import (  # circular: context -> chat
-                    build_interrupted_turn_preamble,
-                )
-
-                preamble = build_interrupted_turn_preamble(
-                    list(slot.messages),
-                    current=_current_replay_message,
-                    opener_inject_kinds=TURN_OPENING_INJECT_KINDS,
-                )
-                if preamble:
-                    logger.info(
-                        "Restoring the interrupted turn for natively resumed session %s",
-                        session_key,
-                    )
-                    # Minted after the egress scrub in _turn_dispatch_gates, which would
-                    # otherwise neutralize its own (registered) frame.
-                    _interrupted_turn_preamble = preamble
-                    turn._interrupted_turn_preamble = _interrupted_turn_preamble
-            logger.info("🔍 Chat slot=%s is_new=%s mode=%r", slot.key, is_new, slot.mode)
-            # Drain any pending subagent delivery failures so the LLM knows
-            # about timed-out results and can read them from disk.
-            if slot._pending_subagent_failures:
-                failures = slot._pending_subagent_failures[:]
-                slot._pending_subagent_failures.clear()
-                settle_drained_subagent_notices(state, slot, failures)
-                message = "\n\n".join(failures) + "\n\n" + message
-                turn.message = message
-            # Save raw user message before context/persona prepend for Slack
-            # mirror — avoids leaking injected context to the linked thread.
-            _user_msg_for_mirror = message
-            turn._user_msg_for_mirror = _user_msg_for_mirror
-            # Drain pending context injections (silent background context
-            # from apps/subagents).  Expired entries are discarded.
-            _ctx_prefix = drain_pending_context(slot)
-            if _ctx_prefix:
-                message = _ctx_prefix + message
-                turn.message = message
-            # Use resolved kiro agent name (e.g. "kirocrew"), not the slot
-            # name (e.g. "default"), so build_message's is_custom check
-            # correctly identifies kirocrew sessions and enables skills.
-            # Generated $skill/persona bytes travel through
-            # request_prefix_context below; ``message`` itself therefore keeps
-            # the actual current request at its tail.
-            # Folder breadcrumb: inject once per session, and again after a
-            # folder move (no session reset — it's just a label refresh).
-            folder_path = None
-            if _context_is_new or slot._folder_changed:
-                folder_path = state.folder_breadcrumb(slot.folder_id) or None
-                slot._folder_changed = False
-            # Board tags: resolve the slot's tag ids to (id, agent-policy) via
-            # the live vocabulary so the [BOARD] context line can list the tags
-            # and which are agent-writable. Canonical IDs, never the free-form
-            # ``name`` field: names are agent-writable prose and an
-            # instruction-shaped name must never enter trusted model context;
-            # ids are also the exact handles the ``chat_tag``
-            # directive consumes. Best-effort — a resolution failure must never
-            # break message assembly.
-            board_tags: list[tuple[str, str]] | None = None
-            try:
-                _slot_tags = list(getattr(slot, "tags", None) or [])
-                if _slot_tags:
-                    # Grants-store read+parse off the loop; the per-tag
-                    # resolutions below serve from the warmed cache.
-                    await asyncio.to_thread(refresh_tag_grants_cache)
-                    # Row-backed resolution: only ids with a protected grant
-                    # row reach the trusted rail — see resolve_board_tags.
-                    board_tags = resolve_board_tags(_slot_tags, state._tags) or None
-            except Exception:
-                logger.debug("board_tags resolution failed", exc_info=True)
-            _color_theme = getattr(slot, "color_theme", "")
-            # Governance gate: installed-pack persona injection
-            # is a governable capability. A policy can force-disable it wholesale
-            # (default-allow standalone). Only consult when a persona could
-            # actually be injected (new turn + installed "custom-" theme) to
-            # avoid a governance call on every ordinary turn. fail_closed=True:
-            # unlike the neighboring capability sites (spawn/messaging/...),
-            # which have always-on chokepoint checks behind governance, this
-            # gate is the ONLY enforcement of the enterprise persona
-            # off-switch — a degraded permissive Decision would silently
-            # bypass a policy that disables capabilities.theme_persona.
-            # A governance-evaluation error therefore denies (persona skipped
-            # for that turn; the chat itself is unaffected).
-            _persona_permitted = True
-            if (
-                _context_is_new
-                and isinstance(_color_theme, str)
-                and _color_theme.startswith("custom-")
-            ):
-                from kiro_crew.platform.governance_profiles import governance_permits
-
-                _decision = governance_permits(
-                    "capabilities.theme_persona",
-                    "",
-                    session_key=session_key,
-                    log_warning=False,
-                    fail_closed=True,
-                )
-                _persona_permitted = getattr(_decision, "permitted", False)
-                if not _persona_permitted:
-                    logger.info(
-                        "theme persona injection skipped: capabilities."
-                        "theme_persona denied by governance policy"
-                    )
-            if _persona_permitted:
-                persona_message = _maybe_inject_persona(
-                    message,
-                    _color_theme,
-                    _context_is_new,
-                    theme_consent_sha=getattr(slot, "theme_consent_sha", None),
-                )
-                message, persona_context = _detach_appended_context(message, persona_message)
-                turn.message = message
-                _request_prefix_context += persona_context
-                turn._request_prefix_context = _request_prefix_context
-            # Scale the injected-context budget to the active model's context
-            # window so a 200K model gets one-fifth the memory/lessons/history
-            # chars a 1M model gets (same share of the window). Resolve from the
-            # live session client (prefers its usage-reported window, else its
-            # resolved model id) — the same helper Slack uses, so both surfaces
-            # share one strategy. Unset/Auto ⇒ None ⇒ the 1M reference (unchanged
-            # default behavior).
-            from kiro_crew.context import window_for_provider_client  # circular: context -> chat
-
-            model_window = window_for_provider_client(client)
-            # Everything this branch PREPENDED (cancelled-turn preamble,
-            # subagent failures, drained pending context) sits between the
-            # request header and the user's text; record its current length.
-            # Generated skill/persona context is passed separately and never
-            # shifts the authoritative user slice.
-            _user_prepend_offset = max(0, len(message) - _core_msg_len)
-            turn._user_prepend_offset = _user_prepend_offset
-            # build_message resolves where the user's own text ENDS UP (it owns
-            # the hook rewrite, the neutralization and the multibyte fold) and
-            # writes the exact bounds into _user_span.
-            # build_message performs blocking work (episodic query embed via
-            # urllib to Ollama, file reads) — run off-loop (mc-embed bulkhead)
-            # so a slow embedding endpoint can't stall the gateway event loop.
-            # A compaction on the PREVIOUS turn dropped the session-start
-            # context, taking the skills index with it. Read-and-clear the flag
-            # here so this turn re-injects the index exactly once.
-            _needs_reinjection = consume_reinjection(state.sessions, session_key)
-            turn._needs_reinjection = _needs_reinjection
-            # Folder steering directories, resolved LIVE from the committed
-            # folder tree rather than from a value cached on the slot, so a
-            # folder edit or a re-file reaches the chats already inside it at
-            # their next session-start context with no cache to invalidate.
-            # For a template chat only the two turns that carry session-start
-            # context read the tree (a fresh provider session, or a reinjection
-            # after compaction); warm turns never touch it. A V2 MEMBER chat is
-            # different: build_message rebuilds the member's essentials
-            # envelope on EVERY turn, and that envelope declares itself the
-            # complete replacement for all prior snapshots ("do not keep
-            # applying removed sources"). Folder steering rides inside that
-            # envelope, so a warm member turn that passed no directories would
-            # hand the model a snapshot that silently withdraws the folder's
-            # guides. Resolve on every turn that rebuilds the envelope. The
-            # resolver re-validates every stored path — stat calls and
-            # realpath — so it runs off-loop. A resolution error degrades to
-            # no folder steering and a warning naming the slot; it must never
-            # fail the turn.
-            _folder_steering_dirs: tuple[str, ...] = ()
-            if slot.folder_id and _folder_steering_turn(
-                slot,
-                execution_context,
-                context_is_new=_context_is_new,
-                provider_has_history=_provider_has_history,
-                needs_reinjection=_needs_reinjection,
-            ):
-                _folder_snapshot = await state.read_folders(
-                    lambda folders: [dict(folder) for folder in folders]
-                )
-                _resolved_dirs, _steering_err = await asyncio.to_thread(
-                    _resolve_folder_steering_dirs,
-                    _folder_snapshot,
-                    slot.folder_id,
-                    slot_app=slot_steering_principal(slot, execution_context),
-                )
-                if _steering_err:
-                    logger.warning(
-                        "Folder steering unavailable for slot %s: %s", slot.key, _steering_err
-                    )
-                else:
-                    _folder_steering_dirs = tuple(_resolved_dirs)
-            # Stand up this crew's OWN vector store before the offloaded build.
-            # It has to happen here, on the loop, because init() is blocking file
-            # IO (sqlite connect, migrations, a FAISS load) that build_message's
-            # sync resolver may not perform. A no-op for the default store.
-            #
-            # Learned V2 memory is optional here: an unavailable member database
-            # leaves manual essentials available and the builder reports that
-            # learned memory could not be loaded. Temporary turns skip preparation.
-            # Legacy V1 named stores retain their Markdown/keyword fallback.
-            if not slot.blocks_reads:
-                try:
-                    await prepare_store_vectors(
-                        state.context_builder, memory_store, session_key=session_key
-                    )
-                except (OSError, ValueError):
-                    if execution_context is None or execution_context.member_id is None:
-                        raise
-                    # The builder keeps essentials and reports unavailable learned memory.
-                    logger.info("Member learned memory unavailable for context preparation")
-            # Every session-start build starts its message's embedding here, just
-            # ahead of itself, so the build joins it and waits within its deadline. A
-            # pre-warmed session gets its only early embed here; after the cold-start embed in
-            # `_turn_admit` (turn_admission), the same text is a cache hit or joins that inference.
-            if _context_is_new and not _provider_has_history and not is_slash:
-                await _prewarm_startup_query(
-                    state,
-                    slot,
-                    message,
-                    memory_store=memory_store,
-                    execution_context=execution_context,
-                )
-            # The budgets that cut a block record the cut as they write its notice;
-            # the collection gathers them for the ``context/composed`` _turn_dispatch_gates writes.
-            # It opens around the build alone, so only THIS turn's composition lands in
-            # it, and the worker thread sees it through the context the pool copies.
-            with context_omissions.collect() as _ctx_omitted:
-                full_message, _ = await run_in_embed_pool(
-                    state.context_builder.build_message,
-                    message,
-                    _context_is_new,
-                    session_key,
-                    agent=kiro_agent or slot.agent or None,
-                    resumed=_provider_has_history,
-                    workspace=slot.workspace or None,
-                    project=_turn_project or None,
-                    memory_store=memory_store,
-                    compressed_history=compressed,
-                    mode=slot.mode,
-                    blocks_reads=slot.blocks_reads,
-                    provider_type=provider_name,
-                    runtime_source="dashboard",
-                    request_prefix_context=_request_prefix_context or None,
-                    exclude_last_n=1,
-                    folder_path=folder_path,
-                    board_tags=board_tags,
-                    model_window=model_window,
-                    # Member DM threads get the four-layer member identity block.
-                    # `slot.agent` is the member the human picked (the crew name);
-                    # the `agent=` above is the TEMPLATE it resolved to, which is
-                    # why the member identity travels separately.
-                    member=slot.agent if slot.mode == "member" and slot.agent else "",
-                    execution_context=execution_context,
-                    user_text_range=user_text_span(
-                        _user_prepend_offset,
-                        user_typed_len,
-                        quick_prompt=_is_quick_prompt,
-                        prompt_expanded=prompt_expanded,
-                    ),
-                    user_span_out=_user_span,
-                    needs_reinjection=_needs_reinjection,
-                    steering_dirs=_folder_steering_dirs,
-                    context_provider=client,
-                    # Skill triggers read only what the person asked: none of
-                    # the context prepended above, and nothing at all on a turn
-                    # whose text the person did not write (a recovery or Continue
-                    # continuation, the synthesis prompt, an MCP App's message).
-                    skill_trigger_text="" if _is_synthetic else _jev_route_text,
-                )
-                turn.full_message = full_message
-            slot_ctx_omitted = dict(_ctx_omitted)
-            turn.slot_ctx_omitted = slot_ctx_omitted
-            # The reported span is valid for the message as build_message
-            # returned it. Several later steps PREPEND to the finished prompt
-            # (incognito/temporary notice, re-injected history, hook context, a
-            # regenerate system line), each of which slides the span. Rather than
-            # patch every site, snapshot the length and the spanned text here and
-            # re-derive the offset once, in _turn_dispatch_gates just before classification,
-            # and verify the shifted span still holds the same text, so a future transform
-            # that breaks the assumption degrades to the legacy reconstruction
-            # instead of silently persisting a wrong attribution.
-            if len(_user_span) == 2:
-                _span_probe = full_message[_user_span[0] : _user_span[1]]
-                turn._span_probe = _span_probe
-                _span_base_len = len(full_message)
-                turn._span_base_len = _span_base_len
-            full_message = _apply_incognito_prefix(slot, full_message)
-            turn.full_message = full_message
-            _trusted_prompt_tail = full_message
-            turn._trusted_prompt_tail = _trusted_prompt_tail
-        else:
-            full_message = _request_prefix_context + message
-            turn.full_message = full_message
-            if _context_is_new and not _provider_has_history:
-                # Mirror the builder arm (above): this is the one place a
-                # context-bearing turn in the builder-less fallback handles its
-                # history, so settle the FRESH first-turn debt here too. A reset
-                # that asked to forget pays it now; otherwise record that history
-                # was assembled and let the finally settle it on a durably-kept
-                # turn. Without this a standalone dashboard with no context_builder
-                # leaves the debt armed and re-prepends full history every turn.
-                _first_turn_history_assembled = True
-                turn._first_turn_history_assembled = _first_turn_history_assembled
-                if state.sessions.consume_replay_suppression(session_key):
-                    state.sessions.consume_first_turn_history_owed(session_key)
-                    logger.info(
-                        "Session replay suppressed by an explicit conversation reset: %s",
-                        session_key,
-                    )
-                else:
-                    from kiro_crew.dashboard.chat_persistence import _build_history_prefix
-
-                    history = await asyncio.to_thread(
-                        _build_history_prefix,
-                        slot,
-                        conversation_log=state.conversation_log,
-                        current_message=_current_replay_message,
-                    )
-                    full_message = history + full_message
-                    turn.full_message = full_message
+        if _timed:
+            turn_timing.mark("prompt_built")
 
         # No await from here to the stream loop: begin_turn (in _turn_dispatch_gates) and the
         # stream's turn registration stay one yield-free span.
         _flow = await _turn_dispatch_gates(turn)
         if _flow is _Flow.END:
             return
-        _crew_log_step = turn._crew_log_step
-        _crew_log_step_t0 = turn._crew_log_step_t0
-        _mirror_chan = turn._mirror_chan
-        _mirror_stream_ts = turn._mirror_stream_ts
-        _mirror_thread = turn._mirror_thread
-        _stall_command = turn._stall_command
-        _stall_evidence = turn._stall_evidence
-        _stall_status = turn._stall_status
-        _stall_tool_title = turn._stall_tool_title
-        _stop_class = turn._stop_class
-        _stop_reason = turn._stop_reason
         _todo_recovery_carried = turn._todo_recovery_carried
         _todo_sync_rendered = turn._todo_sync_rendered
-        _turn_cost_usd = turn._turn_cost_usd
-        _turn_credits = turn._turn_credits
-        _turn_elapsed_ms = turn._turn_elapsed_ms
-        _turn_model = turn._turn_model
-        _turn_msg_boundary = turn._turn_msg_boundary
-        _turn_refusal = turn._turn_refusal
-        _turn_start_mid = turn._turn_start_mid
-        _turn_t0 = turn._turn_t0
         full_message = turn.full_message
-        event_stream = client.stream_command(message) if is_slash else client.stream(full_message)
+        if (
+            not is_slash
+            and not turn._kas_observe
+            and _message_is_typed
+            and not turn._text_injected
+            and turn._directive_user_origin
+            and not turn._turn_provenance_restored
+            and not turn._turn_actor
+            and not turn._is_synthetic
+            and not turn._directive_self_wake
+            and turn._prompt_depth == 0
+        ):
+            # Require human-send provenance: generated app dispatches can have
+            # no actor or synthetic flag, but are not the person's words. Nor is
+            # text marked injected, such as a launch the person sent unseen.
+            # Hand over only what they typed, before `@prompt`/`$skill` expansion
+            # and any runner-authored prepend that could name an unsigned server.
+            note = getattr(client, "note_user_message", None)
+            if note is not None:
+                note(turn.user_typed_message)
+        # The gateway-wide heartbeat ticks while any turn holds it; released first
+        # in ``finally`` below.
+        state.hold_turn_heartbeat(turn, slot.key)
+        # This turn's stream alone draws what Claude Code's background work made; the
+        # release takes the mark back.
+        _expect_background_draw(client)
+        # Any turn at a number takes it over in the Context tab's "Prompt as sent",
+        # so a command or an agent-started turn there shows no earlier prompt's text.
+        if crew_log_enabled() and turn._crew_log_sid and turn._crew_log_turn_no > 0:
+            prompt_trace.forget_from(turn._crew_log_sid, turn._crew_log_turn_no)
+        # The prefixes added after assembly made the prompt a plain string again;
+        # re-apply build_message's provenance so only the user's text is upgraded.
+        if _agent_started:
+            event_stream = turn._agent_turn_stream = client.stream_unsolicited()
+        elif turn._kas_observe:
+            # Reads the turn KAS started on this session itself; sends nothing.
+            event_stream = client.stream_observe()
+        elif is_slash:
+            if turn.first_word == "/compact":
+                _begin_compact_command(turn)
+            event_stream = client.stream_command(message)
+        else:
+            prompt = _segment_user_span(turn, full_message)
+            # The Context tab's "Prompt as sent". Only a turn it can show (the crew
+            # log draws its rows) and never a restricted session's: the slot's own
+            # mode too, as a channel-born slot's key can miss the key-based check.
+            if (
+                crew_log_enabled()
+                and not slot.is_restricted
+                and not is_restricted_session_key(state, session_key)
+            ):
+                prompt_trace.expect(client, prompt, turn._crew_log_sid, turn._crew_log_turn_no)
+            event_stream = client.stream(prompt)
+        if _timed:
+            turn_timing.mark("stream_open")
+            # The stream's own wait: stream open to its first event of any kind,
+            # stored beside ``ttft_ms``, whose clock starts before admission.
+            turn._first_event = _FirstVisibleClock(time.monotonic())
+            if not is_slash:
+                event_stream = _disarming_first_event_notice(turn, event_stream)
+                _arm_first_event_notice(turn)
+        # Admission, the session claim, the prompt build and every gate are
+        # behind this turn, so the session's background helpers (title, tags)
+        # cannot delay it from here on: this is the mark they wait for.
+        prompt_handed_off(slot)
         async for event in event_stream:
+            if _timed:
+                turn_timing.mark("first_event")
+            turn._first_event.mark("event")
+            if is_visible_output(event):
+                # Thinking excluded: the first text or tool call ends the wait
+                # the person sees (``first_visible_ms`` beside ``ttft_ms``).
+                turn._ttft_visible.mark_visible()
+            prompt_answered(slot)
+            _disarm_first_event_notice(turn)
+            # A usage_update moves the counts without an event of its own, so
+            # each event is the chance to show it while the turn runs.
+            _broadcast_live_context(turn)
+            if turn._agent_cancel_owed:
+                await _send_owed_agent_cancel(turn, client, event)
+            if _ask_the_owed_cancel_answered(turn, event):
+                continue
             if (_todo_sync_rendered or _todo_recovery_carried) and (
                 event.kind in _TODO_BLOCK_READ_EVENT_KINDS
             ):
@@ -2114,15 +1405,13 @@ async def _run_chat(
                 turn._replay_pending = _replay_pending
                 _replay_accepted_this_turn = True
                 turn._replay_accepted_this_turn = _replay_accepted_this_turn
-            # Heartbeat every 5s during long operations
-            if time.time() - last_heartbeat > 5:
-                state.broadcast_ws("heartbeat", {"slot": slot.key, "ts": time.time()})
-                last_heartbeat = time.time()
-                turn.last_heartbeat = last_heartbeat
-
             # First visible model output for this user prompt — emit TTFT once.
             if _ttft_t0 is not None and event.kind in (EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK):
                 _emit_ttft_metric(_ttft_t0, session_key, is_new=is_new, resumed=resumed)
+                if _timed:
+                    turn_timing.mark("first_visible")
+                    turn_timing.note(is_new=bool(is_new), resumed=bool(resumed), kind=event.kind)
+                    turn_timing.emit("visible")
                 _ttft_t0 = None
                 turn._ttft_t0 = _ttft_t0
 
@@ -2170,6189 +1459,115 @@ async def _run_chat(
                 )
 
             if event.kind == EVENT_TEXT_CHUNK:
-                # If we just exited a tool group, finalize the streaming
-                # message so post-tool text starts a fresh message.
-                if in_tool_group:
-                    _flush_text_stream(turn)
-                    _open_construct = open_construct_at_end(turn.assistant_text)
-                    if turn.assistant_text and _open_construct:
-                        _deferred_cut_text = turn.assistant_text
-                        turn._deferred_cut_text = _deferred_cut_text
-                        logger.debug(
-                            "segment cut deferred on %s — %s still open",
-                            slot.key,
-                            _open_construct,
-                        )
-                    elif turn.assistant_text:
-                        _flush_segment(state, slot, turn.assistant_text)
-                        turn.assistant_text = ""
-                        _turn_flushed_visible_text = True
-                        turn._turn_flushed_visible_text = _turn_flushed_visible_text
-                    else:
-                        # No accumulated text, but still tell frontend to
-                        # finalize any streaming message before tools.
-                        state.broadcast_ws("chat_segment", {"slot": slot.key})
-                    # Fallback: text after tools means all preceding tools
-                    # are complete — mark any that weren't already marked
-                    # (e.g. tools with no output).
-                    for m in reversed(slot.messages):
-                        if m.get("role") == "tool" and not m.get("meta", {}).get("done"):
-                            m.setdefault("meta", {})["done"] = True
-                            tcid = m.get("meta", {}).get("tool_call_id", "")
-                            if tcid:
-                                state.broadcast_ws(
-                                    "tool_result",
-                                    {
-                                        "slot": slot.key,
-                                        "tool_call_id": tcid,
-                                        "output": "",
-                                        "final": True,
-                                    },
-                                )
-                        # A `card` row is a change card / guide offer the
-                        # tool group's own call put into the conversation, so
-                        # the scan reads past it like the tool rows around it.
-                        elif m.get("role") not in ("tool", "permission", "chunk", "card"):
-                            break
-                    # The same inference for the log. A tool that produced no
-                    # output sent no result frame, so its call is still open here;
-                    # without this it stays open for the life of the file.
-                    #
-                    # `completed` is passed EXPLICITLY, and only here: the model
-                    # went on to produce this text, so the tools it was waiting on
-                    # did finish. The turn-end closers cannot say that and take the
-                    # emitter's `unknown` default instead.
-                    crew_log_emit.close_open_tool_calls(
-                        _crew_log_sid, _crew_log_turn_no, status="completed"
-                    )
-                    # Text after a tool group means the model was called AGAIN:
-                    # close the call that issued those tools and open the next.
-                    # This transition is the only per-model-call boundary the
-                    # stream exposes -- its terminal event is the turn's, not a
-                    # call's -- so the step is derived here rather than reported.
-                    crew_log_emit.on_step_completed(
-                        _crew_log_sid,
-                        _crew_log_turn_no,
-                        _crew_log_step,
-                        ms=int((time.monotonic() - _crew_log_step_t0) * 1000),
-                    )
-                    _crew_log_step = crew_log_emit.on_step_started(_crew_log_sid, _crew_log_turn_no)
-                    turn._crew_log_step = _crew_log_step
-                    _crew_log_step_t0 = time.monotonic()
-                    turn._crew_log_step_t0 = _crew_log_step_t0
-                in_tool_group = False
-                turn.in_tool_group = in_tool_group
-                if (
-                    turn._terminal_directive_applied
-                    and not _person_steered_turn
-                    and getattr(slot, "_pending_steers", None)
-                ):
-                    # A person steered into the quiet-ended turn and the
-                    # backend has not echoed consumption yet (codex reports
-                    # it only at the terminal): this text may already be the
-                    # answer to them, so keep every chunk from here on.
-                    _person_steered_turn = True
-                    turn._person_steered_turn = _person_steered_turn
-                if turn._terminal_directive_applied and not _person_steered_turn:
-                    # Turn-end contract: the applied terminal directive is the
-                    # turn's LAST act, so text after it is never the turn's
-                    # output. It is not accumulated, streamed or persisted: a
-                    # quiet end renders no assistant bubble, whatever the model
-                    # goes on to say. The only record is the count reported at
-                    # turn end. The common source is not the model's own words
-                    # at all: a quiet end leaves the backend's history on a
-                    # tool result, the backend's alternation repair fabricates a
-                    # self-describing assistant placeholder to fill that gap on
-                    # the next request, and the model reads it back as its own
-                    # prior reply and repeats it after each later quiet end.
-                    # Dropping on the structured signal, not the placeholder's
-                    # wording, covers that and every other late text alike.
-                    _activity_after_terminal += 1
-                    turn._activity_after_terminal = _activity_after_terminal
-                    continue
-                # The streamed delta is NOT written to the ledger. Redacting each
-                # delta on its own cannot see a credential split across two of
-                # them, and token-by-token streaming makes that split the common
-                # case -- so the pieces would land in an append-only file that a
-                # reader can concatenate. The redacted whole body on
-                # ``message/sent`` carries the same content, redacted once over
-                # text where the credential is intact and therefore matchable.
-                #
-                # Pass 4 (`?token=` values) is DEFERRED to that whole-segment run
-                # while a companion prefix set is installed: a delta cut inside an
-                # approval link shows the pass a `token=` with no prefix before it,
-                # so the value is redacted here and the exemption `_redact_segment`
-                # would have granted can never apply. Every other pass still runs
-                # per delta; the live wire goes through `_wsred`, which never
-                # exempts; with the empty default prefix set nothing changes.
-                safe_chunk, _removed = _redact_delta(event.text)
-                if event.message_id:
-                    slot.segment_message_id = event.message_id
-                _accumulate_segment_raw(slot, event.text, safe_chunk, _removed)
-                turn.assistant_text += safe_chunk
-                if event.control_notice:
-                    # A backend control notice that arrived as assistant text
-                    # (the claude adapter's "Compacting..."). It accumulates,
-                    # streams and persists exactly like any other chunk — the
-                    # text path is deliberately untouched, because every attempt
-                    # to special-case it there was swallowed by a later layer.
-                    # Record it instead, so the post-compaction gate can tell
-                    # the turn's own ANSWER from a control frame: a notice
-                    # counted as an answer would shadow the continuation branch
-                    # and leave the request unanswered — the exact hang this PR
-                    # exists to fix.
-                    _compaction_notice_chunks.append(safe_chunk)
-                # Set BEFORE the `_turn_emitted` flip: the consumption report
-                # below must stay adjacent to that flip (pinned by
-                # test_subagent_delivery_ttl_anchor), so a diagnostic flag goes
-                # above it rather than between the two.
-                _saw_text_chunk = True
-                turn._saw_text_chunk = _saw_text_chunk
-                _turn_emitted = True  # tokens delivered — transient retry now unsafe
-                turn._turn_emitted = _turn_emitted
-                await _report_consumed(turn, irreversible=True)
-                # Stream to the wire through the rolling buffer so a credential
-                # split across token boundaries can't cross a broadcast boundary
-                # unredacted. Only the confirmed-safe prefix is emitted;
-                # the trailing (possibly-partial-credential) run is withheld until
-                # the next chunk or the segment flush. assistant_text above still
-                # accumulates the full text for the authoritative final redaction.
-                wire = _wsred.feed(event.text)
-                if wire:
-                    _ttft_visible.mark(wire)
-                    turn.chunk_seq += 1
-                    slot._chunk_seq = turn.chunk_seq
-                    # Same seq and generation on the window row as on the wire
-                    # frame (see _flush_text_stream) so a mid-stream snapshot
-                    # carries them.
-                    row = slot.append("chunk", wire, "chunk")
-                    row["seq"] = turn.chunk_seq
-                    row["gen"] = chunk_generation()
-                    # Push chunk to WS clients (HTTP SSE reader drains from slot._pending)
-                    state.broadcast_ws(
-                        "chat_chunk",
-                        {
-                            "slot": slot.key,
-                            "content": wire,
-                            "seq": turn.chunk_seq,
-                            "gen": chunk_generation(),
-                        },
-                    )
+                # An adapter notice rides a text chunk; it becomes a notice row.
+                if not _on_harness_notice(turn, event):
+                    await _on_text_chunk(turn, event)
             elif event.kind == EVENT_THINKING_CHUNK:
-                # Thinking content is not included in the main response text.
-                # Broadcast as a separate WS event for frontend rendering.
-                # Streamed through StreamRedactor so a credential split across
-                # thinking chunks can't cross the wire unredacted;
-                # the withheld tail is flushed by _flush_thinking_stream when the
-                # thinking phase ends or the turn completes.
-                wire = _thinkred.feed(event.text)
-                if wire:
-                    _ttft_visible.mark(wire)
-                    state.broadcast_ws(
-                        "chat_thinking",
-                        {"slot": slot.key, "content": wire},
-                    )
-                # Deliberately NOT a turn-emit: do not flip _turn_emitted here.
-                # Thinking is ephemeral, broadcast-only (never persisted to
-                # slot.messages and never an irreversible side effect), so a
-                # thinking-only turn that then hits a transient backend 5xx is
-                # still safe — and worth — retrying. The only cost of a retry is
-                # a cosmetic re-stream of reasoning the user already saw; no
-                # answer text is doubled and no tool re-runs. If thinking ever
-                # starts being persisted/accumulated, this must become a
-                # turn-emit (set _turn_emitted = True) to avoid a double-emit —
-                # pinned by TestRunChatTransientRetry.test_transient_after_thinking_only_retries.
-                # It IS model activity though: the backend demonstrably serves
-                # this conversation, so it must break the poisoned-discard
-                # streak (a mid-generation death is not the pre-stream
-                # rejection signature).
-                _turn_thought = True
-                turn._turn_thought = _turn_thought
+                await _on_thinking_chunk(turn, event)
             elif event.kind == EVENT_TOOL_CALL:
-                _turn_tool_calls += 1
-                turn._turn_tool_calls = _turn_tool_calls
-                _repeat_loop.note_call(
-                    event.tool_call_id, event.tool_name or "", event.tool_input, event.title
-                )
-                if turn._terminal_directive_applied:
-                    _activity_after_terminal += 1
-                    turn._activity_after_terminal = _activity_after_terminal
-                if (
-                    event.is_shell
-                    and event.tool_call_id
-                    and len(_shell_tool_calls) < _MAX_TCID_SOURCES
-                ):
-                    _shell_tool_calls.add(event.tool_call_id)
-                if event.tool_call_id:
-                    if is_coding_event(
-                        event.tool_name or "",
-                        event.tool_kind or "",
-                        bool(event.is_shell),
-                        event.mcp_server_name or "",
-                    ):
-                        # Retain only ids that the turn's shared identity tracker
-                        # still proves name one call. Its first-source map is
-                        # already capped at `_MAX_TCID_SOURCES`, so this set stays
-                        # within the same bound without an independent admission
-                        # cap. A key omitted by that cap is tallied; a collapsed
-                        # key is withheld as ambiguous rather than misreported as
-                        # a cap drop.
-                        _wt_key = _tcid_identity_key(event.tool_call_id)
-                        if (
-                            _wt_key
-                            and _wt_key in _tcid_first_source
-                            and _wt_key not in _tcid_collapsed
-                        ):
-                            _wt_pending_coding.add(_wt_key)
-                        elif _wt_key and _wt_key not in _tcid_first_source:
-                            _wt_pending_dropped += 1
-                            turn._wt_pending_dropped = _wt_pending_dropped
-                _turn_tool_identities.append(
-                    (
-                        event.tool_call_id or "",
-                        event.mcp_server_name or "",
-                        event.tool_name or "",
-                        event.tool_identity_trusted is True,
-                    )
-                )
-                # Flush pre-tool text silently (no broadcast) so it persists,
-                # but keep the streaming message in place for correct tool ordering.
-                _flush_text_stream(turn)
-                if not in_tool_group and turn.assistant_text:
-                    _open_construct = open_construct_at_end(turn.assistant_text)
-                    if _open_construct:
-                        _deferred_cut_text = turn.assistant_text
-                        turn._deferred_cut_text = _deferred_cut_text
-                        logger.debug(
-                            "segment cut deferred on %s — %s still open",
-                            slot.key,
-                            _open_construct,
-                        )
-                    else:
-                        _flush_segment(state, slot, turn.assistant_text, broadcast=False)
-                        turn.assistant_text = ""
-                        _turn_flushed_visible_text = True
-                        turn._turn_flushed_visible_text = _turn_flushed_visible_text
-                # AFTER the flush, because seq is the order a reader folds on and
-                # the model narrating before it calls a tool is the common case:
-                # `_flush_segment` is what appends this turn's `message/sent`, so
-                # emitting the call first put the tool ahead of the text that
-                # preceded it and a fold would read the narration as the call's
-                # result.
-                crew_log_emit.on_tool_called(
-                    _crew_log_sid,
-                    _crew_log_turn_no,
-                    name=event.tool_name or "",
-                    server=event.mcp_server_name or "",
-                    kind=event.tool_kind or "",
-                    call_id=event.tool_call_id or "",
-                    # Digested to a hash and a size, never recorded: that answers
-                    # "same arguments as last time" and "how big was it" without
-                    # the crew log becoming where a shell command's secrets land.
-                    # This is the already-redacted display string, so a value the
-                    # user could not see is not hashed into a durable file either.
-                    args=event.tool_input or "",
-                )
-                in_tool_group = True
-                turn.in_tool_group = in_tool_group
-                _turn_emitted = True  # tool side effect — transient retry now unsafe
-                turn._turn_emitted = _turn_emitted
-                await _report_consumed(turn, irreversible=True)
-                # Broadcast for real-time visibility and persist
-                _tool_payload = _tool_call_ws_payload(event)
-                _tool_payload["slot"] = slot.key
-                # Snapshot file BEFORE write tools execute. Accumulates per-turn,
-                # flushed to assistant message meta in _flush_file_changes on turn end.
-                # Prefer the in-band diff_old_text from the ACP content block
-                # (authoritative) over a disk read which races with the write.
-                # Offloaded: strReplace reconstruction reads the file from
-                # disk, and a slow/hung filesystem must not stall the loop.
-                _file_snapshot = await asyncio.to_thread(
-                    _snapshot_write_target,
-                    event.raw_tool_params,
-                    diff_old_text=event.diff_old_text,
-                    diff_path=event.diff_path,
-                )
-                if _file_snapshot:
-                    _record_turn_snapshot(
-                        slot,
-                        _file_snapshot,
-                        _tcid_identity_key(getattr(event, "tool_call_id", None)),
-                    )
-                state.broadcast_ws(
-                    "tool_call",
-                    _tool_payload,
-                )
-                # A proposed call is not an executed touch. Snapshot only raw
-                # strings here; the terminal result releases them to the walker.
-                _git_repo_touches.note_tool_call(
-                    slot,
-                    event.raw_tool_params,
-                    tool_call_id=event.tool_call_id or "",
-                    background_tasks=getattr(state, "_background_tasks", None),
-                    tool_kind=event.tool_kind or "",
-                    diff_path=event.diff_path or "",
-                    is_shell=bool(event.is_shell),
-                )
-                # AFTER the live ``tool_call`` broadcast above and BEFORE the
-                # row is appended: the pill the open tab draws is not delayed by
-                # the annotation, and the record reaches both doors -- the
-                # ``chat_message`` frame ``append`` broadcasts from inside the
-                # call, and the persisted transcript line -- from one write.
-                # Returns None for every session this seam is off or unsampled
-                # for, which is every session by default.
-                _tool_row_meta = _tool_meta(event)
-                _risk_meta = await _tool_risk_meta(
-                    state,
-                    slot,
-                    event,
-                    session_key=session_key,
-                    message=message,
-                    calls_this_turn=_turn_tool_calls,
-                )
-                if _risk_meta:
-                    _tool_row_meta = {**(_tool_row_meta or {}), **_risk_meta}
-                slot.append(
-                    "tool", f"🔧 {_tool_payload['tool']}", "msg msg-tool", meta=_tool_row_meta
-                )
-                sel().log_tool_invocation(
-                    session_key=session_key,
-                    agent=slot.agent or "kirocrew",
-                    source="dashboard",
-                    tool_name=_redact_display_text(event.title),
-                    tool_kind=event.tool_kind,
-                    outcome="invoked",
-                )
-                # AskUserQuestion: validate, then post through the server-side
-                # owner so the card carries a ``card_id`` and retires with the
-                # next user row / consumed steer like every other question card.
-                if event.title == "AskUserQuestion" and event.tool_input:
-                    await _post_native_question_card(state, slot.key, event.tool_input)
-                # Fire PreToolUse hooks for auto-approved tools.
-                # NOTE: For EVENT_TOOL_CALL, hooks are informational only - the tool
-                # is already running (auto-approved by kiro-cli). Hook results cannot
-                # block execution. Hook scripts can log, audit, or trigger side effects.
-                _raw = event.title or ""
-                if _raw.startswith("Running: "):
-                    _raw = _raw[9:]
-                if event.tool_call_id:
-                    _pending_tools[event.tool_call_id] = _raw
-                    # The claim key binds the TOOL to its arguments, so only a call
-                    # that resolves to a directive tool records one: trusted
-                    # _meta.kiro identity first, else kiro-agent's own
-                    # ``@kirocrew-core/<tool>`` WIRE title -- never event.title,
-                    # which select_tool_title fills from a shell call's
-                    # model-authored rawInput.description. A shell call, or any
-                    # other tool, records nothing and can claim nothing.
-                    _dir_for_digest = session_directive.directive_tool_from_call(
-                        event.mcp_server_name or "", event.tool_name or "", event.wire_title or ""
-                    )
-                    if _dir_for_digest:
-                        _pending_dir_for_digest[event.tool_call_id] = _dir_for_digest
-                        if event.raw_tool_params is not None:
-                            _pending_input_digest[event.tool_call_id] = (
-                                session_directive.event_input_digest(
-                                    _dir_for_digest,
-                                    event.raw_tool_params,
-                                    event.mcp_server_name,
-                                    event.tool_name,
-                                )
-                            )
-                    # Forgery gate: record the directive-tool name ONLY
-                    # from the trusted _meta.kiro identity — never the title.
-                    # The single shared predicate (also used by the messaging
-                    # TurnDriver) requires Kiro Crew's OWN core MCP server and a
-                    # canonical directive-tool name; a shell tool (no
-                    # mcp_server_name, canonical tool_name "execute_bash") or a
-                    # third-party server exposing a same-named tool can never
-                    # register here. Recorded at EVENT_TOOL_CALL only (the
-                    # UPDATE refinement rewrites titles).
-                    _cannon = session_directive.directive_tool_for(
-                        event.mcp_server_name, event.tool_name
-                    )
-                    if _cannon:
-                        _pending_dir_tool[event.tool_call_id] = _cannon
-                    else:
-                        _seen_tool_identity[event.tool_call_id] = (
-                            event.mcp_server_name or "",
-                            event.tool_name or "",
-                        )
-                # If this tool call belongs to a native sub-agent (mapped via
-                # _kiro.dev/session/update), stream it onto that sub-agent's card.
-                _nat_card = _native_tc_card.get(event.tool_call_id) if event.tool_call_id else None
-                if _nat_card:
-                    _ntool, _ = redact_exfiltration_urls(_raw or event.title or "")
-                    _ntool, _ = redact_credentials(_ntool)
-                    _ntool = _ntool[:80]
-                    _native_card_output_len[_nat_card] = _append_native_output(
-                        _native_card_output.setdefault(_nat_card, []),
-                        f"\u2192 {_ntool}\n",
-                        _native_card_output_len.get(_nat_card, 0),
-                    )
-                    state.broadcast_ws(
-                        "subagent_chunk",
-                        {"id": _nat_card, "slot": slot.key, "text": f"\u2192 {_ntool}\n"},
-                    )
-                # Where Crew fires the spec's hooks, every call a PreToolUse hook
-                # covers comes back as a permission request (the projection
-                # withholds its auto-approval) and KAS sends this frame first, so
-                # the permission request is where the hooks run; firing here too
-                # would run each twice.
-                if not capabilities_of(client).crew_fires_spec_hooks:
-                    await fire_tool_hooks(state._hook_store, event.title, event.tool_input)
-                # Mirror tool call to linked Slack stream. Fenced like the reply
-                # legs: a tool's purpose line is the peer's steer showing through in
-                # what the model chose to do next, published to a thread whose owner
-                # is resolved live. The check is a dict emptiness test on the
-                # overwhelming majority of turns -- `cross_surface_withheld` returns
-                # before probing anything when no peer steer is recorded -- so paying
-                # it per event costs nothing on a turn nobody interfered with. The
-                # stream's destination is the thread cached at turn start, judged
-                # as the room it is beside the live comparison.
-                if (
-                    _mirror_stream_ts
-                    and not cross_surface_withheld(state, slot)
-                    and not slack_publication_withheld(state, slot, _mirror_chan, _mirror_thread)
-                ):
-                    try:
-                        if _mirror_active_task:
-                            await state.slack_client.append_task(
-                                _mirror_chan,
-                                _mirror_stream_ts,
-                                _mirror_active_task,
-                                _mirror_active_task_title,
-                                "complete",
-                            )
-                        _mirror_task_counter += 1
-                        turn._mirror_task_counter = _mirror_task_counter
-                        _mirror_active_task = f"tool_{_mirror_task_counter}"
-                        turn._mirror_active_task = _mirror_active_task
-                        _task_title = event.tool_purpose or event.title
-                        _task_title, _ = redact_exfiltration_urls(_task_title)
-                        _task_title, _ = redact_credentials(_task_title)
-                        _task_title = _task_title[:75]
-                        _mirror_active_task_title = _task_title
-                        turn._mirror_active_task_title = _mirror_active_task_title
-                        await state.slack_client.append_task(
-                            _mirror_chan,
-                            _mirror_stream_ts,
-                            _mirror_active_task,
-                            _task_title,
-                            "in_progress",
-                        )
-                    except Exception:
-                        logger.debug("Mirror tool task failed", exc_info=True)
+                await _settle_echo_hold(turn)
+                await _release_held_text(turn, before_tool=True)
+                await _on_tool_call(turn, event)
             elif event.kind == EVENT_TOOL_CALL_UPDATE:
-                if (
-                    event.is_shell
-                    and event.tool_call_id
-                    and len(_shell_tool_calls) < _MAX_TCID_SOURCES
-                ):
-                    _shell_tool_calls.add(event.tool_call_id)
-                # claude-agent-acp emits an initial `tool_call` with empty
-                # input (title falls back to generic name like "Terminal" or
-                # "grep") followed by a `tool_call_update` carrying the
-                # populated rawInput and a refined title from the upstream
-                # `toolInfoFromToolUse`.  Patch the existing pill (toolLog)
-                # and the persisted message in place by tool_call_id so the
-                # user sees the actual command rather than the stub.
-                if not event.tool_call_id:
-                    continue
-                if event.tool_input:
-                    _repeat_loop.note_call(
-                        event.tool_call_id, event.tool_name or "", event.tool_input, event.title
-                    )
-                _dir_refresh = _pending_dir_for_digest.get(event.tool_call_id, "")
-                if not _dir_refresh:
-                    # claude-agent-acp's initial tool_call carries a generic title
-                    # and the refinement carries the real one, so the tool may only
-                    # resolve here. The gate is the same resolver either way.
-                    _dir_refresh = session_directive.directive_tool_from_call(
-                        event.mcp_server_name or "", event.tool_name or "", event.wire_title or ""
-                    )
-                    if _dir_refresh:
-                        _pending_dir_for_digest[event.tool_call_id] = _dir_refresh
-                if _dir_refresh and event.raw_tool_params is not None:
-                    # The refinement carries the COMPLETE params; the initial
-                    # tool_call may have streamed none. Same digest the tool took.
-                    _pending_input_digest[event.tool_call_id] = (
-                        session_directive.event_input_digest(
-                            _dir_refresh,
-                            event.raw_tool_params,
-                            event.mcp_server_name,
-                            event.tool_name,
-                        )
-                    )
-                try:
-                    _tcid_upd = _redact_tool_field(event.tool_call_id)
-                    _title_upd = ""
-                    if event.title:
-                        _title_upd, _ = redact_exfiltration_urls(event.title)
-                        _title_upd, _ = redact_credentials(_title_upd)
-                    _kind_upd = ""
-                    if event.tool_kind:
-                        _kind_upd, _ = redact_exfiltration_urls(event.tool_kind)
-                        _kind_upd, _ = redact_credentials(_kind_upd)
-                    _input_upd = _redact_tool_field(event.tool_input) if event.tool_input else ""
-                    _purpose_upd = (
-                        _redact_tool_field(event.tool_purpose, limit=_MAX_TOOL_PURPOSE)
-                        if event.tool_purpose
-                        else ""
-                    )
-                    # Snapshot file BEFORE the write tool actually executes.
-                    # Initial tool_call had empty rawInput so no snapshot was
-                    # taken there; this is the first event with the file path.
-                    # Prefer the in-band diff_old_text from the ACP content
-                    # block (authoritative) over a disk read which races with
-                    # the write. Offloaded: reconstruction reads from disk and
-                    # a slow/hung filesystem must not stall the loop.
-                    _file_snapshot_upd = await asyncio.to_thread(
-                        _snapshot_write_target,
-                        event.raw_tool_params,
-                        diff_old_text=event.diff_old_text,
-                        diff_path=event.diff_path,
-                    )
-                    if _file_snapshot_upd:
-                        _record_turn_snapshot(
-                            slot,
-                            _file_snapshot_upd,
-                            _tcid_identity_key(getattr(event, "tool_call_id", None)),
-                        )
-                        # A refinement can follow its failed result, even as the
-                        # call's first snapshot: claim no diff, while the id still
-                        # names one call.
-                        _refined_writer = _tcid_identity_key(event.tool_call_id)
-                        if (
-                            _refined_writer in _failed_write_calls
-                            and _refined_writer not in _tcid_collapsed
-                        ):
-                            for _held in _failed_write_entries(slot, _refined_writer):
-                                _held["unverified_write"] = True
-                    # Refresh the toolLog entry (sseToolActivity merges by id).
-                    state.broadcast_ws(
-                        "tool_call",
-                        {
-                            "slot": slot.key,
-                            "tool": _title_upd,
-                            "kind": _kind_upd,
-                            "tool_call_id": _tcid_upd,
-                            "input_preview": _input_upd,
-                            # The update is the event that supplies the real
-                            # shell title/input, so it must carry the same
-                            # capability signal as the initial tool_call.
-                            "is_shell": event.is_shell,
-                            "is_update": True,
-                            # Omitted rather than sent empty: consumers merge a
-                            # refinement field-by-field and read an absent
-                            # `purpose` as "keep what the initial tool_call
-                            # supplied", so an empty value would blank a good
-                            # purpose (the session list's running-status line).
-                            **({"purpose": _purpose_upd} if _purpose_upd else {}),
-                            **_tool_identity_fields(event),
-                        },
-                    )
-                    # The refinement may supply the first path (Claude streams
-                    # empty input first). Retain it until successful completion.
-                    _git_repo_touches.note_tool_call(
-                        slot,
-                        event.raw_tool_params,
-                        tool_call_id=event.tool_call_id,
-                        background_tasks=getattr(state, "_background_tasks", None),
-                        tool_kind=event.tool_kind or "",
-                        diff_path=event.diff_path or "",
-                        is_shell=bool(event.is_shell),
-                    )
-                    # Update the audit log so the SEL trail captures the
-                    # refined title/kind, not just the "Terminal"/"grep" stub
-                    # logged at the initial EVENT_TOOL_CALL.
-                    sel().log_tool_invocation(
-                        session_key=session_key,
-                        agent=slot.agent or "kirocrew",
-                        source="dashboard",
-                        tool_name=_title_upd,
-                        tool_kind=_kind_upd,
-                        outcome="refined",
-                    )
-                    # Patch the persisted tool message in place so its content
-                    # shows the refined title and meta carries the populated
-                    # input.  Walk in reverse and break on the first match —
-                    # auto-approved tools may have a later "✅ {title}" entry
-                    # with the same tool_call_id, and we don't want to
-                    # overwrite that post-approval marker. Preserve whatever
-                    # leading icon (🔧/✅/🚫) the existing message has.
-                    _meta_patch: dict[str, str] = {}
-                    if _input_upd:
-                        _meta_patch["input"] = _input_upd
-                    # A refinement is the only event carrying the purpose when the
-                    # initial tool_call streamed an empty rawInput, so the patch has
-                    # to reach the PERSISTED meta too: _tool_meta() wrote "" there,
-                    # and the reloaded transcript reads meta.purpose (ToolCallLine),
-                    # so a live-only fix would lose the purpose on the next reload.
-                    if _purpose_upd:
-                        _meta_patch["purpose"] = _purpose_upd
-                    _patched = False
-                    _patched_content: str | None = None
-                    for m in reversed(slot.messages):
-                        if m.get("role") != "tool":
-                            continue
-                        if m.get("meta", {}).get("tool_call_id") != _tcid_upd:
-                            continue
-                        if _title_upd:
-                            _refined = _refined_tool_row_content(
-                                m.get("content", "") or "", _title_upd
-                            )
-                            # None == a refusal row: keep its reason (see the
-                            # helper). Meta patches below still apply; only the
-                            # content rewrite is skipped.
-                            if _refined is not None:
-                                _patched_content = _refined
-                                m["content"] = _patched_content
-                                slot.invalidate_source_links()
-                        if _meta_patch:
-                            m_meta = m.setdefault("meta", {})
-                            m_meta.update(_meta_patch)
-                        _patched = True
-                        break
-                    if _patched:
-                        slot._dirty = True
-                        state.broadcast_ws(
-                            "chat_message_update",
-                            {
-                                "slot": slot.key,
-                                "tool_call_id": _tcid_upd,
-                                **({"content": _patched_content} if _patched_content else {}),
-                                **({"meta": _meta_patch} if _meta_patch else {}),
-                            },
-                        )
-                    # Update _pending_tools so PostToolUse hooks see the
-                    # refined name (e.g. "ls /tmp") instead of the stub
-                    # ("Terminal").  Strip the "Running: " prefix to match
-                    # the EVENT_TOOL_CALL handler's normalization — hooks
-                    # match by tool name and would miss otherwise.
-                    if event.title and event.tool_call_id in _pending_tools:
-                        _refined_name = event.title
-                        if _refined_name.startswith("Running: "):
-                            _refined_name = _refined_name[9:]
-                        _pending_tools[event.tool_call_id] = _refined_name
-                except Exception:
-                    logger.warning(
-                        "EVENT_TOOL_CALL_UPDATE handler failed for tool_call_id=%s",
-                        event.tool_call_id,
-                        exc_info=True,
-                    )
+                await _on_tool_call_update(turn, event)
             elif event.kind == EVENT_TOOL_RESULT:
-                if event.tool_final and event.tool_call_id:
-                    _turn_successful_tool_call_ids.add(event.tool_call_id)
-                    # An auto-approved coding tool reaches its completed frame
-                    # without ever passing through a permission decision, so
-                    # _wt_note_approved never emitted a cadence beat for it and
-                    # its key is still pending (an approved tool's key was
-                    # drained at EVENT_PERMISSION_REQUEST and already got its
-                    # beat). Emit the throttled beat here, where the tool has
-                    # demonstrably executed, so a turn of pre-authorized coding
-                    # tools accrues intra-turn duration like a prompted one. The
-                    # key stays pending for the end-of-turn attribution beat;
-                    # this only adds the mid-turn timestamp. Same throttle and
-                    # scope guard as the per-approval path.
-                    _wt_result_key = _tcid_identity_key(event.tool_call_id)
-                    if _wt_result_key and _wt_result_key in _wt_pending_coding:
-                        _wt_maybe_cadence(turn)
-                _out = _redact_tool_field(event.tool_output)
-                # Redact the join key once for the WS broadcast and the
-                # message-meta comparison below. `_tool_meta` stores the
-                # redacted form, so the comparison must use the redacted form
-                # too — see the `_tool_meta` docstring for the convention.
-                _tcid = _redact_tool_field(event.tool_call_id) if event.tool_call_id else ""
-                # Whether that value still NAMES one call. It cannot be answered by
-                # re-redacting: the loop preamble already replaced
-                # `event.tool_call_id` with the redacted form for every event, so
-                # comparing the two here compares a value with itself and is true
-                # even for a collapsed id. The turn records an identity key at that
-                # preamble, while the raw id still exists, and `_tcid_collapsed` holds
-                # the keys more than one distinct raw id reached. The key is derived
-                # here with the SAME helper, so both ends agree by construction; a key
-                # that was never recorded -- an over-long id, or one past the tracking
-                # bound -- names nothing and is withheld.
-                #
-                # Where this is false, the durable "an app was here" claim is
-                # withheld -- see `_owned_rows` below and the flag write further
-                # down. Both fail towards silence, which a later render repairs; a
-                # flag persisted onto an unrelated row does not, because it is
-                # never written False and the client draws its notice on the first
-                # flagged row it finds for the id. `done` and `output` keep the
-                # id-wide walk they already had: they describe the CALL, not a
-                # claim about which row once held an app.
-                #
-                # Evaluated at the moment of the write, which is sound because a
-                # row can only be wrongly selected if it already exists, and a row
-                # exists only if its own call event passed that preamble and was
-                # counted here.
-                _tcid_identifies = (
-                    bool(_tcid)
-                    and bool(_tcid_row_key := _tcid_identity_key(event.tool_call_id))
-                    and _tcid_row_key in _tcid_first_source
-                    and _tcid_row_key not in _tcid_collapsed
-                )
-                # Every TERMINAL frame, not only the successful one. `tool_final`
-                # is true for `completed` alone -- that is what the transcript
-                # paths need, and changing it would change what they credit and
-                # finalise -- but a durable record cannot skip a tool that FAILED:
-                # its call reached a terminal state, and leaving it open means the
-                # turn-close sweep later records `unknown` for an outcome the
-                # stream actually reported. `stop_reason` on this event describes
-                # the turn, not the tool, so it is not used here.
-                _tool_terminal = event.tool_final or (event.tool_status in TERMINAL_TOOL_STATUSES)
-                _not_written = []
-                if (
-                    _tool_terminal
-                    and _tcid_identifies
-                    and (event.refusal or event.tool_status in ("failed", "refused"))
-                ):
-                    _failed_write_calls.add(_tcid_row_key)
-                    _not_written = _failed_write_entries(slot, _tcid_row_key)
-                    # Cancellation at any await must leave only paths until a
-                    # completed content check proves what the call changed.
-                    for _held in _not_written:
-                        _held["unverified_write"] = True
-                _loop_notice = _repeat_loop.note_result(
-                    event.tool_call_id,
-                    status=event.tool_status,
-                    output=event.tool_output,
-                    output_digest=event.tool_output_digest,
-                    terminal=_tool_terminal,
-                )
-                if _loop_notice:
-                    await _steer_repeat_loop_notice(client, _redact_tool_field(_loop_notice))
-                if event.tool_output_credentials and _tcid_identifies:
-                    # The call's own input (already redacted) names the source;
-                    # the fingerprints say which credentials it produced. An id
-                    # that collapsed onto several calls names none of them, so
-                    # its result records no source rather than borrowing another
-                    # call's input and shell status.
-                    for _row in reversed(slot.messages):
-                        if (
-                            _row.get("role") == "tool"
-                            and _row.get("meta", {}).get("tool_call_id") == _tcid
-                        ):
-                            slot.credential_evidence.record(
-                                str(_row["meta"].get("input") or ""),
-                                event.tool_output_credentials,
-                                is_shell=event.tool_call_id in _shell_tool_calls,
-                            )
-                            break
-                if _tool_terminal:
-                    _git_repo_touches.finish_tool_call(
-                        slot,
-                        event.tool_call_id or "",
-                        executed=event.tool_final and not event.refusal and _tcid_identifies,
-                        background_tasks=getattr(state, "_background_tasks", None),
-                    )
-                    # The backend's own word, unmapped, with the refusal this
-                    # process decided taking precedence -- a refused call never
-                    # reached the tool, whatever the frame says.
-                    _tool_status = (
-                        "refused"
-                        if event.refusal
-                        else (event.tool_status or ("completed" if event.tool_final else "unknown"))
-                    )
-                    crew_log_emit.on_tool_completed(
-                        _crew_log_sid,
-                        _crew_log_turn_no,
-                        name=event.tool_name or "",
-                        server=event.mcp_server_name or "",
-                        status=_tool_status,
-                        call_id=event.tool_call_id or "",
-                        is_error=event.refusal is not None or _tool_status == "failed",
-                        result=event.tool_output or "",
-                        result_digest=event.tool_output_digest,
-                        result_bytes=event.tool_output_bytes,
-                    )
-                    _digest_backed = [held for held in _not_written if held.get("pre_call_digest")]
-                    if _digest_backed:
-                        _same, _changed = await asyncio.to_thread(
-                            _settle_failed_write, _digest_backed
-                        )
-                        _forget_entries(slot, _same)
-                        for _held in _changed:
-                            _held.pop("unverified_write", None)
-                # MCP Apps (flag-independent on this side): if gatewayd spooled a
-                # UI payload it injected an opaque marker into the result text.
-                # Load it, push an mcp_app_render event to this slot, and strip
-                # the marker from the transcript text (cosmetic, like redaction).
-                # Awaited: the spool read inside is thread-offloaded (multi-MB
-                # records must not stall this event loop).
-                # Rows this call already owns, by their own `ts`. Resolved HERE,
-                # synchronously, so the claim below can be attributed to a row
-                # identity rather than to the backend's `tool_call_id`: a `ts`
-                # is minted per row, where a session reset can reissue a
-                # `tool_call_id` an older row already used. A `ts` is not an
-                # identity: an explicit one is preserved verbatim for a replayed
-                # channel row, and a coarse clock stamps two rows appended in one
-                # tick alike, which is the reason `meta.mid` is minted at all. Reading `slot.messages` adds no
-                # await, so the claim stays adjacent to the checks above it.
-                #
-                # Restricted to rows THIS TURN appended. Matching on the id
-                # alone would also return a historical row a transcript-
-                # preserving reset left holding the same id, which would put
-                # that old row's `ts` into the claim and let the old row answer
-                # for this call's app.
-                #
-                # Gated on the id still identifying one call: a redacted id is
-                # one constant shared by every redacted id, so it would select
-                # an unrelated same-turn row as an owner. Empty here is an
-                # already-handled case rather than a failure -- the claim is
-                # still written for its render-once half and simply attributes
-                # nothing, which is what `handle_tool_result` documents for a
-                # claim whose row list is empty.
-                _owned_rows: list[dict] = (
-                    [
-                        m
-                        for m in slot.messages
-                        if m.get("role") == "tool"
-                        and m.get("meta", {}).get("tool_call_id") == _tcid
-                        and str(m.get("ts") or "") not in _rows_before_turn
-                    ]
-                    if _tcid_identifies
-                    else []
-                )
-                # Both identities are derived from ONE row list so they cannot
-                # drift apart. `meta.mid` is what the claim is ATTRIBUTED by: it is
-                # minted per row, so it separates two rows a coarse clock stamped
-                # in the same tick, and a row replayed from a channel transcript
-                # whose own `ts` was kept verbatim. The `ts` rides along as the
-                # fallback identity for a claim body carrying no ids, and is
-                # compared as a set rather than for order.
-                _owned_row_ts: list[str] = [str(m.get("ts") or "") for m in _owned_rows]
-                _owned_row_ids: list[str] = [
-                    str(m.get("meta", {}).get("mid") or "") for m in _owned_rows
-                ]
-                _render = await mcp_apps_render.handle_tool_result(
-                    state,
-                    slot_key=slot.key,
-                    tool_call_id=_tcid,
-                    text=_out,
-                    # WS routes on the bare slot.key, but the gateway recorded
-                    # the CANONICAL producing session on the spool. Pass it for
-                    # the binding check or every real render is refused as a
-                    # bare-vs-prefixed mismatch (silent no-render).
-                    producing_session_key=effective_session_key(slot),
-                    row_ts=_owned_row_ts,
-                    row_ids=_owned_row_ids,
-                    # The claim is durable the moment it is taken; these rows are
-                    # not, until a flush writes them. `rows_only` writes the
-                    # transcript window and leaves the metadata line alone, which
-                    # is all the claim needs to be attributable after a restart.
-                    # This does NOT clear `_dirty` -- only the flush passes do --
-                    # so the `mcp_app_lead` flag written further below is still
-                    # owed to the periodic flush exactly as before.
-                    persist_rows=lambda: _persist_tool_result_rows(state, slot),
-                )
-                _out = _render.text
-                # Rows this frame flags, by their own `ts`. That is enough HERE,
-                # because the flag write is in-memory against the very rows just
-                # selected. It is not enough to identify a row LATER: append
-                # keeps an explicit `ts` verbatim for a row replayed from a
-                # channel, and a coarse clock stamps two appends in one tick
-                # alike, which is the collision `meta.mid` is minted to answer --
-                # so the claim records the mids and is attributed by them. A
-                # tool_call_id identifies even less: an auto-approved call has a
-                # pre- and a post-approval row sharing the id, and the client's
-                # patch reducer takes only the newest of those.
-                _app_flag_rows: list[str] = []
-                # The render payload is LIVE-ONLY by design (owner-scoped WS, a
-                # callback capability, and a record that expires), so a reload
-                # has nothing to rebuild the frame from. Remember that this row
-                # HAD an app and persist it below, so a reader is told the app
-                # exists instead of seeing nothing at all. True as well when the
-                # claim was already spent, which is how a row recovers after a
-                # gateway death between the claim and this flag reaching disk.
-                _app_on_row = _render.app_on_row
-                # Session directive: a stateless session-bound tool
-                # (monitor_start / monitor_update / autonudge_stop / set_project
-                # / suggest_followup / ask_question) returns a directive marker
-                # instead of resolving its own session identity. Apply it HERE,
-                # where slot.key + session_key are the AUTHORITATIVE session for
-                # this turn, then record the applier's real outcome on KiroCrew's
-                # OWN surfaces (transcript / WS / hooks) and drop the marker.
-                # NOTE: gateway-off (the default), the MODEL already received the
-                # tool's own return over the MCP pipe — this does NOT rewrite the
-                # model's tool result, which is why the tool's own message is
-                # written to not over-claim the (consumer-applied) effect.
-                # Gated on _pending_dir_tool — the CANONICAL _meta.kiro tool name
-                # for a genuine MCP call, NOT model-authored result/title text —
-                # so a forged marker under a shell/non-directive tool is ignored.
-                # A native sub-agent's tool calls DO surface here (flat events
-                # tagged in _native_tc_card) but have no independently bindable
-                # slot, so they are refused rather than applied to the parent —
-                # combined with spawn_run sub-agents running their own loop, no
-                # sub-agent can ever arm/mutate its parent (isolation).
-                _dir_tool = _pending_dir_tool.get(event.tool_call_id, "")
-                # DIAGNOSTIC ONLY (never a grant): a marker arrived under a call
-                # the identity gate did not record. That is the correct outcome
-                # for a forged shell result, and ALSO what a backend which emits
-                # no ``_meta.kiro`` produces for a genuine directive tool — and
-                # the gate returns "" with no log, so the two were indistinguish-
-                # able and the second looked like nothing happening at all. Log
-                # the recorded identity so an operator can tell them apart.
-                #
-                # Entered on a marker OR on a parked record for this session whose
-                # call this frame could be: the record is claimed by the call's
-                # input digest, and the result body is not consulted -- a backend
-                # that caps or offloads the result loses the marker entirely, and
-                # the directive must still land. The depth probe keeps an ordinary
-                # tool result (nothing parked) out of this branch at dict-lookup
-                # cost, so the diagnostics below only ever run for a frame that
-                # is directive-shaped on at least one channel.
-                _in_digest_probe = _pending_input_digest.get(event.tool_call_id, "")
-                if (
-                    (
-                        not _dir_tool
-                        or (
-                            event.tool_final
-                            and session_directive.decode(_out, _dir_tool) is None
-                            and not session_directive.is_refusal(_out)
-                        )
-                    )
-                    and event.tool_call_id not in _dir_consumed_out
-                    and (
-                        session_directive.has_marker(_out)
-                        or (
-                            event.tool_final
-                            and _in_digest_probe
-                            and directive_queue.depth(session_key) > 0
-                        )
-                    )
-                ):
-                    # The identity gate found nothing to trust. Before treating
-                    # that as a lost directive, look for the OUT-OF-BAND record:
-                    # the tool publishes its validated payload straight to the
-                    # gateway, so on a backend that emits no ``_meta.kiro`` this is
-                    # the delivery path that still works.
-                    #
-                    # The CALL INPUT selects the record; the marker never does.
-                    # ``_pending_input_digest`` holds the digest of the raw
-                    # arguments this frame's tool_call carried, the tool parked
-                    # its validated payload under the same digest of the same
-                    # arguments, and ``claim`` returns only a record parked under
-                    # it during THIS turn — then the RECORD's payload is what gets
-                    # applied. So the two channels must agree: a record aimed at
-                    # another session (the header is not kernel-attested over TCP,
-                    # and Windows has no AF_UNIX at all) waits for a call that
-                    # session's model never makes, and a call no tool validated
-                    # looks up a record that was never parked. Nothing here reads
-                    # the result body, so a backend that re-serialises, copies,
-                    # offloads or caps that body cannot lose the directive. See
-                    # directive_queue's module docstring.
-                    #
-                    # ISOLATION FIRST, though: a NATIVE sub-agent's tool calls
-                    # surface as flat events on this parent stream (tagged in
-                    # _native_tc_card) and have no independently bindable slot of
-                    # their own. On a backend that emits no ``_meta.kiro`` such a
-                    # frame reaches here with _dir_tool == "", while the record the
-                    # child's tool parked is keyed by the PARENT's session — so
-                    # claiming it would apply the child's directive to the parent,
-                    # the exact mutation the marker path below refuses. Refuse it
-                    # here too, on the same terms and with the same audit, BEFORE
-                    # the claim: a claim is destructive (it removes the record), so
-                    # ordering the check first also keeps a legitimate parent
-                    # directive from being consumed by a child's frame.
-                    _in_digest = _pending_input_digest.get(event.tool_call_id, "")
-                    if event.tool_call_id in _native_tc_card:
-                        # The identity gate files an identified call under
-                        # _pending_dir_tool, not _seen_tool_identity, so the
-                        # directive name for the audit row is _dir_tool.
-                        _denied_tool = (
-                            _dir_tool or _seen_tool_identity.get(event.tool_call_id, ("", ""))[1]
-                        )
-                        # SETTLED HERE: release the identity mapping so the
-                        # marker path below does not refuse this same frame a
-                        # second time (a second denied audit row and a doubled
-                        # not-applied note).
-                        _pending_dir_tool.pop(event.tool_call_id, None)
-                        _dir_tool = ""
-                        sel().log_tool_invocation(
-                            session_key=session_key,
-                            source="mcp-directive",
-                            tool_name=_denied_tool,
-                            outcome="denied",
-                        )
-                        _out = _redact_tool_field(
-                            session_directive.strip_marker(_out)
-                            + (
-                                "\n\n[Not applied: a session-bound tool called "
-                                "from a sub-agent has no session to act on.]"
-                            )
-                        )
-                        _dir_consumed_out[event.tool_call_id] = _out
-                        # Refusing to APPLY is not enough on its own: the record
-                        # the child's tool parked is keyed by the PARENT, so
-                        # leaving it queued would only defer the mutation to the
-                        # next frame carrying that input. Retire it — but retire
-                        # exactly it, by the same input-digest correlation the
-                        # normal path claims on, so a directive the parent
-                        # legitimately parked in this same turn survives.
-                        if _in_digest:
-                            directive_queue.claim(session_key, _in_digest, not_before=_turn_started)
-                        _oob = None
-                    elif _in_digest and any(
-                        _pending_input_digest.get(_ntc) == _in_digest
-                        for _ntc in _native_tc_card
-                        if _ntc != event.tool_call_id
-                    ):
-                        # PROVENANCE AMBIGUOUS: a native sub-agent call in this
-                        # same turn carries the SAME input digest as this parent
-                        # frame (the same tool called with identical arguments,
-                        # e.g. two ``resource_status({})`` calls). The
-                        # record under that digest may be the child's, and the
-                        # child's own frame will retire it above -- so claiming
-                        # here could apply a sub-agent's directive to the parent.
-                        # Refuse rather than guess; the record stays parked for
-                        # the child frame's isolation path to retire.
-                        sel().log_tool_invocation(
-                            session_key=session_key,
-                            source="mcp-directive",
-                            tool_name=_seen_tool_identity.get(event.tool_call_id, ("", ""))[1],
-                            outcome="denied",
-                        )
-                        logger.warning(
-                            "session-directive NOT CLAIMED for %s (tool_call_id=%s): a "
-                            "native sub-agent call in this turn shares this frame's input "
-                            "digest, so the parked record's provenance is ambiguous and "
-                            "the parent must not claim it.",
-                            session_key,
-                            event.tool_call_id,
-                        )
-                        _oob = None
-                    else:
-                        _oob = (
-                            directive_queue.claim(session_key, _in_digest, not_before=_turn_started)
-                            if _in_digest
-                            else None
-                        )
-                    if _oob:
-                        _pending_dir_tool.pop(event.tool_call_id, None)
-                        _dir_tool = ""
-                        _applied_kind = str(_oob.get("kind") or "")
-                        _applied_outcome = await apply_session_directive_outcome(
-                            state,
-                            slot,
-                            session_key,
-                            _applied_kind,
-                            dict(_oob.get("args") or {}),
-                            producer_is_user_facing=_directive_user_origin,
-                            producer_is_self_wake=_directive_self_wake,
-                            producer_is_channel=_directive_producer_is_channel(turn),
-                            producer_wake_loop_id=_directive_loop_id,
-                            producer_turn_actor=_turn_actor,
-                        )
-                        _applied_one = _applied_outcome.text
-                        _record_terminal_directive(
-                            turn, _applied_kind, _applied_outcome, event.tool_call_id or ""
-                        )
-                        logger.info(
-                            "session-directive applied OUT OF BAND for %s "
-                            "(tool_call_id=%s, kind=%s): the marker was unavailable; "
-                            "the gateway-parked payload selected by "
-                            "the call's input digest was used.",
-                            session_key,
-                            event.tool_call_id,
-                            _oob.get("kind"),
-                        )
-                        # Same surface contract as the marker path: the applier's
-                        # real outcome replaces the tool's own (deliberately
-                        # non-committal) text, re-redacted because that string
-                        # interpolates LLM-derived values.
-                        _out = _redact_tool_field(
-                            session_directive.strip_marker(_out) + "\n\n" + _applied_one
-                        )
-                        _dir_consumed_out[event.tool_call_id] = _out
-                        _pending_input_digest.pop(event.tool_call_id, None)
-                        _pending_dir_for_digest.pop(event.tool_call_id, None)
-                    elif (
-                        event.tool_call_id not in _dir_consumed_out
-                        and session_directive.has_marker(_out)
-                    ):
-                        # A refusal, so audit it like one. This branch is where a
-                        # FORGED marker lands — the identity gate recorded nothing
-                        # and no record was parked — and the sibling refusals
-                        # (native sub-agent, here and on the marker path) already
-                        # emit a denied event. Leaving this one to a logger line
-                        # meant the single most security-relevant outcome of the
-                        # gate was the only one absent from the SEL trail, so an
-                        # operator auditing denials saw every case but the attack.
-                        # The identity mapping is deliberately LEFT in place: for
-                        # an identified call whose marker did not decode, the
-                        # marker path below owns the lost-marker notice and the
-                        # sentinel strip, and it writes no audit row of its own,
-                        # so this is the frame's only denied event either way.
-                        sel().log_tool_invocation(
-                            session_key=session_key,
-                            source="mcp-directive",
-                            tool_name=_seen_tool_identity.get(event.tool_call_id, ("", ""))[1],
-                            outcome="denied",
-                        )
-                        logger.warning(
-                            "session-directive NOT APPLIED: marker present but the "
-                            "tool call carried no core-MCP identity and no "
-                            "out-of-band record was parked "
-                            "(tool_call_id=%s, mcp_server_name=%r, tool_name=%r, "
-                            "expected mcp_server_name=%r). Either a forged marker, "
-                            "or this ACP backend emits no _meta.kiro identity AND "
-                            "could not reach the gateway to park the payload. "
-                            "CLAIM was attempted for session_key=%r input_digest=%s; "
-                            "that session's queue currently holds %d parked "
-                            "record(s) — a non-zero depth here means a record WAS "
-                            "parked but did not match this frame's call input or "
-                            "fell outside this turn, while zero means nothing ever "
-                            "reached /api/session-directive for this key.",
-                            event.tool_call_id,
-                            _seen_tool_identity.get(event.tool_call_id, ("", ""))[0],
-                            _seen_tool_identity.get(event.tool_call_id, ("", ""))[1],
-                            session_directive.CORE_MCP_SERVER,
-                            session_key,
-                            _in_digest[:12] or "none",
-                            directive_queue.depth(session_key),
-                        )
-                        if not _in_digest:
-                            logger.warning(
-                                "session-directive NO CALL INPUT for %s: the frame "
-                                "carries the marker sentinel but no tool_call / "
-                                "tool_call_update for tool_call_id=%s carried "
-                                "rawInput, so no input digest exists to claim on. "
-                                "This backend is not emitting the call's arguments.",
-                                session_key,
-                                event.tool_call_id,
-                            )
-                if not _dir_tool and event.tool_call_id in _dir_consumed_out:
-                    # A LATER frame for a directive we already consumed: replay
-                    # the output we produced instead of letting the raw marker
-                    # text overwrite the applied outcome in the transcript.
-                    _out = _dir_consumed_out[event.tool_call_id]
-                elif _dir_tool:
-                    if event.tool_call_id in _native_tc_card:
-                        # SINGLE-CONSUME: one tool call can surface MORE THAN ONE
-                        # result frame (a mid-stream content frame and the final
-                        # status=completed rawOutput frame — the same reason the
-                        # native-card path below keeps _native_result_seen).
-                        # Without this pop, a directive would be applied twice:
-                        # two armed loops, two cards, or a repeated mutation.
-                        _pending_dir_tool.pop(event.tool_call_id, None)
-                        # Isolation denial — audit it (the one place the gate
-                        # actively refuses) so it is not a silent drop.
-                        sel().log_tool_invocation(
-                            session_key=session_key,
-                            source="mcp-directive",
-                            tool_name=_dir_tool,
-                            outcome="denied",
-                        )
-                        # Re-redact: the applier's string interpolates
-                        # LLM-derived text (autonudge_stop reason, a bad path in
-                        # set_project's error, exception args), and it OVERWRITES
-                        # the entry-point _redact_tool_field(_out) above — so it
-                        # must pass exfil-URL + credential scrubbing before it
-                        # reaches broadcast_ws / the persisted transcript.
-                        _out = _redact_tool_field(
-                            session_directive.strip_marker(_out)
-                            + (
-                                "\n\n[Not applied: a session-bound tool called "
-                                "from a sub-agent has no session to act on.]"
-                            )
-                        )
-                        _dir_consumed_out[event.tool_call_id] = _out
-                    else:
-                        _dir_args = session_directive.decode(_out, _dir_tool)
-                        if _dir_args is None and event.tool_final:
-                            if session_directive.is_refusal(_out):
-                                # The tool DECLINED and said so in its own result
-                                # text: an oversized payload encode() would not
-                                # deliver, a schema rejection ahead of the
-                                # handler, or a session this effect can never
-                                # apply to. Nothing was applied and the model was
-                                # told, so this is the by-design loud failure —
-                                # it must not fire the warning below, which
-                                # exists to surface a LOST marker.
-                                logger.info(
-                                    "session-directive REFUSED for %r "
-                                    "(tool_call_id=%s, out_len=%d): the tool "
-                                    "returned a tagged refusal instead of a "
-                                    "directive; nothing applied",
-                                    _dir_tool,
-                                    event.tool_call_id,
-                                    len(_out or ""),
-                                )
-                                # SINGLE-CONSUME + strip: a refusal is terminal,
-                                # so release the mapping and cache the
-                                # marker-free text for any later frame carrying
-                                # this same tool_call_id (which no longer
-                                # resolves _dir_tool).
-                                _pending_dir_tool.pop(event.tool_call_id, None)
-                                _out = _redact_tool_field(session_directive.strip_marker(_out))
-                                _dir_consumed_out[event.tool_call_id] = _out
-                            else:
-                                # The gate already AUTHENTICATED this as a
-                                # directive tool via the canonical _meta
-                                # identity, and this is the FINAL frame — so a
-                                # marker that does not decode means the effect is
-                                # being dropped outright. Never let that be
-                                # silent: this exact silence can hide a
-                                # rawOutput-envelope escaping bug.
-                                # Mid-stream frames legitimately decode to None
-                                # and are excluded by the tool_final guard.
-                                # TWO causes reach here now that every by-design
-                                # decline is tagged: the marker was mangled in
-                                # transport, or the tool CRASHED past its own
-                                # return (an exception the JSON-RPC layer turned
-                                # into text, which never passes
-                                # refuse_if_markerless). Name both — a line that
-                                # asserts one cause sends an operator hunting an
-                                # escaping bug that is not there.
-                                logger.warning(
-                                    "session-directive decode FAILED for %r "
-                                    "(tool_call_id=%s, out_len=%d) — effect "
-                                    "dropped. Either the marker was lost in "
-                                    "transport (a rawOutput-envelope escaping "
-                                    "regression) or the tool raised past its own "
-                                    "return, so its decline was never tagged a "
-                                    "refusal",
-                                    _dir_tool,
-                                    event.tool_call_id,
-                                    len(_out or ""),
-                                )
-                                append_and_surface(
-                                    state,
-                                    slot,
-                                    "notice",
-                                    unverified_directive_outcome(_dir_tool),
-                                    "msg msg-info",
-                                )
-                                # APPENDED, not substituted: the tool's own text
-                                # is the only account of what it did before the
-                                # marker was lost, and the agent needs both it
-                                # and the recovery instruction.
-                                _out = _redact_tool_field(
-                                    session_directive.strip_marker(_out)
-                                    + "\n\n"
-                                    + unverified_directive_notice(_dir_tool)
-                                )
-                                _pending_dir_tool.pop(event.tool_call_id, None)
-                                _dir_consumed_out[event.tool_call_id] = _out
-                        if _dir_args is not None:
-                            # SINGLE-CONSUME (see the native branch above): drop
-                            # the mapping BEFORE applying, so a second result
-                            # frame for this same tool call cannot re-apply the
-                            # effect. Left in place when no marker decoded yet —
-                            # a mid-stream partial frame must not burn the
-                            # mapping the final frame still needs.
-                            _pending_dir_tool.pop(event.tool_call_id, None)
-                            # The tool ALSO parked this payload out of band (one
-                            # publish per emit, unconditionally — the tool cannot
-                            # know which consumer will run). Applying both would
-                            # arm two loops or render two cards, so retire the
-                            # twin now that the marker path has taken it.
-                            directive_queue.discard(session_key)
-                            _applied_outcome = await apply_session_directive_outcome(
-                                state,
-                                slot,
-                                session_key,
-                                _dir_tool,
-                                _dir_args,
-                                producer_is_user_facing=_directive_user_origin,
-                                producer_is_self_wake=_directive_self_wake,
-                                producer_is_channel=_directive_producer_is_channel(turn),
-                                producer_wake_loop_id=_directive_loop_id,
-                                producer_turn_actor=_turn_actor,
-                            )
-                            _applied_one = _applied_outcome.text
-                            _record_terminal_directive(
-                                turn, _dir_tool, _applied_outcome, event.tool_call_id or ""
-                            )
-                            _out = _redact_tool_field(_applied_one)
-                            _dir_consumed_out[event.tool_call_id] = _out
-                        else:
-                            # Recorded directive tool but no valid marker in the
-                            # result — strip any stray sentinel from the transcript.
-                            _out = session_directive.strip_marker(_out)
-                state.broadcast_ws(
-                    "tool_result",
-                    {
-                        "slot": slot.key,
-                        "tool_call_id": _tcid,
-                        "output": _out,
-                        # False on a mid-stream frame (a shell's streamed stdout
-                        # arrives as a status-less content update while the
-                        # command still runs). The crewmate's live status line
-                        # reads a result as "the call returned, the model is
-                        # thinking again", so without this the first line of a
-                        # long build's output flipped it to "Thinking".
-                        "final": bool(_tool_terminal),
-                    },
-                )
-                # If this tool result belongs to a native sub-agent, stream its
-                # real output onto that sub-agent's card so the OUTPUT section
-                # shows actual results (git log, file contents, summaries) —
-                # not just tool names. Mirrors spawn_sub_agents' subagent_chunk.
-                _nat_card_r = (
-                    _native_tc_card.get(event.tool_call_id) if event.tool_call_id else None
-                )
-                # Redact the FULL output once, then bound each consumer's copy
-                # (the native card's 4000 and the PostToolUse hook's 2000):
-                # bounding first can cut a credential at the boundary into
-                # fragments no redaction regex matches, and sharing the pass
-                # keeps the full-text cost single.
-                _redacted_out, _ = redact_exfiltration_urls(_out)
-                _redacted_out, _ = redact_credentials(_redacted_out)
-                if (
-                    _nat_card_r
-                    and event.tool_output
-                    and event.tool_call_id not in _native_result_seen
-                ):
-                    _native_result_seen.add(event.tool_call_id)
-                    _native_card_output_len[_nat_card_r] = _append_native_output(
-                        _native_card_output.setdefault(_nat_card_r, []),
-                        f"{_redacted_out[:4000]}\n",
-                        _native_card_output_len.get(_nat_card_r, 0),
-                    )
-                    state.broadcast_ws(
-                        "subagent_chunk",
-                        {
-                            "id": _nat_card_r,
-                            "slot": slot.key,
-                            "text": f"{_redacted_out[:4000]}\n",
-                        },
-                    )
-                # Mark the matching tool message as done so completion state
-                # survives page reload (persisted in message meta, replayed via SSE).
-                # Also persist the redacted output here so the inline detail panel
-                # has data after a chat reload (toolLog Redux state is in-memory).
-                # Iterate ALL matching messages — auto-approved tools create two
-                # tool entries (🔧 pre-approval + ✅ post-approval) with the same
-                # tool_call_id, and both pills should reflect the same output.
-                if _tcid:
-                    for m in slot.messages:
-                        if (
-                            m.get("role") == "tool"
-                            and m.get("meta", {}).get("tool_call_id") == _tcid
-                        ):
-                            _meta = m.setdefault("meta", {})
-                            _meta["done"] = True
-                            if (
-                                _tcid in _terminal_directive_tcids
-                                and _tcid_identifies
-                                and str(m.get("ts") or "") not in _rows_before_turn
-                                and not _meta.get("ends_turn")
-                            ):
-                                # Structured, never prose: the applied terminal
-                                # directive's row is what closes the turn for the
-                                # interrupted-turn scan (``is_quiet_end_row``). A
-                                # REFUSED call carries the same trusted identity
-                                # and no flag, so it reads as an unanswered turn.
-                                # Scoped like the app flag above: only a row THIS
-                                # turn wrote, and only when the id names one call
-                                # -- a transcript-preserving reset can reuse an
-                                # earlier turn's tool_call_id, and stamping that
-                                # older (refused) row would record it as applied.
-                                # Patched live too, or the open client would offer
-                                # Resume until its next transcript fetch.
-                                _meta["ends_turn"] = True
-                                _ends_ts = str(m.get("ts") or "")
-                                if _ends_ts:
-                                    try:
-                                        state.broadcast_ws(
-                                            "chat_message_update",
-                                            {
-                                                "slot": slot.key,
-                                                "ts": _ends_ts,
-                                                "meta": {"ends_turn": True},
-                                            },
-                                        )
-                                    except Exception:
-                                        logger.debug(
-                                            "ends_turn flag broadcast failed", exc_info=True
-                                        )
-                            # Written only when this row HAD an app record, and
-                            # never written False: absent means "no app", which
-                            # is also what every row predating this field says.
-                            # The frontend renders its there-is-an-app-here
-                            # notice from this alone, so a flag on a row that
-                            # never had an app would point at nothing.
-                            # `_app_on_row` is THIS frame's: it is assigned
-                            # unconditionally at the top of this same
-                            # EVENT_TOOL_RESULT branch, which is what keeps one
-                            # tool call's app off another call's row.
-                            #
-                            # Gated on the row being one THIS TURN appended, for
-                            # the same reason the claim is: this walk selects by
-                            # `tool_call_id`, and a transcript-preserving reset
-                            # can leave a historical row holding the id the
-                            # backend has just reissued. Without the gate that
-                            # old row is flagged too -- permanently, since the
-                            # flag is never written False below -- and because
-                            # the client draws the notice on the FIRST flagged
-                            # row for the id, the stale row would answer for the
-                            # app while the row that actually has it is passed
-                            # over. `done` and `output` keep the id-wide walk
-                            # they have always had: both describe the CALL, and
-                            # a row replaying that call is not made wrong by
-                            # them, where a claim of "an app was here" is.
-                            #
-                            # Gated on the id identifying one call for the same
-                            # reason: credential redaction collapses the whole
-                            # field to one constant, so without this a second
-                            # call's row in the same turn takes a permanent flag
-                            # for an app it never had.
-                            if (
-                                _app_on_row
-                                and _tcid_identifies
-                                and str(m.get("ts") or "") not in _rows_before_turn
-                            ):
-                                # ONE update rather than two assignments. The periodic
-                                # flush takes `slot.messages` as a shallow copy of
-                                # REFERENCES and serializes these same live dicts on a
-                                # worker thread, so a snapshot landing between two
-                                # assignments stores `mcp_app` with no `mcp_app_lead`.
-                                # The client draws the notice on the lead alone, so that
-                                # row renders nothing, and the restore pass cannot
-                                # repair it: it reads a surviving `mcp_app` as proof the
-                                # lead survived, marks the claim's lead taken and skips,
-                                # and the claim is swept at its TTL. `dict.update`
-                                # applies both keys in one step, so a reader holding the
-                                # interpreter sees both or neither.
-                                _row_flags: dict[str, Any] = {"mcp_app": True}
-                                # The FIRST row this occurrence flags is its lead,
-                                # and the client draws the notice on that row
-                                # alone. Stamped here because only this loop knows
-                                # which rows belong to THIS call: the client sees
-                                # a flat transcript where a pre-reset row that had
-                                # its own app keeps `mcp_app` forever, so any
-                                # client-side rule that picked the earliest
-                                # flagged row for an id chose that stale row and
-                                # suppressed the notice for the app this turn
-                                # really lost. `slot.messages` is in transcript
-                                # order, so the first row this branch reaches is
-                                # the earliest of the occurrence, and the marker
-                                # needs no ordering comparison to read.
-                                if not _app_flag_rows:
-                                    _row_flags["mcp_app_lead"] = True
-                                _meta.update(_row_flags)
-                                _app_flag_rows.append(str(m.get("ts") or ""))
-                            # A terminal frame carrying no renderable output states a
-                            # STATUS, not an empty output, so it must not overwrite an
-                            # output an earlier frame for this same call already
-                            # persisted -- the panel would then show nothing for a tool
-                            # whose output this process did see. Absent stays absent, so
-                            # a first terminal frame with no output still reads as one.
-                            if _out or "output" not in _meta:
-                                _meta["output"] = _out
-                    # Tell open clients about the app flag as well as storing it.
-                    # `chat.mcpApps` is a BOUNDED cache, so a session that opens
-                    # many apps evicts the oldest payload while its row is still
-                    # on screen; without this the row goes blank there and only
-                    # names the app after a reload. The reducer MERGES meta, so
-                    # the patch carries that one key and nothing else -- notably
-                    # not the row's output, which is capped at 1 MB and already
-                    # delivered.
-                    #
-                    # One patch per flagged row, addressed by that row's own
-                    # `ts`, because a tool_call_id names TWO rows for an
-                    # auto-approved call and the reducer would patch only the
-                    # newest -- so both rows are correct live, as well as after a
-                    # reload from the persisted write above. A `ts` is the right
-                    # address for THIS send and not a durable identity: it is
-                    # resolved against the transcript the sender is holding, in
-                    # the same turn that wrote these rows. The claim, which is
-                    # read back on a later process, records `meta.mid` instead.
-                    for _i, _flag_ts in enumerate(_app_flag_rows):
-                        if not _flag_ts:
-                            continue
-                        # The lead marker travels with the flag, or an open client
-                        # would hold a flagged row that the stored transcript calls
-                        # the lead and the live view calls neither -- the notice
-                        # would then appear only after a reload.
-                        _patch_meta: dict[str, Any] = {"mcp_app": True}
-                        if _i == 0:
-                            _patch_meta["mcp_app_lead"] = True
-                        try:
-                            state.broadcast_ws(
-                                "chat_message_update",
-                                {
-                                    "slot": slot.key,
-                                    "ts": _flag_ts,
-                                    "meta": _patch_meta,
-                                },
-                            )
-                        except Exception:
-                            # The stored rows are already correct; a client
-                            # reconciles from slot detail on its next fetch.
-                            logger.debug("mcp-app flag broadcast failed", exc_info=True)
-                # Fire PostToolUse hooks
-                _tool_name = _pending_tools.pop(event.tool_call_id, "")
-                try:
-                    _redacted_out_bounded = _redacted_out[:2000]
-                    await _fire(
-                        turn,
-                        HOOK_EVENT_POST_TOOL_USE,
-                        tool_name=_tool_name,
-                        tool_response={"output": _redacted_out_bounded},
-                    )
-                except Exception:
-                    logger.debug("PostToolUse hook error", exc_info=True)
-                if (
-                    _tool_terminal
-                    and not _compact_after_turn_noticed
-                    and not is_slash
-                    and not turn.assistant_text
-                    and not _deferred_cut_text
-                ):
-                    # The context crossed the threshold while this turn is still
-                    # working. Compaction waits for the turn to end, so say so to
-                    # the person, once per turn.
-                    _compact_after_turn_noticed = await _notice_compaction_after_turn(
-                        state, slot, client, session_key
-                    )
-                    turn._compact_after_turn_noticed = _compact_after_turn_noticed
+                await _on_tool_result(turn, event)
+                # A tool call just finished: the next model step is the boundary a
+                # held peer steer is injected at. A task, not an await: this loop is
+                # also the reader of the steer's acknowledgement.
+                if slot._deferred_steers:
+                    _deferred_steer.schedule_flush(state, slot)
             elif event.kind == EVENT_PERMISSION_REQUEST:
-                # Drain the key as soon as its permission decision begins. The
-                # stream handles one decision at a time, so one bounded key is
-                # enough for every approval arm below; denials need no state.
-                # The key is the same digest the add site stored, so the two
-                # ends agree by construction.
-                _wt_key = _tcid_identity_key(event.tool_call_id)
-                turn._wt_deciding_coding = bool(_wt_key and _wt_key in _wt_pending_coding)
-                if _wt_key:
-                    _wt_pending_coding.discard(_wt_key)
-                # Permission is part of the tool group, not a break in it —
-                # leaving in_tool_group True ensures the post-tool text fallback
-                # (above, in EVENT_TEXT_CHUNK) still fires once the tool resolves
-                # and the LLM continues with text. Resetting it here was the
-                # cause of pills staying in "running" state until the next tool
-                # call or message end.
-                # Flush accumulated text as a finalized segment before the
-                # permission flow so the frontend renders them in order. The
-                # same open-construct deferral as the tool-call cut applies: an
-                # approval-gated call (parent or child) that lands inside an
-                # open options marker, fence or widget would otherwise split it
-                # and undo a deferral the tool-call site just made.
-                _flush_text_stream(turn)
-                _open_construct = open_construct_at_end(turn.assistant_text)
-                if turn.assistant_text and _open_construct:
-                    _deferred_cut_text = turn.assistant_text
-                    turn._deferred_cut_text = _deferred_cut_text
-                    logger.debug(
-                        "segment cut deferred on %s — %s still open",
-                        slot.key,
-                        _open_construct,
-                    )
-                elif turn.assistant_text:
-                    _flush_segment(state, slot, turn.assistant_text)
-                    turn.assistant_text = ""
-                    _turn_flushed_visible_text = True
-                    turn._turn_flushed_visible_text = _turn_flushed_visible_text
-                _pre_tool_hooks_fired = False
-                # "Not applied — approve this command explicitly" notices from a
-                # rung that declined its grant. Held until the request actually
-                # reaches the interactive card: a later unconditional rung
-                # (native crew, session trust, YOLO) may still approve it, and
-                # then the notice asks for an approval nobody is asked for. Keyed
-                # by the refusal's detail: the hook and trusted-pattern rungs
-                # refuse one shadowed name with the same detail, and one card
-                # needs that sentence once.
-                _declined_grant_notices: dict[str, str] = {}
-                # Backend-subagent request whose SECURITY context is absent
-                # (structured params missing, or shell with no recoverable
-                # command — see AcpEvent.child_low_fidelity): every
-                # auto-approve gate below is skipped for it, falling through
-                # to the interactive card. A child WITH full context takes the
-                # same branches as the main agent (mode parity).
-                _child_low_fidelity = event.child_low_fidelity
-                # Verified-identity half of the fidelity split — see
-                # AcpEvent.child_unconditional_grant_eligible for which grant
-                # paths may honor it (unconditional grants: trust-all / YOLO /
-                # native crew) and which must not (content-matching paths).
-                _child_grant_eligible = event.child_unconditional_grant_eligible
-                if _child_low_fidelity:
-                    # Diagnostic for a path that is otherwise invisible in
-                    # logs: without it a trust-all session watching its
-                    # subagent stall on an approval card has no log line to
-                    # find (the annotate-and-prompt branch is silent).
-                    logger.info(
-                        "low-fidelity child permission request (child=%s, " "mcp_identity=%s): %s",
-                        event.sub_session_id,
-                        (
-                            f"verified {event.mcp_server_name}/{event.tool_name}"
-                            if event.child_mcp_identity_trusted
-                            else "unverified"
-                        ),
-                        (
-                            "unconditional and identity-keyed grants still apply"
-                            if _child_grant_eligible
-                            else "all auto-approve paths skipped"
-                        ),
-                    )
-                # DISPLAY-ONLY warning for the interactive card: the human
-                # must know the title is ALL there is (the params the gates
-                # would verify are absent, so the displayed text is
-                # agent-authored and unverifiable). Computed HERE — outside
-                # the context-builder block — so the card is labeled whenever
-                # the fidelity guards are active, including hosts with no
-                # context builder. Never written into event.title: the
-                # TrustDropdown derives its learned patterns from the title,
-                # and a mutated title would store junk pattern entries for
-                # exactly the requests that need the clearest presentation.
-                _child_lf_warning = (
-                    "⚠️ UNVERIFIED child request (security context "
-                    "missing — title is agent-authored): "
-                    if _child_low_fidelity
-                    else ""
-                )
-                if state.context_builder:
-                    # Pass the raw shell command (not just the display title)
-                    # so the security gate evaluates what actually executes.
-                    # event.title may be an LLM-authored description that hides
-                    # a dangerous command (see HookManager.on_tool_call).
-                    tool_result = await run_in_tool_gate_pool(
-                        state.context_builder.hooks.on_tool_call,
-                        event.title,
-                        on_queue_timeout=hook_gate_busy,
-                        session_key=session_key,
-                        agent=slot.agent or "",
-                        app=slot._app or "",
-                        **hook_gate_kwargs(event),
-                        # The RESOLVED agent (what actually served the turn), not
-                        # slot.agent — that is an alias resolve_agent_bindings
-                        # maps to a concrete kiro agent, so it must never decide
-                        # which builtin app an agent belongs to.
-                        resolved_agent=read_effective_agent(client),
-                    )
-                    if tool_result.action == TOOL_DENY:
-                        # Surface WHY: carry the deny reason into the pill so
-                        # the user sees "Blocked by security policy: ..." rather
-                        # than an opaque "(blocked)" (or, on the claude provider,
-                        # a cryptic "Tool use aborted" with no explanation).
-                        _deny_reason = (tool_result.reason or "blocked").strip()
-                        _deny_title = _redact_display_text(event.title)
-                        _deny_msg, _ = redact_exfiltration_urls(_deny_reason)
-                        _deny_msg, _ = redact_credentials(_deny_msg)
-                        # Audit FIRST, before any wire I/O for this decision
-                        # (see _reject_hook_blocked): a stalled ACP reader
-                        # cancels this coroutine at the turn deadline, and an
-                        # SEL write sequenced after the awaits never runs.
-                        sel().log_tool_invocation(
-                            session_key=session_key,
-                            agent=slot.agent or "kirocrew",
-                            source="dashboard",
-                            tool_name=_deny_title,
-                            tool_kind=event.tool_kind,
-                            outcome="denied",
-                            request_id=event.request_id,
-                            error="hook_deny",
-                        )
-                        # In-band first, and BEFORE the rejection goes on the
-                        # wire: holding the unanswered permission request is what
-                        # guarantees the turn is still in flight, so the notice is
-                        # queued and folded in at the boundary after this tool
-                        # resolves. Without it the model only ever sees kiro-cli's
-                        # generic "User denied tool execution" and concludes the
-                        # user cancelled.
-                        await _steer_policy_notice(
-                            client, _deny_title, _deny_msg, _refusal_notices, slot, state
-                        )
-                        await _reject_attributed(client, event.request_id, attribution="steered")
-                        slot.append(
-                            "tool",
-                            f"🚫 {_deny_title} — {_deny_msg}",
-                            "msg msg-tool",
-                            meta=_tool_meta(event),
-                        )
-                        # Broadcast a visible activity event (mirrors the
-                        # auto-approve branch) so the block isn't silent.
-                        state.broadcast_ws(
-                            "activity_event",
-                            {
-                                "slot": slot.key,
-                                "kind": "permission",
-                                "text": f"Blocked: {_deny_title} — {_deny_msg}",
-                            },
-                        )
-                        # Recoverable host-gate refusal: record for auto-recovery.
-                        # _deny_title/_deny_msg are ALREADY redacted just above
-                        # (redact_exfiltration_urls + redact_credentials) for the
-                        # display pill; reuse those sanitized values so the
-                        # model-bound recovery prompt never sees raw command
-                        # fragments, paths, or credentials.
-                        _refusal_reasons.append((_deny_title, _deny_msg))
-                        continue
-                    if _child_low_fidelity:
-                        # Backend-subagent origin whose tool_call frames never
-                        # reached us (cache miss): command bytes are absent, so
-                        # every gate below would judge the LLM-authored title
-                        # alone. Fail closed past all auto-approve paths — the
-                        # request falls through to the interactive card (which
-                        # carries the _child_lf_warning display prefix). When
-                        # the child's session/update frames WERE routed (the
-                        # normal case), tool_input carries the real command
-                        # bytes and the child takes the exact same mode
-                        # branches as the main agent below.
-                        #
-                        # One grant survives the downgrade: a hook auto-approve
-                        # decided by the call's VERIFIED MCP identity
-                        # (ToolHookResult.identity_grant — the app-own-server
-                        # grant, or an ``auto_approve_tools`` pattern matched
-                        # against ``@server/tool`` from ``_meta.kiro``). Its
-                        # matched input is the same identity
-                        # ``child_mcp_identity_trusted`` verified, so a forged
-                        # title cannot reach it, and it is the user's own NARROW
-                        # grant — the alternative, session trust-all or YOLO,
-                        # approves every tool the child calls. A grant that read
-                        # the title, the payload's kind or a command is still
-                        # downgraded.
-                        _identity_grant_kept = identity_grant_covers_child(tool_result, event)
-                        if tool_result.action == TOOL_AUTO_APPROVE and not _identity_grant_kept:
-                            logger.info(
-                                "downgrading auto-approve to interactive card for "
-                                "low-fidelity subagent permission request (child=%s)",
-                                event.sub_session_id,
-                            )
-                            tool_result = ToolHookResult(action=TOOL_ALLOW)
-                        elif _identity_grant_kept:
-                            logger.info(
-                                "honoring identity-keyed hook auto-approve for "
-                                "identity-verified subagent permission request "
-                                "(child=%s, mcp=%s/%s)",
-                                event.sub_session_id,
-                                event.mcp_server_name,
-                                event.tool_name,
-                            )
-                    if tool_result.action == TOOL_AUTO_APPROVE:
-                        # The hook layer granted this by NAME (its
-                        # `auto_approve_tools` globs, or the read-only allowlist).
-                        # Ask off-loop whether the names still identify the
-                        # programs they appear to name; a shadowed, agent-tree or
-                        # unidentified resolution falls through to the interactive
-                        # card instead. Done HERE rather than inside the hook
-                        # because the answer needs filesystem work that its
-                        # synchronous, loop-bound method must not perform.
-                        _hook_shim = await _name_grant_refusal_for(event)
-                        if _hook_shim is not None:
-                            # The LINE is gated, the audit row below is not: a
-                            # platform-scope refusal says the same thing about
-                            # every command this session runs.
-                            if should_log_decline(session_key, _hook_shim):
-                                logger.warning(
-                                    "declining a hook auto-approve: %s; the request "
-                                    "falls through to interactive approval",
-                                    _hook_shim.log_text,
-                                )
-                            _audit_name_grant_refusal(
-                                session_key=session_key,
-                                slot=slot,
-                                event=event,
-                                refusal=_hook_shim,
-                                tier="hook_auto_approve",
-                            )
-                            _declined_grant_notices.setdefault(
-                                _hook_shim.detail,
-                                "🛡️ Auto-approve not applied — "
-                                f"{_redact_display_text(_hook_shim.detail)}. "
-                                "Approve this command explicitly.",
-                            )
-                            tool_result = ToolHookResult(action=TOOL_ALLOW)
-                    if tool_result.action == TOOL_AUTO_APPROVE:
-                        try:
-                            validated_tool = _validate_tool_name(
-                                event.title,
-                                is_shell=event.is_shell,
-                                canonical_name=event.tool_name,
-                            )
-                        except ValueError as e:
-                            await _reject_invalid_tool(
-                                client,
-                                slot,
-                                event,
-                                session_key=session_key,
-                                error=e,
-                                refusal_notices=_refusal_notices,
-                                state=state,
-                                refusal_reasons=_refusal_reasons,
-                            )
-                        else:
-                            # Declarative auto-approve must NOT bypass scripted
-                            # PreToolUse hooks — those are the audit/policy gate
-                            # and exit-2 BLOCKED takes precedence over auto-approve.
-                            try:
-                                _parsed_input = (
-                                    json.loads(event.tool_input) if event.tool_input else None
-                                )
-                            except Exception:
-                                _parsed_input = None
-                            try:
-                                pre_hook_results = await _fire(
-                                    turn,
-                                    HOOK_EVENT_PRE_TOOL_USE,
-                                    tool_name=validated_tool,
-                                    tool_input=_parsed_input,
-                                    tool_id=event.harness_tool_id,
-                                    tool_identity=event.tool_name,
-                                    mcp_server=event.mcp_server_name,
-                                )
-                            except Exception as hook_exc:
-                                await _reject_hook_error(
-                                    client,
-                                    slot,
-                                    event,
-                                    session_key=session_key,
-                                    error=str(hook_exc),
-                                    refusal_reasons=_refusal_reasons,
-                                    refusal_notices=_refusal_notices,
-                                    state=state,
-                                )
-                                continue
-                            if _pre_tool_hooks_should_block(pre_hook_results):
-                                await _reject_hook_blocked(
-                                    client,
-                                    slot,
-                                    event,
-                                    session_key=session_key,
-                                    pre_hook_results=pre_hook_results,
-                                    refusal_reasons=_refusal_reasons,
-                                    refusal_notices=_refusal_notices,
-                                )
-                                continue
-                            approval_sent = await client.approve_tool(event.request_id)
-                            if approval_sent is False:
-                                sel().log_tool_invocation(
-                                    session_key=session_key,
-                                    agent=slot.agent or "kirocrew",
-                                    source="dashboard",
-                                    tool_name=_redact_display_text(event.title),
-                                    tool_kind=event.tool_kind,
-                                    outcome=OUTCOME_REJECTED_TRANSPORT_FLOOR,
-                                    request_id=event.request_id,
-                                )
-                                continue
-                            _wt_note_approved(turn, event)
-                            _tool_title = _broadcast_auto_tool(state, slot, event)
-                            # Defense-in-depth: _broadcast_auto_tool already
-                            # returns a redacted title, but re-redact before this
-                            # second external surface (activity feed + sel log) so
-                            # the guarantee is local and idempotent — event.title
-                            # is LLM-controlled display text (see below).
-                            _tool_title, _ = redact_exfiltration_urls(_tool_title)
-                            _tool_title, _ = redact_credentials(_tool_title)
-                            state.broadcast_ws(
-                                "activity_event",
-                                {
-                                    "slot": slot.key,
-                                    "kind": "permission",
-                                    "text": f"Auto-approved: {_tool_title}",
-                                },
-                            )
-                            sel().log_tool_invocation(
-                                session_key=session_key,
-                                agent=slot.agent or "kirocrew",
-                                source="dashboard",
-                                tool_name=_tool_title,
-                                tool_kind=event.tool_kind,
-                                outcome="auto_approved",
-                                request_id=event.request_id,
-                            )
-                        continue
-                    try:
-                        validated_tool = _validate_tool_name(
-                            event.title,
-                            is_shell=event.is_shell,
-                            canonical_name=event.tool_name,
-                        )
-                    except ValueError as e:
-                        await _reject_invalid_tool(
-                            client,
-                            slot,
-                            event,
-                            session_key=session_key,
-                            error=e,
-                            refusal_notices=_refusal_notices,
-                            state=state,
-                            refusal_reasons=_refusal_reasons,
-                        )
-                        continue
-                    try:
-                        _parsed_input = json.loads(event.tool_input) if event.tool_input else None
-                    except Exception:
-                        _parsed_input = None
-                    try:
-                        pre_hook_results = await _fire(
-                            turn,
-                            HOOK_EVENT_PRE_TOOL_USE,
-                            tool_name=validated_tool,
-                            tool_input=_parsed_input,
-                            tool_id=event.harness_tool_id,
-                            tool_identity=event.tool_name,
-                            mcp_server=event.mcp_server_name,
-                        )
-                    except Exception as hook_exc:
-                        await _reject_hook_error(
-                            client,
-                            slot,
-                            event,
-                            session_key=session_key,
-                            error=str(hook_exc),
-                            refusal_notices=_refusal_notices,
-                            state=state,
-                            refusal_reasons=_refusal_reasons,
-                        )
-                        continue
-                    if _pre_tool_hooks_should_block(pre_hook_results):
-                        await _reject_hook_blocked(
-                            client,
-                            slot,
-                            event,
-                            session_key=session_key,
-                            pre_hook_results=pre_hook_results,
-                            refusal_reasons=_refusal_reasons,
-                            refusal_notices=_refusal_notices,
-                        )
-                        continue
-                    _pre_tool_hooks_fired = True
-                    # Hooks passed — fall through to patterns/trust-reads/trust/yolo/interactive
-                # Native crew auto-approve: when a native subagent (crew pipeline)
-                # is active and the session is configured to auto-approve subagent
-                # tools, approve immediately to avoid deadlocking the blocked
-                # parent turn. Deny-by-default (CWE-1188): with no active crew this
-                # predicate is False no matter the trust flags, so the tool falls
-                # through to the normal interactive/trust gate below.
-                if (
-                    _native_crew_should_auto_approve(_native_tracker, state, slot)
-                    and _child_grant_eligible
-                ):
-                    logger.debug(
-                        "Native crew auto-approve: %r (request_id=%s)",
-                        _safe_native_crew_debug_title(event.title),
-                        event.request_id,
-                    )
-                    approval_sent = await client.approve_tool(event.request_id)
-                    if approval_sent is False:
-                        sel().log_tool_invocation(
-                            session_key=session_key,
-                            agent=slot.agent or "kirocrew",
-                            source="dashboard",
-                            tool_name=_redact_display_text(event.title),
-                            tool_kind=event.tool_kind,
-                            outcome=OUTCOME_REJECTED_TRANSPORT_FLOOR,
-                            request_id=event.request_id,
-                        )
-                        continue
-                    _wt_note_approved(turn, event)
-                    _tool_title = _broadcast_auto_tool(state, slot, event)
-                    # Defense-in-depth: re-redact before this second external
-                    # surface (activity feed + sel log). event.title is
-                    # LLM-controlled display text; _broadcast_auto_tool already
-                    # redacts, so both passes are idempotent.
-                    _tool_title, _ = redact_exfiltration_urls(_tool_title)
-                    _tool_title, _ = redact_credentials(_tool_title)
-                    state.broadcast_ws(
-                        "activity_event",
-                        {
-                            "slot": slot.key,
-                            "kind": "permission",
-                            "text": f"Auto-approved (crew): {_tool_title}",
-                        },
-                    )
-                    sel().log_tool_invocation(
-                        session_key=session_key,
-                        agent=slot.agent or "kirocrew",
-                        source="dashboard",
-                        tool_name=_tool_title,
-                        tool_kind=event.tool_kind,
-                        outcome="auto_approved",
-                        request_id=event.request_id,
-                        metadata={"reason": "native_crew"},
-                    )
+                _flow = await _on_permission_request(turn, event)
+                if _flow is _Flow.CONTINUE:
                     continue
-                # Session-trusted patterns: auto-approve commands matching user globs.
-                # Security: shell scope comes from structured tool_input; non-shell
-                # scope comes from the ACP-cached canonical server/tool identity.
-                # event.title is model-authored display prose and is NEVER authority.
-                # Missing identity, unrecognized structured input, or transport
-                # redaction skips matching (deny-by-default). Otherwise a reused title
-                # or collapsed redaction marker could authorize a different tool.
-                #
-                # A backend-subagent request whose ARGUMENTS are unverified but whose
-                # canonical MCP identity is (child_mcp_identity_trusted) is admitted
-                # too: approval_command keys a non-shell grant on exactly that
-                # identity and on nothing the agent authors, so the grant the user
-                # clicked for this tool covers the child's call to the same tool. A
-                # child with no verified identity stays excluded. The admission
-                # rule is AcpEvent.child_unconditional_grant_eligible — the same
-                # boolean the unconditional grants below read — bound once above
-                # as _child_grant_eligible, so it cannot drift here.
-                #
-                # Timed grants are checked HERE, at decision time, rather than
-                # by a timer: a grant past its deadline is dropped before the
-                # match, so it can never approve the call in front of it. They
-                # live in their own store, so the set below is the chat-long
-                # patterns plus whichever timed ones are still live.
-                _tp_deadlines = getattr(slot, "_trusted_pattern_deadlines", None)
-                _tp_live = (
-                    _live_trusted_patterns(
-                        slot._trusted_patterns,
-                        _tp_deadlines,
-                        wall=time.time(),
-                        mono=time.monotonic(),
-                    )
-                    if _tp_deadlines
-                    else slot._trusted_patterns
-                )
-                if _tp_live and _child_grant_eligible and not event.tool_input_redacted:
-                    _tp_command = approval_command(
-                        event.tool_input or "",
-                        is_shell=event.is_shell,
-                        tool_name=event.tool_name,
-                        mcp_server_name=event.mcp_server_name,
-                        raw_tool_params=event.raw_tool_params,
-                    )
-                    matched = (
-                        _matches_trusted_pattern(_tp_command, _tp_live) if _tp_command else None
-                    )
-                    if (
-                        matched
-                        and event.is_shell
-                        and _tp_command
-                        and _redirect_outside_grant(_tp_command, _tp_live)
-                    ):
-                        # The user granted a program, not the files the shell
-                        # opens for it: a write redirect needs a grant that
-                        # spells it. Declining costs one interactive prompt;
-                        # the command is neither blocked nor rewritten.
-                        logger.info(
-                            "trusted pattern not applied: the grant does not cover a write redirect"
-                        )
-                        sel().log_tool_invocation(
-                            session_key=session_key,
-                            agent=slot.agent or "kirocrew",
-                            source="dashboard",
-                            tool_name=_redact_display_text(event.title),
-                            tool_kind=event.tool_kind,
-                            outcome="auto_approve_declined",
-                            request_id=event.request_id,
-                            error="the command may write through a redirect the grant does not cover",
-                            metadata={
-                                "reason": "redirect_outside_grant",
-                                "tier": "trusted_pattern",
-                            },
-                        )
-                        _declined_grant_notices.setdefault(
-                            "redirect_outside_grant",
-                            "🛡️ Trusted pattern not applied — the command may write through "
-                            "a redirect, which the grant does not cover. "
-                            "Approve this command explicitly.",
-                        )
-                        matched = None
-                    if matched and event.is_shell and _tp_command:
-                        # The user granted a PROGRAM NAME. Do not honour it when
-                        # that name no longer identifies the program it appears
-                        # to name — the shell resolves it again, through a PATH
-                        # that can lead with directories the agent writes.
-                        # Declining costs one interactive prompt; the command is
-                        # neither blocked nor rewritten.
-                        #
-                        # `is_shell` is tested explicitly because `_tp_command`
-                        # is non-empty for a non-shell grant too, where it is a
-                        # canonical `mcp-trust:v1:...` identity rather than a
-                        # command. There is no program name to vouch for there,
-                        # so that tier stays unchanged.
-                        _tp_shim = await _name_grant_refusal_off_loop(_tp_command)
-                        if _tp_shim:
-                            # The CODE, not the detail and not the pattern: both
-                            # are derived from user/agent input, and a log sink is
-                            # where that becomes a disclosure. The detail still
-                            # reaches the person, on the card below.
-                            logger.warning("trusted pattern not applied: %s", _tp_shim.log_text)
-                            _audit_name_grant_refusal(
-                                session_key=session_key,
-                                slot=slot,
-                                event=event,
-                                refusal=_tp_shim,
-                                tier="trusted_pattern",
-                            )
-                            _declined_grant_notices.setdefault(
-                                _tp_shim.detail,
-                                "🛡️ Trusted pattern not applied — "
-                                f"{_redact_display_text(_tp_shim.detail)}. "
-                                "Approve this command explicitly.",
-                            )
-                            matched = None
-                    # The program-name check above and the transport's own floor
-                    # check are awaited hops, long enough for a timed grant to
-                    # pass its deadline (a slow pool, a host suspended mid-call).
-                    # An approval that rests on timed grants carries their
-                    # deadline down to the send, where the transport checks it
-                    # last; one the chat-long patterns cover alone carries none.
-                    _tp_deadline: GrantDeadline | None = (
-                        _timed_grant_deadline(_tp_command, slot._trusted_patterns, _tp_deadlines)
-                        if matched and _tp_deadlines
-                        else None
-                    )
-                    if matched:
-                        try:
-                            validated_tool = _validate_tool_name(
-                                event.title,
-                                is_shell=event.is_shell,
-                                canonical_name=event.tool_name,
-                            )
-                        except ValueError as e:
-                            await _reject_invalid_tool(
-                                client,
-                                slot,
-                                event,
-                                session_key=session_key,
-                                error=e,
-                                refusal_notices=_refusal_notices,
-                                state=state,
-                                metadata={
-                                    "reason": "invalid_tool_name",
-                                    "pattern": matched,
-                                },
-                                refusal_reasons=_refusal_reasons,
-                            )
-                            continue
-                        if _tp_deadline is None:
-                            approval_sent = await client.approve_tool(event.request_id)
-                        else:
-                            # A timed grant backs this approval: the transport
-                            # checks its deadline again after the floor and, if it
-                            # has passed, sends nothing and raises. The call then
-                            # falls through to the normal prompt below.
-                            try:
-                                approval_sent = await client.approve_tool(
-                                    event.request_id, deadline=_tp_deadline
-                                )
-                            except GrantEnded:
-                                approval_sent = None
-                        if approval_sent is not None:
-                            if approval_sent is False:
-                                sel().log_tool_invocation(
-                                    session_key=session_key,
-                                    agent=slot.agent or "kirocrew",
-                                    source="dashboard",
-                                    tool_name=_redact_display_text(event.title),
-                                    tool_kind=event.tool_kind,
-                                    outcome=OUTCOME_REJECTED_TRANSPORT_FLOOR,
-                                    request_id=event.request_id,
-                                )
-                                continue
-                            _wt_note_approved(turn, event)
-                            _tool_title = _broadcast_auto_tool(state, slot, event)
-                            _tool_title, _ = redact_exfiltration_urls(_tool_title)
-                            _tool_title, _ = redact_credentials(_tool_title)
-                            slot.append(
-                                "tool",
-                                f"🔧 {_tool_title}",
-                                "msg msg-tool",
-                                # `_tool_meta` for parity with every other rung: same
-                                # `_MAX_TOOL_PURPOSE` cap (a hand-rolled 200-char cap
-                                # here truncated restored purposes mid-sentence), same
-                                # redacted `tool_call_id` (the live↔replay join key),
-                                # and `input`/`kind` so historical rows open the same
-                                # inline detail panel as live ones.
-                                meta=_tool_meta(event),
-                            )
-                            sel().log_tool_invocation(
-                                session_key=session_key,
-                                agent=slot.agent or "kirocrew",
-                                source="dashboard",
-                                tool_name=_tool_title,
-                                tool_kind=event.tool_kind,
-                                outcome="auto_approved",
-                                request_id=event.request_id,
-                                metadata={"reason": "trusted_pattern", "pattern": matched},
-                            )
-                            continue
-                # Trust-reads: auto-approve read-only bash commands
-                # Detect bash tools by tool_input content (title is human-readable)
-                cmd = _extract_bash_command(event.tool_input) if event.tool_input else ""
-                yolo_active = state.is_yolo_active()
-                # Evaluated ONCE for both branches below. Two separate calls could
-                # straddle a scoped grant's expiry and disagree with each other, and
-                # a scope check is not a pure read — it retires a lapsed grant and
-                # logs that, which must happen once per event, not twice.
-                slot_trusted = _slot_is_trusted(slot)
-                if (
-                    slot._trust_reads
-                    and not slot_trusted
-                    and not yolo_active
-                    and cmd
-                    and not _child_low_fidelity
-                ):
-                    # Trust-reads never auto-approves git: git reads
-                    # ``.git/config`` on every invocation and ``core.fsmonitor``
-                    # / ``core.hooksPath`` name a program there that no text
-                    # classifier sees. A git command falls through to the card.
-                    _tr_read_only = is_read_only_bash(cmd) and not command_invokes_git(cmd)
-                    _tr_shim = await _name_grant_refusal_off_loop(cmd) if _tr_read_only else None
-                    if _tr_shim is not None:
-                        logger.warning("trust-reads not applied: %s", _tr_shim.log_text)
-                        _audit_name_grant_refusal(
-                            session_key=session_key,
-                            slot=slot,
-                            event=event,
-                            refusal=_tr_shim,
-                            tier="trust_reads",
-                        )
-                    if _tr_read_only and _tr_shim is None:
-                        try:
-                            validated_tool = _validate_tool_name(
-                                event.title,
-                                is_shell=event.is_shell,
-                                canonical_name=event.tool_name,
-                            )
-                        except ValueError as e:
-                            await _reject_invalid_tool(
-                                client,
-                                slot,
-                                event,
-                                session_key=session_key,
-                                error=e,
-                                metadata={"reason": "trust_reads"},
-                                refusal_reasons=_refusal_reasons,
-                                refusal_notices=_refusal_notices,
-                                state=state,
-                            )
-                            continue
-                        approval_sent = await client.approve_tool(event.request_id)
-                        if approval_sent is False:
-                            sel().log_tool_invocation(
-                                session_key=session_key,
-                                agent=slot.agent or "kirocrew",
-                                source="dashboard",
-                                tool_name=_redact_display_text(event.title),
-                                tool_kind=event.tool_kind,
-                                outcome=OUTCOME_REJECTED_TRANSPORT_FLOOR,
-                                request_id=event.request_id,
-                            )
-                            continue
-                        _wt_note_approved(turn, event)
-                        _tool_title = _broadcast_auto_tool(state, slot, event)
-                        slot.append(
-                            "tool",
-                            f"🔧 {_tool_title}",
-                            "msg msg-tool",
-                            meta=_tool_meta(event),
-                        )
-                        sel().log_tool_invocation(
-                            session_key=session_key,
-                            agent=slot.agent or "kirocrew",
-                            source="dashboard",
-                            tool_name=_redact_display_text(event.title),
-                            tool_kind=event.tool_kind,
-                            outcome="auto_approved",
-                            request_id=event.request_id,
-                            metadata={"reason": "trust_reads"},
-                        )
-                        continue
-                # Trust mode (per-slot) or YOLO mode (global) — auto-approve.
-                # Both are UNCONDITIONAL grants: the decision consumes no
-                # agent-authored event data, so a low-fidelity child event
-                # with a VERIFIED canonical MCP identity still qualifies
-                # (_child_grant_eligible — arguments unverified, but the grant
-                # never reads them). A child with neither full context nor a
-                # verified identity falls through to the interactive card;
-                # children WITH cached bytes take these branches exactly like
-                # the main agent (mode parity).
-                if (slot_trusted or yolo_active) and _child_grant_eligible:
-                    try:
-                        validated_tool = _validate_tool_name(
-                            event.title,
-                            is_shell=event.is_shell,
-                            canonical_name=event.tool_name,
-                        )
-                    except ValueError as e:
-                        await _reject_invalid_tool(
-                            client,
-                            slot,
-                            event,
-                            session_key=session_key,
-                            error=e,
-                            refusal_notices=_refusal_notices,
-                            state=state,
-                            refusal_reasons=_refusal_reasons,
-                        )
-                        continue
-                    if not _pre_tool_hooks_fired:
-                        try:
-                            _parsed_input = (
-                                json.loads(event.tool_input) if event.tool_input else None
-                            )
-                        except Exception:
-                            _parsed_input = None
-                        try:
-                            pre_hook_results = await _fire(
-                                turn,
-                                HOOK_EVENT_PRE_TOOL_USE,
-                                tool_name=validated_tool,
-                                tool_input=_parsed_input,
-                                tool_id=event.harness_tool_id,
-                                tool_identity=event.tool_name,
-                                mcp_server=event.mcp_server_name,
-                            )
-                        except Exception as hook_exc:
-                            await _reject_hook_error(
-                                client,
-                                slot,
-                                event,
-                                session_key=session_key,
-                                error=str(hook_exc),
-                                refusal_notices=_refusal_notices,
-                                state=state,
-                                refusal_reasons=_refusal_reasons,
-                            )
-                            continue
-                        if _pre_tool_hooks_should_block(pre_hook_results):
-                            await _reject_hook_blocked(
-                                client,
-                                slot,
-                                event,
-                                session_key=session_key,
-                                pre_hook_results=pre_hook_results,
-                                refusal_reasons=_refusal_reasons,
-                                refusal_notices=_refusal_notices,
-                            )
-                            continue
-                    # always=False — KiroCrew owns trust scope; per-call request_permission
-                    # is required for PreToolUse hooks to run on every tool invocation.
-                    approval_sent = await client.approve_tool(event.request_id)
-                    if approval_sent is False:
-                        sel().log_tool_invocation(
-                            session_key=session_key,
-                            agent=slot.agent or "kirocrew",
-                            source="dashboard",
-                            tool_name=_redact_display_text(event.title),
-                            tool_kind=event.tool_kind,
-                            outcome=OUTCOME_REJECTED_TRANSPORT_FLOOR,
-                            request_id=event.request_id,
-                        )
-                        continue
-                    _wt_note_approved(turn, event)
-                    _tool_title = _broadcast_auto_tool(state, slot, event)
-                    # Defense-in-depth: re-redact before the sel log (idempotent).
-                    _tool_title, _ = redact_exfiltration_urls(_tool_title)
-                    _tool_title, _ = redact_credentials(_tool_title)
-                    sel().log_tool_invocation(
-                        session_key=session_key,
-                        agent=slot.agent or "kirocrew",
-                        source="dashboard",
-                        tool_name=_tool_title,
-                        tool_kind=event.tool_kind,
-                        outcome="auto_approved",
-                        request_id=event.request_id,
-                        # Provenance, so an auditor can separate a human's session
-                        # trust from an unattended worker's expiring scoped grant.
-                        metadata={"reason": _auto_approve_reason(slot, yolo_active)},
-                    )
+                _flow = await _on_permission_prompt(turn, event)
+                if _flow is _Flow.BREAK:
+                    break
+                if _flow is _Flow.CONTINUE:
                     continue
-                # Auto-reject remaining tools after one rejection in a batch
-                if getattr(slot, "_batch_rejected", False):
-                    _title = _redact_display_text(event.title)
-                    _cascade_cause = getattr(slot, "_batch_rejected_cause", "")
-                    # Audit FIRST, before any wire I/O for this decision (see
-                    # _reject_hook_blocked): a stalled ACP reader cancels this
-                    # coroutine at the turn deadline, and an SEL write sequenced
-                    # after the awaits never runs.
-                    sel().log_tool_invocation(
-                        session_key=session_key,
-                        agent=slot.agent or "kirocrew",
-                        source="dashboard",
-                        tool_name=_title,
-                        tool_kind=event.tool_kind,
-                        outcome="rejected",
-                        request_id=event.request_id,
-                        # Additive provenance: an auditor separating "the user
-                        # refused this group" from "a host auto-decline cut it
-                        # short" needs the cause on the cascaded members too.
-                        metadata=(
-                            {"reason": "batch_rejection", "cause": _cascade_cause}
-                            if _cascade_cause
-                            else {"reason": "batch_rejection"}
-                        ),
-                    )
-                    if _cascade_cause and not _batch_cascade_steered:
-                        # Host-caused cascade: the batch's originating decline
-                        # was an auto-decline (approval timeout, no budget,
-                        # Slack delivery failure), so kiro-cli's "User denied
-                        # tool execution" is FALSE for every cascaded member.
-                        # Steer the real cause in-band, BEFORE the rejection
-                        # goes on the wire (the unanswered permission request is
-                        # what keeps the steer queued instead of dropped). One
-                        # notice covers the whole cascaded remainder; the latch
-                        # is the steer's own return value, so later members skip
-                        # the send once a notice is actually on the wire, while
-                        # a failed or refused attempt leaves the latch clear and
-                        # the next member retries. A throwaway notices list on
-                        # purpose — the batch's ORIGINAL decline already renders
-                        # its own card, and a best-effort correction of cascade
-                        # attribution is not worth a second billed recovery turn
-                        # when steering is unavailable (that leaves exactly
-                        # today's behaviour). slot/state withheld for the same
-                        # reason: each cascaded tool already appends a visible
-                        # 🚫 row, and the inject card's summary line is keyed on
-                        # causes this one is not.
-                        _batch_cascade_steered = await _steer_policy_notice(
-                            client,
-                            _title,
-                            _cascade_cause,
-                            [],
-                            cause=DENY_CAUSE_BATCH_CASCADE,
-                        )
-                        turn._batch_cascade_steered = _batch_cascade_steered
-                    # User-originated cascade. When the
-                    # person themselves denied the tool that started this
-                    # cascade, that refusal covers the group they refused, so
-                    # kiro-cli's "User denied tool execution" is the TRUE
-                    # attribution for the cascaded remainder and steering a
-                    # host notice would re-attribute the user's own decision.
-                    # Host-caused cascades are corrected by the
-                    # provenance-gated steer above.
-                    await _reject_attributed(
-                        client, event.request_id, attribution="exempt: user-originated cascade"
-                    )
-                    slot.append(
-                        "tool", f"🚫 {_title} (rejected)", "msg msg-tool", meta=_tool_meta(event)
-                    )
-                    # Mark the permission as resolved so UI shows rejection
-                    perm_meta: dict[str, str] = {
-                        "request_id": str(event.request_id),
-                        "tool_call_id": event.tool_call_id or "",
-                        "resolved": "rejected",
-                    }
-                    slot.append("permission", _title, json.dumps(perm_meta))
-                    logger.warning("AUTO-REJECTED tool=%r (batch rejection)", event.title)
-                    continue
-                # Interactive approval — send to frontend, wait for decision
-                #
-                # WHO/WHAT declines this tool, when it is declined. Both stay
-                # empty for an interactive user refusal; each host-side
-                # auto-decline below (Slack delivery failure, no turn budget,
-                # approval timeout) overwrites the cause with its DENY_CAUSE_*
-                # constant and the reason with a short host-authored sentence.
-                # The cause gates the provenance steer at the shared reject
-                # branch below, and the batch setter at the bottom copies the
-                # reason onto ``slot._batch_rejected_cause`` so the cascade
-                # site can tell a person's refusal from a host auto-decline.
-                _host_deny_cause = ""
-                _host_deny_reason = ""
-                # A turn cancelled mid-approval (slot deletion cancels the task)
-                # unwinds through the ``finally`` below with no cause set, so the
-                # decision would read as an anonymous rejection -- which the ledger
-                # scores as a person's answer. This flag lets that path attribute
-                # the decision to the host, the way the timeout and no-budget
-                # declines already do.
-                _host_cancelled = False
-                perm_meta = {
-                    "request_id": str(event.request_id),
-                    "tool_call_id": event.tool_call_id or "",
-                }
-                if event.tool_purpose:
-                    perm_meta["tool_purpose"] = _redact_tool_field(
-                        event.tool_purpose, limit=_MAX_TOOL_PURPOSE
-                    )
-                if event.tool_input:
-                    # Security: scan for exfiltration URLs and credentials
-                    sanitized, _ = redact_exfiltration_urls(event.tool_input)
-                    sanitized, _ = redact_credentials(sanitized)
-                    perm_meta["tool_input"] = sanitized
-                # Flag read-only bash commands for context-aware buttons
-                cmd = _extract_bash_command(event.tool_input) if event.tool_input else ""
-                if cmd:
-                    # Same rule as the trust-reads branch, so the card never
-                    # offers a trust-reads grant that would not cover git.
-                    perm_meta["is_read_only"] = (
-                        "1" if is_read_only_bash(cmd) and not command_invokes_git(cmd) else ""
-                    )
-                # Pre-compute consent fields for the TrustDropdown.  The title
-                # is presentation text and can be model-authored; shell grant
-                # scope therefore comes only from the canonical command in
-                # ``tool_input``.  Redaction-changing values are displayed but
-                # are not grantable: a user cannot consent to hidden bytes.
-                _safe_title, _ = redact_exfiltration_urls(event.title)
-                _safe_title, _ = redact_credentials(_safe_title)
-                perm_meta["tool_title"] = _safe_title
-                perm_meta["is_shell"] = "1" if event.is_shell else ""
-                # Kind + trusted identity let the approval card derive the same
-                # human title the tool row shows (utils/toolCallTitle). All
-                # optional there: a card missing them still renders its command.
-                perm_meta["tool_kind"] = _redact_tool_field(event.tool_kind or "", limit=64)
-                perm_meta.update(_tool_identity_fields(event))
-                _trust_key = approval_command(
-                    event.tool_input or "",
-                    is_shell=event.is_shell,
-                    tool_name=event.tool_name,
-                    mcp_server_name=event.mcp_server_name,
-                    raw_tool_params=event.raw_tool_params,
-                )
-                _display_command = approval_display_command(
-                    event.tool_input or "",
-                    is_shell=event.is_shell,
-                    tool_name=event.tool_name,
-                    mcp_server_name=event.mcp_server_name,
-                    raw_tool_params=event.raw_tool_params,
-                )
-                _full = _extract_full_command(_display_command)
-                _safe_full, _ = redact_exfiltration_urls(_full)
-                _safe_full, _ = redact_credentials(_safe_full)
-                # ``tool_input`` is already display-redacted by both ACP
-                # transports.  Re-running the redactors cannot reveal that
-                # upstream removed secret bytes, so retain and enforce the
-                # transport's boolean provenance as well.  It contains no
-                # secret itself and prevents two different hidden commands
-                # from collapsing to one durable trust pattern.
-                _command_grantable = (
-                    bool(_full)
-                    and bool(_trust_key)
-                    and not event.tool_input_redacted
-                    and _safe_full == _full
-                )
-                if _command_grantable:
-                    perm_meta["full_command"] = _safe_full
-                    # Authorization authority stays distinct from the
-                    # wire-compatible display label.  MCP server/tool names may
-                    # both contain ``__``; the internal key component-encodes
-                    # them so two different pairs cannot share a durable grant.
-                    perm_meta["trust_command_key"] = _trust_key
-                    perm_meta["trust_command_grantable"] = "1"
-                # A broad per-slot Trust click is still a durable grant, so it
-                # carries an explicit server proof: an alternate approval
-                # surface must not offer it merely because it received a
-                # pending card.  The proof is deliberately NOT conditioned on
-                # ``_command_grantable``.  The session grant names no command —
-                # it auto-approves whatever this slot asks for next — so the
-                # bytes of THIS call are not what the user consents to, and
-                # their derivability cannot bear on it.  Conditioning it there
-                # removed the entire Trust menu, every tier, from any card
-                # whose command the transport redacted or could not
-                # canonicalize; a plain ``cd`` request then rendered with
-                # allow-once and reject alone.  The command-scoped tiers above
-                # stay gated, because those DO name the bytes being consented
-                # to.  This matches the fidelity split already documented on
-                # ``child_unconditional_grant_eligible``, where trust-all is an
-                # unconditional grant and only content-matching paths need the
-                # canonical command.
-                perm_meta["trust_grantable"] = "1"
-                _base = _extract_base_command(_trust_key) if event.is_shell else ""
-                _safe_base, _ = redact_exfiltration_urls(_base)
-                _safe_base, _ = redact_credentials(_safe_base)
-                if _command_grantable and _base and _safe_base == _base:
-                    perm_meta["base_command"] = _safe_base
-                    perm_meta["trust_base_grantable"] = "1"
-                # A decline known before the row exists is born into the row. Spec:
-                # docs/system-specs/modules/app-notifications.md, "Sound events" (permission row).
-                if tool_approval_timeout_secs() <= 0:
-                    perm_meta["resolved"] = "rejected"
-                else:
-                    # Only a card someone can still answer gets the held notices.
-                    for _notice in _declined_grant_notices.values():
-                        slot.append("system", _notice, "msg msg-info")
-                permission_row = slot.append(
-                    "permission",
-                    f"{_child_lf_warning}{_safe_title}" if _child_lf_warning else _safe_title,
-                    json.dumps(perm_meta),
-                )
-                loop = asyncio.get_running_loop()
-                fut: asyncio.Future[str] = loop.create_future()
-                slot.register_approval(str(event.request_id), fut, permission_row)
-                # Push via global SSE AFTER registering the future, so the
-                # slot dict reflects pending_approval=true and Board cards
-                # move into the Blocked lane without a browser refresh.
-                state.push_slots_update()
-                # Mirror the prompt to the linked Slack thread so a user driving
-                # this session from Slack can actually answer it. Without this,
-                # the prompt only renders in the dashboard and a Slack-only user
-                # never sees it — the turn then parks here for the whole approval
-                # window, holding the slot lock and silently dropping inbound
-                # messages.
-                # The Slack click resolves THIS future (via state.resolve_approval);
-                # we remain the sole caller of approve_tool/reject_tool below.
-                _slack_approval_ts: str | None = None
-                if (
-                    # A row pre-declined at its append is not mirrored. The
-                    # post is the one cancellable await between the future's
-                    # registration above and the ``try``/``finally`` below
-                    # that pops it, and its ``except Exception`` cannot see
-                    # the ``CancelledError`` a turn ceiling raises inside it:
-                    # a pre-declined prompt that went through the post could
-                    # leave a future nothing resolves -- the Board keeps the
-                    # session Blocked and Continue answers 409 until a reload
-                    # or a slot switch rejects it -- for a card the
-                    # ``finally`` would delete the moment the post returned.
-                    # Skipping the post leaves nothing on this path that
-                    # awaits before that ``finally``, so the decline is
-                    # recorded and the future popped exactly as the
-                    # interactive path does it.
-                    "resolved" not in perm_meta
-                    and slot._slack_linked
-                    and slot._slack_channel
-                    and slot._slack_thread_ts
-                    and state.slack_client
-                    # An approval prompt is turn output too, and it asks for a
-                    # decision. Posting one into a thread the user disconnected
-                    # would solicit an answer where they are no longer looking;
-                    # the dashboard carries the same prompt.
-                    and not slack_mirror_is_paused(state, session_key)
-                ):
-                    try:
-                        _slack_approval_ts = await post_linked_approval(
-                            state.slack_client,
-                            slot._slack_channel,
-                            slot._slack_thread_ts,
-                            event.request_id,
-                            session_key,
-                            (
-                                f"{_child_lf_warning}{event.title}"
-                                if _child_lf_warning
-                                else event.title
-                            ),
-                            event.tool_input or "",
-                        )
-                        if _slack_approval_ts is None and not fut.done():
-                            # Delivery failed — do not park for the whole
-                            # approval window.
-                            # Resolve the future now (reject) and tell the user
-                            # the prompt could not be delivered, so they retry
-                            # rather than wait. The dashboard still rendered the
-                            # prompt, so a dashboard user could also answer; but
-                            # resolving keeps a Slack-only user from being stuck.
-                            # The card is retired on every window by the
-                            # ``approval_resolved`` frame the ``finally`` sends
-                            # the moment this decline is recorded.
-                            logger.warning(
-                                "Linked approval delivery to Slack failed; auto-rejecting tool %r",
-                                event.title,
-                            )
-                            slot.append(
-                                "assistant",
-                                "\u26a0\ufe0f A tool approval was required but I couldn't post it to "
-                                "this Slack thread, so I auto-declined it. Please retry, or "
-                                "approve from the dashboard.",
-                                "msg msg-a",
-                            )
-                            state.push_slots_update()
-                            fut.set_result("rejected")
-                            _host_deny_cause = DENY_CAUSE_APPROVAL_UNDELIVERABLE
-                            _host_deny_reason = (
-                                "the approval prompt could not be delivered to Slack"
-                            )
-                        elif _slack_approval_ts is None:
-                            # Delivery failed, but the dashboard answered the
-                            # prompt while the post was in flight: that answer
-                            # stands, the runner declines nothing, and the user
-                            # gets no notice saying the prompt was auto-declined.
-                            logger.warning(
-                                "Linked approval delivery to Slack failed after the prompt "
-                                "was answered from the dashboard; keeping that answer for "
-                                "tool %r",
-                                event.title,
-                            )
-                    except Exception:
-                        # Any failure before the future is resolved (ImportError,
-                        # post_linked_approval raising, slot.append/push raising in
-                        # the delivery-failure branch) would otherwise fall through
-                        # to the approval wait_for with an unresolved future — the exact
-                        # wedge this fix prevents. Auto-reject so the turn unblocks,
-                        # mirroring the _slack_approval_ts is None branch.
-                        logger.warning("Error mirroring approval prompt to Slack", exc_info=True)
-                        if not fut.done():
-                            fut.set_result("rejected")
-                            _host_deny_cause = DENY_CAUSE_APPROVAL_UNDELIVERABLE
-                            _host_deny_reason = (
-                                "the approval prompt could not be delivered to Slack"
-                            )
-                # Pre-seeded so the `finally` backstop below is total over EVERY
-                # exit from the await — including CancelledError, which slot
-                # deletion / cleanup endpoints raise by cancelling slot.task.
-                # Assigning only inside try/except would leave `outcome` unbound
-                # on that path: the finally would raise UnboundLocalError,
-                # replacing the CancelledError with a spurious exception and
-                # skipping both the message marking and the Slack cleanup —
-                # reintroducing the orphan-card bug on the cancel path.
-                # "rejected" is the correct reading: a cancelled turn never
-                # obtained consent.
-                #
-                # The wait below first consumes an answer that ALREADY arrived
-                # (``fut.done()``): the row was published before the Slack post
-                # and a person can answer it while the post is in flight, and
-                # the window is computed only after the post from the budget
-                # left then. Without that read, a post slow enough to exhaust
-                # the budget let the no-budget decline overrule a decision the
-                # resolver had already recorded and answer the model with a
-                # rejection the transcript shows as approved. The
-                # delivery-failure arms above guard their own auto-reject the
-                # same way (``if not fut.done()``).
-                outcome = "rejected"
-                # Per-SLOT, not the global config: `approval_timeout_for` is what
-                # gives an app-owned worker with no human responder the background
-                # deny-fast instead of parking for the attended window and being
-                # denied anyway. See DashboardState.approval_timeout_for.
-                #
-                # But it is only ONE of the two bounds. `approval_timeout_for`
-                # returns a flat constant, so on its own it can outlive the turn
-                # it belongs to: the attended 7200s dwarfs the configurable
-                # `tool_approval_timeout_secs()` (600s by default), and neither is
-                # clamped to what is LEFT of a long agentic turn. The outer
-                # `_bounded_turn` then cancels first and the timeout branch below
-                # never runs — no card, no decline line, just a turn that dies
-                # mid-prompt. Taking the MINIMUM keeps both properties: the
-                # unattended deny-fast, and the double bound (ceiling and
-                # remaining budget) that `tool_approval_timeout_secs` applies —
-                # including its 0.0, which is what the no-budget branch reads.
-                # Recorded before the window computation below, and deliberately
-                # not at the future's registration further up. Everything between
-                # the two is cancellable -- the Slack mirror awaits a network post,
-                # and its `except Exception` cannot catch the CancelledError that
-                # slot deletion raises -- so an entry written up there could escape
-                # the try below entirely and leave a request that is never decided,
-                # in a file nothing rewrites. Written here the pair is bound by
-                # control flow: nothing between this call and that `try` awaits, so
-                # either both halves land or neither does. The trade is that a
-                # prompt cancelled during its Slack delivery goes unrecorded, which
-                # is a fact the log is missing rather than a pair it gets wrong. It
-                # is still before the decision on every surviving path, including
-                # the delivery failure that auto-decides above: that branch only
-                # resolves the future, and no decision is recorded until this try's
-                # `finally`.
-                #
-                # ABOVE the window computation on purpose, not just below it:
-                # `test_dashboard_approval_window.py` pins this branch's source
-                # shape by slicing a fixed-length window starting at that
-                # assignment, so anything inserted after it pushes the awaited
-                # call and both cards out of the window the test reads. For the
-                # same reason this comment does not quote the assignment itself:
-                # the test locates the window by searching for that text, and a
-                # second copy above it would move the window to the wrong place.
-                crew_log_emit.on_approval_requested(
-                    _crew_log_sid,
-                    _crew_log_turn_no,
-                    approval_id=str(event.request_id),
-                    tool=event.tool_name or "",
-                    reason=event.title or "",
-                )
-                _approval_window = min(
-                    state.approval_timeout_for(slot), tool_approval_timeout_secs()
-                )
-                _unattended_wait = slot.unattended
-                _approval_card: str | None = None
-                try:
-                    if fut.done():
-                        outcome = fut.result()  # answered during the Slack post; see above
-                    elif _approval_window <= 0:
-                        # Too little of the turn left to both wait and report.
-                        # Waiting anyway guarantees the ceiling fires first and
-                        # relabels the unanswered approval as a turn timeout.
-                        logger.warning(
-                            "Declining approval for %r without waiting: no turn budget left",
-                            event.title,
-                        )
-                        _approval_card = format_approval_no_budget_card()
-                        _host_deny_cause = DENY_CAUSE_APPROVAL_NO_BUDGET
-                        _host_deny_reason = "the turn had no budget left to wait for approval"
-                    else:
-                        outcome = await asyncio.wait_for(fut, timeout=_approval_window)
-                except asyncio.TimeoutError:
-                    outcome = "rejected"
-                    # Name the real cause: an unanswered prompt is otherwise
-                    # indistinguishable from a generic turn timeout whenever the
-                    # window outlives the turn ceiling and the turn dies first
-                    # — an unattended run burns the full ceiling and the user
-                    # is never told an approval was waiting.
-                    logger.warning(
-                        "Tool approval for %r went unanswered for %.0fs; declining",
-                        event.title,
-                        _approval_window,
-                    )
-                    _approval_card = format_approval_timeout_card(_approval_window)
-                    _host_deny_cause = DENY_CAUSE_APPROVAL_TIMEOUT
-                    _host_deny_reason = (
-                        "the approval prompt went unanswered for "
-                        f"{max(1, round(_approval_window))}s"
-                    )
-                    # The in-band correction for this expired prompt is
-                    # steered ONCE at the shared reject branch below, keyed on
-                    # _host_deny_cause — the same site that corrects the other
-                    # host auto-declines (no budget, Slack delivery failure).
-                    # Steering here as well would tell the model the same fact
-                    # twice in one turn.
-                    if _unattended_wait:
-                        # The card is for the human; this line is for the AGENT.
-                        # A denial it cannot read makes it retry the same tool
-                        # forever, because nothing in its transcript explains the
-                        # refusal.
-                        slot.append(
-                            "assistant",
-                            "\u26a0\ufe0f A tool needed approval and no one answered within "
-                            f"{int(_approval_window)}s, so it was declined. This session is "
-                            "running unattended — ask for the permission you need instead of "
-                            "retrying the same call.",
-                            "msg msg-a",
-                        )
-                    # Tell any monitoring loop bound to this slot that a cycle
-                    # could not obtain approval. This branch IS the evidence a
-                    # reactive stop needs: the prompt ran its full window with no
-                    # decision, which an auto-approved tool never reaches. The
-                    # loop stops on its next wake instead of spending the rest of
-                    # its cap on cycles that cannot act. Best-effort and
-                    # non-blocking — a monitoring convenience must never change
-                    # how this turn's denial is reported.
-                    try:
-                        from kiro_crew.autonudge import (
-                            get_instance as _autonudge_get,  # circular: autonudge -> dashboard.chat -> chat_runner
-                        )
-
-                        _autonudge = _autonudge_get()
-                        if _autonudge is not None:
-                            _autonudge.notify_approval_stalled(slot.key)
-                    except Exception:
-                        logger.debug("autonudge.notify_approval_stalled failed", exc_info=True)
-                except asyncio.CancelledError:
-                    # The task itself was cancelled (slot deletion, shutdown) while
-                    # the prompt was still open. The decision is host-driven, not a
-                    # person's; flag it so the ``finally`` attributes it to the host
-                    # rather than emitting an anonymous rejection, then re-raise so
-                    # the cancellation is never swallowed.
-                    _host_cancelled = True
-                    raise
-                finally:
-                    if _approval_card is not None:
-                        try:
-                            slot.append("error", _approval_card, "msg msg-err")
-                        except Exception:
-                            logger.debug("Failed to render approval card", exc_info=True)
-                    _owns_approval = slot.unregister_approval(str(event.request_id), fut)
-                    # The decision is final here and nowhere earlier: every path
-                    # out of the await above converges on this ``finally`` -- the
-                    # human's answer, the window expiring, the no-budget decline,
-                    # a failed Slack delivery, and a cancelled turn. Recording it
-                    # at the one convergence point is what keeps a single request
-                    # from being closed twice under two seqs.
-                    #
-                    # ``by`` is written only for a decision the HOST made, which
-                    # is the one attribution this site can prove:
-                    # ``_host_deny_cause`` is set exactly by the gateway's own
-                    # auto-declines, ``_host_cancelled`` marks the task being
-                    # cancelled out from under an open prompt, and
-                    # ``_approval_stopped`` carries the ids a STOP rejected. A
-                    # decision that arrived through the future by none of those
-                    # routes came from a person at the dashboard or in Slack and
-                    # this site cannot tell which, so it names nobody rather than
-                    # guessing "user".
-                    #
-                    # A stop resolves the future with an ordinary "rejected" and
-                    # raises nothing, so it is invisible to both flags; the id is
-                    # recorded where the stop resolves the future instead. Read
-                    # ONCE and discarded here, so a later human rejection on this
-                    # slot cannot inherit the host attribution. No ``cause`` is
-                    # written for it: the cause vocabulary is the user-facing
-                    # denial-message set whose lookup falls back to the policy
-                    # text, so borrowing a name from it would put a sentence about
-                    # policy in front of someone who simply pressed Stop.
-                    _approval_id = str(event.request_id)
-                    _host_stopped = _approval_id in slot._approval_stopped
-                    slot._approval_stopped.discard(_approval_id)
-                    #
-                    # ``decision`` is the coarse ledger enum, not the resolving
-                    # surface's wording: the future can carry ``approved_trust_reads``
-                    # (a scoped-trust approval), which the schema does not list, so
-                    # it folds to ``approved`` here -- the same reading the UI-mark
-                    # below takes. Emitting an unlisted value is schema-refused and
-                    # drops the closer entirely. ``rejected_once`` IS in the enum,
-                    # so it is carried through as itself: the UI-mark below keeps
-                    # that outcome distinct too, and folding it into ``rejected``
-                    # would discard a distinction both the schema and this site's
-                    # own paths hold.
-                    if outcome in ("approved", "approved_trust_reads"):
-                        _crew_log_decision = "approved"
-                    elif outcome == "rejected_once":
-                        _crew_log_decision = "rejected_once"
-                    else:
-                        _crew_log_decision = "rejected"
-                    crew_log_emit.on_approval_decided(
-                        _crew_log_sid,
-                        _crew_log_turn_no,
-                        approval_id=_approval_id,
-                        decision=_crew_log_decision,
-                        by=(
-                            "host" if (_host_deny_cause or _host_cancelled or _host_stopped) else ""
-                        ),
-                        cause=_host_deny_cause,
-                    )
-                    # The same attribution decides the approval hold: a decision
-                    # no host route made came from a person, and a loop paused for
-                    # approval on this slot resumes because someone is back.
-                    if not (_host_deny_cause or _host_cancelled or _host_stopped):
-                        from kiro_crew.autonudge import release_approval_hold_for
-
-                        release_approval_hold_for(slot.key, why="an approval was answered")
-                    # Backstop: the future is now gone, so the permission
-                    # message MUST NOT be left reading pending — the UI would
-                    # keep rendering an approval bar whose every button answers
-                    # 404, and a history reload would resurrect it. The primary
-                    # resolvers (HTTP slot-approve, Slack click) already mark it
-                    # and record richer decisions like "trust"/"yolo", so only
-                    # write when still pending. This is the sole marker for the
-                    # paths that resolve the future in-process: the approval
-                    # timeout above (2h attended / 180s unattended), the
-                    # Slack-delivery auto-reject branches, and a no-budget
-                    # decline the pre-check at the row's append did not already
-                    # write into the row. The ``approval_resolved`` frame below
-                    # is what retires the card on every window for those paths.
-                    _approved = outcome in ("approved", "approved_trust_reads")
-                    if _owns_approval and _mark_permission_resolved(
-                        [permission_row],
-                        str(event.request_id),
-                        "approved" if _approved else "rejected",
-                        only_if_pending=True,
-                    ):
-                        slot._dirty = True
-                        state.broadcast_ws(
-                            "approval_resolved",
-                            {
-                                "id": str(event.request_id),
-                                "approved": _approved,
-                                # Keys the frame for the slot-scoped WS gate.
-                                "slot": slot.key,
-                            },
-                        )
-                        state.push_slots_update()
-                    elif _owns_approval and "resolved" in perm_meta:
-                        # A row born resolved (the no-budget pre-check at its
-                        # append) needs neither the mark nor an
-                        # ``approval_resolved`` frame -- but the future it
-                        # registered is gone only now, and the slots snapshot
-                        # that announced pending_approval=true has to be
-                        # superseded or the Board keeps the session Blocked.
-                        state.push_slots_update()
-                    # Clean up the Slack prompt: remove the registry entry and
-                    # delete the buttons message now the decision is in.
-                    if _slack_approval_ts is not None:
-                        try:
-                            resolve_linked_approval(slot._slack_channel, _slack_approval_ts)
-                            if state.slack_client:
-                                await state.slack_client.delete_message(
-                                    slot._slack_channel, _slack_approval_ts
-                                )
-                        except Exception:
-                            logger.debug(
-                                "Failed to clean up linked Slack approval message",
-                                exc_info=True,
-                            )
-                if outcome == "approved_trust_reads":
-                    slot._trust_reads = True
-                    outcome = "approved"
-                if outcome == "approved":
-                    try:
-                        validated_tool = _validate_tool_name(
-                            event.title,
-                            is_shell=event.is_shell,
-                            canonical_name=event.tool_name,
-                        )
-                    except ValueError as e:
-                        await _reject_invalid_tool(
-                            client,
-                            slot,
-                            event,
-                            session_key=session_key,
-                            error=e,
-                            metadata={"reason": "interactive"},
-                            refusal_reasons=_refusal_reasons,
-                            refusal_notices=_refusal_notices,
-                            state=state,
-                        )
-                        break
-                    try:
-                        _parsed_input = json.loads(event.tool_input) if event.tool_input else None
-                    except Exception:
-                        _parsed_input = None
-                    try:
-                        pre_hook_results = await _fire(
-                            turn,
-                            HOOK_EVENT_PRE_TOOL_USE,
-                            tool_name=validated_tool,
-                            tool_input=_parsed_input,
-                            tool_id=event.harness_tool_id,
-                            tool_identity=event.tool_name,
-                            mcp_server=event.mcp_server_name,
-                        )
-                    except Exception as hook_exc:
-                        await _reject_hook_error(
-                            client,
-                            slot,
-                            event,
-                            session_key=session_key,
-                            error=str(hook_exc),
-                            metadata={"reason": "interactive"},
-                            refusal_reasons=_refusal_reasons,
-                            refusal_notices=_refusal_notices,
-                            state=state,
-                        )
-                        break
-                    if _pre_tool_hooks_should_block(pre_hook_results):
-                        await _reject_hook_blocked(
-                            client,
-                            slot,
-                            event,
-                            session_key=session_key,
-                            pre_hook_results=pre_hook_results,
-                            refusal_reasons=_refusal_reasons,
-                            refusal_notices=_refusal_notices,
-                            metadata={"reason": "interactive"},
-                        )
-                    else:
-                        # BEFORE approve_tool, not after: the approval response
-                        # is what starts execution, so a file swapped in that
-                        # window would be the one pinned -- recording a file the
-                        # human never saw. Off-loop because it digests the file.
-                        #
-                        # Scope kept to `cmd`, the command the tiers above already
-                        # extracted. Falling back to `event.shell_command` would
-                        # stop a structured approval of a non-system program from
-                        # re-prompting, but that wider form is an undisclosed
-                        # persistent grant: between "prompts once more than it
-                        # needs to" and "records an identity from a surface the
-                        # human may not read as durable", the extra prompt is the
-                        # safe side, so the narrower form is the one that ships.
-                        #
-                        # `is_shell` is tested explicitly because
-                        # `extract_bash_command` reads a `command` key out of ANY
-                        # structured input and falls back to the raw string, so a
-                        # NON-shell MCP call carrying `{"command": "gh ..."}` would
-                        # otherwise mint a witness for the shell program `gh` --
-                        # a durable grant from an approval that was never about
-                        # running `gh` at all. Same reason the trusted-pattern tier
-                        # above tests it.
-                        if event.is_shell and cmd:
-                            await asyncio.to_thread(pin_human_approval, cmd)
-                        approval_sent = await client.approve_tool(event.request_id)
-                        if approval_sent is False:
-                            sel().log_tool_invocation(
-                                session_key=session_key,
-                                agent=slot.agent or "kirocrew",
-                                source="dashboard",
-                                tool_name=_redact_display_text(event.title),
-                                tool_kind=event.tool_kind,
-                                outcome=OUTCOME_REJECTED_TRANSPORT_FLOOR,
-                                request_id=event.request_id,
-                            )
-                            continue
-                        _wt_note_approved(turn, event)
-                        _approved_title = _redact_display_text(event.title)
-                        slot.append(
-                            "tool", f"✅ {_approved_title}", "msg msg-tool", meta=_tool_meta(event)
-                        )
-                        sel().log_tool_invocation(
-                            session_key=session_key,
-                            agent=slot.agent or "kirocrew",
-                            source="dashboard",
-                            tool_name=_approved_title,
-                            tool_kind=event.tool_kind,
-                            outcome="approved",
-                            request_id=event.request_id,
-                            metadata={"reason": "interactive"},
-                        )
-                else:
-                    # Explain WHY when the command tripped the read-only safety
-                    # gate, so the pill reads "Cancelled due to unsafe shell
-                    # pattern …" instead of the bare adapter default.
-                    # unsafe_bash_reason() embeds fragments of the LLM-supplied
-                    # command (base name / pipe target), so redact it — and the
-                    # title — before it reaches the dashboard or SEL metadata.
-                    _safety_reason = unsafe_bash_reason(cmd) if cmd else ""
-                    if _safety_reason:
-                        _safety_reason, _ = redact_exfiltration_urls(_safety_reason)
-                        _safety_reason, _ = redact_credentials(_safety_reason)
-                    _safe_reject_title, _ = redact_exfiltration_urls(event.title)
-                    _safe_reject_title, _ = redact_credentials(_safe_reject_title)
-                    # Audit FIRST, before the rejection goes on the wire (see
-                    # _reject_hook_blocked): a stalled ACP reader cancels this
-                    # coroutine at the turn deadline, and an SEL write sequenced
-                    # after the await never runs.
-                    sel().log_tool_invocation(
-                        session_key=session_key,
-                        agent=slot.agent or "kirocrew",
-                        source="dashboard",
-                        tool_name=_safe_reject_title,
-                        tool_kind=event.tool_kind,
-                        outcome="rejected_once" if outcome == "rejected_once" else "rejected",
-                        request_id=event.request_id,
-                        metadata={"reason": _safety_reason or "interactive"},
-                    )
-                    # Host-originated auto-declines (approval timeout, no
-                    # turn budget, Slack delivery failure) funnel into this
-                    # shared reject, where kiro-cli's "User denied tool
-                    # execution" is FALSE: nobody judged the call. Each arm
-                    # records its cause upstream where it is known; this one
-                    # steer, gated on that provenance, corrects the attribution
-                    # for whichever arm declined — BEFORE the rejection goes on
-                    # the wire, because the still-unanswered permission request
-                    # is what keeps the notice queued instead of dropped.
-                    #
-                    # A THROWAWAY list, deliberately not _refusal_notices: these
-                    # paths append no _refusal_reasons entry (a host
-                    # auto-decline is answered as an ordinary rejection, never
-                    # by a recovery continuation), and
-                    # should_queue_refusal_recovery compares the two lists by
-                    # COUNT, not by pairing. No slot/state either: the cards the
-                    # arms render are already the human's explanation, so the
-                    # display row the policy paths add would paint the same
-                    # event twice.
-                    if _host_deny_cause:
-                        await _steer_policy_notice(
-                            client,
-                            _safe_reject_title,
-                            _host_deny_reason,
-                            [],
-                            cause=_host_deny_cause,
-                        )
-                    # Interactive user denial. The person
-                    # clicked Reject (or "reject once"), so kiro-cli's "User
-                    # denied tool execution" is the true and correct attribution
-                    # here — the sharpest case in the class, because steering a
-                    # policy notice would tell the model a rule blocked a call
-                    # the user personally refused. A genuine user refusal leaves
-                    # _host_deny_cause empty, so the provenance-gated steer
-                    # above never fires for it and this exemption stays true for
-                    # exactly the branch it covers; the host auto-declines are
-                    # that steer's job, not this marker's.
-                    await _reject_attributed(
-                        client, event.request_id, attribution="exempt: interactive user denial"
-                    )
-                    if _safety_reason:
-                        _reject_label = f"🚫 {_safe_reject_title} (cancelled — {_safety_reason})"
-                    elif outcome == "rejected_once":
-                        _reject_label = f"🚫 {_safe_reject_title} (rejected — this call only)"
-                    else:
-                        _reject_label = f"🚫 {_safe_reject_title} (rejected)"
-                    slot.append("tool", _reject_label, "msg msg-tool")
-                    # NOTE: Do NOT append to _refusal_reasons here.
-                    # This is an interactive user denial — the user chose to reject
-                    # the tool. Refusal-recovery is only for system-side blocks —
-                    # the hook-deny (TOOL_DENY) path, which is the other site that
-                    # appends to _refusal_reasons.
-
-                if outcome == "rejected_once":
-                    # Deny this one tool but do NOT cascade to remaining batch
-                    logger.info(
-                        "PERM REJECTED ONCE tool=%r — remaining batch unaffected",
-                        event.title,
-                    )
-                    continue
-                if outcome != "approved":
-                    # mark batch_rejected as true and continue loop instead of breaking
-                    # This will allow for marking other batched approval requests as rejected too
-                    slot._batch_rejected = True
-                    # Provenance travels with the flag: empty means the person
-                    # refused this tool themselves, non-empty names the host
-                    # auto-decline that did. The cascade site branches on it —
-                    # a user's refusal keeps kiro-cli's "User denied tool
-                    # execution" true for the remainder, a host cause makes it
-                    # false and worth an in-band correction. A sentence (not the
-                    # DENY_CAUSE_* constant) because the cascade notice embeds
-                    # it verbatim as the reason the model reads — and it is
-                    # batch-framed here because that notice shows it under the
-                    # CASCADED member's title, where the bare reason would claim
-                    # the member's own prompt failed when it was never prompted.
-                    # The conditional is load-bearing: a user refusal must copy
-                    # "" so the cascade stays exempt, never a framed empty.
-                    slot._batch_rejected_cause = (
-                        f"the host declined an earlier tool of this batch ({_host_deny_reason})"
-                        if _host_deny_reason
-                        else ""
-                    )
-                    # New denied batch, fresh notice budget for its cascade.
-                    _batch_cascade_steered = False
-                    turn._batch_cascade_steered = _batch_cascade_steered
-                    logger.warning(
-                        "PERM REJECTED tool=%r outcome=%r — auto-rejecting remaining batch",
-                        event.title,
-                        outcome,
-                    )
-                    continue
+            elif event.kind == EVENT_ELICITATION_REQUEST:
+                # An MCP server's own human-in-the-loop ask, put to the person
+                # as a card. A person answers it, or the window runs out; a live
+                # YOLO or "Trust all tools" accepts only a confirm-only ask for a
+                # call of the agent's own that it approved (grant_answers).
+                await _on_elicitation_request(turn, event)
+                continue
             elif event.kind == EVENT_STEER_CONSUMED:
-                _had_person_steer = bool(getattr(slot, "_pending_steers", None))
-                _settle_consumed_steers(slot, event.text or "", state)
-                if _had_person_steer:
-                    # A person's steer is in this turn (kiro-cli echoes
-                    # consumption BEFORE the model's reply streams). Whether
-                    # the quiet end has already applied or comes later, the
-                    # post-terminal text drop must not eat their answer. Read
-                    # before the settle, which clears the entry.
-                    _person_steered_turn = True
-                    turn._person_steered_turn = _person_steered_turn
-                if _refusal_notices:
-                    # Same echo, same parser as the user-steer ledger: an
-                    # empty echo is no evidence, and treating it as delivery
-                    # would drop the fallback continuation and leave the model
-                    # holding kiro-cli's "User denied tool execution"
-                    # uncorrected.
-                    _still_pending = settle_consumed_steers(_refusal_notices, event.text or "")
-                    _refusal_notices_settled += len(_refusal_notices) - len(_still_pending)
-                    turn._refusal_notices_settled = _refusal_notices_settled
-                    _refusal_notices[:] = _still_pending
+                await _on_steer_consumed(turn, event)
+                await _release_held_text(turn)
+            elif event.kind == EVENT_STEER_DROPPED:
+                await _on_steer_dropped(turn, event)
             elif event.kind == EVENT_COMPACTION_STATUS:
-                logger.debug("Main loop: compaction event text=%r", event.text)
-                if event.text == "started":
-                    # Show the compacting state (input disabled, hourglass) for
-                    # an AUTOMATIC mid-turn compaction too, not only from the
-                    # `/compact` branch below: a backend that compacts on its
-                    # own would otherwise leave the UI looking like an ordinary
-                    # long turn. The terminal notice appended
-                    # by _broadcast_compaction_result clears the state, and the
-                    # provider layer guarantees a terminal arrives — the claude
-                    # backend's automatic compaction has none of its own, so
-                    # AcpClient synthesizes one at turn end.
-                    _compaction_started = True
-                    turn._compaction_started = _compaction_started
-                    state.broadcast_ws(
-                        "chat_message",
-                        {"slot": slot.key, "role": "compacting", "content": ""},
-                    )
-                # Finalize the accumulated segment BEFORE the terminal notice is
-                # appended. _broadcast_compaction_result appends an `assistant`
-                # notice row, and _flush_segment's cleanup walks back only to the
-                # first non-chunk/non-tool row — so flushing after the notice
-                # would stop at it and strand this segment's chunk rows as a
-                # duplicate in-memory bubble. Only a segment a cut was deferred
-                # over is finalized here, whether or not its construct has closed
-                # since: that is the text a deferred cut leaves unflushed, and any
-                # other pre-compaction text keeps the plain reset below. The
-                # redactor's withheld tail is emitted first so the wire stream
-                # carries the whole segment before the reset discards the
-                # buffer. The leaked-call scan reads the accumulator here too,
-                # since the reset below empties it before the turn-end gates run.
-                if (
-                    not event.synthesized
-                    and event.text in ("completed", "failed")
-                    and _deferred_cut_text
-                    and turn.assistant_text.startswith(_deferred_cut_text)
-                ):
-                    _compaction_dropped_leak = _compaction_dropped_leak or has_leaked_tool_call(
-                        turn.assistant_text
-                    )
-                    turn._compaction_dropped_leak = _compaction_dropped_leak
-                    _flush_text_stream(turn)
-                    _flush_segment(state, slot, turn.assistant_text, broadcast=False)
-                    turn.assistant_text = ""
-                    _deferred_cut_text = ""
-                    turn._deferred_cut_text = _deferred_cut_text
-                    _turn_flushed_visible_text = True
-                    turn._turn_flushed_visible_text = _turn_flushed_visible_text
-                    _wsred.reset()
-                if _broadcast_compaction_result(state, slot, event):
-                    saw_compaction = True
-                    turn.saw_compaction = saw_compaction
-                    if event.text == "completed":
-                        _compaction_completed = True
-                        turn._compaction_completed = _compaction_completed
-                        _restore_skills_context_after_compaction(turn)
-                    turn._produced_visible_output = True
-                    if not event.synthesized:
-                        # A REAL mid-turn terminal IS a segment boundary: text
-                        # streamed before it belongs to the window that was just
-                        # summarized, so it must not carry into the segment
-                        # flushed afterwards. A SYNTHESIZED terminal is not a
-                        # boundary — it is manufactured once the turn has ended,
-                        # so every chunk of the turn already sits in
-                        # `assistant_text`, and clearing it here would delete the
-                        # answer a backend produced AFTER compacting.
-                        #
-                        # The deferred-text flush ran just above, BEFORE
-                        # _broadcast_compaction_result appended its notice, so it
-                        # could remove that segment's chunk rows without stopping
-                        # at the notice. When it ran, it also emptied
-                        # `assistant_text` and reset `_wsred`.
-                        #
-                        # Scan for a leaked tool call BEFORE the reset: the
-                        # turn-end leak gates read this accumulator, so a leak
-                        # that streamed before the boundary is invisible to them
-                        # once it is cleared. OR-accumulated so a leak dropped at
-                        # an earlier boundary is not un-reported by a later clean
-                        # segment. When the hoisted path already emptied the
-                        # accumulator this reads "" and records nothing new; it
-                        # is the no-text terminal that relies on the scan here.
-                        _compaction_dropped_leak = _compaction_dropped_leak or has_leaked_tool_call(
-                            turn.assistant_text
-                        )
-                        turn._compaction_dropped_leak = _compaction_dropped_leak
-                        turn.assistant_text = _cleared_segment_text(slot)
-                        _wsred.reset()
+                await _on_compaction_status(turn, event)
             elif event.kind == EVENT_CLEAR_STATUS:
-                # A confirmed native clear is the one destructive slash command:
-                # replaying the persisted Kiro Crew history afterwards would undo
-                # the user's clear. Retire either an unconsumed slash lease or the
-                # consumed-turn marker before any terminal can re-arm it.
-                if _replay_pending or _replay_accepted_this_turn:
-                    state.sessions.commit_provider_switch_replay_sid(session_key)
-                if _replay_pending:
-                    state.sessions.consume_provider_switch_replay(session_key)
-                    _replay_pending = False
-                    turn._replay_pending = _replay_pending
-                _replay_accepted_this_turn = False
-                turn._replay_accepted_this_turn = _replay_accepted_this_turn
-                # The FRESH first-turn history debt is armed before the slash
-                # branch, and a slash turn never reaches the context-assembly
-                # settle, so retire it here too: a fresh `/clear` otherwise leaves
-                # the debt armed and the next ordinary prompt rebuilds the very
-                # history the user asked to drop.
-                state.sessions.consume_first_turn_history_owed(session_key)
-                # Advance the durable POSITION base by the rows this clear
-                # evicts, exactly as the trim path does (`_ChatSlot.append`)
-                # and as every restore path recomputes it. The base plus the
-                # window's durable rows is the crew log turn ordinal and the
-                # session_control `since` cursor space; emptying the window
-                # without crediting the base made the next turn draw an
-                # ordinal an earlier turn already wrote (two unrelated turns
-                # then read as one turn with contradictory entries) and shifted
-                # every cursor down. `durable_row_count` is the ONE shared
-                # counting rule, so the base cannot disagree with the ordinal
-                # about which rows are durable. Counted BEFORE the clear --
-                # afterwards the rows are gone.
-                slot._disk_older_durable_count += durable_row_count(slot.messages)
-                slot.messages.clear()
-                # The boundary was captured against the pre-clear message
-                # count; the list is now empty, so reset it to 0 or the
-                # clear-confirmation appended below would fall outside the
-                # turn-stats scan slice and the completed turn would drop its
-                # elapsed/credits stats.
-                _turn_msg_boundary = 0
-                turn._turn_msg_boundary = _turn_msg_boundary
-                _turn_start_mid = ""
-                turn._turn_start_mid = _turn_start_mid
-                turn.assistant_text = _cleared_segment_text(slot)
-                _wsred.reset()
-                turn._produced_visible_output = True
-                # slot_clear FIRST: it wipes the client's message list, so the
-                # confirmation row must be delivered after it on every path
-                # (append's own broadcast and the reader-suppressed frame alike)
-                # or the wipe erases the confirmation it announces.
-                state.broadcast_ws("slot_clear", {"slot": slot.key})
-                # /clear abandons the plan too. Keeping the pill would make the
-                # next cold start rebuild the cleared checklist into the fresh
-                # conversation (todo_recovery_prompt), so the person could never
-                # shed it.
-                # Not on an ownerless frame: a shared runtime fans those out to
-                # every peer runner, and a peer's checklist is not what this
-                # session's /clear cleared.
-                # Gated on THIS turn being the /clear, not on frame ownership: a
-                # shared runtime marks the frame ownerless whenever a subagent is
-                # registered, which is also true for the session that typed it.
-                if _this_turn_is_clear and slot.set_todo(None):
-                    state.broadcast_ws("todo_update", {"slot": slot.key, "todo": None})
-                append_and_surface(
-                    state, slot, "assistant", "🗑️ Conversation cleared.", "msg msg-a"
-                )
+                _clear_is_ours = await _on_clear_status(turn, event)
+                if _clear_is_ours:
+                    from kiro_crew.dashboard import stop_report_hold
+
+                    # The sub-agent reports a Stop held go with the cleared conversation.
+                    stop_report_hold.drop(state, slot)
+                    await _keep_cleared_turns(turn)
+                _replay_pending = turn._replay_pending
             elif event.kind == EVENT_AGENT_SWITCHED:
-                new_agent, _ = redact_credentials(event.text)
-                new_agent, _ = redact_exfiltration_urls(new_agent)
-                if new_agent and (
-                    private_member or (slot.mode == "member" and new_agent != slot.agent)
-                ):
-                    pinned_member = private_member or slot.agent
-                    # V2 turns are pinned in every slot mode. Any provider-side
-                    # switch ends the turn, including a template whose spelling
-                    # happens to equal the member alias. HTTP guards cannot
-                    # reach this writer: kiro-cli has
-                    # ALREADY switched its own session's agent by the time this
-                    # event arrives. Veto by keeping slot.agent (no broadcast —
-                    # nothing changed for the UI) and forcing a session reset,
-                    # so the next turn cold-starts from the slot's bindings on
-                    # the pinned crew instead of continuing on the switched one.
-                    logger.warning(
-                        "agent switch to %r vetoed on member thread %s (pinned to %r)",
-                        new_agent,
-                        slot.key,
-                        pinned_member,
-                    )
-                    # SEL: this veto is a permission denial — the one pin
-                    # enforcement site the HTTP guards cannot reach (kiro-cli
-                    # already switched) — so it must land in the immutable
-                    # audit chain like every other member-pin refusal, not
-                    # only in the mutable process log above.
-                    sel().log_api_access(
-                        caller=f"slot={slot.key}",
-                        operation="chat_runner.agent_switch",
-                        outcome="denied",
-                        source="member_pin",
-                        resources=f"slot={slot.key} agent={new_agent}",
-                        error=f"member thread pinned to {pinned_member}",
-                    )
-                    # The veto must be VISIBLE: kiro-cli has already switched,
-                    # so the remainder of this turn executes as the foreign
-                    # agent — on a thread whose whole value is identity, a
-                    # silent veto reads as the pinned member speaking. Role
-                    # "notice" (the same channel the runner's other inline
-                    # banners use) keeps it out of the transcript the model
-                    # replays as its own prior output.
-                    slot.append(
-                        "notice",
-                        f"📌 Agent switch to {new_agent} was blocked — this thread is "
-                        f"pinned to {pinned_member}. The next turn restarts on the pinned crew.",
-                        "msg msg-info",
-                    )
-                    needs_session_reset = True
-                    turn.needs_session_reset = needs_session_reset
-                    # The vetoed turn DID produce visible output (the notice
-                    # above) — and more importantly, tool calls completed
-                    # BEFORE the switch event may have had real side effects.
-                    # Without this flag the empty-response recovery would
-                    # requeue the prompt and replay those non-idempotent
-                    # actions on the reset session.
-                    turn._produced_visible_output = True
-                    # Terminate the stream NOW: kiro-cli has already switched,
-                    # so every further event of this turn — text and tool
-                    # calls alike — would execute as the foreign agent inside
-                    # the pinned thread. Breaking stops consumption and the
-                    # finally block's session reset tears the switched session
-                    # down, the same way the tool-rejection paths above bail
-                    # out of a turn that must not continue.
+                _flow = await _on_agent_switched(turn, event)
+                if _flow is _Flow.BREAK:
                     break
-                elif new_agent:
-                    # A live provider event can change a template selection.
-                    # Restore cannot infer that authority from a different
-                    # transcript name, including a partially persisted switch.
-                    needs_session_reset = True
-                    turn.needs_session_reset = needs_session_reset
-                    turn._produced_visible_output = True
-                    # The switched-to agent's permissions were fixed when the
-                    # session started; if they auto-approve what its hooks cover,
-                    # stop the turn here, before the switch is recorded, so the
-                    # slot keeps its agent and the reset re-projects the next turn.
-                    await refuse_stale_switch(client, new_agent)
-                    _require_current_binding(turn, project_may_be_staged=True)
-                    switch_cfg = await asyncio.to_thread(KiroCrewConfig.load)
-                    _require_current_binding(turn, project_may_be_staged=True)
-                    switch_writer = asyncio.create_task(
-                        asyncio.to_thread(
-                            record_provider_agent_switch,
-                            switch_cfg,
-                            session_key,
-                            slot.agent or None,
-                            new_agent,
-                            # The project this turn runs in, not a pick staged
-                            # for the next turn: the switch is resolved and
-                            # recorded where kiro-cli actually switched.
-                            _turn_project or None,
-                        )
-                    )
-                    switch_change = None
-                    switch_cancelled = None
-                    try:
-                        while True:
-                            try:
-                                switch_change = await asyncio.shield(switch_writer)
-                                break
-                            except asyncio.CancelledError as exc:
-                                if switch_writer.cancelled():
-                                    raise
-                                # Closing the turn cannot abandon a thread that
-                                # may still publish a different durable agent.
-                                switch_cancelled = exc
-                        if switch_cancelled is not None:
-                            raise switch_cancelled
-                        _require_current_binding(turn, project_may_be_staged=True)
-                    except (Exception, asyncio.CancelledError):
-                        await drained_to_thread(restore_agent_selection, session_key, switch_change)
-                        raise
-                    slot.agent = new_agent
-                    # The rest of this turn runs as the new agent, so its tool
-                    # calls meet the new agent's spec hooks, never the old one's.
-                    (
-                        _spec_hooks,
-                        _spec_hooks_unreadable,
-                        _spec_hooks_cwd,
-                    ) = await _prepare_spec_hooks(state, slot, client, new_agent, is_new=False)
-                    turn._spec_hooks_unreadable = _spec_hooks_unreadable
-                    turn._spec_hooks_cwd = _spec_hooks_cwd
-                    turn._spec_hooks = _spec_hooks
-                    turn._spec_hooks_unreadable = _spec_hooks_unreadable
-                    turn._spec_hooks_cwd = _spec_hooks_cwd
-                    # Re-baseline on the new agent, keeping the turn's own
-                    # project: a staged pick must not become this turn's.
-                    _rebased = _current_binding(turn)
-                    selected_binding = _rebased[:1] + selected_binding[1:2] + _rebased[2:]
-                    turn.selected_binding = selected_binding
-                    turn.assistant_text = _cleared_segment_text(slot)
-                    _wsred.reset()
-                    turn._produced_visible_output = True
-                    slot.append(
-                        "assistant",
-                        f"🔄 Switched to agent: {new_agent}",
-                        "msg msg-a",
-                    )
-                    # The new agent's own greeting, beside the line announcing
-                    # it. After the switch row so the two read in causal order,
-                    # and after `slot.agent` is set so the guard is keyed on the
-                    # agent now active.
-                    await _surface_agent_welcome(state, slot, new_agent)
-                    state.broadcast_ws(
-                        "slot_agent_switch",
-                        {"slot": slot.key, "agent": new_agent},
-                    )
             elif event.kind == EVENT_MCP_OAUTH_REQUEST:
-                # kiro-cli emits this notification when an MCP server's token
-                # has expired or never existed. Surface as an inline banner —
-                # kiro-cli's local callback handles the rest of the OAuth flow.
-                await _approve_discovered_mcp_oauth_endpoint(event.server_name, event.oauth_url)
-                _emit_mcp_oauth_request(
-                    state,
-                    slot,
-                    event.server_name,
-                    event.oauth_url,
-                    minted_by=str(getattr(client, "process_instance", "") or ""),
-                )
-                _record_session_mcp_event(
-                    state,
-                    slot,
-                    client,
-                    event.kind,
-                    event.server_name,
-                    fanout_no_owner=event.runtime_global,
-                )
+                await _on_mcp_oauth_request(turn, event)
             elif event.kind == EVENT_MCP_SERVER_INITIALIZED:
-                # kiro-cli emits this once an MCP server has finished init
-                # (typically right after a successful OAuth callback completes).
-                # Patch the matching mcp_oauth banner so the user sees a
-                # confirmation instead of a stale "Authorize" prompt.
-                _mark_mcp_oauth_completed(state, slot, event.server_name, success=True)
-                _record_session_mcp_event(
-                    state,
-                    slot,
-                    client,
-                    event.kind,
-                    event.server_name,
-                    fanout_no_owner=event.runtime_global,
-                )
+                await _on_mcp_server_initialized(turn, event)
             elif event.kind == EVENT_MCP_SERVER_INIT_FAILURE:
-                _mark_mcp_oauth_completed(
-                    state, slot, event.server_name, success=False, error=event.text or ""
-                )
-                _record_session_mcp_event(
-                    state,
-                    slot,
-                    client,
-                    event.kind,
-                    event.server_name,
-                    event.text or "",
-                    fanout_no_owner=event.runtime_global,
-                )
+                await _on_mcp_server_init_failure(turn, event)
             elif event.kind == EVENT_TODO_UPDATE:
-                # Agent's own TODO list. Store on the slot (so /api/chat/slots
-                # and the WS `slots` snapshot rehydrate it after a reconnect),
-                # then push a lightweight delta so the pill updates mid-turn
-                # instead of waiting for the next full slots snapshot.
-                if slot.set_todo(event.todo):
-                    state.broadcast_ws(
-                        "todo_update",
-                        {"slot": slot.key, "todo": slot.todo_payload()},
-                    )
-                    # Gated on set_todo's own change test, which is what keeps a
-                    # turn that echoes an identical snapshot on several tool
-                    # results from writing the same list repeatedly. Inside the
-                    # gate the entry is a real change to the agent's plan.
-                    crew_log_emit.on_plan_updated(
-                        _crew_log_sid,
-                        _crew_log_turn_no,
-                        items=(event.todo or {}).get("tasks"),
-                    )
+                await _on_todo_update(turn, event)
+            elif event.kind == EVENT_HARNESS_NOTICE:
+                _on_harness_notice(turn, event)
+            elif event.kind == EVENT_MODEL_FALLBACK:
+                _on_model_fallback(turn, event)
             elif event.kind == EVENT_SUBAGENT_LIST:
-                # kiro-cli per-subagent state (native use_subagent crews).
-                # Reconcile one Activity card per sub-agent (spawn/done).
-                logger.debug(
-                    "EVENT_SUBAGENT_LIST: %s subagents, slot=%s",
-                    len(event.subagents or []),
-                    slot.key,
-                )
-                _native_subagent_sync(
-                    state, slot, event.subagents, _native_tracker, _native_card_output
-                )
+                await _on_subagent_list(turn, event)
             elif event.kind == EVENT_SUBAGENT_ACTIVITY:
-                # kiro-cli's _kiro.dev/session/update tags a sub-agent's inner
-                # tool call with its sessionId. This ALWAYS arrives before the
-                # corresponding flat tool_call/tool_call_update, so building the
-                # toolCallId->card map here lets those flat events (which carry
-                # the full tool title AND the real output) attribute to the
-                # right sub-agent card.
-                _sid = event.sub_session_id
-                if _sid in _native_tracker and event.tool_call_id:
-                    _native_tc_card[event.tool_call_id] = f"native:{_redact_tool_field(_sid)}"
-                # Permission-rejection notices (the handle's own "⛔ …" lines,
-                # e.g. drain-time rejects yielded at turn start) arrive BEFORE
-                # any subagent_list populates the per-turn tracker — dropping
-                # them here would leave the user watching a child tool fail
-                # with no explanation. When the card cannot exist yet, persist
-                # the explanation as a slot notice instead.
-                if _sid not in _native_tracker and event.text and event.text.startswith("⛔"):
-                    _txt, _ = redact_exfiltration_urls(event.text)
-                    _txt, _ = redact_credentials(_txt)
-                    slot.append("notice", _txt, "msg msg-info")
-                # Some kiro-cli builds also stream the sub-agent's own text via
-                # agent_message_chunk on this channel — surface it on the card.
-                if _sid in _native_tracker and event.text:
-                    _card_id = f"native:{_redact_tool_field(_sid)}"
-                    _txt, _ = redact_exfiltration_urls(event.text)
-                    _txt, _ = redact_credentials(_txt)
-                    _native_card_output_len[_card_id] = _append_native_output(
-                        _native_card_output.setdefault(_card_id, []),
-                        _txt,
-                        _native_card_output_len.get(_card_id, 0),
-                    )
-                    state.broadcast_ws(
-                        "subagent_chunk",
-                        {"id": _card_id, "slot": slot.key, "text": _txt},
-                    )
+                await _on_subagent_activity(turn, event)
+                await _on_child_tool_finished(turn, event)
+                # Last: an MCP App the finished call names gets a row of its own.
+                # Its awaits (record load, view fetch, claim) are ones a Stop can
+                # cut, so it runs after the call's audit and hooks above.
+                await _render_subagent_app(turn, event)
             elif event.kind == EVENT_COMPLETE:
-                # Latch the terminal reason the INSTANT the completion arrives,
-                # before any cancellable await in this arm runs. The full
-                # assignment (with the slot mirror and the tool-stall/timeout
-                # refinements) still happens below at its original site; this is
-                # only the earliest-possible capture of the reason itself.
-                #
-                # Why it must be here and not there: the arm then runs several
-                # awaits that can be cancelled mid-flight -- `_report_consumed()`,
-                # the wakatime `asyncio.to_thread` collect, the shielded partial
-                # persist -- and the wall-clock turn ceiling (or a hard Stop that
-                # surfaces as a bare `CancelledError`) can fire during any of
-                # them. If the cancel lands before the lower assignment, `_stop_reason`
-                # would still be `""` in the finally even though this was a
-                # genuinely CANCELLED completion. The first-turn history-debt
-                # settle keys `_turn_emitted and _stop_reason != STOP_REASON_CANCELLED`
-                # off that value: an un-latched `""` would read as "not cancelled"
-                # and settle the debt on a turn kiro-cli DISCARDS, so the next warm
-                # turn goes out without the history the cancelled prompt carried
-                # (GPT 6.1 F1 — crash-data-loss). Latching here closes that window:
-                # a cancelled completion sets `_stop_reason = STOP_REASON_CANCELLED`
-                # before the first await, so the settle correctly stays armed.
-                if event.stop_reason:
-                    _stop_reason = event.stop_reason
-                    turn._stop_reason = _stop_reason
-                # A turn that ran to a real END OF TURN processed this prompt, so it
-                # was consumed even if it produced nothing at all -- an empty
-                # response re-queues a CONTINUATION, not a replay, so whoever armed
-                # this turn must not keep waiting for a delivery that happened.
-                #
-                # Only that stop reason. The same event also carries the reasons
-                # that CUT a turn short -- stale-recover, tool-stall, cancelled, an
-                # unrecognised provider error -- and those re-queue the prompt
-                # itself, so reporting consumption for them would start the
-                # retention clock on a result the retry still has to deliver. An
-                # absent stop reason is deliberately not treated as end-of-turn
-                # either: a provider that streamed anything has already reported
-                # through the token/tool triggers, and the cost of being wrong here
-                # is asymmetric (a duplicate re-announce versus a pruned result).
-                if event.stop_reason == STOP_REASON_END_TURN:
-                    await _report_consumed(turn)
-                    # A coding key still held here reached no permission
-                    # decision, so it executed without a gating denial and
-                    # counts as activity. One bounded summary for any keys the
-                    # cap shed this turn, instead of a line per drop.
-                    if _wt_pending_coding:
-                        turn._wt_coded_this_turn = True
-                    if _wt_pending_dropped:
-                        logger.warning(
-                            "wakatime pending-coding cap (%d) shed %d tool key(s) this turn",
-                            _MAX_TCID_SOURCES,
-                            _wt_pending_dropped,
-                        )
-                    # A restricted (incognito/temporary) session persists no
-                    # durable state, and a heartbeat is an external, irreversible
-                    # write of session metadata (project label, token and
-                    # line-change deltas). Gate on the same slot.is_restricted
-                    # signal the artifact and history writers key off, so the
-                    # privacy-mode guarantee holds for this path too. Also skip
-                    # app-owned slots (slot._app): the config help scopes this
-                    # feature to the gateway chat loop and states the app /
-                    # task-runner exclusion as deliberate, and a persistent
-                    # app slot would otherwise emit despite that. Finally, only
-                    # interactive user turns emit: cron, autonudge, sub-agent,
-                    # and other injected turns are outside the declared scope.
-                    # Restored queue rows have lost their actor stamp, so their
-                    # explicit provenance guard keeps the user fallback from
-                    # misclassifying a gateway-restart replay as interactive.
-                    if (
-                        turn._wt_coded_this_turn
-                        and turn._crew_log_actor == "user"
-                        and not _turn_provenance_restored
-                        and not slot.is_restricted
-                        and not slot._app
-                    ):
-                        _wt_out = await asyncio.to_thread(_wt_collect, turn)
-                        if _wt_out is not None:
-                            _wt_cfg, _wt_line_changes = _wt_out
-                            _wt_usage = event.usage
-                            # The turn's own project snapshot: a set_project
-                            # directive or a chip pick can move slot.project
-                            # while this turn streams, and the heartbeat
-                            # describes coding done in this turn.
-                            note_coding_activity(
-                                _turn_project or None,
-                                ai_input_tokens=getattr(_wt_usage, "input_tokens", 0) or 0,
-                                ai_output_tokens=getattr(_wt_usage, "output_tokens", 0) or 0,
-                                ai_line_changes=_wt_line_changes,
-                                config=_wt_cfg,
-                            )
-                # Turn-end diagnostics. Read only from `event`, which nothing in
-                # this arm mutates, so the position is free — kept below the
-                # consumption gate because that gate's adjacency to the arm's start
-                # is pinned by test_subagent_delivery_ttl_anchor.
-                # `synthetic_completion` is readable ONLY here, and the
-                # empty-response verdict that needs it runs after the stream loop.
-                _saw_terminal_event = True
-                turn._saw_terminal_event = _saw_terminal_event
-                _terminal_synthetic = bool(event.synthetic_completion)
-                turn._terminal_synthetic = _terminal_synthetic
-                _turn_billed = usage_has_billing(event.usage)
-                turn._turn_billed = _turn_billed
-                # Hang-attribution snapshot BEFORE the close-all safety net
-                # below force-marks every card done: only children still
-                # unfinished at the cut may count toward timeout attribution
-                # (terminal entries linger in the tracker for reconnect
-                # replay and would corrupt the series).
-                _children_unfinished = any(not _i.get("done") for _i in _native_tracker.values())
-                # Safety net: complete any native subagent cards still marked
-                # running at turn end (in case a terminal status was missed),
-                # so cards don't stay stuck "running".
-                _native_subagent_close_all(state, slot, _native_tracker, _native_card_output)
-                _u = event.usage
-                if monitor_completion is not None and is_monitor_completion_evidence(
-                    event.stop_reason,
-                    synthetic=event.synthetic_completion,
-                ):
-                    try:
-                        await monitor_completion.complete(
-                            disposition_for_stop_reason(event.stop_reason),
-                            event.usage,
-                        )
-                    except Exception:
-                        logger.warning(
-                            "dashboard monitor turn completion callback failed",
-                            exc_info=True,
-                        )
-                # Capture per-turn stats for the assistant-message footer.
-                # Prefer the provider-reported duration (claude_code) over the
-                # local wall clock (kiro/acp reports duration_ms=0).
-                try:
-                    _turn_elapsed_ms = int(_u.duration_ms or (time.monotonic() - _turn_t0) * 1000)
-                    turn._turn_elapsed_ms = _turn_elapsed_ms
-                    _turn_credits = float(_u.credits or 0.0)
-                    turn._turn_credits = _turn_credits
-                    _turn_cost_usd = float(_u.cost_usd or 0.0)
-                    turn._turn_cost_usd = _turn_cost_usd
-                except (TypeError, ValueError):
-                    _turn_elapsed_ms = int((time.monotonic() - _turn_t0) * 1000)
-                    turn._turn_elapsed_ms = _turn_elapsed_ms
-                # Model attribution for the footer. read_turn_model reports the
-                # id the backend actually served, or the bare "auto" when the
-                # turn was handed to Auto and no concrete id came back — the
-                # two are different facts and a blank footer conflates them
-                # with a missing measurement. Still never guesses: an
-                # unattributable turn stays "" and the footer omits the field.
-                _turn_model = read_turn_model(client)
-                turn._turn_model = _turn_model
-                _turn_stats_captured = True
-                turn._turn_stats_captured = _turn_stats_captured
-                # ── Turn outcome for this turn's histogram sample ──
-                # ``exhausted`` mirrors the stop-reason branches below: the
-                # recovery-outcome exclusion from fault_rate is earned only by a
-                # turn that is actually re-driven in place, so a stall takes the
-                # terminal stall_exhausted label when its 3-attempt budget is
-                # already spent ("Session stuck") OR when it is a NESTED turn
-                # (depth > 0), which the branches below never re-queue — it dies
-                # with "please retry", a user-visible fault that must reach
-                # fault_rate. Only this surface maintains such a budget; every
-                # other surface's outcome comes from its stop reason alone.
-                #
-                # Computed ABOVE the billing gate deliberately: both the persist
-                # call inside it and the unconditional emit below read it, and a
-                # zero-billing timeout takes the second path only.
-                if event.stop_reason == STOP_REASON_STALE_RECOVER:
-                    _turn_exhausted = (
-                        _prompt_depth > 0
-                        or slot._stale_recovery_retries >= STOP_RECOVERY_MAX_RETRIES
-                    )
-                elif event.stop_reason == STOP_REASON_TOOL_STALL:
-                    _turn_exhausted = (
-                        _prompt_depth > 0 or slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES
-                    )
-                else:
-                    _turn_exhausted = False
-                # Model + provider for the row AND the metric attributes, resolved
-                # ABOVE the billing gate for exactly the reason _turn_exhausted
-                # is: the unconditional emit below reads them, and a zero-billing
-                # turn (a timeout, a cancel) reaches only that path — reading names
-                # bound inside the gate would raise NameError on the one
-                # population whose latency matters most. Both reads are cheap and
-                # side-effect-free; the CC late-backfill that WRITES slot.model
-                # stays behind the gate below.
-                #
-                # The provider is the SERVED backend, read off the live client,
-                # NOT `cfg.agent.provider`: that field is declared `enum=["acp"]`
-                # and `validate_config_data` deletes an out-of-enum value, so it is
-                # a constant naming no backend at all. Reading it labelled every
-                # dashboard turn "acp" — a claude_code turn included — which makes
-                # a provider split answer nothing.
-                #
-                # Read as `SessionCapabilities.provider_seam`, the label the
-                # agent-SDK boundary now exposes for this question. It replaced an
-                # `is_claude_backend(client)` ternary that had to be spelled that
-                # way because `providers.acp.provider_label` is behind a forbidden
-                # root: `scripts/check_agent_sdk_boundary.py` rejects an ACP-layer
-                # import on any line a change touches, baselined file or not, so
-                # reaching the real label helper was a hard gate failure. Asking
-                # the SDK is the sanctioned route the old comment here pointed at.
-                #
-                # Known residue, deliberately UNCHANGED by that move: this still
-                # cannot name the KAS backend, so a KAS turn labels "acp". Only the
-                # ACP layer's own `PROVIDER_LABEL_*` constants distinguish it, and
-                # promoting that distinction would change what every KAS turn
-                # records — a telemetry change, not a refactor, so it belongs in
-                # its own commit with its own reason.
-                #
-                # A fallback model serving the turn records the model that RAN,
-                # not the one the user pinned: billing a model that never
-                # executed is wrong.
-                #
-                # Read from the LIVE client rather than from
-                # `slot._active_fallback_model` directly, because that sticky
-                # field can outlive the swap it records. It deliberately survives
-                # a landed turn (the session stays on the fallback until the
-                # start-of-turn restore probe succeeds), and that probe is skipped
-                # for a synthetic recovery message — so a turn that reset the
-                # session and resumed it on `slot.model` runs on the PRIMARY with
-                # the sticky candidate still set. Recording the candidate there
-                # would bill a model that, again, never executed.
-                #
-                # `provider_active_model` reads the provider's own
-                # `served_model` / `_model` accessor directly: the live
-                # provider is the freshest witness to what served THIS turn,
-                # and passing it as the caller-side model makes the row correct
-                # by construction — `_resolve_model` short-circuits on a
-                # non-blank caller-side model. `persist_token_record_async`'s
-                # `model_source` walk is the independent second witness, not
-                # the row's only source: blanking here and leaving recovery to
-                # another module's traversal of the wrapper graph makes this
-                # turn's attribution hostage to that graph's shape, and a row
-                # that lands `"model": ""` is rendered as `unknown` at read
-                # time, merging this turn's credits with genuinely
-                # attribute-less rows.
-                #
-                # An unreadable provider still yields `""` and falls through to
-                # the `model_source` walk — no worse than the blank it would
-                # write anyway.
-                _provider_name = capabilities_of(client).provider_seam
-                _record_model = slot.model
-                # Occupancy is read ABOVE the billing gate, beside the other locals
-                # the turn closer needs. Two reasons, and either alone decides it:
-                # the closer runs for EVERY completed turn, so a name bound only
-                # inside the gate is unbound on a turn that billed nothing (a fake
-                # backend, an unmetered provider) and the completion path raises;
-                # and occupancy is not a billing quantity -- a turn that costs
-                # nothing still filled the window, so gating the read would drop a
-                # real measurement for the turns least likely to have one recorded
-                # elsewhere. `read_context_tokens` never raises and answers (0, 0)
-                # for a provider without the accessors.
-                _ctx_used, _ctx_window = read_context_tokens(client)
-                if slot._active_fallback_model or slot._refusal_fallback_primary:
-                    # Either fallback mechanism active ⇒ the model that SERVED
-                    # this turn is the provider's, not the pin; attribute usage
-                    # to it without ever writing it into slot.model.
-                    _record_model = provider_active_model(client)
-                # One shared predicate across every persist gate: a
-                # claude-seam turn ending via a synthetic EVENT_COMPLETE
-                # (timeout, tool-stall, cancel-unacked) can carry cost or cache
-                # tokens with zero fresh tokens and zero credits, and the
-                # footer above already reads _u.cost_usd for the same event.
-                #
-                # ── Turn-completion histogram (OTel M2) ──
-                # kirocrew.turn.duration → turn latency p50/p90 + fault rate.
-                # Emitted HERE, BEFORE the cancellable persist await below, and
-                # UNCONDITIONALLY (outside the usage_has_billing gate), for three
-                # reasons the gated persist cannot serve:
-                #
-                #   1. The persist await is offloaded to a thread and can be
-                #      cancelled mid-turn. Emitting after it means a cancellation
-                #      landing on that await unwinds past this call into the
-                #      abnormal-end seam, which — seeing the row already claimed —
-                #      records nothing, so the turn's ONLY kirocrew.turn.* sample
-                #      is lost. Emitting first makes the sample survive a
-                #      cancelled persist (GPT/Opus terminal-metric finding).
-                #   2. The persist sits behind usage_has_billing. A turn that
-                #      timed out having billed nothing writes no row, and letting
-                #      the row's absence swallow the sample would drop exactly the
-                #      faults fault_rate exists to count, so this emit is
-                #      unconditional.
-                #   3. session_key is the EFFECTIVE session, which for a linked
-                #      channel conversation is its channel key, while the row
-                #      stays keyed by slot.key for title and navigation joins.
-                #      Attributing the sample to the slot would file every linked
-                #      Slack or Telegram turn under `dashboard`.
-                # `_record_model` here is pre-backfill, but the emit prefers
-                # `_turn_model` (the served id) and the backfill only fills a
-                # blank model for a CC row, so the sample's attribution is
-                # unaffected.
-                _emit_turn_metric(
-                    event.usage.duration_ms,
-                    event.stop_reason,
-                    session_key,
-                    elapsed_ms=_turn_elapsed_ms,
-                    exhausted=_turn_exhausted,
-                    # The same usage object the persist call below is given, so
-                    # the row store and the instruments describe one turn's
-                    # NUMBERS identically.
-                    usage=event.usage,
-                    model=_turn_model or _record_model,
-                    provider=_provider_name,
-                )
-                if usage_has_billing(_u):
-                    # Claim the turn's single usage row BEFORE the persist await
-                    # below, then SHIELD the write so a turn cancellation cannot
-                    # drop it. persist_token_record_async offloads the append via
-                    # asyncio.to_thread, and a cancel delivered BEFORE the executor
-                    # thread picks up the write cancels that future so the append
-                    # never lands -- while the claim above already told the
-                    # abnormal-end seam the row was written, so the seam writes
-                    # nothing and the row is lost (GPT 6.1 F1). asyncio.shield runs
-                    # the write as its own task the turn's cancel cannot reach, so
-                    # the append completes; the CancelledError still propagates
-                    # afterwards. The claim-before-await also keeps the double-bill
-                    # guard: were the claim set only after the await, that
-                    # cancellation would unwind into the abnormal-end seam with the
-                    # guard still False and the seam would re-read live stats and
-                    # bill the turn a second time. Claimed here, the seam sees it
-                    # recorded and writes nothing (GPT/Opus double-bill finding).
-                    turn._turn_usage_persisted = True
-                    # Late backfill: CC reports model only via the `init`
-                    # system event which arrives after the run starts, so
-                    # slot.model may still be empty here even though the
-                    # provider learned the model mid-turn. Read it back
-                    # before persisting so tokens.jsonl is never tagged
-                    # with a blank model for CC sessions.
-                    #
-                    # The `_active_fallback_model` clause guards the slot.model
-                    # WRITE, not the row's value: the provider reports the
-                    # FALLBACK, and writing it into slot.model would make the
-                    # temporary swap a permanent pin (same guard as the pre-turn
-                    # site). Kept as its own condition rather than folded into the
-                    # `_record_model` check above, so the write's safety does not
-                    # depend on whether the live provider happened to report a
-                    # served model.
-                    #
-                    # _record_model / _provider_name are already resolved above
-                    # the gate; this only refines the model, and only here
-                    # because the slot.model WRITE must not run for a turn that
-                    # billed nothing.
-                    if (
-                        not _record_model
-                        and not slot._active_fallback_model
-                        and not slot._refusal_fallback_primary
-                    ):
-                        _canonical = _backfill_canonical_model(client, _provider_name)
-                        if _canonical:
-                            # Same rule as the pre-turn backfill: a slot that
-                            # inherits (no crew pin either) is recorded but
-                            # never pinned.
-                            if agent_model:
-                                slot.model = _canonical
-                            _record_model = _canonical
-                    await asyncio.shield(
-                        persist_token_record_async(
-                            slot.key,
-                            _record_model,
-                            event,
-                            provider=_provider_name,
-                            # The row stays keyed by its dashboard slot for title
-                            # and navigation joins; source follows the session the
-                            # turn actually ran on, including linked channel
-                            # sessions.
-                            surface=telemetry_channel_of(session_key),
-                            # Resolved agent, not the slot alias:
-                            # resolve_agent_bindings maps e.g. "default" to
-                            # "kirocrew" before dispatch, so the alias would credit
-                            # an agent that never ran.
-                            agent=read_effective_agent(client) or slot.agent or "",
-                            context_used=_ctx_used,
-                            context_window=_ctx_window,
-                            # Ownership is recorded at write time (see
-                            # _build_token_record): the row must outlive the slot
-                            # without becoming readable by whoever recreates its
-                            # name.
-                            app=getattr(slot, "_app", "") or "",
-                            # Same wall clock the turn-duration histogram below is
-                            # given, so the row store and the histogram can never
-                            # disagree about one turn. acp reports 0 here.
-                            elapsed_ms=_turn_elapsed_ms,
-                            model_source=client,
-                            # The turn's sample is emitted ABOVE, before this
-                            # cancellable persist and outside the usage_has_billing
-                            # gate, where its exhausted-aware outcome and the
-                            # effective session key reach the histogram; this call
-                            # must not also sample, so it opts out.
-                            emit_metric=False,
-                        )
-                    )
-                # The turn's crew log closers are STASHED, not emitted here. This
-                # point is inside the stream loop, and the turn's LAST assistant
-                # message is flushed after the loop breaks -- so emitting now puts
-                # `turn/completed` in the file ahead of a `message/sent` belonging
-                # to the turn it closes. A reader folding entries in order would
-                # see a completed turn still producing text, and the closer is the
-                # one entry whose position carries meaning. The finally block runs
-                # them once every path has flushed.
-                _crew_log_terminal = {
-                    "input_tokens": event.usage.input_tokens,
-                    "output_tokens": event.usage.output_tokens,
-                    "cache_read_tokens": event.usage.cache_read_tokens,
-                    "cache_write_tokens": event.usage.cache_creation_tokens,
-                    "credits": _turn_credits,
-                    "duration_ms": _turn_elapsed_ms,
-                    "stop_reason": event.stop_reason,
-                    "model": _turn_model or _record_model,
-                    "provider": _provider_name,
-                    "depth": _prompt_depth,
-                    # The same occupancy reading the row store is given just above,
-                    # so the crew log and the row describe one turn's window
-                    # identically. It is the provider's own figure; the token counts
-                    # beside it are billing, which is a different quantity.
-                    "context_used": _ctx_used,
-                    "context_window": _ctx_window,
-                }
-                turn._crew_log_terminal = _crew_log_terminal
-                if "timeout" in (event.stop_reason or ""):
-                    # Hang-resilience series: attribute the CAUSE of a turn
-                    # timeout (the 2h-ceiling hang class). Both attrs are
-                    # booleans read defensively from live state — the inner
-                    # client may be an AcpClient (flag on itself) or an
-                    # AcpSessionProvider (flag on its handle).
-                    _ac = slot._acp_client
-                    _awaiting = bool(
-                        getattr(_ac, "_awaiting_permission", False)
-                        or getattr(getattr(_ac, "_handle", None), "_awaiting_permission", False)
-                    )
-                    emit_counter(
-                        TURN_TIMEOUT_CAUSE,
-                        {
-                            "path": "provider_timeout",
-                            "awaiting_permission": _awaiting,
-                            "children_announced": _children_unfinished,
-                        },
-                    )
-                _stop_reason = event.stop_reason
-                turn._stop_reason = _stop_reason
-                _turn_refusal = event.refusal
-                turn._turn_refusal = _turn_refusal
-                # Recorded on the slot so post-turn consumers reached later
-                # (which do not receive the event) can tell a turn that really
-                # finished from one cut short by a timeout, cancel or stall.
-                slot._last_stop_reason = _stop_reason or ""
-                if _stop_reason == STOP_REASON_TOOL_STALL:
-                    _stall_tool_title = event.title
-                    turn._stall_tool_title = _stall_tool_title
-                    _stall_command = event.tool_input
-                    turn._stall_command = _stall_command
-                    _stall_evidence = event.text
-                    turn._stall_evidence = _stall_evidence
-                    # The watchdog's typed verdict (``kirocrew/status``), when the
-                    # provider carries one: the wait reason is read from it, not
-                    # parsed back out of the evidence text.
-                    _stall_status = getattr(event, "status", None)
-                    turn._stall_status = _stall_status
-                # One mapping for every entry (acp.types.classify_stop_reason):
-                # a reason the table does not know is logged here and handled
-                # below as the generic `failed` class. An abandoned
-                # post-compaction-failure turn is an EXPECTED terminal state
-                # (the compaction notice already told the user), so it is a
-                # known class and must not log as unexpected.
-                _stop_class = classify_stop_reason(
-                    _stop_reason,
-                    compaction_transient=(
-                        getattr(client, "last_compaction_transient", False) is True
-                    ),
-                )
-                turn._stop_class = _stop_class
-                if _stop_reason and not _stop_class.known:
-                    logger.warning(
-                        "Unexpected stop_reason %r for slot %s",
-                        _stop_reason,
-                        slot.key,
-                    )
-                break
-
-        # Turn stream ended: flush any withheld thinking tail (a thinking-final
-        # turn never hit the loop-top flush for a following non-thinking event).
-        _flush_thinking_stream(turn)
-
-        # Auto-recover a genuinely-wedged turn. The ACP layer probed a stale turn
-        # via session/cancel and got no ack within the grace window — a confirmed
-        # wedge (a done-but-missing-frame turn would have acked and completed
-        # normally). Reset the session (kill the wedged runtime + session/load
-        # resume in the finally) and re-queue a continue-nudge so the turn
-        # finishes IN PLACE, on this same slot, with NO user message required —
-        # the finally's dequeue re-dispatches it against the resumed session,
-        # which restores the prior committed work so the model continues rather
-        # than restarts. Bounded so a permanently-broken session surfaces a clean
-        # "start a new chat" instead of looping. Complementary to a companion guard,
-        # which surfaces the stuck sessions this cannot recover.
-        if _stop_reason == STOP_REASON_STALE_RECOVER:
-            needs_session_reset = True  # checked in finally block (reset + resume)
-            turn.needs_session_reset = needs_session_reset
-            # This arm and the three below return before the end-of-turn flush,
-            # where the streamed text exists only as chunk rows, which a save
-            # never writes. Keep it as the interrupted reply, with its footer,
-            # above the recovery card.
-            await _persist_partial_reply(turn, _stop_reason)
-
-            if _prompt_depth == 0 and slot._stale_recovery_retries < STOP_RECOVERY_MAX_RETRIES:
-                slot._stale_recovery_retries += 1
-                _queue_recovery(
-                    turn,
-                    0,
-                    f"{STALE_RECOVERY_PREFIX}\n{build_stale_recovery_prompt()}",
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    payload=RecoveryPayload.CONTINUATION,
-                )
-                _emit_stale(turn, "⟳ Recovering a stalled turn…", will_retry=True)
-            elif slot._stale_recovery_retries >= STOP_RECOVERY_MAX_RETRIES:
-                # Budget exhausted — terminal for this slot until a turn
-                # actually completes. The budget is deliberately NOT reset
-                # here: zeroing it would re-arm a fresh 3-attempt recovery
-                # cycle on the next stall of a permanently wedged slot
-                # (recover→exhaust looping forever). Telemetry dedup is the
-                # emitted flag's job instead: emit exhausted once per cycle,
-                # and the flag also blocks a later "recovered" mis-emit.
-                if not slot._stale_recovery_exhausted_emitted:
-                    _emit_recovery_outcome(
-                        "stale_recover", "exhausted", slot._stale_recovery_retries
-                    )
-                    slot._stale_recovery_exhausted_emitted = True
-                _emit_stale(turn, "Session stuck — please start a new chat.")
-            else:
-                # depth>0 (nested turn) with budget remaining: reset the session
-                # but don't re-queue (mirrors the pipe-death depth>0 handling);
-                # surface feedback so the nested turn doesn't fail silently.
-                _emit_stale(turn, "⟳ Turn stalled — please retry.")
-            return
-
-        # Dedicated tool-stall recovery — MUST precede the generic "error:"
-        # handler (the stop reason starts with "error:" by design so callers
-        # without this branch still get generic handling). The legacy routing
-        # re-queued the ORIGINAL user message verbatim: the agent received the
-        # full original ask again, restarted the task, re-ran the very command
-        # that stalled, stalled again — three cycles of rework ending in
-        # "Session stuck". Instead: a continue-nudge that names the stalled
-        # tool, points at any redirected log file, and (for stuck-input
-        # verdicts) says to re-run non-interactively. Separate retry budget
-        # from pipe-death so a stall can never burn the reconnect budget.
-        if _stop_reason == STOP_REASON_TOOL_STALL:
-            await _persist_partial_reply(turn, _stop_reason)
-
-            _idle_m = re.search(r"idle_secs=(\d+)", _stall_evidence or "")
-            _idle_secs = int(_idle_m.group(1)) if _idle_m else 0
-            # Typed first: an execution-layer / oracle ``waiting_input`` status
-            # is the verdict; the evidence-text marker stays as the fallback for
-            # a provider that forwards no status object.
-            _stuck = (
-                _stall_status is not None and _stall_status.wait_reason == WAIT_REASON_INPUT
-            ) or "stuck_input" in (_stall_evidence or "")
-            if _prompt_depth == 0 and slot._tool_stall_retries < STOP_RECOVERY_MAX_RETRIES:
-                slot._tool_stall_retries += 1
-                _body = build_tool_stall_recovery_prompt(
-                    _stall_tool_title,
-                    _idle_secs,
-                    command=_stall_command,
-                    stuck_input=_stuck,
-                )
-                _queue_recovery(
-                    turn,
-                    0,
-                    f"{TOOL_STALL_RECOVERY_PREFIX}\n{_body}",
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    payload=RecoveryPayload.CONTINUATION,
-                )
-                _emit_stall(turn, "⟳ Tool appeared stalled — recovering…", will_retry=True)
-            elif slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES:
-                # Budget exhausted — mirrors the stale_recover branch above:
-                # budget left alone (a wedged slot must not re-enter a fresh
-                # recovery cycle); the emitted flag dedups the metric and
-                # blocks a later "recovered" mis-emit.
-                if not slot._tool_stall_exhausted_emitted:
-                    _emit_recovery_outcome("tool_stall", "exhausted", slot._tool_stall_retries)
-                    slot._tool_stall_exhausted_emitted = True
-                _emit_stall(turn, "Session stuck — please start a new chat.")
-            else:
-                _emit_stall(turn, "⟳ Tool appeared stalled — please retry.")
-            return
-
-        # Automatic compaction failed and the backend then abandoned the turn.
-        # Not reaching the branch below is load-bearing: this reason is in the
-        # "error:" family, and that branch is pipe-death recovery — it would
-        # label the requeue "Connection lost", which is not what happened. The
-        # session reset IS needed either way: this completion is synthetic (the
-        # client stopped reading; the backend never sent end_turn), so the
-        # backend still counts the turn as in progress and the next prompt
-        # would collide with "prompt already in progress". The finally's reset
-        # tears that runtime down and session/load-resumes.
-        #
-        # Whether the abandoned message is re-queued depends on WHY compaction
-        # failed, which is the whole point of the verdict the ACP layer
-        # records. A compaction that overflowed the window fails again
-        # identically, so replaying it just burns the budget — that is the case
-        # the unconditional return was written for. A compaction whose
-        # summarization call was throttled or 5xx'd has nothing wrong with it,
-        # and dropping the user's message for it silently ends the turn on a
-        # backend hiccup the very next attempt would clear.
-        if _stop_reason == STOP_REASON_COMPACTION_FAILED:
-            needs_session_reset = True  # checked in finally block
-            turn.needs_session_reset = needs_session_reset
-            await _persist_partial_reply(turn, _stop_reason)
-            if (
-                # Attribute, not a stop-reason variant: the reason is the ACP
-                # layer's to classify, and both client classes record it.
-                # Compared against True rather than read for truthiness: the
-                # retry must require a real verdict, so a provider that has
-                # never set the attribute (or exposes an auto-created stand-in
-                # for it) cannot be read as "transient" by accident.
-                getattr(client, "last_compaction_transient", False) is True
-                # Verbatim replay is only safe before anything streamed —
-                # exactly the guard the transient-5xx sibling uses. Once output
-                # or a tool call has landed, re-sending the message could
-                # repeat a side effect, so an emitted turn keeps the old
-                # give-up behaviour rather than inventing a continuation.
-                and not _turn_emitted
-                and _prompt_depth == 0
-                and slot._compaction_failed_retries < _COMPACTION_FAILED_RETRIES
-                # The USER'S INTENT WINS over this recovery. A requeue lands at
-                # queue index 0, so without these four checks a message the user
-                # has since stopped or replaced would run BEFORE the correction
-                # they typed. Same hazard and same guard as the promise-only
-                # continuation above: a live stop (`_should_suppress_requeue` /
-                # `_stopping`), a stop that COMPLETED during this turn (both
-                # flags snap back to idle, so only the monotonic generation
-                # counter sees it), a pending steer, or a user-authored queue
-                # entry each mean the turn must stay abandoned.
-                and not _should_suppress_requeue(slot)
-                and not _stop_pressed(turn)
-                and not bool(getattr(slot, "_pending_steers", None))
-                and not _has_user_queued_followup(slot)
-            ):
-                slot._compaction_failed_retries += 1
-                # No reason interpolated here: each arming site already logs the
-                # whole frame at WARNING when the failure arrives, so repeating a
-                # truncated copy is the only thing the forwarded reason string
-                # would have bought.
-                logger.info(
-                    "Transient compaction failure in slot %s (attempt %d/%d) — "
-                    "re-queuing the abandoned message",
-                    slot.key,
-                    slot._compaction_failed_retries,
-                    _COMPACTION_FAILED_RETRIES,
-                )
-                # No backoff call here, matching the pipe-death sibling in this
-                # same block: the finally's session teardown + session/load
-                # replay already sits between this queue and the retry.
-                _queue_recovery(
-                    turn,
-                    0,
-                    message,
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    # Verbatim replay, so ORIGINAL only when the incoming text
-                    # was the user's own — on a recovery turn it is the
-                    # runner's continuation.
-                    payload=payload_for_replay(_is_synthetic),
-                )
-                # A recovery IS queued, so this notice is not terminal: the tag
-                # stops the UI offering a retry that re-runs itself. The
-                # compaction-status path already appended the row naming the
-                # reason, so this one only reports the retry.
-                slot.append(
-                    "error",
-                    "⟳ Compaction failed — retrying…",
-                    "msg msg-err",
-                    meta={"kind": TRANSIENT_RETRY_KIND},
-                )
-            return
-
-        # CC process died mid-turn: re-queue message for automatic retry
-        # (mirrors AcpProcessDied handling). Eager reconnect in the provider
-        # restores MCPs in background; re-queue ensures the user's message
-        # is not silently dropped.
-        # The RETRYABLE `failed` class is exactly the generic "error:" family: a
-        # tool stall, a compaction failure and a refusal have already been
-        # handled above (or are non-retryable), so only transport / process
-        # death reaches this re-queue.
-        if _stop_class.name == STOP_CLASS_FAILED and _stop_class.retryable:
-            await _persist_partial_reply(turn, _stop_reason)
-            _rc = getattr(client, "exit_code", None)
-            _rc_suffix = f" (exit {_rc})" if _rc is not None else ""
-
-            # Attribution, as in the AcpProcessDied handler: a process this slot
-            # shared dying is not this slot's failure, so it advances the
-            # shared-death streak instead of this slot's recovery budget. Both
-            # are bounded by the same ladder limit, so the re-queue stays bounded
-            # either way, and a single-tenant runtime is unchanged.
-            _own_fault = runtime_death.caused_by_this_session(client)
-            # Whichever count is further along bounds the re-queue. Reading only
-            # the shared streak here would REFUND budget the slot already spent:
-            # after three own-fault deaths a shared one would read as 1 and hand
-            # the slot fresh attempts it had used up.
-            _death_attempts = max(
-                slot._acp_pipe_death_retries, runtime_death.shared_deaths(slot.key)
-            )
-            if _prompt_depth == 0 and _death_attempts < SESSION_RECOVERY_MAX_ATTEMPTS:
-                if _own_fault:
-                    slot._acp_pipe_death_retries += 1
-                else:
-                    runtime_death.note_shared_death(slot.key)
-                _requeue_text, _requeue_payload = build_recovery_requeue(
-                    message,
-                    _turn_emitted,
-                    cause=ResetCause.CONNECTION_LOST,
-                    message_is_synthetic=_is_synthetic,
-                )
-                _queue_recovery(
-                    turn,
-                    0,
-                    _requeue_text,
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    payload=_requeue_payload,
-                )
-                _emit_error(turn, f"⟳ Connection lost{_rc_suffix} — retrying...", will_retry=True)
-            elif _death_attempts >= SESSION_RECOVERY_MAX_ATTEMPTS:
-                if _own_fault:
-                    _emit_error(turn, f"Session stuck{_rc_suffix} — please start a new chat.")
-                else:
-                    _emit_error(
-                        turn,
-                        f"The agent process this chat shares kept restarting{_rc_suffix}"
-                        " — please retry.",
-                    )
-            else:
-                _emit_error(turn, f"⟳ Connection lost{_rc_suffix} — please retry.")
-            return
-
-        # /compact acknowledged but compaction deferred — send a lightweight
-        # follow-up to trigger the actual compaction so the user doesn't have to.
-        logger.debug(
-            "Compaction check: first_word=%r saw_compaction=%s", first_word, saw_compaction
-        )
-        if first_word == "/compact" and not saw_compaction:
-            # Clear streamed "Compacting conversation..." text from kiro-cli.
-            # claude-agent-acp streams its own "Compacting..." notice, which the
-            # ACP layer recognises and reports as a status event WITHOUT deleting
-            # the chunk (`parse_claude_compaction_notice`) — so on that backend
-            # the notice is cleared by this same purge rather than by suppression
-            # upstream.
-            slot.purge_chunks()
-            turn.assistant_text = _cleared_segment_text(slot)
-            _wsred.reset()
-            turn._produced_visible_output = True
-            await _send_chat_done(state, slot, continuing=True, ends_turn=False)
-
-            # claude-agent-acp performs /compact synchronously inside session/prompt;
-            # there is no out-of-band _kiro.dev/compaction/status notification, so
-            # EVENT_COMPLETE is the done signal. Skip the kiro-only async wait.
-            #
-            # This arm is now a FALLBACK, not the normal path: the ACP layer
-            # translates the adapter's own "Compacting..." / "Compacting
-            # completed." notices into EVENT_COMPACTION_STATUS, so a manual
-            # /compact on this backend normally leaves `saw_compaction` True and
-            # never reaches here. It still earns its place — if the adapter
-            # reworks those literals the translation stops matching, and this
-            # keeps `/compact` acknowledged instead of silent.
-            #
-            # Note: the success message is hardcoded so no redaction pass is
-            # needed today. If claude-agent-acp ever returns a compaction
-            # summary (e.g. via EVENT_COMPLETE payload growing a `summary`
-            # field), pipe it through redact_credentials + redact_exfiltration_urls
-            # before interpolation — matching the kiro-cli path below.
-            #
-            # Gated on `SessionCapabilities.compacts_inline` -- does this backend
-            # finish the compaction inside the prompt turn? -- rather than on which
-            # harness it is. The two arms are not interchangeable: acknowledging a
-            # backend that reports asynchronously loses the notice, and awaiting one
-            # that already finished strands the waiter for its whole timeout.
-            if _replay_pending:
-                # A slash command never delivers the replay, so the lease is
-                # still armed and the provider session is empty: kiro-cli ends
-                # the turn with "Conversation too short to compact." and sends
-                # no compaction status. Awaiting one would hold the chat for the
-                # whole compaction timeout. Nothing was compacted, so skills
-                # context is not re-armed and the lease stays for the next prompt.
-                _append_compaction_notice(state, slot, COMPACT_REPLAY_PENDING_NOTICE)
-            elif capabilities_of(client).compacts_inline:
-                _restore_skills_context_after_compaction(turn)
-                msg = "✅ Conversation compacted."
-                _append_compaction_notice(state, slot, msg)
-                state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
-            else:
-                # Tell frontend to show compacting state and disable input
-                logger.info("Deferred compaction: waiting for compaction result")
-                state.broadcast_ws(
-                    "chat_message",
-                    {"slot": slot.key, "role": "compacting", "content": ""},
-                )
-                # kiro-cli fires compaction asynchronously after EVENT_COMPLETE —
-                # just wait for the result without sending another prompt.
-                compaction_result = await client.wait_for_compaction(
-                    timeout=state.sessions.compact_wait_budget_secs()
-                )
-                logger.info("Deferred compaction result: %s", compaction_result)
-                if compaction_result["type"] == "completed":
-                    _restore_skills_context_after_compaction(turn)
-                    summary, _ = redact_credentials(compaction_result.get("summary", ""))
-                    summary, _ = redact_exfiltration_urls(summary)
-                    msg = (
-                        f"✅ Conversation compacted: {summary}"
-                        if summary
-                        else "✅ Conversation compacted."
-                    )
-                elif compaction_result["type"] == "failed":
-                    # The provider ships the reason on `failed` too, and every
-                    # other surface already tells the user what it was — Slack,
-                    # Telegram, Discord, and this dashboard's own AUTO-compact
-                    # notice (see chat_utils._compaction_notice_text). Dropping
-                    # it here left the one path a user takes deliberately as the
-                    # only one that says nothing, so a `/compact` that fails
-                    # because the conversation is too large is indistinguishable
-                    # from one that failed because the backend was unreachable —
-                    # and the user's next move differs in those two cases.
-                    #
-                    # Redacted with the same pair as the completed branch above:
-                    # the text is backend-echoed, so it is not trusted to be
-                    # free of credentials or exfiltration URLs even though the
-                    # provider already redacts once at its own boundary.
-                    error, _ = redact_credentials(compaction_result.get("summary", ""))
-                    error, _ = redact_exfiltration_urls(error)
-                    error = error.strip()
-                    if len(error) > _COMPACT_FAIL_REASON_MAX_CHARS:
-                        # A notice is a one-line receipt, not a log: a provider
-                        # that echoes a wall of text (a stack trace, a dumped
-                        # payload) would otherwise push the whole transcript out
-                        # of the reader's view.
-                        error = error[:_COMPACT_FAIL_REASON_MAX_CHARS].rstrip() + "…"
-                    msg = f"❌ Compaction failed: {error}" if error else "❌ Compaction failed."
-                else:
-                    msg = "⚠️ Compaction timed out."
-                _append_compaction_notice(state, slot, msg)
-                # Update the context meter from the provider's post-compaction
-                # state. On success the provider has dropped its stale counts by
-                # the time the completed status arrives (reset_after_compaction),
-                # and wait_for_compaction grace-drains for kiro's fresh
-                # post-compaction metadata (~1s after the status), which
-                # re-derives REAL numbers against the kept served window.
-                # _context_usage_payload ships those accurate counts when the
-                # metadata has landed, and otherwise a `reset` frame (used == 0)
-                # carrying whatever pct the provider currently reports, so the
-                # frontend drops its stale counts and the meter self-corrects on
-                # the next turn. On failure/timeout `used` is unchanged and still
-                # valid, so the same call re-sends the real counts as-is.
-                state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
-
-        # What the turn produced OF ITS OWN: `assistant_text` minus any backend
-        # control notice that arrived as assistant text (the claude adapter's
-        # "Compacting..."). The notice stays in `assistant_text` — it is real
-        # output and must stream, flush and persist — but it is not an answer,
-        # and the branch below is what decides whether one was given.
-        _answer_text = _answer_text_only(turn.assistant_text, _compaction_notice_chunks)
-
-        # A turn whose ONLY assistant text was such a notice still has to reach
-        # the wire and the transcript, but it must not take the answer branch:
-        # the post-compaction continuation is an `elif` UNDER that branch, so
-        # entering it would shadow the continuation and leave the request
-        # unanswered — the exact hang this PR exists to fix. Flush here and fall
-        # through to the chain. (This is also why the notice cannot simply be
-        # kept out of `assistant_text`: the answer branch owns the only terminal
-        # `_flush_text_stream`, and the rolling redactor withholds the notice
-        # until something flushes it, so a skipped notice was emitted nowhere.)
-        if turn.assistant_text and not _answer_text:
-            _flush_text_stream(turn)
-            _flush_segment(state, slot, turn.assistant_text, broadcast=False)
-            turn._reply_flushed = True
-
-        if turn._terminal_directive_applied and _activity_after_terminal:
-            # Turn-end contract: a terminal directive is the LAST thing in its
-            # turn. Text or a tool call after it is the model's violation, not
-            # the runner's — the turn still ends cleanly and recovery stays
-            # off (re-arming it would turn a quiet end into a notice card),
-            # so this is reported once and nowhere else. Late text was dropped
-            # at arrival (see the text-chunk branch), so this count is the
-            # only trace it leaves. Counts only, by contract: no text, no tool
-            # names.
-            logger.warning(
-                "Turn-end contract violation for slot %s: %d model event(s) "
-                "(text chunks or tool calls) after the terminal directive %r applied.",
-                slot.key,
-                _activity_after_terminal,
-                turn._terminal_directive_kind,
-            )
-
-        if _answer_text:
-            _flush_text_stream(turn)
-            _flush_segment(state, slot, turn.assistant_text, broadcast=False)
-            turn._reply_flushed = True
-            if _stop_reason == STOP_REASON_REFUSAL:
-                # The Kiro service's content filter STREAMS its canned
-                # explanation as assistant text and then ends the turn, so the
-                # refusal reaches this (answered) branch rather than the
-                # text-less one below. The text is kept -- it is what the
-                # provider said. When agent.refusal_fallback_model names a
-                # different model, this ONE message is retried on it (the
-                # notice card replaces the terminal card); otherwise the
-                # structured card follows the text so the user sees the
-                # category and knows a same-model retry will not help.
-                if await _refusal_fallback_retry(turn):
-                    pass
-                else:
-                    _record_refused_cycle(turn)
-                    logger.warning(
-                        "Model refusal for slot %s (category=%s) after "
-                        "streamed explanation — not retrying",
-                        slot.key,
-                        (_turn_refusal.category or "-") if _turn_refusal else "-",
-                    )
-                    _refusal_card = refusal_card_text(
-                        _turn_refusal,
-                        streamed_text=turn.assistant_text,
-                        fallback_off=not _configured_refusal_fallback(),
-                    )
-                    if slot._refusal_fallback_attempted:
-                        # This refusal came from the retry turn itself: the
-                        # configured fallback also declined. Say so — the card
-                        # alone would read as though no retry ever ran — and
-                        # name the model, so the user knows what to reconfigure.
-                        # Same redaction + bound as the retry notice: the id
-                        # comes from config or the provider envelope.
-                        _fb = slot._refusal_fallback_candidate
-                        if _fb:
-                            _fb, _ = redact_exfiltration_urls(str(_fb))
-                            _fb, _ = redact_credentials(_fb)
-                            _fb = _fb[:120]
-                        _refusal_card += (
-                            f" The configured fallback model ('{_fb}') also declined this request."
-                            if _fb
-                            else " The configured fallback model also declined this request."
-                        )
-                    slot.append(
-                        "error",
-                        _refusal_card,
-                        "msg msg-err",
-                    )
-        elif _stop_reason == STOP_REASON_REFUSAL:
-            # Model-side content refusal with no accompanying text: Anthropic's
-            # bare `refusal` stop reason (passed through by every harness), or
-            # the Kiro service's filter when kiro-cli surfaced only the
-            # `_kiro.dev/metadata` envelope. The ACP layer folds both onto
-            # STOP_REASON_REFUSAL + `AcpEvent.refusal`. This is
-            # DETERMINISTIC FOR ONE MODEL — a blind same-model retry just
-            # re-hits the same refusal and burns credits — so either retry the
-            # message once on the configured refusal-fallback MODEL (a
-            # different family routinely accepts what another's filter
-            # declined), or surface a distinct, non-retried card. A refusal
-            # on turn 1 with zero tool calls and no visible output usually points
-            # at what we PREPENDED (persona / injected context / replay), not the
-            # user's text; log the turn shape at WARNING. The prompt text
-            # itself — even redacted and truncated — stays out of the service
-            # log: prompts can carry secrets, and the shape fields answer the
-            # prepended-vs-user-text question without the content.
-            if await _refusal_fallback_retry(turn):
-                pass
-            else:
-                _record_refused_cycle(turn)
-                logger.warning(
-                    "Model refusal for slot %s (category=%s) — not retrying "
-                    "[is_new=%s resumed=%s tool_calls=%d visible_output=%s "
-                    "prompt_bytes=%d]",
-                    slot.key,
-                    (_turn_refusal.category or "-") if _turn_refusal else "-",
-                    is_new,
-                    resumed,
-                    _turn_tool_calls,
-                    turn._produced_visible_output,
-                    len(full_message),
-                )
-                _refusal_card = refusal_card_text(
-                    _turn_refusal, fallback_off=not _configured_refusal_fallback()
-                )
-                if slot._refusal_fallback_attempted:
-                    # This refusal came from the retry turn itself: the
-                    # configured fallback also declined. Say so — the card
-                    # alone would read as though no retry ever ran — and
-                    # name the model, so the user knows what to reconfigure.
-                    # Same redaction + bound as the streamed-refusal branch:
-                    # the id comes from config or the provider envelope.
-                    _fb = slot._refusal_fallback_candidate
-                    if _fb:
-                        _fb, _ = redact_exfiltration_urls(str(_fb))
-                        _fb, _ = redact_credentials(_fb)
-                        _fb = _fb[:120]
-                    _refusal_card += (
-                        f" The configured fallback model ('{_fb}') also declined this request."
-                        if _fb
-                        else " The configured fallback model also declined this request."
-                    )
-                slot.append(
-                    "error",
-                    _refusal_card,
-                    "msg msg-err",
-                )
-        elif not turn._terminal_directive_applied and should_continue_after_compaction(
-            # A turn that ended on an applied terminal directive is answered by
-            # that directive, whatever compaction happened before it: the empty
-            # segment the drop above leaves is the quiet end, not an abandoned
-            # request, so no continuation — same guard as the empty-response
-            # arm below.
-            # The context window filled mid-turn, the backend summarized, and the
-            # turn then ended without finishing the request — the "hangs after
-            # Compacting..." symptom. kiro-cli self-heals (it re-sends the pending
-            # request once compaction settles, see `handle_compaction_loop_event`);
-            # the Claude backend does NOT, so the resume has to be injected here.
-            #
-            # Placed BEFORE the empty-response ladder below deliberately: that
-            # ladder's first rung silently replays the ORIGINAL prompt, which on a
-            # compaction-interrupted turn restarts work that already completed and
-            # is no longer in context. This arm goes straight to a CONTINUATION
-            # payload instead, telling the model the summary above is authoritative.
-            compaction_started=_compaction_started,
-            # COMPLETED only, never merely "settled": a failed compaction also
-            # reaches a terminal, and continuing after one would tell the model a
-            # summary it can rely on exists when the context was never summarized.
-            compaction_settled=_compaction_completed,
-            # An explicit `/compact` IS the user's whole request; it ended exactly
-            # as asked, so there is nothing pending to continue.
-            user_requested_compaction=(first_word == "/compact"),
-            # The turn's own answer (see `_answer_text` above), not the raw
-            # segment: this gate must not mistake "the backend said it was
-            # compacting" for "the request was answered".
-            final_segment_text=_answer_text,
-            stop_reason=_stop_reason,
-            end_turn_reason=STOP_REASON_END_TURN,
-            prompt_depth=_prompt_depth,
-            compaction_continue_retries=slot._compaction_continue_retries,
-            is_cancelled=(_stop_reason == STOP_REASON_CANCELLED),
-            refusal_reasons=_refusal_reasons,
-            # Same user-intent gates the promise-only arm uses, for the same
-            # reasons: a Stop pressed during compaction can surface here as a plain
-            # end_turn, and a user follow-up already queued must win over a
-            # synthetic continuation rather than be jumped ahead of.
-            stop_in_progress=_should_suppress_requeue(slot),
-            # The live Stop signal every end-of-turn gate shares: the slot's own
-            # counter AND the session-scoped one, so a stop issued on a linked
-            # channel surface is seen here too.
-            stop_generation_unchanged=not _stop_pressed(turn),
-            queue_empty=not _has_user_queued_followup(slot),
-            no_pending_steers=(not getattr(slot, "_pending_steers", None)),
-        ):
-            slot._compaction_continue_retries += 1
-            logger.info(
-                "Post-compaction stall for slot %s — context was summarized "
-                "mid-turn and the turn ended without finishing; injecting one "
-                "continuation (tool_calls=%d credits=%.4f)",
-                slot.key,
-                _turn_tool_calls,
-                _turn_credits,
-            )
-            slot.append(
-                "notice",
-                "ℹ️ The context was compacted mid-turn and the response stopped "
-                "there — continuing automatically.",
-                "msg msg-info",
-                meta={"kind": EMPTY_TURN_NOTICE_KIND},
-            )
-            _queue_recovery(
-                turn,
-                0,
-                _COMPACTION_CONTINUE_MSG,
-                kind=SYNTHETIC_RECOVERY_KIND,
-                payload=RecoveryPayload.CONTINUATION,
-            )
-            # Snapshot for the dispatch-point purge, same as the promise-only arm:
-            # catches a Stop that pressed AND resolved back to idle while the
-            # continuation sat in the queue.
-            replays_of(slot).arm(
-                ReplayFamily.CONTINUATION,
-                entry_id="",
-                session_key=effective_session_key(slot),
-                stop_gen=getattr(slot, "_stop_generation", 0),
-                session_stop_gen=_session_stop_generation(turn),
-            )
-            _recovering_compaction = True
-            turn._recovering_compaction = _recovering_compaction
-        elif (
-            _stop_reason != STOP_REASON_CANCELLED
-            and not turn._produced_visible_output
-            and not turn._terminal_directive_applied
-            and not _refusal_reasons
-        ):
-            _had_empty_response_verdict = True
-            turn._had_empty_response_verdict = _had_empty_response_verdict
-            # Model returned an empty response — retry once, then notify user.
-            # Precedence: a turn that ended on a recoverable tool refusal also has
-            # empty assistant_text when the model went straight to the blocked
-            # tool with no preamble. That is NOT a blind-retry case — re-running
-            # the same message just re-hits the same gate. The `not _refusal_reasons`
-            # guard lets it fall through to the refusal-recovery path below, which
-            # hands the model the reason so it can adapt instead of looping.
-            #
-            # "Empty" here means only "the final assistant segment is empty", and
-            # that is NOT the same as "the turn did nothing". `assistant_text` is
-            # reset at every tool boundary, so a turn that answered and then called
-            # a tool arrives here with its answer already flushed, persisted and
-            # read — and `_produced_visible_output` does not cover that, by design
-            # (its narrow meaning is load-bearing for the promise-only guard).
-            # A tool-only turn arrives here too. The activity snapshot below is what
-            # separates those from a provider that genuinely returned nothing.
-            _empty_activity = EmptyTurnActivity(
-                saw_terminal=_saw_terminal_event,
-                terminal_synthetic=_terminal_synthetic,
-                stop_reason=normalize_stop_reason(_stop_reason),
-                saw_text=_saw_text_chunk,
-                flushed_visible=_turn_flushed_visible_text,
-                had_tools=_turn_tool_calls > 0,
-                had_thinking=_turn_thought,
-                billed=_turn_billed,
-            )
-            _empty_cause = classify_empty_turn(_empty_activity)
-            # Snapshot BEFORE the rungs, each of which may increment the counter.
-            # This is the ordinal of the turn just observed, which is what the
-            # predecessor warning reported.
-            _empty_attempt = slot._empty_response_retries + 1
-            # THE load-bearing guard. A productive turn must never have its
-            # originating message replayed verbatim: rung 1 below re-queues
-            # `message` itself, which on such a turn re-runs tool calls that
-            # already completed (a second `send_message`, a second write, a second
-            # PR) and re-derives an answer the user has already read. A productive
-            # turn skips to the continuation rung, which tells the model the work
-            # above already happened.
-            _may_replay_verbatim = not _empty_activity.productive
-            if _prompt_depth == 0 and slot._empty_response_retries < 1 and _may_replay_verbatim:
-                _empty_rung = EMPTY_RUNG_REPLAY
-                # Seamless self-heal: silently re-queue on the first empty
-                # response. An ephemeral status indicator is not used here — it
-                # is emitted at turn-teardown and the frontend drops it once the
-                # streaming turn ends (so it never surfaces). Only the second
-                # consecutive empty surfaces a persisted notice card below.
-                slot._empty_response_retries += 1
-                # Retract BEFORE building the retry entry. The entry copies an
-                # unsettled consumption callback; copying while the preceding
-                # turn-complete report is still True would drop that callback
-                # and strand a durable producer after the replay succeeds.
-                await _report_consumed(turn, False)
-                _queue_recovery(
-                    turn,
-                    0,
-                    message,
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    # Verbatim replay: ORIGINAL only if the incoming text was the
-                    # user's. On a recovery turn it is the runner's continuation.
-                    payload=payload_for_replay(_is_synthetic),
-                )
-                _retrying_empty = True
-                turn._retrying_empty = _retrying_empty
-            elif (
-                _prompt_depth == 0
-                and slot._empty_response_retries < 1 + _empty_max_auto_continues()
-                and not _should_suppress_requeue(slot)
-                and _empty_auto_continue_enabled()
-            ):
-                # Second consecutive empty: the silent SAME-message re-queue
-                # also produced nothing. Re-sending the identical prompt tends
-                # to reproduce the identical empty generation, but a DIFFERENT
-                # message reliably recovers (observed repeatedly in the field —
-                # the user typing "continue" broke the pattern every time). So
-                # auto-send a synthetic continue nudge on the same live
-                # session, with a transcript-visible notice so the recovery is
-                # never invisible. The budget is
-                # session.empty_response_max_continues (default 1 — one nudge,
-                # the original behavior); when it is spent, the give-up notice
-                # below fires — bounded, no loop.
-                # A productive turn skipped the verbatim-replay rung entirely,
-                # so its counter jumps past the replay slot (0 → 2) on its
-                # first continuation and counts normally from there. That
-                # keeps the give-up arithmetic uniform across both paths —
-                # replay-or-jump plus the continue budget — and at the default
-                # budget it is exactly the old jump-to-2: the single
-                # continuation consumes the remaining budget, so a counter
-                # left at 1 would run `_EMPTY_AUTO_CONTINUE_MSG` next,
-                # contradicting both the notice ("continuing once") and the
-                # side-effect boundary this branch protects.
-                _max_continues = _empty_max_auto_continues()
-                if _empty_activity.productive:
-                    slot._empty_response_retries = max(slot._empty_response_retries + 1, 2)
-                    # This turn's tools landed; later turns of the episode must know.
-                    slot._empty_episode_productive = True
-                else:
-                    slot._empty_response_retries += 1
-                # Ordinal of THIS continuation (1-based): the counter minus the
-                # replay slot. Shown in the notice when the budget exceeds one,
-                # so a user watching repeated recoveries sees the ladder
-                # advancing, not looping.
-                _continue_no = max(slot._empty_response_retries - 1, 1)
-                _empty_rung = EMPTY_RUNG_CONTINUE
-                if _empty_activity.productive or slot._empty_episode_productive:
-                    # Same rung, different words, because the words are read by
-                    # the MODEL and by the user. "returned nothing twice" is
-                    # false for a turn that streamed an answer or ran tools, and
-                    # telling a model its completed work produced no output is an
-                    # invitation to redo it — the side-effect duplication this
-                    # path exists to avoid. The split is per episode, like the
-                    # give-up rung's: a continuation that streamed nothing still
-                    # follows a turn that did work.
-                    slot.append(
-                        "notice",
-                        (
-                            "ℹ️ The turn ended without a closing reply — continuing "
-                            "once from what already ran."
-                            if _max_continues == 1
-                            else "ℹ️ The turn ended without a closing reply — "
-                            "continuing from what already ran "
-                            f"(recovery {_continue_no} of {_max_continues})."
-                        ),
-                        "msg msg-info",
-                        meta={"kind": EMPTY_TURN_NOTICE_KIND},
-                    )
-                    _empty_continue_msg = _ACTIVITY_NO_REPLY_CONTINUE_MSG
-                else:
-                    slot.append(
-                        "notice",
-                        (
-                            "ℹ️ The model returned nothing twice — auto-continuing once."
-                            if _max_continues == 1
-                            else "ℹ️ The model returned nothing — auto-continuing "
-                            f"(recovery {_continue_no} of {_max_continues})."
-                        ),
-                        "msg msg-info",
-                        meta={"kind": EMPTY_TURN_NOTICE_KIND},
-                    )
-                    _empty_continue_msg = _EMPTY_AUTO_CONTINUE_MSG
-                _queue_recovery(
-                    turn,
-                    0,
-                    _empty_continue_msg,
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    payload=RecoveryPayload.CONTINUATION,
-                )
-                _retrying_empty = True
-                turn._retrying_empty = _retrying_empty
-            else:
-                _empty_rung = EMPTY_RUNG_GIVE_UP
-                # Recoverable, usually-transient: surface a soft "notice" card
-                # (not a red "error" card) so a self-healing event doesn't read
-                # like a crash. Single emit (see AcpProcessDied note):
-                # slot.append persists + broadcasts one chat_message via
-                # _on_message; no explicit broadcast_ws. Same rung, different
-                # words, for the same reason as the continue rung above: the
-                # card is read by the MODEL (via the transcript) and by the
-                # user. "returned nothing" is false for a productive turn and
-                # invites a redo of work whose side effects already landed,
-                # and a recovery claim is false on the paths that reach
-                # give-up with the recovery counter still at zero (nested
-                # depth>0 turns; a gate-off zero-counter give-up is only
-                # reachable productive and takes the productive wording). The
-                # counter counts budget spent, not which rungs ran (flag-off
-                # reaches give-up at one with no auto-continue; a productive
-                # turn's continuation reaches it at two with no verbatim
-                # retry), so the non-zero clause claims only that automatic
-                # recovery was attempted. The sentences are the channel driver's
-                # empty-turn verdict too (``messaging.empty_turn_copy``), so a
-                # channel thread mirrored into this transcript reads one story.
-                if _empty_activity.productive or slot._empty_episode_productive:
-                    _empty_msg = EMPTY_TURN_NOTICE_AFTER_WORK
-                elif slot._empty_response_retries > 0:
-                    _empty_msg = EMPTY_TURN_NOTICE_AFTER_RECOVERY
-                else:
-                    _empty_msg = EMPTY_TURN_NOTICE
-                slot.append(
-                    "notice", _empty_msg, "msg msg-info", meta={"kind": EMPTY_TURN_NOTICE_KIND}
-                )
-            # ONE warning per empty verdict, emitted AFTER the rung is chosen so
-            # the log line carries the decision rather than only the symptom. The
-            # predecessor logged just "Empty model response (attempt N)", which
-            # could not distinguish a provider that generated nothing from a turn
-            # whose answer a tool boundary flushed away, from a turn no terminal
-            # event ever closed — three different faults with three different
-            # owners, and the field incident hit all three in three consecutive
-            # attempts. Every field here is a closed value or a bool by
-            # construction (see EmptyTurnActivity): no prompt, no response, no
-            # thinking, no tool arguments or results, no paths, no identities, no
-            # token counts and no costs.
-            logger.warning(
-                "Empty model response for slot %s (attempt %d) cause=%s rung=%s "
-                "stop_reason=%s terminal=%s synthetic=%s text=%s flushed_visible=%s "
-                "tools=%s thinking=%s billed=%s",
-                slot.key,
-                _empty_attempt,
-                _empty_cause,
-                _empty_rung,
-                _empty_activity.stop_reason,
-                _empty_activity.saw_terminal,
-                _empty_activity.terminal_synthetic,
-                _empty_activity.saw_text,
-                _empty_activity.flushed_visible,
-                _empty_activity.had_tools,
-                _empty_activity.had_thinking,
-                _empty_activity.billed,
-            )
-        # Diagnostic-only drift sensor: exact matching stays the replay authority,
-        # while a blocker-adjacent near miss after proven read-only Kiro work is
-        # observable for future grammar decisions. Never log the model text.
-        if (
-            _stop_reason == STOP_REASON_END_TURN
-            and not _refusal_reasons
-            and tool_calls_are_read_only_preparation(
-                _turn_tool_calls,
-                tuple(_turn_tool_identities),
-                frozenset(_turn_successful_tool_call_ids),
-                builtin_identity_trusted=_builtin_identity_trusted,
-            )
-            and is_false_current_tool_blocker_near_miss(turn.assistant_text)
-        ):
-            logger.warning(
-                "False tool-blocker wording drift after %d proven read-only call(s) "
-                "for slot %s; replay skipped",
-                _turn_tool_calls,
-                slot.key,
-            )
-
-        # Leaked tool-call notice: the turn ended NORMALLY with an
-        # invoke block emitted as TEXT and zero tool calls — the model wrote
-        # the invocation into the prose channel instead of executing it, so
-        # nothing ran and, in a monitor/autonudge loop, the session silently
-        # stalls. Surface a visible notice and mark the turn un-landed.
-        # NOTICE-ONLY by design — no continuation is queued, because an
-        # injected "re-issue that call" carries runtime authority into
-        # sessions where the call auto-approves (slot trust, yolo, or a static
-        # agent tool allowlist — the last invisible at this layer, so no
-        # fail-closed downgrade condition exists), and the leaked block may be
-        # untrusted external content the model merely reproduced. Rationale in
-        # full: should_notice_leaked_tool_call's docstring. Checked BEFORE the
-        # promise-only guard: a leaked block is machine syntax, not a promise
-        # sentence, and the more specific detector must own the turn.
-        if should_notice_leaked_tool_call(
-            stop_reason=_stop_reason,
-            end_turn_reason=STOP_REASON_END_TURN,
-            final_segment_text=turn.assistant_text,
-            prompt_depth=_prompt_depth,
-            is_cancelled=(_stop_reason == STOP_REASON_CANCELLED),
-            refusal_reasons=_refusal_reasons,
-            turn_tool_calls=_turn_tool_calls,
-        ):
-            logger.warning(
-                "Leaked tool call for slot %s — the final message contained an "
-                "invoke block as text with no tool call executed (credits=%.4f)",
-                slot.key,
-                _turn_credits,
-            )
-            slot.append(
-                "notice",
-                "ℹ️ A tool call leaked into the reply text instead of executing — "
-                "nothing was run. Re-send your request to retry (an active monitor "
-                "loop retries on its next cycle).",
-                "msg msg-info",
-            )
-            _noticed_leak = True
-            turn._noticed_leak = _noticed_leak
-            _leak_card_posted = True
-            turn._leak_card_posted = _leak_card_posted
-        elif should_notice_mixed_turn_leak(
-            stop_reason=_stop_reason,
-            end_turn_reason=STOP_REASON_END_TURN,
-            final_segment_text=turn.assistant_text,
-            prompt_depth=_prompt_depth,
-            turn_tool_calls=_turn_tool_calls,
-        ):
-            # MIXED TURN: the turn dispatched tool calls and THEN leaked a
-            # final one as text. The two halves of the leak response split
-            # here, because only one is unsafe on this shape: UN-LANDING stays
-            # excluded, since earlier calls may already have taken effect, so
-            # `_noticed_leak` is deliberately NOT set and the turn lands, bills
-            # and consolidates normally — while the NOTICE is not excluded,
-            # because a logger warning is invisible to the person in the chat
-            # and the leak reads as a completed action. Wording differs from
-            # the sibling on purpose: "nothing was
-            # run" is false here. Rationale in full, including why the count is
-            # described as attempted: should_notice_mixed_turn_leak's docstring.
-            logger.warning(
-                "Leaked tool call alongside %d executed tool call(s) for slot %s "
-                "— the final segment contains an invoke block as text; the turn "
-                "lands normally (diagnostic only)",
-                _turn_tool_calls,
-                slot.key,
-            )
-            slot.append(
-                "notice",
-                "ℹ️ The last tool call leaked into the reply text instead of "
-                f"executing — the {_turn_tool_calls} call(s) before it were "
-                "attempted and may already have taken effect, so part of this turn "
-                "may have landed and part did not. Check what landed before "
-                "re-sending (an active monitor loop retries on its next cycle).",
-                "msg msg-info",
-            )
-            _leak_card_posted = True
-            turn._leak_card_posted = _leak_card_posted
-        # L1 of the recovery ladder (RFC overload-resilience §7): the turn ended
-        # normally but its LAST tool result was an INFRASTRUCTURE refusal -- the
-        # MCP stub's ``-32001 capacity`` error (the gateway daemon had no spawn
-        # capacity inside the stub's wait budget) or a gateway
-        # ``recoverable_infra`` marker. The model cannot tell that from a real
-        # tool failure and typically gives up; the work is not done and the cause
-        # is transient. Retry ONCE per attempt on the shared schedule: wait the
-        # server's retry hint (jittered, capped), then inject a continuation that
-        # names the failed call and asks for exactly that call again -- never a
-        # verbatim replay of the user's message, since earlier calls this turn
-        # may have taken effect. Bounded by the ladder (3 attempts per slot, then
-        # escalate = stop retrying here and say so). The classification is the
-        # ACP layer's (``client.last_infra_error``), not a regex over the text
-        # here. Same stop / steer / follow-up guards as every sibling recovery.
-        elif (
-            _prompt_depth == 0
-            and _stop_reason == STOP_REASON_END_TURN
-            # isinstance, not a None check: like ``last_compaction_transient``
-            # this attribute is read through getattr on whichever client class
-            # serves the slot, and a provider (or test stand-in) that exposes an
-            # auto-created attribute must not be read as a verdict.
-            and isinstance(getattr(client, "last_infra_error", None), InfraError)
-            and not _should_suppress_requeue(slot)
-            and getattr(slot, "_stop_generation", _stop_gen_turn_start) == _stop_gen_turn_start
-            and not _has_user_queued_followup(slot)
-            and not getattr(slot, "_pending_steers", None)
-        ):
-            _infra = client.last_infra_error
-            _l1 = default_ladder().observe_failure(
-                L1_TOOL_CALL,
-                slot.key,
-                retry_after_secs=_infra.retry_after_secs,
-                reason=_infra.error_class,
-            )
-            if _l1.retry:
-                logger.info(
-                    "L1 recovery for slot %s: last tool result was %s (retry_after=%s); "
-                    "retrying in %.1fs (attempt %d)",
-                    slot.key,
-                    _infra.error_class,
-                    _infra.retry_after_secs,
-                    _l1.delay_secs,
-                    _l1.attempt,
-                )
-                slot.append(
-                    "notice",
-                    "⟳ The last tool call was refused for lack of gateway capacity "
-                    f"— retrying it in {int(round(_l1.delay_secs))}s "
-                    f"(attempt {_l1.attempt}).",
-                    "msg msg-info",
-                )
-                # Honour the server's retry hint before re-queuing: the delay is
-                # already capped by the policy, and the slot shows as recovering
-                # (its OWN retry counter is non-zero) for the duration. Never the
-                # transient-5xx counter: that is a live budget read by the
-                # re-prompt gate, the backoff seed and the throttle-exhaustion
-                # model-fallback threshold, so counting a gateway-capacity wait
-                # there shortens the next real 5xx ladder, inflates its backoff
-                # seed, and brings the swap onto agent.fallback_model that many
-                # errors closer — for a wait the model had no part in.
-                slot._infra_retries += 1
-                await _recovery_delay(_l1.delay_secs)
-                # Re-read the interrupt signals AFTER the wait, exactly as the
-                # throttle-exhaustion re-queue below does: the guards in the
-                # condition above were read seconds ago, and a Stop, steer or
-                # follow-up arriving during the backoff resolves while no prompt
-                # is active, so nothing downstream catches it — the dispatch-point
-                # purge covers the promise-only and post-compaction continuations
-                # only, deliberately leaving sibling recoveries alone. Live
-                # signals, not the turn-entry snapshots, and `_stop_pressed()`
-                # rather than the slot-scoped generation the condition above
-                # reads: a stop issued on a linked channel surface moves only the
-                # session-scoped count.
-                _l1_took_over = bool(
-                    _has_user_queued_followup(slot) or getattr(slot, "_pending_steers", None)
-                )
-                if _should_suppress_requeue(slot) or _stop_pressed(turn) or _l1_took_over:
-                    logger.info(
-                        "L1 recovery for slot %s: dropping the re-queue — the user "
-                        "intervened during the %.1fs backoff (took_over=%s)",
-                        slot.key,
-                        _l1.delay_secs,
-                        _l1_took_over,
-                    )
-                    # The notice above promised a retry at a time now past, and it
-                    # is a persisted card, so correct it in one line — same rule
-                    # (and same trigger split) as the dispatch-point purge: only a
-                    # user's own message takes over; a Stop ran nothing.
-                    slot.append(
-                        "notice",
-                        "ℹ️ The capacity retry was cancelled — "
-                        + (
-                            "your message takes over."
-                            if _l1_took_over
-                            else "the turn was stopped, the call was not retried."
-                        ),
-                        "msg msg-info",
-                    )
-                    # Hand the attempt back: it was counted for a retry that never
-                    # ran, and a counter left standing shortens the next real L1
-                    # ladder and reads as "recovering" on the health panel for a
-                    # slot that is idle. `_recovering_infra` stays False on this
-                    # arm on purpose — nothing is queued, so the turn LANDS and
-                    # must settle, save and reset its budgets like any other
-                    # landing; marking it un-landed would freeze the slot's
-                    # budgets behind a recovery that is never coming.
-                    slot._infra_retries -= 1
-                    _l1_interrupted = True
-                    turn._l1_interrupted = _l1_interrupted
-                else:
-                    _queue_recovery(
-                        turn,
-                        0,
-                        build_infra_retry_prompt(_infra.error_class, _infra.retry_after_secs),
-                        kind=SYNTHETIC_RECOVERY_KIND,
-                        payload=RecoveryPayload.CONTINUATION,
-                    )
-                    _recovering_infra = True
-                    turn._recovering_infra = _recovering_infra
-            else:
-                # This turn lands (nothing is re-queued) but the dependency never
-                # came back, so the settlement below must not close the L1 run as
-                # a recovery.
-                _l1_escalated = True
-                turn._l1_escalated = _l1_escalated
-                slot.append(
-                    "notice",
-                    "ℹ️ The last tool call was refused for lack of gateway capacity "
-                    f"and the automatic retries are spent ({_l1.attempt}). Re-send "
-                    "the request once the gateway has capacity.",
-                    "msg msg-info",
-                )
-        # Promise-only guard: the turn ended NORMALLY with visible text
-        # whose FINAL segment only ANNOUNCES an immediate action ("I'll do that
-        # now") without making the tool call, so the work never happened yet the
-        # turn would otherwise land + bill. Inject exactly one continuation that
-        # tells the model to carry out the announced action now. `assistant_text`
-        # here is the post-last-tool segment (reset at each tool boundary), so a
-        # turn that DID call a tool then summarised has a summary — not a promise —
-        # and never matches. Bounded to one
-        # attempt via slot._promise_only_retries; a second promise-only ending
-        # falls through and lands normally rather than looping.
-        # Chained as `elif` off the leaked-tool-call notice above: at most one
-        # of the two unacted-turn paths may claim a turn.
-        elif should_recover_promise_only(
-            stop_reason=_stop_reason,
-            end_turn_reason=STOP_REASON_END_TURN,
-            # `_produced_visible_output` is set True ONLY on the paths that reset
-            # assistant_text mid-turn (steer cut, compaction, clear, agent switch);
-            # a normal streamed-text turn leaves it False and is handled by the
-            # `if assistant_text:` branch above instead. But a promise-only turn IS
-            # exactly a normal streamed-text turn, so keying the guard on the flag
-            # alone would never fire for it. A non-empty final segment is itself
-            # visible output, so derive it from
-            # the text — the same `assistant_text` the terminal-promise detector
-            # reads below.
-            produced_visible_output=bool(turn.assistant_text.strip())
-            or turn._produced_visible_output,
-            final_segment_text=turn.assistant_text,
-            prompt_depth=_prompt_depth,
-            promise_only_retries=slot._promise_only_retries,
-            is_cancelled=(_stop_reason == STOP_REASON_CANCELLED),
-            refusal_reasons=_refusal_reasons,
-            # A completed side-effecting tool this turn (e.g. send_message) followed
-            # by trailing promise-shaped text would otherwise let the continuation
-            # REISSUE the action. The only non-zero exception requires a unique,
-            # provider-canonical read/search/fetch builtin identity per dispatch and
-            # a final completed result for the exact same id set, followed by the
-            # model's false current-turn blocker claim.
-            turn_tool_calls=_turn_tool_calls,
-            turn_tool_identities=tuple(_turn_tool_identities),
-            successful_tool_call_ids=frozenset(_turn_successful_tool_call_ids),
-            builtin_identity_trusted=_builtin_identity_trusted,
-            # A tool-bearing false-blocker retry may replay ONLY the exact prompt
-            # admitted from an authenticated human. App, cron, subagent,
-            # and synthetic recovery text cannot mint user authority.
-            directive_user_origin=_directive_user_origin and not _synthetic_payload,
-            # A soft Stop pressed while the promise streamed can arrive here as a
-            # normal end_turn (cancel race); re-queueing then would dispatch the
-            # stopped action. Gate on the same stop-state every sibling path uses,
-            # PLUS the turn-window monotonic-counter check (catches a Stop that
-            # already resolved back to idle) and a user-follow-up check (respects any
-            # user-queued message rather than jumping ahead of it). A queued cron /
-            # sub-agent event is orchestration, NOT a user intervention, so it does
-            # not count — see `_has_user_queued_followup`.
-            stop_in_progress=_should_suppress_requeue(slot),
-            # The live Stop signal every end-of-turn gate shares: the slot's own
-            # counter AND the session-scoped one, so a stop issued on a linked
-            # channel surface is seen here too.
-            stop_generation_unchanged=not _stop_pressed(turn),
-            queue_empty=not _has_user_queued_followup(slot),
-            # Mid-turn steers live in _pending_steers (a separate channel from
-            # _queue) and are only degraded into queue cards in the finally BELOW,
-            # after this guard. Check them here so a "don't delete" steer aborts
-            # recovery instead of being overridden by the announced action.
-            no_pending_steers=(not getattr(slot, "_pending_steers", None)),
-        ):
-            if state.is_yolo_active() or _slot_is_trusted(slot):
-                # auto-approve downgrade: with no human
-                # approval between an injected continuation and the tool it triggers,
-                # a terminal-promise detector false-accept could auto-dispatch an
-                # action the user was still deciding on. Downgrade recovery to a
-                # NOTICE here: state what happened and let the user re-send, rather
-                # than auto-continuing unattended. This structurally bounds ANY
-                # detector miss (a missed negation/conditional phrasing) to a safe
-                # non-event, independent of what the regex fails to catch — the
-                # approval path is the load-bearing safety claim, and auto-approve
-                # removes it.
-                #
-                # Gate on BOTH grant sources, not yolo alone: approval is granted
-                # by `slot_trusted or yolo_active`
-                # (the tool-event branch ORs them), and `_slot_is_trusted` is True
-                # for a per-session trust click or a scoped SafetyOverride grant —
-                # neither of which sets global yolo. Checking yolo alone would leave
-                # every trusted-but-not-yolo session on the auto-continue path with
-                # its approval gate already removed, i.e. exactly the state this
-                # downgrade exists to refuse.
-                slot.append(
-                    "notice",
-                    "ℹ️ The model ended after saying it would act but didn't. "
-                    "Auto-continue is skipped under auto-approve mode — re-send your "
-                    "request to carry it out.",
-                    "msg msg-info",
-                )
-                # A promise-only turn announced work it never did, so it must NOT
-                # be recorded as a landed success — even in the yolo notice-only
-                # arm, where no continuation is injected. Mark it recovering so the
-                # reset / consolidate / record_success guards below exclude it,
-                # matching the non-yolo arm; otherwise auto-approve mode silently
-                # counts the un-acted turn as a clean land.
-                _recovering_promise = True
-                turn._recovering_promise = _recovering_promise
-            elif _turn_tool_calls:
-                # This is the false-current-tool-blocker exception: the pure
-                # predicate admitted it only after count-aligned read/search/fetch
-                # calls AND only for a prompt carrying authenticated-human
-                # provenance. Replay that exact user message, as the first-empty
-                # retry already does, rather than turning model-authored blocker or
-                # action prose into synthetic authority. Static allowedTools,
-                # MCP autoApprove, and hook grants may skip a later approval, but
-                # the request they act on is still the user's own text.
-                slot._promise_only_retries += 1
-                logger.info(
-                    "False tool blocker after read-only preparation for slot %s — "
-                    "replaying the authenticated user request once (credits=%.4f)",
-                    slot.key,
-                    _turn_credits,
-                )
-                slot.append(
-                    "notice",
-                    "ℹ️ The model incorrectly stopped after read-only preparation — "
-                    "retrying your request once.",
-                    "msg msg-info",
-                )
-                _queue_recovery(
-                    turn,
-                    0,
-                    _incoming_message,
-                    kind=FALSE_TOOL_BLOCKER_REPLAY_KIND,
-                    payload=RecoveryPayload.ORIGINAL,
-                )
-                # Snapshot BOTH stop counters, same as the sibling recovery arms:
-                # the dispatch-point purge compares each against its value at
-                # enqueue, and a record without the session count would blind the
-                # purge to a session-scoped Stop that pressed and resolved while
-                # this replay waited in the queue.
-                replays_of(slot).arm(
-                    ReplayFamily.CONTINUATION,
-                    entry_id="",
-                    session_key=effective_session_key(slot),
-                    stop_gen=getattr(slot, "_stop_generation", 0),
-                    session_stop_gen=_session_stop_generation(turn),
-                )
-                _recovering_promise = True
-                turn._recovering_promise = _recovering_promise
-            else:
-                slot._promise_only_retries += 1
-                logger.info(
-                    "Promise-only turn for slot %s — the final message announced an "
-                    "action with no tool call; injecting one continuation "
-                    "(credits=%.4f)",
-                    slot.key,
-                    _turn_credits,
-                )
-                slot.append(
-                    "notice",
-                    "ℹ️ The model ended after saying it would act but didn't — "
-                    "auto-continuing once.",
-                    "msg msg-info",
-                )
-                _queue_recovery(
-                    turn,
-                    0,
-                    _PROMISE_ONLY_CONTINUE_MSG,
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    payload=RecoveryPayload.CONTINUATION,
-                )
-                # Snapshot the monotonic stop counter so the dispatch-point purge can
-                # detect a Stop that pressed AND resolved to idle while the continuation
-                # waited in the queue (invisible to _should_suppress_requeue) — see the
-                # purge block in `_start_next_queued_turn`.
-                replays_of(slot).arm(
-                    ReplayFamily.CONTINUATION,
-                    entry_id="",
-                    session_key=effective_session_key(slot),
-                    stop_gen=getattr(slot, "_stop_generation", 0),
-                    session_stop_gen=_session_stop_generation(turn),
-                )
-                _recovering_promise = True
-                turn._recovering_promise = _recovering_promise
-        elif (
-            _prompt_depth == 0
-            and slot._promise_only_retries >= 1
-            # Same derivation as the recovery arm above: the raw
-            # `_produced_visible_output` flag is set True only on the reset-to-empty
-            # paths, so a normal streamed-text SECOND promise-only turn leaves it
-            # False and the give-up notice never surfaces — an announced action
-            # landing silently, the exact thing this arm exists to prevent. A
-            # non-empty final segment IS visible output.
-            and (bool(turn.assistant_text.strip()) or turn._produced_visible_output)
-            and _stop_reason == STOP_REASON_END_TURN
-            and not _refusal_reasons
-            and not _should_suppress_requeue(slot)
-            and getattr(slot, "_stop_generation", _stop_gen_turn_start) == _stop_gen_turn_start
-            and not _has_user_queued_followup(slot)
-            and not getattr(slot, "_pending_steers", None)
-            and (
-                (
-                    _turn_tool_calls == 0
-                    and (
-                        is_promise_only_terminal(turn.assistant_text)
-                        or is_false_current_tool_blocker(turn.assistant_text)
-                    )
-                )
-                or (
-                    tool_calls_are_read_only_preparation(
-                        _turn_tool_calls,
-                        tuple(_turn_tool_identities),
-                        frozenset(_turn_successful_tool_call_ids),
-                        builtin_identity_trusted=_builtin_identity_trusted,
-                    )
-                    and is_false_current_tool_blocker(turn.assistant_text)
-                )
-            )
-        ):
-            # Spent-budget arm: a SECOND consecutive promise-only turn. The one-shot
-            # recovery above already fired and did not stick, so we do NOT re-queue
-            # (that would loop). But landing it silently hides the announced action
-            # that never ran, so surface a give-up notice — mirroring the
-            # empty-response third-strike arm — telling the user the one auto-retry
-            # is spent. The turn still lands normally (no _recovering_promise).
-            slot.append(
-                "notice",
-                "ℹ️ The model again ended after saying it would act but didn't. The "
-                "one automatic retry is already spent — send the request again to "
-                "perform the action.",
-                "msg msg-info",
-            )
-        # A long mixed turn may execute many tools and then end with a NEW
-        # foreground-progress claim ("I'm continuing with the gate run"). The
-        # zero-tool promise recovery above intentionally refuses mixed turns:
-        # replaying one could duplicate a push, deployment, message, or other
-        # side effect. Silence is not acceptable either, because the terminal
-        # assistant bubble then claims work is running after the turn is idle.
-        # Diagnose only: keep the valid earlier work landed and state the true
-        # lifecycle. The same notice covers present-progressive claims with no
-        # tool calls, which are outside the narrow "I'll do it now" detector.
-        elif (
-            _prompt_depth == 0
-            and (bool(turn.assistant_text.strip()) or turn._produced_visible_output)
-            and _stop_reason == STOP_REASON_END_TURN
-            and not _refusal_reasons
-            and not _should_suppress_requeue(slot)
-            and getattr(slot, "_stop_generation", _stop_gen_turn_start) == _stop_gen_turn_start
-            and not _has_user_queued_followup(slot)
-            and not getattr(slot, "_pending_steers", None)
-            and (
-                has_unfinished_progress_claim(turn.assistant_text)
-                or (_turn_tool_calls > 0 and is_promise_only_terminal(turn.assistant_text))
-            )
-        ):
-            slot.append(
-                "notice",
-                "ℹ️ This turn ended after the model said work was still in progress. "
-                "No further main-agent steps run from this completed turn unless a "
-                "Stop hook explicitly requests a bounded continuation. Separately "
-                "shown subagents or monitor loops, if any, continue on their own; "
-                "otherwise send a message to resume.",
-                "msg msg-info",
-            )
-        # OUTSIDE the chain above, deliberately. Every arm in it owns the turn's
-        # outcome -- it un-lands, re-drives or re-queues -- and two of them are
-        # RECOVERIES (the L1 infrastructure retry and the promise-only guard).
-        # This card owns no outcome, so taking an exclusive slot ahead of them
-        # would starve a turn that both dropped a leak at its boundary and needs
-        # a recovery: its gates (normal end_turn, no cancel, no refusal, depth 0)
-        # exclude neither shape, so the recovery would simply never run. An
-        # independent `if` lets both happen, which is what the turn actually
-        # warrants -- one explanation, and the recovery it was already owed.
-        #
-        # `_leak_card_posted` (not the ordering) is what keeps one turn to one
-        # leak card: either arm above that already carded sets it.
-        if should_notice_compaction_dropped_leak(
-            dropped_leak=_compaction_dropped_leak,
-            leak_already_noticed=_leak_card_posted,
-            stop_reason=_stop_reason,
-            end_turn_reason=STOP_REASON_END_TURN,
-            prompt_depth=_prompt_depth,
-            is_cancelled=(_stop_reason == STOP_REASON_CANCELLED),
-            refusal_reasons=_refusal_reasons,
-        ):
-            # `_noticed_leak` stays False: the turn keeps whatever outcome its
-            # own arm gave it, including the post-compaction continuation that
-            # fires BECAUSE the segment is blank. The card explains the raw
-            # syntax the user saw; it never asks for the call to be re-issued.
-            logger.warning(
-                "Leaked tool call dropped at a compaction boundary for slot %s — "
-                "an invoke block streamed as text and the mid-turn summarization "
-                "cleared the segment before the turn-end scan (credits=%.4f)",
-                slot.key,
-                _turn_credits,
-            )
-            slot.append(
-                "notice",
-                "ℹ️ A tool call leaked into the reply text instead of executing, "
-                "just before the context was compacted — that call did not run. "
-                "Any raw `<invoke>` text above is that leak, not a reply.",
-                "msg msg-info",
-            )
-        # On an empty-response re-queue the turn produced nothing and will
-        # immediately re-run; skip persistence entirely so we don't save a
-        # spurious empty turn or skew reliability metrics.
-        #
-        # A PROMISE-ONLY recovery turn is DIFFERENT from an empty re-queue: it
-        # produced visible output and consumed billed credits, so it MUST still
-        # persist those stats + the transcript: skipping the attach makes the
-        # consumed credits vanish from the turn record. What it must NOT do is
-        # record a
-        # success or reset the retry budgets, which stays gated below.
-        if turn._ttft_quiet_text:
-            # Turn end: the chat_done refresh is what shows a quietly persisted
-            # steer segment. A no-op when a broadcast already stopped the clock.
-            _ttft_visible.mark("quiet")
-        if not _retrying_empty:
-            # Attach per-turn stats (elapsed / credits) to the last assistant
-            # message so the footer can show them (parity with kiro-cli).
-            # Scoped to this turn's messages via _turn_msg_boundary, and to the
-            # rows this runner appended when it appended any: a workflow result
-            # another writer appended mid-turn must not take this turn's figures.
-            # A turn whose only row is not a recorded reply (a command's own
-            # confirmation) keeps the plain boundary scan.
-            _reply_mids = getattr(slot, "_turn_reply_mids", None)
-            _stats_attached = _attach_owned_turn_stats(
-                slot,
-                _turn_elapsed_ms,
-                _turn_credits,
-                _turn_cost_usd,
-                turn_boundary=_turn_msg_boundary,
-                model=_turn_model,
-                ttft_ms=_ttft_visible.ms,
-                reply_mids=_reply_mids if isinstance(_reply_mids, list) and _reply_mids else None,
-                retries=sum(slot._turn_retries.values()) if _prompt_depth == 0 else 0,
-            )
-            if _prompt_depth == 0 and _stats_attached:
-                slot._carried_ttft_clock = None
-            # Attach accumulated file changes to this turn's assistant row before persist.
-            # The turn-end disk reads and diffs (a whole file of up to two megabytes
-            # for a large edited file) run off the event loop; the flush then applies
-            # them to the slot here, on the loop. The teardown flush in the
-            # finally reads inline without them: it runs where an await could
-            # skip the session-permit release, so it keeps the ordinary capped
-            # read only.
-            _changes_now = getattr(slot, "_file_changes", None)
-            _after_reads = (
-                await asyncio.to_thread(
-                    _turn_after_reads, list(_changes_now), bool(_shell_tool_calls)
-                )
-                if isinstance(_changes_now, list) and _changes_now
-                else None
-            )
-            _flush_file_changes(
-                slot,
-                turn_boundary=_turn_msg_boundary,
-                turn_start_mid=_turn_start_mid,
-                turn_had_shell=bool(_shell_tool_calls),
-                after_reads=_after_reads,
-            )
-            # The reply is in the window, so this save is the durable clear of
-            # the in-flight marker: retire it first and the omission rides the
-            # same write instead of costing a second one in the finally. Not
-            # for a provider-side cancel: a shutdown cancels the provider the
-            # same way, persists the partial reply as an ordinary row, and the
-            # finally's shutdown check must still see the marker to preserve it.
-            if _stop_reason != STOP_REASON_CANCELLED:
-                _retire_local_turn_marker(slot, _local_turn_marker_generation)
-            # Save to history and trigger memory consolidation
-            await save_slot_off_loop(state, slot)
-        # Reset ALL retry budgets once the cycle completes (success OR the
-        # terminal second-empty error) so each new user turn gets fresh budgets.
-        # Guarded by _retrying_empty, _recovering_promise and _noticed_leak:
-        # neither a re-queue nor an unacted turn is a landed turn, so all must
-        # preserve the counters (an unacted turn that reset budgets would also
-        # mask the transient-failure retry accounting).
-        if (
-            not _retrying_empty
-            and not _recovering_promise
-            and not _recovering_compaction
-            and not _noticed_leak
-            and not _recovering_infra
-        ):
-            # A landed turn closes this slot's L1 run of infrastructure failures
-            # (a no-op when none was open); the ladder measures the outage. An
-            # ESCALATED run is closed with forget instead: the run ended spent,
-            # so the next user turn gets a fresh budget without a recovery
-            # duration being measured for an outage that never closed. So is a
-            # run the user INTERRUPTED during the backoff — the retry never ran,
-            # so nothing here observed the dependency come back.
-            if _l1_escalated or _l1_interrupted:
-                default_ladder().forget(L1_TOOL_CALL, slot.key)
-            else:
-                default_ladder().observe_success(L1_TOOL_CALL, slot.key)
-            # A non-zero stall budget reaching this reset on an OK turn is a
-            # COMPLETED recovery cycle: the stall branches return early, so the
-            # only way here with an armed budget is the synthetic recovery turn
-            # finishing cleanly. Emit outcome=recovered with the attempt count
-            # read BEFORE the reset (the exhausted counterpart lives in the
-            # stall branches). Gated on the ok outcome so a user cancelling the
-            # recovery turn is never counted as a successful recovery.
-            if _turn_outcome(_stop_reason) == "ok":
-                # An armed budget whose cycle already emitted "exhausted" is
-                # not a recovery — the flag blocks the mis-emit (the budget is
-                # not zeroed at exhaustion, so it can reach here armed).
-                if slot._stale_recovery_retries > 0 and not slot._stale_recovery_exhausted_emitted:
-                    _emit_recovery_outcome(
-                        "stale_recover", "recovered", slot._stale_recovery_retries
-                    )
-                if slot._tool_stall_retries > 0 and not slot._tool_stall_exhausted_emitted:
-                    _emit_recovery_outcome("tool_stall", "recovered", slot._tool_stall_retries)
-                if _prompt_depth == 0:
-                    _turn_retry_outcomes(slot, "recovered")
-            slot._empty_response_retries = 0
-            slot._empty_episode_productive = False
-            slot._prompt_busy_retries = 0
-            slot._acp_pipe_death_retries = 0
-            slot._stale_recovery_retries = 0
-            slot._tool_stall_retries = 0
-            slot._compaction_failed_retries = 0
-            slot._stale_recovery_exhausted_emitted = False
-            slot._tool_stall_exhausted_emitted = False
-            slot._transient_5xx_retries = 0
-            slot._infra_retries = 0
-            if _prompt_depth == 0:
-                slot._turn_retries = {}
-            # Same evidence, same reason, for the streak of deaths that belonged
-            # to a process this slot was sharing rather than to the slot itself:
-            # a landed turn proves recovery worked, so the next shared death
-            # starts its own count instead of inheriting one.
-            runtime_death.clear_shared_deaths(slot.key)
-            # A turn that LANDED proves this session can start, so clear any
-            # start-failure streak a monitoring loop bound to this slot recorded.
-            # Any landed turn counts, a human's as much as a cycle's: the streak
-            # only ever slows or stops a loop, so clearing it on the broader
-            # evidence can only keep a working loop running.
-            try:
-                from kiro_crew.autonudge import (
-                    get_instance as _autonudge_landed_get,  # circular: autonudge -> dashboard.chat -> chat_runner
-                )
-
-                _landed_svc = _autonudge_landed_get()
-                if _landed_svc is not None:
-                    _landed_svc.notify_cycle_landed(slot.key)
-            except Exception:
-                logger.debug("autonudge.notify_cycle_landed failed", exc_info=True)
-            # Per-cycle fallback-chain walk state resets with the budgets; the
-            # sticky _active_fallback_model / _fallback_primary_model pair
-            # deliberately survives a landed turn — the session stays on the
-            # fallback until the start-of-turn restore probe succeeds.
-            slot._fallback_candidate_idx = 0
-            slot._fallback_walked = []
-            # Reset the promise-only one-shot on a LANDED turn so the guard re-arms per
-            # user turn (matching state_parts/slot_ladder.py's contract and the sibling budgets).
-            # Without this a single false positive would disarm it for the slot's
-            # whole life, and the "two consecutive such turns" case stays only
-            # half-covered. A promise-only recovery turn is NOT landed, so it is
-            # excluded here and the increment it made persists until a real turn lands.
-            slot._promise_only_retries = 0
-            # Same contract for the post-compaction one-shot: re-arm per landed
-            # turn, so a long session that compacts more than once is recovered
-            # each time. A compaction-recovery turn is not landed, so its own
-            # increment survives until a real turn lands — which is what keeps a
-            # continuation that overflows again from looping.
-            slot._compaction_continue_retries = 0
-            # NOTE: the poisoned-conversation streak/one-shot (``_escalation``)
-            # are NOT
-            # unconditionally reset here: this block also runs for CANCELLED
-            # turns, and a user's Stop press by itself proves nothing about
-            # the conversation's health. The activity-based streak break
-            # (assistant tokens, a tool call — _turn_emitted — or streamed
-            # thinking — _turn_thought — is positive evidence the backend
-            # accepts this conversation, even if the user then cancelled it)
-            # lives in the FINALLY block so it also covers the recovery paths
-            # that `return` before this point. The one-shot
-            # itself still re-arms only on a LANDED turn (the record_success
-            # block below): breaking the streak is cheap to be generous
-            # with, re-arming a spent discard is not.
-            # NOTE: slot._posttoken_retry_used is intentionally NOT reset here.
-            # The one-shot post-token recovery allowance is refreshed at the
-            # START of a GENUINE new user turn (see the gated reset in _turn_open, near
-            # `_turn_emitted = False`), never on the synthetic recovery turn.
-            # Resetting it on the recovery turn's completion would let a repeated
-            # post-token 5xx during recovery re-queue forever.
-
-        if _stop_reason == STOP_REASON_CANCELLED and _refusal_reasons and not _stop_pressed(turn):
-            # Not a user stop: the backend aborted the turn on the rejected tool
-            # (codex answers its only reject option, `cancel`, this way). Logged
-            # apart from the user case so an operator reading "cancelled by user"
-            # is not sent looking for a Stop press that never happened.
-            logger.info(
-                "Turn for slot %s aborted by the backend after a policy-blocked tool "
-                "call (stopReason=cancelled, no Stop pressed) -- refusal recovery follows",
-                slot.key,
-            )
-        elif _stop_reason == STOP_REASON_CANCELLED:
-            logger.info("Turn cancelled by user for slot %s", slot.key)
-        elif (
-            not _retrying_empty
-            and not _recovering_promise
-            and not _recovering_compaction
-            and not _noticed_leak
-            and not _recovering_infra
-            and not _is_monitor_wake
-        ):
-            _maybe_consolidate(state, slot)
-        # An interrupted owner can otherwise queue /compact ahead of the human
-        # answer on the same permit. The protected answering turn checks again.
-        _defer_compaction = (
-            _responsive_turn.owner is _responsive_owner
-            and _responsive_turn.interrupted
-            and responsive_chat.first_priority_id(slot) is not None
-        )
-        if _defer_compaction:
-            state.sessions.check_context_usage(session_key, client, defer_compaction=True)
-        else:
-            state.sessions.check_context_usage(session_key, client)
-        pct = client.context_usage_pct()
-        state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
-        if (
-            _stop_reason != STOP_REASON_CANCELLED
-            and not _retrying_empty
-            and not _recovering_promise
-            and not _recovering_compaction
-            and not _noticed_leak
-            and not _recovering_infra
-        ):
-            # An unacted turn (promise-only, or a tool call leaked as text) is
-            # deliberately NOT recorded as a landed success: it announced or
-            # serialized work it never did, so counting it would tell the
-            # reliability metrics (and the poisoned-conversation one-shot) the turn
-            # succeeded. The promise-only continuation gets its own turn; if THAT
-            # lands, it records success normally.
-            state.sessions.record_success(session_key)
-            # A LANDED turn breaks the pre-stream-exhaustion streak and
-            # re-arms the poisoned-conversation one-shot: only a prompt that
-            # actually reached the model and completed proves the (possibly
-            # fresh) conversation works. Deliberately NOT in the cancel-
-            # inclusive budget block above — a Stop press during the recovery
-            # turn must not re-arm a second discard without that evidence.
-            _escalation.record_landed_turn()
-            slot._session_not_found_retry_used = False
-            # This turn landed: the prompt (including any re-injected skills
-            # index) reached the model, so the `finally` must NOT restore the
-            # one-shot flag.
-            _turn_landed = True
-            turn._turn_landed = _turn_landed
-            # Per-interaction telemetry (PlatformContext seam) — shared helper so
-            # the payload shape and model reflection cannot drift across surfaces.
-            record_interaction_event(client, session_key, "dashboard")
-        # Broadcast prompt stats for activity viewer
-        _prompt_stats = getattr(  # type: ignore[assignment]
-            getattr(client, "_client", client), "last_prompt_stats", None
-        )
-        if _prompt_stats:
-            state.broadcast_ws(
-                "activity_event",
-                {
-                    "slot": slot.key,
-                    "kind": "stats",
-                    "text": f"Turn complete: {_prompt_stats.event_count} events, {len(_prompt_stats.tool_calls)} tool calls, context {round(pct)}%",  # type: ignore[attr-defined]
-                },
-            )
-        # Pass the full redacted final assistant segment (text after the last
-        # tool call, end-of-turn plan/OPTIONS processing applied) to Stop hooks.
-        # fire() matches Stop hooks against this and puts it on stdin as
-        # ``assistant_text``; run_script_hook caps ONLY the KIROCREW_HOOK_CONTEXT
-        # env var (ARG_MAX safety). The full segment is passed (not sliced to
-        # [:500]) so the tail — e.g. the harness [OPTIONS:] line — reaches both
-        # the matcher and the hook body.
-        _final = redact_credentials(redact_exfiltration_urls(turn.assistant_text)[0])[0]
-        # Report how deep this hook-continuation run is so a gate hook can
-        # diagnose or apply a stricter limit than the configurable backstop.
-        _stop_hook_out = await _fire(
-            turn,
-            HOOK_EVENT_STOP,
-            _final,
-            hook_continuation_count=slot._hook_continuation_depth,
-        )
-
-        # ── Stop-hook continuation ─────────────────────────────────────────
-        # A Stop hook that exits 0 and prints {"decision": "block", "reason":
-        # ...} asks the harness to continue with `reason` as the next message
-        # (https://kiro.dev/docs/hooks/types#agent-stop), so a hook can judge the
-        # finished turn and keep the session going — a test-gate hook, or one that
-        # auto-continues a trivial read — without a round-trip to the user.
-        # Suppressed on a user stop or a pending reset so a hook can never
-        # override the Stop button. A configurable consecutive-turn backstop
-        # bounds faulty always-block hooks; 0 explicitly disables that backstop.
-        # The finally block's dequeue loop dispatches accepted continuations.
-        # `user_stopped` is read live: a Stop initiated during this turn
-        # (streaming, completion persistence, or the hook _fire above) may have
-        # resolved already -- stop_turn() reporting "idle" resets _stop_state --
-        # and only the generation counter still says it happened.
-        if should_queue_hook_continuation(needs_session_reset, user_stopped=_stop_pressed(turn)):
-            _hook_reasons = parse_hook_continuations(_stop_hook_out)
-            # No block decision -> nothing to queue; skip the cap load and
-            # arithmetic on the common empty path (also what the old
-            # `_hook_reasons and _nudge_cap` short-circuit did).
-            if _hook_reasons:
-                _nudge_cap = (
-                    await asyncio.to_thread(KiroCrewConfig.load)
-                ).agent.max_stop_hook_nudges
-                # Config loading yields to the event loop. Recheck the Stop
-                # boundary before mutating the queue so a Stop that lands during
-                # that await cannot be bypassed by the stale outer guard.
-                if not should_queue_hook_continuation(
-                    needs_session_reset, user_stopped=_stop_pressed(turn)
-                ):
-                    _hook_reasons = []
-            else:
-                _nudge_cap = 0
-            # The cap bounds TOTAL consecutive continuation turns, and one Stop
-            # event can carry several block reasons, so clamp to the remaining
-            # budget rather than checking depth once and queueing all of them.
-            # _hook_continuation_depth only counts turns that have RUN, so also
-            # subtract continuations already sitting in the queue from an earlier
-            # multi-reason event: they will run and add depth, and ignoring them
-            # lets each event recompute room from depth alone and overshoot.
-            _pending = sum(
-                1
-                for _it in slot._queue
-                if is_synthetic_recovery_item(_it)
-                and _it["content"].startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)
-            )
-            _room = (
-                len(_hook_reasons)
-                if not _nudge_cap
-                else max(0, _nudge_cap - slot._hook_continuation_depth - _pending)
-            )
-            # queue_insert(0, …) prepends, so insert in reverse to keep several
-            # hooks' instructions in firing order.
-            for _reason in reversed(_hook_reasons[:_room]):
-                _queue_recovery(
-                    turn,
-                    0,
-                    f"{HOOK_CONTINUATION_RECOVERY_PREFIX}\n{_reason}",
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                )
-            if _hook_reasons and _room < len(_hook_reasons):
-                # The run reached the cap: some (or all) reasons were refused.
-                # Surface an inject row (renders as a halt card carrying the
-                # reached depth) but dispatch nothing for the excess. This is the
-                # backstop against a buggy always-block hook looping an
-                # unattended session. `0` disables the cap entirely.
-                _dropped = len(_hook_reasons) - _room
-                slot.append(
-                    "inject",
-                    f"{HOOK_HALTED_RECOVERY_PREFIX} #{slot._hook_continuation_depth}\n"
-                    f"A Stop hook asked to continue, but this run reached "
-                    f"agent.max_stop_hook_nudges = {_nudge_cap} "
-                    f"(depth {slot._hook_continuation_depth}); {_dropped} nudge(s) "
-                    f"were dropped and the run was halted. Raise or disable the "
-                    f"cap in config to allow more.",
-                    "msg msg-inject",
-                )
-                state.push_slots_update()
-
-        # ── Tool-refusal recovery (FALLBACK) ───────────────────────────────
-        # The primary path already ran: each deny steered its reason into this
-        # turn before answering the permission request, so a model on a
-        # steer-capable backend has been told and no extra turn is owed. This
-        # continuation covers what that could not reach — a backend without
-        # mid-turn steer, or a notice the backend never echoed as folded in
-        # (the turn died before a model-inference boundary). Then hand the
-        # reason back so the model can adapt — an allowed alternative, a
-        # different tool, or a reasoned stop — instead of stalling for the user.
-        # Skipped on a user stop or when a session reset is already re-queuing.
-        # No turn cap by design: the model decides when to stop, and the user's
-        # Stop button stays the hard breaker. The finally block's dequeue loop
-        # picks this up and dispatches it.
-        #
-        # `answered` decides WHICH body is sent. A turn that produced its own
-        # answer despite the block did not end early, so telling it to "continue
-        # where you left off" makes it answer the same question a second time —
-        # once per blocked call, each a full billed turn. The reason still has to
-        # be delivered (without steer this turn is its only channel), so the
-        # answered variant carries it as awareness and forbids the restatement
-        # instead of suppressing the turn. `_answer_text` is the turn's own answer
-        # with backend control notices removed; `_produced_visible_output` covers
-        # the paths that reset `assistant_text` after emitting (steer cut,
-        # compaction, clear, agent switch) — the same pair every other
-        # "did this turn say anything" check in this function uses.
-        # That pair alone is NOT enough here, because unlike those checks this one
-        # can be reached with the answer BEFORE the block: the model answers, then
-        # calls a tool, and the tool boundary flushes the answer out of
-        # `assistant_text` (EVENT_TOOL_CALL / the permission flow) while the user
-        # has already read it on screen. `_turn_flushed_visible_text` carries that
-        # third case, so the ordering answer-then-block gets the same awareness
-        # body as block-then-answer instead of being told to continue and
-        # re-deriving what is already on screen.
-        #
-        # The user-cancel input is the host's live Stop signal, not the wire
-        # stop reason: on codex the ONLY reject option a command approval
-        # advertises is `cancel`, which aborts the turn with stopReason
-        # "cancelled" -- the refusal's own consequence, not a Stop press, and
-        # this continuation is the only channel that still reaches its model.
-        if should_queue_refusal_recovery(
-            _refusal_reasons,
-            needs_session_reset,
-            user_stopped=_stop_pressed(turn),
-            notices_sent=len(_refusal_notices) + _refusal_notices_settled,
-            notices_pending=len(_refusal_notices),
-        ):
-            _recovery_hint = ""
-            for _r_title, _r_reason in _refusal_reasons:
-                _recovery_hint = await _credential_tool_hint_for(
-                    _r_reason, DENY_CAUSE_POLICY, _r_title
-                )
-                if _recovery_hint:
+                await _settle_echo_hold(turn)
+                _flow = await _on_complete(turn, event)
+                if _flow is _Flow.BREAK:
                     break
-            # The hint lookup above yields to the event loop. Re-read the Stop
-            # signal before the queue write, exactly as the hook-continuation
-            # gate does after its config load: a Stop that lands during that
-            # await must not be bypassed by the outer gate's earlier read.
-            _recovery_body = (
-                ""
-                if _stop_pressed(turn)
-                else build_refusal_recovery_prompt(
-                    _refusal_reasons,
-                    credential_tool_hint=_recovery_hint,
-                    answered=(
-                        bool(_answer_text.strip())
-                        or turn._produced_visible_output
-                        or _turn_flushed_visible_text
-                    ),
-                    # The backend ended the blocked turn as cancelled: it will
-                    # tell the model the user interrupted, so the body must say
-                    # otherwise.
-                    turn_aborted=(_stop_reason == STOP_REASON_CANCELLED),
-                )
-            )
-            if _recovery_body:
-                _queue_recovery(
-                    turn,
-                    0,
-                    f"{REFUSAL_RECOVERY_PREFIX}\n{_recovery_body}",
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    payload=RecoveryPayload.CONTINUATION,
-                )
 
-        # ── Bidirectional sync: mirror response to linked Slack thread ──
-        # Gated on the SAME audience fence as the channel-neutral leg below. Slack is
-        # a cross-surface audience like any other: it resolves its thread owner live
-        # (`get_session_for_thread`) and carries supersession handling precisely
-        # because a relink can land mid-turn, so a peer steer admitted against an
-        # unlinked target can have its reply published here to a conversation the
-        # authorization never saw. Fencing only the non-Slack leg would leave the
-        # busier surface open. The destination is the thread cached at turn start,
-        # not the live binding, so it is judged as the room it is
-        # (`slack_publication_withheld`) beside the live comparison.
-        if (
-            turn.assistant_text
-            and state.slack_client
-            and _mirror_thread
-            and _mirror_chan
-            and not cross_surface_withheld(state, slot)
-            and not slack_publication_withheld(state, slot, _mirror_chan, _mirror_thread)
-        ):
-            try:
-                from kiro_crew.slack.format import (  # circular: slack.format -> dashboard.state -> chat
-                    build_options_blocks,
-                    extract_options,
-                    render_for_slack,
-                )
+        # A stream that ended with no terminal event still ends the segment.
+        await _settle_echo_hold(turn)
+        # Before every arm that reads ``_refusal_reasons``.
+        _fold_host_refusals(turn)
+        _flow = await _turn_stop_recovery(turn)
+        if _flow is _Flow.END:
+            return
 
-                # Extract the OPTIONS tag from the RAW text, before rendering.
-                # It is a plain-text marker, so pulling it off after conversion
-                # means whatever conversion did to the tail decides whether the
-                # controls render at all -- and a >39,000-char turn loses the tag
-                # entirely to to_slack_mrkdwn's self-truncation.
-                _mirror_body, _mirror_options = extract_options(turn.assistant_text)
+        await _turn_compact_command(turn)
 
-                for _part in render_for_slack(_mirror_body):
-                    await state.slack_client.post_message(_mirror_chan, _part, _mirror_thread)
-                if _mirror_options:
-                    # Keep the ts this posts: the control has to be spendable
-                    # later, and discarding the ts is what leaves a superseded
-                    # question clickable forever. build_options_blocks already
-                    # redacts each choice through redact_for_display, so nothing
-                    # extra is needed here.
-                    # The asker is THIS session, named explicitly. Resolving it
-                    # from the thread would name whoever owns the thread at mint
-                    # time, so a relink landing mid-turn would stamp the control
-                    # with a conversation that never asked the question.
-                    _mirror_token = await asyncio.to_thread(mint_options_token, state, session_key)
-                    _mirror_blocks = build_options_blocks(
-                        _mirror_options, staleness_token=_mirror_token
-                    )
-                    # The thread's owner BEFORE the post. A relink landing while
-                    # post_blocks is in flight moves the conversation to another
-                    # session, and a control recorded under the key this turn
-                    # started with would be filed where that session's expiry
-                    # never looks -- and clickable into a conversation it does not
-                    # belong to. Same treatment the other two posting paths get.
-                    _pre_owner = (
-                        state.sessions.get_session_for_thread(_mirror_thread) or session_key
-                        if getattr(state, "sessions", None)
-                        else session_key
-                    )
-                    _mirror_ts = await state.slack_client.post_blocks(
-                        _mirror_chan,
-                        _mirror_blocks,
-                        "Options",
-                        _mirror_thread,
-                    )
-                    if _mirror_ts:
-                        _owner = (
-                            state.sessions.get_session_for_thread(_mirror_thread) or session_key
-                            if getattr(state, "sessions", None)
-                            else session_key
-                        )
-                        remember_slack_options(
-                            state,
-                            _owner,
-                            PostedOptions(
-                                channel=_mirror_chan,
-                                ts=_mirror_ts,
-                                choices=tuple(_mirror_options),
-                                blocks=tuple(_mirror_blocks),
-                            ),
-                        )
-                        if _owner != _pre_owner:
-                            # An owner change IS supersession: the question we just
-                            # posted would be answered into a conversation that has
-                            # moved on. Narrowed to OUR ts so a control the new
-                            # owner recorded meanwhile survives.
-                            await expire_slack_options(state, _owner, ts=_mirror_ts)
-            except Exception:
-                logger.debug("Failed to mirror response to Slack", exc_info=True)
+        _restore_refused_text(turn)
+        await _turn_settle_answer(turn)
+        # After the reply's last segment and before the turn is saved.
+        _finish_harness_notices(turn)
 
-        # Channel-neutral leg: deliver the completed reply to a linked non-Slack
-        # proactive channel (e.g. Telegram) via Transport.send_message. Slack is
-        # handled above by its dedicated streaming mirror. Only a slash command is
-        # withheld: it has no mirrored question, whereas every requeue site runs
-        # downstream of the user-message leg in _turn_dispatch_gates, so a recovery reply
-        # always has a preceding question on the linked surface — withholding it would strand
-        # that question unanswered. The audience fence is judged INSIDE the leg, on
-        # the one binding read the send resolves its target from: asked here first,
-        # the decision and the delivery would be two reads with the off-loop
-        # mirror-link writer free to retarget between them.
-        if not is_slash:
-            await _deliver_cross_surface_reply(state, session_key, turn.assistant_text, slot=slot)
+        await _turn_ending_chain(turn)
+        await _turn_persist_and_settle(turn)
+        await _turn_context_usage(turn)
+        await _turn_stop_hook(turn)
+        await _turn_release_held_markers(turn)
     except asyncio.CancelledError:
-        _crew_log_error = "CancelledError"
-        turn._crew_log_error = _crew_log_error
-        # A bare CancelledError here is either the operator's Stop press — the
-        # one cancel they cause deliberately, labelled the non-fault
-        # ``cancelled`` — or an involuntary cancel (tab close, idle-slot sweep,
-        # shutdown, or the turn ceiling, which `_bounded_turn` converts to a
-        # TimeoutError one frame up). The involuntary cases share a neutral
-        # ``error: cancelled``: recording the credits is this change's goal,
-        # and telling the ceiling apart from the other involuntary
-        # cancels is a separate concern no row consumer here needs.
-        if _stop_pressed(turn):
-            _cancel_reason = STOP_REASON_CANCELLED
-        else:
-            _cancel_reason = "error: cancelled"
-        # A bare CancelledError never reaches the EVENT_COMPLETE latch above, so
-        # _stop_reason is still "" here. The first-turn history-debt settle keys
-        # ``_turn_emitted and _stop_reason != STOP_REASON_CANCELLED`` off it: once
-        # output has streamed, an un-set "" would read as "not cancelled" and
-        # settle the debt on a turn kiro-cli DISCARDS (the cancelled prompt
-        # carried the assembled history), so the next warm turn would omit it.
-        # Mark the cancel on _stop_reason too — every cancelled exit (the Stop
-        # press AND the involuntary cases: tab close, idle sweep, shutdown, the
-        # turn ceiling converted one frame up) is a discarded turn whose history
-        # must stay owed, so the debt correctly stays armed (GPT 6.1 F1).
-        _stop_reason = STOP_REASON_CANCELLED
-        turn._stop_reason = _stop_reason
-        await _persist_partial_reply(turn, _cancel_reason)
-        if _cancel_reason != STOP_REASON_CANCELLED and slot.is_closing:
-            # Closing the chat cut this turn off: one tab, the bulk archive or
-            # ``close_target``, each of which fences the slot with ``begin_close``
-            # before it cancels. Land the row a restart lands, so the chat reopened
-            # from history reads as interrupted and offers Resume.
-            from kiro_crew.dashboard.slot_persistence.turn_marker import (
-                record_close_interruption,
-            )
-
-            record_close_interruption(slot)
+        await _on_cancelled(turn)
     except AcpAuthRequired as exc:
-        # The signed-out CLI is discovered HERE, not by a probe: this is the
-        # authoritative logout signal now that readiness is latched at boot.
-        # Non-retryable — respawning hits the same wall — so never re-queue, and
-        # latch the service signed-out so the fail-closed gates stop trusting a
-        # stale ready value.
-        message = turn.message
-        session_key = turn.session_key
-        sessions = turn.sessions
-        logger.warning("ACP auth required in slot %s: %s", slot.key, exc)
-        # Every queued prompt would hit the same wall. Popping them one by one
-        # would drain the whole queue into identical failures, leaving nothing to
-        # resume after the user signs in — so hold the queue intact instead.
-        # The current system input was already popped before this turn began;
-        # restore it through the ordinary recovery helper so its delivery
-        # callbacks, provenance, and containment stamp survive post-login retry.
-        # One auth failure owns one identity. Clear any older retry before this
-        # turn decides whether it produced an exact replacement row.
-        await _requeue_auth_retry(
-            slot,
-            message,
-            _synthetic_recovery_turn=_synthetic_recovery_turn,
-            _synthetic_payload=_synthetic_payload,
-            _turn_actor=_turn_actor,
-            _consumed_reported=turn._consumed_reported,
-            _current_message=_current_message,
-            _queue_recovery=functools.partial(_queue_recovery, turn),
-        )
-        _auth_required = True
-        turn._auth_required = _auth_required
-        needs_session_reset = True
-        turn.needs_session_reset = needs_session_reset
-        await _persist_partial_reply(turn, "error: auth required")
-        _auth_msg = str(exc)
-        # Stamped with a kind (live broadcast `kind`, rebuilt transcript
-        # `meta.kind`) so the frontend can offer the fix -- a deep link to the
-        # Kiro sign-in card -- instead of a Continue button that would hit the
-        # same wall. The exception decides (from the harness that raised it)
-        # whether that card IS the fix; on a harness with its own credential
-        # store the row stays a plain error. The prose is unchanged.
-        slot.append("error", _auth_msg, "msg msg-err", meta=_terminal_error_meta(exc))
-        _mark_kiro_signed_out(state)
-        await _deliver_linked_slack_message(state, slot, sessions, session_key, _auth_msg)
+        await _on_auth_required(turn, exc)
     except AcpProcessDied as exc:
-        _is_synthetic = turn._is_synthetic
-        _turn_emitted = turn._turn_emitted
-        client = turn.client
-        message = turn.message
-        logger.warning("ACP process died in slot %s: %s — resetting session", slot.key, exc)
-        # The class this handler caught is a fact only this site holds, and the
-        # closer in the `finally` below reads `_crew_log_error` for it, so naming it
-        # here is what keeps `turn/failed` from reporting an unnamed failure.
-        _crew_log_error = type(exc).__name__
-        turn._crew_log_error = _crew_log_error
-        needs_session_reset = True
-        turn.needs_session_reset = needs_session_reset
-        if getattr(exc, "ambiguous_delivery", False) is True:
-            # Every steer written into this turn sits in the same stalled pipe as
-            # its prompt, so the teardown requeues each as possibly delivered.
-            slot._steer_possibly_delivered.update(slot._pending_steers)
-        await _persist_partial_reply(turn, "error: process died")
-        # WHOSE failure was this? A process this slot was sharing -- with a
-        # sub-agent of its own, or with a co-tenant session -- died for reasons
-        # this slot has no account of, and charging it to this slot's recovery
-        # budget is what put "Session stuck — please start a new chat" in front
-        # of users who had done nothing. The death was classified ONCE where it
-        # was detected, so this reads that record rather than forming its own.
-        #
-        # Recovery still has to be bounded, so the attempt is counted either way
-        # -- against this slot when the runtime was its own, against the
-        # shared-death streak when it was not, under the SAME ladder limit. A
-        # single-tenant runtime, which is every runtime at cap 1 with no
-        # sub-agent on it, takes the first branch and behaves exactly as before.
-        _own_fault = runtime_death.caused_by_this_session(client)
-        if _own_fault:
-            slot._acp_pipe_death_retries += 1
-        else:
-            runtime_death.note_shared_death(slot.key)
-        # Both counts run side by side and the limit is tested against whichever
-        # is further along, so a shared death never refunds spent budget.
-        _death_attempts = max(slot._acp_pipe_death_retries, runtime_death.shared_deaths(slot.key))
-        if not _own_fault:
-            logger.warning(
-                "slot %s lost a turn to a SHARED runtime's death (%d running) — "
-                "re-queuing without charging this session",
-                slot.key,
-                _death_attempts,
-            )
-        # A Stop that already resolved to idle is invisible to the suppress
-        # check, and `_queue_recovery` takes no Stop snapshot of its own, so
-        # only this gate can see it (the same pairing as the lost-session arm).
-        if _should_suppress_requeue(slot) or _stop_pressed(turn):
-            pass
-        elif _prompt_depth == 0 and _death_attempts <= SESSION_RECOVERY_MAX_ATTEMPTS:
-            # Persisted card: reliably visible at turn-teardown (an ephemeral
-            # chat_status is dropped by the frontend once the streaming turn ends).
-            # slot.append already emits ONE chat_message (via _on_message /
-            # _broadcast_chat_message in ws_mode) AND persists the card — do NOT
-            # also broadcast_ws("chat_message") or the UI renders a duplicate card
-            # until the post-turn history refresh reconciles it.
-            _retry_msg = "⟳ Connection lost — retrying…"
-            slot.append("error", _retry_msg, "msg msg-err", meta={"kind": TRANSIENT_RETRY_KIND})
-            _requeue_text, _requeue_payload = build_recovery_requeue(
-                message,
-                _turn_emitted,
-                cause=ResetCause.CONNECTION_LOST,
-                message_is_synthetic=_is_synthetic,
-                # A request-frame drain stall may have delivered the buffered
-                # prompt to a kiro-cli that resumed reading; replaying it verbatim
-                # would run its tools twice. Resume from restored state instead.
-                ambiguous_delivery=getattr(exc, "ambiguous_delivery", False),
-            )
-            _queue_recovery(
-                turn,
-                0,
-                _requeue_text,
-                kind=SYNTHETIC_RECOVERY_KIND,
-                payload=_requeue_payload,
-            )
-        elif _death_attempts > SESSION_RECOVERY_MAX_ATTEMPTS:
-            # Two verdicts, because the user's next move differs. A session whose
-            # OWN runtime keeps dying is stuck and a fresh chat is the fix; a
-            # session riding a process that keeps being taken out from under it is
-            # not stuck at all, and telling that user to start over would discard
-            # a healthy conversation over someone else's fault.
-            if _own_fault:
-                slot.append("error", "Session stuck — please start a new chat.", "msg msg-err")
-            else:
-                slot.append(
-                    "error",
-                    "The agent process this chat shares kept restarting — please retry.",
-                    "msg msg-err",
-                )
-        else:
-            slot.append("error", "⟳ Connection lost — please retry.", "msg msg-err")
+        await _on_process_died(turn, exc)
     except PromptBusyExhaustedError:
-        # Provider was killed after prompt-busy retries exhausted — reset (and
-        # re-queue only when retry-eligible; see per-branch handling below).
-        _is_synthetic = turn._is_synthetic
-        _turn_emitted = turn._turn_emitted
-        message = turn.message
-        logger.info("Prompt busy exhausted in slot %s — resetting session", slot.key)
-        needs_session_reset = True  # checked in finally block
-        turn.needs_session_reset = needs_session_reset
-        await _persist_partial_reply(turn, "error: prompt busy exhausted")
-        slot._prompt_busy_retries += 1
-        await _requeue_after_prompt_busy(
-            slot,
-            message,
-            _prompt_depth=_prompt_depth,
-            _turn_emitted=_turn_emitted,
-            _is_synthetic=_is_synthetic,
-            _queue_recovery=functools.partial(_queue_recovery, turn),
-            _stop_pressed=functools.partial(_stop_pressed, turn),
-        )
+        await _on_prompt_busy(turn)
     except AcpError as exc:
         # The exception CLASS is logged alongside the message because the
         # session-health scanner keys its prompt_stuck signal off this line, and
@@ -8361,22 +1576,23 @@ async def _run_chat(
         # prose. The class name is the structural classification rendered into
         # text, so a scanner never has to pattern-match wording that a copy
         # edit (or translation) can move. See session_health._PATTERNS.
-        _crew_log_sid = turn._crew_log_sid
-        _crew_log_turn_no = turn._crew_log_turn_no
         _escalation = turn._escalation
-        _first_turn_history_assembled = turn._first_turn_history_assembled
-        _is_synthetic = turn._is_synthetic
-        _turn_emitted = turn._turn_emitted
-        _turn_priority = turn._turn_priority
-        _turn_thought = turn._turn_thought
-        client = turn.client
         message = turn.message
-        session_key = turn.session_key
         logger.warning("ACP error in slot %s: [%s] %s", slot.key, type(exc).__name__, exc)
+        # A curated message hides the harness's own frame; log that frame
+        # (already redacted and bounded) on its own line so a diagnostics
+        # bundle carries the cause. Kept off the line above, which the
+        # session-health scanner parses; the scanner skips provider text
+        # inside this record by its label.
+        _raw_detail = getattr(exc, "raw_detail", "")
+        if _raw_detail:
+            logger.warning("%s %s: %s", RAW_FRAME_LOG_LABEL, slot.key, _raw_detail)
         _msg = str(exc)
+        turn._msg = _msg
         # Retry-eligible transients:
         #   - "already in progress": prompt busy (kiro-cli side)
         #   - "process exited" / "not running": ACP subprocess died, need cold-start
+        #     (acp_error_is_pipe_death: an error frame the process answered is not one)
         # For both: reset the session and re-queue the message so auto-nudges
         # (and dashboard messages) get executed on a fresh provider instead of
         # surfacing a bare ❌ error card with no work done.
@@ -8385,1956 +1601,138 @@ async def _run_chat(
         # "prompt already in progress" into friendly prose that no longer
         # contains the marker, so a string-only check silently loses the
         # reset-and-requeue path for every producer that formats before raising.
-        # The fallback still covers history-restored / unformatted messages.
-        _retry_eligible = (
-            isinstance(exc, AcpPromptBusy)
-            or "already in progress" in _msg
-            or "process exited" in _msg
-            or "not running" in _msg
-        )
+        # The fallback still covers history-restored / unformatted messages, and
+        # is_prompt_busy skips it for a KAS gateway error, whose text is the gateway's.
+        _retry_eligible = is_prompt_busy(exc) or acp_error_is_pipe_death(exc)
 
-        if _retry_eligible:
-            logger.info(
-                "ACP transient (%s) in slot %s — resetting session",
-                _msg[:80],
-                slot.key,
-            )
-            # The ACP subprocess is dead (pipe death) or busy — always reset the
-            # session and count the failure, regardless of depth (mirrors the
-            # AcpProcessDied / PromptBusyExhaustedError handlers). Only the
-            # re-queue is depth-0-gated. Gating this whole block on
-            # `_prompt_depth == 0` would let a depth>0 pipe-death fall through to
-            # the generic else: no reset (the next turn hits the dead process)
-            # and the failure never counting toward the exhaustion threshold.
-            needs_session_reset = True  # checked in finally block
-            turn.needs_session_reset = needs_session_reset
-            await _persist_partial_reply(turn, "error: process died")
-            # Option Y: pipe-death ("process exited"/"not running") shares the
-            # _acp_pipe_death_retries counter with the AcpProcessDied handler;
-            # genuine "already in progress" busy uses _prompt_busy_retries.
-            _is_pipe_death = "process exited" in _msg or "not running" in _msg
-            # Bound BEFORE the branch, not inside it. Both arms below fall
-            # through to the same `elif _exhausted:` reporting, which reads this
-            # flag -- so binding it only where a death is involved leaves the
-            # genuine-busy path reading an unbound local and raising
-            # UnboundLocalError *inside* an except handler, which escapes past
-            # the finally and replaces the terminal card with nothing. True is
-            # also the right answer for busy: nothing shared died, the slot's own
-            # conversation is occupied, so the pre-existing "start a new chat"
-            # verdict is the correct one and stays unchanged.
-            _own_fault = True
-            if _is_pipe_death:
-                # Same attribution question as the AcpProcessDied handler below,
-                # and the same answer: this arm catches the pipe-death that
-                # arrives as an AcpError instead of a typed one, so a shared
-                # process's death must not land on this slot's budget here
-                # either. A single-tenant runtime takes the first branch and is
-                # unchanged.
-                _own_fault = runtime_death.caused_by_this_session(client)
-                if _own_fault:
-                    slot._acp_pipe_death_retries += 1
-                else:
-                    runtime_death.note_shared_death(slot.key)
-                _exhausted = (
-                    max(slot._acp_pipe_death_retries, runtime_death.shared_deaths(slot.key))
-                    > SESSION_RECOVERY_MAX_ATTEMPTS
-                )
-                _status = "⟳ Connection lost — retrying…"
-                turn._status = _status
-            else:
-                slot._prompt_busy_retries += 1
-                _exhausted = slot._prompt_busy_retries > 3
-                _status = "⟳ Session busy — retrying…"
-                turn._status = _status
-            # Resolved Stop: see the AcpProcessDied arm above.
-            if _should_suppress_requeue(slot) or _stop_pressed(turn):
-                pass
-            elif _exhausted:
-                logger.info(
-                    "Retry budget exhausted for slot %s (own_fault=%s)", slot.key, _own_fault
-                )
-                # Same two verdicts as the sibling arms: telling a user whose
-                # conversation is healthy to discard it, because a process it
-                # merely shared kept dying, is the harm this whole change removes
-                # -- and this arm reaches the same users, just via a plain
-                # AcpError rather than the typed death.
-                if _own_fault:
-                    slot.append("error", "Session stuck — please start a new chat.", "msg msg-err")
-                else:
-                    slot.append(
-                        "error",
-                        "The agent process this chat shares kept restarting — please retry.",
-                        "msg msg-err",
-                    )
-            elif _prompt_depth == 0:
-                # Single emit (see AcpProcessDied note): slot.append persists +
-                # broadcasts one chat_message via _on_message; no explicit broadcast_ws.
-                logger.info(
-                    "Re-queuing slot %s after transient (pipe_death=%s, attempt %d)",
-                    slot.key,
-                    _is_pipe_death,
-                    (
-                        max(slot._acp_pipe_death_retries, runtime_death.shared_deaths(slot.key))
-                        if _is_pipe_death
-                        else slot._prompt_busy_retries
-                    ),
-                )
-                slot.append(
-                    "error", turn._status, "msg msg-err", meta={"kind": TRANSIENT_RETRY_KIND}
-                )
-                _requeue_text, _requeue_payload = build_recovery_requeue(
-                    message,
-                    _turn_emitted,
-                    # Shared branch: `_status` above already told the user
-                    # which of the two happened, so the continuation must
-                    # agree with it rather than pick one.
-                    cause=(
-                        ResetCause.CONNECTION_LOST if _is_pipe_death else ResetCause.SESSION_BUSY
-                    ),
-                    message_is_synthetic=_is_synthetic,
-                )
-                _queue_recovery(
-                    turn,
-                    0,
-                    _requeue_text,
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    payload=_requeue_payload,
-                )
-            else:
-                # depth>0 with budget remaining: session already reset + failure
-                # counted above; do NOT re-queue (mirrors AcpProcessDied /
-                # PromptBusyExhaustedError) — surface feedback so the nested turn
-                # doesn't fail silently against the now-dead process.
-                _retry_msg = (
-                    "⟳ Connection lost — please retry."
-                    if _is_pipe_death
-                    else "⟳ Session busy — please retry."
-                )
-                slot.append("error", _retry_msg, "msg msg-err")
+        if _agent_started:
+            # Every arm below retries, rebuilds or replays the prompt a turn
+            # sent; a turn the agent started sent none, so its error is shown.
+            await _on_acp_error_card(turn, exc)
+        elif _retry_eligible:
+            await _on_acp_retryable(turn, exc)
         elif acp_error_is_session_not_found(exc):
-            # The backend process is alive but holds no session under the id this
-            # chat is bound to, so the dead-provider eviction never fires and a
-            # plain retry draws the same answer. Reset drops the live binding and
-            # keeps the session-map entry, so the next claim spawns a fresh
-            # process that session/loads the SAME backend id (falling back to a
-            # new session plus history replay only when that load fails). ONE
-            # retry per landed turn: a backend that loses it again ends here.
-            # A credential failure rides the same path, worded for its cause.
-            _creds = acp_error_needs_fresh_credentials(exc)
-            logger.warning(
-                "Backend %s for slot %s — re-loading on a fresh runtime",
-                "could not load its cloud credentials" if _creds else "lost the session",
-                slot.key,
-            )
-            needs_session_reset = True  # checked in finally block
-            turn.needs_session_reset = needs_session_reset
-            await _persist_partial_reply(
-                turn,
-                "error: cloud credentials not loaded" if _creds else "error: session not found",
-            )
-            # A Stop that already resolved to idle is invisible to the suppress
-            # check; the replay snapshots below are post-Stop, so only this gate
-            # can see it.
-            if _should_suppress_requeue(slot) or _stop_pressed(turn):
-                pass
-            elif _prompt_depth == 0 and not slot._session_not_found_retry_used:
-                slot._session_not_found_retry_used = True
-                slot.append(
-                    "error",
-                    CREDENTIAL_RELOAD_RETRY_NOTICE if _creds else SESSION_NOT_FOUND_RETRY_TEXT,
-                    "msg msg-err",
-                    meta={"kind": TRANSIENT_RETRY_KIND},
-                )
-                _requeue_text, _requeue_payload = build_recovery_requeue(
-                    message,
-                    _turn_emitted,
-                    cause=ResetCause.CONNECTION_LOST,
-                    message_is_synthetic=_is_synthetic,
-                )
-                # Snapshot BEFORE the enqueue: the reset in this turn's finally is
-                # awaited, and a Stop landing there must veto the replay.
-                _snf_stop_gen = getattr(slot, "_stop_generation", 0)
-                _snf_session_stop_gen = _session_stop_generation(turn)
-                _snf_qid = _queue_recovery(
-                    turn,
-                    0,
-                    _requeue_text,
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    payload=_requeue_payload,
-                )
-                replays_of(slot).arm(
-                    ReplayFamily.SESSION_NOT_FOUND,
-                    entry_id=_snf_qid or "",
-                    session_key=session_key,
-                    stop_gen=_snf_stop_gen,
-                    session_stop_gen=_snf_session_stop_gen,
-                )
-            elif _creds:
-                # The fresh process failed too, so the helper itself is broken
-                # and a new chat would fail the same way: the provider's own
-                # instruction is the only actionable line.
-                slot.append(
-                    "error",
-                    f"❌ {credential_give_up_text(exc)} Then send your message again.",
-                    "msg msg-err",
-                )
-            else:
-                slot.append("error", SESSION_NOT_FOUND_GIVE_UP_TEXT, "msg msg-err")
+            await _on_acp_session_not_found(turn, exc)
         elif isinstance(exc, AcpConversationBindingMismatch) and await _binding_rebuild_allowed(
             turn
         ):
-            # The provider rejected preserved thinking that is bound to another
-            # conversation prefix. Resending the same native conversation repeats
-            # the rejection, so this is the image-history recovery's shape: discard
-            # only the resume SID once, replay the turn from Kiro Crew's transcript
-            # on a fresh conversation, and let the ledger veto the replay on a
-            # later Stop, steer, queued follow-up or rebind. A refused rebuild
-            # falls through to the terminal error below.
-            await _persist_partial_reply(turn, "error: thinking binding mismatch")
-            # Not a transient outage cycle: no retry, fallback or streak
-            # bookkeeping may leak into the rebuilt conversation.
-            _escalation.arm_discard(clear_streak=True)
-            needs_conversation_discard = True
-            turn.needs_conversation_discard = needs_conversation_discard
-            slot._transient_5xx_retries = 0
-            slot._infra_retries = 0
-            slot._fallback_candidate_idx = 0
-            slot._fallback_walked = []
-            slot.append(
-                "error",
-                "⟳ Preserved model reasoning no longer matches this conversation — "
-                "rebuilding the model session from this chat and retrying once…",
-                "msg msg-err",
-                meta={"kind": TRANSIENT_RETRY_KIND},
-            )
-            if _replay_owes_delivery(turn):
-                # An owed sub-agent completion is queued as the completion it
-                # is: no recovery record, so nothing cancels it before it runs
-                # and the parent still receives the result.
-                _requeue_owed_completion(turn)
-            else:
-                _binding_replay_meta: dict[str, Any] | None = None
-                if _attachment_meta:
-                    _binding_replay_meta = {k: list(v) for k, v in _attachment_meta.items()}
-                elif _attachments:
-                    _binding_replay_meta = {"files": list(_attachments)}
-                # Snapshot BEFORE the enqueue: the discard in this turn's finally
-                # is awaited, and a Stop landing there must veto the replay.
-                _binding_stop_gen = getattr(slot, "_stop_generation", 0)
-                _binding_session_stop_gen = _session_stop_generation(turn)
-                _binding_qid = _queue_recovery(
-                    turn,
-                    0,
-                    message,
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    payload=payload_for_replay(_is_synthetic),
-                    extra_meta=_binding_replay_meta,
-                )
-                replays_of(slot).arm(
-                    ReplayFamily.THINKING_BINDING,
-                    entry_id=_binding_qid or "",
-                    session_key=session_key,
-                    stop_gen=_binding_stop_gen,
-                    session_stop_gen=_binding_session_stop_gen,
-                )
+            await _on_acp_binding_mismatch(turn, exc)
         elif (
             getattr(exc, "image_format_unsupported", False)
             and not _attachments
-            and not _current_turn_carries_image_ref(message)
+            and not _sent_text_names_a_picture(turn, message, is_slash)
             and not _escalation.one_shot_spent
             and _prompt_depth == 0
             and (
-                (_image_replay_owed := not _turn_emitted and _replay_owes_delivery(turn))
+                (_image_replay_owed := not turn._turn_emitted and _replay_owes_delivery(turn))
                 or (
                     not _should_suppress_requeue(slot)
-                    # Resolved Stop: the `_image_stop_gen` snapshot below is
-                    # taken after the Stop moved the counter, so only this read
-                    # sees it (see the AcpProcessDied arm).
+                    # Resolved Stop: the `_image_stop_gen` snapshot in
+                    # _on_acp_image_unsupported is taken after the Stop moved the
+                    # counter, so only this read sees it (see _on_process_died).
                     and not _stop_pressed(turn)
                     and not _has_user_queued_followup(slot)
                     and not getattr(slot, "_pending_steers", None)
                 )
             )
         ):
-            # Kiro accepted this turn with no new attachment, then rejected an
-            # image carried by the native conversation. Retrying that same
-            # session is deterministic; discard only its resume SID so the
-            # dashboard/channel identity and text transcript survive. The fresh
-            # session receives Kiro Crew's bounded text replay, never native
-            # binary image blocks. One-shot accounting is shared with the
-            # canary-based poison recovery, so a failed fresh attempt cannot
-            # enter a discard loop.
-            #
-            # "No new image" is TWO facts, not one. `_attachments` covers the
-            # dashboard upload lists, but a channel turn (and a dashboard turn
-            # that types a path) carries its image as a bare path inside the
-            # message TEXT, which `build_prompt_blocks` inlines as a real image
-            # block for the CURRENT turn while `_attachments` stays empty. Such a
-            # rejection is of the image the user just sent: discarding the
-            # conversation would clear a healthy resume SID and the verbatim
-            # replay would re-inline the same bytes, so it must fall through to
-            # the terminal error whose formatted text already says to remove or
-            # re-encode the attachment.
-            await _persist_partial_reply(turn, "error: terminal")
-            _escalation.arm_discard(clear_streak=True)
-            needs_conversation_discard = True
-            turn.needs_conversation_discard = needs_conversation_discard
-            if _turn_emitted:
-                # A tool or assistant output already landed. Continue from the
-                # persisted transcript rather than replaying the original user
-                # request and potentially repeating a completed side effect.
-                _image_recovery_text = _POSTTOKEN_RECOVER_MSG
-                _image_recovery_payload = RecoveryPayload.CONTINUATION
-            else:
-                # No model activity landed, so the current text is safe to
-                # replay verbatim after removing the poisoned native history.
-                _image_recovery_text = message
-                _image_recovery_payload = payload_for_replay(_is_synthetic)
-            slot.append(
-                "error",
-                "⟳ The backend retained an image it can no longer process — "
-                "restarting the model session without binary image history and "
-                "continuing…",
-                "msg msg-err",
-                meta={"kind": TRANSIENT_RETRY_KIND},
-            )
-            if _image_replay_owed:
-                # An owed completion is queued as the completion it is: no
-                # recovery record, so nothing cancels it before it runs.
-                _requeue_owed_completion(turn)
-            else:
-                # Snapshot the stop counters and the binding BEFORE the enqueue:
-                # the conversation discard and the pending-reset consume are
-                # awaited between here and the drain's dispatch, and a soft Stop
-                # landing in that window preserves the queue while `_stopping`
-                # snaps back to idle. A SYNTHETIC_RECOVERY_KIND item carries no
-                # family record of its own, so without these the drain would
-                # dispatch a cancelled turn and re-run a remaining destructive
-                # step. Same guard, same words, as the sibling
-                # poisoned-conversation canary recovery.
-                _image_stop_gen = getattr(slot, "_stop_generation", 0)
-                _image_session_stop_gen = _session_stop_generation(turn)
-                _image_qid = _queue_recovery(
-                    turn,
-                    0,
-                    _image_recovery_text,
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    payload=_image_recovery_payload,
-                )
-                replays_of(slot).arm(
-                    ReplayFamily.IMAGE_HISTORY,
-                    entry_id=_image_qid or "",
-                    session_key=session_key,
-                    stop_gen=_image_stop_gen,
-                    session_stop_gen=_image_session_stop_gen,
-                )
+            await _on_acp_image_unsupported(turn, exc, _image_replay_owed)
+        elif await _pre_token_transient_step(turn, exc):
+            pass
+        elif turn._turn_emitted and acp_error_is_transient(exc) and not slot._posttoken_retry_used:
+            await _on_acp_posttoken_transient(turn, exc)
         elif (
-            not _turn_emitted
-            and acp_error_is_transient(exc)
-            and (
-                slot._transient_5xx_retries < TRANSIENT_RETRIES
-                or connection_recovery_open(exc, slot._transient_ladder_started)
-            )
-        ):
-            # Transient backend 5xx (InternalServerError / DispatchFailure /
-            # ConnectionReset, JSON-RPC -32603): the kiro-cli process is ALIVE —
-            # only the model backend hiccupped — so do NOT reset the session
-            # (needs_session_reset stays False). Re-prompt the SAME live session
-            # with bounded backoff, reusing the llm_helpers transient classifier
-            # + backoff curve landed for unattended callers.
-            # The `not _turn_emitted` guard means no assistant tokens
-            # or tool calls have been delivered this turn, so re-prompting can't
-            # double-stream output or re-run a side-effecting tool. Auth/validation
-            # errors are excluded by the classifier and fall through to the bare
-            # error below (fail-fast). On budget exhaustion this elif goes false
-            # and the bare-error else surfaces a clean ❌ on a still-resumable
-            # session — unless CONSECUTIVE cycles exhaust this way, in which
-            # case the else escalates to a session destroy (poisoned
-            # persisted conversation; see the escalation block there).
-            #
-            # A connection failure (the network path dropped, no provider
-            # answer) may run past TRANSIENT_RETRIES while the recovery window
-            # opened at the ladder's first retry is still open, on a backoff
-            # capped at CONNECTION_RETRY_MAX_DELAY, so a short outage resumes
-            # the turn instead of ending it. Past the window it falls through to
-            # the same branches as an exhausted provider-error ladder.
-            #
-            # A throttle waits on its own, longer curve (one KAS attempt is ~6s of
-            # the engine's own retries) and rewinds the failed prompt before the
-            # re-send, so the model reads one copy instead of one per attempt.
-            if slot._transient_5xx_retries == 0:
-                slot._transient_ladder_started = time.monotonic()
-            slot._transient_5xx_retries += 1
-            _in_recovery_window = slot._transient_5xx_retries > TRANSIENT_RETRIES
-            _throttled = acp_error_is_throttle(exc)
-            if acp_error_is_connection_failure(exc):
-                _base_delay = connection_retry_delay(slot._transient_5xx_retries)
-            elif _throttled:
-                _base_delay = throttle_retry_delay(slot._transient_5xx_retries)
-            else:
-                _base_delay = transient_retry_delay(slot._transient_5xx_retries)
-            # Local curve, floored by the dependency coordinator's shared
-            # cooldown for this provider scope (one schedule per scope, RFC
-            # §4.4); a typed throttle is reported to the adaptive controller.
-            _delay = _shared_dependency_delay(exc, _base_delay, slot_key=slot.key)
-            logger.info(
-                "Transient backend error in slot %s (attempt %d/%d%s) — re-prompting "
-                "live session in %.1fs: %s",
-                slot.key,
-                slot._transient_5xx_retries,
-                TRANSIENT_RETRIES,
-                ", connection recovery window" if _in_recovery_window else "",
-                _delay,
-                _msg[:80],
-            )
-            # No tokens streamed (guarded above), so no chunk message exists;
-            # strip defensively before re-queue all the same.
-            slot.purge_chunks()
-            if _should_suppress_requeue(slot):
-                # A Stop still resolving ends the episode, so its count goes too.
-                slot._turn_retries = {}
-            elif _stop_pressed(turn):
-                # Resolved Stop: skip the "retrying" card the post-backoff re-read
-                # would only withdraw (see the AcpProcessDied arm). This ends the
-                # turn with no requeue, so it owes the same per-turn budget refresh
-                # as the post-backoff drop arm below: the attempt counted above
-                # would otherwise shorten the next turn's ladder.
-                slot._transient_5xx_retries = 0
-                slot._turn_retries = {}
-                slot._infra_retries = 0
-                slot._fallback_candidate_idx = 0
-                slot._fallback_walked = []
-            elif _prompt_depth == 0:
-                # Single emit (see AcpProcessDied note): slot.append persists +
-                # broadcasts one chat_message; no explicit broadcast_ws. Back off,
-                # then re-queue — the finally block dequeues onto the SAME live
-                # session (no reset), preserving conversation state.
-                # The notice is PENDING, not terminal (the tag stops the UI
-                # re-offering a choice that re-runs itself); the post-backoff
-                # re-read below is the one path that can leave it standing for a
-                # retry that never happened, and it corrects the row in place.
-                # Inside the recovery window one standing notice covers the
-                # outage: a retrying row is not repeated when only the replays
-                # of this same turn have been appended since it.
-                _tail: dict = {}
-                for _row in reversed(slot.messages):
-                    if (
-                        _row.get("role") == "inject"
-                        and (_row.get("meta") or {}).get("injectKind")
-                        in _TURN_CONTINUING_INJECT_KINDS
-                    ):
-                        continue
-                    _tail = _row
-                    break
-                if not (
-                    _in_recovery_window
-                    and _tail.get("role") == "error"
-                    and (_tail.get("meta") or {}).get(TRANSIENT_NOTICE_META_KEY)
-                    == TRANSIENT_NOTICE_RETRYING
-                ):
-                    slot.append(
-                        "error",
-                        TRANSIENT_RETRYING_TEXT,
-                        "msg msg-err",
-                        meta={
-                            "kind": TRANSIENT_RETRY_KIND,
-                            TRANSIENT_NOTICE_META_KEY: TRANSIENT_NOTICE_RETRYING,
-                        },
-                    )
-                await _recovery_delay(_delay)
-                # The rewind awaits a KAS answer, so it runs BEFORE the Stop
-                # re-read below: a Stop landing during it still drops the re-send.
-                if _throttled and not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
-                    await _discard_unanswered_attempt(client, slot.key)
-                # Re-read the STOP signals after the multi-second backoff: the
-                # guard above ran before the wait, and a Stop pressed during it
-                # resolves while no prompt is active, so nothing downstream
-                # catches this entry (the dispatch-point purge covers the
-                # promise-only and post-compaction continuations only). Both
-                # signals are needed: the live suppress state for a stop still
-                # resolving, and `_stop_pressed()` for one that pressed and
-                # already snapped back to "idle" during the wait — which is also
-                # the only one that sees a stop issued on a LINKED CHANNEL
-                # surface, since that moves the session-scoped count alone.
-                #
-                # Deliberately NOT the steer / follow-up half of the L1 and
-                # post-token re-reads. What is re-queued here is a VERBATIM
-                # replay of the user's own message on the `not _turn_emitted`
-                # path: no token and no tool call landed, so there is nothing for
-                # a correction to contradict, and dropping it would erase the
-                # request itself with no output anywhere in the transcript. It is
-                # inserted at the HEAD, so a follow-up typed during the backoff
-                # simply runs after it — the order the user sent them — and an
-                # unconsumed steer is degraded to a head card by
-                # `_requeue_unconsumed_steers` in this turn's finally, which
-                # dequeues BEFORE the replay. Same two signals, same reason, as
-                # the throttle-exhaustion arm below, which replays this identical
-                # message.
-                if _should_suppress_requeue(slot) or _stop_pressed(turn):
-                    logger.info(
-                        "Transient re-prompt dropped for slot %s — stop during the "
-                        "%.1fs backoff",
-                        slot.key,
-                        _delay,
-                    )
-                    slot.append(
-                        "error",
-                        TRANSIENT_GIVE_UP_TEXT,
-                        "msg msg-err",
-                        meta={TRANSIENT_NOTICE_META_KEY: TRANSIENT_NOTICE_GIVE_UP},
-                    )
-                    # A NO-REQUEUE exit ENDS the turn, so this arm owes the same
-                    # per-turn budget refresh as the landed and terminal arms —
-                    # the refresh the requeue chain would otherwise have reached.
-                    # The whole ladder, not `-= 1`: a landed turn hands back every
-                    # attempt, and decrementing alone would leave a slot that had
-                    # already spent attempts 1..2 permanently short — while a
-                    # count left standing shortens the next real ladder, inflates
-                    # its backoff seed and brings the fallback swap closer.
-                    slot._transient_5xx_retries = 0
-                    slot._turn_retries = {}
-                    slot._infra_retries = 0
-                    slot._fallback_candidate_idx = 0
-                    slot._fallback_walked = []
-                else:
-                    _count_turn_retry(slot, exc)
-                    _queue_recovery(
-                        turn,
-                        0,
-                        message,
-                        kind=SYNTHETIC_RECOVERY_KIND,
-                        # Verbatim replay: ORIGINAL only if the incoming text was
-                        # the user's. On a recovery turn it is the runner's
-                        # continuation.
-                        payload=payload_for_replay(_is_synthetic),
-                    )
-            else:
-                # depth>0 (nested turn): don't re-queue — surface a clean
-                # transient status; the live session stays resumable.
-                slot.append(
-                    "error",
-                    TRANSIENT_GIVE_UP_TEXT,
-                    "msg msg-err",
-                    meta={TRANSIENT_NOTICE_META_KEY: TRANSIENT_NOTICE_GIVE_UP},
-                )
-        elif (
-            not _turn_emitted
-            and acp_error_is_transient(exc)
-            and slot._transient_5xx_retries >= TRANSIENT_RETRIES
+            turn._turn_emitted
+            and acp_error_is_capacity_or_throttle(exc)
             and _prompt_depth == 0
             and not _should_suppress_requeue(slot)
-            and (_fb_candidate := await _fallback_swap_for_turn(slot, client)) is not None
+            # A pure check: the swap runs in the handler, after the partial is
+            # persisted under the model that wrote it.
+            and _agent_fallback_chain()
         ):
-            # Append-only the session's log (flag-gated, fail-soft). Emitted HERE,
-            # in the branch body, so it runs after _fallback_swap_for_turn has
-            # released slot._model_pick_lock rather than while it is held. This
-            # is the one model decision a transcript cannot answer afterwards:
-            # the user picked the primary and the turn ran somewhere else.
-            crew_log_emit.on_model_selected(
-                _crew_log_sid, _fb_candidate, "fallback", turn=_crew_log_turn_no
-            )
-            # ── Throttle-exhaustion model fallback (agent.fallback_model) ──
-            # The same-model budget above is spent and the error is still
-            # transient (throttle/capacity). _fallback_swap_for_turn already
-            # moved the live session onto `_fb_candidate` via the substitute
-            # set_model path (and returned None — falling through to the
-            # terminal branch exactly as today — when the chain is empty,
-            # exhausted, or unusable). Announce the swap visibly (never
-            # silent: the user picked the primary, so running elsewhere must
-            # be said out loud), then re-queue the SAME message on the SAME
-            # live session, exactly like the same-model retry above.
-            #
-            # Attempt budget: rewinding the counter grants the candidate
-            # exactly one more pass through the same-model branch above, so
-            # each candidate gets FALLBACK_CANDIDATE_ATTEMPTS attempts (this
-            # re-queued one + the rewound passes) before the next exhaustion
-            # lands back here and advances the chain. The rewind value is
-            # derived in ONE place with the unattended surfaces' budget — see
-            # llm_helpers.fallback_rewound_transient_budget /
-            # FallbackState.should_retry_active. Nested turns
-            # (_prompt_depth > 0) get no fallback
-            # in v1 and Stop-suppressed cycles never swap (both guarded in
-            # the condition before the side-effecting swap runs).
-            slot.purge_chunks()
-            _fb_primary_safe, _ = redact_exfiltration_urls(
-                slot._fallback_primary_model or "the selected model"
-            )
-            _fb_primary_safe, _ = redact_credentials(_fb_primary_safe)
-            _fb_cand_safe, _ = redact_exfiltration_urls(_fb_candidate)
-            _fb_cand_safe, _ = redact_credentials(_fb_cand_safe)
-            # Persisted notice card (withheld-pin pattern): the explanation has
-            # to survive a reload because the state it explains does (the
-            # session stays on the fallback until the restore probe succeeds).
-            slot.append(
-                "notice",
-                f"⚠️ {_fb_primary_safe} is throttled — running on {_fb_cand_safe} "
-                f"until {_fb_primary_safe} recovers.",
-                "msg msg-info",
-            )
-            logger.info(
-                "Re-queuing slot %s on fallback model %s (candidate %d of chain)",
-                slot.key,
-                _fb_candidate,
-                slot._fallback_candidate_idx,
-            )
-            slot._transient_5xx_retries = fallback_rewound_transient_budget()
-            await asyncio.sleep(transient_retry_delay(1))
-            # The rewind runs before the Stop guard below, as on the same-model arm.
-            if acp_error_is_throttle(exc) and not (
-                _should_suppress_requeue(slot) or _stop_pressed(turn)
-            ):
-                await _discard_unanswered_attempt(client, slot.key)
-            # Stop guard AFTER the sleep: a Stop
-            # pressed during this backoff resolves while no prompt is active,
-            # so without this check the cancelled prompt would be requeued and
-            # execute on the fallback anyway. Same two signals the sibling
-            # requeue paths use: live suppress state, plus the live Stop signal
-            # (monotonic stop generations, slot- and session-scoped, vs. their
-            # turn-entry snapshots -- catches a Stop that already resolved back
-            # to "idle" during the sleep, from any surface). Skips ONLY the
-            # insert — the branch's fall-through bookkeeping is unchanged.
-            if _should_suppress_requeue(slot) or _stop_pressed(turn):
-                logger.info(
-                    "model fallback: dropping re-queue on slot %s — stop during backoff",
-                    slot.key,
-                )
-                # This arm ENDS the turn, so mirror the landed/terminal arms'
-                # per-turn resets that the requeue chain would otherwise have
-                # reached: without them the
-                # next genuine user turn inherits a near-exhausted transient
-                # budget (premature fallback swap + spurious throttle notice)
-                # and a restore probe suppressed by the stale walk index.
-                slot._transient_5xx_retries = 0
-                slot._turn_retries = {}
-                slot._infra_retries = 0
-                slot._fallback_candidate_idx = 0
-                slot._fallback_walked = []
-            else:
-                # Through _queue_recovery like every other retry: a direct
-                # queue_insert carries no admission stamp, so the drain's
-                # fail-closed re-check would destroy this fallback-model retry in
-                # every channel-linked or unattended session — exactly the
-                # long-running jobs most likely to hit throttle fallback.
-                _count_turn_retry(slot, exc)
-                _queue_recovery(
-                    turn,
-                    0,
-                    message,
-                    kind=SYNTHETIC_RECOVERY_KIND,
-                    # Verbatim replay, same rule as the same-model retry above.
-                    payload=payload_for_replay(_is_synthetic),
-                )
-        elif _turn_emitted and acp_error_is_transient(exc) and not slot._posttoken_retry_used:
-            # Post-token transient 5xx: assistant tokens and/or tool calls
-            # already streamed this turn (_turn_emitted). Rather than fail-fast,
-            # we RECOVER by re-prompting the SAME live session with a CONTINUE
-            # instruction. The live ACP/kiro-cli process is still alive and holds
-            # the interrupted turn's full context — original prompt, streamed
-            # partial text, and any completed tool results — so the model resumes
-            # from where it stopped instead of restarting. This is why the
-            # tool-call case is not fail-fast: the continue prompt tells the
-            # model NOT to re-run tools that already completed, so a post-tool
-            # transient recovers safely (the model reads prior tool results and
-            # continues) instead of double-running a side-effecting tool. We allow
-            # EXACTLY ONE such retry per turn (_posttoken_retry_used one-shot).
-            #
-            # PARITY NOTE: the subagent path carries a hand-maintained copy of
-            # this ladder (subagent.py `_stream_with_transient_retry`) with
-            # intentionally identical semantics — same activity predicate,
-            # same one-shot post-activity rule. A fix to either copy's
-            # predicate or budget rules must be mirrored in the other.
-            #
-            # ACCEPTED TRADEOFF (owner decision — do NOT re-add a
-            # tool-call fail-fast guard): a mid-stream 5xx is rare, and the
-            # CONTINUE instruction explicitly tells the model to resume rather
-            # than re-run completed tools. A residual double-execution risk
-            # remains only for a tool that was still IN FLIGHT (dispatched but not
-            # yet completed) when the 5xx hit a side-effecting/destructive tool;
-            # the owner accepts that narrow risk rather than failing the whole
-            # turn fast. This is deliberate — recovering the turn is preferred.
-            #
-            # ONE-SHOT ACCOUNTING: the allowance is consumed ONLY
-            # when a recovery is actually enqueued (set immediately before the
-            # queue_insert below, AFTER the eligibility check + backoff). Setting
-            # it here — before the Stop-suppressed / nested / cancel-during-sleep
-            # gates — would wrongly burn the allowance on paths that never
-            # recover, denying a LATER turn its one legitimate recovery. Loop
-            # prevention still holds: a re-failure DURING the recovery turn takes
-            # the exception path (which never resets the flag) and the synthetic
-            # recovery turn is excluded from the per-turn reset, so the flag stays
-            # True across the recovery and a repeat post-token 5xx surfaces
-            # instead of re-queueing forever.
-            #
-            # APPEND-ONLY design: never retract the streamed partial. We PRESERVE
-            # it — finalize it as a normal assistant message exactly like the
-            # terminal else: branch — then surface a brief recovery notice, then
-            # (if eligible) auto-retry ONCE by re-queueing the CONTINUE
-            # instruction (NOT the original message). The user sees an append-only
-            # sequence:
-            #   [partial] [recover notice] [continued answer]
-            # with nothing removed. No frontend reconcile / SSE gate is needed —
-            # append-only is correct for both WebSocket and SSE clients.
-            # Persisting the partial BEFORE the backoff sleep means a cancel
-            # (Stop) during the sleep simply leaves partial+notice shown, no loss.
-            # Persist the streamed partial as a real assistant message (copy of
-            # the terminal else: persist pattern): redact, strip the live chunk
-            # messages, then append the finalized assistant bubble.
-            #
-            # BILLING: record this attempt's spend HERE, at the seam, BEFORE the
-            # recovery helper runs its backoff + requeue. A post-token transient
-            # means the attempt already streamed credits that the live session's
-            # `last_prompt_stats` still holds right now, but will NOT survive
-            # forward: the next prompt on the live session runs `carry_over()`,
-            # which zeroes the credit/token counters (only context state survives
-            # — AcpPromptStats.carry_over), so NO continuation's EVENT_COMPLETE
-            # can ever recover this attempt's billing. Recording at the seam is
-            # safe from double-counting: the recovery continuation is a SEPARATE
-            # `_run_chat` turn with its own fresh (zeroed-then-refilled) stats
-            # object and its own `_turn_usage_persisted` guard, so it bills only
-            # its own spend. This is true for BOTH the ordinary successful requeue
-            # and the drop-after-backoff arm inside the helper — neither can carry
-            # this attempt's credits, so the seam is the only place that bills them.
-            await _persist_partial_reply(turn, "error: transient attempt")
-            await _recover_posttoken_transient(
-                slot,
-                _msg,
-                state=state,
-                session_key=session_key,
-                _first_turn_history_assembled=_first_turn_history_assembled,
-                _prompt_depth=_prompt_depth,
-                _queue_recovery=functools.partial(_queue_recovery, turn),
-                _stop_pressed=functools.partial(_stop_pressed, turn),
-            )
+            await _on_acp_posttoken_fallback(turn, exc)
         elif (
-            not _turn_emitted
+            not turn._turn_emitted
             and not slot._model_access_fallback_used
             and _prompt_depth == 0
-            # An owed completion is replayed whatever a Stop says; see the requeue.
+            # An owed completion is replayed whatever a Stop says; see _on_acp_model_access.
             and (_replay_owes_delivery(turn) or not _should_suppress_requeue(slot))
             and isinstance((_rejected_id := getattr(exc, "rejected_model", None)), str)
             and _rejected_id.strip()
             and len(_rejected_id) <= _MAX_MODEL_ID_LEN
-            and model_is_unusable(_rejected_id, getattr(exc, "advertised", None))
             and (
-                _access_fb_candidate := first_advertised_fallback(
-                    getattr(exc, "advertised", None), _rejected_id
-                )
+                model_is_unusable(_rejected_id, getattr(exc, "advertised", None))
+                or getattr(exc, "unentitled", False) is True
             )
-            is not None
+            and (_access_fb_candidate := reactive_model_candidate(exc, _rejected_id)) is not None
             and len(_access_fb_candidate) <= _MAX_MODEL_ID_LEN
         ):
-            # ── Reactive model-access-denial fallback ──
-            # A new conversation starts on the configured model (commonly the
-            # "auto" sentinel), and this account is not ENTITLED to it — a
-            # different failure from a throttle/capacity blip on an advertised
-            # model. The raise-time classifier tags exactly this case: a named
-            # model that is ABSENT from the session's advertised list
-            # (``exc.rejected_model`` + ``model_is_unusable`` — the same
-            # discriminator ``_model_is_unentitled`` uses to WORD the terminal
-            # error, so the trigger and the prose cannot disagree). Because the
-            # error is entitlement, not throttle, it is classified terminal and
-            # the two throttle-gated fallback branches above
-            # (``acp_error_is_transient``) do not fire, so the first reply just
-            # fails. This is the same reactive swap the unattended surfaces
-            # run (``stream_and_collect`` Case 2.5 / ``run_bg_oneliner``),
-            # on the interactive path.
-            #
-            # THREE properties the shared candidate selector already guarantees,
-            # so this stays a fix and not a new hazard:
-            #   - never the failed model: ``first_advertised_fallback`` skips
-            #     ``exc.rejected_model`` AND the ``"auto"`` sentinel, so the
-            #     default ``agent.fallback_model`` chain of ``("auto",)`` — whose
-            #     only entry is the very model that just failed — can never be
-            #     the target;
-            #   - bounded: one attempt (``_model_access_fallback_used`` one-shot).
-            #     An account entitled to NOTHING yields no candidate, the elif
-            #     goes false, and the terminal branch below surfaces the
-            #     entitlement error whose prose already names the served list;
-            #   - not a catch-all: the guard fires ONLY on a named model absent
-            #     from the advertised set. An unrelated provider error carries no
-            #     ``rejected_model`` and stays terminal, so a real fault is never
-            #     masked as a model switch.
-            slot.purge_chunks()
-            _rejected_safe, _ = redact_exfiltration_urls(str(_rejected_id))
-            _rejected_safe, _ = redact_credentials(_rejected_safe)
-            _cand_safe, _ = redact_exfiltration_urls(str(_access_fb_candidate))
-            _cand_safe, _ = redact_credentials(_cand_safe)
-            # Move the live session onto the accessible model through the shared
-            # substitute set_model seam (the same one the throttle walk uses);
-            # candidates are pre-filtered against the advertised list, so the
-            # explicit-pick guard inside set_model does not fire for them.
-            _set_model_fn = resolve_substitute_set_model(client)
-            if _set_model_fn is None:
-                # No set_model seam on this provider — nothing to swap onto.
-                # Surface the entitlement error the same way the terminal branch
-                # does (visible error card, structural meta so the frontend
-                # offers the picker) and end the turn. A bare re-raise here would
-                # escape _run_chat to a log-only callback and dead-end the turn
-                # with no card — the exact silent failure this PR fixes.
-                logger.info(
-                    "model access fallback: slot %s provider exposes no set_model; "
-                    "surfacing entitlement error for %r",
-                    slot.key,
-                    _rejected_id,
-                )
-                _entitle_text, _ = redact_exfiltration_urls(str(exc))
-                _entitle_text, _ = redact_credentials(_entitle_text)
-                slot.purge_chunks()
-                slot.append(
-                    "error",
-                    f"❌ {_entitle_text}",
-                    "msg msg-err",
-                    meta=_terminal_error_meta(exc),
-                )
-            else:
-                # Serialise the swap RPC AND the pick/fallback-state writes
-                # under the SAME locks every other writer of those fields takes
-                # (explicit pick + bulk pick in chat_handlers, throttle swap and
-                # restore probe): the per-session switch lock plus the per-slot
-                # pick lock. A forced bulk pick (skip_running=false) is a
-                # documented concurrent API call that can land in the set_model
-                # await below, commit its own model + tear the session down; the
-                # session lock keeps this path's state writes ordered against it
-                # so they cannot record a stale fallback record or diverge
-                # slot.model from the live session.
-                # No deadlock: _set_model_fn is the PROVIDER's set_model (see
-                # resolve_substitute_set_model) — a provider/client coroutine
-                # with no reference to this slot, so it cannot re-acquire the
-                # slot-held _model_pick_lock. getattr-guarded for minimal test
-                # stubs; the real _ChatSlot always carries the lock.
-                _pick_lock = getattr(slot, "_model_pick_lock", None)
-                if _pick_lock is None:
-                    _pick_lock = asyncio.Lock()
-                # Take the per-SESSION switch lock outside the per-slot pick lock,
-                # the exact order the restore probe and every switch handler use.
-                # The per-slot _model_pick_lock is DISJOINT across session aliases
-                # (a channel twin and the dashboard tab hold different slot
-                # objects), so it alone does not serialize this swap against a
-                # concurrent forced bulk pick on a twin slot that holds the
-                # session lock. slot_switch_session_lock is keyed by session, so
-                # both aliases contend on it and the swap RPC plus the
-                # fallback-state writes below cannot interleave with a twin's
-                # set_model, keeping persisted fallback state and slot.model
-                # consistent with the live session.
-                _fb_session_lock = slot_switch_session_lock(session_key)
-                async with _fb_session_lock, _pick_lock:
-                    _swap_ok = False
-                    try:
-                        _raw_before = provider_raw_model(client)
-                        await _set_model_fn(_access_fb_candidate)
-                    except Exception:
-                        # The swap RPC itself failed. Same rule as the no-seam
-                        # corner: surface the ORIGINAL entitlement error through
-                        # the terminal card path and end the turn, never a bare
-                        # re-raise (which escapes to a log-only callback and shows
-                        # the user nothing).
-                        logger.debug(
-                            "model access fallback: set_model(%r) failed; surfacing "
-                            "entitlement error",
-                            _access_fb_candidate,
-                            exc_info=True,
-                        )
-                        _entitle_text, _ = redact_exfiltration_urls(str(exc))
-                        _entitle_text, _ = redact_credentials(_entitle_text)
-                        slot.purge_chunks()
-                        slot.append(
-                            "error",
-                            f"❌ {_entitle_text}",
-                            "msg msg-err",
-                            meta=_terminal_error_meta(exc),
-                        )
-                    else:
-                        # Witness the swap before recording state or announcing it
-                        # (same rule as the restore probe and throttle walk): a
-                        # non-raising set_model can be a silent no-op that leaves
-                        # the original still-unentitled model active. Recording
-                        # fallback state and a "running on X instead" notice here
-                        # would be a false claim, and the replay would rerun the
-                        # rejected model. When the model is unchanged and is not
-                        # the candidate we asked for, treat it as a swap failure
-                        # and surface the original entitlement error instead.
-                        _raw_after = provider_raw_model(client)
-                        if (
-                            _raw_before
-                            and _raw_after == _raw_before
-                            and _raw_after.strip().lower() != _access_fb_candidate.strip().lower()
-                        ):
-                            logger.warning(
-                                "model access fallback: set_model(%r) was a silent "
-                                "no-op (model still %r); surfacing entitlement error",
-                                _access_fb_candidate,
-                                _raw_after,
-                            )
-                            _entitle_text, _ = redact_exfiltration_urls(str(exc))
-                            _entitle_text, _ = redact_credentials(_entitle_text)
-                            slot.purge_chunks()
-                            slot.append(
-                                "error",
-                                f"❌ {_entitle_text}",
-                                "msg msg-err",
-                                meta=_terminal_error_meta(exc),
-                            )
-                        else:
-                            slot._model_access_fallback_used = True
-                            _sync_served_model(slot, client)
-                            _swap_ok = True
-                        if _swap_ok:
-                            # Register the SAME sticky fallback record the throttle
-                            # walk writes (``advance_fallback_candidate``), for two
-                            # reasons the one-shot flag alone does not cover:
-                            #   - The spawn backfill (see the ``not slot.model and not
-                            #     slot._active_fallback_model`` guard) writes the served
-                            #     model into an empty ``slot.model`` whose crewmate
-                            #     pins a model, on the replay turn. Without
-                            #     ``_active_fallback_model`` set, that
-                            #     backfill turns this TEMPORARY substitution into a
-                            #     PERSISTENT pin that survives a reload — a durable
-                            #     change to the user's slot caused by a transient
-                            #     entitlement denial. Setting it makes the guard hold,
-                            #     exactly as it does for throttle.
-                            #   - ``_probe_fallback_restore_for_slot`` fires only while
-                            #     ``_active_fallback_model`` is set; registering it arms
-                            #     the start-of-turn probe to set_model back to the
-                            #     primary and heal ``slot.model`` once the account can
-                            #     use it again.
-                            # ``_fallback_primary_model`` is the rejected (configured)
-                            # model to restore TO; ``_fallback_slot_model`` snapshots
-                            # the slot's pin to heal back (empty for an ``auto`` slot);
-                            # ``_fallback_pick_gen`` snapshots the pick generation so a
-                            # LATER genuine user pick (which bumps it) is told apart
-                            # from the automatic backfill and clears the sticky state
-                            # instead of being overridden by a restore.
-                            if not slot._fallback_primary_model:
-                                slot._fallback_primary_model = _rejected_id
-                                slot._fallback_slot_model = slot.model or ""
-                                slot._fallback_pick_gen = slot._model_pick_gen
-                                # And the shared CLIENT pick epoch: the slot-local
-                                # generation is invisible to a pick made through a
-                                # session alias (a channel-born slot and its
-                                # dashboard twin share one wire session and one
-                                # client), so an alias re-picking the substitute
-                                # would be undone by this slot's restore unless the
-                                # probe also compares the shared epoch. Stamped here,
-                                # compared in probe_fallback_restore below — mirroring
-                                # _refusal_client_pick_epoch on the refusal path.
-                                slot._fallback_client_pick_epoch = getattr(
-                                    pick_epoch_host(client), "_explicit_pick_epoch", 0
-                                )
-                            slot._active_fallback_model = _access_fb_candidate
-                            # Persisted notice card (never silent: the account, not the
-                            # user, forced the model change, so it must be said out
-                            # loud and survive a reload the way the throttle notice
-                            # does).
-                            slot.append(
-                                "notice",
-                                f"⚠️ Your account cannot use model '{_rejected_safe}' — "
-                                f"running on '{_cand_safe}' instead.",
-                                "msg msg-info",
-                            )
-                            logger.warning(
-                                "model access fallback: slot %s model %r not entitled; "
-                                "re-prompting on %r",
-                                slot.key,
-                                _rejected_id,
-                                _access_fb_candidate,
-                            )
-                            # Re-queue through _queue_recovery like every other retry:
-                            # a direct queue_insert carries no admission stamp, so the
-                            # drain's fail-closed re-check would destroy this retry in a
-                            # channel-linked session.
-                            #
-                            # The set_model above is a provider RPC that yields the
-                            # event loop, so a Stop (or a user follow-up) can land
-                            # between the elif's entry guard and here. Re-check the same
-                            # live-stop signals every sibling requeue site checks right
-                            # before enqueue: a message the user has since stopped or
-                            # replaced must not replay ahead of it. The model is already
-                            # swapped and the notice already shown, which is harmless;
-                            # we simply abandon the replay and let the turn end.
-                            # ``_stop_pressed()`` is the SINGLE live-Stop predicate for
-                            # this turn: it is True when a stop is in flight
-                            # (``slot._stopping``) OR the monotonic ``slot._stop_generation``
-                            # moved since turn entry. That one counter is sufficient for a
-                            # channel-linked slot too: every Stop — dashboard or
-                            # channel-born — enters through ``stop_slot_turn``, which sets
-                            # ``slot._stop_state`` (whose setter bumps ``_stop_generation``
-                            # on the idle→active edge) ON THE SLOT and only then routes the
-                            # cancel to the linked session key; the link changes which
-                            # session the cancel ADDRESSES, not which counter moves
-                            # (asserted by test_stop_addresses_linked_session.py). So there
-                            # is no session-scoped stop counter this guard could miss — the
-                            # slot counter is the one every Stop advances.
-                            if _replay_owes_delivery(turn):
-                                # An owed completion is queued as the completion it
-                                # is: no recovery record, so nothing cancels it
-                                # before it runs (it runs on the swapped model).
-                                _requeue_owed_completion(turn)
-                            elif (
-                                not _should_suppress_requeue(slot)
-                                and not _stop_pressed(turn)
-                                and not bool(getattr(slot, "_pending_steers", None))
-                                and not _has_user_queued_followup(slot)
-                            ):
-                                # Snapshot the stop counter, so the drain can drop
-                                # this replay at dequeue if a soft Stop or user
-                                # follow-up lands while it waits (the pre-enqueue
-                                # guard above closes only the pre-enqueue window).
-                                # And the session-scoped one: a Stop issued on a
-                                # linked channel surface moves ONLY that one.
-                                _ma_stop_gen = getattr(slot, "_stop_generation", 0)
-                                _ma_session_stop_gen = _session_stop_generation(turn)
-                                # Forward the turn's attachment metadata into the
-                                # replay, the same way the sibling refusal replay does:
-                                # the replay is the SAME turn again, so a folder
-                                # attachment must replay as a folder (keyed under its
-                                # meta list) rather than being retyped as a file.
-                                # Rebucketing the flat list under "files" would resolve
-                                # an [attached_dir N] marker against the wrong list.
-                                if _attachment_meta:
-                                    _ma_replay_extra = {
-                                        key: list(paths) for key, paths in _attachment_meta.items()
-                                    }
-                                elif _attachments:
-                                    _ma_replay_extra = {"files": list(_attachments)}
-                                else:
-                                    _ma_replay_extra = None
-                                _ma_replay_qid = _queue_recovery(
-                                    turn,
-                                    0,
-                                    message,
-                                    kind=SYNTHETIC_RECOVERY_KIND,
-                                    # Verbatim replay, same rule as the
-                                    # transient/throttle retries.
-                                    payload=payload_for_replay(_is_synthetic),
-                                    extra_meta=_ma_replay_extra,
-                                )
-                                # Record THIS replay's queue id: it is the replay's
-                                # identity. The drain claims it for the replay turn
-                                # (the turn-start reset then preserves the one-shot
-                                # for this replay alone), and its abort removes only
-                                # this entry -- SYNTHETIC_RECOVERY_KIND is shared by
-                                # many recovery paths, so a removal by kind would
-                                # destroy co-queued unrelated recoveries. The binding
-                                # is the one this replay's swap ran under: a cron
-                                # result binding an unbound slot during the awaited
-                                # set_model rebinds the session mid-episode, and the
-                                # replay belongs to the OLD session.
-                                replays_of(slot).arm(
-                                    ReplayFamily.MODEL_ACCESS,
-                                    entry_id=_ma_replay_qid or "",
-                                    session_key=session_key,
-                                    stop_gen=_ma_stop_gen,
-                                    session_stop_gen=_ma_session_stop_gen,
-                                )
+            await _on_acp_model_access(turn, exc, _rejected_id, _access_fb_candidate)
         else:
-            await _persist_partial_reply(turn, "error: terminal")
-            # ── Poisoned-conversation escalation ────────────────────────────
-            # A transient-classified error that reaches this terminal branch
-            # with ZERO output means a full retry ladder was exhausted
-            # pre-stream (the transient elif above only goes false on budget
-            # exhaustion). ONE such cycle is plausibly a momentary outage; the
-            # SECOND CONSECUTIVE one — ladder exhausted, the user pressed
-            # Continue (or sent a new message), fresh ladder exhausted again —
-            # is the signature of a POISONED persisted conversation: the
-            # backend deterministically rejects this session's native history
-            # while brand-new sessions on the same gateway+model work fine
-            # (observed live: a session/load'ed conversation failing pre-stream
-            # identically 11 hours apart, across separate kiro-cli processes,
-            # while a new session answered instantly). Retrying into that
-            # conversation can never succeed and the ❌ message's own advice
-            # ("retry in a moment") sends the user in circles — the only thing
-            # that recovers is what a manual "start a new chat" does: a fresh
-            # native conversation. So escalate exactly that, in place:
-            # DISCARD the native conversation — sessions.discard_conversation()
-            # clears the resume sid (sessions.reset() would session/load the
-            # same poisoned conversation right back) while KEEPING the
-            # session-map entry, whose Slack thread/channel linkage must
-            # survive — and re-queue the message once. The successor turn
-            # cold-starts a fresh conversation with the slot transcript
-            # re-injected as context, preserving the dashboard session.
-            # ONE-SHOT per landed turn (``_escalation``): if even the
-            # fresh conversation fails (genuine prolonged outage), the streak
-            # keeps counting but no further discard fires until some turn
-            # actually lands — a discard loop is impossible.
-            # A transient-classified error with ZERO model activity (no
-            # tokens, no tool call, no thinking) that reaches this terminal
-            # branch means a full retry ladder was exhausted pre-stream. A
-            # turn that streamed even reasoning died MID-generation — the
-            # backend was serving this conversation — so it is not the
-            # poisoned signature and resets the streak below. The signature
-            # is deliberately classifier-only (no error-text
-            # matching — the ACP classifier contract forbids branching on
-            # formatted message wording); disambiguation between "poisoned
-            # conversation" and "backend-wide outage/throttle" is done by the
-            # CANARY PROBE below, not by classifying the error.
-            _escalation.record_terminal_failure(
-                emitted=_turn_emitted, thought=_turn_thought, transient=acp_error_is_transient(exc)
-            )
-            if (
-                _escalation.should_probe()
-                and _prompt_depth == 0
-                and not _should_suppress_requeue(slot)
-                # Resolved Stop: the canary snapshot below is taken after the
-                # Stop moved the counter (see the AcpProcessDied arm).
-                and not _stop_pressed(turn)
-            ):
-                # ── Canary probe: conversation-specific evidence, or bust ──
-                # Two exhausted ladders alone cannot distinguish a poisoned
-                # persisted conversation from a sustained backend-wide outage
-                # or throttle, and discarding a healthy conversation is a
-                # one-way door for its native state. So reproduce the actual
-                # incident signature before acting: run ONE tool-free prompt
-                # through an ephemeral FRESH background session. Only "the
-                # fresh conversation answers while this one has failed
-                # 2×(TRANSIENT_RETRIES+1) consecutive prompts" justifies the
-                # discard. A canary that fails or times out means the backend
-                # itself is unhealthy: no discard, the one-shot stays
-                # UNconsumed, and the streak stays accrued so the next
-                # user-initiated exhausted cycle re-probes — when the outage
-                # ends but this conversation still fails, the discard fires
-                # then, with evidence.
-                _canary_ok = False
-                # Snapshot the stop generation BEFORE the (up to 30s) probe: a
-                # Stop pressed while the canary runs must veto the discard and
-                # the re-queue — the user just cancelled this work, and
-                # re-executing it as a synthetic recovery turn would run
-                # cancelled tools. Re-reading _stop_state afterwards is NOT
-                # enough (teardown can drive it back to "idle" concurrently —
-                # the race documented in chat_handlers._make_stop_resolver);
-                # the generation only ever counts up on initiations.
-                _stop_gen_before_canary = slot._stop_generation
-                _session_stop_gen_before_canary = _session_stop_generation(turn)
-                # The canary must run on the SAME served model as the failing
-                # session — a success on any other model (the cheap background
-                # default, or a rejected-model fallback) says nothing about
-                # whether THIS conversation is rejected, and would discard a
-                # healthy conversation during a model-specific outage. Read it
-                # via the provider's PUBLIC served_model accessor (never the
-                # private _client internals — those are free to move);
-                # strict_model makes it a hard requirement (set_model failure
-                # or rejection raises instead of degrading). No readable
-                # model ⇒ the probe cannot be trusted ⇒ inconclusive ⇒ no
-                # discard.
-                _session_model = str(getattr(client, "served_model", "") or "").strip()
-                if _session_model:
-                    try:
-                        _canary_text = await run_bg_oneliner(
-                            state.sessions,
-                            _POISON_CANARY_PROMPT,
-                            model=_session_model,
-                            strict_model=True,
-                            sel_source="poisoned_canary",
-                            sel_session_key="_poison_canary",
-                            timeout=_POISON_CANARY_TIMEOUT_SECS,
-                            # Inside the failing turn: whoever waits on it waits here.
-                            start_priority=_turn_priority,
-                        )
-                        # Require actual output: an empty completion is not
-                        # positive evidence that fresh conversations work.
-                        _canary_ok = bool(_canary_text.strip())
-                    except Exception as _canary_exc:
-                        logger.info(
-                            "Poisoned-conversation canary failed for slot %s on "
-                            "model %s (%s) — backend/model-wide failure, not "
-                            "conversation-specific; no discard this cycle",
-                            slot.key,
-                            _session_model,
-                            _canary_exc,
-                        )
-                else:
-                    logger.info(
-                        "Poisoned-conversation canary skipped for slot %s — "
-                        "session model unreadable, probe would be meaningless; "
-                        "no discard this cycle",
-                        slot.key,
-                    )
-            else:
-                _canary_ok = False
-            if _canary_ok and (
-                slot._stop_generation != _stop_gen_before_canary
-                or _session_stop_generation(turn) != _session_stop_gen_before_canary
-            ):
-                # A Stop was initiated while the canary ran (even if it already
-                # resolved and _stop_state is back to "idle"): the user
-                # cancelled this work mid-probe, so a positive canary must not
-                # discard the conversation or re-queue the cancelled message.
-                # Nothing is consumed — the one-shot stays armed and the streak
-                # stays accrued for a later user-INITIATED cycle.
-                _canary_ok = False
-                logger.info(
-                    "Poisoned-conversation canary succeeded for slot %s but a "
-                    "stop was initiated during the probe — vetoing discard/requeue",
-                    slot.key,
-                )
-            if _canary_ok:
-                logger.warning(
-                    "Pre-stream transient exhaustion on %d consecutive cycles in "
-                    "slot %s while a fresh canary conversation succeeded — the "
-                    "backend is rejecting THIS conversation specifically: "
-                    "discarding conversation for %s and re-queueing once on a "
-                    "fresh one",
-                    _escalation.exhausted_cycles,
-                    slot.key,
-                    session_key,
-                )
-                # Consume the one-shot HERE, where the recovery is actually
-                # enqueued (mirrors _posttoken_retry_used accounting). The
-                # streak stays: this discard came from it.
-                _escalation.arm_discard(clear_streak=False)
-                needs_conversation_discard = True  # checked in finally block
-                turn.needs_conversation_discard = needs_conversation_discard
-                slot.append(
-                    "error",
-                    "⟳ The backend keeps rejecting this conversation — "
-                    "restarting the model session and retrying (this chat's "
-                    "messages are kept; the model rebuilds its working "
-                    "context from them)…",
-                    "msg msg-err",
-                    meta={"kind": TRANSIENT_RETRY_KIND},
-                )
-                # The verbatim requeue carries the retry identity forward via
-                # _queue_recovery itself (one mechanism for every recovery
-                # family), so this site needs no site-local re-stamp.
-                _queue_recovery(turn, 0, message, kind=SYNTHETIC_RECOVERY_KIND)
-                # Fresh conversation ⇒ fresh ladder for the recovery cycle.
-                slot._transient_5xx_retries = 0
-                slot._infra_retries = 0
-            else:
-                _err_text, _ = redact_exfiltration_urls(str(exc))
-                _err_text, _ = redact_credentials(_err_text)
-                # Fallback-chain story (agent.fallback_model): when this cycle
-                # walked fallback candidates and STILL landed here, the error
-                # card must tell the whole story — the primary throttled AND
-                # every fallback tried was also unavailable — not just the last
-                # candidate's error. Model ids come from config (LLM-reachable
-                # via the MCP config-write path), so they pass the same
-                # redaction as the error text.
-                if slot._fallback_walked:
-                    _fb_story = (
-                        f"{slot._fallback_primary_model or 'The selected model'} throttled; "
-                        f"fallbacks {', '.join(slot._fallback_walked)} also unavailable. "
-                    )
-                    _fb_story, _ = redact_exfiltration_urls(_fb_story)
-                    _fb_story, _ = redact_credentials(_fb_story)
-                    _err_text = _fb_story + _err_text
-                # Structural tag for a model-entitlement rejection, so the
-                # frontend can render the fix (model picker / Settings -> Chat)
-                # instead of a Continue that re-runs the rejection. Decided from
-                # the same evidence the formatter used — the rejected id is
-                # absent from the session's advertised list — never from the
-                # prose, which is what a copy edit or translation would move.
-                # The same seam carries the sign-in tag: a session the upstream
-                # rejected gets a "Sign in to Kiro" affordance instead.
-                _unentitled_meta = _terminal_error_meta(exc)
-                slot.append(
-                    "error",
-                    f"⏱️ {_err_text}" if "timed out" in _msg else f"❌ {_err_text}",
-                    "msg msg-err",
-                    meta=_unentitled_meta,
-                )
-                # Record a STRUCTURAL terminal outcome for this slot's last turn,
-                # but ONLY for a self-driven nudge fire (``_directive_self_wake``).
-                # A malformed-request rejection is deterministic in the payload's
-                # SHAPE: re-sending the identical context reproduces it, so the
-                # auto-nudge loop must stop re-firing rather than spend cycle
-                # after cycle on the same rejection. The flag is read by the fire
-                # path to STOP the loop, so it must reflect the LOOP's OWN cycle:
-                # a HUMAN turn that happens to be malformed on a slot that also
-                # carries an active loop must NOT set it, or the next fire would
-                # stop an unrelated loop the human never drove. The nudge turn is
-                # the only producer marked ``_directive_self_wake`` (gateway sets
-                # it on the fire path), so gating here is exactly that scope.
-                # Cleared at the start of every genuine new turn so a human
-                # /clear-then-message re-arms the loop. getattr-guarded: only
-                # AcpError carries the attribute, and this branch also catches
-                # plain errors.
-                if _directive_self_wake and getattr(exc, "structural_terminal", False):
-                    slot._last_turn_structural_terminal = True
-                    # Scope the verdict to the loop id AND the config generation
-                    # it fired under. The fire guard applies the stop through an
-                    # ATOMIC (id, generation) fence in AutoNudgeService, so a
-                    # stale completion of an old instruction cannot stop a loop
-                    # whose config advanced (A->B->A). loop id is still recorded
-                    # because a generation is per-loop, not globally unique.
-                    slot._last_turn_structural_terminal_loop_id = _directive_loop_id
-                    slot._last_turn_structural_terminal_loop_gen = _directive_loop_gen
-                # A cycle that never obtained a model session. Same scope rule as
-                # the structural verdict above -- only a self-driven nudge fire
-                # counts, or a human turn that happened to be starved would spend
-                # an unrelated loop's stand-down budget. The streak itself lives on
-                # the loop (``notify_cycle_start_failed``), which backs the loop off
-                # and eventually stands it down instead of firing cycle after cycle
-                # that can only fail the same way. Read with getattr: the two ACP
-                # exception families tag this fact independently and share no base.
-                _note_cycle_start_failure(slot.key, exc, self_wake=_directive_self_wake)
-                # A cycle that DID reach a model session and dispatched but then
-                # died terminally here -- a backend error after retries were spent,
-                # a persistent tool error, a prompt timeout. The gate (self-wake
-                # only, structural / session-start / pre-dispatch excluded, scoped
-                # to the fired loop's config generation) lives in the helper, which
-                # the generic ``except`` arm below also calls -- a report in only
-                # one arm would miss whichever death the other serves. No row meta
-                # is resolved in this arm (a structural rejection is excluded by its
-                # own ``exc`` tag, and the pre-dispatch classes land in the generic
-                # arm, not here), so ``err_meta`` is None.
-                await _note_cycle_failure(
-                    slot.key,
-                    exc,
-                    self_wake=_directive_self_wake,
-                    loop_id=_directive_loop_id,
-                    expected_generation=_directive_loop_gen,
-                )
-                # This branch ENDS the retry cycle: the error is terminal and
-                # nothing is re-queued. Refresh the transient-5xx budget now so the
-                # NEXT cycle — the Continue press this very error message invites
-                # ("retry in a moment"), or a new user message — gets the designed
-                # TRANSIENT_RETRIES fresh attempts. Without this, the budget
-                # consumed by a failed cycle leaks into every later cycle (the
-                # happy-path reset only runs when a cycle COMPLETES), so after one
-                # exhaustion ❌ a single further 5xx fails instantly with zero
-                # retries until some turn happens to finish cleanly. Loop safety is
-                # unchanged: the reset happens only on a NO-REQUEUE exit, so a new
-                # budget always requires a new user- or system-initiated cycle —
-                # automatic retry chains within a cycle stay bounded at
-                # TRANSIENT_RETRIES. (_posttoken_retry_used needs no counterpart
-                # here: it is already refreshed at genuine-turn start.)
-                slot._transient_5xx_retries = 0
-                if _prompt_depth == 0:
-                    _turn_retry_outcomes(slot, "exhausted")
-                # Same NO-REQUEUE-exit rule for the L1 gateway-capacity count:
-                # without it a cycle whose L1 continuation died here leaves the
-                # slot reading "recovering" on the health panel until some later
-                # turn happens to land (the happy-path reset only runs when a
-                # cycle COMPLETES).
-                slot._infra_retries = 0
-                # Same terminal-cycle refresh for the fallback-chain walk state
-                # (the sticky _active_fallback_model deliberately survives — the
-                # session really is on the fallback until the restore probe
-                # moves it back).
-                slot._fallback_candidate_idx = 0
-                slot._fallback_walked = []
+            await _on_acp_error_card(turn, exc)
+    except AcpRequestTimeout as exc:
+        turn._msg = str(exc)
+        await _on_request_timeout(turn, exc, agent_started=_agent_started)
     except _AppAgentNotLoaded as exc:
-        # An app-owned slot whose agent never materialized, even after the
-        # self-heal warm. Deliberately terminal: running the default agent here is
-        # the exact silent substitution this guards against. Surface the naming
-        # card through the same ``slot.append("error", ...)`` path as every other
-        # terminal turn error, but do NOT record a session failure — nothing
-        # failed to run, the agent simply is not loaded yet, and the user's next
-        # send (once the warm lands) should start clean.
-        logger.warning("App agent not loaded for slot %s: %s", slot.key, exc)
-        slot.append("error", str(exc), "msg msg-err")
-        _crew_log_error = type(exc).__name__
-        turn._crew_log_error = _crew_log_error
+        await _on_app_agent_not_loaded(turn, exc)
     except SessionClosingError:
-        # Shutdown race, not a turn failure: the SessionManager began closing
-        # while this turn was still in prep — get_or_create's registration gate
-        # re-checks _closing under its lock and refuses to register a session
-        # behind the shutdown snapshot (the provider it had already started is
-        # hard-killed by the allocation path's own cleanup, logged as "killed
-        # PID … for leaked provider"). Mirror the in-turn begin_turn gate in
-        # _turn_dispatch_gates: log quietly, append no error card, and record no session
-        # failure — nothing about this session is unhealthy, the gateway is
-        # exiting, and the user's next send lands on the restarted process.
-        logger.info("Aborting turn for %s — gateway is shutting down", slot.key)
-        # This arm carries no `as exc` binding, so the class is named literally
-        # -- the same shape as the CancelledError arm above. It is read only when
-        # the turn had already opened; the documented raise happens in turn prep,
-        # which leaves `_crew_log_turn_open` False and the finally emits nothing at
-        # all. Naming it here is what keeps a turn closed by a shutdown from
-        # being recorded as an unnamed failure.
-        _crew_log_error = "SessionClosingError"
-        turn._crew_log_error = _crew_log_error
+        await _on_session_closing(turn)
     except Exception as exc:
-        _memory_preparation_admitted = turn._memory_preparation_admitted
-        session_key = turn.session_key
-        if _is_pre_spawn_refusal(exc):
-            # An expected refusal before any agent process ran: the reason is
-            # the whole story, and a traceback would read as a crash.
-            logger.warning("Dashboard chat refused in slot %s: %s", slot.key, exc)
-        else:
-            logger.exception("Dashboard chat error in slot %s", slot.key)
-        _crew_log_error = type(exc).__name__
-        turn._crew_log_error = _crew_log_error
-        # A prompt timeout from the shared runtime (AcpRequestTimeout) and any
-        # other non-AcpError end land here: keep what streamed as the
-        # interrupted reply, with its footer and usage row, like every other
-        # abnormal end. Guarded so a failure here can never cost the error card.
-        try:
-            await _persist_partial_reply(turn, "error: terminal")
-        except Exception:
-            logger.debug("Keeping the partial reply failed for slot %s", slot.key, exc_info=True)
-        _err_text, _ = redact_exfiltration_urls(str(exc))
-        _err_text, _ = redact_credentials(_err_text)
-        from kiro_crew.memory_startup import MemoryStartupUnavailable
-        from kiro_crew.memory_stores import UnknownMemoryStore  # noqa: F811
-
-        _err_meta: dict | None = None
-        if isinstance(exc, (_MemoryUnavailable, UnknownMemoryStore)):
-            _err_meta = {"code": "memory_unavailable"}
-        elif isinstance(exc, CapabilityError) and exc.code in _SESSION_START_REFUSAL_TEXT:
-            # A session-start capability refusal a retry repeats unchanged. The
-            # row names the code's own fix, and the card offers that fix (or
-            # none) instead of Resume.
-            _refusal_text = _SESSION_START_REFUSAL_TEXT[exc.code]
-            if exc.code == "project_identity_changed" and not exc.project:
-                _refusal_text = _PROJECT_CHANGED_OTHER_TEXT
-            _err_text = f"{exc.code}: {_refusal_text.format(file=exc.file, project=exc.project)}"
-            _err_meta = {"code": exc.code, "member": exc.member}
-            if exc.file:
-                _err_meta["file"] = exc.file
-            if exc.project:
-                _err_meta["project"] = exc.project
-        elif (
-            isinstance(exc, CapabilityStartupError) and str(exc) == "capability_harness_unsupported"
-        ):
-            # The bare code names neither the setting nor the saved spec, and
-            # changing agent.acp_backend does nothing for a member chat.
-            _err_text = (
-                "capability_harness_unsupported: This crew member has saved "
-                "capabilities, and the backend its chats run on "
-                "(agent.member_acp_backend, not agent.acp_backend) cannot load "
-                "them. Set agent.member_acp_backend to "
-                f"{_member_capable_backend_names()}, or reset the member's "
-                "Capabilities page, then start a new chat."
-            )
-            _err_meta = _terminal_error_meta(exc)
-        elif (
-            isinstance(exc, CapabilityStartupError)
-            and str(exc) == "capability_tool_limits_unsupported"
-        ):
-            _err_text = (
-                "capability_tool_limits_unsupported: This crew member's saved "
-                "capabilities turn off single tools on an MCP server. The backend "
-                "its chats run on (agent.member_acp_backend) cannot turn off single "
-                "tools, so they would be on. On the member's Capabilities page, turn "
-                "the whole server off or turn those tools back on, or set "
-                "agent.member_acp_backend to kiro, then start a new chat."
-            )
-            _err_meta = _terminal_error_meta(exc)
-        else:
-            # A session start on the SHARED runtime lands here (see the sibling
-            # note below), and its ``session_start_failed`` tag is what lets the
-            # Continue endpoint count consecutive failed starts: the start
-            # registered no session, so ``record_failure`` a few lines down
-            # returns False and counts nothing. Every other exception reaching
-            # this arm carries none of the tags and keeps its plain row.
-            _err_meta = _terminal_error_meta(exc)
-        slot.append("error", _err_text, "msg msg-err", meta=_err_meta)
-        # The SIBLING of the tagged-start report in the AcpError branch above.
-        # A session start on the SHARED runtime raises AcpRequestTimeout /
-        # AcpSessionStartTimeout, which descend from AcpRuntimeError and not from
-        # AcpError, so they land here -- and a member slot is exactly the
-        # population that runs there. Reporting only in the AcpError branch would
-        # leave the loops this bound exists for never backing off.
-        _note_cycle_start_failure(slot.key, exc, self_wake=_directive_self_wake)
-        # The SIBLING of the failed-cycle report in the AcpError branch above,
-        # for the same reason the start-failure report is duplicated here: a
-        # cycle that reached a session and dispatched but then died does not
-        # always raise an AcpError. A prompt timeout (AcpRequestTimeout) and a
-        # wedged session (AcpSessionStartTimeout) descend from AcpRuntimeError,
-        # not AcpError, so they land in THIS arm, and an exhausted retry or a
-        # plain Exception does too. Charging the streak only in the AcpError
-        # branch would leave a loop failing this way firing cycle after cycle
-        # that only fails the same way -- the exact waste this bound ends. The
-        # gate is the helper's: same self-wake scope and the structural /
-        # session-start exclusions as the AcpError arm, PLUS the pre-dispatch
-        # exclusion that only this arm needs. A memory store that would not open
-        # (``memory_unavailable``) and a member agent file changed out of band
-        # (``materialization_changed``) never reached a session at all, so the
-        # "reached a session and then died" stand-down -- and the operator notice
-        # that names a backend/tool/timeout cause -- must not fire for them. They
-        # are identified by the ``_err_meta`` resolved just above, passed through
-        # so the helper needs no new classification. A plain internal bug keeps
-        # charging: a self-wake cycle that dispatches and raises the same bug
-        # every interval is exactly the no-progress waste this bound ends.
-        await _note_cycle_failure(
-            slot.key,
-            exc,
-            self_wake=_directive_self_wake,
-            loop_id=_directive_loop_id,
-            expected_generation=_directive_loop_gen,
-            err_meta=_err_meta,
-        )
-        if not (isinstance(exc, MemoryStartupUnavailable) and not _memory_preparation_admitted):
-            await state.sessions.record_failure(session_key)
+        await _on_error(turn, exc)
     finally:
+        running_bot_turns.end(turn)  # first, so nothing below can skip it; never raises
+        _disarm_first_event_notice(turn)
+        trace_turns.release_turn_root(_trace_root)
+        state.release_turn_heartbeat(turn)
+        if _timed:
+            # A turn with no visible output (error, stop, tool-only, cancel)
+            # still reports where its time went; emit is once per record.
+            turn_timing.emit("no_visible")
+        else:
+            turn_timing.resume(_timing_hidden)
+        await _close_agent_turn_stream(turn)
+        clear_live_thinking(slot)
         # An interrupted or unexecuted proposal must not survive into a turn
         # whose backend may reuse its call id. Executed walker work is separate.
-        _acquired = turn._acquired
-        _auth_required = turn._auth_required
-        _compaction_completed = turn._compaction_completed
-        _crew_log_error = turn._crew_log_error
-        _crew_log_sid = turn._crew_log_sid
-        _crew_log_step = turn._crew_log_step
-        _crew_log_step_t0 = turn._crew_log_step_t0
-        _crew_log_terminal = turn._crew_log_terminal
-        _crew_log_turn_no = turn._crew_log_turn_no
-        _crew_log_turn_open = turn._crew_log_turn_open
-        _deferred_options_expiry = turn._deferred_options_expiry
-        _escalation = turn._escalation
-        _first_turn_history_assembled = turn._first_turn_history_assembled
-        _had_empty_response_verdict = turn._had_empty_response_verdict
         _local_turn_marker_generation = turn._local_turn_marker_generation
-        _memory_preparation_admitted = turn._memory_preparation_admitted
-        _mirror_active_task = turn._mirror_active_task
-        _mirror_active_task_title = turn._mirror_active_task_title
-        _mirror_chan = turn._mirror_chan
-        _mirror_stream_ts = turn._mirror_stream_ts
-        _mirror_thread = turn._mirror_thread
-        _native_card_output = turn._native_card_output
-        _native_tracker = turn._native_tracker
-        _needs_reinjection = turn._needs_reinjection
-        _recovering_compaction = turn._recovering_compaction
-        _replay_accepted_this_turn = turn._replay_accepted_this_turn
-        _responsive_recovery = turn._responsive_recovery
-        _responsive_turn = turn._responsive_turn
-        _seen_tool_identity = turn._seen_tool_identity
-        _shell_tool_calls = turn._shell_tool_calls
-        _stop_reason = turn._stop_reason
-        _terminal_synthetic = turn._terminal_synthetic
-        _turn_emitted = turn._turn_emitted
-        _turn_flushed_visible_text = turn._turn_flushed_visible_text
-        _turn_landed = turn._turn_landed
-        _turn_msg_boundary = turn._turn_msg_boundary
-        _turn_priority = turn._turn_priority
-        _turn_start_mid = turn._turn_start_mid
-        _turn_started = turn._turn_started
-        _turn_t0 = turn._turn_t0
-        _turn_thought = turn._turn_thought
-        _turn_tool_calls = turn._turn_tool_calls
-        _turn_tool_identities = turn._turn_tool_identities
-        client = turn.client
-        needs_conversation_discard = turn.needs_conversation_discard
-        needs_session_reset = turn.needs_session_reset
-        session_key = turn.session_key
         slot._git_repo_touch_pending.clear()
         slot._git_repo_touch_terminal.clear()
         slot._git_repo_touch_overflow = False
-        # First: hand back the session-switch lock if this turn exited between
-        # its acquire and its post-registration release. Before anything that
-        # can await, and before the refusal-fallback restore below takes the
-        # same lock -- otherwise a turn that failed to register would block
-        # every switch on its session until the gateway restarts.
-        if turn._dispatch_lock_held:
-            turn._dispatch_lock_held = False
-            turn._dispatch_lock.release()
-        # Second: record this turn's outcome for its tail. Everything the tail
-        # needs is known by now, and any step below can raise or be cut short by
-        # a second cancel; recorded first, the exit guard then runs the tail with
-        # THIS turn's policy rather than an early exit's.
-        # The AutoNudge facts are the ones only this frame holds: what the turn
-        # dispatched and what it answered. The wake judge's feedback loop labels
-        # its own verdict from them -- a woken turn that changed nothing and
-        # answered short is the quiet-cycle shape the judge should have
-        # suppressed. The IDENTITIES go with the count because a count alone
-        # cannot tell a read from a write, which made that label constant-true;
-        # this is the same tuple the read-only-preparation check already reads,
-        # so the names cost nothing extra to collect. None is retained: the
-        # service reduces them to one boolean and two numbers. A nudge turn
-        # labels its verdict only when its response lands; failed and cancelled
-        # turns keep the retry unlabelled.
-        turn_exit.outcome = _TurnOutcome(
-            auth_required=_auth_required,
-            memory_admitted=_memory_preparation_admitted,
-            start_priority=_turn_priority,
-            nudge_facts={
-                "tool_calls": _turn_tool_calls,
-                "tool_identities": tuple(_turn_tool_identities),
-                "reply_text": turn.assistant_text if isinstance(turn.assistant_text, str) else "",
-                "reply_flushed": _turn_flushed_visible_text,
-                "nudge_turn": _directive_self_wake and _turn_landed,
-            },
+        await _turn_record_outcome(turn)
+        # A notice still held here is one an early exit left behind.
+        _finish_harness_notices(turn)
+        # The engine's fallback walk, said once whatever path ended the turn.
+        _engine_fallback.finish_engine_fallback(
+            slot,
+            turn._engine_fallback_walk,
+            stop_reason=turn._stop_reason,
+            cancelled=turn._crew_log_error == "CancelledError",
         )
-        # The turn's crew log closers, in the one order a reader can trust: every
-        # `message/sent` for this turn has now been flushed, so the tool closer,
-        # the last step's completion and the turn's own completion land after the
-        # text they close over. Emitted HERE rather than at the terminal event
-        # because several recovery paths return before that event is reached, and
-        # a stash that never runs leaves a turn open in the file forever.
-        # Derived-tier escalation hears how a routed turn ended. A no-op for a
-        # session with no routed turn in flight, which is every session while
-        # ``decisions.model_route_derive`` is off.
-        _settle_jev_route(session_key, _jev_route_turn_ok(_crew_log_terminal))
-        if _crew_log_terminal is not None:
-            # Any tool still open produced no result frame of its own. Closed
-            # before the turn completes so a turn never completes with an open
-            # call inside it -- the shape the interrupted-turn repair exists to
-            # fix, which a live turn must not produce in the first place.
-            crew_log_emit.close_open_tool_calls(_crew_log_sid, _crew_log_turn_no)
-            # The turn's LAST model call has no tool group after it to close it,
-            # so the turn's end does.
-            crew_log_emit.on_step_completed(
-                _crew_log_sid,
-                _crew_log_turn_no,
-                _crew_log_step,
-                ms=int((time.monotonic() - _crew_log_step_t0) * 1000),
-            )
-            crew_log_emit.on_turn_completed(_crew_log_sid, _crew_log_turn_no, **_crew_log_terminal)
-            _crew_log_terminal = None
-            turn._crew_log_terminal = _crew_log_terminal
-            _crew_log_turn_open = False
-            turn._crew_log_turn_open = _crew_log_turn_open
-        elif _crew_log_turn_open:
-            # The turn RAN and ended without its terminal event: the stream raised,
-            # or a recovery path (stale turn, tool stall, pipe death) returned
-            # before it. Closed here rather than left open, because this process
-            # OBSERVED the end -- and an open `turn/started` says the opposite, that
-            # the writer died mid-turn. Nothing in this process would ever correct
-            # it: the interrupted-turn repair is opt-in and only a resume asks for
-            # it, so a later resume would close it as an interruption that never
-            # happened, stamped at the last real entry's time.
-            #
-            # Same closer order as the measured path, for the same reason. Only
-            # locals bound BEFORE the stream are read: `_provider_name` and
-            # `_record_model` are assigned inside the terminal-event arm, so
-            # naming them here would raise inside a `finally` and mask the very
-            # exception that brought us here.
-            crew_log_emit.close_open_tool_calls(_crew_log_sid, _crew_log_turn_no)
-            crew_log_emit.on_step_completed(
-                _crew_log_sid,
-                _crew_log_turn_no,
-                _crew_log_step,
-                ms=int((time.monotonic() - _crew_log_step_t0) * 1000),
-            )
-            crew_log_emit.on_turn_failed(
-                _crew_log_sid,
-                _crew_log_turn_no,
-                error=_crew_log_error,
-                duration_ms=int((time.monotonic() - _turn_t0) * 1000),
-                model=turn._turn_model,
-                provider=turn.provider_name,
-                depth=_prompt_depth,
-            )
-            _crew_log_turn_open = False
-            turn._crew_log_turn_open = _crew_log_turn_open
-        # Poisoned-conversation streak break — in the FINALLY on purpose (fork
-        # GPT review): several recovery paths (stale-turn, tool-stall,
-        # pipe-death) `return` before the main completion block, and a turn
-        # with model activity that exits through them must STILL break the
-        # exhaustion streak — the backend demonstrably served this
-        # conversation. Safe against the terminal AcpError handler's streak
-        # increment: incrementing requires ZERO activity, so the two are
-        # mutually exclusive by construction and this can never clobber a
-        # legitimate increment. One-shot re-arm stays landed-turn-only.
-        _escalation.record_activity(emitted=_turn_emitted, thought=_turn_thought)
-        # Completion can be bypassed by cancellation, provider errors, or timeouts.
-        # Close cards idempotently and retain only bounded terminal records for
-        # reconnect replay until the next turn installs a fresh tracker.
-        # Snapshot which children were still unfinished FIRST — close_all
-        # force-marks every card done, and terminal entries linger in the
-        # tracker for replay, so reading the tracker afterwards would blame
-        # long-completed children for a later ceiling timeout.
-        _children_unfinished_final = any(not _i.get("done") for _i in _native_tracker.values())
-        try:
-            _native_subagent_close_all(state, slot, _native_tracker, _native_card_output)
-        finally:
-            slot._native_subagent_tracker = _retain_terminal_native(_native_tracker)
-            slot._native_subagent_output = {}
-        slot._batch_rejected = False
-        slot._batch_rejected_cause = ""
-        # Stash the hang-attribution snapshot BEFORE dropping the client ref:
-        # if this turn was cut by the dashboard ceiling (_bounded_turn), the
-        # done-callback (finish_turn_task) runs AFTER this finally, when
-        # _acp_client is already None — it reads these two fields to emit
-        # kirocrew.turn.timeout.cause for the ceiling path.
-        _lc = slot._acp_client
-        slot._last_turn_awaiting_permission = bool(
-            getattr(_lc, "_awaiting_permission", False)
-            or getattr(getattr(_lc, "_handle", None), "_awaiting_permission", False)
-        )
-        slot._last_turn_children_announced = _children_unfinished_final
-        # Steer handle: turn is over, drop the live client ref so a late steer
-        # can't target a dead session (the route also re-checks running state).
-        slot._acp_client = None
-        # Same lifecycle for the segment-cut handle: a late steer must not
-        # flush into a finished turn's (already-flushed) locals.
-        slot._steer_segment_cut = None
-        # Same lifecycle for the child-fidelity opt-in latched at turn start:
-        # it is THIS consumer's promise to render the low-fidelity downgrade
-        # card. Leaving it set would let a later, fidelity-UNAWARE consumer of
-        # the same provider/handle inherit the opt-in and silently disable the
-        # handle-level fail-close choke point.
-        try:
-            setattr(client, "child_fidelity_aware", False)
-        except Exception:
-            pass
-        # Ensure file changes always surface, even on cancel/error. Wrapped so
-        # a raise here cannot skip the re-arm below and re-introduce the orphan
-        # bug this fix prevents.
-        try:
-            _flush_file_changes(
-                slot,
-                turn_boundary=_turn_msg_boundary,
-                turn_start_mid=_turn_start_mid,
-                turn_had_shell=bool(_shell_tool_calls),
-            )
-        except Exception:
-            logger.debug("_flush_file_changes failed", exc_info=True)
-        # Replay settlement belongs on the one path every turn exit crosses.
-        # A clean, non-synthetic landed end_turn is the only ordinary terminal
-        # whose fresh native transcript is durable enough to replace the prior
-        # full-history SID. Exceptions, hard cancellation, synthetic completion,
-        # recovery returns and unlanded terminals re-arm the lease; close_all then
-        # sees provider_switch_replay and preserves the old SID on restart.
-        if _replay_accepted_this_turn:
-            try:
-                _replay_landed = (
-                    _turn_landed
-                    and _stop_reason == STOP_REASON_END_TURN
-                    and not _terminal_synthetic
-                    and not _had_empty_response_verdict
-                )
-                if _replay_landed:
-                    if not state.sessions.commit_provider_switch_replay_sid(session_key):
-                        state.sessions.mark_provider_switch_replay(session_key)
-                else:
-                    state.sessions.mark_provider_switch_replay(session_key)
-            except Exception:
-                logger.debug("settling replay SID failed", exc_info=True)
-                try:
-                    state.sessions.mark_provider_switch_replay(session_key)
-                except Exception:
-                    logger.debug("re-arming replay after settlement failure failed", exc_info=True)
-        # This turn consumed the one-shot post-compaction re-injection flag but
-        # never landed, so the prompt carrying the skills index was discarded —
-        # an early return (stale-recover / tool-stall / error re-queue), an
-        # except arm, a hard CancelledError, a graceful cancel, or an empty
-        # re-queue. Put the flag back here rather than at the success check,
-        # because most of those paths never reach it; without this the index is
-        # lost for the remaining life of the session. Wrapped for the same
-        # reason as the flush above.
-        #
-        # The member condition rides the same re-arm for the same reason: a
-        # member DM's FIRST turn that dies before landing (MemberRulesUnreadable
-        # abort, provider error — or a user Stop, whose cancelled completion
-        # never enters the except arm at all) leaves a warm session client, so
-        # the next turn would skip both member-section injection paths — no
-        # identity, no working protocol, and above all no [PERMANENT RULES].
-        # Re-arming here (the one block on EVERY exit path) makes the next turn
-        # rebuild the member section; the rules read inside stays fail-closed
-        # until the user repairs or clears the file.
-        rearm_reinjection(
-            state.sessions,
-            session_key,
-            consumed=_needs_reinjection or turn._member_session_start_pending,
-            landed=_turn_landed,
-        )
-        rollback_skill_bodies(state.context_builder, session_key, landed=_turn_landed)
-        if (
-            _turn_landed
-            and not _stop_pressed(turn)
-            and _responsive_turn.recovery is _responsive_recovery
-        ):
-            _responsive_turn.recovery = []
-        # Settle the durable FRESH first-turn history debt. The suppression arm of
-        # the context branch already paid it directly (a reset asked to forget). The
-        # build arm only ASSEMBLED the replay — it reaches, and is durably KEPT by,
-        # the provider only on a turn kiro-cli does not discard or re-queue. Settle
-        # when the TURN'S TERMINAL is a normal ``end_turn`` the provider kept —
-        # a non-synthetic ``STOP_REASON_END_TURN`` with no empty-response verdict —
-        # NOT on ``_turn_landed`` (a reliability-metric flag that excludes
-        # promise-only / leaked-tool / infra-recovery turns, which still ended
-        # normally and were kept). Every other exit keeps the debt armed, which is
-        # exactly what the re-queue needs:
-        #   • pre-output backend 5xx — raises before any terminal; re-queued onto
-        #     this live session, so the re-queue must rebuild history.
-        #   • user Stop / cancel — a cancelled completion still sets
-        #     ``_saw_terminal_event``, but kiro-cli DISCARDS the cancelled turn
-        #     (the one carrying the assembled replay), so the provider does not
-        #     keep it; the next prompt must rebuild it.
-        #   • empty-response verdict — the empty-response rung re-queues the
-        #     message, so that turn is not durably kept either.
-        # Acceptance without assembly is a slash command's native output (``/help``)
-        # — it never built context, so it must not settle a debt it never paid.
-        # Nothing re-arms the debt after it clears, so it cannot re-inject forever.
-        #
-        # A COMPLETED mid-turn compaction is the one accepted terminal the
-        # landed-``end_turn`` test cannot see: ``_recovering_compaction`` is itself
-        # a guard on the landed-success block (:19151/:19268/:19281), so a turn
-        # that summarized its window never sets ``_turn_landed`` — yet the backend
-        # DID accept the prompt and now holds a summarized live session, and the
-        # queued continuation runs ON that same session. Leaving the debt armed
-        # there makes the continuation re-prepend the full pre-compaction replay
-        # INTO the just-summarized session (the fresh first turn carries the
-        # largest replay of the session, which is exactly what fills the window
-        # mid-turn). This is distinct from the discarded / re-queued cases above:
-        # a completed compaction is durably kept, so it settles. A STARTED-but-not-
-        # completed compaction (``_recovering_compaction`` without
-        # ``_compaction_completed``) is NOT yet durable, so it stays armed.
-        # Settle on the TERMINAL itself — a normal ``end_turn`` the provider
-        # kept — NOT on ``_turn_landed``. ``_turn_landed`` is a reliability-metric
-        # flag deliberately left False for promise-only, leaked-tool and
-        # infra-recovery turns (:15862-15889): those turns are not COUNTED as a
-        # landed success, but they still ended on a normal ``end_turn`` and the
-        # provider kept the conversation — so the first-turn history IS delivered
-        # and must settle, or the next turn re-sends the full fresh history to a
-        # session that already holds it. Cancelled (``STOP_REASON_CANCELLED``) and
-        # empty-response (``_had_empty_response_verdict``) terminals are excluded
-        # here because kiro-cli discards / re-queues them, so they stay armed.
-        #
-        # EXIT THAT KEEPS THE SESSION (``_turn_emitted``) — the general rule the
-        # ``end_turn`` disjunct is one instance of. Once assistant tokens or a
-        # tool call have STREAMED (``_turn_emitted``), the live kiro-cli session
-        # already holds the assembled prompt and the full first-turn history —
-        # the exact premise the post-token recovery arm settles on
-        # (``acp_recovery.py``). That retention does NOT depend on how the turn
-        # then ENDS: a non-transient backend error (a validation/refusal
-        # ``AcpError``), a timeout, or a generic ``except`` AFTER output lands in
-        # the terminal ``else`` (the generic AcpError exit), which sets no
-        # ``end_turn`` terminal and does NOT reset the session — so the SAME live
-        # session, still holding that history, serves the next turn. Leaving the
-        # debt armed there made the next FRESH-claimed turn re-prepend the whole
-        # conversation into a session that already held it (buluoray B1 /
-        # iamwhatever: the sibling of the post-output transient settle, treated
-        # oppositely). Settling on ``_turn_emitted`` closes that exit the same way
-        # the transient arm does. It is STILL excluded on the two states kiro-cli
-        # does not keep: a user Stop (``STOP_REASON_CANCELLED`` — the cancelled
-        # turn carrying the replay is discarded, so a cancel-after-output stays
-        # armed, which iamwhatever accepted) and an empty-response verdict
-        # (``_had_empty_response_verdict`` — re-queued). A pre-output exit
-        # (``not _turn_emitted``: a pre-stream 5xx re-queue, a bare early return)
-        # never streamed, so the history did NOT reach the provider and the debt
-        # correctly stays armed for the re-queue to rebuild.
-        _first_turn_history_delivered = (
-            (
-                _stop_reason == STOP_REASON_END_TURN
-                and not _terminal_synthetic
-                and not _had_empty_response_verdict
-            )
-            or (
-                _turn_emitted
-                and _stop_reason != STOP_REASON_CANCELLED
-                and not _had_empty_response_verdict
-            )
-            or (_recovering_compaction and _compaction_completed)
-        )
-        if _first_turn_history_assembled and _first_turn_history_delivered:
-            try:
-                state.sessions.consume_first_turn_history_owed(session_key)
-            except Exception:
-                logger.debug("settling first-turn history debt failed", exc_info=True)
-        # Clean up mirror stream on any exit path.
-        #
-        # The release below MUST happen however this block exits. Each await in
-        # here is already guarded against ``Exception``, but ``CancelledError``
-        # derives from ``BaseException`` (since 3.8), so a cancellation
-        # delivered while one of them is suspended slips past every
-        # ``except Exception`` and skips the release entirely.
-        #
-        # The permit is keyed by SESSION, so leaking it does not merely lose
-        # this turn: the session reads as permanently busy, every later turn for
-        # it blocks forever, no queued turn drains, and only a gateway restart
-        # clears it. The nested try/finally makes the release unconditional
-        # while preserving the reset-then-release ordering.
-        try:
-            if _deferred_options_expiry:
-                _deferred_options_expiry = False
-                turn._deferred_options_expiry = _deferred_options_expiry
-                await expire_slack_options(state, session_key)
-            if _mirror_stream_ts and state.slack_client and _mirror_chan:
-                try:
-                    # Fenced for the same reason the in-progress append is: if that
-                    # one was withheld, marking it complete here would publish the
-                    # title for the first time. This runs BEFORE the fence is
-                    # cleared below, so it still sees the turn's own records.
-                    if (
-                        _mirror_active_task
-                        and not cross_surface_withheld(state, slot)
-                        and not slack_publication_withheld(
-                            state, slot, _mirror_chan, _mirror_thread
-                        )
-                    ):
-                        await state.slack_client.append_task(
-                            _mirror_chan,
-                            _mirror_stream_ts,
-                            _mirror_active_task,
-                            _mirror_active_task_title,
-                            "complete",
-                        )
-                except Exception:
-                    logger.debug("Task append cleanup failed", exc_info=True)
-                try:
-                    await state.slack_client.stop_stream(_mirror_chan, _mirror_stream_ts)
-                except Exception:
-                    logger.debug("Stream cleanup failed", exc_info=True)
-            if _acquired and (needs_session_reset or needs_conversation_discard):
-                # Neither branch below goes through `_reset_slot_session`, so the
-                # withhold verdict is dropped here: both replace the session that
-                # advertised the model list (an agent switch can even change the
-                # provider), and the verdict describes that session. Dropped for
-                # both branches and before the await, so a failed teardown leaves
-                # the slot at "unknown" rather than carrying a verdict it can no
-                # longer vouch for.
-                slot.forget_session_model_state()
-                try:
-                    if needs_conversation_discard:
-                        # Poisoned-conversation escalation: clear ONLY the
-                        # resume sid (keeping the session-map entry with its
-                        # Slack thread/channel linkage), so the re-queued
-                        # recovery turn cold-starts a fresh native
-                        # conversation instead of session/load-ing the same
-                        # rejected one (which reset() would do).
-                        await state.sessions.discard_conversation(session_key)
-                    else:
-                        await state.sessions.reset(session_key)
-                except Exception:
-                    logger.warning("Failed to reset session %s after agent switch", session_key)
-                # Freshness push for open tabs. Unconditional where the old
-                # write-time retirement needed an outcome gate: the helper
-                # re-resolves the live child at call time, so a swallowed
-                # teardown failure leaves the child alive, the stamps still
-                # match, and nothing is broadcast (see
-                # _broadcast_expired_oauth_banners).
-                _broadcast_expired_oauth_banners(state, slot)
-        finally:
-            if _acquired:
-                # A successful reset() above already popped the key under its
-                # own lock, so this is a no-op on that path (the popped
-                # session's semaphore is discarded with it). Kept unconditional
-                # so a reset that failed or was cancelled still hands back the
-                # permit rather than stranding the session.
-                state.sessions.release(session_key)
-            # This turn's identity dies WITH its session, and inside the same
-            # finally for the same reason the release is: the reset above can be
-            # cancelled, and CancelledError derives from BaseException, so a
-            # clear placed after this block is simply skipped and the slot keeps
-            # advertising a turn that is gone.
-            #
-            # It must also land before `_start_next_queued_turn` further down
-            # can install the SUCCESSOR's key — a clear after that would wipe a
-            # live turn's identity and drop the cancel routes back to mutable
-            # routing. Compare-and-clear keeps that true if the ordering is ever
-            # rearranged: only the turn that installed a key may retire it.
-            #
-            # Outside the `_acquired` guard: the identity is published before
-            # the permit is taken, so a cold start that never acquired one still
-            # has something to retire.
-            if slot._active_turn_session_key == session_key:
-                slot._active_turn_session_key = ""
-            # Spelling-independent backstop for a directive call whose tool
-            # identity and result marker were both lost by the backend. The
-            # validated payload reached the gateway, but no frame claimed it,
-            # so every per-frame diagnostic above was structurally unreachable.
-            # Inspect only records parked during THIS turn: residue from an
-            # earlier abandoned turn must not blame the current one. Diagnostic
-            # only — claim, refusal, and expiry semantics stay unchanged.
-            await _report_unclaimed_directives(
-                state,
-                slot,
-                session_key,
-                _turn_started=_turn_started,
-                _seen_tool_identity=_seen_tool_identity,
-            )
+        await _turn_close_crew_log(turn)
+        # Dead-turn bell, fired at this ONE choke point so every terminal arm --
+        # stop-reason and exception alike -- rings through the same site, and a
+        # future terminal arm is covered by setting `turn.died_notice` rather
+        # than by remembering a scattered call. The producer is best-effort (it
+        # swallows its own errors), and skips app-owned chats and muted
+        # sessions; a retry arm leaves `died_notice` None, so an auto-recovering
+        # turn is silent.
+        if turn.died_notice:
+            _notify_turn_died(turn, turn.died_notice)
+        await _turn_release_handles(turn)
+        _held_flush_cancel = await _turn_flush_file_changes(turn)
+        await _turn_settle_debts(turn)
+        await _turn_release_session(turn)
         # Retire the in-flight marker once every transcript mutation is complete
-        # and the session permit above is released (an await here cannot skip
-        # that release), and only while the process is going to live on: during
+        # and the session permit is released in _turn_release_session (an await here
+        # cannot skip that release), and only while the process is going to live on: during
         # a shutdown the cancellation that ended this turn came from the process
         # dying, which is exactly the interruption the marker exists to record --
         # the graceful save writes it and the next start converts it. A turn
         # that landed inside the shutdown grace keeps its clear. Before the queue
         # drain below, so the successor's own marker is never overtaken by this
         # omission. Guarded so a failing save cannot skip the tail.
-        if not (_gateway_shutdown_requested(state) and not _turn_landed):
+        turn_exit.landed = turn._turn_landed
+        if not (_gateway_shutdown_requested(state) and not turn._turn_landed):
             try:
                 await _clear_local_turn_marker(state, slot, _local_turn_marker_generation)
             except Exception:
@@ -10342,8 +1740,12 @@ async def _run_chat(
         # The per-exit duties and the queue hand-off, in their one order. Run to
         # completion: a cancel landing inside the tail (a turn deadline during
         # the deferred-reset consume) is deferred until the hand-off ran, then
-        # re-raised, so the queue is never left behind a finished task.
+        # re-raised, so the queue is never left behind a finished task. A cancel
+        # the file-change flush in _turn_flush_file_changes held resurfaces here,
+        # once the hand-off has run, for the same reason.
         await run_to_completion(_end_turn_tail(state, slot, turn_exit))
+        if _held_flush_cancel is not None:
+            raise _held_flush_cancel
 
 
 # Every function the owners define runs on this module's globals, so a patch of

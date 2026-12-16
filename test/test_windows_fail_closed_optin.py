@@ -31,7 +31,7 @@ load-bearing rather than stylistic:
   skip exits 0 -- a canary that quietly stopped running would leave the job green
   while the contract it proves went unverified.
 * It patches NEITHER ``sys.platform`` NOR the settings probe. The platform is real
-  and the probe reads the real absent file. ``_settings_probe_answers_false``
+  and the probe reads the real absent file. ``test_settings_probe_answers_false_on_this_host``
   asserts that precondition explicitly and SKIPS a host that happens to carry the
   file, so a developer machine cannot produce a misleading result either way.
 * The policy is flipped by WRITING ``config.json`` to disk, not by patching
@@ -85,6 +85,7 @@ import pytest
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.testing.harness import _terminate_process_group
+from kiro_crew.testing.wait import wait_until
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "win32",
@@ -276,8 +277,12 @@ class TestWrapArgvContract:
         pins that, which is why it is pinned here: the platform default is a
         default, not an override.
         """
+        from kiro_crew.config.superseded_defaults import record_adoptions
         from kiro_crew.sandbox import SandboxUnavailableError, wrap_argv
 
+        # A stored false on Windows is adopted once as the stale pre-0.6.0 default;
+        # mark that one-shot done so this false reads as the operator's lockdown.
+        record_adoptions({"agent.sandbox_allow_unsandboxed_exec": False})
         _write_config(
             fresh_windows_home,
             {"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": False}},
@@ -496,6 +501,11 @@ def fresh_windows_gateway(fresh_windows_home, tmp_path):
         # Embeddings are default-on; never let a test kick the ~610MB download.
         "KIROCREW_SKIP_MODEL_DOWNLOAD": "1",
         "PYTHONUTF8": "1",
+        # A test-owned adoption pin table, absent so empty, as the harness gateway
+        # gets (``harness_environment``): the boot fetches no shipped pin from
+        # GitHub, so teardown never ends the gateway inside a clone that holds
+        # temp directories under this run's temp base.
+        "KIROCREW_HARNESS_ADOPTION_PINS": str(fresh_windows_home / "harness-adoption-pins.json"),
     }
     cmd = [
         sys.executable,
@@ -549,23 +559,25 @@ def _await_assistant_reply(gateway: _GatewayProc, slot: str, timeout: float) -> 
     persisted as well as pushed, and asserting on the persisted copy proves the
     turn actually completed instead of merely having been streamed.
     """
-    deadline = time.monotonic() + timeout
-    last_error: Exception | None = None
-    while time.monotonic() < deadline:
-        try:
-            detail = gateway.get(f"/api/chat/slots/{slot}")
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            last_error = exc
-            time.sleep(1.0)
-            continue
+
+    def _persisted_reply() -> str | None:
+        detail = gateway.get(f"/api/chat/slots/{slot}")
         for message in detail.get("messages", []):
             if message.get("role") == "assistant" and str(message.get("content", "")).strip():
                 return json.dumps(message)
-        time.sleep(1.0)
-    raise AssertionError(
-        f"no assistant reply within {timeout:.0f}s "
-        f"(last transport error: {last_error!r}) -- on a fresh Windows host this is "
-        "what a fail-closed ACP spawn looks like from the outside"
+        return None
+
+    # A transport error is "not yet": the gateway is still coming up or the turn
+    # is still running. The last one becomes the failure's cause.
+    return wait_until(
+        _persisted_reply,
+        timeout=timeout,
+        interval=1.0,
+        ignoring=(urllib.error.URLError, OSError, ValueError),
+        describe=lambda: (
+            "no assistant reply persisted on the slot -- on a fresh Windows host this is "
+            "what a fail-closed ACP spawn looks like from the outside"
+        ),
     )
 
 
@@ -585,20 +597,13 @@ class TestFreshWindowsGatewayDelegates:
         gateway = fresh_windows_gateway
         from kiro_crew.testing.fake_acp_backend import REPLY_TEXT
 
-        deadline = time.monotonic() + HEALTH_TIMEOUT_SECS
-        health: dict | None = None
-        last_error: Exception | None = None
-        while time.monotonic() < deadline:
-            try:
-                health = gateway.get("/api/health", timeout=10)
-                break
-            except (urllib.error.URLError, OSError) as exc:
-                last_error = exc
-                time.sleep(1.0)
-        if health is None:
-            raise AssertionError(
-                f"/api/health never answered within {HEALTH_TIMEOUT_SECS:.0f}s: " f"{last_error!r}"
-            )
+        wait_until(
+            lambda: gateway.get("/api/health", timeout=10) is not None,
+            timeout=HEALTH_TIMEOUT_SECS,
+            interval=1.0,
+            ignoring=(urllib.error.URLError, OSError),
+            describe=lambda: "/api/health never answered",
+        )
 
         # Restate both preconditions here so a future reader does not have to
         # infer them from the fixture. The gateway WRITES a default config.json at

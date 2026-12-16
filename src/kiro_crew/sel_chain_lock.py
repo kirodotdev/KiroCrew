@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
+from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.sel_reader import _PIN_BY_FD_SUPPORTED
 from kiro_crew.sel_trust_root import _HMAC_KEY_FILE, _TRUST_SUBDIR
 
@@ -123,18 +124,78 @@ def _try_join_chain_hold(key: str, kind: str) -> _ChainHold | None:
     -- the fail-closed direction, bounded by that append's own short work.
     """
     with _CHAIN_HOLDS_MUTEX:
-        hold = _CHAIN_HOLDS.get(key)
-        if hold is None:
+        return _join_chain_hold_locked(key, kind)
+
+
+def _join_chain_hold_locked(key: str, kind: str) -> _ChainHold | None:
+    """:func:`_try_join_chain_hold`'s body; the caller holds ``_CHAIN_HOLDS_MUTEX``."""
+    hold = _CHAIN_HOLDS.get(key)
+    if hold is None:
+        return None
+    if _on_event_loop() and hold.kind != "append":
+        raise OSError(
+            f"SEL chain lock is held by this process's {hold.kind}; "
+            "refusing to wait for it on the event-loop thread"
+        )
+    hold.count += 1
+    if kind != "append":
+        hold.kind = kind
+    return hold
+
+
+def _take_or_join_chain_hold(
+    key: str, fd: int, kind: str, attempt: Callable[[int], bool]
+) -> tuple[_ChainHold, bool] | None:
+    """Join this process's hold on *key*, or take the flock on *fd* and publish it.
+
+    Both steps run under ``_CHAIN_HOLDS_MUTEX``, the mutex every registry reader
+    takes, so a flock this process holds is in ``_CHAIN_HOLDS`` before any other
+    thread can look: a loop-side caller that finds the flock held and the
+    registry empty is facing another process, never its own. *attempt* is one
+    non-blocking try, so the mutex is held for one local syscall and no wait.
+
+    Returns ``(hold, True)`` for a join, ``(hold, False)`` for a new hold on
+    *fd*, and ``None`` when another process holds the flock.
+    """
+    with _CHAIN_HOLDS_MUTEX:
+        joined = _join_chain_hold_locked(key, kind)
+        if joined is not None:
+            return joined, True
+        if not attempt(fd):
             return None
-        if _on_event_loop() and hold.kind != "append":
+        hold = _ChainHold(fd, functools.partial(platform_compat.release_lock, fd), kind)
+        _CHAIN_HOLDS[key] = hold
+        return hold, False
+
+
+def _try_chain_lock_off_loop(fd: int) -> bool:
+    """One non-blocking try for the off-loop wait; a lock-less filesystem raises."""
+    return platform_compat.try_acquire_lock_or_raise(fd, exclusive=True)
+
+
+def _wait_for_chain_hold(key: str, fd: int, kind: str) -> tuple[_ChainHold, bool]:
+    """Off the event loop: take or join the hold, waiting out another process.
+
+    Polls :func:`_take_or_join_chain_hold` the way POSIX ``file_lock`` polls
+    ``LOCK_NB`` (the same backoff constants, ceiling and refusal text), and
+    sleeps OUTSIDE the registry mutex, never across it.
+    """
+    started = platform_compat.time.monotonic()
+    delay = platform_compat._LOCK_POLL_SECS
+    while True:
+        taken = _take_or_join_chain_hold(key, fd, kind, _try_chain_lock_off_loop)
+        if taken is not None:
+            return taken
+        waited = platform_compat.time.monotonic() - started
+        remaining = platform_compat._LOCK_TIMEOUT_SECS - waited
+        if remaining <= 0:
             raise OSError(
-                f"SEL chain lock is held by this process's {hold.kind}; "
-                "refusing to wait for it on the event-loop thread"
+                platform_compat._lock_timeout_message(
+                    waited, ceiling=platform_compat._LOCK_TIMEOUT_SECS
+                )
             )
-        hold.count += 1
-        if kind != "append":
-            hold.kind = kind
-        return hold
+        platform_compat.time.sleep(min(delay, remaining))
+        delay = min(delay * 2, platform_compat._LOCK_POLL_MAX_SECS)
 
 
 _LOOP_GATE_POLL_SECS = 0.05
@@ -176,6 +237,10 @@ def _chain_hold_release(key: str) -> None:
     held but the registry is empty, and a loop-side single shot in that
     window would read its own process as a foreign writer and refuse a
     critical audit. Both syscalls are fast and local.
+
+    The record goes even when the unlock or the close raises. Left behind, it
+    names a closed descriptor number, and the next writer to join it would, as
+    the last one out, close that number again whoever holds it by then.
     """
     with _CHAIN_HOLDS_MUTEX:
         hold = _CHAIN_HOLDS[key]
@@ -185,8 +250,10 @@ def _chain_hold_release(key: str) -> None:
         try:
             hold.unlock()
         finally:
-            os.close(hold.fd)
-        del _CHAIN_HOLDS[key]
+            try:
+                os.close(hold.fd)
+            finally:
+                del _CHAIN_HOLDS[key]
 
 
 @contextlib.contextmanager
@@ -315,8 +382,6 @@ def _chain_lock(self: SecurityEventLog, *, kind: str = "append") -> Iterator[Non
             # The descriptor's whole job was to anchor the open above; the
             # locked fd carries the identity from here on.
             os.close(lock_dir_fd)
-    joined: _ChainHold | None = None
-    unlock: Callable[[], None] | None = None
     try:
         # A hard link makes the same inode reachable under a second name the
         # deny-list does not cover; O_NOFOLLOW says nothing about that.
@@ -330,55 +395,46 @@ def _chain_lock(self: SecurityEventLog, *, kind: str = "append") -> Iterator[Non
         # ``_flush_batch`` reports as an unavailable chain lock and drops the
         # batch for. The legacy-key fallback path must not be written
         # through either -- its bytes are the HMAC key.
+        #
+        # The flock is taken and the hold published in ONE step under the
+        # registry mutex (_take_or_join_chain_hold), and a sibling thread or
+        # instance that won the flock since the registry check above is joined
+        # in that same step. On the loop the step runs once and a miss is a
+        # genuinely foreign process; off the loop it is retried until the
+        # foreign holder lets go.
         if _on_event_loop():
-            if _acquire_chain_lock_on_loop(fd):
-                unlock = functools.partial(platform_compat.release_lock, fd)
-            else:
-                # The flock is held -- but by WHOM? A sibling thread or
-                # instance of THIS process may have won the acquire between
-                # our registry check above and this attempt (its record is
-                # published right after its flock succeeds). Re-check and
-                # JOIN it; only a genuinely foreign process is refused.
-                joined = _try_join_chain_hold(key, kind)
-                if joined is None:
-                    raise OSError(
-                        "SEL chain lock is held by another writer; refusing "
-                        "to wait for it on the event-loop thread"
-                    )
+            taken = _take_or_join_chain_hold(key, fd, kind, _acquire_chain_lock_on_loop)
+            if taken is None:
+                raise OSError(
+                    "SEL chain lock is held by another writer; refusing "
+                    "to wait for it on the event-loop thread"
+                )
         else:
-            # Blocking acquire through the same context manager the rest of
-            # the codebase uses, held open in an ExitStack so the LAST
-            # thread out of the hold can run its platform-correct release
-            # (a plain `with` would release at this frame's exit, pulling
-            # the lock out from under a joiner still inside).
-            lock_scope = contextlib.ExitStack()
-            lock_scope.enter_context(platform_compat.file_lock(fd, exclusive=True))
-            unlock = lock_scope.close
+            taken = _wait_for_chain_hold(key, fd, kind)
     except BaseException:
         os.close(fd)
         raise
-    if joined is not None:
+    hold, joined = taken
+    if joined:
         os.close(fd)  # our probe fd; the hold keeps its own
-        # This path is reached only on the event-loop thread (the off-loop
-        # branch blocks on the flock instead), so the wait must stay
-        # label-aware for the same promotion race as the first join site.
+        # Same gate wait as the first join site, label-aware on the loop for
+        # the same promotion race.
         try:
-            _acquire_gate_loop_side(joined)
+            if _on_event_loop():
+                _acquire_gate_loop_side(hold)
+            else:
+                hold.gate.acquire()
             try:
                 yield
             finally:
-                joined.gate.release()
+                hold.gate.release()
         finally:
             _chain_hold_release(key)
         return
-    assert unlock is not None
-    # The flock is ours. Publish the hold so same-process callers join it;
-    # the LAST one out releases (see _chain_hold_release) — releasing in
-    # this frame's finally would pull the lock out from under a joiner
-    # still inside its critical section.
-    hold = _ChainHold(fd, unlock, kind)
-    with _CHAIN_HOLDS_MUTEX:
-        _CHAIN_HOLDS[key] = hold
+    # The flock is ours and published, so same-process callers join it; the
+    # LAST one out releases (see _chain_hold_release) — releasing in this
+    # frame's finally would pull the lock out from under a joiner still
+    # inside its critical section.
     hold.gate.acquire()
     try:
         yield
@@ -515,7 +571,7 @@ def _chain_lock_target(self: SecurityEventLog) -> tuple[Path, bool, int | None]:
         # 0o700 to match how the trust dir is created for the HMAC key:
         # the sidecar's protection is the directory's, so a laxer mode
         # here would quietly undo it.
-        lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mkdirs_owner_only(lock_path.parent)
     except OSError:
         # Only an install already SIGNING at the legacy location may switch
         # targets, and that is decided once at init rather than per acquire,

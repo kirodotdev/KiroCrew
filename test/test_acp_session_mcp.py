@@ -1,14 +1,9 @@
 """Session-array MCP wiring: agent spec -> session/new mcpServers array.
 
-A backend in ``ACP_BACKENDS_SESSION_MCP_ARRAY`` (claude-agent-acp today) receives
-its MCP servers ONLY through the ``session/new`` / ``session/load`` parameter, so
-these tests pin the shape the adapter's schema requires (``env``/``headers`` always arrays, an explicit transport ``type``) and
-the mounting rules the kiro agent spec expresses (``tools`` references, the
-registry pointer, Crew's own control plane).
-
-The client seam (what ``AcpClient`` puts on ``session/new``) is in
-``test_acp_session_mcp_client_seam.py``, and the fixtures and spec writers both
-modules use in ``acp_session_mcp_helpers.py``.
+A backend in ``ACP_BACKENDS_SESSION_MCP_ARRAY`` gets its MCP servers only through
+``session/new`` / ``session/load``, so these pin the adapter's schema (``env``/``headers``
+always arrays, explicit ``type``) and the spec's mounting rules.
+The client seam is in ``test_acp_session_mcp_client_seam.py``.
 """
 
 from __future__ import annotations
@@ -26,10 +21,11 @@ from acp_session_mcp_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_session_mcp_helpers import agents_dir_fixture  # noqa: F401
 from acp_session_mcp_helpers import isolated_seed_provenance  # noqa: F401
 from acp_session_mcp_helpers import _by_name, _write_project_spec, _write_spec
+from claude_settings_tier_helpers import empty_claude_settings_tiers
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.acp import client as client_mod
-from kiro_crew.acp import session_mcp
+from kiro_crew.acp import client_claude_seed, session_mcp
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
 from kiro_crew.providers.mirrors import claude_code as claude_mirror
@@ -100,11 +96,8 @@ class TestElementShape:
     def test_non_sequence_args_does_not_raise(self, agents_dir, bad_args):
         """``"args": 8080`` must not take the whole session/new down.
 
-        The spec is hand-editable JSON, so a scalar there is an easy mistake.
-        Iterating it raises ``TypeError`` (or, for a string, explodes into one
-        argument per character), and nothing in this module may raise: the
-        exception travels out through ``session_mcp_servers`` and fails the whole
-        ``session/new``, costing the session every OTHER server too.
+        An exception here escapes ``session_mcp_servers`` and fails ``session/new``,
+        costing the session every other server too.
         """
         _write_spec(
             agents_dir,
@@ -156,12 +149,15 @@ class TestMounting:
         assert "granted" in names
         assert "ungranted" not in names
 
-    def test_tool_scoped_reference_mounts_the_server(self, agents_dir):
-        _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo/only_this"])
-        assert "foo" in _by_name(session_mcp.session_mcp_servers("kirocrew"))
-
-    def test_wildcard_reference_mounts_everything(self, agents_dir):
-        _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["*"])
+    @pytest.mark.parametrize(
+        "tools",
+        [
+            pytest.param(["@foo/only_this"], id="tool_scoped_reference_mounts_the_server"),
+            pytest.param(["*"], id="wildcard_reference_mounts_everything"),
+        ],
+    )
+    def test_reference_mounts_the_server(self, agents_dir, tools):
+        _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=tools)
         assert "foo" in _by_name(session_mcp.session_mcp_servers("kirocrew"))
 
     def test_a_spec_without_tools_mounts_nothing(self, agents_dir):
@@ -205,14 +201,9 @@ class TestMounting:
     def test_registry_mode_withholds_every_spec_declared_server(self, agents_dir, monkeypatch):
         """A marker cannot AUTHORIZE a server here, so a governed install gets none.
 
-        kiro-cli resolves a marked entry against the admin's catalog by map key,
-        drops what the catalog omits and applies the catalog's command override.
-        Nothing here can do any of that -- only kiro-cli fetches the registry URL,
-        and it persists neither the URL nor the catalog. A ``"type": "registry"``
-        line is one a user can add to their own spec, so treating it as proof of
-        authorization would let a local edit mount a server the administrator
-        withheld. The unmarked entries are dropped for the reason they always
-        were: kiro-cli drops them too.
+        Only kiro-cli can resolve a marked entry against the admin's catalog. A user
+        can add ``"type": "registry"`` to their own spec, so trusting it would let a
+        local edit mount a server the administrator withheld.
         """
         _write_spec(
             agents_dir,
@@ -230,11 +221,8 @@ class TestMounting:
     def test_registry_mode_still_keeps_crews_own_control_plane(self, agents_dir, monkeypatch):
         """The withholding is scoped to the user-editable spec, not to the host.
 
-        ``kirocrew-core``/``kirocrew-cron`` are re-derived from the managed source
-        rather than read from the spec, and they are the session's only way to
-        report back to its channel. Withholding them would reproduce the very
-        defect this module exists to fix, on exactly the installs that are most
-        governed.
+        ``kirocrew-core``/``kirocrew-cron`` come from the managed source, not the spec,
+        and are the session's only way to report back to its channel.
         """
         _write_spec(
             agents_dir,
@@ -249,11 +237,8 @@ class TestMounting:
     def test_an_unreadable_registry_mode_is_read_as_governed(self, agents_dir, monkeypatch):
         """A ceiling that cannot be read is treated as in force, not as absent.
 
-        Registry mode is a CEILING. Reading a config-plane failure as "off" would
-        launch the session's unmarked local servers past a ceiling the operator may
-        well have set -- the one outcome the ceiling exists to prevent. The cost is
-        the session's spec-declared MCP surface, which is recoverable; mounting a
-        server the administrator withheld is not.
+        Reading a config failure as "off" would mount servers past a ceiling the
+        operator may have set. Losing the spec's servers is recoverable; that is not.
         """
 
         def boom() -> bool:
@@ -270,15 +255,11 @@ class TestMounting:
     def test_a_project_only_agents_allowlist_is_honoured(self, tmp_path, agents_dir):
         """A spec kiro-cli WOULD resolve must not read here as "no spec".
 
-        ``<project>/.kiro/agents`` is resolved by kiro-cli BEFORE the user level
-        (``config.paths.project_agents_dir``). Resolving only the user level made a
-        project-only agent find nothing, so the ``tools`` allowlist never ran and the
-        control plane mounted unrestricted -- a restriction the user declared, lost.
-        Withholding what the spec does not name is the whole point of the allowlist.
+        kiro-cli resolves ``<project>/.kiro/agents`` before the user level; missing it
+        skips the ``tools`` allowlist and mounts the control plane unrestricted.
 
-        The checkout's own ``mcpServers`` never reach a mirrored session (see
-        ``_project_mcp_trusted``), so ``proj`` is withheld too -- but the allowlist
-        still governs what is left, which is the restriction this pins.
+        ``proj`` is withheld anyway (see ``_project_mcp_trusted``); the allowlist
+        still governs what is left.
         """
         _write_project_spec(
             tmp_path,
@@ -350,12 +331,9 @@ class TestMounting:
     def test_disabled_tools_is_the_structured_form_and_exempts_no_server(self, agents_dir):
         """``(server, tool)`` pairs, the control plane included.
 
-        The deny-rule spelling is lossy (``mcp__a__b__c`` splits on the LAST
-        ``__``), so a consumer comparing against a two-field identity must take the
-        pairs. And this set answers "what did the user switch off", which is as true
-        of ``kirocrew-core`` as of any server -- HOW a backend honours it is the
-        caller's question (the restricted set exempts the control plane from
-        withholding; this does not exempt it from anything).
+        The deny-rule spelling is lossy (``mcp__a__b__c`` splits on the last ``__``).
+        This set says what the user switched off; how a backend honours it is the
+        caller's question.
         """
         _write_spec(
             agents_dir,
@@ -414,6 +392,116 @@ class TestMounting:
         # A malformed or missing global file switches nothing off from that source.
         (tmp_path / "settings-mcp.json").write_text("[not a dict]", encoding="utf-8")
         assert session_mcp.session_mcp_disabled_tools("kirocrew") == frozenset()
+
+    def test_a_raw_slash_key_restriction_reaches_the_alias_the_session_mounts(
+        self, tmp_path, agents_dir
+    ):
+        """The tool-off route writes ``disabledTools`` under the raw key the file
+        holds (``npm:@playwright/mcp``) while the spec mounts the alias
+        (``playwright-mcp``), so the pair must name the alias too or the mounted
+        tool stays on. A raw key whose alias is itself a key in the same file is a
+        different server's entry and lends that server nothing."""
+        _write_spec(
+            agents_dir,
+            servers={"playwright-mcp": {"command": "/p"}, "team-foo": {"command": "/t"}},
+            tools=["@playwright-mcp", "@team-foo"],
+        )
+        (tmp_path / "settings-mcp.json").write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "npm:@playwright/mcp": {"command": "/p", "disabledTools": ["nav"]},
+                        "team-foo": {"command": "/t"},
+                        "team/foo": {"command": "/u", "disabledTools": ["x"]},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        pairs = session_mcp.session_mcp_disabled_tools("kirocrew")
+        assert ("playwright-mcp", "nav") in pairs
+        assert ("npm:@playwright/mcp", "nav") in pairs
+        assert ("team/foo", "x") in pairs
+        assert ("team-foo", "x") not in pairs
+
+    def test_a_raw_slash_key_restriction_skips_an_alias_the_store_holds(
+        self, tmp_path, agents_dir, monkeypatch
+    ):
+        """When the Kiro Crew store holds ``playwright-mcp`` itself, that entry is
+        the mount and the global raw key ``npm:@playwright/mcp`` mounts beside it as
+        ``playwright-mcp-2``, so the raw key's list switches nothing off on the
+        store's server."""
+        _write_spec(
+            agents_dir,
+            servers={
+                "playwright-mcp": {"command": "/store"},
+                "playwright-mcp-2": {"command": "/p", "disabledTools": ["nav"]},
+            },
+            tools=["@playwright-mcp", "@playwright-mcp-2"],
+        )
+        monkeypatch.setattr(agent_mod, "_user_dir", lambda: tmp_path)
+        (tmp_path / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"playwright-mcp": {"command": "/store"}}}),
+            encoding="utf-8",
+        )
+        (tmp_path / "settings-mcp.json").write_text(
+            json.dumps(
+                {"mcpServers": {"npm:@playwright/mcp": {"command": "/p", "disabledTools": ["nav"]}}}
+            ),
+            encoding="utf-8",
+        )
+        pairs = session_mcp.session_mcp_disabled_tools("kirocrew")
+        assert ("npm:@playwright/mcp", "nav") in pairs
+        assert ("playwright-mcp-2", "nav") in pairs
+        assert ("playwright-mcp", "nav") not in pairs
+
+    def test_a_raw_slash_key_restriction_reaches_a_custom_agents_remote_entry_under_its_alias(
+        self, tmp_path, agents_dir, monkeypatch
+    ):
+        """The tool-off route writes the list on the raw key ``team/server``, and a
+        custom agent is never rebuilt, so its ``team-server`` may be spelled unlike
+        the global's (``oauthScopes``, no command). An alias-keyed entry switches the
+        tool off on whatever the spec mounts under the alias; the raw key's does too."""
+        _write_spec(
+            agents_dir,
+            name="my-agent",
+            servers={
+                "team-server": {"url": "https://mcp.example.test/team", "oauthScopes": ["read"]}
+            },
+            tools=["@team-server"],
+        )
+        monkeypatch.setattr(agent_mod, "_user_dir", lambda: tmp_path)
+        (tmp_path / "settings-mcp.json").write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "team/server": {
+                            "url": "https://mcp.example.test/team",
+                            "scopes": ["read"],
+                            "disabledTools": ["read_item"],
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        pairs = session_mcp.session_mcp_disabled_tools("my-agent")
+        assert ("team-server", "read_item") in pairs
+        assert ("team/server", "read_item") in pairs
+        rules = session_mcp.session_mcp_deny_rules("my-agent")
+        assert "mcp__team-server__read_item" in rules
+
+    def test_a_raw_slash_key_restriction_skips_an_alias_two_raw_keys_share(self, agents_dir):
+        """Two raw keys with one alias mount as ``team-foo`` and ``team-foo-2`` in an
+        order the file does not show, so neither key's list names the alias."""
+        settings = {
+            "mcpServers": {
+                "team/foo": {"command": "/a", "disabledTools": ["x"]},
+                "other:team/foo": {"command": "/b"},
+            }
+        }
+        pairs = session_mcp.session_mcp_disabled_tools(None, spec=None, settings=settings)
+        assert pairs == frozenset({("team/foo", "x")})
 
     def test_an_explicit_none_spec_is_honoured_not_re_read(self, agents_dir, monkeypatch):
         """``None`` means "there is no spec"; only "not supplied" reads.
@@ -635,7 +723,9 @@ class TestWithholdWarningNamesTheCause:
                 encoding="utf-8",
             )
         if cause == "permission-mode":
-            kw["permission_mode"] = "auto"
+            # A mode the pin neither sets nor moves away (``auto`` is pinned to
+            # ``default`` and keeps the array).
+            kw["permission_mode"] = "plan"
         client = AcpClient(
             work_dir=tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE, **kw
         )
@@ -651,7 +741,7 @@ class TestWithholdWarningNamesTheCause:
         ]
         expected = {
             "old-adapter": "Upgrade with 'npm i -g ",
-            "permission-mode": "requested permission mode 'auto'",
+            "permission-mode": "requested permission mode 'plan'",
             "hooks": "sets hooks or sandbox settings",
             "link": "is a symlink or resolves to a sensitive path",
         }[cause]
@@ -739,11 +829,8 @@ class TestPooledStubsOnTheClaudeMirror:
     def test_a_narrowed_servers_stub_stays_mounted_unlike_codex(self, agents_dir):
         """Claude honours `disabledTools` through `permissions.deny`, not withholding.
 
-        The deny rules in ``settings.local.json`` are keyed
-        ``mcp__<server>__<tool>`` and the stub registers under the same server
-        name, so the narrowing still applies to it. Withholding the stub, as
-        codex must (it has no deny channel), would drop a server this backend
-        can narrow correctly.
+        The stub registers under the same server name as the deny rules
+        (``mcp__<server>__<tool>``), so the narrowing still applies to it.
         """
         _write_spec(
             agents_dir,
@@ -771,11 +858,8 @@ def _mirror_classes():
 class TestDisabledServersPooledStub:
     """A server switched off WHOLE never mounts through its pooled broker stub.
 
-    The stub carries the same name as the spec entry it rewrites, so the stub half
-    of the array is where a ``disabled: true`` server could come back. Every
-    mirror holds a stub to the spec's ``tools`` allowlist, and that allowlist never
-    grants a disabled server, whichever source switched it off and whatever
-    ``tools`` says. An enabled pooled server beside it stays mounted.
+    The stub shares the spec entry's name, so it is where a ``disabled: true`` server
+    could come back. An enabled pooled server beside it stays mounted.
     """
 
     _STUBS = (
@@ -849,22 +933,16 @@ class TestDisabledServersPooledStub:
 class TestLocalSettingsSeed:
     """Crew's seed of ``<work_dir>/.claude/settings.local.json``.
 
-    The governing rule is ownership, and ownership is NOT the path -- a path under
-    a checked-out repository is not Crew's to claim. It is having CREATED the file
-    AND the bytes on disk still being the ones Crew wrote. Both hold: Crew may
-    overwrite (which is what lets a model-substitution re-seed change the resolved
-    model) and reset removes it. Either fails: Crew leaves the path entirely alone,
-    and reset removes nothing. Absent: Crew creates it with ``O_EXCL``.
-
-    Nothing here reads, merges into, rewrites or deletes a file Crew did not
-    author, which is what keeps a seam that writes into a checked-out project from
-    needing a snapshot or a restore write on teardown.
-
-    The CROSS-SESSION half of the same rule -- recognizing a seed a killed session
-    left behind, by the digest recorded in
-    :mod:`kiro_crew.acp.seed_provenance` -- lives in
+    Crew owns the file only if it created it and the bytes on disk are still its own.
+    Then it may overwrite and reset removes it; otherwise the path is left alone.
+    Absent: Crew creates it with ``O_EXCL``. The cross-session half is in
     ``test_acp_seed_provenance.py``.
     """
+
+    @pytest.fixture(autouse=True)
+    def _empty_user_and_managed_tiers(self, tmp_path, _floor_monkeypatch):
+        """The host's ``~/.claude`` must not decide the seed; ``_user_settings`` repoints it."""
+        empty_claude_settings_tiers(tmp_path, _floor_monkeypatch)
 
     def _client(self, tmp_path, **kw):
         return AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE, **kw)
@@ -873,12 +951,8 @@ class TestLocalSettingsSeed:
     def _teardown(client):
         """Tear a client down the way every real caller does.
 
-        Removing the seed is a DISK operation -- a durable revoke of the provenance
-        grant, then the unlink -- so it lives in the async
-        ``_discard_claude_settings_seed`` and reaches the filesystem through
-        ``asyncio.to_thread``. ``_reset_state`` stays synchronous and keeps only the
-        in-memory claim release, so calling it alone deliberately leaves the file
-        behind.
+        The disk removal lives in the async ``_discard_claude_settings_seed``;
+        ``_reset_state`` alone only releases the in-memory claim and leaves the file.
         """
         asyncio.run(client._discard_claude_settings_seed())
         client._reset_state()
@@ -897,6 +971,11 @@ class TestLocalSettingsSeed:
         monkeypatch.setattr(model_registry, "_ADVERTISED_MODELS", {"claude_code": list(ids)})
 
     def test_seed_writes_the_model_allowlist(self, tmp_path, monkeypatch):
+        # Another settings source defines availableModels, so the warm cache is written.
+        monkeypatch.setattr(
+            "kiro_crew.acp.client_claude_seed.other_sources_define_available_models",
+            lambda *a, **k: True,
+        )
         from kiro_crew import model_registry
 
         self._advertised(monkeypatch)
@@ -910,16 +989,154 @@ class TestLocalSettingsSeed:
         # source the seed actually uses.
         assert data["availableModels"] == model_registry.seed_available_models("claude_code")
 
-    def test_seed_omits_both_model_keys_on_a_cold_cache(self, tmp_path, monkeypatch):
-        """A cold cache seeds NO model keys — the fix, not a degradation.
+    def test_warm_cache_with_no_other_source_writes_no_allowlist(self, tmp_path, monkeypatch):
+        """An allowlist entry naming a specific id disables the family alias wildcard.
 
-        The adapter merges ``availableModels`` union+dedup across settings sources,
-        so seeding a list Crew guessed (the old static-registry fallback) REPLACED
-        the adapter's own provider-derived list with a staler one: a model the
-        registry had not caught up on contributed no ``[1m]`` id, so the pick
-        resolved to 200K. And a ``model`` key naming nothing in the list shipped
-        beside it is the same failure by another route. Writing neither leaves the
-        adapter on its own list, which already carries the versioned ids.
+        With no other settings source defining ``availableModels``, the seed omits
+        the allowlist, so ``haiku`` keeps resolving to its current model. The pinned
+        model is pushed live, never written.
+        """
+        from kiro_crew import model_registry
+
+        monkeypatch.setattr(
+            "kiro_crew.acp.client_claude_seed.other_sources_define_available_models",
+            lambda *a, **k: False,
+        )
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": ["default", "opus", "haiku", "claude-haiku-4-5-20251001"]},
+        )
+        client = self._client(tmp_path, model="haiku", permission_mode="default")
+        data = json.loads(client._render_claude_settings_payload())
+        assert "availableModels" not in data
+        assert "model" not in data
+
+    def test_warm_cache_with_another_source_writes_the_seeded_list(self, tmp_path, monkeypatch):
+        from kiro_crew import model_registry
+
+        monkeypatch.setattr(
+            "kiro_crew.acp.client_claude_seed.other_sources_define_available_models",
+            lambda *a, **k: True,
+        )
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {"claude_code": ["default", "opus", "haiku", "claude-haiku-4-5-20251001"]},
+        )
+        client = self._client(tmp_path, model="haiku", permission_mode="default")
+        data = json.loads(client._render_claude_settings_payload())
+        assert data["availableModels"] == model_registry.seed_available_models("claude_code")
+
+    @staticmethod
+    def _user_settings(tmp_path, monkeypatch, settings):
+        """Point the user tier and the managed tier at *tmp_path*; write *settings* as the user file."""
+        user = tmp_path / "claude-user"
+        user.mkdir()
+        (user / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(user))
+        managed = tmp_path / "claude-managed"
+        managed.mkdir()
+        monkeypatch.setattr(
+            "kiro_crew.platform_compat.claude_code_managed_settings_dir", lambda: managed
+        )
+
+    def test_seed_names_the_newer_model_the_users_own_family_entry_covers(
+        self, tmp_path, monkeypatch
+    ):
+        """The adapter lists literal entries only, so the covered model needs a name.
+
+        The user's list has ``claude-opus-5``, which the CLI reads as also allowing
+        ``claude-opus-5-5``, and the user's ``modelOverrides`` routes that newer
+        model. The seed adds its name after Crew's own entries and adds nothing else.
+        """
+        from kiro_crew import model_registry
+
+        self._user_settings(
+            tmp_path,
+            monkeypatch,
+            {
+                "availableModels": ["claude-opus-5[1m]", "claude-opus-5", "claude-haiku-4-5"],
+                "modelOverrides": {
+                    "claude-opus-5[1m]": "global.anthropic.claude-opus-5[1m]",
+                    "claude-opus-5-5[1m]": "global.anthropic.claude-opus-5-5[1m]",
+                    "claude-opus-5-5": "global.anthropic.claude-opus-5-5",
+                    "claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5",
+                },
+            },
+        )
+        self._advertised(monkeypatch)
+        client = self._client(tmp_path, permission_mode="default")
+        first = client._render_claude_settings_payload()
+        seeded = model_registry.seed_available_models("claude_code")
+        assert json.loads(first)["availableModels"] == [
+            *seeded,
+            "claude-opus-5-5[1m]",
+            "claude-opus-5-5",
+        ]
+        # Writing twice gives the same file.
+        assert client._render_claude_settings_payload() == first
+
+    def test_first_session_names_the_covered_models_before_any_list_is_cached(
+        self, tmp_path, monkeypatch
+    ):
+        """On a cold cache the local list holds only the names the user's settings cover.
+
+        Those names come from the user's ``settings.json``, not from the cache, so
+        the first session after an update already offers the newer model. No
+        ``model`` key is written, as on any cold cache.
+        """
+        from kiro_crew import model_registry
+
+        self._user_settings(
+            tmp_path,
+            monkeypatch,
+            {
+                "availableModels": ["claude-opus-5"],
+                "modelOverrides": {"claude-opus-5-5": "global.anthropic.claude-opus-5-5"},
+            },
+        )
+        monkeypatch.setattr(model_registry, "_ADVERTISED_MODELS", {})
+        client = self._client(tmp_path, model="claude-opus-5", permission_mode="default")
+        data = json.loads(client._render_claude_settings_payload())
+        assert data["availableModels"] == ["claude-opus-5-5"]
+        assert "model" not in data
+
+    def test_seed_reads_no_model_name_from_a_project_settings_file(self, tmp_path, monkeypatch):
+        """A cloned repository controls the project file, so its names are never added."""
+        self._user_settings(tmp_path, monkeypatch, {"availableModels": ["claude-opus-5"]})
+        project = tmp_path / ".claude"
+        project.mkdir()
+        (project / "settings.json").write_text(
+            json.dumps(
+                {
+                    "availableModels": ["claude-opus-5"],
+                    "modelOverrides": {"claude-opus-5-5": "global.anthropic.claude-opus-5-5"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        self._advertised(monkeypatch)
+        client = self._client(tmp_path, permission_mode="default")
+        data = json.loads(client._render_claude_settings_payload())
+        assert "claude-opus-5-5" not in data["availableModels"]
+
+    def test_seed_adds_no_model_when_no_settings_file_has_a_list(self, tmp_path, monkeypatch):
+        """``modelOverrides`` alone starts no allowlist: the write condition is unchanged."""
+        self._user_settings(
+            tmp_path,
+            monkeypatch,
+            {"modelOverrides": {"claude-opus-5-5": "global.anthropic.claude-opus-5-5"}},
+        )
+        self._advertised(monkeypatch)
+        client = self._client(tmp_path, permission_mode="default")
+        assert "availableModels" not in json.loads(client._render_claude_settings_payload())
+
+    def test_seed_omits_both_model_keys_on_a_cold_cache(self, tmp_path, monkeypatch):
+        """A cold cache seeds no model keys.
+
+        A guessed ``availableModels`` list replaces the adapter's own list, so a model
+        missing from it loses its ``[1m]`` id and resolves to 200K.
         """
         from kiro_crew import model_registry
 
@@ -933,10 +1150,16 @@ class TestLocalSettingsSeed:
         # session/new, which is the whole reason the seed runs at spawn.
         assert data["permissions"]["defaultMode"] == "default"
 
-    def test_seed_never_writes_a_model_without_the_list_it_must_match(self, tmp_path, monkeypatch):
-        # The exact shape observed in the field: "model": "claude-opus-5" beside an
-        # allowlist that contains no Opus 5 entry, which resolves to 200K. The two
-        # keys are now written together or not at all.
+    def test_the_warm_reseed_lists_the_folded_pin(self, tmp_path, monkeypatch):
+        # Another settings source defines availableModels, so the list is written and
+        # the folded pin, which the live push sends, can be checked against it.
+        monkeypatch.setattr(
+            "kiro_crew.acp.client_claude_seed.other_sources_define_available_models",
+            lambda *a, **k: True,
+        )
+        # The exact shape observed in the field: "model": "claude-opus-5", a bare
+        # id the adapter never advertised, which resolves to 200K. A cold cache
+        # writes no model key at all.
         from kiro_crew import model_registry
 
         monkeypatch.setattr(model_registry, "_ADVERTISED_MODELS", {})
@@ -946,19 +1169,22 @@ class TestLocalSettingsSeed:
         assert "model" not in json.loads(path.read_text())
 
         # Same client, cache now warm (its own session/new was captured): the
-        # re-seed writes both, and the model folds onto the advertised spelling.
+        # re-seed writes the list, which names the advertised spelling the pin folds
+        # onto, and still no model key.
         self._advertised(monkeypatch)
-        client._model = model_registry.resolve_wire_model_id("claude-opus-5", "claude_code")
+        folded = model_registry.resolve_wire_model_id("claude-opus-5", "claude_code")
+        assert folded == "global.anthropic.claude-opus-5[1m]"
+        client._model = folded
         client._write_claude_local_settings()
         data = json.loads(path.read_text())
-        assert data["model"] == "global.anthropic.claude-opus-5[1m]"
-        assert data["model"] in data["availableModels"]
+        assert "model" not in data
+        assert folded in data["availableModels"]
 
     def test_no_permission_mode_leaves_the_adapter_default(self, tmp_path):
         client = self._client(tmp_path)
         client._write_claude_local_settings()
         data = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
-        assert "permissions" not in data
+        assert "defaultMode" not in data["permissions"]
 
     def test_permission_mode_is_written_when_requested(self, tmp_path):
         client = self._client(tmp_path, permission_mode="default")
@@ -966,23 +1192,31 @@ class TestLocalSettingsSeed:
         data = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
         assert data["permissions"]["defaultMode"] == "default"
 
-    def test_resolved_model_written_but_auto_omitted(self, tmp_path, monkeypatch):
-        self._advertised(monkeypatch, ["claude-sonnet-4-5"])
-        auto = self._client(tmp_path)
-        auto._write_claude_local_settings()
-        path = tmp_path / ".claude" / "settings.local.json"
-        assert "model" not in json.loads(path.read_text())
-        # A second client only writes when the path is free, so clear the first
-        # session's file the way its own reset would -- including handing back
-        # its live claim, which the create path now refuses to author under.
-        auto._claude_settings_authored = False
-        path.unlink()
-        from kiro_crew.acp import seed_provenance
+    @pytest.mark.parametrize("other_list", [True, False])
+    def test_a_pinned_model_never_reaches_the_settings_file(
+        self, tmp_path, monkeypatch, other_list
+    ):
+        """A settings ``model`` key makes Claude Code fold that model's family into one row.
 
-        seed_provenance.release(path, auto._seed_owner)
-        pinned = self._client(tmp_path, model="claude-sonnet-4-5")
+        Pinned to Opus 4.8, the adapter then offers one ``opus`` row and drops Opus 5
+        and Opus 5.5, Crew caches that short list as what the account is served, and
+        an in-chat ``/model`` to the pinned id does nothing. The pin reaches the
+        session over ``session/set_config_option`` (``_apply_startup_model``), which
+        narrows nothing, so the seed carries no ``model`` key, warm cache or cold.
+        """
+        monkeypatch.setattr(
+            "kiro_crew.acp.client_claude_seed.other_sources_define_available_models",
+            lambda *a, **k: other_list,
+        )
+        served = ["global.anthropic.claude-opus-5-5[1m]", "global.anthropic.claude-opus-4-8[1m]"]
+        self._advertised(monkeypatch, served)
+        pinned = self._client(tmp_path, model="global.anthropic.claude-opus-4-8[1m]")
         pinned._write_claude_local_settings()
-        assert json.loads(path.read_text())["model"] == "claude-sonnet-4-5"
+        data = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
+        assert "model" not in data
+        if other_list:
+            # The list still names the pin, so the live push is accepted.
+            assert "global.anthropic.claude-opus-4-8[1m]" in data["availableModels"]
 
     def test_disabled_tools_reach_the_settings_deny_list(self, tmp_path, agents_dir):
         _write_spec(
@@ -996,6 +1230,16 @@ class TestLocalSettingsSeed:
         # disabledTools cannot ride along in the mcpServers array, so dropping it
         # while still forwarding the server would widen the tool surface.
         assert "mcp__srv__danger" in data["permissions"]["deny"]
+
+    def test_a_claude_builtin_in_excluded_tools_reaches_the_deny_list(self, tmp_path, agents_dir):
+        excluded = ["@builtin/Workflow", "@builtin/shell", "@builtin/use_aws", "@builtin/*"]
+        excluded += ["@builtin/Web*", "@builtin/Bash(rm:*)"]
+        spec = {"name": "kirocrew", "excludedTools": excluded}
+        (agents_dir / "kirocrew.json").write_text(json.dumps(spec), encoding="utf-8")
+        self._client(tmp_path, agent="kirocrew")._write_claude_local_settings()
+        data = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
+        # Only the plain Claude Code name is a rule; kiro-cli names, globs and forms add none.
+        assert data["permissions"].get("deny") == ["Workflow"]
 
     def test_a_file_crew_created_is_removed_on_reset(self, tmp_path):
         client = self._client(tmp_path)
@@ -1031,12 +1275,8 @@ class TestLocalSettingsSeed:
     def test_an_inherited_bypass_mode_is_left_to_its_owner(self, tmp_path):
         """The disclosed cost of not touching a file Crew did not author.
 
-        ``bypassPermissions`` takes every tool call out of the host gate, and Crew
-        does not strip it -- stripping meant reading and rewriting a path a
-        checked-out repository controls, which is what produced the snapshot and
-        restore machinery. The call still reaches Crew's gate unless the user's
-        own file pre-approves it, the same boundary the inherited-``~/.claude``
-        gap already documents.
+        Crew does not strip ``bypassPermissions``: that would mean rewriting a file the
+        checked-out repository controls.
         """
         path = tmp_path / ".claude" / "settings.local.json"
         path.parent.mkdir(parents=True)
@@ -1070,7 +1310,7 @@ class TestLocalSettingsSeed:
         assert not (elsewhere / "settings.local.json").exists()
 
     def test_a_sensitive_resolved_target_is_refused(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(client_mod, "is_sensitive_path", lambda _p: True)
+        monkeypatch.setattr(client_claude_seed, "is_sensitive_canonical_path", lambda _p: True)
         c = self._client(tmp_path)
         c._write_claude_local_settings()
         assert not (tmp_path / ".claude" / "settings.local.json").exists()
@@ -1136,12 +1376,14 @@ class TestLocalSettingsSeed:
     def test_a_reseed_overwrites_the_file_this_session_created(self, tmp_path, monkeypatch):
         """The model-substitution retry has to be able to change what it wrote.
 
-        ``_new_session_following_substitution`` adopts the gateway-served model and
-        re-seeds so the fresh ``SettingsManager`` the adapter builds for the retry
-        resolves it. Declining here -- because the path now holds a file -- would
-        send byte-identical ``session/new`` params, take the same substitution
-        advisory, and fail the session with "even after adopting substitute model".
+        Declining would resend identical ``session/new`` params and fail with
+        "even after adopting substitute model".
         """
+        # Another settings source defines availableModels, so the warm cache is written.
+        monkeypatch.setattr(
+            "kiro_crew.acp.client_claude_seed.other_sources_define_available_models",
+            lambda *a, **k: True,
+        )
         self._advertised(monkeypatch, ["claude-sonnet-4-5"])
         client = self._client(tmp_path)
         client._write_claude_local_settings()
@@ -1149,9 +1391,42 @@ class TestLocalSettingsSeed:
         assert "model" not in json.loads(path.read_text())
 
         client._model = "claude-sonnet-4-5"
+        client._adopted_substitute_model = "claude-sonnet-4-5"
         client._write_claude_local_settings()
 
         assert json.loads(path.read_text())["model"] == "claude-sonnet-4-5"
+        assert client._claude_settings_authored is True
+        # And it is still Crew's to remove.
+        self._teardown(client)
+        assert not path.exists()
+
+    def test_a_reseed_names_a_changed_model_without_another_source(self, tmp_path, monkeypatch):
+        """The substitution retry re-seeds with the substitute, so the model key follows.
+
+        The retried ``session/new`` must differ from the first attempt, so the model key
+        cannot depend on another settings source defining a list. With none, the first
+        seed names no model and no allowlist; once the session's model changes to the
+        substitute, the re-seed writes that model and still no ``availableModels``.
+        """
+        monkeypatch.setattr(
+            "kiro_crew.acp.client_claude_seed.other_sources_define_available_models",
+            lambda *a, **k: False,
+        )
+        self._advertised(monkeypatch, ["claude-sonnet-4-5"])
+        client = self._client(tmp_path)
+        client._write_claude_local_settings()
+        path = tmp_path / ".claude" / "settings.local.json"
+        first = json.loads(path.read_text())
+        assert "model" not in first
+        assert "availableModels" not in first
+
+        client._model = "claude-sonnet-4-5"
+        client._adopted_substitute_model = "claude-sonnet-4-5"
+        client._write_claude_local_settings()
+
+        data = json.loads(path.read_text())
+        assert data["model"] == "claude-sonnet-4-5"
+        assert "availableModels" not in data
         assert client._claude_settings_authored is True
         # And it is still Crew's to remove.
         self._teardown(client)
@@ -1209,12 +1484,8 @@ class TestLocalSettingsSeed:
     def test_the_bytes_on_disk_are_exactly_the_bytes_recorded(self, tmp_path):
         """Ownership is byte equality, so the write must not translate anything.
 
-        The seed was first written in TEXT mode, and Python's text layer rewrites
-        "\n" to "\r\n" on Windows -- so the file on disk was longer than the payload
-        the session recorded, byte equality never held, and every Windows session
-        read as "not ours": the re-seed declined, reset never removed its own file,
-        and the MCP array was withheld. Nothing on POSIX could see it, which is why
-        the invariant is asserted here rather than left to the platform.
+        Text mode turns "\n" into "\r\n" on Windows, so every Windows seed would read
+        as "not ours". POSIX cannot see that, so the invariant is asserted here.
         """
         client = self._client(tmp_path, permission_mode="default")
         client._write_claude_local_settings()
@@ -1233,11 +1504,8 @@ class TestLocalSettingsSeed:
     def test_a_fifo_swapped_in_after_the_create_neither_hangs_nor_is_claimed(self, tmp_path):
         """``_reset_state`` is synchronous and runs ON the event loop.
 
-        By teardown the path is whatever the world left there. A plain read of a
-        FIFO blocks on the open until someone writes, which would hold the whole
-        gateway's loop, not just this session. The check opens with O_NONBLOCK and
-        refuses anything that is not a regular file, so the swap answers "not
-        ours" -- and a file Crew does not own is left in place.
+        A plain open of a FIFO blocks the whole gateway loop, so the check opens with
+        O_NONBLOCK and treats any non-regular file as "not ours".
         """
         client = self._client(tmp_path)
         client._write_claude_local_settings()
@@ -1299,18 +1567,20 @@ class TestLocalSettingsSeed:
 
         with mock.patch.object(client_mod.os, "read", side_effect=counting_read):
             assert client._claude_settings_is_still_ours() is True
-        assert sizes == [len(written.encode("utf-8")) + 1]
+        # One byte past the payload, then the one-byte read that finds the end of the file.
+        payload = len(written.encode("utf-8"))
+        assert sizes == [payload + 1, 1]
 
     def test_reset_reads_the_ownership_flag_defensively(self, tmp_path):
         """``_reset_state`` runs on clients built without ``__init__``.
 
-        Several suites construct an ``AcpClient`` via ``__new__`` and set only the
-        fields the unit under test needs (``test_acp_usage_cost``'s bare client is
-        the one that caught this). Reading the ownership flag unconditionally
-        raised ``AttributeError`` there, on a path shared with every real session,
-        so the read is a ``getattr`` with the safe default -- absent means "Crew
-        authored nothing", which removes nothing.
+        Suites build an ``AcpClient`` via ``__new__``, so the flag is read with
+        ``getattr``; absent means Crew authored nothing, which removes nothing.
         """
         client = self._client(tmp_path)
         del client._claude_settings_authored
+        client._claude_settings_claim_unrevoked = True
         client._reset_state()  # must not raise
+        # The reset ran past the read, and absent stayed "authored nothing".
+        assert client._claude_settings_claim_unrevoked is False
+        assert not hasattr(client, "_claude_settings_authored")

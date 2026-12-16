@@ -9,6 +9,7 @@ every identity or admission rejection takes. The module-wide autouse fixtures co
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 import os
 from unittest.mock import AsyncMock, MagicMock
@@ -16,16 +17,16 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from apps_registry_helpers import _catalog_absent  # noqa: F401 - fixture
 from apps_registry_helpers import _explicit_registry_execution_admission  # noqa: F401 - fixture
+from apps_registry_helpers import _install_script_runs_on_this_host  # noqa: F401 - fixture
 from apps_registry_helpers import unsandboxed_spawn  # noqa: F401 - fixture
-from apps_registry_helpers import _identity_harness
+from apps_registry_helpers import CommunicatedProc, _identity_harness, git_words
 
 from kiro_crew import platform_compat
 from kiro_crew.apps import registry
 
-
-# --------------------------------------------------------------------------
 # Identity-refusal cleanup + provenance-signer freshness
-# --------------------------------------------------------------------------
+
+
 @pytest.mark.asyncio
 async def test_identity_refusal_preserves_preexisting_checkout(monkeypatch, tmp_path):
     """UPDATE path: a pull that brings a self-renaming manifest is refused
@@ -120,10 +121,11 @@ async def test_install_persists_credential_free_source_provenance(monkeypatch, t
     installed: dict[str, object] = {}
     provenance: dict[str, object] = {}
 
-    def _install(path):
-        # The manager callable contract remains one positional argument; the
-        # safe server-resolved coordinate crosses the to_thread boundary in a
-        # task-local context rather than in app-controlled manifest data.
+    def _install(path, agent_tools_consent=(), held_consent=None):
+        # The manager callable takes the path plus the card's agent-tool
+        # and held-grant consent; the safe server-resolved coordinate
+        # crosses the to_thread boundary in a task-local context rather
+        # than in app-controlled manifest data.
         from kiro_crew.apps.manager import _effective_source_repository
 
         installed["source_repository"] = _effective_source_repository("")
@@ -243,13 +245,130 @@ async def test_registry_reinstall_rechecks_retained_startup_before_replacement(
         raise AssertionError("registry reinstall must not replace old files")
 
     monkeypatch.setattr(registry, "update_app", _must_not_update)
+    taken_down: list[str] = []
 
-    result = await registry.install_from_registry("demoapp")
+    async def _take_down() -> None:
+        taken_down.append("demoapp")
+
+    result = await registry.install_from_registry("demoapp", before_replace=_take_down)
 
     assert result["ok"] is False
     assert result["code"] == "startup_hook_still_running"
     assert result["retryable"] is True
     assert cleanup_calls == [("demoapp", True), ("demoapp", True)]
+    assert taken_down == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("managed", [True, False])
+async def test_an_update_takes_the_app_down_only_to_copy_its_files(monkeypatch, tmp_path, managed):
+    """``before_replace`` runs after the clone, build and boundary recheck, right before
+    ``update_app`` copies a managed app in; a self-managed app replaces no installed
+    file, so its own registrations are never taken down."""
+    src = tmp_path / "app-sources" / "demoapp"
+    _identity_harness(monkeypatch, src, cloned_manifest={"name": "demoapp", "version": "2.0.0"})
+    entry = {"name": "demoapp", "repo": "https://example.com/demo.git", "branch": "main"}
+    if not managed:
+        entry["resources"] = "app"
+    monkeypatch.setattr(registry, "get_registry_app", lambda n: entry)
+    monkeypatch.setattr(registry, "get_app", lambda _name: {"name": "demoapp", "version": "1.0.0"})
+    monkeypatch.setattr(registry, "_resolved_clone_commit", lambda root: "a" * 40)
+    monkeypatch.setattr(registry, "verified_signer", lambda manifest: "")
+    monkeypatch.setattr(registry, "set_app_provenance", lambda name, **kwargs: None)
+    calls: list[str] = []
+    harness_build = registry._clone_build_app
+
+    async def _build(*args, **kwargs):
+        calls.append("build")
+        return await harness_build(*args, **kwargs)
+
+    monkeypatch.setattr(registry, "_clone_build_app", _build)
+
+    from kiro_crew.apps import admission, hooks_integration, manager
+
+    async def _recheck(app_name: str, *, bounded: bool) -> bool:
+        calls.append("recheck")
+        return True
+
+    monkeypatch.setattr(hooks_integration, "stop_retained_startup_hooks", _recheck)
+    monkeypatch.setattr(admission, "app_version_refusal", lambda *a: None)
+    monkeypatch.setattr(manager, "refresh_app_config_keys", lambda: None)
+
+    def _register_external(**kwargs):
+        calls.append("register")
+        return MagicMock(ok=True, notice="")
+
+    monkeypatch.setattr(manager, "register_external_app", _register_external)
+
+    async def _take_down() -> None:
+        calls.append("take-down")
+
+    def _replace(path):
+        calls.append("replace")
+        return MagicMock(ok=True, name="demoapp", message="done", error="", notice="")
+
+    monkeypatch.setattr(registry, "update_app", _replace)
+
+    result = await registry.install_from_registry("demoapp", before_replace=_take_down)
+
+    assert result["ok"] is True, result
+    copy = ["take-down", "replace"] if managed else ["register"]
+    assert calls == ["recheck", "build", "recheck", *copy]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denial", [None, "app 'demoapp' not permitted by policy"])
+async def test_a_self_managed_update_asks_activation_off_the_loop(monkeypatch, tmp_path, denial):
+    """The ``apps`` activation check reads the governance profile store, so the
+    registry installer asks it in a worker and hands the verdict to the registration,
+    which runs on the loop."""
+    src = tmp_path / "app-sources" / "demoapp"
+    _identity_harness(monkeypatch, src, cloned_manifest={"name": "demoapp", "version": "2.0.0"})
+    entry = {
+        "name": "demoapp",
+        "repo": "https://example.com/demo.git",
+        "branch": "main",
+        "resources": "app",
+    }
+    monkeypatch.setattr(registry, "get_registry_app", lambda n: entry)
+    monkeypatch.setattr(registry, "get_app", lambda _name: {"name": "demoapp", "version": "1.0.0"})
+    monkeypatch.setattr(registry, "_resolved_clone_commit", lambda root: "a" * 40)
+    monkeypatch.setattr(registry, "verified_signer", lambda manifest: "")
+    monkeypatch.setattr(registry, "set_app_provenance", lambda name, **kwargs: None)
+
+    from kiro_crew.apps import admission, hooks_integration, manager
+
+    async def _recheck(app_name: str, *, bounded: bool) -> bool:
+        return True
+
+    monkeypatch.setattr(hooks_integration, "stop_retained_startup_hooks", _recheck)
+    monkeypatch.setattr(admission, "app_version_refusal", lambda *a: None)
+    monkeypatch.setattr(manager, "refresh_app_config_keys", lambda: None)
+    asked_on_loop: list[bool] = []
+
+    def _activation_denied(name, **kwargs):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            asked_on_loop.append(False)
+        else:
+            asked_on_loop.append(True)
+        return denial
+
+    monkeypatch.setattr(manager, "_app_activation_denied", _activation_denied)
+    registered: list[dict] = []
+
+    def _register_external(**kwargs):
+        registered.append(kwargs)
+        return MagicMock(ok=True, notice="")
+
+    monkeypatch.setattr(manager, "register_external_app", _register_external)
+
+    result = await registry.install_from_registry("demoapp")
+
+    assert result["ok"] is True, result
+    assert asked_on_loop == [False]
+    assert [kwargs["activation_permitted"] for kwargs in registered] == [denial is None]
 
 
 @pytest.mark.asyncio
@@ -343,6 +462,35 @@ async def test_identity_gate_runs_before_the_build(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_bom_manifest_passes_the_pre_build_identity_gate(monkeypatch, tmp_path):
+    """An app.json saved with a UTF-8 byte-order mark names its app like the same file
+    without one, so the clone reaches the admission gate instead of an identity refusal."""
+    src = tmp_path / "app-sources" / "demoapp"
+    monkeypatch.setattr(registry, "app_source_dir", lambda n: src)
+    monkeypatch.setattr(registry, "sel", lambda: MagicMock())
+
+    async def _fake_clone(git_url, branch, dest, log_lines, **kwargs):
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "app.json").write_bytes(
+            codecs.BOM_UTF8 + json.dumps({"name": "demoapp"}).encode("utf-8")
+        )
+        return None
+
+    monkeypatch.setattr(registry, "_git_clone_or_pull", _fake_clone)
+    admitted: list[object] = []
+
+    def _record_and_deny(name, *, manifest=None, action=""):
+        admitted.append(manifest)
+        return "stop here"
+
+    monkeypatch.setattr(registry, "app_admission_denied", _record_and_deny)
+
+    await registry._clone_build_app("https://example.com/demo.git", "demoapp", [])
+
+    assert [getattr(m, "name", None) for m in admitted] == ["demoapp"]
+
+
+@pytest.mark.asyncio
 async def test_cloned_manifest_admission_is_revalidated_before_build(monkeypatch, tmp_path):
     """The repository can advance between the pre-clone prefetch and the clone:
     a signed preview resolving to an unsigned/banned manifest must be refused
@@ -383,10 +531,11 @@ async def test_cloned_manifest_admission_is_revalidated_before_build(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_reused_checkout_pull_never_repoints_origin(monkeypatch, tmp_path):
+async def test_reused_checkout_update_reclones_without_repointing_origin(monkeypatch, tmp_path):
     """The reuse path only runs after the origin-mismatch gate has verified the
     checkout's origin is byte-identical to the catalog URL (a mismatch is moved
-    aside and re-cloned). It must therefore pull directly — never rewrite the
+    aside and re-cloned). The update then clones the checked URL into a fresh
+    directory — it never pulls or fetches into the old tree and never rewrites the
     origin remote — so the fetched code and the persisted provenance URL name
     the same repository by construction, not by mutation."""
     dest = tmp_path / "demoapp"
@@ -402,12 +551,15 @@ async def test_reused_checkout_pull_never_repoints_origin(monkeypatch, tmp_path)
 
     spawned: list[list[str]] = []
 
-    class _Proc:
+    class _Proc(CommunicatedProc):
         returncode = 0
         pid = 4242
 
+        def __init__(self, out=b""):
+            self._out = out
+
         async def communicate(self):
-            return b"", b""
+            return self._out, b""
 
     async def _fake_spawn(*argv, **kwargs):
         spawned.append(list(argv))
@@ -429,21 +581,20 @@ async def test_reused_checkout_pull_never_repoints_origin(monkeypatch, tmp_path)
             i += 2
         return argv[i] if i < len(argv) else ""
 
-    # ``git`` is argv[0]; the hooks/fsmonitor neutralizer ``-c`` pairs follow it,
-    # then the ``pull --ff-only`` the reuse path has always run.
-    git_subs = [_subcommand(cmd) for cmd in spawned if cmd and cmd[0] == "git"]
-    assert git_subs == ["pull"], spawned
-    assert spawned[0][0] == "git" and spawned[0][-4:] == [
-        "pull",
-        "--ff-only",
-        "https://example.com/new-home.git",
-        "main",
-    ], spawned
+    def _is_git(cmd):
+        return bool(cmd) and os.path.basename(cmd[0]).lower() in ("git", "git.exe")
+
+    git_subs = [_subcommand(cmd) for cmd in spawned if _is_git(cmd)]
+    # The reuse path moves the checkout aside and clones the checked URL afresh: no
+    # `pull`, no local `fetch`/`merge`/`update-ref` import, and no `remote`
+    # subcommand, so origin is never repointed.
+    for banned in ("pull", "fetch", "merge", "update-ref", "repack"):
+        assert banned not in git_subs, spawned
+    assert "clone" in git_subs, spawned
+    assert not any(_subcommand(cmd) == "remote" for cmd in spawned), spawned
     for cmd in spawned:
-        if cmd and cmd[0] == "git":
+        if _is_git(cmd):
             assert f"core.hooksPath={os.devnull}" in cmd, cmd
-    # Never repoints the origin remote.
-    assert not any(cmd[:3] == ["git", "remote", "set-url"] for cmd in spawned)
 
 
 @pytest.mark.asyncio
@@ -470,10 +621,43 @@ async def test_install_script_rewriting_manifest_is_refused(monkeypatch, tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_failed_pull_aborts_instead_of_installing_stale_code(monkeypatch, tmp_path):
-    """A failed fast-forward pull must abort the operation: installing the
-    checkout's stale contents while recording the catalog URL as provenance
-    would persist a source the code was never fetched from."""
+@pytest.mark.skipif(
+    not platform_compat.IS_POSIX,
+    reason="onInstall scripts run via /bin/bash, and the post-script pass needs one",
+)
+async def test_a_bom_manifest_passes_the_post_build_and_post_script_passes(monkeypatch, tmp_path):
+    """Both re-reads after the build name the app from a byte-order-marked app.json."""
+    src = tmp_path / "app-sources" / "demoapp"
+    _identity_harness(
+        monkeypatch, src, cloned_manifest={"name": "demoapp", "setup": {"onInstall": "true"}}
+    )
+    plain_build = registry._clone_build_app
+
+    async def _bom_build(*args, **kwargs):
+        built = await plain_build(*args, **kwargs)
+        manifest = src / "app.json"
+        manifest.write_bytes(codecs.BOM_UTF8 + manifest.read_bytes())
+        return built
+
+    monkeypatch.setattr(registry, "_clone_build_app", _bom_build)
+    monkeypatch.setattr(registry, "set_app_provenance", lambda name, **kwargs: None)
+    monkeypatch.setattr(registry, "get_app", lambda n: None)
+    monkeypatch.setattr(
+        registry,
+        "install_app",
+        lambda path, **kwargs: MagicMock(ok=True, name="demoapp", message="done", error=""),
+    )
+
+    result = await registry.install_from_registry("demoapp")
+
+    assert result["ok"] is True, result
+
+
+@pytest.mark.asyncio
+async def test_failed_reclone_aborts_and_restores_the_old_checkout(monkeypatch, tmp_path):
+    """A failed re-clone must abort the operation: installing the old checkout's
+    contents while recording the catalog URL as provenance would persist a source
+    the code was never fetched from. The old checkout is put back for the owner."""
     dest = tmp_path / "demoapp"
     (dest / ".git").mkdir(parents=True)
     monkeypatch.setattr(registry, "is_clone_host_trusted", lambda url: True)
@@ -485,7 +669,7 @@ async def test_failed_pull_aborts_instead_of_installing_stale_code(monkeypatch, 
 
     monkeypatch.setattr(registry, "_read_clone_branch", lambda clone_dir: "main")
 
-    class _Proc:
+    class _Proc(CommunicatedProc):
         pid = 4242
 
         def __init__(self, rc):
@@ -494,10 +678,9 @@ async def test_failed_pull_aborts_instead_of_installing_stale_code(monkeypatch, 
         async def communicate(self):
             return b"", b""
 
-    rcs = iter([1])  # the pull (first and only spawn) fails
-
     async def _fake_spawn(*argv, **kwargs):
-        return _Proc(next(rcs))
+        # Every git step of the re-clone fails; the update must abort.
+        return _Proc(1)
 
     monkeypatch.setattr(registry, "create_subprocess_limited", _fake_spawn)
     monkeypatch.setattr(registry, "wrap_argv", lambda cmd, mode="", **_kwargs: (cmd, None))
@@ -506,7 +689,8 @@ async def test_failed_pull_aborts_instead_of_installing_stale_code(monkeypatch, 
     err = await registry._git_clone_or_pull("https://example.com/demo.git", "main", dest, [])
 
     assert err is not None and err["ok"] is False
-    assert "stale" in err["error"]
+    assert "clone failed" in err["error"]
+    assert (dest / ".git").is_dir()  # the moved-aside checkout was restored
 
 
 @pytest.mark.asyncio
@@ -530,9 +714,9 @@ async def test_provenance_signer_uses_post_script_manifest(monkeypatch, tmp_path
     commit_reads: list[int] = []
 
     def _commit_by_read_order(root):
-        # First read (if any) would be pre-script; the fix resolves it ONCE,
-        # post-script — emulate a script advancing the checkout by returning a
-        # different SHA per read and asserting the LAST one is persisted.
+        # The commit is resolved ONCE, post-script: emulate a script advancing the
+        # checkout by returning a different SHA per read and asserting the LAST one
+        # is persisted.
         commit_reads.append(len(commit_reads))
         return ("c" if len(commit_reads) == 1 else "d") * 40
 
@@ -628,7 +812,7 @@ async def test_admission_rejection_rolls_back_preexisting_checkout(monkeypatch, 
 
     assert result["ok"] is False
     assert (src / ".git").is_dir()  # workspace preserved
-    assert spawned and spawned[0][:4] == ["git", "reset", "--keep", "b" * 40]
+    assert spawned and git_words(spawned[0])[:4] == ["git", "reset", "--keep", "b" * 40]
 
 
 @pytest.mark.asyncio
@@ -755,25 +939,24 @@ async def test_postscript_admission_rejection_rolls_back_preexisting_checkout(
     assert result["ok"] is False
     assert "admission policy" in result["error"]
     assert (src / ".git").is_dir() or src.exists()  # workspace preserved, not deleted
-    assert any(cmd[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
+    assert any(git_words(cmd)[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
     # Surviving onInstall descendants are reaped BEFORE the final gates
     # re-read the manifest (closes the detached-child rewrite TOCTOU).
     assert 4242 in reaped
     # The manifest file is restored from HEAD as well: a script rewriting
     # app.json is a working-tree edit the reset alone cannot undo.
-    assert any(cmd[:4] == ["git", "--literal-pathspecs", "checkout", "--"] for cmd in spawned)
+    assert any(
+        git_words(cmd)[:4] == ["git", "--literal-pathspecs", "checkout", "--"] for cmd in spawned
+    )
 
 
 @pytest.mark.asyncio
 async def test_moveaside_reclone_retained_not_restored_on_rejection(monkeypatch, tmp_path):
-    """When the origin-mismatch gate moves an old checkout aside and
-    fresh-clones, a rejection must delete the fresh re-clone (never preserve it
-    or reset it toward the moved-aside repository's commit) and must NOT
-    restore the moved-aside previous checkout: an origin-mismatch move-aside is
-    a DIFFERENT repository, so handing it back to the slot would give a later
-    retry the very tree this gate already refused. It stays RETAINED as a
-    `.stale-*` sibling (recoverable by hand, swept on a retention timer), which
-    is why only a same-origin/branch-drift move-aside is ever restored."""
+    """A rejection after an origin-mismatch move-aside deletes the fresh re-clone and
+    does NOT restore the moved-aside checkout.
+
+    That checkout is a DIFFERENT repository the gate refused, so it stays RETAINED as a
+    `.stale-*` sibling, recoverable by hand and swept on a retention timer."""
     src = tmp_path / "app-sources" / "demoapp"
     (src / ".git").mkdir(parents=True)  # OLD checkout pre-exists (origin A)
     (src / "old-work.txt").write_text("precious", encoding="utf-8")
@@ -818,7 +1001,7 @@ async def test_moveaside_reclone_retained_not_restored_on_rejection(monkeypatch,
 
     assert result["ok"] is False
     # No rollback is attempted toward the moved-aside repo's commit ...
-    assert not any(cmd[:3] == ["git", "reset", "--keep"] for cmd in spawned)
+    assert not any(git_words(cmd)[:3] == ["git", "reset", "--keep"] for cmd in spawned)
     # ... the rejected re-clone is gone from the active slot ...
     assert not src.exists()
     # ... and the ORIGIN-mismatched previous checkout is retained, not
@@ -892,8 +1075,8 @@ async def test_rejection_restores_users_pre_update_manifest_bytes(monkeypatch, t
     # The manifest holds the user's exact pre-update bytes again ...
     assert (src / "app.json").read_bytes() == user_manifest
     # ... restored from the snapshot, not via a HEAD checkout.
-    assert not any(cmd[:2] == ["git", "--literal-pathspecs"] for cmd in spawned)
-    assert any(cmd[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
+    assert not any(git_words(cmd)[:2] == ["git", "--literal-pathspecs"] for cmd in spawned)
+    assert any(git_words(cmd)[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
 
 
 @pytest.mark.asyncio
@@ -942,8 +1125,10 @@ async def test_identity_refusal_rolls_back_preexisting_checkout(monkeypatch, tmp
     assert (src / "keep.txt").read_text(encoding="utf-8") == "user state"
     # ... but un-poisoned: rolled back to the pre-pull commit AND the manifest
     # restored from HEAD.
-    assert any(cmd[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
-    assert any(cmd[:4] == ["git", "--literal-pathspecs", "checkout", "--"] for cmd in spawned)
+    assert any(git_words(cmd)[:4] == ["git", "reset", "--keep", "b" * 40] for cmd in spawned)
+    assert any(
+        git_words(cmd)[:4] == ["git", "--literal-pathspecs", "checkout", "--"] for cmd in spawned
+    )
 
 
 @pytest.mark.asyncio

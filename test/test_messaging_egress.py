@@ -22,6 +22,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard import chat_compaction_notice, chat_runner
 from kiro_crew.messaging import egress
@@ -34,7 +35,8 @@ from kiro_crew.slack import gateway as gw
 _CAPS = TransportCapabilities(max_message_chars=120)
 
 #: A credential the client reassembles once it renders the emphasis away.
-_COLLAPSING = "AKIA**IOSF**ODNN7EXAMPLE"
+_SECRET = github_classic()
+_COLLAPSING = f"{_SECRET[:4]}**{_SECRET[4:8]}**{_SECRET[8:]}"
 
 #: Long enough to need several parts under ``_CAPS``, fenced so a blind slice
 #: would orphan the code, with a credential and a trailing control tag.
@@ -57,6 +59,9 @@ class _Transport:
         self.sent.append((conversation_id, text, thread_id))
         return self._ids.pop(0) if self._ids else "MSG"
 
+    async def send_markdown(self, conversation_id: str, text: str, thread_id: Any = None) -> str:
+        return await self.send_message(conversation_id, text, thread_id)
+
     async def resolve_configured_target(self, target_id: str) -> Any:
         return None
 
@@ -67,7 +72,7 @@ class _Transport:
 
 def _no_credential(parts: list[str]) -> None:
     joined = "\n".join(parts)
-    assert "AKIAIOSFODNN7EXAMPLE" not in joined.replace("*", "")
+    assert _SECRET not in joined.replace("*", "")
 
 
 # ─── The owner's contract ────────────────────────────────────────────────

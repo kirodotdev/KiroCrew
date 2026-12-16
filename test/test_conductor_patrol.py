@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
-from pathlib import Path
+from hashlib import sha256
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -26,27 +26,29 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
-from skill_script_helpers import load_skill_script
 
 from kiro_crew import autonudge, autonudge_authz, conductor_patrol
 from kiro_crew import work_ledger as wl
-from kiro_crew.autonudge import AutoNudgeService, MonitorUpdateConflict
+from kiro_crew.autonudge import (
+    SERVICE_SHUTTING_DOWN_MESSAGE,
+    AutoNudgeService,
+    MonitorUpdateConflict,
+)
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.monitoring.models import MonitorActionCompletion, MonitorActionDisposition
 
 CONDUCTOR = "chat-p-conductor"
 WORKER = "chat-p-worker"
-WORKER_2 = "chat-p-worker-2"
 
-PATROL_BUDGET = (
-    Path(__file__).resolve().parents[1]
-    / "src"
-    / "kiro_crew"
-    / "builtin_skills"
-    / "goal-conductor"
-    / "scripts"
-    / "patrol_budget.py"
+#: The kept-stop note spelled out rather than read off ``conductor_patrol``: a
+#: parametrize list is built at collection, so a name the module lacks would fail
+#: there, before any assertion could say the reply carried the wrong note.
+KEPT_STOP_NOTE = (
+    "No patrol runs on your session: its loop was stopped and is kept. Arm none and "
+    "do not wait on this round. If the user wants watching again, ask them to resume "
+    "or clear it in the goal popover."
 )
+WORKER_2 = "chat-p-worker-2"
 
 
 class _Svc:
@@ -221,9 +223,9 @@ async def test_first_bind_arms_one_work_ledger_patrol(svc, audits):
     assert armed["slot_key"] == CONDUCTOR
     assert armed["watch"] == "work-ledger"
     assert armed["gate"] is True
-    assert armed["idle_secs"] == 600
-    assert armed["max_cycles"] == 300
-    assert armed["max_runtime_secs"] == 86400
+    assert armed["idle_secs"] == 300
+    assert armed["max_cycles"] == 0
+    assert armed["max_runtime_secs"] == conductor_patrol.patrol_max_runtime_secs()
     assert armed["replace_existing"] is False
     assert "replace_stopped" not in armed  # the authorizer forwards it only when True
     assert armed["message"] == conductor_patrol.PATROL_MESSAGE
@@ -273,7 +275,7 @@ async def test_a_stopped_retained_loop_is_left_alone(svc, audits):
 
     assert body["patrol"] == conductor_patrol.REFUSED
     assert body["patrol_reason"] == conductor_patrol.REASON_USER_STOPPED
-    assert body["patrol_note"] == conductor_patrol.ARM_YOURSELF_NOTE
+    assert body["patrol_note"] == KEPT_STOP_NOTE
     assert svc.added == []
     assert svc.loops[CONDUCTOR] is stopped
 
@@ -294,7 +296,7 @@ async def test_a_person_stopped_default_patrol_is_left_alone(svc, audits):
 
     assert body["patrol"] == conductor_patrol.REFUSED
     assert body["patrol_reason"] == conductor_patrol.REASON_USER_STOPPED
-    assert body["patrol_note"] == conductor_patrol.ARM_YOURSELF_NOTE
+    assert body["patrol_note"] == KEPT_STOP_NOTE
     assert svc.loops[CONDUCTOR] is stopped
 
 
@@ -399,18 +401,20 @@ async def test_closed_item_is_never_unpatrolled(svc):
     assert rows[item_id]["unpatrolled"] is False
 
 
-# ── the defaults pass the conductor's own budget check ────────────────────
+# ── the default patrol is permanent ───────────────────────────────────────
 
 
-def test_defaults_pass_patrol_budget_check():
-    pb = load_skill_script("patrol_budget_for_conductor_patrol", PATROL_BUDGET)
-    _doc, code = pb.check(
-        conductor_patrol.PATROL_INTERVAL_SECS,
-        conductor_patrol.PATROL_MAX_CYCLES,
-        conductor_patrol.PATROL_MAX_RUNTIME_SECS,
-    )
-    assert code == 0
-    assert 300 <= conductor_patrol.PATROL_INTERVAL_SECS <= 900
+def test_the_default_patrol_has_no_cycle_cap_and_the_ceiling_as_its_runtime():
+    """No cycle cap; the operator's runtime ceiling (7 days as shipped) is the one
+    runaway backstop (rfc-permanent-patrol.md)."""
+    from kiro_crew.monitoring.limits import DEFAULT_RUNTIME_CEILING_SECS, runtime_ceiling_secs
+
+    assert conductor_patrol.PATROL_MAX_CYCLES == 0
+    assert conductor_patrol.patrol_max_runtime_secs() == runtime_ceiling_secs()
+    assert DEFAULT_RUNTIME_CEILING_SECS == 7 * 86400
+    assert conductor_patrol.PATROL_INTERVAL_SECS == 300
+    message = conductor_patrol.PATROL_MESSAGE
+    assert message.index("one final report") < message.index("call autonudge_stop")
 
 
 # ── the conductor's own monitor_start replaces the default ────────────────
@@ -686,3 +690,233 @@ async def test_a_displaced_default_emits_no_fired_frame_after_its_wake(tmp_path)
         assert ("fired", default.id) not in events
     finally:
         svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_bind_after_shutdown_closed_admission_is_refused_before_add_and_still_commits(
+    tmp_path, monkeypatch, audits, caplog
+):
+    """The authorizer refuses a closed service before the ordinary admitted ``add``.
+
+    The bind still commits: the reply says ``refused`` and carries the arm-yourself
+    note. The service stays published through dashboard teardown, so a late bind can
+    still reach it. The expected shutdown refusal is logged at DEBUG rather than
+    WARNING.
+    """
+    real = AutoNudgeService(base_dir=tmp_path / "nudge")
+    monkeypatch.setattr(autonudge, "get_instance", lambda: real)
+    add = AsyncMock(side_effect=AssertionError("closed admission reached svc.add"))
+    monkeypatch.setattr(real, "add", add)
+    await real.shutdown()
+    item = await _setup()
+    caplog.set_level(logging.DEBUG, logger="kiro_crew.conductor_patrol")
+
+    body = await _bind(item, WORKER)
+
+    assert body["patrol"] == conductor_patrol.REFUSED
+    assert body["patrol_note"] == conductor_patrol.ARM_YOURSELF_NOTE
+    add.assert_not_awaited()
+    assert real.get_by_slot(CONDUCTOR) is None
+    patrol_logs = [r for r in caplog.records if r.name == "kiro_crew.conductor_patrol"]
+    assert [(r.levelno, r.getMessage()) for r in patrol_logs] == [
+        (logging.DEBUG, f"conductor patrol not armed for {CONDUCTOR}: auto-nudge is shutting down")
+    ]
+    assert [event["outcome"] for event in audits] == ["denied"]
+    assert audits[-1]["error"] == SERVICE_SHUTTING_DOWN_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_closed_admission_outranks_audit_unavailable_for_conductor_bind(
+    tmp_path, monkeypatch, caplog
+):
+    """The closed-service refusal wins before the critical invoked audit runs."""
+    real = AutoNudgeService(base_dir=tmp_path / "nudge")
+    monkeypatch.setattr(autonudge, "get_instance", lambda: real)
+    await real.shutdown()
+    assert real.accepting_mutations is False
+
+    def _unavailable_sel() -> Any:
+        raise OSError("SEL unavailable")
+
+    monkeypatch.setattr(autonudge_authz, "sel", _unavailable_sel)
+    item = await _setup()
+    caplog.set_level(logging.DEBUG, logger="kiro_crew.conductor_patrol")
+
+    body = await _bind(item, WORKER)
+
+    assert body["patrol"] == conductor_patrol.REFUSED
+    assert body["patrol_note"] == conductor_patrol.ARM_YOURSELF_NOTE
+    assert real.get_by_slot(CONDUCTOR) is None
+    patrol_logs = [r for r in caplog.records if r.name == "kiro_crew.conductor_patrol"]
+    assert [(r.levelno, r.getMessage()) for r in patrol_logs] == [
+        (logging.DEBUG, f"conductor patrol not armed for {CONDUCTOR}: auto-nudge is shutting down")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_audit_outage_that_races_closure_still_logs_its_refusal_at_warning(
+    tmp_path, monkeypatch, caplog
+):
+    """Only the canonical shutdown refusal drops to DEBUG. Admission that closes while
+    the critical invoked audit fails leaves the bind with the audit's own 503, which is
+    a fault and stays a WARNING."""
+    real = AutoNudgeService(base_dir=tmp_path / "nudge")
+    monkeypatch.setattr(autonudge, "get_instance", lambda: real)
+
+    def _closing_then_unavailable() -> Any:
+        # The gateway's stop closes admission while the audit is being written.
+        real._accepting_mutations = False
+        raise OSError("SEL unavailable")
+
+    monkeypatch.setattr(autonudge_authz, "sel", _closing_then_unavailable)
+    item = await _setup()
+    caplog.set_level(logging.DEBUG, logger="kiro_crew.conductor_patrol")
+
+    body = await _bind(item, WORKER)
+
+    assert body["patrol"] == conductor_patrol.REFUSED
+    assert real.accepting_mutations is False
+    assert real.get_by_slot(CONDUCTOR) is None
+    patrol_logs = [r for r in caplog.records if r.name == "kiro_crew.conductor_patrol"]
+    assert [r.levelno for r in patrol_logs] == [logging.WARNING]
+    assert "audit log unavailable" in patrol_logs[0].getMessage()
+    assert SERVICE_SHUTTING_DOWN_MESSAGE not in patrol_logs[0].getMessage()
+
+
+def test_the_patrol_stays_open_while_work_is_queued_and_old_loops_still_pass():
+    """Queued work lives outside the ledger, so the patrol's stop names it; the text
+    from before that change stays a shipped one for loops armed with it."""
+    queued = next(
+        message
+        for message in conductor_patrol.SHIPPED_PATROL_MESSAGES
+        if sha256(message.encode("utf-8")).hexdigest()
+        == "4e646a98e7e0110a2ce2b34d3320984fcae6fbf547e5416383b816bcb2d1054a"
+    )
+    assert "every item is terminal and nothing is queued" in queued
+    old = next(
+        message
+        for message in conductor_patrol.SHIPPED_PATROL_MESSAGES
+        if sha256(message.encode("utf-8")).hexdigest()
+        == "8ec9f75e8a8168f0409c2a7257b3eaba0b0d72240bd0d5c854100cb5de7964a5"
+    )
+    assert old != conductor_patrol.PATROL_MESSAGE
+    assert "every item is terminal or the user says stop" in old
+    assert old in conductor_patrol.SHIPPED_PATROL_MESSAGES
+
+
+def test_the_patrol_passes_a_check_only_on_its_verdict_line():
+    """A check item's ``file`` bar passes once the file exists, so the patrol's
+    one-write settle names the exception the conductor's check-item rule sets."""
+    message = conductor_patrol.PATROL_MESSAGE
+    assert (
+        "except that a check item and the item it checks pass only once the check "
+        "file's first line reads verdict: pass"
+    ) in message
+
+
+def test_the_patrol_says_the_gateway_ends_it_and_keeps_stop_for_open_items():
+    """The final report goes out in the closing turn; no separate stop step for it."""
+    message = conductor_patrol.PATROL_MESSAGE
+    assert "the gateway ends this loop" in message
+    assert "open the next item in that same turn" in message
+    # autonudge_stop is left only for a user's stop while items are still open.
+    assert message.count("autonudge_stop") == 1
+    assert "says stop while items are open" in message
+
+
+def test_the_patrol_leaves_person_wait_items_to_the_user_and_old_loops_still_pass():
+    """An approval or needs_human item waits on a person: the patrol asks the user and
+    records the ask; the text from before that change stays a shipped one."""
+    message = conductor_patrol.PATROL_MESSAGE
+    assert "An item whose reason is approval waits on a person" in message
+    assert "needs_human unless your own rules let you decide it." in message
+    assert "Do not answer such an item yourself: load and call work_ask_record" in message
+    assert "put the question to the user in your reply, not with ask_question" in message
+    old = next(
+        text
+        for text in conductor_patrol.SHIPPED_PATROL_MESSAGES
+        if sha256(text.encode("utf-8")).hexdigest()
+        == "10329ba8f67d0a90a669a6d8eb10281220495297b90700b3831b828b06fd84e5"
+    )
+    assert "work_ask_record" not in old
+
+
+# Exact persisted text is the fire-time grant; fingerprints keep this expectation
+# independent of edits to PATROL_MESSAGE and its compatibility literals.
+SHIPPED_PATROL_FINGERPRINTS = (
+    "dd2f2e5a2581e881a44b1798ebf8e0ad35e81ca5841ebafa07d23368e19374c0",
+    "8ec9f75e8a8168f0409c2a7257b3eaba0b0d72240bd0d5c854100cb5de7964a5",
+    "679df9b84bcaf4a572d073b2464770c22e2a0fcba4374c96c3c236a87ff568f4",
+    "53f137d75b5cd6efd277b5e5e7f604745609909b911b11398364435b4b82d98b",
+    "8f43cc5a34af73ebbb070ed4fd95e8098b05f8cdd136abbb7bd3b2ba126bf599",
+    "e7defe601f98ada0d43c9891bb6ee3bfe4a5c09851b95963e8f47e6c89b99963",
+    "4e646a98e7e0110a2ce2b34d3320984fcae6fbf547e5416383b816bcb2d1054a",
+    "10329ba8f67d0a90a669a6d8eb10281220495297b90700b3831b828b06fd84e5",
+    "0f3ef4bc582e521c6754c13a77664d49a4196fc146c0734eca404136b28b1546",
+    "a1ed3519fc118e39c3329f633691a9d424e912083f76a282d4b0ba7199eb47e1",
+    "bcd1933abe1c684ad4d46451ea29b001fdfb2ed5ffdf788913f9c774a8096d3c",
+)
+
+
+def test_shipped_patrol_texts_are_byte_exact_and_include_the_current_default():
+    fingerprints = {
+        sha256(message.encode("utf-8")).hexdigest()
+        for message in conductor_patrol.SHIPPED_PATROL_MESSAGES
+    }
+    assert fingerprints == set(SHIPPED_PATROL_FINGERPRINTS) | {
+        sha256(conductor_patrol.PATROL_MESSAGE.encode("utf-8")).hexdigest()
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fingerprint", SHIPPED_PATROL_FINGERPRINTS)
+async def test_each_shipped_patrol_survives_reload_and_passes_the_fixed_payload_guard(
+    tmp_path, fingerprint
+):
+    message = next(
+        text
+        for text in conductor_patrol.SHIPPED_PATROL_MESSAGES
+        if sha256(text.encode("utf-8")).hexdigest() == fingerprint
+    )
+    svc = AutoNudgeService(base_dir=tmp_path)
+    try:
+        await svc.add(
+            slot_key=SLOT,
+            message=message,
+            idle_secs=conductor_patrol.PATROL_INTERVAL_SECS,
+            max_cycles=conductor_patrol.PATROL_MAX_CYCLES,
+            watch=conductor_patrol.PATROL_WATCH,
+            gate=True,
+            default_patrol=True,
+        )
+    finally:
+        svc.stop()
+
+    reloaded = AutoNudgeService(base_dir=tmp_path)
+    try:
+        reloaded._load()
+        stored = reloaded.get_by_slot(SLOT)
+        assert stored is not None
+        assert stored.message == message
+        assert conductor_patrol.is_fixed_patrol_payload(stored)
+        stored.message += " Extra instruction."
+        assert not conductor_patrol.is_fixed_patrol_payload(stored)
+    finally:
+        reloaded.stop()
+
+
+@pytest.mark.parametrize(
+    ("reason", "active", "note"),
+    [
+        (conductor_patrol.REASON_USER_STOPPED, False, KEPT_STOP_NOTE),
+        (conductor_patrol.REASON_USER_STOPPED, True, None),
+        (conductor_patrol.REASON_OUTSIDE_ARM, False, conductor_patrol.ARM_YOURSELF_NOTE),
+        (conductor_patrol.REASON_ACTIVE_OTHER, False, conductor_patrol.ARM_YOURSELF_NOTE),
+        (conductor_patrol.REASON_ARM_FAILED, False, conductor_patrol.ARM_YOURSELF_NOTE),
+        (conductor_patrol.REASON_DISABLED, False, conductor_patrol.ARM_YOURSELF_NOTE),
+    ],
+)
+def test_only_a_kept_stop_swaps_the_arm_yourself_note(monkeypatch, reason, active, note):
+    """An active watch still wins; every other unpatrolled reason is told to arm."""
+    monkeypatch.setattr(conductor_patrol, "has_active_patrol", lambda _state, _key: active)
+    assert conductor_patrol.patrol_note(None, CONDUCTOR, reason) == note

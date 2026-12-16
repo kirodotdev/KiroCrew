@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import CronRowActions from './CronRowActions'
 import type { CronJob } from '../types'
 import type { CronFolder } from '../utils/cronFolders'
@@ -29,6 +29,8 @@ function setup(over: Partial<CronJob> = {}, handlers: Record<string, unknown> = 
     onToggleStrict: vi.fn(),
     onMove: vi.fn(),
     onNewFolder: vi.fn(),
+    onDelete: vi.fn(),
+    deleting: false,
     ...handlers,
   }
   render(
@@ -108,12 +110,15 @@ describe('CronRowActions', () => {
     await waitFor(() => expect(spies.onOpenInChat).toHaveBeenCalledTimes(1))
   })
 
-  it('Strict shows a check only when the job is strict, and toggles', async () => {
+  it('names what the timing item does, and toggles', async () => {
     const spies = setup({ strict_schedule: true })
-    await screen.findByText('Strict')
-    expect(item('Strict').querySelector('.ml-auto')).toBeTruthy()
-    fireEvent.click(screen.getByText('Strict'))
+    fireEvent.click(await screen.findByText('Allow small random delay'))
     await waitFor(() => expect(spies.onToggleStrict).toHaveBeenCalledTimes(1))
+  })
+
+  it('offers Run at exact time on a job that is not strict', async () => {
+    setup({ strict_schedule: false })
+    expect(await screen.findByText('Run at exact time')).toBeInTheDocument()
   })
 
   it('the folder submenu lists folders in order and checks the current one', async () => {
@@ -189,11 +194,29 @@ describe('CronRowActions', () => {
         onToggleStrict={vi.fn()}
         onMove={vi.fn()}
         onNewFolder={vi.fn()}
+        deleting={false}
+        onDelete={vi.fn()}
       />,
     )
     fireEvent.keyDown(screen.getByLabelText('Actions'), { key: 'Enter' })
     await openMoveSubmenu()
     expect(document.querySelectorAll('[role="menuitem"] span.truncate')).toHaveLength(0)
     expect(screen.getByText('New folder')).toBeInTheDocument()
+  })
+
+  it('ends with Delete, after a separator, in the danger colour, and asks the caller', async () => {
+    const spies = setup()
+    const del = await screen.findByRole('menuitem', { name: 'Delete' })
+    const items = screen.getAllByRole('menuitem')
+    expect(items[items.length - 1]).toBe(del)
+    expect(del.previousElementSibling).toHaveAttribute('role', 'separator')
+    expect(within(del).getByText('Delete')).toHaveClass('text-danger')
+    fireEvent.click(del)
+    await waitFor(() => expect(spies.onDelete).toHaveBeenCalledTimes(1))
+  })
+
+  it('disables Delete while that job is deleting', async () => {
+    setup({}, { deleting: true })
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toHaveAttribute('data-disabled')
   })
 })

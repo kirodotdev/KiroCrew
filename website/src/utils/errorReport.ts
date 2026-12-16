@@ -28,9 +28,11 @@
  * pulling the UI graph into `api/client.ts`.
  */
 
+import { appPopoutRouteOf } from './appPopoutRoute'
 import { safeSetSessionItem } from './safeStorage'
 import { errMessage } from './thunkError'
-import { withBase } from '@/lib/basePath'
+import { appPathname, withBase } from '@/lib/basePath'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Where the error was observed. */
 export type ErrorSource =
@@ -97,6 +99,8 @@ export const MAX_DETAIL = 1200
 export const MAX_MESSAGE = 2000
 /** sessionStorage channel ChatPage drains to seed the composer. */
 export const ERROR_HANDOFF_KEY = 'kirocrew_error_handoff'
+/** Marks sessionStorage that belongs to an app pop-out window rather than its opener. */
+export const APP_POPOUT_STORAGE_OWNED_KEY = 'kirocrew_app_popout_storage_owned'
 /** Hand-off TTL. Long enough to survive a full reload, short enough not to ambush a later visit. */
 export const HANDOFF_TTL_MS = 60_000
 
@@ -115,6 +119,11 @@ const TRUNCATION_SUFFIX = '\n[truncated]'
 export function redactSecrets(text: string): string {
   return text
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, REDACTED_ACCESS_KEY)
+    // A relayed pane's capability is the first path segment under its prefix
+    // (`/instance-pane/<cap>/`, a document's `/instance-doc/<cap>/`), and it is
+    // a live bearer credential: every request URL, route and stack in a
+    // relayed pane carries it.
+    .replace(/(\/instance-(?:pane|doc)\/)[^/\s?#'"`]+/g, (_m, prefix: string) => `${prefix}${REDACTED}`)
     // The scheme word goes with the credential: less echoed, nothing lost.
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi, REDACTED)
     // URL userinfo — `https://x-access-token:<PAT>@github.com/org/repo.git` is
@@ -233,6 +242,12 @@ let _seq = 0
  * `recordError` does not pass through `redactSecrets`, so it has to be safe by
  * construction rather than by scrubbing.
  */
+/** Scrub a journaled field that may be absent (a host without a pathname,
+ *  a report with no endpoint): only a string is scrubbed, anything else kept. */
+function scrubOptional<T>(value: T): T {
+  return (typeof value === 'string' ? redactSecrets(value) : value) as T
+}
+
 function currentRoute(): string {
   try {
     return window.location.pathname
@@ -241,8 +256,7 @@ function currentRoute(): string {
   }
 }
 
-/** Record an observed error. Returns the stored report (with redaction applied). */
-export function recordError(input: {
+type ErrorInput = {
   source: ErrorSource
   message: string
   status?: number
@@ -251,24 +265,34 @@ export function recordError(input: {
   method?: string
   detail?: string
   route?: string
-}): ErrorReport {
-  const report: ErrorReport = {
+}
+
+/** Record an observed error. Returns the stored report (with redaction applied). */
+export function recordError(input: ErrorInput): ErrorReport {
+  const report = buildErrorReport(input)
+  _journal = [report, ..._journal].slice(0, MAX_JOURNAL)
+  for (const fn of _listeners) {
+    try { fn(_journal) } catch { /* a bad subscriber must not break error recording */ }
+  }
+  return report
+}
+
+/** The report {@link recordError} journals, redacted the same way, built WITHOUT journaling it:
+ *  for a failure kept out of the journal whose notice still hands it to the agent. */
+export function buildErrorReport(input: ErrorInput): ErrorReport {
+  return {
     id: `err-${Date.now().toString(36)}-${(_seq += 1).toString(36)}`,
     at: Date.now(),
     source: input.source,
     message: redactThenCap(input.message, MAX_MESSAGE),
     status: input.status,
     code: input.code,
-    endpoint: input.endpoint,
+    // Scrubbed here too, not only in the prompt: the journal itself holds them.
+    endpoint: scrubOptional(input.endpoint),
     method: input.method,
-    route: input.route ?? currentRoute(),
+    route: scrubOptional(input.route ?? currentRoute()),
     detail: normalizeDetail(input.detail),
   }
-  _journal = [report, ..._journal].slice(0, MAX_JOURNAL)
-  for (const fn of _listeners) {
-    try { fn(_journal) } catch { /* a bad subscriber must not break error recording */ }
-  }
-  return report
 }
 
 /**
@@ -481,6 +505,7 @@ export function __resetErrorJournalForTests(): void {
   _rejectionSeenAt.clear()
   _rejectionReportByKey.clear()
 }
+registerModuleStateReset(__resetErrorJournalForTests)
 
 // `buildErrorPrompt` deliberately lives in `errorReport.prompt.ts` (the
 // `*.prompt.ts` i18n boundary for model-facing text) and is NOT re-exported
@@ -554,6 +579,36 @@ export function persistClaimedChatHandoffs(prompts: readonly string[]): boolean 
     ERROR_HANDOFF_CLAIMED_KEY,
     JSON.stringify(prompts.map(prompt => ({ prompt }))),
   )
+}
+
+/**
+ * Drop hand-offs copied from main into a newly opened app pop-out.
+ *
+ * A window created by `window.open` starts with a copy of its opener's
+ * sessionStorage, so a new app pop-out inherits main's hand-off queue and the
+ * FIFO main is delivering. Those diagnostics belong to main; forwarding the
+ * copies back from the pop-out would open a second session for each. The marker
+ * distinguishes the first document of a new window (main never writes it) from
+ * a reload of that window, preserving recovery of the window's own entries.
+ *
+ * Any other document clears the marker: a pop-out whose Return fell back to
+ * loading the dashboard in the same tab is now a main window, and a stale
+ * marker copied into its next pop-out would skip the drop there.
+ */
+export function dropInheritedChatHandoffs(): void {
+  if (appPopoutRouteOf(appPathname()) === null) {
+    try { sessionStorage.removeItem(APP_POPOUT_STORAGE_OWNED_KEY) } catch { /* best effort */ }
+    return
+  }
+
+  try {
+    if (sessionStorage.getItem(APP_POPOUT_STORAGE_OWNED_KEY)) return
+  } catch {
+    return
+  }
+  try { sessionStorage.removeItem(ERROR_HANDOFF_KEY) } catch { /* best effort */ }
+  try { sessionStorage.removeItem(ERROR_HANDOFF_CLAIMED_KEY) } catch { /* best effort */ }
+  safeSetSessionItem(APP_POPOUT_STORAGE_OWNED_KEY, '1')
 }
 
 /**
@@ -637,7 +692,9 @@ export function consumeChatHandoff(): string | null {
 }
 
 // Module evaluation is the page-lifetime boundary: it repeats on reload but not
-// on a same-document React remount, which is exactly when claimed work is orphaned.
+// on a same-document React remount, which is exactly when claimed work is orphaned;
+// inherited opener storage is dropped before its copied claim can be recovered.
+dropInheritedChatHandoffs()
 recoverClaimedChatHandoffs()
 
 // ── Soft-navigation seam ─────────────────────────────────────────────────────
@@ -653,6 +710,7 @@ recoverClaimedChatHandoffs()
 
 let _softNavigate: ((to: string) => void) | null = null
 let _maySoftNavigate: (() => boolean) | null = null
+let _hardExit: ((to: string) => void) | null = null
 const _handoffListeners = new Set<() => void>()
 
 /** Install (or clear, with `null`) the in-app navigator and its leave guard. Called by App.tsx. */
@@ -662,6 +720,34 @@ export function installSoftNavigate(
 ): void {
   _softNavigate = fn
   _maySoftNavigate = fn ? mayNavigate : null
+}
+
+/**
+ * Install (or clear, with `null`) how a hard exit leaves this window. The sink
+ * gets the destination: an app-space path with any query.
+ *
+ * For a window that must never load the dashboard itself. The app pop-out
+ * installs the frame's own exit hand-off (`AppPopoutFrame`), which drains the
+ * prompt staged in this window's sessionStorage and forwards it to the main
+ * window over the pop-out channel, so {@link sendErrorToChat} performs no page
+ * load here. Both sides are plain JS, so a crashed React tree cannot take the
+ * sink down with it, which is the whole point of `hard`.
+ */
+export function installHardExit(fn: ((to: string) => void) | null): void {
+  _hardExit = fn
+}
+
+/**
+ * Leave this window for `to` (an app-space path with any query) by a full page
+ * load, or through the sink {@link installHardExit} installed when there is one.
+ * In an app pop-out that sink sends every `to` to the main window.
+ */
+export function hardNavigate(to: string): void {
+  if (_hardExit) {
+    _hardExit(to)
+    return
+  }
+  try { window.location.assign(withBase(to)) } catch { /* nothing left to try */ }
 }
 
 /**
@@ -676,11 +762,20 @@ export function subscribeChatHandoff(fn: () => void): () => void {
   return () => { _handoffListeners.delete(fn) }
 }
 
+/** Notify mounted ChatPage listeners that the hand-off queue has new work. */
+export function notifyChatHandoffs(): void {
+  for (const fn of _handoffListeners) {
+    try { fn() } catch { /* a bad subscriber must not strand the hand-off */ }
+  }
+}
+
 /**
  * Stage the prompt and get the user to a fresh chat session.
  *
- * `hard: true` forces a full page load — for the root ErrorBoundary, where a
- * soft navigation would re-render the very tree that just threw.
+ * `hard: true` skips the soft navigator — for an ErrorBoundary's card, where a
+ * soft navigation would re-render the very tree that just threw. It takes the
+ * hard exit installed through {@link installHardExit}, and falls back to a full
+ * page load when none is installed.
  *
  * **Navigating is conditional on the staging having stuck.** With storage
  * unavailable or quota-exhausted the prompt never lands, so a navigation would
@@ -708,13 +803,12 @@ export function sendErrorToChat(prompt: string, opts: { hard?: boolean; leaveGra
   if (softNavigate) {
     // Notify before navigating: an already-mounted ChatPage drains here, and a
     // not-yet-mounted one drains on mount instead.
-    for (const fn of _handoffListeners) {
-      try { fn() } catch { /* a bad subscriber must not strand the hand-off */ }
-    }
+    notifyChatHandoffs()
     softNavigate('/chat')
     return true
   }
-  try { window.location.assign(withBase('/chat')) } catch { /* nothing left to try */ }
+  // After staging, not before: the installed sink drains the queue it forwards.
+  hardNavigate('/chat')
   return true
 }
 
@@ -722,8 +816,10 @@ export function sendErrorToChat(prompt: string, opts: { hard?: boolean; leaveGra
 export function __resetNavSeamForTests(): void {
   _softNavigate = null
   _maySoftNavigate = null
+  _hardExit = null
   _handoffListeners.clear()
 }
+registerModuleStateReset(__resetNavSeamForTests)
 
 // ── Gateway-connectivity seam ────────────────────────────────────────────────
 //
@@ -752,8 +848,6 @@ const _gatewayListeners = new Set<() => void>()
  * `markGatewayConnected`/`markGatewayDisconnected` helpers in
  * `hooks/websocket/gatewayConnectivity.ts`, each of which dispatches the
  * store's `sseConnected`/`sseDisconnected` and sets this flag in one call.
- * The store flag has another writer: `sseStatus` sets `connected = true` on
- * its own, without touching this flag, so the two can differ.
  */
 export function setGatewayConnected(connected: boolean): void {
   if (_gatewayConnected === connected) return
@@ -779,3 +873,4 @@ export function __resetGatewayConnectedForTests(): void {
   _gatewayConnected = true
   _gatewayListeners.clear()
 }
+registerModuleStateReset(__resetGatewayConnectedForTests)

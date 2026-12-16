@@ -19,38 +19,92 @@ This lives in ``messaging`` rather than in one channel package because none of
 the three hazards is channel-specific: Discord, Telegram, iMessage, Weixin and
 WhatsApp all deliver a ``<thinking>`` block and a pipe table as written.
 
-Stdlib-only leaf: regex and string work with no imports from this package, so it
-stays importable from any channel and adds nothing to a boot path.
+Near-leaf: regex and string work whose imports from this package are
+:mod:`kiro_crew.messaging.tables`, itself stdlib-only, and the fence machine of
+:mod:`kiro_crew.messaging.split`, which every channel that imports this module
+already loads, so it stays importable from any channel and adds nothing to a boot
+path.
 """
 
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
+
+from kiro_crew.messaging.split import _advance, _Fence
+from kiro_crew.messaging.tables import _cells
 
 __all__ = [
+    "INLINE_CODE_RE",
     "MERMAID_INFO",
     "flatten_mermaid_body",
     "flatten_pipe_tables",
+    "open_table_start",
+    "open_thinking_start",
     "strip_thinking_tags",
 ]
 
 # ── <thinking> blocks ──
 
-_THINKING_TAG_RE = re.compile(
-    r"<(?:thinking|antml:thinking)>.*?</(?:thinking|antml:thinking)>",
-    re.DOTALL,
-)
-#: An opener with no closer after it, so it owns the rest of the text. Applied
-#: only after the paired-block substitution above, which is what makes "no closer
-#: after it" true of whatever this matches.
-_THINKING_OPEN_RE = re.compile(r"<(?:thinking|antml:thinking)>.*\Z", re.DOTALL)
+_THINKING_OPENER_RE = re.compile(r"<(?:thinking|antml:thinking)>")
+_THINKING_CLOSER_RE = re.compile(r"</(?:thinking|antml:thinking)>")
 _THINKING_EDGE_TAG_RE = re.compile(r"^<[^>]+>|<[^>]+>$")
+#: Inline code: one backtick each side, on one line, the form every chat dialect
+#: shares. A channel converter that leaves it alone reads it from here, so a tag
+#: this module keeps as code is one that converter shows as code.
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+
+
+def _in_inline_code(spans: list[tuple[int, int]], at: int) -> bool:
+    """Whether offset *at* is inside one of *spans*, which are in order and disjoint."""
+    index = bisect_left(spans, (at,)) - 1
+    return index >= 0 and at < spans[index][1]
+
+
+def _thinking_blocks(text: str) -> tuple[list[tuple[int, int]], int | None]:
+    """The closed ``<thinking>`` blocks of *text*, and where one left open starts.
+
+    Read line by line, as the reply shows once its blocks are gone: an opener in
+    code (a fenced block, read by the shared fence machine, or inline code) is
+    text the reply shows, and inside a block only its closer counts. Removing a
+    block joins what sat either side of it into one line, which is read again.
+    An opener with no closer after it is the open one.
+    """
+    closed: list[tuple[int, int]] = []
+    fence: _Fence | None = None  # the fence open before the current line
+    head = ""  # the current line before ``pos``, its blocks removed
+    pos = 0
+    while pos <= len(text):
+        end = text.find("\n", pos)
+        end = len(text) if end < 0 else end
+        line = head + text[pos:end]
+        after = _advance(fence, line)
+        if fence is not None or after is not None:
+            fence, head, pos = after, "", end + 1
+            continue
+        spans = [match.span() for match in INLINE_CODE_RE.finditer(line)]
+        for opener in _THINKING_OPENER_RE.finditer(text, pos, end):
+            if _in_inline_code(spans, len(head) + opener.start() - pos):
+                continue
+            closer = _THINKING_CLOSER_RE.search(text, opener.end())
+            if closer is None:
+                return closed, opener.start()
+            closed.append((opener.start(), closer.end()))
+            head += text[pos : opener.start()]
+            pos = closer.end()
+            break
+        else:
+            head, pos = "", end + 1
+    return closed, None
 
 
 def strip_thinking_tags(
     text: str, *, strip_whitespace: bool = True, hide_partial: bool = False
 ) -> tuple[str, str]:
     """Split *text* into ``(visible answer, extracted reasoning)``.
+
+    A tag the reply shows as code (in a fenced block or inline code) is part of
+    the answer, so a reply about the tag, or a parser for it, arrives whole.
 
     ``hide_partial`` additionally drops an opener with no closer after it. It is
     for a channel that shows the answer WHILE it streams: without it a
@@ -61,22 +115,31 @@ def strip_thinking_tags(
     because a buffer read while the reply is still arriving legitimately ends
     mid-construct.
     """
+    closed, open_at = _thinking_blocks(text)
+    if hide_partial and open_at is not None:
+        closed.append((open_at, len(text)))
     thinking_parts: list[str] = []
-    for match in _THINKING_TAG_RE.finditer(text):
-        inner = _THINKING_EDGE_TAG_RE.sub("", match.group(0)).strip()
+    pieces: list[str] = []
+    at = 0
+    for start, end in closed:
+        inner = _THINKING_EDGE_TAG_RE.sub("", text[start:end]).strip()
         if inner:
             thinking_parts.append(inner)
-    cleaned = _THINKING_TAG_RE.sub("", text)
-    if hide_partial:
-        partial = _THINKING_OPEN_RE.search(cleaned)
-        if partial:
-            inner = _THINKING_EDGE_TAG_RE.sub("", partial.group(0)).strip()
-            if inner:
-                thinking_parts.append(inner)
-            cleaned = cleaned[: partial.start()]
+        pieces.append(text[at:start])
+        at = end
+    cleaned = "".join(pieces) + text[at:]
     if strip_whitespace:
         cleaned = cleaned.strip()
     return cleaned, "\n\n".join(thinking_parts)
+
+
+def open_thinking_start(text: str) -> int | None:
+    """Where an opener with no closer after it begins in *text*, else ``None``.
+
+    The offset in *text* itself where ``strip_thinking_tags(..., hide_partial=True)``
+    cuts: the same reading of the same text.
+    """
+    return _thinking_blocks(text)[1]
 
 
 # ── pipe tables ──
@@ -98,12 +161,17 @@ def _is_separator(line: str) -> bool:
     stripped = line.strip()
     if "-" not in stripped or "|" not in stripped:
         return False
-    return bool(stripped) and set(stripped) <= _TABLE_SEP_CHARS
+    return set(stripped) <= _TABLE_SEP_CHARS
 
 
 def _row_cells(row: str) -> list[str]:
-    """The cells of a pipe row, outer delimiters and per-cell padding dropped."""
-    return [cell.strip() for cell in row.strip().strip("|").split("|")]
+    """The cells of a pipe row, outer delimiters and per-cell padding dropped.
+
+    The split is the table renderer's own: an escaped ``\\|`` and a pipe inside
+    an inline code span are cell text, not a boundary, so ``| `a|b` | or |``
+    stays two cells instead of tearing the code span across a label.
+    """
+    return _cells(row)
 
 
 def _flatten_rows(header: list[str], rows: list[list[str]]) -> list[str]:
@@ -164,41 +232,173 @@ def flatten_pipe_tables(text: str) -> str:
     return "\n".join(out)
 
 
+def open_table_start(text: str) -> int | None:
+    """Where a table that a later line would still rewrite begins in *text*, else ``None``.
+
+    :func:`flatten_pipe_tables` passes a header row, with or without its
+    separator, through as written until a data row with a cell in it follows,
+    and then replaces both with bullets. So a trailing header, or header and
+    separator, can still turn into something else; a table already flattened
+    only gains bullets. Read with the reduction's own tests, over the run of rows
+    that ends *text*, the way the reduction scans it.
+    """
+    lines = text.split("\n")
+    first = len(lines)
+    while first and _TABLE_ROW_RE.fullmatch(lines[first - 1]):
+        first -= 1
+    if first == len(lines):
+        return None
+    start = len(lines) - 1  # a last row with no separator after it may be a header
+    for index in range(first, len(lines) - 1):
+        if _is_separator(lines[index + 1]):
+            rows = [_row_cells(row) for row in lines[index + 2 :]]
+            if _flatten_rows(_row_cells(lines[index]), rows):
+                return None  # already bullets: later rows only add to them
+            start = index
+            break
+    return sum(len(line) + 1 for line in lines[:start])
+
+
 # ── mermaid diagrams ──
 
 #: The fence info string that marks a diagram. A caller compares its own opener's
 #: info string against this rather than re-deriving the spelling.
 MERMAID_INFO = "mermaid"
 
-# graph/flowchart edges: ``A[label] -->|text| B[label]`` or bare ``A --> B``.
+# One graph/flowchart node: ``A``, ``A[label]``, ``A{label}`` or ``A(label)``.
+# Only the square and brace labels are read; a round one is consumed unread.
+_GRAPH_NODE = r"\w+(?:\[[^\]]*\]|\{[^}]*\}|\([^)]*\))?"
+_GRAPH_NODE_RE = re.compile(r"(\w+)(?:\[([^\]]*)\]|\{([^}]*)\}|\([^)]*\))?")
+# Nodes joined by ``&`` (``B & C``) share every edge into and out of the group.
+_GRAPH_GROUP = rf"{_GRAPH_NODE}(?:[ \t]*&[ \t]*{_GRAPH_NODE})*"
+# One group followed by one arrow, ``A[label] -->|text|``: a line is a chain of
+# these steps ending in a bare group, ``A --> B --> C`` being two steps and ``C``.
+_GRAPH_STEP_RE = re.compile(rf"({_GRAPH_GROUP})[ \t]*(?:-->|---|-\.->|==>)(?:\|([^|]*)\|)?[ \t]*")
+_GRAPH_GROUP_RE = re.compile(_GRAPH_GROUP)
+_GRAPH_STATEMENT_SEPARATOR_RE = re.compile(r"[ \t]*;[ \t]*")
+# One ``src arrow dst`` edge found anywhere in a line the statement parser draws
+# nothing from. A label may hold its own opener, as in ``A["Read [ x"]``; the
+# search starts only at a word start.
 _GRAPH_EDGE_RE = re.compile(
-    r"(\w+)(?:\[([^\]]*)\]|\{([^}]*)\}|(?:\([^)]*\)))?"
+    r"(?<!\w)(\w+)(?:\[([^\]]*)\]|\{([^}]*)\}|(?:\([^)]*\)))?"
     r"\s*(-->|---|-\.->|==>)(?:\|([^|]*)\|)?\s*"
     r"(\w+)(?:\[([^\]]*)\]|\{([^}]*)\}|(?:\([^)]*\)))?"
 )
-# sequenceDiagram messages: ``Actor->>Actor: message``.
-_SEQ_RE = re.compile(r"(\S+?)\s*(->>|-->>|->|-->)\s*(\S+?):\s*(.+)")
+# sequenceDiagram messages: ``Actor->>Actor: message``. A ``+`` or ``-`` before
+# the target activates or deactivates it; it is not part of the target's name.
+_SEQ_RE = re.compile(r"(\S+?)\s*(->>|-->>|->|-->)\s*[+-]?(\S+?):\s*(.+)")
 
 #: Indent every flattened edge carries, so the diagram reads as a block under
 #: whatever heading the caller puts above it rather than as loose sentences.
 _EDGE_INDENT = "  "
 
+#: Most edges one flowchart is flattened into. ``&`` groups on both sides of an
+#: arrow draw every node pair, so a short line can name millions of edges; one
+#: ellipsis line marks any additional edges.
+_MAX_GRAPH_EDGES = 500
+
+
+def _graph_nodes(group: str, labels: dict[str, str]) -> list[str]:
+    """The node ids in one ``&`` *group*, recording each square or brace label."""
+    ids: list[str] = []
+    for match in _GRAPH_NODE_RE.finditer(group):
+        node, square, brace = match.groups()
+        if square or brace:
+            labels[node] = square or brace
+        ids.append(node)
+    return ids
+
+
+def _graph_line_edges(
+    line: str, labels: dict[str, str], budget: int
+) -> tuple[list[tuple[str, str | None, str]], bool]:
+    """Return this flowchart line's edges up to *budget* and an overflow flag.
+
+    A line can contain semicolon-separated statements. Each statement is a chain
+    whose ``&`` groups draw one edge per node pair. Bare node statements record
+    labels without drawing edges, and ``%%`` comment lines draw nothing. Pair
+    construction stops as soon as one edge would exceed *budget*.
+    """
+    edges: list[tuple[str, str | None, str]] = []
+    position = 0
+    while True:
+        groups: list[str] = []
+        edge_labels: list[str | None] = []
+        end = position
+        step = _GRAPH_STEP_RE.match(line, end)
+        while step:
+            groups.append(step.group(1))
+            edge_labels.append(step.group(2))
+            end = step.end()
+            step = _GRAPH_STEP_RE.match(line, end)
+
+        tail = _GRAPH_GROUP_RE.match(line, end)
+        if tail:
+            groups.append(tail.group(0))
+            end = tail.end()
+        elif groups:
+            edge_labels.pop()  # the last arrow points at nothing, as in ``A --> B -->``
+        else:
+            break
+
+        nodes = [_graph_nodes(group, labels) for group in groups]
+        for index, edge_label in enumerate(edge_labels):
+            for src in nodes[index]:
+                for dst in nodes[index + 1]:
+                    if len(edges) >= budget:
+                        return edges, True
+                    edges.append((src, edge_label, dst))
+
+        separator = _GRAPH_STATEMENT_SEPARATOR_RE.match(line, end)
+        if not separator:
+            break
+        position = separator.end()
+    return edges, False
+
 
 def _graph_arrows(body: str) -> str:
-    """A ``graph``/``flowchart`` body as one indented arrow per edge, or ``""``."""
+    """Return a ``graph``/``flowchart`` body as indented arrows.
+
+    An ellipsis after :data:`_MAX_GRAPH_EDGES` arrows marks omitted edges.
+    ``""`` means no edge can be read from the body.
+    """
+    if not any(arrow in body for arrow in ("-->", "---", "-.->", "==>")):
+        return ""
+
     labels: dict[str, str] = {}
     edges: list[str] = []
     for line in body.split("\n")[1:]:  # the first line is the graph declaration
-        match = _GRAPH_EDGE_RE.search(line.strip())
-        if not match:
+        stripped = line.strip()
+        if stripped.startswith("%%"):
             continue
-        src, src_square, src_brace, _arrow, edge_label, dst, dst_square, dst_brace = match.groups()
-        if src_square or src_brace:
-            labels[src] = src_square or src_brace
-        if dst_square or dst_brace:
-            labels[dst] = dst_square or dst_brace
-        joint = f" ({edge_label.strip()}) " if edge_label else " "
-        edges.append(f"{_EDGE_INDENT}{labels.get(src, src)} →{joint}{labels.get(dst, dst)}")
+        line_edges, overflow = _graph_line_edges(stripped, labels, _MAX_GRAPH_EDGES - len(edges))
+        if not line_edges and not overflow:
+            match = _GRAPH_EDGE_RE.search(stripped)
+            if match:
+                if len(edges) >= _MAX_GRAPH_EDGES:
+                    overflow = True
+                else:
+                    (
+                        src,
+                        src_square,
+                        src_brace,
+                        _arrow,
+                        edge_label,
+                        dst,
+                        dst_square,
+                        dst_brace,
+                    ) = match.groups()
+                    if src_square or src_brace:
+                        labels[src] = src_square or src_brace
+                    if dst_square or dst_brace:
+                        labels[dst] = dst_square or dst_brace
+                    line_edges = [(src, edge_label, dst)]
+        for src, edge_label, dst in line_edges:
+            joint = f" ({edge_label.strip()}) " if edge_label else " "
+            edges.append(f"{_EDGE_INDENT}{labels.get(src, src)} →{joint}{labels.get(dst, dst)}")
+        if overflow:
+            edges.append(f"{_EDGE_INDENT}...")
+            break
     return "\n".join(edges)
 
 

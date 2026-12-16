@@ -1,28 +1,17 @@
 """The launch of every known harness matches the committed golden.
 
-One file, one question: for each id in ``ACP_BACKENDS_KNOWN``, does
-``AcpClient._spawn`` still hand the process factory the same argv, log the spawn
-under the same label, drain stderr under the same label, and add the same
-environment variables it did before? A change that moves where those are COMPUTED
-must not move what they ARE -- for kiro-cli above all, whose construction path
-harness-parity H13 keeps free of work added for an adapter.
+For each id in ``ACP_BACKENDS_KNOWN``: argv, spawn and stderr log labels, and added env
+vars (harness-parity H13 for kiro-cli). The ``PATH``, interpreter path and pi gate nonce
+are placeholders: only their presence is pinned.
 
-Three values in the fixture are placeholders, because they are properties of the
-host or the run rather than of the harness: the augmented ``PATH``, the interpreter
-path, and pi's per-session gate nonce. That each harness RECEIVES them is what is
-pinned; their values are not.
-
-STRICTLY READ-ONLY. Nothing here writes the fixture, and nothing here writes
-anywhere in the repository (AUTOSDE ``no-test-side-effects``). The writer is
-``scripts/update_acp_launch_goldens.py``; run it only when a launch fact is meant to
-change, and commit the rewritten fixture with that change so the fixture diff is what
-shows a reviewer which harness moved. The capture both share is
-``test/acp_launch_capture.py``.
+Read-only (AUTOSDE ``no-test-side-effects``). The writer is
+``scripts/update_acp_launch_goldens.py``; the shared capture is ``test/acp_launch_capture.py``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import logging
 import os
@@ -65,6 +54,55 @@ def test_the_launch_of_every_known_harness_matches_the_golden(backend, tmp_path)
         "python3 scripts/update_acp_launch_goldens.py"
     )
     assert capture_mod.capture(backend, tmp_path) == golden[key]
+
+
+def test_a_capture_never_walks_or_signals_the_host_process_behind_its_fake_pid(
+    tmp_path,
+) -> None:
+    """The stand-in child's pid may be a live host process; a capture leaves it alone.
+
+    A completed spawn must not walk that pid's tree, and a spawn that fails after
+    the factory returned must not signal it: the cleanup kill there would reach
+    whatever host process holds the number, the worker's own group included.
+    """
+    from unittest.mock import patch
+
+    from kiro_crew import platform_compat
+    from kiro_crew.acp import runtime_process_tree
+
+    walked: list[object] = []
+    signalled: list[tuple[object, ...]] = []
+
+    async def _record_kill(*args: object) -> None:
+        signalled.append(args)
+
+    host_probes = (
+        patch.object(
+            runtime_process_tree,
+            "_get_child_pids",
+            side_effect=lambda pid, _visited=None: walked.append(pid) or [],
+        ),
+        patch.object(platform_compat, "kill_process_tree_async", side_effect=_record_kill),
+    )
+
+    capture_mod.capture(ACP_BACKEND_KIRO, tmp_path / "ok", extra_patches=host_probes)
+    assert walked == [], "a capture walked the descendants of a pid it does not own"
+
+    with pytest.raises(OSError, match="stand-in resume failed"):
+        capture_mod.capture(
+            ACP_BACKEND_KIRO,
+            tmp_path / "failed",
+            extra_patches=(
+                *host_probes,
+                patch.object(
+                    client_mod,
+                    "finish_suspended_spawn",
+                    side_effect=OSError("stand-in resume failed"),
+                ),
+            ),
+        )
+    assert signalled == [], f"a failed capture signalled a host pid: {signalled}"
+    assert walked == [], "a failed capture walked the descendants of a pid it does not own"
 
 
 #: Two operator defaults, at values no recording host carries.
@@ -202,16 +240,9 @@ def test_the_fixture_is_written_in_the_shared_spelling() -> None:
 def test_a_capture_leaves_every_resolver_cache_as_it_found_it(tmp_path) -> None:
     """The capture must not leak its synthetic binaries into the worker.
 
-    ``_spawn``'s resolution ladders cache their answer in a module global for the
-    life of the process, and a capture stubs those resolvers -- so driving the real
-    spawn WRITES this file's ``/opt/bin/...`` fiction into a cache the rest of the
-    suite shares. A later test that reads a cache it did not seed would then pass or
-    fail on that fiction.
-
-    Every cache the capture touches is checked, adapters and self-served alike, and
-    the pre-capture state is read here rather than assumed: an earlier test in the
-    same worker may legitimately have left a real resolution in place, and the
-    contract is "as it found it", not "empty".
+    The resolvers cache in module globals, so a capture would write ``/opt/bin/...``
+    into a suite-wide cache. The state is snapshotted, not assumed empty: an earlier
+    test may have left a real resolution.
     """
     before = capture_mod.snapshot_bin_caches()
 
@@ -240,12 +271,9 @@ def test_the_default_home_stays_pinned_while_the_capture_environment_is_installe
 ) -> None:
     """No instant has the cleared environment installed and the real resolver live.
 
-    The fixed parent carries no ``KIROCREW_HOME``. A thread an earlier test on the
-    same worker left running reads the home when it calls ``config_dir()``, so if
-    the capture installs that environment before pinning the default resolver, or
-    lifts the pin before restoring the environment, such a thread resolves the
-    operator's real ``~/.kiro/crew`` in between. Both edges of the environment
-    patch are probed, because those are the moments a concurrent reader can land.
+    The fixed parent has no ``KIROCREW_HOME``, so a leftover thread calling
+    ``config_dir()`` in that gap would resolve the real ``~/.kiro/crew``. Both edges of
+    the env patch are probed.
     """
     from unittest import mock
 
@@ -290,19 +318,9 @@ def test_the_deepseek_capture_writes_its_scratch_windows_only_under_tmp_path(
 ) -> None:
     """Every filesystem write the DeepSeek arm makes lands under the test's temp dir.
 
-    The arm is the one harness whose spawn path WRITES into the scratch window it is
-    handed rather than only naming it: ``record_owner`` installs the child's pid as
-    ``.owner`` in the session window, and the gate probe's throwaway window is
-    ``rmtree``'d in the arm's ``finally`` -- both from an executor thread, so neither
-    is attributable to this test by frame. When the capture answered
-    ``allocate_scratch`` with a fixed synthetic ``/opt/scratch/...`` path, both became
-    writes at a real absolute path on the recording host, outside every sandbox.
-
-    The two writers are wrapped at the names the arm looks up, so a stub that ever
-    again answers a path outside ``tmp_path`` fails here with the path named, instead
-    of leaving an ``unlink`` and an ``rmtree`` aimed at someone's disk. And the owner
-    write must be RECORDED, not merely attempted: an absent directory answers
-    ``"unwritable"``, which is exactly what the host path did.
+    ``record_owner`` and the probe window's ``rmtree`` write from an executor thread, so
+    a stub path outside ``tmp_path`` would hit the real disk. The owner write must be
+    recorded: an absent directory answers ``"unwritable"``.
     """
     touched: list[Path] = []
     outcomes: list[str] = []
@@ -336,17 +354,8 @@ def test_the_deepseek_capture_writes_its_scratch_windows_only_under_tmp_path(
 def test_the_env_delta_does_not_depend_on_the_recording_environment(monkeypatch, tmp_path) -> None:
     """The fixture must record what _spawn CONTRIBUTES, not what this host lacked.
 
-    ``env_added`` is a delta, and measuring it against the ambient environment made it
-    a property of the recording process: a host that already exported a variable
-    ``_spawn`` also sets saw no difference and recorded no key, while a clean runner
-    recorded one. That is what made the committed fixture disagree with a Windows
-    runner on ``KIROCREW_SPAWNED`` -- Crew exports it into every agent it spawns, so a
-    capture taken from inside an agent could never observe ``_spawn`` setting it.
-
-    Driven in BOTH directions against the same backend: once with those variables
-    absent from the ambient environment, once with them present and set to the very
-    values ``_spawn`` would write. A capture that reads the ambient environment
-    answers differently in the two cases; one that pins its parent cannot.
+    Against the ambient env, a host already exporting ``KIROCREW_SPAWNED`` (any agent)
+    records no key. Run with the vars absent and present; only a pinned parent agrees.
     """
     marker_keys = {
         "KIROCREW_SPAWNED": "1",
@@ -373,13 +382,10 @@ def test_the_env_delta_does_not_depend_on_the_recording_environment(monkeypatch,
 
 
 def test_the_fixed_parent_never_carries_a_variable_spawn_sets() -> None:
-    """The pass-through allowlist must not be able to hide a contributed key again.
+    """The pass-through allowlist must not be able to hide a contributed key.
 
-    The fix pins the parent environment but carries some OS variables through from the
-    host, because Windows cannot resolve a home or temp directory without them. That
-    list is only safe while it names nothing ``_spawn`` writes -- otherwise a
-    carried-through value would mask a contribution exactly as the ambient
-    environment did.
+    Some OS vars pass through for Windows home and temp resolution. The list must name
+    nothing ``_spawn`` writes, or it masks a contribution.
     """
     contributed = {
         "KIROCREW_SPAWNED",
@@ -402,11 +408,8 @@ def test_the_fixed_parent_never_carries_a_variable_spawn_sets() -> None:
 class _WindowsLikeEnviron(MutableMapping):
     """``os.environ`` as Windows presents it: variable names folded to upper case.
 
-    A plain ``dict`` subclass will not do -- ``dict.update`` and the ``{**d}`` splat
-    take a C-level fast path that never calls ``__setitem__``, so the fold would not
-    apply. A ``MutableMapping`` routes every write through ``__setitem__``, which is
-    what makes ``patch.dict(..., clear=True)`` and ``dict(os.environ)`` fold here the
-    way they do on a real Windows host.
+    Not a ``dict`` subclass: ``dict.update`` and ``{**d}`` skip ``__setitem__``, so the
+    fold would not apply.
     """
 
     def __init__(self, data=None) -> None:
@@ -436,13 +439,8 @@ class _WindowsLikeEnviron(MutableMapping):
 def test_a_windows_case_fold_reports_no_phantom_removal(monkeypatch, tmp_path) -> None:
     """A name the child inherits under a folded case is not recorded as removed.
 
-    On Windows ``os.environ`` folds every variable name to one case, so a name the
-    host exports as ``SystemRoot`` reaches the child as ``SYSTEMROOT``. Measuring the
-    delta against the pre-roundtrip parent -- which still holds the mixed-case
-    ``SystemRoot`` the pass-through allowlist read back -- reports that name as
-    removed, which is the Windows-only golden failure this pins. The fold is simulated
-    with a case-insensitive ``os.environ`` rather than by flipping ``os.name``, which
-    would turn ``pathlib`` into ``WindowsPath`` on this host.
+    ``SystemRoot`` reaches the child as ``SYSTEMROOT``. Simulated with a folding
+    ``os.environ``, not by flipping ``os.name``, which would make ``pathlib`` Windows.
     """
     folded = _WindowsLikeEnviron(os.environ)
     # The host variable whose mixed case ``fixed_parent_env`` reads back, and which the
@@ -476,11 +474,8 @@ def test_the_delta_still_reports_a_variable_the_launch_genuinely_dropped() -> No
 def test_a_derived_stub_accepts_exactly_what_the_real_collaborator_accepts() -> None:
     """A stub's accepted arguments must track its target's, in BOTH directions.
 
-    A stub narrower than the thing it stubs rejects a call the spawn path really makes,
-    which fails every case here for a reason that is about this file rather than about
-    any harness. A stub wider than it -- ``**kwargs`` -- accepts a keyword the target
-    does not have, so an argument could reach the real collaborator only in production
-    and never be measured here. Both are pinned, so neither shape can pass.
+    Narrower rejects a real call; wider (``**kwargs``) hides an argument that reaches
+    only the real collaborator.
     """
 
     def target(env, *, flavour: bool = False):
@@ -581,6 +576,7 @@ class _FakeHost:
         self._sandbox_cleanup: str | None = None
         self._sandbox_wrapped_by_crew = False
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
+        self._child_env_names: frozenset[str] = frozenset()
         self._spawn_work_dir = str(work_dir)
         self._bound_workspace_fd: int | None = None
         self.guarded: list[str] = []
@@ -609,6 +605,7 @@ class _Scratch:
         self._fail = fail
         self.allocated_labels: list[str] = []
         self.validated: list[Path] = []
+        self.dropped_from: dict[str, str] = {}
 
     def allocate_scratch(self, label: str) -> Path | None:
         self.allocated_labels.append(label)
@@ -623,6 +620,10 @@ class _Scratch:
     def scratch_env(self, path: Path, shared: Path | None = None) -> dict[str, str]:
         return {"KIROCREW_SCRATCH": str(path), "TMPDIR": str(path)}
 
+    def drop_inherited_scratch_env(self, env: dict[str, str]) -> tuple[str, ...]:
+        self.dropped_from = dict(env)
+        return ()
+
 
 class _Recording:
     """Every collaborator call the tail makes, in the order it made them."""
@@ -632,8 +633,8 @@ class _Recording:
         self.wrap_kwargs: dict = {}
         self.factory_argv: list[str] = []
         self.factory_kwargs: dict = {}
-        self.socket_env_arg: dict | None = None
         self.forward_args: tuple | None = None
+        self.pod_internal_sandbox: bool | None = None
 
 
 def _launch_tools(
@@ -641,9 +642,10 @@ def _launch_tools(
     *,
     scratch: _Scratch,
     delegate: bool = False,
-    browser_env: dict[str, str] | None = None,
     spawn_error: BaseException | None = None,
     retrying=None,
+    scoped: bool = True,
+    scope_props: tuple[str, ...] = (),
 ):
     from kiro_crew.acp.launch import LaunchTools
 
@@ -660,8 +662,9 @@ def _launch_tools(
 
     platform.create_windows_cleanup_owned_process = _owned_process
 
-    def _pod_bundle(argv, *, backend):
+    def _pod_bundle(argv, *, backend, internal_sandbox=None):
         rec.calls.append("apply_pod_bundle_spawn")
+        rec.pod_internal_sandbox = internal_sandbox
         return list(argv), delegate
 
     def _forward(mode, hidden_dirs):
@@ -680,15 +683,6 @@ def _launch_tools(
     def _pod_remap(env, *, pod_home_remap):
         rec.calls.append(f"apply_pod_home_remap:{pod_home_remap}")
         return dict(env, POD_REMAP=str(pod_home_remap))
-
-    def _browser_session(env):
-        rec.calls.append("browser_session_env")
-        return dict(browser_env or {})
-
-    def _browser_socket(env):
-        rec.calls.append("browser_socket_env")
-        rec.socket_env_arg = dict(env)
-        return {"BROWSER_SOCKET": "sock"}
 
     def _xdist(env):
         rec.calls.append("inject_xdist_auto_cap")
@@ -715,16 +709,18 @@ def _launch_tools(
         wrap_argv_async=_wrap_async,
         wrap_argv=lambda *a, **k: None,
         wrapped_by_crew_sandbox=lambda argv: argv[:1] == ["sandbox"],
-        cgroup_scope_argv=lambda argv: ["scope", *argv],
+        cgroup_scope_argv=(
+            (lambda argv: ["scope", *scope_props, *argv]) if scoped else (lambda argv: argv)
+        ),
         augmented_path=lambda path: f"{path}:/augmented",
         scrub_agent_subprocess_env=_scrub,
         apply_pod_home_remap=_pod_remap,
-        browser_session_env=_browser_session,
-        browser_socket_env=_browser_socket,
         inject_xdist_auto_cap=_xdist,
         bind_voice_safe_agent_workspace_async=_bind,
         create_subprocess_limited=_create,
         retrying_spawn_factory=retrying,
+        # The configured mode, as an ungoverned host applies it: no floor read.
+        effective_sandbox_tier=lambda mode: mode,
     )
 
 
@@ -787,9 +783,215 @@ def test_the_tail_hands_the_plan_mask_and_the_scratch_window_to_the_sandbox(
     assert host._sandbox_cleanup == "/run/launcher.sh"
     assert host._sandbox_wrapped_by_crew is True
     assert host._sandbox_hidden_dirs == ("/srv/creds/.aws",)
+    # The verdict the child's env was built with, for the servers it starts later.
+    assert host._ssh_auth_sock_forwarded is True
     # The cgroup scope is OUTERMOST, around the sandboxed command.
     assert rec.factory_argv == ["scope", "sandbox", "/opt/bin/host", "acp"]
     assert launched.scope_unit == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no mask-capable backend")
+def test_the_tail_applies_the_editions_masks_for_the_session_it_spawns_for(
+    monkeypatch, tmp_path
+) -> None:
+    """Two spawns on one install, one per session: each wrap hides the state root and
+    re-opens only that session's own folder, read-only, beside the harness's own mask.
+    """
+    from kiro_crew.platform import context as context_mod
+    from kiro_crew.platform.interfaces import SessionMasks, SpawnIdentity
+
+    state = str(tmp_path.resolve() / "edition-sessions")
+    for session in ("alpha", "beta"):
+        (Path(state) / session).mkdir(parents=True)
+    harness_mask = str(tmp_path.resolve() / "creds/.aws")
+    Path(harness_mask).mkdir(parents=True)
+
+    class _Policy:
+        def session_masks(self, identity):
+            return SessionMasks(
+                hidden_dirs=(state,), readonly_dirs=(f"{state}/{identity.session_key}",)
+            )
+
+    monkeypatch.setattr(context_mod, "current_context", lambda: SimpleNamespace(sandbox=_Policy()))
+    monkeypatch.setattr("kiro_crew.sandbox.credential_mask_applies", lambda mode: True)
+    _launch_env(monkeypatch)
+
+    seen = {}
+    for session in ("alpha", "beta"):
+        host = _FakeHost(tmp_path)
+        rec = _Recording()
+        _run_launch(
+            host,
+            _request(
+                extra_hidden_dirs=(harness_mask,),
+                identity=SpawnIdentity(session_key=session),
+            ),
+            _launch_tools(rec, scratch=_Scratch(tmp_path / f"scratch-{session}")),
+        )
+        seen[session] = (rec, host)
+
+    for session, other in (("alpha", "beta"), ("beta", "alpha")):
+        rec, host = seen[session]
+        assert rec.wrap_kwargs["extra_hidden_dirs"] == (harness_mask, state)
+        assert rec.wrap_kwargs["extra_readonly_windows"] == (f"{state}/{session}",)
+        assert f"{state}/{other}" not in rec.wrap_kwargs["extra_readonly_windows"]
+        # One mask list for every reader: the SSH forward verdict and the recorded set a
+        # sandbox-refusal diagnosis re-runs.
+        assert rec.forward_args == ("auto", (harness_mask, state))
+        assert host._sandbox_hidden_dirs == (harness_mask, state)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no mask-capable backend")
+@pytest.mark.parametrize("internal_sandbox_enabled", [True, False], ids=["enabled", "disabled"])
+def test_a_masked_macos_launch_refuses_nested_kiro_sandboxes(
+    internal_sandbox_enabled, monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.acp import launch as launch_mod
+    from kiro_crew.platform import context as context_mod
+    from kiro_crew.platform.interfaces import SessionMasks, SpawnIdentity
+
+    state = tmp_path.resolve() / "edition-sessions"
+    state.mkdir()
+    policy = SimpleNamespace(session_masks=lambda identity: SessionMasks(hidden_dirs=(str(state),)))
+    monkeypatch.setattr(context_mod, "current_context", lambda: SimpleNamespace(sandbox=policy))
+    monkeypatch.setattr("kiro_crew.sandbox.credential_mask_applies", lambda mode: True)
+    monkeypatch.setattr(
+        launch_mod, "sys", SimpleNamespace(platform="darwin", executable=sys.executable)
+    )
+    monkeypatch.setattr(
+        launch_mod, "kiro_internal_sandbox_enabled", lambda: internal_sandbox_enabled
+    )
+    _launch_env(monkeypatch)
+    host = _FakeHost(tmp_path)
+    scratch = _Scratch(tmp_path / "scratch")
+    rec = _Recording()
+    tools = _launch_tools(rec, scratch=scratch, delegate=True)
+    request = _request(identity=SpawnIdentity("alpha"))
+
+    if internal_sandbox_enabled:
+        with pytest.raises(launch_mod.SessionMaskRefused, match="two cannot nest"):
+            _run_launch(host, request, tools)
+        assert scratch.allocated_labels == []
+        assert rec.wrap_kwargs == {}
+        assert rec.calls == ["apply_pod_bundle_spawn"]
+    else:
+        _run_launch(host, request, tools)
+        assert rec.wrap_kwargs["extra_hidden_dirs"] == (str(state),)
+        assert rec.wrap_kwargs["is_kiro_cli"] is True
+        assert "create_subprocess_limited" in rec.calls
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no mask-capable backend")
+def test_a_session_window_inside_the_harness_mask_is_dropped(monkeypatch, tmp_path) -> None:
+    """Merged, the two masks are one caller list, so the tail drops a session window
+    that would re-open the harness's credential mask before it merges them."""
+    from kiro_crew.platform import context as context_mod
+    from kiro_crew.platform.interfaces import SessionMasks, SpawnIdentity
+
+    harness_mask = str(tmp_path.resolve() / "creds/.aws")
+    own = str(Path(harness_mask) / "sso")
+    Path(own).mkdir(parents=True)
+
+    class _Policy:
+        def session_masks(self, identity):
+            return SessionMasks(hidden_dirs=(harness_mask,), readonly_dirs=(own,))
+
+    monkeypatch.setattr(context_mod, "current_context", lambda: SimpleNamespace(sandbox=_Policy()))
+    monkeypatch.setattr("kiro_crew.sandbox.credential_mask_applies", lambda mode: True)
+    _launch_env(monkeypatch)
+    rec = _Recording()
+    _run_launch(
+        _FakeHost(tmp_path),
+        _request(extra_hidden_dirs=(harness_mask,), identity=SpawnIdentity("alpha")),
+        _launch_tools(rec, scratch=_Scratch(tmp_path / "scratch")),
+    )
+    assert rec.wrap_kwargs["extra_hidden_dirs"] == (harness_mask,)
+    assert rec.wrap_kwargs["extra_readonly_windows"] == ()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no mask-capable backend")
+def test_a_session_mask_refuses_an_unwrapped_launch_and_reclaims_the_launcher(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.acp.client_lifecycle import _discard_sandbox_cleanup
+    from kiro_crew.acp.launch import SessionMaskRefused
+    from kiro_crew.platform import context as context_mod
+    from kiro_crew.platform.interfaces import SessionMasks, SpawnIdentity
+
+    state = tmp_path.resolve() / "edition-sessions"
+    state.mkdir()
+    policy = SimpleNamespace(session_masks=lambda identity: SessionMasks(hidden_dirs=(str(state),)))
+    monkeypatch.setattr(context_mod, "current_context", lambda: SimpleNamespace(sandbox=policy))
+    monkeypatch.setattr("kiro_crew.sandbox.credential_mask_applies", lambda mode: True)
+    _launch_env(monkeypatch)
+    host = _FakeHost(tmp_path)
+    rec = _Recording()
+    cleanup = tmp_path / "launcher.sh"
+
+    async def _unwrapped(argv, **kwargs):
+        rec.calls.append("wrap_argv_async")
+        rec.wrap_kwargs = kwargs
+        cleanup.write_text("launcher", encoding="utf-8")
+        return list(argv), str(cleanup)
+
+    def _discard():
+        host.cleanup_discards += 1
+        _discard_sandbox_cleanup(host)
+
+    monkeypatch.setattr(host, "_discard_sandbox_cleanup", _discard)
+    tools = dataclasses.replace(
+        _launch_tools(rec, scratch=_Scratch(tmp_path / "scratch")),
+        wrap_argv_async=_unwrapped,
+        wrapped_by_crew_sandbox=lambda argv: False,
+    )
+    with pytest.raises(SessionMaskRefused):
+        _run_launch(host, _request(identity=SpawnIdentity("alpha")), tools)
+
+    assert rec.wrap_kwargs["extra_hidden_dirs"] == (str(state),)
+    assert "create_windows_cleanup_owned_process" not in rec.calls
+    assert "create_subprocess_limited" not in rec.calls
+    assert host._sandbox_wrapped_by_crew is False
+    assert host.cleanup_discards == 1
+    assert host._sandbox_cleanup is None
+    assert not cleanup.exists()
+
+
+def test_a_forward_the_wrap_dropped_is_the_one_the_tail_records_and_scrubs_with(
+    monkeypatch, tmp_path
+) -> None:
+    """The wrap re-judges the forward on the tier it applies; its verdict wins.
+
+    The tail judged the forward on (``_forward`` answers True), then the wrap
+    dropped it (a floor raised between the two reads). A record of the tail's own
+    verdict would let a server the engine starts later be handed the socket the
+    engine's wrap took away, and the parent-side scrub would keep it for a
+    passthrough wrap that relies on that scrub.
+    """
+    _launch_env(monkeypatch)
+    # The withheld-socket notice is not under test; with no socket it never runs.
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    host = _FakeHost(tmp_path)
+    rec = _Recording()
+    scrubbed_with: list[bool] = []
+
+    async def _dropping_wrap(argv, **kwargs):
+        # Reports the drop to a caller that hands it a list, as ``wrap_argv`` does.
+        kwargs.get("forward_ssh_auth_sock_out", []).append(False)
+        return ["sandbox", *argv], None
+
+    def _scrub(env, *, forward_ssh_auth_sock=False):
+        scrubbed_with.append(forward_ssh_auth_sock)
+        return env
+
+    tools = dataclasses.replace(
+        _launch_tools(rec, scratch=_Scratch(None)),
+        wrap_argv_async=_dropping_wrap,
+        scrub_agent_subprocess_env=_scrub,
+    )
+    _run_launch(host, _request(), tools)
+
+    assert host._ssh_auth_sock_forwarded is False
+    assert scrubbed_with == [False]
 
 
 def test_the_child_environment_is_built_in_one_fixed_order(monkeypatch, tmp_path) -> None:
@@ -825,7 +1027,7 @@ def test_the_child_environment_is_built_in_one_fixed_order(monkeypatch, tmp_path
             env_after_scratch=_step("after_scratch"),
             pod_home_remap=True,
         ),
-        _launch_tools(rec, scratch=_Scratch(tmp_path / "scratch"), browser_env={"B": "kc-1"}),
+        _launch_tools(rec, scratch=_Scratch(tmp_path / "scratch")),
     )
 
     before = seen["before_scrub"]
@@ -837,53 +1039,15 @@ def test_the_child_environment_is_built_in_one_fixed_order(monkeypatch, tmp_path
     assert "POD_REMAP" not in after_scrub and "KIROCREW_SPAWNED" not in after_scrub
     after_marker = seen["after_marker"]
     assert after_marker["POD_REMAP"] == "True" and after_marker["KIROCREW_SPAWNED"] == "1"
-    assert "B" not in after_marker
     after_scratch = seen["after_scratch"]
-    assert after_scratch["B"] == "kc-1"
     assert after_scratch["KIROCREW_SCRATCH"] == str(tmp_path / "scratch")
     assert "PYTEST_XDIST_AUTO_NUM_WORKERS" not in after_scratch
     child = rec.factory_kwargs["env"]
     assert child["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "2"
+    assert host._child_env_names == frozenset(child), "the names the child got, no more"
     assert rec.calls.index("scrub_agent_subprocess_env") < rec.calls.index(
         "apply_pod_home_remap:True"
     )
-
-
-def test_the_browser_session_reaches_the_child_with_its_socket_env(monkeypatch, tmp_path) -> None:
-    """Each agent process gets its own named browser session, and its lifecycle socket.
-
-    Without the name, two agents' nameless browser commands resolve to one shared
-    ``default`` browser and navigate and close each other's pages. The socket env is
-    resolved from the gateway's environment plus that name, off the loop through the
-    guarded hop, because it reads the filesystem while the sandbox launcher is live.
-    """
-    _launch_env(monkeypatch, GATEWAY="g")
-    host = _FakeHost(tmp_path)
-    rec = _Recording()
-    _run_launch(
-        host,
-        _request(),
-        _launch_tools(rec, scratch=_Scratch(None), browser_env={"AGENT_BROWSER_SESSION": "kc-7"}),
-    )
-
-    child = rec.factory_kwargs["env"]
-    assert child["AGENT_BROWSER_SESSION"] == "kc-7"
-    assert child["BROWSER_SOCKET"] == "sock"
-    lookup = rec.socket_env_arg
-    assert lookup is not None
-    assert (lookup["GATEWAY"], lookup["AGENT_BROWSER_SESSION"]) == ("g", "kc-7")
-    # The GATEWAY's environment plus the name, never the child's: neither the session
-    # overlay nor anything the tail wrote on the child reaches the lookup.
-    assert "EXTRA" not in lookup and "KIROCREW_SPAWNED" not in lookup
-    assert "_browser_socket" in host.guarded
-
-
-def test_no_browser_session_means_no_socket_lookup(monkeypatch, tmp_path) -> None:
-    _launch_env(monkeypatch)
-    rec = _Recording()
-    _run_launch(_FakeHost(tmp_path), _request(), _launch_tools(rec, scratch=_Scratch(None)))
-    assert "browser_socket_env" not in rec.calls
-    assert "BROWSER_SOCKET" not in rec.factory_kwargs["env"]
 
 
 def test_a_failed_spawn_releases_the_workspace_and_the_sandbox_launcher(
@@ -902,6 +1066,23 @@ def test_a_failed_spawn_releases_the_workspace_and_the_sandbox_launcher(
         # One discard before the bind, one for the failure.
         assert host.workspace_discards == 2
         assert host.cleanup_discards == 1
+
+
+def test_the_spawn_hands_the_recorder_the_wraps_own_argv_and_script(monkeypatch, tmp_path) -> None:
+    """The confinement check trusts a launcher only from this record.
+
+    The recorder gets the argv the wrap returned (before the cgroup scope) and the
+    launcher script the wrap generated, so it can tell a real launcher spawn from a
+    command that only looks like one.
+    """
+    _launch_env(monkeypatch)
+    recorded: list[tuple] = []
+    tools = dataclasses.replace(
+        _launch_tools(_Recording(), scratch=_Scratch(None)),
+        remember_namespace_launcher=lambda *args: recorded.append(args),
+    )
+    _run_launch(_FakeHost(tmp_path), _request(), tools)
+    assert recorded == [(99_999_999_999, ("sandbox", "/opt/bin/host", "acp"), "/run/launcher.sh")]
 
 
 def test_a_respawn_joins_the_tree_its_previous_process_staged(monkeypatch, tmp_path) -> None:
@@ -933,6 +1114,20 @@ def test_a_scratch_that_cannot_be_allocated_spawns_with_the_inherited_temp(
     assert any("could not allocate" in r.getMessage() for r in caplog.records)
 
 
+def test_the_inherited_scratch_exports_are_judged_before_any_configured_layer(
+    monkeypatch, tmp_path
+) -> None:
+    """The drop sees the gateway's own environment, not ``agent.env`` or ``extra_env``."""
+    _launch_env(monkeypatch, TMPDIR="/gateway/inherited")
+    scratch = _Scratch(None, fail=True)
+    tools = dataclasses.replace(
+        _launch_tools(_Recording(), scratch=scratch),
+        agent_env_overlay=lambda: {"TMPDIR": "/operator/agent-env"},
+    )
+    _run_launch(_FakeHost(tmp_path), _request(extra_env={"TMPDIR": "/driver/extra"}), tools)
+    assert scratch.dropped_from["TMPDIR"] == "/gateway/inherited"
+
+
 def test_only_the_guarding_driver_allocates_scratch_through_its_guarded_hop(
     monkeypatch, tmp_path
 ) -> None:
@@ -961,6 +1156,9 @@ def test_a_host_with_its_own_sandbox_enters_a_verified_workspace(monkeypatch, tm
         )
         assert ("bind_voice_safe_agent_workspace_async" in rec.calls) is internal
         assert rec.factory_kwargs["chdir_fd"] == (7 if internal else None)
+        # The pod step receives the driver's verdict instead of re-deriving it
+        # from the backend, so a per-route answer reaches the sandbox wrap.
+        assert rec.pod_internal_sandbox is internal
 
 
 def test_the_driver_names_the_scope_and_the_launch_reports_it(monkeypatch, tmp_path) -> None:
@@ -973,6 +1171,39 @@ def test_the_driver_names_the_scope_and_the_launch_reports_it(monkeypatch, tmp_p
     )
     assert rec.factory_argv[:2] == ["named", "scope"]
     assert launched.scope_unit == "kirocrew-x.scope"
+
+
+def test_only_a_session_host_without_a_cgroup_scope_is_an_oom_target(monkeypatch, tmp_path) -> None:
+    """No scope means no memory.max over the tree, so the host OOM killer must
+    prefer it to the gateway; a scoped tree keeps the unbiased profile. A scope
+    with no CPUWeight gets its own profile, which lowers the tree by nice."""
+    from kiro_crew import sandbox
+    from kiro_crew.sandbox import (
+        RLIMIT_PROFILE_SESSION_HOST,
+        RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+    )
+
+    _launch_env(monkeypatch)
+    profiles = {}
+    for case, scoped, props in (
+        ("weighted scope", True, ("-p", "CPUWeight=100")),
+        ("unweighted scope", True, ("-p", "TasksMax=512")),
+        ("no scope", False, ()),
+    ):
+        rec = _Recording()
+        _run_launch(
+            _FakeHost(tmp_path),
+            _request(),
+            _launch_tools(rec, scratch=_Scratch(None), scoped=scoped, scope_props=props),
+        )
+        profiles[case] = rec.factory_kwargs["profile"]
+    assert profiles["weighted scope"] == RLIMIT_PROFILE_SESSION_HOST
+    assert profiles["no scope"] == RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST
+    assert profiles["unweighted scope"] not in (
+        RLIMIT_PROFILE_SESSION_HOST,
+        RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+    )
+    assert profiles["unweighted scope"] == sandbox.RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
 
 
 def test_only_a_driver_that_brings_a_retry_retries_the_spawn(monkeypatch, tmp_path) -> None:
@@ -1014,11 +1245,8 @@ def _host_name_re(hosts: frozenset[str]) -> re.Pattern[str]:
 def _host_tokens(source: str, hosts: frozenset[str]) -> list[str]:
     """Every CODE token of *source* that names one of *hosts*.
 
-    Read through ``tokenize`` so comments and prose never count: an identifier is
-    matched whole against :func:`_host_name_re` (the names in an f-string's fields
-    arrive as identifiers too), and a string literal, or one literal part of an
-    f-string, counts only when its value IS a host id (``"deepseek"``,
-    ``f"{x}deepseek"``) -- which a docstring never is.
+    Via ``tokenize``, so comments never count. Identifiers match :func:`_host_name_re`;
+    a literal counts only when its value is a host id (``"deepseek"``, ``f"{x}deepseek"``).
     """
     import ast
     import io
@@ -1044,11 +1272,8 @@ def _host_tokens(source: str, hosts: frozenset[str]) -> list[str]:
 def test_the_shared_launch_code_names_no_per_process_host() -> None:
     """harness-parity H13: the code every host shares carries no host's conditional.
 
-    Kept as a source read on purpose, because the defect has no behavioural signal: a
-    branch such as ``if self.backend == "deepseek":`` added to the tail is inert on the
-    Kiro path, so no launch of kiro-cli changes and the golden stays green. What a host
-    needs at launch belongs in its adapter (``acp/harness/<host>.py``), so the tail, the
-    client's spawn and the runtime's spawn must not spell one.
+    A source read: ``if self.backend == "deepseek":`` is inert on kiro, so the golden
+    stays green. Host needs belong in ``acp/harness/<host>.py``.
     """
     from kiro_crew.acp import launch as launch_mod
     from kiro_crew.acp import runtime as runtime_mod
@@ -1103,3 +1328,26 @@ def test_the_host_token_scan_can_fail() -> None:
         "adapter = KiroHarness()\n",
     ):
         assert not _host_tokens(spelling, hosts), spelling
+
+
+def test_the_post_spawn_stop_gets_the_spawns_own_instance_token(monkeypatch, tmp_path) -> None:
+    """The token the spawn stamps on the child's environment is the one the post-spawn
+    stop vouches a reaped leader's group with."""
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.acp import launch as launch_mod
+    from kiro_crew.constants import KIROCREW_SPAWN_INSTANCE_ENV
+
+    _launch_env(monkeypatch)
+    stop = AsyncMock()
+    monkeypatch.setattr(launch_mod, "_stop_a_child_that_mounted_a_refused_tree", stop)
+
+    def _stamp(env):
+        env[KIROCREW_SPAWN_INSTANCE_ENV] = "instance-0123"
+
+    _run_launch(
+        _FakeHost(tmp_path),
+        _request(env_after_marker=_stamp),
+        _launch_tools(_Recording(), scratch=_Scratch(None)),
+    )
+    assert stop.await_args.args[-1] == "instance-0123"

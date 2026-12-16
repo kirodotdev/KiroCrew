@@ -21,13 +21,22 @@ import kiro_crew.cli_server as cli_server
 from kiro_crew.dashboard import port_reclaim as pr
 
 
+@pytest.fixture(autouse=True)
+def _fabricated_holders_are_old(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pids these cases fabricate may name a real young process on the host;
+    read every holder as long-lived unless a case says otherwise."""
+    _floor_monkeypatch.setattr(pr, "_holder_age_secs", lambda _pid: 3600.0)
+    # No real lsof: a fabricated pid holds no socket the ::1 probe could reach.
+    _floor_monkeypatch.setattr(
+        pr.platform_compat, "probe_port_listeners", lambda _port: ([], True)
+    )
+
+
 async def _unhealthy(_port: int, _timeout: float) -> bool:
     return False
 
 
-# ---------------------------------------------------------------------------
 # _listeners_on_port — POSIX lsof path
-# ---------------------------------------------------------------------------
 
 
 def test_listeners_posix_parses_and_dedupes_lsof_output(monkeypatch) -> None:
@@ -91,9 +100,7 @@ def test_listeners_posix_no_match_returns_empty_list(monkeypatch) -> None:
     assert pr._listeners_on_port(5476) == []
 
 
-# ---------------------------------------------------------------------------
 # _terminate_pids — POSIX and Windows signal delivery
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -195,9 +202,7 @@ async def test_windows_taskkill_oserror_rechecks_liveness(monkeypatch) -> None:
     assert await pr._terminate_pids([99], term_wait=0.02, kill_wait=0.02, poll=0.01) is True
 
 
-# ---------------------------------------------------------------------------
 # _describe_holders — the log line an operator has to act on
-# ---------------------------------------------------------------------------
 
 
 def test_describe_holders_names_a_wedged_fork(monkeypatch) -> None:
@@ -216,9 +221,7 @@ def test_describe_holders_names_a_wedged_fork(monkeypatch) -> None:
     assert out.endswith("3")
 
 
-# ---------------------------------------------------------------------------
 # reclaim_stale_gateway_port — the default collaborators
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

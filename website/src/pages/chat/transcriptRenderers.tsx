@@ -18,8 +18,8 @@
  * default registry is deliberately store-free and therefore renders a WEAKER
  * transcript: a static pill instead of the live tool line, and nothing at all
  * for a thinking trace, a sent file, an auto-nudge turn, a workflow launch, a
- * sub-agent launch, a recovery inject or a workflow completion. This module
- * carries ChatPage's row set as registry entries so a second surface reads the
+ * sub-agent launch or a workflow completion. This module carries ChatPage's
+ * row set as registry entries so a second surface reads the
  * SAME transcript rather than a reduced one.
  *
  * It lives under pages/chat rather than in app-sdk on purpose: the registry's
@@ -32,34 +32,54 @@
  * and a narrow entry must precede the broader one it refines.
  */
 import type React from 'react'
+import ElicitationCard from './ElicitationCard'
 import ThinkingBlock from './ThinkingBlock'
 import ToolCallLine from './ToolCallLine'
 import NudgeCard, { nudgeMatchesLoop } from './NudgeCard'
-import ConversationCard, { CARD_ROLE } from '../../cards/ConversationCard'
+import ConversationCard, { CARD_ROLE, changeCardShownAgainBelow } from '../../cards/ConversationCard'
 import RecoveryCard, { opensTurn, resolveInjectCard } from './RecoveryCard'
-import { SystemNoticeRow, isSystemNoticeRow } from './CompactionCard'
+import { SystemNoticeRow } from './CompactionCard'
+import { isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
-import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isContextOverflow, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState } from './ErrorCard'
-import { FEATURE_REQUEST_FORM_URL, isFeatureRequestRow } from '../../prompts/featureRequest'
+import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './ErrorCard'
+import { isFeatureRequestRow } from '../../prompts/featureRequest'
+import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
-import { resolveTransientNotice } from './transientNotice'
+import { installRemovedCanRestart, isKasSignedOut, resolveGatewayNotice } from './gatewayNotice'
+import { selectErrorRuns } from './errorRuns'
+import CrewDispatchNoticeCard from './CrewDispatchNoticeCard'
+import CrewPausedNoticeCard from './CrewPausedNoticeCard'
+import McpSignInNeededNotice, { isMcpSignInNeededNotice } from './McpSignInNeededNotice'
+import TrustResetNoticeCard, { type LostMode } from './TrustResetNoticeCard'
 import WorkflowRunCard, { extractWorkflowRunId, isWorkflowRunTool } from './WorkflowRunCard'
 import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './SubagentRunCard'
-import WorkflowCompletionCard, { isWorkflowCompletionMessage } from './WorkflowCompletionCard'
+import WorkflowCompletionCard from './WorkflowCompletionCard'
+import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import SubagentCompletionCard from './SubagentCompletionCard'
-import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from './subagentCompletion'
-import { REASONING_ROLES, hasReasoningContent } from './groupDisplayItems'
+import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
+import { CrewReplyStatus } from '../../components/crew/CrewReplyStatus'
+import { REASONING_ROLES, hasReasoningContent, opensRunTurn } from './groupDisplayItems'
 import { FileCard } from '../../components/FileCard'
 import { parseFileRecord } from '../../lib/fileRecord'
+import { isModelUnavailable } from '../../lib/modelUnavailable'
 import UserMessage from './UserMessage'
+import { continuesAuthorRun } from '../../api/sharedCrewUi'
+import SessionMessageCard from './SessionMessageCard'
+import { isSessionSendTool, parseSessionSend } from './sessionRelay'
+import { i18nT } from '../../i18n/t'
 import CrewmateMessage, { type CrewmateIdentity } from './CrewmateMessage'
 import { crewmateBubbleClass, crewmateCornerClass, crewmateRunPosition } from '../../components/chat/crewmateBubbles'
+import { withTimeBreak } from '../../components/chat/CrewmateTimeDivider'
 import { CardCornersContext } from '../../cards/cardCorners'
 import { CardAuthorContext } from '../../cards/cardAuthor'
 import { formatTs, quoteMessageFor, renderAssistantBubble, replyInThreadFor, threadFooterFor, type MessageRenderer, type MessageRenderContext } from '../../app-sdk/messageRenderers'
 import { renderUserContent } from './ChatPageMessageContent'
 import { fmtMessageTimeFull } from './messageTime'
 import type { ChatMessage } from '../../types'
+import { isToolCallRow } from '../../lib/toolRowContract'
+
+/** `withTimeBreak`'s shape for a surface that draws no time line. */
+const keepNode = (_m: ChatMessage, _ctx: MessageRenderContext, node: React.ReactNode): React.ReactNode => node
 
 /** Disclosure-map identity for a tool row (#8204). messageRowKey is
  *  `${role}-${clientTs ?? ts}` and tool rows are never clientTs-stamped, so a
@@ -85,10 +105,10 @@ export interface TranscriptRendererOptions {
   /** Slot these rows belong to. The tool line keys its per-slot log off it;
    *  omitted (the single-chat surface) it reads the active slot's. */
   slot?: string
-  /** Whether a tool row animates as "running". Default: the transcript's
-   *  running flag. ChatPage narrows it to the trailing group -- rows after the
-   *  last assistant text while the slot is in `tool_running`. */
-  toolRunning?: (m: ChatMessage, ctx: MessageRenderContext) => boolean
+  /** The LOCAL slot whose replies may draw lock tags with the owner's reveal.
+   *  A host showing this gateway's own session passes its key; the crew
+   *  window (another gateway's rows) never does. */
+  revealSlot?: string
   /** The transcript is scrolling / streaming hard; tool rows defer their
    *  heavier work. */
   transcriptHot?: boolean
@@ -114,12 +134,15 @@ export interface TranscriptRendererOptions {
   onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void
   /** Open a directory in the host's side panel. Same #3300 blocker. */
   onFolderOpen?: (path: string) => void
+  /** Reveal the Crew (Workers) tab from the Crew Mode dispatch-notice button.
+   *  Host-owned because it must end the history search, as every tab opened
+   *  from the chat does, and rebind a background pane's slot to the active one
+   *  before opening — neither reachable from the card. Absent (a side/embedded
+   *  chat, a crew window) leaves the card's button inert, the same opt-in shape
+   *  as the other host reveals above. */
+  onOpenCrewTab?: (slot: string) => void
   /** "Show in side panel" on a sub-agent completion card. Same #3300 blocker. */
   onOpenSubagentPanel?: (parsed: ParsedSubagentCompletion) => void
-  /** How this host opens its Subagents view, for the `spawn_run` launch card.
-   *  Unset on the chat page (the card drives the chat store itself); the
-   *  Members page passes its own panel's opener. */
-  onOpenSubagents?: () => void
   /** Expanded-state map for tool rows, held ABOVE the row: a virtualised or
    *  remounted transcript unmounts the row and would otherwise forget it. */
   toolDisclosure?: Record<string, boolean>
@@ -158,9 +181,16 @@ export interface TranscriptRendererOptions {
    *  the very mechanics the surface hides. Off (default) the SDK's `user`
    *  entry is used unchanged. */
   hideSteerBadge?: boolean
-  /** Fix affordance for an `auth_required` row: deep-link to the Kiro sign-in
-   *  card in Settings. Omitted on a surface with no settings route. */
+  /** Set where the surface offers Kiro Crew's own sign-in on an `auth_required`
+   *  row: the row then draws the Sign in strip, which opens the sign-in dialog
+   *  in place. Omitted (embed, popout, a crew window's peer rows): plain text. */
   onOpenSignIn?: () => void
+  /** True while Kiro's own sign-in works (`/api/kas-login`). The newest
+   *  `kas_signed_out` row then offers Resume with the sign-in, since a
+   *  retry no longer meets that wall. Omitted: that row never does. */
+  kiroSignedIn?: boolean
+  /** That read's failure, on a surface where nothing else reports it. */
+  kiroSignInCheckError?: Error | null
   /** Fix affordance for a capability refusal row (`capabilityRefusal`): open
    *  the named crew member where that code's fix lives. Omitted on a surface
    *  with no crew editor. */
@@ -179,6 +209,12 @@ export interface TranscriptRendererOptions {
   onFreshSession?: () => void
   /** Where that press stands, for the card's spinner and its "done" line. */
   freshSession?: FreshSessionState
+  /** Fix for the newest `image_repair` row: downscale the oversized images in
+   *  the slot's transcript in place, then re-issue the interrupted turn. Omitted
+   *  on a surface that cannot repair a session. */
+  onRepairImages?: () => void
+  /** Where that press stands, for the card's spinner and its "done" line. */
+  repairImages?: RepairImagesState
   /** Draw the assistant rows as a CREWMATE speaking: avatar + name + time on
    *  the first message of a run, one bordered bubble per message, grouped
    *  corners (components/chat/crewmateBubbles). Set by the Members page for a
@@ -194,6 +230,17 @@ export interface TranscriptRendererOptions {
    *  `crewmate`. A getter, called on every row render, so the host can keep
    *  this renderer set's identity while the transcript streams. */
   crewmateTranscript?: () => ChatMessage[] | undefined
+  /** Read a crewmate's reply aloud from its More menu, the same action the
+   *  Sessions chat offers (`speakReply`). Read only with `crewmate`. */
+  onSpeak?: (content: string) => void
+  /** The browser blocked playback for this crewmate's slot: its replies show
+   *  their action rows without hover (the Sessions chat's `revealActions`).
+   *  Read only with `crewmate`. */
+  revealActions?: boolean
+  /** Settings -> Chat -> Copy on Select and Link Previews for the replies this
+   *  host draws, as the Sessions chat hands its own. Absent: both off. */
+  copyOnSelect?: boolean
+  linkPreviews?: boolean
 }
 
 /** True when the error row at `index` is the seeded feature-request turn's own
@@ -224,9 +271,9 @@ export function isFeatureRequestRefusal(messages: readonly ChatMessage[], index:
 
 /** True when the composer's Resume would replay the feature-request refusal:
  *  the newest error row is a `usage_limit` or `kiro_cli_missing` row that
- *  `isFeatureRequestRefusal` claims, and neither an assistant row nor a turn
- *  opener (`opensTurn`) follows
- *  it (a later turn is the composer's business, not this row's).
+ *  `isFeatureRequestRefusal` claims, and neither a reply nor a turn opener
+ *  follows it (`followsUpError`; a later turn is the composer's business, not
+ *  this row's).
  *  `newestErrorOwnsRecovery` reads it to suppress the composer's Resume and its
  *  "press Resume" hint beside a card that has just withheld Resume for the same
  *  reason -- the two must not argue. */
@@ -234,8 +281,7 @@ export function featureRequestRefusalIsNewest(messages: readonly ChatMessage[]):
   const idx = lastErrorIndex(messages)
   if (idx < 0) return false
   for (let j = idx + 1; j < messages.length; j++) {
-    const row = messages[j]
-    if (row.role === 'assistant' || opensTurn(row)) return false
+    if (followsUpError(messages, idx, j)) return false
   }
   return offersFeatureRequestForm(messages[idx]) && isFeatureRequestRefusal(messages, idx)
 }
@@ -260,8 +306,7 @@ export function sessionStartRepeatIsNewest(messages: readonly ChatMessage[]): bo
   const idx = lastErrorIndex(messages)
   if (idx < 0) return false
   for (let j = idx + 1; j < messages.length; j++) {
-    const row = messages[j]
-    if (row.role === 'assistant' || opensTurn(row)) return false
+    if (followsUpError(messages, idx, j)) return false
   }
   return isSessionStartFailed(messages[idx]) && sessionStartFailureStreak(messages) >= SESSION_START_REPEAT_REFUSAL_AT
 }
@@ -275,10 +320,28 @@ export function contextOverflowIsNewest(messages: readonly ChatMessage[]): boole
   const idx = lastErrorIndex(messages)
   if (idx < 0) return false
   for (let j = idx + 1; j < messages.length; j++) {
-    const row = messages[j]
-    if (row.role === 'assistant' || opensTurn(row)) return false
+    if (followsUpError(messages, idx, j)) return false
   }
   return isContextOverflow(messages[idx])
+}
+
+/** True when the newest error row is a many-image dimension wedge
+ *  (`isImageRepair`) and nothing after it opens a new turn. The row offers
+ *  "Repair images and resume" instead of Resume, and `newestErrorOwnsRecovery`
+ *  hides the composer's Resume too. */
+export function imageRepairIsNewest(messages: readonly ChatMessage[]): boolean {
+  const idx = lastErrorIndex(messages)
+  if (idx < 0) return false
+  for (let j = idx + 1; j < messages.length; j++) {
+    const row = messages[j]
+    // The repair route itself posts a `session_reload` SYSTEM-NOTICE assistant
+    // row after the teardown; it is not real assistant output, so skip it before
+    // the role check or this would return false the moment a repair runs and the
+    // card would lose its `done`/`done_not_resumed` state.
+    if (isSystemNoticeRow(row)) continue
+    if (followsUpError(messages, idx, j)) return false
+  }
+  return isImageRepair(messages[idx])
 }
 
 /** True when the newest error row is a refused app-owned agent turn
@@ -290,8 +353,7 @@ export function appAgentRefusalIsNewest(messages: readonly ChatMessage[]): boole
   const idx = lastErrorIndex(messages)
   if (idx < 0) return false
   for (let j = idx + 1; j < messages.length; j++) {
-    const row = messages[j]
-    if (row.role === 'assistant' || opensTurn(row)) return false
+    if (followsUpError(messages, idx, j)) return false
   }
   return isAppAgentRefused(messages[idx])
 }
@@ -304,22 +366,71 @@ function capabilityRefusalIsNewest(messages: readonly ChatMessage[]): boolean {
   const idx = lastErrorIndex(messages)
   if (idx < 0) return false
   for (let j = idx + 1; j < messages.length; j++) {
-    const row = messages[j]
-    if (row.role === 'assistant' || opensTurn(row)) return false
+    if (followsUpError(messages, idx, j)) return false
   }
   return capabilityRefusal(messages[idx]) !== undefined
 }
 
-/** True when the newest error row is one of the five above: its card has
+/** True when the newest error row is a host that cannot build an OS sandbox
+ *  (`host_sandbox_unavailable`) that is not a momentary refusal, and nothing
+ *  after it opens a new turn: the next start meets the same host and fails the
+ *  same way, so the composer's Resume yields until the host changes. */
+function hostSandboxIsNewest(messages: readonly ChatMessage[]): boolean {
+  const idx = lastErrorIndex(messages)
+  if (idx < 0) return false
+  for (let j = idx + 1; j < messages.length; j++) {
+    if (followsUpError(messages, idx, j)) return false
+  }
+  const meta = messages[idx].meta as { code?: unknown; retryable?: unknown } | undefined
+  return meta?.code === 'host_sandbox_unavailable' && meta.retryable !== true
+}
+
+/** True when *m* is an agent start refused because an update removed the
+ *  install the gateway runs from (`install_removed`). Every start fails the
+ *  same way until Kiro Crew restarts, so the card's remedy is that restart. */
+function isInstallRemoved(m: ChatMessage): boolean {
+  return (m.meta as { notice?: unknown } | undefined)?.notice === 'install_removed'
+}
+
+/** True when the newest error row is an `install_removed` start refusal and
+ *  nothing after it opens a new turn: the composer's Resume would repeat it. */
+function installRemovedIsNewest(messages: readonly ChatMessage[]): boolean {
+  const idx = lastErrorIndex(messages)
+  if (idx < 0) return false
+  for (let j = idx + 1; j < messages.length; j++) {
+    if (followsUpError(messages, idx, j)) return false
+  }
+  return isInstallRemoved(messages[idx])
+}
+
+/** True when the newest error row is one of the ones above: its card has
  *  withheld Resume (a retry replays the rejection) and names a remedy of its
  *  own, so the composer must not urge the press beneath it either. The one
  *  place that spells the set for the composer: ChatPage's and every pane's
  *  (`useChatPaneContinue`) both read this, so another remedy card joins the
- *  composer's gate by joining it here. Typing still works. */
+ *  composer's gate by joining it here. Typing still works. A sign-in error
+ *  is not in the set: see `authRequiredIsNewest`. */
 export function newestErrorOwnsRecovery(messages: readonly ChatMessage[]): boolean {
   return featureRequestRefusalIsNewest(messages) || sessionStartRepeatIsNewest(messages)
-    || contextOverflowIsNewest(messages) || appAgentRefusalIsNewest(messages)
-    || capabilityRefusalIsNewest(messages)
+    || contextOverflowIsNewest(messages) || imageRepairIsNewest(messages) || appAgentRefusalIsNewest(messages)
+    || capabilityRefusalIsNewest(messages) || hostSandboxIsNewest(messages)
+    || installRemovedIsNewest(messages)
+}
+
+/** True when the newest error row is a sign-in error (`auth_required`, or
+ *  `kiro_cli_sign_in` for kiro-cli's own sign-in) and nothing after it opens a
+ *  new turn. The card withholds its own Continue (a `kas_signed_out` row offers
+ *  it once Kiro's sign-in reads working, see `kiroSignedIn`), but the composer
+ *  keeps Resume either way: once the sign-in lands, the same press works
+ *  (Continue is not readiness-gated), and it is the one-press way back. So the
+ *  composer only words its hint to name the sign-in first. */
+export function authRequiredIsNewest(messages: readonly ChatMessage[]): boolean {
+  const idx = lastErrorIndex(messages)
+  if (idx < 0) return false
+  for (let j = idx + 1; j < messages.length; j++) {
+    if (followsUpError(messages, idx, j)) return false
+  }
+  return isAuthRequired(messages[idx]) || isKiroCliSignIn(messages[idx])
 }
 
 /** Index of the last `error` row, so only that one offers Continue. Derived
@@ -330,6 +441,47 @@ function lastErrorIndex(messages: readonly ChatMessage[]): number {
   return -1
 }
 
+/** True when no row after `index` starts a new run turn (`opensRunTurn`: a
+ *  typed prompt, a nudge, a sub-agent completion, or an inject that dispatched
+ *  a turn of its own such as a cron delivery), so the row belongs to the
+ *  transcript's last turn. A turn's reasoning bursts render as one block
+ *  (TurnBlock's merge), so while that turn runs its block can still grow. */
+function inLastTurn(messages: readonly ChatMessage[], index: number): boolean {
+  for (let i = index + 1; i < messages.length; i++) {
+    if (opensRunTurn(messages[i])) return false
+  }
+  return true
+}
+
+/** The roles of the rows a turn writes as it runs; notice and status rows are not
+ *  among them. Twin of `TURN_ROW_ROLES` in `dashboard/system_notices.py`. */
+const TURN_ROW_ROLES: ReadonlySet<string> = new Set([
+  'user', 'assistant', 'nudge', 'subagent', 'inject', 'tool', 'tool_call', 'tool_result', 'error',
+])
+
+/** The row a turn's file changes ride on when it wrote no reply (`_attach_file_changes`):
+ *  an assistant row with no text whose `meta.file_changes` lists the files. */
+function isFileChangesRow(row: ChatMessage): boolean {
+  const changes = (row.meta as { file_changes?: unknown } | undefined)?.file_changes
+  return row.role === 'assistant' && !row.content && Array.isArray(changes)
+}
+
+/** True when the row at *j*, after the newest error row at *idx*, is a reply with
+ *  text or a row that opens a turn, so that error is not what the chat ends on.
+ *  Every predicate in this file that asks whether the newest error row still
+ *  stands ("nothing after it opens a new turn") reads the rows after it through
+ *  this. The row a turn's file changes ride on right after the error row (only
+ *  notice or status rows between) is that turn's and is read past; after a tool row
+ *  it is a later turn's quiet ending, since an agent-started turn writes no opener.
+ *  The gateway's twin is `newest_first_past_file_changes_row`. */
+function followsUpError(messages: readonly ChatMessage[], idx: number, j: number): boolean {
+  const row = messages[j]
+  if (isFileChangesRow(row)) {
+    return messages.slice(idx + 1, j).some((m) => TURN_ROW_ROLES.has(m.role) && !isSystemNoticeRow(m))
+  }
+  return row.role === 'assistant' || opensTurn(row)
+}
+
 export function createTranscriptRenderers(
   o: TranscriptRendererOptions,
 ): readonly MessageRenderer[] {
@@ -338,7 +490,6 @@ export function createTranscriptRenderers(
     return ctx.row(
       <ToolCallLine
         message={m}
-        running={o.toolRunning ? o.toolRunning(m, ctx) : ctx.running}
         slot={o.slot}
         onFileOpen={o.onFileOpen}
         disclosure={o.toolDisclosure?.[dKey]}
@@ -360,10 +511,67 @@ export function createTranscriptRenderers(
 
   return [
     {
+      // The SDK default's card, except for a Resume press inside a run of
+      // identical failures: the run's one card stands for it (`errorRuns.ts`).
+      id: 'recovery_inject',
+      roles: ['*'],
+      match: m => m.role === 'inject' && resolveInjectCard(m) !== null,
+      render: (m, ctx) => {
+        const parsed = resolveInjectCard(m)
+        if (!parsed || selectErrorRuns(ctx.messages).folded.has(m)) return null
+        return ctx.row(<RecoveryCard parsed={parsed} disclosureKey={ctx.key} />)
+      },
+    },
+    {
       id: 'warm_task_brief_claim',
       roles: ['notice'],
       match: m => m.meta?.kind === 'warm_task_brief_claim',
       render: () => null,
+    },
+    {
+      // The gateway's one-per-turn Crew Mode dispatch notice: a dispatched crew
+      // member is in the Crew (Workers) tab, not the session list, so this row
+      // names that tab and opens it. The gateway decides when it appears; the
+      // card only renders localized copy and the button.
+      id: 'crew_dispatch_notice',
+      roles: ['notice'],
+      match: m => m.meta?.kind === 'crew_dispatch_notice',
+      render: (_m, ctx) => ctx.row(
+        <CrewDispatchNoticeCard
+          key={ctx.key}
+          slot={o.slot}
+          onOpenCrewTab={o.onOpenCrewTab}
+        />,
+      ),
+    },
+    {
+      // The row a chat shows once when its MCP servers wait for a sign-in; its
+      // sentence names the chat message that signs in.
+      id: 'mcp_sign_in_needed',
+      roles: ['notice'],
+      match: isMcpSignInNeededNotice,
+      render: (m, ctx) => ctx.row(<McpSignInNeededNotice key={ctx.key} content={m.content} meta={m.meta} slot={o.slot} />),
+    },
+    {
+      // The main chat's one "You paused the crew" row (conductor mode Pause all).
+      id: 'crew_paused_notice',
+      roles: ['notice'],
+      match: m => m.meta?.kind === 'crew_paused_notice',
+      render: (m, ctx) => ctx.row(
+        <CrewPausedNoticeCard key={ctx.key} stopped={Number(m.meta?.stopped) || 0} bot={m.meta?.bot === true} />,
+      ),
+    },
+    {
+      // The row a restart leaves on a chat it took Trust or Reads from, with
+      // the one-click re-pick. A crew window's peer rows keep it out
+      // (crewWindowRenderers' PEER_SAFE_ROWS): the pick goes to this gateway.
+      id: 'trust_reset_notice',
+      roles: ['system'],
+      match: m => m.meta?.kind === 'trust_reset_notice'
+        && (m.meta?.approval_mode === 'trust' || m.meta?.approval_mode === 'trust_reads'),
+      render: (m, ctx) => ctx.row(
+        <TrustResetNoticeCard key={ctx.key} slot={o.slot} mode={m.meta?.approval_mode as LostMode} />,
+      ),
     },
     // ── Shape-matched rows, ahead of anything keyed only by role ──
     {
@@ -374,7 +582,7 @@ export function createTranscriptRenderers(
       roles: ['system'],
       match: isSkillLoadRow,
       render: (m, ctx) => ctx.row(
-        <SkillLoadCard key={ctx.key} message={m} disclosureKey={ctx.key} />,
+        <SkillLoadCard key={ctx.key} message={m} disclosureKey={ctx.key} onArtifactOpen={ctx.onArtifactOpen} />,
       ),
     },
     {
@@ -389,6 +597,7 @@ export function createTranscriptRenderers(
           message={m}
           onFileOpen={o.onFileOpen}
           onFolderOpen={o.onFolderOpen}
+          onArtifactOpen={ctx.onArtifactOpen}
           onSessionOpen={o.onSessionOpen}
           sessions={o.sessions}
           activeSession={o.activeSession}
@@ -407,7 +616,7 @@ export function createTranscriptRenderers(
     {
       id: 'workflow_run_tool',
       roles: ['tool'],
-      match: m => !!m.content?.startsWith('🔧') && isWorkflowRunTool(m),
+      match: m => isToolCallRow(m.content) && isWorkflowRunTool(m),
       render: (m, ctx) => {
         const runId = extractWorkflowRunId(m)
         // The match already proved this, but a null here must draw the generic
@@ -419,29 +628,72 @@ export function createTranscriptRenderers(
     {
       id: 'subagent_run_tool',
       roles: ['tool'],
-      match: m => !!m.content?.startsWith('🔧') && isSpawnRunTool(m),
+      match: m => isToolCallRow(m.content) && isSpawnRunTool(m),
       render: (m, ctx) => {
         const launch = extractSpawnRunLaunch(m)
         if (!launch) return toolLine(m, ctx)
-        return ctx.row(<SubagentRunCard key={ctx.key} launch={launch} slot={o.slot ?? ''} onOpenPanel={o.onOpenSubagents} />, true)
+        return ctx.row(<SubagentRunCard key={ctx.key} launch={launch} slot={o.slot ?? ''} />, true)
       },
+    },
+    {
+      // This session's OWN `session_send` tool call, once it DELIVERED: the
+      // OUTGOING session-message card, its `@tag` naming the slot the gateway
+      // resolved (so a send addressed by title links to the real key). Refines
+      // the generic tool line and must precede it. A call still running, refused,
+      // rejected or denied has no success result and stays that line, which shows
+      // its state; so does one whose args will not parse. `session_broadcast`
+      // (many targets) is left to the generic line — one `@tag` cannot name a
+      // fan-out.
+      id: 'session_send_tool',
+      roles: ['tool'],
+      match: m => isToolCallRow(m.content) && isSessionSendTool(m),
+      render: (m, ctx) => {
+        const call = parseSessionSend(m)
+        if (!call) return toolLine(m, ctx)
+        const selfKey = o.slot ?? o.activeSession ?? ''
+        const selfTitle = (selfKey && o.sessions?.get(selfKey)) || i18nT('pages.chat.sessionMessageCard.this_session')
+        const recipientTitle = o.sessions?.get(call.delivered) || o.sessions?.get(call.target) || call.target
+        return ctx.row(
+          <SessionMessageCard
+            key={ctx.key}
+            sender={{ key: selfKey || 'self', title: selfTitle }}
+            recipient={{ key: call.delivered, title: recipientTitle }}
+            body={call.message}
+            time={formatTs(m.ts)}
+            // The same gate as the body's session chips: a host that withholds
+            // the roster (offline) cannot navigate, so the @tag stays plain text.
+            onOpenSession={o.sessions ? o.onSessionOpen : undefined}
+            onArtifactOpen={ctx.onArtifactOpen}
+          />,
+          true,
+        )
+      },
+    },
+    {
+      // An MCP server's own question to the person (a form or a link). The SDK
+      // default draws it read-only because it has no slot to answer on; every
+      // dashboard surface that knows its slot (the page, a pane, a crew window)
+      // takes this entry instead, so the card answers on the slot it belongs to.
+      id: 'elicitation',
+      roles: ['elicitation'],
+      render: (m, ctx) => ctx.row(<ElicitationCard message={m} slot={o.slot ?? null} />),
     },
     {
       // Replaces the default pill with the live, store-connected tool line:
       // purpose label, expandable detail, elapsed time, file affordance, MCP
-      // app reveal. The 🔧 guard is the default's and must be kept — the
-      // hidden 🚫 deny sibling shares this role and is never drawn.
+      // app reveal. The Tool: guard is the default's and must be kept — the
+      // hidden Refused: deny sibling shares this role and is never drawn.
       id: 'tool',
       roles: ['tool'],
-      match: m => !!m.content?.startsWith('🔧'),
+      match: m => isToolCallRow(m.content),
       render: toolLine,
     },
     {
-      // The ✅ / 🚫 completion sibling of a tool call carries state, not a row:
-      // completion is drawn by the tool line's own icon, and the 🚫 sibling is
+      // The Approved: / Refused: completion sibling of a tool call carries state, not a row:
+      // completion is drawn by the tool line's own icon, and the Refused: sibling is
       // read for the auto-denied flag. Claimed explicitly so it draws nothing on
       // EVERY surface -- a pane's unclaimed-role fallback already drew nothing,
-      // but the single-chat surface's is the bubble, and "✅ done" as a bubble is
+      // but the single-chat surface's is the bubble, and "Approved: done" as a bubble is
       // the row this closes.
       id: 'tool_completion',
       roles: ['tool'],
@@ -462,7 +714,7 @@ export function createTranscriptRenderers(
       // reasoning predicate (see groupDisplayItems.ts) so this surface can
       // never drift from ChatPage's renderer or the gate→fold pipeline.
       roles: [...REASONING_ROLES],
-      render: (m, ctx) => (hasReasoningContent(m) ? ctx.row(<ThinkingBlock content={m.content} disclosureKey={ctx.key} />) : null),
+      render: (m, ctx) => (hasReasoningContent(m) ? ctx.row(<ThinkingBlock content={m.content} disclosureKey={ctx.key} live={ctx.running && inLastTurn(ctx.messages, ctx.index)} />) : null),
     },
     {
       // Same card and the same record check as the default (lib/fileRecord.ts);
@@ -484,18 +736,19 @@ export function createTranscriptRenderers(
       id: 'conversation_card',
       roles: [CARD_ROLE],
       // In a crewmate's chat the card is the crewmate's own message: it joins
-      // the run of the reply that explains it, in the same column and exactly
-      // as wide as a reply.
+      // the run of the reply that explains it, in the same column, and spans
+      // that column.
       render: (m, ctx) => {
-        if (!crewmate) return ctx.row(<ConversationCard message={m} slot={o.slot} />)
+        const shownAgainBelow = changeCardShownAgainBelow(m, ctx.messages, ctx.index)
+        if (!crewmate) return ctx.row(<ConversationCard message={m} slot={o.slot} shownAgainBelow={shownAgainBelow} />)
         const pos = crewmateRunPosition(ctx.messages, ctx.index, crewmateTranscriptOf())
         return ctx.row(
           <CrewmateMessage pos={pos}>
-            {/* Same cap as a crewmate bubble (72ch at the message font size). */}
-            <div className="max-w-[72ch]" style={{ fontSize: 'var(--mc-message-font-size, 14px)' }}>
+            {/* The content column (--mc-content-width): the card takes no intrinsic width. */}
+            <div className="max-w-full" style={{ fontSize: 'var(--mc-message-font-size, 14px)' }}>
               <CardCornersContext.Provider value={crewmateCornerClass(pos)}>
                 <CardAuthorContext.Provider value={crewmate.label || crewmate.name}>
-                  <ConversationCard message={m} slot={o.slot} />
+                  <ConversationCard message={m} slot={o.slot} shownAgainBelow={shownAgainBelow} />
                 </CardAuthorContext.Provider>
               </CardCornersContext.Provider>
             </div>
@@ -517,38 +770,6 @@ export function createTranscriptRenderers(
             }
           />,
         ),
-    },
-    {
-      // Refines `inject`: a gateway-authored injection is a one-line card, not
-      // the cron-notification bubble the default draws.
-      //
-      // Matched via the SHARED resolver rather than the recovery parser alone, so
-      // this registry (ChatPane, SideChat, ChatEmbed) makes the same decision
-      // ChatPage does. Gating only on a recognised recovery marker left every
-      // other injected shape — the sub-agent synthesis prompt included — falling
-      // through to the SDK default, which paints raw machine prose as a bubble.
-      id: 'recovery_inject',
-      roles: ['inject'],
-      match: m => resolveInjectCard(m) !== null,
-      render: (m, ctx) => {
-        const parsed = resolveInjectCard(m)
-        if (!parsed) return null
-        return ctx.row(<RecoveryCard parsed={parsed} disclosureKey={ctx.key} />)
-      },
-    },
-    {
-      // A re-routed automation refusal (`injectKind: 'automation_notice'`,
-      // session_directive_apply._deliver_refusal_to_crewmate) exists ONLY to
-      // carry the refusal into the crewmate's next turn for the model; the
-      // person-facing surface is the `notice` bar the same refusal already
-      // wrote. The crewmate DM hides this inject row via MACHINERY_ROLES; every
-      // other surface (the Sessions page) suppresses it here too, so the raw
-      // `[Automation notice] …` text never draws as a second row beside the
-      // notice bar. Must precede the generic inject bubble.
-      id: 'automation_notice_inject',
-      roles: ['inject'],
-      match: m => (m.meta as { injectKind?: unknown } | undefined)?.injectKind === 'automation_notice',
-      render: () => null,
     },
     {
       // Refines `assistant`: a gateway system notice (kind=compaction or
@@ -608,10 +829,18 @@ export function createTranscriptRenderers(
             // DM with one named peer every send while it works is a steer, so
             // the ack kiro-cli emits would close nearly every reply with the
             // mechanics this surface hides (#17838). The marker is still
-            // stripped from the prose.
+            // stripped from the prose. No file-change chips either: the
+            // mate's writes (notes, scripts, its page) are not what the user
+            // reviews here (#30233). No turn stats line either: the chat
+            // hides the turn's tool steps, quiet wakes and say-nothing
+            // replies, so the model, credits and elapsed time of the whole
+            // turn describe work the reader cannot see and read as wrong
+            // next to the short reply they do see (#45202).
             const bubble = renderAssistantBubble(m, ctx, crewmateBubbleClass(pos), {
               forceFooter: pos === 'single' || pos === 'end',
               suppressSteerAck: true,
+              hideFileChanges: true,
+              hideTurnStats: true,
               // A crewmate's reply is prose about the crew's own work, so it
               // names sessions constantly. Same triple the single-chat page
               // hands its bubble, and `m.ts` with it so the SHORT form resolves
@@ -620,12 +849,24 @@ export function createTranscriptRenderers(
               sessions: o.sessions,
               activeSession: o.activeSession,
               messageTs: m.ts,
+              redactionSlot: o.revealSlot,
+              onSpeak: o.onSpeak,
+              revealActions: o.revealActions,
+              copyOnSelect: o.copyOnSelect,
+              linkPreviews: o.linkPreviews,
+              // The heading inside the bubble names the same speaker as the
+              // group around it, not the product.
+              speakerName: crewmate.label || crewmate.name,
+              // Time is a line between messages here (`withTimeBreak`), and
+              // the action row sits to the right of the bubble.
+              hideTimestamp: true,
+              actionsBeside: true,
             })
             if (bubble === null) return null
-            return ctx.row(
+            return withTimeBreak(m, ctx, ctx.row(
               <CrewmateMessage pos={pos} author={crewmate.label || crewmate.name}>{bubble}</CrewmateMessage>,
               true,
-            )
+            ))
           },
         } satisfies MessageRenderer]
       : []),
@@ -635,16 +876,32 @@ export function createTranscriptRenderers(
       id: 'error',
       roles: ['error'],
       render: (m, ctx) => {
-        // A transient-5xx notice the gateway is already retrying against is
-        // routine status, not a failure: localized copy on a soft NoticeCard.
-        // Only its terminal shape ("please try again") stays a red ErrorCard,
-        // with the same localized text.
-        const transient = resolveTransientNotice(m, ctx.messages, ctx.index)
+        // A run of identical failures draws one card, on its first row
+        // (`errorRuns.ts`): the later rows draw nothing.
+        const runs = selectErrorRuns(ctx.messages)
+        if (runs.folded.has(m)) return null
+        const attempts = runs.attemptsByLead.get(m)
+        // A gateway status row draws localized copy keyed on its notice token.
+        // A transient-5xx retry the gateway is already running is routine
+        // status, not a failure: a soft NoticeCard. Every other family keeps the
+        // red ErrorCard, with the localized text.
+        const transient = resolveGatewayNotice(m, ctx.messages, ctx.index)
         if (transient?.card === 'notice') {
           return ctx.row(<NoticeCard content={transient.text} tone={transient.tone} />)
         }
         const unentitled = isModelUnentitled(m)
+        // A model the backend refused for capacity or a rollout, after the
+        // retry ladder and the fallback chain were spent: the same fix as an
+        // unentitled model (pick another one, and change the default if new
+        // chats start on it), and never a Resume that re-sends to it.
+        const pickModelFix = unentitled || isModelUnavailable(m)
         const authRequired = isAuthRequired(m)
+        // A kiro-cli sign-in row is the same signed-out wall, so it never offers
+        // Continue either, whether or not this surface draws its sign-in.
+        const withholdContinue = authRequired || isKiroCliSignIn(m)
+        // An update removed the install this gateway runs from: every start fails
+        // the same way until Kiro Crew restarts, so Resume would only repeat it.
+        const installRemoved = isInstallRemoved(m)
         const refusal = capabilityRefusal(m)
         const capabilitiesMember = refusal ? String((m.meta as { member?: unknown } | undefined)?.member ?? '') : ''
         // The editor fix opens the named crewmate, so it needs a name to open.
@@ -657,11 +914,14 @@ export function createTranscriptRenderers(
         // never went out, so a retry CAN help); a usage limit under a user row
         // the pill did not stamp is some other turn's; and a limit hit after
         // the user typed on in the same slot belongs to THAT turn, so it keeps
-        // today's card, Continue included. The route is a constant of the flow,
-        // never read from the row: the stamp only selects it.
+        // today's card, Continue included. The route is the tracker's, fixed
+        // for the page load (`feedbackTracker`), never read from the row: the
+        // stamp only selects it.
         const featureRequestFormUrl =
-          offersFeatureRequestForm(m) && isFeatureRequestRefusal(ctx.messages, ctx.index) ? FEATURE_REQUEST_FORM_URL : undefined
-        const newest = ctx.index === lastErrorIndex(ctx.messages)
+          offersFeatureRequestForm(m) && isFeatureRequestRefusal(ctx.messages, ctx.index) ? feedbackTracker().formUrl : undefined
+        // A run's card stands for its newest row, the one Resume would rerun.
+        const lastError = lastErrorIndex(ctx.messages)
+        const newest = attempts ? ctx.messages[lastError] === attempts[attempts.length - 1] : ctx.index === lastError
         // The same session start failed twice in a row (Resume between them
         // re-issued it): a third press would fail the same way, and the server
         // refuses it (`session_start_repeat`). Only the NEWEST row decides --
@@ -671,39 +931,79 @@ export function createTranscriptRenderers(
         // keeps today's card exactly: Resume, same words.
         const sessionStartRepeat =
           newest && isSessionStartFailed(m) && sessionStartFailureStreak(ctx.messages) >= SESSION_START_REPEAT_REFUSAL_AT
+        // The install this gateway runs from was removed and a restart from it
+        // can run: the remedy is the card's restart press. Only on the newest
+        // row, like the repeat above: an older one is settled history.
+        const installRemovedRestart =
+          newest && installRemoved && installRemovedCanRestart(m) && installRemovedIsNewest(ctx.messages)
         // A context overflow never offers Resume (it re-sends the history that
         // overflowed). The fresh-session press is offered only while this row
         // is the transcript's newest state: an older row, or one a later turn
         // already answered past, is settled and its session may already be new.
         const overflow = isContextOverflow(m)
+        const imageRepair = isImageRepair(m)
+        // A request sent after this row is the one Resume would rerun.
+        const latestSignedOut = authRequired && newest && isKasSignedOut(m) && authRequiredIsNewest(ctx.messages)
+        // A rejection the backend says no retry can fix never offers Continue,
+        // even when this row is the newest and the turn was interrupted:
+        // resuming would replay the identical rejection (or the same
+        // signed-out wall, unless it is Kiro's own sign-in and that works
+        // again, or the same spent allowance, or the same start that already
+        // failed twice, or the same model the backend refused).
+        const onContinue =
+          !pickModelFix && (!withholdContinue || (!!o.kiroSignedIn && latestSignedOut)) && !overflow && !featureRequestFormUrl && !sessionStartRepeat && !refusal && !installRemoved && !isAppAgentRefused(m) && o.onContinue && o.continuable && o.interrupted && newest
+            ? o.onContinue
+            : undefined
+        // Signed in since this row: Resume, with the kept sign-in button,
+        // reruns its turn in this chat, with copy that says so.
+        const signInWorks = authRequired && onContinue !== undefined
         return ctx.row(
           <ErrorCard
             content={transient ? transient.text : m.content}
-            meta={m.meta}
-            // A rejection the backend says no retry can fix never offers Continue,
-            // even when this row is the newest and the turn was interrupted:
-            // resuming would replay the identical rejection (or the same
-            // signed-out wall, or the same spent allowance, or the same start
-            // that already failed twice).
-            onContinue={
-              !unentitled && !authRequired && !overflow && !featureRequestFormUrl && !sessionStartRepeat && !refusal && !isAppAgentRefused(m) && o.onContinue && o.continuable && o.interrupted && newest
-                ? o.onContinue
-                : undefined
+            resumeContent={
+              signInWorks
+                ? i18nT('pages.chat.errorCard.retry_kas_signed_in')
+                : transient?.card === 'error' ? transient.resumeText : undefined
             }
+            meta={m.meta}
+            onContinue={onContinue}
             sessionStartRepeat={sessionStartRepeat}
-            onRestartGateway={sessionStartRepeat ? o.onRestartGateway : undefined}
+            onRestartGateway={sessionStartRepeat || installRemovedRestart ? o.onRestartGateway : undefined}
+            installRemovedRestart={installRemovedRestart}
             continuing={o.continuing}
-            onPickModel={unentitled ? o.onPickModel : undefined}
-            onOpenDefaultModel={unentitled ? o.onOpenDefaultModel : undefined}
+            onPickModel={pickModelFix ? o.onPickModel : undefined}
+            onOpenDefaultModel={pickModelFix ? o.onOpenDefaultModel : undefined}
             onOpenSignIn={authRequired ? o.onOpenSignIn : undefined}
-            unentitledElsewhere={unentitled}
+            // The kiro-cli row reads and acts on this gateway's own sign-in, so it is
+            // drawn only where the surface offers this gateway's sign-in (onOpenSignIn);
+            // a crew window showing a peer's row keeps the row's own text.
+            kiroCliSignIn={!!o.onOpenSignIn && isKiroCliSignIn(m)}
+            kiroCliCrewSignIn={!!o.onOpenSignIn && kiroCliRowOffersCrewSignIn(m)}
+            rawContent={m.content}
+            signInWorks={signInWorks}
+            signInCheckError={latestSignedOut ? o.kiroSignInCheckError : undefined}
+            unentitledElsewhere={pickModelFix}
             featureRequestFormUrl={featureRequestFormUrl}
+            // The newest row only, where the gateway's wait lives (it ends once the
+            // chat no longer ends on that row). The card offers a new wait only
+            // where Resume itself could run, so never on a relay archive
+            // (`continuable` is false there), and keeps Cancel while one is held.
+            limitContinueSlot={isUsageLimit(m) && newest ? o.slot : undefined}
             kiroCliMissing={featureRequestFormUrl ? isKiroCliMissing(m) : undefined}
             onOpenCapabilities={openCapabilities}
             onOpenTurnLimit={isTurnTimeout(m) ? o.onOpenTurnLimit : undefined}
             turnLimitSlot={isTurnTimeout(m) ? o.slot : undefined}
-            onFreshSession={overflow && newest && contextOverflowIsNewest(ctx.messages) ? o.onFreshSession : undefined}
+            onFreshSession={
+              (overflow && newest && contextOverflowIsNewest(ctx.messages)) ||
+              (imageRepair && newest && imageRepairIsNewest(ctx.messages))
+                ? o.onFreshSession
+                : undefined
+            }
             freshSession={o.freshSession}
+            onRepairImages={imageRepair && newest && imageRepairIsNewest(ctx.messages) ? o.onRepairImages : undefined}
+            repairImages={o.repairImages}
+            attempts={attempts}
+            disclosureKey={ctx.key}
           />,
         )
       },
@@ -721,13 +1021,18 @@ export function createTranscriptRenderers(
       ? [{
           id: 'user',
           roles: ['user'],
-          render: (m: ChatMessage, ctx: MessageRenderContext) => ctx.wrapper(
+          // A crewmate's chat shows time as a line between messages instead.
+          render: (m: ChatMessage, ctx: MessageRenderContext) => (crewmate ? withTimeBreak : keepNode)(m, ctx, ctx.wrapper(
             <>
               <UserMessage
                 content={m.content}
                 meta={m.meta}
-                timestamp={formatTs(m.ts)}
+                timestamp={crewmate ? undefined : formatTs(m.ts)}
                 timestampTitle={fmtMessageTimeFull(m.ts)}
+                // A message another session delivered names its sender as a
+                // link; the same gate the body's session chips use.
+                sessions={o.onSessionOpen ? o.sessions : undefined}
+                onSessionOpen={o.sessions ? o.onSessionOpen : undefined}
                 // The session triple mirrors the crewmate bubble above, so a
                 // `/chat?sid=…` the USER pasted resolves exactly as the same
                 // link does in the reply quoting it back.
@@ -735,6 +1040,8 @@ export function createTranscriptRenderers(
                   content: c,
                   meta: mt,
                   onFileOpen: ctx.onFileOpen,
+                  onFolderOpen: ctx.onFolderOpen,
+                  onArtifactOpen: ctx.onArtifactOpen,
                   onSessionOpen: o.onSessionOpen,
                   sessions: o.sessions,
                   activeSession: o.activeSession,
@@ -742,17 +1049,42 @@ export function createTranscriptRenderers(
                 })}
                 // Delivery mechanics stay in Sessions, including old scrollback.
                 hideSteerBadge={!!crewmate || o.hideSteerBadge}
+                steerSlot={o.slot}
                 // The accent fill pairs with the crewmate's gray bubble above
                 // (#17839); a host that hides the steer badge without a
                 // crewmate keeps the neutral surface.
                 tone={crewmate ? 'accent' : 'default'}
+                continuesRun={continuesAuthorRun(ctx.messages, ctx.index)}
+                messageIndex={ctx.index}
+                messageTs={m.ts}
                 onReplyInThread={replyInThreadFor(m, ctx)}
                 onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
+                onJumpToQuote={ctx.onJumpToQuote}
+                onJumpToQuotedText={ctx.onJumpToQuotedText}
               />
               {threadFooterFor(m, ctx, 'end')}
             </>,
             true,
-          ),
+          )),
+        } satisfies MessageRenderer]
+      : []),
+    // A host showing this gateway's own session (not a crewmate's chat, which
+    // has its own entry above) draws the reply with its lock tags and reveal.
+    ...(!crewmate && o.revealSlot
+      ? [{
+          id: 'assistant',
+          roles: ['assistant', 'streaming'],
+          render: (m: ChatMessage, ctx: MessageRenderContext) => {
+            const bubble = renderAssistantBubble(m, ctx, undefined, { redactionSlot: o.revealSlot, messageTs: m.ts, copyOnSelect: o.copyOnSelect, linkPreviews: o.linkPreviews })
+            if (bubble === null) return null
+            // Workers under the pane's latest conductor reply (Feature Preview, off
+            // by default), read from this pane's own rows: split view is one of
+            // the places the sidebar row is out of sight.
+            const workers = o.onOpenCrewTab && m.role === 'assistant'
+              ? <CrewReplyStatus slotKey={o.revealSlot} message={m} messages={ctx.messages} running={ctx.running} askAgent={ctx.handOff !== false} onOpenWorkers={o.onOpenCrewTab} />
+              : null
+            return ctx.wrapper(workers ? <div className="flex flex-col min-w-0">{bubble}{workers}</div> : bubble)
+          },
         } satisfies MessageRenderer]
       : []),
   ]

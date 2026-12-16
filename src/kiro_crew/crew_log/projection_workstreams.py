@@ -4,16 +4,15 @@ worker, and the units that board closure spans.
 
 from __future__ import annotations
 
+import hashlib
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any, Final
 
 # Reads the work-unit listing (``work_crew_log_units``) from ``session_ledger``.
 from kiro_crew import session_ledger
-from kiro_crew.crew_log.entry_types import WORK_ENTRY_TYPE
-from kiro_crew.crew_log.projection_catalogue import KNOWN_TYPES
-from kiro_crew.crew_log.projection_session_log import open_session_log
+from kiro_crew.crew_log.entry_types import WORK_CHARGE_ENTRY_TYPE, WORK_ENTRY_TYPE
 from kiro_crew.crew_log.projection_usage import _CREDIT_SOURCE_OF, _credit_charge
 from kiro_crew.crew_log.projection_values import TEXT_LIMIT, _as_id, _as_int, _as_str, _rows_in
 from kiro_crew.crew_log.projection_work import (
@@ -24,9 +23,9 @@ from kiro_crew.crew_log.projection_work import (
     _work_iso,
     _work_stamp,
     _work_text,
-    _work_units,
 )
 from kiro_crew.crew_log.schema import Entry
+from kiro_crew.work_vocab import verdict_after_report
 
 # workstreams -- every board this slot reaches, each task costed by its own worker
 # --------------------------------------------------------------------------- #
@@ -65,18 +64,24 @@ from kiro_crew.crew_log.schema import Entry
 #: silently.
 WORKSTREAMS_BOARD_LIMIT: Final[int] = 12
 
-#: Tasks retained per board. Counted per board in ``tasks_omitted``, so a board that
-#: ran more says so instead of reading as complete at the cap.
+#: Tasks retained per board. At the cap a new task takes the place of the board's
+#: oldest closed task (:func:`_workstreams_let_go_task`), so the tasks kept are the
+#: newest. Each task let go or refused is counted once per board in ``tasks_omitted``,
+#: so a board that ran more says so instead of reading as complete at the cap.
 WORKSTREAMS_TASK_LIMIT: Final[int] = 40
 
 #: Hourly buckets kept per spender and per board: two days, which is the window the
 #: report's bar chart draws. The NEWEST are kept; older hours fall off the front.
 WORKSTREAMS_SERIES_LIMIT: Final[int] = 48
 
-#: Spender slots one fold retains. A board's workers are bound by its conductor, so
-#: this is bounded in practice by the boards x their items; the cap is what keeps a
-#: slot whose units name an unbounded number of sessions from growing the state.
+#: Spender slots one fold retains, one per task the fold can hold. A conductor binds a
+#: new worker for most tasks, so a long-lived board meets more workers than this; a
+#: full map drops its first-stored row no held task is bound to, for a bound newcomer
+#: only (:func:`_workstreams_bill`).
 WORKSTREAMS_SPENDER_LIMIT: Final[int] = WORKSTREAMS_BOARD_LIMIT * WORKSTREAMS_TASK_LIMIT
+
+#: Relayed closer ids remembered so a closer is billed once (:func:`_workstreams_charged`).
+WORKSTREAMS_CHARGED_LIMIT: Final[int] = 4096
 
 #: Units one read of this fold may collect, across every round of the bind walk. The
 #: ceiling that makes the walk a bounded read rather than one that grows with the bind
@@ -178,6 +183,9 @@ def _workstreams_start() -> dict[str, Any]:
         # board recorded from a worker's own baseline has no conductor unit at all).
         "spend": {},
         "spenders_omitted": 0,
+        # The relayed closers already billed (``work/charged``), oldest first, as a dict
+        # for O(1) membership. Bounded at :data:`WORKSTREAMS_CHARGED_LIMIT`.
+        "charged": {},
         # Charges in a unit whose opener was never folded. A gap the report states
         # rather than a cost it assigns to a task that did not incur it.
         "spend_unattributed": 0.0,
@@ -246,6 +254,15 @@ def _workstreams_new_item(item_id: str) -> dict[str, Any]:
         "worker_session_key": None,
         "round": 0,
         "status": None,
+        # `asked` is whether the conductor's `ask` record came after the last report
+        # (`work_vocab.ask_is_current`, in log order), and `answered` whether a
+        # conductor `decide` or a person's `steer` came after the newer of that
+        # report and that record: with the two, this fold's `needs_you` counts what
+        # the Board and sidebar count (`awaits_person`). `reason` is the last
+        # report's. Internal: none is emitted on a task row.
+        "reason": None,
+        "answered": False,
+        "asked": False,
         "summary": "",
         "pr": None,
         # WHEN THIS TASK LAST PRODUCED ANYTHING, so a reader can tell a worker that is
@@ -274,7 +291,8 @@ def _workstreams_new_item(item_id: str) -> dict[str, Any]:
         # ISO, not the millisecond pair ``last_report_at`` keeps beside it, because
         # nothing here COMPARES them: the opener is written once and the closer is
         # written from the item's own state, so neither needs the numeric guard a
-        # monotonic watermark does. ``_workstreams_item_span`` is the only writer.
+        # monotonic watermark does. ``_workstreams_span_opened`` and
+        # ``_workstreams_span_closed`` are the only writers.
         "created_at": "",
         "closed_at": "",
         # The conductor's latest ruling on this item, clamped -- see
@@ -429,6 +447,46 @@ def _workstreams_span_closed(item: dict[str, Any], data: Mapping[str, Any], stam
         item["closed_at"] = _work_stamp(data.get("closed_at"), stamp_ms)
 
 
+def _workstreams_decided_after(decided: object, reported: object) -> bool:
+    """Whether a baseline's ``decided_at`` is at or after its ``last_report_at``: the
+    ledger's own hand-back test, for an item first seen whole. An unreadable stamp
+    answers False, as in the ledger. A stamp without an offset also answers False here,
+    where the ledger reads it as host-local time: a fold must not depend on the host's
+    zone, and the ledger writes every stamp with an offset."""
+    if not isinstance(decided, str) or not decided:
+        return False
+    try:
+        at = datetime.fromisoformat(decided)
+        if not isinstance(reported, str) or not reported:
+            return at.tzinfo is not None
+        since = datetime.fromisoformat(reported)
+        return at.tzinfo is not None and since.tzinfo is not None and at >= since
+    except ValueError:
+        return False
+
+
+def _workstreams_let_go_task(state: dict[str, Any], board: dict[str, Any]) -> bool:
+    """Make room on a full *board* by letting go of its oldest closed task, counted in
+    ``tasks_omitted``. False when every task is open: the store holds fewer open items
+    than the cap, so only a log the writer did not produce gets there.
+
+    A closed task whose worker is a board this fold holds goes last, because that
+    sub-board hangs under it (:func:`_workstreams_bound_tasks`).
+    """
+    held = {other["slot"] for other in state["boards"].values()}
+    closed = [key for key in board["order"] if board["items"][key]["state"] != "open"]
+    if not closed:
+        return False
+    item_id = next(
+        (key for key in closed if board["items"][key]["worker_session_key"] not in held),
+        closed[0],
+    )
+    del board["items"][item_id]
+    board["order"].remove(item_id)
+    board["tasks_omitted"] += 1
+    return True
+
+
 def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
     """Apply one work record to the board it names."""
     data = entry.data
@@ -448,8 +506,15 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
     item = board["items"].get(item_id)
     if item is None:
         if len(board["items"]) >= WORKSTREAMS_TASK_LIMIT:
-            board["tasks_omitted"] += 1
-            return
+            if action != "create" and data.get("baseline") is not True:
+                # Only the record that opens a task makes room. Any other entry for a
+                # task a full board does not hold is for one it let go or refused, or
+                # one whose opener it never read; minting it would bring a let-go task
+                # back as an untitled row counted twice.
+                return
+            if not _workstreams_let_go_task(state, board):
+                board["tasks_omitted"] += 1
+                return
         # Minted by whichever action reaches the item first, not only by ``create``.
         # The units are folded conductor-first, but a worker's report can still be the
         # first record of an item this fold sees -- a board rebuilt from a baseline, or
@@ -472,6 +537,18 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
             stamp = data.get("last_report_at")
             if isinstance(stamp, str) and stamp:
                 item["last_report_at"] = _work_stamp(stamp, entry.time)
+            item["answered"] = _workstreams_decided_after(
+                data.get("decided_at"), data.get("last_report_at")
+            )
+            # The same stamp test for the conductor's ask record: one written at or
+            # after the newest report relays that report's question.
+            ask = data.get("ask")
+            item["asked"] = isinstance(ask, dict) and _workstreams_decided_after(
+                ask.get("written_at"), data.get("last_report_at")
+            )
+            # A `decide` clears the record, so one still held was written after it.
+            if item["asked"]:
+                item["answered"] = False
     _workstreams_event(state, board["id"], item, entry)
     # The span's open end, before either party's field copy: it depends on no field
     # and must be set by whichever entry got here first, whoever wrote it.
@@ -487,7 +564,29 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
         for name in _WORK_WORKER_FIELDS:
             if name in data and name in item:
                 item[name] = _work_field(name, data[name])
+        if action == "report":
+            # Each report replaces the reason and asks afresh: an answer to the
+            # previous report does not answer this one.
+            item["reason"] = _work_field("reason", data.get("reason"))
+            item["answered"] = False
+            item["asked"] = False
+            if data.get("board_copy") is True:
+                # The ``work`` fold's rule, on the board's own copy only: a worker-log
+                # copy folds after the board's units, so after a newer verdict too.
+                item["verdict"] = verdict_after_report(item.get("status"), item.get("verdict"))
         return
+    if action in ("decide", "steer"):
+        # In log order, so the newest report's answer is one folded after it.
+        item["answered"] = True
+    elif action == "ask":
+        # The conductor asked the person about this item: the record waits for its
+        # own answer, whatever answered the report before it.
+        item["asked"] = True
+        item["answered"] = False
+    elif action == "accept":
+        # The ``work`` fold's rule: a verdict belongs to the bar it measured, and the
+        # new bar starts with none.
+        item["verdict"] = None
     fields = _WORK_CONDUCTOR_FIELDS.get(action, ())
     for name in fields:
         if name not in data or name not in item:
@@ -509,7 +608,7 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
 
 
 def _workstreams_spend(state: dict[str, Any], entry: Entry) -> None:
-    """Attribute one closer's charge and duration to the session that incurred it."""
+    """Attribute one closer of THIS board's own session to the session that incurred it."""
     data = entry.data
     billed = _credit_charge(data.get("credits"))
     # ``duration_ms`` is the turn closer's spelling and ``ms`` the subagent and
@@ -527,11 +626,58 @@ def _workstreams_spend(state: dict[str, Any], entry: Entry) -> None:
                 state["spend_unattributed"] = grown
                 state["spend_unattributed_reported"] += 1
         return
+    _workstreams_bill(state, slot, billed, measured, entry.time)
+
+
+def _workstreams_charged(state: dict[str, Any], entry: Entry) -> None:
+    """One bound worker's charge, relayed into this board's log (``work/charged``).
+
+    Attributed to the worker the entry names, and counted ONCE per closer: a closer can
+    reach this log more than once (relayed up through a nested board, or retried), and
+    each copy carries the same closer id. The ids seen are bounded at
+    :data:`WORKSTREAMS_CHARGED_LIMIT`, oldest forgotten first.
+    """
+    data = entry.data
+    # Read before ``_as_str``, which cuts to ``TEXT_LIMIT``.
+    raw_closer = data.get("closer")
+    raw_closer = raw_closer if isinstance(raw_closer, str) else ""
+    by = _as_str(data.get("by"))[:TEXT_LIMIT]
+    if not raw_closer or not by:
+        return
+    # The key is a digest of the WHOLE closer, so two closers that share a long prefix
+    # (a long session id, different seq) are never one key, and the key stays small.
+    closer = hashlib.sha256(raw_closer.encode("utf-8")).hexdigest()[:32]
+    seen = state["charged"]
+    if closer in seen:
+        return
+    seen[closer] = True
+    while len(seen) > WORKSTREAMS_CHARGED_LIMIT:
+        seen.pop(next(iter(seen)))
+    billed = _credit_charge(data.get("credits"))
+    measured = _as_int(data.get("duration_ms"))
+    if billed is None and not measured:
+        return
+    _workstreams_bill(state, by, billed, measured, entry.time)
+
+
+def _workstreams_bill(
+    state: dict[str, Any], slot: str, billed: "float | None", measured: int, stamp: int
+) -> None:
+    """Add one charge and duration to *slot*'s spend row."""
     row = state["spend"].get(slot)
     if row is None:
         if len(state["spend"]) >= WORKSTREAMS_SPENDER_LIMIT:
+            # Full: a bound newcomer takes the first-stored row no held task is bound to.
+            # A dropped session bound later counts only its later charges.
+            # Each dropped row and each refused charge adds one to spenders_omitted.
+            bound = _workstreams_bound_tasks(state)
+            unbound = None
+            if slot in bound:
+                unbound = next((key for key in state["spend"] if key not in bound), None)
             state["spenders_omitted"] += 1
-            return
+            if unbound is None:
+                return
+            del state["spend"][unbound]
         row = state["spend"][slot] = {
             "credits": 0.0,
             "reported": 0,
@@ -549,7 +695,7 @@ def _workstreams_spend(state: dict[str, Any], entry: Entry) -> None:
         return
     row["credits"] = grown
     row["reported"] += 1
-    _workstreams_bump(row["series"], _workstreams_hour(entry.time), "credits", billed)
+    _workstreams_bump(row["series"], _workstreams_hour(stamp), "credits", billed)
 
 
 def _workstreams_advanced(state: dict[str, Any], entry: Entry) -> None:
@@ -571,7 +717,15 @@ def _workstreams_step(state: dict[str, Any], entry: Entry) -> None:
         return
     if entry.type == WORK_ENTRY_TYPE:
         _workstreams_advanced(state, entry)
+        if entry.data.get("mirror") is True:
+            # This session's own copy of a report it filed as a worker on its parent's
+            # board; that board's log holds the record, so it mints no board here.
+            return
         _workstreams_work(state, entry)
+        return
+    if entry.type == WORK_CHARGE_ENTRY_TYPE:
+        _workstreams_advanced(state, entry)
+        _workstreams_charged(state, entry)
         return
     if entry.type in _CREDIT_SOURCE_OF:
         _workstreams_advanced(state, entry)
@@ -602,6 +756,7 @@ def _workstreams_copy(state: dict[str, Any]) -> dict[str, Any]:
         # The ring itself is copied; its rows are not, because nothing mutates a row
         # after it is appended -- an event is a line of record, written once.
         "events": list(state["events"]),
+        "charged": dict(state["charged"]),
         "spend": {
             slot: {
                 **row,
@@ -788,8 +943,13 @@ def _workstreams_render(state: dict[str, Any]) -> dict[str, Any]:
                 accepted += 1
             # OPEN items only. A worker's last report outlives the conductor's close,
             # so a closed item can still carry the `question` or `blocked` it was
-            # closed over, and counting it asks the person about finished work.
-            if item["state"] == "open" and item["status"] in ("question", "blocked"):
+            # closed over, and counting it asks the person about finished work. Then
+            # the Board's own rule (`awaits_person`): the conductor's `ask` record,
+            # with no report after it and no `decide` or `steer` answering it. The
+            # fold has no live session state: a worker mid-turn still counts here,
+            # where the Board drops it until its turn ends.
+            waits = item["state"] == "open" and bool(item.get("asked")) and not item.get("answered")
+            if waits:
                 needs_you += 1
             tasks.append(
                 {
@@ -797,6 +957,9 @@ def _workstreams_render(state: dict[str, Any]) -> dict[str, Any]:
                     "title": item["title"],
                     "state": item["state"],
                     "status": item["status"],
+                    # This row's share of `needs_you`, the Board's own field name, so
+                    # a page drawing rows agrees with the count it shows.
+                    "awaits_person": waits,
                     "summary": item["summary"],
                     "verdict": item["verdict"],
                     "pr": item["pr"],
@@ -940,7 +1103,12 @@ def _workstreams_rows(state: Mapping[str, Any]) -> int:
     """``workstreams``: each board keeps its tasks and its hourly series, and each
     spender keeps its own series."""
     boards = state.get("boards")
-    rows = _rows_in(boards) + _rows_in(state.get("order")) + _rows_in(state.get("events"))
+    rows = (
+        _rows_in(boards)
+        + _rows_in(state.get("order"))
+        + _rows_in(state.get("events"))
+        + _rows_in(state.get("charged"))
+    )
     if isinstance(boards, dict):
         for board in boards.values():
             if isinstance(board, Mapping):
@@ -958,139 +1126,32 @@ def _workstreams_rows(state: Mapping[str, Any]) -> int:
     return rows
 
 
-def _workstreams_binds_in(unit_ids: Iterable[str]) -> "tuple[str, ...]":
-    """Every ``worker_session_key`` bound in *unit_ids*, for ANY board, in order.
+def _own_board_units(slot: str) -> "tuple[tuple[str, ...], int]":
+    """The units a board's project report is folded over, and how many were refused.
 
-    Not filtered to one board, which is the difference from :func:`_work_units`: this
-    fold shows every workstream the slot reaches, including a bound worker that is
-    itself a conductor, so the boards it must cost include that worker's own. The
-    binds for those are in the sub-conductor's log, which this fold already reads.
+    The board's OWN units only, newest :data:`WORKSTREAMS_UNIT_LIMIT` of them. Everything
+    those folds need from other sessions is written into these units by the gateway: a
+    bound worker's report (``api_work_report``), each worker charge, and a nested board's
+    records (``kiro_crew.crew_log.work_relay``). So no worker's log is opened and no bind
+    is walked to choose what to read, and the cost of a read follows this board's own
+    history. The refused count is the units past the limit, oldest first, so a snapshot
+    can say it is short.
     """
-    workers: list[str] = []
-    seen: set[str] = set()
-    for unit_id in unit_ids:
-        handle = open_session_log(unit_id)
-        if handle is None:
-            continue
-        for entry in handle.iter_from(1, known=KNOWN_TYPES):
-            if entry.type != WORK_ENTRY_TYPE or entry.data.get("action") != "bind":
-                continue
-            worker = entry.data.get("worker_session_key")
-            if isinstance(worker, str) and worker and worker not in seen:
-                seen.add(worker)
-                workers.append(worker)
-    return tuple(workers)
-
-
-def _board_closure_units(slot: str) -> "tuple[tuple[str, ...], int]":
-    """Every unit of the board tree rooted at *slot*, oldest first, and how many were
-    refused for want of room.
-
-    THE WALK, with the workstreams fold taken out of it. :func:`_workstreams_units` is
-    one caller and keeps the part that is about that fold -- handing the refused count to
-    its render through a side map, because a slot fold's render cannot be passed a number
-    the selection discovered. The TREE-keyed fold's own unit resolver renders the count
-    directly and needs no such map;
-    the two must not share one, because the map is read-and-cleared and whichever of them
-    read it second would get zero while the other's number was thrown away.
-
-    The conductor's units lead, which is what :func:`_work_units` establishes and what
-    makes a bind known before the worker's own entries are read; the workers follow in
-    the order their binds were recorded. A worker's units are the ones carrying its
-    ``usage`` entries -- the same files: one session appends its work records and its
-    turn closers to one crew log, so ``work_crew_log_units`` lists exactly the units
-    this fold needs for both halves.
-
-    THEN the nested boards. A bound worker can be a conductor of its own board, and
-    this fold shows that board (its entries are in a log already being read), so it
-    must be able to COST it: the sub-board's own workers are reached by following the
-    binds recorded in the logs already collected. A board the fold shows with no
-    reachable spend reports ``credits_reported: false`` honestly, but it reports
-    nothing a reader can act on, and the bind that would fix it is already in hand.
-
-    The walk runs to closure, NOT a fixed number of rounds, because a round count
-    cannot express the invariant: a board becomes VISIBLE when its conductor's units are
-    read, and becomes COSTABLE one round later, when that conductor's own workers are
-    read. Any fixed depth therefore has a last round whose boards it shows and cannot
-    cost -- the exact state this walk exists to prevent. :data:`WORKSTREAMS_UNIT_LIMIT`
-    is the bound instead, and it is the real one: a cycle is excluded by the dedupe, and
-    a round that adds no unit ends the walk, so the rounds cannot outnumber the units.
-
-    THE BOUND IS APPLIED AT ADMISSION, on every unit this function retains, including
-    the conductor's own and its direct workers'. A limit tested only between rounds
-    bounds the WALK and not the population: the first round is a whole slot's listing
-    plus every bound worker's, so a conductor with ten thousand units had ten thousand
-    in the list before the first test ran, and the bound it was given described a state
-    the list had already left.
-    """
-    units: list[str] = []
-    known: set[str] = set()
-    dropped = 0
-
-    def admit(candidate: "Sequence[str]") -> list[str]:
-        """Take units until the bound is reached, and COUNT the rest.
-
-        A unit refused for want of room is counted, because a snapshot that silently
-        shows fewer boards than the record holds reads as a complete answer. A unit
-        refused as a duplicate is not: it is already in.
-        """
-        nonlocal dropped
-        taken: list[str] = []
-        for unit_id in candidate:
-            if unit_id in known:
-                continue
-            if len(units) >= WORKSTREAMS_UNIT_LIMIT:
-                dropped += 1
-                continue
-            known.add(unit_id)
-            units.append(unit_id)
-            taken.append(unit_id)
-        return taken
-
-    # The conductor's own units and its direct workers', through the same gate as the
-    # nested boards below rather than as a list built first and measured after.
-    def refused(count: int) -> None:
-        nonlocal dropped
-        dropped += count
-
-    frontier = tuple(
-        admit(
-            _work_units(
-                slot,
-                session_ledger.work_crew_log_units(slot),
-                limit=WORKSTREAMS_UNIT_LIMIT,
-                on_drop=refused,
-            )
-        )
-    )
-    # The ceiling is NOT the loop's exit condition. Stopping on it leaves the round
-    # that would have been refused unoffered, and a unit never offered is a unit never
-    # counted -- the snapshot would then call a truncated read complete. `admit`
-    # refuses once full, so a full walk runs one more round, counts what it cannot
-    # take, and ends on that round adding nothing.
-    while frontier:
-        added = admit(
-            [
-                unit_id
-                for worker in _workstreams_binds_in(frontier)
-                for unit_id in session_ledger.work_crew_log_units(worker)
-            ]
-        )
-        if not added:
-            break
-        frontier = tuple(added)
-    return tuple(units), dropped
+    units = tuple(session_ledger.work_crew_log_units(slot))
+    if len(units) <= WORKSTREAMS_UNIT_LIMIT:
+        return units, 0
+    return units[-WORKSTREAMS_UNIT_LIMIT:], len(units) - WORKSTREAMS_UNIT_LIMIT
 
 
 def _workstreams_units(slot: str) -> "tuple[str, ...]":
-    """:func:`_board_closure_units` for the workstreams fold, with the refused count
+    """:func:`_own_board_units` for the workstreams fold, with the refused count
     handed to its render through :data:`_WORKSTREAMS_UNITS_DROPPED`.
 
     The side map is this fold's and not the walk's: a slot-keyed fold is rendered from
     its state alone, so a number the SELECTION discovered has no other way in. A tree
     fold renders the count itself and takes the walk's second return instead.
     """
-    units, dropped = _board_closure_units(slot)
+    units, dropped = _own_board_units(slot)
     _WORKSTREAMS_UNITS_DROPPED[slot] = dropped
     if len(_WORKSTREAMS_UNITS_DROPPED) > _WORKSTREAMS_DROPPED_SLOTS:
         # Bounded like everything else here. The map is a handoff and not a cache, so

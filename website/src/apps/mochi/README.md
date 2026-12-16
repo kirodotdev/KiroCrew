@@ -1,26 +1,26 @@
 # Mochi — architecture map
 
 Mochi is a desktop pet companion, migrated from a standalone Electron app into a
-Kiro Crew built-in. This file is the map: where everything lives, why the layout
-looks the way it does, and where the seams are. Read it before moving files or
-adding cross-boundary calls.
+Kiro Crew built-in and then moved to its own repository,
+[KiroCrewCaptain/kirocrew-app-mochi](https://github.com/KiroCrewCaptain/kirocrew-app-mochi):
+its manifest, Python backend (owner loop, services, MCP server, routes), agents and
+skills, and its dashboard page ship from there. What stays here is what draws the pet.
+This file is the map: where everything lives, why the layout looks the way it does,
+and where the seams are. Read it before moving files or adding cross-boundary calls.
 
-## The four roots
+## The two roots
 
 | Root | What lives there |
 |---|---|
-| `website/src/apps/mochi/` (here) | All frontend: window entry HTML + React, bridges, vendored original renderer |
-| `src/kiro_crew/apps/builtins/mochi/` | Python backend: runtime (`hooks.py`), services, MCP server, routes, agents/skills |
+| `website/src/apps/mochi/` (here) | The windows: window entry HTML + React, bridges, vendored original renderer |
 | `website/electron/mochi/` + `website/electron/mochi-session-token.js` | Electron shell layer: windows, preload, instance resolution, session-token borrowing |
-| `test/test_mochi_*.py`, `src/kiro_crew/apps/builtins/mochi/tests/` | Backend tests: flat `test/` with the `test_mochi_` prefix, plus the in-package `tests/` (see "Test placement") |
 
-Reusable core modules do not depend on Mochi internals; composition roots and
-first-party registries name the app at explicit integration points. Those currently
-include `apps/builtins/__init__.py`, `security_posture.py`,
-`apps/builtinRegistry.ts`, `components/appstore/appManifest.ts`, and the Electron
-`main.js`, `package.json`, and `mochi-session-token.js` surfaces. Removing the app
-also removes the `apps.mochi` i18n subtree. Search `src/kiro_crew`, `website/src`,
-`website/electron`, and `test` for `mochi` rather than relying on a fixed count.
+Reusable core modules do not depend on Mochi internals; the Electron `main.js`,
+`package.json` and `mochi-session-token.js` surfaces name it at explicit integration
+points, and `website/electron/test/app-window-host-independence.test.js` holds those
+rows to a list that only shrinks. The windows' strings are the `apps.mochi` i18n
+subtree. Search `website/src`, `website/electron` and `test` for `mochi` rather than
+relying on a fixed count.
 
 ## Why the double `src` (`src/apps/mochi/src/renderer/...`)
 
@@ -57,24 +57,18 @@ ported line-for-line. It is intentional, not a nesting mistake.
   them into the vendored components.
 - `avatar/`, `settings/`, `snip/` — focused entry wiring for the gallery, settings,
   and screen-crop windows.
-- `*.html` — five Vite multi-page window entries. They live in-app; the gateway
+- `*.html` — five Vite multi-page window entries. They live here; the gateway
   serves them at `/app-windows/mochi/<name>.html` via the generic app-window-entries
   discovery (`dashboard/server.py`), so the URL contract is independent of
   file location.
 - `test/` — frontend tests (vitest picks up `src/**/*.test.*` with zero
   config).
 
-## Backend shape (`src/kiro_crew/apps/builtins/mochi/`)
+## Backend
 
-`hooks.py` owns the runtime: service graph, owner loop (all periodic work
-ticks here — no free-floating tasks), notification gate, and the late-bound
-spawn seam. Services are one module each, named after their upstream
-counterpart so diffs stay portable (`queue_poller.py`, `watchlist_service.py`,
-…). `mcp_server.py` runs as a **separate process**; it communicates with the
-runtime only through the queue/watchlist files (`queue_file.py` is the shared
-format contract) and validates every tool call against its declared
-inputSchema before dispatch. `backend/routes.py` is the HTTP surface — all
-routes gated on the app being enabled.
+The backend is the app repository's: its `PORTING.md` maps the owner loop, the
+services, the stdio MCP server and the routes, and the public seams they reach. The
+windows reach it only over its routes under `/api/apps/mochi/` and its events.
 
 ## Electron layer (`website/electron/mochi/`)
 
@@ -88,21 +82,14 @@ origin, token fetcher, logger, and dashboard-window accessor. Shell tests live i
 
 ## Test placement
 
-Frontend and Electron tests live inside the mochi folders. Backend tests live in
-two places: the repo's flat `test/` with the `test_mochi_` prefix, and the
-in-package `src/kiro_crew/apps/builtins/mochi/tests/` (for example
-`test_mochi_windows.py`). The in-package ones are collected through `setup.cfg`
-`testpaths` (which includes `src/kiro_crew/apps/builtins`) and ship with the package,
-the established convention for a builtin app's `tests/` (`MANIFEST.in` deliberately
-does not prune it). The repo-root `conftest.py` covers both locations, including the
-per-test `KIROCREW_HOME` isolation.
+Frontend and Electron tests live inside the mochi folders. The backend's and the
+dashboard page's tests live in the app repository.
 
 ## Rules of thumb
 
 - New capability the vendored code needs → add it to `mochiApi.ts`, not a new
   import path into core.
-- New backend work → a service module ticked by the owner loop, not a new
-  asyncio task.
+- New backend work → the app repository, with its own release and a re-pin here.
 - Anything that would put a mochi name in a core file → stop; find or build
   the generic mechanism instead (precedent: app window entries discovery).
 - Prose the agent sees (`agents/`, skills, MCP tool descriptions) must match

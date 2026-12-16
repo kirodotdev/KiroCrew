@@ -15,9 +15,9 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 
 // The guarded helper, not `navigator.clipboard`: on a plain-HTTP dashboard the
@@ -106,7 +106,7 @@ const STEPS_REGISTERED = [
     key: 'connect',
     label: 'Connect',
     state: 'done' as const,
-    detail: 'Added to Your crews. Sign in to Kiro on the crew after you connect.',
+    detail: 'Added to My Crews. Sign in to Kiro on the crew after you connect.',
   },
 ]
 const UNSIGNED_JOB = {
@@ -167,12 +167,17 @@ beforeEach(() => {
   )
   vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [] } as never)
   useJob(UNSIGNED_JOB)
+  // The row asks the box once before badging a finished unsigned job. By default
+  // the box says it is signed out, so the badge these tests assert is the real one.
+  vi.mocked(api.cloudLaunchSignin).mockRejectedValue(
+    new ApiError(409, 'no sign-in pending', JSON.stringify({ code: 'no_signin_pending' })),
+  )
   vi.mocked(copyToClipboard).mockResolvedValue(true)
 })
 
 /** Open the setup tab, where the launch progress card lives. */
 const openSetup = async (u: ReturnType<typeof userEvent.setup>) => {
-  await u.click(await screen.findByRole('button', { name: /Set up a new one/i }))
+  await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 }
 
 describe('a crew created without a Kiro sign-in — the progress card', () => {
@@ -198,7 +203,7 @@ describe('a crew created without a Kiro sign-in — the progress card', () => {
 
     const icon = await screen.findByTestId('step-waiting-connect')
     const row = icon.closest('li')
-    expect(row).toHaveTextContent(/Added to Your crews\./i)
+    expect(row).toHaveTextContent(/Added to My Crews\./i)
     expect(row?.querySelector('.text-ok')).toBeNull()
     // A warn-tinted hollow circle, deliberately NOT the key: the key marks the
     // step in the user's court; this step ran and is only held.
@@ -235,6 +240,8 @@ describe('a crew created without a Kiro sign-in — the progress card', () => {
     const signed = {
       ...UNSIGNED_JOB,
       signin_detected: true,
+      // Just finished: a finished card closes by itself 2 minutes after its last write.
+      updated_at: Date.now() / 1000, // flake-ok: the card's timer reads the same clock; its window is 120 s
       steps: STEPS_REGISTERED.map(s => (s.key === 'signin' ? { ...s, state: 'done' as const, detail: '' } : s)),
     }
     useJob(signed)
@@ -399,6 +406,8 @@ describe('what Cancel destroys', () => {
     })
     renderWithProviders(<RemoteCrewPanel />)
 
+    // The Setting up row's status opens its steps and the Cancel.
+    fireEvent.click(await screen.findByRole('button', { name: /Setting up/ }))
     const cancel = await screen.findByRole('button', {
       name: /Cancel setup of kc-5e10bb and remove the crew/i,
     })
@@ -482,7 +491,7 @@ describe('the restart, and the state before a code exists', () => {
   })
 })
 
-describe('Your crews — an unsigned cloud crew', () => {
+describe('My Crews — an unsigned cloud crew', () => {
   beforeEach(() => {
     vi.mocked(api.listInstances).mockResolvedValue(
       { active: true, warm_set_cap: 5, instances: [CLOUD_INSTANCE] } as never,
@@ -492,10 +501,11 @@ describe('Your crews — an unsigned cloud crew', () => {
   it('still offers Connect, and flags the missing sign-in', async () => {
     // The user can sign in on the crew itself once connected, so the missing
     // sign-in is shown but never holds Connect back.
-    renderWithProviders(<RemoteCrewPanel />)
-    expect(await screen.findByRole('button', { name: /^Connect$/i })).toBeEnabled()
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+    // The badge waits on the box's answer, which can land after the row renders.
+    expect(await screen.findByText(/Needs sign-in/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Connect$/i })).toBeEnabled()
     expect(screen.queryByRole('button', { name: /Connect after sign-in/i })).not.toBeInTheDocument()
-    expect(screen.getByText(/Needs sign-in/i)).toBeInTheDocument()
   })
 
   it('names its crew and sits under the row header, not above every row', async () => {
@@ -542,13 +552,58 @@ describe('Your crews — an unsigned cloud crew', () => {
     expect(screen.getByRole('button', { name: /Start sign-in/i })).toBeInTheDocument()
   })
 
+  it('asks the box before badging, and drops the badge when it was signed in later', async () => {
+    // The owner's report: a connected crew signed in after its launch's code ran
+    // out still read "Needs sign-in", because the job is written once and never
+    // re-read. The row asks the box; the gateway corrects the job.
+    // The box's answer is held until the baseline is taken, so only the
+    // invalidation that answer triggers can raise the status-read count.
+    let answer: (e: unknown) => void = () => {}
+    vi.mocked(api.cloudLaunchSignin).mockReturnValue(new Promise((_r, reject) => { answer = reject }) as never)
+    vi.mocked(api.listInstances).mockResolvedValue(
+      { active: true, warm_set_cap: 5, instances: [{ ...CLOUD_INSTANCE, status: { instance_id: 'kc1', state: 'connected' } }] } as never,
+    )
+    renderWithProviders(<RemoteCrewPanel />)
+    await waitFor(() => expect(api.cloudLaunchStatus).toHaveBeenCalled())
+    await waitFor(() => expect(api.cloudLaunchSignin).toHaveBeenCalledWith('j-unsigned'))
+    const statusReads = vi.mocked(api.cloudLaunchStatus).mock.calls.length
+    useJob({ ...UNSIGNED_JOB, signin_detected: true, updated_at: 1 })
+    answer(new ApiError(409, 'already signed in', JSON.stringify({ code: 'signin_already_complete' })))
+    // The Set-up card's own cached copy of the job is re-read too: a terminal
+    // job never refetches it on its own.
+    await waitFor(() => expect(vi.mocked(api.cloudLaunchStatus).mock.calls.length).toBeGreaterThan(statusReads))
+    await waitFor(() => expect(vi.mocked(api.cloudLaunches).mock.calls.length).toBeGreaterThan(1))
+    await screen.findByText('Kiro Crew Cloud (kc-5e10bb)')
+    expect(screen.queryByText(/Needs sign-in/i)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('signin-prompt')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['the box could not be reached', new ApiError(502, 'could not reach the crew', JSON.stringify({ code: 'signin_probe_failed' })), 'could not reach the crew'],
+    ['the request failed', new Error('network down'), 'network down'],
+  ])('does not badge when %s: unknown is not "signed out"', async (_label, err, text) => {
+    // A crew on another harness, with no Kiro sign-in program, answers this way
+    // too. "Its chats will fail" would be a claim nobody checked; the failed
+    // check itself is shown, as a minor notice with the hand-off.
+    vi.mocked(api.cloudLaunchSignin).mockRejectedValue(err)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+    await waitFor(() => expect(api.cloudLaunchSignin).toHaveBeenCalledWith('j-unsigned'))
+    expect(await screen.findByRole('button', { name: /^Connect$/i })).toBeEnabled()
+    const notice = (await screen.findByText(text)).closest('[data-crew-id="kc1"]') as HTMLElement
+    expect(within(notice).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
+    expect(screen.queryByText(/Needs sign-in/i)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('signin-prompt')).not.toBeInTheDocument()
+  })
+
   it('leaves a signed-in crew alone', async () => {
     useJob({ ...UNSIGNED_JOB, signin_detected: true })
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     expect(await screen.findByRole('button', { name: /^Connect$/i })).toBeEnabled()
     expect(screen.queryByText(/Needs sign-in/i)).not.toBeInTheDocument()
     expect(screen.queryByTestId('signin-prompt')).not.toBeInTheDocument()
+    // A signed-in job is never re-probed: one SSM round trip per UNSIGNED row only.
+    expect(api.cloudLaunchSignin).not.toHaveBeenCalled()
   })
 
   it('does not list a sign-in retry as a second instance being set up', async () => {
@@ -815,6 +870,24 @@ describe('a preserved code the user has already approved', () => {
     await waitFor(() => expect(api.cloudLaunchSigninRestart).toHaveBeenCalledWith(STALE.id))
   })
 
+  it('offers a new code instead of a recheck on a lane the gateway cannot recheck', async () => {
+    // Only a built-in crew is re-probed. On another lane the recheck asked nothing:
+    // "Couldn't check the sign-in" on every retry, or a "Not signed in yet" from a
+    // check that never ran (the 409 the beforeEach mocks).
+    useJob({ ...STALE, provider_id: 'kiro_managed_env' })
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+
+    const actionRow = await screen.findByTestId('signin-action-row')
+    expect(within(actionRow).getByRole('button')).toHaveAccessibleName(/Start over with a new code/i)
+    expect(screen.queryByRole('button', { name: /I approved it/i })).not.toBeInTheDocument()
+    expect(screen.getByTestId('signin-recovery-hint')).not.toHaveTextContent(/keeping the code above/i)
+    await u.click(within(actionRow).getByRole('button'))
+    await waitFor(() => expect(api.cloudLaunchSigninRestart).toHaveBeenCalledWith(STALE.id))
+    expect(api.cloudLaunchSignin).not.toHaveBeenCalled()
+  })
+
   it('still offers only the fetch when a job is awaiting with no code', async () => {
     // The other state this button serves must keep its own label.
     const awaitingNoCode = { ...STALE, status: 'awaiting_signin' as const, signin: null }
@@ -922,6 +995,51 @@ describe('the cancel that removes an instance asks first', () => {
     await u.click(await screen.findByRole('button', { name: /Keep setting up/i }))
     expect(screen.queryByTestId('cancel-remove-warning')).not.toBeInTheDocument()
     expect(api.cloudLaunchCancel).not.toHaveBeenCalled()
+  })
+
+  it('keeps keyboard focus on the swapped-in buttons when arming and backing out', async () => {
+    // Arming replaces the pressed button with Confirm + Keep setting up, and
+    // backing out swaps it back. Without moving focus, each swap drops it to
+    // the page, so a keyboard user loses their place on a billed launch.
+    useJob(LAUNCHING)
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+
+    const first = (await screen.findAllByRole('button', { name: /remove the crew/i }))[0]
+    first.focus()
+    await u.keyboard('{Enter}')
+    expect(document.activeElement).toHaveTextContent(/Yes, remove/i)
+
+    await u.tab()
+    expect(document.activeElement).toHaveTextContent(/Keep setting up/i)
+    await u.keyboard('{Enter}')
+    expect(screen.queryByTestId('cancel-remove-warning')).not.toBeInTheDocument()
+    expect(document.activeElement).toHaveTextContent(/Cancel and remove the crew…$/)
+  })
+
+  it('does not let the held Enter that armed it also confirm the removal', async () => {
+    // Focus moves to Confirm while the arming Enter can still be down, and its
+    // auto-repeat would click the newly focused button.
+    useJob(LAUNCHING)
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+
+    const first = (await screen.findAllByRole('button', { name: /remove the crew/i }))[0]
+    first.focus()
+    await u.keyboard('{Enter}')
+    const confirm = document.activeElement as HTMLElement
+    expect(confirm).toHaveTextContent(/Yes, remove/i)
+
+    // A repeat keydown is the held key, not a new press.
+    const repeat = fireEvent.keyDown(confirm, { key: 'Enter', repeat: true })
+    expect(repeat).toBe(false)
+    expect(api.cloudLaunchCancel).not.toHaveBeenCalled()
+
+    // A fresh press still confirms.
+    await u.keyboard('{Enter}')
+    await waitFor(() => expect(api.cloudLaunchCancel).toHaveBeenCalled())
   })
 
   it('does not make stopping a sign-in ask twice', async () => {
@@ -1101,7 +1219,7 @@ describe('the step details these fixtures put on screen', () => {
   // The card renders `step.detail` verbatim, so a fixture that invents one tests
   // — and screenshots — a screen that does not ship. Both fixtures drifted once:
   // they still said "Added to your crews." after the backend had moved to
-  // "Added to Your crews.". Pin them to their source instead.
+  // "Added to My Crews.". Pin them to their source instead.
   const read = (rel: string): string =>
     readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
   const details = STEPS_REGISTERED.flatMap(step =>

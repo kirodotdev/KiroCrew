@@ -14,13 +14,12 @@ from datetime import datetime
 
 from aiohttp import web
 
-from kiro_crew.dashboard.handlers._shared import read_bounded_json
-from kiro_crew.dashboard.handlers.knowledge_access import (
-    _require_knowledge_owner,
-    _sel_log,
-    _store,
-    _task_registry,
+from kiro_crew.config.fields import _coerce_bool
+from kiro_crew.dashboard.handlers._shared import (
+    read_bounded_json,
+    require_owner_for_dashboard_caller,
 )
+from kiro_crew.dashboard.handlers.knowledge_access import _sel_log, _store, _task_registry
 from kiro_crew.knowledge.embedder import embedder_signature, floats_to_bytes
 from kiro_crew.knowledge.ingestion import rebuild_embeddings, start_rebuild_job
 
@@ -50,6 +49,11 @@ def _embedding_counts(store) -> tuple[int, int]:
 
 async def get_embedding_status(request: web.Request) -> web.Response:
     """GET /api/knowledge/embedding/status -- embedding config and progress."""
+    owner_denied = await require_owner_for_dashboard_caller(
+        request, "knowledge.embedding.status.read"
+    )
+    if owner_denied is not None:
+        return owner_denied
     store = _store(request)
     embedder = request.app.get("knowledge_embedder")
     total, embedded = await asyncio.to_thread(_embedding_counts, store)
@@ -238,22 +242,42 @@ async def batch_embed_items(request: web.Request) -> web.Response:
     ``GET /api/knowledge/jobs/{id}``. The default (fill-NULL) path stays synchronous
     since it only touches items missing an embedding at cold start.
     """
-    owner_denied = await _require_knowledge_owner(request, "knowledge.embedding.generate")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.embedding.generate")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
     embedder = request.app.get("knowledge_embedder")
     if not embedder:
-        return web.json_response({"error": "Embedding not enabled"}, status=400)
+        return web.json_response(
+            {"error": "Embedding not enabled", "code": "knowledge_embedding_disabled"}, status=400
+        )
     if not await embedder.is_available_async():
-        return web.json_response({"error": "Embedding model not available"}, status=503)
+        return web.json_response(
+            {"error": "Embedding model not available", "code": "knowledge_embedding_unavailable"},
+            status=503,
+        )
 
     body, body_err = await read_bounded_json(request, max_bytes=None, allow_absent=True)
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
-    rebuild = body.get("rebuild", False)
-    force = body.get("force", False)
+    # A JSON string such as "false" is truthy, so a plain truth test started a
+    # full re-embed for it. The shared reader maps the usual spellings and
+    # leaves every other value to the same truth test as before.
+    warnings: list[str] = []
+    flags = {}
+    for flag in ("rebuild", "force"):
+        raw = body.get(flag, False)
+        flags[flag] = _coerce_bool(raw, bool(raw))
+        if isinstance(raw, str):
+            warnings.append(
+                f"{flag} was the string {raw!r}; read as {flags[flag]}. "
+                "Send a JSON boolean (true/false)."
+            )
+    rebuild, force = flags["rebuild"], flags["force"]
+
+    def _reply(payload: dict) -> web.Response:
+        return web.json_response({**payload, "warnings": warnings} if warnings else payload)
 
     if rebuild:
         # Single-flight: atomically claim the slot (sweeps crashed leftovers, races
@@ -264,16 +288,14 @@ async def batch_embed_items(request: web.Request) -> web.Response:
         job_id = await asyncio.to_thread(start_rebuild_job, store)
         if job_id is None:
             active = await asyncio.to_thread(_active_rebuild_job, store)
-            return web.json_response(
-                {"job_id": active["id"] if active else None, "status": "processing"}
-            )
+            return _reply({"job_id": active["id"] if active else None, "status": "processing"})
         task = asyncio.create_task(
             _rebuild_embeddings_job(request.app, store, embedder, job_id, force=force)
         )
         app_tasks = _task_registry(request.app, "_bg_tasks")
         app_tasks.add(task)
         task.add_done_callback(app_tasks.discard)
-        return web.json_response({"job_id": job_id, "status": "processing"})
+        return _reply({"job_id": job_id, "status": "processing"})
 
     rows = await asyncio.to_thread(_unembedded_rows, store)
 
@@ -290,4 +312,4 @@ async def batch_embed_items(request: web.Request) -> web.Response:
 
     remaining = await asyncio.to_thread(_unembedded_count, store)
     _sel_log("batch_embed", count=embedded, rebuild=False)
-    return web.json_response({"embedded": embedded, "total": len(rows), "remaining": remaining})
+    return _reply({"embedded": embedded, "total": len(rows), "remaining": remaining})

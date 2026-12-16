@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from named_cases_helpers import named_cases
 
-from kiro_crew import mcp_guide, ui_index
+from kiro_crew import guide_catalog, mcp_guide, ui_index
 from kiro_crew.validation import ValidationError
 
 #: The packaged docs directory, wherever the index under test lives.
@@ -27,7 +28,11 @@ def _fresh_cache(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     ui_index._cache.update(key=None, index=None)
     # The committed tiers only, whatever dashboard build this checkout has:
     # the build-time auto tier is pinned in test_find_ui_auto.py.
-    _floor_monkeypatch.setattr(ui_index, "AUTO_INDEX_PATH", tmp_path / "no-auto-tier.json")
+    no_auto = tmp_path / "no-auto-tier.json"
+    _floor_monkeypatch.setattr(ui_index, "AUTO_INDEX_PATH", no_auto)
+    # guide_catalog reads the same build-time file under its own name (the
+    # ui.find routes and guidable auto plans), so pin it too.
+    _floor_monkeypatch.setattr(guide_catalog, "_UI_AUTO_INDEX_PATH", no_auto)
     # Test seam only (the tool itself never reads a path from anywhere): point
     # every golden at an index written by `gen:ui --out <file>`, so parallel
     # area batches each validate their own index without touching the
@@ -103,7 +108,7 @@ def test_a_legacy_page_title_finds_its_explicit_canonical_location() -> None:
 def test_the_tasks_alias_keeps_the_task_runner_gate() -> None:
     d = ui_index.find_ui("tasks", "en")
     projects = next(r for r in d["results"] if r["id"] == "page.projects")
-    assert projects["placements"][0]["requires"][0]["id"] == "app_enabled"
+    assert projects["placements"][0]["requires"][0]["id"] == "page_switched_on"
 
 
 def test_no_result_hands_out_a_redirecting_route() -> None:
@@ -147,17 +152,29 @@ def test_a_setting_carries_its_route_setting_id_and_guide() -> None:
     }
 
 
+def test_the_ctrl_copy_paste_setting_needs_windows_or_linux() -> None:
+    # The Terminal panel never draws this switch on a Mac, so the answer says so.
+    d = ui_index.find_ui("Ctrl+C and Ctrl+V copy and paste", "en")
+    hit = next(
+        r for r in d["results"] if r.get("setting_id") == "display.ctrl-c-and-ctrl-v-copy-and-paste"
+    )
+    (placement,) = hit["placements"]
+    conds = [r for r in placement["requires"] if r["kind"] == "condition"]
+    assert [c["id"] for c in conds] == ["not_macos"]
+    assert "Windows or Linux, not on a Mac" in conds[0]["description"]
+
+
 def test_a_credential_setting_never_carries_a_guide() -> None:
     d = ui_index.find_ui("jev api key", "en")
     hit = next(r for r in d["results"] if r.get("setting_id") == "developer.jev-api-key")
     assert "guide_ref" not in hit
 
 
-def test_crewmates_page_names_its_preview_switch() -> None:
-    d = ui_index.find_ui("crewmates", "en")
+def test_mates_page_has_no_preview_prerequisite() -> None:
+    d = ui_index.find_ui("bots", "en")
     page = next(r for r in d["results"] if r["id"] == "page.members")
     requires = page["placements"][0]["requires"]
-    assert any(r["kind"] == "preview_flag" for r in requires)
+    assert not any(r["kind"] == "preview_flag" for r in requires)
 
 
 def test_channel_settings_hang_under_their_channel_without_a_label_suffix() -> None:
@@ -199,10 +216,17 @@ def test_surface_keeps_only_that_surface() -> None:
 
 
 def test_ties_are_ordered_by_id_and_flagged_ambiguous() -> None:
-    d = ui_index.find_ui("crewmates", "en")
+    d = ui_index.find_ui("bots", "en")
     exact = [r["id"] for r in d["results"] if r["match"] == "exact_label"]
     assert exact == sorted(exact) and len(exact) > 1
     assert d["ambiguous"] is True
+
+
+@pytest.mark.parametrize(("query", "lang"), [("minimize to tray", "en"), ("最小化到托盘", "zh-CN")])
+def test_a_settings_own_name_does_not_tie_with_another_rows_term(query: str, lang: str) -> None:
+    d = ui_index.find_ui(query, lang)
+    assert _top(d)["id"] == "setting:general.minimize-to-tray", d["results"]
+    assert d["ambiguous"] is False
 
 
 # ── newcomer wording: curated terms find it, one shared word does not ──
@@ -241,19 +265,156 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
 @pytest.mark.parametrize(
     ("query", "lang", "target"),
     [
-        ("how do i turn on dark mode", "en", "setting:display.mode"),
-        # "does" is stemmed to "doe"; the question-word list must catch both forms.
-        ("where does dark mode live", "en", "setting:display.mode"),
-        ("深色模式", "zh-CN", "setting:display.mode"),
-        ("where are my reminders", "en", "page.schedule"),
-        ("提醒在哪里", "zh-CN", "page.schedule"),
-        ("where do i put my api key", "en", "settings.tab.secrets"),
-        ("messaging", "en", "settings.tab.channels"),
-        ("connect slack", "en", "settings.sub.channels.slack"),
+        *named_cases(
+            "test_seeded_newcomer_words_on_pages_and_settings",
+            ("query", "lang", "target"),
+            [
+                ("how do i turn on dark mode", "en", "setting:display.mode"),
+                # "does" is stemmed to "doe"; the question-word list must catch both forms.
+                ("where does dark mode live", "en", "setting:display.mode"),
+                ("深色模式", "zh-CN", "setting:display.mode"),
+                ("where are my reminders", "en", "page.schedule"),
+                ("提醒在哪里", "zh-CN", "page.schedule"),
+                ("where do i put my api key", "en", "settings.tab.secrets"),
+                ("messaging", "en", "settings.tab.channels"),
+                ("connect slack", "en", "settings.sub.channels.slack"),
+                # One bot is the common case, so the bot's own switch ranks first.
+                (
+                    "show a bot's sessions in my Sessions list",
+                    "en",
+                    "members.bot-sessions-switch",
+                ),
+                (
+                    "bot sessions not showing in the sidebar",
+                    "en",
+                    "setting:chat.show-every-bot-s-sessions-in-sessions",
+                ),
+                (
+                    "侧边栏看不到 bot 的会话",
+                    "zh-CN",
+                    "setting:chat.show-every-bot-s-sessions-in-sessions",
+                ),
+                ("show this bot in my sessions", "en", "members.bot-sessions-switch"),
+                ("where is the split view button", "en", "setting:chat.split-view-session-grid"),
+                ("two chats at once", "en", "setting:chat.split-view-session-grid"),
+                ("怎么分屏", "zh-CN", "setting:chat.split-view-session-grid"),
+                ("hide a bot from the sidebar", "en", "members.bot-sessions-switch"),
+                ("在侧边栏隐藏这个 bot", "zh-CN", "members.bot-sessions-switch"),
+                (
+                    "How do I turn off the recurring 'Goal / Needs you / Doing' message?",
+                    "en",
+                    "setting:chat.since-you-left-briefs",
+                ),
+                ("关闭回来时的总结", "zh-CN", "setting:chat.since-you-left-briefs"),
+                # How a model rewrote that question on a real KAS turn.
+                (
+                    "turn off recurring Goal / Needs you / Doing message check-ins",
+                    "en",
+                    "setting:chat.since-you-left-briefs",
+                ),
+            ],
+        ),
+        # The settings people asked about most, and what Slack users asked for,
+        # in their words; the English comes from settingsKeywords.ts.
+        *named_cases(
+            "test_asked_about_settings_are_found_by_newcomer_words",
+            ("query", "lang", "target"),
+            [
+                ("which model do new chats use", "en", "setting:chat.default-model"),
+                ("make answers shorter", "en", "setting:chat.response-verbosity"),
+                ("how do i log out", "en", "setting:kiro-account.kiro-sign-in"),
+                # The card's own name in the product's text, and the sign-in people name.
+                ("Kiro sign-in", "en", "setting:kiro-account.kiro-sign-in"),
+                ("Kiro sign-in company SSO", "en", "setting:kiro-account.kiro-sign-in"),
+                ("sign out", "en", "setting:kiro-account.kiro-sign-in"),
+                ("switch account", "en", "setting:kiro-account.kiro-sign-in"),
+                ("Builder ID", "en", "setting:kiro-account.kiro-sign-in"),
+                ("kiro login", "en", "setting:kiro-account.kiro-sign-in"),
+                ("退出登录", "zh-CN", "setting:kiro-account.kiro-sign-in"),
+                (
+                    "turn off notification sound",
+                    "en",
+                    "setting:notifications.play-sound-on-new-notifications",
+                ),
+                ("answer in chinese", "en", "setting:chat.preferred-reply-language"),
+                ("用中文回答", "zh-CN", "setting:chat.preferred-reply-language"),
+                ("change ui language", "en", "setting:general.language"),
+                ("界面语言", "zh-CN", "setting:general.language"),
+                ("agent stopped after a while", "en", "setting:chat.turn-time-limit-seconds"),
+                ("上下文满了", "zh-CN", "setting:chat.auto-compact-threshold"),
+                ("switch to nightly", "en", "setting:about.update-channel"),
+                ("worker model", "en", "setting:chat.subagent-model"),
+                ("turn off conductor mode", "en", "setting:chat.start-new-chats-in-conductor-mode"),
+                ("关闭指挥模式", "zh-CN", "setting:chat.start-new-chats-in-conductor-mode"),
+                ("scroll to bottom", "en", "setting:chat.jump-to-the-bottom-when-you-send"),
+                ("show thinking in chat", "en", "setting:chat.show-thinking-inline"),
+                ("what's new", "en", "setting:about.release-notes"),
+                # One-word words GUIDE_ONE_WORD_TERMS keeps for find_ui.
+                ("colors", "en", "setting:display.theme"),
+                ("appearance", "en", "settings.sub.display.appearance"),
+                # Spoken replies, not the dictation switch that shares the Voice tab.
+                ("turn off read aloud", "en", "setting:voice.auto-speak-responses"),
+                # The session grid, not the diff layout that also says "split".
+                ("split view", "en", "setting:chat.split-view-session-grid"),
+            ],
+        ),
+        *named_cases(
+            "test_runtime_labelled_chips_are_found_by_newcomer_words",
+            ("query", "lang", "target"),
+            [
+                ("change the model for this chat", "en", "chat.model-picker"),
+                ("how do I switch model", "en", "chat.model-picker"),
+                ("换模型", "zh-CN", "chat.model-picker"),
+                ("怎么换模型", "zh-CN", "chat.model-picker"),
+                ("memory mode", "en", "chat.memory-mode"),
+                ("where is incognito mode", "en", "chat.memory-mode"),
+                ("记忆", "zh-CN", "chat.memory-mode"),
+                ("无痕模式在哪里", "zh-CN", "chat.memory-mode"),
+            ],
+        ),
+        # The side panel's Context breakdown row, by its label and by the words for
+        # the "Steering in this chat" list it opens.
+        *named_cases(
+            "test_the_per_chat_steering_list_is_found",
+            ("query", "lang", "target"),
+            [
+                ("Context breakdown", "en", "chat.side-panel.context"),
+                ("Steering in this chat", "en", "chat.side-panel.context"),
+                ("is my project steering loaded", "en", "chat.side-panel.context"),
+                ("上下文构成", "zh-CN", "chat.side-panel.context"),
+                ("此聊天中的 Steering", "zh-CN", "chat.side-panel.context"),
+            ],
+        ),
     ],
 )
-def test_seeded_newcomer_words_on_pages_and_settings(query: str, lang: str, target: str) -> None:
+def test_newcomer_words_find_their_target(query: str, lang: str, target: str) -> None:
     assert _top(ui_index.find_ui(query, lang))["id"] == target
+
+
+def test_steering_files_names_the_tab_then_the_per_chat_list() -> None:
+    ids = [r["id"] for r in ui_index.find_ui("Steering files", "en")["results"]]
+    assert ids[:2] == ["tab.capabilities.steering", "chat.side-panel.context"]
+
+
+def test_every_setting_has_english_search_words() -> None:
+    # A setting whose label is all find_ui knows misses every question asked in
+    # other words. Its words are in website/src/components/commandPalette/
+    # settingsKeywords.ts; the generator keeps only phrases of two or more words.
+    raw = json.loads(ui_index.INDEX_PATH.read_text(encoding="utf-8"))
+    missing = [
+        loc["id"]
+        for loc in raw["locations"]
+        if loc["kind"] == "setting" and not (loc.get("terms") or {}).get("en")
+    ]
+    assert missing == []
+
+
+@pytest.mark.parametrize("word", ["apps", "time", "desktop", "remote"])
+def test_a_one_word_palette_entry_does_not_answer_for_a_setting(word: str) -> None:
+    # settingsKeywords.ts lists these for the palette's typeahead; as find_ui
+    # terms they would send a bare "apps" to a security switch.
+    d = ui_index.find_ui(word, "en")
+    assert not any(r["id"].startswith("setting:") for r in d["results"])
 
 
 # ── wave 2, slice 1: creating things and finding search ──
@@ -271,7 +432,7 @@ def test_seeded_newcomer_words_on_pages_and_settings(query: str, lang: str, targ
         ("where do I make a schedule", "en", {"schedule.add-job", "schedule.create-first"}),
         ("where can I create a reminder", "en", {"schedule.add-job", "schedule.create-first"}),
         ("在哪里新建提醒", "zh-CN", {"schedule.add-job", "schedule.create-first"}),
-        # MCP: both ways to add one, under the MCP Servers sub-tab.
+        # MCP: both ways to add one, on Customize's MCP Servers tab.
         ("add an MCP server", "en", {"mcp.add-custom", "mcp.add-server"}),
         ("添加 MCP", "zh-CN", {"mcp.add-custom", "mcp.add-server"}),
         ("添加MCP服务器", "zh-CN", {"mcp.add-custom", "mcp.add-server"}),
@@ -308,15 +469,15 @@ def test_schedule_creation_names_the_state_each_host_is_drawn_in() -> None:
         assert r["placements"][0]["route"] == "/schedule"
 
 
-def test_add_mcp_server_walks_through_the_mcp_servers_sub_tab_in_both_languages() -> None:
+def test_add_mcp_server_walks_through_the_mcp_servers_page_in_both_languages() -> None:
     en = {r["id"]: r for r in ui_index.find_ui("add an MCP server", "en")["results"]}
     assert _path(en["mcp.add-custom"]["placements"][0]) == [
         "Customize",
-        "Connections",
         "MCP Servers",
+        "Servers",
         "Add Custom",
     ]
-    assert en["mcp.add-server"]["placements"][0]["route"] == "/capabilities?tab=mcp"
+    assert en["mcp.add-server"]["placements"][0]["route"] == "/capabilities?tab=mcp-servers"
     assert en["mcp.add-custom"]["guide_ref"] == {"action_id": "mcp.open_add"}
     # No action of its own: the generic pointer covers it.
     assert en["mcp.add-server"]["guide_ref"] == {
@@ -324,7 +485,12 @@ def test_add_mcp_server_walks_through_the_mcp_servers_sub_tab_in_both_languages(
         "params": {"location_id": "mcp.add-server"},
     }
     zh = {r["id"]: r for r in ui_index.find_ui("添加 MCP", "zh-CN")["results"]}
-    assert _path(zh["mcp.add-server"]["placements"][0])[-2:] == ["MCP 服务器", "添加服务器"]
+    assert _path(zh["mcp.add-server"]["placements"][0]) == [
+        "自定义",
+        "MCP 服务器",
+        "服务器",
+        "添加服务器",
+    ]
 
 
 def test_new_chat_in_chinese_is_labelled_in_chinese_and_reached_like_the_sidebar() -> None:
@@ -357,6 +523,7 @@ def test_a_shell_control_is_on_every_page_and_survives_a_surface_filter() -> Non
     assert [r.get("id") or r.get("value") for r in p["requires"]] == [
         "desktop",
         "search_bar_unclaimed",
+        "topbar_search_shown",
     ]
     # Drawn on every page, so a page filter keeps it; an unknown surface is still refused.
     assert "shell.search" in _by_id(ui_index.find_ui("command palette", "en", "schedule"))
@@ -380,25 +547,6 @@ def test_the_phone_menu_search_row_hangs_under_the_menu_button_on_every_page() -
     assert _path(zh["placements"][0]) == ["打开菜单", "搜索会话、文件和命令"]
 
 
-@pytest.mark.parametrize(
-    ("query", "lang", "target"),
-    [
-        ("change the model for this chat", "en", "chat.model-picker"),
-        ("how do I switch model", "en", "chat.model-picker"),
-        ("换模型", "zh-CN", "chat.model-picker"),
-        ("怎么换模型", "zh-CN", "chat.model-picker"),
-        ("memory mode", "en", "chat.memory-mode"),
-        ("where is incognito mode", "en", "chat.memory-mode"),
-        ("记忆", "zh-CN", "chat.memory-mode"),
-        ("无痕模式在哪里", "zh-CN", "chat.memory-mode"),
-    ],
-)
-def test_runtime_labelled_chips_are_found_by_newcomer_words(
-    query: str, lang: str, target: str
-) -> None:
-    assert _top(ui_index.find_ui(query, lang))["id"] == target
-
-
 def test_a_runtime_label_is_returned_as_a_description_never_as_a_label() -> None:
     chip = _top(ui_index.find_ui("change the model for this chat", "en"))
     assert "label" not in chip
@@ -411,7 +559,8 @@ def test_a_runtime_label_is_returned_as_a_description_never_as_a_label() -> None
         "session_open",
         # The shelf unmounts with a collapsed message box: Expand composer first.
         "Show the message input",
-        "no_response_running",
+        # The model chip stays enabled while a response runs, so the picker no
+        # longer requires no_response_running.
     ]
     # Matched by its description's own words, the basis says so (and is never
     # "exact_label": there is no label to match).
@@ -519,12 +668,15 @@ def test_a_label_covering_only_part_of_the_question_is_dropped(tmp_path: Path) -
         # The composer's model chip may follow ("change the model for this
         # chat" is one of its terms), never Voice > Model.
         ("chat model", "en", "settings.sub.chat.models", "setting:voice.model"),
-        ("display language", "en", "setting:display.language", "setting:voice.language"),
-        ("voice language", "en", "setting:voice.language", "setting:display.language"),
-        ("slack session folder", "en", "setting:channels.file-sessions-in-a-folder-slack", None),
+        ("general language", "en", "setting:general.language", "setting:voice.language"),
+        (
+            "slack session folder",
+            "en",
+            "setting:channels.file-sessions-in-a-different-folder-slack",
+            None,
+        ),
         ("语音模型", "zh-CN", "setting:voice.model", "settings.sub.chat.models"),
         ("聊天模型", "zh-CN", "settings.sub.chat.models", "setting:voice.model"),
-        ("语音语言", "zh-CN", "setting:voice.language", "setting:display.language"),
         # Task phrases ("make a schedule", "新建提醒") now answer with the two
         # creation buttons; see test_slice1_newcomer_questions_find_the_creation_controls.
     ],
@@ -536,17 +688,49 @@ def test_context_words_disambiguate_instead_of_losing_the_match(
     ids = [r["id"] for r in d["results"]]
     assert ids[0] == target, d["results"]
     assert rival not in ids
-    # The two model controls in the chat may follow (the chip, and the bulk
-    # "change the model for all chats" item); never the rival in another place.
-    assert set(ids) <= {target, "chat.model-picker", "sessions.list-menu.switch-model"}, ids
+    # The model controls in the chat may follow (the chip, the bulk "change the
+    # model for all chats" item, and Default Model under Chat > Models); never
+    # the rival in another place.
+    allowed = {target, "chat.model-picker", "sessions.list-menu.switch-model"}
+    assert set(ids) <= allowed | {"setting:chat.default-model"}, ids
     assert d["ambiguous"] is False
+
+
+@pytest.mark.parametrize(("query", "lang"), [("voice language", "en"), ("语音语言", "zh-CN")])
+def test_voice_language_offers_both_voice_language_rows_and_not_display(
+    query: str, lang: str
+) -> None:
+    # Voice has two Language settings, dictation's and spoken replies', in the
+    # same place: the context word drops Display > Language and the answer stays
+    # an honest choice between the two Voice rows.
+    d = ui_index.find_ui(query, lang)
+    ids = [r["id"] for r in d["results"]]
+    assert set(ids) == {"setting:voice.language", "setting:voice.language-2"}, ids
+    assert "setting:general.language" not in ids
+    assert d["ambiguous"] is True
+
+
+def test_bot_token_stays_a_choice_between_the_bot_token_settings() -> None:
+    # WeCom's palette list carries "bot token", but four other labels contain
+    # those words, so the generator keeps it out of WeCom's find_ui terms: the
+    # answer is a tie between the bot token rows, not the WeCom secret.
+    d = ui_index.find_ui("bot token", "en")
+    ids = [r["id"] for r in d["results"]]
+    assert d["ambiguous"] is True
+    assert set(ids[:4]) == {
+        "setting:channels.discord-bot-token",
+        "setting:channels.slack-bot-token-slack",
+        "setting:channels.telegram-bot-token",
+        "setting:channels.webex-bot-token-webex",
+    }, ids
+    assert ids[0] != "setting:channels.wecom-bot-secret"
 
 
 @pytest.mark.parametrize(
     ("query", "both"),
     [
         ("model", {"setting:voice.model", "settings.sub.chat.models"}),
-        ("language", {"setting:display.language", "setting:voice.language"}),
+        ("language", {"setting:general.language", "setting:voice.language"}),
     ],
 )
 def test_without_context_the_same_label_stays_ambiguous(query: str, both: set[str]) -> None:
@@ -572,6 +756,20 @@ def test_a_generic_word_inside_a_longer_label_is_dropped() -> None:
 def test_another_languages_question_words_are_dropped_in_that_language() -> None:
     top = _top(ui_index.find_ui("¿dónde están las conversaciones anteriores?", "es"))
     assert top["id"] == "chat.older-sessions"
+
+
+def test_turkish_question_words_are_dropped_in_turkish() -> None:
+    asked = ui_index.find_ui("Ayarlar nerede?", "tr")
+    assert asked["status"] != "no_match"
+    bare = ui_index.find_ui("Ayarlar", "tr")
+    assert [r["id"] for r in asked["results"]] == [r["id"] for r in bare["results"]]
+
+
+def test_a_turkish_label_with_a_capital_dotted_i_is_found_in_lowercase() -> None:
+    lower = ui_index.find_ui("izinler nerede", "tr")
+    assert lower["status"] != "no_match"
+    upper = ui_index.find_ui("İzinler nerede", "tr")
+    assert lower["results"][0]["id"] == upper["results"][0]["id"]
 
 
 def test_malformed_terms_make_the_index_unavailable(tmp_path: Path) -> None:
@@ -1099,16 +1297,16 @@ def test_find_setting_rows_carry_the_dashboard_label() -> None:
     from kiro_crew.dashboard.change_cards import localize_setting_rows
 
     rows = [
-        {"setting_id": "developer.developer-mode", "label": "Developer Mode"},
+        {"setting_id": "developer.webhooks", "label": "Webhooks"},
         {"setting_id": "not.a-setting", "label": "Kept"},
     ]
-    shown = ui_index.setting_labels(["developer.developer-mode"], "zh-CN")
+    shown = ui_index.setting_labels(["developer.webhooks"], "zh-CN")
     out = localize_setting_rows(rows, "zh-CN")
-    assert out[0]["label"] == shown["developer.developer-mode"]["label"] != "Developer Mode"
-    assert out[0]["path"] == shown["developer.developer-mode"]["path"]
+    assert out[0]["label"] == shown["developer.webhooks"]["label"] != "Webhooks"
+    assert out[0]["path"] == shown["developer.webhooks"]["path"]
     assert out[0]["label_locale"] == "zh-CN"
     assert out[1] == rows[1]
-    assert localize_setting_rows(rows, "")[0]["label"] == "Developer Mode"
+    assert localize_setting_rows(rows, "")[0]["label"] == "Webhooks"
 
 
 # ── where-is questions whose first answer must carry a guide ──
@@ -1128,7 +1326,7 @@ def _guidable(r: dict[str, Any]) -> bool:
         ("命令栏", "zh-CN", "shell.search"),
         ("where do I search my sessions?", "en", "shell.search"),
         ("搜索会话", "zh-CN", "shell.search"),
-        ("find a crewmate by name", "en", "members.switcher"),
+        ("find a mate by name", "en", "members.switcher"),
         ("按名字找队友", "zh-CN", "members.switcher"),
         ("where do I set up slack?", "en", "settings.sub.channels.slack"),
         ("设置 slack", "zh-CN", "settings.sub.channels.slack"),

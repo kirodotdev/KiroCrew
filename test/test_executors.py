@@ -16,6 +16,7 @@ from unittest import mock
 import pytest
 
 import kiro_crew.executors as ex
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 
 def setup_function() -> None:
@@ -31,24 +32,23 @@ def teardown_function() -> None:
     ex.shutdown_maintenance_executor()
 
 
-#: Lost-run ceiling on a pool this test owns running a trivial callable. ``submit``
-#: starts the worker thread itself, so all this bounds is one hand-off to that
-#: thread: milliseconds, about 0.2 s with every executor job started late. Three
-#: waits share one test, and 3 x 20 s is half the suite's 120 s ``--timeout``, so
-#: a dead pool fails here by name rather than as a lost run.
-_LOST_RUN_CEILING_SECS = 20.0
-
-
 def _ran_on(pool, fn):
-    """``fn()`` as run by *pool*, or a failure naming the pool and what it waited."""
+    """``fn()`` as run by *pool*, or a failure naming the pool and what it waited.
+
+    ``submit`` starts the worker thread itself, so all the bound covers is one
+    hand-off to that thread: milliseconds. The lost-run ceiling is the shared
+    default (half the test's timeout), so a dead pool fails here by name rather
+    than as a lost run.
+    """
     started = time.monotonic()
+    ceiling = default_timeout()
     future = pool.submit(fn)
     try:
-        return future.result(timeout=_LOST_RUN_CEILING_SECS)
+        return future.result(timeout=ceiling)
     except TimeoutError:
         pytest.fail(
             f"{pool._thread_name_prefix} ran nothing within the "
-            f"{_LOST_RUN_CEILING_SECS:.0f}s lost-run ceiling: waited "
+            f"{ceiling:.0f}s lost-run ceiling: waited "
             f"{time.monotonic() - started:.2f}s, {pool._work_queue.qsize()} item(s) still queued"
         )
 
@@ -93,6 +93,17 @@ def test_pools_are_bounded() -> None:
     assert ex.subprocess_executor()._max_workers == ex._MAX_SUBPROCESS_WORKERS
     # One apply holds the exclusive update lock for its whole run.
     assert ex.update_executor()._max_workers == ex._MAX_UPDATE_WORKERS == 1
+
+
+def test_static_asset_pool_is_isolated_bounded_named_and_reset() -> None:
+    static = ex.static_asset_executor()
+    assert static is ex.static_asset_executor()
+    assert static is not ex.discovery_executor()
+    assert static._max_workers == ex._MAX_STATIC_ASSET_WORKERS
+    assert static._thread_name_prefix == "mc-static"
+    assert _ran_on(static, lambda: 3 + 3) == 6
+    ex.shutdown_maintenance_executor()
+    assert ex.static_asset_executor() is not static
 
 
 def test_memory_preparation_pool_is_one_named_worker_and_fresh_per_pass() -> None:
@@ -145,9 +156,21 @@ def test_path_resolve_pool_is_isolated_bounded_named_and_reset() -> None:
         assert pool is not other
     assert len(pool._children) == ex._MAX_PATH_RESOLVE_WORKERS
     assert pool._fallback._thread_name_prefix == "mc-pathres-inline"
-    assert pool.submit(lambda: 6 * 7).result(timeout=5) == 42
+    assert pool.submit(lambda: 6 * 7).result(timeout=default_timeout()) == 42
     ex.shutdown_maintenance_executor()
     assert ex.path_resolve_executor() is not pool
+
+
+def test_identity_pool_is_isolated_bounded_and_reset() -> None:
+    pool = ex.identity_executor()
+    for other in (ex.maintenance_executor(), ex.subprocess_executor(), ex.governance_executor()):
+        assert pool is not other
+    assert ex.identity_executor() is pool
+    assert pool._thread_name_prefix == "mc-identity"
+    assert pool._max_workers == ex._MAX_IDENTITY_WORKERS
+    assert pool.submit(lambda: 7 * 6).result(timeout=default_timeout()) == 42
+    ex.shutdown_maintenance_executor()
+    assert ex.identity_executor() is not pool
 
 
 def test_governance_pool_is_isolated_bounded_and_reset() -> None:
@@ -167,7 +190,7 @@ def test_governance_pool_is_isolated_bounded_and_reset() -> None:
     assert gov._thread_name_prefix == "mc-gov"
     assert gov._max_workers == ex._MAX_GOVERNANCE_WORKERS
     # Executes work.
-    assert gov.submit(lambda: 7 * 6).result(timeout=5) == 42
+    assert gov.submit(lambda: 7 * 6).result(timeout=default_timeout()) == 42
     # Shutdown resets it (fresh pool next use).
     ex.shutdown_maintenance_executor()
     assert ex.governance_executor() is not gov
@@ -361,6 +384,29 @@ async def test_result_and_exception_pass_through():
         ex.shutdown_maintenance_executor()
 
 
+def test_a_getter_whose_first_worker_cannot_start_raises_and_the_next_call_builds(monkeypatch):
+    """A refused first worker start raises from the getter, inside every fire-and-forget
+    caller's ``try``, as the stdlib's ``submit`` raised it; no pool is kept half-built."""
+    ex.shutdown_maintenance_executor()
+    real_start = threading.Thread.start
+    refused: list[str] = []
+
+    def refusing_start(thread: threading.Thread) -> None:
+        if thread.name == "mc-cron_0" and not refused:
+            refused.append(thread.name)
+            raise RuntimeError("can't start new thread")
+        real_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", refusing_start)
+    try:
+        with pytest.raises(RuntimeError, match="can't start new thread"):
+            ex.cron_executor()
+        assert ex._cron_pool is None
+        assert ex.cron_executor().submit(int, "4").result(default_timeout()) == 4
+    finally:
+        ex.shutdown_maintenance_executor()
+
+
 @pytest.mark.asyncio
 async def test_positional_args_reach_the_callable():
     ex.shutdown_maintenance_executor()
@@ -424,11 +470,9 @@ async def test_cancelling_the_caller_does_not_kill_a_job_already_running():
 
     try:
         task = asyncio.create_task(ex.run_in_cron_pool(slow, timeout=30, queue_timeout=30))
-        for _ in range(300):
-            if entered.is_set():
-                break
-            await asyncio.sleep(0.01)
-        assert entered.is_set(), "precondition: the job must have started"
+        await async_wait_until(
+            entered.is_set, describe=lambda: "precondition: the job must have started"
+        )
 
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -494,7 +538,7 @@ def test_cron_gate_pool_is_isolated_from_the_externally_paced_governance_pool() 
     # Memoized, named, bounded.
     assert ex.cron_gate_executor() is gate
     assert gate._max_workers == ex._MAX_CRON_GATE_WORKERS
-    worker = gate.submit(threading.current_thread).result(timeout=5)
+    worker = gate.submit(threading.current_thread).result(timeout=default_timeout())
     assert worker.name.startswith("mc-crongate"), f"gate ran on {worker.name!r}"
     # Reset by the shared shutdown, or a later test inherits a saturated pool.
     ex.shutdown_maintenance_executor()

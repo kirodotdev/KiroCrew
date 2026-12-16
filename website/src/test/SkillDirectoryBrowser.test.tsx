@@ -104,9 +104,12 @@ describe('SkillDirectoryBrowser', () => {
     await waitFor(() => expect(screen.getByText('references')).toBeInTheDocument())
     expect(screen.queryByText('inner.md')).not.toBeInTheDocument()
 
-    // Expand the folder.
-    fireEvent.click(screen.getByLabelText(/Expand references/))
+    // Expand the folder; its row reports the open state either way.
+    const folder = screen.getByLabelText(/Expand references/)
+    expect(folder).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(folder)
     await waitFor(() => expect(screen.getByText('inner.md')).toBeInTheDocument())
+    expect(screen.getByLabelText(/Collapse references/)).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('shows "(empty skill folder)" when the tree has no entries', async () => {
@@ -151,6 +154,30 @@ describe('SkillDirectoryBrowser', () => {
 
     fireEvent.click(screen.getByLabelText('Open helper.sh'))
     await waitFor(() => expect(screen.getByLabelText('Open helper.sh')).toHaveAttribute('aria-current', 'true'))
+  })
+
+  it('shows a cut-off file path in the tip on keyboard focus, never in a native title', async () => {
+    const path = 'references/the-full-release-readiness-checklist.md'
+    mockApi.skillTree.mockResolvedValue({
+      name: 'demo',
+      root: '/x',
+      entries: [
+        { path: 'SKILL.md', type: 'file', size: 0 },
+        { path: 'references', type: 'dir', size: 0 },
+        { path, type: 'file', size: 10 },
+      ],
+    })
+    mockApi.skillFile.mockResolvedValue({ content: '' })
+    renderWithQuery(<SkillDirectoryBrowser skillKey="demo" />)
+    fireEvent.click(await screen.findByLabelText('Expand references'))
+    fireEvent.click(await screen.findByLabelText(`Open ${path}`))
+    const line = await screen.findByText(path)
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(path)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('passes the skill key through to the API', async () => {

@@ -183,14 +183,18 @@ def test_a_credential_shaped_answer_survives_the_transport_redaction():
     # redacted before serializing, so the scrub finds nothing left to cut.
     import json
 
+    from redaction_structured_cases import aws_secret
+
     from kiro_crew.acp._dispatch import redact_text
     from kiro_crew.mcp_tools.control import _format_ask_outcome
 
+    # A 40-character value: the AWS secret shape the plan redacts behind the label.
+    answer = f'SecretAccessKey="{aws_secret(seed=26)}"'
     out = _format_ask_outcome(
         {
             "status": "answered",
             "questions": [{"question": "Which key?"}],
-            "answers": {"Which key?": 'SecretAccessKey="example"'},
+            "answers": {"Which key?": answer},
         }
     )
     # The transport scrub finds nothing left to change, so it cannot corrupt the line.
@@ -667,8 +671,10 @@ class _HandlerState(_State):
     def withdraw_agent_ask(self, ask_id, session_key):
         return QuestionCoordinator.withdraw_agent_ask(self, ask_id, session_key)
 
-    def resolve_question(self, ask_id, answers, *, reason=None):
-        return QuestionCoordinator.resolve(self, ask_id, answers, reason=reason)
+    def resolve_question(self, ask_id, answers, *, reason=None, responder=None, response_id=""):
+        return QuestionCoordinator.resolve(
+            self, ask_id, answers, reason=reason, responder=responder, response_id=response_id
+        )
 
 
 def _request(st, body, *, session=SK, internal=True, ask_id=None):
@@ -691,7 +697,7 @@ def attested(monkeypatch):
     import kiro_crew.dashboard.handlers.ask_question as h
 
     monkeypatch.setattr(h, "session_key_is_attested", lambda req, sk: sk == SK)
-    monkeypatch.setattr(h, "_slot_key_from_session", lambda sk: "chat-1")
+    monkeypatch.setattr(h, "_slot_key_from_session", lambda state, sk: "chat-1")
     monkeypatch.setattr(h, "sel", lambda: MagicMock())
     return h
 

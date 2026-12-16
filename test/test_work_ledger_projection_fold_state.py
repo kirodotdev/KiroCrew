@@ -30,9 +30,7 @@ _isolated = work_ledger_projection_helpers._isolated
 recorded = work_ledger_projection_helpers.recorded
 
 
-# ---------------------------------------------------------------------------
 # _work_render reads last_entry_at directly, because the resume gate guarantees it
-# ---------------------------------------------------------------------------
 
 
 def test_work_render_surfaces_the_folded_last_entry_at() -> None:
@@ -70,9 +68,7 @@ def test_a_work_checkpoint_missing_last_entry_at_cannot_resume() -> None:
     assert projection._state_matches_fold("work", missing) is False
 
 
-# ---------------------------------------------------------------------------
 # last_entry_at is the board's NEWEST accepted stamp, not the last one folded
-# ---------------------------------------------------------------------------
 
 
 def _work_entry(*, seq: int, time_ms: int, actor: str, action: str, **fields: Any) -> schema.Entry:
@@ -89,13 +85,11 @@ def test_a_worker_entry_older_in_wall_time_does_not_pull_the_board_age_backwards
     """THE fold-order defect. ``last_entry_at`` must be the newest stamp ACCEPTED, not
     the stamp of whichever entry happened to be folded last.
 
-    ``_work_units`` returns the conductor's units first and then each bound worker's, so
-    the fold order is by UNIT, never by wall time. A worker whose report was appended
-    before the conductor's latest round is therefore folded after it, and an
-    unconditional write hands the board that older stamp. The board's age is then
-    computed from it, inflating to the gap between the two, and the drawer reads a
-    current board as stale. It reproduces on every re-fold because the log order never
-    changes.
+    The fold order is the log order, never wall time, so an entry folded later can carry
+    an older stamp, and an unconditional write hands the board that older stamp. The
+    board's age is then computed from it, inflating to the gap between the two, and the
+    drawer reads a current board as stale. It reproduces on every re-fold because the log
+    order never changes.
     """
     state = projection._work_start()
     later = 1790000010000  # T+10s, the conductor's own round
@@ -156,9 +150,7 @@ def test_a_new_board_generation_starts_its_age_over() -> None:
     ), "a new generation's age is its own, not the purged board's"
 
 
-# ---------------------------------------------------------------------------
 # decided_at: the conductor's hand-back stamp survives the record
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -578,6 +570,7 @@ def _closed_cached(title: str, closed_at: str) -> str:
     """A cached item, recorded and closed, with a pinned ``closed_at``."""
     item = wl.apply_conductor_action(CONDUCTOR, "create", title=title, acceptance={})["item"]
     wl.mark_item_recorded(CONDUCTOR, item.item_id)
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item.item_id, verdict="pass")
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item.item_id, state="accepted")
     path = wl.item_path(CONDUCTOR, item.item_id)
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -623,6 +616,7 @@ def test_a_rebuild_keeps_a_closed_record_the_fold_forgot(monkeypatch) -> None:
 def _closed_unrecorded(title: str) -> str:
     """A cached item closed by the store but NEVER recorded in the crew log."""
     item = wl.apply_conductor_action(CONDUCTOR, "create", title=title, acceptance={})["item"]
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item.item_id, verdict="pass")
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item.item_id, state="accepted")
     return item.item_id
 
@@ -687,6 +681,7 @@ def test_a_rebuild_keeps_the_binding_of_a_forgotten_record_it_keeps(monkeypatch)
     item = wl.apply_conductor_action(CONDUCTOR, "create", title="old", acceptance={})["item"]
     wl.mark_item_recorded(CONDUCTOR, item.item_id)
     wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item.item_id, worker_session_key=WORKER)
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item.item_id, verdict="pass")
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item.item_id, state="accepted")
     assert wl.read_binding(WORKER) == (CONDUCTOR, item.item_id)
 

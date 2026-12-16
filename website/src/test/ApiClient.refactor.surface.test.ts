@@ -1,206 +1,31 @@
 /**
  * Two properties of the `api` surface that a domain split can change while every
- * type and behavior test stays green: the order the members enumerate in, and
- * which members leave `X-Session-Key` off their request.
+ * type and behavior test stays green: which domain group supplies each member,
+ * and which members leave `X-Session-Key` off their request.
  *
- * Both lists were generated from the `client.ts` the split was cut from. The
- * order is the one the facade's spreads must reproduce; the header list is every
- * member whose request carried no session key there, raw `fetch` reads and writes
- * alike, so moving one onto the shared helpers (which add the key) fails here.
- * A new member joins `API_KEY_ORDER` where the facade spreads it, and joins
- * `NO_SESSION_KEY` only when it deliberately bypasses the helpers.
+ * The facade in `client.ts` spreads domain groups into one object, so a member
+ * two groups both define, or that an inline member re-declares, is silently
+ * replaced by whichever comes last. The groups are rebuilt here from the same
+ * factories and checked against the facade member by member.
+ *
+ * The header list is every member whose request carries no session key, raw
+ * `fetch` reads and writes alike, so moving one onto the shared helpers (which add
+ * the key) fails here. A member joins `NO_SESSION_KEY` only when it deliberately
+ * bypasses the helpers, so each entry is a reviewed exception.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { api, __resetAuthRecoveryStateForTests } from '../api/client'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
 import { __resetArtifactWrites } from '../lib/artifactWrites'
+import { FakeXhr } from './fakeXhr'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 // `uploadFiles` downscales through a canvas helper that happy-dom lacks.
 vi.mock('../utils/resizeImage', () => ({
   MODEL_IMAGE_LIMITS: { maxEdge: 8000, maxBytes: 3_750_000 },
   resizeImageForModel: vi.fn(async (file: File) => ({ file, info: null })),
 }))
-
-const API_KEY_ORDER = [
-  'status', 'tunnelStatus', 'system', 'leakedRuntimes', 'reclaimLeakedRuntimes', 'sessionStorage',
-  'sessionStorageCleanup', 'sessionStorageRestore', 'sessionStorageEmpty', 'sessionStorageEmptyStatus',
-  'sessionInventory', 'sessionInventoryDetail', 'sessionInventoryTrash', 'sessionCrewLogProjections', 'sessionWorkProjection',
-  'telemetryStartup', 'telemetryContextTrace', 'usageTurns', 'usageSeries', 'wakatimeStats',
-  'wakatimeExportUrl', 'crewBoard', 'crewBoardAction', 'wakatimeExportDownload',
-  'sessionSummary', 'dashboardCard', 'generateSessionSummary',
-  'beaconStatus', 'collectionStatus', 'kiroPrerequisite', 'repairKiroPrerequisiteSpecs',
-  'updateKiroPrerequisiteCli', 'kasLoginStatus', 'kasLoginBeginDevice', 'kasLoginPoll',
-  'kasLoginBeginLoopback', 'kasLoginCancel', 'kasLoginLogout', 'kasBundleStatus', 'kasBundleInstall', 'onboardingImportScan',
-  'onboardingImportApply', 'onboardingImportState', 'securityStats', 'securityPosture',
-  'mobileLoginLink', 'mobileConnectMethods', 'tailnetStatus', 'tailnetMobile',
-  'tailnetMobileConfigure', 'tailnetMobilePublish', 'tailnetMobileUnpublish', 'tailnetMobileQr',
-  'deniedCommands', 'toggleBuiltinDeniedCommand', 'setDeniedCommandsDisableAll', 'addUserDeniedCommand',
-  'toggleUserDeniedCommand', 'deleteUserDeniedCommand', 'redactionAllowedHosts', 'redactionAllowHost',
-  'redactionRevokeHost', 'listTrustedApps', 'trustApp', 'untrustApp',
-  'setTrustAllApps', 'listTrustedRegistries', 'grantTrustedRegistry', 'revokeTrustedRegistry',
-  'governancePolicy', 'suggestions', 'branding',
-  'listInstances', 'addInstance', 'updateInstance', 'removeInstance',
-  'instanceStatus', 'connectInstance', 'refreshInstanceToken', 'disconnectInstance',
-  'restartInstance', 'updateRemoteInstance', 'remoteUpdateStatus', 'exportSession', 'importSessionFromFile', 'sendSessionToInstance',
-  'cloudPreflight', 'cloudIamPolicy', 'cloudProvisioners', 'cloudLaunches',
-  'cloudIdentity', 'cloudLaunch', 'cloudLaunchStatus', 'cloudLaunchTask',
-  'cloudLaunchCancel', 'cloudLaunchSignin', 'cloudLaunchSigninRestart', 'cloudStop',
-  'cloudStart', 'cloudDestroy', 'memoryPreferences', 'saveMemoryPreferences',
-  'memoryProjects', 'saveMemoryProjects', 'memoryHistory', 'saveMemoryHistory',
-  'memorySettings', 'saveMemorySettings', 'memoryStores', 'memoryRetired',
-  'memoryRestoreRetired', 'memoryBackups', 'memoryBackupNow', 'memoryRestoreBackup',
-  'cancelMemberMemoryRestore', 'memoryCarve', 'memoryRecall', 'memoryRecords',
-  'memoryEditPreview', 'memoryEditPreviewPage', 'memoryRecordsRefresh', 'memoryQuerySelectionRefresh',
-  'memoryRecordHistory', 'memoryEditApply', 'memberMemoryPage', 'memorySeed',
-  'vectorSemantic', 'vectorSemanticWrite', 'vectorSemanticDelete', 'vectorEpisodic',
-  'vectorEpisodicSearch', 'vectorEpisodicDelete', 'vectorStats', 'vectorEvents',
-  'vectorEmbeddingStatus', 'vectorEnableEmbeddings', 'vectorValidateEmbedModel', 'vectorApplyEmbedModel',
-  'vectorDisableEmbeddings', 'vectorImport', 'vectorContextPreview', 'memoryGraph',
-  'consolidateMemory', 'restartSessions', 'sessionsMemory', 'sessionsUsage',
-  'sessionsUsageRefresh', 'providerUsage', 'mcpProbeCache', 'agentsInstalled',
-  'agentTemplates', 'agentTemplateCreate', 'agentTemplateDelete', 'agentDetail',
-  'agentPatch', 'agentFork', 'agentPublish', 'agentReset',
-  'kirocrewAgents', 'agentResolvedModel', 'agentCatalog', 'createKirocrewAgent',
-  'members', 'memberThread', 'memberGreet', 'memberFreshStart', 'memberActivity', 'memberProjections',
-  'memberDashboard', 'memberDashboardPreviewApply', 'memberDashboardPreviewDiscard', 'memberDashboardLock', 'sessionDashboard', 'memberDashboardRefetch',
-  'memberBriefing', 'memberRecap', 'memberGoals', 'teams', 'updateKirocrewAgent',
-  'deleteKirocrewAgent', 'appearances', 'uploadCrewAvatar', 'models',
-  'chatSlotSelectionCapabilities', 'effortLevels', 'slashCommands', 'chatSlotAgent',
-  'chatSlotModel', 'chatSlotAutocompact', 'setChatSlotAutocompact', 'chatSlotTurnTimeout',
-  'setChatSlotTurnTimeout', 'chatSlotsModel', 'chatSlotsFollowDefaultCount', 'chatSlotsFollowDefault',
-  'chatSlotReasoningEffort', 'chatSlotWorkspace', 'chatSlotReload', 'chatSlotProject',
-  'createWorktree', 'recentProjects', 'favoriteProjects', 'addFavoriteProject',
-  'removeFavoriteProject', 'projectAwsProfile', 'setProjectAwsProfile', 'browseDirs', 'browseDrives',
-  'browseFiles', 'projectGit', 'projectGitStatus', 'projectGitLog', 'projectGitRepos',
-  'projectTree', 'workspaces', 'createWorkspace', 'updateWorkspace',
-  'deleteWorkspace', 'crons', 'createCron', 'deleteCron',
-  'batchDeleteCron', 'updateCron', 'runCron', 'cronSecretsGrant',
-  'cancelCron', 'cronToChat', 'toggleCron', 'cronHistory',
-  'cronRunDetail', 'cronScript', 'secretsList', 'secretsSave',
-  'secretsDelete', 'ackCron', 'cronHistoryAll', 'cronFolders',
-  'createCronFolder', 'updateCronFolder', 'deleteCronFolder', 'lessons',
-  'createLesson', 'deleteLesson', 'hooks', 'kiroHooks',
-  'createHook', 'updateHook', 'deleteHook', 'toggleHook',
-  'testHook', 'webhooks', 'createWebhookToken', 'updateWebhookToken',
-  'deleteWebhookToken', 'deleteWebhookContext', 'testWebhook', 'setWebhooksEnabled',
-  'prompts', 'promptDetail', 'createPrompt', 'updatePrompt',
-  'deletePrompt', 'skills', 'skillTrust', 'grantSkillTrust',
-  'revokeSkillTrust', 'skill', 'skillTree', 'skillFile',
-  'createSkill', 'updateSkill', 'deleteSkill', 'steeringFiles',
-  'steeringFile', 'createSteering', 'updateSteering', 'deleteSteering',
-  'skillsPending', 'skillPendingDetail', 'approvePendingSkill', 'dismissPendingSkill',
-  'dismissAllPendingSkills', 'pinSkill', 'setSkillInjectOnTrigger', 'skillsBudget',
-  'discoverSkills', 'previewDiscoveredSkill', 'installDiscoveredSkill', 'mcpServers',
-  'mcpGlobalScopes', 'mcpDiscover', 'mcpDiscoverDetail', 'mcpDiscoverInstall',
-  'mcpCustomAdd', 'mcpCustomGet', 'mcpCustomUpdate', 'mcpActive',
-  'mcpProbe', 'mcpResetProbeFailures', 'mcpSync', 'mcpApply',
-  'mcpToggle', 'mcpToggleTool', 'mcpToggleAll', 'mcpRemove',
-  'mcpOAuthRelay', 'connectionsMint', 'connectionsMintState', 'connectionsMintServer',
-  'connectionsMintServerState', 'connectionsPremint',
-  'connectionsStatus', 'connectionsTest', 'connectionsCancel', 'connectionsDisconnect',
-  'connectionsOAuthClients', 'connectionsOAuthClientSave', 'connectionsOAuthClientDelete', 'mcpGatewayStatus',
-  'mcpGatewayEnable', 'mcpGatewayMetrics', 'mcpGatewayServers', 'mcpGatewayLaunchPreview',
-  'mcpGatewaySetStub', 'mcpResolveRefresh', 'mcpMeasureStart', 'mcpMeasureProgress',
-  'mcpGatewaySetStubMany', 'agentConfig', 'saveAgentConfig', 'defaultAgent',
-  'setDefaultAgent', 'kirocrewConfig', 'saveKirocrewConfig', 'patchConfig',
-  'acpBackends', 'acpBackendRecheck', 'kiroUsage', 'capabilityMcpList',
-  'capabilityMcpInstall', 'capabilityMcpUninstall', 'capabilitySkillsList', 'capabilitySkillsInstall',
-  'capabilitySkillsUninstall', 'capabilityAgentsList', 'capabilityAgentsInstall', 'capabilityAgentsUninstall',
-  'capabilityPluginsList', 'capabilityPluginsSync', 'capabilityMcpRegistry', 'sttConfig',
-  'saveSttConfig', 'sttStatus', 'sttVocabularies', 'sttPrepare', 'sttFfmpegDownload',
-  'sttPrewarm', 'sttPolish', 'sttTranscribe', 'pullRequestSource',
-  'pullRequestChecks', 'pullRequestStatuses', 'resolvePullRequestThread', 'unresolvePullRequestThread',
-  'replyToPullRequestThread', 'commentOnPullRequest', 'enablePullRequestAutoMerge', 'markPullRequestReady',
-  'pullRequestPendingReview', 'submitPullRequestReview', 'fetchIssueSource', 'appContributors',
-  'chatSlots', 'chatSlotsUnrestored', 'autonudgeList', 'autonudgeForSlot', 'monitorsList',
-  'monitorForSlot', 'monitorCreate', 'monitorUpdate', 'monitorStop',
-  'monitorClear', 'monitorRestart', 'chatSlotSourceLinks', 'unlinkSourceLink', 'chatSlotDetail',
-  'createChatSlot', 'chatSlotContext', 'deleteChatSlot', 'cleanupSessions',
-  'stopChatSlot', 'stopChatSlotForce', 'cancelQueuedMessage', 'editQueuedMessage',
-  'reorderQueuedMessages', 'interruptSlot', 'endWait', 'approveChatSlot',
-  'resumeChatSlot', 'forkChatSlot', 'sideTools', 'sideOpen',
-  'sideTurn', 'sideQueueCancel', 'sideQueueEdit', 'sideClose', 'sideStop',
-  'chatMode', 'generateTitle', 'resolveNavLinks', 'renameSlot', 'setTodoTask',
-  'regenerateSlot', 'continueSlot', 'resetConversation', 'switchVariant', 'editResend',
-  'rewind', 'slackLink', 'unlinkSlack', 'pauseSlack',
-  'pauseMirror', 'channelTargets', 'linkMirror', 'remindMirror',
-  'unlinkMirror', 'slackChannels', 'chatFolders', 'createChatFolder',
-  'updateChatFolder', 'reorderChatFolders', 'deleteChatFolder', 'cleanupChatFolders', 'backfillChannelFolder',
-  'setSlotFolder', 'setSlotColor', 'setSlotColorHex', 'clearSlotColor',
-  'setSlotPin', 'setSlotMutesOpened', 'setSlotMuted', 'setPinnedOrder', 'setManualOrder', 'chatTags', 'createChatTag',
-  'adoptChatTag', 'updateChatTag', 'deleteChatTag', 'setSlotTags',
-  'dropSlotToColumn', 'tagColumns', 'createTagColumn', 'updateTagColumn',
-  'deleteTagColumn', 'reorderTagColumns', 'sendChat', 'sessionsHealth',
-  'tasksSummary', 'spawnAdaptive', 'tasksList', 'taskDetail', 'taskCancel',
-  'knowledgeSearch', 'notifications', 'deleteNotification', 'clearNotifications',
-  'ackNotification', 'unackNotification', 'ackAllNotifications', 'notificationChannels',
-  'updateNotificationChannelSettings', 'sessions', 'sessionsSearch', 'sessionsNamed', 'instancesSearchSessions',
-  'instancesCapabilities', 'instancesApprovalState', 'instancesVersions', 'instanceChatSlots', 'crewPeerGet', 'crewPeerPost', 'sessionDetail', 'sessionMeta', 'deleteSession',
-  'clearSessions', 'autocomplete', 'spawnList', 'spawn',
-  'spawnStatus', 'spawnDelete', 'spawnStopAll', 'spawnRetry',
-  'approvals', 'resolveApproval', 'pendingQuestions', 'answerQuestion',
-  'dismissQuestionCard', 'logLevel', 'setLogLevel', 'taskRunnerStatus',
-  'startTaskRunner', 'cancelTaskRunner', 'pauseTaskRun', 'deleteTaskRun',
-  'retryTaskRun', 'renameTaskRun', 'updateTask', 'taskRunToChat',
-  'revealPath', 'collectDiagnostics', 'workflowRuns', 'workflowDefinitions',
-  'authorWorkflow', 'saveWorkflowDefinition', 'promoteWorkflowRun', 'updateWorkflowDefinition',
-  'runWorkflowDefinition', 'refineTaskInput', 'refineStatus', 'refineCancel',
-  'planTask', 'cancelPlan', 'updatePlan', 'executePlan',
-  'planFromChat', 'planContext', 'exportPlanYaml', 'checkUpdate',
-  'changelog', 'releases', 'applyUpdate', 'setAutoUpdate',
-  'setUpdateChannel', 'restartGateway', 'armUpdate', 'armStatus',
-  'dismissUpdateArm', 'cancelUpdate', 'simulateUpdate', 'pickFiles',
-  'fileDiff', 'fileSearch', 'pathComplete', 'uploadFiles',
-  'screenshot', 'themes', 'dashboardConfig', 'featureVideoNext',
-  'featureVideoFeedback', 'featureVideoProbe', 'featureVideoStatus', 'featureVideoFetchAll',
-  'updateDashboardConfig', 'createTheme', 'installTheme', 'updateTheme',
-  'deleteTheme', 'themeDetail', 'themeBoot', 'updateThemeConfig',
-  'voiceConfig', 'updateVoiceConfig', 'voiceVoices', 'voiceSystemVoices',
-  'awsConsent', 'grantAwsConsent', 'revokeAwsConsent', 'fileDeliveryConsent',
-  'armFileDeliveryConsent', 'fileDeliveryConsentArmStatus', 'revokeFileDeliveryConsent', 'credentialRedaction',
-  'setCredentialRedaction', 'voiceSynthesize', 'voiceCancel', 'channelsList',
-  'channelPresets', 'channelGet', 'channelCreate', 'channelClose',
-  'channelPost', 'channelAddAgent', 'channelUpdateAgent', 'channelDismissAgent',
-  'channelWakeAgent', 'channelApproveAgent', 'channelClearContext', 'listApps',
-  'getApp', 'getAppManifest', 'installApp', 'enableApp',
-  'disableApp', 'openApp', 'uninstallApp', 'uninstallPreview',
-  'updateApp', 'migrateCleanup', 'listRegistry', 'listRegistries',
-  'updateRegistries', 'refreshAppStore', 'refreshRegistries', 'installFromRegistry',
-  'installFromRegistryStream', 'registerApp', 'artifacts', 'artifact',
-  'artifactVersion', 'artifactVersions', 'artifactEvents', 'recordArtifactReference',
-  'createArtifact', 'settleBlankArtifact', 'updateArtifact', 'deleteArtifact',
-  'artifactFolders', 'createArtifactFolder', 'updateArtifactFolder', 'deleteArtifactFolder',
-  'setArtifactFolder', 'setArtifactPinned', 'artifactSessionDocs', 'materializeArtifact',
-  'publishArtifact', 'getArtifactPublishProviders', 'cloneRemoteArtifact', 'forkRemoteArtifact',
-  'browseRemoteArtifacts', 'remoteArtifactDetail', 'remoteArtifactComments', 'postRemoteArtifactComment',
-  'replyRemoteArtifactComment', 'markReviewRemoteComment', 'deleteRemoteComment', 'updateArtifactSharing',
-  'unpublishArtifact', 'reprobeArtifactNotice', 'sandboxDocUrl', 'refreshArtifactSharing',
-  'pullLatest', 'upstreamStatus', 'overwriteRemote', 'artifactComments',
-  'postArtifactComment', 'replyArtifactComment', 'markCommentReview', 'resolveComment',
-  'reopenComment', 'deleteArtifactComment', 'editArtifactComment', 'getBrowserInstall',
-  'setBrowserToken', 'installBrowserCli', 'installBrowserEngine', 'getBrowserView',
-  'startBrowserView', 'openInBrowser', 'getComputerUseConfig', 'saveComputerUseConfig',
-  'getDecisionsConsent', 'getDecisionsProvider', 'getDecisionsLocalRuntime', 'saveDecisionsConsent', 'saveDecisionsScope',
-  'saveDecisionsHistoryBudget', 'sendDecisionsFeedback', 'saveDecisionsProvider', 'removeDecisionsLocalModel', 'getSlackConfig', 'getSlackManifest', 'saveSlackConfig',
-  'getDiscordConfig', 'saveDiscordConfig', 'getTelegramConfig', 'saveTelegramConfig',
-  'getWeComConfig', 'getFeishuConfig', 'saveFeishuConfig', 'saveWeComConfig',
-  'getWebexConfig', 'saveWebexConfig', 'getIMessageConfig', 'saveIMessageConfig',
-  'getGovernanceChannels', 'getTeamsConfig', 'saveTeamsConfig', 'getWeixinConfig',
-  'saveWeixinConfig', 'weixinQrStart', 'weixinQrStatus', 'getWhatsAppConfig',
-  'saveWhatsAppConfig', 'whatsAppQrStart', 'whatsAppQrStatus', 'whatsAppUnlink',
-  'getWhatsAppGroups', 'researchValidate', 'researchGrillExpand', 'appSessionStatus',
-  'researchCampaigns', 'researchCampaign', 'researchCreate', 'researchAction',
-  'researchGrillTree', 'researchNudge', 'researchAddQuestion', 'researchToKnowledge',
-  'researchKnowledgeStatus', 'researchToArtifact', 'researchReportStatus', 'researchReport',
-  'researchDelete', 'invokeFileMenuItem', 'artifactTeardown', 'publishProviders',
-  'publishArtifactToCoreProvider', 'publishToProvider', 'deploySites', 'tipsNext', 'tipsStatus',
-  'tipsFeedback',
-]
-
-const NESTED_KEY_ORDER: Record<string, string[]> = {
-  teams: ['list', 'create', 'update', 'remove'],
-  appearances: ['list', 'detail', 'importBundle', 'remove'],
-}
 
 const NO_SESSION_KEY = [
   'status', 'tunnelStatus', 'system', 'sessionCrewLogProjections',
@@ -210,40 +35,42 @@ const NO_SESSION_KEY = [
   'memoryHistory', 'memorySettings', 'memoryStores', 'memoryRetired',
   'memoryBackups', 'memoryCarve', 'memoryRecall', 'memoryRecords',
   'memoryRecordHistory', 'memberMemoryPage', 'vectorSemantic', 'vectorEpisodic',
-  'vectorEpisodicSearch', 'vectorStats', 'vectorEvents', 'vectorEmbeddingStatus',
-  'vectorContextPreview', 'memoryGraph', 'sessionsMemory', 'sessionsUsage',
+  'vectorEpisodicSearch', 'vectorStats', 'memoryEvents', 'vectorEmbeddingStatus',
+  'vectorContextPreview', 'memoryGraphOverview', 'memoryGraphSearch', 'sessionsMemory', 'sessionsUsage',
   'providerUsage', 'mcpProbeCache', 'agentsInstalled', 'agentTemplates',
   'agentTemplateDelete', 'agentDetail', 'agentPatch', 'agentFork',
-  'agentPublish', 'agentReset', 'agentResolvedModel', 'members',
-  'memberActivity', 'memberProjections', 'memberBriefing',
+  'agentPublish', 'agentReset', 'defaultMcpSetAdd', 'defaultMcpSetRemove',
+  'agentResolvedModel', 'members',
+  'memberHeldLimits', 'memberActivity', 'memberProjections', 'memberBriefing',
   'teams.list', 'appearances.list', 'appearances.detail', 'uploadCrewAvatar',
   'models', 'chatSlotSelectionCapabilities', 'effortLevels', 'slashCommands',
   'chatSlotAutocompact', 'chatSlotTurnTimeout', 'chatSlotsFollowDefaultCount', 'recentProjects', 'favoriteProjects', 'browseDirs', 'browseDrives',
-  'browseFiles', 'projectGit', 'projectGitStatus', 'projectGitLog', 'projectGitRepos',
-  'projectTree', 'workspaces', 'crons', 'updateCron',
+  'browseFiles', 'projectGit', 'projectGitStatus', 'projectGitLog', 'projectGitBranchDiff', 'projectGitRepos',
+  'projectTree', 'workspaces', 'crons', 'cron', 'updateCron',
   'cronFolders', 'updateCronFolder', 'lessons', 'hooks',
   'kiroHooks', 'webhooks', 'updateWebhookToken', 'prompts',
   'promptDetail', 'skill', 'skillTree', 'skillFile',
   'skillsPending', 'skillPendingDetail', 'mcpServers', 'mcpGlobalScopes',
   'mcpActive', 'connectionsMintState', 'connectionsMintServerState', 'connectionsStatus', 'connectionsOAuthClients',
-  'mcpGatewayStatus', 'mcpGatewayMetrics', 'mcpGatewayServers', 'mcpGatewayLaunchPreview',
+  'mcpGatewayStatus', 'mcpGatewayFootprint', 'mcpGatewayMetrics', 'mcpGatewayServers', 'mcpGatewayLaunchPreview',
   'mcpMeasureProgress', 'agentConfig', 'defaultAgent', 'kirocrewConfig',
-  'patchConfig', 'acpBackends', 'kiroUsage', 'capabilityMcpList',
+  'patchConfig', 'acpBackends', 'kiroUsage', 'usageWrapped', 'capabilityMcpList',
   'capabilitySkillsList', 'capabilityAgentsList', 'capabilityPluginsList', 'capabilityMcpRegistry',
   'sttConfig', 'sttStatus', 'sttVocabularies', 'sttTranscribe', 'chatSlots',
   'chatSlotsUnrestored', 'autonudgeList', 'autonudgeForSlot', 'monitorsList', 'monitorForSlot',
-  'chatSlotSourceLinks', 'chatSlotDetail', 'channelTargets', 'slackChannels',
+  'monitorContract',
+  'chatSlotSourceLinks', 'chatSlotDetail', 'channelTargets', 'channelTopics', 'slackChannels',
   'sessionsHealth', 'tasksSummary', 'spawnAdaptive', 'tasksList', 'taskDetail',
-  'notifications', 'notificationChannels', 'sessions', 'sessionsSearch', 'sessionsNamed',
+  'notifications', 'notificationChannels', 'sessions', 'sessionsSearch', 'sessionsSearchMessages', 'sessionsNamed',
+  'sessionArchiveList', 'sessionArchiveRead',
   'instancesSearchSessions', 'instancesCapabilities', 'instanceChatSlots', 'sessionDetail', 'sessionMeta',
   'autocomplete', 'spawnList', 'spawnStatus', 'approvals',
   'pendingQuestions', 'logLevel', 'taskRunnerStatus', 'renameTaskRun',
   'updateTask', 'refineStatus', 'planContext', 'checkUpdate',
   'changelog', 'releases', 'armStatus', 'fileDiff',
-  'fileSearch', 'pathComplete', 'uploadFiles', 'themes',
+  'fileSearch', 'pathComplete', 'uploadFiles', 'uploadToDirectory', 'themes',
   'dashboardConfig', 'themeDetail', 'themeBoot', 'voiceConfig',
-  'voiceVoices', 'voiceSystemVoices', 'awsConsent', 'fileDeliveryConsent',
-  'fileDeliveryConsentArmStatus', 'credentialRedaction', 'channelsList', 'channelPresets',
+  'voiceVoices', 'voiceSystemVoices', 'awsConsent', 'sshAgentConsent', 'credentialRedaction', 'channelsList', 'channelPresets',
   'channelGet', 'listApps', 'getApp', 'getAppManifest',
   'uninstallPreview', 'listRegistry', 'listRegistries',
 ]
@@ -254,6 +81,7 @@ const ARGS: Record<string, unknown[]> = {
   memoryRecords: ['member-reviewer', { q: 'contact', kind: 'fact' }, 0, 50],
   memoryRecordHistory: ['member-reviewer', { kind: 'fact', id: 'user.contact' }, 25, 0],
   uploadFiles: [[new File(['abc'], 'a.txt', { type: 'text/plain' })]],
+  uploadToDirectory: ['/tmp/proj', new File(['abc'], 'a.txt', { type: 'text/plain' })],
   uploadCrewAvatar: ['crew-a', new File(['png'], 'a.png', { type: 'image/png' })],
   sttTranscribe: [new Blob(['wav'], { type: 'audio/wav' })],
   // Takes only an AbortSignal; its deadline helper throws on a string before it fetches.
@@ -280,10 +108,21 @@ function okJson(): Response {
 
 const fetchMock = vi.fn()
 
+/** `uploadFiles` posts over XMLHttpRequest (upload progress); this one hands
+ *  each request to `fetchMock` and answers at once, so the probe reads it the
+ *  same way as every fetch. */
+class XhrViaFetchMock extends FakeXhr {
+  send(body: unknown) {
+    fetchMock(this.url, { method: this.method, headers: this.requestHeaders, body })
+    this.respond(200, { paths: ['/p/a'] })
+  }
+}
+
 beforeEach(() => {
   fetchMock.mockReset()
   fetchMock.mockImplementation(async () => okJson())
   vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('XMLHttpRequest', XhrViaFetchMock)
   __resetAuthRecoveryStateForTests()
   __resetErrorJournalForTests()
   __resetArtifactWrites()
@@ -302,14 +141,74 @@ function headerNames(init: RequestInit | undefined): string[] {
   return Object.keys(h).map((k) => k.toLowerCase())
 }
 
-describe('api key enumeration order', () => {
-  it('is the order the split was cut from', () => {
-    expect(Object.keys(api)).toEqual(API_KEY_ORDER)
+type Group = Record<string, unknown>
+const FACTORY_MODULES = import.meta.glob<Record<string, unknown>>('../api/client/*.ts', { eager: true })
+
+/** `client.ts`'s facade, rebuilt as the list of groups it spreads, in order. */
+function spreadGroups(): { name: string; group: Group }[] {
+  const source = readFileSync(resolve(process.cwd(), 'src/api/client.ts'), 'utf-8')
+  const factories = new Map<string, (t: unknown) => Record<string, Group>>()
+  for (const mod of Object.values(FACTORY_MODULES)) {
+    for (const [name, value] of Object.entries(mod)) {
+      if (/^create\w+Endpoints$/.test(name) && typeof value === 'function') {
+        factories.set(name, value as (t: unknown) => Record<string, Group>)
+      }
+    }
+  }
+  // The factories close over the transport; nothing here calls an endpoint.
+  const transport = new Proxy({}, { get: () => () => { throw new Error('transport called while building groups') } })
+  const domains = new Map<string, Record<string, Group>>()
+  for (const [, local, factory] of source.matchAll(/^const (\w+) = (create\w+Endpoints)\(transport\)/gm)) {
+    const create = factories.get(factory)
+    expect(create, `${factory} is not exported from src/api/client/*.ts`).toBeTypeOf('function')
+    domains.set(local, create!(transport))
+  }
+  const facade = source.slice(source.indexOf('export const api = {'))
+  return [...facade.matchAll(/^ {2}\.\.\.(\w+)\.(\w+),$/gm)].map(([, domain, group]) => {
+    const value = domains.get(domain)?.[group]
+    expect(value, `api spreads ${domain}.${group}, which its factory does not return`).toBeTypeOf('object')
+    return { name: `${domain}.${group}`, group: value! }
+  })
+}
+
+/** Same member: same function source, or the same shape for a nested namespace. */
+function sameMember(a: unknown, b: unknown): boolean {
+  if (typeof a === 'function' && typeof b === 'function') return a.toString() === b.toString()
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    const ak = Object.keys(a)
+    return ak.join() === Object.keys(b).join()
+      && ak.every((k) => sameMember((a as Group)[k], (b as Group)[k]))
+  }
+  return a === b
+}
+
+describe('api facade composition', () => {
+  const groups = spreadGroups()
+
+  it('reads the spread groups it checks', () => {
+    expect(groups.length, 'no `...domain.group,` spread found in client.ts').toBeGreaterThan(0)
+    for (const { name, group } of groups) expect(Object.keys(group).length, name).toBeGreaterThan(0)
   })
 
-  it('keeps the nested namespaces in their order', () => {
-    for (const [ns, order] of Object.entries(NESTED_KEY_ORDER)) {
-      expect(Object.keys(api[ns as keyof typeof api] as object), ns).toEqual(order)
+  it('takes each member from exactly one group', () => {
+    const owner = new Map<string, string>()
+    for (const { name, group } of groups) {
+      for (const key of Object.keys(group)) {
+        expect(owner.get(key), `${key} is defined by both ${owner.get(key)} and ${name}; the later spread wins`)
+          .toBeUndefined()
+        owner.set(key, name)
+      }
+    }
+  })
+
+  it('serves every group member unchanged, so no inline member shadows one', () => {
+    const facade = api as unknown as Group
+    for (const { name, group } of groups) {
+      for (const [key, member] of Object.entries(group)) {
+        expect(key in facade, `${name}.${key} is missing from api`).toBe(true)
+        expect(sameMember(facade[key], member), `api.${key} is not ${name}.${key}: a later member replaced it`)
+          .toBe(true)
+      }
     }
   })
 })

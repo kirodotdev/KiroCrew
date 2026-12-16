@@ -52,11 +52,12 @@ function storeWith(cut: { at: number; count: number } | undefined) {
 const marker = () => screen.queryByTestId('tool-payload-truncated')
 const panelText = () => document.querySelector('pre')?.textContent ?? ''
 
-afterEach(async () => { await i18next.changeLanguage('en') })
+// The row is still mounted when this runs, so the language reset re-renders it: do that inside act().
+afterEach(async () => { await act(async () => { await i18next.changeLanguage('en') }) })
 
 describe('ToolCallLine truncation marker', () => {
   it('renders the marker at the seam with a locale-grouped count, head above and tail below', () => {
-    renderWithProviders(<ToolCallLine message={MSG} running={false} disclosure />, {
+    renderWithProviders(<ToolCallLine message={MSG} disclosure />, {
       store: storeWith({ at: HEAD.length + 1, count: COUNT }),
     })
     const m = marker()
@@ -68,7 +69,7 @@ describe('ToolCallLine truncation marker', () => {
   })
 
   it('follows a runtime language switch instead of staying in the language the result arrived in', async () => {
-    renderWithProviders(<ToolCallLine message={MSG} running={false} disclosure />, {
+    renderWithProviders(<ToolCallLine message={MSG} disclosure />, {
       store: storeWith({ at: HEAD.length + 1, count: COUNT }),
     })
     expect(marker()!.textContent).toContain('characters truncated')
@@ -80,7 +81,7 @@ describe('ToolCallLine truncation marker', () => {
   })
 
   it('renders no marker for an unclamped payload', () => {
-    renderWithProviders(<ToolCallLine message={MSG} running={false} disclosure />, {
+    renderWithProviders(<ToolCallLine message={MSG} disclosure />, {
       store: storeWith(undefined),
     })
     expect(marker()).toBeNull()

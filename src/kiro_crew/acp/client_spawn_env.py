@@ -9,7 +9,8 @@ Each function here whose first parameter is ``self`` is an ``AcpClient`` method:
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_agent``, ``_agent_env_snapshot``, ``_mcp_ref_spec``.
+Instance fields written: ``_agent``, ``_agent_env_snapshot``, ``_mcp_json_names``,
+``_mcp_ref_spec``, ``_mcp_spec_dropped``.
 
 Instance fields read: ``_native_skill_projection``, ``_session_key``,
 ``_stub_session_token``, ``_work_dir``.
@@ -18,17 +19,24 @@ Instance fields read: ``_native_skill_projection``, ``_session_key``,
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import glob
 import logging
 import os
+import shutil
 import signal
+import stat
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Mapping
+from typing import TYPE_CHECKING, Callable, Mapping, NamedTuple
 
 from kiro_crew import agent_scratch, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.agent_env import agent_env_overlay
+from kiro_crew.acp.child_env_defaults import apply_child_env_defaults
 from kiro_crew.acp.launch import LaunchTools
+from kiro_crew.acp.mcp_prune import spec_dropped_servers
+from kiro_crew.acp.node_compile_cache import apply_node_compile_cache
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
@@ -38,12 +46,16 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_NODE_ADAPTER_PACKAGES,
     ACP_BACKEND_PROCESS_NAMES,
+    CODEX_CLI_ADAPTER_MISSING,
+    CODEX_CLI_OVERRIDE_UNUSABLE,
+    CODEX_CLI_UNRESOLVED,
     NODE_ADAPTER_ENTRY_SEGMENTS,
 )
-from kiro_crew.browser_cli.launch import browser_session_env, browser_socket_env
-from kiro_crew.env import augmented_path, describe_search_path
+from kiro_crew.agent_sdk.mcp_json_reach import mcp_json_server_names
+from kiro_crew.env import augmented_path, describe_search_path, resolve_krb5_ccname
 from kiro_crew.identity_stores import IDENTITY_STORE_ROOTS
 from kiro_crew.kiro_cli import known_kiro_cli_dirs, resolve_kiro_cli
+from kiro_crew.mcp_gateway.agent_socket import agent_socket_refusal
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.owner_only_files import ensure_directory
 from kiro_crew.resource_status import inject_xdist_auto_cap
@@ -101,6 +113,10 @@ _CODEX_ACP_PKG_ENTRY = Path(CODEX_ACP_NPM_PKG, *NODE_ADAPTER_ENTRY_SEGMENTS)
 _CODEX_ACP_DEP_MARKER = launch_mod.ACP_SDK_DEP_MARKER
 # Explicit override, spelled the way the adapter's own documentation spells it.
 _ENV_CODEX_ACP_BIN = "CODEX_ACP_BIN"
+# The ``codex`` binary codex-acp spawns ``app-server`` from: the adapter reads
+# CODEX_PATH itself, and otherwise runs this script from its npm dependency.
+_ENV_CODEX_PATH = "CODEX_PATH"
+_CODEX_CLI_ENTRY = Path("@openai", "codex", "bin", "codex.js")
 
 
 class _KiroExecutableTrustError(RuntimeError):
@@ -240,6 +256,7 @@ def _resolve_codex_acp_bin() -> tuple[list[str] | None, str]:
         vendored_entry=lambda: launch_mod._vendored_adapter_entry(
             _CODEX_ACP_PKG_ENTRY, _CODEX_ACP_DEP_MARKER
         ),
+        package_entry=_CODEX_ACP_PKG_ENTRY,
     )
 
 
@@ -259,6 +276,117 @@ def codex_acp_not_found_message(search_path: str) -> str:
         f"dependency), or set {_ENV_CODEX_ACP_BIN} to its entry script. "
         f"The 'codex' CLI alone does not serve ACP."
     )
+
+
+#: Suffixes Node runs as a script; a ``CODEX_PATH`` or adapter entry ending in one
+#: is launched as ``[node, script]`` rather than executed directly.
+_NODE_SCRIPT_SUFFIXES = frozenset({".js", ".mjs", ".cjs"})
+
+#: :attr:`CodexCliResolution.reason` values (declared in
+#: :mod:`kiro_crew.agent_sdk.backends_launch`). Empty means ``argv`` is set.
+
+
+class CodexCliResolution(NamedTuple):
+    """What :func:`resolve_codex_cli` found, and why not when it found nothing.
+
+    ``reason`` separates the three failures a caller words differently: a set but
+    unusable ``CODEX_PATH`` (``detail`` says why), no codex-acp adapter at all, and
+    an adapter that WAS found but whose ``@openai/codex`` dependency could not be
+    located from it (a launcher shim, a native adapter binary, no node).
+    """
+
+    argv: list[str] | None
+    search_path: str
+    reason: str = ""
+    detail: str = ""
+
+
+#: Named by the path callers import it from, like ``_KiroExecutableTrustError``.
+CodexCliResolution.__module__ = "kiro_crew.acp.client"
+
+
+def _node_for_script(script: str, search_path: str) -> str | None:
+    """The node the adapter ladder would pick for *script*."""
+    return launch_mod._resolve_node_for_script(script) or shutil.which("node", path=search_path)
+
+
+def _codex_path_override(override: str) -> CodexCliResolution:
+    """Resolve a set ``CODEX_PATH`` to an absolute argv, or say why it cannot run.
+
+    Absolute against the gateway's cwd, because the dictation child is spawned
+    from an empty temporary directory where a relative path does not resolve. A
+    script is realpath'd and run with node; a native binary must be executable.
+    """
+    search_path = augmented_path(os.environ.get("PATH", ""))
+    path = os.path.abspath(override)
+    if not os.path.isfile(path):
+        return CodexCliResolution(
+            None, search_path, CODEX_CLI_OVERRIDE_UNUSABLE, f"CODEX_PATH={path} is not a file."
+        )
+    if Path(path).suffix.lower() in _NODE_SCRIPT_SUFFIXES:
+        script = os.path.realpath(path)
+        node = _node_for_script(script, search_path)
+        if node is None:
+            return CodexCliResolution(
+                None,
+                search_path,
+                CODEX_CLI_OVERRIDE_UNUSABLE,
+                f"CODEX_PATH={path} is a Node script, but node was not found.",
+            )
+        return CodexCliResolution([node, script], search_path)
+    if not platform_compat.is_executable_file(path):
+        return CodexCliResolution(
+            None, search_path, CODEX_CLI_OVERRIDE_UNUSABLE, f"CODEX_PATH={path} is not executable."
+        )
+    return CodexCliResolution([path], search_path)
+
+
+def resolve_codex_cli() -> CodexCliResolution:
+    """The argv prefix for the ``codex`` CLI the codex-acp adapter would run.
+
+    The adapter's own choice, so a caller that talks to ``codex app-server``
+    directly runs the same binary as the Codex model provider: ``CODEX_PATH``
+    when it is set, else the ``@openai/codex`` script resolved the way Node
+    resolves the adapter's bare import, from the adapter entry's real path. The
+    adapter is found by :func:`_resolve_codex_acp_bin`, so there is no second
+    search ladder. A set ``CODEX_PATH`` that cannot run is reported, never
+    skipped in favour of the adapter: the operator chose it.
+    """
+    override = os.environ.get(_ENV_CODEX_PATH)
+    if override:
+        return _codex_path_override(override)
+    adapter_argv, search_path = _resolve_codex_acp_bin()
+    if not adapter_argv:
+        return CodexCliResolution(None, search_path, CODEX_CLI_ADAPTER_MISSING)
+    unresolved = CodexCliResolution(None, search_path, CODEX_CLI_UNRESOLVED)
+    if len(adapter_argv) > 2:
+        return unresolved
+    entry = os.path.realpath(adapter_argv[-1])
+    shim_target = launch_mod._npm_windows_shim_target(
+        adapter_argv[-1], CODEX_ACP_BIN, _CODEX_ACP_PKG_ENTRY
+    )
+    if len(adapter_argv) == 2:
+        node: str | None = adapter_argv[0]
+    elif Path(entry).suffix.lower() in _NODE_SCRIPT_SUFFIXES:
+        # An executable npm bin link (``npm i -g``): the ladder runs it as-is and its
+        # shebang picks node. The same node rungs the ladder uses for a script.
+        node = _node_for_script(entry, search_path)
+    elif shim_target is not None:
+        # An npm Windows shim (``npm i -g`` there writes text shims, not links): the
+        # Codex dependency is found from the adapter script the shim launches.
+        entry = os.path.realpath(shim_target)
+        node = _node_for_script(entry, search_path)
+    else:
+        # A native adapter or a launcher shim (Volta, asdf): no node_modules tree
+        # to find the Codex dependency in.
+        node = None
+    if node is None:
+        return unresolved
+    for node_modules in launch_mod._node_module_search_dirs(Path(entry).parent):
+        script = node_modules / _CODEX_CLI_ENTRY
+        if script.is_file():
+            return CodexCliResolution([node, str(script)], search_path)
+    return unresolved
 
 
 #: The data-root override variables the identity store consults, DERIVED from
@@ -286,7 +414,7 @@ IDENTITY_STORE_ROOT_ENV_VARS: frozenset[str] = frozenset(
 #: its value is a LOCATION that yields credentials when followed.
 #:
 #: Why not ``sandbox._SENSITIVE_ENV_PREFIXES``, which is the repo's one global scrub.
-#: That set covers ``AWS_SECRET`` / ``AWS_SESSION`` -- variables that CARRY a secret --
+#: That set covers the AWS key variables -- the ones that CARRY a key or a token --
 #: and deliberately stops there, because the standard sandbox tier leaves the real
 #: ``~/.aws`` visible so the AWS CLI and ``credential_process`` keep working for
 #: non-pod agent turns. Adding pointers there would break that supported path
@@ -407,11 +535,10 @@ def _apply_pod_home_remap(env: dict[str, str], *, pod_home_remap: bool) -> dict[
         resolves under the remapped (empty) pod home, so a profile that lives only
         in a file -- including a ``credential_process`` profile -- does not resolve.
       * ENVIRONMENT credentials: ``sandbox.scrub_agent_subprocess_env`` scrubs
-        ``_SENSITIVE_ENV_PREFIXES``, which includes ``AWS_SECRET`` and
-        ``AWS_SESSION``, from every Kiro/ACP child. So ``AWS_SECRET_ACCESS_KEY``
-        and ``AWS_SESSION_TOKEN`` never reach the agent turn even when the
-        operator has them. ``AWS_ACCESS_KEY_ID`` survives (no ``AWS_ACCESS``
-        prefix), but a key id without its secret is not a credential.
+        ``_SENSITIVE_ENV_PREFIXES``, which holds the whole AWS key set, from
+        every Kiro/ACP child. So the key id, the secret key, the session token
+        and the older security-token alias never reach the agent turn even when
+        the operator has them.
 
       ``build_pod_env`` keeps ``AWS_*``, which does NOT mean env-credentialed
       turns are unaffected: ``build_pod_env`` shapes the pod GATEWAY's
@@ -558,6 +685,7 @@ def apply_pod_bundle_spawn(
     argv: list[str],
     *,
     backend: str,
+    internal_sandbox: bool | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[list[str], bool]:
     """Resolve a pod child's kiro-cli spawn: which binary, and who sandboxes it.
@@ -568,10 +696,12 @@ def apply_pod_bundle_spawn(
     cause, made here once for both ACP transports rather than restated in each.
 
     **Outside a pod this is a no-op by construction**: *argv* is returned
-    unchanged and ``delegate_internal_sandbox`` is plain membership in
-    ``ACP_BACKENDS_INTERNAL_SANDBOX``, byte-identical to what both call sites
-    computed inline before. The exception is stated POSITIVELY (pod condition
-    true) and gated on exactly the conditions that make
+    unchanged and ``delegate_internal_sandbox`` is *internal_sandbox*, the
+    launch's own verdict (``spawn_delegates_to_internal_sandbox``, decided from
+    the spawn plan because a harness's route decides it). ``None`` reads plain
+    membership in ``ACP_BACKENDS_INTERNAL_SANDBOX``, for a caller with no plan.
+    The exception is stated POSITIVELY (pod condition true) and gated on exactly
+    the conditions that make
     :func:`_apply_pod_home_remap` fire -- the pod marker compared exactly to
     ``"1"``, membership in ``ACP_BACKENDS_POD_HOME_REMAP``, and a
     ``KIROCREW_OS_HOME`` to point at -- never on a backend negation, so a harness
@@ -615,7 +745,9 @@ def apply_pod_bundle_spawn(
     something unlaunchable; a pod whose child cannot bootstrap is meant to be refused
     loudly at ``pod up``, not papered over here.
     """
-    delegate = backend in ACP_BACKENDS_INTERNAL_SANDBOX
+    delegate = (
+        backend in ACP_BACKENDS_INTERNAL_SANDBOX if internal_sandbox is None else internal_sandbox
+    )
     env = os.environ if environ is None else environ
     if env.get("KIROCREW_POD") != "1":
         return argv, delegate
@@ -631,7 +763,14 @@ def apply_pod_bundle_spawn(
     return [bundle, *argv[1:]], False
 
 
-def finish_suspended_spawn(process: asyncio.subprocess.Process, pid: int, *, label: str) -> None:
+def finish_suspended_spawn(
+    process: asyncio.subprocess.Process,
+    pid: int,
+    *,
+    label: str,
+    background: bool = False,
+    before_resume: Callable[[], bool] | None = None,
+) -> None:
     """Apply the Windows resource ceiling to a just-spawned child, then resume it.
 
     **Call this from an executor, never inline on the event loop.** On Windows it
@@ -682,10 +821,23 @@ def finish_suspended_spawn(process: asyncio.subprocess.Process, pid: int, *, lab
     That asymmetry is deliberate: an unconfirmed pid loses only its ceiling,
     which already fails soft by contract, while nothing can wedge or die by
     mistake.
+
+    *background* is the runtime's background role, handed to the ceiling so
+    ``agent.windows_background_qos`` can mark the tree as background work while
+    it is still suspended (``kiro_crew.windows_background_qos``).
+
+    *before_resume* (``launch_child_stop.admitted_until_resume``) is asked right
+    before the resume whether the shared scratch directory the child mounts is
+    still admitted. When it is not, the child is killed without ever running and
+    a transient :class:`AcpError` is raised, so the next spawn checks it again.
+    That kill goes through *process*, the handle this spawn created, so it can only
+    reach this child and needs no ownership check.
     """
     owned = not platform_compat.IS_WINDOWS or platform_compat.get_ppid(pid) == os.getpid()
     try:
-        if owned:
+        if owned and background:
+            apply_windows_resource_ceiling(pid, background=True)
+        elif owned:
             apply_windows_resource_ceiling(pid)
         else:
             logger.debug(
@@ -694,6 +846,20 @@ def finish_suspended_spawn(process: asyncio.subprocess.Process, pid: int, *, lab
                 pid,
             )
     finally:
+        if platform_compat.IS_WINDOWS and before_resume is not None and not before_resume():
+            logger.warning(
+                "agent-scratch: the shared scratch directory of suspended %s (PID %d) was "
+                "refused before its resume; killing it unresumed",
+                label,
+                pid,
+            )
+            with contextlib.suppress(OSError, ProcessLookupError):
+                process.kill()
+            raise AcpError(
+                "the shared scratch directory was refused during the spawn; "
+                "the next spawn checks it again",
+                transient=True,
+            )
         if platform_compat.IS_WINDOWS and not platform_compat.resume_process_main_thread(pid):
             if owned and platform_compat.pid_exists(pid):
                 logger.error(
@@ -754,8 +920,6 @@ def _launch_tools() -> LaunchTools:
         augmented_path=augmented_path,
         scrub_agent_subprocess_env=scrub_agent_subprocess_env,
         apply_pod_home_remap=_apply_pod_home_remap,
-        browser_session_env=browser_session_env,
-        browser_socket_env=browser_socket_env,
         inject_xdist_auto_cap=inject_xdist_auto_cap,
         bind_voice_safe_agent_workspace_async=bind_voice_safe_agent_workspace_async,
         create_subprocess_limited=create_subprocess_limited,
@@ -777,7 +941,8 @@ def _prepare_spawn_workspace(self: AcpClient) -> None:
     The snapshot half is best-effort and comes SECOND for that reason. It
     cannot fail the spawn (see :meth:`_read_mcp_ref_spec`), and it is skipped
     outright when the mkdir raises -- a session with no work dir has no
-    diagnostic to report.
+    diagnostic to report. It carries the names of the ``mcp.json`` servers the
+    spec's opt-in mounts, a read that never raises either.
     """
     ensure_directory(self._work_dir)  # 0700 only when it is in the data home
     # A stored skill-view name is never the agent to launch: it maps back to
@@ -790,6 +955,10 @@ def _prepare_spawn_workspace(self: AcpClient) -> None:
     except RetiredSkillView as exc:
         raise AcpError(str(exc)) from exc
     self._mcp_ref_spec = self._read_mcp_ref_spec()
+    self._mcp_json_names = mcp_json_server_names(self._mcp_ref_spec, self.backend, self._work_dir)
+    # The servers the spec writer dropped for a command not found: the array never
+    # carries them, so the report names them (``_begin_session_report``).
+    self._mcp_spec_dropped = spec_dropped_servers(self._agent, self._mcp_ref_spec)
 
 
 def _agent_env_for_spawn(self: AcpClient) -> dict[str, str]:
@@ -833,7 +1002,7 @@ def _apply_session_identity_env(self: AcpClient, env: dict[str, str]) -> None:
     ``AcpClient`` drives one child serving one session, so the process names
     exactly one session. On the shared runtime the same env would name whichever
     session claimed the process, which is why identity travels per-element there
-    (``acp.runtime._own_stub_session`` and the mirror projections).
+    (``AcpRuntime._own_stub_session`` and the mirror projections).
 
     Mutates *env* in place, matching the surrounding block in :meth:`_spawn`.
     """
@@ -869,3 +1038,105 @@ def _resolve_spawn_agent_argv(self: AcpClient) -> str:
         return self._native_skill_projection.spawn_agent(self._agent)
     except ValueError as exc:
         raise AcpError(str(exc)) from exc
+
+
+def _resolve_ssh_auth_sock(env: dict[str, str]) -> None:
+    """Ensure SSH_AUTH_SOCK points to a live agent socket.
+
+    The gateway's inherited value may be stale after an ssh-agent restart.
+    Re-discovers the current agent socket without spawning a login shell.
+
+    - macOS: launchd listener path changes on reboot
+    - Linux: ssh-agent sockets live under /tmp/ssh-*/agent.*; a socket is taken
+      only when :func:`agent_socket_refusal` accepts it (it and its directory
+      belong to this user, and nobody else can write the directory)
+    - Windows: no-op — there is no ``SSH_AUTH_SOCK`` (Win32 OpenSSH agent uses a
+      named pipe, which needs no repair). Bare ``os.getuid()`` below would also
+      ``AttributeError`` on win32, so return early; this function runs in the
+      spawn prelude for BOTH ACP backends.
+    """
+    if platform_compat.IS_WINDOWS:
+        return
+
+    current = env.get("SSH_AUTH_SOCK", "")
+    if current and os.path.exists(current):
+        return  # already valid
+
+    if sys.platform == "darwin":
+        vetted = False
+        patterns = [
+            "/tmp/com.apple.launchd.*/Listeners",
+            "/var/run/com.apple.launchd.*/Listeners",
+        ]
+    else:
+        vetted = True
+        uid = os.getuid()
+        patterns = [
+            "/tmp/ssh-*/agent.*",
+            f"/run/user/{uid}/ssh-agent.socket",
+            f"/run/user/{uid}/keyring/ssh",
+        ]
+
+    def _usable_mtime(path: str) -> float | None:
+        # A socket gone since the glob is skipped, not raised.
+        try:
+            st = os.stat(path)
+            if not stat.S_ISSOCK(st.st_mode):
+                return None
+            if vetted and agent_socket_refusal(path) is not None:
+                return None
+        except OSError:
+            return None
+        return st.st_mtime
+
+    for pattern in patterns:
+        candidates = {p: m for p in glob.glob(pattern) if (m := _usable_mtime(p)) is not None}
+        if candidates:
+            best = max(candidates, key=candidates.__getitem__)
+            env["SSH_AUTH_SOCK"] = best
+            logger.debug("Resolved SSH_AUTH_SOCK → %s", best)
+            return
+
+
+def _resolve_spawn_env(env: dict[str, str], *, kiro_api_key: bool = False) -> dict[str, str]:
+    """Repair stale credential pointers in *env* before an agent spawn.
+
+    Bundles :func:`_resolve_ssh_auth_sock` (glob + stat over ``/tmp``) and
+    :func:`resolve_krb5_ccname` (lstat/stat of ``/tmp/krb5cc_<uid>``) so the
+    spawn path pays ONE thread hop for both. Both resolvers issue synchronous
+    filesystem syscalls whose latency scales with the ``/tmp`` entry count, so
+    they must never run on the event loop — call this via
+    ``asyncio.to_thread``. Mutates *env* in place and returns it for
+    convenience.
+
+    With ``kiro_api_key=True`` (the kiro-cli backend), also re-injects the
+    CLI's own model credential from the data home's ``.env`` when the Docker
+    entrypoint scrubbed it out of the parent environ — the child authenticates
+    from its environment, so without this an API-key container loses model
+    auth. With ``kiro_api_key=False`` (a foreign backend) the credential is
+    actively STRIPPED instead: it is kiro-cli's alone, and the deny scrub
+    deliberately exempts it, so an inherited copy would otherwise ride into a
+    foreign agent process. The file read is IO, which is why both branches
+    ride this same off-loop hop.
+
+    A kiro-cli child (``kiro_api_key=True``) also gets
+    ``agent.child_env_defaults`` for keys *env* does not already carry -- a
+    config read, so it rides this hop too. The ``AcpRuntime`` spawn applies the
+    same helper through the kiro-family harness hook instead.
+    """
+    _resolve_ssh_auth_sock(env)
+    resolve_krb5_ccname(env)
+    # A direct-spawn client never sets an approve-for-me value, so the engine
+    # switch is held off whatever the gateway inherited.
+    from kiro_crew.acp import kas_approve_for_me
+
+    kas_approve_for_me.force_off(env)
+    from kiro_crew.config.loader import inject_kiro_cli_api_key, strip_kiro_cli_api_key
+
+    if kiro_api_key:
+        inject_kiro_cli_api_key(env)
+        apply_child_env_defaults(env)
+        apply_node_compile_cache(env)
+    else:
+        strip_kiro_cli_api_key(env)
+    return env

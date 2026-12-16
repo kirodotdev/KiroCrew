@@ -1,13 +1,8 @@
 """The Kiro login target survives every managed launch path.
 
-Every managed launch (setup cloud step, ``cloud launch``, dashboard Remote
-Crew) signs the crew in as a NAMED identity: an IAM Identity Center user gets
-their own organization's portal, never the Builder ID one, and a valid session
-for the wrong identity reads as a mismatch, not as "signed in". These tests pin
-the target at each boundary it crosses: the shared model, the login module's
-identity-aware probe and pinned no-fallback, the durable launch job, the
-engine's start AND resume, the owner-only HTTP boundary, and the CLI's
-inherit/override resolution.
+Every managed launch signs the crew in as a NAMED identity: an IAM Identity Center user
+gets their own portal, never Builder ID, and a session for the wrong identity is a
+mismatch. Pinned at each boundary the target crosses, from the shared model to the CLI.
 
 Placeholders only — no real start URL, account or device code appears here.
 """
@@ -15,7 +10,6 @@ Placeholders only — no real start URL, account or device code appears here.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import threading
 from types import SimpleNamespace
@@ -46,6 +40,8 @@ IDC_WHOAMI = json.dumps(
     }
 )
 BUILDER_WHOAMI = json.dumps({"email": "user@example.com", "accountType": "BuilderId"})
+# An instance-named access portal: SSO-OIDC takes this host with no path.
+PORTAL_HOST = "ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com"
 
 
 # ── shared model ─────────────────────────────────────────────────────────────
@@ -55,7 +51,7 @@ class TestLoginTargetValidation:
     def test_default_target_is_builder_id_and_backward_compatible(self):
         t = KiroLoginTarget.from_fields()
         assert t.is_default and not t.is_identity_center
-        assert t.login_kwargs() == {"identity_provider": "", "license_": "", "idp_region": ""}
+        assert t.login_kwargs() == {"identity_provider": "", "idp_region": ""}
         assert KiroLoginTarget.from_dict(None) == t
         assert KiroLoginTarget.from_dict({}) == t
 
@@ -64,12 +60,18 @@ class TestLoginTargetValidation:
         TARGET: Identity Center flags for a pinned target, the bare command for
         the Builder ID default."""
         assert (
-            KiroLoginTarget().recovery_command() == "kirocrew cloud logout && kirocrew cloud login"
+            KiroLoginTarget().recovery_command()
+            == "`kirocrew cloud logout`, then `kirocrew cloud login`"
         )
         assert IDC.recovery_command() == (
-            "kirocrew cloud logout && kirocrew cloud login "
-            f"--identity-provider {IDC.start_url} --license pro --idp-region us-east-1"
+            "`kirocrew cloud logout`, then `kirocrew cloud login "
+            f"--identity-provider {IDC.start_url} --license pro --idp-region us-east-1`"
         )
+
+    def test_recovery_command_names_two_commands_not_an_and_chain(self):
+        """Windows PowerShell 5.1 rejects `&&`, so a pasted chain runs nothing."""
+        for target in (KiroLoginTarget(), IDC):
+            assert "&&" not in target.recovery_command()
 
     def test_pro_target_normalizes(self):
         t = KiroLoginTarget.from_fields(
@@ -136,6 +138,66 @@ class TestLoginTargetValidation:
         domain it lives on."""
         assert normalize_start_url(raw) == canonical
 
+    @pytest.mark.parametrize(
+        "raw, canonical",
+        [
+            # SSO-OIDC refuses these hosts once /start is added.
+            (f"https://{PORTAL_HOST}", f"https://{PORTAL_HOST}"),
+            (f"https://{PORTAL_HOST}/", f"https://{PORTAL_HOST}"),
+            (PORTAL_HOST, f"https://{PORTAL_HOST}"),
+            (f"https://{PORTAL_HOST.upper()}", f"https://{PORTAL_HOST}"),
+            (
+                "https://ssoins-0123456789abcdef.portal.us-west-2.app.aws",
+                "https://ssoins-0123456789abcdef.portal.us-west-2.app.aws",
+            ),
+            ("https://sso.example.com", "https://sso.example.com"),
+            ("https://awsapps.com.example.com", "https://awsapps.com.example.com"),
+            ("https://notawsapps.com", "https://notawsapps.com"),
+            # SSO-OIDC refuses these hosts without /start.
+            ("https://example.awsapps.com/", "https://example.awsapps.com/start"),
+            ("EXAMPLE.awsapps.com", "https://example.awsapps.com/start"),
+            ("https://d-0123456789.awsapps.com", "https://d-0123456789.awsapps.com/start"),
+            # A China-partition awsapps.cn host is sent with /start too.
+            ("https://example.awsapps.cn", "https://example.awsapps.cn/start"),
+            ("d-0123456789.awsapps.cn/", "https://d-0123456789.awsapps.cn/start"),
+            # A path the user typed is sent as typed.
+            (f"https://{PORTAL_HOST}/start", f"https://{PORTAL_HOST}/start"),
+        ],
+    )
+    def test_a_missing_path_becomes_start_only_on_an_awsapps_host(self, raw, canonical):
+        """SSO-OIDC takes ``<org>.awsapps.com`` only with ``/start`` and an
+        instance-named portal only with no path, so each is sent in its own form."""
+        assert normalize_start_url(raw) == canonical
+
+    def test_an_instance_portal_from_whoami_is_the_target_and_matches_it(self):
+        """The start URL ``whoami`` reports for an instance-named portal has no
+        path; the launch target keeps it that way and the same identity matches."""
+        identity = {
+            "account_type": ACCOUNT_TYPE_IDENTITY_CENTER,
+            "start_url": f"https://{PORTAL_HOST}",
+        }
+        target = target_from_whoami(identity, region="us-west-2")
+        assert target is not None and target.start_url == f"https://{PORTAL_HOST}"
+        assert identity_matches_target(identity, target)
+
+    @pytest.mark.parametrize(
+        "raw, reason",
+        [
+            ("https://not_a_host/start", "that does not look like a web address"),
+            ("https://example.awsapps.com:abc/start", "does not look like a web address"),
+            ("http://example.awsapps.com/start", "must begin with https://"),
+            ("https://user@example.awsapps.com/start", "must not include a user name or password"),
+            ("https://example.awsapps.com:8443/start", "must not include a port number"),
+            ("https://example.awsapps.com/start x", "contains a space or a symbol"),
+        ],
+    )
+    def test_refusal_says_what_is_wrong_in_plain_words(self, raw, reason):
+        """The company SSO form shows this reason to the user, so it names the
+        problem in everyday words."""
+        with pytest.raises(LoginTargetError) as info:
+            normalize_start_url(raw)
+        assert reason in str(info.value)
+
     def test_round_trip_and_malformed_persisted_target_is_refused_not_defaulted(self):
         """A persisted target that NAMED an identity but fails validation is
         an error for the caller to handle, never a quiet Builder ID; a file with
@@ -156,6 +218,24 @@ class TestLoginTargetValidation:
         )
         with pytest.raises(LoginTargetError):
             normalize_start_url("")
+
+    @pytest.mark.parametrize(
+        "raw, reason",
+        [
+            ("https://example.awsapps.com/start?x=1", "characters"),
+            ("https://example.awsapps.com:abc/start", "not_a_url"),
+            ("http://example.awsapps.com/start", "not_https"),
+            ("https://user:pw@example.awsapps.com/start", "credentials"),
+            ("https://example.awsapps.com:8443/start", "port"),
+            ("meinefirma", "hostname"),
+            ("", ""),
+        ],
+    )
+    def test_a_refusal_names_the_rule_it_broke(self, raw, reason):
+        """The dashboard says each rule in the user's language from this name."""
+        with pytest.raises(LoginTargetError) as refused:
+            normalize_start_url(raw)
+        assert refused.value.reason == reason
 
 
 class TestWhoamiParsing:
@@ -333,7 +413,7 @@ class TestLoginModule:
         assert len(login_cmds) == 2
         for cmd in login_cmds:
             assert "--identity-provider https://example.awsapps.com/start" in cmd
-            assert "--license pro" in cmd
+            assert "--license" not in cmd
             assert "--region us-east-1" in cmd
 
     def test_default_target_emits_exactly_the_old_command(self, monkeypatch):
@@ -387,37 +467,6 @@ class TestLoginModule:
         login.start_device_login("i-1", "p", "r", open_browser=False)
         assert fell_back
 
-    def test_pinned_identity_login_runs_under_a_pty_driver(self):
-        """kiro-cli prompts for the Identity Center start URL and region (the
-        flags only prefill them) and reads the answers from a TTY; a pinned
-        login therefore runs under the pty driver. The driver is staged in a
-        FRESH private directory (``mktemp -d``, 0700, unpredictable name) -- never
-        a fixed /tmp path a second local user could pre-create or symlink -- and a
-        failure to stage it aborts the launch with a sentinel instead of running
-        whatever sits at the path. Builder ID keeps the plain background process."""
-        pinned = login._device_login_command(replace_existing=False, **IDC.login_kwargs())
-        assert 'mktemp -d "${TMPDIR:-/tmp}/kirocrew-login-pty.XXXXXXXX"' in pinned
-        assert "python3" in pinned and "--use-device-flow --identity-provider" in pinned
-        assert "stdbuf" not in pinned
-        assert "/tmp/kirocrew-kiro-login-pty.py" not in pinned
-        # Staging failures (no directory, write failed) print the sentinel and stop.
-        assert pinned.count(login._DRIVER_SETUP_FAILED_SENTINEL) == 2
-        assert pinned.index("umask 077") < pinned.index("mktemp -d")
-        # The directory is reaped once the login process exits.
-        assert 'rm -rf "$(dirname "$0")"' in pinned
-        plain = login._device_login_command(replace_existing=False)
-        assert "python3" not in plain and "nohup stdbuf" in plain and "mktemp" not in plain
-
-    def test_driver_staging_failure_is_reported_by_name(self, monkeypatch):
-        _ssm_script(
-            monkeypatch,
-            whoami_ok=False,
-            whoami_json="",
-            login_out=login._DRIVER_SETUP_FAILED_SENTINEL,
-        )
-        prompt = login.start_device_login("i-1", "p", "r", open_browser=False, target=IDC)
-        assert not prompt.actionable and "private temporary directory" in prompt.error
-
     def test_parse_login_output_ignores_the_pinned_start_url(self):
         echoed = (
             f"Enter Start URL {IDC.start_url}\n"
@@ -432,48 +481,6 @@ class TestLoginModule:
         assert not p.url and not p.already_logged_in
         # Without the hint the echo would have been taken as the URL — the guard matters.
         assert login.parse_login_output(only_echo).url == IDC.start_url
-
-    @pytest.mark.skipif(
-        importlib.util.find_spec("termios") is None,
-        reason="the driver runs on the Linux instance; the host's stdlib has no pty",
-    )
-    def test_pty_driver_answers_prefilled_prompts_and_filters_their_echo(self, tmp_path):
-        """Real pty run: a fake kiro-cli that prompts like 2.21.2 (reads a line
-        from the tty for start URL and region, then prints the device code)."""
-        import subprocess
-        import sys
-
-        driver = tmp_path / "driver.py"
-        driver.write_text(login._LOGIN_PTY_DRIVER, encoding="utf-8")
-        fake = tmp_path / "fake-kiro"
-        fake.write_text(
-            "import sys\n"
-            "def ask(label, default):\n"
-            "    sys.stdout.write('? ' + label + ' \\u203a ' + default + '\\n'); sys.stdout.flush()\n"
-            "    ans = sys.stdin.readline().strip() or default\n"
-            "    sys.stdout.write('\\u2714 ' + label + ' \\u00b7 ' + ans + '\\n'); sys.stdout.flush()\n"
-            "    return ans\n"
-            "url = ask('Enter Start URL', sys.argv[sys.argv.index('--identity-provider') + 1])\n"
-            "reg = ask('Enter Region', sys.argv[sys.argv.index('--region') + 1])\n"
-            "if not reg: sys.exit('error: region must be a valid host label')\n"
-            "print('\\x1b[2mConfirm the following code in the browser\\x1b[0m')\n"
-            "print('Code: WXYZ-1234')\n"
-            "print('Open this URL: https://device.example/start/#/device?user_code=WXYZ-1234')\n",
-            encoding="utf-8",
-        )
-        res = subprocess.run(
-            [sys.executable, str(driver), sys.executable, str(fake), "login", "--use-device-flow"]
-            + ["--identity-provider", IDC.start_url, "--license", "pro", "--region", "us-east-1"],
-            capture_output=True,
-            timeout=30,
-        )
-        out = res.stdout.decode()
-        assert res.returncode == 0, out + res.stderr.decode()
-        assert "Enter Start URL" not in out and "Enter Region" not in out
-        assert IDC.start_url not in out
-        assert "\x1b[" not in out
-        prompt = login.parse_login_output(out, ignore_url=IDC.start_url)
-        assert prompt.code == "WXYZ-1234" and prompt.url.endswith("user_code=WXYZ-1234")
 
 
 # ── launch job durability ────────────────────────────────────────────────────
@@ -601,13 +608,9 @@ class TestEngineForwarding:
     def test_preflight_refuses_a_target_the_engine_declares_it_cannot_honour(self):
         """An engine that receives ``login_target`` may still refuse one, at preflight.
 
-        Accepting the keyword only says the engine can be handed a target.
-        An engine whose instances never sign in (the Fargate engine) declares
-        the targets it cannot honour through ``login_target_refusal``, and
-        ``_check_signin_target_supported`` turns that reason into the same
-        preflight failure a legacy engine gets, so ``provision`` never runs and
-        nothing is billed. An engine without the hook, and one whose hook
-        returns ``""``, are unaffected.
+        The Fargate engine declares targets it cannot honour via ``login_target_refusal``;
+        ``_check_signin_target_supported`` fails preflight so nothing is billed. No hook, or
+        a hook returning ``""``, is unaffected.
         """
 
         class DeclaringEngine:
@@ -967,7 +970,7 @@ class TestHandlerBoundary:
 
         monkeypatch.setattr(sessions_mod, "_wrap_argv_whoami", lambda b: (["kiro-cli"], None))
         monkeypatch.setattr(sessions_mod, "cgroup_scope_argv", lambda argv: argv)
-        monkeypatch.setattr(sessions_mod, "scrub_agent_subprocess_env", lambda: {})
+        monkeypatch.setattr(sessions_mod, "_kiro_cli_child_env", lambda env: {})
         current: dict[str, object] = {}
 
         async def fake_spawn(argv, **kw):
@@ -978,6 +981,13 @@ class TestHandlerBoundary:
         assert await sessions_mod._fetch_whoami_or_none("/bin/kiro-cli") is None
         current["proc"] = _Proc(0, b"{}")
         assert await sessions_mod._fetch_whoami_or_none("/bin/kiro-cli") == {}
+        # kiro-cli 3.x signed out: `{"account":null}`, exit 1. A known absence,
+        # not "could not be read" (the launch form's false red error).
+        current["proc"] = _Proc(1, b'{"account":null}\n')
+        assert await sessions_mod._fetch_whoami_or_none("/bin/kiro-cli") == {}
+        # Any other JSON on a nonzero exit is still unknown.
+        current["proc"] = _Proc(1, b'{"account":null,"error":"io"}')
+        assert await sessions_mod._fetch_whoami_or_none("/bin/kiro-cli") is None
         current["proc"] = _Proc(1, IDC_WHOAMI.encode())
         got = await sessions_mod._fetch_whoami_or_none("/bin/kiro-cli")
         assert got is not None and got["account_type"] == "IamIdentityCenter"

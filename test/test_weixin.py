@@ -12,6 +12,7 @@ import asyncio
 import pytest
 
 from kiro_crew.messaging.transport import InboundMessage
+from kiro_crew.testing.wait import await_until
 from kiro_crew.weixin.client import (
     ILINK_APP_ID,
     ITEM_TEXT,
@@ -42,14 +43,14 @@ def test_declared_capabilities_match_the_directions_actually_implemented():
     channel-plugin RFC, eventually by the agent's own tool surface), so it is
     wrong in BOTH directions: claiming a capability the transport lacks, and
     denying one it has. Inbound landed (``weixin/media.py`` CDN download +
-    AES-128-ECB decrypt, fed through ``weixin/attachments.py``); outbound still
-    carries text only, because the ``getuploadurl`` + encrypted CDN PUT half is
-    unimplemented. Flip ``files_outbound`` in the change that lands it.
+    AES-128-ECB decrypt, fed through ``weixin/attachments.py``); outbound, the
+    renderer uploads an inline image reference as a picture
+    (``weixin/media_upload.py``).
     """
     from kiro_crew.weixin.transport import WEIXIN_CAPABILITIES
 
     assert WEIXIN_CAPABILITIES.files_inbound is True
-    assert WEIXIN_CAPABILITIES.files_outbound is False
+    assert WEIXIN_CAPABILITIES.files_outbound is True
 
 
 def test_headers_carry_required_ilink_fields():
@@ -114,6 +115,34 @@ def test_context_store_is_scoped_per_account(tmp_path):
     assert store.get("acct2", "sameuser") == "two"
 
 
+@pytest.mark.parametrize("payload", ["[]", '["userA", "ctx-A"]', '"ctx-A"', "7", "null"])
+def test_context_store_ignores_a_reply_context_file_that_is_not_an_object(
+    tmp_path, caplog, payload
+):
+    # restore() runs in connect(); a well-formed but non-object file must take
+    # the same "warn and continue" path as an undecodable one, not raise out
+    # of connect and keep the channel from starting.
+    store = ContextTokenStore(str(tmp_path))
+    store.set("acct1", "userA", "ctx-A")
+    (path,) = tmp_path.rglob("acct1.context-tokens.json")
+    path.write_text(payload, encoding="utf-8")
+
+    revived = ContextTokenStore(str(tmp_path))
+    with caplog.at_level("WARNING", logger="kiro_crew.weixin.client"):
+        try:
+            revived.restore("acct1")
+        except Exception as exc:  # noqa: BLE001 - any escape stops the channel
+            pytest.fail(f"restore() raised out of connect on a {payload} file: {exc!r}")
+
+    assert revived.get("acct1", "userA") is None
+    assert "failed to restore reply context" in caplog.text
+    # The next inbound message still persists a fresh, restorable object.
+    revived.set("acct1", "userB", "ctx-B")
+    again = ContextTokenStore(str(tmp_path))
+    again.restore("acct1")
+    assert again.get("acct1", "userB") == "ctx-B"
+
+
 def test_typing_ticket_cache_expires_entries():
     cache = TypingTicketCache(ttl_seconds=0.0)
     cache.set("u1", "ticket")
@@ -137,6 +166,35 @@ def test_normalize_markdown_preserves_blank_lines_inside_fences():
     assert normalize_markdown(src).count("\n\n\n") == 1
 
 
+_BLANKS_IN_FENCE = {
+    "tilde": "~~~py\ndef a():\n    pass\n\n\ndef b():\n    pass\n~~~",
+    "four-backtick": "````md\n```py\nx = 1\n```\n\n\nafter the inner fence\n````",
+    "four-backtick-plain": "````\nline one\n\n\n\nline two\n````",
+}
+
+
+@pytest.mark.parametrize("text", _BLANKS_IN_FENCE.values(), ids=list(_BLANKS_IN_FENCE))
+def test_a_tilde_or_longer_fence_keeps_its_blank_lines(text):
+    assert normalize_markdown(text) == text
+    assert render_chunks(text) == [text]
+
+
+def test_a_fence_indented_under_a_list_item_still_keeps_its_blank_lines():
+    text = "1. Run it:\n\n    ```py\n    a = 1\n\n\n    b = 2\n    ```"
+    assert normalize_markdown(text) == text
+    assert render_chunks(text) == [text]
+
+
+def test_a_shorter_or_other_run_does_not_close_a_fence():
+    text = "~~~\n```\n\n\n~~\nx\n~~~\n\n\n\nafter"
+    assert normalize_markdown(text) == "~~~\n```\n\n\n~~\nx\n~~~\n\nafter"
+
+
+def test_split_markdown_blocks_keeps_a_tilde_fence_as_one_block():
+    blocks = split_markdown_blocks("intro\n\n~~~\na=1\n\n\nb=2\n~~~\n\nouttro")
+    assert blocks == ["intro", "~~~\na=1\n\n\nb=2\n~~~", "outtro"]
+
+
 def test_split_markdown_blocks_keeps_a_fence_as_one_block():
     blocks = split_markdown_blocks("intro\n\n```py\na=1\n\nb=2\n```\n\nouttro")
     assert blocks[0] == "intro"
@@ -146,7 +204,7 @@ def test_split_markdown_blocks_keeps_a_fence_as_one_block():
 
 
 def test_render_chunks_keeps_short_multiline_replies_as_one_message():
-    # Regression: multi-paragraph replies must NOT fan out into many bubbles.
+    # Multi-paragraph replies must NOT fan out into many bubbles.
     out = render_chunks("line one\n\nline two\n\nline three")
     assert len(out) == 1
 
@@ -161,6 +219,41 @@ def test_render_chunks_splits_oversized_content_within_the_limit():
     out = render_chunks(body)
     assert len(out) > 1
     assert all(len(c) <= WEIXIN_CHUNK_LIMIT for c in out)
+
+
+def _fence_lines(chunk: str) -> int:
+    return sum(line.startswith("```") for line in chunk.split("\n"))
+
+
+def test_render_chunks_reopens_a_code_block_cut_across_chunks():
+    # Each chunk is its own bubble: one that opens a fence must close it, and the
+    # next must reopen it with the same info string, or its code renders as prose.
+    code = "\n".join(f"value_{i} = compute({i})  # step {i}" for i in range(300))
+    text = f"intro\n\n```python\n{code}\n```\n\nouttro"
+    out = render_chunks(text)
+    assert len(out) > 1
+    assert all(_fence_lines(c) % 2 == 0 for c in out)
+    assert all(len(c) <= WEIXIN_CHUNK_LIMIT for c in out)
+    assert out[1].startswith("```python\n")
+
+
+def test_render_chunks_never_cuts_a_line_mid_way():
+    code = "\n".join(f"value_{i} = compute({i})  # step {i}" for i in range(300))
+    text = f"```python\n{code}\n```"
+    source_lines = set(text.split("\n"))
+    for chunk in render_chunks(text):
+        assert all(line in source_lines for line in chunk.split("\n"))
+
+
+def test_render_chunks_holds_the_limit_when_a_fence_line_admits_no_clean_cut():
+    # A line no cut can split cleanly is placed whole with its fence scaffolding
+    # on top; iLink's limit is the channel's own, so it still binds every chunk.
+    limit = 200
+    text = "```" + "a" * 40 + "\n" + "\n".join(["`" * (limit - 5)] * 3) + "\n```"
+    out = render_chunks(text, limit)
+    assert all(len(c) <= limit for c in out)
+    # Nothing is dropped to meet the limit: every source backtick still arrives.
+    assert "".join(out).count("`") >= text.count("`")
 
 
 def test_render_chunks_hard_splits_a_single_oversized_block():
@@ -533,6 +626,46 @@ def test_poll_loop_backs_off_on_ret_keyed_session_expiry(tmp_path, monkeypatch):
     assert sleeps == [600]  # the long session-expiry pause, not a spin
 
 
+def test_an_expired_session_flips_the_badge_off_once_and_back_on_after_login(tmp_path, monkeypatch):
+    """Inbound is dead while iLink answers -14, so the badge must not say connected.
+
+    It flips off once for the whole streak, not on every 10-minute retry, and
+    back on with the first poll that answers without an error. A client-side
+    timeout is no answer, so it leaves the badge off.
+    """
+    t, client, _ = _make(tmp_path)
+    states: list[tuple[bool, str]] = []
+    polls: list[int] = []
+    t.on_state_change = lambda connected, error: (
+        states.append((connected, error)),
+        polls.append(len(polls_done)),
+    )
+    polls_done: list[int] = []
+    replies = [{"ret": -14}, {"ret": -14}, {"ret": 0, "msgs": [], "_timed_out": True}, {"msgs": []}]
+
+    async def fake_sleep(_d):
+        return None
+
+    async def poll(_buf):
+        polls_done.append(1)
+        if not replies:
+            t._running = False
+            return {"msgs": []}
+        return replies.pop(0)
+
+    client.get_updates = poll  # type: ignore[assignment]
+    monkeypatch.setattr(
+        "kiro_crew.weixin.transport.asyncio.sleep", fake_sleep
+    )  # flake-ok: skips the 600s backoff
+    t._running = True
+    asyncio.run(t._poll_forever())
+    assert [c for c, _ in states] == [False, True]
+    assert "session expired" in states[0][1]
+    assert states[1] == (True, "")
+    # Off on the first -14; back on only with the fourth poll, not the timeout.
+    assert polls == [1, 4]
+
+
 def test_poll_loop_backs_off_on_ret_keyed_rate_limit(tmp_path, monkeypatch):
     t, client, _ = _make(tmp_path)
     sleeps: list[float] = []
@@ -568,6 +701,204 @@ def test_poll_loop_backs_off_on_an_unknown_error_code(tmp_path, monkeypatch):
     t._running = True
     asyncio.run(t._poll_loop())
     assert sleeps and sleeps[0] > 0
+
+
+def test_closing_the_client_handle_stops_the_transport_poll_loop(tmp_path):
+    """The gateway's channel handle is the ``WeixinClient``, and a channel restart
+    or shutdown closes only that. The long-poll belongs to the transport, so a
+    close that shut just the HTTP session left the loop re-polling a closed
+    session forever beside the replacement channel."""
+
+    async def scenario() -> None:
+        client = WeixinClient(token="t", base_url="https://example.invalid")
+        polling = asyncio.Event()
+
+        async def hold_the_poll(_buf):
+            polling.set()
+            await asyncio.Event().wait()
+
+        client.get_updates = hold_the_poll  # type: ignore[method-assign]
+        t = WeixinTransport(
+            client,
+            account_id="acct1",
+            ctx_store=ContextTokenStore(str(tmp_path)),
+            dm_policy="open",
+        )
+        await t.connect()
+        poll_task = t._poll_task
+        assert poll_task is not None
+        try:
+            await await_until(polling, what="the poll to start")
+            await await_until(asyncio.ensure_future(client.close()), what="client.close()")
+            assert poll_task.done()
+            assert client._session.closed
+            await await_until(asyncio.ensure_future(client.close()), what="a second close")
+        finally:
+            poll_task.cancel()
+            await asyncio.gather(poll_task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_a_bounded_close_does_not_cut_the_poll_cleanup_short(tmp_path):
+    """A channel restart bounds ``close()`` and cancels it at the bound. The poll
+    may still be finishing an inline turn by then, and that turn's cleanup is what
+    hands the session permit back: a second cancellation reaching it skips the
+    release and leaves the conversation busy until the gateway restarts."""
+
+    async def scenario() -> None:
+        client = WeixinClient(token="t", base_url="https://example.invalid")
+        polling = asyncio.Event()
+        cleaning = asyncio.Event()
+        may_finish = asyncio.Event()
+        released = asyncio.Event()
+
+        async def poll_then_clean_up(_buf):
+            polling.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cleaning.set()
+                await may_finish.wait()
+                released.set()
+                raise
+
+        client.get_updates = poll_then_clean_up  # type: ignore[method-assign]
+        t = WeixinTransport(
+            client,
+            account_id="acct1",
+            ctx_store=ContextTokenStore(str(tmp_path)),
+            dm_policy="open",
+        )
+        await t.connect()
+        poll_task = t._poll_task
+        assert poll_task is not None
+        try:
+            await await_until(polling, what="the poll to start")
+            closing = asyncio.ensure_future(client.close())
+            await await_until(cleaning, what="the poll cleanup to start")
+            closing.cancel()  # the restart's bound on close() expires
+            await await_until(
+                asyncio.ensure_future(asyncio.gather(closing, return_exceptions=True)),
+                what="the cancelled close() to return",
+            )
+            may_finish.set()
+            await await_until(released, what="the poll cleanup to finish")
+        finally:
+            may_finish.set()
+            poll_task.cancel()
+            await await_until(
+                asyncio.ensure_future(asyncio.gather(poll_task, return_exceptions=True)),
+                what="the poll to stop",
+            )
+
+    asyncio.run(scenario())
+
+
+def _text_envelope(user: str, msg_id: str, text: str) -> dict:
+    return {
+        "from_user_id": user,
+        "msg_id": msg_id,
+        "item_list": [{"type": ITEM_TEXT, "text_item": {"text": text}}],
+    }
+
+
+def test_a_running_turn_does_not_hold_the_next_poll(tmp_path):
+    """A turn runs on its own task, so the next getupdates still goes out: the
+    sender's /stop and another sender's message reach the dispatcher while the
+    first turn is live, and cancelling the poll cancels that turn and waits for
+    its cleanup."""
+
+    async def scenario() -> None:
+        first_started = asyncio.Event()
+        first_cleaned_up = asyncio.Event()
+        later: list[str] = []
+        both_later = asyncio.Event()
+
+        async def dispatch(msg: InboundMessage) -> None:
+            if msg.text == "long job":
+                first_started.set()
+                try:
+                    # Never set: only the poll's cancellation ends this turn.
+                    await await_until(asyncio.Event(), what="the poll's cancel of the long turn")
+                finally:
+                    first_cleaned_up.set()
+            later.append(f"{msg.user_id}:{msg.text}")
+            if len(later) == 2:
+                both_later.set()
+
+        batches = [
+            {"msgs": [_text_envelope("userA", "m1", "long job")], "get_updates_buf": "c1"},
+            {
+                "msgs": [
+                    _text_envelope("userA", "m2", "/stop"),
+                    _text_envelope("userB", "m3", "hello"),
+                ],
+                "get_updates_buf": "c2",
+            },
+        ]
+
+        async def poll(_buf):
+            if batches:
+                if len(batches) == 1:
+                    await await_until(first_started, what="the first turn to start")
+                return batches.pop(0)
+            await await_until(asyncio.Event(), what="the test to cancel the idle poll")
+
+        client = FakeClient()
+        client._handler_tasks = set()  # type: ignore[attr-defined]
+        client.get_updates = poll  # type: ignore[attr-defined]
+        t = WeixinTransport(
+            client,
+            account_id="acct1",
+            ctx_store=ContextTokenStore(str(tmp_path)),
+            dm_policy="open",
+            dispatch=dispatch,
+        )
+        t._running = True
+        poll_task = asyncio.create_task(t._poll_loop())
+        try:
+            await await_until(both_later, what="the mid-turn messages to dispatch")
+            # The two run on concurrent tasks, so their order is not defined.
+            assert sorted(later) == ["userA:/stop", "userB:hello"]
+            assert not first_cleaned_up.is_set()
+            # The live turn is registered where the restart census looks.
+            assert t._dispatch_tasks
+            assert t._dispatch_tasks <= client._handler_tasks  # type: ignore[attr-defined]
+        finally:
+            poll_task.cancel()
+            await await_until(
+                asyncio.ensure_future(asyncio.gather(poll_task, return_exceptions=True)),
+                what="the poll to stop",
+            )
+        assert first_cleaned_up.is_set()
+        assert t._dispatch_tasks == set()
+
+    asyncio.run(scenario())
+
+
+def test_a_failing_turn_is_logged_and_a_stopped_loop_lets_turns_finish(tmp_path, caplog):
+    got: list[str] = []
+
+    async def dispatch(msg: InboundMessage) -> None:
+        if msg.text == "boom":
+            raise RuntimeError("simulated turn failure")
+        got.append(msg.text)
+
+    t, client, _ = _make(tmp_path)
+    t._dispatch = dispatch
+    client._handler_tasks = set()  # type: ignore[attr-defined]
+
+    async def poll(_buf):
+        t._running = False  # one batch, then the loop stops on its own
+        return {"msgs": [_text_envelope("u1", "m1", "boom"), _text_envelope("u2", "m2", "ok")]}
+
+    client.get_updates = poll  # type: ignore[attr-defined]
+    t._running = True
+    with caplog.at_level("WARNING", logger="kiro_crew.weixin.transport"):
+        asyncio.run(t._poll_loop())
+    assert got == ["ok"]
+    assert any("failed to process" in r.message for r in caplog.records)
 
 
 def test_outbound_message_shape_marks_bot_and_finished():
@@ -622,6 +953,69 @@ def test_send_message_returns_the_payload_on_success():
         client.send_message(to="userA", text="hi", context_token="ctx", client_id="c1")
     )
     assert out["msg_id"] == "m1"
+
+
+def _recording_client(replies):
+    """A client whose ``_post`` answers *replies* in turn and records each ``msg`` sent."""
+    client = WeixinClient(token="t", account_id="acct1")
+    sent: list[dict] = []
+    pending = list(replies)
+
+    async def fake_post(endpoint, payload, *, timeout_ms):
+        sent.append(dict(payload["msg"]))
+        return pending.pop(0)
+
+    client._post = fake_post  # type: ignore[assignment]
+    return client, sent
+
+
+def test_send_with_a_stale_context_token_is_retried_once_without_it():
+    """iLink answers a stale context token with -2; the token-less resend reaches the peer."""
+    client, sent = _recording_client([{"ret": -2, "errmsg": ""}, {"ret": 0, "msg_id": "m2"}])
+    out = asyncio.run(
+        client.send_message(to="userA", text="hi", context_token="stale", client_id="c1")
+    )
+    assert out["msg_id"] == "m2"
+    assert len(sent) == 2
+    assert sent[0]["context_token"] == "stale"
+    assert "context_token" not in sent[1]
+    assert sent[0]["client_id"] == sent[1]["client_id"] == "c1"
+
+
+@pytest.mark.parametrize(
+    ("context_token", "reply"),
+    [
+        (None, {"ret": -2, "errmsg": "prepare failed"}),
+        ("ctx", {"ret": -14, "errmsg": "session timeout"}),
+    ],
+)
+def test_send_without_a_token_or_with_another_code_is_not_retried(context_token, reply):
+    client, sent = _recording_client([reply, {"ret": 0}])
+
+    async def go():
+        with pytest.raises(WeixinSendError):
+            await client.send_message(
+                to="userA", text="hi", context_token=context_token, client_id="c1"
+            )
+
+    asyncio.run(go())
+    assert len(sent) == 1
+
+
+def test_send_still_rejected_after_the_retry_raises_with_the_errmsg():
+    rejected = {"ret": -2, "errmsg": "prepare failed"}
+    client, sent = _recording_client([rejected, rejected, {"ret": 0}])
+
+    async def go():
+        with pytest.raises(WeixinSendError) as exc:
+            await client.send_message(to="userA", text="hi", context_token="ctx", client_id="c1")
+        return exc.value
+
+    err = asyncio.run(go())
+    assert len(sent) == 2
+    assert "prepare failed" in str(err)
+    assert err.errmsg == "prepare failed"
+    assert WeixinSendError("ep", -2, {"errmsg": "x" * 300}).errmsg == "x" * 200
 
 
 def test_receive_persists_the_context_off_the_event_loop(tmp_path, monkeypatch):

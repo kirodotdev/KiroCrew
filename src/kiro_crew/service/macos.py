@@ -25,7 +25,10 @@ from kiro_crew.service.common import (
     kirocrew_bin,
     launchd_live_program,
     service_environment,
+    service_exec_path,
+    toolbox_launcher_for,
 )
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 log = logging.getLogger(__name__)
 
@@ -47,8 +50,13 @@ def _xml_escape(value: str) -> str:
     )
 
 
-def render_plist() -> str:
+def render_plist(*, headless: bool = False) -> str:
     """Render the launchd LaunchAgent plist contents.
+
+    ``headless`` adds ``--headless`` to ``ProgramArguments``, so every start by
+    launchd serves no dashboard and binds loopback (``dashboard/headless.py``).
+    The arguments are the only place the mode is kept:
+    :func:`kiro_crew.service.controller.installed_headless` reads them back.
 
     ``ProgramArguments[0]`` is the :data:`LIVE_PROGRAM` launcher, not the
     resolved binary, so the agent can be repointed at another checkout (with its
@@ -83,7 +91,8 @@ def render_plist() -> str:
         # new dashboard tab each time. The surface they are already using (a
         # browser tab or the Electron window) reconnects on its own.
         "        <string>--no-open</string>\n"
-        "    </array>\n"
+        + ("        <string>--headless</string>\n" if headless else "")
+        + "    </array>\n"
         "    <key>RunAtLoad</key>\n"
         "    <true/>\n"
         "    <key>KeepAlive</key>\n"
@@ -164,31 +173,24 @@ class ServiceInstallError(RuntimeError):
 def _write_plist_atomic(contents: str) -> None:
     """Write the plist atomically.
 
-    Delegates to :func:`kiro_crew.atomic_write.atomic_write`: it writes a
-    sibling temp file in the same directory, then ``os.replace``s it into
-    place. ``os.replace`` is atomic on POSIX when source and destination are
-    on the same filesystem, so a SIGINT or crash never leaves a partial XML
-    document that ``launchctl load`` would reject: the final path holds the old
-    plist before the rename, the new one after it, or nothing where there was no
-    plist to begin with. The shared helper also cleans the temp file up on
-    ``BaseException`` (so that SIGINT leaves no scratch file) and retries the
-    rename past a Windows sharing violation. ``fsync`` is off.
+    Via :func:`kiro_crew.atomic_write.atomic_write` (same-directory temp file,
+    then ``os.replace``), so a SIGINT or crash never leaves a partial XML
+    document that ``launchctl load`` would reject. ``fsync`` is off.
 
-    ``mode=0o600`` has to be explicit: with no *mode*, ``atomic_write`` applies
-    the umask default, so the plist's permissions would follow the operator's
-    umask — world-readable under a common ``022``, owner-only only if they happen
-    to run something as tight as ``077``. launchd loads the agent as the owning
-    user, so nothing else needs to read it.
+    ``mode=0o600`` must be explicit: without it the umask decides, which is
+    world-readable under a common ``022``. launchd loads the agent as the owning
+    user, so nobody else needs to read it.
     """
     atomic_write(PLIST_PATH, contents, mode=0o600)
 
 
-def _launchctl(*args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
+def _launchctl(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["launchctl", *args],
         capture_output=True,
-        text=True,
-        check=check,
+        # launchctl writes labels and plist paths as UTF-8 whatever the locale.
+        **UTF8_TEXT,
+        check=False,
     )
 
 
@@ -228,21 +230,13 @@ def render_live_program(target_bin: str, *, working_dir: str | None = None,
 def write_live_program(contents: str, path: Path | None = None) -> None:
     """Write the live-gateway launcher atomically and make it executable.
 
-    *path* defaults to :data:`LIVE_PROGRAM`. Dev Fleet's backend passes the path
-    it reports as the live program, so the writer and the reader can never
-    disagree about which file is authoritative.
+    *path* defaults to :data:`LIVE_PROGRAM`; Dev Fleet passes the path it reports
+    as the live program, so writer and reader agree on the file.
 
-    Atomic because the agent may be kickstarted at any moment: a partially
-    written launcher would exec a truncated script.
-    :func:`kiro_crew.atomic_write.atomic_write` applies *mode* to the
-    descriptor before any content reaches it, so the file is never visible at
-    the final path without its exec bit — and never visible anywhere with
-    content but a wider mode. It also cleans the temp file up on
-    ``BaseException``.
-
-    ``0o700``, not ``0o755``: launchd runs the agent as the owning user, so
-    nobody else needs to read or execute it, and it lives in that user's own
-    application-support directory.
+    Atomic because the agent may be kickstarted at any moment and would exec a
+    truncated script. ``atomic_write`` sets *mode* before any content is
+    written, so the file never appears without its exec bit or with a wider mode.
+    ``0o700``, not ``0o755``: launchd runs the agent as the owning user.
     """
     dest = path or LIVE_PROGRAM
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -253,20 +247,15 @@ def write_live_program(contents: str, path: Path | None = None) -> None:
 def _repairer_bin() -> str:
     """The executable of the install performing the repair.
 
-    Resolution is deliberately narrow: an explicit ``KIROCREW_SERVICE_BIN``, else
-    the ``kirocrew`` console script sitting beside the running interpreter. There
-    is no ``PATH`` fallback, because ``PATH`` cannot answer the question being
-    asked — "which install is running" — and an unrelated or older ``kirocrew``
-    earlier on the inherited PATH would be baked into the agent, so the gateway
-    would come back as a DIFFERENT install than the one that repaired it. That is
-    a quieter form of the very mismatch this repair exists to end.
+    ``KIROCREW_SERVICE_BIN``, else the ``kirocrew`` console script beside the
+    running interpreter. No ``PATH`` fallback: an unrelated ``kirocrew`` earlier
+    on ``PATH`` would be baked in, and the gateway would come back as a
+    different install than the one that repaired it.
 
-    Raises ``OSError`` when neither resolves, or when what resolves is not an
-    executable file. Refusing beats guessing: nothing is written, so the launcher
-    stays absent and a later run can still fix it, whereas a wrong or
-    unexecutable target would leave launchd unable to spawn the agent AND — since
-    the file would now exist — suppress every later repair, cementing the
-    failure. The caller logs the reason.
+    Raises ``OSError`` when neither resolves to an executable file. Refusing
+    writes nothing, so a later run can still repair; a wrong target would leave
+    launchd unable to spawn the agent and, since the file then exists, suppress
+    every later repair. The caller logs the reason.
     """
     override = os.environ.get("KIROCREW_SERVICE_BIN", "").strip()
     if override:
@@ -281,11 +270,11 @@ def _repairer_bin() -> str:
         "kirocrew.exe" if os.name == "nt" else "kirocrew"
     )
     if _is_executable_file(sibling):
-        # The launcher persists this path, so on a managed venv it names the
-        # stable link rather than the versioned tree the interpreter runs from.
+        # The launcher persists this path, so it names a stable launcher rather
+        # than the versioned tree the interpreter runs from.
         from kiro_crew.platform.tree_liveness import through_stable_link
 
-        return through_stable_link(str(sibling))
+        return service_exec_path(through_stable_link(str(sibling)))
     raise OSError(
         "refusing to restore the launchd launcher: no kirocrew console script "
         f"beside the running interpreter ({sys.executable}). PATH is not "
@@ -303,32 +292,30 @@ def _is_executable_file(path: Path) -> bool:
         return False
 
 
-def ensure_live_program() -> bool:
+def ensure_live_program(*, restore_missing: bool = True) -> bool:
     """Restore a missing launcher without touching the plist. True if written.
 
-    The launcher is a derived artifact that lives OUTSIDE the install, under
-    Application Support, and the plist's ``ProgramArguments[0]`` executes it. If
-    it goes missing the agent stays loaded with nothing to run: launchd exits it
-    ``EX_CONFIG``, stops retrying, and nothing on screen explains why the
-    gateway never comes up. ``install`` repairs it only as a side effect of
-    rewriting the whole plist, which discards operator-added
-    ``EnvironmentVariables`` (a non-default ``KIROCREW_PORT``, for instance), so
-    reconciling this half alone is what keeps a customized agent intact.
+    With ``restore_missing`` False a missing launcher is left missing, and only
+    the Toolbox repoint below can write.
 
-    Deliberately narrow: it acts only when an agent is installed AND indirected
-    through the launcher. Writing the file where no plist exists, or where the
-    plist executes a binary directly, would leave a script nothing ever runs.
+    The plist's ``ProgramArguments[0]`` runs the launcher under Application
+    Support; without it launchd exits the agent ``EX_CONFIG`` and stops retrying,
+    silently. ``install`` would also restore it, but rewriting the plist drops
+    operator-added ``EnvironmentVariables`` (e.g. ``KIROCREW_PORT``).
 
-    The restored launcher targets the install running right now. A previous
-    Dev Fleet cutover recorded its worktree and venv-first PATH inside the very
-    file that was lost, so that pointer cannot be recovered here -- but the
-    caller performing the repair is itself a working install, and Make live can
-    re-target the agent afterwards. A dead agent has no such recovery.
+    Acts only when the installed plist runs the launcher; otherwise the file
+    would be a script nothing runs. The restored launcher targets the running
+    install: a Dev Fleet cutover's worktree and PATH were in the lost file, and
+    Make live can re-target it. Callers do the platform check.
 
-    Callers are responsible for the platform check, matching every other
-    function in this module.
+    An existing plain launcher (no Dev Fleet cutover) that execs a Toolbox
+    tool-version dir is repointed at the Toolbox launcher instead
+    (:func:`_repoint_versioned_launcher`): a later Toolbox update removes that
+    dir, and the agent would then have nothing to run.
     """
     if LIVE_PROGRAM.exists():
+        return _repoint_versioned_launcher()
+    if not restore_missing:
         return False
     # Reuses the module's own payload reader rather than parsing again: it already
     # fails closed on the cases that matter here — unreadable, not a plist, a
@@ -350,6 +337,80 @@ def ensure_live_program() -> bool:
         "with nothing to execute. It now targets this install; use Dev Fleet's "
         "Make live to point it at a different checkout.",
         LIVE_PROGRAM, LAUNCHD_LABEL,
+    )
+    return True
+
+
+def repair_dead_launcher() -> bool:
+    """Repoint a launcher whose program is gone at the Toolbox launcher. True if written.
+
+    For ``kirocrew restart``, which kickstarts the loaded agent: once an update
+    removed the version folder the launcher names, launchd never starts a
+    gateway that could heal it (:func:`ensure_live_program`), so the restart
+    heals it first. Only when the installed plist runs the launcher and the
+    launcher's program cannot be executed; the rewrite itself is
+    :func:`_repoint_versioned_launcher`'s, so no launcher, a missing Toolbox
+    launcher, a pin or a Dev Fleet cutover writes nothing and
+    :func:`launcher_notes` names the command instead.
+    """
+    payload = _plist_payload(PLIST_PATH)
+    argv = payload.get("ProgramArguments") if payload else None
+    if not isinstance(argv, list) or not argv or str(argv[0]) != str(LIVE_PROGRAM):
+        return False
+    return _repoint_versioned_launcher(only_dead=True)
+
+
+def _repoint_versioned_launcher(*, only_dead: bool = False) -> bool:
+    """Rewrite a plain launcher that execs a Toolbox version dir. True if written.
+
+    Only a launcher that is byte-for-byte what :func:`render_live_program`
+    writes for one target is touched, so a Dev Fleet cutover (``cd`` and
+    ``PATH`` lines) or a hand-edited file is left alone. A launcher an older
+    ``service install`` wrote this way is rewritten when a gateway of a build
+    with this heal starts. launchd itself keeps starting the build the launcher
+    names, which has no heal, so on its own this fires only when that newer
+    build starts another way (by hand, or an in-app restart); an existing Mac
+    install is otherwise fixed by one more ``kirocrew service install``. That
+    includes a target an operator pinned with ``KIROCREW_SERVICE_BIN`` at
+    install: a pin inside a managed-update version folder breaks at the next
+    update anyway. A pin anywhere else is left alone.
+
+    With ``only_dead`` the launcher is rewritten only when its program cannot be
+    executed. A symlinked launcher and a relative target are never rewritten.
+    """
+    import shlex
+
+    if LIVE_PROGRAM.is_symlink():
+        return False
+    try:
+        text = LIVE_PROGRAM.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    exec_lines = [line for line in text.splitlines() if line.startswith("exec ")]
+    if len(exec_lines) != 1:
+        return False
+    try:
+        argv = shlex.split(exec_lines[0])
+    except ValueError:
+        return False
+    if len(argv) != 3 or argv[2] != "$@" or render_live_program(argv[1]) != text:
+        return False
+    if not os.path.isabs(argv[1]):
+        return False
+    if only_dead and _is_executable_file(Path(argv[1])):
+        return False
+    # Not service_exec_path: the version folder this launcher names is usually
+    # already gone, which is the failure this heal exists for.
+    if os.environ.get("KIROCREW_SERVICE_BIN", "").strip():
+        return False
+    stable = toolbox_launcher_for(argv[1])
+    if stable is None:
+        return False
+    write_live_program(render_live_program(stable))
+    log.warning(
+        "Repointed the launchd launcher at %s from %s to %s: a Toolbox update "
+        "removes old version dirs, which would leave the agent %s nothing to run.",
+        LIVE_PROGRAM, argv[1], stable, LAUNCHD_LABEL,
     )
     return True
 
@@ -407,38 +468,35 @@ def _bootout(*, wait: bool) -> bool:
     return False
 
 
-def install() -> None:
+def install(*, headless: bool = False) -> None:
     """Write the plist and bootstrap the agent into ``gui/<uid>``.
 
-    Idempotent — boots out an already-loaded agent first (from either domain an
-    older ``load -w`` could have used) so the new plist takes effect without
-    leaving the prior agent stale. Also (re)writes
-    :data:`LIVE_PROGRAM`: the plist executes that launcher, so an absent or
-    non-executable one would leave the agent with nothing to run. Re-running
-    ``service install`` is therefore also the documented repair for a deleted
-    application-support directory.
+    ``headless`` writes the plist that starts the gateway with ``--headless``
+    (:func:`render_plist`).
 
-    The domain is explicit, so an install from SSH lands where ``restart``
-    and ``stop`` address it (``is_active`` and ``status`` read the caller's
-    domain and do not see it from SSH). When ``gui/<uid>`` does
-    not exist (SSH with nobody logged in at the desktop) the agent goes into
-    ``user/<uid>`` instead, where a legacy ``load -w`` put it, and the domain
-    used is logged. ``enable`` stands in for
-    ``load -w``'s clearing of a persistent disabled override (which an older
-    ``uninstall``'s ``unload -w`` wrote).
+    Idempotent: boots out a loaded agent first (from either domain a legacy
+    ``load -w`` used) so the new plist takes effect. Also rewrites
+    :data:`LIVE_PROGRAM`, which the plist executes, so re-running ``service
+    install`` repairs a deleted application-support directory.
 
-    Raises :class:`ServiceInstallError` with a human-readable message if
-    ``launchctl bootstrap`` fails. The CLI catches this and prints the message
-    instead of letting a CalledProcessError surface.
+    The domain is explicit so an SSH install lands where ``restart`` and ``stop``
+    address it. Without ``gui/<uid>`` (SSH, nobody at the desktop) it falls back
+    to ``user/<uid>`` and logs that. ``enable`` clears a persistent disabled
+    override that a legacy ``unload -w`` wrote.
+
+    Raises :class:`ServiceInstallError` with a readable message if ``launchctl
+    bootstrap`` fails; the CLI prints it.
     """
     PLIST_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     # Write the launcher BEFORE loading: a loaded agent whose Program does not
     # exist fails to spawn and KeepAlive would retry it in a tight loop.
-    write_live_program(render_live_program(kirocrew_bin()))
-    if PLIST_PATH.exists():
-        _bootout(wait=True)
-    _write_plist_atomic(render_plist())
+    write_live_program(render_live_program(service_exec_path(kirocrew_bin())))
+    # Boot out whatever launchd still holds, plist or not: a job whose plist is
+    # gone (an earlier uninstall launchd refused, or a hand-deleted file) is
+    # still loaded, and bootstrapping over it fails with "5: Input/output error".
+    _bootout(wait=True)
+    _write_plist_atomic(render_plist(headless=headless))
     domain = _pod_launchd.domain()
     load_res = _bootstrap_into(domain)
     if load_res.returncode != 0 and _domain_unavailable(load_res):
@@ -480,10 +538,16 @@ def _domain_unavailable(res: subprocess.CompletedProcess[str]) -> bool:
     return res.returncode == 125 or "125: domain does not support" in text
 
 
-def uninstall() -> None:
-    """Boot out and remove the plist and the live-gateway launcher. Idempotent."""
+def uninstall() -> str | None:
+    """Boot out and remove the plist and the live-gateway launcher. Idempotent.
+
+    Returns the launchd domain that still holds the agent when no bootout was
+    accepted, else None, so the caller can report a teardown that did not stop
+    it. The files are removed either way.
+    """
+    accepted = False
     if PLIST_PATH.exists():
-        _bootout(wait=False)
+        accepted = _bootout(wait=False)
         PLIST_PATH.unlink()
     # Drop the launcher too: leaving it behind would make a later `status` look
     # like a partially installed service.
@@ -491,21 +555,58 @@ def uninstall() -> None:
         LIVE_PROGRAM.unlink()
     except OSError:
         pass
+    # An accepted bootout is asynchronous, so probing after it would race the
+    # job's exit. Without one (refused, never loaded, or no plist left by an
+    # earlier refused run) ask launchd directly.
+    return None if accepted else _loaded_domain()
 
 
-def is_active() -> bool:
-    """Return True if launchd reports the agent loaded with a PID."""
-    res = _launchctl("list", LAUNCHD_LABEL)
-    if res.returncode != 0:
-        return False
-    # `launchctl list <label>` prints a plist-ish dict with PID = <int>;
-    # an unloaded agent returns nonzero. A loaded-but-not-running agent
-    # has PID = "-" instead of a number.
-    for line in res.stdout.splitlines():
+def _loaded_domain() -> str | None:
+    """The domain where ``launchctl print`` finds the agent, else None.
+
+    Unlike :func:`is_loaded` it does not read the plist, so it still sees a job
+    whose plist is gone, and only a definite answer (exit 0) counts as loaded.
+    """
+    for domain in _legacy_domains():
+        if _launchctl("print", f"{domain}/{LAUNCHD_LABEL}").returncode == 0:
+            return domain
+    return None
+
+
+def _listed_pid(stdout: str) -> bool | None:
+    """Whether a ``launchctl list <label>`` dict names a numeric ``"PID"``.
+
+    A running job's dict carries ``"PID" = <int>;``; a loaded job that is not
+    running (crashed, or throttled by ``KeepAlive``) carries no ``"PID"`` line
+    and keeps its ``"LastExitStatus"``. ``None`` when there is no ``"PID"`` line.
+    """
+    for line in stdout.splitlines():
         line = line.strip()
         if line.startswith('"PID"'):
             return "=" in line and line.split("=")[-1].strip().rstrip(";").isdigit()
-    return True  # `list <label>` succeeded; treat as active even if PID line absent
+    return None
+
+
+def is_active() -> bool:
+    """Return True if launchd reports the agent loaded with a PID, or loaded with none."""
+    res = _launchctl("list", LAUNCHD_LABEL)
+    if res.returncode != 0:
+        return False
+    # An unloaded agent returns nonzero. A loaded agent with no "PID" line is
+    # treated as active, so stop and restart never skip a loaded job.
+    pid = _listed_pid(res.stdout)
+    return True if pid is None else pid
+
+
+def is_up() -> bool:
+    """True only when launchd reports the agent RUNNING, with a numeric PID.
+
+    The health predicate behind the ``kirocrew service status`` exit code, the
+    macOS half of :func:`kiro_crew.service.linux.is_up`. Unlike
+    :func:`is_active`, a loaded agent with no ``"PID"`` line reads as down.
+    """
+    res = _launchctl("list", LAUNCHD_LABEL)
+    return res.returncode == 0 and _listed_pid(res.stdout) is True
 
 
 def stop() -> bool:
@@ -545,21 +646,16 @@ def is_loaded() -> bool:
 def restart() -> bool:
     """Restart the running agent. Returns True iff the restart was accepted.
 
-    Uses ``launchctl kickstart -k <domain>/<label>``: launchd performs the kill
-    and the respawn ITSELF, so this is safe to call from inside the process being
-    restarted. Tries ``gui/<uid>`` then ``user/<uid>``, the domains
-    :func:`install` can bootstrap into, so an agent installed over SSH with
-    nobody at the desktop is reached too.
+    ``launchctl kickstart -k <domain>/<label>``: launchd does the kill and the
+    respawn itself, so this is safe from inside the process being restarted.
+    Tries ``gui/<uid>`` then ``user/<uid>``, the domains :func:`install` uses.
 
-    ``unload`` + ``load`` cannot: run from the gateway, the ``unload`` half
-    SIGTERMs the caller, so the ``load`` half never executes and the agent stays
-    down — which is what makes Dev Fleet's Restart unimplementable that way on
-    macOS. ``launchctl restart`` is deprecated and behaves like ``stop``;
-    ``KeepAlive`` immediately respawns the loaded job definition rather than
-    re-reading anything.
+    Not ``unload`` + ``load``: from the gateway, ``unload`` SIGTERMs the caller
+    before ``load`` runs, leaving the agent down. ``launchctl restart`` is
+    deprecated and acts like ``stop``, and ``KeepAlive`` respawns the loaded job
+    without re-reading anything.
 
-    Returns False when the plist is absent or launchd rejects the kickstart, so
-    callers never report a restart that never happened.
+    False when the plist is absent or the kickstart is rejected.
     """
     if not PLIST_PATH.exists():
         return False
@@ -573,8 +669,49 @@ def restart() -> bool:
 
 
 def status() -> str:
-    """Return a human-readable status block from launchctl."""
+    """Return a human-readable status block from launchctl.
+
+    Followed by :func:`launcher_notes`, so a job that keeps failing to start
+    says why and what to run.
+    """
     res = _launchctl("list", LAUNCHD_LABEL)
     if res.returncode != 0:
-        return f"kirocrew service is not loaded ({res.stderr.strip() or 'no entry'})\n"
-    return res.stdout
+        block = f"kirocrew service is not loaded ({res.stderr.strip() or 'no entry'})\n"
+    else:
+        block = res.stdout
+    notes = "".join(f"⚠  {note}\n" for note in launcher_notes())
+    if notes and block and not block.endswith("\n"):
+        block += "\n"
+    return block + notes
+
+
+def launcher_notes() -> list[str]:
+    """One line when the installed agent's launcher cannot start the gateway,
+    naming the command that rewrites it; empty otherwise.
+
+    A launcher an older ``service install`` wrote can ``exec`` a program inside a
+    version folder that a later update removed. launchd then fails every start
+    (exit 126) and keeps retrying, and the gateway that would heal the launcher
+    (:func:`ensure_live_program`) never runs. Read-only: ``kirocrew doctor`` and
+    :func:`status` repeat the line, and only the command it names rewrites.
+    """
+    from kiro_crew.gateway_restart import _Inconclusive, _launcher_target
+
+    payload = _plist_payload(PLIST_PATH)
+    argv = payload.get("ProgramArguments") if payload else None
+    if not isinstance(argv, list) or not argv or str(argv[0]) != str(LIVE_PROGRAM):
+        return []
+    command = "kirocrew service install"
+    if "--headless" in argv[1:]:
+        command += " --headless"
+    if not LIVE_PROGRAM.exists():
+        return [f"The service's launcher {LIVE_PROGRAM} is missing. Run `{command}`."]
+    try:
+        target = _launcher_target(LIVE_PROGRAM)
+    except (_Inconclusive, OSError, ValueError):
+        # ValueError: an ``exec`` line shlex cannot split (an unterminated quote).
+        return []
+    if _is_executable_file(Path(target)):
+        return []
+    why = "can't be run" if os.path.exists(target) else "no longer exists"
+    return [f"The service runs {target}, which {why}. Run `{command}`."]

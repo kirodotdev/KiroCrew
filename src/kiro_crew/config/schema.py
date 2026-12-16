@@ -71,6 +71,9 @@ class ConfigEntry:
     # re-exec jail). Declared per field with ``_meta(..., restart=True)``; every
     # other field is hot-applied by the config watcher (``config.live``).
     requires_restart: bool = False
+    # The other non-null JSON types of a scalar union (``int | str`` gives
+    # type "integer" and ``("string",)`` here). Empty for a single-type field.
+    other_types: tuple[str, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -247,6 +250,11 @@ def _build_field_schema(
         schema["default"] = default
 
     if enum_values is not None:
+        # JSON Schema checks ``enum`` independently of ``type``, so a nullable
+        # field's null must be a member too; otherwise its own default (None,
+        # written by ``KiroCrewConfig().save()``) fails validation on every load.
+        if nullable and None not in enum_values:
+            enum_values = [*enum_values, None]
         schema["enum"] = enum_values
 
     schema["x-meta"] = {
@@ -354,10 +362,12 @@ def _flatten_recurse(
     # the field accepts null.  Normalize to a single base type string plus a
     # ``nullable`` flag so downstream consumers (baseline emitter, UI, etc.)
     # continue to see a scalar type.
+    other_types: tuple[str, ...] = ()
     if isinstance(raw_type, list):
         non_null = [t for t in raw_type if t != "null"]
         nullable = "null" in raw_type
         node_type = non_null[0] if non_null else "null"
+        other_types = tuple(non_null[1:])
     else:
         node_type = raw_type
         nullable = False
@@ -387,10 +397,15 @@ def _flatten_recurse(
             label=label,
             help=help_text,
             has_children=has_children,
-            enum_values=list(enum_values) if enum_values is not None else None,
+            # A nullable field's null enum member is carried by ``nullable``;
+            # the entry lists only the values a user can pick.
+            enum_values=(
+                [v for v in enum_values if v is not None] if enum_values is not None else None
+            ),
             default_value=default_value,
             nullable=nullable,
             requires_restart=requires_restart,
+            other_types=other_types,
         )
         out.append(entries_entry)
 

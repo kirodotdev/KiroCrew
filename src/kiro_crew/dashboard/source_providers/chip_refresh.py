@@ -27,7 +27,10 @@ from kiro_crew.dashboard.source_providers import (
     sanitize,
 )
 from kiro_crew.dashboard.source_providers.chip_status import _CheckUpdateCallback
-from kiro_crew.dashboard.source_providers.contract import SourceProviderNotConfigured
+from kiro_crew.dashboard.source_providers.contract import (
+    SourceProviderError,
+    SourceProviderNotConfigured,
+)
 
 # Bound both running and semaphore-waiting tasks. A paced overflow URL is
 # re-stamped `(now, cached status)` instead of creating a new task on every slots
@@ -56,9 +59,26 @@ _CHECK_FORCE_MIN_INTERVAL_SECS = 10.0
 # after a restart.
 _IDLE_CHECK_TTL_SECS = 15 * 60
 _IDLE_CHECK_PER_ROUND = 2
+# A chip read that GitHub answered "not a pull request" (a link to an issue
+# number, or a cut link that names one) is not read again for this long, under
+# any tier or a turn boundary: the next read would give the same answer. Not
+# forever, because a number not used yet can become a pull request later.
+_NOT_A_CHANGE_TTL_SECS = cache._TERMINAL_TTL_SECS
 # [window start, idle re-reads started in it]. One window for every owner
 # socket's driver, so a second dashboard window does not double the idle cost.
 _idle_check_window: list[float] = [float("-inf"), 0.0]
+
+
+def _answered_not_a_change(
+    url: str, entry: tuple[float, dict[str, str] | None] | None, now: float
+) -> bool:
+    """Whether GitHub recently answered that a statusless URL is not a pull request."""
+    not_a_change_at = chip_status._check_not_a_change.get(url)
+    return (
+        not_a_change_at is not None
+        and not (entry and entry[1])
+        and now - not_a_change_at < _NOT_A_CHANGE_TTL_SECS
+    )
 
 
 def _chip_refresh_due(
@@ -127,6 +147,8 @@ def schedule_check_refresh(
         entry = chip_status._check_cache.get(url)
         if not _chip_refresh_due(entry, now, force=force):
             continue
+        if _answered_not_a_change(url, entry, now):
+            continue
         if url in chip_status._check_inflight:
             refreshing.append(url)
             continue
@@ -175,6 +197,8 @@ def schedule_idle_check_refresh(
       no status at all. A chip that has never yielded a status (its first read
       failed, or the pending cap backed it off) is retried on that same path
       once the chip TTL has passed, so a boot hiccup does not leave it blank for the slow clock.
+      A read GitHub answered "not a pull request" is the exception: see
+      ``_NOT_A_CHANGE_TTL_SECS``.
     """
     now = time.monotonic()
     unread: list[str] = []
@@ -183,6 +207,8 @@ def schedule_idle_check_refresh(
         if url in chip_status._check_inflight:
             continue
         entry = chip_status._check_cache.get(url)
+        if _answered_not_a_change(url, entry, now):
+            continue
         if entry is None:
             unread.append(url)
         elif entry[1] is None:
@@ -204,6 +230,35 @@ def schedule_idle_check_refresh(
         refreshing.extend(reread)
     _idle_check_window[:] = [window_start, started]
     return refreshing
+
+
+def schedule_expanded_check_refresh(
+    urls: list[str], on_update: _CheckUpdateCallback | None = None
+) -> list[str]:
+    """Read the chips behind a card's expanded "+N" list, never past the free capacity.
+
+    Same fire-and-forget contract and return value as ``schedule_check_refresh``.
+    Only due URLs are submitted, never-read first and then longest-unread, and only
+    as many as the pending cap has room for. Handing the whole list over would make
+    the cap stamp every overflow URL "backed off", so the same first URLs would win
+    on every expand and the tail would stay blank.
+
+    shortcut: a list with more due URLs than free capacity fills in over successive
+    expands, one capacity's worth each; upgrade if a card ever needs all of them at once.
+    """
+    now = time.monotonic()
+    due: list[tuple[float, str]] = []
+    for url in dict.fromkeys(urls):
+        if url in chip_status._check_inflight:
+            continue
+        entry = chip_status._check_cache.get(url)
+        if _answered_not_a_change(url, entry, now):
+            continue
+        if _chip_refresh_due(entry, now, force=False):
+            due.append((entry[0] if entry else float("-inf"), url))
+    free = max(_CHECK_PENDING_MAX - len(chip_status._check_inflight), 0)
+    oldest_first = sorted(due, key=lambda item: item[0])
+    return schedule_check_refresh([url for _, url in oldest_first[:free]], on_update)
 
 
 def schedule_tiered_check_refresh(
@@ -264,13 +319,20 @@ def request_check_refresh_now(
 
 
 # Internal marker `_fetch_check_status` sets when the core chip read succeeded
-# but the isolated rollup read alone failed (or described a different head).
-# `_refresh_check_status` — the sole consumer — POPS it before the status is
-# cached or compared, so only the documented chip keys
-# ({state, ci, mergeable, mergeStateStatus}) ever reach slot serialization.
-# It exists because "rollup unavailable" and "rollup empty" are otherwise the
-# same absent `ci` key, and only the former may keep a glyph an earlier read knew.
-_CHIP_CI_UNAVAILABLE = "ciUnavailable"
+# but the CI read alone failed: GitHub's isolated rollup read (or one that
+# described a different head), or a core seam provider's own CI read.
+# `_refresh_check_status` POPS it before the status is cached or compared, so
+# only the documented chip keys ({state, ci, ciPending, mergeable,
+# mergeStateStatus}) ever reach slot serialization. The Slack code-channel
+# board, which reads GitHub chips straight from `_fetch_check_status`, reads it
+# as CI not yet settled. It exists because "rollup unavailable" and "rollup
+# empty" are otherwise the same absent `ci` key, and only the former may keep a
+# glyph an earlier read knew.
+_CHIP_CI_UNAVAILABLE = projection.CI_UNAVAILABLE_KEY
+# Internal marker too, stripped by the same consumer: ``"<passed>/<total>/<running>"``
+# for the rollup the ``ci`` glyph came from (skipped checks not counted). Only
+# the Slack code-channel board reads it, straight from ``_fetch_check_status``.
+_CHIP_CI_COUNTS = "ciCounts"
 
 
 async def _refresh_check_status(url: str, on_update: _CheckUpdateCallback | None = None) -> None:
@@ -279,11 +341,17 @@ async def _refresh_check_status(url: str, on_update: _CheckUpdateCallback | None
     # Set when a queued follow-up forced read was due but did not start (the
     # pending cap refused it); the result below is then cached as already due.
     followup_deferred = False
+    # Set when GitHub answered that the URL is not a pull request; recorded only
+    # once this read is known to be the latest word on the URL (below).
+    not_a_change = False
     try:
         async with chip_status._check_semaphore:
             status = await _fetch_check_status(url)
-    except Exception:
+    except Exception as exc:
         status = None
+        not_a_change = isinstance(exc, SourceProviderError) and exc.reason == runner.NOT_A_CHANGE
+    else:
+        chip_status._check_not_a_change.pop(url, None)
     finally:
         chip_status._check_inflight.discard(url)
         if url in chip_status._check_force_pending:
@@ -316,6 +384,7 @@ async def _refresh_check_status(url: str, on_update: _CheckUpdateCallback | None
         # cache entries feed owner slot serialization, which must only ever
         # carry the documented chip keys.
         ci_unavailable = bool(status.pop(_CHIP_CI_UNAVAILABLE, None))
+        status.pop(_CHIP_CI_COUNTS, None)
         if not status:
             status = None
     # A transient provider failure must not erase a known status. It still
@@ -336,7 +405,7 @@ async def _refresh_check_status(url: str, on_update: _CheckUpdateCallback | None
         # `checks` section: a degraded read must not erase a glyph the cache
         # already knows — but a SUCCESSFUL rollup with zero checks (no marker)
         # must still be allowed to clear a stale one.
-        status = {**status, "ci": previous[1]["ci"]}
+        status = chip_status.carry_known_ci(status, previous[1])
     # Re-read the cache AFTER the provider await. The turn-boundary design makes
     # a concurrent full fetch the COMMON case: on `chat_done` the client
     # invalidates the detail payload (starting a full fetch) at the same moment
@@ -353,6 +422,8 @@ async def _refresh_check_status(url: str, on_update: _CheckUpdateCallback | None
     latest = chip_status._check_cache.get(url)
     if latest is not previous:
         return
+    if not_a_change:
+        chip_status._check_not_a_change[url] = time.monotonic()
     if status is not None:
         # Same keep-known rule as the full-payload writer: an unsettled merge read
         # must not erase a settled one, or this refresh would strip the pair,
@@ -411,6 +482,19 @@ async def _refresh_check_status(url: str, on_update: _CheckUpdateCallback | None
         chip_status._queue_check_update(on_update)
 
 
+def _normalized_merge_field(value: object) -> str:
+    """A plugin-supplied merge field in the shared vocabulary, or ``""`` when not a short string.
+
+    The vocabulary is open (GitLab's ``detailed_merge_status`` values pass
+    through unmapped), so the discipline is the one every chip field gets: a
+    short string, redacted like the rest. ``_record_merge_state`` then keeps
+    only a settled answer.
+    """
+    if not isinstance(value, str) or len(value) > 32:
+        return ""
+    return str(sanitize._redact_provider_data(value))
+
+
 async def _fetch_check_status(url: str) -> dict[str, str] | None:
     # Refresh the self-managed GitLab allowlist off the event loop before any
     # URL validation reads the cached snapshot.
@@ -437,15 +521,43 @@ async def _fetch_check_status(url: str) -> dict[str, str] | None:
             raise plugins._plugin_setup_error(plugin, exc) from exc
         if not isinstance(status, dict):
             return None
-        # Same redaction and key discipline as a built-in read: only the two
-        # fields the chip renders survive, and each must be a short string.
+        # Same redaction and key discipline as a built-in read: only the fields
+        # the chip renders survive, and each must be a short string.
+        # ``ciPending`` survives only for a provider in ``CI_PENDING_PROVIDERS``,
+        # the providers ``status_from_full_payload`` projects it for, so the
+        # chip read and the write-through agree; for any other plugin it is
+        # dropped. The merge pair passes through as the built-in reads record
+        # it: a provider whose full payload carries the pair writes it into the
+        # chip cache, and the keep-known rule below carries a recorded pair
+        # forward whenever a refresh omits it, so a chip read that could not
+        # answer the pair would pin the full fetch's verdict until the next
+        # full fetch. Only the normalized vocabulary is admitted.
         projected = sanitize._redact_provider_data(
             {
                 key: value
                 for key, value in status.items()
-                if key in {"ci", "state"} and isinstance(value, str) and len(value) <= 32
+                if key in {"ci", "state", projection.CI_PENDING_KEY}
+                and isinstance(value, str)
+                and len(value) <= 32
             }
         )
+        projection._record_merge_state(
+            projected,
+            _normalized_merge_field(status.get("mergeable")),
+            _normalized_merge_field(status.get("mergeStateStatus")),
+        )
+        # The marker only means something beside a failed rollup.
+        if (
+            plugin.id not in projection.CI_PENDING_PROVIDERS
+            or projected.get("ci") != "failed"
+            or projected.get(projection.CI_PENDING_KEY) != "1"
+        ):
+            projected.pop(projection.CI_PENDING_KEY, None)
+        # A core seam provider flags a CI read that failed on its own, as the
+        # GitHub read below does, so the cache keeps the glyph it knew. A
+        # registered plugin's chip status keeps only the fields above.
+        if plugin.id in plugins._CORE_SEAM_PROVIDER_IDS and status.get(_CHIP_CI_UNAVAILABLE) == "1":
+            projected[_CHIP_CI_UNAVAILABLE] = "1"
         return projected or None
     if ref.provider == "github":
         # The rollup is read separately from the core fields: `gh` resolves a
@@ -491,15 +603,18 @@ async def _fetch_check_status(url: str) -> dict[str, str] | None:
                 # `_github_rollup_read`), so the chip glyph cannot disagree
                 # with the panel's own rollup — a superseded CANCELLED row must
                 # not paint either red.
-                buckets = [check["bucket"] for check in checks]
-                ci = projection._rollup_ci(buckets)
-                if ci is not None:
-                    result["ci"] = ci
+                projection._record_ci(result, checks)
+                if "ci" in result:
+                    buckets = [str(check.get("bucket") or "") for check in checks]
+                    counted = [b for b in buckets if b != "skipped"]
+                    result[_CHIP_CI_COUNTS] = (
+                        f"{counted.count('passed')}/{len(counted)}/{counted.count('pending')}"
+                    )
         raw_state = str(data.get("state") or "").upper()
         state = projection._project_state(raw_state, draft=bool(data.get("isDraft")))
         if state is not None:
             result["state"] = state
-        chip_status._record_merge_state(result, *github._github_merge_state(data))
+        projection._record_merge_state(result, *github._github_merge_state(data))
         return result or None
     project = quote(ref.project, safe="")
     details = await runner._run_json(
@@ -518,7 +633,7 @@ async def _fetch_check_status(url: str) -> dict[str, str] | None:
         )
         if state is not None:
             result["state"] = state
-        chip_status._record_merge_state(result, *gitlab._gitlab_merge_state(details))
+        projection._record_merge_state(result, *gitlab._gitlab_merge_state(details))
         # head_pipeline is the MR's own HEAD pipeline and ships with this same
         # payload, so the common case needs one provider call like GitHub does.
         head = details.get("head_pipeline")

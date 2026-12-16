@@ -11,12 +11,13 @@ on the one class.
 
 Instance fields written: ``_chained_far_end``, ``_chained_hop_identity``,
 ``_chained_hop_port``, ``_chained_ttl``, ``_connect_timeout``, ``_last_error``,
-``_max_recovery``, ``_mint_timeout``, ``_peer_sessions``, ``_probe_fails``,
-``_reconfiguring``, ``_recover_attempts``, ``_recover_backoff_max``,
-``_ssh_compression``, ``_tokens``, ``_tunnel_epoch``, ``_tunnels``.
+``_last_error_code``, ``_max_recovery``, ``_mint_timeout``, ``_peer_sessions``, ``_probe_fails``,
+``_reconfiguring``, ``_recover_attempts``, ``_recover_since``, ``_recover_backoff_max``,
+``_shut_down``, ``_ssh_compression``, ``_tokens``, ``_tunnel_epoch``, ``_tunnels``.
 
-Instance fields read: ``_allocator``, ``_hop_guard``, ``_lock``, ``_recovery_tasks``,
-``_refresh_tasks``, ``_registry``, ``_remote_updates``, ``_tunnel_factory``.
+Instance fields read: ``_allocator``, ``_hop_guard``, ``_lock``, ``_recovery_by_instance``,
+``_recovery_tasks``, ``_refresh_tasks``, ``_registry``, ``_remote_updates``,
+``_tunnel_factory``.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from kiro_crew.instances.registry import (
     _UNALLOCATED_PORT,
     Instance,
     InstanceDisabledError,
+    InstanceStoppedError,
     ancestor_ids,
     descendant_ids,
     is_headless_provisioner,
@@ -44,6 +46,7 @@ from kiro_crew.instances.ssh_tunnel_manager_transport import _Mint
 from kiro_crew.instances.token_mint import TokenMintError
 from kiro_crew.instances.validation import (
     SshValidationError,
+    SsmTargetUnresolvedError,
     SsmValidationError,
     UnsupportedConnectionMethodError,
 )
@@ -169,7 +172,9 @@ async def connect(
     the browser could.
 
     A disabled crew raises :class:`InstanceDisabledError` and spawns nothing,
-    and so does a chained crew with a disabled crew anywhere up its chain.
+    and so does a chained crew with a disabled crew anywhere up its chain. A
+    crew whose cloud machine was stopped raises its subclass,
+    :class:`InstanceStoppedError`.
     The check reads the record under the same lock the disabling write is
     made under (see :meth:`reconfigure`), so a connect racing a disable either
     finishes first and is torn down by it, or starts after and is refused.
@@ -206,6 +211,8 @@ async def connect(
             )
         if inst.disabled:
             raise InstanceDisabledError(f"crew {instance_id!r} is disabled")
+        if inst.cloud_stopped:
+            raise InstanceStoppedError(f"crew {instance_id!r} is stopped")
         if inst.via_instance_id:
             # A chained crew's forward dials its parent's host, so a disabled
             # crew anywhere up the chain keeps this one closed as well.
@@ -247,18 +254,22 @@ async def connect(
             # terminated and the local forward freed before we spawn a
             # replacement. Otherwise the old child orphans (dropped from
             # _tunnels below, never killed) and keeps the port — every
-            # replacement then hits ExitOnForwardFailure while _port_reachable
-            # is still satisfied by the orphan -> tight respawn loop.
+            # replacement then loses its bind while _port_reachable is still
+            # satisfied by the orphan -> tight respawn loop.
             with contextlib.suppress(Exception):
                 await existing.stop()
 
         # Injection-safe validation immediately before building command lines.
         try:
-            params = self._resolve_transport(inst, await self._with_parent(inst))
+            params = self._resolve_transport(
+                await self._with_resolved_target(inst), await self._with_parent(inst)
+            )
         except UnsupportedConnectionMethodError:
             # Raised, like a disabled crew, so the route answers with its typed
             # code; nothing has been spawned for this crew.
             raise
+        except SsmTargetUnresolvedError as e:
+            return self._error_status(inst, f"could not look up the SSM target: {e}")
         except (SshValidationError, SsmValidationError) as e:
             return self._error_status(inst, f"invalid {inst.connection_method} settings: {e}")
 
@@ -308,7 +319,12 @@ async def connect(
         # this exact call.
         if params.forwards_over_ssm:
             if not await asyncio.to_thread(cloud_ssm.session_manager_plugin_installed):
-                return self._error_status(inst, cloud_ssm.session_manager_plugin_install_hint())
+                return self._error_status(
+                    inst,
+                    await asyncio.to_thread(
+                        cloud_ssm.session_manager_plugin_unavailable_message, "connect again"
+                    ),
+                )
 
         # Reclaim our own forwarder if a prior gateway hard-kill leaked it
         # still holding this instance's recorded port. Keyed on the recorded
@@ -381,13 +397,11 @@ async def connect(
         # rather than on there being a freed port to add back.
         #
         # Everything here runs off the event loop: ``_reserved_ports`` reads
-        # the registry from disk under its own lock, and the port probe binds
-        # a socket. Under the mirror neither happened on this path -- the port
-        # was a fixed field read and one probe -- whereas this reads a file
-        # and can walk upward past every occupied candidate, all inside the
-        # manager lock on the gateway's loop, where a synchronous scan would
-        # stall unrelated requests and heartbeats. This matches how the rest
-        # of the module already reaches the registry (``asyncio.to_thread``).
+        # the registry from disk under its own lock, the port probe binds a
+        # socket, and the scan can walk past every occupied candidate, all
+        # inside the manager lock. On the gateway's loop that would stall
+        # unrelated requests and heartbeats. The rest of the module reaches
+        # the registry the same way (``asyncio.to_thread``).
         reserved = await asyncio.to_thread(self._reserved_ports)
         # Prefer this crew's own recorded port for origin stability (above),
         # but not on a rebuild, which wants a fresh port. ``_reserved_ports``
@@ -442,7 +456,7 @@ async def connect(
         # The probe above is advisory — there is an inherent TOCTOU window
         # between probing and ssh actually binding — so re-check immediately
         # before spawning and fail with an actionable message rather than
-        # letting the child exit on ExitOnForwardFailure.
+        # letting the child fail its bind.
         if not await asyncio.to_thread(_is_port_free, local_port):
             return self._error_status(
                 inst,
@@ -468,9 +482,15 @@ async def connect(
         self._tunnel_epoch[instance_id] = self._tunnel_epoch.get(instance_id, 0) + 1
         tunnel.status.turn_url = params.turn_url(local_port)
         tunnel._on_healthy = self._on_tunnel_healthy
+        tunnel._timeout_tunable = True  # budget is _connect_timeout_for(...)
         ok = await tunnel.start()
         if not ok:
             self._last_error[instance_id] = tunnel.status.error or "tunnel failed to start"
+            if tunnel.status.error_code:
+                self._last_error_code[instance_id] = (
+                    self._last_error[instance_id],
+                    tunnel.status.error_code,
+                )
             # Drop the failed tunnel (matching the mint-failure path below) so
             # status() returns None and _status_for surfaces the error via the
             # last_error() fallback, rather than leaving a stale ERROR tunnel
@@ -491,7 +511,12 @@ async def connect(
             with contextlib.suppress(Exception):
                 await tunnel.stop()
             self._tunnels.pop(instance_id, None)
-            return self._error_status(inst, cycle)
+            # Coded, because the row is already stored by now and a loop never
+            # connects: the dashboard that added it reads the code to take it out.
+            looped = self._error_status(inst, cycle)
+            looped.error_code = "chain_cycle"
+            self._last_error_code[instance_id] = (cycle, looped.error_code)
+            return looped
         # Who answers at the far end of this hop right now: the crew the
         # credential below is for. Recorded only once that credential is
         # stored, so a refused connect leaves nothing behind.
@@ -532,8 +557,7 @@ async def connect(
         # serves no dashboard: the mint fails, this method returns an error
         # status, and the forward it already installed is torn down -- so the
         # pane reports a crew that will not answer about a forward that is
-        # fine. This seam is owned elsewhere, so the change here is one
-        # condition.
+        # fine.
         if params.method != "fargate" and not is_headless_provisioner(inst.provisioner_id):
             try:
                 # Already minted above for a chained crew, because its reply is
@@ -593,9 +617,11 @@ async def connect(
         # unexpected drop gets a full fresh recovery budget instead of tripping
         # the cap immediately.
         self._recover_attempts.pop(instance_id, None)
+        self._recover_since.pop(instance_id, None)
         # Connected cleanly — drop any retained failure reason from a prior
         # attempt so status() does not report a stale error.
         self._last_error.pop(instance_id, None)
+        self._last_error_code.pop(instance_id, None)
         return tunnel.status
 
 
@@ -692,7 +718,9 @@ async def _teardown_locked(self: SshTunnelManager, instance_id: str, *, keep_int
     # that credential by a pane that has not noticed anything.
     self._apply_hop_holds(leases)
     self._recover_attempts.pop(instance_id, None)
+    self._recover_since.pop(instance_id, None)
     self._last_error.pop(instance_id, None)
+    self._last_error_code.pop(instance_id, None)
     # A teardown ends the generation: a slow unlocked mint or rebuild in
     # flight captured the pre-teardown stamp, and this bump is what lets
     # the epoch compares at their store/record sites refuse the result —
@@ -738,7 +766,12 @@ async def _teardown_locked(self: SshTunnelManager, instance_id: str, *, keep_int
     return tunnel is not None
 
 
-async def reconfigure(self: SshTunnelManager, instance_id: str, apply: Callable[[], _T]) -> _T:
+async def reconfigure(
+    self: SshTunnelManager,
+    instance_id: str,
+    apply: Callable[[], _T],
+    needs_teardown: Callable[[], bool] | None = None,
+) -> _T:
     """Tear the tunnel down and rewrite its coordinates as ONE operation.
 
     Editing the host/port/transport of a live instance is two steps that must
@@ -752,8 +785,18 @@ async def reconfigure(self: SshTunnelManager, instance_id: str, apply: Callable[
     ``apply`` performs the persistence and returns whatever the caller needs;
     it runs on a worker thread because the registry write is blocking, so the
     event loop is not held while the lock is.
+
+    ``needs_teardown``, when given, runs the same way under the lock first,
+    because whether an edit moves the tunnel depends on the record as it is
+    then. False writes in that same hold of the lock and touches nothing else,
+    so a tunnel the edit does not move keeps its self-heal; True goes on to the
+    barrier and the teardown below.
     """
-    # The barrier goes up FIRST, with no await before it, so no recovery can
+    if needs_teardown is not None:
+        async with self._lock:
+            if not await asyncio.to_thread(needs_teardown):
+                return await _write_out(apply)
+    # The barrier goes up before the cancellation's first await, so no recovery can
     # be scheduled for this instance from here on (see `_reconfiguring`).
     # Cancellation then runs OUTSIDE the lock, because a recovery task may
     # itself be waiting for that lock and awaiting it while holding the lock
@@ -795,30 +838,46 @@ async def _reconfigure_locked(
         # the tunnel stays tracked (see _teardown_locked), and the caller is
         # told to disconnect and retry.
         await self._teardown_locked(instance_id, keep_intent=True)
-        # The write is shielded: if this request's task is cancelled (the
-        # client hung up), the worker thread keeps going regardless, and an
-        # unshielded await would unwind the `async with` and release the lock
-        # while that write was still in flight — letting a concurrent connect
-        # read the pre-edit coordinates. Awaiting it out under the lock keeps
-        # the critical section honest, then the cancellation propagates.
-        write = asyncio.ensure_future(asyncio.to_thread(apply))
-        try:
-            return await asyncio.shield(write)
-        except asyncio.CancelledError:
-            await asyncio.wait({write})
-            raise
+        return await _write_out(apply)
+
+
+async def _write_out(apply: Callable[[], _T]) -> _T:
+    """Run the record write *apply* on a worker thread, under the caller's lock.
+
+    The write is shielded: if this request's task is cancelled (the client hung
+    up), the worker thread keeps going regardless, and an unshielded await would
+    unwind the caller's `async with` and release the lock while that write was
+    still in flight — letting a concurrent connect read the pre-edit
+    coordinates. Awaiting it out keeps the critical section honest, then the
+    cancellation propagates.
+    """
+    write = asyncio.ensure_future(asyncio.to_thread(apply))
+    try:
+        return await asyncio.shield(write)
+    except asyncio.CancelledError:
+        await asyncio.wait({write})
+        raise
 
 
 async def shutdown(self: SshTunnelManager) -> None:
     """Tear down all tunnels (gateway shutdown). Leaves registry hints intact
     so lazy reconnect can revive the last-active instance next startup."""
     async with self._lock:
+        # Closed FIRST: a child that dies while the stops below run reaches
+        # ``_on_tunnel_exit`` after the cancel loop and the window sweep, and
+        # would otherwise schedule a recovery that runs from the registry row
+        # once this returns. The flag is what that seam, ``_retry_recovery``
+        # and a recovery's own phase 1 read.
+        self._shut_down = True
         # End every generation FIRST, before any await below: cancellation
         # of an in-flight self-heal can be swallowed inside
         # _SshTunnel.stop(), and a survivor that still saw its expected
         # stamp would reinstall a child after this cleanup. With the stamp
         # moved, its gated install and record refuse instead.
-        for instance_id in list(self._tunnels):
+        # A recovery running from the registry row (``_recover_tiers``) has no
+        # tunnel tracked until its rebuild installs one, so the instances with a
+        # recovery in flight are fenced as well.
+        for instance_id in set(self._tunnels) | set(self._recovery_by_instance):
             self._tunnel_epoch[instance_id] = self._tunnel_epoch.get(instance_id, 0) + 1
         # Cancel any in-flight self-heal so it can't resurrect a tunnel
         # after shutdown.
@@ -827,17 +886,27 @@ async def shutdown(self: SshTunnelManager) -> None:
                 task.cancel()
         self._remote_updates.cancel_all()
         self._recover_attempts.clear()
+        self._recover_since.clear()
         for instance_id in list(self._refresh_tasks):
             self._cancel_token_refresh(instance_id)
-        ids = list(self._tunnels)
-        for instance_id in ids:
-            tunnel = self._tunnels.pop(instance_id, None)
+
+        async def _stop(instance_id: str) -> None:
+            tunnel = self._tunnels.get(instance_id)
             self._tokens.pop(instance_id, None)
             self._peer_sessions.pop(instance_id, None)
             self._chained_far_end.pop(instance_id, None)
             if tunnel is not None:
                 with contextlib.suppress(Exception):
                     await tunnel.stop()
+            # Only once the stop has returned: a shutdown cut mid-stop leaves the
+            # tunnel here, so the next shutdown (the gateway's exit path) stops it.
+            self._tunnels.pop(instance_id, None)
+
+        ids = list(self._tunnels)
+        # All at once: a forwarder that ignores SIGTERM is killed only after its
+        # stop's 5 s wait, and the restart gives this whole call one 10 s bound,
+        # which stopping them in turn would outrun from the second such one on.
+        await asyncio.gather(*(_stop(instance_id) for instance_id in ids))
         # Every lent hop port goes with the process, so nothing stays bound by a
         # guard whose gateway is gone. The LEASE survives this, and
         # `sync_hop_holds` at the next startup is what re-takes the ports.
@@ -865,6 +934,17 @@ def last_error(self: SshTunnelManager, instance_id: str) -> str | None:
     even though there is no live tunnel object to query.
     """
     return self._last_error.get(instance_id)
+
+
+def last_error_code(self: SshTunnelManager, instance_id: str) -> str:
+    """The ``TunnelStatus.error_code`` of the retained failure, or ``""``.
+
+    Only while :meth:`last_error` still answers the reason it came with.
+    """
+    entry = self._last_error_code.get(instance_id)
+    if entry is None or entry[0] != self._last_error.get(instance_id):
+        return ""
+    return entry[1]
 
 
 def status_all(self: SshTunnelManager) -> dict[str, TunnelStatus]:

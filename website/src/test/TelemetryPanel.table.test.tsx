@@ -24,7 +24,7 @@
  *     it can still be acted on when it is small.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -93,14 +93,17 @@ async function mount(payload: Record<string, unknown>) {
   render(<TelemetryPanel />, { wrapper: Wrapper })
 }
 
-/** Row labels in document order for one column, identified by its header. */
+/** Row labels in document order for one column, identified by its header. A
+ *  `hidden` description copy (`TruncatedText`) is not part of a shown label. */
 function columnOrder(header: string): string[] {
   const ths = Array.from(document.querySelectorAll('thead th'))
   const idx = ths.findIndex(th => th.textContent?.startsWith(header))
   expect(idx).toBeGreaterThanOrEqual(0)
-  return Array.from(document.querySelectorAll('tbody tr')).map(
-    tr => tr.children[idx]?.textContent?.trim() ?? '',
-  )
+  return Array.from(document.querySelectorAll('tbody tr')).map(tr => {
+    const cell = tr.children[idx]?.cloneNode(true) as Element | undefined
+    cell?.querySelectorAll('[hidden]').forEach(n => n.remove())
+    return cell?.textContent?.trim() ?? ''
+  })
 }
 
 /**
@@ -246,6 +249,63 @@ describe('TelemetryPanel — group by', () => {
   })
 })
 
+describe('TelemetryPanel — origin filter', () => {
+  it("narrows the session table to one app's sessions", async () => {
+    await mount(
+      only({
+        cost: cost({
+          conversations: [convo(), convo({ slot: 'radar-item-7', category: 'app:radar', title: 'Radar item' })],
+          conversation_count: 2,
+          by_category: [
+            { name: 'dashboard', credits: 100, turns: 10, per_turn: 10, share_pct: 50, delta_pct: null },
+            { name: 'app:radar', credits: 100, turns: 10, per_turn: 10, share_pct: 50, delta_pct: null },
+          ],
+        }),
+      }),
+    )
+    await waitFor(() => expect(inTable().getByText('Radar item')).toBeInTheDocument())
+    expect(inTable().getByText('A named conversation')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter sessions by origin' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'app:radar' }))
+    await waitFor(() => expect(inTable().queryByText('A named conversation')).not.toBeInTheDocument())
+    expect(inTable().getByText('Radar item')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter sessions by origin' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'All origins' }))
+    await waitFor(() => expect(inTable().getByText('A named conversation')).toBeInTheDocument())
+  })
+
+  it("keeps an app-owned dashboard chat a link to the chat", async () => {
+    // The app stamp changes the origin, not the route: a `chat-N-<ts>` slot an app
+    // opened is still a dashboard chat that /chat can open.
+    await mount(
+      only({
+        cost: cost({
+          navigable_category: 'dashboard',
+          conversations: [
+            convo({ slot: 'chat-3-1700000000', category: 'app:radar', channel: 'dashboard', title: 'App chat' }),
+            convo({ slot: 'radar-item-7', category: 'app:radar', channel: 'other', title: 'App worker' }),
+          ],
+          conversation_count: 2,
+        }),
+      }),
+    )
+    await waitFor(() => expect(inTable().getByText('App chat')).toBeInTheDocument())
+    expect(inTable().getByRole('link', { name: 'App chat' })).toHaveAttribute(
+      'href',
+      '/chat?sid=chat-3-1700000000',
+    )
+    expect(inTable().queryByRole('link', { name: 'App worker' })).not.toBeInTheDocument()
+  })
+
+  it('offers no filter when the window has one origin', async () => {
+    await mount(only({ cost: cost() }))
+    await waitFor(() => expect(inTable().getByText('A named conversation')).toBeInTheDocument())
+    expect(screen.queryByRole('combobox', { name: 'Filter sessions by origin' })).not.toBeInTheDocument()
+  })
+})
+
 describe('TelemetryPanel — where the alarm colour goes', () => {
   it('does not paint a high peak occupancy as a fault', async () => {
     await mount(
@@ -360,13 +420,14 @@ describe('TelemetryPanel — latency distribution order', () => {
       }),
     }))
     await waitFor(() => expect(screen.getAllByText('all background').length).toBeGreaterThan(0))
-    // The session view must not show the raw enum.
-    expect(screen.queryByText('bg')).toBeNull()
+    // The session view must not show the raw enum. A `hidden` description copy
+    // of it is not shown.
+    expect(screen.queryByText('bg', { ignore: 'script, style, [hidden]' })).toBeNull()
 
     // The category grouping must agree rather than drift back to the enum.
     await userEvent.click(screen.getAllByRole('radio', { name: 'Origin' })[0])
     await waitFor(() => expect(screen.getAllByText('all background').length).toBeGreaterThan(0))
-    expect(screen.queryByText('bg')).toBeNull()
+    expect(screen.queryByText('bg', { ignore: 'script, style, [hidden]' })).toBeNull()
   })
 
   it('gives each trend day a resolvable height so the bars are visible', async () => {
@@ -404,6 +465,29 @@ describe('TelemetryPanel — latency distribution order', () => {
     // The tallest sample in the fixture defines the peak, so its bar is full height.
     expect(heights[0]).toBe('100%')
     expect(heights.every(h => parseFloat(h) > 0)).toBe(true)
+  })
+
+  it('labels a trend day with no cold start as a dash, not as an instant start', async () => {
+    // A day with no cold start reports 0 and its column is drawn empty; its label
+    // must say the same absence instead of "cold 0 ms".
+    await mount(
+      only({
+        startup: {
+          overall: stat({ count: 3 }), cold: stat(), warm: stat(),
+          outcome: { ready: 3 },
+          daily: [
+            { date: '2026-07-02', count: 2, cold_p50_ms: 6000, warm_p50_ms: 2000 },
+            { date: '2026-07-03', count: 3, cold_p50_ms: 0, warm_p50_ms: 2500 },
+          ],
+          distribution: { buckets: [], bounds: [] },
+          phases: [],
+          by_channel: [],
+        },
+      }),
+    )
+    const day = await screen.findByRole('img', { name: /2026-07-03/ })
+    expect(day.getAttribute('aria-label')).toContain('cold —')
+    expect(day.getAttribute('title')).toBe(day.getAttribute('aria-label'))
   })
 
   it('renders buckets in bound order, not by sample count', async () => {

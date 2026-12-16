@@ -33,12 +33,14 @@ def test_resolution_preserves_platform_command_spelling(
         patch.setattr(rewriter.platform_compat, "IS_WINDOWS", is_windows)
         patch.setattr(rewriter.os.path, "isfile", lambda path: True)
         patch.setattr(rewriter.os, "access", lambda path, mode: True)
-        # The pre-fix implementation takes this branch. Returning a different
-        # spelling makes its absolute-command regression an assertion failure.
+        # An implementation that trusts realpath's spelling takes this branch.
+        # Returning a different spelling turns that bug into an assertion failure.
         patch.setattr(rewriter.os.path, "realpath", lambda path: actual)
         resolved = rewriter._resolve_target_command(raw if absolute else "demo-mcp", {}, notes)
 
-    expected = actual if is_windows and not absolute else raw
+    # An absolute command heals too: its only flaw is the PATHEXT extension
+    # an older build persisted, the one spelling saved_command_casing repairs.
+    expected = actual if is_windows else raw
     assert resolved == expected
     assert notes.which_results == ({} if absolute else {f"demo-mcp\0{tmp_path}": expected})
 
@@ -144,7 +146,7 @@ def test_native_windows_stub_and_daemon_use_on_disk_casing(
     assert raw == str(bin_dir / f"{bare}.EXE")
     assert raw != str(exe)
     servers = {"demo": {"command": raw if absolute else bare, "args": ["--stdio"]}}
-    spec = {"name": "case-agent", "mcpServers": {} if injected else servers}
+    spec = {"name": "case-agent", "mcpServers": {} if injected else servers, "tools": ["*"]}
     notes = rewriter._RewritePassNotes()
     result, wrapped = rewriter._rewrite_single_spec(
         spec,
@@ -159,7 +161,10 @@ def test_native_windows_stub_and_daemon_use_on_disk_casing(
     )
 
     assert wrapped == 1
-    expected_command = raw if absolute else str(exe)
+    # An absolute command heals only a PATHEXT extension on an exact stem
+    # (saved_command_casing); a stem spelled differently stays as written.
+    heals = not absolute or exe.stem == bare
+    expected_command = str(exe) if heals else raw
     flags = expand_stub_flags(result["mcpServers"]["demo"]["args"])
     assert flags[flags.index("--target-command") + 1] == expected_command
     targets: dict[str, str] = {}
@@ -197,3 +202,28 @@ def test_basename_matching_never_selects_an_ambiguous_alias(
         )
         resolved = rewriter._resolve_target_command("demo-mcp", {}, None)
     assert resolved == str(tmp_path / expected)
+
+
+def test_the_managed_launcher_found_on_path_keeps_its_on_disk_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The PATH step of the launcher resolver names the file as it is on disk.
+
+    ``shutil.which`` appends the PATHEXT spelling (``kirocrew.EXE``); the managed
+    ``kirocrew-core`` entry built from it must equal the command the rewriter's
+    absolute-path check emits for that same file (``kirocrew.exe``).
+    """
+    from kiro_crew import agent
+
+    actual = tmp_path / "kirocrew.exe"
+    actual.write_bytes(b"MZ compiled launcher, never executed")
+    actual.chmod(0o755)
+    monkeypatch.setattr(agent, "_KIROCREW_BIN", None)
+    monkeypatch.setattr(agent, "_kirocrew_bin_subpath", lambda root: tmp_path / "none" / "kc")
+    monkeypatch.setattr(agent.shutil, "which", lambda command: str(tmp_path / "kirocrew.EXE"))
+    monkeypatch.setattr(agent.platform_compat, "IS_WINDOWS", True)
+
+    resolved = agent._resolve_kirocrew_bin()
+
+    assert resolved == str(actual)
+    assert rewriter._resolve_target_command(resolved, {}, None) == resolved

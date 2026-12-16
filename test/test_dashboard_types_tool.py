@@ -95,11 +95,6 @@ class TestTheRenderedCatalog:
         assert "not read -- see the note below" in out
         assert "NOT the same as 0" in out
 
-    def test_the_owner_served_fold_says_why_it_is_unread(self) -> None:
-        out = _render_types(dt.describe({}))
-        assert "owner-served" in out
-        assert f"`{projection.OWNER_SERVED_SLOT_PROJECTION}` fold is always this way" in out
-
     def test_the_note_is_absent_when_every_position_was_read(self) -> None:
         """Said once and only when it applies: a reader whose every fold came back
         with a number should not spend context on a caveat about none of them."""
@@ -115,17 +110,21 @@ class TestTheRenderedCatalog:
         assert "last.decision: string" in out
         assert '"properties"' not in out
 
-    def test_an_array_says_a_path_cannot_reach_inside_it(self) -> None:
-        out = _render_types(dt.describe({}))
-        assert "moments: array -- a path cannot reach inside it" in out
-
-    def test_an_opaque_object_names_its_key(self) -> None:
-        out = _render_types(dt.describe({}))
-        assert "by_model: object, keyed by a model id" in out
-
-    def test_a_nullable_leaf_is_marked(self) -> None:
-        out = _render_types(dt.describe({}))
-        assert "parent_item: string (may be null)" in out
+    @pytest.mark.parametrize(
+        "line",
+        [
+            pytest.param(
+                "moments: array -- a path cannot reach inside it",
+                id="an_array_says_a_path_cannot_reach_inside_it",
+            ),
+            pytest.param(
+                "by_model: object, keyed by a model id", id="an_opaque_object_names_its_key"
+            ),
+            pytest.param("parent_item: string (may be null)", id="a_nullable_leaf_is_marked"),
+        ],
+    )
+    def test_the_catalog_says(self, line: str) -> None:
+        assert line in _render_types(dt.describe({}))
 
     def test_an_empty_catalog_is_reported_rather_than_rendered_blank(self) -> None:
         out = _render_types({"types": []})
@@ -177,17 +176,6 @@ class TestFoldedThrough:
     def test_no_slot_and_no_unit_reads_nothing_and_claims_nothing(self) -> None:
         reached = _folded_through("", "")
         assert set(reached.values()) == {None}
-
-    def test_the_owner_served_fold_is_never_read_generically(self) -> None:
-        """Its owner puts the recorded order ahead of the header clock and pins the
-        live unit last. A generic read has neither fact, so this route does not make
-        one -- it does not merely discard the answer."""
-        with patch.object(projection, "read_slot_projection") as mock_read:
-            mock_read.side_effect = lambda slot, name: projection.Projection(name, 5, {})
-            reached = _folded_through("slot-a", "")
-        asked = {call.args[1] for call in mock_read.call_args_list}
-        assert projection.OWNER_SERVED_SLOT_PROJECTION not in asked
-        assert reached[projection.OWNER_SERVED_SLOT_PROJECTION] is None
 
     def test_a_slot_fold_reports_the_seq_its_value_reflects(self) -> None:
         with patch.object(projection, "read_slot_projection") as mock_read:

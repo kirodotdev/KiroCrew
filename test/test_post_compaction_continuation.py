@@ -8,7 +8,7 @@ Three layers are covered, in the order the signal travels:
    adapter emits them as ordinary ``agent_message_chunk`` text, indistinguishable
    from model prose to any ACP client, so exact-literal matching is the whole
    contract and drift in either direction is what these tests pin.
-2. ``AcpClient._settle_claude_compaction`` -- an AUTOMATIC mid-turn compaction
+2. ``ClaudeAcpClient._settle_claude_compaction`` -- an AUTOMATIC mid-turn compaction
    sends the ``started`` notice and then no terminal at all (the adapter emits
    "Compacting completed." only from the SDK's ``compact_result`` status, which
    is the MANUAL ``/compact`` signal; the automatic path takes ``compact_boundary``
@@ -34,7 +34,7 @@ import re
 import pytest
 
 from kiro_crew.acp._dispatch import parse_claude_compaction_notice
-from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
 from kiro_crew.acp.types import (
     EVENT_COMPACTION_STATUS,
     STOP_REASON_CANCELLED,
@@ -49,9 +49,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.state import COMPACTION_RECOVERY_PREFIX
 
-# --------------------------------------------------------------------------- #
 # 1. ACP-layer notice translation
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -113,9 +111,7 @@ def test_started_and_completed_are_distinguishable() -> None:
     assert started[0] != completed[0]
 
 
-# --------------------------------------------------------------------------- #
 # 2. The synthesized terminal for an automatic compaction
-# --------------------------------------------------------------------------- #
 
 
 def _bare_client(*, claude: bool = True) -> AcpClient:
@@ -124,9 +120,8 @@ def _bare_client(*, claude: bool = True) -> AcpClient:
     Constructed without ``__init__`` on purpose: the real one spawns a backend
     process, and these two helpers are pure state transitions over four fields.
     """
-    client = AcpClient.__new__(AcpClient)
-    # `_is_claude` is a read-only property over `backend`; set the field it reads
-    # rather than shadowing the property, so the test exercises the real seam.
+    cls = ClaudeAcpClient if claude else AcpClient
+    client = cls.__new__(cls)
     client._acp_backend = ACP_BACKEND_CLAUDE if claude else ACP_BACKEND_KIRO
     client._claude_compaction_pending = False
     client._compaction_failed_at = None
@@ -247,13 +242,11 @@ def test_other_backends_are_never_reinterpreted() -> None:
     transcript (the caller drops the chunk once an event comes back).
     """
     client = _bare_client(claude=False)
-    assert client._claude_compaction_event("Compacting...") is None
-    assert not client._claude_compaction_pending
+    assert client._harness_compaction_event("Compacting...") is None
+    assert client._settle_harness_compaction(STOP_REASON_END_TURN) is None
 
 
-# --------------------------------------------------------------------------- #
 # 3. The dashboard's continuation decision
-# --------------------------------------------------------------------------- #
 
 #: The arguments for a turn that SHOULD be continued: context was compacted
 #: mid-turn, the compaction settled, and the turn then ended clean with nothing
@@ -352,9 +345,7 @@ def test_whitespace_only_final_segment_still_fires() -> None:
     assert should_continue_after_compaction(**args)  # type: ignore[arg-type]
 
 
-# --------------------------------------------------------------------------- #
 # The injected prompt
-# --------------------------------------------------------------------------- #
 
 
 def test_continuation_prompt_shape() -> None:
@@ -369,9 +360,7 @@ def test_continuation_prompt_shape() -> None:
     assert "already completed" in body
 
 
-# --------------------------------------------------------------------------- #
 # The runner wiring
-# --------------------------------------------------------------------------- #
 
 
 def test_the_runner_gates_continuation_on_completed_not_on_any_terminal() -> None:
@@ -380,9 +369,9 @@ def test_the_runner_gates_continuation_on_completed_not_on_any_terminal() -> Non
     `_broadcast_compaction_result` returns a message for BOTH terminals, so the
     turn-scoped `saw_compaction` is True after a FAILED compaction too. Passing it
     here would queue a continuation asserting a summary exists when none does.
-    Read from source because the branch lives inside the runner's single very long
-    turn function, which cannot be driven in a unit test -- the wiring is the whole
-    risk, so the wiring is what is pinned.
+    Read from source because the branch lives inside a turn phase, ``_turn_settle_answer``
+    in ``chat_turn/segment_flush.py``, which cannot be driven in a unit test -- the wiring
+    is the whole risk, so the wiring is what is pinned.
     """
     runner = (
         pathlib.Path(__file__).resolve().parents[1]
@@ -409,9 +398,7 @@ def test_the_runner_gates_continuation_on_completed_not_on_any_terminal() -> Non
     ), '_compaction_completed must be guarded by an `event.text == "completed"` check'
 
 
-# --------------------------------------------------------------------------- #
 # 4. The never-delete-a-chunk invariant
-# --------------------------------------------------------------------------- #
 
 
 def test_an_ordinary_chunk_is_not_flagged_a_control_notice() -> None:
@@ -444,8 +431,8 @@ def test_the_dispatch_path_flags_the_notice_chunk_it_forwards() -> None:
 def _runner_source() -> str:
     """The runner's source text, for the invariants that can only be pinned there.
 
-    The terminal branch chain lives inside a ~5000-line async generator that no
-    unit test can drive, so the shape of the decision is what gets pinned.
+    The terminal branch chain lives in ``_turn_settle_answer`` (``segment_flush``), a
+    turn phase no unit test can drive, so the shape of the decision is what gets pinned.
     """
     runner = (
         pathlib.Path(__file__).resolve().parents[1]
@@ -473,7 +460,7 @@ def test_a_notice_is_recorded_without_touching_the_text_path() -> None:
     """
     src = _runner_source()
     assert re.search(
-        r"\n\s*(?:turn\.)?assistant_text \+= safe_chunk\n"
+        r"\n\s*(?:(?:turn\.)?assistant_text \+= safe_chunk|turn\.append_assistant_text\(safe_chunk\))\n"
         r"\s*if event\.control_notice:\n"
         r"(?:\s*#[^\n]*\n)*"
         r"\s*_compaction_notice_chunks\.append\(safe_chunk\)",
@@ -482,12 +469,11 @@ def test_a_notice_is_recorded_without_touching_the_text_path() -> None:
 
 
 def test_the_answer_branch_tests_the_answer_not_the_raw_segment() -> None:
-    """The terminal chain head must test ``_answer_text``.
+    """The terminal chain tests only answer text emitted after compaction.
 
-    That branch is where "the turn answered" is decided and the post-compaction
-    continuation is an ``elif`` UNDER it, so testing the raw accumulator would
-    let a notice shadow the continuation and leave the request unanswered --
-    the hang this PR exists to fix.
+    Both the raw accumulator and ``_answer_text`` can contain a pre-compaction
+    fragment when the terminal is synthesized at turn end. Either would shadow
+    the continuation and leave the request unanswered.
     """
     src = _runner_source()
     assert re.search(
@@ -495,7 +481,7 @@ def test_the_answer_branch_tests_the_answer_not_the_raw_segment() -> None:
         r"\s*(?:turn\.)?assistant_text, _compaction_notice_chunks\s*\n?\s*\)\n",
         src,
     ), "the answer text must be derived once, before the terminal chain"
-    chain_head = src.index("\n        if _answer_text:\n")
+    chain_head = re.search(r"\n(?:    ){1,2}if _branch_answer_text:\n", src).start()
     continuation_branch = src.index("should_continue_after_compaction(")
     assert chain_head < continuation_branch, (
         "the continuation branch is an elif below the answer branch -- if that "
@@ -504,7 +490,7 @@ def test_the_answer_branch_tests_the_answer_not_the_raw_segment() -> None:
     assert re.search(
         r"user_requested_compaction=\(first_word == \"/compact\"\),\n"
         r"(?:\s*#[^\n]*\n)*"
-        r"\s*final_segment_text=_answer_text,",
+        r"\s*final_segment_text=_continuation_answer_text,",
         src,
     ), "the post-compaction gate must be asked about the ANSWER text"
 
@@ -519,7 +505,7 @@ def test_a_notice_only_turn_is_still_flushed() -> None:
     """
     src = _runner_source()
     match = re.search(
-        r"\n\s*if (?:turn\.)?assistant_text and not _answer_text:\n"
+        r"\n\s*if (?:turn\.)?assistant_text and not _branch_answer_text:\n"
         r"\s*_flush_text_stream\(turn\)\n"
         r"\s*_flush_segment\(state, slot, (?:turn\.)?assistant_text, broadcast=False\)\n",
         src,
@@ -527,7 +513,7 @@ def test_a_notice_only_turn_is_still_flushed() -> None:
     assert match, "a notice-only turn must flush its text in its own block"
     # ...and that block must sit ABOVE the chain, otherwise it is just another
     # branch competing with the continuation instead of falling through to it.
-    assert match.start() < src.index("\n        if _answer_text:\n"), (
+    assert match.start() < re.search(r"\n(?:    ){1,2}if _branch_answer_text:\n", src).start(), (
         "the notice-only flush must precede the terminal chain so the turn "
         "falls through to the post-compaction continuation"
     )
@@ -572,7 +558,7 @@ def test_an_observed_terminal_is_not_marked_synthesized() -> None:
 
 
 def test_no_chunk_path_drops_the_text_on_a_notice() -> None:
-    """No ``_claude_compaction_event`` call site may skip its chunk.
+    """No ``_harness_compaction_event`` call site may skip its chunk.
 
     The three chunk paths live inside very long async generators that cannot be
     driven from a unit test, and the deletion this invariant forbids is exactly a
@@ -583,7 +569,7 @@ def test_no_chunk_path_drops_the_text_on_a_notice() -> None:
     acp = pathlib.Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "acp"
     src = "".join(p.read_text(encoding="utf-8") for p in sorted(acp.glob("client*.py")))
     lines = src.splitlines()
-    calls = [i for i, ln in enumerate(lines) if "_claude_compaction_event(chunk)" in ln]
+    calls = [i for i, ln in enumerate(lines) if "_harness_compaction_event(chunk)" in ln]
     assert len(calls) == 3, f"expected the three chunk paths, found {len(calls)}"
     for i in calls:
         window = "\n".join(lines[i : i + 4])
@@ -599,15 +585,18 @@ def test_the_runner_only_clears_text_on_an_observed_terminal() -> None:
     It is yielded after every text chunk of the turn, so clearing
     ``assistant_text`` on it deletes whatever the backend produced after
     compacting -- the exact data loss this invariant rules out. Pinned in source
-    for the same reason as the sibling wiring test: the branch sits inside the
-    runner's single very long turn function.
+    for the same reason as the sibling wiring test: the branch sits inside a turn
+    phase, ``_on_compaction_status`` in ``chat_turn/session_events.py``.
 
     The window admits the leaked-tool-call scan that sits ahead of the reset (a
     leak streamed before the boundary is invisible to the turn-end gates once
     the accumulator is cleared, so the scan has to read it here). Only that
     named statement and comments are allowed through: an arbitrary statement
     between the guard and the reset still fails, which is what keeps this from
-    degrading into "the two lines appear somewhere in the file".
+    degrading into "the two lines appear somewhere in the file". The reset drops
+    the wire redactor's withheld tail first (``_drop_wire_tail``), which settles a
+    run held at an earlier tool call while the segment it may belong to is still
+    there to be cleared with it.
     """
     runner = (
         pathlib.Path(__file__).resolve().parents[1]
@@ -629,9 +618,194 @@ def test_the_runner_only_clears_text_on_an_observed_terminal() -> None:
         r"|(?:turn\.)?assistant_text|\))\n)*"
     )
     assert re.search(
-        r"if not event\.synthesized:[ \t]*\n"
-        + filler
-        + r'[ \t]*(?:turn\.)?assistant_text = (?:""|_cleared_segment_text\(slot\))[ \t]*\n'
-        r"[ \t]*_wsred\.reset\(\)",
+        r"if not event\.synthesized:[ \t]*\n" + filler + r"[ \t]*_drop_wire_tail\(turn\)[ \t]*\n"
+        r'[ \t]*(?:turn\.)?assistant_text = (?:""|_cleared_segment_text\(slot\))[ \t]*\n',
         src,
     ), "the compaction-terminal text reset must be guarded by `not event.synthesized`"
+
+
+_FRAGMENT = "The dashboard itself is current; nothing else outstanding and"
+
+
+async def _drive_compaction_turn(tmp_path: pathlib.Path, events: list[AcpEvent]):
+    """Run the real dashboard runner over *events*.
+
+    Returns the state, the slot and whether the one post-compaction
+    continuation was queued.
+    """
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from test_dashboard_chat_empty_response import TestEmptyResponseRetry
+
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    state, slot, client, run_chat = TestEmptyResponseRetry()._make_state_and_slot(tmp_path)
+
+    async def stream(_message: str):
+        for event in events:
+            yield event
+
+    client.stream = stream
+    client.stream_command = stream
+    queued: list[tuple[object, ...]] = []
+    original_queue_insert = _ChatSlot.queue_insert
+
+    def record_queue(self_slot, *args, **kwargs):
+        queued.append(args)
+        return original_queue_insert(self_slot, *args, **kwargs)
+
+    with (
+        patch.object(_ChatSlot, "queue_insert", record_queue),
+        patch(
+            "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
+            new=AsyncMock(return_value=False),
+        ),
+    ):
+        await run_chat(state, slot, "finish the reply")
+        tasks = list(state._background_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+    continued = any(len(args) > 1 and args[1] == _COMPACTION_CONTINUE_MSG for args in queued)
+    return state, slot, continued
+
+
+def _assistant_transcript(slot) -> str:
+    return "".join(
+        message.get("content", "")
+        for message in slot.messages
+        if message.get("role") == "assistant"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("post_compaction_text", "expects_continuation"),
+    [("", True), (" the rest of the answer.", False)],
+)
+async def test_runner_continues_a_pre_compaction_fragment(
+    tmp_path: pathlib.Path, post_compaction_text: str, expects_continuation: bool
+) -> None:
+    """The turn preserves every chunk and resumes an unfinished answer."""
+    from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK
+
+    events = [
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text=_FRAGMENT),
+        AcpEvent(kind=EVENT_COMPACTION_STATUS, text="started"),
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text="Compacting...", control_notice=True),
+    ]
+    if post_compaction_text:
+        events.append(AcpEvent(kind=EVENT_TEXT_CHUNK, text=post_compaction_text))
+    events += [
+        AcpEvent(kind=EVENT_COMPACTION_STATUS, text="completed", synthesized=True),
+        AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
+    ]
+    state, slot, continued = await _drive_compaction_turn(tmp_path, events)
+
+    transcript = _assistant_transcript(slot)
+    assert _FRAGMENT in transcript
+    assert post_compaction_text in transcript
+    streamed = "".join(
+        call.args[1].get("content", "")
+        for call in state.broadcast_ws.call_args_list
+        if call.args and call.args[0] == "chat_chunk"
+    )
+    assert _FRAGMENT in streamed
+    assert post_compaction_text in streamed
+    assert continued is expects_continuation, slot.messages
+    if expects_continuation:
+        assert any(
+            "continuing automatically" in message.get("content", "") for message in slot.messages
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("post_tool_text", "expects_continuation"),
+    [("", True), ("Done.", False)],
+)
+async def test_a_segment_cut_after_compaction_is_judged_on_its_own_text(
+    tmp_path: pathlib.Path, post_tool_text: str, expects_continuation: bool
+) -> None:
+    """A tool call after the compaction starts a segment the gate judges whole.
+
+    The narration before the tool is flushed with the cut, so a turn that then
+    ends silently gave no answer after the compaction and is continued. An
+    answer after the tool counts in full, even one shorter than the fragment
+    that preceded the compaction.
+    """
+    from kiro_crew.acp.types import (
+        EVENT_COMPLETE,
+        EVENT_TEXT_CHUNK,
+        EVENT_TOOL_CALL,
+        EVENT_TOOL_RESULT,
+    )
+
+    assert len(post_tool_text) < len(_FRAGMENT)
+    events = [
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text=_FRAGMENT),
+        AcpEvent(kind=EVENT_COMPACTION_STATUS, text="started"),
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text="Compacting...", control_notice=True),
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text=" Let me run the tests."),
+        AcpEvent(
+            kind=EVENT_TOOL_CALL,
+            title="Reading test results",
+            tool_kind="read",
+            tool_input="{}",
+            tool_call_id="read-1",
+            tool_name="fs_read",
+            tool_identity_trusted=True,
+        ),
+        AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="read-1", tool_output="ok", tool_final=True),
+    ]
+    if post_tool_text:
+        events.append(AcpEvent(kind=EVENT_TEXT_CHUNK, text=post_tool_text))
+    events += [
+        AcpEvent(kind=EVENT_COMPACTION_STATUS, text="completed", synthesized=True),
+        AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
+    ]
+    _state, slot, continued = await _drive_compaction_turn(tmp_path, events)
+
+    transcript = _assistant_transcript(slot)
+    assert _FRAGMENT in transcript
+    assert "Let me run the tests." in transcript
+    assert post_tool_text in transcript
+    assert continued is expects_continuation, slot.messages
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_explained_before_compaction_takes_the_streamed_refusal_path(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal's explanation answers the turn wherever it streamed.
+
+    Streamed before a compaction, it still reaches the streamed-explanation refusal
+    card, which quotes it (``streamed_text``), not the no-text refusal branch, and
+    the turn is not continued.
+    """
+    from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_REFUSAL
+    from kiro_crew.dashboard import chat_runner
+
+    explanation = "I can't help with that request, because it asks for"
+    cards: list[dict] = []
+    real_card = chat_runner.refusal_card_text
+
+    def _recording_card(refusal, **kwargs):
+        cards.append(kwargs)
+        return real_card(refusal, **kwargs)
+
+    monkeypatch.setattr(chat_runner, "refusal_card_text", _recording_card)
+    events = [
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text=explanation),
+        AcpEvent(kind=EVENT_COMPACTION_STATUS, text="started"),
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text="Compacting...", control_notice=True),
+        AcpEvent(kind=EVENT_COMPACTION_STATUS, text="completed", synthesized=True),
+        AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_REFUSAL),
+    ]
+    _state, slot, continued = await _drive_compaction_turn(tmp_path, events)
+
+    assert continued is False
+    assert [explanation in str(card.get("streamed_text") or "") for card in cards] == [True]
+    assert explanation in _assistant_transcript(slot)

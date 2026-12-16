@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -38,6 +38,7 @@ vi.mock('../store', () => ({
 
 import PromptsTab from '../pages/overview/PromptsTab'
 import { parsePromptContent, assemblePromptContent } from '../components/PromptForm'
+import { parse as parseYaml } from 'yaml'
 
 const USER_PROMPT = {
   name: 'my-prompt', fullName: 'my-prompt', description: 'mine',
@@ -57,11 +58,23 @@ function renderTab() {
   )
 }
 
-/** Select a prompt in the list pane so the detail pane renders it. The list
- *  row shows the bare stem; the detail header shows the full invocation name. */
+/** Wait until the detail pane renders the answer to its latest read. That the
+ *  read was CALLED says nothing about what the pane shows: the pane holds its
+ *  loading placeholder until the response's own render commits, and on a
+ *  loaded host that render can land after a call-wait has returned. With the
+ *  editor closed, a read in flight after a click always has the placeholder on
+ *  screen, since fireEvent commits the click's render before it returns, so
+ *  the placeholder's absence is the settled read. */
+const detailSettled = () =>
+  waitFor(() => expect(screen.queryByText('Loading prompt…')).not.toBeInTheDocument())
+
+/** Select a prompt in the list pane and wait until the detail pane renders it.
+ *  The list row shows the bare stem; the detail header shows the full
+ *  invocation name. */
 async function select(name: string) {
   fireEvent.click(await screen.findByRole('option', { name: new RegExp(name) }))
   await waitFor(() => expect(mockApi.promptDetail).toHaveBeenCalled())
+  await detailSettled()
 }
 
 beforeEach(() => {
@@ -74,6 +87,13 @@ beforeEach(() => {
   mockApi.createPrompt.mockResolvedValue({ ok: true })
   mockApi.updatePrompt.mockResolvedValue({ ok: true, hash: 'b'.repeat(64) })
   mockApi.deletePrompt.mockResolvedValue({ ok: true })
+})
+
+// A `vi.spyOn(window, ...)` spy outlives its test unless restored, and a later
+// `vi.spyOn` on the same method returns that same spy with its calls intact. So
+// a confirm one test triggered reads as a confirm in whichever test runs next.
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('PromptsTab authoring', () => {
@@ -210,7 +230,7 @@ describe('PromptsTab authoring', () => {
 
     await waitFor(() => expect(mockApi.updatePrompt).toHaveBeenCalledWith(
       // The 4th argument is the edit base: the hash the detail read handed out,
-      // presented back so the server can refuse a save over someone else's edit.
+      // presented back so the server can refuse a save over an edit by another writer.
       'my-prompt', 'global', '---\ndescription: mine\n---\n\nedited body', 'a'.repeat(64),
     ))
   })
@@ -526,7 +546,11 @@ describe('PromptsTab authoring', () => {
     await waitFor(() => expect(mockApi.promptDetail).toHaveBeenCalledTimes(2))
 
     // The fresh read disarms the retry: the pane now shows the file as it is,
-    // so a further same-row click is the ordinary no-op again.
+    // so a further same-row click is the ordinary no-op again. Only once that
+    // read has landed: a click while it is in flight reloads, and the query
+    // cache folds that reload into the pending request, so the count below
+    // would hold even if the read never disarmed anything.
+    await detailSettled()
     fireEvent.click(screen.getByRole('option', { name: /my-prompt/ }))
     expect(mockApi.promptDetail).toHaveBeenCalledTimes(2)
   })
@@ -665,6 +689,7 @@ describe('PromptsTab feedback', () => {
     await waitFor(() => expect(create).toBeDisabled())
     expect(mockApi.createPrompt).toHaveBeenCalledTimes(1)
     release({ ok: true })
+    await waitFor(() => expect(screen.queryByPlaceholderText('my-prompt-name')).not.toBeInTheDocument())
   })
 
   it('shows the list and detail panes side by side, with a selection', async () => {
@@ -674,7 +699,9 @@ describe('PromptsTab feedback', () => {
     // always on screen, and a blank detail pane reads as a broken tab.
     await waitFor(() => expect(mockApi.promptDetail).toHaveBeenCalled())
     expect(screen.getByRole('listbox')).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: /my-prompt/ })).toHaveAttribute('aria-selected', 'true')
+    // The selection effect fires the read before React commits the selected
+    // row, so wait for the row itself.
+    await waitFor(() => expect(screen.getByRole('option', { name: /my-prompt/ })).toHaveAttribute('aria-selected', 'true'))
     expect(screen.getByRole('option', { name: /sop/ })).toHaveAttribute('aria-selected', 'false')
   })
 
@@ -755,6 +782,8 @@ describe('PromptsTab in-flight writes', () => {
     fireEvent.click(await screen.findByText('Edit'))
 
     fireEvent.click(screen.getByRole('option', { name: /other/ }))
+    await waitFor(() => expect(mockApi.promptDetail).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByRole('option', { name: /other/ })).toHaveAttribute('aria-selected', 'true'))
     expect(confirmSpy).not.toHaveBeenCalled()
     confirmSpy.mockRestore()
   })
@@ -829,6 +858,7 @@ describe('PromptsTab in-flight writes', () => {
     await waitFor(() => expect(screen.getByText('Cancel')).toBeDisabled())
     expect(screen.getByPlaceholderText('my-prompt-name')).toBeInTheDocument()
     release({ ok: true })
+    await waitFor(() => expect(screen.queryByPlaceholderText('my-prompt-name')).not.toBeInTheDocument())
   })
 })
 
@@ -976,6 +1006,26 @@ describe('assemblePromptContent — the frontmatter block is the author\'s text'
     expect(round(raw, '')).toBe('---\nowner: me\n---\n\nBody\n')
   })
 
+  it('keeps an empty description where dropping it would add a line to a block above', () => {
+    // Under `|+` a block's trailing blank lines are content. Dropping the line
+    // between `note` and the blank line would make `note` read `Ship.\n\n`.
+    const fields = (text: string) => parseYaml(`${text.split('\n---\n')[0].slice(4)}\n`)
+    const raw = '---\nnote: |+\n  Ship.\ndescription: d\n\n---\n\nBody\n'
+    const out = round(raw, '')
+    expect(out).toBe('---\nnote: |+\n  Ship.\ndescription:\n\n---\n\nBody\n')
+    expect(fields(out)).toEqual({ note: 'Ship.\n', description: null })
+    expect(parsePromptContent(out, 'p', 'global').description).toBe('')
+    // The same holds for a duplicate the collapse removes.
+    expect(round('---\nnote: |+\n  Ship.\ndescription: a\n\nowner: me\ndescription: b\n---\n\nBody\n', 'c'))
+      .toBe('---\nnote: |+\n  Ship.\ndescription:\n\nowner: me\ndescription: c\n---\n\nBody\n')
+    // An indented line joins any block it follows, whatever its chomping.
+    expect(round('---\nnote: |\n  Ship.\ndescription: d\n  more\n---\n\nBody\n', ''))
+      .toBe('---\nnote: |\n  Ship.\ndescription:\n  more\n---\n\nBody\n')
+    // Below a plain field the blank line means nothing, so the field still goes.
+    expect(round('---\nowner: me\ndescription: d\n\n---\n\nBody\n', ''))
+      .toBe('---\nowner: me\n\n---\n\nBody\n')
+  })
+
   it('falls back to a bare body when clearing empties the block', () => {
     expect(round('---\ndescription: only\n---\n\nBody\n', '')).toBe('Body\n')
   })
@@ -1058,5 +1108,88 @@ describe('assemblePromptContent — the frontmatter block is the author\'s text'
     expect(round('Just body.\n')).toBe('Just body.\n')
     expect(round('Just body.\n', 'now described'))
       .toBe('---\ndescription: now described\n---\n\nJust body.\n')
+  })
+})
+
+describe('PromptsTab filter selection (#20262)', () => {
+  // A prompt listed first whose description mentions the query, then the
+  // prompt the user actually typed.
+  const MENTIONS = [
+    { ...USER_PROMPT, name: 'alpha', fullName: 'alpha', description: 'calls review', path: '~/.kiro/prompts/alpha.md' },
+    { ...USER_PROMPT, name: 'review', fullName: 'review', description: 'code review', path: '~/.kiro/prompts/review.md' },
+  ]
+  const lastOpened = () => mockApi.promptDetail.mock.calls.at(-1)?.[0]
+
+  it('opens the prompt whose name matches the filter, not the first row', async () => {
+    mockApi.prompts.mockResolvedValue(MENTIONS)
+    renderTab()
+    await waitFor(() => expect(lastOpened()).toBe('alpha'))
+
+    fireEvent.change(screen.getByPlaceholderText(/filter prompts/i), { target: { value: 'review' } })
+    await waitFor(() => expect(lastOpened()).toBe('review'))
+    expect(screen.getByRole('option', { name: /alpha/ })).toBeInTheDocument()
+  })
+
+  it('keeps a prompt the user clicked while the filter still shows it', async () => {
+    mockApi.prompts.mockResolvedValue(MENTIONS)
+    renderTab()
+    await waitFor(() => expect(lastOpened()).toBe('alpha'))
+    fireEvent.click(screen.getByRole('option', { name: /alpha/ }))
+
+    fireEvent.change(screen.getByPlaceholderText(/filter prompts/i), { target: { value: 'review' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(2))
+    expect(lastOpened()).toBe('alpha')
+  })
+})
+
+
+describe('PromptsTab list-load failure', () => {
+  it('shows the error through a role=alert and a retry button that refetches', async () => {
+    // First load fails; the retry's load succeeds.
+    mockApi.prompts
+      .mockRejectedValueOnce(new StubApiError(503, 'gateway is unreachable'))
+      .mockResolvedValueOnce([USER_PROMPT])
+
+    renderTab()
+
+    // The failure renders through ErrorNotice (role="alert"), not a bare
+    // text-danger paragraph, so assistive tech announces it.
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/gateway is unreachable|failed to load/i)
+
+    // A Retry control exists and refetches the same query.
+    expect(mockApi.prompts).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+    await waitFor(() => expect(mockApi.prompts).toHaveBeenCalledTimes(2))
+
+    // After the successful refetch the list renders and the error clears.
+    await screen.findByRole('option', { name: /my-prompt/ })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+describe('PromptsTab list Retry', () => {
+  it('keeps the pressed Retry mounted and focused while the retry reads', async () => {
+    // Retry clears `error` while it reads, which used to unmount the button
+    // the user had just pressed and drop their focus to the page (#32164).
+    let settle: (value: never[]) => void = () => {}
+    mockApi.prompts
+      .mockRejectedValueOnce(new Error('prompt service is unreachable'))
+      .mockReturnValueOnce(new Promise(resolve => { settle = resolve }))
+    renderTab()
+
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    retry.focus()
+    fireEvent.click(retry)
+    await waitFor(() => expect(mockApi.prompts).toHaveBeenCalledTimes(2))
+
+    expect(retry).toBeInTheDocument()
+    expect(retry).toHaveFocus()
+    expect(retry).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(retry)
+    expect(mockApi.prompts).toHaveBeenCalledTimes(2)
+
+    settle([])
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument())
   })
 })

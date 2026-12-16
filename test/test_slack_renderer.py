@@ -9,21 +9,28 @@ Block Kit approve/deny buttons and the interactive approval await/resolve.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
+from redaction_structured_cases import github_classic
+from slack_handler_helpers import hide_slack_timing_footer
 
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
+    EVENT_STEER_CONSUMED,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_RESULT,
     AcpEvent,
 )
 from kiro_crew.messaging import APPROVAL_INTERACTIVE, TurnDriver
+from kiro_crew.slack import midturn
 from kiro_crew.slack.client import RealSlackClient
 from kiro_crew.slack.renderer import (
     _STATUS_WORKING,
+    _THINKING,
     TOOL_APPROVE_ACTION_PREFIX,
     TOOL_DENY_ACTION_PREFIX,
     TOOL_TRUST_ACTION_PREFIX,
@@ -33,6 +40,10 @@ from kiro_crew.slack.renderer import (
     is_wait_identity,
     split_approval_token,
 )
+from kiro_crew.testing.wait import async_wait_until
+
+#: The note the reply carries where a message a person sent during it landed.
+STEER_LANDED = "↪ _Your new message came in here._"
 
 
 class _RecSlack:
@@ -67,19 +78,23 @@ class _RecSlack:
     async def update_message(self, channel, ts, text="", blocks=None):
         self.calls.append(("update_message", {"text": text}))
 
-    async def stop_stream(self, channel, ts, final_text=None):
-        self.calls.append(("stop_stream", {"final_text": final_text}))
+    async def stop_stream(self, channel, ts, final_text=None, blocks=None):
+        self.calls.append(("stop_stream", {"final_text": final_text, "blocks": blocks}))
         return True
 
     async def append_task(self, channel, ts, task_id, title, status, details="", output=""):
-        self.calls.append(("append_task", {"title": title, "status": status}))
+        self.calls.append(("append_task", {"title": title, "status": status, "details": details}))
+        return True
+
+    async def set_plan_title(self, channel, ts, title):
+        self.calls.append(("set_plan_title", {"title": title}))
         return True
 
     async def set_thread_status(self, channel, thread_ts, status):
         self.calls.append(("set_thread_status", {"status": status}))
 
     async def post_blocks(self, channel, blocks, text, thread_ts=None, **kw):
-        self.calls.append(("post_blocks", {"blocks": blocks}))
+        self.calls.append(("post_blocks", {"blocks": blocks, "text": text}))
         return self._ts()
 
     def approval_token(self):
@@ -98,8 +113,15 @@ class _RecSlack:
         return None
 
     async def post_message(self, channel, text, thread_ts=None, **kw):
-        self.calls.append(("post_message", {"text": text}))
+        self.calls.append(("post_message", {"text": text, "thread_ts": thread_ts}))
         return self._ts()
+
+
+async def _until(condition, what: str) -> None:
+    """Wait for *condition* on the clock, not for a count of loop yields: the
+    driver's PreToolUse gate reads the saved hooks off the loop before a prompt
+    is posted, so no fixed number of ``sleep(0)`` turns is enough."""
+    await async_wait_until(condition, describe=lambda: f"timed out waiting for {what}")
 
 
 class _Provider:
@@ -206,7 +228,7 @@ class TestOptionsControlIsStamped:
         async def scenario():
             rec = _RecSlack()
             renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
-            renderer._accumulated = "pick one\n[OPTIONS: alpha | beta]"
+            await renderer.on_text_chunk("pick one\n[OPTIONS: alpha | beta]")
 
             persisted: list[str] = []
 
@@ -272,18 +294,20 @@ class TestSlackRendererMapping:
         )
         asyncio.run(TurnDriver(provider, renderer, approval_mode="auto").run("hi"))
         methods = [m for m, _ in rec.calls]
+        # The reply is held until the turn ends, then goes out in one append. The
+        # timing footer rides in the seal, so no separate footer post follows.
         assert methods == [
             "set_thread_status",
             "start_stream",
             "append_stream",
-            "append_stream",
             "stop_stream",
             "set_thread_status",
-            "post_blocks",
         ]
-        # stop_stream carries the clean final text
+        assert [kw["text"] for m, kw in rec.calls if m == "append_stream"] == ["Hello world"]
+        # stop_stream carries the clean final text and the footer
         stop = [kw for m, kw in rec.calls if m == "stop_stream"][0]
         assert stop["final_text"] == "Hello world"
+        assert "Finished in" in str(stop["blocks"])
 
     def test_shared_driver_strips_split_steering_marker(self):
         rec = _RecSlack()
@@ -304,6 +328,68 @@ class TestSlackRendererMapping:
         assert "Before" in visible and "after" in visible
         assert "STEERING" not in visible and "7e6a4a0d" not in visible
         assert "internal ack" not in visible
+
+    @staticmethod
+    def _appended(events, *, person_steers: int = 1) -> tuple[str, str]:
+        class _SteeredInto(_Provider):
+            async def stream(self, message):
+                # As ``midturn.steer_if_busy`` records a person's landed steer
+                # against the task the turn runs in.
+                for _ in range(person_steers):
+                    midturn.count_landed_steer(asyncio.current_task())
+                async for ev in super().stream(message):
+                    yield ev
+
+        rec = _RecSlack()
+        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+        asyncio.run(TurnDriver(_SteeredInto(events), renderer, approval_mode="auto").run("hi"))
+        sent = "".join(kw["text"] for m, kw in rec.calls if m == "append_stream")
+        return sent, renderer.delivered_text
+
+    def test_the_text_after_a_steered_message_opens_under_a_note(self):
+        """A message sent while the answer is written: the typed steer event comes
+        between the two drafts and the model's marker after the second. The drafts
+        do not join on one line; a note says where the message landed."""
+        appended, delivered = self._appended(
+            [
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Small changes find your perfect "),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="cup."),
+                AcpEvent(kind=EVENT_STEER_CONSUMED, text="put water heat at the top"),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="**Water heat:** boiling for black tea."),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="[STEERING steer-7e6a4a0d94314d2db: done]"),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ]
+        )
+        assert f"perfect cup.\n\n{STEER_LANDED}\n\n**Water heat:** boiling" in appended
+        assert appended.count(STEER_LANDED) == 1
+        # The note is the renderer's, so the ledger a rescue or a voice reply reads
+        # holds the answer as written.
+        assert STEER_LANDED not in delivered and "perfect cup.\n\n**Water heat:**" in delivered
+
+    @pytest.mark.parametrize(
+        ("before", "after", "person_steers"),
+        [
+            pytest.param("Done.", [], 1, id="no-text-after-it"),
+            pytest.param("```py\nx = 1\n", ["y = 2\n```"], 1, id="inside-a-code-block"),
+            pytest.param(
+                "Let me check.", ["That file is blocked."], 0, id="a-notice-the-driver-steered"
+            ),
+        ],
+    )
+    def test_no_note_where_no_new_message_shows_or_a_block_is_open(
+        self, before, after, person_steers
+    ):
+        appended, _ = self._appended(
+            [
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text=before),
+                AcpEvent(kind=EVENT_STEER_CONSUMED),
+                *[AcpEvent(kind=EVENT_TEXT_CHUNK, text=t) for t in after],
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ],
+            person_steers=person_steers,
+        )
+        assert before.strip() in appended
+        assert STEER_LANDED not in appended
 
     def test_on_turn_start_is_idempotent(self):
         # The dispatcher fires on_turn_start early (before session acquisition)
@@ -387,10 +473,7 @@ class TestSlackRendererMapping:
 
         async def scenario():
             task = asyncio.create_task(driver.run("hi"))
-            for _ in range(1000):
-                if decider._futures:
-                    break
-                await asyncio.sleep(0)
+            await _until(lambda: bool(decider._futures), "the approval prompt")
             decider.resolve("rq1", True)
             await task
 
@@ -433,10 +516,7 @@ class TestSlackRendererMapping:
 
         async def scenario():
             task = asyncio.create_task(driver.run("hi"))
-            for _ in range(1000):
-                if decider._futures:
-                    break
-                await asyncio.sleep(0)
+            await _until(lambda: bool(decider._futures), "the approval prompt")
             decider.resolve("rq1", True)
             await task
 
@@ -495,10 +575,7 @@ class TestApprovalDecider:
 
         async def scenario():
             task = asyncio.create_task(driver.run("hi"))
-            for _ in range(1000):
-                if decider._futures:
-                    break
-                await asyncio.sleep(0)
+            await _until(lambda: bool(decider._futures), "the approval prompt")
             assert decider.resolve("rq1", True) is True
             await task
 
@@ -526,10 +603,9 @@ class TestApprovalDecider:
 
         async def scenario():
             task = asyncio.create_task(driver.run("hi"))
-            for _ in range(1000):
-                if decider._futures and rec.approval_token():
-                    break
-                await asyncio.sleep(0)
+            await _until(
+                lambda: bool(decider._futures and rec.approval_token()), "the approval prompt"
+            )
             token = rec.approval_token()
             assert token is not None
             key, nonce = token
@@ -558,10 +634,9 @@ class TestApprovalDecider:
 
         async def scenario():
             task = asyncio.create_task(driver.run("hi"))
-            for _ in range(1000):
-                if decider._futures and rec.approval_token():
-                    break
-                await asyncio.sleep(0)
+            await _until(
+                lambda: bool(decider._futures and rec.approval_token()), "the approval prompt"
+            )
             # Resolve WITHOUT a direct decider reference — as interactions.py does.
             token = rec.approval_token()
             assert token is not None
@@ -592,10 +667,9 @@ class TestApprovalDecider:
 
         async def scenario():
             task = asyncio.create_task(driver.run("hi"))
-            for _ in range(1000):
-                if decider._futures and rec.approval_token():
-                    break
-                await asyncio.sleep(0)
+            await _until(
+                lambda: bool(decider._futures and rec.approval_token()), "the approval prompt"
+            )
             token = rec.approval_token()
             assert token is not None
             key, nonce = token
@@ -630,7 +704,7 @@ class TestApprovalDecider:
         assert "rqT" not in SlackApprovalDecider._REGISTRY
 
     def test_concurrent_sessions_same_rid_do_not_collide(self):
-        # Regression: kiro-cli request ids restart at 1 per session, so two
+        # kiro-cli request ids restart at 1 per session, so two
         # concurrent threads both produce request_id == "1". The registry must
         # be namespaced by session_key so a click on thread B's button resolves
         # ONLY thread B's pending tool — never thread A's.
@@ -646,10 +720,7 @@ class TestApprovalDecider:
             assert nonce_a and nonce_b and nonce_a != nonce_b
             task_a = _asyncio.create_task(dec_a(ev))
             task_b = _asyncio.create_task(dec_b(ev))
-            for _ in range(1000):
-                if dec_a._futures and dec_b._futures:
-                    break
-                await _asyncio.sleep(0)
+            await _until(lambda: bool(dec_a._futures and dec_b._futures), "the approval prompt")
             # Both deciders are registered under DISTINCT namespaced keys.
             assert SlackApprovalDecider._REGISTRY.get("thread-A:1") is dec_a
             assert SlackApprovalDecider._REGISTRY.get("thread-B:1") is dec_b
@@ -705,11 +776,9 @@ class _FlakyTaskSlack(_RecSlack):
 class TestTaskCardNeverAbandonsTheStream:
     """A refused task card must not cost the reader their in-progress message.
 
-    Rotating on a task-card failure stops the stream the reader is watching and
-    continues the answer in a NEW message, so the thread reads as a reply that
-    failed followed minutes later by an unexplained second reply.
-    The card is decoration; skipping it withholds no answer text, and
-    ``_append_stream`` still rotates when real text is refused.
+    Rotating would continue the answer in a NEW message, which reads as a failed
+    reply then an unexplained second one. ``_append_stream`` still rotates when
+    real text is refused.
     """
 
     def test_refused_task_card_does_not_rotate(self):
@@ -775,84 +844,31 @@ class _NoStreamSlack(_RecSlack):
 
 
 class TestStreamMachinery:
-    def test_throttle_coalesces_chunks_within_interval(self):
-        rec = _RecSlack()
-        # 5 clock reads: turn_start, chunk A, B, C, on_done. A flushes
-        # (now-0>=1.0); B and C arrive <1.0s later so they coalesce.
-        # Chunks end with a space so the driver's StreamRedactor commits each
-        # immediately (a trailing credential-class run would otherwise be held
-        # back until flush) — this test targets the renderer throttle, not the
-        # redactor holdback.
-        clock = _FakeClock([1000.0, 1000.0, 1000.2, 1000.4, 1000.4])
-        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False, now=clock)
-        provider = _Provider(
-            [
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text="A "),
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text="B "),
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text="C "),
-                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
-            ]
-        )
-        asyncio.run(TurnDriver(provider, renderer, approval_mode="auto").run("hi"))
-        streamed = [kw["text"] for m, kw in rec.calls if m == "append_stream"]
-        assert streamed == ["A ", "B C "], streamed
+    def test_text_is_held_until_the_turn_ends(self):
+        """Nothing reaches the stream while the turn is still producing text.
 
-    def test_throttle_flushes_each_chunk_past_interval(self):
-        rec = _RecSlack()
-        clock = _FakeClock([1000.0, 1000.0, 1002.0, 1003.0])  # B is 2s after A
-        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False, now=clock)
-        # Trailing space so StreamRedactor commits each chunk immediately.
-        provider = _Provider(
-            [
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text="A "),
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text="B "),
-                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
-            ]
-        )
-        asyncio.run(TurnDriver(provider, renderer, approval_mode="auto").run("hi"))
-        streamed = [kw["text"] for m, kw in rec.calls if m == "append_stream"]
-        assert streamed == ["A ", "B "], streamed
-
-    def test_flush_on_edit_interval_does_not_tear_a_word_in_half(self):
-        """A model fragment boundary landing mid-word must not split it.
-
-        The throttled flush sends what is in ``_stream_buffer`` when the
-        edit-interval timer fires, and that timer knows nothing about where a
-        word ends. Two model fragments ("...ch" then "ạy...", the split shape
-        seen on a Vietnamese reply) land far enough apart to each cross the 1s
-        throttle, so each is a flush of its own; without a boundary check Slack
-        renders the word torn across two appended, unfixable segments.
+        An append to Slack's stream is final, and until the turn ends the text
+        may still turn out to be narration before a tool call. So the reply is
+        held whole and goes out once, at ``on_done`` -- which also means a
+        model fragment boundary can never tear a word ("chạ" / "y").
         """
-        rec = _RecSlack()
-        # turn_start, chunk 1 (@1000, flushes), chunk 2 (@1002, past interval,
-        # flushes), on_done (@1003).
-        clock = _FakeClock([1000.0, 1000.0, 1002.0, 1003.0])
-        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False, now=clock)
-        provider = _Provider(
-            [
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Đang chạ"),
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text="y trên máy.\n"),
-                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
-            ]
-        )
-        asyncio.run(TurnDriver(provider, renderer, approval_mode="auto").run("hi"))
-        streamed = [kw["text"] for m, kw in rec.calls if m == "append_stream"]
-        # The first flush holds "chạ" back rather than sending it torn; it is
-        # only released once "y" arrives and completes the word.
-        assert streamed == ["Đang ", "chạy trên máy.\n"], streamed
-        assert "".join(streamed) == "Đang chạy trên máy.\n"
 
-    def test_held_word_is_released_at_on_done_even_with_no_trailing_space(self):
-        """A turn that ends mid-word must still deliver the whole word.
+        async def scenario():
+            rec = _RecSlack()
+            renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+            await renderer.on_turn_start()
+            await renderer.on_text_chunk("Đang chạ")
+            await renderer.on_text_chunk("y trên máy.\n")
+            assert [m for m, _ in rec.calls if m in ("start_stream", "append_stream")] == []
+            await renderer.on_done()
+            streamed = [kw["text"] for m, kw in rec.calls if m == "append_stream"]
+            assert streamed == ["Đang chạy trên máy.\n"], streamed
 
-        The held tail exists only until the true end of the turn -- ``on_done``
-        flushes unconditionally so a turn that happens to stop right after a
-        throttled cut never leaves a fragment permanently stuck in the
-        renderer's buffer.
-        """
+        asyncio.run(scenario())
+
+    def test_held_reply_is_released_at_on_done_even_with_no_trailing_space(self):
         rec = _RecSlack()
-        clock = _FakeClock([1000.0, 1000.0, 1002.0])
-        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False, now=clock)
+        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
         provider = _Provider(
             [
                 AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
@@ -863,119 +879,85 @@ class TestStreamMachinery:
         streamed = [kw["text"] for m, kw in rec.calls if m == "append_stream"]
         assert "".join(streamed) == "partial", streamed
 
-    def test_a_script_written_without_spaces_still_streams_progressively(self):
-        """Whitespace is the only boundary here, so a script with none is sent.
+    def test_append_pieces_cut_at_line_breaks(self):
+        from kiro_crew.slack.renderer import _append_pieces
 
-        Chinese, Japanese and Thai supply no whitespace for whole paragraphs. A
-        holdback that waited for one would re-hold the entire buffer on every
-        tick, so the reader would see nothing between newlines and the throttled
-        cadence the stream path exists for would be lost for exactly the
-        multibyte-script users a word-boundary guard is meant to help. Both
-        fragments below cross the throttle, so both must appear on their own.
+        text = "line of text\n" * 50
+        pieces = _append_pieces(text, limit=100)
+        assert "".join(pieces) == text
+        assert all(len(p) <= 100 and p.endswith("\n") for p in pieces), pieces
+
+    def test_append_pieces_fall_back_to_spaces_then_the_limit(self):
+        from kiro_crew.slack.renderer import _append_pieces
+
+        words = "word " * 40
+        pieces = _append_pieces(words, limit=50)
+        assert "".join(pieces) == words
+        assert all(len(p) <= 50 and p.endswith(" ") for p in pieces), pieces
+        assert _append_pieces("x" * 120, limit=50) == ["x" * 50, "x" * 50, "x" * 20]
+        assert _append_pieces("") == []
+
+    def test_append_pieces_skip_a_break_too_early_in_the_piece(self):
+        from kiro_crew.slack.renderer import _append_pieces
+
+        assert _append_pieces("Hi\n" + "x" * 150, limit=100) == ["Hi\n" + "x" * 97, "x" * 53]
+        text = "Title\n" + "w" * 40 + " " + "z" * 80
+        assert _append_pieces(text, limit=100) == ["Title\n" + "w" * 40 + " ", "z" * 80]
+
+    def test_append_pieces_keep_a_break_a_quarter_in(self):
+        from kiro_crew.slack.renderer import _append_pieces
+
+        assert _append_pieces("a" * 30 + "\n" + "b" * 100, limit=100) == [
+            "a" * 30 + "\n",
+            "b" * 100,
+        ]
+        url = "https://example.com/" + "u" * 75
+        assert _append_pieces("Open:\n" + url + " tail", limit=100) == ["Open:\n", url + " tail"]
+
+    def test_an_over_limit_reply_streams_whole_across_appends(self):
+        """Slack caps one markdown_text append at 12,000 characters.
+
+        The reply now arrives at the stream in one go rather than throttled
+        slices, so a long one must be cut into appends Slack accepts, and the
+        cuts must not lose or reorder a character.
         """
         rec = _RecSlack()
-        clock = _FakeClock([1000.0, 1000.0, 1002.0, 1003.0])
-        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False, now=clock)
+        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+        reply = "".join(f"Paragraph {i}: " + "detail " * 30 + "\n\n" for i in range(80))
+        assert len(reply) > 12_000
         provider = _Provider(
             [
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text="正在机器上运行"),
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text="第二段文字。\n"),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text=reply),
                 AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
             ]
         )
         asyncio.run(TurnDriver(provider, renderer, approval_mode="auto").run("hi"))
         streamed = [kw["text"] for m, kw in rec.calls if m == "append_stream"]
-        assert streamed == ["正在机器上运行", "第二段文字。\n"], streamed
+        assert len(streamed) > 1, [len(s) for s in streamed]
+        assert all(len(s) <= 12_000 for s in streamed), [len(s) for s in streamed]
+        assert "".join(streamed) == reply
 
-    def test_an_over_long_run_is_sent_rather_than_held(self):
-        """The hold is bounded, so one unbroken run cannot stall the stream.
+    def test_a_dying_turn_releases_the_reply_it_was_holding(self):
+        """The rescued transcript must hold what the turn last produced.
 
-        A run far longer than any word is not a token mid-flight; it is content
-        this rule cannot read -- a base64 blob, a minified line, a space-free
-        script after one leading space. Holding it would defer real output
-        waiting for a boundary that may never arrive, so it goes out as written.
-        Asserted on the boundary helper rather than through a turn because the
-        ref-hold can defer a long unbroken run for its own, unrelated reason,
-        which would make a stream-level assertion pass without this rule.
-        """
-        from kiro_crew.slack.renderer import _WORD_HOLD_MAX, _split_trailing_word
-
-        short = "y" * _WORD_HOLD_MAX
-        assert _split_trailing_word(f"pin {short}") == ("pin ", short)
-        over = "y" * (_WORD_HOLD_MAX + 1)
-        assert _split_trailing_word(f"pin {over}") == (f"pin {over}", "")
-        # No whitespace at all: nothing to hold against, so send as written.
-        assert _split_trailing_word("正在机器上运行") == ("正在机器上运行", "")
-
-    def test_a_tool_card_cannot_get_between_a_held_word_and_its_start(self):
-        """Prose before a tool must finish before the card, not after it.
-
-        The hold is only ever safe because the NEXT flush stitches it back onto
-        its own word. A tool boundary is the one place that premise fails: the
-        card is appended immediately after the flush, so a complete word the
-        model simply did not follow with a space is released on the FAR side of
-        it and reads as the opening of the post-tool sentence -- "Đang kiểm tra
-        máy " / card / "chủ và ...". Nothing is lost, which is why no test
-        caught it; the order is wrong, and appends are final on Slack's side,
-        so the reader cannot be given the sentence back.
-
-        The trailing word carries a non-ASCII character deliberately: the
-        driver's own StreamRedactor holds a trailing ASCII run back as a
-        possible credential prefix, which would satisfy this assertion without
-        the renderer's hold ever being exercised.
+        A turn that dies never reaches ``on_done``, the only other place the
+        held reply goes out, so ``release_held_text`` sends it -- whole -- and
+        the delivery ledger the dispatcher's rescue reads records it.
         """
         rec = _RecSlack()
-        clock = _FakeClock([1000.0, 1000.0, 1002.0, 1004.0])
-        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False, now=clock)
-        provider = _Provider(
-            [
-                # No trailing space, so the throttled flush has a word to hold.
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Đang kiểm tra máy chủ"),
-                AcpEvent(kind=EVENT_TOOL_CALL, title="Bash", tool_name="Bash"),
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text=" và ổ đĩa.\n"),
-                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
-            ]
-        )
+        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+        provider = _Provider([AcpEvent(kind=EVENT_TEXT_CHUNK, text="Đang chạy trên máy. ")])
         asyncio.run(TurnDriver(provider, renderer, approval_mode="auto").run("hi"))
-        # Split the interleaved call log at the first task card.
-        before, after, seen_card = "", "", False
-        for method, kw in rec.calls:
-            if method == "append_task":
-                seen_card = True
-            elif method == "append_stream":
-                if seen_card:
-                    after += kw["text"]
-                else:
-                    before += kw["text"]
-        assert seen_card, rec.calls
-        assert before == "Đang kiểm tra máy chủ", rec.calls
-        assert after == " và ổ đĩa.\n", rec.calls
+        assert not [m for m, _ in rec.calls if m == "append_stream"], rec.calls
 
-        """The rescued transcript must not end on half a word.
-
-        A dying turn is the one exit where the hold is released without a flush,
-        and the buffer behind it holds the rest of that same word. Releasing the
-        hold alone appends ``"chạ"`` as the last thing the durable transcript
-        establishes and drops the ``"y "`` that completes it -- the very tear the
-        throttled holdback exists to prevent, reintroduced on the failure path.
-        """
-        rec = _RecSlack()
-        clock = _FakeClock([1000.0, 1000.0])
-        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False, now=clock)
-        provider = _Provider([AcpEvent(kind=EVENT_TEXT_CHUNK, text="Đang chạ")])
-        asyncio.run(TurnDriver(provider, renderer, approval_mode="auto").run("hi"))
-        # The flush held "chạ"; the continuation then buffered behind it without
-        # crossing the throttle, so neither has reached Slack.
-        assert renderer._word_hold == "chạ", renderer._word_hold
-        renderer._stream_buffer = "y trên máy."
-
-        asyncio.run(renderer.release_held_word())
+        asyncio.run(renderer.release_held_text())
 
         streamed = "".join(kw["text"] for m, kw in rec.calls if m == "append_stream")
-        assert streamed == "Đang chạy trên máy.", streamed
-        assert renderer.delivered_text == "Đang chạy trên máy.", renderer.delivered_text
-        # Both are consumed: a second call cannot re-send either.
-        assert renderer._word_hold == "" and renderer._stream_buffer == ""
+        assert streamed == "Đang chạy trên máy. ", streamed
+        assert renderer.delivered_text == streamed
+        # Consumed: a second call cannot re-send it.
+        asyncio.run(renderer.release_held_text())
+        assert "".join(kw["text"] for m, kw in rec.calls if m == "append_stream") == streamed
 
     def test_append_failure_triggers_one_rotation(self):
         rec = _FlakyAppendSlack()
@@ -1009,7 +991,28 @@ class TestStreamMachinery:
         # chat.update (update_message), never append_stream.
         assert "update_message" in methods, methods
         assert "append_stream" not in methods, methods
-        assert "post_message" in methods, methods  # the _THINKING placeholder
+        assert any(m == "post_blocks" and kw["text"] == _THINKING for m, kw in rec.calls), rec.calls
+
+    def test_no_stream_keeps_the_text_before_a_tool_call_in_the_reply(self):
+        """The fallback has no plan block to hold narration, so the text before
+        a tool call stays in the reply instead of vanishing (a top-level DM)."""
+        rec = _NoStreamSlack()
+        renderer = SlackRenderer(rec, "C1", None, reactions_enabled=False)
+        provider = _Provider(
+            [
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="The answer is 42. "),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Saving it to notes."),
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="x", title="write", tool_final=False),
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="x", tool_output="ok", tool_final=True),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Saved."),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ]
+        )
+        asyncio.run(TurnDriver(provider, renderer, approval_mode="auto").run("x"))
+        final = [kw["text"] for m, kw in rec.calls if m == "update_message"][-1]
+        assert "The answer is 42." in final and "Saving it to notes." in final, final
+        assert final.rstrip().endswith("Saved."), final
+        assert "append_stream" not in [m for m, _ in rec.calls]
 
 
 class TestToolTimerAndWait:
@@ -1050,9 +1053,9 @@ class TestToolTimerAndWait:
         assert methods.count("start_stream") == 2, methods
         assert "stop_stream" in methods
 
-    def test_text_either_side_of_a_tool_card_is_not_glued(self):
-        # Slack lays a message's markdown appends end to end with the task card
-        # in the plan, so the two sentences need a break between them.
+    def test_text_before_a_tool_card_is_its_step_not_the_reply(self):
+        # The dashboard folds the text before a call into the turn's steps and
+        # shows only the text after the last one as the reply; Slack matches.
         rec = _RecSlack()
         renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
         provider = _Provider(
@@ -1064,16 +1067,14 @@ class TestToolTimerAndWait:
             ]
         )
         asyncio.run(TurnDriver(provider, renderer, approval_mode="auto").run("x"))
-        seq = [
-            kw.get("text", "<task>") for m, kw in rec.calls if m in ("append_stream", "append_task")
-        ]
-        streamed = "".join(s for s in seq if s != "<task>")
-        assert streamed == "I looked around that time.\n\nNo protocol logs here.", seq
+        streamed = [kw["text"] for m, kw in rec.calls if m == "append_stream"]
+        assert streamed == ["No protocol logs here."], rec.calls
+        details = [kw["details"] for m, kw in rec.calls if m == "append_task" and kw["details"]]
+        assert details == ["I looked around that time.\ngrep"], rec.calls
 
 
 class _StepClock:
-    """Monotonic clock that advances a fixed step on every call, so every text
-    chunk trips the edit-throttle (deterministic intermediate updates)."""
+    """Monotonic clock that advances a fixed step on every call."""
 
     def __init__(self, step: float = 2.0):
         self._t = 0.0
@@ -1085,7 +1086,7 @@ class _StepClock:
 
 
 class TestNoStreamOptionsFiltering:
-    """Regression: [OPTIONS:...] markup must never leak into no-stream
+    """[OPTIONS:...] markup must never leak into no-stream
     chat.update calls (the streaming path already filters via bracket-hold)."""
 
     def test_options_markup_not_leaked_in_no_stream_updates(self):
@@ -1110,7 +1111,7 @@ class TestNoStreamOptionsFiltering:
         # The visible text is the filtered content.
         assert any("Pick one" in t for t in updates), updates
 
-    def test_thinking_tags_not_leaked_in_no_stream_updates(self):
+    def test_no_interim_frame_is_drawn_in_no_stream_updates(self):
         rec = _NoStreamSlack()
         renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False, now=_StepClock(step=2.0))
         provider = _Provider(
@@ -1125,17 +1126,15 @@ class TestNoStreamOptionsFiltering:
 
         updates = [kw["text"] for m, kw in rec.calls if m == "update_message"]
         assert updates, "expected chat.update calls in the no-stream fallback"
-        # Intermediate renders carry the cursor (▍). They must never surface
-        # <thinking>…</thinking>, mirroring the streaming path's
-        # _flush_stream_buffer strip. (The final on_done render is produced by
-        # extract_options — identical on both paths — and is out of scope here.)
-        intermediate = [t for t in updates if "▍" in t]
-        assert intermediate, updates
-        assert all("<thinking>" not in t and "secret" not in t for t in intermediate), intermediate
+        # The reply is held until the end of the turn on this path too, so no
+        # interim frame (the ▍ cursor) is drawn that could surface the text
+        # mid-flight -- narration included. The one update is the final render.
+        assert not [t for t in updates if "▍" in t], updates
+        assert len(updates) == 1, updates
 
 
 class TestShowThinking:
-    """slack.show_thinking gates surfacing the model's reasoning as a 💭 thread
+    """slack.show_thinking gates surfacing the model's reasoning as a Thinking thread
     reply above the answer (matches native). Off => reasoning stays private."""
 
     def _events(self):
@@ -1151,29 +1150,34 @@ class TestShowThinking:
         renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False, show_thinking=True)
         asyncio.run(TurnDriver(_Provider(self._events()), renderer, approval_mode="auto").run("hi"))
         posts = [kw["text"] for m, kw in rec.calls if m == "post_message"]
-        assert any(p.startswith("💭") and "let me think about it" in p for p in posts), posts
+        assert any(
+            p.startswith("*Thinking*") and "let me think about it" in p for p in posts
+        ), posts
 
     def test_show_thinking_off_suppresses_reasoning(self):
         rec = _RecSlack()
         renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False, show_thinking=False)
         asyncio.run(TurnDriver(_Provider(self._events()), renderer, approval_mode="auto").run("hi"))
         posts = [kw["text"] for m, kw in rec.calls if m == "post_message"]
-        assert not any(p.startswith("💭") for p in posts), posts
+        assert not any(p.startswith("*Thinking*") for p in posts), posts
 
     def test_thinking_reply_is_redacted(self):
         rec = _RecSlack()
         renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False, show_thinking=True)
+        secret = github_classic(seed=43)
         events = [
-            AcpEvent(kind=EVENT_THINKING_CHUNK, text="key AKIA1234567890ABCDEX here"),
+            AcpEvent(kind=EVENT_THINKING_CHUNK, text=f"key {secret} here"),
             AcpEvent(kind=EVENT_TEXT_CHUNK, text="done"),
             AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
         ]
         asyncio.run(TurnDriver(_Provider(events), renderer, approval_mode="auto").run("hi"))
         thinking = [
-            kw["text"] for m, kw in rec.calls if m == "post_message" and kw["text"].startswith("💭")
+            kw["text"]
+            for m, kw in rec.calls
+            if m == "post_message" and kw["text"].startswith("*Thinking*")
         ]
         assert thinking, rec.calls
-        assert "AKIA1234567890ABCDEX" not in thinking[0]
+        assert secret not in thinking[0]
         assert "[REDACTED: credential]" in thinking[0]
 
 
@@ -1208,11 +1212,9 @@ def _start_stream_bodies(web):
 class TestStreamRecipientRouting:
     """chat.startStream needs recipient routing, and the renderer holds it.
 
-    Slack rejects the call with ``missing_recipient_user_id`` when the field is
-    absent; the renderer then demotes to the non-streaming chat.update surface,
-    which still produces a correct reply. That is why these assertions read the
-    OUTGOING request body rather than the rendered text -- a test that only
-    checks the reply text passes either way.
+    Without it Slack answers ``missing_recipient_user_id`` and the renderer falls
+    back to chat.update, which still replies correctly, so these tests read the
+    OUTGOING request body rather than the reply text.
     """
 
     def test_open_stream_sends_recipient_user_id(self):
@@ -1285,44 +1287,32 @@ class TestDeliveryLedger:
         renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
         assert renderer.delivered_text == ""
 
-    def test_a_flushed_chunk_is_recorded(self):
+    def test_a_delivered_reply_is_recorded(self):
         async def scenario():
             rec = _RecSlack()
-            # Single clamping clock value: the first chunk sees now - 0.0 >= the
-            # edit interval and flushes.
-            renderer = SlackRenderer(
-                rec, "C1", "t1", reactions_enabled=False, now=_FakeClock([1000.0])
-            )
+            renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
             await renderer.on_text_chunk("ledger A reconciles ")
+            await renderer.on_done()
             assert self._acknowledged(rec) == "ledger A reconciles "
             assert renderer.delivered_text == self._acknowledged(rec)
 
         asyncio.run(scenario())
 
-    def test_a_chunk_still_inside_the_throttle_window_is_not_recorded(self):
+    def test_held_text_is_not_recorded(self):
         """The exact defect this ledger exists for: produced is not shown.
 
-        The clock never advances, so the second chunk lands inside the edit
-        interval and the renderer buffers it WITHOUT sending. It is in
-        ``_accumulated`` — the buffer the old rescue read — and must not be in the
-        ledger.
+        The reply is held until the turn ends, so text the renderer has is not
+        text the user saw, and the ledger refuses to claim it.
         """
 
         async def scenario():
             rec = _RecSlack()
-            renderer = SlackRenderer(
-                rec, "C1", "t1", reactions_enabled=False, now=_FakeClock([1000.0])
-            )
-            await renderer.on_text_chunk("shown to the user ")
+            renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+            await renderer.on_text_chunk("produced ")
             await renderer.on_text_chunk("NEVER left the buffer ")
-
-            # Slack only ever saw the first chunk.
-            assert self._acknowledged(rec) == "shown to the user "
-            # The renderer is still holding the second one...
+            assert self._acknowledged(rec) == ""
             assert "NEVER left the buffer " in renderer._accumulated
-            # ...and the ledger refuses to claim it.
-            assert renderer.delivered_text == "shown to the user "
-            assert "NEVER" not in renderer.delivered_text
+            assert renderer.delivered_text == ""
 
         asyncio.run(scenario())
 
@@ -1331,54 +1321,47 @@ class TestDeliveryLedger:
 
         async def scenario():
             rec = _DeadAppendSlack()
-            renderer = SlackRenderer(
-                rec, "C1", "t1", reactions_enabled=False, now=_FakeClock([1000.0])
-            )
+            renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
             await renderer.on_text_chunk("this never landed ")
+            await renderer.release_held_text()
             assert [m for m, _ in rec.calls if m == "append_stream"], rec.calls
             assert renderer.delivered_text == ""
 
         asyncio.run(scenario())
 
     def test_the_no_stream_fallback_records_nothing(self):
-        """``_safe_update`` cannot confirm delivery, so the ledger stays empty.
+        """The chat.update fallback cannot confirm delivery, so the ledger stays empty.
 
-        It returns None, swallows its own exceptions and truncates at Slack's
-        message limit, and the frame it sends is a fence-safe prefix rather than the
-        whole text. Recording it would be a guess; the rescue no-ops instead.
+        A dying turn's held text has no stream to go to there, and a guess at
+        what a placeholder edit showed would be recorded as fact; the rescue
+        no-ops instead.
         """
 
         async def scenario():
             rec = _NoStreamSlack()
-            renderer = SlackRenderer(
-                rec, "C1", "t1", reactions_enabled=False, now=_FakeClock([1000.0])
-            )
+            renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
             await renderer.on_text_chunk("cursor fallback text ")
-            assert [m for m, _ in rec.calls if m == "update_message"], rec.calls
+            await renderer.release_held_text()
             assert renderer.delivered_text == ""
 
         asyncio.run(scenario())
 
-    def test_the_ledger_survives_the_tool_boundary_that_clears_accumulated(self):
-        """A ``wait`` boundary ends the message and clears ``_accumulated``.
+    def test_narration_folded_into_a_step_is_not_reply_text(self):
+        """Text before a tool call becomes that call's step, never the reply.
 
-        Appends are final on this path, so text shown before the boundary stays
-        delivered. A ledger rebuilt from ``_accumulated`` would lose it.
+        So it is not on the ledger either: the rescue persists the ledger as
+        the reply the user saw, and narration was not one.
         """
 
         async def scenario():
             rec = _RecSlack()
-            renderer = SlackRenderer(
-                rec, "C1", "t1", reactions_enabled=False, now=_FakeClock([1000.0])
-            )
+            renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
             await renderer.on_text_chunk("before the tool ")
-            before = renderer.delivered_text
-            assert before == "before the tool "
             await renderer.on_tool_call("tc1", "Running: wait", tool_kind="wait")
-            # The message segment was closed and its accumulator reset...
             assert renderer._accumulated == ""
-            # ...but what the user was already shown is still on the ledger.
-            assert renderer.delivered_text.startswith(before)
+            assert renderer.delivered_text == ""
+            details = [kw["details"] for m, kw in rec.calls if m == "append_task"]
+            assert details and "before the tool" in details[0], rec.calls
 
         asyncio.run(scenario())
 
@@ -1422,7 +1405,8 @@ class TestAppendTaskRaiseIsSwallowed:
         final_texts = [
             str(kw.get("final_text") or kw.get("text") or "")
             for m, kw in rec.calls
-            if m in ("stop_stream", "post_message", "update_message", "append_stream")
+            if m
+            in ("stop_stream", "post_message", "post_blocks", "update_message", "append_stream")
         ]
         joined = " ".join(final_texts)
         assert "The answer is 42" in joined, rec.calls
@@ -1451,7 +1435,8 @@ class TestRendererPresentationGuards:
         return " ".join(
             str(kw.get("final_text") or kw.get("text") or "")
             for m, kw in rec.calls
-            if m in ("stop_stream", "post_message", "update_message", "append_stream")
+            if m
+            in ("stop_stream", "post_message", "post_blocks", "update_message", "append_stream")
         )
 
     def test_raising_set_thread_status_does_not_escape(self):
@@ -1536,16 +1521,16 @@ class TestRendererPresentationGuards:
                 self.start_raises += 1
                 raise RuntimeError("fatal_error: chat.startStream")
 
-            async def post_message(self, channel, text, thread_ts=None, **kw):
+            async def post_blocks(self, channel, blocks, text, thread_ts=None, **kw):
                 if "Thinking" in text:
                     raise RuntimeError("channel_not_found: chat.postMessage")
-                return await super().post_message(channel, text, thread_ts=thread_ts, **kw)
+                return await super().post_blocks(channel, blocks, text, thread_ts=thread_ts, **kw)
 
         rec = RaisingStartSlack()
         renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
         asyncio.run(TurnDriver(_Provider(self._events()), renderer, approval_mode="auto").run("hi"))
         assert rec.start_raises >= 1, rec.calls
-        posts = [str(kw.get("text") or "") for m, kw in rec.calls if m == "post_message"]
+        posts = [str(kw.get("text") or "") for m, kw in rec.calls if m == "post_blocks"]
         assert any("The answer is 42" in p for p in posts), rec.calls
         assert "Something went wrong" not in self._joined(rec), rec.calls
 
@@ -1553,8 +1538,7 @@ class TestRendererPresentationGuards:
         """Stream start, placeholder post AND the final direct post all raise:
         nothing was delivered, so the raise must PROPAGATE — the transport
         catch-all recording a failure is the honest outcome. Swallowing here
-        would convert total delivery failure into recorded success (a
-        review finding)."""
+        would convert total delivery failure into recorded success."""
         import pytest
 
         class TotalFailureSlack(_RecSlack):
@@ -1562,6 +1546,9 @@ class TestRendererPresentationGuards:
                 raise RuntimeError("fatal_error: chat.startStream")
 
             async def post_message(self, channel, text, thread_ts=None, **kw):
+                raise RuntimeError("channel_not_found: chat.postMessage")
+
+            async def post_blocks(self, channel, blocks, text, thread_ts=None, **kw):
                 raise RuntimeError("channel_not_found: chat.postMessage")
 
         rec = TotalFailureSlack()
@@ -1695,14 +1682,78 @@ class TestOptionsFooterCancellationDefersFinalize:
         asyncio.run(scenario())
 
 
+class TestTimingFooterSetting:
+    """``slack.show_timing_footer`` decides whether the transport turn shows its
+    "Finished in" line, in the stream's seal or as a post of its own. Off, a footer
+    carrying choices still posts them -- and is still recorded for the
+    strike-through -- and an empty footer posts nothing."""
+
+    @staticmethod
+    def _end_turn(accumulated: str):
+        rec = _RecSlack()
+        texts: list[str] = []
+        record = rec.post_blocks
+
+        async def _post_blocks(channel, blocks, text, thread_ts=None, **kw):
+            texts.append(text)
+            return await record(channel, blocks, text, thread_ts, **kw)
+
+        rec.post_blocks = _post_blocks  # type: ignore[assignment]
+        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+        renderer._accumulated = accumulated
+        asyncio.run(renderer.on_done())
+        footers = [kw["blocks"] for name, kw in rec.calls if name == "post_blocks"]
+        return footers, texts, renderer
+
+    def test_by_default_the_seal_carries_the_footer_as_it_always_has(self):
+        rec = _RecSlack()
+        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+        renderer._accumulated = "the answer is 42"
+        asyncio.run(renderer.on_done())
+        (stop,) = [kw for m, kw in rec.calls if m == "stop_stream"]
+        assert stop == {
+            "final_text": "the answer is 42",
+            "blocks": [
+                {"type": "context", "elements": [{"type": "mrkdwn", "text": "Finished in 0s"}]}
+            ],
+        }
+        assert "post_blocks" not in [m for m, _ in rec.calls], "the seal already carries it"
+
+    def test_off_seals_a_streamed_answer_without_the_timing_line(self, monkeypatch, tmp_path):
+        hide_slack_timing_footer(monkeypatch, tmp_path)
+        rec = _RecSlack()
+        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+        provider = _Provider(
+            [
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="the answer is 42"),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ]
+        )
+        asyncio.run(TurnDriver(provider, renderer, approval_mode="auto").run("hi"))
+        (stop,) = [kw for m, kw in rec.calls if m == "stop_stream"]
+        assert stop == {"final_text": "the answer is 42", "blocks": None}
+        assert "post_blocks" not in [m for m, _ in rec.calls], "an empty footer must not post"
+        assert renderer.turn_finalized is True
+
+    def test_off_still_posts_the_choices_without_the_timing_line(self, monkeypatch, tmp_path):
+        hide_slack_timing_footer(monkeypatch, tmp_path)
+        footers, texts, renderer = self._end_turn("pick one\n[OPTIONS: alpha | beta]")
+        assert len(footers) == 1, "the choices ride only in the footer, so it must post"
+        assert [b["type"] for b in footers[0]] == ["actions"]
+        assert "Finished in" not in json.dumps(footers[0])
+        assert texts == ["Options"], "the notification text must not read 'Finished in'"
+        posted = renderer.posted_options
+        assert posted is not None and posted.choices == ("alpha", "beta")
+        assert posted.text == "Options" and list(posted.blocks) == footers[0]
+        assert renderer.turn_finalized is True
+
+
 class TestTransportRedactionNotice:
     """The DEFAULT Slack path posts a redaction notice below a rewritten answer.
 
-    Driven through the real TurnDriver so the StreamRedactor writes the
-    placeholder exactly as production does. The tally counts the final
-    display-safe body plus the posted 💭 reasoning, mirroring the native
-    handler's per-turn count; shared wording is pinned in
-    ``test_credential_redaction_notice.py``.
+    Driven through the real TurnDriver so the StreamRedactor writes the placeholder.
+    The tally counts the final body plus the posted Thinking reasoning; shared wording is
+    pinned in ``test_credential_redaction_notice.py``.
     """
 
     _SECRET_URI = "postgresql://user:SuperSecret123@db.example.com:5432/prod"
@@ -1768,3 +1819,137 @@ class TestTransportRedactionNotice:
         )
         stops = [kw for m, kw in rec.calls if m == "stop_stream"]
         assert len(stops) == 1 and "[REDACTED: credential]" in str(stops[0]["final_text"])
+
+
+class TestPerCallToolOutcomeCards:
+    """Each tool call's card is finalized against its own terminal outcome,
+    so a failed/cancelled/refused call names that outcome in its details."""
+
+    def _run(self, rec, events):
+        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+        provider = _Provider(events)
+        asyncio.run(TurnDriver(provider, renderer, approval_mode="auto").run("hi"))
+
+    def test_failed_tool_result_names_the_outcome_without_an_error_card(self):
+        rec = _RecSlack()
+        self._run(
+            rec,
+            [
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="x", title="grep", tool_final=False),
+                AcpEvent(
+                    kind=EVENT_TOOL_RESULT,
+                    tool_call_id="x",
+                    tool_status="failed",
+                    tool_final=False,
+                ),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="done anyway"),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ],
+        )
+        cards = [kw for m, kw in rec.calls if m == "append_task"]
+        # The card closes "complete" with the outcome in its details: an "error"
+        # task turns Slack's whole plan header red ("Something went wrong").
+        assert cards[0]["status"] == "in_progress"
+        assert cards[1]["status"] == "complete"
+        assert cards[1]["details"] == "\nfailed"  # below the step's own details
+
+    def test_succeeded_tool_result_keeps_complete(self):
+        rec = _RecSlack()
+        self._run(
+            rec,
+            [
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="x", title="grep", tool_final=False),
+                AcpEvent(
+                    kind=EVENT_TOOL_RESULT,
+                    tool_call_id="x",
+                    tool_status="completed",
+                    tool_final=True,
+                ),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok"),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ],
+        )
+        cards = [kw for m, kw in rec.calls if m == "append_task"]
+        assert [c["status"] for c in cards] == ["in_progress", "complete"]
+
+    def test_refused_and_cancelled_are_not_relabelled_failed(self):
+        # A declined or cancelled call is not a failure; its card names the
+        # exact outcome rather than lumping it under "failed".
+        for status in ("refused", "cancelled", "canceled"):
+            rec = _RecSlack()
+            self._run(
+                rec,
+                [
+                    AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="x", title="rm", tool_final=False),
+                    AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="x", tool_status=status),
+                    AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok"),
+                    AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+                ],
+            )
+            closed = [kw for m, kw in rec.calls if m == "append_task"][1]
+            assert closed["status"] == "complete"
+            assert closed["details"] == "\n" + status, status
+
+    def test_no_result_event_keeps_complete(self):
+        # A call whose transport sent no tool_result keeps the ✓ card — the
+        # pre-change behaviour is preserved where no outcome was reported.
+        rec = _RecSlack()
+        self._run(
+            rec,
+            [
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="x", title="grep", tool_final=False),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok"),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ],
+        )
+        cards = [kw for m, kw in rec.calls if m == "append_task"]
+        assert [c["status"] for c in cards] == ["in_progress", "complete"]
+
+    def test_mixed_outcomes_finalize_each_card_distinctly(self):
+        rec = _RecSlack()
+        self._run(
+            rec,
+            [
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="a", title="ls", tool_final=False),
+                AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="a", tool_status="completed"),
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="b", title="read", tool_final=False),
+                AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="b", tool_status="refused"),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ],
+        )
+        cards = [kw for m, kw in rec.calls if m == "append_task"]
+        # a opens; a closes complete when b opens; b closes at done, refused.
+        assert cards[0]["status"] == "in_progress"  # a opens
+        assert cards[1]["status"] == "complete"  # a succeeded
+        assert cards[2]["status"] == "in_progress"  # b opens
+        assert cards[3]["status"] == "complete"  # b refused, outcome in details
+        assert cards[3]["details"] == "\nrefused"
+
+    def test_out_of_order_result_updates_an_already_closed_card(self):
+        # Parallel tool use: A opens, B opens (closing A's card as the uniform
+        # model does), THEN A's failure lands — A's card is re-emitted with it
+        # rather than left with no outcome.
+        rec = _RecSlack()
+        self._run(
+            rec,
+            [
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="a", title="ls", tool_final=False),
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="b", title="read", tool_final=False),
+                AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="a", tool_status="failed"),
+                AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="b", tool_status="completed"),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="done"),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ],
+        )
+        cards = [kw for m, kw in rec.calls if m == "append_task"]
+        # a opens; a closed complete when b opened; a's late failure re-emits a
+        # with the outcome; b closed complete at done.
+        assert cards[0]["status"] == "in_progress"  # a opens
+        assert cards[1]["status"] == "complete"  # a closed when b opened
+        assert cards[2]["status"] == "in_progress"  # b opens
+        # a's late failure re-emits its card with the outcome (same task_id).
+        assert [c for c in cards if c.get("details") == "\nfailed"]
+        # b still closes complete.
+        assert cards[-1]["status"] == "complete"
+        assert not [c for c in cards if c["status"] == "error"]

@@ -57,6 +57,7 @@ from kiro_crew.messaging import driver as driver_mod
 from kiro_crew.messaging.dispatch import build_tool_gate
 from kiro_crew.messaging.renderer import Renderer
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST
+from kiro_crew.sel import SecurityEventLog
 
 _GENERIC = "User denied tool execution"
 _TAG = "[Kiro Crew host notice]"
@@ -124,7 +125,7 @@ class _SlackSteerProvider:
             yield event
         yield AcpEvent(kind=EVENT_COMPLETE)
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return True
@@ -202,7 +203,7 @@ async def test_slack_hook_deny_audits_before_the_steer(slack_harness, monkeypatc
     monkeypatch.setattr(h, "sel", lambda: sel_mock)
 
     class _Ordered(_SlackSteerProvider):
-        async def steer(self, message):
+        async def steer(self, message, *, origin: str = "user"):
             order.append("steer")
             return await super().steer(message)
 
@@ -230,7 +231,9 @@ async def test_slack_agent_authored_reason_is_redacted_before_it_reaches_the_mod
     provider = _SlackSteerProvider(
         [AcpEvent(kind=EVENT_PERMISSION_REQUEST, request_id="rq2", title="W")]
     )
-    secret = "AKIAIOSFODNN7EXAMPLE"
+    from redaction_structured_cases import github_classic
+
+    secret = github_classic(seed=56)
     await _slack_hook_deny(slack_harness, provider, reason=f"matched key {secret} in the command")
     (notice,) = provider.steered
     assert secret not in notice
@@ -239,15 +242,35 @@ async def test_slack_agent_authored_reason_is_redacted_before_it_reaches_the_mod
 
 @pytest.mark.asyncio
 class _StalledSlack(_SlackSteerProvider):
-    async def steer(self, message):
+    async def steer(self, message, *, origin: str = "user"):
         await asyncio.sleep(3600)
         return True
 
 
-async def _cancel_slack_steer(monkeypatch, *, audited: bool) -> tuple[_StalledSlack, MagicMock]:
-    """Cancel the Slack helper mid-steer and return the provider and SEL double."""
-    sel_mock = MagicMock()
-    monkeypatch.setattr(h, "sel", lambda: sel_mock)
+def _real_sel(monkeypatch, base_dir: pathlib.Path) -> SecurityEventLog:
+    """A real, synchronous security event log under *base_dir*, read back by a test.
+
+    The log is a process singleton: cleared around the construction, so the test
+    owns this log and no other caller is handed it.
+    """
+    monkeypatch.setattr(SecurityEventLog, "_instance", None)
+    monkeypatch.setattr(SecurityEventLog, "_initialized", False)
+    log = SecurityEventLog(base_dir=base_dir, sync=True)
+    monkeypatch.setattr(SecurityEventLog, "_instance", None)
+    monkeypatch.setattr(SecurityEventLog, "_initialized", False)
+    return log
+
+
+def _rows(log: SecurityEventLog, event_type: str) -> list[dict]:
+    return [r for r in log.recent() if r["event_type"] == event_type]
+
+
+async def _cancel_slack_steer(
+    monkeypatch, tmp_path, *, audited: bool
+) -> tuple[_StalledSlack, SecurityEventLog]:
+    """Cancel the Slack helper mid-steer and return the provider and the real SEL it wrote."""
+    sel_log = _real_sel(monkeypatch, tmp_path)
+    monkeypatch.setattr(h, "sel", lambda: sel_log)
     provider = _StalledSlack([])
     event = SimpleNamespace(title="W", request_id="rq9")
     task = asyncio.ensure_future(
@@ -261,32 +284,34 @@ async def _cancel_slack_steer(monkeypatch, *, audited: bool) -> tuple[_StalledSl
         await asyncio.sleep(0)
     assert provider.rejected == ["rq9"]
     assert not h._orphan_rejects
-    return provider, sel_mock
+    return provider, sel_log
 
 
 @pytest.mark.asyncio
-async def test_slack_cancelled_mid_steer_still_answers_the_wire(monkeypatch):
+async def test_slack_cancelled_mid_steer_still_answers_the_wire(monkeypatch, tmp_path):
     # The helper's cancellation arm: a stranded permission request wedges the
     # backend, so the reject is scheduled and stepped while the caller unwinds.
-    await _cancel_slack_steer(monkeypatch, audited=True)
+    await _cancel_slack_steer(monkeypatch, tmp_path, audited=True)
 
 
 @pytest.mark.asyncio
-async def test_slack_audited_site_cancelled_mid_steer_writes_no_second_sel_row(monkeypatch):
+async def test_slack_audited_site_cancelled_mid_steer_writes_no_second_sel_row(
+    monkeypatch, tmp_path
+):
     # The hook deny wrote its SEL row BEFORE the steer; the orphan reject must
     # not write another for the same decision (the ledger is append-only).
-    _provider, sel_mock = await _cancel_slack_steer(monkeypatch, audited=True)
-    sel_mock.log_tool_invocation.assert_not_called()
+    _provider, sel_log = await _cancel_slack_steer(monkeypatch, tmp_path, audited=True)
+    assert _rows(sel_log, "tool_invocation") == []
 
 
 @pytest.mark.asyncio
-async def test_slack_after_wire_site_cancelled_mid_steer_audits_once(monkeypatch):
+async def test_slack_after_wire_site_cancelled_mid_steer_audits_once(monkeypatch, tmp_path):
     # The approval-timeout arm's caller audits after the wire, which the
     # cancellation skips; the orphan reject must write that one row itself.
-    _provider, sel_mock = await _cancel_slack_steer(monkeypatch, audited=False)
-    assert sel_mock.log_tool_invocation.call_count == 1
-    kw = sel_mock.log_tool_invocation.call_args.kwargs
-    assert kw["outcome"] == "rejected" and kw["request_id"] == "rq9"
+    _provider, sel_log = await _cancel_slack_steer(monkeypatch, tmp_path, audited=False)
+    assert [(r["outcome"], r["request_id"]) for r in _rows(sel_log, "tool_invocation")] == [
+        ("rejected", "rq9")
+    ]
 
 
 # ── channel.py ────────────────────────────────────────────────────────────────
@@ -332,7 +357,7 @@ class _ChannelClient:
         for ev in self._events:
             yield ev
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return True
@@ -453,7 +478,7 @@ async def test_channel_audits_before_the_steer(channel_sel):
     channel_sel.log_tool_invocation.side_effect = lambda **kw: order.append("audit")
 
     class _Ordered(_ChannelClient):
-        async def steer(self, message):
+        async def steer(self, message, *, origin: str = "user"):
             order.append("steer")
             return await super().steer(message)
 
@@ -470,7 +495,7 @@ async def test_channel_audits_before_the_steer(channel_sel):
 @pytest.mark.asyncio
 async def test_channel_cancelled_mid_steer_still_answers_the_wire():
     class _Stalled(_ChannelClient):
-        async def steer(self, message):
+        async def steer(self, message, *, origin: str = "user"):
             await asyncio.sleep(3600)
             return True
 
@@ -531,7 +556,7 @@ class _DriverProvider:
         for ev in self._events:
             yield ev
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return True
@@ -615,7 +640,7 @@ async def test_driver_audits_before_the_steer(monkeypatch):
     monkeypatch.setattr("kiro_crew.messaging.driver.sel", lambda: sel_mock)
 
     class _Ordered(_DriverProvider):
-        async def steer(self, message):
+        async def steer(self, message, *, origin: str = "user"):
             order.append("steer")
             return await super().steer(message)
 
@@ -629,14 +654,14 @@ async def test_driver_audits_before_the_steer(monkeypatch):
 
 
 class _StalledDriverProvider(_DriverProvider):
-    async def steer(self, message):
+    async def steer(self, message, *, origin: str = "user"):
         await asyncio.sleep(3600)
         return True
 
 
-async def _cancel_driver_steer(monkeypatch, *, audited: bool) -> MagicMock:
-    sel_mock = MagicMock()
-    monkeypatch.setattr("kiro_crew.messaging.driver.sel", lambda: sel_mock)
+async def _cancel_driver_steer(monkeypatch, tmp_path, *, audited: bool) -> SecurityEventLog:
+    sel_log = _real_sel(monkeypatch, tmp_path)
+    monkeypatch.setattr("kiro_crew.messaging.driver.sel", lambda: sel_log)
     p = _StalledDriverProvider([])
     drv = TurnDriver(p, _Renderer(), approval_mode=APPROVAL_AUTO)
     event = SimpleNamespace(title="W", request_id="rq9")
@@ -651,20 +676,23 @@ async def _cancel_driver_steer(monkeypatch, *, audited: bool) -> MagicMock:
         await asyncio.sleep(0)
     assert p.rejected == ["rq9"]
     assert not driver_mod._orphan_rejects
-    return sel_mock
+    return sel_log
 
 
 @pytest.mark.asyncio
-async def test_driver_audited_site_cancelled_mid_steer_writes_no_second_sel_row(monkeypatch):
-    sel_mock = await _cancel_driver_steer(monkeypatch, audited=True)
-    sel_mock.log_api_access.assert_not_called()
+async def test_driver_audited_site_cancelled_mid_steer_writes_no_second_sel_row(
+    monkeypatch, tmp_path
+):
+    sel_log = await _cancel_driver_steer(monkeypatch, tmp_path, audited=True)
+    assert _rows(sel_log, "api_access") == []
 
 
 @pytest.mark.asyncio
-async def test_driver_after_wire_site_cancelled_mid_steer_audits_once(monkeypatch):
-    sel_mock = await _cancel_driver_steer(monkeypatch, audited=False)
-    assert sel_mock.log_api_access.call_count == 1
-    assert "cancelled_mid_steer" in sel_mock.log_api_access.call_args.kwargs["resources"]
+async def test_driver_after_wire_site_cancelled_mid_steer_audits_once(monkeypatch, tmp_path):
+    sel_log = await _cancel_driver_steer(monkeypatch, tmp_path, audited=False)
+    rows = _rows(sel_log, "api_access")
+    assert len(rows) == 1
+    assert "cancelled_mid_steer" in rows[0]["resources"]
 
 
 def test_build_tool_gate_leaves_the_hooks_reason_on_the_gate():
@@ -724,8 +752,9 @@ _SURFACES = {
         steer=r"^\s*await _steer_host_deny\(",
         audit=r"^\s*sel\(\)\.log_tool_invocation\(",
         sites=(
-            # _answer_permission_request: the PreToolUse hook said deny -- a host verdict.
-            _Site('error="hook_deny"', "host"),
+            # _answer_permission_request: the security gate's deny or the agent spec's
+            # own PreToolUse refusal -- a host verdict.
+            _Site("error=_deny_error,", "host"),
             # _reject_orphaned_tool: teardown answers a wire the fallback arms
             # re-raised past; not a decision of its own.
             _Site("Failed to reject orphaned tool", "cleanup"),
@@ -745,7 +774,8 @@ _SURFACES = {
         audit=r"^\s*sel\(\)\.log_tool_invocation\(",
         sites=(
             _Site('outcome="rejected_blocked_tool"', "host"),
-            _Site('outcome="rejected_hook_deny"', "host"),
+            # The security gate's deny or the agent spec's own PreToolUse refusal.
+            _Site("outcome=_gate_outcome,", "host"),
             _Site('outcome="rejected_over_bound_title"', "host"),
             # One reject line, two provenances: the card expired (host) or the
             # reader clicked Deny (user). The steer sits under the timeout flag.
@@ -759,6 +789,8 @@ _SURFACES = {
         sites=(
             _Site("reason=untrusted_sender", "host"),
             _Site("reason=hook_deny", "host"),
+            # A PreToolUse script hook (the Hooks page's or the agent spec's) refused.
+            _Site("reason=pre_tool_hook", "host"),
             # The decider said no. ``_steer_deny_cause`` steers ONLY when the
             # decider recorded a host cause (an expired prompt); a human's Deny
             # stays bare. Its audit row is written by the caller after the wire.
@@ -862,7 +894,10 @@ class TestEveryHostDenyOnTheMessagingSurfacesSteersFirst:
                 # The steer is inside _steer_deny_cause, gated on the decider's
                 # recorded host cause; pin that gate rather than a source line.
                 src = "\n".join(lines)
-                assert "if cause != DENY_CAUSE_APPROVAL_TIMEOUT:\n            return" in src
+                assert (
+                    "if cause not in (DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE):\n"
+                    "            return"
+                ) in src
                 continue
             steer = _last_match(surface.steer, lines, max(0, i - surface.window), i)
             assert steer >= 0, f"{surface.path}:{i + 1}: the host half is not steered"

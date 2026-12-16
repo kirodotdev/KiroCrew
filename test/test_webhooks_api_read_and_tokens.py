@@ -22,6 +22,8 @@ from webhooks_api_helpers import _bearer, _payload, _req
 
 from kiro_crew import webhooks
 from kiro_crew.dashboard.handlers import hooks as H
+from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 class TestWebhooksRead:
@@ -62,7 +64,7 @@ class TestWebhooksRead:
         like the delivered result and the kiro-hooks command list, both of which
         already scrub, so it must scrub too.
         """
-        secret = "ghp_" + "a" * 36
+        secret = github_classic(seed=312)
         (wired / "hooks.json").write_text(
             json.dumps(
                 {
@@ -84,7 +86,7 @@ class TestWebhooksRead:
     @pytest.mark.asyncio
     async def test_redaction_runs_before_the_transport_slice(self, wired):
         """Slicing first would let a secret survive by straddling the cut."""
-        secret = "ghp_" + "b" * 36
+        secret = github_classic(seed=313)
         padding = "p" * (webhooks.CONTEXT_SUMMARY_TRANSPORT_MAX - 10)
         (wired / "hooks.json").write_text(
             json.dumps(
@@ -104,9 +106,9 @@ class TestWebhooksRead:
         assert ctx["context_chars"] == len(padding + secret)
 
     @pytest.mark.asyncio
-    async def test_contexts_carry_shared_freshness(self, wired):
-        # flake-ok: pre-existing real-clock anchor for the registration offsets the handler ages on its own clock, moved verbatim; tracked for a de-flake pass
-        now = time.time()
+    async def test_contexts_carry_shared_freshness(self, wired, monkeypatch, manual_clock):
+        manual_clock.install(monkeypatch, H)
+        now = manual_clock.time()
         (wired / "hooks.json").write_text(
             json.dumps(
                 {
@@ -130,11 +132,34 @@ class TestWebhooksRead:
         assert fresh["context_chars"] == 2500
         assert len(fresh["context_summary"]) == webhooks.CONTEXT_SUMMARY_TRANSPORT_MAX
         assert fresh["session_key"] == "hook:review:pr-1"
-        # flake-ok: pre-existing 55-120 s real-clock age window around the 60 s registration offset, moved verbatim; tracked for a de-flake pass
-        assert 55 <= fresh["age_seconds"] <= 120
+        assert fresh["age_seconds"] == 60
         assert by_id["old:job"]["freshness"] == "expired"
         # Newest registration first.
         assert data["contexts"][0]["hook_id"] == "review:pr-1"
+
+    @pytest.mark.asyncio
+    async def test_contexts_carry_the_store_each_registration_runs_on(self, wired):
+        # A V1 store's register_hook keeps the bare id, so only the recorded
+        # execution says which memory the hook runs on.
+        execution = ExecutionContext(None, MemoryStoreRef("radar"), "template", "kirocrew")
+        (wired / "hooks.json").write_text(
+            json.dumps(
+                {
+                    "review-pr": {
+                        "context_summary": "x",
+                        "execution_context": execution.to_record(),
+                    },
+                    "legacy": {"context_summary": "y"},
+                    "bad": {"context_summary": "z", "execution_context": "x"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        data = await _payload(await H.api_webhooks(_req("GET", "/api/webhooks")))
+        by_id = {c["hook_id"]: c for c in data["contexts"]}
+        assert by_id["review-pr"].get("store_id") == "radar"
+        assert by_id["legacy"].get("store_id") == ""
+        assert by_id["bad"].get("store_id") == ""
 
     @pytest.mark.asyncio
     async def test_runs_included_newest_first(self, wired):
@@ -436,14 +461,49 @@ class TestNonObjectJsonBodies:
         assert resp.status == 400
 
     @pytest.mark.asyncio
-    async def test_absent_body_still_uses_defaults(self, wired):
-        """default_empty must keep the no-body case working, unlike a bad shape."""
+    async def test_absent_body_still_uses_defaults(self, wired, monkeypatch):
+        """default_empty must keep the no-body case working, unlike a bad shape.
+
+        The probe's loopback client is stubbed, as in ``TestWebhookTest``, so
+        the test never sends a real request to whatever listens on 127.0.0.1.
+        """
+        posted: list[str] = []
+
+        class _Resp:
+            status = 200
+
+            async def text(self):
+                return ""
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+        class _Session:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            def post(self, url, data=None, headers=None):
+                posted.append(url)
+                return _Resp()
+
+        monkeypatch.setattr("aiohttp.ClientSession", _Session)
         req = _req("POST", "/api/webhooks/test", None)
         req.json = AsyncMock(side_effect=ValueError("no body"))
         with patch.object(H, "_json_object", wraps=H._json_object):
             resp = await H.api_webhook_test(req)
         # Reaches the probe path rather than being rejected as malformed.
         assert resp.status != 400
+        # The probe went to the stub, not the network.
+        assert posted == ["http://127.0.0.1:6776/api/hooks/agent"]
 
 
 class TestJsonContentTypeGate:
@@ -507,7 +567,7 @@ class TestIdentifierRedaction:
 
     @pytest.mark.asyncio
     async def test_hook_id_and_session_key_are_redacted(self, wired):
-        secret = "ghp_" + "c" * 36
+        secret = github_classic(seed=314)
         (wired / "hooks.json").write_text(
             json.dumps(
                 {
@@ -529,7 +589,7 @@ class TestIdentifierRedaction:
     @pytest.mark.asyncio
     async def test_a_redacted_context_can_still_be_deleted(self, wired):
         """Redacting the id must not strand the context: delete still resolves it."""
-        secret = "ghp_" + "d" * 36
+        secret = github_classic(seed=315)
         raw_id = f"job-{secret}"
         (wired / "hooks.json").write_text(
             json.dumps({raw_id: {"context_summary": "x", "registered_at": time.time()}}),

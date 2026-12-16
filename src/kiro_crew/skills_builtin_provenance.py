@@ -1,11 +1,14 @@
 """Whether an installed builtin skill is an unchanged copy the sync installed, and whether it
 still matches the package: the tree fingerprint, the provenance marker, the ownership check,
-the doctor's currency verdicts, and deployed cron scripts judged against their skill assets.
+the doctor's currency verdicts, the app a packaged copy belongs to (kept after the copy
+leaves the package), and deployed cron scripts judged against their skill assets.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import json
 import logging
 import os
 import stat
@@ -16,13 +19,15 @@ from typing import Iterator
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import config_dir
-from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
+from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+from kiro_crew.hooks import FileTooLargeError, safe_read_file, safe_read_file_bytes_nolink
 from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.skill_runtime import authoring as _authoring
 from kiro_crew.skills_discovery import (
     _BUILTIN_SKILLS_DIR,
     _iter_skill_files,
     _project_skills_dir,
+    _recorded_bytes_match,
     skills_dir,
 )
 
@@ -238,7 +243,16 @@ def _skill_tree_fingerprint(
     inodes, non-regular files, sensitive paths, and any resolved path outside
     the root — so a component swapped between the walk and the open (or a
     hardlink planted at a walked name) reads as unprovable instead of leaking
-    outside bytes (e.g. credentials) into the hash.
+    outside bytes (e.g. credentials) into the hash. The packaged side admits a
+    hardlinked file only when its bytes match the installer's RECORD digest for
+    that exact path (:func:`kiro_crew.skills_discovery._recorded_bytes_match`),
+    which is how a hardlinking installer such as uv lays out the package; the
+    installed side never admits one.
+
+    ``assume_owner_rwx_dirs`` is set only when hashing the PACKAGED SOURCE: it
+    ORs owner rwx into every directory mode, so the fingerprint describes the
+    copy as it will exist after ``ensure_owner_rwx_dirs``, and it turns on the
+    RECORD admission of a hardlinked file above.
 
     ``strip_carried_opt_out`` hashes the tree as it was before the sync carried
     the user's Context-budget opt-out onto it: the top-level ``SKILL.md`` bytes
@@ -283,7 +297,10 @@ def _skill_tree_fingerprint(
             continue
         try:
             data = safe_read_file_bytes_nolink(
-                str(root / rel), within_root=str(root), max_bytes=budget
+                str(root / rel),
+                within_root=str(root),
+                max_bytes=budget,
+                admit_hardlinked=_recorded_bytes_match if assume_owner_rwx_dirs else None,
             )
         except FileTooLargeError:
             # Over the remaining byte budget: the tree costs more to prove
@@ -470,6 +487,74 @@ def _first_linked_skill_component(base: Path, name: str) -> Path | None:
     return None
 
 
+def _released_skill_owners() -> frozenset[str]:
+    """Former built-ins whose wheel copy is released; empty when that cannot be read.
+
+    Deferred import: ``apps`` is a higher layer than this module. An empty set
+    keeps today's sync.
+    """
+    try:
+        from kiro_crew.apps.builtin_adoption import released_builtin_names
+
+        return released_builtin_names()
+    except Exception:  # noqa: BLE001 - an unanswerable question keeps today's sync
+        logger.debug("could not read built-in adoption state", exc_info=True)
+        return frozenset()
+
+
+def _packaged_skill_app(src_file: Path) -> str:
+    """The app packaged *src_file* names in its ``app:`` frontmatter; ``""`` if none or unreadable."""
+    try:
+        meta = parse_frontmatter(safe_read_file(str(src_file)), SKILL_LOADER)
+    except (OSError, ValueError, FileTooLargeError):
+        return ""
+    return meta.get("app", "").strip()
+
+
+#: ``{"skills": {key: app}}``: every flat key ``builtin_skills/`` ships, or has shipped, with
+#: an ``app:`` line, and that app. Shipped data, so a key keeps its app after its copy is
+#: deleted from the package. ``test_released_builtin_skill_copies.py`` holds it to every
+#: packaged skill naming an app and every app it names to a pin row.
+_SKILL_APPS_PATH = Path(__file__).resolve().parent / "data" / "packaged_skill_apps.json"
+
+
+def _is_flat_name(value: object) -> bool:
+    return isinstance(value, str) and bool(value) and value == value.strip() and "/" not in value
+
+
+@functools.lru_cache(maxsize=1)
+def _recorded_skill_apps() -> dict[str, str]:
+    """``{key: app}`` from :data:`_SKILL_APPS_PATH`, read once: the file ships in the wheel.
+
+    The packaged tree names a key's app only while the copy still ships there; this
+    table still names it once the copy is deleted, so the catalog keeps withholding a
+    host's installed copy of a released app's skill. An unreadable or malformed file
+    is an empty table and a malformed entry is dropped: that key then reads as one no
+    packaged copy claims.
+    """
+    try:
+        document = json.loads(_SKILL_APPS_PATH.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        logger.warning("packaged skill app table unreadable: %s", _SKILL_APPS_PATH, exc_info=True)
+        return {}
+    skills = document.get("skills") if isinstance(document, dict) else None
+    if not isinstance(skills, dict):
+        logger.warning("packaged skill app table has no 'skills' object: %s", _SKILL_APPS_PATH)
+        return {}
+    return {key: app for key, app in skills.items() if _is_flat_name(key) and _is_flat_name(app)}
+
+
+def _ships_for_released_app(src_file: Path, released: frozenset[str]) -> bool:
+    """Whether packaged *src_file* names, in its ``app:`` frontmatter, an app in *released*.
+
+    Such a skill is the core's copy of one the adopted app now ships from its own
+    repository, and its destination can be the directory that app's namespaced
+    skills share (``bridges_sources.app_skills_dir``). An unreadable file is not
+    skipped.
+    """
+    return bool(released) and _packaged_skill_app(src_file) in released
+
+
 def installed_skill_currency() -> list[InstalledSkillCurrency]:
     """Judge each installed skill against the packaged tree the sync would pick.
 
@@ -561,6 +646,7 @@ def installed_skill_currency() -> list[InstalledSkillCurrency]:
 
     results: list[InstalledSkillCurrency] = []
     supplied: set[str] = set()
+    released = _released_skill_owners()
     for src_root in (_project_skills_dir(), _BUILTIN_SKILLS_DIR):
         if not src_root or not src_root.exists():
             continue
@@ -569,6 +655,10 @@ def installed_skill_currency() -> list[InstalledSkillCurrency]:
             if name in supplied:
                 continue
             supplied.add(name)
+            if _ships_for_released_app(src_file, released):
+                # The sync neither installs nor updates it, so it has no
+                # currency to judge, like an install no source root ships.
+                continue
             src_dir = src_file.parent
             if not base_readable:
                 # Nothing under an unreadable base can be judged, and presence
@@ -730,10 +820,10 @@ def deployed_cron_script_sources() -> list[CronScriptSource]:
     included, precisely because a release that changes only a script leaves
     ``SKILL.md`` byte-identical, so a manifest-only comparison reports "up to
     date" while the install keeps running superseded code. The second hop --
-    installed skill asset into ``<config_dir>/crons/`` -- is a hand-run ``cp``
-    documented in the owning skill, and nothing has ever compared its two sides.
-    The same silent staleness the first hop was taught to catch is therefore
-    unobserved one step later.
+    installed skill asset into ``<config_dir>/crons/`` -- is a copy made by hand
+    (no built-in skill documents one), so nothing at copy time compares its two
+    sides, and the same silent staleness the first hop was taught to catch would
+    go unobserved one step later. This function is that comparison.
 
     Scope is deliberately narrow. A deployed script with NO installed skill asset
     of that name is ABSENT from the result rather than reported: cron script

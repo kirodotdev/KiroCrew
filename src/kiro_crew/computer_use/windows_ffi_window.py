@@ -2,8 +2,10 @@
 
 :func:`dpi_awareness_scope`, the thread-scoped awareness that every measurement and click
 runs under; the per-window reads (title, class, pid, root, bounds, liveness, on-screen and
-minimized state, :func:`window_render_scale`); :func:`quantize_point`, the one rounding the
-hit test and the click share; :func:`root_window_at_point`; and :func:`window_list`.
+minimized state, the layered style, :func:`window_render_scale`); the responsiveness
+probe :func:`window_responds`; :func:`quantize_point`,
+the one rounding the hit test and the click share; :func:`root_window_at_point` and
+:func:`root_window_beneath`; and :func:`window_list`.
 
 :mod:`kiro_crew.computer_use.windows_ffi` stays the import path and the patch surface for
 every name defined here.
@@ -25,11 +27,34 @@ from kiro_crew.computer_use.windows_ffi_com import (
     PROCESS_QUERY_LIMITED_INFORMATION,
     RECT,
     S_OK,
+    UIA_CONNECTION_TIMEOUT_MS,
     WindowInfo,
     _ct,
     _libraries,
     logger,
 )
+
+# ── The responsiveness probe (SendMessageTimeoutW) ──
+WM_NULL = 0x0000
+#: The calling thread handles no other sent message while it waits.
+SMTO_BLOCK = 0x0001
+#: Return at once, without waiting, when the system already counts the thread as hung.
+SMTO_ABORTIFHUNG = 0x0002
+#: The last error of a ``SendMessageTimeoutW`` that waited out its bound.
+ERROR_TIMEOUT = 1460
+#: The two last errors a zero return reads as "not responding": a send that waited
+#: out its bound leaves :data:`ERROR_TIMEOUT`, and one that ``SMTO_ABORTIFHUNG`` cut
+#: short leaves the slot as reset, 0. Measured on a Windows Server 2025 host: 1460
+#: after 2 s one second into a hang, and 0 within a few milliseconds from about five
+#: seconds in, once ``IsHungAppWindow`` reads True.
+_NOT_ANSWERING_ERRORS = (ERROR_TIMEOUT, 0)
+#: How long the probe waits for a window's thread to answer: the UI Automation
+#: connection timeout (``windows_ffi_com.UIA_CONNECTION_TIMEOUT_MS``), so the probe
+#: refuses no window that answers within that timeout, and a stuck window holds the
+#: worker for at most as long as that call would. The exception is a thread the system
+#: already counts as hung (no message read for five seconds): ``SMTO_ABORTIFHUNG``
+#: returns for it at once, so it is refused at once.
+RESPONSE_PROBE_MS = UIA_CONNECTION_TIMEOUT_MS
 
 # ── DPI ──
 
@@ -108,6 +133,12 @@ MDT_EFFECTIVE_DPI = 0
 #: reports — so all three have to be asked separately.
 DWMWA_CLOAKED = 14
 
+#: ``GWL_EXSTYLE``: the index ``GetWindowLongW`` reads a window's extended style at.
+GWL_EXSTYLE = -20
+#: ``WS_EX_LAYERED``: the window composes its own pixels (an overlay, a floating
+#: widget, a see-through or fading window). See :func:`window_is_layered`.
+WS_EX_LAYERED = 0x00080000
+
 
 # ── Window enumeration ──
 
@@ -132,6 +163,48 @@ def _exe_name(pid: int) -> str:
         return path.replace("/", "\\").rsplit("\\", 1)[-1]
     finally:
         libs["kernel32"].CloseHandle(handle)
+
+
+#: ``QueryFullProcessImageNameW`` buffer sizes, in characters: the first read, and the
+#: one retry after ``ERROR_INSUFFICIENT_BUFFER`` at the longest path Windows allows.
+IMAGE_PATH_CHARS = 1024
+IMAGE_PATH_MAX_CHARS = 32768
+ERROR_INSUFFICIENT_BUFFER = 122
+
+
+def _image_path(pid: int) -> str:
+    """The program file *pid* was created from, as the kernel reports it, or ``""``.
+
+    ``QueryFullProcessImageNameW`` with flags 0 (the Win32 path form), on a
+    ``PROCESS_QUERY_LIMITED_INFORMATION`` handle like :func:`_exe_name`'s. Unlike the
+    module list that function reads, this record lives in the kernel and is fixed when
+    the process is created, so the process cannot change it afterwards.
+
+    A path is never accepted cut off: a buffer that is too small is retried once at the
+    longest path Windows allows, and anything still short is ``""``. Never raises,
+    because it runs inside the ``EnumWindows`` callback and one unreadable process must
+    not cost the rest of the listing.
+    """
+    try:
+        libs = _libraries()
+        handle = libs["kernel32"].OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ""
+        try:
+            for chars in (IMAGE_PATH_CHARS, IMAGE_PATH_MAX_CHARS):
+                buf = ctypes.create_unicode_buffer(chars)
+                size = wintypes.DWORD(chars)
+                _ct.set_last_error(0)
+                if libs["kernel32"].QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                    return buf.value if 0 < size.value < chars else ""
+                if _ct.get_last_error() != ERROR_INSUFFICIENT_BUFFER:
+                    return ""
+            return ""
+        finally:
+            libs["kernel32"].CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - an unreadable path is an empty one, see above
+        logger.debug("reading the image path of pid %s failed", pid, exc_info=True)
+        return ""
 
 
 def window_text(hwnd: int) -> str:
@@ -246,6 +319,102 @@ def window_is_minimized(hwnd: int) -> bool:
     return bool(libs["user32"].IsIconic(ctypes.c_void_p(int(hwnd))))
 
 
+def window_is_layered(hwnd: int) -> bool:
+    """Whether *hwnd* carries the layered extended style, ``WS_EX_LAYERED``.
+
+    ``PrintWindow`` asks a window to paint itself, and asked of a layered window that
+    request can end the process that owns it. So a layered window is never captured,
+    and this is the read that decides it.
+
+    Raises ``OSError`` when the style cannot be read. ``GetWindowLongW`` answers 0
+    both for a window with no extended style and for a failed read, and only
+    ``GetLastError`` tells the two apart. The caller refuses the capture on a raise,
+    because a wrong "not layered" costs the user their app.
+
+    ``GetWindowLongW`` rather than ``GetWindowLongPtrW``: the extended style is a
+    32-bit value at every pointer width, so the narrow read loses nothing.
+    """
+    libs = _libraries()
+    _ct.set_last_error(0)
+    style = int(libs["user32"].GetWindowLongW(ctypes.c_void_p(int(hwnd)), GWL_EXSTYLE))
+    if style == 0:
+        error = _ct.get_last_error()
+        if error:
+            raise OSError(f"GetWindowLongW(GWL_EXSTYLE) failed (GetLastError={error})")
+    return bool(style & WS_EX_LAYERED)
+
+
+def window_responds(hwnd: int, *, timeout_ms: int = RESPONSE_PROBE_MS) -> bool:
+    """Whether *hwnd*'s thread answers a ``WM_NULL`` within *timeout_ms*.
+
+    *timeout_ms* defaults to :data:`RESPONSE_PROBE_MS`, the bound the checks before a
+    walk, a lookup or ``PrintWindow`` wait. A caller with a shorter budget passes its
+    own: the live stream's check before a frame waits
+    ``live_capture_windows.LIVE_RESPONSE_TIMEOUT_MS``.
+
+    ``WM_NULL`` does nothing, so the only thing the reply says is that the thread is
+    reading its messages, and a thread that is not would hold any UI Automation walk
+    or ``PrintWindow`` sent to the window. ``SMTO_ABORTIFHUNG`` returns at once for a
+    thread the system already counts as hung, and the bound covers one that has only
+    just stopped.
+
+    Only a thread that did not answer answers False, and the caller then refuses the
+    call before it sends anything. ``SendMessageTimeoutW`` returns 0 both when it gets
+    no answer and when it fails for another reason, so the last error is reset before
+    the send and a zero return answers False only when that error reads one of
+    :data:`_NOT_ANSWERING_ERRORS`: :data:`ERROR_TIMEOUT` for a send that waited out its
+    bound, or still 0 for one ``SMTO_ABORTIFHUNG`` returned at once because the system
+    counts the thread as hung. Any other zero return (5 when UIPI blocks the send, 1400
+    for a handle that died after the liveness check) is logged and answers True: the
+    call goes on, bounded by the UI Automation client timeouts where the system's
+    client supports them, or by the capture deadline, and fails with its own text
+    rather than a "not responding" that waiting would never cure.
+
+    The probe asks the thread that owns *hwnd*. For a packaged app hosted in a frame
+    window, that is the frame's thread, not the app's own.
+
+    It is a check before a call and nothing else: a reply says the thread read one
+    message, not that an earlier call into the window did anything, so it is never read
+    as an action's Effect and never as evidence that an action landed. Its callers are
+    the checks before a walk or lookup (``snapshot_windows._answering``), before
+    ``PrintWindow`` (``capture_windows._capture_in_scope``) and before a live frame
+    (``live_capture_windows.live_frame``).
+
+    ``IsHungAppWindow`` is not used: it only reports a thread that has not read a
+    message for five seconds, so it misses a window that stopped a moment ago, and the
+    hung case it does report is the one ``SMTO_ABORTIFHUNG`` already returns for.
+    """
+    libs = _libraries()
+    reply = ctypes.c_size_t(0)
+    _ct.set_last_error(0)
+    answered = libs["user32"].SendMessageTimeoutW(
+        ctypes.c_void_p(int(hwnd)),
+        WM_NULL,
+        0,
+        0,
+        SMTO_ABORTIFHUNG | SMTO_BLOCK,
+        timeout_ms,
+        ctypes.byref(reply),
+    )
+    if answered:
+        return True
+    error = _ct.get_last_error()
+    if error in _NOT_ANSWERING_ERRORS:
+        logger.debug(
+            "window 0x%X did not answer WM_NULL within %d ms (GetLastError=%d)",
+            int(hwnd),
+            timeout_ms,
+            error,
+        )
+        return False
+    logger.debug(
+        "WM_NULL to window 0x%X failed without timing out (GetLastError=%d); the call goes on",
+        int(hwnd),
+        error,
+    )
+    return True
+
+
 def window_render_scale(hwnd: int) -> float:
     """How much SMALLER *hwnd* draws itself than its DPI-aware rect. 1.0 when equal.
 
@@ -320,6 +489,43 @@ def root_window_at_point(x: float, y: float) -> int:
         return int(libs["user32"].GetAncestor(ctypes.c_void_p(hwnd), GA_ROOT) or hwnd)
 
 
+#: ``GetWindow``'s step to the next window down the z-order.
+GW_HWNDNEXT = 2
+#: How many windows :func:`root_window_beneath` steps past before it gives up. The
+#: cursor sits directly above the window it is drawn for, so the walk is one step in
+#: practice; the bound only keeps a z-order that churns under it from looping.
+_WINDOW_BENEATH_MAX_STEPS = 4096
+
+
+def root_window_beneath(hwnd: int, x: float, y: float) -> int:
+    """The window directly below *hwnd* at the screen point, or 0.
+
+    For the one case where :func:`root_window_at_point` names the agent cursor's own
+    window: the answer is then what the point would name without it. Steps down the
+    z-order from *hwnd* and returns the first live, on-screen top-level window whose
+    rect holds the point. 0 when none does within :data:`_WINDOW_BENEATH_MAX_STEPS`,
+    which every caller treats as "not the target". Inside :func:`dpi_awareness_scope`,
+    like the hit test it stands in for.
+    """
+    libs = _libraries()
+    with dpi_awareness_scope():
+        px, py = quantize_point(x, y)
+        current = int(hwnd)
+        for _ in range(_WINDOW_BENEATH_MAX_STEPS):
+            current = int(libs["user32"].GetWindow(ctypes.c_void_p(current), GW_HWNDNEXT) or 0)
+            if not current:
+                return 0
+            if not window_is_live(current) or not window_is_on_screen(current):
+                continue
+            bounds = window_bounds(current)
+            if bounds is None:
+                continue
+            left, top, width, height = bounds
+            if left <= px < left + width and top <= py < top + height:
+                return current
+        return 0
+
+
 def window_list() -> list[WindowInfo]:
     """Every ON-SCREEN, titled top-level window, front to back.
 
@@ -384,6 +590,7 @@ def window_list() -> list[WindowInfo]:
                     class_name=window_class(handle),
                     exe_name=_exe_name(pid),
                     bounds=window_bounds(handle),
+                    image_path=_image_path(pid),
                 )
             )
         except BaseException as exc:  # noqa: BLE001 - see the comment above

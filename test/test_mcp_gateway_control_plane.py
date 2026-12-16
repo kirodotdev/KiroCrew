@@ -63,7 +63,8 @@ def test_wire_publishes_manager_and_callbacks_onto_dashboard_state() -> None:
         _apply_mcp_gateway_enabled="ENABLE_CB",
         _apply_mcp_stub="POOLABLE_CB",
         _refresh_mcp_resolutions="RESOLVE_CB",
-        _stop_mcp_broker="STOP_CB",
+        # The exit stop: it cancels the post-bind auto-share task first.
+        _stop_mcp_broker_for_exit="STOP_CB",
     )
     GatewayOrchestrator._wire_mcp_gateway_dashboard(orch)  # type: ignore[arg-type]
     assert ds._mcp_gateway_manager == "MGR"
@@ -78,8 +79,9 @@ def test_wire_publishes_manager_and_callbacks_onto_dashboard_state() -> None:
 
 
 def test_wire_is_noop_when_dashboard_absent() -> None:
-    orch = SimpleNamespace(dashboard_state=None)
+    orch = SimpleNamespace(dashboard_state=None, _mcp_gateway_manager="MGR")
     GatewayOrchestrator._wire_mcp_gateway_dashboard(orch)  # type: ignore[arg-type]
+    assert vars(orch) == {"dashboard_state": None, "_mcp_gateway_manager": "MGR"}
 
 
 @pytest.mark.asyncio

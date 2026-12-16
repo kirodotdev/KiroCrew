@@ -16,6 +16,7 @@ import asyncio
 import importlib.util
 import inspect
 import logging
+import subprocess
 import sys
 import typing
 from pathlib import Path
@@ -26,6 +27,8 @@ import pytest
 
 from kiro_crew.dashboard.handlers import source_providers as sp
 from kiro_crew.dashboard.source_providers import LOGGER_NAME
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: Every module-level name the handler bound before its owners moved out of it,
 #: its standard-library and typing imports included. A name dropped here is a
@@ -120,15 +123,17 @@ _HISTORICAL_SURFACE = frozenset("""
     _trim_check_cache _trim_revalidators _trim_visibility_cache _validate_provider_executable
     _validated_comment_body _visibility_cache _visibility_force_gen _visibility_inflight
     _visibility_key _wait_for_direct_fetch_capacity _wake_direct_fetch_waiters aiohttp
-    api_app_contributors api_issue_source api_pull_request_auto_merge api_pull_request_checks
+    api_app_contributors api_issue_search api_issue_source api_pull_request_auto_merge
+    api_pull_request_checks
     api_pull_request_comment api_pull_request_pending_review api_pull_request_ready
     api_pull_request_reply api_pull_request_resolve api_pull_request_source
-    api_pull_request_status api_pull_request_submit_review api_pull_request_unresolve asyncio
+    api_pull_request_status api_pull_request_status_refresh api_pull_request_submit_review
+    api_pull_request_unresolve asyncio
     comment_on_pull_request config_dir create_subprocess_limited enable_pull_request_auto_merge
     ensure_gitlab_hosts_loaded fetch_app_contributors fetch_issue fetch_pull_request
     fetch_pull_request_checks get_cached_check_status github_runner
-    gitlab_ambient_token_allowed gitlab_hosts_generation is_owner_dashboard_request
-    is_repo_public jira_global_token_applicable jira_host_token_name json logger
+    gitlab_ambient_token_allowed gitlab_hosts_generation is_host_owner_dashboard_request
+    is_owner_dashboard_request is_repo_public jira_global_token_applicable jira_host_token_name json logger
     mark_pull_request_ready normalize_jira_host owner_view_for_request parse_repo_url
     parse_source_url platform_compat provider_executable_candidates
     publish_session_card_chips_now pull_request_pending_review read_capped_response
@@ -290,6 +295,56 @@ def test_an_owner_imports_only_owners_listed_before_it(leaf: str) -> None:
         }
     )
     assert later == []
+
+
+def _package_modules() -> list[str]:
+    """The owners' package and every module in it, read from disk so a new one is swept."""
+    package_dir = Path(inspect.getfile(sys.modules[sp._PACKAGE])).parent
+    leaves = sorted(path.stem for path in package_dir.glob("*.py") if path.stem != "__init__")
+    return [sp._PACKAGE, *(f"{sp._PACKAGE}.{leaf}" for leaf in leaves)]
+
+
+_PACKAGE_MODULES = _package_modules()
+
+#: Imports one module as the child's first project import and says whether that loaded
+#: the handler package.
+_FIRST_IMPORT_PROBE = (
+    "import importlib, sys\n"
+    "importlib.import_module(sys.argv[1])\n"
+    "print('kiro_crew.dashboard.handlers' in sys.modules)\n"
+)
+
+
+def test_the_first_import_sweep_covers_every_owner_the_handler_loads() -> None:
+    owners = {f"{sp._PACKAGE}.{leaf}" for leaf in sp._OWNED_NAMES}
+    assert owners, "the handler names no owner, so the sweep would measure nothing"
+    assert sorted(owners - set(_PACKAGE_MODULES)) == []
+
+
+@pytest.mark.parametrize("module", _PACKAGE_MODULES)
+def test_a_module_imported_first_loads_without_the_handler_package(
+    module: str, tmp_path: Path
+) -> None:
+    """Each module of the owners' package imports first in a fresh interpreter and leaves
+    ``kiro_crew.dashboard.handlers`` unloaded.
+
+    That package's init loads this handler, and the handler loads every owner. So a module
+    here whose import reaches the package runs that owner loop while the module, and every
+    owner importing it, is still half built, and an owner that reads one of them at import
+    stops with a circular-import ``AttributeError``. A script or a single test that imports
+    such a module first is where it shows. Run in a child, because this process imported
+    the family long ago.
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", _FIRST_IMPORT_PROBE, module],
+        capture_output=True,
+        cwd=tmp_path,
+        timeout=FALLBACK_TIMEOUT_SECS,
+        **UTF8_TEXT,
+    )
+
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.split()[-1:] == ["False"], f"{module} loads kiro_crew.dashboard.handlers"
 
 
 def test_every_owner_logs_under_the_handlers_historical_name() -> None:

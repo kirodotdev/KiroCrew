@@ -40,7 +40,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, relative } from 'node:path'
 
-import { ALL_LINES, parseAddedLines } from './check-i18n-strings.mjs'
+import { ALL_LINES, parseAddedLines, renameSources } from './check-i18n-strings.mjs'
 import { inScope, unitLiteralHits, walk } from './lib/unit-literals.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -125,12 +125,15 @@ function computeScope() {
     .filter(inScope)
     .sort()
 
+  // A file this branch MOVED is measured against its base-side source, not as new.
+  const renamedFrom = renameSources(git(['diff', '--name-status', '-M', '--diff-filter=R', from, '--', 'website/src']))
+
   return {
     written,
     touched,
     readBase: (rel) => {
       try {
-        return execFileSync('git', ['show', `${from}:${PREFIX}${rel}`], {
+        return execFileSync('git', ['show', `${from}:${renamedFrom.get(PREFIX + rel) ?? PREFIX + rel}`], {
           cwd: REPO,
           encoding: 'utf-8',
           maxBuffer: 128 * 1024 * 1024,
@@ -168,59 +171,59 @@ if (asJson) {
   // Equivalence harness: emit the raw finding set so it can be diffed against any
   // other implementation of the same predicate.
   console.log(JSON.stringify({ files: files.length, count: offenders.length, offenders }, null, 1))
-  process.exit(0)
-}
+  // Not `process.exit()`: it can hang Node's exit while V8 still compiles in the background.
+} else {
+  const scope = computeScope()
+  const introduced = []
+  const grew = []
 
-const scope = computeScope()
-const introduced = []
-const grew = []
-
-if (scope) {
-  for (const rel of scope.touched) {
-    const written = scope.written.get(`${PREFIX}${rel}`)
-    if (written === undefined) continue
-    const full = join(SRC, rel)
-    if (!existsSync(full)) continue
-    const lines = readFileSync(full, 'utf-8').split('\n')
-    for (const lineNo of hitsNow(rel)) {
-      // `null` marks a wholly new file: every line in it was written here.
-      if (written !== null && !written.has(lineNo)) continue
-      introduced.push(`${rel}:${lineNo}  ${(lines[lineNo - 1] ?? '').trim().slice(0, 120)}`)
+  if (scope) {
+    for (const rel of scope.touched) {
+      const written = scope.written.get(`${PREFIX}${rel}`)
+      if (written === undefined) continue
+      const full = join(SRC, rel)
+      if (!existsSync(full)) continue
+      const lines = readFileSync(full, 'utf-8').split('\n')
+      for (const lineNo of hitsNow(rel)) {
+        // `null` marks a wholly new file: every line in it was written here.
+        if (written !== null && !written.has(lineNo)) continue
+        introduced.push(`${rel}:${lineNo}  ${(lines[lineNo - 1] ?? '').trim().slice(0, 120)}`)
+      }
     }
+    for (const rel of scope.touched) {
+      const now = hitsNow(rel).length
+      const base = scope.readBase(rel)
+      const then = base === null ? 0 : unitLiteralHits(rel, base).length
+      if (now > then) grew.push(`  ${rel}: ${then} → ${now}`)
+    }
+
+    console.log(`[added-lines] ${introduced.length} number+unit literal(s) on lines you wrote`)
+    console.log(`[vs-base] ${grew.length} touched file(s) gained number+unit literals`)
   }
-  for (const rel of scope.touched) {
-    const now = hitsNow(rel).length
-    const base = scope.readBase(rel)
-    const then = base === null ? 0 : unitLiteralHits(rel, base).length
-    if (now > then) grew.push(`  ${rel}: ${then} → ${now}`)
+
+  console.log(`OK: ${offenders.length} un-migrated number+unit literal(s) across ${files.length} `
+    + `file(s), baseline ${BASELINE}.`)
+  if (!scope) console.log('note: I18N_BASE_REF unset; the diff-scoped checks did not run.')
+
+  if (introduced.length) {
+    console.error(`\n[added-lines] FAIL: ${introduced.length} on lines this branch wrote. There is\n`
+      + `no baseline to raise for these; ${BASELINE} covers only the frozen debt on lines\n`
+      + `nobody touched.\n\n${ADVICE}\n\n  ${introduced.slice(0, 15).join('\n  ')}`)
+  }
+  if (grew.length) {
+    console.error(`\n[vs-base] FAIL: ${grew.length} file(s) you touched hold MORE than at the base.\n`
+      + `Measured live against the base ref, so re-snapshotting cannot clear it.\n\n${ADVICE}\n\n`
+      + grew.join('\n'))
   }
 
-  console.log(`[added-lines] ${introduced.length} number+unit literal(s) on lines you wrote`)
-  console.log(`[vs-base] ${grew.length} touched file(s) gained number+unit literals`)
-}
+  // The ceiling REPORTS; it does not fail. It covers only lines nobody touched, which no
+  // branch can add to; [added-lines] catches those at zero tolerance. The gate table
+  // requires a whole-repo count that is not a hard zero to be informational, or one
+  // branch's inherited debt fails another branch's build.
+  if (offenders.length > BASELINE) {
+    console.log(`\nnote: whole-repo count ${offenders.length} is over the frozen baseline `
+      + `${BASELINE}. Not failing this step; the diff-scoped checks above are the gate.`)
+  }
 
-console.log(`OK: ${offenders.length} un-migrated number+unit literal(s) across ${files.length} `
-  + `file(s), baseline ${BASELINE}.`)
-if (!scope) console.log('note: I18N_BASE_REF unset; the diff-scoped checks did not run.')
-
-if (introduced.length) {
-  console.error(`\n[added-lines] FAIL: ${introduced.length} on lines this branch wrote. There is\n`
-    + `no baseline to raise for these; ${BASELINE} covers only the frozen debt on lines\n`
-    + `nobody touched.\n\n${ADVICE}\n\n  ${introduced.slice(0, 15).join('\n  ')}`)
+  process.exitCode = introduced.length || grew.length ? 1 : 0
 }
-if (grew.length) {
-  console.error(`\n[vs-base] FAIL: ${grew.length} file(s) you touched hold MORE than at the base.\n`
-    + `Measured live against the base ref, so re-snapshotting cannot clear it.\n\n${ADVICE}\n\n`
-    + grew.join('\n'))
-}
-
-// The ceiling REPORTS; it does not fail. It covers only lines nobody touched, which no
-// branch can add to; [added-lines] catches those at zero tolerance. The gate table
-// requires a whole-repo count that is not a hard zero to be informational, or one
-// branch's inherited debt fails another branch's build.
-if (offenders.length > BASELINE) {
-  console.log(`\nnote: whole-repo count ${offenders.length} is over the frozen baseline `
-    + `${BASELINE}. Not failing this step; the diff-scoped checks above are the gate.`)
-}
-
-process.exit(introduced.length || grew.length ? 1 : 0)

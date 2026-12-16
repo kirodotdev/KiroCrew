@@ -48,7 +48,7 @@ own repo.
 
 | Field | Rules |
 |-------|-------|
-| `name` | Required. Kebab-case, matched against `^[a-z0-9]+(?:-[a-z0-9]+)*$`, unique across all apps. This is the install id and the on-disk directory name. `system` is reserved (it would shadow the `system.*` notification-channel namespace), as are `library` (the dashboard serves `/apps/library` as a static page), `registry`, `registries`, `blob`, `install` and `register` (shared `/api/apps/<name>` routes registered ahead of the per-app catch-all), and the Windows device stems `con`, `prn`, `aux`, `nul`, `com1`–`com9` and `lpt1`–`lpt9` (the name becomes a directory, and Windows resolves those inside every directory). Names that merely resemble one — `console`, `com10`, `null-app` — are fine. All are refused on every platform, so an app that installs on Linux also installs on Windows. |
+| `name` | Required. Kebab-case, matched against `^[a-z0-9]+(?:-[a-z0-9]+)*$`, unique across all apps. This is the install id and the on-disk directory name. `system` is reserved (it would shadow the `system.*` notification-channel namespace), as are `library` (the dashboard serves `/apps/library` as a static page), `registry`, `registries`, `blob`, `install`, `register` and `market` (shared `/api/apps/<name>` routes registered ahead of the per-app catch-all), and the Windows device stems `con`, `prn`, `aux`, `nul`, `com1`–`com9` and `lpt1`–`lpt9` (the name becomes a directory, and Windows resolves those inside every directory). Names that merely resemble one — `console`, `com10`, `null-app` — are fine. All are refused on every platform, so an app that installs on Linux also installs on Windows. A folder or git install that takes a built-in app's name is not refused, but while that built-in still runs it keeps serving the name, so its routes and hooks run instead of the install's; the install message and the app's row (`shadowedBuiltin`) say so. |
 | `version` | Required. Semver (`major.minor.patch`, optionally with a pre-release or build suffix). Bump on every release. |
 | `displayName` | Required. Rendered in a fixed-width row that truncates, so keep it short. |
 | `description` | Required. Plain text, no markdown. Discover's list row shows one truncated line; the feature cards clamp to two; the detail page shows it in full. Two or three sentences is the useful range. |
@@ -56,6 +56,7 @@ own repo.
 | `license` | Optional SPDX-style identifier, shown on the detail page. |
 | `tags` | Lowercase discovery tags. They also decide the app's Discover category (section 3). |
 | `highlights` | Feature bullets rendered as a list on the detail page. |
+| `links` | Up to 6 `{label, url}` buttons in the detail page's Details card, each showing its host. `https:` only; see [Store-page links](manifest-reference.md#store-page-links). |
 
 ### Store metadata is fetched from your repo, not the registry
 
@@ -64,6 +65,19 @@ it for 24 hours (an external registry's index is cached for 1 hour). Image paths
 inside the manifest are rewritten to blob-proxy URLs, so nothing has to be
 mirrored into the Kiro Crew repo. Push a new version and the store picks it up on
 the next refresh.
+
+### Bumping a version reaches your users
+
+Once the store sees a version newer than the one installed, Kiro Crew tells the
+user itself: a bell notification naming your app and the new version, once per
+version, plus the pending-updates count on Discover. Your app can also read the
+same answer and show its own banner through `useAppInfo().update` (see
+[Getting started](getting-started.md#telling-the-user-a-new-version-is-out)).
+
+Two things follow for you. A version bump is user-visible even when nobody opens
+the store, so a release published by accident is noticed; and only `version`
+decides it, so re-pushing the same version with different content tells nobody
+anything.
 
 ## 3. Categories come from your tags
 
@@ -134,7 +148,11 @@ falls back to the name-seeded gradient). Keep art as plain committed files under
 the size caps: an art file over 8 MiB is never served, so its card falls back to
 the gradient, and an owner-tier row prewarms only the first 12 paths of each
 screenshots field. This limitation applies only to pre-install store art: the install
-and update paths are not masked and check out LFS content as usual.
+and update paths are not masked and check out LFS content as usual, from the host
+the app is cloned from only: every registry git command pins `lfs.url` to the
+endpoint Git LFS derives from the clone URL, so a committed `.lfsconfig` that sets
+`lfs.url` or `remote.<name>.lfsurl` is overridden. Keep LFS objects on the same
+forge as the repository.
 
 ## 5. Setup and lifecycle scripts
 
@@ -155,8 +173,8 @@ and update paths are not masked and check out LFS content as usual.
 |------|--------------|---------|
 | `onInstall` | After a **registry** install has cloned and built the source, before the files are copied into the data home | 300s |
 | `onUninstall` | Before app files are removed, and only after cron cleanup has succeeded | 120s |
-| `onEnable` | After resources are registered, the backend is started, and dependencies are resolved | 30s, or `onEnableTimeout` |
-| `onDisable` | First step of disable, before hooks, backend stop, and deregistration | 30s, or `onDisableTimeout` |
+| `onEnable` | After resources are registered, the backend is started, and dependencies are resolved; and after every update of an enabled app, once it is re-registered and its backend started | 30s, or `onEnableTimeout` (1-300) |
+| `onDisable` | First step of disable, before hooks, backend stop, and deregistration | 30s, or `onDisableTimeout` (1-300) |
 
 Execution model:
 
@@ -170,7 +188,9 @@ Execution model:
   `NONINTERACTIVE=1`, with `cwd` set to the app directory, under a cgroup
   ceiling, in their own process group so a timeout kills the whole tree. They
   must exit 0 on success. Output is truncated to the last lines and passed
-  through credential redaction before it reaches the client.
+  through credential redaction before it reaches the client. When `onInstall`
+  exits non-zero, that redacted tail is also written to the gateway log, so the
+  reason is still there after the install response is gone.
 - `onUninstall` additionally receives `KEEP_DATA` and `PURGE_DATA` (`1`/`0`). If
   the user chose to keep app data, skip deleting user data directories.
 - `onEnable` failure rolls the enable back: the backend is stopped, resources are
@@ -183,9 +203,16 @@ Execution model:
 - Installing from a **local path** (`POST /api/apps/install`, `kirocrew app
   install <dir>`) copies and registers the app but does not run `onInstall`. Do
   any build step yourself while iterating locally.
+- An update of an enabled app re-runs `onEnable` once the new version is in
+  place. The update replaces the installed folder's files with a fresh copy that never
+  carries `node_modules` or `.venv`, so an `onEnable` that installs them (for
+  example `cd runtime && npm ci --omit=dev`) puts them back. Keep it idempotent.
+  If it fails, the app stays enabled on the new version and the user is told
+  why; the next enable or update runs it again.
 - `setup.onUpdate` parses and round-trips through the manifest, but no code path
-  executes it. Do not put work an update depends on there. Make `onInstall`
-  idempotent instead, since a registry update re-runs it.
+  executes it. Do not put work an update depends on there. Put it in `onEnable`,
+  or in an idempotent `onInstall` for a build step, since a registry update
+  re-runs it.
 
 Only declare `onUninstall` for state Kiro Crew cannot see: app binaries outside
 the data home, shell aliases, launchd plists. For `resources: "gateway"` apps the
@@ -224,8 +251,10 @@ stock install.
 
 `dependencies.capabilities.mcp` is not `mcpServers`. `mcpServers` are servers
 your app itself provides and runs, and the gateway registers them into
-Kiro Crew's own agent config. `capabilities.mcp` are external servers your app
-merely consumes.
+Kiro Crew's own agent config. A user's own agent whose `tools` grants
+`tool_search` gets them too, with none of their tools auto-approved
+([agent spec fields](../../src/kiro_crew/docs/agent-spec-fields.md)).
+`capabilities.mcp` are external servers your app merely consumes.
 
 Resolved dependencies are recorded in a reference-counting ledger at
 `~/.kiro/crew/dependency-ledger.json`. On uninstall each declared dependency is
@@ -277,11 +306,20 @@ unreachable on exactly the hosts that need it to explain how to get the desktop 
 
 ```bash
 # Build the UI bundle if the app has one
-cd my-app/ui && npm install && npm run build && cd ..
+cd my-app/ui
+npm install
+npm run build
+cd ..
 
 kirocrew app install /absolute/path/to/my-app
 kirocrew app enable my-app
 ```
+
+`enable` refuses an app that is not built in until it is trusted. Enabling it
+from the App Store asks you to trust that app alone (`agent.apps_trusted`);
+Settings → Security → Third-party apps lists and revokes those grants, and holds
+the switch that trusts every third-party app (`agent.apps_allow_third_party`). See
+[Third-party executable code is off by default](#third-party-executable-code-is-off-by-default).
 
 The REST routes require dashboard or app authentication; a bare `curl` request
 is not an equivalent local-install command.
@@ -349,10 +387,39 @@ edit gets the same revocation, but only once the liveness watch notices, and an
 app's shutdown hook can no longer load by then. See
 `docs/architecture/app-platform-trust-model.md` for the full contract.
 
-Non-executable resources (agents, skills, MCP server declarations, cron
-definitions, UI bundles) are unaffected. If your app needs any executable
-surface, say so in your README: a user who has not turned the setting on will see
-`app_execution_denied` rather than a working install.
+The gate covers the whole app, not only its executable surfaces. Until the app
+is trusted, either alone (`agent.apps_trusted`, which the App Store asks for at
+enable) or through that setting, `enable` refuses it and registration denies it,
+so none of its agents, skills, MCP server declarations or cron definitions is
+registered. That holds for an app that declares only a skill and a remote MCP
+server, too. Only the static files of an installed UI bundle are still served
+from `/apps/<name>/ui/`. Tell users in your README to trust the app when they enable it; a
+user who has not will see `app_execution_denied` rather than a working install.
+
+### A backend that starts commands
+
+An in-process backend (`backend.hooks`) runs inside the gateway process, and that process is not sandboxed. If the
+command it starts runs something that a role session, an agent or a user can write, such as a test file, a server
+entry file, or a repository's `.git/config` (which git reads), that content runs with the user's full rights. A note
+in the README does not change this.
+
+So a backend starts such a command through the app-backend SDK in
+[`kiro_crew.apps.backend_sdk`](api-reference.md#backend-sdk-kiro_crewappsbackend_sdk), at the `standard` tier or
+stricter: `run_sandboxed_async` (or `run_sandboxed`) for a command it runs to completion, and `sandboxed_argv_async`
+when it reads the output as it comes. Where Kiro Crew cannot sandbox the command and the host does not permit
+unsandboxed exec, `SandboxUnavailableError` is raised (and the import fails on a Kiro Crew without the SDK); stop that step and say why, and do not run the command
+another way. Three details:
+
+- The SDK first shipped in Kiro Crew 0.13.0, so an app that uses it sets `minKiroCrewVersion` to `0.13.0` or later.
+- On a host with no sandbox backend where unsandboxed exec is permitted (the Windows platform default, or an
+  operator who set `agent.sandbox_allow_unsandboxed_exec: true`), the SDK does not raise: it runs the command
+  unconfined and records an `unconfined` audit event. The SDK is still the route to use; that host's operator has
+  chosen to run commands without a sandbox.
+- When the command runs sandboxed, the sandbox's launcher does not raise for a program that is not there: it exits
+  non-zero. On the unconfined path above, a missing program raises `FileNotFoundError` instead. If your code must
+  tell a missing `node` or `git` from a command that failed, check that the program exists before you start it.
+
+Commands that run nothing a session or a user can write (for example `lsof` on the app's own process) do not need it.
 
 Repository layout:
 
@@ -369,6 +436,17 @@ MyAppRepo/
 ```
 
 ## 10. Add a registry entry
+
+**Where your app's code lives.** Every app reaches people through a registry,
+never by being added to the Kiro Crew package: Kiro Crew accepts no new built-in
+app. Every app, first-party included, lives in a dedicated GitHub repository
+listed in the official registry
+([kirodotdev/KiroCrewApps](https://github.com/kirodotdev/KiroCrewApps)), and the
+official catalog row below is what lists it; the catalog repository holds listing
+data, never app code. The built-in apps that still ship inside the package are
+being moved out the same way, so do not copy one of them as a pattern for where a
+new app goes
+([decision](../decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md)).
 
 There are two listing surfaces, and they take different paths:
 
@@ -426,7 +504,7 @@ The seed (and any federated registry index) uses this row shape:
 | `subdirectory` | | Path within the repo holding `app.json`, for a monorepo layout. Treated as untrusted: it is joined with symlink-resolving containment and rejected if it escapes the clone root. The store also joins it into every art path the manifest declares (`iconPath`, `heroImage*`, `screenshots*`) when it builds blob-proxy URLs, so those paths stay relative to the app directory. |
 | `resources` | | `"gateway"` (default) or `"app"`: who registers agents, skills, MCP servers, and crons. |
 | `lifecycle` | | `"gateway"` (default), `"app"`, or `"locked"`: who owns updates and uninstall. |
-| `detectInstalled` | | Shell command that exits 0 when the app is already present on the machine (for self-managed apps). It runs in the strict sandbox with a 5s timeout and a credential-free environment: only location hints (`HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `TMPDIR`, locale, and their Windows equivalents) plus git prompt and config suppression. Toolchain variables and git/SSH identity are absent, and stderr is discarded. |
+| `detectInstalled` | | Shell command that exits 0 when the app is already present on the machine (for self-managed apps). It runs in the strict sandbox with a 5s timeout and a credential-free environment: only location hints (`HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `TMPDIR`, locale, and their Windows equivalents) plus git prompt and config suppression. Toolchain variables and git/SSH identity are absent, and stderr is discarded. It runs through `/bin/sh`, so on native Windows it is not run: the app reads not installed and the gateway logs a warning naming the platform. |
 | `featured` | | Curator flag for the Discover editorial layer. `true` marks the app featured; a number both marks it and orders the slots (lower first). It lives on the registry entry, not in `app.json`, and is honored only for core-registry entries: a `featured` flag from an external registry is ignored, so adding a registry cannot seize the spotlight. With nothing flagged, the store falls back to a deterministic pick (apps with hero art first, then verified publishers, then name). |
 
 ## 11. Federated external registries
@@ -457,6 +535,13 @@ credential-free by default: an anonymous environment plus a strict sandbox that
 hides `~/.ssh`. This is a confused-deputy defense, because an index the owner did
 not author could otherwise point at a private sibling repo on the owner's own
 trusted forge and have the gateway read it with ambient credentials.
+
+Such a clone also reads no ssh config, so an app repo on a host you reach only
+through `~/.ssh/config` (a `ProxyCommand`, `ProxyJump` or `Host` alias) cannot be
+cloned that way, and the install fails with `git_clone_failed_strict_ssh_route`.
+Clone the repo from your own shell and run `kirocrew app install <dir>`, or use
+the same-repo carve-out or an owner-tier registry below, which clone with your
+credentials.
 
 **The same-repo carve-out** relaxes that for the monorepo layout. When an index
 entry's effective clone URL is byte-identical to the registry repo URL the owner
@@ -577,6 +662,9 @@ POST /api/apps/register
 ```
 
 The call is idempotent: registering again with a newer version updates the entry.
+With `agent.apps_ui_protected_copy` on (off by default), the dashboard runs the UI
+scripts (`.js`, `.mjs`) that were in the app's folder at its last registration, so
+an app that changes its UI registers again to ship it.
 `resources` and `lifecycle` default to `app` when omitted; the gateway always
 records `origin` as `external` and ignores any `origin` in the body. Use this when the app has its own build or package system, needs
 runtime-dynamic agent configuration, or manages its own agent, skill, and MCP
@@ -596,14 +684,36 @@ installed one.
 
 - Patch for fixes, minor for features, major for breaking changes (agent config
   schema, MCP tool interface).
-- `minKiroCrewVersion` is checked on install and update; too-old gateways get a
-  clear error telling the user to update Kiro Crew first.
+- Set `minKiroCrewVersion` to the lowest stable Kiro Crew release whose App Kit
+  level covers every seam you use, never lower. `src/kiro_crew/apps/app_sdk_level.py`
+  in the Kiro Crew repo describes the levels that have no file of their own, and each level from 91 up is one
+  file in `src/kiro_crew/apps/sdk_levels/`. The highest `<N>.txt` there at a stable
+  release's tag (`vX.Y.Z`) is the level that release provides. The
+  official registry lists a version only once that stable release has shipped.
+- `minKiroCrewVersion` is checked on install and update, by the gateway that serves
+  the request; a too-old gateway refuses with its own version and says to update
+  Kiro Crew, then restart that gateway. `kirocrew app install` names the version
+  of the gateway that decided. The store does not offer an update whose listing
+  states a `minKiroCrewVersion` newer than that gateway; for an official-catalog
+  app that takes the catalog publishing the field beside `version`.
 - Users update from the store or via `POST /api/apps/{name}/update`. For a
   registry-sourced app the update runs its preflight, stops the backend and
   deregisters the app's resources, then re-clones, rebuilds, and re-runs
   `onInstall`. If that install fails, the old version is restored: an enabled app
   is re-registered and restarted, while a disabled app stays stopped and
-  unregistered.
+  unregistered. `kirocrew app update <name> [--source <dir>]` runs the same
+  request from a terminal through a running gateway; it is not available on
+  native Windows, which has no dashboard Unix socket, so use the Update button
+  there.
+- A user can let installed apps update themselves (Settings → About → Installed
+  app updates, or per app on its page). The gateway checks every 6 hours. An
+  automatic update takes the same steps once your app is idle: no session it
+  owns is mid-turn, none of its cron jobs or Job SDK runs is running, and its
+  startup hook has finished. A version that declares a permission the installed
+  one does not (a new `permissions.api` or `events` entry, a grant such as
+  `network` turned on, `memory` widened) is never installed automatically, and
+  neither is one while the user's memory consent names the installed version;
+  the user gets a note asking them to update instead.
 
 ## 14. Review checklist
 
@@ -622,6 +732,9 @@ installed one.
 - [ ] `onUninstall` cleans up everything created outside
       `~/.kiro/crew/apps/{name}/`, and nothing the gateway already manages
 - [ ] `README.md` explains what the app does and how to use it
+- [ ] A backend that starts a command running content a role session, an agent or a user can write (tests, a server, git in a
+      repository they can change) starts it through `kiro_crew.apps.backend_sdk`, stops that step on
+      `SandboxUnavailableError`, and sets `minKiroCrewVersion` to `0.13.0` or later
 - [ ] The app installs and enables cleanly from a local clone
 
 Reviewers check that the manifest is complete, the permissions are proportionate,
@@ -633,11 +746,11 @@ useful to Kiro Crew users.
 | Stage | Command or action |
 |-------|-------------------|
 | Scaffold | `kirocrew app init my-app` |
-| Build UI | `cd ui && npm run build` |
-| Install locally | `POST /api/apps/install`, or `kirocrew app install <dir>` |
-| Enable | `POST /api/apps/{name}/enable`, or `kirocrew app enable <name>` |
+| Build UI | `npm run build` in `ui/` |
+| Install locally | `POST /api/apps/install`, or `kirocrew app install <dir or git URL>` |
+| Enable | Trust the app first, then `POST /api/apps/{name}/enable`, or `kirocrew app enable <name>` |
 | Live reload | `kirocrew app dev <name>` |
-| Update local copy | `POST /api/apps/{name}/update` |
+| Update local copy | `POST /api/apps/{name}/update`, or `kirocrew app update <name> [--source <dir>]` |
 | List a registry app | Official catalog: open an [App Store listing request](https://github.com/kirodotdev/KiroCrew/issues/new?template=app-store-listing.yml) issue (maintainer-curated). Bundled seed or a federated registry: add an entry to `app-registry.json`, open a pull request |
 | User install | Apps page, Discover, Install |
 | Ship an update | Bump `version`, push |

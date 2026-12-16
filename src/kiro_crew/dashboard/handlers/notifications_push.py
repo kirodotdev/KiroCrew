@@ -11,6 +11,10 @@ considerations"):
   and the app must currently be enabled; deny-by-default otherwise.
 - Pushes are rate limited per app (token bucket); violations are SEL-logged
   and rejected with 429.
+
+``/api/notifications/own`` (GET, and POST ``ack``) lets an app read and acknowledge
+the notes it pushed and nothing else: the source is matched against the host-stamped
+``app:<name>``, never a body field an app could choose.
 """
 
 from __future__ import annotations
@@ -23,11 +27,19 @@ from aiohttp import web
 
 from kiro_crew.apps.manager import app_lifecycle_lock, get_app_manifest, is_app_enabled
 from kiro_crew.apps.manifest import RESERVED_APP_NAMES
-from kiro_crew.dashboard.handlers._shared import read_bounded_json
+from kiro_crew.dashboard.handlers._shared import (
+    read_bounded_json,
+    require_owner_dashboard_request,
+)
+from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+from kiro_crew.dashboard.notification_coordinator import unread_count
+from kiro_crew.dashboard.ws_event_scope import notification_source_app
+from kiro_crew.notifications import vapid_keys
 from kiro_crew.notifications.bus import (
     NotificationPayload,
     NotificationValidationError,
 )
+from kiro_crew.notifications.push_store import PushSubscriptionError
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -176,9 +188,7 @@ async def api_push_notification(request: web.Request) -> web.Response:
         # already happened above, under the lifecycle lock.)
         payload.validate()
     except NotificationValidationError as exc:
-        return web.json_response(
-            {"error": str(exc), "code": "push_payload_invalid"}, status=400
-        )
+        return web.json_response({"error": str(exc), "code": "push_payload_invalid"}, status=400)
 
     if not state.notification_rate_limiter.allow(app_name):
         sel().log_api_access(
@@ -203,9 +213,7 @@ async def api_push_notification(request: web.Request) -> web.Response:
         # cannot turn this into an unhandled 500. Refund the token: nothing
         # was delivered, and the budget caps delivered notifications only.
         state.notification_rate_limiter.refund(app_name)
-        return web.json_response(
-            {"error": str(exc), "code": "push_payload_invalid"}, status=400
-        )
+        return web.json_response({"error": str(exc), "code": "push_payload_invalid"}, status=400)
     except Exception:
         # Sink failure during delivery. Delivery may have PARTIALLY happened
         # (broadcast precedes persist), so the token is deliberately NOT
@@ -252,3 +260,190 @@ async def api_push_notification(request: web.Request) -> web.Response:
         resources=full_channel,
     )
     return web.json_response({"ok": True, "note": note})
+
+
+# ── An app's own notes (the list behind its sidebar badge) ──────────────────
+
+
+async def _own_app(request: web.Request, named: object) -> str | web.Response:
+    """The app whose notes this caller may read and acknowledge, or a refusal.
+
+    An app caller is always its own app: the identity token auth verified, whatever
+    the request names. The owner's dashboard, where the app's page runs, names the app.
+    """
+    app_name = str(request.get("app") or "")
+    if not app_name:
+        denied = await require_owner_dashboard_request(request, "notifications_own")
+        if denied is not None:
+            return denied
+        app_name = named if isinstance(named, str) else ""
+        if not app_name:
+            sel().log_api_access(
+                caller="dashboard",
+                operation="notifications_own",
+                outcome="denied",
+                source="notifications_api",
+                error="app is required",
+            )
+            return web.json_response(
+                {"error": "app is required", "code": "own_notifications_app_required"},
+                status=400,
+            )
+    return app_name
+
+
+def _is_own(note: dict[str, Any], app_name: str) -> bool:
+    """Whether the host stamped *note* with *app_name*'s push source."""
+    return notification_source_app(str(note.get("source", ""))) == app_name
+
+
+async def api_own_notifications(request: web.Request) -> web.Response:
+    """GET /api/notifications/own — the notes the host stamped with the caller's app."""
+    app_name = await _own_app(request, request.query.get("app"))
+    if isinstance(app_name, web.Response):
+        return app_name
+    notes = [n for n in request.app["state"]._notification_log if _is_own(n, app_name)]
+    return web.json_response({"notifications": notes, "unread": unread_count(notes)})
+
+
+async def api_own_notification_ack(request: web.Request) -> web.Response:
+    """POST /api/notifications/own/ack — mark one of the caller app's notes read."""
+    body, cap_err = await read_bounded_json(request)
+    if cap_err is not None:
+        return cap_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    app_name = await _own_app(request, body.get("app"))
+    if isinstance(app_name, web.Response):
+        return app_name
+    state = request.app["state"]
+    ts = body.get("ts")
+    # The note the bell's own ack marks for this ts is the first one carrying it.
+    note = next((n for n in state._notification_log if ts and n.get("ts") == ts), None)
+    if note is None or not _is_own(note, app_name):
+        # Another source's note reads the same as no note: nothing to confirm.
+        sel().log_api_access(
+            caller=str(request.get("app") or "dashboard"),
+            operation="notifications_own_ack",
+            outcome="denied",
+            source="notifications_api",
+            resources=str(ts),
+            error="not the caller app's note",
+        )
+        return web.json_response(
+            {"error": "no such notification", "code": "own_notification_not_found"},
+            status=404,
+        )
+    await state.ack_notification(ts)
+    return web.json_response({"ok": True})
+
+
+# ── Web Push subscription management (dashboard-user routes) ────────────────
+# These are distinct from api_push_notification above: that is the APP-token
+# producer endpoint; these three are DASHBOARD-USER endpoints the browser calls
+# to register/deregister its Web Push subscription and to fetch the VAPID public
+# key. The token-auth middleware authenticates them; they additionally require a
+# dashboard-user identity (app tokens have no business subscribing a browser).
+
+
+def _reject_non_owner(request: web.Request) -> web.Response | None:
+    """Return a 403 unless the caller is the owner dashboard user, else None.
+
+    Web Push subscription is an owner-only concern: the subscription store is
+    identity-free and durable, so any endpoint registered in it receives every
+    one of the owner's notifications indefinitely. An app token (non-empty
+    ``request["app"]``), a non-owner dashboard user, or an absent identity are
+    all refused — the same ``is_owner_dashboard_request`` gate that fences
+    secrets/prompts/source-provider routes. The denial is SEL-audited (a
+    permission decision must leave an audit trail, matching core.py's
+    ``_deny_app_token``) and answers with the shared ``dashboard_user_required``
+    code so clients match on one denial spelling. The GRANT is audited too:
+    these are owner-only read/mutate routes, and a GET (the VAPID-key fetch)
+    bypasses the mutating-request audit middleware, so without an explicit
+    granted event the owner's access would leave no SEL trail at all.
+    """
+    if is_owner_dashboard_request(request):
+        try:
+            sel().log_api_access(
+                caller=str(request.get("user") or "owner"),
+                operation="notification_push_subscription",
+                outcome="granted",
+                source="dashboard",
+                resources=request.path,
+            )
+        except Exception:
+            logger.warning("SEL logging failed for push subscription grant", exc_info=True)
+        return None
+    try:
+        sel().log_api_access(
+            caller=str(request.get("app") or request.get("user") or "unknown"),
+            operation="notification_push_subscription",
+            outcome="denied",
+            source="dashboard",
+            resources=request.path,
+            error="owner dashboard user required",
+        )
+    except Exception:
+        logger.warning("SEL logging failed for push subscription denial", exc_info=True)
+    return web.json_response(
+        {"error": "dashboard user required", "code": "dashboard_user_required"},
+        status=403,
+    )
+
+
+async def api_vapid_public_key(request: web.Request) -> web.Response:
+    """GET /api/notifications/push/vapid-public-key — the applicationServerKey."""
+    if (denied := _reject_non_owner(request)) is not None:
+        return denied
+    # Offloaded: the first call on a fresh home generates the keypair and
+    # writes it to disk, which must not run on the event loop.
+    try:
+        public_key = await asyncio.to_thread(vapid_keys.public_key_b64url)
+    except vapid_keys.VapidKeysUnreadable:
+        return web.json_response(
+            {
+                "error": "The push key file could not be read. Try again shortly.",
+                "code": "vapid_keys_unreadable",
+            },
+            status=503,
+        )
+    return web.json_response({"publicKey": public_key})
+
+
+async def api_push_subscribe(request: web.Request) -> web.Response:
+    """POST /api/notifications/push/subscribe — register a browser subscription."""
+    if (denied := _reject_non_owner(request)) is not None:
+        return denied
+    body, cap_err = await read_bounded_json(request)
+    if cap_err is not None:
+        return cap_err
+    assert body is not None
+    state = request.app["state"]
+    try:
+        # Offloaded: _validate does synchronous DNS resolution (the SSRF guard's
+        # getaddrinfo) and add() does an atomic file write, neither of which may
+        # run on the event loop.
+        entry = await asyncio.to_thread(state.push_subscription_store.add, body)
+    except PushSubscriptionError as exc:
+        return web.json_response(
+            {"error": str(exc), "code": "push_subscription_invalid"}, status=400
+        )
+    return web.json_response({"ok": True, "endpoint": entry["endpoint"]})
+
+
+async def api_push_unsubscribe(request: web.Request) -> web.Response:
+    """POST /api/notifications/push/unsubscribe — drop a browser subscription."""
+    if (denied := _reject_non_owner(request)) is not None:
+        return denied
+    body, cap_err = await read_bounded_json(request)
+    if cap_err is not None:
+        return cap_err
+    assert body is not None
+    endpoint = body.get("endpoint")
+    if not isinstance(endpoint, str) or not endpoint:
+        return web.json_response(
+            {"error": "endpoint is required", "code": "push_endpoint_required"}, status=400
+        )
+    state = request.app["state"]
+    # Offloaded: remove() does an atomic file write, not for the event loop.
+    removed = await asyncio.to_thread(state.push_subscription_store.remove, endpoint)
+    return web.json_response({"ok": True, "removed": removed})

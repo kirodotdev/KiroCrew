@@ -1,16 +1,8 @@
 """Tests for ``dashboard_save`` -- the call that puts a composed page IN FORCE.
 
-There is no preview gate: the owner crewmate's package is stored and
-drawn at once, as an instance version, and one ``dashboard_rollback`` goes back to
-any earlier version -- another package version or the template page.
-
-The binding is derived from the vetted caller on the server and never read out of
-the body, so a save only ever writes the caller's own package.
-
-Nothing here reimplements the store's own write gate. The save runs
-``canonical_package_content`` -- the same function ``ArtifactStore.create`` and
-``.update`` run -- and the refusal tests send packages each guard refuses and
-assert the save answers 400 with nothing stored.
+There is no preview gate; ``dashboard_rollback`` goes back to any earlier version. The
+binding comes from the vetted caller, never the body. The save runs the store's own
+``canonical_package_content``, so refusals answer 400 with nothing stored.
 """
 
 from __future__ import annotations
@@ -18,6 +10,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import importlib
+import inspect
 import json
 import re
 import sys
@@ -31,17 +24,32 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from redaction_structured_cases import github_classic
 
 from kiro_crew import platform_compat
 from kiro_crew.artifact_store.dashboard_package import DASHBOARD_KIND, parse_package
 from kiro_crew.dashboard.handlers import agent_panel as routes
 from kiro_crew.testing.wait import async_wait_until, await_until
 
-pytestmark = pytest.mark.asyncio
-
 CREW = "fleet-crew"
 SLUG = "fleet-crew"
 OTHER_SLUG = "other-crew"
+
+
+#: A crewmate's page is view.html only; two orders of the same two cells, so a save
+#: that swaps them is a layout change.
+_PAGE_LEAD_FIRST = (
+    '<p data-dashboard-field="open_prs"></p>\n<p data-dashboard-field="headline"></p>'
+)
+_PAGE_NOTE_FIRST = (
+    '<p data-dashboard-field="headline"></p>\n<p data-dashboard-field="open_prs"></p>'
+)
+
+
+def _flip(package: dict[str, Any]) -> None:
+    """Swap the page's two cells: the html counterpart of reordering the layout."""
+    view = package["view"]
+    view["html"] = _PAGE_NOTE_FIRST if view["html"] == _PAGE_LEAD_FIRST else _PAGE_LEAD_FIRST
 
 
 def _package_body() -> dict[str, Any]:
@@ -57,12 +65,7 @@ def _package_body() -> dict[str, Any]:
                 "headline": {"type": "text", "source": {"agentic": True}},
             }
         },
-        "view": {
-            "blocks": [
-                {"id": "lead", "type": "stat", "fields": ["open_prs"], "title": "Open"},
-                {"id": "note", "type": "list", "fields": ["headline"]},
-            ]
-        },
+        "view": {"html": _PAGE_LEAD_FIRST},
         "theme": {"tokens": {"--accent": "oklch(0.7 0.15 150)"}},
     }
 
@@ -70,11 +73,8 @@ def _package_body() -> dict[str, Any]:
 class _Store:
     """A stand-in for ``ArtifactStore`` that keeps the real write gate.
 
-    The gate is the point of the test, so this does NOT fake it: ``create`` and
-    ``update`` call ``parse_package`` exactly where the real store calls
-    ``canonical_package_content``, and raise the same
-    ``ArtifactValidationError``. What is faked is only the filesystem -- the
-    records live in a dict -- so a route test needs no artifact home.
+    ``create`` and ``update`` call ``parse_package`` where the real store does; only
+    the filesystem is faked (records live in a dict).
     """
 
     def __init__(self) -> None:
@@ -145,11 +145,8 @@ def store(monkeypatch) -> _Store:
 async def _client(monkeypatch, *, resolved: tuple[str, str, str] | None = (SLUG, CREW, "slot-1")):
     """The panel routes with the caller already vetted, or already refused.
 
-    ``resolved=None`` is the shape every caller the shared gate turns away has --
-    a subagent with no dashboard slot, a cookie-only caller, an app identity, a
-    restricted session. Those refusals are ``_resolve_dashboard_caller``'s and are
-    proven on its own tests; what this file has to prove is that a save ASKS it
-    and writes nothing when it says no.
+    ``resolved=None`` is any caller ``_resolve_dashboard_caller`` turns away; this file
+    proves only that a save asks it and writes nothing on a no.
     """
 
     async def _resolve(_request, _operation):
@@ -188,9 +185,7 @@ async def _apply(client: TestClient):
     return await client.post("/api/agent-panel/dashboard/apply", json={})
 
 
-# --------------------------------------------------------------------------- #
 # 0. A save puts the page in force, as a version
-# --------------------------------------------------------------------------- #
 
 
 def _instance():
@@ -216,7 +211,7 @@ async def test_a_save_stores_the_page_and_apply_puts_it_live(monkeypatch, store)
         reply = await applied.json()
 
     saved = payload["saved"]
-    assert (saved["fields"], saved["blocks"]) == (2, 2)
+    assert saved["fields"] == 2 and "blocks" not in saved
     [record] = store.records.values()
     assert record.kind == DASHBOARD_KIND
     assert parse_package(record.content)["bound_to"] == f"crewmate:{SLUG}"
@@ -229,7 +224,7 @@ async def test_a_save_stores_the_page_and_apply_puts_it_live(monkeypatch, store)
 async def test_a_second_save_updates_the_same_package_under_its_read(monkeypatch, store):
     """One package per crewmate: a second save updates it, fenced on the read."""
     second = _package_body()
-    second["view"]["blocks"].reverse()
+    _flip(second)
     async with _client(monkeypatch) as client:
         await _save_and_apply(client, _package_body())
         await _save_and_apply(client, second)
@@ -245,7 +240,7 @@ async def test_one_rollback_goes_back_to_a_package_or_to_the_template(monkeypatc
     """Every apply is a version, and the version restores its own page in force."""
     instance_store = _instance()
     second = _package_body()
-    second["view"]["blocks"].reverse()
+    _flip(second)
     async with _client(monkeypatch) as client:
         await _save_and_apply(client, _package_body())  # v1: package v1
         await _save_and_apply(client, second)  # v2: package v2
@@ -263,24 +258,20 @@ async def test_one_rollback_goes_back_to_a_package_or_to_the_template(monkeypatc
 
 
 async def test_the_page_read_draws_what_the_record_puts_in_force(monkeypatch, store):
-    """The page read follows the record: pinned, locked, then released."""
+    """The page read follows the record: pinned, then released."""
     from kiro_crew.dashboard.handlers import member_dashboard
 
     async with _client(monkeypatch) as client:
         await _save_and_apply(client, _package_body())
         [slug] = store.records
-        pinned, older, locked = member_dashboard._package_in_force(SLUG)
+        pinned, older = member_dashboard._package_in_force(SLUG)
         assert pinned is not None and (pinned.slug, pinned.version) == (slug, 1)
-        assert older is False and locked is False
-        # The lock keeps the pinned page the person locked, and the page reports it.
-        _instance().set_structure_lock(SLUG, True)
-        assert member_dashboard._package_in_force(SLUG)[::2] == (pinned, True)
-        _instance().set_structure_lock(SLUG, False)
+        assert older is False
         applied = await client.post(
             "/api/agent-panel/dashboard/apply", json={"template_id": "project-report"}
         )
         assert applied.status == 200, await applied.text()
-        assert member_dashboard._package_in_force(SLUG) == (None, False, False)
+        assert member_dashboard._package_in_force(SLUG) == (None, False)
 
 
 async def test_the_pinned_page_survives_whatever_happens_to_the_artifact(monkeypatch, store):
@@ -295,7 +286,7 @@ async def test_the_pinned_page_survives_whatever_happens_to_the_artifact(monkeyp
     saved = store.records[slug].content
     # Deleted, and a different page saved under the same slug and version.
     other = _package_body()
-    other["view"]["blocks"].reverse()
+    _flip(other)
     other.update({"kind": DASHBOARD_KIND, "bound_to": f"crewmate:{SLUG}"})
     store.records.clear()
     store.create(name="again", content=json.dumps(other), kind=DASHBOARD_KIND)
@@ -308,7 +299,7 @@ async def test_only_pinned_pages_are_kept_after_a_save(monkeypatch, store):
     from kiro_crew.agent_panel import panel_dir
 
     second = _package_body()
-    second["view"]["blocks"].reverse()
+    _flip(second)
     async with _client(monkeypatch) as client:
         await _save_and_apply(client, _package_body())
         await _save_and_apply(client, second)
@@ -323,8 +314,11 @@ async def test_only_pinned_pages_are_kept_after_a_save(monkeypatch, store):
     assert not stray.exists()
 
 
-async def test_an_older_locked_record_checks_writes_against_its_template(monkeypatch, tmp_path):
-    """A record from before pins keeps its template under the lock, for the write too."""
+async def test_an_older_record_checks_writes_against_its_bound_package(monkeypatch, tmp_path):
+    """A record from before pins follows its bound package, for the write too.
+
+    A ``<slug>.dashboard-lock`` file beside such a record is not read, so the bound
+    package is the Model a write is checked against."""
     from kiro_crew import artifacts
     from kiro_crew import dashboard_package as reader
     from kiro_crew.artifacts import ArtifactStore
@@ -341,15 +335,17 @@ async def test_an_older_locked_record_checks_writes_against_its_template(monkeyp
     # A package bound to the crewmate, with a version a person cut.
     pkg = {**_package_body(), "kind": DASHBOARD_KIND, "bound_to": f"crewmate:{SLUG}"}
     art = real.create(name="page", content=json.dumps(pkg), kind=DASHBOARD_KIND)
-    pkg["view"]["blocks"].reverse()
+    _flip(pkg)
     read = real.get(art.slug, assign_token=True)
     real.update(art.slug, content=json.dumps(pkg), actor="user", snapshot_token=read.content_token)
 
     assert reader.read_package_model(SLUG).from_package is True
-    instance_store.set_structure_lock(SLUG, True)
-    locked = reader.read_package_model(SLUG)
-    assert locked.from_package is False
-    assert locked.model is not None and locked.model.manifest.id == "project-report"
+    from kiro_crew import agent_panel
+
+    legacy = agent_panel.panel_dir() / f"{SLUG}.dashboard-lock"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(json.dumps({"slug": SLUG, "at_ms": 1, "record": raw}), encoding="utf-8")
+    assert reader.read_package_model(SLUG).from_package is True
 
 
 def test_a_package_enum_keeps_its_choices_for_the_write_check():
@@ -423,7 +419,7 @@ async def test_a_scan_that_cannot_read_a_kept_version_prunes_nothing(monkeypatch
 
     instance_store = _instance()
     second = _package_body()
-    second["view"]["blocks"].reverse()
+    _flip(second)
     async with _client(monkeypatch) as client:
         await _save_and_apply(client, _package_body())
         stray = panel_dir() / f"{SLUG}.dashboard-page.{'0' * 32}.json"
@@ -490,17 +486,19 @@ async def test_a_root_session_save_is_refused_and_writes_nothing(monkeypatch, st
     assert store.records == {}
 
 
-async def test_a_locked_layout_refuses_the_apply_and_keeps_the_page(monkeypatch, store):
-    """The lock refuses the apply; the save is only a write to the crewmate's artifact."""
-    instance_store = _instance()
-    instance_store.set_structure_lock(SLUG, True)
+async def test_a_leftover_lock_file_does_not_refuse_the_apply(monkeypatch, store):
+    """The structure lock was removed: a lock file it left behind refuses nothing."""
+    from kiro_crew import agent_panel
+
+    legacy = agent_panel.panel_dir() / f"{SLUG}.dashboard-lock"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text('{"slug": "x", "at_ms": 1, "record": null}', encoding="utf-8")
     async with _client(monkeypatch) as client:
         assert (await _save(client, _package_body())).status == 200
         resp = await _apply(client)
         body = await resp.json()
-    assert resp.status == 423, body
-    assert body["code"] == "dashboard_locked"
-    assert instance_store.read(SLUG).package_slug == ""
+    assert resp.status == 200, body
+    assert _instance().read(SLUG).package_slug != ""
 
 
 async def test_dashboard_write_is_checked_against_the_package_in_force(monkeypatch, tmp_path):
@@ -533,9 +531,7 @@ async def test_an_apply_with_nothing_staged_writes_nothing(monkeypatch, store):
     assert store.updates == []
 
 
-# --------------------------------------------------------------------------- #
 # 1. An applied page round-trips
-# --------------------------------------------------------------------------- #
 
 
 async def test_the_binding_comes_from_the_caller_and_the_body_cannot_carry_one(monkeypatch, store):
@@ -555,25 +551,21 @@ async def test_the_binding_comes_from_the_caller_and_the_body_cannot_carry_one(m
     assert store.records == {}
 
 
-# --------------------------------------------------------------------------- #
 # 2. An unchanged layout cuts no version
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
 # 3. An invalid package is refused with a 400-class error
-# --------------------------------------------------------------------------- #
 
 
-async def test_an_unknown_block_type_is_refused(monkeypatch, store):
+async def test_a_block_layout_is_saved_as_its_page(monkeypatch, store):
+    """One way: a view of blocks is stored as the page it becomes, never as blocks."""
     body = _package_body()
-    body["view"]["blocks"][0]["type"] = "hologram"
+    body["view"] = {"blocks": [{"id": "lead", "type": "stat", "fields": ["open_prs"]}]}
     async with _client(monkeypatch) as client:
         resp = await _save(client, body)
-        assert resp.status == 400
-        payload = await resp.json()
-    assert "hologram" in payload["error"]
-    assert store.records == {}
+        assert resp.status == 200, await resp.text()
+    [record] = store.records.values()
+    view = parse_package(record.content)["view"]
+    assert list(view) == ["html"]
+    assert 'data-dashboard-field="open_prs"' in view["html"]
 
 
 async def test_an_oversized_package_is_refused(monkeypatch, store):
@@ -589,14 +581,14 @@ async def test_an_oversized_package_is_refused(monkeypatch, store):
 
 
 def _lone_surrogate_body() -> bytes:
-    """A package whose block title is an unpaired ``\\ud800``, as raw JSON bytes.
+    """A package whose page text holds an unpaired ``\\ud800``, as raw JSON bytes.
 
     Raw rather than through ``json=``: the escape has to reach the handler AS
     JSON, because it is six ASCII characters until the decoder turns it into the
     single code point no UTF-8 encoder accepts.
     """
     body = _package_body()
-    body["view"]["blocks"][0]["title"] = "LONE"
+    body["view"]["html"] += "<p>LONE</p>"
     return json.dumps(body).replace("LONE", "\\ud800").encode("utf-8")
 
 
@@ -614,12 +606,8 @@ async def test_a_lone_surrogate_is_refused(monkeypatch, store):
 async def test_a_lone_surrogate_never_reaches_the_real_store_either(monkeypatch, tmp_path):
     """The same body with a REAL store behind the route, which it must never reach.
 
-    The refusal is the save's now, because the save runs the dashboard gate itself
-    and nothing is handed to a store until an apply. So the thing worth pinning
-    with a real store wired up is that the store stays EMPTY: no record, and no
-    apply to make one, because the package was refused while the agent was still
-    composing. The store's own refusal, for every other caller, is pinned in
-    ``test_artifact_update_refuses_a_surrogate_the_same_way``.
+    The save refuses before any store write, so the store stays EMPTY. The store's own
+    refusal is pinned in ``test_artifact_update_refuses_a_surrogate_the_same_way``.
     """
     from kiro_crew.artifacts import ArtifactStore
 
@@ -641,12 +629,8 @@ async def test_a_lone_surrogate_never_reaches_the_real_store_either(monkeypatch,
 async def test_artifact_update_refuses_a_surrogate_the_same_way(tmp_path):
     """The store's OWN refusal, on ``update`` as well as ``create``.
 
-    The clean refusal belongs to the store, so it holds for every caller --
-    including a plain ``artifact_update`` the save route never touches.
-    ``_validate_content`` is the first call in both methods and it measures
-    content by encoding it, and content holding an unpaired surrogate cannot be
-    encoded at all: answering that with ``UnicodeEncodeError`` would turn an
-    artifact a caller can fix into a 500.
+    ``_validate_content`` measures content by encoding it, and an unpaired surrogate
+    cannot be encoded: a raw ``UnicodeEncodeError`` would turn a fixable artifact into a 500.
     """
     from kiro_crew.artifact_store.model import ArtifactValidationError
     from kiro_crew.artifacts import ArtifactStore
@@ -665,7 +649,7 @@ async def test_artifact_update_refuses_a_surrogate_the_same_way(tmp_path):
     # and pass whatever ``_validate_content`` does. ``ensure_ascii=False`` is what
     # keeps the code point itself in the output, and is what the save route uses.
     surrogate = dict(pkg)
-    surrogate["view"] = {"blocks": [dict(pkg["view"]["blocks"][0], title="\ud800")]}
+    surrogate["view"] = {"html": pkg["view"]["html"] + "<p>\ud800</p>"}
     bad = json.dumps(surrogate, ensure_ascii=False)
     assert "\ud800" in bad
     # UNDER THE RECORD'S OWN TOKEN, the way an owner write reaches a dashboard
@@ -693,34 +677,21 @@ async def test_artifact_update_refuses_a_surrogate_the_same_way(tmp_path):
 async def test_a_credential_shaped_field_name_is_refused_at_save(monkeypatch, store):
     """A name a redactor would mask is refused HERE, and nothing is written.
 
-    The field-name grammar both sides enforce, ``[a-z][a-z0-9_]{0,63}``, admits a
-    credential shape: ``ghp_`` plus 36 lowercase characters satisfies it. The page
-    refuses a read whose declared names a redactor would rewrite, and it refuses
-    the WHOLE read, because a field name is the key joining the read's fields, the
-    frame's blocks and the page's cells. So a save that stored such a name would
-    succeed and hand the crewmate a page that can never render -- while this
-    route's reply says the tab draws it. That reply would be false, so the save
-    refuses instead.
-
-    The premise is asserted on the REDACTOR rather than on a hand-written pattern,
-    because the redactor is what both sides consult. A test that invented its own
-    pattern would pin a rule nothing enforces.
-
-    The refusal names a POSITION, not the name. The page's own counter withholds
-    the offending name on purpose, and the MCP boundary redacts this sentence
-    anyway, so a name would reach the agent masked while travelling raw through the
-    gateway's logs. A position resolves against the package in the agent's own hand.
+    ``[a-z][a-z0-9_]{0,63}`` admits ``npm_`` plus 36 characters, and the page refuses
+    the whole read for such a name, so storing it would give a page that never renders.
+    The premise is asserted on the real redactor, the rule both sides consult. The
+    refusal names a POSITION, not the name, so the name never travels raw in logs.
     """
     from kiro_crew.platform import redact_via_context
 
-    token_name = "ghp_" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8"
+    token_name = "npm_" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8"
     # The two halves of the premise, each asserted rather than assumed.
     assert redact_via_context(token_name) != token_name, "not credential-shaped here"
     assert redact_via_context("open_prs") == "open_prs", "control name is not redacted"
 
     body = _package_body()
     body["model"]["types"][token_name] = {"type": "number", "source": {"agentic": True}}
-    body["view"]["blocks"][0]["fields"] = [token_name]
+    body["view"]["html"] += f'<p data-dashboard-field="{token_name}"></p>'
 
     async with _client(monkeypatch) as client:
         resp = await _save(client, body)
@@ -751,48 +722,16 @@ async def test_an_ordinary_field_name_still_saves(monkeypatch, store):
     assert len(store.records) == 1
 
 
-async def test_a_credential_shaped_block_id_is_refused_too(monkeypatch, store):
-    """The other name set the page counts: a view block's id.
-
-    Both reach a page as keys -- a field name through the read and the manifest, a
-    block id through the frame's ``blocks`` mapping -- so a check catching only one
-    would leave the same hole one key away.
-    """
-    from kiro_crew.platform import redact_via_context
-
-    token_id = "ghp_" + "f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1"
-    assert redact_via_context(token_id) != token_id, "not credential-shaped here"
-
-    body = _package_body()
-    body["view"]["blocks"][0]["id"] = token_id
-
-    async with _client(monkeypatch) as client:
-        resp = await _save(client, body)
-        assert resp.status == 400, await resp.text()
-        payload = await resp.json()
-
-    assert payload["code"] == "unsafe_declared_name"
-    assert "view block #" in payload["error"]
-    assert token_id not in payload["error"]
-    assert store.records == {}
-
-
 async def test_a_credential_shaped_theme_token_is_refused_too(monkeypatch, store):
-    """The THIRD name set a package carries, and the one whose grammar hides it.
+    """A credential-shaped theme token is refused like a field name.
 
-    A field name and a block id match ``[a-z][a-z0-9_]{0,63}``. A theme token is a
-    CSS custom property, ``--[a-z][a-z0-9-]{0,63}``, so a lowercase HYPHENATED
-    look-alike satisfies it where an underscored one never could -- which is how a
-    check written for the first two name sets leaves this one open.
-
-    Refused rather than redacted on the way out, for the reason the other two are:
-    a token key is a JOIN KEY. The page's own style references the variable by
-    name, so a redactor rewriting it hands back a stylesheet pointing at a property
-    that does not exist. There is no masked form that still works.
+    A token is ``--[a-z][a-z0-9-]{0,63}``, so a HYPHENATED look-alike fits it. It is a
+    join key the page's style names, so no masked form would still work.
     """
     from kiro_crew.platform import redact_via_context
 
-    token_key = "--xoxb-" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8"
+    # An OpenAI project key: a Slack token after the leading ``--`` is glued to a dash.
+    token_key = "--sk-proj-" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8"
     # The two halves of the premise, each asserted rather than assumed.
     assert redact_via_context(token_key) != token_key, "not credential-shaped here"
     assert redact_via_context("--accent") == "--accent", "control token is not redacted"
@@ -846,9 +785,7 @@ async def test_the_real_store_round_trips_a_valid_package(monkeypatch, tmp_path)
     assert parse_package(real.get(stored.slug).content)["bound_to"] == f"crewmate:{SLUG}"
 
 
-# --------------------------------------------------------------------------- #
 # 4. A caller the shared gate turns away saves nothing
-# --------------------------------------------------------------------------- #
 
 
 async def test_a_caller_with_no_dashboard_slot_is_refused(monkeypatch, store):
@@ -864,14 +801,8 @@ async def test_a_caller_with_no_dashboard_slot_is_refused(monkeypatch, store):
     assert store.records == {}
 
 
-# --------------------------------------------------------------------------- #
 # 5. A caller cannot save into another crewmate's panel
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
 # The MCP tool half
-# --------------------------------------------------------------------------- #
 
 
 def test_the_tool_is_on_the_panel_server_and_takes_no_target():
@@ -879,8 +810,10 @@ def test_the_tool_is_on_the_panel_server_and_takes_no_target():
 
     tool = next(t for t in mcp_panel._tool_definitions() if t["name"] == "dashboard_save")
     props = tool["inputSchema"]["properties"]
-    assert set(props) == {"model", "view", "theme"}
-    assert sorted(tool["inputSchema"]["required"]) == ["model", "theme", "view"]
+    assert set(props) == {"model", "view", "theme", "widgets"}
+    # Theme and widgets are optional: an MCP client can drop an empty object before
+    # it arrives, and a save without widgets keeps the stored ones.
+    assert sorted(tool["inputSchema"]["required"]) == ["model", "view"]
     assert not (set(props) & {"bound_to", "session", "session_key", "slot", "target", "kind"})
 
 
@@ -913,7 +846,6 @@ def test_the_tool_sends_only_the_three_declarations(monkeypatch):
                 "package_version": 1,
                 "instance_version": 3,
                 "fields": 2,
-                "blocks": 2,
             },
             "dashboard": "[DASHBOARD]\nYour Dashboard tab shows the page you saved.",
         }
@@ -930,7 +862,7 @@ def test_the_tool_sends_only_the_three_declarations(monkeypatch):
 
 
 def test_the_tool_hands_back_a_refusal_whole(monkeypatch):
-    """The refusal names the key and the catalog, which is what the agent fixes from."""
+    """The refusal names the key and the reason, which is what the agent fixes from."""
     from kiro_crew import mcp_panel
 
     monkeypatch.setattr(mcp_panel, "_strict_session_key", lambda: ("sk", ""))
@@ -938,18 +870,16 @@ def test_the_tool_hands_back_a_refusal_whole(monkeypatch):
         mcp_panel,
         "_post",
         lambda *_a, **_k: {
-            "error": "dashboard package: view.blocks[0].type: unknown block type 'hologram'",
+            "error": "dashboard package: view.html: binds ['hologram'], which model.types does not declare",
             "code": "invalid_package",
         },
     )
     out = mcp_panel._call_tool_inner("dashboard_save", _package_body())
     assert "hologram" in out
-    assert "view.blocks[0].type" in out
+    assert "view.html" in out
 
 
-# --------------------------------------------------------------------------- #
 # 6. The grant equals the registration
-# --------------------------------------------------------------------------- #
 
 
 def test_the_member_grant_names_the_save_tool():
@@ -964,9 +894,7 @@ def test_the_tool_has_a_registered_argument_schema():
     assert "dashboard_save" in MCP_PANEL_SCHEMAS
 
 
-# --------------------------------------------------------------------------- #
 # 7. The verification block: an authored page is run once over a synthetic copy
-# --------------------------------------------------------------------------- #
 
 _PAGE = '<span data-dashboard-field="open_prs"></span>\n<script>window.kirocrew.fields.open_prs;</script>'
 
@@ -1038,22 +966,6 @@ async def test_a_page_written_as_html_comes_back_with_its_verification(monkeypat
     assert on_the_loop and not any(on_the_loop), "a package was parsed on the event loop"
     # STILL SAVED: a failed verdict does not undo the save, and nothing goes live.
     assert len(store.records) == 1
-
-
-async def test_a_block_layout_has_no_script_to_run(monkeypatch, store):
-    """``verification`` is null for blocks, and nothing starts to find that out."""
-    from kiro_crew import dashboard_verify
-
-    monkeypatch.setattr(
-        dashboard_verify, "verify_page", lambda *_a, **_k: pytest.fail("ran a block layout")
-    )
-
-    async with _client(monkeypatch) as client:
-        resp = await _save(client, _package_body())
-        payload = await resp.json()
-
-    assert resp.status == 200, payload
-    assert payload["verification"] is None
 
 
 async def test_a_refused_page_is_not_run(monkeypatch, store):
@@ -1215,10 +1127,9 @@ def test_the_page_is_run_over_the_read_the_tab_is_served(glue):
     assert not _STORE_SLUG.match(row["package_slug"])
 
 
-#: Assembled at runtime, like the credential-shaped values in ``test_member_dashboard_routes``:
-#: a literal of this shape in the diff is a finding against the PR whatever the code
-#: around it is for. Do not join these back up.
-_KEY = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+#: Built at runtime, like the credential-shaped values in ``test_member_dashboard_routes``:
+#: a synthetic GitHub classic token with a valid checksum, which the redactor rewrites.
+_KEY = github_classic(seed=141)
 
 
 def _keyed_package() -> dict[str, Any]:
@@ -1342,8 +1253,8 @@ def test_the_model_reaches_the_copy_as_the_route_serves_it(glue):
     assert list(ran.model["types"]) == ["state"], "a name was rewritten"
 
 
-def test_a_block_package_is_not_run(glue):
-    assert glue.module.verify_package_page(SLUG, CREW, "slot-1", {"view": {"blocks": []}}) is None
+def test_a_package_with_no_page_is_not_run(glue):
+    assert glue.module.verify_package_page(SLUG, CREW, "slot-1", {"view": {}}) is None
     assert _FakeLivePage.built == []
 
 
@@ -1369,7 +1280,7 @@ def test_a_session_that_is_not_a_crewmate_has_its_page_left_unrun(glue):
     out = glue.module.verify_package_page(SLUG, "", "slot-1", _PACKAGE)
 
     assert out is not None and out["status"] == "skipped"
-    assert "not a crewmate" in out["reason"]
+    assert "not a Bot" in out["reason"]
     assert glue.ran == [] and _FakeLivePage.built == [] and glue.audited == []
 
 
@@ -1407,7 +1318,7 @@ def test_the_tool_hands_the_verification_to_the_agent(monkeypatch):
         mcp_panel,
         "_post",
         lambda *_a, **_k: {
-            "saved": {"fields": 2, "blocks": 0},
+            "saved": {"fields": 2},
             "verification": _verdict(
                 "failed",
                 errors=[{"kind": "exception", "message": "Error: boom", "line": 3, "column": 1}],
@@ -1464,11 +1375,8 @@ async def test_a_saved_page_is_run_end_to_end_through_the_route(
 ):
     """The route, the real live page and the runner, with only the browser faked.
 
-    Nothing between the save and the browser is stubbed: the route stages the page, the
-    glue arms a real ``LivePage`` for the crewmate (the grant, the redaction, the feed),
-    the document is composed from a copy of that read, and the browser is handed it. What
-    comes back is the error the browser reported, placed on the line of the agent's own
-    page, and the verdict says the page ran over a synthetic copy.
+    The browser's error comes back on the line of the agent's own page, and the verdict
+    says the page ran over a synthetic copy.
     """
     fake = browser(
         events=[
@@ -1548,9 +1456,9 @@ async def test_the_browser_of_a_saved_page_is_given_a_copy_and_never_the_record(
 
     secrets = ["ZXQ-LEDGER-7781", "it_5e1d9c0b", "https://intranet.example.test/secret-path"]
     record = dashboard_frame.read_payload(
-        {"open_prs": 4821, "headline": secrets[0], "owner": secrets[1], "link": secrets[2]},
+        {"open_prs": 4821730965, "headline": secrets[0], "owner": secrets[1], "link": secrets[2]},
         agentic=["open_prs", "headline"],
-        seq=914827,
+        seq=9148273605,
     )
     monkeypatch.setattr(_FakeLivePage, "record", record)
     fake = browser()
@@ -1561,9 +1469,7 @@ async def test_the_browser_of_a_saved_page_is_given_a_copy_and_never_the_record(
 
     assert payload["verification"]["status"] == "passed", payload["verification"]
     assert payload["verification"]["data"] == "synthetic"
-    everything = (fake.directory / "received.jsonl").read_text()
-    for value in (*secrets, "4821", "914827"):
-        assert value not in everything, value
+    fake.assert_never_received(*secrets, 4821730965, 9148273605)
     (served,) = fake.records("fulfill")
     for name in ("open_prs", "headline", "owner", "link"):
         assert f'"{name}"' in served["document"], name
@@ -1606,7 +1512,7 @@ async def test_a_page_that_breaks_only_on_text_the_filter_rewrites_fails_and_say
     assert clean["verification"]["status"] == "passed" and clean["verification"]["notes"] == []
     served, _ = fake.records("fulfill")
     assert _MARK in served["document"] and _KEY not in served["document"]
-    assert _KEY not in (fake.directory / "received.jsonl").read_text()
+    fake.assert_never_received(_KEY)
     assert _KEY not in json.dumps(broken)
 
 
@@ -1683,9 +1589,7 @@ async def test_a_real_page_that_breaks_only_on_what_the_filter_rewrites_is_faile
     assert "rewrote 1 place in it, on line 3" in verification["notes"][0]
 
 
-# --------------------------------------------------------------------------- #
 # 8. What the check costs the gateway
-# --------------------------------------------------------------------------- #
 
 
 @LINUX_ONLY
@@ -1778,7 +1682,6 @@ async def test_a_save_stops_waiting_for_a_check_that_does_not_come_back(
     def _stuck(slug: str, crew: str, slot: str, package: dict[str, Any], deadline=None):
         running.set()
         release.wait(60)
-        return None
 
     monkeypatch.setattr(member_dashboard_fields, "verify_package_page", _stuck)
     monkeypatch.setattr(routes, "_await_check", _wait_ends_when(running.is_set))
@@ -1872,11 +1775,10 @@ async def test_a_save_whose_limit_has_passed_starts_no_browser_and_says_timed_ou
 
 
 def test_only_a_save_of_a_written_page_can_start_a_check():
-    """The browser is for ``dashboard_save`` of a page written as ``view.html`` and for
-    nothing else: not a ``dashboard_write``, a preview, an apply, or the load of a page.
+    """The browser runs only for ``dashboard_save`` and ``dashboard_snapshot`` of a page.
 
-    Every module that names the runner or the glue is listed, and within the route module
-    the one function that starts a check is the save.
+    Not for a ``dashboard_write``, a preview, an apply, or a page load; every module that
+    names the runner or the glue is listed.
     """
     from source_corpus import iter_candidate_sources, src_root
 
@@ -1888,8 +1790,12 @@ def test_only_a_save_of_a_written_page_can_start_a_check():
     )
     assert users == [
         "dashboard/handlers/agent_panel_dashboard.py",
+        "dashboard/handlers/agent_panel_snapshot.py",
         "dashboard/handlers/member_dashboard_fields.py",
+        "dashboard_page_image.py",
         "dashboard_verify.py",
+        # names the module only as a row of its redaction allowlist
+        "security_posture.py",
     ]
     # a mirror facade: its code is in the owners it lists
     tree = ast.parse(
@@ -1907,3 +1813,97 @@ def test_only_a_save_of_a_written_page_can_start_a_check():
         if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "_page_check"
     }
     assert starters == {"api_dashboard_save"}
+    snapshot = importlib.import_module("kiro_crew.dashboard.handlers.agent_panel_snapshot")
+    picture_takers = {
+        fn.name
+        for fn in ast.walk(ast.parse(Path(snapshot.__file__).read_text(encoding="utf-8")))
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Attribute) and node.attr == "snapshot_package_page"
+    }
+    assert picture_takers == {"api_dashboard_snapshot"}
+
+
+async def test_a_skipped_run_says_so_and_the_gateway_checks_shapes_and_schemes(monkeypatch, store):
+    """No browser on the host: the reply says the page was NOT run, and the two checks
+    the gateway does itself still come back -- a list bound to a text cell, and a theme
+    that fixes the text colour for one scheme only."""
+    from kiro_crew.dashboard.handlers import member_dashboard_fields
+
+    skipped = _verdict("skipped", reason="no browser on this host", data=None)
+    monkeypatch.setattr(member_dashboard_fields, "verify_package_page", lambda *_a, **_k: skipped)
+    body = _html_body()
+    body["model"]["types"]["open_prs"] = {"type": "array", "source": {"agentic": True}}
+    body["theme"] = {"tokens": {"--panel-fg": "#eeeeee"}}
+
+    async with _client(monkeypatch) as client:
+        resp = await _save(client, body)
+        payload = await resp.json()
+
+    assert resp.status == 200, payload
+    note = payload["verification"]["note"]
+    assert "NOT run" in note and "no browser on this host" in note
+    assert [w.split(" ", 3)[:3] for w in payload["shape_warnings"]] == [["open_prs", "is", "array"]]
+    assert len(payload["theme_warnings"]) == 1
+    assert {"field": "open_prs", "source": "manual", "type": "array"} in payload["fields"]
+    assert "open_prs" in payload["manual_fields"] and payload["manual_note"]
+
+
+async def test_a_clean_page_carries_no_warning_keys(monkeypatch, store):
+    """A text field in a text cell and a theme left to the host's variables: no warnings."""
+    from kiro_crew.dashboard.handlers import member_dashboard_fields
+
+    passed = _verdict("passed", data="synthetic")
+    monkeypatch.setattr(member_dashboard_fields, "verify_package_page", lambda *_a, **_k: passed)
+
+    async with _client(monkeypatch) as client:
+        resp = await _save(client, _html_body())
+        payload = await resp.json()
+
+    assert resp.status == 200, payload
+    assert "shape_warnings" not in payload and "theme_warnings" not in payload
+    assert "note" not in (payload["verification"] or {})
+    assert all(row["type"] for row in payload["fields"])
+
+
+@pytest.mark.parametrize(
+    "theme",
+    [None, {}, {"css": ".x{color:var(--text)}"}],
+    ids=["no-theme", "theme-empty", "css-no-tokens"],
+)
+async def test_a_save_with_no_theme_or_no_tokens_stores_empty_tokens(monkeypatch, store, theme):
+    """The route takes the body an MCP client sends after dropping an empty object."""
+    body = _html_body()
+    if theme is None:
+        body.pop("theme")
+    else:
+        body["theme"] = theme
+    async with _client(monkeypatch) as client:
+        resp = await _save(client, body)
+        payload = await resp.json()
+    assert resp.status == 200, payload
+    (rec,) = store.records.values()
+    assert json.loads(rec.content)["theme"]["tokens"] == {}
+
+
+def test_the_tool_sends_the_empty_theme_when_the_client_dropped_it(monkeypatch):
+    from kiro_crew import mcp_panel
+
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(mcp_panel, "_strict_session_key", lambda: ("sk", None))
+
+    def _post(path: str, body: dict[str, Any], session_key: Any = None) -> dict[str, Any]:
+        sent.append(body)
+        return {"saved": {}}
+
+    monkeypatch.setattr(mcp_panel, "_post", _post)
+    mcp_panel._call_tool_inner("dashboard_save", {"model": {"types": {}}, "view": {"html": "x"}})
+    assert sent and sent[0]["theme"] == {"tokens": {}}
+
+
+# Mark only the async tests: a module-wide ``pytestmark`` also lands on the sync
+# ones and warns. One loop, because a decorator per test would push this file
+# past the 2,000-line cap.
+for _name, _test in list(globals().items()):
+    if _name.startswith("test_") and inspect.iscoroutinefunction(_test):
+        globals()[_name] = pytest.mark.asyncio(_test)

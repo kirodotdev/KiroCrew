@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -66,16 +67,18 @@ def _point_config_at(tmp_path: Path, monkeypatch) -> None:
 
 
 class TestRegistryModeDeclaration:
-    def test_absent_key_is_not_registry_mode(self, tmp_path, monkeypatch):
-        """A personal install must emit today's spec byte-for-byte."""
-        _write_config(tmp_path, registry_mode=None)
+    @pytest.mark.parametrize(
+        "declared,expected",
+        [
+            # A personal install must emit today's spec byte-for-byte.
+            pytest.param(None, False, id="absent-key-is-not-registry-mode"),
+            pytest.param(True, True, id="declared-true-is-registry-mode"),
+        ],
+    )
+    def test_the_declaration_decides_registry_mode(self, tmp_path, monkeypatch, declared, expected):
+        _write_config(tmp_path, registry_mode=declared)
         _point_config_at(tmp_path, monkeypatch)
-        assert agent_mod._mcp_registry_mode() is False
-
-    def test_declared_true_is_registry_mode(self, tmp_path, monkeypatch):
-        _write_config(tmp_path, registry_mode=True)
-        _point_config_at(tmp_path, monkeypatch)
-        assert agent_mod._mcp_registry_mode() is True
+        assert agent_mod._mcp_registry_mode() is expected
 
     @pytest.mark.parametrize("junk", ["true", 1, [], {"a": 1}, None])
     def test_only_a_real_bool_counts(self, tmp_path, monkeypatch, junk):
@@ -100,33 +103,29 @@ class TestRegistryModeDeclaration:
         cfg = KiroCrewConfig.load()
         assert cfg.agent.mcp_registry_mode is True
 
-    def test_local_overlay_declaration_is_honoured(self, tmp_path, monkeypatch):
-        """`kirocrew config set --local` writes config.local.json, which deep-merges
-        OVER config.json. Reading only the base file would ignore a declaration made
-        the way the CLI advertises as upgrade-durable, emit no marker, and reproduce
-        the silent drop this change exists to prevent."""
-        _write_config(tmp_path, registry_mode=None)
+    @pytest.mark.parametrize(
+        "base,overlay",
+        [
+            # `kirocrew config set --local` writes config.local.json, which
+            # deep-merges OVER config.json. Reading only the base file would ignore
+            # a declaration made the way the CLI advertises as upgrade-durable, emit
+            # no marker, and reproduce the silent drop this mode exists to prevent.
+            pytest.param(None, True, id="local-overlay-declaration-is-honoured"),
+            # Precedence runs both ways: an overlay that disables it must win over a
+            # base file that enables it, or a host cannot switch the marker off.
+            pytest.param(True, False, id="local-overlay-can-turn-the-declaration-off"),
+        ],
+    )
+    def test_the_local_overlay_wins(self, tmp_path, monkeypatch, base, overlay):
+        _write_config(tmp_path, registry_mode=base)
         (tmp_path / "config.local.json").write_text(
-            json.dumps({"agent": {"mcp_registry_mode": True}}), encoding="utf-8"
+            json.dumps({"agent": {"mcp_registry_mode": overlay}}), encoding="utf-8"
         )
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
         monkeypatch.setattr(agent_mod, "_mc_config_path", lambda: tmp_path / "config.json")
         if hasattr(KiroCrewConfig.load, "cache_clear"):
             KiroCrewConfig.load.cache_clear()
-        assert agent_mod._mcp_registry_mode() is True
-
-    def test_local_overlay_can_turn_the_declaration_off(self, tmp_path, monkeypatch):
-        """Precedence runs both ways: an overlay that disables it must win over a
-        base file that enables it, or a host cannot switch the marker off."""
-        _write_config(tmp_path, registry_mode=True)
-        (tmp_path / "config.local.json").write_text(
-            json.dumps({"agent": {"mcp_registry_mode": False}}), encoding="utf-8"
-        )
-        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-        monkeypatch.setattr(agent_mod, "_mc_config_path", lambda: tmp_path / "config.json")
-        if hasattr(KiroCrewConfig.load, "cache_clear"):
-            KiroCrewConfig.load.cache_clear()
-        assert agent_mod._mcp_registry_mode() is False
+        assert agent_mod._mcp_registry_mode() is overlay
 
 
 class TestIdentityProbeIsAudited:
@@ -226,15 +225,21 @@ class TestIdcDetection:
         con.commit()
         con.close()
 
-    def test_idc_rows_are_detected(self, tmp_path):
+    @pytest.mark.parametrize(
+        "keys,expected",
+        [
+            pytest.param(("auth.idc.start-url", "auth.idc.region"), True, id="idc-rows-detected"),
+            pytest.param(
+                ("telemetryClientId", "migration.kiro.completed"),
+                False,
+                id="builder-id-store-is-not-idc",
+            ),
+        ],
+    )
+    def test_the_stored_rows_decide_idc(self, tmp_path, keys, expected):
         db = kiro_cli_state_dbs("linux", tmp_path, {})[0]
-        self._make_db(db, ("auth.idc.start-url", "auth.idc.region"))
-        assert signed_in_via_idc("linux", tmp_path, {}) is True
-
-    def test_builder_id_store_is_not_idc(self, tmp_path):
-        db = kiro_cli_state_dbs("linux", tmp_path, {})[0]
-        self._make_db(db, ("telemetryClientId", "migration.kiro.completed"))
-        assert signed_in_via_idc("linux", tmp_path, {}) is False
+        self._make_db(db, keys)
+        assert signed_in_via_idc("linux", tmp_path, {}) is expected
 
     def test_absent_store_is_not_idc(self, tmp_path):
         assert signed_in_via_idc("linux", tmp_path, {}) is False
@@ -354,6 +359,24 @@ class TestDoctorGovernanceSection:
         for name in MANAGED:
             assert name in out
 
+    def test_a_mode_the_policy_sets_names_the_policy_not_a_local_write(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """A local write cannot turn off what the security policy turns on."""
+        import kiro_crew.platform.governance as governance_mod
+
+        monkeypatch.setattr(governance_mod, "registry_mode_set_by_policy", lambda: True)
+        monkeypatch.setattr(cli_doctor, "mcp_governance_may_apply", lambda: False)
+        monkeypatch.setattr(
+            cli_doctor.KiroCrewConfig, "load", staticmethod(lambda: _cfg(registry_mode=False))
+        )
+        issues: list[str] = []
+        cli_doctor._doctor_mcp_governance(self._spec(tmp_path, marked=True), issues)
+        out = capsys.readouterr().out
+        assert issues == ["MCP registry mode on non-IDC account"]
+        assert "mcp_registry_mode in the security policy" in out
+        assert "config set agent.mcp_registry_mode false" not in out
+
     def test_stale_markers_without_the_declaration_are_flagged(self, tmp_path, monkeypatch, capsys):
         """Markers can outlive the declaration (a spec written under an enterprise
         account, refreshed by an older build). Same silent drop, so same warning."""
@@ -412,6 +435,61 @@ class TestDoctorGovernanceSection:
         assert "cannot verify" in out
         # And it must name the way out of a stale declaration.
         assert "mcp_registry_mode false" in out
+
+
+#: The KAS start check's own words for servers the host's registry filtered.
+_START_CHECK_WORDS = "filtered by this account's MCP registry"
+
+
+class TestOneRegistryModeAnswer:
+    """Every local "turn registry mode off" remedy names the KAS start check's answer.
+
+    With the mode off, a registry-governed profile's KAS start fails naming Crew's
+    servers as filtered by the account's registry and tells the user to declare the
+    mode. A remedy that says "turn it off" without that answer sends the same user
+    back to the refused start.
+    """
+
+    @pytest.mark.parametrize(
+        ("may_apply", "whoami"),
+        [(False, None), (False, False), (True, True)],
+        ids=["identity-unknown", "not-identity-center", "identity-center"],
+    )
+    @pytest.mark.parametrize("by_policy", [False, True], ids=["local", "policy"])
+    def test_doctor_off_remedies_carry_the_answer(
+        self, tmp_path, monkeypatch, capsys, may_apply, whoami, by_policy
+    ):
+        import kiro_crew.platform.governance as governance_mod
+
+        monkeypatch.setattr(governance_mod, "registry_mode_set_by_policy", lambda: by_policy)
+        monkeypatch.setattr(cli_doctor, "mcp_governance_may_apply", lambda: may_apply)
+        monkeypatch.setattr(cli_doctor, "_doctor_whoami_governance", lambda: whoami)
+        monkeypatch.setattr(
+            cli_doctor.KiroCrewConfig, "load", staticmethod(lambda: _cfg(registry_mode=True))
+        )
+        entry = {"command": "kirocrew", "args": ["mcp-core"], "type": "registry"}
+        spec = tmp_path / "kirocrew.json"
+        spec.write_text(
+            json.dumps({"mcpServers": {name: dict(entry) for name in MANAGED}}), encoding="utf-8"
+        )
+        cli_doctor._doctor_mcp_governance(spec, [])
+        out = capsys.readouterr().out
+        assert (_START_CHECK_WORDS in out) is not by_policy
+        assert ("config set agent.mcp_registry_mode false" in out) is not by_policy
+        assert "try `" not in out
+
+    def test_the_notice_off_line_and_the_start_check_agree(self):
+        from kiro_crew.acp.kas_withheld_notice import _registry_mode_notice
+        from kiro_crew.acp.session_handle_mcp import _registry_filtered_message
+
+        start_check = _registry_filtered_message(
+            SimpleNamespace(filtered_detail="kirocrew-core (accessModeFilteredServers)")
+        )
+        assert _START_CHECK_WORDS in start_check
+        assert "agent.mcp_registry_mode true" in start_check
+        off_line = _registry_mode_notice(["test-server"], []).splitlines()[-1]
+        assert "config set agent.mcp_registry_mode false" in off_line
+        assert _START_CHECK_WORDS in off_line
 
 
 def _make_auth_kv_layout_db(path: Path) -> None:

@@ -2,7 +2,7 @@
 
 A dashboard artifact's content is not a document but a PACKAGE: a JSON object
 holding ``bound_to`` (whose dashboard this is), ``model`` (the data types and
-field shapes the page may render), ``view`` (the blocks that render them) and
+field shapes the page may render), ``view`` (the page that renders them) and
 ``theme`` (tokens, optional CSS). Values never live here. They stay in the crew
 log and reach the page through the fold / bus / controller path, so a package is
 small, stable, and versioned only when the layout itself changes.
@@ -15,12 +15,11 @@ Three rules follow from that and are enforced here rather than at each caller:
   ``kind="dashboard"`` write. Both the dashboard tool path and a plain
   ``artifact_update`` funnel through the store, so neither can write a package
   the other would refuse.
-* **Closed vocabularies.** A model field's ``type`` must be in
-  :func:`data_type_catalog` and a view block's ``type`` in
-  :func:`view_block_catalog`; every key inside either is named by its catalog
-  entry and an unknown one is refused. Both catalogs are STUBS with a starter
-  set -- the data line owns the first, the display line the second -- and
-  replacing a stub moves the validator with it.
+* **A closed vocabulary.** A model field's ``type`` must be in
+  :func:`data_type_catalog`, every key inside a field is named by its catalog
+  entry, and an unknown one is refused. The view is one agent-written page,
+  ``view.html``; a stored view of ``blocks`` is read as the page it
+  becomes (:func:`_blocks_as_html`), and the next write stores the page.
 * **A version means a layout change.** :func:`layout_changed` compares the
   canonical ``model`` + ``view`` + ``theme`` of two packages, and the store
   snapshots a dashboard write only when that comparison says yes. ``bound_to``
@@ -37,12 +36,13 @@ artifact write path already renders as a 400 rather than a 500.
 from __future__ import annotations
 
 import hashlib
+import html as _html
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as _dc_field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from kiro_crew.artifact_store.model import ArtifactValidationError
 
@@ -55,37 +55,26 @@ if TYPE_CHECKING:  # pragma: no cover - a type-only import, so no cycle at run t
 #: of a prose document to this kind would store content no reader can parse.
 DASHBOARD_KIND = "dashboard"
 
-#: Cap on an agent-written ``view.html`` page, in bytes of UTF-8.
+#: Cap on an agent-written ``view.html`` page, in bytes of UTF-8: the frame's own
+#: :data:`kiro_crew.dashboard_frame.MAX_PAGE_BYTES`, so every stored page can be drawn.
+#: Mirrored, not imported, to keep this write-path module cheap to import;
+#: ``test_the_page_cap_is_the_frames_own`` pins the two equal.
 #:
-#: The FRAME's own ceiling, :data:`kiro_crew.dashboard_frame.MAX_PAGE_BYTES`, so a page
-#: a package can hold is always a page the frame will draw. Mirrored rather than
-#: imported, because this module is on the artifact write path and must stay cheap to
-#: import; ``test_the_page_cap_is_the_frames_own`` pins the two equal.
-#:
-#: The cap bounds what a page COSTS to store, send and draw. It does not detect values
-#: baked into the layout: a page that inlines a client-side library is several MB with
-#: no data in it, so size cannot tell the two apart. The structural rules are what keep
-#: values out: every field names its source, every binding must be a declared field,
-#: the controller pushes only declared fields, and value-shaped keys are refused.
+#: Size bounds cost only; it cannot tell inlined data from an inlined library. The
+#: structural rules keep values out: every field names its source, every binding is a
+#: declared field, the controller pushes only declared fields, value-shaped keys fail.
 MAX_VIEW_HTML_BYTES = 3 * 1024 * 1024
 
-#: Hard cap on a stored package, in bytes of its STORED form, well under the artifact
-#: content cap.
+#: Hard cap on a package's STORED (JSON) form, well under the artifact content cap.
 #:
-#: Sized so a page at :data:`MAX_VIEW_HTML_BYTES` fits once escaped. The stored form is
-#: JSON, which writes a quote, a backslash or a line break in the page as two bytes, so
-#: the page can take up to twice its own size there (other control characters escape
-#: longer, and HTML has no use for them). The 128 KiB on top is the room for the rest
-#: of the package -- model, theme and structure -- as a page had beside it before. The
-#: whole package is still measured against this one number, so a model and theme near
-#: their own caps can need more, and then the refusal below names the limit. This cap
-#: also bounds the decode, which runs before any validator. The reader applies the same
-#: number to a stored package, so the cap can be raised but not lowered while packages
-#: written under a larger one are still stored: those would stop loading.
+#: JSON writes a quote, backslash or line break as two bytes, so a page at
+#: :data:`MAX_VIEW_HTML_BYTES` can take twice its size; 128 KiB more holds the model,
+#: theme and structure. The cap also bounds the decode, which runs before any
+#: validator. The reader applies it to stored packages too, so it can be raised but
+#: not lowered while larger packages are stored: those would stop loading.
 MAX_PACKAGE_BYTES = 2 * MAX_VIEW_HTML_BYTES + 128 * 1024
 
 MAX_MODEL_FIELDS = 64
-MAX_VIEW_BLOCKS = 48
 MAX_THEME_TOKENS = 64
 MAX_THEME_CSS_BYTES = 32 * 1024
 #: Cap on a human-readable string inside the package (a label, a title, a unit).
@@ -100,8 +89,6 @@ MAX_LABEL_LEN = 120
 _BOUND_TO_RE = re.compile(r"\A(?:crewmate|session):[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 #: A model field name: an identifier the view and the fold both spell the same way.
 _FIELD_NAME_RE = re.compile(r"\A[a-z][a-z0-9_]{0,63}\Z")
-#: A view block id: unique within the view, and the key the controller pushes to.
-_BLOCK_ID_RE = re.compile(r"\A[a-z][a-z0-9_-]{0,63}\Z")
 #: A theme token: a CSS custom property name, so the page can inject it as one.
 _THEME_TOKEN_RE = re.compile(r"\A--[a-z][a-z0-9-]{0,63}\Z")
 #: A theme token's value: printable, single-line, no CSS statement punctuation --
@@ -135,14 +122,13 @@ _PATH_RE = re.compile(r"\A[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*\Z")
 
 #: The keys every model field carries, whatever its type.
 _UNIVERSAL_FIELD_KEYS = ("type", "source", "label", "description")
-#: The keys every view block carries, whatever its type.
-_UNIVERSAL_BLOCK_KEYS = ("id", "type", "fields", "title")
+#: How long an agentic field's value stays current, in seconds (``0``: never stale).
+#: Only on an agentic field; see ``dashboard_templates.manifest.stale_after_ok``.
+STALE_AFTER_KEY = "stale_after_s"
 
 
-# --------------------------------------------------------------------------- #
 # Small value validators. Each raises ValueError with a plain reason; the
 # caller that knows the path wraps it into an ArtifactValidationError.
-# --------------------------------------------------------------------------- #
 
 
 def _a_label(v: Any) -> str:
@@ -182,19 +168,8 @@ def _a_choice_list(v: Any) -> list[str]:
     return out
 
 
-def _a_span(v: Any) -> int:
-    if isinstance(v, bool) or not isinstance(v, int):
-        raise ValueError(f"must be a whole number of columns, got {type(v).__name__}")
-    if v < 1 or v > 12:
-        raise ValueError("must be between 1 and 12 columns")
-    return v
-
-
-# --------------------------------------------------------------------------- #
-# The two catalogs. STUBS: a starter set so the package line is testable end to
-# end. Each is ONE function, so filling it in is a single edit and the validator
-# follows -- see data/INTERFACE.md.
-# --------------------------------------------------------------------------- #
+# The data type catalog: a starter set. It is ONE function, so extending it is a
+# single edit and the validator follows -- see data/INTERFACE.md.
 
 
 @dataclass(frozen=True)
@@ -213,18 +188,7 @@ class FieldType:
     optional: Mapping[str, Callable[[Any], Any]] = _dc_field(default_factory=dict)
 
 
-@dataclass(frozen=True)
-class BlockType:
-    """One admissible ``view.blocks[*].type``, and how many model fields it reads."""
-
-    name: str
-    summary: str
-    min_fields: int = 1
-    max_fields: int = 16
-    optional: Mapping[str, Callable[[Any], Any]] = _dc_field(default_factory=dict)
-
-
-#: STUB -- the data line (conductor chat-2611) owns this table.
+#: The data line owns this table.
 _STUB_DATA_TYPES: tuple[FieldType, ...] = (
     FieldType(
         name="number",
@@ -243,41 +207,11 @@ _STUB_DATA_TYPES: tuple[FieldType, ...] = (
         required={"choices": _a_choice_list},
     ),
     FieldType(name="bool", summary="a yes/no flag"),
-    # The two a PAGE needs and a host-drawn block never did. A fold's value is often a
-    # list of rows or a nested record -- `worktree.boards`, `work.items` -- and the
-    # catalog without them can express a count of a tree but not the tree, so the first
-    # page that draws one has no field to bind. Admitted with no shape keys: the write
-    # path does not check a fold's own structure, and a shape declared here would be a
-    # promise about bytes nothing validates.
+    # A page binds a fold's rows or nested record (`worktree.boards`, `work.items`)
+    # whole. No shape keys: the write path does not check a fold's structure, so a
+    # declared shape would be a promise nothing validates.
     FieldType(name="array", summary="a list of rows, walked by the page's own script"),
     FieldType(name="object", summary="a nested record, walked by the page's own script"),
-)
-
-#: STUB -- the display line owns this table.
-_STUB_BLOCK_TYPES: tuple[BlockType, ...] = (
-    BlockType(
-        name="stat",
-        summary="one field as a large number",
-        min_fields=1,
-        max_fields=1,
-        optional={"span": _a_span},
-    ),
-    BlockType(
-        name="table",
-        summary="fields as columns of a table",
-        optional={"span": _a_span},
-    ),
-    BlockType(
-        name="list",
-        summary="fields as rows of a plain list",
-        optional={"span": _a_span},
-    ),
-    BlockType(
-        name="timeline",
-        summary="fields ordered by a timestamp",
-        max_fields=8,
-        optional={"span": _a_span},
-    ),
 )
 
 
@@ -285,25 +219,12 @@ def data_type_catalog() -> Mapping[str, FieldType]:
     """The data types a ``model`` field may declare, by type name.
 
     THE one place the admissible types live: validation reads this and nothing
-    else, so the data line fills the catalog and the write gate moves with it.
-    The current table is a stub starter set (``number`` / ``text`` /
-    ``timestamp`` / ``enum`` / ``bool``) -- see ``data/INTERFACE.md``.
+    else, so the write gate moves with the catalog -- see ``data/INTERFACE.md``.
     """
     return {t.name: t for t in _STUB_DATA_TYPES}
 
 
-def view_block_catalog() -> Mapping[str, BlockType]:
-    """The block types a ``view`` may place, by type name.
-
-    Same contract as :func:`data_type_catalog`, for the other half of the
-    package: a stub starter set the display line replaces.
-    """
-    return {b.name: b for b in _STUB_BLOCK_TYPES}
-
-
-# --------------------------------------------------------------------------- #
 # Validation
-# --------------------------------------------------------------------------- #
 
 
 def _refuse(path: str, reason: str) -> ArtifactValidationError:
@@ -335,12 +256,12 @@ def _refuse_credential_shaped_name(name: str) -> None:
     would put it exactly where this check exists to keep it out of.
     """
     from kiro_crew.platform.context import redact_via_context
+    from kiro_crew.security import refuses
 
-    redacted = redact_via_context(name)
-    if redacted == name:
+    if not refuses(name, redact_via_context):
         return
     raise _refuse(
-        f"model.types.{redacted}",
+        f"model.types.{redact_via_context(name)}",
         "is shaped like a credential, so it is refused as a field NAME. Field "
         "names are served in the package's field list and written into the "
         "page's data island, where only values are redacted -- rename the field",
@@ -393,13 +314,20 @@ def _refuse_lone_surrogates(raw: Any, path: str = "package") -> None:
                 stack.append((value, f"{where}[{index}]"))
 
 
-def _an_object(raw: Any, path: str) -> dict[str, Any]:
+def _an_object(raw: Any, path: str, *, keys_are_names: bool = False) -> dict[str, Any]:
+    """*raw* as an object with string keys, refusing a values-shaped key.
+
+    ``keys_are_names`` is for a table keyed by names the AUTHOR picks (``model.types``):
+    a field called ``items`` that binds ``work.items`` names a field, it is not a value
+    pasted into the layout, so only each field's own spec is checked for data keys.
+    """
     if not isinstance(raw, dict):
         raise _refuse(path, f"must be an object, got {type(raw).__name__}")
     for key in raw:
         if not isinstance(key, str):
             raise _refuse(path, f"keys must be strings, got {type(key).__name__}")
-    _refuse_data_keys(raw, path)
+    if not keys_are_names:
+        _refuse_data_keys(raw, path)
     return raw
 
 
@@ -595,7 +523,7 @@ def binding_refusal(bound_to: Any, *, crew: str = "", slot: str = "") -> str:
             if len(owners) > 1:
                 return (
                     f"the dashboard binding {safe(name)!r} is a slug more than one "
-                    "crewmate resolves to, so no writer can be shown to own it and a "
+                    "Bot resolves to, so no writer can be shown to own it and a "
                     "read of it is refused 'dashboard_slug_ambiguous'. Nothing was "
                     "written: ask the person to rename one of them."
                 )
@@ -608,7 +536,7 @@ def binding_refusal(bound_to: Any, *, crew: str = "", slot: str = "") -> str:
             pass
     return (
         f"this dashboard belongs to {safe(name)!r} and you are "
-        f"{safe(crew) or 'not a crew member'}. A dashboard is written by the crewmate "
+        f"{safe(crew) or 'not a Bot'}. A dashboard is written by the Bot "
         "it is bound to; report your work with work_report instead, and the fold "
         "carries it to the page."
     )
@@ -619,7 +547,9 @@ def _validate_model(raw: Any) -> dict[str, Any]:
     _check_keys(model, "model", ("types",))
     if "types" not in model:
         raise _refuse("model.types", "is required")
-    raw_types = _an_object(model["types"], "model.types")
+    # Keyed by FIELD NAMES, which the shipped templates spell `items`, `series` and
+    # `entries`; each field's own spec below still refuses a values-shaped key.
+    raw_types = _an_object(model["types"], "model.types", keys_are_names=True)
     if not raw_types:
         raise _refuse("model.types", "must declare at least one field")
     if len(raw_types) > MAX_MODEL_FIELDS:
@@ -648,7 +578,7 @@ def _validate_model(raw: Any) -> dict[str, Any]:
                 f"{path}.type",
                 f"unknown data type {type_name!r}: the catalog holds {sorted(catalog)}",
             )
-        allowed = (*_UNIVERSAL_FIELD_KEYS, *entry.required, *entry.optional)
+        allowed = (*_UNIVERSAL_FIELD_KEYS, STALE_AFTER_KEY, *entry.required, *entry.optional)
         _check_keys(spec, path, allowed)
         if "source" not in spec:
             raise _refuse(
@@ -666,23 +596,48 @@ def _validate_model(raw: Any) -> dict[str, Any]:
                     out[key] = _a_label(spec[key])
                 except ValueError as exc:
                     raise _refuse(f"{path}.{key}", str(exc)) from None
+        if STALE_AFTER_KEY in spec:
+            # The template manifest's own rule (``manifest.stale_after_ok``), so a
+            # field ages the same on a package page and a template page.
+            from kiro_crew.dashboard_templates.manifest import STALE_AFTER_RULE, stale_after_ok
+
+            if out["source"].get("agentic") is not True:
+                raise _refuse(
+                    f"{path}.{STALE_AFTER_KEY}",
+                    "is only for a field the agent writes ({'agentic': true}); a fold "
+                    "field is as current as its fold",
+                )
+            if not stale_after_ok(spec[STALE_AFTER_KEY]):
+                raise _refuse(f"{path}.{STALE_AFTER_KEY}", STALE_AFTER_RULE)
+            out[STALE_AFTER_KEY] = spec[STALE_AFTER_KEY]
         _apply(entry.required, spec, out, path, required=True)
         _apply(entry.optional, spec, out, path, required=False)
         fields[name] = out
     return {"types": fields}
 
 
+#: The attribute name a page binds a field with, as :data:`_HTML_BINDING_RE` reads it.
+_BINDING_RUN = "data-dashboard-field"
 #: A text binding in an agent-written page, in either quote an author may have typed.
 #:
 #: MIRRORS :data:`kiro_crew.dashboard_frame.BINDING_ATTRIBUTE`, pinned equal by test.
-#: Matched with a regex rather than parsed, because this check runs on the artifact
-#: write path and pulling in the html parser there would put it behind every caller of
-#: :mod:`kiro_crew.artifacts`. The cost is a page that MENTIONS the attribute in its own
-#: prose being read as binding it -- a refusal the author can act on, where the parse's
-#: own cost would be paid by every artifact write in the product.
+#: A regex, not a parse: this runs on the artifact write path, and the html parser
+#: would then load for every caller of :mod:`kiro_crew.artifacts`. The cost is that
+#: a page which only MENTIONS the attribute in its prose is read as binding it, a
+#: refusal the author can act on.
 _HTML_BINDING_RE = re.compile(
     r"data-dashboard-field\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>=`]+))"
 )
+
+
+def _page_too_large(size: int, *, at_least: bool = False) -> str:
+    """Why a page of *size* bytes is refused: the one sentence both size checks give."""
+    measured = f"at least {size}" if at_least else str(size)
+    return (
+        f"is {measured} bytes, over the {MAX_VIEW_HTML_BYTES}-byte limit for a page -- "
+        "inline less into it, and keep values out of it: they belong in the crew "
+        "log and reach the page through the fold / bus / controller path"
+    )
 
 
 def _validate_view_html(raw: Any, declared_fields: Mapping[str, Any]) -> str:
@@ -708,12 +663,7 @@ def _validate_view_html(raw: Any, declared_fields: Mapping[str, Any]) -> str:
         )
     size = len(raw.encode("utf-8"))
     if size > MAX_VIEW_HTML_BYTES:
-        raise _refuse(
-            "view.html",
-            f"is {size} bytes, over the {MAX_VIEW_HTML_BYTES}-byte limit for a page -- "
-            "inline less into it, and keep values out of it: they belong in the crew "
-            "log and reach the page through the fold / bus / controller path",
-        )
+        raise _refuse("view.html", _page_too_large(size))
     # The frame's own refusals, asked here so the author meets them at save time rather
     # than seeing a page that renders wrong. Imported lazily: this module is imported by
     # `kiro_crew.artifacts` and must stay cheap.
@@ -745,102 +695,98 @@ def _validate_view_html(raw: Any, declared_fields: Mapping[str, Any]) -> str:
     return raw
 
 
+def _migrated_text(text: str) -> str:
+    """*text* as page text that no binding scan reads as a binding.
+
+    REDACTED FIRST, on the raw text: escaping rewrites quotes and angle brackets, and
+    a credential written inside them (a quoted ``Authorization`` header) does not
+    match the page's own redaction pass once escaped. Then escaped, and only the run
+    ``data-dashboard-field`` written with ``&#45;`` for its hyphens: a browser shows
+    the same text, and a label that spells the run out is shown rather than read as a
+    cell bound to a field.
+    """
+    from kiro_crew.platform.context import redact_via_context
+
+    safe = _html.escape(redact_via_context(text))
+    return safe.replace(_BINDING_RUN, _BINDING_RUN.replace("-", "&#45;"))
+
+
+def _blocks_as_html(raw_blocks: Any, declared_fields: Mapping[str, Any]) -> str:
+    """A stored view of ``blocks``, as its page.
+
+    ONE WAY. A saved block layout is read as this page, and every write stores the
+    page, so ``blocks`` goes into a package and never comes out of one. Each block
+    becomes a ``section`` holding its ``title`` and one row per field it read: the
+    field's ``label`` (or its name) and an empty ``data-dashboard-field`` cell the host
+    fills as text. Nothing about a block's ``type`` is kept; the page is a plain
+    list the crewmate can redraw. Every title and label is written as text
+    (:func:`_migrated_text`), so none can read as a binding, and the result goes
+    through :func:`_validate_view_html` like any page, so a block naming a field the
+    model does not declare is refused there.
+
+    The page is measured as it is built, so a layout whose page would pass
+    :data:`MAX_VIEW_HTML_BYTES` is refused with that limit's own sentence before the
+    whole page is held in memory.
+    """
+    if not isinstance(raw_blocks, list):
+        raise _refuse("view.blocks", f"must be a list, got {type(raw_blocks).__name__}")
+    sections: list[str] = []
+    size = 0
+    for index, raw_block in enumerate(raw_blocks):
+        block = _an_object(raw_block, f"view.blocks[{index}]")
+        title = block.get("title")
+        head = f"<h2>{_migrated_text(title)}</h2>" if isinstance(title, str) and title else ""
+        names = block.get("fields", [])
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise _refuse(f"view.blocks[{index}].fields", "must be a list of model field names")
+        rows: list[str] = []
+        for name in names:
+            field = declared_fields.get(name)
+            label = field.get("label") if isinstance(field, Mapping) else None
+            shown = label if isinstance(label, str) and label else name
+            row = (
+                f"<div><dt>{_migrated_text(shown)}</dt>"
+                f'<dd data-dashboard-field="{_html.escape(name)}"></dd></div>'
+            )
+            size += len(row.encode("utf-8"))
+            if size > MAX_VIEW_HTML_BYTES:
+                raise _refuse("view.html", _page_too_large(size, at_least=True))
+            rows.append(row)
+        sections.append(f"<section>{head}<dl>{''.join(rows)}</dl></section>")
+    return "".join(sections)
+
+
 def _validate_view(raw: Any, declared_fields: Mapping[str, Any]) -> dict[str, Any]:
     view = _an_object(raw, "view")
     _check_keys(view, "view", ("blocks", "html"))
     # EXACTLY ONE. Two views has no answer to "what does this page look like", and
     # drawing one while ignoring the other picks for the author silently -- when the
-    # half that was ignored is the half they were editing. None is the same question
-    # with no answer at all.
-    if ("html" in view) == ("blocks" in view):
+    # half that was ignored is the half they were editing.
+    if "html" in view and "blocks" in view:
+        raise _refuse("view", "must hold only 'html', the page; this one also holds 'blocks'")
+    if "blocks" in view:
+        return {
+            "html": _validate_view_html(
+                _blocks_as_html(view["blocks"], declared_fields), declared_fields
+            )
+        }
+    if "html" not in view:
         raise _refuse(
             "view",
-            "must hold exactly one of 'html' (a page its owner wrote) or 'blocks' (a "
-            f"list of block types out of the catalog); this one holds {sorted(view)}",
+            "must hold 'html': the page, binding each field with data-dashboard-field "
+            "or reading it from window.kirocrew.subscribe",
         )
-    if "html" in view:
-        return {"html": _validate_view_html(view["html"], declared_fields)}
-    raw_blocks = view.get("blocks")
-    if not isinstance(raw_blocks, list):
-        raise _refuse("view.blocks", f"must be a list, got {type(raw_blocks).__name__}")
-    if not raw_blocks:
-        raise _refuse("view.blocks", "must place at least one block")
-    if len(raw_blocks) > MAX_VIEW_BLOCKS:
-        raise _refuse(
-            "view.blocks",
-            f"places {len(raw_blocks)} blocks; at most {MAX_VIEW_BLOCKS} are allowed",
-        )
-    catalog = view_block_catalog()
-    blocks: list[dict[str, Any]] = []
-    seen_ids: list[str] = []
-    for index, raw_block in enumerate(raw_blocks):
-        path = f"view.blocks[{index}]"
-        block = _an_object(raw_block, path)
-        block_id = block.get("id")
-        if not isinstance(block_id, str) or _BLOCK_ID_RE.fullmatch(block_id) is None:
-            raise _refuse(
-                f"{path}.id",
-                "is required and must be lowercase letters, digits, '_' or '-', "
-                "starting with a letter",
-            )
-        if block_id in seen_ids:
-            raise _refuse(f"{path}.id", f"{block_id!r} is used by an earlier block")
-        seen_ids.append(block_id)
-        type_name = block.get("type")
-        if not isinstance(type_name, str) or not type_name:
-            raise _refuse(f"{path}.type", "is required and must be a block type name")
-        entry = catalog.get(type_name)
-        if entry is None:
-            raise _refuse(
-                f"{path}.type",
-                f"unknown block type {type_name!r}: the catalog holds {sorted(catalog)}",
-            )
-        _check_keys(block, path, (*_UNIVERSAL_BLOCK_KEYS, *entry.optional))
-        raw_names = block.get("fields")
-        if not isinstance(raw_names, list):
-            raise _refuse(
-                f"{path}.fields",
-                f"is required and must be a list of model field names, got "
-                f"{type(raw_names).__name__}",
-            )
-        names: list[str] = []
-        for name in raw_names:
-            if not isinstance(name, str):
-                raise _refuse(
-                    f"{path}.fields", f"every name must be a string, got {type(name).__name__}"
-                )
-            if name not in declared_fields:
-                raise _refuse(
-                    f"{path}.fields",
-                    f"names {name!r}, which model.types does not declare "
-                    f"(declared: {sorted(declared_fields)})",
-                )
-            if name in names:
-                raise _refuse(f"{path}.fields", f"names {name!r} twice")
-            names.append(name)
-        if not (entry.min_fields <= len(names) <= entry.max_fields):
-            raise _refuse(
-                f"{path}.fields",
-                f"a {type_name!r} block reads between {entry.min_fields} and "
-                f"{entry.max_fields} fields (this one names {len(names)})",
-            )
-        out: dict[str, Any] = {"id": block_id, "type": type_name, "fields": names}
-        if "title" in block:
-            try:
-                out["title"] = _a_label(block["title"])
-            except ValueError as exc:
-                raise _refuse(f"{path}.title", str(exc)) from None
-        _apply(entry.optional, block, out, path, required=False)
-        blocks.append(out)
-    return {"blocks": blocks}
+    return {"html": _validate_view_html(view["html"], declared_fields)}
 
 
 def _validate_theme(raw: Any) -> dict[str, Any]:
     theme = _an_object(raw, "theme")
     _check_keys(theme, "theme", ("tokens", "css"))
+    # A missing ``tokens`` is the empty set: an MCP client can drop an empty object
+    # from a tool call, so ``{"tokens": {}}`` may arrive as ``{}``.
     raw_tokens = theme.get("tokens")
     if raw_tokens is None:
-        raise _refuse("theme.tokens", "is required (an empty object is fine)")
+        raw_tokens = {}
     tokens_obj = _an_object(raw_tokens, "theme.tokens")
     if len(tokens_obj) > MAX_THEME_TOKENS:
         raise _refuse(
@@ -877,29 +823,83 @@ def _validate_theme(raw: Any) -> dict[str, Any]:
         # so a fetching construct cannot load -- it would fail silently and read
         # as a style that does not apply. Refusing it here says why instead.
         lowered = css.lower()
-        for construct in ("@import", "url(", "<script", "</style", "javascript:"):
+        for construct in ("@import", "<script", "</style", "javascript:"):
             if construct in lowered:
                 raise _refuse(
                     "theme.css",
                     f"must not contain {construct!r}: the page iframe has no network "
                     "and takes no agent-authored code",
                 )
+        if _theme_fetches(lowered):
+            raise _refuse("theme.css", THEME_URL_REFUSAL)
         out["css"] = css
     return out
+
+
+#: Why ``theme.css`` refuses a ``url()`` that is not an inline ``data:`` URL.
+THEME_URL_REFUSAL: Final[str] = (
+    "must not contain a url() with an address: the page iframe has no network, so it "
+    "would load nothing. A texture, pattern or wallpaper can be an inline data: URL "
+    'instead -- url("data:image/svg+xml,...") or a base64 image -- which needs no '
+    "network"
+)
+
+
+def _theme_fetches(lowered: str) -> bool:
+    """Whether lower-cased theme CSS holds a ``url(`` that is not an inline ``data:`` URL.
+
+    A ``data:`` URL carries its bytes with it, so it reaches no network and the frame's
+    ``img-src data:`` admits it; any other address is a fetch the frame refuses. One
+    linear pass: the text is the agent's, so no backtracking pattern runs over it.
+    """
+    at = 0
+    while True:
+        start = lowered.find("url(", at)
+        if start < 0:
+            return False
+        cursor = start + 4
+        while cursor < len(lowered) and lowered[cursor] in " \t\r\n\f\"'":
+            cursor += 1
+        if not lowered.startswith("data:", cursor):
+            return True
+        # Resume past the whole data URL: its own bytes can hold a ``url(#id)`` (an SVG
+        # gradient or pattern reference), which points inside the data, not at an address.
+        quote = next((c for c in lowered[start + 4 : cursor] if c in "\"'"), "")
+        end = lowered.find(quote, cursor) if quote else lowered.find(")", cursor)
+        if end < 0:
+            return False
+        at = end + 1
+
+
+def theme_stylesheet(raw: Any) -> str:
+    """The package's ``theme`` as one stylesheet: its tokens on ``:root``, then its css.
+
+    Checked by the same validator the write gate runs, so what reaches a ``<style>``
+    element is only what the gate accepts: a token value holds no ``;``, ``{``, ``}``,
+    ``<`` or ``>``, and the css holds no ``</style``, so neither can close the element
+    or open a rule of its own. Raises :class:`~kiro_crew.artifact_store.model.ArtifactValidationError` for a theme the
+    gate would refuse, such as one written under an older validator.
+    """
+    theme = _validate_theme(raw)
+    tokens = "".join(f"{name}:{value};" for name, value in theme["tokens"].items())
+    parts = [f":root{{{tokens}}}"] if tokens else []
+    if theme.get("css"):
+        parts.append(theme["css"])
+    return "\n".join(parts)
 
 
 def validate_package(raw: Any) -> dict[str, Any]:
     """Return the CANONICAL form of a dashboard package, or raise saying why not.
 
-    Canonical means: the five top-level keys in a fixed order, model fields and
-    theme tokens in sorted key order, each field and block holding only the keys
-    its catalog entry names, and view blocks in the order the author placed them
-    (that order is the layout). Two packages that mean the same thing therefore
+    Canonical means: the five top-level keys in a fixed order (and ``widgets``
+    when the package has any, :mod:`.dashboard_widgets`), model fields and
+    theme tokens in sorted key order, each field holding only the keys its catalog
+    entry names, and the view as its one page. Two packages that mean the same thing therefore
     serialize to the same bytes, which is what makes
     :func:`layout_changed` able to answer by comparison.
     """
     package = _an_object(raw, "package")
-    _check_keys(package, "package", ("kind", "bound_to", "model", "view", "theme"))
+    _check_keys(package, "package", ("kind", "bound_to", "model", "view", "theme", "widgets"))
     kind = package.get("kind")
     if kind != DASHBOARD_KIND:
         raise _refuse("kind", f"must be {DASHBOARD_KIND!r}, got {kind!r}")
@@ -908,18 +908,27 @@ def validate_package(raw: Any) -> dict[str, Any]:
         raise _refuse("model", "is required")
     if "view" not in package:
         raise _refuse("view", "is required")
-    if "theme" not in package:
-        raise _refuse("theme", "is required (an empty 'tokens' object is fine)")
     model = _validate_model(package["model"])
     view = _validate_view(package["view"], model["types"])
-    theme = _validate_theme(package["theme"])
-    return {
+    # A missing theme is the empty one, stored canonically as ``{"tokens": {}}``: an
+    # MCP client can drop ``{"tokens": {}}`` before it reaches the gateway.
+    raw_theme = package.get("theme")
+    theme = _validate_theme({"tokens": {}} if raw_theme is None else raw_theme)
+    out: dict[str, Any] = {
         "kind": DASHBOARD_KIND,
         "bound_to": bound_to,
         "model": model,
         "view": view,
         "theme": theme,
     }
+    if "widgets" in package:
+        from kiro_crew.artifact_store.dashboard_widgets import validate_widgets
+
+        # An empty list stores no key, so it canonicalizes to the package without one.
+        widgets = validate_widgets(package["widgets"], model["types"])
+        if widgets:
+            out["widgets"] = widgets
+    return out
 
 
 #: How a field's source is spelled for a reader: the fold and the dotted path it walks,
@@ -983,11 +992,9 @@ def _decode_package(content: str) -> Any:
     """
     if not isinstance(content, str) or not content.strip():
         raise _refuse("package", "is empty: a dashboard artifact stores a JSON package")
-    # The submitted text is scanned before it is MEASURED, because measuring it
-    # encodes it. A surrogate reaches a package two ways and each is caught at
-    # the point it becomes a code point: written literally by a Python caller it
-    # is already one here, and written as the escape ``\\ud800`` it is six ASCII
-    # characters until the decoder below turns it into one.
+    # Scanned before it is measured, because measuring encodes it. A surrogate
+    # passed literally by a Python caller is a code point here already; the escape
+    # ``\\ud800`` only becomes one in the decoder, so the result is scanned again.
     _refuse_lone_surrogates(content)
     if len(content.encode("utf-8")) > MAX_PACKAGE_BYTES:
         raise _refuse(
@@ -1000,20 +1007,17 @@ def _decode_package(content: str) -> Any:
     except ValueError as exc:
         raise _refuse("package", f"is not valid JSON: {exc}") from None
     except RecursionError:
-        # The byte cap above bounds a package's SIZE, not its DEPTH, and the two
-        # come apart: a few thousand ``[`` are small enough to pass the cap and
-        # deep enough that the decoder runs out of stack. ``RecursionError``
-        # is a ``RuntimeError``, so the ``ValueError`` arm does not see it, and
-        # letting it escape turns a refusable package into a 500 at every caller
-        # that answers an ``ArtifactValidationError`` with a 400.
+        # The byte cap bounds SIZE, not DEPTH: a few thousand ``[`` pass the cap
+        # and still exhaust the decoder's stack. ``RecursionError`` is not a
+        # ``ValueError``, so without this arm a refusable package becomes a 500
+        # where callers answer ``ArtifactValidationError`` with a 400.
         raise _refuse(
             "package",
             "nests deeper than the JSON decoder can follow: a layout is a few "
             "levels of objects and arrays, so this is not one",
         ) from None
-    # Before any validator touches a string: a validator that measures a string
-    # in bytes, and the serializer that writes one, both encode, and an encode
-    # that meets an unpaired surrogate raises where nothing catches it.
+    # Before any validator runs: byte-measuring validators and the serializer
+    # both encode, and encoding an unpaired surrogate raises where nothing catches it.
     _refuse_lone_surrogates(raw)
     return raw
 
@@ -1071,17 +1075,21 @@ def canonical_package_content(content: str) -> str:
 
 
 def _layout_fingerprint(package: Mapping[str, Any]) -> str:
-    """sha256 over the canonical ``model`` + ``view`` + ``theme`` of a package.
+    """sha256 over the canonical ``model`` + ``view`` + ``theme`` (+ ``widgets``) of a package.
 
     ``bound_to`` is NOT in it, on purpose: a rebind moves the dashboard, it does
     not restyle it, and a version exists to let someone go back to a layout.
-    Values are not in it because they were never in the package.
+    Values are not in it because they were never in the package. ``widgets`` is
+    layout too, so a widgets-only edit is a new version; it is hashed only when
+    present, so a package without widgets keeps the fingerprint it always had.
     """
     layout = {
         "model": package.get("model"),
         "view": package.get("view"),
         "theme": package.get("theme"),
     }
+    if "widgets" in package:
+        layout["widgets"] = package["widgets"]
     blob = json.dumps(layout, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
@@ -1110,7 +1118,7 @@ def revert_package(stored_content: str, target_content: str) -> str:
     and a version from before a rebind carries the OLD binding, so a plain
     content restore would quietly hand this crewmate's page to whoever that
     stale binding names. The live binding therefore wins, and only
-    ``model`` / ``view`` / ``theme`` come back from the target.
+    ``model`` / ``view`` / ``theme`` / ``widgets`` come back from the target.
 
     Unparseable live content (nothing valid stored yet) falls back to the
     target's own binding: there is no live binding to preserve.
@@ -1241,14 +1249,14 @@ def resolve_bound_slug(bound_to: str, *, store: "ArtifactStore | None" = None) -
                 raise BindingAmbiguous(
                     f"dashboard package: binding: {found!r} and {loaded.slug!r} are both "
                     f"bound to {bound_to!r}, so which one this names is unproven. There "
-                    "is one package per crewmate or slot: delete or rebind one of them"
+                    "is one package per Bot or slot: delete or rebind one of them"
                 )
             found = loaded.slug
     if len(records) > MAX_BINDING_SCAN:
         raise BindingLookupIncomplete(
             f"dashboard package: binding: {len(records)} dashboard artifacts are stored "
             f"and this lookup opens the newest {MAX_BINDING_SCAN}, so a package bound to "
-            f"{bound_to!r} behind them was not seen. There is one package per crewmate "
+            f"{bound_to!r} behind them was not seen. There is one package per Bot "
             "or slot, so this many is a library to prune, not a lookup to widen"
         )
     if unread:

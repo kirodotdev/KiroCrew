@@ -28,6 +28,7 @@ kirocrew pod install              # lay down the systemd --user template unit (L
 kirocrew pod provision <wt> [--venv-only]  # build the venv and, unless opted out, the SPA dist
 kirocrew pod up   <wt> [--json]   # bring up an isolated pod → {base_url, token, port}
 kirocrew pod up   <wt> --provision# provision (if needed) then bring it up
+kirocrew pod up   <wt> --checkout PATH  # boot PATH's real path instead of the resolved worktree
 kirocrew pod up   <wt> --approval reads  # boot its gateway in an approval mode
 kirocrew pod up   <wt> --crons          # boot its gateway with the cron scheduler on
 kirocrew pod up   <wt> --no-embeddings  # boot without the embedding model (keyword-search fallback)
@@ -36,20 +37,25 @@ kirocrew pod up   <wt> --seed minimal  # pre-populate its HOME from a named scen
 kirocrew pod scenarios [--json]        # list named scenarios and their descriptions
 kirocrew pod api  <wt> GET sessions    # authenticated request → fixed-key JSON
 kirocrew pod exec <wt> -- status        # run a kirocrew command in the pod environment
-kirocrew pod ls [--json]          # what's running (≈ kubectl get pods) + orphaned HOMEs (with age)
+kirocrew pod ls [--json [--orphans] [--usage]]  # what's running (≈ kubectl get pods) + orphaned HOMEs (with age)
 kirocrew pod prune [--older-than 3d] [--all] [--dry-run] [--json]  # bulk-reclaim orphaned HOMEs
-kirocrew pod status <wt> [--json] # up/down + health
+kirocrew pod status <wt> [--json] # up/down + health; --json also names its unit, home, pin, build state and backend_present
 kirocrew pod token  <wt> [--ttl]  # (re)mint a dashboard token for a running pod
-kirocrew pod url    <wt>          # print its base_url
-kirocrew pod logs   <wt> [-n N]   # tail its journal
-kirocrew pod down   <wt>          # evict → delete its HOME, verified (zero residue)
+kirocrew pod url    <wt> [--json] # print its base_url (--json: {name, port, base_url})
+kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal on Linux, log files on macOS and Windows)
+kirocrew pod down   <wt> [--expect-checkout PATH [--expect-missing]] [--json]  # evict → delete its HOME, verified (zero residue); refuse unless pinned to PATH (and PATH is gone)
 ```
 
 `<wt>` is a friendly worktree name. It is resolved to a checkout **git-natively**:
 `kirocrew pod up <name>` matches a linked worktree by its directory basename, its
 branch (`<name>` or `feat/<name>`), or an exact path — run it from inside any
 Kiro Crew checkout (or set `KIROCREW_POD_REPO`). The resolved path is pinned so the
-pod's gateway boots without re-consulting git.
+pod's gateway boots without re-consulting git. `pod up <wt> --checkout PATH` names the
+checkout instead: PATH is resolved once to its real path, every link followed, and that
+path is the one provisioned, pinned under the pod's lock and booted. A PATH that does not
+resolve to a directory refuses, and so does a pod already pinned to another checkout or
+whose pin cannot be read, before anything is built and again under the lock; `pod down`
+clears the pin first.
 
 ## The on-ramp (provisioning)
 
@@ -84,6 +90,129 @@ So plain `pod up <wt>` builds the cheap venv for you but **fails loud** if the
 dist is missing — pointing you at the slow build — while `pod up <wt> --provision`
 (or `pod provision <wt>`) runs the full chain: venv + `npm run build` in
 `website/` staged into the served `static/dist`.
+
+### Dependency install
+
+`provision.ensure_venv` and `provision.build_dist` install the dependencies each
+step needs before using them, so provisioning a **fresh** worktree (no
+`.venv`, no gitignored `website/node_modules`) does not fail on missing tools:
+
+- **venv (`ensure_venv`)** — builds with `python -m venv` + pip by default.
+  When `KIROCREW_PROVISION_USE_UV` is truthy (opt-in; the default flip is
+  Phase 2 of [the shared-dependency-cache RFC](../../../docs/request-for-change/rfc-shared-dependency-cache.md))
+  and `_find_uv` locates `uv` (`kiro_crew.env.resolve_uv`: `uv.find_uv_bin()` from
+  the declared `uv` wheel first, then `PATH` — the one ladder the backend SDK's
+  `uv_executable` answers), it runs
+  `uv venv --seed --allow-existing --link-mode clone --python <py3.12> .venv` then
+  `uv pip install --link-mode clone --python .venv/bin/python --project <checkout>
+  --editable <checkout> --group dev`. `--seed` keeps `pip` in the venv (uv omits it
+  by default) so `make backend` and ad-hoc `.venv/bin/pip` keep working on a
+  pod-provisioned worktree. The explicit clone link-mode makes every worktree venv
+  share one global wheel cache (`uv cache dir`) by copy-on-write reflink on XFS
+  with reflink, btrfs, APFS or ReFS; on a filesystem without reflink uv falls back
+  to a plain copy, so the disk saving is lost but the speed is kept. A write to a
+  cloned file copies its block, so an edit in one venv never reaches the cache or
+  a sibling venv (hardlink mode, which shares the inode, is refused for exactly
+  that reason). `--project` pins `--group` to the worktree's `pyproject.toml`
+  whatever the caller's cwd. If uv cannot be located or its install exits
+  nonzero, the pip path runs over the existing `.venv` as-is — nothing is
+  deleted, so two provisioners racing on one checkout cannot remove each other's
+  finished venv, and `python -m venv` takes over a half-built directory exactly
+  as it does after an interrupted pip run. The pip path, after `python -m venv`,
+  upgrades pip, then runs `pip install --editable <checkout> --group dev` so the
+  PEP 735 `dev` dependency-group (pytest, flake8, isort, mypy, …) is present and
+  the build gate can run inside the pod venv. `pip --group` needs pip ≥ 25.1; if
+  the command exits nonzero (older pip) it falls back to a runtime-only
+  `pip install --editable <checkout>` and warns that dev tools were skipped —
+  provisioning never hard-fails just because the dev extras could not be
+  installed.
+- **dist (`build_dist`)** — before `npm run build`, calls
+  `ensure_node_modules(website)`: if `website/node_modules/.bin/tsc` is missing
+  or its provenance stamp no longer matches `website/package-lock.json`, it runs
+  `npm ci` (falling back to a NON-MUTATING `npm install --no-package-lock` on
+  lockfile drift — the flag keeps the fallback from rewriting the tracked
+  `website/package-lock.json`, so provisioning never dirties the worktree),
+  otherwise it skips (fast idempotent path). Without this, a fresh worktree's
+  `npm run build` dies with `tsc: command not found`.
+
+### Build-state provenance
+
+`has_venv` / `has_dist` (and the internal `_has_node_modules` guard) mean
+**present AND built from the artifact's current build input**, not merely
+present. Each is keyed on the **build input**, not on HEAD, so a commit that
+changes no input leaves the artifact current and does not force a needless
+rebuild:
+
+| artifact | build input | where the built-from id is recorded |
+|---|---|---|
+| `venv` | `pyproject.toml` + `setup.cfg` oids (deps are dynamic: `pyproject.toml` sets `dynamic = ["dependencies", "optional-dependencies"]` and the real `install_requires`/extras live in `setup.cfg`) | the manifest below |
+| `node_modules` | `website/package-lock.json` + `website/package.json` blob oids (`npm ci` installs exactly the lockfile, and refuses one that disagrees with `package.json`) | the manifest below |
+| `dist` | `HEAD:website` tree oid | the `build-id.json` the dist already carries (see below) |
+
+**The dist reuses the frontend's own fingerprint — it does NOT get a manifest
+key.** `website/vite.config.ts`'s `buildIdPlugin` writes the `HEAD:website` tree
+id as `websiteTree` into the dist's `build-id.json` on every `vite build`, and
+`frontend._write_build_source_fingerprint` writes the same id beside a synced
+dist. `has_dist` reads that record through
+`dashboard.stale_bundle_guard.read_dist_tree`, the one reader of the dist's build
+stamps (`build-id.json`, then `kirocrew-build-source.txt`), passing the
+worktree's own dist directory, and compares it to the checkout's current
+`HEAD:website`. A second manifest record would drift: a dist staged by a
+`vite build` outside provisioning never touches the manifest, so a
+manifest-stamped dist would read stale after every such build.
+
+For the venv and `node_modules`, each build step captures its input oid BEFORE
+building and, on success, stamps it into a per-checkout manifest; the presence
+check compares that stamp to the input's current oid. Capturing before the build
+means a revision that advances during the build leaves the artifact correctly
+stale rather than certified against the post-build HEAD.
+
+- **matches the input oid** → provisioned (the common fast path);
+- **absent or mismatched** → not provisioned, so the next provision rebuilds once
+  and re-records. A worktree with no stamp reads not-provisioned for its venv and
+  `node_modules` until its next provision. Any operation that rewrites a build
+  input (a rebase or sync pulling a `package-lock.json` bump) changes that
+  input's oid, and the probe reports the artifact stale instead of booting a pod
+  on it;
+- **input unresolvable** (not a git checkout — a tarball install, a test fixture
+  — or no trusted `git`) → the probe defers to presence-only, so a tree with no
+  resolvable revision keeps reporting what it actually has;
+- **a venv provision does not own** → presence-only, through
+  `has_venv(path, require_stamp=False)` (the backend SDK's `checkout_has_venv`
+  takes the same flag): a primary checkout's venv is rebuilt by `pip install -e .`
+  or a dependency-only sync, which never write the stamp, and pods never run
+  there. Every other worktree keeps the stamp requirement.
+
+**Provision's own dist check is stricter than `has_dist`.** `has_dist` keeps a
+dist it cannot verify (presence-only) so a listing never hides one, but
+`build_dist` decides whether to skip the build with
+`_dist_serves_current_source`, which also rebuilds when the dist cannot carry the
+source a pod would run: `website/` has uncommitted or untracked changes
+(`git status --porcelain --untracked-files=normal -- website`, so a repo's
+`status.showUntrackedFiles` cannot hide a new file, and a checkout that names a
+`filter.<name>.clean` driver reads dirty without running it, per
+`update_governance.repo_exec_driver_reason`; the stamp names `HEAD:website`, not the
+working tree), or the dist's `build-id.json` carries an empty `websiteTree`,
+which `vite.config.ts` writes when it built from a dirty tree. Otherwise a
+dist built mid-edit would be kept by every later provision after the edits are
+committed, and the pod would serve the old bundle. With no resolvable `HEAD:website`
+it keeps the dist, as `has_dist` does.
+
+The venv/`node_modules` manifest lives INSIDE the git directory (`git rev-parse
+--git-path kirocrew-provision.json`, a per-worktree private path), not in the
+working tree, so it is invisible to `git status` and every dirty-tree check with
+no ignore rule, and a provision never dirties a worktree. A stamp or clear
+rewrites the manifest from a strict read: only a missing manifest reads as empty,
+so a manifest that exists but cannot be read is left as it is rather than
+replaced by one that has lost the other artifacts' stamps. `git` is resolved to a
+trusted absolute executable (`platform_compat.trusted_git_bin`, run under
+`hardened_git_env`), never the service PATH, which leads with agent-writable
+directories; an untrusted or absent `git` makes the input unresolvable
+(presence-only), it is never spawned.
+
+Staleness is observable from the tree alone (recorded id vs input oid), with no
+revision range the caller must hold, so a later probe can re-inspect an artifact
+an earlier run left stale.
 
 ## Seed the isolated home
 
@@ -202,10 +331,9 @@ binds, resolved against the pod's isolated home rather than the host's — and
 **never over TCP, with no fallback**. The port is only the `Host` the gateway
 sees. A pod's port is ordinary loopback: any local user can bind it the moment
 the pod releases it, so a pod that exits between the mint and the send would
-otherwise hand a token that is valid as an `mc_token_<port>` cookie to whatever
-answered next, replayable against the restarted pod. The socket cannot be
-answered by another user, because it sits in a home created owner-only and is
-itself `chmod 0600`.
+otherwise hand a live sign-in link to whatever answered next. The socket cannot
+be answered by another user, because it sits in a home created owner-only and
+is itself `chmod 0600`.
 
 A missing socket therefore **refuses through the envelope** (`status: 0`,
 `ok: false`, remediation in `body`) instead of retrying on `127.0.0.1:<port>`,
@@ -242,7 +370,7 @@ response text and transport failures never include the authenticated URL.
   stop itself fails the message says so rather than claiming the pod was handled.
 
 Inside this package the control plane is `kiro_crew.pod.runtime`, the one namespace
-the verbs, Dev Fleet and the tests use. It holds the core — names, the per-pod env
+the verbs and the tests use. It holds the core — names, the per-pod env
 file, worktree resolution, the `systemd --user` adapter and platform dispatch, the
 lifecycle locks, seed sanitization and the pod environment — and re-exports six
 owners that build on it: `runtime_ports`, `runtime_attestation`, `runtime_client`,
@@ -250,8 +378,117 @@ owners that build on it: `runtime_ports`, `runtime_attestation`, `runtime_client
 constant as `kiro_crew.pod.runtime.<name>` reaches the module that reads it; a
 module the runtime imports is patched by attribute (`runtime.time.sleep`), and
 rebinding it there is refused. What each owner
-holds is mapped in the Dev Fleet spec's
-[Pod runtime ownership](../../../docs/system-specs/modules/dev-fleet.md#pod-runtime-ownership).
+holds is mapped in [Runtime ownership](#runtime-ownership).
+
+## Runtime ownership
+
+The pod CLI and the pod test suite reach the pod runtime as one namespace,
+`kiro_crew.pod.runtime`. An app reaches pods through the CLI and the App Kit
+context's `ctx.pods`. The runtime module holds the core: pod names and the
+pod exception types, the per-pod env file, git worktree resolution, a pod's
+identity paths, the `systemd --user` adapter with the launchd / Task Scheduler
+dispatch (`require_backend`, `is_active`, `main_pid`, `unit_state`,
+`active_names`, `recent_journal`), the lifecycle locks (`pod_name_mutex`,
+`pod_plane_mutex`), seed sanitization, `build_pod_env` and `_ensure_pod_dir`. Six
+owners build on that core. The core imports them at the end of its own body, once
+its own names are bound and before it installs its forwarding, so each owner's
+module-level bindings are taken when `kiro_crew.pod.runtime` is imported, and
+never later inside a test's patch of the module they come from:
+
+| Owner | Owns |
+|---|---|
+| `runtime_ports` | `derive_port`, the recorded-claim scan and `allocate_port` |
+| `runtime_attestation` | `port_owner`: the gateway PID record against the service manager's `MainPID`, with listener corroboration (`OWNER_FOREIGN` only when listeners exist and none is the pod's) |
+| `runtime_client` | `health`, `published_credential`, `mint_token` and `pod_api`, each gated on that verdict. `mint_token` and `pod_api` take an optional `deadline=`, a `time.monotonic()` instant every exchange of the call ends by, `pod_api`'s own mint included: it rides `loopback_http`'s deadline socket, whose every connect, send and receive waits at most the time left, so a pod that sends a byte inside each per-wait timeout still ends the call by then, which raises `PodError`. An error answer is closed with the call, its socket with it, so no exchange outlives the call. Only `ctx.pods` passes one ([app-kit-platform](../../../docs/system-specs/modules/app-kit-platform.md) section 40); the CLI passes none, and each wait keeps only its own timeout |
+| `runtime_home` | fixture seeding, the OS home and runtime auth store, `cleanup_home`, `orphan_homes` |
+| `runtime_lifecycle` | `start_pod`, `stop_pod` (drain, reclaim, verify), `halt_pod` (stop only, HOME kept) and `install_backend` |
+| `runtime_boot` | `boot`, `pod exec` and the terminal-refusal record |
+
+`runtime.<name>` keeps resolving for every name the owners took over (the table
+`runtime._EXPORTS_BY_OWNER`): a read is answered by the owner, and a write or
+delete — a test's monkeypatch — is forwarded to it. The owner is looked up by its
+dotted name through `importlib.import_module` on each access, which answers from
+`sys.modules` and waits on the import lock for an owner another thread is still
+importing. So `monkeypatch` and `mock.patch` round-trip, nested or mixed.
+`__all__` lists every public name, so a star import carries the moved names too.
+
+`mock.patch(..., create=True)` on a forwarded name would delete the owner's binding
+when it exits, so `test/test_pod_runtime_refactor_create_guard.py` fails on such a
+patch. It reads every test file that mentions `patch` and `pod`, and resolves the
+patch callable and target from the file's syntax: import aliases, name
+assignments, `importlib.import_module` and `pytest.importorskip` of a known string,
+module-name strings, f-strings, concatenation, and the `rt` the pod CLI binds. A
+name is looked up first among the enclosing functions' parameters. A target that
+is a parameter, a call's result, a name bound only from another call or subscript,
+or text it cannot spell fails as `<dynamic>`; a def, a class or a literal is read
+as not the runtime.
+
+Owners read core names as `runtime.<name>` at call time, and another owner's names
+through that owner's module, so a patch of any of those names through `runtime`
+reaches every reader. A module the runtime imports (`time`, `launchd`, `pinned_fs`)
+is one shared object: patch its attributes, such as `runtime.time.sleep`. The names
+bound to a module once the owners have loaded (`runtime._MODULE_NAMES`) are refused
+through `runtime`, both a write of anything else and a delete, because each
+importing module holds its own binding; every other name takes any value and gives
+it back. The facade is the permanent surface every caller uses, not a migration
+step. The core stays in `runtime.py` because repository gates and other specs cite
+it there: the spawn-audit allowlist, the subprocess-encoding baseline,
+`require_systemd`, seed sanitization and `build_pod_env`. Purging
+`kiro_crew.pod.runtime` from `sys.modules` and importing it again is unsupported,
+because every owner holds the core module object.
+
+### Pod names
+
+A pod name becomes the pod's home directory, its env file and the branch
+`feat/<name>`. The verbs that create a pod's state, `pod up` and `pod provision`,
+check it with `validate_new_name`: on every host it also refuses a name whose
+lower-cased part before the first dot is a Windows device stem
+(`constants.WINDOWS_DEVICE_STEMS`: `nul`, `con`, `com1`, ...), with the same
+`invalid pod name` error, before the user-bus check or the worktree lookup. The
+verbs on an existing pod keep `validate_name`, so a pod made under such a name
+earlier can still be stopped, restarted and pruned.
+
+### Per-pod env file encoding
+
+The per-pod env file is hand-editable, so its readers accept what a Windows
+editor saves. `runtime.read_env_file` decodes it with the data home's `.env`
+decoder (`config.loader.decode_env_bytes`): a UTF-8 byte-order mark marks the
+file as UTF-8 and is dropped, so the first variable keeps its name, and a
+UTF-16 or UTF-32 file raises `PodError` telling the operator to save it as
+UTF-8. Returning `{}` there instead would launch the pod without the operator's
+variables and let `write_env_file` overwrite the file it could not read.
+`write_env_file` writes a UTF-8 mark back when the file had one, so a
+non-ASCII value keeps decoding as UTF-8 after a merge rather than falling to
+the locale decode. The mark is read off the bytes of the merge's one base read,
+never from a second open of the name.
+`read_env_file` answers `{}` for a file it cannot read, on purpose, for boot
+and display. `write_env_file` does not merge onto that answer: it reads its
+base strictly (`_read_env_bytes_for_write`). A missing file starts empty; the
+read goes through `atomic_write.retry_read_sharing_window`, which rides out a
+Windows sharing hold, and any read failure left after that raises `PodError`
+before anything is written. Merging onto `{}` would
+publish only the update and drop `CHECKOUT`, `PORT`, `SEED` and `APPROVAL`, and
+a dropped `APPROVAL` boots the pod on auto-approve. `pod up`, `pod restart` and
+the checkout pin stop with that message, and the operator runs them again.
+`_parse_env_text` also drops a leading mark, for `runtime_ports._read_peer_env`,
+which decodes the bytes itself.
+
+The base read never follows a link at the env file's name. The pods directory
+is writable from inside the agent sandbox, and the writer runs outside it (the
+pod CLI, or a gateway-side caller of `pin_checkout`), so a `<name>.env` swapped
+for a link to a credential file would otherwise be parsed through the link and
+published back as a regular file the agent can read. The open is
+`platform_compat.open_file_no_reparse` with `links_only`: `O_NOFOLLOW` on POSIX,
+the reparse point opened as itself on Windows, where a symlink or junction is
+refused and a file whose reparse tag holds its own data (a cloud-files
+placeholder) still opens. A refused link raises `PodError` saying the file is a
+link and leaves it as it is. After that open, whether it found the file or not,
+the resolved path also goes through the seed reader's `is_sensitive_path` gate,
+and one that resolves into a protected location is refused the same way.
+`read_env_file` keeps its by-name read: its callers read only the fixed keys a
+pod defines (`CHECKOUT`, `PORT`, `PORT_AUTO`, `SEED`, `APPROVAL`, `CRONS`,
+`EMBEDDINGS`, `MEMORY`, `CPU` and the `--env` allowlist) as boot settings, and
+the one value written back from them is a port number the allocator validated.
 
 ## Mechanism (Linux `systemd --user`)
 
@@ -262,7 +499,14 @@ drop-in that replaces the template's `ExecStart` with the resolved checkout's
 own `.venv/bin/kirocrew`; it refuses to fall back to a global install that may
 not understand the requested seed. `pod down` removes that drop-in and reloads
 systemd as part of its zero-residue guarantee. `MemoryMax`/`CPUQuota` cap a
-runaway pod; `Restart=on-failure` self-heals.
+runaway pod at 4G and 200% by default; `pod up <wt> --memory 16G --cpu 800%`
+records `MEMORY=` / `CPU=` in the pod's env file and the drop-in carries them for
+that pod alone. Memory is capped at 80% of host RAM (the agents slice ceiling) and
+CPU at the host CPU count. `pod restart <wt>` stops the unit, keeps the HOME, and
+starts it again with the current drop-in, so a new ceiling applies without
+reclaiming anything. On Windows `pod restart` refuses before stopping anything,
+because the Windows start will not boot over the home and run record its stop keeps.
+`Restart=on-failure` self-heals.
 
 The unit has **no `ExecStopPost` teardown hook**, on purpose. systemd runs
 `ExecStopPost` *before* the final kill of the unit's cgroup, so a hook that
@@ -280,6 +524,92 @@ those with their age, `pod down <wt>` reclaims one, and `pod prune` reclaims
 them in bulk — by default only HOMEs whose last activity is older than 3 days
 (`--all` sweeps every age; each delete still routes through the same
 stop-drain-verify path `down` uses, with liveness re-checked per name).
+
+On Linux nothing per pod says a name is installed (the unit is a machine-wide
+template), and a gateway started outside the unit serves with no unit at all. So
+for a name systemd is not running, `pod ls` and `pod prune` list its HOME as an
+orphan, and `pod down` (the delete `pod prune` uses too) removes it, only when the
+pod's own evidence (`home_liveness`) shows nothing using it: no gateway holds its
+`gateway.lock`, and no readable process has its working directory or an open
+file under it. A lock that cannot be probed counts as in use. A `systemctl stop`
+that fails on a unit systemd was not running (it answers `Unit … not loaded` when
+there is no template to load the instance from) then just means there is nothing
+to stop. A HOME still in use is not listed, and `pod down` refuses and names why.
+Windows has no `/proc`, so there the `gateway.lock` probe alone decides: once the
+pod's own processes are gone, a HOME whose lock is still held is not listed, and
+`pod down` refuses to delete it.
+`pod ls --json --orphans` prints `{pods, orphans}` for a program: `pods` is the bare
+`--json` array, unchanged, and `orphans` lists every HOME left behind, the in-use ones
+too, each with its `age` in seconds (`null` when it cannot be statted) and `unused`,
+`true` for the ones `pod ls` lists and `pod prune` reclaims. Every `pod ls --json` row
+names `provisioned`, `{venv, dist}` for the checkout the pod's env file pins (the
+`has_venv` / `has_dist` checks `pod up` makes) or `null` when no readable pin names a
+directory, and `--usage` adds `usage` to each row: on Linux the unit's
+`memory_current`, `memory_max`, `cpu_usage_nsec`, `tasks_current` and `invocation_id`
+from one `systemctl --user show`, and `null` on macOS and Windows, for a pod the query
+printed nothing for, or when the query fails. Without `--usage` nothing is asked.
+An app backend asks the same two checks of any checkout it names, a worktree no pod pins
+included, through the backend SDK's `checkout_has_venv` and `checkout_has_dist`
+(App Kit seam level 100), in its own process.
+
+`pod down --json` prints one `{name, outcome, pin, checkout, was_up, had_home, refused,
+error}` object for a program that acts after the stop, and nothing else on stdout (the
+teardown's own diagnostics go to stderr). `outcome` is `stopped` (it ran;
+now stopped, its HOME verified gone, its pin cleared), `reclaimed` (nothing ran; the HOME
+it left, if any, verified gone and the pin cleared), `handed_over` (a new pod claimed the
+name mid-teardown, so its state was left alone) or `failed` (a guard refused, `refused`
+naming `expect_checkout` or `expect_missing`, or the stop did not complete; the env file
+is kept). Exit 0 means `stopped` or `reclaimed` and nothing else: `failed` and
+`handed_over` exit 1 with the object on stdout, a refusal before the pod is judged exits 1
+with no object, and a usage error exits 2. On Linux a failed stop of a name that was not
+running and left no HOME is `failed` in JSON, while the text form still prints "nothing
+to stop" and exits 0. `--expect-missing` (with `--expect-checkout PATH` only) also
+refuses while anything, a link included, is at PATH, judged under the same lock after
+the pin compare and before anything is stopped.
+
+### Unit self-heal
+
+The unit template is written once by `pod install`, so a machine keeps whatever it
+installed. On `pod up`, the pod CLI re-renders it when the installed unit is one this
+build will not boot:
+
+1. Detects a stale unit via `unit.unit_is_current(cfg)`, which fails on any of three
+   triggers:
+   - the baked `ExecStart` binary no longer exists — `unit.unit_exec_ok(cfg)` reads the
+     unit file and checks `os.access(exe, os.X_OK)` on the baked path (typically the
+     worktree it resolved into was pruned)
+   - the unit carries a directive this build refuses (`unit._REMOVED_DIRECTIVES`:
+     `ExecStopPost=`, see the teardown paragraph above)
+   - the unit lacks a directive this build requires (`unit._REQUIRED_DIRECTIVES`:
+     `RestartPreventExitStatus=`, which makes a boot refusal terminal, `LimitCORE=`,
+     which keeps a crashed pod from waiting minutes on its core file, and
+     `TimeoutStopSec=`, which bounds a stop; see [Stop timeout](#stop-timeout))
+2. Re-renders the unit with a currently-valid binary (`unit.install_unit(cfg)`)
+3. Runs `daemon-reload`
+4. Audits the self-heal event
+5. Proceeds to start the pod normally
+
+The first trigger prevents the permanent EXEC 203 failure loop that occurs when
+worktrees are pruned after the unit was installed. The second is the upgrade path: a
+unit carrying a teardown hook races the pod's own subprocesses and wipes the HOME on
+the stop half of a `Restart=`, and would keep doing so until someone reinstalled by
+hand.
+
+### Stop timeout
+
+`systemctl --user stop` returns when the stop job ends, so every wait above it must
+outlast what systemd may take. The unit sets `TimeoutStopSec` to
+`pod.config.POD_STOP_TIMEOUT_SECS`, the live gateway unit's shutdown budget
+(`gateway_shutdown_budget.TOTAL_SHUTDOWN_BUDGET_SECS`). systemd allows that long for
+SIGTERM and again for the SIGKILL after it, so `halt_pod` and `stop_pod` wait
+`SYSTEMCTL_STOP_WAIT_SECS` (twice that, plus a margin). A caller that runs
+`kirocrew pod down` must also allow for the wait on the pod's lock while a `ctx.pods`
+read or mint holds it (`pods_sdk.HOLD_BUDGET_SECS`), the unit refresh, the cgroup
+drain and the CLI start; a shorter wait reports a pod that is still stopping as a
+failed `pod down`. Before stopping, `halt_pod` and `stop_pod` re-render and reload a
+stale installed unit even when no teardown hook is loaded, so required directives
+such as `TimeoutStopSec=` apply to the stop, and refuse to stop if that refresh
+fails.
 
 ### Port derivation and allocation
 
@@ -356,13 +686,22 @@ worktree build, and pinning a colliding pod's own `PORT=` remains the manual way
 | `KIROCREW_POD_ROOT` | `~/.kirocrew-pods` | isolated pod HOMEs (reclaimed by `pod down`) |
 | `KIROCREW_POD_ENV_DIR` | `~/.kiro/crew/pods` | per-pod `CHECKOUT=`/`PORT=`/`SEED=` files |
 | `KIROCREW_POD_ARTIFACTS_DIR` | `<pod root>/.e2e-artifacts` | pod run logs and screenshots |
-| `KIROCREW_POD_BASE_PORT` | `7810` | port derivation base |
-| `KIROCREW_POD_LIVE_PORT` | `5476` | the port a pod must never bind |
+| `KIROCREW_POD_BASE_PORT` | `7810` | port derivation base; a value outside 1–65336 (so the band BASE+1..BASE+199 stays bindable) logs a warning and uses the default |
+| `KIROCREW_POD_LIVE_PORT` | `5476` | the port a pod must never bind; a value that is not a port in 1–65535 logs a warning and uses the default |
 | `KIROCREW_POD_UNIT_PREFIX` | `kirocrew-pod` | service-manager unit/task prefix |
-| `KIROCREW_POD_PATH` | generated standard executable path | `PATH` handed to the booted gateway |
-| `KIROCREW_POD_HEALTH_SECS` | `90` | `pod up` readiness budget: the pod must be serving AND have published a fresh internal-API credential within it. A pod still serving with no credential when it runs out fails with the same advice to raise the budget as a slow boot. `--wait-secs` wins and the result is clamped to 5–3600 seconds |
+| `KIROCREW_POD_PATH` | `~/.local/bin`, the user tool-manager bins the host gateway also searches (`env._EXTRA_PATH_DIRS`: mise shims, `~/.volta/bin`, `/opt/homebrew/bin`, ...), then `/usr/local/bin:/usr/bin:/bin` | `PATH` handed to the booted gateway; pinned into the template at `pod install`, so re-run it after an upgrade to pick up a new default |
+| `KIROCREW_POD_HEALTH_SECS` | `90` | `pod up` readiness budget: the pod must be serving AND have published a fresh internal-API credential within it. Once ready, a pod `up` or `restart` started also waits, in the same budget, for the mint's ownership proof, which reads the gateway's pid record (under `--no-token` too: the agent pod surface runs both and mints right after); when the budget is spent first, the pod still comes up and the mint says why ownership is unproven. A pod still serving with no credential when it runs out fails with the same advice to raise the budget as a slow boot. `--wait-secs` wins and the result is clamped to 5–3600 seconds |
 | `KIROCREW_POD_BIN` | (auto) | binary baked into the Linux template unit; `pod up` replaces it with the worktree binary through a per-instance drop-in |
 | `KIROCREW_POD_KIRO_BIN` | (unset) | agent backend pinned into the service definition as `KIROCREW_KIRO_BIN` |
+
+The `KIROCREW_POD_ENV_DIR` folder is made owner-only
+(`PodConfig.make_owner_only_pods_dir`, `restrict_dir_to_owner`) before the env
+file or the Windows wrapper is written into it, and a failed lock stops the write.
+A relocated folder may sit on a volume that grants another account write access,
+and a new Windows file takes its folder's inherited ACL, so without the lock that
+account could edit `APPROVAL` or `CHECKOUT` in the env file, or the `.cmd` and
+`.xml` the scheduled task runs. A pod folder shared on purpose with another
+account is not supported.
 
 Overriding the prefix + roots + base port yields a fully **hermetic pod plane**
 that can't collide with a developer's live pods — used by the test suite.
@@ -378,16 +717,37 @@ unit gets an `Environment=` line, the launchd plist an `EnvironmentVariables`
 entry, from the one `environment_vars` selection. Unset, nothing is emitted and a
 pod resolves the host's real `kiro-cli` exactly as before.
 
+`KIROCREW_POD_KIRO_BIN` covers every pod on the plane and is fixed at
+`pod install`. For ONE pod, use `kirocrew pod up <wt> --env
+KIROCREW_KIRO_BIN=/abs/path/fake-kiro-cli` (or the `pod_up` tool's `env` field).
+Only the keys in `env_overrides.ALLOWED_KEYS` are accepted, and each names a test
+seam, never a secret. The value lands in the pod's env file and is applied after
+the env scrub at boot. Each `pod up` replaces the overrides, so an `up` without
+`--env` clears them; `pod restart` keeps them. A pod booted this way skips the
+child-viability refusal: a fake that fails to start is the state under test, so
+the boot prints its error and serves anyway.
+
 ## Safety
 
 - A pod runs its own `KIROCREW_HOME` and binds `127.0.0.1` only; it never touches
   the shared `~/.kiro/crew` data and refuses the live port.
 - Every pod's `config.json` forces `enabled=false` on the tunnel and on every
   channel that carries a config-level enable (`runtime.SEED_DISABLED_SECTIONS`),
+  and `relay_enabled=false` on the tunnel, so a pod never dials the Kiro relay,
   and the booted env scrubs `SLACK_*`, `WECOM_*`, `MICROSOFT_APP_*`, `FEISHU_*` and non-AWS
   `*_TOKEN`, so a pod can never grab a live messaging identity — not even a
   seeded one, which is the point: `--seed ~/.kiro/crew` clones the real config.
-  Pod HOME is `0700`; `config.json` is `0600`.
+  It also drops every inherited temp or scratch variable (`TMPDIR`, `TMP`, `TEMP`,
+  `KIROCREW_SCRATCH`, `KIRO_CHAT_LOG_FILE`) that points under the caller's scratch
+  root: in an agent session those name its scratch, which the sandbox masks, so a
+  `pod exec` child (`eval` builds its workspace there) would hand its agent a
+  directory that does not exist. A temp dir outside that root is kept.
+  Pod HOME is `0700`; `config.json` is `0600`. Where the config content check
+  applies, the seed and restart step endorses the floored config in the pod's own
+  data home, so a restart is not shown as an outside edit; a raw edit made in the
+  pod home stays pending, and both the file and the copy the pod loads carry the floor.
+- A seeded config loses `dashboard.instance_label`, so a pod's tab and its
+  session transfers never name it as the gateway it was cloned from.
 
 ## Platform
 
@@ -403,7 +763,7 @@ service-manager mechanics differ.
 | Elevation | none | none | none |
 | Logs | `journalctl --user` | files | files |
 | Restart on crash | `Restart=on-failure` | `KeepAlive` | **none** |
-| Memory / CPU ceiling | `MemoryMax` + `CPUQuota` (cgroup) | **not enforced** | memory + process cap (Job object); **no CPU cap** |
+| Memory / CPU ceiling | `MemoryMax` + `CPUQuota` (cgroup), per pod via `--memory` / `--cpu` | **not enforced** (recorded) | memory + process cap (Job object, from `resource_limits`; `--memory` recorded, not enforced); **no CPU cap** |
 | `pod api` / `pod token` | yes | yes | `token` yes, `api` **no** (needs an AF_UNIX dashboard socket) |
 
 Every backend keeps earlier starts' output: launchd and the Windows wrapper
@@ -429,9 +789,11 @@ anywhere; `pod up` / `provision` fail earlier on their own preconditions
 A pod is per-user, disposable, and must never need administrator rights.
 `sc.exe create` needs `SeCreateServiceNamePrivilege` and installs a machine-wide
 LocalSystem service, so it fails that on both counts. `schtasks.exe` creates a
-task in the calling user's own namespace with no elevation, which is the same
-shape as `systemd --user` and launchd's `gui/<uid>`. So the Windows backend is
-Task Scheduler, and `kiro_crew.pod.windows` states the five consequences:
+task as the calling user with no elevation. Task Scheduler keeps one folder tree
+per machine, so each pod's task goes in a folder named by the user's SID
+(`\KiroCrew\pods\<SID>`), which is the same shape as `systemd --user` and
+launchd's `gui/<uid>`. So the Windows backend is Task Scheduler, and
+`kiro_crew.pod.windows` states the five consequences:
 
 - **No task-level env vars.** A task carries one command line and the user's
   profile environment, so the pod plane the CLI resolved would be lost. The
@@ -440,6 +802,14 @@ Task Scheduler, and `kiro_crew.pod.windows` states the five consequences:
   two backends serialise, then re-enters `kirocrew pod _run <name>`. Boot logic
   stays in Python; the wrapper is data. A pod-plane path containing a double
   quote or a newline is refused at `pod up`, because cmd.exe cannot express it.
+  The task is registered from a definition (`schtasks /Create /XML`), because
+  only a definition can set its priority: 5, normal. Task Scheduler's default,
+  7, is below normal with low I/O and memory priority, and every pod process
+  inherits it, so while other programs keep the CPUs busy the boot barely runs
+  and `pod up` runs out its readiness budget. The definition also turns both
+  battery conditions off: by default Task Scheduler does not start a task on
+  battery power and ends it when the power is unplugged, and a systemd or
+  launchd pod does neither.
 - **No restart policy.** A crashed pod stays down, which removes launchd's
   restart-loop hazard entirely (a terminal refusal keeps its honest exit code —
   no exit-0 translation) but means the crash signal has to be recorded: the
@@ -455,7 +825,13 @@ Task Scheduler, and `kiro_crew.pod.windows` states the five consequences:
   identity in `<prefix>.<name>.winpid`, and waits. That restores the invariant
   `port_owner` rests on: the recorded pid IS the process that bound the port.
   It stays an independent fact from the gateway's own PID sidecar (different
-  file, different directory, different writer).
+  file, different directory, different writer). A record that cannot be read
+  (another program holds it without read sharing), is empty (a rewrite in
+  progress) or names no live gateway reads as no process, but it may still be a
+  running pod's, so `pod up` refuses while any record is present, before it
+  chooses a port; `start` would refuse that pod anyway. The refusal names the
+  record and the port: retry while the pod still answers there, retire it when
+  nothing does.
 - **Restart adoption and reclamation use different evidence.** The supervisor
   keeps the gateway PID sidecar and handoff marker for restart visibility. Stop
   does not use their absence, expiry or polling history as proof of writer death.
@@ -532,7 +908,11 @@ Policy, a disabled `Schedule` service and a principal without `TASK_CREATE` all
 refuse invisibly from the client side, and without the probe each surfaces as a
 failed `pod up` blaming the worktree build. The probe result is cached per
 process, since the gate sits on the chokepoint every `schtasks` call funnels
-through.
+through. At a verb's gate, `runtime.require_backend()` turns a probe call Task
+Scheduler does not answer within its budget into a `PodError`, never
+`PodBackendAbsent`, because no answer is no proof of none; a refused delete of
+the throwaway task does not fail the gate but logs a warning naming the task
+left behind.
 
 Teardown is `stop`'s job here as on the other two. A separate mandatory lifetime
 Job supplies the whole-run proof, independent of the optional resource-ceiling
@@ -565,7 +945,8 @@ pod, mints `pod token` against it, and asserts `pod down` leaves no task, home
 or env file behind. The module is opt-in: it skips unless
 `KIROCREW_E2E_POD_WINDOWS=1` is set, because a bare `pytest` on a developer's
 Windows box must not register scheduled tasks. It is also one of the two entries
-on the root `conftest.py` host-service allowlist, whose guard otherwise refuses
+on the root `conftest.py` host-service allowlist (defined in
+`test/conftest_floor_services.py`), whose guard otherwise refuses
 any test that spawns `kirocrew pod up`, `down`, `install`, `prune` or `restart`
 as a child process, or `schtasks` with a `/Create`, `/Delete`, `/Run`, `/End` or
 `/Change` switch.
@@ -588,11 +969,28 @@ has already published its `finished` receipt is given the stop budget to exit
 on its own, because the receipt is its last write to the record but the boot's
 failure audit is logged after it, and it is ended only if it outlives that
 budget. The task wrapper writes no sidecar, so no write can land after the
-producer is proven gone. Two shapes still need the
+producer is proven gone. Within one boot session, three shapes still need the
 manual procedure: a `reserved` record nobody claimed (the task never launched
-Python, or was killed during interpreter start-up), and a `preparing` record
+Python, or was killed during interpreter start-up), a `preparing` record
 whose producer died after creating the HOME without its receipt, because the
-boot did not reach the point where it could say what it left running there. A
+boot did not reach the point where it could say what it left running there,
+and a `ready` record whose supervisor died: the Job's name died with its
+handle, so `pod down` cannot drain the gateway, and `pod up` refuses to adopt
+that gateway or mint a token for it.
+
+After a full Windows restart, `pod down` recovers all three. Each record
+stores the kernel uptime (`GetTickCount64`) when it is reserved and again when
+it is claimed. That counter keeps counting through sleep and hibernation and
+starts again from zero only at a full boot, so a current uptime lower than the
+stored one proves a restart, and a restart ended every process the record names.
+A Fast Startup shutdown resumes the hibernated kernel and keeps the count, so
+it proves nothing; use **Restart**.
+`pod down` then writes a terminal receipt marked `rebooted` without opening any
+recorded pid, which may now belong to an unrelated process, and cleans up. A
+record from an older build has no uptime, and a reading that is higher, equal
+or unreadable proves nothing, so those keep the refusals above. The check can
+miss a restart: when the new session has already run longer than the old
+session had at the claim, the uptime is higher, and `pod down` still refuses. A
 `finished` receipt is that statement: the boot spawned no gateway and ended on
 its orderly refusal path, so its HOME is reclaimed. It does not cover a
 descendant of a process the boot started before any lifetime Job existed (the
@@ -614,17 +1012,20 @@ Dev Fleet action, `pod up`, or manually launched wrapper.
 
    ```powershell
    $name = 'my-worktree'
-   $p = python -c 'import json,sys; from kiro_crew.pod.config import PodConfig; from kiro_crew.pod import windows as w; from kiro_crew.pod import _windows_run as r; c=PodConfig.load(); n=sys.argv[1]; print(json.dumps(dict(task=w.task_name(c,n), home=str(c.home_dir(n)), sidecars=[str(f(c,n)) for f in (w.task_script_path,w.pid_record_path,w.result_path,w.handoff_marker_path,r.path)]+[str(c.env_file(n)),str(c.refusal_file(n))])))' $name | ConvertFrom-Json
+   $p = python -c 'import json,sys; from kiro_crew.pod.config import PodConfig; from kiro_crew.pod import windows as w; from kiro_crew.pod import _windows_run as r; c=PodConfig.load(); n=sys.argv[1]; print(json.dumps(dict(task=w.task_name(c,n), old_task=w.legacy_task_name(c,n), home=str(c.home_dir(n)), sidecars=[str(f(c,n)) for f in (w.task_script_path,w.pid_record_path,w.result_path,w.handoff_marker_path,r.path)]+[str(c.env_file(n)),str(c.refusal_file(n))])))' $name | ConvertFrom-Json
    $p | Format-List
    ```
 
-   Defaults are task `\KiroCrew\pods\kirocrew-pod\my-worktree`, HOME
+   Defaults are task `\KiroCrew\pods\<your SID>\kirocrew-pod\my-worktree`, HOME
    `%USERPROFILE%\.kirocrew-pods\my-worktree`, and sidecars under
    `%USERPROFILE%\.kiro\crew\pods`: `kirocrew-pod.my-worktree.cmd`, `.winpid`,
    `.winresult`, `.handoff`, `.winrun`, plus `my-worktree.env` and
    `my-worktree.refused`. The isolated OS home is inside the pod HOME; do not
    delete the host's `%USERPROFILE%\.kiro\crew` or the checkout. Overrides
    replace these defaults; inspect the resolved values and the task action.
+   A pod started by a build from before the SID folder has its task at
+   `old_task` (`\KiroCrew\pods\kirocrew-pod\my-worktree`). If Task Scheduler
+   shows only that one, run `$p.task = $p.old_task` before the next steps.
 
 2. In Task Scheduler, locate that exact task and disable it. Equivalently, for
    a task confirmed present:
@@ -647,7 +1048,9 @@ Dev Fleet action, `pod up`, or manually launched wrapper.
    After the machine has restarted, before running any pod action, re-establish
    the same overrides and repeat step 1. Verify the task remains disabled (or
    absent) and no launcher has restarted the pod. If any of this is uncertain,
-   stop here and preserve its files.
+   stop here and preserve its files. If the pod has a `.winrun` record, run
+   `kirocrew pod down <name>` now: when it proves the restart it deletes the task,
+   HOME and sidecars itself and nothing below is needed. If it refuses, continue.
 
 4. Only after that verified retirement, delete the exact disabled task, if
    present, and verify its absence in Task Scheduler:
@@ -696,7 +1099,12 @@ unit installed — the template `user@.service`, or a hand-installed
 manager unit anywhere on systemd's load path, that remedy cannot work: there is
 no unit for linger to start, which is the case on Enterprise Linux 7 derivatives
 (RHEL 7, CentOS 7, Amazon Linux 2). `require_systemd()` then names the platform
-limit and points at `./dev-backend.sh` instead. `kirocrew doctor` checks for the
+limit and points at `./dev-backend.sh` instead. Which case applies is the SYSTEM
+manager's answer (`systemctl show --property=LoadState user@<uid>.service`, no
+user bus needed), so a masked unit counts as absent and systemd's own unit path is
+honoured; only when that call cannot answer does a walk of the documented load
+path decide. Either way the refusal is `PodBackendAbsent`, decided by the missing
+socket alone. `kirocrew doctor` checks for the
 manager unit BEFORE probing bus reachability, because a stray session
 `dbus-daemon` can create a socket on a host that has no manager behind it. With a
 manager unit present, doctor retains the shared probe's reachable / no-session /
@@ -714,3 +1122,9 @@ stale case share one remedy naming `loginctl enable-linger <user>`, the
 privileged `sudo loginctl enable-linger <uid>` form, and `./dev-backend.sh`,
 because `loginctl` needs the system bus and so is not self-service on a host that
 cannot reach one. Refusals name the path actually judged.
+
+A unit query that times out (`systemctl()` gives each call its own timeout) raises
+`PodError`, never `PodBackendAbsent`: a manager that did not answer is no proof that
+no pod runs. The failure tail `pod up` prints comes from `recent_journal()`, which
+reports an unreadable journal in its text instead of raising, so `up` still stops
+the unit it started.

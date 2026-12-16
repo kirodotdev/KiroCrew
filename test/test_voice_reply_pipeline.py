@@ -9,7 +9,9 @@ every failure exit.
 from __future__ import annotations
 
 import asyncio
+import builtins
 import os
+import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,17 +19,20 @@ from voice_reply_helpers import _no_argv_prefixers  # noqa: F401
 from voice_reply_helpers import _polly_consented_fixture  # noqa: F401
 from voice_reply_helpers import (
     _capture_mkstemp,
-    _make_executable,
     _mock_subprocess,
     _patch_aws_on_path,
 )
 
+from kiro_crew import platform_compat
+from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 from kiro_crew.voice_reply import (
-    PROVIDER_PIPER,
     PROVIDER_POLLY,
     PROVIDER_SYSTEM,
+    SYSTEM_ENGINE_ESPEAK,
     _synthesize_polly,
     stitch_mp3s,
+    synthesize_and_deliver,
     synthesize_speech,
     text_to_ssml,
     upload_voice_to_slack,
@@ -46,31 +51,14 @@ class TestSynthesizeSpeechDispatcher:
                 new=AsyncMock(return_value="/tmp/out.mp3"),
             ) as mock_polly,
             patch(
-                "kiro_crew.voice_reply._synthesize_piper",
+                "kiro_crew.voice_reply._synthesize_system",
                 new=AsyncMock(return_value="/tmp/out.wav"),
-            ) as mock_piper,
+            ) as mock_system,
         ):
             out = await synthesize_speech("hello world", provider=PROVIDER_POLLY)
         assert out == "/tmp/out.mp3"
         mock_polly.assert_awaited_once()
-        mock_piper.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_piper_dispatch(self) -> None:
-        with (
-            patch(
-                "kiro_crew.voice_reply._synthesize_polly",
-                new=AsyncMock(return_value="/tmp/out.mp3"),
-            ) as mock_polly,
-            patch(
-                "kiro_crew.voice_reply._synthesize_piper",
-                new=AsyncMock(return_value="/tmp/out.wav"),
-            ) as mock_piper,
-        ):
-            out = await synthesize_speech("hello world", provider=PROVIDER_PIPER)
-        assert out == "/tmp/out.wav"
-        mock_piper.assert_awaited_once()
-        mock_polly.assert_not_awaited()
+        mock_system.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_system_dispatch(self) -> None:
@@ -79,10 +67,6 @@ class TestSynthesizeSpeechDispatcher:
                 "kiro_crew.voice_reply._synthesize_polly",
                 new=AsyncMock(return_value="/tmp/out.mp3"),
             ) as mock_polly,
-            patch(
-                "kiro_crew.voice_reply._synthesize_piper",
-                new=AsyncMock(return_value="/tmp/piper.wav"),
-            ) as mock_piper,
             patch(
                 "kiro_crew.voice_reply._synthesize_system",
                 new=AsyncMock(return_value="/tmp/system.wav"),
@@ -96,7 +80,6 @@ class TestSynthesizeSpeechDispatcher:
             )
         assert out == "/tmp/system.wav"
         mock_polly.assert_not_awaited()
-        mock_piper.assert_not_awaited()
         # Markdown is stripped before it reaches an engine that speaks it
         # literally, and the speed knob is the shared `rate` percentage.
         mock_system.assert_awaited_once_with("hello world", voice="Alex", rate="120%")
@@ -126,20 +109,10 @@ class TestSynthesizeSpeechDispatcher:
         mock_polly.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_piper_empty_plain_returns_none(self) -> None:
-        with patch(
-            "kiro_crew.voice_reply._synthesize_piper",
-            new=AsyncMock(return_value=None),
-        ) as mock_piper:
-            out = await synthesize_speech("   ", provider=PROVIDER_PIPER)
-        assert out is None
-        mock_piper.assert_not_awaited()
-
-    @pytest.mark.asyncio
     async def test_redacts_credentials_before_synthesis(self) -> None:
         """LLM output must be redacted for credentials before crossing into audio."""
-        # AKIA... pattern is a typical AWS key shape caught by redact_credentials.
-        raw = "secret AKIAIOSFODNN7EXAMPLE here"
+        # A Slack bot token is a credential shape caught by redact_credentials.
+        raw = f"secret {SAMPLE_SLACK_BOT_TOKEN} here"
         captured_text: list[str] = []
 
         async def capture_polly(ssml, **kwargs):
@@ -153,8 +126,8 @@ class TestSynthesizeSpeechDispatcher:
             await synthesize_speech(raw, provider=PROVIDER_POLLY)
 
         assert captured_text, "polly should have been called"
-        # The raw AKIA key should NOT appear in the SSML passed to Polly.
-        assert "AKIAIOSFODNN7EXAMPLE" not in captured_text[0]
+        # The raw token should NOT appear in the SSML passed to Polly.
+        assert SAMPLE_SLACK_BOT_TOKEN not in captured_text[0]
 
 
 # ── upload_voice_to_slack() ──────────────────────────────────────────────
@@ -228,8 +201,7 @@ class TestVoiceReplyEndToEnd:
                 "C1",
                 "t1",
                 "hello",
-                provider=PROVIDER_PIPER,
-                piper_model="/fake/model.onnx",
+                provider=PROVIDER_SYSTEM,
             )
         assert ok is True
         # Temp file should have been unlinked after successful upload.
@@ -270,13 +242,13 @@ class TestStreamingVoiceReply:
             "kiro_crew.voice_reply._synthesize_polly",
             side_effect=fake_polly,
         ):
-            gen = streaming_voice_reply("AKIAIOSFODNN7EXAMPLE is secret. Bye.")
+            gen = streaming_voice_reply(f"{SAMPLE_SLACK_BOT_TOKEN} is secret. Bye.")
             async for _idx, _sent, _bytes in gen:
                 pass
 
         assert sentences_seen, "polly should have been called per sentence"
         for s in sentences_seen:
-            assert "AKIAIOSFODNN7EXAMPLE" not in s
+            assert SAMPLE_SLACK_BOT_TOKEN not in s
 
     @pytest.mark.asyncio
     async def test_skips_sentences_with_failed_synth(self, tmp_path) -> None:
@@ -304,6 +276,40 @@ class TestStreamingVoiceReply:
 
         # Only the odd-numbered calls succeed (1, 3).
         assert collected == [0, 2]
+
+    @pytest.mark.asyncio
+    async def test_an_aws_rejection_stops_the_stream_at_the_first_sentence(self) -> None:
+        """A repeating rejection raises instead of being retried per sentence.
+
+        ``_synthesize_polly`` raises ``voice_polly_rejected`` on an AWS CLI
+        rejection when it is told a person is waiting; the stream must let it
+        travel so the dashboard shows the cause, rather than skip the sentence
+        and try the next one against the same doomed engine/region.
+        """
+        from kiro_crew.voice_reply import VoiceSynthesisError, streaming_voice_reply
+
+        calls = {"n": 0}
+
+        async def rejects(ssml, **kwargs):
+            calls["n"] += 1
+            raise VoiceSynthesisError(
+                "voice_polly_rejected",
+                "Amazon Polly does not offer the selected voice or engine in the "
+                "selected AWS region. In the Text-to-speech settings, pick a different "
+                "Voice, Engine, or Region.",
+            )
+
+        with (
+            patch("kiro_crew.voice_reply._synthesize_polly", side_effect=rejects),
+            pytest.raises(VoiceSynthesisError) as rejected,
+        ):
+            async for _idx, _sent, _data in streaming_voice_reply("First. Second."):
+                pass
+
+        assert rejected.value.code == "voice_polly_rejected"
+        assert (
+            calls["n"] == 1
+        ), "the stream must stop at the first rejection, not retry per sentence"
 
 
 class TestStreamingVoiceReplyConsent:
@@ -446,14 +452,22 @@ class TestTextTypeAutoDetection:
     """Tests for --text-type dynamic selection (ssml vs text)."""
 
     @pytest.fixture(autouse=True)
-    # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- no test in this module calls monkeypatch.undo()
-    def _passthrough_sandbox(self, monkeypatch, _polly_consented):
+    def _passthrough_sandbox(self, _floor_monkeypatch, _polly_consented):
         # See TestSynthesizePolly._passthrough_sandbox.
-        monkeypatch.setattr("kiro_crew.voice_reply.wrap_argv", lambda argv, **k: (list(argv), None))
-        _patch_aws_on_path(monkeypatch)
+        _floor_monkeypatch.setattr(
+            "kiro_crew.voice_reply.wrap_argv", lambda argv, **k: (list(argv), None)
+        )
+        _patch_aws_on_path(_floor_monkeypatch)
 
     @pytest.mark.asyncio
-    async def test_ssml_input_uses_ssml_text_type(self, tmp_path) -> None:
+    @pytest.mark.parametrize(
+        "text, text_type",
+        [
+            pytest.param("<speak><prosody>hello</prosody></speak>", "ssml", id="ssml_input"),
+            pytest.param("Hello world plain text", "text", id="plain_text_input"),
+        ],
+    )
+    async def test_input_picks_its_text_type(self, tmp_path, text, text_type) -> None:
         proc = _mock_subprocess(returncode=0)
         captured_cmd: list[str] = []
 
@@ -464,29 +478,11 @@ class TestTextTypeAutoDetection:
             return proc
 
         with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
-            result = await _synthesize_polly("<speak><prosody>hello</prosody></speak>")
+            result = await _synthesize_polly(text)
         assert result is not None
         os.unlink(result)
         idx = captured_cmd.index("--text-type")
-        assert captured_cmd[idx + 1] == "ssml"
-
-    @pytest.mark.asyncio
-    async def test_plain_text_input_uses_text_type(self, tmp_path) -> None:
-        proc = _mock_subprocess(returncode=0)
-        captured_cmd: list[str] = []
-
-        async def fake_exec(*cmd, **kwargs):
-            captured_cmd.extend(cmd)
-            with open(cmd[-1], "wb") as f:
-                f.write(b"x" * 200)
-            return proc
-
-        with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
-            result = await _synthesize_polly("Hello world plain text")
-        assert result is not None
-        os.unlink(result)
-        idx = captured_cmd.index("--text-type")
-        assert captured_cmd[idx + 1] == "text"
+        assert captured_cmd[idx + 1] == text_type
 
     @pytest.mark.asyncio
     async def test_neural_engine_text_to_ssml_returns_ssml_without_prosody(self) -> None:
@@ -498,13 +494,52 @@ class TestTextTypeAutoDetection:
 
     @pytest.mark.asyncio
     async def test_standard_engine_text_to_ssml_returns_ssml(self) -> None:
-        """Standard engine should return SSML."""
         result = text_to_ssml("Hello world", engine="standard")
         assert result.startswith("<speak")
         assert "</speak>" in result
 
 
+class TestOggOpusOutput:
+    """``ogg_opus`` is the container a WhatsApp voice note plays, and Polly writes it."""
+
+    @pytest.fixture(autouse=True)
+    def _passthrough_sandbox(self, _floor_monkeypatch, _polly_consented):
+        # See TestSynthesizePolly._passthrough_sandbox.
+        _floor_monkeypatch.setattr(
+            "kiro_crew.voice_reply.wrap_argv", lambda argv, **k: (list(argv), None)
+        )
+        _patch_aws_on_path(_floor_monkeypatch)
+
+    @pytest.mark.asyncio
+    async def test_ogg_opus_reaches_polly_and_lands_in_an_ogg_file(self) -> None:
+        proc = _mock_subprocess(returncode=0)
+        captured_cmd: list[str] = []
+        delivered: list[str] = []
+
+        async def fake_exec(*cmd, **kwargs):
+            captured_cmd.extend(cmd)
+            with open(cmd[-1], "wb") as f:
+                f.write(b"x" * 200)
+            return proc
+
+        async def deliver(path: str) -> bool:
+            delivered.append(path)
+            return True
+
+        with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+            assert await synthesize_and_deliver(
+                deliver, "Hello there.", provider=PROVIDER_POLLY, ogg_opus=True
+            )
+        assert captured_cmd[captured_cmd.index("--output-format") + 1] == "ogg_opus"
+        assert len(delivered) == 1 and delivered[0].endswith(".ogg")
+
+
 # ── stitch_mp3s() failure-path cleanup ──────────────────────────────────
+
+
+async def _lost_run(signal, what: str):
+    """Await *signal* under the lost-run bound only, failing by name on a hang."""
+    return await await_until(signal, timeout=FALLBACK_TIMEOUT_SECS, what=what)
 
 
 class TestStitchMp3s:
@@ -516,6 +551,15 @@ class TestStitchMp3s:
     caller-supplied ``output`` is never owned by the function and must stay
     untouched on failure.
     """
+
+    @pytest.fixture(autouse=True)
+    def _trusted_ffmpeg_present(self):
+        # The stitch only starts an ffmpeg from a trusted directory; these
+        # tests are about cleanup, so state that one exists whatever the host.
+        # Which ffmpeg it picks is test_voice_stitch_ffmpeg_trust.py's subject.
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("kiro_crew.transcribe._find_system_ffmpeg", lambda: "/usr/bin/ffmpeg")
+            yield
 
     @staticmethod
     def _two_inputs(tmp_path) -> list[str]:
@@ -588,8 +632,10 @@ class TestStitchMp3s:
         allocated = _capture_mkstemp(monkeypatch)
         proc = _mock_subprocess(returncode=0)
         proc.communicate = AsyncMock(side_effect=asyncio.CancelledError)
+        argv: list = []
 
         async def fake_exec(*cmd, **kwargs):
+            argv.extend(cmd)
             return proc
 
         with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
@@ -600,6 +646,149 @@ class TestStitchMp3s:
         proc.communicate.assert_awaited()
         assert len(allocated) == 1
         assert not os.path.exists(allocated[0])
+        assert not os.path.exists(argv[argv.index("-i") + 1])  # the list file
+
+    @staticmethod
+    def _hold_files_until_reaped(monkeypatch, held: set[str]) -> None:
+        """Refuse to remove a path in ``held``, as Windows does while a child has it open."""
+        real_unlink = os.unlink
+
+        def unlink(path, *args, **kwargs):
+            if os.fspath(path) in held:
+                raise PermissionError(32, "The process cannot access the file", path)
+            return real_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "unlink", unlink)
+
+    @pytest.mark.asyncio
+    async def test_repeat_cancel_during_reap_still_waits_for_the_child(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        # A second cancel landing on the post-kill reap must not abandon it, or
+        # the removals run while the child still holds every file open.
+        allocated = _capture_mkstemp(monkeypatch)
+        chunks = self._two_inputs(tmp_path)
+        held: set[str] = set()
+        self._hold_files_until_reaped(monkeypatch, held)
+        running, reaping, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        proc = _mock_subprocess(returncode=0)
+        calls = 0
+
+        async def communicate():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                running.set()
+                await asyncio.Event().wait()  # ffmpeg still stitching
+            reaping.set()
+            await released.wait()
+            held.clear()  # the killed child has exited and closed its files
+            return b"", b""
+
+        proc.communicate = communicate
+
+        listing: list[str] = []
+
+        async def fake_exec(*cmd, **kwargs):
+            listing.append(cmd[cmd.index("-i") + 1])
+            held.update([listing[0], cmd[-1], *chunks])
+            return proc
+
+        with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+            task = asyncio.ensure_future(stitch_mp3s(chunks))
+            await _lost_run(running, "the stitch starting ffmpeg")
+            task.cancel()
+            await _lost_run(reaping, "the post-kill reap starting")
+            # Both are queued before the task runs again, so the repeat cancel
+            # reaches the stitch before the reap can finish.
+            task.cancel()
+            released.set()
+            with pytest.raises(asyncio.CancelledError):
+                await _lost_run(task, "the cancelled stitch")
+
+        proc.kill.assert_called_once()
+        assert len(allocated) == 1
+        assert not os.path.exists(allocated[0])
+        assert not os.path.exists(listing[0])
+        # The dashboard caller (chat_voice) removes the chunks under
+        # ``suppress(OSError)``, which would hide a refused removal; a bare
+        # unlink is the strict form of the same step.
+        for chunk in chunks:
+            os.unlink(chunk)
+        assert os.listdir(tmp_path) == []
+
+    @pytest.mark.asyncio
+    async def test_cancel_returns_when_the_killed_child_never_exits(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        allocated = _capture_mkstemp(monkeypatch)
+        monkeypatch.setattr(platform_compat, "REAP_TIMEOUT_SECS", 0)
+        running = asyncio.Event()
+        proc = _mock_subprocess(returncode=0)
+        pending: list[asyncio.Future] = []
+
+        def communicate():
+            # A future only this test could resolve: neither the stitch nor the
+            # reap ever ends on its own.
+            pending.append(asyncio.get_running_loop().create_future())
+            running.set()
+            return pending[-1]
+
+        proc.communicate = communicate
+
+        async def fake_exec(*cmd, **kwargs):
+            return proc
+
+        with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+            task = asyncio.ensure_future(stitch_mp3s(self._two_inputs(tmp_path)))
+            await _lost_run(running, "the stitch starting ffmpeg")
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await _lost_run(task, "the cancelled stitch")
+
+        proc.kill.assert_called_once()
+        assert len(pending) == 2
+        assert pending[1].cancelled()  # the bound gave up on the reap
+        assert not os.path.exists(allocated[0])
+
+    @pytest.mark.asyncio
+    async def test_cancel_during_timeout_reap_reaches_the_awaiter(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        # A timeout returns None, but a cancel that lands on its reap must still
+        # be raised once the reap ends.
+        _capture_mkstemp(monkeypatch)
+        reaping, released = asyncio.Event(), asyncio.Event()
+        proc = _mock_subprocess(returncode=0)
+        calls = 0
+        reap_returned = False
+
+        async def communicate():
+            nonlocal calls, reap_returned
+            calls += 1
+            if calls == 1:
+                raise asyncio.TimeoutError
+            reaping.set()
+            await released.wait()
+            reap_returned = True
+            return b"", b""
+
+        proc.communicate = communicate
+
+        async def fake_exec(*cmd, **kwargs):
+            return proc
+
+        with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+            task = asyncio.ensure_future(stitch_mp3s(self._two_inputs(tmp_path)))
+            await _lost_run(reaping, "the post-kill reap starting")
+            task.cancel()
+            released.set()
+            with pytest.raises(asyncio.CancelledError):
+                await _lost_run(task, "the cancelled stitch")
+
+        proc.kill.assert_called_once()
+        assert calls == 2
+        assert reap_returned  # the reap finished before the cancel was raised
 
     @pytest.mark.asyncio
     async def test_empty_output_removes_owned_temp(self, tmp_path, monkeypatch) -> None:
@@ -690,6 +879,98 @@ class TestStitchMp3s:
         assert len(allocated) == 1
         assert not os.path.exists(allocated[0])
 
+    @pytest.mark.asyncio
+    async def test_chunk_paths_go_in_a_list_file_not_the_command_line(self, monkeypatch) -> None:
+        """Windows refuses a command line over 32,767 characters, which one
+        ``concat:`` argument naming every chunk passes at about 630 chunks."""
+        allocated = _capture_mkstemp(monkeypatch)
+        paths = [f"/chunks/{i}.mp3" for i in range(649)] + ["/chunks/it's.mp3"]
+        seen: dict = {}
+
+        async def fake_exec(*cmd, **kwargs):
+            listing = cmd[cmd.index("-i") + 1]
+            seen["argv"], seen["listing"] = cmd, listing
+            if os.path.isfile(listing):
+                with open(listing, encoding="utf-8") as f:
+                    seen["lines"] = f.read().splitlines()
+            with open(cmd[-1], "wb") as f:
+                f.write(b"stitched-mp3-data")
+            return _mock_subprocess(returncode=0)
+
+        with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+            result = await stitch_mp3s(paths)
+
+        try:
+            assert result == allocated[0]
+            assert not any(p in arg for arg in seen["argv"] for p in paths)
+            assert seen.get("lines") == [f"file '/chunks/{i}.mp3'" for i in range(649)] + [
+                "file '/chunks/it'\\''s.mp3'"
+            ]
+            assert not os.path.exists(seen["listing"])
+        finally:
+            if allocated and os.path.exists(allocated[0]):
+                os.unlink(allocated[0])
+
+    @pytest.mark.asyncio
+    async def test_output_check_runs_off_the_event_loop(self, tmp_path, monkeypatch) -> None:
+        allocated = _capture_mkstemp(monkeypatch)
+        loop_thread = threading.current_thread()
+        checked_on: list[threading.Thread] = []
+        real_exists = os.path.exists
+
+        def recording_exists(path):
+            if allocated and os.fspath(path) == allocated[0]:
+                checked_on.append(threading.current_thread())
+            return real_exists(path)
+
+        monkeypatch.setattr(os.path, "exists", recording_exists)
+
+        async def fake_exec(*cmd, **kwargs):
+            with open(cmd[-1], "wb") as f:
+                f.write(b"stitched-mp3-data")
+            return _mock_subprocess(returncode=0)
+
+        with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+            result = await stitch_mp3s(self._two_inputs(tmp_path))
+
+        try:
+            assert result == allocated[0]
+            assert checked_on, "the output check never ran"
+            assert loop_thread not in checked_on, "the output check ran on the event loop thread"
+        finally:
+            if allocated and os.path.exists(allocated[0]):
+                os.unlink(allocated[0])
+
+
+class TestStreamingVoiceReplyReadsOffTheLoop:
+    @pytest.mark.asyncio
+    async def test_chunk_file_is_read_off_the_event_loop(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew import voice_reply
+
+        chunk = tmp_path / "chunk.mp3"
+        chunk.write_bytes(b"x" * 200)
+        loop_thread = threading.current_thread()
+        read_on: list[threading.Thread] = []
+        real_open = builtins.open
+
+        def recording_open(file, *args, **kwargs):
+            if os.fspath(file) == str(chunk):
+                read_on.append(threading.current_thread())
+            return real_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", recording_open)
+
+        async def one_chunk(ssml, **kwargs):
+            return str(chunk)
+
+        with patch("kiro_crew.voice_reply._synthesize_polly", side_effect=one_chunk):
+            collected = [data async for _i, _sent, data in voice_reply.streaming_voice_reply("Hi.")]
+
+        assert collected == [b"x" * 200]
+        assert read_on, "the chunk read never ran"
+        assert loop_thread not in read_on, "the chunk read ran on the event loop thread"
+        assert not chunk.exists()
+
 
 class TestSynthesizeSpeechDoesNotSwallowARefusal:
     """The seam between the provider and the endpoint.
@@ -702,15 +983,11 @@ class TestSynthesizeSpeechDoesNotSwallowARefusal:
     """
 
     @pytest.mark.asyncio
-    async def test_piper_refusal_travels_through_synthesize_speech(self, tmp_path, monkeypatch):
+    async def test_system_refusal_travels_through_synthesize_speech(self, monkeypatch):
         from kiro_crew.sandbox import SandboxUnavailableError
         from kiro_crew.voice_reply import synthesize_speech
 
         prose = "SEAM-SENTINEL: the sandbox refused"
-        bin_path = tmp_path / "piper"
-        _make_executable(str(bin_path))
-        model = tmp_path / "voice.onnx"
-        model.write_bytes(b"m")
 
         # Patch the seam the spawn actually goes through. Reaching the real
         # sandbox layer here would make the test pass for the wrong reason on a
@@ -720,11 +997,12 @@ class TestSynthesizeSpeechDoesNotSwallowARefusal:
 
         monkeypatch.setattr("kiro_crew.voice_reply.sandboxed_spawn_argv_async", refuse)
         monkeypatch.setattr(
-            "kiro_crew.voice_reply._resolve_piper_binary", lambda *a, **k: str(bin_path)
+            "kiro_crew.voice_reply.resolve_system_tts",
+            lambda: (SYSTEM_ENGINE_ESPEAK, "/usr/bin/espeak-ng"),
         )
 
         with pytest.raises(SandboxUnavailableError) as caught:
-            await synthesize_speech("hello", provider="piper", piper_model=str(model))
+            await synthesize_speech("hello", provider=PROVIDER_SYSTEM)
         assert prose in str(caught.value)
 
     @pytest.mark.asyncio

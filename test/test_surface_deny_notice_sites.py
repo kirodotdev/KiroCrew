@@ -1,11 +1,11 @@
-"""Every HOST deny on the CLI chat, webhook, review-pool and auto-title surfaces
+"""Every HOST deny on the CLI chat, webhook and auto-title surfaces
 steers the in-band notice before it rejects.
 
 A rejected permission reaches the model as kiro-cli's fixed "User denied tool
 execution". The dashboard chat runner, ``llm_helpers``, the messaging surfaces,
 the task runner, the eval harness, the subagent surface and the dashboard
 handlers already steer the real reason into the running turn first (each pinned
-by its own ``test_*deny_notice`` file). The four surfaces here answer their own
+by its own ``test_*deny_notice`` file). The three surfaces here answer their own
 permission requests and must do the same:
 
 * ``cli_chat.py`` -- ``kirocrew chat``. The person at the terminal reads a
@@ -15,8 +15,6 @@ permission requests and must do the same:
   generic wording is the truth.
 * ``dashboard/handlers/hooks.py`` -- the webhook agent turn. No person is
   attached, so every deny is the host's.
-* ``apps/builtins/code_review_sage/sage_lib/review_pool.py`` -- the reviewer
-  pool's policy deny.
 * ``messaging/auto_title.py`` -- the tool-free title-naming turn.
 
 Two halves:
@@ -28,9 +26,8 @@ Two halves:
   double that records steer/reject ORDER. Order is the mechanism: the steer must
   be written while the permission request is still unanswered, because that is
   what proves the turn is in flight and gets the notice queued instead of
-  dropped. The webhook and review-pool behaviour is pinned beside their own
-  harnesses (``test_webhook_permission_requests.py``, the code-review-sage
-  app's ``test_review_pool.py``).
+  dropped. The webhook behaviour is pinned beside its own harness
+  (``test_webhook_permission_requests.py``).
 """
 
 from __future__ import annotations
@@ -116,8 +113,8 @@ def _steered(stmts: list[ast.stmt], i: int) -> bool:
     """The statement before the reject, in its own suite, is the steer.
 
     Either the await itself, or a capability guard (``if _steer_host_deny is not
-    None:``) whose only statement is that await -- the review pool's shape, where
-    the standalone fallback has no helper to call.
+    None:``) whose only statement is that await, for a caller whose standalone
+    fallback has no helper to call.
     """
     if i == 0:
         return False
@@ -148,7 +145,6 @@ class TestEveryRejectOnTheseSurfacesIsSteered:
         "dashboard/handlers/hooks_scripts.py": 0,
         "dashboard/handlers/hooks_webhook_intake.py": 0,
         "dashboard/handlers/hooks_webhooks.py": 0,
-        "apps/builtins/code_review_sage/sage_lib/review_pool.py": 1,
         "messaging/auto_title.py": 1,
     }
 
@@ -186,8 +182,12 @@ class TestEveryRejectOnTheseSurfacesIsSteered:
                 # The person said no: kiro-cli's wording is the truth, so this
                 # one stays bare -- "NOT a user action" would be a lie here.
                 assert not _steered(stmts, i)
-                audit = ast.unparse(stmts[i - 1])
-                assert "_USER_DENY_CODE" in audit, audit
+                # The only thing allowed between the audit and the reject is the
+                # person's OWN `o` reply -- their words, not a host notice.
+                prev = ast.unparse(stmts[i - 1])
+                assert "_steer_user_reply" in prev and _STEER not in prev, prev
+                audit = ast.unparse(stmts[i - 2])
+                assert "_USER_DENY_CODE" in audit and "_USER_REPLY_CODE" in audit, audit
 
     def test_every_cli_host_deny_names_a_cause_and_a_reason(self):
         tree = _tree("cli_chat.py")
@@ -213,7 +213,7 @@ class TestEveryRejectOnTheseSurfacesIsSteered:
 
     def test_every_webhook_deny_code_has_a_true_host_notice(self):
         # Every SEL error code the webhook's deny branch can record maps to a
-        # notice; ``hook_deny`` reads the gate's own reason instead.
+        # notice; ``hook_deny`` and ``spec_hook`` read the hook's own reason instead.
         src = (_SRC / "dashboard/handlers/hooks.py").read_text(encoding="utf-8")
         body = src.split("async def _run_hook_inner(", 1)[1]
         literals = re.findall(r"deny_error = (\"[a-z_]+\")", body) + re.findall(
@@ -221,7 +221,7 @@ class TestEveryRejectOnTheseSurfacesIsSteered:
         )
         codes = {ast.literal_eval(m) for m in literals}
         assert len(codes) >= 5, f"the scan found only {codes} -- guard is stale"
-        assert codes - {"hook_deny"} == set(_WEBHOOK_DENY_NOTICE), codes
+        assert codes - {"hook_deny", "spec_hook"} == set(_WEBHOOK_DENY_NOTICE), codes
 
 
 class TestWebhookDenyNotice:
@@ -251,7 +251,7 @@ class _SteeringProvider:
     def __init__(self) -> None:
         self.trace: list[tuple[str, object]] = []
 
-    async def steer(self, text: str) -> bool:
+    async def steer(self, text: str, *, origin: str = "user") -> bool:
         self.trace.append(("steer", text))
         return True
 
@@ -314,9 +314,9 @@ def _answer(provider, *, hooks, interactive=True, allowed=None, monkeypatch=None
         monkeypatch.setattr(cli_chat, "_can_prompt", lambda _interactive: True)
 
         async def _prompt(_event):
-            return allowed
+            return cli_chat._PromptAnswer(allowed=allowed)
 
-        monkeypatch.setattr(cli_chat, "_prompt_allows", _prompt)
+        monkeypatch.setattr(cli_chat, "_prompt_answer", _prompt)
     gate = cli_chat._ToolGate(hooks=hooks, agent="cli-tester")
 
     async def _answered() -> None:

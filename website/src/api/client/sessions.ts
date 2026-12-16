@@ -5,11 +5,59 @@
  */
 
 import type { ClientTransport } from './transport'
-import type { CrewBoardAction, CrewBoardActionResult, WorkBoardResponse } from '../crewBoard'
+import { CONFIRM_IRREVERSIBLE_HEADER } from '../sharedCrewInvites'
+import type { CrewBoardAction, CrewBoardActionResult, WorkBoardResponse, WorkerGuidanceState } from '../crewBoard'
 
 export const SEARCH_MIN_CHARS = 2  // backend session search threshold (must match kiro_crew.history.SEARCH_MIN_CHARS)
 
-export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, jCrewBoard }: ClientTransport) {
+/** One file in the consolidated session archive, as `/api/session/archive` lists it. */
+export interface ArchiveEntry {
+  name: string
+  key: string
+  stamp: string
+  size: number
+  mtime: number
+}
+
+/** The filters `GET /api/sessions/search/messages` reads. */
+export interface MessageSearchParams {
+  q: string
+  agent?: string
+  role?: '' | 'user' | 'assistant'
+  /** Epoch seconds: keep chats last modified at or after this. */
+  since?: number
+}
+
+/** One matching message; `ts` and `mid` are what the chat's deep-link jump resolves. */
+export interface MessageSearchHit {
+  index: number
+  role: 'user' | 'assistant'
+  ts?: string
+  mid?: string
+  snippet: string
+  /** `[start, end]` spans of `snippet` the query matched, in UTF-16 units. Absent from an older gateway. */
+  marks?: Array<[number, number]>
+}
+
+export interface MessageSearchResult {
+  key: string
+  title?: string
+  agent?: string
+  modified?: number
+  open?: boolean
+  hits: MessageSearchHit[]
+  hit_count: number
+}
+
+export interface MessageSearchResponse {
+  results: MessageSearchResult[]
+  /** Bots of every chat the ranking matched, before the filters cut the list. */
+  agents?: string[]
+  /** Present when the scan window left older chats out. */
+  scan?: { searched: number; total: number }
+}
+
+export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, sendResponseAuthRecovery, jCrewBoard }: ClientTransport) {
   const runtimes = {
     restartSessions: () =>
       post('/api/sessions/restart').then(j) as Promise<{
@@ -19,6 +67,13 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, jCre
         /** false when the MCP reconcile FAILED before the restart: sessions did
          *  restart, but against a config that may not match the sources. */
         mcp_sync_ok: boolean
+        /** null when no shared MCP server is served (or no broker can run
+         *  here), or for a caller other than the owner's dashboard; false when
+         *  the broker did not come back or failed to start, so the shared
+         *  servers' restart cannot be confirmed. */
+        mcp_broker_restarted?: boolean | null
+        /** The shared servers whose restart cannot be confirmed. */
+        mcp_not_restarted?: string[]
       }>,
     sessionsMemory: () => fetch('/api/sessions/memory').then(j) as Promise<{
       sessions: {
@@ -32,6 +87,14 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, jCre
          */
         sharers?: number
         rss_mb: number | null; procs: number | null; mcp: number | null
+        /**
+         * MCP servers the runtime's harness starts from its own config beside the
+         * ones Kiro Crew mounts (Codex's `config.toml`), by name. Optional because
+         * an older gateway does not send it.
+         */
+        config_mcp?: string[]
+        /** How many more such servers the runtime starts than `config_mcp` names. */
+        config_mcp_more?: number
         cpu_cores: number | null; uptime_s: number | null
         credits: number | null; turns: number | null
         /**
@@ -45,7 +108,7 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, jCre
          * nests under the session that owns the run and the citation still names the
          * creator that is gone.
          */
-        parent: { slot: string; key: string | null; ancestor?: boolean } | null
+        parent: { slot: string; key: string | null; ancestor?: boolean; title?: string } | null
       }[]
       tasks: {
         id: string; task: string; agent: string; parent: string
@@ -53,6 +116,8 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, jCre
         session_key?: string
         rss_mb: number; peak_rss_mb: number; cpu_cores: number
         procs: number | null; mcp: number | null
+        /** Credits the live run has burned so far; null while none. Absent from an older gateway. */
+        credits?: number | null
         started_at: number; shared: boolean; pid: number | null; sampled: boolean
       }[]
       totals: {
@@ -67,6 +132,28 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, jCre
          */
         lineage_over_cap: boolean
         lineage_cap: number
+        /**
+         * Everything the product runs on this host, by part, so the page's total
+         * is comparable with the OS's own figure for the app. `rss_mb` above
+         * stays the sessions' own total. Null when the breakdown could not be
+         * taken; absent from an older gateway.
+         */
+        breakdown?: {
+          total_mb: number
+          host_pct: number | null
+          /** True when some part could not be measured, so the total leaves it out. */
+          partial: boolean
+          categories: {
+            /** `sessions`, `warm_pool`, `other_agents`, `mcp_gateway`, `gateway`, `gateway_helpers`, `desktop`. */
+            id: string
+            /** null when this part cannot be measured on this host. */
+            mb: number | null
+            /** null when processes cannot be counted on this host. */
+            procs: number | null
+            /** The largest executables in this part, by base name. */
+            top: { name: string; procs: number; mb: number }[]
+          }[]
+        } | null
       }
       history: { t: number; mb: number }[]
     }>,
@@ -80,13 +167,41 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, jCre
     // have no title and so render their own storage key as one. NOT `taskrunner_`: that
     // namespace also holds real conversations, so the server keeps it listed.
     // Both off by default: every other caller wants the full inventory.
-    sessions: (limit = 30, offset = 0, preview = false, excludeOpen = false, userOnly = false) => fetch('/api/sessions?limit=' + limit + '&offset=' + offset + (preview ? '&preview=1' : '') + (excludeOpen ? '&exclude_open=1' : '') + (userOnly ? '&user_only=1' : '')).then(j),
-    sessionsSearch: (q: string, limit = 50) => fetch('/api/sessions/search?q=' + encodeURIComponent(q) + '&limit=' + limit).then(j),
+    // `folderId` keeps the sessions filed in exactly that folder, newest close
+    // first, for a folder menu's Recently closed submenu.
+    sessions: (limit = 30, offset = 0, preview = false, excludeOpen = false, userOnly = false, folderId?: string) => fetch('/api/sessions?limit=' + limit + '&offset=' + offset + (preview ? '&preview=1' : '') + (excludeOpen ? '&exclude_open=1' : '') + (userOnly ? '&user_only=1' : '') + (folderId ? '&folder_id=' + encodeURIComponent(folderId) : '')).then(j),
+    // `folderId` scopes the search to that folder and every folder nested under it.
+    sessionsSearch: (q: string, limit = 50, folderId?: string) => fetch('/api/sessions/search?q=' + encodeURIComponent(q) + '&limit=' + limit + (folderId != null ? '&folder_id=' + encodeURIComponent(folderId) : '')).then(j),
+    // Search all chats: every matching message, grouped by chat, with optional
+    // bot, speaker and date filters (`GET /api/sessions/search/messages`).
+    sessionsSearchMessages: (params: MessageSearchParams, signal?: AbortSignal) => {
+      const qs = new URLSearchParams({ q: params.q })
+      if (params.agent) qs.set('agent', params.agent)
+      if (params.role) qs.set('role', params.role)
+      if (params.since !== undefined) qs.set('since', String(params.since))
+      return fetch('/api/sessions/search/messages?' + qs, signal ? { signal } : undefined)
+        .then(j) as Promise<MessageSearchResponse>
+    },
     // Every transcript, open or closed, minted under one short name (`chat-7`),
     // oldest first. A slot number is reused across gateway generations, so one
     // name can match several.
     sessionsNamed: (name: string) => fetch('/api/sessions?limit=200&name=' + encodeURIComponent(name))
       .then(j) as Promise<{ sessions: Array<{ key: string; title?: string }> }>,
+    // The consolidated session archive (redacted before it is served). The list
+    // is JSON; `j` parses it and runs auth recovery like every other read here.
+    sessionArchiveList: () =>
+      fetch('/api/session/archive').then(j) as Promise<{ archives: ArchiveEntry[] }>,
+    // One archive file, returned as JSONL TEXT — so this reads the raw `Response`
+    // itself (`j` is JSON-only and would throw on it) and runs the same auth
+    // recovery a `j` call gets via `sendResponseAuthRecovery`, exactly as the
+    // chat-core send does for its own raw receipt. `jfetch` (the `fetch` alias
+    // here) journals a transport rejection with this route + method, so a network
+    // drop carries its endpoint into the Ask-agent hand-off (#18723). A non-2xx
+    // is handed back raw for the caller to read, matching the page's own `!r.ok`
+    // handling; the abort signal rides through for the superseded-open case.
+    sessionArchiveRead: (name: string, signal?: AbortSignal) =>
+      fetch('/api/session/archive/' + encodeURIComponent(name), signal ? { signal } : undefined)
+        .then(sendResponseAuthRecovery),
   }
 
   const historyDetail = {
@@ -97,7 +212,9 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, jCre
     sessionMeta: (key: string) => fetch('/api/sessions/' + encodeURIComponent(key) + '/meta')
       .then(r => (r.status === 404 ? null : j(r))) as Promise<{ key: string; title?: string } | null>,
     deleteSession: (key: string) => del('/api/sessions/' + encodeURIComponent(key)).then(j),
-    clearSessions: () => del('/api/sessions').then(j),
+    // Deleting every session cannot be undone; the caller's own dialog confirmed it.
+    clearSessions: (userOnly = false) =>
+      del('/api/sessions' + (userOnly ? '?user_only=1' : ''), undefined, undefined, CONFIRM_IRREVERSIBLE_HEADER).then(j),
   }
 
   const crewBoard = {
@@ -118,11 +235,16 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, jCre
      * returned: the server resolves it from the store, which is what lets this call
      * stop a session the masked read deliberately does not name. A non-orphaned
      * item answers 409, so a click made from a stale poll is refused rather than
-     * quietly doing nothing.
+     * quietly doing nothing. A `dismiss` names the report it sets aside
+     * (`reportId`), so a newer ask filed since the last poll is refused, not hidden.
      */
-    crewBoardAction: (conductor: string, itemId: string, action: CrewBoardAction) =>
-      post('/api/crew-board/action', { conductor, item_id: itemId, action })
+    crewBoardAction: (conductor: string, itemId: string, action: CrewBoardAction, reportId?: string) =>
+      post('/api/crew-board/action', { conductor, item_id: itemId, action, ...(reportId ? { report_id: reportId } : {}) })
         .then(j) as Promise<CrewBoardActionResult>,
+    /** The worker guidance files one conductor chat is offered, read-only (the
+     *  `conductor_worker_guidance` preview; 404 while it is off). */
+    workerGuidance: (conductor: string) =>
+      get(`/api/crew-board/guidance?conductor=${encodeURIComponent(conductor)}`).then(j) as Promise<WorkerGuidanceState>,
   }
 
   return { runtimes, history, historyDetail, crewBoard }

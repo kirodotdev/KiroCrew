@@ -29,6 +29,18 @@ export const isWinElectron = isElectron && mc?.platform === 'win32'
 export const isLinuxFramelessElectron = isElectron && mc?.platform === 'linux' && !!mc?.linuxFrameless
 
 /**
+ * True when the INSTALLED shell serves the in-app application menu on a
+ * frameless Linux window. Separate from `isLinuxFramelessElectron`, which
+ * answers a different question: that flag describes the window (no frame, so
+ * reserve header space), this one describes the shell (its main process
+ * answers the menu's two seams). An older shell reports the first and not the
+ * second, so gating the menu on the window alone paints a trigger whose popups
+ * open empty. Absent on any shell older than the feature — see
+ * electron/preload.js.
+ */
+export const shellServesLinuxAppMenu = isElectron && !!mc?.linuxAppMenu
+
+/**
  * Width reserved on the right of the header for the injected Linux caption
  * controls (three 36px buttons — see #electron-linux-controls in
  * electron/main.js). Mirrors WIN_CAPTION_OVERLAY_WIDTH below; keep in sync
@@ -36,6 +48,12 @@ export const isLinuxFramelessElectron = isElectron && mc?.platform === 'linux' &
  * electron/main.js.
  */
 export const LINUX_CAPTION_CONTROLS_WIDTH = 108
+/**
+ * Header right padding that keeps content clear of those controls: their width
+ * plus a 4px gap. Keep in sync with the `.linux-electron` and
+ * `.embedded-linux-inset` rules in styles/shell-chrome.css.
+ */
+export const LINUX_CAPTION_RESERVE_PX = 112
 
 /**
  * The shell's raw `process.platform` (`'darwin'` / `'win32'` / `'linux'`), or
@@ -77,7 +95,9 @@ export const TRAFFIC_LIGHT_INSET_PX = 84
  * owns the top strip there: pointing at it slides the menu bar down over the
  * window, so a control laid out at y=0 (the header and its crew switcher) can
  * no longer be clicked. Shifting the dashboard down by the menu bar's height
- * puts the header below that strip.
+ * puts the header below that strip. Not applied when the shell reports the
+ * menu bar cannot overlap (a notched display, where macOS already places the
+ * fullscreen window below the menu bar).
  */
 export const MAC_FULLSCREEN_TOP_RESERVE_PX = 24
 
@@ -176,27 +196,62 @@ export type NativeFolderPick =
   | { status: 'failed' }
 
 /**
- * Open the OS-native folder chooser. Resolves the chosen absolute folder, a cancel, or a
- * failure -- no bridge, a refusal from the shell, a dialog that could not open, or a malformed
- * answer -- and never throws. The path is one the USER chose on this machine, not one the
- * gateway vouched for: callers validate it the way they validate a typed path before using it.
+ * Open the OS-native folder chooser, starting in `startFolder` when it is given (the shell starts
+ * in the home folder when it is empty, missing or not a local directory). Resolves the chosen
+ * absolute folder, a cancel, or a failure -- no bridge, a refusal from the shell, a dialog that
+ * could not open, or a malformed answer -- and never throws. The path is one the USER chose on
+ * this machine, not one the gateway vouched for: callers validate it the way they validate a
+ * typed path before using it.
  */
-export async function pickFolderNatively(): Promise<NativeFolderPick> {
+export async function pickFolderNatively(startFolder?: string): Promise<NativeFolderPick> {
   if (!hasNativeFolderPicker()) return { status: 'failed' }
   try {
-    const picked = await window.folderPickAPI!.pick()
+    const start = startFolder?.trim()
+    const picked = await (start ? window.folderPickAPI!.pick(start) : window.folderPickAPI!.pick())
     if (picked === null) return { status: 'cancelled' }
     return typeof picked === 'string' && picked ? { status: 'picked', path: picked } : { status: 'failed' }
   } catch {
     return { status: 'failed' }
   }
 }
+
+/** How handing Connect with WakaTime to the system browser ended. */
+export type WakaTimeBrowserHandoff = 'opened' | 'unavailable' | 'failed'
+
+/**
+ * Hand Connect with WakaTime to the system browser, opening this dashboard's
+ * WakaTime panel there. Resolves 'opened' when the shell opened it,
+ * 'unavailable' with no bridge (a plain browser, the PWA, a remote-crew
+ * window), and 'failed' when the shell answers false or refuses; never throws.
+ */
+export async function openWakaTimeInBrowser(): Promise<WakaTimeBrowserHandoff> {
+  const api = window.wakatimeConnectAPI
+  if (typeof api?.openInBrowser !== 'function') return 'unavailable'
+  try {
+    return (await api.openInBrowser()) === true ? 'opened' : 'failed'
+  } catch {
+    return 'failed'
+  }
+}
+
 /**
  * Width reserved on the right for the Windows titleBarOverlay caption buttons
  * (minimize/maximize/close). The overlay is 138px wide at default DPI on
  * Windows 10/11. The header must not place interactive controls in this zone.
  */
 export const WIN_CAPTION_OVERLAY_WIDTH = 138
+
+/**
+ * CSS px a Windows drag strip must stop short of the right edge. The caption
+ * buttons are fixed in DIP, so the main process pushes their width for the
+ * current zoom as `--mc-win-drag-reserve` on <html>; a fixed 138 would reach
+ * over Minimize below 100% zoom. Falls back to 138 until that value arrives.
+ */
+export function winDragReservePx(
+  raw: string = document.documentElement.style.getPropertyValue('--mc-win-drag-reserve'),
+): number {
+  return parseFloat(raw) || WIN_CAPTION_OVERLAY_WIDTH
+}
 
 /**
  * Height of the caption band at the top of a frameless window: the 42px header
@@ -223,13 +278,15 @@ export const CAPTION_BAND_HEIGHT_PX = 42
  * viewer's close button next to the window's own.
  *
  * Non-zero on frameless Windows, frameless Linux, and inside an embedded
- * remote pane whose Windows host relays `.embedded-win-inset` on <html>
+ * remote pane whose host relays `.embedded-win-inset` or
+ * `.embedded-linux-inset` on <html>
  * (EmbeddedHostBridge). Read at render time, not module load, because that
  * class toggles at runtime.
  */
 export function overlayCaptionClearancePx(): number {
   if (isWinElectron || isLinuxFramelessElectron) return CAPTION_BAND_HEIGHT_PX
-  if (document.documentElement.classList.contains('embedded-win-inset')) return CAPTION_BAND_HEIGHT_PX
+  const root = document.documentElement.classList
+  if (root.contains('embedded-win-inset') || root.contains('embedded-linux-inset')) return CAPTION_BAND_HEIGHT_PX
   return 0
 }
 

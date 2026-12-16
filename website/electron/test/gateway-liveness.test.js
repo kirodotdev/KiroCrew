@@ -1,9 +1,10 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 const { test } = require("node:test");
 const assert = require("node:assert");
 const { createLivenessMonitor, RESUME_GRACE_MS } = require("../gateway-liveness");
 
 // Drive tick() directly with a stubbed probe — no timers, fully deterministic.
-function harness({ results, failureThreshold = 3, isWindowAlive = () => true } = {}) {
+function harness({ results, failureThreshold, isWindowAlive = () => true } = {}) {
   let i = 0;
   const events = [];
   const m = createLivenessMonitor({
@@ -51,6 +52,21 @@ test("a single failure then recovery does not fire, and emits recovered", async 
   await m.tick(); // recover before threshold
   assert.deepStrictEqual(events, ["recovered"]);
   assert.strictEqual(m.getState().consecutiveFailures, 0);
+});
+
+test("the default threshold rides out a five-miss stall and trips once on the sixth", async () => {
+  // A gateway busy with its startup work misses several probes and then answers.
+  const stalled = harness({ results: [false, false, false, false, false, true] });
+  for (let k = 0; k < 6; k++) await stalled.m.tick();
+  assert.deepStrictEqual(stalled.events, ["recovered"]);
+
+  const wedged = harness({ results: [false] });
+  for (let k = 0; k < 5; k++) await wedged.m.tick();
+  assert.deepStrictEqual(wedged.events, []);
+  await wedged.m.tick();
+  assert.deepStrictEqual(wedged.events, ["unresponsive"]);
+  await wedged.m.tick();
+  assert.deepStrictEqual(wedged.events, ["unresponsive"]);
 });
 
 test("failure counter resets after an intermittent success", async () => {
@@ -107,6 +123,58 @@ test("restart after firing re-arms for a new episode", async () => {
   m.stop();
 });
 
+test("a probe still outstanding when the monitor stops is dropped, not read as a wedge", async () => {
+  // A caller stops the monitor and then stops the gateway on purpose: the
+  // probe that was already in flight fails because of that stop, and must not
+  // trip recovery on the gateway being stopped.
+  const events = [];
+  let rejectProbe;
+  let probes = 0;
+  const m = createLivenessMonitor({
+    probe: () => {
+      probes += 1;
+      if (probes < 3) return Promise.reject(new Error("unresponsive"));
+      return new Promise((_resolve, reject) => { rejectProbe = reject; });
+    },
+    onUnresponsive: () => events.push("unresponsive"),
+    onRecovered: () => events.push("recovered"),
+    failureThreshold: 3,
+    log: () => {},
+  });
+  await m.tick(); // 1
+  await m.tick(); // 2
+  const third = m.tick(); // outstanding
+  m.stop();
+  rejectProbe(new Error("connection refused"));
+  await third;
+  assert.deepStrictEqual(events, []);
+  assert.strictEqual(m.getState().fired, false);
+  assert.strictEqual(m.getState().consecutiveFailures, 2, "the dropped probe is not counted");
+});
+
+test("a probe that resolves after the monitor stops emits nothing", async () => {
+  const events = [];
+  let resolveProbe;
+  let probes = 0;
+  const m = createLivenessMonitor({
+    probe: () => {
+      probes += 1;
+      if (probes < 2) return Promise.reject(new Error("unresponsive"));
+      return new Promise((resolve) => { resolveProbe = resolve; });
+    },
+    onUnresponsive: () => events.push("unresponsive"),
+    onRecovered: () => events.push("recovered"),
+    failureThreshold: 3,
+    log: () => {},
+  });
+  await m.tick(); // 1 failure
+  const second = m.tick();
+  m.stop();
+  resolveProbe();
+  await second;
+  assert.deepStrictEqual(events, []);
+});
+
 // ---------------------------------------------------------------------------
 // The probe the monitor polls WITH. Field report (Windows desktop, 0.6.x): a
 // gateway whose event loop lagged 1-9s under a full test run answered every
@@ -154,8 +222,8 @@ test("the post-handoff probe waits longer than the boot poll before counting a m
   // The boot poll's 2s is the number this must NOT be: a loop blocked 2-9s by
   // disk I/O still answers, and killing it orphans every subagent for nothing.
   assert.ok(LIVENESS_PROBE_TIMEOUT_MS > 2000, `budget ${LIVENESS_PROBE_TIMEOUT_MS}ms must exceed the 2s boot poll`);
-  // …and short enough that three misses at the 10s poll cadence still land
-  // near the in-process watchdog's 25s budget rather than long after it.
+  // …and no longer than one poll interval, so the next tick never finds it
+  // still in flight and skips its count.
   assert.ok(LIVENESS_PROBE_TIMEOUT_MS <= 10_000, "one probe must not outlast the poll interval");
   const httpMod = recordingHttp();
   const probe = createBackendProbe({ httpMod, url: "http://localhost:5476/api/status" });
@@ -202,7 +270,7 @@ test("the supervisor polls liveness with the wider probe, not the boot poll's ch
   // would silently reintroduce the 2s budget.
   const fs = require("node:fs");
   const path = require("node:path");
-  const source = fs.readFileSync(path.join(__dirname, "..", "gateway-supervisor.js"), "utf8");
+  const source = readSource(path.join(__dirname, "..", "gateway-supervisor.js"), "utf8");
   const start = source.indexOf("function startLivenessMonitor(");
   assert.ok(start >= 0, "startLivenessMonitor exists");
   const body = source.slice(start, source.indexOf("livenessMonitor.start();", start));
@@ -224,6 +292,7 @@ function suspendHarness(plan) {
     },
     onUnresponsive: () => events.push("unresponsive"),
     now: () => clock.t,
+    failureThreshold: 3,
     intervalMs: 10_000,
     log: () => {},
   });

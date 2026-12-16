@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
+from kiro_crew.messaging.commands import COMPACT_ACCOUNT_CHANGED_TEXT
 from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.teams.client import TeamsInbound
 from kiro_crew.teams.transport_dispatch import TeamsDispatcher
@@ -49,7 +50,7 @@ class _Provider:
     def has_active_turn(self) -> bool:
         return self._active
 
-    async def steer(self, text: str) -> bool:
+    async def steer(self, text: str, *, origin: str = "user") -> bool:
         self.steered.append(text)
         return self._steer_result
 
@@ -167,6 +168,13 @@ class _Sessions:
         self.acquired.append(key)
         return self._acquire
 
+    #: True models a session the Kiro account check flagged: ``try_acquire``
+    #: refuses it while it stays registered.
+    retiring = False
+
+    def is_retiring(self, key) -> bool:
+        return self.retiring
+
     def has_session(self, key) -> bool:
         return self._has_session
 
@@ -223,6 +231,25 @@ class _Client:
         pass
 
 
+class _RunningTurn:
+    """The running turn's renderer, as far as a mid-turn fold touches it.
+
+    Each note is logged in the client's own post order, so a test can see whether
+    the turn learned of the fold before the receipt was posted.
+    """
+
+    def __init__(self, client: "_Client") -> None:
+        self._client = client
+        self.noted = 0
+
+    def note_message_below(self) -> None:
+        self.noted += 1
+        self._client.sent.append(("", _NOTED, ""))
+
+
+_NOTED = "<the running turn was told>"
+
+
 def _cfg():
     return SimpleNamespace(
         agent=SimpleNamespace(default_agent="", approval_mode="interactive"),
@@ -241,6 +268,7 @@ def _dispatcher(sessions, client):
         sessions=sessions,
         ctx_builder=_Ctx(),
         cfg=_cfg(),
+        allowed_emails={_EMAIL},
         agent=None,
         conv_log=None,
         approval_mode="interactive",
@@ -274,6 +302,27 @@ class TestMidTurnMessage:
         assert provider.steered == ["also check the logs"]
         assert client.sent == [("CONV", "🫡 Folded into the reply in progress.", _SVC)]
         assert sessions.successes == []
+
+    @pytest.mark.parametrize(("steer_result", "noted"), [(True, 1), (False, 0)])
+    @pytest.mark.asyncio
+    async def test_only_a_fold_tells_the_running_turn_a_message_sits_below(
+        self, steer_result: bool, noted: int
+    ) -> None:
+        """The answer must land below the follow-up and its receipt, not in the bubble."""
+        client = _Client()
+        running = _RunningTurn(client)
+        sessions = _Sessions(_Provider(steer_result=steer_result), busy=[True, True])
+        d = _dispatcher(sessions, client)
+        d._active_renderers[d._session_key(_EMAIL)] = running  # type: ignore[assignment]
+
+        await d.handle_message(_inbound("also check the logs"))
+
+        assert running.noted == noted
+        if noted:
+            # Before the receipt: an answer finishing while it posts must not
+            # be edited into the bubble above it.
+            posted = [body for _, body, _ in client.sent]
+            assert posted.index(_NOTED) < posted.index("🫡 Folded into the reply in progress.")
 
     @pytest.mark.asyncio
     async def test_refused_steer_queues_instead_of_losing_the_message(self) -> None:
@@ -374,6 +423,20 @@ class TestCompactCommand:
         await d.handle_message(_inbound("/compact"))
 
         assert "try `/compact` again shortly" in client.sent[0][1]
+        assert sessions.released == []
+
+    @pytest.mark.asyncio
+    async def test_flagged_session_says_the_account_changed(self) -> None:
+        # The Kiro account check flagged the session without retiring it: try_acquire
+        # refuses it while has_session still answers True, and no reply is running.
+        sessions = _Sessions(_Provider(), acquire=False, has_session=True)
+        sessions.retiring = True
+        client = _Client()
+        d = _dispatcher(sessions, client)
+
+        await d.handle_message(_inbound("/compact"))
+
+        assert client.sent[0][1] == f"ℹ️ {COMPACT_ACCOUNT_CHANGED_TEXT}"
         assert sessions.released == []
 
     @pytest.mark.asyncio

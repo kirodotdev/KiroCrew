@@ -16,7 +16,10 @@ Two halves, split the way the guide and the change cards are:
   - ``POST /api/member/self/update`` writes the presentation fields a crewmate
     owns (:data:`kiro_crew.members.SELF_EDITABLE_FIELDS`) at once, records the
     change for undo (:mod:`member_self_changes`) and draws one row with an Undo
-    in the crewmate's chat (:mod:`chat_cards`, surface ``self``).
+    in the crewmate's chat (:mod:`chat_cards`, surface ``self``). A display name
+    that moved also renames the crewmate's home folder
+    (:func:`mate_folders.follow_display_name`), the way the crew editor's own
+    save does, and so does taking that change back.
   - ``POST /api/member/self/propose`` turns a named request (a model, an
     approval mode, a tools draft) into the existing change card for the
     caller's own member: the crewmate names what it wants, the card engine
@@ -32,7 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
@@ -71,12 +74,45 @@ SELF_PROPOSALS: dict[str, str] = {
     "key_results": "crewmate.key_results",
     # Which check-ins run and when (``set_check_ins``), once the user confirms.
     "check_ins": "crewmate.check_ins",
+    # The crewmate's one offer to write its own Dashboard page
+    # (``offer_dashboard_page``): the yes wakes it to write the page.
+    "dashboard_page": "crewmate.dashboard_page",
+    # Deletes and edits of the crewmate's own facts, experiences and lessons
+    # (``propose_memory_changes``), each row ticked or unticked by the user.
+    "memory": "crewmate.memory",
 }
 
 #: The requests a crewmate may make in its own thread from a turn the user did
 #: not send (``handlers.guide.REQ_OWN_GOAL_TURN``): its own goal, milestones
-#: and check-ins, each still a card the user decides.
-OWN_GOAL_PROPOSALS = frozenset({"goal", "key_results", "check_ins"})
+#: and check-ins, each still a card the user decides. A capabilities card that
+#: only adds servers this gateway already runs is admitted too
+#: (:func:`_gateway_servers_only`).
+OWN_GOAL_PROPOSALS = frozenset({"goal", "key_results", "check_ins", "dashboard_page"})
+
+
+def _gateway_servers_only(draft: Any) -> bool:
+    """Whether a capabilities *draft* only adds servers this gateway already runs.
+
+    The one capabilities card a crewmate may raise from a turn the user did not
+    send (a worker report naming a missing capability, a check-in): it brings in
+    no outside code, since each addition copies an entry the gateway already
+    runs, and it still changes nothing until the user presses it. A registry
+    install, a skill, or a raw operations draft stays user-turn only.
+    """
+    if not isinstance(draft, dict) or set(draft) != {"additions"}:
+        return False
+    additions = draft.get("additions")
+    return (
+        isinstance(additions, list)
+        and bool(additions)
+        and all(
+            isinstance(a, dict)
+            and a.get("source") == "gateway"
+            and isinstance(a.get("server"), str)
+            and set(a) <= {"server", "source", "auto_approve"}
+            for a in additions
+        )
+    )
 
 
 def _caller_member(request: web.Request, slot_key: str) -> tuple[str, str] | None:
@@ -97,9 +133,7 @@ def _not_writable(sk: str, operation: str) -> web.Response:
     # The crewmate's row cannot be published from here, e.g. one declared only
     # in ``config.local.json``: a refusal the model can say, never a 500.
     _audit(sk, operation, "denied", "member_not_writable")
-    return _deny(
-        409, "member_not_writable", "this crewmate's settings cannot be changed from the chat"
-    )
+    return _deny(409, "member_not_writable", "this Bot's settings cannot be changed from the chat")
 
 
 async def api_member_self_update(request: web.Request) -> web.Response:
@@ -124,8 +158,8 @@ async def api_member_self_update(request: web.Request) -> web.Response:
         return _refusal(exc)
     who = _caller_member(request, slot_key)
     if who is None:
-        _audit(sk, OP_UPDATE_SELF, "denied", "not a crewmate thread")
-        return _deny(403, "not_a_crewmate", "only a crewmate, in its own chat, can change itself")
+        _audit(sk, OP_UPDATE_SELF, "denied", "not a Bot thread")
+        return _deny(403, "not_a_crewmate", "only a Bot, in its own chat, can change itself")
     member, thread_store = who
     fields = body.get("fields")
     if not isinstance(fields, dict) or not fields:
@@ -173,6 +207,16 @@ async def api_member_self_update(request: web.Request) -> web.Response:
         chat_cards.record_self_change(state, rec)
         answer["change_id"] = rec["id"]
         answer["undoable"] = rec["undoable"]
+    if "display_name" in result["changed"]:
+        # The crewmate's home folder carries its display name, so a rename from
+        # its own chat renames the folder, exactly as the crew editor's save
+        # does (``agent_admin.crew_update``). Without this the sidebar keeps the
+        # old label until the next chat this crewmate opens renames the folder
+        # anyway (``mate_folders.ensure_mate_home``), and until then the folder
+        # disagrees with the Bots page and the thread title.
+        from kiro_crew.dashboard.mate_folders import follow_display_name
+
+        await follow_display_name(request.app.get("state"), member, thread_store, result["name"])
     _audit(sk, OP_UPDATE_SELF, "ok", ",".join(result["changed"]))
     return web.json_response(answer)
 
@@ -196,9 +240,9 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
         return _refusal(exc)
     who = _caller_member(request, slot_key)
     if who is None:
-        _audit(sk, OP_PROPOSE_SELF, "denied", "not a crewmate thread")
-        return _deny(403, "not_a_crewmate", "only a crewmate, in its own chat, can ask this")
-    member, _store = who
+        _audit(sk, OP_PROPOSE_SELF, "denied", "not a Bot thread")
+        return _deny(403, "not_a_crewmate", "only a Bot, in its own chat, can ask this")
+    member, thread_store = who
     name = body.get("request")
     if not isinstance(name, str) or name not in SELF_PROPOSALS:
         _audit(sk, OP_PROPOSE_SELF, "denied", "unknown_request")
@@ -209,7 +253,11 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
     if not isinstance(raw, dict):
         _audit(sk, OP_PROPOSE_SELF, "denied", "invalid_params")
         return _deny(400, "invalid_params", "'params' must be an object")
-    if request.get(REQ_OWN_GOAL_TURN) is True and name not in OWN_GOAL_PROPOSALS:
+    if (
+        request.get(REQ_OWN_GOAL_TURN) is True
+        and name not in OWN_GOAL_PROPOSALS
+        and not (name == "capabilities" and _gateway_servers_only(raw.get("draft")))
+    ):
         _audit(sk, OP_PROPOSE_SELF, "denied", "not a user turn")
         return _deny(
             403, "not_user_turn", "only a message the user sent in the dashboard can start this"
@@ -217,7 +265,21 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
     kind = SELF_PROPOSALS[name]
     params: dict[str, Any]
     if name == "capabilities":
-        params = {"member": member, "draft": raw.get("draft")}
+        from kiro_crew.mate_capability_catalog import AdditionError
+
+        try:
+            params = await capability_params(request.app, member, raw)
+        except AdditionError as exc:
+            _audit(sk, OP_PROPOSE_SELF, "denied", exc.code)
+            status = 409 if exc.code == "no_crewmate_file" else 400
+            if exc.fix:
+                # ``remediation``: the key the tools' HTTP error decoder keeps
+                # (``mcp_core_parts.gateway._http_error_body``).
+                return web.json_response(
+                    {"error": exc.message, "code": exc.code, "remediation": exc.fix},
+                    status=status,
+                )
+            return _deny(status, exc.code, exc.message)
     elif name == "goal":
         if "long_term" not in raw or set(raw) - {"long_term", "goal_id"}:
             _audit(sk, OP_PROPOSE_SELF, "denied", "invalid_params")
@@ -228,8 +290,28 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
             _audit(sk, OP_PROPOSE_SELF, "denied", "invalid_params")
             return _deny(400, "invalid_params", "'key_results' takes only items")
         params = {"member": member, "items": raw.get("items")}
+    elif name == "memory":
+        from kiro_crew.dashboard.handlers.member_memory_self import memory_params
+
+        refused, params = await memory_params(sk, member, thread_store, raw)
+        if refused is not None:
+            return refused
+    elif name == "dashboard_page":
+        if raw:
+            _audit(sk, OP_PROPOSE_SELF, "denied", "invalid_params")
+            return _deny(400, "invalid_params", "'dashboard_page' takes no params")
+        params = {"member": member}
     elif name == "check_ins":
-        allowed_ci = {"daily", "weekly", "monthly", "weekday", "month_day", "time"}
+        allowed_ci = {
+            "daily",
+            "weekly",
+            "monthly",
+            "heartbeat",
+            "weekday",
+            "month_day",
+            "time",
+            "interval",
+        }
         if not raw or set(raw) - allowed_ci:
             _audit(sk, OP_PROPOSE_SELF, "denied", "invalid_params")
             return _deny(
@@ -245,9 +327,76 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
                 400, "invalid_params", f"'{name}' takes only " + ", ".join(sorted(allowed))
             )
         params = {"name": member, "fields": fields}
+    extra = {"claim": _page_offer_claim(member)} if name == "dashboard_page" else {}
     return await propose_for_caller(
-        request, slot_key, sk, kind=kind, params=params, reason=body.get("reason")
+        request, slot_key, sk, kind=kind, params=params, reason=body.get("reason"), **extra
     )
+
+
+async def capability_params(app: Any, member: str, raw: dict[str, Any]) -> dict[str, Any]:
+    """The ``crewmate.capabilities`` params for *member*'s ``request_capabilities`` *raw* params.
+
+    Named additions (find_capabilities' catalog) are resolved by the gateway into
+    operations with where each comes from; the caller never supplies a transport
+    or an origin for one. Raises :class:`~kiro_crew.mate_capability_catalog.AdditionError`.
+    """
+    from kiro_crew.dashboard.handlers.member_capability_catalog import additions_to_draft
+
+    draft = raw.get("draft")
+    if isinstance(draft, dict) and "additions" in draft:
+        resolved, origins = await additions_to_draft(app, member, draft)
+        return {"member": member, "draft": resolved, "origins": origins}
+    return {"member": member, "draft": draft}
+
+
+def _page_offer_claim(member: str) -> Callable[[], Awaitable[Callable[[], Awaitable[None]]]]:
+    """The asked-once write for *member*'s page offer, run before its card is shown.
+
+    Asked-once counts from here: a yes, a no and an expiry all leave this record, so no
+    later wake asks again (``dashboard.page_offer``). A crewmate asked before is
+    refused here (``already_asked``), on the raise only, so a re-preview of the card
+    that wrote the record still works. A record that cannot be written refuses the
+    card, and a card that is then not published takes the record back.
+    """
+    from kiro_crew import dashboard_agentic
+    from kiro_crew.dashboard import page_offer
+    from kiro_crew.dashboard.change_cards import CardError
+
+    async def claim() -> Callable[[], Awaitable[None]]:
+        try:
+            slug = await asyncio.to_thread(members_mod.member_slug, member)
+            asked = await asyncio.to_thread(page_offer.was_asked, slug)
+        except Exception:
+            logger.warning("page offer for %s could not be read", member, exc_info=True)
+            raise CardError(
+                503, "page_offer_write_failed", "the page offer could not be recorded"
+            ) from None
+        if asked:
+            raise CardError(
+                409,
+                "already_asked",
+                "you already offered your Dashboard page once; it is not asked again",
+            )
+        try:
+            target = await asyncio.to_thread(dashboard_agentic.page_offer_target, slug) or {}
+            await asyncio.to_thread(
+                page_offer.record_asked,
+                slug,
+                str(target.get("replaces") or ""),
+                str(target.get("template_id") or ""),
+            )
+        except Exception:
+            logger.warning("page offer for %s could not be recorded", member, exc_info=True)
+            raise CardError(
+                503, "page_offer_write_failed", "the page offer could not be recorded"
+            ) from None
+
+        async def undo() -> None:
+            await asyncio.to_thread(page_offer.forget_asked, slug)
+
+        return undo
+
+    return claim
 
 
 async def api_member_self_undo(request: web.Request) -> web.Response:
@@ -303,11 +452,19 @@ async def api_member_self_undo(request: web.Request) -> web.Response:
         status = 403 if exc.code == "not_a_crewmate" else 409
         return _deny(status, exc.code, str(exc))
     except (UnknownMemoryStore, MemberAlreadyExists, MemberApprovalConflict):
-        return _deny(409, "member_not_writable", "this crewmate's settings cannot be changed here")
+        return _deny(409, "member_not_writable", "this Bot's settings cannot be changed here")
     undone = member_self_changes.mark_undone(change_id) or {**rec, "status": "undone"}
     state = request.app["state"]
     await chat_cards.load_conversation_window(state, undone)
     chat_cards.record_self_change_status(state, undone)
+    if "display_name" in result["changed"]:
+        # Taking a rename back is a rename: the folder follows the restored
+        # name the same way it follows the new one.
+        from kiro_crew.dashboard.mate_folders import follow_display_name
+
+        await follow_display_name(
+            request.app.get("state"), rec["member"], rec["memory_store"], result["name"]
+        )
     return web.json_response(
         {"ok": True, "member": rec["member"], "changed": result["changed"], "status": "undone"}
     )

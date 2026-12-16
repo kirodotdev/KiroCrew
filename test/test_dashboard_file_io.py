@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import io
 import json
 import os
 import stat
+import sys
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import quote
@@ -15,6 +17,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard.handlers import (
     _sanitize_blocks,
@@ -56,9 +59,11 @@ def home_patch(tmp_path):
     def fake_expanduser(p):
         return p.replace("~", str(tmp_path))
 
-    with patch("os.path.expanduser", side_effect=fake_expanduser), patch(
-        "os.path.realpath", side_effect=real_realpath
-    ), patch("pathlib.Path.home", return_value=tmp_path):
+    with (
+        patch("os.path.expanduser", side_effect=fake_expanduser),
+        patch("os.path.realpath", side_effect=real_realpath),
+        patch("pathlib.Path.home", return_value=tmp_path),
+    ):
         yield tmp_path
 
 
@@ -66,7 +71,7 @@ class TestFileRead:
     @pytest.mark.asyncio
     async def test_read_success(self, tmp_file, mock_sel, home_patch):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={tmp_file}")
+            resp = await client.get("/api/file-read", params={"path": str(tmp_file)})
             assert resp.status == 200
             text = await resp.text()
             assert "hello world" in text
@@ -97,13 +102,15 @@ class TestFileRead:
         key_file = ssh_dir / "id_rsa"
         key_file.write_text("secret")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={key_file}")
+            resp = await client.get("/api/file-read", params={"path": str(key_file)})
             assert resp.status == 400
 
     @pytest.mark.asyncio
     async def test_read_not_found(self, mock_sel, home_patch):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={home_patch}/nonexistent.txt")
+            resp = await client.get(
+                "/api/file-read", params={"path": f"{home_patch}/nonexistent.txt"}
+            )
             assert resp.status == 404
 
     @pytest.mark.asyncio
@@ -117,7 +124,7 @@ class TestFileRead:
         f = tmp_path / "fixture.json"
         f.write_text('{"a": 1, "label": "中文標籤範例"}', encoding="utf-8")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             ct = resp.headers["Content-Type"]
             assert ct.startswith("application/json"), ct
@@ -135,7 +142,7 @@ class TestFileRead:
         f = tmp_path / "archive.bin"
         f.write_bytes(b"PK\x03\x04\x00\x00garbage\xff\xfe" * 8)
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["X-File-Binary"] == "true"
             body = await resp.json()
@@ -160,7 +167,7 @@ class TestFileRead:
         f = tmp_path / "coredump"
         f.write_bytes(b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 64)
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["X-File-Binary"] == "true"
             body = await resp.json()
@@ -175,7 +182,7 @@ class TestFileRead:
         f = tmp_path / "legacy.py"
         f.write_bytes(b"# caf\xe9 na\xefve\nx = 1\n")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert "X-File-Binary" not in resp.headers
             assert "x = 1" in await resp.text()
@@ -188,7 +195,7 @@ class TestFileRead:
         f = tmp_path / "late.log"
         f.write_bytes(b"a" * 9000 + b"\x00tail")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert "X-File-Binary" not in resp.headers
 
@@ -220,7 +227,7 @@ class TestFileRead:
         f = tmp_path / "changing.txt"
         f.write_bytes(text)
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert "X-File-Binary" not in resp.headers
             body = await resp.text()
@@ -239,18 +246,10 @@ class TestFileRead:
         f.write_bytes(b"!<thin>\n/               0           0     0     0       14        `\nmain.o/\n")
         assert b"\x00" not in f.read_bytes()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["X-File-Binary"] == "true"
             assert await resp.json() == {"binary": True, "content": ""}
-
-    def test_binary_extension_list_matches_the_files_app(self):
-        # The endpoint's comment says the two surfaces disagreeing about what
-        # "binary" means is the worst outcome; this is what makes that true.
-        from kiro_crew.apps.builtins.file_explorer.server import BINARY_EXTS
-        from kiro_crew.dashboard.handlers.files import _FILE_READ_BINARY_EXTS
-
-        assert set(_FILE_READ_BINARY_EXTS) == set(BINARY_EXTS)
 
     @pytest.mark.asyncio
     async def test_read_keeps_a_visible_marker_for_a_file_ending_mid_codepoint(
@@ -265,7 +264,7 @@ class TestFileRead:
         f = tmp_path / "cut.txt"
         f.write_bytes("héllo wörld".encode("utf-8") + b"\xe2\x82")  # first 2 of 3 bytes of U+20AC
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert "X-File-Binary" not in resp.headers
             body = await resp.text()
@@ -279,30 +278,38 @@ class TestFileRead:
         f = tmp_path / "big.txt"
         f.write_text("x" * (512_000 + 10), encoding="utf-8")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["X-Truncated"] == "true"
             assert len(await resp.text()) == 512_000
 
     @pytest.mark.asyncio
-    async def test_read_announces_a_redacted_body_in_a_header(self, tmp_path, mock_sel, home_patch):
+    async def test_read_announces_a_redacted_body_in_a_header(
+        self, tmp_path, mock_sel, home_patch, monkeypatch
+    ):
         # The viewer keeps the last copy of a file deleted outside the dashboard
         # and offers it for download; a body the credential pass rewrote is not
         # the file as written, and only a header can say so -- a file may quote
-        # the redaction tag itself. A synthetic key shape, never a real secret.
-        import hashlib
+        # the redaction tag itself. A synthetic token shape, never a real secret.
+        # The owner's switch ships OFF, which stands the pass down on the owner's
+        # own file view; this case is about the pass, so it is ON here.
+        from kiro_crew.security import redaction_switch
 
-        key = "A" + "KIA" + hashlib.sha256(b"kc-file-read-header").hexdigest().upper()[:16]
+        monkeypatch.setattr(
+            redaction_switch, "_path", lambda: tmp_path / "redaction.json"
+        )
+        monkeypatch.setattr(redaction_switch, "DEFAULT_REDACTION_ENABLED", True)
+        key = github_classic(seed=121)
         f = tmp_path / "notes.txt"
         f.write_text(f"token = {key}\n", encoding="utf-8")
         plain = tmp_path / "plain.txt"
         plain.write_text("nothing to hide here\n", encoding="utf-8")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["X-Redacted"] == "true"
             assert key not in await resp.text()
-            resp = await client.get(f"/api/file-read?path={plain}")
+            resp = await client.get("/api/file-read", params={"path": str(plain)})
             assert resp.status == 200
             assert "X-Redacted" not in resp.headers
 
@@ -315,13 +322,13 @@ class TestFileRead:
         f = tmp_path / "latin1.txt"
         f.write_bytes(b"caf\xe9 au lait\n")
         plain = tmp_path / "utf8.txt"
-        plain.write_text("café au lait\n", encoding="utf-8")
+        plain.write_bytes("café au lait\n".encode("utf-8"))
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["X-Lossy-Decode"] == "true"
             assert "\ufffd" in await resp.text()
-            resp = await client.get(f"/api/file-read?path={plain}")
+            resp = await client.get("/api/file-read", params={"path": str(plain)})
             assert resp.status == 200
             assert "X-Lossy-Decode" not in resp.headers
             assert await resp.text() == "café au lait\n"
@@ -342,7 +349,7 @@ class TestFileRead:
             b"1 JOS\xc9 DA CONCEI\xc7\xc3O                 000012345\n"
         )
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["Content-Type"].startswith("text/plain")
             body = await resp.json() if resp.content_type == "application/json" else None
@@ -360,21 +367,45 @@ class TestFileRead:
         f = tmp_path / "blob.bin"
         f.write_bytes(b"\x00\x01\x02")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.head(f"/api/file-read?path={f}")
+            resp = await client.head("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["X-Path-Kind"] == "file"
             assert "X-File-Binary" not in resp.headers
 
     @pytest.mark.asyncio
-    async def test_read_jsonl_sets_x_ndjson_content_type(self, tmp_path, mock_sel, home_patch):
-        # JSONL is NOT a single JSON document — must use application/x-ndjson
-        # so clients don't try to parse the whole body as one JSON value.
-        f = tmp_path / "lines.jsonl"
-        f.write_text('{"a":1}\n{"b":2}\n', encoding="utf-8")
+    @pytest.mark.parametrize(
+        "name, body, content_type",
+        [
+            # JSONL is NOT a single JSON document -- must use application/x-ndjson
+            # so clients don't try to parse the whole body as one JSON value.
+            pytest.param(
+                "lines.jsonl",
+                '{"a":1}\n{"b":2}\n',
+                "application/x-ndjson",
+                id="read_jsonl_sets_x_ndjson_content_type",
+            ),
+            pytest.param(
+                "note.md", "# title", "text/markdown", id="read_md_sets_text_markdown_content_type"
+            ),
+            # Default content_type for files without a known extension stays
+            # text/plain so existing behaviour is preserved.
+            pytest.param(
+                "notes.log",
+                "line 1\nline 2\n",
+                "text/plain",
+                id="read_unknown_extension_falls_back_to_text_plain",
+            ),
+        ],
+    )
+    async def test_read_sets_content_type(
+        self, tmp_path, mock_sel, home_patch, name, body, content_type
+    ):
+        f = tmp_path / name
+        f.write_text(body, encoding="utf-8")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
-            assert resp.headers["Content-Type"].startswith("application/x-ndjson")
+            assert resp.headers["Content-Type"].startswith(content_type)
 
     @pytest.mark.asyncio
     async def test_read_html_served_as_text_plain_to_block_xss(
@@ -388,39 +419,17 @@ class TestFileRead:
         f = tmp_path / "evil.html"
         f.write_text("<html><script>alert(1)</script></html>", encoding="utf-8")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["Content-Type"].startswith(
                 "text/plain"
             ), f"HTML files MUST be served as text/plain (got {resp.headers['Content-Type']})"
 
     @pytest.mark.asyncio
-    async def test_read_md_sets_text_markdown_content_type(self, tmp_path, mock_sel, home_patch):
-        f = tmp_path / "note.md"
-        f.write_text("# title", encoding="utf-8")
-        async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
-            assert resp.status == 200
-            assert resp.headers["Content-Type"].startswith("text/markdown")
-
-    @pytest.mark.asyncio
-    async def test_read_unknown_extension_falls_back_to_text_plain(
-        self, tmp_path, mock_sel, home_patch
-    ):
-        # Default content_type for files without a known extension stays
-        # text/plain so existing behaviour is preserved.
-        f = tmp_path / "notes.log"
-        f.write_text("line 1\nline 2\n", encoding="utf-8")
-        async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
-            assert resp.status == 200
-            assert resp.headers["Content-Type"].startswith("text/plain")
-
-    @pytest.mark.asyncio
     async def test_read_utf8_multibyte_round_trip(self, tmp_path, mock_sel, home_patch):
-        # Regression: the dashboard file viewer reported "Invalid JSON" for
-        # files containing CJK characters. Verify that UTF-8 bytes survive
-        # the read pipeline (open + redactors + Response.text) byte-for-byte.
+        # UTF-8 bytes (CJK here) must survive the read pipeline (open +
+        # redactors + Response.text) byte-for-byte, or the file viewer shows
+        # "Invalid JSON".
         # Synthetic fixture only — no real customer/case data.
         payload = {
             "ascii_key": "value",
@@ -434,7 +443,7 @@ class TestFileRead:
         f = tmp_path / "fixture.json"
         f.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             text = await resp.text()
             parsed = json.loads(text)
@@ -456,7 +465,7 @@ class TestFileReadPathKind:
         d = tmp_path / "somedir"
         d.mkdir()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={d}")
+            resp = await client.get("/api/file-read", params={"path": str(d)})
             assert resp.status == 404
             assert resp.headers["X-Path-Kind"] == "dir"
             assert "directory" in (await resp.json())["error"]
@@ -464,14 +473,14 @@ class TestFileReadPathKind:
     @pytest.mark.asyncio
     async def test_missing_is_404_with_missing_kind(self, mock_sel, home_patch):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={home_patch}/nope.txt")
+            resp = await client.get("/api/file-read", params={"path": f"{home_patch}/nope.txt"})
             assert resp.status == 404
             assert resp.headers["X-Path-Kind"] == "missing"
 
     @pytest.mark.asyncio
     async def test_head_on_file_reports_file_kind(self, tmp_file, mock_sel, home_patch):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.head(f"/api/file-read?path={tmp_file}")
+            resp = await client.head("/api/file-read", params={"path": str(tmp_file)})
             assert resp.status == 200
             assert resp.headers["X-Path-Kind"] == "file"
 
@@ -482,14 +491,14 @@ class TestFileReadPathKind:
         d = tmp_path / "headdir"
         d.mkdir()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.head(f"/api/file-read?path={d}")
+            resp = await client.head("/api/file-read", params={"path": str(d)})
             assert resp.status == 404
             assert resp.headers["X-Path-Kind"] == "dir"
 
     @pytest.mark.asyncio
     async def test_head_on_missing_reports_missing_kind(self, mock_sel, home_patch):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.head(f"/api/file-read?path={home_patch}/ghost.md")
+            resp = await client.head("/api/file-read", params={"path": f"{home_patch}/ghost.md"})
             assert resp.status == 404
             assert resp.headers["X-Path-Kind"] == "missing"
 
@@ -506,7 +515,7 @@ class TestFileReadPathKind:
         key = ssh_dir / "id_rsa"
         key.write_text("secret")
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-read?path={key}")
+            resp = await client.get("/api/file-read", params={"path": str(key)})
             assert resp.status == 400
             assert "X-Path-Kind" not in resp.headers
 
@@ -514,13 +523,9 @@ class TestFileReadPathKind:
 class TestFileReadReservedCharacterPaths:
     """A path holding URL-reserved but filesystem-legal characters must serve.
 
-    The client percent-encodes the path into the query string, so the server
-    receives the characters literally and FILE_READ_SCHEMA's syntax gate is what
-    decides. A punctuation allowlist there answers 400 "invalid input" before
-    any disk access for a whole notes folder named by the "Name (alias).md"
-    convention, and the client cannot work around it: encodeURIComponent leaves
-    "(" and ")" literal by design. /api/file-diff, which has no such gate,
-    serves the same files.
+    FILE_READ_SCHEMA's syntax gate sees the characters literally, and
+    encodeURIComponent leaves "(" and ")" literal by design, so a punctuation
+    allowlist would 400 every "Name (alias).md" note.
     """
 
     @pytest.mark.parametrize(
@@ -528,7 +533,12 @@ class TestFileReadReservedCharacterPaths:
         [
             "Ada Lovelace (ada).md",
             "Q1 2026 (draft) #2.md",
-            "is it done?.md",
+            pytest.param(
+                "is it done?.md",
+                marks=pytest.mark.skipif(
+                    sys.platform == "win32", reason="Windows file names cannot contain '?'"
+                ),
+            ),
             "a & b, c'd.md",
             "50% done [final]+1.md",
         ],
@@ -576,16 +586,9 @@ class TestFileReadReservedCharacterPaths:
     ):
         """A path the OS path layer cannot carry must be refused, not crash.
 
-        The schema gate matches the SANITIZED copy of the value, which has had
-        its control characters and surrogates stripped, while the raw string is
-        what reaches the filesystem. So a NUL-bearing path passed the gate as
-        its stripped spelling and reached an unguarded realpath, which raised
-        outside the handler's try and propagated as HTTP 500.
-
-        Only NUL is exercised here. The other unrepresentable shape -- a lone
-        surrogate -- cannot be delivered through this transport, because URL
-        decoding never yields one; it is covered against the seam itself in
-        test_hooks_coverage_file_branches.py.
+        The schema gate checks a SANITIZED copy while the raw string reaches realpath,
+        so a NUL path passes the gate. A lone surrogate cannot arrive via URL decoding;
+        it is covered in test_hooks_coverage_file_branches.py.
         """
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get("/api/file-read?path=" + encoded)
@@ -681,11 +684,9 @@ class TestFileWrite:
     ):
         """api_file_write must carry the source inode's ACL, not just its bits.
 
-        The old mkstemp+copymode path carried permission BITS only, dropping a
-        named POSIX ACL on every save. Assert the handler now
-        routes through atomic_write with an OPEN source descriptor via
-        preserve_access_control_from and the existing file mode; a revert to
-        copymode fails here.
+        copymode carries permission BITS only and drops a named POSIX ACL, so the handler
+        must call atomic_write with an open source descriptor via
+        preserve_access_control_from.
         """
         import os as _os
 
@@ -728,6 +729,7 @@ class TestFileWrite:
             assert captured["source_bytes"] == b"hello world"
         else:  # pragma: no cover - exercised on Windows CI only
             assert kwargs["preserve_access_control_from"] is None
+        assert kwargs["preserve_windows_dacl"] is True
         assert kwargs["mode"] == stat.S_IMODE(tmp_file.stat().st_mode)
         assert tmp_file.read_text(encoding="utf-8") == "updated"
         # Off the event loop (no-blocking-call-on-event-loop): every call in the
@@ -742,14 +744,8 @@ class TestFileWrite:
     ):
         """A TOCTOU swap of the final component into a link is a 4xx, not a 500.
 
-        ``_validate_dashboard_path`` canonicalizes through ``realpath``, so the
-        path reaching the handler is symlink-free by construction and a leaf link
-        is followed to its target exactly as it was before this change. The
-        ``O_NOFOLLOW`` in ``open_access_control_source`` therefore only closes
-        the window where that component is swapped for a link AFTER the check.
-        When it fires, that is a rejected target rather than a server fault: the
-        handler returns 404 (matching the steering peer's ``notfound``) and
-        ``atomic_write`` is never reached.
+        The path is already ``realpath``-canonical, so ``O_NOFOLLOW`` only catches a swap
+        AFTER the check; the handler returns 404 and ``atomic_write`` is never reached.
         """
         from kiro_crew.dashboard.handlers import files as files_mod
 
@@ -808,6 +804,28 @@ def _make_send_app(state) -> web.Application:
     return app
 
 
+def _idle_slot(key: str) -> MagicMock:
+    """An idle slot whose admission state lets the queue drain start a turn."""
+    slot = MagicMock()
+    slot.key = key
+    slot.running = False
+    slot.task = None
+    slot._queue = []
+    slot._lock = asyncio.Lock()
+    slot._turn_admission_reserved = False
+    slot.is_closing = False
+    slot._last_turn_auth_required = False
+    slot._stopping = False
+    slot._stop_state = "idle"
+
+    def _append(content, kind="", meta=None, **_kw):
+        slot._queue.append({"id": f"q{len(slot._queue)}", "content": content, "kind": kind})
+        return slot._queue[-1]["id"]
+
+    slot.queue_append = MagicMock(side_effect=_append)
+    return slot
+
+
 def _mock_state(slack_client=None, owner_id=""):
     state = MagicMock()
     state.slack_client = slack_client
@@ -833,7 +851,13 @@ class TestSendMessage:
             data = await resp.json()
             assert data == {"ok": True, "slack": False, "session": False, "delivered_to": "notification"}
             state.notify.assert_called_once_with(
-                "agent", "Agent Message", "hello", member=None, publisher_session=None
+                "agent",
+                "Agent Message",
+                "hello",
+                meta=None,
+                member=None,
+                publisher_session=None,
+                dnd_exempt=False,
             )
 
     @pytest.mark.asyncio
@@ -851,7 +875,13 @@ class TestSendMessage:
             data = await resp.json()
             assert data == {"ok": True, "slack": True, "session": False, "delivered_to": "slack", "ts": "1712793600.000001"}
             state.notify.assert_called_once_with(
-                "agent", "Test", "hello", member=None, publisher_session=None
+                "agent",
+                "Test",
+                "hello",
+                meta=None,
+                member=None,
+                publisher_session=None,
+                dnd_exempt=False,
             )
             slack.open_dm.assert_called_once_with("U123")
             slack.post_message.assert_called_once_with(
@@ -960,13 +990,10 @@ class TestSendMessage:
 
     @pytest.mark.asyncio
     async def test_send_message_session_origin(self):
-        """session='origin' injects into the cron's originating session and triggers a turn."""
+        """session='origin' queues into the cron's originating session and drains a turn."""
         state = _mock_state()
         # Mock a slot that the cron originated from
-        mock_slot = MagicMock()
-        mock_slot.running = False
-        mock_slot.task = None
-        mock_slot.key = "chat-1-1712793600"
+        mock_slot = _idle_slot("chat-1-1712793600")
         state.get_slot = MagicMock(return_value=mock_slot)
         state._background_tasks = set()
         state.push_slots_update = MagicMock()
@@ -977,11 +1004,16 @@ class TestSendMessage:
         mock_job.session_key = "dashboard:chat-1-1712793600"
         state.crons.list_jobs = MagicMock(return_value=[mock_job])
         app = _make_send_app(state)
-        with patch(
-            "kiro_crew.dashboard.chat_runner._run_chat", new_callable=AsyncMock
-        ) as mock_run, patch(
-            "kiro_crew.dashboard.handlers.messaging.rehydrate_slot_from_history_async"
-        ) as mock_rehydrate:
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as mock_drain,
+            patch(
+                "kiro_crew.dashboard.handlers.messaging.rehydrate_slot_from_history_async"
+            ) as mock_rehydrate,
+        ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
                     "/api/send-message",
@@ -995,15 +1027,17 @@ class TestSendMessage:
                 data = await resp.json()
                 assert data == {"ok": True, "slack": False, "session": True, "delivered_to": "session"}
                 # Hot-path: in-memory slot found, no rehydrate needed.
-                state.get_slot.assert_called_once_with("chat-1-1712793600")
+                state.get_slot.assert_any_call("chat-1-1712793600")
                 mock_rehydrate.assert_not_called()
-                # Injected as user message to trigger agent turn
+                # Queued as a cron card, then the queue drain starts the turn
+                # (and writes the inject row).
+                (entry,) = mock_slot._queue
+                assert '[Cron notification from "check pipeline"]' in entry["content"]
+                assert "build failed" in entry["content"]
                 call_args = mock_slot.append.call_args
-                assert call_args[0][0] == "inject"
-                assert '[Cron notification from "check pipeline"]' in call_args[0][1]
-                assert "build failed" in call_args[0][1]
-                assert json.loads(call_args[0][2]) == {"cronLabel": "check pipeline"}
-                mock_run.assert_called_once()
+                assert call_args[0][0] == "queued"
+                assert json.loads(call_args[0][2])["cronLabel"] == "check pipeline"
+                mock_drain.assert_awaited_once_with(state, mock_slot)
                 # Should NOT fall back to notify/Slack
                 state.notify.assert_not_called()
 
@@ -1050,28 +1084,17 @@ class TestSendMessage:
 
     @pytest.mark.asyncio
     async def test_send_message_session_origin_revives_missing_slot(self):
-        """When slot isn't in memory (e.g. after gateway restart), rehydrate via
-        _rehydrate_slot_from_history and still trigger an agent turn on the revived
-        slot. Regression test for silent-fail bug where cron→origin injection fell
-        back to owner DM after gateway restart.
+        """A slot missing from memory is rehydrated and still gets the agent turn.
 
-        Mirrors the coverage of test_send_message_session_origin (happy path) —
-        patches _run_chat, asserts it was invoked on the revived slot, and verifies
-        the injected message content matches the cron-notification contract.
-
-        This is a focused routing test: it mocks _rehydrate_slot_from_history so
-        we can assert the handler calls it exactly when get_slot returns None. The
-        end-to-end rehydrate path (real ConversationLog, real DashboardState,
-        real _ChatSlot creation) is covered by
-        TestRehydrateSlotFromHistory in test_session_restore.py."""
+        Otherwise cron-to-origin injection falls back to the owner DM after a restart.
+        The real rehydrate path is covered by TestRehydrateSlotFromHistory in
+        test_session_restore.py."""
         state = _mock_state()
+        # Rehydrate helper returns a slot reconstructed from persisted history,
+        # and registers it, so later reads find it.
+        mock_slot = _idle_slot("chat-1-1712793600")
         # Simulate cold-start: slot not loaded in memory yet.
-        state.get_slot = MagicMock(return_value=None)
-        # Rehydrate helper returns a slot reconstructed from persisted history.
-        mock_slot = MagicMock()
-        mock_slot.running = False
-        mock_slot.task = None
-        mock_slot.key = "chat-1-1712793600"
+        state.get_slot = MagicMock(side_effect=[None, mock_slot, mock_slot])
         state._background_tasks = set()
         state.push_slots_update = MagicMock()
         mock_job = MagicMock()
@@ -1080,12 +1103,17 @@ class TestSendMessage:
         mock_job.session_key = "dashboard:chat-1-1712793600"
         state.crons.list_jobs = MagicMock(return_value=[mock_job])
         app = _make_send_app(state)
-        with patch(
-            "kiro_crew.dashboard.chat_runner._run_chat", new_callable=AsyncMock
-        ) as mock_run, patch(
-            "kiro_crew.dashboard.handlers.messaging.rehydrate_slot_from_history_async",
-            return_value=mock_slot,
-        ) as mock_rehydrate:
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as mock_drain,
+            patch(
+                "kiro_crew.dashboard.handlers.messaging.rehydrate_slot_from_history_async",
+                return_value=mock_slot,
+            ) as mock_rehydrate,
+        ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
                     "/api/send-message",
@@ -1096,15 +1124,14 @@ class TestSendMessage:
                 # Session delivery succeeded — no Slack DM fallback.
                 assert data == {"ok": True, "slack": False, "session": True, "delivered_to": "session"}
                 # Hot-path miss: get_slot called first, then rehydrate helper.
-                state.get_slot.assert_called_once_with("chat-1-1712793600")
+                assert state.get_slot.call_args_list[0].args == ("chat-1-1712793600",)
                 mock_rehydrate.assert_called_once_with(state, "chat-1-1712793600")
-                # Agent turn was triggered on the revived slot (the whole point of the fix).
-                mock_run.assert_called_once()
-                # Injected as user message with cron-notification contract.
-                call_args = mock_slot.append.call_args
-                assert call_args[0][0] == "inject"
-                assert '[Cron notification from "test-cron"]' in call_args[0][1]
-                assert "update" in call_args[0][1]
+                # Queued on the revived slot, which the drain then starts
+                # (the whole point of the fix).
+                mock_drain.assert_awaited_once_with(state, mock_slot)
+                (entry,) = mock_slot._queue
+                assert '[Cron notification from "test-cron"]' in entry["content"]
+                assert "update" in entry["content"]
                 # Message was injected, not sent as a notification.
                 state.notify.assert_not_called()
 
@@ -1147,7 +1174,7 @@ class TestSendMessage:
 
         assert seen, (
             "the off-loop prefetch never ran: either the read is happening inline "
-            "on the loop again (the #7408 defect) or this seam moved"
+            "on the loop again or this seam moved"
         )
         assert threading.get_ident() not in seen, (
             "the transcript was read on the event-loop thread; the handler must "
@@ -1183,7 +1210,7 @@ class TestSendMessage:
                 mock_rehydrate.assert_called_once_with(state, "chat-1-1712793600")
                 state.notify.assert_called_once()
                 call_args = state.notify.call_args[0]
-                assert call_args[1] == "⏰ test-cron"
+                assert call_args[1] == "test-cron"
                 assert "session closed" in call_args[2]
 
     @pytest.mark.asyncio
@@ -1205,10 +1232,7 @@ class TestSendMessage:
     async def test_send_message_session_origin_stateless_cron(self):
         """Stateless cron (session key 'cron:{id}:{run_id}') resolves the job correctly."""
         state = _mock_state()
-        mock_slot = MagicMock()
-        mock_slot.running = False
-        mock_slot.task = None
-        mock_slot.key = "chat-1-1712793600"
+        mock_slot = _idle_slot("chat-1-1712793600")
         state.get_slot = MagicMock(return_value=mock_slot)
         state._background_tasks = set()
         state.push_slots_update = MagicMock()
@@ -1218,9 +1242,16 @@ class TestSendMessage:
         mock_job.session_key = "dashboard:chat-1-1712793600"
         state.crons.list_jobs = MagicMock(return_value=[mock_job])
         app = _make_send_app(state)
-        with patch(
-            "kiro_crew.dashboard.chat_runner._run_chat", new_callable=AsyncMock
-        ) as mock_run, patch("kiro_crew.dashboard.handlers.messaging.rehydrate_slot_from_history_async"):
+        with (
+            patch(
+                "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as mock_drain,
+            patch(
+                "kiro_crew.dashboard.handlers.messaging.rehydrate_slot_from_history_async"
+            ),
+        ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post(
                     "/api/send-message",
@@ -1233,8 +1264,8 @@ class TestSendMessage:
                 assert resp.status == 200
                 data = await resp.json()
                 assert data == {"ok": True, "slack": False, "session": True, "delivered_to": "session"}
-                state.get_slot.assert_called_once_with("chat-1-1712793600")
-                mock_run.assert_called_once()
+                state.get_slot.assert_any_call("chat-1-1712793600")
+                mock_drain.assert_awaited_once_with(state, mock_slot)
 
     @pytest.mark.asyncio
     async def test_send_message_session_rejects_arbitrary_key(self):

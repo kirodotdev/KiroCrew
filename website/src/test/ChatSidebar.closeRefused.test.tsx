@@ -8,14 +8,17 @@
  * any other failure says the close did not go through.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ApiError } from '../api/apiError'
 import { deleteSlot } from '../store/chatSlice'
+import { fetchSlots, sseSlots } from '../store/dashboardSlice'
 import { ThemeProvider } from '../hooks/useTheme'
+import i18next from 'i18next'
+import { initI18n } from '../i18n/all'
 
 vi.mock('framer-motion', async () => {
   const React = await import('react')
@@ -26,8 +29,10 @@ vi.mock('framer-motion', async () => {
       for (const k of Object.keys(props)) if (k !== 'children' && !SKIP.has(k)) clean[k] = props[k]
       return React.createElement(tag, { ...clean, ref }, props.children as React.ReactNode)
     })
+  // One component per tag: a fresh type on every read would remount the subtree.
+  const byTag = new Map<string, ReturnType<typeof make>>()
   return {
-    motion: new Proxy({}, { get: (_t, tag: string) => make(tag) }),
+    motion: new Proxy({}, { get: (_t, tag: string) => { if (!byTag.has(tag)) byTag.set(tag, make(tag)); return byTag.get(tag) } }),
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
     LayoutGroup: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
   }
@@ -66,12 +71,12 @@ import type { RootState } from '../store'
 
 const SLOTS = [{ key: 'k-notes', title: 'Release notes', messages: 2, running: false }]
 
-function renderSidebar() {
+function renderSidebar(slots: typeof SLOTS = SLOTS) {
   const defaults = createTestStore().getState()
   const store = createTestStore({
     dashboard: {
       ...defaults.dashboard,
-      status: {}, connected: true, slots: SLOTS, approvalMode: 'normal',
+      status: {}, connected: true, slots, approvalMode: 'normal',
       channelTrusted: false, refreshTrigger: 0, unreadSlots: [], updateProgress: null, slotsLoaded: true,
       subagentRunning: {}, subagentDetails: {}, subagentText: {},
       sessionDefaultColor: null, sessionColorsMode: 'tint', sessionColorsPalette: 'horizon', sessionColorsIntensity: 'clear',
@@ -86,7 +91,7 @@ function renderSidebar() {
         <ThemeProvider>
           <MemoryRouter>
             <ChatSidebar
-              slots={SLOTS as never} activeSlot={null} unreadSlots={[] as never}
+              slots={slots as never} activeSlot={null} unreadSlots={[] as never}
               history={[]} historyHasMore={false} defaultAgent="" installedAgents={[]}
             />
           </MemoryRouter>
@@ -136,6 +141,64 @@ describe('refused single-session close', () => {
     expect(notice.textContent).not.toContain('saving')
   })
 
+  it('a proxy timeout on a close the server finished says nothing and keeps the row gone', async () => {
+    mocks.deleteChatSlot.mockRejectedValue(new ApiError(504, 'Gateway Timeout', '<html>504 Gateway Time-out</html>'))
+    const { container, store, queryByTestId } = renderSidebar()
+    await rowClose(container)
+    mocks.chatSlots.mockResolvedValue([])
+    let outcome: { type: string } | undefined
+    await act(async () => {
+      outcome = await store.dispatch(deleteSlot('k-notes'))
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    expect(outcome?.type).toBe('chat/deleteSlot/rejected')
+    expect(store.getState().chat.closeRefused).toBeNull()
+    expect(queryByTestId('close-refused')).toBeNull()
+    expect(store.getState().dashboard.slots.map(s => s.key)).not.toContain('k-notes')
+  })
+
+  it('a session the server puts back after a timed-out close says the close did not go through (#31168)', async () => {
+    mocks.deleteChatSlot.mockRejectedValue(new ApiError(504, 'Gateway Timeout', '<html>504 Gateway Time-out</html>'))
+    const { container, store, findByTestId, queryByTestId } = renderSidebar()
+    await rowClose(container)
+    mocks.chatSlots.mockResolvedValue([])
+    await act(async () => {
+      await store.dispatch(deleteSlot('k-notes'))
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    expect(queryByTestId('close-refused')).toBeNull()
+
+    act(() => { store.dispatch(sseSlots(SLOTS as never)) })
+    const notice = await findByTestId('close-refused')
+    expect(notice.textContent).toContain("“Release notes” is still open: the close didn't go through.")
+  })
+
+  it('a session another close puts back after this close got 404 says the close did not go through (#31168)', async () => {
+    mocks.deleteChatSlot.mockRejectedValue(new ApiError(404, 'not found', ''))
+    const { container, store, findByTestId, queryByTestId } = renderSidebar()
+    await rowClose(container)
+    mocks.chatSlots.mockResolvedValue([])
+    await act(async () => {
+      await store.dispatch(deleteSlot('k-notes'))
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    expect(queryByTestId('close-refused')).toBeNull()
+
+    mocks.chatSlots.mockResolvedValue(SLOTS)
+    await act(async () => { await store.dispatch(fetchSlots()) })
+    const notice = await findByTestId('close-refused')
+    expect(notice.textContent).toContain("“Release notes” is still open: the close didn't go through.")
+  })
+
+  it('a dropped connection while the session is still listed reports the close as not done', async () => {
+    mocks.deleteChatSlot.mockRejectedValue(new TypeError('Failed to fetch'))
+    const { container, store, findByTestId } = renderSidebar()
+    fireEvent.click(await rowClose(container))
+    const notice = await findByTestId('close-refused')
+    expect(notice.textContent).toContain("“Release notes” is still open: the close didn't go through.")
+    expect(store.getState().dashboard.slots.map(s => s.key)).toContain('k-notes')
+  })
+
   it('a close from outside the sidebar (session menu, Cmd+W) is reported too', async () => {
     // Every other path dispatches the same deleteSlot.
     mocks.deleteChatSlot.mockRejectedValue(historyWriteRefusal())
@@ -146,11 +209,43 @@ describe('refused single-session close', () => {
     expect(notice.textContent).toContain('“Release notes” is still saving its last turn.')
   })
 
+  it('an untitled session is named "Untitled session", never by its raw key (#23084)', async () => {
+    // The stored title of an untitled session can equal its key. The store keeps
+    // null, not the label, so the notice follows a later language switch.
+    const untitled = [{ key: 'chat-untitled', title: 'chat-untitled', messages: 1, running: false }]
+    mocks.chatSlots.mockResolvedValue(untitled)
+    mocks.deleteChatSlot.mockRejectedValue(historyWriteRefusal())
+    const { store, findByTestId } = renderSidebar(untitled)
+    await act(async () => { await store.dispatch(deleteSlot('chat-untitled')).catch(() => {}) })
+    expect(store.getState().chat.closeRefused).toMatchObject({ key: 'chat-untitled', title: null })
+    const notice = await findByTestId('close-refused')
+    expect(notice.textContent).toContain('“Untitled session” is still saving its last turn.')
+    expect(notice.textContent).not.toContain('chat-untitled')
+  })
+
+  it("an untitled session's notice re-localizes after a language switch (#23084)", async () => {
+    await initI18n()
+    const untitled = [{ key: 'chat-untitled', title: '', messages: 1, running: false }]
+    mocks.chatSlots.mockResolvedValue(untitled)
+    mocks.deleteChatSlot.mockRejectedValue(historyWriteRefusal())
+    try {
+      const { store, findByTestId } = renderSidebar(untitled)
+      await act(async () => { await store.dispatch(deleteSlot('chat-untitled')).catch(() => {}) })
+      const notice = await findByTestId('close-refused')
+      expect(notice.textContent).toContain('Untitled session')
+      await act(async () => { await i18next.changeLanguage('zh-CN') })
+      expect(notice.textContent).toContain('未命名会话')
+      expect(notice.textContent).not.toContain('Untitled session')
+    } finally {
+      await act(async () => { await i18next.changeLanguage('en') })
+    }
+  })
+
   it('a close that succeeds says nothing', async () => {
     mocks.deleteChatSlot.mockResolvedValue({ ok: true })
     const { container, queryByTestId } = renderSidebar()
     fireEvent.click(await rowClose(container))
-    await waitFor(() => expect(mocks.deleteChatSlot).toHaveBeenCalledWith('k-notes'))
+    await waitFor(() => expect(mocks.deleteChatSlot).toHaveBeenCalledWith('k-notes', undefined))
     await new Promise(r => setTimeout(r, 0))
     expect(queryByTestId('close-refused')).toBeNull()
   })
@@ -176,7 +271,7 @@ describe('close reach on a card with sessions under it', () => {
     })
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
     qc.setQueryData(['chat-folders'], [])
-    const { container } = render(
+    const { container, findByRole } = render(
       <QueryClientProvider client={qc}>
         <Provider store={store}>
           <ThemeProvider>
@@ -190,7 +285,11 @@ describe('close reach on a card with sessions under it', () => {
     const reach = 'Close this session only. Sessions under it stay open.'
     await waitFor(() => expect(container.querySelector(`[data-slot-key="k-lead"] button[aria-label="${reach}"]`)).not.toBeNull())
     const x = container.querySelector(`[data-slot-key="k-lead"] button[aria-label="${reach}"]`) as HTMLElement
-    expect(x.getAttribute('title')).toBe(reach)
+    // No native title: hovering shows the reach in the instant tip instead.
+    expect(x.hasAttribute('title')).toBe(false)
+    fireEvent.mouseEnter(x)
+    expect((await findByRole('tooltip')).textContent).toBe(reach)
+    fireEvent.mouseLeave(x)
     expect(container.querySelector('[data-slot-key="k-worker"] button[aria-label="Close session"]')).not.toBeNull()
   })
 })

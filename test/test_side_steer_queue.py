@@ -38,6 +38,7 @@ from kiro_crew.dashboard.handlers.side import (
 from kiro_crew.dashboard.side_state import MAX_SIDE_QUEUE, SideState
 from kiro_crew.dashboard.ws import broadcast_side_queue, broadcast_side_result
 from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
+from kiro_crew.testing.wait import async_wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -150,13 +151,12 @@ def _steerable_provider(state, *, supports: bool = True, live: bool = True) -> l
     return steered
 
 
-async def _settle(state, timeout: float = 5.0) -> None:
+async def _settle(state) -> None:
     """Wait for every side background task (including drained ones) to finish."""
-    deadline = asyncio.get_running_loop().time() + timeout
-    while state._background_tasks:
-        if asyncio.get_running_loop().time() > deadline:
-            raise AssertionError(f"side tasks did not settle: {state._background_tasks}")
-        await asyncio.sleep(0.01)
+    await async_wait_until(
+        lambda: not state._background_tasks,
+        describe=lambda: f"side tasks did not settle: {state._background_tasks}",
+    )
 
 
 @pytest.mark.asyncio
@@ -700,6 +700,160 @@ async def test_a_failed_drain_puts_the_entry_back_instead_of_dropping_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "how", ["bot-worker-closed", "bot-worker-no-folder", "bot-worker-archived", "other-chat"]
+)
+async def test_a_closed_bot_workers_side_queue_starts_nothing(tmp_path, monkeypatch, how):
+    """A closed worker's cleanup may be removing the folder its side session runs in.
+
+    So once a cleanup that found the worker's own folder has held its key, its queue
+    starts no further question. A worker with no folder of its own (the Bot's shared
+    worktree) loses nothing on a close and an idle archive removes nothing, so those
+    queues drain, as any other closed chat's does.
+    """
+    from kiro_crew.dashboard import crewmate_worktree_scope as scope
+    from kiro_crew.dashboard.handlers.side import _drain_side_queue
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    state = _make_state(tmp_path)
+    parent = state.get_or_create_slot("parent")
+    parent.agent = "kirocrew" if how == "other-chat" else MATE_WORKER_AGENT
+    parent._side = SideState(open=True)
+    parent._side.last_run_id = "run-1"
+    parent._side.is_complete = True
+    parent._side.queue_append("asked before the close")
+    started: list[str] = []
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.side._dispatch_side_turn",
+        lambda _state, _slot, content, **_k: started.append(content) or "run-2",
+    )
+    state._slots.pop("parent")  # the close or the archive, as close_slot pops it
+    place = scope.reserve_worker_cleanup(state, parent) if how != "bot-worker-archived" else None
+    if how == "bot-worker-closed":
+        scope._mark_exits_cleaned(state, "parent")  # its cleanup, holding the key, found the folder
+    if how == "bot-worker-archived":
+        scope.note_worker_exit(state, parent)
+
+    _drain_side_queue(state, parent, "run-1")
+
+    scope.cancel_worker_cleanup(state, parent, place)
+    assert started == ([] if how == "bot-worker-closed" else ["asked before the close"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["closed", "closed-no-folder", "archived"])
+async def test_a_side_question_starting_after_its_bot_workers_close_starts_no_session(
+    tmp_path, monkeypatch, how
+):
+    """Dispatched while the chat was open, started once it was closed.
+
+    The close's cleanup may have removed the worktree the project names, and
+    settling for the closed slot would make it again with nothing to clean it up:
+    the turn starts no session, ends on one final note, and settles the sidecar.
+    A worker with no folder of its own loses nothing on a close, and an idle
+    archive removes nothing, so there the question is asked as usual.
+    """
+    from kiro_crew.dashboard import crewmate_worktree_scope as scope
+    from kiro_crew.dashboard.handlers import side
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    state = _make_state(tmp_path)
+    parent = state.get_or_create_slot("w1")
+    parent.agent = MATE_WORKER_AGENT
+    parent._side = SideState(open=True)
+    asked: list[str] = []
+
+    async def _fake_get_or_create(key, **kwargs):
+        asked.append(key)
+        return MagicMock(), True, False
+
+    async def _fake_stream(provider, message, **kwargs):
+        return "answer"
+
+    state.sessions.get_or_create = _fake_get_or_create
+    state.sessions.release = MagicMock()
+    state.sessions.destroy = AsyncMock()
+    monkeypatch.setattr(side, "stream_and_collect", _fake_stream)
+    frames: list[dict] = []
+    monkeypatch.setattr(side, "broadcast_side_result", lambda _state, **kw: frames.append(kw))
+    monkeypatch.setattr(scope, "_worker_has_own_folder", lambda *_args: how == "closed")
+    side._dispatch_side_turn(state, parent, "asked as the chat closed")
+    task = parent._side.task
+    state._slots.pop("w1")  # the close, before the turn's body runs, as close_slot pops it
+    if how == "archived":
+        scope.note_worker_exit(state, parent)
+    else:
+        place = scope.reserve_worker_cleanup(state, parent)
+        scope.release_closed_worker(state, parent, "dashboard:w1", place)
+
+    await asyncio.wait_for(task, 60)
+
+    finals = [(f["content"], f.get("is_error", False)) for f in frames if f.get("final")]
+    if how == "closed":
+        assert asked == []
+        assert finals == [(side._CLOSED_WORKER_NOTE, True)]
+    else:
+        assert asked and (side._CLOSED_WORKER_NOTE, True) not in finals
+    assert parent._side.is_complete and parent._side.task is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_drain_preserves_a_requeued_steers_identity(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.handlers.side import _drain_side_queue
+
+    state = _make_state(tmp_path)
+    events = _capture_broadcasts(state)
+    parent = state.get_or_create_slot("parent")
+    parent._side = SideState(open=True)
+    parent._side.last_run_id = "run-1"
+    parent._side.is_complete = True
+    assert parent._side.queue_insert_front("must survive", steer_id="steer-requeued") is not None
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("dispatch exploded")
+
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.side._dispatch_side_turn", _boom)
+
+    _drain_side_queue(state, parent, "run-1")
+
+    assert parent._side.queue == [
+        {
+            "id": parent._side.queue[0]["id"],
+            "content": "must survive",
+            "ts": parent._side.queue[0]["ts"],
+            "rev": 0,
+            "steer_id": "steer-requeued",
+        }
+    ]
+    pushes = [d for t, d in events if t == "chat.side_queue" and d["action"] == "push"]
+    assert len(pushes) == 1
+    push = pushes[0]
+    assert {
+        key: push[key]
+        for key in (
+            "kind",
+            "slot",
+            "action",
+            "queue_id",
+            "depth",
+            "front",
+            "steer_id",
+            "content",
+        )
+    } == {
+        "kind": "side",
+        "slot": "parent",
+        "action": "push",
+        "queue_id": parent._side.queue[0]["id"],
+        "depth": 1,
+        "front": True,
+        "steer_id": "steer-requeued",
+        "content": "must survive",
+    }
+    assert isinstance(push["ts"], float)
+
+
+@pytest.mark.asyncio
 async def test_a_FAILED_steer_cannot_queue_onto_a_replaced_sidecar(tmp_path, monkeypatch):
     """The identity check has to cover the failure path too.
 
@@ -1118,9 +1272,9 @@ async def test_an_auth_failure_holds_the_queue_instead_of_draining_it(tmp_path, 
 
     Every queued question would hit the same wall, so draining spends the whole queue
     on identical errors and leaves nothing to resume once the user signs in. The main
-    chat already decided this in ``_run_chat`` ("hold the queue intact instead");
-    ``/side`` must not disagree. An unconsumed steer is still requeued — it was never
-    delivered either — so only the DISPATCH is withheld.
+    chat already decided this in ``_on_auth_required`` (``chat_turn/turn_failures.py``:
+    "hold the queue intact instead"); ``/side`` must not disagree. An unconsumed steer is
+    still requeued — it was never delivered either — so only the DISPATCH is withheld.
     """
     from kiro_crew.acp.client import AcpAuthRequired
     from kiro_crew.dashboard.handlers.side import _run_side_turn

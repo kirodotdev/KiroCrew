@@ -20,7 +20,7 @@ never the default page, never assumed by a prompt or a test, never required for
 a dashboard to be complete. A page that shows no tree at all is a correct page.
 
 Read the dispatch tree for three things any page you write will need. Where it binds
-a cell it uses `data-dashboard-field="roots"`; where it draws the tree it uses
+a cell it uses `data-dashboard-field="cycles"`; where it draws the tree it uses
 `window.kirocrew.subscribe('boards', draw)`. It builds every row by creating
 elements and setting `textContent`, because a board's goal is whatever a
 conductor wrote in the crew log, so a template string assigned to `innerHTML`
@@ -35,9 +35,9 @@ reduced motion every change is a jump.
 
 ## Pages that shipped
 
-These are in the tree as source to read. Nothing resolves one by name at run
-time, so read one for its information architecture and its bindings, then write
-the page you were actually asked for.
+Each one is also a template: `dashboard_apply(template_id=...)` puts it live by
+this name. Read one for its information architecture and its bindings, then write
+the page you were actually asked for, or apply it when it already is that page.
 
 | page | the question its reader asks |
 |---|---|

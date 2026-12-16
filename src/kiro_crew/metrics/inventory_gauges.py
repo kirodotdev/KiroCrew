@@ -62,8 +62,12 @@ name                                       value      attributes      source
 ``kirocrew.inventory.knowledge.documents`` count      —               ``knowledge.db``
 ``kirocrew.inventory.lessons``             count      —               ``lessons.jsonl``
 ``kirocrew.inventory.mcp.servers``         count      ``class``       MCP roster
-``kirocrew.inventory.config.toggle``       0/1        ``key``         config flags
+``kirocrew.inventory.config.toggle``       0/1        ``key``         config flags and
+                                                                      feature previews
 ``kirocrew.inventory.webhooks.registered`` count      —               ``hooks.json``
+``kirocrew.inventory.members``             count      —               crew roster config
+``kirocrew.inventory.voice.provider``      1          ``kind``,       ``stt`` /
+                                                      ``provider``    ``voice_reply``
 ``kirocrew.inventory.probe.failures``      count      ``probe``       this module
 =========================================  =========  ==============  ==================
 
@@ -132,6 +136,7 @@ knowledge documents        ``sqlite3`` connect + one indexed COUNT(*)   300s TTL
 lessons                    mtime-cached JSONL read                      store's own
 MCP servers                a few small ``json.loads``                   none
 registered webhooks        one small ``json.loads`` of ``hooks.json``   none
+members                    fingerprint-cached config read (2 stats)     none
 =========================  ===========================================  ==========
 
 Nothing here walks a whole data directory, opens a write connection, or creates a
@@ -164,6 +169,7 @@ OSS-CLEAN: opentelemetry (Apache-2.0) + stdlib + first-party helpers only.
 
 from __future__ import annotations
 
+import enum
 import logging
 import threading
 import time
@@ -173,6 +179,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional
 # probe on a second SQLite library would drop that store's locks when it closes.
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.metrics.schema import validate_name
+from kiro_crew.sqlite_uri import read_only_uri
 
 if TYPE_CHECKING:  # annotation-only; never imported at runtime
     from opentelemetry.metrics import CallbackOptions, Meter, Observation
@@ -188,7 +195,12 @@ GAUGE_LESSONS = "kirocrew.inventory.lessons"
 GAUGE_MCP_SERVERS = "kirocrew.inventory.mcp.servers"
 GAUGE_CONFIG_TOGGLE = "kirocrew.inventory.config.toggle"
 GAUGE_WEBHOOKS_REGISTERED = "kirocrew.inventory.webhooks.registered"
+GAUGE_MEMBERS = "kirocrew.inventory.members"
 GAUGE_PROBE_FAILURES = "kirocrew.inventory.probe.failures"
+#: 1 per ``kind`` (``stt`` / ``tts``), on the selected provider's closed label
+#: (``metrics.voice.provider_label``). The share of installs on each provider, and
+#: how it moves after a default changes, is a group-by on ``provider``.
+GAUGE_VOICE_PROVIDER = "kirocrew.inventory.voice.provider"
 
 ALL_METRIC_NAMES = (
     GAUGE_CRONS_ACTIVE,
@@ -200,7 +212,9 @@ ALL_METRIC_NAMES = (
     GAUGE_MCP_SERVERS,
     GAUGE_CONFIG_TOGGLE,
     GAUGE_WEBHOOKS_REGISTERED,
+    GAUGE_MEMBERS,
     GAUGE_PROBE_FAILURES,
+    GAUGE_VOICE_PROVIDER,
 )
 
 #: Gauges here whose reading is a monotonic PROCESS-LIFETIME total rather than a
@@ -228,6 +242,8 @@ PROBE_LESSONS = "lessons"
 PROBE_MCP = "mcp"
 PROBE_CONFIG_TOGGLES = "config_toggles"
 PROBE_WEBHOOKS = "webhooks"
+PROBE_MEMBERS = "members"
+PROBE_VOICE_PROVIDER = "voice_provider"
 
 ALL_PROBES = (
     PROBE_CRONS,
@@ -239,6 +255,8 @@ ALL_PROBES = (
     PROBE_MCP,
     PROBE_CONFIG_TOGGLES,
     PROBE_WEBHOOKS,
+    PROBE_MEMBERS,
+    PROBE_VOICE_PROVIDER,
 )
 
 #: The knowledge table this module counts. A named constant rather than a literal
@@ -274,6 +292,11 @@ CONFIG_TOGGLES: tuple[tuple[str, str, str], ...] = (
     ("instances", "instances", "enabled"),
     ("stt", "stt", "enabled"),
 )
+
+#: The ``key`` the ``chat_runtime_sharing`` feature preview reports under. Read
+#: through ``agent_sdk.chat_runtime_sharing.chat_runtime_sharing_enabled``, the one
+#: reader of that preview, so an LTS build reports 0 and an absent preview is a real 0.
+PREVIEW_CHAT_RUNTIME_SHARING_KEY = "preview_chat_runtime_sharing"
 
 #: TTL for the two probes that cannot be made cheap (a recursive skills walk and
 #: a SQLite connect). Five minutes rather than the 60s export interval: these
@@ -412,7 +435,16 @@ def reset_for_testing() -> None:
         _is_install_reporter = False
 
 
-def _ttl_cached(key: str, ttl: float, produce: Callable[[], "int | None"]) -> "int | None":
+class _Pending(enum.Enum):
+    """Returned by a TTL-cached producer whose source is still being built, so its
+    answer is partial. :func:`_ttl_cached` reports a gap and does not cache it."""
+
+    NOT_YET = "not_yet"
+
+
+def _ttl_cached(
+    key: str, ttl: float, produce: Callable[[], "int | None | _Pending"]
+) -> "int | None":
     """Return a cached value for *key*, refreshing *produce* no more than once per *ttl*.
 
     Not a strict "exactly once": *produce* runs OUTSIDE the lock, so two reader
@@ -421,13 +453,16 @@ def _ttl_cached(key: str, ttl: float, produce: Callable[[], "int | None"]) -> "i
     second reader block on the first -- and a benign double-produce is the
     accepted cost.
 
-    Every outcome is cached, including failure. A ``None`` return and a raised
-    exception both store ``None``: the reasons an expensive probe fails here (no
-    database yet, an unreadable tree) are install-level states, so re-running it
-    every cycle would pay the full cost precisely on the installs that can never
-    answer. The exception is swallowed rather than propagated because the caller's
-    contract is already "None means no observation"; letting it through would
-    reach the same gap by a costlier route.
+    Every outcome is cached, including failure, with one exception: a producer
+    returning ``_Pending.NOT_YET``. A ``None`` return and a raised exception both
+    store ``None``: the reasons an expensive probe fails here (no database yet, an
+    unreadable tree) are install-level states, so re-running it every cycle would
+    pay the full cost precisely on the installs that can never answer. The
+    exception is swallowed rather than propagated because the caller's contract is
+    already "None means no observation"; letting it through would reach the same
+    gap by a costlier route. ``_Pending.NOT_YET`` is a gap for this cycle only and is
+    not stored: its source is mid-build, which ends within the build, not an
+    install-level state.
     """
     now = time.monotonic()
     with _lock:
@@ -439,6 +474,8 @@ def _ttl_cached(key: str, ttl: float, produce: Callable[[], "int | None"]) -> "i
     except Exception:  # noqa: BLE001 -- an unreadable source is a gap, not a crash
         _note_probe_failure(key)
         value = None
+    if value is _Pending.NOT_YET:
+        return None
     with _lock:
         _cache[key] = (time.monotonic() + ttl, value)
     return value
@@ -471,9 +508,10 @@ def read_active_crons() -> Optional[int]:
     fault in as many words, and its ``loadable`` flag is what separates it from a
     **missing** store — a genuine 0, since a fresh install has no crons.
     """
-    from kiro_crew.cron import _CRONS_FILE, _default_dir, enabled_count_from_disk
+    from kiro_crew.cron import _default_dir, enabled_count_from_disk
+    from kiro_crew.cron_service.store_location import store_path
 
-    count, loadable = enabled_count_from_disk(_default_dir() / _CRONS_FILE)
+    count, loadable = enabled_count_from_disk(store_path(_default_dir()))
     if not loadable:
         _note_probe_failure(PROBE_CRONS)
         return None
@@ -501,8 +539,11 @@ def read_active_monitor_loops() -> Optional[int]:
     return sum(1 for loop in list(service._loops.values()) if loop.active)
 
 
-def _read_installed_skills_uncached() -> Optional[int]:
-    """Uncached skill count — a recursive walk. See :func:`read_installed_skills`."""
+def _read_installed_skills_uncached() -> "int | _Pending":
+    """Uncached skill count — a recursive walk. See :func:`read_installed_skills`.
+
+    Returns ``_Pending.NOT_YET`` instead of a count while the catalog is building.
+    """
     global _skills_loader
     from kiro_crew.skills import SkillsLoader
 
@@ -512,7 +553,26 @@ def _read_installed_skills_uncached() -> Optional[int]:
             # with content hashing, and a metrics probe must not perform it.
             _skills_loader = SkillsLoader(install_builtins=False)
         loader = _skills_loader
-    return len(loader._iter_visible())
+    visible = loader._iter_visible()
+    # The first status read after the listing decides a building scope: a later
+    # one could see a build that published after this listing and pass its
+    # partial ``[]`` off as a finished 0.
+    if loader.catalog_status() == "building":
+        # The first discovery walk outran the loader's cold wait, so ``visible``
+        # is a partial answer, not a count of what is installed.
+        return _Pending.NOT_YET
+    if not visible:
+        # Complete, but the ``[]`` may be the cold path's partial answer to a
+        # build that published before the status read: list again, now from the
+        # published cache.
+        # shortcut: a skill change that invalidates the catalog between these
+        # reads can still send this listing down the cold path and its mark be
+        # cleared before the check below, so a 0 is cached; upgrade when the
+        # loader can return a listing and its completeness under one lock.
+        visible = loader._iter_visible()
+        if loader.catalog_status() == "building":
+            return _Pending.NOT_YET
+    return len(visible)
 
 
 def read_installed_skills() -> Optional[int]:
@@ -522,7 +582,10 @@ def read_installed_skills() -> Optional[int]:
     into the same tree as user-installed ones, so nothing in the listing
     distinguishes them and any split would be a guess presented as a fact.
 
-    Returns ``None`` only if the walk raises. An empty tree is a real 0.
+    Returns ``None`` if the walk raises, or while the loader's first discovery
+    walk is still running (``catalog_status() == "building"``); that second gap is
+    not cached, so the next collection reads the finished count. An empty tree is
+    a real 0.
     """
     return _ttl_cached(PROBE_SKILLS, _EXPENSIVE_TTL_SECS, _read_installed_skills_uncached)
 
@@ -565,7 +628,7 @@ def _read_knowledge_documents_uncached() -> Optional[int]:
     # Read-only URI so this cannot create, migrate, or lock the database, and a
     # short timeout so a busy writer degrades to a gap instead of stalling the
     # export cycle.
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+    conn = sqlite3.connect(read_only_uri(db_path), uri=True, timeout=2.0)
     try:
         # Table name from a module constant, not inlined: see KNOWLEDGE_SOURCES_TABLE.
         # It is a constant of ours, never user input, so it cannot carry injection.
@@ -643,6 +706,59 @@ def read_registered_webhooks() -> Optional[int]:
     return count
 
 
+def _whole_config(probe: str) -> Any:
+    """The loaded config, or ``None`` when a config file could not be read whole.
+
+    The loader does not raise on an unreadable base or overlay file: it keeps going
+    with defaults for what it could not read. A reading taken from that config
+    describes the defaults, not this install, so the probe records a *probe* failure
+    and the caller publishes nothing for the cycle.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig.load()
+    if cfg._base_unreadable or cfg._overlay_unreadable:
+        _note_probe_failure(probe)
+        return None
+    return cfg
+
+
+def read_members() -> Optional[int]:
+    """Count of crewmates the person created on this install (the Crewmates page).
+
+    Reduced by ``members.count_person_created_crewmates``, the owner of the
+    roster's own ``dashboard_created`` rule, so the gauge cannot drift from which
+    rows the Crewmates page lists as created by the person. Mate (shipped with the
+    product), package-synced and app-made crews, legacy rows and the reserved
+    ``default`` member are not counted: on a busy host the package-synced rows are
+    the large majority of the raw roster, and counting them would bury the number
+    this gauge exists to show.
+
+    One fingerprint-cached config load per collection, the same cost as the config
+    toggles, so it is uncached for the same reason. No name, slug or member id
+    leaves the process: the count rides in the VALUE.
+
+    An empty roster is a real 0, the steady state of an install whose person has
+    not created a crewmate yet. A HALF-READ config is a fault, not a count: the
+    loader does not raise on an unreadable base or overlay file, it keeps going
+    with what it could read, so the crewmates held in the unreadable file would
+    silently drop out and publish a false decrease -- possibly a false 0. Those
+    cases record a ``members`` probe failure and return ``None``, the same as a
+    config read that raises.
+
+    One case this cannot separate: a file that parses but whose ``agents`` value
+    is not an object. The loader reads that section as empty without marking it
+    degraded, so it arrives identical to an install with no crews and reads 0 --
+    the same limit :func:`read_mcp_server_classes` documents for its roster.
+    """
+    from kiro_crew.members import count_person_created_crewmates
+
+    cfg = _whole_config(PROBE_MEMBERS)
+    if cfg is None:
+        return None
+    return count_person_created_crewmates(cfg)
+
+
 def read_mcp_server_classes() -> Optional[dict[str, int]]:
     """MCP server counts split into first-party and third-party.
 
@@ -665,10 +781,16 @@ def read_mcp_server_classes() -> Optional[dict[str, int]]:
         _load_agent_config,
         _load_mcp_json_by_source,
     )
+    from kiro_crew.mcp_utils import mcp_server_alias
 
-    names: set[str] = set(_load_agent_config().get("mcpServers", {}) or {})
+    # Folded to the alias first, as ``list_servers`` does: the rebuild mounts a
+    # slash-keyed source entry (``npm:@playwright/mcp``) under its alias
+    # (``playwright-mcp``) in the agent config, and the two are one server.
+    names: set[str] = {
+        mcp_server_alias(name) for name in (_load_agent_config().get("mcpServers", {}) or {})
+    }
     for entries in (_load_mcp_json_by_source() or {}).values():
-        names.update(entries or {})
+        names.update(mcp_server_alias(name) for name in (entries or {}))
     if not names:
         return None
     first_party = len(names & set(_MANAGED_SERVER_NAMES))
@@ -686,12 +808,16 @@ def read_config_toggles() -> Optional[dict[str, int]]:
 
     A key whose field cannot be resolved is omitted rather than reported as 0 —
     a renamed config field must read as a missing series, never as a switch
-    someone turned off. ``test_every_declared_toggle_resolves`` is what keeps
-    that from being a silent hole.
-    """
-    from kiro_crew.config.loader import KiroCrewConfig
+    someone turned off. ``test_every_declared_toggle_resolves_against_a_real_config``
+    is what keeps that from being a silent hole.
 
-    cfg = KiroCrewConfig.load()
+    Returns ``None`` and records a ``config_toggles`` probe failure when a config
+    file could not be read whole: the loader then answers with defaults, and a
+    default is not what this install chose.
+    """
+    cfg = _whole_config(PROBE_CONFIG_TOGGLES)
+    if cfg is None:
+        return None
     out: dict[str, int] = {}
     for key, section_name, field_name in CONFIG_TOGGLES:
         section = getattr(cfg, section_name, None)
@@ -701,7 +827,68 @@ def read_config_toggles() -> Optional[dict[str, int]]:
         if not isinstance(value, bool):
             continue
         out[key] = int(value)
+    from kiro_crew.agent_sdk.chat_runtime_sharing import chat_runtime_sharing_enabled
+
+    out[PREVIEW_CHAT_RUNTIME_SHARING_KEY] = int(chat_runtime_sharing_enabled(cfg))
     return out or None
+
+
+def read_voice_providers() -> Optional[dict[str, str]]:
+    """The selected dictation and reply provider, as ``{kind: closed label}``.
+
+    ``stt`` is ``stt.provider``. ``tts`` is ``voice_reply.provider`` resolved the
+    way every reader resolves it (``voice_reply.resolve_configured_provider``), so
+    an absent key reads as the provider actually in use, the edition's default
+    included. Labels come from ``metrics.voice.provider_label``: a built-in as
+    itself, an edition-registered provider as ``registered``, anything else
+    ``other``. Config is read once for both.
+
+    Returns ``None`` and records a ``voice_provider`` probe failure when a config
+    file could not be read whole, as :func:`read_config_toggles` does.
+    """
+    from kiro_crew.config.loader import (
+        config_local_path,
+        config_path,
+        read_merged_config_files,
+    )
+    from kiro_crew.metrics.voice import KIND_STT, KIND_TTS, provider_label
+    from kiro_crew.voice_reply import resolve_configured_provider
+
+    cfg = _whole_config(PROBE_VOICE_PROVIDER)
+    if cfg is None:
+        return None
+    raw = getattr(cfg, "raw", None)
+    section = raw.get("voice_reply") if isinstance(raw, dict) else None
+    if not isinstance(section, dict):
+        merged = read_merged_config_files(config_path(), config_local_path())
+        section = merged.get("voice_reply") if isinstance(merged, dict) else None
+    return {
+        KIND_STT: provider_label(KIND_STT, cfg.stt.provider),
+        # warn=False: this runs on every collection, and a typo'd provider would
+        # otherwise log the same warning once per export interval.
+        KIND_TTS: provider_label(
+            KIND_TTS,
+            resolve_configured_provider(section if isinstance(section, dict) else None, warn=False),
+        ),
+    }
+
+
+def _voice_provider_observations() -> "Callable[[CallbackOptions], Iterable[Observation]]":
+    """One observation of 1 per kind, carrying ``kind`` and ``provider``."""
+    from opentelemetry.metrics import Observation
+
+    def _callback(options: "CallbackOptions") -> "Iterator[Observation]":
+        if not is_install_reporter():
+            return
+        try:
+            values = read_voice_providers()
+        except Exception:  # noqa: BLE001 -- never let a probe break the exporter
+            _note_probe_failure(PROBE_VOICE_PROVIDER)
+            return
+        for kind, provider in (values or {}).items():
+            yield Observation(1, attributes={"kind": kind, "provider": provider})
+
+    return _callback
 
 
 # ---------------------------------------------------------------------------
@@ -845,6 +1032,18 @@ def register_inventory_gauges(meter: "Meter") -> None:
             callbacks=[_observations(PROBE_WEBHOOKS, read_registered_webhooks)],
             unit="1",
             description="Webhook callback contexts registered on this install",
+        )
+        meter.create_observable_gauge(
+            GAUGE_MEMBERS,
+            callbacks=[_observations(PROBE_MEMBERS, read_members)],
+            unit="1",
+            description="Bots the person created on this install",
+        )
+        meter.create_observable_gauge(
+            GAUGE_VOICE_PROVIDER,
+            callbacks=[_voice_provider_observations()],
+            unit="1",
+            description="Selected dictation and reply provider, per kind, on closed labels",
         )
         meter.create_observable_gauge(
             GAUGE_PROBE_FAILURES,

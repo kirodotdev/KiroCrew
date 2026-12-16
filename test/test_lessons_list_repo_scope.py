@@ -28,6 +28,7 @@ import pytest
 
 from kiro_crew.dashboard.handlers import cron
 from kiro_crew.learn import LessonStore
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.vector_memory import VectorMemoryStore
 
 pytestmark = pytest.mark.asyncio
@@ -333,16 +334,16 @@ def test_cli_learn_list_renders_the_scope_for_both_tiers(tmp_path, capsys) -> No
 # selector must round-trip byte-exact to name its row, so it cannot be emitted
 # redacted either: the row is reported as unusable and only the unselective
 # delete reaches it -- the same shape as a broken scope.
-SECRET_SCOPE = "repos/ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij1234"
+_SCOPE_TOKEN = github_classic(seed=166)
+SECRET_SCOPE = "repos/" + _SCOPE_TOKEN
 
 
-SPLIT_SECRET_SCOPE = "repos/ghp_ABCDEFGHIJKLMNOPQRST\x1b[0mUVWXYZabcdefghij1234"
+SPLIT_SECRET_SCOPE = "repos/" + _SCOPE_TOKEN[:20] + "\x1b[0m" + _SCOPE_TOKEN[20:]
 
 
 async def test_control_split_credential_scope_is_withheld_from_the_list(tmp_path) -> None:
-    """An escape sequence inside the fragment splits the credential. The scrubber removes
-    the control character, and the sequence's printable bytes stay as content, so the
-    token is still split and no consumer can rejoin it. The selector guard is independent
+    """A fragment holding a credential with an escape sequence inside it. The scrubber
+    replaces the credential together with the sequence. The selector guard is independent
     of that: any control character in the selector withholds the row, which is what keeps
     a raw stored scope off the response."""
     from kiro_crew.dashboard.handlers._shared import _redact_memory_field
@@ -431,20 +432,29 @@ def test_cli_learn_list_prints_a_credential_shaped_scope_as_unusable(tmp_path, c
     assert "ghp_" not in out
 
 
-def test_cli_learn_list_judges_the_scope_after_stripping_terminal_controls() -> None:
-    """A credential split by an embedded escape sequence passes the redactor whole
-    and would be reassembled by the control stripping the CLI applies before
-    printing -- so the printed (stripped) text is what gets judged."""
+def test_cli_learn_list_judges_the_scope_as_stored_and_as_printed() -> None:
+    """The CLI strips terminal controls before it prints a scope, so the scope is judged
+    both as stored and as printed: a scope either reading refuses is unusable."""
     from kiro_crew import cli_commands
-    from kiro_crew.security import redact
 
-    split = "repos/ghp_ABCDEFGHIJKLMNOPQRST\x1b[0mUVWXYZabcdefghij1234"
-    assert redact(split) == split, "fixture must pass the redactor unstripped"
-    assert cli_commands._lesson_scope_suffix(split) == " (scope: unusable)"
+    assert cli_commands._lesson_scope_suffix(SPLIT_SECRET_SCOPE) == " (scope: unusable)"
+    eight_bit = "repos/" + _SCOPE_TOKEN[:20] + "\x9b0m" + _SCOPE_TOKEN[20:]
+    assert cli_commands._lesson_scope_suffix(eight_bit) == " (scope: unusable)"
+    assert cli_commands._lesson_scope_suffix(SECRET_SCOPE) == " (scope: unusable)"
     assert cli_commands._lesson_scope_suffix("src/pkg") == " (scope: src/pkg)"
     assert cli_commands._lesson_scope_suffix("src/\x1b[31mpkg") == " (scope: src/pkg)"
     assert cli_commands._lesson_scope_suffix("") == ""
     assert cli_commands._lesson_scope_suffix(None) == " (scope: unusable)"
+
+
+def test_cli_learn_list_withholds_a_scope_only_its_printed_text_refuses(monkeypatch) -> None:
+    """The printed text is judged on its own: a redactor that passes the scope as stored
+    and changes only what the CLI would print still makes the scope unusable."""
+    from kiro_crew import cli_commands
+
+    monkeypatch.setattr(cli_commands, "redact", lambda text: "x" if text == "src/pkg" else text)
+    assert cli_commands._lesson_scope_suffix("src/\x07pkg") == " (scope: unusable)"
+    assert cli_commands._lesson_scope_suffix("src/other") == " (scope: src/other)"
 
 
 # The JSONL list is a UNION of the global file and the active workspace's file,
@@ -628,14 +638,18 @@ async def test_delete_route_threads_exact_and_refuses_a_non_boolean() -> None:
                 headers=headers,
             )
             assert exact.status == 200
-            app["state"].lessons.remove.assert_called_once_with("use tabs", "", exact=True)
+            app["state"].lessons.remove.assert_called_once_with(
+                "use tabs", "", exact=True, keep_one=False
+            )
 
             app["state"].lessons.remove.reset_mock()
             default = await client.delete(
                 "/api/lessons", json={"rule": "use tabs"}, headers=headers
             )
             assert default.status == 200
-            app["state"].lessons.remove.assert_called_once_with("use tabs", None, exact=False)
+            app["state"].lessons.remove.assert_called_once_with(
+                "use tabs", None, exact=False, keep_one=False
+            )
 
             app["state"].lessons.remove.reset_mock()
             # A truthy STRING is not a boolean: "false" must not turn exact on,

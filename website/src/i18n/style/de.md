@@ -88,7 +88,22 @@ Rules:
 
 ---
 
-## 7. What is mechanically enforced
+## 7. Spelling and terminology
+
+- Write umlauts and ß, never the ASCII spellings: `ausführen`, not `ausfuehren`.
+- One word for one concept:
+
+| English | use | never |
+|---|---|---|
+| turn (one exchange in a chat) | `Durchlauf` / `Durchläufe` | `Zug` / `Züge`, `Runde` / `Runden` |
+| colour theme | `Farb-Theme` | `Farbthema` |
+
+A conductor's discussion round stays `Runde`. The built-in apps' own strings (keys under
+`apps.`) are not checked for `Runde`: they leave core with their app.
+
+---
+
+## 8. What is mechanically enforced
 
 | rule | gate |
 |---|---|
@@ -96,6 +111,10 @@ Rules:
 | correct CLDR plural categories (2) | `catalogParity.test.ts` |
 | formal-address pattern debt does not exceed 12 | `deStyle.test.ts` |
 | changed values address the reader as du, never Sie | `deStyle.test.ts` (`I18N_BASE_REF`) |
+| the top bar, the dashboard pages, their components and the shared API, App SDK, hook, settings and shared-Crew messages address the reader as du | `deStyle.test.ts` |
+| umlauts, not `ae`/`oe`/`ue`, where the catalog spells the word with one | `deStyle.test.ts` |
+| `turn` is `Durchlauf`, never `Zug`, and outside `apps.` never `Runde` | `deStyle.test.ts` |
+| `colour theme` is `Farb-Theme`, never `Farbthema` | `deStyle.test.ts` |
 | selected foreign-compound spacing debt does not exceed 12 | `deStyle.test.ts` |
 | do-not-translate terms present | `glossary.test.ts` |
 | balanced delimiters | `qa.test.ts` |

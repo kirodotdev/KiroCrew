@@ -15,6 +15,14 @@ into overlapping chunks so a match can be quoted in context, and entities and
 relations found in each chunk are linked into a graph that connects passages
 across different files.
 
+A single web page can be added too: Add Source, then Web Page, then paste an
+`https://` link. Kiro Crew fetches it once itself, with no agent involved, and stores
+the text, with the link and the fetch time on the source row; Sync fetches it
+again. Only hosts listed in `knowledge.doc_ingest_hosts` are fetched, and that list
+is empty by default, so nothing is fetched until you add a host, for example
+`kirocrew config set knowledge.doc_ingest_hosts '["example.com"]'`. A host matches
+exactly: `example.com` does not cover `docs.example.com`.
+
 ## What search returns
 
 A ranked list of passages, each with a citation naming where it came from:
@@ -68,8 +76,9 @@ results were used.
 
 `knowledge.auto_ingest_artifacts` (default `false`) indexes saved artifacts and
 keeps them in sync; `knowledge.auto_add_documents` (default `false`) lets the
-agent add documents it reads. `knowledge.extraction_pool_size` bounds how many chunks are processed at once
-(1–10; idle workers are released after five minutes). The embedding model can be
+agent add documents it reads. `knowledge.extraction_pool_size` sets how many model workers extract entities at
+once (default 3, 1–10; the workers are released after five idle minutes, and a
+new size applies the next time the pool starts from idle). The embedding model can be
 pointed elsewhere with `KIROCREW_EMBED_MODEL_URL` or `KIROCREW_EMBED_MODEL_PATH`.
 
 For how the graph itself is built and stored, see the contributor spec

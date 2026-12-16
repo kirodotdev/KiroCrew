@@ -2,12 +2,40 @@
 
 from __future__ import annotations
 
-import asyncio
-import logging
 import os
-import re
 
-__version__ = "0.11.0"
+# A relayed MCP server that re-ran itself to wait light for its first request waits
+# here, before this package imports anything (kiro_crew.mcp_light_wait). One lookup
+# for every other process.
+if os.environ.get("KIROCREW_MCP_LIGHT_WAIT"):
+    from kiro_crew.mcp_light_wait import run_from_package as _wait_light
+
+    _wait_light()
+
+# A stdio MCP server its gateway lists for answers its first two requests here on
+# Linux, before asyncio and the platform facade load (kiro_crew.mcp_relay_first). Only
+# a process whose environment carries a session token looks further.
+if os.environ.get("KIROCREW_STUB_SESSION_TOKEN"):
+    from kiro_crew.mcp_relay_first import run as _relay_first
+
+    _relay_first()
+
+# A stdio MCP server that never speaks TLS starts without OpenSSL, before asyncio
+# imports ssl (kiro_crew.mcp_no_openssl). Every other process imports nothing here.
+import sys as _sys  # noqa: E402
+
+_argv: list[str] = getattr(_sys, "argv", [])
+if len(_argv) == 2 and _argv[1].startswith("mcp-"):
+    from kiro_crew.mcp_no_openssl import keep_openssl_out as _keep_openssl_out
+
+    _keep_openssl_out()
+del _argv
+
+import asyncio  # noqa: E402
+import logging  # noqa: E402
+import re  # noqa: E402
+
+__version__ = "0.17.0"
 
 # A distribution that repackages one core release as several builds of its own
 # (an enterprise bundle vending ``0.6.0.10``, ``0.6.0.11``, ... of the same
@@ -100,6 +128,34 @@ def _apply_build_version_file(base: str, package_dir: "str | None") -> str:
 
 
 __version__ = _apply_build_version_file(__version__, os.path.dirname(__file__ or ""))
+
+# Keep every Kiro Crew process on Windows away from WMI. CPython 3.11+
+# asks WMI (``platform._wmi_query``) for machine(), uname().processor and the
+# OS version. The query runs on a helper thread with a short timeout; when WMI
+# is slow -- a dozen MCP servers asking at once on gateway start -- the stdlib
+# gives up and ABANDONS that thread, which then spins inside wbemprox.dll for
+# the life of the process (python/cpython#125315). Every stdlib call site
+# already catches OSError and falls back to a non-WMI source (the PROCESSOR_*
+# env vars, sys.getwindowsversion), so raising it is the whole fix. Installed
+# here, before any submodule can call platform.machine() at import time.
+
+
+def _wmi_query_disabled(table: str, *keys: str) -> "list[str]":
+    raise OSError("WMI disabled by kiro_crew")
+
+
+def _install_wmi_free_platform() -> bool:
+    """Replace ``platform._wmi_query`` on Windows; return whether it did."""
+    import platform
+    import sys
+
+    if sys.platform != "win32" or not hasattr(platform, "_wmi_query"):
+        return False
+    setattr(platform, "_wmi_query", _wmi_query_disabled)
+    return True
+
+
+_install_wmi_free_platform()
 
 # What ``kirocrew --version`` appends when the code runs from a source checkout.
 # There the literal above is whatever the tree says -- often the NEXT version,
@@ -243,4 +299,7 @@ class _LazyShutdownEvent:
 # Process-wide shutdown signal.  Any background loop should use
 # ``await shutdown_event.wait()`` (with a timeout) instead of plain
 # ``asyncio.sleep()`` so it wakes instantly on Ctrl-C.
-shutdown_event: _LazyShutdownEvent = _LazyShutdownEvent()
+# ``importlib.reload(kiro_crew)`` (the auto-update) re-runs this body in the same
+# namespace; keep the bound event so every holder shares one signal.
+if "shutdown_event" not in globals():
+    shutdown_event: _LazyShutdownEvent = _LazyShutdownEvent()

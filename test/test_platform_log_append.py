@@ -9,12 +9,15 @@ import stat
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import pytest
 
 from conftest import make_dir_link
 from kiro_crew import platform_log_append as pla
 from kiro_crew.decisions import log
+from kiro_crew.pinned_fs import PinnedPathRefusal
+from kiro_crew.testing.wait import wait_until
 
 
 @pytest.fixture
@@ -59,7 +62,7 @@ def test_refuse_directory_links_on_every_platform(path, tmp_path, location):
     if location == "parent":
         link.rmdir()
     make_dir_link(link, target)
-    with pytest.raises(Exception):
+    with pytest.raises(OSError):
         pla.append_line(path, b"{}\n")
     assert list(target.iterdir()) == []
 
@@ -188,7 +191,27 @@ def test_preexisting_tail_is_never_deleted(path):
     assert path.read_bytes() == b'{"keep":1}\npartial\n{}\n'
 
 
+#: Lost-run ceiling for :func:`test_concurrent_short_writers_serialize`'s appends,
+#: in place of the 0.5 s production budget. Measured: the whole test's call phase
+#: takes at most 0.078 s (median 0.034 s) over 35 ci.yml runs of Windows shard 3
+#: (``windows-pytest-progress-3``), and 0.72 s per run on Linux with 4 ms added to
+#: every write; 10 s is over 10x both. It sits under half the suite's
+#: ``--timeout=120``, so a lock that never frees still fails by name, with
+#: ``TimeoutError`` from ``append_line``, not a killed worker.
+SERIALIZE_APPEND_CEILING_SECS = 10.0
+
+
 def test_concurrent_short_writers_serialize(path, monkeypatch):
+    """Four writers forced into 3-byte writes still land four whole rows.
+
+    The last writer to get the lock waits out the other three's ~37 short writes
+    each and then makes its own, all inside ONE ``_APPEND_TIMEOUT_SECONDS``
+    budget. At 0.5s that is ~3.4ms per write, which a loaded Windows runner can
+    exceed, and losing it reads as a deadline failure in a test about
+    serialization. The deadline has its own test below, so it is raised here to
+    :data:`SERIALIZE_APPEND_CEILING_SECS`, not removed.
+    """
+    monkeypatch.setattr(pla, "_APPEND_TIMEOUT_SECONDS", SERIALIZE_APPEND_CEILING_SECS)
     original = os.write
     barrier = threading.Barrier(4, timeout=5)
 
@@ -203,7 +226,8 @@ def test_concurrent_short_writers_serialize(path, monkeypatch):
     with ThreadPoolExecutor(max_workers=4) as executor:
         results = [executor.submit(writer, index) for index in range(4)]
         for result in results:
-            result.result(timeout=5)
+            wait_until(result.done)
+            result.result()
     assert sorted(json.loads(row)["index"] for row in path.read_bytes().splitlines()) == list(
         range(4)
     )
@@ -213,11 +237,12 @@ def test_contended_append_times_out_without_writing(path, monkeypatch):
     pla.append_line(path, b'{"keep":1}\n')
     monkeypatch.setattr(pla, "_APPEND_TIMEOUT_SECONDS", 0.05)
     with pla._open_log(path) as held:
-        with pla.platform_compat.file_lock(held, exclusive=True):
+        with pla._append_lock(held):
             with ThreadPoolExecutor(max_workers=1) as executor:
                 pending = executor.submit(pla.append_line, path, b"{}\n")
+                wait_until(pending.done)
                 with pytest.raises(OSError):
-                    pending.result(timeout=5)
+                    pending.result()
     assert path.read_bytes() == b'{"keep":1}\n'
     pla.append_line(path, b"{}\n")
 
@@ -544,7 +569,7 @@ def test_a_retry_cannot_be_redirected_by_swapping_the_anchor(tmp_path, monkeypat
         return original(name, flags, mode, dir_fd=dir_fd)
 
     monkeypatch.setattr(pla.os, "open", swap_the_anchor)
-    with pytest.raises(Exception):
+    with pytest.raises(PinnedPathRefusal):
         pla.append_line(target, b"{}\n")
     assert swapped
     assert list(elsewhere.iterdir()) == []
@@ -604,7 +629,7 @@ def test_independent_process_lock_blocks_append(path, tmp_path, monkeypatch):
     src = str(Path(pla.__file__).resolve().parents[1])
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (src, env.get("PYTHONPATH"))))
     with pla._open_log(path) as held:
-        with pla.platform_compat.file_lock(held, exclusive=True):
+        with pla._append_lock(held):
             result = subprocess.run(
                 [sys.executable, "-c", script, str(path)],
                 cwd=tmp_path,
@@ -731,7 +756,8 @@ def test_native_concurrent_first_appends_keep_every_record(tmp_path, round_numbe
     with ThreadPoolExecutor(max_workers=4) as executor:
         futures = [executor.submit(writer, index) for index in range(4)]
         for future in futures:
-            future.result(timeout=5)
+            wait_until(future.done)
+            future.result()
     assert sorted(json.loads(row)["index"] for row in path.read_bytes().splitlines()) == list(
         range(4)
     )
@@ -877,3 +903,231 @@ class TestASharingViolationOnTheOpenIsRetried:
             pla.append_line(path, b'{"ts": "x"}\n')
 
         assert opens["n"] == 1, "a write failure must not reopen and try again"
+
+
+# GH-44230: a reader of the log is never refused while an append holds the lock
+
+#: Rows already on disk when the held append starts, as in the issue's repro.
+_SEEDED_ROWS = 50
+#: How far past end-of-file a modelled reader asks for. A real read asks for a
+#: buffer, not for the bytes that exist, and Windows checks the lock against the
+#: range it asked for; a generous bound keeps the model on the strict side.
+_READ_SLACK_BYTES = 1 << 20
+
+
+class _ByteRangeCrt:
+    """``msvcrt`` as ``_locking`` behaves for one property: a MANDATORY byte-range lock.
+
+    The range starts at the descriptor's own offset, as ``_locking`` reads it with
+    ``_lseeki64(fd, 0, SEEK_CUR)``. A second lock that overlaps a held one is refused
+    with ``EACCES`` under ``LK_NBLCK``, which is how two writers serialize. A read
+    through any OTHER handle whose range overlaps a held lock is refused with
+    ``ERROR_LOCK_VIOLATION``, which Python raises as ``PermissionError`` (errno 13):
+    :meth:`check_read` stands for that read. A POSIX ``flock`` has neither refusal
+    for readers, which is why this property needs a model on a POSIX host.
+    """
+
+    LK_UNLCK = 0
+    LK_NBLCK = 2
+
+    def __init__(self) -> None:
+        self.held: dict[int, tuple[int, int]] = {}
+        self.taken: list[int] = []
+        self._guard = threading.Lock()
+
+    def locking(self, fd: int, mode: int, nbytes: int) -> None:
+        start = os.lseek(fd, 0, os.SEEK_CUR)
+        with self._guard:
+            if mode == self.LK_UNLCK:
+                if self.held.get(fd) != (start, nbytes):
+                    raise OSError(errno.EACCES, "unlock of a range this handle does not hold")
+                del self.held[fd]
+                return
+            for begin, count in self.held.values():
+                if begin < start + nbytes and start < begin + count:
+                    raise OSError(errno.EACCES, os.strerror(errno.EACCES))
+            self.held[fd] = (start, nbytes)
+            self.taken.append(start)
+
+    def check_read(self, path) -> None:
+        """Refuse a read of the whole file through another handle, as Windows does."""
+        stop = os.path.getsize(path) + _READ_SLACK_BYTES
+        with self._guard:
+            for begin, _count in self.held.values():
+                if begin < stop:
+                    raise PermissionError(
+                        errno.EACCES,
+                        "another process has locked a portion of the file",
+                        str(path),
+                    )
+
+
+@pytest.fixture
+def windows_lock(monkeypatch):
+    """Route every append lock through the Windows branch of ``file_lock`` over the model.
+
+    Only the lock takes the Windows branch: the open before it stays native, so the
+    platform flag is flipped for the acquire alone. ``file_lock`` picks its branch
+    when it is entered, so the release runs the Windows branch too.
+    """
+    pc = pla.platform_compat
+    crt = _ByteRangeCrt()
+    monkeypatch.setattr(pc, "msvcrt", crt, raising=False)
+    real_lock = pc.file_lock
+
+    @contextmanager
+    def lock(fd, **kwargs):
+        saved = pc.IS_POSIX
+        pc.IS_POSIX = False
+        try:
+            held = real_lock(fd, **kwargs)
+            held.__enter__()
+        finally:
+            pc.IS_POSIX = saved
+        try:
+            yield
+        finally:
+            held.__exit__(None, None, None)
+
+    monkeypatch.setattr(pc, "file_lock", lock)
+    return crt
+
+
+class _HeldAppend:
+    """One append parked inside its lock, after the open and before its first write."""
+
+    def __init__(self, monkeypatch, append) -> None:
+        self.entered = threading.Event()
+        self._release = threading.Event()
+        self._append = append
+        self._thread = threading.Thread(target=self._run, name="held-append")
+        self.error: BaseException | None = None
+        original = os.write
+
+        def write(fd, data):
+            if threading.current_thread() is self._thread and not self.entered.is_set():
+                self.entered.set()
+                assert self._release.wait(timeout=30)
+            return original(fd, data)
+
+        monkeypatch.setattr(pla.os, "write", write)
+
+    def _run(self) -> None:
+        try:
+            self._append()
+        except BaseException as exc:  # noqa: BLE001 - re-raised on exit
+            self.error = exc
+
+    def __enter__(self) -> "_HeldAppend":
+        self._thread.start()
+        assert self.entered.wait(timeout=30), "the append never reached its write"
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._release.set()
+        self._thread.join(timeout=30)
+        assert not self._thread.is_alive()
+        if self.error is not None:
+            raise self.error
+
+
+def _row(index: int) -> bytes:
+    return json.dumps({"index": index}).encode() + b"\n"
+
+
+def test_the_windows_append_lock_is_past_every_byte_a_log_holds():
+    """The lock byte is beyond the decision log's ceiling, by a wide margin."""
+    assert pla._WIN_APPEND_LOCK_OFFSET > 64 * log.MAX_FILE_BYTES
+
+
+@pytest.mark.skipif(os.name != "posix", reason="models the Windows lock on a POSIX host")
+def test_a_modelled_windows_reader_is_not_refused_while_an_append_holds_the_lock(
+    path, monkeypatch, windows_lock
+):
+    """While an append holds the Windows lock, a read of the whole file succeeds.
+
+    With the lock on byte 0 the read below is refused, which is GH-44230.
+    """
+    for index in range(_SEEDED_ROWS):
+        pla.append_line(path, _row(index))
+    seeded = path.read_bytes()
+
+    with _HeldAppend(monkeypatch, lambda: pla.append_line(path, _row(_SEEDED_ROWS))):
+        assert windows_lock.held, "the append holds its lock while it is parked"
+        windows_lock.check_read(path)
+        assert path.read_bytes() == seeded
+
+    assert windows_lock.held == {}
+    assert windows_lock.taken == [pla._WIN_APPEND_LOCK_OFFSET] * (_SEEDED_ROWS + 1)
+    rows = [json.loads(row)["index"] for row in path.read_bytes().splitlines()]
+    assert rows == list(range(_SEEDED_ROWS + 1))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="models the Windows lock on a POSIX host")
+def test_a_modelled_windows_append_still_waits_for_another_holder(path, monkeypatch, windows_lock):
+    """Moving the lock off byte 0 keeps writers serialized: they lock the SAME byte."""
+    pla.append_line(path, b'{"keep":1}\n')
+    monkeypatch.setattr(pla, "_APPEND_TIMEOUT_SECONDS", 0.05)  # flake-ok: holder never lets go
+    with pla._open_log(path) as held:
+        with pla._append_lock(held):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                pending = executor.submit(pla.append_line, path, b"{}\n")
+                wait_until(pending.done)
+                with pytest.raises(OSError, match="file lock"):
+                    pending.result()
+    assert path.read_bytes() == b'{"keep":1}\n'
+
+
+@pytest.mark.skipif(os.name != "posix", reason="models the Windows lock on a POSIX host")
+def test_the_recorder_counts_every_row_while_its_own_append_holds_the_lock(
+    tmp_path, monkeypatch, windows_lock
+):
+    """``health`` and ``query`` see every row on disk during a held append (GH-44230).
+
+    The recorder reaches :func:`append_line` on the branch without POSIX directory
+    descriptors, which is the Windows branch; its readers open the day file by path.
+    """
+    import builtins
+
+    from kiro_crew.diag import recorder as rec
+
+    now = 1_700_000_000.0
+    (tmp_path / "home").mkdir()
+    recorder = rec.Recorder(config_dir=tmp_path / "home", env={}, clock=lambda: now)
+    monkeypatch.setattr(rec, "_pinned_dir_fd_supported", lambda: False)
+
+    def windows_open(file, mode="r", *args, **kwargs):
+        if "r" in mode:
+            windows_lock.check_read(file)
+        return builtins.open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(rec, "open", windows_open, raising=False)
+    for index in range(_SEEDED_ROWS):
+        recorder._append({"ts": now, "index": index})
+    assert recorder.health()["rows_today"] == _SEEDED_ROWS
+
+    with _HeldAppend(monkeypatch, lambda: recorder._append({"ts": now, "index": -1})):
+        assert windows_lock.held, "the append holds its lock while it is parked"
+        assert recorder.health()["rows_today"] == _SEEDED_ROWS
+        assert len(recorder.query(since=now - 60, until=now + 60)["series"]) == _SEEDED_ROWS
+
+    assert recorder.health()["rows_today"] == _SEEDED_ROWS + 1
+
+
+def test_a_reader_sees_every_row_while_an_append_holds_the_lock(path, monkeypatch):
+    """Native locks, native read through a second handle.
+
+    On POSIX ``flock`` is advisory, so this pins only that nothing here regresses.
+    On the Windows lane the lock is the real mandatory ``msvcrt.locking`` range. A
+    Windows byte-range lock refuses every OTHER handle, in this process or another,
+    so the read below raises ``PermissionError`` with the lock on byte 0 (GH-44230).
+    """
+    for index in range(_SEEDED_ROWS):
+        pla.append_line(path, _row(index))
+    seeded = path.read_bytes()
+
+    with _HeldAppend(monkeypatch, lambda: pla.append_line(path, _row(_SEEDED_ROWS))):
+        assert path.read_bytes() == seeded
+
+    rows = [json.loads(row)["index"] for row in path.read_bytes().splitlines()]
+    assert rows == list(range(_SEEDED_ROWS + 1))

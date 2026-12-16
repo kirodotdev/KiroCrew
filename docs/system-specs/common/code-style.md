@@ -38,12 +38,14 @@ Paths below are relative to `src/kiro_crew/`.
 | Shell audit log cap | `shell_audit_log.py` | `SHELL_AUDIT_LOG_NAME`, `SHELL_AUDIT_LOG_MAX_BYTES` (the file the bundled `postToolUse` hook appends to, and the size at which the session cleanup loop rotates it aside to one `.1` generation). |
 | Slack UX strings and pacing | `slack/handler.py` | `_THINKING`, `_CURSOR`, `_NO_RESPONSE`, `_STATUS_WORKING`, `_TRUNCATION_MARKER`, plus `_EDIT_INTERVAL`, `_APPROVAL_TIMEOUT`, `_SLACK_SECTION_TEXT_LIMIT`, the stall thresholds and the phase debounce. |
 | Cross-cutting shared constants | `constants.py` | `KIROCREW_SPAWNED_ENV`, `ENV_TRUTHY`, `CHAT_TURN_TIMEOUT`, `COMPACT_WAIT_TIMEOUT_SECS` (one budget, shared by manual and automatic compaction; `session.compact_wait_secs` raises it for both, resolved for every caller by `SessionManager.compact_wait_budget_secs()`), the `[OPTIONS:]` parse regexes, `BANNER`, `MAX_BANNER_CHARS` and `ARTIFACT_MAX_CONTENT_BYTES` (bounds `validation.py` — a leaf — must read without importing the service module that enforces them; `artifacts.MAX_CONTENT_BYTES` re-exports the latter). |
+| Coder execution | `coder/client.py`, `coder/registry.py`, `constants.py` | CLI deadlines and output bounds belong to the client. Generated workspace-name bounds belong to the registry; `CODER_WORKSPACE_PREFIX_MAX_CHARS` lives in `constants.py`. |
 | Gateway shutdown budget | `gateway_shutdown_budget.py` | Gateway cooperative timeout, service-manager signal margin, and the derived systemd/launchd stop deadline. |
 | Process-wide shutdown signal | `__init__.py` | `shutdown_event`. Background loops `await shutdown_event.wait()` with a timeout instead of a plain `asyncio.sleep`, so they wake instantly on Ctrl-C. |
 | Base agent config | `config/defaults.json` | `tools`, `allowedTools`, `resources`, `hooks`, model. Packaged as package data, so editing it needs no code change. |
 | Managed MCP server specs | `agent.py` | `_MANAGED_MCP_SERVERS`: which servers are auto-registered and refreshed while preserving user customizations. |
 | AgentCore policy-field validators | `platform/agentcore_schema.py` | `AGENTCORE_GATEWAY_URL_MAX`, `WORKLOAD_NAME_MIN` / `WORKLOAD_NAME_MAX`, `normalize_agentcore_gateway_url`, `normalize_agentcore_workload_name`. AWS-free so governance can parse a policy without the optional extra. |
-| Built-in skills | `builtin_skills/<name>/SKILL.md` | Frontmatter (`always`, `triggers`, `dir`) is the skill's own contract. This is the only tree copied into a user's `~/.kiro/crew/skills/`, so a skill any shipped feature, tool or doc references MUST live here. The top-level `skills/` tree is repo-checkout-only and reaches no installed user. |
+| Kiro relay protocol v1 | `relay_client/protocol.py` | Every frame size, timeout, close code and error code of the relay's host leg (`PING_INTERVAL_SECONDS`, `SILENCE_REPLACE_SECONDS`, `BACKOFF_STEPS_SECONDS`, `MAX_TEXT_FRAME_BYTES`, `CLOSE_*`, `ERR_*`). `test/test_relay_client_protocol.py` pins them to the copied contract fixtures. The relay's own names have no built-in default: they come from the lease answer, or from the `RelaySettings` an edition builds with its own host token source (`relay_client/provider.py`). |
+| Built-in skills | `builtin_skills/<name>/SKILL.md` | Frontmatter (`always`, `triggers`, `dir`) is the skill's own contract. It and `deploy/skills/` (installed by `kiro_crew.deploy`) are the core trees copied into every user's `~/.kiro/crew/skills/`, so a skill any shipped feature, tool or doc references MUST live in one of them. The top-level `skills/` tree is repo-checkout-only and reaches no installed user. |
 
 Other style rules:
 
@@ -53,7 +55,7 @@ Other style rules:
 | Python version | >= 3.12; `from __future__ import annotations` for type hints |
 | Imports | `import logging` plus `logger = logging.getLogger(__name__)`; a split's owner names the original module instead ([Splitting a file](#splitting-a-file)) |
 | Async | `asyncio` throughout; `async def` for all I/O |
-| Module-global asyncio primitives | Never a bare `asyncio.Lock()`/`Event()`/`Queue()` at module scope — it binds to the import-time (or first-use) loop and raises `RuntimeError` from any other loop (Python 3.10+). Use `kiro_crew.loop_lock.LoopBoundLock` for locks, or create the primitive inside the coroutine. CI enforces this (`loop-bound-locks` gate). |
+| Module-global asyncio primitives | Never a bare `asyncio.Lock()`/`Event()`/`Queue()` at module scope — it binds to the import-time (or first-use) loop and raises `RuntimeError` from any other loop (Python 3.10+). Use `kiro_crew.loop_lock.LoopBoundLock` for locks, or create the primitive inside the coroutine. Fast Gate enforces this (`scripts/check_loop_bound_locks.py`). |
 | Dataclasses | `@dataclass` for data containers |
 | Product name | The product is **Kiro Crew**: two words, a space, capital `K`. Identifiers keep the spelling their own system gave them (the `kirodotdev/KiroCrew` repo slug, `KiroCrew.dmg` artifacts, the `KiroCrew Nightly` OS identifier, the `kirocrew` CLI, `KIROCREW_*` env vars, `kiro_crew` imports). CI gates the lines a change ADDS, so an existing spelling nearby does not exempt a new one; run `BRAND_BASE_REF=origin/main python3 scripts/check_brand_name.py` before pushing. |
 | Errors | ACP exceptions live in `acp/transport_errors.py` (re-exported by `acp/client.py`), `acp/session_handle_runtime_contract.py` (re-exported by `acp/session_handle.py`), and `acp/runtime.py` (the binding and session-start errors in `acp/runtime_session_setup.py` and `acp/runtime_session_create.py`, re-exported by it); return error strings at tool boundaries. See [error-handling](error-handling.md). |
@@ -120,13 +122,13 @@ python3 scripts/local-gate.py
 The last line runs the tests related to your diff, not the full suite -- that is
 CI's job (`local-gate.py --full` exists for a human who wants it locally).
 
-`black --check` cannot be run bare: 1,420 files under `src/` and `test/` predate
-any enforcement, so a repo-wide run reformats ~95,800 lines. Those files are
-recorded in `.github/black-baseline.txt` and exempted; every other file must be
+`black --check` cannot be run bare: hundreds of files under `src/` and `test/`
+predate any enforcement, so a repo-wide run reformats far more than your change.
+Those files are recorded in `.github/black-baseline.txt` and exempted; every other file must be
 clean, and a file that *becomes* clean must be pruned from the list, so it only
 ever shrinks. Prune with `python3 scripts/check_black_formatting.py
 --update-baseline`; it refuses unless the installed black equals the
-`pyproject.toml` pin (`black==26.3.1`). The read-only check does not need the pin. Format what you touched with
+`pyproject.toml` pin (`black==26.10.1`). The read-only check does not need the pin. Format what you touched with
 `black --target-version py310 <paths>`, never the whole tree.
 
 **On macOS, run `mypy --platform linux src/kiro_crew`.** CI type-checks on Linux, and
@@ -154,6 +156,55 @@ The formatter, linter and type-checker are pinned to exact versions in both
 black and mypy change their output across minor releases and a floating range
 makes a local venv disagree with CI. Bump them in lockstep.
 
+## A capped read goes through `bounded_read`
+
+A reader that must refuse a file over a cap reads one byte past the cap and checks the
+length. Never spell that `handle.read(cap + 1)` or `os.read(fd, cap + 1)`: CPython
+allocates the requested size before the first byte arrives, so a 4 KB file under a
+50 MB cap costs a 50 MB allocation. That is 14 ms per read on a Windows host and
+0.03 ms on Linux, which is why it survives review on Linux.
+
+```python
+from kiro_crew.bounded_read import bounded_read, bounded_read_fd
+
+data = bounded_read(handle, cap + 1)      # a file object, binary or text
+data = bounded_read_fd(fd, cap + 1)       # a raw descriptor
+if len(data) > cap:
+    ...  # the caller's refusal, unchanged
+```
+
+Both return what the single read returned, for a file at the cap, one byte over it,
+far over it and one that grows while it is read. The first request is sized by what
+the open file holds and later ones by `READ_CHUNK_BYTES` (64 KB), so growth is read
+to the limit without ever asking for the limit. A negative limit raises `ValueError`.
+
+`test/test_bounded_read_ratchet.py` fails on a new `read(<anything> + 1)` under
+`src/kiro_crew`. It leaves three things alone: an awaited read (an async stream
+allocates nothing up front), the built-in apps (they are leaving the package), and
+two recorded tables with exact counts. One is the files that run where the package
+cannot be imported. The other is reads of an HTTP response body, where the standard
+library clips the request to the declared length; keep `resp.read(cap + 1)` there.
+
+In a module that a facade serves ([Splitting a file](#splitting-a-file)), import the
+helper inside the function that uses it, or bind it on the facade as `hooks.py` does
+for its read owners: a new module-level name in an owner changes what the facade
+serves.
+
+## A whole-value pattern checks with `fullmatch`
+
+In Python `$` matches at the end of the string and also just before a final newline,
+so `PATTERN.match(value)` with `^[a-z0-9]{1,32}$` passes `value + "\n"`. A check that
+must describe the whole value uses `PATTERN.fullmatch(value)` or ends its pattern in
+`\Z`.
+
+`test/test_anchored_pattern_match_ratchet.py` counts, per file under `src/kiro_crew`,
+the `match` and `search` calls on a literal pattern ending in `$` (a `search` only when
+the pattern also starts with `^` or `\A`), and holds each file to the count in
+`test/anchored_pattern_match_baseline.txt`: a count may go down, never up, and a file
+not listed starts at zero. `re.MULTILINE` patterns and `src/kiro_crew/security/` are
+outside the scan. A site that reads one line of text and wants `$` says so on its line
+with `# newline-ok: <reason>`.
+
 ## No file over 2,000 lines
 
 A hand-written code file holds at most 2,000 lines: Python, TypeScript and
@@ -170,8 +221,10 @@ a plain re-export silently stops the patch reaching the moved code.
 Windows) on every change, including the leaf-test and frontend-only reductions,
 and pins every rule. Only tracked files count, so `git add` a new file before
 checking it locally.
-Generated output, vendored code, data, prose and workflow YAML are exempt; the
-script's `EXEMPTIONS` table names each one with its reason. A line counts the way
+Generated output (the regenerated Python client under
+`packages/kirocrew-client-py/kirocrew_client/_generated/` included), vendored code,
+data, prose and workflow YAML are exempt; the script's `EXEMPTIONS` table names each
+one with its reason. A line counts the way
 `wc -l` counts it, plus one for an unterminated last line.
 
 The files that were already over the cap are listed in
@@ -180,7 +233,10 @@ shrinks. The tree is scanned whole, but the verdict is scoped to the change
 (`scripts/ratchet_scope.py`, as for the black and subprocess-encoding gates,
 read with `--no-renames` so a renamed file's old path counts): a violation in a
 file the change does not touch is main drift, a warning, because two changes
-that were each green can together push a file over the cap.
+that were each green can together push a file over the cap. That drift keeps the
+main ratchet audit red and fails the next change that touches the file, so it is
+fixed on `main` at once with a split to the working target of
+[Splitting a file](#splitting-a-file), never left for that next change.
 
 | Situation | Verdict |
 |---|---|
@@ -188,10 +244,11 @@ that were each green can together push a file over the cap.
 | A listed file now within the cap, deleted, or exempt | Fails if the change touches it, until its row is deleted in the same commit as the split. Otherwise a main-drift warning. |
 | A baseline edit that adds a path, raises a count, or lowers a row below its file's size | Fails: the baseline only shrinks, and a row it writes is never below the file's measured size nor above the row at the base. A deletion-only or lowering edit is judged by the rows it changed, so someone else's stale row beside it stays a main-drift warning. |
 | A listed file that grew past its row | Reported, not failed. It must not grow; split it. |
+| A file the change touches past the working target of [Splitting a file](#splitting-a-file), within the cap | Reported, not failed. A whole-tree run names none. |
 | A malformed or unsorted baseline | Fails. |
 
-Backend Lint and Frontend Lint run the script on the full history and enforce
-the scoped verdict, and the main ratchet audit judges the whole tree, so main
+CI's `backend-ratchets` and `frontend-ratchets` jobs run the script on the full
+history and enforce the scoped verdict, and the main ratchet audit judges the whole tree, so main
 drift turns red there. The test runs on the backend shards' shallow checkout,
 which cannot tell which files a change touched, so there it reports violations
 without failing.
@@ -248,7 +305,17 @@ family keeps two rules:
 that imports its facade or rebinds a shared global, fails a facade no test patches through,
 and executes only a few patches per facade. Each facade also gets a patch-reach test that
 executes every name the test trees patch through it (read with `test/facade_mirror_scan.py`)
-and proves the scan finds known seams (`test/test_session_pid_facade.py`).
+and proves the scan finds known seams (`test/test_session_pid_facade.py`). A check whose
+body is the same for every facade (the known-seam scan, the corpus-gate derivation, the
+layering, manifest and logger scans) is written once in `test/test_facade_shared_checks.py`
+and parametrized per module: a facade test file names the ones it needs in a module-level
+`SHARED_FACADE_CHECKS` tuple instead of copying their bodies, and keeps only the checks
+particular to its facade. The same holds for a composed class's contract file
+(`test_*composition*.py`) and a parts package's file (`test_*_parts*.py`): the
+owner-layering, bound-member, class-body and package-shape checks they share are opt-ins too.
+The family-import scan the facade tests share (`test_only_the_family_imports_an_owner`)
+reads imports through `test/owner_import_scan.py`: a facade test passes it a predicate on
+an owner's dotted name instead of copying the scan.
 
 **A large class keeps one class body**, in the facade or in one home module that sets
 `__module__` to the facade when a pickle, repr or test reads it. Members move to owners as
@@ -257,13 +324,14 @@ functions taking `self`, and the body binds each as a one-line attribute
 with no new mixin or base class (`src/kiro_crew/acp/session_handle_class.py`). A member
 that uses zero-argument `super()`, `__class__` or a name-mangled attribute stays in the
 body. Keep `__module__` and `__qualname__` wherever anything reads them: moved exception
-classes keep the facade's name because error text renders it, and a family-scoped helper
-(`_own_methods` there) renames each bound function `<Class>.<name>`. An owner logs under
+classes keep the facade's name because error text renders it, and the shared helper
+`kiro_crew._facade_bindings.own_methods(cls, owners)` renames each function the class binds
+from a module in its explicit owner set `<Class>.<name>`. An owner logs under
 the original module's logger, `logging.getLogger("kiro_crew.<original>")`: the log format
 prints the logger name, and `caplog` tests filter on it.
 
-**Registries keyed by path follow the code.** A `_REDACTION_SINKS` row in
-`src/kiro_crew/security_posture.py` names the module that redacts that sink; when a split
+**Registries keyed by path follow the code.** A `_REDACTION_SINKS` row (in
+`src/kiro_crew/security_posture_sinks_*.py`) names the module that redacts that sink; when a split
 moves the redactor calls, re-key the row to the owner that now makes them. The sink test
 in `test/test_security_posture.py` also counts calls in the facade's declared owners, so a
 row left on the facade can stay green while it no longer tells an operator where the sink
@@ -296,7 +364,8 @@ does not collect it); basenames stay unique across `test/`, which is not a packa
   is imported by name, so each part imports the ones its tests relied on. Copy the
   module-level `pytestmark`, `importorskip` and conftest flags (`ENFORCE_LAUNCH_APPROVAL`)
   into every part, and add each part wherever a conftest names the original module
-  (`_HOST_SERVICE_EXEC_ALLOWED_MODULES`, `_REAL_MCP_POST_MODULES`).
+  (`_HOST_SERVICE_EXEC_ALLOWED_MODULES` in `test/conftest_floor_services.py`,
+  `_REAL_MCP_POST_MODULES` in `test/conftest.py`).
 - Node ids move with their tests: rewrite their rows in the `test/` lists
   `windows-expected-failures.txt`, `macos-expected-failures.txt`,
   `codebuild-expected-failures.txt` and `requires-real-symlinks.txt` (nothing audits the
@@ -325,7 +394,7 @@ that code the mock or miss it; see
 A text-mode subprocess call (`text=True` / `universal_newlines=True`) without an
 explicit `encoding=` decodes the child's output with the locale's code page —
 UTF-8 on POSIX, the legacy ANSI code page on Windows, where any non-ASCII byte
-becomes mojibake (#3219). CI gates this with
+becomes mojibake. CI gates this with
 `scripts/check_subprocess_encoding.py` (AST-based, so multi-line calls are
 judged as one call), behind the shrink-only
 `.github/subprocess-encoding-baseline.txt`.
@@ -351,12 +420,22 @@ same move as `PYTHONIOENCODING` for a Python child: prefix the command with
 known. Pinning only this end raises `UnicodeDecodeError` on a legacy code page,
 and leaving both ends on the code page silently best-fits an unrepresentable
 character away. Use the BOM-less `UTF8Encoding` spelling so no host prepends a
-byte-order mark to the first field.
+byte-order mark to the first field. Constrained Language Mode (an AppLocker or
+WDAC policy) refuses that assignment and keeps the code page, so a read that must
+work there writes ASCII instead: `process_command_line` has PowerShell print the
+UTF-16 code units in decimal (`[int[]][char[]]$text -join ' '`) and joins them
+back in Python.
 
 ## Frontend
 
 Icons are `lucide-react` components with `className="lucide-inline"`. Never an
 emoji in the UI, never a hand-rolled SVG.
+Host code imports icons by name (`import { X } from 'lucide-react'`). The build
+rewrites each name to that icon's own module
+(`website/scripts/lib/lucideDeepImports.mjs`) and fails on any other import of
+the `lucide-react` barrel, which would pull every icon into the first load.
+Only `src/app-sdk/shared-modules.ts` imports the whole barrel, for installed apps.
+Where emoji may stay outside the web UI: [the 2026-11-18 emoji decision](../../decisions/2026-11-18-emoji-are-replaced-only-in-the-web-ui.md).
 
 Never hardcode a user-facing English string, and never format a date, number or
 sort order without naming a locale. Both are CI-gated; see

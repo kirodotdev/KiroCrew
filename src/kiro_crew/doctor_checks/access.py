@@ -3,9 +3,11 @@ auto-approve, credentials.
 
 Three are advisory: each fail-closed answer is the intended posture, so none of
 them joins the issues that decide the exit code. The dashboard signing-key row is
-the exception: its ``short`` state is the one the gateway boot preflight refuses,
-so it joins ``issues`` and ``kirocrew doctor && kirocrew gateway`` stops where the
-boot would.
+the exception, for three states. A ``short`` key is what the gateway boot preflight
+refuses, so one this process is not refused opening joins ``issues`` and
+``kirocrew doctor && kirocrew gateway`` stops where the boot would. A whole key this
+process may not open, or one it cannot stat, joins too: the gateway can then start
+on an ephemeral secret that logs every dashboard session out at each restart.
 """
 
 from __future__ import annotations
@@ -62,8 +64,15 @@ def _doctor_signing_key(issues: list[str]) -> None:
     # but the facade (test_cli_doctor_refactor_family_reads.py).
     from kiro_crew.dashboard import token_secret
 
+    # Two bits, same as the boot preflight: a FOREIGN macOS Seatbelt sandbox (which
+    # can leave the key readable) must not report a truncated host key as masked, so
+    # the open-refusal cross-check applies ONLY when the sole confinement signal is
+    # the Seatbelt verdict. Inside Kiro Crew's own sandbox the key is masked whatever
+    # its readability (the Linux mask can fall back to a readable empty stand-in).
+    confined = cli_doctor.sandbox.agent_confinement_evidence() is not None
     state, key_path = token_secret.signing_key_health(
-        confined=cli_doctor.sandbox.agent_confinement_evidence() is not None
+        confined=confined,
+        require_denied_open=confined and not cli_doctor.sandbox.agent_confinement_is_kirocrew_own(),
     )
     if state == "masked":
         # The agent sandbox bind-mounts an empty file over the key, so a size read
@@ -159,7 +168,8 @@ def _doctor_name_grant_platform_scope() -> None:
             "This is the platform's scope, not your configuration. Windows could "
             "not report where the user's Documents folder is, so this check cannot "
             "tell whether a PowerShell profile runs before each command and "
-            "declines every name grant. Hooks that auto-approve on macOS and "
+            "declines every name grant, except in chats whose agent shell is known "
+            "to start without loading a profile. Hooks that auto-approve on macOS and "
             "Linux go to the approval card instead."
         )
         return
@@ -170,16 +180,61 @@ def _doctor_name_grant_platform_scope() -> None:
         # word. The others -- a relative `PATH` entry, an inherited `BASH_ENV`
         # or exported shell functions -- are named in the detail, which says
         # which one it is; a generic sentence there beats naming the wrong file.
+        # Exported functions are then listed by name, so a user can find what set them.
+        keep: tuple[str, ...] = ()
         if cli_doctor.platform_compat.IS_WINDOWS and refusal.code == name_grant.AMBIGUOUS_ENV:
-            remedy = "remove or rename the profile to restore them."
+            remedy = (
+                "chats whose agent shell is known to start without loading a profile "
+                "are not refused for it; elsewhere, remove or rename the profile to "
+                "restore them."
+            )
+            # The detail names the profile to remove, and a Documents folder can hold
+            # a space (OneDrive's "OneDrive - <Org>"), so its path prints whole.
+            keep = cli_doctor.platform_compat.windows_powershell_profile_paths() or ()
         else:
             remedy = "clear the environment state named above to restore them."
+            if refusal.code == name_grant.AMBIGUOUS_ENV:
+                remedy += _exported_functions_note()
+                keep = ("unset -f which",)
         render._print_wrapped(
             refusal.detail + ". Hooks that would auto-approve go to the approval "
-            "card while this holds; " + remedy
+            "card while this holds; " + remedy,
+            keep=keep,
         )
         return
     print("  hook auto-approve:  ✅ name grants can be satisfied on this platform")
+
+
+def _exported_functions_note() -> str:
+    """The exported shell functions this environment holds, as a sentence for the row.
+
+    The refusal detail names only the family, ``BASH_FUNC_*``, because it also reaches
+    the log and the approval card. Here the user reads it in their own terminal and has
+    to find what set it, so each function is named -- when its name is a plain shell
+    identifier, since the environment chose it and it is printed as is. ``which`` also
+    gets its usual source: the stock ``/etc/profile.d/which2.sh`` exports it into every
+    login shell on RHEL-family systems, with nothing done by the user.
+    """
+
+    from kiro_crew import name_grant
+
+    prefix = name_grant._BASH_FUNC_KEY_PREFIX
+    stems = (
+        key.removeprefix(prefix).removesuffix("%%").removesuffix("()")
+        for key in cli_doctor.os.environ
+        if key.startswith(prefix)
+    )
+    names = sorted(name for name in stems if name.isascii() and name.isidentifier())
+    if not names:
+        return ""
+    note = f" Exported shell functions: {', '.join(names)}."
+    if "which" in names:
+        note += (
+            " On RHEL-family systems such as Rocky Linux 9 and Amazon Linux 2023, the stock "
+            "/etc/profile.d/which2.sh exports `which` into every login shell; run "
+            "`unset -f which` in the shell you start Kiro Crew from."
+        )
+    return note
 
 
 #: Where an operator can actually READ the packaged blocked-commands doc.
@@ -197,9 +252,9 @@ def _doctor_credentials(issues: list[str]) -> None:
     """Report the AWS / credential posture the agent will actually see.
 
     Exists because "my agent cannot reach AWS" had no self-service answer: the
-    agent is allowed to run AWS CLI calls but not to read credential files, so a
-    refused read looks identical to having no credentials at all, and nothing on
-    either side of that told the operator which one they had.
+    credential-file rule lets the agent run AWS CLI calls but not read the files,
+    so a refused read looks identical to having no credentials at all, and nothing
+    on either side of that told the operator which one they had.
 
     Advisory only, like the pod-session-bus and memory-pressure probes: ``issues``
     is doctor's exit-code channel, and an unconfigured AWS profile is not a Kiro
@@ -215,14 +270,28 @@ def _doctor_credentials(issues: list[str]) -> None:
     del issues  # advisory-only diagnostic; keeps the call-site signature uniform
     print("\nCredentials")
     aws_dir = Path.home() / ".aws"
-    has_config = (aws_dir / "config").is_file()
-    has_creds = (aws_dir / "credentials").is_file()
-    if not has_config and not has_creds:
-        print("  aws:         ⏹ no ~/.aws config — agents can still run AWS CLI calls")
+    # A sandbox tier that hides ``~/.aws`` refuses the ``stat``, see ``_probe_file``.
+    has_config, config_refused = render._probe_file(aws_dir / "config")
+    has_creds, creds_refused = render._probe_file(aws_dir / "credentials")
+    # A file that answered decides the section; a refusal alone leaves the setup unknown.
+    refused = None if has_config or has_creds else config_refused or creds_refused
+    if refused is not None:
+        print(
+            f"  aws:         ⚠️  could not check ~/.aws "
+            f"({refused.strerror or type(refused).__name__})"
+        )
         render._print_wrapped(
-            "once you configure one: the SDK resolves credentials itself, so the agent "
-            "never needs to read the files. If you use AWS, run `aws configure sso` or "
-            "`aws configure` in your own terminal."
+            "If this shell runs inside an agent sandbox, the sandbox can hide ~/.aws: run "
+            "`kirocrew doctor` from your own terminal to see the AWS setup. Otherwise check "
+            "the ownership and permissions of ~/.aws."
+        )
+    elif not has_config and not has_creds:
+        print("  aws:         ⏹ no ~/.aws config")
+        render._print_wrapped(
+            "Once you configure one, the SDK resolves credentials itself, so the agent "
+            "never needs to read the files. If you use AWS, run `aws configure sso`, "
+            "`aws login` (for a project of the new AWS experience) or `aws configure` "
+            "in your own terminal."
         )
     else:
         # Resolved once and shared by the "could not ask" branches below: the
@@ -252,11 +321,21 @@ def _doctor_credentials(issues: list[str]) -> None:
         elif profiles is None:
             # No aws CLI to ask, and the config file is not ours to read — so the
             # honest report is that the files exist and the profile set is unknown.
-            # Which of the three causes it was decides the sentence; see the note
-            # where `declined_cli` and `resolved_cli` are resolved.
+            # Which of the four causes it was decides the sentence; see the note
+            # where `declined_cli`, `resolved_cli` and `outside_cli` are resolved.
             if declined_cli:
                 print(
                     f"  profiles:    ℹ️  ~/.aws present; {render._safe_display(declined_cli)} is not a trusted local copy, so it is not asked"
+                )
+            elif resolved_cli and cli_doctor._aws_cli_is_v1():
+                # AWS CLI v1 has no `configure list-profiles` and refuses it on
+                # every call, so "did not answer" would read like a passing hiccup.
+                print(
+                    f"  profiles:    ⚠️  ~/.aws present; {render._safe_display(resolved_cli)} is AWS CLI v1, which cannot list profiles"
+                )
+                render._print_wrapped(
+                    "listing profiles needs AWS CLI v2: install it in place of this copy, and "
+                    "make it the first aws on the gateway's PATH."
                 )
             elif resolved_cli:
                 print(
@@ -280,12 +359,12 @@ def _doctor_credentials(issues: list[str]) -> None:
             print("  profiles:    ✅ default (from ~/.aws/credentials)")
         else:
             print("  profiles:    ⚠️  ~/.aws present but `aws configure` lists no profile")
-        # credential_process is the setup worth calling out: it vends short-lived
-        # credentials on demand, so the agent's AWS calls keep working across a
-        # token expiry without anyone re-running a login.
+        # Reported as a fact about the profile in use, with no mark either way: a
+        # credential_process is one way to refresh credentials, not the setup to
+        # have, and a profile without one (SSO, a signed-in session) is not a fault.
         refreshes = cli_doctor._aws_auto_refreshes()
         if refreshes:
-            print("  refresh:     ✅ credential_process configured (auto-refreshing)")
+            print("  refresh:     ℹ  credential_process configured for the profile in use")
         elif refreshes is None:
             # Nothing here establishes whether credentials expire. Printing the ⏹
             # line anyway told operators with a working credential_process that
@@ -305,12 +384,14 @@ def _doctor_credentials(issues: list[str]) -> None:
             else:
                 print("  refresh:     ℹ️  install the AWS CLI to check for credential_process")
         else:
-            print("  refresh:     ⏹ no credential_process — credentials may expire mid-task")
+            print("  refresh:     ℹ  no credential_process for the profile in use")
     vendor = cli_doctor._credential_vendor_line()
     if vendor:
         print("  vending MCP: ✅ available")
         render._print_wrapped(vendor)
-    print("  note:        ℹ️  agents cannot READ credential files; AWS CLI calls are allowed")
+    print(
+        "  note:        ℹ️  agents cannot READ credential files; that rule does not block AWS CLI calls"
+    )
     if has_config or has_creds:
         # Only true once something IS configured. On a host with nothing set up the
         # missing setup is the real answer, and steering the operator away from it
@@ -324,8 +405,40 @@ def _doctor_credentials(issues: list[str]) -> None:
         # cannot copy back out intact — a broken link is barely better than the
         # dead pointer this replaced.
         print(f"    {_BLOCKED_COMMANDS_DOC_URL}")
-    else:
+    elif refused is None:
         render._print_wrapped(
             "With nothing configured, an agent reporting no AWS access is reporting "
             "the truth — configure a profile first, then re-run this check."
         )
+    _doctor_kerberos_ccache()
+
+
+def _doctor_kerberos_ccache() -> None:
+    """Say when agent children are left on a Kerberos cache the sandbox hides.
+
+    The Linux sandbox starts each agent child in its own user namespace, where a
+    ``KEYRING:`` ticket cache is a different, empty keyring. Without a usable
+    ``/tmp/krb5cc_<uid>`` file, every Kerberos-gated MCP server an agent starts
+    reports no ticket while ``klist`` in the user's terminal shows one, and
+    nothing else says why. Advisory, like the rest of this section: a host that
+    does not use Kerberos has the same default cache. Silent off Linux and when
+    the cache is not a ``KEYRING:`` one.
+    """
+    crew_env = cli_doctor.env
+    try:
+        keyring = crew_env.krb5_keyring_ccache(cli_doctor.os.environ)
+        file_cache = None if keyring is None else crew_env.usable_file_ccache()
+    except Exception as exc:  # noqa: BLE001 — an advisory row must not end the report
+        print(f"  kerberos:    ⚠️  could not check the ticket cache ({type(exc).__name__})")
+        return
+    if keyring is None:
+        return
+    if file_cache is not None:
+        print(f"  kerberos:    ✅ agents use the file cache {render._safe_display(file_cache)}")
+        render._print_wrapped("`klist -c FILE:<that path>` shows whether its ticket is current.")
+        return
+    print(f"  kerberos:    ⚠️  ticket cache {render._safe_display(keyring)} is not visible")
+    render._print_wrapped(
+        "to sandboxed agents, so MCP servers they start that need a Kerberos ticket "
+        f"report none. If you use Kerberos, {crew_env.KRB5_KEYRING_REMEDY}."
+    )

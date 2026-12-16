@@ -28,6 +28,7 @@ from urllib.parse import quote
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.dashboard.urls import dashboard_link_origin
+from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,8 @@ def _is_conversational(row: object) -> bool:
     meta = row.get("meta")
     if is_system_notice(role, meta):
         return False
-    return True
+    # The backend's alternation placeholder an older build stored: not an answer either.
+    return not is_stored_echo_row(row)
 
 
 def group_turns(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -126,6 +128,35 @@ def _transcript_prefix(state: Any, slot: Any, disk_older: int) -> list[dict[str,
     return [row for row in rows[:disk_older] if _is_conversational(row)]
 
 
+def _rotated_corpus(state: Any, slot: Any) -> list[dict[str, Any]] | None:
+    """The whole chat as slot detail's full reader pages it, or ``None``.
+
+    After a size rotation the live file keeps only its newest lines, so the window
+    and its live prefix miss the opening turn and the turns since. This is each
+    chain member's archived head and live rows, read through the derivation seam,
+    joined with the window rows not on disk yet. ``None`` with no log or no archived
+    rows, a rewind not saved yet (the file still holds the turns it took back), a line
+    that withholds derivation or a busy lock, or an unreadable archive. Blocking file I/O.
+    """
+    log = getattr(state, "conversation_log", None)
+    if log is None or getattr(slot, "_pending_rewrite", False):
+        return None
+    from kiro_crew.dashboard import archived_prefix
+    from kiro_crew.dashboard.chat_handlers import _append_unflushed_tail, _snapshot_slot_window
+
+    key = slot_history_key(slot)
+    try:
+        if archived_prefix.count(log, key) == 0:
+            return None
+        corpus, _chain = log.derive_messages_chained_full_with_keys(key)
+        # The window taken after the read: a row that reached disk during the
+        # read is then matched, not appended a second time.
+        return _append_unflushed_tail(slot, corpus, snapshot=_snapshot_slot_window(slot))
+    except Exception:
+        logger.debug("backfill: could not read the rotated transcript", exc_info=True)
+        return None
+
+
 class BackfillSelection(NamedTuple):
     """The history a fresh thread is seeded with, split at the gap.
 
@@ -173,11 +204,14 @@ def select_backfill_messages(
     The off-window prefix and the live window are grouped into turns *together*,
     as one sequence, so the turn count is exact and a turn split across the flush
     boundary (a question on disk, its answer still in memory) is joined rather
-    than counted twice.
+    than counted twice. A rotated transcript is grouped from
+    :func:`_rotated_corpus`, which holds the window's rows too.
     """
-    rows = [row for row in slot.messages if _is_conversational(row)]
+    corpus = _rotated_corpus(state, slot) if include_first_turn else None
+    source = slot.messages if corpus is None else corpus
+    rows = [row for row in source if _is_conversational(row)]
     prefix: list[dict[str, Any]] = []
-    if include_first_turn:
+    if include_first_turn and corpus is None:
         # Deliberately the all-rows counter: it slices the DISK read below
         # (``_transcript_prefix`` takes ``chained[:disk_older]``), so the count
         # whose units are on-disk lines is the correct one. The durable-only
@@ -186,6 +220,10 @@ def select_backfill_messages(
         disk_older = getattr(slot, "_disk_older_count", 0) or 0
         if disk_older > 0:
             prefix = _transcript_prefix(state, slot, disk_older)
+            # A rotation after the archive check moved the rows that read sliced.
+            corpus = _rotated_corpus(state, slot)
+            if corpus is not None:
+                rows, prefix = [row for row in corpus if _is_conversational(row)], []
 
     turns = group_turns([*prefix, *rows])
     recent = turns[-recent_turns:] if recent_turns > 0 else []

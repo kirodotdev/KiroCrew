@@ -27,9 +27,7 @@ from kiro_crew.apps.manager import (
 )
 from kiro_crew.apps.manifest import RESERVED_APP_NAME_CODE
 
-# ---------------------------------------------------------------------------
 # Fixtures
-# ---------------------------------------------------------------------------
 
 
 def _make_app_source(tmp_path, name):
@@ -50,7 +48,8 @@ def _make_app_source(tmp_path, name):
                 "description": "A test app for unit tests",
                 "author": "tester",
             }
-        )
+        ),
+        encoding="utf-8",
     )
     return src
 
@@ -68,9 +67,7 @@ def app_home(tmp_path, monkeypatch):
     return home
 
 
-# ---------------------------------------------------------------------------
 # Reserved-route name refusal
-# ---------------------------------------------------------------------------
 
 
 class TestReservedRouteAppName:

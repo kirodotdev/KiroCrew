@@ -21,6 +21,8 @@ import type { Notification } from '../types'
 vi.mock('../api/client', () => ({
   api: {
     members: vi.fn(),
+    // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
+    viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     ackNotification: vi.fn().mockResolvedValue({}),
     notifications: vi.fn().mockResolvedValue({ notifications: [] }),
     updateNotificationChannelSettings: vi.fn().mockResolvedValue({}),
@@ -41,7 +43,7 @@ const feedState = (notes: Notification[]) =>
 
 beforeEach(() => { members.mockReset() })
 
-describe('crewmate attribution on notifications', () => {
+describe('mate attribution on notifications', () => {
   it('draws the face and display label of the row with the same slug and exact name', async () => {
     roster([
       // Same slug, different exact name: slugs are lossy, so this is another crewmate.
@@ -53,7 +55,15 @@ describe('crewmate attribution on notifications', () => {
     expect(screen.getByTestId('notification-crewmate-name')).toHaveTextContent('Ada Lovelace')
   })
 
-  it('keeps the kind icon while the roster loads and when the crewmate is gone', async () => {
+  it("omits the name label when the title already is the mate's name", async () => {
+    roster([{ name: 'Ada', slug: 'ada', avatar: {} }])
+    renderWithProviders(<NotificationCard n={{ ...fromAda, title: 'Ada' }} onOpen={() => {}} openLabel="open" />)
+    expect(await screen.findByTestId('notification-crewmate-face')).toBeInTheDocument()
+    expect(screen.queryByTestId('notification-crewmate-name')).toBeNull()
+    expect(screen.getByText('Ada')).toBeInTheDocument()
+  })
+
+  it('keeps the kind icon while the roster loads and when the mate is gone', async () => {
     let resolve: (v: unknown) => void = () => {}
     members.mockReturnValue(new Promise(r => { resolve = r }) as never)
     renderWithProviders(<NotificationCard n={fromAda} onOpen={() => {}} openLabel="open" />)
@@ -63,17 +73,38 @@ describe('crewmate attribution on notifications', () => {
     expect(screen.queryByTestId('notification-crewmate-name')).toBeNull()
   })
 
-  it('never queries the roster for a note without a crewmate', async () => {
+  it('never queries the roster for a note without a mate', async () => {
     renderWithProviders(<NotificationCard n={base} onOpen={() => {}} openLabel="open" />)
     await act(async () => {})
     expect(members).not.toHaveBeenCalled()
   })
 
-  it('shows the crewmate in the detail panel', async () => {
+  it('shows the mate in the detail panel', async () => {
     roster([{ name: 'Ada', slug: 'ada' }])
     renderWithProviders(<NotificationDetailPanel n={fromAda} onClose={() => {}} />)
     expect(await screen.findByTestId('notification-crewmate-face')).toBeInTheDocument()
     expect(screen.getByTestId('notification-crewmate-name')).toHaveTextContent('Ada')
+  })
+
+  it("heads an expanded stack of a renamed mate's messages with its display label", async () => {
+    roster([{ name: 'Ada', slug: 'ada', display_name: 'Countess' }])
+    // The shape a mate's DM messages arrive in: titled by the display label,
+    // stacked by the thread, attributed to the exact name.
+    const message = { ...fromAda, title: 'Countess', group_key: 'member-ada' }
+    const notes = [message, { ...message, ts: '2026-10-07T10:01:00.000Z' }]
+    renderWithProviders(<NotificationFeed selectedTs={null} onSelect={() => {}} variant="mac" />, { store: feedState(notes) })
+    await screen.findAllByTestId('notification-crewmate-face')
+    fireEvent.click(screen.getByRole('button', { name: /Expand 2 grouped notifications/ }))
+    expect(await screen.findByRole('button', { name: 'Clear Countess' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Clear Ada' })).toBeNull()
+  })
+
+  it("omits the name label on a panel feed row titled with the mate's label", async () => {
+    roster([{ name: 'Ada', slug: 'ada', display_name: 'Countess' }])
+    const message = { ...fromAda, title: 'Countess' }
+    renderWithProviders(<NotificationFeed selectedTs={null} onSelect={() => {}} />, { store: feedState([message]) })
+    expect(await screen.findByTestId('notification-crewmate-face')).toBeInTheDocument()
+    expect(screen.queryByTestId('notification-crewmate-name')).toBeNull()
   })
 
   it('reads a persisted member only in its exact shape', () => {
@@ -86,49 +117,73 @@ describe('crewmate attribution on notifications', () => {
 
 describe('a failed roster read', () => {
   const twoNotes = [fromAda, { ...fromAda, ts: '2026-10-07T10:01:00.000Z' }]
+  // The roster read retries on its own (`retryThroughRestart`); no backoff, so
+  // a read that keeps failing shows its notice at once.
+  const noBackoff = { queryDefaults: { retryDelay: 0 } }
 
-  it('is reported once in a feed showing crewmate notes, and the kind icon stays', async () => {
+  it('is reported once in a feed showing mate notes, and the kind icon stays', async () => {
     members.mockRejectedValue(new Error('503'))
-    renderWithProviders(<NotificationFeed selectedTs={null} onSelect={() => {}} />, { store: feedState(twoNotes) })
+    renderWithProviders(<NotificationFeed selectedTs={null} onSelect={() => {}} />, { store: feedState(twoNotes), ...noBackoff })
     expect(await screen.findAllByTestId('notification-crewmate-roster-error')).toHaveLength(1)
     expect(screen.queryByTestId('notification-crewmate-face')).toBeNull()
   })
 
-  it('is reported in the detail panel of a crewmate note', async () => {
+  it('is reported in the detail panel of a mate note', async () => {
     members.mockRejectedValue(new Error('503'))
-    renderWithProviders(<NotificationDetailPanel n={fromAda} onClose={() => {}} />)
+    renderWithProviders(<NotificationDetailPanel n={fromAda} onClose={() => {}} />, noBackoff)
     expect(await screen.findByTestId('notification-crewmate-roster-error')).toBeInTheDocument()
   })
 
-  it('is left to the detail panel while a crewmate note is selected', async () => {
+  it('is left to the detail panel while a mate note is selected', async () => {
     members.mockRejectedValue(new Error('503'))
     renderWithProviders(
       <>
         <NotificationFeed selectedTs={fromAda.ts} onSelect={() => {}} />
         <NotificationDetailPanel n={fromAda} onClose={() => {}} />
       </>,
-      { store: feedState(twoNotes) },
+      { store: feedState(twoNotes), ...noBackoff },
     )
     expect(await screen.findAllByTestId('notification-crewmate-roster-error')).toHaveLength(1)
   })
 
   it('recovers through Retry', async () => {
     roster([{ name: 'Ada', slug: 'ada' }])
-    members.mockRejectedValueOnce(new Error('503'))
-    renderWithProviders(<NotificationDetailPanel n={fromAda} onClose={() => {}} />)
+    // The read and the one retry an answered failure gets both fail.
+    members.mockRejectedValueOnce(new Error('503')).mockRejectedValueOnce(new Error('503'))
+    renderWithProviders(<NotificationDetailPanel n={fromAda} onClose={() => {}} />, noBackoff)
     fireEvent.click(await screen.findByTestId('notification-crewmate-roster-retry'))
     expect(await screen.findByTestId('notification-crewmate-face')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByTestId('notification-crewmate-roster-error')).toBeNull())
   })
 
-  it('is not read at all by a feed with no crewmate notes', async () => {
+  it('keeps Retry focusable while the retry runs', async () => {
+    // The error and its Retry stay up while the retry runs, and Retry stays
+    // focusable: unmounting it or a native `disabled` would drop keyboard focus.
+    // The read and the one retry an answered failure gets both fail; the read
+    // Retry starts never settles.
+    members
+      .mockRejectedValueOnce(new Error('503'))
+      .mockRejectedValueOnce(new Error('503'))
+      .mockReturnValueOnce(new Promise(() => {}) as never)
+    renderWithProviders(<NotificationDetailPanel n={fromAda} onClose={() => {}} />, noBackoff)
+    const retry = await screen.findByTestId('notification-crewmate-roster-retry')
+    retry.focus()
+    fireEvent.click(retry)
+    await waitFor(() => expect(retry).toHaveAttribute('aria-disabled', 'true'))
+    expect(retry).not.toBeDisabled()
+    expect(document.activeElement).toBe(retry)
+    fireEvent.click(retry)
+    expect(members).toHaveBeenCalledTimes(3)
+  })
+
+  it('is not read at all by a feed with no mate notes', async () => {
     renderWithProviders(<NotificationFeed selectedTs={null} onSelect={() => {}} />, { store: feedState([base]) })
     await act(async () => {})
     expect(members).not.toHaveBeenCalled()
     expect(screen.queryByTestId('notification-crewmate-roster-error')).toBeNull()
   })
 
-  it('is reported once on the live banner, however many crewmate cards it shows', async () => {
+  it('is reported once on the live banner, however many mate cards it shows', async () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     members.mockRejectedValue(new Error('503'))
     const bellRef = createRef<HTMLButtonElement>()
@@ -137,7 +192,7 @@ describe('a failed roster read', () => {
         <button ref={bellRef}>bell</button>
         <NotificationBanner bellRef={bellRef} popoverOpen={false} onOpenNote={() => {}} />
       </>,
-      { route: '/settings' },
+      { route: '/settings', ...noBackoff },
     )
     act(() => { dispatchLiveNotification(twoNotes[0]) })
     expect(await screen.findAllByTestId('notification-crewmate-roster-error')).toHaveLength(1)

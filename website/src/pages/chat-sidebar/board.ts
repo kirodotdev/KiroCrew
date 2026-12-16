@@ -5,14 +5,20 @@ import { useQuery, useMutation, type QueryClient } from '@tanstack/react-query'
 import { useState, useEffect, useMemo, useRef, useCallback, type Dispatch, type SetStateAction, type MutableRefObject } from 'react'
 import { LAYOUT } from '../../components/layout'
 import { SIDEBAR_MAX, SIDEBAR_MIN } from '../chat/sidebarWidth'
-import type { TagColumn, TagColumnMode, ChatFolder } from '../../types'
+import type { TagColumn, TagColumnMode, ChatFolder, ChatSlot } from '../../types'
+
+/** The row fields `crewLaneSets` reads. */
+type CrewLaneRow = Pick<ChatSlot, 'key' | 'running' | 'pending_approval' | 'created_by' | 'crew_root' | 'crew_work'>
+import { crewWorkCounts } from '../../lib/crewWork'
+import { crewRootOf } from '../../lib/crewMode'
 import { api } from '../../api/client'
 import { loadChatConfig } from '../chat/ChatSettings'
+import { useChatSetting } from '../../hooks/useChatSetting'
 import { useDocumentImeLatch } from '../../hooks/useImeGuard'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
 import { SESSION_LANES, inferLane, type LaneExtras } from '../chat/sessionLane'
-import { normalizeRunSessionKey } from '../../apps/workflows/runModel'
+import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import type { Slot } from './types'
 import { loadBoardFolderCollapse, boardCollapseKey, persistBoardOverride, clearFolderOverrides, persistClearFolderOverrides } from '../../utils/boardFolderCollapse'
 
@@ -41,12 +47,14 @@ export function boardSidebarWidth(count: number, current: number, viewport: numb
   return Math.max(current, Math.min(wanted, ceiling))
 }
 
-/** The board columns query and the two chat-config flags it rides with. */
+/** The board columns query and the chat-config flags it rides with. */
 export function useBoardColumns() {
   // Sidebar column layout (flat list; empty = legacy single-lane UX)
   const {
     data: rawColumns = [],
     isFetched: tagColumnsSettled,
+    isPending: columnsPending,
+    isSuccess: columnsReady,
     isError: columnsFailed,
     error: columnsError,
     refetch: refetchColumns,
@@ -57,11 +65,18 @@ export function useBoardColumns() {
   // a control. Read through the same `mc-config-changed` listener as the flag
   // above so toggling it in Settings reshapes the open sidebar immediately.
   const [hideEmptyFolderBody, setHideEmptyFolderBody] = useState(() => loadChatConfig().hideEmptyFolderBody)
+  // Opt-in, through the same listener: a folder's count adds its subfolders'.
+  const [countSubfolderContents, setCountSubfolderContents] = useState(() => loadChatConfig().countSubfolderContents)
+  const [hideEmptyFolders, setHideEmptyFolders] = useState(() => loadChatConfig().hideEmptyFolders)
+  // Title-only cards also follow a save in another tab (`storage`), not only this tab's event.
+  const compactSessionCards = useChatSetting('compactSessionCards')
   useEffect(() => {
     const onChange = () => {
       const cfg = loadChatConfig()
       setTagColumnsEnabled(cfg.tagColumnsEnabled)
       setHideEmptyFolderBody(cfg.hideEmptyFolderBody)
+      setCountSubfolderContents(cfg.countSubfolderContents)
+      setHideEmptyFolders(cfg.hideEmptyFolders)
     }
     window.addEventListener('mc-config-changed', onChange)
     return () => window.removeEventListener('mc-config-changed', onChange)
@@ -73,9 +88,15 @@ export function useBoardColumns() {
     const columns: TagColumn[] = tagColumnsEnabled ? rawColumns : []
     return [...columns].sort((a, b) => a.order - b.order)
   }, [rawColumns, tagColumnsEnabled])
+  // Until the query succeeds, `rawColumns` is the `[]` default, not the board:
+  // nothing may read it as "this board has no lanes". A no-data retry stays
+  // pending until its response arrives, so the board keeps its loading state.
   return {
     rawColumns, tagColumnsSettled, columnsFailed, columnsError, refetchColumns, tagColumnsEnabled,
-    hideEmptyFolderBody, orderedColumns,
+    columnsReady, boardColumnsLoading: tagColumnsEnabled && columnsPending,
+    hideEmptyFolderBody, countSubfolderContents, compactSessionCards, orderedColumns,
+    // List view only: the board (any column, see `renderedLane`) draws every folder.
+    hideEmptyFolders: hideEmptyFolders && orderedColumns.length === 0,
   }
 }
 
@@ -123,6 +144,8 @@ export function useColumnPopover() {
     const handler = (e: MouseEvent) => {
       const t = e.target as HTMLElement | null
       if (!t) return
+      // A nested modal owns outside presses, including its backdrop.
+      if (document.querySelector('[aria-modal="true"]')) return
       if (t.closest(`[data-column-popover="${columnEditId}"]`)) return
       if (t.closest(`[data-testid="column-edit-${columnEditId}"]`)) return
       setColumnEditId(null)
@@ -142,6 +165,8 @@ export function useColumnPopover() {
     // inside the popover (e.g. the user is typing in the rename input) to avoid
     // yanking it back to the container.
     if (columnPopoverRef.current?.contains(document.activeElement)) return
+    // A nested modal (such as a tag-deletion question) keeps the focus it was given.
+    if (document.querySelector('[aria-modal="true"]')) return
     const raf = requestAnimationFrame(() => columnPopoverRef.current?.focus())
     return () => cancelAnimationFrame(raf)
   }, [columnEditId, popoverPos])
@@ -149,11 +174,13 @@ export function useColumnPopover() {
 }
 
 /** Column writes and the state-lane seeding. */
-export function useBoardColumnMutations({ queryClient, setBoardError, orderedColumns, rawColumns, paintedWidthRef, widenForBoard, setSeedError }: {
+export function useBoardColumnMutations({ queryClient, setBoardError, orderedColumns, rawColumns, columnsReady, paintedWidthRef, widenForBoard, setSeedError }: {
   queryClient: QueryClient
   setBoardError: Dispatch<SetStateAction<string>>
   orderedColumns: TagColumn[]
   rawColumns: TagColumn[]
+  /** `useBoardColumns().columnsReady`: `rawColumns` is the loaded board. */
+  columnsReady: boolean
   /** The width the sidebar is painted at, which a window narrower than the
    *  saved width holds below it (see sidebarPaintWidth). */
   paintedWidthRef: MutableRefObject<number>
@@ -228,9 +255,10 @@ export function useBoardColumnMutations({ queryClient, setBoardError, orderedCol
    *  decides uniqueness by `state_key` under its write lock and returns the
    *  existing lane instead of creating a second one. */
   const missingLanes = useMemo(() => {
+    if (!columnsReady) return []
     const present = new Set(rawColumns.filter(c => c.source === 'state').map(c => c.state_key))
     return SESSION_LANES.filter(lane => !present.has(lane.key))
-  }, [rawColumns])
+  }, [rawColumns, columnsReady])
 
   /** Add the four derived state lanes to the board.
    *
@@ -250,15 +278,20 @@ export function useBoardColumnMutations({ queryClient, setBoardError, orderedCol
    *    every session. It is one click to remove and is not ours to delete.
    *  - Re-running is harmless, which is what makes the pending-guard on the
    *    menu items a second line of defence rather than the only one.
+   *
+   *  It refuses, writing nothing, until the columns have loaded: a lane the
+   *  user deleted is "missing" from the unloaded `[]`, and would come back.
    */
   const seedStateLanesMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (): Promise<number | null> => {
+      if (!columnsReady) return null
       for (const lane of missingLanes) {
         await api.createTagColumn({ source: 'state', state_key: lane.key, tag_ids: [], mode: 'any' })
       }
       return rawColumns.length + missingLanes.length
     },
-    onSuccess: (columnCount: number) => {
+    onSuccess: (columnCount: number | null) => {
+      if (columnCount === null) return
       queryClient.invalidateQueries({ queryKey: ['tag-columns'] })
       // A board is a horizontal strip inside a 260px-default sidebar, so lanes
       // that do not fit are reachable only by discovering the resize handle.
@@ -299,6 +332,50 @@ export interface LaneSignals {
   subagentApprovalCounts: Record<string, number>
   workflowActiveSet: Set<string>
   automationRunningSet: Set<string>
+  /** Sessions one of whose opened sessions is mid-turn (`crewLaneSets`). Absent: none. */
+  crewBusySet?: Set<string>
+  /** Sessions whose ledger has open work still moving (`crewLaneSets`). Absent: none. */
+  crewOpenSet?: Set<string>
+  /** Sessions whose ledger has open work gone quiet (`crewLaneSets`). Absent: none. */
+  crewStalledSet?: Set<string>
+  /** Sessions whose ledger has an item on a person (`crewLaneSets`). Absent: none. */
+  crewPersonSet?: Set<string>
+  /** Sessions one of whose opened sessions waits on a tool approval (`crewLaneSets`). */
+  crewApprovalSet?: Set<string>
+}
+
+/** Key sets for the lane signals, from the live rows at `now`: busy is a session
+ *  one of whose opened sessions is mid-turn; open is one whose ledger has open
+ *  work not on a person (moving or gone quiet); person is one whose ledger has an
+ *  item on a person. Only rows that opened a session or carry `crew_work` can land
+ *  in any. */
+export function crewLaneSets(slots: readonly CrewLaneRow[], now: number): { busy: Set<string>; open: Set<string>; stalled: Set<string>; person: Set<string>; approval: Set<string> } {
+  const approval = new Set<string>()
+  for (const s of slots) {
+    if (!s.pending_approval) continue
+    if (s.created_by) approval.add(s.created_by)
+    const root = crewRootOf(s)
+    if (root) approval.add(root)
+  }
+  const busy = new Set<string>()
+  const open = new Set<string>()
+  const stalled = new Set<string>()
+  const person = new Set<string>()
+  for (const s of slots) {
+    if (!s.running) continue
+    if (s.created_by) busy.add(s.created_by)
+    const root = crewRootOf(s)
+    if (root) busy.add(root)
+  }
+  for (const s of slots) {
+    if (!s.crew_work) continue
+    const counts = crewWorkCounts(s.crew_work, slots, now)
+    if (!counts) continue
+    if (counts.moving > 0) open.add(s.key)
+    if (counts.stalled > 0) stalled.add(s.key)
+    if (counts.person > 0) person.add(s.key)
+  }
+  return { busy, open, stalled, person, approval }
 }
 
 export function laneExtrasFor(slotKey: string, sig: LaneSignals): LaneExtras {
@@ -315,17 +392,27 @@ export function laneExtrasFor(slotKey: string, sig: LaneSignals): LaneExtras {
     workflowActive: sig.workflowActiveSet.has(normalizeRunSessionKey(slotKey)),
     goalLoopActive: sig.automationRunningSet.has(slotKey),
     detailedSubagentsRunning: running > 0,
+    crewBusy: !!sig.crewBusySet?.has(slotKey),
+    crewOpenWork: !!sig.crewOpenSet?.has(slotKey),
+    crewStalled: !!sig.crewStalledSet?.has(slotKey),
+    crewPerson: !!sig.crewPersonSet?.has(slotKey),
+    crewApproval: !!sig.crewApprovalSet?.has(slotKey),
   }
 }
 
 /** Whether a slot belongs in a column. */
-export function useColumnMatches({ subagentStartedCounts, subagentApprovalCounts, workflowActiveSet, automationRunningSet }: {
+export function useColumnMatches({ subagentStartedCounts, subagentApprovalCounts, workflowActiveSet, automationRunningSet, crewBusySet, crewOpenSet, crewStalledSet, crewPersonSet, crewApprovalSet }: {
   /** STARTED children only (`selectSidebarStartedSubagentCounts`): a queued
    *  child is not work, so it must never be what files a session as Working. */
   subagentStartedCounts: Record<string, number>
   subagentApprovalCounts: Record<string, number>
   workflowActiveSet: Set<string>
   automationRunningSet: Set<string>
+  crewBusySet?: Set<string>
+  crewOpenSet?: Set<string>
+  crewStalledSet?: Set<string>
+  crewPersonSet?: Set<string>
+  crewApprovalSet?: Set<string>
 }) {
   // Filter predicate for a single column. Takes the whole slot, not just its
   // tags: a state column's membership is derived from live runtime fields, and
@@ -335,7 +422,7 @@ export function useColumnMatches({ subagentStartedCounts, subagentApprovalCounts
     if (col.source === 'state') {
       if (!col.state_key) return false
       return inferLane(slot, laneExtrasFor(slot.key, {
-        subagentStartedCounts, subagentApprovalCounts, workflowActiveSet, automationRunningSet,
+        subagentStartedCounts, subagentApprovalCounts, workflowActiveSet, automationRunningSet, crewBusySet, crewOpenSet, crewStalledSet, crewPersonSet, crewApprovalSet,
       })) === col.state_key
     }
     const slotTags = slot.tags || []
@@ -352,7 +439,7 @@ export function useColumnMatches({ subagentStartedCounts, subagentApprovalCounts
     if (col.mode === 'all') return col.tag_ids.every(t => set.has(t))
     if (col.mode === 'none') return !col.tag_ids.some(t => set.has(t))
     return col.tag_ids.some(t => set.has(t))  // 'any'
-  }, [subagentApprovalCounts, subagentStartedCounts, automationRunningSet, workflowActiveSet])
+  }, [subagentApprovalCounts, subagentStartedCounts, automationRunningSet, workflowActiveSet, crewBusySet, crewOpenSet, crewStalledSet, crewPersonSet, crewApprovalSet])
   return { columnMatches }
 }
 

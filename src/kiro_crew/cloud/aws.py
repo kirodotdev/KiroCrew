@@ -7,7 +7,9 @@ monkeypatch this one function.
 
 Credentials are resolved by the ``aws`` CLI's own provider chain — KiroCrew
 passes only ``--profile <name>`` (and never a raw key). The argv is always a
-fixed list (no shell), and the invocation is routed through the OS-level sandbox
+fixed list (a batch-file head gets the ``cmd.exe`` line
+:func:`kiro_crew.deploy.engine.aws_spawn_command` quotes), and the invocation is
+routed through the OS-level sandbox
 (:func:`kiro_crew.sandbox.wrap_argv`, ``mode="standard"``) exactly like the
 deploy-web subprocess, because the ``aws`` CLI must read ``~/.aws`` to resolve
 credentials.
@@ -21,9 +23,13 @@ import os
 import subprocess
 from typing import Any, Optional
 
-from kiro_crew.deploy.engine import aws_spawn_env, resolve_aws_bin
-from kiro_crew.platform_compat import IS_POSIX
-from kiro_crew.sandbox import cgroup_scope_argv, popen_limited, wrap_argv
+from kiro_crew import sandbox as _sandbox
+from kiro_crew import sandbox_launch_mark
+from kiro_crew.constants import KIROCREW_RUNTIME_AGENT_ENV
+from kiro_crew.deploy.engine import aws_spawn_command, aws_spawn_env, resolve_aws_bin
+from kiro_crew.platform_compat import IS_POSIX, kill_popen_tree
+from kiro_crew.sandbox import cgroup_scope_argv, popen_limited, without_python_env, wrap_argv
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +44,11 @@ _AUTH_DENIED_MARKERS = (
     "UnauthorizedOperation",
     "is not authorized to perform",
 )
+
+#: What the aws CLI writes before a service error's code, which follows in
+#: parentheses: ``An error occurred (NoSuchEntity) when calling the GetPolicy
+#: operation: ...``.
+_SERVICE_ERROR_PREFIX = "An error occurred ("
 
 
 class CloudActionDenied(Exception):
@@ -57,23 +68,85 @@ class CloudActionDenied(Exception):
     """
 
 
+#: Environment markers Kiro Crew sets on the processes it spawns for agents.
+#: ANY one of them present means "not a human at a bare terminal". A single
+#: variable is not enough: ``KIROCREW_SESSION_KEY`` is set only on a
+#: per-session ACP child, so a worker on the shared runtime carries none of it
+#: while still carrying the others. The human paths (a host terminal, the
+#: dashboard Terminal panel, the gateway process serving ``/api/cloud/*``)
+#: carry none of these.
+#:
+#: ``KIROCREW_SPAWNED`` is deliberately NOT here. It marks every tree Kiro Crew
+#: spawns, app backends included, and a gateway that an app backend restarts
+#: (Dev Fleet's foreground restart) inherits it, so reading it would refuse the
+#: owner's own dashboard cloud actions. The agent trees it marks carry one of
+#: the markers below or the confinement signal as well.
+_AGENT_ENV_MARKERS: tuple[str, ...] = (
+    "KIROCREW_SESSION_KEY",  # per-session ACP child (client_spawn_env)
+    KIROCREW_RUNTIME_AGENT_ENV,  # agent runtime child (runtime_spawn_launch)
+    "KIROCREW_HOST_PID",  # set by the sandbox launcher on the child it launches
+)
+
+
 def _in_agent_session() -> bool:
-    """True inside an agent/ACP subprocess (the gateway injects this var)."""
-    return bool(os.environ.get("KIROCREW_SESSION_KEY"))
+    """True inside any process Kiro Crew spawned for an agent, worker or sub-agent.
+
+    Deny-direction only: each signal can only make the answer "agent".
+
+    * any of :data:`_AGENT_ENV_MARKERS`, non-empty;
+    * :func:`kiro_crew.sandbox_launch_mark.launched_in_sandbox`, which remembers the
+      ``KIROCREW_SANDBOX_ACTIVE`` marker that ``cli.main`` drops before any
+      ``kirocrew cloud`` subcommand runs;
+    * :func:`kiro_crew.sandbox.agent_confinement_evidence`, the one confinement
+      probe (the ``kirocrew-agents.slice`` cgroup on Linux, which an environment
+      scrub cannot remove; the Seatbelt verdict on macOS).
+
+    A ``False`` still does not prove a human (see :func:`assert_human_action`).
+    """
+    if any(os.environ.get(name) for name in _AGENT_ENV_MARKERS):
+        return True
+    return _agent_confinement()
+
+
+def _agent_confinement() -> bool:
+    """The non-environment half of :func:`_in_agent_session`: sandbox launch or confinement."""
+    if sandbox_launch_mark.launched_in_sandbox():
+        return True
+    return _sandbox.agent_confinement_evidence() is not None
+
+
+def warn_if_started_from_agent_session() -> bool:
+    """Log one WARNING when the gateway carries an agent session's markers.
+
+    A gateway restarted from an agent's shell keeps that session's environment and
+    sandbox, and nothing else says why AWS features then fail. Warns only: starting
+    a gateway is an ordinary command. Returns whether it warned.
+    """
+    if not _in_agent_session():
+        return False
+    logger.warning(
+        "This gateway was started from inside an agent session and inherits that "
+        "session's environment and any sandbox around it, so AWS credentials may not "
+        "resolve (dictation fails with 'Unable to locate credentials') and dashboard "
+        "cloud actions are refused. Restart the gateway from a normal terminal."
+    )
+    return True
 
 
 def assert_human_action(action: str) -> None:
     """Refuse a destructive/sensitive cloud mutation from an agent session.
 
-    The gateway injects ``KIROCREW_SESSION_KEY`` into every agent/ACP subprocess
-    (and MCP tools key off it). A human running ``kirocrew cloud …`` in their own
-    terminal has no such var, so we fail closed whenever it IS set. This reaches
+    Kiro Crew marks every process it spawns for an agent (see
+    :func:`_in_agent_session`: the spawn markers, the sandbox marker it remembers,
+    and the agents cgroup). A human running ``kirocrew cloud …`` in their own
+    terminal has none of them, so we fail closed whenever ANY is present. This reaches
     the path the shell ``deniedCommands`` can't (a raw ``ec2.destroy()`` call
     never spawns the denied wrapper string).
 
     Honest scope: this is **best-effort friction, not a containment boundary**.
-    ``KIROCREW_SESSION_KEY`` is an ordinary env var the agent's own code can
-    ``del os.environ[...]`` before calling in-process, and in the default
+    The environment markers are ordinary env vars the agent's own code can
+    ``del os.environ[...]`` before calling in-process (the cgroup signal survives
+    that on Linux, but not every host has it), and in the default
     ``standard`` sandbox ``~/.aws`` is readable so the agent could bypass this
     module entirely (raw ``aws``/boto3). The actual ceiling on what an escaped
     agent can do to the account is the least-privilege scope of the operator's
@@ -133,8 +206,8 @@ def assert_chokepoint_allowed(args: list[str]) -> None:
     (2) the shell ``deniedCommands`` block the CLI + wrapper strings from the
     ``execute_bash``/``shell`` tools; (3) this env-keyed chokepoint stops the
     in-process ``import kiro_crew.cloud`` path. All three are bypassable by a
-    determined, code-executing agent (obfuscated shell string; ``del
-    os.environ['KIROCREW_SESSION_KEY']``; raw ``aws``/boto3 when ``~/.aws`` is
+    determined, code-executing agent (obfuscated shell string; deleting the
+    agent env markers; raw ``aws``/boto3 when ``~/.aws`` is
     readable — which it IS in the default ``standard`` sandbox). The load-bearing
     control is therefore the **least-privilege IAM scope** of the operator's own
     credentials (:mod:`kiro_crew.cloud.iam` — tag/ARN-scoped, no IAM writes), plus
@@ -152,12 +225,22 @@ def assert_chokepoint_allowed(args: list[str]) -> None:
         )
 
 
+AWS_CLI_INSTALL_URL = (
+    "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
+)
+
+
 class AWSError(Exception):
     """An ``aws`` CLI call failed.
 
     Carries the failing ``action`` label and, when the failure is an
     authorization error, the ``missing_action`` the user must be granted so the
     caller can render a precise remediation hint (mirrors deploy-web).
+
+    ``summary`` is the plain sentence alone (the remedy, no AWS text, so no
+    account id or role ARN) and ``detail`` AWS's own text, whole, for a surface
+    that shows the sentence and folds the text under it. Both are "" when the
+    failure has no plain cause; the message is then all there is.
     """
 
     def __init__(
@@ -168,12 +251,16 @@ class AWSError(Exception):
         missing_action: Optional[str] = None,
         returncode: int = 1,
         stderr: str = "",
+        summary: str = "",
+        detail: str = "",
     ) -> None:
         super().__init__(message)
         self.action = action
         self.missing_action = missing_action
         self.returncode = returncode
         self.stderr = stderr
+        self.summary = summary
+        self.detail = detail
 
 
 def _build_argv(args: list[str], profile: str, region: str) -> list[str]:
@@ -194,21 +281,25 @@ def _build_argv(args: list[str], profile: str, region: str) -> list[str]:
     return cmd
 
 
-# Bound on the drain after a timed-out CLI is killed. ``proc.kill()`` stops only the
-# CLI, and a process it started that inherited the piped stdout/stderr keeps their
-# write ends open, so a drain with no bound lasts until that process exits.
+# Bound on the drain after a timed-out CLI is killed. On POSIX only the CLI is killed,
+# and a process it started that inherited the piped stdout/stderr keeps their write
+# ends open, so a drain with no bound lasts until that process exits.
 _POST_KILL_DRAIN_SECS = 5
 
 
 def _drain_killed_call(proc: "subprocess.Popen[str]") -> str:
     """Collect a killed CLI's stdout, waiting at most :data:`_POST_KILL_DRAIN_SECS`.
 
-    Returns "" when the bound expires. A process the CLI started still holds the
-    pipes then, and it is not signalled: it runs until it exits. Reaching it would
-    need the CLI in a group of its own, and neither form is safe here. A new session
-    has no controlling terminal, so a prompt on ``/dev/tty`` cannot open it. A new
-    group in the terminal's session is a background group, which the terminal stops
-    when it reads (``SIGTTIN``), so the prompt would wait out the timeout instead.
+    Returns "" when the bound expires. On POSIX a process the CLI started still
+    holds the pipes then, and it is not signalled: it runs until it exits. Reaching
+    it would need the CLI in a group of its own, and neither form is safe here. A new
+    session has no controlling terminal, so a prompt on ``/dev/tty`` cannot open it.
+    A new group in the terminal's session is a background group, which the terminal
+    stops when it reads (``SIGTTIN``), so the prompt would wait out the timeout
+    instead. On Windows the caller ends the CLI's whole tree first (``taskkill /T``
+    walks it by parent pid, so no group is needed), so a ``credential_process``
+    helper ends with the CLI; the bound still returns the call when a process that
+    left the tree before the kill holds a pipe.
 
     On POSIX our read ends are closed when the bound expires, so the descriptors do
     not stay open for that process. On Windows ``communicate`` leaves a reader thread
@@ -250,7 +341,7 @@ def run_aws(
     on Ctrl+C — otherwise a long ``cloudformation deploy`` (up to 1800s) would be
     orphaned when the interrupt hits the main thread rather than this one.
 
-    NB: the sandbox scrubs ``AWS_SECRET*``/``AWS_SESSION*`` from the child env
+    NB: the sandbox scrubs the AWS key variables from the child env
     (deliberate credential-isolation floor, applied in all modes), so
     **env-var-only credentials are not supported** — auth must come from a
     profile / ``~/.aws`` (``aws configure`` or ``aws configure sso``).
@@ -276,16 +367,21 @@ def run_aws(
     proc: Optional[subprocess.Popen[str]] = None
     try:
         try:
-            proc = popen_limited(  # noqa: S603 — fixed argv, no shell, sandbox-wrapped
-                sandboxed,
+            proc = popen_limited(  # noqa: S603 — fixed argv, sandbox-wrapped (aws_spawn_command)
+                aws_spawn_command(sandboxed),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
+                # The CLI writes UTF-8 because it inherits the PYTHONUTF8=1 that
+                # ensure_utf8_console publishes, which aws-cli v1 and v2 honour.
+                # A locale decode would read that as the Windows ANSI code page.
+                **UTF8_TEXT,
                 # The CLI runs ``credential_process`` by name on its OWN PATH,
                 # which a GUI-launched gateway leaves minimal. The sandbox's
-                # AWS_SECRET*/AWS_SESSION* scrub still applies: the wrapped argv
+                # scrub of the AWS key variables still applies: the wrapped argv
                 # runs it inside the child, on whatever env it is handed.
-                env=aws_spawn_env(argv[0]),
+                # aws-cli v1 is Python: the gateway's PYTHONPATH/PYTHONHOME
+                # would make it import the gateway's packages instead.
+                env=without_python_env(aws_spawn_env(argv[0])),
             )
             if proc_sink is not None:
                 try:
@@ -296,19 +392,22 @@ def run_aws(
             # `aws` (or the sandbox wrapper) is not installed — return the
             # conventional 127 instead of a raw traceback so the first
             # `cloud launch` on a bare install gets an actionable message.
-            return (
-                127,
-                "",
-                (
-                    "aws CLI not found — install it first "
-                    "(https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) "
-                    "or run cloud-install.sh / install.ps1, then retry"
-                ),
-            )
+            missing = f"aws CLI not found — install it first ({AWS_CLI_INSTALL_URL}), then retry"
+            if not IS_POSIX:
+                # Only the default install folder is searched beyond the PATH this
+                # process started with.
+                missing += (
+                    " (if you installed it to a folder other than the default, "
+                    "restart Kiro Crew first)"
+                )
+            return 127, "", missing
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            if IS_POSIX:
+                proc.kill()
+            else:
+                kill_popen_tree(proc)
             out = _drain_killed_call(proc)
             return 124, out, f"aws call timed out after {timeout}s: {' '.join(args[:2])}"
         return proc.returncode or 0, out or "", err or ""
@@ -334,7 +433,7 @@ def run_aws(
 def env_credentials_hint() -> str:
     """A hint when the user relies on env-var creds the sandbox scrubs.
 
-    The sandbox strips ``AWS_SECRET*``/``AWS_SESSION*`` from every child env
+    The sandbox strips the AWS key variables from every child env
     (its credential-isolation floor — never weakened per-callsite), so
     env-var-only auth cannot work through the launcher. Detect that setup and
     say so explicitly instead of a generic "could not resolve credentials".
@@ -349,9 +448,38 @@ def env_credentials_hint() -> str:
     return ""
 
 
+def configured_region(profile: str) -> str:
+    """The Region the AWS config file sets for *profile*, or "" when it sets none.
+
+    ``aws configure get`` reads only the config file, so this is the profile's own
+    setting, never ``AWS_REGION``. An agent session may not run it and gets "".
+    """
+    try:
+        rc, out, _err = run_aws(["configure", "get", "region"], profile)
+    except CloudActionDenied:
+        return ""
+    return out.strip() if rc == 0 else ""
+
+
 def is_access_denied(stderr: str) -> bool:
     """True if the stderr text is an authorization (not client-side) error."""
     return any(marker in stderr for marker in _AUTH_DENIED_MARKERS)
+
+
+def service_error_code(stderr: str) -> str:
+    """The AWS error code the aws CLI reports in *stderr*, or ``""`` when it names none.
+
+    Read from the CLI's own ``An error occurred (<Code>)`` prefix, never from the
+    rest of the text: the message after it quotes ARNs and role names a caller
+    chose, and one of those may spell any code. The first such prefix is the
+    CLI's, because neither an ARN nor a role or session name can hold a space or
+    a parenthesis.
+    """
+    _before, found, rest = stderr.partition(_SERVICE_ERROR_PREFIX)
+    if not found:
+        return ""
+    code, closed, _after = rest.partition(")")
+    return code if closed else ""
 
 
 def map_missing_action(stderr: str) -> Optional[str]:
@@ -393,17 +521,27 @@ def checked(
     rc, out, err = run_aws(args, profile, region, timeout=timeout, **run_extra)
     if rc != 0:
         missing = map_missing_action(err)
-        hint = ""
+        # The remedy leads the message and stands alone as ``summary``: the
+        # dashboard shows that, and folds the raw denial (role and resource ARNs).
+        cause = err.strip()[:400]
+        summary = ""
         if missing:
-            hint = f" — grant `{missing}` in your IAM policy and retry"
+            summary = (
+                f"{action} failed: grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
+            )
         elif is_access_denied(err):
-            hint = " — add the missing permission (see `kirocrew cloud iam-policy`) and retry"
+            summary = (
+                f"{action} failed: add the missing permission (see `kirocrew cloud iam-policy`) "
+                "and retry"
+            )
         raise AWSError(
-            f"{action} failed: {err.strip()[:400]}{hint}",
+            f"{summary} — {cause}" if summary else f"{action} failed: {cause}",
             action=action,
             missing_action=missing,
             returncode=rc,
             stderr=err,
+            summary=summary,
+            detail=err.strip() if summary else "",
         )
     return out
 

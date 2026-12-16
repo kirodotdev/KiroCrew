@@ -1,15 +1,25 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Folder, RotateCw, ExternalLink, ChevronDown, ChevronUp, Search, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Folder, FolderCode, RotateCw, ExternalLink, ChevronDown, ChevronUp, MoreHorizontal, Search, X } from 'lucide-react'
 import DetailPanel from '../../components/DetailPanel'
-import { revealOrOpen, useRevealFailure, useRevealLabel } from '../../components/FilePathMenu'
-import ErrorNotice from '../../components/ErrorNotice'
+import { revealOrOpen, useCanReveal, useRevealFailure, useRevealLabel } from '../../components/FilePathMenu'
 import { useBranding } from '../../hooks/useBranding'
+import { isEmbeddedPane } from '../../lib/embedded'
+import { isElectron } from '../../lib/electron'
+import { REMOTE_EDITORS, remoteEditorUrl } from '../../utils/remoteEditorUrl'
+import ErrorNotice from '../../components/ErrorNotice'
+import { IconButton } from '../../components/ui'
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../components/ui/dropdown-menu'
+import TruncatedText from '../../components/TruncatedText'
+import { pushNav, type NavState } from '../../components/WebPreviewPanel'
 import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
 import { api } from '../../api/client'
 import { fileIcon, colorForExt } from '../../utils/fileIcons'
-import { useFileMenuItems, visibleFileMenuItems, FolderRowActions } from '../../apps/fileMenuContributions'
+import { useFileMenuItems } from '../../apps/fileMenuContributions'
+import FileRowMenu, { fileRowMenuHasRows, type FileRowMenuAnchor, type FileRowMenuNode } from '../../components/FileRowMenu'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { HOVER_NONE_ACTIONS_ROW_CLS } from '../../utils/touchActions'
 import { reportForError } from '../../utils/errorReport'
 import {
   failureMessage,
@@ -22,6 +32,7 @@ import {
   type SearchErrorCause,
 } from '../../lib/searchErrorCause'
 import { PierreWorkspaceTree } from '../../pierre/tree'
+import { treeIsPartial } from '../../pierre/treeFolderListings'
 import { useTreeState, useTreeQuery } from './FileBrowserRail'
 import { pathBasename, stripTrailingSeparators } from '../../utils/pathBasename'
 import { mergeTreeMatches } from '../../lib/treeSearchMatches'
@@ -97,6 +108,9 @@ const SEARCH_RESULT_LIMIT_MAX = 60
  *  prefixes the user has already typed past. */
 const SEARCH_DEBOUNCE_MS = 200
 
+/** Back/Forward: the header's 26px icon-button look, dimmed and hover-free while inert. */
+const NAV_BUTTON_CLASS = 'flex items-center justify-center w-[26px] h-[26px] p-0 rounded-md aria-disabled:opacity-40 aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted'
+
 /**
  * Directory listing as a side-panel tab body.
  *
@@ -120,7 +134,8 @@ const SEARCH_DEBOUNCE_MS = 200
  * lifts the new path back to the tab record so the strip label follows along. In
  * tree mode nothing re-targets while browsing descendants, so `onPathChange`
  * fires only for the parent row — which leaves the project root, and therefore
- * leaves tree mode, on purpose.
+ * leaves tree mode, on purpose. Back and Forward in the header step through the
+ * folders this tab has shown, in memory only.
  *
  * Clicking a file hands off to `onFileOpen` in both modes, which opens a normal
  * file tab.
@@ -144,11 +159,11 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
   projectDir?: string
   onClose: () => void
   onFileOpen?: (p: string) => void
-  /** Right-click "Add to context" on a tree row, forwarded to the composer host.
+  /** Right-click "Add to chat" on a row, forwarded to the composer host.
    *  Passed through so the tree here is not a weaker copy of the SAME tree in the
    *  Files rail — a row that offers the action in one surface and not the other is
-   *  the divergence a second render site invites. Listing mode has no context
-   *  menu, so it is tree-mode only. */
+   *  the divergence a second render site invites. The listing rows open the same
+   *  `FileRowMenu` the tree does (#43258), so it reaches both bodies. */
   onAddToContext?: (absPath: string, kind: 'file' | 'dir') => void
   onPathChange?: (p: string) => void
 }) {
@@ -156,7 +171,10 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
   // Still read for `atProjectRoot`'s case-sensitivity flag below; the reveal
   // label it used to spell out now comes from the shared `useRevealLabel`.
   const gatewayPlatform = useGatewayPlatform()
-  const [cwd, setCwd] = useState(path)
+  const [nav, setNav] = useState<NavState>(() => ({ stack: [path], index: 0 }))
+  const cwd = nav.stack[nav.index]
+  const canBack = nav.index > 0
+  const canForward = nav.index < nav.stack.length - 1
   const [query, setQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [searchLimit, setSearchLimit] = useState(SEARCH_RESULT_CAP)
@@ -177,7 +195,7 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
   // the recursive search only while the payload is whole. A truncated payload
   // (the server capped its rows) sends the query to the search instead, which
   // reaches the whole project.
-  const treeFiltersLocally = treeMode && treeData?.truncated !== true
+  const treeFiltersLocally = treeMode && !treeIsPartial(treeData)
 
   // A different query is a different search: expansion applies to the result set
   // the user was looking at, not to whatever they type next. Also covers
@@ -188,22 +206,92 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
   // different directory reuses this tab when the id matches). A query typed for
   // the previous directory must not survive: it would render matches from a tree
   // the header no longer names.
-  useEffect(() => { setCwd(path); setQuery(''); setDebouncedQuery('') }, [path])
+  useEffect(() => { setNav(n => pushNav(n, path)); setQuery(''); setDebouncedQuery('') }, [path])
 
+  // Read by the timer, not captured by it, for the reason `useDebouncedValue`
+  // gives: an overtaken timer firing before this effect's cleanup would move the
+  // search key off the newer query's in-flight search.
+  const latestQueryRef = useRef(query)
+  latestQueryRef.current = query
   useEffect(() => {
-    const id = setTimeout(() => setDebouncedQuery(query.trim()), SEARCH_DEBOUNCE_MS)
+    const id = setTimeout(() => {
+      if (latestQueryRef.current === query) setDebouncedQuery(query.trim())
+    }, SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(id)
   }, [query])
 
-  // App-contributed 'folder-row' actions, rendered per row (hover-revealed).
+  // App-contributed 'folder-row' actions, rendered in each listing row's menu.
   const folderItems = useFileMenuItems('folder-row')
-  // A contributed row's dispatch failure. Held here rather than in the row: the menu
-  // closes on select, and the row is unmounted the moment the listing re-renders, so
-  // neither can host the notice. Cleared on navigation for the reason `useRevealFailure`
-  // clears on its subject — a refusal raised for the old directory must not be shown
-  // under the new one.
+  // A row action's failure (a contributed row's dispatch, a Download). Held here rather
+  // than in the row: the menu closes on select, and the row is unmounted the moment the
+  // listing re-renders, so neither can host the notice. Cleared on navigation for the
+  // reason `useRevealFailure` clears on its subject — a refusal raised for the old
+  // directory must not be shown under the new one.
   const [contribError, setContribError] = useState<string | null>(null)
   useEffect(() => { setContribError(null) }, [cwd])
+
+  // The listing row menu: the SAME `FileRowMenu` the Files tab's tree opens on its
+  // rows (#43258), so a `/tmp/...` folder a chat chip opened offers Add to chat and
+  // Download like the project tree does. In tree mode Pierre owns the open context
+  // and the dismissal; here the panel does both. One menu at a time: a second open
+  // replaces the first. The anchor object is state so its identity holds across
+  // re-renders -- the menu's dismiss and placement effects key on it.
+  const [rowMenu, setRowMenu] = useState<{ node: FileRowMenuNode; anchor: FileRowMenuAnchor } | null>(null)
+  const openRowMenu = useCallback((node: FileRowMenuNode, anchorElement: HTMLElement, anchorRect: FileRowMenuAnchor['anchorRect'], toggle = false) => {
+    setRowMenu(prev => {
+      // The row's "..." button toggles, as the kebab it replaces did: a second
+      // press on the open row's button closes the menu rather than re-anchoring
+      // it. Right-click and the keyboard always (re)open.
+      if (toggle && prev && prev.anchor.anchorElement === anchorElement) { anchorElement.focus(); return null }
+      return {
+        node,
+        anchor: {
+          anchorElement,
+          anchorRect,
+          // Closing hands focus back to the row, as Pierre's `restoreFocus` does for
+          // the tree: a keyboard user who opened the menu from the row must land
+          // where they were, not on <body>.
+          close: () => { setRowMenu(null); anchorElement.focus() },
+        },
+      }
+    })
+  }, [])
+  // A row gets a menu trigger only when its menu would hold a row: a directory
+  // on a host with no "Add to chat" (the Members page side panel) and no app
+  // rows has nothing to offer, so it keeps the browser's own context menu and
+  // no "..." button, as it did before the shared menu (`FolderRowActions`
+  // rendered nothing for no items). Otherwise the trigger would open an
+  // invisible layer that swallows the next Escape and the next click.
+  const rowMenuFor = (node: FileRowMenuNode) =>
+    fileRowMenuHasRows(node, { onAddToContext, items: folderItems })
+      ? (el: HTMLElement, rect: FileRowMenuAnchor['anchorRect'], toggle?: boolean) => openRowMenu(node, el, rect, toggle)
+      : undefined
+  // Dismissal, which `FileRowMenu` leaves to its host: Escape through the shared
+  // Escape stack at `menu` priority -- the hook's own tier for a menu opened
+  // last, above `flyout`, so when the side panel is itself a flyout one press
+  // closes the menu and leaves the panel (the same tier `useListKeyboardNav`
+  // gives its menus) -- and a pointer down
+  // anywhere outside the portaled menu (its root carries the data marker Pierre's
+  // own outside-click wash reads, so the two hosts recognise the same surface).
+  // A pointer down on the open row's own "..." button is NOT an outside press: it
+  // is left to the button's click, which toggles the menu closed (`Row` below),
+  // where closing here would let the click reopen it at once. Navigation clears
+  // it too, with the error above: a menu for a row of the old directory must not
+  // survive into the new one.
+  useEffect(() => { setRowMenu(null) }, [cwd])
+  useEscapeLayer(!!rowMenu, () => { rowMenu?.anchor.close(); return 'take' }, ESCAPE_PRIORITY.menu)
+  useEffect(() => {
+    if (!rowMenu) return
+    const { close, anchorElement } = rowMenu.anchor
+    const onPointer = (e: PointerEvent) => {
+      if (!(e.target instanceof Element)) { close(); return }
+      if (e.target.closest('[data-file-tree-context-menu-root]')) return
+      if (e.target.closest('[data-testid="folder-row-menu"]')?.closest('[role="button"]') === anchorElement) return
+      close()
+    }
+    document.addEventListener('pointerdown', onPointer, true)
+    return () => document.removeEventListener('pointerdown', onPointer, true)
+  }, [rowMenu])
 
   const { data, isLoading, isError, error: listErr, refetch, isFetching } = useQuery({
     queryKey: ['browse-files', cwd],
@@ -245,10 +333,19 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
   })
 
   const navigate = (next: string) => {
-    setCwd(next)
+    setNav(n => pushNav(n, next))
     setQuery('')
     setDebouncedQuery('')
     onPathChange?.(next)
+  }
+  // Moves the index, then reports outside the updater: StrictMode double-invokes updaters.
+  const step = (delta: -1 | 1) => {
+    const index = nav.index + delta
+    if (index < 0 || index >= nav.stack.length) return
+    setNav({ stack: nav.stack, index })
+    setQuery('')
+    setDebouncedQuery('')
+    onPathChange?.(nav.stack[index])
   }
 
   // One refresh button, two things to refresh. In tree mode the listing is not
@@ -371,10 +468,20 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
   // editable field is a transient search string, not a durable draft.
   const reveal = useRevealFailure(cwd)
   // `/api/reveal` shells out on the gateway, so revealing `cwd` only makes sense
-  // when the browser is on that same machine. A remote/tunneled session would
-  // otherwise get a mis-worded "Path copied" alert; hide the button there, the
-  // same directLocal gate every other file-location surface applies.
-  const { directLocal } = useBranding()
+  // when the browser is on that same machine and the machine can open a file
+  // manager. Anywhere else the click could only copy the path, so the menu item is
+  // hidden by the same gate every other file-location surface applies.
+  const canReveal = useCanReveal()
+  // "Open in <editor>": this folder as a workspace in the viewer's own editor over
+  // the viewer's own SSH, once Settings → Display → Remote editor names an editor
+  // and a host. The folder link carries no `:line` suffix, which is what makes the
+  // editor open it as a folder (see remoteEditorUrl). Not gated on `directLocal`,
+  // which reads true through an `ssh -L` forward.
+  const { remoteEditor, remoteEditorHost } = useBranding()
+  const remoteEditorHref = remoteEditorUrl(remoteEditor, remoteEditorHost, cwd, 'dir')
+  const remoteEditorLabel = remoteEditorHref
+    ? t('components.markdownPanel.open_in_remote_editor', { editor: REMOTE_EDITORS[remoteEditor] })
+    : ''
 
   return (
     <DetailPanel
@@ -384,8 +491,29 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
       onClose={onClose}
       customHeader={
         <div className="flex items-center gap-2 h-[38px] px-3 shrink-0 border-b border-border">
+          {/* Inert via `aria-disabled` and the guard in `step`, not `disabled`: see Refresh below. */}
+          <span className="flex items-center gap-0.5 shrink-0">
+            <IconButton
+              onClick={() => step(-1)}
+              aria-disabled={!canBack}
+              className={NAV_BUTTON_CLASS}
+              title={t('pages.chat.folderPanel.back')}
+              aria-label={t('pages.chat.folderPanel.back')}
+            >
+              <ArrowLeft size={14} />
+            </IconButton>
+            <IconButton
+              onClick={() => step(1)}
+              aria-disabled={!canForward}
+              className={NAV_BUTTON_CLASS}
+              title={t('pages.chat.folderPanel.forward')}
+              aria-label={t('pages.chat.folderPanel.forward')}
+            >
+              <ArrowRight size={14} />
+            </IconButton>
+          </span>
           <Folder size={14} className="shrink-0 text-muted" />
-          <span className="text-[12px] text-text-strong truncate" title={cwd}>{basename(cwd)}</span>
+          <TruncatedText full={cwd} className="text-[12px] text-text-strong">{basename(cwd)}</TruncatedText>
           <span className="flex-1" />
           <button
             onClick={refresh}
@@ -398,8 +526,10 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
             className={`flex items-center justify-center h-[26px] rounded-md cursor-pointer transition-colors text-muted hover:text-text hover:bg-bg-hover bg-transparent border-none aria-disabled:cursor-default ${
               reserveRefreshLabel ? 'gap-1 px-1.5' : 'w-[26px]'
             }`}
-            title={t('pages.chat.folderPanel.refresh')}
-            aria-label={t('pages.chat.folderPanel.refresh')}
+            // While inert the name says why, keyed on the same flag as `aria-disabled`: a
+            // listing read the press did not start leaves the control live and its name plain.
+            title={refreshing ? t('pages.chat.folderPanel.refreshing') : t('pages.chat.folderPanel.refresh')}
+            aria-label={refreshing ? t('pages.chat.folderPanel.refreshing') : t('pages.chat.folderPanel.refresh')}
           >
             <RotateCw size={14} className={refreshBusy ? 'animate-spin' : undefined} />
             {/* Laid out before it is needed, never animated: a 26px→auto morph cannot transition,
@@ -413,15 +543,43 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
               </span>
             )}
           </button>
-          {directLocal && (
-            <button
-              onClick={() => { void revealOrOpen(cwd, 'reveal', reveal) }}
-              className="flex items-center justify-center w-[26px] h-[26px] rounded-md cursor-pointer transition-colors text-muted hover:text-text hover:bg-bg-hover bg-transparent border-none"
-              title={revealLabel}
-              aria-label={revealLabel}
-            >
-              <ExternalLink size={14} />
-            </button>
+          {/* Refresh stays in the row; the rarer folder-level actions share one overflow
+              trigger so the row holds at most two buttons. Rendered only when it has an item. */}
+          {(canReveal || remoteEditorHref) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  className="flex items-center justify-center w-[26px] h-[26px] rounded-md cursor-pointer transition-colors text-muted hover:text-text hover:bg-bg-hover bg-transparent border-none"
+                  title={t('pages.chatPage.more_actions')}
+                  aria-label={t('pages.chatPage.more_actions')}
+                  data-testid="folder-panel-more"
+                >
+                  <MoreHorizontal size={14} />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-[190px]">
+                {canReveal && (
+                  <DropdownMenuItem onSelect={() => { void revealOrOpen(cwd, 'reveal', reveal) }}>
+                    <ExternalLink size={13} className="shrink-0 text-muted" />
+                    <span>{revealLabel}</span>
+                  </DropdownMenuItem>
+                )}
+                {/* The desktop app refuses an in-window navigation to an editor scheme, so
+                    there the link opens as a new window, which the desktop app confirms. */}
+                {remoteEditorHref && (
+                  <DropdownMenuItem asChild>
+                    <a
+                      href={remoteEditorHref}
+                      target={isElectron || isEmbeddedPane() ? '_blank' : undefined}
+                      data-testid="folder-panel-remote-editor"
+                    >
+                      <FolderCode size={13} className="shrink-0 text-muted" />
+                      <span>{remoteEditorLabel}</span>
+                    </a>
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
         </div>
       }
@@ -474,7 +632,7 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
         )}
       </div>
       <div className={showTree ? 'flex-1 min-h-0 flex flex-col py-1.5' : 'flex-1 overflow-y-auto px-2 py-1.5'}>
-        <div className={`shrink-0 text-[10.5px] text-muted/80 font-mono truncate pb-1.5 ${showTree ? 'px-3' : 'px-2'}`} title={cwd}>{cwd}</div>
+        <TruncatedText full={cwd} className={`block shrink-0 text-[10.5px] text-muted/80 font-mono pb-1.5 ${showTree ? 'px-3' : 'px-2'}`} />
         {treeMode && (
           // `hidden` while the matches stand in for a truncated tree, never
           // unmounted: the expansion lives in the mounted tree's model.
@@ -543,6 +701,7 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
                   sub={m.sub}
                   title={m.path}
                   onActivate={() => onFileOpen?.(m.path)}
+                  onMenu={rowMenuFor({ path: m.path, kind: 'file' })}
                 />
               )
             })}
@@ -647,7 +806,7 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
                 label={d.name}
                 title={d.path}
                 onActivate={() => navigate(d.path)}
-                actions={<FolderRowActions items={visibleFileMenuItems(folderItems, { path: d.path, kind: 'dir' })} node={{ path: d.path, kind: 'dir' }} onError={setContribError} />}
+                onMenu={rowMenuFor({ path: d.path, kind: 'dir' })}
               />
             ))}
             {files.map(f => {
@@ -659,40 +818,70 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
                   label={f.name}
                   title={f.path}
                   onActivate={() => onFileOpen?.(f.path)}
-                  actions={<FolderRowActions items={visibleFileMenuItems(folderItems, { path: f.path, kind: 'file' })} node={{ path: f.path, kind: 'file' }} onError={setContribError} />}
+                  onMenu={rowMenuFor({ path: f.path, kind: 'file' })}
                 />
               )
             })}
           </>
         )}
       </div>
+      {rowMenu && (
+        <FileRowMenu
+          node={rowMenu.node}
+          anchor={rowMenu.anchor}
+          projectRoot={projectDir ?? ''}
+          onAddToContext={onAddToContext}
+          contrib={{ surface: 'folder-row', items: folderItems }}
+          onError={setContribError}
+        />
+      )}
     </DetailPanel>
   )
 }
 
-/** One listing row. Mirrors the Files tab's FileRow interaction contract:
- *  clickable, focusable, Enter/Space activates.
+/** One listing row. Mirrors the Files tab's tree row interaction contract:
+ *  clickable, focusable, Enter/Space activates, and the row menu opens the three
+ *  ways Pierre's rows open theirs -- right-click, the hover-revealed "..." button,
+ *  and Shift+F10 / the ContextMenu key.
  *
  *  `sub` carries a search hit's subfolder. It is right-aligned and truncates from
  *  the START, because the tail of a path is what distinguishes two same-named
  *  files while the head is the part they share. */
-function Row({ icon, label, sub, title, onActivate, actions }: {
+function Row({ icon, label, sub, title, onActivate, onMenu }: {
   icon: React.ReactNode
   label: string
   sub?: string
   title: string
   onActivate: () => void
-  /** App-contributed row actions (folder-row surface), right-aligned. */
-  actions?: React.ReactNode
+  /** Open the row menu anchored at `rect`, focus returning to `row` on close;
+   *  `toggle` (the "..." button) closes it instead when it is already open for
+   *  this row. Absent (the parent-folder row) → no trigger, and right-click is
+   *  the browser's. */
+  onMenu?: (row: HTMLElement, rect: FileRowMenuAnchor['anchorRect'], toggle?: boolean) => void
 }) {
+  const { t } = useTranslation()
+  const rowRef = useRef<HTMLDivElement>(null)
+  /** A right-click anchors at the pointer, a zero-width point (the menu then
+   *  aligns its left edge there); the button and the keyboard anchor at a rect
+   *  with width, which aligns right edges. Same rule the tree's menu applies. */
+  const openAt = (rect: FileRowMenuAnchor['anchorRect'], toggle = false) => { if (rowRef.current) onMenu?.(rowRef.current, rect, toggle) }
+  const pointRect = (x: number, y: number) => ({ top: y, bottom: y, left: x, right: x, width: 0, height: 0 })
   return (
     <div
+      ref={rowRef}
       className="group flex items-center gap-2 px-2 py-1 rounded-md cursor-pointer hover:bg-bg-hover transition-colors"
       onClick={onActivate}
       title={title}
       role="button"
       tabIndex={0}
-      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onActivate() } }}
+      onKeyDown={e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onActivate(); return }
+        if (onMenu && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) {
+          e.preventDefault()
+          openAt(e.currentTarget.getBoundingClientRect())
+        }
+      }}
+      onContextMenu={onMenu ? e => { e.preventDefault(); openAt(pointRect(e.clientX, e.clientY)) } : undefined}
     >
       {icon}
       <span className="min-w-0 flex-1 text-[12.5px] text-text truncate">{label}</span>
@@ -704,7 +893,39 @@ function Row({ icon, label, sub, title, onActivate, actions }: {
           {sub}
         </span>
       )}
-      {actions}
+      {onMenu && (
+        // role="presentation" keeps the wrapper out of the accessibility tree while it
+        // stops the interaction from reaching the enclosing row: the row is a
+        // `role="button"` with its own click and Enter/Space handlers, so opening the
+        // menu would otherwise also navigate into the folder or open the file.
+        // Hover-reveal keeps the row quiet on a pointer device, but on a touch screen
+        // there is no hover and nothing here has been focused yet, so `opacity-0` alone
+        // would leave the ONLY trigger for these actions permanently invisible. Keyed
+        // on hover CAPABILITY rather than a width breakpoint (`HOVER_NONE_ACTIONS_ROW_CLS`,
+        // the repo's owned constant): a narrow desktop window still hovers, and a wide
+        // tablet still does not.
+        <span
+          role="presentation"
+          onClick={e => e.stopPropagation()}
+          onKeyDown={e => e.stopPropagation()}
+          className={`flex items-center opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity ${HOVER_NONE_ACTIONS_ROW_CLS}`}
+        >
+          <button
+            type="button"
+            aria-label={t('pages.chatPage.more_actions')}
+            title={t('pages.chatPage.more_actions')}
+            data-testid="folder-row-menu"
+            onClick={e => openAt(e.currentTarget.getBoundingClientRect(), true)}
+            // The row constant above carries `[&_button]:p-3` for the tap target, but
+            // padding cannot grow a box whose width and height are fixed — so the SIZE
+            // is overridden here instead, or the trigger would become visible on touch
+            // and still be a 22px target.
+            className="flex items-center justify-center w-[22px] h-[22px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded text-muted hover:text-text hover:bg-bg-hover bg-transparent border-none cursor-pointer"
+          >
+            <MoreHorizontal size={14} className="lucide-inline" />
+          </button>
+        </span>
+      )}
     </div>
   )
 }

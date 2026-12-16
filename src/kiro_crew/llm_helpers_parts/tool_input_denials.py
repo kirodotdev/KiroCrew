@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import json
 
-from kiro_crew.hooks import _normalize_tool_name
+from kiro_crew.hooks import _normalize_tool_name, is_fetch_url_text
 from kiro_crew.platform.tool_paths import edit_target_candidates
 from kiro_crew.security import (
     MAX_SCANNABLE_COMMAND_CHARS,
+    MAX_SCANNABLE_SOURCE_BODY_CHARS,
+    enabled_rule_ids,
     is_denied,
     is_sensitive_bash_command,
     is_unverifiable_path_refusal,
@@ -23,8 +25,55 @@ from kiro_crew.security import (
     sensitive_write_path_refusal,
 )
 
+#: ``acp._dispatch.DIFF_TRUNCATION_MARK``, spelled here because this module does not
+#: import the ACP layer; ``test_edit_diff_kiro_v3`` pins the two equal.
+_DIFF_TRUNCATION_MARK = "\\ diff truncated"
 
-def _extract_tool_input_strings(tool_input: str) -> list[str]:
+
+def _diff_candidates(text: str) -> list[str] | None:
+    """A unified diff's scan candidates, or ``None`` when *text* is not one.
+
+    The candidates are what the JSON arguments the diff was rendered from held
+    as separate strings: each ``---`` / ``+++`` header path, then per hunk its
+    header and its old and new side, so each side starts where its argument
+    did. Context lines, and lines of any other shape, go to both sides of
+    their hunk, so no text of the input escapes the scan.
+    """
+    lines = text.split("\n")
+    if len(lines) < 2 or not (lines[0].startswith("--- ") and lines[1].startswith("+++ ")):
+        return None
+    if lines[-1] == _DIFF_TRUNCATION_MARK:
+        # A cut diff lacks part of the arguments' text: it stays one
+        # candidate, which the scan ceiling refuses (the cut is far past it).
+        return None
+    out: list[str] = list(dict.fromkeys((lines[0][4:], lines[1][4:])))
+    old: list[str] = []
+    new: list[str] = []
+
+    def _flush() -> None:
+        out.extend(("\n".join(old), "\n".join(new)))
+        old.clear()
+        new.clear()
+
+    for line in lines[2:]:
+        if line.startswith("@@ "):
+            # Sides never span hunks: joining across the lines a hunk gap
+            # leaves out would make text neither argument holds.
+            _flush()
+            out.append(line)
+        elif line.startswith("-"):
+            old.append(line[1:])
+        elif line.startswith("+"):
+            new.append(line[1:])
+        else:
+            body = line[1:] if line.startswith(" ") else line
+            old.append(body)
+            new.append(body)
+    _flush()
+    return [s for s in out if s]
+
+
+def _extract_tool_input_strings(tool_input: str, *, split_oversize_diff: bool = False) -> list[str]:
     """Extract all string values from a JSON tool_input for security scanning.
 
     Recursively walks nested dicts and lists to find all string values,
@@ -32,15 +81,31 @@ def _extract_tool_input_strings(tool_input: str) -> list[str]:
     ``{"args": {"path": "~/.aws/credentials"}}`` are not missed.
 
     Handles dict, list, plain-string, and malformed JSON gracefully. On
-    parse failure, returns the raw string itself as the single candidate.
+    parse failure, returns the raw string itself as the first candidate.
+
+    An edit's input may be the unified diff ``acp._dispatch`` rendered from its
+    arguments (``--- <path>`` / ``+++ <path>`` first). The whole diff as one
+    string never matches the path tier, so the path, old and new strings the
+    arguments held (:func:`_diff_candidates`) are added after the raw string.
+    The diff is about the size of both arguments together, so the scan ceiling
+    refuses an edit whose arguments each fit; *split_oversize_diff* -- which
+    the caller passes only for a call the client classified as not a shell
+    command -- drops the over-ceiling raw string and keeps the split ones.
+    Without it the raw string stays, and the ceiling still refuses it: a text
+    that only looks like a diff may be what runs.
     """
     if not tool_input:
         return []
     try:
         parsed = json.loads(tool_input)
     except ValueError:
-        # Not JSON — treat the raw string as a path/command candidate
-        return [tool_input]
+        diff = _diff_candidates(tool_input)
+        if diff is None:
+            # Not JSON — treat the raw string as a path/command candidate
+            return [tool_input]
+        if len(tool_input) > _MAX_SCANNABLE_TOOL_INPUT_CHARS and split_oversize_diff:
+            return diff
+        return [tool_input, *diff]
     if isinstance(parsed, str):
         return [parsed]
 
@@ -93,8 +158,11 @@ def _extract_tool_input_strings(tool_input: str) -> list[str]:
 # its target path instead (``_edit_target_denial``), and every other non-shell
 # tool with trusted provenance has its document-body fields skipped
 # (``platform.tool_paths.command_shaped_strings``), so neither reaches this
-# ceiling on a body; the residual is the unclassified frame, which keeps the
-# full scan by design. Tracked in https://github.com/kirodotdev/KiroCrew/issues/8053.
+# ceiling on a body. A trusted MCP tool's message-body field named in
+# ``security.mcp_body_fields`` is split out too and judged by the path tier
+# under the 256 KiB source-body ceiling. The residual is the
+# unclassified frame and any other MCP field, which keep the full scan by
+# design. Tracked in https://github.com/kirodotdev/KiroCrew/issues/8053.
 #
 # One number for both tiers: the shell gate refuses a command above
 # ``security.MAX_SCANNABLE_COMMAND_CHARS`` on its own (every caller, not only
@@ -141,8 +209,12 @@ def _title_denial(
     denied_regexes: list[str] | None,
     *,
     exempt_command: str | None = None,
+    exempt_url: str = "",
     identity_exempt: bool = False,
     bash_subject: str | None = None,
+    waived: "frozenset[str]" = frozenset(),
+    posix_shell: bool = False,
+    posix_shell_only: bool = False,
 ) -> tuple[str, str] | None:
     """Return the always-enforced denial for the tool *title*, or ``None``.
 
@@ -159,6 +231,11 @@ def _title_denial(
     a title rebuilt around the whole command (``untruncated_shell_title``) is
     scanned there without its display prefix, so the prefix cannot carry a
     command that fits the size ceiling past it.
+
+    *waived* are deny-rule keys the regex tier steps aside for (``is_denied``),
+    each audited as it is used: a cron job's allowed rules (``cron_deny_allow``).
+    *posix_shell* is ``is_denied``'s: a POSIX ``sh`` runs the command. So is
+    *posix_shell_only*: only the guest's ``sh`` runs it.
     """
     # The path tier reads a PATH. A shell tool's recovered COMMAND is command text,
     # which the gate deliberately does not match paths in (``hooks.on_tool_call``
@@ -171,10 +248,13 @@ def _title_denial(
     # ``identity_exempt`` is the same reasoning for a tool NAME: the caller sets
     # it only when the title is exactly the call's own verified ``@server/tool``
     # identity (``title_is_trusted_mcp_identity``), which names a tool, not a
-    # file. The bash and regex tiers below still read it.
+    # file. The bash and regex tiers below still read it. ``exempt_url`` is the
+    # same again for a proven fetch's URL (``hooks.proven_fetch_url``).
     path_refusal = (
         None
-        if identity_exempt or _is_exempt_command_text(title, exempt_command)
+        if identity_exempt
+        or _is_exempt_command_text(title, exempt_command)
+        or is_fetch_url_text(title, exempt_url)
         else sensitive_path_refusal(title)
     )
     if path_refusal:
@@ -183,10 +263,20 @@ def _title_denial(
         if is_unverifiable_path_refusal(path_refusal):
             return ("path", path_refusal)
         return ("path", f"Blocked: sensitive path: {title}")
-    bash_reason = is_sensitive_bash_command(title if bash_subject is None else bash_subject)
+    # The IMDS branch is a catalog row's: it follows the same effective set.
+    bash_reason = is_sensitive_bash_command(
+        title if bash_subject is None else bash_subject,
+        enabled_ids=enabled_rule_ids(denied_regexes),
+    )
     if bash_reason:
         return ("bash", bash_reason)
-    deny_reason = is_denied(title, denied_regexes=denied_regexes)
+    deny_reason = is_denied(
+        title,
+        denied_regexes=denied_regexes,
+        waived=waived,
+        posix_shell=posix_shell,
+        posix_shell_only=posix_shell_only,
+    )
     if deny_reason:
         return ("regex", deny_reason)
     return None
@@ -266,6 +356,11 @@ def _first_tool_input_denial(
     *,
     exempt_command: str | None = None,
     command_rules: bool = True,
+    path_rule: bool = True,
+    prose: "frozenset[str]" = frozenset(),
+    waived: "frozenset[str]" = frozenset(),
+    posix_shell: bool = False,
+    posix_shell_only: bool = False,
 ) -> tuple[str, str, str] | None:
     """Return the first tool_input denial among *strings*, or ``None``.
 
@@ -284,24 +379,36 @@ def _first_tool_input_denial(
     denied rather than scanned or skipped.
 
     ``command_rules=False`` applies the size ceiling and the path tier only:
-    the caller passes it for a named MCP document body
-    (``platform.tool_paths.MCP_DOCUMENT_BODY_FIELDS``), which is stored text
-    and not a command line.
+    the caller passes it for every MCP document or message body (a Kiro Crew
+    row in ``platform.tool_paths.MCP_DOCUMENT_BODY_FIELDS`` and a third-party
+    row in ``security.mcp_body_fields``), which is stored or delivered text and
+    not a command line. The 20 KiB ceiling bounds the command matchers, which
+    this path never runs, so it uses the 256 KiB
+    :data:`~kiro_crew.security.MAX_SCANNABLE_SOURCE_BODY_CHARS` instead.
+    *prose* names the strings the caller proved are a document body of a
+    non-shell call (``tool_approval``): the always-on root/home rm floor does not
+    read them, every other tier does. ``path_rule=False`` is its mirror: every tier but the path tier, for the
+    strings of a proven web fetch that are never opened as a file
+    (``platform.tool_paths.FETCH_PATH_FREE_FIELDS``). *posix_shell* and
+    *posix_shell_only* are ``is_denied``'s.
 
     The tuple is ``(kind, reason, matched_string)`` where *kind* is
     ``"path"`` / ``"bash"`` / ``"regex"`` / ``"oversize"``. Mechanism
     classification stays with the caller on the event loop, because it consults
     the HookManager.
     """
+    limit = _MAX_SCANNABLE_TOOL_INPUT_CHARS if command_rules else MAX_SCANNABLE_SOURCE_BODY_CHARS
+    # The IMDS branch is a catalog row's: it follows the same effective set.
+    enabled_ids = enabled_rule_ids(denied_regexes)
     for s in strings:
-        if len(s) > _MAX_SCANNABLE_TOOL_INPUT_CHARS:
+        if len(s) > limit:
             # Fail closed: too long to scan inside the loop's liveness budget,
             # so it cannot be shown safe and is refused.
             return (
                 "oversize",
                 (
                     "Blocked: a tool_input string is too large to security-scan "
-                    f"({len(s)} chars > {_MAX_SCANNABLE_TOOL_INPUT_CHARS} limit); "
+                    f"({len(s)} chars > {limit} limit); "
                     "refused rather than left unscanned"
                 ),
                 s[:64],
@@ -311,7 +418,9 @@ def _first_tool_input_denial(
         # ``use_aws`` argument naming a path) stay path-gated -- see
         # :func:`_path_tier_exempt`.
         path_refusal = (
-            None if _is_exempt_command_text(s, exempt_command) else sensitive_path_refusal(s)
+            None
+            if not path_rule or _is_exempt_command_text(s, exempt_command)
+            else sensitive_path_refusal(s)
         )
         if path_refusal:
             if is_unverifiable_path_refusal(path_refusal):
@@ -319,10 +428,17 @@ def _first_tool_input_denial(
             return ("path", f"Blocked: sensitive path in tool_input: {s}", s)
         if not command_rules:
             continue
-        _input_bash = is_sensitive_bash_command(s)
+        _input_bash = is_sensitive_bash_command(s, enabled_ids=enabled_ids)
         if _input_bash:
             return ("bash", _input_bash, s)
-        _input_deny = is_denied(s, denied_regexes=denied_regexes)
+        _input_deny = is_denied(
+            s,
+            denied_regexes=denied_regexes,
+            rm_floor=s not in prose,
+            waived=waived,
+            posix_shell=posix_shell,
+            posix_shell_only=posix_shell_only,
+        )
         if _input_deny:
             return ("regex", _input_deny, s)
     return None

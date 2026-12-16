@@ -347,8 +347,29 @@ async def test_reads_in_the_same_modules_stay_open(gate_recorder) -> None:
     # The instances control plane is owner-only by its own contract, so its reads
     # legitimately refuse; every other module's reads must not. Instances gates
     # inside ``_guard``, which the stand-in does not replace, so those surface by
-    # status rather than through the recorder.
-    unexpected = [r for r in gated if not r[1].startswith("/api/instances")]
+    # status rather than through the recorder. The script and agent hooks, the
+    # webhook registry, the denied-command and tool-grant lists, the posture view,
+    # the governance ceiling, the MCP server list with its three read-only
+    # companions and the custom MCP server editor are the owner's own
+    # configuration, read gated one route at a time
+    # (``test_owner_or_teammate_route_gates``), never by a module guard.
+    owner_reads = {
+        "/api/hooks",
+        "/api/kiro-hooks",
+        "/api/mcp",
+        "/api/mcp/active",
+        "/api/mcp/measure",
+        "/api/mcp/probe",
+        "/api/mcp/custom/{name}",
+        "/api/webhooks",
+        "/api/security/denied-commands",
+        "/api/security/tool-grants",
+        "/api/security/posture",
+        "/api/governance/policy",
+    }
+    unexpected = [
+        r for r in gated if not r[1].startswith("/api/instances") and r[1] not in owner_reads
+    ]
     assert not unexpected, f"reads closed by the gate: {unexpected}"
 
 
@@ -357,14 +378,14 @@ async def test_the_probe_seal_is_load_bearing(no_operator_config_and_no_spawn) -
 
     ``GET /api/mcp`` and ``GET /api/mcp/probe`` arm a background re-probe whenever
     the probe cache is stale, and a fresh process is always stale, so driving them
-    reaches the one seam that creates that task. A non-empty record proves the
+    as the owner reaches the one seam that creates that task. A non-empty record proves the
     hazard this module seals is real and live: without the seal these same drives
     would spawn the operator's own MCP servers.
     """
     app = _build_app()
     async with TestClient(TestServer(app)) as client:
         for path in ("/api/mcp", "/api/mcp/probe"):
-            await _drive(client, "GET", path, user=_NON_OWNER)
+            await _drive(client, "GET", path, user=_OWNER)
 
     assert no_operator_config_and_no_spawn, (
         "the re-probe seam was never reached, so the seal proves nothing -- check "
@@ -495,14 +516,14 @@ async def test_the_instances_guard_refuses_a_non_owner_and_admits_the_owner(
         classmethod(lambda _cls: SimpleNamespace(instances=SimpleNamespace(enabled=True))),
     )
 
-    denied = handlers_instances._guard(_req(_NON_OWNER), "proxy")
+    denied = await handlers_instances._guard(_req(_NON_OWNER), "proxy")
     assert denied is not None, "_guard admitted an authenticated non-owner"
     assert denied.status == 403
     assert json.loads(denied.body) == _REFUSAL
 
-    assert handlers_instances._guard(_req(_OWNER), "proxy") is None
-    assert handlers_instances._guard(_req(_LOCAL_SUBJECT, owner_id=""), "proxy") is None
-    assert handlers_instances._guard(_req(_OWNER, app_token="some-app"), "proxy") is not None
+    assert await handlers_instances._guard(_req(_OWNER), "proxy") is None
+    assert await handlers_instances._guard(_req(_LOCAL_SUBJECT, owner_id=""), "proxy") is None
+    assert await handlers_instances._guard(_req(_OWNER, app_token="some-app"), "proxy") is not None
 
 
 async def test_the_instances_guard_still_refuses_an_unauthenticated_caller(
@@ -520,7 +541,7 @@ async def test_the_instances_guard_still_refuses_an_unauthenticated_caller(
         classmethod(lambda _cls: SimpleNamespace(instances=SimpleNamespace(enabled=True))),
     )
 
-    denied = handlers_instances._guard(_req(None), "list")
+    denied = await handlers_instances._guard(_req(None), "list")
     assert denied is not None
     assert denied.status == 401
 
@@ -551,9 +572,9 @@ async def test_every_instances_route_runs_the_guard() -> None:
     assert len(routes) >= 14, f"the instances walk found only {len(routes)} routes"
 
     source = inspect.getsource(handlers_instances) + inspect.getsource(handlers_instances_peer)
-    assert source.count("= _guard(request,") == len(routes), (
+    assert source.count("= await _guard(request,") == len(routes), (
         f"{len(routes)} instances routes but "
-        f"{source.count('= _guard(request,')} _guard call sites"
+        f"{source.count('= await _guard(request,')} _guard call sites"
     )
 
 
@@ -561,12 +582,11 @@ async def test_the_internal_secret_caller_still_reaches_the_mcp_server_routes() 
     """CONTROL: the one gated route whose designed caller is not the owner.
 
     ``/api/mcp/servers`` is listed in ``server._STRICT_INTERNAL_API_PATHS``, so its
-    caller is an internal loopback process presenting ``X-Internal-Secret`` -- the
-    App Kit SDK's ``register_mcp_server`` / ``remove_mcp_server`` in
-    ``packages/kirocrew-client-py``. ``token_auth`` grants that request, marks it
+    caller is an internal loopback process presenting ``X-Internal-Secret`` from a
+    session the transport attests. ``token_auth`` grants that request, marks it
     ``internal_auth`` and deliberately leaves ``request["app"]`` ABSENT, which the
     owner predicate reads as not-the-owner. An owner gate applied to it as well
-    would answer 403 to the one caller the route exists for.
+    would answer 403 to that caller.
 
     A blank name is the first thing the handler body checks, so its own 400 is the
     proof the request got PAST the gate -- and it is also why this test writes
@@ -576,6 +596,7 @@ async def test_the_internal_secret_caller_still_reaches_the_mcp_server_routes() 
     @web.middleware
     async def _internal(request, handler):
         request["internal_auth"] = True
+        request["peer_verified"] = True
         return await handler(request)
 
     app = web.Application(middlewares=[_internal])
@@ -584,7 +605,12 @@ async def test_the_internal_secret_caller_still_reaches_the_mcp_server_routes() 
 
     async with TestClient(TestServer(app)) as client:
         for method in ("PUT", "DELETE"):
-            resp = await client.request(method, "/api/mcp/servers/%20", json={})
+            resp = await client.request(
+                method,
+                "/api/mcp/servers/%20",
+                json={},
+                headers={"X-Session-Key": "agent-session"},
+            )
             assert resp.status == 400, f"{method} did not reach the body: {resp.status}"
             assert (await resp.json())["error"] == "server name is required"
 
@@ -620,7 +646,9 @@ async def test_no_other_gated_route_belongs_to_the_strict_internal_set() -> None
 
     from kiro_crew.dashboard import server as server_mod
 
-    with open(server_mod.__file__, encoding="utf-8") as fh:
+    with open(
+        Path(server_mod.__file__).parent / "server_internal_paths.py", encoding="utf-8"
+    ) as fh:
         source = fh.read()
     start = source.index("_STRICT_INTERNAL_API_PATHS = frozenset(")
     end = source.index("\n)\n", start)

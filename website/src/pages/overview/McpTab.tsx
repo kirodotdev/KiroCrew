@@ -1,31 +1,46 @@
-import { useState, useMemo, useRef, useEffect, type ReactNode } from 'react'
+import { useState, useMemo, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw, Plug, AlertTriangle, Check, ChevronRight, Zap, X, Download, Braces, ToggleLeft, ToggleRight } from 'lucide-react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { RefreshCw, Plug, AlertTriangle, Check, ChevronRight, Zap, X, Download, Braces, Lock, ToggleLeft, ToggleRight } from 'lucide-react'
+import { AnimatePresence } from 'framer-motion'
 import { Trans } from 'react-i18next'
-import { Link } from 'react-router-dom'
-import { configuredAcpBackend, mcpWholeServerDeny, type AcpBackendConfig } from '../../api/acpBackend'
+import { Link, useInRouterContext, useSearchParams } from 'react-router-dom'
+import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, configuredAcpBackend, mcpServerDeny, type AcpBackendConfig } from '../../api/acpBackend'
 import { api } from '../../api/client'
 import type { AcpBackendProbe } from '../../api/client'
 import { Card, Btn, Badge, SearchInput, ContentSkeleton } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
+import TruncatedText from '../../components/TruncatedText'
 import ErrorNotice from '../../components/ErrorNotice'
 import AgentSpecNotRewrittenNotice from '../../components/AgentSpecNotRewrittenNotice'
+import McpShareRefusedNotice from './McpShareRefusedNotice'
+import McpUnreadableFilesNotice from './McpUnreadableFilesNotice'
+import McpSwitchAllMenu from './McpSwitchAllMenu'
+import { useMcpProbeRound } from '../../hooks/useMcpProbeRound'
+import { clearStagedChanges, dropSubmittedScopes, dropSubmittedTools, stagedChangesSnapshot, submittedDraft, useStagedChangesMemory, withSubmittedDraft } from '../../hooks/useMcpStagedChangesMemory'
 import { useProvider } from '../../providers'
 import McpBrowserModal from '../../components/McpBrowserModal'
+import { useSetMcpStagedEdits } from '../connections/mcpStagedEditsContext'
 import McpCustomServerModal from '../../components/McpCustomServerModal'
 import type { McpServer, McpApplyChange, McpScopePresence, McpGlobalScope, McpTempRefusal } from '../../types'
 import { useSortableTable } from '../../hooks/useSortableTable'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
-import { fmtDateTime, fmtTime } from '../../i18n/format'
+import { useMcpRowHighlight } from './useMcpRowHighlight'
+import { compareText, fmtDateTime, fmtNumber, fmtTime } from '../../i18n/format'
 
 /** Same calendar day as now — the boundary where a bare time stops being honest. */
 function isToday(epochSecs: number): boolean {
   return new Date(epochSecs * 1000).toDateString() === new Date().toDateString()
 }
 import SortableHeader from '../../components/SortableHeader'
-import { connectionProviderForServer } from '../connections/registry'
+import { connectionProviderForServer, providerOwningRow, vendorPendingProviderForServer } from '../connections/registry'
+import { settingsPath } from '../../components/settingsPath'
+import { connectionsOAuthClientEntryId } from '../../components/commandPalette/settingsManual'
 import McpRowSignIn, { type McpSignInTarget } from './McpRowSignIn'
+import { CrewSignInSettingLink } from '../../components/CrewSignInSettingLink'
+import McpRowClientSecret, { CLIENT_SECRET_SERVER_PARAM, useSecretDrafts } from './McpRowClientSecret'
+import { kasCannotSignIn } from './mcpKasSignIn'
+import McpToolsPanel, { McpToolsOffCount } from './McpToolsPanel'
+import McpLastFailure from './McpLastFailure'
 import { useConnectionsUiEnabled } from '../../hooks/useConnectionsUi'
 
 import { i18nT } from '../../i18n/t'
@@ -33,9 +48,22 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { copyWithOutcome } from '../../utils/clipboard'
 import { SECRETS_GUIDE_ROUTING_URL } from '../../utils/docsLink'
 import { recordError, type ErrorReport } from '../../utils/errorReport'
+import { safeGetSessionItem, safeSetSessionItem } from '../../utils/safeStorage'
 import { guideAnchor } from '../../uiLocations/targetRegistry'
 async function fetchServers(): Promise<McpServer[]> {
   return await api.mcpServers()
+}
+
+// The server filter and the servers whose tool lists are open, kept for the
+// browser session. Not the URL: the sidebar's Customize entry reopens
+// `/capabilities` with no query string, so URL state would not survive the trip
+// to a chat and back that it exists for.
+const MCP_LIST_VIEW_KEY = 'kirocrew:mcp-servers-list-view'
+function loadListView(): { q: string; open: string[] } {
+  try {
+    const saved = JSON.parse(safeGetSessionItem(MCP_LIST_VIEW_KEY) || '{}')
+    return { q: typeof saved.q === 'string' ? saved.q : '', open: Array.isArray(saved.open) ? saved.open : [] }
+  } catch { return { q: '', open: [] } }
 }
 
 // A scope key: the core scopes 'kirocrew' / 'kiroGlobal', or a provider scope
@@ -63,6 +91,55 @@ function hasPendingScopeChange(s: McpServer, pending: PendingChange | undefined)
   return Object.entries(pending.scopes).some(
     ([k, v]) => base[k as ScopeKey] !== v
   )
+}
+
+// Staged entries that stage nothing: the server is gone, or its saved config
+// already matches. Dropped whenever the list loads, so a draft restored from the
+// browser tab (#25962) cannot resubmit what a later Apply already wrote or
+// uninstall a server removed meanwhile. Each returns `prev` itself when nothing
+// is dropped, so an unchanged draft causes no re-render and no save.
+function pruneStagedScopes(servers: McpServer[], prev: Record<string, PendingChange>): Record<string, PendingChange> {
+  const byName = new Map(servers.map(s => [s.name, s]))
+  const next: Record<string, PendingChange> = {}
+  let dropped = false
+  for (const [name, entry] of Object.entries(prev)) {
+    const s = byName.get(name)
+    let p = entry
+    // One of Kiro Crew's own servers cannot be turned off or uninstalled, so a
+    // restored draft that stages either for one is dropped, not resubmitted.
+    if (s?.builtin === true && (p.uninstall || p.scopes?.kirocrew === false)) {
+      const { kirocrew: _off, ...scopes } = p.scopes ?? {}
+      p = { scopes }
+      dropped = true
+    }
+    // An app's server cannot be uninstalled from here either: the rebuild writes
+    // it back from the app's manifest, so a restored draft's uninstall is dropped.
+    if (s?.app && p.uninstall) {
+      p = { scopes: p.scopes ?? {} }
+      dropped = true
+    }
+    if (s && (p.uninstall || hasPendingScopeChange(s, p))) next[name] = p
+    else dropped = true
+  }
+  return dropped ? next : prev
+}
+
+function pruneStagedTools(
+  servers: McpServer[],
+  prev: Record<string, Record<string, boolean>>,
+): Record<string, Record<string, boolean>> {
+  const byName = new Map(servers.map(s => [s.name, s]))
+  const next: Record<string, Record<string, boolean>> = {}
+  let dropped = false
+  for (const [name, tools] of Object.entries(prev)) {
+    const s = byName.get(name)
+    const kept = Object.fromEntries(
+      Object.entries(tools).filter(([t, on]) => s && (s.disabledTools || []).includes(t) === on),
+    )
+    if (Object.keys(kept).length !== Object.keys(tools).length) dropped = true
+    if (Object.keys(kept).length > 0) next[name] = kept
+  }
+  return dropped ? next : prev
 }
 
 /**
@@ -111,13 +188,15 @@ function disabledInConfigVariant(s: McpServer): 'muted' | 'err' | null {
  * This table has no control that writes the shared config (that switch is a
  * separate decision, and the line says it is planned), so the honest
  * affordance for "edit this file" is the path itself, one click away from a
- * terminal or editor. Rendered through `Trans`, so `children` is the path text
- * the catalog string wraps in `<file>...</file>`. The chip owns only its
+ * terminal or editor. Rendered through `Trans` as the catalog's `<file/>`
+ * slot; it shows `path` itself, never children, so `Trans` never parses the
+ * path. A slot child would also remount the chip on every render (react-i18next
+ * wraps a self-closing slot's children in a fresh component). The chip owns only its
  * "Copied" flash; a refusal is handed to `onFailed`, because the notice for it
  * belongs UNDER the sentence (see `DisabledWhereLine`), not mid-sentence where
  * the chip sits.
  */
-function CopyPathChip({ path, onFailed, children }: { path: string; onFailed: (report: ErrorReport | null) => void; children?: ReactNode }) {
+function CopyPathChip({ path, onFailed }: { path: string; onFailed: (report: ErrorReport | null) => void }) {
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
@@ -160,7 +239,7 @@ function CopyPathChip({ path, onFailed, children }: { path: string; onFailed: (r
       data-testid="mcp-disabled-in-config-path"
       data-copied={copied ? 'true' : undefined}
     >
-      {children ?? path}
+      {path}
     </button>
   )
 }
@@ -178,7 +257,9 @@ function DisabledWhereLine({ whereKey, file, reason, text }: { whereKey: string;
   return (
     <div className="text-muted text-[12px]" data-testid="mcp-disabled-in-config-where" data-disabled-reason={reason ?? undefined}>
       {file
-        ? <Trans i18nKey={whereKey} values={{ file }} components={{ file: <CopyPathChip path={file} onFailed={setCopyFailed} /> }} />
+        // The path is the chip's child, never a value: <Trans> parses its
+        // string as markup, so a value would be parsed with it.
+        ? <Trans i18nKey={whereKey} components={{ file: <CopyPathChip path={file} onFailed={setCopyFailed} /> }} />
         : text}
       {copyFailed && (
         <ErrorNotice
@@ -202,6 +283,7 @@ function ScopeBadge({
   pendingChange,
   disabled,
   disabledInConfig,
+  builtinLocked,
   onClick,
 }: {
   label: string
@@ -211,19 +293,23 @@ function ScopeBadge({
   disabled: boolean
   /** The badge is inert because the shared config disables the row (not a pending uninstall). */
   disabledInConfig?: boolean
+  /** The badge is locked ON: the row is one of Kiro Crew's own servers. */
+  builtinLocked?: boolean
   onClick: () => void
 }) {
   // Every state of the title starts with the scope's own label: three inert
   // badges on one row that all read the same label-free sentence are, to a
   // screen reader, three identical unnamed buttons.
-  const title = disabled
+  const title = builtinLocked
+    ? i18nT('pages.overview.mcpTab.scope_builtin', { label })
+    : disabled
     ? (disabledInConfig
       ? i18nT('pages.overview.mcpTab.scope_disabled_in_config', { label })
       : i18nT('pages.overview.mcpTab.pending_uninstall', { label }))
     : pendingChange
       ? i18nT(active ? 'pages.overview.mcpTab.scope_switch_pending_on' : 'pages.overview.mcpTab.scope_switch_pending_off', { label })
       : i18nT(active ? 'pages.overview.mcpTab.scope_switch_on' : 'pages.overview.mcpTab.scope_switch_off', { label })
-  const bg = disabled
+  const bg = disabled && !builtinLocked
     ? 'bg-bg-elevated text-muted'
     : active
       ? 'bg-ok/20 text-ok-text border border-ok/40'
@@ -238,7 +324,9 @@ function ScopeBadge({
   // An inert switch (shared-config disable or a staged uninstall) is off
   // whatever its presence says: the server will not load either way, so the
   // switch state, glyph and accessible name must all read off together.
-  const checked = active && !disabled
+  // A locked built-in switch is the one inert switch that reads on: the server
+  // loads, and only the off direction is refused.
+  const checked = active && (!disabled || !!builtinLocked)
   const Glyph = checked ? ToggleRight : ToggleLeft
   return (
     <button
@@ -249,10 +337,12 @@ function ScopeBadge({
       onClick={onClick}
       title={title}
       aria-label={title}
-      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-mono cursor-pointer transition-colors ${bg} ${pendingRing}`}
+      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-mono cursor-pointer ${builtinLocked ? 'disabled:cursor-default' : ''} transition-colors ${bg} ${pendingRing}`}
       data-scope={scope}
     >
       <Glyph className="lucide-inline" aria-hidden="true" data-testid="mcp-scope-switch-glyph" data-on={checked ? 'true' : 'false'} />
+      {/* The glyph keeps showing on; the lock beside it says it cannot be turned off. */}
+      {builtinLocked && <Lock className="lucide-inline" aria-hidden="true" data-testid="mcp-scope-switch-lock" />}
       {label}
     </button>
   )
@@ -291,6 +381,11 @@ function mcpStatusLabel(status: string, auth: McpAuthState): string {
     // the gateway cannot read, so there is nothing local to verify.
     case 'registry':
       return i18nT('pages.overview.mcpTab.not_verified')
+    // A `secret://` server the running gateway starts: it runs there, where the
+    // reference resolves, and the dashboard does not probe it, so the label
+    // says where it runs and makes no health claim.
+    case 'routed':
+      return i18nT('pages.overview.mcpTab.routed')
     default:
       return i18nT('pages.overview.mcpTab.unknown')
   }
@@ -340,13 +435,34 @@ function mcpAuthState(s: McpServer): McpAuthState {
  */
 function signInTargetFor(
   s: McpServer,
-  managedProvider: { slug: string } | undefined,
+  managedProvider: { slug: string; mcp_url: string } | undefined,
   connectionsUi: boolean,
 ): McpSignInTarget | undefined {
-  if (!connectionsUi) return undefined
+  if (!connectionsUi || s.connectionNeedsCrewSignIn === true) return undefined
+  // Slack's vault-only client needs the card to normalize the URL before minting.
+  // A row with headers of its own signs in by itself (as the retry below reads
+  // `s.headers`), and the mint refuses it with 409 `crew_sign_in_required`.
+  // shortcut: any header counts, not only a credential one; a harmless header
+  // gets the card link instead of Sign in. Upgrade if such rows turn up.
+  if (managedProvider?.slug === 'slack'
+    && (s.url !== managedProvider.mcp_url || Object.keys(s.headers ?? {}).length > 0)) return undefined
   if (managedProvider) return { slug: managedProvider.slug }
   if (s.ownerSignIn !== true) return undefined
   return { server: s.name }
+}
+
+/** The row's sentence for a sign-in KAS cannot do, naming the vendor when it is
+ *  the vendor that refuses. It offers no harness switch: a Kiro CLI pick runs on
+ *  KAS wherever kiro-cli offers its v3 engine (`kiro_cli_pick_backend`), so the
+ *  switch would not reach the sign-in either. */
+function KasSignInUnsupported({ vendor }: { vendor?: string }) {
+  return (
+    <span className="text-warn text-[12px]" data-testid="mcp-sign-in-unsupported">
+      {vendor
+        ? i18nT('pages.overview.mcpTab.sign_in_unsupported_vendor_pending', { provider: vendor })
+        : i18nT('pages.overview.mcpTab.sign_in_unsupported_on_kas')}
+    </span>
+  )
 }
 
 /**
@@ -365,6 +481,9 @@ function mcpStatusVariant(status: string, auth: McpAuthState): 'ok' | 'err' | 'w
   // Muted, not amber: no local action changes a registry row, and on a governed
   // host every governed server would otherwise sit in the "act now" colour.
   if (status === 'registry') return 'muted'
+  // Muted for the same reason: routing is already on, so there is nothing to
+  // act on, and green would claim a health check that did not run.
+  if (status === 'routed') return 'muted'
   return auth === 'signed_in' ? 'muted' : 'warn'
 }
 
@@ -406,8 +525,8 @@ function mcpStatusHint(
   // row past the consecutive-failure threshold is ALSO "outdated", because
   // every probe pass skips it (docs/system-specs/modules/mcp-probe-quarantine.md
   // §3), and refresh alone does nothing for it. That row always carries the
-  // Failing badge in the same cell, whose tip says probing stopped and names
-  // Reset count, so this badge stays silent there rather than repeat it or
+  // Quarantined badge and its Retry server button in the same cell, whose tip
+  // says probing stopped, so this badge stays silent there rather than repeat it or
   // send the reader to a refresh that will not work (#15516).
   //
   // An `outdated` row that carries an `error` is a probe refused before any
@@ -419,6 +538,7 @@ function mcpStatusHint(
     return probeFailing || reasonOnRow ? undefined : i18nT('pages.overview.mcpTab.outdated_help')
   }
   if (status === 'registry') return i18nT('pages.overview.mcpTab.registry_help', { provider: serverName })
+  if (status === 'routed') return i18nT('pages.overview.mcpTab.routed_help')
   if (status !== 'needs_auth') return undefined
   if (auth === 'sign_in_required') return i18nT('pages.overview.mcpTab.sign_in_required_next')
   if (auth === 'signed_in') return i18nT('pages.overview.mcpTab.signed_in_help', { provider: serverName })
@@ -429,7 +549,29 @@ interface McpTabProps {
   onManagedProviderClick?: (slug: string) => void
 }
 
-export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
+/** The cost of one tool-off on this server, or nothing where none holds. */
+function McpDenyReach({ reach }: { reach: { rule: string; exception: string } }) {
+  if (!reach.rule && !reach.exception) return null
+  return (
+    <div className="mb-1 max-w-prose text-[12px] leading-relaxed" data-testid="mcp-deny-reach">
+      {reach.rule && <p className="m-0 text-text-strong">{reach.rule}</p>}
+      {reach.exception && <p className="m-0 text-muted">{reach.exception}</p>}
+    </div>
+  )
+}
+
+/** The server a link to one row names (`?server=`, the chat's client secret notice). */
+function McpTabRouted(props: McpTabProps) {
+  const [params] = useSearchParams()
+  return <McpTabBody {...props} linkedServer={params.get(CLIENT_SECRET_SERVER_PARAM)} />
+}
+
+/** A host with no router (an embedded surface) has no link to follow. */
+export default function McpTab(props: McpTabProps = {}) {
+  return useInRouterContext() ? <McpTabRouted {...props} /> : <McpTabBody {...props} linkedServer={null} />
+}
+
+function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { linkedServer: string | null }) {
   const provider = useProvider()
   const queryClient = useQueryClient()
   // The in-place sign-in reuses the Connections mint engine, so it follows the
@@ -438,14 +580,20 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   // the SAME chat guidance a non-registry row shows — chat is again the only
   // authorize prompt (see useConnectionsUi docstring).
   const connectionsUi = useConnectionsUiEnabled()
-  const [mcpFilter, setMcpFilter] = useState('')
+  const [savedView] = useState(loadListView)
+  // A link to one server's row (the chat's client secret notice) must find it,
+  // so it starts with no saved filter.
+  const [mcpFilter, setMcpFilter] = useState(savedView.q)
   // Multi-provider server browser (Add Server button) — discovery lives in
   // the modal so the installed config stays the page's primary content.
   const [browserOpen, setBrowserOpen] = useState(false)
   // Manual JSON management: add-custom modal + per-server spec editor.
   const [customOpen, setCustomOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<string | null>(null)
-  const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set())
+  const [expandedTools, setExpandedTools] = useState<Set<string>>(() => new Set(savedView.open))
+  useEffect(() => {
+    safeSetSessionItem(MCP_LIST_VIEW_KEY, JSON.stringify({ q: mcpFilter, open: [...expandedTools] }))
+  }, [mcpFilter, expandedTools])
   const [pending, setPending] = useState<Record<string, PendingChange>>({})
   // Per-server per-tool pending overrides.  Key = server name, value = map
   // from tool name to desired enabled state.  Staged via the same Apply
@@ -454,6 +602,11 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   const [applyMsg, setApplyMsg] = useState('')
   // The last apply saved but its agent-spec rebuild did not write.
   const [specNotRewritten, setSpecNotRewritten] = useState(false)
+  // Staged changes outlive a trip to a chat and back in this tab (#25962).
+  useStagedChangesMemory({ pending, pendingTools }, saved => {
+    setPending(saved.pending as Record<string, PendingChange>)
+    setPendingTools(saved.pendingTools)
+  })
 
   // Auto-dismiss timers for the success banners. Held in refs and cleared on
   // unmount so a pending setTimeout never fires a state update after the
@@ -467,10 +620,17 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     []
   )
 
-  const { data: servers = [], isLoading, refetch } = useQuery<McpServer[]>({
+  const { data: servers = [], isLoading, isSuccess: serversLoaded, isFetching: serversFetching, refetch, dataUpdatedAt: serversReadAt } = useQuery<McpServer[]>({
     queryKey: ['mcp-servers'],
     queryFn: fetchServers,
   })
+  // Only on a loaded list: while loading or after a failed read `servers` is
+  // the empty default, and pruning against it would drop every staged change.
+  useEffect(() => {
+    if (!serversLoaded) return
+    setPending(prev => pruneStagedScopes(servers, prev))
+    setPendingTools(prev => pruneStagedTools(servers, prev))
+  }, [servers, serversLoaded])
 
   // Provider-specific global scopes contributed via the extra_mcp_scopes()
   // seam (CPP). Public build returns [] → the Globals column shows only the
@@ -496,16 +656,25 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     queryKey: ['kirocrewConfig'],
     queryFn: () => api.kirocrewConfig(),
   })
-  const { data: harnessProbe } = useQuery<{ backends: AcpBackendProbe[] }>({
+  const { data: harnessProbe } = useQuery<{ backends: AcpBackendProbe[]; kiro_selection_runs_on_kas?: boolean }>({
     queryKey: ['acpBackends'],
     queryFn: () => api.acpBackends(),
     retry: false,
   })
-  const denyReach = useMemo(() => {
-    if (!harnessCfg || !harnessProbe) return { rule: '', exception: '' }
+  const denyProbe = useMemo(() => {
+    if (!harnessCfg || !harnessProbe) return undefined
     const active = configuredAcpBackend(harnessCfg)
-    return mcpWholeServerDeny(harnessProbe.backends?.find(b => b.id === active))
+    return harnessProbe.backends?.find(b => b.id === active)
   }, [harnessCfg, harnessProbe])
+
+  // Chats run on KAS; off while the config has not loaded. A stored Kiro CLI pick
+  // that loads as KAS counts too: the saved value still reads "kiro" there. The
+  // probe is read only while the loaded config still says "kiro", because its
+  // cached answer outlives a harness switch made in another tab.
+  const configuredBackend = harnessCfg === undefined ? undefined : configuredAcpBackend(harnessCfg)
+  const onKas =
+    configuredBackend === ACP_BACKEND_KAS
+    || (configuredBackend === ACP_BACKEND_KIRO && harnessProbe?.kiro_selection_runs_on_kas === true)
 
   const pendingCount = useMemo(() => {
     return servers.reduce((count, s) => {
@@ -519,6 +688,15 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     }, 0)
   }, [servers, pending, pendingTools])
 
+  // Publish whether edits are staged, so the sibling MCP Management section
+  // (#24920) withholds its "Ask the agent" hand-off while a /chat navigation
+  // would unmount this panel and drop `pending`/`pendingTools`. No-op outside
+  // the Customize → Connections panel's provider.
+  const setMcpStagedEdits = useSetMcpStagedEdits()
+  useEffect(() => { setMcpStagedEdits(pendingCount > 0) }, [pendingCount, setMcpStagedEdits])
+  // Gone with the list: its staged edits are gone too.
+  useEffect(() => () => setMcpStagedEdits(false), [setMcpStagedEdits])
+
   // Toggle a tool override.  If the new value matches the server's current
   // on-disk state (i.e. this is a revert), drop the override.  If all
   // overrides on a server are reverts, drop the server key.
@@ -529,8 +707,8 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     const currentlyEnabled = !currentlyDisabled
     setPendingTools(prev => {
       const overrides = { ...(prev[serverName] || {}) }
-      if (enabled === currentlyEnabled) {
-        // Matches on-disk — remove override
+      if (enabled === currentlyEnabled && submittedDraft(apply.isPending ? apply.context : undefined)?.pendingTools[serverName]?.[tool] === undefined) {
+        // Matches on-disk and no running Apply writes the other value: remove override
         delete overrides[tool]
       } else {
         overrides[tool] = enabled
@@ -549,8 +727,8 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
       // If the uninstall flag is set, scope toggles are disabled — ignore.
       if (current.uninstall) return prev
       const scopes = { ...(current.scopes || {}) }
-      // If the new value matches the server's ORIGINAL presence, this is a revert.
-      if (newValue === serverPresence[scope]) {
+      // Back to the server's ORIGINAL presence is a revert, unless a running Apply writes the other value.
+      if (newValue === serverPresence[scope] && submittedDraft(apply.isPending ? apply.context : undefined)?.pending[name]?.scopes?.[scope] === undefined) {
         delete scopes[scope]
       } else {
         scopes[scope] = newValue
@@ -576,6 +754,8 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   }
 
   const apply = useMutation({
+    // The draft as submitted, so a late success clears only that draft (#25962).
+    onMutate: () => stagedChangesSnapshot({ pending, pendingTools }),
     mutationFn: async () => {
       const changes: McpApplyChange[] = []
       // Union of server names that have either a scope change or a tool override.
@@ -616,15 +796,22 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
       if (r.error) throw new Error(r.error)
       return r
     },
-    onSuccess: (r) => {
+    onSuccess: (r, _vars, submitted) => {
       const notRewritten = r.rebuild?.ok === false
       // The notice already says the change was saved; a green "Applied" above it
       // would read as the opposite verdict.
       setApplyMsg(notRewritten ? '' : i18nT('pages.overview.mcpTab.applied_change', { count: r.applied ?? 0 }))
       setSpecNotRewritten(notRewritten)
-      setPending({})
-      setPendingTools({})
+      // Keep what was staged while this Apply ran, and build the next Apply on what it wrote.
+      setPending(prev => dropSubmittedScopes(prev, submitted))
+      setPendingTools(prev => dropSubmittedTools(prev, submitted))
+      queryClient.setQueryData<McpServer[]>(['mcp-servers'], list => list && withSubmittedDraft(list, submitted))
+      clearStagedChanges(submitted)
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
+      // MCP Management shares this panel (#24920) and reads ['mcpGatewayServers']
+      // under staleTime: Infinity. An applied uninstall or scope change alters
+      // which servers it lists and their stub eligibility, so refresh it too.
+      queryClient.invalidateQueries({ queryKey: ['mcpGatewayServers'] })
       clearTimeout(applyMsgTimer.current)
       applyMsgTimer.current = setTimeout(() => setApplyMsg(''), 5000)
     },
@@ -633,40 +820,89 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   const discard = () => {
     setPending({})
     setPendingTools({})
+    clearStagedChanges()
     setApplyMsg('')
   }
 
+  const probeRound = useMcpProbeRound(queryClient)
   const probe = useMutation({
     mutationFn: () => api.mcpProbe(),
+    onMutate: probeRound.start,
     onSuccess: (data) => {
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], data)
+      probeRound.writeRound(data)
+      // These rows are a fresh check, so a Retry server failure notice that
+      // said "the status shown is from the last check" is no longer true.
+      // Only a FAILED Retry is reset: resetting one still running would detach
+      // it from the row, and its failure would then never be shown.
+      if (resetFailures.isError) resetFailures.reset()
     },
     onError: () => {
       refetch()
     },
   })
 
-  // Release is a REFETCH, not an optimistic edit: the badge has to disappear
-  // because the server actually came back, and the same request rebuilt the
-  // agent config. Painting the row clean locally would claim a remount the
-  // backend may have failed to perform (it answers 500 in that case).
+  // Retry server: clear the quarantine, then probe that one server, so one click
+  // does what used to take Reset count plus the page's refresh button. The row
+  // shown after it is the backend's fresh probe, not an optimistic edit: the
+  // badge disappears only because the server answered. A failed clear throws
+  // before the probe, so the badge stays.
   const resetFailures = useMutation({
-    mutationFn: (name: string) => api.mcpResetProbeFailures(name),
+    mutationFn: async (name: string) => {
+      await api.mcpResetProbeFailures(name)
+      const round = probeRound.current()
+      return { row: await api.mcpProbeOne(name), round }
+    },
+    onSuccess: ({ row, round }) => probeRound.writeOne(row, round),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
     },
   })
 
+  // Test one server: the answer is that row's fresh probe, which replaces only that
+  // row, so the other rows keep the state the user is looking at.
+  const testOne = useMutation({
+    mutationFn: (name: string) => api.mcpProbeOne(name),
+    onMutate: probeRound.current,
+    onSuccess: (row, _name, round) => {
+      probeRound.writeOne(row, round)
+      // A fresh check of the row a Retry server failure was about makes that
+      // notice untrue; one about another row stays.
+      if (resetFailures.isError && resetFailures.variables === row.name) resetFailures.reset()
+    },
+  })
+
+  // A row holding a typed, unsaved client secret stays listed whatever the filter says.
+  const [secretDrafts, onSecretDraft] = useSecretDrafts()
   const filtered = useMemo(
-    () => servers.filter(s => !mcpFilter || (s.name + (s.command || '') + (s.tools || []).join(' ')).toLowerCase().includes(mcpFilter.toLowerCase())),
-    [servers, mcpFilter]
+    () => servers.filter(s => !mcpFilter || s.name === linkedServer || secretDrafts.has(s.name) || (s.name + (s.command || '') + (s.tools || []).join(' ')).toLowerCase().includes(mcpFilter.toLowerCase())),
+    [servers, mcpFilter, secretDrafts, linkedServer]
   )
+  const { highlighted, rowRef: highlightedRow } = useMcpRowHighlight(servers, serversLoaded && !serversFetching, filtered, setMcpFilter)
   const mcpComparators = useMemo(() => ({
-    name: (a: McpServer, b: McpServer) => a.name.localeCompare(b.name),
-    status: (a: McpServer, b: McpServer) => (a.status || '').localeCompare(b.status || ''),
+    name: (a: McpServer, b: McpServer) => compareText(a.name, b.name),
+    status: (a: McpServer, b: McpServer) => compareText(a.status || '', b.status || ''),
     tools: (a: McpServer, b: McpServer) => (a.tools?.length || 0) - (b.tools?.length || 0),
   }), [])
   const { sorted: sortedServers, sort: mcpSort, toggle: toggleMcpSort } = useSortableTable(filtered, 'mcp-overview', mcpComparators, { key: 'name', dir: 'asc' })
+  // All off / All on stage every listed row's Kiro Crew switch, exactly as a click
+  // on each would, for one Apply. Inert switches are skipped (staged uninstall,
+  // disabled in the shared config, a built-in that is on). All on takes only a row
+  // that needs no confirming: on before this draft, switched off while it ran, a
+  // built-in or an app's server; switching a fresh install on here confirms it.
+  const allOffTargets = sortedServers.filter(s => {
+    const p = pending[s.name]
+    if (p?.uninstall || disabledInSharedConfig(s)) return false
+    if (s.builtin === true && (s.presence || DEFAULT_PRESENCE).kirocrew) return false
+    return effectivePresence(s, p).kirocrew
+  })
+  const allOnTargets = sortedServers.filter(s => {
+    const p = pending[s.name]
+    if (p?.uninstall || disabledInSharedConfig(s) || effectivePresence(s, p).kirocrew) return false
+    return (s.presence || DEFAULT_PRESENCE).kirocrew || s.switchedOffWhileOn === true || s.builtin === true || !!s.app
+  })
+  const stageAll = (targets: McpServer[], on: boolean) => {
+    for (const s of targets) toggleScope(s.name, 'kirocrew', on, s.presence || DEFAULT_PRESENCE)
+  }
   // Counted from the UNFILTERED list, like the header total it sits beside: the
   // count exists to say "these are here, not dropped", and a search that hides
   // them must not make the header agree that they are gone. Every disabled row
@@ -699,9 +935,13 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     <Card>
       {apply.error && <div className="mb-3 text-[13px] text-danger">{(apply.error as Error).message}</div>}
       {applyMsg && <div className="mb-3 text-[13px] text-ok animate-rise"><Check className="lucide-inline" /> {applyMsg}</div>}
-      {/* No hand-off while changes are staged: opening the chat unmounts this tab
-          and drops the pending MCP changes it holds. */}
+      {/* No hand-off while changes are staged: they are not applied yet, so an
+          agent in the chat would work from the saved config, not from them. */}
       {specNotRewritten && <AgentSpecNotRewrittenNotice className="mb-3" askAgent={pendingCount === 0} />}
+      {/* Staged changes live only in this tab: with any pending, the notice keeps
+          its chat hand-off off and opens MCP Management in a new tab. */}
+      <McpShareRefusedNotice className="mb-3" stagedChanges={pendingCount > 0} />
+      <McpUnreadableFilesNotice className="mb-3" stagedChanges={pendingCount > 0} listReadAt={serversReadAt} />
 
       {/* Pending-changes banner */}
       {pendingCount > 0 && (
@@ -710,11 +950,12 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             <AlertTriangle className="lucide-inline" /> {i18nT('pages.overview.mcpTab.pending_change', { count: pendingCount })}
             <span className="ml-2 text-muted">{i18nT('pages.overview.mcpTab.apply_commits_to_kirocrew_mcp_json_provider_glob')}</span>
           </div>
+          {/* The stock Btn is transparent, so on the warn tint it has no edge until hovered. */}
           <div className="flex gap-2">
-            <Btn onClick={() => apply.mutate()} disabled={apply.isPending}>
+            <Btn onClick={() => apply.mutate()} disabled={apply.isPending} className="border-border-strong bg-bg-elevated">
               {apply.isPending ? <><Zap className="lucide-inline animate-pulse" /> {i18nT('pages.overview.mcpTab.applying')}</> : <><Zap className="lucide-inline" /> {i18nT('pages.overview.mcpTab.apply')}</>}
             </Btn>
-            <Btn onClick={discard} disabled={apply.isPending}><X className="lucide-inline" /> {i18nT('pages.overview.mcpTab.discard')}</Btn>
+            <Btn onClick={discard} disabled={apply.isPending} className="border-border-strong bg-bg-elevated"><X className="lucide-inline" /> {i18nT('pages.overview.mcpTab.discard')}</Btn>
           </div>
         </div>
       )}
@@ -725,6 +966,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
           {mcpFilter && <button className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-text transition-colors cursor-pointer" onClick={() => setMcpFilter('')} aria-label={i18nT('pages.overview.mcpTab.clear_search')}>{"\u00d7"}</button>}
         </div>
         <div className="ml-auto flex items-center gap-2">
+          <McpSwitchAllMenu disabled={apply.isPending} onAllOn={allOnTargets.length > 0 ? () => stageAll(allOnTargets, true) : undefined} onAllOff={allOffTargets.length > 0 ? () => stageAll(allOffTargets, false) : undefined} />
           {/* `title` as well as `aria-label`: the sign-in guidance names this control
               by that string, and an icon-only button renders none of it — without a
               hover the reader cannot match the instruction to the button it means. */}
@@ -742,6 +984,9 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
         {filtered.map(s => <Badge key={s.name} variant={disabledInConfigVariant(s) ?? mcpStatusVariant(s.status, mcpAuthState(s))}><Plug className="lucide-inline" /> {s.name}</Badge>)}
       </div>
       {isLoading ? <ContentSkeleton rows={6} /> : (
+        /* The scroller's width, for an open tool list to size itself to
+           (`100cqw` in McpToolsPanel), so it never scrolls sideways. */
+        <div className="@container">
         <div ref={attachMcpScroller} className="overflow-x-auto">
         {/* This table is AUTO layout (`w-full border-collapse`, no table-fixed),
             so column edges depend on content and a wrapper-anchored cue cannot
@@ -756,7 +1001,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             renders neither. Same treatment as the Hooks and Schedule tables.
             The table itself is the observed content node: auto layout means the
             ROWS set scrollWidth, which the scroller's own box never reports. */}
-        <table ref={attachMcpTable} className="w-full border-collapse table-striped"><thead><tr>
+        <table ref={attachMcpTable} className="w-full border-collapse"><thead><tr>
           <SortableHeader label={i18nT('pages.overview.mcpTab.name')} sortKey="name" sort={mcpSort} onToggle={toggleMcpSort} />
           <th className="text-left text-muted text-[12px] uppercase tracking-[.04em] px-2.5 py-2 border-b border-border font-medium">{i18nT('pages.overview.mcpTab.kirocrew')}</th>
           <th className="text-left text-muted text-[12px] uppercase tracking-[.04em] px-2.5 py-2 border-b border-border font-medium">{i18nT('pages.overview.mcpTab.globals')}</th>
@@ -775,14 +1020,36 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             {i18nT('pages.overview.mcpTab.actions')}
           </th>
         </tr></thead>
-          <tbody>{servers.length === 0 ? <tr><td colSpan={6} className="text-muted italic px-2.5 py-3.5 text-sm">{i18nT('pages.overview.mcpTab.no_mcp_servers_configured')}</td></tr> : sortedServers.length === 0 ? <tr><td colSpan={6} className="text-muted italic px-2.5 py-3.5 text-sm">{i18nT('pages.overview.mcpTab.no_matching_servers')}</td></tr> : sortedServers.map((s, i) => {
+          {servers.length === 0 ? <tbody><tr><td colSpan={6} className="text-muted italic px-2.5 py-3.5 text-sm">{i18nT('pages.overview.mcpTab.no_mcp_servers_configured')}</td></tr></tbody> : sortedServers.length === 0 ? <tbody><tr><td colSpan={6} className="text-muted italic px-2.5 py-3.5 text-sm">{i18nT('pages.overview.mcpTab.no_matching_servers')}</td></tr></tbody> : sortedServers.map((s, i) => {
             const p = pending[s.name]
             const pendingUninstall = p?.uninstall === true
             const eff = effectivePresence(s, p)
             const base = s.presence || DEFAULT_PRESENCE
             const hasToolOverrides = pendingTools[s.name] && Object.keys(pendingTools[s.name]).length > 0
             const managedProvider = connectionProviderForServer(s)
-            const signInTarget = signInTargetFor(s, managedProvider, connectionsUi)
+            const vendorPending = s.clientId ? undefined : vendorPendingProviderForServer(s)?.name
+            const signInUnsupported = kasCannotSignIn(s, managedProvider, onKas, vendorPending)
+            const signInTarget = signInUnsupported ? undefined : signInTargetFor(s, managedProvider, connectionsUi)
+            // A configured card whose Crew sign-in is off: its setup line stands in
+            // for the sign-in controls only, never for the probe error or the tools.
+            const crewSignInProvider = s.connectionNeedsCrewSignIn === true ? providerOwningRow(s) : undefined
+            const signInNotice = crewSignInProvider ? (
+              <span className="text-warn text-[12px]">
+                <Trans
+                  i18nKey="pages.connectionsPage.needs_crew_sign_in_help"
+                  values={{ provider: crewSignInProvider.name, tab: i18nT('settings.tabs.agent.label') }}
+                  components={{ settingsLink: <Link to={settingsPath({ tab: 'agent' })} className="underline hover:text-accent transition-colors" /> }}
+                />{' '}
+                <CrewSignInSettingLink />
+              </span>
+            ) : connectionsUi && managedProvider && !signInTarget ? (
+              <Link
+                to={settingsPath({ tab: 'connections', highlight: connectionsOAuthClientEntryId(managedProvider.slug) })}
+                className="text-[12px] underline hover:text-accent transition-colors"
+              >
+                {i18nT('pages.connectionsPage.open_managed_connection', { provider: managedProvider.name })}
+              </Link>
+            ) : null
             // Greyed like a pending uninstall, but not AS a pending uninstall: the
             // row is inert because its config lives elsewhere. The reason is SAID
             // on the row -- one line in the Tools cell naming the file to edit --
@@ -807,13 +1074,17 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             const whereKey = invalidValue
               ? (s.disabledInFile ? 'pages.overview.mcpTab.disabled_in_config_invalid_where' : 'pages.overview.mcpTab.disabled_in_config_invalid_where_unknown')
               : (s.disabledInFile ? 'pages.overview.mcpTab.disabled_in_config_where' : 'pages.overview.mcpTab.disabled_in_config_where_unknown')
-            // Plain-text twin for `title` attributes: the catalog wraps the path
-            // in `<file>` for `Trans`, which a string attribute must not carry.
-            const disabledInConfigWhereText = i18nT(whereKey, { file: s.disabledInFile ?? '' }).replace(/<\/?file>/g, '')
-            const rowBorder = pendingUninstall
-              ? 'border-l-2 border-[var(--danger)]'
+            // Plain-text twin for `title` attributes: the catalog marks the path
+            // with a `<file/>` slot for `Trans`, which this fills with the path.
+            const disabledInConfigWhereText = i18nT(whereKey).replace(/<file\s*\/>/g, () => s.disabledInFile ?? '')
+            // The staged-change edge, an inset shadow on the row's first cell and
+            // on its open list: a collapsed `<tr>` border would widen the table's
+            // own border, and the open list (as wide as the card) would then
+            // stick out past the card's edge.
+            const rowEdge = pendingUninstall
+              ? 'shadow-[inset_2px_0_0_0_var(--danger)]'
               : (hasPendingScopeChange(s, p) || hasToolOverrides)
-                ? 'border-l-2 border-[var(--warn)]'
+                ? 'shadow-[inset_2px_0_0_0_var(--warn)]'
                 : ''
             // A config-disabled row greys its non-actionable cells, not the
             // whole <tr>: Uninstall stays live on such a row (it removes the
@@ -823,11 +1094,32 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             // A row off because of an INVALID value is not dimmed at all: grey
             // reads as "deliberately off", and this one is an error to repair.
             const dimmedCell = disabledInConfig && !invalidValue && !pendingUninstall ? { opacity: 0.6 } : undefined
-            return (
-              <tr key={s.name} className={`group/mcprow hover:bg-bg-hover transition-colors align-top ${rowBorder}`} style={{ opacity: pendingUninstall ? 0.5 : 1 }} data-disabled-in-config={disabledInConfig ? 'true' : undefined}>
-                <td className="px-2.5 py-2 border-b border-border text-sm min-w-[180px]" style={dimmedCell}>
+            // One of Kiro Crew's own servers: its Kiro Crew switch is
+            // locked on and it has no Uninstall, and the backend refuses both.
+            // The lock reads the SAVED state: a built-in that is off keeps a
+            // live switch, so it can be turned back on and a staged turn-on
+            // can be clicked back.
+            const builtinLocked = s.builtin === true && base.kirocrew && !pendingUninstall && !disabledInConfig
+            // The rows carry the `.table-striped` zebra themselves, because an open
+            // tool list adds a row of its own that must not shift the stripes:
+            // even rows the `--card-hl` tint (with no hover, as before), odd rows
+            // the hover tint. Each server is its own <tbody> hover group, so the
+            // server row and its open list wear one stripe and tint together.
+            // The server a link named wears the accent tint in place of its stripe.
+            const marked = s.name === highlighted
+            const zebra = marked ? 'bg-accent/10' : i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'
+            const toolsPanelId = `mcp-tools-${encodeURIComponent(s.name)}`
+            const commandOrUrl = s.command || s.url
+            // The one test for the `N tools` button and the open list it controls,
+            // so the list only ever hangs under that button. The Tools cell's later
+            // branches all need an empty tool list, so they never come first here.
+            const toolsListed = !(s.status === 'error' && s.error) && mcpAuthState(s) !== 'sign_in_required'
+              && !(mcpAuthState(s) === 'signed_in' && signInUnsupported) && !!s.tools?.length
+            return (<tbody key={s.name} className="group/mcprow">
+              <tr className={`${zebra} transition-colors align-top`} ref={marked ? highlightedRow : undefined} style={{ opacity: pendingUninstall ? 0.5 : 1 }} data-disabled-in-config={disabledInConfig ? 'true' : undefined} data-highlighted={marked ? 'true' : undefined}>
+                <td className={`px-2.5 py-2 border-b border-border text-sm min-w-[180px] ${rowEdge}`} style={dimmedCell}>
                   <div className="flex items-center gap-1.5">
-                    <code className={`font-semibold ${pendingUninstall ? 'line-through' : ''}`}>{s.name}</code>
+                    <code id={`${toolsPanelId}-name`} className={`font-semibold ${pendingUninstall ? 'line-through' : ''}`}>{s.name}</code>
                     {disabledInConfig && (
                       /* Same slot and size as the Managed-by-Connections badge, so a
                          name cell carries at most one row of chips. `title` carries
@@ -848,6 +1140,22 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                         {i18nT(invalidValue ? 'pages.overview.mcpTab.disabled_in_config_invalid' : 'pages.overview.mcpTab.disabled_in_config')}
                       </Badge>
                     )}
+                    {s.builtin === true && (
+                      <span className="inline-flex items-center gap-1">
+                        <Badge variant="muted" className="text-[10px] px-1.5 py-0.5 font-body" style={{ color: 'var(--text)' }} data-testid="mcp-builtin-chip">
+                          {i18nT('pages.overview.mcpTab.builtin')}
+                        </Badge>
+                        <InfoTip text={i18nT('pages.overview.mcpTab.builtin_help')} placement="top" />
+                      </span>
+                    )}
+                    {s.app && (
+                      <span className="inline-flex items-center gap-1">
+                        <Badge variant="muted" className="text-[10px] px-1.5 py-0.5 font-body" style={{ color: 'var(--text)' }} data-testid="mcp-app-owned-chip">
+                          {i18nT('pages.overview.mcpTab.app_owned', { app: s.app })}
+                        </Badge>
+                        <InfoTip text={i18nT('pages.overview.mcpTab.app_owned_help', { app: s.app })} placement="top" />
+                      </span>
+                    )}
                     {managedProvider && (onManagedProviderClick ? (
                       <button
                         type="button"
@@ -865,7 +1173,10 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       </Badge>
                     ))}
                   </div>
-                  <span className="text-muted text-[12px] block truncate max-w-[240px]" title={s.command}>{s.command || s.url || '—'}</span>
+                  {commandOrUrl
+                    ? <TruncatedText full={commandOrUrl} className="text-muted text-[12px] block max-w-[240px]" />
+                    : <span className="text-muted text-[12px] block">—</span>}
+                  <McpRowClientSecret server={s} linked={linkedServer === s.name} onDraftChange={onSecretDraft} />
                 </td>
                 <td className="px-2.5 py-2 border-b border-border text-sm whitespace-nowrap" style={dimmedCell}>
                   <ScopeBadge
@@ -873,8 +1184,9 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                     scope="kirocrew"
                     active={eff.kirocrew}
                     pendingChange={!pendingUninstall && !!p?.scopes && 'kirocrew' in p.scopes}
-                    disabled={pendingUninstall || disabledInConfig}
+                    disabled={pendingUninstall || disabledInConfig || builtinLocked}
                     disabledInConfig={disabledInConfig && !pendingUninstall}
+                    builtinLocked={builtinLocked}
                     onClick={() => toggleScope(s.name, 'kirocrew', !eff.kirocrew, base)}
                   />
                 </td>
@@ -941,11 +1253,25 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                         {/* The label tells the two off states apart in words: a
                             deliberate disable reads "Disabled", a non-boolean value
                             reads "Invalid value" -- colour and the chip are not the
-                            only distinction. */}
-                        {invalidValue ? i18nT('pages.overview.mcpTab.status_invalid_value') : mcpStatusLabel(s.status, mcpAuthState(s))}
+                            only distinction. A row that was not probed reads "Not
+                            probed", not the "Outdated" its status carries: beside a
+                            reason line saying no probe ran, "Outdated" names an aged
+                            result a refresh would fix, and a refresh repeats the
+                            refusal (#20376). The tone stays the status's own warn. */}
+                        {invalidValue
+                          ? i18nT('pages.overview.mcpTab.status_invalid_value')
+                          : notProbedReason
+                            ? i18nT('pages.overview.mcpTab.not_probed')
+                            : signInUnsupported && mcpAuthState(s) !== 'unknown'
+                              ? i18nT('pages.overview.mcpTab.sign_in_unavailable')
+                              : mcpStatusLabel(s.status, mcpAuthState(s))}
                       </Badge>
                       {(() => {
-                        const hint = mcpStatusHint(s.status, s.name, mcpAuthState(s), s.probeFailing === true, notProbedReason)
+                        // The signed-in tip names Kiro CLI's sign-in, which a Crew-held row does not use.
+                        // The sign-in tips name a step that cannot finish where sign-in is unavailable;
+                        // only the replaced badge loses its tip, so Outdated and Online keep theirs.
+                        const hint = (s.authCrewHeld && mcpAuthState(s) === 'signed_in') || (signInUnsupported && mcpAuthState(s) !== 'unknown') ? undefined
+                          : mcpStatusHint(s.status, s.name, mcpAuthState(s), s.probeFailing === true, notProbedReason)
                         return hint ? <InfoTip text={hint} placement="top" /> : null
                       })()}
                     </span>
@@ -973,12 +1299,14 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                         className="whitespace-nowrap text-[11px] text-accent hover:text-accent-hover cursor-pointer transition-colors disabled:cursor-not-allowed disabled:text-muted"
                         onClick={() => resetFailures.mutate(s.name)}
                         disabled={resetFailures.isPending}
-                        title={i18nT('pages.overview.mcpTab.reset_failures_help')}
                       >
-                        {i18nT('pages.overview.mcpTab.reset_failures')}
+                        {resetFailures.isPending && resetFailures.variables === s.name
+                          ? i18nT('pages.overview.mcpTab.testing_server')
+                          : i18nT('pages.overview.mcpTab.reset_failures')}
                       </button>
                     </div>
                   )}
+                  <McpLastFailure row={s} />
                   {!!s.probedAt && (                    /* nowrap: the column is narrow enough that "Last probed: 7:47 PM"
                        wraps to three lines and triples every row's height.
                        The title carries the FULL date+time, so the hover earns
@@ -990,6 +1318,19 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       {i18nT('pages.overview.mcpTab.last_probed')}: {isToday(s.probedAt) ? fmtTime(s.probedAt * 1000) : fmtDateTime(s.probedAt * 1000)}
                     </div>
                   )}
+                  {!disabledInConfig && (
+                    <div className="mt-0.5 flex flex-col items-start gap-1">
+                      <Btn
+                        onClick={() => testOne.mutate(s.name)}
+                        disabled={testOne.isPending}
+                        title={i18nT('pages.overview.mcpTab.test_server_help')}
+                      >
+                        {testOne.isPending && testOne.variables === s.name
+                          ? i18nT('pages.overview.mcpTab.testing_server')
+                          : i18nT('pages.overview.mcpTab.test_server')}
+                      </Btn>
+                    </div>
+                  )}
                 </td>
                 <td className="px-2.5 py-2 border-b border-border text-[13px] w-full" style={dimmedCell}>
                   {disabledInConfig && (
@@ -999,6 +1340,17 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                        that carries a failing row's error), rather than in a
                        `title` a keyboard or touch user never reaches (#13075). */
                     <DisabledWhereLine whereKey={whereKey} file={s.disabledInFile ?? null} reason={s.disabledReason} text={disabledInConfigWhereText} />
+                  )}
+                  {testOne.isError && testOne.variables === s.name && (
+                    /* The pressed Test failed, so no probe ran: the wording says the
+                       row's status is the last check's. In the wide cell, wrapping its
+                       hand-off under the text, so it neither breaks mid-word nor clips. */
+                    <ErrorNotice variant="inline" className="flex-wrap" message={i18nT('pages.overview.mcpTab.test_server_failed')} testId="mcp-test-server-failed" askAgent />
+                  )}
+                  {resetFailures.isError && resetFailures.variables === s.name && (
+                    /* Retry server failed at the clear or at the probe after it, so the
+                       row shows the last check's status: say so, like Test does. */
+                    <ErrorNotice variant="inline" className="flex-wrap" message={i18nT('pages.overview.mcpTab.retry_server_failed')} testId="mcp-retry-server-failed" askAgent />
                   )}
                   {s.tempRefusals?.map(r => (
                     /* The probe still answered with the managed temp, so the status
@@ -1013,6 +1365,34 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       </div>
                     )
                   ))}
+                  {s.agentDropped && (
+                    /* The agent never got this server, whatever the probe said:
+                       the rebuild could not find its program. Plain words and the
+                       next step, since the only other record is the gateway log. */
+                    <div className="text-warn text-[12px] break-words" data-testid="mcp-agent-dropped">
+                      <AlertTriangle className="lucide-inline" />{' '}
+                      {i18nT('pages.overview.mcpTab.agent_dropped_not_found', { command: s.agentDropped.command })}
+                      <span className="block mt-0.5">
+                        {i18nT('pages.overview.mcpTab.agent_dropped_fix', {
+                          page: i18nT('nav.mcp_servers'),
+                        })}
+                      </span>
+                    </div>
+                  )}
+                  {s.ownEntryUnused && (
+                    /* The row is the shipped server; the user's own same-named
+                       entry never runs, and nothing else on screen says so. */
+                    <div className="text-warn text-[12px] break-words" data-testid="mcp-own-entry-unused">
+                      <AlertTriangle className="lucide-inline" />{' '}
+                      {i18nT('pages.overview.mcpTab.own_entry_unused', {
+                        file: s.ownEntryUnused.file,
+                        command: s.ownEntryUnused.command,
+                      })}
+                      <span className="block mt-0.5">
+                        {i18nT('pages.overview.mcpTab.own_entry_unused_fix')}
+                      </span>
+                    </div>
+                  )}
                   {notProbedReason && (
                     /* Warn tone, not the error red: no probe ran, so nothing
                        failed, but the server stays off until the reason is
@@ -1037,8 +1417,8 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                     </div>
                   )}
                   {s.status === 'error' && s.error ? (
-                    <span className="text-danger text-[12px]">
-                      <AlertTriangle className="lucide-inline" /> {s.error}
+                    <span className="text-[12px]">
+                      <ErrorNotice variant="inline" message={s.error} askAgent messageClassName="break-all" testId="mcp-probe-error" />
                       {/* A configured Authorization header that the server rejected reads as
                           an opaque HTTP code. When the same response advertised OAuth, the
                           actionable fact is that no static token can satisfy this server. */}
@@ -1051,9 +1431,15 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       {/* A server that advertised OAuth and failed may be holding a grant
                           that stopped working (expired, revoked, or minted for other
                           scopes). Signing in again is the remedy the row can offer. */}
+                      {!!s.authChallenge && !s.headers && signInUnsupported && (
+                        <span className="block mt-0.5"><KasSignInUnsupported vendor={vendorPending} /></span>
+                      )}
+                      {!!s.authChallenge && !s.headers && !signInUnsupported && signInNotice && (
+                        <span className="block mt-1">{signInNotice}</span>
+                      )}
                       {!!s.authChallenge && !s.headers && signInTarget && (
                         <span className="flex flex-col items-start gap-1 mt-1">
-                          <McpRowSignIn target={signInTarget} serverName={s.name} again />
+                          <McpRowSignIn target={signInTarget} serverName={s.name} again kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
                           <span className="text-muted text-[12px]">{i18nT('pages.overview.mcpTab.sign_in_again_hint')}</span>
                         </span>
                       )}
@@ -1073,8 +1459,26 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                        sentence that routes the user to chat (a link, because navigating
                        IS something the panel can do) and names the probe step that
                        repaints the row. */
-                    signInTarget ? (
-                      <McpRowSignIn target={signInTarget} serverName={s.name} />
+                    signInUnsupported ? (
+                      <KasSignInUnsupported vendor={vendorPending} />
+                    ) : signInTarget ? (
+                      <McpRowSignIn target={signInTarget} serverName={s.name} kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
+                    ) : signInNotice ? (
+                      signInNotice
+                    ) : s.connectionNeedsApp === true && providerOwningRow(s) ? (
+                      /* No chat can start this sign-in: the entry names no client of
+                         its own, or Crew signs in for it and has no OAuth app yet. The
+                         row says what is missing and links to the provider's card under
+                         Settings → Connections, where the OAuth app is entered. */
+                      <span className="text-warn text-[12px]" data-testid="mcp-sign-in-needs-app">
+                        {i18nT('pages.overview.mcpTab.sign_in_needs_oauth_app', { provider: providerOwningRow(s)!.name })}{' '}
+                        <Link
+                          to={settingsPath({ tab: 'connections', highlight: connectionsOAuthClientEntryId(providerOwningRow(s)!.slug) })}
+                          className="underline hover:text-accent transition-colors"
+                        >
+                          {i18nT('pages.connectionsPage.set_up_provider', { provider: providerOwningRow(s)!.name })}
+                        </Link>
+                      </span>
                     ) : (
                       <span className="text-warn text-[12px]">
                         <Trans
@@ -1083,61 +1487,54 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                         />
                       </span>
                     )
-                  ) : mcpAuthState(s) === 'signed_in' && signInTarget && !s.tools?.length ? (
-                    /* A held grant the probe cannot verify. The control checks it
-                       first and asks for consent only when it no longer works, and
-                       the line beside it says so: a bare button on a row that reads
-                       Signed in looks like it would undo the sign-in. */
+                  ) : mcpAuthState(s) === 'signed_in' && signInUnsupported ? (
+                    /* A held grant is Kiro CLI's, which a KAS chat does not use, so
+                       the row says the same as one nobody signed in to. */
+                    <KasSignInUnsupported vendor={vendorPending} />
+                  ) : mcpAuthState(s) === 'signed_in' && signInNotice && !s.tools?.length && !s.authCrewHeld ? (
+                    /* Where Sign in again would be: setup or URL normalization
+                       must go through Settings before this row can sign in. */
+                    signInNotice
+                  ) : mcpAuthState(s) === 'signed_in' && signInTarget && !s.tools?.length && !s.authCrewHeld ? (
+                    /* A held grant the probe cannot verify. The probe never uses the
+                       session's grant, so it cannot list this server's tools; the
+                       line says so, plus that a tool call in chat is the real check,
+                       so an empty tools cell does not read as a broken install. The
+                       control checks the grant first and asks for consent only when
+                       it no longer works, and the line says that too: a bare button
+                       on a row that reads Signed in looks like it would undo the
+                       sign-in. */
                     <div className="flex flex-col items-start gap-1">
-                      <McpRowSignIn target={signInTarget} serverName={s.name} again />
+                      <McpRowSignIn target={signInTarget} serverName={s.name} again kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
                       <span className="text-muted text-[12px]">{i18nT('pages.overview.mcpTab.sign_in_again_no_tools_hint')}</span>
                     </div>
-                  ) : s.tools?.length ? (<div>
-                    <button className="flex items-center gap-1 text-[12px] text-accent hover:text-accent-hover cursor-pointer transition-colors mb-1" onClick={() => setExpandedTools(prev => { const next = new Set(prev); if (next.has(s.name)) next.delete(s.name); else next.add(s.name); return next })}>{s.tools.length} {i18nT('pages.overview.mcpTab.tools_2')}{!expandedTools.has(s.name) && (s.disabledTools?.length || 0) > 0 && <span className="text-muted ml-1">{i18nT('pages.overview.mcpTab.off_count', { count: s.disabledTools!.length })}</span>}<ChevronRight size={14} className={`transition-transform duration-200 ${expandedTools.has(s.name) ? 'rotate-90' : ''}`} /></button>
-                    <AnimatePresence>{expandedTools.has(s.name) && <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.2 }} className="overflow-hidden">
-                    {/* The cost of a tool-off, above the tools and before any click,
-                        at the card's weight: the rule strong, its exception muted
-                        right under it. Shown whenever the list is open on a harness
-                        whose reach can cost a whole server; nothing otherwise. */}
-                    {(denyReach.rule || denyReach.exception) && (
-                      <div className="mb-1 max-w-prose text-[12px] leading-relaxed" data-testid="mcp-deny-reach">
-                        {denyReach.rule && <p className="m-0 text-text-strong">{denyReach.rule}</p>}
-                        {denyReach.exception && <p className="m-0 text-muted">{denyReach.exception}</p>}
-                      </div>
-                    )}
-                    <div className="space-y-0.5">{s.tools.map(t => {
-                      const currentlyDisabled = (s.disabledTools || []).includes(t)
-                      const toolOverride = pendingTools[s.name]?.[t]
-                      const effectivelyEnabled = toolOverride !== undefined ? toolOverride : !currentlyDisabled
-                      const hasPending = toolOverride !== undefined
-                      return <button
-                        type="button"
-                        key={t}
-                        className={`flex items-center gap-1.5 text-[12px] font-mono cursor-pointer transition-colors bg-transparent border-none p-0 text-left ${effectivelyEnabled ? 'text-text hover:text-accent' : 'text-muted line-through opacity-60 hover:opacity-100'} ${hasPending ? 'ring-1 ring-[var(--warn)] rounded px-1' : ''}`}
-                        disabled={pendingUninstall || s.enabled === false}
-                        onClick={() => toggleToolPending(s.name, t, !effectivelyEnabled)}
-                        title={hasPending
-                          ? (effectivelyEnabled ? i18nT('pages.overview.mcpTab.pending_enable_click_to_revert') : i18nT('pages.overview.mcpTab.pending_disable_click_to_revert'))
-                          : effectivelyEnabled ? i18nT('pages.overview.mcpTab.click_to_disable_pending_until_apply') : i18nT('pages.overview.mcpTab.click_to_enable_pending_until_apply')}
-                      ><span className={`w-1.5 h-1.5 rounded-full shrink-0 ${effectivelyEnabled ? 'bg-ok' : 'bg-muted'}`} />{t}</button>
-                    })}</div></motion.div>}</AnimatePresence>
+                  ) : mcpAuthState(s) === 'signed_in' && connectionsUi && !signInTarget && !s.tools?.length && !s.authCrewHeld ? (
+                    /* A held grant on a server this page cannot sign in to: the
+                       gateway signs in only for a server the owner added here.
+                       The probe carries no token, so a working server lands here
+                       too: the line opens with Signed in, and names the chat
+                       sign-in only as the step after a tool fails. */
+                    <span className="text-muted text-[12px] break-words" data-testid="mcp-signed-in-no-row-sign-in">
+                      {i18nT('pages.overview.mcpTab.signed_in_no_row_sign_in', { name: s.name })}
+                    </span>
+                  ) : toolsListed && s.tools ? (<div>
+                    <button type="button" id={`${toolsPanelId}-toggle`} aria-expanded={expandedTools.has(s.name)} aria-controls={expandedTools.has(s.name) ? toolsPanelId : undefined} className="flex items-center gap-1 text-[12px] text-accent hover:text-accent-hover cursor-pointer transition-colors mb-1" onClick={() => setExpandedTools(prev => { const next = new Set(prev); if (next.has(s.name)) next.delete(s.name); else next.add(s.name); return next })}>{i18nT('pages.overview.mcpTab.tools_count', { count: s.tools.length, n: fmtNumber(s.tools.length) })}{!expandedTools.has(s.name) && <McpToolsOffCount tools={s.tools} disabledTools={s.disabledTools} />}<ChevronRight size={14} className={`transition-transform duration-200 ${expandedTools.has(s.name) ? 'rotate-90' : ''}`} /></button>
                   </div>) : disabledInConfig || notProbedReason ? null : '—'}
                 </td>
                 {/* Pinned like the header cell, on an OPAQUE `bg-card`. The row
                     states live on the <tr>, which the opaque base would hide, so
-                    the overlay re-applies them: even rows mirror
-                    `.table-striped`'s translucent `--card-hl` zebra (which
-                    outranks the row's hover utility by specificity, so hover is
-                    deliberately NOT mirrored there), odd rows mirror the hover
-                    tint via the named row group. */}
+                    the overlay re-applies them with the same parity as the
+                    row's `zebra`: even rows the translucent `--card-hl` tint
+                    (with no hover, as the row has none there), odd rows the
+                    hover tint via the named row group. */}
                 <td className="sticky right-0 bg-card px-2.5 py-2 border-b border-border text-sm text-right whitespace-nowrap">
-                  <div aria-hidden className={`absolute inset-0 -z-10 transition-colors ${i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'}`} />
+                  <div aria-hidden className={`absolute inset-0 -z-10 transition-colors ${zebra}`} />
                   {mcpTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" />}
                   {/* The fade must ramp toward the surface it abuts: on a hovered
                       odd row that is the hover tint, not the card (even rows
-                      keep from-card — zebra outranks the row's hover utility,
-                      so their surface never changes). */}
-                  {mcpTableEdges.right && <div aria-hidden="true" className={`pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent ${i % 2 === 1 ? '' : 'group-hover/mcprow:from-bg-hover'}`} />}
+                      and a marked row keep from-card: their `zebra` has no
+                      hover tint, so their surface never changes). */}
+                  {mcpTableEdges.right && <div aria-hidden="true" className={`pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent ${marked || i % 2 === 1 ? '' : 'group-hover/mcprow:from-bg-hover'}`} />}
                   {pendingUninstall ? (
                     <Btn onClick={() => revertRow(s.name)}>{i18nT('pages.overview.mcpTab.undo')}</Btn>
                   ) : (
@@ -1151,14 +1548,46 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                           included -- so a greyed-out button would lie about it. The
                           hover text says exactly that; a re-enable stays out (a
                           separate decision), but a removal the user asks for is not
-                          a re-enable. */}
-                      <Btn danger onClick={() => stageUninstall(s.name)} title={disabledInConfig ? i18nT('pages.overview.mcpTab.uninstall_disabled_in_config_help') : undefined}>{i18nT('pages.overview.mcpTab.uninstall')}</Btn>
+                          a re-enable. Not on an app's server: the rebuild writes it
+                          back from the app's manifest, so the chip says which app
+                          to remove instead. */}
+                      {s.builtin !== true && !s.app && (
+                        <Btn danger onClick={() => stageUninstall(s.name)} title={disabledInConfig ? i18nT('pages.overview.mcpTab.uninstall_disabled_in_config_help') : undefined}>{i18nT('pages.overview.mcpTab.uninstall')}</Btn>
+                      )}
                     </div>
                   )}
                 </td>
               </tr>
-            )
-          })}</tbody></table>
+              {/* The open tool list: a full-width row of its own under the server's
+                  row, so a long list fills the card instead of one tall column. */}
+              <AnimatePresence>{toolsListed && expandedTools.has(s.name) && (
+                <tr key="tools" className={`${zebra} transition-colors`} style={{ opacity: pendingUninstall ? 0.5 : 1 }}>
+                  <td colSpan={6} className="p-0 border-b border-border" style={dimmedCell}>
+                    <McpToolsPanel
+                      id={toolsPanelId}
+                      labelledBy={`${toolsPanelId}-name ${toolsPanelId}-toggle`}
+                      edgeClassName={rowEdge}
+                      server={s.name}
+                      tools={s.tools!}
+                      disabledTools={s.disabledTools || []}
+                      pendingTools={pendingTools[s.name]}
+                      serverOff={s.enabled === false}
+                      locked={pendingUninstall || s.enabled === false}
+                      /* The cost of a tool-off, above the tools and before any click,
+                         at the card's weight: the rule strong, its exception muted
+                         right under it. Shown whenever the list is open on a harness
+                         whose reach can cost a whole server; nothing otherwise.
+                         Worded for THIS server: a server the reach spares shows
+                         only that fact. */
+                      notice={<McpDenyReach reach={mcpServerDeny(denyProbe, s.name)} />}
+                      onToggleTool={(t, enabled) => toggleToolPending(s.name, t, enabled)}
+                    />
+                  </td>
+                </tr>
+              )}</AnimatePresence>
+            </tbody>)
+          })}</table>
+        </div>
         </div>
       )}
     </Card>

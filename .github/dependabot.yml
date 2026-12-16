@@ -6,11 +6,16 @@ updates:
       interval: "weekly"
 
   # The adapters the Real Adapter Contract Tests lane drives (codex-acp, opencode).
-  # A bump arrives as its own PR, and that PR's run of the lane is where adapter
-  # drift shows up: the assertions in test_codex_session_mcp.py and
-  # test_opencode_session_mcp.py were measured against the pinned release, so a
-  # red there is a contract that moved, to be re-measured -- never relaxed. This
-  # manifest is not the product's: the frontend and build lanes never read it.
+  # The assertions in test_codex_session_mcp.py and test_opencode_session_mcp.py
+  # were measured against the pinned release, so a red on a new release is a
+  # contract that moved, to be re-measured -- never relaxed. This manifest is not
+  # the product's: the frontend and build lanes never read it.
+  #
+  # `open-pull-requests-limit: 0` stops Dependabot's version pull requests here and
+  # does not touch its security updates. A one-number bump cannot go green: the tested
+  # release and every recording have to move with the pin. The weekly job of
+  # docs/guides/harness-auto-update.md opens the one pull request that moves them
+  # all, and a second one for the same pin would only stay red beside it.
   #
   # The cooldown waits a week after a release before proposing it. These are
   # executables the lane runs, so a just-published version that turns out to be
@@ -21,6 +26,22 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    open-pull-requests-limit: 0
     labels:
       - "area: ci"
       - "area: tests"
+
+  # The exact claude-agent-acp version install.sh, setup.sh and
+  # minimal_install.sh install globally (read via
+  # scripts/lib/acp-adapter-pin.sh). Same cooldown, same reason: an installer
+  # should never pick up a release that has not had its week in the open. Same
+  # limit, same reason: this pin moves with the lane's in one pull request.
+  - package-ecosystem: "npm"
+    directory: "/packaging/acp-adapters"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 0
+    labels:
+      - "area: packaging"

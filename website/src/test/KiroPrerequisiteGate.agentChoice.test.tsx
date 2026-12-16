@@ -7,12 +7,13 @@
  * KiroPrerequisiteGate.test.tsx.
  */
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import type { QueryClient } from '@tanstack/react-query'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defaultScheduler, notifyManager, type QueryClient } from '@tanstack/react-query'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import KiroPrerequisiteGate, {
   acpBackendsRefetchInterval,
 } from '../components/KiroPrerequisiteGate'
 import { renderWithProviders } from './helpers'
+import { namedCeiling } from './namedCeiling'
 
 vi.mock('../utils/clipboard', () => ({
   copyToClipboard: vi.fn().mockResolvedValue(true),
@@ -37,9 +38,16 @@ vi.mock('../api/client', async () => ({
   },
 }))
 
-vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn() }))
+vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
+import { CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL } from '../api/apiError'
+const unreadable = () => new ApiError(500, 'failed to read config file', JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }))
+const CONFIG = '/data/kirocrew/config.json'
+const unreadableAt = () => new ApiError(500, 'failed to read config file', JSON.stringify({
+  error: 'failed to read config file', code: 'config_unreadable', path: CONFIG, line: 4, column: 3, reason: 'Expecting property name enclosed in double quotes',
+}))
+const pendingReview = () => new ApiError(409, 'settings file changed', JSON.stringify({ error: 'settings file changed', code: 'file_pending_review' }))
 import { probe, status } from './KiroPrerequisiteGateTestUtils'
 
 describe('KiroPrerequisiteGate agent choice', () => {
@@ -52,18 +60,47 @@ describe('KiroPrerequisiteGate agent choice', () => {
   )
   // The gate renders the app while the config/probe reads are in flight, so a
   // "dashboard is shown" assertion only means something once they have landed.
-  const settle = async () => {
-    await waitFor(() => expect(api.acpBackends).toHaveBeenCalled())
-    // flake-ok: pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-    // nosemgrep: semgrep.kirocrew.test-promise-sleep -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+  // A test that settles renders with query notifications on microtasks
+  // (`renderSettled`), so a read that lands inside act() has rendered, and run
+  // the effects it sets off, before act() resolves. Each pass lands every read in
+  // flight; a read that render enables (the probe waits on the config) is in
+  // flight for the next pass.
+  const renderSettled = () => {
+    notifyManager.setScheduler(queueMicrotask)
+    return render()
   }
+  // Lost-run ceilings for the waits that follow the gate's read chain (status,
+  // then config, then probe), in place of the default one second.
+  const GATE_READS_LAND = { timeout: 5000 }
+  const MARKER_POSTS_SETTLE = namedCeiling('MARKER_POSTS_SETTLE', 5000)
+  // Only the gate's own reads: the theme provider's reads never answer here.
+  const GATE_READS = [['kiro-prerequisite'], ['kirocrewConfig'], ['acpBackends']]
+  const gateQueries = (queryClient: QueryClient) =>
+    GATE_READS.map(queryKey => queryClient.getQueryCache().find({ queryKey, exact: true }))
+  const landReadsInFlight = (queryClient: QueryClient) =>
+    act(async () => {
+      await Promise.all(gateQueries(queryClient).map(query => query?.promise?.catch(() => undefined)))
+    })
+  const settle = async (queryClient: QueryClient) => {
+    await vi.waitFor(async () => {
+      await landReadsInFlight(queryClient)
+      expect(api.acpBackends).toHaveBeenCalled()
+      expect(gateQueries(queryClient).map(query => query?.state.fetchStatus)).toEqual(['idle', 'idle', 'idle'])
+    }, GATE_READS_LAND)
+  }
+  // A mutation counts as pending from mutate() until its mutationFn settles, so
+  // once none is pending every POST an effect started has reached the API mock.
+  const mutationsSettled = (queryClient: QueryClient) =>
+    waitFor(() => expect(queryClient.isMutating()).toBe(0), MARKER_POSTS_SETTLE)
 
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'kiro' } })
     vi.mocked(api.acpBackends).mockResolvedValue({ backends: [] })
+  })
+  afterEach(() => {
+    notifyManager.setScheduler(defaultScheduler)
   })
 
   it('shows the one-line Kiro CLI installer for a Linux or macOS host only', async () => {
@@ -75,6 +112,45 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(codeBlock(IRM)).not.toBeInTheDocument()
     // Shown to copy, never run: there is still no install button.
     expect(screen.queryByRole('button', { name: /Install Kiro CLI/ })).not.toBeInTheDocument()
+    // A host that has unzip gets no prerequisite line, and the installer line
+    // is not phrased as a second step.
+    expect(screen.queryByTestId('kiro-gate-unzip-missing')).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Then run this/)).not.toBeInTheDocument()
+  })
+
+  it('names the unzip the Linux installer needs, above its command, when the host lacks it', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ platform: 'Linux', unzip_missing: true }))
+    render()
+
+    const notice = await screen.findByTestId('kiro-gate-unzip-missing')
+    expect(notice).toHaveTextContent(/First, install unzip\. The installer needs it/)
+    expect(notice).toHaveTextContent(/or your system's package manager/)
+    // The installer line reads as the second step.
+    expect(screen.getByText('Then run this on the Linux gateway host to install Kiro CLI.')).toBeInTheDocument()
+    expect(screen.queryByText(/^Run this on the Linux gateway host/)).not.toBeInTheDocument()
+    expect(within(notice).getByText('Debian or Ubuntu')).toBeInTheDocument()
+    expect(codeBlock('sudo apt install unzip')).toBeInTheDocument()
+    expect(within(notice).getByText('Fedora or RHEL')).toBeInTheDocument()
+    expect(codeBlock('sudo dnf install unzip')).toBeInTheDocument()
+    // A user without sudo is told who can run those commands for them.
+    expect(notice).toHaveTextContent(/If you cannot use sudo on this machine, ask its administrator to install unzip/)
+    // Read before the command it unblocks.
+    const curl = codeBlock(CURL)
+    expect(curl).toBeInTheDocument()
+    expect(notice.compareDocumentPosition(curl as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows no unzip line on a non-Linux host or once Kiro CLI is installed', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ platform: 'macOS', unzip_missing: true }))
+    const first = render()
+    await screen.findByText(/Run this on the macOS gateway host/)
+    expect(screen.queryByTestId('kiro-gate-unzip-missing')).not.toBeInTheDocument()
+    first.unmount()
+
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed: true, unzip_missing: true }))
+    render()
+    await screen.findByRole('heading', { name: 'Get Kiro CLI' })
+    expect(screen.queryByTestId('kiro-gate-unzip-missing')).not.toBeInTheDocument()
   })
 
   it('has no separate sign-in step: the Kiro CLI card carries sign-in once installed', async () => {
@@ -134,6 +210,41 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(await screen.findByRole('radio', { name: /Claude Code/ })).toBeChecked()
   })
 
+  it('keeps other agents collapsed on a fresh config, which runs the KAS default', async () => {
+    // No `acp_backend` reads as KAS, a Kiro harness the Kiro cards set up, so
+    // this section is not what stands between the user and the app.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: {} })
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'kas', policy_id: 'kas', independent_setup: false, installed: 'missing' }), probe()],
+    })
+    render()
+
+    const toggle = await screen.findByRole('button', { name: 'Use other coding agents' }, GATE_READS_LAND)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(await screen.findByRole('radio', { name: /Claude Code/ })).toBeChecked()
+  })
+
+  it.each([
+    ['not installed', false],
+    ['installed but signed out', true],
+  ])('does not call Kiro CLI required when it is %s', async (_state, installed) => {
+    // Another coding agent can finish setup instead of Kiro CLI, so the card
+    // reports Kiro CLI's state and carries no step badge claiming it is needed.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed }))
+    vi.mocked(api.acpBackends).mockResolvedValue({ backends: [probe()] })
+    render()
+
+    const card = (await screen.findByRole('heading', { name: 'Get Kiro CLI' })).closest('div.card-glow') as HTMLElement
+    // A word match, not the exact label: a badge rendered with its catalog key
+    // missing shows `components.kiroPrerequisiteGate.required`, and is caught too.
+    expect(within(card).queryAllByText(/\brequired\b/i)).toEqual([])
+    expect(screen.getByRole('button', { name: 'Use other coding agents' })).toBeInTheDocument()
+  })
+
   it('offers only backends explicitly eligible for independent setup', async () => {
     vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
     vi.mocked(api.acpBackends).mockResolvedValue({
@@ -153,7 +264,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
       // Named exactly as Settings → Agent names it: a harness that panel has no
       // translated name for renders under the server's policy id here too, so
       // one agent is never called two things on two screens.
-      expect.stringContaining('codex'),
+      expect.stringContaining('OpenAI Codex'),
     ])
     expect(screen.queryByText('future-harness')).not.toBeInTheDocument()
   })
@@ -165,13 +276,87 @@ describe('KiroPrerequisiteGate agent choice', () => {
       vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } })
       return {}
     })
-    render()
+    const { queryClient } = render()
+    queryClient.setQueryData(['kiro-usage'], { used: 1, limit: 10, bonusCredits: [], email: 'old-login@example.com' })
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
     fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
 
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude'))
     expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
+    // The usage reading named the old harness's login (#36156): dropped with the switch.
+    expect(queryClient.getQueryData(['kiro-usage'])).toBeUndefined()
+  })
+
+  // The gate is drawn before the app, and a new tab opens the gate again, so its
+  // notices say the way forward without an in-app link (as DashboardBootstrap
+  // mounts it: outside InAppLinksProvider).
+  it.each([
+    ['config_unreadable', unreadable, "Failed to save. config.json can't be read."],
+    ['config_unreadable (at a position)', unreadableAt, `Failed to save. ${CONFIG} has a JSON error at line 4, column 3 (Expecting property name enclosed in double quotes). Fix it, then try again.`],
+    // No control on the gate opens the app without the save, so the line names no place.
+    ['file_pending_review', pendingReview, 'Failed to save. This settings file was changed outside Kiro Crew.'],
+  ] as const)('a %s refusal of Use <agent> says why, with no link the gate would cover', async (_code, refusal, sentence) => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe(), probe({ id: 'codex', policy_id: 'codex' })],
+    })
+    vi.mocked(api.patchConfig).mockRejectedValue(refusal())
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+      { outsideApp: true },
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    const notice = await screen.findByTestId('other-agent-switch-error')
+    expect(notice).toHaveTextContent(sentence)
+    expect(notice).not.toHaveTextContent('Could not save the agent choice')
+    expect(notice).not.toHaveTextContent('Settings → Security')
+    expect(within(notice).queryByRole('link', { name: /Open the note in Notifications|Review the change/ })).toBeNull()
+    expect(notice.querySelector(`a[href="${CONFIG_UNREADABLE_URL}"], a[href="${FILE_PENDING_REVIEW_URL}"]`)).toBeNull()
+    // The Use button stays the retry.
+    expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
+    // The person can close the notice; the Use button still retries.
+    fireEvent.click(within(notice).getByRole('button', { name: /dismiss|close/i }))
+    await waitFor(() => expect(screen.queryByTestId('other-agent-switch-error')).toBeNull())
+    expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
+  })
+
+  // The agent row sits low in the panel's scroll region (1440x900: the notice
+  // landed below the fold after the press), so the notice is brought whole into
+  // view, with clear space below it past the region's fade.
+  it('brings a failed switch\u2019s notice into view with space below it', async () => {
+    const scrolled: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    try {
+      vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+      vi.mocked(api.acpBackends).mockResolvedValue({
+        backends: [probe(), probe({ id: 'codex', policy_id: 'codex' })],
+      })
+      vi.mocked(api.patchConfig).mockRejectedValue(unreadableAt())
+      renderWithProviders(
+        <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+        { outsideApp: true },
+      )
+      fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+      fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+      const notice = await screen.findByTestId('other-agent-switch-error')
+      await waitFor(() => expect(scrolled.some(el => el.contains(notice))).toBe(true))
+      const wrapper = scrolled.find(el => el.contains(notice))
+      expect(wrapper).toHaveClass('scroll-mb-12')
+      // The margin reaches the region only if no box between them is a scroll
+      // container: one that is cuts the margin to its own edge, and the notice
+      // then stops inside the fade.
+      const region = screen.getByTestId('gate-scroll-region')
+      expect(region.contains(wrapper!)).toBe(true)
+      for (let box = wrapper!.parentElement; box && box !== region; box = box.parentElement) {
+        expect(box.className).not.toMatch(/\boverflow-(?:[xy]-)?(?:hidden|auto|scroll)\b/)
+      }
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
   })
 
   it('keeps a failed switch in the row of the agent it was attempted for, naming the save as what failed', async () => {
@@ -199,8 +384,8 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(within(notice).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
 
     // Another agent's row does not inherit a failure it never had.
-    fireEvent.click(screen.getByRole('radio', { name: 'codex' }))
-    expect(screen.getByRole('radio', { name: 'codex' })).toBeChecked()
+    fireEvent.click(screen.getByRole('radio', { name: 'OpenAI Codex' }))
+    expect(screen.getByRole('radio', { name: 'OpenAI Codex' })).toBeChecked()
     expect(screen.queryByTestId('other-agent-switch-error')).not.toBeInTheDocument()
 
     // Back on the attempted agent, the notice is still there, and its Use
@@ -307,6 +492,11 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    // An agent that cannot start is not preselected: its Use button could not be pressed.
+    const row = await screen.findByRole('radio', { name: 'Claude Code' })
+    expect(row).not.toBeChecked()
+    expect(screen.queryByTestId('other-agent-detail')).not.toBeInTheDocument()
+    fireEvent.click(row)
     expect(await screen.findByText('Install Claude Code on the gateway host.')).toBeInTheDocument()
     expect(codeBlock('npm install -g @zed-industries/claude-agent-acp')).toBeInTheDocument()
     // The command IS the answer. A "Missing: claude-agent-acp" line beside it
@@ -323,6 +513,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     expect(await screen.findByText('Missing: claude-agent-acp')).toBeInTheDocument()
   })
 
@@ -347,8 +538,8 @@ describe('KiroPrerequisiteGate agent choice', () => {
     }
     expect(owner()).toHaveAccessibleName('Claude Code')
 
-    fireEvent.click(screen.getByRole('radio', { name: 'codex' }))
-    expect(owner()).toHaveAccessibleName('codex')
+    fireEvent.click(screen.getByRole('radio', { name: 'OpenAI Codex' }))
+    expect(owner()).toHaveAccessibleName('OpenAI Codex')
     expect(owner()).toBeChecked()
     expect(codeBlock('npm install -g @zed-industries/codex-acp')).toBeInTheDocument()
   })
@@ -365,6 +556,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     const detail = await screen.findByTestId('other-agent-detail')
     // Two re-check buttons can be on screen at once and they check different
     // things, so no two of them carry the same label: the Kiro card's names
@@ -389,16 +581,16 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(within(ready).queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
 
     // A failed check is still something a re-check can settle, so it keeps one.
-    fireEvent.click(screen.getByRole('radio', { name: 'pi' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Pi' }))
     const unverified = screen.getByTestId('other-agent-detail')
     const recheck = within(unverified).getByRole('button', { name: 'Check again' })
     expect(recheck).toBeEnabled()
     expect(screen.getByText('Check failed')).toBeInTheDocument()
     expect(within(unverified).getByText(
-      'Kiro Crew could not confirm that pi is installed. Press Check again to verify the installation before using this agent. Setup stays open until your chosen agent is ready. You can switch agents here, or later in Settings > Agent Harness.',
+      'Kiro Crew could not confirm that Pi is installed. Press Check again to verify the installation before using this agent. Setup stays open until your chosen agent is ready. You can switch agents here, or later in Settings > Agent Harness.',
     )).toBeInTheDocument()
     expect(unverified).not.toHaveTextContent('This host cannot provide that sandbox')
-    const useAgent = within(unverified).getByRole('button', { name: /Use pi/ })
+    const useAgent = within(unverified).getByRole('button', { name: /Use Pi/ })
     expect(useAgent).toBeDisabled()
     fireEvent.click(useAgent)
     expect(api.patchConfig).not.toHaveBeenCalled()
@@ -406,7 +598,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     vi.mocked(api.acpBackendRecheck).mockResolvedValue({ backend: probe({ id: 'pi', policy_id: 'pi' }) })
     fireEvent.click(recheck)
     await waitFor(() => expect(api.acpBackendRecheck).toHaveBeenCalledWith('pi'))
-    expect(await screen.findByText('pi is installed and ready to use.')).toBeInTheDocument()
+    expect(await screen.findByText('Pi is installed and ready to use.')).toBeInTheDocument()
     expect(useAgent).toBeEnabled()
     expect(within(unverified).queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
     // Checking a row is not choosing it: only Use may save the new agent.
@@ -500,6 +692,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
     const notice = await screen.findByTestId('other-agent-recheck-error')
     expect(notice).toHaveTextContent('The check for Claude Code failed. Press Check again.')
@@ -522,6 +715,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
     const notice = await screen.findByTestId('other-agent-recheck-error')
     expect(notice).toHaveTextContent('Agent check completed, but setup completion could not be recorded. Press Check again.')
@@ -543,6 +737,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
     expect(await screen.findByText('Claude Code is installed and ready to use.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
@@ -560,6 +755,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     // The badge is status only, so a reader scanning the list gets one fact per
     // row; the instruction lives in the detail, beside the button it names,
     // which also says WHERE a restart happens if it comes to that, in the same
@@ -616,9 +812,9 @@ describe('KiroPrerequisiteGate agent choice', () => {
     vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ platform }))
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } })
     vi.mocked(api.acpBackends).mockResolvedValue({ backends: [probe()] })
-    render()
+    const { queryClient } = renderSettled()
 
-    await settle()
+    await settle(queryClient)
     expect(screen.getByText('Dashboard loaded')).toBeInTheDocument()
     expect(screen.queryByText('Set up Kiro')).not.toBeInTheDocument()
   })
@@ -632,18 +828,20 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
-    fireEvent.click(await screen.findByRole('radio', { name: 'codex' }))
-    const useAgent = screen.getByRole('button', { name: /Use codex/ })
+    fireEvent.click(await screen.findByRole('radio', { name: 'OpenAI Codex' }))
+    const useAgent = screen.getByRole('button', { name: /Use OpenAI Codex/ })
     expect(useAgent).toBeDisabled()
     const detail = screen.getByTestId('other-agent-detail')
     // Plain words for what the block means, in place of the bare badge text
     // repeated as a heading: a reader who does not know what a sandbox is here
     // otherwise has a disabled button, a command, and no idea why.
     expect(within(detail).getByText(
-      'Kiro Crew runs codex inside a sandbox that keeps your credentials out of its reach. This host cannot provide that sandbox right now, so codex stays unavailable until it can.',
+      'Kiro Crew runs OpenAI Codex inside a sandbox that keeps your credentials out of its reach. This host cannot provide that sandbox right now, so OpenAI Codex stays unavailable until it can.',
     )).toBeInTheDocument()
     expect(within(detail).getByText(/Run this on the gateway host for a full prerequisite report/)).toBeInTheDocument()
     expect(within(detail).getByRole('button', { name: 'Copy command' })).toHaveTextContent('kirocrew doctor')
+    // No AppArmor remedy token: no administrator line is invented.
+    expect(within(detail).queryByTestId('sandbox-blocked-admin-fix')).not.toBeInTheDocument()
     // Not a dead end: the row keeps its own Check again, so the one enabled
     // act is not copying a command. The verdict it re-takes lives on the
     // prerequisite status, so that is re-read alongside the harness probe.
@@ -654,12 +852,32 @@ describe('KiroPrerequisiteGate agent choice', () => {
     fireEvent.click(recheck)
     await waitFor(() => expect(api.acpBackendRecheck).toHaveBeenCalledWith('codex'))
     await waitFor(() => expect(vi.mocked(api.kiroPrerequisite).mock.calls.length).toBeGreaterThan(statusReads))
-    const selectedRow = screen.getByRole('radio', { name: 'codex' }).closest('label')
+    const selectedRow = screen.getByRole('radio', { name: 'OpenAI Codex' }).closest('label')
     expect(within(selectedRow!).getByText("Host can't sandbox")).toHaveClass('text-warn-text')
     expect(within(selectedRow!).queryByText('Installed')).not.toBeInTheDocument()
     expect(detail).not.toHaveTextContent('ready to use')
     fireEvent.click(useAgent)
     expect(api.patchConfig).not.toHaveBeenCalled()
+  })
+
+  it('names the administrator-only fix for a sandbox-blocked agent on an AppArmor userns host', async () => {
+    // Ubuntu 24.04: AppArmor refuses unprivileged user namespaces, and the one
+    // fix is `kirocrew service install`, which needs sudo.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      sandbox_backend_available: false,
+      sandbox_remedy: 'apparmor_userns',
+    }))
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'codex', policy_id: 'codex' }), probe()],
+    })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }, GATE_READS_LAND))
+    fireEvent.click(await screen.findByRole('radio', { name: 'OpenAI Codex' }, GATE_READS_LAND))
+    const fix = within(screen.getByTestId('other-agent-detail')).getByTestId('sandbox-blocked-admin-fix')
+    expect(fix).toHaveTextContent(/it must run from the gateway's own account/)
+    expect(fix).toHaveTextContent(/ask an administrator of this machine to give this account sudo rights/)
+    expect(within(fix).getByRole('button', { name: 'Copy command' })).toHaveTextContent('kirocrew service install')
   })
 
   it('names the sandbox SETTING, not the host, when the host sandbox works but is turned off', async () => {
@@ -678,12 +896,12 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
-    fireEvent.click(await screen.findByRole('radio', { name: 'codex' }))
-    const useAgent = screen.getByRole('button', { name: /Use codex/ })
+    fireEvent.click(await screen.findByRole('radio', { name: 'OpenAI Codex' }))
+    const useAgent = screen.getByRole('button', { name: /Use OpenAI Codex/ })
     expect(useAgent).toBeDisabled()
     const detail = screen.getByTestId('other-agent-detail')
     expect(within(detail).getByText(
-      "Kiro Crew runs codex inside a sandbox that keeps your credentials out of its reach, but the sandbox is turned off in Kiro Crew's settings (agent.sandbox). Turn it back on to use codex.",
+      "Kiro Crew runs OpenAI Codex inside a sandbox that keeps your credentials out of its reach, but the sandbox is turned off in Kiro Crew's settings (agent.sandbox). Turn it back on to use OpenAI Codex.",
     )).toBeInTheDocument()
     // Neither remedy for a host verdict is offered: nothing they measure is the cause.
     expect(within(detail).queryByText(/This host cannot provide that sandbox/)).not.toBeInTheDocument()
@@ -691,7 +909,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(within(detail).queryByText('kirocrew doctor')).not.toBeInTheDocument()
     expect(within(detail).queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
     // The badge says what the detail says: off, not unavailable.
-    const selectedRow = screen.getByRole('radio', { name: 'codex' }).closest('label')
+    const selectedRow = screen.getByRole('radio', { name: 'OpenAI Codex' }).closest('label')
     expect(within(selectedRow!).getByText('Sandbox turned off')).toHaveClass('text-warn-text')
     expect(within(selectedRow!).queryByText("Host can't sandbox")).not.toBeInTheDocument()
     expect(within(selectedRow!).queryByText('Installed')).not.toBeInTheDocument()
@@ -717,14 +935,39 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
-    fireEvent.click(await screen.findByRole('radio', { name: 'codex' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'OpenAI Codex' }))
     const detail = screen.getByTestId('other-agent-detail')
     expect(within(detail).getByText(/This host cannot provide that sandbox/)).toBeInTheDocument()
     expect(within(detail).queryByText(/turned off in Kiro Crew's settings/)).not.toBeInTheDocument()
     expect(within(detail).getByRole('button', { name: 'Check again' })).toBeEnabled()
-    const selectedRow = screen.getByRole('radio', { name: 'codex' }).closest('label')
+    const selectedRow = screen.getByRole('radio', { name: 'OpenAI Codex' }).closest('label')
     expect(within(selectedRow!).getByText("Host can't sandbox")).toBeInTheDocument()
     expect(within(selectedRow!).queryByText('Sandbox turned off')).not.toBeInTheDocument()
+  })
+
+  it('says an agent native Windows cannot run does not run there, and names the way forward', async () => {
+    // The probe row's `platform` cause: no host check or wait can change the
+    // answer, so neither "right now" nor `kirocrew doctor` is offered.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      platform: 'Windows',
+      sandbox_backend_available: false,
+      unsandboxed_exec_permitted: true,
+      sandbox_blocked_backends: ['goose'],
+    }))
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'goose', policy_id: 'goose', sandbox_refusal: 'platform' })],
+    })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'goose' }))
+    expect(screen.getByRole('button', { name: /Use goose/ })).toBeDisabled()
+    const detail = screen.getByTestId('other-agent-detail')
+    expect(within(detail).getByText(
+      'Kiro Crew runs goose inside a sandbox that keeps your credentials out of its reach. Kiro Crew cannot build that sandbox for goose on native Windows, so goose does not run here. Choose an agent here that runs on Windows, or run Kiro Crew under WSL, on Linux or on macOS to use goose.',
+    )).toBeInTheDocument()
+    expect(detail).not.toHaveTextContent('right now')
+    expect(detail).not.toHaveTextContent('kirocrew doctor')
   })
 
   it('lets a non-enforced agent start on a backend-less host that permits unsandboxed exec', async () => {
@@ -781,8 +1024,8 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     const fallback = await screen.findByRole('button', { name: 'Use Kiro CLI instead' })
     expect(fallback).toBeEnabled()
-    expect(screen.getByText(/is set to use codex, which isn't ready/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Use codex/ })).toBeDisabled()
+    expect(screen.getByText(/is set to use OpenAI Codex, which isn't ready/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Use OpenAI Codex/ })).toBeDisabled()
     fireEvent.click(fallback)
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'kiro'))
   })
@@ -796,9 +1039,9 @@ describe('KiroPrerequisiteGate agent choice', () => {
     vi.mocked(api.acpBackends).mockResolvedValue({
       backends: [probe({ id: 'codex', policy_id: 'codex' })],
     })
-    render()
+    const { queryClient } = renderSettled()
 
-    await settle()
+    await settle(queryClient)
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Get Kiro CLI' })).toBeInTheDocument()
     expect(acpBackendsRefetchInterval(status({ sandbox_backend_available: available }), true, probe())).toBe(30_000)
@@ -813,9 +1056,9 @@ describe('KiroPrerequisiteGate agent choice', () => {
     vi.mocked(api.acpBackends).mockResolvedValue({
       backends: [probe({ id: backend, policy_id: backend })],
     })
-    render()
+    const { queryClient } = renderSettled()
 
-    await settle()
+    await settle(queryClient)
     expect(screen.queryByText('Dashboard loaded') !== null).toBe(backend === 'claude')
   })
 
@@ -840,11 +1083,33 @@ describe('KiroPrerequisiteGate agent choice', () => {
     }))
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } })
     vi.mocked(api.acpBackends).mockResolvedValue({ backends: [probe()] })
-    render()
+    const { queryClient } = renderSettled()
 
-    await settle()
+    await settle(queryClient)
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Kiro CLI is installed but could not be verified' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'The agent sandbox could not be started' })).toBeInTheDocument()
+  })
+
+  it('heads the sandbox-blocked screen as a sandbox problem on the built-in engine route', async () => {
+    // What failed is the host's sandbox, whichever engine runs, so the heading
+    // names the sandbox and never sends the user after a Kiro CLI problem.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      installed: true,
+      sandbox_unavailable: true,
+      sandbox_failure_kind: 'no_backend',
+      sandbox_remedy: 'apparmor_userns',
+    }))
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: {} })
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'kas', policy_id: 'kas', independent_setup: false })],
+    })
+    const { queryClient } = renderSettled()
+
+    await settle(queryClient)
+    expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'The agent sandbox could not be started' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: /Kiro CLI/ })).not.toBeInTheDocument()
+    expect(screen.getByText(/This host allows user namespaces, but the kernel then denied the mount namespace/)).toBeInTheDocument()
   })
 
   it('uses KAS when the config has no manual harness choice', async () => {
@@ -857,9 +1122,9 @@ describe('KiroPrerequisiteGate agent choice', () => {
     vi.mocked(api.acpBackends).mockResolvedValue({
       backends: [probe({ id: 'kas', policy_id: 'kas', independent_setup: false })],
     })
-    render()
+    const { queryClient } = renderSettled()
 
-    await settle()
+    await settle(queryClient)
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Your Kiro CLI is out of date' })).toBeInTheDocument()
   })
@@ -919,9 +1184,9 @@ describe('KiroPrerequisiteGate agent choice', () => {
     vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ acp_supported: false }))
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } })
     vi.mocked(api.acpBackends).mockResolvedValue({ backends: [probe()] })
-    render()
+    const { queryClient } = renderSettled()
 
-    await settle()
+    await settle(queryClient)
     expect(screen.getByText('Dashboard loaded')).toBeInTheDocument()
   })
 
@@ -931,9 +1196,9 @@ describe('KiroPrerequisiteGate agent choice', () => {
     vi.mocked(api.acpBackends).mockResolvedValue({
       backends: [probe({ id: 'future', policy_id: 'future', independent_setup: false })],
     })
-    render()
+    const { queryClient } = renderSettled()
 
-    await settle()
+    await settle(queryClient)
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
   })
 
@@ -946,9 +1211,9 @@ describe('KiroPrerequisiteGate agent choice', () => {
     }))
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'codex' } })
     vi.mocked(api.acpBackends).mockResolvedValue({ backends: [probe({ id: 'codex', policy_id: 'codex' })] })
-    render()
+    const { queryClient } = renderSettled()
 
-    await settle()
+    await settle(queryClient)
     expect(screen.getByText('Dashboard loaded')).toBeInTheDocument()
     expect(screen.queryByText('Kiro CLI update needed')).not.toBeInTheDocument()
   })
@@ -970,6 +1235,28 @@ describe('KiroPrerequisiteGate agent choice', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use Kiro CLI instead' }))
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'kiro'))
   })
+
+  // The card never reads which agent is configured, so its first line names
+  // no default: the "Use other coding agents" notice is the one place that
+  // names the configured agent (docs/decisions/2026-11-14-the-kiro-cli-setup-card-does-not-name-a-default-agent.md).
+  it.each(['kas', 'kiro', 'claude'] as const)(
+    'says only that Kiro CLI is not installed, naming no default agent, with %s configured',
+    async (backend) => {
+      vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed: false }))
+      vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: backend } })
+      vi.mocked(api.acpBackends).mockResolvedValue({
+        backends: backend === 'claude' ? [probe({ installed: 'missing', install_command: 'npm install -g x' })] : [],
+      })
+      const { queryClient } = renderSettled()
+      await settle(queryClient)
+
+      const card = (await screen.findByRole('heading', { name: 'Get Kiro CLI' })).closest('div.card-glow')
+      expect(card).not.toBeNull()
+      expect((card as HTMLElement).querySelector('p')).toHaveTextContent(/^Kiro CLI isn't installed on this host yet\.$/)
+      expect(screen.queryAllByText(/default agent/i)).toHaveLength(0)
+      expect(document.body).not.toHaveTextContent(/default agent/i)
+    },
+  )
 
   it.each([false, true])('surfaces a config read failure without bypassing the Kiro checks (installed: %s)', async (installed) => {
     vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed }))
@@ -1018,14 +1305,14 @@ describe('KiroPrerequisiteGate agent choice', () => {
 
     const notice = await screen.findByTestId('kiro-gate-config-error')
     fireEvent.click(screen.getByRole('button', { name: 'Use other coding agents' }))
-    fireEvent.click(await screen.findByRole('radio', { name: 'codex' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'OpenAI Codex' }))
     expect(within(notice).queryByRole('button', { name: /Ask the agent/ })).not.toBeInTheDocument()
     expect(api.patchConfig).not.toHaveBeenCalled()
 
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'kiro' } })
     fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(screen.queryByTestId('kiro-gate-config-error')).not.toBeInTheDocument())
-    expect(screen.getByRole('radio', { name: 'codex' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: 'OpenAI Codex' })).toBeChecked()
     expect(api.patchConfig).not.toHaveBeenCalled()
   })
 
@@ -1072,15 +1359,20 @@ describe('KiroPrerequisiteGate agent choice', () => {
     const missing = () => probe({ installed: 'missing', install_command: 'npm install -g x' })
     // "Dashboard loaded" is painted while the probe is still in flight, so a
     // "did not fire" assertion means nothing until the probe has LANDED and
-    // the effect has had a turn on it.
+    // the effect has had a turn on it: the probe lands inside act(), which
+    // renders it and runs the effect, and any POST that effect started is then
+    // waited out.
     const probeLanded = async (queryClient: QueryClient) => {
-      await waitFor(() => expect(queryClient.getQueryState(BACKENDS_KEY)?.status).toBe('success'))
-      // flake-ok: pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      // nosemgrep: semgrep.kirocrew.test-promise-sleep -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+      await vi.waitFor(async () => {
+        await landReadsInFlight(queryClient)
+        expect(queryClient.getQueryState(BACKENDS_KEY)?.status).toBe('success')
+      }, GATE_READS_LAND)
+      await mutationsSettled(queryClient)
     }
 
     beforeEach(() => {
+      // Every case here settles: see `renderSettled`.
+      notifyManager.setScheduler(queueMicrotask)
       vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } })
       vi.mocked(api.acpBackendRecheck).mockResolvedValue({ backend: probe() })
     })
@@ -1104,9 +1396,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
       // Re-polls and re-renders with the same verdict do not repeat it.
       await act(() => queryClient.invalidateQueries({ queryKey: BACKENDS_KEY }))
       await act(() => queryClient.invalidateQueries({ queryKey: ['kiro-prerequisite'] }))
-      // flake-ok: pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      // nosemgrep: semgrep.kirocrew.test-promise-sleep -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+      await mutationsSettled(queryClient)
       expect(api.acpBackendRecheck).toHaveBeenCalledTimes(1)
       expect(screen.getByText('Dashboard loaded')).toBeInTheDocument()
     })
@@ -1119,9 +1409,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
       expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
       await waitFor(() => expect(api.acpBackendRecheck).toHaveBeenCalledWith('claude'))
       await act(() => queryClient.invalidateQueries({ queryKey: BACKENDS_KEY }))
-      // flake-ok: pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      // nosemgrep: semgrep.kirocrew.test-promise-sleep -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+      await mutationsSettled(queryClient)
       expect(api.acpBackendRecheck).toHaveBeenCalledTimes(1)
     })
 
@@ -1139,9 +1427,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
       vi.mocked(api.acpBackends).mockResolvedValue({ backends: [missing()] })
       await act(() => queryClient.invalidateQueries({ queryKey: BACKENDS_KEY }))
       expect(await screen.findByText(/is set to use Claude Code, which isn't ready/)).toBeInTheDocument()
-      // flake-ok: pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      // nosemgrep: semgrep.kirocrew.test-promise-sleep -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+      await mutationsSettled(queryClient)
       expect(api.acpBackendRecheck).toHaveBeenCalledTimes(1)
 
       vi.mocked(api.acpBackends).mockResolvedValue({ backends: [probe()] })
@@ -1158,9 +1444,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
       expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
       await probeLanded(queryClient)
       await act(() => queryClient.invalidateQueries({ queryKey: BACKENDS_KEY }))
-      // flake-ok: pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      // nosemgrep: semgrep.kirocrew.test-promise-sleep -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+      await mutationsSettled(queryClient)
       expect(api.acpBackendRecheck).not.toHaveBeenCalled()
     })
 
@@ -1173,9 +1457,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
       expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
       await waitFor(() => expect(api.acpBackendRecheck).toHaveBeenCalledTimes(1))
       await act(() => queryClient.invalidateQueries({ queryKey: BACKENDS_KEY }))
-      // flake-ok: pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      // nosemgrep: semgrep.kirocrew.test-promise-sleep -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+      await mutationsSettled(queryClient)
       expect(api.acpBackendRecheck).toHaveBeenCalledTimes(1)
       expect(screen.getByText('Dashboard loaded')).toBeInTheDocument()
     })
@@ -1241,9 +1523,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
       // Re-polls and re-renders with the same failed verdict do not repeat it.
       await act(() => queryClient.invalidateQueries({ queryKey: BACKENDS_KEY }))
       await act(() => queryClient.invalidateQueries({ queryKey: ['kiro-prerequisite'] }))
-      // flake-ok: pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      // nosemgrep: semgrep.kirocrew.test-promise-sleep -- pre-existing sleep barrier, moved verbatim; tracked for a de-flake pass
-      await act(() => new Promise(resolve => setTimeout(resolve, 30)))
+      await mutationsSettled(queryClient)
       expect(api.acpBackendRecheck).toHaveBeenCalledTimes(1)
       // Still visible, still one POST.
       expect(screen.getByTestId('kiro-gate-marker-write-error')).toBeInTheDocument()

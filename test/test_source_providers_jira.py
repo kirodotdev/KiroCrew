@@ -4,13 +4,18 @@ changes, and fix versions as the milestone equivalent."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
-from source_providers_helpers import _clear_issue_cache  # noqa: F401
+from source_providers_helpers import _clear_shared_fetch_state  # noqa: F401
 from source_providers_helpers import _mock_source_sel_fixture  # noqa: F401
 from source_providers_helpers import _no_visibility_refresh_side_task  # noqa: F401
 
+from kiro_crew import platform_compat
+from kiro_crew.config import sections
+from kiro_crew.config.loader import read_env_file_credential
 from kiro_crew.dashboard.handlers import source_providers as source
+from kiro_crew.dashboard.source_providers import jira
 
 
 class TestGetJiraAuth:
@@ -29,7 +34,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 return {}
 
         monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
@@ -50,7 +55,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 return {"JIRA_API_TOKEN": "secret123"}
 
         monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
@@ -72,7 +77,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 return {"JIRA_API_TOKEN": "pat-token"}
 
         monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
@@ -108,7 +113,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 host_key = "acme.atlassian.net".encode().hex().upper()
                 return {
                     "JIRA_API_TOKEN": "global-fallback",
@@ -144,7 +149,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 # Simulate load_credentials' setdefault seeding the .env global
                 # into the process environment during the call. Use monkeypatch
                 # so the seed is auto-reverted at test teardown and cannot leak
@@ -180,7 +185,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 return {"JIRA_API_TOKEN": "env-token"}
 
         monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
@@ -210,7 +215,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 return {"JIRA_API_TOKEN": "env-token"}
 
         monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
@@ -236,7 +241,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 return {}
 
         monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
@@ -273,7 +278,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 # env overlay would also place it here; the resolver reads the
                 # override directly from os.environ before the global vault.
                 return {"JIRA_API_TOKEN": "env-override"}
@@ -307,7 +312,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 return {}
 
         monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
@@ -356,7 +361,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 # load_credentials overlays the migrated secret:// ref here too.
                 return {"JIRA_API_TOKEN": "secret://JIRA_API_TOKEN"}
 
@@ -389,7 +394,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 return {}
 
         monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
@@ -424,7 +429,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 return {"JIRA_API_TOKEN": _ENV_FILE_TOKEN}
 
         monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
@@ -472,7 +477,7 @@ class TestGetJiraAuth:
             def load(cls):
                 return cls()
 
-            def load_credentials(self):
+            def load_credentials(self, *, propagate=True):
                 return {"JIRA_API_TOKEN": _OPERATOR_TOKEN}
 
         monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
@@ -493,6 +498,67 @@ class TestGetJiraAuth:
             "Operator runtime override should win over vault when it differs "
             f"from .env file value; got {result}"
         )
+
+
+class TestEnvFileReaderCaseFold:
+    """The per-key ``.env`` read finds what boot seeded, in either spelling."""
+
+    @staticmethod
+    def _env(tmp_path: Path, body: str) -> Path:
+        ep = tmp_path / ".env"
+        ep.write_text(body, encoding="utf-8")
+        return ep
+
+    def test_windows_reader_finds_a_lowercase_line(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        ep = self._env(tmp_path, "jira_api_token=old\n")
+        assert read_env_file_credential("JIRA_API_TOKEN", ep) == "old"
+
+    def test_windows_reader_takes_the_first_non_empty_spelling(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        ep = self._env(tmp_path, "JIRA_API_TOKEN=\njira_api_token=a\nJira_Api_Token=b\n")
+        assert read_env_file_credential("JIRA_API_TOKEN", ep) == "a"
+
+    def test_posix_reader_stays_case_sensitive(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        ep = self._env(tmp_path, "jira_api_token=old\n")
+        assert read_env_file_credential("JIRA_API_TOKEN", ep) == ""
+        assert read_env_file_credential("jira_api_token", ep) == "old"
+
+    @pytest.mark.parametrize("line_key", ["jira_api_token", "JIRA_API_TOKEN"])
+    def test_windows_seeded_lowercase_line_does_not_beat_the_vault(
+        self, monkeypatch, tmp_path, line_key
+    ):
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        ep = self._env(tmp_path, f"{line_key}=stale-env-token\n")
+
+        class FakeEntry:
+            host = "acme.atlassian.net"
+            email = "dev@acme.com"
+
+        class FakeConfig:
+            class dashboard:
+                jira_auth = [FakeEntry()]
+
+            @classmethod
+            def load(cls):
+                return cls()
+
+            def load_credentials(self, *, propagate=True):
+                return {}
+
+        # What Windows boot leaves behind: the line seeded under the upper-case entry.
+        monkeypatch.setenv("JIRA_API_TOKEN", "stale-env-token")
+        monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
+        monkeypatch.setattr(
+            source,
+            "_resolve_jira_token_from_vault",
+            lambda name: "fresh-vault-token" if name == "JIRA_API_TOKEN" else "",
+        )
+        monkeypatch.setattr(
+            source, "read_env_file_credential", lambda key: read_env_file_credential(key, ep)
+        )
+        assert source._get_jira_auth("acme.atlassian.net") == ("dev@acme.com", "fresh-vault-token")
 
 
 class TestJiraIsCloud:
@@ -524,6 +590,39 @@ async def test_fetch_jira_issue_no_credentials_raises_value_error(monkeypatch):
     )
     with pytest.raises(ValueError, match="jira_no_credentials"):
         await source._fetch_jira_issue(ref)
+
+
+_MCP_SEPARATE_NOTE = (
+    "This reader uses a Jira API token and is separate from the Atlassian "
+    "MCP sign-in; signing in to that MCP server does not configure it."
+)
+
+
+@pytest.mark.asyncio
+async def test_no_credentials_message_says_it_is_separate_from_mcp(monkeypatch):
+    """The backend message names the MCP sign-in as a different credential."""
+    monkeypatch.setattr(source, "_get_jira_auth", lambda host: None)
+    ref = source.SourceRef(
+        provider="jira",
+        url="https://acme.atlassian.net/browse/PROJ-123",
+        host="acme.atlassian.net",
+        owner="",
+        repo="PROJ",
+        number=123,
+        kind="issue",
+    )
+    with pytest.raises(ValueError) as excinfo:
+        await source._fetch_jira_issue(ref)
+    assert _MCP_SEPARATE_NOTE in str(excinfo.value)
+    assert "Add a jira_auth entry to config.json" in str(excinfo.value)
+
+
+def test_panel_no_credentials_copy_says_it_is_separate_from_mcp():
+    """The issue panel's English copy carries the same sentence."""
+    catalog = Path(__file__).resolve().parents[1] / "website/src/i18n/locales/en.manual.json"
+    copy = json.loads(catalog.read_text(encoding="utf-8"))["components"]["issuePanel"]
+    assert _MCP_SEPARATE_NOTE in copy["jira_no_credentials"]
+    assert "Add a jira_auth entry to config.json" in copy["jira_no_credentials"]
 
 
 def test_parse_jira_cloud_url() -> None:
@@ -873,22 +972,81 @@ class _JiraRecordingSession:
         return _JiraFakeResponse(self._body)
 
 
-def _jira_recording_session(monkeypatch, fields: dict) -> list[str]:
-    """Arm a fake Jira endpoint serving *fields*; return the recorded URL list."""
-    body = json.dumps({"fields": fields}).encode("utf-8")
+def _jira_recording_session(
+    monkeypatch, response: dict, entries: list[sections.JiraAuthEntry]
+) -> list[str]:
+    """Arm a fake Jira endpoint serving *response*; return the recorded URL list.
+
+    *entries* is the ``dashboard.jira_auth`` the fetch reads its custom field
+    ids from; the credential lookup is stubbed separately.
+    """
+    body = json.dumps(response).encode("utf-8")
     seen: list[str] = []
     monkeypatch.setattr(
         source.aiohttp, "ClientSession", lambda *a, **kw: _JiraRecordingSession(body, seen)
     )
     monkeypatch.setattr(source, "_get_jira_auth", lambda host: ("e@example.com", "tok"))
+
+    class FakeDashboard:
+        jira_auth = entries
+
+    class FakeConfig:
+        dashboard = FakeDashboard()
+
+        @classmethod
+        def load(cls):
+            return cls()
+
+    monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
     return seen
 
 
-async def _jira_fetch(monkeypatch, fields: dict) -> tuple[dict, list[str]]:
-    """Drive ``_fetch_jira_issue`` over a canned payload; return it and the URLs."""
-    seen = _jira_recording_session(monkeypatch, fields)
-    ref = source.parse_source_url("https://acme.atlassian.net/browse/PROJ-123")
+async def _jira_fetch(
+    monkeypatch,
+    fields: dict,
+    names: dict | None = None,
+    schema: dict | None = None,
+    entries: list[sections.JiraAuthEntry] | None = None,
+    url: str = "https://acme.atlassian.net/browse/PROJ-123",
+) -> tuple[dict, list[str]]:
+    """Drive ``_fetch_jira_issue`` over a canned payload; return it and the URLs.
+
+    *url* is the pasted link the ref is parsed from, the way the Issues panel
+    route parses it.
+    """
+    response = {"fields": fields, "names": names or {}, "schema": schema or {}}
+    seen = _jira_recording_session(monkeypatch, response, entries or [])
+    ref = source.parse_source_url(url)
     return await source._fetch_jira_issue(ref), seen
+
+
+class TestJiraRestBaseContextPath:
+    """The REST base keeps a Server/DC context path and drops a Cloud one."""
+
+    @pytest.mark.asyncio
+    async def test_cloud_jira_browse_link_reads_the_site_root_api(self, monkeypatch) -> None:
+        """Atlassian's own copied link carries /jira, which Cloud's REST API has no use for."""
+        _issue, seen = await _jira_fetch(
+            monkeypatch, {"summary": "x"}, url="https://acme.atlassian.net/jira/browse/PROJ-123"
+        )
+        assert len(seen) == 1
+        assert seen[0].startswith("https://acme.atlassian.net/rest/api/3/issue/PROJ-123?")
+
+    @pytest.mark.asyncio
+    async def test_cloud_browse_link_is_unchanged(self, monkeypatch) -> None:
+        _issue, seen = await _jira_fetch(monkeypatch, {"summary": "x"})
+        assert len(seen) == 1
+        assert seen[0].startswith("https://acme.atlassian.net/rest/api/3/issue/PROJ-123?")
+
+    @pytest.mark.asyncio
+    async def test_server_link_keeps_its_context_path(self, monkeypatch) -> None:
+        """A Data Center instance served under /jira answers REST under /jira too."""
+        monkeypatch.setattr(source, "_allowed_jira_hosts", lambda: frozenset({"corp.example"}))
+        _issue, seen = await _jira_fetch(
+            monkeypatch, {"summary": "x"}, url="https://corp.example/jira/browse/PROJ-123"
+        )
+        assert len(seen) == 1
+        assert seen[0].startswith("https://corp.example/jira/rest/api/2/issue/PROJ-123?")
 
 
 class TestJiraFixVersionInPayload:
@@ -957,3 +1115,105 @@ class TestJiraFixVersionInPayload:
         issue, _seen = await _jira_fetch(monkeypatch, {"summary": "Unscheduled"})
         assert issue["milestone"] is None
         assert "fix versions" not in issue["partialSections"]
+
+
+_STANDARD = "com.atlassian.jira.plugin.system.customfieldtypes:"
+_ACCEPTANCE_ADF = {
+    "type": "doc",
+    "version": 1,
+    "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "The panel lists it."}]}
+    ],
+}
+
+
+class TestJiraCustomFields:
+    """Custom fields load by default, by display name, and per host on request."""
+
+    @pytest.mark.asyncio
+    async def test_default_custom_fields_with_a_value_load_by_display_name(
+        self, monkeypatch
+    ) -> None:
+        issue, seen = await _jira_fetch(
+            monkeypatch,
+            {
+                "summary": "x",
+                "customfield_10050": _ACCEPTANCE_ADF,
+                "customfield_10016": 3.0,
+                "customfield_10020": None,
+                "customfield_10030": [{"value": "Mobile"}, {"value": "Web"}],
+                "customfield_10019": "0|i0000b:",
+                "customfield_10060": "3_*:*_1_*:*_86400000",
+                "customfield_10070": "no schema entry",
+            },
+            names={
+                "customfield_10050": "Acceptance Criteria",
+                "customfield_10016": "Story Points",
+                "customfield_10030": "Platforms",
+                "customfield_10019": "Rank",
+                "customfield_10060": "[CHART] Time in Status",
+            },
+            schema={
+                "customfield_10050": {"custom": f"{_STANDARD}textarea"},
+                "customfield_10016": {"custom": "com.pyxis.greenhopper.jira:jsw-story-points"},
+                "customfield_10020": {"custom": f"{_STANDARD}float"},
+                "customfield_10030": {"custom": f"{_STANDARD}multiselect"},
+                "customfield_10019": {"custom": "com.pyxis.greenhopper.jira:gh-lexo-rank"},
+                "customfield_10060": {"custom": "com.atlassian.jira.ext.charting:timeinstatus"},
+            },
+        )
+        assert "fields=summary," in seen[0]
+        assert ",fixVersions,*all&expand=names,schema" in seen[0]
+        assert issue["customFields"] == [
+            {
+                "id": "customfield_10050",
+                "name": "Acceptance Criteria",
+                "value": "The panel lists it.",
+            },
+            {"id": "customfield_10016", "name": "Story Points", "value": "3"},
+            {"id": "customfield_10030", "name": "Platforms", "value": "Mobile, Web"},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_host_list_requests_and_returns_only_those_fields_in_its_order(
+        self, monkeypatch
+    ) -> None:
+        entry = sections.JiraAuthEntry(
+            host="ACME.atlassian.net", custom_fields=["customfield_2", "customfield_1"]
+        )
+        issue, seen = await _jira_fetch(
+            monkeypatch,
+            {"customfield_1": "0|i0000b:", "customfield_2": "two", "customfield_3": "three"},
+            schema={"customfield_1": {"custom": "com.pyxis.greenhopper.jira:gh-lexo-rank"}},
+            entries=[entry],
+        )
+        assert ",fixVersions,customfield_2,customfield_1&expand=names,schema" in seen[0]
+        assert "*all" not in seen[0]
+        # A listed field shows even when its type is one the default leaves out.
+        assert [f["value"] for f in issue["customFields"]] == ["two", "0|i0000b:"]
+
+    @pytest.mark.asyncio
+    async def test_an_empty_host_list_loads_no_custom_field(self, monkeypatch) -> None:
+        entry = sections.JiraAuthEntry(host="acme.atlassian.net", custom_fields=[])
+        issue, seen = await _jira_fetch(monkeypatch, {"customfield_1": "one"}, entries=[entry])
+        assert ",fixVersions&expand=names,schema" in seen[0]
+        assert issue["customFields"] == []
+
+    @pytest.mark.parametrize(
+        ("value", "text"),
+        [
+            ({"displayName": "Ada Lovelace", "name": "ada"}, "Ada Lovelace"),
+            ({"name": "2.4.0"}, "2\\.4.0"),
+            ({"value": "Hardware", "child": {"value": "Keyboard"}}, "Hardware \u203a Keyboard"),
+            ({"value": "1. High"}, "1\\. High"),
+            ("*kept as sent*", "*kept as sent*"),
+            (2.5, "2.5"),
+            (7, "7"),
+            (True, ""),
+            ({"ongoingCycle": {"breached": False}}, ""),
+            ([["nested"]], ""),
+            ("  ", ""),
+        ],
+    )
+    def test_a_value_becomes_its_label_or_nothing(self, value, text) -> None:
+        assert jira._jira_field_text(value) == text

@@ -29,7 +29,8 @@ set -euo pipefail
 #    refuses the http feed, add to package.json build.mac:
 #    "extendInfo": { "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true } }
 #
-# Env overrides: PORT (8799), OUT (/tmp/kirocrew-ota), NODE (node).
+# Env overrides: PORT (8799), OUT (/tmp/kirocrew-ota), NODE (node),
+# OTA_INSTALLED_MAC_ARCH and OTA_UPDATE_MAC_ARCH ("" | universal | arm64 | x64).
 # ============================================================================
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -190,10 +191,26 @@ sign_app() {  # $1 = path to .app — deep sign with the shared identity + verif
   codesign -d -r- "$1" 2>&1 | grep -E "^designated" | sed 's/^/    /' || true
 }
 
-build_dir() {  # $1 = version -> unpacked .app in dist/ ; echoes the .app path
-  echo ">>> building $1 (dir target)" >&2
+# electron-builder arch args for OTA_INSTALLED_MAC_ARCH / OTA_UPDATE_MAC_ARCH:
+# "" builds the host arch unstamped (the default), "universal" the fat app the
+# universal DMG ships, arm64 or x64 a single-arch app stamped the way
+# packaging/build-desktop.sh stamps it.
+mac_arch_args() {
+  case "$1" in
+    "") ;;
+    universal) echo "--universal" ;;
+    arm64|x64) echo "--$1 -c.extraMetadata.desktopDistArch=$1" ;;
+    *) echo "ERROR: unknown mac arch '$1'" >&2; return 1 ;;
+  esac
+}
+
+build_dir() {  # $1 = version, $2 = mac arch (see mac_arch_args) -> echoes the .app path
+  echo ">>> building $1 (dir target${2:+, $2})" >&2
   rm -rf dist
-  CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dir \
+  local arch_args
+  arch_args="$(mac_arch_args "${2:-}")" || exit 1
+  # shellcheck disable=SC2086 # arch_args is a word list by design
+  CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dir $arch_args \
     -c.extraMetadata.version="$1" >&2
   local app
   app="$(/usr/bin/find dist -maxdepth 3 -name '*.app' -type d | head -1)"
@@ -222,15 +239,40 @@ YML
   echo "$app"
 }
 
-# 1. UPDATE artifact (1.0.1): build -> sign -> ditto-zip into OUT/update
-UPD_APP="$(build_dir "$UPDATE_VER")"
+# OTA_PAD_BYTES (default 0) pads the UPDATE bundle with that many random bytes
+# so the update ZIP can be pushed past a transport size limit. The macOS
+# updater has crashed before on any update ZIP over 1 GiB: Squirrel buffers
+# the whole download in one NSData, CFData's capacity doubling then asks for
+# 2 GiB, and PartitionAlloc refuses that as a fatal OOM. A normal test bundle
+# is far below that line, so without padding this harness cannot catch the
+# crash coming back.
+#
+# The padding MUST be incompressible (/dev/urandom): the limit is on the size
+# of the ZIP received, so compressible filler would shrink in the ZIP and miss
+# it. It goes in Contents/Resources BEFORE signing, so the seal covers it and
+# the swapped bundle is the padded one.
+OTA_PAD_BYTES="${OTA_PAD_BYTES:-0}"
+case "$OTA_PAD_BYTES" in
+  ''|*[!0-9]*) echo "ERROR: OTA_PAD_BYTES must be a whole number of bytes, got '$OTA_PAD_BYTES'"; exit 1 ;;
+esac
+
+# 1. UPDATE artifact (1.0.1): build -> (pad) -> sign -> ditto-zip into OUT/update
+UPD_APP="$(build_dir "$UPDATE_VER" "${OTA_UPDATE_MAC_ARCH:-}")"
 [ -n "$UPD_APP" ] || { echo "ERROR: no .app produced for update build"; exit 1; }
+if [ "$OTA_PAD_BYTES" -gt 0 ]; then
+  PAD_FILE="$UPD_APP/Contents/Resources/ota-padding.bin"
+  echo ">>> padding the update bundle with $OTA_PAD_BYTES incompressible bytes"
+  head -c "$OTA_PAD_BYTES" /dev/urandom > "$PAD_FILE"
+  got_pad="$(stat -f %z "$PAD_FILE")"
+  [ "$got_pad" = "$OTA_PAD_BYTES" ] \
+    || { echo "ERROR: padding file is $got_pad bytes, expected $OTA_PAD_BYTES"; exit 1; }
+fi
 setup_signing_identity
 sign_app "$UPD_APP"
 UPD_ZIP="$OUT/update/Kiro-$UPDATE_VER-mac.zip"
 echo ">>> packaging update zip (ditto)"
 ditto -c -k --sequesterRsrc --keepParent "$UPD_APP" "$UPD_ZIP"
-echo "    update zip: $UPD_ZIP"
+echo "    update zip: $UPD_ZIP ($(stat -f %z "$UPD_ZIP") bytes)"
 
 # 2. INSTALLED app (1.0.0): build -> sign -> copy into OUT/installed
 # 2. INSTALLED app (1.0.0): build -> ditto into OUT/installed -> sign IN PLACE.
@@ -238,7 +280,7 @@ echo "    update zip: $UPD_ZIP"
 # the nested code-signature relationships in a .app, which produces a bundle
 # that verifies at the source path and fails to load its framework at the
 # destination. Signing at the final location avoids the question entirely.
-INST_SRC="$(build_dir "$INSTALLED_VER")"
+INST_SRC="$(build_dir "$INSTALLED_VER" "${OTA_INSTALLED_MAC_ARCH:-}")"
 [ -n "$INST_SRC" ] || { echo "ERROR: no .app produced for installed build"; exit 1; }
 ditto "$INST_SRC" "$OUT/installed/$(basename "$INST_SRC")"
 INST_APP="$OUT/installed/$(basename "$INST_SRC")"
@@ -290,7 +332,8 @@ Run the installed app pointed at the local feed (new terminal, or here):
 
 What to observe (filter "[update]"), and WHAT YOU MUST CLICK:
 
-  1. [update] feed: http://127.0.0.1:$PORT/feed/stable/
+  1. [update] feed: http://127.0.0.1:$PORT/feed/stable/<arch>/
+     (arm64 on Apple Silicon, also under Rosetta; x64 on Intel)
      [update] checking…
      [update] found $UPDATE_VER (running $INSTALLED_VER) — awaiting user consent
      ^ Discovery STOPS here by design: autoDownload=false. A native

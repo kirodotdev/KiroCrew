@@ -36,397 +36,36 @@ import logging
 from typing import Any
 from urllib.parse import quote
 
-from kiro_crew import dashboard_agentic
+from kiro_crew import mcp_panel_snapshot
 from kiro_crew.dashboard_templates.instance import AUTHORED_PAGE_REFUSAL
-from kiro_crew.mcp_core import (
-    _get,
-    _post,
-    _resolve_session_key,
-    require_strict_session_key,
+from kiro_crew.mcp_core_parts.gateway import _get, _post
+from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
+from kiro_crew.mcp_panel_tool_list import (  # noqa: F401 - served as this module's own
+    SERVER,
+    SERVER_NAME,
+    SERVER_VERSION,
+    _list_tools,
+    _redeem_pickup,
+    _tool_definitions,
 )
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.validation import MCP_PANEL_SCHEMAS, validate_tool_args
+from kiro_crew.validation_parts.field_engine import validate_tool_args
+from kiro_crew.validation_parts.opt_in_server_schemas import MCP_PANEL_SCHEMAS
 
 logger = logging.getLogger(__name__)
 
-SERVER_NAME = "kirocrew-panel"
-SERVER_VERSION = "1.0.0"
 
-
-def _tool_definitions() -> list[dict[str, Any]]:
-    """The tool surface: publish a panel, and discover what can render it."""
-    return [
-        {
-            "name": "panel_publish",
-            "description": (
-                "Publish what the human watching you should see for YOUR "
-                "crew, stored for readers of GET /panel. The Dashboard tab "
-                "shows it only if its page binds the published board; "
-                "dashboard_fields says whether yours does. Send "
-                "DATA, not layout: you "
-                "pass a JSON object and name a template that renders it, so "
-                "the panel keeps a stable shape across cycles and costs you a "
-                "few hundred bytes instead of a screenful of markup. Call it "
-                "once per cycle of long-running work, after you have decided "
-                "what changed — a panel answers 'what is this agent holding, "
-                "what is stuck, what needs me', so lead with the thing that "
-                "needs a human and keep counters secondary. Each call REPLACES "
-                "the whole panel: include everything still true, not just the "
-                "delta. Use panel_templates first if you do not know which "
-                "template ids exist; the `default` template renders any object "
-                "without being told what the fields mean."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "data": {
-                        "type": "object",
-                        "description": (
-                            "The state to render. Shape drives presentation in "
-                            "the default template: a scalar becomes a stat "
-                            "tile, an array of objects becomes a table, an "
-                            "array of scalars a list, a nested object a "
-                            "key/value block. Field names are shown to the "
-                            "user, so name them for a reader "
-                            "('waiting_on_you', not 'wf3')."
-                        ),
-                    },
-                    "template": {
-                        "type": "string",
-                        "maxLength": 64,
-                        "description": (
-                            "Template id to render with. Defaults to "
-                            "`default`, which handles any object. A bespoke "
-                            "template exists for some agents — panel_templates "
-                            "lists what is installed."
-                        ),
-                    },
-                    "title": {
-                        "type": "string",
-                        "maxLength": 200,
-                        "description": (
-                            "Short name for this panel (e.g. 'fleet — cycle "
-                            "47'), used as the panel's heading when data carries "
-                            "no title of its own."
-                        ),
-                    },
-                },
-                "required": ["data"],
-            },
-        },
-        {
-            "name": "panel_templates",
-            "description": (
-                "List the template ids panel_publish can render with, including "
-                "any the operator installed themselves, and report which one "
-                "your crew gets by default. Call it when you want a template "
-                "other than your crew's own."
-            ),
-            "inputSchema": {"type": "object", "properties": {}},
-        },
-        {
-            "name": "dashboard_fields",
-            "description": (
-                "READ THIS BEFORE YOU WRITE. Lists every field of YOUR dashboard "
-                "with its type and where its value comes from -- `fold` for a "
-                "number the gateway reads out of your crew log, which you cannot "
-                "write, and `agentic` for one you write yourself with "
-                "dashboard_write. An agentic field shows its full shape (the keys "
-                "each row must carry, the allowed values) and its current value; a "
-                "fold field shows one summary line. It also returns your own MISTAKE BOOK: the "
-                "writes of yours that were refused, grouped, with how many times "
-                "you made each one and the field name that worked instead. Those "
-                "are mistakes you made in earlier cycles and cannot remember, so "
-                "reading them is the difference between fixing a wrong field name "
-                "once and rediscovering it every cycle. Takes no arguments: the "
-                "dashboard it describes is your own."
-            ),
-            "inputSchema": {"type": "object", "properties": {}},
-        },
-        {
-            "name": "dashboard_types",
-            "description": (
-                "READ THIS BEFORE YOU COMPOSE A DASHBOARD. Lists every DATA TYPE "
-                "you can bind a dashboard block to -- one per fold of your crew "
-                "log -- and for each one: its name, the field shape inside it (so "
-                "you can name a path instead of guessing one), which fold the "
-                "value is folded from, and how far that fold has been folded for "
-                "you right now. A block bound to a path this does not list draws "
-                "nothing, so read the shape and copy the path out of it. Three "
-                "things to read carefully: an `array` is where the shape STOPS, "
-                "because a path cannot reach inside a list; an `opaque` object is "
-                "keyed by an id nobody can list ahead of time (a model name, a "
-                "subagent id), so a path below it may well work and this tool "
-                "cannot promise it; and `folded_through: null` means that fold's "
-                "position was NOT read, which is different from 0, meaning nothing "
-                "has been folded yet. It is a pure read: nothing is written, "
-                "staged or changed. Takes no arguments."
-            ),
-            "inputSchema": {"type": "object", "properties": {}},
-        },
-        {
-            "name": "dashboard_write",
-            "description": (
-                "Write ONE agentic field of your dashboard -- a number, phrase or "
-                "series only you know, which the page then draws. Call "
-                "dashboard_fields first if you do not know your field names and "
-                "shapes; a write naming a field your template does not declare, a "
-                "field the gateway fills from a fold, or a value of the wrong "
-                "type or shape (an unknown key, a missing required key, a value "
-                "outside an allowed list) is REFUSED, and the refusal names the "
-                "fields or keys you could have used. Fix it from that list and call again; after "
-                f"{dashboard_agentic.AGENTIC_RETRY_BUDGET} tries, ask the human "
-                "instead of guessing further. Each write replaces that one field "
-                "and leaves the others alone, so report the number you just "
-                "learned rather than restating the whole dashboard. Every refusal "
-                "is recorded in your mistake book, which dashboard_fields hands "
-                "back -- so the same wrong guess next cycle is one you were "
-                "already told about. To EMPTY an array or object field, pass "
-                "`clear: true` and no `value`: an MCP client can drop `value: []` "
-                "or `value: {}` from the call before it reaches this tool, while a "
-                "boolean arrives intact."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "field": {
-                        "type": "string",
-                        "maxLength": 64,
-                        "description": (
-                            "The agentic field to fill, exactly as dashboard_fields " "names it."
-                        ),
-                    },
-                    "value": {
-                        "description": (
-                            "The value, of the type the field declares. A `number` "
-                            "field takes a number and not a string holding one; a "
-                            "`boolean` field takes true or false and not 1; an "
-                            "`array` field takes the whole series and the page's own "
-                            "script walks it. Required unless `clear` is true."
-                        ),
-                    },
-                    "clear": {
-                        "type": "boolean",
-                        "description": (
-                            "true empties the field: an `array` field gets `[]` and "
-                            "an `object` field gets `{}`. Use it instead of "
-                            "`value: []` or `value: {}`, and leave `value` out."
-                        ),
-                    },
-                },
-                "required": ["field"],
-            },
-        },
-        {
-            "name": "dashboard_save",
-            "description": (
-                "SAVE the page you composed and PUT IT LIVE as YOUR crewmate's "
-                "Dashboard. A page is three declarations and this call saves all "
-                "three at once: a "
-                "`model` naming the fields the page holds and where each value "
-                "comes from, a `view` laying out the blocks that draw them, and a "
-                "`theme` of tokens. Read dashboard_fields first -- it tells you "
-                "the page in force -- and tell the person what you are changing, "
-                "because the page is theirs. A field reads either from a crew-log fold "
-                '(`{"fold": <name>, "path": <dotted keys>}`, filled by the '
-                'gateway) or from you (`{"agentic": true}`) -- never a number you '
-                "type into the layout, which would be true only at the moment you "
-                "typed it. The "
-                "block types and data types come from a CLOSED catalog, so a "
-                "package naming one that does not exist is refused and the refusal "
-                "lists the ones that do: recompose from that list. NAME YOUR FIELDS "
-                "AND BLOCKS FOR A READER -- `open_prs`, not a token. A name a "
-                "redactor would mask is refused, because a name is a key the page "
-                "joins its cells by and cannot be rewritten on the way out; the "
-                "refusal tells you which position to rename. Values never version "
-                "and never belong in a package. This call STORES the page as your "
-                "own dashboard package; dashboard_apply with no arguments then puts "
-                "it live as a new version -- no preview step. Once live, "
-                "dashboard_write keeps working on its agentic fields and "
-                "dashboard_fields lists them. To go back, dashboard_rollback to the "
-                "version you were on -- a template version brings the template "
-                "page back."
-                " A page you write as `view.html` is RUN once by the gateway over a "
-                "SYNTHETIC copy of your crewmate's current data (the same shape with "
-                "invented values, so a page never sees the record; a key is kept only if "
-                "your page spells it out or the dashboard type catalog lists it), and the "
-                "reply carries a `verification` block: `passed`, `failed` with each script "
-                "error and the `view.html` line and column it was thrown at, `timed_out` "
-                "when the run hit its time limit, or `skipped` with the reason. Fix a "
-                "failed page and save again BEFORE you dashboard_apply it. The run is "
-                "offline: a library the page loads from the CDN allowlist is not fetched, "
-                "and a page whose script stops at that library's name is `skipped`, not "
-                "`failed`. The page is checked as the dashboard shows it: the gateway's "
-                "secret filter rewrites text in a page that looks like a key (a long run "
-                "of letters and digits can), and when it did the reply says how many "
-                "places and which line the first is on. One page is checked at a time "
-                "across the gateway, so a save that finds it busy, or a machine short of "
-                "memory, is `skipped` and does not wait. The save waits for the run, "
-                "usually about a second and never more than about twelve."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "model": {
-                        "type": "object",
-                        "description": (
-                            "The fields the page holds, as "
-                            '`{"types": {<field_name>: {...}}}`. Each field names '
-                            "a data type (`number`, `text`, `bool`, `timestamp`, "
-                            "`enum`) and a `source`, and may carry a `label` and "
-                            "`description` a reader sees. Field names are "
-                            "lowercase letters, digits and underscores."
-                        ),
-                    },
-                    "view": {
-                        "type": "object",
-                        "description": (
-                            'The layout, as `{"blocks": [...]}`, in the order a '
-                            "reader meets them -- that order IS the layout. Each "
-                            "block carries an `id`, a `type` from the block "
-                            "catalog, the `fields` it draws (every one declared by "
-                            "the model) and an optional `title`."
-                        ),
-                    },
-                    "theme": {
-                        "type": "object",
-                        "description": (
-                            'Look, as `{"tokens": {"--name": "value"}}`, with an '
-                            'optional `"css"` string beside it for rules the '
-                            "tokens cannot express. None of "
-                            "the look is fixed by the product, so this is where "
-                            "you set it. An empty `tokens` object is valid and "
-                            "takes the defaults."
-                        ),
-                    },
-                },
-                "required": ["model", "view", "theme"],
-            },
-        },
-        {
-            "name": "dashboard_templates",
-            "description": (
-                "List or SEARCH the dashboard pages this gateway can give your "
-                "crewmate, and say which one it is on now. Pass `query` to "
-                "search; it matches a template's name and description AND the "
-                "fold paths its fields read, so asking for `cost` finds the page "
-                "that shows a usage number whether or not its author used that "
-                "word. Omit `query` for all of them. This is the FIRST step of "
-                "'show me another one': list, then dashboard_apply with the "
-                "`template_id` that fits. dashboard_preview it first only when the "
-                "person asks to look."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "maxLength": 200,
-                        "description": (
-                            "What the page should show, in the person's own words. "
-                            "Every word must match somewhere in the template."
-                        ),
-                    },
-                },
-            },
-        },
-        {
-            "name": "dashboard_preview",
-            "description": (
-                "Stage one of this gateway's templates for the person to LOOK at. "
-                "NOTHING IS RECORDED: their current page is untouched, no version "
-                "is written, and the answer carries a link they open to see it. "
-                "Name a `template_id` from dashboard_templates -- that is the only "
-                "argument. A preview is OPTIONAL, never a step before applying: use "
-                "it only when the person asks to look first. dashboard_apply with "
-                "the `template_id` puts it live. A page you composed yourself is "
-                "saved with dashboard_save, not previewed here. While the person has "
-                "locked the layout (your [DASHBOARD] block says LOCKED), you can "
-                "still preview a page for them to look at, but do not apply it: "
-                "ask them to unlock it first."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "template_id": {
-                        "type": "string",
-                        "maxLength": 64,
-                        "description": "A template id dashboard_templates listed.",
-                    },
-                },
-                # NOT declared required, even though it is the only argument and an
-                # absent one is refused. A schema-level requirement is reported as a
-                # missing field, and the call this surface most needs to explain is the
-                # one that sent a `manifest` and `html` instead -- that caller has to
-                # read why its page cannot render, not which key it left out.
-            },
-        },
-        {
-            "name": "dashboard_apply",
-            "description": (
-                "Put a page live on your crewmate's Dashboard, now, as a new "
-                "version -- there is no preview step. Pass a `template_id` from "
-                "dashboard_templates to use a shipped or operator page, or pass "
-                "nothing to put live the page you saved with dashboard_save. Every "
-                "earlier version stays on disk, so dashboard_rollback goes back in "
-                "one call. Tell the person what you changed. Refused with "
-                "`dashboard_locked` while the page is locked (your [DASHBOARD] "
-                "block says LOCKED)."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "template_id": {
-                        "type": "string",
-                        "maxLength": 64,
-                        "description": (
-                            "A template id dashboard_templates listed. Omit it to "
-                            "put live the page you saved with dashboard_save."
-                        ),
-                    },
-                },
-            },
-        },
-        {
-            "name": "dashboard_rollback",
-            "description": (
-                "Go BACK to an earlier version of your crewmate's page -- the "
-                "answer to the person saying 'go back'. A version can be a template "
-                "page or a page you saved with dashboard_save, and the one you "
-                "restore is the one that draws. dashboard_fields lists the "
-                "versions you can still reach; a version the store has dropped is "
-                "refused, so read that list rather than guessing. A rollback moves "
-                "FORWARD: restoring version 1 over version 2 writes version 3, so "
-                "nothing is lost and you can roll back again. Refused with "
-                "`dashboard_locked` while the page is locked (your [DASHBOARD] "
-                "block says LOCKED)."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "to_version": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": (
-                            "The version to restore, from dashboard_fields' list of "
-                            "the ones a rollback can reach."
-                        ),
-                    },
-                },
-                "required": ["to_version"],
-            },
-        },
-    ]
-
-
-def _list_tools() -> list[dict[str, Any]]:
-    """The tool surface, unconditionally.
-
-    Reaching this process at all means an agent spec referenced the set, so the
-    assignment already happened and there is nothing left to gate here.
-    """
-    return _tool_definitions()
+#: The field list's own ceiling, because its GET does real work: the route reads the
+#: dashboard instance, folds the mistake book and the page's values from the crew
+#: log, and scans the template catalog, all on the gateway's shared default
+#: executor, where a busy gateway makes the read wait its turn. ``_get``'s 10 s
+#: default is sized for a telemetry read and its docstring asks a route like this
+#: one to raise it. The value is the write path's: ``dashboard_write`` passes the
+#: same caller gate and reads the same mistake book through ``_post``, whose default
+#: is 30 s, so the read that tells an agent what to write is not the call that fails
+#: first. Every reader of the route uses it, the type lookup a clear makes included.
+DASHBOARD_FIELDS_READ_TIMEOUT_SECS = 30.0
 
 
 def _strict_session_key() -> tuple[str, str]:
@@ -511,7 +150,11 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         sk, err = _strict_session_key()
         if err:
             return err
-        d = _get("/api/agent-panel/dashboard/fields", session_key=sk)
+        d = _get(
+            "/api/agent-panel/dashboard/fields",
+            session_key=sk,
+            timeout=DASHBOARD_FIELDS_READ_TIMEOUT_SECS,
+        )
         if d.get("error"):
             return redact(f"Error: {d['error']}")
         return redact(_render_fields(d))
@@ -575,12 +218,32 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         page: dict[str, Any] = {}
         for key in ("model", "view", "theme"):
             part = args.get(key)
+            if part is None and key == "theme":
+                # Omitted, or dropped by the client as an empty object: the default look.
+                part = {"tokens": {}}
             if not isinstance(part, dict):
                 return (
                     f"Error: `{key}` must be an object -- a page is a `model`, a "
                     "`view` and a `theme`, and all three are saved together"
                 )
             page[key] = part
+        # Optional fourth: forwarded only when sent, so a save without it keeps the
+        # stored widgets exactly as it did before widgets existed.
+        widgets = args.get("widgets")
+        if widgets is not None:
+            from kiro_crew.widgets_preview import mcp_refusal
+
+            # Behind the `widgets` feature preview: refused before the gateway is
+            # called, so nothing is saved.
+            refusal = mcp_refusal(args)
+            if refusal is not None:
+                return refusal
+            if not isinstance(widgets, list):
+                return (
+                    "Error: `widgets` must be a list of widgets -- leave it out to "
+                    "keep the stored ones, or pass [] to remove them"
+                )
+            page["widgets"] = widgets
         sk, err = _strict_session_key()
         if err:
             return err
@@ -593,7 +256,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             # from. Shortened to a generic failure it would cost a cycle and teach
             # nothing.
             return redact(f"Error: {api_err}")
-        return redact(_render_saved(d.get("saved") or {}, d.get("verification")))
+        return redact(_render_saved(d.get("saved") or {}, d.get("verification"), reply=d))
 
     if name == "dashboard_templates":
         query = args.get("query")
@@ -651,7 +314,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             else f"template `{d.get('template_id')}`"
         )
         return redact(
-            f"LIVE: your crewmate's page is now version {d.get('instance_version')}, "
+            f"LIVE: your Bot's page is now version {d.get('instance_version')}, "
             f"{shown}. dashboard_rollback goes back to any earlier version." + _guide_tail(d)
         )
 
@@ -677,6 +340,15 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             "were on is still there to go back to." + _guide_tail(d)
         )
 
+    if name == mcp_panel_snapshot.TOOL_NAME:
+        sk, err = _strict_session_key()
+        if err:
+            return err
+        own, gateway = mcp_panel_snapshot.call_snapshot(sk, _get, _render_verification)
+        # The spool path and its numbers are this server's own and skip the pass, like
+        # ``kirocrew-computer``'s screenshot note; everything the gateway sent crosses it.
+        return own + (redact(gateway) if gateway else "")
+
     return f"Error: unknown tool '{name}'"
 
 
@@ -697,9 +369,7 @@ _ERROR_LABELS = {
 
 
 #: What the agent is told the page ran over, when it ran over anything.
-_SYNTHETIC = (
-    "a synthetic copy of your crewmate's current data (the same shape with invented values)"
-)
+_SYNTHETIC = "a synthetic copy of your Bot's current data (the same shape with invented values)"
 
 
 def _error_lines(verification: dict[str, Any]) -> list[str]:
@@ -733,7 +403,7 @@ def _render_verification(verification: Any) -> list[str]:
     if not isinstance(verification, dict):
         return []
     status = verification.get("status")
-    ran_over = _SYNTHETIC if verification.get("data") == "synthetic" else "your crewmate's data"
+    ran_over = _SYNTHETIC if verification.get("data") == "synthetic" else "your Bot's data"
     if status == "passed":
         lines = [
             f"verification: passed -- the page ran once over {ran_over} and raised no script errors."
@@ -765,23 +435,48 @@ def _render_verification(verification: Any) -> list[str]:
     return lines
 
 
-def _render_saved(saved: dict[str, Any], verification: Any = None) -> str:
-    """What was SAVED, the page check's verdict, and the one call that puts it live.
+def _render_saved(
+    saved: dict[str, Any], verification: Any = None, *, reply: dict[str, Any] | None = None
+) -> str:
+    """What was SAVED, the page check's verdict, the gateway's own checks, and the next call.
 
-    The verdict comes before the next step: a ``failed`` page is fixed and saved again
-    before it is applied.
+    The verdict and the checks come before the next step: a ``failed`` page is fixed
+    and saved again before it is applied. *reply* is the whole save reply, read for its
+    ``fields``, ``manual_fields``, ``shape_warnings`` and ``theme_warnings``, which the
+    crewmate has to see to act on: a reply that dropped them would check for nobody.
     """
+    reply = reply or {}
     lines = [
         f"SAVED as your dashboard package ({saved.get('fields')} field(s) in "
-        f"{saved.get('blocks')} block(s)). It is not live yet."
+        f"its page). It is not live yet."
     ]
     checked = _render_verification(verification)
     if checked:
         lines.append("")
         lines.extend(checked)
+        note = verification.get("note") if isinstance(verification, dict) else None
+        if isinstance(note, str) and note:
+            lines.append(f"  {note}")
+    rows = reply.get("fields")
+    if isinstance(rows, list) and rows:
+        lines.append("")
+        lines.append("Fields:")
+        for row in rows:
+            if isinstance(row, dict):
+                kind = row.get("type") or "untyped"
+                lines.append(f"  {row.get('field')} ({kind}) -- {row.get('source')}")
+    manual_note = reply.get("manual_note")
+    if reply.get("manual_fields") and isinstance(manual_note, str):
+        lines.append(f"  {manual_note}")
+    for key, head in (("shape_warnings", "Shape warnings"), ("theme_warnings", "Theme warnings")):
+        warned = reply.get(key)
+        if isinstance(warned, list) and warned:
+            lines.append("")
+            lines.append(f"{head}:")
+            lines.extend(f"  - {line}" for line in warned if isinstance(line, str))
     lines.append("")
     lines.append(
-        "Next: call dashboard_apply with no arguments to put it on your crewmate's "
+        "Next: call dashboard_apply with no arguments to put it on your Bot's "
         "Dashboard as a new version."
     )
     return "\n".join(lines)
@@ -814,7 +509,7 @@ def _render_templates(payload: dict[str, Any]) -> str:
     lines.append(
         f"{len(rows)} dashboard template{'' if len(rows) == 1 else 's'}"
         + (f" matching {query!r}" if query else "")
-        + (f"; your crewmate is on `{current}`." if current else ".")
+        + (f"; your Bot is on `{current}`." if current else ".")
     )
     for row in rows:
         if not isinstance(row, dict):
@@ -863,9 +558,24 @@ def _flatten(node: Any, prefix: str = "") -> list[str]:
         return []
     ntype = str(node.get("type", "?"))
     label = prefix or "(the whole value)"
+    hints: list[str] = []
+    keys = node.get("row_keys")
+    if isinstance(keys, list) and keys:
+        hints.append("row_keys: " + ", ".join(str(key) for key in keys))
+    if node.get("names_the_row"):
+        hints.append("names_the_row: " + str(node["names_the_row"]))
+    if node.get("row_note"):
+        hints.append(str(node["row_note"]))
+    nested = node.get("nested_rows")
+    if isinstance(nested, dict):
+        for name, row in nested.items():
+            if isinstance(row, dict):
+                child = _flatten({"type": "array", **row}, f"{label}[].{name}")
+                hints.append("nested rows (script only): {" + "; ".join(child) + "}")
+    suffix = (" [" + "; ".join(hints) + "]") if hints else ""
     if node.get("opaque") is True:
-        keyed = node.get("keyed_by")
-        return [f"{label}: object, keyed by {keyed}" if keyed else f"{label}: object, keyed by ids"]
+        keyed = node.get("keyed_by") or "ids"
+        return [f"{label}: object, keyed by {keyed}{suffix}"]
     properties = node.get("properties")
     if ntype == "object" and isinstance(properties, dict) and properties:
         out: list[str] = []
@@ -875,7 +585,17 @@ def _flatten(node: Any, prefix: str = "") -> list[str]:
     tail = " (may be null)" if node.get("nullable") else ""
     if ntype == "array":
         tail += " -- a path cannot reach inside it"
-    return [f"{label}: {ntype}{tail}"]
+    return [f"{label}: {ntype}{tail}{suffix}"]
+
+
+def _render_rendering(payload: dict[str, Any]) -> list[str]:
+    """The per-type rendering advice a page needs for a list, a record or a time."""
+    advice = payload.get("rendering")
+    if not isinstance(advice, dict) or not advice:
+        return []
+    lines = ["", "Drawing a type a data-dashboard-field cell shows raw:"]
+    lines.extend(f"  {kind}: {how}" for kind, how in advice.items() if isinstance(how, str))
+    return lines
 
 
 def _render_types(payload: dict[str, Any]) -> str:
@@ -890,12 +610,12 @@ def _render_types(payload: dict[str, Any]) -> str:
     rows = payload.get("types")
     if not isinstance(rows, list) or not rows:
         return (
-            "No data type came back, so there is nothing to bind a dashboard block to "
+            "No data type came back, so there is nothing to bind a dashboard field to "
             "yet. Tell the human: this gateway's fold registry answered empty."
         )
     lines = [
-        f"{len(rows)} data types you can bind a dashboard block to. Each one is a fold "
-        "of your crew log; bind a block by naming the type and a path from its list.",
+        f"{len(rows)} data types you can bind a dashboard field to. Each one is a fold "
+        "of your crew log; bind a field by naming the type and a path from its list.",
     ]
     unread = False
     for row in rows:
@@ -911,9 +631,6 @@ def _render_types(payload: dict[str, Any]) -> str:
         seq = row.get("folded_through")
         if isinstance(seq, int):
             lines.append(f"    folded through seq {seq}")
-        elif row.get("owner_served"):
-            unread = True
-            lines.append("    folded through: not read -- owner-served, see the note below")
         else:
             unread = True
             lines.append("    folded through: not read -- see the note below")
@@ -931,23 +648,17 @@ def _render_types(payload: dict[str, Any]) -> str:
         # answers a composing agent must not merge -- one is a fold it cannot see, the
         # other a fold that has consumed nothing -- and repeating the distinction on
         # every unread row would spend a screenful of the agent's context on one fact.
-        owner = str(payload.get("owner_served") or "")
         lines.append(
             "A type marked 'not read' has a position this call did not fetch, which is "
             "NOT the same as 0: 0 means that fold has consumed nothing, 'not read' "
             "means nobody looked. You may still bind to it."
-            + (
-                f" The `{owner}` fold is always this way here: only its own owner "
-                "serves it, so a generic read is refused by design."
-                if owner
-                else ""
-            )
         )
     lines.append(
         f"A path typed `{unknown}` is one this catalog could not type: the fold renders "
         "null until something fills it. Binding one is allowed and it may draw nothing, "
         "so prefer a path with a real type."
     )
+    lines.extend(_render_rendering(payload))
     return "\n".join(lines)
 
 
@@ -994,8 +705,9 @@ def _render_fields(payload: dict[str, Any]) -> str:
     lines: list[str] = []
     if not isinstance(template, dict):
         lines.append(
-            "You have no dashboard yet, so there is no field to write. Ask the human "
-            "to adopt a template for you."
+            "You have no dashboard page yet, so there is no field to write. Write your "
+            "own HTML page (view.html) with the dashboard skill: dashboard_save it, then "
+            "dashboard_apply it."
         )
     else:
         lines.append(
@@ -1058,9 +770,20 @@ def _render_fields(payload: dict[str, Any]) -> str:
             if not isinstance(row, dict):
                 continue
             times = "once" if row.get("count") == 1 else f"{row.get('count')} times"
-            fix = row.get("use_instead")
-            tail = f" -- use `{fix}` instead" if fix else f" -- {row.get('reason')}"
-            lines.append(f"  {times}: {row.get('code')} on `{row.get('field')}`{tail}")
+            fix, field, reason = row.get("use_instead"), row.get("field"), row.get("reason")
+            # A NAME mistake is corrected by another field. A VALUE mistake is
+            # corrected by a later write to the same one, so its lesson is the reason.
+            if fix and fix != field:
+                tail = f" -- use `{fix}` instead"
+            elif fix:
+                tail = (
+                    f" -- {reason} (a later write fixed it)"
+                    if reason
+                    else " -- a later write fixed it"
+                )
+            else:
+                tail = f" -- {reason}"
+            lines.append(f"  {times}: {row.get('code')} on `{field}`{tail}")
     elif isinstance(template, dict):
         lines.append("")
         lines.append("Your mistake book is empty: no write of yours has been refused.")
@@ -1092,6 +815,7 @@ def _render_fields(payload: dict[str, Any]) -> str:
             f"A refused write names the fields you could have used. Fix it from that "
             f"list and retry; after {budget} tries, ask the human."
         )
+    lines.extend(_render_rendering(payload))
     return "\n".join(lines)
 
 
@@ -1110,7 +834,11 @@ def _empty_value_for(field: str, sk: str) -> Any:
     refused by the write route as ``wrong_type``, and the next clear that can read
     the list writes ``{}``.
     """
-    d = _get("/api/agent-panel/dashboard/fields", session_key=sk)
+    d = _get(
+        "/api/agent-panel/dashboard/fields",
+        session_key=sk,
+        timeout=DASHBOARD_FIELDS_READ_TIMEOUT_SECS,
+    )
     rows = None if d.get("error") else d.get("fields")
     if isinstance(rows, list):
         for row in rows:
@@ -1135,17 +863,18 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
 #: than reading identity from its own process, and refuses a caller the gateway
 #: cannot name — so it is safe in the shareable set. Kept in step with
 #: ``mcp_discovery._MANAGED_SERVERS_CALLER_AWARE`` by a ratchet test.
-ADVERTISE_CALLER_IDENTITY = True
+ADVERTISE_CALLER_IDENTITY = SERVER.advertise_caller_identity
 
 
 def run_mcp_server() -> None:
     """Run the MCP stdio server — reads JSON-RPC from stdin, writes to stdout."""
+    # An enforced harness hands this server a one-time pickup in place of the secret
+    # it withholds (``agent_ipc_client``); redeem it before the first request, since
+    # listing the tools already reads the tool policy. A no-op once the early answers
+    # ran it (``mcp_entry.EARLY_ANSWERS``).
+    _redeem_pickup()
     run_mcp_stdio_loop(
-        SERVER_NAME,
-        SERVER_VERSION,
-        _list_tools,
-        _call_tool,
-        advertise_caller_identity=ADVERTISE_CALLER_IDENTITY,
+        SERVER.name, SERVER.version, _list_tools, _call_tool, **SERVER.loop_options()
     )
 
 

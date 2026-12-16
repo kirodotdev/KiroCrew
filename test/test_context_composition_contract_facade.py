@@ -30,6 +30,7 @@ import sys
 import types
 from pathlib import Path
 
+import composition_contract_checks
 import pytest
 from context_composition_contract_helpers import (  # noqa: F401 -- the fixture is requested by name
     _Rig,
@@ -178,7 +179,6 @@ _FACADE_IMPORTS: dict[str, tuple[str, str]] = {
     "read_member_briefing": ("kiro_crew.members", "read_member_briefing"),
     "read_member_rules": ("kiro_crew.members", "read_member_rules"),
     "redact_credentials": ("kiro_crew.security", "redact_credentials"),
-    "redact_exfiltration_urls": ("kiro_crew.security", "redact_exfiltration_urls"),
     "render_essentials": ("kiro_crew.member_essential_context", "render_essentials"),
     "render_folder_steering": ("kiro_crew.folder_steering", "render_folder_steering"),
     "render_omission_notice": ("kiro_crew.folder_steering", "render_omission_notice"),
@@ -225,10 +225,14 @@ _BUILDER_MEMBERS: dict[str, tuple[str, str]] = {
         "static",
         "(agent: 'str', project: 'str | None' = None, *, owner_template: 'str' = '') -> 'str'",
     ),
+    "_read_tab_notices": (
+        "method",
+        "(self, session_key: 'str | None', settles: 'list[Callable[[bool], None]]') -> 'str'",
+    ),
     "_remember_startup_lessons": ("method", "(self, session_key: 'str', block: 'str') -> 'None'"),
     "_resolve_agent_prompt": (
         "method",
-        "(self, agent: 'str | None', *, project: 'str | None', mode: 'str', session_key: 'str | None', is_cc: 'bool', private_owner: 'bool', session_start: 'bool') -> 'str'",
+        "(self, agent: 'str | None', *, project: 'str | None', mode: 'str', session_key: 'str | None', private_owner: 'bool', session_start: 'bool') -> 'str'",
     ),
     "_resolve_prompt_templates": (
         "static",
@@ -250,7 +254,7 @@ _BUILDER_MEMBERS: dict[str, tuple[str, str]] = {
     ),
     "build_message": (
         "method",
-        "(self, text: 'str', is_new_session: 'bool', session_key: 'str | None' = None, channel_id: 'str | None' = None, interactive: 'bool' = True, agent: 'str | None' = None, resumed: 'bool' = False, thread_ts: 'str | None' = None, workspace: 'str | None' = None, project: 'str | None' = None, memory_store: 'str | None' = None, user_display_name: 'str | None' = None, compressed_history: 'str | None' = None, mode: 'str' = '', blocks_reads: 'bool' = False, action_context: 'str | None' = None, thread_parent_text: 'str | None' = None, thread_meta: 'str | None' = None, provider_type: 'str | None' = None, minimal_context: 'bool' = False, *, runtime_source: 'str | None' = None, request_prefix_context: 'str | None' = None, exclude_last_n: 'int' = 0, thread_replies_text: 'str | None' = None, folder_path: 'str | None' = None, model_window: 'int | None' = None, board_tags: 'list[tuple[str, str]] | None' = None, user_text_range: 'tuple[int, int] | None' = None, user_span_out: 'list[int] | None' = None, needs_reinjection: 'bool' = False, context_groups: 'frozenset[str] | None' = None, member: 'str' = '', execution_context: 'Any' = None, context_provider: \"'ContextPromptProvider | None'\" = None, steering_dirs: 'tuple[str, ...]' = ()) -> 'tuple[str, HookResult]'",
+        "(self, text: 'str', is_new_session: 'bool', session_key: 'str | None' = None, channel_id: 'str | None' = None, interactive: 'bool' = True, agent: 'str | None' = None, resumed: 'bool' = False, thread_ts: 'str | None' = None, workspace: 'str | None' = None, project: 'str | None' = None, memory_store: 'str | None' = None, user_display_name: 'str | None' = None, compressed_history: 'str | None' = None, mode: 'str' = '', blocks_reads: 'bool' = False, action_context: 'str | None' = None, thread_parent_text: 'str | None' = None, thread_meta: 'str | None' = None, provider_type: 'str | None' = None, minimal_context: 'bool' = False, *, runtime_source: 'str | None' = None, request_prefix_context: 'str | None' = None, exclude_last_n: 'int' = 0, thread_replies_text: 'str | None' = None, folder_path: 'str | None' = None, model_window: 'int | None' = None, board_tags: 'list[tuple[str, str]] | None' = None, user_text_range: 'tuple[int, int] | None' = None, user_span_out: 'list[int] | None' = None, needs_reinjection: 'bool | None' = None, context_groups: 'frozenset[str] | None' = None, member: 'str' = '', execution_context: 'Any' = None, context_provider: \"'ContextPromptProvider | None'\" = None, steering_dirs: 'tuple[str, ...]' = ()) -> 'tuple[str, HookResult]'",
     ),
     "build_session_context": (
         "method",
@@ -272,7 +276,7 @@ _BUILDER_MEMBERS: dict[str, tuple[str, str]] = {
 
 #: Public functions defined on the facade, and their signatures.
 _PUBLIC_SIGNATURES = {
-    "build_cancelled_turn_preamble": "(conversation_log: \"'ConversationLog'\", session_key: 'str', *, user_cap: 'int' = 2000, assist_cap: 'int' = 2000) -> 'str'",
+    "build_cancelled_turn_preamble": "(conversation_log: \"'ConversationLog'\", session_key: 'str', *, user_cap: 'int' = 2000, assist_cap: 'int' = 2000, newest_request: 'bool' = False) -> 'str'",
     "build_interrupted_turn_preamble": "(messages: 'list[dict]', current: 'dict | None' = None, *, opener_inject_kinds: 'AbstractSet[str]' = frozenset(), user_cap: 'int' = 8000, assist_cap: 'int' = 4000) -> 'str'",
     "build_session_replay": "(conversation_log: \"'ConversationLog | None'\", session_key: 'str', *, exclude_last_n: 'int' = 0, model_window: 'int | None' = None, pending_messages: 'list[dict] | None' = None, current_message: 'dict | None' = None) -> 'str | None'",
     "cached_vector_store_entries": "() -> \"tuple[tuple[str, 'VectorMemoryStore'], ...]\"",
@@ -303,8 +307,9 @@ FACADE_LOGGER = "kiro_crew.context"
 #: The owners the facade composes. A module added or removed changes the
 #: composition, so the set is spelled out rather than globbed.
 OWNER_MODULES = frozenset(
-    """agent_spec budget delivery_records inclusion markers member member_gates
-    output_contract replay sections session_start store_admission turn turn_message""".split()
+    """agent_spec aws_access budget cancelled_turn_rows delivery_records inclusion markers
+    mcp_servers member member_gates output_contract replay sections session_start
+    store_admission tool_names turn turn_message worker_mcp""".split()
 )
 
 
@@ -356,9 +361,7 @@ def _imported_module(node: ast.ImportFrom) -> str:
     return OWNER_PACKAGE + (f".{node.module}" if node.module else "")
 
 
-class TestSurface:
-    def test_the_package_holds_exactly_the_composed_modules(self) -> None:
-        assert set(_owner_sources()) == OWNER_MODULES
+class TestSurface(composition_contract_checks.ThePackageHoldsExactlyTheComposedModules):
 
     def test_every_name_the_facade_defined_still_resolves(self) -> None:
         assert [name for name in _FACADE_DEFINED if not hasattr(ctx, name)] == []
@@ -470,7 +473,7 @@ class TestSurface:
         assert (OWNER_DIR / "__init__.py").is_file()
 
 
-class TestEagerOwners:
+class TestEagerOwners(composition_contract_checks.ThePackageInitImportsNothing):
     def test_the_facade_imports_every_owner_when_it_loads(self) -> None:
         tree = ast.parse(FACADE_PATH.read_text(encoding="utf-8"))
         imported = {
@@ -516,10 +519,6 @@ class TestEagerOwners:
             ) from None
         loaded = json.loads(out.stdout.splitlines()[-1])
         assert loaded == sorted(f"{OWNER_PACKAGE}.{stem}" for stem in OWNER_MODULES), out.stderr
-
-    def test_the_package_init_imports_nothing(self) -> None:
-        tree = ast.parse((OWNER_DIR / "__init__.py").read_text(encoding="utf-8"))
-        assert [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))] == []
 
 
 #: Every spelling a test uses to reach the facade module.
@@ -671,7 +670,7 @@ def _bare_seam_loads(source: str, seams: set[str]) -> list[str]:
     return sorted(set(hits), key=lambda hit: (int(hit.split(":")[0]), hit))
 
 
-class TestPlacement:
+class TestPlacement(composition_contract_checks.NoOwnerAnchorsAPathOnItsOwnFile):
     """The rules that keep a patch on the facade effective once the code has moved."""
 
     def test_owners_import_no_kiro_crew_module_at_module_scope(self) -> None:
@@ -833,11 +832,6 @@ class TestPlacement:
             if "logger" in vars(_owner(stem)):
                 assert _owner(stem).logger is ctx.logger is logging.getLogger(FACADE_LOGGER)
 
-    def test_no_owner_anchors_a_path_on_its_own_file(self) -> None:
-        for stem, source in _owner_sources().items():
-            names = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Name)]
-            assert not [n for n in names if n.id == "__file__"], stem
-
     def test_no_owner_defines_an_async_function(self) -> None:
         """Prompt assembly runs on a worker thread; the async store preparation
         that offloads its blocking reads stays on the facade."""
@@ -971,5 +965,9 @@ def _guidance(session_key: str) -> list[str]:
     from kiro_crew.context_assembly import turn
 
     return turn.interactive_guidance(
-        interactive=True, session_key=session_key, agent=None, minimal_context=False
+        interactive=True,
+        session_key=session_key,
+        agent=None,
+        minimal_context=False,
+        producer_is_user_facing=True,
     )

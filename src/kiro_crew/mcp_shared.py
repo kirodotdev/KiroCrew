@@ -56,13 +56,13 @@ from kiro_crew.port_resolution import resolve_client_port_src
 from kiro_crew.sel import sel
 from kiro_crew.session_directive import neutralize_markers
 from kiro_crew.session_token_sig import session_key_from_env_token
-from kiro_crew.validation import (
+from kiro_crew.validation_parts.field_engine import ValidationError
+from kiro_crew.validation_parts.wire_envelopes import (
     JSONRPC_INTERNAL_ERROR,
     JSONRPC_INVALID_PARAMS,
     JSONRPC_INVALID_REQUEST,
     JSONRPC_PARSE_ERROR,
     JsonRpcEnvelopeError,
-    ValidationError,
     build_tool_response,
     validate_jsonrpc_request,
     validate_jsonrpc_response,
@@ -137,8 +137,20 @@ def run_mcp_stdio_loop(
     advertise_caller_identity: bool = False,
     error_prefix_is_error: bool = False,
     reports_inflight: bool = False,
+    instructions: str = "",
+    tools_owner: Callable[..., Any] | None = None,
 ) -> None:
     """Generic MCP stdio server loop — reads JSON-RPC from stdin, writes to stdout.
+
+    *instructions* is the server's MCP ``instructions``: returned in the
+    ``initialize`` result when non-empty, so every harness that mounts the server
+    gets its usage text (``kiro_crew.mcp_instructions``).
+
+    *tools_owner* is the handler whose code location decides whether the managed
+    tool policy applies (:func:`kiro_crew.mcp_shared_policy.serves_managed_tools`),
+    *call_tool_fn* when omitted. A wrapper that checks and audits calls for another
+    module's handler names that handler, so the answer is the one the handler gets
+    when it is passed to this loop itself (``backend_sdk.serve_mcp_tools``).
 
     Tool calls run in a worker thread so the main read loop stays responsive to
     ``notifications/cancelled`` messages from the gateway. A cancel for a call
@@ -156,7 +168,12 @@ def run_mcp_stdio_loop(
     declared :data:`INFLIGHT_CAPABILITY_KEY` in ``initialize``, the loop sends
     :data:`INFLIGHT_NOTIFICATION` every :data:`INFLIGHT_REPORT_SECS` naming the
     parked ids still progressing, so the gateway's wedge detector never reads a
-    parked call as a hung one.
+    parked call as a hung one. A parked call whose request carried a
+    ``_meta.progressToken`` also gets an MCP ``notifications/progress`` every
+    :data:`PROGRESS_HEARTBEAT_SECS` while it is progressing, with its current
+    phase (:meth:`DeferredTool.progress_phase`) as the message: the heartbeat
+    that keeps a client's per-call silence timer from reading a long wait as a
+    lost call.
 
     That report is opt-in per server (*reports_inflight*). It exists for a loop
     that parks ``DeferredTool`` calls; a server whose every tool is synchronous
@@ -201,6 +218,8 @@ def run_mcp_stdio_loop(
             advertise_caller_identity=advertise_caller_identity,
             error_prefix_is_error=error_prefix_is_error,
             reports_inflight=reports_inflight,
+            instructions=instructions,
+            tools_owner=tools_owner,
         )
     finally:
         set_internal_caller(_prior_caller)
@@ -228,6 +247,7 @@ _OWNERS = (
     "kiro_crew.mcp_shared_wire",
     "kiro_crew.mcp_shared_calls",
     "kiro_crew.mcp_shared_policy",
+    "kiro_crew.mcp_shared_listing",
     "kiro_crew.mcp_shared_dispatch",
 )
 for _owner in _OWNERS:
@@ -239,14 +259,21 @@ sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.mcp_caller import set_current_tool_call_id  # noqa: F401
     from kiro_crew.mcp_shared_calls import (  # noqa: F401
+        _ANSWER_CODE_CHARS,
+        _ANSWER_CODE_MAX,
         CANCELLED_IDS_MAX,
         DEFERRED_PARKED_MAX,
         DEFERRED_STEP_STUCK_SECS,
         DEFERRED_STEP_WORKERS,
         INFLIGHT_REPORT_SECS,
         PENDING_CALLS_MAX,
+        PROGRESS_HEARTBEAT_SECS,
+        PROGRESS_NOTIFICATION,
+        PROGRESS_PHASE_MAX_CHARS,
         ToolCancelled,
+        _answer_code,
         _audit_safe_args,
         _AuditedDeferred,
         _declares_inflight_capability,
@@ -258,24 +285,48 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         call_tool_with_logging,
         drive_deferred,
         map_deferred,
+        progress_heartbeat,
+        request_progress_token,
     )
     from kiro_crew.mcp_shared_dispatch import (  # noqa: F401
+        _EOF_JOIN_SECS,
         _POLL_SECS,
         _WORKER_WAIT_SECS,
         JSONRPC_METHOD_NOT_FOUND,
+        _approved_tool_call_id,
         _tool_call_name,
         _WakePipe,
+    )
+    from kiro_crew.mcp_shared_listing import (  # noqa: F401
+        _EARLY,
+        ADVERTISED_MAX_LENGTH_CAP,
+        EARLY_FRAME_WAIT_SECS,
+        PROTOCOL_VERSION,
+        EarlyFrames,
+        StdioServer,
+        _answer_early,
+        _EarlyState,
+        caller_tool_policy,
+        initialize_result,
+        listable_tools,
+        serve_before_handlers,
+        take_early_frames,
+        within_policy,
     )
     from kiro_crew.mcp_shared_policy import (  # noqa: F401
         _EXCLUDED_TOOLS_CACHE_MAX,
         _FAILURE_MESSAGE_MAX,
         _MAX_WARNING_FAILURES,
+        _NEGATIVE_CACHE_PROBE_INTERVAL,
         _NEGATIVE_CACHE_TTL,
         _NO_INCLUDE,
         _PACKAGE_DIR,
         _POLICY_DETAIL_MAX_CHARS,
+        _RETIRED_POLICY_CACHE_MAX,
         _STARTUP_RACE_CACHE_TTL,
         _UNRESOLVED_REFUSES_CALL,
+        ID_PATTERN_STARTS,
+        REGISTRY_LOCAL_CONTROL_PLANE_FIELD,
         ToolPolicy,
         _ambient_audit_session,
         _excluded_tools_by_session,
@@ -285,14 +336,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _included_tools_by_session,
         _last_failure_class,
         _last_failure_time,
+        _last_probe_time,
         _last_startup_race_key,
         _last_startup_race_time,
         _parse_policy_include,
         _path_is_under,
+        _policy_last_used,
         _policy_session_key,
         _resolve_excluded_tools,
         _resolve_tool_policy,
+        _retired_policy,
+        _retired_policy_by_session,
         external_client_identity_note,
+        registry_identity_note,
         serves_managed_tools,
         spawned_without_gateway_identity,
     )
@@ -304,6 +360,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SKIP,
         STDIN_PUMP_MAX_FRAMES,
         _answer_unparseable,
+        _frame_within,
         _framing,
         _NoFrame,
         _read_message,
@@ -318,3 +375,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         notify,
         respond,
     )
+if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still served here
+    from kiro_crew.install_liveness import is_pooled_backend  # noqa: F401
+    from kiro_crew.mcp_listing_relay import RelayedFrames  # noqa: F401

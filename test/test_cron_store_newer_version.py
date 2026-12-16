@@ -13,6 +13,7 @@ import logging
 import time
 
 from kiro_crew.cron import CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 def _id(job) -> str:
@@ -40,7 +41,8 @@ def test_an_older_builds_save_keeps_a_newer_builds_fields_and_version(tmp_path, 
     svc = _service(tmp_path, monkeypatch)
     a = _id(svc.add_job(name="plain", message="m", cron_expr="0 9 * * *"))
     b = _id(svc.add_job(name="new-field", message="m", cron_expr="0 10 * * *"))
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
 
     def newer(doc):
         doc["version"] = 3
@@ -66,20 +68,22 @@ def test_a_store_from_this_version_round_trips_unchanged(tmp_path, monkeypatch):
     svc = _service(tmp_path, monkeypatch)
     svc.add_job(name="plain", message="m", cron_expr="0 9 * * *")
     a = _id(svc.add_job(name="other", message="m", every_secs=600))
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     older = CronService(base_dir=tmp_path)
     older.enable_job(a, enabled=False)
     older.enable_job(a, enabled=True)
     before = path.read_bytes()
     CronService(base_dir=tmp_path).enable_job(a, enabled=True)
     assert path.read_bytes() == before
-    assert json.loads(before)["version"] == 2
+    assert json.loads(before)["version"] == 3
 
 
 def test_a_known_field_this_build_changes_is_written_with_its_new_value(tmp_path, monkeypatch):
     svc = _service(tmp_path, monkeypatch)
     a = _id(svc.add_job(name="plain", message="m", cron_expr="0 9 * * *"))
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
 
     def newer(doc):
         for rec in doc["jobs"]:
@@ -97,7 +101,8 @@ def test_a_known_field_this_build_changes_is_written_with_its_new_value(tmp_path
 def test_a_known_field_this_build_clears_stays_cleared(tmp_path, monkeypatch):
     svc = _service(tmp_path, monkeypatch)
     a = _id(svc.add_job(name="plain", message="m", cron_expr="0 9 * * *"))
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     _edit(path, lambda doc: doc["jobs"][0].update({"managed_by": "installer:x"}))
     older = CronService(base_dir=tmp_path)
     job = next(j for j in older.list_jobs(include_disabled=True) if _id(j) == a)
@@ -109,11 +114,41 @@ def test_a_known_field_this_build_clears_stays_cleared(tmp_path, monkeypatch):
     assert "managed_by" not in by_id[a], "a value this build cleared is not restored"
 
 
+def test_a_released_app_origin_is_written_only_when_set_and_stays_cleared(tmp_path, monkeypatch):
+    from kiro_crew.cron_service.store import _KNOWN_JOB_KEYS
+
+    assert "released_app_origin" in _KNOWN_JOB_KEYS
+    svc = _service(tmp_path, monkeypatch)
+    a = _id(svc.add_job(name="plain", message="m", cron_expr="0 9 * * *"))
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _doc, by_id = _jobs_by_id(path)
+    assert "released_app_origin" not in by_id[a], "an unset origin writes no key"
+    assert CronService(base_dir=tmp_path).get_job(a).released_app_origin == ""
+
+    _edit(path, lambda doc: doc["jobs"][0].update({"released_app_origin": "shop"}))
+    older = CronService(base_dir=tmp_path)
+    job = older.get_job(a)
+    assert job.released_app_origin == "shop"
+    with older._file_lock():
+        older._save()
+    _doc, by_id = _jobs_by_id(path)
+    assert by_id[a]["released_app_origin"] == "shop"
+
+    job.released_app_origin = ""
+    with older._file_lock():
+        older._save()
+    _doc, by_id = _jobs_by_id(path)
+    assert "released_app_origin" not in by_id[a], "a value this build cleared is not restored"
+    assert CronService(base_dir=tmp_path).get_job(a).released_app_origin == ""
+
+
 def test_a_job_this_build_deletes_is_gone_with_its_unknown_keys(tmp_path, monkeypatch):
     svc = _service(tmp_path, monkeypatch)
     keep = _id(svc.add_job(name="keep", message="m", cron_expr="0 9 * * *"))
     gone = _id(svc.add_job(name="gone", message="m", cron_expr="0 10 * * *"))
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
 
     def newer(doc):
         for rec in doc["jobs"]:
@@ -131,7 +166,8 @@ def test_a_job_this_build_deletes_is_gone_with_its_unknown_keys(tmp_path, monkey
 def test_a_job_with_an_unknown_schedule_kind_still_never_fires(tmp_path, monkeypatch):
     svc = _service(tmp_path, monkeypatch)
     c = _id(svc.add_job(name="new-kind", message="m", cron_expr="* * * * *"))
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     _edit(path, lambda doc: doc["jobs"][0]["schedule"].update({"kind": "jittered"}))
     older = CronService(base_dir=tmp_path)
     job = next(j for j in older.list_jobs(include_disabled=True) if _id(j) == c)
@@ -146,7 +182,8 @@ def _store_with_newer_fields(tmp_path, monkeypatch, fields_by_name):
     """One job per name, saved by this build, then given that name's newer keys."""
     svc = _service(tmp_path, monkeypatch)
     ids = {n: _id(svc.add_job(name=n, message="m", cron_expr="0 9 * * *")) for n in fields_by_name}
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
 
     def newer(doc):
         for rec in doc["jobs"]:
@@ -207,7 +244,8 @@ def test_the_cap_keeps_a_job_at_the_cap_and_refuses_one_byte_over(tmp_path, monk
 def test_a_16_mib_top_level_key_from_a_newer_build_is_not_kept(tmp_path, monkeypatch):
     svc = _service(tmp_path, monkeypatch)
     a = _id(svc.add_job(name="plain", message="m", cron_expr="0 9 * * *"))
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     _edit(path, lambda doc: doc.update({"version": 3, "blob": "x" * (16 * 1024 * 1024)}))
     older = CronService(base_dir=tmp_path)
     older.enable_job(a, enabled=False)

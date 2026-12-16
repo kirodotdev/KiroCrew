@@ -4,29 +4,57 @@ them, and the public reads the routes serve.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any
 
 from kiro_crew import session_ledger
-from kiro_crew.crew_log.entry_types import DASHBOARD_FOLD_NAME, PANEL_FOLD_NAME
+from kiro_crew.config.paths import data_home
+from kiro_crew.crew_log.entry_types import (
+    CUSTOM_FOLD_NAME,
+    DASHBOARD_FOLD_NAME,
+    GOAL_FOLD_NAME,
+    OBJECTS_FOLD_NAME,
+    PANEL_FOLD_NAME,
+    WAITING_FOLD_NAME,
+)
 from kiro_crew.crew_log.errors import CODE_BAD_DATA, CrewLogError
 from kiro_crew.crew_log.projection_catalogue import (
+    CARRIED_FOLD_NAMES,
     KNOWN_TYPES,
     TREE_PROJECTION_NAMES,
+    WORKER_FOLD_NAME,
+    WORKERS_FOLD_NAME,
     WORKSTREAMS_FOLD_NAME,
     Projection,
 )
-from kiro_crew.crew_log.projection_kernel import Checkpoint, advance, projection_of, require_name
+from kiro_crew.crew_log.projection_kernel import (
+    Checkpoint,
+    advance,
+    carried_state,
+    projection_of,
+    require_name,
+)
 from kiro_crew.crew_log.projection_registry import _FOLDS
 from kiro_crew.crew_log.projection_session_log import open_session_log
 from kiro_crew.crew_log.projection_slot_memo import fold_slot_warm_revised
-from kiro_crew.crew_log.projection_work import _work_units
-from kiro_crew.crew_log.projection_workstreams import _board_closure_units, _workstreams_units
-from kiro_crew.crew_log.schema import KIND_SESSION
+from kiro_crew.crew_log.projection_workers import (
+    merge_render,
+    tree_seeded,
+    worker_units,
+    workers_children,
+    workers_units,
+)
+from kiro_crew.crew_log.projection_workstreams import _own_board_units, _workstreams_units
+from kiro_crew.crew_log.schema import KIND_SESSION, Entry
 from kiro_crew.crew_log.session_tree import OpenedRecord, log_rank_of
 from kiro_crew.crew_log.store import (
     session_units_for_slot,
     unit_header_created_at,
+    unit_header_slot,
     unit_opened_previous,
+    unit_opened_session_key,
+    unit_opening,
 )
 
 # The ledger fold reads a record whose semantics -- which phases end a workstream,
@@ -48,11 +76,11 @@ def fold_slot_checkpoint(name: str, unit_ids: Sequence[str], *, slot: str = "") 
     creation, and a unit with no crew log is skipped rather than refused -- a slot
     whose oldest unit was collected by retention still folds the ones it has.
 
-    A ``seq`` is comparable only WITHIN one file, so the guard :func:`advance`
-    applies is RE-BASED per unit: the state carries forward across units while the
-    seq restarts at each one. Without that, the second unit's entries would all sit
-    at or below the first unit's seq and be refused as a re-fold -- the collision
-    ``advance`` exists to name, arriving here for a legitimate reason.
+    A ``seq`` is comparable only WITHIN one file, so the position is RE-BASED per
+    unit: the state carries forward across units while the seq restarts at each one.
+    A single seq guard across them would refuse the second unit's entries as a
+    re-fold -- the collision :func:`advance` exists to name, arriving here for a
+    legitimate reason.
 
     The returned ``last_seq`` is the last entry folded from the NEWEST unit, which
     is the only figure a later read of the same slot can compare against; it is 0
@@ -67,23 +95,124 @@ def fold_slot_checkpoint(name: str, unit_ids: Sequence[str], *, slot: str = "") 
 
     *slot* is handed to a fold that declares ``bind_slot``, so a slot-keyed fold
     knows which slot it answers for before the first entry instead of guessing
-    it from that entry.
+    it from that entry. It also names whose ``session/carried`` entries apply: one
+    carried for this fold and slot replaces the state, so the units before it stop
+    changing the answer (:func:`~kiro_crew.crew_log.projection_kernel.carried_state`).
+    """
+    return fold_slot_checkpoints((name,), unit_ids, slot=slot)[name]
+
+
+def _from_record_one(unit_id: str) -> "Iterator[Entry] | None":
+    """Every entry of *unit_id* from its first record, or ``None`` when it has no log.
+
+    The one whole-unit read the cold slot folds below share
+    (:func:`fold_slot_checkpoints`, :func:`fold_joined_checkpoint`), each folding a
+    slot's units from record 1. ``test_crew_log_read_budget_gaps.py`` pins this file's
+    whole-unit read call sites, and this is one of them.
+    """
+    handle = open_session_log(unit_id)
+    if handle is None:
+        return None
+    return handle.iter_from(1, known=KNOWN_TYPES)
+
+
+def fold_slot_checkpoints(
+    names: Sequence[str], unit_ids: Sequence[str], *, slot: str = ""
+) -> "dict[str, Checkpoint]":
+    """:func:`fold_slot_checkpoint` for several folds over the SAME units, in one pass.
+
+    One read of every unit however many folds ask, which is what a carry needs when
+    several folds have no warm cell (:func:`carried_fold_states`). Each fold keeps its
+    own state and sees every entry in the order the single-fold form gives it, so each
+    answer is that form's answer; a single fold is this with one name.
+    """
+    specs = {name: _FOLDS[require_name(name)] for name in names}
+    states: dict[str, dict[str, Any]] = {}
+    for name, fold_spec in specs.items():
+        state = fold_spec.start()
+        if slot and fold_spec.bind_slot is not None:
+            fold_spec.bind_slot(state, slot)
+        states[name] = state
+    reached = 0
+    from kiro_crew.crew_log import read_budget
+
+    # A cold fold pass, counted as one (see ``read_budget.fold_scope``); a pass never raises.
+    with read_budget.fold_scope(slot, "+".join(specs)):
+        read_budget.note_origin("cold")
+        for unit_id in unit_ids:
+            entries = _from_record_one(unit_id)
+            if entries is None:
+                continue
+            last = 0
+            for entry in entries:
+                for name, fold_spec in specs.items():
+                    carried = carried_state(entry, name, slot) if slot else None
+                    if carried is not None:
+                        states[name] = carried
+                    else:
+                        fold_spec.step(states[name], entry)
+                last = entry.seq
+            reached = last
+    return {name: Checkpoint(name=name, last_seq=reached, state=states[name]) for name in specs}
+
+
+def fold_joined_checkpoint(name: str, unit_ids: Sequence[str], *, slot: str) -> "Checkpoint | None":
+    """:func:`fold_slot_checkpoint` over a join that leads with another spelling's units.
+
+    The ledger carry's fold when the slot's readers join units headed with another
+    spelling of it (:func:`~kiro_crew.session_ledger.ledger_carry_units`): a raw caller
+    key the gateway names the slot from, since a join that reads another conversation's
+    units carries nothing (``emit_session._joins_another_conversation``). Those units
+    come first, and that spelling is a slot of its own whose newest unit may carry ITS
+    ledger over units retention has since collected. A plain fold of *slot* skips that
+    carry, so here a carry a unit holds for its OWN header's slot replaces the state too,
+    while the fold is still inside the leading run of units headed with that one
+    spelling: the state there holds nothing but that spelling's earlier units, which is
+    exactly what its carry replaces. A carry for *slot* applies anywhere, as in the plain
+    fold. The slot's warm ledger read applies the same run
+    (``projection_slot_memo._leading_run``).
+
+    ``None`` when a unit headed with some other spelling, past that leading run, holds a
+    carry for its own slot: replacing the state there would drop what the units before it
+    folded, and folding over the carry would miss what it took over. The caller carries
+    nothing then, so nothing is closed and every unit stays.
     """
     fold_spec = _FOLDS[require_name(name)]
     state = fold_spec.start()
-    if slot and fold_spec.bind_slot is not None:
+    if fold_spec.bind_slot is not None:
         fold_spec.bind_slot(state, slot)
     reached = 0
-    for unit_id in unit_ids:
-        handle = open_session_log(unit_id)
-        if handle is None:
-            continue
-        grown = advance(
-            Checkpoint(name=name, last_seq=0, state=state),
-            handle.iter_from(1, known=KNOWN_TYPES),
-        )
-        state = grown.state
-        reached = grown.last_seq
+    from kiro_crew.crew_log import read_budget
+
+    # A cold fold pass, counted as one (see ``read_budget.fold_scope``); a pass never raises.
+    with read_budget.fold_scope(slot, name):
+        read_budget.note_origin("cold")
+        lead = ""
+        leading = True
+        for unit_id in unit_ids:
+            entries = _from_record_one(unit_id)
+            if entries is None:
+                continue
+            own = unit_header_slot(KIND_SESSION, unit_id) or ""
+            if own == slot:
+                own = ""
+            if own and leading and not lead:
+                lead = own
+            if own != lead:
+                leading = False
+            last = 0
+            for entry in entries:
+                carried = carried_state(entry, name, slot)
+                if carried is None and own:
+                    carried = carried_state(entry, name, own)
+                    if carried is not None and not leading:
+                        return None
+                if carried is not None:
+                    state = carried
+                else:
+                    fold_spec.step(state, entry)
+                last = entry.seq
+            reached = last
     return Checkpoint(name=name, last_seq=reached, state=state)
 
 
@@ -92,28 +221,281 @@ def fold_slot(name: str, unit_ids: Sequence[str], *, slot: str = "") -> Projecti
     return projection_of(fold_slot_checkpoint(name, unit_ids, slot=slot))
 
 
-def read_slot_projection(slot: str, name: str, *, also_slots: Sequence[str] = ()) -> Projection:
+def read_slot_projection(
+    slot: str, name: str, *, also_slots: Sequence[str] = (), cold: bool = True
+) -> Projection:
     """One slot-keyed projection for *slot*, folded over every unit it ran under.
 
     The units come from the fold's OWNER, not from a raw store listing. For the ledger
     that owner drops the units a permanent delete excluded and puts the recorded order
     ahead of the header clock, and a raw listing here would serve a different answer
     from the one every other reader gets -- including a deleted conversation's goal and
-    phase on a recycled slot key. A fold whose owner has no such rule falls through to
-    the store listing, which is what it would have used anyway. *also_slots* names
-    further slots whose units join the fold after those -- a caller that knows of a
-    party the record itself does not name yet (a worker bound before the board was
-    recorded) says so here.
+    phase on a recycled slot key. A fold whose owner has no such rule reads the slot's
+    units in succession (:func:`_slot_units_for_fold`), the order its carry folds them
+    in. *also_slots* names further slots whose units join the fold after those -- a
+    caller that knows of a party the record itself does not name yet (a worker bound
+    before the board was recorded) says so here.
+
+    ``cold=False`` is the request-path form: where the slot has no warm cell and no
+    usable savepoint it raises
+    :class:`~kiro_crew.crew_log.projection_slot_memo.SlotFoldNotReady` instead of folding
+    every unit (see :mod:`kiro_crew.crew_log.slot_prime`).
     """
+    if name == WORKERS_FOLD_NAME:
+        return _read_workers(slot, cold=cold)
+    checkpoint, revision = read_slot_state(slot, name, also_slots=also_slots, cold=cold)
+    return projection_of(checkpoint, revision=revision)
+
+
+def read_slot_state(
+    slot: str, name: str, *, also_slots: Sequence[str] = (), cold: bool = True
+) -> "tuple[Checkpoint, int]":
+    """The fold state :func:`read_slot_projection` renders, with its revision.
+
+    The same warm in-memory cell, for a reader that needs more of the state than the
+    rendered value carries (the usage fold's past turns). Never the ``workers`` fold,
+    whose value merges several cells. ``cold`` is :func:`read_slot_projection`'s.
+    """
+    if name == WORKERS_FOLD_NAME:
+        raise ValueError("the workers fold has no single state; read its projection")
     units = list(_slot_units_for_fold(slot, name))
+    own = len(units)
     known = set(units)
     for extra in also_slots:
         for unit_id in _supplemental_units(extra, name):
             if unit_id not in known:
                 known.add(unit_id)
                 units.append(unit_id)
-    checkpoint, revision = fold_slot_warm_revised(require_name(name), units, slot=slot)
-    return projection_of(checkpoint, revision=revision)
+    if len(units) == own:
+        return fold_slot_warm_revised(require_name(name), units, slot=slot, cold=cold)
+    # A LONGER list than every other reader of this cell builds. Folded in a throwaway
+    # cell -- no warm memo, no savepoint -- because the shared cell is keyed by slot and
+    # fold, not by list: a pass over these units would leave the cell holding a list the
+    # next ordinary read cannot continue, and would persist its savepoint beside the
+    # list's newest unit, which is another slot's unit, over that slot's own file. The
+    # value is the same either way for every fold but the ledger, whose warm cell also
+    # applies the own carry of the spelling its join leads with
+    # (``projection_slot_memo._leading_run``) and which no caller asks for here.
+    # shortcut: a full fold of every listed unit; it is the operator's rebuild, the only
+    # caller, which walks every slot anyway. Upgrade with the child-process backfill.
+    if not cold:
+        from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
+
+        raise SlotFoldNotReady(slot, name)
+    # Revision 0, below every cell's: a consumer that keeps the highest revision per
+    # (key, fold) must never prefer this one-off value over the shared cell's.
+    return fold_slot_checkpoint(require_name(name), units, slot=slot), 0
+
+
+def carried_fold_states(
+    slot: str,
+    newest: str,
+    names: "Sequence[str]" = tuple(CARRIED_FOLD_NAMES),
+    *,
+    units: "Mapping[str, Sequence[str]] | None" = None,
+) -> "dict[str, Checkpoint] | None":
+    """Each of *names*' own state for *slot*, with *newest* folded LAST: every carried
+    fold unless a caller names fewer.
+
+    What the ``session/carried`` entries written into *newest* record. Each fold is read
+    over the units its owner names (:func:`_carried_units`), in the owner's own order,
+    which is the order its reader folds them in: the carry is written into *newest*, so
+    the state at the carry is the one the units before it in that order led to, and a
+    unit read after it would lay its entries over the carry a second time. So that order
+    must end with *newest*; it is never moved there, since a reader would still fold the
+    units in the owner's order and read whatever the move put before the carry twice.
+    ``workers`` and ``worker`` are included as cells of their own --
+    :func:`read_slot_projection` serves them merged, but a carry replaces one cell. A tree fold is included for the tree *slot* roots,
+    over the units :func:`read_tree_projection` reads. No ``also_slots``: another slot's
+    unit carries that slot's own state.
+
+    A warm cell or a savepoint answers where one exists (``cold=False``); the folds left
+    cold are then folded together, one pass per distinct unit list, so a slot whose
+    cells are all cold is read once per list rather than once per fold. A warm ledger cell
+    applies the own carry of the spelling its join leads with inside that spelling's
+    units (``projection_slot_memo._leading_run``); a ledger whose join leads with units of
+    another spelling that may hold such a carry is folded cold through
+    :func:`fold_joined_checkpoint`, which applies it the same way. ``None`` when an
+    owner does not fold *newest* last, or that fold cannot apply such a carry: a carry no
+    reader of that fold would meet last is not a carry, and nothing is written.
+
+    *units*, when given, is each fold's unit list as :func:`carried_fold_units` gave it:
+    those lists are folded and none is listed again, so the carry folds exactly the units
+    whose tails it took.
+    """
+    from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
+
+    states: dict[str, Checkpoint] = {}
+    cold: dict[tuple[str, ...], list[str]] = {}
+    for name in sorted(names):
+        listed = tuple(_carried_units(slot, name, newest) if units is None else units.get(name, ()))
+        if not listed or listed[-1] != newest:
+            return None
+        joins_carries = name == LEDGER_FOLD_NAME and _may_hold_their_own_carry(
+            other_spelling_units(slot, listed)
+        )
+        if joins_carries:
+            joined = fold_joined_checkpoint(name, listed, slot=slot)
+            if joined is None:
+                return None
+            states[name] = joined
+            continue
+        try:
+            states[name] = fold_slot_warm_revised(name, listed, slot=slot, cold=False)[0]
+        except SlotFoldNotReady:
+            cold.setdefault(listed, []).append(name)
+    for listed, cold_names in cold.items():
+        states.update(fold_slot_checkpoints(cold_names, listed, slot=slot))
+    return states
+
+
+def carried_fold_units(
+    slot: str, newest: str, names: "Sequence[str]" = tuple(CARRIED_FOLD_NAMES)
+) -> "dict[str, tuple[str, ...]]":
+    """Each of *names*' unit list, as :func:`carried_fold_states` reads it, each computed once.
+
+    The slot's own units, the root board's for a tree fold, and the units of the other
+    spellings the ledger's join reads, *newest* included. A carry replaces what its folds
+    read from each of them, so an entry one of them gains after the fold read it would be
+    in no carry; the emitter takes each one's tail before the fold, hands these lists to
+    :func:`carried_fold_states` (``units=``) and checks each tail again before the carry
+    is written (``emit_session._write_carries``).
+    """
+    return {name: tuple(_carried_units(slot, name, newest)) for name in sorted(names)}
+
+
+def ledger_units_of_other_spellings(slot: str, newest: str) -> "tuple[str, ...]":
+    """The units the ledger carry into *newest* joins that are headed with another spelling.
+
+    What a slot's FIRST unit carries over when they are a raw caller key's the slot is
+    named from: it has no older unit of its own, and a ledger reader in it folds these
+    before it (:func:`~kiro_crew.session_ledger.ledger_carry_units`).
+    """
+    return other_spelling_units(slot, session_ledger.ledger_carry_units(slot, newest))
+
+
+def other_spelling_units(slot: str, units: "Sequence[str]") -> "tuple[str, ...]":
+    """*units* without the ones *slot* heads itself: the ones a join takes from other spellings."""
+    own = set(session_units_for_slot(slot))
+    return tuple(unit for unit in units if unit not in own)
+
+
+def _may_hold_their_own_carry(units: "Sequence[str]") -> bool:
+    """Whether any of *units* can hold a ledger carry for its own slot.
+
+    A ledger carry is written only into a unit whose opening states a session key
+    (:func:`~kiro_crew.session_ledger.ledger_carry_units`), so a unit whose opening states
+    none (an older build's, or a raw channel key's) holds none. One that cannot be read
+    may, so it counts.
+    """
+    return any(unit_opened_session_key(KIND_SESSION, unit) != "" for unit in units)
+
+
+def _carried_units(slot: str, name: str, newest: str) -> "tuple[str, ...]":
+    """The units the carried fold *name* is read over for *slot*: the ones its reader folds.
+
+    A slot fold's owner names them (:func:`_slot_units_for_fold`). A tree fold's reader
+    is :func:`read_tree_projection`, which folds the root board's own units
+    (:func:`tree_fold_units`) with *slot* as the root. The ledger's readers also join the
+    units headed with a caller's own spelling of the slot, so its carry is read over that
+    join, which takes the session key *newest*'s opening records
+    (:func:`~kiro_crew.session_ledger.ledger_carry_units`).
+    """
+    if name in TREE_PROJECTION_NAMES:
+        return tree_fold_units(slot, name)[0]
+    if name == LEDGER_FOLD_NAME:
+        return session_ledger.ledger_carry_units(slot, newest)
+    return _slot_units_for_fold(slot, name)
+
+
+#: Per ``(data home, crewmate slot)``, the part revisions the last ``workers`` read
+#: merged and the revision it was served at. Bounded: the oldest crewmate goes first.
+_WORKERS_REVISIONS: "dict[tuple[str, str], tuple[Any, int]]" = {}
+_WORKERS_REVISIONS_MAX = 512
+_WORKERS_REVISIONS_LOCK = threading.Lock()
+#: Held across ONE crewmate's whole ``workers`` read, from the first part to the
+#: revision, so a read that captured older parts cannot be handed a revision above one
+#: that captured newer parts and finished first. Striped by crewmate, a fixed set.
+_WORKERS_READ_LOCKS: "tuple[threading.Lock, ...]" = tuple(threading.Lock() for _ in range(64))
+
+
+def _read_workers(slot: str, *, cold: bool = True) -> Projection:
+    """``workers`` for crewmate *slot*: its own creates merged with each worker's row.
+
+    Each part is a warm cell of its own (:func:`fold_slot_warm_revised`): ``workers``
+    over the crewmate's units, and ``worker`` per child over that child's units
+    (:func:`~kiro_crew.crew_log.projection_workers.worker_units`). A worker that wrote
+    continues its own cell; every other part answers from the cell it holds.
+
+    The REVISION moves whenever any part's does: the merged value is new then, and a
+    consumer keeps the highest revision per (key, fold). A fresh one is minted when the
+    parts changed, never the highest part's -- a part that leaves the set (a worker
+    past the cap) would otherwise move the number backwards.
+    """
+    key = (str(data_home()), slot)
+    lock = _WORKERS_READ_LOCKS[hash(key) % len(_WORKERS_READ_LOCKS)]
+    if cold:
+        with lock:
+            return _read_workers_locked(slot, key, cold=cold)
+    # The request-path form must not wait out a COLD fold another read is doing under
+    # this stripe (a background prime of this crewmate, or of another one sharing the
+    # stripe): it answers "not ready" instead, the rule the per-cell lock follows.
+    from kiro_crew.crew_log.projection_slot_memo import (
+        _PRIMING_POLL_SECONDS,
+        SlotFoldNotReady,
+        any_cold_fold_running,
+    )
+
+    while not lock.acquire(timeout=_PRIMING_POLL_SECONDS):
+        if any_cold_fold_running(_WORKERS_PART_FOLDS):
+            raise SlotFoldNotReady(slot, WORKERS_FOLD_NAME)
+    try:
+        return _read_workers_locked(slot, key, cold=cold)
+    finally:
+        lock.release()
+
+
+#: The folds a ``workers`` read folds under its stripe lock.
+_WORKERS_PART_FOLDS: "frozenset[str]" = frozenset({WORKERS_FOLD_NAME, WORKER_FOLD_NAME})
+
+
+def _read_workers_locked(slot: str, key: "tuple[str, str]", *, cold: bool = True) -> Projection:
+    from kiro_crew.crew_log.projection_slot_memo import _minted_revision
+
+    seeded = tree_seeded()
+    own, own_revision = fold_slot_warm_revised(
+        WORKERS_FOLD_NAME, _slot_units_for_fold(slot, WORKERS_FOLD_NAME), slot=slot, cold=cold
+    )
+    parts = [own_revision]
+    workers: dict[str, Any] = {}
+    for child in workers_children(slot):
+        units = worker_units(child, units_in_succession(child))
+        if not units:
+            continue
+        cell, revision = fold_slot_warm_revised(WORKER_FOLD_NAME, units, slot=child, cold=cold)
+        workers[child] = _FOLDS[WORKER_FOLD_NAME].render(cell.state)
+        parts.append(revision)
+    value = merge_render(own.state, slot, workers)
+    signature = (tuple(parts), tuple(workers))
+    with _WORKERS_REVISIONS_LOCK:
+        held = _WORKERS_REVISIONS.get(key)
+        if not seeded:
+            # The unseeded session tree names no workers, so this value is provisional
+            # and vouches for no revision: the one read once it is seeded outranks it.
+            revision = 0
+        elif held is not None and held[0] == signature:
+            revision = held[1]
+        elif 0 in parts:
+            # A part read outside a warm memo vouches for no revision, so neither does
+            # the whole.
+            revision = 0
+        else:
+            revision = _minted_revision()
+            _WORKERS_REVISIONS.pop(key, None)
+            _WORKERS_REVISIONS[key] = (signature, revision)
+            while len(_WORKERS_REVISIONS) > _WORKERS_REVISIONS_MAX:
+                del _WORKERS_REVISIONS[next(iter(_WORKERS_REVISIONS))]
+    return Projection(name=WORKERS_FOLD_NAME, seq=own.last_seq, value=value, revision=revision)
 
 
 def _supplemental_units(slot: str, name: str) -> "tuple[str, ...]":
@@ -135,20 +517,38 @@ def _supplemental_units(slot: str, name: str) -> "tuple[str, ...]":
     return session_units_for_slot(slot)
 
 
-def units_in_succession(slot: str) -> "tuple[str, ...]":
+#: Each slot's units in succession, keyed by the slot's unit listing they were ordered
+#: from. The listing comes from the store's slot index, which re-checks a unit whose
+#: header was still unpublished when it was listed, so a unit that becomes provable later
+#: changes the key even though the root's stat does not move.
+_NEWEST_UNITS: "dict[str, tuple[tuple[Any, ...], tuple[str, ...]]]" = {}
+_NEWEST_UNITS_LIMIT = 1024
+#: The most units one slot's row may hold, in its key's listing and in its order alike.
+#: A slot with more is ordered on every ask, so no row grows past this.
+_NEWEST_UNITS_MAX_UNITS = 4096
+_newest_units_guard = threading.Lock()
+
+
+def newest_unit_in_succession(slot: str, *, strict: bool = False) -> str:
+    """The last of :func:`units_in_succession` for *slot*, or ``""``."""
+    units = units_in_succession(slot, strict=True) if strict else units_in_succession(slot)
+    return units[-1] if units else ""
+
+
+def units_in_succession(slot: str, *, strict: bool = False) -> "tuple[str, ...]":
     """The slot's session units ordered by DURABLE succession rather than by the clock.
 
     Read by every fold whose answer depends on which unit is folded LAST: ``usage``,
-    whose per-turn window trims from the front, and ``agentic``, which keeps the newest
+    whose context part keeps the newest turn and a ring of the newest rows, and ``agentic``, which keeps the newest
     value per field and so lets a predecessor folded last overwrite a newer one.
 
     The header fallthrough orders units by ``createdAt``, a wall-clock stamp: a clock
     that steps backward between two units of one slot -- an NTP correction, a VM
     resume -- sorts the genuinely-newer unit BEFORE its predecessor. The usage fold
-    appends each ``context/composed`` as a per-turn row and trims the OLDEST off the
-    front at ``CONTEXT_TURNS_LIMIT``, so an inverted order lands the newest unit's rows
-    at the front and the trim evicts them, keeping a retired session's rows as the
-    "newest" the panel draws.
+    keeps the newest composed turn and pushes each closed turn into a fixed ring that
+    drops the OLDEST row (``TREND_TURNS``), so an inverted order makes a retired
+    session's turn the "newest" the panel draws and can push the newest unit's rows
+    out of the ring.
 
     So the units are ordered by the ``previous_sid`` succession chain the store itself
     wrote -- each ``session/opened`` names the unit it replaced -- via the same
@@ -169,15 +569,69 @@ def units_in_succession(slot: str) -> "tuple[str, ...]":
     their ``createdAt`` header, and within a chain the ``previous_sid`` depth leads. That
     preserves every predecessor edge as a contiguous run and confines the wall clock to
     the one question the chain leaves open.
+
+    Cached on the slot's units. A unit's place in the succession is written once (header,
+    opening entry), so the order can only change when the slot's set of units does, and
+    a page or fold that asks on every read pays a few head reads per unit per change to
+    that set rather than per ask. A slot whose reads have not all settled (an opening
+    entry not landed yet, a header that did not read) is read again on every ask.
+
+    *strict* is passed to the slot listing (:func:`session_units_for_slot`): a listing
+    that cannot be made raises instead of reading as "no units".
     """
-    units = session_units_for_slot(slot)
+    if not slot:
+        return ()
+    # The default call keeps its one-argument shape, as callers and their stand-ins use it.
+    listing = session_units_for_slot(slot, strict=True) if strict else session_units_for_slot(slot)
+    identity: "tuple[Any, ...]" = (str(data_home()), listing)
+    with _newest_units_guard:
+        held = _NEWEST_UNITS.get(slot)
+    if held is not None and held[0] == identity:
+        return held[1]
+    units, settled = _succession(slot, listing)
+    # Cached only when the order was built from reads that all succeeded: every header's
+    # ``createdAt`` and every opening entry, landed. A unit whose opening entry has not
+    # been written yet, or whose read failed just now, is ordered on a default; caching
+    # that guess would outlive the read that would correct it. A landed opening entry is
+    # final, so a slot of many genuine chain starts (a conductor restarted many times)
+    # is cached too, instead of re-read on every relay into it from the writer thread.
+    if units and settled and len(listing) <= _NEWEST_UNITS_MAX_UNITS:
+        with _newest_units_guard:
+            _NEWEST_UNITS.pop(slot, None)
+            _NEWEST_UNITS[slot] = (identity, units)
+            while len(_NEWEST_UNITS) > _NEWEST_UNITS_LIMIT:
+                _NEWEST_UNITS.pop(next(iter(_NEWEST_UNITS)))
+    return units
+
+
+def _succession(
+    slot: str, units: "tuple[str, ...] | None" = None
+) -> "tuple[tuple[str, ...], bool]":
+    """*units* (the slot's listing, read now when not given) in succession, and whether
+    every read the order rests on succeeded."""
+    if units is None:
+        units = session_units_for_slot(slot)
     if len(units) < 2:
         # One unit (or none) has nothing to reorder, and the chain read is pure cost.
-        return units
+        return units, True
+    records, settled = succession_records(slot, units)
+    return order_in_succession(units, records), settled
+
+
+def succession_records(slot: str, units: "tuple[str, ...]") -> "tuple[list[OpenedRecord], bool]":
+    """The header and opening reads :func:`order_in_succession` orders *units* by, and
+    whether every one of them succeeded."""
     records = []
+    settled = True
     for unit_id in units:
         created = unit_header_created_at(KIND_SESSION, unit_id)
         previous = unit_opened_previous(KIND_SESSION, unit_id)
+        settled = settled and isinstance(created, int)
+        if settled and previous is None:
+            # None is both "starts a chain" and "could not be read". Only a landed opening
+            # entry that names no predecessor makes it the first.
+            landed, named = unit_opening(KIND_SESSION, unit_id)
+            settled = landed and named is None
         records.append(
             OpenedRecord(
                 sid=unit_id,
@@ -187,6 +641,19 @@ def units_in_succession(slot: str) -> "tuple[str, ...]":
                 previous_sid=previous,
             )
         )
+    return records, settled
+
+
+def order_in_succession(
+    units: "tuple[str, ...]", records: "Sequence[OpenedRecord]"
+) -> "tuple[str, ...]":
+    """*units* (the store's listing order) in the order :func:`units_in_succession` gives.
+
+    *records* are their reads (:func:`succession_records`); a predecessor among no record
+    is absent, so it stops a chain walk. Pure: retention orders a slot with and without
+    a unit by this one rule (``retention_joins``).
+    """
+    records = [record for record in records if record.sid in units]
     by_sid = {record.sid: record for record in records}
     rank = log_rank_of(records)
     # The store's own listing order, which is the creation order it established and the
@@ -233,19 +700,35 @@ def units_in_succession(slot: str) -> "tuple[str, ...]":
 
 
 def _slot_units_for_fold(slot: str, name: str) -> "tuple[str, ...]":
-    """The units *name* is folded over for *slot*, as that fold's owner defines them."""
+    """The units *name* is folded over for *slot*, as that fold's owner defines them.
+
+    Never the header clock's order. A carried fold's carry is folded over this same list
+    (:func:`carried_fold_states`), so a unit holding a carry must come after every unit
+    that carry already holds. A backward
+    clock step between two units of one slot lists the newer one first, and a later carry
+    would then read the older one again after it and keep that copy once both are
+    collected. The folds whose owner keeps a recorded order read it; every other one
+    reads the durable ``previous_sid`` succession (:func:`units_in_succession`).
+    """
     if name == LEDGER_FOLD_NAME:
         return session_ledger.crew_log_units(slot)
     if name == "work":
-        return _work_units(slot, session_ledger.work_crew_log_units(slot))
+        # The board's OWN units and nothing else. A bound worker's report is written by
+        # the gateway into the conductor's unit as well as the worker's
+        # (``api_work_report``), so the board is complete without reading -- or walking
+        # the binds to find -- any worker's log.
+        return session_ledger.work_crew_log_units(slot)
     if name == WORKSTREAMS_FOLD_NAME:
-        # The same units the ``work`` fold reads -- the conductor's, then every bound
-        # worker's -- because one session appends its work records AND its turn closers
-        # to one crew log, so the files carrying the boards are the files carrying the
-        # spend. No wider: the fold answers for the boards THIS slot reaches, and
-        # reading a slot nothing here binds would be a scan for data no reader asked
-        # for.
+        # The board's own units, like ``work``: a bound worker's charges and a nested
+        # board's records are relayed into them (``work_relay``), so the project report
+        # needs no worker's log.
         return _workstreams_units(slot)
+    if name == WORKERS_FOLD_NAME:
+        # The crewmate's own units: its creates. Each worker's own log is read by that
+        # worker's ``worker`` cell, merged in by :func:`_read_workers`.
+        return workers_units(slot, units_in_succession(slot))
+    if name == WORKER_FOLD_NAME:
+        return worker_units(slot, units_in_succession(slot))
     if name == PANEL_FOLD_NAME:
         # NOT the header fallthrough. A header's ``createdAt`` is stamped once and never
         # rewritten, so a backward clock step between two units of one slot would order
@@ -259,14 +742,22 @@ def _slot_units_for_fold(slot: str, name: str) -> "tuple[str, ...]":
         # units would evict the newest unit's rows and keep a retired session's. Order by
         # the durable succession chain instead of the header clock.
         return units_in_succession(slot)
-    if name == DASHBOARD_FOLD_NAME:
+    if name in (DASHBOARD_FOLD_NAME, CUSTOM_FOLD_NAME):
         # Nor here, and for the reason the panel fold gives: this fold keeps the LATEST
         # value per field, so whichever unit is folded last wins each cell. A backward
         # clock step between two units of one slot sorts the retired unit last under the
         # header clock, and its stale value would then overwrite a value the live session
         # wrote and the write path accepted -- silently, because both are well-formed.
+        # The custom fold keeps the latest record per TYPE and is the same case.
         return units_in_succession(slot)
-    return session_units_for_slot(slot)
+    if name in (GOAL_FOLD_NAME, WAITING_FOLD_NAME, OBJECTS_FOLD_NAME):
+        # The same reason again: each keeps the NEWEST snapshot whole, so a retired
+        # session sorted last by its header clock would bring back an old goal or a
+        # question already answered. ``objects`` keeps the newest read per subject.
+        return units_in_succession(slot)
+    # Every other fold, ``status`` and ``mistakes`` among them: each counts or appends
+    # what it folds, so a unit read twice doubles it (see above).
+    return units_in_succession(slot)
 
 
 # --------------------------------------------------------------------------- #
@@ -278,12 +769,10 @@ def tree_fold_units(root: str, name: str) -> "tuple[tuple[str, ...], int]":
     """The units *name* is folded over for the tree rooted at *root*, and how many the
     selection refused.
 
-    THE THIRD KEY KIND'S unit resolver, and the reason it is a third kind: this answer is
-    not a property of the key. It walks what the record SAYS -- the root's own units,
-    every worker those units recorded a bind for, and every board those workers conduct,
-    to closure (:func:`_board_closure_units`) -- so a bind appended after the last read
-    changes the population with nothing about *root* having changed. A slot fold's units
-    come from the store's listing for one slot and cannot do that.
+    The root board's OWN units only (:func:`_own_board_units`). A nested board's records
+    are relayed up into its parent's log by the gateway (``work_relay``), so each board
+    of the tree is already in the root's units and no bind is walked and no other
+    board's log is opened to find them.
     """
     if require_name(name) not in TREE_PROJECTION_NAMES:
         # The same refusal shape ``require_name`` raises for a name the registry does not
@@ -296,7 +785,7 @@ def tree_fold_units(root: str, name: str) -> "tuple[tuple[str, ...], int]":
             code=CODE_BAD_DATA,
             field="name",
         )
-    return _board_closure_units(root)
+    return _own_board_units(root)
 
 
 def fold_tree_checkpoint(name: str, root: str) -> Checkpoint:
@@ -313,46 +802,67 @@ def fold_tree_checkpoint(name: str, root: str) -> Checkpoint:
 
     The refused-unit count is NOT returned here. It belongs to the rendered value (the
     fold's ``dropped``), and it is folded in as the state's own ``omitted`` so that a
-    checkpoint resumed from a savepoint cannot read it as zero.
+    checkpoint resumed from a savepoint cannot read it as zero. It is added AFTER the
+    units, so a ``session/carried`` met on the way, which replaces the state, does not
+    take it with the state it replaces.
+
+    The root is also the slot a ``session/carried`` names (``carried_state``): the root
+    board's newest unit carries the tree over the units before it, and this applies it
+    the way :func:`read_tree_projection`'s cell does.
     """
     fold_spec = _FOLDS[require_name(name)]
     units, dropped = tree_fold_units(root, name)
     state = fold_spec.start()
     if fold_spec.bind_slot is not None:
         fold_spec.bind_slot(state, root)
-    state["omitted"] = state.get("omitted", 0) + dropped
     reached = 0
-    for unit_id in units:
-        handle = open_session_log(unit_id)
-        if handle is None:
-            continue
-        grown = advance(
-            Checkpoint(name=name, last_seq=0, state=state),
-            handle.iter_from(1, known=KNOWN_TYPES),
-        )
-        state = grown.state
-        reached = grown.last_seq
+    from kiro_crew.crew_log import read_budget
+
+    # A cold fold pass, counted as one (see ``read_budget.fold_scope``); a pass never raises.
+    with read_budget.fold_scope(root, name):
+        read_budget.note_origin("cold")
+        for unit_id in units:
+            handle = open_session_log(unit_id)
+            if handle is None:
+                continue
+            grown = advance(
+                Checkpoint(name=name, last_seq=0, state=state),
+                handle.iter_from(1, known=KNOWN_TYPES),
+                slot=root,
+            )
+            state = grown.state
+            reached = grown.last_seq
+    state["omitted"] = state.get("omitted", 0) + dropped
     return Checkpoint(name=name, last_seq=reached, state=state)
 
 
 def read_tree_projection(root: str, name: str) -> Projection:
     """One tree-keyed projection for the tree rooted at *root*. The read a block gets.
 
-    COLD every time, and that is the posture the key kind earns rather than an omission:
-    a warm cell would be invalidated by growth in ANY member's log, including a member
-    the cell did not know existed, and there is no publisher for that event. So this fold
-    is lazy, has no bus scope, and belongs on a page load and on a refetch -- which the
-    controller contract already covers, since a gap triggers a full refetch anyway.
+    Folded over the root's own units (:func:`tree_fold_units`) in the root's warm cell,
+    the same cell a slot fold uses: a read with nothing new appended reads no entry, and
+    after a restart the fold resumes from its savepoint. The cell is keyed by the root as
+    its slot, so a ``session/carried`` the root's newest unit holds for this fold
+    replaces the state, and the root's older units may be collected.
 
     Its production caller is the dashboard controller:
     :meth:`kiro_crew.dashboard.handlers.member_dashboard_fields.LivePage._read_trees`,
     reached from ``GET /api/members/{slug}/dashboard`` when the page's model binds a
-    tree fold, and again from that route's refetch. The controller calls it on arm and
-    on refetch and never from the fold worker, which is what keeps this read off the
-    thread that folds.
+    tree fold, and again from that route's refetch. It is never called from the fold
+    worker.
 
     BOTH routes that take a fold name -- the owner's per-session read and the internal
     per-unit one -- REFUSE a tree-keyed name rather than folding the one unit they
     address, so this is the only way in.
     """
-    return projection_of(fold_tree_checkpoint(require_name(name), root))
+    fold_name = require_name(name)
+    units, dropped = tree_fold_units(root, fold_name)
+    checkpoint, revision = fold_slot_warm_revised(fold_name, list(units), slot=root)
+    projected = projection_of(checkpoint, revision=revision)
+    if dropped and isinstance(projected.value, dict):
+        # The refused count belongs to this read's selection, not to the cell's state.
+        value = {**projected.value, "dropped": int(projected.value.get("dropped", 0)) + dropped}
+        projected = Projection(
+            name=projected.name, seq=projected.seq, value=value, revision=projected.revision
+        )
+    return projected

@@ -20,6 +20,7 @@ from kiro_crew.subagent import (
     SubagentManager,
     _describe_exception,
 )
+from kiro_crew.testing.wait import finished
 
 
 @pytest.fixture()
@@ -66,6 +67,49 @@ class TestDescribeException:
         except RuntimeError as outer:
             rendered = _describe_exception(outer)
         assert rendered == "RuntimeError: wrapper <- caused by KeyError: 'lessons'"
+
+    def test_a_cause_its_wrapper_already_quotes_is_named_not_repeated(self):
+        """The KAS refusal wraps one sentence twice; the remedy must read once.
+
+        ``install_pinned_engine`` folds ``KasHostUnsupported``'s text into a
+        ``KasBundleError``, and the KAS harness folds that into an
+        ``AcpRuntimeError``. Each wrapper quotes its cause, so rendering every
+        link's message writes the same remedy three times.
+        """
+        from kiro_crew.acp import kas_bundle, kas_engine_install, session_handle
+
+        inner = "This host's glibc 2.26 is older than the 2.28 the KAS engine needs."
+        try:
+            try:
+                try:
+                    raise kas_bundle.KasHostUnsupported(inner)
+                except kas_bundle.KasHostUnsupported as host:
+                    raise kas_bundle.KasBundleError(
+                        kas_engine_install.offline_install_message(str(host))
+                    ) from host
+            except kas_bundle.KasBundleError as bundle:
+                raise session_handle.AcpRuntimeError(f"route. {bundle}") from bundle
+        except session_handle.AcpRuntimeError as outer:
+            rendered = _describe_exception(outer)
+            outer_message = str(outer)
+
+        assert rendered == (
+            f"kiro_crew.acp.session_handle.AcpRuntimeError: {outer_message} <- caused by "
+            "kiro_crew.acp.kas_bundle.KasBundleError <- caused by "
+            "kiro_crew.acp.kas_bundle.KasHostUnsupported"
+        )
+        assert rendered.count(inner) == 1
+
+    def test_a_short_cause_that_appears_in_its_wrapper_by_chance_keeps_its_text(self):
+        """``'0'`` is inside ``'step 10 failed'`` without the wrapper quoting it."""
+        try:
+            try:
+                raise KeyError(0)
+            except KeyError as key:
+                raise RuntimeError("step 10 failed") from key
+        except RuntimeError as outer:
+            rendered = _describe_exception(outer)
+        assert rendered == "RuntimeError: step 10 failed <- caused by KeyError: 0"
 
     def test_suppressed_context_is_not_reported_as_a_cause(self):
         """``from None`` means the author said the context is unrelated."""
@@ -163,38 +207,44 @@ class TestTombstoneResolvesRecoveryAction:
 
         assert self._recovery(agent_root, "withresult") == "result_available"
 
-    def test_a_result_without_the_complete_flag_is_a_fragment(self, agent_root):
-        """A non-empty file without the flag is an opening sentence, not an answer."""
+    @pytest.mark.parametrize(
+        ("agent_id", "result_text", "cause", "expected"),
+        [
+            # A non-empty file without the flag is an opening sentence, not an answer.
+            pytest.param(
+                "fragmented",
+                "an opening sentence",
+                "error",
+                "partial_result",
+                id="test_a_result_without_the_complete_flag_is_a_fragment",
+            ),
+            pytest.param(
+                "noresult",
+                None,
+                "timeout",
+                "notification_pending",
+                id="test_no_result_still_owes_the_user_a_notification",
+            ),
+            # The rule is non-empty, not merely present: a 0-byte file recovers nothing.
+            pytest.param(
+                "emptyresult",
+                "",
+                "reaped",
+                "notification_pending",
+                id="test_an_empty_result_file_is_not_a_result",
+            ),
+        ],
+    )
+    def test_without_a_complete_result(self, agent_root, agent_id, result_text, cause, expected):
         from kiro_crew.subagent_persistence import create_agent_folder
 
-        create_agent_folder("fragmented", task="t")
-        (agent_root / "fragmented" / "result.txt").write_text(
-            "an opening sentence", encoding="utf-8"
-        )
+        create_agent_folder(agent_id, task="t")
+        if result_text is not None:
+            (agent_root / agent_id / "result.txt").write_text(result_text, encoding="utf-8")
 
-        SubagentManager._write_tombstone(SubagentInfo(id="fragmented", task="t"), "error")
+        SubagentManager._write_tombstone(SubagentInfo(id=agent_id, task="t"), cause)
 
-        assert self._recovery(agent_root, "fragmented") == "partial_result"
-
-    def test_no_result_still_owes_the_user_a_notification(self, agent_root):
-        from kiro_crew.subagent_persistence import create_agent_folder
-
-        create_agent_folder("noresult", task="t")
-
-        SubagentManager._write_tombstone(SubagentInfo(id="noresult", task="t"), "timeout")
-
-        assert self._recovery(agent_root, "noresult") == "notification_pending"
-
-    def test_an_empty_result_file_is_not_a_result(self, agent_root):
-        """The rule is non-empty, not merely present: a 0-byte file recovers nothing."""
-        from kiro_crew.subagent_persistence import create_agent_folder
-
-        create_agent_folder("emptyresult", task="t")
-        (agent_root / "emptyresult" / "result.txt").write_text("", encoding="utf-8")
-
-        SubagentManager._write_tombstone(SubagentInfo(id="emptyresult", task="t"), "reaped")
-
-        assert self._recovery(agent_root, "emptyresult") == "notification_pending"
+        assert self._recovery(agent_root, agent_id) == expected
 
 
 class TestTerminalArmUsesTheDescription:
@@ -202,7 +252,6 @@ class TestTerminalArmUsesTheDescription:
 
     @pytest.mark.asyncio
     async def test_run_records_the_exception_type(self, agent_root):
-        import asyncio
         from unittest.mock import AsyncMock, MagicMock, patch
 
         from kiro_crew.subagent_persistence import create_agent_folder
@@ -227,7 +276,7 @@ class TestTerminalArmUsesTheDescription:
             patch.object(manager, "_fire_event", new_callable=AsyncMock),
             patch.object(manager, "_on_done", new_callable=AsyncMock),
         ):
-            await asyncio.wait_for(manager._run(info), timeout=10)
+            await finished(manager._run(info), "the run settling", timeout=10)
 
         assert info.error == "sqlite3.InterfaceError: bad parameter or other API misuse"
         tomb = json.loads(

@@ -22,6 +22,13 @@ from cli_helpers import (  # noqa: F401 -- the autouse fixture registers by impo
     _doctor_reads_the_warm_probe_cache,
     _TestChatPermissionRequestHarness,
 )
+from redaction_structured_cases import github_classic
+
+from kiro_crew.hooks import GATE_TIERS
+from kiro_crew.testing.wait import async_wait_until, default_timeout
+
+#: A credential the plan redacts: a GitHub classic token with a valid checksum.
+_SECRET = github_classic(seed=61)
 
 
 class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
@@ -57,6 +64,9 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
         # being protected, and an audit record must not restate it.
         assert sels[0]["error"] == "hook_deny"
         assert "169.254.169.254" not in json.dumps(sels[0])
+        # The row names the real gate's rule that refused, from the gate's own table.
+        rules = {t.name for t in GATE_TIERS} | {r.name for t in GATE_TIERS for r in t.rules}
+        assert sels[0]["metadata"]["rule_id"] in rules
         # The reason still reaches the terminal, and it has to be the REAL one:
         # `is_shell` with no command also denies, via the gate's deny-by-default
         # backstop, so "it was denied" would pass just as well when the command
@@ -114,7 +124,7 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
             ),
             # No canonical name: the title is all there is, so scrub it -- SEL
             # does not redact for its callers.
-            (dict(title="deploy with AKIAIOSFODNN7EXAMPLE"), None, "AKIAIOSFODNN7EXAMPLE"),
+            (dict(title=f"deploy with {_SECRET}"), None, _SECRET),
         ],
     )
     async def test_the_audited_identity_is_not_model_authored(
@@ -130,7 +140,13 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "answer,call,outcome",
-        [("a", ("approve", 7, False), "allowed"), ("d", ("reject", 7, False), "denied")],
+        [
+            ("y", ("approve", 7, False), "allowed"),
+            ("n", ("reject", 7, False), "denied"),
+            # The pre-Kiro-CLI keys still answer the same way for one release.
+            ("a", ("approve", 7, False), "allowed"),
+            ("d", ("reject", 7, False), "denied"),
+        ],
     )
     async def test_the_turn_completes_whatever_the_human_answers(
         self, monkeypatch, capsys, answer, call, outcome
@@ -148,8 +164,25 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
         # A prefix match reads `abort` as an allow -- the opposite of intent.
         # The other rejects are what a person types when a single-key prompt did
         # not register, plus the do-nothing answers.
-        [(a, True) for a in ("a", "A", " a ", "a\n")]
-        + [(a, False) for a in ("abort", "allow", "always", "wait", "ad", "x", "", EOFError)],
+        [(a, True) for a in ("y", "Y", " y ", "y\n", "a", "A", " a ", "a\n")]
+        + [
+            (a, False)
+            for a in (
+                "yes",
+                "yank",
+                "yn",
+                "n",
+                "no",
+                "abort",
+                "allow",
+                "always",
+                "wait",
+                "ad",
+                "x",
+                "",
+                EOFError,
+            )
+        ],
     )
     async def test_only_the_exact_allow_token_approves(self, monkeypatch, answer, allows):
         provider, sels, _ = await self._drive(monkeypatch, answer=answer)
@@ -157,11 +190,43 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
         assert [s["outcome"] for s in sels] == ["allowed" if allows else "denied"]
 
     @pytest.mark.asyncio
+    async def test_the_prompt_advertises_kiro_clis_keys_not_the_legacy_ones(self, monkeypatch):
+        """`kiro-cli chat` asks [y/n/t]; this prompt shows the same y / n so a
+        habitual `y` is not read as a refusal. The legacy a / d still work but
+        are not advertised."""
+        _, _, reads = await self._drive(monkeypatch, answer="n")
+        prompt = reads["prompts"][0]
+        assert "[y] allow once" in prompt
+        assert "[n] deny (default)" in prompt
+        assert "[a]" not in prompt and "[d]" not in prompt
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", ["t", "T", " t ", "t\n"])
+    async def test_kiro_clis_trust_key_denies_and_says_why(self, monkeypatch, capsys, answer):
+        """Kiro CLI's `t` trusts the tool for the session. There is no session
+        grant here, so it denies -- approving once would leave the person
+        believing later calls are trusted -- and the notice names the key that
+        does allow."""
+        provider, sels, reads = await self._drive(monkeypatch, answer=answer)
+        assert provider.calls == [("reject", 7, False)]
+        assert [s["outcome"] for s in sels] == ["denied"]
+        assert reads["n"] == 1
+        out = capsys.readouterr().out
+        assert "trusting a tool for the session is not available" in out
+        assert "Answer y to allow each call once" in out
+
+    @pytest.mark.asyncio
+    async def test_only_the_trust_key_prints_the_trust_notice(self, monkeypatch, capsys):
+        for answer in ("trust", "n", "y"):
+            await self._drive(monkeypatch, answer=answer)
+            assert "not available in kirocrew chat" not in capsys.readouterr().out
+
+    @pytest.mark.asyncio
     async def test_no_answer_grants_a_persistent_approval(self, monkeypatch):
         """There is no "always allow": a backend that records one stops sending
         permission requests for matching calls, and a request never sent is a
         call this ladder never runs and never audits."""
-        for answer in ("a", "w", "always"):
+        for answer in ("y", "a", "t", "w", "always"):
             provider, _, reads = await self._drive(monkeypatch, answer=answer)
             assert all(not always for kind, _, always in provider.calls if kind == "approve")
         # The prompt must not advertise an option the responder cannot honour.
@@ -213,7 +278,7 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
             # Capped, with the cut made explicit.
             ("echo " + "x" * 400, "... [truncated]", "x" * 400),
             # Redacted on the way to the screen.
-            ("deploy --key AKIAIOSFODNN7EXAMPLE", None, "AKIAIOSFODNN7EXAMPLE"),
+            (f"deploy --key {_SECRET}", None, _SECRET),
             # Nothing to show for a non-shell call.
             (None, None, "Command:"),
         ],
@@ -257,8 +322,10 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
 
         async def _ticker():
             while True:
-                # flake-ok: pre-existing 10 ms loop-side ticker, moved verbatim; the prompt thread waits on the event it sets
-                await asyncio.sleep(0.01)
+                # The prompt thread waits on the event this ticker sets.
+                await asyncio.sleep(
+                    0.01
+                )  # flake-ok: the loop-side ticker's interval is the measurement
                 ticks["n"] += 1
                 if ticks["n"] >= 3:
                     released.set()
@@ -302,31 +369,59 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
         with pytest.raises(cli_chat.StdinPoisonedError):
             await cli_chat._interactive(provider, types.SimpleNamespace())
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="a pseudo-terminal is POSIX")
+    def test_a_line_queued_before_the_prompt_does_not_answer_it(self, monkeypatch):
+        """The rest of a paste at ``you>`` already waits on the terminal when the
+        question appears; only the line typed once the prompt shows answers it."""
+        import kiro_crew.cli_chat as cli_chat
+
+        leader, follower = os.openpty()
+        screen = []
+
+        class _Screen:
+            def write(self, text):
+                screen.append(text)
+
+            def flush(self):
+                os.write(leader, b"n\n")  # the person answers the prompt they see
+
+        try:
+            os.write(leader, b"y\n")  # queued by the paste before the question
+            with open(follower, "r", encoding="utf-8", closefd=False) as terminal:
+                monkeypatch.setattr(sys, "stdin", terminal)
+                monkeypatch.setattr(sys, "stdout", _Screen())
+                assert cli_chat._read_line_blocking("answer: ") == "n\n"
+            assert screen == ["answer: "]
+        finally:
+            os.close(follower)
+            os.close(leader)
+
     @pytest.mark.asyncio
     async def test_teardown_never_awaits_the_backend(self, monkeypatch):
         """Cancelling frees the coroutine, not the reader thread, and a wedged
         transport must not swallow the cancellation being delivered.
 
-        The abandoned reader stays parked and takes the next line the user types
-        -- measured -- so stdin has to be marked unusable. And ``CancelledError``
-        has already been raised once with nothing to re-deliver it, so awaiting a
-        ``reject_tool`` that never returns would leave the Ctrl-C that asked for
-        this teardown unable to land.
+        The parked reader takes the user's next line, so stdin is marked unusable. A
+        ``reject_tool`` that never returns must not swallow the Ctrl-C's cancellation.
         """
         import kiro_crew.cli_chat as cli_chat
 
         entered = threading.Event()
+        # What the two stubs below park on. The test's cleanup sets both, so the
+        # reader thread cannot return "a" while the teardown is still being judged,
+        # and a reject that was wrongly awaited does not outlive the test.
+        read_released = threading.Event()
+        reject_released = asyncio.Event()
 
         class _HungReject(self._GatedProvider):
             async def reject_tool(self, request_id):
                 self.trace.append(("reject", request_id, False))
-                # flake-ok: pre-existing never-set event in the hung-reject stub, moved verbatim; teardown never calls it and the wait_for on the cancelled task bounds a regression
-                await asyncio.Event().wait()  # never returns
+                # A transport that never answers: only the cleanup below ends this wait.
+                await reject_released.wait()
 
         def blocking_read(prompt=""):
             entered.set()
-            # flake-ok: pre-existing bounded park of the prompt thread, moved verbatim; the test cancels the turn while it is parked
-            threading.Event().wait(timeout=self._TIMEOUT)
+            read_released.wait(timeout=default_timeout())
             return "a"
 
         trace: list = []
@@ -336,38 +431,41 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
         task = asyncio.create_task(
             cli_chat._send_and_print(provider, "run it", interactive=True, gate=self._gate())
         )
-        # flake-ok: pre-existing 5 s bounded wait for the prompt thread to start, moved verbatim
-        await asyncio.get_running_loop().run_in_executor(None, entered.wait, 5.0)
+        try:
+            await async_wait_until(
+                entered.is_set,
+                describe=lambda: f"the prompt thread never entered the read; turn: {task!r}",
+            )
 
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=self._TIMEOUT)
-        assert cli_chat._stdin_poisoned is True
-        assert provider.calls == []  # nothing was awaited on the way out
-        assert [s[1]["error"] for s in trace if s[0] == "sel"] == ["session_aborted"]
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=self._TIMEOUT)
+            assert cli_chat._stdin_poisoned is True
+            assert provider.calls == []  # nothing was awaited on the way out
+            assert [s[1]["error"] for s in trace if s[0] == "sel"] == ["session_aborted"]
+        finally:
+            read_released.set()
+            reject_released.set()
 
     @pytest.mark.asyncio
     async def test_the_teardown_audit_also_runs_off_the_event_loop(self, monkeypatch):
-        """The exit path is the one where blocking the loop hurts most: the loop
-        still owns the ACP reader and stderr-drain tasks, and cold ``sel()``
-        initialization replays the audit log to recover the HMAC chain. Auditing
-        synchronously here would relocate the freeze this path exists to end.
+        """The exit-path audit runs off the loop, shielded from a second cancellation.
 
-        Shielded, so the record still lands if another cancellation arrives
-        mid-write -- ``session_aborted`` is the outcome an audit reader can least
-        afford to lose, because it is what distinguishes a died-unanswered turn
-        from a user who said no.
+        Cold ``sel()`` replays the audit log, which would freeze the loop that still owns
+        the ACP reader. ``session_aborted`` tells an unanswered turn from a user's no.
         """
         import kiro_crew.cli_chat as cli_chat
 
         entered = threading.Event()
+        # The reader thread parks on this until the test's cleanup sets it, so it
+        # cannot return "a" while the teardown is still being judged.
+        read_released = threading.Event()
         threads: list = []
         trace: list = []
 
         def blocking_read(prompt=""):
             entered.set()
-            # flake-ok: pre-existing bounded park of the prompt thread, moved verbatim; the test cancels the turn while it is parked
-            threading.Event().wait(timeout=self._TIMEOUT)
+            read_released.wait(timeout=default_timeout())
             return "a"
 
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
@@ -386,29 +484,30 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
         task = asyncio.create_task(
             cli_chat._send_and_print(provider, "run it", interactive=True, gate=self._gate())
         )
-        # flake-ok: pre-existing 5 s bounded wait for the prompt thread to start, moved verbatim
-        await asyncio.get_running_loop().run_in_executor(None, entered.wait, 5.0)
+        try:
+            await async_wait_until(
+                entered.is_set,
+                describe=lambda: f"the prompt thread never entered the read; turn: {task!r}",
+            )
 
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=self._TIMEOUT)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=self._TIMEOUT)
 
-        assert [s[1]["error"] for s in trace if s[0] == "sel"] == ["session_aborted"]
-        assert threads[0] is not threading.main_thread(), (
-            "the teardown SEL write ran on the event loop thread; a slow audit "
-            "store would stall ACP draining while the turn is being torn down"
-        )
+            assert [s[1]["error"] for s in trace if s[0] == "sel"] == ["session_aborted"]
+            assert threads[0] is not threading.main_thread(), (
+                "the teardown SEL write ran on the event loop thread; a slow audit "
+                "store would stall ACP draining while the turn is being torn down"
+            )
+        finally:
+            read_released.set()
 
     @pytest.mark.asyncio
     async def test_an_approval_that_cannot_be_audited_is_refused(self, monkeypatch):
-        """AUDIT-OR-DENY on the allow path. An unwritable SEL log otherwise means
-        the tool RUNS while the only record that a human authorized it is dropped
-        by the background writer -- and on this surface the consent was a
-        keystroke, so nothing else can reconstruct it afterwards.
+        """AUDIT-OR-DENY on the allow path: an unwritable SEL log refuses the tool.
 
-        Refused rather than raised: letting the failure escape would abandon the
-        request unanswered, and the backend holds the turn open until it is
-        answered, which is the hang this path exists to end.
+        The consent was a keystroke, so nothing else records it. Refused, not raised: an
+        unanswered request would hang the turn.
         """
         import kiro_crew.cli_chat as cli_chat
 
@@ -534,13 +633,9 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
     async def test_a_refusal_survives_its_own_audit_failing(
         self, monkeypatch, answer, tty, interactive, expected_error
     ):
-        """The audit is bookkeeping; ``reject_tool`` is what ends the turn. If a
-        raising audit skipped the rejection, the backend would hold the turn open
-        on an unanswered request -- the hang this path exists to end, reached
-        through the bookkeeping instead of the decision.
+        """A raising audit must not skip ``reject_tool``, or the turn hangs unanswered.
 
-        Parametrised across two different refusal reasons so this pins the CLASS,
-        not the single call site: every refusal path shares one helper.
+        Two refusal reasons, because every refusal path shares one helper.
         """
         import kiro_crew.cli_chat as cli_chat
 
@@ -653,16 +748,10 @@ class TestChatPermissionRequest(_TestChatPermissionRequestHarness):
 
 
 class TestDenialNoticeEncoding:
-    """The automatic-denial notice interpolates a title the model or the tool
-    chose, and is written to stderr precisely when stderr is REDIRECTED — where
-    the stream encodes with the locale codec rather than UTF-8.
+    """The denial notice carries a model-chosen title to a redirected, non-UTF-8 stderr.
 
-    Run in a CHILD PROCESS on purpose. The contract under test is a property of
-    the real interpreter's standard streams, and in-process substitutes do not
-    have it: a ``TextIOWrapper`` or ``StringIO`` built by a test carries whatever
-    error handler the test chose, so a strict one would manufacture a failure
-    this code path cannot actually produce, and pytest's own capture replaces
-    ``sys.stderr`` outright.
+    Run in a CHILD PROCESS: only the real interpreter's streams have the real error
+    handler, and pytest's capture replaces ``sys.stderr``.
     """
 
     #: Han the cp950 codec can encode, plus an emoji no legacy codepage can.
@@ -710,7 +799,6 @@ print("survived")
         out_path = tmp_path / "child.out"
         err_path = tmp_path / "child.err"
         with open(out_path, "wb") as out, open(err_path, "wb") as err:
-            # flake-ok: pre-existing real child interpreter run without a timeout, moved verbatim; tracked for a de-flake pass
             rc = subprocess.call(
                 [sys.executable, "-c", self._CHILD % {"title": self._TITLE}],
                 stdout=out,
@@ -721,6 +809,9 @@ print("survived")
                 # artifact it or a library writes then lands in the test's own tree
                 # instead of surviving in the repo.
                 cwd=tmp_path,
+                # A lost-run bound, half the test's timeout: a child that hangs is
+                # killed and fails this test as TimeoutExpired, not the worker.
+                timeout=default_timeout(),
             )
         stdout = out_path.read_text(encoding="utf-8", errors="replace")
 
@@ -737,6 +828,7 @@ print("survived")
         assert "\\U0001f4a3" in written
 
 
+@pytest.mark.usefixtures("close_skills_loaders")
 class TestChatProviderShutdown:
     """``provider.start()`` hands back a live backend process, so every exit from
     the turn -- return, error, or cancellation -- has to run ``shutdown()``."""
@@ -768,7 +860,15 @@ class TestChatProviderShutdown:
         monkeypatch.setattr(
             cli_chat, "build_provider_factory", lambda cfg: (lambda *a, **k: provider)
         )
-        monkeypatch.setattr(cli_chat, "_build_tool_gate", lambda agent: None)
+        from kiro_crew.hooks import HookManager
+
+        # A real gate, as production always builds one: _chat hands its hooks
+        # to the context builder before the backend starts.
+        monkeypatch.setattr(
+            cli_chat,
+            "_build_tool_gate",
+            lambda agent, kiro_agent="": cli_chat._ToolGate(hooks=HookManager()),
+        )
 
     @pytest.mark.asyncio
     async def test_shutdown_runs_when_the_turn_is_cancelled(self, monkeypatch):
@@ -861,3 +961,52 @@ class TestChatProviderShutdown:
             await cli_chat._chat("hello", None)
         assert provider.shutdowns == 1
         assert collected["n"] == 1
+
+
+class TestChatPermissionRequestSpecRestrictions(_TestChatPermissionRequestHarness):
+    """A KAS spec's deny-all-but restrictions reach the CLI gate, so answering the
+    prompt cannot run what the spec refuses."""
+
+    @pytest.mark.asyncio
+    async def test_a_write_the_spec_does_not_cover_is_refused_before_the_prompt(self, monkeypatch):
+        event = self._event(
+            title="Write", tool_kind="edit", raw_params={"path": "/w/elsewhere.txt"}
+        )
+        event.spec_write_allowlist = ("/w/out",)
+        event.spec_write_cwd = "/w"
+        provider, sels, reads = await self._drive(monkeypatch, event=event, answer="a")
+        assert provider.calls == [("reject", 7, False)]
+        assert reads["n"] == 0
+
+    @pytest.mark.asyncio
+    async def test_a_claude_notebook_edit_the_spec_does_not_cover_is_refused_before_the_prompt(
+        self, monkeypatch
+    ):
+        target = "/w/elsewhere.ipynb"
+        event = self._event(
+            title="Edit Notebook",
+            tool_kind="other",
+            raw_params={"notebook_path": target, "file_path": target, "new_source": "x"},
+        )
+        event.harness_tool_id = "claude#NotebookEdit"
+        event.spec_write_allowlist = ("/w/out",)
+        event.spec_write_cwd = "/w"
+        provider, sels, reads = await self._drive(monkeypatch, event=event, answer="a")
+        assert provider.calls == [("reject", 7, False)]
+        assert reads["n"] == 0
+
+    @pytest.mark.asyncio
+    async def test_a_command_the_spec_does_not_list_is_refused_before_the_prompt(self, monkeypatch):
+        event = self._event(title="Run Command", command="mkfifo /tmp/x")
+        event.spec_shell_allowlist = ("git status",)
+        provider, sels, reads = await self._drive(monkeypatch, event=event, answer="a")
+        assert provider.calls == [("reject", 7, False)]
+        assert reads["n"] == 0
+
+    @pytest.mark.asyncio
+    async def test_a_covered_write_still_reaches_the_prompt(self, monkeypatch):
+        event = self._event(title="Write", tool_kind="edit", raw_params={"path": "/w/out/a.txt"})
+        event.spec_write_allowlist = ("/w/out",)
+        event.spec_write_cwd = "/w"
+        provider, sels, reads = await self._drive(monkeypatch, event=event, answer="a")
+        assert reads["n"] == 1

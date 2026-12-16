@@ -29,7 +29,12 @@ from kiro_crew.history import (
     transcript_lock_stems,
     transcript_withholds_derivation,
 )
-from kiro_crew.label_guard import PROSE_OPENERS, is_verdict_reply, looks_like_prose
+from kiro_crew.label_guard import (
+    PROSE_OPENERS,
+    TITLE_WRAP_CHARS,
+    is_verdict_reply,
+    looks_like_prose,
+)
 from kiro_crew.llm_helpers import run_bg_oneliner
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -191,7 +196,11 @@ async def _summarize_one(state: DashboardState, key: str, *, owner_app: str = ""
         return ""
     try:
         text = await run_bg_oneliner(
-            state.sessions, prompt, model=_SUMMARIZE_MODEL, timeout=_SUMMARIZE_TIMEOUT_SECS
+            state.sessions,
+            prompt,
+            model=_SUMMARIZE_MODEL,
+            timeout=_SUMMARIZE_TIMEOUT_SECS,
+            sel_source="session_summary",
         )
     except Exception:
         logger.debug("Session summary generation failed for %s", key, exc_info=True)
@@ -199,7 +208,7 @@ async def _summarize_one(state: DashboardState, key: str, *, owner_app: str = ""
     # First line only: the prompt asks for ONE line, and a verdict followed by
     # an explanation ("SKIP\n\nThe topic is unclear.") must reduce to the bare
     # verdict rather than pass the checks below as a five-word "summary".
-    summary = text.strip().split("\n", 1)[0].strip().strip('"').strip("'").strip(".")
+    summary = text.strip().split("\n", 1)[0].strip().strip(TITLE_WRAP_CHARS).strip()
     if not summary or is_verdict_reply(summary, ("SKIP",)):
         return ""
     summary, _ = redact_exfiltration_urls(summary)
@@ -223,12 +232,20 @@ async def _summarize_one(state: DashboardState, key: str, *, owner_app: str = ""
     # same-key tightening cannot land between the privacy check and publication.
     if sig is not None:
 
-        def _publish_if_derivation_is_allowed() -> None:
+        def _publish_if_derivation_is_allowed() -> bool:
             with log.publication_hold(key):
-                log.set_cached_summary(key, summary, sig, generation)
+                # A delete during the model call reaped the sidecar: writing it
+                # would bring back a deleted chat's text. A changed signature
+                # makes an entry no read would serve.
+                current = log.session_mtime(key)
+                if current == sig:
+                    log.set_cached_summary(key, summary, sig, generation)
+                return current is not None
 
         try:
-            await loop.run_in_executor(None, _publish_if_derivation_is_allowed)
+            if not await loop.run_in_executor(None, _publish_if_derivation_is_allowed):
+                logger.debug("Discarding summary for %s: the session was deleted", key)
+                return ""
         except TranscriptBusy:
             logger.debug(
                 "Summary for %s withheld: the transcript lock was busy at publication",
@@ -263,7 +280,7 @@ async def api_sessions_summarize(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON body"}, status=400)
+        return web.json_response({"error": "invalid JSON body", "code": "invalid_json"}, status=400)
     keys = body.get("keys") if isinstance(body, dict) else None
     if not isinstance(keys, list):
         return web.json_response({"error": "keys must be a list"}, status=400)
@@ -288,7 +305,7 @@ async def api_sessions_summarize(request: web.Request) -> web.Response:
                 )
                 continue
             _audit_app_allow(request_app, "session_summarize", f"session={key}")
-        elif not log.has_log(key):
+        elif not await asyncio.to_thread(log.has_log, key):
             continue
         summary = await _summarize_one(state, key, owner_app=request_app)
         if summary:
@@ -297,9 +314,12 @@ async def api_sessions_summarize(request: web.Request) -> web.Response:
 
 
 # Every ``api_session*`` handler is an owner surface, so a private member's
-# internal call is refused before it runs (audit label = handler name).
+# internal call is refused before it runs (audit label = handler name). A
+# summary is derived from the owner's own transcript, so a non-owner dashboard
+# session (a channel allowlist link, same empty app claim) is refused too.
 guard_owner_surface_routes(
     globals(),
     prefix="api_session",
     member_scoped=frozenset(),
+    dashboard_owner_only=True,
 )

@@ -8,6 +8,7 @@ Storage: ``<config_dir>/lessons.jsonl`` (append-only JSONL).
 
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import stat
@@ -21,9 +22,11 @@ from kiro_crew.lesson_validation import (
     LESSON_APPLIES_ALWAYS,
     LESSON_APPLIES_ON_TOPIC,
     LESSON_APPLIES_VALUES,
+    LESSON_RULES_HEADER,
     any_request_overlap,
     contains_volatile_lesson_fact,
     order_by_request_relevance,
+    oversized_lesson_reason,
     render_lesson_tier,
     render_withheld_tier,
     tighter_lesson_budget,
@@ -36,6 +39,7 @@ from kiro_crew.project_scope import (
     scope_is_admissible,
     scope_selector_is_inadmissible,
 )
+from kiro_crew.vector_memory_constants import _contains_injection
 
 try:
     from kiro_crew.config.loader import config_dir as _config_dir
@@ -43,6 +47,32 @@ except ImportError:
     _config_dir = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
+
+_LOG_RULE_CHARS = 200
+
+
+def _log_rule(rule: str) -> str:
+    """A lesson rule as it may appear in a log line: redacted, then cut.
+
+    Only the log line changes; the stored rule is untouched. Redact before the
+    cut so a secret across the cut cannot leave a fragment. The log spelling runs
+    the credential pass in full even inside a seam where the owner turned
+    redaction off (the cut would otherwise keep a raw fragment), and withholds the
+    text when a companion failed to compose. Any other redactor failure also
+    withholds the text, and never fails the write.
+    """
+    try:
+        from kiro_crew.platform.context import redact_log_via_context
+
+        return redact_log_via_context(rule)[:_LOG_RULE_CHARS]
+    except Exception:  # noqa: BLE001 - a log line must never fail a lesson write
+        return "<lesson text withheld>"
+
+
+def lesson_contains_injection(rule: object, negative: object = None) -> bool:
+    """Does the rule or its NOT-clause match the vector store's blocked patterns?"""
+    return any(isinstance(t, str) and _contains_injection(t) for t in (rule, negative))
+
 
 # ── Constants ──
 
@@ -146,9 +176,58 @@ class Lesson:
     # from ``category``, ``ts`` or wording -- see
     # ``kiro_crew.lesson_validation.normalize_lesson_applies``.
     applies: str | None = None
+    # Who wrote this lesson, as the server derived it: the reduced principal
+    # ``shared_crew.memory_changes.writer_stamp`` builds (id, kind, display name).
+    # ``None`` for a lesson written before writers were recorded, or with no
+    # known person behind it. A label only; nothing gates on it.
+    written_by: dict[str, str] | None = None
 
 
 # ── Storage ──
+
+
+def _lesson_lines(path: Path) -> list[str | None]:
+    """The lines of *path*, with ``None`` for a line that does not decode.
+
+    Read as UTF-8, like ``legacy_lessons``. Under another code page (cp1252 on a
+    Windows host without UTF-8 mode) a hand-edited UTF-8 row still decodes, but
+    into the wrong characters, and the next save writes them back for good. Rows
+    the store writes are ASCII, so they read the same either way. Only when the
+    whole-file decode fails is the file split into lines, each tried as UTF-8 and
+    then with the platform's default codec, so a row saved in that code page
+    still reads and one bad byte costs its own line instead of every lesson. A
+    leading UTF-8 byte-order mark (a Windows editor's "UTF-8 with BOM") is not
+    content and is dropped first: left on, it makes row 1 unreadable, and the next
+    save deletes that lesson. Rows end at a line feed or a carriage return only.
+    ``str.splitlines`` also cuts at U+2028, U+2029 and U+0085, characters a JSON
+    string may hold unescaped, so a hand-edited row holding one would split into two
+    unreadable halves and the next save would delete the lesson.
+    """
+    data = path.read_bytes().removeprefix(codecs.BOM_UTF8)
+    try:
+        return [raw.decode("utf-8") for raw in data.splitlines()]
+    except UnicodeDecodeError:
+        import locale  # in-function: only reached for a file that is not all UTF-8
+
+        encodings = ("utf-8", locale.getpreferredencoding(False))
+    lines: list[str | None] = []
+    for raw in data.splitlines():
+        for encoding in encodings:
+            try:
+                lines.append(raw.decode(encoding))
+                break
+            except UnicodeDecodeError:
+                continue
+        else:
+            lines.append(None)
+    return lines
+
+
+def _written_by_of(raw: object) -> dict[str, str] | None:
+    """A stored ``written_by`` read back; ``None`` when absent or damaged."""
+    from kiro_crew.shared_crew.memory_changes import stamp_of
+
+    return stamp_of(raw)
 
 
 def _serializable(lesson: Lesson) -> dict:
@@ -164,6 +243,8 @@ def _serializable(lesson: Lesson) -> dict:
     row = asdict(lesson)
     if row.get("applies") is None:
         row.pop("applies", None)
+    if row.get("written_by") is None:
+        row.pop("written_by", None)
     return row
 
 
@@ -207,6 +288,50 @@ def _prune_to_total(lessons: list[Lesson]) -> list[Lesson]:
         if len(drop) >= over:
             break
     return [lesson for index, lesson in enumerate(lessons) if index not in drop]
+
+
+def _conflicting_preference(new: Lesson, stored: Lesson, new_scope: str | None) -> bool:
+    """Whether *stored* is a preference that *new* replaces (newest wins).
+
+    Both rows are ``preference`` lessons in the same scope, and they share at
+    least half of the larger keyword set: the vector store's topic-overlap
+    rule (``vector_memory_runtime.lessons.lesson_keywords``), so both stores
+    call the same pair a conflict. A standing (``always``) row is never
+    replaced by a finding (``on_topic``), matching the vector store's tier rule.
+    """
+    if new.category != "preference" or stored.category != "preference":
+        return False
+    if canonical_scope(stored.repo_scope) != new_scope:
+        return False
+    if new.applies == LESSON_APPLIES_ON_TOPIC and stored.applies != LESSON_APPLIES_ON_TOPIC:
+        return False
+    from kiro_crew.vector_memory_runtime.lessons import lesson_keywords
+
+    new_words = lesson_keywords(new.rule.lower())
+    old_words = lesson_keywords(stored.rule.lower())
+    if not new_words or not old_words:
+        return False
+    return len(new_words & old_words) / max(len(new_words), len(old_words)) >= 0.5
+
+
+def _keep_one_identity(lesson: Lesson) -> str:
+    """What makes two JSONL rows copies of one lesson for ``remove(keep_one=True)``.
+
+    The whole row except its timestamp, not a chosen subset of its fields: any
+    stored difference (a NOT-clause, a tier, a scope, a category) makes two rows
+    different lessons. Only rule and clause text compare case-insensitively
+    with edge whitespace ignored, and an admissible scope compares canonically,
+    as a plain delete reads it. A value that is not text (a hand-edited file)
+    compares as stored, so it never matches a text row.
+    """
+    row = {k: v for k, v in asdict(lesson).items() if k != "ts" and v is not None}
+    for field in ("rule", "negative"):
+        if isinstance(row.get(field), str):
+            row[field] = row[field].lower().strip()
+    scope = lesson.repo_scope
+    if isinstance(scope, str) and scope_is_admissible(scope):
+        row["repo_scope"] = canonical_scope(scope)
+    return json.dumps(row, sort_keys=True)
 
 
 class LessonStore:
@@ -348,7 +473,7 @@ class LessonStore:
         return self.load_all()
 
     @named_store_operation
-    def save(self, lesson: Lesson) -> str:
+    def save(self, lesson: Lesson, *, new_lesson: bool = True) -> str:
         """Insert *lesson*, skipping a rule that is already stored.
 
         Deliberately does NOT enrich. Most callers here are automatic --
@@ -360,11 +485,16 @@ class LessonStore:
         Returns the same outcome string as the shared body. Automatic callers use
         ``refused`` to avoid counting, notifying, or ledgering a lesson that did not
         persist; callers that ignore the return remain unaffected.
+
+        *new_lesson* applies the length cap every new lesson meets
+        (``oversized_lesson_reason``). A copy of a lesson already stored elsewhere
+        (a provider move or restore) passes False, as the vector store keeps one,
+        and so does the onboarding import, which keeps its own paragraph limit.
         """
-        return self._insert_or_enrich(lesson, enrich=False)
+        return self._insert_or_enrich(lesson, enrich=False, new_lesson=new_lesson)
 
     @named_store_operation
-    def save_or_enrich(self, lesson: Lesson) -> str:
+    def save_or_enrich(self, lesson: Lesson, *, superseded_out: list[str] | None = None) -> str:
         """Insert *lesson*, or attach its NOT-clause to the record holding the same
         rule, in ONE lock acquisition. Returns
         ``inserted``/``enriched``/``unchanged``/``refused``.
@@ -375,10 +505,81 @@ class LessonStore:
         Re-submitting a rule to attach a NOT-clause must not fall into the duplicate
         check, which matches on the rule alone: returning before looking at
         ``negative`` would drop the clause behind an HTTP 200.
-        """
-        return self._insert_or_enrich(lesson, enrich=True)
 
-    def _insert_or_enrich(self, lesson: Lesson, *, enrich: bool) -> str:
+        A ``preference`` insert also replaces the stored preferences it
+        conflicts with (newest wins, :func:`_conflicting_preference`). The rule
+        text of each replaced row is appended to *superseded_out* when given.
+        """
+        return self._insert_or_enrich(lesson, enrich=True, superseded_out=superseded_out)
+
+    @named_store_operation
+    def replace_rule(self, old_rule: str, old_repo_scope: str | None, lesson: Lesson) -> str:
+        """Rewrite the row ``(old_rule, old_repo_scope)`` to *lesson*'s text, in place.
+
+        The Memory tab's edit. One lock acquisition, so the row count never changes:
+        an insert-then-delete at the ``_MAX_LESSONS_TOTAL`` cap would first evict an
+        unrelated row. The row keeps its position, tier and NOT-clause; only the
+        rule and the writer change. The clause is the one stored NOW, read under the
+        lock, so a clause another writer attached since the list was read survives.
+
+        Returns ``replaced``; ``refused_volatile`` or ``refused_injection`` when a
+        content screen refuses the rule with the row's stored clause;
+        ``missing`` when no row matches the old pair exactly (case-insensitive,
+        surrounding whitespace ignored, scope compared canonically); ``ambiguous``
+        when more than one row does, since the edit cannot say which; ``collision``
+        when ANOTHER row already holds the new text in that scope, because merging
+        into it would drop one of the two rows' tiers. Nothing is written unless the
+        outcome is ``replaced``.
+        """
+        old_text = old_rule.lower().strip()
+        new_text = lesson.rule.lower().strip()
+        scope = canonical_scope(old_repo_scope)
+        with self._lock:
+            rows = self._load_for_write()
+            # A stored scope that is present but inadmissible (an imported "/") marks a
+            # scoped-but-broken row, not a global one, exactly as ``remove`` reads it:
+            # it folds to None, so it would otherwise stand in for the global row.
+            same_scope = [
+                i
+                for i, le in enumerate(rows)
+                if (le.repo_scope is None or scope_is_admissible(le.repo_scope))
+                and canonical_scope(le.repo_scope) == scope
+            ]
+            sources = [i for i in same_scope if rows[i].rule.lower().strip() == old_text]
+            if not sources:
+                return "missing"
+            # Two rows sharing the text and scope (different tiers or clauses) cannot
+            # be told apart by the selector, so the edit refuses rather than guess.
+            if len(sources) > 1:
+                return "ambiguous"
+            source = sources[0]
+            if any(i != source and rows[i].rule.lower().strip() == new_text for i in same_scope):
+                return "collision"
+            # The screens judge the row as it will be stored: the new rule with the
+            # clause the row holds now.
+            negative = rows[source].negative
+            if contains_volatile_lesson_fact(lesson.rule, negative):
+                return "refused_volatile"
+            if lesson_contains_injection(lesson.rule, negative):
+                return "refused_injection"
+            updated = list(rows)
+            updated[source] = replace(
+                rows[source],
+                rule=lesson.rule,
+                written_by=lesson.written_by or rows[source].written_by,
+            )
+            self._write_all(updated)
+        logger.info("Replaced lesson: %s", _log_rule(lesson.rule))
+        return "replaced"
+
+    def _insert_or_enrich(
+        self,
+        lesson: Lesson,
+        *,
+        enrich: bool,
+        superseded_out: list[str] | None = None,
+        new_lesson: bool = True,
+    ) -> str:
         """Shared body for :meth:`save` and :meth:`save_or_enrich`.
 
         The single lock acquisition is the load-bearing part. Doing enrich and
@@ -405,6 +606,14 @@ class LessonStore:
         it reports ``unchanged``, matching the vector store for the same case.
         """
         if contains_volatile_lesson_fact(lesson.rule, lesson.negative):
+            return "refused"
+        # Measured as stored: the rule raw, the clause stripped (``wanted_negative``).
+        stored_negative = lesson.negative.strip() if isinstance(lesson.negative, str) else None
+        if new_lesson and oversized_lesson_reason(lesson.rule, stored_negative) is not None:
+            return "refused"
+        # The same blocked-content screen the vector store runs in validate_semantic,
+        # so text that store refuses is not stored here instead when it is absent.
+        if lesson_contains_injection(lesson.rule, lesson.negative):
             return "refused"
         with self._lock:
             # A whitespace-only clause is no clause. Same defect as the vector store's:
@@ -467,11 +676,31 @@ class LessonStore:
                         # edit followed by a failed write would leave the cache
                         # advertising a clause that was never persisted -- and that
                         # cache feeds context injection.
-                        updated.append(replace(le, negative=next_negative, repo_scope=next_scope))
+                        updated.append(
+                            replace(
+                                le,
+                                negative=next_negative,
+                                repo_scope=next_scope,
+                                written_by=lesson.written_by or le.written_by,
+                            )
+                        )
                     continue
                 updated.append(le)
             if outcome == "unchanged":
                 return outcome  # nothing to write; leave the file untouched
+            replaced: list[str] = []
+            if not matched and enrich:
+                # Newest wins: an explicit preference replaces the stored
+                # preferences it conflicts with, so two contradicting rules are
+                # never both in effect. Automatic writers (``save``) never reach
+                # this, and nothing but a preference is replaced.
+                kept: list[Lesson] = []
+                for le in updated:
+                    if _conflicting_preference(lesson, le, wanted_scope):
+                        replaced.append(le.rule)
+                    else:
+                        kept.append(le)
+                updated = kept
             if not matched:
                 # Insert the normalised clause too, so a whitespace-only one is stored
                 # as absent rather than as blanks.
@@ -493,18 +722,47 @@ class LessonStore:
                             "Refused lesson: the store is at its %d-row cap and every "
                             "retained row outranks this one: %s",
                             _MAX_LESSONS_TOTAL,
-                            lesson.rule,
+                            _log_rule(lesson.rule),
                         )
                         return "refused"
             self._write_all(updated)
-        logger.info("%s lesson: %s", outcome.capitalize(), lesson.rule)
+        if superseded_out is not None:
+            superseded_out.extend(replaced)
+        logger.info("%s lesson: %s", outcome.capitalize(), _log_rule(lesson.rule))
         return outcome
 
     @named_store_operation
+    def remove_row(self, row: Lesson, occurrence: int = 0) -> bool:
+        """Remove ONE stored row: the *occurrence*-th (0-based) equal to *row*, field for field.
+
+        For a caller holding a listed row rather than a text selector, so deleting it
+        never reaches a same-text row of another scope, tier or clause.
+        """
+        with self._lock:
+            lessons = self._load_for_write()
+            matches = [n for n, le in enumerate(lessons) if le == row]
+            if occurrence >= len(matches):
+                return False
+            n = matches[occurrence]
+            self._write_all(lessons[:n] + lessons[n + 1 :])
+        return True
+
+    @named_store_operation
     def remove(
-        self, rule_substring: str, repo_scope: str | None = None, *, exact: bool = False
+        self,
+        rule_substring: str,
+        repo_scope: str | None = None,
+        *,
+        exact: bool = False,
+        keep_one: bool = False,
     ) -> bool:
         """Remove lessons whose rule contains *rule_substring*. Returns True if any removed.
+
+        *keep_one* removes only the EXTRA copies: matched rows are grouped by
+        whole stored row (see ``_keep_one_identity``), the
+        first row of each group in file order (the oldest, since the file is
+        append-ordered) stays, and the rest go. Two different lessons never
+        share a group, so no lesson loses its last copy in this mode.
 
         Substring matching on the rule text is deliberate: a user targets a
         lesson by a fragment of its rule rather than retyping the whole thing
@@ -538,7 +796,14 @@ class LessonStore:
         Holds the lock. An unlocked read-modify-write here would lose a concurrent
         ``save`` outright -- and without that lock the atomicity
         :meth:`save_or_enrich` claims would not actually hold.
+
+        A blank (empty or whitespace-only) *rule_substring* is refused with
+        :class:`ValueError` on the plain substring path: every rule contains the
+        empty string, so it would remove every lesson. *exact* and *keep_one*
+        cannot remove every lesson and stay open.
         """
+        if not exact and not keep_one and not rule_substring.strip():
+            raise ValueError("rule substring is blank: it would match every lesson")
         if repo_scope is not None and scope_selector_is_inadmissible(repo_scope):
             raise ValueError(f"repo_scope does not name a usable scope: {repo_scope!r}")
         with self._lock:
@@ -573,7 +838,22 @@ class LessonStore:
                         return False
                 return True
 
-            kept = [le for le in lessons if not _matches(le)]
+            if keep_one:
+                # One survivor per lesson: rows are copies only when their
+                # whole stored row matches (see _keep_one_identity), so a copy
+                # that differs in any field is a different lesson and stays.
+                seen: set[str] = set()
+                kept = []
+                for le in lessons:
+                    if not _matches(le):
+                        kept.append(le)
+                        continue
+                    group = _keep_one_identity(le)
+                    if group not in seen:
+                        seen.add(group)
+                        kept.append(le)
+            else:
+                kept = [le for le in lessons if not _matches(le)]
             if len(kept) == len(lessons):
                 return False
             self._write_all(kept)
@@ -605,7 +885,11 @@ class LessonStore:
         # Non-blank lines that do not read as a lesson, with their line numbers.
         # Each one costs only itself; the warning below counts them.
         unreadable: list[tuple[int, str]] = []
-        for lineno, line in enumerate(self._path.read_text().splitlines(), start=1):
+        for lineno, line in enumerate(_lesson_lines(self._path), start=1):
+            if line is None:
+                # A line that does not decode costs only itself, like any bad row.
+                unreadable.append((lineno, ""))
+                continue
             line = line.strip()
             if not line:
                 continue
@@ -645,9 +929,12 @@ class LessonStore:
                             and data["applies"].strip().lower() in LESSON_APPLIES_VALUES
                             else None
                         ),
+                        written_by=_written_by_of(data.get("written_by")),
                     )
                 )
-            except (json.JSONDecodeError, KeyError):
+            except (json.JSONDecodeError, KeyError, RecursionError):
+                # RecursionError: a line nested past the interpreter's limit is
+                # not a JSONDecodeError, and would otherwise fail the whole read.
                 unreadable.append((lineno, line))
                 continue
         if unreadable:
@@ -762,10 +1049,7 @@ class LessonStore:
             ranked_directives,
             directive_room,
             omission_kind=context_omissions.LESSON_RULES,
-            header=(
-                "[Learned corrections — user-taught rules from past mistakes.\n"
-                "ALWAYS follow these. They override default behavior.]"
-            ),
+            header=LESSON_RULES_HEADER + "]",
             footer="[End of learned corrections]",
             omission=(
                 "[Context budget: omitted {count} of {total} retained rules above the "

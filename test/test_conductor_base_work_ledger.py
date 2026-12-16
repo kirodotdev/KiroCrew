@@ -21,8 +21,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from redaction_structured_cases import github_classic
 
-from kiro_crew import agent
+from kiro_crew import agent, ledger_wake
 from kiro_crew import work_ledger as wl
 from kiro_crew.agent_files import (
     CONDUCTOR_AGENT_FILENAME,
@@ -30,7 +31,7 @@ from kiro_crew.agent_files import (
     PIPELINE_CONDUCTOR_AGENT_FILENAME,
     SECURITY_CONDUCTOR_AGENT_FILENAME,
 )
-from kiro_crew.agent_materialization import conductor_agents
+from kiro_crew.agent_materialization import auto_approve, conductor_agents
 from kiro_crew.crew_log import projection
 from kiro_crew.crew_log.entry_types import WORK_ENTRY_TYPE
 from kiro_crew.crew_log.schema import Entry
@@ -114,12 +115,15 @@ def test_every_conductor_spec_auto_approves_the_base_work_verbs(
 ):
     """The conductor verbs, on ``allowedTools`` and on the derived KAS rule, so an
     unattended patrol cycle can record without an approval prompt. The worker's
-    ``work_report`` is on none of them: it writes into a parent's record."""
+    ``work_report`` is granted only where a conductor can be dispatched as a
+    ledger item (the goal conductor and its alias), so it reports unattended;
+    the pipeline and security conductors keep it gated."""
     data = _install(tmp_path, monkeypatch, installer, filename)
     allowed = data["allowedTools"]
     for verb in agent._CONDUCTOR_BASE_WORK_GRANTS:
         assert verb in allowed, verb
-    assert "@kirocrew-work/work_report" not in allowed
+    nested = filename in (CONDUCTOR_AGENT_FILENAME, LEDGER_CONDUCTOR_AGENT_FILENAME)
+    assert ("@kirocrew-work/work_report" in allowed) is nested
     match = data["permissions"]["rules"][0]["match"]
     assert "kirocrew-work/work_ledger_record" in match
 
@@ -129,12 +133,17 @@ def test_every_conductor_prompt_states_the_ledger_flow_once(
     tmp_path, monkeypatch, installer, filename, charter
 ):
     """The pipeline and security charters get the shared protocol block appended;
-    the goal conductor's charter already states the flow, so it is left as is and
-    carries no second copy."""
+    the goal conductor's charter already states the flow, so it gets only the ask
+    policy (``conductor_agents.with_conductor_ask``) and no second copy."""
     data = _install(tmp_path, monkeypatch, installer, filename)
-    prompt = data["prompt"]
+    # Every conductor auto-approves the create and not the send, so the governed
+    # tail closes its prompt with the one line that says so.
+    seed_rule = f"{auto_approve.SEED_AFTER_CREATE_RULE}\n"
+    assert data["prompt"].endswith(f"\n\n{seed_rule}")
+    prompt = data["prompt"].removesuffix(seed_rule)
     if charter == "_CONDUCTOR_SYSTEM_PROMPT":
-        assert prompt == agent._CONDUCTOR_SYSTEM_PROMPT
+        expected = conductor_agents.with_conductor_ask(agent._CONDUCTOR_SYSTEM_PROMPT)
+        assert prompt.rstrip("\n") == expected.rstrip("\n")
         assert agent._CONDUCTOR_WORK_LEDGER_PROTOCOL not in prompt
         assert "`work_ledger_record` `action=create`" in prompt
     else:
@@ -248,7 +257,9 @@ async def test_a_pipeline_conductor_item_lands_on_a_workstreams_board(tmp_path, 
     )
     assert resp.status == 200, resp.text
 
-    assert [d["action"] for d in recorded] == ["goal", "create", "bind", "report"]
+    # The report is recorded twice: the worker's copy and the board's copy.
+    assert [d["action"] for d in recorded] == ["goal", "create", "bind", "report", "report"]
+    recorded = recorded[:-1]
     item = wl.read_work_item(PIPELINE, item_id)
     assert item is not None and item.status == "done"
 
@@ -489,7 +500,7 @@ async def test_a_session_send_hand_back_redacts_the_decision(tmp_path, monkeypat
     its crew-log entry hold the same redacted text, never the raw secret."""
     recorded: list[dict[str, Any]] = []
     item_id, slots = await _board_with_blocked_item(tmp_path, monkeypatch, recorded)
-    secret = "AKIAIOSFODNN7EXAMPLE"
+    secret = github_classic(seed=19)  # a checksummed GitHub token, redacted
 
     resp = await _session_send(
         monkeypatch, slots, caller=PIPELINE, target=WORKER, message=f"use key {secret}"
@@ -538,6 +549,107 @@ async def test_a_second_session_send_does_not_replace_the_first_answer(tmp_path,
     assert item.decision == ANSWER
     assert item.decided_at == first.decided_at
     assert len([d for d in recorded if d.get("action") == "decide"]) == 1
+
+
+def _newest_done_repeats(item_id: str) -> bool:
+    """Whether the wake gate reads the newest report as a repeat of the event before it.
+
+    ``ledger_wake.repeats_status`` over the real event log: the same call the probe
+    and the push path make on the event right before the newest report."""
+    events = wl.read_events(PIPELINE, item_id)
+    newest = max(i for i, e in enumerate(events) if e.kind == "report")
+    before = events[newest - 1]
+    return ledger_wake.repeats_status(before.kind, before.status, events[newest].status)
+
+
+@pytest.mark.asyncio
+async def test_a_steer_after_done_makes_the_next_done_wake(tmp_path, monkeypatch):
+    """A conductor that steers a ``done`` worker for one more fix with
+    ``session_send`` alone gets a ``decide`` stamp, so the worker's next ``done``
+    follows a conductor write and wakes the conductor instead of reading as a repeat."""
+    recorded: list[dict[str, Any]] = []
+    item_id, slots = await _board_with_blocked_item(tmp_path, monkeypatch, recorded)
+    await _report(slots, {"status": "done", "summary": "fixed", "artifacts": {"commit": "abc123"}})
+
+    steer = "your commit includes .pyc files; amend it and report done"
+    resp = await _session_send(monkeypatch, slots, caller=PIPELINE, target=WORKER, message=steer)
+    assert resp.status == 200, resp.text
+    item = wl.read_work_item(PIPELINE, item_id)
+    assert item is not None and item.decision == steer and item.decided_at is not None
+    assert len([d for d in recorded if d.get("action") == "decide"]) == 1
+
+    await _report(
+        slots, {"status": "done", "summary": "amended", "artifacts": {"commit": "def456"}}
+    )
+    assert _newest_done_repeats(item_id) is False
+
+
+@pytest.mark.asyncio
+async def test_a_send_to_a_done_item_waiting_on_a_person_does_not_stamp(tmp_path, monkeypatch):
+    """A ``done`` item whose conductor recorded an ``ask`` for the person: a message
+    to its worker is no answer to that ask, so the ask stays and no decide is written."""
+    recorded: list[dict[str, Any]] = []
+    item_id, slots = await _board_with_blocked_item(tmp_path, monkeypatch, recorded)
+    await _report(slots, {"status": "done", "summary": "fixed", "artifacts": {"commit": "abc123"}})
+    resp = await routes.api_work_ledger_record(
+        _ledger_request(
+            {"action": "ask", "item_id": item_id, "what": "approve the fix?"}, PIPELINE, slots
+        )
+    )
+    assert resp.status == 200, resp.text
+
+    resp = await _session_send(
+        monkeypatch, slots, caller=PIPELINE, target=WORKER, message="hold until approval"
+    )
+    assert resp.status == 200, resp.text
+    item = wl.read_work_item(PIPELINE, item_id)
+    assert item is not None and item.ask is not None
+    assert item.decided_at is None and not item.decision
+    assert [d for d in recorded if d.get("action") == "decide"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_stale_ask_before_done_does_not_hold_back_the_steer(tmp_path, monkeypatch):
+    """An ``ask`` recorded on an earlier wait, then superseded by the worker's
+    ``done`` report, does not stand: a steer after that ``done`` is stamped, so the
+    worker's next ``done`` still wakes the conductor."""
+    recorded: list[dict[str, Any]] = []
+    item_id, slots = await _board_with_blocked_item(tmp_path, monkeypatch, recorded)
+    resp = await routes.api_work_ledger_record(
+        _ledger_request(
+            {"action": "ask", "item_id": item_id, "what": "which branch?"}, PIPELINE, slots
+        )
+    )
+    assert resp.status == 200, resp.text
+    await _report(slots, {"status": "done", "summary": "fixed", "artifacts": {"commit": "abc123"}})
+    stale = wl.read_work_item(PIPELINE, item_id)
+    assert stale is not None and stale.ask is not None
+
+    steer = "your commit includes .pyc files; amend it and report done"
+    resp = await _session_send(monkeypatch, slots, caller=PIPELINE, target=WORKER, message=steer)
+    assert resp.status == 200, resp.text
+    item = wl.read_work_item(PIPELINE, item_id)
+    assert item is not None and item.decision == steer and item.decided_at is not None
+    assert len([d for d in recorded if d.get("action") == "decide"]) == 1
+
+    await _report(
+        slots, {"status": "done", "summary": "amended", "artifacts": {"commit": "def456"}}
+    )
+    assert _newest_done_repeats(item_id) is False
+
+
+@pytest.mark.asyncio
+async def test_a_second_done_without_a_steer_is_still_a_repeat(tmp_path, monkeypatch):
+    """No conductor write between two ``done`` reports: the second is no news."""
+    recorded: list[dict[str, Any]] = []
+    item_id, slots = await _board_with_blocked_item(tmp_path, monkeypatch, recorded)
+    await _report(slots, {"status": "done", "summary": "fixed", "artifacts": {"commit": "abc123"}})
+    await _report(
+        slots, {"status": "done", "summary": "tests added", "artifacts": {"commit": "abc124"}}
+    )
+
+    assert _newest_done_repeats(item_id) is True
+    assert [d for d in recorded if d.get("action") == "decide"] == []
 
 
 @pytest.mark.asyncio

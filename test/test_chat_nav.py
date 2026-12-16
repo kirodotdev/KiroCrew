@@ -16,7 +16,21 @@ from kiro_crew.dashboard.chat_nav import (
     _normalize_link,
     _resolve_link_summaries,
 )
+from kiro_crew.dashboard.source_providers.contract import SourceRef
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
+from kiro_crew.testing.wait import async_wait_until, await_until
+
+#: These tests start background helper turns, which are skipped while the host's
+#: memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+
+
+@pytest.fixture(autouse=True)
+def _empty_link_label_inflight_map():
+    # The map is module-global and outlives each test's loop.
+    chat_nav._LINK_SUMMARY_INFLIGHT.clear()
+    yield
+    chat_nav._LINK_SUMMARY_INFLIGHT.clear()
 
 
 class TestBuildLinkSummaryPrompt:
@@ -642,7 +656,7 @@ class _GatedBgSessions:
 
             async def prompt(self, text, allow_image=False):
                 owner.prompts.append(text)
-                await asyncio.wait_for(owner.release.wait(), 5.0)
+                await await_until(owner.release, what="the test releasing the prompt")
                 yield SimpleNamespace(kind=EVENT_TEXT_CHUNK, text=owner._answer)
                 yield SimpleNamespace(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
 
@@ -669,12 +683,7 @@ async def _within(awaitable, what: str, ceiling: float = 5.0):
 
 async def _until(done, what: str, ceiling: float = 5.0) -> None:
     """Poll *done* until it holds; fail with *what* if it does not within *ceiling* seconds."""
-    try:
-        async with asyncio.timeout(ceiling):
-            while not done():
-                await asyncio.sleep(0.01)
-    except TimeoutError:
-        pytest.fail(f"{what} did not happen within {ceiling:.0f} s")
+    await async_wait_until(done, timeout=ceiling, describe=lambda: what)
 
 
 def _count_shared_call_entries(monkeypatch) -> list[int]:
@@ -694,7 +703,45 @@ def _count_shared_call_entries(monkeypatch) -> list[int]:
     return entered
 
 
+def _future_on_a_closed_loop() -> asyncio.Future:
+    """A pending future whose loop is gone, so its done callbacks can never run."""
+    other = asyncio.new_event_loop()
+    try:
+        return other.create_future()
+    finally:
+        other.close()
+
+
 class TestLinkLabelInFlight:
+    @pytest.mark.asyncio
+    async def test_entries_left_by_a_torn_down_loop_are_neither_reused_nor_counted(
+        self, monkeypatch
+    ):
+        # A task whose loop was torn down never runs its cleanup: the same key must
+        # start a fresh call on this loop, and dead entries must not fill the cap.
+        links = [{"url": "https://example.com/docs", "context": "docs"}]
+        key = tuple((link["url"], link["context"]) for link in map(chat_nav._bounded_link, links))
+        chat_nav._LINK_SUMMARY_INFLIGHT[key] = _future_on_a_closed_loop()
+        for i in range(chat_nav._LINK_SUMMARY_INFLIGHT_MAX - 1):
+            chat_nav._LINK_SUMMARY_INFLIGHT[(("https://example.com/%d" % i, ""),)] = (
+                _future_on_a_closed_loop()
+            )
+        calls: list[list[dict]] = []
+
+        async def _resolve(_state, bounded):
+            calls.append(bounded)
+            return ["Docs page"]
+
+        monkeypatch.setattr(chat_nav, "_resolve_link_summaries", _resolve)
+        # Gathered so a reused dead entry shows up as a wrong answer, not a crash.
+        outcome = await asyncio.gather(
+            chat_nav._shared_link_summaries(SimpleNamespace(), links), return_exceptions=True
+        )
+        assert outcome == [["Docs page"]]
+        assert len(calls) == 1
+        await asyncio.sleep(0)
+        assert chat_nav._LINK_SUMMARY_INFLIGHT == {}
+
     @pytest.mark.asyncio
     async def test_identical_requests_share_one_call(self, monkeypatch):
         entered = _count_shared_call_entries(monkeypatch)
@@ -803,3 +850,220 @@ class TestLinkLabelInFlight:
 
 
 _LONG_URL = "https://example.com/" + "a" * (1024 * 1024)
+
+
+async def _resolve(sessions, links: list[dict]) -> list[str]:
+    body = {"links": links}
+    async with TestClient(TestServer(_nav_app(sessions))) as client:
+        resp = await client.post("/api/chat/nav/resolve-links", json=body)
+        assert resp.status == 200
+        return (await resp.json())["summaries"]
+
+
+class TestSourceLinksSkipTheModel:
+    @pytest.mark.asyncio
+    async def test_a_batch_of_only_source_links_makes_no_model_call(self):
+        sessions = _GatedBgSessions()
+        sessions.release.set()
+        summaries = await _resolve(
+            sessions,
+            [
+                {"url": "https://github.com/acme/widgets/pull/12", "context": "the fix"},
+                {"url": "https://github.com/acme/widgets/issues/7", "context": "the bug"},
+            ],
+        )
+        assert summaries == ["acme/widgets pull request #12", "acme/widgets issue #7"]
+        assert sessions.acquired == 0
+
+    @pytest.mark.asyncio
+    async def test_only_the_unparsed_links_reach_the_model_and_labels_keep_their_slots(self):
+        sessions = _GatedBgSessions(answer="Docs page")
+        sessions.release.set()
+        summaries = await _resolve(
+            sessions,
+            [
+                {"url": "https://github.com/acme/widgets/pull/12", "context": ""},
+                {"url": "https://example.com/docs", "context": "the docs"},
+                {"url": "https://gitlab.com/group/sub/project/-/merge_requests/3", "context": ""},
+            ],
+        )
+        assert summaries == [
+            "acme/widgets pull request #12",
+            "Docs page",
+            "group/sub/project merge request !3",
+        ]
+        assert sessions.acquired == 1
+        assert "1. URL: https://example.com/docs" in sessions.prompts[0]
+        assert "2. URL:" not in sessions.prompts[0]
+        assert "github.com" not in sessions.prompts[0]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://github.com.evil.example/acme/widgets/pull/1",
+            "https://evil.example/go?to=https://github.com/acme/widgets/pull/1",
+            "https://user@github.com/acme/widgets/pull/1",
+        ],
+    )
+    async def test_a_lookalike_source_link_is_labeled_by_the_model(self, url):
+        sessions = _GatedBgSessions(answer="Model label")
+        sessions.release.set()
+        assert await _resolve(sessions, [{"url": url, "context": ""}]) == ["Model label"]
+        assert sessions.acquired == 1
+
+    @pytest.mark.asyncio
+    async def test_jira_and_gitlab_links_name_their_key_and_kind(self):
+        sessions = _GatedBgSessions()
+        sessions.release.set()
+        summaries = await _resolve(
+            sessions,
+            [
+                {"url": "https://acme.atlassian.net/browse/proj-42", "context": ""},
+                {"url": "https://gitlab.com/group/project/-/issues/9", "context": ""},
+            ],
+        )
+        assert summaries == ["Jira issue PROJ-42", "group/project issue #9"]
+        assert sessions.acquired == 0
+
+    @pytest.mark.asyncio
+    async def test_a_failed_model_call_keeps_the_parsed_labels(self, monkeypatch):
+        async def _fail(_state, _links):
+            raise RuntimeError("provider down")
+
+        monkeypatch.setattr(chat_nav, "_resolve_link_summaries", _fail)
+        summaries = await _resolve(
+            _GatedBgSessions(),
+            [
+                {"url": "https://example.com/docs", "context": ""},
+                {"url": "https://github.com/acme/widgets/pull/12", "context": ""},
+            ],
+        )
+        assert summaries == ["", "acme/widgets pull request #12"]
+
+    @pytest.mark.asyncio
+    async def test_a_parser_failure_leaves_every_link_to_the_model(self, monkeypatch):
+        def _explode(_links):
+            raise RuntimeError("parser broke")
+
+        monkeypatch.setattr(chat_nav, "_parsed_link_labels", _explode)
+        sessions = _GatedBgSessions(answer="Model label")
+        sessions.release.set()
+        summaries = await _resolve(
+            sessions, [{"url": "https://github.com/acme/widgets/pull/12", "context": ""}]
+        )
+        assert summaries == ["Model label"]
+        assert sessions.acquired == 1
+
+    @pytest.mark.asyncio
+    async def test_servicenow_records_are_labeled_by_the_model(self):
+        # A ServiceNow ref names its record only by sys_id, so a label from the
+        # ref could not tell two records of one table apart.
+        sessions = _GatedBgSessions(answer="INC0010001 outage\nINC0010002 login")
+        sessions.release.set()
+        summaries = await _resolve(
+            sessions,
+            [
+                {"url": f"https://acme.service-now.com/incident.do?sys_id={'a' * 32}"},
+                {"url": f"https://acme.service-now.com/incident.do?sys_id={'b' * 32}"},
+            ],
+        )
+        assert summaries == ["INC0010001 outage", "INC0010002 login"]
+        assert sessions.acquired == 1
+
+    @pytest.mark.asyncio
+    async def test_a_long_jira_key_label_is_cut_to_the_limit(self):
+        sessions = _GatedBgSessions()
+        summaries = await _resolve(
+            sessions, [{"url": "https://acme.atlassian.net/browse/PROJ-" + "7" * 1500}]
+        )
+        assert summaries == [("Jira issue PROJ-" + "7" * 1500)[: chat_nav._LINK_LABEL_MAX_CHARS]]
+        assert sessions.acquired == 0
+
+    @pytest.mark.asyncio
+    async def test_a_credential_shaped_repo_name_is_redacted_in_its_label(self):
+        token = "glpat-" + "kQ7zR2xW9mN4pL8vB3cT"
+        sessions = _GatedBgSessions()
+        summaries = await _resolve(sessions, [{"url": f"https://github.com/acme/{token}/pull/1"}])
+        assert len(summaries) == 1 and token not in summaries[0]
+        assert summaries[0].startswith("acme/") and summaries[0].endswith("pull request #1")
+        assert sessions.acquired == 0
+
+    @pytest.mark.asyncio
+    async def test_an_allowlisted_host_parses_once_the_allowlist_refresh_is_awaited(
+        self, monkeypatch
+    ):
+        from kiro_crew.dashboard.source_providers import hosts
+
+        monkeypatch.setattr(hosts, "_github_hosts_snapshot", frozenset())
+        refreshed = []
+
+        async def _refresh():
+            # Stands in for the TTL refresh publishing the operator's allowlist.
+            refreshed.append(True)
+            monkeypatch.setattr(hosts, "_github_hosts_snapshot", frozenset({"ghe.acme.test"}))
+            return frozenset()
+
+        monkeypatch.setattr(hosts, "ensure_gitlab_hosts_loaded", _refresh)
+        sessions = _GatedBgSessions()
+        summaries = await _resolve(sessions, [{"url": "https://ghe.acme.test/o/r/pull/3"}])
+        assert refreshed == [True]
+        assert summaries == ["o/r pull request #3"]
+        assert sessions.acquired == 0
+
+    @pytest.mark.asyncio
+    async def test_a_failed_allowlist_refresh_still_labels_public_links(self, monkeypatch):
+        from kiro_crew.dashboard.source_providers import hosts
+
+        async def _refresh():
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(hosts, "ensure_gitlab_hosts_loaded", _refresh)
+        sessions = _GatedBgSessions()
+        summaries = await _resolve(sessions, [{"url": "https://github.com/acme/widgets/pull/12"}])
+        assert summaries == ["acme/widgets pull request #12"]
+        assert sessions.acquired == 0
+
+
+class TestSourceRefLinkLabel:
+    @pytest.mark.parametrize(
+        ("ref", "label"),
+        [
+            (
+                SourceRef("bitbucket_server", "https://bb/x", "bb", "KEY", "slug", 5),
+                "KEY/slug pull request #5",
+            ),
+            (
+                SourceRef("gerrit", "https://g/x", "g", "", "platform/hal", 77),
+                "platform/hal change #77",
+            ),
+            (
+                SourceRef(
+                    "linear", "https://linear.app/x", "linear.app", "acme", "ENG", 3, kind="issue"
+                ),
+                "Linear issue ENG-3",
+            ),
+            (
+                SourceRef(
+                    "servicenow",
+                    "https://a.service-now.com/x",
+                    "a.service-now.com",
+                    "change_request",
+                    "0" * 32,
+                    0,
+                    kind="issue",
+                ),
+                None,
+            ),
+            (
+                SourceRef("github", "https://github.com/x", "github.com", "o" * 60, "repo", 1),
+                "repo pull request #1",
+            ),
+            (
+                SourceRef("github", "https://github.com/x", "github.com", "o", "r" * 90, 1),
+                "pull request #1",
+            ),
+        ],
+    )
+    def test_label_names_scope_kind_and_identifier_within_the_cut(self, ref, label):
+        assert chat_nav._source_ref_link_label(ref) == label

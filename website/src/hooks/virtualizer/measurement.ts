@@ -52,6 +52,13 @@ function measureBorderBox(el: HTMLElement): { height: number; top: number | null
   return { height: el.offsetHeight, top: null }
 }
 
+/** The height owner and announced version the committed spacers were rendered
+ *  from: what the DOM shows, which the tree can have moved past. */
+export interface PaintedHeights {
+  owner: HeightIndex
+  version: number
+}
+
 export interface HeightOwner {
   heightIndexRef: Ref<HeightIndex | null>
   heightIndex: HeightIndex
@@ -65,6 +72,8 @@ export interface HeightOwner {
   offsetAfter: number
   /** Persist pending measurements (the unmount teardown). */
   flushHeights: () => void
+  /** What the last commit's spacers were rendered from (see PaintedHeights). */
+  paintedHeightsRef: Ref<PaintedHeights | null>
 }
 
 export function useHeightOwner<T>(ctx: {
@@ -208,6 +217,10 @@ export function useHeightOwner<T>(ctx: {
     // the tree through the owner (setEstimate above) rather than this closure.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [heightIndex, itemCount, estimatedHeight])
+  // The memo mutates the shared tree in render, and the transcript arrives through
+  // a deferred value, so React can sync the tree to a list it then throws away
+  // while the next render reuses the memo. Re-sync to this render's count.
+  if (heightIndex.syncedCount() !== itemCount) heightIndex.sync(itemCount)
 
   // NOTE: geometry invalidation is NOT a piece of state here. It lives on the
   // height owner, which announces a change in the same call that mutates the
@@ -236,6 +249,15 @@ export function useHeightOwner<T>(ctx: {
     heightIndexRef.current?.flush()
   }, [])
 
+  // Advanced in this owner's layout effect, which runs before every later
+  // owner's effect in the same commit -- the scope reseed among them, which
+  // announces a reprice -- so it names what the DOM shows rather than what the
+  // tree has moved on to (see recomputeWindow's transient frame).
+  const paintedHeightsRef = useRef<PaintedHeights | null>(null)
+  useLayoutEffect(() => {
+    paintedHeightsRef.current = { owner: heightIndex, version: heightCommit }
+  })
+
   return {
     heightIndexRef,
     heightIndex,
@@ -246,6 +268,7 @@ export function useHeightOwner<T>(ctx: {
     offsetBefore,
     offsetAfter,
     flushHeights,
+    paintedHeightsRef,
   }
 }
 
@@ -273,6 +296,22 @@ export interface ResizeBatch {
    *  viewport since the row was last seen. */
   aboveFoldReprice: number
 }
+
+/** The reader's row the last ResizeObserver fire measured, and where its write
+ *  puts it. Owned by useRowMeasurement; the window recompute only reads it.
+ *  `holdsBottom`: the fire credited the row's own re-wrap as a straddler's,
+ *  keeping its bottom where the reader saw it. Until the next frame is read
+ *  afresh, later fires keep that same edge (see the anchor pass).
+ *  `carried`: kept through a scroll event's re-read (see noteRowTops), so it
+ *  holds only while the width gate stays unsettled.
+ *
+ *  The window recompute keeps this row mounted. During a width transition a
+ *  scroll's frame callback can run between a reflow and the fire that pays
+ *  for it, so scrollTop still holds the reflow's displacement; mapped through
+ *  it, the window drops the reader's row, and the next fire picks the row
+ *  below as the reader's and misses whatever lay between them (probe,
+ *  1400 -> 382 under load: row 31 unmounted, row 32 landed 33px low). */
+export interface FiredAnchor { node: Element; wantedTop: number; holdsBottom: boolean; carried?: boolean }
 
 export interface RowMeasurement {
   /** The ResizeObserver's per-entry pass: record measurements, classify the fire. */
@@ -308,10 +347,14 @@ export function useRowMeasurement<T>(ctx: {
   grace: Pick<StreamingGrace, 'graceIndexRef'>
   sync: Pick<GeometrySync, 'scheduleHeightSync'>
   follow: Pick<FollowState, 'lastScrollClientHRef' | 'lastReaderScrollAtRef' | 'lastHardInputAtRef'>
+  firedAnchorRef: Ref<FiredAnchor | null>
+  /** A row's last and first message identities (`getStableId` / `getAltId`). */
+  getStableIdRef?: Ref<((item: T, index: number) => string) | undefined>
+  getAltIdRef?: Ref<((item: T, index: number) => string) | undefined>
 }): RowMeasurement {
   const {
     itemsRef, getKeyRef, streamingIndexRef, eagerFirstMeasureRef, elIndexRef, resizeObserverRef,
-    trailingRef, heightIndexRef, windowRangeRef, canMeasure, scrollerRef,
+    trailingRef, heightIndexRef, windowRangeRef, canMeasure, scrollerRef, getStableIdRef, getAltIdRef,
   } = ctx
   const { graceIndexRef } = ctx.grace
   const { scheduleHeightSync } = ctx.sync
@@ -391,18 +434,120 @@ export function useRowMeasurement<T>(ctx: {
   // along arithmetically (shiftRowTops), and the scroll event that write
   // raises re-reads everything a frame later.
   const liveTopRef = useRef<Map<Element, number>>(new Map())
-  /** The reader's row the last fire measured, and where its write puts it. */
-  const firedAnchorRef = useRef<{ node: Element; wantedTop: number } | null>(null)
+
+  // ---- Last seen first and last message, per mounted node ----
+  // An older page can land INTO a row: a turn whose opening message is still
+  // unloaded takes the page's earlier messages at its head, keeping its key and
+  // its last message. That growth moves everything the row already drew, which
+  // the straddling rules cannot see when the row's top is inside the viewport
+  // (the reader at the very top, where Chromium's native anchoring does not
+  // act either). A changed first message with the same last one names that
+  // case. Node-keyed and dropped with the node, like the two records above.
+  const rowIdsSeenRef = useRef<Map<Element, { lead: string; tail: string }>>(new Map())
+  const rowIdsOf = useCallback((it: T, index: number): { lead: string; tail: string } | null => {
+    const tailFn = getStableIdRef?.current
+    const leadFn = getAltIdRef?.current
+    return tailFn && leadFn ? { lead: leadFn(it, index), tail: tailFn(it, index) } : null
+  }, [getStableIdRef, getAltIdRef])
+
+  // ---- Last seen height, per mounted node ----
+  // The height each row had in the SAME frame its last seen top was read, so
+  // the record names one layout. The live height above cannot stand in for it:
+  // it advances at every fire, while the top advances at scroll events, and
+  // a scroll event's rect read lays out whatever width the column has by then.
+  // Under a column that changes width over several frames (a sidebar animating
+  // out at the phone breakpoint) the top was read at one width and the live
+  // height at another: a row last seen 3,800px above the fold with its
+  // 116px-wide height of 5,700px reads as straddling the viewport, becomes the
+  // reader's row, and its keep-the-bottom rule moves the transcript by the
+  // whole difference. The reader's row and its own reprice are chosen from
+  // this record; the live height still classifies the fire.
+  const seenHeightRef = useRef<Map<Element, number>>(new Map())
+  // The scroller width the record above was last made at: by a scroll
+  // event's re-read or by a fire. A scroll event whose rect read lays out a
+  // DIFFERENT width (the column moved on since the last fire classified it)
+  // would record the re-wrapped frame, which the reader has not been held
+  // through yet: the next fire would see no displacement and pay none, and
+  // on WebKit, with no native anchoring, the whole re-wrap would reach the
+  // reader. So that read keeps the earlier record, and the fire for the new
+  // width measures the re-wrap from it.
+  //
+  // Except when the scroll is the reader's own gesture: opened by hardware
+  // input, and continued by every scroll event within the settle window of the
+  // one before (a fling's momentum arrives with no further input, so the input
+  // stamp alone lapses mid-gesture). Their travel moved the rows by an amount
+  // the frozen record cannot tell apart from the re-wrap, so the next fire
+  // would pay it back and undo their scroll. That read re-records the frame,
+  // as every scroll event does outside a transition: their position stands,
+  // and the re-wrap that landed in the same frame is left to the engine (as it
+  // is on any reader scroll). The follow policy's own scroll clock cannot be
+  // reused here: it is stamped by every scroll the hook did not write, the
+  // engine's anchoring included, and by this very event before this runs.
+  const recordWidthRef = useRef<number | null>(null)
+  /** The last scroll event that belonged to a reader gesture (see above). */
+  const gestureScrollAtRef = useRef(Number.NEGATIVE_INFINITY)
+  // Shared with the window recompute, which keeps this row mounted (see
+  // FiredAnchor).
+  const { firedAnchorRef } = ctx
+  const { lastScrollClientHRef, lastReaderScrollAtRef, lastHardInputAtRef } = ctx.follow
   const noteRowTops = useCallback((el: HTMLDivElement) => {
     if (typeof el.getBoundingClientRect !== 'function') return
+    const now = performance.now()
+    const readerGesture =
+      now - lastHardInputAtRef.current <= SCROLL_SETTLE_MS ||
+      now - gestureScrollAtRef.current <= SCROLL_SETTLE_MS
+    if (readerGesture) gestureScrollAtRef.current = now
+    if (recordWidthRef.current !== null && el.clientWidth !== recordWidthRef.current && !readerGesture) return
     const foldTop = el.getBoundingClientRect().top
     const tops = liveTopRef.current
-    for (const node of elIndexRef.current.keys()) {
-      tops.set(node, node.getBoundingClientRect().top - foldTop)
+    const heights = seenHeightRef.current
+    const live = liveHeightRef.current
+    const fired = firedAnchorRef.current
+    // Likewise a frame where a row at or above the reader's row (the fired
+    // row, else the first on record reaching below the fold) shows a height
+    // the observer has not delivered: a commit between frames re-wrapped it,
+    // and recorded, the coming fire would pay nothing. A row below the reader
+    // moves nothing they see, and a row that grows by appending (the streaming
+    // reply, undelivered in most frames) is credited nothing by the fire:
+    // freezing for either would hand a jump's travel to the fire.
+    const firedRow = fired && tops.has(fired.node) ? fired.node : null
+    const boxes = [...elIndexRef.current].sort((a, b) => a[1] - b[1])
+      .map(([node, idx]) => [node, measureBorderBox(node as HTMLElement), idx] as const)
+    if (!readerGesture) {
+      for (const [node, box, idx] of boxes) {
+        const delivered = live.get(node)
+        const appends = (idx === streamingIndexRef.current || idx === graceIndexRef.current) && !isRailSettling()
+        if (!appends && box.height > 0 && delivered !== undefined && box.height !== delivered) return
+        const top = tops.get(node)
+        const height = heights.get(node) ?? delivered
+        if (firedRow ? node === firedRow : top !== undefined && height !== undefined && top + height > 0) break
+      }
+    }
+    recordWidthRef.current = el.clientWidth
+    for (const [node, box] of boxes) {
+      if (box.top !== null) tops.set(node, box.top - foldTop)
+      if (box.height > 0) heights.set(node, box.height)
     }
     // A whole frame read afresh: the reader's row is chosen anew next fire.
+    // Except a straddler held by its bottom while the width transition is
+    // still unsettled, when the scroll is not the reader's: that is the
+    // scroll event of the fire's own write. The write can bring the row's
+    // top inside the fold (a shrink), so chosen anew the reader's row would
+    // become the row above it, and the held row's next re-wrap would move
+    // the content below it, what the reader was reading, by its whole change.
+    // A scroll that took the row off screen (a jump no reader input caused)
+    // has left it, so the reader's row is chosen anew then too.
+    const firedTop = fired ? tops.get(fired.node) : undefined
+    const firedHeight = fired ? heights.get(fired.node) : undefined
+    const firedOnScreen = firedTop !== undefined && firedHeight !== undefined &&
+      firedTop < el.clientHeight && firedTop + firedHeight > 0
+    if (fired?.holdsBottom && !readerGesture && measurementIndex() === null && firedOnScreen) {
+      fired.wantedTop = firedTop
+      fired.carried = true
+      return
+    }
     firedAnchorRef.current = null
-  }, [elIndexRef])
+  }, [elIndexRef, firedAnchorRef, lastHardInputAtRef, measurementIndex, streamingIndexRef, graceIndexRef])
   const shiftRowTops = useCallback((delta: number) => {
     const tops = liveTopRef.current
     for (const [node, top] of tops) tops.set(node, top - delta)
@@ -411,9 +556,7 @@ export function useRowMeasurement<T>(ctx: {
     // write alone and re-read at the scroll event it raises.
     const fired = firedAnchorRef.current
     if (fired && tops.has(fired.node)) tops.set(fired.node, fired.wantedTop)
-  }, [])
-  const { lastScrollClientHRef, lastReaderScrollAtRef, lastHardInputAtRef } = ctx.follow
-
+  }, [firedAnchorRef])
   /** Last observed scroller clientHeight, so a viewport resize has a direction. */
   const viewportHeightRef = useRef(0)
 
@@ -461,27 +604,37 @@ export function useRowMeasurement<T>(ctx: {
     // top by the straddling-row rules below, and after the loop its actual
     // displacement decides the write.
     const seenTops = liveTopRef.current
-    const seenHeights = liveHeightRef.current
-    let anchor: { node: Element; prevTop: number; prevHeight: number } | null = null
+    // The height from the frame its top was read in (see seenHeightRef); a
+    // node seeded at mount but not yet seen at a scroll falls back to its
+    // live height, which its seed recorded in that same frame.
+    const seenHeightOf = (node: Element) => seenHeightRef.current.get(node) ?? liveHeightRef.current.get(node)
+    let anchor: { node: Element; prevTop: number; prevHeight: number; holdsBottom: boolean } | null = null
     // Until the next scroll event re-reads the frame, a fire that already
     // wrote keeps its reader's row: after that write only ITS position on
     // record is exact (shiftRowTops), so choosing afresh could pick a row
     // whose carried position is off by the layout pushes it did not see.
+    // A carried hold ends with the transition: once the width settles, a row
+    // that grows in place is not a re-wrap, and its top stays the reader's.
+    if (firedAnchorRef.current?.carried && measurementIndex() !== null) firedAnchorRef.current = null
     const fired = firedAnchorRef.current
     if (fired && seenTops.has(fired.node) && elIndexRef.current.has(fired.node)) {
-      const prevHeight = seenHeights.get(fired.node)
-      if (prevHeight !== undefined && prevHeight > 0) anchor = { node: fired.node, prevTop: seenTops.get(fired.node)!, prevHeight }
+      const prevHeight = seenHeightOf(fired.node)
+      if (prevHeight !== undefined && prevHeight > 0) {
+        anchor = { node: fired.node, prevTop: seenTops.get(fired.node)!, prevHeight, holdsBottom: fired.holdsBottom }
+      }
     }
     if (!anchor) {
       for (const [node, prevTop] of seenTops) {
-        const prevHeight = seenHeights.get(node)
+        const prevHeight = seenHeightOf(node)
         if (prevHeight === undefined || prevHeight <= 0) continue
         if (prevTop + prevHeight <= 0 || prevTop >= el.clientHeight) continue
-        if (!anchor || prevTop < anchor.prevTop) anchor = { node, prevTop, prevHeight }
+        if (!anchor || prevTop < anchor.prevTop) anchor = { node, prevTop, prevHeight, holdsBottom: false }
       }
     }
-    // The reader's row's own credited change, per the straddling rules.
+    // The reader's row's own credited change, per the straddling rules, and
+    // the height it was laid out at in this fire.
     let anchorOwnReprice = 0
+    let anchorNewHeight: number | undefined
     for (const entry of entries) {
       if (entry.target === el) {
         // Three cases, and the DIRECTION separates only the first from the other
@@ -545,6 +698,9 @@ export function useRowMeasurement<T>(ctx: {
       if (idx === undefined) continue
       const it = itemsRef.current[idx]
       if (!it) continue
+      const ids = rowIdsOf(it, idx)
+      const idsSeen = rowIdsSeenRef.current.get(entry.target)
+      if (ids) rowIdsSeenRef.current.set(entry.target, ids)
       const newH = measureBorderBoxHeight(entry.target as HTMLElement)
       // A 0 here is a hidden ancestor (display:none tab/panel makes the
       // observer report an empty content box), not a row height. Writing it
@@ -596,13 +752,22 @@ export function useRowMeasurement<T>(ctx: {
           // applied to where it was LAST SEEN -- its post-layout rect already
           // carries this batch's displacement and any native adjustment.
           if (anchor && entry.target === anchor.node) {
+            anchorNewHeight = newH
             const inPlace = resizedInPlaceBelow(entry.target, foldTop)
             // An on-screen disclosure change is not compensated; a change noted
             // above the fold in the same row still is, by exactly its size.
             if (inPlace) aboveFoldReprice += inPlaceDeltaAbove(entry.target, foldTop)
             anchorOwnReprice = repriceAboveFoldDelta({
-              rowTop: foldTop + anchor.prevTop,
-              prevHeight: prevH,
+              // A straddler held by its bottom in an earlier fire of this
+              // transition stays held by it: that write can bring its top
+              // inside the fold (a shrink), and re-classified from there the
+              // row would be held by its top instead, moving the content
+              // below it -- what the reader was reading -- by the next
+              // re-wrap. So it is classified from just above the fold.
+              rowTop: foldTop + (anchor.holdsBottom ? Math.min(anchor.prevTop, -1) : anchor.prevTop),
+              // Against the height of the frame its top was seen in: the live
+              // height can be from a layout that top was never read at.
+              prevHeight: anchor.prevHeight,
               newHeight: newH,
               foldTop,
               // The streaming row (and the row in its post-stream settle grace)
@@ -625,6 +790,7 @@ export function useRowMeasurement<T>(ctx: {
               appendsAtBottom:
                 ((idx === streamingIndexRef.current || idx === graceIndexRef.current) && !isRailSettling())
                 || inPlace,
+              growsAtHead: !!ids && !!idsSeen && idsSeen.tail === ids.tail && idsSeen.lead !== ids.lead,
             })
           }
           // Which row grew decides whether growth is FOLLOWABLE. Streaming
@@ -673,10 +839,24 @@ export function useRowMeasurement<T>(ctx: {
       const nowTop = anchor.node.getBoundingClientRect().top - foldTop
       const wantedTop = anchor.prevTop - anchorOwnReprice
       aboveFoldReprice += nowTop - wantedTop
-      firedAnchorRef.current = { node: anchor.node, wantedTop }
+      firedAnchorRef.current = {
+        node: anchor.node, wantedTop, holdsBottom: anchor.holdsBottom || anchorOwnReprice !== 0,
+        carried: fired?.carried === true && fired.node === anchor.node,
+      }
+      // The reader's row is re-recorded from this frame, top and height
+      // together (see seenHeightRef): where it is now, at the height it has
+      // now. A write then carries it to `wantedTop` (shiftRowTops); a fire
+      // that writes nothing (the residual is under half a pixel, or follow or
+      // a slide anchor owns the position) leaves it where it is. Keeping the
+      // old top beside the new height read a straddler that re-wrapped
+      // without a write as displaced by its whole change on the next fire.
+      liveTopRef.current.set(anchor.node, nowTop)
+      if (anchorNewHeight !== undefined) seenHeightRef.current.set(anchor.node, anchorNewHeight)
     }
+    // This fire classified the layout at the scroller's current width.
+    recordWidthRef.current = el.clientWidth
     return { genuineResize, firstMount, viewportResized, tailRowResized, trailingChromeResized, streamingRowResized, aboveFoldReprice }
-  }, [elIndexRef, itemsRef, measurementIndex, streamingIndexRef, graceIndexRef, trailingRef, lastScrollClientHRef, lastReaderScrollAtRef, lastHardInputAtRef])
+  }, [elIndexRef, firedAnchorRef, itemsRef, measurementIndex, streamingIndexRef, graceIndexRef, trailingRef, lastScrollClientHRef, lastReaderScrollAtRef, lastHardInputAtRef, rowIdsOf])
 
   // ---- measureRef: per-item ref callback (memoized per index) ----
   //
@@ -706,6 +886,8 @@ export function useRowMeasurement<T>(ctx: {
           // node, and a re-keyed row is re-seeded below in this same commit.
           liveHeightRef.current.delete(oldEl)
           liveTopRef.current.delete(oldEl)
+          seenHeightRef.current.delete(oldEl)
+          rowIdsSeenRef.current.delete(oldEl)
           ro?.unobserve(oldEl)
         }
       }
@@ -719,6 +901,8 @@ export function useRowMeasurement<T>(ctx: {
         // the geometry keeps a stale height and leaves a phantom spacer.
         const it = itemsRef.current[index]
         if (it) {
+          const ids = rowIdsOf(it, index)
+          if (ids) rowIdsSeenRef.current.set(el, ids)
           const box = measureBorderBox(el)
           const h = box.height
           // Recorded even while the gate refuses the cache write below, so the
@@ -732,6 +916,7 @@ export function useRowMeasurement<T>(ctx: {
           const sc = scrollerRef.current
           if (box.top !== null && sc && typeof sc.getBoundingClientRect === 'function') {
             liveTopRef.current.set(el, box.top - sc.getBoundingClientRect().top)
+            if (h > 0) seenHeightRef.current.set(el, h)
           }
           // Owner resolved at call time, not captured -- see the ResizeObserver
           // callback above for why a closed-over owner is a wrong-session write.
@@ -754,7 +939,7 @@ export function useRowMeasurement<T>(ctx: {
     }
     cache.set(index, fn)
     return fn
-  }, [scheduleHeightSync, resizeObserverRef, elIndexRef, itemsRef, measurementIndex, eagerFirstMeasureRef, scrollerRef])
+  }, [scheduleHeightSync, resizeObserverRef, elIndexRef, itemsRef, measurementIndex, eagerFirstMeasureRef, scrollerRef, rowIdsOf])
 
   // A scope switch does not remount stable row refs, and the observer may have
   // already reported their new size while the old scope was still active (and

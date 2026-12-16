@@ -8,12 +8,13 @@
  * Radix DropdownMenu cannot be opened by mouse in jsdom (needs PointerEvent),
  * so every trigger here is activated by keyboard — the path jsdom does handle.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
+import { namedCeiling } from './namedCeiling'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
 import type { ChatFolder } from '../types'
@@ -37,7 +38,14 @@ vi.mock('framer-motion', async () => {
       }
       return React.createElement(tag, { ...clean, ref }, props.children as React.ReactNode)
     })
-  const motion = new Proxy({}, { get: (_t, tag: string) => make(tag) })
+  // One component per tag: a fresh type on every read would remount the subtree.
+  const byTag = new Map<string, ReturnType<typeof make>>()
+  const motion = new Proxy({}, {
+    get: (_t, tag: string) => {
+      if (!byTag.has(tag)) byTag.set(tag, make(tag))
+      return byTag.get(tag)
+    },
+  })
   return {
     motion,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
@@ -76,6 +84,7 @@ const mocks = vi.hoisted(() => ({
   chatTags: vi.fn(),
   tagColumns: vi.fn(),
   kirocrewConfig: vi.fn(),
+  models: vi.fn(),
 }))
 vi.mock('../api/client', () => ({
   SEARCH_MIN_CHARS: 2,
@@ -94,7 +103,11 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatSidebar from '../pages/ChatSidebar'
-import { requestSlotReveal } from '../store/chatSlice'
+import { requestFolderReveal, requestSlotReveal } from '../store/chatSlice'
+import { sseSlots, updateSlot } from '../store/dashboardSlice'
+import { confirmText, stubAppConfirm } from './appConfirmStub'
+import { queryClient } from '../api/queryClient'
+import { pressMouse } from './mousePress'
 
 interface TestSlot {
   key: string
@@ -122,6 +135,9 @@ const FOLDERS: ChatFolder[] = [
   { id: 'f2', name: 'Beta', order: 1 },
 ]
 
+// The query client of the sidebar the test last rendered, for `settleSidebarReads`.
+let sidebarClient: QueryClient | undefined
+
 function renderSidebar(opts: {
   slots?: TestSlot[]
   folders?: ChatFolder[]
@@ -135,6 +151,9 @@ function renderSidebar(opts: {
    *  RESULT of a folder write rather than just the call that made it — see the
    *  note at the stub below. */
   persistFolderWrites?: boolean
+  /** Leave the columns query to its own fetch, so it is pending or failed as
+   *  `mocks.tagColumns` answers, instead of priming it with an empty board. */
+  columnsUnloaded?: boolean
 } = {}) {
   const slots = opts.slots ?? []
   const folders = opts.folders ?? []
@@ -187,8 +206,9 @@ function renderSidebar(opts: {
   // by default because the board-lane tests here depend on their queries
   // refetching.
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  sidebarClient = qc
   qc.setQueryData(['chat-folders'], folders)
-  qc.setQueryData(['tag-columns'], [])
+  if (!opts.columnsUnloaded) qc.setQueryData(['tag-columns'], [])
   const view = render(
     <QueryClientProvider client={qc}>
       <Provider store={store}>
@@ -212,9 +232,16 @@ function openHeaderMenu() {
   fireEvent.keyDown(screen.getAllByLabelText('More options')[0], { key: 'Enter' })
 }
 
+/** Wait out the reads an opened panel starts, so their state updates land inside the wait: the
+ *  model roster the Switch All panel fetches when it opens. */
+async function settleSidebarReads() {
+  await waitFor(() => expect(sidebarClient?.isFetching()).toBe(0), namedCeiling('SIDEBAR_READS_SETTLED', 5000))
+}
+
 async function openHeaderPanel(itemText: string) {
   openHeaderMenu()
   fireEvent.click(await screen.findByText(itemText))
+  await settleSidebarReads()
 }
 
 /** Expand the Older Sessions pane. */
@@ -239,6 +266,7 @@ beforeEach(() => {
   mocks.chatTags.mockResolvedValue([])
   mocks.tagColumns.mockResolvedValue([])
   mocks.kirocrewConfig.mockResolvedValue({ dashboard: { recent_tint_count: 3 } })
+  mocks.models.mockResolvedValue([])
 })
 afterEach(() => {
   vi.clearAllMocks()
@@ -259,6 +287,10 @@ describe('ChatSidebar — Clean Up Sessions panel', () => {
     await waitFor(() => expect(mocks.cleanupSessions).toHaveBeenCalledWith(7, '', true))
     fireEvent.click(screen.getByText('1 day'))
     await waitFor(() => expect(mocks.cleanupSessions).toHaveBeenCalledWith(1, '', true))
+    fireEvent.click(screen.getByText('14 days'))
+    await waitFor(() => expect(mocks.cleanupSessions).toHaveBeenCalledWith(14, '', true))
+    fireEvent.click(screen.getByText('30 days'))
+    await waitFor(() => expect(mocks.cleanupSessions).toHaveBeenCalledWith(30, '', true))
   })
 
   it('says so when nothing is stale, and keeps Archive disabled', async () => {
@@ -287,8 +319,58 @@ describe('ChatSidebar — Clean Up Sessions panel', () => {
     renderSidebar({ slots: SLOTS })
     await openHeaderPanel('Clean up sessions')
     fireEvent.click(await screen.findByText('Archive 1 session'))
-    expect(await screen.findByText('1 session(s) failed to archive')).toBeTruthy()
+    expect(await screen.findByText('1 session failed to archive')).toBeTruthy()
     expect(screen.getByText('Clean Up Sessions')).toBeTruthy()
+  })
+
+  it('words the partial-failure count through the catalog plural', async () => {
+    const two: TestSlot[] = [
+      ...SLOTS,
+      { key: 'k-stale-2', title: 'Stale two', running: false, messages: 2, last_ts: '2020-01-01T00:00:00Z' },
+    ]
+    mocks.cleanupSessions.mockImplementation((_days: number, _active: string, dry?: boolean) =>
+      Promise.resolve(dry
+        ? { ok: true, archived: 0, keys: ['k-stale', 'k-stale-2'], failed: [], active_is_stale: false }
+        : { ok: true, archived: 0, keys: [], failed: ['k-stale', 'k-stale-2'] }))
+    renderSidebar({ slots: two })
+    await openHeaderPanel('Clean up sessions')
+    fireEvent.click(await screen.findByText('Archive 2 sessions'))
+    expect(await screen.findByText('2 sessions failed to archive')).toBeTruthy()
+  })
+
+  it('marks only the chosen inactivity window as pressed', async () => {
+    mocks.cleanupSessions.mockResolvedValue({ ok: true, archived: 0, keys: [], failed: [], active_is_stale: false })
+    renderSidebar({ slots: SLOTS })
+    await openHeaderPanel('Clean up sessions')
+    const chip = (label: string) => screen.getByRole('radio', { name: label })
+    await screen.findByText('7 days')
+    // The panel opens on the 3-day window.
+    expect(chip('3 days').getAttribute('aria-checked')).toBe('true')
+    for (const other of ['1 day', '7 days', '14 days', '30 days']) {
+      expect(chip(other).getAttribute('aria-checked')).toBe('false')
+    }
+    fireEvent.click(chip('14 days'))
+    expect(chip('14 days').getAttribute('aria-checked')).toBe('true')
+    expect(chip('3 days').getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('exposes the Show/Hide list toggle as an expandable control', async () => {
+    mocks.cleanupSessions.mockResolvedValue({ ok: true, archived: 0, keys: ['k-stale'], failed: [], active_is_stale: false })
+    renderSidebar({ slots: SLOTS })
+    await openHeaderPanel('Clean up sessions')
+    const toggle = await screen.findByRole('button', { name: /^Show 1 session/ })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    const listId = toggle.getAttribute('aria-controls')
+    expect(listId).toBeTruthy()
+    fireEvent.click(toggle)
+    const open = screen.getByRole('button', { name: /^Hide 1 session/ })
+    expect(open.getAttribute('aria-expanded')).toBe('true')
+    const list = document.getElementById(listId!)
+    expect(list).toBeTruthy()
+    expect(within(list!).getByText('Stale one')).toBeTruthy()
+    fireEvent.click(open)
+    expect(screen.getByRole('button', { name: /^Show 1 session/ }).getAttribute('aria-expanded')).toBe('false')
+    expect(document.getElementById(listId!)).toBeNull()
   })
 
   it('closes the panel when every archive succeeds', async () => {
@@ -348,15 +430,178 @@ describe('ChatSidebar — Switch All Sessions panel', () => {
     expect(screen.queryByTestId('bulk-model-running-caveat')).toBeNull()
   })
 
-  it('reports a partial failure and keeps the panel open', async () => {
+  it('names the sessions a partial failure missed and offers to retry them on the model that failed (#11231)', async () => {
+    mocks.models.mockResolvedValue([{ model_name: 'auto', description: 'Default' }, { model_name: 'opus-4.8', description: 'Opus' }])
     mocks.chatSlotsModel.mockResolvedValue({ ok: true, failed: ['k-a'] })
     renderSidebar({ slots: SLOTS })
     await openHeaderPanel('Switch all to model…')
     fireEvent.click(screen.getByRole('option', { name: /auto/i }))
     fireEvent.click(screen.getByText(/^Switch 1 session$/))
-    await waitFor(() => expect(mocks.chatSlotsModel).toHaveBeenCalledWith('auto', true))
-    expect(await screen.findByText('1 session failed to switch')).toBeTruthy()
+    await waitFor(() => expect(mocks.chatSlotsModel).toHaveBeenCalledWith('auto', true, undefined))
+    expect(await screen.findByText('1 session failed to switch: Idle A')).toBeTruthy()
     expect(screen.getByText('Switch All Sessions')).toBeTruthy()
+    // Idle A on Auto is all Switch would send, so it reads as that retry.
+    expect(screen.getByText(/^Retry 1 failed session$/)).toBeTruthy()
+    // Another model is a new request, not a retry, though it reaches the same session.
+    fireEvent.click(screen.getByRole('option', { name: /opus-4\.8/ }))
+    expect(screen.getByText(/^Switch 1 session$/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('option', { name: /auto/i }))
+    expect(screen.getByText(/^Retry 1 failed session$/)).toBeTruthy()
+    // Unticking Skip adds Busy B, a session that did not fail: a plain switch again.
+    fireEvent.click(screen.getByRole('checkbox'))
+    expect(screen.getByText(/^Switch 2 sessions$/)).toBeTruthy()
+    expect(screen.queryByText(/failed session/)).toBeNull()
+  })
+
+  it('keeps every failed session name in a bounded scrolling notice above Retry', async () => {
+    const slots = Array.from({ length: 20 }, (_, index) => ({
+      key: `failed-${index}`,
+      title: `Session ${index}: investigating the model switch failure across the entire project`,
+      running: false,
+      messages: 1,
+    }))
+    mocks.chatSlotsModel.mockResolvedValue({ ok: true, failed: slots.map(slot => slot.key) })
+    renderSidebar({ slots })
+    await openHeaderPanel('Switch all to model…')
+    fireEvent.click(screen.getByRole('option', { name: /auto/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Switch 20 sessions' }))
+
+    const notice = await screen.findByTestId('bulk-model-error')
+    expect(notice).toHaveClass('max-h-32')
+    const message = within(notice).getByText(/20 sessions failed to switch:/)
+    expect(message).toHaveClass('min-h-0', 'overflow-y-auto')
+    for (const slot of slots) expect(message).toHaveTextContent(slot.title)
+    const retry = screen.getByRole('button', { name: 'Retry 20 failed sessions' })
+    expect(retry).toBeEnabled()
+    expect(notice.contains(retry)).toBe(false)
+    expect(notice.nextElementSibling).toContainElement(retry)
+    expect(within(notice.nextElementSibling as HTMLElement).getByRole('button', { name: 'Cancel' })).toBeEnabled()
+  })
+
+  it('names a failed session the list hides, a Crew Mode worker, by its title (#11231)', async () => {
+    const slots = [
+      { key: 'k-root', title: 'Crew root', running: false, messages: 1, crew_mode_root: true },
+      { key: 'k-w', title: 'Worker W', running: false, messages: 1, crew_root: 'k-root' },
+    ] as TestSlot[]
+    mocks.chatSlotsModel.mockResolvedValue({ ok: true, failed: ['k-w'] })
+    renderSidebar({ slots })
+    await openHeaderPanel('Switch all to model…')
+    fireEvent.click(screen.getByRole('option', { name: /auto/i }))
+    fireEvent.click(screen.getByText(/^Switch 1 session$/))
+    expect(await screen.findByText('1 session failed to switch: Worker W')).toBeTruthy()
+  })
+
+  it('counts a hidden Crew Mode worker in the failed-session retry label', async () => {
+    const slots = [
+      { key: 'k-root', title: 'Crew root', running: false, messages: 1, crew_mode_root: true },
+      { key: 'k-w', title: 'Worker W', running: false, messages: 1, crew_root: 'k-root' },
+    ]
+    mocks.chatSlotsModel.mockResolvedValue({ ok: true, failed: ['k-root', 'k-w'] })
+    renderSidebar({ slots })
+    await openHeaderPanel('Switch all to model…')
+    expect(screen.queryByText('Worker W')).toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: /auto/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Switch 1 session' }))
+    expect(await screen.findByText('2 sessions failed to switch: Crew root and Worker W')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry 2 failed sessions' })).toBeEnabled()
+  })
+
+  it('keeps Retry enabled when the only failed session is a hidden Crew Mode worker (#11231)', async () => {
+    const slots = [
+      { key: 'k-root', title: 'Crew root', running: false, messages: 1, crew_mode_root: true },
+      { key: 'k-w', title: 'Worker W', running: false, messages: 1, crew_root: 'k-root' },
+    ] as TestSlot[]
+    mocks.chatSlotsModel.mockResolvedValue({ ok: true, failed: ['k-w'] })
+    const view = renderSidebar({ slots })
+    await openHeaderPanel('Switch all to model…')
+    fireEvent.click(screen.getByRole('option', { name: /auto/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Switch 1 session' }))
+    expect(await screen.findByText('1 session failed to switch: Worker W')).toBeTruthy()
+
+    // The root switched, so every listed session is already on Auto.
+    act(() => { view.store.dispatch(updateSlot({ key: 'k-root', model: 'auto' })) })
+    view.rerender(
+      <QueryClientProvider client={sidebarClient!}>
+        <Provider store={view.store}>
+          <ThemeProvider>
+            <MemoryRouter>
+              <ChatSidebar
+                slots={slots.map(s => (s.key === 'k-root' ? { ...s, model: 'auto' } : s))} activeSlot={null} unreadSlots={[]}
+                history={[]} historyHasMore={false}
+                defaultAgent="" installedAgents={[{ name: 'builder', source: 'builtin' }]}
+              />
+            </MemoryRouter>
+          </ThemeProvider>
+        </Provider>
+      </QueryClientProvider>,
+    )
+    const retry = screen.getByRole('button', { name: 'Retry 1 failed session' })
+    expect(retry).toBeEnabled()
+    mocks.chatSlotsModel.mockClear()
+    fireEvent.click(retry)
+    await waitFor(() => expect(mocks.chatSlotsModel).toHaveBeenCalledWith('auto', true, undefined))
+  })
+
+  it('does not label a switch as a retry when a non-chat-page member DM becomes eligible', async () => {
+    const visible = { key: 'k-a', title: 'Idle A', running: false, messages: 1 }
+    const member = { key: 'member-helper', title: 'Helper DM', surface: 'member', running: true, messages: 1 }
+    const peer = { key: 'peer-chat', title: 'Remote chat', peer_id: 'other-crew', running: false, messages: 1 }
+    mocks.chatSlotsModel.mockResolvedValue({ ok: true, failed: ['k-a'] })
+    const { store } = renderSidebar({ slots: [visible] })
+    act(() => { store.dispatch(sseSlots([visible, member, peer])) })
+    await openHeaderPanel('Switch all to model…')
+    expect(screen.queryByText('Helper DM')).toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: /auto/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Switch 1 session' }))
+    expect(await screen.findByText('1 session failed to switch: Idle A')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry 1 failed session' })).toBeEnabled()
+
+    act(() => { store.dispatch(updateSlot({ key: member.key, running: false })) })
+    expect(screen.queryByRole('button', { name: 'Retry 1 failed session' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Switch 1 session' })).toBeEnabled()
+    expect(screen.queryByText('Helper DM')).toBeNull()
+
+    mocks.chatSlotsModel.mockResolvedValue({ ok: true, failed: ['k-a', member.key] })
+    fireEvent.click(screen.getByRole('button', { name: 'Switch 1 session' }))
+    expect(await screen.findByText('2 sessions failed to switch: Idle A and Helper DM')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry 2 failed sessions' })).toBeEnabled()
+  })
+
+  it('does not label a switch as a retry when a hidden Crew Mode worker becomes eligible (#11231)', async () => {
+    const slots = [
+      { key: 'k-a', title: 'Idle A', running: false, messages: 1 },
+      { key: 'k-root', title: 'Crew root', running: false, messages: 1, model: 'auto', crew_mode_root: true },
+      { key: 'k-w', title: 'Worker W', running: true, messages: 1, crew_root: 'k-root' },
+    ] as TestSlot[]
+    mocks.chatSlotsModel.mockResolvedValue({ ok: true, failed: ['k-a'] })
+    const view = renderSidebar({ slots })
+    await openHeaderPanel('Switch all to model…')
+    expect(screen.queryByText('Worker W')).toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: /auto/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Switch 1 session' }))
+    expect(await screen.findByText('1 session failed to switch: Idle A')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry 1 failed session' })).toBeTruthy()
+
+    // An idle W joins the next request, so it is not a retry.
+    act(() => { view.store.dispatch(updateSlot({ key: 'k-w', running: false })) })
+    view.rerender(
+      <QueryClientProvider client={sidebarClient!}>
+        <Provider store={view.store}>
+          <ThemeProvider>
+            <MemoryRouter>
+              <ChatSidebar
+                slots={slots.map(s => ({ ...s, running: false }))} activeSlot={null} unreadSlots={[]}
+                history={[]} historyHasMore={false}
+                defaultAgent="" installedAgents={[{ name: 'builder', source: 'builtin' }]}
+              />
+            </MemoryRouter>
+          </ThemeProvider>
+        </Provider>
+      </QueryClientProvider>,
+    )
+    expect(screen.queryByText('Worker W')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry 1 failed session' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Switch 1 session' })).toBeEnabled()
   })
 
   it('closes when the switch fully succeeds', async () => {
@@ -593,6 +838,224 @@ describe('ChatSidebar — header menu view + tag entries', () => {
     await waitFor(() => expect(second.container).toBeTruthy())
   })
 
+  describe('before the columns have loaded (#42763)', () => {
+    const STATE_LANES = ['needs_approval', 'waiting', 'working', 'idle'].map((k, i) => (
+      { id: `l-${i}`, name: '', tag_ids: [], mode: 'any', order: i, source: 'state', state_key: k }
+    ))
+    let resolveColumns: (cols: unknown[]) => void = () => {}
+    beforeEach(() => {
+      mocks.tagColumns.mockImplementation(() => new Promise(resolve => { resolveColumns = resolve }))
+    })
+
+    it('shows a board user a loading state instead of the list', async () => {
+      cfg.value = { tagColumnsEnabled: true, confirmCloseSession: false }
+      renderSidebar({ slots: [{ key: 'k-a', title: 'A', running: false }], columnsUnloaded: true })
+      expect(await screen.findByTestId('board-columns-loading')).toBeInTheDocument()
+      expect(screen.queryByTestId('tree-view-lane')).toBeNull()
+      await act(async () => { resolveColumns(STATE_LANES) })
+      await waitFor(() => expect(screen.getByTestId('column-l-0')).toBeInTheDocument())
+      expect(screen.queryByTestId('board-columns-loading')).toBeNull()
+    })
+
+    it('keeps a reveal pending until loaded board rows mount', async () => {
+      cfg.value = { tagColumnsEnabled: true, confirmCloseSession: false }
+      const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+      try {
+        const { store } = renderSidebar({
+          slots: [{ key: 'k-a', title: 'A', running: false }],
+          columnsUnloaded: true,
+        })
+        await screen.findByTestId('board-columns-loading')
+
+        vi.useFakeTimers()
+        act(() => { store.dispatch(requestSlotReveal('k-a')) })
+        expect(store.getState().chat.revealRequest).not.toBeNull()
+        await act(async () => { await vi.advanceTimersByTimeAsync(2_100) })
+        expect(store.getState().chat.revealRequest).not.toBeNull()
+        expect(scrollIntoView).not.toHaveBeenCalled()
+
+        vi.useRealTimers()
+        await act(async () => { resolveColumns(STATE_LANES) })
+        await waitFor(() => expect(screen.getByTestId('column-l-0')).toBeInTheDocument())
+        await waitFor(() => expect(scrollIntoView).toHaveBeenCalled())
+        expect(document.querySelector('[data-session-row="k-a"]')?.classList.contains('session-reveal-flash')).toBe(true)
+        expect(store.getState().chat.revealRequest).toBeNull()
+      } finally {
+        scrollIntoView.mockRestore()
+      }
+    })
+
+    it('keeps a folder reveal pending until loaded board rows mount', async () => {
+      cfg.value = { tagColumnsEnabled: true, confirmCloseSession: false }
+      const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+      try {
+        const { store } = renderSidebar({
+          slots: [{ key: 'k-a', title: 'A', running: false, folder_id: 'fA' }],
+          folders: [{ id: 'fA', name: 'Alpha folder', order: 0 }],
+          columnsUnloaded: true,
+        })
+        await screen.findByTestId('board-columns-loading')
+
+        vi.useFakeTimers()
+        act(() => { store.dispatch(requestFolderReveal('fA')) })
+        await act(async () => { await vi.advanceTimersByTimeAsync(2_100) })
+        expect(store.getState().chat.revealRequest).not.toBeNull()
+        expect(scrollIntoView).not.toHaveBeenCalled()
+
+        vi.useRealTimers()
+        await act(async () => { resolveColumns(STATE_LANES) })
+        await waitFor(() => expect(screen.getByTestId('column-l-0')).toBeInTheDocument())
+        await waitFor(() => expect(scrollIntoView).toHaveBeenCalled())
+        expect(document.querySelector('[data-folder-drop="fA"]')?.classList.contains('session-reveal-flash')).toBe(true)
+        expect(store.getState().chat.revealRequest).toBeNull()
+      } finally {
+        vi.useRealTimers()
+        scrollIntoView.mockRestore()
+      }
+    })
+
+    it('keeps a reveal pending while search is active and board columns load', async () => {
+      cfg.value = { tagColumnsEnabled: true, confirmCloseSession: false }
+      const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+      try {
+        const { store } = renderSidebar({
+          slots: [
+            { key: 'k-a', title: 'First session', running: false },
+            { key: 'k-b', title: 'Second session', running: false },
+          ],
+          columnsUnloaded: true,
+        })
+        await screen.findByTestId('board-columns-loading')
+        fireEvent.change(screen.getByPlaceholderText('Search sessions…'), { target: { value: 'Second' } })
+        await screen.findByTestId('flat-view-lane')
+
+        vi.useFakeTimers()
+        act(() => { store.dispatch(requestSlotReveal('k-a')) })
+        expect(store.getState().chat.revealRequest).not.toBeNull()
+        await act(async () => { await vi.advanceTimersByTimeAsync(2_100) })
+        expect(store.getState().chat.revealRequest).not.toBeNull()
+        expect(scrollIntoView).not.toHaveBeenCalled()
+
+        vi.useRealTimers()
+        await act(async () => { resolveColumns(STATE_LANES) })
+        await waitFor(() => expect(screen.getByTestId('column-l-0')).toBeInTheDocument())
+        await waitFor(() => expect(scrollIntoView).toHaveBeenCalled())
+        expect(document.querySelector('[data-session-row="k-a"]')?.classList.contains('session-reveal-flash')).toBe(true)
+        expect(store.getState().chat.revealRequest).toBeNull()
+      } finally {
+        vi.useRealTimers()
+        scrollIntoView.mockRestore()
+      }
+    })
+
+    it('offers a board user list view, and leaving board view seeds nothing', async () => {
+      cfg.value = { tagColumnsEnabled: true, confirmCloseSession: false }
+      renderSidebar({ slots: [{ key: 'k-a', title: 'A', running: false }], columnsUnloaded: true })
+      openHeaderMenu()
+      fireEvent.click(await screen.findByText('Switch to list view'))
+      expect(screen.queryByText('Switch to board view')).toBeNull()
+      expect(cfg.saveChatConfig).toHaveBeenCalledWith(expect.objectContaining({ tagColumnsEnabled: false }))
+      await act(async () => { resolveColumns([]) })
+      expect(mocks.createTagColumn).not.toHaveBeenCalled()
+    })
+
+    it('does not turn the board on, or seed lanes, until the columns load', async () => {
+      cfg.value = { tagColumnsEnabled: false, confirmCloseSession: false }
+      renderSidebar({ slots: [{ key: 'k-a', title: 'A', running: false }], columnsUnloaded: true })
+      openHeaderMenu()
+      fireEvent.click(await screen.findByText('Switch to board view'))
+      await act(async () => { resolveColumns([]) })
+      expect(cfg.saveChatConfig).not.toHaveBeenCalled()
+      expect(mocks.createTagColumn).not.toHaveBeenCalled()
+    })
+
+    it('keeps seeding blocked while a failed columns read retries without data', async () => {
+      cfg.value = { tagColumnsEnabled: false, confirmCloseSession: false }
+      let resolveRetry: (cols: unknown[]) => void = () => {}
+      mocks.tagColumns.mockReset()
+      mocks.tagColumns
+        .mockRejectedValueOnce(new Error('gateway busy'))
+        .mockImplementationOnce(() => new Promise(resolve => { resolveRetry = resolve }))
+      renderSidebar({ slots: [{ key: 'k-a', title: 'A', running: false }], columnsUnloaded: true })
+
+      const notice = await screen.findByTestId('tag-columns-error')
+      fireEvent.click(within(notice.parentElement as HTMLElement).getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(mocks.tagColumns).toHaveBeenCalledTimes(2))
+      openHeaderMenu()
+      fireEvent.click(await screen.findByText('Switch to board view'))
+      await act(async () => {})
+
+      expect(mocks.createTagColumn).not.toHaveBeenCalled()
+      expect(cfg.saveChatConfig).not.toHaveBeenCalled()
+      await act(async () => { resolveRetry([]) })
+    })
+
+    it('shows a search while a board user\'s columns load', async () => {
+      cfg.value = { tagColumnsEnabled: true, confirmCloseSession: false }
+      renderSidebar({ slots: [{ key: 'k-a', title: 'Refactor loader', running: false }], columnsUnloaded: true })
+      await screen.findByTestId('board-columns-loading')
+      fireEvent.change(screen.getByPlaceholderText('Search sessions…'), { target: { value: 'Refactor' } })
+      expect(await screen.findByTestId('flat-view-lane')).toBeInTheDocument()
+      expect(screen.queryByTestId('board-columns-loading')).toBeNull()
+    })
+
+    it('hides the seed retry while the columns read has failed', async () => {
+      cfg.value = { tagColumnsEnabled: false, confirmCloseSession: false }
+      mocks.tagColumns.mockReset()
+      mocks.tagColumns.mockResolvedValueOnce([]).mockRejectedValue(new Error('gateway busy'))
+      mocks.createTagColumn.mockRejectedValue(new Error('persist failed'))
+      renderSidebar({ slots: [{ key: 'k-a', title: 'A', running: false }] })
+      await settleSidebarReads()
+      openHeaderMenu()
+      fireEvent.click(await screen.findByText('Switch to board view'))
+      const notice = await screen.findByTestId('tag-columns-error')
+      await screen.findByTestId('lane-seed-error')
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      const retry = within(notice.parentElement as HTMLElement).getByRole('button', { name: 'Retry' })
+
+      mocks.tagColumns.mockResolvedValue([])
+      fireEvent.click(retry)
+      expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    })
+
+    const REFUSED = Object.assign(new Error('owner only'), { status: 403, body: JSON.stringify({ code: 'owner_only' }) })
+
+    it('hides the board toggle from a reader refused the columns', async () => {
+      cfg.value = { tagColumnsEnabled: false, confirmCloseSession: false }
+      mocks.tagColumns.mockReset()
+      mocks.tagColumns.mockRejectedValue(REFUSED)
+      renderSidebar({ slots: [{ key: 'k-a', title: 'A', running: false }], columnsUnloaded: true })
+      await waitFor(() => expect(sidebarClient?.getQueryState(['tag-columns'])?.status).toBe('error'))
+      openHeaderMenu()
+      await screen.findByText('Clean up sessions')
+      expect(screen.queryByText('Switch to board view')).toBeNull()
+      expect(screen.queryByText('Switch to list view')).toBeNull()
+    })
+
+    it('keeps the way back to list view when a refetch of a loaded board is refused', async () => {
+      cfg.value = { tagColumnsEnabled: true, confirmCloseSession: false }
+      mocks.tagColumns.mockReset()
+      mocks.tagColumns.mockResolvedValueOnce(STATE_LANES).mockRejectedValue(REFUSED)
+      renderSidebar({ slots: [{ key: 'k-a', title: 'A', running: false }], columnsUnloaded: true })
+      await screen.findByTestId('column-l-0')
+      await act(async () => { await sidebarClient?.refetchQueries({ queryKey: ['tag-columns'] }) })
+      expect(sidebarClient?.getQueryState(['tag-columns'])?.status).toBe('error')
+      openHeaderMenu()
+      expect(await screen.findByText('Switch to list view')).toBeInTheDocument()
+    })
+
+    it('never seeds lanes from a columns read that failed', async () => {
+      cfg.value = { tagColumnsEnabled: true, confirmCloseSession: false }
+      mocks.tagColumns.mockRejectedValue(new Error('gateway busy'))
+      renderSidebar({ slots: [{ key: 'k-a', title: 'A', running: false }], columnsUnloaded: true })
+      await screen.findByTestId('tag-columns-error')
+      openHeaderMenu()
+      fireEvent.click(await screen.findByText('Switch to board view'))
+      await settleSidebarReads()
+      expect(mocks.createTagColumn).not.toHaveBeenCalled()
+    })
+  })
+
   it('toggles the Manage Tags panel open and closed', async () => {
     renderSidebar({ slots: [{ key: 'k-a', title: 'A', running: false }] })
     await openHeaderPanel('Manage tags…')
@@ -650,7 +1113,7 @@ describe('ChatSidebar — Older Sessions pane', () => {
   it('resumes a session by pointer and by keyboard', async () => {
     renderSidebar({ history: HISTORY })
     openHistory()
-    fireEvent.mouseDown(screen.getByTitle('Fresh history'))
+    pressMouse(screen.getByTitle('Fresh history'))
     await waitFor(() => expect(mocks.resumeChatSlot).toHaveBeenCalledWith('h1', 'Fresh history'))
     mocks.resumeChatSlot.mockClear()
     fireEvent.keyDown(screen.getByTitle('Week history'), { key: 'Enter' })
@@ -658,33 +1121,51 @@ describe('ChatSidebar — Older Sessions pane', () => {
   })
 
   it('deletes one history session behind a confirmation', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirmSpy = stubAppConfirm(false)
     renderSidebar({ history: HISTORY })
     openHistory()
     fireEvent.click(screen.getAllByLabelText('Delete history session')[0])
     expect(mocks.deleteSession).not.toHaveBeenCalled()
-    confirmSpy.mockReturnValue(true)
+    confirmSpy.mockImplementation(() => Promise.resolve(true))
     fireEvent.click(screen.getAllByLabelText('Delete history session')[0])
     await waitFor(() => expect(mocks.deleteSession).toHaveBeenCalledWith('h1'))
-    confirmSpy.mockRestore()
+  })
+
+  it('names the scheduled jobs a history delete releases to the Schedule page (#45688)', async () => {
+    const confirmSpy = stubAppConfirm(false)
+    queryClient.setQueryData(['cron-jobs'], [
+      { id: 'j1', name: 'Morning digest', message: '', enabled: true, schedule: '', last_status: '', script: 'digest.py', session_key: 'dashboard:h1' },
+    ])
+    onTestFinished(() => { queryClient.removeQueries({ queryKey: ['cron-jobs'] }) })
+    renderSidebar({ history: HISTORY })
+    openHistory()
+    const released = 'The scheduled job “Morning digest” reports to this chat. Deleting the chat releases the job '
+      + 'to the Schedule page, where it keeps running with no chat.'
+    fireEvent.click(screen.getAllByLabelText('Delete history session')[0])
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1))
+    expect(confirmText(confirmSpy.mock.calls[0][0])).toContain('Are you sure you want to delete this history session?')
+    expect(confirmText(confirmSpy.mock.calls[0][0])).toContain(released)
+    // A row that owns no job keeps the one question.
+    fireEvent.click(screen.getAllByLabelText('Delete history session')[1])
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(2))
+    expect(confirmSpy.mock.calls[1][0].body).toBe('Are you sure you want to delete this history session?')
   })
 
   it('clears all closed sessions behind a confirmation', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    stubAppConfirm(true)
     const { store } = renderSidebar({ history: HISTORY })
     openHistory()
     fireEvent.click(screen.getByText('Delete all'))
     await waitFor(() => expect(mocks.clearSessions).toHaveBeenCalled())
     await waitFor(() => expect(mocks.sessions).toHaveBeenCalled())
     expect(store.getState().chat.undeletableHistory).toBeNull()
-    confirmSpy.mockRestore()
   })
 
   // The gateway answers a partial clear with 200 and `ok: false`. A handler
   // that only awaits the call reads that as success; the shortfall must reach
   // the shared refused-delete notice.
   it('reports a Delete all that left sessions behind', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    stubAppConfirm(true)
     mocks.clearSessions.mockResolvedValueOnce({
       ok: false, cleared: 1, skipped: 0, failed: 2, undeletable: [],
     })
@@ -694,14 +1175,13 @@ describe('ChatSidebar — Older Sessions pane', () => {
     await waitFor(() => expect(store.getState().chat.undeletableHistory).toEqual({
       key: '', title: '', code: '', bulk: { left: 2, cleared: 1, rows: [] },
     }))
-    confirmSpy.mockRestore()
   })
 
   it('loads another page when more history exists', async () => {
     renderSidebar({ history: HISTORY, historyHasMore: true })
     openHistory()
     mocks.sessions.mockClear()
-    fireEvent.mouseDown(screen.getByText('Load more…'))
+    pressMouse(screen.getByText('Load more…'))
     await waitFor(() => expect(mocks.sessions).toHaveBeenCalled())
   })
 
@@ -751,6 +1231,25 @@ describe('ChatSidebar — Older Sessions pane', () => {
     expect(screen.getByText('Unfiled hit')).toBeTruthy()
     fireEvent.click(screen.getByLabelText('Expand Alpha results'))
     expect(screen.getByText('Filed hit')).toBeTruthy()
+  })
+
+  it('groups a search hit filed inside a hidden Bot home under its folder', async () => {
+    // No listed session sits in the Bot's home, so the Sessions list draws no
+    // row for it; History still names the folder the hit was filed in.
+    mocks.sessionsSearch.mockResolvedValue({
+      sessions: [{ key: 'h-bot', title: 'Bot hit', modified: daysAgo(2), folder_id: 'f-bot-child' }],
+    })
+    const botFolders = [
+      ...FOLDERS,
+      { id: 'f-bot', name: 'Radar', order: 9, mate_home: true, owner_app: 'member:radar' },
+      { id: 'f-bot-child', name: 'Radar inbox', order: 0, parent_id: 'f-bot' },
+    ]
+    renderSidebar({ history: HISTORY, folders: botFolders })
+    openHistory()
+    fireEvent.change(screen.getByPlaceholderText('Search older sessions…'), { target: { value: 'hit' } })
+    expect(await screen.findByText('Bot hit')).toBeTruthy()
+    expect(screen.getByLabelText('Collapse Radar inbox results')).toBeTruthy()
+    expect(screen.queryByLabelText('Collapse Unfiled results')).toBeNull()
   })
 
   it('exposes the resize separator only while the pane is open', () => {

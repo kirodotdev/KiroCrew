@@ -132,6 +132,10 @@ def test_terminal_foreground_progress_claim_is_detected():
     assert _has_progress_claim("Setup is done. I'm running checks.")
     assert _has_progress_claim("I'm running the monitor in the background.")
     assert _has_progress_claim("Here's the plan\nI'm continuing with the build now.")
+    # A colon inside a clock time, a port or a URL is not a lead-in.
+    assert _has_progress_claim("I'm still running the load test against localhost:8080")
+    assert _has_progress_claim("I'm still testing the 14:30 build")
+    assert _has_progress_claim("I'm checking http://localhost/health")
 
 
 def test_completed_or_background_status_is_not_foreground_progress_claim():
@@ -144,6 +148,17 @@ def test_completed_or_background_status_is_not_foreground_progress_claim():
         "I'm continuing the quotation from the previous paragraph.",
         "I'm continuing with the explanation: here is the answer.",
         "Done. I'm continuing with the explanation: here is the answer.",
+        "I'm testing the 14:30 build: 3 tests failed and 9 passed",
+        "I'm continuing with the summary:3 passed",
+        "I'm continuing with the report:/tmp/x",
+        "I'm continuing with step 2:3 results",
+        "I'm continuing with step 2:3.",
+        "I'm continuing with step \u0661:\u0662\u0663.",
+        "I'm continuing with the report:// x",
+        # Where the agent runs, not work in progress (Bug Bash row 48).
+        "Hello!\nI am running on ip-172-31-30-77",
+        "I'm running on macOS 15 on an M3.",
+        "I am running as the kirocrew user",
     ):
         assert _has_progress_claim(text) is False
 
@@ -507,6 +522,22 @@ def test_third_person_going_to_does_not_trigger():
 #     only in the final sentence — that asymmetric scope would leave the
 #     symptom unrecovered. A conditional/no-action that IS the terminal sentence
 #     still rejects.
+def test_a_non_latin_sentence_end_bounds_the_terminal_sentence():
+    # A sentence ends at a CJK mark or a danda as it does at `.!?`: a promise
+    # followed by a question in such a script is not the last thing in the text,
+    # and a progress claim right after such a sentence starts one.
+    for text in (
+        "I'll run the tests now。次はどうしますか？",
+        "I'll run the tests now। आगे क्या करें?",
+    ):
+        assert is_promise_only_terminal(text) is False
+        assert _recover(final_segment_text=text) is False
+    for text in ("I'll run the tests now。", "テストを書きます。I'll run the tests now。"):
+        assert is_promise_only_terminal(text) is True
+    assert _has_progress_claim("テストは完了しました。I'm still checking the logs")
+    assert _has_progress_claim("परीक्षण पूरे हुए। I'm still checking the logs")
+
+
 def test_reject_gates_scoped_to_terminal_sentence():
     # earlier-sentence everyday word, terminal sentence is a real promise -> FIRES
     for text in (
@@ -646,6 +677,28 @@ def test_has_user_queued_followup_excludes_system_injections():
     assert _has_user_queued_followup(SimpleNamespace(_queue=[spoof])) is True
     assert _has_user_queued_followup(SimpleNamespace(_queue=[cron, spoof])) is True
     assert _has_user_queued_followup(SimpleNamespace(_queue=[cron, user, recovery])) is True
+
+
+# 4q. A restored card the user has not sent waits for them and no drain runs it,
+#     so it must not switch off auto-retry, continuation or replay on its slot.
+#     Once the user chooses to run it, it counts like any other user entry.
+def test_has_user_queued_followup_ignores_unsent_restored_cards():
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.chat_runner import _has_user_queued_followup
+    from kiro_crew.dashboard.slot_queue_repository import (
+        RESTORED_QUEUE_KEY,
+        RESTORED_SEND_CHOSEN_KEY,
+    )
+
+    restored = {"id": "r1", "content": "old", "kind": "", "payload": "", RESTORED_QUEUE_KEY: True}
+    chosen = {**restored, "id": "r2", RESTORED_SEND_CHOSEN_KEY: True}
+    live = {"id": "u", "content": "new", "kind": "", "payload": ""}
+
+    assert _has_user_queued_followup(SimpleNamespace(_queue=[restored])) is False
+    assert _has_user_queued_followup(SimpleNamespace(_queue=[restored, restored])) is False
+    assert _has_user_queued_followup(SimpleNamespace(_queue=[chosen])) is True
+    assert _has_user_queued_followup(SimpleNamespace(_queue=[restored, live])) is True
 
 
 # 5. Cancellation, refusal, approval-wait, and explicit blocker responses are unchanged.

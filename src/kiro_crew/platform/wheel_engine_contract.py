@@ -93,8 +93,8 @@ _MANIFEST_EXPECTED_FIELDS = {
 }
 
 _VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+]{0,127}$")
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_PUB_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
+_PUB_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 
 
 class WheelUpdateError(Exception):
@@ -124,7 +124,11 @@ class WheelUpdateBusy(WheelUpdateError):
 
 
 class WheelUpdateNotReady(WheelUpdateError):
-    """A precondition is still settling (memory is being prepared); retry soon."""
+    """A precondition does not hold yet; retry soon.
+
+    Memory is still being prepared, or the security policy turned unattended
+    installs off while a routine install built (the retry then only notifies).
+    """
 
 
 class WheelUpdateSnapshotFailed(WheelUpdateError):
@@ -149,10 +153,14 @@ class WheelUpdateIncompatible(WheelUpdateError):
         self.sha256 = sha256
 
 
+#: The cancel reason of an unattended apply whose version the user put off in the
+#: update prompt; the gateway keeps running after it.
+_PUT_OFF_REASON = "put off by the user"
+
 #: Cancel reasons after which the process keeps running, so a partial tree is
 #: removed at once. Any other reason (a shutdown, an exec, a hard exit) means the
 #: process is ending: the tree is only renamed aside, and the next sweep deletes it.
-_REMOVE_PARTIAL_TREE_REASONS = frozenset({"deadline", "cancel"})
+_REMOVE_PARTIAL_TREE_REASONS = frozenset({"deadline", "cancel", _PUT_OFF_REASON})
 
 
 class ApplyCancel:
@@ -213,7 +221,7 @@ def _raise_if_cancelled(cancel: ApplyCancel | None) -> None:
 
 @dataclass(frozen=True)
 class _BuildContext:
-    """What every child of one locked apply shares."""
+    """What every child of one locked apply shares, plus the one step's ``progress``."""
 
     cancel: ApplyCancel | None = None
     #: The update lock's descriptor, handed to EVERY child so the lock is held
@@ -226,6 +234,10 @@ class _BuildContext:
     #: (``kirocrew update`` in the operator's shell) passes the full environment,
     #: so a toolchain on the operator's PATH reaches a source build.
     trusted_env: bool = True
+    #: Called with the whole seconds a child has run, every
+    #: ``step_progress.PROGRESS_SECS`` while it runs (the engine install's
+    #: "still running" line); ``None`` reports nothing.
+    progress: Callable[[int], None] | None = None
 
 
 _NO_CONTEXT = _BuildContext()

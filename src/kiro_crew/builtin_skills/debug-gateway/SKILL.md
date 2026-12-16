@@ -1,7 +1,7 @@
 ---
 name: debug-gateway
 description: Load this before concluding a change did not land, and to read what the kirocrew-debug tools actually answered - which question to ask first, the fields that mean the opposite of how they look, and what a 400 / 403 / 404 / 501 from these tools means.
-triggers: fix not landed, fix did not land, gateway_predates_head, not_derivable, unverifiable_path, everything is slow, GIL, gil contention, orphan process, orphaned processes, faulthandler dump, loop stall, what happened at, debug_gateway, debug_refusals, debug_threads, debug_processes, debug_snapshots
+triggers: fix not landed, did not land, did fix land, gateway_predates_head, not_derivable, unverifiable_path, everything is slow, GIL, gil contention, orphan process, orphaned processes, faulthandler dump, loop stall, what happened at, debug_gateway, debug_refusals, debug_threads, debug_processes, debug_snapshots
 ---
 
 # Reading the kirocrew-debug tools
@@ -124,7 +124,7 @@ you a `cursor`.
 | 501 | `diag_unavailable` | The build carries no `kiro_crew.diag`, so threads, processes and snapshots cannot answer. Relayed verbatim so it cannot be mistaken for an empty answer | Report the build. `debug_gateway` and `debug_refusals` still work; do not synthesize the missing reading |
 | 404 | `dump_missing` | A dump named by an earlier listing rotated away before this read | Re-list and read a current name |
 | 503 | `dump_unreadable` | A dump named by an earlier listing is still present but could not be read (an `OSError` opening it) | Re-list; if it persists the dump is damaged, so pick another name |
-| 400 | `bad_range` | An argument is malformed: an unparsable `around`, a `radius` like `5x`, a non-integer `last`, a non-finite `seconds` | Fix the argument and call again |
+| 400 | `bad_range` | An argument is malformed: an unparsable `around`, a `radius` like `5x`, a non-finite `seconds` | Fix the argument and call again |
 
 More codes appear. `recorder_off` (422) means the recorder is not running, so
 the series has no rows. `unavailable` means nothing answered at all, which is a

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { ChevronDown, Search } from 'lucide-react'
+import { ChevronDown, ExternalLink, Search } from 'lucide-react'
 
 import { Btn, Checkbox, Input } from './ui'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
@@ -9,8 +9,12 @@ import { i18nT } from '../i18n/t'
 export interface MultiSelectOption {
   value: string
   label: string
+  /** Short monospace text shown after the label, e.g. the id a named row stands for. */
+  hint?: string
   description?: string
   locked?: boolean
+  /** Why a locked row cannot be toggled here, with where it is managed; takes the description's line, the description after it. */
+  lockedReason?: { text: string; link: { label: string; href: string } }
 }
 
 interface Props {
@@ -166,8 +170,33 @@ export default function MultiSelect({
                 />
                 <span className="min-w-0 flex-1">
                   {/* Muted text, not an opacity drop, so a locked row reads as unavailable. */}
-                  <span className={`block truncate text-[13px] font-medium ${option.locked ? 'text-muted' : 'text-text'}`}>{option.label}</span>
-                  {option.description && <span className="block truncate text-[11px] text-muted">{option.description}</span>}
+                  {/* A named row's label and id hint WRAP rather than truncate: model
+                      rows sharing a prefix differ only at the end ("(1M context)",
+                      a Bedrock id's `[1m]`), which an ellipsis cuts. The hint drops
+                      below the label when the two do not fit on one line. A label
+                      with no hint can be a raw id too (a cold model cache). Label and
+                      description stop at two lines, so the gateway's 400-char label
+                      bound cannot grow a row past that. */}
+                  <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                    <span className={`min-w-0 break-words line-clamp-2 text-[13px] font-medium ${option.locked ? 'text-muted' : 'text-text'}`}>{option.label}</span>
+                    {option.hint && <span data-multi-select-hint className="min-w-0 break-all text-[11px] font-mono text-muted">{option.hint}</span>}
+                  </span>
+                  {option.locked && option.lockedReason ? (
+                    <span data-multi-select-locked-reason className="break-words line-clamp-2 text-[11px] text-muted">
+                      {option.lockedReason.text}{' · '}
+                      <a
+                        href={option.lockedReason.link.href}
+                        target="_blank" rel="noopener noreferrer"
+                        className="text-accent hover:underline inline-flex items-center gap-1"
+                      >
+                        {option.lockedReason.link.label}
+                        <ExternalLink size={11} aria-hidden />
+                      </a>
+                      {option.description && <>{' · '}{option.description}</>}
+                    </span>
+                  ) : (
+                    option.description && <span className="break-words line-clamp-2 text-[11px] text-muted">{option.description}</span>
+                  )}
                 </span>
               </label>
             )

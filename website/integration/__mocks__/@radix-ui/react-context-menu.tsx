@@ -21,24 +21,34 @@
  * consumer's single-rAF focus, reproducing the real-browser worst case.
  * Without this the rename-focus regression passed its test.
  */
-import React, { useState, useContext, useRef, createContext } from 'react'
+import React, { useState, useContext, useEffect, useRef, createContext } from 'react'
 
 interface CtxValue {
   open: boolean
   setOpen: (v: boolean) => void
   triggerRef: React.MutableRefObject<HTMLElement | null>
   closeAutoFocusRef: React.MutableRefObject<((e: Event) => void) | undefined>
+  restoreFrames: Set<number>
 }
 const Ctx = createContext<CtxValue>({
   open: false, setOpen: () => {},
   triggerRef: { current: null }, closeAutoFocusRef: { current: undefined },
+  restoreFrames: new Set(),
 })
 
 export const Root: React.FC<any> = ({ children }) => {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLElement | null>(null)
   const closeAutoFocusRef = useRef<((e: Event) => void) | undefined>(undefined)
-  return <Ctx.Provider value={{ open, setOpen, triggerRef, closeAutoFocusRef }}>{children}</Ctx.Provider>
+  // The restore belongs to the menu that scheduled it: unmounting the menu
+  // cancels it, because its trigger is gone and the frame would otherwise move
+  // focus in whatever mounts next.
+  const restoreFrames = useRef(new Set<number>()).current
+  useEffect(() => () => {
+    for (const frame of restoreFrames) cancelAnimationFrame(frame)
+    restoreFrames.clear()
+  }, [restoreFrames])
+  return <Ctx.Provider value={{ open, setOpen, triggerRef, closeAutoFocusRef, restoreFrames }}>{children}</Ctx.Provider>
 }
 
 export const Trigger = React.forwardRef<HTMLElement, any>(({ children, asChild, ...props }, ref) => {
@@ -69,7 +79,7 @@ export const Content = React.forwardRef<HTMLDivElement, any>(({ children, classN
 // after a consumer's single-rAF mount focus (see the ordering note above), and
 // is skipped when the Content's onCloseAutoFocus calls preventDefault.
 export const Item = React.forwardRef<HTMLDivElement, any>(({ children, className, onSelect, ...props }, ref) => {
-  const { setOpen, triggerRef, closeAutoFocusRef } = useContext(Ctx)
+  const { setOpen, triggerRef, closeAutoFocusRef, restoreFrames } = useContext(Ctx)
   return (
     <div ref={ref} role="menuitem" className={className} {...props}
       onClick={e => {
@@ -78,7 +88,7 @@ export const Item = React.forwardRef<HTMLDivElement, any>(({ children, className
         setOpen(false)
         const trigger = triggerRef.current
         const handler = closeAutoFocusRef.current
-        requestAnimationFrame(() => requestAnimationFrame(() => {
+        const restoreFocus = () => {
           const evt = new CustomEvent('closeAutoFocus', { cancelable: true })
           handler?.(evt)
           if (evt.defaultPrevented) return
@@ -89,7 +99,12 @@ export const Item = React.forwardRef<HTMLDivElement, any>(({ children, className
           // trigger. preventDefault above (the rename guard) skips both.
           ;(document.activeElement as HTMLElement | null)?.blur()
           trigger?.focus()
-        }))
+        }
+        const onFrame = (next: () => void) => {
+          const frame = requestAnimationFrame(() => { restoreFrames.delete(frame); next() })
+          restoreFrames.add(frame)
+        }
+        onFrame(() => onFrame(restoreFocus))
       }}>
       {children}
     </div>

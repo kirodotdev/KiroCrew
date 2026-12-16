@@ -295,12 +295,13 @@ async def _fetch_github(ref: SourceRef) -> dict[str, Any]:
         return_exceptions=True,
     )
     partial_sections: list[str] = []
+    failed_sections: list[str] = []
     if isinstance(files_raw, BaseException):
-        projection._mark_partial(partial_sections, "files")
+        projection._mark_failed(partial_sections, failed_sections, "files")
     if isinstance(review_comments_raw, BaseException) or isinstance(
         review_threads_raw, BaseException
     ):
-        projection._mark_partial(partial_sections, "inline review comments")
+        projection._mark_failed(partial_sections, failed_sections, "inline review comments")
     checks: list[dict[str, Any]] = []
     if isinstance(rollup_raw, BaseException):
         # The rollup is read separately from the core fields precisely so a
@@ -310,7 +311,7 @@ async def _fetch_github(ref: SourceRef) -> dict[str, Any]:
         # frontend banner surfaces the degraded section, and
         # `record_full_payload_status` keeps a known CI glyph alive while
         # `checks` is partial instead of erasing it.
-        projection._mark_partial(partial_sections, "checks")
+        projection._mark_failed(partial_sections, failed_sections, "checks")
     else:
         rollup_checks, rollup_head = rollup_raw
         head_oid = str(details.get("headRefOid") or "")
@@ -342,8 +343,12 @@ async def _fetch_github(ref: SourceRef) -> dict[str, Any]:
         projection._mark_partial(partial_sections, "inline review comments")
 
     inline_comments = [_github_comment(item, "inline") for item in review_comment_rows]
-    for comment in inline_comments:
-        info = thread_map.get(comment["id"])
+    for item, comment in zip(review_comment_rows, inline_comments):
+        # The thread read lists only each thread's first comments, so a later
+        # reply is matched through its thread's root, which REST names in
+        # `in_reply_to_id`.
+        root_id = str(item.get("in_reply_to_id") or "")
+        info = thread_map.get(comment["id"]) or thread_map.get(root_id)
         if info:
             comment["threadId"] = info["threadId"]
             comment["resolved"] = info["resolved"]
@@ -384,6 +389,8 @@ async def _fetch_github(ref: SourceRef) -> dict[str, Any]:
                 "additions": item.get("additions") or 0,
                 "deletions": item.get("deletions") or 0,
                 "patch": item.get("patch") or "",
+                # The REST files listing carries no file mode.
+                "symlink": False,
             }
         )
 
@@ -419,6 +426,7 @@ async def _fetch_github(ref: SourceRef) -> dict[str, Any]:
         "comments": comments,
         "files": normalized_files,
         "partialSections": partial_sections,
+        "failedSections": failed_sections,
     }
 
 
@@ -616,7 +624,9 @@ def _github_linked_changes(timeline: Any) -> list[dict[str, Any]]:
     the same REST object type, distinguished only by the presence of a
     ``pull_request`` sub-object, so filtering on that key is what keeps a plain
     issue-to-issue mention out of the linked-changes list. Duplicates are folded
-    because one pull request can cross-reference an issue repeatedly.
+    because one pull request can cross-reference an issue repeatedly. The issue
+    object's ``state`` is only ``open`` or ``closed``, so a pull request that
+    merged reads ``merged`` from its ``pull_request.merged_at``.
     """
     changes: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -631,13 +641,14 @@ def _github_linked_changes(timeline: Any) -> list[dict[str, Any]]:
         if not url or url in seen:
             continue
         seen.add(url)
+        merged = bool(item["pull_request"].get("merged_at"))
         changes.append(
             {
                 "provider": "github",
                 "url": url,
                 "number": projection._int_or_zero(item.get("number")),
                 "title": str(item.get("title") or ""),
-                "state": str(item.get("state") or "").lower(),
+                "state": "merged" if merged else str(item.get("state") or "").lower(),
             }
         )
     return changes
@@ -671,10 +682,11 @@ async def _fetch_github_issue(ref: SourceRef) -> dict[str, Any]:
         return_exceptions=True,
     )
     partial_sections: list[str] = []
+    failed_sections: list[str] = []
     if isinstance(comments_raw, BaseException):
-        projection._mark_partial(partial_sections, "comments")
+        projection._mark_failed(partial_sections, failed_sections, "comments")
     if isinstance(timeline_raw, BaseException):
-        projection._mark_partial(partial_sections, "linked changes")
+        projection._mark_failed(partial_sections, failed_sections, "linked changes")
     comment_rows = projection._as_list(projection._or_empty(comments_raw))
     comment_count = projection._int_or_zero(details.get("comments"))
     if len(comment_rows) >= projection._SECONDARY_PAGE_SIZE or comment_count > len(comment_rows):
@@ -717,4 +729,5 @@ async def _fetch_github_issue(ref: SourceRef) -> dict[str, Any]:
         "comments": [_github_issue_comment(item) for item in comment_rows],
         "linkedChanges": _github_linked_changes(timeline),
         "partialSections": partial_sections,
+        "failedSections": failed_sections,
     }

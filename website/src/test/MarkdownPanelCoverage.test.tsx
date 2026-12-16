@@ -168,7 +168,6 @@ beforeEach(() => {
   highlightRegistry.clear()
   localStorage.clear()
   sessionStorage.clear()
-  document.getElementById('mc-comment-hl-style')?.remove()
   installFetch()
   vi.mocked(api.artifacts).mockResolvedValue({ artifacts: [] } as never)
   vi.mocked(api.artifact).mockResolvedValue({ live_dirty: false, pinned: false } as never)
@@ -306,6 +305,7 @@ describe('OverflowMenu Download', () => {
     fireEvent.click(screen.getByText('Download'))
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
       '/api/file-download?path=%2Ftmp%2Fnotes.md',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     ))
     expect(overflowError).not.toHaveBeenCalled()
     expect(window.alert).not.toHaveBeenCalled()
@@ -1074,7 +1074,8 @@ describe('MarkdownPanel — inline comment highlights', () => {
     seedDraft('beta')
     mountPanel({ filePath: FILE, content: BODY, onSubmitComments: vi.fn() })
     await waitFor(() => expect(highlightRegistry.get('mc-comment')?.length).toBe(1))
-    expect(document.getElementById('mc-comment-hl-style')).not.toBeNull()
+    // The underline rule lives in the stylesheet and reaches only `[data-hl-scope]`.
+    expect(highlightRegistry.get('mc-comment')![0].startContainer.parentElement!.closest('[data-hl-scope]')).not.toBeNull()
   })
 
   it('paints nothing when the anchor text is no longer in the document', async () => {

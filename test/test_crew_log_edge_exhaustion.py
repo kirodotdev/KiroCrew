@@ -16,6 +16,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from crew_log_drain import assert_drained
 
 from kiro_crew import crew_log as lg
 from kiro_crew.crew_log import emit, lease
@@ -42,8 +43,8 @@ def _isolated_home(tmp_path, monkeypatch):
     # the drain: release rides the handle's refcount, so a lease still held here is
     # a retention, not a frame that has not finished unwinding. The table is
     # process-wide, so the key it names may belong to an EARLIER file on this
-    # worker (the macOS run of this PR caught ``test_crew_log_core_segments.py``'s
-    # chmod-refusal test that way); the path in the message says whose it is.
+    # worker (``test_crew_log_core_segments.py``'s chmod-refusal test, say); the
+    # path in the message says whose it is.
     assert not lease._held, f"a lease outlived its test on this worker: {sorted(lease._held)}"
 
 
@@ -104,9 +105,7 @@ def _held_drain_limits(**limits: int) -> WriterLimits:
     return WriterLimits(batch_deadline_seconds=_HOLD_DRAINER_SECONDS, **limits)
 
 
-# ===================================================================== #
 # 1.  ENOSPC and EIO on the WRITE path (not fsync)
-# ===================================================================== #
 
 
 @pytest.mark.parametrize("code", _WRITE_ERRNOS)
@@ -115,7 +114,7 @@ def test_cleared_error_lands_entries_in_order_with_contiguous_seq(code, monkeypa
     contiguous seq.
     """
     _open_session()
-    assert emit.flush()
+    assert_drained()
 
     real_append = lg.CrewLog.append
     failures = {"left": 1}
@@ -132,7 +131,7 @@ def test_cleared_error_lands_entries_in_order_with_contiguous_seq(code, monkeypa
         emit.on_turn_started(SESSION, 1, "user")
         emit.on_tool_called(SESSION, 1, name="fs_read", call_id="tc-1")
         emit.on_turn_completed(SESSION, 1, stop_reason="end_turn")
-        assert emit.flush(timeout=20.0)
+        assert_drained()
 
     asyncio.run(_emit())
     assert failures["left"] == 0, "the injected error never fired"
@@ -146,14 +145,8 @@ def test_cleared_error_lands_entries_in_order_with_contiguous_seq(code, monkeypa
     assert emit.dropped_writes() == 0
 
 
-# ===================================================================== #
 # 2.  A write that HANGS
-# ===================================================================== #
-
-
-# ===================================================================== #
 # 3.  Buffer under sustained pressure
-# ===================================================================== #
 
 
 def test_no_drops_under_sustained_pressure_and_peak_reflects_truth(monkeypatch, caplog):
@@ -163,7 +156,7 @@ def test_no_drops_under_sustained_pressure_and_peak_reflects_truth(monkeypatch, 
     """
     emit.reset_caches(limits=WriterLimits(pending_high_water=4))
     _open_session()
-    assert emit.flush()
+    assert_drained()
 
     release = threading.Event()
     real_append = lg.CrewLog.append
@@ -179,7 +172,9 @@ def test_no_drops_under_sustained_pressure_and_peak_reflects_truth(monkeypatch, 
         for n in range(count):
             emit.on_tool_called(SESSION, 1, name="fs_read", call_id=f"tc-{n}")
         release.set()
-        assert emit.flush(timeout=20.0)
+        # Thirty fsynced appends: wait while the writer keeps landing them, not for
+        # a fixed time.
+        assert_drained()
 
     with caplog.at_level(logging.WARNING, logger=emit.logger.name):
         asyncio.run(_flood())
@@ -196,9 +191,7 @@ def test_no_drops_under_sustained_pressure_and_peak_reflects_truth(monkeypatch, 
     assert len(hw) == 1, f"high-water warning fired {len(hw)} times, expected 1"
 
 
-# ===================================================================== #
 # 3b.  Hard memory ceiling: overflow is rejected at the tail and counted
-# ===================================================================== #
 
 
 def test_buffer_overflow_is_rejected_at_the_tail_and_counted(monkeypatch, caplog):
@@ -213,7 +206,7 @@ def test_buffer_overflow_is_rejected_at_the_tail_and_counted(monkeypatch, caplog
     # meets the ceiling in the pending count, none is claimed out of it mid-burst.
     emit.reset_caches(limits=_held_drain_limits(pending_high_water=2, max_pending_count=4))
     _open_session()
-    assert emit.flush()
+    assert_drained()
 
     release = threading.Event()
     real_append = lg.CrewLog.append
@@ -269,7 +262,7 @@ def test_a_ceiling_above_the_load_sheds_nothing(monkeypatch):
     """
     emit.reset_caches(limits=_held_drain_limits(max_pending_count=100_000))
     _open_session()
-    assert emit.flush()
+    assert_drained()
 
     release = threading.Event()
     real_append = lg.CrewLog.append
@@ -301,9 +294,7 @@ def test_a_ceiling_above_the_load_sheds_nothing(monkeypatch):
     assert len(calls) == count
 
 
-# ===================================================================== #
 # 4.  At and over MAX_ENTRY_BYTES (64 KiB)
-# ===================================================================== #
 
 
 def test_oversize_raw_entry_is_refused_immediately_not_retried(caplog):
@@ -311,7 +302,7 @@ def test_oversize_raw_entry_is_refused_immediately_not_retried(caplog):
     not retried forever.
     """
     _open_session()
-    assert emit.flush()
+    assert_drained()
 
     with caplog.at_level(logging.WARNING, logger=emit.logger.name):
         emit.on_tool_called(SESSION, 1, name="x" * (70 * 1024), call_id="tc-big")
@@ -319,9 +310,10 @@ def test_oversize_raw_entry_is_refused_immediately_not_retried(caplog):
     assert emit.dropped_writes() == 1
     assert emit.buffered_writes() == 0
 
-    # A good write after it still works.
+    # A good write after it still works, and the marker admitting the loss leads it.
     emit.on_turn_completed(SESSION, 1, stop_reason="end_turn")
-    assert _body()[-1]["type"] == "turn/completed"
+    assert_drained()
+    assert [e["type"] for e in _body()][-2:] == ["write/dropped", "turn/completed"]
 
 
 def test_oversize_body_is_chunked_not_refused():
@@ -329,7 +321,7 @@ def test_oversize_body_is_chunked_not_refused():
     _open_session()
     huge = "y" * (lg.MAX_ENTRY_BYTES + 5000)
     emit.on_message_sent(SESSION, 1, step=1, text=huge)
-    assert emit.flush()
+    assert_drained()
 
     chunks = [e for e in _body() if e["type"] == "message/chunk"]
     sent = [e for e in _body() if e["type"] == "message/sent"]
@@ -345,7 +337,7 @@ def test_body_exactly_at_ceiling_fits_on_one_line():
     _open_session()
     body = "a" * (lg.MAX_ENTRY_BYTES - emit._ENVELOPE_HEADROOM - 200)
     emit.on_message_sent(SESSION, 1, step=1, text=body)
-    assert emit.flush()
+    assert_drained()
 
     chunks = [e for e in _body() if e["type"] == "message/chunk"]
     sent = [e for e in _body() if e["type"] == "message/sent"]
@@ -353,15 +345,13 @@ def test_body_exactly_at_ceiling_fits_on_one_line():
     assert sent and sent[-1]["data"]["text"] == body
 
 
-# ===================================================================== #
 # 5.  Shutdown / SIGTERM-ish teardown with entries still buffered
-# ===================================================================== #
 
 
 def test_shutdown_drains_buffered_entries_within_deadline():
     """Entries emitted on the event loop are buffered; the drain writes them."""
     _open_session()
-    assert emit.flush()
+    assert_drained()
 
     async def _emit():
         emit.on_turn_started(SESSION, 1, "user")
@@ -382,7 +372,7 @@ def test_a_retained_batch_is_written_at_shutdown_not_abandoned(monkeypatch):
     because the schedule outlives the process.
     """
     _open_session()
-    assert emit.flush()
+    assert_drained()
 
     allow = threading.Event()
     real_append = lg.CrewLog.append

@@ -16,6 +16,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app_with_agent_routes, drain_background_tasks
 from dashboard_owner_helpers import as_owner
+from named_cases_helpers import named_cases
 from test_chat_agent_selection import TEMPLATE, _template_chat
 
 from kiro_crew.agent_switch_command import agent_switch_target, switch_announcement
@@ -34,13 +35,29 @@ WORKER = "kirocrew-worker"
 @pytest.mark.parametrize(
     ("text", "agent"),
     [
-        ("/agent fable", "fable"),
-        ("  /agent kiro_planner  ", "kiro_planner"),
-        ("/agent team.reviewer", "team.reviewer"),
-        ("/agent\tamzn-builder", "amzn-builder"),
+        *named_cases(
+            "test_a_single_agent_name_is_a_switch",
+            ("text", "agent"),
+            [
+                ("/agent fable", "fable"),
+                ("  /agent kiro_planner  ", "kiro_planner"),
+                ("/agent team.reviewer", "team.reviewer"),
+                ("/agent\tamzn-builder", "amzn-builder"),
+            ],
+        ),
+        *named_cases(
+            "test_slack_parser_reads_as_before",
+            ("text", "agent"),
+            [
+                ("/agent beta", "beta"),
+                ("/agent list", None),
+                ("/agent", None),
+                ("/agent a b", None),
+            ],
+        ),
     ],
 )
-def test_a_single_agent_name_is_a_switch(text, agent):
+def test_the_parser_reads_the_agent_switch(text, agent):
     assert agent_switch_target(text) == agent
 
 
@@ -155,7 +172,7 @@ async def test_agent_command_switches_through_the_pickers_transaction(tmp_path, 
     state.sessions.reset.assert_awaited()
     assert slot.agent == WORKER
     assert slot.agent_kind == "template"
-    assert _last_assistant(slot) == f"🔄 Switched to agent: {WORKER}"
+    assert _last_assistant(slot) == f"Switched to agent: {WORKER}"
     execution = read_session_execution("dashboard:template-chat")
     assert execution is not None and execution.selection_kind == "template"
 
@@ -168,6 +185,49 @@ async def test_agent_command_switches_through_the_pickers_transaction(tmp_path, 
 
 
 @pytest.mark.asyncio
+async def test_a_caller_whose_gate_closes_before_the_commit_is_refused(tmp_path, monkeypatch):
+    """``still_permitted`` is read at the commit, after the transaction's awaits."""
+    state, slot = await _chat_with_worker(tmp_path, monkeypatch)
+    before = slot.agent
+    checks: list[str] = []
+
+    def closed() -> bool:
+        checks.append(str(slot.agent))
+        return False
+
+    caller = SlotAgentSwitchCaller(
+        app="", remote="test", owner=False, notice=False, still_permitted=closed
+    )
+    resp = await chat_handlers.switch_slot_agent(state, slot, slot.key, WORKER, "template", caller)
+    ok, body = chat_handlers.agent_switch_outcome(resp)
+    assert not ok and resp.status == 403 and body["code"] == "caller_not_permitted"
+    assert slot.agent == before and checks == [before]
+    state.sessions.reset.assert_not_awaited()
+
+    # Open, it commits as before.
+    resp = await chat_handlers.switch_slot_agent(
+        state, slot, slot.key, WORKER, "template", caller._replace(still_permitted=lambda: True)
+    )
+    assert chat_handlers.agent_switch_outcome(resp)[0] and slot.agent == WORKER
+
+
+@pytest.mark.asyncio
+async def test_a_code_channel_pick_leaves_one_agent_row(tmp_path, monkeypatch):
+    """The code channel's picker runs the real switch transaction with
+    ``notice=False`` and writes its own line: one pick, one row (iamwhatever r113)."""
+    from kiro_crew.slack.code_channels import agent_picker
+
+    state, slot = await _chat_with_worker(tmp_path, monkeypatch)
+    before = len(slot.messages)
+    ok, _body = await agent_picker._switch(state, slot, WORKER, lambda: True)
+    assert ok and slot.agent == WORKER
+    assert slot.messages[before:] == []  # the transaction itself adds no boundary row
+    await agent_picker._announce(state, slot, WORKER, "")
+    added = slot.messages[before:]
+    assert len(added) == 1 and WORKER in added[0]["content"]
+
+
+@pytest.mark.asyncio
 async def test_unknown_agent_is_refused_and_changes_nothing(tmp_path, monkeypatch):
     state, slot = await _chat_with_worker(tmp_path, monkeypatch)
     before = (slot.agent, slot.agent_kind, slot.workspace, slot.memory_store)
@@ -177,7 +237,7 @@ async def test_unknown_agent_is_refused_and_changes_nothing(tmp_path, monkeypatc
     state.sessions.reset.assert_not_awaited()
     assert (slot.agent, slot.agent_kind, slot.workspace, slot.memory_store) == before
     reply = _last_assistant(slot)
-    assert reply.startswith("⚠️ Could not switch to agent `no-such-agent`:")
+    assert reply.startswith("Warning: Could not switch to agent `no-such-agent`:")
     assert "not available" in reply
 
 
@@ -200,9 +260,13 @@ async def test_agent_subcommands_still_reach_the_harness(tmp_path, monkeypatch):
     state, slot = await _chat_with_worker(tmp_path, monkeypatch)
     switch = AsyncMock()
     monkeypatch.setattr(chat_runner, "_handle_agent_command", switch)
+    done_before = sum(row["role"] == "done" for row in slot.messages)
     for text in ("/agent list", "/agent", "/agent create mine"):
         await _run_command(state, slot, text)
     switch.assert_not_awaited()
+    # Each command ran a turn of its own, and none was answered as a switch.
+    assert sum(row["role"] == "done" for row in slot.messages) == done_before + 3
+    assert not any("Switched to agent" in row for row in _assistant_rows(slot))
 
 
 # ── The route's `announce` flag: the main composer's switch line ──
@@ -230,7 +294,7 @@ async def test_announce_appends_the_same_line_the_in_turn_command_does(tmp_path,
     assert status == 200 and body["ok"], body
     assert slot.agent == WORKER
     assert _assistant_rows(slot) == [*before, switch_announcement(WORKER)]
-    assert switch_announcement(WORKER) == f"🔄 Switched to agent: {WORKER}"
+    assert switch_announcement(WORKER) == f"Switched to agent: {WORKER}"
 
 
 @pytest.mark.asyncio
@@ -367,6 +431,7 @@ def _linked_ds():
     slot = MagicMock()
     type(slot).running = PropertyMock(return_value=False)
     slot.key = "slot1"
+    slot.linked_session_key = ""
     slot._queue = []
     ds = MagicMock()
     ds.get_linked_slot = MagicMock(return_value=slot)
@@ -569,10 +634,3 @@ class TestTelegramAndSlackUnchanged:
 
         assert parse_command("/agent") == "agent"
         assert parse_command("/agent beta") == "agent"
-
-    @pytest.mark.parametrize(
-        ("text", "agent"),
-        [("/agent beta", "beta"), ("/agent list", None), ("/agent", None), ("/agent a b", None)],
-    )
-    def test_slack_parser_reads_as_before(self, text: str, agent: str | None) -> None:
-        assert agent_switch_target(text) == agent

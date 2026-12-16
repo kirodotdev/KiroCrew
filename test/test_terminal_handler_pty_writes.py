@@ -77,7 +77,7 @@ class TestWriteAll:
         fake_write, received, _fds = self._short_write_stub(64)
         monkeypatch.setattr(terminal.os, "write", fake_write)
 
-        # Exactly the old code shape: one write, return value ignored.
+        # The naive caller shape: one write, return value ignored.
         terminal.os.write(7, payload)
 
         assert bytes(received) == payload[:64]
@@ -248,11 +248,102 @@ class TestWriteSerialization:
         assert sess.frames_dirty is False
 
     @pytest.mark.asyncio
-    async def test_failed_ready_send_keeps_previous_owner(self):
+    async def test_replay_drops_terminal_questions_but_keeps_the_screen(self):
+        """A reattach replays old output into a fresh xterm.js, which answers
+        every question in it through onData; the answers reached the shell as
+        typed junk (``11;rgb:ffff/ffff/ffff;1R``). Replay must carry no question
+        and every other byte, so the colour and cursor queries go and the
+        prompt, the colour change and the OSC 7 cwd report stay."""
+        new_ws = MagicMock()
+        new_ws.send_bytes = AsyncMock()
+        new_ws.send_str = AsyncMock()
+        sess = _make_session(ws=None)
+        screen = b"\x1b[32muser@host\x1b[0m % "
+        cwd_report = b"\x1b]7;file://host/home/user\x07"
+        questions = [
+            b"\x1b]11;?\x07",  # background colour, BEL-terminated
+            b"\x1b]10;?\x1b\\",  # foreground colour, ST-terminated
+            b"\x1b]4;1;?\x07",  # palette entry
+            b"\x1b[6n",  # cursor position (CPR)
+            b"\x1b[?6n",  # DEC cursor position
+            b"\x1b[5n",  # device status
+            b"\x1b[c",  # primary device attributes
+            b"\x1b[>0c",  # secondary device attributes
+            b"\x1b[?2004$p",  # DECRQM
+            b"\x1bP$qm\x1b\\",  # DECRQSS
+        ]
+        sess.scrollback.extend(screen + b"".join(questions) + cwd_report + screen)
+        sess.output_bytes = len(sess.scrollback)
+
+        assert await terminal._replace_terminal_ws(sess, new_ws) is True
+
+        sent = b"".join(call.args[0] for call in new_ws.send_bytes.await_args_list)
+        assert sent == screen + cwd_report + screen
+        assert sess.ws is new_ws
+
+    def test_replay_strip_keeps_everything_that_is_not_a_question(self):
+        """Look-alikes and cut-off sequences pass through byte for byte: a
+        modifier reset (``CSI > 4 n``), a colour SET, a colour query left
+        unterminated by the ring's end, and a CSI with no final byte."""
+        kept = [
+            b"\x1b[>4n",  # resets key modifiers, not a question
+            b"\x1b[?2004h",  # bracketed paste on
+            b"\x1b]11;#ffffff\x07",  # sets the background
+            b"\x1b]4;1;rgb:00/00/00\x1b\\",  # sets a palette entry
+            b"\x1bP$qm\x07",  # DECRQSS needs ST, BEL does not end it
+        ]
+        for seq in kept:
+            assert terminal._strip_terminal_queries(seq) == seq, seq
+        assert terminal._strip_terminal_queries(b"a\x1b]11;?") == b"a\x1b]11;?"
+        assert terminal._strip_terminal_queries(b"a\x1b[6") == b"a\x1b[6"
+        assert terminal._strip_terminal_queries(b"a\x1b[6nb\x1b]11;?\x07c") == b"abc"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("shell_ready", [True, False])
+    async def test_replayed_follows_catch_up_before_publication(self, shell_ready):
+        ws = MagicMock()
+        ws.closed = False
+        sess = _make_session(ws=None)
+        sess.shell_ready = shell_ready
+        sess.scrollback.extend(b"saved")
+        sess.output_bytes = len(sess.scrollback)
+        frames = []
+
+        async def send_bytes(data):
+            frames.append(data)
+            if data == b"saved":
+                await terminal._record_and_forward_terminal_output(sess, b"catch-up")
+
+        async def send_str(data):
+            assert sess.output_lock.locked()
+            assert sess.ws is None
+            frames.append(json.loads(data))
+
+        ws.send_bytes = AsyncMock(side_effect=send_bytes)
+        ws.send_str = AsyncMock(side_effect=send_str)
+
+        assert await terminal._replace_terminal_ws(sess, ws) is True
+        expected = [b"saved", b"catch-up", {"type": "replayed"}]
+        if shell_ready:
+            expected.append(
+                {"type": "ready", "shell": sess.shell, "fence_shells": sess.fence_shells}
+            )
+        assert frames == expected
+        assert sess.ws is ws
+        assert sess.shell_ready is shell_ready
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failed_frame", ["replayed", "ready"])
+    async def test_failed_control_send_keeps_previous_owner(self, failed_frame):
         old_ws = MagicMock()
         new_ws = MagicMock()
         new_ws.send_bytes = AsyncMock()
-        new_ws.send_str = AsyncMock(side_effect=ConnectionResetError)
+
+        async def send_str(data):
+            if json.loads(data)["type"] == failed_frame:
+                raise ConnectionResetError
+
+        new_ws.send_str = AsyncMock(side_effect=send_str)
         sess = _make_session(ws=old_ws, disconnect=123.0)
         sess.shell_ready = True
         sess.last_title = "old title"
@@ -380,7 +471,11 @@ class TestWriteSerialization:
             await asyncio.Event().wait()
 
         ws.send_str = AsyncMock(side_effect=blocked_send)
-        ws.close = AsyncMock()
+
+        async def close():
+            ws.closed = True
+
+        ws.close = AsyncMock(side_effect=close)
         # flake-ok: pre-existing 10 ms cleanup bound patch so the wedged error send times out at once and close still runs, moved verbatim; tracked for a de-flake pass
         monkeypatch.setattr(terminal, "_TERMINAL_WS_CLEANUP_TIMEOUT_S", 0.01)
 
@@ -395,6 +490,7 @@ class TestWriteSerialization:
         await await_until(cleanup, what="the bounded cleanup finishing")
 
         ws.close.assert_awaited_once()
+        assert ws.closed is True
 
     @pytest.mark.asyncio
     async def test_stalled_replay_releases_lock_for_later_candidate(self, monkeypatch):

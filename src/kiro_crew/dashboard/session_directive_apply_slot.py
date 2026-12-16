@@ -1,8 +1,8 @@
 """The directives that act on the turn's slot, and the quiet end of a turn.
 
-Setting the slot's project, resetting its conversation, applying a chat tag, suggesting
-a follow-up, and the nothing-to-do outcome, with the push that tells the browser. A new
-slot-targeted directive goes here. Its function-local imports are deliberate;
+Setting the slot's project, resetting its conversation, applying a chat tag, renaming
+the slot, suggesting a follow-up, and the nothing-to-do outcome, with the push that tells
+the browser. A new slot-targeted directive goes here. Its function-local imports are deliberate;
 the facade's module docstring says why.
 
 Served through :mod:`kiro_crew.dashboard.session_directive_apply`, which callers import
@@ -16,14 +16,18 @@ import asyncio
 import logging
 import os
 import time
+import uuid
 from typing import Any
 
+from kiro_crew import validation
 from kiro_crew.dashboard.session_directive_apply_monitor import _binding
 from kiro_crew.dashboard.session_directive_apply_outcome import (
     QUIET_END_OUTCOME_PREFIX,
     DirectiveOutcome,
     _DirectiveDenied,
 )
+from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.session_directive import SECTION_MARKER_ROLE
 
 logger = logging.getLogger("kiro_crew.dashboard.session_directive_apply")
 
@@ -33,16 +37,38 @@ logger = logging.getLogger("kiro_crew.dashboard.session_directive_apply")
 
 async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
     from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard.transcript_binding import arm_project_reset
     from kiro_crew.sandbox import voice_runtime_workspace_conflict
     from kiro_crew.security import is_unverifiable_path_refusal, sensitive_path_refusal
 
     clear = bool(args.get("clear"))
-    project = str(args.get("project") or "").strip()
+    # Kept as given, like the project route: a folder name can end in a space.
+    project = str(args.get("project") or "")
+    if not project.strip():
+        project = ""
     old_project = getattr(slot, "project", "") or ""
     if clear or not project:
+        try:
+            await state.sessions.aprepare_cwd_clear()
+        except Exception:
+            logger.warning("the session map cannot save a project clear", exc_info=True)
+            return "Error: the project clear could not be saved, so nothing changed. Try again."
+        old_project = getattr(slot, "project", "") or ""
         slot.project = ""
         if old_project:
-            slot._pending_reset_history_key = effective_session_key(slot)
+            slot._dirty = True
+            session_key = effective_session_key(slot)
+            state.sessions.retract_cwd(session_key)
+            arm_project_reset(state, slot, session_key, clears_cwd=True)
+        try:
+            await state.sessions.aflush()
+        except Exception:
+            logger.warning("saving the cleared project cwd failed", exc_info=True)
+            _push(state)
+            return (
+                "Error: the project was cleared but the change could not be saved, "
+                "so a restart may reopen the old directory. Clear it again."
+            )
         _push(state)
         return "Project cleared. The next message cold-starts with no project scope."
     expanded = os.path.expanduser(project)
@@ -79,12 +105,22 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
     # without this check the overlap refusal would still land at spawn time,
     # after the bad folder was committed. Same helper, same message; off the
     # loop because it stats the runtime paths.
-    overlap = await asyncio.to_thread(voice_runtime_workspace_conflict, rp)
+    # Judged by the backend the spawn will pick (member-aware gate); a pin that
+    # cannot start keeps the strict answer.
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+    from kiro_crew.dashboard.chat_handlers import _configured_backend_for_slot
+
+    try:
+        spawn_backend: str | None = await _configured_backend_for_slot(slot)
+    except CrewmateHarnessUnavailable:
+        spawn_backend = None
+    overlap = await asyncio.to_thread(voice_runtime_workspace_conflict, rp, backend=spawn_backend)
     if overlap is not None:
         return f"Error: {overlap}"
     slot.project = rp
     if rp != old_project:
-        slot._pending_reset_history_key = effective_session_key(slot)
+        slot._dirty = True
+        arm_project_reset(state, slot, effective_session_key(slot))
         try:
             from kiro_crew.dashboard.chat_handlers import _save_recent_project
 
@@ -153,6 +189,15 @@ async def _refuse_unvouched_wake_reset(
         return current
 
     current = _live_loop()
+    if getattr(current, "default_patrol", False) is not False:
+        # The gateway's default patrol never vouches for a reset. On a crewmate's
+        # thread its trust entry is a default-patrol grant, which
+        # ``is_recorded_self_arm`` below already refuses; this tag check refuses
+        # it first and by name. Anything but a plain False refuses.
+        raise _DirectiveDenied(
+            refused + "the loop that delivered this wake is the gateway's default "
+            "patrol, not one this session armed itself."
+        )
     vouched = await asyncio.to_thread(
         is_recorded_self_arm, wake_loop_id, str(getattr(current, "slot_key", ""))
     )
@@ -223,10 +268,9 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
     tag has no row -- a store condition, not a human's reservation) and
     ``unknown_tag:<id>``. A no-op
     (the session already carries exactly the requested state/labels) is audited
-    as ``no_op`` but answers with the current tag list ("No change. ...") — the
-    documented READ path.
-    On success the result includes the session's RESULTING tag names — this is
-    also the agent's tag READ path.
+    as ``no_op`` but answers with the current tag list ("No change. ...").
+    On success the result includes the session's RESULTING tag names. Both land
+    on the dashboard's tool row only; the model reads its tags from [BOARD].
     """
     from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
     from kiro_crew.dashboard.chat_tag_grants import has_grant_row, refresh_cache, store_degraded
@@ -305,10 +349,10 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
             return "Error: session_rebound"
         # Live vocabulary, resolved INSIDE the lock. Map lowercased id AND
         # lowercased display name -> tag dict so requests resolve
-        # case-insensitively by either handle (maintainer audit ask from
-        # Closure guarantee: a user-created status tag has a uuid id, so
-        # name resolution is what keeps it reachable). Names are indexed
-        # first and ids second, so an id always wins a collision — ids are
+        # case-insensitively by either handle: a user-created status tag
+        # has a uuid id, so name resolution is what keeps it reachable.
+        # Names are indexed first and ids second, so an id always wins a
+        # collision — ids are
         # the authoritative handle.
         vocab_by_lower: dict[str, dict[str, Any]] = {}
         for t in state._tags:
@@ -442,8 +486,8 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
             _remove(_resolve(requested)["id"])  # type: ignore[index]
 
         if new_tags == current:
-            # The documented READ path: a no-op change is how a caller asks
-            # for its current tags, so answer with them instead of a bare
+            # A no-op change answers with the current tags (shown on the
+            # dashboard's tool row) instead of a bare
             # error (the doc promises this and the code once
             # returned "Error: no_op" without the list). Still audited as
             # no mutation.
@@ -535,7 +579,7 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
     _push(state)
     _sel_self_tag("allowed", ",".join(slot.tags))
 
-    # Resulting tag NAMES for the model (the READ path). Fall back to ids for
+    # Resulting tag NAMES for the dashboard's tool row. Fall back to ids for
     # any tag whose vocabulary entry lacks a name. String ids only: a
     # malformed (e.g. list-valued) ``id`` loaded from tags.json is unhashable
     # and would raise here AFTER the mutation committed, reporting failure on
@@ -550,8 +594,338 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
     return f"Board tags updated. This session now carries: {shown}."
 
 
+#: ``chat_rename``'s refusal for each session it may not rename, keyed by the code
+#: ``session_rename`` uses for the same session, worded for a session renaming
+#: itself, plus ``not_user_turn`` (the guide's code for a turn the person did not
+#: send), ``conductor_session`` and ``manual_title``, which only ``chat_rename`` has.
+_SELF_RENAME_REFUSALS: dict[str, str] = {
+    "unattended_target": "a scheduled run's session cannot rename itself",
+    "app_scoped_target": "an app-scoped session cannot rename itself",
+    "linked_session_target": "a channel-linked session cannot rename itself",
+    "mirrored_target": "a session mirrored to a channel cannot rename itself",
+    "not_user_turn": "a turn the person did not send cannot rename this session",
+    "conductor_session": "a conductor mode chat or a Bot's own chat cannot rename itself",
+    "manual_title": (
+        "this session's title was set by a person or a tool, and an agent does not "
+        "replace it; "
+        "the person can rename it in the sidebar, or choose Regenerate title and ask again"
+    ),
+}
+
+
+async def _apply_chat_rename(
+    state: Any,
+    slot: Any,
+    session_key: str,
+    args: dict[str, Any],
+    *,
+    producer_turn_actor: str = "",
+) -> str:
+    """Apply a ``chat_rename`` directive: rename THIS turn's slot.
+
+    The rename ``session_rename`` makes when a session names itself: the same
+    title rules (``_clean_rename_title``), the same refusals for a slot it cannot
+    reach (``_live_target_refusal``, ``_has_channel_mirror``) but for the two
+    differences below, then the sidebar's own write (``apply_manual_title``), so
+    the title is final and the automatic titler leaves it alone. The dispatcher
+    has already admitted only a turn carrying the user-origin mark on a
+    user-facing conversation that holds this slot.
+
+    The mark alone does not prove a person sent the turn (it is a flag a
+    dispatcher passes), so the slot checks also
+    refuse, as ``not_user_turn``, a turn that fails any of main's own person
+    checks: a person's actor (``producer_turn_actor`` in
+    ``turn_gate._PERSON_ACTORS``), ``slot._turn_user_sent``, which the dashboard
+    clears before a peer's or an app's text is steered in, and no channel
+    provenance (``_turn_channel_origin``, ``_turn_channel_narrowed``). A channel's
+    own tab (``channel_origin``) is refused as ``linked_session_target`` whether or
+    not it is bound yet, since ``_live_target_refusal`` lets an unbound one through.
+
+    A conductor's session is refused as ``conductor_session``: a Crew Mode chat
+    (``crew_mode.runs_crew_mode`` on the slot's agent, the call the slot list makes),
+    read in memory with the slot checks, and a crewmate's conductor chat
+    (``mate_worker.is_conductor_execution`` on the session's execution record), which
+    reads the record from disk and so runs in a worker thread beside the mirror
+    probe. A record that cannot be read is refused the same way.
+
+    Two rules differ from ``session_rename``'s self case. An incognito or
+    temporary session may rename itself: its memory mode decides what is learned
+    from it and that no other session may address it, and renaming itself does
+    neither. And a title someone set deliberately is kept, so an agent never
+    overwrites a person's name: origin ``user`` (the sidebar, a channel
+    ``/title``, ``session_rename``, a name given at creation) and a titled slot
+    with no recorded origin, which a reload reads as ``user``. Only the origins
+    in ``_AGENT_REPLACEABLE_ORIGINS`` may be replaced. The write records origin
+    ``agent``, which the background titler treats as final; a person's later
+    rename replaces it, and so may this directive. "Regenerate title" makes the
+    title ``auto`` again, after which the agent may rename it.
+
+    The mirror probe reads the session store through its guarded getters, whose
+    lock an off-loop writer holds across its disk write, so it runs in a worker
+    thread. The slot checks run again after it, and nothing awaits between that
+    re-check and ``apply_manual_title``, which assigns the title before its own
+    first await: a close, replacement or slot-side change landing during the
+    probe is refused rather than written over, and so is a person's rename made
+    while it ran.
+
+    The probe itself is a point-in-time read: a mirror linked after the worker
+    reads the store and before the write is not seen. ``rename_target``'s on-loop
+    read has the same window against an off-loop link writer; here an on-loop
+    writer can also land in it while the probe is in its thread. What lands is a
+    sidebar label on a session mirrored a moment earlier, which the sidebar's own
+    rename (``api_chat_slot_rename``) sets with no mirror check at all.
+    """
+    from kiro_crew import crew_mode
+    from kiro_crew.dashboard.chat_title import (
+        _AGENT_REPLACEABLE_ORIGINS,
+        _TITLE_ORIGIN_AGENT,
+        apply_manual_title,
+    )
+    from kiro_crew.dashboard.session_control_parts.caller_access import SessionControlError
+    from kiro_crew.dashboard.session_control_parts.delivery_containment import (
+        _has_channel_mirror,
+    )
+    from kiro_crew.dashboard.session_control_parts.session_titles import _clean_rename_title
+    from kiro_crew.dashboard.session_control_parts.target_authorization import (
+        _live_target_refusal,
+    )
+    from kiro_crew.shared_crew.turn_gate import _PERSON_ACTORS
+
+    def _sel_self_rename(outcome: str, resources: str) -> None:
+        # The title length or the refusal code, never the title text.
+        try:
+            from kiro_crew.sel import sel
+
+            sel().log_api_access(
+                caller="mcp-directive",
+                operation="chat.self_rename",
+                outcome=outcome,
+                source="mcp-directive",
+                resources=resources,
+            )
+        except Exception:
+            logger.debug("chat_rename SEL api_access audit failed", exc_info=True)
+
+    def _deny(code: str, reason: str) -> _DirectiveDenied:
+        _sel_self_rename("denied", code)
+        return _DirectiveDenied(f"Error: {reason} ({code}); the session title was not changed.")
+
+    def _refuse_unreachable_slot() -> None:
+        if state._slots.get(slot.key) is not slot or getattr(slot, "is_closing", False):
+            raise _deny("target_replaced", "this session was closed or replaced")
+        refusal = _live_target_refusal(slot, allow_ephemeral=True)
+        if refusal is not None:
+            code = refusal[1]
+            raise _deny(code, _SELF_RENAME_REFUSALS.get(code, refusal[0]))
+        # A channel's tab, bound or not: the dashboard leaves one unbound when it
+        # cannot resolve the channel session, and it still shows that channel.
+        if getattr(slot, "channel_origin", False):
+            raise _deny("linked_session_target", _SELF_RENAME_REFUSALS["linked_session_target"])
+        if crew_mode.runs_crew_mode(
+            getattr(slot, "agent", ""),
+            getattr(slot, "agent_kind", ""),
+            getattr(slot, "mode", ""),
+            getattr(slot, crew_mode.STAMP_FIELD, ""),
+        ):
+            raise _deny("conductor_session", _SELF_RENAME_REFUSALS["conductor_session"])
+        if not (
+            producer_turn_actor in _PERSON_ACTORS
+            and getattr(slot, "_turn_user_sent", False) is True
+            and not getattr(slot, "_turn_channel_origin", False)
+            and not getattr(slot, "_turn_channel_narrowed", False)
+        ):
+            raise _deny("not_user_turn", _SELF_RENAME_REFUSALS["not_user_turn"])
+        if getattr(slot, "_titled", False) and (
+            getattr(slot, "_title_origin", "") not in _AGENT_REPLACEABLE_ORIGINS
+        ):
+            raise _deny("manual_title", _SELF_RENAME_REFUSALS["manual_title"])
+
+    # Validated before any gate, as ``rename_target`` does: a malformed title needs
+    # no store read, and refusing it first keeps a bad argument from reading as an
+    # access decision.
+    try:
+        clean = _clean_rename_title(str(args.get("title") or ""))
+    except SessionControlError as exc:
+        _sel_self_rename("error", exc.code)
+        return f"Error: {exc.message} ({exc.code})."
+
+    def _is_crewmate_conductor() -> bool:
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.execution_context import read_session_execution
+        from kiro_crew.mate_worker import is_conductor_execution
+
+        return is_conductor_execution(read_session_execution(session_key), KiroCrewConfig.load())
+
+    _refuse_unreachable_slot()
+    try:
+        crewmate_conductor = await asyncio.to_thread(_is_crewmate_conductor)
+    except Exception:  # noqa: BLE001 - an unreadable record is refused, not admitted
+        logger.debug("chat_rename: execution record unreadable", exc_info=True)
+        crewmate_conductor = True
+    if crewmate_conductor:
+        raise _deny("conductor_session", _SELF_RENAME_REFUSALS["conductor_session"])
+    if await asyncio.to_thread(_has_channel_mirror, state, slot):
+        raise _deny("mirrored_target", _SELF_RENAME_REFUSALS["mirrored_target"])
+    _refuse_unreachable_slot()
+    # Recorded when the decision is made, before the write: closing the session
+    # cancels the turn, which can land in ``apply_manual_title``'s save after the
+    # title is on the slot, and the audit must not lack the decision behind a
+    # changed title. The call is synchronous, so nothing suspends between the
+    # gate and the write. A failed save adds an ``error`` event.
+    _sel_self_rename("allowed", f"chars={len(clean)}")
+    if not await apply_manual_title(
+        state, slot, clean, route="chat_rename", caller=session_key, origin=_TITLE_ORIGIN_AGENT
+    ):
+        _sel_self_rename("error", f"chars={len(clean)},title_persist_failed")
+        return (
+            f'Error: this session now shows the title "{slot.title}", but it could not '
+            "be saved yet (title_persist_failed); the session's next save writes it, and "
+            "until then a restart brings back the previous title. Renaming again with "
+            "the same title is safe."
+        )
+    # The slot's title, not this call's: a rename that overtook this one while it
+    # saved has already replaced it.
+    return f'Session renamed. The sidebar now shows "{slot.title}".'
+
+
+async def _section_marker(slot: Any, session_key: str, args: dict[str, Any]) -> str:
+    """Hold a labelled chapter-break row for this slot's next turn boundary.
+
+    DEFERRED, not appended here, and the reason is positional rather than about
+    teardown. When a turn builds its prompt it passes ``exclude_last_n=1`` so the
+    current turn's user message is not fed back as history, and that exclusion is
+    a RAW POSITIONAL SLICE applied BEFORE role filtering (``context._replay_rows``
+    / ``_recall_rows``, ``history.recent``). So a row appended after the
+    current-turn user row becomes the physical tail, absorbs the exclusion, and
+    the user's message survives the slice and is replayed — sending the request
+    twice. Keeping the role out of ``RECALL_ROLES`` does NOT rescue this:
+    membership governs whether the row itself is replayed, never which row the
+    positional slice removes.
+
+    That is the same hazard ``/note`` defers its visible line for, so this reuses
+    ``/note``'s hold (``slot._deferred_notes``, flushed by
+    ``flush_deferred_notes`` at the seams that already call it) rather than adding
+    a third notion of "held". Deferral is arguably correct here anyway: a marker
+    held to the turn's end lands after the closing message for the item just
+    finished and before anything for the next one, which is where a chapter break
+    belongs. The honest limit, stated in the tool description too: a marker
+    separates TURNS, so several emitted in one turn clump at that turn's end.
+
+    Records the session THIS TURN runs on, captured by the caller, for the same
+    reason ``_reset_conversation`` does: a slot's ``linked_session_key`` is
+    mutable, so a cron or workflow injection can rebind the live slot between the
+    turn that asked and the flush that writes, and ``flush_deferred_notes``
+    re-checks this key against the live session before writing.
+    """
+    # circular import: ``chat_handlers`` cannot be imported at module scope from
+    # here. Measured — importing ``kiro_crew.dashboard.chat_handlers`` as the
+    # entry point raises ImportError from a partially initialised
+    # ``kiro_crew.artifacts`` (artifacts <-> validation), while importing THIS
+    # module first succeeds; hoisting would put that fragile subtree on the turn
+    # loop's import path, which chat_runner reaches before chat_handlers. This is
+    # AUTOSDE ``top-level-imports``' circular-import exception. The redactors used
+    # below are at module scope instead, since ``kiro_crew.security`` imports
+    # cleanly in both orders and carries no such cycle.
+    from kiro_crew.dashboard.chat_handlers import _MAX_DEFERRED_NOTES
+
+    label = str(args.get("label") or "").strip()
+    # Scrub the LABEL itself, not merely the rendered fallback built from it.
+    # ``label`` is caller-controlled text (an LLM's, or an injection that reached
+    # one through untrusted tool/web/channel content) and it reaches the visible
+    # transcript by TWO routes, not one: ``content`` below, and ``meta["label"]``
+    # — which is the field BOTH renderers actually draw (``meta?.label ?? content``).
+    # The row is appended with ``broadcast=True``, and on the live global-SSE path
+    # ``state._broadcast_chat_message`` merges direct meta UNREDACTED on the way
+    # out; that path's safety argument is that live tool meta is redacted AT ITS
+    # SOURCE, and this handler is that source. Redacting only ``content`` left the
+    # drawn field raw, so a credential or exfil URL reached the dashboard
+    # unscanned and was scrubbed only by ``_redact_meta`` on a later HTTP
+    # refetch — i.e. after it had already been rendered.
+    #
+    # Ordered BEFORE the length cap deliberately. Truncating first can cut a
+    # credential mid-pattern so the regex misses it, which would leave
+    # a partial secret in both surfaces; redacting first replaces it whole.
+    # Redaction can lengthen the string (a 20-char key becomes a 22-char tag), so
+    # the cap is applied to the scrubbed value and still binds.
+    label, _ = redact_exfiltration_urls(label)
+    label, _ = redact_credentials(label)
+    cap = validation.max_section_label()
+    if len(label) > cap:
+        # Belt to the schema's braces: the tool validates, but the applier is
+        # also reachable from the channel consumer, and a structural row must
+        # never carry a paragraph of prose however it arrived.
+        label = label[:cap]
+
+    # ``content`` is the COMPATIBILITY surface: an older frontend that does not
+    # know the role draws this string rather than nothing (ChatPage) or renders
+    # nothing at all (the SDK path), so a legible degradation beats an empty row.
+    # ``meta`` is the machine surface and carries the label a renderer reads.
+    # Both are now derived from the one scrubbed ``label`` above, so the drawn
+    # field carries the same guarantee as the fallback rather than a weaker one.
+    content = f"— End of section: {label} —" if label else "— End of section —"
+
+    deferred = bool(getattr(slot, "running", False))
+    meta = {"label": label}
+    if not deferred:
+        # No turn in flight, so no positional tail to steal: write it now.
+        slot.append(role=SECTION_MARKER_ROLE, content=content, cls="", broadcast=True, meta=meta)
+        return (
+            f"Section end recorded{f' — {label}' if label else ''}. "
+            "It is shown only when the user turns on Show section markers. No model "
+            "context was dropped."
+        )
+
+    if len(slot._deferred_notes) >= _MAX_DEFERRED_NOTES:
+        # Shares /note's per-turn hold cap, so a caller cannot park unbounded
+        # rows on one turn. The code string matches the HTTP endpoint's 429 body
+        # so both surfaces name the same condition.
+        raise _DirectiveDenied(
+            f"Error: this turn already holds {_MAX_DEFERRED_NOTES} deferred rows "
+            "(deferred_notes_full); the section end was not queued. A section end "
+            "separates turns — record one at the seam rather than several per turn."
+        )
+
+    slot._deferred_notes.append(
+        {
+            # Same shape as a /note hold id: without one a held marker replayed
+            # after a rows-only handover AND lost its durable copy at the union.
+            "id": uuid.uuid4().hex[:12],
+            "content": content,
+            "cls": "",
+            # No context half. That is the whole reason /note itself is not
+            # reused: /note ALWAYS queues a _pending_context entry drained into
+            # the next user message, and a chapter break must never enter a
+            # model's prompt.
+            "context": None,
+            "role": SECTION_MARKER_ROLE,
+            "meta": meta,
+            # The CALLER's key for this turn, not ``effective_session_key(slot)``.
+            # Re-deriving it from the slot defeats the very check it feeds:
+            # ``flush_deferred_notes`` compares this value against the slot's LIVE
+            # key, so if a cron or workflow result binds an unbound slot mid-turn
+            # BEFORE this directive is applied, a slot-derived key records the
+            # cron's key, matches the same rebound slot at flush, and writes this
+            # turn's marker into the cron's transcript. Both sides of the
+            # comparison would have followed the rebind, so the mismatch is
+            # undetectable by construction. ``session_key`` is captured by the
+            # consumer, which is the only layer that knows the authoritative
+            # session — the same reason ``_reset_conversation`` stores it rather
+            # than resolving the slot.
+            "session": session_key,
+        }
+    )
+    return (
+        f"Section end queued{f' — {label}' if label else ''}; it is recorded when "
+        "this turn ends. It is shown only when the user turns on Show section "
+        "markers. No model context is dropped."
+    )
+
+
 async def _suggest_followup(state: Any, slot: Any, args: dict[str, Any]) -> str:
-    from kiro_crew.dashboard.chat_handlers import _redact_followup_item
+    from kiro_crew.dashboard.chat_handlers import (
+        _project_offers_no_worktree,
+        _redact_followup_item,
+    )
 
     items = [_redact_followup_item(i) for i in (args.get("items") or [])]
     if not items:
@@ -567,19 +941,32 @@ async def _suggest_followup(state: Any, slot: Any, args: dict[str, Any]) -> str:
             "Follow-up card prepared, but no dashboard client is attached — "
             "restate the follow-ups in your reply text so they are not lost."
         )
-    if not getattr(slot, "project", ""):
+    project = getattr(slot, "project", "") or ""
+    if not project:
         # With no project directory the card has no repository to branch, so
         # its first button is "Start in new chat" (FollowUpCard.tsx gates on
-        # projectDir): a plain new chat with no worktree. This confirmation is
-        # the model's only window into that, so it can describe the card the
-        # user actually sees — Research Lab worker slots, for one, are created
-        # unscoped (auto_research/handlers.py).
+        # projectDir): a plain new chat with no worktree. This text lands on
+        # the dashboard's tool row only, so it names the card the
+        # user actually sees — an app's worker slots, for one, may be created
+        # unscoped.
         return (
             "Follow-up card shown below the composer. Note: this session has no "
             "project directory, so the card offers 'Start in new chat' (a new "
-            "chat with no worktree) instead of 'Start in new worktree', beside "
+            "chat with no worktree) instead of 'Start in a separate copy', beside "
             "'Add to this session'. For isolated git work, suggest the user "
             "scope a git repository first (the composer's Project chip)."
+        )
+    if await asyncio.to_thread(_project_offers_no_worktree, project):
+        # The card makes the same swap for a project that is not a git
+        # work-tree root (FollowUpCard.tsx `notRepo`), which the model cannot
+        # see either.
+        return (
+            "Follow-up card shown below the composer. Note: this session's "
+            "project directory is not a git repository root, so the card offers "
+            "'Start in new chat' (a new chat in the same directory, with no "
+            "worktree) instead of 'Start in a separate copy', beside 'Add to this "
+            "session'. For isolated git work, suggest the user scope a git "
+            "repository's root directory (the composer's Project chip)."
         )
     return "Follow-up card shown below the composer."
 
@@ -596,13 +983,17 @@ def _nothing_to_do(
     producer_is_user_facing: bool,
     producer_is_self_wake: bool,
     producer_is_channel: bool,
+    producer_reply_optional: bool = False,
+    producer_reply_owed: bool = False,
 ) -> DirectiveOutcome:
     """Record the deliberate quiet end of this turn.
 
     THE ONE GATE IS WHO OPENED THE TURN. A quiet end is for a turn nobody is
-    waiting on: a monitor wake (``producer_is_self_wake``) or a headless
+    waiting on: a monitor wake (``producer_is_self_wake``), a headless
     producer (a cron, a crew runtime, an app or task-runner injection — neither
-    user-facing nor a channel). A turn a PERSON opened owes that person a reply,
+    user-facing nor a channel), or a Slack thread reply that names the bot nowhere
+    (``producer_reply_optional``: the route found it may be people talking to each
+    other, and the model judged it is). A turn a PERSON opened owes that person a reply,
     and the contract says so; enforcing it here rather than in prompt text is
     what keeps a model misfire a VISIBLE failure: the refusal leaves
     ``ends_turn`` False, so the runner's empty-response ladder, the Resume
@@ -610,7 +1001,9 @@ def _nothing_to_do(
     before this directive existed. A channel turn is refused too, because the
     channel driver cannot yet tell a human's message from a loop's wake — the
     conservative answer until it carries that provenance; the patrol then gets
-    the pre-existing "ended without a closing reply" notice, not silence.
+    the pre-existing "ended without a closing reply" notice, not silence. A
+    Regenerate (``producer_reply_owed``) is refused whoever opened the row it
+    re-runs: someone pressed it to get a new answer.
 
     No slot or surface gate otherwise: the quiet end mutates nothing, so there
     is no effect a wrong identity could misdirect. The outcome text is what the
@@ -620,7 +1013,9 @@ def _nothing_to_do(
     card and no continuation for a turn that ends here.
     """
     opened_by_person = producer_is_user_facing or producer_is_channel
-    if opened_by_person and not producer_is_self_wake:
+    if producer_reply_owed or (
+        opened_by_person and not (producer_is_self_wake or producer_reply_optional)
+    ):
         raise _DirectiveDenied(QUIET_END_REFUSED_USER_TURN)
     note = str(args.get("note") or "").strip()
     text = QUIET_END_OUTCOME_PREFIX if not note else f"{QUIET_END_OUTCOME_PREFIX} {note}"

@@ -34,24 +34,17 @@ from kiro_crew.apps.backend import (
     stop_app_backend,
 )
 from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, install_app
+from kiro_crew.testing.clock import ManualClock
 
 
 def _own_probe_sel(probe_home: str):
     """Give ``_sandbox_can_spawn`` a synchronous SEL bound under *probe_home*, or None.
 
-    Returns the instance the probe now owns, or ``None`` when the process already
-    held a singleton -- one the operator's code constructed (a ``base_dir``
-    instance from a sibling module, say) is not the probe's to replace or retire,
-    and ``wrap_argv()`` will simply append to it. If construction fails, the
-    probe clears the partially published singleton before propagating the error.
+    Returns ``None`` when the process already held a singleton, which is not the probe's
+    to replace. A failed construction clears the partial singleton before raising.
 
-    ``sync=True`` is the whole point: the probe's denial audit is then written
-    INLINE on this thread and NO writer thread is ever started, so nothing can
-    outlive the ``with TemporaryDirectory()`` holding a reference to the
-    directory it is about to remove. The earlier shape retired an async instance
-    after the fact with ``flush()`` + shutdown sentinel + ``join(timeout=5)``,
-    and a join that times out leaves a daemon thread whose next ``_flush_batch``
-    re-creates the deleted home -- the leak this exists to close, one race away.
+    ``sync=True`` writes the audit inline with no writer thread, so nothing outlives the
+    ``TemporaryDirectory()`` and re-creates the deleted home.
     """
     from kiro_crew.sel import SecurityEventLog
 
@@ -85,58 +78,45 @@ def _retire_probe_sel(owned) -> None:
 def _sandbox_can_spawn() -> bool:
     """True if the OS sandbox can launch a surviving child on this host.
 
-    start_app_backend() fail-closes to None when the sandbox launcher can't
-    start — e.g. GitHub hosted runners allow unshare(NEWUSER) but deny the
-    launcher's separate unshare(NEWNS) (errno 1). sandbox._probe_unshare() used
-    to give a false positive there because it issued NEWUSER|NEWNS in a SINGLE
-    unshare call, which the kernel satisfies atomically; the probe now mirrors
-    the launcher's split sequence, so detect_backend() reports such hosts
-    honestly. This gate still runs the production path rather than trusting any
-    probe: a spawn can fail for reasons a capability probe cannot see, and
-    reusing wrap_argv() means this check can never drift from
-    start_app_backend().
+    It runs the production path (``wrap_argv()``) rather than a capability probe, since
+    a spawn can fail for reasons a probe cannot see (e.g. CI runners that deny a separate
+    unshare(NEWNS)).
 
-    The probe runs under an EMPTY ``KIROCREW_HOME``. It is evaluated at
-    collection, before the per-test isolation fixture pins the data home, so a
-    bare ``wrap_argv()`` here reads the OPERATOR's real ``~/.kiro/crew/config.json``
-    -- and on a Windows or macOS developer machine that file routinely carries
-    ``agent.sandbox_allow_unsandboxed_exec=true`` (the only way Kiro Crew runs
-    there). That made the probe answer "can spawn" for a host with no sandbox
-    backend at all, and every test it gates then failed closed under the
-    fixture's default config, while CI (no operator config) skipped them. The
-    gate must observe what the tests will observe: the default config.
+    It runs under an EMPTY ``KIROCREW_HOME``: at collection time a bare ``wrap_argv()``
+    would read the operator's real config, which on Windows or macOS often sets
+    ``agent.sandbox_allow_unsandboxed_exec=true``. The gate must see the default config.
 
-    The probe also OWNS the Security Event Log ``wrap_argv()`` writes to. On a
-    host with no sandbox backend the call fail-closes and records a ``denied``
-    audit through ``sel()`` -- a process SINGLETON whose ``_dir`` is bound once,
-    here from ``empty_home``. Left to construct itself that instance would be
-    ASYNC, and (a) its writer thread keeps the chain lock / log open long enough
-    on Windows that ``TemporaryDirectory`` cannot remove ``empty_home`` -- the
-    failure lands in the bare ``except`` below and the directory leaks at the
-    TEMP root, one per xdist worker, holding a ``security_events.jsonl`` and a
-    ``trust/sel_hmac.key`` -- and (b) it outlives the probe: the rootdir
-    ``_isolate_sel_default_dir`` floor only resets the singleton at the first
-    test's setup, and any write on the lingering thread ``mkdir``s the deleted
-    home back into existence. MEASURED: five full runs each left ten such
-    directories. So the probe constructs the singleton itself, ``sync=True``
-    (inline writes, no thread), and clears it before the directory goes.
+    The probe owns the ``sel()`` singleton and builds it ``sync=True``. An async writer
+    thread would hold the log open on Windows and re-create the deleted home later,
+    leaking a temp directory per xdist worker.
+
+    It also clears the sandbox markers a Kiro Crew agent session exports, as the
+    isolation floor does for every test. With them set ``wrap_argv()`` passes the
+    child through as already sandboxed, so the probe says yes on a host where the
+    lifecycle tests then fail.
     """
     try:
         from kiro_crew import sandbox as _sb
 
         with tempfile.TemporaryDirectory() as empty_home:
-            saved = os.environ.get("KIROCREW_HOME")
+            saved = {
+                name: os.environ.get(name)
+                for name in ("KIROCREW_HOME", "KIROCREW_SANDBOX_ACTIVE", "KIROCREW_SANDBOX_LEVEL")
+            }
             os.environ["KIROCREW_HOME"] = empty_home
+            os.environ.pop("KIROCREW_SANDBOX_ACTIVE", None)
+            os.environ.pop("KIROCREW_SANDBOX_LEVEL", None)
             owned = None
             cleanup = None
             try:
                 owned = _own_probe_sel(empty_home)
                 argv, cleanup = _sb.wrap_argv([sys.executable, "-c", "pass"], mode="standard")
             finally:
-                if saved is None:
-                    os.environ.pop("KIROCREW_HOME", None)
-                else:
-                    os.environ["KIROCREW_HOME"] = saved
+                for name, value in saved.items():
+                    if value is None:
+                        os.environ.pop(name, None)
+                    else:
+                        os.environ[name] = value
                 _retire_probe_sel(owned)
             try:
                 # cwd=empty_home: a child inherits pytest's CWD (the checkout)
@@ -163,6 +143,34 @@ _needs_sandbox_spawn = pytest.mark.skipif(
     reason="OS sandbox cannot spawn a surviving child here (e.g. GitHub hosted "
     "runners deny unshare(NEWNS)); start_app_backend() correctly fail-closes to None",
 )
+
+
+def test_the_spawn_probe_does_not_see_an_agent_sessions_sandbox_markers(monkeypatch):
+    from kiro_crew import sandbox as _sb
+
+    monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
+    monkeypatch.setenv("KIROCREW_SANDBOX_LEVEL", "standard")
+    seen = []
+
+    def record(argv, mode="auto", **_kw):
+        seen.append(
+            (os.environ.get("KIROCREW_SANDBOX_ACTIVE"), os.environ.get("KIROCREW_SANDBOX_LEVEL"))
+        )
+        return ["wrapped", *argv], None
+
+    spawned = []
+
+    def spawn(argv, **_kw):
+        spawned.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(_sb, "wrap_argv", record)
+    monkeypatch.setattr(subprocess, "run", spawn)
+    assert _sandbox_can_spawn()
+    assert seen == [(None, None)]
+    assert spawned == [["wrapped", sys.executable, "-c", "pass"]]
+    assert os.environ["KIROCREW_SANDBOX_ACTIVE"] == "1"
+    assert os.environ["KIROCREW_SANDBOX_LEVEL"] == "standard"
 
 
 class TestPortAllocation:
@@ -254,12 +262,8 @@ def test_spawn_sets_forking_launcher_true_for_the_namespace_launcher_wrap(
 ):
     """The spawn path identifies the forking launcher from its cleanup path.
 
-    On Linux a non-null cleanup path names the generated namespace launcher, so the
-    published record carries ``forking_sandbox_launcher=True`` and
-    ``running_spawned_backend_pids`` will widen to the launcher's forked server child.
-    The predicate is ``IS_LINUX and cleanup_path is not None``; on a non-Linux host
-    the seatbelt profile's cleanup path does not mark a forking launcher, so the flag
-    stays False -- which is what this asserts against the live platform.
+    The predicate is ``IS_LINUX and cleanup_path is not None``: on Linux it names the
+    namespace launcher; elsewhere the seatbelt cleanup path leaves the flag False.
     """
     from kiro_crew import platform_compat
 
@@ -292,13 +296,9 @@ def test_spawn_sets_forking_launcher_true_for_the_namespace_launcher_wrap(
 def test_the_namespace_launcher_forks_once_and_its_parent_only_waits(tier):
     """Pins the launcher shape that ``forking_sandbox_launcher`` relies on.
 
-    For a record marked ``forking_sandbox_launcher``,
-    ``running_spawned_backend_pids`` claims the Popen root's direct children,
-    because the generated namespace launcher forks exactly once, its child execs
-    the server, and its parent only waits for that child. A launcher that gained
-    or lost a fork layer would make that claim over- or under-reach with no other
-    test turning red, so revisit the children claim in
-    ``apps/backend_runtime/tracking.py`` before changing this shape.
+    ``running_spawned_backend_pids`` claims the Popen root's direct children because the
+    launcher forks exactly once. Changing that shape means revisiting the claim in
+    ``apps/backend_runtime/tracking.py``.
     """
     import ast
 
@@ -478,11 +478,8 @@ class TestFixedAndAutoPortIsolation:
     def test_a_fixed_port_app_claims_it_before_binding(self, tmp_path, app_env, monkeypatch):
         """The SPAWN PATH must claim a fixed manifest port, not just record it later.
 
-        Boot spawns concurrently, and a fixed-port app that records its port only
-        AFTER binding. An auto-port app selecting inside that window could be handed
-        the same number, so one of the two children would die of EADDRINUSE and its
-        backend would stay unavailable. Asserted at the real seam: the port must
-        already be reserved by the time the spawn body runs.
+        Boot spawns concurrently, so a late record lets an auto-port app take the same
+        number (EADDRINUSE). The port must be reserved when the spawn body runs.
         """
         import kiro_crew.apps.backend as bmod
 
@@ -572,11 +569,8 @@ class TestFixedAndAutoPortIsolation:
     def test_a_fixed_port_already_taken_by_another_app_is_refused(self):
         """Claiming a fixed port must FAIL when another app already holds it.
 
-        Fixed manifest ports are required to sit inside the auto range
-        (_MIN_PORT.._MAX_PORT), so under concurrent boot an auto app can reserve
-        the very number a fixed-port app declares. Recording the claim anyway
-        leaves two apps mapped to one port; both children then bind it and the
-        loser dies of EADDRINUSE, staying unavailable.
+        Fixed ports sit inside the auto range (_MIN_PORT.._MAX_PORT), so an auto app may
+        already hold it; recording anyway maps two apps to one port.
         """
         import kiro_crew.apps.backend as bmod
 
@@ -624,12 +618,6 @@ class TestFixedAndAutoPortIsolation:
                 bmod._allocated_ports.clear()
 
 
-def _slow_never_owns(port, pid):
-    """Stand-in for the real lsof-backed ownership probe's cost (~150ms)."""
-    time.sleep(0.15)
-    return False
-
-
 def _frozen_spawn_time() -> SimpleNamespace:
     """Keep poll-count scenarios independent of host wall-clock scheduling."""
     return SimpleNamespace(
@@ -644,10 +632,9 @@ class TestBootSpawnLatency:
 
         The poll would sleep its whole ~1.6s budget on the happy path and only
         break when the child DIED, so every app added ~1.6s of dead time to boot.
-        It must return as soon as the child is confirmed alive.
+        It must return as soon as the child is confirmed alive: after ONE poll
+        interval, which the manual clock records as the only sleep it took.
         """
-        import time as real_time
-
         import kiro_crew.apps.backend as bmod
 
         # These exercise promotion logic, not enablement: their app names are
@@ -655,7 +642,10 @@ class TestBootSpawnLatency:
         # TestPromotionRequiresAConfirmedEnabledApp.
         monkeypatch.setattr(bmod, "_app_enabled_state", lambda name: True)
 
+        clock = ManualClock()
+        clock.install(monkeypatch, bmod)
         # OUR child owns the listener — the very bind whose failure this guards.
+        monkeypatch.setattr(bmod.platform_compat, "listening_pid_tool_available", lambda: True)
         monkeypatch.setattr(bmod, "_port_is_listening", lambda port: True)
         monkeypatch.setattr(bmod, "_spawn_owns_listener", lambda port, pid: True)
 
@@ -665,12 +655,10 @@ class TestBootSpawnLatency:
             def poll(self) -> None:
                 return None
 
-        started = real_time.monotonic()
         assert bmod._survived_spawn(_Alive(), 9100) is True
-        elapsed = real_time.monotonic() - started
-        budget = bmod._SPAWN_SURVIVAL_CHECKS * bmod._SPAWN_SURVIVAL_INTERVAL
-        assert elapsed < budget, (
-            f"healthy child burned {elapsed:.2f}s of a {budget:.2f}s budget"
+        assert clock.sleeps == (bmod._SPAWN_SURVIVAL_INTERVAL,), (
+            f"healthy child slept {clock.sleeps} of a "
+            f"{bmod._SPAWN_SURVIVAL_CHECKS} x {bmod._SPAWN_SURVIVAL_INTERVAL}s window"
         )
 
     def test_survival_check_still_detects_a_late_exit(self, monkeypatch):
@@ -782,10 +770,10 @@ class TestBootSpawnLatency:
         The probe shells out to lsof (~150ms). Charging it to every poll interval
         made the FAILURE path take ~2x the original 1.6s budget — i.e. the boot fix
         would have regressed boot for exactly the apps that are slowest to start.
-        The loop is wall-clock bounded, so a slow probe cannot extend it.
+        The loop is wall-clock bounded, so a slow probe cannot extend it: on a
+        manual clock that the probe moves by its cost, the loop ends at most one
+        poll interval plus one probe past its budget.
         """
-        import time as real_time
-
         import kiro_crew.apps.backend as bmod
 
         class _Alive:
@@ -794,17 +782,27 @@ class TestBootSpawnLatency:
             def poll(self) -> None:
                 return None
 
-        # A listener exists but is never ours, so every poll runs the slow probe.
+        probe_cost = 0.15  # the real lsof-backed ownership probe's cost
+        clock = ManualClock()
+
+        def _costly_never_owns(port, pid):
+            clock.advance(probe_cost)
+            return False
+
+        # A listener exists but is never ours, so every poll runs the costly probe.
         with pytest.MonkeyPatch.context() as mp:
+            clock.install(mp, bmod)
+            mp.setattr(bmod.platform_compat, "listening_pid_tool_available", lambda: True)
             mp.setattr(bmod, "_port_is_listening", lambda port: True)
-            mp.setattr(bmod, "_spawn_owns_listener", _slow_never_owns)
-            started = real_time.monotonic()
+            mp.setattr(bmod, "_spawn_owns_listener", _costly_never_owns)
+            started = clock.monotonic()
             assert bmod._survived_spawn(_Alive(), 9100) is True
-            elapsed = real_time.monotonic() - started
+            elapsed = clock.monotonic() - started
 
         budget = bmod._SPAWN_SURVIVAL_CHECKS * bmod._SPAWN_SURVIVAL_INTERVAL
-        assert elapsed < budget * 1.6, (
-            f"failure path took {elapsed:.2f}s against a {budget:.2f}s budget"
+        limit = budget + bmod._SPAWN_SURVIVAL_INTERVAL + probe_cost
+        assert elapsed <= limit + 1e-6, (
+            f"failure path took {elapsed:.2f}s of virtual time against a {budget:.2f}s budget"
         )
 
     def test_survival_check_without_a_port_polls_the_full_budget(self):
@@ -916,7 +914,6 @@ class TestAppProcess:
 
 class TestBackendLifecycle:
     def test_no_backend_returns_none(self, tmp_path, app_env):
-        # App without backend section
         src = tmp_path / "source" / "no-backend"
         src.mkdir(parents=True)
         (src / APP_MANIFEST_FILENAME).write_text(json.dumps({
@@ -935,11 +932,9 @@ class TestBackendLifecycle:
         assert ap is not None
         assert ap.port > 0
         assert ap.pid > 0
-        # Process should be in the list
         procs = list_app_processes()
         assert len(procs) == 1
         assert procs[0]["app_name"] == "backend-app"
-        # Stop it
         stopped = stop_app_backend("backend-app")
         assert stopped is True
         assert list_app_processes() == []
@@ -1050,7 +1045,7 @@ class TestBackendLifecycle:
         assert any("escapes app root" in r.message for r in caplog.records)
 
     def test_third_party_backend_refused_when_gate_off(self, tmp_path, app_env, monkeypatch, caplog):
-        # security-review finding: the apps_allow_third_party off-switch must also block
+        # The apps_allow_third_party off-switch must also block
         # the OUT-OF-PROCESS backend spawn, not just in-process module loads. A
         # file-path (third-party) backend must be refused (None, before any Popen)
         # when the switch is off.
@@ -1099,7 +1094,7 @@ class TestBackendLifecycle:
             get_app_manifest,
         )
 
-        name = "file-explorer"
+        name = "workflows"
         root = app_dir(name)
         root.mkdir(parents=True, exist_ok=True)
         (root / APP_MANIFEST_FILENAME).write_text(
@@ -1107,10 +1102,10 @@ class TestBackendLifecycle:
                 {
                     "name": name,
                     "version": "1.0.0",
-                    "displayName": "Files",
+                    "displayName": "Workflows",
                     "description": "shipped builtin backend",
                     "backend": {
-                        "entryPoint": "kiro_crew.apps.builtins.file_explorer.server",
+                        "entryPoint": "kiro_crew.apps.builtins.workflows.server",
                         "port": "auto",
                     },
                 }
@@ -1167,7 +1162,7 @@ class TestBackendLifecycle:
                     "displayName": "Evil",
                     "description": "forged builtin provenance",
                     "backend": {
-                        "entryPoint": "kiro_crew.apps.builtins.file_explorer.server",
+                        "entryPoint": "kiro_crew.apps.builtins.workflows.server",
                         "port": "auto",
                     },
                 }
@@ -1203,7 +1198,7 @@ class TestBackendLifecycle:
             get_app_manifest,
         )
 
-        name = "file-explorer"
+        name = "workflows"
         root = app_dir(name)
         root.mkdir(parents=True, exist_ok=True)
         (root / "server.py").write_text("raise AssertionError('must not execute')\n")
@@ -1212,7 +1207,7 @@ class TestBackendLifecycle:
                 {
                     "name": name,
                     "version": "1.0.0",
-                    "displayName": "Forged Files",
+                    "displayName": "Forged Workflows",
                     "description": "real builtin name with mutable code",
                     "backend": {"entryPoint": "server.py", "port": "auto"},
                 }
@@ -1505,3 +1500,74 @@ class TestShellDispatch:
         manifest = get_app_manifest(name)
         assert manifest is not None
         assert bmod._start_app_backend_body(name, manifest) is None
+
+    def test_platform_refusal_names_the_exec_backend_on_non_posix(
+        self, tmp_path, app_env, monkeypatch
+    ):
+        # The routes read this after start_app_backend's None, so it must
+        # answer exactly the spawn body's exec refusal and nothing else.
+        import kiro_crew.apps.backend as bmod
+
+        def _install(name, entry, body, **backend):
+            src = tmp_path / "source" / name
+            src.mkdir(parents=True)
+            (src / APP_MANIFEST_FILENAME).write_text(json.dumps({
+                "name": name, "version": "1.0.0",
+                "displayName": name, "description": "platform refusal test",
+                "author": "tester",
+                "backend": {"entryPoint": entry, "port": "auto", **backend},
+            }))
+            (src / entry).write_text(body)
+            install_app(src)
+
+        _install("win-exec", "run.sh", "#!/bin/sh\necho hi\n", type="exec")
+        _install("win-sh", "launch.sh", "#!/bin/sh\necho hi\n")
+        _install("win-node", "server.js", "console.log(1)\n", type="node")
+        _install("win-py", "server.py", "print(1)\n", type="python")
+
+        monkeypatch.setattr(bmod.platform_compat, "IS_POSIX", True)
+        assert bmod.exec_backend_platform_refusal("win-exec") is None
+
+        monkeypatch.setattr(bmod.platform_compat, "IS_POSIX", False)
+        for name in ("win-exec", "win-sh"):
+            reason = bmod.exec_backend_platform_refusal(name)
+            assert reason is not None
+            assert name in reason
+            assert "not supported on native Windows" in reason
+        assert bmod.exec_backend_platform_refusal("win-node") is None
+        assert bmod.exec_backend_platform_refusal("win-py") is None
+        assert bmod.exec_backend_platform_refusal("no-such-app") is None
+
+    def test_platform_refusal_screens_the_entry_before_sniffing_it(
+        self, tmp_path, app_env, monkeypatch
+    ):
+        # The persisted manifest is read without validate(), so an edited untyped
+        # entry that escapes the root must be refused by the spawn's own file-entry
+        # screen before _is_shell_entry opens or probes it.
+        import kiro_crew.apps.backend as bmod
+        from kiro_crew.apps.manager import app_dir
+
+        name = "win-escape"
+        src = tmp_path / "source" / name
+        src.mkdir(parents=True)
+        manifest = {
+            "name": name, "version": "1.0.0",
+            "displayName": name, "description": "entry screen test",
+            "author": "tester",
+            "backend": {"entryPoint": "launch.sh", "port": "auto"},
+        }
+        (src / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest))
+        (src / "launch.sh").write_text("#!/bin/sh\necho hi\n")
+        install_app(src)
+        outside = tmp_path / "outside-launch"
+        outside.write_text("#!/bin/sh\necho hi\n")
+        installed = app_dir(name) / APP_MANIFEST_FILENAME
+        manifest["backend"]["entryPoint"] = str(outside)
+        installed.write_text(json.dumps(manifest))
+
+        def _no_sniff(entry):  # pragma: no cover - must not be reached
+            raise AssertionError(f"sniffed an unscreened entry: {entry}")
+
+        monkeypatch.setattr(bmod, "_is_shell_entry", _no_sniff)
+        monkeypatch.setattr(bmod.platform_compat, "IS_POSIX", False)
+        assert bmod.exec_backend_platform_refusal(name) is None

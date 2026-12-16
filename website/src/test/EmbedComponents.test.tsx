@@ -5,7 +5,7 @@
  * - EmbedSettingsPage
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -32,6 +32,7 @@ vi.mock('../store/chatSlice', async () => {
 })
 
 // Stub settings panels (heavy, not under test)
+vi.mock('../pages/settings/GeneralSettings', () => ({ GeneralSettings: () => <div data-testid="general-panel" /> }))
 vi.mock('../pages/settings/DisplayPanel', () => ({ DisplayPanel: () => <div data-testid="display-panel" /> }))
 vi.mock('../pages/settings/ChatPanel', () => ({ ChatPanel: () => <div data-testid="chat-panel" /> }))
 vi.mock('../pages/settings/NotificationsPanel', () => ({ NotificationsPanel: () => <div data-testid="notifications-panel" /> }))
@@ -39,6 +40,7 @@ vi.mock('../pages/settings/NotificationsPanel', () => ({ NotificationsPanel: () 
 import EmbedTabStrip from '../components/EmbedTabStrip'
 import KiroCrewNavBridge from '../components/KiroCrewNavBridge'
 import EmbedSettingsPage from '../pages/EmbedSettingsPage'
+import { pressMouse } from './mousePress'
 
 let queryClient: QueryClient
 
@@ -279,21 +281,60 @@ describe('EmbedSettingsPage', () => {
 
   it('renders the tab buttons (no Provider tab — KiroACP is the only provider)', () => {
     wrap(<EmbedSettingsPage />)
+    expect(screen.getByText('General')).toBeTruthy()
     expect(screen.getByText('Display')).toBeTruthy()
     expect(screen.getByText('Chat')).toBeTruthy()
     expect(screen.getByText('Notifications')).toBeTruthy()
     expect(screen.queryByText('Provider')).toBeNull()
   })
 
-  it('shows DisplayPanel by default', () => {
+  // General is first, as in the full settings rail: it holds the language
+  // picker and the Controls rows, which no other embedded tab shows.
+  it('shows General by default', () => {
     wrap(<EmbedSettingsPage />)
+    expect(screen.getByTestId('general-panel')).toBeTruthy()
+  })
+
+  it('switches to Display panel on tab press', () => {
+    wrap(<EmbedSettingsPage />)
+    pressMouse(screen.getByRole('tab', { name: 'Display' }))
     expect(screen.getByTestId('display-panel')).toBeTruthy()
   })
 
-  it('switches to Chat panel on tab click', () => {
+  it('switches to Chat panel on tab press', () => {
     wrap(<EmbedSettingsPage />)
-    fireEvent.click(screen.getByText('Chat'))
+    // Radix selects on the mouse press, not the click.
+    pressMouse(screen.getByRole('tab', { name: 'Chat' }))
     expect(screen.getByTestId('chat-panel')).toBeTruthy()
+  })
+
+  // The selected tab used to be shown by colour alone: plain buttons, no
+  // tablist, nothing a screen reader could announce as "selected".
+  it('exposes the tab bar as a labelled tablist with the selection announced', () => {
+    wrap(<EmbedSettingsPage />)
+    const list = screen.getByRole('tablist', { name: 'Settings' })
+    const tabs = within(list).getAllByRole('tab')
+    expect(tabs.map(t => t.textContent)).toEqual(['General', 'Display', 'Chat', 'Notifications'])
+    expect(tabs.map(t => t.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false'])
+    // The selected tab names the panel it controls, and that panel exists.
+    const panelId = tabs[0].getAttribute('aria-controls')
+    expect(panelId).toBeTruthy()
+    const panel = document.getElementById(panelId!)
+    expect(panel?.getAttribute('role')).toBe('tabpanel')
+    expect(panel?.contains(screen.getByTestId('general-panel'))).toBe(true)
+  })
+
+  it('moves the selection with the arrow keys', async () => {
+    wrap(<EmbedSettingsPage />)
+    const general = screen.getByRole('tab', { name: 'General' })
+    act(() => { general.focus() })
+    fireEvent.keyDown(general, { key: 'ArrowRight' })
+    const display = screen.getByRole('tab', { name: 'Display' })
+    // Radix moves roving focus on the next task, then selects on focus.
+    await waitFor(() => expect(document.activeElement).toBe(display))
+    expect(display.getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('display-panel')).toBeTruthy()
+    expect(screen.queryByTestId('general-panel')).toBeNull()
   })
 
   it('back button navigates to active chat when slot exists', () => {

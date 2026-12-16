@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from autonudge_helpers import _enable  # noqa: F401
-from autonudge_helpers import svc_fixture  # noqa: F401
+from autonudge_helpers import _structured_monitor, svc_fixture  # noqa: F401
 
 from kiro_crew import autonudge as _an
 from kiro_crew import autonudge_authz as _autonudge_mod
@@ -30,8 +30,15 @@ from kiro_crew.autonudge import (
     NudgeLoop,
     runtime_budget_exceeded,
 )
+from kiro_crew.autonudge_service import model as _model
+from kiro_crew.autonudge_service import timers as _timers
 from kiro_crew.monitoring.decision import monitor_budget_reason
 from kiro_crew.monitoring.models import MonitorBudgets
+
+#: Lost-run ceiling for synchronization the test itself must release. It is a
+#: hang guard whose expiry fails at the awaited line, never a performance
+#: assertion, and is at most half the repository's ``--timeout=120``.
+_LOST_RUN_SECS = 30.0
 
 
 @pytest.mark.asyncio
@@ -358,12 +365,8 @@ async def test_a_released_hold_hands_back_the_time_it_really_held(
 ):
     """A hold's release gives the budget back the time it held, whatever the wall clock did.
 
-    The loop runs 20 min of a 40 min budget, is held 30 min, and is released: it
-    has 20 min left. Read from the wall clock at the release, a 2 h forward step
-    before the hold spends the budget, and a 3 h backward step during the hold
-    (past its start, so the wall clock credits nothing) charges the 30 min held.
-    Crediting the anchor with the wall-clock span instead would hand a forward step
-    during the hold back as budget, so the loop must also be spent 20 min later.
+    20 min run of a 40 min budget, 30 min held, released: 20 min left, spent 20 min
+    later. Wall-clock steps before or during the hold must not change that.
     """
     from kiro_crew.autonudge_service import firing, model, timers
 
@@ -408,13 +411,8 @@ async def test_a_failed_resume_write_leaves_the_budget_clock_as_it_was(
 ):
     """A Resume whose write fails leaves the runtime budget reading what it read before.
 
-    The press on a budget the pause ran out, or that the timer stopped, re-anchors it,
-    and the rollback of the failed write puts ``created_ts`` back. The budget's anchor
-    is keyed to ``created_ts`` and kept outside the fields that rollback restores, so
-    one left for the re-anchored value is not the loop's any more: the next read takes
-    the spent time from the wall clock, with every step the wall clock took since the
-    anchor it replaced. A 20 min backward step then hands back 20 min of a spent
-    budget, and a 2 h forward step spends a budget that was raised past the loop's age.
+    The rollback restores ``created_ts`` but the budget anchor lives outside it, so a
+    stale anchor would read spent time off the wall clock and its steps.
     """
     from kiro_crew.autonudge import nudge_cycle_header
     from kiro_crew.autonudge_service import model, mutations
@@ -661,7 +659,9 @@ async def test_revival_runs_a_fresh_budget_and_a_running_save_keeps_the_old_one(
 
     async def settle(loop_id: str) -> None:
         # A loop the timer re-stops cancels its own task; the count below is the verdict.
-        await asyncio.gather(svc._timers[loop_id], return_exceptions=True)
+        await asyncio.wait_for(
+            asyncio.gather(svc._timers[loop_id], return_exceptions=True), timeout=_LOST_RUN_SECS
+        )
 
     capped = await svc.add(slot_key="chat-1-301", message="go", idle_secs=15, max_cycles=1)
     await settle(capped.id)
@@ -720,7 +720,9 @@ async def test_a_bare_revival_keeps_the_count_so_a_reconciler_cannot_mint_a_fres
     await svc.start()
 
     async def settle(loop_id: str) -> None:
-        await asyncio.gather(svc._timers[loop_id], return_exceptions=True)
+        await asyncio.wait_for(
+            asyncio.gather(svc._timers[loop_id], return_exceptions=True), timeout=_LOST_RUN_SECS
+        )
 
     capped = await svc.add(slot_key="research-c1", message="go", idle_secs=15, max_cycles=1)
     await settle(capped.id)
@@ -762,19 +764,11 @@ async def test_a_bare_revival_keeps_the_count_so_a_reconciler_cannot_mint_a_fres
 async def test_the_users_resume_resets_only_the_counter_behind_a_spent_bound(
     svc, monkeypatch, reason, cycles, budget, count_zeroed, clock_reanchored
 ):
-    """Play on a paused loop (the dashboard route's ``fresh_run`` revival through
-    ``authorize_and_update_nudge``) picks the loop up where it stopped: a loop a
-    person paused at cycle 7 of 24 comes back at cycle 7, not cycle 1, because
-    the cap is a lifetime limit and a pause must not quietly mint a fresh
-    allowance. Only a spent bound resets, and only its own counter: a spent cap
-    (stopped on it, or the count reached it) zeroes the count; a spent time
-    budget (stopped on it, or the clock ran it out while the loop sat paused)
-    re-anchors the clock -- Play there is otherwise a dead press, re-stopped on
-    its first tick unless the bound is raised first -- so an overnight pause at
-    7 of 24 with an hour of budget comes back at 7 of 24 on a fresh clock. A
-    reason or a bound that is not even the right type reads as "not spent"
-    rather than raising after ``active`` has flipped. The loop was armed 600s
-    ago in every row."""
+    """Play on a paused loop resumes where it stopped; only a spent bound resets its counter.
+
+    The cap is a lifetime limit, so cycle 7 of 24 comes back at 7. A spent cap zeroes
+    the count; a spent time budget re-anchors the clock. A mistyped reason or bound
+    reads as "not spent". The loop was armed 600s ago in every row."""
     monkeypatch.setattr(
         _autonudge_mod, "sel", lambda: SimpleNamespace(log_tool_invocation=lambda **kw: None)
     )
@@ -981,10 +975,6 @@ async def test_stop_sentinel_keeps_the_record_finished(svc, tmp_path, monkeypatc
     wrote it, and nothing announces a stop-short (``expired``)."""
     import kiro_crew.autonudge as _an
 
-    async def _nosleep(_secs):
-        return None
-
-    monkeypatch.setattr(_an.asyncio, "sleep", _nosleep)
     events: list[str] = []
     svc.subscribe(lambda ev, lp: events.append(ev))
     await svc.start()
@@ -995,7 +985,9 @@ async def test_stop_sentinel_keeps_the_record_finished(svc, tmp_path, monkeypatc
     sentinel.write_text("halt")
     svc._cancel_timer(loop.id)
     with caplog.at_level(logging.WARNING, logger="kiro_crew.autonudge"):
-        await svc._timer(loop)
+        # delay=0: the timer's own sleep is a single loop turn, so nothing is
+        # patched and the stdlib asyncio.sleep stays the worker's.
+        await svc._timer(loop, delay=0)
     kept = svc.get_by_slot("chat-1-123")
     assert kept is not None and kept.id == loop.id
     assert kept.active is False
@@ -1112,3 +1104,109 @@ async def test_a_finished_loop_is_displaced_by_a_new_arm_not_by_a_create(svc, tm
     )
     assert replacement.id != loop.id and replacement.active
     assert [lp.id for lp in svc.list_all()] == [replacement.id]
+
+
+@pytest.mark.parametrize(
+    ("budget", "shape", "armed_secs"),
+    [
+        (600, {}, 501.0),
+        (200_000, {}, 86400.0),
+        (50, {}, 86400.0),
+        (600, {"waiting_on_person": True}, 86400.0),
+        (600, {"monitor": _structured_monitor()}, 86400.0),
+    ],
+    ids=["runs-out-first", "outlasts-the-deadline", "already-spent", "person-wait", "monitor"],
+)
+def test_a_prompt_loop_wakes_when_its_runtime_budget_runs_out(
+    tmp_path, monkeypatch, manual_clock, budget, shape, armed_secs
+):
+    """100 s into the budget on a one-day interval, a budget that runs out first wakes
+    the timer one second after it does, so ``_timer`` stops the loop then."""
+    manual_clock.install(monkeypatch, _timers)
+    manual_clock.install(monkeypatch, _model)
+    now = manual_clock.time()
+    svc = AutoNudgeService(base_dir=tmp_path)
+    armed: list[float | None] = []
+    monkeypatch.setattr(svc, "_arm_timer", lambda target, delay=None: armed.append(delay))
+    loop = NudgeLoop(
+        id="budget01",
+        slot_key="chat-1-123",
+        message="go",
+        idle_secs=86400,
+        max_runtime_secs=budget,
+        created_ts=now - 100,
+        next_due_ts=now + 86400,
+        **shape,
+    )
+    svc._arm_from_deadline(loop)
+    assert armed == [armed_secs]
+
+
+async def _turn_ends(svc, loop):
+    svc.notify_turn_complete(loop.slot_key)
+
+
+async def _reply_then_turn_ends(svc, loop):
+    svc.notify_user_input(loop.slot_key)
+    svc.notify_turn_complete(loop.slot_key)
+
+
+async def _channel_turn_ends(svc, loop):
+    await svc._finish_fire_cycle(loop)
+
+
+async def _armed_not_after_a_turn(svc, loop):
+    svc._arm_from_deadline(loop)
+
+
+@pytest.mark.parametrize(
+    ("arm", "shape", "due_in", "armed_secs"),
+    [
+        (_turn_ends, {}, 0.0, 120.0),
+        (_reply_then_turn_ends, {}, 86370.0, 120.0),
+        (_channel_turn_ends, {"slot_key": "slack:1700000000.1"}, 0.0, 120.0),
+        (_turn_ends, {"max_cycles": 2}, 0.0, 86400.0),
+        (_turn_ends, {"idle_secs": 60}, 0.0, 60.0),
+        (_turn_ends, {"waiting_on_person": True}, 0.0, 86400.0),
+        (_turn_ends, {"monitor": _structured_monitor()}, 0.0, 86400.0),
+        (_armed_not_after_a_turn, {}, 0.0, 86400.0),
+    ],
+    ids=[
+        "last-turn-ends",
+        "a-reply-after-it",
+        "channel-loop",
+        "cycles-left",
+        "short-interval",
+        "person-wait",
+        "monitor",
+        "arm-not-after-a-turn",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_prompt_loop_at_its_cycle_cap_wakes_soon_after_a_turn(
+    tmp_path, monkeypatch, manual_clock, arm, shape, due_in, armed_secs
+):
+    """A turn that leaves the cycle cap spent wakes the timer within the grace, so
+    ``_timer`` stops the loop then, not a day later; the deadline itself stays put.
+    Any arm not after a turn keeps the deadline: an app reviving a capped loop would
+    otherwise stop it, and notify, every two minutes."""
+    manual_clock.install(monkeypatch, _timers)
+    manual_clock.install(monkeypatch, _model)
+    now = manual_clock.time()
+    svc = AutoNudgeService(base_dir=tmp_path)
+    armed: list[float | None] = []
+    monkeypatch.setattr(svc, "_arm_timer", lambda target, delay=None: armed.append(delay))
+    monkeypatch.setattr(svc, "_persist_soon", lambda: None)
+    fields: dict = {"slot_key": "chat-1-123", "idle_secs": 86400, "max_cycles": 1, **shape}
+    loop = NudgeLoop(
+        id="cap01",
+        message="go",
+        cycle_count=1,
+        created_ts=now - 100,
+        next_due_ts=now + due_in if due_in else 0.0,
+        **fields,
+    )
+    svc._loops[loop.id] = loop
+    await arm(svc, loop)
+    assert armed == [armed_secs]
+    assert loop.next_due_ts == now + (due_in or loop.idle_secs)

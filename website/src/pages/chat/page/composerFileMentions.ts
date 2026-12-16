@@ -8,6 +8,8 @@ import {
   parseDirTokens, spliceDirTokens,
 } from '../../../utils/fileTokens'
 import { findTokenRanges } from '../../../utils/pasteTokens'
+import { NO_SLOT_TOKEN_KEY } from '../../../utils/chatFileTokenDrafts'
+import { fmtList } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { revealComposer } from '../composerFocus'
 import type { ComposerStaging } from './composerStaging'
@@ -34,12 +36,21 @@ export function useFileMentionTokens(composerSlotRef: MutableRefObject<string | 
   // useCallback/useEffect gets a STABLE reference to depend on -- the body
   // only reads refs, which never change identity, so its deps are refs alone.
   const currentSlotTokens = useCallback(() => {
-    const slot = composerSlotRef.current
-    if (!slot) return null
+    // No slot yet (the new-chat composer): fall back to one reserved in-memory
+    // bucket (`NO_SLOT_TOKEN_KEY`) instead of returning null. Returning null
+    // here is what left that composer with no bookkeeping at all -- a picked
+    // file's chip remove could not strip its `@mention`, and the reconciliation
+    // never noticed a hand-edit (#14571). The bucket gives it the same
+    // record/reconcile/remove behaviour every real slot has; the send path
+    // captures and clears it (see composerSend), and it is never persisted
+    // (chatFileTokenDrafts drops the reserved key), so an abandoned new-chat
+    // draft's aliases cannot revive a file later.
+    const slot = composerSlotRef.current ?? NO_SLOT_TOKEN_KEY
     return pickedFileTokens.current[slot] ??= {}
   }, [composerSlotRef, pickedFileTokens])
-  /** Append `token` as an alias for `absPath` in the CURRENT slot's token map,
-   *  deduping exact repeats. No-ops outside a known slot. */
+  /** Append `token` as an alias for `absPath` in the CURRENT bucket's token map
+   *  (a real slot, or the reserved no-slot bucket in the new-chat composer),
+   *  deduping exact repeats. */
   const recordSlotToken = useCallback((absPath: string, token: string) => {
     const slotTokens = currentSlotTokens()
     if (!slotTokens) return
@@ -68,7 +79,7 @@ interface FileMentionActionsOptions {
   currentProjectRef: MutableRefObject<string | undefined>
   /** Live composer caret (ChatInput keeps it current) and the caret to restore after a splice. */
   voiceCaretRef: MutableRefObject<{ start: number; end: number } | null>
-  voicePendingCaretRef: MutableRefObject<number | null>
+  voicePendingCaretRef: MutableRefObject<number | { start: number; end: number } | null>
   /** Set here to the reconciliation; the draft-commit sink calls it. */
   reconcileFileChipsRef: MutableRefObject<((text: string) => void) | null>
   /**
@@ -583,12 +594,12 @@ export function useFileMentionActions({
       const parts: string[] = []
       if (revived.length) {
         parts.push(i18nT('components.chatInput.attachment_restored', {
-          file: revived.map(basename).join(', '),
+          file: fmtList(revived.map(basename), { style: 'narrow' }),
         }))
       }
       if (stale.length) {
         parts.push(i18nT('components.chatInput.attachment_removed', {
-          file: stale.map(basename).join(', '),
+          file: fmtList(stale.map(basename), { style: 'narrow' }),
         }))
       }
       if (parts.length) announceAttachmentChange(parts.join('. '))
@@ -999,5 +1010,13 @@ export function useFileMentionActions({
     if (token) recordSlotToken(canon, token)
     setPendingFiles(prev => addPendingFile(prev, canon))
   }
-  return { clampOutOfTokens, handleAddToContext, removeFileChip, removeDirChip, selectPickedFile, mentionKeyEdit, optimizerMentionGuard, mentionEditRange }
+  /** The prompt stash's replace (`onPendingFilesChange`). Other paths' alias
+   *  records go, as on send, so a restored `@mention` never re-stages a file
+   *  the stash took away; a kept picked file comes back as a plain chip. */
+  const replacePendingFiles = useCallback((files: string[]) => {
+    const slotTokens = currentSlotTokens()
+    for (const p of Object.keys(slotTokens)) if (!files.includes(p)) delete slotTokens[p]
+    setPendingFiles(files)
+  }, [currentSlotTokens, setPendingFiles])
+  return { clampOutOfTokens, handleAddToContext, removeFileChip, removeDirChip, replacePendingFiles, selectPickedFile, mentionKeyEdit, optimizerMentionGuard, mentionEditRange }
 }

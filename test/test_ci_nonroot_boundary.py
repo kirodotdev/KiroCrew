@@ -7,13 +7,23 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_ci_fleet_routing_expression_parity import (
+    _CANONICAL_CONSUMER_EXPR,
+    _CANONICAL_CONSUMER_EXPR_LARGE,
+)
 
 from conftest import _find_posix_test_shell
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _ACTION_REF = "./.github/actions/run-as-runner"
 _CI_SHELL = "/usr/local/bin/ci-shell {0}"
-_LARGE = "${{ needs.changes.outputs.linux_runner_large || 'ubuntu-latest' }}"
+_LARGE = _CANONICAL_CONSUMER_EXPR_LARGE
+# A hosted lane that stays off the CodeBuild fleet but takes the organization's
+# larger-runner group where it can reach one.
+_GROUP_LINUX_ELSE_HOSTED = (
+    "${{ github.repository == 'kirodotdev/KiroCrew' "
+    "&& 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
+)
 
 
 @pytest.fixture(scope="module")
@@ -94,17 +104,36 @@ def test_fast_gate_static_ratchets_run_behind_the_boundary():
         assert steps[index]["shell"] == _CI_SHELL
 
 
+#: Backend Lint's first step decides whether the diff needs the lint, and every
+#: later step carries this guard (test_backend_lint_scope.py).
+_LINT_SCOPE = "steps.scope.outputs.lint == 'true'"
+
+
 def test_all_linux_shards_and_memory_heavy_jobs_use_large(jobs):
-    for name in ("backend-test", "backend-lint", "bundle-size"):
+    for name in ("backend-test", "bundle-size"):
         assert jobs[name]["runs-on"] == _LARGE
+    # Backend Lint needs no job, so it takes the inline route `changes` runs on,
+    # at large compute (test_backend_lint_scope.py holds it to `changes`' own
+    # route, event by event).
+    inline_large = jobs["changes"]["runs-on"].replace(
+        "format('codebuild-kirocrew-gha-linux-{0}-{1}'",
+        "format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large'",
+    )
+    assert jobs["backend-lint"]["runs-on"] == inline_large != jobs["changes"]["runs-on"]
     backend = jobs["backend-test"]
     assert backend["strategy"] == {
-        "max-parallel": 4,
+        "max-parallel": "${{ startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && 8 || 4 }}",
         "fail-fast": False,
         "matrix": {"python-version": ["3.12"], "group": list(range(1, 9))},
     }
     assert backend["env"]["SHARD_COUNT"] == 8
-    assert backend["timeout-minutes"] == 60
+    # 65 on CodeBuild (admitted eight-shard runs finish in ~20 min; 5 of the 65
+    # are for shard 1's measure step, which runs on the fleet only); 70 on any
+    # non-fleet runner, where a run shards four-wide and a single shard needs
+    # the longer budget to clear 120 seconds per test plus setup.
+    assert backend["timeout-minutes"] == (
+        "${{ startsWith(needs.changes.outputs.linux_runner_large, " "'codebuild-') && 65 || 70 }}"
+    )
     lint = next(
         s
         for s in jobs["backend-lint"]["steps"]
@@ -114,11 +143,18 @@ def test_all_linux_shards_and_memory_heavy_jobs_use_large(jobs):
     assert lint["run"] == (
         "python3 scripts/ci_black_diagnostics.py scripts/check_black_formatting.py"
     )
-    assert "if" not in lint
+    # Its only condition is the job's own scope decision.
+    assert lint["if"] == _LINT_SCOPE
     assert "continue-on-error" not in lint
+    # flake8 and mypy share one step, where each is the command a script line
+    # hands to its `timed` wrapper rather than the whole `run:`.
     for command in ("isort --check-only", "flake8 ", "mypy "):
         assert any(
-            s.get("run", "").startswith(command) and not s.get("continue-on-error")
+            any(
+                line.strip().removeprefix("timed ").startswith(command)
+                for line in s.get("run", "").splitlines()
+            )
+            and not s.get("continue-on-error")
             for s in jobs["backend-lint"]["steps"]
         )
     assert any(
@@ -199,8 +235,27 @@ def test_unproved_namespace_gui_and_task_scheduler_jobs_stay_hosted(workflow, na
     job = yaml.safe_load((_REPO_ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))[
         "jobs"
     ][name]
-    assert "codebuild" not in job["runs-on"]
-    assert "linux_runner" not in job["runs-on"] and "windows_runner" not in job["runs-on"]
+    # Rendered, never indexed: a `runs-on` that names a group is a mapping, and
+    # `in` on a mapping tests its KEYS -- so an unrendered check passes for every
+    # possible group name and stops being a check at all.
+    runs_on = str(job["runs-on"])
+    assert "codebuild" not in runs_on
+    assert "linux_runner" not in runs_on and "windows_runner" not in runs_on
+
+
+def test_namespace_sandbox_lane_takes_the_larger_runner_group(jobs):
+    """The sandbox lane pins WHICH hosted VM it asks for, not just that it is hosted.
+
+    The group serves one Linux image and follows `latest`, so this lane names no
+    version. The two verification steps are what make that safe: a kernel that
+    stops granting the namespaces fails the job by name, rather than letting
+    every `userns_available()`-guarded test skip and the gate go green.
+    """
+    job = jobs["backend-test-sandbox"]
+    assert job["runs-on"] == _GROUP_LINUX_ELSE_HOSTED
+    runs = [step.get("run", "") for step in job["steps"]]
+    assert "unshare --mount --map-root-user true" in runs
+    assert any("userns_available()" in run for run in runs)
 
 
 def test_private_namespace_lane_is_the_only_e2e_step_left_hosted(jobs):
@@ -209,7 +264,11 @@ def test_private_namespace_lane_is_the_only_e2e_step_left_hosted(jobs):
     `e2e-private-namespace` owns the AppArmor sysctl and private-workflow test.
     """
     hosted = jobs["e2e-private-namespace"]
-    assert hosted["runs-on"] == "ubuntu-latest"
+    # An ordinary hosted VM either way: the organization's larger-runner group
+    # in this repository, the standard image in a fork, which cannot reach an
+    # organization group. The fork branch is pinned too, since dropping it
+    # would leave fork runs queued for a label no runner there carries.
+    assert hosted["runs-on"] == _GROUP_LINUX_ELSE_HOSTED
     assert "changes" not in hosted["needs"]
     runs = [step.get("run", "") for step in hosted["steps"]]
     assert "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0" in runs
@@ -263,8 +322,6 @@ def test_e2e_runs_on_the_fleet_behind_the_boundary(jobs):
         if "$GITHUB_OUTPUT" in step.get("run", "") or "$GITHUB_ENV" in step.get("run", "")
     ]
     assert file_commands and max(file_commands) < provision
-    cache = next(step for step in steps if str(step.get("uses", "")).startswith("actions/cache@"))
-    assert cache["with"]["path"] == "${{ runner.temp }}/ms-playwright"
     consumers = [
         (i, step)
         for i, step in enumerate(steps)
@@ -278,7 +335,7 @@ def test_e2e_runs_on_the_fleet_behind_the_boundary(jobs):
 
 def test_real_adapter_contract_runs_on_the_fleet_behind_the_boundary(jobs):
     job = jobs["real-adapter-contract"]
-    assert job["runs-on"] == "${{ needs.changes.outputs.linux_runner || 'ubuntu-latest' }}"
+    assert job["runs-on"] == _CANONICAL_CONSUMER_EXPR
     steps = job["steps"]
     provision = next(i for i, step in enumerate(steps) if step.get("uses") == _ACTION_REF)
     setups = [
@@ -307,3 +364,39 @@ def test_boundary_ratchet_rejects_world_writable_chmod(action, line):
     changed[0]["run"] += "\n" + line
     with pytest.raises(AssertionError):
         test_privilege_transition_only_goes_down_and_temp_stays_root_owned(changed)
+
+
+def test_docs_contract_tests_hands_over_the_workspace_last(jobs):
+    # run-as-runner chowns the checkout to the unprivileged user, so a later
+    # root-shell step that runs git there (resolve-i18n-base.sh in the
+    # frontend step) dies on "detected dubious ownership". Every step after
+    # the hand-over runs through ci-shell.
+    steps = jobs["docs-contract-tests"]["steps"]
+    provision = next(i for i, step in enumerate(steps) if step.get("uses") == _ACTION_REF)
+    after = [step for step in steps[provision + 1 :] if "run" in step]
+    assert after
+    for step in after:
+        assert step.get("shell") == _CI_SHELL, step.get("name")
+
+
+def test_after_the_hand_over_only_named_inline_steps_skip_ci_shell(jobs):
+    # Once a ci-shell step has run, any file in the checkout may be the tests'
+    # user's, so every later `run` step goes through ci-shell too: a step of the
+    # runner identity, which holds the job's file commands, would run that file.
+    # These run no file at all; a later local action would.
+    inline = {("backend-test", "Report peak memory")}
+    visited = []
+    for name, job in jobs.items():
+        steps = job.get("steps") or []
+        default = ((job.get("defaults") or {}).get("run") or {}).get("shell", "")
+        users = [_CI_SHELL in str(step.get("shell") or default) for step in steps]
+        handed = [i for i, step in enumerate(steps) if "run" in step and users[i]]
+        if not handed or not any(step.get("uses") == _ACTION_REF for step in steps):
+            continue
+        visited.append(name)
+        for i in range(handed[0] + 1, len(steps)):
+            step = steps[i]
+            assert not str(step.get("uses", "")).startswith("./"), (name, step.get("uses"))
+            if "run" in step and not users[i]:
+                assert (name, step.get("name")) in inline, (name, step.get("name"))
+    assert {"backend-test", "real-adapter-contract", "e2e"} <= set(visited)

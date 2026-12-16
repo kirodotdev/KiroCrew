@@ -1,7 +1,9 @@
 """What KAS speaks beyond ACP on a session.
 
 Its hooks requests (list, session start, execute), the checkpoint rewind of an
-unanswered prompt, and its own session-update discriminants (mode, session info).
+unanswered prompt, the verbs behind a person's ``/context``, ``/knowledge`` and
+``/code`` (``kas_command_call``), and its own session-update discriminants (mode,
+session info, an observed turn's boundaries).
 
 Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -9,10 +11,13 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_compaction_failed_at``, ``_compaction_terminal_seen``,
 ``_hook_tasks``, ``_kas_prompt_row``, ``_last_kas_mode_id``, ``kas_auto_approved``,
-``kas_projected_agent``, ``last_compaction_transient``.
+``kas_crew_answered``, ``kas_crew_answered_commands``, ``kas_hook_held``, ``kas_spec_denies``,
+``kas_spec_shell_allowlist``, ``kas_spec_write_allowlist``, ``kas_spec_shell_readonly``,
+``kas_crew_answered_paths``, ``kas_crew_answered_read_paths``, ``kas_projected_agent``,
+``kas_spec_unjudged_denies``, ``holds_engine_state``, ``last_compaction_transient``.
 
-Instance fields read: ``_crew_agent``, ``_listed_hooks``, ``_prompt_starts``,
-``_runtime``, ``_session_id``, ``_session_key``, ``_turn_done``,
+Instance fields read: ``_bound_cwd``, ``_crew_agent``, ``_engine_fallback``, ``_listed_hooks``,
+``_prompt_starts``, ``_runtime``, ``_session_id``, ``_session_key``, ``_turn_done``,
 ``kas_registered_agents``, ``last_prompt_stats``.
 """
 
@@ -20,13 +25,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp import kas_wire
+from kiro_crew import platform_compat
+from kiro_crew.acp import kas_profile, kas_wire
 from kiro_crew.acp._dispatch import kas_crew_agent_id, redact_text
-from kiro_crew.acp.client import compaction_failure_detail, compaction_failure_is_transient
+from kiro_crew.acp.client import (
+    AcpError,
+    compaction_failure_detail,
+    compaction_failure_is_transient,
+)
+from kiro_crew.acp.client_transport import bounded_commands
+from kiro_crew.acp.engine_fallback import KAS_KIND_MODEL_FALLBACK, normalize_kas
 from kiro_crew.acp.types import (
+    ACP_BACKEND_KAS,
     ACP_BACKENDS_HOOKS_LIST,
     EVENT_AGENT_SWITCHED,
     EVENT_COMPACTION_STATUS,
@@ -34,11 +46,19 @@ from kiro_crew.acp.types import (
     EVENT_STEER_CONSUMED,
     EVENT_STEER_QUEUED,
     METHOD_KAS_CHECKPOINT_REVERT,
+    METHOD_KAS_CODE_INTELLIGENCE,
+    METHOD_KAS_KNOWLEDGE,
+    METHOD_KAS_SESSION_CONTEXT,
+    UPDATE_AGENT_MESSAGE_CHUNK,
+    UPDATE_AGENT_THOUGHT_CHUNK,
+    UPDATE_AVAILABLE_COMMANDS,
     UPDATE_CURRENT_MODE,
     UPDATE_SESSION_INFO,
     AcpEvent,
     JsonRpcMessage,
 )
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
+from kiro_crew.metrics.chat_runtime_share import chat_leases_on, record_kas_queued
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -71,9 +91,11 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
     without it KAS keeps the failed copy and the model reads both. Sends
     nothing (False) when no row was recorded (only the KAS update branch
     records one, so every other harness stops here), when the engine did not
-    announce checkpoints, when a turn is running, or when a later turn started
+    announce checkpoints, when a turn is running, when a later turn started
     on this handle since that prompt, so another prompt's row is never the one
-    rewound. One shot.
+    rewound, or once the engine answered that prompt (text, a tool call, a
+    sub-agent's dispatch or activity, or the turn's end) or its consumer left
+    the turn: ``session_handle_turn`` forgets the row then. One shot.
     """
     row = self._kas_prompt_row
     self._kas_prompt_row = None
@@ -93,6 +115,55 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
     )
     result = getattr(await self._wait_for_response(req_id, timeout=10.0), "result", None)
     return isinstance(result, dict) and result.get("success") is True
+
+
+#: The KAS verbs :func:`kas_command_call` may send, by the slash command a person
+#: typed (``/context <sub>``, ``/knowledge``, ``/code``). Any other command is
+#: refused, so this is not a general pipe to the engine.
+_KAS_COMMAND_METHODS = {
+    "context": METHOD_KAS_SESSION_CONTEXT,
+    "knowledge": METHOD_KAS_KNOWLEDGE,
+    "code": METHOD_KAS_CODE_INTELLIGENCE,
+}
+
+
+async def kas_command_call(
+    self: AcpSessionHandle, command: str, params: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Send *command*'s KAS verb (:data:`_KAS_COMMAND_METHODS`) for this session.
+
+    Its answer, or None when *command* is not one of them, the backend is not
+    KAS, or the engine did not list the method in ``initialize``'s
+    ``_meta.kiro.extensionMethods`` (fails closed: no record means no verb).
+    A JSON-RPC error or a timeout answers ``{"success": False, "message": ...}``
+    with the redacted reason, so the caller always has something to show.
+    The session id is this handle's own; *params* cannot name another session.
+    """
+    is_kas = getattr(self._runtime, "acp_backend", None) == ACP_BACKEND_KAS
+    method = _KAS_COMMAND_METHODS.get(command, "")
+    if not method or not is_kas:
+        return None
+    caps = getattr(self._runtime, "_agent_capabilities", None)
+    meta = caps.get("_meta") if isinstance(caps, dict) else None
+    kiro = meta.get("kiro") if isinstance(meta, dict) else None
+    methods = kiro.get("extensionMethods") if isinstance(kiro, dict) else None
+    if not (isinstance(methods, list) and method in methods):
+        return None
+    # Before the send: these verbs change what the engine holds for the session.
+    self.holds_engine_state = True
+    try:
+        req_id = await self._send_awaited(method, {**params, "sessionId": self._session_id})
+        msg = await self._wait_for_response(req_id, timeout=_KAS_COMMAND_TIMEOUT_SECS)
+    except AcpError as exc:
+        return {"success": False, "message": redact_text(str(exc))}
+    result = getattr(msg, "result", None)
+    return result if isinstance(result, dict) else {"success": False}
+
+
+#: How long a person's ``/context``, ``/knowledge`` or ``/code`` waits for KAS.
+#: The same bound as a kiro-cli command (``send_command``); ``/code init``
+#: starts language servers before it answers.
+_KAS_COMMAND_TIMEOUT_SECS = 60.0
 
 
 def _is_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage) -> bool:
@@ -159,10 +230,19 @@ async def _answer_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage)
         task = asyncio.create_task(self._answer_kas_hook_execute(msg.id, params))
         self._hook_tasks.add(task)
         task.add_done_callback(self._hook_tasks.discard)
+        # A hook can gate a call already dispatched, and nothing names which, so
+        # every call's silence timer is paused while one runs. The callback runs
+        # after the discard above, so the hold closes with the last hook.
+        self._sync_silence_hold()
+        task.add_done_callback(lambda _task: self._sync_silence_hold())
         return
     if msg.method == kas_wire.METHOD_HOOKS_LIST:
-        result = kas_wire.hooks_list_response(
-            params, session_key=self._session_key, listed=self._listed_hooks
+        # Off the loop: a scoped hook names the session's bot from the config.
+        result = await asyncio.to_thread(
+            kas_wire.hooks_list_response,
+            params,
+            session_key=self._session_key,
+            listed=self._listed_hooks,
         )
     else:
         result = kas_wire.hooks_session_start_response(params)
@@ -262,19 +342,108 @@ def _handle_kas_update(
         # -- chosen by wire id, so a built-in of the same name never inherits
         # the crewmate's approvals.
         if self.kas_projected_agent:
-            from kiro_crew.acp.kas_agents import switched_auto_approved
+            from kiro_crew.acp.kas_agents import (
+                switched_auto_approved,
+                switched_crew_answered,
+                switched_crew_answered_commands,
+                switched_shell_allowlist,
+                switched_shell_readonly,
+            )
+            from kiro_crew.acp.kas_write_allowlist import (
+                switched_answered_paths,
+                switched_answered_read_paths,
+                switched_write_allowlist,
+            )
 
             self.kas_projected_agent = crew_id
             self.kas_auto_approved = switched_auto_approved(registered, mode_id)
+            self.kas_crew_answered = switched_crew_answered(registered, mode_id)
+            from kiro_crew.acp.kas_hook_coverage import switched_hook_held
+
+            self.kas_hook_held = switched_hook_held(registered, mode_id)
+            self.kas_crew_answered_commands = switched_crew_answered_commands(registered, mode_id)
+            self.kas_spec_shell_allowlist = switched_shell_allowlist(registered, mode_id)
+            self.kas_spec_write_allowlist = switched_write_allowlist(
+                registered, mode_id, getattr(self, "_bound_cwd", "")
+            )
+            from kiro_crew.acp.kas_spec_denies import (
+                switched_spec_denies,
+                switched_unjudged_denies,
+            )
+
+            self.kas_spec_denies = switched_spec_denies(
+                registered, mode_id, getattr(self, "_bound_cwd", "")
+            )
+            self.kas_spec_unjudged_denies = switched_unjudged_denies(registered, mode_id)
+            self.kas_spec_shell_readonly = switched_shell_readonly(registered, mode_id)
+            self.kas_crew_answered_paths = switched_answered_paths(
+                registered, mode_id, getattr(self, "_bound_cwd", "")
+            )
+            self.kas_crew_answered_read_paths = switched_answered_read_paths(
+                registered, mode_id, getattr(self, "_bound_cwd", "")
+            )
         return [AcpEvent(kind=EVENT_AGENT_SWITCHED, text=crew_id)]
     if session_update == UPDATE_SESSION_INFO:
         return self._handle_kas_session_info(update)
-    # available_commands_update / any other KAS discriminant falls through to
-    # the shared parser, which already returns [] for it — Crew surfaces no
-    # available-commands UI for any backend (kiro-cli's
-    # _kiro.dev/commands/available is likewise unconsumed), so there is
-    # nothing to render and no separate branch is needed.
+    if session_update in (UPDATE_AGENT_MESSAGE_CHUNK, UPDATE_AGENT_THOUGHT_CHUNK):
+        # Read for its ``ttft`` stamp, then handed on: the chunk itself is the
+        # shared parser's to render.
+        kiro = kas_wire.kiro_meta(update)
+        if kiro is not None and _kas_turn_running(self):
+            kas_profile.record_ttft(self.last_prompt_stats, kiro)
+        return None
+    if session_update == UPDATE_AVAILABLE_COMMANDS:
+        _keep_kas_advertised_commands(self, update)
+        return []
+    # Any other KAS discriminant falls through to the shared parser.
     return None
+
+
+def _observed_turn_boundary(self: AcpSessionHandle, msg: JsonRpcMessage) -> tuple[str, str] | None:
+    """This session's own engine turn boundary in *msg*, for an observed turn.
+
+    Only a frame that names THIS session and was routed to it (not fanned out
+    to every co-tenant) counts: a child's or a co-tenant's ``turn_end`` says
+    nothing about the turn being observed here.
+    """
+    if self._runtime.acp_backend == ACP_BACKEND_KAS and not msg.fanout_no_owner:
+        params = msg.params if isinstance(msg.params, dict) else {}
+        if str(params.get("sessionId") or "") == self._session_id:
+            return kas_wire.turn_boundary(params.get("update"))
+    return None
+
+
+def _note_kas_advertised_commands(self: AcpSessionHandle, msg: JsonRpcMessage | None) -> None:
+    """Keep the commands an ``available_commands_update`` frame outside a turn lists.
+
+    KAS sends one after the ``session/new`` answer and after each prompt's answer, so
+    the init drain, the readiness barrier and the pre-turn drain read it, not a turn.
+    """
+    params = getattr(msg, "params", None)
+    _keep_kas_advertised_commands(self, params.get("update") if isinstance(params, dict) else None)
+
+
+def _keep_kas_advertised_commands(handle: AcpSessionHandle, update: object) -> None:
+    """The one writer of ``_advertised_commands``, KAS only.
+
+    Kept, as the per-chat client keeps it, for the slash gate's advertised-prompt
+    forward (``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``); nothing renders it. A
+    malformed frame keeps nothing and never raises: the pre-turn drain calls this
+    outside its turn guard.
+    """
+    if (
+        getattr(handle._runtime, "acp_backend", None) in ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
+        and isinstance(update, dict)
+        and update.get("sessionUpdate") == UPDATE_AVAILABLE_COMMANDS
+    ):
+        handle._advertised_commands = tuple(
+            bounded_commands(handle._session_id, update.get("availableCommands"))
+        )
+
+
+def advertised_commands(self: AcpSessionHandle) -> list[dict[str, str]]:
+    """The commands this KAS session last advertised (``client_transport.bounded_commands``)."""
+    return list(self._advertised_commands)
 
 
 def _handle_kas_session_info(self: AcpSessionHandle, update: dict) -> list[AcpEvent]:
@@ -309,6 +478,7 @@ def _handle_kas_session_info(self: AcpSessionHandle, update: dict) -> list[AcpEv
             # them so the meter resets and fresh telemetry re-derives real
             # numbers (parity with the kiro-cli compaction handler).
             self.last_prompt_stats.reset_after_compaction()
+            self._forget_sent_images()
             self._compaction_failed_at = None
             status_type = "completed"
         elif kind == kas_wire.KIND_SUMMARIZATION_FAILED:
@@ -329,7 +499,7 @@ def _handle_kas_session_info(self: AcpSessionHandle, update: dict) -> list[AcpEv
             # rides the SAME dispatch loop, so it gets the same bounded
             # post-failure wait — a KAS turn abandoned after failed
             # summarization must not drain to the ceiling either.
-            self._compaction_failed_at = time.monotonic()
+            self._compaction_failed_at = platform_compat.awake_now()
             self.last_compaction_transient = compaction_failure_is_transient(kiro)
         else:
             status_type = "started"
@@ -344,6 +514,11 @@ def _handle_kas_session_info(self: AcpSessionHandle, update: dict) -> list[AcpEv
             # (redacted + bounded by the helper).
             summary = compaction_failure_detail(kiro)
         return [AcpEvent(kind=EVENT_COMPACTION_STATUS, text=status_type, title=summary)]
+    if kind == KAS_KIND_MODEL_FALLBACK:
+        # KAS moved this turn onto another model, or could not. Applied to the
+        # resolved model first, so the usage of whatever answers next is credited
+        # to the model that produced it.
+        return self._engine_fallback.events(self, normalize_kas(kiro))
     if kind in kas_wire.STEERING_KINDS:
         # KAS mid-turn steer echo. kiro-cli sends these as `session/update`
         # discriminants (handled by the "steer" action); KAS instead puts the
@@ -362,6 +537,10 @@ def _handle_kas_session_info(self: AcpSessionHandle, update: dict) -> list[AcpEv
             EVENT_STEER_CONSUMED if kind == kas_wire.KIND_STEERING_INJECTED else EVENT_STEER_QUEUED
         )
         return [AcpEvent(kind=steer_kind, text=text)]
+    if kind == kas_wire.KIND_QUEUED:
+        # The engine parked this prompt behind another session's turn (its one
+        # active model slot). Counted only: nothing renders it.
+        record_kas_queued(tenants=chat_leases_on(self._runtime, getattr(self, "_session_key", "")))
     return []
 
 
@@ -396,3 +575,17 @@ def _apply_kas_turn_completion(self: AcpSessionHandle, kiro: dict) -> None:
     total = kas_wire.turn_credits(kiro)
     if total is not None:
         self.last_prompt_stats.credits = total
+    if _kas_turn_running(self):
+        kas_profile.record_breakdown(self.last_prompt_stats, kiro)
+
+
+def _kas_turn_running(handle: AcpSessionHandle) -> bool:
+    """Whether a prompt of this handle is in flight, so a frame belongs to it.
+
+    ``session/load`` replays every recorded turn's ``turn_completion``, breakdown
+    included, before any prompt runs; those describe turns the crew log already
+    recorded, and recording them again would count each one twice per resume. Read
+    defensively: a handle assembled without ``__init__`` carries no event.
+    """
+    done = getattr(handle, "_turn_done", None)
+    return done is not None and not done.is_set()

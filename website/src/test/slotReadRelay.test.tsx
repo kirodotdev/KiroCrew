@@ -27,8 +27,11 @@ import { store as globalStore } from '../store'
 import chatReducer, { setActiveSlot, clearMessages, switchSlot } from '../store/chatSlice'
 import dashboardReducer, { addSlotOptimistic, removeSlotOptimistic, updateSlot, markSlotRead, markSlotUnread, remoteSlotRead, restoreUnreadSince, restoreUnreadBadges, MANUAL_UNREAD } from '../store/dashboardSlice'
 import type { ChatSlot } from '../types'
-import { bindSlotReadSender, emitSlotRead, flushSlotRead, _resetSlotReadRelayForTest } from '../lib/slotReadRelay'
+import { bindSlotReadSender, emitSlotRead, flushSlotRead, noteUnsavedRowTs, resendSlotRead, _resetSlotReadRelayForTest } from '../lib/slotReadRelay'
 import { setViewedThreadSlot, _resetViewedThreadForTests } from '../lib/viewedThread'
+import { sharedItem } from './unreadStorageTestUtils'
+import { flushSharedUnread } from '../store/dashboard/unread'
+import { queuedReads } from '../lib/readOutbox'
 
 /** Flip jsdom's document.hidden and fire the visibilitychange the hook listens for. */
 const setDocumentHidden = (v: boolean) => {
@@ -161,6 +164,15 @@ describe('slotReadRelay module throttle', () => {
     expect(sent).toEqual(['k1', 'k2', 'k1'])
     vi.advanceTimersByTime(1_000)
     expect(sent).toEqual(['k1', 'k2', 'k1', 'k2'])  // k2 trailing untouched
+  })
+
+  it('a read gesture covers an unsaved row; a resent kept read does not', () => {
+    const sent: Array<[string, string | undefined]> = []
+    bindSlotReadSender((s, ts) => sent.push([s, ts]))
+    noteUnsavedRowTs('k1', '2026-01-01T00:00:05Z')
+    resendSlotRead('k1', '2026-01-01T00:00:01Z')
+    emitSlotRead('k1', '2026-01-01T00:00:01Z')
+    expect(sent).toEqual([['k1', '2026-01-01T00:00:01Z'], ['k1', '2026-01-01T00:00:05Z']])
   })
 })
 
@@ -420,8 +432,8 @@ describe('slot_read over the dashboard socket', () => {
     // GPT F2 regression (span cf2f388263a4, head a30c8e312): the manual badge
     // never publishes to the shared store — a sibling window's boot must not
     // surface this window's private reminder.
-    expect((JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string>)['remember-me']).toBeUndefined()
-    expect(JSON.parse(localStorage.getItem('mc-unread-slots') ?? '[]') as string[]).not.toContain('remember-me')
+    expect((JSON.parse(sharedItem('mc-unread-shared') ?? '{}') as Record<string, string>)['remember-me']).toBeUndefined()
+    expect(JSON.parse(sharedItem('mc-unread-slots') ?? '[]') as string[]).not.toContain('remember-me')
     dashboardReducer(st, markSlotRead('remember-me'))
     const cleared = JSON.parse(sessionStorage.getItem('mc-unread-since') ?? '{}') as Record<string, string>
     expect(cleared['remember-me']).toBeUndefined()        // pruned on local read
@@ -441,10 +453,10 @@ describe('slot_read over the dashboard socket', () => {
     st = dashboardReducer(st, markSlotUnread({ slot: 'reload-slot', ts: '2026-01-01T00:05:00Z' }))
     expect(st.unreadSince['reload-slot']).toBe('2026-01-01T00:05:00Z')
     // Badge and watermark landed together in the ONE shared record.
-    expect((JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string>)['reload-slot']).toBe('2026-01-01T00:05:00Z')
+    expect((JSON.parse(sharedItem('mc-unread-shared') ?? '{}') as Record<string, string>)['reload-slot']).toBe('2026-01-01T00:05:00Z')
     // FRESH TAB: per-tab sessionStorage is empty; boot from shared state only.
     sessionStorage.clear()
-    const restoredBadges = JSON.parse(localStorage.getItem('mc-unread-slots') ?? '[]') as string[]
+    const restoredBadges = JSON.parse(sharedItem('mc-unread-slots') ?? '[]') as string[]
     expect(restoredBadges).toContain('reload-slot')                // badge restored
     const restoredSince = restoreUnreadSince()
     expect(restoredSince['reload-slot']).toBe('2026-01-01T00:05:00Z')  // WITH its watermark
@@ -452,15 +464,15 @@ describe('slot_read over the dashboard socket', () => {
     // The stale relay for the older message clears nothing, locally or shared...
     let after = dashboardReducer(rebooted, remoteSlotRead({ slot: 'reload-slot', readTs: '2026-01-01T00:03:00Z' }))
     expect(after.unreadSlots).toContain('reload-slot')
-    expect(JSON.parse(localStorage.getItem('mc-unread-slots') ?? '[]')).toContain('reload-slot')
+    expect(JSON.parse(sharedItem('mc-unread-slots') ?? '[]')).toContain('reload-slot')
     // ...and a covering relay still clears badge and watermark together.
     after = dashboardReducer(after, remoteSlotRead({ slot: 'reload-slot', readTs: '2026-01-01T00:06:00Z' }))
     expect(after.unreadSlots).not.toContain('reload-slot')
-    expect((JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string>)['reload-slot']).toBeUndefined()
+    expect((JSON.parse(sharedItem('mc-unread-shared') ?? '{}') as Record<string, string>)['reload-slot']).toBeUndefined()
   })
 
   it('persisting is a per-slot delta: sibling-window keys survive every write site', () => {
-    const stored = () => Object.keys(JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string>)
+    const stored = () => Object.keys(JSON.parse(sharedItem('mc-unread-shared') ?? '{}') as Record<string, string>)
     let st = dashboardReducer(undefined, { type: '@@INIT' })
     // Slot metadata so a local read can PROVE coverage of the shared
     // watermark (shared clears are guarded by the slot's last_ts).
@@ -489,21 +501,21 @@ describe('slot_read over the dashboard socket', () => {
     st = dashboardReducer(st, markSlotUnread({ slot: 'stale-slot', ts: '2026-01-01T00:02:00Z' }))
     // Sibling B advances the SHARED watermark past this window's view.
     localStorage.setItem('mc-unread-shared', JSON.stringify({
-      ...(JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string>),
+      ...(JSON.parse(sharedItem('mc-unread-shared') ?? '{}') as Record<string, string>),
       'stale-slot': '2026-01-01T00:08:00Z',
     }))
     // Relay covers the stale local watermark (00:02) but not shared (00:08).
     st = dashboardReducer(st, remoteSlotRead({ slot: 'stale-slot', readTs: '2026-01-01T00:05:00Z' }))
     // Shared state survives...
-    expect((JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string>)['stale-slot']).toBe('2026-01-01T00:08:00Z')
-    expect(JSON.parse(localStorage.getItem('mc-unread-slots') ?? '[]')).toContain('stale-slot')
+    expect((JSON.parse(sharedItem('mc-unread-shared') ?? '{}') as Record<string, string>)['stale-slot']).toBe('2026-01-01T00:08:00Z')
+    expect(JSON.parse(sharedItem('mc-unread-slots') ?? '[]')).toContain('stale-slot')
     // ...and this window ADOPTS the newer watermark, keeping the badge lit.
     expect(st.unreadSince['stale-slot']).toBe('2026-01-01T00:08:00Z')
     expect(st.unreadSlots).toContain('stale-slot')
     // A relay covering the shared watermark clears everything, everywhere.
     st = dashboardReducer(st, remoteSlotRead({ slot: 'stale-slot', readTs: '2026-01-01T00:09:00Z' }))
-    expect((JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string>)['stale-slot']).toBeUndefined()
-    expect(JSON.parse(localStorage.getItem('mc-unread-slots') ?? '[]')).not.toContain('stale-slot')
+    expect((JSON.parse(sharedItem('mc-unread-shared') ?? '{}') as Record<string, string>)['stale-slot']).toBeUndefined()
+    expect(JSON.parse(sharedItem('mc-unread-slots') ?? '[]')).not.toContain('stale-slot')
     expect(st.unreadSlots).not.toContain('stale-slot')
   })
 
@@ -519,14 +531,14 @@ describe('slot_read over the dashboard socket', () => {
     const restored = restoreUnreadSince()
     expect(restored['legacy-L']).toBeUndefined()          // '' = no watermark recorded
     expect(restored['manual-M']).toBe(MANUAL_UNREAD)      // per-tab sentinel joins
-    expect(JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}')).toEqual({ 'legacy-L': '' })
+    expect(JSON.parse(sharedItem('mc-unread-shared') ?? '{}')).toEqual({ 'legacy-L': '' })
     expect(restoreUnreadBadges(restored).sort()).toEqual(['legacy-L', 'manual-M'])
     // The seeded badge accepts any relayed read — and the clear removes the
     // record entry, badge and (absent) watermark together.
     const rebooted = { ...dashboardReducer(undefined, { type: '@@INIT' }), unreadSlots: restoreUnreadBadges(restored), unreadSince: restored }
     const after = dashboardReducer(rebooted, remoteSlotRead({ slot: 'legacy-L', readTs: '2026-01-01T00:00:01Z' }))
     expect(after.unreadSlots).not.toContain('legacy-L')
-    expect((JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string>)['legacy-L']).toBeUndefined()
+    expect((JSON.parse(sharedItem('mc-unread-shared') ?? '{}') as Record<string, string>)['legacy-L']).toBeUndefined()
   })
 
   it('badge and watermark persist in ONE record write: no torn state exists for a booting sibling', () => {
@@ -547,6 +559,7 @@ describe('slot_read over the dashboard socket', () => {
     try {
       let st = dashboardReducer(undefined, { type: '@@INIT' })
       st = dashboardReducer(st, markSlotUnread({ slot: 'atomic-A', ts: '2026-01-01T00:00:07Z' }))
+      flushSharedUnread()
       expect(st.unreadSlots).toContain('atomic-A')
       const recordWrites = writes.filter(w => w.key === 'mc-unread-shared')
       expect(recordWrites).toHaveLength(1)  // ONE write carries both facts
@@ -559,7 +572,7 @@ describe('slot_read over the dashboard socket', () => {
     const restored = restoreUnreadSince()
     expect(restored['atomic-A']).toBe('2026-01-01T00:00:07Z')
     expect(restoreUnreadBadges(restored)).toContain('atomic-A')
-    expect((JSON.parse(localStorage.getItem('mc-unread-shared') ?? '{}') as Record<string, string>)['atomic-A']).toBe('2026-01-01T00:00:07Z')
+    expect((JSON.parse(sharedItem('mc-unread-shared') ?? '{}') as Record<string, string>)['atomic-A']).toBe('2026-01-01T00:00:07Z')
   })
 
   it('a superseded slot switch does not relay a read for a transcript that never rendered', async () => {
@@ -593,6 +606,15 @@ describe('slot_read over the dashboard socket', () => {
     expect(frames.some(f => f.slot === BACKGROUND && f.read_ts === '2026-01-01T00:00:01Z')).toBe(false)
   })
 
+  it('switchSlot relays the fetched server row\'s ts when the sidebar last_ts is older', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api.chatSlotDetail).mockResolvedValueOnce({ messages: [{ role: 'assistant', content: 'r', ts: '2026-01-01T00:00:07Z', meta: { mid: 'm1' } }], running: false, has_more: false, total: 1, queue: [] } as never)
+    const { ws } = mount()
+    testStore.dispatch(addSlotOptimistic({ key: BACKGROUND, last_ts: '2026-01-01T00:00:01Z' } as never))
+    await act(async () => { await testStore.dispatch(switchSlot(BACKGROUND) as never) })
+    expect(sentReadFrames(ws).map(f => JSON.parse(f).read_ts)).toContain('2026-01-01T00:00:07Z')
+  })
+
   it('the hub relay carries this window\'s own unread count, manual reminders included', () => {
     // Opus advisory (head 146de09ba): the shared record omits sentinels, so
     // relaying ITS key count under-reports the hub chip. The reducers relay
@@ -600,6 +622,8 @@ describe('slot_read over the dashboard socket', () => {
     const posted: number[] = []
     const fakeParent = { postMessage: (msg: unknown) => { posted.push((msg as { count: number }).count) } }
     const spy = vi.spyOn(window, 'parent', 'get').mockReturnValue(fakeParent as unknown as Window)
+    // The relay posts only to a hub referrer; jsdom has none.
+    const referrer = vi.spyOn(document, 'referrer', 'get').mockReturnValue('http://127.0.0.1:8899/')
     try {
       let st = dashboardReducer(undefined, { type: '@@INIT' })
       st = dashboardReducer(st, markSlotUnread('manual-H'))                                    // manual only
@@ -610,6 +634,7 @@ describe('slot_read over the dashboard socket', () => {
       expect(posted[posted.length - 1]).toBe(1)                                                // manual survives the clear
       expect(st.unreadSlots).toEqual(['manual-H'])
     } finally {
+      referrer.mockRestore()
       spy.mockRestore()
     }
   })
@@ -662,7 +687,7 @@ describe('hidden-tab reveal relay (single store end-to-end)', () => {
 
   function mountOnSingleton() {
     const hook = renderHook(() => useWebSocket(), { wrapper: singleStoreWrapper })
-    const ws = WS_INSTANCES[0]
+    const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
     act(() => { ws.simulateOpen() })
     return { ...hook, ws }
   }
@@ -722,5 +747,55 @@ describe('hidden-tab reveal relay (single store end-to-end)', () => {
     // reveal reads the slot's own post-flush last_ts, which the reducer keeps
     // monotonic, so the relay carries the newest arrival's ts.
     expect(sentReadFrames(ws)).toEqual([JSON.stringify({ type: 'slot_read', slot: ACTIVE, read_ts: '2026-09-10T00:00:05Z' })])
+  })
+
+  describe('gateway read times over the dashboard socket', () => {
+    const EPOCH = '2026-11-13T08:00:00+00:00'
+    const READ = '2026-11-13T10:00:00+00:00'
+    const REPLY = '2026-11-13T11:00:00+00:00'
+    const listed = (extra: Partial<ChatSlot> = {}): ChatSlot => ({
+      key: BACKGROUND, title: BACKGROUND, messages: 2, running: false,
+      last_read_ts: READ, read_epoch: EPOCH, unread_ts: REPLY, last_ts: REPLY, ...extra,
+    } as ChatSlot)
+
+    beforeEach(() => {
+      localStorage.clear()
+      globalStore.dispatch(setActiveSlot(null))
+    })
+
+    afterEach(() => {
+      if (globalStore.getState().dashboard.unreadSlots.includes(BACKGROUND)) globalStore.dispatch(markSlotRead(BACKGROUND))
+      globalStore.dispatch(removeSlotOptimistic(BACKGROUND))
+    })
+
+    it('the first slot list badges a reply that arrived while no window was open, and a relayed read keeps it clear against the older saved read', () => {
+      const { ws } = mountOnSingleton()
+      act(() => { ws.simulateMessage({ type: 'slots', data: [listed()] }) })
+      expect(globalStore.getState().dashboard.unreadSlots).toContain(BACKGROUND)
+      act(() => { ws.simulateMessage({ type: 'slot_read', data: { slot: BACKGROUND, read_ts: REPLY } }) })
+      act(() => { ws.simulateMessage({ type: 'slots', data: [listed({ title: 'again' })] }) })
+      expect([globalStore.getState().dashboard.unreadSlots.includes(BACKGROUND), queuedReads()[BACKGROUND], sentReadFrames(ws)]).toEqual([false, undefined, []])
+    })
+
+    it('a read made while the socket was down is kept, sent once by the next socket, and confirmed only by the stored echo', () => {
+      const first = mountOnSingleton()
+      first.ws.readyState = MockWebSocket.CLOSED
+      emitSlotRead(BACKGROUND, REPLY)
+      flushSlotRead(BACKGROUND)
+      act(() => { first.ws.simulateMessage({ type: 'slots', data: [listed()] }) })
+      expect(globalStore.getState().dashboard.unreadSlots).not.toContain(BACKGROUND)
+      expect(sentReadFrames(first.ws)).toEqual([])
+      first.unmount()
+      _resetSlotReadRelayForTest()
+      const { ws } = mountOnSingleton()
+      const frame = JSON.stringify({ type: 'slot_read', slot: BACKGROUND, read_ts: REPLY })
+      expect(sentReadFrames(ws)).toEqual([frame])
+      act(() => { ws.simulateMessage({ type: 'slots', data: [listed({ title: 'again' })] }) })
+      expect(sentReadFrames(ws)).toEqual([frame])
+      act(() => { ws.simulateMessage({ type: 'slot_read', data: { slot: BACKGROUND, read_ts: REPLY } }) })
+      expect(queuedReads()).toEqual({ [BACKGROUND]: REPLY })
+      act(() => { ws.simulateMessage({ type: 'slot_read', data: { slot: BACKGROUND, read_ts: REPLY, stored: true } }) })
+      expect(queuedReads()).toEqual({})
+    })
   })
 })

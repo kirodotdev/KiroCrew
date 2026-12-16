@@ -6,8 +6,9 @@ websocket fan-out delegations.
 
 Instance fields of ``DashboardState`` this module reads and writes:
 
-Writes: ``_lineage_sent``, ``_serving_loop``, ``_slots_broadcast_interval``,
-``_slots_broadcast_last``, ``_slots_broadcast_timer``, ``_slots_push_all_owed``,
+Writes: ``_lineage_sent``, ``_listing_refresh_owed``, ``_serving_loop``, ``_slot_diff_bases``,
+``_slots_broadcast_interval``, ``_slots_broadcast_last``, ``_slots_broadcast_timer``,
+``_slots_push_all_owed``,
 ``_slots_push_legacy_owed``, ``_slots_push_overlapped``, ``_slots_push_pending``,
 ``_slots_push_suspend``, ``_update_progress``.
 Reads only: ``_dynamic_cards``, ``_folders``, ``_notify_event``, ``_owner_ws_clients``,
@@ -28,21 +29,39 @@ import logging
 import sys
 import time
 from collections.abc import Iterable, Iterator
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from aiohttp import web
 
+from kiro_crew.dashboard import crew_api_chat_list_events
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
+from kiro_crew.dashboard.state_parts import refresh_coalesce as _refresh_coalesce
 from kiro_crew.dashboard.state_parts.dashboard_services import _persistence_for, _websocket_for
 from kiro_crew.dashboard.state_parts.sidebar_stores import _safe_folder_tree
+from kiro_crew.dashboard.state_parts.slots_diff import (
+    OWNER_VIEW,
+    USER_VIEW,
+    answer_resync,
+    diff_sockets,
+    envelope_texts_of,
+    list_text,
+    row_texts,
+    send_slot_diffs,
+    slots_frame_text,
+)
 from kiro_crew.dashboard.state_parts.slots_frame import (
     _SLOTS_BROADCAST_INTERVAL_S,
     _attach_slot_parents,
+    _published_queued_by_slot,
+    _running_by_slot,
     _slots_broadcast_interval_for,
     _slots_serialization_note,
+    _slots_ws_envelope,
     _slots_ws_frame,
+    _subagent_row_fields,
 )
 from kiro_crew.dashboard.state_parts.transcript_rows import chat_message_frame
-from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_WS_FLAG, WsPayload
+from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_WS_FLAG, SLOT_PATCH_WS_FLAG, WsPayload
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
@@ -51,9 +70,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.dashboard.state")
 
 
-#: Fields whose dashboard-user projection is identical for every slot-patch
-#: audience. Per-audience fields such as ``source_links`` require a full frame.
-_SLOT_PATCH_FIELDS = frozenset({"pinned", "mutes_opened", "muted", "title", "folder_id"})
+#: Fields a ``push_slot_patch`` row may carry. Each reads the same in a one-row
+#: patch as in the full frame because its projection is identical for every
+#: audience; per-audience fields such as ``source_links`` require a full frame.
+#: The sub-agent counts (``subagents_running`` / ``subagents_running_routed`` /
+#: ``subagents_queued``)
+#: are deliberately NOT here: they are derived from the sub-agent manager rather
+#: than the slot row, so ``push_subagent_patch`` re-states them on lifecycle flushes.
+_SLOT_PATCH_FIELDS = frozenset(
+    {"pinned", "mutes_opened", "muted", "title", "folder_id", "work_aggregate"}
+)
 
 
 def _new_card_store(state: Any) -> Any:
@@ -109,12 +135,13 @@ def suspend_slots_push(self: DashboardState) -> "Iterator[Callable[[str], None]]
 
     Depth-counted so nested use is safe (an inner block must not flush early),
     and ``@contextmanager``'s try/finally unwinds the depth even if the body
-    raises. Only flushes if something actually asked to push. A flush that
-    itself fails while the body's own exception is unwinding annotates its
-    exception (`PEP 678`) so the buried original stays visible — the flush's
-    exception otherwise replaces the body's in the caller's view. A deferred
-    flush is honored only after a clean body exit; every exception keeps the
-    old synchronous failure propagation.
+    raises. Only flushes if something actually asked to push. The exit flush
+    logs an ``Exception`` instead of raising it: the block's change is already
+    made, so its caller is answered as when the trailing timer carries the
+    failure, and the body's own exception is not replaced by the flush's. A
+    direct ``push_slots_update()`` on a leading edge still raises. A deferred
+    flush is honored only after a clean body exit; after an exception the flush
+    runs at once.
     """
     deferred_operation: str | None = None
 
@@ -134,9 +161,10 @@ def suspend_slots_push(self: DashboardState) -> "Iterator[Callable[[str], None]]
             self._slots_push_overlapped = False
         if self._slots_push_suspend == 0 and self._slots_push_pending:
             self._slots_push_pending = False
-            # Captured BEFORE the flush call: inside the `except` block below,
-            # sys.exc_info() would already name the flush's own exception.
             unwinding_over = sys.exc_info()[1]
+            # A flag, not a `return`: a return inside `finally` is a SyntaxWarning
+            # from Python 3.14 (PEP 765).
+            deferred = False
             if deferred_operation is not None and unwinding_over is None and not overlapped:
                 loop = self.serving_loop
                 if loop is not None and loop is self._running_loop():
@@ -153,22 +181,19 @@ def suspend_slots_push(self: DashboardState) -> "Iterator[Callable[[str], None]]
                                 if self._slots_broadcast_timer is not None:
                                     self._slots_broadcast_timer.cancel()
                                     self._slots_broadcast_timer = None
-                        return
+                        deferred = True
                     except RuntimeError:
                         # A loop closing between lookup and scheduling cannot
-                        # drop the announcement. Fall back to the old immediate
-                        # flush and let its failure retain caller visibility.
+                        # drop the announcement. Fall back to the immediate
+                        # flush below.
                         pass
-            try:
-                self.push_slots_update()
-            except BaseException as flush_exc:
-                if unwinding_over is not None and unwinding_over is not flush_exc:
-                    flush_exc.add_note(
-                        "[slots-flush] the owed slots flush raised while unwinding "
-                        f"over an in-flight {type(unwinding_over).__name__}; that "
-                        "original exception is chained below as __context__"
+            if not deferred:
+                try:
+                    self.push_slots_update()
+                except Exception:
+                    logger.error(
+                        "Slots broadcast failed at the suspend block's exit", exc_info=True
                     )
-                raise
 
 
 def _deferred_slots_flush(self: DashboardState, operation: str, retries_remaining: int) -> None:
@@ -257,6 +282,7 @@ def push_slots_update(self: DashboardState, *, legacy_only: bool = False) -> Non
     broadcast. An ordinary call absorbed into the same window widens the
     broadcast back to everyone.
     """
+    self._complete_slot_list_rebuild_if_ready()
     lock = self._slots_broadcast_lock
     if lock is not None:
         with lock:
@@ -323,6 +349,23 @@ def _running_loop() -> asyncio.AbstractEventLoop | None:
         return None
 
 
+def refresh_app_state() -> None:
+    """The refresh an app's lifecycle or trust change asks for, run off the loop.
+
+    The hidden-chat listing first: it clears the queued flag, so a change landing
+    after that point asks again and the gate's sets below never miss it. Then the
+    tool gate's own-server sets, so a removed or replaced app stops being granted
+    without a restart. Last, the public app ids the app metrics label with.
+    """
+    from kiro_crew.apps import hidden_sessions
+    from kiro_crew.apps.builtin_adoption_gate import refresh_gate_app_trust
+    from kiro_crew.metrics.feature_usage import refresh_public_app_ids
+
+    hidden_sessions.refresh_hiding_apps()
+    refresh_gate_app_trust()
+    refresh_public_app_ids()
+
+
 def bind_serving_loop(self: DashboardState, loop: asyncio.AbstractEventLoop) -> None:
     """Record the loop this dashboard is served on, before any request runs.
 
@@ -338,6 +381,26 @@ def bind_serving_loop(self: DashboardState, loop: asyncio.AbstractEventLoop) -> 
     frame that finds the projection cold (see :func:`_attach_slot_parents`).
     """
     self._serving_loop = loop
+    # An app's disable, uninstall or trust change lists or hides its open chats: the
+    # set of apps that hide them is computed off this loop and the slots frame resent.
+    from kiro_crew.apps import hidden_sessions
+
+    # Both run from other threads and may outlive the loop: a closed loop takes nothing.
+    def _refresh_off_loop() -> None:
+        if not loop.is_closed():
+            loop.run_in_executor(None, refresh_app_state)
+
+    def _schedule_refresh() -> None:
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(_refresh_off_loop)
+
+    def _resend_slots() -> None:
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(self.push_slots_update)
+
+    hidden_sessions.bind_listing(_schedule_refresh, _resend_slots)
+    hidden_sessions.watch_trust_config()
+    hidden_sessions.request_hiding_refresh()
 
 
 def _schedule_trailing_flush(self: DashboardState, delay: float) -> None:
@@ -354,8 +417,19 @@ def _schedule_trailing_flush(self: DashboardState, delay: float) -> None:
 
 
 def _trailing_slots_flush(self: DashboardState) -> None:
-    """Trailing-edge callback: broadcast whatever the state is now."""
+    """Trailing-edge callback: broadcast whatever the state is now.
+
+    A timer armed before a ``suspend_slots_push()`` block can expire while that
+    block awaits. Publishing then would show the block's half-built state, so
+    the owed push moves to the block's exit instead.
+    """
     lock = self._slots_broadcast_lock
+    if self._slots_push_suspend:
+        if lock is not None:
+            with lock:
+                self._slots_broadcast_timer = None
+        self._slots_push_pending = True
+        return
     if lock is not None:
         with lock:
             self._slots_broadcast_timer = None
@@ -403,6 +477,18 @@ def _do_slots_broadcast(self: DashboardState) -> None:
         governance_answer_generation,
     )
 
+    # The pass runs on the serving loop. A leading-edge push from another
+    # thread lands here directly; hopping keeps the ``slots_diff`` sequence
+    # numbers and bases loop-only, so two overlapping passes cannot mint one
+    # number twice and leave a client applying a delta to the wrong list.
+    loop = self._serving_loop
+    if loop is not None and loop is not self._running_loop() and loop.is_running():
+        try:
+            loop.call_soon_threadsafe(self._do_slots_broadcast)
+            return
+        except RuntimeError:
+            pass  # closed between the check and the call: broadcast here
+
     legacy_only = self._take_slots_audience()
     if legacy_only and not self._has_legacy_slots_audience():
         # Every consumer already applied the patch this broadcast was owed
@@ -431,27 +517,53 @@ def _do_slots_broadcast(self: DashboardState) -> None:
     owner_ws_clients = getattr(self, "_owner_ws_clients", None)
     if legacy_only and owner_ws_clients:
         owner_ws_clients = {ws for ws in owner_ws_clients if not ws.get(SLOT_PATCH_WS_FLAG, False)}
-    slots_data, slots_data_ws, owner_slots = self.serialize_slot_views(owner=bool(owner_ws_clients))
-    # The evidenced way this broadcast fails is a non-serializable value in
-    # slot state: the dump raises, and the bare TypeError
-    # names neither the slot nor the field. Serialize up front and annotate
-    # the failure with the offender so one traceback is enough to find it.
-    # Both coalescing branches (leading edge and trailing timer) funnel
-    # through this method, so both report identically by construction.
-    # Diagnosis only: the exception still propagates unchanged.
-    try:
-        slots_json = json.dumps(slots_data)
-    except (TypeError, ValueError) as exc:
-        exc.add_note(_slots_serialization_note(slots_data))
-        raise
-    # Size the NEXT coalescing window from this frame, so a burst over a long
-    # list is paced by bytes rather than by the fixed floor. The generic list
-    # stands in for every audience's copy; they differ only in per-slot
-    # enrichment. Character count, not encoded bytes: close enough for pacing.
-    lock = self._slots_broadcast_lock
-    if lock is not None:
-        with lock:
-            self._slots_broadcast_interval = _slots_broadcast_interval_for(len(slots_json))
+    # A ``slots_diff`` socket already applied the ``slot_patch`` a legacy-only
+    # broadcast was owed for, and it is a patch socket, so it is left out above.
+    diff_owner, diff_user = ([], []) if legacy_only else diff_sockets(self)
+    any_diff = bool(diff_owner or diff_user)
+    if any_diff and owner_ws_clients:
+        owner_ws_clients = {
+            ws for ws in owner_ws_clients if ws.get(SLOT_DIFF_WS_FLAG, False) is not True
+        }
+    # The generic frame is skipped only when a diff socket takes the list and
+    # nothing else would receive the generic one.
+    generic = not any_diff or self._has_generic_slots_audience()
+    # The dashboard-user view's readers are the non-owner dashboard-user sockets
+    # the generic frame reaches and the dashboard-user diff sockets. SSE reads
+    # the bare list, and an app socket's rows are the same from either list.
+    # Building that view with no reader open would SEL-audit public-status
+    # decisions for a non-owner who received nothing, so the generic frame then
+    # carries the bare list.
+    user_view = bool(diff_user) or _user_view_socket_open(self, legacy_only=legacy_only)
+    slots_data, slots_data_ws, owner_slots = self.serialize_slot_views(
+        owner=bool(owner_ws_clients or diff_owner),
+        **({} if user_view else {"user": False}),
+    )
+    if not user_view:
+        slots_data_ws = slots_data
+    # With a diff socket open every row is serialized on its own, since the
+    # delta compares rows as text; those texts then build every other frame of
+    # the pass too, so no row is dumped twice. Without one, a whole-list dump
+    # is cheaper than a call per row, so the frames are dumped as before.
+    text_cache: dict[int, str] | None = {} if any_diff else None
+    slots_json = ""
+    if generic:
+        # The evidenced way this broadcast fails is a non-serializable value in
+        # slot state: the dump raises, and the bare TypeError
+        # names neither the slot nor the field. Serialize up front and annotate
+        # the failure with the offender so one traceback is enough to find it.
+        # Both coalescing branches (leading edge and trailing timer) funnel
+        # through this method, so both report identically by construction.
+        # Diagnosis only: the exception still propagates unchanged.
+        try:
+            slots_json = (
+                json.dumps(slots_data)
+                if text_cache is None
+                else list_text(row_texts(slots_data, text_cache))
+            )
+        except (TypeError, ValueError) as exc:
+            exc.add_note(_slots_serialization_note(slots_data))
+            raise
     mgr = getattr(self, "channel_manager", None)
     ch_trusted = bool(mgr and any(ch.trusted for ch in mgr._channels.values()))
     # ONE read, shared by the generic and owner frames below. Two independent
@@ -459,11 +571,15 @@ def _do_slots_broadcast(self: DashboardState) -> None:
     # different tokens for one broadcast, which would make one of the two
     # audiences invalidate while the other did not.
     # test_public_repo_status_rides_general_frame_owner_gets_full asserts the two
-    # frames' governanceGeneration values are equal, so a torn read reddens it.
+    # frames' governanceGeneration values are equal. It never moves the generation
+    # between the reads, so it cannot catch a torn read; the single read is what
+    # prevents one.
     # Filesystem-free by contract: governance_answer_generation is two locked
     # integer reads. The profiles directory re-stat lives in poll_profiles_fresh,
     # which only the async watcher calls, and only off the event loop.
     answer_generation = governance_answer_generation()
+    held_keys = self.slot_list_held_keys()
+    hold_channels = self.slot_list_hold_channels()
     # Piggyback the allowlist generation so clients invalidate the cached
     # ['dashboardConfig'] query only when the GitLab-hosts allowlist actually
     # changed -- an event-driven refresh that replaces a constant 30s poll
@@ -479,6 +595,152 @@ def _do_slots_broadcast(self: DashboardState) -> None:
     # HTTP query still runs to backfill ``history_count``; grouping does not
     # wait on it. Slicing to the fields the client's grouping needs keeps
     # this hot-path frame small and never touches the filesystem.
+    envelope_args: dict[str, Any] = {
+        "yolo": yolo_active,
+        "channel_trusted": ch_trusted,
+        "gitlab_hosts_gen": gitlab_hosts_generation(),
+        "folders": _safe_folder_tree(getattr(self, "_folders", None)),
+        "folders_gen": self.folders_generation(),
+        "governance_gen": answer_generation,
+        "tags_gen": self.tags_generation(),
+        "slots_partial": self.slot_list_rebuilding,
+        "slots_held_keys": held_keys,
+        "slots_hold_channels": hold_channels,
+    }
+    # Built once: the generic note, the owner frame and the diff senders all
+    # carry this key set, so a field added to the envelope reaches each of them.
+    envelope = _slots_ws_envelope(**envelope_args)
+    envelope_texts = envelope_texts_of(envelope)
+
+    def view_texts(rows: list[dict], path: str) -> list[str]:
+        try:
+            return row_texts(rows, {} if text_cache is None else text_cache)
+        except (TypeError, ValueError) as exc:
+            exc.add_note(_slots_serialization_note(rows, path=path))
+            raise
+
+    if generic:
+        # The dashboard-user frame, prebuilt from the same row texts; app tokens
+        # still get theirs re-filtered and re-serialized in ``_broadcast``.
+        user_frame = (
+            None
+            if text_cache is None
+            else slots_frame_text(view_texts(slots_data_ws, "ws-frame"), envelope_texts)
+        )
+        self._broadcast_slots_note(
+            slots_data, slots_data_ws, slots_json, legacy_only, envelope_args, envelope, user_frame
+        )
+    # The owner frame is the owner's ONLY slots frame — `_send_ws_all` skips
+    # owner sockets for `slots` (see there for why), so this envelope has to
+    # carry every key the generic one does: `folders` seeds the first-paint
+    # folder tree and `gitlabHostsGeneration` drives the dashboard-config
+    # invalidation, so a subset here leaves the owner without them. Both frames
+    # carry the one ``envelope`` built above, so a key cannot reach one and not
+    # the other.
+    if owner_ws_clients and owner_slots is not None:
+        self._send_ws_owners(
+            (
+                _slots_ws_frame(owner_slots, **envelope_args)
+                if text_cache is None
+                else slots_frame_text(view_texts(owner_slots, "ws-frame"), envelope_texts)
+            ),
+            **({"skip_slot_patch_clients": True} if legacy_only else {}),
+            **({"skip_slot_diff_clients": True} if any_diff else {}),
+        )
+    frame_len = len(slots_json)
+    if any_diff:
+        frame_len = max(
+            frame_len,
+            send_slot_diffs(
+                self,
+                OWNER_VIEW,
+                diff_owner,
+                owner_slots or [],
+                envelope_texts,
+                view_texts(owner_slots or [], "ws-slots-diff") if diff_owner else [],
+            ),
+            send_slot_diffs(
+                self,
+                USER_VIEW,
+                diff_user,
+                slots_data_ws,
+                envelope_texts,
+                view_texts(slots_data_ws, "ws-slots-diff") if diff_user else [],
+            ),
+        )
+    elif not legacy_only:
+        # No diff socket is open: their bases describe lists nobody holds.
+        self._slot_diff_bases = None
+    # Size the NEXT coalescing window from this frame, so a burst over a long
+    # list is paced by bytes rather than by the fixed floor. The generic list
+    # stands in for every audience's copy; they differ only in per-slot
+    # enrichment. Character count, not encoded bytes: close enough for pacing.
+    # A diff socket is paced by its full list too: each pass re-serializes
+    # every row, so the window bounds that work as well as the bytes.
+    lock = self._slots_broadcast_lock
+    if lock is not None:
+        with lock:
+            self._slots_broadcast_interval = _slots_broadcast_interval_for(frame_len)
+
+    self._emit_member_slot_transitions()
+    # The Crew API's chat list events, from the rows this pass sent.
+    crew_api_chat_list_events.observe(self, slots_data)
+
+
+def answer_slots_resync(self: DashboardState, ws: web.WebSocketResponse) -> None:
+    """Answer a ``slots_resync`` from diff socket *ws* (``slots_diff.answer_resync``)."""
+    answer_resync(self, ws)
+
+
+def _has_generic_slots_audience(self: DashboardState) -> bool:
+    """True when an SSE reader or a socket outside the owner and diff sets is open."""
+    if getattr(self, "_sse_queues", None):
+        return True
+    owners = getattr(self, "_owner_ws_clients", None) or set()
+    return any(
+        not ws.closed and ws not in owners and ws.get(SLOT_DIFF_WS_FLAG, False) is not True
+        for ws in list(getattr(self, "_ws_clients", None) or ())
+    )
+
+
+def _user_view_socket_open(state: DashboardState, *, legacy_only: bool) -> bool:
+    """True when a socket that receives the generic frame's dashboard-user view is open.
+
+    That is a non-owner dashboard-user socket ``_send_ws_all`` hands the generic
+    ``slots`` frame to: outside the diff set, and on a legacy-only frame outside
+    the patch set. An app socket is not one: ``filter_slots_for_app`` strips every
+    field the view adds to the bare rows, so it receives the same rows from either.
+    """
+    owners = getattr(state, "_owner_ws_clients", None) or set()
+    return any(
+        not ws.closed
+        and ws not in owners
+        and ws.get("_is_dashboard_user", False)
+        and ws.get(SLOT_DIFF_WS_FLAG, False) is not True
+        and not (legacy_only and ws.get(SLOT_PATCH_WS_FLAG, False))
+        for ws in list(getattr(state, "_ws_clients", None) or ())
+    )
+
+
+def _broadcast_slots_note(
+    self: DashboardState,
+    slots_data: list[dict],
+    slots_data_ws: list[dict],
+    slots_json: str,
+    legacy_only: bool,
+    envelope_args: dict[str, Any],
+    envelope: dict[str, Any],
+    user_frame: str | None = None,
+) -> None:
+    """Hand the generic ``slots`` note to SSE readers and the non-owner sockets.
+
+    The note's envelope keys come from ``envelope``, the same dict the owner
+    frame and the diff senders use, so the three cannot carry different keys.
+    ``_yolo`` and an always-present ``slotsPartial`` keep the names the SSE
+    stream and ``_broadcast`` read. *user_frame* is the dashboard-user WS frame
+    already built from this pass's row texts, sent as-is instead of a second
+    dump of the same list.
+    """
     self._broadcast(
         {
             "_type": "slots",
@@ -489,54 +751,16 @@ def _do_slots_broadcast(self: DashboardState) -> None:
             # present; SSE never reads it, so status cannot reach the
             # unfiltered stream.
             "_slots_list_ws": slots_data_ws,
-            "_yolo": yolo_active,
+            "_yolo": envelope_args["yolo"],
             "slots": slots_json,
-            "channelTrusted": ch_trusted,
-            "gitlabHostsGeneration": gitlab_hosts_generation(),
-            # getattr, not self._folders: this read path runs on EVERY slots
-            # push, including on a __new__-built DashboardState that seeded only
-            # the push essentials and never ran __init__ (several endpoint
-            # suites build their fixture that way). _folders is an __init__-only
-            # assignment, so a bare attribute access would AttributeError there
-            # — the exact break test_push_slots_update_survives_a_partially_
-            # constructed_state pins against. An absent/None folder store is an
-            # empty tree.
-            #
-            # Lightweight states can bypass load_folders(), so keep this hot
-            # broadcast path tolerant of malformed in-memory values.
-            "folders": _safe_folder_tree(getattr(self, "_folders", None)),
-            # Lets the client distinguish "the tree changed" from "a session
-            # blinked": this frame fires on routine slot activity, so the
-            # tree alone is not a change signal.
-            "foldersGeneration": self.folders_generation(),
-            "governanceGeneration": answer_generation,
+            **{k: v for k, v in envelope.items() if k != "yolo"},
+            "slotsPartial": bool(envelope_args["slots_partial"]),
             # Read by ``_broadcast`` to skip sockets that already applied
             # the ``slot_patch`` this broadcast was owed for.
             "_legacy_only": legacy_only,
+            **({"_slots_ws_text": user_frame} if user_frame is not None else {}),
         }
     )
-    # The owner frame is the owner's ONLY slots frame — `_send_ws_all` skips
-    # owner sockets for `slots` (see there for why), so this envelope has to
-    # carry every key the generic one does: `folders` seeds the first-paint
-    # folder tree and `gitlabHostsGeneration` drives the dashboard-config
-    # invalidation, so a subset here leaves the owner without them. Both frames
-    # are built by `_slots_ws_frame`, so a key cannot reach one and not the
-    # other.
-    if owner_ws_clients and owner_slots is not None:
-        self._send_ws_owners(
-            _slots_ws_frame(
-                owner_slots,
-                yolo=yolo_active,
-                channel_trusted=ch_trusted,
-                gitlab_hosts_gen=gitlab_hosts_generation(),
-                folders=_safe_folder_tree(getattr(self, "_folders", None)),
-                folders_gen=self.folders_generation(),
-                governance_gen=answer_generation,
-            ),
-            **({"skip_slot_patch_clients": True} if legacy_only else {}),
-        )
-
-    self._emit_member_slot_transitions()
 
 
 def push_slot_title(self: DashboardState, key: str, title: str, *, full: bool = True) -> None:
@@ -563,12 +787,15 @@ def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> No
     ``push_slots_update(legacy_only=True)``, so an old tab kept open across
     a gateway restart sees the same thing it always did.
 
-    The values come from the dashboard-user projection of the slot, so a
-    patched field reads exactly as it would in the full frame (the title is
-    redacted the same way). Only fields in :data:`_SLOT_PATCH_FIELDS` are
-    accepted because ``source_links`` and other per-audience fields require
-    a full frame. A slot that is gone or still under construction falls back
-    to an ordinary full push.
+    The values come from the slot's bare projection, which differs from every
+    other audience's only in ``source_links``, so a patched field reads exactly
+    as it would in the full frame (the title is redacted the same way). The bare
+    projection decides no chip status, so a patch writes no public-status SEL
+    row. Only fields in :data:`_SLOT_PATCH_FIELDS` are
+    accepted because ``source_links`` and other per-audience fields require a
+    full frame, and the sub-agent counts are derived off the slot row
+    (``push_subagent_patch`` owns those). A slot that is gone or still under
+    construction falls back to an ordinary full push.
     """
     field_names = tuple(fields)
     unsupported = sorted(set(field_names) - _SLOT_PATCH_FIELDS)
@@ -576,14 +803,35 @@ def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> No
         raise ValueError(f"unsupported slot patch fields: {', '.join(unsupported)}")
     slot = self._slots.get(key)
     under_construction = getattr(self, "_slots_under_construction", None) or ()
-    if slot is None or key in under_construction:
+    if slot is None or key in under_construction or key in unlisted_ready_workers(self):
         self.push_slots_update()
         return
+    if "title" in field_names:
+        # A rename can reach every socket as a patch, with no slots pass after it.
+        crew_api_chat_list_events.observe_soon(self)
+    row: dict[str, Any] | None = None
+    if "title" in field_names:
+        # A renamed title must also be the name a closed-creator label reads once this
+        # slot closes, and that registry is otherwise fed only by full frames. Taken
+        # from the same projection the patch sends, so it is redacted the same
+        # way, and BEFORE the audience checks: a rename nobody is watching
+        # still names the creator for whoever opens the sidebar after it closes.
+        row = self.serialize_slot(slot)
+        try:
+            from kiro_crew.dashboard.session_memory import remember_slot_title
+
+            resolve = getattr(self, "spend_slot_by_session", None)
+            remember_slot_title(key, row.get("title"), resolve() if callable(resolve) else None)
+        except Exception:
+            # The rename itself must still publish; a closed-creator label then
+            # keeps the last title a full frame recorded.
+            logger.debug("could not remember the patched title of %s", key, exc_info=True)
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
     if not self._has_slot_patch_clients():
         return
-    row = self.serialize_slot(slot, dashboard_user=True)
+    if row is None:
+        row = self.serialize_slot(slot)
     patch: dict[str, Any] = {"key": key}
     for field in field_names:
         if field in row:
@@ -616,19 +864,81 @@ def push_lineage_patch(self: DashboardState) -> None:
     live = {row["key"] for row in rows}
     for key in [k for k in sent if k not in live]:
         del sent[key]
+    stamps, mate_stamps = _crew_stamps(self, rows)
     changed: list[dict[str, Any]] = []
     for row in rows:
-        value = (row.get("parent"), bool(row.get("lineage_pending")))
-        if sent.get(row["key"]) == value:
+        crew = stamps.get(row["key"], _NO_CREW)
+        mate = mate_stamps.get(row["key"], _NO_MATE)
+        value = _LineageSent(
+            parent=row.get("parent"),
+            lineage_pending=bool(row.get("lineage_pending")),
+            crew_stamps=crew,
+            mate_stamps=mate,
+        )
+        before = sent.get(row["key"])
+        if before == value:
             continue
         sent[row["key"]] = value
-        changed.append({"key": row["key"], "parent": value[0], "lineage_pending": value[1]})
+        patch = {
+            "key": row["key"],
+            "parent": value.parent,
+            "lineage_pending": value.lineage_pending,
+        }
+        # An adoption or a release can move a row into or out of a Crew Mode tree;
+        # its two stamps ride along only when they moved.
+        if crew != (before.crew_stamps if before is not None else _NO_CREW):
+            patch["crew_root"], patch["crew_mode_root"] = crew
+        # The same for a mate tree's two stamps (inert: no client reads them yet).
+        if mate != (before.mate_stamps if before is not None else _NO_MATE):
+            patch["mate_root"], patch["mate_dispatched_by"] = mate
+        changed.append(patch)
     if not changed:
         return
+    # A moved parent is a chat row's ``parent_id``; no slots pass may follow.
+    crew_api_chat_list_events.observe_soon(self)
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
     if self._has_slot_patch_clients():
         self._send_slot_patch({"slots": changed})
+
+
+def push_subagent_patch(self: DashboardState) -> None:
+    """Re-state every live slot's sub-agent counts in one ``slot_patch`` frame.
+
+    The debounced lifecycle flush is the only caller; idle ticks do not call
+    this method. Counts are derived exactly as in ``serialize_slots``: running
+    agents by effective session and published queued depths by slot.
+
+    Every flush sends all live rows, even when the counts have not moved.
+    Idempotent re-statements correct intermediate per-client snapshots without
+    assuming any earlier broadcast reached every tab. Legacy consumers receive
+    the full list on every flush, so a dropped SSE list is retried on the next
+    lifecycle event rather than remembered as delivered.
+    """
+    # circular import: chat_utils imports this module at load time.
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    subs = getattr(self, "subagents", None)
+    under_construction = getattr(self, "_slots_under_construction", None) or ()
+    queued_by_slot = _published_queued_by_slot(subs)
+    running_by_slot = _running_by_slot(subs)
+    ready = unlisted_ready_workers(self)
+    rows: list[dict[str, Any]] = []
+    for s in self._slots.values():
+        if s.key in under_construction or s.key in ready:
+            continue
+        rows.append(
+            {
+                "key": s.key,
+                **_subagent_row_fields(
+                    s, subs, running_by_slot, queued_by_slot, effective_session_key(s)
+                ),
+            }
+        )
+    if self._has_legacy_slots_audience():
+        self.push_slots_update(legacy_only=True)
+    if self._has_slot_patch_clients():
+        self._send_slot_patch({"slots": rows})
 
 
 def push_slot_removed(self: DashboardState, key: str) -> None:
@@ -695,6 +1005,51 @@ def push_slot_removed(self: DashboardState, key: str) -> None:
         ]
         self._send_slot_patch({"slots": restated, "removed": [key]})
     self._emit_member_slot_transitions()
+    # A close can reach every socket as a patch, with no slots pass after it.
+    crew_api_chat_list_events.observe_soon(self)
+
+
+#: A row outside every Crew Mode tree: no root to name, not a root itself.
+_NO_CREW: tuple[str, bool] = ("", False)
+#: A row outside every mate tree: no ``mate_root``, no ``mate_dispatched_by``.
+_NO_MATE: tuple[str, str] = ("", "")
+
+
+class _LineageSent(NamedTuple):
+    """What :func:`push_lineage_patch` last sent for one row."""
+
+    parent: Any
+    lineage_pending: bool
+    crew_stamps: tuple[str, bool]
+    mate_stamps: tuple[str, str]
+
+
+def _crew_stamps(
+    self: DashboardState, rows: list[dict[str, Any]]
+) -> tuple[dict[str, tuple[str, bool]], dict[str, tuple[str, str]]]:
+    """Each live row's Crew Mode and mate stamps (``crew_mode.live_stamp_rows``).
+
+    *rows* are :meth:`_lineage_rows` with their ``parent`` attached, so the stamps
+    read the same edges the full frame reads. A fault costs the stamps only, as it
+    does in the full frame.
+    """
+    from kiro_crew import crew_mode
+
+    keys = {row["key"] for row in rows}
+    try:
+        stamped = crew_mode.live_stamp_rows(
+            {k: s for k, s in list(self._slots.items()) if k in keys},
+            {row["key"]: row.get("parent") for row in rows},
+            settled=crew_mode.lineage_is_settled(),
+        )
+    except Exception:  # pragma: no cover - a stamp fault must cost the stamp only
+        logger.warning("Crew Mode stamps not restated", exc_info=True)
+        return {}, {}
+    crew = {
+        key: (str(row.get(crew_mode.WORKER_FIELD) or ""), bool(row.get(crew_mode.ROOT_FIELD)))
+        for key, row in stamped.items()
+    }
+    return crew, {key: crew_mode.mate_stamps_of(row) for key, row in stamped.items()}
 
 
 def _has_slot_patch_clients(self: DashboardState) -> bool:
@@ -705,8 +1060,15 @@ def _has_slot_patch_clients(self: DashboardState) -> bool:
 
 
 def _send_slot_patch(self: DashboardState, data: dict[str, Any]) -> None:
-    """Serialize one ``slot_patch`` frame and hand it to patch-capable sockets."""
+    """Serialize one ``slot_patch`` frame and hand it to patch-capable sockets.
+
+    Every ``slot_diff.1`` socket is a patch socket and applies the patch to its
+    list, so each held diff base is marked patched: a resync answered from it
+    would put the old values back (``slots_diff.answer_resync``).
+    """
     _websocket_for(self).send_ws_slot_patch(json.dumps({"type": "slot_patch", "data": data}))
+    for base in (getattr(self, "_slot_diff_bases", None) or {}).values():
+        base.patched = True
 
 
 def ensure_dynamic_card_store(self: DashboardState) -> Any:
@@ -797,9 +1159,26 @@ def push_refresh(self: DashboardState, *kinds: str) -> None:
     client guessing on a timer.
 
     Supported kinds: ``crons``, ``lessons``, ``agents``, ``history``,
-    ``taskrunner``.
+    ``turn_end``, ``taskrunner``, ``mcp_servers``, ``artifact_folders``.
+
+    A lone ``turn_end`` goes through ``refresh_coalesce``, at most one frame per window.
     """
+    if "history" in kinds:
+        # Every tab re-reads the listing on this frame, so it pays an owed listing refresh.
+        self._listing_refresh_owed = False
+    if kinds == (_refresh_coalesce.TURN_END_KIND,):
+        _refresh_coalesce.coalescer_for(self).push()
+        return
     self._broadcast({"_type": "refresh", "kinds": ",".join(kinds)})
+
+
+def push_listing_refresh(self: DashboardState) -> None:
+    """Push a coalesced ``history`` refresh: one frame per window however many tabs open.
+
+    A bulk creator opens slots one at a time, and each tab answers a ``history``
+    frame by re-reading the Older Sessions listing.
+    """
+    _refresh_coalesce.coalescer_for(self, _refresh_coalesce.HISTORY_KIND).push()
 
 
 def push_update_progress(self: DashboardState, step: str, detail: str = "") -> None:
@@ -819,9 +1198,19 @@ def push_update_progress(self: DashboardState, step: str, detail: str = "") -> N
     )
 
 
-def clear_update_progress(self: DashboardState) -> None:
-    """Reset update progress (e.g. after cancel or completion)."""
+def clear_update_progress(self: DashboardState, *, announce: bool = False) -> None:
+    """Reset update progress (e.g. after cancel or completion).
+
+    ``announce`` also tells connected clients, with an ``update_progress`` frame
+    whose step is ``cleared``: an apply that ended without a terminal frame of
+    its own (it was deferred, stopped or found incompatible) would otherwise
+    leave its last ``pulling`` or ``building`` frame on every open tab, and the
+    dashboard would show an install that is not running. A tab opened later
+    reads the cleared value from the status read.
+    """
     self._update_progress = None
+    if announce:
+        self._broadcast({"_type": "update_progress", "step": "cleared", "detail": ""})
 
 
 def _broadcast(self: DashboardState, note: dict[str, Any]) -> None:
@@ -854,20 +1243,34 @@ def _broadcast(self: DashboardState, note: dict[str, Any]) -> None:
                 "slots": slots_list,
                 "yolo": note.get("_yolo", False),
                 "channelTrusted": note.get("channelTrusted", False),
+                "slotsPartial": note.get("slotsPartial", False),
+                "slotsHeldKeys": note.get("slotsHeldKeys", ()),
+                "slotsHoldChannels": note.get("slotsHoldChannels", False),
                 # Consumed by ``_send_ws_all``; never serialized to a client.
                 "_legacy_only": bool(note.get("_legacy_only", False)),
             }
-            # Built by `_slots_ws_frame`, NOT inline: the owner frame in
+            # A coalesced broadcast hands over the frame it already built from
+            # its row texts (``_slots_ws_text``). Any other note is built by
+            # `_slots_ws_frame`, NOT inline: the owner frame in
             # `_do_slots_broadcast` has to carry an identical key set, and it
             # cannot if each site names its own keys. See that function.
-            ws_msg = _slots_ws_frame(
-                slots_list,
-                yolo=bool(ws_data["yolo"]),
-                channel_trusted=bool(ws_data["channelTrusted"]),
-                gitlab_hosts_gen=note.get("gitlabHostsGeneration"),
-                folders=note.get("folders"),
-                folders_gen=note.get("foldersGeneration"),
-                governance_gen=note.get("governanceGeneration"),
+            prebuilt = note.get("_slots_ws_text")
+            ws_msg = (
+                prebuilt
+                if isinstance(prebuilt, str)
+                else _slots_ws_frame(
+                    slots_list,
+                    yolo=bool(ws_data["yolo"]),
+                    channel_trusted=bool(ws_data["channelTrusted"]),
+                    gitlab_hosts_gen=note.get("gitlabHostsGeneration"),
+                    folders=note.get("folders"),
+                    folders_gen=note.get("foldersGeneration"),
+                    governance_gen=note.get("governanceGeneration"),
+                    tags_gen=note.get("tagsGeneration"),
+                    slots_partial=bool(ws_data["slotsPartial"]),
+                    slots_held_keys=ws_data["slotsHeldKeys"],
+                    slots_hold_channels=bool(ws_data["slotsHoldChannels"]),
+                )
             )
         elif msg_type == "slot_title":
             ws_data = {"key": note["key"], "title": note["title"]}
@@ -928,9 +1331,13 @@ def _on_ws_send_done(self: DashboardState, task: asyncio.Task) -> None:
 
 
 def _ws_client_allowed(
-    self: DashboardState, ws: web.WebSocketResponse, msg_type: str, data: object
+    self: DashboardState,
+    ws: web.WebSocketResponse,
+    msg_type: str,
+    data: object,
+    audit_type: str | None = None,
 ) -> bool:
-    return _websocket_for(self)._ws_client_allowed(ws, msg_type, data)
+    return _websocket_for(self)._ws_client_allowed(ws, msg_type, data, audit_type)
 
 
 def _serialize_for_client(
@@ -954,16 +1361,26 @@ def _send_ws_all(self: DashboardState, msg_type: str, data: object, msg: str) ->
 
 
 def _send_ws_owners(
-    self: DashboardState, msg: str, *, skip_slot_patch_clients: bool = False
+    self: DashboardState,
+    msg: str,
+    *,
+    skip_slot_patch_clients: bool = False,
+    skip_slot_diff_clients: bool = False,
 ) -> None:
-    if skip_slot_patch_clients:
-        _websocket_for(self)._send_ws_owners(msg, skip_slot_patch_clients=True)
-    else:
-        _websocket_for(self)._send_ws_owners(msg)
+    skips = {
+        **({"skip_slot_patch_clients": True} if skip_slot_patch_clients else {}),
+        **({"skip_slot_diff_clients": True} if skip_slot_diff_clients else {}),
+    }
+    _websocket_for(self)._send_ws_owners(msg, **skips)
 
 
 def broadcast_ws(self: DashboardState, msg_type: str, data: WsPayload) -> None:
     _websocket_for(self).broadcast_ws(msg_type, data)
+    # A chat's own Crew API stream reads its tool and plan frames here, after the
+    # frame is sent: a type check first, no await and nothing raised.
+    from kiro_crew.dashboard import crew_api_chat_events
+
+    crew_api_chat_events.on_frame(self, msg_type, data)
 
 
 def broadcast_context_usage(self: DashboardState, slot_key: str, payload: dict) -> None:
@@ -974,8 +1391,28 @@ async def deliver_ws_owners(self: DashboardState, msg_type: str, data: WsPayload
     return await _websocket_for(self).deliver_ws_owners(msg_type, data)
 
 
+async def deliver_ws_owners_bytes(self: DashboardState, payload: bytes) -> int:
+    return await _websocket_for(self).deliver_ws_owners_bytes(payload)
+
+
+async def deliver_ws_host_owners(self: DashboardState, msg_type: str, data: WsPayload) -> int:
+    return await _websocket_for(self).deliver_ws_host_owners(msg_type, data)
+
+
+async def deliver_ws_host_owners_bytes(self: DashboardState, payload: bytes) -> int:
+    return await _websocket_for(self).deliver_ws_host_owners_bytes(payload)
+
+
 def broadcast_ws_owners(self: DashboardState, msg_type: str, data: WsPayload) -> None:
     _websocket_for(self).broadcast_ws_owners(msg_type, data)
+
+
+def hold_turn_heartbeat(self: DashboardState, holder: object, slot_key: str) -> None:
+    _websocket_for(self).turn_heartbeat.hold(holder, slot_key)
+
+
+def release_turn_heartbeat(self: DashboardState, holder: object) -> None:
+    _websocket_for(self).turn_heartbeat.release(holder)
 
 
 def ws_client_count(self: DashboardState) -> int:
@@ -986,8 +1423,54 @@ def dashboard_user_ws_count(self: DashboardState) -> int:
     return _websocket_for(self).dashboard_user_ws_count()
 
 
-def broadcast_browser_event(self: DashboardState, event_type: str, data: dict) -> None:
-    _websocket_for(self).broadcast_browser_event(event_type, data)
+def set_fold_delta_capable(self: DashboardState, ws: web.WebSocketResponse, capable: bool) -> bool:
+    return _websocket_for(self).set_fold_delta_capable(ws, capable)
+
+
+def set_fold_apply_capable(self: DashboardState, ws: web.WebSocketResponse, capable: bool) -> bool:
+    return _websocket_for(self).set_fold_apply_capable(ws, capable)
+
+
+def broadcast_slot_fold(
+    self: DashboardState, slot: str, legacy: WsPayload, delta: WsPayload | None
+) -> None:
+    _websocket_for(self).broadcast_slot_fold(slot, legacy, delta)
+
+
+def set_fold_watch(
+    self: DashboardState, ws: web.WebSocketResponse, slots: object
+) -> frozenset[str]:
+    return _websocket_for(self).set_fold_watch(ws, slots)
+
+
+def set_chunk_scope_capable(self: DashboardState, ws: web.WebSocketResponse, capable: bool) -> bool:
+    return _websocket_for(self).set_chunk_scope_capable(ws, capable)
+
+
+def set_chunk_watch(self: DashboardState, ws: web.WebSocketResponse, slots: object) -> dict | None:
+    def running(key: str) -> bool:
+        # A linked channel turn streams with ``running`` false, so it counts too
+        # (the same effective-running rule as the slot-detail endpoint).
+        slot = self.get_slot(key)
+        if slot is None:
+            return False
+        return bool(getattr(slot, "running", False) or getattr(slot, "linked_turn_running", False))
+
+    return _websocket_for(self).set_chunk_watch(ws, slots, running)
+
+
+def fold_watch_routing(self: DashboardState) -> tuple[bool, bool, frozenset[str]]:
+    return _websocket_for(self).fold_watch_routing()
+
+
+def fold_apply_watch(self: DashboardState) -> frozenset[str]:
+    return _websocket_for(self).fold_apply_watch()
+
+
+def add_fold_watch_listener(
+    self: DashboardState, listener: Callable[[], None]
+) -> Callable[[], None]:
+    return _websocket_for(self).add_fold_watch_listener(listener)
 
 
 def register_ws(self: DashboardState, ws: web.WebSocketResponse, *, owner: bool = False) -> None:
@@ -1027,4 +1510,18 @@ def broadcast_ws_subagent_subscribers(self: DashboardState, msg_type: str, data:
 
 
 async def close_all_ws(self: DashboardState) -> None:
+    _send_pending_refreshes(self)
     await _websocket_for(self).close_all_ws()
+
+
+async def close_ws_for_shutdown(self: DashboardState) -> None:
+    """Close the sockets at the start of a stop; ``close_all_ws`` still runs later."""
+    _send_pending_refreshes(self)
+    await _websocket_for(self).close_ws_for_shutdown()
+
+
+def _send_pending_refreshes(self: DashboardState) -> None:
+    # Send any pending coalesced refresh frame before the sockets close.
+    for coalescer in (self._refresh_coalescer, self._history_coalescer):
+        if coalescer is not None:
+            coalescer.shutdown()

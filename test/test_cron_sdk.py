@@ -13,31 +13,27 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from kiro_crew.apps.cron_sdk import CronSDK
 from kiro_crew.cron import CronService
 from kiro_crew.llm_helpers import ToolApprovalPolicy
+from kiro_crew.testing.wait import await_until
+
+pytestmark = pytest.mark.usefixtures("command_crons_run_here")
 
 
 def _run(value: Any) -> Any:
     """Passthrough for the synchronous CronSDK mutation API.
 
-    The public ``CronSDK`` mutation methods (``add_job`` / ``remove_job`` /
-    ``update_job`` / ``remove_all``) are synchronous (they preserve the
-    published App Kit contract; loop-native callers use the ``*_async``
-    siblings). These unit tests exercise them against a mock service on a
-    loop-less thread, so ``sdk.add_job(...)`` already returns its result
-    directly — this wrapper simply returns it (kept so call sites read
-    uniformly and any raised ``ValueError`` still surfaces from the argument
-    evaluation).
+    The ``CronSDK`` mutation methods are synchronous (the App Kit contract), so this
+    only returns the result; it keeps call sites uniform.
     """
     return value
 
-# ---------------------------------------------------------------------------
 # Mock CronService and CronJob
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -162,9 +158,7 @@ class MockCronService:
         return self.update_job(job_id, **kwargs)
 
 
-# ---------------------------------------------------------------------------
 # Strategies
-# ---------------------------------------------------------------------------
 
 def _app_name() -> st.SearchStrategy[str]:
     return st.from_regex(r"[a-z][a-z0-9-]{2,12}", fullmatch=True)
@@ -187,9 +181,7 @@ def _env_dict() -> st.SearchStrategy[dict[str, str]]:
     return st.dictionaries(key, val, max_size=3)
 
 
-# ---------------------------------------------------------------------------
 # Property 3: Cron job creation preserves ownership and fields
-# ---------------------------------------------------------------------------
 
 
 class TestCronJobCreation:
@@ -219,6 +211,7 @@ class TestCronJobCreation:
             name=job_name,
             message="test",
             cron_expr="* * * * *",
+            agent="app-agent",
             agent_sequence=agent_seq,
             env=env,
             persistent_session=persistent,
@@ -241,6 +234,7 @@ class TestCronJobCreation:
             message="",
             cron_expr="0 22 * * *",
             enabled=False,
+            agent="app-agent",
         ))
 
         assert job.enabled is False
@@ -251,7 +245,7 @@ class TestCronJobCreation:
         svc = MockCronService()
         sdk = CronSDK("my-app", svc)
 
-        job = _run(sdk.add_job(name="my-app/refresh", message="go", cron_expr="* * * * *"))
+        job = _run(sdk.add_job(name="my-app/refresh", message="go", cron_expr="* * * * *", agent="app-agent"))
 
         assert job.enabled is True
         assert getattr(job, "user_paused", False) is False
@@ -267,6 +261,7 @@ class TestCronJobCreation:
             message="",
             cron_expr="0 22 * * *",
             enabled=False,
+            agent="app-agent",
         ))
         assert job.enabled is False
 
@@ -279,20 +274,14 @@ class TestCronJobCreation:
         assert updated in svc.list_jobs()
 
 
-# ---------------------------------------------------------------------------
 # Calendar fields (timezone / skip_dates) are settable AT CREATE
-# ---------------------------------------------------------------------------
 
 
 class TestCronCalendarFieldsOnCreate:
     """``timezone``/``skip_dates`` reach ``CronService.add_job`` from the SDK.
 
-    The gap this closes: ``_add_job_kwargs`` was a closed allowlist that
-    omitted both fields, so an app could only ever create jobs with an empty
-    timezone -- resolving to UTC at fire time -- and had to issue a SECOND
-    ``update_job`` write to correct it. That second write is exactly the
-    half-formed-job window the single locked build+persist exists to remove: a
-    "run at 06:00 local" job briefly exists as 06:00 UTC.
+    Without them an app needs a second ``update_job`` write, and in between a
+    "run at 06:00 local" job exists as 06:00 UTC.
     """
 
     def test_add_job_threads_timezone_and_skip_dates(self) -> None:
@@ -306,6 +295,7 @@ class TestCronCalendarFieldsOnCreate:
             cron_expr="0 6 * * *",
             timezone="America/Los_Angeles",
             skip_dates=["2026-12-25"],
+            agent="app-agent",
         ))
 
         assert job.timezone == "America/Los_Angeles"
@@ -318,6 +308,7 @@ class TestCronCalendarFieldsOnCreate:
 
         job = _run(sdk.add_job(
             name="digest-app/daily", message="go", cron_expr="0 6 * * *",
+            agent="app-agent",
         ))
 
         assert job.timezone == ""
@@ -335,6 +326,7 @@ class TestCronCalendarFieldsOnCreate:
             cron_expr="0 6 * * *",
             timezone="Australia/Sydney",
             skip_dates=["2026-01-01", "2026-01-26"],
+            agent="app-agent",
         )
 
         assert job.timezone == "Australia/Sydney"
@@ -351,6 +343,7 @@ class TestCronCalendarFieldsOnCreate:
             message="go",
             cron_expr="0 6 * * *",
             timezone="Europe/Berlin",
+            agent="app-agent",
         )
 
         assert job is not None
@@ -381,6 +374,7 @@ class TestCronCalendarFieldsAgainstRealService:
             cron_expr="0 6 * * *",
             timezone="America/Los_Angeles",
             skip_dates=["2026-12-25"],
+            agent="app-agent",
         )
 
         assert job.timezone == "America/Los_Angeles"
@@ -404,6 +398,7 @@ class TestCronCalendarFieldsAgainstRealService:
                 message="go",
                 cron_expr="0 6 * * *",
                 timezone="Mars/Olympus_Mons",
+                agent="app-agent",
             )
 
         assert svc.list_jobs(include_disabled=True) == []
@@ -420,23 +415,40 @@ class TestCronCalendarFieldsAgainstRealService:
                 message="go",
                 cron_expr="0 6 * * *",
                 skip_dates=["25/12/2026"],
+                agent="app-agent",
             )
 
         assert svc.list_jobs(include_disabled=True) == []
+
+    @pytest.mark.asyncio
+    async def test_a_same_named_job_another_owner_holds_does_not_block_the_app(
+        self, tmp_path: Path
+    ) -> None:
+        """Names are not unique in the store: only this app's own job counts."""
+        svc = self._service(tmp_path)
+        svc.add_job(name="digest-app/daily", message="the user's own", cron_expr="0 7 * * *")
+        sdk = CronSDK("digest-app", svc)
+
+        job = await sdk.add_job_if_absent_async(
+            name="digest-app/daily", message="go", cron_expr="0 6 * * *",
+            agent="app-agent",
+        )
+
+        assert job is not None
+        assert job.created_by == "app:digest-app"
+        assert [j.id for j in sdk.list_jobs()] == [job.id]
+        again = await sdk.add_job_if_absent_async(
+            name="digest-app/daily", message="go", cron_expr="0 6 * * *",
+            agent="app-agent",
+        )
+        assert again is None
 
 
 class TestCronApprovalAndTimeoutFieldsOnCreate:
     """``approval_mode``/``timeout_secs``/``timeout`` reach the service from the SDK.
 
-    The gap this closes is the same shape as the calendar-field gap above:
-    ``_add_job_kwargs`` was a closed allowlist, so passing any of these three
-    to an ``add_job*`` method was a ``TypeError`` and an app could only get
-    them onto a job with a SECOND ``update_job`` write.
-
-    For ``approval_mode`` that second write is not merely inelegant. The job
-    exists on disk with hook-based approval until it lands, so a due-scan in
-    that window runs the job under a mode the app did not ask for, and an
-    unattended agent job stalls on a prompt nobody answers.
+    A second ``update_job`` write would leave a window where a due-scan runs the job
+    with hook-based approval, and an unattended job stalls on a prompt nobody answers.
     """
 
     def test_add_job_threads_approval_mode(self) -> None:
@@ -449,6 +461,7 @@ class TestCronApprovalAndTimeoutFieldsOnCreate:
             message="summarise the last 24 hours",
             every_secs=3600,
             approval_mode="auto",
+            agent="app-agent",
         ))
 
         assert job.approval_mode == "auto"
@@ -460,6 +473,7 @@ class TestCronApprovalAndTimeoutFieldsOnCreate:
 
         job = _run(sdk.add_job(
             name="digest-app/attended", message="go", every_secs=3600,
+            agent="app-agent",
         ))
 
         assert job.approval_mode == ""
@@ -475,6 +489,7 @@ class TestCronApprovalAndTimeoutFieldsOnCreate:
             message="go",
             every_secs=3600,
             approval_mode="auto",
+            agent="app-agent",
         )
 
         assert job.approval_mode == "auto"
@@ -495,6 +510,7 @@ class TestCronApprovalAndTimeoutFieldsOnCreate:
             message="go",
             every_secs=3600,
             approval_mode="auto",
+            agent="app-agent",
         )
 
         assert job is not None
@@ -524,6 +540,7 @@ class TestCronApprovalAndTimeoutFieldsOnCreate:
 
         job = _run(sdk.add_job(
             name="digest-app/probe", message="go", every_secs=3600,
+            agent="app-agent",
         ))
 
         assert job.timeout_secs == 1800
@@ -590,6 +607,7 @@ class TestCronApprovalAndTimeoutFieldsAgainstRealService:
             message="summarise the last 24 hours",
             every_secs=3600,
             approval_mode="auto",
+            agent="app-agent",
         )
 
         assert job.approval_mode == "auto"
@@ -613,6 +631,7 @@ class TestCronApprovalAndTimeoutFieldsAgainstRealService:
                 message="go",
                 every_secs=3600,
                 approval_mode="yolo",
+                agent="app-agent",
             )
 
         assert svc.list_jobs(include_disabled=True) == []
@@ -649,6 +668,7 @@ class TestCronApprovalAndTimeoutFieldsAgainstRealService:
                 message="go",
                 every_secs=3600,
                 timeout_secs=99999,
+                agent="app-agent",
             )
 
         assert svc.list_jobs(include_disabled=True) == []
@@ -658,13 +678,9 @@ class TestCronApprovalAndTimeoutFieldsAgainstRealService:
     ) -> None:
         """Why ``timeout`` is threaded alongside ``timeout_secs``.
 
-        ``build_job`` cross-checks the wake budget against the subprocess
-        timeout, falling back to 300s for a command when that is unset. So on a
-        command job a short budget is REFUSED unless the pair is set together,
-        and threading only ``timeout_secs`` would leave an app unable to create
-        a command job with a budget under 305s at all. Both arms are asserted:
-        a test that only showed the refusal would also pass if the create path
-        rejected every budget.
+        ``build_job`` checks the wake budget against the subprocess timeout (300s
+        default for a command), so a command budget under 305s needs both. Both arms
+        are asserted: the refusal alone would pass if every budget were rejected.
         """
         svc = self._service(tmp_path)
         sdk = CronSDK("digest-app", svc)
@@ -695,21 +711,20 @@ class TestCronApprovalAndTimeoutFieldsAgainstRealService:
     ) -> None:
         """The reason an app wants this field, measured rather than asserted.
 
-        Takes the job the SDK actually persisted and feeds it to the real
-        gateway cron callback, then reads what that callback hands the agent
-        stream. ``auto`` must yield AUTO_APPROVE with no approval callback --
-        that absent callback is what "unattended" means. Both modes are
-        checked, because the auto arm alone would also pass on a callback that
-        never installed an approval hook for anything.
+        Feeds the persisted job to the real gateway cron callback. ``auto`` must yield
+        AUTO_APPROVE with an approver that approves on its own; both modes are checked, since the auto
+        arm alone would pass on a callback that never installs an approval hook.
         """
         svc = self._service(tmp_path)
         sdk = CronSDK("digest-app", svc)
         unattended = sdk.add_job(
             name="digest-app/unattended", message="go",
             every_secs=3600, approval_mode="auto",
+            agent="app-agent",
         )
         attended = sdk.add_job(
             name="digest-app/attended", message="go", every_secs=3600,
+            agent="app-agent",
         )
 
         def _dispatch(job: Any) -> dict[str, Any]:
@@ -729,6 +744,7 @@ class TestCronApprovalAndTimeoutFieldsAgainstRealService:
             gw._owner_id = "U000"
             gw.subagent_mgr = None
             gw._cron_injecting = {}
+            gw._cron_runs_holding = set()
             gw._no_crons = False
             gw.sessions.get_or_create = AsyncMock(return_value=(MagicMock(), True, False))
             gw.sessions.release = MagicMock()
@@ -753,7 +769,7 @@ class TestCronApprovalAndTimeoutFieldsAgainstRealService:
             # re-measure the gate.
             with patch("kiro_crew.slack.gateway.stream_and_collect", fake_stream), patch(
                 "kiro_crew.slack.gateway.vet_job_at_fire_time", lambda _job: None
-            ), patch(
+            ), inline_cron_gate_pool(), patch(
                 "kiro_crew.slack.gateway.CronService"
             ) as mock_cron_cls:
 
@@ -777,16 +793,19 @@ class TestCronApprovalAndTimeoutFieldsAgainstRealService:
 
         auto = _dispatch(unattended)
         assert auto["approval_policy"] == ToolApprovalPolicy.AUTO_APPROVE
-        assert auto["on_tool_approval"] is None
+        # The approver re-checks ``auto`` per request (RFC LTS edition D9): it
+        # approves while the policy allows it, without asking anyone.
+        assert asyncio.run(auto["on_tool_approval"](MagicMock())) is True
 
         hook = _dispatch(attended)
         assert hook["approval_policy"] == ToolApprovalPolicy.HOOK_BASED
         assert hook["on_tool_approval"] is not None
+        # The gate's app-own-tools grant reads the job's host-written stamp from the
+        # run, in either mode; the agent half is what the client ran (a mock: none).
+        assert auto["app_run"] == hook["app_run"] == ("digest-app", "")
 
 
-# ---------------------------------------------------------------------------
 # Property 4: Cron ownership enforcement on mutations
-# ---------------------------------------------------------------------------
 
 
 class TestCronOwnershipEnforcement:
@@ -806,7 +825,7 @@ class TestCronOwnershipEnforcement:
         sdk_a = CronSDK(app_a, svc)
         sdk_b = CronSDK(app_b, svc)
 
-        job = _run(sdk_a.add_job(name="test-job", message="msg", cron_expr="* * * * *"))
+        job = _run(sdk_a.add_job(name="test-job", message="msg", cron_expr="* * * * *", agent="app-agent"))
 
         with pytest.raises(PermissionError):
             _run(sdk_b.remove_job(job.id))
@@ -825,7 +844,7 @@ class TestCronOwnershipEnforcement:
         sdk_a = CronSDK(app_a, svc)
         sdk_b = CronSDK(app_b, svc)
 
-        job = _run(sdk_a.add_job(name="test-job", message="msg", cron_expr="* * * * *"))
+        job = _run(sdk_a.add_job(name="test-job", message="msg", cron_expr="* * * * *", agent="app-agent"))
 
         with pytest.raises(PermissionError):
             _run(sdk_b.update_job(job.id, message="hacked"))
@@ -834,9 +853,7 @@ class TestCronOwnershipEnforcement:
         assert svc._jobs[0].message == "msg"
 
 
-# ---------------------------------------------------------------------------
 # Property 5: Cron list filtering by owner
-# ---------------------------------------------------------------------------
 
 
 class TestCronListFiltering:
@@ -864,17 +881,15 @@ class TestCronListFiltering:
         sdk_b = CronSDK(app_b, svc)
 
         for i in range(n_a):
-            _run(sdk_a.add_job(name=f"a-job-{i}", message="a", cron_expr="* * * * *"))
+            _run(sdk_a.add_job(name=f"a-job-{i}", message="a", cron_expr="* * * * *", agent="app-agent"))
         for i in range(n_b):
-            _run(sdk_b.add_job(name=f"b-job-{i}", message="b", cron_expr="* * * * *"))
+            _run(sdk_b.add_job(name=f"b-job-{i}", message="b", cron_expr="* * * * *", agent="app-agent"))
 
         assert len(sdk_a.list_jobs()) == n_a
         assert len(sdk_b.list_jobs()) == n_b
 
 
-# ---------------------------------------------------------------------------
 # Property 6: Cron remove_all completeness
-# ---------------------------------------------------------------------------
 
 
 class TestCronRemoveAll:
@@ -891,7 +906,7 @@ class TestCronRemoveAll:
         sdk = CronSDK(app_name, svc)
 
         for i in range(n_jobs):
-            _run(sdk.add_job(name=f"job-{i}", message="msg", cron_expr="* * * * *"))
+            _run(sdk.add_job(name=f"job-{i}", message="msg", cron_expr="* * * * *", agent="app-agent"))
 
         assert len(sdk.list_jobs()) == n_jobs
         removed = _run(sdk.remove_all())
@@ -909,17 +924,15 @@ class TestCronRemoveAll:
         sdk_a = CronSDK(app_a, svc)
         sdk_b = CronSDK(app_b, svc)
 
-        _run(sdk_a.add_job(name="a-job", message="a", cron_expr="* * * * *"))
-        _run(sdk_b.add_job(name="b-job", message="b", cron_expr="* * * * *"))
+        _run(sdk_a.add_job(name="a-job", message="a", cron_expr="* * * * *", agent="app-agent"))
+        _run(sdk_b.add_job(name="b-job", message="b", cron_expr="* * * * *", agent="app-agent"))
 
         _run(sdk_a.remove_all())
         assert len(sdk_a.list_jobs()) == 0
         assert len(sdk_b.list_jobs()) == 1
 
 
-# ---------------------------------------------------------------------------
 # Storage-layer command/script vetting (deny-by-default)
-# ---------------------------------------------------------------------------
 
 
 class TestCronVettingDenyPath:
@@ -1018,7 +1031,7 @@ class TestOwnedCronToggle:
 
     def test_toggle_preserves_id_and_fields(self, service):
         sdk = CronSDK("example", service)
-        job = sdk.add_job(name="example/daily", message="hello", every_secs=600)
+        job = sdk.add_job(name="example/daily", message="hello", every_secs=600, agent="app-agent")
         assert sdk.set_enabled(job.id, False) is True
         saved = json.loads(service._path.read_text(encoding="utf-8"))["jobs"][0]
         assert (saved["id"], saved["enabled"], saved["user_paused"]) == (job.id, False, True)
@@ -1032,7 +1045,7 @@ class TestOwnedCronToggle:
 
         audit = Mock()
         monkeypatch.setattr("kiro_crew.apps.cron_sdk.sel", lambda: audit)
-        other = CronSDK("other", service).add_job(name="other/job", message="hello", every_secs=600)
+        other = CronSDK("other", service).add_job(name="other/job", message="hello", every_secs=600, agent="app-agent")
         sdk = CronSDK("example", service)
         before = service._path.read_bytes()
         for job_id in [other.id, "missing"]:
@@ -1043,7 +1056,7 @@ class TestOwnedCronToggle:
 
     def test_owner_is_rechecked_after_store_reload(self, service):
         sdk = CronSDK("example", service)
-        job = sdk.add_job(name="example/job", message="hello", every_secs=600)
+        job = sdk.add_job(name="example/job", message="hello", every_secs=600, agent="app-agent")
         state = json.loads(service._path.read_text(encoding="utf-8"))
         state["jobs"][0]["created_by"] = "app:other"
         service._path.write_text(json.dumps(state), encoding="utf-8")
@@ -1057,7 +1070,7 @@ class TestOwnedCronToggle:
         from kiro_crew.apps.cron_sdk import CronSyncOnLoopError
 
         sdk = CronSDK("example", service)
-        job = await sdk.add_job_async(name="example/job", message="hello", every_secs=600)
+        job = await sdk.add_job_async(name="example/job", message="hello", every_secs=600, agent="app-agent")
         with pytest.raises(CronSyncOnLoopError, match="set_enabled_async"):
             sdk.set_enabled(job.id, False)
         assert await sdk.set_enabled_async(job.id, False)
@@ -1071,7 +1084,7 @@ class TestOwnedCronToggle:
     @pytest.mark.parametrize("field,value", [("enabled", False), ("user_paused", True)])
     def test_pause_update_is_not_silently_ignored(self, service, field, value):
         sdk = CronSDK("example", service)
-        job = sdk.add_job(name="example/job", message="hello", every_secs=600)
+        job = sdk.add_job(name="example/job", message="hello", every_secs=600, agent="app-agent")
         before = service._path.read_bytes()
         with pytest.raises(ValueError, match="set_enabled"):
             sdk.update_job(job.id, message="changed", **{field: value})
@@ -1084,7 +1097,7 @@ class TestOwnedCronToggle:
         import asyncio
 
         sdk = CronSDK("example", service)
-        job = await sdk.add_job_async(name="example/job", message="hello", every_secs=600)
+        job = await sdk.add_job_async(name="example/job", message="hello", every_secs=600, agent="app-agent")
         before = await asyncio.to_thread(service._path.read_bytes)
         with pytest.raises(ValueError, match="set_enabled"):
             await sdk.update_job_async(job.id, message="changed", **{field: value})
@@ -1095,3 +1108,57 @@ class TestOwnedCronToggle:
     def test_toggle_requires_boolean(self, service, value):
         with pytest.raises(ValueError, match="boolean"):
             CronSDK("example", service).set_enabled("missing", value)
+
+
+class TestOwnedCronRunNow:
+    """``run_job_async`` against a real service; only the run's body is replaced."""
+
+    @pytest.fixture
+    def service(self, tmp_path):
+        svc = CronService(base_dir=tmp_path)
+        svc._dir.mkdir(parents=True, exist_ok=True)
+        return svc
+
+    @pytest.mark.asyncio
+    async def test_an_owned_job_runs_once_and_keeps_its_schedule(self, service):
+        sdk = CronSDK("example", service)
+        job = await sdk.add_job_async(name="example/job", message="hello", every_secs=600, agent="app-agent")
+        with patch.object(service, "_run_job_isolated") as run:
+            assert await sdk.run_job_async(job.id) is True
+            # The claim is taken before the first await, so the run is in flight.
+            dispatched = service._claims[job.id].task
+            assert await sdk.run_job_async(job.id) is False
+            assert await await_until(dispatched, what="the manual run") is True
+        assert [(c.args[0].id, c.args[1].trigger) for c in run.await_args_list] == [
+            (job.id, "manual")
+        ]
+        assert job.id not in service._claims
+        assert service.get_job(job.id).schedule.every_secs == 600
+
+    @pytest.mark.asyncio
+    async def test_a_foreign_job_is_refused_and_audited(self, service, monkeypatch):
+        audit = MagicMock()
+        monkeypatch.setattr("kiro_crew.apps.cron_sdk.sel", lambda: audit)
+        other = await CronSDK("other", service).add_job_async(
+            name="other/job", message="hello", every_secs=600,
+            agent="app-agent",
+        )
+        with pytest.raises(PermissionError):
+            await CronSDK("example", service).run_job_async(other.id)
+        assert audit.log_api_access.call_args.kwargs["outcome"] == "denied"
+        assert not service.is_running(other.id)
+
+    @pytest.mark.asyncio
+    async def test_the_run_rechecks_the_owner_in_the_store(self, service):
+        sdk = CronSDK("example", service)
+        job = await sdk.add_job_async(name="example/job", message="hello", every_secs=600, agent="app-agent")
+        state = json.loads(await asyncio.to_thread(service._path.read_text, encoding="utf-8"))
+        state["jobs"][0]["created_by"] = "app:other"
+        await asyncio.to_thread(service._path.write_text, json.dumps(state), encoding="utf-8")
+        with patch.object(service, "_run_job_isolated") as run:
+            # The SDK's own check reads the cache, which still names this app.
+            assert await sdk.run_job_async(job.id) is True
+            dispatched = service._claims[job.id].task
+            assert await await_until(dispatched, what="the manual run") is False
+        run.assert_not_awaited()
+        assert job.id not in service._claims

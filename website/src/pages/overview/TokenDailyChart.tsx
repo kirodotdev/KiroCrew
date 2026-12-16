@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import { formatCost } from '../../utils/formatCost'
 import SimpleSelect from '../../components/SimpleSelect'
 
 import { i18nT } from '../../i18n/t'
+import { fmtCompact } from '../../i18n/format'
+import { parseLocalDay } from '../telemetryRange'
 export type TokenBucket = {
   input: number
   output: number
@@ -34,10 +37,16 @@ function emptyBucket(): TokenBucket {
   return { input: 0, output: 0, cacheCreate: 0, cacheRead: 0, costUsd: 0 }
 }
 
-function fmtNum(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(n)
+const DAY_MS = 86_400_000
+
+/**
+ * The *n* calendar days ending at *end* (`YYYY-MM-DD`), oldest first. Stepped in
+ * UTC on the date alone, so no time zone or DST shift can skip or repeat a day.
+ */
+export function calendarDays(end: string, n: number): string[] {
+  const [y, m, d] = end.split('-').map(Number)
+  const last = Date.UTC(y, m - 1, d)
+  return Array.from({ length: n }, (_, i) => new Date(last - (n - 1 - i) * DAY_MS).toISOString().slice(0, 10))
 }
 
 /**
@@ -99,6 +108,46 @@ function FilterSelect({
   )
 }
 
+/** One day's figures: the tooltip's content, and the screen-reader list's. */
+function DayFigures({
+  d,
+  providerSel,
+  modelSel,
+}: {
+  d: TokenBucket & { date: string }
+  providerSel: string
+  modelSel: string
+}) {
+  return (
+    <>
+      <div className="font-medium">{d.date}</div>
+      <div>{i18nT('pages.overview.tokenDailyChart.in_out', { input: fmtCompact(d.input), output: fmtCompact(d.output) })}</div>
+      {d.cacheRead > 0 && <div>{i18nT('pages.overview.tokenDailyChart.cache_read')} {fmtCompact(d.cacheRead)}</div>}
+      {d.cacheCreate > 0 && <div>{i18nT('pages.overview.tokenDailyChart.cache_create')} {fmtCompact(d.cacheCreate)}</div>}
+      {d.costUsd > 0 && <div>{i18nT('pages.overview.tokenDailyChart.cost')} {formatCost(d.costUsd)}</div>}
+      {(providerSel !== ALL || modelSel !== ALL) && (
+        <div className="mt-1 pt-1 border-t border-border text-muted">
+          {providerSel !== ALL && <div>{i18nT('pages.overview.tokenDailyChart.provider_2')} {providerSel}</div>}
+          {modelSel !== ALL && <div>{i18nT('pages.overview.tokenDailyChart.model_2')} {modelSel}</div>}
+        </div>
+      )}
+    </>
+  )
+}
+
+/** DayFigures' lines as one string: the keyboard slider's value text. */
+function dayFiguresText(d: TokenBucket & { date: string }, providerSel: string, modelSel: string): string {
+  return [
+    d.date,
+    i18nT('pages.overview.tokenDailyChart.in_out', { input: fmtCompact(d.input), output: fmtCompact(d.output) }),
+    d.cacheRead > 0 && `${i18nT('pages.overview.tokenDailyChart.cache_read')} ${fmtCompact(d.cacheRead)}`,
+    d.cacheCreate > 0 && `${i18nT('pages.overview.tokenDailyChart.cache_create')} ${fmtCompact(d.cacheCreate)}`,
+    d.costUsd > 0 && `${i18nT('pages.overview.tokenDailyChart.cost')} ${formatCost(d.costUsd)}`,
+    providerSel !== ALL && `${i18nT('pages.overview.tokenDailyChart.provider_2')} ${providerSel}`,
+    modelSel !== ALL && `${i18nT('pages.overview.tokenDailyChart.model_2')} ${modelSel}`,
+  ].filter(Boolean).join('. ')
+}
+
 /**
  * Stacked bar chart of daily token usage with cascading provider/model
  * filters. The model dropdown narrows to only models that have actually
@@ -110,14 +159,19 @@ export function TokenDailyChart({
   providers,
   models,
   providerModels,
+  endDate,
 }: {
   history: TokenDay[]
   providers?: string[]
   models?: string[]
   providerModels?: Record<string, string[]>
+  /** The gateway's local day (`YYYY-MM-DD`): the last bar, recorded or not. */
+  endDate?: string
 }) {
   const [providerSel, setProviderSel] = useState<string>(ALL)
   const [modelSel, setModelSel] = useState<string>(ALL)
+  // The day the keyboard slider selected; null shows no tooltip.
+  const [day, setDay] = useState<number | null>(null)
 
   // Provider option list: prefer the explicit API list, else derive from
   // whatever shows up in the daily entries (back-compat with old payloads).
@@ -158,14 +212,44 @@ export function TokenDailyChart({
   const effectiveModel =
     modelSel !== ALL && !modelOpts.includes(modelSel) ? ALL : modelSel
 
-  const recent = useMemo(
-    () => history.slice(-14).map(d => ({ date: d.date, ...filterDay(d, providerSel, effectiveModel) })),
-    [history, providerSel, effectiveModel],
-  )
+  // The history lists only the days that recorded a turn, so its last 14 entries
+  // can span weeks; drawn as 14 equal bars, a quiet stretch vanished and the axis
+  // read as two busy weeks in a row. The bars are the 14 calendar days ending at
+  // the gateway's day (or the last recorded day), with a day that recorded
+  // nothing drawn empty.
+  const end = endDate && parseLocalDay(endDate) ? endDate : history[history.length - 1]?.date
+  const recent = useMemo(() => {
+    if (!end || !parseLocalDay(end)) {
+      return history.slice(-14).map(d => ({ date: d.date, ...filterDay(d, providerSel, effectiveModel) }))
+    }
+    const byDate = new Map(history.map(d => [d.date, d]))
+    return calendarDays(end, 14).map(date => {
+      const d = byDate.get(date)
+      return { date, ...(d ? filterDay(d, providerSel, effectiveModel) : emptyBucket()) }
+    })
+  }, [history, end, providerSel, effectiveModel])
   const maxTokens = Math.max(
     ...recent.map(d => d.input + d.output + d.cacheCreate + d.cacheRead),
     1,
   )
+
+  // The keyboard path to each day's figures, as on the Spend over time chart: the
+  // bar row is one slider, the arrows step the day, Home/End jump, Escape hides the
+  // tooltip, and the value text reads the selected day out.
+  const last = recent.length - 1
+  const selected = day ?? last
+  const stepTo = (e: KeyboardEvent) => {
+    const next =
+      e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? Math.max(0, selected - 1)
+      : e.key === 'ArrowRight' || e.key === 'ArrowUp' ? Math.min(last, selected + 1)
+      : e.key === 'Home' ? 0
+      : e.key === 'End' ? last
+      : e.key === 'Escape' ? null
+      : undefined
+    if (next === undefined) return
+    e.preventDefault()
+    setDay(next)
+  }
 
   return (
     <div>
@@ -180,15 +264,30 @@ export function TokenDailyChart({
           )}
         </div>
       )}
-      {/* Bar chart */}
-      <div className="flex items-stretch gap-1 h-32 mb-3">
-        {recent.map(d => {
+      {/* Bar chart: one keyboard stop. The selected day's tooltip shows only for
+          keyboard focus (`:focus-visible`); a mouse click or a tap still shows
+          just the hovered day's. */}
+      <div
+        className="flex items-stretch gap-1 h-32 mb-3 group/days rounded outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)]"
+        role="slider"
+        tabIndex={0}
+        aria-label={i18nT('pages.overview.usageTab.daily_token_usage')}
+        aria-orientation="horizontal"
+        aria-valuemin={0}
+        aria-valuemax={last}
+        aria-valuenow={selected}
+        aria-valuetext={dayFiguresText(recent[selected], providerSel, effectiveModel)}
+        onKeyDown={stepTo}
+        onFocus={() => setDay(cur => cur ?? last)}
+      >
+        {recent.map((d, i) => {
           const total = d.input + d.output + d.cacheCreate + d.cacheRead
           const pct = (total / maxTokens) * 100
           const inputPct = total > 0 ? (d.input / total) * pct : 0
           const outputPct = total > 0 ? (d.output / total) * pct : 0
           const cacheReadPct = total > 0 ? (d.cacheRead / total) * pct : 0
           const cacheCreatePct = total > 0 ? (d.cacheCreate / total) * pct : 0
+          const slide = last > 0 ? (i / last) * 100 : 50
           return (
             <div key={d.date} className="flex-1 h-full flex flex-col items-center gap-0.5 group relative">
               <div className="w-full flex flex-col justify-end" style={{ height: '100%' }}>
@@ -200,24 +299,29 @@ export function TokenDailyChart({
               {/* Tooltip -- positioned below top to avoid overflow clipping. It keeps an
                 *  UNGATED `:hover` so a tap on a touch screen still shows the
                 *  day's figures: the bar has no click action for iOS to drop,
-                *  and this tooltip is the only place those numbers appear. */}
-              <div className="absolute top-0 left-1/2 -translate-x-1/2 mt-1 hidden [.group:hover_&]:block bg-bg-elevated border border-border rounded px-2 py-1 text-[11px] whitespace-nowrap z-50 shadow-lg pointer-events-none">
-                <div className="font-medium">{d.date}</div>
-                <div>{i18nT('pages.overview.tokenDailyChart.in')} {fmtNum(d.input)} {i18nT('pages.overview.tokenDailyChart.out')} {fmtNum(d.output)}</div>
-                {d.cacheRead > 0 && <div>{i18nT('pages.overview.tokenDailyChart.cache_read')} {fmtNum(d.cacheRead)}</div>}
-                {d.cacheCreate > 0 && <div>{i18nT('pages.overview.tokenDailyChart.cache_create')} {fmtNum(d.cacheCreate)}</div>}
-                {d.costUsd > 0 && <div>{i18nT('pages.overview.tokenDailyChart.cost')} {formatCost(d.costUsd)}</div>}
-                {(providerSel !== ALL || effectiveModel !== ALL) && (
-                  <div className="mt-1 pt-1 border-t border-border text-muted">
-                    {providerSel !== ALL && <div>{i18nT('pages.overview.tokenDailyChart.provider_2')} {providerSel}</div>}
-                    {effectiveModel !== ALL && <div>{i18nT('pages.overview.tokenDailyChart.model_2')} {effectiveModel}</div>}
-                  </div>
-                )}
+                *  and this tooltip is the only place those numbers appear on
+                *  screen. Hidden from assistive technology, which reads the
+                *  same figures from the list after the chart. Under keyboard focus
+                *  only the selected day's shows, over any hovered one. Centred on its
+                *  bar for a pointer; under keyboard focus slid along the row (left-aligned
+                *  on the first day, right-aligned on the last) so the selected day's
+                *  figures stay inside the card. */}
+              <div aria-hidden="true" style={{ ['--slide' as string]: `${slide}%`, ['--shift' as string]: `${-slide}%` }} className={`absolute top-0 left-1/2 -translate-x-1/2 group-focus-visible/days:left-[var(--slide)] group-focus-visible/days:translate-x-[var(--shift)] mt-1 hidden [.group:hover_&]:block ${i === day ? 'group-focus-visible/days:block' : 'group-focus-visible/days:hidden!'} bg-bg-elevated border border-border rounded px-2 py-1 text-[11px] whitespace-nowrap z-50 shadow-lg pointer-events-none`}>
+                <DayFigures d={d} providerSel={providerSel} modelSel={effectiveModel} />
               </div>
             </div>
           )
         })}
       </div>
+      {/* The bars are drawn and the tooltip is hidden from assistive technology,
+          so this list is where a screen reader reads every day's figures. */}
+      <ul className="sr-only">
+        {recent.map(d => (
+          <li key={d.date}>
+            <DayFigures d={d} providerSel={providerSel} modelSel={effectiveModel} />
+          </li>
+        ))}
+      </ul>
       {/* X-axis labels */}
       <div className="flex gap-1 text-[10px] text-muted">
         {recent.map((d, i) => (

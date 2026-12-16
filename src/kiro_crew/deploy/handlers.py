@@ -102,14 +102,19 @@ logger = logging.getLogger(__name__)
 # --- aiohttp adapters ------------------------------------------------------
 
 def _is_internal_secret_request(request: web.Request) -> bool:
-    """True when the request was authenticated via X-Internal-Secret (MCP tool path).
+    """True when the caller is the agent transport (MCP tool path), not the person.
 
-    The server enforces preview-only semantics for internal-secret callers:
-    confirm and override_scan are stripped server-side so the MCP tool can never
-    bypass the two-call confirm gate or override scan findings — those actions
-    require human interaction through the dashboard UI.
+    Two transports carry it: the loopback call with ``X-Internal-Secret``, and the
+    agent socket, which sends a capability and no secret header. The auth
+    middleware marks both ``internal_auth`` once verified, so this reads the mark
+    too, the same rule as ``artifacts_parts.route_plumbing._is_agent_call``.
+
+    The server enforces preview-only semantics for these callers: confirm and
+    override_scan are stripped server-side so the MCP tool can never bypass the
+    two-call confirm gate or override scan findings — those actions require
+    human interaction through the dashboard UI.
     """
-    return "X-Internal-Secret" in request.headers
+    return "X-Internal-Secret" in request.headers or request.get("internal_auth") is True
 
 
 # Default-deny allowlist for internal-secret callers.
@@ -202,6 +207,8 @@ async def _handle_get_config(_request: web.Request) -> web.Response:
     enabled = await asyncio.to_thread(admits_cloud_deployment, "aws")
     if isinstance(cfg, dict):
         cfg = {**cfg, "cloudDeploymentEnabled": enabled}
+        if not enabled:
+            cfg["cloudDeploymentDisabledReason"] = _cloud_denied_reason()
         # The setup guide's optional auto-cleanup step needs a command the user
         # can actually paste, and the browser cannot resolve where the skill is
         # installed — the path differs between a ~/.kirocrew and a ~/.kiro/crew
@@ -249,7 +256,11 @@ async def _handle_deploy(request: web.Request) -> web.Response:
     # this request — the provider-registry call site is offloaded for the same
     # reason.
     reason = await asyncio.to_thread(
-        publish_denied_reason, request, DEPLOY_WEB_PROVIDER_ID
+        publish_denied_reason,
+        request,
+        DEPLOY_WEB_PROVIDER_ID,
+        # _do_deploy checks the publish lists itself.
+        lists_checked_by_caller=True,
     )
     if reason:
         _audit("deploy", "", "denied", error=reason)
@@ -265,7 +276,9 @@ async def _handle_deploy(request: web.Request) -> web.Response:
         return err
     assert params is not None  # _json_body returns (dict, None) on success
     params = _strip_confirm_for_internal(request, params)
-    status, payload = await _do_deploy(params)
+    status, payload = await _do_deploy(
+        params, session_key=request.headers.get("X-Session-Key") or ""
+    )
     return web.json_response(_sanitize_response(payload), status=status)
 
 
@@ -820,7 +833,12 @@ async def _handle_teardown(request: web.Request) -> web.Response:
     try:
         raw = await request.read()
         body = json.loads(raw) if raw else {}
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
+        # Malformed, undecodable, or nested past the recursion limit: no confirm.
+        body = {}
+    if not isinstance(body, dict):
+        # Valid JSON that is not an object (a list, a number) carries no confirm
+        # either; without this ``body.get`` raised and the request answered 500.
         body = {}
     if body.get("confirm") is not True:
         return web.json_response(
@@ -928,7 +946,7 @@ async def _handle_teardown(request: web.Request) -> web.Response:
     # Serialize through the redaction path so handle/resource ids can't bypass.
     from kiro_crew.dashboard.handlers.artifacts import _serialize
 
-    serialized = _serialize(art, include_content=True)
+    serialized = await asyncio.to_thread(_serialize, art, include_content=True)
     redacted_meta = serialized.get("webapp_metadata") or {}
     redacted_teardown = redacted_meta.get("teardown") or {}
     redacted_resources = (redacted_meta.get("architecture") or {}).get("resources", [])
@@ -981,7 +999,11 @@ async def _handle_pending_confirm(request: web.Request) -> web.Response:
     # entry intact rather than consuming it. Off the loop for the same reason as
     # the deploy handler — the decision reads policy, profiles and config from disk.
     reason = await asyncio.to_thread(
-        publish_denied_reason, request, DEPLOY_WEB_PROVIDER_ID
+        publish_denied_reason,
+        request,
+        DEPLOY_WEB_PROVIDER_ID,
+        # _do_deploy checks the publish lists itself.
+        lists_checked_by_caller=True,
     )
     if reason:
         _audit("pending_confirm", request.match_info.get("id", ""), "denied", error=reason)
@@ -1028,6 +1050,22 @@ async def _handle_pending_confirm(request: web.Request) -> web.Response:
     stored_digest = entry.get("content_digest", "")
     if stored_digest and entry.get("local_dir"):
         local_dir = entry["local_dir"]
+        # A UNC-shaped path (``\\host\share``, ``//host/share``) is refused on
+        # the string before any Path, since resolving it would reach a remote
+        # host (SMB) before the containment check. _do_deploy screens it at
+        # preview, but confirm resolves the stored value directly. A local drive
+        # path (``C:\...``) is not UNC and still passes.
+        from kiro_crew.hooks import is_unc_shape as _is_unc_shape
+
+        if _is_unc_shape(local_dir):
+            _audit("pending_confirm", entry_id, "denied", error="local_dir is a network path")
+            return web.json_response(
+                {
+                    "error": "invalid local_dir: network paths are not deployable",
+                    "code": "local_dir_network_path",
+                },
+                status=400,
+            )
         local_path = Path(os.path.normpath(os.path.expanduser(local_dir)))
 
         # Consolidate ALL blocking confinement pre-checks into ONE
@@ -1161,7 +1199,9 @@ async def _handle_pending_confirm(request: web.Request) -> web.Response:
     # entry back, and answer with a plain sentence plus the exception text in
     # `details` (the banner/Details split every other refusal here uses).
     try:
-        status, payload = await _do_deploy(params)
+        status, payload = await _do_deploy(
+            params, session_key=request.headers.get("X-Session-Key") or ""
+        )
     except Exception as exc:  # noqa: BLE001 -- the entry must survive any failure
         await asyncio.to_thread(add_pending, entry)
         _audit("pending_confirm", entry_id, "failure", error=f"{type(exc).__name__}: {exc}")
@@ -1213,6 +1253,32 @@ async def _handle_pending_dismiss(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+_POSIX_REQUIRED = (
+    "Artifact Deploy requires a POSIX shell (bash) for deploy scripts. "
+    "Use WSL (Windows Subsystem for Linux) to run the Kiro Crew gateway on Windows."
+)
+
+
+def _cloud_denied_reason() -> str:
+    """Why cloud deployment is withheld: ``native_windows`` or ``policy``.
+
+    The default policy withholds native Windows because the deploy scripts need
+    bash; naming that lets the page and the agent say "use WSL" instead of
+    "contact your administrator". Only when the default's own check is the one
+    that answered: an edition policy that denies on Windows would still deny
+    under WSL. Read off the type so a policy that sets the method on the instance
+    counts as an edition policy.
+    """
+    from kiro_crew.platform.context import current_context
+    from kiro_crew.platform.defaults import DefaultExternalAccessPolicy
+
+    decided_by_default = (
+        getattr(type(current_context().external_access), "admits_cloud_deployment", None)
+        is DefaultExternalAccessPolicy.admits_cloud_deployment
+    )
+    return "native_windows" if os.name == "nt" and decided_by_default else "policy"
+
+
 def _cloud_gated(handler):
     """Refuse a deploy PROVISIONING mutation when the platform withholds it.
 
@@ -1248,12 +1314,15 @@ def _cloud_gated(handler):
         from kiro_crew.dashboard.handlers._shared import admits_cloud_deployment
 
         if not await asyncio.to_thread(admits_cloud_deployment, "aws"):
+            # The agent relays ``error`` verbatim, so on native Windows it must
+            # carry the WSL fix the handler's own 400 gave before this gate.
+            error = (
+                _POSIX_REQUIRED
+                if _cloud_denied_reason() == "native_windows"
+                else "cloud deployment is disabled for this installation"
+            )
             return web.json_response(
-                {
-                    "error": "cloud deployment is disabled for this installation",
-                    "code": "cloud_deployment_denied",
-                },
-                status=403,
+                {"error": error, "code": "cloud_deployment_denied"}, status=403
             )
         return await handler(request)
 
@@ -1265,30 +1334,61 @@ def _cloud_gated(handler):
     return _guarded
 
 
+def _owner_gated(handler):
+    """Refuse a deploy WRITE from a dashboard session that is not the owner or a teammate.
+
+    Every write acts on the owner's cloud account with the owner's AWS profile, so a
+    messaging allowlist link session (an empty app claim, its own subject) must not
+    reach one. ``require_owner_for_dashboard_caller`` admits the owner and Shared
+    Crew teammates and leaves any other caller class to the control that already
+    governs it (``@_internal_denied`` for the agent transport). Applied at
+    REGISTRATION, outermost, for the same reason as :func:`_cloud_gated`: a new
+    write route is gated by being wrapped where it is registered, and
+    ``test_deploy_owner_or_teammate_gate`` walks the route table for one that is not.
+    """
+
+    # circular import: same downward import as `_cloud_gated`; this runs at registration.
+    from kiro_crew.dashboard.handlers._shared import (
+        guarded_route,
+        require_owner_for_dashboard_caller,
+    )
+
+    operation = "deploy." + getattr(handler, "__name__", "unknown").removeprefix("_handle_")
+
+    async def _owner_guard(request: web.Request) -> web.Response | None:
+        return await require_owner_for_dashboard_caller(request, operation)
+
+    return guarded_route(handler, _owner_guard)
+
+
 def register_routes(app: web.Application) -> None:
     """Mount deploy routes under /api/deploy/* (core module)."""
     r = app.router
     r.add_get("/api/deploy/config", _handle_get_config)
-    r.add_put("/api/deploy/config", _cloud_gated(_handle_put_config))
+    r.add_put("/api/deploy/config", _owner_gated(_cloud_gated(_handle_put_config)))
     r.add_get("/api/deploy/profiles", _handle_profiles_get)
-    r.add_post("/api/deploy/profiles", _cloud_gated(_handle_profiles_post))
-    r.add_put("/api/deploy/profiles/{name}", _cloud_gated(_handle_profiles_put))
-    r.add_delete("/api/deploy/profiles/{name}", _cloud_gated(_handle_profiles_delete))
+    r.add_post("/api/deploy/profiles", _owner_gated(_cloud_gated(_handle_profiles_post)))
+    r.add_put("/api/deploy/profiles/{name}", _owner_gated(_cloud_gated(_handle_profiles_put)))
+    r.add_delete(
+        "/api/deploy/profiles/{name}", _owner_gated(_cloud_gated(_handle_profiles_delete))
+    )
     r.add_get("/api/deploy/iam-policy", _handle_iam_policy)
-    r.add_post("/api/deploy/verify", _cloud_gated(_handle_verify))
+    r.add_post("/api/deploy/verify", _owner_gated(_cloud_gated(_handle_verify)))
     r.add_get("/api/deploy/pricing", _handle_pricing)
-    r.add_post("/api/deploy/deploy", _cloud_gated(_handle_deploy))
-    # Withdrawal is deliberately UNGATED — see _cloud_gated. These take a live
-    # public URL off the internet, so blocking them would strand exposure created
-    # while deployment was still permitted.
-    r.add_post("/api/deploy/recall", _handle_recall)
-    r.add_post("/api/deploy/destroy", _handle_destroy)
+    r.add_post("/api/deploy/deploy", _owner_gated(_cloud_gated(_handle_deploy)))
+    # Withdrawal is deliberately not CLOUD-gated — see _cloud_gated. These take a
+    # live public URL off the internet, so blocking them would strand exposure
+    # created while deployment was still permitted. They are still owner-gated.
+    r.add_post("/api/deploy/recall", _owner_gated(_handle_recall))
+    r.add_post("/api/deploy/destroy", _owner_gated(_handle_destroy))
     r.add_get("/api/deploy/list", _handle_list)
-    r.add_post("/api/deploy/teardown/{slug}", _handle_teardown)
+    r.add_post("/api/deploy/teardown/{slug}", _owner_gated(_handle_teardown))
     # ── Pending confirmations ──
     r.add_get("/api/deploy/pending", _handle_pending_list)
-    r.add_post("/api/deploy/pending/{id}/confirm", _cloud_gated(_handle_pending_confirm))
-    r.add_post("/api/deploy/pending/{id}/dismiss", _handle_pending_dismiss)
+    r.add_post(
+        "/api/deploy/pending/{id}/confirm", _owner_gated(_cloud_gated(_handle_pending_confirm))
+    )
+    r.add_post("/api/deploy/pending/{id}/dismiss", _owner_gated(_handle_pending_dismiss))
 
     # ── Registration-time assertion: every handler must be in the allowlist
     # or carry the @_internal_denied decorator. A new handler that forgets both
@@ -1407,6 +1507,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         is_credential_finding,
         scan_content,
         summarize,
+    )
+    from kiro_crew.hooks import (  # noqa: F401
+        is_unc_shape,
+    )
+    from kiro_crew.publish_governance import (  # noqa: F401
+        deploy_target_denied_reason,
     )
     from kiro_crew.security import (  # noqa: F401
         is_sensitive_path,

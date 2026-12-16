@@ -2,7 +2,8 @@
 // `Disconnect from X` while output flows there, `Connect to X` otherwise.
 // The role/offline badges, reminder and release items were deliberately
 // removed; these tests exercise the current contract only.
-import { screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { Route, Routes, useLocation } from 'react-router-dom'
 import { renderWithProviders, createTestStore } from '../test/helpers'
 import LinkedSurfacesSection from './LinkedSurfacesSection'
 import { addSlotOptimistic, sseSlots } from '../store/dashboardSlice'
@@ -121,11 +122,19 @@ function mount(
   return { store, ...view }
 }
 
+/** Renders the query of the route it is mounted on, so a test can read where a link landed. */
+function SearchProbe() {
+  return <p>{useLocation().search}</p>
+}
+
 const notifications = (store: ReturnType<typeof createTestStore>) =>
   store.getState().notifications.items.map(n => `${n.kind}:${n.title}`)
 
 const slotOf = (store: ReturnType<typeof createTestStore>) =>
   store.getState().dashboard.slots.find(s => s.key === SLOT)!
+
+/** The Unlink item of a row: it spins (aria-busy) while its mutation is in flight. */
+const unlinkItem = (label: string) => screen.getByText(L('unlink_from', { label })).closest('button')
 
 describe('LinkedSurfacesSection', () => {
   beforeEach(() => {
@@ -295,6 +304,8 @@ describe('LinkedSurfacesSection', () => {
       fireEvent.click(row)
       expect(pauseMirror).toHaveBeenCalledTimes(1)
       release({ ok: true })
+      // The completion paints the paused row: its Resume verb is the first frame that shows the mutation settled.
+      expect(await screen.findByText(L('resume_replies_to', { label: 'zzq-guild' }))).toBeInTheDocument()
     })
   })
 
@@ -354,6 +365,96 @@ describe('LinkedSurfacesSection', () => {
       await waitFor(() => expect(channelTargets).toHaveBeenCalled())
       expect(screen.queryByText(L('connect_to', { label: 'zzq-target-label' }))).not.toBeInTheDocument()
       expect(screen.getByText(L('disconnect_from', { label: 'zzq-guild' }))).toBeInTheDocument()
+    })
+
+    it('a Discord with threads and no allowed user ID says to add one and opens its settings', async () => {
+      // Discord ignores every message until it has an allowed user ID; with
+      // thread IDs alone the menu listed threads, no DM, and nothing said why
+      // (#42095). Bound to a Discord thread or not, the row is there, and
+      // another channel's DM target does not hide it.
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'discord', target_id: 'thread:555', label: 'Discord thread · 555' }),
+        target({ channel_type: 'telegram', target_id: 'user:42', label: 'Telegram DM · 42' }),
+      ] as never)
+      const store = createTestStore()
+      store.dispatch(addSlotOptimistic({
+        key: SLOT, messages: 0, running: false, links: [link({ target: 'thread:555' })],
+      } as ChatSlot))
+      renderWithProviders(
+        <Routes>
+          <Route path="/" element={<LinkedSurfacesSection slotKey={SLOT} variant="dropdown" />} />
+          <Route path="/settings/channels/discord" element={<SearchProbe />} />
+        </Routes>,
+        { store },
+      )
+      const row = await screen.findByText(L('discord_add_user_id'))
+      expect(row.closest('button')).toHaveTextContent(L('discord_add_user_id_why'))
+      fireEvent.click(row)
+      expect(await screen.findByText('?highlight=channels.allowed-user-ids-discord')).toBeInTheDocument()
+    })
+
+    it('no add-a-user-ID row once Discord has a DM target', async () => {
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'discord', target_id: 'thread:555', label: 'Discord thread · 555' }),
+        target({ channel_type: 'discord', target_id: 'user:118273645', label: 'Discord DM · 118273645' }),
+      ] as never)
+      mount()
+      expect(await screen.findByText(L('connect_to', { label: 'Discord DM' }))).toBeInTheDocument()
+      expect(screen.queryByText(L('discord_add_user_id'))).not.toBeInTheDocument()
+    })
+
+    it.each([
+      {
+        channel: 'feishu', targetId: 'group:oc_zzq', label: 'Feishu group · oc_zzq',
+        row: 'feishu_add_open_id', why: 'feishu_add_open_id_why',
+        settings: '/settings/channels/feishu', highlight: 'channels.allowed-user-ids-feishu',
+      },
+      {
+        channel: 'webex', targetId: 'room:zzq-room', label: 'Webex space · zzq-room',
+        row: 'webex_add_email', why: 'webex_add_email_why',
+        settings: '/settings/channels/webex', highlight: 'channels.allowed-emails-webex',
+      },
+    ])('a $channel with groups and no allowed user says to add one and opens its settings', async ({
+      channel, targetId, label, row, why, settings, highlight,
+    }) => {
+      // With an empty allow list Feishu and Webex answer nobody, groups and
+      // spaces included, yet still list the allowed groups or spaces (#43876).
+      channelTargets.mockResolvedValue([target({ channel_type: channel, target_id: targetId, label })] as never)
+      const store = createTestStore()
+      store.dispatch(addSlotOptimistic({ key: SLOT, messages: 0, running: false } as ChatSlot))
+      renderWithProviders(
+        <Routes>
+          <Route path="/" element={<LinkedSurfacesSection slotKey={SLOT} variant="dropdown" />} />
+          <Route path={settings} element={<SearchProbe />} />
+        </Routes>,
+        { store },
+      )
+      const add = await screen.findByText(L(row))
+      expect(add.closest('button')).toHaveTextContent(L(why))
+      // The other two channels list no targets here, so they get no row.
+      for (const other of ['discord_add_user_id', 'feishu_add_open_id', 'webex_add_email'].filter(r => r !== row)) {
+        expect(screen.queryByText(L(other))).not.toBeInTheDocument()
+      }
+      fireEvent.click(add)
+      expect(await screen.findByText(`?highlight=${highlight}`)).toBeInTheDocument()
+    })
+
+    it('no add-a-user row for a channel with a DM target or with no targets, nor for Slack or Teams', async () => {
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'feishu', target_id: 'group:oc_zzq', label: 'Feishu group · oc_zzq' }),
+        target({ channel_type: 'feishu', target_id: 'user:ou_zzq', label: 'Feishu DM · ou_zzq' }),
+        target({ channel_type: 'webex', target_id: 'room:zzq-room', label: 'Webex space · zzq-room' }),
+        target({ channel_type: 'webex', target_id: 'user:zzq@example.com', label: 'Webex DM · zzq@example.com' }),
+        target({ channel_type: 'slack', target_id: 'C-dm', label: 'zzq-slack-dm' }),
+        target({ channel_type: 'teams', target_id: 'user:zzq-aad', label: 'Teams DM · zzq-aad' }),
+      ] as never)
+      mount()
+      expect(await screen.findByText(L('connect_to', { label: 'Feishu DM' }))).toBeInTheDocument()
+      expect(screen.getByText(L('connect_to', { label: 'Webex DM' }))).toBeInTheDocument()
+      expect(screen.getByText(L('connect_to', { label: 'zzq-slack-dm' }))).toBeInTheDocument()
+      for (const row of ['discord_add_user_id', 'feishu_add_open_id', 'webex_add_email']) {
+        expect(screen.queryByText(L(row))).not.toBeInTheDocument()
+      }
     })
 
     it('a slack offer routes through the slack-link path and stores the returned thread', async () => {
@@ -769,6 +870,8 @@ describe('LinkedSurfacesSection', () => {
       fireEvent.click(row)
       expect(unlinkMirror).toHaveBeenCalledTimes(1)
       release({ ok: true, was_linked: true })
+      // The completion drops the link and its Unlink item with it.
+      await waitFor(() => expect(screen.queryByText(L('unlink_from', { label: 'zzq-guild' }))).not.toBeInTheDocument())
     })
 
     it('a PAUSED stale row falls back to the plain Connect verb while its notice shows', async () => {
@@ -810,17 +913,19 @@ describe('LinkedSurfacesSection', () => {
       const { store } = mount({ links: [link({ direction: 'both', binding: 'b-1' })] })
       fireEvent.click(await screen.findByText(L('unlink_from', { label: 'zzq-guild' })))
       await waitFor(() => expect(unlinkMirror).toHaveBeenCalledWith(SLOT, { channel_type: 'discord', binding: 'b-1' }))
-      store.dispatch(sseSlots([{
+      act(() => { store.dispatch(sseSlots([{
         key: SLOT, messages: 0, running: false,
         links: [link({ direction: 'both', binding: 'b-2', target: 't-2' })],
-      } as ChatSlot]))
+      } as ChatSlot])) })
       expect(slotOf(store).links?.map(l => l.binding)).toEqual(['b-2'])
+      await waitFor(() => expect(unlinkItem('zzq-guild')).toHaveAttribute('aria-busy', 'true'))
       release({ ok: true, was_linked: true })
-      // Give the completion its turn, then assert B is still there — a wait
-      // for its absence would pass on the broken code, so the presence is what
-      // is awaited and the menu still offers B's own controls.
+      // Give the completion its turn (the Unlink item stops spinning once it has
+      // run), then assert B is still there — a wait for its absence would pass on
+      // the broken code, so the presence is what is awaited and the menu still
+      // offers B's own controls.
       await waitFor(() => expect(unlinkMirror).toHaveBeenCalledTimes(1))
-      await new Promise(r => setTimeout(r, 20))
+      await waitFor(() => expect(unlinkItem('zzq-guild')).not.toHaveAttribute('aria-busy'))
       expect(slotOf(store).links?.map(l => l.binding)).toEqual(['b-2'])
       expect(screen.getByText(L('disconnect_from', { label: 'zzq-guild' }))).toBeInTheDocument()
       expect(screen.getByText(L('unlink_from', { label: 'zzq-guild' }))).toBeInTheDocument()
@@ -838,13 +943,15 @@ describe('LinkedSurfacesSection', () => {
       })
       fireEvent.click(await screen.findByText(L('unlink_from', { label: 'zzq-slack' })))
       await waitFor(() => expect(unlinkMirror).toHaveBeenCalledWith(SLOT, { channel_type: 'slack', binding: 'b-1' }))
-      store.dispatch(sseSlots([{
+      act(() => { store.dispatch(sseSlots([{
         key: SLOT, messages: 0, running: false,
         slack_linked: true, slack_channel: 'C-zzq', slack_thread_ts: '3.4',
         links: [link({ channel: 'slack', label: 'zzq-slack', direction: 'out', binding: 'b-2', target: 't-2' })],
-      } as ChatSlot]))
+      } as ChatSlot])) })
+      await waitFor(() => expect(unlinkItem('zzq-slack')).toHaveAttribute('aria-busy', 'true'))
       release({ ok: true, was_linked: true })
-      await new Promise(r => setTimeout(r, 20))
+      // The Unlink item stops spinning once the completion has run.
+      await waitFor(() => expect(unlinkItem('zzq-slack')).not.toHaveAttribute('aria-busy'))
       expect(slotOf(store).links?.map(l => l.binding)).toEqual(['b-2'])
       expect(slotOf(store).slack_linked).toBe(true)
       expect(slotOf(store).slack_channel).toBe('C-zzq')

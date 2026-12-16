@@ -243,16 +243,16 @@ describe('WebexPanel allowed-email editor', () => {
 
     fireEvent.change(emailInput(), { target: { value: 'nobody' } })
     fireEvent.keyDown(emailInput(), { key: 'Enter' })
-    expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(
-      'is not a valid ID',
-    )
+    // A hint about the typed value, tied to the box: not an alert.
+    await waitFor(() => expect(emailInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByText('nobody')).not.toBeInTheDocument()
 
-    // A well-shaped one clears the notice and lands as a tag.
+    // A well-shaped one clears the hint and lands as a tag.
     fireEvent.change(emailInput(), { target: { value: 'second@example.com' } })
     fireEvent.keyDown(emailInput(), { key: 'Enter' })
     expect(screen.getByText('second@example.com')).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(/is not a valid ID/)).not.toBeInTheDocument()
   })
 
   it('rejects whitespace, a leading @, a doubled @, a dotless domain and an over-long address', async () => {
@@ -268,9 +268,7 @@ describe('WebexPanel allowed-email editor', () => {
     ]) {
       fireEvent.change(emailInput(), { target: { value: bad } })
       fireEvent.keyDown(emailInput(), { key: 'Enter' })
-      expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(
-        'is not a valid ID',
-      )
+      await waitFor(() => expect(emailInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
     }
     // Nothing was accepted: the seeded address is still the only tag.
     expect(screen.getByText('first@example.com')).toBeInTheDocument()
@@ -307,6 +305,43 @@ describe('WebexPanel allowed-email editor', () => {
 /* ── save payload ─────────────────────────────────────────────────────────── */
 
 describe('WebexPanel save payload', () => {
+  it('keeps an address added while the save was in flight', async () => {
+    const { settle } = seed({}, { save: { pending: true } })
+    await hydrated()
+    // The refetch after the save answers a changed config (now connected)
+    // that still holds only the first address.
+    vi.mocked(api.getWebexConfig).mockResolvedValue(config({ connected: true, configured: true }))
+    fireEvent.click(saveBtn())
+    fireEvent.change(emailInput(), { target: { value: 'during-save@example.com' } })
+    fireEvent.keyDown(emailInput(), { key: 'Enter' })
+    await act(async () => { settle(OK) })
+    await waitFor(() => expect(vi.mocked(api.getWebexConfig).mock.calls.length).toBeGreaterThan(1))
+    await screen.findByText('Active')
+    expect(screen.getByText('during-save@example.com')).toBeInTheDocument()
+  })
+  it('keeps a folder name cleared while a named folder was being saved', async () => {
+    const { settle } = seed({ session_folder: 'Work' }, { save: { pending: true } })
+    await hydrated()
+    vi.mocked(api.getWebexConfig).mockResolvedValue(config({ session_folder: 'Work', connected: true }))
+    fireEvent.click(saveBtn())
+    fireEvent.change(screen.getByPlaceholderText('Webex'), { target: { value: '' } })
+    await act(async () => { settle(OK) })
+    await screen.findByText('Active')
+    expect(screen.getByPlaceholderText('Webex')).toHaveValue('')
+  })
+  it('keeps a token typed during the first token save in its editor', async () => {
+    const { settle } = seed({}, { save: { pending: true } })
+    await hydrated()
+    vi.mocked(api.getWebexConfig).mockResolvedValue(
+      config({ connected: true, bot_token_set: true, bot_token_preview: 'Zm9v••••abcd' }),
+    )
+    fireEvent.change(screen.getByLabelText('Webex bot token'), { target: { value: 'first-token' } })
+    fireEvent.click(saveBtn())
+    fireEvent.change(screen.getByLabelText('Webex bot token'), { target: { value: 'second-token' } })
+    await act(async () => { settle(OK) })
+    await screen.findByText('Active')
+    expect(screen.getByLabelText('Webex bot token')).toHaveValue('second-token')
+  })
   it('forwards the enable toggle with an unfiled folder and reports success', async () => {
     const { save } = seed()
     await hydrated()
@@ -572,8 +607,9 @@ describe('WebexPanel group spaces', () => {
     seed({ allow_group_rooms: true })
     await hydrated()
 
+    expect(screen.getByText('Empty means no space is answered.')).toBeInTheDocument()
     expect(
-      screen.getByText(/turning the switch on alone grants nothing/i),
+      screen.getByTitle(/turning the switch on alone grants nothing/i),
     ).toBeInTheDocument()
   })
 
@@ -622,7 +658,7 @@ describe('WebexPanel group spaces', () => {
     seed({ allow_group_rooms: true })
     await hydrated()
 
-    expect(screen.getByText(/webexapis\.com\/v1\/rooms/)).toBeInTheDocument()
+    expect(screen.getByTitle(/webexapis\.com\/v1\/rooms/)).toBeInTheDocument()
   })
 })
 
@@ -648,7 +684,13 @@ describe('WebexPanel threshold validation', () => {
     fireEvent.click(saveBtn())
 
     expect(save).not.toHaveBeenCalled()
-    expect(await screen.findByText(/Hard context threshold must be a whole number/i)).toBeInTheDocument()
+    const error = await screen.findByText(/Hard context threshold must be a whole number/i)
+    // Announced, and tied to the hard field it is about, not to the valid soft one.
+    const alert = error.closest('[role="alert"]') as HTMLElement
+    expect(alert).not.toBeNull()
+    expect(screen.getByDisplayValue('140')).toHaveAttribute('aria-describedby', alert.id)
+    expect(screen.getByDisplayValue('140')).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByDisplayValue('80')).not.toHaveAttribute('aria-invalid')
   })
 
   it('refuses an inverted pair rather than letting the server reorder it', async () => {
@@ -755,5 +797,85 @@ describe('WebexPanel behavior controls', () => {
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
     expect(save.mock.calls[0][0]).toMatchObject({ reply_in_thread: false })
+  })
+})
+
+/* ── the saved line follows the latest save ───────────────────────────────── */
+
+describe('WebexPanel the saved line follows the latest save', () => {
+  it('drops the Saved line when the next save is rejected', async () => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('Saved.', undefined, { timeout: 5_000 })).toBeInTheDocument()
+
+    save.mockRejectedValue(new Error('502 Bad Gateway'))
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('502 Bad Gateway', undefined, { timeout: 5_000 })).toBeInTheDocument()
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
+  it('drops the Saved line when the next save fails the threshold check', async () => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('Saved.', undefined, { timeout: 5_000 })).toBeInTheDocument()
+
+    fireEvent.change(screen.getByDisplayValue('80'), { target: { value: '8 5' } })
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText(/Soft context threshold must be a whole number/i)).toBeInTheDocument()
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
+  it("keeps the second save's line for its own six seconds", async () => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('Saved.', undefined, { timeout: 5_000 })).toBeInTheDocument()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000) })
+    fireEvent.click(saveBtn())
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(screen.getByText('Saved.')).toBeInTheDocument()
+
+    // Seven seconds after the first save, past where its own timer would have fired.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(screen.getByText('Saved.')).toBeInTheDocument()
+
+    // Ten and a bit after the first save, six after the second.
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_100) })
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+})
+
+describe('WebexPanel threshold text is read whole', () => {
+  // `Number()` reads "1e1" as 10, "0x32" as 50 and "+50" as 50: values the reader
+  // never typed in that form, saved while the field keeps showing the typed text.
+  it.each(['1e1', '0x32', '0b101', '+50'])('refuses %s instead of saving its numeric value', async (typed) => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.change(screen.getByDisplayValue('80'), { target: { value: typed } })
+    fireEvent.click(saveBtn())
+
+    expect(await screen.findByText(/Soft context threshold must be a whole number/i)).toBeInTheDocument()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('still accepts a padded whole number and an all-zero fraction', async () => {
+    const { save } = seed()
+    await hydrated()
+
+    fireEvent.change(screen.getByDisplayValue('80'), { target: { value: ' 70 ' } })
+    fireEvent.change(screen.getByDisplayValue('95'), { target: { value: '90.0' } })
+    fireEvent.click(saveBtn())
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toMatchObject({ soft_threshold_pct: 70, hard_threshold_pct: 90 })
   })
 })

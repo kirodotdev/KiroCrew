@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, act, waitFor } from '@testing-library/react'
+import { screen, fireEvent, act, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import ProjectPicker from '../components/ProjectPicker'
 import { api } from '../api/client'
 import { useRef } from 'react'
+import { pressMouse } from './mousePress'
 
 type BrowseDirsResult = Awaited<ReturnType<typeof api.browseDirs>>
 
@@ -40,10 +41,12 @@ describe('ProjectPicker', () => {
       expect(screen.queryByText('Recent')).not.toBeInTheDocument()
     })
 
-    it('renders nothing when open but no anchor (rect or ref) is provided', () => {
+    it('renders nothing when open but no anchor (rect or ref) is provided', async () => {
       renderWithProviders(
         <ProjectPicker open={true} onOpenChange={vi.fn()} onSelect={vi.fn()} />
       )
+      await waitFor(() => expect(api.recentProjects).toHaveBeenCalled())
+      await waitFor(() => expect(api.favoriteProjects).toHaveBeenCalled())
       expect(screen.queryByText('Recent')).not.toBeInTheDocument()
     })
 
@@ -196,7 +199,7 @@ describe('ProjectPicker', () => {
       )
       const recentTab = await screen.findByText('Recent')
       await act(async () => { await Promise.resolve() })
-      fireEvent.mouseDown(recentTab)
+      pressMouse(recentTab)
       expect(onOpenChange).not.toHaveBeenCalled()
     })
   })
@@ -210,6 +213,27 @@ describe('ProjectPicker', () => {
       expect(screen.getByText('projB')).toBeInTheDocument()
     })
 
+    it('titles each recent row with its folder name, native Windows paths included', async () => {
+      // A Windows gateway serves native paths, which a `/`-only split would show whole.
+      const rows: [string, string][] = [
+        ['D:\\work\\proj', 'proj'],
+        ['\\\\host\\share\\shared', 'shared'],
+        ['D:\\work\\trail\\', 'trail'],
+        ['/home/u/posix', 'posix'],
+        ['/home/u/slash/', 'slash'],
+        ['/tmp/we\\ird', 'we\\ird'],
+      ]
+      vi.mocked(api.recentProjects).mockResolvedValue({ dirs: rows.map(([path]) => path) })
+      renderWithProviders(
+        <ProjectPicker open={true} onOpenChange={vi.fn()} anchorRect={rect(100, 50)} onSelect={vi.fn()} />
+      )
+      const list = await screen.findByRole('listbox', { name: 'Recent projects' })
+      for (const [path, title] of rows) {
+        const row = (await within(list).findByText(title)).closest('[role="option"]') as HTMLElement
+        expect(within(row).getByText(path)).toBeInTheDocument()
+      }
+    })
+
     it('calls onSelect and onOpenChange(false) when clicking a recent entry', async () => {
       const onSelect = vi.fn()
       const onOpenChange = vi.fn()
@@ -217,7 +241,7 @@ describe('ProjectPicker', () => {
         <ProjectPicker open={true} onOpenChange={onOpenChange} anchorRect={rect(100, 50)} onSelect={onSelect} />
       )
       const item = await screen.findByText('projA')
-      fireEvent.mouseDown(item)
+      pressMouse(item)
       expect(onSelect).toHaveBeenCalledWith('/home/u/projA')
       expect(onOpenChange).toHaveBeenCalledWith(false)
     })
@@ -229,7 +253,7 @@ describe('ProjectPicker', () => {
       )
       // Empty list auto-switches to Browse, so click Recent to land on the empty state
       const recentTab = await screen.findByText('Recent')
-      fireEvent.mouseDown(recentTab)
+      pressMouse(recentTab)
       expect(await screen.findByText('No recent projects')).toBeInTheDocument()
     })
 
@@ -347,7 +371,7 @@ describe('ProjectPicker', () => {
       )
       // Empty list lands on Browse; switch to Recent and confirm no search box.
       const recentTab = await screen.findByText('Recent')
-      fireEvent.mouseDown(recentTab)
+      pressMouse(recentTab)
       await screen.findByText('No recent projects')
       expect(screen.queryByPlaceholderText('Search recent projects…')).not.toBeInTheDocument()
     })

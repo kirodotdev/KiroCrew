@@ -7,19 +7,26 @@
 # COLLECTION time rather than marked test-by-test because several fail at import
 # or fixture time on win32, which a skip marker cannot prevent.
 #
-# TWO readers, which is why this is a file and not a literal list:
+# THREE readers, which is why this is a file and not a literal list:
 #
-#   1. test/conftest.py builds `collect_ignore` from it. That covers the normal
+#   1. test/conftest.py's `pytest_ignore_collect` hook reads it (through
+#      test/platform_collect_ignore_helpers.py). That covers the normal
 #      invocation, where pytest recurses into this directory.
 #   2. scripts/ci-surface-tests.py filters it out of the reduced target list it
 #      emits on Windows. That is NOT redundant: naming a file explicitly on the
-#      pytest command line bypasses BOTH `collect_ignore` and the
-#      `pytest_ignore_collect` hook, so a caller that passes explicit paths --
-#      as the reduced frontend-only scope does -- would collect these files and
-#      fail. The exclusion has to be applied by whoever builds that list.
+#      pytest command line bypasses the `pytest_ignore_collect` hook, so a caller
+#      that passes explicit paths -- as the reduced frontend-only scope does --
+#      would collect these files and fail. The exclusion has to be applied by
+#      whoever builds that list.
+#   3. scripts/run_scoped_tests.py subtracts it from the local gate's related set
+#      for the same reason: every related target is an explicit pytest path, so a
+#      change that touches, name-matches or references one of these suites would
+#      otherwise run it on Windows. It reads the hook's own
+#      `platform_collect_ignore_helpers.PLATFORM_IGNORED`, so it follows the hook's
+#      platform rule exactly rather than carrying a second one.
 #
-# Adding a file here excludes it from both paths. Removing one re-enables it on
-# Windows; residual per-test gaps belong in windows-expected-failures.txt.
+# Adding a file here excludes it from all three paths. Removing one re-enables it
+# on Windows; residual per-test gaps belong in windows-expected-failures.txt.
 
 test_sandbox_argv.py               # OS sandbox is POSIX-only
 test_sandbox_argv_launcher_plan.py  # a test_sandbox_argv.py topic part; same suite
@@ -31,13 +38,11 @@ test_sandbox_hardlink_scan.py      # OS sandbox is POSIX-only (launcher uses get
 test_sandbox_md_notebook_carveout.py  # OS sandbox is POSIX-only (launcher uses getuid)
 test_sandbox_nested_tier.py        # OS sandbox is POSIX-only (launcher uses getuid; env at /usr/bin)
 test_pid_lifecycle.py              # process-group semantics
-test_pid_lifecycle_browser_daemon.py  # process-group semantics
 test_pid_lifecycle_orphan_cleanup.py  # process-group semantics
 test_pid_lifecycle_process_sweeps.py  # process-group semantics
 test_pid_lifecycle_provider_tree.py  # process-group semantics
 test_pid_lifecycle_teardown.py     # process-group semantics
 test_pid_lifecycle_tracking_integrity.py  # process-group semantics
-test_pid_sweep_helpers.py          # process-group semantics
 test_process_tree_kill.py          # killpg/getpgid semantics
 test_source_providers.py           # providers require the POSIX sandbox
 test_source_providers_app_contributors.py  # a test_source_providers.py topic part; same suite
@@ -63,55 +68,24 @@ test_terminal_handler_pty_writes.py  # a test_terminal_handler.py topic part; sa
 test_terminal_handler_session_routes.py  # a test_terminal_handler.py topic part; same suite
 test_terminal_handler_session_state.py  # a test_terminal_handler.py topic part; same suite
 test_terminal_handler_ws.py        # a test_terminal_handler.py topic part; same suite
-test_acp_client.py                 # the test_acp_client suite stays uncollected as one unit
-test_acp_client_binary_resolution.py  # a test_acp_client.py topic part; same suite
-test_acp_client_commands.py        # a test_acp_client.py topic part; same suite
-test_acp_client_compaction.py      # a test_acp_client.py topic part; same suite
-test_acp_client_inbound.py         # a test_acp_client.py topic part; same suite
-test_acp_client_model_entitlement.py  # a test_acp_client.py topic part; same suite
-test_acp_client_model_substitution.py  # a test_acp_client.py topic part; same suite
 test_acp_client_process_lifecycle.py  # asserts os.killpg/SIGKILL process control
-test_acp_client_prompt_turn.py     # a test_acp_client.py topic part; same suite
-test_acp_client_session_setup.py   # a test_acp_client.py topic part; same suite
-test_acp_client_settings_restore.py  # a test_acp_client.py topic part; same suite
-test_acp_client_spawn.py           # a test_acp_client.py topic part; same suite
-test_acp_client_stale_turn.py      # a test_acp_client.py topic part; same suite
-test_acp_client_tool_call_updates.py  # a test_acp_client.py topic part; same suite
-test_acp_client_tool_events.py     # a test_acp_client.py topic part; same suite
-test_acp_client_tool_hooks.py      # a test_acp_client.py topic part; same suite
-test_acp_client_transient_errors.py  # a test_acp_client.py topic part; same suite
-test_stop_kill_cancel.py           # killpg/getuid kill-path semantics
 test_app_backend_stale_reap.py     # getpgid/killpg reaping semantics
 test_env.py                        # krb5 ccache resolver is Linux-only (getuid paths)
-test_outbox_notify_broadcast.py    # hardcoded /tmp outbox paths
-test_outbox_binary.py              # hardcoded /tmp outbox paths
 test_deploy_web_handlers.py        # deploy staging is POSIX-shaped (/tmp, uid)
 test_deploy_web_handlers_manifest_reaper.py  # a test_deploy_web_handlers.py topic part; same suite
 test_deploy_web_handlers_webapp.py  # a test_deploy_web_handlers.py topic part; same suite
 test_snapshot.py                   # replace-while-open (WinError 32) semantics
 test_snapshot_notification_copy_branch.py  # a test_snapshot.py topic part; same suite
 test_snapshot_notification_merge_branch.py  # a test_snapshot.py topic part; same suite
-test_theme_install.py              # POSIX readable/mode gate rejects NTFS modes
-test_theme_install_declarations.py  # a test_theme_install.py topic part; same suite
-test_theme_install_identity.py     # a test_theme_install.py topic part; same suite
 test_webapp_preview.py             # preview routes 404 on Windows backends
-test_file_raw.py                   # 0o600/0o644 mode-bit assertions
-test_file_download.py              # 0o600/0o644 mode-bit assertions
-test_dashboard_file_io.py          # 0o600/0o644 mode-bit assertions
 test_dev_fleet_app.py              # POSIX app-runner assumptions
 test_dev_fleet_app_make_live.py    # POSIX app-runner assumptions
 test_dev_fleet_app_make_live_cutover.py # POSIX app-runner assumptions
 test_dev_fleet_app_trusted_helpers.py # POSIX app-runner assumptions
 test_dev_fleet_app_context.py      # POSIX app-runner assumptions
-test_dev_fleet_app_prune.py        # POSIX app-runner assumptions
 test_dev_fleet_app_fleet_cache.py  # POSIX app-runner assumptions
-test_dev_fleet_app_teardown.py     # POSIX app-runner assumptions
 test_dev_fleet_app_foreground.py   # POSIX app-runner assumptions
-test_dev_fleet_app_pull_build.py   # POSIX app-runner assumptions
-test_dev_fleet_app_worktrees.py    # POSIX app-runner assumptions
-test_dev_fleet_app_sync.py         # POSIX app-runner assumptions
 test_dev_fleet_app_guards.py       # POSIX app-runner assumptions
-test_file_office_preview.py        # FILE_READ_SCHEMA rejects C:\ paths (POSIX-only pattern)
 
 # Runs ONLY as the dedicated pod-boot canary in ci.yml, never in a shard: it
 # boots a real gateway under a real scheduled task, which needs a built .venv in

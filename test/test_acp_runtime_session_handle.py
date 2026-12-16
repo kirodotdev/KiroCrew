@@ -45,7 +45,7 @@ from kiro_crew.acp.types import (
     METHOD_SET_CONFIG_OPTION,
     JsonRpcMessage,
 )
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import await_until, until_parked
 
 # ── Send paths ──
 
@@ -116,6 +116,42 @@ async def test_handle_destroy_terminates_and_unregisters_session():
     assert rt._send_and_await.call_args.args[1] == {"sessionId": "sA"}
     # Local queue also unregistered.
     assert "sA" not in rt._session_queues
+
+
+@pytest.mark.asyncio
+async def test_handle_destroy_forgets_the_sessions_agent_binding():
+    """destroy() drops this session's entry from the agent-binding cache.
+
+    On a shared runtime the pid outlives each ephemeral session, so the
+    dead-pid eviction never fires for one; without a forget on session end the
+    cache would grow for every session the long-lived runtime hosts. A handle
+    that carried no stub token leaves the cache untouched."""
+    from kiro_crew.mcp_gateway import claim
+
+    rt, _, _ = _make_runtime()
+    q = _register(rt, "sA", "sB")
+    rt._send_and_await = AsyncMock(return_value={})  # type: ignore[method-assign]
+
+    token = "stub-tok-destroy"
+    other = "stub-tok-other"
+    claim._BOUND_AGENTS[token] = (os.getpid(), "start", frozenset({"agentA"}))
+    claim._BOUND_AGENTS[other] = (os.getpid(), "start", frozenset({"agentB"}))
+    try:
+        handle = AcpSessionHandle("sA", q["sA"], rt)
+        handle.stub_session_token = token
+        await handle.destroy()
+        # This session's binding is gone; a co-tenant session's stays.
+        assert token not in claim._BOUND_AGENTS
+        assert other in claim._BOUND_AGENTS
+
+        # A session with no stub token forgets nothing.
+        handle_b = AcpSessionHandle("sB", q["sB"], rt)
+        assert handle_b.stub_session_token == ""
+        await handle_b.destroy()
+        assert other in claim._BOUND_AGENTS
+    finally:
+        claim._BOUND_AGENTS.pop(token, None)
+        claim._BOUND_AGENTS.pop(other, None)
 
 
 @pytest.mark.asyncio
@@ -235,12 +271,8 @@ async def test_is_stale_rss_when_tree_over_threshold(monkeypatch):
 async def test_the_declared_reclaim_scope_reaches_the_probe(monkeypatch):
     """A harness that bounds its RSS scope must have that bound actually applied.
 
-    The ceiling and the scope are one decision: applied without its scope, a
-    core-only ceiling is judged against a whole-subtree measurement, which for a
-    host whose subtree is dominated by a per-session fleet reads as a leak on the
-    first session and recycles a healthy process. Pinned on the ARGUMENT the probe
-    receives, because a policy field that is stored and never passed is exactly the
-    failure that looks correct in the policy object.
+    A core-only ceiling judged against the whole subtree recycles a healthy host.
+    Pinned on the probe's argument: a stored but unpassed field looks right.
     """
     rt, _, _ = _make_runtime()
     rt._max_age_secs = 6 * 3600
@@ -326,11 +358,8 @@ def test_the_spawn_path_does_not_branch_on_rss_depth():
 async def test_a_bounded_scope_is_offset_by_the_launcher_generation(monkeypatch):
     """The bug this pins: a launcher counted as the adapter hides the growing child.
 
-    Under a forking backend the tree is launcher -> adapter -> app-server, so a
-    harness declaring "the adapter and its direct children" needs depth 2 measured
-    from ``self._pid``. Applied unoffset, the sum stops at the adapter -- which is
-    the FLAT process -- and the ceiling never sees the child that actually grows, so
-    the leak detector reads healthy forever.
+    The tree is launcher -> adapter -> app-server, so "the adapter and its direct
+    children" is depth 2 from ``self._pid``; unoffset, the growing child is missed.
     """
     rt, _, _ = _make_runtime()
     rt._max_age_secs = 6 * 3600
@@ -422,13 +451,10 @@ def test_get_rss_mb_real_process():
 
 
 def test_get_rss_tree_mb_real_process():
-    """The real tree probe returns a positive sample for this process and None
-    for a nonexistent PID.
+    """The real tree probe returns a positive sample here and None for a missing PID.
 
-    Do not compare this sample with a separate single-process RSS read: resident
-    sets are live values and Windows may trim the working set between the two
-    calls.  The deterministic root-plus-descendants arithmetic is covered with
-    fixed values in ``test_platform_compat_coverage_metrics.py``.
+    Not compared with a single-process read: Windows may trim the working set between
+    calls. The arithmetic is in ``test_platform_compat_coverage_metrics.py``.
     """
     from kiro_crew.acp.runtime import _get_rss_tree_mb
 
@@ -468,18 +494,9 @@ async def test_handle_cancel_uses_notification():
 async def test_concurrent_prompt_on_same_handle_rejected():
     """A second ``prompt()`` on a handle whose turn is in flight must refuse.
 
-    The first turn is only "in flight" once ``_run_turn`` has passed its
-    ``_turn_done`` guard, and that happens AFTER two awaits the driver task has
-    to get through first (``_effective_prompt_timeout_async`` and the
-    ``to_thread`` prompt build). A fixed ``sleep(0.05)`` was a guess at how long
-    those take; on a loaded Windows runner the guess lost, the second prompt
-    passed the guard too, and then waited on a completion this test never feeds
-    -- with ``timeout=None`` resolving to the multi-hour dashboard ceiling. That
-    is not a failure, it is a hang: pytest-timeout kills the xdist worker, and
-    with ``--max-worker-restart=0`` the whole run aborts (observed in 2 of 5
-    full runs). ``_await_routed`` waits on the observable fact instead -- the
-    request exists in ``_routed_requests`` -- and the second prompt carries a
-    bounded timeout so a missed rejection fails at this line, loudly.
+    The first turn passes its ``_turn_done`` guard only after two awaits, so
+    ``_await_routed`` waits for the request instead of a sleep. The second prompt has
+    a bounded timeout: ``timeout=None`` would hang for hours and abort the xdist run.
     """
     rt, reader, _ = _make_runtime()
     q = _register(rt, "sA")
@@ -621,11 +638,8 @@ async def test_prompt_resets_turn_done_when_send_request_fails():
 async def test_prompt_resets_turn_done_when_cancelled():
     """Same guard, but for cancellation — which is NOT an ``Exception``.
 
-    ``asyncio.CancelledError`` derives from ``BaseException``, so an
-    ``except Exception`` guard lets it through and leaves ``_turn_done`` cleared
-    forever: ``is_turn_active`` reports True permanently and every later
-    ``prompt()`` on the handle is rejected as already active. A turn timing out
-    or being cancelled is routine, so this must recover.
+    ``asyncio.CancelledError`` skips an ``except Exception`` guard and would leave
+    ``_turn_done`` cleared, rejecting every later ``prompt()``.
     """
     rt, _, _ = _make_runtime()
     q = _register(rt, "sA")
@@ -660,6 +674,34 @@ async def test_prompt_resets_turn_done_when_cancelled_while_building_blocks():
         with pytest.raises(asyncio.CancelledError):
             await gen.__anext__()
 
+    assert handle.is_turn_active is False
+
+
+@pytest.mark.asyncio
+async def test_prompt_gate_is_asked_under_the_write_lock():
+    """A sender revoked while the prompt waits behind another writer's frame is
+    refused under the lock: nothing is written, the id is not left routed, and
+    the handle stays reusable."""
+    rt, _, proc = _make_runtime()
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    admitted = [True]
+
+    def _gate():
+        if not admitted[0]:
+            raise PermissionError("sender no longer admitted")
+
+    lock = rt._stdin_write_lock()
+    await lock.acquire()  # another session's frame holds the shared stdin
+    first = asyncio.ensure_future(handle.prompt("hi", prompt_gate=_gate).__anext__())
+    await until_parked(lock)
+    admitted[0] = False
+    lock.release()
+    with pytest.raises(PermissionError):
+        await await_until(first, what="the gated prompt's refusal")
+
+    proc.stdin.write.assert_not_called()
+    assert rt._routed_requests == {}
     assert handle.is_turn_active is False
 
 
@@ -915,6 +957,124 @@ async def test_approve_tool_echoes_recorded_option():
     sent = json.loads(proc.stdin.write.call_args.args[0].decode())
     assert sent["result"]["outcome"]["optionId"] == "allow"
     assert 42 not in handle._permission_options  # consumed on use
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "offered_allow, sent",
+    [
+        # Nothing recorded: the canonical literal goes out as the offered id of its kind.
+        ({"once": "allow-once", "always": "allow-with-updates"}, "allow-once"),
+        # The literal is offered, but as an allow-always: refused with the reject id.
+        ({"always": "allow_once"}, "reject"),
+    ],
+)
+async def test_approve_tool_answers_a_canonical_literal_by_its_offered_kind(offered_allow, sent):
+    from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
+
+    rt, _, proc = _make_runtime()
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    ids = [*offered_allow.values(), "reject"]
+    handle._permission_options[42] = {"reject": "reject"}
+    handle._permission_gate_events[42] = AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id=42,
+        title="get_me",
+        options=[{"id": i, "label": i} for i in ids],
+        offered_allow=offered_allow,
+    )
+    approved = await handle.approve_tool(42, option_id="allow_once")
+    assert approved is (sent != "reject")
+    answer = json.loads(proc.stdin.write.call_args.args[0].decode())
+    assert answer["result"]["outcome"]["optionId"] == sent
+    assert 42 not in handle._permission_options
+    assert 42 not in handle._permission_gate_events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bridged, sent", [(True, "allow"), (False, "allow_always")])
+async def test_approve_tool_answers_a_connection_tool_once(bridged, sent):
+    """An allow-always on a Crew-owned Connection would stop the harness asking,
+    and the gateway proxy refuses every call no approval was minted for."""
+    from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
+    from kiro_crew.connections import crew_oauth_proxy
+
+    rt, _, proc = _make_runtime()
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    handle._session_key = "dashboard_chat-bridge-h"
+    if bridged:
+        crew_oauth_proxy.register_bridge(
+            version="vh",
+            token="tok",
+            session_key="dashboard_chat-bridge-h",
+            server="github",
+            slug="github",
+            mcp_url="https://api.githubcopilot.com/mcp/",
+        )
+    handle._permission_options[42] = {"once": "allow", "always": "allow_always"}
+    handle._permission_gate_events[42] = AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST, request_id=42, title="get_me", mcp_server_name="github"
+    )
+    try:
+        await handle.approve_tool(42, option_id="allow_always")
+    finally:
+        crew_oauth_proxy._bridges.pop("vh", None)
+    sent_frame = json.loads(proc.stdin.write.call_args.args[0].decode())
+    assert sent_frame["result"]["outcome"]["optionId"] == sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bridged, option_id, sent",
+    [
+        (False, None, "allow_always"),
+        (False, "allow_once", "allow_always"),
+        # The caller picked the frame's own one-call option by its id.
+        (False, "allow_always", "allow_always"),
+        (False, "persist", "persist"),
+        (True, "allow_once", "allow_always"),
+        (True, "allow_always", "allow_always"),
+        (True, "persist", "allow_always"),
+    ],
+)
+async def test_approve_tool_never_reads_a_one_call_id_spelled_like_always_as_always(
+    bridged, option_id, sent
+):
+    """The frame offers its one-call allow under the id ``allow_always``: a one-call
+    approval, or a Connection tool's downgrade, sends it, never the allow-always."""
+    from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
+    from kiro_crew.connections import crew_oauth_proxy
+
+    rt, _, proc = _make_runtime()
+    q = _register(rt, "sA")
+    handle = AcpSessionHandle("sA", q["sA"], rt)
+    handle._session_key = "dashboard_chat-bridge-h"
+    if bridged:
+        crew_oauth_proxy.register_bridge(
+            version="vh",
+            token="tok",
+            session_key="dashboard_chat-bridge-h",
+            server="github",
+            slug="github",
+            mcp_url="https://api.githubcopilot.com/mcp/",
+        )
+    handle._permission_options[42] = {"once": "allow_always", "always": "persist"}
+    handle._permission_gate_events[42] = AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id=42,
+        title="get_me",
+        mcp_server_name="github",
+        options=[{"id": "allow_always", "kind": "allow_once"}, {"id": "persist"}],
+        offered_allow={"once": "allow_always", "always": "persist"},
+    )
+    try:
+        assert await handle.approve_tool(42, option_id=option_id) is True
+    finally:
+        crew_oauth_proxy._bridges.pop("vh", None)
+    sent_frame = json.loads(proc.stdin.write.call_args.args[0].decode())
+    assert sent_frame["result"]["outcome"]["optionId"] == sent
 
 
 @pytest.mark.asyncio
@@ -1366,6 +1526,27 @@ class TestAcpSessionHandleCommands:
         assert cmd["args"] == {"level": "high"}
 
     @pytest.mark.asyncio
+    async def test_send_command_raises_when_kiro_cli_refuses(self):
+        """A success: false answer with no JSON-RPC error is a refusal, not text."""
+        from kiro_crew.acp.client import AcpError
+
+        rt, _, _ = _make_runtime()
+        q = _register(rt, "s1")
+        handle = AcpSessionHandle("s1", q["s1"], rt)
+
+        async def refuse_send(method, params, **_kw):
+            resp_msg = JsonRpcMessage.from_dict(
+                {"id": 250, "result": {"success": False, "message": "invalid effort level 'bogus'"}}
+            )
+            await q["s1"].put(resp_msg)
+            return 250
+
+        rt.send_request = refuse_send
+        with pytest.raises(AcpError, match="invalid effort level 'bogus'") as refused:
+            await handle.send_command("/effort", args={"level": "bogus"})
+        assert refused.value.command_refused is True
+
+    @pytest.mark.asyncio
     async def test_set_config_option(self):
         """set_config_option sends correct JSON-RPC request."""
         rt, _, _ = _make_runtime()
@@ -1376,14 +1557,14 @@ class TestAcpSessionHandleCommands:
         req_counter = [300]
 
         async def capture_send(method, params, **_kw):
+            # The answer is the future the reader resolves, never a queue frame.
             sent_payloads.append((method, params))
-            req_id = req_counter[0]
             req_counter[0] += 1
-            resp_msg = JsonRpcMessage.from_dict({"id": req_id, "result": {}})
-            await q["s1"].put(resp_msg)
-            return req_id
+            answer = asyncio.get_running_loop().create_future()
+            answer.set_result({})
+            return answer
 
-        rt.send_request = capture_send
+        rt.send_request_for_answer = capture_send
         await handle.set_config_option("effort", "high")
         assert sent_payloads[0][0] == METHOD_SET_CONFIG_OPTION
         assert sent_payloads[0][1] == {

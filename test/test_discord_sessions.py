@@ -1,12 +1,8 @@
 """Discord ``!sessions``: list, search, pick and continue a dashboard session in a DM.
 
-This file holds the listing and search, ``!new`` generations, the pick and its rollback,
-the resumed turn's projection and persistence, the replay preview and the new-session
-bookkeeping. Where a turn or a button press in a resumed DM goes is in
-``test_discord_sessions_routing.py``; the binding under concurrent rebinds, a binding
-lost under the conversation and failed writes is in
-``test_discord_sessions_binding_state.py``. The fakes the three share are in
-``discord_sessions_helpers.py``.
+Listing, search, ``!new``, the pick and its rollback, the resumed turn and the replay
+preview. Routing is in ``test_discord_sessions_routing.py``, binding state in
+``test_discord_sessions_binding_state.py``, shared fakes in ``discord_sessions_helpers.py``.
 """
 
 from __future__ import annotations
@@ -36,6 +32,7 @@ from kiro_crew.discord.commands import parse_command, parse_command_argument
 from kiro_crew.history import transcript_stem
 from kiro_crew.messaging import session_resume as resume_core
 from kiro_crew.messaging.link import ChannelLink
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 # The shared autouse fixture, bound here by name so pytest registers it for this module.
 _isolated_home = discord_sessions_helpers._isolated_home
@@ -51,12 +48,9 @@ def _picker_labels(client: _Client) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_sessions_finds_a_session_by_conversation_content() -> None:
-    """The original bug: searching a phrase from the CONVERSATION, not the title.
+    """A phrase from the CONVERSATION finds the session, not only its title.
 
-    A picker calling ``list_sessions`` and filtering on titles only means a
-    query the user remembered from the discussion could never match. Routing
-    through the shared ``search_sessions`` -- the same one the dashboard uses --
-    makes message content searchable.
+    The picker goes through the shared ``search_sessions``, as the dashboard does.
     """
     log = _ConversationLog(
         [
@@ -82,11 +76,8 @@ async def test_sessions_finds_a_session_by_conversation_content() -> None:
 async def test_sessions_cjk_query_reaches_title_fallback() -> None:
     """A spaceless CJK query must trigger the zero-hit TITLE fallback.
 
-    The fallback must not gate on a whitespace word count, which a spaceless
-    CJK query (one "word") never satisfied — so when the shared search found
-    nothing, the fallback silently demanded the literal title substring. The
-    gate now derives from the same parse_search_query needles as the shared
-    search, so a title holding the query's words apart still resolves.
+    A whitespace word count sees one "word" in a spaceless query, so the gate uses
+    the same parse_search_query needles as the shared search.
     """
     log = _ConversationLog(
         [
@@ -107,7 +98,7 @@ async def test_sessions_cjk_query_reaches_title_fallback() -> None:
 class _OutsideTheWindowLog(_ConversationLog):
     """A shared search that finds nothing, as for a session older than its scan window."""
 
-    def search_sessions(self, query: str, limit: int = 50) -> list[dict]:
+    def search_sessions(self, query: str, limit: int = 50, **_kwargs) -> list[dict]:
         self.search_calls.append((query, limit))
         return []
 
@@ -130,6 +121,22 @@ async def test_a_one_word_chinese_query_keeps_the_title_fallback() -> None:
 
     assert log.search_calls, "the shared search ran first"
     assert _picker_labels(client) == ["1. 内存占用排查"]
+
+
+@pytest.mark.asyncio
+async def test_an_excluded_content_match_does_not_return_through_title_fallback() -> None:
+    log = _OutsideTheWindowLog(
+        [{"key": "dashboard_chat-0", "title": "Deploy plan", "memory_mode": "persistent"}],
+        {"dashboard:chat-0": [{"role": "user", "content": "Vinod deployment notes"}]},
+    )
+
+    choices, total, _note = await resume_core.resolve_session_choices(
+        log, "deploy plan -vinod", lambda text, _limit: text
+    )
+
+    assert choices == []
+    assert total == 0
+    assert log.list_calls == 0
 
 
 @pytest.mark.asyncio
@@ -265,13 +272,116 @@ async def test_sessions_requires_exactly_one_allowed_user() -> None:
     await dispatcher.handle_message(_message("!sessions private"))
 
     assert log.list_calls == 0
-    assert "exactly one" in client.sent[-1][0]
+    assert "`!sessions` is owner-only" in client.sent[-1][0]
     assert client.sent[-1][1] is None
 
 
 @pytest.mark.asyncio
+async def test_a_named_owner_lists_sessions_beside_another_allowed_user() -> None:
+    log = _log()
+    dispatcher, client, _ = _dispatcher({"u1", "u2"}, log)
+    dispatcher._session_resume.reconfigure({"u1", "u2"}, "u1")
+
+    await dispatcher.handle_message(_message("!sessions"))
+
+    assert log.list_calls >= 1
+    assert "owner-only" not in client.sent[-1][0]
+
+
+def _reassign_owner_on(log: Any, method: str, dispatcher: Any) -> None:
+    """Make *log*'s *method* name ``u2`` the owner while the call runs, as a reload would."""
+    real = getattr(log, method)
+
+    def _call(*args: Any, **kwargs: Any) -> Any:
+        dispatcher._session_resume.reconfigure({"u1", "u2"}, "u2")
+        return real(*args, **kwargs)
+
+    setattr(log, method, _call)
+
+
+def _denied_audits(monkeypatch: Any) -> list[str]:
+    """Record the operation of every ``denied`` audit the resume core writes."""
+    real = resume_core.sel
+    denied: list[str] = []
+
+    class _Recording:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real(), name)
+
+        def log_api_access(self, **kwargs: Any) -> Any:
+            if kwargs.get("outcome") == "denied":
+                denied.append(kwargs.get("operation", ""))
+            return real().log_api_access(**kwargs)
+
+    monkeypatch.setattr(resume_core, "sel", _Recording)
+    return denied
+
+
+@pytest.mark.asyncio
+async def test_an_owner_reassigned_while_the_list_is_read_gets_no_picker(monkeypatch) -> None:
+    log = _log()
+    dispatcher, client, _ = _dispatcher({"u1", "u2"}, log)
+    dispatcher._session_resume.reconfigure({"u1", "u2"}, "u1")
+    _reassign_owner_on(log, "list_sessions", dispatcher)
+    denied = _denied_audits(monkeypatch)
+
+    await dispatcher.handle_message(_message("!sessions"))
+
+    assert "`!sessions` is owner-only" in client.sent[-1][0]
+    assert client.sent[-1][1] is None  # no picker buttons were posted
+    assert denied == ["discord.sessions_data_access"], "the late refusal is audited"
+
+
+@pytest.mark.asyncio
+async def test_an_owner_reassigned_during_a_pick_binds_nothing(monkeypatch) -> None:
+    log = _log()
+    log.messages["dashboard:chat-1"] = [{"role": "assistant", "content": "prior"}]
+    dispatcher, client, _ = _dispatcher({"u1", "u2"}, log)
+    dispatcher._session_resume.reconfigure({"u1", "u2"}, "u1")
+    await dispatcher.handle_message(_message("!sessions"))
+    custom_id, message_id = _picker_button(client)
+    _reassign_owner_on(log, "has_log", dispatcher)
+    denied = _denied_audits(monkeypatch)
+
+    await dispatcher.on_interaction(_interaction(custom_id, message_id))
+
+    assert dispatcher._session_resume.resumed_session("c1") is None
+    assert not any("prior" in text for text, _ in client.sent)
+    assert denied == ["discord.session_resume_choice"], "the late refusal is audited"
+
+
+@pytest.mark.asyncio
+async def test_an_owner_reassigned_while_suggestions_are_read_gets_none() -> None:
+    log = _log()
+    dispatcher, _client, _ = _dispatcher({"u1", "u2"}, log)
+    resume = dispatcher._session_resume
+    resume.reconfigure({"u1", "u2"}, "u1")
+    key = dispatcher.current_session_key("u1")
+    assert await resume.suggestions("sessions", "u1", "", native_key=key, limit=5)
+
+    _reassign_owner_on(log, "list_sessions", dispatcher)
+    resume.reconfigure({"u1", "u2"}, "u1")
+    assert await resume.suggestions("sessions", "u1", "", native_key=key, limit=5) == ()
+
+
+@pytest.mark.asyncio
+async def test_an_owner_reassigned_before_the_replay_replays_nothing() -> None:
+    log = _log()
+    log.messages["dashboard:chat-1"] = [{"role": "assistant", "content": "prior"}]
+    dispatcher, client, _ = _dispatcher({"u1", "u2"}, log)
+    dispatcher._session_resume.reconfigure({"u1", "u2"}, "u1")
+    await dispatcher.handle_message(_message("!sessions"))
+    custom_id, message_id = _picker_button(client)
+    _reassign_owner_on(log, "recent", dispatcher)
+
+    await dispatcher.on_interaction(_interaction(custom_id, message_id))
+
+    assert not any("prior" in text for text, _ in client.sent)
+
+
+@pytest.mark.asyncio
 async def test_sessions_lists_dashboard_and_same_dm_generations_only_and_redacts() -> None:
-    secret = "ghp_" + "a" * 36
+    secret = github_classic(seed=307)
     prior_key = "discord:kirocrew:direct:u1:gen4"
     other_user_key = "discord:kirocrew:direct:u2:gen4"
     log = _ConversationLog(
@@ -546,7 +656,7 @@ async def test_binding_claimed_during_header_edit_is_not_overwritten() -> None:
 
 @pytest.mark.asyncio
 async def test_resumed_turn_lands_in_live_dashboard_window() -> None:
-    """A resumed turn is projected user-first without a new user-row broadcast."""
+    """A resumed turn is projected user-first, and the open tab is sent the user's row."""
     log = _log()
     log.messages["dashboard:chat-1"] = [{"role": "assistant", "content": "prior"}]
     dispatcher, client, sessions = _dispatcher({"u1"}, log)
@@ -602,7 +712,7 @@ async def test_resumed_turn_lands_in_live_dashboard_window() -> None:
         ("user", "continue here"),
         ("assistant", "Answer: continue here"),
     ]
-    assert state.slot.broadcasts == [("user", False), ("assistant", False)]
+    assert state.slot.broadcasts == [("user", True), ("assistant", False)]
     assert durable == [
         ("user", "continue here", "m-0000000000000001"),
         ("assistant", "Answer: continue here", "m-0000000000000002"),
@@ -758,7 +868,7 @@ async def test_stacked_dashboard_prefix_binds_canonical_session() -> None:
 
 @pytest.mark.asyncio
 async def test_choice_binds_replays_and_routes_followup() -> None:
-    secret = "ghp_" + "b" * 36
+    secret = github_classic(seed=308)
     messages = [
         {"role": "user", "content": "omitted oldest"},
         {"role": "assistant", "content": "context one"},
@@ -792,12 +902,9 @@ async def test_choice_binds_replays_and_routes_followup() -> None:
 async def test_choice_records_the_owner_as_the_bindings_peer() -> None:
     """A ``!sessions`` pick writes WHO the DM was admitted for beside WHERE it is.
 
-    The resumed dashboard session's key names no principal and a Discord DM
-    channel id cannot be tested against the user roster, so without this record the
-    per-send recipient check refused every reply the dashboard side produced into
-    this DM. The peer is the pressing owner -- the only human a picker press in a
-    DM can come from -- and it is not part of the binding's identity, so the
-    location match the dispatcher routes inbound by is unchanged.
+    Neither the session key nor a DM channel id names a principal, so without it the
+    per-send recipient check refuses every dashboard reply. The peer is not part of
+    the binding's identity, so inbound location matching is unchanged.
     """
     dispatcher, client, sessions = _dispatcher({"u1"}, _log())
     await dispatcher.handle_message(_message("!sessions"))
@@ -877,11 +984,8 @@ async def test_resume_replay_sanitizes_internal_protocol() -> None:
 async def test_resume_replay_previews_long_markdown_without_breaking_a_fence() -> None:
     """A replayed transcript entry is shortened at a boundary the grammar accepts.
 
-    A blind character slice lands inside the fenced code block and Discord then
-    renders everything after it as literal backticks instead of code, so the one
-    message meant to give the user context arrives unreadable. Taking the shared
-    splitter's FIRST chunk shortens at a boundary instead: every chunk but the
-    last is sealed, so the block the cut opened is closed.
+    A blind slice leaves a fence open and Discord renders the rest as backticks. The
+    shared splitter's FIRST chunk is sealed, so the block the cut opened is closed.
     """
     body = "```python\n" + "x = 1\n" * 800 + "```\n"
     log = _log()
@@ -970,12 +1074,8 @@ async def test_resume_replay_bounds_and_offloads_the_splitter_probe(
 async def test_a_long_at_bearing_transcript_preview_keeps_its_content() -> None:
     """A replayed transcript with an ``@`` is not emptied to the truncation marker.
 
-    The splitter's credential predicate must be idempotent: the mention-defuser
-    (``@`` -> ``@\u200b``) is not, so handing it to the splitter made
-    ``canonical_shows_a_key`` permanently true on any ``@``-bearing body over the
-    probe size and collapsed the preview to a whitespace-free blob or the bare
-    truncation marker. The predicate is the real credential redactor; the probe
-    is mention-defused before the split, once.
+    The splitter's credential predicate must be idempotent; the mention-defuser
+    (``@`` -> ``@\u200b``) is not, so the probe is defused once before the split.
     """
     body = (
         "Here is some ordinary transcript text with an email me@example.com "
@@ -996,11 +1096,8 @@ async def test_a_long_at_bearing_transcript_preview_keeps_its_content() -> None:
 async def test_cold_resume_does_not_stamp_channel_or_retitle() -> None:
     """A cold resumed session must not get new-session bookkeeping.
 
-    The picker lists *history*, so most picks are not live and `get_or_create`
-    returns is_new=True. Treating that as a new session would (a) write
-    `discord:<id>` into the dashboard session's legacy slack_channel_id — which
-    survives `!unlink` and makes every later pick refuse with "already active on
-    Slack" — and (b) overwrite the conversation's title with the Discord message.
+    A cold pick returns is_new=True. Treated as new, it would write `discord:<id>` into
+    slack_channel_id (which survives `!unlink` and blocks later picks) and retitle it.
     """
     log = _log()
     log.messages["dashboard:chat-1"] = [{"role": "assistant", "content": "prior work"}]

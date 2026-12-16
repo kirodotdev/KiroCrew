@@ -3,7 +3,9 @@
 A mint is one dedicated kiro-cli process running a single-server agent spec. Its
 session is created with no prompt and makes no model call: MCP initialization is
 eager, so the server's OAuth challenge is buffered during init and readable as
-soon as the session is ready.
+soon as the session is ready. While chats run on KAS, a sign-in the KAS engine can
+hold runs on that engine instead (:mod:`kiro_crew.connections.mint_kas`), so its
+tokens land in the grant vault KAS chats read rather than in kiro-cli's cache.
 
 The process is HELD once the URL is in hand, not disposed. The PKCE verifier is a
 value in that process's memory and the loopback listener that answers the
@@ -11,8 +13,8 @@ provider's redirect is one of that session's MCP children, so a mint torn down
 after the drain leaves a redirect port that accepts a connect and then resets
 every real exchange -- consent the provider renders and no paste can redeem. The
 hold ends on a terminal condition only: a grant appears on disk, the TTL
-expires, a newer mint supersedes this one, or the server initializes without
-challenging.
+expires, a newer mint supersedes this one, the server initializes without
+challenging, or it reports the sign-in failed after the URL went out.
 
 Because the process is held while nothing claims it as a session, its PID is
 registered with the orphan-sweep protection set for exactly that span. Without
@@ -63,9 +65,11 @@ from kiro_crew.acp.client import AcpClient
 from kiro_crew.agent_discovery import _read_agent_spec
 from kiro_crew.agent_files import AGENT_FILENAME, OWNED_KIRO_AGENT_FILES
 from kiro_crew.config.loader import data_home
+from kiro_crew.connections.registry import get_provider, is_preregistered
 from kiro_crew.connections.tool_test import _classify as _classify_tool_inventory
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_grant import grant_fingerprint, grant_observed
+from kiro_crew.mcp_oauth_discovery import approve_discovered_oauth_endpoint
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.runtime_ownership import (
     RuntimeTeardownCommitted,
@@ -78,6 +82,7 @@ from kiro_crew.security import (
 )
 from kiro_crew.sel import sel
 from kiro_crew.session_pid import register_protected_pid, unregister_protected_pid
+from kiro_crew.startup_deadline import startup_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +97,9 @@ _GRANT_REVALIDATION_INTERVAL_SECONDS = 60.0
 # still-initializing mint. Cheap: an attribute read, no I/O.
 _MINT_PID_CLAIM_POLL_SECONDS = 0.05
 _CLIENT_SHUTDOWN_TIMEOUT_SECONDS = 10.0
+# A ceiling on reading the frames already queued from a held process, not a wait for
+# new ones: a watcher tick reads what arrived since the last.
+_MINT_FRAME_READ_SECONDS = 0.05
 
 # Ephemeral single-server specs a mint writes under the kiro agents directory.
 # Deliberately absent from the owned-spec allowlist: that is an exact-name set
@@ -270,11 +278,17 @@ def _mint_manifest_path() -> Path:
     return data_home() / "connections" / _MINT_MANIFEST_NAME
 
 
-def _read_mint_manifest() -> dict[str, float]:
-    """Recorded spec paths -> creation time. Unreadable or malformed reads as empty."""
+def _read_mint_manifest(*, strict: bool = False) -> dict[str, float]:
+    """Recorded spec paths -> creation time; ``{}`` when missing or malformed, and
+    when unreadable unless *strict*, where the ``OSError`` propagates.
+    """
     try:
         raw = json.loads(_mint_manifest_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        if strict and isinstance(exc, OSError):
+            raise
         return {}
     if not isinstance(raw, dict):
         return {}
@@ -342,7 +356,11 @@ def _sweep_mint_specs() -> None:
 def _record_mint_spec(spec_path: str) -> bool:
     """Record the intent to create a spec. Returns False if the row missed disk."""
     with _MINT_MANIFEST_LOCK:
-        rows = _read_mint_manifest()
+        try:
+            rows = _read_mint_manifest(strict=True)
+        except OSError:
+            logger.debug("mint spec manifest read failed", exc_info=True)
+            return False
         rows[spec_path] = time.time()
         return _write_mint_manifest(rows)
 
@@ -590,6 +608,27 @@ async def _grant_change_proven(
     return await _validate_existing_grant(slug, mcp_url, pinned)
 
 
+async def _sign_in_refused(client: Any, slug: str) -> bool:
+    """Whether the held process reports ``slug``'s server failed since its URL went out.
+
+    kiro-cli answers the loopback callback BEFORE it exchanges the code. A refused
+    exchange then reaches us only as a ``server_init_failure`` frame, and the
+    listener closes, so no grant can ever land. Nothing else reads a held mint's
+    frames, and the private ``_drain_notifications`` is the only drain the client
+    has. Never raises: a read failure is no verdict, and the watcher still owes the
+    row its TTL expiry.
+    """
+    try:
+        await client._drain_notifications(
+            duration=_MINT_FRAME_READ_SECONDS, idle_exit=_MINT_FRAME_READ_SECONDS
+        )
+        failed = (client.mcp_session_report().payload() or {}).get("failed") or ()
+    except Exception:  # noqa: BLE001 — a read failure is no verdict
+        logger.debug("OAuth mint frame read failed [%s]", slug, exc_info=True)
+        return False
+    return mcp_server_alias(slug) in failed
+
+
 async def _mint_watcher(
     slug: str,
     mcp_url: str,
@@ -620,15 +659,26 @@ async def _mint_watcher(
     revalidation: list[float] = []
     try:
         deadline = time.monotonic() + _MINT_TTL_SECONDS
+        refused = False
         while time.monotonic() < deadline:
             await asyncio.sleep(_MINT_GRANT_POLL_SECONDS)
-            if not await grant_observed(mcp_url):
-                continue
-            if require_proof and not await (
-                _grant_change_proven(slug, mcp_url, baseline, revalidation)
-                if pinned is None
-                else _grant_change_proven(slug, mcp_url, baseline, revalidation, pinned)
-            ):
+            entry = _mints.get(slug)
+            # A warm row owns no client: ``warm.fail_refused_sign_ins`` reads its session.
+            client = entry.get("client") if entry and entry.get("token") == token else None
+            refused = client is not None and await _sign_in_refused(client, slug)
+            # A grant still wins over a refusal: the server can fail its own start after
+            # a good exchange.
+            granted = await grant_observed(mcp_url) and (
+                not require_proof
+                or await (
+                    _grant_change_proven(slug, mcp_url, baseline, revalidation)
+                    if pinned is None
+                    else _grant_change_proven(slug, mcp_url, baseline, revalidation, pinned)
+                )
+            )
+            if refused and not granted:
+                break
+            if not granted:
                 continue
             doomed: MintState | None = None
             async with _mints_lock:
@@ -651,11 +701,16 @@ async def _mint_watcher(
                 and entry.get("token") == token
                 and entry.get("state") == "waiting"
             ):
-                entry["state"] = "expired"
+                entry["state"] = "failed" if refused else "expired"
+                if refused:
+                    entry["reason"] = "mint_sign_in_rejected"
                 doomed = entry
         if doomed is not None:
             await _dispose_mint(doomed)
-        logger.info("OAuth mint for %r expired after %.0fs", slug, _MINT_TTL_SECONDS)
+        if refused:
+            logger.info("OAuth mint for %r failed: the server refused the sign-in", slug)
+        else:
+            logger.info("OAuth mint for %r expired after %.0fs", slug, _MINT_TTL_SECONDS)
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 — watcher must never take the gateway down
@@ -901,7 +956,9 @@ async def _validate_existing_grant(
         try:
             # ONE deadline over readiness AND both commands, so the whole
             # validation costs at most what a cold mint spawn is already allowed.
-            results = await asyncio.wait_for(_ready_and_read(), timeout=_MINT_READY_TIMEOUT_SECONDS)
+            # Not wait_for: a start this deadline cuts is a startup timeout.
+            async with startup_deadline(_MINT_READY_TIMEOUT_SECONDS):
+                results = await _ready_and_read()
         finally:
             claim.cancel()
             _claim_mint_pid(client, holdings)
@@ -913,6 +970,85 @@ async def _validate_existing_grant(
 
     verdict = _classify_tool_inventory(results, slug, mcp_server_alias(slug))
     return verdict["verdict"] in _GRANT_PROVEN_VERDICTS
+
+
+class _MintProcessGone(Exception):
+    """The mint's process exited before its server reported."""
+
+    mint_reason = "mint_process_gone"
+
+
+class _MintServerFailed(Exception):
+    """The mint's server reported a failure, or a sign-in without a usable URL."""
+
+    mint_reason = "mint_server_failed"
+
+
+def _needs_preregistered(slug: str) -> bool:
+    """Whether *slug* is a registry provider with an operator-registered OAuth client."""
+    provider = get_provider(slug)
+    return provider is not None and is_preregistered(provider)
+
+
+def _challenge_for(client: Any, slug: str) -> str:
+    """Pop the session's queued sign-in requests and return ``slug``'s URL, or ""."""
+    for req in client.pop_pending_oauth_requests():
+        if req.get("serverName") == slug and req.get("oauthUrl"):
+            return str(req["oauthUrl"])
+    return ""
+
+
+class _MintMcpOff(_MintServerFailed):
+    """kiro-cli turned MCP off for the session, so the server never starts.
+
+    A signed-out kiro-cli fails that governance read too, so the failure handler
+    still asks ``whoami`` for this one.
+    """
+
+
+async def _ready_and_challenged(client: Any, slug: str) -> str:
+    """Start the mint session and return ``slug``'s approval URL, or "" for no challenge.
+
+    ``ensure_ready`` drains MCP init frames for about a second, and a remote OAuth
+    server that runs discovery and client registration first (Atlassian) asks for
+    sign-in later than that. Silence is not an open endpoint, so the session is
+    drained until the spec's server reports (ready, failed or a sign-in request)
+    or the readiness deadline passes. Only a server that reports ready is an open
+    endpoint; a failure ends as ``mint_server_failed``, a process that exits first
+    as ``mint_process_gone`` and silence as ``mint_timeouterror``. kiro-cli's word
+    that it turned MCP off for the session ends the wait at once, as
+    ``mint_server_failed`` unless ``whoami`` then says kiro-cli is signed out: the
+    server would never report. A server
+    missing from the spec never reports, and keeps the no-challenge answer at once.
+    """
+    deadline = time.monotonic() + _MINT_READY_TIMEOUT_SECONDS
+    await client.ensure_ready()
+    if url := _challenge_for(client, slug):
+        return url
+    if await asyncio.to_thread(_agent_spec_entry_missing, slug):
+        return ""
+    await client.wait_for_declared_mcp(max(0.0, deadline - time.monotonic()))
+    if url := _challenge_for(client, slug):
+        return url
+    alias = mcp_server_alias(slug)
+    report = client.mcp_session_report()
+    if report.unreported((alias,)):
+        if not client.is_process_alive():  # pid-owner-ok: the mint owns this process
+            raise _MintProcessGone()
+        if report.governance_off:
+            # kiro-cli turned MCP off for this session, so the server never starts.
+            logger.warning(
+                "OAuth mint for %r: kiro-cli turned MCP off for this session "
+                "(it could not read the account's MCP governance setting, "
+                "or MCP is off for the account)",
+                slug,
+            )
+            raise _MintMcpOff()
+        raise TimeoutError
+    if alias in (report.payload() or {}).get("ready", ()):
+        return ""
+    # Failed, or asked for sign-in with no URL Crew could take: no open endpoint.
+    raise _MintServerFailed()
 
 
 async def start_oauth_mint(
@@ -945,6 +1081,17 @@ async def start_oauth_mint(
     # Before the short-circuit below, so a reconnect that needs no URL still reaps
     # aged orphans. Off-loop: it reads and rewrites the manifest, and may unlink.
     await asyncio.to_thread(_sweep_mint_specs)
+
+    # A chat on KAS reads a remote server's sign-in from Crew's grant vault, never
+    # from kiro-cli's cache, so while chats run there the sign-in runs on a KAS
+    # engine instead (see :mod:`kiro_crew.connections.mint_kas`). Function-local:
+    # that module imports this one.
+    from kiro_crew.connections import mint_kas
+
+    kas_entry = await asyncio.to_thread(mint_kas.kas_sign_in_entry, slug, pinned)
+    if kas_entry is not None:
+        await mint_kas.mint_on_kas(slug, mcp_url, my_token, kas_entry)
+        return
 
     # Whether a validation DISPROVED the pair that was on disk when this attempt
     # started, tracked SEPARATELY from the fingerprint below. The fingerprint can
@@ -1001,6 +1148,9 @@ async def start_oauth_mint(
 
     # Accumulates what this flow owns, so every exit path releases all of it.
     holdings: MintState = {}
+    # Set only while the spawn/ready wait is pending, so the failure handler asks
+    # kiro-cli whether it is signed out for that failure and no other.
+    ready_wait_pending = False
     try:
         # Off the loop: resolving the data home creates it when a KIROCREW_HOME
         # override is in play, so this is a write and not merely a path join.
@@ -1024,8 +1174,9 @@ async def start_oauth_mint(
                 session_key=f"connections-mint-{slug}",
             )
             holdings["client"] = client
-            # session/new with NO prompt: MCP init is eager, so the challenge
-            # buffered during init is available right after ready.
+            # session/new with NO prompt. MCP init is eager, but readiness drains its
+            # frames for about a second only, so the wait runs on until the server
+            # itself reports (see _ready_and_challenged).
             #
             # The PID claim races readiness on purpose. The child is spawned partway
             # THROUGH ensure_ready, and nothing claims it as a session, so the orphan
@@ -1036,20 +1187,28 @@ async def start_oauth_mint(
                 _claim_mint_pid_when_spawned(client, holdings)
             )
             try:
-                await asyncio.wait_for(client.ensure_ready(), timeout=_MINT_READY_TIMEOUT_SECONDS)
+                ready_wait_pending = True
+                # Not wait_for: a start this deadline cuts is a startup timeout.
+                async with startup_deadline(_MINT_READY_TIMEOUT_SECONDS):
+                    oauth_url = await _ready_and_challenged(client, slug)
+                ready_wait_pending = False
             finally:
                 claim.cancel()
                 # Covers the fast path, where readiness beat the poller's first tick,
                 # AND the failure path, so a spawned child is always released.
                 _claim_mint_pid(client, holdings)
 
-            oauth_url = ""
-            for req in client.pop_pending_oauth_requests():
-                if req.get("serverName") == slug and req.get("oauthUrl"):
-                    oauth_url = str(req["oauthUrl"])
-                    break
+            if oauth_url:
+                # The same discovery step the chat banner runs: a configured server
+                # whose own authorization server is on neither endpoint list has its
+                # PKCE values scanned as secrets unless discovery from the URL the
+                # operator configured advertises this exact (host, path). It never
+                # raises and makes no request for a URL refused for any other reason.
+                await approve_discovered_oauth_endpoint(mcp_server_alias(slug), oauth_url)
             credential_bearing = (
-                await asyncio.to_thread(oauth_url_contains_credential, oauth_url)
+                await asyncio.to_thread(
+                    oauth_url_contains_credential, oauth_url, mcp_server_alias(slug)
+                )
                 if oauth_url
                 else False
             )
@@ -1096,6 +1255,11 @@ async def start_oauth_mint(
         entry_missing = (
             await asyncio.to_thread(_agent_spec_entry_missing, slug) if not oauth_url else False
         )
+        # A registry provider that needs an operator-registered OAuth client is
+        # never an open endpoint: a server that reported ready without asking
+        # for a sign-in (one that challenges only at its first tool call) has
+        # granted nothing. An owner-added server (``pinned``) keeps the reading.
+        no_sign_in_request = not oauth_url and pinned is None and _needs_preregistered(slug)
         superseded = False
 
         async with _mints_lock:
@@ -1147,6 +1311,9 @@ async def start_oauth_mint(
                 elif validation_failed:
                     entry["state"] = "failed"
                     entry["reason"] = "mint_grant_unproven"
+                elif no_sign_in_request:
+                    entry["state"] = "failed"
+                    entry["reason"] = "mint_no_sign_in_request"
                 else:
                     entry["state"] = "granted"
 
@@ -1164,6 +1331,10 @@ async def start_oauth_mint(
             # The refuted-grant no-challenge branch above: a failure, so it audits
             # as one rather than riding the ok/url_minted line.
             await asyncio.to_thread(_log_mint_outcome, slug, "error", "reason=mint_grant_unproven")
+        elif no_sign_in_request:
+            await asyncio.to_thread(
+                _log_mint_outcome, slug, "error", "reason=mint_no_sign_in_request"
+            )
         else:
             # ``url_minted`` records whether the spawn produced an approval URL
             # or found no challenge (an open endpoint, or a grant that landed
@@ -1177,8 +1348,37 @@ async def start_oauth_mint(
     except Exception as exc:  # noqa: BLE001 — background task; record, never raise
         logger.warning("OAuth mint for %r failed: %s", slug, type(exc).__name__)
         await _dispose_mint(holdings)
-        # Coarse code only — never provider- or exception-supplied text.
-        reason = "mint_" + type(exc).__name__.lower()[:32]
+        # Coarse code only — never provider- or exception-supplied text. A missing
+        # kiro-cli is named on its own: this route always runs on kiro-cli, whatever
+        # backend chats use, and a bare ``AcpError`` gives the card nothing to say.
+        reason = (
+            "mint_kiro_cli_missing"
+            if getattr(exc, "kiro_cli_missing", False) is True
+            else getattr(exc, "mint_reason", None) or "mint_" + type(exc).__name__.lower()[:32]
+        )
+        if validation_failed and isinstance(
+            exc, (_MintServerFailed, _MintProcessGone, TimeoutError)
+        ):
+            # No URL after a check disproved the stored grant: the card's
+            # unproven-grant fence keys on this reason, so it wins over the others.
+            reason = "mint_grant_unproven"
+        # A signed-out kiro-cli fails the same wait, and only kiro-cli's own
+        # ``whoami`` can say so: the error's text is no verdict, since a remote
+        # server's 401 can sit in the same stderr tail. Asked after the child is
+        # released and outside the table lock, because ``whoami`` can take 30 s.
+        # An error with a ``mint_reason`` came after kiro-cli started, and an
+        # unproven grant keeps its reason: neither is asked, except MCP turned
+        # off for the session, which a signed-out kiro-cli causes too.
+        if (
+            ready_wait_pending
+            and reason not in ("mint_kiro_cli_missing", "mint_grant_unproven")
+            and (getattr(exc, "mint_reason", None) is None or isinstance(exc, _MintMcpOff))
+        ):
+            # Local import: ``kiro_prerequisite`` pulls in the sandbox plane.
+            from kiro_crew.kiro_prerequisite import kiro_signed_out_confirmed
+
+            if await kiro_signed_out_confirmed():
+                reason = "mint_kiro_cli_signed_out"
         async with _mints_lock:
             entry = _mints.get(slug)
             if entry is not None and entry.get("token") == my_token:

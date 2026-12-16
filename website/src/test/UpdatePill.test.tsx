@@ -2,8 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, fireEvent, act, waitFor } from '@testing-library/react'
 
 import { renderWithProviders, createTestStore } from '../test/helpers'
-import { sseStatus, setDesktopUpdateAvailable } from '../store/dashboardSlice'
+import { sseStatus, setDesktopUpdateAvailable, setUpdateProgress } from '../store/dashboardSlice'
+import { i18nT } from '../i18n/t'
 import UpdatePill from '../components/UpdatePill'
+import { handleUpdateProgress } from '../hooks/useWebSocket'
+import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
 import type { UpdateState } from '../hooks/useUpdateSubscription'
 import type { StatusData } from '../types'
 
@@ -44,6 +48,58 @@ describe('UpdatePill', () => {
     expect(pill()).toBeInTheDocument()
   })
 
+  it('a container below its minimum version lights it when a pullable image reaches the floor', async () => {
+    const required = { update_available: null, update_required: true, update_image_version: '2.0.0', update_image_command: 'docker pull x:2.0.0', update_min_version: '1.5.0' }
+    await mount({ status: required })
+    expect(pill()).toBeInTheDocument()
+  })
+
+  it('a container image below the floor, or with no pull command, does not light it', async () => {
+    const r = await mount({ status: { update_available: null, update_required: true, update_image_version: '1.0.0', update_image_command: 'docker pull x:1.0.0', update_min_version: '1.5.0' } })
+    expect(pill()).not.toBeInTheDocument()
+    r.unmount()
+    await mount({ status: { update_available: null, update_required: true, update_image_version: '2.0.0' } })
+    expect(pill()).not.toBeInTheDocument()
+  })
+
+  it('a gateway that only waits for a restart lights it, even with no newer build on offer', async () => {
+    await mount({ status: { update_available: false, update_restart_ready: true } })
+    expect(pill()).toBeInTheDocument()
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_ready'))
+  })
+
+  it('reads "Update ready" once the update is staged, not "Update available"', async () => {
+    await mount({ status: { update_available: true, update_restart_ready: true } })
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_ready'))
+    expect(pill()).not.toHaveTextContent(i18nT('components.updatePill.update_available'))
+  })
+
+  it('an armed update reads "Update when I restart" and lights the pill with no newer build', async () => {
+    await mount({ status: { update_available: false, update_armed_version: '9.9.9' } })
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_when_i_restart'))
+  })
+
+  it('reads "Installing update…" while the gateway builds an update, and leaves it when the install ends', async () => {
+    const { store } = await mount({ status: { update_available: true } })
+    act(() => { store.dispatch(setUpdateProgress({ step: 'building', detail: 'Building…' })) })
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.installing'))
+    act(() => { store.dispatch(setUpdateProgress({ step: 'failed', detail: 'wheel SHA-256 mismatch' })) })
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_available'))
+    act(() => { store.dispatch(setUpdateProgress({ step: 'done', detail: 'v9.9.9 installed. Restart to use it.' })) })
+    expect(pill()).not.toHaveTextContent(i18nT('components.updatePill.installing'))
+  })
+
+  it('leaves "Installing update…" when an automatic install ends without a frame of its own', async () => {
+    // Deferred, stopped or incompatible: the gateway clears its progress and
+    // tells every tab with a `cleared` frame.
+    const { store } = await mount({ status: { update_available: true } })
+    act(() => { handleUpdateProgress(store.dispatch, { step: 'building', detail: 'Building…' }) })
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.installing'))
+    act(() => { handleUpdateProgress(store.dispatch, { step: 'cleared', detail: '' }) })
+    expect(store.getState().dashboard.updateProgress).toBeNull()
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_available'))
+  })
+
   it('appears on a desktop update', async () => {
     await mount({ desktop: true })
     expect(pill()).toBeInTheDocument()
@@ -77,5 +133,72 @@ describe('UpdatePill', () => {
     await mount({ status: { update_available: true } })
     fireEvent.click(pill()!)
     expect(navigate).toHaveBeenCalledWith('/settings/about')
+  })
+
+  it('shows its hint in the page, since the desktop drag band never paints a title', async () => {
+    await mount({ status: { update_available: true } })
+    expect(pill()).not.toHaveAttribute('title')
+    act(() => { pill()!.focus() })
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(i18nT('components.updatePill.open_update_settings'))
+  })
+})
+
+describe('UpdatePill leave guard and phone label', () => {
+  function DraftPage({ ask }: { ask: () => boolean }) {
+    useRegisterNavigationLeaveGuard(ask)
+    return null
+  }
+
+  async function mountGuarded(ask: () => boolean, element = <UpdatePill />) {
+    const store = createTestStore()
+    store.dispatch(sseStatus({ update_available: true } as StatusData))
+    return renderWithProviders(
+      <NavigationLeaveGuardProvider><DraftPage ask={ask} />{element}</NavigationLeaveGuardProvider>,
+      { store },
+    )
+  }
+
+  it('asks the page first and stays put when the page keeps its draft', async () => {
+    // Settings › About unmounts the page on screen: an unsaved New crewmate
+    // draft must get the same confirm as every other leave.
+    const ask = vi.fn(() => false)
+    await mountGuarded(ask)
+    fireEvent.click(pill()!)
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('leaves for Settings › About once the page agrees', async () => {
+    const ask = vi.fn(() => true)
+    await mountGuarded(ask)
+    fireEvent.click(pill()!)
+    expect(navigate).toHaveBeenCalledWith('/settings/about')
+  })
+
+  it('guards the overflow-menu row the same way', async () => {
+    const ask = vi.fn(() => false)
+    await mountGuarded(ask, (
+      <DropdownMenu open>
+        <DropdownMenuTrigger>menu</DropdownMenuTrigger>
+        <DropdownMenuContent><UpdatePill variant="menu-item" /></DropdownMenuContent>
+      </DropdownMenu>
+    ))
+    fireEvent.click(await screen.findByTestId('update-menu-item'))
+    expect(ask).toHaveBeenCalled()
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('keeps its text at every width when showLabel is set (the phone Crewmates bar)', async () => {
+    const store = createTestStore()
+    store.dispatch(sseStatus({ update_available: true } as StatusData))
+    renderWithProviders(<UpdatePill showLabel />, { store })
+    expect(pill()!.querySelector('.tb-drop-update-label')).toBeNull()
+    expect(pill()).toHaveTextContent('Update available')
+    // Bounded, so a long label or locale truncates instead of crowding the
+    // crewmate header out of a 320px bar; the full label stays in the hint.
+    expect(pill()!.className).toMatch(/(^|\s)max-w-\[88px\](\s|$)/)
+    expect(pill()!.className).toMatch(/(^|\s)min-w-0(\s|$)/)
+    expect(pill()!.querySelector('span')!.className).toMatch(/(^|\s)truncate(\s|$)/)
+    expect(pill()).toHaveAccessibleDescription('Update available')
   })
 })

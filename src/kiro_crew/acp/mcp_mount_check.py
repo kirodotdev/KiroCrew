@@ -1,7 +1,7 @@
 """Session-open MCP mount check for the session-array harnesses.
 
 A harness in ``ACP_BACKENDS_SESSION_MCP_ARRAY`` can drop an ``mcpServers``
-element whose command does not start and still create the session (goose 1.50.1,
+element whose command does not start and still create the session (measured on goose 1.62.0,
 ``test/fixtures/acp_frames/goose/mcp-stdio-dropped-live.jsonl``). Nothing it
 sends afterwards tells that session from a healthy one.
 
@@ -79,7 +79,7 @@ def _env_token(element: dict[str, Any]) -> str:
     return ""
 
 
-def _stub_server(element: dict[str, Any]) -> str:
+def stub_server(element: dict[str, Any]) -> str:
     """The ``--server`` a broker-stub element registers under, or ``""``."""
     args = element.get("args")
     if not isinstance(args, list):
@@ -111,6 +111,14 @@ class Roster(NamedTuple):
     overflowed: bool = False
 
 
+def _runs_per_chat(element: dict[str, Any]) -> bool:
+    """Whether *element* carries the per-chat mark (``session_confinement``)."""
+    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
+
+    env = element.get("env")
+    return isinstance(env, list) and {"name": PER_CHAT_ENV, "value": "1"} in env
+
+
 def broker_stub_roster(servers: Any) -> Roster:
     """This array's stub token and its broker stubs, bounded where they are kept.
 
@@ -124,9 +132,12 @@ def broker_stub_roster(servers: Any) -> Roster:
     for element in servers if isinstance(servers, list) else ():
         if not isinstance(element, dict):
             continue
-        server = _stub_server(element)
+        server = stub_server(element)
         element_token = _env_token(element)
         if not server or not element_token:
+            continue
+        if _runs_per_chat(element):
+            # It runs the server itself and never registers with the broker.
             continue
         if not token:
             token = element_token

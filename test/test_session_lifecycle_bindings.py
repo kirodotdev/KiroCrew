@@ -14,6 +14,8 @@ binds every module-level name it bound before the split. This file pins that con
 * no bound function uses zero-argument ``super()``, ``__class__`` or a name-mangled
   attribute, which only work inside a class body;
 * no owner imports the facade at run time, and each imports only owners listed before it;
+* no module outside the family imports an owner directly, since a patch through the
+  facade would miss that module's bindings;
 * each owner's docstring names the instance fields its members write and read;
 * the moved module helpers log under the facade's logger, and a class moved to an owner
   keeps the facade as its ``__module__``;
@@ -38,6 +40,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -46,13 +49,18 @@ from kiro_crew.session_lifecycle import SessionLifecycleService
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_session_lifecycle_bindings")
 
+SHARED_BINDINGS_CHECKS = (
+    "the_field_scan_counts_every_read_and_write_shape",
+    "the_class_only_scan_can_fail",
+)
+
 #: Member -> (kind, coroutine, signature digest, owning module). Frozen at the split: the
 #: kind, coroutine flag and signature are BASE's; the owner is where the member lives now
 #: (``session_lifecycle`` for the class body itself).
 _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "__init__": ("function", False, "eab60089ec20", "session_lifecycle"),
     "_calling_task": ("staticmethod", False, "aa08d43876aa", "turn_stop"),
-    "_cancel_parent_children": ("function", True, "c38136ad1de2", "parent_end"),
+    "_cancel_parent_children": ("function", True, "c56324348d70", "parent_end"),
     "_child_teardown": ("property", False, "5d305fdfa44b", "session_lifecycle"),
     "_discard_replay_gap": ("function", False, "8964ba011f68", "turn_stop"),
     "_eager_respawn": ("function", True, "958babeb61c8", "turn_stop"),
@@ -61,19 +69,21 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_on_recycled": ("property", False, "67238bb9d853", "session_lifecycle"),
     "_open_teardown_fence": ("function", False, "63ea8acfe723", "parent_end"),
     "_origin_links": ("property", False, "16d9fe32838b", "session_lifecycle"),
-    "_orphan_turn_holder": ("function", False, "a6707a152144", "turn_stop"),
+    "_orphan_turn_holder": ("function", False, "516a6c6fb18b", "turn_stop"),
     "_parent_has_sparable_child": ("function", True, "1eda252b53bd", "parent_end"),
     "_parent_owes_child_work": ("function", True, "1eda252b53bd", "parent_end"),
     "_parent_owes_child_work_now": ("function", False, "1eda252b53bd", "parent_end"),
-    "_park_reset_queue": ("function", False, "9c24f37ef853", "teardown"),
+    "_park_reset_queue": ("function", False, "7c40d2a9507d", "teardown"),
     "_recycling": ("property", False, "fddda4965647", "session_lifecycle"),
     "_release_turn_ceiling": ("function", False, "3d48f535f3ee", "teardown"),
     "_respawn_as": ("function", True, "a068e8318381", "turn_stop"),
     "_retire_kiro_bg_runtime": ("function", True, "cf7d5d61b0c1", "identity_retirement"),
     "_retire_kiro_subagent_runtimes": ("function", True, "914a005c3545", "identity_retirement"),
+    "_select_shared_children": ("function", False, "197b82a5019f", "turn_stop"),
     "_send_abort_for_session": ("function", True, "a6707a152144", "turn_stop"),
     "_snapshot_parent_children": ("function", False, "4be47402b13f", "parent_end"),
     "_stop_bucket": ("function", False, "f1d40e624ae4", "turn_stop"),
+    "_stop_shared_children": ("function", True, "c4ace4d1df6b", "turn_stop"),
     "_suppress_replay": ("property", False, "67a56d539800", "session_lifecycle"),
     "_wake_turn_waiters": ("staticmethod", False, "09f69d038204", "turn_stop"),
     "absorb_orphaned_release": ("function", False, "1eda252b53bd", "turn_stop"),
@@ -85,23 +95,36 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "close_replay_gap": ("function", False, "958babeb61c8", "turn_stop"),
     "destroy": ("function", True, "90a6b2cda311", "teardown"),
     "destroy_if": ("function", True, "b2e16ab8f2dd", "teardown"),
-    "discard_conversation": ("function", True, "b225e6bcbd95", "teardown"),
+    "discard_conversation": ("function", True, "882e8ae87fe9", "teardown"),
+    # Added confirm_teardown (bool) and unconfirmed_handle_out (list | None):
+    # confirm_teardown=True makes shared-KAS close failures visible to callers
+    # (trust-revocation path), unconfirmed_handle_out receives the runtime handle
+    # for a later retry.
     "drain_active_turns": ("function", True, "5944c6af44b2", "fleet"),
-    "drain_all_providers": ("function", True, "0624c13b3dee", "fleet"),
+    "drain_all_providers": ("function", True, "ea01599e24e7", "fleet"),
     "end_children_for": ("function", True, "958babeb61c8", "parent_end"),
     "flag_identity_stamp_mismatches": ("function", True, "946212e80718", "identity_retirement"),
+    "has_open_replay_gap": ("function", False, "1eda252b53bd", "turn_stop"),
+    "holds_kiro_process_of_unknown_account": (
+        "function",
+        False,
+        "542f3ac72725",
+        "identity_retirement",
+    ),
     "note_stop": ("function", False, "1eda252b53bd", "turn_stop"),
     "open_replay_gap": ("function", False, "958babeb61c8", "turn_stop"),
     "refresh_defaults": ("function", True, "8d9c819b471f", "fleet"),
-    "reload_provider_factory": ("function", True, "8d9c819b471f", "fleet"),
-    "remove": ("function", True, "958babeb61c8", "teardown"),
+    "reload_provider_factory": ("function", True, "80d446c30ec5", "fleet"),
+    "remove": ("function", True, "654d7fbe52bc", "teardown"),
     "remove_if_unclaimed": ("function", True, "1eda252b53bd", "teardown"),
-    "reset": ("function", True, "44042efb8303", "teardown"),
+    "reset": ("function", True, "5c423b13a12d", "teardown"),
     "retire_kiro_identity_sessions": ("function", True, "0929bcd2b0e5", "identity_retirement"),
+    "retire_turn_permit": ("function", False, "a6707a152144", "turn_stop"),
     "set_child_teardown_handler": ("function", False, "fdd1c8c5bbb9", "parent_end"),
     "set_recycle_callback": ("function", False, "eb879633e29d", "session_lifecycle"),
     "stop_generation": ("function", False, "028659ce42ac", "turn_stop"),
     "stop_turn": ("function", True, "67ebfe2370a5", "turn_stop"),
+    "swap_conversation": ("function", True, "f1d40e624ae4", "teardown"),
     "teardown_scope": ("function", False, "2b51a9463afa", "session_lifecycle"),
     "tearing_down": ("function", False, "8f783ea149c8", "session_lifecycle"),
 }
@@ -286,11 +309,6 @@ def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[s
     return found
 
 
-def test_the_class_only_scan_can_fail() -> None:
-    tree = ast.parse("def f(self):\n    super().g()\n    return __class__, self.__hidden\n")
-    assert sorted(_class_only_constructs(tree.body[0])) == ["__class__", "__hidden", "super()"]
-
-
 @pytest.mark.parametrize("owner", session_lifecycle._OWNERS)
 def test_no_bound_function_needs_its_class_body(owner: str) -> None:
     tree = _tree(sys.modules[owner])
@@ -388,6 +406,25 @@ def test_each_owner_imports_only_owners_listed_before_it() -> None:
     assert later == {owner: [] for owner in owners}
 
 
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(session_lifecycle._OWNERS)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py"
+        for name in (session_lifecycle.__name__, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # An owner importing a lower owner proves the scan reads real imports.
+    assert "session_lifecycle_parts/turn_stop.py" in importers
+    assert importers - family == set()
+
+
 #: Calls on ``self.<field>`` that change the field's value in place.
 _MUTATORS = frozenset({"add", "discard", "append", "pop", "update", "clear", "setdefault"})
 
@@ -434,16 +471,6 @@ def _fields(fns: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> tuple[set[str]
     return written - set(_MEMBERS), read - written - set(_MEMBERS)
 
 
-def test_the_field_scan_counts_every_read_and_write_shape() -> None:
-    tree = ast.parse(
-        "def f(self):\n"
-        "    self.a = 1\n    del self.b\n    self.c[k] = v\n    del self.d[k]\n"
-        "    self.e.add(1)\n    self.f.setdefault(k, v)\n    setattr(self, 'g', 1)\n"
-        "    return self.h, getattr(self, 'i', None), hasattr(self, 'j'), self.e\n"
-    )
-    assert _fields([tree.body[0]]) == ({"a", "b", "c", "d", "e", "f", "g"}, {"h", "i", "j"})
-
-
 def _listed(doc: str, label: str) -> set[str]:
     match = re.search(rf"{label}: (.*?)\.(?:\n\n|\n?$)", doc, re.S)
     return set(re.findall(r"``(\w+)``", match.group(1))) if match else set()
@@ -458,9 +485,7 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert _listed(doc, "Instance fields read") == read
 
 
-# --------------------------------------------------------------------------- #
 # Loggers, moved classes, the facade's namespace
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("owner", session_lifecycle._OWNERS)
@@ -547,9 +572,7 @@ def test_a_read_through_the_facade_sees_the_counter_its_owner_rebinds(
     assert too_long not in session_lifecycle._parked_queue
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_texts() -> list[tuple[str, str]]:

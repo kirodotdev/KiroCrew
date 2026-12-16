@@ -1,6 +1,6 @@
 """The embedding runtime's facade keeps the patch seams the one module had.
 
-``kiro_crew.embeddings`` is a mirror facade (:mod:`kiro_crew._facade_mirror`) over seven
+``kiro_crew.embeddings`` is a mirror facade (:mod:`kiro_crew._facade_mirror`) over eight
 sibling owners and defines nothing itself. Callers, tests and documents still reach every
 name as ``kiro_crew.embeddings.<name>``, and the moved code reads its names as plain module
 globals, so a patch through the facade reaches that code only because the mirror writes
@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import ast
 import functools
-import importlib
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -32,6 +31,10 @@ from kiro_crew import _facade_mirror, embeddings
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_embeddings_facade")
 
+#: Checks ``test_facade_shared_checks.py`` runs against this module's helpers; each is
+#: the same for every facade, so it is written once there and parametrized per module.
+SHARED_FACADE_CHECKS = ("known_seams", "corpus_gate")
+
 FACADE = "kiro_crew.embeddings"
 SRC_DIR = Path(embeddings.__file__).resolve().parent
 #: The owners, lowest layer first.
@@ -41,6 +44,7 @@ OWNERS = (
     "kiro_crew.embeddings_gguf",
     "kiro_crew.embeddings_model",
     "kiro_crew.embeddings_llama",
+    "kiro_crew.embeddings_ollama",
     "kiro_crew.embeddings_shared",
     "kiro_crew.embeddings_download",
 )
@@ -74,6 +78,7 @@ _REBOUND_GLOBALS = {
     "_sync_embed_cache_backend": "kiro_crew.embeddings_shared",
     "_download_manager": "kiro_crew.embeddings_download",
     "_download_task": "kiro_crew.embeddings_download",
+    "_backlog_boost": "kiro_crew.embeddings_settings",
 }
 
 
@@ -112,11 +117,6 @@ def _corpus_patched_names() -> frozenset[str]:
     return frozenset(found)
 
 
-def test_the_patch_scan_finds_every_known_seam() -> None:
-    """Non-vacuity: a scan that finds nothing would pass the reach test over nothing."""
-    assert sorted(_KNOWN_SEAMS - _corpus_patched_names()) == []
-
-
 def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() -> None:
     """The reach the unsplit module had: a write to ``embeddings.<name>`` was what every
     reader of that name read. Each module of the family that binds a patched name must
@@ -140,7 +140,7 @@ def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() 
 
 
 def test_the_owners_load_lowest_layer_first() -> None:
-    """``_OWNERS`` is the seven owners, and each owner imports only owners listed before
+    """``_OWNERS`` is the eight owners, and each owner imports only owners listed before
     it -- the order the facade loads them and a read resolves in."""
     owners = list(_index().owners)
     assert owners == list(OWNERS)
@@ -273,13 +273,3 @@ def test_the_test_tree_walk_reaches_this_file() -> None:
     walked = {path.resolve() for path in _test_tree_files()}
     assert _THIS_FILE in walked
     assert source_corpus.repo_root() / "test" / "test_embeddings.py" in walked
-
-
-def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """It reads the whole test tree, so a leaf-only diff must still run it."""
-    root = source_corpus.repo_root()
-    monkeypatch.syspath_prepend(str(root / "scripts"))
-    leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert _THIS_FILE.relative_to(root).as_posix() in leaf_test_scope.corpus_gates(root)

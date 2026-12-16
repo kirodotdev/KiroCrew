@@ -96,7 +96,6 @@ class TestHeartbeatTaskTimeout:
 
         on_task = await _capture_task(orch)
 
-        # Should NOT raise — timeout is handled gracefully.
         result = await on_task("do a thing", "")
 
         # In-flight turn torn down via reset on the heartbeat key — once, in the
@@ -104,7 +103,6 @@ class TestHeartbeatTaskTimeout:
         # recycle belongs to SessionManager.recycle_heartbeat, invoked once after
         # asyncio.gather completes rather than per task.
         sessions.reset.assert_awaited_once_with(HEARTBEAT_KEY)
-        # finally still ran: session released.
         sessions.release.assert_called_once_with(HEARTBEAT_KEY)
         # Graceful incomplete result mentions the deadline; loop not wedged.
         assert str(HEARTBEAT_TASK_TIMEOUT_SECS) in result
@@ -166,3 +164,141 @@ class TestHeartbeatTaskTimeout:
         sessions.reset.assert_not_awaited()
         sessions.release.assert_called_once_with(HEARTBEAT_KEY)
         assert result == "all good"
+
+    @pytest.mark.asyncio()
+    async def test_heartbeat_turn_is_built_non_interactive(self, monkeypatch):
+        """No user reads a heartbeat turn live, so it carries no [OPTIONS:] guidance."""
+        orch, _sessions = _make_orchestrator()
+
+        async def _ok(*args, **kwargs):
+            return "all good"
+
+        monkeypatch.setattr(gw_mod, "stream_and_collect", _ok)
+
+        on_task = await _capture_task(orch)
+        await on_task("do a thing", "")
+
+        assert orch.ctx_builder.build_message.call_args.kwargs.get("interactive") is False
+
+
+class TestHeartbeatTaskKeptWhenNotFinished:
+    """A timed-out, refused or silent task is not finished, so it stays in HEARTBEAT.md."""
+
+    @pytest.mark.asyncio()
+    async def test_timed_out_task_is_kept_and_its_notice_says_so(self, monkeypatch):
+        from kiro_crew.heartbeat import _should_keep
+
+        orch, _sessions = _make_orchestrator()
+
+        async def _fast_wait_for(awaitable, timeout):
+            if asyncio.iscoroutine(awaitable):
+                awaitable.close()
+            raise asyncio.TimeoutError
+
+        monkeypatch.setattr(gw_mod.asyncio, "wait_for", _fast_wait_for)
+        on_task = await _capture_task(orch)
+        result = await on_task("watch the deploy", "")
+
+        assert _should_keep(result) is True
+        orch._deliver_result.assert_awaited_once()
+        delivered = orch._deliver_result.await_args.args[2]
+        assert "runs again next beat" in delivered
+        assert "HEARTBEAT_KEEP" not in delivered
+
+    @pytest.mark.asyncio()
+    async def test_task_refused_by_fair_admission_is_kept(self, monkeypatch):
+        import kiro_crew.shared_crew.turn_gate as turn_gate
+        from kiro_crew.heartbeat import _should_keep
+
+        orch, _sessions = _make_orchestrator()
+
+        async def _refuse(work, **kwargs):
+            work.close()
+            return None
+
+        monkeypatch.setattr(turn_gate, "run_admitted", _refuse)
+        on_task = await _capture_task(orch)
+
+        assert _should_keep(await on_task("watch the deploy", "")) is True
+        orch._deliver_result.assert_not_awaited()
+
+    @pytest.mark.asyncio()
+    @pytest.mark.parametrize("reply", ["", " \n\t "])
+    async def test_empty_reply_is_kept_and_its_notice_says_so(self, monkeypatch, reply):
+        from kiro_crew.heartbeat import _should_keep
+
+        orch, _sessions = _make_orchestrator()
+
+        async def _silent(*args, **kwargs):
+            return reply
+
+        monkeypatch.setattr(gw_mod, "stream_and_collect", _silent)
+        on_task = await _capture_task(orch)
+        result = await on_task("watch the deploy", "")
+
+        assert _should_keep(result) is True
+        orch._deliver_result.assert_awaited_once()
+        delivered = orch._deliver_result.await_args.args[2]
+        assert "wrote no reply" in delivered
+        assert "runs again next beat" in delivered
+        assert "HEARTBEAT_KEEP" not in delivered
+
+    @pytest.mark.asyncio()
+    @pytest.mark.parametrize("stop", ["max_turn_requests", "max_tokens", "refusal", "cancelled"])
+    async def test_turn_cut_short_with_text_is_kept_and_delivers_the_text(self, monkeypatch, stop):
+        from types import SimpleNamespace
+
+        from kiro_crew.heartbeat import _should_keep
+
+        orch, _sessions = _make_orchestrator()
+
+        async def _cut(*args, on_complete=None, **kwargs):
+            on_complete(SimpleNamespace(stop_reason=stop))
+            return "half an answer"
+
+        monkeypatch.setattr(gw_mod, "stream_and_collect", _cut)
+        on_task = await _capture_task(orch)
+        result = await on_task("watch the deploy", "")
+
+        assert _should_keep(result) is True
+        orch._deliver_result.assert_awaited_once()
+        delivered = orch._deliver_result.await_args.args[2]
+        assert f"stopped early ({stop})" in delivered
+        assert "runs again next beat" in delivered
+        assert "half an answer" in delivered
+        assert "HEARTBEAT_KEEP" not in delivered
+
+    @pytest.mark.asyncio()
+    @pytest.mark.parametrize("stop", ["end_turn", "", None])
+    async def test_turn_without_a_failed_stop_is_still_removed(self, monkeypatch, stop):
+        from types import SimpleNamespace
+
+        from kiro_crew.heartbeat import _should_keep
+
+        orch, _sessions = _make_orchestrator()
+
+        async def _finish(*args, on_complete=None, **kwargs):
+            if stop is not None:
+                on_complete(SimpleNamespace(stop_reason=stop))
+            return "all clear"
+
+        monkeypatch.setattr(gw_mod, "stream_and_collect", _finish)
+        on_task = await _capture_task(orch)
+        result = await on_task("watch the deploy", "")
+
+        assert _should_keep(result) is False
+        assert "stopped early" not in orch._deliver_result.await_args.args[2]
+
+    @pytest.mark.asyncio()
+    async def test_finished_task_is_still_removed(self, monkeypatch):
+        from kiro_crew.heartbeat import _should_keep
+
+        orch, _sessions = _make_orchestrator()
+
+        async def _ok(*args, **kwargs):
+            return "done, all clear"
+
+        monkeypatch.setattr(gw_mod, "stream_and_collect", _ok)
+        on_task = await _capture_task(orch)
+
+        assert _should_keep(await on_task("watch the deploy", "")) is False

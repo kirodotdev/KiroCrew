@@ -20,6 +20,36 @@ const GATEWAY_UTF8_ENV = Object.freeze({
   PYTHONIOENCODING: "utf-8:backslashreplace",
 });
 
+// The standard proxy variables, compared case-insensitively against the
+// inherited environment (on Windows the spellings are the same variable, and
+// anywhere a lowercase export is just as explicit as an uppercase one).
+// Discovery (system-proxy-env.js) sets the uppercase spellings when it fills
+// a gap.
+const PROXY_ENV_KEYS = Object.freeze([
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+]);
+
+/**
+ * True when the environment already carries any standard proxy variable.
+ *
+ * A GUI-launched macOS app inherits launchd's environment, not the shell's,
+ * so a proxy-only network can leave this false — and the gateway's whole
+ * child tree (bundled kiro-cli-chat included) reaches the model backend
+ * directly, failing every turn as a transient 5xx (issue #19821). Any
+ * inherited spelling means an operator's explicit choice, which discovery
+ * must never override.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {boolean}
+ */
+function hasProxyConfiguration(env) {
+  const upper = new Set(Object.keys(env).map((key) => key.toUpperCase()));
+  return PROXY_ENV_KEYS.some((key) => upper.has(key));
+}
+
 // Where packaging/build-desktop.sh stages the pinned kiro-cli, relative to the
 // app's resources directory. One spelling shared with the backend's reader
 // (kiro_cli.known_kiro_cli_dirs, via the env var below) and the docs.
@@ -37,14 +67,14 @@ const BUNDLED_KIRO_CLI_POSIX_ENTRY = "kiro-cli-chat";
 const BUNDLED_KIRO_CLI_PROBE_MS = 10_000;
 
 // Where packaging/build-desktop.sh (BUNDLE_KAS) stages the pinned KAS engine
-// bundle: `backend-dist/kas-<arch>/` on a universal macOS build (one Node per
-// architecture, selected like `kirocrew-backend-<arch>`), `backend-dist/kas/`
-// on a single-arch build. Each holds `<version>/{bundle,node,install.json}`,
-// the exact layout `kirocrew kas install` lays down under the data home, so the
-// backend reads it with the same code (acp.kas_bundle.installed_bundle, via the
-// env var below) as a SECOND root after the data home's own install.
+// bundle: `backend-dist/kas/` on every build. A universal macOS build stages it
+// once, with a Node binary holding both architectures (`lipo -create`), so the
+// root is the same for an arm64 and an x64 shell. It holds
+// `<version>/{bundle,node,install.json}`, the exact layout `kirocrew kas install`
+// lays down under the data home, so the backend reads it with the same code
+// (acp.kas_bundle.installed_bundle, via the env var below) as a SECOND root
+// after the data home's own install.
 const BUNDLED_KAS_SUBDIR = ["backend-dist", "kas"];
-const BUNDLED_KAS_ARCH_SUFFIX = { arm64: "arm64", x64: "x64" };
 // The two files inside that root this side reads: the provenance file the build
 // writes beside the version directory, and that version's install record, which
 // names the Node binary the gateway runs (spelling owned by the backend's
@@ -60,18 +90,37 @@ const BUNDLED_KAS_RECORD = "install.json";
  * deliberately override hostile inherited values such as PYTHONUTF8=0 or
  * PYTHONIOENCODING=cp1252 on every supported desktop platform.
  *
+ * `discoverProxyEnv` (system-proxy-env.js) is the gap-filler for macOS GUI
+ * launches, which inherit launchd's environment and therefore no shell-profile
+ * proxy export: on a proxy-only network every kiro-cli child would otherwise
+ * reach the model backend directly and fail every turn as a transient 5xx
+ * (issue #19821). It runs only when the inherited environment names NONE of
+ * `PROXY_ENV_KEYS` — an operator's explicit setting, in any spelling, always
+ * wins — and its answer is merged as-is (null or a protocol the system does
+ * not enable change nothing). Omitted, or returning null, this function is
+ * byte-for-byte the passthrough it has always been.
+ *
  * @param {NodeJS.ProcessEnv} baseEnv
- * @param {{bundled?: boolean, platform?: string}} options
+ * @param {{bundled?: boolean, platform?: string, discoverProxyEnv?: () => NodeJS.ProcessEnv | null}} options
  * @returns {NodeJS.ProcessEnv}
  */
 function buildGatewayEnvironment(
   baseEnv,
-  { bundled = false, platform = process.platform } = {},
+  { bundled = false, platform = process.platform, discoverProxyEnv } = {},
 ) {
   const env = {
     ...baseEnv,
     ...GATEWAY_UTF8_ENV,
   };
+  if (discoverProxyEnv && !hasProxyConfiguration(env)) {
+    const discovered = discoverProxyEnv();
+    if (discovered) {
+      for (const [key, value] of Object.entries(discovered)) {
+        // Gap-filler by exact spelling too: never displace an inherited name.
+        if (!(key in env)) env[key] = value;
+      }
+    }
+  }
   if (bundled) {
     // Bundled Python must import its packaged code and stdlib. Windows treats
     // environment keys case-insensitively, including mixed-case inherited keys.
@@ -89,18 +138,18 @@ function buildGatewayEnvironment(
  * Decide where a packaged gateway's bytecode may go — and on macOS, that it may
  * not be written at all.
  *
- * Both desktop bundles ship hash-based pycs beside their sources, so a
- * packaged runtime finds its modules already compiled and has no reason to write
- * one. That is what lets this consume adjacent `__pycache__` instead of
- * redirecting to a per-user cache the first launch would have to populate.
- * macOS compiles the WHOLE tree as CHECKED-hash
- * (`compileall --invalidation-mode checked-hash` in
- * `packaging/build-desktop.sh`); Windows ships the narrower traced startup
- * closure as UNCHECKED-hash, which is enough there because a later write is
- * harmless. Both ignore mtime, which is the property that survives extraction
- * restamping; they differ only in whether the loader re-reads and re-hashes the
- * `.py` on every import, which on Windows measured a median 12.5 s per cold boot
- * across the closure's 1639 modules.
+ * Both desktop bundles ship hash-based pycs beside their sources for the
+ * modules a packaged runtime starts with, so it finds them already compiled.
+ * That is what lets this consume adjacent `__pycache__` instead of redirecting
+ * to a per-user cache the first launch would have to populate. Both ship a
+ * traced startup closure (`packaging/precompile_windows.py`), not the whole
+ * tree. macOS ships it as CHECKED-hash, together with the whole standard
+ * library and the whole kiro_crew package
+ * (`precompile_macos_backend` in `packaging/desktop-bytecode.sh`); Windows ships
+ * it as UNCHECKED-hash. Both ignore mtime, which is the property that survives
+ * extraction restamping; they differ only in whether the loader re-reads and
+ * re-hashes the `.py` on every import, which on Windows measured a median
+ * 12.5 s per cold boot across the closure's 1639 modules.
  *
  * macOS additionally FORBIDS the write. `codesign` seals every file under a
  * `.app`'s `Contents/`, so bytecode written there after signing invalidates the
@@ -112,7 +161,11 @@ function buildGatewayEnvironment(
  * (measured 3.95s cold vs 0.84s warm). Forbidding the write keeps the shipped
  * caches readable — `PYTHONDONTWRITEBYTECODE` disables writing only — so a
  * module inside the closure loads from disk and one outside it compiles in
- * memory and leaves no file behind.
+ * memory and leaves no file behind. This variable reaches only the gateway's
+ * own process tree; the bundled interpreter also refuses the write by itself
+ * (a `.pth` the build drops into its site-packages), which covers the MCP
+ * stubs the agent runtime starts with the Python variables stripped and a
+ * `kirocrew` typed into a terminal.
  *
  * Windows is not locked down, deliberately: Authenticode does not seal resource
  * trees, so a write there is harmless, and letting modules outside the traced
@@ -254,11 +307,10 @@ function staysWithinStagedTree(value, opts) {
  * Point the gateway at the KAS engine bundle staged into the app's resources.
  *
  * `KIROCREW_BUNDLED_KAS_DIR` names the staged root ONLY when the directory
- * shipped for this architecture and carries an install record whose `node_bin`
- * stays inside the staged tree. A build without the payload (`BUNDLE_KAS=0`, a
- * source checkout) or a root for another architecture spreads nothing: the
- * backend then sees only the data home's `engines/kas`, exactly as an unbundled
- * build does.
+ * shipped and carries an install record whose `node_bin` stays inside the
+ * staged tree. A build without the payload (`BUNDLE_KAS=0`, a source checkout)
+ * spreads nothing: the backend then sees only the data home's `engines/kas`,
+ * exactly as an unbundled build does.
  *
  * Unlike `bundledKiroCliEnvironment`, nothing is executed here. The route this
  * root serves is off by default, so a boot-time `node --version` would cost every
@@ -266,10 +318,9 @@ function staysWithinStagedTree(value, opts) {
  * Node, and a copy that still cannot run here fails at session spawn, only for a
  * user who turned `agent.kas_bundle` on.
  *
- * The root is per architecture on a universal macOS build because Node ships no
- * universal binary; the engine's own JS is shared. The arch-suffixed root is
- * tried first, then the unsuffixed one a single-arch build stages, so a
- * universal bundle never falls back to a wrong-arch Node.
+ * There is one root whatever the architecture: a single-arch build's Node
+ * matches the app's only architecture, and a universal build's Node carries
+ * both slices, so the kernel picks the one this process runs as.
  *
  * Exports only the directory: the backend owns the version it looks up (its
  * pin, or `KIROCREW_KAS_VERSION`) and the entry names inside, and ranks the data
@@ -279,38 +330,32 @@ function staysWithinStagedTree(value, opts) {
  * @param {Pick<typeof import("fs"), "statSync" | "readFileSync">} fs
  * @param {Pick<typeof import("path"), "join">} path
  * @param {string | undefined} resourcesPath
- * @param {{ arch?: string, log?: (line: string) => void }} [opts]
+ * @param {{ log?: (line: string) => void }} [opts]
  * @returns {NodeJS.ProcessEnv}
  */
 function bundledKasEnvironment(fs, path, resourcesPath, opts) {
   if (!resourcesPath) return {};
-  const suffix = BUNDLED_KAS_ARCH_SUFFIX[(opts && opts.arch) || process.arch];
-  const roots = [];
-  if (suffix) roots.push(path.join(resourcesPath, ...BUNDLED_KAS_SUBDIR.slice(0, -1), `kas-${suffix}`));
-  roots.push(path.join(resourcesPath, ...BUNDLED_KAS_SUBDIR));
-  for (const root of roots) {
-    let record, versionDir;
-    try {
-      if (!fs.statSync(root).isDirectory()) continue;
-      const version = fs.readFileSync(path.join(root, BUNDLED_KAS_VERSION_FILE), "utf8").trim();
-      if (!staysWithinStagedTree(version, { single: true })) continue;
-      versionDir = path.join(root, version);
-      record = JSON.parse(fs.readFileSync(path.join(versionDir, BUNDLED_KAS_RECORD), "utf8"));
-    } catch {
-      continue;
-    }
-    if (!record || !staysWithinStagedTree(record.node_bin)) {
-      if (opts && opts.log) {
-        opts.log(
-          `bundled KAS engine's install record at ${versionDir} does not name a Node inside ` +
-            "the staged tree; the bundle route will use the data home's own install, if any",
-        );
-      }
-      continue;
-    }
-    return { KIROCREW_BUNDLED_KAS_DIR: root };
+  const root = path.join(resourcesPath, ...BUNDLED_KAS_SUBDIR);
+  let record, versionDir;
+  try {
+    if (!fs.statSync(root).isDirectory()) return {};
+    const version = fs.readFileSync(path.join(root, BUNDLED_KAS_VERSION_FILE), "utf8").trim();
+    if (!staysWithinStagedTree(version, { single: true })) return {};
+    versionDir = path.join(root, version);
+    record = JSON.parse(fs.readFileSync(path.join(versionDir, BUNDLED_KAS_RECORD), "utf8"));
+  } catch {
+    return {};
   }
-  return {};
+  if (!record || !staysWithinStagedTree(record.node_bin)) {
+    if (opts && opts.log) {
+      opts.log(
+        `bundled KAS engine's install record at ${versionDir} does not name a Node inside ` +
+          "the staged tree; the bundle route will use the data home's own install, if any",
+      );
+    }
+    return {};
+  }
+  return { KIROCREW_BUNDLED_KAS_DIR: root };
 }
 
 module.exports = {

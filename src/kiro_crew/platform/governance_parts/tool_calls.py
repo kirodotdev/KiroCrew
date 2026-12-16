@@ -12,9 +12,19 @@ and patch; this module never imports it.
 
 from __future__ import annotations
 
-from typing import Dict, Mapping, Optional, Tuple
+from typing import Dict, Iterable, Mapping, Optional, Tuple
 
-from kiro_crew.platform.governance_parts.matching import _url_host
+from kiro_crew.platform.governance_parts.matching import (
+    _Marker,
+    _UnmatchableCommand,
+    _url_host,
+)
+from kiro_crew.platform.guest_paths import (
+    GuestPath,
+    guest_also_local,
+    guest_root,
+    guest_unverifiable,
+)
 from kiro_crew.platform.tool_paths import (
     TARGET_PATH_KEYS,
     edit_target_candidates,
@@ -159,11 +169,13 @@ def classify_tool_title(tool_name: str) -> Tuple[Tuple[str, str], ...]:
 
     * ``mcp__…`` → ``("mcp", "@server/tool")`` — the headline case.
     * ``Running: <cmd>`` → ``("commands", "<cmd>")``.
-    * ``Reading <path>`` → ``("filesystem.read", "<path>")`` — kiro-cli's
-      file-read tool title carries the path after the prefix, so the path
-      ScopedRuleset (deny-oriented read block) applies at the name gate.  An
-      ungoverned ``filesystem.read`` scope permits (the standalone default), so
-      this is a no-op unless a policy/profile governs read paths.
+    * ``Reading <rest>`` → ``("filesystem.read", "<rest>")`` — kiro-cli's
+      file-read title names the target after the prefix (a path, a file name
+      with a line range, or a label such as ``listing workspace``), and the path
+      ScopedRuleset applies to it at the name gate.  An ungoverned
+      ``filesystem.read`` scope permits (the standalone default), so this is a
+      no-op unless a policy/profile governs read paths.  ``gate_decision`` drops
+      this pair when the call's arguments name the read path.
     * unprefixed → BOTH ``("commands", <title>)`` and ``("tools", <title>)`` —
       whichever scope the operator actually governs applies; the other is a
       no-op (an ungoverned scope permits).
@@ -208,8 +220,14 @@ _PATH_ARG_KEYS = TARGET_PATH_KEYS
 # byte and glob metacharacters, so no operator allow-list pattern
 # (``allow: ['~/project/**']``) or literal can ever match it, while a deny-mode
 # ceiling that governs the scope still binds on it.  The marker text names why it
-# exists so a denial audit is self-explanatory.
-_TRUNCATED_SCAN_ITEM = "\x00<governance:path-scan-truncated-unverifiable>"
+# exists so a denial audit is self-explanatory; its refusal tells the caller what
+# to do instead.
+_TRUNCATED_SCAN_ITEM = _Marker(
+    "\x00<governance:path-scan-truncated-unverifiable>",
+    "the call is too large, or carries a patch the policy cannot read, so the policy could "
+    "not check every path in it; split a large call into smaller calls, and send a patch "
+    "whole, from '*** Begin Patch' to '*** End Patch', in the standard apply_patch form",
+)
 
 #: Same never-permittable construction, for a file-EDIT whose diff content block
 #: names a path that is still RELATIVE after ``~``/env expansion.  Such a path
@@ -217,7 +235,87 @@ _TRUNCATED_SCAN_ITEM = "\x00<governance:path-scan-truncated-unverifiable>"
 #: allow-mode confinement can be verified against it.  Emitting the marker means
 #: an operator ceiling that governs ``filesystem.write`` DENIES the unverifiable
 #: edit, while an ungoverned scope still permits (standalone default preserved).
-_UNANCHORED_TARGET_ITEM = "\x00<governance:edit-target-unanchored-unverifiable>"
+_UNANCHORED_TARGET_ITEM = _Marker(
+    "\x00<governance:edit-target-unanchored-unverifiable>",
+    "the call names the file it changes by a path that is not a plain absolute path, so "
+    "the policy could not check which file that is; use a full absolute path, without '~' "
+    "or '$'",
+)
+
+#: Same never-permittable construction, for a remote-workspace target whose
+#: spelling another reader could resolve to a different file (a ``$``, a ``~``
+#: segment, a backslash) or that cannot be anchored in the guest. It is emitted
+#: BESIDE the literal guest path, not instead of it: a deny is still checked against
+#: the path the guest opens, and an allow-mode confinement additionally refuses.
+_GUEST_UNVERIFIABLE_ITEM = _Marker(
+    "\x00<governance:guest-target-unverifiable>",
+    "a remote workspace path could not be pinned to one file, so the policy could not "
+    "check it; use a plain absolute path in the workspace, without '$', '~' or a "
+    "backslash",
+)
+
+
+#: Same never-permittable construction, for a scope a proven host built-in is
+#: judged in (``gate_decision``'s ``own_scopes``) whose arguments name no target
+#: there: a pathless ``grep`` searches a directory the gate cannot see. An
+#: allow-mode confinement refuses it; a deny-mode or ungoverned scope permits it.
+#: Absolute on purpose: the path matcher anchors a relative item at the gateway's
+#: working directory, which would put a relative marker inside a workspace
+#: allow-prefix whenever the gateway runs there.
+_NO_TARGET_ITEM = _Marker(
+    "/\x00<governance:own-scope-target-absent-unverifiable>",
+    "the policy could not tell which file, folder or web address the call reaches, so it "
+    "could not check it; name the path or address in the call where the tool takes one, or "
+    "use a tool whose target the policy can check",
+)
+
+#: :data:`_NO_TARGET_ITEM` asked in ``filesystem.write``, the same item: a write
+#: that does not arrive as an edit may name its path, so the advice differs.
+_NO_WRITE_TARGET_ITEM = _Marker(
+    str(_NO_TARGET_ITEM),
+    "the policy could not tell which file the call writes, so it could not check it; "
+    "make the change as a file edit that names the file's full path",
+)
+
+#: Same never-permittable construction, for a shell call's recovered command that
+#: :func:`~kiro_crew.platform.allowed_commands.chain_commands` cannot split into
+#: plain commands (a quote in a chain, a redirect, a substitution, a newline, too
+#: long). ``gate_decision`` asks it beside the whole command, so an allow-mode
+#: ``commands`` set refuses a command it cannot check part by part, while a
+#: deny-mode or ungoverned scope permits it.
+_UNSPLITTABLE_COMMAND_ITEM = _UnmatchableCommand(
+    "\x00<governance:shell-command-unsplittable-unverifiable>",
+    "the command could not be split into plain commands to check each one against the "
+    "allow list: it is split at every &&, ||, ; and |, even inside quotes, into at most 16 "
+    "commands, none empty; a chain may not hold a quote, a backslash, a non-ASCII "
+    "character or --%; a command may not hold &, <, >, $ or a backtick, even quoted, a "
+    "parenthesis or brace outside closed quotes or together with a backslash, a non-ASCII "
+    "character or an unclosed quote, or a character that does not print or is whitespace "
+    "other than a space; and the whole is at most 4096 characters; rewrite it within these "
+    "limits, or run a chain's commands one at a time",
+)
+
+
+def _governed_targets(
+    paths: Iterable[str], root: Optional[str], also_local: bool = False
+) -> Tuple[str, ...]:
+    """The governed items for *paths*: unchanged for a local call (``root`` None).
+
+    For a remote-workspace call each path becomes a :class:`GuestPath` anchored in
+    the guest workdir *root*, matched with POSIX rules, and any one
+    :func:`guest_unverifiable` adds :data:`_GUEST_UNVERIFIABLE_ITEM` once. With
+    *also_local* each plain path is kept beside its guest twin, so a call the
+    builder could not place for certain must pass every rule under both readings.
+    """
+    paths = tuple(paths)
+    if root is None:
+        return paths
+    items: list = [GuestPath(path, root) for path in paths]
+    if any(guest_unverifiable(item) for item in items):
+        items.append(_GUEST_UNVERIFIABLE_ITEM)
+    if also_local:
+        items[:0] = paths
+    return tuple(items)
 
 
 def _tool_arg_paths(raw_params: Mapping[str, object]) -> Tuple[Tuple[str, ...], bool]:
@@ -267,7 +365,8 @@ def classify_tool_args(
       ``_UNANCHORED_TARGET_ITEM`` (see below) instead of a path.
     * ``kind == "read"`` with a path argument →
       ``("filesystem.read", "<path>")``
-      (redundant with the ``Reading`` title path, harmless — both must permit).
+      (``gate_decision`` judges the read on it in place of the ``Reading``
+      title's pair).
     * ``kind == "fetch"`` with a ``url`` → ``("network.egress", "<host>")`` —
       the host is extracted from the URL so the ``host`` matcher applies.
 
@@ -299,7 +398,8 @@ def classify_tool_args(
     ceiling that governs that filesystem scope DENIES the unverifiable call
     (closing the fail-open), while an ungoverned scope still permits it (the
     standalone default is preserved, and no unrelated scope is touched).  The
-    truncation is auditable via the synthetic item text in the denial reason.
+    truncation is auditable: the denial names the synthetic item as its subject
+    (``Decision.item``), and its reason says why the call could not be checked.
     Rejected alternatives: (a) permit as before = keep the fail-open; (b) deny the
     whole call unconditionally = over-blocks ungoverned hosts and every unrelated
     scope.
@@ -327,8 +427,26 @@ def classify_tool_args(
     scan cannot prove the buried path hit that one pattern; the always-on,
     resolved ``is_sensitive_path`` keystone in ``hooks`` (which hard-denies ANY
     truncated scan) remains the authoritative guard for the sensitive tiers there.
+
+    **Remote-workspace targets.**  When *raw_params* are a remote workspace's
+    call arguments (:class:`~kiro_crew.platform.guest_paths.GuestPathParams`,
+    tagged by ``build_permission_event`` for a call the runtime that attached the
+    workspace identified), every path target is emitted as a
+    :class:`~kiro_crew.platform.guest_paths.GuestPath`, which the ``path``
+    matcher normalizes with POSIX rules in the guest workdir rather than this
+    gateway's ``os.path`` -- so a ``/workspace/app/**`` rule binds the guest's
+    file on a Windows gateway too. A target the guest would read literally but
+    another reader might not (``$``, a ``~`` segment, a backslash) or that
+    cannot be anchored also emits ``_GUEST_UNVERIFIABLE_ITEM``: the literal path
+    still meets every deny, and an allow-mode confinement refuses the call.
     """
     params = raw_params if raw_params and isinstance(raw_params, Mapping) else None
+    # A remote workspace's call names guest files: each target is minted as a
+    # GuestPath so the path matcher reads it with POSIX rules (see
+    # ``_governed_targets``). ``None`` for every other call, which keeps its
+    # targets as the plain strings the gateway's own rules match.
+    root = guest_root(raw_params)
+    also_local = guest_also_local(raw_params)
     if is_edit_call(tool_kind, diff_path):
         # The edit's judged target set is the params∪diff-block union, from the
         # same helper both edit gates consume — a diff-only edit (params carry
@@ -338,7 +456,8 @@ def classify_tool_args(
         # evidence whatever the spec-optional ``kind`` field says, so a
         # kindless (or mislabelled) call carrying one is classified here too.
         candidates = edit_target_candidates(params, diff_path, tool_kind=tool_kind)
-        edit_pairs: list = [("filesystem.write", path) for path in candidates]
+        targets = _governed_targets(candidates, root, also_local)
+        edit_pairs: list = [("filesystem.write", path) for path in targets]
         if candidates.truncated:
             edit_pairs.append(("filesystem.write", _TRUNCATED_SCAN_ITEM))
         if candidates.unanchored:
@@ -347,7 +466,7 @@ def classify_tool_args(
             # A kindless call routed here by its diff block also keeps the
             # read pairs the shape-inference fallback applies to kindless
             # paths — additive only, so no call loses a pair.
-            for path in candidates:
+            for path in targets:
                 edit_pairs.append(("filesystem.read", path))
         # ADDITIVE for every other classified dimension too: routing a call
         # here because its frame carried a diff block must never DROP a pair
@@ -365,7 +484,8 @@ def classify_tool_args(
     if params is None:
         return ()
     pairs: list = []
-    paths, paths_truncated = _tool_arg_paths(params)
+    found, paths_truncated = _tool_arg_paths(params)
+    paths = _governed_targets(found, root, also_local)
     url = params.get("url") or params.get("uri")
     has_command = bool(params.get("command"))  # a shell tool → commands scope
     if tool_kind == _KIND_READ:
@@ -396,6 +516,26 @@ def classify_tool_args(
             # marker (see the truncated-scan policy in the docstring).
             pairs.append(("filesystem.read", _TRUNCATED_SCAN_ITEM))
             pairs.append(("filesystem.write", _TRUNCATED_SCAN_ITEM))
+    return tuple(pairs)
+
+
+def classify_image_reads(raw_params: Optional[Mapping[str, object]]) -> Tuple[Tuple[str, str], ...]:
+    """``("filesystem.read", <path>)`` for each file a batch read's Image entries open.
+
+    An Image entry (``{"mode": "Image", "image_paths": [...]}``, ``paths`` in
+    kiro-cli's agent engine) lists its files under a key the shared walk does not
+    read. The entry's shape marks the read, not the ACP kind, which kiro-cli's
+    read permission request leaves empty.
+    """
+    ops = raw_params.get("operations") if isinstance(raw_params, Mapping) else None
+    if not isinstance(ops, list):
+        return ()
+    entries = [op for op in ops if isinstance(op, Mapping) and op.get("mode") == "Image"]
+    found = target_paths({"operations": entries}, ("image_paths", "paths"))
+    targets = _governed_targets(found, guest_root(raw_params), guest_also_local(raw_params))
+    pairs = [("filesystem.read", path) for path in targets]
+    if found.truncated:
+        pairs.append(("filesystem.read", _TRUNCATED_SCAN_ITEM))
     return tuple(pairs)
 
 

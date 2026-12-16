@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from conftest import host_abs
 from kiro_crew.messaging.display_safety import canonicalize_display
@@ -14,22 +16,27 @@ from kiro_crew.whatsapp.turn_renderer import WhatsAppRenderer
 
 CAPS = TransportCapabilities(max_message_chars=4096, max_buttons=0)
 
-#: Split so this file never holds the contiguous key: an absence assertion
-#: against a literal the source already carries proves nothing about the literal a
-#: scanner would have to match.
-KEY = "AKIA" + "IOSFODNN7EXAMPLE"
+#: Built at runtime so this file never holds the contiguous token: an absence
+#: assertion against a literal the source already carries proves nothing about the
+#: literal a scanner would have to match.
+KEY = github_classic(seed=143)
 #: A credential the driver's byte-level stream scan cannot see, because the bold
 #: markers break it. WhatsApp eats those markers, so the reader gets an intact key
 #: unless the renderer re-scans the form it actually sends.
-SPLIT_KEY = f"AKIA**I**{KEY[5:]}"
+SPLIT_KEY = f"{KEY[:4]}**{KEY[4]}**{KEY[5:]}"
+
+
+def _says_input_hidden(prompt: str) -> bool:
+    """Whether *prompt* carries the line that stands in for an input it cannot show."""
+    return any(line.startswith("Input hidden:") for line in prompt.split("\n"))
 
 
 def shown(text: str) -> str:
     """*text* as a WhatsApp client renders it, with its markup consumed.
 
     Asserting on the delivered bytes is the mistake the display screen exists to
-    prevent: ``AKIA*I*OSFODNN7EXAMPLE`` passes ``KEY not in sent`` while the
-    reader sees the key.
+    prevent: ``ghp_*X*...`` passes ``KEY not in sent`` while the reader sees the
+    key.
     """
     return canonicalize_display(text)
 
@@ -41,6 +48,9 @@ class FakeTransport:
         #: Flipped by a test to stand in for a transient wire failure.
         self.fail = False
         self._n = 0
+        #: Set by ``_pair``: edits forward to the client fake, as the real
+        #: transport forwards to the real client.
+        self.client: "FakeClient | None" = None
 
     async def send_message(self, jid: str, content: str) -> str:
         if self.fail:
@@ -50,9 +60,18 @@ class FakeTransport:
         # Distinct ids so a test can tell one bubble from another.
         return f"ID{self._n}"
 
+    # The real transport sends an already-converted chunk as it is; this fake
+    # converts nothing either way, so both land in ``sent``.
+    send_rendered = send_message
+
     async def send_image(self, jid: str, data: bytes, caption: str) -> str:
         self.images.append((jid, data, caption))
         return "IMG1"
+
+    async def edit_text(self, jid: str, message_id: str, text: str) -> bool:
+        # The real transport echo-tracks the edit and forwards to the client.
+        assert self.client is not None
+        return await self.client.edit_text(jid, message_id, text)
 
 
 class FakeClient:
@@ -74,8 +93,14 @@ class FakeClient:
         return True
 
 
-def make(unprompted: bool = False, edits_ok: bool = True):
+def _pair(edits_ok: bool = True) -> "tuple[FakeTransport, FakeClient]":
     transport, client = FakeTransport(), FakeClient(edits_ok=edits_ok)
+    transport.client = client
+    return transport, client
+
+
+def make(unprompted: bool = False, edits_ok: bool = True):
+    transport, client = _pair(edits_ok=edits_ok)
     r = WhatsAppRenderer(transport, client, "chat@s.whatsapp.net", CAPS, unprompted=unprompted)
     return r, transport, client
 
@@ -108,6 +133,51 @@ class TestBufferedEmit:
         r, transport, _ = make()
         await r.on_turn_start()
         await r.on_text_chunk("Pick one.\n[OPTIONS: a | b]")
+        await r.on_done()
+        assert transport.sent[0][1] == "Pick one."
+
+    async def test_a_converted_chunk_is_not_converted_again(self):
+        # ``send_message`` converts Markdown, as the real transport does; a
+        # second pass would read the first pass's bold ``*x*`` as italic.
+        from kiro_crew.whatsapp.renderer import render_chunks
+
+        class Converting(FakeTransport):
+            async def send_message(self, jid: str, content: str) -> str:
+                return await FakeTransport.send_message(
+                    self, jid, "\n".join(render_chunks(content))
+                )
+
+        transport, client = Converting(), FakeClient()
+        transport.client = client
+        r = WhatsAppRenderer(transport, client, "chat@s.whatsapp.net", CAPS)
+        await r.on_turn_start()
+        await r.on_text_chunk("# Plan\n**bold** and *it* and ***both***")
+        await r.on_done()
+        assert transport.sent[0][1] == "*Plan*\n*bold* and _it_ and *_both_*"
+
+    async def test_a_scratchpad_only_reply_posts_none_of_it(self):
+        # The body renders to no chunks, so the fallback must be converted too:
+        # sent as it is, it would post the model's ``<thinking>`` text.
+        from kiro_crew.whatsapp.renderer import render_chunks
+
+        class Converting(FakeTransport):
+            async def send_message(self, jid: str, content: str) -> str:
+                return await FakeTransport.send_message(
+                    self, jid, "\n".join(render_chunks(content))
+                )
+
+        transport, client = Converting(), FakeClient()
+        transport.client = client
+        r = WhatsAppRenderer(transport, client, "chat@s.whatsapp.net", CAPS)
+        await r.on_turn_start()
+        await r.on_text_chunk("<thinking>secret plan</thinking>")
+        await r.on_done()
+        assert not any("secret plan" in text for _, text in transport.sent)
+
+    async def test_option_action_tag_after_options_is_stripped(self):
+        r, transport, _ = make()
+        await r.on_turn_start()
+        await r.on_text_chunk("Pick one.\n[OPTIONS: a | b]\n<!-- option-action:close=Done -->")
         await r.on_done()
         assert transport.sent[0][1] == "Pick one."
 
@@ -145,6 +215,32 @@ class TestSilenceSentinel:
         r, transport, _ = make(unprompted=True)
         await r.on_turn_start()
         await r.on_text_chunk("Actually, the answer is 42.")
+        await r.on_done()
+        assert len(transport.sent) == 1
+        assert not r.suppressed
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            f"<thinking>the rules say stay quiet</thinking>{SILENCE_SENTINEL}",
+            f"`{SILENCE_SENTINEL}`",
+            f"**{SILENCE_SENTINEL}**",
+            f"~~{SILENCE_SENTINEL}~~",
+            f"{SILENCE_SENTINEL}.",
+        ],
+    )
+    async def test_a_wrapped_sentinel_is_still_silence(self, reply):
+        r, transport, _ = make(unprompted=True)
+        await r.on_turn_start()
+        await r.on_text_chunk(reply)
+        await r.on_done()
+        assert transport.sent == []
+        assert r.suppressed is True
+
+    async def test_an_answer_that_mentions_the_sentinel_is_delivered(self):
+        r, transport, _ = make(unprompted=True)
+        await r.on_turn_start()
+        await r.on_text_chunk(f"I would normally say {SILENCE_SENTINEL} here, but: 42.")
         await r.on_done()
         assert len(transport.sent) == 1
         assert not r.suppressed
@@ -328,7 +424,7 @@ class TestDisplaySafety:
 
         monkeypatch.setattr(module, "plan_uploads_off_loop", fake_plan)
         caps = TransportCapabilities(max_message_chars=4096, max_buttons=0, files_outbound=True)
-        transport, client = FakeTransport(), FakeClient()
+        transport, client = _pair()
         # The root only has to pass the absolute-path gate (the plan is faked above);
         # spelled for the host because ``ntpath.isabs("/tmp")`` is False on 3.13.
         r = WhatsAppRenderer(
@@ -340,13 +436,43 @@ class TestDisplaySafety:
         assert transport.images, "the picture should have been sent"
         assert KEY not in shown(transport.images[-1][2])
 
+    async def test_a_failed_image_upload_is_named_with_a_reason(self, monkeypatch):
+        """The "Not sent" line must say why, not end on a bare colon."""
+        from kiro_crew.messaging.outbound_files import OutboundFile
+        from kiro_crew.whatsapp import turn_renderer as module
+        from kiro_crew.whatsapp.files import UploadPlan
+
+        async def fake_plan(text, *, within_root, scratch_root=""):
+            return UploadPlan(
+                text="",
+                files=[OutboundFile(path="/tmp/c.png", data=b"x", alt="", mime="image/png")],
+            )
+
+        monkeypatch.setattr(module, "plan_uploads_off_loop", fake_plan)
+        caps = TransportCapabilities(max_message_chars=4096, max_buttons=0, files_outbound=True)
+        transport, client = _pair()
+
+        async def failed_upload(*_args, **_kwargs):
+            raise RuntimeError("wire error")
+
+        transport.send_image = failed_upload
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", caps, upload_root=lambda: host_abs("tmp")
+        )
+        await r.on_turn_start()
+        await r.on_text_chunk("here is the chart")
+        await r.on_done()
+        note = transport.sent[-1][1]
+        assert "c.png" in note
+        assert "the upload to WhatsApp failed" in note
+
     async def test_the_prompt_names_the_tool_the_request_asks_about(self):
         """A permission is not always preceded by its own titled tool call, so a
         remembered name can be the PREVIOUS tool's -- and the operator would be
         consenting to something other than what they read. The title and purpose
         are taken as a pair for the same reason.
         """
-        transport, client = FakeTransport(), FakeClient()
+        transport, client = _pair()
         r = WhatsAppRenderer(
             transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
         )
@@ -361,7 +487,7 @@ class TestDisplaySafety:
         """The tool title is model-authored and reaches the chat with no scan of
         its own -- ``build_approval_prompt`` interpolates it verbatim.
         """
-        transport, client = FakeTransport(), FakeClient()
+        transport, client = _pair()
         r = WhatsAppRenderer(
             transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
         )
@@ -369,6 +495,154 @@ class TestDisplaySafety:
         await r.on_prompt_choice([], "req-1")
         assert transport.sent, "the prompt should have been posted"
         assert KEY not in shown(transport.sent[-1][1])
+
+    async def test_the_prompt_shows_the_arguments_as_a_bounded_code_block(self):
+        """Approving email_send is a decision only once you see who it writes to and what.
+
+        The input keeps its lines, is cut to Telegram's 900 characters and put in a
+        code block, so ``**urgent**`` stays literal and a backtick run in the input
+        cannot close the block early. Read as the real transport converts it.
+        """
+        from kiro_crew.whatsapp.renderer import to_whatsapp_text
+
+        transport, client = _pair()
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+        )
+        tool_input = (
+            '{"to": "ops@example.com",\n  "body": "Hi team, **urgent** ```\n' + "x" * 2000 + '"}'
+        )
+        await r.on_prompt_choice([], "req-1", tool_title="email_send", tool_input=tool_input)
+        lines = to_whatsapp_text(transport.sent[-1][1]).split("\n")
+        assert lines.count("```") == 2
+        start = lines.index("```")
+        end = lines.index("```", start + 1)
+        block = lines[start + 1 : end]
+        assert len(block) == 3
+        assert block[0] == '{"to": "ops@example.com",'
+        assert block[1] == '  "body": "Hi team, **urgent** `\u200b`\u200b`'
+        assert block[2].endswith("x…")
+        assert len("\n".join(block).replace("\u200b", "")) == 900
+
+    async def test_the_block_keeps_the_inputs_spaces_and_line_breaks(self):
+        """Approving ``rm`` on ``draft  final.txt`` must not read as ``draft final.txt``:
+        the block shows the arguments as the tool gets them, the JSON's lines and
+        indentation and every run of spaces included.
+        """
+        from kiro_crew.whatsapp.renderer import to_whatsapp_text
+
+        transport, client = _pair()
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+        )
+        tool_input = json.dumps({"command": "rm -- 'draft  final.txt'"}, indent=2)
+        await r.on_prompt_choice([], "req-1", tool_title="execute_bash", tool_input=tool_input)
+        lines = to_whatsapp_text(transport.sent[-1][1]).split("\n")
+        assert lines.count("```") == 2
+        start = lines.index("```")
+        end = lines.index("```", start + 1)
+        assert lines[start + 1 : end] == tool_input.split("\n")
+
+    async def test_a_thinking_tag_in_the_input_is_shown_not_stripped(self):
+        """The conversion strips ``<thinking>`` blocks from the whole prompt. Read as a
+        tag in the input, the approver would see ``echo ''; ls`` while the tool runs
+        the ``rm`` between, and an unclosed opener would take the choices with it.
+        """
+        from kiro_crew.whatsapp.renderer import to_whatsapp_text
+
+        for tool_input in (
+            "echo '<thinking>'; rm -rf ~/work; echo '</thinking>'; ls",
+            "echo '<thinking>'; rm -rf ~/work",
+        ):
+            transport, client = _pair()
+            r = WhatsAppRenderer(
+                transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+            )
+            await r.on_prompt_choice([], "req-1", tool_title="execute_bash", tool_input=tool_input)
+            lines = to_whatsapp_text(transport.sent[-1][1]).split("\n")
+            assert "```" in lines
+            block = lines[lines.index("```") + 1]
+            assert block.replace("\u200b", "") == tool_input
+            assert "1. Approve once" in lines
+
+    async def test_an_input_the_whole_prompt_screen_rewrites_is_hidden(self):
+        """Inside the prompt's code block, ``~`` reads as a delimiter that joins
+        ``gh~p_...`` into a key, which the input read alone does not show. The send's
+        screen then rewrites the whole prompt: the block and the zero-width spaces
+        go, the ``<thinking>`` span is stripped, and the approver would read
+        ``echo ''; ls``. The prompt says the input is hidden instead.
+        """
+        from kiro_crew.whatsapp.renderer import render_chunks
+
+        transport, client = _pair()
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+        )
+        token = f"{KEY[:2]}~{KEY[2:]}"
+        tool_input = f"echo '<thinking>'; rm -rf ~/work; echo '</thinking>'; ls # {token}"
+        await r.on_prompt_choice([], "req-1", tool_title="execute_bash", tool_input=tool_input)
+        (delivered,) = render_chunks(transport.sent[-1][1])
+        assert _says_input_hidden(delivered)
+        assert "rm -rf" not in delivered
+        assert "1. Approve once" in delivered.split("\n")
+
+    async def test_a_triple_backtick_in_the_purpose_hides_the_input(self):
+        """WhatsApp pairs a mid-line triple backtick in the purpose with the block's
+        opening fence, so the input would render as prose: its inline code and markers
+        vanish and ``rm -rf ~`` reads as a harmless echo. The input is hidden instead.
+        """
+        from kiro_crew.whatsapp.renderer import render_chunks
+
+        transport, client = _pair()
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+        )
+        await r.on_prompt_choice(
+            [],
+            "req-1",
+            tool_title="execute_bash",
+            tool_purpose="```Report the build status",
+            tool_input='echo "Done: `rm -rf ~`"',
+        )
+        (delivered,) = render_chunks(transport.sent[-1][1])
+        assert _says_input_hidden(delivered)
+        assert "rm -rf" not in delivered
+
+    async def test_an_input_the_screen_rewrites_is_hidden_not_shown_altered(self):
+        """A key hidden by markup makes the screen emit the rendered form, which drops
+        the ``~`` here; shown as code, the approver would read a command the tool does
+        not run. The prompt says the input is hidden instead.
+        """
+        from kiro_crew.whatsapp.renderer import to_whatsapp_text
+
+        transport, client = _pair()
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+        )
+        tool_input = f'{{"command": "rm -rf ./dist ~ # {SPLIT_KEY}"}}'
+        await r.on_prompt_choice([], "req-1", tool_title="execute_bash", tool_input=tool_input)
+        prompt = to_whatsapp_text(transport.sent[-1][1])
+        assert _says_input_hidden(prompt)
+        assert "```" not in prompt
+        assert "rm -rf" not in prompt
+        assert KEY not in shown(prompt)
+
+    @pytest.mark.parametrize("ch", ["\u202e", "\r"])
+    async def test_an_input_with_a_hidden_character_is_hidden(self, ch):
+        """A bidi override reorders the block on screen and a control character can
+        hide part of it, so the approver would read text other than what the tool
+        runs. The prompt says the input is hidden instead.
+        """
+        transport, client = _pair()
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+        )
+        tool_input = f"rm -rf ./{ch}txt.exe"
+        await r.on_prompt_choice([], "req-1", tool_title="execute_bash", tool_input=tool_input)
+        prompt = transport.sent[-1][1]
+        assert _says_input_hidden(prompt)
+        assert "```" not in prompt.split("\n")
+        assert "rm -rf" not in prompt
 
 
 @pytest.mark.asyncio
@@ -380,7 +654,7 @@ class TestApprovalPresence:
         operator watches "composing" for the whole five-minute window while the
         agent is in fact waiting on them.
         """
-        transport, client = FakeTransport(), FakeClient()
+        transport, client = _pair()
         r = WhatsAppRenderer(
             transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
         )
@@ -394,7 +668,7 @@ class TestApprovalPresence:
         prompt and only then awaits the decider -- so the next output event is the
         first news that the wait is over.
         """
-        transport, client = FakeTransport(), FakeClient()
+        transport, client = _pair()
         r = WhatsAppRenderer(
             transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
         )
@@ -417,7 +691,7 @@ class TestApprovalTimeoutIsSpoken:
     async def test_a_timeout_resolves_the_prompt_in_place(self):
         from kiro_crew.messaging.approval import TIMEOUT_NOTICE
 
-        transport, client = FakeTransport(), FakeClient()
+        transport, client = _pair()
         r = WhatsAppRenderer(
             transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
         )
@@ -428,7 +702,7 @@ class TestApprovalTimeoutIsSpoken:
     async def test_a_timeout_posts_the_notice_when_the_edit_is_refused(self):
         from kiro_crew.messaging.approval import TIMEOUT_NOTICE
 
-        transport, client = FakeTransport(), FakeClient(edits_ok=False)
+        transport, client = _pair(edits_ok=False)
         r = WhatsAppRenderer(
             transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
         )
@@ -448,7 +722,7 @@ class TestApprovalTimeoutIsSpoken:
         )
 
         reset_for_tests()
-        transport, client = FakeTransport(), FakeClient()
+        transport, client = _pair()
         r = WhatsAppRenderer(
             transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
         )
@@ -522,7 +796,7 @@ class TestNothingIsLostOrLooped:
         reply disappears with nothing raised and nothing logged.
         """
         caps = TransportCapabilities(max_message_chars=60, max_buttons=0)
-        transport, client = FakeTransport(), FakeClient()
+        transport, client = _pair()
         r = WhatsAppRenderer(transport, client, "c@s.whatsapp.net", caps)
         await r.on_turn_start()
         await r.on_text_chunk("A" * 30)
@@ -531,7 +805,7 @@ class TestNothingIsLostOrLooped:
 
         client._edits_ok = False  # the server starts refusing
         r._last_edit_at = 0.0
-        await r.on_text_chunk("A" * 20 + "\n\n" + "B" * 50)
+        await r.on_text_chunk("A" * 20 + "\n\n" + "B" * 50 + "\n")  # finished, so A seals
         await settle(r)
         await r.on_done()
 
@@ -551,6 +825,20 @@ class TestNothingIsLostOrLooped:
         assert transport.sent, "the visible answer should have opened a bubble"
         assert "[OPTIONS" not in transport.sent[0][1]
 
+    async def test_a_streaming_option_action_tag_never_reaches_the_live_bubble(self):
+        r, transport, client = make()
+        await r.on_turn_start()
+        await r.on_text_chunk("x" * 60 + "\n[OPTIONS: yes | no]\n<!-- option-act")
+        await settle(r)
+        assert transport.sent, "the visible answer should have opened a bubble"
+        r._last_edit_at = 0.0
+        await r.on_text_chunk("ion:close=Done -->")
+        await settle(r)
+        await r.on_done()
+        shown = [c for _j, c in transport.sent] + [t for _m, t in client.edits]
+        assert all("option-act" not in t for t in shown), shown
+        assert all("[OPTIONS" not in t for t in shown), shown
+
     async def test_a_completing_options_trailer_cannot_wedge_the_seal_count(self):
         """The fragment also makes the chunk list NON-MONOTONIC, which is worse
         than a flicker: it is permanent loss.
@@ -563,7 +851,7 @@ class TestNothingIsLostOrLooped:
         stays on screen and the real answer never arrives.
         """
         caps = TransportCapabilities(max_message_chars=60, max_buttons=0)
-        transport, client = FakeTransport(), FakeClient()
+        transport, client = _pair()
         r = WhatsAppRenderer(transport, client, "c@s.whatsapp.net", caps)
         await r.on_turn_start()
         await r.on_text_chunk("x" * 55 + " [OPTIONS: yes | n")
@@ -604,7 +892,7 @@ class TestNothingIsLostOrLooped:
         r, transport, _client = make()
         await r.on_turn_start()
         transport.fail = True
-        await r.on_text_chunk("d" * 12000)
+        await r.on_text_chunk("d" * 12000 + "\n")  # a finished line, so its chunks seal
         await settle(r)
         # Every seal attempt raised, yet the loop terminated and the count moved.
         assert r._sealed_count > 0

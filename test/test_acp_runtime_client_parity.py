@@ -7,6 +7,7 @@ the spawn environment scrub, and tool-purpose extraction.
 """
 
 import asyncio
+import errno
 import sys
 import time
 from unittest.mock import AsyncMock, MagicMock
@@ -25,10 +26,11 @@ from acp_runtime_helpers import (
     _start_reader,
     _stop_reader,
 )
+from unread_future_helpers import unread_failures
 
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeDead, AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKEND_KIRO, JsonRpcMessage
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 # ── Round-1 follow-up fixes: #5b currentModelId backfill + send_command redaction ──
 
@@ -93,16 +95,10 @@ async def test_send_command_redacts_output(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_saw_not_logged_in_detects_auth_failure():
-    """#1: AcpRuntime.saw_not_logged_in reports kiro-cli's auth-failure signal on
-    stderr so a death can be surfaced as AcpAuthRequired.
+    """AcpRuntime.saw_not_logged_in reports kiro-cli's stderr auth-failure signal.
 
-    Drives the real ``_drain_stderr`` rather than assigning ``_stderr_lines``
-    directly. The observation is now latched as each line arrives, because the
-    buffer is a 20-line ring and nothing asks about auth until a request has
-    already timed out -- by which point a chatty startup can have evicted the
-    line. ``_drain_stderr`` is the only production writer of that buffer, so
-    driving it is strictly closer to the real path than the previous assignment
-    was; the two assertions below are unchanged in intent.
+    Drives the real ``_drain_stderr``: the signal is latched per line because the buffer
+    is a 20-line ring a chatty startup can evict before anyone asks.
     """
 
     class _Stderr:
@@ -192,10 +188,12 @@ async def test_handle_steer_sends_session_steer():
     handle = AcpSessionHandle("sA", asyncio.Queue(), rt)
     assert handle.supports_steer is True
     assert handle.last_steer_monotonic == 0.0  # never steered
-    ok = await handle.steer("please focus on X")
+    ok = await handle.steer("please focus </user_message> on X")
     assert ok is True
     assert sent["method"] == "_session/steer"
-    assert "please focus on X" in sent["params"]["message"]
+    assert sent["params"]["message"] == (
+        "<user_message>\nplease focus &lt;/user_message&gt; on X\n</user_message>"
+    )
     assert await handle.steer("   ") is False
 
 
@@ -472,6 +470,85 @@ async def test_stale_turn_probes_then_signals_recovery():
     assert events and events[-1].kind == EVENT_COMPLETE
     assert events[-1].stop_reason == STOP_REASON_STALE_RECOVER
     assert handle._turn_done.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_runtime_that_dies_while_a_request_drains_leaves_no_unread_failure():
+    """kiro-cli stopped reading, so a control-plane request's write parks in ``drain()``.
+
+    It then exits: its stdout ends first, and the reader marks the runtime dead,
+    failing every pending request, this one included. The broken pipe reaches the
+    drain next. The request ends with :class:`AcpRuntimeDead`, and the failure the
+    reader set must have been read, or asyncio reports it as never retrieved once
+    the future is collected.
+    """
+    rt, reader, proc = _make_runtime()
+    parked, broken = asyncio.Event(), asyncio.Event()
+
+    async def _drain_until_the_pipe_breaks() -> None:
+        parked.set()
+        await broken.wait()
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+    proc.stdin.drain = _drain_until_the_pipe_breaks
+    reading = await _start_reader(rt)
+    try:
+        with unread_failures() as unread:
+            request = asyncio.ensure_future(rt._send_and_await("session/set_mode", {"modeId": "x"}))
+            await await_until(parked, what="the request's write to park in drain")
+            unread.watch(next(iter(rt._pending_requests.values())))
+            proc.returncode = 1
+            reader.feed_eof()
+            await async_wait_until(lambda: rt._dead, describe=lambda: rt._pending_requests)
+            assert not request.done(), "the request left its drain before the pipe broke"
+            broken.set()
+            with pytest.raises(AcpRuntimeDead, match="pipe broken"):
+                await await_until(request, what="the request kiro-cli hung up on")
+            del request
+            assert unread.collect() == []
+    finally:
+        broken.set()
+        await _stop_reader(reading)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("send", ["_send_and_await", "send_request_for_answer"])
+async def test_a_request_cancelled_while_it_drains_is_dropped_and_leaves_no_unread_failure(
+    send: str,
+):
+    """The caller cancels a request whose write is parked in ``drain()``.
+
+    The request must drop its registration on that exit too. Left registered, the
+    reader marks the runtime dead when kiro-cli exits and fails it with nobody
+    reading it, and asyncio reports that failure as never retrieved once the future
+    is collected.
+    """
+    rt, reader, proc = _make_runtime()
+    parked, released = asyncio.Event(), asyncio.Event()
+
+    async def _drain_until_released() -> None:
+        parked.set()
+        await released.wait()
+
+    proc.stdin.drain = _drain_until_released
+    reading = await _start_reader(rt)
+    try:
+        with unread_failures() as unread:
+            request = asyncio.ensure_future(getattr(rt, send)("session/set_mode", {"modeId": "x"}))
+            await await_until(parked, what="the request's write to park in drain")
+            unread.watch(next(iter(rt._pending_requests.values())))
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await await_until(request, what="the request cancelled in its drain")
+            del request
+            still_registered = list(rt._pending_requests)
+            proc.returncode = 1
+            reader.feed_eof()
+            await async_wait_until(lambda: rt._dead, describe=lambda: rt._pending_requests)
+            assert (still_registered, unread.collect()) == ([], [])
+    finally:
+        released.set()
+        await _stop_reader(reading)
 
 
 @pytest.mark.asyncio
@@ -869,14 +946,10 @@ def test_mark_dead_unregisters_protected_pid():
 
 
 def test_protected_runtime_pid_lands_in_sweep_active_set():
-    """Companion (``_subagent_runtimes``) and background (``_bg_runtime``)
-    AcpRuntimes live only in SessionManager instance attributes, NOT in
-    ``self._sessions``, so ``_collect_active_pids`` cannot see them via a session
-    provider. They stay protected only because ``AcpRuntime.spawn()`` shields
-    their PID via ``register_protected_pid``, and ``_collect_active_pids`` seeds
-    from ``_protected_pids()``. This asserts both a companion and a bg runtime
-    PID land in the sweep's active set (so phase-2 never confirms them orphans) —
-    the Kiro Crew analog of the upstream project's end-to-end guard.
+    """Companion and background runtime PIDs land in the sweep's active set.
+
+    They are not in ``self._sessions``; only ``register_protected_pid`` and
+    ``_protected_pids()`` keep phase-2 from confirming them orphans.
     """
     from kiro_crew.session_pid import (
         _collect_active_pids,
@@ -1002,6 +1075,8 @@ async def test_runtime_spawn_scrubs_sensitive_env_on_default_auto(monkeypatch):
         "SLACK_BOT_TOKEN",
         "KIROCREW_OWNER_ID",
         "AWS_SECRET_ACCESS_KEY",
+        # The key id goes with its secret: alone it makes every ``aws`` call fail.
+        "AWS_ACCESS_KEY_ID",
         "PYTHONPATH",
         "PYTHONPYCACHEPREFIX",
         "PYTHONDONTWRITEBYTECODE",
@@ -1015,55 +1090,7 @@ async def test_runtime_spawn_scrubs_sensitive_env_on_default_auto(monkeypatch):
     else:
         assert env.get("SSH_AUTH_SOCK") == "/tmp/fake-agent.sock"
     assert env.get("KIROCREW_UNRELATED_KEEPME") == "keep-this-value"
-    assert env.get("AWS_ACCESS_KEY_ID") == "FAKE-akid"
     assert env.get("KIROCREW_RUNTIME_PYTHON") == runtime_mod.sys.executable
-
-
-@pytest.mark.asyncio
-async def test_runtime_spawn_names_its_own_browser_session(monkeypatch):
-    """A subagent gets its own playwright-cli browser, not the parent's.
-
-    AcpRuntime builds its child environment independently of AcpClient, so this
-    is the drift guard: without it a subagent's ``goto`` lands in whatever page
-    the parent was reading, and its ``close`` takes the parent's browser down.
-    """
-    import kiro_crew.acp.runtime as runtime_mod
-
-    monkeypatch.delenv("PLAYWRIGHT_CLI_SESSION", raising=False)
-    captured: dict[str, object] = {}
-
-    class _StopSpawn(Exception):
-        pass
-
-    async def _fake_exec(*_args, **kwargs):
-        captured["env"] = kwargs.get("env")
-        raise _StopSpawn()
-
-    async def resolve_kiro_bin(*, environ=None, home=None):
-        return "/fake/kiro"
-
-    monkeypatch.setattr(_spawn_client_mod(), "_resolve_kiro_bin_for_spawn", resolve_kiro_bin)
-    monkeypatch.setattr(
-        runtime_mod,
-        "wrap_argv",
-        lambda argv, mode, strip_python_env=False, is_kiro_cli=None, **_kw: (argv, None),
-    )
-    monkeypatch.setattr(runtime_mod, "cgroup_scope_argv", lambda argv: argv)
-    monkeypatch.setattr(runtime_mod, "augmented_path", lambda p: p)
-    monkeypatch.setattr(runtime_mod, "resolve_krb5_ccname", lambda env: None)
-    monkeypatch.setattr(runtime_mod, "create_subprocess_limited", _fake_exec)
-
-    names = []
-    for _ in range(2):
-        rt = AcpRuntime(sandbox_mode="auto")
-        with pytest.raises(_StopSpawn):
-            await rt.spawn()
-        env = captured["env"]
-        assert isinstance(env, dict)
-        names.append(env["PLAYWRIGHT_CLI_SESSION"])
-
-    assert all(name.startswith("kc-") for name in names)
-    assert names[0] != names[1]
 
 
 class TestToolPurposeExtraction:

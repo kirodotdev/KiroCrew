@@ -18,15 +18,30 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Any, Container
+from typing import Any, Container, Mapping
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.apps.agent_mcp_policy_entry import (
+    AmbientMcpUnreadable,
+    agent_entry,
+    neutralizes_ambient,
+    record_ambient_unreadable,
+    record_fail_closed,
+    record_policy_applied,
+    unreadable_policy,
+)
+from kiro_crew.apps.agent_template_values import HOST_PLACEHOLDERS, host_placeholder_values
 from kiro_crew.apps.bridges_mcp_config import (
     _health_reconcile_guard,
     _mcp_lock,
     _read_mcp_json_unlocked,
 )
-from kiro_crew.apps.bridges_sources import _kiro_agents_dir, _namespace, _safe_link_name
+from kiro_crew.apps.bridges_sources import (
+    _app_resource_root,
+    _kiro_agents_dir,
+    _namespace,
+    _safe_link_name,
+)
 from kiro_crew.apps.manager import app_data_dir, app_dir
 from kiro_crew.apps.manifest import (
     AppManifest,
@@ -34,15 +49,18 @@ from kiro_crew.apps.manifest import (
     contained_in_screened_root,
     screen_app_path,
 )
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.loader import (
     publish_materialized_agents,
     schedule_materialized_agents_refresh,
 )
+from kiro_crew.file_uri import file_uri_path_text
+from kiro_crew.mcp_cleanup import mcp_entry_installs_server, mcp_entry_is_muted
+from kiro_crew.mcp_provenance import COPIED_KEY, DERIVED_KEY
 from kiro_crew.mcp_utils import without_mcp_refs
 from kiro_crew.platform.governance import may_skip_gate_now, strip_ungoverned_auto_approve
 from kiro_crew.sel import sel
-from kiro_crew.user_json import loads_user_json
+from kiro_crew.user_json import loads_user_json, loads_user_jsonc, strip_utf8_bom
 
 logger = logging.getLogger("kiro_crew.apps.bridges")
 
@@ -64,32 +82,64 @@ def _agent_mcp_policy(app_name: str) -> dict[str, Any]:
 
     Lives in the app's DATA dir (user state), never in the app's code, so a
     packaged/read-only app can still have per-user policy.
+
+    Only an absent file declares nothing. A file that is there but cannot be read
+    as a JSON object (not UTF-8, not JSON, not an object, a read that fails) is
+    ``agent_mcp_policy_entry.unreadable_policy()``, which grants nothing and
+    neutralizes every ambient server for each agent, recorded once here: reading it
+    as ``{}`` would hand the app's agents the ambient servers its policy may deny.
     """
     path = app_dir(app_name) / "data" / AGENT_MCP_POLICY_FILE
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        data = json.loads(read_bytes_with_retry(path).decode("utf-8"))
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        record_fail_closed(f"app {app_name!r}", f"is unreadable ({type(exc).__name__})")
+        return unreadable_policy()
+    if not isinstance(data, dict):
+        record_fail_closed(f"app {app_name!r}", "is not a JSON object")
+        return unreadable_policy()
+    return data
 
 
 def _global_mcp_specs() -> dict[str, Any]:
-    """Server name -> full spec from the user's global ``~/.kiro/settings/mcp.json``.
+    """Server name -> full spec from kiro-cli's global ``settings/mcp.json``.
 
-    Read-only and best-effort: the file belongs to kiro-cli, and a policy merge
-    that cannot read it neutralizes nothing rather than failing app enable.
+    The file under the kiro home (``config.paths.kiro_home``: ``KIRO_HOME`` when it
+    is set, as it is for a pod, else ``~/.kiro``), the one a session loads, so the
+    ambient servers a policy neutralizes are the ones the agent would inherit. It is
+    parsed as the session's own MCP settings reader parses it (``acp.session_mcp``):
+    as JSONC, comments and trailing commas allowed, and an empty file or one with no
+    ``mcpServers`` naming no server.
+
+    Only an absent file, an empty one and one with no ``mcpServers`` name no server.
+    A file that is there but cannot be read, after the Windows sharing-violation retry
+    (``read_bytes_with_retry``), is not UTF-8, does not parse even as JSONC, or is not
+    an object of servers raises :class:`AmbientMcpUnreadable`, naming the failure and
+    never the content: read as no servers, it would let a policy that must switch the
+    ambient servers off switch off none.
     """
+    from kiro_crew.config.paths import kiro_home
+
+    path = kiro_home() / "settings" / "mcp.json"
     try:
-        raw = loads_user_json(
-            (Path.home() / ".kiro" / "settings" / "mcp.json").read_text(encoding="utf-8")
-        )
-        specs = raw.get("mcpServers")
-        return dict(specs) if isinstance(specs, dict) else {}
+        raw = read_bytes_with_retry(path)
     except FileNotFoundError:
         return {}
-    except Exception as exc:  # noqa: BLE001 — malformed global file is not our error
-        logger.warning("MCP policy merge: cannot read global mcp.json: %s", exc)
-        return {}
+    except OSError as exc:
+        raise AmbientMcpUnreadable(f"{path.name} cannot be read ({type(exc).__name__})") from exc
+    try:
+        text = strip_utf8_bom(raw.decode("utf-8"))
+        if not text.strip(" \t\r\n"):
+            return {}
+        data = loads_user_jsonc(text)
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise AmbientMcpUnreadable(f"{path.name} is not JSON ({type(exc).__name__})") from exc
+    specs = data.get("mcpServers", {}) if isinstance(data, dict) else None
+    if not isinstance(specs, dict):
+        raise AmbientMcpUnreadable(f"{path.name} holds no object of servers")
+    return dict(specs)
 
 
 def _is_within(candidate: Path, root: Path) -> bool:
@@ -129,11 +179,11 @@ def _apply_agent_prompt(
     the failure this function exists to prevent, so a relative or missing path is
     dropped with a warning rather than written through to the agent file.
     """
-    per_agent = (policy.get("agents") or {}).get(agent_name) or {}
-    raw = per_agent.get("prompt")
+    # The MCP merge of the same entry has already recorded a damaged one.
+    raw = agent_entry(policy, agent_name, record=False).get("prompt")
     if not isinstance(raw, str) or not raw:
         return agent_data
-    path = Path(raw[len("file://") :] if raw.startswith("file://") else raw)
+    path = Path(file_uri_path_text(raw) if raw.startswith("file://") else raw)
     if not path.is_absolute():
         logger.warning("Agent %s: prompt path is not absolute, ignoring: %s", agent_name, raw)
         return agent_data
@@ -238,7 +288,13 @@ def _ceiling_filtered_allowed(refs: object, agent_name: str = "") -> list[Any]:
 
 
 def _apply_agent_mcp_policy(
-    agent_data: dict[str, Any], agent_name: str, policy: dict[str, Any]
+    agent_data: dict[str, Any],
+    agent_name: str,
+    policy: dict[str, Any],
+    *,
+    builtin: bool = False,
+    app_name: str = "",
+    applied: list[tuple[list[str], list[str]]] | None = None,
 ) -> dict[str, Any]:
     """Merge an app's MCP policy into one materialized agent config.
 
@@ -252,24 +308,46 @@ def _apply_agent_mcp_policy(
 
         {"agents": {"<agent-name>": {
             "servers":   {"<server>": {"autoApprove": [...], "disabledTools": [...]}},
-            "neutralize": {"<server>": [<every tool name>]}}}}
+            "neutralize": {"<server>": [<every tool name>]},
+            "neutralizeAmbient": true}}}
 
     ``servers`` entries are granted (spec merged + ``@server`` added to
     ``tools``); ``neutralize`` entries are declared with every tool disabled and
     are NOT added to ``tools``.  Explicit tool lists rather than a wildcard: the
     app discovers the real tool names, so a server that grows a tool cannot
-    quietly slip through a stale pattern.
+    quietly slip through a stale pattern.  ``neutralizeAmbient`` (seam level 28)
+    adds a ``neutralize`` entry for every server of the global MCP config that
+    the policy does not grant and the agent does not declare itself, with the
+    tools a ``neutralize`` entry lists for it or none, so an app denies the
+    user's servers without listing them. The entry is read by
+    ``agent_mcp_policy_entry.agent_entry``, so a damaged one grants nothing and
+    neutralizes every ambient server.
+
+    ``builtin`` is whether the app is first party (shipped and holding its own
+    install): only then may a grant copy a server the default agent mounts, since a
+    user-installed app writes its own policy file and no owner consent covers it.
+
+    What the policy changed is recorded as one ``app_mcp_policy_applied`` event naming
+    *app_name*, the agent and the servers it granted and switched off, by name only.
+    With *applied*, the ``(granted, switched_off)`` pair is appended to it instead, so
+    the writer records it only once the spec is written.
+
+    When ``neutralizeAmbient`` is on (by the key or a fail-closed read) and the global
+    file is there but cannot be read, :class:`AmbientMcpUnreadable` is raised after one
+    ``app_mcp_ambient_unreadable`` denial: the servers it must switch off cannot be
+    named, so the agent is not written.
     """
-    per_agent = (policy.get("agents") or {}).get(agent_name) or {}
+    per_agent = agent_entry(policy, agent_name)
     granted = per_agent.get("servers") or {}
     neutralized = per_agent.get("neutralize") or {}
+    neutralize_ambient = neutralizes_ambient(per_agent)
 
     # The ceiling filter below runs even with NO per-app policy: a template's own
     # `allowedTools` needs checking regardless of whether the user has granted or
     # neutralized anything, and returning early here left exactly those entries
     # unchecked.
     filtered_allowed = _ceiling_filtered_allowed(agent_data.get("allowedTools") or [], agent_name)
-    if not granted and not neutralized:
+    if not granted and not neutralized and not neutralize_ambient:
         if filtered_allowed == list(agent_data.get("allowedTools") or []):
             return agent_data
         return {**agent_data, "allowedTools": filtered_allowed}
@@ -279,8 +357,37 @@ def _apply_agent_mcp_policy(
     allowed = filtered_allowed
     # Needed by BOTH branches: a policy entry names a server, it does not carry
     # the launch spec, so the real command/args/env come from the ambient config.
-    ambient = _global_mcp_specs() if (granted or neutralized) else {}
+    try:
+        ambient = _global_mcp_specs()
+    except AmbientMcpUnreadable as exc:
+        # Every ambient server must be switched off, and none can be named, so the
+        # agent is not written and keeps its last spec; the error is the OSError the
+        # registration reports for a retry. Without the key the merge goes on as it
+        # did: a grant with no launch is skipped, which denies.
+        if neutralize_ambient:
+            record_ambient_unreadable(app_name, agent_name, str(exc))
+            raise
+        logger.warning("MCP policy merge for agent %r: %s", agent_name, exc)
+        ambient = {}
+    if neutralize_ambient:
+        # Every ambient server the agent neither is granted nor declares itself (its
+        # app's own servers, a managed server it references, its template's own),
+        # with the tool list an explicit entry gives it.
+        neutralized = {
+            **{name: [] for name in ambient if name not in granted and name not in servers},
+            **neutralized,
+        }
+    # What the default agent mounts: the rebuild's merge of the MCP page's store,
+    # registry installs and edition servers over the global file, store winning a tie.
+    # Another app's server is that app's, never a grant's to copy.
+    mounted: dict[str, Any] = {}
+    if granted and builtin:
+        from kiro_crew import agent as agent_mod
 
+        app_owned = agent_mod._app_owned_mcp_keys()
+        mounted = {k: v for k, v in _mounted_mcp_servers().items() if k not in app_owned}
+
+    mounted_grants: list[str] = []
     for name, spec in granted.items():
         if not isinstance(spec, dict):
             continue
@@ -289,12 +396,24 @@ def _apply_agent_mcp_policy(
         # top of it the entry is command-less, so the server never launches and
         # its tools are simply absent -- the agent reports "not available" with
         # nothing in any log. (Same defect the neutralize branch below had.)
-        base = servers.get(name) or ambient.get(name) or _managed_mcp_spec(name)
+        base = servers.get(name) or _managed_mcp_spec(name)
+        if not base:
+            base = mounted.get(name) or ambient.get(name)
+            # A copied server the default agent does not start stays off: turned off
+            # in MCP Management, not yet consented, or a secret:// reference withheld.
+            if mcp_entry_is_muted(base):
+                logger.warning(
+                    "Skipping MCP grant for %r on agent %r: the server is turned off "
+                    "or withheld for the default agent",
+                    name,
+                    agent_name,
+                )
+                continue
         if not isinstance(base, dict) or not base.get("command"):
             logger.warning(
                 "Skipping MCP grant for %r on agent %r: no launch spec found in "
-                "the agent config, the global MCP config, or the host's managed "
-                "servers",
+                "the agent config, the host's managed servers, the default agent's "
+                "servers, or the global MCP config",
                 name,
                 agent_name,
             )
@@ -302,6 +421,8 @@ def _apply_agent_mcp_policy(
         merged = {**base, **spec}
         merged.pop("neutralized", None)
         merged.pop("disabled", None)  # a grant un-disables a denied server
+        merged.pop(DERIVED_KEY, None)  # the rebuild's record, true only in its own file
+        merged.pop(COPIED_KEY, None)  # likewise: who copied the entry into the default spec
         # `mountOnly` (set by a policy for a built-in grant) means: mount the
         # server so the tool is visible, but keep it OFF allowedTools no matter
         # what the ceiling says, so every call routes through the approval gate
@@ -312,29 +433,27 @@ def _apply_agent_mcp_policy(
         # the managed specs), so the whole map is filtered once below rather than
         # here — see the pass at the end of this function.
         servers[name] = merged
+        mounted_grants.append(name)
         ref = f"@{name}"
         if ref not in tools:
             tools.append(ref)
-        # allowedTools is the auto-approve list. A granted server that is only in
-        # `tools` still prompts for every call, which for an unattended app agent
-        # resolves to "rejected" -- the user asked for this server explicitly, so
-        # granting it means granting its use.
-        #
-        # ...EXCEPT where the enterprise ceiling forbids it, OR the grant is
-        # mountOnly. Auto-approve is the one path that never reaches
-        # `hooks.on_tool_call`: kiro-cli only sends `session/request_permission`
-        # for tools it must ask about, and the gate (where the governance deny
-        # runs) hangs off that request. Writing a ceiling-denied — or mountOnly —
-        # server here would route around the ONE control the docs promise cannot
-        # be routed around. So the grant is intersected with the ceiling at write
-        # time AND skipped entirely when mountOnly: permitted & not mountOnly ->
-        # auto-approve as before; otherwise the grant stays in `tools` but NOT
-        # here, which forces every call through request_permission / the approval
-        # gate. A user may grant anything; whether it auto-runs remains the
-        # policy's (and the user's trust settings') call.
-        if ref not in allowed and not mount_only and _may_auto_approve(f"@{name}"):
-            allowed.append(ref)
-        elif ref not in allowed and mount_only:
+        # allowedTools is the auto-approve list, the one path that never reaches
+        # `hooks.on_tool_call`. A grant mounts the whole server but auto-approves
+        # only the tools its own `autoApprove` names, one literal `@server/tool`
+        # entry each: the registration's last pass strips an app map's server
+        # `autoApprove` (`honour_owner_written=False`), so this entry is the only
+        # carrier of the user's choice. Every other tool asks, as the app's
+        # per-tool approval setting promises: mounting is not consent to run every
+        # tool unasked. A glob verb is not expanded here, as the harness
+        # projections skip one; each entry meets the ceiling, and a mountOnly
+        # grant writes none.
+        if not mount_only:
+            from kiro_crew.platform.auto_approve_literals import literal_auto_approve_refs
+
+            for tool_ref in literal_auto_approve_refs({name: merged}):
+                if tool_ref not in allowed and _may_auto_approve(tool_ref):
+                    allowed.append(tool_ref)
+        elif ref not in allowed:
             # A mountOnly grant deliberately withholds auto-approve — the same
             # permission DECISION the ceiling filter makes, so it emits the same
             # SEL audit event rather than being the one withhold path with no
@@ -357,13 +476,15 @@ def _apply_agent_mcp_policy(
             except Exception:  # noqa: BLE001 — audit must not break materialization
                 logger.debug("SEL audit unavailable for mount-only withhold", exc_info=True)
 
+    switched_off: list[str] = []
     for name, disabled in neutralized.items():
         if name in granted:
             continue  # granted wins — never neutralize a server we just allowed
-        # A neutralize entry must be a COMPLETE server spec (command/args/env
-        # copied from the global mcp.json) with the tools disabled on top.
-        # kiro-cli's agent loader parses strictly: an mcpServers entry without a
-        # command makes it reject the whole agent file, so a bare
+        # A neutralize entry must be a COMPLETE server spec (what installs the server:
+        # a command with its args/env, a url, or a registry pointer, copied from the
+        # global mcp.json) with the tools disabled on top. kiro-cli's agent loader
+        # parses strictly: an mcpServers entry that installs nothing makes it reject
+        # the whole agent file, so a bare
         # {"disabledTools": [...]} would not "deny the server" — it would
         # silently unregister the agent itself ("Mode not found" at session
         # time, while `agent list`/`validate` still show it, because those use
@@ -371,7 +492,7 @@ def _apply_agent_mcp_policy(
         # kiro-cli treats an agent-file entry as an OVERRIDE of the same-named
         # global entry, so no spec to override means nothing to neutralize.
         base = servers.get(name) or ambient.get(name)
-        if not isinstance(base, dict) or not base.get("command"):
+        if not isinstance(base, dict) or not mcp_entry_installs_server(base):
             continue
         # ``disabled: true`` is honored by kiro-cli natively (verified with a
         # marker-command probe: the process is never launched) and does not trip
@@ -387,11 +508,143 @@ def _apply_agent_mcp_policy(
         }
         tools = without_mcp_refs(tools, (name,), per_tool=False)
         allowed = without_mcp_refs(allowed, (name,))
+        switched_off.append(name)
+    # A grant and a switch-off each change what the agent inherits, so both are
+    # recorded, as the auto-approve withholds above are; a writer passing *applied*
+    # records them once the spec it describes is on disk.
+    if applied is not None:
+        applied.append((mounted_grants, switched_off))
+    else:
+        record_policy_applied(
+            app_name, agent_name, granted=mounted_grants, switched_off=switched_off
+        )
 
     agent_data["mcpServers"] = servers
     agent_data["tools"] = tools
     agent_data["allowedTools"] = allowed
     return agent_data
+
+
+def _enforce_declared_mcp_tools(
+    agent_data: dict[str, Any], manifest: AppManifest
+) -> dict[str, Any]:
+    """Make ``permissions.mcpTools`` actually scope an app agent's managed tools.
+
+    The manifest field was validated at install and shown on the details page, but
+    nothing narrowed what the app's own agent (and its cron sessions, which run on
+    this same materialized spec) could call: the gateway mounts its managed servers
+    into every agent regardless, so an app declaring a short ``mcpTools`` still had
+    the full ``kirocrew-core`` / ``kirocrew-cron`` / ``kirocrew-dashboard`` surface.
+
+    This turns the declaration into enforcement through the mechanism that already
+    gates managed tools per agent: every managed tool the app did NOT declare is
+    added to this agent's ``managedToolPolicy.exclude``, which the managed servers
+    read per session (``GET /api/session-tool-policy``) and use to hide and refuse
+    those tools. The exclusion is UNIONED with any exclude the app's own agent spec
+    authored, so an app that already hand-excludes a managed tool keeps it.
+
+    A no-op when the app declares no ``mcpTools`` (empty = unrestricted, matching
+    :func:`~kiro_crew.apps.permissions.check_tool_permission`), and it never touches
+    the app's own server tools or the agent's base built-ins -- only host-managed
+    tool names are candidates. ``exclude`` and ``excludeServers`` are the only keys
+    written; a present ``include`` or ``honourToolRefs`` in the agent's policy is
+    preserved. A malformed authored ``managedToolPolicy``, ``exclude`` or
+    ``excludeServers`` is returned untouched so the session gate keeps refusing it
+    as ``policy_unreadable``.
+
+    A managed server whose tool declaration could not be read is written to
+    ``excludeServers``, which withholds that server's tools WHOLE: its names are
+    unknown, so the name-based ``exclude`` cannot cover it, and leaving it out
+    would leave every tool on it reachable.
+    """
+    from kiro_crew.apps.permissions import managed_tool_exclusion
+
+    excluded, withheld_servers = managed_tool_exclusion(manifest)
+    if not excluded and not withheld_servers:
+        return agent_data
+
+    if "managedToolPolicy" in agent_data and not isinstance(agent_data["managedToolPolicy"], dict):
+        # A malformed authored policy (an explicit null included) is left exactly
+        # as written: the per-session gate refuses every managed tool with
+        # ``policy_unreadable`` for it, which is stricter than any exclusion derived
+        # here. Rewriting it into a valid policy would turn that fail-closed
+        # refusal into a narrower allow.
+        return agent_data
+    policy = dict(agent_data.get("managedToolPolicy", {}))
+    for key in ("exclude", "excludeServers"):
+        if key in policy and (
+            not isinstance(policy[key], list) or not all(isinstance(t, str) for t in policy[key])
+        ):
+            return agent_data
+    if excluded:
+        policy["exclude"] = sorted(set(policy.get("exclude", [])) | set(excluded))
+    if withheld_servers:
+        policy["excludeServers"] = sorted(
+            set(policy.get("excludeServers", [])) | set(withheld_servers)
+        )
+
+    merged = dict(agent_data)
+    merged["managedToolPolicy"] = policy
+    return merged
+
+
+#: Most tool names one ``app_mcp_tools_restricted`` event lists by name; the rest
+#: are counted, so the event stays bounded however large the managed surface grows.
+_AUDIT_TOOL_NAMES_MAX = 20
+
+
+def _audit_declared_mcp_tools(
+    app_name: str, agent_name: str, manifest: AppManifest, written: dict[str, Any]
+) -> None:
+    """Record, in SEL, the managed-tool restriction an app agent was materialized with.
+
+    Turning ``permissions.mcpTools`` into ``managedToolPolicy`` is a permission
+    decision, so it gets one bounded audit event per written agent: the app, the
+    agent, how many managed tools and which whole servers its spec withholds, and
+    the first :data:`_AUDIT_TOOL_NAMES_MAX` tool names. Silent for an app that
+    declares no ``mcpTools`` (nothing is derived) and for a policy the derivation
+    left untouched because it was malformed. Never fails the write it follows.
+    """
+    if not manifest.permissions.mcpTools:
+        return
+    policy = written.get("managedToolPolicy")
+    if not isinstance(policy, dict):
+        return
+    tools = policy.get("exclude", [])
+    servers = policy.get("excludeServers", [])
+    if not isinstance(tools, list) or not isinstance(servers, list):
+        return
+    if not tools and not servers:
+        return
+    shown = ", ".join(str(t) for t in tools[:_AUDIT_TOOL_NAMES_MAX])
+    more = len(tools) - _AUDIT_TOOL_NAMES_MAX
+    try:
+        sel().log_api_access(
+            caller="system",
+            operation="app_mcp_tools_restricted",
+            outcome="ok",
+            source="app_agent_materialization",
+            resources=(
+                f"app {app_name} agent {agent_name}: {len(tools)} managed tool(s) "
+                f"excluded [{shown}{f', +{more} more' if more > 0 else ''}]; "
+                f"server(s) withheld whole: [{', '.join(str(s) for s in servers)}]"
+            ),
+        )
+    except Exception:  # noqa: BLE001 — audit must not break materialization
+        logger.debug("SEL audit unavailable for mcpTools restriction", exc_info=True)
+
+
+def _mounted_mcp_servers() -> dict[str, Any]:
+    """Server name -> entry from Kiro Crew's own agent config, the servers the default
+    agent mounts; ``{}`` when it cannot be read."""
+    try:
+        with _mcp_lock():
+            data = _read_mcp_json_unlocked()
+    except Exception as exc:  # noqa: BLE001 — never block agent materialization
+        logger.warning("Cannot read the default agent's MCP servers: %s", exc)
+        return {}
+    servers = data.get("mcpServers")
+    return servers if isinstance(servers, dict) else {}
 
 
 def _own_mcp_servers(app_name: str) -> dict[str, Any]:
@@ -408,35 +661,20 @@ def _own_mcp_servers(app_name: str) -> dict[str, Any]:
     not load for it, silently.
     """
     prefix = f"{app_name}:"
-    try:
-        with _mcp_lock():
-            data = _read_mcp_json_unlocked()
-    except Exception as exc:  # noqa: BLE001 — never block agent materialization
-        logger.warning("App %s: cannot read registered MCP servers: %s", app_name, exc)
-        return {}
-    servers = data.get("mcpServers") or {}
-    return {k: v for k, v in servers.items() if k.startswith(prefix)}
+    return {k: v for k, v in _mounted_mcp_servers().items() if k.startswith(prefix)}
 
 
 def _managed_mcp_spec(name: str) -> dict[str, Any] | None:
     """Launch spec for a HOST-MANAGED MCP server, or None.
 
     Managed servers live in the host agent's config rather than the global MCP
-    config, so a grant naming one finds nothing in the ambient map.
+    config, so a grant naming one finds nothing in the ambient map. A grant is an
+    explicit assignment, so an ``opt_in`` server resolves; a closed ``spec_gate``
+    still answers ``None``, as it does for the host spec writers.
     """
-    from kiro_crew.agent import _MANAGED_MCP_SERVERS
+    from kiro_crew import agent as agent_mod
 
-    managed = _MANAGED_MCP_SERVERS.get(name)
-    if managed is None:
-        return None
-    invocation_fn = managed.get("invocation_fn")
-    if invocation_fn is None:
-        return None
-    try:
-        command, args = invocation_fn()
-    except Exception:  # noqa: BLE001 -- a broken invocation must not block the agent
-        return None
-    return {"command": command, "args": list(args)}
+    return agent_mod.managed_mcp_spec_entry(name, include_opt_in=True)
 
 
 def _materialize_managed_refs(agent_data: dict[str, Any]) -> None:
@@ -447,6 +685,10 @@ def _materialize_managed_refs(agent_data: dict[str, Any]) -> None:
     (cron/core) are written into the HOST agent config only, so an app agent
     that lists them in ``tools`` holds a dangling reference unless the spec is
     copied in here.
+
+    A server whose ``spec_gate`` is closed (``kirocrew-computer`` while computer
+    use is off) is not copied, as on the host agent: its backend would advertise
+    no tools and hold the KAS readiness barrier for its whole timeout.
     """
     from kiro_crew.agent import _MANAGED_MCP_SERVERS
 
@@ -456,18 +698,12 @@ def _materialize_managed_refs(agent_data: dict[str, Any]) -> None:
         if isinstance(t, str) and t.startswith("@")
     }
     servers = agent_data.get("mcpServers") or {}
-    for name, managed in _MANAGED_MCP_SERVERS.items():
+    for name in _MANAGED_MCP_SERVERS:
         if name not in refs or name in servers:
             continue
-        invocation_fn = managed.get("invocation_fn")
-        if invocation_fn is None:
-            continue
-        try:
-            command, args = invocation_fn()
-        except Exception:  # noqa: BLE001 -- a broken invocation must not block the agent
-            logger.warning("Could not resolve managed MCP server %r for an app agent", name)
-            continue
-        servers[name] = {"command": command, "args": list(args)}
+        entry = _managed_mcp_spec(name)
+        if entry is not None:
+            servers[name] = entry
     agent_data["mcpServers"] = servers
 
 
@@ -477,8 +713,8 @@ def _unresolvable_tool_refs(agent_data: dict[str, Any]) -> list[str]:
     kiro-cli resolves a ``@`` tool reference against the agent's own
     ``mcpServers`` plus the global ``mcp.json``; a name found in neither is
     dropped SILENTLY at mount time — the agent simply loses the tool with no
-    exception and no log line anywhere. CI gates the shipped specs (see
-    ``test_pptx_maker_provision.py``), but a user-installed app whose server
+    exception and no log line anywhere. CI gates the specs an app ships in its
+    own repository, but a user-installed app whose server
     failed to register is a runtime event CI cannot see, so the registration
     path — the last point that holds both the grants and the merged server
     map — reports it here.
@@ -488,6 +724,8 @@ def _unresolvable_tool_refs(agent_data: dict[str, Any]) -> list[str]:
     become fatal. The global config is read only when a candidate survives the
     merged map (the common all-resolved case costs no I/O).
     """
+    from kiro_crew.agent import _spec_gate_answers_closed
+
     servers = agent_data.get("mcpServers")
     known = set(servers) if isinstance(servers, dict) else set()
     candidates: list[tuple[str, str]] = []
@@ -495,7 +733,8 @@ def _unresolvable_tool_refs(agent_data: dict[str, Any]) -> list[str]:
         if not isinstance(entry, str) or not entry.startswith("@"):
             continue
         server = entry[1:].split("/", 1)[0]
-        if server not in known:
+        # A gate-closed managed server is left out on purpose, not a finding.
+        if server not in known and not _spec_gate_answers_closed(server):
             candidates.append((entry, server))
     if not candidates:
         return []
@@ -505,7 +744,10 @@ def _unresolvable_tool_refs(agent_data: dict[str, Any]) -> list[str]:
         # and treating it as resolvable would suppress the one signal that
         # exists for exactly the specs (mochi's) that set this flag.
         return [f"{entry} (server {server!r})" for entry, server in candidates]
-    ambient = set(_global_mcp_specs())
+    try:
+        ambient = set(_global_mcp_specs())
+    except AmbientMcpUnreadable:
+        ambient = set()  # only a warning rests on it, so every candidate is reported
     return [f"{entry} (server {server!r})" for entry, server in candidates if server not in ambient]
 
 
@@ -538,14 +780,92 @@ _FRAMEWORK_OWNED_AGENT_KEYS = frozenset(
 def _read_agent_config(path: Path) -> dict[str, Any] | None:
     """The agent JSON currently on disk, or None when there is nothing usable."""
     try:
-        data = loads_user_json(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
     return data if isinstance(data, dict) else None
 
 
+def snapshot_app_agent_configs(app_name: str) -> dict[str, dict[str, Any]]:
+    """Every materialized agent config of *app_name*, keyed by its file name.
+
+    Taken by a caller that deregisters an app and then registers it again (an update):
+    the deregister deletes these files, so the registration that follows has no prior
+    file to carry the user's edits from (see :func:`_preserve_user_agent_edits`) unless
+    it is handed this snapshot. Same name match as :func:`_deregister_agents`. A link
+    is skipped: it is a legacy pointer at the app's own template, not a user's edit.
+    An unreadable or non-object file is skipped, as the on-disk read skips it.
+    """
+    prefix = _safe_link_name(app_name + "/")
+    snapshot: dict[str, dict[str, Any]] = {}
+    try:
+        entries = list(_kiro_agents_dir().iterdir())
+    except OSError:
+        return snapshot
+    for entry in entries:
+        if not (entry.name.startswith(prefix) and entry.name.endswith(".json")):
+            continue
+        try:
+            if not stat.S_ISREG(os.lstat(entry).st_mode):
+                continue
+        except OSError:
+            continue
+        config = _read_agent_config(entry)
+        if config is not None:
+            snapshot[entry.name] = config
+    return snapshot
+
+
+#: Suffix of the template record kept beside each materialized app agent spec,
+#: ``<agents dir>/<app>--<agent>.template`` (:func:`_template_record`). Not ``.json``,
+#: so kiro-cli and every spec scan skip it, as they skip the ``.lock`` beside the spec.
+_TEMPLATE_RECORD_SUFFIX = ".template"
+
+
+def _user_owned_agent_keys(
+    prior: Mapping[str, Any] | None, record: Mapping[str, Any] | None
+) -> set[str]:
+    """The keys of the on-disk config *prior* that are the user's.
+
+    Every key outside :data:`_FRAMEWORK_OWNED_AGENT_KEYS` whose value is not the one
+    the template record *record* says the template wrote. With no record (a spec
+    written before records existed) that is every such key.
+    """
+    if not prior:
+        return set()
+    missing = object()
+    return {
+        key
+        for key, value in prior.items()
+        if key not in _FRAMEWORK_OWNED_AGENT_KEYS
+        and (record is None or record.get(key, missing) != value)
+    }
+
+
+def _template_record(
+    fresh: Mapping[str, Any],
+    prior: Mapping[str, Any] | None,
+    record: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """The template record to keep beside the spec: what this registration wrote
+    from the template, *fresh*, for each key the user does not own.
+
+    A key the user owns stays out even when the new template happens to equal
+    their value, so a later template that changes it again cannot take it back.
+    """
+    owned = _user_owned_agent_keys(prior, record)
+    return {
+        key: value
+        for key, value in fresh.items()
+        if key not in _FRAMEWORK_OWNED_AGENT_KEYS and key not in owned
+    }
+
+
 def _preserve_user_agent_edits(
-    name: str, prior: dict[str, Any] | None, fresh: dict[str, Any]
+    name: str,
+    prior: dict[str, Any] | None,
+    fresh: dict[str, Any],
+    template_record: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Carry a user's own edits in an existing agent config across a refresh.
 
@@ -558,19 +878,17 @@ def _preserve_user_agent_edits(
 
     Same split the managed-MCP refresh uses (``agent._refresh_dynamic_fields``):
     keys the framework derives are refreshed because a stale one is a BUG, and
-    every other key present in the on-disk file wins over the template.
+    every other key the user owns in the on-disk file wins over the template.
 
-    "Can only have gotten there by the user" would be the natural reading of that
-    second half, and it is WRONG — the previous boot's materialization wrote the
-    template's own values there too. Nothing here records what the last template
-    wrote, so there is no provenance to tell a hand edit from a stale copy of the
-    template. Rather than introduce that provenance (a sidecar file to keep in
-    sync, for the sake of two keys), the ownership line is drawn by what a key
-    MEANS:
+    The previous registration wrote the template's own values into the file too,
+    so a value on disk is not by itself the user's. *template_record* tells them
+    apart (:func:`_template_record`, kept beside the spec): a value that still
+    equals what the record says the template wrote follows the new template, which
+    may also drop the key. Any other value is the user's
+    (:func:`_user_owned_agent_keys`), and with no record every value on disk is.
 
-    * A **preference** (``model``, ``description``, extra ``toolsSettings``) is
-      preserved. A template change that never reaches an existing install is the
-      intended outcome — the user's choice outranks the template's default.
+    * A **preference** (``model``, ``description``, extra ``toolsSettings``) the
+      user changed is preserved: their choice outranks the template's default.
     * **Containment** (``managedToolPolicy``, ``includeMcpJson``) is framework-owned
       and always refreshed, because preserving it is wrong in BOTH directions: a
       template that later tightens ``managedToolPolicy.exclude`` would never reach
@@ -587,10 +905,11 @@ def _preserve_user_agent_edits(
     if not prior:
         return fresh
 
+    owned = _user_owned_agent_keys(prior, template_record)
     merged = dict(fresh)
     kept: list[str] = []
     for key, value in prior.items():
-        if key in _FRAMEWORK_OWNED_AGENT_KEYS:
+        if key not in owned:
             continue
         if merged.get(key) != value:
             merged[key] = value
@@ -602,15 +921,17 @@ def _preserve_user_agent_edits(
 
 #: Placeholder syntax an agent template uses for a path only known at runtime.
 #:
-#: A shipped builtin's agent config is read from the immutable package root
-#: (:func:`_registration_source`) so mutable installed metadata cannot borrow a
-#: builtin's name. That is correct and stays. But it means a builtin whose agent
-#: config must name a RUNTIME path — one under the data home, which ``KIROCREW_HOME``
-#: can move, or a dependency resolved from the installed Python package — cannot
-#: express it in the packaged file at all.
+#: An app's agent config ships inside the app (a builtin's is read from the immutable
+#: package root, :func:`_registration_source`, so mutable installed metadata cannot
+#: borrow a builtin's name), so it cannot name a RUNTIME path: one under the data home,
+#: which ``KIROCREW_HOME`` can move, or a dependency resolved from the installed Python
+#: package. It names a placeholder instead, and the gateway renders it.
 #:
-#: `pptx-maker` is that case: its MCP server lives under the provisioned engine root
-#: and is launched with `uv`, neither of which has a fixed location.
+#: The values any app's template may name are the fixed host set of
+#: :mod:`kiro_crew.apps.agent_template_values`. A builtin may add its own through an
+#: ``agent_placeholders`` submodule whose ``placeholder_values()`` computes them; for a
+#: released name only the names outside the host set are taken from it
+#: (:func:`_placeholder_values`), and once the package is gone, from its pin row.
 
 
 _TEMPLATE_PLACEHOLDER_RE = re.compile(r"\{[A-Z][A-Z0-9_]*\}")
@@ -622,47 +943,103 @@ _TEMPLATE_PLACEHOLDER_RE = re.compile(r"\{[A-Z][A-Z0-9_]*\}")
 _RENDERED_AGENTS_DIRNAME = "rendered-agents"
 
 
-def _placeholder_values(app_name: str) -> dict[str, str]:
+def _placeholder_values(
+    app_name: str, app_root: Path | None = None, *, named: frozenset[str] = frozenset()
+) -> dict[str, str]:
     """Trusted substitutions for *app_name*'s agent templates, or ``{}``.
 
-    Every value is COMPUTED HERE, in the gateway, from the data home and the installed
-    Python package — the same way the app's own provisioner computes them. Nothing is
-    read back from disk, so there is nothing for an attacker with write access to the
-    engine directory to influence.
+    Every value is COMPUTED in the gateway process, never read back from disk, so there
+    is nothing for an attacker with write access to the app's tree or data to influence:
 
-    An unknown app gets ``{}``, which leaves its template unrendered and therefore
-    unregistered (see :func:`_render_shipped_agent`) — fail-closed, so adding a
-    placeholder to a new app's config is inert until its values are named here.
+    * the host set (:func:`~kiro_crew.apps.agent_template_values.host_placeholder_values`),
+      for every app, from *app_root*, the root its agents register from (by default
+      the one :func:`_registration_source` picks);
+    * for a package in ``BUILTIN_NAMES``, what its own shipped
+      ``agent_placeholders.placeholder_values()`` adds (only shipped package code, never
+      an installed app's). While the wheel copy is the one registering, all of it. For a
+      RELEASED name (``execution.shipped_builtin_app_root`` answers None) the wheel copy
+      must not register, serve or execute (app-kit-platform.md § 33), so the module is
+      consulted only when *named*, the placeholders the template names, holds one
+      outside the host set, and only those names are taken from it. A tree adopted at
+      an earlier pin names the built-in's own placeholders; a tree naming the host set
+      alone never imports the module, so it keeps registering once the package leaves
+      core;
+    * once the package has left core, for a record adopted under pin trust, each name
+      outside the host set that the deleted copy's module added, rendered through the
+      host set from the spelling its pin row froze
+      (``builtin_adoption_baseline.no_copy_placeholder_values``), so a tree adopted at
+      an earlier pin keeps its agents too. The spelling names host placeholders alone,
+      so it reaches nothing the host set does not.
+
+    A placeholder none of these computes is left unrendered, and the agent naming it is
+    not registered (see :func:`_render_shipped_agent`): fail-closed. A builtin result that
+    is not a ``{"{NAME}": str}`` mapping is refused whole the same way.
     """
-    if app_name != "pptx-maker":
+    root = app_root if app_root is not None else _app_resource_root(app_name)
+    host = host_placeholder_values(app_name, root)
+    outside_host_set = named - frozenset(HOST_PLACEHOLDERS)
+    shipped = _shipped_builtin_placeholder_values(app_name, outside_host_set)
+    if shipped is None:
+        return {}
+    values = {**host, **shipped}
+    unresolved = outside_host_set - frozenset(values)
+    if unresolved:
+        from kiro_crew.apps.builtin_adoption_baseline import no_copy_placeholder_values
+
+        values.update(no_copy_placeholder_values(app_name, unresolved, host))
+    return values
+
+
+def _shipped_builtin_placeholder_values(
+    app_name: str, outside_host_set: frozenset[str] = frozenset()
+) -> dict[str, str] | None:
+    """A builtin's own ``agent_placeholders`` values: ``{}`` when it has none (or is not
+    a builtin), ``None`` when they are unusable.
+
+    For a released name, only the names in *outside_host_set*, and ``{}`` without an
+    import when that is empty.
+    """
+    import importlib
+
+    from kiro_crew.apps import builtins
+    from kiro_crew.apps.execution import shipped_builtin_app_root
+
+    package = app_name.replace("-", "_")
+    if package not in builtins.BUILTIN_NAMES:
+        return {}
+    # Looked for on disk first: a builtin with no placeholders is never imported here.
+    if not (Path(builtins.__file__).parent / package / "agent_placeholders.py").is_file():
+        return {}
+    # Released (adopted, or uninstalled after adoption): the agents register from the
+    # adopted tree, which the host set renders unless it names the built-in's own names.
+    released = shipped_builtin_app_root(app_name) is None
+    if released and not outside_host_set:
         return {}
     # Imported lazily and defensively: this is a builtin's own module, and a
     # registration path must not fail because one app's package is unimportable.
     try:
-        from kiro_crew.apps.builtins.pptx_maker.backend import paths as pptx_paths
-        from kiro_crew.apps.builtins.pptx_maker.backend import provision as pptx_provision
-    except Exception:  # pragma: no cover - defensive
+        module = importlib.import_module(f"{builtins.__name__}.{package}.agent_placeholders")
+        values = module.placeholder_values()
+    except Exception:  # noqa: BLE001 - defensive: an unimportable package renders nothing
         logger.warning("App %s: cannot resolve placeholder values", app_name)
-        return {}
-    uv_bin = pptx_provision.resolve_uv()
-    if not uv_bin:
-        return {}
-    return {
-        "{UV_BIN}": uv_bin,
-        "{ENGINE_ROOT}": str(pptx_paths.engine_root()),
-        "{ENGINE_MCP_DIR}": str(pptx_paths.engine_mcp_dir()),
-        "{APP_PROMPTS}": str(app_dir(app_name) / "prompts"),
-        # The engine invokes `pdftoppm`/`soffice` BY NAME from inside its MCP
-        # server, which kiro-cli spawns from this config — not from any gateway
-        # subprocess. So the app's managed tool dir has to be on the PATH declared
-        # here or the managed install is invisible at the one moment it matters.
-        # Appended, so a real system poppler still wins the engine's own lookup.
-        "{TOOLS_PATH}": pptx_provision.mcp_tools_path(),
-    }
+        return None
+    if not isinstance(values, dict) or not all(
+        isinstance(k, str) and _TEMPLATE_PLACEHOLDER_RE.fullmatch(k) and isinstance(v, str)
+        for k, v in values.items()
+    ):
+        logger.warning("App %s: placeholder values are malformed, none applied", app_name)
+        return None
+    if released:
+        return {k: v for k, v in values.items() if k in outside_host_set}
+    return values
 
 
 def _render_shipped_agent(
-    app_name: str, agent_path: Path, io_failures: list[str] | None = None
+    app_name: str,
+    agent_path: Path,
+    io_failures: list[str] | None = None,
+    *,
+    app_root: Path | None = None,
 ) -> Path | None:
     """Render *agent_path*'s placeholders and return the gateway-written copy.
 
@@ -670,23 +1047,21 @@ def _render_shipped_agent(
     ``None`` when it holds one that cannot be resolved (nothing is registered rather
     than registering a config with a literal ``{ENGINE_ROOT}`` in it).
 
-    ``io_failures`` collects ONLY the write failure. This returns ``None`` for three
-    different reasons and just one of them can succeed on a retry: an unresolved
+    ``io_failures`` collects ONLY the read and write failures. This returns ``None`` for
+    four different reasons and just those two can succeed on a retry: an unresolved
     placeholder and invalid rendered JSON are properties of the template and will fail
     identically forever, so reporting them to a caller that retries would spin without
-    ever converging. The ``OSError`` arm is the transient one.
+    ever converging. The two ``OSError`` arms are the transient ones.
 
-    **The gateway renders the template itself.** An earlier version of this took the
-    app's own provisioned copy from its install dir and verified it was "the template
-    with only placeholders substituted". A reviewer pointed out why that is unsound and
-    they were right: the check constrained WHERE a substitution could appear but not
-    WHAT it could contain, and `{UV_BIN}` is an executable path — so an agent with
-    write access to the engine dir could substitute its own binary and kiro-cli would
-    run it. Constraining the shape of an injection point is not the same as trusting
-    the value that lands in it.
+    **The gateway renders the template itself.** Verifying the app's own provisioned
+    copy as "the template with only placeholders substituted" is unsound: that check
+    constrains WHERE a substitution can appear but not WHAT it can contain, and
+    `{UV_BIN}` is an executable path — so an agent with write access to the engine
+    dir could substitute its own binary and kiro-cli would run it. Constraining the
+    shape of an injection point is not the same as trusting the value that lands in it.
     Since every value is computable here (:func:`_placeholder_values`), there is no
     reason to read any of them back from a directory the agent can write. Nothing on
-    the mutable side is trusted now — the bytes come from the immutable package, the
+    the mutable side is trusted — the bytes come from the immutable package, the
     values from the gateway.
 
     The output goes under the DATA HOME next to the agent symlinks, not into the app's
@@ -694,12 +1069,21 @@ def _render_shipped_agent(
     """
     try:
         template = agent_path.read_text(encoding="utf-8")
-    except OSError:
+    except UnicodeDecodeError:
+        # Unrendered: the caller's own read of this path fails the same way and skips it.
         return agent_path
+    except OSError as exc:
+        # Not handed to the caller: its own read could succeed and register the
+        # template with its placeholders still in it.
+        logger.warning("App %s: could not read agent %s: %s", app_name, agent_path.name, exc)
+        if io_failures is not None:
+            io_failures.append(str(agent_path))
+        return None
     if not _TEMPLATE_PLACEHOLDER_RE.search(template):
         return agent_path
 
-    values = _placeholder_values(app_name)
+    named = frozenset(_TEMPLATE_PLACEHOLDER_RE.findall(template))
+    values = _placeholder_values(app_name, app_root, named=named)
     rendered = template
     for placeholder, value in values.items():
         # `json.dumps` minus the surrounding quotes: the placeholders sit INSIDE JSON
@@ -716,7 +1100,7 @@ def _render_shipped_agent(
         )
         return None
     try:
-        json.loads(rendered)
+        loads_user_json(rendered)
     except ValueError:
         logger.warning("App %s: rendered agent %s is not valid JSON", app_name, agent_path.name)
         return None
@@ -725,7 +1109,8 @@ def _render_shipped_agent(
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / agent_path.name
-        atomic_write(target, rendered)
+        # The copy is written without a leading byte-order mark the template may carry.
+        atomic_write(target, strip_utf8_bom(rendered))
     except OSError as exc:
         logger.warning("App %s: could not write rendered agent: %s", app_name, exc)
         if io_failures is not None:
@@ -739,6 +1124,8 @@ def _register_agents(
     manifest: AppManifest,
     app_root: Path,
     io_failures: list[str] | None = None,
+    prior_configs: Mapping[str, dict[str, Any]] | None = None,
+    left_out: list[str] | None = None,
 ) -> list[str]:
     """Materialize app agent JSONs into ~/.kiro/agents/ with namespaced names.
 
@@ -748,6 +1135,17 @@ def _register_agents(
     agent name, malformed JSON, an unresolved template placeholder — and retrying those
     never converges. Only the I/O class can succeed on a later attempt, so only it is
     worth reporting to a caller that retries.
+
+    ``prior_configs`` is a :func:`snapshot_app_agent_configs` taken before the caller
+    deleted these files. An agent with no file on disk takes its prior config from it,
+    so the user's edits survive a deregister-then-register.
+
+    ``left_out``, when supplied, receives one line per declared agent this pass left
+    out because of the entry itself: a path it refuses, a missing file, or a file that
+    is not a usable agent spec (the entry as the manifest spells it and the reason),
+    so enable and update can show the person what to fix. A failure a retry can clear
+    goes to ``io_failures`` only, and a spec this instance declines to write because
+    it does not own the shared agents directory adds no line.
 
     Written as a COPY, not a symlink, for two reasons:
 
@@ -762,6 +1160,11 @@ def _register_agents(
     """
     registered: list[str] = []
     dispatchable: set[str] = set()
+
+    def skipped(entry: str, reason: str) -> None:
+        if left_out is not None:
+            left_out.append(f"agent {entry!r} was not registered: {reason}")
+
     # Held across the whole materialization, not just the writes: each agent COPIES the
     # ambient server spec, so a read taken before a health scrub and a write landing
     # after it would leave the agent naming a server that does not exist. The read and
@@ -776,6 +1179,9 @@ def _register_agents(
         agents_dir.mkdir(parents=True, exist_ok=True)
         policy = _agent_mcp_policy(app_name)
         own_servers = _own_mcp_servers(app_name)
+        from kiro_crew.apps.execution import builtin_app_names
+
+        builtin = app_name in builtin_app_names()
 
         screened_root = screen_app_path(app_root) if manifest.agents else Containment.UNCHECKED
         for agent_path_str in manifest.agents:
@@ -792,29 +1198,41 @@ def _register_agents(
                 logger.warning(
                     "App %s: agent path is refused by the path screen: %s", app_name, agent_path
                 )
+                skipped(agent_path_str, "the path is refused by the path screen")
                 continue
             if contained is Containment.OUTSIDE:
                 logger.warning("App %s: agent path escapes app root: %s", app_name, agent_path)
+                skipped(agent_path_str, "the path is outside the app")
                 continue
             if not agent_path.is_file():
                 logger.warning("App %s: agent file not found: %s", app_name, agent_path)
+                skipped(agent_path_str, "file not found")
                 continue
             # A shipped TEMPLATE is rendered BY THE GATEWAY, from values it computes
             # itself, into a file under the data home. `None` means a placeholder could
             # not be resolved, so nothing is registered for this agent rather than
             # registering a config that names a literal `{ENGINE_ROOT}`.
-            resolved = _render_shipped_agent(app_name, agent_path, io_failures=io_failures)
+            render_failures: list[str] = []
+            resolved = _render_shipped_agent(
+                app_name, agent_path, io_failures=render_failures, app_root=app_root
+            )
+            if io_failures is not None:
+                io_failures.extend(render_failures)
             if resolved is None:
+                if not render_failures:
+                    skipped(agent_path_str, "the template in the file could not be rendered")
                 continue
             agent_path = resolved
 
             # Read agent JSON to get the agent name
             try:
-                agent_data = json.loads(agent_path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError) as exc:
+                agent_data = loads_user_json(agent_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
                 logger.warning("App %s: unreadable agent %s: %s", app_name, agent_path, exc)
                 if isinstance(exc, OSError) and io_failures is not None:
                     io_failures.append(str(agent_path))  # transient; a malformed spec is not
+                if not isinstance(exc, OSError):
+                    skipped(agent_path_str, "the file is not valid JSON")
                 continue
             if not isinstance(agent_data, dict):
                 # Valid JSON that is not an object (a list, a scalar, null) parses
@@ -824,6 +1242,7 @@ def _register_agents(
                 logger.warning(
                     "App %s: agent spec %s is not a JSON object; skipping", app_name, agent_path
                 )
+                skipped(agent_path_str, "the file does not hold a JSON object")
                 continue
             agent_name = agent_data.get("name", agent_path.stem)
 
@@ -841,6 +1260,7 @@ def _register_agents(
                 or agent_name in ("", ".", "..")
             ):
                 logger.warning("App %s: refusing agent with unsafe name %r", app_name, agent_name)
+                skipped(agent_path_str, "its name cannot be used as a file name")
                 continue
 
             # Namespaced link name: app-name--agent-name.json
@@ -850,6 +1270,12 @@ def _register_agents(
             # Snapshot the user's own edits BEFORE the unlink below — after it there
             # is nothing left to read (see _preserve_user_agent_edits).
             prior_on_disk = _read_agent_config(link_path)
+            if prior_on_disk is None and prior_configs:
+                prior_on_disk = prior_configs.get(link_name)
+            # What the previous registration wrote from the template. It sits in the
+            # agents directory, which the sandbox seals read-only like the spec.
+            record_path = link_path.with_suffix(_TEMPLATE_RECORD_SUFFIX)
+            prior_record = _read_agent_config(record_path)
 
             # Drop a legacy SYMLINK from an older Kiro Crew (which pointed at a file
             # inside the app) so the write below lands a real file at this path.
@@ -877,9 +1303,24 @@ def _register_agents(
                 # the HOST agent's config, not the global mcp.json, so without this
                 # merge the reference dangles and the tool silently never mounts.
                 _materialize_managed_refs(agent_data)
-                merged = _apply_agent_mcp_policy(agent_data, agent_name, policy)
+                applied: list[tuple[list[str], list[str]]] = []
+                merged = _apply_agent_mcp_policy(
+                    agent_data,
+                    agent_name,
+                    policy,
+                    builtin=builtin,
+                    app_name=app_name,
+                    applied=applied,
+                )
+                # Enforce permissions.mcpTools: withhold every host-managed tool the
+                # app did not declare via managedToolPolicy.exclude. BEFORE
+                # _preserve_user_agent_edits, which treats managedToolPolicy as
+                # framework-owned and refreshes it from `merged` — so the enforced
+                # value is the one carried across the refresh.
+                merged = _enforce_declared_mcp_tools(merged, manifest)
                 merged = _apply_agent_prompt(merged, agent_name, policy, app_name, app_root)
-                merged = _preserve_user_agent_edits(link_name, prior_on_disk, merged)
+                record = _template_record(merged, prior_on_disk, prior_record)
+                merged = _preserve_user_agent_edits(link_name, prior_on_disk, merged, prior_record)
                 # LAST governance pass, on the map that is about to be written. By this
                 # point `autoApprove` could have come from the app's own manifest, the
                 # per-agent MCP policy, a materialized managed ref, or a preserved
@@ -930,6 +1371,21 @@ def _register_agents(
                     if _agent._declined_foreign_spec_write(link_path):
                         continue
                     atomic_write(link_path, json.dumps(merged, indent=2) + "\n")
+                    for granted_names, switched_off_names in applied:
+                        record_policy_applied(
+                            app_name,
+                            agent_name,
+                            granted=granted_names,
+                            switched_off=switched_off_names,
+                        )
+                    try:
+                        atomic_write(record_path, json.dumps(record, indent=2) + "\n")
+                    except OSError as exc:
+                        # The spec is in place and the previous record stays, so a
+                        # value this write took from a changed template reads as the
+                        # user's next time and is kept.
+                        logger.warning("Could not write %s: %s", record_path.name, exc)
+                _audit_declared_mcp_tools(app_name, agent_name, manifest, merged)
                 registered.append(_namespace(app_name, agent_name))
                 # The DECLARED name only — kiro-cli enumerates agents by their
                 # `name` field, so the namespaced filename stem is not a name it
@@ -976,6 +1432,17 @@ def _deregister_agents(app_name: str) -> int:
                 removed += 1
             except OSError:
                 pass
+        elif entry.name.startswith(prefix) and entry.name.endswith(_TEMPLATE_RECORD_SUFFIX):
+            # The template record goes with its spec (_template_record).
+            try:
+                entry.unlink()
+            except OSError:
+                pass
+    # The launch copies the app's palette sessions ran under (apps.agent_launch)
+    # describe the specs just removed, so they go with them.
+    from kiro_crew.apps.agent_launch import remove_app_agent_launches
+
+    removed += remove_app_agent_launches(app_name)
     if removed:
         logger.info("Deregistered %d agent(s) for app %s", removed, app_name)
         # Drop the removed names from the resolver's snapshot. Without this a

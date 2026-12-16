@@ -30,17 +30,16 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
-import struct  # noqa: F401 -- tests reach the struct module as vector_memory.struct
 import threading
 import time  # noqa: F401 -- patch seam: runtime modules read time through this module
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from sqlite3 import Error as StdlibSQLiteError
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 from uuid import uuid4  # noqa: F401 -- patch seam: owners read uuid4 through this module
 
 from kiro_crew import memory_record_metadata as record_meta
@@ -80,6 +79,8 @@ from kiro_crew.lesson_validation import (  # noqa: F401
     render_withheld_tier,
     tighter_lesson_budget,
 )
+from kiro_crew.memory_index.store_index import settings_from as _index_settings_from
+from kiro_crew.memory_recall_filters import RecallFilters
 from kiro_crew.memory_stores import MEMORY_DB_FILE
 from kiro_crew.metrics.db_metrics import timed
 from kiro_crew.owner_only_files import owner_only_opener, prepare_owner_only_sqlite  # noqa: F401
@@ -111,6 +112,8 @@ from kiro_crew.vector_memory_lifecycle import (  # noqa: F401
     _migrate_v2,
 )
 from kiro_crew.vector_memory_member import (  # noqa: F401
+    _member_consolidation_confidence,
+    _member_consolidation_metadata,
     _member_identity,
     _member_store,
     consolidation_source_digest,
@@ -120,19 +123,27 @@ from kiro_crew.vector_memory_member import (  # noqa: F401
     read_member_database_identity,
 )
 from kiro_crew.vector_memory_runtime import bulk_ingest as _bulk_ingest
+from kiro_crew.vector_memory_runtime import consolidation_relevance as _consolidation_relevance
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache  # noqa: F401
 from kiro_crew.vector_memory_runtime import derived_state as _derived_state
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import embedding_repair as _embedding_repair
 from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import episodic_write as _episodic_write
 from kiro_crew.vector_memory_runtime import faiss_index as _faiss_index
+from kiro_crew.vector_memory_runtime import lesson_candidates as _lesson_candidates  # noqa: F401
 from kiro_crew.vector_memory_runtime import lesson_write as _lesson_write
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime import migration as _migration
 from kiro_crew.vector_memory_runtime import recall as _recall
 from kiro_crew.vector_memory_runtime import retirement as _retirement
 from kiro_crew.vector_memory_runtime import semantic as _semantic
+from kiro_crew.vector_memory_runtime import semantic_insert as _semantic_insert
+from kiro_crew.vector_memory_runtime import (  # noqa: F401
+    semantic_scoring_patch as _semantic_scoring_patch,
+)
 from kiro_crew.vector_memory_runtime import store_bookkeeping as _store_bookkeeping
+from kiro_crew.vector_memory_runtime import term_index as _term_index  # noqa: F401
 from kiro_crew.vector_memory_runtime.embedding import (  # noqa: F401
     _EmbeddingVector,
     _RecallQuery,
@@ -241,9 +252,11 @@ _FAISS_FILE = "memory.faiss"
 _AUDITABLE_REJECT_CODES = {
     SemanticRejectCode.ALLOWLIST,
     SemanticRejectCode.CONFIDENCE,
+    SemanticRejectCode.CONSOLIDATION_VALUE_SIZE,
     SemanticRejectCode.INJECTION,
     SemanticRejectCode.RESERVED_PREFIX,
     SemanticRejectCode.VALUE_EMPTY,
+    SemanticRejectCode.WORK_STATE,
 }
 
 _SECURITY_REJECT_CODES = {
@@ -288,7 +301,60 @@ _EPISODIC_SCORING_MAX_BYTES = 64 * 1024 * 1024
 # its resident snapshot is bounded independently. Above this ceiling retrieval
 # preserves the existing per-call SQLite read rather than retaining unbounded
 # user data in the gateway process.
+#
+# This is the FLOOR of the scaled cap below, not a fixed cap. The per-call scan
+# the overflow path falls back to re-stems the whole population in pure Python on
+# every recall, holding the GIL that every turn's context build needs, so on a
+# large store that fallback serializes turn builds against each other and against
+# consolidation writes. A large store holds the resident set and keeps the term
+# index instead — but only on a host with the memory to spare, so the effective
+# cap scales with available memory (``_semantic_scoring_max_bytes``).
 _SEMANTIC_SCORING_MAX_BYTES = 64 * 1024 * 1024
+# How far above the floor the scaled cap may reach. The hard ceiling is
+# ``_SEMANTIC_SCORING_CEILING_MULTIPLE * _SEMANTIC_SCORING_MAX_BYTES``, computed
+# from the floor at call time so it tracks the floor rather than being a second
+# fixed number that could drift from it: 16 x 64 MiB = 1 GiB. A store's resident
+# scoring set is bounded user data (keys + values + embeddings); past ~1 GiB the
+# memory spent to avoid the per-call scan is not a good trade even on a large
+# host, and an unbounded cap lets one store's set dominate the gateway's RSS.
+# 1 GiB holds a large store (a 54k-row 1024-d store's ~266 MB set) with headroom.
+_SEMANTIC_SCORING_CEILING_MULTIPLE = 16
+# Fraction of currently-available memory the resident semantic scoring set may
+# occupy. 1/16 keeps the set a small slice of free memory: a ~266 MB set is
+# admitted once a host has ~4.3 GB free, and the 1 GiB ceiling is reached at
+# ~16 GB free. A small host keeps the 64 MiB floor and never loads a resident
+# set it cannot hold.
+_SEMANTIC_SCORING_AVAIL_FRACTION = 1 / 16
+
+
+def _semantic_scoring_max_bytes() -> int:
+    """Memory-scaled ceiling on the resident semantic scoring set, in bytes.
+
+    ``clamp(floor, fraction * available, CEILING_MULTIPLE * floor)``, where the
+    floor is ``_SEMANTIC_SCORING_MAX_BYTES`` read at call time (so pinning that
+    constant moves both the floor and the derived ceiling). The probe is the same
+    cgroup-clamped available-memory reader the dynamic sub-agent cap uses, so a
+    container's limit binds. FAIL SAFE: when available memory cannot be read
+    (probe returns <= 0, or raises), the 64 MiB floor is kept, so a host whose
+    memory is unmeasurable never loads a resident set larger than the floor.
+    """
+    floor = _SEMANTIC_SCORING_MAX_BYTES
+    ceiling = _SEMANTIC_SCORING_CEILING_MULTIPLE * floor
+    try:
+        # The standalone reader answers from the owner without loading the sub-agent
+        # manager (about 1,000 modules), and follows a patch of the facade.
+        from kiro_crew.subagent_standalone import _available_memory_gb
+
+        available_gb = _available_memory_gb()
+    except Exception:  # pragma: no cover - defensive; the probe must never raise here
+        return floor
+    if available_gb <= 0:  # unreadable probe -> fail safe to the floor
+        return floor
+    available_bytes = available_gb * 1024 * 1024 * 1024
+    scaled = int(available_bytes * _SEMANTIC_SCORING_AVAIL_FRACTION)
+    return max(floor, min(scaled, ceiling))
+
+
 # Conservative ceiling on bound parameters in one statement. sqlite's own limit is
 # 32,766 on the bundled build but only 999 on hosts still on a pre-3.32 library,
 # and there is no cheap way to read it on every supported runtime, so batched id
@@ -304,9 +370,6 @@ _BUILTIN_PREFIXES = [
 ]
 
 # ── Schema ──
-
-
-_MAX_BACKFILLS_PER_CALL = 5  # cap lazy embedding backfills to bound latency
 
 
 def _lesson_slug(rule: str) -> str:
@@ -394,6 +457,10 @@ def _sanitize_decay_rates(raw: Mapping[str, object] | None) -> dict[str, float]:
 # the all-tables totals.
 _ScanSurface = Literal["semantic", "episodic"]
 
+# What ``VectorMemoryStore._read_pooled`` returns when a read must run on the
+# shared connection under ``_db_lock`` instead of on a pooled read connection.
+_ON_SHARED_CONNECTION = object()
+
 
 @dataclass
 class _ReadCounters:
@@ -408,10 +475,10 @@ class _ReadCounters:
     episodic side.
 
     Cost is a method call and a few integer adds per SELECT, so counting is
-    always on; only the EXPOSURE is a surface decision. Every increment happens
-    under ``_db_lock`` (the fetch helpers hold it, and the one direct caller
-    increments inside its own locked block), so a snapshot taken under the same
-    lock is never torn and no count is lost to a concurrent reader.
+    always on; only the EXPOSURE is a surface decision. Every increment and
+    every snapshot takes the counters' own lock: reads on the pooled read
+    connections run outside ``_db_lock``, so that lock does not cover them. A
+    snapshot is never torn and no count is lost to a concurrent reader.
     """
 
     statements_executed: int = 0
@@ -420,6 +487,9 @@ class _ReadCounters:
     semantic_full_scans: int = 0
     episodic_rows_read: int = 0
     episodic_full_scans: int = 0
+    _guard: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
 
     def record(self, rows: int, scan: _ScanSurface | None = None) -> None:
         """Credit one materialized SELECT of *rows* rows.
@@ -428,18 +498,74 @@ class _ReadCounters:
         surface; leaving it None still credits the all-tables totals, which is
         the right answer for a bounded or keyed read.
         """
-        self.statements_executed += 1
-        self.rows_read += rows
-        if scan == "semantic":
-            self.semantic_rows_read += rows
-            self.semantic_full_scans += 1
-        elif scan == "episodic":
-            self.episodic_rows_read += rows
-            self.episodic_full_scans += 1
+        with self._guard:
+            self.statements_executed += 1
+            self.rows_read += rows
+            if scan == "semantic":
+                self.semantic_rows_read += rows
+                self.semantic_full_scans += 1
+            elif scan == "episodic":
+                self.episodic_rows_read += rows
+                self.episodic_full_scans += 1
 
     def snapshot(self) -> dict[str, int]:
         """Return the totals as a plain JSON-serializable dict."""
-        return asdict(self)
+        with self._guard:
+            return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "_guard"}
+
+
+def _read_pooled(store: "VectorMemoryStore", sql: str, params: Sequence[object], *, one: bool):
+    """Run one SELECT on a pooled read-only connection, outside ``_db_lock``.
+
+    Returns ``_ON_SHARED_CONNECTION`` when the read must run on the shared
+    connection under the lock instead:
+
+    - this thread already holds the lock, so the read belongs to a locked
+      section and must see that section's own uncommitted writes;
+    - the pool is off (before ``init()`` finished, after ``close()``, or a
+      file not in WAL mode);
+    - the shared connection has a transaction open that no thread is
+      inside (a failed write left it open), whose rows only that
+      connection can see;
+    - the pooled connection failed; the shared one reports the real error.
+
+    A read that runs while another thread is writing sees the last
+    committed state, the same rows it would have read just before that
+    write took the lock.
+    """
+    db = store.db  # readiness and "not initialized" errors, unchanged
+    lock = store._db_lock
+    held = getattr(lock, "held_by_current_thread", None)
+    if held is None or held() or not store._readers.enabled:
+        return _ON_SHARED_CONNECTION
+    if db.in_transaction and lock.acquire(blocking=False):
+        try:
+            if db.in_transaction:
+                return _ON_SHARED_CONNECTION
+        finally:
+            lock.release()
+    conn = store._readers.checkout()
+    if conn is None:
+        return _ON_SHARED_CONNECTION
+    broken = True
+    try:
+        cursor = conn.execute(sql, params)
+        try:
+            result = cursor.fetchone() if one else cursor.fetchall()
+        finally:
+            cursor.close()
+        broken = False
+        return result
+    except sqlite3.OperationalError:
+        # A statement this connection cannot run (a function only the shared
+        # connection registers, an interrupt from close()). The connection
+        # itself is fine; close() discards it through the generation check.
+        broken = False
+        return _ON_SHARED_CONNECTION
+    except sqlite3.Error:
+        return _ON_SHARED_CONNECTION
+    finally:
+        store._readers.checkin(conn, broken=broken)
 
 
 class VectorMemoryStore:
@@ -468,6 +594,8 @@ class VectorMemoryStore:
         self._episodic_max = episodic_max
         self._episodic_limit = episodic_limit
         self._embedding_dim = embedding_dim
+        self._session_affinity: float = 0.0
+        self._recency_boost: float = 0.0
         # Per-tag episodic recency decay (memory.decay_rates). Sanitized once
         # here — clamped, non-numeric entries warned about and dropped — so the
         # per-row resolver (_decay_rate_for) only ever sees clean floats. The
@@ -481,6 +609,11 @@ class VectorMemoryStore:
         if extra_prefixes:
             self._prefixes.extend(extra_prefixes)
         self._db: sqlite3.Connection | None = None
+        # Whether _db's own close is kept from deleting the -wal (sqlite_wal.keep_wal_on_close).
+        self._wal_kept_on_close = False
+        # The database path SQLite opened, and (st_dev, st_ino) of the -wal and -shm beside it;
+        # None when the file is not in WAL.
+        self._wal_files: tuple[str, tuple[tuple[int, int] | None, ...]] | None = None
         # POSIX permits replacing an open SQLite file. Private V2 stores hold a
         # shared lock outside the swappable store directory for the full
         # connection lifetime so startup restore can refuse rather than move a
@@ -494,6 +627,7 @@ class VectorMemoryStore:
         # Resolved ONCE there rather than branched at each use, so the runtime
         # write path carries no per-statement conditional.
         self._lineage: str = memory_schema.LINEAGE_V1
+        self._memory_index: Any = None  # memory_index.store_index.index_for sets it
         self._bind_lineage(memory_schema.LINEAGE_V1)
         # Serializes the db + FAISS critical sections. Writes are offloaded to
         # worker threads (history consolidation, dashboard handlers) while reads
@@ -503,10 +637,14 @@ class VectorMemoryStore:
         # locked write sections call helpers (save_faiss_index) that re-acquire.
         # NOTE: never hold this across a blocking embed call — embeds happen
         # before the locked region so the lock only guards local db/FAISS work.
-        self._db_lock = threading.RLock()
-        # Read-volume totals. Guarded by _db_lock (see _ReadCounters) rather than
-        # a lock of their own: every increment already sits inside a locked fetch,
-        # so the counting adds no synchronization to the read path.
+        #
+        # Plain reads do not take it: once init() has the file open in WAL mode,
+        # the fetch helpers run on read-only connections from ``_readers``, so a
+        # read waits neither for another read nor for a writer.
+        self._db_lock = _lifecycle.StoreDbLock()
+        self._readers = _lifecycle.ReaderPool()
+        # Read-volume totals, with their own small lock (see _ReadCounters):
+        # reads on the pooled connections run outside _db_lock.
         self._reads = _ReadCounters()
         # FAISS state
         self._faiss_index: object | None = None  # faiss.IndexFlatIP (untyped)
@@ -541,6 +679,10 @@ class VectorMemoryStore:
         # in-process generation and cross-process SQLite version remain current.
         self._semantic_scoring: _SemanticScoringSet | None = None
         self._semantic_scoring_generation = 0
+        # One rebuild of the resident set at a time; taken before ``_db_lock``, never inside it.
+        self._semantic_scoring_build_lock = threading.Lock()
+        # Keys patched into the resident set while their transaction was still open.
+        self._semantic_scoring_pending: set[str] = set()
         self._semantic_scoring_supported = True
         self._semantic_scoring_refused: tuple[int, int] | None = None
         # Promotion keys already refused: the refusal is deterministic, so warn once per store
@@ -575,6 +717,12 @@ class VectorMemoryStore:
         # episodic row. Backs the debounce in _touch_last_accessed; swept when it
         # grows past _LAST_ACCESSED_CACHE_MAX.
         self._last_accessed_touch: dict[str, float] = {}
+        # Row counts with the change token they were counted under, the rows the
+        # access stamp changed, which the token leaves out, and the number of
+        # connection swaps, which keeps two connections' tokens apart (see count_cache).
+        self._count_cache: dict[str, tuple[object, object]] = {}
+        self._count_cache_ignored = 0
+        self._connection_generation = 0
         # Retrieval tunables above are copies of the memory.* config, so a write to
         # config.json reaches them only through reconfigure(). Registered here (the
         # store is long-lived and read on the retrieval hot path, so point-of-use
@@ -629,6 +777,7 @@ class VectorMemoryStore:
     embed_episodic = _episodic_write.embed_episodic
     write_episodic = _episodic_write.write_episodic
     write_episodic_outcome = _episodic_write.write_episodic_outcome
+    duplicate_episode_id = _episodic_write.duplicate_episode_id
     has_episodic_text = _episodic_write.has_episodic_text
     restore_episodic = _episodic_write.restore_episodic
     delete_episodic = _episodic_write.delete_episodic
@@ -639,18 +788,30 @@ class VectorMemoryStore:
     # ── bound from vector_memory_runtime/lesson_write.py ──
     write_lesson = _lesson_write.write_lesson
     embed_lesson = _lesson_write.embed_lesson
+    update_lesson_applies = _lesson_write.update_lesson_applies
+    update_lesson_trigger = _lesson_write.update_lesson_trigger
 
     # ── bound from vector_memory_runtime/bulk_ingest.py ──
     migrate_from_markdown = _bulk_ingest.migrate_from_markdown
     import_memory = _bulk_ingest.import_memory
     promote_episodic_patterns = _bulk_ingest.promote_episodic_patterns
 
+    # ── bound from vector_memory_runtime/consolidation_relevance.py ──
+    score_consolidation_rows = _consolidation_relevance.score_consolidation_rows
+    consolidation_rotation_cursor = _consolidation_relevance.consolidation_rotation_cursor
+    advance_consolidation_rotation = _consolidation_relevance.advance_consolidation_rotation
+
     # ── bound from vector_memory_lifecycle.py ──
     _secret_bearing_files = _lifecycle._secret_bearing_files
     _restrict_memory_files = _lifecycle._restrict_memory_files
     init = _lifecycle.init
     _init_database = _lifecycle._init_database
+    _schema_steps = _lifecycle._schema_steps
+    _apply_migration = _lifecycle._apply_migration
+    _crew_stamps_missing = _lifecycle._crew_stamps_missing
+    _stamp_crew_lineage = _lifecycle._stamp_crew_lineage
     close = _lifecycle.close
+    reopen_if_wal_unlinked = _lifecycle.reopen_if_wal_unlinked
     _release_store_use_lock = _lifecycle._release_store_use_lock
 
     # ── bound from vector_memory_member.py ──
@@ -672,6 +833,7 @@ class VectorMemoryStore:
     _require_facets = _inventory._require_facets
     list_by_facets = _inventory.list_by_facets
     count_by_facet = _inventory.count_by_facet
+    attach_export_facets = _inventory.attach_export_facets
     memory_stats = _inventory.memory_stats
 
     # ── bound from vector_memory_semantic_write.py ──
@@ -707,6 +869,11 @@ class VectorMemoryStore:
         # The resident episodic scoring set carries the decay rates it was built
         # with, so a rate change makes it stale even though no row moved.
         self._invalidate_episodic_scoring()
+        # Opt-in session affinity and recency boost for V2 episodic ranking.
+        self._session_affinity = float(getattr(memory_cfg, "session_affinity", 0.0))
+        self._recency_boost = float(getattr(memory_cfg, "recency_boost", 0.0))
+        # memory.index: whether recall reads its candidates from memory_index/.
+        self._index_settings = _index_settings_from(memory_cfg)
 
     def _bind_lineage(self, lineage: str) -> None:
         """Set the lineage and every statement fragment derived from it.
@@ -755,9 +922,12 @@ class VectorMemoryStore:
     # serialized on ``_db_lock`` (enforced by an AST guard in
     # test_vector_memory_lock_discipline.py). Route plain SELECTs through these helpers; only
     # read-modify-write sections that must be atomic should take the lock
-    # explicitly. Both helpers materialize results before releasing the lock,
-    # so callers never iterate a live cursor unlocked — and per the lock's
-    # contract, never call a blocking embed while holding it.
+    # explicitly. A helper called outside any locked section runs its SELECT on a
+    # pooled read-only connection (``_read_pooled``) and takes no lock at all;
+    # called inside one, it stays on ``self.db`` under the held lock. Both
+    # helpers materialize results before returning, so callers never iterate a
+    # live cursor — and per the lock's contract, never call a blocking embed
+    # while holding it.
 
     def _fetch_all_locked(
         self,
@@ -766,24 +936,32 @@ class VectorMemoryStore:
         *,
         scan: _ScanSurface | None = None,
     ) -> list[sqlite3.Row]:
-        """Run a SELECT serialized on ``_db_lock``; return materialized rows.
+        """Run a SELECT; return materialized rows (see ``_read_pooled`` for where).
 
         Pass *scan* at the few call sites that read a whole population, so the
         read-volume counters can attribute it to that surface (see
         :class:`_ReadCounters`). The default leaves the read in the all-tables
         totals only, which is correct for a bounded or keyed fetch.
         """
-        with self._db_lock:
-            rows = self.db.execute(sql, params).fetchall()
-            self._reads.record(len(rows), scan)
-            return rows
+        pooled = _read_pooled(self, sql, params, one=False)
+        if pooled is _ON_SHARED_CONNECTION:
+            with self._db_lock:
+                rows = self.db.execute(sql, params).fetchall()
+        else:
+            rows = pooled
+        self._reads.record(len(rows), scan)
+        return rows
 
     def _fetch_one_locked(self, sql: str, params: Sequence[object] = ()) -> sqlite3.Row | None:
-        """Run a SELECT serialized on ``_db_lock``; return the first row or None."""
-        with self._db_lock:
-            row = self.db.execute(sql, params).fetchone()
-            self._reads.record(1 if row is not None else 0)
-            return row
+        """Run a SELECT; return the first row or None (see ``_read_pooled``)."""
+        pooled = _read_pooled(self, sql, params, one=True)
+        if pooled is _ON_SHARED_CONNECTION:
+            with self._db_lock:
+                row = self.db.execute(sql, params).fetchone()
+        else:
+            row = pooled
+        self._reads.record(1 if row is not None else 0)
+        return row
 
     def read_counters(self) -> dict[str, int]:
         """Return this store's monotonic read-volume totals.
@@ -793,8 +971,7 @@ class VectorMemoryStore:
         over one database file report their own reads independently. See
         :class:`_ReadCounters` for what each key counts.
         """
-        with self._db_lock:
-            return self._reads.snapshot()
+        return self._reads.snapshot()
 
     # ── Key Validation ──
 
@@ -849,10 +1026,25 @@ class VectorMemoryStore:
         return dict(row) if row else None
 
     def get_all_semantic(
-        self, limit: int | None = None, offset: int = 0, *, q: str = ""
+        self,
+        limit: int | None = None,
+        offset: int = 0,
+        *,
+        q: str = "",
+        after_key: str | None = None,
+        exclude_lessons: bool = False,
+        consolidation_columns: bool = False,
     ) -> list[dict]:
         """Get active semantic memory entries."""
-        return _semantic.get_all_semantic(self, limit, offset, q=q)
+        return _semantic.get_all_semantic(
+            self,
+            limit,
+            offset,
+            q=q,
+            after_key=after_key,
+            exclude_lessons=exclude_lessons,
+            consolidation_columns=consolidation_columns,
+        )
 
     def _stamp_facets(self, item_id: str, facets: "memory_schema.MemoryFacets | None") -> None:
         """Stamp the carve axes on a crew row. A no-op on the v1 lineage."""
@@ -914,9 +1106,24 @@ class VectorMemoryStore:
         source: str,
         *,
         facets: "memory_schema.MemoryFacets | None" = None,
+        metadata: dict | None = None,
+        before_commit: "Callable[[str], None] | None" = None,
+        revive_forgotten: bool = False,
+        after_commit: "list[Callable[[], None]] | None" = None,
     ) -> str:
         """Insert a semantic value without replacing a concurrent native write."""
-        return _semantic.insert_if_absent(self, key, value, confidence, source, facets=facets)
+        return _semantic_insert.insert_if_absent(
+            self,
+            key,
+            value,
+            confidence,
+            source,
+            facets=facets,
+            metadata=metadata,
+            before_commit=before_commit,
+            revive_forgotten=revive_forgotten,
+            after_commit=after_commit,
+        )
 
     def propose_semantic_delete(self, key: str, source: str) -> bool:
         """An inferred deletion is a review proposal, never owner authorization."""
@@ -928,6 +1135,7 @@ class VectorMemoryStore:
         source: str,
         *,
         expect_value_json: str | None = None,
+        refuse_source: str | None = None,
         superseded_by: str | None = None,
         supersede_reason: str | None = None,
     ) -> bool:
@@ -937,12 +1145,13 @@ class VectorMemoryStore:
             key,
             source,
             expect_value_json=expect_value_json,
+            refuse_source=refuse_source,
             superseded_by=superseded_by,
             supersede_reason=supersede_reason,
         )
 
-    def _retire_one_episodic(self, mem_id: str, text: str, superseded_by: str) -> None:
-        """Tombstone one episode as superseded, recording enough to undo it."""
+    def _retire_one_episodic(self, mem_id: str, text: str, superseded_by: str | None) -> None:
+        """Tombstone one episode as superseded, recording enough to undo it; the caller commits."""
         return _retirement.retire_one_episodic(self, mem_id, text, superseded_by)
 
     def _retire_stale_episodic(
@@ -1009,10 +1218,25 @@ class VectorMemoryStore:
         return _semantic.get_preferences_context(self, query_text, cap)
 
     def get_semantic_context(
-        self, query_text: str = "", cap: int = 1500, *, facts_only: bool = False
+        self,
+        query_text: str = "",
+        cap: int = 1500,
+        *,
+        facts_only: bool = False,
+        relevance_rule: str = "off",
     ) -> str:
         """Format semantic memory for prompt injection with hybrid retrieval."""
-        return _semantic.get_semantic_context(self, query_text, cap, facts_only=facts_only)
+        from kiro_crew import recall_pool as _recall_pool  # circular import at module level
+
+        args: dict[str, object] = {"query_text": query_text, "cap": cap, "facts_only": facts_only}
+        if relevance_rule != "off":
+            args["relevance_rule"] = relevance_rule
+        pooled = _recall_pool.offload(self, "semantic", args)
+        if pooled is not None:
+            return pooled
+        return _semantic.get_semantic_context(
+            self, query_text, cap, facts_only=facts_only, relevance_rule=relevance_rule
+        )
 
     def _semantic_candidates_v2(
         self, query_text: str, *, recall_query: _RecallQuery | None = None
@@ -1045,15 +1269,17 @@ class VectorMemoryStore:
 
     # ── Episodic CRUD ──
 
-    @timed("vector", "search")
-    def _episodic_relevance_threshold(self, text: str) -> float:
+    def _episodic_relevance_threshold(self, text: str, *, instructed: bool = False) -> float:
         """Minimum RAW cosine for a memory to be admitted as relevant context."""
-        return _episodic_search.episodic_relevance_threshold(self, text)
+        return _episodic_search.episodic_relevance_threshold(self, text, instructed=instructed)
 
-    def _filter_by_relevance(self, candidates: list[dict]) -> list[dict]:
+    def _filter_by_relevance(
+        self, candidates: list[dict], *, instructed: bool = False
+    ) -> list[dict]:
         """Drop candidates below the length-aware raw-cosine relevance gate."""
-        return _episodic_search.filter_by_relevance(self, candidates)
+        return _episodic_search.filter_by_relevance(self, candidates, instructed=instructed)
 
+    @timed("vector", "search")
     def search_episodic(
         self,
         query_embedding: list[float] | None = None,
@@ -1064,6 +1290,9 @@ class VectorMemoryStore:
         relevance_filter: bool = False,
         *,
         recall_query: _RecallQuery | None = None,
+        conversation_id: str = "",
+        session_affinity: float = 0.0,
+        recency_boost: float = 0.0,
     ) -> list[dict]:
         """Search episodic memories by vector similarity with decay scoring."""
         return _episodic_search.search_episodic(
@@ -1075,6 +1304,9 @@ class VectorMemoryStore:
             tag_filter,
             relevance_filter,
             recall_query=recall_query,
+            conversation_id=conversation_id,
+            session_affinity=session_affinity,
+            recency_boost=recency_boost,
         )
 
     def _search_episodic_v2(
@@ -1085,10 +1317,22 @@ class VectorMemoryStore:
         mmr: bool,
         tag_filter: list[str] | None,
         relevance_filter: bool,
+        conversation_id: str = "",
+        session_affinity: float = 0.0,
+        recency_boost: float = 0.0,
     ) -> list[dict]:
         """Fuse both evidence sources before admission and the result budget."""
         return _episodic_search.search_episodic_v2(
-            self, query_embedding, query_text, limit, mmr, tag_filter, relevance_filter
+            self,
+            query_embedding,
+            query_text,
+            limit,
+            mmr,
+            tag_filter,
+            relevance_filter,
+            conversation_id=conversation_id,
+            session_affinity=session_affinity,
+            recency_boost=recency_boost,
         )
 
     def _sqlite_vector_search(
@@ -1126,11 +1370,12 @@ class VectorMemoryStore:
         tag_filter: list[str] | None,
         relevance_filter: bool,
         now: datetime,
-        blocked: set[str] | None = None,
+        *,
+        instructed: bool = False,
     ) -> list[dict]:
         """Score, filter and rank from the resident set; resolve winner bodies."""
         return _episodic_search.rank_from_scoring_set(
-            self, scoring, q, limit, mmr, tag_filter, relevance_filter, now, blocked
+            self, scoring, q, limit, mmr, tag_filter, relevance_filter, now, instructed=instructed
         )
 
     def _episodic_candidate(self, r: sqlite3.Row, cosine_sim: float, now: datetime) -> dict:
@@ -1148,6 +1393,21 @@ class VectorMemoryStore:
         cap: int = 3000,
     ) -> str:
         """Format episodic search results for prompt injection."""
+        from kiro_crew import recall_pool as _recall_pool  # circular import at module level
+
+        pooled = _recall_pool.offload(
+            self,
+            "episodic",
+            {
+                "query_embedding": None if query_embedding is None else list(query_embedding),
+                # The flag ``query_is_instructed`` reads; the list below drops it.
+                "query_instructed": getattr(query_embedding, "instructed", False) is True,
+                "query_text": query_text,
+                "cap": cap,
+            },
+        )
+        if pooled is not None:
+            return pooled
         return _episodic_search.get_episodic_context(self, query_embedding, query_text, cap)
 
     # ── Facets: reading a carve back out ──
@@ -1182,12 +1442,24 @@ class VectorMemoryStore:
     #: Per-kind paging cursors of the bounded repair sweep, created on first use by
     #: ``vector_memory_runtime.embedding_repair.backfill_rows``.
     _backfill_cursors: dict[str, str]
+    #: Rows written without a vector that the bounded sweep serves first, per kind,
+    #: created on first use by ``embedding_repair.queue_fresh_vectors``.
+    _fresh_vectors: dict[str, dict[str, None]]
     #: The memory algorithm the open file runs (1 for V1, 2 for a member database), set
     #: by ``_init_database`` in ``vector_memory_lifecycle`` once the file is admitted.
     _memory_version: int
 
     def _touch_last_accessed(self, mem_ids: list[str]) -> None:
-        """Record an access timestamp for episodic rows, debounced per row."""
+        """Record that recall returned *mem_ids*.
+
+        V1: an access timestamp on episodic rows, debounced per row. V2: any
+        ``memory_items`` ids, noted in the caller's ``memory_usage`` collection.
+        """
+        if self.algorithm_version == "v2":
+            from kiro_crew import memory_usage
+
+            memory_usage.note(self, mem_ids)
+            return None
         return _episodic_search.touch_last_accessed(self, mem_ids)
 
     # ── Lessons ──
@@ -1227,10 +1499,17 @@ class VectorMemoryStore:
         return _lessons.has_any_decodable_lesson(self)
 
     def delete_lesson(
-        self, rule_substring: str, repo_scope: str | None = None, *, exact: bool = False
+        self,
+        rule_substring: str,
+        repo_scope: str | None = None,
+        *,
+        exact: bool = False,
+        keep_one: bool = False,
     ) -> bool:
         """Delete lessons whose value contains rule_substring."""
-        return _lessons.delete_lesson(self, rule_substring, repo_scope, exact=exact)
+        return _lessons.delete_lesson(
+            self, rule_substring, repo_scope, exact=exact, keep_one=keep_one
+        )
 
     def get_lessons_context(
         self,
@@ -1243,8 +1522,35 @@ class VectorMemoryStore:
         hard_cap: int = 0,
         directive_budget: int = 0,
         experience_budget: int = 0,
+        authority_order: str = "off",
+        lesson_fold: str = "off",
+        relevance_rule: str = "off",
+        lesson_topic_index: str = "off",
+        exclude_keys: frozenset[str] = frozenset(),
     ) -> str:
         """Format lessons for prompt injection, most relevant first."""
+        from kiro_crew import recall_pool as _recall_pool  # circular import at module level
+
+        if _recall_pool.pool_enabled():
+            job_args = _recall_pool.lessons_args(
+                self,
+                query_text,
+                cap,
+                project_dir,
+                recall_query,
+                background,
+                hard_cap,
+                directive_budget,
+                experience_budget,
+                authority_order,
+                lesson_fold,
+                relevance_rule,
+                lesson_topic_index,
+                exclude_keys,
+            )
+            pooled = _recall_pool.offload(self, "lessons", job_args)
+            if pooled is not None:
+                return pooled
         return _lessons.get_lessons_context(
             self,
             query_text,
@@ -1255,6 +1561,11 @@ class VectorMemoryStore:
             hard_cap=hard_cap,
             directive_budget=directive_budget,
             experience_budget=experience_budget,
+            authority_order=authority_order,
+            lesson_fold=lesson_fold,
+            relevance_rule=relevance_rule,
+            lesson_topic_index=lesson_topic_index,
+            exclude_keys=exclude_keys,
         )
 
     def turn_lessons(
@@ -1266,6 +1577,7 @@ class VectorMemoryStore:
         max_rows: int,
         max_chars: int,
         render_lesson: Callable[[str], str] | None = None,
+        facts: dict[str, dict[str, str]] | None = None,
     ) -> list[tuple[str, str]]:
         """``(key, text)`` of the lessons a follow-up message should add, best first."""
         return _lessons.turn_lessons(
@@ -1276,6 +1588,7 @@ class VectorMemoryStore:
             max_rows=max_rows,
             max_chars=max_chars,
             render_lesson=render_lesson,
+            facts=facts,
         )
 
     def startup_lesson_query(self, query_text: str) -> _RecallQuery:
@@ -1292,9 +1605,11 @@ class VectorMemoryStore:
         """Order *entries* by hybrid relevance to *query_text*, most relevant first."""
         return _lessons.rank_lessons(self, entries, query_text, recall_query=recall_query)
 
-    def _any_lesson_overlap(self, entries: list[tuple[dict, str]], query_text: str) -> bool:
+    def _any_lesson_overlap(
+        self, entries: list[tuple[dict, str]], query_text: str, *, significant: bool = False
+    ) -> bool:
         """Whether ANY entry shares a stemmed word with *query_text*."""
-        return _lessons.any_lesson_overlap(self, entries, query_text)
+        return _lessons.any_lesson_overlap(self, entries, query_text, significant=significant)
 
     @staticmethod
     def _stored_similarity_scorer(
@@ -1329,9 +1644,11 @@ class VectorMemoryStore:
         """Extract key-value from preference text with better heuristics."""
         return _migration.parse_preference(text)
 
-    def _embed_bulk_row(self, text: str, *, pace: bool) -> "list[float] | None":
+    def _embed_bulk_row(
+        self, text: str, *, pace: bool, should_stop: "Callable[[], bool] | None" = None
+    ) -> "list[float] | None":
         """Embed one row of a corpus sweep, then optionally pace the loop."""
-        return _embedding.embed_bulk_row(self, text, pace=pace)
+        return _embedding.embed_bulk_row(self, text, pace=pace, should_stop=should_stop)
 
     @contextmanager
     def _vector_commit(self, vector: list[float] | None, *, best_effort: bool = False):
@@ -1382,9 +1699,11 @@ class VectorMemoryStore:
                 rollback_owned()
                 raise
 
-    def _try_embed(self, text: str, priority: int = PRIORITY_NORMAL) -> list[float] | None:
-        """Embed text using embed_fn if available."""
-        return _embedding.try_embed(self, text, priority)
+    def _try_embed(
+        self, text: str, priority: int = PRIORITY_NORMAL, *, query: bool = False
+    ) -> list[float] | None:
+        """Embed text using embed_fn if available; *query* marks a recall query."""
+        return _embedding.try_embed(self, text, priority, query=query)
 
     def recorded_rebuild_generation(self) -> str:
         """Explicit rebuild request whose old vectors were durably invalidated."""
@@ -1537,9 +1856,21 @@ class VectorMemoryStore:
         cap: int = 3000,
         project_dir: str | Path | None = None,
         keep: Callable[[list[dict]], list[dict] | None] | None = None,
+        conversation_id: str = "",
+        filters: RecallFilters | None = None,
     ) -> dict:
         """Compute once; discard mixed-space results and retry keyword-only once."""
-        return _recall.recall(self, query_text, cap=cap, project_dir=project_dir, keep=keep)
+        return _recall.recall(
+            self,
+            query_text,
+            cap=cap,
+            project_dir=project_dir,
+            keep=keep,
+            conversation_id=conversation_id,
+            filters=filters,
+            session_affinity=self._session_affinity,
+            recency_boost=self._recency_boost,
+        )
 
     def _recall_once(
         self,
@@ -1549,8 +1880,19 @@ class VectorMemoryStore:
         project_dir: str | Path | None,
         query: _RecallQuery,
         keep: Callable[[list[dict]], list[dict] | None] | None = None,
+        conversation_id: str = "",
+        session_affinity: float = 0.0,
+        recency_boost: float = 0.0,
     ) -> dict:
         """Bounded on-demand member context with the evidence actually selected."""
         return _recall.recall_once(
-            self, query_text, cap=cap, project_dir=project_dir, query=query, keep=keep
+            self,
+            query_text,
+            cap=cap,
+            project_dir=project_dir,
+            query=query,
+            keep=keep,
+            conversation_id=conversation_id,
+            session_affinity=session_affinity,
+            recency_boost=recency_boost,
         )

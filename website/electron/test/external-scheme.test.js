@@ -3,8 +3,10 @@ const assert = require("node:assert/strict");
 const {
   EXTERNAL_URLS,
   classifyNavigation,
+  createNavigationGuard,
   createWindowOpenHandler,
   openExternalSafely,
+  sendOpenFailed,
 } = require("../external-scheme");
 
 const ORIGIN = "http://127.0.0.1:6777";
@@ -13,11 +15,11 @@ const PANE_ACCESSIBILITY =
 const PANE_SCREEN =
   "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 
-/* The allowlist is now exact-match on whole URLs, so it is only correct while it
- * stays byte-identical to the pane constants the backend publishes and the panel
- * sends. A drift in either direction silently re-creates the dead button this
- * change fixed, so pin it against the real sources rather than a restated copy. */
-describe("pane constants agree across backend, panel and this allowlist", () => {
+/* The allowlist is exact-match on whole URLs, so it is only correct while it
+ * stays byte-identical to the pane URLs the panel sends. A drift in either
+ * direction makes the grant buttons dead clicks, so pin it against the real
+ * source rather than a restated copy. */
+describe("pane constants agree across the panel and this allowlist", () => {
   const fs = require("node:fs");
   const path = require("node:path");
   const repoRoot = path.resolve(__dirname, "..", "..", "..");
@@ -28,13 +30,9 @@ describe("pane constants agree across backend, panel and this allowlist", () => 
     return [...new Set(text.match(PANE_RE) || [])].sort();
   }
 
-  it("matches src/kiro_crew/computer_use/permissions.py", () => {
-    assert.deepEqual(panesIn("src/kiro_crew/computer_use/permissions.py"), [...EXTERNAL_URLS].sort());
-  });
-
-  it("matches website/src/pages/settings/ComputerUsePanel.tsx", () => {
+  it("matches website/src/pages/settings/computerUseSetup.ts", () => {
     assert.deepEqual(
-      panesIn("website/src/pages/settings/ComputerUsePanel.tsx"),
+      panesIn("website/src/pages/settings/computerUseSetup.ts"),
       [...EXTERNAL_URLS].sort(),
     );
   });
@@ -62,11 +60,68 @@ describe("classifyNavigation", () => {
     assert.equal(classifyNavigation("file:///Users/me/.ssh/id_rsa", ORIGIN), "block");
   });
 
+  it("asks before opening editor links that name a file", () => {
+    for (const url of [
+      "vscode://file/Users/me/repo/a.ts",
+      "vscode://file/Users/me/repo/a.ts:10:2",
+      "vscode://file/Users/me/My%20Repo/a.ts:3",
+      "vscode-insiders://file/etc/hosts",
+      "vscode://vscode-remote/ssh-remote+dev-box.example.com/home/me/a.ts:10",
+      "vscode://vscode-remote/ssh-remote+clouddesk/home/me",
+      "vscode://vscode-remote/ssh-remote+my_host/home/me/a.ts:1",
+      "vscode://file/C:/Users/me/repo/a.ts",
+      "vscode://file/c:/Users/me/repo/a.ts:10",
+      "vscode://file/D:/work/x.py:3:2",
+      "vscode-insiders://file/C:/Users/me/a.ts",
+      "kiro://vscode-remote/ssh-remote+dev-box/home/me/a.ts:1",
+      "kiro://vscode-remote/ssh-remote+dev-box/home/me/proj?windowId=_blank",
+      "vscode://vscode-remote/ssh-remote+dev-box/home/me/proj?windowId=_blank",
+      "kiro://file/Users/me/repo/a.ts",
+    ]) {
+      assert.equal(classifyNavigation(url, ORIGIN), "confirm", url);
+    }
+  });
+
+  it("blocks editor links that are not a plain file path", () => {
+    for (const url of [
+      "kiro://some.extension/run",
+      "kiro://vscode-remote/ssh-remote+-oProxyCommand=x/a.ts",
+      "vscode://ms-vscode.some-extension/run",
+      "vscode://vscode-remote/wsl+Ubuntu/home/me/a.ts",
+      "vscode://vscode-remote/ssh-remote+-oProxyCommand=x/a.ts",
+      "vscode://vscode-remote/ssh-remote+me@dev-box/a.ts",
+      "vscode://vscode-remote/ssh-remote+dev-box",
+      "vscode://file/Users/me/../../etc/passwd",
+      "vscode://file/Users/me/%2e%2e/etc/passwd",
+      "vscode://file/Users/me/a.ts%00",
+      "vscode://file/Users/me/%E0%A4%A",
+      "vscode://file/Users/me/a.ts?x=1",
+      "kiro://vscode-remote/ssh-remote+dev-box/home/me/proj?windowId=1",
+      "kiro://vscode-remote/ssh-remote+dev-box/home/me/proj?windowId=_blank&x=1",
+      "kiro://vscode-remote/ssh-remote+dev-box/home/me/a.ts:1?windowId=_blank",
+      "kiro://some.extension/run?windowId=_blank",
+      "vscode://file/Users/me/a.ts#x",
+      "vscode://file/Users/me/a b.ts",
+      "VSCODE://file/Users/me/a.ts",
+      " vscode://file/Users/me/a.ts",
+      "vscode://file/Users/me/a.ts\n",
+      "vscode://file/C:/Users/../../etc/x",
+      "vscode://file/C:/Users/%2e%2e/x",
+      "vscode://file/C:%5CUsers/a.ts",
+      "vscode://file/C:/Users%5Ca.ts",
+      "vscode://file/CC:/a.ts",
+      "vscode://file/C:",
+      "vscode://vscode-remote/ssh-remote+dev-box/C:/a.ts",
+    ]) {
+      assert.equal(classifyNavigation(url, ORIGIN), "block", url);
+    }
+  });
+
   it("blocks other non-web schemes rather than defaulting them open", () => {
     for (const url of [
       "javascript:alert(1)",
       "data:text/html,<script>alert(1)</script>",
-      "vscode://file/etc/hosts",
+      "vscode://ms-vscode.some-extension/run?cmd=x",
       "smb://attacker/share",
       "ftp://example.com/x",
       "chrome://settings",
@@ -115,10 +170,11 @@ describe("classifyNavigation", () => {
   });
 
   /* The allowlist is whole-URL, not scheme-granular. This is reachable, not
-   * theoretical: LLM-authored widget/artifact content renders in iframes with
-   * `allow-popups-to-escape-sandbox`, and no CSP directive constrains a
-   * window.open target's scheme — so a scheme-only rule would let model-generated
-   * JS pop ANY System Settings pane next to text telling the user to enable it. */
+   * theoretical: the dashboard opens links from LLM-authored widget/artifact
+   * content with window.open, other frames still grant `allow-popups`, and no
+   * CSP directive constrains a window.open target's scheme — so a scheme-only
+   * rule would let model-generated JS pop ANY System Settings pane next to text
+   * telling the user to enable it. */
   it("blocks every other pane in the permitted scheme", () => {
     for (const url of [
       "x-apple.systempreferences:com.apple.preferences.sharing?Services_RemoteLogin",
@@ -182,7 +238,7 @@ describe("parity with the previous inline handler", () => {
   const SHAPES = [
     `${ORIGIN}/popout/chat/x?sid=slot1`, // chatPopout
     `${ORIGIN}/popout/artifact/slug`, // artifactPopout
-    `${ORIGIN}/worlds-popout`, // usePopoutSync
+    `${ORIGIN}/popout/app/thing`, // appPopout
     `${ORIGIN}/apps/detail/thing`, // AppsPage cmd-click
     `${ORIGIN}/api/file-raw?path=/tmp/a.pdf`, // FileRenderers
     `blob:${ORIGIN}/0388b437`, // WidgetFrame popout
@@ -191,7 +247,7 @@ describe("parity with the previous inline handler", () => {
     "https://d123.cloudfront.net/index.html", // deployed artifact
     "http://localhost:3000/", // another loopback port
     "http://mypod.localhost:6777/app", // tunnel URL
-    "about:blank", // DevFleetPage shim
+    "about:blank", // useRelayViewerCrews / WrappedHost blank tab
     "blob:https://evil.example/x",
     "data:text/html,<b>x</b>",
     "file:///etc/passwd",
@@ -213,6 +269,12 @@ describe("parity with the previous inline handler", () => {
   it("changes exactly one verdict: the System Settings deep link", () => {
     assert.equal(legacyVerdict(PANE_ACCESSIBILITY, ORIGIN), "deny");
     assert.equal(classifyNavigation(PANE_ACCESSIBILITY, ORIGIN), "external");
+  });
+
+  it("moves editor file links from deny to confirm", () => {
+    const link = "vscode://file/Users/me/a.ts";
+    assert.equal(legacyVerdict(link, ORIGIN), "deny");
+    assert.equal(classifyNavigation(link, ORIGIN), "confirm");
   });
 });
 
@@ -246,12 +308,227 @@ describe("createWindowOpenHandler", () => {
     assert.deepEqual(opened, []);
   });
 
+  describe("a hand-off the OS refused", () => {
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    const WEB = "https://portal.example.com/start/#/device?user_code=ABCD-EFGH";
+
+    it("tells the page about a rejected web URL, once", async () => {
+      const failed = [];
+      const { handler } = harness({
+        openExternal: () => Promise.reject(new Error("no handler")),
+        onOpenFailed: (url) => failed.push(url),
+      });
+      assert.deepEqual(handler({ url: WEB }), { action: "deny" });
+      await settle();
+      assert.deepEqual(failed, [WEB]);
+    });
+
+    it("tells the page about a web URL whose hand-off threw", () => {
+      const failed = [];
+      const { handler } = harness({
+        openExternal: () => {
+          throw new Error("boom");
+        },
+        onOpenFailed: (url) => failed.push(url),
+      });
+      handler({ url: WEB });
+      assert.deepEqual(failed, [WEB]);
+    });
+
+    it("names the contents that asked, so a pop-out hears about its own link", async () => {
+      const failed = [];
+      const { handler } = harness({
+        openExternal: () => Promise.reject(new Error("no handler")),
+        onOpenFailed: (url, source) => failed.push([url, source]),
+      });
+      const popout = { id: 7 };
+      handler({ url: WEB }, popout);
+      await settle();
+      assert.deepEqual(failed, [[WEB, popout]]);
+    });
+
+    it("says nothing when the hand-off worked", async () => {
+      const failed = [];
+      const { handler } = harness({ openExternal: () => Promise.resolve(), onOpenFailed: (u) => failed.push(u) });
+      handler({ url: WEB });
+      await settle();
+      assert.deepEqual(failed, []);
+    });
+
+    it("never reports a non-web target to the page", async () => {
+      const failed = [];
+      const { handler } = harness({
+        openExternal: () => Promise.reject(new Error("no handler")),
+        onOpenFailed: (url) => failed.push(url),
+      });
+      handler({ url: PANE_ACCESSIBILITY });
+      await settle();
+      assert.deepEqual(failed, []);
+    });
+
+    it("sendOpenFailed skips a destroyed page", () => {
+      const sent = [];
+      const live = { isDestroyed: () => false, send: (c, u) => sent.push([c, u]) };
+      const gone = { isDestroyed: () => true, send: () => sent.push("gone") };
+      sendOpenFailed(live, WEB);
+      sendOpenFailed(gone, WEB);
+      assert.deepEqual(sent, [["external-open-failed", WEB]]);
+    });
+  });
+
   it("hands a System Settings deep link to the OS and denies the popup", () => {
     // The regression under test: this used to fall through to a bare deny, so
     // the grant shortcut was a dead click in the packaged app.
     const { handler, opened } = harness();
     assert.deepEqual(handler({ url: PANE_ACCESSIBILITY }), { action: "deny" });
     assert.deepEqual(opened, [PANE_ACCESSIBILITY]);
+  });
+
+  describe("editor links", () => {
+    const LINK = "vscode://file/Users/me/a.ts:10";
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+    it("opens the link only after the user confirms", async () => {
+      const asked = [];
+      const { handler, opened } = harness({
+        confirmOpen: async (url) => {
+          asked.push(url);
+          return { open: true };
+        },
+      });
+      assert.deepEqual(handler({ url: LINK }), { action: "deny" });
+      await settle();
+      assert.deepEqual(asked, [LINK]);
+      assert.deepEqual(opened, [LINK]);
+      handler({ url: LINK });
+      await settle();
+      assert.equal(asked.length, 2, "without remember, the next link asks again");
+    });
+
+    it("skips the prompt for the same editor and host after 'Don't ask again'", async () => {
+      const asked = [];
+      const remembered = new Set();
+      const { handler, opened } = harness({
+        confirmOpen: async (url) => {
+          asked.push(url);
+          return { open: true, remember: true };
+        },
+        rememberedEditorTargets: remembered,
+      });
+      const remote = (path) => `vscode://vscode-remote/ssh-remote+Dev-Box${path}`;
+      handler({ url: remote("/a.ts") });
+      await settle();
+      handler({ url: remote("/b.ts:4") });
+      handler({ url: "vscode://vscode-remote/ssh-remote+dev-box/c.ts" });
+      await settle();
+      assert.equal(asked.length, 1);
+      assert.equal(opened.length, 3);
+      // A different host, a local file, or the other editor still asks.
+      for (const url of [
+        "vscode://vscode-remote/ssh-remote+other-box/a.ts",
+        "vscode://file/Users/me/a.ts",
+        "vscode-insiders://vscode-remote/ssh-remote+dev-box/a.ts",
+      ]) {
+        handler({ url });
+        await settle();
+      }
+      assert.equal(asked.length, 4);
+    });
+
+    it("lets a remembered local-file choice cover a later drive-letter link", async () => {
+      const asked = [];
+      const { handler, opened } = harness({
+        confirmOpen: async (url) => {
+          asked.push(url);
+          return { open: true, remember: true };
+        },
+        rememberedEditorTargets: new Set(),
+      });
+      handler({ url: "vscode://file/Users/me/a.ts" });
+      await settle();
+      handler({ url: "vscode://file/C:/Users/me/b.ts:4" });
+      await settle();
+      assert.equal(asked.length, 1);
+      assert.deepEqual(opened, ["vscode://file/Users/me/a.ts", "vscode://file/C:/Users/me/b.ts:4"]);
+    });
+
+    it("asks for a link to another machine's share, even after a remembered local choice", async () => {
+      const asked = [];
+      const { handler, opened } = harness({
+        confirmOpen: async (url) => {
+          asked.push(url);
+          return { open: true, remember: true };
+        },
+        rememberedEditorTargets: new Set(),
+      });
+      const links = [
+        "vscode://file/C:/Users/me/a.ts",
+        // A drive letter keeps a doubled slash local, so the local choice covers it.
+        "vscode://file/C://files.example.test/share/a.ts",
+        "vscode://file//files.example.test/share/a.ts",
+        "vscode://file//files.example.test/share/a.ts:4",
+        // Decoded, this is another path on the same share, so it asks again.
+        "vscode://file/%2Ffiles.example.test/share/b.ts",
+      ];
+      for (const url of links) {
+        handler({ url });
+        await settle();
+      }
+      assert.deepEqual(asked, [links[0], links[2], links[4]]);
+      assert.deepEqual(opened, links);
+    });
+
+    it("does not remember a Cancel, even with the box checked", async () => {
+      const remembered = new Set();
+      const { handler, opened } = harness({
+        confirmOpen: async () => ({ open: false, remember: true }),
+        rememberedEditorTargets: remembered,
+      });
+      handler({ url: LINK });
+      await settle();
+      assert.equal(remembered.size, 0);
+      assert.deepEqual(opened, []);
+    });
+
+    it("opens nothing when the user cancels or the prompt fails", async () => {
+      for (const confirmOpen of [
+        async () => ({ open: false }),
+        async () => true,
+        async () => { throw new Error("x"); },
+      ]) {
+        const { handler, opened } = harness({ confirmOpen });
+        handler({ url: LINK });
+        await settle();
+        assert.deepEqual(opened, []);
+      }
+    });
+
+    it("denies without a prompt when no confirmOpen is wired", async () => {
+      const { handler, opened } = harness();
+      assert.deepEqual(handler({ url: LINK }), { action: "deny" });
+      await settle();
+      assert.deepEqual(opened, []);
+    });
+
+    it("shows one prompt at a time", async () => {
+      let release;
+      const asked = [];
+      const { handler } = harness({
+        confirmOpen: (url) => {
+          asked.push(url);
+          return new Promise((resolve) => { release = resolve; });
+        },
+      });
+      handler({ url: LINK });
+      handler({ url: LINK });
+      await settle();
+      assert.equal(asked.length, 1);
+      release({ open: false });
+      await settle();
+      handler({ url: LINK });
+      await settle();
+      assert.equal(asked.length, 2);
+    });
   });
 
   it("hands a cross-origin web URL to the OS and denies the popup", () => {
@@ -373,5 +650,79 @@ describe("openExternalSafely", () => {
       }),
     );
     await new Promise((r) => setImmediate(r));
+  });
+});
+
+// The guard must compare whole WHATWG origins, never string prefixes: each URL
+// below starts with the app origin's text yet belongs to a different origin.
+describe("createNavigationGuard pins the exact-origin compare", () => {
+  const APP = "http://localhost:5476";
+  const navigate = (url, appOrigin = APP) => {
+    let prevented = false;
+    createNavigationGuard({ getAppOrigin: () => appOrigin, log: () => {} })(
+      { preventDefault: () => { prevented = true; } },
+      url,
+    );
+    return prevented;
+  };
+
+  it("refuses a host that only extends the app host", () => {
+    // A remote gateway on a default port has no ":port" to end the host text.
+    assert.equal(navigate("https://crew.example.evil.test/", "https://crew.example"), true);
+  });
+
+  it("refuses userinfo that spells the app origin before another host", () => {
+    assert.equal(navigate("http://localhost:5476@evil.example/"), true);
+  });
+
+  it("refuses a longer port that starts with the app port", () => {
+    assert.equal(navigate("http://localhost:54760/"), true);
+  });
+
+  it("refuses a match on an opaque app origin", () => {
+    // A file: app origin is the opaque "null". The target starts with its text,
+    // yet the guard only lets http(s) through, so nothing can match it.
+    assert.equal(navigate("file:///app/index.html", "file:///app/"), true);
+  });
+
+  it("still allows the app's own origin", () => {
+    assert.equal(navigate("http://localhost:5476/chat?x=1"), false);
+  });
+
+  it("refuses a blob: the app origin minted unless the window was opened on one", () => {
+    assert.equal(navigate("blob:http://localhost:5476/0388b437-dead-beef"), true);
+  });
+});
+
+// A pop-out the open handler allowed loads its target through this guard, so
+// the two must agree on the dashboard's own blob: document.
+describe("createNavigationGuard with allowOwnBlob", () => {
+  const APP = "http://localhost:5476";
+  const navigate = (url, appOrigin = APP) => {
+    let prevented = false;
+    createNavigationGuard({ getAppOrigin: () => appOrigin, allowOwnBlob: true, log: () => {} })(
+      { preventDefault: () => { prevented = true; } },
+      url,
+    );
+    return prevented;
+  };
+
+  it("allows a blob: the app origin minted", () => {
+    assert.equal(navigate("blob:http://localhost:5476/0388b437-dead-beef"), false);
+  });
+
+  it("refuses a blob: another origin minted", () => {
+    assert.equal(navigate("blob:http://localhost:7780/0388b437-dead-beef"), true);
+    assert.equal(navigate("blob:https://evil.example/abc"), true);
+  });
+
+  it("refuses an opaque blob: even on an opaque app origin", () => {
+    assert.equal(navigate("blob:null/attacker", "blob:null/y"), true);
+    assert.equal(navigate("blob:null/attacker", "file:///app/"), true);
+  });
+
+  it("still refuses another origin and still allows the app's own", () => {
+    assert.equal(navigate("http://localhost:5477/"), true);
+    assert.equal(navigate("http://localhost:5476/chat?x=1"), false);
   });
 });

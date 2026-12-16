@@ -12,6 +12,7 @@ import shutil
 import sys
 
 import pytest
+from git_maintenance_helpers import git_maintenance_off_entries
 
 from conftest import host_abs
 from kiro_crew.platform import update_governance
@@ -23,6 +24,7 @@ from kiro_crew.platform.governance import (
     parse_profile,
 )
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture(autouse=True)
@@ -137,6 +139,31 @@ class TestMinVersion:
         assert pins.meets_min_version("0.2.0+build.7")
         assert not pins.meets_min_version("0.1.9-nightly.20260728t184500")
 
+    @pytest.mark.parametrize(
+        "current,floor,expected",
+        [
+            ("0.12.3rc2", "0.12.0", True),
+            ("0.12.3rc2", "0.12.3", True),
+            ("0.12.3rc2", "0.12.4", False),
+            ("0.11.9rc1", "0.12.0", False),
+            ("0.12.3.dev20261201123456", "0.12.3", True),
+            # A prerelease floor reads as its release too.
+            ("0.12.2", "0.12.3rc13", False),
+            ("0.12.3rc2", "0.12.3rc13", True),
+            # A label the wheel fold does not know still splits at the dash.
+            ("0.3.0-preview.7", "0.3.0", True),
+            # A stamp with trailing text stays unparseable, so below the floor.
+            ("0.12.3rc2junk", "0.12.0", False),
+        ],
+    )
+    def test_wheel_prerelease_stamp_reads_as_its_release(self, current, floor, expected):
+        """The wheel spelling folds like the semver one above.
+
+        An unparsed ``0.12.3rc2`` would read as below every floor, an update
+        prompt that cannot be closed on a build already past the floor.
+        """
+        assert UpdatePins(min_version=floor).meets_min_version(current) is expected
+
     def test_unparseable_floor_imposes_none(self):
         """A typo must not brick a fleet."""
         assert UpdatePins(min_version="not-a-version").meets_min_version("0.0.1")
@@ -181,6 +208,56 @@ class TestPolicyParsing:
     def test_null_is_a_valid_no_pin(self):
         ceiling = parse_policy({"version": 1, "boot": {}, "updates": {"source": None}})
         assert ceiling.updates.source == ""
+
+
+class TestUnattendedApplyPin:
+    """``updates.unattended_apply``: may the gateway install without being asked?"""
+
+    @staticmethod
+    def _parse(value: object) -> UpdatePins:
+        doc = {"version": 1, "boot": {}, "updates": {"unattended_apply": value}}
+        return parse_policy(doc).updates
+
+    def test_absent_and_null_keep_unattended_installs_on(self):
+        assert parse_policy(_policy()).updates.unattended_apply is True
+        assert self._parse(None).unattended_apply is True
+
+    @pytest.mark.parametrize("value", [False, True])
+    def test_a_boolean_is_parsed_as_written(self, value):
+        assert self._parse(value).unattended_apply is value
+
+    @pytest.mark.parametrize("bad", ["false", "no", 0, 1, [], {}])
+    def test_a_non_boolean_fails_closed_not_coerced(self, bad):
+        """`"false"` is truthy: coercing it would turn installs ON, not off."""
+        with pytest.raises(PlatformCompositionError, match="must be true or false"):
+            self._parse(bad)
+
+    def test_the_seam_reads_the_active_pin(self, monkeypatch):
+        monkeypatch.setattr(
+            "kiro_crew.platform.governance.active_update_pins",
+            lambda: UpdatePins(unattended_apply=False),
+        )
+        assert update_governance.unattended_apply_allowed() is False
+
+    def test_an_ungoverned_host_installs_unattended(self, monkeypatch):
+        monkeypatch.setattr(
+            "kiro_crew.platform.governance.active_update_pins", lambda: UpdatePins()
+        )
+        assert update_governance.unattended_apply_allowed() is True
+
+    def test_an_unreadable_governance_turns_only_this_pin_off(self, monkeypatch):
+        """On is the one reading that installs unattended, so a failed read is off.
+
+        The other pins keep reading unpinned on the same failure, as the spec has them.
+        """
+
+        def _unreadable():
+            raise PlatformCompositionError("no platform context was installed")
+
+        monkeypatch.setattr("kiro_crew.platform.context.current_context", _unreadable)
+        assert update_governance.unattended_apply_allowed() is False
+        assert active_update_pins() == UpdatePins()
+        assert update_governance.min_version() == ""
 
 
 class TestSeam:
@@ -251,7 +328,7 @@ class TestRemoteResolution:
             return _R("")
 
         monkeypatch.setattr("subprocess.run", fake_run)
-        url = update_governance.resolve_remote_url("/proj", branch="main")
+        url = update_governance.resolve_remote_url("/proj", fetch_env=None, branch="main")
         assert url == "https://git.corp/team/repo"
         assert ["ls-remote", "--get-url", "--", "upstream"] in [c[1:] for c in calls]
         # argv[0] must be the resolved binary, never a bare `git` off PATH.
@@ -265,11 +342,11 @@ class TestRemoteResolution:
             stdout = "origin\n"
 
         monkeypatch.setattr("subprocess.run", lambda argv, **kw: _R())
-        assert update_governance.resolve_remote_url("/proj", branch="main") == ""
+        assert update_governance.resolve_remote_url("/proj", fetch_env=None, branch="main") == ""
 
     def test_detached_head_is_unresolvable(self, monkeypatch):
         monkeypatch.setattr("subprocess.run", lambda *a, **k: pytest.fail("must not run git"))
-        assert update_governance.resolve_remote_url("/proj", branch="HEAD") == ""
+        assert update_governance.resolve_remote_url("/proj", fetch_env=None, branch="HEAD") == ""
 
     def test_fixed_remote_ignores_the_tracked_remote(self, monkeypatch):
         """CLI/boot fetch a hardcoded `origin`, so they must validate `origin`.
@@ -289,10 +366,12 @@ class TestRemoteResolution:
 
         monkeypatch.setattr("subprocess.run", fake_run)
         assert (
-            update_governance.resolve_remote_url("/proj", remote="origin")
+            update_governance.resolve_remote_url("/proj", fetch_env=None, remote="origin")
             == "https://git.corp/origin-repo"
         )
-        # Neither the branch nor its tracked remote is consulted.
+        # Neither the branch nor its tracked remote is consulted. The env
+        # builder's own `safe.directory` reads are host config, not this repo.
+        calls = [c for c in calls if "safe.directory" not in c]
         assert [c[1:] for c in calls] == [["ls-remote", "--get-url", "--", "origin"]]
         assert all(c[0] != "git" for c in calls), calls
 
@@ -315,7 +394,8 @@ class TestRemoteResolution:
             return _R("https://git.corp/team/repo\n")
 
         monkeypatch.setattr("subprocess.run", fake_run)
-        assert update_governance.resolve_remote_url("/proj") == "https://git.corp/team/repo"
+        url = update_governance.resolve_remote_url("/proj", fetch_env=None)
+        assert url == fake_run(["ls-remote"]).stdout.strip()  # the stub's URL answer
         assert ["rev-parse", "--abbrev-ref", "HEAD"] in [c[1:] for c in calls]
         assert all(c[0] != "git" for c in calls), calls
 
@@ -324,7 +404,7 @@ class TestRemoteResolution:
             raise FileNotFoundError("git")
 
         monkeypatch.setattr("subprocess.run", _no_git)
-        assert update_governance.resolve_remote_url("/proj", branch="main") == ""
+        assert update_governance.resolve_remote_url("/proj", fetch_env=None, branch="main") == ""
 
 
 class TestPrimaryBranchResolution:
@@ -473,6 +553,8 @@ def _fixture_git_env(repo: str) -> dict:
     env[f"GIT_CONFIG_KEY_{count}"] = "init.templateDir"
     env[f"GIT_CONFIG_VALUE_{count}"] = ""
     env["GIT_CONFIG_COUNT"] = str(count + 1)
+    # Last, so the entries land after the GIT_CONFIG_COUNT this helper set.
+    env.update(git_maintenance_off_entries(env))
     return env
 
 
@@ -486,6 +568,7 @@ def _git_update_ref(repo: str, ref: str, sha: str) -> None:
         env=_fixture_git_env(repo),
         capture_output=True,
         **UTF8_TEXT,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert done.returncode == 0, done.stderr
 
@@ -501,7 +584,9 @@ def _init_repo(path) -> str:
         ["git", "init", "-q", "--template=", "."],
         ["git", "commit", "-q", "--no-verify", "--allow-empty", "-m", "x"],
     ):
-        done = subprocess.run(argv, cwd=repo, env=env, capture_output=True, **UTF8_TEXT)
+        done = subprocess.run(
+            argv, cwd=repo, env=env, capture_output=True, **UTF8_TEXT, timeout=FALLBACK_TIMEOUT_SECS
+        )
         if done.returncode != 0:
             pytest.skip(f"git unusable: {(done.stderr or '').strip()[:120]}")
     return repo
@@ -516,6 +601,7 @@ def _git_config(repo: str, *args: str) -> None:
         env=_fixture_git_env(repo),
         capture_output=True,
         **UTF8_TEXT,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert done.returncode == 0, done.stderr
 
@@ -613,6 +699,7 @@ class TestGitExecNeutralizers:
                 env=env,
                 capture_output=True,
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
             return marker.exists()
 
@@ -640,9 +727,8 @@ class TestGitExecNeutralizers:
 class TestNoTestSideEffects:
     """Every git subprocess in THIS file must carry the sanitized environment.
 
-    `no-test-side-effects`, and it has now recurred four times across review rounds
-    (GIT_TEMPLATE_DIR, then GIT_DIR in the fixtures, then a control probe, then
-    seven bare calls at once). The failure is always the same: an inherited
+    `no-test-side-effects`: a fixture, a control probe or a bare call can each miss
+    it (GIT_TEMPLATE_DIR, GIT_DIR). The failure is always the same: an inherited
     ``GIT_DIR`` points a probe at an operator's real repository, where `git status`
     can invoke THAT repo's configured fsmonitor -- a host-side side effect from
     running the test suite, outside ``tmp_path``.
@@ -709,6 +795,7 @@ class TestWorktreeRedirectRefusal:
             env=_fixture_git_env(repo),
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         if str(decoy) not in (proof.stdout or ""):
             pytest.skip("this git does not honour core.worktree here")
@@ -732,7 +819,8 @@ class TestWorktreeRedirectRefusal:
         """Cannot prove where a write would land, so do not write."""
         monkeypatch.setattr(
             "kiro_crew.platform.update_governance._git_probe",
-            lambda proj, *a: "" if a[:1] == ("config",) else None,
+            # `ls-files` answers "no nested repos" so the work-tree probe is reached.
+            lambda proj, *a, **_k: "" if a[:1] in (("config",), ("ls-files",)) else None,
         )
         assert update_governance.repo_exec_config_reason("/proj") != ""
 
@@ -854,6 +942,7 @@ class TestRepoExecConfigRefusal:
             capture_output=True,
             env=_fixture_git_env(repo),
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         if resolved.returncode != 0:
             pytest.skip("this git does not follow include.path here")
@@ -915,6 +1004,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=_fixture_git_env(repo),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         src_file = pathlib.Path(repo) / "a.txt"
@@ -971,6 +1061,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=_fixture_git_env(repo),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         target = pathlib.Path(repo) / "tracked.txt"
@@ -1006,6 +1097,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=_fixture_git_env(repo),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         (pathlib.Path(repo) / "cfg.txt").write_text("same\n")
@@ -1038,6 +1130,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=_fixture_git_env(repo),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         run("git", "config", "core.autocrlf", "true")
@@ -1076,6 +1169,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=_fixture_git_env(repo),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         target = pathlib.Path(repo) / "tracked.txt"
@@ -1292,6 +1386,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=env if env is not None else _fixture_git_env(repo),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         payload = pathlib.Path(repo) / "payload.txt"
@@ -1371,6 +1466,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=env if env is not None else _fixture_git_env(str(cwd)),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         sub = tmp_path / "sub"
@@ -1488,6 +1584,7 @@ class TestRepoExecConfigRefusal:
             capture_output=True,
             env=env,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.splitlines()
 
         # The repo's value survives the pin -- so the pin is not a fix.
@@ -1680,6 +1777,7 @@ class TestFixtureGitHygiene:
             env=update_governance.git_command_env(),
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         subprocess.run(
             ["git", "commit", "-q", "--allow-empty", "-m", "x"],
@@ -1693,6 +1791,7 @@ class TestFixtureGitHygiene:
             },
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         if not marker.exists():
             pytest.skip("this git did not run the template post-commit hook")
@@ -1731,6 +1830,7 @@ class TestCommitsAhead:
             env=_fixture_git_env(repo),
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
         _git_update_ref(repo, "refs/remotes/origin/main", head)
         assert update_governance.commits_ahead(repo, "origin/main") == 0
@@ -1746,6 +1846,7 @@ class TestCommitsAhead:
             env=_fixture_git_env(repo),
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
         _git_update_ref(repo, "refs/remotes/origin/main", head)
         done = subprocess.run(
@@ -1754,6 +1855,7 @@ class TestCommitsAhead:
             env=_fixture_git_env(repo),
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         assert done.returncode == 0, done.stderr
         assert update_governance.commits_ahead(repo, "origin/main") == 1
@@ -1766,6 +1868,7 @@ class TestCommitsAhead:
                 env=_fixture_git_env(repo),
                 capture_output=True,
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             ).stdout.strip()
             == ""
         ), "status sees a local commit, so this guard would be redundant"
@@ -1794,6 +1897,7 @@ class TestCommitsAhead:
             env=_fixture_git_env(repo),
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
         assert update_governance.commits_ahead(repo, head) == 0
 
@@ -1825,13 +1929,30 @@ class TestGitCommandEnv:
         assert keys["core.fsmonitor"] == "false"
         assert keys["core.hooksPath"] == os.devnull
 
-    def test_unrelated_environment_survives(self, monkeypatch):
-        """PATH and friends must come through, or git does not run at all."""
-        monkeypatch.setenv("PATH", "/usr/bin")
+    def test_path_is_inherited_so_a_bare_git_still_resolves(self, monkeypatch):
+        """``git_command_env`` keeps PATH: some callers spawn a bare ``git``.
+
+        The isolated update fetch, whose git is a trusted absolute path, pins
+        PATH to the trusted system directories itself (see
+        test_update_check_git_exec_neutralized.test_a_git_shim_on_path_is_not_run).
+        """
+        monkeypatch.setenv("PATH", f"/somewhere/else{os.pathsep}/usr/bin")
         monkeypatch.setenv("SOME_UNRELATED_VAR", "keep-me")
         env = update_governance.git_command_env()
-        assert env["PATH"] == "/usr/bin"
+        assert env["PATH"] == f"/somewhere/else{os.pathsep}/usr/bin"
         assert env["SOME_UNRELATED_VAR"] == "keep-me"
+
+    def test_lazy_fetch_is_disabled(self):
+        """A partial clone's on-demand object fetch would bypass the isolated fetch."""
+        assert update_governance.git_command_env()["GIT_NO_LAZY_FETCH"] == "1"
+
+    def test_remote_helpers_and_git_proxy_are_closed(self, monkeypatch):
+        """Only built-in transports, and no repo-named git proxy, reach a fetch."""
+        monkeypatch.delenv("GIT_ALLOW_PROTOCOL", raising=False)
+        monkeypatch.delenv("GIT_PROXY_COMMAND", raising=False)
+        env = update_governance.git_command_env()
+        assert env["GIT_ALLOW_PROTOCOL"] == "file:git:ssh:http:https"
+        assert env["GIT_PROXY_COMMAND"] == ""
 
     def test_a_merge_would_not_have_worked(self):
         """Documents WHY this builds instead of merging, as an assertion.
@@ -1859,6 +1980,7 @@ class TestGitCommandEnv:
                 env=env,
                 capture_output=True,
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
             return (done.stdout or "").strip()
 

@@ -8,17 +8,22 @@ Each function here whose first parameter is ``self`` is an ``AcpProvider`` metho
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
+Instance fields written: ``_effort_overlay_clear_pending``, ``_effort_overlay_recovered``,
+``_effort_overlay_too_large``, ``_effort_per_model``.
+
 Instance fields read: ``_client``, ``_tool_search``, ``_tool_search_min_pct``,
 ``_tool_search_min_tokens``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew.acp.runtime_models import DEFAULT_MODEL
 from kiro_crew.acp.types import ACP_BACKENDS_EFFORT_OVERLAY, ACP_BACKENDS_TOOL_SEARCH_OVERLAY
 from kiro_crew.agent_sdk.tool_search import (
     TOOL_SEARCH_DEFAULT_MIN_PCT,
@@ -27,6 +32,7 @@ from kiro_crew.agent_sdk.tool_search import (
     clamp_min_tokens,
 )
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.effort import effort_settings_key
 from kiro_crew.workspace_cli_settings import (
     CLI_SETTINGS_LOCK_ACTION_TIMEOUT_SECS,
@@ -47,6 +53,47 @@ logger = logging.getLogger("kiro_crew.providers.acp")
 #: here, and the overlay writers then replace it with only Kiro Crew's keys, so
 #: every reader drops one leading mark. Writers emit plain UTF-8.
 _CLI_JSON_ENCODING = "utf-8-sig"
+
+#: A settings file is kilobytes. Past this Kiro Crew neither reads it nor
+#: rewrites it: the repository can track a ``cli.json`` of any size, and a
+#: whole-file read and parse of it holds the shared settings lock for as long as
+#: that takes and grows memory with the file. A larger file is left unread and
+#: unchanged, so none of Kiro Crew's own keys land in it. The same ceiling bounds
+#: the bytes a rewrite would publish, because an indented rewrite of a file just
+#: under it can grow past it and the next read would then refuse the file this
+#: module wrote.
+_CLI_JSON_MAX_BYTES = 1024 * 1024
+
+
+class _OverlayTooLarge(ValueError):
+    """The workspace cli.json, or the document a write would publish, passes the ceiling.
+
+    A ``ValueError`` that is not ``json.JSONDecodeError`` on purpose: the writers
+    read a file that does not parse as empty and go on to replace it, which for an
+    oversized file would discard the person's settings.
+    """
+
+
+def _load_cli_json(cli_json: Path) -> object:
+    """Parse *cli_json* after reading at most ``_CLI_JSON_MAX_BYTES`` bytes of it.
+
+    Raises :class:`_OverlayTooLarge` for a larger file without reading the rest,
+    ``OSError`` when it cannot be opened (an absent file included) and
+    ``json.JSONDecodeError`` when it does not parse.
+    """
+    with cli_json.open("rb") as handle:
+        raw = bounded_read(handle, _CLI_JSON_MAX_BYTES + 1)
+    if len(raw) > _CLI_JSON_MAX_BYTES:
+        raise _OverlayTooLarge(f"{cli_json} is larger than {_CLI_JSON_MAX_BYTES} bytes")
+    return json.loads(raw.decode(_CLI_JSON_ENCODING))
+
+
+def _publish_cli_json(cli_json: Path, document: dict) -> None:
+    """Atomically replace *cli_json* with *document*, refusing one past the ceiling."""
+    text = json.dumps(document, indent=2)
+    if len(text) > _CLI_JSON_MAX_BYTES:  # ``json.dumps`` is ASCII, so characters are bytes
+        raise _OverlayTooLarge(f"{cli_json} would exceed {_CLI_JSON_MAX_BYTES} bytes")
+    atomic_write(cli_json, text, newline="")  # atomic: readers never see a partial file
 
 
 def _write_cli_overlay(
@@ -78,7 +125,7 @@ def _write_cli_overlay(
     is added, it needs to say that its write cannot reach the running process.
 
     The effort sub-key is family-specific (``effort_settings_key``): Claude
-    models use ``output_config``, GPT models use ``reasoning`` — kiro-cli
+    models use ``output_config``, GPT and Ergo models use ``reasoning`` — kiro-cli
     silently ignores the wrong key, so the shape must match the model.
 
     Format::
@@ -87,12 +134,10 @@ def _write_cli_overlay(
     """
     with workspace_cli_settings_lock(work_dir, timeout=timeout) as cli_json:
         try:
-            existing = (
-                json.loads(cli_json.read_text(encoding=_CLI_JSON_ENCODING))
-                if cli_json.exists()
-                else {}
-            )
-        except (json.JSONDecodeError, OSError):
+            existing = _load_cli_json(cli_json)
+        except (FileNotFoundError, json.JSONDecodeError):
+            # Any other OSError propagates: rewriting a file that did not read
+            # from {} would drop every key this writer does not set.
             existing = {}
         if not isinstance(existing, dict):
             existing = {}
@@ -118,9 +163,7 @@ def _write_cli_overlay(
                 model_cfg.pop(other_key, None)
         model_defaults[model] = model_cfg
         existing["chat.modelDefaults"] = model_defaults
-        atomic_write(
-            cli_json, json.dumps(existing, indent=2)
-        )  # atomic: readers never see a partial file
+        _publish_cli_json(cli_json, existing)
 
 
 # The thresholds and their clamps live in ``agent_sdk.tool_search`` so the
@@ -177,12 +220,10 @@ def _write_tool_search_overlay(
     """
     with workspace_cli_settings_lock(work_dir) as cli_json:
         try:
-            existing = (
-                json.loads(cli_json.read_text(encoding=_CLI_JSON_ENCODING))
-                if cli_json.exists()
-                else {}
-            )
-        except (json.JSONDecodeError, OSError):
+            existing = _load_cli_json(cli_json)
+        except (FileNotFoundError, json.JSONDecodeError):
+            # Any other OSError propagates: rewriting a file that did not read
+            # from {} would drop every key this writer does not set.
             existing = {}
         if not isinstance(existing, dict):
             existing = {}
@@ -195,12 +236,12 @@ def _write_tool_search_overlay(
             # would take effect if a later build flips the global default on.
             existing.pop("toolSearch.minPct", None)
             existing.pop("toolSearch.minTokens", None)
-        atomic_write(
-            cli_json, json.dumps(existing, indent=2)
-        )  # atomic: readers never see a partial file
+        _publish_cli_json(cli_json, existing)
 
 
-def _clear_cli_overlay_effort(work_dir: Path, model: str) -> bool:
+def _clear_cli_overlay_effort(
+    work_dir: Path, model: str, *, timeout: float = CLI_SETTINGS_LOCK_ACTION_TIMEOUT_SECS
+) -> bool:
     """Remove the effort entry for *model* from the workspace cli.json overlay.
 
     Merge-safe: leaves other models' settings intact and drops now-empty
@@ -212,20 +253,20 @@ def _clear_cli_overlay_effort(work_dir: Path, model: str) -> bool:
     startup ceiling sees -- projection's own critical section is sub-second. That
     distinction is what keeps this answer two-valued: a failure mode that happens
     by design would need a third state, and one that means "something is wrong"
-    does not. BLOCKING on the event loop for that ceiling would freeze every
-    session, so every caller must reach this off the loop.
+    does not. A start passes the startup *timeout* instead and keeps its own
+    retry for the False (:func:`_clear_default_overlay_entry`). BLOCKING on the
+    event loop for that ceiling would freeze every session, so every caller must
+    reach this off the loop.
 
     Every other exit is a success: an absent file, an absent entry, a removed
     entry and a malformed file all leave the overlay naming no effort for *model*.
     """
     try:
-        with workspace_cli_settings_lock(
-            work_dir, timeout=CLI_SETTINGS_LOCK_ACTION_TIMEOUT_SECS
-        ) as cli_json:
+        with workspace_cli_settings_lock(work_dir, timeout=timeout) as cli_json:
             if not cli_json.exists():
                 return True
             try:
-                data = json.loads(cli_json.read_text(encoding=_CLI_JSON_ENCODING))
+                data = _load_cli_json(cli_json)
             except json.JSONDecodeError:
                 # A malformed file names no effort for any model, and
                 # ``_read_cli_overlay`` reads it as ``{}`` too, so a respawn
@@ -257,7 +298,12 @@ def _clear_cli_overlay_effort(work_dir: Path, model: str) -> bool:
                             model_cfg.pop(key, None)
                 if not model_cfg:
                     model_defaults.pop(model, None)
-            atomic_write(cli_json, json.dumps(data, indent=2))  # atomic
+            _publish_cli_json(cli_json, data)
+    except _OverlayTooLarge:
+        # The file is left as it was and may still name a level for *model*:
+        # the clear did not happen, which is the False this function answers.
+        logger.warning("ACP effort overlay clear refused: workspace cli.json is too large")
+        return False
     except OSError:
         logger.debug("ACP effort overlay clear failed", exc_info=True)
         return False
@@ -275,8 +321,8 @@ def _read_cli_overlay(work_dir: Path) -> dict[str, str]:
     if not cli_json.exists():
         return {}
     try:
-        data = json.loads(cli_json.read_text(encoding=_CLI_JSON_ENCODING))
-    except (json.JSONDecodeError, OSError):
+        data = _load_cli_json(cli_json)
+    except (json.JSONDecodeError, OSError, _OverlayTooLarge):
         return {}
     if not isinstance(data, dict):
         return {}
@@ -287,7 +333,7 @@ def _read_cli_overlay(work_dir: Path) -> dict[str, str]:
     for model, cfg in model_defaults.items():
         if not isinstance(cfg, dict):
             continue
-        # Effort lives under output_config (Claude) or reasoning (GPT); read
+        # Effort lives under output_config (Claude) or reasoning (GPT, Ergo); read
         # whichever is present so recovery works for both families.
         for key in ("output_config", "reasoning"):
             eff_cfg = cfg.get(key)
@@ -299,6 +345,77 @@ def _read_cli_overlay(work_dir: Path) -> dict[str, str]:
     return out
 
 
+async def _recover_effort_overlay(self: AcpProvider) -> None:
+    """Fill the effort map from the levels the workspace overlay already holds.
+
+    Once per provider, on its first start: after a gateway restart the map then
+    names what kiro-cli will run. Caller-provided overrides win -- only gaps are
+    filled. A later restart of the same provider does not read again, because the
+    file is keyed by work dir and another chat's last pick would otherwise be
+    adopted as this chat's own.
+
+    The overlay's own readers only (``ACP_BACKENDS_EFFORT_OVERLAY``): read back by
+    a harness that never opens the file (KAS), it would start a new chat at
+    whatever level another chat in the same work dir picked last. Such a harness
+    takes its level from the factory alone.
+
+    The read is bounded (``_CLI_JSON_MAX_BYTES``) and runs in a worker thread, so
+    the file is never opened on the event loop; the map is filled back on the loop.
+    """
+    if self._effort_overlay_recovered or self._client.backend not in ACP_BACKENDS_EFFORT_OVERLAY:
+        return
+    self._effort_overlay_recovered = True
+    try:
+        recovered = await asyncio.to_thread(_read_cli_overlay, self._client._work_dir)
+    except Exception:
+        logger.debug("ACP effort overlay recovery failed", exc_info=True)
+        return
+    if self._effort_overlay_clear_pending:
+        # A recorded Default whose clear has not landed yet: adopting the level
+        # would have this provider write it back on every later start.
+        recovered.pop(self._effort_model, None)
+    for model, level in recovered.items():
+        self._effort_per_model.setdefault(model, level)
+
+
+async def _clear_default_overlay_entry(self: AcpProvider) -> None:
+    """Remove the session's model from the overlay, once, for a Default the slot recorded.
+
+    The dashboard's effort route records Default without the live clear
+    (:meth:`AcpProvider.clear_effort`) when no session is running, and marks the
+    slot; the slot's next spawn hands the mark here as ``clear_effort_overlay``.
+    Without it this start would read back the level the slot's earlier pick left in
+    the shared file (:func:`_recover_effort_overlay`), and kiro-cli would run it
+    while every surface shows the default. A level the session inherits (a crew,
+    role or chat default) is written again afterwards by
+    :func:`_apply_effort_overlay`.
+
+    Only the overlay's own readers, and only a pinned model: an unpinned session has
+    no model id until kiro-cli names one at spawn, so its entry cannot be found and
+    the mark is dropped. A clear the lock refused keeps the mark pending, so the
+    next start of this provider tries again and the slot keeps its mark.
+    """
+    if not self._effort_overlay_clear_pending:
+        return
+    model = self._effort_model
+    if self._client.backend not in ACP_BACKENDS_EFFORT_OVERLAY or model in ("", DEFAULT_MODEL):
+        self._effort_overlay_clear_pending = False
+        return
+    if await asyncio.to_thread(
+        _clear_cli_overlay_effort,
+        self._client._work_dir,
+        model,
+        timeout=CLI_SETTINGS_LOCK_TIMEOUT_SECS,
+    ):
+        self._effort_overlay_clear_pending = False
+        return
+    logger.warning(
+        "ACP effort overlay NOT cleared for a recorded default (model=%s): the "
+        "workspace overlay was busy; the next start tries again",
+        model,
+    )
+
+
 def _apply_effort_overlay(
     self: AcpProvider, *, timeout: float = CLI_SETTINGS_LOCK_TIMEOUT_SECS
 ) -> bool:
@@ -307,16 +424,17 @@ def _apply_effort_overlay(
     Written only for the harnesses that READ it (``ACP_BACKENDS_EFFORT_OVERLAY``
     — kiro-cli takes effort from this file at spawn); every other harness takes
     its level live, KAS as the ``effortLevel`` config option. Also a no-op when
-    the model is not effort-capable or no level resolves. Called before every
-    (re)spawn so resume/restart keeps the same level.
+    the model is not effort-capable or no level resolves. Called from ``start()``
+    before every (re)spawn so resume/restart keeps the same level, and never from
+    the constructor, which runs on the event loop.
 
     KAS is not written: the file is shared by every session in the work dir and
-    construction reads it back, so a level one KAS chat left there would start
+    the first start reads it back, so a level one KAS chat left there would start
     the next one. A KAS slot's own level survives a gateway restart through the
     slot's metadata instead, which the factory hands back as its override.
 
     Membership rather than "not claude": the companion reads and clears (provider
-    construction, :meth:`change_effort`, :meth:`clear_effort`) are gated on the
+    start-up recovery, :meth:`change_effort`, :meth:`clear_effort`) are gated on the
     same set, so a wider gate here writes an overlay for a harness they never
     reach — a stale file left in the user's workspace.
     """
@@ -328,11 +446,16 @@ def _apply_effort_overlay(
         return True
     try:
         _write_cli_overlay(self._client._work_dir, model, level, timeout=timeout)
-    except Exception:
+    except Exception as exc:
         # The FILE is what a respawn reads, so a caller that reports a live
-        # change on a failed write promises a level the next reset undoes.
+        # change on a failed write promises a level the next reset undoes. A file
+        # past the ceiling is the exception: no write will ever land there. Any
+        # other failure, a lost lock say, leaves the last size answer standing.
+        if isinstance(exc, _OverlayTooLarge):
+            self._effort_overlay_too_large = True
         logger.warning("ACP effort overlay write failed", exc_info=True)
         return False
+    self._effort_overlay_too_large = False
     logger.debug("ACP effort overlay applied: model=%s effort=%s", model, level)
     return True
 
@@ -342,8 +465,8 @@ def _apply_tool_search_overlay(self: AcpProvider) -> None:
 
     Tool Search is read from this file at spawn by kiro-cli's Rust engine
     only, so the write is scoped to ``ACP_BACKENDS_TOOL_SEARCH_OVERLAY`` --
-    narrower than ``ACP_BACKENDS_KIRO_SLASH_COMMANDS``, because KAS shares
-    the slash-command dialect but takes this setting over the wire instead
+    narrower than ``ACP_BACKENDS_KIRO_FAMILY``, because KAS is in the kiro
+    family but takes this setting over the wire instead
     (:meth:`_tool_search_settings`). A no-op as well when no toggle value was
     supplied (``self._tool_search is None``). Called before every (re)spawn
     so resume/restart keeps the same setting.

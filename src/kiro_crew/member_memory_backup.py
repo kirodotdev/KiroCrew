@@ -15,6 +15,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
+import zlib
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +25,9 @@ from uuid import uuid4
 from kiro_crew import memory_stores, platform_compat
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.atomic_write import atomic_write, replace_with_retry
+from kiro_crew.bounded_read import bounded_read
+from kiro_crew.owner_only_files import owner_only_opener
+from kiro_crew.sqlite_uri import read_only_uri
 
 logger = logging.getLogger(__name__)
 
@@ -88,12 +92,15 @@ def backup_directory(db_path: Path) -> Path:
 def _open_store_use_lock(db_path: Path) -> int:
     """Open the stable owner-only lock outside the directory restore swaps."""
     out = backup_directory(db_path)
-    platform_compat.make_owner_only_dir(out)
+    # A read-only mount cannot be tightened: trying only logs an errno traceback
+    # before the open below is refused the same way.
+    if not (out.is_dir() and platform_compat.is_readonly_filesystem(out)):
+        platform_compat.make_owner_only_dir(out)
     lock_path = out / _STORE_USE_LOCK
     if lock_path.resolve() != lock_path.absolute():
         raise ValueError("Member memory use lock is redirected")
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(lock_path, flags, 0o600)
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = platform_compat.open_create_or_existing(lock_path, flags, 0o600)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -315,7 +322,12 @@ def _read_json(path: Path) -> dict:
     ):
         raise ValueError("Invalid member snapshot metadata")
     with path.open("rb") as handle:
-        value = json.loads(handle.read(MAX_MANIFEST_BYTES + 1))
+        try:
+            value = json.loads(bounded_read(handle, MAX_MANIFEST_BYTES + 1))
+        except RecursionError as exc:
+            # Nesting past the interpreter's limit is not a ValueError, so it
+            # would skip every caller's invalid-metadata arm.
+            raise ValueError("Invalid member snapshot metadata") from exc
     if not isinstance(value, dict):
         raise ValueError("Invalid member snapshot metadata")
     return value
@@ -392,7 +404,7 @@ def _check_database(path: Path, name: str, owner: str) -> None:
     try:
         if read_member_database_identity(path) != (owner, name):
             raise ValueError("Member snapshot database belongs to a different member or store")
-        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(read_only_uri(path), uri=True)) as db:
             if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("Member snapshot database failed integrity checking")
     except sqlite3.Error as exc:
@@ -416,7 +428,7 @@ def _check_snapshot_database(path: Path, manifest: dict, name: str, owner: str) 
         recorded = memory_stores._legacy_member_database_identity(
             path, name, manifest["owner_member"]
         )
-        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(read_only_uri(path), uri=True)) as db:
             intact = db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             stamp = db.execute(
                 "SELECT value FROM memory_meta WHERE key=?", (STORE_NAME_META_KEY,)
@@ -535,7 +547,7 @@ def backup_store(db_path: Path, *, now: datetime | None = None) -> Path:
                 raise ValueError("Snapshot staging directory escaped its parent")
             copied_db = stage / "memory.db"
             with (
-                closing(sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True)) as src,
+                closing(sqlite3.connect(read_only_uri(db_path), uri=True)) as src,
                 closing(sqlite3.connect(str(copied_db))) as dst,
             ):
                 src.backup(dst)
@@ -592,7 +604,7 @@ def stage_restore(backup: Path, db_path: Path) -> Path:
     name, owner = _identity(db_path, allow_missing=True)
     out = backup_directory(db_path)
     platform_compat.make_owner_only_dir(out)
-    with (out / ".restore.lock").open("a+b") as lock:
+    with open(out / ".restore.lock", "a+b", opener=owner_only_opener) as lock:
         with platform_compat.file_lock(lock.fileno(), required=True, wait=False):
             if (out / PENDING).exists():
                 raise ValueError("A member restore is already pending gateway restart")
@@ -614,7 +626,10 @@ def stage_restore(backup: Path, db_path: Path) -> Path:
                             or bundle.getinfo(MANIFEST).file_size > MAX_MANIFEST_BYTES
                         ):
                             raise ValueError("Snapshot manifest is missing or oversized")
-                        manifest = json.loads(bundle.read(MANIFEST))
+                        try:
+                            manifest = json.loads(bundle.read(MANIFEST))
+                        except RecursionError as exc:
+                            raise ValueError("Snapshot manifest is invalid") from exc
                         if not isinstance(manifest, dict):
                             raise ValueError("Snapshot manifest is invalid")
                         files = _manifest_valid(manifest, name, owner)
@@ -640,7 +655,15 @@ def stage_restore(backup: Path, db_path: Path) -> Path:
                                     dest.write(chunk)
                             if digest.hexdigest() != checksum:
                                 raise ValueError("Snapshot file checksum does not match")
-                except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as exc:
+                except (
+                    zipfile.BadZipFile,
+                    KeyError,
+                    json.JSONDecodeError,
+                    # A damaged compressed entry fails while it is read, not opened.
+                    zlib.error,
+                    EOFError,
+                    NotImplementedError,
+                ) as exc:
                     raise ValueError("Member snapshot is invalid") from exc
                 _check_snapshot_database(stage / "memory.db", manifest, name, owner)
                 if _is_legacy(manifest):
@@ -779,7 +802,7 @@ def cancel_pending_restore(db_path: Path) -> bool:
     out = backup_directory(db_path)
     if not (out / PENDING).exists():
         return False
-    with (out / ".restore.lock").open("a+b") as lock:
+    with open(out / ".restore.lock", "a+b", opener=owner_only_opener) as lock:
         with platform_compat.file_lock(lock.fileno(), required=True, wait=False):
             try:
                 out, journal = _pending_journal(db_path, validate_owner=False)
@@ -820,7 +843,7 @@ def apply_pending_restore(db_path: Path) -> str | None:
     pending = out / PENDING
     if not pending.exists():
         return None
-    with (out / ".restore.lock").open("a+b") as lock:
+    with open(out / ".restore.lock", "a+b", opener=owner_only_opener) as lock:
         with (
             platform_compat.file_lock(lock.fileno(), required=True, wait=False),
             _restore_store_admission(db_path),
@@ -851,6 +874,7 @@ def apply_pending_restore(db_path: Path) -> str | None:
                 manifest = _read_json(target / MANIFEST)
                 _manifest_valid(manifest, name, owner)
                 _complete_if_legacy(target, manifest, name, owner)
+                _stop_restored_copies(db_path)
                 pending.unlink()
                 return aside.name if prior_existed else ""
             manifest = _read_json(stage / MANIFEST)
@@ -883,5 +907,21 @@ def apply_pending_restore(db_path: Path) -> str | None:
                 if not target.exists() and aside.exists():
                     replace_with_retry(aside, target)
                 raise
+            _stop_restored_copies(db_path)
             pending.unlink()
             return aside.name if prior_existed else ""
+
+
+def _stop_restored_copies(db_path: Path) -> None:
+    """Stop the copies a restored memory brings back, so none goes on unasked.
+
+    The snapshot keeps its copy jobs (``memory_copy_job``), a running one too.
+    The restored file gets a new copy epoch, so each running one ends (Undo
+    stays) and an Undo a page sent before the restore is refused. Part of
+    activation: a failure leaves the journal pending, so the store stays
+    closed and the next start does it again (the branch that finds the
+    restored tree already in place).
+    """
+    from kiro_crew import memory_copy_job
+
+    memory_copy_job.hold_file(db_path, "restored")

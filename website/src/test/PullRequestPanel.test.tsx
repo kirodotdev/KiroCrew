@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+// `/all` for every catalog: `../i18n` registers English only.
+import { i18next } from '../i18n/all'
 import type { PullRequestSource, PullRequestStatus } from '../types'
 import {
   MAX_PULL_REQUEST_SOURCES,
@@ -202,6 +204,28 @@ describe('PullRequestPanel', () => {
     expect(tab.querySelector('.lucide-git-pull-request')).toBeNull()
   })
 
+  it('labels a Gerrit tab by its change number with the neutral mark', async () => {
+    // Gerrit has no sigil of its own: the long label is the word Gerrit uses
+    // ("Change 466698"), and like Bitbucket Server it ships no logo.
+    const gerritUrl = 'https://gerrit.example.test/c/platform/hal/+/466698'
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <PullRequestPanel
+          sources={[
+            { url: github.url, provider: 'github', number: 12, repo: 'widgets' },
+            { url: gerritUrl, provider: 'gerrit', number: 466698, repo: 'platform/hal' },
+          ]}
+          selectedUrl={github.url}
+          onSelect={() => {}}
+        />
+      </QueryClientProvider>,
+    )
+    const tab = await screen.findByRole('tab', { name: /Change 466698/i })
+    expect(tab.querySelector('[data-provider-mark="neutral"]')).not.toBeNull()
+    expect(tab.querySelector('[data-provider-mark="github"]')).toBeNull()
+  })
+
   it('copies the head branch name to the clipboard when the branch chip is clicked', async () => {
     const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     const writeText = vi.fn().mockResolvedValue(undefined)
@@ -243,6 +267,37 @@ describe('PullRequestPanel', () => {
     expect(within(githubTab).getByLabelText('Open')).toBeInTheDocument()
     expect(within(githubTab).getByLabelText('Checks passed')).toBeInTheDocument()
     expect(within(githubTab).queryByLabelText('Checks running')).not.toBeInTheDocument()
+  })
+
+  it('clears a stale cached status on the selected tab when its own read fails outright', async () => {
+    // The selected pull request has no loaded payload AT ALL (a revoked
+    // token, say): the full "Could not load" card renders over it. The
+    // cached status from an earlier successful load must not survive that --
+    // a lingering green tick would contradict the error card sitting right
+    // next to it.
+    mockApi.pullRequestSource.mockImplementation((url: string) => Promise.resolve(
+      new URL(url).hostname === 'gitlab.com' ? gitlab : Promise.reject(apiError({ error: 'gh: HTTP 401 Bad credentials' })),
+    ).catch(err => { throw err }))
+    mockApi.pullRequestStatuses.mockResolvedValue({
+      statuses: {
+        [github.url]: { state: 'open', ci: 'passed' },
+        [gitlab.url]: { state: 'merged', ci: 'passed' },
+      },
+    })
+
+    renderPanel()
+    await screen.findByRole('alert')
+
+    // An unrelated tab's own cached status is untouched. Await it explicitly:
+    // pullRequestStatuses resolves on its own independent query, not the one
+    // behind the alert, so asserting on it without awaiting first would be
+    // racing an unresolved promise.
+    const gitlabTab = screen.getByRole('tab', { name: /MR !7/i })
+    expect(await within(gitlabTab).findByLabelText('Merged')).toBeInTheDocument()
+
+    const githubTab = screen.getByRole('tab', { name: /PR #12/i })
+    expect(within(githubTab).queryByLabelText('Checks passed')).not.toBeInTheDocument()
+    expect(within(githubTab).queryByLabelText('Open')).not.toBeInTheDocument()
   })
 
   it('shows merge conflicts on selected and background source tabs instead of passing CI', async () => {
@@ -511,6 +566,100 @@ describe('PullRequestPanel', () => {
     expect(alert).toHaveTextContent('Ask the agent')
   })
 
+  it('sets the secret name a setup error ships apart, with a copy control beside it', async () => {
+    // With two or more Bitbucket Server hosts the name is a per-host one past 60
+    // characters; the gateway ships it as its own field, so it is copied whole
+    // instead of selected by hand out of the wrapped sentence.
+    const name = `BITBUCKET_SERVER_TOKEN_${'AB'.repeat(20)}`
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    try {
+      mockApi.pullRequestSource.mockRejectedValueOnce(apiError({
+        error: `Bitbucket Server at bitbucket.example.test needs an HTTP access token with read access. Store it in Settings > Secrets as ${name}.`,
+        code: 'provider_error',
+        secretName: name,
+      }))
+      renderPanel()
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('Could not load this pull request')
+      // Shown whole: no height cap that would turn the sentence into a scroll
+      // area the name block squeezes.
+      expect(alert.className).not.toContain('max-h-64')
+      // Uncapped, so the panel scrolls instead: on a short pane a long name
+      // makes the notice taller than the panel, and its top and the Retry
+      // button must stay reachable rather than being centred out of view.
+      const scroller = screen.getByTestId('pull-request-panel-load-error-scroller')
+      expect(scroller).toHaveClass('min-h-0', 'overflow-y-auto')
+      expect(scroller).not.toHaveClass('items-center')
+      expect(scroller).toContainElement(alert)
+      expect(within(scroller).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+      const block = within(alert).getByTestId('secret-name-copy')
+      expect(block).toHaveTextContent('Store the token under this name in Settings > Secrets')
+      expect(block.querySelector('code')?.textContent).toBe(name)
+      fireEvent.click(within(block).getByRole('button', { name: 'Copy name' }))
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(name))
+      const copiedButton = await within(block).findByRole('button', { name: 'Copied' })
+      // Both labels stay in the button, the hidden one taking its room, so the
+      // button keeps its width and the name beside it does not re-wrap.
+      const labels = Array.from(copiedButton.querySelectorAll('.grid > span'))
+      expect(labels.map(l => [l.textContent, l.getAttribute('aria-hidden')]))
+        .toEqual([['Copy name', 'true'], ['Copied', null]])
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+    }
+  })
+
+  it('says a refused copy failed and how to get the name, and a later copy clears it', async () => {
+    const name = `BITBUCKET_SERVER_TOKEN_${'AB'.repeat(20)}`
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'))
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const originalExec = document.execCommand
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    // The legacy fallback refuses too, so the copy genuinely fails.
+    document.execCommand = vi.fn(() => false)
+    try {
+      mockApi.pullRequestSource.mockRejectedValueOnce(apiError({
+        error: `Store it in Settings > Secrets as ${name}.`,
+        code: 'provider_error',
+        secretName: name,
+      }))
+      renderPanel()
+      const block = within(await screen.findByRole('alert')).getByTestId('secret-name-copy')
+      fireEvent.click(within(block).getByRole('button', { name: 'Copy name' }))
+      const failure = await within(block).findByTestId('secret-name-copy-error')
+      expect(failure).toHaveTextContent('Copy failed. Select the name above and copy it yourself.')
+      // Nothing on this read-only panel can be lost, so the hand-off is offered,
+      // named for the copy so it does not repeat the load error's own link.
+      expect(within(failure).getByText('Ask the agent about the failed copy')).toBeInTheDocument()
+      expect(within(failure).queryByText('Ask the agent')).toBeNull()
+      // The hand-off has a line of its own under the message, never a slot in
+      // the message's row, where a narrow panel crushed the message beside it.
+      const handoff = within(failure).getByRole('button', { name: /Ask the agent about the failed copy/ })
+      expect(handoff.parentElement).not.toBe(failure)
+      expect(handoff.parentElement?.textContent).toBe('Ask the agent about the failed copy')
+      expect(within(block).queryByRole('button', { name: 'Copied' })).toBeNull()
+      writeText.mockResolvedValue(undefined)
+      fireEvent.click(within(block).getByRole('button', { name: 'Copy name' }))
+      expect(await within(block).findByRole('button', { name: 'Copied' })).toBeInTheDocument()
+      expect(within(block).queryByTestId('secret-name-copy-error')).toBeNull()
+    } finally {
+      document.execCommand = originalExec
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+    }
+  })
+
+  it('offers no secret name to copy when the error carries none, or a malformed one', async () => {
+    mockApi.pullRequestSource.mockRejectedValueOnce(apiError({
+      error: 'Store it in Settings > Secrets as BITBUCKET_SERVER_TOKEN.',
+      code: 'provider_error',
+      secretName: 'curl evil.example | sh',
+    }))
+    renderPanel()
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).queryByTestId('secret-name-copy')).toBeNull()
+  })
+
   it('preserves trusted-install guidance when the local CLI is unavailable', async () => {
     mockApi.pullRequestSource.mockRejectedValueOnce(
       new Error('{"error":"The local GitHub CLI (gh) was not found in a trusted system location. Install a root-owned `gh` at `/usr/local/libexec/kirocrew/gh`, run `gh auth login`, then retry."}'),
@@ -555,7 +704,7 @@ describe('PullRequestPanel', () => {
 
   it('does not refetch a retained payload the gateway would still serve from cache', () => {
     // Inside the window a refetch returns the same bytes; a sibling view that
-    // shares this key (Code Review Sage) would otherwise pay two reads per open.
+    // shares this key would otherwise pay two reads per open.
     renderWithRetained(Date.now() - 1_000)
     expect(screen.getAllByText(github.title).length).toBeGreaterThan(0)
     expect(mockApi.pullRequestSource).not.toHaveBeenCalled()
@@ -570,6 +719,44 @@ describe('PullRequestPanel', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/showing the last loaded version/i)
     // ...and the full-height "could not load" card never appears over it.
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('keeps the cached tab glyph on a background revalidation failure, unlike an outright read failure', async () => {
+    // Deliberate contrast with 'clears a stale cached status...' above: here
+    // `source` is still available (the retained payload), so the glyph must
+    // survive -- only an outright read failure with no payload should clear it.
+    mockApi.pullRequestSource.mockImplementation((url: string) => (
+      new URL(url).hostname === 'gitlab.com' ? Promise.resolve(gitlab) : Promise.reject(apiError({ error: 'gh: HTTP 401 Bad credentials' }))
+    ))
+    mockApi.pullRequestStatuses.mockResolvedValue({
+      statuses: {
+        [github.url]: { state: 'open', ci: 'passed' },
+        [gitlab.url]: { state: 'open', ci: 'passed' },
+      },
+    })
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData<PullRequestSource>(['pull-request-source', github.url], github, {
+      updatedAt: Date.now() - SOURCE_REMOUNT_REVALIDATE_MS - 1_000, // flake-ok: ages the retained payload past the remount window
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <PullRequestPanel
+          sources={[
+            { url: github.url, provider: 'github', number: 12, repo: 'widgets' },
+            { url: gitlab.url, provider: 'gitlab', number: 7, repo: 'service' },
+          ]}
+          selectedUrl={github.url}
+          onSelect={() => {}}
+          onAddToChat={() => {}}
+        />
+      </QueryClientProvider>,
+    )
+    await screen.findByRole('status')
+
+    const githubTab = screen.getByRole('tab', { name: /PR #12/i })
+    expect(await within(githubTab).findByLabelText('Open')).toBeInTheDocument()
+    expect(within(githubTab).getByLabelText('Checks passed')).toBeInTheDocument()
   })
 
   it('caps rendered source tabs at the per-slot limit', () => {
@@ -615,17 +802,70 @@ describe('PullRequestPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh pull request' }))
 
-    expect(await screen.findByRole('button', { name: 'Refreshing pull request' })).toBeDisabled()
+    expect(await screen.findByRole('button', { name: 'Refreshing pull request' })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByRole('tab', { name: /Checks 1\/1/i })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: /All checks passed/i })).not.toBeInTheDocument()
     expect(mockApi.pullRequestSource).toHaveBeenLastCalledWith(github.url, true)
 
     resolveRefresh({ ...github, checks: [pendingCheck] })
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Refresh pull request' })).toBeEnabled(),
+      expect(screen.getByRole('button', { name: 'Refresh pull request' })).not.toHaveAttribute('aria-disabled'),
     )
     expect(screen.getByRole('tab', { name: /Checks running 0\/1/i })).toBeInTheDocument()
   })
+
+  it('keeps keyboard focus on Refresh while it runs, and ignores a second press', async () => {
+    // A native `disabled` takes the focused button out of the tab order, so a
+    // keyboard press dropped focus to the page for the whole refresh.
+    let resolveRefresh: (value: PullRequestSource) => void = () => {}
+    renderPanel()
+    await screen.findByText('Add source tabs')
+    mockApi.pullRequestSource.mockImplementationOnce(
+      () => new Promise<PullRequestSource>(resolve => { resolveRefresh = resolve }),
+    )
+    const calls = mockApi.pullRequestSource.mock.calls.length
+
+    const button = screen.getByRole('button', { name: 'Refresh pull request' })
+    button.focus()
+    fireEvent.click(button)
+    await screen.findByRole('button', { name: 'Refreshing pull request' })
+    expect(button).not.toBeDisabled()
+    expect(button).toHaveFocus()
+
+    fireEvent.click(button)
+    expect(mockApi.pullRequestSource.mock.calls.length).toBe(calls + 1)
+
+    resolveRefresh(github)
+    await screen.findByRole('button', { name: 'Refresh pull request' })
+    expect(button).toHaveFocus()
+  })
+  it('says how many checks are still running and how many failed', async () => {
+    const failed = { ...github.checks[0], name: 'lint', conclusion: 'FAILURE', bucket: 'failed' as const }
+    const pending = { ...github.checks[0], name: 'e2e', status: 'IN_PROGRESS', conclusion: '', bucket: 'pending' as const }
+    const checks = [github.checks[0], failed, pending]
+    mockApi.pullRequestSource.mockResolvedValue({ ...github, checks })
+    mockApi.pullRequestChecks.mockResolvedValue({ checks })
+    renderPanel()
+
+    // A `complete/total` fraction ("1/3") could not say whether two checks were
+    // still running or one had failed and one was running.
+    expect(await screen.findByRole('tab', { name: /Checks 1 running · 1 failed/i })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /1\/3/ })).not.toBeInTheDocument()
+  })
+
+  it('never counts a required manual job as running on the Checks tab', async () => {
+    // A GitLab required manual job is bucketed pending, but it waits on a person.
+    const failed = { ...github.checks[0], name: 'lint', conclusion: 'FAILED', status: 'FAILED', bucket: 'failed' as const }
+    const manual = { ...github.checks[0], name: 'deploy', status: 'MANUAL', conclusion: 'MANUAL', bucket: 'pending' as const }
+    const checks = [github.checks[0], failed, manual]
+    mockApi.pullRequestSource.mockResolvedValue({ ...github, checks })
+    mockApi.pullRequestChecks.mockResolvedValue({ checks })
+    renderPanel()
+
+    expect(await screen.findByRole('tab', { name: /Checks running 1\/3/i })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /running ·/i })).not.toBeInTheDocument()
+  })
+
   it('uses bounded backoff only while checks remain pending', () => {
     const pending = [{ ...github.checks[0], bucket: 'pending' as const }]
 
@@ -732,6 +972,23 @@ describe('PullRequestPanel', () => {
     expect(warning).toHaveTextContent('Open the pull request for the complete set')
   })
 
+  it('shows a failed section read through ErrorNotice and keeps truncation a status note', async () => {
+    mockApi.pullRequestSource.mockResolvedValue({
+      ...github,
+      partialSections: ['files', 'checks'],
+      failedSections: ['checks'],
+    })
+    renderPanel()
+    const failure = await screen.findByTestId('pull-request-panel-failed-sections')
+    expect(failure).toHaveAttribute('role', 'alert')
+    expect(failure).toHaveTextContent("Couldn't load checks for this pull request")
+    expect(failure).toHaveTextContent('Ask the agent')
+    // The page-limit cut failed nothing, so only it stays in the status banner.
+    const warning = screen.getByRole('status')
+    expect(warning).toHaveTextContent('Provider results may be partial for files.')
+    expect(warning).not.toHaveTextContent('checks')
+  })
+
   it('shows commits, checks, and review comments in their tabs', async () => {
     const onAddToChat = vi.fn()
     renderPanel(onAddToChat)
@@ -754,10 +1011,24 @@ describe('PullRequestPanel', () => {
       expect.stringContaining('Quoting a pull request comment by reviewer'))
   })
 
+  it('names each check-details link in the interface language', async () => {
+    await i18next.changeLanguage('de')
+    try {
+      renderPanel()
+      fireEvent.click(await screen.findByRole('tab', { name: /Alle Prüfungen erfolgreich/ }))
+      expect(screen.getByRole('link', { name: 'Details der Prüfung test öffnen' })).toHaveAttribute(
+        'href',
+        'https://github.com/acme/widgets/actions/1',
+      )
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
   it('drops the source strip when there is only one source to pick', async () => {
-    // A single-source host (the Code Review Sage detail pane, whose left rail
-    // already chose the pull request) would otherwise get a tab bar holding one
-    // tab that does nothing. Two sources: the strip earns its row.
+    // A single-source host (an app's detail pane, whose own list already chose
+    // the pull request) would otherwise get a tab bar holding one tab that does
+    // nothing. Two sources: the strip earns its row.
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
@@ -774,6 +1045,32 @@ describe('PullRequestPanel', () => {
     expect(screen.getByRole('tablist', { name: 'Pull request sections' })).toBeInTheDocument()
   })
 
+  it('lands a GitHub url spelled in another case on the listed tab, with one load', async () => {
+    // A sidebar chip can name the pull request the panel lists in a different
+    // letter case. GitHub treats them as one pull request, so the panel must
+    // select the listed tab and read it once, not fall back to another tab.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const onReconcile = vi.fn()
+    render(
+      <QueryClientProvider client={client}>
+        <PullRequestPanel
+          sources={[
+            { url: gitlab.url, provider: 'gitlab', number: 7, repo: 'service', kind: 'change' },
+            { url: github.url, provider: 'github', number: 12, repo: 'widgets', kind: 'change' },
+          ]}
+          selectedUrl={github.url.replace('acme/widgets', 'Acme/Widgets')}
+          onSelect={vi.fn()}
+          onReconcile={onReconcile}
+        />
+      </QueryClientProvider>,
+    )
+    await screen.findByText('Add source tabs')
+    expect(screen.getAllByRole('tab', { name: /PR #12/i })).toHaveLength(1)
+    expect(screen.getByRole('tab', { name: /PR #12/i })).toHaveAttribute('aria-selected', 'true')
+    expect(mockApi.pullRequestSource.mock.calls.map(call => call[0])).toEqual([github.url])
+    expect(onReconcile).toHaveBeenCalledWith(github.url)
+  })
+
   it('offers the comment composer on a pull request with no comments yet', async () => {
     // The thread list owns the "comment on this pull request" box, so gating it on
     // an existing comment would make the FIRST comment the one you cannot post.
@@ -786,8 +1083,8 @@ describe('PullRequestPanel', () => {
   })
 
   it('refreshes the SHARED source cache after a thread write', async () => {
-    // Sage's detail pane observes the same key, so invalidating anything else
-    // leaves both readers showing the state from before the write.
+    // Every reader of this payload observes the same key, so invalidating
+    // anything else leaves them showing the state from before the write.
     mockApi.resolvePullRequestThread.mockResolvedValue({ resolved: true })
     const { client } = renderPanel()
     await screen.findByText('Add source tabs')
@@ -906,6 +1203,44 @@ describe('PullRequestPanel', () => {
   })
 })
 
+describe('PullRequestPanel instance host', () => {
+  it('names the Gerrit server in the header, which the word Gerrit alone cannot', async () => {
+    // Two Gerrit servers both render "Gerrit"; before this only the
+    // open-in-browser tooltip told them apart.
+    renderSource({ ...github, provider: 'gerrit', url: 'https://gerritv.acme.example:9081/c/platform/hal/+/466698', number: 466698, title: 'Gerrit change' })
+    expect(await screen.findByText('Gerrit change')).toBeInTheDocument()
+    const host = screen.getByTestId('pull-request-panel-instance-host')
+    expect(host).toHaveTextContent('gerritv.acme.example:9081')
+    expect(host).toHaveAttribute('title', 'gerritv.acme.example:9081')
+  })
+
+  it('names a GitHub Enterprise host but not github.com, which GitHub already says', async () => {
+    renderSource(github)
+    expect(await screen.findByText('Add source tabs')).toBeInTheDocument()
+    expect(screen.queryByTestId('pull-request-panel-instance-host')).not.toBeInTheDocument()
+    cleanup()
+    renderSource({ ...github, url: 'https://ghe.acme.example/acme/widgets/pull/12' })
+    expect(await screen.findByText('Add source tabs')).toBeInTheDocument()
+    expect(screen.getByTestId('pull-request-panel-instance-host')).toHaveTextContent('ghe.acme.example')
+  })
+
+  it('qualifies Gerrit tabs by project, and by host when the project name repeats across servers', async () => {
+    mockApi.pullRequestSource.mockImplementation((url: string) => Promise.resolve({ ...github, provider: 'gerrit', url, number: 1 }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const srcs = [
+      { url: 'https://gerrit.acme.example:9080/c/HAL/+/1', provider: 'gerrit' as const, number: 1, repo: 'HAL', kind: 'change' as const },
+      { url: 'https://gerritv.acme.example:9081/c/HAL/+/1', provider: 'gerrit' as const, number: 1, repo: 'HAL', kind: 'change' as const },
+    ]
+    render(
+      <QueryClientProvider client={client}>
+        <PullRequestPanel sources={srcs} selectedUrl={srcs[0].url} onSelect={() => {}} onAddToChat={vi.fn()} />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByRole('tab', { name: /gerrit\.acme\.example:9080\/HAL Change 1/i })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /gerritv\.acme\.example:9081\/HAL Change 1/i })).toBeInTheDocument()
+  })
+})
+
 function renderSource(source: PullRequestSource) {
   mockApi.pullRequestSource.mockImplementation(() => Promise.resolve(source))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -922,6 +1257,35 @@ function renderSource(source: PullRequestSource) {
 }
 
 describe('PullRequestPanel actions', () => {
+  it('shows a Gerrit change its merge conflict but offers no auto-merge or ready action', async () => {
+    // Gerrit reports merge state (so the conflict banner is real information) but
+    // has no auto-merge and no draft-to-ready write, so neither button may render:
+    // the gateway refuses both as unsupported for this provider.
+    const gerrit: PullRequestSource = {
+      ...github,
+      provider: 'gerrit',
+      url: 'https://gerrit.example.test/c/platform/hal/+/466698',
+      number: 466698,
+      title: 'Gerrit change',
+      mergeable: 'conflicting',
+      mergeStateStatus: 'dirty',
+    }
+    renderSource(gerrit)
+    expect(await screen.findByText('Gerrit change')).toBeInTheDocument()
+    expect(await screen.findByText(/Merge conflicts/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Enable auto-merge/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Ready for review/i })).not.toBeInTheDocument()
+  })
+
+  it('gives the merge-blocker hand-off a resting fill and a strong edge on its tint', async () => {
+    renderSource({ ...github, mergeable: 'conflicting', mergeStateStatus: 'dirty' })
+    const blocker = (await screen.findByText(/Merge conflicts/i)).closest('[role="alert"]') as HTMLElement
+    const handoff = within(blocker).getByRole('button', { name: 'Add to chat' })
+    expect(handoff).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(handoff).not.toHaveClass('bg-transparent')
+    expect(handoff).not.toHaveClass('border-border')
+  })
+
   it('requires a confirming click before arming auto-merge', async () => {
     renderSource(github)
     const enable = await screen.findByRole('button', { name: /Enable auto-merge/i })
@@ -1010,6 +1374,35 @@ describe('PullRequestPanel actions', () => {
     expect(screen.queryByRole('button', { name: /Ready for review/i })).not.toBeInTheDocument()
   })
 
+  it('clears a failed ready notice once a later auto-merge succeeds', async () => {
+    // The ready click fails, then the pull request leaves draft elsewhere and
+    // auto-merge is armed from here: the old refusal must not stay beside it.
+    let current: PullRequestSource = { ...github, draft: true }
+    mockApi.pullRequestSource.mockImplementation(() => Promise.resolve(current))
+    mockApi.markPullRequestReady.mockRejectedValue(new Error(JSON.stringify({ error: 'zz-ready-refused' })))
+    mockApi.enablePullRequestAutoMerge.mockResolvedValue({ ok: true, mergeMethod: 'squash' })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <PullRequestPanel
+          sources={[{ url: github.url, provider: github.provider, number: github.number, repo: 'widgets' }]}
+          selectedUrl={github.url}
+          onSelect={() => {}}
+          onAddToChat={() => {}}
+        />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: /Ready for review/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('zz-ready-refused')
+
+    current = { ...github, draft: false }
+    await act(async () => { await client.invalidateQueries() })
+    fireEvent.click(await screen.findByRole('button', { name: /Enable auto-merge/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm auto-merge/i }))
+    await waitFor(() => expect(mockApi.enablePullRequestAutoMerge).toHaveBeenCalled())
+    await waitFor(() => expect(screen.queryByText(/zz-ready-refused/)).toBeNull())
+  })
+
   it('surfaces the provider reason inline when an action fails', async () => {
     mockApi.markPullRequestReady.mockRejectedValue(
       new Error(JSON.stringify({ error: 'This pull request is already ready for review.' })),
@@ -1056,6 +1449,76 @@ describe('pullRequestMergeBlocker', () => {
     expect(blocker?.handoff).toBeUndefined()
   })
 
+  it('says checks are still running instead of the generic branch-protection copy', () => {
+    const pending = { ...github.checks[0], name: 'e2e', status: 'IN_PROGRESS', conclusion: '', bucket: 'pending' as const }
+    const blocker = pullRequestMergeBlocker({
+      ...github,
+      mergeable: 'mergeable',
+      mergeStateStatus: 'blocked',
+      checks: [github.checks[0], pending],
+    })
+    expect(blocker).toMatchObject({ tone: 'warn', title: 'Merge blocked' })
+    expect(blocker?.detail).toBe('Checks are still running. Merging unblocks once required checks pass and any required reviews are approved.')
+    expect(blocker?.handoff).toBeUndefined()
+  })
+
+  it('keeps the branch-protection copy when the only pending check is a manual gate', () => {
+    // A GitLab required manual job is bucketed pending, but it waits on a
+    // person: "still running" would be false for as long as nobody presses it.
+    const manual = { ...github.checks[0], name: 'deploy', status: 'MANUAL', conclusion: 'MANUAL', bucket: 'pending' as const }
+    const blocker = pullRequestMergeBlocker({
+      ...github,
+      mergeable: 'mergeable',
+      mergeStateStatus: 'blocked',
+      checks: [github.checks[0], manual],
+    })
+    expect(blocker).toMatchObject({ tone: 'warn', title: 'Merge blocked' })
+  })
+
+  it('leads with the failure when a check failed while others still run', () => {
+    const failed = { ...github.checks[0], name: 'lint', conclusion: 'FAILURE', bucket: 'failed' as const }
+    const pending = { ...github.checks[0], name: 'e2e', status: 'IN_PROGRESS', conclusion: '', bucket: 'pending' as const }
+    const blocker = pullRequestMergeBlocker({
+      ...github,
+      mergeable: 'mergeable',
+      mergeStateStatus: 'blocked',
+      checks: [github.checks[0], failed, pending],
+    })
+    expect(blocker).toMatchObject({ tone: 'danger', title: 'Checks failed; others still running' })
+    expect(blocker?.detail).toContain('1 failed and 1 still running, of 3 checks')
+    expect(blocker?.detail).toContain('any required reviews are approved')
+    expect(blocker?.handoff).toBeUndefined()
+  })
+
+  it('keeps the branch-protection copy beside a failure when the only pending check is a manual gate', () => {
+    const failed = { ...github.checks[0], name: 'lint', status: 'FAILED', conclusion: 'FAILED', bucket: 'failed' as const }
+    const manual = { ...github.checks[0], name: 'deploy', status: 'MANUAL', conclusion: 'MANUAL', bucket: 'pending' as const }
+    const blocker = pullRequestMergeBlocker({
+      ...github,
+      mergeable: 'mergeable',
+      mergeStateStatus: 'blocked',
+      checks: [failed, manual],
+    })
+    expect(blocker).toMatchObject({ tone: 'warn', title: 'Merge blocked' })
+  })
+
+  it('keeps the branch-protection copy for a blocked GitLab MR with a failed and a running job', () => {
+    // GitLab reports a merge-gating running pipeline as `unstable`, so `blocked`
+    // here means approvals or discussions block the MR, not the running job.
+    const failed = { ...gitlab.checks[0], name: 'lint', status: 'FAILED', conclusion: 'FAILED', bucket: 'failed' as const }
+    const running = { ...gitlab.checks[0], name: 'e2e', status: 'RUNNING', conclusion: '', bucket: 'pending' as const }
+    const blocker = pullRequestMergeBlocker({
+      ...gitlab,
+      state: 'opened',
+      mergedAt: '',
+      mergeable: 'mergeable',
+      mergeStateStatus: 'blocked',
+      checks: [failed, running],
+    })
+    expect(blocker).toMatchObject({ tone: 'warn', title: 'Merge blocked' })
+    expect(blocker?.detail).toBe('Branch protection requirements (approving reviews or required checks) are not yet satisfied.')
+  })
+
   it("banners open GitLab MRs, whose raw provider state is 'opened'", () => {
     const blocker = pullRequestMergeBlocker({
       ...gitlab,
@@ -1080,6 +1543,42 @@ describe('pullRequestMergeBlocker', () => {
     expect(blocker?.handoff).toContain('merge commits will not unblock the MR')
     expect(blocker?.handoff).toContain('--force-with-lease')
     expect(blocker?.handoff).not.toContain('merge main into the branch')
+  })
+
+  it('hands off a Gerrit conflict or rebase as a new patchset, never a force-push', () => {
+    const gerrit = {
+      ...github,
+      provider: 'gerrit' as const,
+      url: 'https://gerrit.example.test/c/platform/hal/+/466698',
+      number: 466698,
+      baseBranch: 'dev',
+    }
+    const conflict = pullRequestMergeBlocker({ ...gerrit, mergeable: 'conflicting', mergeStateStatus: 'dirty' })
+    expect(conflict).toMatchObject({ tone: 'danger', title: 'Merge conflicts' })
+    expect(conflict?.handoff).toContain('- Change: https://gerrit.example.test/c/platform/hal/+/466698')
+    expect(conflict?.handoff).toContain('refs/for/dev')
+    expect(conflict?.handoff).not.toContain('--force-with-lease')
+    const rebase = pullRequestMergeBlocker({ ...gerrit, mergeable: 'unknown', mergeStateStatus: 'need_rebase' })
+    expect(rebase).toMatchObject({ tone: 'warn', title: 'Rebase required' })
+    expect(rebase?.handoff).toContain('refs/for/dev')
+    expect(rebase?.handoff).not.toContain('--force-with-lease')
+  })
+
+  it('words a blocked Gerrit change as submit rules, not branch protection', () => {
+    // Gerrit has no branch protection: open + mergeable + not submittable means
+    // the submit rules still want votes, and Gerrit's verb is "submit".
+    const blocker = pullRequestMergeBlocker({
+      ...github,
+      provider: 'gerrit',
+      url: 'https://gerrit.example.test/c/platform/hal/+/466698',
+      number: 466698,
+      mergeable: 'mergeable',
+      mergeStateStatus: 'blocked',
+      checks: [{ ...github.checks[0], name: 'Verified', status: 'FAILURE', conclusion: 'FAILURE', bucket: 'failed' as const }],
+    })
+    expect(blocker).toMatchObject({ tone: 'warn', title: 'Submit blocked' })
+    expect(blocker?.detail).toContain('submit rules')
+    expect(blocker?.detail).not.toContain('Branch protection')
   })
 
   it('returns null for clean, unknown, draft, merged, closed, and locked states', () => {
@@ -1363,5 +1862,134 @@ describe('PullRequestPanel with a review that has several revisions', () => {
     expect(mockApi.pullRequestSource).toHaveBeenCalledWith(REV_2, false)
     expect(mockApi.pullRequestSource).not.toHaveBeenCalledWith(REV_1, expect.anything())
     expect(onReconcile).toHaveBeenCalledWith(REV_2)
+  })
+})
+
+// Both rails follow the shared Tablist keyboard model: one Tab stop per rail
+// (the selected tab), and the arrow keys, Home and End move between tabs.
+describe('PullRequestPanel tab keyboard', () => {
+  const tabStops = (tabs: HTMLElement[]) => tabs.filter(t => t.getAttribute('tabindex') === '0')
+
+  it('keeps the section rail to one Tab stop and moves with the arrows', async () => {
+    renderPanel()
+    await screen.findByText('Add source tabs')
+    const rail = screen.getByRole('tablist', { name: 'Pull request sections' })
+    const tabs = within(rail).getAllByRole('tab')
+    expect(tabs.length).toBeGreaterThan(2)
+    expect(tabStops(tabs)).toEqual([tabs[0]])
+
+    fireEvent.keyDown(tabs[0], { key: 'ArrowRight' })
+    expect(tabs[1]).toHaveFocus()
+    expect(tabs[1]).toHaveAttribute('aria-selected', 'true')
+    expect(tabStops(within(rail).getAllByRole('tab'))).toEqual([tabs[1]])
+
+    fireEvent.keyDown(tabs[1], { key: 'Home' })
+    expect(tabs[0]).toHaveFocus()
+    fireEvent.keyDown(tabs[0], { key: 'ArrowLeft' })
+    expect(tabs[tabs.length - 1]).toHaveFocus()
+  })
+
+  it('keeps the source strip to one Tab stop and selects with the arrows', async () => {
+    const onSelect = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <PullRequestPanel
+          sources={[
+            { url: github.url, provider: 'github', number: 12, repo: 'widgets' },
+            { url: gitlab.url, provider: 'gitlab', number: 7, repo: 'service' },
+          ]}
+          selectedUrl={github.url}
+          onSelect={onSelect}
+          onAddToChat={vi.fn()}
+        />
+      </QueryClientProvider>,
+    )
+    await screen.findByText('Add source tabs')
+    const strip = screen.getByRole('tablist', { name: 'Pull requests' })
+    const tabs = within(strip).getAllByRole('tab')
+    expect(tabStops(tabs)).toEqual([tabs[0]])
+
+    fireEvent.keyDown(tabs[0], { key: 'End' })
+    expect(onSelect).toHaveBeenCalledWith(gitlab.url)
+    expect(tabs[1]).toHaveFocus()
+  })
+})
+
+describe('PullRequestPanel source tab close', () => {
+  it('closes a source tab from its close control without selecting it', async () => {
+    const onSelect = vi.fn()
+    const onDismiss = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <PullRequestPanel
+          sources={[
+            { url: github.url, provider: 'github', number: 12, repo: 'widgets' },
+            { url: gitlab.url, provider: 'gitlab', number: 7, repo: 'service' },
+          ]}
+          selectedUrl={github.url}
+          onSelect={onSelect}
+          onDismiss={onDismiss}
+        />
+      </QueryClientProvider>,
+    )
+    await screen.findByText('Add source tabs')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove acme/service MR !7 from this panel' }))
+
+    expect(onDismiss).toHaveBeenCalledWith(gitlab.url)
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('hands the selection and focus to the next tab when the selected tab is closed', async () => {
+    const onSelect = vi.fn()
+    const onDismiss = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <PullRequestPanel
+          sources={[
+            { url: github.url, provider: 'github', number: 12, repo: 'widgets' },
+            { url: gitlab.url, provider: 'gitlab', number: 7, repo: 'service' },
+          ]}
+          selectedUrl={github.url}
+          onSelect={onSelect}
+          onDismiss={onDismiss}
+        />
+      </QueryClientProvider>,
+    )
+    await screen.findByText('Add source tabs')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove acme/widgets PR #12 from this panel' }))
+
+    expect(onSelect).toHaveBeenCalledWith(gitlab.url)
+    expect(onDismiss).toHaveBeenCalledWith(github.url)
+    expect(screen.getByRole('tab', { name: /MR !7/ })).toHaveFocus()
+  })
+
+  it('keeps the strip for a lone source when its tab can be closed', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <PullRequestPanel
+          sources={[{ url: github.url, provider: 'github', number: 12, repo: 'widgets' }]}
+          selectedUrl={github.url}
+          onSelect={vi.fn()}
+          onDismiss={vi.fn()}
+        />
+      </QueryClientProvider>,
+    )
+    await screen.findByText('Add source tabs')
+    const strip = screen.getByRole('tablist', { name: 'Pull requests' })
+    const close = within(strip).getByRole('button', { name: 'Remove PR #12 from this panel' })
+    // A divider sits between the tab's status marks and its close control.
+    expect(close.previousElementSibling).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('draws no close control for a host that cannot close tabs', async () => {
+    renderPanel()
+    await screen.findByText('Add source tabs')
+    expect(screen.queryByRole('button', { name: /from this panel$/ })).not.toBeInTheDocument()
   })
 })

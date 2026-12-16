@@ -3,7 +3,7 @@
  *  drag or Alt+Arrow. */
 import { useMemo, useRef, useEffect, useCallback } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { clearLegacyPinnedSessionOrder, movePinnedSession, rankedPinnedKeys, readLegacyPinnedSessionOrder, reconcilePinnedSessionOrder } from '../../utils/pinnedSessionOrder'
+import { clearLegacyPinnedSessionOrder, insertPinnedSession, movePinnedSession, rankedPinnedKeys, readLegacyPinnedSessionOrder, reconcilePinnedSessionOrder } from '../../utils/pinnedSessionOrder'
 import { compareBySort, type SortKey } from '../chat/sessionOrder'
 import { haptic } from '../../lib/haptic'
 import { api } from '../../api/client'
@@ -34,8 +34,8 @@ export function usePinnedSessionOrder({ localSlots, sortKey }: {
   // Pinned membership AND the order inside the pinned section live on the
   // gateway: each slot row carries `pin_rank` (see utils/pinnedSessionOrder.ts
   // and dashboard/pinned_session_order.py). Rows with no rank follow the
-  // ranked ones in the sidebar's own sort, so a person who never reordered
-  // keeps the plain sort.
+  // ranked ones in the sidebar's own sort; usePinnedOrderAuthority's
+  // first-load seed ranks them even when nobody reordered.
   //
   // Both collections read `localSlots`, NOT the merged `allRows`: pin state and
   // pin order are local sidebar metadata keyed by local slot key, and a peer row
@@ -97,8 +97,16 @@ export function usePinnedSessionOrder({ localSlots, sortKey }: {
   // overwrite it. Each answer carries the gateway's order revision, and the
   // store applies it only if no newer revision (a later write's frame) has
   // landed, so a slots frame arriving mid-save cannot discard the answer.
-  const savePinnedOrder = useCallback((vars: { keys: string[]; onlyIfUnset?: boolean; expectedCreated?: Record<string, string> }) => {
+  // `after` is a pin this write must not overtake: the order names that
+  // session, and the gateway refuses an order naming a session it has not
+  // pinned. It is held in the queue's own chain, so a later gesture still
+  // writes after this one. A refused pin fails the write without sending it.
+  const savePinnedOrder = useCallback((vars: { keys: string[]; onlyIfUnset?: boolean; expectedCreated?: Record<string, string> }, after?: Promise<unknown>) => {
+    // Handled now, so a refusal that lands while an earlier write is still in
+    // the queue is not reported as unhandled; the chain below still sees it.
+    after?.catch(() => undefined)
     const request = queue.tail.catch(() => undefined)
+      .then(() => after)
       .then(() => pinWritesSettled())
       .then(() => mutatePinnedOrder(vars))
     queue.tail = request
@@ -116,7 +124,7 @@ export function usePinnedSessionOrder({ localSlots, sortKey }: {
       dispatch(setPinRanks({ order: answer.order as string[], rev: answer.rev }))
     }
   }, [dispatch])
-  const commitPinnedOrder = useCallback((next: string[]) => {
+  const commitPinnedOrder = useCallback((next: string[], after?: Promise<unknown>) => {
     setPinnedOrderError('')
     setPendingPinnedOrder(next)
     dispatch(setPinRanks(next))
@@ -125,7 +133,7 @@ export function usePinnedSessionOrder({ localSlots, sortKey }: {
       const created = createdByKey.get(key)
       if (created) expectedCreated[key] = created
     }
-    const { request, isLatest } = savePinnedOrder({ keys: next, expectedCreated })
+    const { request, isLatest } = savePinnedOrder({ keys: next, expectedCreated }, after)
     request
       .then(res => {
         // The gateway's answer is its stored order, applied by revision. A
@@ -152,8 +160,22 @@ export function usePinnedSessionOrder({ localSlots, sortKey }: {
     if (next.every((key, index) => key === pinnedOrder[index])) return
     commitPinnedOrder(next)
   }, [pinnedOrder, commitPinnedOrder])
+  // Drag to pin: paint *key* in its new place at once, send the pin, then the
+  // order once the pin is answered. The gateway seats a new pin last, so the
+  // order write is what puts it beside *overKey*.
+  const pinAtDrop = useCallback((
+    key: string,
+    overKey: string,
+    place: 'before' | 'after',
+    pin: (key: string) => Promise<unknown>,
+  ) => {
+    const next = insertPinnedSession(pinnedOrder, key, overKey, place)
+    if (next.length === pinnedOrder.length) return
+    haptic('light')
+    commitPinnedOrder(next, pin(key))
+  }, [pinnedOrder, commitPinnedOrder])
   return {
-    pinned, pinnedOrder, pinnedRank, reorderPinned, pinnedOrderError, setPinnedOrderError,
+    pinned, pinnedOrder, pinnedRank, reorderPinned, pinAtDrop, pinnedOrderError, setPinnedOrderError,
     orderState: { storedPinnedOrder, naturalPinnedOrder, savePinnedOrder, applyAnswer, setPinnedOrderError },
   }
 }
@@ -173,12 +195,12 @@ function pinnedOrderQueue(store: object): { tail: Promise<unknown> } {
 type PinnedOrderState = ReturnType<typeof usePinnedSessionOrder>['orderState']
 
 /** First-load seed of the gateway's pinned order: the order this browser kept
- *  in localStorage before the gateway stored it, else the natural order it
+ *  in localStorage before the gateway stored it, then the natural order it
  *  shows. Only an unranked gateway adopts it (`only_if_unset`), so a second
  *  browser cannot overwrite a newer shared order. As on `main`, it waits for
  *  the slots, the tag columns and any pin write in flight, and a board view
- *  does not seed the natural order: a board's projection is not the order the
- *  person sees in the list. */
+ *  with no old local order does not seed the natural order: a board's
+ *  projection is not the order the person sees in the list. */
 export function usePinnedOrderAuthority({ orderState, slotsLoaded, tagColumnsSettled, boardProjection }: {
   orderState: PinnedOrderState
   slotsLoaded: boolean
@@ -200,8 +222,8 @@ export function usePinnedOrderAuthority({ orderState, slotsLoaded, tagColumnsSet
       legacyPinnedOrderMigrated.current = true
       return
     }
-    // A board view hands over only an order this browser already kept; it
-    // leaves the natural-order seed to the next list view.
+    // A board view with no old local order seeds nothing; the next list
+    // view does.
     if (boardProjection && legacy.length === 0) return
     // Nothing ranked yet. As before the gateway stored the order, the first
     // load freezes the pinned section in the sort the person is looking at:
@@ -225,9 +247,9 @@ export function usePinnedOrderAuthority({ orderState, slotsLoaded, tagColumnsSet
       })
       .catch((err: unknown) => {
         // 409: the gateway already has an order, which the next slots frame
-        // carries. Any other failure keeps the local copy for the next page
-        // load (retrying here would re-send on every slots frame) and says
-        // the order was not saved.
+        // carries. Any other failure keeps the local copy for the next
+        // sidebar mount (retrying here would re-send on every slots frame)
+        // and says the order was not saved.
         if ((err as { status?: number } | null)?.status === 409) {
           if (legacy.length > 0) clearLegacyPinnedSessionOrder()
         } else setPinnedOrderError(i18nT('pages.chatSidebar.pinned_order_handoff_failed'))
@@ -236,16 +258,17 @@ export function usePinnedOrderAuthority({ orderState, slotsLoaded, tagColumnsSet
 }
 
 /** Where the automatic section starts, and Alt+Arrow pinned reorder. */
-export function usePinnedKeyboardReorder({ searchRanked, pinned, pinnedOrder, slotFolders, reorderPinned }: {
+export function usePinnedKeyboardReorder({ searchRanked, isPinned, pinnedOrder, slotFolders, reorderPinned }: {
   searchRanked: Map<string, number> | null
-  pinned: Set<string>
+  /** The row model's own pin read (rows.ts `isPinned`), so a peer row is never pinned here. */
+  isPinned: (slot: Slot) => boolean
   pinnedOrder: string[]
   slotFolders: Record<string, string>
   reorderPinned: (activeKey: string, overKey: string) => void
 }) {
   const startsAutomaticSection = useCallback((list: readonly Slot[], index: number) => (
-    !searchRanked && index > 0 && pinned.has(list[index - 1].key) && !pinned.has(list[index].key)
-  ), [searchRanked, pinned])
+    !searchRanked && index > 0 && isPinned(list[index - 1]) && !isPinned(list[index])
+  ), [searchRanked, isPinned])
   // Read through a ref, not the dependency array: `slotFolders` and
   // `pinnedOrder` are rebuilt whenever the slot list changes, so a callback
   // closing over them takes a new identity on EVERY slots frame — and this

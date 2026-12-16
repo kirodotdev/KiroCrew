@@ -81,8 +81,9 @@ describe('PortabilityTab agent templates on export', () => {
     const box = screen.getByTestId('portability-include-agent-templates') as HTMLInputElement
     expect(box.disabled).toBe(true)
     expect(box.checked).toBe(false)
-    expect(document.getElementById('portability-include-templates-hint')?.textContent)
-      .toBe('A memory export never carries agent templates.')
+    expect(document.getElementById('portability-include-templates-hint')).toBeNull()
+    const tip = box.closest('div')?.querySelector('button[aria-label="More information"]')
+    expect(tip).toHaveAttribute('title', 'A memory export never carries agent templates.')
   })
 })
 

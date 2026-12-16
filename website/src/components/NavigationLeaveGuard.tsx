@@ -3,12 +3,21 @@ import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { arrivedByFreshNavigation, isTrapEntry, routerEntry, type TrapEntryState } from '../lib/routeHistoryPosition'
 
 /** The mounted page's answer to "may I navigate away from you?". `true` allows
- *  the navigation, `false` keeps the user exactly where they are. */
-export type NavigationLeaveGuard = () => boolean
+ *  the navigation, `false` keeps the user exactly where they are.
+ *
+ *  `resume`, when the asking exit passes one, carries out the refused
+ *  navigation later. A guard that refuses only to raise its own async discard
+ *  dialog calls it once the user confirms the discard, so the click they made
+ *  still lands where they asked; a guard that never refuses ignores it. */
+export type NavigationLeaveGuard = (resume?: () => void) => boolean
+
+/** Ask the page on screen; pass `resume` to have a confirmed async discard
+ *  finish the navigation that was refused. */
+export type MayLeaveForNavigation = (resume?: () => void) => boolean
 
 type Channel = {
   register: (guard: NavigationLeaveGuard) => () => void
-  ask: () => boolean
+  ask: MayLeaveForNavigation
   /** Publish whether the page on screen is holding work an exit would destroy.
    *  Separate from `ask` because it must answer WITHOUT prompting: the browser
    *  Back guard needs to know there is something at stake before the user
@@ -16,6 +25,8 @@ type Channel = {
    *  keystroke. */
   publishStake: (atStake: boolean, publisher: object) => void
   subscribeStake: (listener: (atStake: boolean) => void) => () => void
+  /** The published stake right now, read without prompting. */
+  stakeNow: () => boolean
 }
 
 /** Null outside a provider, so both hooks below degrade to no-ops for a surface
@@ -46,7 +57,8 @@ const NavigationLeaveGuardContext = React.createContext<Channel | null>(null)
  * every prose link built on it (also through `useGuardedLeave`) — a navigation
  * intent a popout window forwards to the main window (`applyNavIntentInMain`) —
  * a native desktop-menu or Companion navigation (`subscribeNativeNavigate`) —
- * and the
+ * an in-app link in a message or an agent-written page (`openInternalLink`,
+ * through the same shell function as the native navigation) — and the
  * browser's own Back/Forward button (through `NavigationBackGuard`, which needs
  * the page to publish a stake — see `usePublishNavigationStake`).
  *
@@ -87,11 +99,20 @@ export function NavigationLeaveGuardProvider({ children }: { children: React.Rea
     // has already said "stay" must not then be asked about a second draft for a
     // navigation that is no longer going to happen. Iterated over a copy, since a
     // guard's own confirm can unmount a surface and mutate the set.
-    ask: () => {
-      for (const g of [...guards.current]) {
-        if (g() === false) return false
+    //
+    // A guard that resumes has just discarded its own draft, but its closure has
+    // not re-rendered yet, so the resume asks every OTHER guard again (another
+    // draft must still get its say) and skips the one that resumed.
+    ask: resume => {
+      const askAll = (skip?: NavigationLeaveGuard): boolean => {
+        for (const g of [...guards.current]) {
+          if (g === skip) continue
+          const resumeAfter = resume && (() => { if (askAll(g)) resume() })
+          if (g(resumeAfter) === false) return false
+        }
+        return true
       }
-      return true
+      return askAll()
     },
     // Per PUBLISHER, for the same reason `register` keeps a set: one page can hold two
     // drafts, and with a single shared boolean whichever surface published `false` last
@@ -116,6 +137,7 @@ export function NavigationLeaveGuardProvider({ children }: { children: React.Rea
       listener(stake.current)
       return () => { stakeListeners.current.delete(listener) }
     },
+    stakeNow: () => stake.current,
   }), [])
   return (
     <NavigationLeaveGuardContext.Provider value={channel}>
@@ -136,7 +158,7 @@ export function useRegisterNavigationLeaveGuard(guard: NavigationLeaveGuard) {
   latest.current = guard
   React.useEffect(() => {
     if (!channel) return
-    return channel.register(() => latest.current())
+    return channel.register(resume => latest.current(resume))
   }, [channel])
 }
 
@@ -168,9 +190,28 @@ export function usePublishNavigationStake(atStake: boolean) {
 }
 
 const ALWAYS_MAY_LEAVE = () => true
+const NOTHING_AT_STAKE = () => false
+
+/**
+ * Read whether any surface is publishing a stake right now, without prompting.
+ *
+ * For a caller that asks the guard and then navigates LATER, after an await:
+ * the guard answers only a boolean, so it cannot say whether the user was
+ * actually asked or nothing was at stake. Read this just before the ask. A
+ * stake at that moment plus a granted ask means the user agreed to discard
+ * that work, so the delayed navigate should carry `leaveGranted` instead of
+ * asking the same question again. No stake means nobody was asked, and the
+ * delayed navigate must ask the live guard for work started in the meantime.
+ * `false` outside a provider, and for a page that registers a guard without
+ * publishing a stake.
+ */
+export function useNavigationStakeNow(): () => boolean {
+  const channel = React.useContext(NavigationLeaveGuardContext)
+  return channel?.stakeNow ?? NOTHING_AT_STAKE
+}
 
 /** Ask the page on screen before an action that navigates away from it. */
-export function useMayLeaveForNavigation(): () => boolean {
+export function useMayLeaveForNavigation(): MayLeaveForNavigation {
   const channel = React.useContext(NavigationLeaveGuardContext)
   return channel?.ask ?? ALWAYS_MAY_LEAVE
 }
@@ -212,17 +253,40 @@ export function useIsCurrentUrl(): (target: string) => boolean {
  * when the handler's target is data-driven and could be the address already on
  * screen, so a note pointing at the current page does not pop a discard-confirm
  * over a click that unmounts nothing.
+ *
+ * A page that refuses in order to raise its own discard dialog runs the handler
+ * once the user confirms the discard, so the exit still finishes.
  */
 export function useGuardedLeave(): (perform: () => void | Promise<void>, to?: string) => void {
   const mayLeave = useMayLeaveForNavigation()
   const isCurrentUrl = useIsCurrentUrl()
   return React.useCallback((perform: () => void | Promise<void>, to?: string) => {
-    if (!(to !== undefined && isCurrentUrl(to)) && !mayLeave()) return
     // A returned promise is deliberately not awaited: the gate answers "may this
     // run", and the handler owns its own async failure path (each one already
     // catches and logs).
-    void perform()
+    const run = () => { void perform() }
+    if (!(to !== undefined && isCurrentUrl(to)) && !mayLeave(run)) return
+    run()
   }, [mayLeave, isCurrentUrl])
+}
+
+/**
+ * A navigate that asks the page on screen at the moment it runs, and says
+ * whether it went. For a navigation that follows an await, such as
+ * `showCreatedChat` after a create: asking before the create would be asking
+ * about a page that may hold nothing yet, and the user can start a draft
+ * during the seconds the create takes. A refusal leaves the user where they
+ * are and returns `false`, so the caller can skip whatever depends on the
+ * destination being shown.
+ */
+export function useAskingNavigate(): (route: string) => boolean {
+  const navigate = useNavigate()
+  const mayLeave = useMayLeaveForNavigation()
+  return React.useCallback((route: string) => {
+    if (!mayLeave()) return false
+    navigate(route)
+    return true
+  }, [navigate, mayLeave])
 }
 
 /* `TrapEntryState` / `isTrapEntry` live in `lib/routeHistoryPosition.ts`: the
@@ -262,13 +326,20 @@ const addressOf = (l: { pathname: string; search: string; hash: string }): strin
  * so Forward from one is unreachable and the same predicate serves both
  * directions.
  */
-export function useGuardedHistoryStep(): (delta: -1 | 1, onStep?: () => void) => void {
+export function useGuardedHistoryStep(): (delta: number, onStep?: () => void) => void {
   const navigate = useNavigate()
   const mayLeave = useMayLeaveForNavigation()
-  return React.useCallback((delta: -1 | 1, onStep?: () => void) => {
+  // `delta` may be more than one step: the arrows' history menu jumps straight
+  // to an entry (#17453). The trap below is built for that — it tells a pop
+  // that sailed past it from one that landed on it by stack position.
+  return React.useCallback((delta: number, onStep?: () => void) => {
     // Read at click time, from the platform — the trap is pushed and consumed
     // outside React's render cycle, so a rendered value could be stale.
-    if (!isTrapEntry(routerEntry().state) && !mayLeave()) return
+    // The trap asks only for the ONE pop that lands exactly under it; a jump
+    // past it reads as "page already gone" there and asks nothing, so any
+    // other move is asked about here.
+    const trapWillAsk = delta === -1 && isTrapEntry(routerEntry().state)
+    if (!trapWillAsk && !mayLeave()) return
     // Runs only once the step is allowed, so work tied to the step (a timed
     // one-shot) neither starts during the confirm nor leaks from a veto.
     onStep?.()

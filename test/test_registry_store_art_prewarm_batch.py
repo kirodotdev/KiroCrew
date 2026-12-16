@@ -37,6 +37,7 @@ from kiro_crew.apps.registry import (
     _blob_cache_dir,
     _copy_declared_art,
     _effective_registries,
+    _fetch_owner_tier_store_assets,
     _prewarm_owner_tier_store_assets,
     _read_manifest_cache,
     _store_art_cache_path,
@@ -46,9 +47,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.platform.bootstrap import build_default_context
 from kiro_crew.testing.wait import LoopHop, await_until, until_parked
 
-# ---------------------------------------------------------------------------
 # Cancellation settles the copy without recording a partial run
-# ---------------------------------------------------------------------------
 
 
 class TestCopyCancellation:
@@ -215,9 +214,74 @@ class TestCopyCancellation:
         assert removal_saw_worker_returned == [True], removal_saw_worker_returned
 
 
-# ---------------------------------------------------------------------------
+class TestScratchDirCancellation:
+    """The scratch dir is made off the loop, so a cancel can land while that thread
+    is still making it (a slow runner, where the batch budget fires during the hop).
+    The dir the thread then makes must still be removed, however many cancels land."""
+
+    @pytest.mark.asyncio
+    async def test_cancels_during_the_scratch_mkdtemp_still_remove_the_dir(self, monkeypatch):
+        """Two cancels land while the mkdtemp thread is held, and the thread makes the
+        dir only after both were delivered. Each step is queued on the loop behind
+        the one before it, so the order is fixed rather than raced against a budget."""
+        import asyncio
+        import os
+        import tempfile
+
+        from kiro_crew.apps.registry_pipeline import store_art
+
+        _pin_registry(monkeypatch, _TRUST_OWNER)
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        finished = asyncio.Event()
+        release = threading.Event()
+        made: list[str] = []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def _held_mkdtemp(*args, **kwargs):
+            if kwargs.get("prefix") != "kirocrew-store-art-":
+                return real_mkdtemp(*args, **kwargs)
+            try:
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(timeout=_BARRIER_CEILING_SECS), "never released"
+                path = real_mkdtemp(*args, **kwargs)
+                made.append(path)
+                return path
+            finally:
+                loop.call_soon_threadsafe(finished.set)
+
+        _fake_fetch(monkeypatch, ART, dict(MANIFEST, screenshots=["ui/shot-1.png"]))
+        monkeypatch.setattr(store_art.tempfile, "mkdtemp", _held_mkdtemp)
+
+        def _second_cancel_then_release() -> None:
+            # Runs after the first cancel was delivered; the release is queued
+            # behind the second one, so the thread returns only after both.
+            task.cancel()
+            loop.call_soon(release.set)
+
+        task = asyncio.ensure_future(_fetch_owner_tier_store_assets(_entry(), "test"))
+        try:
+            try:
+                await _await_barrier(entered, "the mkdtemp thread", lambda: f"done={task.done()}")
+            finally:
+                task.cancel()
+                loop.call_soon(_second_cancel_then_release)
+            with pytest.raises(asyncio.CancelledError):
+                await _settled(task, "the cancelled fetch")
+            # Without the settle the thread outlives the task; wait for it to return.
+            await _await_barrier(finished, "the mkdtemp thread's return")
+
+            assert made, "the mkdtemp thread never made the scratch dir"
+            leaked = [p for p in made if os.path.exists(p)]
+            assert not leaked, f"a cancel during mkdtemp leaked the scratch dir: {leaked}"
+        finally:
+            release.set()
+            for path in made:
+                with contextlib.suppress(OSError):
+                    os.rmdir(path)
+
+
 # The two call sites
-# ---------------------------------------------------------------------------
 
 
 class TestCallSites:
@@ -406,18 +470,19 @@ class TestCallSites:
         assert result["ok"] is True
         assert result["refreshed"] == ["official", "second"]
         assert fetched == ["official", "second"]
-        # One manifest expiry per registry row happened BEFORE either prewarm ran.
-        assert len(expired) == 2, expired
+        # Each registry row's manifest file, installed-copy cache and failed-fetch
+        # marker were expired BEFORE either prewarm ran.
+        assert len(expired) == 6, expired
+        assert sum(p.endswith(".miss.json") for p in expired) == 2, expired
+        assert sum(p.endswith(".installed.json") for p in expired) == 2, expired
         assert [name for name, _f, _e, _rows in seen_at_prewarm] == ["official", "second"]
         for name, fetched_at, expired_at, rows in seen_at_prewarm:
             assert fetched_at == frozenset({"official", "second"}), (name, fetched_at)
-            assert expired_at == 2, (name, expired_at)
+            assert expired_at == 6, (name, expired_at)
             assert rows is rows_by_name[name], "each prewarm gets its own fresh rows"
 
 
-# ---------------------------------------------------------------------------
 # The prewarm batch is bounded in rows, tasks, and retained payload
-# ---------------------------------------------------------------------------
 
 
 class TestPrewarmBatchBounds:
@@ -427,9 +492,7 @@ class TestPrewarmBatchBounds:
     and retains only the slim fields a fetch needs per candidate."""
 
     @pytest.mark.asyncio
-    async def test_an_oversized_index_attempts_at_most_the_cap_and_logs_overflow(
-        self, monkeypatch, caplog
-    ):
+    async def test_an_oversized_index_attempts_at_most_the_cap(self, monkeypatch):
         reg = _pin_registry(monkeypatch, _TRUST_OWNER)
         monkeypatch.setattr(reg_mod, "_PREWARM_MAX_ROWS", 5)
         attempted: list[str] = []
@@ -446,18 +509,10 @@ class TestPrewarmBatchBounds:
             for i in range(1000)
         ]
 
-        with caplog.at_level("WARNING", logger="kiro_crew.apps.registry"):
-            fetched = await _prewarm_owner_tier_store_assets(reg, rows)
+        fetched = await _prewarm_owner_tier_store_assets(reg, rows)
 
         assert fetched == 5
         assert len(attempted) == 5, "no more than the cap is ever fetched"
-        assert any("more rows than one batch considers" in r.getMessage() for r in caplog.records)
-        # The warning reports the INDEX size and the cap -- not the candidate count
-        # plus overflow, which is neither.
-        assert any("(1000 rows, capped at 5)" in r.getMessage() for r in caplog.records), [
-            r.getMessage() for r in caplog.records
-        ]
-        assert any("the 995 past the cap stay cold" in r.getMessage() for r in caplog.records)
 
     @pytest.mark.asyncio
     async def test_the_task_count_never_exceeds_the_concurrency(self, monkeypatch):
@@ -569,6 +624,11 @@ class TestPrewarmRowFieldCap:
         row["branch"] = 7  # a non-string retained field
         assert reg_mod._slim_prewarm_row(row) is None
 
+    def test_a_null_field_rejects_the_row(self):
+        row = _entry()
+        row["branch"] = None
+        assert reg_mod._slim_prewarm_row(row) is None
+
     def test_a_within_cap_string_row_is_kept_negative_control(self, monkeypatch):
         """Negative control: the same shape with every retained field a short string
         is kept, proving the rejects above observe the field and not the fixture. Uses
@@ -615,9 +675,7 @@ class TestPrewarmRowFieldCap:
         assert len(calls) == 1
 
 
-# ---------------------------------------------------------------------------
 # One row cannot fill the blob cache with screenshots
-# ---------------------------------------------------------------------------
 
 
 class TestPerRowScreenshotCap:
@@ -692,9 +750,7 @@ class TestPerRowScreenshotCap:
         assert len([d for d in declared if d.startswith("ui/shot-")]) == 30
 
 
-# ---------------------------------------------------------------------------
 # The post-budget cleanup is bounded, and an over-budget cleanup is detached
-# ---------------------------------------------------------------------------
 
 
 class TestBoundedPostBudgetCleanup:
@@ -889,9 +945,7 @@ class TestBoundedPostBudgetCleanup:
         assert reg_mod._PREWARM_CLEANUP_BUDGET >= reg_mod._KILL_GRACE_PERIOD
 
 
-# ---------------------------------------------------------------------------
 # An OUTER cancellation (gateway shutdown) settles the batch, not leaks it
-# ---------------------------------------------------------------------------
 
 
 class TestOuterCancellationSettlesTheBatch:
@@ -1041,9 +1095,80 @@ class TestOuterCancellationSettlesTheBatch:
                 await asyncio.wait(held, timeout=_BARRIER_CEILING_SECS)
 
 
-# ---------------------------------------------------------------------------
+class TestCancelledBatchLeavesNoUnretrievedException:
+    """A cancelled batch is an outcome the prewarm handles, so it must not reach the
+    loop's exception handler. ``asyncio.gather`` records a requested cancellation with
+    ``set_exception(CancelledError())``; left unread, GC logs ``_GatheringFuture
+    exception was never retrieved`` and ``crash_guard`` writes a false ``ASYNCIO
+    UNHANDLED`` record to ``crash.log``. Both ways a batch is cancelled --
+    the budget and an outer cancel -- are covered."""
+
+    @staticmethod
+    async def _handler_reports(run) -> list[str]:
+        import asyncio
+        import gc
+
+        loop = asyncio.get_running_loop()
+        seen: list[str] = []
+        previous = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, ctx: seen.append(ctx.get("message", "")))
+        try:
+            await run()
+            # The batch is unreachable once the prewarm returned; collect it so an
+            # unread exception is reported now, inside this handler.
+            gc.collect()
+            await asyncio.sleep(0)
+        finally:
+            loop.set_exception_handler(previous)
+        return seen
+
+    @staticmethod
+    def _hang_on_fetch(monkeypatch, started):
+        import asyncio
+
+        async def _hang_fetch(git_url, branch, dest, log_lines, *, clone_env, sandbox_mode, **kw):
+            Path(dest).mkdir(parents=True, exist_ok=True)
+            started.set()
+            await asyncio.Event().wait()  # a git step that never finishes on its own
+
+        monkeypatch.setattr(reg_mod, "_git_fetch_branch", _hang_fetch)
+
+    @pytest.mark.asyncio
+    async def test_a_budget_cancelled_batch_reports_nothing(self, monkeypatch):
+        import asyncio
+
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        self._hang_on_fetch(monkeypatch, asyncio.Event())
+        monkeypatch.setattr(reg_mod, "_PREWARM_BATCH_BUDGET", 0.2)
+
+        async def _run() -> None:
+            fetched = await await_until(
+                asyncio.ensure_future(_prewarm_owner_tier_store_assets(reg, [_entry()]))
+            )
+            assert fetched == 0
+
+        assert await self._handler_reports(_run) == []
+
+    @pytest.mark.asyncio
+    async def test_an_outer_cancelled_batch_reports_nothing(self, monkeypatch):
+        import asyncio
+
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        started = asyncio.Event()
+        self._hang_on_fetch(monkeypatch, started)
+        monkeypatch.setattr(reg_mod, "_PREWARM_BATCH_BUDGET", 3600.0)
+
+        async def _run() -> None:
+            task = asyncio.ensure_future(_prewarm_owner_tier_store_assets(reg, [_entry()]))
+            await await_until(started)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await await_until(task)
+
+        assert await self._handler_reports(_run) == []
+
+
 # The row cap bounds preprocessing, not just task creation
-# ---------------------------------------------------------------------------
 
 
 class TestRowCapBoundsPreprocessing:
@@ -1116,9 +1241,7 @@ class TestRowCapBoundsPreprocessing:
         assert len(reads) == 15, "with the cap lifted every row is read"
 
 
-# ---------------------------------------------------------------------------
 # Persist before publish, and the row cap counts rows EXAMINED
-# ---------------------------------------------------------------------------
 
 
 class TestPersistBeforePublish:
@@ -1195,3 +1318,92 @@ class TestTheRowCapCountsExaminedRows:
         ]
         await _prewarm_owner_tier_store_assets(reg, rows)
         assert len(looked) == 6
+
+
+# An index longer than the cap is examined as a moving window
+
+
+class TestThePrewarmWindowMoves:
+    """Each batch of an index longer than ``_PREWARM_MAX_ROWS`` starts where the
+    previous one stopped and wraps, so every row of an unchanged index is examined
+    within ``ceil(rows / cap)`` fresh fetches while one batch still examines at most
+    the cap. With fetches that finish, each examined cold row lands."""
+
+    @staticmethod
+    def _rows(count: int) -> list[dict[str, Any]]:
+        return [
+            _entry(
+                name=f"app-{i}", gitUrl=f"{SIBLING[:-4]}-{i}.git", repo=f"{SIBLING[:-4]}-{i}.git"
+            )
+            for i in range(count)
+        ]
+
+    @staticmethod
+    def _warm_on_fetch(monkeypatch) -> tuple[list[str], list[str]]:
+        """A fetch that lands and makes its row warm, plus a spy on rows examined."""
+        warm: list[str] = []
+        examined: list[str] = []
+        monkeypatch.setattr(reg_mod, "_read_manifest_cache", lambda entry: {"name": entry["name"]})
+
+        def _warm(entry, manifest):
+            examined.append(entry["name"])
+            return entry["name"] in warm
+
+        monkeypatch.setattr(reg_mod, "_store_assets_warm", _warm)
+
+        async def _fetch(entry, registry_name):
+            warm.append(entry["name"])
+            return True
+
+        monkeypatch.setattr(reg_mod, "_fetch_owner_tier_store_assets", _fetch)
+        return warm, examined
+
+    @pytest.mark.asyncio
+    async def test_every_row_of_a_longer_index_is_reached_within_ceil_rows_over_cap(
+        self, monkeypatch
+    ):
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        monkeypatch.setattr(reg_mod, "_PREWARM_MAX_ROWS", 3)
+        warm, examined = self._warm_on_fetch(monkeypatch)
+        rows = self._rows(7)
+
+        for _ in range(3):  # ceil(7 / 3)
+            examined.clear()
+            await _prewarm_owner_tier_store_assets(reg, rows)
+            assert len(examined) <= 3, examined
+
+        assert sorted(warm) == sorted(r["name"] for r in rows), warm
+        assert len(warm) == len(set(warm)), "no row is fetched twice"
+
+    @pytest.mark.asyncio
+    async def test_the_window_wraps_past_the_end_of_the_index(self, monkeypatch):
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        monkeypatch.setattr(reg_mod, "_PREWARM_MAX_ROWS", 3)
+        _warm, examined = self._warm_on_fetch(monkeypatch)
+        rows = self._rows(4)
+
+        seen: list[list[str]] = []
+        for _ in range(3):
+            examined.clear()
+            await _prewarm_owner_tier_store_assets(reg, rows)
+            seen.append(list(examined))
+
+        assert seen == [
+            ["app-0", "app-1", "app-2"],
+            ["app-3", "app-0", "app-1"],
+            ["app-2", "app-3", "app-0"],
+        ]
+
+    @pytest.mark.asyncio
+    async def test_an_index_that_fits_the_cap_keeps_no_position(self, monkeypatch):
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        monkeypatch.setattr(reg_mod, "_PREWARM_MAX_ROWS", 3)
+        _warm, examined = self._warm_on_fetch(monkeypatch)
+        await _prewarm_owner_tier_store_assets(reg, self._rows(7))
+        assert reg_mod._PREWARM_NEXT_ROW, "a longer index keeps its position"
+
+        examined.clear()
+        await _prewarm_owner_tier_store_assets(reg, self._rows(2))
+
+        assert examined == ["app-0", "app-1"], "a fitting index starts at the top"
+        assert reg_mod._PREWARM_NEXT_ROW == {}

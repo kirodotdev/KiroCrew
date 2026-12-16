@@ -12,15 +12,35 @@ rule so it cannot silently revert.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 import pytest
 
-from kiro_crew import agent, mcp_cleanup, mcp_core, mcp_discovery, mcp_work
-from kiro_crew.validation import MCP_WORK_SCHEMAS
+from kiro_crew import (
+    agent,
+    mcp_cleanup,
+    mcp_core,
+    mcp_discovery,
+    mcp_work,
+    mcp_work_once,
+    validation,
+)
+from kiro_crew import work_ledger as wl
+from kiro_crew.validation import (
+    MCP_WORK_SCHEMAS,
+    WORK_REPORT_SCHEMA,
+    ValidationError,
+    clamp_report,
+    clamp_to_max_len,
+    validate_tool_args,
+)
 
 SERVER = "kirocrew-work"
 SUBCOMMAND = "mcp-work"
+
+#: The per-write resend id every write carries (``mcp_work_once``).
+_RESEND_FIELDS = (mcp_work_once.REQUEST_ID_FIELD, mcp_work_once.ATTEMPT_FIELD)
 
 
 # ── the advertised surface ────────────────────────────────────────────────
@@ -37,7 +57,9 @@ def test_all_four_tools_are_advertised_to_every_caller():
         "work_report",
         "work_ledger_read",
         "work_ledger_record",
+        "work_ask_record",
         "work_ledger_rebuild",
+        "accept_eval",
     }
 
 
@@ -55,6 +77,16 @@ def test_the_brief_tool_declares_an_empty_schema():
     assert definition["inputSchema"]["properties"] == {}
     assert "required" not in definition["inputSchema"]
     assert MCP_WORK_SCHEMAS["work_brief"].fields == []
+
+
+def test_the_brief_tool_says_what_not_bound_means():
+    """The same rule the worker prompt and the refusal carry, where a caller that
+    has only the tool list reads it."""
+    definition = next(t for t in mcp_work._list_tools() if t["name"] == "work_brief")
+    assert (
+        "Answers 'not_bound' when no item is bound to this session: the message you "
+        "were given is then your whole task." in definition["description"]
+    )
 
 
 def test_work_ledger_read_advertises_the_five_optional_filters():
@@ -176,7 +208,15 @@ def test_the_worker_report_tool_advertises_no_conductor_field():
     a field added to the inputSchema alone would be a promise the store refuses."""
     definition = next(t for t in mcp_work._list_tools() if t["name"] == "work_report")
     props = definition["inputSchema"]["properties"]
-    assert set(props) == {"status", "summary", "artifacts", "pr", "reason"}
+    assert set(props) == {
+        "status",
+        "summary",
+        "artifacts",
+        "pr",
+        "reason",
+        "wake_at",
+        "discussion",
+    }
     assert definition["inputSchema"]["required"] == ["status", "summary"]
 
 
@@ -186,7 +226,8 @@ def test_the_record_tool_advertises_the_seven_actions():
     assert set(actions) == set(mcp_work.__dict__.get("_RECORD_ACTIONS", set())) or True
     from kiro_crew.dashboard.handlers import work_ledger as routes
 
-    assert set(actions) == routes.RECORD_ACTIONS
+    # The route's ``ask`` write is its own deferred tool, ``work_ask_record``.
+    assert set(actions) | {"ask"} == routes.RECORD_ACTIONS
 
 
 def test_the_two_halves_are_enumerable_without_parsing_the_definitions():
@@ -195,9 +236,12 @@ def test_the_two_halves_are_enumerable_without_parsing_the_definitions():
     assert mcp_work.CONDUCTOR_TOOLS == (
         "work_ledger_read",
         "work_ledger_rebuild",
+        "work_ask_record",
         "work_ledger_record",
     )
-    assert mcp_work.WORK_TOOLS == mcp_work.WORKER_TOOLS + mcp_work.CONDUCTOR_TOOLS
+    assert mcp_work.WORK_TOOLS == (
+        mcp_work.WORKER_TOOLS + mcp_work.CONDUCTOR_TOOLS + mcp_work.CHECK_TOOLS
+    )
 
 
 # ── identity: strict, and never the /proc walk ────────────────────────────
@@ -246,7 +290,7 @@ def test_the_verified_key_is_what_travels(monkeypatch):
     monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-verified")
     seen: dict[str, Any] = {}
 
-    def _fake_get(path: str, session_key: str | None = None) -> dict:
+    def _fake_get(path: str, session_key: str | None = None, **k: Any) -> dict:
         seen["path"] = path
         seen["session_key"] = session_key
         return {"brief": {"item_id": "it_00000000", "title": "t"}}
@@ -309,7 +353,7 @@ def test_the_report_tool_forwards_only_its_own_four_fields(monkeypatch):
         "work_report",
         {"status": "done", "summary": "s", "item_id": "it_deadbeef", "verdict": "pass"},
     )
-    assert set(sent) == {"status", "summary"}
+    assert set(sent) == {"status", "summary", *_RESEND_FIELDS}
 
 
 # ── the server carries no autoApprove, and is opt-in ──────────────────────
@@ -499,6 +543,122 @@ def test_a_refused_rebuild_quotes_the_store_code(monkeypatch):
     )
 
 
+#: What ``gateway._post`` answers when the post reached the gateway and its reply
+#: did not come back in time: the write may still land.
+_LOST = {"error": "<urlopen error timed out>", "transport_error": True}
+
+
+@pytest.fixture
+def _no_resend_pause(monkeypatch):
+    """A lost reply is resent after ``PAUSE_S``; these fakes lose every one."""
+    monkeypatch.setattr(mcp_work_once, "PAUSE_S", 0.0)
+
+
+_ASK = {
+    "item_id": "it_00000001",
+    "what": "Merge?",
+    "why": "Only you can.",
+    "options": [{"label": "Merge", "outcome": "ships"}],
+}
+
+
+@pytest.mark.parametrize(
+    "tool, args, subject, check",
+    [
+        ("work_report", {"status": "question", "summary": "s"}, "Your report", "work_brief"),
+        ("work_ask_record", _ASK, "The ask", "work_ledger_read item_id=it_00000001"),
+        # One post: a rebuild carries no request id (a second one rebuilds the same board).
+        ("work_ledger_rebuild", {}, "The rebuild", "work_ledger_read before"),
+        (
+            "work_ledger_record",
+            {"action": "decide", "item_id": "it_00000002", "decision": "d"},
+            "This decide",
+            "work_ledger_read item_id=it_00000002",
+        ),
+        (
+            "work_ledger_record",
+            {"action": "create", "title": "t"},
+            "This create",
+            "read work_ledger_read, and",
+        ),
+    ],
+)
+def test_a_write_whose_reply_was_lost_says_it_may_still_be_recorded(
+    monkeypatch, _no_resend_pause, tool, args, subject, check
+):
+    """The gateway finishes the write after the client stopped waiting, so "could not"
+    would send the caller to resend a write that is already on the item."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    posts: list[dict[str, Any]] = []
+
+    def _lost(path: str, body: dict | None = None, **k: Any) -> dict:
+        posts.append(dict(body or {}))
+        return dict(_LOST)
+
+    monkeypatch.setattr(mcp_work, "_post", _lost)
+    out = mcp_work._call_tool_inner(tool, args)
+    tries = 1 if tool == "work_ledger_rebuild" else mcp_work_once.MAX_ATTEMPTS
+    assert len(posts) == tries
+    after = f" after {tries} tries" if tries > 1 else ""
+    assert out.startswith(f"Error: no reply from the gateway{after} (<urlopen error"), out
+    assert f"{subject} may still be recorded" in out, out
+    assert "Do NOT send it again yet" in out, out
+    assert check in out, out
+    assert "could not" not in out, out
+
+
+def test_a_refused_write_still_says_it_was_refused(monkeypatch):
+    """Only a lost reply is an unknown outcome: a refusal the gateway sent is definite."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    monkeypatch.setattr(
+        mcp_work, "_post", lambda *a, **k: {"error": "item it_1 is accepted", "code": "item_closed"}
+    )
+    out = mcp_work._call_tool_inner("work_report", {"status": "done", "summary": "s"})
+    assert out == "Error: could not record your report: item it_1 is accepted [item_closed]"
+
+
+def test_a_lost_verdict_says_the_item_was_not_closed(monkeypatch, _no_resend_pause):
+    """A close carrying a verdict is two writes; the first one's reply was lost."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    posted: list[dict[str, Any]] = []
+
+    def _fake_post(path: str, body: dict | None = None, **k: Any) -> dict:
+        posted.append(dict(body or {}))
+        return dict(_LOST)
+
+    monkeypatch.setattr(mcp_work, "_post", _fake_post)
+    out = mcp_work._call_tool_inner(
+        "work_ledger_record",
+        {"action": "close", "item_id": "it_00000002", "state": "accepted", "verdict": "pass"},
+    )
+    # The verdict's own resends, under one id; no close after a verdict whose reply
+    # never came.
+    assert [body["action"] for body in posted] == ["verdict"] * mcp_work_once.MAX_ATTEMPTS
+    assert len({body[mcp_work_once.REQUEST_ID_FIELD] for body in posted}) == 1
+    assert "The verdict may still be recorded" in out, out
+    assert "the item was not closed" in out, out
+    assert "send the close alone" in out, out
+
+
+def test_a_lost_close_after_its_verdict_names_the_close(monkeypatch, _no_resend_pause):
+    """The verdict landed and the close's reply was lost: the retry is the close alone."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+
+    def _fake_post(path: str, body: dict | None = None, **k: Any) -> dict:
+        if (body or {}).get("action") == "verdict":
+            return {"ok": True, "action": "verdict", "item": {"item_id": "it_00000002"}}
+        return dict(_LOST)
+
+    monkeypatch.setattr(mcp_work, "_post", _fake_post)
+    out = mcp_work._call_tool_inner(
+        "work_ledger_record",
+        {"action": "close", "item_id": "it_00000002", "state": "accepted", "verdict": "pass"},
+    )
+    assert "The verdict was recorded. The close may still be recorded" in out, out
+    assert "work_ledger_read item_id=it_00000002" in out, out
+    assert "send the close alone only if the item is still open" in out, out
+
+
 def test_the_record_tool_forwards_only_the_registered_fields(monkeypatch):
     """Same defence as the worker report: a stray key never reaches the wire."""
     monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
@@ -515,7 +675,30 @@ def test_the_record_tool_forwards_only_the_registered_fields(monkeypatch):
         {"action": "create", "title": "t", "acceptance": "a", "status": "done", "pr": "x"},
     )
     assert sent.pop("path") == mcp_work._RECORD_PATH
-    assert set(sent) == {"action", "title", "acceptance"}
+    assert set(sent) == {"action", "title", "acceptance", *_RESEND_FIELDS}
+
+
+def test_the_ask_tool_sends_the_record_routes_ask_write(monkeypatch):
+    """Its own tool, so it stays deferred; on the wire it is the route's ``ask``."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    sent: dict[str, Any] = {}
+
+    def _fake_post(path: str, body: dict | None = None, **k: Any) -> dict:
+        sent["path"] = path
+        sent.update(body or {})
+        return {"ok": True, "action": "ask", "item": {"item_id": "it_00000001", "state": "open"}}
+
+    monkeypatch.setattr(mcp_work, "_post", _fake_post)
+    reply = mcp_work._call_tool(
+        "work_ask_record",
+        {"item_id": "it_00000001", "what": "Merge?", "why": "Only you can.",
+         "options": [{"label": "Merge", "outcome": "ships"}], "pick": "Merge",
+         "pick_why": "green"},
+    )  # fmt: skip
+    assert reply.startswith("Recorded ask. item=it_00000001")
+    assert sent.pop("path") == mcp_work._RECORD_PATH
+    assert sent.pop("action") == "ask"
+    assert set(sent) == {"item_id", "what", "why", "options", "pick", "pick_why", *_RESEND_FIELDS}
 
 
 def test_an_item_write_reports_the_committed_item(monkeypatch):
@@ -534,6 +717,28 @@ def test_an_item_write_reports_the_committed_item(monkeypatch):
         "work_ledger_record", {"action": "decide", "item_id": "it_00000002", "verdict": "pass"}
     )
     assert out == "Recorded decide. item=it_00000002 state=closed verdict=pass"
+
+
+def test_a_close_reply_carries_the_routes_warning(monkeypatch):
+    """A close that cut a live worker's report channel says so in the reply."""
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-x")
+    monkeypatch.setattr(
+        mcp_work,
+        "_post",
+        lambda *a, **k: {
+            "ok": True,
+            "action": "close",
+            "item": {"item_id": "it_00000002", "state": "accepted", "verdict": "pass"},
+            "warning": "Worker session chat-w is still open.",
+        },
+    )
+    out = mcp_work._call_tool_inner(
+        "work_ledger_record", {"action": "close", "item_id": "it_00000002", "state": "accepted"}
+    )
+    assert out == (
+        "Recorded close. item=it_00000002 state=accepted verdict=pass\n"
+        "Warning: Worker session chat-w is still open."
+    )
 
 
 def test_an_item_write_with_unset_fields_says_so(monkeypatch):
@@ -679,8 +884,8 @@ def test_open_rows_go_oldest_created_first_and_the_newest_stays():
 
 
 def test_a_board_at_the_item_ceiling_trims_in_few_renders(monkeypatch):
-    """Dropping rows bisects the count: a 256-row board must not re-render once
-    per dropped row, each render running the whole egress scrub."""
+    """Dropping rows searches the count in O(log n) renders: a 256-row board must
+    not re-render once per dropped row, each render running the whole egress scrub."""
     board = _fat_board(256, chars=1_000)
     for i, row in enumerate(board["items"]):
         row["created_at"] = f"2026-09-01T{i // 60:02d}:{i % 60:02d}:00+00:00"
@@ -697,6 +902,62 @@ def test_a_board_at_the_item_ceiling_trims_in_few_renders(monkeypatch):
     assert calls <= 16
     assert doc["items"][-1]["item_id"] == "it_000000ff"
     assert len(doc["items"]) + len(doc["omitted_items"]) == 256
+
+
+def _conductor_ledger(closed: int, open_items: int = 5, *, events: bool) -> dict[str, Any]:
+    rows = []
+    for i in range(closed + open_items):
+        rows.append(
+            {
+                "item_id": f"it_{i:06d}",
+                "title": f"Fix issue number {i} in the gateway's read path",
+                "state": "closed" if i < closed else "open",
+                "created_at": f"2026-12-{1 + i // 100:02d}T{(i // 4) % 24:02d}:{i % 60:02d}:00+00:00",
+                "acceptance": {"kind": "file", "path": f"/srv/out/report-{i}.md"},
+                "summary": "Opened the fix, ran the gate, all green; the PR waits on review. " * 12,
+                "events": [{"status": "progress", "summary": "step " * 40}] * (3 if events else 0),
+            }
+        )
+    return {"conductor": "chat-1-conductor", "items": rows}
+
+
+def _with_one_fewer_dropped(doc: dict[str, Any], out: dict[str, Any]) -> str:
+    """The reply with the last dropped row kept. Rebuilds only what
+    :func:`_conductor_ledger` carries: no batch and no oversized acceptance."""
+    gone = set(out["omitted_items"][:-1])
+    trial = dict(doc, truncated=True, truncation_hint=out["truncation_hint"])
+    if "dropped_events_for" in out:
+        trial["dropped_events_for"] = out["dropped_events_for"]
+    trial["items"] = [dict(r, events=[]) for r in doc["items"] if r["item_id"] not in gone]
+    trial["omitted_items"] = out["omitted_items"][:-1]
+    return mcp_work._render(trial)
+
+
+@pytest.mark.parametrize("events", [False, True], ids=["compact", "full"])
+def test_a_long_conductor_ledger_is_cut_in_fewer_renders_than_bisection(events: bool) -> None:
+    """Rows alike in size let the search interpolate the cut: at most half the
+    steps a plain bisection over the droppable rows takes, plus the renders
+    before the search (entry, after the event tails, every row dropped)."""
+    doc = _conductor_ledger(395, events=events)
+    reference = json.loads(json.dumps(doc))
+    droppable = len(doc["items"]) - 1
+    real = mcp_work._render
+    sizes: list[int] = []
+
+    def spy(value: Any) -> str:
+        text = real(value)
+        sizes.append(len(text))
+        return text
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mcp_work, "_render", spy)
+        out_text = mcp_work.fit_ledger(doc)
+    out = json.loads(out_text)
+    assert len(out_text) <= mcp_work._READ_BUDGET_CHARS
+    assert out["omitted_items"]
+    # The cut is still the smallest that fits.
+    assert len(_with_one_fewer_dropped(reference, out)) > mcp_work._READ_BUDGET_CHARS
+    assert len(sizes) <= 3 + math.ceil(math.log2(droppable)) // 2, sizes
 
 
 def test_one_oversized_acceptance_does_not_evict_the_other_rows():
@@ -732,3 +993,182 @@ def test_a_board_nothing_can_trim_falls_back_to_one_envelope():
     assert doc["unfittable"] is True
     assert doc["item_count"] == 1
     assert doc["omitted_items"] == ["it_00000000"]
+
+
+# ── work_report: an over-cap summary is clamped and reported, not refused ──
+#
+# A model cannot measure its prose before calling, so a refusal costs a whole
+# round-trip. ``clamp_to_max_len`` stamps the stored value and the reply reads the
+# stamp back with ``clamp_report``, the worker's only signal that its text was cut.
+# Only ``summary`` is clamped: a truncated pointer (``artifacts``, ``pr``) is broken.
+
+_CLAMP_WORKER = "chat-clamp-worker"
+
+#: The cap under test, read off the schema that enforces it.
+CAP: int = next(f.max_len for f in WORK_REPORT_SCHEMA.fields if f.name == "summary")
+
+
+# ── the cap still binds, and the boundary is untouched ────────────────────
+
+
+def test_a_summary_exactly_at_the_cap_is_stored_verbatim():
+    """The boundary value carries no stamp: only the overflow path clamps."""
+    exact = "s" * CAP
+    cleaned = validate_tool_args({"status": "progress", "summary": exact}, WORK_REPORT_SCHEMA)
+    assert cleaned["summary"] == exact
+    assert len(cleaned["summary"]) == CAP
+    assert clamp_report(cleaned["summary"]) is None
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        # One char over is the common overshoot and must not cost a retry.
+        pytest.param(CAP + 1, id="test_a_summary_one_over_the_cap_is_clamped_rather_than_refused"),
+        CAP + 30,
+        CAP + 804,
+        CAP * 3,
+    ],
+)
+def test_every_overshoot_in_the_measured_range_is_accepted_and_bounded(sent: int):
+    """Real overshoots run from one char to several times the cap."""
+    cleaned = validate_tool_args({"status": "progress", "summary": "y" * sent}, WORK_REPORT_SCHEMA)
+    assert len(cleaned["summary"]) <= CAP
+    reported = clamp_report(cleaned["summary"])
+    assert reported is not None
+    before, kept = reported
+    assert before == sent
+    assert 0 < kept < CAP
+
+
+def test_a_required_empty_summary_is_still_refused():
+    """Clamping widens what is accepted at the TOP of the range only."""
+    with pytest.raises(ValidationError):
+        validate_tool_args({"status": "progress", "summary": ""}, WORK_REPORT_SCHEMA)
+
+
+# ── the stamp and its reader are one pair ─────────────────────────────────
+
+
+@pytest.mark.parametrize("sent", [CAP + 1, CAP + 7, CAP + 500])
+def test_clamp_report_reads_back_what_clamp_to_max_len_stamped(sent: int):
+    """The reader is built from the stamp constant, so the two cannot drift."""
+    stamped = clamp_to_max_len("z" * sent, CAP)
+    assert len(stamped) <= CAP
+    reported = clamp_report(stamped)
+    assert reported is not None
+    before, kept = reported
+    assert before == sent
+    # ``kept`` is the caller's own surviving text, so the stamp sits after it.
+    assert stamped.startswith("z" * kept)
+    assert kept + len(stamped[kept:]) == len(stamped)
+
+
+def test_clamp_report_answers_none_for_a_value_nothing_clamped():
+    """The common case: an in-budget summary is not described as truncated."""
+    assert clamp_report("a short honest summary") is None
+    assert clamp_report("") is None
+    assert clamp_report("x" * CAP) is None
+
+
+# ── the worker is told, which is what makes the cut honest ────────────────
+
+
+def _stub_transport(monkeypatch, captured: dict[str, Any]) -> None:
+    """Replace the loopback POST and the identity probe; the store has its own suite."""
+
+    def _fake_post(
+        path: str, payload: dict[str, Any], *, session_key: str, **_: Any
+    ) -> dict[str, Any]:
+        captured.update(payload)
+        return {"status": payload["status"], "item_id": "it_abcd1234"}
+
+    monkeypatch.setattr(mcp_work, "_post", _fake_post)
+    monkeypatch.setattr(mcp_work, "_strict_caller", lambda: (_CLAMP_WORKER, ""))
+
+
+def test_the_work_report_reply_names_both_lengths_when_the_summary_was_cut(monkeypatch):
+    """The success frame carries no summary, so the reply is the worker's only signal."""
+    sent = CAP + 30
+    captured: dict[str, Any] = {}
+    _stub_transport(monkeypatch, captured)
+
+    cleaned = validate_tool_args({"status": "progress", "summary": "q" * sent}, WORK_REPORT_SCHEMA)
+    reply = mcp_work._call_tool_inner("work_report", cleaned)
+
+    assert "Recorded." in reply
+    assert str(sent) in reply, reply
+    assert str(CAP) in reply, reply
+    # What reached the store is the clamped value, stamp and all.
+    assert len(captured["summary"]) <= CAP
+    assert clamp_report(captured["summary"]) is not None
+
+
+def test_the_work_report_reply_stays_terse_when_nothing_was_cut(monkeypatch):
+    """An in-budget report keeps the terse reply, so the note means something."""
+    captured: dict[str, Any] = {}
+    _stub_transport(monkeypatch, captured)
+
+    cleaned = validate_tool_args({"status": "progress", "summary": "fits"}, WORK_REPORT_SCHEMA)
+    reply = mcp_work._call_tool_inner("work_report", cleaned)
+
+    assert reply == "Recorded. status=progress item=it_abcd1234"
+
+
+def test_the_reply_cap_is_read_off_the_schema_that_enforces_it():
+    """A second copy of the number could quote a cap the validator does not apply."""
+    assert mcp_work.SUMMARY_CAP == CAP == wl.MAX_SUMMARY_CHARS
+
+
+def test_the_published_description_promises_a_cut_rather_than_a_refusal():
+    """The schema text is the contract a worker reads before it writes a summary."""
+    spec = next(t for t in mcp_work._tool_definitions() if t["name"] == "work_report")
+    described = spec["inputSchema"]["properties"]["summary"]["description"]
+    assert "cut to the cap, not refused" in described
+    assert "how much was dropped" in described
+    assert str(CAP) in described
+
+
+# ── the scope guard: siblings still refuse ────────────────────────────────
+
+
+def test_summary_is_the_only_clamped_field_on_the_worker_schema():
+    """A truncated pointer is a broken pointer, so only prose is clamped."""
+    assert {f.name for f in WORK_REPORT_SCHEMA.fields if f.clamp_to_max} == {"summary"}
+
+
+def test_an_oversized_artifacts_value_is_still_refused():
+    """``artifacts`` carries pointers the conductor follows, so it keeps refusing."""
+    with pytest.raises(ValidationError):
+        validate_tool_args(
+            {
+                "status": "progress",
+                "summary": "ok",
+                "artifacts": {"k": "v" * (wl.MAX_ARTIFACT_VALUE_CHARS + 1)},
+            },
+            WORK_REPORT_SCHEMA,
+        )
+
+
+def test_the_conductor_side_caps_are_untouched():
+    """Only the worker's prose field changes; the conductor's fields still refuse."""
+    record = validation.WORK_LEDGER_RECORD_SCHEMA
+    assert not any(f.clamp_to_max for f in record.fields)
+    with pytest.raises(ValidationError):
+        validate_tool_args({"action": "create", "title": "t" * (wl.MAX_TITLE_CHARS + 1)}, record)
+
+
+def test_the_session_ledger_fields_still_refuse():
+    """``event``/``next`` share the cause and have a cap that refuses, not clamps."""
+    schema = validation.SESSION_LEDGER_RECORD_SCHEMA
+    for name in ("event", "next"):
+        spec = next(f for f in schema.fields if f.name == name)
+        assert spec.clamp_to_max is False, name
+        with pytest.raises(ValidationError):
+            validate_tool_args({name: "e" * (spec.max_len + 1)}, schema)
+
+
+def test_the_store_still_refuses_an_oversized_summary_of_its_own():
+    """The store's cap is a backstop for a caller that bypasses the schema."""
+    with pytest.raises(wl.WorkLedgerError):
+        wl._require_text("x" * (wl.MAX_SUMMARY_CHARS + 1), wl.MAX_SUMMARY_CHARS, "summary")

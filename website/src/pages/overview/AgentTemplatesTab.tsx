@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileCode2, MessageSquare, UserPlus, Copy, Trash2, Lock, Plus, X, MoreHorizontal, ToggleLeft, ToggleRight, Star } from 'lucide-react'
 import { useAppDispatch } from '../../store'
 import { createSlot } from '../../store/chatSlice'
 import { api, ApiError } from '../../api/client'
 import { defaultAgentQuery, type DefaultAgentReadout } from '../../api/defaultAgentQuery'
-import { Btn, Badge, SearchInput, EmptyState, PanelSectionHeader } from '../../components/ui'
+import { Btn, Badge, SearchInput, EmptyState, PanelSectionHeader, Textarea } from '../../components/ui'
 import Modal from '../../components/Modal'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../components/ui/dropdown-menu'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -17,11 +17,16 @@ import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
 import { useListDetailView } from '../../hooks/useListDetailView'
 import { useAvailableModels } from '../../hooks/useAvailableModels'
+import { useScrollEdgesY } from '../../hooks/useScrollEdges'
+import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
 import { parseErrorCode, parseErrorField } from '../../utils/errorReport'
-import { defaultLookFor } from '../../lib/avatarPoses'
 import { errMessage } from '../../utils/thunkError'
 import { templateSourceKind } from '../../lib/templateSource'
+import { queryReadFailed } from '../../utils/queryReadFailed'
 import { i18nT } from '../../i18n/t'
+import UnlistedSpecFiles, { type UnlistedSpec } from './UnlistedSpecFiles'
+import EnrollAsBotDialog from './EnrollAsBotDialog'
+import { TEMPLATE_PARAM } from './agentTemplateLink'
 
 /** One row of `GET /api/agents/templates`: the discovery record plus the two
  *  facts a management page needs — whether it may be edited here, and what
@@ -49,13 +54,13 @@ export interface TemplateRow {
 }
 
 export interface TemplateReference {
-  kind: 'crew' | 'default' | 'schedule' | 'folder' | 'webhook' | 'private_copy'
+  kind: 'crew' | 'default' | 'conductor' | 'schedule' | 'folder' | 'webhook' | 'private_copy'
   id: string
   label: string
 }
 
-/** `GET /api/agents/detail/{name}`: the spec passed through, plus the two
- *  computed views (`skills`, `unmanaged_skills`) over `resources`. */
+/** `GET /api/agents/detail/{name}`: the spec passed through, computed skill
+ *  views over `resources`, and whether the saved spec's KAS projection lists tools. */
 interface TemplateDetail {
   name?: string
   description?: string
@@ -67,6 +72,7 @@ interface TemplateDetail {
   mcpServers?: unknown
   skills?: string[]
   unmanaged_skills?: string[]
+  session_lists_tools?: boolean
 }
 
 /** The editable definition. `allowed` mirrors `allowedTools`: the tools the
@@ -85,11 +91,20 @@ const PANE_SHELL_CLASS = 'flex gap-3 -mx-2 md:mx-0 h-[calc(100vh-212px)] support
 
 const strList = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
 
+/** `tools` as an editable list. `"*"` as the whole value means every tool, the
+ *  same as `["*"]` (agent-spec-fields.md), so it is read as that list: the editor
+ *  shows it, and an edit to the list keeps it instead of dropping it. */
+const toolList = (v: unknown): string[] => v === '*' ? ['*'] : strList(v)
+
+/** Whether a tool list names any tool, read as the backend's `spec_lists_tools`
+ *  reads it, so this page and the chat's no-tools notice agree. */
+const listsTools = (tools: readonly string[]) => tools.some(t => t !== '')
+
 const draftFrom = (d: TemplateDetail): Draft => ({
   description: typeof d.description === 'string' ? d.description : '',
   model: typeof d.model === 'string' ? d.model : '',
   prompt: typeof d.prompt === 'string' ? d.prompt : '',
-  tools: strList(d.tools),
+  tools: toolList(d.tools),
   allowed: strList(d.allowedTools),
 })
 
@@ -138,6 +153,7 @@ const referenceKindLabel = (kind: TemplateReference['kind']): string => {
   switch (kind) {
     case 'crew': return i18nT('pages.overview.agentTemplatesTab.ref_crewmate')
     case 'default': return i18nT('pages.overview.agentTemplatesTab.ref_default')
+    case 'conductor': return i18nT('pages.overview.agentTemplatesTab.ref_conductor')
     case 'schedule': return i18nT('pages.overview.agentTemplatesTab.ref_schedule')
     case 'folder': return i18nT('pages.overview.agentTemplatesTab.ref_folder')
     case 'webhook': return i18nT('pages.overview.agentTemplatesTab.ref_webhook')
@@ -158,6 +174,22 @@ const referencesIn = (body: string): TemplateReference[] => {
   }
 }
 
+/** What a `409 name_taken` names when no row is labelled with the refused
+ *  name: a file the list does not show (its `unlisted` entry), or a listed
+ *  file whose row carries the name the file declares (`listed`). */
+const nameHolderIn = (body: string): { file: string; row: string } => {
+  try {
+    const parsed = JSON.parse(body) as { unlisted?: { filename?: unknown }; listed?: { filename?: unknown; name?: unknown } }
+    if (typeof parsed.unlisted?.filename === 'string') return { file: parsed.unlisted.filename, row: '' }
+    if (typeof parsed.listed?.filename === 'string' && typeof parsed.listed.name === 'string') {
+      return { file: parsed.listed.filename, row: parsed.listed.name }
+    }
+  } catch {
+    // Not JSON: the plain refusal.
+  }
+  return { file: '', row: '' }
+}
+
 /** Full literal keys, so extractors and the dead-key gate can see every one. */
 const READ_ONLY_LEAD_KEY = {
   package: 'pages.overview.agentTemplatesTab.read_only_lead_package',
@@ -176,7 +208,7 @@ const NATIVE_TOOL_NAMES = ['fs_read', 'fs_write', 'execute_bash', 'use_aws', 'gr
  * built-in agent without a hand-edited spec.
  */
 const CREW_CORE_SERVER = 'kirocrew-core'
-const CREW_SPAWN_TOOL_NAMES = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release'] as const
+const CREW_SPAWN_TOOL_NAMES = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release', 'spawn_stop'] as const
 const CREW_CORE_REF = `@${CREW_CORE_SERVER}`
 const CREW_SPAWN_TOOL_REFS: readonly string[] = CREW_SPAWN_TOOL_NAMES.map(name => `${CREW_CORE_REF}/${name}`)
 /** The family as one label, the tooltip of the one-click button that adds it. */
@@ -202,6 +234,8 @@ const referenceHref = (ref: TemplateReference): string | null => {
     case 'webhook': return '/webhooks'
     // Changed in the bar above this very list, so there is nowhere to drill.
     case 'default': return null
+    // No Settings row edits `agent.crew_mode_agent`; the row names that key instead.
+    case 'conductor': return null
     // `label` is the crew the copy belongs to; its Template pane is where a
     // private copy is edited, reset or published.
     case 'private_copy': return ref.label ? `/members?member=${encodeURIComponent(ref.label)}` : null
@@ -234,7 +268,9 @@ function ChipList({ items, onRemove, onToggle, marked, addLabel, addPlaceholder,
     <div className="flex flex-wrap gap-1.5">
       {items.map(item => {
         const isMarked = marked?.has(item)
-        const stateLabel = isMarked ? i18nT('pages.overview.agentTemplatesTab.tool_state_auto') : i18nT('pages.overview.agentTemplatesTab.tool_state_asks')
+        const stateLabel = isMarked ? i18nT('pages.overview.agentTemplatesTab.tool_state_auto')
+          : item === '*' ? i18nT('pages.overview.agentTemplatesTab.tool_state_wildcard')
+          : i18nT('pages.overview.agentTemplatesTab.tool_state_asks')
         // Two separate affordances, legible without the caption: the tool's name,
         // a worded state tag that IS the toggle, and a remove control set apart
         // by a divider so neither click can be mistaken for the other.
@@ -245,7 +281,7 @@ function ChipList({ items, onRemove, onToggle, marked, addLabel, addPlaceholder,
               <button
                 type="button"
                 className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-body text-[10.5px] cursor-pointer shadow-sm transition-all active:scale-[0.97] active:duration-75 ${isMarked ? 'bg-accent-subtle text-accent border-accent/40 hover:border-accent hover:bg-bg-hover' : 'bg-bg text-text border-border-strong hover:border-accent/40 hover:bg-bg-hover'}`}
-                title={isMarked ? i18nT('pages.overview.agentTemplatesTab.tool_auto_approved') : i18nT('pages.overview.agentTemplatesTab.tool_asks_first')}
+                title={isMarked ? i18nT('pages.overview.agentTemplatesTab.tool_auto_approved') : item === '*' ? stateLabel : i18nT('pages.overview.agentTemplatesTab.tool_asks_first')}
                 aria-label={`${item}: ${stateLabel}`}
                 aria-pressed={!!isMarked}
                 onClick={() => onToggle(item)}
@@ -321,6 +357,10 @@ export default function AgentTemplatesTab() {
 
   const [filter, setFilter] = useState('')
   const [selectedName, setSelectedName] = useState<string | null>(null)
+  // The live selection, for the delete's completion: it lands after an await,
+  // by which point the user may have opened another template.
+  const selectedNameRef = useRef(selectedName)
+  useEffect(() => { selectedNameRef.current = selectedName }, [selectedName])
   const [draft, setDraft] = useState<Draft | null>(null)
   const [baseline, setBaseline] = useState<Draft | null>(null)
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
@@ -331,7 +371,7 @@ export default function AgentTemplatesTab() {
   const [createViaDuplicate, setCreateViaDuplicate] = useState(false)
   const [blocked, setBlocked] = useState<{ name: string; references: TemplateReference[] } | null>(null)
 
-  const { data, isLoading, error, refetch } = useQuery<{ templates: TemplateRow[] }>({
+  const { data, isLoading, error, refetch } = useQuery<{ templates: TemplateRow[]; unlisted?: UnlistedSpec[]; agents_folder?: string }>({
     queryKey: ['agent-templates'],
     queryFn: () => api.agentTemplates(),
     // Templates are files another window, a package install or an editor can
@@ -339,6 +379,11 @@ export default function AgentTemplatesTab() {
     staleTime: 0,
   })
   const rows = useMemo(() => data?.templates ?? [], [data])
+  // Files the list cannot show that still take their names: without them a
+  // refused create has nothing on the tab to open, rename or delete.
+  const unlisted = useMemo(() => data?.unlisted ?? [], [data])
+  // Named by the server: KIRO_HOME and a pod gateway move it from ~/.kiro/agents.
+  const agentsFolder = data?.agents_folder ?? ''
   const selected = useMemo(() => rows.find(r => r.name === selectedName) ?? null, [rows, selectedName])
 
   const detailQuery = useQuery<TemplateDetail>({
@@ -361,9 +406,6 @@ export default function AgentTemplatesTab() {
     setDraft(d); setBaseline(d)
   }, [detailQuery.data, detailQuery.isFetching, dirty])
   const editable = !!selected && selected.read_only === null
-  // Enrolling creates a crewmate NAMED after the template, so that is the
-  // name that decides whether it has already happened.
-  const enrolled = !!selected && selected.used_by.some(u => u.kind === 'crew' && u.id === selected.name)
   const dirtyMessage = i18nT('pages.overview.agentTemplatesTab.discard_unsaved_changes')
   // The rail click belongs to the shell; it consults this guard before
   // unmounting the pane and taking an unsaved draft with it.
@@ -386,6 +428,11 @@ export default function AgentTemplatesTab() {
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['agent-templates'] })
   const writeErrorText = (e: unknown, name = ''): string => {
     const code = e instanceof ApiError ? parseErrorCode(e.body) : undefined
+    // A name no row is labelled with is said with the file that holds it:
+    // the "Files not shown" entry that frees it, or the row whose file it is.
+    const holder = code === 'name_taken' && e instanceof ApiError ? nameHolderIn(e.body) : { file: '', row: '' }
+    if (holder.row) return i18nT('pages.overview.agentTemplatesTab.err_name_taken_listed', { file: holder.file, name: holder.row })
+    if (holder.file) return i18nT('pages.overview.agentTemplatesTab.err_name_taken_unlisted', { file: holder.file })
     return code === 'template_read_only'
       ? i18nT('pages.overview.agentTemplatesTab.err_read_only')
       : code === 'name_taken' || code === 'name_bound'
@@ -455,9 +502,14 @@ export default function AgentTemplatesTab() {
       // The deleted template may have been dirty: drop its draft so the
       // auto-select guard lets the list pick a row again, and leave the detail
       // pane -- on a narrow viewport it would otherwise stay open over a
-      // hidden list with nothing selected and no Back control.
-      setDraft(null); setBaseline(null); setSaveError(null)
-      setSelectedName(null); setNotice(null); closeDetail(); invalidate()
+      // hidden list with nothing selected and no Back control. A template
+      // opened while the delete was in flight is the user's now: its draft
+      // and detail pane stay.
+      if (selectedNameRef.current === name) {
+        setDraft(null); setBaseline(null); setSaveError(null)
+        setSelectedName(null); setNotice(null); closeDetail()
+      }
+      invalidate()
       // One line of closure, in the slot the save bar uses; the list picks the
       // next row and this rides over its (clean) detail for a few seconds, so
       // it names what went, not the row now on screen.
@@ -471,29 +523,29 @@ export default function AgentTemplatesTab() {
       writeError(e)
     },
   })
-  const enroll = useMutation({
-    mutationFn: (row: TemplateRow) => api.createKirocrewAgent({ name: row.name, kiro_agent: row.name, memory_store: 'default', avatar: defaultLookFor(row.name) }),
-    onSuccess: (r: { error?: string }, row) => {
-      if (r?.error) { setNotice({ kind: 'err', text: r.error }); return }
-      setNotice({ kind: 'ok', text: i18nT('pages.overview.agentTemplatesTab.enrolled', { name: row.name }) })
-      invalidate()
-      // Enrolling is a crew registry write, so it has to reach the registry's
-      // readers too -- the Crews tab beside this one on the same rail
-      // (CapabilitiesPage), and the Crew Members roster under the same prefix
-      // (api/membersQuery.ts). Nothing else will while that cache entry is
-      // live: the QueryClient sets `staleTime: Infinity`, so a remount serves
-      // the cached roster without refetching, and `POST /api/agents` pushes no
-      // `refresh` frame (the only `push_refresh("agents")` is the MCP
-      // capability install). A user who opens Capabilities on Crews, comes
-      // here, enrolls and goes back is inside that entry's `gcTime`, and the
-      // crewmate this tab just reported as enrolled is missing from the list.
-      void queryClient.invalidateQueries({ queryKey: ['kirocrew-agents'] })
-      // The same write lands in config.json, whose masked read ships the agent
-      // records -- the pairing #12740 established for a member write.
-      void queryClient.invalidateQueries({ queryKey: ['kirocrewConfig'] })
-    },
-    onError: writeError,
-  })
+  // A delete from "Files not shown" refused as referenced opens the same
+  // reference list a row's refused delete opens.
+  const onUnlistedReferenced = (name: string, body: string) => setBlocked({ name, references: referencesIn(body) })
+  // The custom agent "Enroll as bot" is open for. A bot can never take the
+  // agent's own name, so the dialog asks for one (EnrollAsBotDialog).
+  const [enrolling, setEnrolling] = useState<string | null>(null)
+  const onBotCreated = () => {
+    invalidate()
+    // Enrolling is a crew registry write, so it has to reach the registry's
+    // readers too -- the Crews tab beside this one on the same rail
+    // (CapabilitiesPage), and the Crew Members roster under the same prefix
+    // (api/membersQuery.ts). Nothing else will while that cache entry is
+    // live: the QueryClient sets `staleTime: Infinity`, so a remount serves
+    // the cached roster without refetching, and `POST /api/agents` pushes no
+    // `refresh` frame (the only `push_refresh("agents")` is the MCP
+    // capability install). A user who opens Capabilities on Crews, comes
+    // here, enrolls and goes back is inside that entry's `gcTime`, and the
+    // crewmate this tab just reported as enrolled is missing from the list.
+    void queryClient.invalidateQueries({ queryKey: ['kirocrew-agents'] })
+    // The same write lands in config.json, whose masked read ships the agent
+    // records -- the pairing #12740 established for a member write.
+    void queryClient.invalidateQueries({ queryKey: ['kirocrewConfig'] })
+  }
 
   // The template a session runs when NOTHING names one: a plain chat, a CLI
   // chat, a warm-pool process, an agent-less schedule. A crewmate's DM thread
@@ -572,7 +624,7 @@ export default function AgentTemplatesTab() {
     if (dirty && !confirm(dirtyMessage)) return
     try {
       // The template namespace, so a same-name crewmate is not what answers.
-      await dispatch(createSlot({ agent: row.name, agent_kind: 'template' })).unwrap()
+      await dispatch(createSlot({ agent: row.name, agent_kind: 'template', startModeDefault: true })).unwrap()
       navigate('/chat')
     } catch (e) {
       setNotice({ kind: 'err', text: errMessage(e) || i18nT('pages.overview.agentTemplatesTab.err_generic') })
@@ -588,8 +640,10 @@ export default function AgentTemplatesTab() {
     openDetail()
   }
 
+  // The MCP server names are searched too, so typing a server's name finds
+  // every agent whose spec lists it.
   const matches = useCallback((r: TemplateRow) =>
-    !filter || `${r.name} ${r.description} ${r.package} ${r.source}`.toLowerCase().includes(filter.toLowerCase()), [filter])
+    !filter || `${r.name} ${r.description} ${r.package} ${r.source} ${r.mcp_servers.join(' ')}`.toLowerCase().includes(filter.toLowerCase()), [filter])
   const grouped = useMemo(() => {
     const g: Record<GroupKey, TemplateRow[]> = { custom: [], private: [], package: [], builtin: [] }
     for (const r of rows) if (matches(r)) g[templateSourceKind(r)].push(r)
@@ -597,12 +651,35 @@ export default function AgentTemplatesTab() {
   }, [rows, matches])
   const allFiltered = useMemo(() => GROUP_ORDER.flatMap(k => grouped[k]), [grouped])
 
+  // A long list is cut at the pane's height, and with the scrollbar hidden
+  // until scroll a mouse user saw a list that just ended. The bottom fade says
+  // more rows sit below (see MORE_BELOW_MASK). A filter changes the rows, not
+  // the scroller's own box, so no observer on the scroller sees it.
+  const [attachList, listEdges, remeasureList] = useScrollEdgesY<HTMLDivElement>()
+  useEffect(() => { remeasureList() }, [allFiltered, remeasureList])
+
   // Keep a desktop detail pane populated; never yank a dirty editor.
   useEffect(() => {
     if (dirty) return
     if (allFiltered.length === 0) return
     if (!selectedName || !rows.some(r => r.name === selectedName)) setSelectedName(allFiltered[0].name)
   }, [allFiltered, rows, selectedName, dirty])
+
+  // A link that names one agent (`agentTemplateHref`, e.g. a chat's no-tools
+  // notice) opens that agent's page, once per link. Declared after the default
+  // selection above so it wins on the render both run in; never over a dirty
+  // editor, like every other selection change here.
+  const [searchParams] = useSearchParams()
+  const linkedName = searchParams.get(TEMPLATE_PARAM)
+  const openedLink = useRef<string | null>(null)
+  useEffect(() => {
+    if (!linkedName || openedLink.current === linkedName || dirty) return
+    if (!rows.some(r => r.name === linkedName)) return
+    openedLink.current = linkedName
+    setDraft(null); setBaseline(null)
+    setSelectedName(linkedName)
+    openDetail()
+  }, [linkedName, rows, dirty, openDetail])
 
   const groupLabel = (k: GroupKey) => {
     switch (k) {
@@ -637,7 +714,7 @@ export default function AgentTemplatesTab() {
           ? <span className="text-[11px] text-muted truncate">{i18nT('pages.overview.agentTemplatesTab.override_line', { crew: r.private_to, template: r.forked_from })}</span>
           : r.description && <span className="text-[11px] text-muted truncate">{r.description}</span>}
         <div className="flex flex-wrap gap-1 mt-0.5">
-          <Badge variant="muted" title={r.model ? i18nT('pages.overview.agentTemplatesTab.model') : `${i18nT('pages.overview.agentTemplatesTab.model')}: ${i18nT('pages.overview.agentTemplatesTab.model_auto')}`}><span className="font-mono">{i18nT('pages.overview.agentTemplatesTab.model_badge', { model: r.model || 'auto' })}</span></Badge>
+          <Badge variant="muted" title={r.model ? i18nT('pages.overview.agentTemplatesTab.model') : i18nT('pages.overview.agentTemplatesTab.model_auto_title')}><span className="font-mono">{i18nT('pages.overview.agentTemplatesTab.model_badge', { model: r.model || 'auto' })}</span></Badge>
           {/* Muted like its siblings: a colored pill worded like the usage line's
               link reads as a second control. */}
           {crews > 0 && <Badge variant="muted">{i18nT('pages.overview.agentTemplatesTab.crewmates_count', { count: crews })}</Badge>}
@@ -657,6 +734,7 @@ export default function AgentTemplatesTab() {
     const crews = crewRefs.map(u => u.label)
     const count = (kind: TemplateReference['kind']) => r.used_by.filter(u => u.kind === kind).length
     const isDefault = r.used_by.some(u => u.kind === 'default')
+    const isConductor = r.used_by.some(u => u.kind === 'conductor')
     // A crewmate override IS one crewmate's version of a template: it is said
     // as that, and it cannot itself have overrides, so neither the "not
     // enrolled" line nor an overrides count belongs on it.
@@ -685,6 +763,7 @@ export default function AgentTemplatesTab() {
         {/* Hidden while the bar reports a failed read: two readouts of one fact
             must not disagree on screen. */}
         {isDefault && !defaultReadout.error && drill(firstOf('default'), i18nT('pages.overview.agentTemplatesTab.is_default_agent'))}
+        {isConductor && <span>{i18nT('pages.overview.agentTemplatesTab.is_conductor_mode_agent')}</span>}
         {count('schedule') > 0
           ? drill(firstOf('schedule'), i18nT('pages.overview.agentTemplatesTab.schedules_count', { count: count('schedule') }))
           : !override && <span>{i18nT('pages.overview.agentTemplatesTab.schedules_count', { count: 0 })}</span>}
@@ -803,9 +882,13 @@ export default function AgentTemplatesTab() {
             onDismiss={defaultPickError ? () => setDefaultPickError('') : undefined}
           />
           {/* ErrorNotice has no action slot, so the read's retry sits beside it
-              in the same row; the picker stays disabled until the read lands. */}
-          {!!defaultReadout.error && !defaultPickError && (
-            <Btn onClick={() => void queryClient.invalidateQueries({ queryKey: defaultAgentQuery.queryKey })} disabled={defaultReadout.isFetching}>
+              in the same row; the picker stays disabled until the read lands.
+              queryReadFailed, not `.error`: a retry with nothing cached clears
+              `error` and returns to pending, which would unmount this Retry --
+              and the keyboard focus on it -- for the whole retry. aria-disabled,
+              not native `disabled`, keeps it in the tab order while busy. */}
+          {queryReadFailed(defaultReadout) && !defaultPickError && (
+            <Btn busy={defaultReadout.isFetching} onClick={() => void queryClient.invalidateQueries({ queryKey: defaultAgentQuery.queryKey })}>
               {i18nT('pages.overview.agentTemplatesTab.default_template_retry')}
             </Btn>
           )}
@@ -828,24 +911,37 @@ export default function AgentTemplatesTab() {
       {error && <ErrorNotice message={i18nT('pages.overview.agentTemplatesTab.load_failed')} askAgent className="mb-2" />}
       {error && <Btn className="mb-3" onClick={() => void refetch()}>{i18nT('pages.overview.agentTemplatesTab.retry')}</Btn>}
       {!isLoading && !error && rows.length === 0 ? (
-        <EmptyState
-          icon={<FileCode2 className="lucide-inline" />}
-          title={i18nT('pages.overview.agentTemplatesTab.empty_title')}
-          subtitle={i18nT('pages.overview.agentTemplatesTab.empty_subtitle')}
-          action={<Btn primary onClick={() => openCreate()}>{i18nT('pages.overview.agentTemplatesTab.new_template')}</Btn>}
-        />
+        <>
+          <EmptyState
+            icon={<FileCode2 className="lucide-inline" />}
+            title={i18nT('pages.overview.agentTemplatesTab.empty_title')}
+            subtitle={i18nT('pages.overview.agentTemplatesTab.empty_subtitle')}
+            action={<Btn primary onClick={() => openCreate()}>{i18nT('pages.overview.agentTemplatesTab.new_template')}</Btn>}
+          />
+          {/* An empty list can still hold names: a file that does not read is
+              no row, yet a create of its name is refused. */}
+          <UnlistedSpecFiles entries={unlisted} folder={agentsFolder} onReferenced={onUnlistedReferenced} className="mt-3 pb-2 border border-border rounded-md" />
+        </>
       ) : rows.length > 0 && (
         <div className={PANE_SHELL_CLASS}>
           {showList && (
-            <div className={`${isMobile ? 'w-full' : 'w-[300px]'} shrink-0 overflow-y-auto scrollbar-overlay border border-border rounded-md p-2`} role="listbox" aria-label={i18nT('pages.overview.agentTemplatesTab.title')}>
-              {GROUP_ORDER.map(k => grouped[k].length > 0 && (
-                <div key={k} role="group" aria-label={groupLabel(k)}>
-                  <PanelSectionHeader label={groupLabel(k)} count={grouped[k].length} className="px-2 pt-2 pb-1" />
-                  {k === 'private' && <p className="px-3 pb-1 text-[11px] text-muted">{i18nT('pages.overview.agentTemplatesTab.group_private_copies_hint')}</p>}
-                  {grouped[k].map(renderRow)}
-                </div>
-              ))}
-              {allFiltered.length === 0 && <div className="text-muted/70 text-[12px] italic px-2 py-2">{i18nT('pages.overview.agentTemplatesTab.no_match', { query: filter })}</div>}
+            // The rows scroll in an inner box: a mask clips everything outside
+            // the masked element, so on the pane it would also fade the border.
+            <div className={`${isMobile ? 'w-full' : 'w-[300px]'} shrink-0 flex flex-col border border-border rounded-md`}>
+              <div ref={attachList} className={`flex-1 min-h-0 overflow-y-auto p-2 ${listEdges.bottom ? MORE_BELOW_MASK : ''}`} role="listbox" aria-label={i18nT('pages.overview.agentTemplatesTab.title')}>
+                {GROUP_ORDER.map(k => grouped[k].length > 0 && (
+                  <div key={k} role="group" aria-label={groupLabel(k)}>
+                    <PanelSectionHeader label={groupLabel(k)} count={grouped[k].length} className="px-2 pt-2 pb-1" />
+                    {k === 'private' && <p className="px-3 pb-1 text-[11px] text-muted">{i18nT('pages.overview.agentTemplatesTab.group_private_copies_hint')}</p>}
+                    {grouped[k].map(renderRow)}
+                  </div>
+                ))}
+                {allFiltered.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.agentTemplatesTab.no_match', { query: filter })}</div>}
+              </div>
+              {/* Outside the listbox: its entries are files, not options to
+                  select, and each carries its own action. Unfiltered, since
+                  each is a name the user cannot create until it is freed. */}
+              <UnlistedSpecFiles entries={unlisted} folder={agentsFolder} onReferenced={onUnlistedReferenced} className="shrink-0 max-h-[45%] overflow-y-auto border-t border-border p-1 pb-2" />
             </div>
           )}
 
@@ -861,7 +957,7 @@ export default function AgentTemplatesTab() {
                       <div className="text-[17px] font-mono font-semibold text-text-strong truncate">{selected.name}</div>
                       <div className="text-[12px] text-muted mt-0.5">
                         {selected.read_only ? i18nT('pages.overview.agentTemplatesTab.read_only_short') : i18nT('pages.overview.agentTemplatesTab.your_template')}
-                        {' · '}<code className="text-[11.5px]">~/.kiro/agents/{selected.filename}</code>
+                        {' · '}<code className="text-[11.5px]">{agentsFolder}/{selected.filename}</code>
                       </div>
                     </div>
                     {/* Two controls in the row: the primary action and one overflow
@@ -878,14 +974,14 @@ export default function AgentTemplatesTab() {
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="min-w-[260px] max-w-[min(360px,calc(100vw-2rem))]">
                           {!selected.private_to && (
-                            <DropdownMenuItem disabled={enroll.isPending || enrolled} onSelect={() => enroll.mutate(selected)} className="items-start">
+                            <DropdownMenuItem onSelect={() => setEnrolling(selected.name)} className="items-start">
                               <UserPlus className="lucide-inline mt-0.5 shrink-0 text-muted" aria-hidden />
                               <span className="flex flex-col gap-0.5">
                                 <span>{i18nT('pages.overview.agentTemplatesTab.enroll')}</span>
                                 {/* What enrolling starts, so the click is not a leap: a
                                     crewmate with its own memory, and nothing running. */}
                                 <span className="text-[11.5px] text-muted whitespace-normal">
-                                  {enrolled ? i18nT('pages.overview.agentTemplatesTab.enroll_already') : i18nT('pages.overview.agentTemplatesTab.enroll_hint')}
+                                  {i18nT('pages.overview.agentTemplatesTab.enroll_hint')}
                                 </span>
                               </span>
                             </DropdownMenuItem>
@@ -901,7 +997,7 @@ export default function AgentTemplatesTab() {
                               // refuse anyway, so open the reference list straight away (the
                               // server's own refusal still wins if a holder landed since).
                               if (selected.used_by.length) { setBlocked({ name: selected.name, references: selected.used_by }); return }
-                              if (confirm(i18nT('pages.overview.agentTemplatesTab.delete_confirm', { name: selected.name }))) remove.mutate(selected.name)
+                              if (confirm(i18nT('pages.overview.agentTemplatesTab.delete_confirm', { name: selected.name, folder: agentsFolder }))) remove.mutate(selected.name)
                             }}>
                               <Trash2 className="lucide-inline shrink-0" aria-hidden />
                               <span>{i18nT('pages.overview.agentTemplatesTab.delete')}</span>
@@ -951,7 +1047,7 @@ export default function AgentTemplatesTab() {
                       <Section title={i18nT('pages.overview.agentTemplatesTab.definition')}>
                         <div className="grid grid-cols-[140px_1fr] gap-x-3 gap-y-2 items-start">
                           <label className="text-[12.5px] text-muted pt-1.5" htmlFor="tpl-description">{i18nT('pages.overview.agentTemplatesTab.description')}</label>
-                          <input id="tpl-description" aria-label={i18nT('pages.overview.agentTemplatesTab.description')} className="w-full px-2.5 py-1.5 rounded-md border border-border bg-bg-elevated text-[12.5px] text-text disabled:opacity-70" value={detailDraft.description} disabled={detailReadOnly} onChange={e => setD({ description: e.target.value })} />
+                          <Textarea id="tpl-description" aria-label={i18nT('pages.overview.agentTemplatesTab.description')} className="w-full px-2.5 py-1.5 rounded-md border border-border bg-bg-elevated text-[12.5px] text-text disabled:opacity-70" value={detailDraft.description} disabled={detailReadOnly} onChange={e => setD({ description: e.target.value })} />
                           <span className="text-[12.5px] text-muted pt-1.5">{i18nT('pages.overview.agentTemplatesTab.model')}</span>
                           <div className="max-w-[320px]">
                             <SimpleSelect
@@ -1005,6 +1101,26 @@ export default function AgentTemplatesTab() {
                           addPlaceholder={i18nT('pages.overview.agentTemplatesTab.add_tool_placeholder')}
                           suggestions={toolSuggestions}
                         />
+                        {/* An agent that lists no tools cannot run commands or work with
+                            files. One click allows all of them, so nobody has to know a
+                            tool's name to get started. Existing auto-approvals stay unchanged.
+                            Saved with the Save bar, like any edit. */}
+                        {!detailReadOnly && !listsTools(detailDraft.tools) && (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-2 text-[12px]">
+                            <span className="text-muted">{i18nT(detailQuery.data?.session_lists_tools && !listsTools(toolList(detailQuery.data.tools))
+                              ? 'pages.overview.agentTemplatesTab.no_tools_added_servers_hint'
+                              : 'pages.overview.agentTemplatesTab.no_tools_hint')}</span>
+                            <Btn
+                              type="button"
+                              data-testid="tpl-allow-every-tool"
+                              className="inline-flex items-center gap-1.5 border-dashed"
+                              onClick={() => setD({ tools: ['*'] })}
+                            >
+                              <Plus className="lucide-inline" aria-hidden />
+                              {i18nT('pages.overview.agentTemplatesTab.all_tools_add')}
+                            </Btn>
+                          </div>
+                        )}
                         {!detailReadOnly && spawnRefsToAdd.length > 0 && (
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-2 text-[12px]">
                             <span className="text-muted">{i18nT('pages.overview.agentTemplatesTab.spawn_tool_hint')}</span>
@@ -1054,7 +1170,11 @@ export default function AgentTemplatesTab() {
                           ? <span className="text-[12px] text-muted italic">{i18nT('pages.overview.agentTemplatesTab.none')}</span>
                           : <ul className="text-[12px] font-mono text-text space-y-0.5">{resources.map(u => <li key={u} className="truncate">{u}</li>)}</ul>}
                       </Section>
-                      <Section title={i18nT('pages.overview.agentTemplatesTab.mcp_servers')} hint={<><Lock className="lucide-inline" aria-hidden /> {i18nT('pages.overview.agentTemplatesTab.mcp_read_only_hint')}</>}>
+                      {/* Servers added on the MCP Servers page are merged into the built-in
+                          default agent and the specs mirroring it, so a built-in row keeps
+                          pointing there; any other agent gets them only through Kiro's global
+                          mcp.json, and only when it loads that file. */}
+                      <Section title={i18nT('pages.overview.agentTemplatesTab.mcp_servers')} hint={<><Lock className="lucide-inline" aria-hidden /> {templateSourceKind(selected) === 'builtin' ? i18nT('pages.overview.agentTemplatesTab.mcp_read_only_hint') : i18nT('pages.overview.agentTemplatesTab.mcp_reach_via_kiro_global_hint')}</>}>
                         {mcpServers.length === 0 ? (
                           <span className="text-[12px] text-muted italic">{i18nT('pages.overview.agentTemplatesTab.none')}</span>
                         ) : (
@@ -1117,7 +1237,9 @@ export default function AgentTemplatesTab() {
       <Btn disabled={create.isPending} onClick={() => { setCreating(false); setNotice(null) }}>{i18nT('pages.overview.agentTemplatesTab.cancel')}</Btn>
       <Btn primary disabled={!createForm.name.trim() || !!nameProblem(createForm.name) || create.isPending} onClick={() => create.mutate(createForm)}>{i18nT('pages.overview.agentTemplatesTab.create_and_edit')}</Btn>
     </>}>
-      <p className="text-[12.5px] text-muted mb-3">{i18nT('pages.overview.agentTemplatesTab.new_template_intro')}</p>
+      {/* New stays offered after a failed roster read, which names no folder:
+          the intro is left out then rather than naming one this install may not use. */}
+      {agentsFolder && <p className="text-[12.5px] text-muted mb-3">{i18nT('pages.overview.agentTemplatesTab.new_template_intro', { folder: agentsFolder })}</p>}
       {!createViaDuplicate && <div className="grid grid-cols-2 gap-2 mb-3" role="radiogroup" aria-label={i18nT('pages.overview.agentTemplatesTab.start_from')}>
         {[{ key: '', title: i18nT('pages.overview.agentTemplatesTab.start_blank'), sub: i18nT('pages.overview.agentTemplatesTab.start_blank_sub') },
           { key: '__copy__', title: i18nT('pages.overview.agentTemplatesTab.start_copy'), sub: i18nT('pages.overview.agentTemplatesTab.start_copy_sub') }].map(opt => {
@@ -1148,6 +1270,14 @@ export default function AgentTemplatesTab() {
       {notice?.kind === 'err' && <ErrorNotice message={notice.text} className="mt-3" />}
     </Modal>
 
+    <EnrollAsBotDialog
+      agent={enrolling}
+      agentNames={rows.map(r => r.name)}
+      onCreated={onBotCreated}
+      onEnrolled={bot => setNotice({ kind: 'ok', text: i18nT('pages.overview.agentTemplatesTab.enroll_added', { bot, agent: enrolling ?? '' }) })}
+      onClose={() => setEnrolling(null)}
+    />
+
     <Modal open={!!blocked} onClose={() => setBlocked(null)} title={i18nT('pages.overview.agentTemplatesTab.cannot_delete_title', { name: blocked?.name ?? '' })} maxWidth={520} footer={<Btn onClick={() => setBlocked(null)}>{i18nT('pages.overview.agentTemplatesTab.close')}</Btn>}>
       <p className="text-[12.5px] text-muted mb-3">{i18nT('pages.overview.agentTemplatesTab.cannot_delete_body', { count: blocked?.references.length ?? 0 })}</p>
       <div className="border border-border rounded-md overflow-hidden">
@@ -1160,7 +1290,9 @@ export default function AgentTemplatesTab() {
                   the crew does not read as a second, double-counted holder. */}
               {ref.kind === 'private_copy'
                 ? <span className="truncate"><span className="font-mono text-text">{ref.id}</span> <span className="text-muted text-[11.5px]">{i18nT('pages.overview.agentTemplatesTab.private_copy_of', { name: ref.label })}</span></span>
-                : <span className="font-mono text-text truncate">{ref.label || ref.id}</span>}
+                : ref.kind === 'conductor'
+                  ? <span className="font-mono text-text truncate" translate="no">agent.crew_mode_agent</span>
+                  : <span className="font-mono text-text truncate">{ref.label || ref.id}</span>}
               {href && <button type="button" className="ml-auto text-accent text-[12px]" onClick={() => { setBlocked(null); leave(() => navigate(href), href) }}>{i18nT('pages.overview.agentTemplatesTab.open')} →</button>}
             </div>
           )

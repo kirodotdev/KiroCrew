@@ -1,13 +1,7 @@
-"""Tests for CLI logging setup — the detached-gateway ``gateway.log``
-double-write fix.
+"""Tests for CLI logging setup in a detached gateway.
 
-``_spawn_detached_gateway`` redirects the child gateway's stdout/stderr INTO
-``gateway.log``. Before the fix, ``main()``'s ``basicConfig`` console handler
-(root → stderr) then wrote a second, console-formatted copy (no [PID]) of
-every ``kiro_crew`` record into the same file the rotating file handler
-writes, doubling log volume and halving the 2MB rotation window. The boot
-rotation also renamed the inode fds 1/2 point at, sending raw stderr writes
-into ``gateway.log.prev``.
+The detached child's stdout/stderr already point INTO ``gateway.log``, so a console
+handler would write every record twice, and boot rotation must re-point fds 1/2.
 
 Covers:
 - ``_fd_targets_file``  — the dev/ino detection primitive
@@ -19,10 +13,14 @@ Covers:
 """
 
 import ast
+import contextlib
 import errno
 import io
+import json
 import logging
 import os
+import signal
+import subprocess
 import sys
 import threading
 from logging.handlers import RotatingFileHandler
@@ -32,6 +30,8 @@ from unittest.mock import MagicMock
 import pytest
 
 import kiro_crew.cli as cli_mod
+from conftest import requires_symlinks
+from kiro_crew import platform_compat
 from kiro_crew.cli import (
     _CliLogQueueHandler,
     _fd_targets_file,
@@ -41,8 +41,13 @@ from kiro_crew.cli import (
     _stop_log_queue_listener,
     drain_log_queue_before_hard_exit,
 )
+from kiro_crew.cli_log_files import boot_log_dir, boot_log_paths, older_boot_logs
+from kiro_crew.cli_logging import _chat_console_filter
 from kiro_crew.cli_logging import _fd_is_regular_file as _real_fd_is_regular_file
-from kiro_crew.config import config_dir
+from kiro_crew.cli_logging import _rotate_boot_logs, _start_gateway_log_after_lock
+from kiro_crew.config import KiroCrewConfig, config_dir, loader_credentials, loader_pipeline
+from kiro_crew.dashboard import token_secret
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture(autouse=True)
@@ -57,15 +62,9 @@ def _stderr_is_not_a_file(_floor_monkeypatch):
 def _pristine_logging():
     """Snapshot, clear, and restore global logging state around each test.
 
-    ``_setup_cli_logging`` mutates the root and ``kiro_crew`` loggers
-    (handlers + levels), and these tests assert on absolute handler
-    topology. Other tests in the same process may have leaked handlers
-    onto either logger (they are process-global), so start each test from
-    empty handler lists, then restore the originals afterwards — closing
-    any handler the test added so the tmp gateway.log file descriptor is
-    released promptly (required on Windows, where an open fd blocks the
-    tmpdir cleanup). Also stops the module's QueueListener so its drain
-    thread and the file handler's fd never leak across tests.
+    These tests assert absolute handler topology, and other tests may leak handlers
+    onto these process-global loggers. Added handlers are closed so Windows can clean
+    the tmpdir, and the QueueListener is stopped so its thread and fd never leak.
     """
     root = logging.getLogger()
     kc = logging.getLogger("kiro_crew")
@@ -133,11 +132,8 @@ class TestRedirectFdsTo:
     def _read(path):
         """Read file bytes with newlines normalized to ``\\n``.
 
-        On Windows the CRT opens fds in text mode by default (both the test's
-        own ``os.open`` and the redirect target), translating ``\\n`` to
-        ``\\r\\n`` on write. These tests assert fd *redirection* semantics —
-        which file received which write — not platform newline conventions,
-        so comparisons are newline-agnostic.
+        The Windows CRT opens fds in text mode and writes ``\\r\\n``; these tests pin
+        which file got which write, not newline conventions.
         """
         return path.read_bytes().replace(b"\r\n", b"\n")
 
@@ -248,6 +244,57 @@ class TestAppendOnlyLogFileHandler:
         assert reported == [record]
         handler.close()
 
+    def test_recursion_error_propagates_and_releases_the_handle(self, tmp_path, monkeypatch):
+        # Like the stdlib handlers, a RecursionError is not swallowed into
+        # handleError: it reaches the code that logged.
+        log = tmp_path / "gateway.log"
+        handler = cli_mod._AppendOnlyLogFileHandler(log, encoding="utf-8")
+        reported: list[logging.LogRecord] = []
+        monkeypatch.setattr(handler, "handleError", reported.append)
+
+        def _recurse(_record):
+            raise RecursionError("maximum recursion depth exceeded")
+
+        monkeypatch.setattr(handler, "format", _recurse)
+        record = logging.LogRecord("kiro_crew.t", logging.WARNING, "", 0, "deep", None, None)
+        with pytest.raises(RecursionError):
+            handler.emit(record)
+        assert reported == []
+        assert handler.stream is None
+        handler.close()
+
+    def test_failed_close_after_emit_still_releases_the_handle(self, tmp_path, monkeypatch):
+        # The record is already written when the close fails, so the error is
+        # swallowed, and the handler must still drop the stream: holding it is
+        # what blocks the gateway's rollover on Windows.
+        log = tmp_path / "gateway.log"
+        handler = cli_mod._AppendOnlyLogFileHandler(log, encoding="utf-8")
+        reported: list[logging.LogRecord] = []
+        monkeypatch.setattr(handler, "handleError", reported.append)
+        real_open = handler._open
+        closes: list[bool] = []
+
+        def _open_with_failing_close():
+            stream = real_open()
+            real_close = stream.close
+
+            def _close():
+                closes.append(True)
+                real_close()
+                raise OSError(errno.EIO, "close failed")
+
+            stream.close = _close
+            return stream
+
+        monkeypatch.setattr(handler, "_open", _open_with_failing_close)
+        record = logging.LogRecord("kiro_crew.t", logging.WARNING, "", 0, "kept", None, None)
+        handler.handle(record)  # must not raise into the caller
+        assert closes == [True]
+        assert handler.stream is None
+        assert reported == []
+        assert log.read_text(encoding="utf-8") == "kept\n"
+        handler.close()
+
     @pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="needs /proc fd listing")
     @pytest.mark.parametrize("command", ["mcp-core", "mcp-cron", "chat", "status"])
     def test_non_gateway_command_holds_no_handle_on_gateway_log(self, command, monkeypatch):
@@ -268,7 +315,17 @@ class TestAppendOnlyLogFileHandler:
         assert listener is not None
         (fh,) = listener.handlers
         assert isinstance(fh, RotatingFileHandler)
+        # Before the gateway lock is held the size rollover is off: a start the
+        # lock refuses must not rename a running gateway's log.
+        assert fh.maxBytes == 0
+        _start_gateway_log_after_lock()
         assert fh.maxBytes == 2 * 1024 * 1024
+
+
+def _boot() -> None:
+    """A gateway start that gets the gateway lock: set up logging, then rotate."""
+    _setup_cli_logging("gateway", 1)
+    _start_gateway_log_after_lock()
 
 
 class TestBootRotationFailureIsReported:
@@ -280,12 +337,306 @@ class TestBootRotationFailureIsReported:
         def _held(self, target):
             raise PermissionError(errno.EACCES, "held by another process")
 
-        monkeypatch.setattr(Path, "replace", _held)
-        _setup_cli_logging("gateway", 1)
+        monkeypatch.setattr(Path, "rename", _held)
+        _boot()
         _stop_log_queue_listener()
         text = log_file.read_text(encoding="utf-8")
         assert text.startswith("previous run\n")
         assert "could not move" in text and "held by another process" in text
+
+
+def _boot_logs(log_file: Path) -> list[str]:
+    """Text of gateway.log.prev (when present) then each kept older boot, newest first."""
+    return [p.read_text(encoding="utf-8") for p in boot_log_paths(log_file) if p.exists()]
+
+
+def _keep(log_file: Path, texts: list[str]) -> None:
+    """Lay out kept boots, newest first: *texts[0]* is .prev, the rest are older."""
+    archive = boot_log_dir(log_file)
+    archive.mkdir(parents=True, exist_ok=True)
+    for seq, text in enumerate(reversed(texts[1:]), start=1):
+        (archive / f"gateway.log.{seq}").write_text(text, encoding="utf-8")
+    log_file.with_name(log_file.name + ".prev").write_text(texts[0], encoding="utf-8")
+
+
+def _rotate(log_file: Path) -> tuple[OSError | None, list[OSError]]:
+    """Rotate as boot does: with the live log's size read first."""
+    return _rotate_boot_logs(log_file, log_file.stat().st_size)
+
+
+def _held(monkeypatch, *names: str) -> None:
+    """Model a Windows reader holding each named file: renaming it, or onto it, fails."""
+    real_rename = Path.rename
+
+    def _rename(self, target):
+        if self.name in names or Path(target).name in names:
+            raise PermissionError(errno.EACCES, "held by a reader")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", _rename)
+
+
+class TestBootLogGenerations:
+    """Each gateway boot keeps the runs before it: .prev, then up to three older boots."""
+
+    def test_two_restarts_keep_the_run_before_the_last(self, monkeypatch):
+        # The reported failure: run A fails, the user restarts twice, and A's log was gone.
+        monkeypatch.setattr("kiro_crew.cli._fd_targets_file", lambda fd, path: False)
+        monkeypatch.setattr("kiro_crew.cli._redirect_fds_to", MagicMock())
+        log_file = config_dir() / "gateway.log"
+        log_file.write_text("run A failed\n", encoding="utf-8")
+        _boot()  # boot B
+        logging.getLogger("kiro_crew.test_boot_gen").warning("run B record")
+        _stop_log_queue_listener()
+        _boot()  # boot C
+        _stop_log_queue_listener()
+        kept = _boot_logs(log_file)
+        assert len(kept) == 2
+        assert "run B record" in kept[0]
+        assert kept[1] == "run A failed\n"
+
+    def test_five_boots_keep_four_and_drop_the_oldest(self, tmp_path):
+        log_file = tmp_path / "gateway.log"
+        for run in range(1, 6):
+            log_file.write_text(f"run {run}\n", encoding="utf-8")
+            # A clock that goes backwards every boot: order must not depend on it.
+            os.utime(log_file, ns=((10 - run) * 10**9, (10 - run) * 10**9))
+            assert _rotate(log_file) == (None, [])
+        assert not log_file.exists()
+        assert _boot_logs(log_file) == ["run 5\n", "run 4\n", "run 3\n", "run 2\n"]
+        assert sorted(p.name for p in boot_log_dir(log_file).iterdir()) == [
+            "gateway.log.2",
+            "gateway.log.3",
+            "gateway.log.4",
+        ]
+
+    def test_size_budget_drops_older_boots_but_never_prev(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.cli.BOOT_LOG_GENERATIONS_MAX_BYTES", 10)
+        log_file = tmp_path / "gateway.log"
+        _keep(log_file, ["111\n", "2222\n"])
+        log_file.write_text("0" * 20 + "\n", encoding="utf-8")  # alone over budget
+        assert _rotate(log_file) == (None, [])
+        assert _boot_logs(log_file) == ["0" * 20 + "\n"]
+
+    def test_size_budget_keeps_boots_that_fit(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.cli.BOOT_LOG_GENERATIONS_MAX_BYTES", 14)
+        log_file = tmp_path / "gateway.log"
+        _keep(log_file, ["bbb\n", "cccc\n"])
+        log_file.write_text("aaaaaaa\n", encoding="utf-8")
+        assert _rotate(log_file) == (None, [])
+        # 8 + 4 fit in 14; adding the next boot's 5 does not, so it goes.
+        assert _boot_logs(log_file) == ["aaaaaaa\n", "bbb\n"]
+
+    def test_held_prev_moves_nothing(self, tmp_path, monkeypatch):
+        log_file = tmp_path / "gateway.log"
+        kept = ["older run\n", "boot 2 back\n", "boot 3 back\n", "boot 4 back\n"]
+        _keep(log_file, kept)
+        log_file.write_text("last run\n", encoding="utf-8")
+        _held(monkeypatch, "gateway.log.prev")
+        for _ in range(4):
+            rotation_error, errors = _rotate(log_file)
+            assert str(rotation_error) == "[Errno 13] held by a reader"
+            assert errors == []
+        assert log_file.read_text(encoding="utf-8") == "last run\n"
+        assert _boot_logs(log_file) == kept
+
+    def test_held_live_log_loses_no_boot(self, tmp_path, monkeypatch):
+        # The live log cannot move after the old .prev already moved: the old .prev is
+        # kept under its stamp, and repeated failed boots delete nothing.
+        log_file = tmp_path / "gateway.log"
+        kept = ["older run\n", "boot 2 back\n", "boot 3 back\n", "boot 4 back\n"]
+        _keep(log_file, kept)
+        log_file.write_text("held run\n", encoding="utf-8")
+        _held(monkeypatch, "gateway.log")
+        for _ in range(4):
+            rotation_error, _errors = _rotate(log_file)
+            assert str(rotation_error) == "[Errno 13] held by a reader"
+        assert log_file.read_text(encoding="utf-8") == "held run\n"
+        assert _boot_logs(log_file) == kept
+
+    def test_recreated_live_log_is_never_written_over(self, tmp_path, monkeypatch):
+        # Another CLI recreates gateway.log while boot rotates and the move fails:
+        # nothing is put back over it, so its records stay.
+        log_file = tmp_path / "gateway.log"
+        _keep(log_file, ["older run\n"])
+        log_file.write_text("last run\n", encoding="utf-8")
+        real_rename = Path.rename
+
+        def _rename(self, target):
+            if self.name == "gateway.log":
+                log_file.write_text("other process record\n", encoding="utf-8")
+                raise PermissionError(errno.EACCES, "held by another process")
+            return real_rename(self, target)
+
+        monkeypatch.setattr(Path, "rename", _rename)
+        rotation_error, _errors = _rotate(log_file)
+        assert isinstance(rotation_error, PermissionError)
+        assert log_file.read_text(encoding="utf-8") == "other process record\n"
+        assert _boot_logs(log_file) == ["older run\n"]
+
+    def test_refused_start_leaves_the_running_log_untouched(self, monkeypatch):
+        # A second gateway start the gateway lock refuses has already set up
+        # logging: the running gateway's log stays the same file, in place, every
+        # kept boot stays as it was, and the refused start's lines land in it.
+        monkeypatch.setattr("kiro_crew.cli._fd_targets_file", lambda fd, path: False)
+        monkeypatch.setattr("kiro_crew.cli._redirect_fds_to", MagicMock())
+        log_file = config_dir() / "gateway.log"
+        kept = ["older run\n", "boot 2 back\n", "boot 3 back\n", "boot 4 back\n"]
+        _keep(log_file, kept)
+        log_file.write_text("running gateway\n", encoding="utf-8")
+        before = log_file.stat()
+        _setup_cli_logging("gateway", 1)  # the lock refuses: no rotation follows
+        logging.getLogger("kiro_crew.test_boot_gen").warning("refused start's record")
+        _stop_log_queue_listener()
+        after = log_file.stat()
+        assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+        text = log_file.read_text(encoding="utf-8")
+        assert text.startswith("running gateway\n") and "refused start's record" in text
+        assert _boot_logs(log_file) == kept
+
+    def test_five_refused_starts_never_move_or_delete_the_live_log(self, monkeypatch):
+        # The running gateway keeps one descriptor open on gateway.log, which is
+        # already past the 2 MiB size rollover. Five stray starts the lock refuses
+        # neither rename it (boot or size rotation) nor delete it, and nothing
+        # kept is pruned.
+        monkeypatch.setattr("kiro_crew.cli._fd_targets_file", lambda fd, path: False)
+        monkeypatch.setattr("kiro_crew.cli._redirect_fds_to", MagicMock())
+        log_file = config_dir() / "gateway.log"
+        kept = ["older run\n", "boot 2 back\n", "boot 3 back\n", "boot 4 back\n"]
+        _keep(log_file, kept)
+        log_file.write_bytes(b"x" * (2 * 1024 * 1024) + b"\n")
+        before = log_file.stat()
+        writer = os.open(str(log_file), os.O_WRONLY | os.O_APPEND)
+        try:
+            for start in range(5):
+                _setup_cli_logging("gateway", 1)
+                logging.getLogger("kiro_crew.test_boot_gen").warning("stray start %d", start)
+                _stop_log_queue_listener()
+            os.write(writer, b"running gateway still writing\n")
+        finally:
+            os.close(writer)
+        after = log_file.stat()
+        assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+        text = log_file.read_text(encoding="utf-8")
+        assert text.endswith("running gateway still writing\n")
+        assert all(f"stray start {n}" in text for n in range(5))
+        assert _boot_logs(log_file) == kept
+        assert not log_file.with_name("gateway.log.1").exists()
+
+    def test_rotation_waits_for_the_gateway_lock(self, monkeypatch):
+        # The start that holds the lock rotates: the lines it wrote before the
+        # lock stay at the end of .prev, and what it writes after starts the
+        # fresh gateway.log.
+        monkeypatch.setattr("kiro_crew.cli._fd_targets_file", lambda fd, path: False)
+        monkeypatch.setattr("kiro_crew.cli._redirect_fds_to", MagicMock())
+        log_file = config_dir() / "gateway.log"
+        log_file.write_text("last run\n", encoding="utf-8")
+        _setup_cli_logging("gateway", 1)
+        (fh,) = cli_mod._LOG_QUEUE_LISTENER.handlers
+        logging.getLogger("kiro_crew.test_boot_gen").warning("before the lock")
+        _stop_log_queue_listener()  # drain, so the record is on disk first
+        assert not log_file.with_name("gateway.log.prev").exists()
+        _start_gateway_log_after_lock()
+        fh.handle(logging.LogRecord("kiro_crew.t", logging.WARNING, "", 0, "after", None, None))
+        fh.close()
+        prev = log_file.with_name("gateway.log.prev").read_text(encoding="utf-8")
+        assert prev.startswith("last run\n") and "before the lock" in prev
+        assert "after" not in prev.replace("before the lock", "")
+        assert log_file.read_text(encoding="utf-8").endswith("after\n")
+        # Called once per boot: a second call moves nothing.
+        _start_gateway_log_after_lock()
+        assert _boot_logs(log_file) == [prev]
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
+    def test_unlistable_archive_dir_moves_nothing(self, tmp_path):
+        # A listing error other than "missing" must not read as "no boots": that
+        # would reuse number 1 and replace the boot already kept there.
+        log_file = tmp_path / "gateway.log"
+        _keep(log_file, ["older run\n", "boot 2 back\n"])
+        log_file.write_text("last run\n", encoding="utf-8")
+        archive = boot_log_dir(log_file)
+        archive.chmod(0o300)  # search and write, but no listing
+        try:
+            if os.access(archive, os.R_OK):
+                pytest.skip("running as a user that ignores directory modes")
+            rotation_error, errors = _rotate(log_file)
+        finally:
+            archive.chmod(0o700)
+        assert isinstance(rotation_error, PermissionError)
+        assert errors == []
+        assert log_file.read_text(encoding="utf-8") == "last run\n"
+        assert _boot_logs(log_file) == ["older run\n", "boot 2 back\n"]
+        assert older_boot_logs(log_file) == [(1, archive / "gateway.log.1")]
+
+    def test_filesystem_without_hard_links_rotates(self, tmp_path, monkeypatch):
+        def _no_links(*args, **kwargs):
+            raise PermissionError(errno.EPERM, "hard links not supported")
+
+        monkeypatch.setattr(os, "link", _no_links)
+        log_file = tmp_path / "gateway.log"
+        _keep(log_file, ["older run\n", "boot 2 back\n"])
+        log_file.write_text("last run\n", encoding="utf-8")
+        assert _rotate(log_file) == (None, [])
+        assert _boot_logs(log_file) == ["last run\n", "older run\n", "boot 2 back\n"]
+
+    def test_archive_number_follows_the_largest_kept(self, tmp_path):
+        log_file = tmp_path / "gateway.log"
+        archive = boot_log_dir(log_file)
+        archive.mkdir(parents=True)
+        (archive / "gateway.log.7").write_text("boot 2 back\n", encoding="utf-8")
+        log_file.with_name("gateway.log.prev").write_text("older run\n", encoding="utf-8")
+        log_file.write_text("last run\n", encoding="utf-8")
+        assert _rotate(log_file) == (None, [])
+        assert (archive / "gateway.log.8").read_text(encoding="utf-8") == "older run\n"
+        assert _boot_logs(log_file) == ["last run\n", "older run\n", "boot 2 back\n"]
+
+    def test_boot_lists_only_the_archive_dir(self, tmp_path):
+        # Other names, and the data home's own files, are never boots.
+        log_file = tmp_path / "gateway.log"
+        (tmp_path / "gateway.log.1").write_text("size backup\n", encoding="utf-8")
+        (tmp_path / "gateway.log.prev.5").write_text("x\n", encoding="utf-8")
+        archive = boot_log_dir(log_file)
+        archive.mkdir(parents=True)
+        for name in ("gateway.log.", "gateway.log.new", "gateway.log.٣", "other.log.4"):
+            (archive / name).write_text("x\n", encoding="utf-8")
+        assert older_boot_logs(log_file) == []
+
+    @requires_symlinks
+    @pytest.mark.parametrize("linked", ["logs", "logs/gateway-boots"])
+    def test_linked_archive_dir_is_never_followed(self, tmp_path, linked):
+        home = tmp_path / "home"
+        home.mkdir()
+        outside = tmp_path / "outside"
+        (outside / "gateway-boots").mkdir(parents=True)
+        (outside / "gateway.log.1").write_text("not ours\n", encoding="utf-8")
+        (outside / "gateway-boots" / "gateway.log.1").write_text("not ours\n", encoding="utf-8")
+        link = home / linked
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(outside if linked == "logs" else outside / "gateway-boots")
+        log_file = home / "gateway.log"
+        log_file.with_name("gateway.log.prev").write_text("older run\n", encoding="utf-8")
+        log_file.write_text("last run\n", encoding="utf-8")
+        assert older_boot_logs(log_file) == []
+        rotation_error, errors = _rotate(log_file)
+        assert rotation_error is None
+        assert [str(e).endswith("is a link; older boots not kept") for e in errors] == [True]
+        # One previous boot kept, as before; nothing moved into the link target.
+        assert _boot_logs(log_file) == ["last run\n"]
+        assert sorted(p.name for p in outside.rglob("*")) == [
+            "gateway-boots",
+            "gateway.log.1",
+            "gateway.log.1",
+        ]
+
+    def test_empty_log_shifts_nothing(self, monkeypatch):
+        monkeypatch.setattr("kiro_crew.cli._fd_targets_file", lambda fd, path: False)
+        monkeypatch.setattr("kiro_crew.cli._redirect_fds_to", MagicMock())
+        log_file = config_dir() / "gateway.log"
+        log_file.with_name("gateway.log.prev").write_text("kept run\n", encoding="utf-8")
+        log_file.write_bytes(b"")
+        _boot()
+        _stop_log_queue_listener()
+        assert _boot_logs(log_file) == ["kept run\n"]
 
 
 class TestFdTrackingRotatingFileHandler:
@@ -390,6 +741,10 @@ class TestRolloverFailureStopsFileLogging:
             tmp_path / "gateway.log", maxBytes=64, backupCount=2, encoding="utf-8"
         )
         handler.emit(_big_record())  # fills past maxBytes: the next emit rolls
+        # Some CPython 3.12 patch releases (3.12.4 here) also roll an EMPTY file
+        # over on that first emit, re-pointing the fds once. Only the re-points
+        # after the denied reopen are under test.
+        redirects.clear()
         self._deny_reopen(handler, monkeypatch, errno.EACCES)
         for _ in range(20):
             handler.emit(_big_record())
@@ -406,6 +761,7 @@ class TestRolloverFailureStopsFileLogging:
             tmp_path / "gateway.log", maxBytes=64, backupCount=2, encoding="utf-8"
         )
         handler.emit(_big_record())
+        redirects.clear()  # see test_eacces_on_reopen_stops_file_logging
         self._deny_reopen(handler, monkeypatch, errno.ENOSPC)
         for _ in range(20):
             handler.emit(_big_record())
@@ -550,8 +906,8 @@ class TestSetupCliLoggingDetached:
         assert "[PID" in text
 
     def test_third_party_warning_still_lands_in_file(self):
-        # Before the fix these reached the file only via the accidental
-        # stderr echo; the root-attached handler must keep them flowing.
+        # The root-attached handler must carry these to the file; the stderr
+        # echo is not a path to rely on.
         _setup_cli_logging("gateway", 1)
         logging.getLogger("somelib.test_doublewrite").warning("thirdparty-record")
         _stop_log_queue_listener()  # deterministic drain to disk
@@ -562,6 +918,10 @@ class TestSetupCliLoggingDetached:
         log_file = config_dir() / "gateway.log"
         log_file.write_text("previous boot\n", encoding="utf-8")
         _setup_cli_logging("gateway", 1)
+        # Nothing moves before the gateway lock is held, so the fds stay put.
+        assert not (config_dir() / "gateway.log.prev").exists()
+        self.redirect.assert_not_called()
+        _start_gateway_log_after_lock()
         assert (config_dir() / "gateway.log.prev").read_text(encoding="utf-8") == "previous boot\n"
         self.redirect.assert_called_once_with(log_file)
 
@@ -601,12 +961,8 @@ class TestSetupCliLoggingDetached:
     def test_unwritable_gateway_log_fails_loudly(self, monkeypatch):
         """A DETACHED process must not soft-fail an unopenable ``gateway.log``.
 
-        Detached setup deliberately skips ``basicConfig`` (a console echo would
-        double-write into the log stderr already points at), so there is no
-        console handler. Swallowing the OSError here would boot a long-lived
-        gateway with no persistent log AND no destination for the warning
-        saying so. Only the console-backed foreground path soft-fails --
-        see ``TestSetupCliLoggingForeground.test_unwritable_gateway_log_soft_fails``.
+        Detached setup has no console handler, so swallowing the OSError would leave the
+        gateway with no log and nowhere to warn. The foreground path soft-fails instead.
         """
 
         def _deny(*_a, **_k):
@@ -674,6 +1030,434 @@ class TestSetupCliLoggingServiceErrorFile:
         assert "kc-info-record" in self.console.getvalue()
 
 
+class _StuckConsole(io.StringIO):
+    """A console that stops reading: ``write`` blocks until ``release`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.writer_threads: set[int] = set()
+
+    def write(self, s: str) -> int:
+        self.writer_threads.add(threading.get_ident())
+        self.entered.set()
+        self.release.wait(10)
+        return super().write(s)
+
+
+class TestGatewayConsoleEchoOffLoop:
+    """A foreground gateway echoes to a terminal or pipe that can stop reading
+    (output paused with Ctrl-S, a stalled terminal app, an undrained pipe). The
+    echo runs on a listener thread, so the logging thread -- the event loop --
+    never waits on it, and the loop-stall watchdog never hard-exits over it."""
+
+    @pytest.fixture(autouse=True)
+    def _stuck_console(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr("kiro_crew.cli._fd_targets_file", lambda fd, path: False)
+        self.console = _StuckConsole()
+
+        def _basic_config(**_kwargs):
+            # The stdlib no-op rule, ignoring pytest's own capture handlers.
+            root = logging.getLogger()
+            ours = [
+                h
+                for h in root.handlers
+                if type(h) is logging.StreamHandler or isinstance(h, _CliLogQueueHandler)
+            ]
+            if not ours:
+                root.addHandler(logging.StreamHandler(self.console))
+
+        _floor_monkeypatch.setattr(logging, "basicConfig", _basic_config)
+        yield
+        self.console.release.set()
+
+    def test_stuck_console_does_not_block_the_logging_thread(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr("kiro_crew.cli._CONSOLE_DRAIN_TIMEOUT", 60.0, raising=False)
+        _setup_cli_logging("gateway", 1)
+        log = logging.getLogger("kiro_crew.test_console")
+        log.warning("first-record")
+        assert self.console.entered.wait(10)  # the listener is now stuck in write
+        log.warning("second-record")  # returns although the console is stuck
+        assert threading.get_ident() not in self.console.writer_threads
+        self.console.release.set()
+        _stop_log_queue_listener()
+        out = self.console.getvalue()
+        assert "first-record" in out
+        assert "second-record" in out
+
+    def test_no_console_handler_left_on_a_logger(self):
+        _setup_cli_logging("gateway", 1)
+        for lgr in (logging.getLogger(), logging.getLogger("kiro_crew")):
+            assert not any(type(h) is logging.StreamHandler for h in lgr.handlers)
+
+    def test_full_queue_drops_console_records_but_never_file_records(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr("kiro_crew.cli._CONSOLE_QUEUE_MAX", 3, raising=False)
+        _floor_monkeypatch.setattr("kiro_crew.cli._CONSOLE_DRAIN_TIMEOUT", 60.0, raising=False)
+        _setup_cli_logging("gateway", 1)
+        log = logging.getLogger("kiro_crew.test_console")
+        log.warning("rec-00")
+        assert self.console.entered.wait(10)
+        for i in range(1, 20):
+            log.warning("rec-%02d", i)  # past the cap: dropped, not blocking
+        assert threading.get_ident() not in self.console.writer_threads
+        self.console.release.set()
+        _stop_log_queue_listener()
+        assert 1 <= self.console.getvalue().count("rec-") <= 1 + 3
+        text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
+        for i in range(20):
+            assert text.count(f"rec-{i:02d}") == 1
+
+    def test_stop_returns_while_the_console_is_stuck(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr("kiro_crew.cli._CONSOLE_DRAIN_TIMEOUT", 0.1, raising=False)
+        _setup_cli_logging("gateway", 1)
+        log = logging.getLogger("kiro_crew.test_console")
+        log.warning("stuck-record")
+        assert self.console.entered.wait(10)
+        log.warning("file-record")
+        _stop_log_queue_listener()  # exit must not wait on a console nobody reads
+        # Returned while the console is still stuck: nothing reached it yet.
+        assert self.console.getvalue() == ""
+        text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
+        assert text.count("file-record") == 1
+
+    def test_file_tail_drains_before_the_console_within_one_budget(self, _floor_monkeypatch):
+        calls = []
+        real_stop = cli_mod._stop_console_queue_listener
+
+        def _spy(timeout=None):
+            # The file listener is already retired when the console's turn comes.
+            calls.append((cli_mod._LOG_QUEUE_LISTENER is None, timeout))
+            # The file has drained; unstick the console so its stop does not wait on it.
+            self.console.release.set()
+            real_stop(timeout)
+
+        # Above the stop's budget: a console handed its default, not the remainder, fails below.
+        _floor_monkeypatch.setattr(
+            "kiro_crew.cli._CONSOLE_DRAIN_TIMEOUT", 2 * FALLBACK_TIMEOUT_SECS, raising=False
+        )
+        _setup_cli_logging("gateway", 1)
+        _floor_monkeypatch.setattr("kiro_crew.cli._stop_console_queue_listener", _spy)
+        log = logging.getLogger("kiro_crew.test_console")
+        log.warning("stuck-record")
+        assert self.console.entered.wait(10)
+        log.warning("file-record")
+        # The file's join rides on this budget: a slow runner's write must land inside it.
+        _stop_log_queue_listener(FALLBACK_TIMEOUT_SECS)
+        ((file_first, budget),) = calls
+        assert file_first
+        assert budget is not None and 0.0 <= budget <= FALLBACK_TIMEOUT_SECS
+        text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
+        assert text.count("file-record") == 1
+
+    def test_second_setup_keeps_the_console_echo(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr("kiro_crew.cli._CONSOLE_DRAIN_TIMEOUT", 60.0, raising=False)
+        self.console.release.set()
+        _setup_cli_logging("gateway", 1)
+        _setup_cli_logging("gateway", 1)
+        logging.getLogger("kiro_crew.test_console").warning("again-record")
+        _stop_log_queue_listener()
+        assert self.console.getvalue().count("again-record") == 1
+
+    def test_chat_keeps_its_synchronous_echo(self):
+        self.console.release.set()
+        _setup_cli_logging("chat", 1)
+        logging.getLogger("kiro_crew.test_console").info("chat-record")
+        assert "chat-record" in self.console.getvalue()  # no drain needed
+
+    def test_drain_that_gives_up_leaves_logging_shutdown_list(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr("kiro_crew.cli._CONSOLE_DRAIN_TIMEOUT", 0.1, raising=False)
+        _setup_cli_logging("gateway", 1)
+        logging.getLogger("kiro_crew.test_console").warning("stuck-record")
+        assert self.console.entered.wait(10)  # the listener now holds the handler lock
+        moved = {id(h) for h in cli_mod._CONSOLE_QUEUE_LISTENER.handlers}
+        _stop_log_queue_listener()  # gives up on the console
+        # logging.shutdown takes every listed handler's lock; the stuck one must be gone.
+        assert not [ref for ref in logging._handlerList if id(ref()) in moved]
+
+    def test_console_stays_off_loop_when_the_log_file_cannot_open(self, _floor_monkeypatch):
+        def _deny(*_a, **_k):
+            raise PermissionError(1, "Operation not permitted")
+
+        _floor_monkeypatch.setattr("kiro_crew.cli._OwnerOnlyRotatingFileHandler", _deny)
+        _floor_monkeypatch.setattr("kiro_crew.cli._CONSOLE_DRAIN_TIMEOUT", 60.0, raising=False)
+        _setup_cli_logging("gateway", 1)
+        assert self.console.entered.wait(10)  # the "unavailable" warning is stuck in write
+        logging.getLogger("kiro_crew.test_console").warning("next-record")
+        assert threading.get_ident() not in self.console.writer_threads
+        self.console.release.set()
+        _stop_log_queue_listener()
+        assert "next-record" in self.console.getvalue()
+
+
+_STUCK_STDERR_CHILD = """
+import logging, sys
+from kiro_crew.cli import _setup_cli_logging
+_setup_cli_logging("gateway", 1)
+log = logging.getLogger("kiro_crew.test_stuck_stderr")
+for i in range(4000):
+    log.warning("filler %05d %s", i, "x" * 80)
+sys.exit(0)
+"""
+
+
+@pytest.mark.skipif(
+    not platform_compat.IS_POSIX, reason="needs a POSIX pipe that blocks a full writer"
+)
+def test_gateway_exits_cleanly_while_its_stderr_pipe_is_never_read(tmp_path):
+    """A foreground gateway whose stderr nobody reads still exits with 0.
+
+    The parent never reads the pipe, so the child's console write blocks. Without
+    the fix the exit waits on that write in ``logging.shutdown``, then in the
+    interpreter's final flush of ``sys.stderr``.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    env = dict(os.environ, KIROCREW_HOME=str(home), KIROCREW_TELEMETRY="0")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _STUCK_STDERR_CHILD],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,  # never read: the pipe fills and the console write blocks
+        env=env,
+        cwd=tmp_path,
+        start_new_session=True,
+    )
+    try:
+        rc = proc.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        rc = None
+    finally:
+        if proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError):  # it may exit before the kill
+                platform_compat.kill_process_tree(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=30)
+        assert proc.stderr is not None
+        proc.stderr.close()
+    assert rc == 0, f"child exit code {rc} (None means it hung)"
+
+
+class TestChatConsoleShowsErrorsOnly:
+    """``kirocrew chat`` without ``-v`` keeps its own records below ERROR out of
+    the terminal; ``gateway.log`` still gets them."""
+
+    @pytest.fixture(autouse=True)
+    def _console(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr("kiro_crew.cli._fd_targets_file", lambda fd, path: False)
+        self.console = io.StringIO()
+
+        def _basic_config(**_kwargs):
+            logging.getLogger().addHandler(logging.StreamHandler(self.console))
+
+        _floor_monkeypatch.setattr(logging, "basicConfig", _basic_config)
+
+    def test_chat_warning_reaches_the_log_file_only(self):
+        _setup_cli_logging("chat", 0)
+        logging.getLogger("kiro_crew.test_chat").warning("kc-warn-record")
+        logging.getLogger("kiro_crew.test_chat").error("kc-error-record")
+        logging.getLogger("kiro_crew.cli_chat").warning("chat-warn-record")
+        logging.getLogger("kiro_crew.sandbox").warning("SECURITY: sandbox-warn-record")
+        logging.getLogger("third_party_lib").warning("lib-warn-record")
+        _stop_log_queue_listener()
+        console = self.console.getvalue()
+        assert "kc-warn-record" not in console
+        assert "kc-error-record" in console
+        assert "chat-warn-record" in console
+        assert "sandbox-warn-record" in console
+        assert "lib-warn-record" in console
+        text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
+        assert text.count("kc-warn-record") == 1
+
+    def test_verbose_chat_echoes_its_records(self):
+        _setup_cli_logging("chat", 1)
+        logging.getLogger("kiro_crew.test_chat").info("kc-info-record")
+        assert "kc-info-record" in self.console.getvalue()
+
+    def test_chat_without_a_log_file_keeps_the_echo(self, _floor_monkeypatch):
+        def _deny(*_a, **_k):
+            raise PermissionError(1, "Operation not permitted")
+
+        _floor_monkeypatch.setattr("kiro_crew.cli._AppendOnlyLogFileHandler", _deny)
+        _setup_cli_logging("chat", 0)
+        logging.getLogger("kiro_crew.test_chat").warning("kc-warn-record")
+        assert "kc-warn-record" in self.console.getvalue()
+
+
+class _ReportConsole:
+    """A terminal console handler, and one record of each kind a report command sees."""
+
+    @pytest.fixture(autouse=True)
+    def _console(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr("kiro_crew.cli._fd_targets_file", lambda fd, path: False)
+        self.console = io.StringIO()
+
+        def _basic_config(**_kwargs):
+            logging.getLogger().addHandler(logging.StreamHandler(self.console))
+
+        _floor_monkeypatch.setattr(logging, "basicConfig", _basic_config)
+
+    @staticmethod
+    def _log_one_of_each() -> None:
+        logging.getLogger("kiro_crew.sandbox").warning("kc-sandbox-warn")
+        logging.getLogger("kiro_crew.mcp_discovery").warning("kc-mcp-warn")
+        logging.getLogger("kiro_crew.sandbox").error("kc-error-record")
+        logging.getLogger("kiro_crew.cli_doctor").warning("doctor-warn-record")
+        logging.getLogger("kiro_crew.sandbox").warning("SECURITY: sandbox-security-record")
+        logging.getLogger("third_party_lib").warning("lib-warn-record")
+
+
+class TestDoctorConsoleShowsErrorsOnly(_ReportConsole):
+    """``kirocrew doctor`` without ``-v`` keeps internal records below ERROR off its
+    terminal, and its last line says how many went only to ``gateway.log``."""
+
+    def test_doctor_warnings_reach_the_log_file_only_and_its_last_line_counts_them(self, capsys):
+        _setup_cli_logging("doctor", 0)
+        self._log_one_of_each()
+        console = self.console.getvalue()
+        assert "kc-sandbox-warn" not in console
+        assert "kc-mcp-warn" not in console
+        for shown in ("kc-error-record", "doctor-warn-record", "sandbox-security-record"):
+            assert shown in console
+        assert "lib-warn-record" in console
+        text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
+        assert text.count("kc-sandbox-warn") == 1
+        assert text.count("kc-mcp-warn") == 1
+        cli_mod.print_doctor_held_back_line()
+        assert capsys.readouterr().out == (
+            "2 log record(s) went only to gateway.log; `kirocrew -v doctor` shows them\n"
+        )
+
+    def test_doctor_names_vv_when_it_held_back_a_debug_record(self, capsys):
+        """Under ``agent.log_level`` DEBUG, ``-v`` (INFO) would not show a held-back DEBUG record."""
+        _setup_cli_logging("doctor", 0)
+        logging.getLogger("kiro_crew").setLevel(logging.DEBUG)  # what agent.log_level DEBUG sets
+        logging.getLogger("kiro_crew.sandbox").debug("kc-sandbox-debug")
+        assert "kc-sandbox-debug" not in self.console.getvalue()
+        cli_mod.print_doctor_held_back_line()
+        assert capsys.readouterr().out == (
+            "1 log record(s) went only to gateway.log; `kirocrew -vv doctor` shows them\n"
+        )
+
+    @pytest.mark.parametrize(
+        "verbose, log_file_opens", [(1, True), (0, False)], ids=["verbose", "no-log-file"]
+    )
+    def test_doctor_echoes_every_record_with_v_or_without_a_log_file(
+        self, verbose, log_file_opens, _floor_monkeypatch, capsys
+    ):
+        if not log_file_opens:
+
+            def _deny(*_a, **_k):
+                raise PermissionError(1, "Operation not permitted")
+
+            _floor_monkeypatch.setattr("kiro_crew.cli._AppendOnlyLogFileHandler", _deny)
+        _setup_cli_logging("doctor", verbose)
+        self._log_one_of_each()
+        cli_mod.print_doctor_held_back_line()
+        console = self.console.getvalue()
+        assert "kc-sandbox-warn" in console
+        assert "kc-mcp-warn" in console
+        assert capsys.readouterr().out == ""
+
+
+class TestSupersededDefaultsNoticeStaysOffShortLivedTerminals(_ReportConsole):
+    """The stored-defaults notice describes the install, so a short-lived command's
+    terminal does not repeat it on every run; ``-v`` and the gateway still show it."""
+
+    _NOTICE = "still hold a superseded default"
+
+    @pytest.fixture(autouse=True)
+    def _drifted_config(self):
+        from kiro_crew.config import migration
+
+        migration._REPORTED_SUPERSEDED_KEYS.clear()
+        (config_dir() / "config.json").write_text(
+            json.dumps({"agent": {"subagent_spawn_stagger_secs": 2.0}}), encoding="utf-8"
+        )
+        yield
+        migration._REPORTED_SUPERSEDED_KEYS.clear()
+
+    @pytest.mark.parametrize("command", ["update", "status", "doctor", "config"])
+    def test_a_short_lived_command_keeps_it_off_the_terminal(self, command):
+        _setup_cli_logging(command, 0)
+        KiroCrewConfig.load()  # the command's own load, after logging is set up
+        assert self._NOTICE not in self.console.getvalue()
+
+    @pytest.mark.parametrize("command, verbose", [("status", 1), ("gateway", 0)])
+    def test_v_and_the_gateway_still_show_it(self, command, verbose):
+        _setup_cli_logging(command, verbose)
+        KiroCrewConfig.load()
+        assert self._NOTICE in self.console.getvalue()
+
+
+class TestCloudConsoleShowsErrorsOnly(_ReportConsole):
+    """``kirocrew cloud`` without ``-v`` keeps internal records below ERROR off its
+    terminal, and its last line, on stderr, names the file they went to."""
+
+    def test_cloud_warnings_reach_the_log_file_only_and_its_last_line_counts_them(self, capsys):
+        _setup_cli_logging("cloud", 0)
+        self._log_one_of_each()  # doctor's own logger is internal here
+        logging.getLogger("kiro_crew.cloud.ec2").warning("kc-cloud-warn")
+        console = self.console.getvalue()
+        for held in ("kc-sandbox-warn", "kc-mcp-warn", "doctor-warn-record", "kc-cloud-warn"):
+            assert held not in console
+        for shown in ("kc-error-record", "sandbox-security-record", "lib-warn-record"):
+            assert shown in console
+        assert "kc-cloud-warn" in (config_dir() / "gateway.log").read_text(encoding="utf-8")
+        cli_mod.print_cloud_held_back_line()
+        out = capsys.readouterr()
+        assert out.out == ""  # `iam-policy`'s stdout stays a document
+        assert out.err == (
+            f"4 log record(s) went only to {config_dir() / 'gateway.log'}; "
+            "with `kirocrew -v cloud` they also show on the terminal\n"
+        )
+
+    def test_cloud_echoes_every_record_with_v(self, capsys):
+        _setup_cli_logging("cloud", 1)
+        self._log_one_of_each()
+        cli_mod.print_cloud_held_back_line()
+        assert "kc-sandbox-warn" in self.console.getvalue()
+        assert capsys.readouterr().err == ""
+
+
+def _overlay_world_writable() -> None:
+    path = MagicMock()
+    path.is_file.return_value = True
+    path.stat.return_value.st_mode = 0o100666
+    reader = loader_pipeline._recording_config_reader([], overlay=True)
+    reader(path)
+
+
+def _env_file_cannot_be_locked_down() -> None:
+    path = MagicMock()
+    path.stat.return_value.st_mode = 0o100644
+    path.chmod.side_effect = OSError("read-only filesystem")
+    loader_credentials.enforce_env_permissions(path)
+
+
+def _signing_key_cannot_be_locked_down() -> None:
+    token_secret._enforce_owner_only(Path("token-signing.key"))
+
+
+@pytest.mark.parametrize(
+    "emit",
+    [_overlay_world_writable, _env_file_cannot_be_locked_down, _signing_key_cannot_be_locked_down],
+)
+def test_permission_warnings_stay_on_the_chat_terminal(emit, _floor_monkeypatch, caplog):
+    """A file other users can read or write is the user's to fix, so chat still shows it."""
+    # Through the facade: more than one loader owner binds this name.
+    _floor_monkeypatch.setattr("kiro_crew.config.loader.read_config_text", lambda _p: "{}")
+    _floor_monkeypatch.setattr(loader_credentials.platform_compat, "IS_POSIX", True)
+
+    def _refuse(_path):
+        raise OSError("not supported")
+
+    _floor_monkeypatch.setattr(token_secret.platform_compat, "restrict_to_owner", _refuse)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew"):
+        emit()
+    owners = {loader_pipeline.logger.name, token_secret.logger.name}
+    [record] = [r for r in caplog.records if r.name in owners and r.levelno == logging.WARNING]
+    assert _chat_console_filter(record), record.getMessage()
+
+
 class TestSetupCliLoggingForeground:
     """The classic topology must be unchanged when stderr is a real console."""
 
@@ -713,7 +1497,7 @@ class TestSetupCliLoggingForeground:
 
     def test_std_fds_never_repointed(self):
         (config_dir() / "gateway.log").write_text("previous boot\n", encoding="utf-8")
-        _setup_cli_logging("gateway", 1)
+        _boot()
         # Rotation still happens (crash-line preservation) …
         assert (config_dir() / "gateway.log.prev").exists()
         # … but a foreground console must never be dup2'd into the log file.
@@ -722,11 +1506,8 @@ class TestSetupCliLoggingForeground:
     def test_unwritable_gateway_log_soft_fails(self, monkeypatch):
         """Seatbelt may deny ``gateway.log``; a CONSOLE-backed setup must not raise.
 
-        Sandboxed MCP children (e.g. ``kirocrew mcp-core``) inherit a profile
-        that blocks the persistent log path. Foreground setup installed a
-        console handler, so the warning has somewhere to land and the MCP
-        handshake must still start. The detached counterpart is pinned by
-        ``TestSetupCliLoggingDetached.test_unwritable_gateway_log_fails_loudly``.
+        Sandboxed MCP children (e.g. ``kirocrew mcp-core``) cannot open the log path;
+        the console handler takes the warning and the MCP handshake must still start.
         """
 
         def _deny(*_a, **_k):
@@ -751,18 +1532,17 @@ class TestSetupCliLoggingForeground:
         monkeypatch.setattr("kiro_crew.cli.install_log_redaction", redaction)
         _setup_cli_logging("gateway", 1)  # must not raise
         redaction.assert_called_once_with([])
+        assert cli_mod._LOG_QUEUE_LISTENER is None
+        assert not any(
+            isinstance(h, logging.FileHandler) for h in logging.getLogger("kiro_crew").handlers
+        )
 
 
 class TestRuntimeLevelReachesFileLog:
     """A runtime ``agent.log_level`` change reaches ``gateway.log`` without a restart.
 
-    ``apply_log_level`` -- the Logs-page toggle and the ``agent.log_level``
-    config applier -- moves the ``kiro_crew`` logger, and that logger is the
-    single level gate: neither the file handler nor the producer-side queue
-    handler pins a boot-time level of its own. A gateway booted at WARNING and
-    raised to INFO writes its INFO records to the file ``kirocrew logs`` reads,
-    not only to the live Logs stream (its own handler on the logger). These
-    tests fail if either handler carries a level.
+    ``apply_log_level`` moves the ``kiro_crew`` logger, the single level gate, so
+    neither the file handler nor the queue handler may carry a boot-time level.
     """
 
     @staticmethod
@@ -919,7 +1699,7 @@ class TestQueueOffLoop:
 
     def test_short_lived_command_keeps_sync_handler(self):
         """Short-lived verbs get NO queue: several replace the process via
-        os.exec* (``logs -f``, ``config edit``), which skips atexit — a queued
+        os.exec* (``logs -f``), which skips atexit — a queued
         tail there would be lost, while a sync handler has already written it.
         They also run no event loop, so there is nothing for the queue to
         protect."""
@@ -945,32 +1725,57 @@ class TestQueueOffLoop:
         """The force-exit path (timeout=) must still flush a healthy queue."""
         _setup_cli_logging("gateway", 1)
         logging.getLogger("kiro_crew.bounded").warning("bounded-record")
-        _stop_log_queue_listener(timeout=5.0)
+        _stop_log_queue_listener(timeout=FALLBACK_TIMEOUT_SECS)
         text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
         assert "bounded-record" in text
         assert cli_mod._LOG_QUEUE_LISTENER is None
 
     def test_bounded_stop_gives_up_on_wedged_handler(self):
-        """A wedged disk must not hang the force exit: the bounded stop
-        returns within the deadline and skips flush/close."""
-        import time
-
+        """A wedged disk must not hang the force exit: the bounded stop joins
+        the listener thread for the caller's timeout only, returns while the
+        handler is still wedged, and skips flush/close."""
         _setup_cli_logging("gateway", 1)
-        (fh,) = cli_mod._LOG_QUEUE_LISTENER.handlers
+        listener = cli_mod._LOG_QUEUE_LISTENER
+        (fh,) = listener.handlers
+        thread = listener._thread
         release = threading.Event()
+        entered = threading.Event()
         orig_emit = fh.emit
 
         def wedged_emit(record):
-            release.wait(5.0)  # simulate blocking handler I/O
+            entered.set()
+            release.wait(30.0)  # simulate blocking handler I/O
             orig_emit(record)
 
+        join_timeouts: list[float | None] = []
+        real_join = thread.join
+
+        def recording_join(timeout=None):
+            join_timeouts.append(timeout)
+            real_join(timeout)
+
+        closed_while_wedged: list[bool] = []
+        real_close = fh.close
+
+        def recording_close():
+            closed_while_wedged.append(not release.is_set())
+            real_close()
+
         fh.emit = wedged_emit  # type: ignore[method-assign]
+        fh.close = recording_close  # type: ignore[method-assign]
+        thread.join = recording_join  # type: ignore[method-assign]
         logging.getLogger("kiro_crew.wedged").warning("wedged-record")
-        t0 = time.monotonic()
-        _stop_log_queue_listener(timeout=0.2)
-        elapsed = time.monotonic() - t0
-        release.set()  # unblock the daemon thread so teardown closes cleanly
-        assert elapsed < 2.0
+        assert entered.wait(5.0), "listener never reached the wedged handler"
+        try:
+            _stop_log_queue_listener(timeout=0.2)
+            # Still inside the wedged emit: the stop did not wait for it.
+            assert thread.is_alive()
+        finally:
+            release.set()  # unblock the daemon thread so teardown closes cleanly
+            real_join(5.0)
+        assert not thread.is_alive()
+        assert join_timeouts == [0.2]
+        assert not any(closed_while_wedged), "flush/close ran on the wedged handler"
         assert cli_mod._LOG_QUEUE_LISTENER is None
 
 
@@ -990,7 +1795,7 @@ class TestDrainBeforeHardExit:
         post-mortem actually needs - are on disk when the drain returns."""
         _setup_cli_logging("gateway", 1)
         logging.getLogger("kiro_crew.shutdown").warning("shutdown-tail-record")
-        await drain_log_queue_before_hard_exit()
+        await drain_log_queue_before_hard_exit(timeout=FALLBACK_TIMEOUT_SECS)
         text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
         assert "shutdown-tail-record" in text
         assert cli_mod._LOG_QUEUE_LISTENER is None
@@ -1018,25 +1823,43 @@ class TestDrainBeforeHardExit:
     @pytest.mark.asyncio
     async def test_wedged_handler_does_not_delay_the_exit(self):
         """A wedged disk must not hold the loop past the deadline: the drain
-        returns bounded, and the exit proceeds without it."""
-        import time
+        hands its timeout to the listener join and returns while the handler
+        is still wedged, so the exit proceeds without it."""
+        import asyncio
 
         _setup_cli_logging("gateway", 1)
-        (fh,) = cli_mod._LOG_QUEUE_LISTENER.handlers
+        listener = cli_mod._LOG_QUEUE_LISTENER
+        (fh,) = listener.handlers
+        thread = listener._thread
         release = threading.Event()
+        entered = threading.Event()
         orig_emit = fh.emit
 
         def wedged_emit(record):
-            release.wait(10.0)  # simulate blocking handler I/O
+            entered.set()
+            release.wait(30.0)  # simulate blocking handler I/O
             orig_emit(record)
 
+        join_timeouts: list[float | None] = []
+        real_join = thread.join
+
+        def recording_join(timeout=None):
+            join_timeouts.append(timeout)
+            real_join(timeout)
+
         fh.emit = wedged_emit  # type: ignore[method-assign]
+        thread.join = recording_join  # type: ignore[method-assign]
         logging.getLogger("kiro_crew.wedged").warning("wedged-shutdown-record")
-        t0 = time.monotonic()
-        await drain_log_queue_before_hard_exit(timeout=0.2)
-        elapsed = time.monotonic() - t0
-        release.set()  # unblock the daemon thread so teardown closes cleanly
-        assert elapsed < 3.0
+        assert entered.wait(5.0), "listener never reached the wedged handler"
+        try:
+            await asyncio.wait_for(drain_log_queue_before_hard_exit(timeout=0.2), 30.0)
+            # Still inside the wedged emit: the drain did not wait for it.
+            assert thread.is_alive()
+        finally:
+            release.set()  # unblock the daemon thread so teardown closes cleanly
+            real_join(5.0)
+        assert not thread.is_alive()
+        assert join_timeouts == [0.2]
 
     @pytest.mark.asyncio
     async def test_no_listener_is_a_silent_no_op(self):
@@ -1053,7 +1876,10 @@ class TestDrainBeforeHardExit:
         _setup_cli_logging("gateway", 1)
         real_stop = cli_mod._stop_log_queue_listener
 
+        reached: list[bool] = []
+
         def exploding_stop(timeout=None):
+            reached.append(True)
             raise RuntimeError("interpreter teardown race")
 
         cli_mod._stop_log_queue_listener = exploding_stop  # type: ignore[assignment]
@@ -1061,18 +1887,15 @@ class TestDrainBeforeHardExit:
             await drain_log_queue_before_hard_exit()
         finally:
             cli_mod._stop_log_queue_listener = real_stop  # type: ignore[assignment]
+        assert reached == [True], "the drain never reached the raising stop"
 
 
 class TestEveryGatewayHardExitDrainsTheQueue:
-    """Ratchet: the queue only helps if EVERY hard exit in the gateway process
-    drains it. ``src/kiro_crew/slack/gateway_runtime/exit_path.py`` and ``slack/events.py`` are the
-    two modules that call ``os._exit`` from inside the long-lived gateway
-    process - the other ``os._exit`` sites in the tree (``sandbox.py``,
-    ``_process_group_supervisor.py``) run in forked/pre-exec children that
-    never install the CLI's queue listener.
+    """Ratchet: every ``os._exit`` in the gateway process drains the log queue.
 
-    The check is per-function and does NOT look inside nested functions, so a
-    drain in a sibling closure cannot vouch for its parent."""
+    Only ``slack/gateway_runtime/exit_path.py`` and ``slack/events_slash.py`` qualify;
+    other sites run in forked children with no queue listener. The check is
+    per-function, so a drain in a sibling closure cannot vouch for its parent."""
 
     _MODULES = (
         Path(__file__).resolve().parents[1] / "src/kiro_crew/slack/gateway.py",
@@ -1081,7 +1904,7 @@ class TestEveryGatewayHardExitDrainsTheQueue:
                 "*.py"
             )
         ),
-        Path(__file__).resolve().parents[1] / "src/kiro_crew/slack/events.py",
+        *sorted((Path(__file__).resolve().parents[1] / "src/kiro_crew/slack").glob("events*.py")),
     )
     _DRAINS = {"_stop_log_queue_listener", "drain_log_queue_before_hard_exit"}
 

@@ -14,7 +14,9 @@ Most tests build their own throwaway tree under ``tmp_path``. Three classes read
 real checkout on purpose, anchored through ``_REPO_ROOT``: ``TestShippedBaseline``
 (the committed backlog is the artifact under test), ``TestEntryPointDocs`` (the
 router files have to actually be there), and ``TestNoHostSideEffects``'s self-test
-case (the gate's own probes build their own temporary trees). Nothing writes outside
+case (the gate's own probes build their own temporary trees). One dead-identifier test
+loads the real Crew API generator to pin the spec and page directories it pairs.
+Nothing writes outside
 ``tmp_path``.
 """
 
@@ -373,6 +375,17 @@ class TestDeadIdentifier:
         _write(tree, "docs/ok.md", "# Ok\n\nRouted through `vanished_handler`.\n")
         assert "vanished_handler" in _tokens(tree, gate.CHECK_DEAD_IDENTIFIER)
 
+    def test_a_name_repeated_in_one_doc_is_one_finding_per_doc(self, tree: Path) -> None:
+        _write(tree, "src/kiro_crew/real.py", "a = 1\n")
+        body = "Routed through `vanished_handler`, then `vanished_handler` again.\n"
+        _write(tree, "docs/ok.md", f"# Ok\n\n{body}\nAnd `vanished_handler`.\n")
+        _write(tree, "docs/other.md", f"# Other\n\n{body}")
+        findings = gate.run(tree)
+        assert sorted((f.path, f.token) for f in findings.advisories) == [
+            ("docs/ok.md", "vanished_handler"),
+            ("docs/other.md", "vanished_handler"),
+        ]
+
     def test_is_advisory_unless_strict(self, tree: Path) -> None:
         _write(tree, "src/kiro_crew/real.py", "a = 1\n")
         _write(tree, "docs/ok.md", "# Ok\n\nRouted through `vanished_handler`.\n")
@@ -395,6 +408,26 @@ class TestDeadIdentifier:
         _write(tree, "docs/ok.md", "# Ok\n\nPinned by `test_all_exports_exact`.\n")
         assert not _tokens(tree, gate.CHECK_DEAD_IDENTIFIER)
 
+    def test_silent_for_a_frontend_integration_test_file(self, tree: Path) -> None:
+        # website/integration/ is the vitest integration suite; a doc citing one
+        # of its files by name names a live test, not a renamed symbol.
+        _write(
+            tree, "website/integration/WidgetButtons.integration.test.tsx", "it('x', () => {})\n"
+        )
+        _write(
+            tree,
+            "docs/ok.md",
+            "# Ok\n\nCovered by `integration/WidgetButtons.integration.test.tsx`.\n",
+        )
+        assert not _tokens(tree, gate.CHECK_DEAD_IDENTIFIER)
+
+    def test_silent_for_a_desktop_shell_symbol(self, tree: Path) -> None:
+        # website/electron/ is the desktop shell; a doc naming one of its symbols
+        # cites something real, not a renamed symbol.
+        _write(tree, "website/electron/auto-update.js", "function checkForUpdates() {}\n")
+        _write(tree, "docs/ok.md", "# Ok\n\nIt drives `checkForUpdates`.\n")
+        assert not _tokens(tree, gate.CHECK_DEAD_IDENTIFIER)
+
     @pytest.mark.parametrize("prefix", sorted(gate._IDENT_PLACEHOLDER_PREFIXES))
     def test_silent_for_a_documentation_placeholder(self, tree: Path, prefix: str) -> None:
         _write(tree, "src/kiro_crew/real.py", "a = 1\n")
@@ -414,6 +447,271 @@ class TestDeadIdentifier:
             "# Rfc\n\nThis adds `planned_coordinator`.\n",
         )
         assert not _tokens(tree, gate.CHECK_DEAD_IDENTIFIER)
+
+    def test_silent_in_a_doc_whose_head_says_status_planned(self, tree: Path) -> None:
+        _write(tree, "src/kiro_crew/real.py", "a = 1\n")
+        _write(
+            tree,
+            "docs/ok.md",
+            "# Ok\n\nStatus: planned. No validator yet.\n\nA row carries `receipt_field_ref`.\n",
+        )
+        assert not _tokens(tree, gate.CHECK_DEAD_IDENTIFIER)
+
+    def test_a_planned_doc_still_has_its_paths_checked(self, tree: Path) -> None:
+        # The marker answers only "are these names built yet"; a path the doc
+        # cites into today's tree is still a claim about it.
+        _write(
+            tree,
+            "docs/ok.md",
+            "# Ok\n\nStatus: planned\n\nBuilt on `src/kiro_crew/ghost.py`.\n",
+        )
+        assert "src/kiro_crew/ghost.py" in _tokens(tree, gate.CHECK_PATH_EXISTS)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            # A Status line past the head is prose, not the doc's own status.
+            "# Ok\n\n" + "Line.\n" * 20 + "Status: planned\n\nUses `vanished_handler`.\n",
+            # Only `planned` exempts; the existing `implemented` convention does not.
+            "# Ok\n\nStatus: implemented\n\nUses `vanished_handler`.\n",
+            # The word inside a sentence is not the marker.
+            "# Ok\n\nThe Status: planned value is gone.\n\nUses `vanished_handler`.\n",
+        ],
+    )
+    def test_reports_when_the_planned_marker_is_not_the_docs_own_head(
+        self, tree: Path, body: str
+    ) -> None:
+        _write(tree, "src/kiro_crew/real.py", "a = 1\n")
+        _write(tree, "docs/ok.md", body)
+        assert "vanished_handler" in _tokens(tree, gate.CHECK_DEAD_IDENTIFIER)
+
+    def test_a_spec_defined_name_is_live_on_the_pages_rendered_from_that_spec_only(
+        self, tree: Path
+    ) -> None:
+        doc_prefix, spec_dir = "docs/reference/crew-api/", "docs/request-for-change/assets/crew-api"
+        _write(tree, "src/kiro_crew/real.py", "a = 1\n")
+        _write(tree, f"{spec_dir}/components.yaml", "code:\n  enum: [grant_paused_for_now]\n")
+        _write(
+            tree,
+            f"{doc_prefix}owner-grants.md",
+            "# Grants\n\nRefused with `grant_paused_for_now` or `vanished_handler`.\n",
+        )
+        _write(tree, "docs/ok.md", "# Ok\n\nRefused with `grant_paused_for_now`.\n")
+        findings = gate.run(tree)
+        assert {(f.path, f.token) for f in findings.advisories} == {
+            (f"{doc_prefix}owner-grants.md", "vanished_handler"),
+            ("docs/ok.md", "grant_paused_for_now"),
+        }
+
+    def test_the_spec_rendered_pair_is_where_the_generator_reads_and_writes(self) -> None:
+        # A moved spec or output directory would silently turn every planned
+        # endpoint's names back into dead-identifier noise.
+        script = _REPO_ROOT / "scripts" / "generate_crew_api_reference.py"
+        spec = importlib.util.spec_from_file_location("generate_crew_api_reference", script)
+        assert spec and spec.loader
+        generator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(generator)
+        rendered = (
+            f"{generator.OUT_DIR.relative_to(generator._REPO_ROOT).as_posix()}/",
+            generator.SPEC_DIR.relative_to(generator._REPO_ROOT).as_posix(),
+        )
+        assert rendered in gate._IDENT_SPEC_RENDERED_DOCS
+
+    @pytest.mark.parametrize(
+        "rel",
+        [
+            "docs/decisions/2026-01-01-a-name-was-kept.md",
+            "docs/decisions/README.md",
+            "CHANGELOG.md",
+            "docs/system-specs/common/testing-sweep-findings.md",
+        ],
+    )
+    def test_a_history_record_keeps_its_old_names_but_not_its_paths(
+        self, tree: Path, rel: str
+    ) -> None:
+        # A record describes a past state; a rename since cannot be followed there.
+        _write(tree, "src/kiro_crew/real.py", "a = 1\n")
+        _write(tree, rel, "# Record\n\nKept `vanished_handler` in `src/kiro_crew/ghost.py`.\n")
+        assert rel not in {f.path for f in gate.run(tree).advisories}
+        assert "src/kiro_crew/ghost.py" in _tokens(tree, gate.CHECK_PATH_EXISTS)
+
+    def test_a_doc_beside_a_history_record_is_still_checked(self, tree: Path) -> None:
+        _write(tree, "src/kiro_crew/real.py", "a = 1\n")
+        _write(tree, "docs/decisions-guide.md", "# Guide\n\nUses `vanished_handler`.\n")
+        _write(tree, "docs/CHANGELOG-notes.md", "# Notes\n\nUses `other_vanished_handler`.\n")
+        assert {(f.path, f.token) for f in gate.run(tree).advisories} == {
+            ("docs/decisions-guide.md", "vanished_handler"),
+            ("docs/CHANGELOG-notes.md", "other_vanished_handler"),
+        }
+
+    def test_silent_for_an_angle_bracket_placeholder_and_only_that_spelling(
+        self, tree: Path
+    ) -> None:
+        _write(tree, "src/kiro_crew/real.py", "a = 1\n")
+        _write(tree, "docs/ok.md", "# Ok\n\nSend `123:<ApplicationName>:prod`.\n")
+        _write(tree, "docs/bare.md", "# Bare\n\nCalls `ApplicationName` itself.\n")
+        _write(tree, "docs/both.md", "# Both\n\nRun `<VanishedHandler> VanishedHandler`.\n")
+        assert {(f.path, f.token) for f in gate.run(tree).advisories} == {
+            ("docs/bare.md", "ApplicationName"),
+            ("docs/both.md", "VanishedHandler"),
+        }
+
+    def test_silent_for_a_curated_external_name_and_only_that_name(self, tree: Path) -> None:
+        _write(tree, "src/kiro_crew/real.py", "a = 1\n")
+        _write(
+            tree,
+            gate.EXTERNAL_IDENTIFIERS_FILE,
+            "# Vendor API\nvendor_only_call  # trailing comment\n\n# vanished_handler\n",
+        )
+        _write(tree, "docs/ok.md", "# Ok\n\nCalls `vendor_only_call` and `vanished_handler`.\n")
+        assert _tokens(tree, gate.CHECK_DEAD_IDENTIFIER) == {"vanished_handler"}
+
+    def test_a_listed_name_the_code_defines_fails_the_run(self, tree: Path) -> None:
+        # Left listed, it would hide that name's next rename.
+        _write(tree, "src/kiro_crew/real.py", "def vendor_only_call():\n    return 1\n")
+        _write(tree, gate.EXTERNAL_IDENTIFIERS_FILE, "vendor_only_call\nother_vendor_call\n")
+        findings = gate.run(tree)
+        assert [(f.path, f.token) for f in findings.facts_for(gate.CHECK_DEAD_IDENTIFIER)] == [
+            (gate.EXTERNAL_IDENTIFIERS_FILE, "vendor_only_call")
+        ]
+        assert findings.total() == 1
+
+    def test_the_external_list_file_is_not_itself_a_code_tree(self, tree: Path) -> None:
+        # The list lives under .github/, which is scanned for code; a .txt there
+        # must not turn a commented-out entry into a live name.
+        assert Path(gate.EXTERNAL_IDENTIFIERS_FILE).suffix not in gate._IDENT_CODE_SUFFIXES
+
+    @pytest.mark.parametrize(
+        "rel",
+        ["website/public/sw.js", "website/playwright/flow.spec.ts", "conftest.py"],
+    )
+    def test_silent_for_a_name_defined_in_a_first_party_file_outside_src(
+        self, tree: Path, rel: str
+    ) -> None:
+        _write(tree, rel, "function fetchAssetWithRetryLater() {}\n")
+        _write(tree, "docs/ok.md", "# Ok\n\nRoutes through `fetchAssetWithRetryLater`.\n")
+        assert not _tokens(tree, gate.CHECK_DEAD_IDENTIFIER)
+
+
+class TestAnchorExists:
+    """A section link lands on a section, or it reads as working while landing at the top."""
+
+    def test_flags_a_same_page_link_to_a_heading_that_is_not_there(self, tree: Path) -> None:
+        _write(tree, "docs/ok.md", "# Ok\n\n## Real\n\nSee [it](#gone).\n")
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == {"#gone"}
+
+    def test_flags_a_cross_file_link_whose_heading_changed(self, tree: Path) -> None:
+        _write(tree, "docs/other.md", "# Other\n\n## Takes the slot's machinery\n")
+        _write(tree, "docs/ok.md", "# Ok\n\n[x](other.md#takes-the-slots-machinery-discord)\n")
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == {
+            "other.md#takes-the-slots-machinery-discord"
+        }
+
+    def test_a_dead_anchor_fails_the_run_until_it_is_baselined(self, tree: Path) -> None:
+        _write(tree, "docs/ok.md", "# Ok\n\n[x](#gone)\n")
+        findings = gate.run(tree)
+        assert findings.total() == 1
+        gate.apply_baseline(findings, {(gate.CHECK_ANCHOR_EXISTS, "docs/ok.md", "#gone")})
+        assert findings.total() == 0
+
+    def test_a_clean_page_reports_nothing(self, tree: Path) -> None:
+        _write(
+            tree,
+            "docs/ok.md",
+            "# Ok\n\n"
+            "### `reconfigure(cfg)` / `apply_limits(cfg, *, max=None)` — live config\n\n"
+            "## Notes\n\n## Notes\n\n"
+            "Setext heading\n--------------\n\n"
+            "## The `_private` store and _emphasis_\n\n"
+            '- <a id="a-bullet"></a>**A bullet**\n\n'
+            "[a](#reconfigurecfg--apply_limitscfg--maxnone--live-config) [b](#notes) "
+            "[c](#notes-1) [d](#setext-heading) [e](#the-_private-store-and-emphasis) "
+            "[f](#a-bullet) [g](#Notes) [h](#a%2Dbullet)\n",
+        )
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == set()
+
+    @pytest.mark.parametrize(
+        ("heading", "slug"),
+        [
+            # A code span renders verbatim: its `<...>` and `_` are text.
+            (
+                "Dashboard Delivery (`prompt:dashboard:<slot>`)",
+                "dashboard-delivery-promptdashboardslot",
+            ),
+            ("`GET /api/items?source_id=<id>`", "get-apiitemssource_idid"),
+            # An unpaired underscore is text; a pair is emphasis.
+            ("Multiplexed _bg runtime", "multiplexed-_bg-runtime"),
+            ("The `_private` store and _emphasis_", "the-_private-store-and-emphasis"),
+            ("__a _b_ c__", "a-b-c"),
+            # An entity renders to its character, which the rule then drops.
+            ("A &amp; B", "a--b"),
+            # HTML and a link URL render to nothing but their text.
+            ("<code>x</code> and [the doc](other.md)", "x-and-the-doc"),
+        ],
+    )
+    def test_slugs_the_heading_as_github_renders_it(self, heading: str, slug: str) -> None:
+        assert gate._github_slug(heading) == slug
+
+    def test_numbers_a_repeat_past_a_literal_suffixed_heading(self, tree: Path) -> None:
+        # github-slugger skips any slug already handed out, so the second
+        # `Notes` is `notes-2`, not a second `notes-1`.
+        _write(
+            tree,
+            "docs/ok.md",
+            "# Ok\n\n## Notes\n\n## Notes-1\n\n## Notes\n\n[a](#notes-1) [b](#notes-2)\n",
+        )
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == set()
+
+    def test_a_tag_shown_inside_a_code_span_is_no_anchor(self, tree: Path) -> None:
+        _write(
+            tree, "docs/ok.md", '# Ok\n\nWrite `<a id="fake"></a>` to anchor it.\n\n[x](#fake)\n'
+        )
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == {"#fake"}
+
+    def test_a_heading_inside_a_fence_is_no_anchor(self, tree: Path) -> None:
+        _write(tree, "docs/ok.md", "# Ok\n\n```md\n## Sample\n```\n\n[x](#sample)\n")
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == {"#sample"}
+
+    def test_a_rule_under_a_list_item_is_no_setext_heading(self, tree: Path) -> None:
+        _write(tree, "docs/ok.md", "# Ok\n\n- item\n---\n\n[x](#item) [y](#--item)\n")
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == {"#item", "#--item"}
+
+    def test_leaves_links_it_cannot_judge_alone(self, tree: Path) -> None:
+        # External pages, a non-markdown target, a template, and a missing file
+        # (the broken-link check's finding, not this one's).
+        _write(tree, "docs/notes.txt", "plain\n")
+        _write(
+            tree,
+            "docs/ok.md",
+            "# Ok\n\n[a](https://example.com/x.md#nope) [b](notes.txt#nope) "
+            "[c](${base}.md#nope) [d](gone.md#nope)\n",
+        )
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == set()
+
+    def test_judges_links_written_outside_docs(self, tree: Path) -> None:
+        _write(tree, "src/kiro_crew/docs/README.md", "# Packaged\n\n[x](#gone)\n")
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == {"#gone"}
+
+    @pytest.mark.parametrize("entry", ["AGENTS.md", "website/AGENTS.md", "CONTRIBUTING.md"])
+    def test_judges_a_section_link_in_an_entry_point(self, tree: Path, entry: str) -> None:
+        _write(tree, "docs/ok.md", "# Ok\n\n## Real\n")
+        prefix = "../" if "/" in entry else ""
+        _write(
+            tree, entry, f"# Rules\n\n[a]({prefix}docs/ok.md#real) [b]({prefix}docs/ok.md#gone)\n"
+        )
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == {f"{prefix}docs/ok.md#gone"}
+
+    def test_a_link_from_docs_into_another_tree_is_judged(self, tree: Path) -> None:
+        _write(tree, "src/kiro_crew/docs/README.md", "# Packaged\n\n## Setup\n")
+        _write(
+            tree,
+            "docs/ok.md",
+            "# Ok\n\n[a](../src/kiro_crew/docs/README.md#setup) "
+            "[b](../src/kiro_crew/docs/README.md#install)\n",
+        )
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == {
+            "../src/kiro_crew/docs/README.md#install"
+        }
 
 
 class TestBaseline:
@@ -714,8 +1012,9 @@ class TestShippedBaseline:
     """The committed baseline is the repository's recorded backlog."""
 
     def test_it_exists_and_parses(self) -> None:
+        # The backlog may be empty -- that is the goal -- but the file must stay:
+        # _read_baseline raises on a missing one rather than reading it as empty.
         recorded = gate._read_baseline(_REPO_ROOT / gate.DEFAULT_BASELINE)
-        assert recorded, "the shipped baseline must not be empty"
         known = {
             gate.CHECK_PATH_EXISTS,
             gate.CHECK_LINE_REF,
@@ -723,6 +1022,7 @@ class TestShippedBaseline:
             gate.CHECK_TABLE_ROW_MERGE,
             gate.CHECK_COUPLING_COMPLETENESS,
             gate.CHECK_DEAD_IDENTIFIER,
+            gate.CHECK_ANCHOR_EXISTS,
         }
         assert {check for check, _path, _token in recorded} <= known
 

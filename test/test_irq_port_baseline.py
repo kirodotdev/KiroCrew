@@ -192,8 +192,7 @@ def test_an_immediate_bypasses_the_coalescing_delay_but_not_the_dedupe_mask():
     dispatches no checks so ``pending`` never drains. That is not a licence to
     repeat.
 
-    ``test_immediate_bypasses_the_coalescing_window`` pins the bypass and the probe's
-    ``test_conflict_wakes_once_per_head`` pins the pairing end to end. The
+    ``test_immediate_bypasses_the_coalescing_window`` pins the bypass. The
     kernel's own mask on an IMMEDIATE -- the half a reader drops by reading "bypasses
     the window" as "bypasses everything" -- is what this pins.
     """
@@ -489,7 +488,7 @@ def _wire(monkeypatch, *, core: dict, check_rows: list[dict] | None = None) -> l
         head = "HTTP/2.0 200 OK\r\nx-ratelimit-remaining: 4900\r\n\r\n"
         return types.SimpleNamespace(returncode=0, stdout=head + json.dumps(body), stderr="")
 
-    monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+    monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
     monkeypatch.setattr(gh_pr, "run_gh", _fake)
     return seen
 
@@ -570,7 +569,7 @@ def test_every_gh_call_carries_the_watch_audit_tag_and_a_bounded_timeout(monkeyp
         seen.update(kwargs)
         return types.SimpleNamespace(returncode=0, stdout="{}", stderr="")
 
-    monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+    monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
     monkeypatch.setattr(gh_pr, "run_gh", _fake)
 
     transport = gh_pr._Transport("github.com")
@@ -596,7 +595,7 @@ def test_a_nearly_spent_budget_shortens_the_call_below_the_ceiling(monkeypatch):
         seen.update(kwargs)
         return types.SimpleNamespace(returncode=0, stdout="{}", stderr="")
 
-    monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+    monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
     monkeypatch.setattr(gh_pr, "run_gh", _fake)
     # The tick's clock, through the module's own ``time`` name, moved only here. The
     # real one cannot pin what is left: on Windows through 3.12 two reads inside one
@@ -625,7 +624,7 @@ def test_a_runner_failure_reads_as_one_unavailable_reading_not_a_crash(monkeypat
     def _boom(argv, **kwargs):
         raise RuntimeError("audit sink unavailable")
 
-    monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+    monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
     monkeypatch.setattr(gh_pr, "run_gh", _boom)
     monkeypatch.setattr(gh_pr._Transport, "_sleep", lambda self, seconds: None)
     observation = gh_pr.fetch(_msg())

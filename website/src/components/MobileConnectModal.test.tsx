@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   tailnetMobile: vi.fn(),
   tailnetMobileQr: vi.fn(),
   mobileLoginLink: vi.fn(),
+  sharedCrewCapabilities: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mocks }))
 
@@ -55,6 +56,8 @@ beforeEach(() => {
   mocks.tailnetMobileQr.mockReset()
   mocks.mobileLoginLink.mockReset()
   mocks.tailnetMobile.mockResolvedValue({ step: 'ready' })
+  mocks.sharedCrewCapabilities.mockReset()
+  mocks.sharedCrewCapabilities.mockResolvedValue(null)
 })
 
 describe('MobileConnectModal', () => {
@@ -95,13 +98,38 @@ describe('MobileConnectModal', () => {
     mount(['tailnet_qr'])
     await waitFor(() =>
       expect(
-        screen.getByText(/Remote access is not set up yet/),
+        screen.getByText(/Tailscale setup is not complete yet/),
       ).toBeInTheDocument(),
     )
     expect(screen.queryByText('Show QR code')).not.toBeInTheDocument()
   })
 
-  it('login_link mints only on click and shows the one-time URL', async () => {
+  it('a not-ready step after Tailscale is installed never says Tailscale is not set up', async () => {
+    // restart_gateway: Tailscale is installed, signed in and configured; only a
+    // gateway restart is left, so "not set up" would be false here.
+    mocks.tailnetMobile.mockResolvedValue({ step: 'restart_gateway' })
+    mount(['tailnet_qr'])
+    expect(
+      await screen.findByText(/Tailscale setup is not complete yet/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/not set up/i)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['pinned', /security policy pins tailnet access off/],
+    ['policy_off', /Tailnet is off by policy/],
+  ] as const)('a %s tailnet names the policy as a plain notice, not a link to setup', async (step, policyText) => {
+    mocks.tailnetMobile.mockResolvedValue({ step })
+    const onClose = vi.fn()
+    mount(['tailnet_qr'], onClose)
+    const notice = await screen.findByText(policyText)
+    expect(screen.queryByText(/Finish setup/)).not.toBeInTheDocument()
+    expect(notice.closest('button')).toBeNull()
+    fireEvent.click(notice)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('login_link mints only on click and shows the URL', async () => {
     mocks.mobileLoginLink.mockResolvedValue({ url: 'https://ext/?token=once', expires_in: 300 })
     mount(['login_link'])
     expect(mocks.mobileLoginLink).not.toHaveBeenCalled()
@@ -109,6 +137,91 @@ describe('MobileConnectModal', () => {
     await waitFor(() =>
       expect(screen.getByDisplayValue('https://ext/?token=once')).toBeInTheDocument(),
     )
+    // No image in the response (a failed encode): link only, no broken <img>.
+    expect(screen.queryByAltText('QR code for the sign-in link')).not.toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'The link expires in about 5 minutes. Until then, anyone who has it can sign in.',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('login_link shows the minted link as a QR code when the server sends one', async () => {
+    mocks.mobileLoginLink.mockResolvedValue({
+      url: 'https://ext/?token=once',
+      expires_in: 300,
+      image: 'data:image/png;base64,QUJD',
+    })
+    mount(['login_link'])
+    fireEvent.click(screen.getByText('Create sign-in link'))
+    const qr = await screen.findByAltText('QR code for the sign-in link')
+    expect(qr).toHaveAttribute('src', 'data:image/png;base64,QUJD')
+    expect(screen.getByDisplayValue('https://ext/?token=once')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'The code and link expire in about 5 minutes. Until then, anyone who has them can sign in.',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('states that sign-in links remain usable until expiry', async () => {
+    mocks.mobileLoginLink.mockResolvedValueOnce({
+      url: 'https://ext/?token=qr',
+      expires_in: 300,
+      image: 'data:image/png;base64,QUJD',
+    })
+    const qrView = mount(['login_link'])
+    fireEvent.click(screen.getByText('Create sign-in link'))
+    expect(
+      await screen.findByText(
+        'The code and link expire in about 5 minutes. Until then, anyone who has them can sign in.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/works? once/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/one-time/i)).not.toBeInTheDocument()
+    qrView.unmount()
+
+    mocks.mobileLoginLink.mockResolvedValueOnce({
+      url: 'https://ext/?token=link',
+      expires_in: 300,
+    })
+    mount(['login_link'])
+    fireEvent.click(screen.getByText('Create sign-in link'))
+    expect(
+      await screen.findByText(
+        'The link expires in about 5 minutes. Until then, anyone who has it can sign in.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/works? once/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/one-time/i)).not.toBeInTheDocument()
+  })
+
+  it('names the sign-in link and its QR code for screen readers without a one-time claim', async () => {
+    mocks.mobileLoginLink.mockResolvedValue({
+      url: 'https://ext/?token=once',
+      expires_in: 300,
+      image: 'data:image/png;base64,QUJD',
+    })
+    const linkOnly = mount(['login_link'])
+    fireEvent.click(screen.getByText('Create sign-in link'))
+    expect(await screen.findByAltText('QR code for the sign-in link')).toBeInTheDocument()
+    expect(screen.getByLabelText('Sign-in link')).toHaveValue('https://ext/?token=once')
+    expect(screen.queryByLabelText(/one-time/i)).not.toBeInTheDocument()
+    expect(screen.queryByAltText('QR code for mobile access')).not.toBeInTheDocument()
+    linkOnly.unmount()
+
+    // With both methods minted, the two codes must not announce the same name.
+    mocks.tailnetMobileQr.mockResolvedValue({
+      url: 'https://host/?token=live',
+      image: 'data:image/png;base64,x',
+    })
+    mount(['tailnet_qr', 'login_link'])
+    fireEvent.click(await screen.findByText('Show QR code'))
+    fireEvent.click(screen.getByText('Create sign-in link'))
+    const tailnetQr = await screen.findByAltText('QR code for mobile access')
+    const linkQr = await screen.findByAltText('QR code for the sign-in link')
+    expect(tailnetQr).not.toBe(linkQr)
+    expect(tailnetQr.getAttribute('alt')).not.toBe(linkQr.getAttribute('alt'))
   })
 
   it('an unrecognised kind renders nothing (forward compat with edition methods)', () => {
@@ -134,7 +247,7 @@ describe('MobileConnectModal', () => {
     mocks.tailnetMobile.mockResolvedValue({ step: 'publish' })
     const onClose = vi.fn()
     mount(['tailnet_qr'], onClose)
-    fireEvent.click(await screen.findByText(/Remote access is not set up yet/))
+    fireEvent.click(await screen.findByText(/Tailscale setup is not complete yet/))
     expect(onClose).toHaveBeenCalled()
   })
 
@@ -154,6 +267,19 @@ describe('MobileConnectModal', () => {
     mount(['tailnet_qr'])
     fireEvent.click(await screen.findByText('Show QR code'))
     await screen.findByText(/Could not generate a code/)
+  })
+
+  it('tells a device-pinned session where to show the code instead of retrying', async () => {
+    mocks.tailnetMobileQr.mockRejectedValue(
+      Object.assign(new Error('caller device bound'), {
+        body: JSON.stringify({ code: 'caller_device_bound' }),
+      }),
+    )
+    mount(['tailnet_qr'])
+    fireEvent.click(await screen.findByText('Show QR code'))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('This session is tied to this device')
+    expect(alert).not.toHaveTextContent('try again')
   })
 
   it('a failed link mint reports the error inline', async () => {
@@ -302,11 +428,10 @@ describe('MobileConnectModal — paints above the chat chrome, below the takeove
   // shell's stacking context — beats on the tie, keeping nav rows clickable
   // while the dialog is open; and a pointer-events-none DIALOG LAYER above all
   // of that chrome. The dialog layer must ALSO stay below the shell's z-[100]
-  // full-screen takeovers (`UpdateModal.tsx`'s "Installing update…" surface and
-  // friends): this component renders inside the App shell's `relative z-[1]`
-  // root — NOT on document.body where Modal.tsx portals — so a z-[100] here
-  // ties with the DOM-earlier takeovers and wins on document order, keeping a
-  // live QR on screen over the very surface meant to hide everything. jsdom
+  // layer (the shortcuts dialog, a sibling inside the same root): this
+  // component renders inside the App shell's `relative z-[1]` root — NOT on
+  // document.body where Modal.tsx portals — so a z-[100] here would tie with
+  // that layer and win on document order. jsdom
   // does no painting, so this compares the layers the sources declare, which
   // is the property paint order follows.
   const readSource = (...parts: string[]) =>
@@ -348,25 +473,16 @@ describe('MobileConnectModal — paints above the chat chrome, below the takeove
     expect(dialogLayerZ()).toBeGreaterThan(Math.max(...chrome))
   })
 
-  it('the dialog layer sits below the full-screen takeovers, which must hide a live QR', () => {
+  it('the dialog layer sits below the shell z-[100] layer', () => {
     mount(['login_link'])
-    // UpdateModal's full-screen takeover (the "Installing update…" /
-    // install-failed surface) — the overlay that must cover everything,
-    // including an open panel. It is the HIGHEST `fixed inset-0 z-[N]` overlay
-    // UpdateModal declares: since #15776 that component ALSO renders a
-    // dismissible "update ready" dialog in the chat-chrome band (z-[65], the
-    // same layer as this one), so the takeover is specifically the top overlay,
-    // not every one. The dialog renders in the same shell stacking context
-    // DOM-later, so a tie or more would paint the panel — and its live QR/link —
-    // over the takeover and cover the install-failed card's "Back to dashboard"
-    // button.
+    // The shortcuts dialog is the App-root sibling at the shell's z-[100]
+    // layer; a tie would paint whichever mounted later on top.
     const overlays = [
-      ...readSource('components', 'UpdateModal.tsx')
+      ...readSource('components', 'ShortcutsModal.tsx')
         .matchAll(/fixed inset-0 z-\[(\d+)\]/g),
     ].map(m => Number(m[1]))
-    expect(overlays.length).toBeGreaterThan(0)
-    const takeover = Math.max(...overlays)
-    expect(dialogLayerZ()).toBeLessThan(takeover)
+    expect(overlays).toContain(100)
+    expect(dialogLayerZ()).toBeLessThan(100)
   })
 
   it('clicks outside the panel pass through the dialog layer to what is underneath', () => {
@@ -392,3 +508,47 @@ describe('MobileConnectModal — paints above the chat chrome, below the takeove
     expect(backdropZ()).toBeLessThanOrEqual(Math.min(...railZ))
   })
 })
+
+describe('MobileConnectModal direct tailnet link', () => {
+  it('shows no direct link without the Shared Crew preview, even with the listener active', async () => {
+    mocks.sharedCrewCapabilities.mockResolvedValue({
+      tailnet_direct: {
+        state: 'active', reason: '', method: 'cli_app_bundle', owner_login: 'o@example.test',
+        urls: ['http://crew.tail1234.ts.net:5476/'], addresses: ['100.64.0.1'],
+      },
+    })
+    mount(['tailnet_qr'])
+    await waitFor(() => expect(mocks.sharedCrewCapabilities).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByText('Show QR code')).toBeInTheDocument())
+    expect(screen.queryByTestId('tailnet-direct-link')).toBeNull()
+    expect(screen.queryByTestId('mobile-connect-advanced')).toBeNull()
+  })
+
+  it('leads with the plain link and folds the token methods under Advanced', async () => {
+    mocks.sharedCrewCapabilities.mockResolvedValue({
+      shared_crew_preview: true,
+      tailnet_direct: {
+        state: 'active', reason: '', method: 'cli_app_bundle', owner_login: 'o@example.test',
+        urls: ['http://crew.tail1234.ts.net:5476/'], addresses: ['100.64.0.1'],
+      },
+    })
+    mount(['tailnet_qr', 'login_link'])
+    const link = await screen.findByTestId('tailnet-direct-link')
+    expect((link.querySelector('input') as HTMLInputElement).value).toBe('http://crew.tail1234.ts.net:5476/')
+    expect(link).toHaveTextContent('Anyone allowed by Tailscale access rules can open this link.')
+    const advanced = screen.getByTestId('mobile-connect-advanced')
+    expect(advanced.tagName).toBe('DETAILS')
+    expect(advanced).not.toHaveAttribute('open')
+    expect(advanced.textContent).toMatch(/Devices without Tailscale/)
+    expect(mocks.tailnetMobileQr).not.toHaveBeenCalled()
+    expect(mocks.mobileLoginLink).not.toHaveBeenCalled()
+  })
+
+  it('keeps today\'s dialog when the direct listener is off', async () => {
+    mount(['tailnet_qr'])
+    await waitFor(() => expect(screen.getByText('Show QR code')).toBeInTheDocument())
+    expect(screen.queryByTestId('tailnet-direct-link')).toBeNull()
+    expect(screen.queryByTestId('mobile-connect-advanced')).toBeNull()
+  })
+})
+

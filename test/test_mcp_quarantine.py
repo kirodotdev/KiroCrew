@@ -1,14 +1,8 @@
 """Tests for the consecutive-probe-failure counter and its dashboard surface.
 
-The defect this addresses: a probe verdict was display-only and forgotten between
-rounds, so nothing anywhere could say "this server has failed every probe since
-Tuesday". These cover the counter's arithmetic, the statuses that deliberately
-carry NO verdict, the fail-open behaviour of an unreadable store, the wire
-annotation, and the reset endpoint.
-
-Scope note: this does NOT unmount a failing server. That half has no safe lever in
-the generated agent config (see the spec's deferred section) and is tracked
-separately, so nothing here asserts anything about ``tools`` or ``mcpServers``.
+Covers the counter's arithmetic, statuses that carry no verdict, fail-open on an
+unreadable store, the wire annotation and the reset endpoint. Nothing here unmounts
+a failing server, so nothing asserts on ``tools`` or ``mcpServers``.
 """
 
 from __future__ import annotations
@@ -42,18 +36,12 @@ def _fail(name: str, status: str = "error", error: str = "boom"):
 def _failing() -> set[str]:
     """Names currently past the threshold, read back through the PUBLIC surface.
 
-    ``record_verdicts`` returns nothing and there is no ``failing_names`` helper, so
-    the snapshot the API serves is how every consumer learns of a crossing: the
-    dashboard renders it, and ``mcp_discovery.probe_all`` reads it to leave the
-    server out of the spawn set. Asserting through that surface is asserting what
-    both of them actually see.
+    The snapshot is what both the dashboard and ``mcp_discovery.probe_all`` read.
     """
     return {name for name, state in mcp_quarantine.snapshot().items() if state["failing"]}
 
 
-# ---------------------------------------------------------------------------
 # the counter
-# ---------------------------------------------------------------------------
 
 
 class TestCounter:
@@ -113,9 +101,65 @@ class TestCounter:
         assert len(mcp_quarantine.state_for("noisy")["lastError"]) == 400
 
 
-# ---------------------------------------------------------------------------
+# a streak belongs to one launch
+
+
+class TestLaunch:
+    def test_the_failing_launch_is_kept_with_the_record(self, store):
+        for _ in range(3):
+            mcp_quarantine.record_verdicts(_fail("flaky"), {"flaky": "local:old"})
+        state = mcp_quarantine.state_for("flaky")
+        assert state["failing"] is True
+        assert state["launch"] == "local:old"
+
+    def test_a_failure_under_a_new_launch_starts_a_new_streak(self, store):
+        """Failures of a replaced command say nothing about the new one, so the
+        count and the crossing marker both start over."""
+        for _ in range(3):
+            mcp_quarantine.record_verdicts(_fail("flaky"), {"flaky": "local:old"})
+        assert _failing() == {"flaky"}
+
+        mcp_quarantine.record_verdicts(_fail("flaky"), {"flaky": "local:new"})
+
+        state = mcp_quarantine.state_for("flaky")
+        assert state["fails"] == 1
+        assert state["failing"] is False
+        assert state["since"] == 0
+        assert state["launch"] == "local:new"
+
+    def test_a_record_with_no_launch_restarts_under_a_known_one(self, store):
+        """A record that names no launch cannot say it failed under this one."""
+        for _ in range(3):
+            mcp_quarantine.record_verdicts(_fail("flaky"))
+        assert mcp_quarantine.state_for("flaky")["launch"] == ""
+
+        mcp_quarantine.record_verdicts(_fail("flaky"), {"flaky": "local:now"})
+        assert mcp_quarantine.state_for("flaky")["fails"] == 1
+
+    def test_a_stored_launch_is_bounded(self, store):
+        mcp_quarantine.record_verdicts(_fail("a"), {"a": "x" * 5000})
+        assert len(mcp_quarantine.state_for("a")["launch"]) == mcp_quarantine._LAUNCH_MAX_CHARS
+
+    def test_launches_stay_off_the_wire(self, store):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        mcp_quarantine.record_verdicts(_fail("a"), {"a": "local:old"})
+        rows: list[dict] = [{"name": "a", "status": "error"}]
+        mcp_mod._annotate_quarantine(rows)
+        assert set(rows[0]) == {
+            "name",
+            "status",
+            "probeFailures",
+            "probeFailing",
+            "lastError",
+            "lastErrorHint",
+            "lastFailedAt",
+        }
+        assert rows[0]["probeFailing"] is False
+        assert rows[0]["probeFailures"] == 1
+
+
 # statuses that carry no verdict
-# ---------------------------------------------------------------------------
 
 
 class TestNonVerdictStatuses:
@@ -137,9 +181,7 @@ class TestNonVerdictStatuses:
         assert mcp_quarantine.snapshot() == {}
 
 
-# ---------------------------------------------------------------------------
 # the off switch
-# ---------------------------------------------------------------------------
 
 
 class TestDisabled:
@@ -170,9 +212,7 @@ class TestDisabled:
         assert _failing() == set()
 
 
-# ---------------------------------------------------------------------------
 # the store itself
-# ---------------------------------------------------------------------------
 
 
 class TestStore:
@@ -270,12 +310,8 @@ class TestStore:
     def test_any_parse_failure_is_corrupt_not_an_exception(self, store, monkeypatch):
         """The CLASS ratchet, not another instance of it.
 
-        Four review rounds found four different exception types escaping
-        successively wider tuples in this arm. The store is unfenced, so the set
-        of ways a parse can fail is open-ended and grows with the interpreter --
-        the invariant is that NOTHING from the parse escapes as an exception, so
-        this asserts it with an error type that is not in any tuple anyone would
-        have thought to write.
+        Nothing from the parse may escape, so this raises an error type no exception
+        tuple would list.
         """
 
         class Exotic(Exception):
@@ -343,23 +379,12 @@ class TestStore:
 
     @pytest.mark.parametrize("stack", [0, 300])
     def test_a_nested_extra_key_cannot_reach_the_encoder(self, store, stack):
-        """A record may hold a value that ``json.loads`` accepts and
-        ``json.dumps`` cannot re-emit: ~900 nested arrays raise ``RecursionError``
-        on the way out, which is a ``RuntimeError`` and escaped the save guard.
+        """A value ``json.loads`` accepts but ``json.dumps`` cannot re-emit is dropped.
 
-        What is asserted is deliberately NOT the resulting count. Whether ``loads``
-        succeeds and only ``dumps`` fails is a band that moves with the interpreter
-        and with the frames left at the call: verified directly, this document at a
-        300-frame stack loads fine on 3.12 and raises inside ``loads`` on 3.11.
-        Both are legitimate -- one leaves the prior record readable, the other
-        classifies the store corrupt and starts the count over -- so pinning
-        ``fails == 2`` pinned the interpreter rather than the behaviour, and broke
-        on the 3.10 shard.
-
-        The invariants that hold on BOTH paths are the real contract: nothing
-        raises, the store is still parseable afterwards, and the nested key is not
-        in it. Parametrized over stack depth because a shallow stack has enough
-        headroom to pass WITHOUT the fix, so the deep case is the load-bearing one.
+        ~900 nested arrays raise ``RecursionError`` on dump. Whether ``loads`` fails
+        too depends on interpreter and stack depth, so the count is not asserted:
+        only that nothing raises, the store parses and the key is gone. A shallow
+        stack passes without the fix, so the deep case is the load-bearing one.
         """
         store.write_text(
             '{"version": 1, "servers": {"a": {"fails": 1, "junk": ' + "[" * 900 + "]" * 900 + "}}}",
@@ -410,6 +435,7 @@ class TestStore:
             "fails",
             "last_status",
             "last_error",
+            "launch",
             "last_failed_at",
             "crossed_at",
         }
@@ -458,11 +484,8 @@ class TestStore:
     def test_a_transient_read_failure_does_not_erase_saved_counters(self, store, monkeypatch):
         """The data-loss ratchet.
 
-        A read that fails for an environmental reason -- a Windows sharing
-        violation against the antivirus scanner, EIO, a permission flip -- says
-        nothing about what is on disk. Folding it into "no records" and then
-        saving replaces real history with only what this round happened to see, so
-        a probe round during one unlucky moment silently resets every counter.
+        A sharing violation, EIO or permission flip says nothing about the disk;
+        reading it as "no records" and saving would reset every counter.
         """
         for _ in range(3):
             mcp_quarantine.record_verdicts(_fail("airbnb"))
@@ -592,9 +615,7 @@ class TestStore:
         assert mcp_quarantine.store_path() == tmp_path / "crew" / "mcp-quarantine.json"
 
 
-# ---------------------------------------------------------------------------
 # reset
-# ---------------------------------------------------------------------------
 
 
 class TestClear:
@@ -616,9 +637,7 @@ class TestClear:
         assert mcp_quarantine.clear("never-seen") is None
 
 
-# ---------------------------------------------------------------------------
 # POST /api/mcp/quarantine/clear
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -684,6 +703,25 @@ class TestResetEndpoint:
         row = endpoint.mod._mcp_probe_cache[0]
         assert "probeFailing" not in row and "probeFailures" not in row
 
+    async def test_reset_drops_the_last_failure_from_the_probe_cache(self, endpoint):
+        mcp_quarantine.record_verdicts(_fail("airbnb", error="timeout"))
+        endpoint.mod._mcp_probe_cache[:] = [
+            {
+                "name": "airbnb",
+                "status": "error",
+                "lastError": "timeout",
+                "lastErrorHint": "timeout",
+                "lastFailedAt": 1.0,
+            }
+        ]
+        client = await _client(endpoint.mod)
+        try:
+            await client.post("/api/mcp/quarantine/clear", json={"name": "airbnb"})
+        finally:
+            await client.close()
+        row = endpoint.mod._mcp_probe_cache[0]
+        assert not {"lastError", "lastErrorHint", "lastFailedAt"} & set(row)
+
     async def test_a_failed_store_write_reports_500_and_a_code(self, endpoint, monkeypatch):
         for _ in range(3):
             mcp_quarantine.record_verdicts(_fail("airbnb"))
@@ -735,19 +773,15 @@ class TestResetEndpoint:
             await client.close()
 
 
-# ---------------------------------------------------------------------------
 # row annotation
-# ---------------------------------------------------------------------------
 
 
 class TestAnnotation:
     def test_every_row_returning_endpoint_annotates(self):
         """The reading has to be on the endpoint the table LOADS from.
 
-        Found by driving a real pod, not by reading code: the first version
-        annotated only the two probe endpoints, so a failing server rendered as a
-        plain error row until the user happened to press Probe. This pins all four
-        call sites, and that they run off the event loop -- the annotation reads
+        Annotating only the probe endpoints shows a plain error row until Probe is
+        pressed. Pins all four call sites, run off the loop since the annotation reads
         the store.
         """
         import inspect
@@ -756,7 +790,7 @@ class TestAnnotation:
 
         for fn in (
             mcp_mod.api_mcp_servers,
-            mcp_mod.api_mcp_probe,
+            mcp_mod._probed_rows,
             mcp_mod.api_mcp_probe_cached,
             mcp_mod._run_mcp_probe,
         ):
@@ -765,6 +799,9 @@ class TestAnnotation:
             assert (
                 "to_thread(_annotate_quarantine" in src
             ), f"{fn.__name__} annotates on the event loop"
+        # Both probe endpoints build their rows through _probed_rows, so it is the call site.
+        for fn in (mcp_mod.api_mcp_probe, mcp_mod.api_mcp_probe_one):
+            assert "_probed_rows(" in inspect.getsource(fn), f"{fn.__name__} skips _probed_rows"
 
     def test_recording_is_offloaded_whole(self):
         """Both halves of the record step must be inside ONE ``to_thread``."""
@@ -772,21 +809,16 @@ class TestAnnotation:
 
         from kiro_crew.dashboard.handlers import mcp as mcp_mod
 
-        for fn in (mcp_mod.api_mcp_probe, mcp_mod._run_mcp_probe):
+        for fn in (mcp_mod._probed_rows, mcp_mod._run_mcp_probe):
             src = inspect.getsource(fn)
-            assert "to_thread(_record_probe_verdicts, result)" in src
+            assert "to_thread(_record_probe_verdicts, result, " in src
 
     def test_the_reprobe_is_armed_after_the_last_await(self):
-        """The annotation I added is an ``await``, and an ``await`` after
-        ``create_task`` hands the loop to the new task: a fast probe completes and
-        its done-callback drops it from ``_background_tasks`` before the caller can
-        see a reprobe was armed. That regressed two upstream tests.
+        """``_arm_reprobe`` comes after each handler's final ``await``, next to the flag.
 
-        The fix is an ordering, so this pins the ordering rather than the symptom:
-        in every handler that arms a reprobe, the ``_arm_reprobe`` call must come
-        AFTER the handler's final ``await``. It must also be adjacent to the flag
-        set -- a flag set on a path that then fails to create the task stays True
-        for the life of the process and silently disables re-probing.
+        An ``await`` after ``create_task`` lets a fast probe finish and leave
+        ``_background_tasks`` before the caller sees it armed. A flag set apart from
+        the task creation can stay True forever and disable re-probing.
         """
         import inspect
 
@@ -823,6 +855,58 @@ class TestAnnotation:
         mcp_mod._annotate_quarantine(rows)
         assert rows[0]["probeFailures"] == 1
         assert rows[0]["probeFailing"] is False
+
+    def test_a_failing_row_carries_its_last_error_time_and_hint(self, store):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        mcp_quarantine.record_verdicts(_fail("airbnb", error="command not found: npx"))
+        rows: list[dict] = [{"name": "airbnb", "status": "unknown"}]
+        mcp_mod._annotate_quarantine(rows)
+        assert rows[0].get("lastError") == "command not found: npx"
+        assert rows[0].get("lastErrorHint") == "command_not_found"
+        assert (rows[0].get("lastFailedAt") or 0) > 0
+
+    def test_the_saved_error_is_redacted_before_it_reaches_the_row(self, store):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        token = github_classic()
+        mcp_quarantine.record_verdicts(_fail("airbnb", error=f"HTTP 401 for token {token}"))
+        rows: list[dict] = [{"name": "airbnb", "status": "error"}]
+        mcp_mod._annotate_quarantine(rows)
+        assert token not in (rows[0].get("lastError") or "")
+        assert rows[0].get("lastErrorHint") == "auth_rejected"
+
+    def test_an_error_with_no_known_shape_has_a_time_and_no_hint(self, store):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        mcp_quarantine.record_verdicts(_fail("airbnb", error="boom"))
+        rows: list[dict] = [{"name": "airbnb", "status": "error"}]
+        mcp_mod._annotate_quarantine(rows)
+        assert rows[0].get("lastError") == "boom"
+        assert rows[0].get("lastErrorHint") == ""
+        assert (rows[0].get("lastFailedAt") or 0) > 0
+
+    def test_a_later_ok_removes_the_last_error_from_the_row(self, store):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        mcp_quarantine.record_verdicts(_fail("airbnb", error="timeout"))
+        mcp_quarantine.record_verdicts([("airbnb", "ok", "")])
+        rows: list[dict] = [{"name": "airbnb", "status": "ok"}]
+        mcp_mod._annotate_quarantine(rows)
+        assert rows == [{"name": "airbnb", "status": "ok"}]
+
+    def test_the_store_format_is_unchanged_by_the_hint(self, store):
+        mcp_quarantine.record_verdicts(_fail("airbnb", error="timeout"))
+        saved = json.loads(store.read_text())
+        rec = saved["servers"]["airbnb"]
+        assert sorted(rec) == [
+            "fails",
+            "last_error",
+            "last_failed_at",
+            "last_status",
+            "launch",
+        ]
 
     def test_a_row_over_the_threshold_says_so(self, store):
         from kiro_crew.dashboard.handlers import mcp as mcp_mod
@@ -893,6 +977,18 @@ class TestAnnotation:
         mcp_quarantine.record_verdicts(mcp_mod._quarantine_verdicts(proven))
         assert mcp_quarantine.state_for("srv") is None
 
+    def test_an_answered_refusal_never_quarantines(self, store):
+        """A server that starts and answers the handshake with an error (signed
+        out, say) is not wedging, so it keeps being probed and recovers by
+        itself once the cause is fixed."""
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        refused = [{"name": "srv", "status": "error", "error": "HTTP 307", "probeMode": "refused"}]
+        for _ in range(5):
+            mcp_quarantine.record_verdicts(mcp_mod._quarantine_verdicts(refused))
+        assert _failing() == set()
+        assert mcp_quarantine.state_for("srv") is None
+
 
 class TestShutdownRounds:
     @pytest.fixture
@@ -907,32 +1003,40 @@ class TestShutdownRounds:
         monkeypatch.setattr(
             "kiro_crew.session.shutdown_event", SimpleNamespace(is_set=lambda: False)
         )
+        from kiro_crew.mcp_discovery import _probe_identity
+
+        # Counted under the launch the round below probes, so its verdict extends
+        # this streak instead of starting a new one.
+        launch = {"srv": _probe_identity(self._server("error"))}
         for _ in range(2):
-            mcp_quarantine.record_verdicts(_fail("srv", "error", "timeout"))
+            mcp_quarantine.record_verdicts(_fail("srv", "error", "timeout"), launch)
         return mcp_mod
 
     @staticmethod
-    def _install_round(monkeypatch, status: str, on_round=None):
-        class _Row:
-            name = "srv"
+    def _server(status: str):
+        from kiro_crew.mcp_discovery import McpServerInfo
 
-            def to_dict(self):
-                return {
-                    "name": "srv",
-                    "status": status,
-                    "error": "" if status == "ok" else "timeout",
-                }
+        server = McpServerInfo(name="srv", command="srv-bin")
+        server.status = status
+        server.error = "" if status == "ok" else "timeout"
+        return server
 
+    @classmethod
+    def _install_round(cls, monkeypatch, status: str, on_round=None):
         async def _probe_all():
             if on_round is not None:
                 on_round()
-            return [_Row()]
+            return [cls._server(status)]
 
         monkeypatch.setattr("kiro_crew.mcp_discovery.probe_all", _probe_all)
 
     @staticmethod
     def _sessions():
         return SimpleNamespace(final_drain_started=False)
+
+    @staticmethod
+    def _state(sessions):
+        return SimpleNamespace(sessions=sessions, push_refresh=lambda *kinds: None)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status", ["error", "ok"])
@@ -945,7 +1049,7 @@ class TestShutdownRounds:
             sessions.final_drain_started = True
 
         self._install_round(monkeypatch, status, on_round=_drain_starts)
-        await probe_env._bg_mcp_probe(sessions)
+        await probe_env._bg_mcp_probe(self._state(sessions))
 
         assert mcp_quarantine.state_for("srv")["fails"] == 2
         assert _failing() == set()
@@ -967,7 +1071,7 @@ class TestShutdownRounds:
     @pytest.mark.asyncio
     async def test_a_round_with_no_shutdown_still_counts(self, probe_env, monkeypatch):
         self._install_round(monkeypatch, "error")
-        await probe_env._bg_mcp_probe(self._sessions())
+        await probe_env._bg_mcp_probe(self._state(self._sessions()))
 
         assert _failing() == {"srv"}
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useCallback, useId, useRef } from 'react'
+import React, { useEffect, useLayoutEffect, useCallback, useId, useRef } from 'react'
 import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
 import { motion, AnimatePresence } from 'framer-motion'
 import { X } from 'lucide-react'
@@ -64,6 +64,18 @@ interface ModalProps {
    *  a guide never points at, resolves or reports a control inside it
    *  (`guide/findTargetPolicy.ts`). */
   guideTrustRoot?: boolean
+  /** Where focus goes on close, for a modal a Radix menu item opened: the
+   *  menu is gone by the time the modal mounts, so the element the trap would
+   *  restore is `<body>`. Pass the menu's `openerRef` (`useMenuOpensDialog`);
+   *  see `useDialogFocusTrap`'s `returnFocusTo`. */
+  returnFocusTo?: React.RefObject<HTMLElement | null>
+  /** Blur the page behind the backdrop (default true). Off for a dialog whose
+   *  page re-renders while it is open on a phone: each re-render re-blurs the
+   *  whole backdrop and costs frames. */
+  backdropBlur?: boolean
+  /** Move focus into the dialog a frame after it opens (default false), so the
+   *  opening tap paints first. See `useDialogFocusTrap`'s `deferFocus`. */
+  deferInitialFocus?: boolean
   /** Modal content */
   children: React.ReactNode
 }
@@ -81,7 +93,7 @@ const SPRING = { type: 'spring' as const, stiffness: 500, damping: 35 }
  * therefore capture the restore target at page load and move focus into a
  * dialog that is not on screen.
  */
-function ModalDialog({ onClose, title, ariaLabel, footer, headerActions, maxWidth, height, layoutId, dismissDisabled = false, interactionDisabled = false, guideTrustRoot: trustRootProp = false, children }: ModalDialogProps) {
+function ModalDialog({ onClose, title, ariaLabel, footer, headerActions, maxWidth, height, layoutId, dismissDisabled = false, interactionDisabled = false, guideTrustRoot: trustRootProp = false, returnFocusTo, deferInitialFocus = false, children }: ModalDialogProps) {
   // Asked for, or opened from inside a trust-root region (it portals out of it).
   const trustRoot = useGuideTrustRoot() || trustRootProp
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -97,7 +109,7 @@ function ModalDialog({ onClose, title, ariaLabel, footer, headerActions, maxWidt
   // consume it with preventDefault before the outer dialog decides to close.
   // The trap is one facet of interaction: an inert panel (a nested portaled
   // dialog is the active layer) must not pull Tab back into itself either.
-  useDialogFocusTrap(dialogRef, dismiss, { handleEscape: false, enabled: !interactionDisabled })
+  useDialogFocusTrap(dialogRef, dismiss, { handleEscape: false, enabled: !interactionDisabled, returnFocusTo, deferFocus: deferInitialFocus })
   useEffect(() => {
     if (dialogRef.current) dialogRef.current.inert = interactionDisabled
   }, [interactionDisabled])
@@ -207,7 +219,7 @@ function ModalDialog({ onClose, title, ariaLabel, footer, headerActions, maxWidt
   return trustRoot ? <GuideTrustRootProvider>{dialog}</GuideTrustRootProvider> : dialog
 }
 
-export default function Modal({ open, onClose, maxWidth = 640, guardAccidentalDismiss = false, dismissDisabled = false, layer = 'dialog', ...rest }: ModalProps) {
+export default function Modal({ open, onClose, maxWidth = 640, guardAccidentalDismiss = false, dismissDisabled = false, layer = 'dialog', backdropBlur = true, ...rest }: ModalProps) {
   const top = layer === 'top'
   /** Backdrop + Escape only. Suppressed while the caller guards unsaved input
    *  and while every dismissal is refused. */
@@ -222,16 +234,22 @@ export default function Modal({ open, onClose, maxWidth = 640, guardAccidentalDi
     if (!open) return
     const prevOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
+    return () => { document.body.style.overflow = prevOverflow }
+  }, [open])
+
+  // A layout effect, so Escape is armed in the same commit that puts the
+  // dialog in the DOM. A passive effect runs a task later when the open came
+  // from a default-priority update (a fetch answering, as the unscanned-download
+  // confirm does), and an Escape pressed in that gap was dropped.
+  useLayoutEffect(() => {
+    if (!open) return
     // Skip an Escape a nested layer already consumed. Overlays that render above
     // this modal call preventDefault on their own Escape handling.
     const handler = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !crewHidden) softDismiss()
     }
     window.addEventListener('keydown', handler)
-    return () => {
-      document.body.style.overflow = prevOverflow
-      window.removeEventListener('keydown', handler)
-    }
+    return () => window.removeEventListener('keydown', handler)
   }, [open, softDismiss, crewHidden])
 
   // Portal to the body-level overlay root: fixed positioning does not escape an
@@ -242,14 +260,15 @@ export default function Modal({ open, onClose, maxWidth = 640, guardAccidentalDi
       {open && (
         <>
           <motion.div
-            className={`fixed inset-0 bg-bg/60 backdrop-blur-md ${top ? 'z-[10000]' : 'z-[100]'}`}
+            data-testid="modal-backdrop"
+            className={`fixed inset-0 bg-bg/60 ${backdropBlur ? 'backdrop-blur-md' : ''} ${top ? 'z-[10000]' : 'z-[100]'}`}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15 }}
             onClick={softDismiss}
           />
-          <div className={`fixed inset-0 ${top ? 'z-[10001]' : 'z-[101]'} flex items-center justify-center p-8 pointer-events-none`}>
+          <div className={`fixed inset-0 ${top ? 'z-[10001]' : 'z-[101]'} flex items-center justify-center p-safe-or-8 pointer-events-none`}>
             <ModalDialog onClose={onClose} maxWidth={maxWidth} dismissDisabled={dismissDisabled} {...rest} />
           </div>
         </>

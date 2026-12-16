@@ -48,14 +48,26 @@ def test_returns_first_matching_line_from_a_multi_line_tail():
     assert registration_throttle_line(tail) == _THROTTLE_LINE
 
 
-def test_429_without_registration_context_does_not_match():
-    """A model-turn throttle has its own classifier; this one must not fire."""
-    assert registration_throttle_line("HTTP 429 Too Many Requests from Bedrock") is None
-
-
-def test_registration_failure_without_throttle_marker_does_not_match():
-    """An auth-rejected or malformed registration is terminal, never a throttle."""
-    line = "Dynamic registration failed: Registration failed: HTTP 401 Unauthorized"
+@pytest.mark.parametrize(
+    "line",
+    [
+        # A model-turn throttle has its own classifier; this one must not fire.
+        pytest.param(
+            "HTTP 429 Too Many Requests from Bedrock",
+            id="429_without_registration_context_does_not_match",
+        ),
+        # An auth-rejected or malformed registration is terminal, never a throttle.
+        pytest.param(
+            "Dynamic registration failed: Registration failed: HTTP 401 Unauthorized",
+            id="registration_failure_without_throttle_marker_does_not_match",
+        ),
+        # A digit landing in an exit code or byte count must not upgrade a crash.
+        pytest.param(
+            "Dynamic registration failed: code 429", id="bare_429_digits_are_not_a_marker"
+        ),
+    ],
+)
+def test_not_a_registration_throttle(line):
     assert registration_throttle_line(line) is None
 
 
@@ -64,11 +76,6 @@ def test_conjunction_is_per_line_not_per_tail():
     must not combine into a verdict neither line supports."""
     tail = "Dynamic registration failed: bad response\nupstream said too many requests"
     assert registration_throttle_line(tail) is None
-
-
-def test_bare_429_digits_are_not_a_marker():
-    """A digit landing in an exit code or byte count must not upgrade a crash."""
-    assert registration_throttle_line("Dynamic registration failed: code 429") is None
 
 
 def test_requested_too_many_times_wording_matches():
@@ -340,6 +347,64 @@ async def test_client_reader_refuses_once_the_process_saw_work():
     assert line is not None and "429" in line
     c._prompt_or_tool_seen = True
     assert await c._registration_throttle_line() is None
+
+
+@pytest.mark.asyncio
+async def test_client_reader_quotes_no_half_of_a_key_wrapped_over_two_lines():
+    """A throttle line that ends a key the child wrapped across two lines is
+    the key's second half, which redacting the line alone cannot recognise."""
+    from collections import deque
+
+    from kiro_crew.acp.client import AcpClient
+
+    key = "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4bC6d"
+    c = object.__new__(AcpClient)
+    c._stderr_task = None
+    c._prompt_or_tool_seen = False
+    c._stderr_lines = deque([f"secret_access_key={key} {_THROTTLE_LINE}"], maxlen=20)
+    assert key not in (await c._registration_throttle_line() or ""), "the unsplit key is redacted"
+    c._stderr_lines = deque([f"secret_access_key={key[:18]}", f"{key[18:]} {_THROTTLE_LINE}"])
+    line = await c._registration_throttle_line()
+    # Still classified as a throttle, with neither half of the key in its line.
+    assert line is not None and line.endswith(_THROTTLE_LINE)
+    assert key[:18] not in line
+    assert key[18:] not in line
+
+
+@pytest.mark.asyncio
+async def test_a_throttle_after_a_bare_label_is_classified_by_both_transports():
+    """The join reads the throttle line's first word as the value of the bare label
+    ending the line before; each transport classifies the lines as written, and a
+    key the child wrapped across two lines still leaves no half in the cause."""
+    from collections import deque
+
+    from acp_runtime_helpers import _make_runtime
+
+    from kiro_crew.acp.client import AcpClient
+    from kiro_crew.acp.runtime import AcpRuntimeDead
+
+    key = "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4bC6d"
+    cases = [
+        (["api_key=", "registration failed HTTP 429"], " failed HTTP 429"),
+        ([f"secret_access_key={key[:18]}", f"{key[18:]} {_THROTTLE_LINE}"], _THROTTLE_LINE),
+    ]
+    for lines, end in cases:
+        c = object.__new__(AcpClient)
+        c._stderr_task = None
+        c._prompt_or_tool_seen = False
+        c._stderr_lines = deque(lines, maxlen=20)
+        line = await c._registration_throttle_line()
+        assert line is not None and line.endswith(end)
+        rt, _reader, _proc = _make_runtime()
+        rt._stderr_lines = list(lines)
+        died = _handle(rt)._died("Runtime process died during prompt")
+        translated = _provider(rt)._translate_dead(AcpRuntimeDead("process exited (rc=1)"))
+        for exc in (died, translated):
+            assert isinstance(exc, AcpRegistrationRateLimited)
+            assert str(exc).endswith(end)
+        for shown in (line, str(died), str(translated)):
+            assert key[:18] not in shown
+            assert key[18:] not in shown
 
 
 @pytest.mark.asyncio

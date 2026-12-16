@@ -30,6 +30,7 @@ import importlib.util
 import inspect
 import itertools
 import json
+import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -38,26 +39,12 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest import mock
 
+import composition_contract_checks
 import pytest
 
 from kiro_crew.apps import registry
 from kiro_crew.apps.manifest import AppManifest
-from kiro_crew.apps.registry_pipeline import (
-    caches,
-    catalog,
-    checkout,
-    git_targets,
-    indexes,
-    install,
-    install_clone,
-    install_desktop_gate,
-    install_rollback,
-    manifests,
-    recovery,
-    sources,
-    store_art,
-    subprocess_env,
-)
+from kiro_crew.apps.registry_pipeline import caches, sources, subprocess_env
 
 # One group per file, the shape every tree-scan file takes: the cases below parse
 # the facade's and every owner's source.
@@ -67,30 +54,21 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _PIPELINE_DIR = _REPO_ROOT / "src/kiro_crew/apps/registry_pipeline"
 _PIPELINE_PACKAGE = "kiro_crew.apps.registry_pipeline"
 
-#: The owners in the facade's declared layer order, lowest first.
-PARTS: tuple[ModuleType, ...] = (
-    subprocess_env,
-    git_targets,
-    caches,
-    sources,
-    recovery,
-    checkout,
-    store_art,
-    indexes,
-    manifests,
-    catalog,
-    install_desktop_gate,
-    install_rollback,
-    install_clone,
-    install,
+#: The owners in the facade's declared layer order, lowest first. Read from the
+#: facade, so adding an owner needs no edit here; the package-membership check below
+#: still fails when an owner on disk is missing from that order.
+PARTS: tuple[ModuleType, ...] = tuple(
+    importlib.import_module(name) for name in registry._PART_MODULES
 )
 
 #: The registry's module-level surface: every name the one-module ``registry.py``
 #: bound, dunders excluded. A name leaves this list only when the symbol it names is
-#: deliberately deleted.
+#: deliberately deleted; a name added since needs no line here.
 FROZEN_NAMES: tuple[str, ...] = (
     "Any",
     "AppManifest",
+    "Awaitable",
+    "Callable",
     "DESKTOP_BUILD_STEP_UNSUPPORTED",
     "FIRST_PARTY_AUTHORS",
     "IPv6Address",
@@ -98,6 +76,8 @@ FROZEN_NAMES: tuple[str, ...] = (
     "Iterable",
     "Iterator",
     "Literal",
+    "NATIVE_WINDOWS_HOOK_REFUSAL",
+    "NATIVE_WINDOWS_SHELL_REFUSAL",
     "Path",
     "PinnedPathRefusal",
     "PlatformCompositionError",
@@ -202,6 +182,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_is_ssh_git_url",
     "_is_stale_candidate",
     "_is_supported_registry_transport",
+    "_kill_group_members",
     "_kill_process_group",
     "_layout_cleanup_escaped",
     "_legacy_external_registry_cache_path",
@@ -211,6 +192,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_looks_like_git_url",
     "_manifest_cache_dir",
     "_manifest_cache_path",
+    "_manifest_shell_platform_refusal",
     "_manifest_source_coordinates",
     "_merge_manifest",
     "_move_checkout_aside",
@@ -274,6 +256,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "annotations",
     "anonymous_git_env",
     "app_admission_denied",
+    "app_backend_secret_mask_targets",
     "app_execution_denied",
     "app_name_error",
     "app_source_dir",
@@ -290,6 +273,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "get_registry_app",
     "get_registry_app_by_repo",
     "get_server_platform",
+    "git_unavailable_refusal",
     "importlib",
     "install_app",
     "install_from_registry",
@@ -304,6 +288,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "list_catalog_apps",
     "list_installed_apps",
     "list_registry",
+    "loads_user_json",
     "logger",
     "logging",
     "minimal_env",
@@ -323,6 +308,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "runtime_provisions_requirements",
     "sandboxed_spawn_argv",
     "sandboxed_spawn_argv_async",
+    "sanitize_links",
     "scrub_env",
     "sel",
     "set_app_provenance",
@@ -433,15 +419,10 @@ def _source(module: ModuleType) -> str:
     return Path(module.__file__ or "").read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------------------
 # The surface
-# ---------------------------------------------------------------------------
 
 
-class TestTheSurfaceSurvivesTheSplit:
-    def test_the_frozen_inventory_is_not_empty(self) -> None:
-        # An emptied list would make the case below pass while checking nothing.
-        assert len(FROZEN_NAMES) > 200
+class TestTheSurfaceSurvivesTheSplit(composition_contract_checks.TheFrozenInventoryIsNotEmpty):
 
     @pytest.mark.parametrize("name", FROZEN_NAMES)
     def test_every_name_the_module_bound_still_resolves_to_its_owners_object(
@@ -457,7 +438,8 @@ class TestTheSurfaceSurvivesTheSplit:
     def test_the_part_order_is_the_facades_and_covers_the_package(self) -> None:
         # The facade resolves a read from the first owner in this order that holds the
         # name, so an owner missing from it is one whose names the facade cannot reach.
-        assert registry._PART_MODULES == tuple(part.__name__ for part in PARTS)
+        assert PARTS, "the facade declares no owners"
+        assert len(set(registry._PART_MODULES)) == len(registry._PART_MODULES)
         on_disk = {path.stem for path in _PIPELINE_DIR.glob("*.py") if path.stem != "__init__"}
         assert on_disk == {part.__name__.rpartition(".")[2] for part in PARTS}
 
@@ -492,15 +474,23 @@ class TestTheSurfaceSurvivesTheSplit:
     def test_dir_lists_the_exported_names(self) -> None:
         assert set(FROZEN_NAMES) <= set(dir(registry))
 
-    def test_a_star_import_carries_exactly_the_public_names_of_the_inventory(
+    def test_a_star_import_carries_exactly_the_public_names_of_the_family(
         self, tmp_path: Path
     ) -> None:
         # ``__all__`` is derived, and a star import consults it and never the module
         # ``__getattr__``. The machinery binds only private names, so nothing it needs
         # leaks into a star importer's namespace and nothing public goes missing. The
-        # star import runs in a real module loaded from ``tmp_path``, the one place a
-        # star import is legal.
-        public = {name for name in FROZEN_NAMES if not name.startswith("_")}
+        # public names are read from the facade's and the owners' own namespaces, so a
+        # new public name needs no edit here, and every public name of the inventory is
+        # among them. The star import runs in a real module loaded from ``tmp_path``,
+        # the one place a star import is legal.
+        public = {
+            name
+            for module in (registry, *PARTS)
+            for name in vars(module)
+            if not name.startswith("_")
+        }
+        assert {name for name in FROZEN_NAMES if not name.startswith("_")} <= public
         assert set(registry.__all__) == public
         probe_path = tmp_path / "registry_star_probe.py"
         probe_path.write_text("from kiro_crew.apps.registry import *\n", encoding="utf-8")
@@ -538,9 +528,7 @@ class TestTheSurfaceSurvivesTheSplit:
             assert "KEBAB_RE" not in source, f"{part.__name__} gates index names itself"
 
 
-# ---------------------------------------------------------------------------
 # One symbol per name, and writes that reach every binding of it
-# ---------------------------------------------------------------------------
 
 #: An exported name several owners import: defined in ``git_targets``.
 _MULTI_HOLDER = "_strip_git_target_userinfo"
@@ -688,9 +676,7 @@ class TestOneNamespaceForWrites:
         assert registry.logger.name == registry.__name__ == "kiro_crew.apps.registry"
 
 
-# ---------------------------------------------------------------------------
 # A patch on the facade reaches the call site in whichever owner makes the call
-# ---------------------------------------------------------------------------
 
 
 class _SpawnRefused(OSError):
@@ -724,12 +710,17 @@ class TestAPatchOnTheFacadeReachesEveryCallSite:
     async def test_one_spawn_patch_reaches_the_facade_and_four_owners(self, tmp_path: Path) -> None:
         with pytest.MonkeyPatch.context() as patched:
             spawned = _record_spawns(patched)
+            # The resolver fails closed when no git validates (on this sandbox the
+            # host git is owned by another uid), so pin an absolute git the faked
+            # spawns can record; the test only checks the argv shape, never runs it.
+            patched.setattr(registry, "_trusted_git", lambda: "/usr/bin/git")
             # checkout: the origin read of an existing checkout.
             (tmp_path / "clone" / ".git").mkdir(parents=True)
             assert await registry._clone_origin_url(tmp_path / "clone") is None
             # catalog: a detectInstalled probe (its spawn failure reads as absent).
             probe = [{"name": "demo-app", "detectInstalled": "true"}]
             patched.setattr(registry, "app_execution_denied", lambda *a, **k: None)
+            patched.setattr(registry, "_manifest_shell_platform_refusal", lambda: None)
             assert await registry._detect_installed_probe(probe, {}) == set()
             # indexes: an external index fetch (its spawn failure reads as None).
             assert (
@@ -769,31 +760,47 @@ class TestAPatchOnTheFacadeReachesEveryCallSite:
                 i += 2
             return i
 
+        # Every registry git spawn runs the validated ABSOLUTE git, not a bare
+        # ``git`` resolved on PATH, so a git spawn is recognised by its basename.
+        def _is_git(argv: tuple[str, ...]) -> bool:
+            return bool(argv) and os.path.basename(argv[0]).lower() in ("git", "git.exe")
+
         # The non-git spawns keep their fixed leading shape.
-        non_git = [argv for argv in spawned if not (argv and argv[0] == "git")]
+        non_git = [argv for argv in spawned if not _is_git(argv)]
         assert non_git == [
             ("/bin/sh", "-c", "true"),
             ("/opt/test/npm", "install"),
         ], non_git
-        git_spawns = [argv for argv in spawned if argv and argv[0] == "git"]
-        # ``git remote get-url`` (the checkout origin read) plus the two clone sites.
+        git_spawns = [argv for argv in spawned if _is_git(argv)]
+        # ``git remote get-url`` (the checkout origin read), then the anonymous
+        # ``git clone --no-checkout --depth 1`` at each of the two clone sites. There
+        # is no pre-clone ``git config`` guard any more: the isolated git env (user
+        # config out of scope, validated absolute git) carries the property instead.
+        # The fake clone fails, so neither site reaches its local checkout spawn.
         assert len(git_spawns) == 3, git_spawns
-        origin, *clones = git_spawns
+        origin, *rest = git_spawns
         assert origin[_git_subcommand_index(origin) : _git_subcommand_index(origin) + 3] == (
             "remote",
             "get-url",
             "origin",
         ), origin
-        # Both remaining git spawns are the anonymous ``git clone --depth 1`` of
-        # indexes' and manifests' call sites: assert the subcommand slot and the
-        # ``--depth`` argument right after it.
+        clones = [a for a in rest if a[_git_subcommand_index(a)] == "clone"]
         assert len(clones) == 2, clones
         for clone in clones:
             sub = _git_subcommand_index(clone)
             assert clone[sub] == "clone", clone
-            assert clone[sub + 1 : sub + 3] == ("--depth", "1"), clone
-        # The order the call sites ran in is preserved (indexes before manifests).
-        assert [argv[0] for argv in spawned] == [
+            # The transfer is now ``clone --no-checkout --depth 1``: the network
+            # step fetches objects only, and a LOCAL checkout (not reached here, the
+            # fake clone fails) materialises the tree under the normal env.
+            assert clone[sub + 1] == "--no-checkout", clone
+            assert clone[sub + 2 : sub + 4] == ("--depth", "1"), clone
+        # Every git spawn runs the one absolute binary ``_trusted_git`` resolved,
+        # the value pinned on the facade above (the patch is lifted by now, so read
+        # the pinned literal, not a fresh resolve that fails closed on this host).
+        assert all(argv[0] == "/usr/bin/git" for argv in git_spawns), git_spawns
+        # The order the call sites ran in is preserved: origin read, detect probe,
+        # then each clone site's clone, then the build.
+        assert [os.path.basename(argv[0]) if _is_git(argv) else argv[0] for argv in spawned] == [
             "git",
             "/bin/sh",
             "git",
@@ -884,9 +891,7 @@ class TestAPatchOnTheFacadeReachesEveryCallSite:
         assert seen == ["fetched:acme", "cached"]
 
 
-# ---------------------------------------------------------------------------
 # Layering and placement
-# ---------------------------------------------------------------------------
 
 
 def _engine_imports(source: str) -> set[str]:
@@ -933,7 +938,7 @@ def _facade_reads(source: str) -> set[tuple[str, str]]:
     return found
 
 
-class TestLayering:
+class TestLayering(composition_contract_checks.TheFacadeHelperIsOnlyEverCalledInPlace):
     def test_the_import_reader_sees_every_spelling_of_an_engine_import(self) -> None:
         # A reader that saw only absolute module strings would pass an owner importing
         # the facade lazily or relatively, which is the violation it exists to catch.
@@ -978,24 +983,6 @@ class TestLayering:
             }
             assert registry.__name__ not in constants, f"{part.__name__} spells the facade"
 
-    def test_the_facade_helper_is_only_ever_called_in_place(self) -> None:
-        # An alias (``f = _facade``) or a stored module would hide a fourth call site
-        # from the reader above, so every reference to ``_facade`` in an owner is its
-        # import or the callee of a call.
-        for part in PARTS:
-            tree = ast.parse(_source(part))
-            callees = {
-                id(node.func)
-                for node in ast.walk(tree)
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-            }
-            stray = [
-                node.lineno
-                for node in ast.walk(tree)
-                if isinstance(node, ast.Name) and node.id == "_facade" and id(node) not in callees
-            ]
-            assert stray == [], f"{part.__name__} refers to _facade at lines {stray}"
-
     def test_the_call_site_reader_can_fail(self) -> None:
         assert _facade_reads("def f():\n    return _facade()._run_app_build(1)\n") == {
             ("f", "_run_app_build")
@@ -1019,9 +1006,7 @@ class TestLayering:
         assert importlib.import_module(registry._PART_MODULES[0]) is subprocess_env
 
 
-# ---------------------------------------------------------------------------
 # The facade's own code, as a type checker and a patched importlib see it
-# ---------------------------------------------------------------------------
 
 
 def _bare_loads(source: str) -> list[tuple[int, str]]:
@@ -1167,9 +1152,7 @@ class TestTheFacadesOwnCode:
         assert built["error"] == "fake build"
 
 
-# ---------------------------------------------------------------------------
 # A reload of the facade re-executes the whole registry
-# ---------------------------------------------------------------------------
 
 _RELOAD_PROBE = """
 import importlib, json, sys

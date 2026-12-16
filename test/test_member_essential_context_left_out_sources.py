@@ -24,7 +24,8 @@ from member_essential_context_helpers import (
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import member_essential_context as _mec
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
-from kiro_crew.member_essential_context import MemberEssentialContextError
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.member_essential_context import ESSENTIAL_MAX_CHARS, MemberEssentialContextError
 
 # Fixtures shared with the sibling modules, bound by assignment so pytest registers
 # them for the tests in this module.
@@ -216,8 +217,14 @@ def test_over_budget_declared_resources_leave_out_the_tail_and_the_turn_runs(env
     """
     names = [f"context/g{i}.md" for i in range(4)]
     (env.project / "context").mkdir()
+    # Three guides alone overflow the envelope whatever the core weighs, and the
+    # two that stay leave about a third of it for the core and the notice. The
+    # notice names each guide by absolute path, so the room must not hang on how
+    # long the temp directory is or how large the persona prompt grows.
+    body = "y" * (ESSENTIAL_MAX_CHARS // 3)
     for i, name in enumerate(names):
-        (env.project / name).write_text(f"GUIDE_{i}_HEAD\n" + "y" * 25_000, encoding="utf-8")
+        (env.project / name).write_text(f"GUIDE_{i}_HEAD\n" + body, encoding="utf-8")
+    size = f"({len('GUIDE_0_HEAD') + 1 + len(body):,} characters)"
     _declare_resources(env, names)
     with caplog.at_level("WARNING"):
         message = _member_message(env)
@@ -225,9 +232,9 @@ def test_over_budget_declared_resources_leave_out_the_tail_and_the_turn_runs(env
     assert "GUIDE_2_HEAD" not in message and "GUIDE_3_HEAD" not in message
     assert "[Essential source: essential-context#omitted]" in message
     for name in names[2:]:
-        assert f"{env.project / name} (25,013 characters)" in message
+        assert f"{env.project / name} {size}" in message
     for name in names[:2]:
-        assert f"{env.project / name} (25,013 characters)" not in message
+        assert f"{env.project / name} {size}" not in message
     for core in (
         "Bound Soul: preserve the user's voice.",
         "Project Soul: write with empathy.",
@@ -236,7 +243,7 @@ def test_over_budget_declared_resources_leave_out_the_tail_and_the_turn_runs(env
         "memory_recall",
     ):
         assert core in message
-    assert len(_envelope(message)) <= 64_000
+    assert len(_envelope(message)) <= ESSENTIAL_MAX_CHARS
     warned = [r for r in caplog.records if r.levelname == "WARNING" and "g2.md" in r.getMessage()]
     assert len(warned) == 1 and "g3.md" in warned[0].getMessage()
 
@@ -250,20 +257,162 @@ def test_an_over_budget_core_still_refuses_with_the_source_named(env, core):
     if core == "prompt":
         spec = env.project / ".kiro" / "agents" / "writer-template.json"
         data = json.loads(spec.read_text(encoding="utf-8"))
-        data["prompt"] = "p" * 64_001
+        data["prompt"] = "p" * (ESSENTIAL_MAX_CHARS + 1)
         spec.write_text(json.dumps(data), encoding="utf-8")
         named = "writer-template.json#prompt"
     else:
-        (env.project / "SOUL.md").write_text("s" * 64_001, encoding="utf-8")
+        (env.project / "SOUL.md").write_text("s" * (ESSENTIAL_MAX_CHARS + 1), encoding="utf-8")
         named = "SOUL.md"
-    with pytest.raises(MemberEssentialContextError, match="exceeds 64000") as raised:
+    with pytest.raises(
+        MemberEssentialContextError, match=f"exceeds {ESSENTIAL_MAX_CHARS}"
+    ) as raised:
         _member_message(env)
     assert named in str(raised.value)
 
 
+@pytest.mark.parametrize("written_by", ["crew", "user"])
+def test_a_prompt_crew_writes_for_its_own_agent_leaves_the_guides_their_room(env, written_by):
+    """A Bot on the shipped conductor keeps the user's always-on steering.
+
+    The spec Kiro Crew's installer writes for one of its own agents carries a
+    prompt the user cannot trim, so that prompt rides on top of the cap. The same
+    name and prompt in the Bot's project is the user's own template and still
+    counts: its guides leave from the tail and a profile save that overflows the
+    core is refused, as before.
+    """
+    cfg = KiroCrewConfig.load()
+    cfg.agents["writer"].kiro_agent = "kirocrew-ledger-conductor"
+    cfg.save()
+    root = Path.home() if written_by == "crew" else env.project
+    (root / ".kiro" / "agents").mkdir(parents=True, exist_ok=True)
+    (root / ".kiro" / "agents" / "kirocrew-ledger-conductor.json").write_text(
+        json.dumps({"name": "kirocrew-ledger-conductor", "prompt": "CHARTER\n" + "c" * 40_000}),
+        encoding="utf-8",
+    )
+    steering = Path.home() / ".kiro" / "steering"
+    steering.mkdir(parents=True, exist_ok=True)
+    for i in range(5):
+        body = f"RULES_{i}_HEAD\n" + "r" * 5_000
+        (steering / f"rules-{i}.md").write_text(body, encoding="utf-8")
+    message = _member_message(env)
+    kept = [i for i in range(5) if f"RULES_{i}_HEAD" in message]
+    assert "CHARTER" in message
+    validate = dict(project=str(env.project), profile_overrides={"preferences.md": "p" * 30_000})
+    if written_by == "crew":
+        assert kept == [0, 1, 2, 3, 4]
+        assert "essential-context#omitted" not in message
+        assert env.builder._build_v2_essentials(env.store, member=env.member, **validate)
+    else:
+        assert 0 < len(kept) < 5 and kept == list(range(len(kept)))
+        assert "[Essential source: essential-context#omitted]" in message
+        with pytest.raises(MemberEssentialContextError, match=f"exceeds {ESSENTIAL_MAX_CHARS}"):
+            env.builder._build_v2_essentials(env.store, member=env.member, **validate)
+
+
+@requires_symlinks
+def test_the_installed_prompt_read_through_a_linked_home_folder_is_still_crews(
+    env, tmp_path, monkeypatch
+):
+    """The home folder as the Bot's project reads the installer's file, by another path.
+
+    The project scan reads ``<project>/.kiro/agents`` by its resolved path, so with
+    a linked home folder as the project the installer's own file arrives under a
+    second spelling. It is still that file, so its prompt still rides on top.
+    """
+    link = tmp_path / "home-link"
+    link.symlink_to(Path.home(), target_is_directory=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: link))
+    agents = link / ".kiro" / "agents"
+    monkeypatch.setattr("kiro_crew.agent.KIRO_AGENTS_DIR", agents)
+    monkeypatch.setattr("kiro_crew.agent_discovery._KIRO_AGENTS_DIR", agents)
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "kirocrew-ledger-conductor.json").write_text(
+        json.dumps({"name": "kirocrew-ledger-conductor", "prompt": "CHARTER"}), encoding="utf-8"
+    )
+    generated: set[str] = set()
+    documents = _mec.documents_for_member(
+        "kirocrew-ledger-conductor", str(link), generated_sources_out=generated
+    )
+    prompts = [source for source, body in documents if body == "CHARTER"]
+    assert len(prompts) == 1 and not prompts[0].startswith(str(link))
+    assert generated == set(prompts)
+
+
+def _context_settings(env, data: dict) -> tuple[str, bool]:
+    """The ``#context-settings`` document *data* produces, and whether it is core."""
+    spec = env.project / ".kiro" / "agents" / "writer-template.json"
+    spec.write_text(json.dumps(data), encoding="utf-8")
+    core: set[str] = set()
+    documents = dict(
+        _mec.documents_for_member(
+            "writer-template", str(env.project), context_settings=True, core_sources_out=core
+        )
+    )
+    source = f"{spec}#context-settings"
+    return documents[source], source in core
+
+
+def test_a_long_resources_list_does_not_fill_the_core_with_its_paths(env):
+    """A spec listing hundreds of ``skill://`` paths starts; the paths are not essential.
+
+    Skills reach the agent through the skill index and ``file://`` guides are
+    documents of their own, so the context-settings document counts the
+    declarations by scheme instead of carrying every path into the core.
+    """
+    spec = env.project / ".kiro" / "agents" / "writer-template.json"
+    data = json.loads(spec.read_text(encoding="utf-8"))
+    data["prompt"] = "You are a careful writer. " * 1000
+    data["resources"] = [
+        f"skill://{env.project}/.kiro/skills/vendor/pkg-{n}/skills/skill-{n:03d}/SKILL.md"
+        for n in range(195)
+    ] + ["file://declared-guide.md"]
+    settings, is_core = _context_settings(env, data)
+    assert is_core
+    assert len(settings) < 500
+    assert "SKILL.md" not in settings
+    assert '"resources": {"file": 1, "skill": 195}' in settings
+    message = _member_message(env)
+    assert "You are a careful writer." in message
+    assert "Declared guide: examples must be reproducible." in message
+    assert len(_envelope(message)) <= ESSENTIAL_MAX_CHARS
+
+
+def test_context_settings_keep_the_scalar_fields_and_count_the_resources(env):
+    data = {
+        "name": "writer-template",
+        "description": "A careful writer",
+        "model": "auto",
+        "includeCrewContext": False,
+        "prompt": "Bound Soul.",
+        "resources": [
+            "file://declared-guide.md",
+            "file://guides/*.md",
+            "skill://.kiro/skills/x/SKILL.md",
+            {"knowledgeBase": "kb"},
+            "not-a-uri",
+            "://no-scheme",
+            f"{'s' * ESSENTIAL_MAX_CHARS}://a-scheme-as-long-as-the-envelope",
+        ],
+    }
+    settings, _ = _context_settings(env, data)
+    header, body = settings.split("\n", 1)
+    assert header == "Template context settings (descriptive, not authorization):"
+    assert json.loads(body) == {
+        "description": "A careful writer",
+        "includeCrewContext": False,
+        "model": "auto",
+        "name": "writer-template",
+        "resources": {"file": 2, "object": 1, "other": 3, "skill": 1},
+    }
+    data["resources"] = []
+    assert '"resources": {}' in _context_settings(env, data)[0]
+    del data["resources"]
+    assert "resources" not in _context_settings(env, data)[0]
+
+
 def test_a_refused_declared_source_still_refuses_when_the_envelope_is_over_budget(env):
     """Budget fitting never turns a source the reader refuses into an omission."""
-    (env.project / "AGENTS.md").write_text("x" * 64_001, encoding="utf-8")
+    (env.project / "AGENTS.md").write_text("x" * (ESSENTIAL_MAX_CHARS + 1), encoding="utf-8")
     (env.project / "declared-guide.md").unlink()
     (env.project / "declared-guide.md").mkdir()
     with pytest.raises(MemberEssentialContextError, match="declared-guide"):
@@ -275,7 +424,7 @@ def test_guides_whose_names_do_not_fit_are_counted_by_the_short_notice():
     from kiro_crew.context_assembly.member import _fit_member_guides_into_envelope
 
     guides = [(f"/project/context/{'n' * 200}-{i}.md", "g") for i in range(40)]
-    core = ("template#prompt", "c" * 63_200)
+    core = ("template#prompt", "c" * (ESSENTIAL_MAX_CHARS - 800))
     fitted, left_out = _fit_member_guides_into_envelope(
         [core, *guides], frozenset(source for source, _ in guides), identity="I", owner="w"
     )
@@ -284,7 +433,7 @@ def test_guides_whose_names_do_not_fit_are_counted_by_the_short_notice():
     source, notice = fitted[1]
     assert source == "essential-context#omitted"
     assert "40 guide document(s)" in notice and "nnnn" not in notice
-    big_core = ("template#prompt", "c" * 64_000)
+    big_core = ("template#prompt", "c" * ESSENTIAL_MAX_CHARS)
     documents = [big_core, *guides]
     assert _fit_member_guides_into_envelope(
         documents, frozenset(source for source, _ in guides), identity="I", owner="w"
@@ -293,13 +442,13 @@ def test_guides_whose_names_do_not_fit_are_counted_by_the_short_notice():
 
 def test_a_guide_too_large_to_fit_does_not_take_the_smaller_guides_after_it_out(env):
     """Only the guides that cannot fit are left out; later small ones are given back."""
-    (env.project / "AGENTS.md").write_text("x" * 64_001, encoding="utf-8")
+    (env.project / "AGENTS.md").write_text("x" * (ESSENTIAL_MAX_CHARS + 1), encoding="utf-8")
     message = _member_message(env)
-    assert f"{env.project / 'AGENTS.md'} (64,001 characters)" in message
+    assert f"{env.project / 'AGENTS.md'} ({ESSENTIAL_MAX_CHARS + 1:,} characters)" in message
     assert "1 guide document(s)" in message
     assert "Declared guide: examples must be reproducible." in message
     assert "Always guide: explain assumptions." in message
-    assert len(_envelope(message)) <= 64_000
+    assert len(_envelope(message)) <= ESSENTIAL_MAX_CHARS
 
 
 def _declare(env, resources: list[str]) -> None:
@@ -361,6 +510,112 @@ def test_projected_resources_skip_an_absent_file_in_an_empty_cwd(env, tmp_path):
     assert projected_resource_documents(definition, str(cwd)) == {
         str(cwd.resolve() / "README.md"): "PRESENT_README"
     }
+
+
+def _link_workplace(env, tmp_path) -> Path:
+    """The cloud-desktop layout: ``~/workplace`` links to a volume outside home."""
+    volume = tmp_path / "workplace-volume"
+    (volume / "kb").mkdir(parents=True)
+    (volume / "kb" / "Structure.md").write_text("WORKPLACE_KB_BODY", encoding="utf-8")
+    make_dir_link(Path.home() / "workplace", volume)
+    return Path.home() / "workplace" / "kb" / "Structure.md"
+
+
+@requires_symlinks
+def test_absolute_declared_resource_through_a_linked_home_folder_is_named_not_refused(
+    env, tmp_path
+):
+    """A Mate whose template declares a file under a linked ``~/workplace`` still starts.
+
+    kiro-cli follows the link and loads the file; the snapshot leaves it out
+    unread and names it, and the plain declared file beside it still loads.
+    """
+    declared = _link_workplace(env, tmp_path)
+    inside = Path.home() / "notes.md"
+    inside.write_text("INSIDE_DECLARED_BODY", encoding="utf-8")
+    agents = Path.home() / ".kiro" / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "kb-mate.json").write_text(
+        json.dumps(
+            {
+                "name": "kb-mate",
+                "prompt": "KB persona.",
+                "resources": [f"file://{declared.as_posix()}", f"file://{inside.as_posix()}"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    for project in (None, str(env.project)):
+        documents = _mec.documents_for_member("kb-mate", project)
+        text = "\n".join(body for _, body in documents)
+        assert "WORKPLACE_KB_BODY" not in text
+        assert "INSIDE_DECLARED_BODY" in text
+        notes = [b for s, b in documents if s == f"{_mec.ESSENTIAL_OUTSIDE_SKIP_SOURCE}:kb-mate"]
+        assert len(notes) == 1
+        assert "DECLARED RESOURCES NOT IN THIS SNAPSHOT. 1 path" in notes[0]
+        assert str(declared) in notes[0]
+    native = _mec.documents_for_member("kb-mate", None, native_only=True)
+    assert not any(s.startswith(_mec.ESSENTIAL_OUTSIDE_SKIP_SOURCE) for s, _ in native)
+
+
+@requires_symlinks
+def test_projected_resources_skip_an_absolute_file_through_a_linked_home_folder(env, tmp_path):
+    declared = _link_workplace(env, tmp_path)
+    definition = {"id": "worker", "resources": [f"file://{declared.as_posix()}"]}
+    assert _mec.projected_resource_documents(definition, str(env.project)) == {}
+
+
+@requires_symlinks
+def test_absolute_declared_resource_through_a_home_link_into_managed_state_still_refuses(
+    env, tmp_path
+):
+    """Leaving an outside file out never outranks the managed-state refusal.
+
+    The declared spelling sits under home, so only the resolved path shows it is a
+    configured workspace's ``memory/`` folder outside home; that must refuse, not skip.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig, WorkspaceConfig
+
+    workspace = tmp_path / "external-workspace"
+    (workspace / "memory").mkdir(parents=True)
+    (workspace / "memory" / "notes.md").write_text("MANAGED_MEMORY_BODY", encoding="utf-8")
+    cfg = KiroCrewConfig.load()
+    cfg.workspaces["external"] = WorkspaceConfig(dir=str(workspace))
+    cfg.save()
+    make_dir_link(Path.home() / "workplace", workspace)
+    declared = Path.home() / "workplace" / "memory" / "notes.md"
+    agents = Path.home() / ".kiro" / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "kb-mate.json").write_text(
+        json.dumps(
+            {
+                "name": "kb-mate",
+                "prompt": "KB persona.",
+                "resources": [f"file://{declared.as_posix()}"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    for project in (None, str(env.project)):
+        with pytest.raises(MemberEssentialContextError, match="managed memory/member state"):
+            _mec.documents_for_member("kb-mate", project)
+    definition = {"id": "worker", "resources": [f"file://{declared.as_posix()}"]}
+    with pytest.raises(MemberEssentialContextError, match="managed memory/member state"):
+        _mec.projected_resource_documents(definition, str(env.project))
+
+
+@requires_symlinks
+def test_relative_declared_resource_through_a_link_still_refuses(env, tmp_path):
+    """Only ABSOLUTE declarations degrade; a project-relative link keeps failing closed."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "GUIDE.md").write_text("OUTSIDE_SECRET", encoding="utf-8")
+    make_dir_link(env.project / "notes", outside)
+    _declare(env, ["file://notes/GUIDE.md"])
+    with pytest.raises(MemberEssentialContextError, match="outside the admitted document root"):
+        env.builder.build_message(
+            "Continue", False, memory_store=env.store, member=env.member, project=str(env.project)
+        )
 
 
 @requires_symlinks

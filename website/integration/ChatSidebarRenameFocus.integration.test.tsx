@@ -49,7 +49,8 @@ vi.mock('@radix-ui/react-context-menu', () => import('./__mocks__/@radix-ui/reac
 vi.mock('@radix-ui/react-dropdown-menu', () => import('./__mocks__/@radix-ui/react-dropdown-menu'))
 
 import ChatSidebar from '../src/pages/ChatSidebar'
-import { renderWithProviders } from './helpers'
+import { renderWithProviders, createTestStore } from './helpers'
+import { sseConnected } from '../src/store/dashboardSlice'
 import { server } from './mocks/server'
 import { __resetAuthRecoveryStateForTests } from '../src/api/client'
 
@@ -155,10 +156,20 @@ async function flushFrames(n = 3) {
 
 describe('board card rename focus', () => {
   it('right-click → Rename keeps the input open through the menu close (edit not cancelled)', async () => {
-    const { container } = renderWithProviders(<ChatSidebar {...(props as any)} />)
+    // The menu's Rename item is withheld while offline, and createTestStore()'s
+    // default is dashboard.connected=false.
+    const store = createTestStore()
+    store.dispatch(sseConnected())
+    const { container } = renderWithProviders(<ChatSidebar {...(props as any)} />, { store })
 
     fireEvent.contextMenu(rowFor(container))
-    const rename = await screen.findByRole('menuitem', { name: /Rename/ })
+    // Rename sits in the menu's Title submenu, opened by pointer (a key press
+    // would switch the menu to its keyboard close path).
+    // The mock renders the submenu inline, so its trigger's native click also
+    // reaches the row and reselects it; pick Rename in the same tick, before
+    // that re-render remounts the menu. (A real portal sits outside the row.)
+    fireEvent.click(await screen.findByTestId('session-menu-title'))
+    const rename = screen.getByRole('menuitem', { name: /^Rename$/ })
     await act(async () => { fireEvent.click(rename) })
     // Let the menu's close-focus-restore run (double rAF in the mock).
     await flushFrames()

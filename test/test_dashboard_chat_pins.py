@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 from aiohttp import web
 from dashboard_chat_pins_helpers import _client, _make_state, _pin, _raise_os_error
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard import chat_pins as chat_pins_module
 from kiro_crew.dashboard.state import DashboardState
@@ -206,11 +207,8 @@ async def test_create_pin_enforces_per_slot_limit_without_mutation(tmp_path, mon
 async def test_create_pin_quota_is_scoped_per_origin_app(tmp_path, monkeypatch):
     """One origin's pins filling a slot to the cap must not block another origin.
 
-    The quota is scoped by (slot_key, origin_app) to match the idempotency
-    lookup and api_chat_pins_list. An app-owned slot pre-filled to the cap with
-    foreign-origin records (e.g. legacy pins carrying no origin_app) must still
-    let the app create its own pin -- otherwise it gets a 409 for records it can
-    neither see nor unpin.
+    The quota is scoped by (slot_key, origin_app), like the idempotency lookup, so an
+    app is never refused 409 over pins it can neither see nor unpin.
     """
     monkeypatch.setattr(chat_pins_module, "_MAX_PINS_PER_SLOT", 2)
     state = _make_state(tmp_path)
@@ -232,8 +230,8 @@ async def test_create_pin_quota_is_scoped_per_origin_app(tmp_path, monkeypatch):
                 "preview": "app-a pin",
             },
         )
-        # Before the fix the global slot count (2) hits the cap and returns 409;
-        # after the fix app-a has zero pins of its own so the pin is created.
+        # The cap counts app-a's own pins (zero), not the global slot count (2),
+        # so the pin is created instead of a 409.
         assert resp.status == 201, await resp.json()
         created = await resp.json()
         assert created["origin_app"] == "app-a"
@@ -261,16 +259,22 @@ async def test_create_pin_missing_slot_key(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_create_pin_missing_mid(tmp_path):
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(
+            {"slot_key": "slot-abc", "message_ts": "2026-01-01T00:00:00Z", "role": "user"},
+            id="missing_mid",
+        ),
+        # a non-string slot_key/mid must yield a structured 400, not a 500
+        pytest.param(
+            {"slot_key": 1, "mid": "m-valid", "message_ts": "x"}, id="non_string_fields_return_400"
+        ),
+    ],
+)
+async def test_create_pin_bad_fields(tmp_path, payload):
     async with _client(tmp_path) as client:
-        resp = await client.post(
-            "/api/chat/pins",
-            json={
-                "slot_key": "slot-abc",
-                "message_ts": "2026-01-01T00:00:00Z",
-                "role": "user",
-            },
-        )
+        resp = await client.post("/api/chat/pins", json=payload)
         assert resp.status == 400
         data = await resp.json()
         assert data["code"] == "missing_required_fields"
@@ -348,7 +352,6 @@ async def test_delete_pin_by_id(tmp_path):
         data = await del_resp.json()
         assert data == {"ok": True}
 
-        # Verify gone
         list_resp = await client.get("/api/chat/pins?slot=slot-1")
         list_data = await list_resp.json()
         assert len(list_data["pins"]) == 0
@@ -541,7 +544,7 @@ async def test_delete_by_id_persist_failure_returns_500_and_rolls_back(tmp_path,
 @pytest.mark.asyncio
 async def test_create_pin_redacts_credentials_in_preview(tmp_path):
     """A preview containing a credential is redacted before storage and listing."""
-    secret = "AKIAIOSFODNN7EXAMPLE"
+    secret = github_classic(seed=11)
     async with _client(tmp_path) as client:
         state: DashboardState = client.app["state"]
         resp = await client.post(
@@ -569,8 +572,9 @@ async def test_create_pin_redacts_credentials_in_preview(tmp_path):
 async def test_create_pin_redacts_credential_straddling_truncation_boundary(tmp_path):
     """A credential straddling the 200-char truncation boundary must not
     survive as an unrecognized fragment: redaction runs BEFORE truncation."""
-    secret = "AKIAIOSFODNN7EXAMPLE"  # 20 chars
-    preview = "x" * 181 + secret + " trailing text beyond the cap"
+    secret = github_classic(seed=11)  # 40 chars
+    # A blank before it: a token glued to a letter is no token by its format.
+    preview = "x" * 180 + " " + secret + " trailing text beyond the cap"
     async with _client(tmp_path) as client:
         state: DashboardState = client.app["state"]
         resp = await client.post(
@@ -590,19 +594,6 @@ async def test_create_pin_redacts_credential_straddling_truncation_boundary(tmp_
         assert len(created["preview"]) <= 200
         assert secret not in state._chat_pins[0]["preview"]
         assert secret[:12] not in state._chat_pins[0]["preview"]
-
-
-@pytest.mark.asyncio
-async def test_create_pin_non_string_fields_return_400(tmp_path):
-    """Non-string slot_key/mid must yield a structured 400, not a 500."""
-    async with _client(tmp_path) as client:
-        resp = await client.post(
-            "/api/chat/pins",
-            json={"slot_key": 1, "mid": "m-valid", "message_ts": "x"},
-        )
-        assert resp.status == 400
-        data = await resp.json()
-        assert data["code"] == "missing_required_fields"
 
 
 @pytest.mark.asyncio
@@ -655,7 +646,7 @@ async def test_create_pin_body_error_with_malformed_text(tmp_path, monkeypatch):
 async def test_list_re_redacts_stale_unredacted_previews_from_disk(tmp_path):
     """A pre-existing pin with an unredacted credential in chat_pins.json is
     redacted at the list output boundary (stored text is never trusted)."""
-    secret = "AKIAIOSFODNN7EXAMPLE"
+    secret = github_classic(seed=11)
     async with _client(tmp_path) as client:
         state: DashboardState = client.app["state"]
         # Simulate a stale on-disk record that predates redaction
@@ -681,7 +672,7 @@ async def test_duplicate_create_re_redacts_stale_unredacted_preview(tmp_path):
     """A duplicate POST for an already-pinned message takes the idempotent
     `existing` branch -- that response path must re-redact too, or a stale
     unredacted credential on disk is returned verbatim."""
-    secret = "AKIAIOSFODNN7EXAMPLE"
+    secret = github_classic(seed=11)
     async with _client(tmp_path) as client:
         state: DashboardState = client.app["state"]
         # Simulate a stale on-disk record that predates redaction
@@ -981,7 +972,6 @@ async def test_delete_by_query_removes_pin(tmp_path):
         data = await del_resp.json()
         assert data == {"ok": True}
 
-        # Verify gone
         list_resp = await client.get("/api/chat/pins?slot=slot-q")
         list_data = await list_resp.json()
         assert len(list_data["pins"]) == 0

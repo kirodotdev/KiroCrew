@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import partial
 from types import SimpleNamespace
 from typing import cast
 
@@ -9,24 +14,66 @@ from aiohttp import web
 
 from kiro_crew.agent_capabilities import CapabilityError, CapabilityService
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.dashboard import agent_folders
+from kiro_crew.dashboard.agent_name_segment import agent_route_name, invalid_agent_name_response
 from kiro_crew.dashboard.chat_utils import drained_to_thread
+from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read
 from kiro_crew.dashboard.handlers._shared import (
     enumerate_skill_catalog,
     require_owner_dashboard_request,
     skill_uri_for_key,
 )
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.mcp_gateway.secret_uri import routed_for_secret_reference, secret_reference_keys
+
+logger = logging.getLogger(__name__)
 
 _SERVICE = web.AppKey("member_capability_service", CapabilityService)
 
+#: The skill catalogs the change-card step running in this context has walked, by
+#: project, in ``walked`` (:func:`one_catalog_walk`); ``None`` outside a step.
+_STEP_WALKS: ContextVar[SimpleNamespace | None] = ContextVar("capability_step_walks", default=None)
+
 
 def _catalog(project: str) -> dict[str, str]:
+    step = _STEP_WALKS.get()
+    walked = step.walked if step is not None else None
+    if walked is not None and project in walked:
+        return dict(walked[project])
     # The catalog's project is the member's cwd, not an unrelated open chat.
     view = cast(
         DashboardState, SimpleNamespace(_slots={"member": SimpleNamespace(project=project)})
     )
     catalog = enumerate_skill_catalog(view, "member")
-    return {key: uri for key in catalog if (uri := skill_uri_for_key(key, view, catalog))}
+    found = {key: uri for key in catalog if (uri := skill_uri_for_key(key, view, catalog))}
+    if walked is not None:
+        walked[project] = dict(found)
+    return found
+
+
+@contextmanager
+def one_catalog_walk() -> Iterator[None]:
+    """Walk each project's skill catalog at most once in this block: one change-card step.
+
+    The card hook opens it around every step, and only a Bot tools card step
+    reads the catalog. Its preview step reads the Bot's tools for the card's check
+    and again in the route; its save step reads them in the route and, on Apply,
+    again for the card's read after the write. The walk is most of what each read
+    costs (thousands of file calls), and that step writes the Bot's own file,
+    never a skill folder, so its reads share one walk. The rest of each read (the
+    Bot's file, its rows, the revision) still runs every time. A step that writes
+    a skill folder must not read the catalog in this block after its write, nor
+    start a task that does. The block ends with the step, so the next step, each
+    Undo step and every other request walk again, and so does a task started in
+    the block once it has ended.
+    """
+    step = SimpleNamespace(walked={})
+    token = _STEP_WALKS.set(step)
+    try:
+        yield
+    finally:
+        step.walked = None
+        _STEP_WALKS.reset(token)
 
 
 def _connections() -> dict[str, dict]:
@@ -51,6 +98,104 @@ def _connections() -> dict[str, dict]:
     }
 
 
+def _routes(name: str, entry: object, routed: Collection[str]) -> bool:
+    """Whether the overlay rewriter wraps this spec server for *routed* (its own rule)."""
+    env = entry.get("env") if isinstance(entry, dict) else None
+    return name in routed or bool(
+        secret_reference_keys(env) and routed_for_secret_reference(name, routed)
+    )
+
+
+def _put_routed(service: CapabilityService, name: str, body: object) -> tuple[dict, dict]:
+    """Save, and name the gateway-routed servers it gave a Bot's own file.
+
+    Routed: a ``set`` of an ``mcpServers`` entry the current
+    ``mcp_gateway.stub_servers`` routes (``_routes``), on a Bot that owns its
+    file. Only such a save changes what the Bot's overlay must carry. Answers
+    each routed id with its saved entry. Blocking.
+    """
+    from kiro_crew.mate_capabilities import _load_spec
+
+    result = service.put(name, body)
+    if result.get("mode") != "mate" or not isinstance(body, dict):
+        return result, {}
+    ids: set[str] = {
+        op["id"]
+        for op in body.get("operations") or []
+        if isinstance(op, dict)
+        and isinstance(op.get("id"), str)
+        and op.get("section") == "mcpServers"
+        and op.get("action") == "set"
+    }
+    if not ids:
+        return result, {}
+    try:
+        servers = _load_spec(name)[1].get("mcpServers") or {}
+    except Exception:  # noqa: BLE001 - the save is done; it only skips the refresh
+        logger.warning("Could not read the routing after a Bot save", exc_info=True)
+        return result, {}
+    return result, routed_entries({i: servers.get(i) for i in ids})
+
+
+def routed_entries(servers: dict[str, object]) -> dict[str, object]:
+    """The *servers* just saved in a Bot's own file that the current
+    ``mcp_gateway.stub_servers`` routes (``_routes``), each with its entry. Blocking."""
+    if not servers:
+        return {}
+    try:
+        stubs = frozenset(KiroCrewConfig.load().mcp_gateway.stub_servers)
+    except Exception:  # noqa: BLE001 - the save is done; it only skips the refresh
+        logger.warning("Could not read the routing after a Bot save", exc_info=True)
+        return {}
+    return {i: entry for i, entry in servers.items() if _routes(i, entry, stubs)}
+
+
+async def save_and_refresh_overlays(save: Callable[[], tuple[dict, dict]]) -> dict:
+    """Run *save* under the overlay refresh, so the Bot's worker gets its new routed stub.
+
+    *save* writes the Bot's file and answers ``(result, routed)``: what the
+    route returns, and the gateway-routed servers the write gave the file
+    (:func:`routed_entries`). It runs as the refresh's ``register`` step, under the
+    broker's refresh lock: a write landing between the refresh's probe and its
+    publish would publish a stub for a target the daemon does not hold. With no
+    broker (or a refresh that failed before registering) it runs here instead.
+    A routed server the refresh did not publish as a stub (it asked for a
+    restart, raised, found no broker, or the running broker does not serve that
+    server yet) is surfaced as ``gateway_restart_required`` on the result: the
+    change card and **Add abilities** say so.
+    """
+    from kiro_crew.dashboard.handlers.agents import _get_config_lock
+    from kiro_crew.mcp_gateway.overlay_refresh import refresh_after_agent_change
+
+    box: list = []
+
+    async def _register() -> bool:
+        try:
+            async with _get_config_lock():
+                box.append(await drained_to_thread(save))
+        except Exception as exc:  # noqa: BLE001 - re-raised below, after the refresh
+            # A refused save wrote nothing, so there is nothing to rewrite.
+            box.append(exc)
+            return False
+        except BaseException as exc:
+            box.append(exc)
+            raise
+        return bool(box[0][1])
+
+    refreshed = await refresh_after_agent_change(_register)
+    if not box:  # no broker serves, or the refresh failed before registering
+        async with _get_config_lock():
+            box.append(await drained_to_thread(save))
+    if isinstance(box[0], BaseException):
+        raise box[0]
+    result, routed = box[0]
+    applied = isinstance(refreshed, dict) and refreshed.get("applied") is True
+    served = refreshed.get("serving_stub_servers", ()) if applied else ()
+    if any(not _routes(i, entry, served) for i, entry in routed.items()):
+        result["gateway_restart_required"] = True
+    return result
+
+
 async def api_member_capabilities(request: web.Request) -> web.Response:
     operation = "member_capabilities." + request.method.lower()
     denied = await require_owner_dashboard_request(request, operation)
@@ -60,10 +205,15 @@ async def api_member_capabilities(request: web.Request) -> web.Response:
     if service is None:
         service = CapabilityService(_catalog, _connections)
         request.app[_SERVICE] = service
-    name = request.match_info["name"]
+    name = agent_route_name(request)
+    if name is None:
+        return invalid_agent_name_response()
     try:
         if request.method == "GET":
-            result = await drained_to_thread(service.get, name)
+            # Not ``drained_to_thread``: a GET mutates nothing, so a read still
+            # blocked at the deadline is left to its thread instead of holding
+            # the request open until the mount answers.
+            result = await bounded_read(service.get, name, what="Capabilities")
         else:
             try:
                 body = await request.json()
@@ -72,11 +222,17 @@ async def api_member_capabilities(request: web.Request) -> web.Response:
             if request.method == "POST":
                 result = await drained_to_thread(service.preview, name, body)
             else:
-                from kiro_crew.dashboard.handlers.agents import _get_config_lock
+                result = await save_and_refresh_overlays(partial(_put_routed, service, name, body))
+                await agent_folders.announce_written(request.app["state"])
+                if result.get("mode") == "mate":
+                    # A crewmate that owns its file: its running workers mount
+                    # what it approves, so they are reloaded onto the new file
+                    # (``crewmate_worker_reload``; a busy one at its turn end).
+                    from kiro_crew.dashboard.crewmate_worker_reload import (
+                        schedule_reload_workers,
+                    )
 
-                async with _get_config_lock():
-                    result = await drained_to_thread(service.put, name, body)
-                request.app["state"].push_refresh("agents")
+                    schedule_reload_workers(request.app["state"], name)
                 from kiro_crew.sel import sel
 
                 sel().log_api_access(
@@ -116,8 +272,20 @@ async def api_member_capabilities(request: web.Request) -> web.Response:
                 {"error": exc.code, "code": exc.code, "ref": exc.ref}, status=exc.status
             )
         return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)
-    except (OSError, ValueError):
-        # Source/sidecar/parser errors may quote secret-bearing bytes or paths.
+    except TimeoutError:
+        # Before OSError, which TimeoutError is: the pane says why for this one.
+        return web.json_response(
+            {
+                "error": "capabilities_unavailable",
+                "code": "capabilities_unavailable",
+                "reason": TIMED_OUT,
+            },
+            status=503,
+        )
+    except (OSError, ValueError) as exc:
+        # Source/sidecar/parser errors may quote secret-bearing bytes or paths,
+        # so the log names the error's type only.
+        logger.warning("Capabilities %s for Bot %r failed: %s", operation, name, type(exc).__name__)
         return web.json_response(
             {"error": "capabilities_unavailable", "code": "capabilities_unavailable"}, status=503
         )
@@ -133,7 +301,9 @@ async def api_member_capabilities_detach(request: web.Request) -> web.Response:
     if service is None:
         service = CapabilityService(_catalog, _connections)
         request.app[_SERVICE] = service
-    name = request.match_info["name"]
+    name = agent_route_name(request)
+    if name is None:
+        return invalid_agent_name_response()
     try:
         try:
             body = await request.json()
@@ -190,7 +360,7 @@ async def inherited_template_action(
                 result = {"ok": True, "template": prepared.agents[member].kiro_agent}
             else:
                 result = await drained_to_thread(service.publish, member, target, publish_name)
-        request.app["state"].push_refresh("agents")
+        await agent_folders.announce_written(request.app["state"])
         return web.json_response(result)
     except CapabilityError as exc:
         return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)

@@ -46,6 +46,8 @@ from kiro_crew.testing.wait import wait_until
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_skills_bindings")
 
+SHARED_BINDINGS_CHECKS = ("the_class_only_scan_can_fail",)
+
 #: Member -> (kind, coroutine, owning module). Frozen at the split: the kind and coroutine
 #: flag are BASE's; the owner is where the member's body lives now.
 _MEMBERS: dict[str, tuple[str, object, str]] = {
@@ -98,6 +100,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "_pending_root": ("function", False, "skills"),
     "_pending_scripts_verdict": ("function", False, "skills_review"),
     "_pending_scripts_verdict_at": ("function", False, "skills_review"),
+    "_project_catalog_rows": ("function", False, "skills"),
     "_prune_versions": ("function", False, "skills"),
     "_rank_key": ("function", False, "skills"),
     "_read_candidate_pinned": ("function", False, "skills_review"),
@@ -112,6 +115,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "_redact_file_in_place": ("function", False, "skills_review"),
     "_redact_text": ("staticmethod", False, "skills_review"),
     "_redact_validation_report": ("function", False, "skills_review"),
+    "_refresh_edition_paths": ("function", False, "skills_discovery"),
     "_repo_scope_satisfied": ("staticmethod", False, "skills_selection"),
     "_request_catalog_refresh": ("function", False, "skills"),
     "_resolve_path": ("function", False, "skills"),
@@ -132,9 +136,11 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "_versions_root": ("function", False, "skills"),
     "_vet_unconfined_path": ("function", False, "skills"),
     "_write_skill_md": ("staticmethod", False, "skills"),
+    "approve_pending_as_read": ("function", False, "skills_review"),
     "approve_pending_skill_checked": ("function", False, "skills_review"),
     "approve_pending_update_checked": ("function", False, "skills_review"),
     "archive_auto_skill": ("function", False, "skills"),
+    "audit": ("function", False, "skills"),
     "catalog_project_skills": ("function", False, "skills_review"),
     "catalog_status": ("function", False, "skills"),
     "close": ("function", False, "skills"),
@@ -170,6 +176,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "resolve_ledger_aliases": ("function", False, "skills"),
     "resolve_tool_read_keys": ("function", False, "skills"),
     "restore_auto_skill": ("function", False, "skills"),
+    "restore_builtin": ("function", False, "skills_builtin_restore"),
     "run_skill_lifecycle": ("function", False, "skills"),
     "scoped_skills": ("function", False, "skills_selection"),
     "search_skills": ("function", False, "skills"),
@@ -182,6 +189,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "sync_builtins": ("function", False, "skills_builtin_sync"),
     "trigger_hint": ("function", False, "skills"),
     "update_auto_skill": ("function", False, "skills"),
+    "uninstalled_builtins": ("function", False, "skills_builtin_restore"),
     "update_skill": ("function", False, "skills"),
 }
 
@@ -286,13 +294,6 @@ def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[s
         if isinstance(spelled, str) and spelled.startswith("__") and not spelled.endswith("__"):
             found.append(spelled)
     return found
-
-
-def test_the_class_only_scan_can_fail() -> None:
-    tree = ast.parse("def f(self):\n    super().g()\n    return __class__, self.__hidden\n")
-    fn = tree.body[0]
-    assert isinstance(fn, ast.FunctionDef)
-    assert sorted(_class_only_constructs(fn)) == ["__class__", "__hidden", "super()"]
 
 
 @pytest.mark.parametrize("owner", sk._OWNERS)
@@ -435,14 +436,12 @@ def test_a_moved_exception_keeps_the_facade_module_name() -> None:
         for name, (cls, _home) in classes.items()
         if issubclass(cls, (BaseException, enum.Enum))
     }
-    assert named == {"PendingApprovalRefused"}
+    assert named == {"PendingApprovalRefused", "PendingDismissRefused"}
     for name, (cls, home) in sorted(classes.items()):
         assert cls.__module__ == ("kiro_crew.skills" if name in named else home), name
 
 
-# --------------------------------------------------------------------------- #
 # The facade mirror
-# --------------------------------------------------------------------------- #
 
 
 def _index() -> _facade_mirror.MirrorIndex:

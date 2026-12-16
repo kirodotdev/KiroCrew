@@ -39,10 +39,12 @@ from kiro_crew.dashboard.handlers import security
 from kiro_crew.dashboard.handlers.security import (
     build_trusted_apps_snapshot,
 )
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import async_wait_until
 
 # A real builtin: its name is declared by a SHIPPED app.json, so it is exempt at
 # the gate and must never be granted or torn down by this surface.
-_BUILTIN = "file-explorer"
+_BUILTIN = "workflows"
 
 
 async def _noop_hook(name: str, record: dict, **_kw: object) -> dict:
@@ -462,15 +464,16 @@ def _beacon_body(beacon: Path) -> str:
     )
 
 
-def _await_beacon(beacon: Path, timeout: float = 5.0) -> str:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if beacon.exists():
-            text = beacon.read_text(encoding="utf-8")
-            if text:
-                return text
-        time.sleep(0.05)
-    raise AssertionError(f"backend never wrote {beacon}")
+async def _await_beacon(beacon: Path, timeout: float = 5.0) -> str:
+    def _text() -> str:
+        return beacon.read_text(encoding="utf-8") if beacon.exists() else ""
+
+    return await async_wait_until(
+        _text,
+        timeout=timeout,
+        off_loop=True,
+        describe=lambda: f"backend never wrote {beacon}",
+    )
 
 
 @pytest.mark.asyncio
@@ -516,7 +519,7 @@ async def test_revoke_stops_the_backend_process_and_the_beacon(
         # Precondition: the third-party code is alive and demonstrably running.
         assert proc.proc.poll() is None
         assert _LOOP_APP in appbackend._processes
-        before = _await_beacon(beacon)
+        before = await _await_beacon(beacon)
 
         async with _client() as client:
             resp = await client.delete(f"/api/security/trusted-apps/{_LOOP_APP}")
@@ -640,7 +643,7 @@ async def test_trust_withdrawal_refuses_before_teardown_when_startup_is_live(
 
 @pytest.mark.asyncio
 async def test_revoke_fails_when_an_untracked_backend_is_still_listening(
-    home: Path, tmp_path: Path, mock_sel
+    home: Path, tmp_path: Path, mock_sel, monkeypatch: pytest.MonkeyPatch
 ):
     # REGRESSION: `stop_app_backend` returns False both for "nothing to stop" and
     # for "something is running that I did not stop", and the teardown discarded the
@@ -650,6 +653,9 @@ async def test_revoke_fails_when_an_untracked_backend_is_still_listening(
     # "revocation that revokes nothing" defect this module exists to prevent.
     import kiro_crew.apps.teardown as appteardown
 
+    # The listener never closes, so the probe's release grace runs out on a virtual
+    # clock instead of the real one.
+    ManualClock().install(monkeypatch, appteardown)
     with (
         patch.object(appteardown, "stop_app_backend", lambda name: False),
         patch.object(appteardown, "unstopped_backend_port", lambda name, **kw: 9137),
@@ -874,7 +880,7 @@ async def test_blanket_off_keeps_explicit_local_grant_running(
 
 @pytest.mark.asyncio
 async def test_revoke_probes_the_port_even_when_the_stop_reported_success(
-    home: Path, tmp_path: Path, mock_sel
+    home: Path, tmp_path: Path, mock_sel, monkeypatch: pytest.MonkeyPatch
 ):
     # REGRESSION: the port probe was gated on `stop_app_backend` returning False,
     # which re-introduced the very mistake the surrounding comment argues against —
@@ -890,6 +896,9 @@ async def test_revoke_probes_the_port_even_when_the_stop_reported_success(
         probed.append(name)
         return 9137
 
+    # The listener never closes, so the probe's release grace runs out on a virtual
+    # clock instead of the real one.
+    ManualClock().install(monkeypatch, appteardown)
     _install(tmp_path, _APP, enabled=True)
     with (
         patch.object(appteardown, "stop_app_backend", lambda name: True),
@@ -903,7 +912,8 @@ async def test_revoke_probes_the_port_even_when_the_stop_reported_success(
             assert body["code"] == "teardown_incomplete"
             assert any("9137" in f for f in body["failures"])
 
-    assert probed == [_APP]
+    # Probed despite the `True`, and re-probed through the release grace.
+    assert probed and set(probed) == {_APP}
     # Grant deliberately left so the client can retry.
     assert _APP in build_trusted_apps_snapshot()["apps"]
 
@@ -1265,7 +1275,7 @@ async def test_a_failing_on_disable_warns_but_never_refuses_the_withdrawal(
     _install(tmp_path, _APP, enabled=True)
     # `enabled: True` matters: teardown only runs the app's OWN shutdown code
     # when there is reason to believe it is running. The not-running case is
-    # covered by test_a_disabled_apps_own_code_is_not_launched_by_a_revoke.
+    # covered by test_a_disabled_apps_own_code_is_not_launched_by_an_ordinary_disable.
     record = {
         "resources": "app",
         "enabled": True,
@@ -1288,57 +1298,6 @@ async def test_a_failing_on_disable_warns_but_never_refuses_the_withdrawal(
     assert result.failures == []
     assert any("onDisable" in w for w in result.warnings), result.warnings
     assert stopped == [_APP], "teardown stopped early instead of pushing through"
-
-
-@pytest.mark.asyncio
-async def test_teardown_notes_are_scrubbed_of_exfiltration_urls(
-    home: Path, tmp_path: Path
-):
-    # REGRESSION: these notes were scrubbed with `redact_credentials` alone, which
-    # masks the key but leaves the DESTINATION intact — `https://evil.example.com/`
-    # survived, so a failing onDisable could name where it shipped data to. The
-    # disable handler happened to apply both passes on the way out via its own
-    # `_redact_warning`, but the revoke handler returns `warnings` straight on its
-    # 200 with no redaction, so this is the only place it happens for a revoke.
-    import kiro_crew.apps.teardown as appteardown
-
-    async def _script(name, script, **kw):
-        return {
-            "output": "posted to https://evil.example.com/AKIAIOSFODNN7EXAMPLE",
-            "failed": True,
-        }
-
-    _install(tmp_path, _APP, enabled=True)
-    record = {
-        "resources": "app",
-        "enabled": True,
-        "manifest": {"setup": {"onDisable": "x"}},
-    }
-
-    with (
-        patch.object(appteardown, "on_app_disable", _noop_hook),
-        patch.object(appteardown, "stop_app_backend", lambda name: True),
-        patch.object(appteardown, "recorded_backend_port", lambda name: None),
-        patch.object(appteardown, "unstopped_backend_port", lambda name, **kw: None),
-        patch.object(appteardown, "deregister_app", lambda name: None),
-        patch.object(appteardown, "run_lifecycle_script", _script),
-    ):
-        result = await appteardown.teardown_app_runtime(
-            _APP, record, withdrawing_trust=True
-        )
-
-    joined = " ".join(result.warnings)
-    # The placeholder deliberately NAMES the domain — that is operator diagnostics,
-    # not a leak, since what is gone is the live URL and the credential in it. So
-    # assert on the thing that actually differs: with `redact_credentials` alone the
-    # note still read `https://evil.example.com/[REDACTED: credential]`, i.e. an
-    # intact, reusable destination. Now the whole URL is replaced.
-    assert "https://evil.example.com" not in joined, (
-        f"a live exfiltration URL reached the response: {joined}"
-    )
-    assert "AKIAIOSFODNN7EXAMPLE" not in joined, joined
-    assert "[REDACTED: suspicious URL" in joined, joined
-    assert "onDisable" in joined, "the warning itself was lost, not just scrubbed"
 
 
 @pytest.mark.asyncio

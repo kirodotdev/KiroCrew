@@ -2,7 +2,7 @@
 
 No test here loads a real recogniser or touches the network. The engine's one
 seam onto the native library is ``WhisperEngine._build_model``, so a fake stands
-in there; the downloader's one seam is ``urllib.request.urlopen``. Both are
+in there; the downloader's one seam is its opener (``opener_helpers.answer_with``). Both are
 patched per test, which is also what keeps a native context from outliving a test
 on an xdist worker.
 
@@ -29,6 +29,7 @@ import weakref
 
 import numpy as np
 import pytest
+from opener_helpers import answer_with
 from stt_engine_helpers import (  # noqa: F401 -- the fixture is requested by name
     _FakeBinding,
     _FakeModel,
@@ -40,6 +41,7 @@ from stt_engine_helpers import (  # noqa: F401 -- the fixture is requested by na
 
 from conftest import requires_symlinks
 from kiro_crew.stt import engine as engine_mod
+from kiro_crew.stt import limits as stt_limits
 from kiro_crew.stt import models
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -115,7 +117,10 @@ def test_is_present_requires_the_exact_pinned_size(monkeypatch, tmp_path):
     path = tmp_path / model.filename
     path.write_bytes(b"x" * 10)
     assert not models.is_present(model)
-    path.write_bytes(b"x" * model.size_bytes)
+    # Only the size is checked, so a sparse file stands in for the model without
+    # holding its full size in memory.
+    with open(path, "r+b") as f:
+        f.truncate(model.size_bytes)
     assert models.is_present(model)
 
 
@@ -151,6 +156,24 @@ def test_probe_reports_a_missing_extra_with_its_own_code(monkeypatch):
     assert "kirocrew[" not in result.detail
 
 
+def test_probe_names_this_interpreter_in_the_install_command(monkeypatch):
+    """Doctor prints this detail as the fix, so a bare `pip` would install elsewhere."""
+    _pretend_absent(monkeypatch)
+    monkeypatch.setattr(engine_mod, "_has_prebuilt_wheel", lambda: True)
+    monkeypatch.setattr(engine_mod.extras, "pip_install_channel_available", lambda: True)
+    result = engine_mod.probe()
+    assert engine_mod.extras.pip_install_command("voice") in result.detail
+    assert ": pip install" not in result.detail
+
+
+def test_probe_keeps_the_bare_hint_where_this_interpreter_cannot_pip(monkeypatch):
+    _pretend_absent(monkeypatch)
+    monkeypatch.setattr(engine_mod, "_has_prebuilt_wheel", lambda: False)
+    monkeypatch.setattr(engine_mod.extras, "pip_install_channel_available", lambda: False)
+    result = engine_mod.probe()
+    assert result.detail.endswith(engine_mod.extras.install_hint("voice"))
+
+
 def test_probe_distinguishes_a_platform_with_no_wheel(monkeypatch):
     """A platform with no wheel needs a toolchain, not a pip install."""
     _pretend_absent(monkeypatch)
@@ -160,6 +183,10 @@ def test_probe_distinguishes_a_platform_with_no_wheel(monkeypatch):
     # The platform is NAMED, because "reinstall the extra" is unactionable advice
     # for someone whose install is the thing that found no wheel.
     assert engine_mod.platform.system() in result.detail
+    # What works comes first: a desktop app cannot build a package into itself,
+    # so the detail names another provider and turning voice off.
+    assert "Amazon Transcribe" in result.detail
+    assert "turn speech-to-text off" in result.detail
 
 
 def test_probe_reports_an_installed_but_unloadable_recogniser_separately(monkeypatch):
@@ -270,8 +297,10 @@ def test_available_cpus_reads_the_affinity_helper(monkeypatch):
 
 
 def test_thread_count_is_bounded_and_positive(monkeypatch):
+    # An inherited override would outrank the auto sizing this test pins.
+    monkeypatch.delenv(stt_limits.THREADS_ENV, raising=False)
     monkeypatch.setattr(engine_mod, "available_cpus", lambda: 256)
-    assert engine_mod.thread_count() == engine_mod.THREAD_CEILING
+    assert engine_mod.thread_count() == stt_limits.THREAD_CEILING
     monkeypatch.setattr(engine_mod, "available_cpus", lambda: 1)
     assert engine_mod.thread_count() == 1
     monkeypatch.setattr(engine_mod, "available_cpus", lambda: 16)
@@ -786,7 +815,7 @@ def test_a_planted_link_at_a_predictable_staging_path_is_not_followed(
         else:
             planted.hardlink_to(victim)
 
-    monkeypatch.setattr(models.urllib.request, "urlopen", _stub_urlopen(payload))
+    answer_with(monkeypatch, _stub_urlopen(payload))
     assert models._download_blocking(model) == target
     assert victim.read_text(encoding="utf-8") == "do not overwrite me"
     assert target.read_bytes() == payload
@@ -814,7 +843,7 @@ def test_each_staging_file_gets_its_own_name(monkeypatch, tmp_path):
         def __exit__(self, *_exc):
             return False
 
-    monkeypatch.setattr(models.urllib.request, "urlopen", lambda _u, timeout=None: _Recorder())
+    answer_with(monkeypatch, lambda _u, timeout=None: _Recorder())
     for _ in range(3):
         with pytest.raises(models.ModelDownloadError):
             models._download_blocking(model)

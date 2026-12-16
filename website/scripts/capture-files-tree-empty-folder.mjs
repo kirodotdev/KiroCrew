@@ -289,7 +289,22 @@ async function main() {
     if (path === '/api/recent-projects') return json(route, { dirs: [PROJECT] }), true
     return false
   }
-  await stubDashboardApi(page, { slots, extra })
+  // Every seed this harness needs is the same on each load(), so the stub
+  // carries it: its init script clears storage and writes these on every
+  // navigation.
+  await stubDashboardApi(page, {
+    slots, extra,
+    localStorageEntries: {
+      'mc-active-slot-chat': SLOT,
+      ['mc-activity-open:' + SLOT]: 'true',
+      ['mc-panel-tabs:' + SLOT]: bucket([FILES_TAB], 'files'),
+      'mc-files-rail-open': '1',
+      'mc-files-rail-w': '360',
+      'mc-side-panel-width': '820',
+      ['mc-git-panel-opened:' + SLOT + ':' + PROJECT]: '1',
+      'mc-chat-config': JSON.stringify({ pinLastPrompt: false, streamMode: 'immediate' }),
+    },
+  })
   logPageProblems(page)
 
   const wrote = []
@@ -306,19 +321,6 @@ async function main() {
   }
 
   async function load() {
-    await page.addInitScript(([slot, project, tabsJson]) => {
-      localStorage.clear()
-      localStorage.setItem('mc-theme', 'dark')
-      localStorage.setItem('mc-onboarded', '1')
-      localStorage.setItem('mc-active-slot-chat', slot)
-      localStorage.setItem('mc-activity-open:' + slot, 'true')
-      localStorage.setItem('mc-panel-tabs:' + slot, tabsJson)
-      localStorage.setItem('mc-files-rail-open', '1')
-      localStorage.setItem('mc-files-rail-w', '360')
-      localStorage.setItem('mc-side-panel-width', '820')
-      localStorage.setItem('mc-git-panel-opened:' + slot + ':' + project, '1')
-      localStorage.setItem('mc-chat-config', JSON.stringify({ pinLastPrompt: false, streamMode: 'immediate' }))
-    }, [SLOT, PROJECT, bucket([FILES_TAB], 'files')])
     await page.goto(base + '/?sid=' + encodeURIComponent(SLOT), { waitUntil: 'domcontentloaded' })
     await page.waitForTimeout(2600)
   }
@@ -843,7 +845,7 @@ async function main() {
       const panelEl = document.querySelector('div > .side-panel-strip')?.parentElement
       const text = (panelEl?.innerText ?? '').replace(/\s+/g, ' ')
       return {
-        limit: text.includes('Workspace too large to list: limit of 10,000 items reached'),
+        limit: text.includes('Nothing is wrong. This project has too many files and folders to list here (the limit is 10,000).'),
         marked: !!panelEl?.querySelector('[data-testid="workspace-tree-root-truncated"]'),
         empty: text.includes('No files in this workspace yet'),
         tree: !!document.querySelector('file-tree-container'),
@@ -854,7 +856,7 @@ async function main() {
     if (!truncatedRoot.limit || !truncatedRoot.marked || truncatedRoot.empty || truncatedRoot.tree) {
       throw new Error(`frame 32: expected the limit notice in the tree's place, got ${JSON.stringify(truncatedRoot)}`)
     }
-    await shot('32-root-truncated', [`"Workspace too large to list: limit of 10,000 items reached" (data-testid workspace-tree-root-truncated) in the tree's place; no "No files in this workspace yet", no tree mounted (text: ${truncatedRoot.text})`])
+    await shot('32-root-truncated', [`"Nothing is wrong. This project has too many files and folders to list here (the limit is 10,000)." (data-testid workspace-tree-root-truncated) in the tree's place; no "No files in this workspace yet", no tree mounted (text: ${truncatedRoot.text})`])
 
     // Frame 33: `pkg` folded into the `pkg/core` chain row keeps its badge.
     treeState = 'chain-truncated'

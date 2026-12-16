@@ -14,17 +14,23 @@ import hmac
 import json
 import logging
 import secrets
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any, Callable
 
-from kiro_crew import agent_state, kiro_cli
+from kiro_crew import agent_state, mate_capabilities
 from kiro_crew.agent import (
     OWNED_KIRO_AGENT_FILES,
     _is_confirmed_managed_dashboard_author,
     _read_spec_capped,
+    _spec_permissions_accepted,
     agents_spec_lock,
     kiro_agents_dir_path,
+)
+from kiro_crew.agent_capabilities_resources import resource_list, resource_rows
+from kiro_crew.agent_capabilities_tool_limits import (  # noqa: F401 - re-exported
+    disabled_tool_names,
+    tool_limited_servers,
 )
 from kiro_crew.agent_capabilities_withheld import withheld_approvals as _withheld_approvals
 from kiro_crew.agent_files import DASHBOARD_AUTHOR_AGENT_FILENAME
@@ -41,11 +47,11 @@ from kiro_crew.config.loader import (
     default_project_dir,
     update_config_locked,
 )
-from kiro_crew.config.paths import project_agents_dir
-from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+from kiro_crew.config.paths import mate_agents_dir, project_agents_dir
 from kiro_crew.platform import redact_via_context
 from kiro_crew.platform.governance import sanitize_agent_config_governance
 from kiro_crew.platform.governance_profiles import governance_answer_generation
+from kiro_crew.security import refuses
 from kiro_crew.validation import is_registered_agent_name
 
 logger = logging.getLogger(__name__)
@@ -112,14 +118,14 @@ def _digest(value: Any) -> str:
 def _read_spec(path: Path) -> dict:
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 
-    try:
-        raw = safe_read_file_bytes_nolink(str(path), str(path.parent), max_bytes=MAX_DOCUMENT_BYTES)
+    with suppress(ValueError, FileTooLargeError):
+        raw = safe_read_file_bytes_nolink(
+            str(path), str(path.parent), max_bytes=MAX_DOCUMENT_BYTES, canonical_gate=True
+        )
         result = parse_agent_spec_bytes(raw, path) if raw is not None else None
-    except (ValueError, FileTooLargeError):
-        raise CapabilityError("source_unreadable") from None
-    if not isinstance(result, dict):
-        raise CapabilityError("source_unreadable")
-    return result
+        if isinstance(result, dict):
+            return result
+    raise CapabilityError("source_unreadable")
 
 
 def _source(name: str, project: str, *, allow_private: bool = False) -> tuple[Path, dict, dict]:
@@ -129,7 +135,7 @@ def _source(name: str, project: str, *, allow_private: bool = False) -> tuple[Pa
     if not is_registered_agent_name(name):
         raise CapabilityError("invalid_template_name")
     roots = [(project_agents_dir(project), "project")] if project else []
-    roots.append((kiro_agents_dir_path(), "global"))
+    roots += [(kiro_agents_dir_path(), "global"), (mate_agents_dir(), "mate")]
     for root, scope in roots:
         try:
             path = agent_spec_path(name, agents_dir=root)
@@ -195,14 +201,10 @@ def _rows(spec: dict, catalog: dict[str, str]) -> dict[str, dict]:
             raise CapabilityError("invalid_spec")
         rows[section] = dict.fromkeys(items, True)
     inverse = {uri: key for key, uri in reversed(list(catalog.items()))}
-    resources = spec.get("resources", [])
-    if not isinstance(resources, list) or not all(isinstance(i, str) for i in resources):
+    split = resource_rows(spec.get("resources", []), inverse)
+    if split is None:
         raise CapabilityError("invalid_spec")
-    for uri in resources:
-        if uri in inverse:
-            rows["skills"][inverse[uri]] = uri
-        else:
-            rows["resources"][uri] = uri
+    rows["skills"], rows["resources"] = split
     for section in ("prompt", "model"):
         if section in spec and spec[section] is not None:
             if not isinstance(spec[section], str):
@@ -221,20 +223,18 @@ def _materialize(base: dict, rows: dict[str, dict], catalog: dict[str, str]) -> 
             result["mcpServers"][server].setdefault("autoApprove", []).append(tool)
     for section in ("tools", "allowedTools"):
         result[section] = list(rows[section])
+    # Ambient loading serves the global mcp.json, whose servers can back a grant too.
+    ambient, servers = result.get("includeMcpJson", True) is not False, result["mcpServers"]
     result["allowedTools"] = [
         ref
         for ref in result["allowedTools"]
         if not ref.startswith("@")
-        or (
-            ref[1:].split("/", 1)[0] in result["mcpServers"]
-            and not result["mcpServers"][ref[1:].split("/", 1)[0]].get("disabled")
-        )
+        or (ambient and ref[1:].split("/", 1)[0] not in servers)
+        or not servers.get(ref[1:].split("/", 1)[0], {"disabled": True}).get("disabled")
     ]
     # Preserve the relative order of all surviving custom resource entries.
-    wanted = list(rows["resources"].values()) + list(rows["skills"].values())
-    result["resources"] = list(
-        dict.fromkeys([r for r in base.get("resources", []) if r in wanted] + wanted)
-    )
+    wanted = {**rows["resources"], **{uri: uri for uri in rows["skills"].values()}}
+    result["resources"] = resource_list(base.get("resources", []), wanted)
     for section in ("prompt", "model"):
         if section in rows[section]:
             result[section] = rows[section][section]
@@ -351,7 +351,9 @@ def resolve_effective(
     return _materialize(base, rows, catalog), accepted, changes
 
 
-def validate_request(body: Any, *, commit: bool = False) -> dict:
+def validate_request(
+    body: Any, *, commit: bool = False, sections: tuple[str, ...] = SECTIONS
+) -> dict:
     if not isinstance(body, dict) or set(body) - {
         "revision",
         "enroll",
@@ -381,7 +383,7 @@ def validate_request(body: Any, *, commit: bool = False) -> dict:
             "retain_paths",
         }:
             raise CapabilityError("invalid_operation", 400)
-        if op.get("section") not in SECTIONS or not isinstance(op.get("id"), str) or not op["id"]:
+        if op.get("section") not in sections or not isinstance(op.get("id"), str) or not op["id"]:
             raise CapabilityError("invalid_operation", 400)
         if "retain_paths" in op and (
             op.get("section") != "mcpServers"
@@ -458,8 +460,12 @@ def _align_permissions(base: dict, spec: dict) -> None:
     if _alternate_shortcuts(base.get("toolsSettings", {})) or base.get("autoAllowReadonly"):
         raise CapabilityError("alternate_permissions_require_review")
     if "permissions" in base:
-        prior = derived_agent_permissions(base.get("allowedTools"), str(base.get("name", "")))
-        if base["permissions"] != prior:
+        # The second derivation is the block this publication writes: approvals changed
+        # outside the editor, block still the reviewed one, written back unchanged.
+        if base["permissions"] not in (
+            derived_agent_permissions(base.get("allowedTools"), str(base.get("name", ""))),
+            derived_agent_permissions(spec.get("allowedTools"), str(spec.get("name", ""))),
+        ):
             raise CapabilityError("alternate_permissions_require_review")
         _write_derived_permissions(spec, spec.get("allowedTools"), str(spec.get("name", "")))
 
@@ -599,8 +605,7 @@ def _safe_view(value: Any, inherited_secrets: tuple[str, ...]) -> Any:
     if isinstance(value, str):
         if any(secret in value for secret in inherited_secrets):
             return "[REDACTED]"
-        redacted = redact_via_context(value)
-        return "[REDACTED]" if redacted != value else value
+        return "[REDACTED]" if refuses(value, redact_via_context) else value
     return value
 
 
@@ -789,17 +794,15 @@ def _unvouched(snap: dict, spec: dict) -> list[str]:
         spec.get("allowedTools"), str(spec.get("name", ""))
     ):
         vouched.add("permissions")
-    parent = snap["parent_spec"]
+    parent, reviewed = snap["parent_spec"], set((snap["intent"] or {}).get("reviewed_keys", ()))
     if "permissions" not in spec and "permissions" in parent:
-        # ``_write_derived_permissions`` removes the block itself on a release
-        # that refuses it, so its absence is then Crew's output, not a hand edit.
-        if not kiro_cli.spec_permissions_supported(kiro_cli.installed_kiro_cli_version()):
+        # The writer's own gate removed it, so it is Crew's output, not a hand edit.
+        if not _spec_permissions_accepted():
             vouched.add("permissions")
-    # A deleted key is drift too: kiro-cli reads an absent key as its default
-    # (``includeMcpJson`` absent means true), so a dropped parent key can grant.
+    # A deleted key can grant (absent ``includeMcpJson`` reads true): it is drift too.
     return sorted(
         key
-        for key in (set(spec) | set(parent)) - vouched
+        for key in (set(spec) | set(parent) | reviewed) - vouched
         if key not in spec or key not in parent or spec[key] != parent[key]
     )
 
@@ -818,6 +821,7 @@ def _stamp_reviewed(snap: dict, spec: dict, intent: dict) -> bool:
         error.file = snap["target"] + ".json"
         raise error
     intent["materialized"] = _digest(spec)
+    intent["reviewed_keys"] = sorted(spec)  # every stamp, so no baseline is read stale
     return drifted
 
 
@@ -961,7 +965,7 @@ class CapabilityService:
         error = ""
         try:
             parent_path, parent, descriptor = _source(parent_name, project)
-            if intent and descriptor != intent["parent"]:
+            if intent and _parent_identity(descriptor) != _parent_identity(intent["parent"]):
                 raise CapabilityError("parent_identity_changed")
         except CapabilityError as exc:
             if not lineage:
@@ -1004,7 +1008,12 @@ class CapabilityService:
         snapshot["revision"] = self._token([snapshot["revision"], snapshot["generation"]])
         return snapshot
 
+    def _mate_catalog(self, member: str) -> dict[str, str]:
+        return mate_capabilities.skill_catalog(member, self._catalog)
+
     def get(self, member: str) -> dict:
+        if mate_capabilities.binding_is_mate(member):
+            return mate_capabilities.get(member, self._mate_catalog(member))
         return self._view(self._snapshot(member))
 
     def _project(
@@ -1093,7 +1102,7 @@ class CapabilityService:
                         "oauthScopes",
                         "oauth",
                     }
-                    if set(value) - allowed or ("command" in value and "url" in value):
+                    if set(value) - allowed or ("command" in value and value.get("url", "") != ""):
                         raise CapabilityError("invalid_transport", 400)
                     if "oauth" in value and (
                         not isinstance(value["oauth"], dict)
@@ -1151,7 +1160,15 @@ class CapabilityService:
                 elif section == "resources":
                     if value is True:
                         value = key
-                    if not isinstance(value, str) or value != key:
+                    # An object row (a knowledge base) has no string to set it to.
+                    own = intent["overrides"]["resources"].get(key, {}).get("value")
+                    held = (parent_rows["resources"], intent["accepted"]["resources"])
+                    if (
+                        not isinstance(value, str)
+                        or value != key
+                        or isinstance(own, dict)
+                        or any(isinstance(where.get(key), dict) for where in held)
+                    ):
                         raise CapabilityError("invalid_resource", 400)
                 elif not isinstance(value, str) or (section == "model" and not value.strip()):
                     raise CapabilityError("invalid_scalar", 400)
@@ -1363,6 +1380,8 @@ class CapabilityService:
         )
 
     def preview(self, member: str, body: Any, *, reset_parent: bool = False) -> dict:
+        if mate_capabilities.binding_is_mate(member):
+            return mate_capabilities.preview(member, body, self._mate_catalog(member))
         request = validate_request(body)
         plans = self._plans(member, request, reset_parent=reset_parent)
         snap, spec, intent, changes = plans[0]
@@ -1725,6 +1744,8 @@ class CapabilityService:
         return self._finish_publish(member, expected_template, name)
 
     def put(self, member: str, body: Any, *, reset_parent: bool = False) -> dict:
+        if mate_capabilities.binding_is_mate(member):
+            return mate_capabilities.put(member, body, self._mate_catalog(member))
         request = validate_request(body, commit=True)
         prepared = {
             plan[0]["member"]: plan[0]
@@ -1826,14 +1847,14 @@ def require_unmanaged_template(name: str) -> None:
 
 
 def _parent_identity(descriptor: dict) -> dict:
-    """The Parent file a descriptor names, without the project it was resolved from.
+    """The Parent file a descriptor names, as two resolutions of it are compared.
 
-    ``_source`` records the project it searched in, but a global Parent is the
-    same file from every project that does not shadow its name, so that field
-    alone never makes two resolutions different Parents. Name, scope, source and
-    resolved path still must all match.
+    A global Parent is the same file from every project that does not shadow its
+    name, so there the project never counts; a project Parent belongs to its own
+    project, so it does. Name, scope, source and resolved path must all match.
     """
-    return {key: value for key, value in descriptor.items() if key != "project"}
+    glob = descriptor.get("scope") == "global"
+    return {key: value for key, value in descriptor.items() if key != "project" or not glob}
 
 
 def prepare_member_capabilities(member: str, project_dir: str | Path | None = None) -> dict:
@@ -1861,8 +1882,8 @@ def prepare_member_capabilities(member: str, project_dir: str | Path | None = No
         raise moved
     if intent.get("status") != "saved":
         raise CapabilityError("materialization_pending")
-    if intent.get("governance_generation") != governance_answer_generation():
-        raise CapabilityError("governance_reconciliation_pending")
+    # The governance generation is compared last, after the file: only a save stamps it
+    # and the fork refresh never saves a changed file, so that file must read as changed.
     lineage = agent_state.get_fork_info(binding.kiro_agent, strict=True)
     if not lineage or lineage["private_to"] != member:
         raise CapabilityError("foreign_private_copy")
@@ -1895,28 +1916,9 @@ def prepare_member_capabilities(member: str, project_dir: str | Path | None = No
         # Launched servers whose entry turns single tools off. Not every member
         # backend can carry that (``ACP_BACKENDS_MEMBER_TOOL_LIMITS``).
         "tool_limited_servers": tool_limited_servers(spec),
+        # ``server/tool`` per tool those servers turn off, for the bell to name.
+        "disabled_tools": disabled_tool_names(spec),
     }
-
-
-def tool_limited_servers(spec: dict) -> tuple[str, ...]:
-    """Launched MCP servers in *spec* whose entry turns single tools off.
-
-    The one definition both the chat-start seam (via
-    :func:`prepare_member_capabilities`) and the Capabilities page warning read,
-    so the page cannot name a different set than the start refuses on.
-    """
-    servers = spec.get("mcpServers", {})
-    if not isinstance(servers, dict):
-        return ()
-    return tuple(
-        sorted(
-            name
-            for name, server in servers.items()
-            if isinstance(server, dict)
-            and server.get("disabledTools")
-            and not mcp_entry_is_muted(server)
-        )
-    )
 
 
 def member_backend_gap(backend: str, limited_servers: tuple[str, ...]) -> str | None:
@@ -1965,8 +1967,8 @@ def member_backend_warning(spec: dict) -> dict | None:
         if code is None:
             continue
         warning: dict[str, Any] = {"code": code, "backend": backend, "setting": setting}
-        # Also on a harness refusal: switching to a member backend that loads
-        # saved specs (kas) would then refuse these, so the page names both fixes.
+        # Also on a harness refusal: some member backends that load saved specs
+        # (claude, codex, deepseek, pi) would then refuse these, so the page names both fixes.
         if limited:
             warning["servers"] = list(limited)
         return warning

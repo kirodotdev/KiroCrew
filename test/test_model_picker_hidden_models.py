@@ -273,14 +273,12 @@ async def test_migrated_customizer_stays_configured_after_restore(handler_app, c
         assert KiroCrewConfig.load().dashboard.model_picker_configured is True
 
 
-# ---------------------------------------------------------------------------
 # Catalog IDs and large catalogs.
 #
 # The visibility list stores advertised/catalog model IDs for display; it does
 # not run them as CLI arguments, so a visibility-specific grammar accepts the
 # qualified IDs a provider's own catalog carries, and the delta cap is sized
 # for large catalogs.
-# ---------------------------------------------------------------------------
 
 _CATALOG_IDS = [
     "provider/model-a",

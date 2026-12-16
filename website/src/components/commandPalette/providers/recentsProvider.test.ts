@@ -1,7 +1,8 @@
 import { renderHook } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatSlot } from '../../../types'
+import { resetCrewModeCatalog, setCrewModeCatalog } from '../../../lib/crewMode'
 import { slotRecency } from '../slotRecency'
 import {
   hasPlaceholderTitle,
@@ -18,6 +19,9 @@ type MockState = {
   dashboard: { slots: ChatSlot[]; unreadSlots: string[] }
   chat: {
     slotStatusDetail: Record<string, { kind?: string; text?: string; toolName?: string; ts?: number }>
+    activeSlot?: string | null
+    slotState?: string
+    slotRun?: Record<string, { state: string }>
   }
 }
 
@@ -40,6 +44,9 @@ vi.mock('../../../store', () => ({
 vi.mock('react-router-dom', () => ({
   useNavigate: () => mocks.navigate,
 }))
+
+const apiMock = vi.hoisted(() => ({ sessions: vi.fn() }))
+vi.mock('../../../api/client', () => ({ api: apiMock }))
 
 vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>()
@@ -119,6 +126,20 @@ describe('slotRecency', () => {
         created: '2026-07-18T10:00:00Z',
       }).timestamp,
     ).toBe('2026-07-18T10:00:00Z')
+  })
+
+  it("ranks an idle chat by its turn time, so a boot's Trust row (last_ts) does not lift it", () => {
+    const idle = {
+      last_activity_ts: '2026-07-19T10:00:00Z',
+      last_turn_ts: '2026-07-19T10:00:05Z',
+      last_ts: '2026-07-22T10:00:00Z',
+      running: false,
+    }
+    expect(slotRecency(idle).timestamp).toBe('2026-07-19T10:00:05Z')
+    // While it runs, the live message time counts as before.
+    expect(slotRecency({ ...idle, running: true }).timestamp).toBe('2026-07-22T10:00:00Z')
+    // A row with no turn time yet keeps the message time.
+    expect(slotRecency({ ...idle, last_turn_ts: '' }).timestamp).toBe('2026-07-22T10:00:00Z')
   })
 })
 
@@ -338,7 +359,7 @@ describe('useRecentsProvider — live status bridge', () => {
     vi.clearAllMocks()
     mocks.state.dashboard.slots = []
     mocks.state.dashboard.unreadSlots = []
-    mocks.state.chat.slotStatusDetail = {}
+    mocks.state.chat = { slotStatusDetail: {} }
     mocks.fetchQuery.mockImplementation(({ queryKey }: { queryKey: unknown[] }) =>
       Promise.resolve(queryKey[2] === 'history' ? { sessions: [] } : []),
     )
@@ -362,6 +383,30 @@ describe('useRecentsProvider — live status bridge', () => {
       statusPulse: true,
       statusLabel: 'Running: read /workspace/src/app.ts',
     })
+  })
+
+  it('says Compacting… for a compacting slot, active or not, as the chat footer does', async () => {
+    // The status detail still holds the pre-compaction thinking phase; only the
+    // slot's run state says a compaction is running.
+    mocks.state.dashboard.slots = [
+      slot({ key: 'active', running: true }),
+      slot({ key: 'background', running: true }),
+      slot({ key: 'thinking', running: true }),
+    ]
+    mocks.state.chat = {
+      slotStatusDetail: { active: { kind: 'thinking', ts: 1 }, background: { kind: 'thinking', ts: 1 } },
+      activeSlot: 'active',
+      slotState: 'compacting',
+      slotRun: { background: { state: 'compacting' }, thinking: { state: 'streaming' } },
+    }
+
+    const { result } = renderHook(() => useRecentsProvider())
+    const rows = await result.current.search('')
+    const labelFor = (key: string) => rows.find((row) => row.id === `recents:cur:${key}`)?.statusLabel
+
+    expect(labelFor('active')).toBe('Compacting…')
+    expect(labelFor('background')).toBe('Compacting…')
+    expect(labelFor('thinking')).toBe('Thinking…')
   })
 
   it('displays the newer last_ts when last_activity_ts is nonempty', async () => {
@@ -486,5 +531,54 @@ describe('useRecentsProvider — Older dedupe against live slots', () => {
     expect(rows.filter((r) => r.id === 'recents:cur:chat-2-2')).toHaveLength(0)
     // ...and must NOT come back as an Older row.
     expect(rows.filter((r) => r.id === 'recents:old:dashboard_chat-2-2')).toHaveLength(0)
+  })
+
+  it('dedupes against a live Crew Mode worker the person\'s list leaves out', async () => {
+    // `currentKeys` is built from EVERY live row, not the person's list: a worker
+    // is left out of Current (its root's side panel shows it) and must not come
+    // back as an Older row while it is open.
+    mocks.state.dashboard.slots = [
+      slot({ key: 'chat-1-1', title: 'The crew chat', crew_mode_root: true }),
+      slot({ key: 'chat-2-2', title: 'A crew member', crew_root: 'chat-1-1' }),
+    ]
+    withHistory([{ key: 'dashboard_chat-2-2', title: 'A crew member', preview: 'x' }])
+
+    const { result } = renderHook(() => useRecentsProvider())
+    const rows = await result.current.search('')
+
+    expect(rows.filter((r) => r.id === 'recents:cur:chat-2-2')).toHaveLength(0)
+    expect(rows.filter((r) => r.id === 'recents:old:dashboard_chat-2-2')).toHaveLength(0)
+    expect(rows.filter((r) => r.id === 'recents:cur:chat-1-1')).toHaveLength(1)
+  })
+})
+
+/**
+ * The Older group reads the full History inventory, Crew Mode or not: closed
+ * channel conversations and subagent transcripts belong there, and `/api/sessions`
+ * has no crew signal, so `user_only` would drop those while keeping a closed crew
+ * worker. A live crew worker is kept out by the live-row dedupe above.
+ */
+describe('useRecentsProvider — Older is the full History inventory', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.state.dashboard.slots = []
+    mocks.state.dashboard.unreadSlots = []
+    mocks.state.chat.slotStatusDetail = {}
+    // Run the history queryFn for real; answer the others empty.
+    mocks.fetchQuery.mockImplementation(({ queryKey, queryFn }: { queryKey: unknown[]; queryFn: () => unknown }) =>
+      queryKey[2] === 'history' ? Promise.resolve(queryFn()) : Promise.resolve([]))
+    apiMock.sessions.mockResolvedValue({ sessions: [] })
+  })
+
+  afterEach(() => resetCrewModeCatalog())
+
+  it('reads the same full inventory on a Crew Mode gateway as on one without', async () => {
+    const { renderHook } = await import('@testing-library/react')
+    const { result } = renderHook(() => useRecentsProvider())
+    await result.current.search('')
+    expect(apiMock.sessions).toHaveBeenLastCalledWith(20, 0, true)
+    setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor'])
+    await result.current.search('')
+    expect(apiMock.sessions).toHaveBeenLastCalledWith(20, 0, true)
   })
 })

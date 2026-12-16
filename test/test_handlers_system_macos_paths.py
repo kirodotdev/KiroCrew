@@ -74,7 +74,7 @@ def _collect_as_darwin(
 
     The collector reads ``sys.platform`` and ``subprocess.check_output`` through the
     module's own bindings, so substituting those runs the darwin branch hermetically:
-    no real ``sysctl``/``vm_stat``/``ps`` is spawned. Under xdist CPU saturation the
+    no real ``sysctl``/``ps`` is spawned. Under xdist CPU saturation the
     CPU block's real ``ps -A -o %cpu`` (timeout=2) gets SIGKILLed and the Popen-cleanup
     ``waitpid`` reap hangs past pytest-timeout.
     """
@@ -109,84 +109,76 @@ def _collect_as_darwin(
     return handlers_system._collect_system_metrics()
 
 
+def _fake_trusted(monkeypatch: pytest.MonkeyPatch, lookup: Callable[[str], str | None]) -> None:
+    monkeypatch.setattr(
+        handlers_system,
+        "platform_compat",
+        SimpleNamespace(trusted_system_bin_quiet=lookup),
+    )
+
+
+_TOOL_CONSTANTS = ("_SYSCTL", "_NETSTAT", "_PS")
+
+
 class TestMacOsSysctlPaths:
-    """Verify _SYSCTL and _VM_STAT resolve correctly on macOS."""
+    """Verify the system command paths resolve from the system directories only."""
 
-    def test_sysctl_resolves_via_which(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """When shutil.which finds sysctl, use that path."""
-        _fake_which(monkeypatch, lambda cmd: f"/found/{cmd}" if cmd == "sysctl" else None)
-        assert handlers_system._resolve_tool(*_resolver_args("_SYSCTL")) == "/found/sysctl"
-
-    def test_sysctl_falls_back_to_usr_sbin(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """When shutil.which returns None, fall back to /usr/sbin/sysctl."""
-        _fake_which(monkeypatch, lambda cmd: None)
+    def test_a_path_hit_does_not_choose_the_tool(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A ``sysctl`` first on PATH (say ``~/.local/bin``) is never the one that runs."""
+        _fake_which(monkeypatch, lambda cmd: f"/home/u/.local/bin/{cmd}")
+        _fake_trusted(monkeypatch, lambda cmd: f"/usr/sbin/{cmd}" if cmd == "sysctl" else None)
         assert handlers_system._resolve_tool(*_resolver_args("_SYSCTL")) == "/usr/sbin/sysctl"
 
-    def test_vm_stat_falls_back_to_usr_bin(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """When shutil.which returns None, fall back to /usr/bin/vm_stat."""
-        _fake_which(monkeypatch, lambda cmd: None)
-        assert handlers_system._resolve_tool(*_resolver_args("_VM_STAT")) == "/usr/bin/vm_stat"
+    @pytest.mark.parametrize("constant", _TOOL_CONSTANTS)
+    def test_each_tool_ignores_path(self, monkeypatch: pytest.MonkeyPatch, constant: str) -> None:
+        """With no system copy, every tool takes its fixed fallback, never the PATH hit."""
+        _fake_which(monkeypatch, lambda cmd: f"/home/u/.local/bin/{cmd}")
+        _fake_trusted(monkeypatch, lambda cmd: None)
+        name, fallback = _resolver_args(constant)
+        assert handlers_system._resolve_tool(name, fallback) == fallback
 
     def test_every_tool_path_is_bound_through_the_resolver(self) -> None:
         """Each path constant is ``_resolve_tool(<its command>, <its fallback>)``."""
-        assert {c: _resolver_args(c) for c in ("_SYSCTL", "_VM_STAT", "_NETSTAT")} == {
+        assert {c: _resolver_args(c) for c in _TOOL_CONSTANTS} == {
             "_SYSCTL": ("sysctl", "/usr/sbin/sysctl"),
-            "_VM_STAT": ("vm_stat", "/usr/bin/vm_stat"),
             "_NETSTAT": ("netstat", "/usr/sbin/netstat"),
+            "_PS": ("ps", "/bin/ps"),
         }
 
+    def test_without_a_system_pgrep_the_child_count_spawns_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``_PGREP`` has no fixed fallback: with none, no pgrep runs and the count is 0."""
+        spawned: list[str] = []
+
+        def fake_check_output(cmd: list[str], **kwargs: Any) -> bytes:
+            spawned.append(cmd[0])
+            return b"%CPU\n0.0\n"
+
+        monkeypatch.setattr(handlers_system, "_PGREP", None)
+        data = _collect_as_darwin(monkeypatch, fake_check_output)
+        assert data["child_processes"] == 0
+        assert None not in spawned
+
     def test_collect_metrics_returns_mem_on_darwin(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """On macOS, _collect_system_metrics returns mem_used_gb when commands succeed.
+        """On macOS, free is the spawn floor's available figure and used is the rest.
 
         Subprocess output is faked per command so the test is hermetic.
         """
-        vm_stat_out = (
-            "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
-            "Pages free:                          100000.\n"
-            "Pages inactive:                       50000.\n"
-            "Anonymous pages:                     200000.\n"
-            "Pages purgeable:                      10000.\n"
-            "Pages wired down:                     80000.\n"
-            "Pages occupied by compressor:         60000.\n"
-        )
+        from kiro_crew import subagent
+
+        spawned: list[str] = []
 
         def fake_check_output(cmd: list[str], **kwargs: Any) -> bytes:
-            exe = cmd[0]
-            if exe == handlers_system._SYSCTL:
+            spawned.append(cmd[0])
+            if cmd[0] == handlers_system._SYSCTL:
                 return b"34359738368"  # 32 GiB, hw.memsize
-            if exe == handlers_system._VM_STAT:
-                return vm_stat_out.encode()
             return b"%CPU\n0.0\n"  # ps -A -o %cpu and any other call
 
+        monkeypatch.setattr(subagent, "_macos_available_memory_gb", lambda: 19.8)
         data = _collect_as_darwin(monkeypatch, fake_check_output)
 
-        assert "mem_total_gb" in data
-        assert "mem_used_gb" in data
-        assert data["mem_total_gb"] > 0
-        assert data["mem_used_gb"] > 0
-
-    def test_collect_metrics_legacy_vm_stat_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Legacy vm_stat without 'Anonymous pages' falls back to 'Pages active'."""
-        # Legacy output: only Pages free/inactive/active — no Anonymous pages line.
-        vm_stat_out = (
-            "Mach Virtual Memory Statistics: (page size of 4096 bytes)\n"
-            "Pages free:                          100000.\n"
-            "Pages inactive:                       50000.\n"
-            "Pages active:                        300000.\n"
-            "Pages wired down:                     80000.\n"
-        )
-
-        def fake_check_output(cmd: list[str], **kwargs: Any) -> bytes:
-            exe = cmd[0]
-            if exe == handlers_system._SYSCTL:
-                return b"17179869184"  # 16 GiB
-            if exe == handlers_system._VM_STAT:
-                return vm_stat_out.encode()
-            return b"%CPU\n0.0\n"
-
-        data = _collect_as_darwin(monkeypatch, fake_check_output)
-
-        assert "mem_used_gb" in data
-        # Legacy fallback: app_pages = Pages active (300000), wired = 80000
-        # used_bytes = (300000 + 80000) * 4096 = 1,556,480,000 ~ 1.4 GB > 0
-        assert data["mem_used_gb"] > 0
+        assert data["mem_total_gb"] == 32.0
+        assert data["mem_free_gb"] == 19.8
+        assert data["mem_used_gb"] == 12.2
+        assert "vm_stat" not in {Path(exe).name for exe in spawned if exe}

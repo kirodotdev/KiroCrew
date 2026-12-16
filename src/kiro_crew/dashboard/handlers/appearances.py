@@ -40,6 +40,8 @@ from aiohttp import BodyPartReader, web
 from kiro_crew.appearance_packs import DEFAULT_PACK
 from kiro_crew.appearance_packs.transfer import MAX_BUNDLE_BYTES, fetch_petdex_pet
 from kiro_crew.dashboard.appearances import (
+    PackDeleteFailedError,
+    RosterUnreadableError,
     delete_pack_if_unworn,
     get_appearance_store,
     import_pack,
@@ -80,13 +82,11 @@ def _sel():
 def _audit(operation: str, outcome: str, request: web.Request, resources: str = "") -> None:
     """Record one decision or outcome on this surface. NEVER raises.
 
-    THE single audit path for this module, and non-fatal by construction. Three
-    successive review rounds found a different missing-or-misplaced obligation on
-    these routes — no CSP on untrusted markup, no accepted-side permission
-    record, an audit that could fail the operation it described — and every one
-    was the same underlying mistake: a new HTTP surface re-deriving per-route
-    obligations by hand instead of inheriting them from one place. So the audit
-    is a chokepoint rather than a call each handler makes its own way.
+    THE single audit path for this module, and non-fatal by construction. A new
+    HTTP surface that re-derives per-route obligations by hand misses one — a CSP
+    on untrusted markup, an accepted-side permission record, an audit that cannot
+    fail the operation it describes — so the audit is a chokepoint rather than a
+    call each handler makes its own way.
 
     Non-fatal is the load-bearing half. A write handler that audits AFTER its
     mutation and lets the audit raise turns a completed delete into a 500: the
@@ -359,7 +359,7 @@ async def _bundle_from_request(request: web.Request) -> tuple[Any, web.Response 
     try:
         body = await request.json()
     except (LookupError, RecursionError, ValueError):
-        # The same three client-input failures ``_shared.read_json_body``
+        # The same three client-input failures ``_shared_request_body.read_bounded_json``
         # narrows to: ``LookupError`` is an unknown ``charset=`` codec on the
         # request, which ``request.json()`` raises before parsing a byte --
         # left uncaught it is a 500 for a header the caller typed.
@@ -372,12 +372,13 @@ async def _bundle_from_request(request: web.Request) -> tuple[Any, web.Response 
 async def api_appearances_import(request: web.Request) -> web.Response:
     """POST /api/appearances/import — install a pack from an exported bundle.
 
-    The validation is ``pack_transfer.import_bundle``, untouched -- the id
-    guard, the per-file and total byte caps, the manifest check and the
-    refuse-rather-than-clobber rule on a colliding id all live there -- plus
-    one check the store wrapper adds in front of it: every file the manifest
-    references must be in the bundle (``bundle_reference_error``), so a 200
-    never installs a pack whose slots the slot route cannot serve.
+    The validation is ``appearance_packs.transfer.import_bundle``, untouched --
+    the id guard, the per-file and total byte caps, the manifest and reference
+    checks and the refuse-rather-than-clobber rule on a colliding id all live
+    there -- plus the checks ``bundle_reference_error`` adds in front of it,
+    which refuse a bundle the slot route could not draw from (a referenced file
+    in a format it does not draw or whose content does not decode, or no idle
+    state) or whose slots add up to more art than a pack may carry.
     """
     denied = await _require_owner(request, "appearances.import")
     if denied is not None:
@@ -430,6 +431,11 @@ async def api_appearance_delete(request: web.Request) -> web.Response:
     alternative is a roster of blank faces the user cannot explain. ``?force=1``
     is the deliberate override: the crews keep their dangling reference and
     render the name-derived ghost, which is what an absent pack already means.
+    While the crew list cannot be read, who wears the pack is unknown, so an
+    unforced delete refuses with the 503 ``config_unreadable`` that
+    ``chat_folder_cleanup`` gives when channel settings cannot be read. A
+    delete that left the pack's folder in place answers 500 ``delete_failed``,
+    the steering files route's failed delete, never 404.
 
     The guard itself is ``dashboard.appearances.delete_pack_if_unworn``, and it
     applies to the crew library only. Crew Companion keeps its own library and
@@ -442,7 +448,28 @@ async def api_appearance_delete(request: web.Request) -> web.Response:
     pack_id = request.match_info["id"]
     if pack_id == DEFAULT_PACK:
         return _bad_request("the built-in pack cannot be deleted", "builtin_pack")
-    deleted, wearers = await delete_pack_if_unworn(pack_id, force=request.query.get("force") == "1")
+    try:
+        deleted, wearers = await delete_pack_if_unworn(
+            pack_id, force=request.query.get("force") == "1"
+        )
+    except RosterUnreadableError:
+        logger.warning("appearances: pack delete refused, the crew list could not be read")
+        return web.json_response(
+            {
+                "error": "the crew list could not be read, so the pack was not deleted",
+                "code": "config_unreadable",
+            },
+            status=503,
+        )
+    except PackDeleteFailedError:
+        return web.json_response(
+            {
+                "error": "that pack was not fully deleted; close any program using its files "
+                "and check that they can be removed, then delete it again",
+                "code": "delete_failed",
+            },
+            status=500,
+        )
     if wearers:
         return web.json_response(
             {
@@ -454,7 +481,8 @@ async def api_appearance_delete(request: web.Request) -> web.Response:
         )
     if not deleted:
         # `delete_pack` refuses a bad id, a linked directory and the built-in,
-        # and reports False when the directory is simply not there.
+        # and reports False when the directory is simply not there; a failed
+        # removal that left the folder was raised above.
         return _not_found("no such appearance pack", "pack_not_found")
     _audit("appearances.delete", "success", request, pack_id)
     return web.json_response({"ok": True, "id": pack_id})

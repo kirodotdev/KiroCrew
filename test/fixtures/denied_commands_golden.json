@@ -72,6 +72,24 @@
     "description": "Blocks a Python/botocore one-liner accessing the credentials module, which can resolve and expose the active AWS credentials."
   },
   {
+    "id": "credential-exfil-aws-configure-export-credentials",
+    "pattern": "aws\\s+configure\\s+export-credentials",
+    "category": "credential-exfil",
+    "description": "Blocks `aws configure export-credentials`, which prints the active AWS access key, secret key and session token. A search or a doc read that only mentions the command is allowed."
+  },
+  {
+    "id": "credential-exfil-aws-configure-get-secret",
+    "pattern": "aws\\s+configure\\s+get\\s+\\S*(?:secret|session_token|security_token)",
+    "category": "credential-exfil",
+    "description": "Blocks `aws configure get` of a secret key or a session token (`aws_secret_access_key`, `aws_session_token`), which prints it. Reading a setting that holds no secret, such as `region`, is allowed."
+  },
+  {
+    "id": "credential-exfil-aws-handout-helper",
+    "pattern": "python\\S*\\s.*aws-handout/credential_helper\\.py",
+    "category": "credential-exfil",
+    "description": "Blocks running Kiro Crew's AWS hand-out helper by hand, which prints the credential an `aws` command is handed. An `aws` command that uses the hand-out, and a command that only names the file, are allowed."
+  },
+  {
     "id": "credential-exfil-curl-imds",
     "pattern": ".*curl.*169\\.254\\.169\\.254.*",
     "category": "credential-exfil",
@@ -99,13 +117,7 @@
     "id": "data-exfil-curl-multipart-upload",
     "pattern": ".*curl.*(-F|--form)\\s*\\S*=@.*",
     "category": "credential-exfil",
-    "description": "Blocks a `curl` multipart upload that attaches a local file (`-F field=@file`), for any field name."
-  },
-  {
-    "id": "data-exfil-curl-upload",
-    "pattern": ".*curl.*(--upload-file|(^|\\s)-T\\s*\\S).*",
-    "category": "credential-exfil",
-    "description": "Blocks a `curl` file upload (`--upload-file` / `-T file`), which sends a local file to a remote endpoint."
+    "description": "Blocks a `-F field=@file` or `--form field=@file` argument (any field name), which reads a local file into the request, whichever program sends it: a `curl` multipart upload or a `gh api` field, for example."
   },
   {
     "id": "data-exfil-wget-post-file",
@@ -487,13 +499,13 @@
   },
   {
     "id": "pipe-to-shell-curl-bash",
-    "pattern": "curl .* \\| bash",
+    "pattern": "curl .* \\| bash\\b",
     "category": "pipe-to-shell",
     "description": "Blocks piping a curl download directly into bash, which executes arbitrary remote code with no chance to inspect the script first."
   },
   {
     "id": "pipe-to-shell-curl-sh",
-    "pattern": "curl .* \\| sh",
+    "pattern": "curl .* \\| sh\\b",
     "category": "pipe-to-shell",
     "description": "Blocks piping a curl download directly into sh, which executes arbitrary remote code with no chance to inspect the script first."
   },
@@ -502,6 +514,12 @@
     "pattern": "dd if=.*",
     "category": "local-destructive",
     "description": "Blocks dd invocations with an input file, which can overwrite raw disks/partitions and cause irreversible data loss."
+  },
+  {
+    "id": "local-destructive-dd-of-device",
+    "pattern": "dd of=/dev/<raw disk>",
+    "category": "local-destructive",
+    "description": "Blocks dd writing to a raw disk or partition device, which destroys its data even with no input file, because dd then copies standard input."
   },
   {
     "id": "sql-drop-database",
@@ -637,7 +655,7 @@
   },
   {
     "id": "pipe-to-shell-wget-bash",
-    "pattern": "wget .* \\| bash",
+    "pattern": "wget .* \\| bash\\b",
     "category": "pipe-to-shell",
     "description": "Blocks piping a wget download directly into bash, which executes arbitrary remote code with no chance to inspect the script first."
   },
@@ -654,6 +672,12 @@
     "description": "Blocks 'kirocrew cron adopt' so the agent cannot assign itself ownership of a scheduled job. A cron's owning session both manages the job and receives its output, and the MCP cron tools deliberately cannot write that field -- without this rule a session could reach the same power through bash and claim a job that belongs to another session. The gaps between the words tolerate anything that is not a command separator, rather than enumerating what may sit there: the CLI accepts '-v'/'--verbose' and '--no-jail' before a subcommand, a shell redirection is legal anywhere in a simple command, and $IFS is a word separator too, so an allow-list of interlopers would need extending on each new spelling. A single '&' is allowed through because '2>&1' is a redirection, while '&&' still ends the match: the three words have to belong to ONE simple command."
   },
   {
+    "id": "self-protection-grants-approve-argv",
+    "pattern": "[^\\s\\S]self-protection-grants-approve-argv is matched in code; every hit spells crew",
+    "category": "self-protection",
+    "description": "Blocks an interpreter payload that runs 'kirocrew grants approve' or 'kirocrew grants resume' through a library call rather than as a shell command -- the CLI name, 'grants' and the verb as adjacent QUOTED arguments, as in `python -c \"subprocess.run(['kirocrew','grants','approve','greq_1'])\"`, or all three in one quoted string handed to a call that executes it (an `os.system` call given \"kirocrew grants approve greq_1\"). A quoted string with no executing call (a regex literal, prose) is not matched."
+  },
+  {
     "id": "self-protection-dev-mode-out-of-root-confirm",
     "pattern": ".*--confirm-out-of-install-root.*",
     "category": "self-protection",
@@ -661,13 +685,13 @@
   },
   {
     "id": "credential-exfil-kirocrew-token-argv",
-    "pattern": "(?:['\"][\\w.:/\\\\-]*kiro[-.]?crew[\\w.]*['\"][\\s,\\[\\]\\(\\)+*'\"=\\w-]*['\"]token['\"]|(?:os\\.system|os\\.popen|os\\.exec\\w*|(?:asyncio\\.)?create_subprocess_\\w*|(?:\\w+\\.)?(?:run|call|check_call|check_output|popen|Popen|getoutput|getstatusoutput)|commands\\.getoutput|popen\\d?|system|shell_exec|passthru|proc_open|child_process\\.exec\\w*|exec\\w*sync|spawn\\w*|kernel\\.system|io\\.popen)\\s*\\(?\\s*[a-z]{0,2}['\"][^'\"]*\\b(?:kiro[-.]?crew|irocrew)\\b[^'\"]*\\btoken\\b)",
+    "pattern": "(?:['\"][\\w.:/\\\\-]*kiro[-.]?crew[\\w.]*['\"][\\s,\\[\\]\\(\\)+*'\"=\\w-]*['\"]token['\"]|(?:os\\.system|os\\.popen|os\\.exec\\w*|(?:asyncio\\.)?create_subprocess_\\w*|(?:run|call|check_call|check_output|popen|Popen|getoutput|getstatusoutput)|commands\\.getoutput|popen\\d?|system|shell_exec|passthru|proc_open|child_process\\.exec\\w*|exec\\w*sync|spawn\\w*|kernel\\.system|io\\.popen)\\s*\\(?\\s*[a-z]{0,2}['\"][^'\"]*\\b(?:kiro[-.]?crew|irocrew)\\b[^'\"]*\\btoken\\b)",
     "category": "credential-exfil",
     "description": "Blocks an interpreter payload that spawns the `kirocrew token` credential mint through a library call rather than as a shell command -- the CLI name and the token verb as adjacent QUOTED arguments, as in `python -c \"subprocess.run(['kirocrew','token'])\"`, or both words in one quoted string handed to a call that executes it (an `os.system` call given \"kirocrew token\"). A quoted string with no executing call (a regex literal, prose) is not matched; a name assembled at runtime is out of reach of command-text matching and is covered by the sensitive-path floor over the signing key instead."
   },
   {
     "id": "self-protection-kill-interpreter",
-    "pattern": "(?:(?:os\\.system|os\\.popen|os\\.exec\\w*|(?:asyncio\\.)?create_subprocess_\\w*|(?:\\w+\\.)?(?:run|call|check_call|check_output|popen|Popen|getoutput|getstatusoutput)|commands\\.getoutput|popen\\d?|system|shell_exec|passthru|proc_open|child_process\\.exec\\w*|exec\\w*sync|spawn\\w*|kernel\\.system|io\\.popen)(?:\\s*\\(?\\s*[a-z]{0,2}['\"][^'\"]*\\b(?:pkill|killall)\\b[^'\"]*\\b(?:kiro[-.]?crew|irocrew)\\b|[\\s\\(\\[]*['\"][\\w.:/\\\\-]*(?:pkill|killall)['\"][\\s,\\[\\]\\(\\)+*'\"=\\w-]*['\"][^'\"]*(?:kiro[-.]?crew|irocrew))|(?:os\\.kill(?:pg)?|process\\.kill|\\bkillpg)\\s*\\([^)]*irocrew)",
+    "pattern": "(?:(?:os\\.system|os\\.popen|os\\.exec\\w*|(?:asyncio\\.)?create_subprocess_\\w*|(?:run|call|check_call|check_output|popen|Popen|getoutput|getstatusoutput)|commands\\.getoutput|popen\\d?|system|shell_exec|passthru|proc_open|child_process\\.exec\\w*|exec\\w*sync|spawn\\w*|kernel\\.system|io\\.popen)(?:\\s*\\(?\\s*[a-z]{0,2}['\"][^'\"]*\\b(?:pkill|killall)\\b[^'\"]*\\b(?:kiro[-.]?crew|irocrew)\\b|[\\s\\(\\[]*['\"][\\w.:/\\\\-]*(?:pkill|killall)['\"][\\s,\\[\\]\\(\\)+*'\"=\\w-]*['\"][^'\"]*(?:kiro[-.]?crew|irocrew))|(?:os\\.kill(?:pg)?|process\\.kill|\\bkillpg)\\s*\\([^)]*irocrew)",
     "category": "self-protection",
     "description": "Blocks an interpreter payload that terminates a kirocrew process through a library call rather than as a shell command -- a pkill/killall command and the product name inside one quoted string passed to an executing sink such as ``os.system(...)`` or ``execSync(...)``. Sink-qualified so prose, a commit message or a regex literal naming both is not a kill."
   },
@@ -676,5 +700,71 @@
     "pattern": "(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*(?:[\\w.:/\\\\-]*[/\\\\])?(?:ssh|scp|sftp|rsync)(?:\\.exe)?\\s+(?:\\S*@)?(?:localhost|127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|\\[?::1\\]?|\\$\\(\\s*hostname|`\\s*hostname|\\$\\{?hostname\\}?)(?=[\\s:'\\\");&|#]|\\Z)",
     "category": "self-protection",
     "description": "Blocks ssh/scp/sftp/rsync targeting this same machine (localhost, 127.x.x.x, ::1, $(hostname), or this host's own name/addresses), which re-enters the host OUTSIDE the agent sandbox: a command run through `ssh localhost` bypasses every other control here, and passwordless sudo on the far side completes a full escape. Other hosts stay allowed once classified remote; an unclassified target is refused briefly: a first-seen DOTTED hostname in HOST position, once per process, while an off-loop DNS check rules out a loopback alias (then cached); on Linux a non-loopback IP until this machine's address list loads; outside Windows a dotless name while a hosts file over 64 KiB is read (a smaller one answers same-call). Never allowed: a name that does not resolve, an IP while the address list cannot be read, a dotless name on Windows when the hosts file is over 64 KiB."
+  },
+  {
+    "id": "sandbox-escape-git-tar-self",
+    "pattern": "(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*(?:[\\w.:/\\\\-]*[/\\\\])?git(?:\\.exe)?\\s+(?:clone|fetch|pull|ls-remote|push)\\s+(?:[^\\s/@]*@)?(?:localhost|127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|\\[?::1\\]?):",
+    "category": "self-protection",
+    "description": "Blocks a git or tar command that opens an ssh transport to THIS machine (localhost, 127.x.x.x, ::1, or this host's own name/addresses) or that runs an arbitrary command that dials this host (git ext::, a core.sshCommand or GIT_SSH/GIT_SSH_COMMAND override, tar --rsh-command, or an --upload-pack/--receive-pack program whose value dials this host), which re-enters the host OUTSIDE the agent sandbox the same way `ssh localhost` does. Local use stays allowed: git add/commit/status/log/diff, git clone of a local path or an http(s) URL, git fetch of a remote that is not this host, and tar of a local archive. Only this host's literal names and addresses are refused, as a remote or as a host in one of those command values (localhost, 127.0.0.0/8, ::1, and this host's own cached names/FQDN; an unquoted glob host such as local* counts when it can match one, while a quoted glob, github* or a refspec such as *:* is not a host), with no DNS lookup and no pending refusal, so a dotted remote such as github.com or a ProxyJump bastion is never refused by this floor and a retry does not change the answer."
+  },
+  {
+    "id": "local-destructive-win-format",
+    "pattern": "format <drive letter>:",
+    "category": "local-destructive",
+    "description": "Blocks format on a drive letter (format D:), which erases the volume."
+  },
+  {
+    "id": "local-destructive-win-diskpart",
+    "pattern": "diskpart <fed clean, format, delete or convert>",
+    "category": "local-destructive",
+    "description": "Blocks diskpart when the text piped into it names clean, format, delete or convert, which erase disks and partitions. A /s script file is not read."
+  },
+  {
+    "id": "local-destructive-win-clear-disk",
+    "pattern": "Clear-Disk <any arguments>",
+    "category": "local-destructive",
+    "description": "Blocks Clear-Disk, which removes every partition and volume from a disk."
+  },
+  {
+    "id": "local-destructive-win-format-volume",
+    "pattern": "Format-Volume <any arguments>",
+    "category": "local-destructive",
+    "description": "Blocks Format-Volume, which formats a volume and erases its data."
+  },
+  {
+    "id": "local-destructive-win-cipher-wipe",
+    "pattern": "cipher /w:<folder>",
+    "category": "local-destructive",
+    "description": "Blocks cipher /w, which overwrites free space so deleted files are gone."
+  },
+  {
+    "id": "local-destructive-win-vssadmin-delete",
+    "pattern": "vssadmin delete shadows",
+    "category": "local-destructive",
+    "description": "Blocks vssadmin delete, which removes Volume Shadow Copies, the restore points of earlier file versions."
+  },
+  {
+    "id": "local-destructive-win-wmic-shadowcopy-delete",
+    "pattern": "wmic shadowcopy delete",
+    "category": "local-destructive",
+    "description": "Blocks wmic shadowcopy delete, which removes Volume Shadow Copies."
+  },
+  {
+    "id": "local-destructive-win-bcdedit-change",
+    "pattern": "bcdedit /set <boot setting>",
+    "category": "local-destructive",
+    "description": "Blocks bcdedit /delete and /import, a /set that turns recovery or boot-failure handling off, or a /set of the boot device, which can stop Windows starting."
+  },
+  {
+    "id": "local-destructive-win-icacls-system",
+    "pattern": "icacls <Windows system folder> /grant",
+    "category": "local-destructive",
+    "description": "Blocks icacls permission changes on C:\\, a Program Files folder itself, or the Windows folder and what is under it except Windows\\Temp. Reading them still runs."
+  },
+  {
+    "id": "local-destructive-win-takeown-system",
+    "pattern": "takeown /f <Windows system folder>",
+    "category": "local-destructive",
+    "description": "Blocks takeown on C:\\, a Program Files folder itself, or the Windows folder and what is under it except Windows\\Temp."
   }
 ]

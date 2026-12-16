@@ -27,15 +27,20 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from service_helpers import (  # noqa: F401 -- fixtures are found by name
+    _DEAD,
+    _NO_BUS,
     _RUNNING,
+    _booted_with_systemd,
     _clear_sudo_user,
     _fake_systemctl,
     _no_host_env_file,
     _no_host_unit_files,
+    _posix_installer_path,
     _restart_settle_without_waiting,
     _systemctl_stub,
 )
 
+from kiro_crew.service import common as svc_common
 from kiro_crew.service import controller
 from kiro_crew.service.common import (
     LAUNCHD_LABEL,
@@ -174,6 +179,8 @@ class TestLinuxUnitRendering:
         # `id -gn tester` would return some real group; mock it to a known value
         # so the test asserts both User= and Group= are populated correctly.
         gid_result = MagicMock(returncode=0, stdout="amazon\n", stderr="")
+        # The PATH branch of the resolver, not the running install's own script.
+        monkeypatch.setattr(svc_common, "_running_install_bin", lambda: None)
         with patch(
             "kiro_crew.service.common.shutil.which",
             return_value="/home/u/.toolbox/bin/kirocrew",
@@ -273,6 +280,25 @@ class TestLinuxUnitRendering:
         assert "StartLimitBurst=3" in service_block
         assert "StartLimitInterval=300" in service_block
         assert directives[0] in service_block.splitlines()
+
+    @pytest.mark.parametrize("user_scope", [False, True])
+    def test_render_unit_turns_core_dumps_off(self, monkeypatch, user_scope):
+        """A core streamed into systemd-coredump holds a crashed gateway's exit,
+        and so its restart, for up to five minutes."""
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setenv("USER", "tester")
+        gid_result = MagicMock(returncode=0, stdout="amazon\n", stderr="")
+        with patch(
+            "kiro_crew.service.common.shutil.which",
+            return_value="/home/u/.toolbox/bin/kirocrew",
+        ), patch(
+            "kiro_crew.service.linux.subprocess.run", return_value=gid_result
+        ):
+            unit = svc_linux.render_unit(user_scope=user_scope)
+
+        service_block = unit.split("[Service]", 1)[1].split("[Install]", 1)[0]
+        assert "LimitCORE=0" in service_block.splitlines()
 
     def test_render_unit_carries_the_session_bus_environment(self, monkeypatch):
         """A system unit inherits no login-session env, so pods (systemd --user
@@ -400,7 +426,7 @@ class TestLinuxUnitRendering:
             for c in called
             if len(c) >= 9
             and c[:2] == ["sudo", "install"]
-            and c[-1] == f"/etc/systemd/system/{SERVICE_NAME}.service"
+            and c[-1] == str(svc_linux.UNIT_PATH)
         ]
         assert install_calls, f"expected sudo install of unit path; got {called}"
         # The destination must be set with root ownership and 0644 mode so
@@ -411,12 +437,36 @@ class TestLinuxUnitRendering:
         assert ["sudo", "systemctl", "enable", f"{SERVICE_NAME}.service"] in called
         assert ["sudo", "systemctl", "restart", f"{SERVICE_NAME}.service"] in called
 
+    def test_install_clears_the_start_limit_before_the_restart(self, monkeypatch):
+        """A unit that just crash-looped (203/EXEC after an update) has spent
+        `StartLimitBurst`; the install that repairs it must reset that first, or
+        its restart fails with "Start request repeated too quickly"."""
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setattr(svc_linux, "UNIT_PATH", Path(f"/etc/systemd/system/{SERVICE_NAME}.service"))
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
+
+        ok = MagicMock(returncode=0, stdout="", stderr="")
+        with patch(
+            "kiro_crew.service.common.shutil.which",
+            return_value="/usr/local/bin/kirocrew",
+        ), patch("kiro_crew.service.linux.subprocess.run", return_value=ok) as run:
+            svc_linux.install()
+
+        called = [list(c.args[0]) for c in run.call_args_list]
+        reset = ["sudo", "systemctl", "reset-failed", f"{SERVICE_NAME}.service"]
+        restart = ["sudo", "systemctl", "restart", f"{SERVICE_NAME}.service"]
+        assert reset in called
+        assert called.index(reset) < called.index(restart)
+
     def test_install_raises_with_clear_error_when_sudo_install_fails(
         self, monkeypatch
     ):
         """If `sudo install` fails (user denies password, sudoers misconfigured),
         install MUST raise with a clear message rather than continuing on
-        and silently leaving the system half-configured."""
+        and silently leaving the system half-configured, and name what a user
+        without sudo can run instead."""
         from kiro_crew.service import linux as svc_linux
 
         monkeypatch.setenv("USER", "tester")
@@ -439,22 +489,62 @@ class TestLinuxUnitRendering:
         # user knows what's going on.
         assert "unit file" in msg.lower()
         assert "sudo" in msg.lower() or "password" in msg.lower()
+        # The no-sudo fallback: a foreground gateway kept alive in tmux/screen.
+        assert "`kirocrew gateway`" in msg and "tmux" in msg
+        assert "ask an administrator for sudo access" in msg
+
+    def test_install_refuses_on_a_host_not_booted_with_systemd(self, tmp_path, monkeypatch):
+        """`systemctl` on PATH makes the platform SYSTEMD, but a container whose
+        PID 1 is something else (or WSL without systemd) has no system manager,
+        so a unit written there could never start. install() must refuse before
+        sudo is asked for anything: no unit, no overrides file, no systemctl."""
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setenv("USER", "tester")
+        absent = tmp_path / "absent-run-systemd-system"
+        monkeypatch.setattr(svc_linux, "_SYSTEMD_BOOTED_DIR", absent)
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
+        ok = MagicMock(returncode=0, stdout="", stderr="")
+
+        with (
+            patch(
+                "kiro_crew.service.common.shutil.which",
+                return_value="/usr/local/bin/kirocrew",
+            ),
+            patch("kiro_crew.service.linux.subprocess.run", return_value=ok) as run,
+        ):
+            with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
+                svc_linux.install()
+
+        assert [list(c.args[0]) for c in run.call_args_list] == []
+        assert not svc_linux.UNIT_PATH.exists()
+        flat = " ".join(str(exc_info.value).split())
+        assert f"no {absent}" in flat
+        assert "Nothing was written" in flat
+        assert "`kirocrew gateway`" in flat
 
     def test_install_raises_when_user_env_unset(self, monkeypatch):
         """Defensive: render_unit needs the user's name to fill `User=`. If
-        the env doesn't expose it, fail fast rather than render a unit
-        with an empty User= line that systemd will reject."""
+        neither the env nor the uid's passwd entry names it, fail fast rather
+        than render a unit with an empty User= line that systemd will reject."""
         from kiro_crew.service import linux as svc_linux
 
         monkeypatch.delenv("USER", raising=False)
         monkeypatch.delenv("LOGNAME", raising=False)
 
+        def _no_entry(uid):
+            raise KeyError(f"getpwuid(): uid not found: {uid}")
+
+        monkeypatch.setitem(sys.modules, "pwd", MagicMock(getpwuid=_no_entry))
+
         with patch(
             "kiro_crew.service.common.shutil.which",
             return_value="/usr/local/bin/kirocrew",
         ):
-            with pytest.raises(svc_linux.ServiceInstallError):
+            with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
                 svc_linux.install()
+
+        assert "Could not determine current user" in str(exc_info.value)
 
     def test_linger_warning_fires_when_linger_is_off(self, monkeypatch):
         """A system unit parents every runtime scope under ``user@<uid>.service``
@@ -497,6 +587,88 @@ class TestLinuxUnitRendering:
         monkeypatch.setattr(svc_linux, "trusted_system_bin", lambda _n: None)
         assert svc_linux.linger_warning_for_service_account() is None
 
+    @staticmethod
+    def _linger_host(
+        monkeypatch,
+        *,
+        linger,
+        manager="user@.service",
+        loginctl="/usr/bin/loginctl",
+        uid=1000,
+        rc=0,
+    ):
+        """A host whose logind reports *linger* for ``tester`` (uid 1000); returns the
+        argv of every privileged call the install made."""
+        from kiro_crew.pod import runtime as pod_runtime
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.delenv("SUDO_USER", raising=False)
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setattr(svc_linux, "_current_uid", lambda _u: uid)
+        monkeypatch.setattr(svc_linux, "_linger_enabled", lambda _u: linger)
+        monkeypatch.setattr(svc_linux, "trusted_system_bin", lambda _n: loginctl)
+        monkeypatch.setattr(pod_runtime, "user_manager_unit", lambda _uid: manager)
+        privileged: list[tuple[str, ...]] = []
+
+        def _sudo_run(*argv, **_kw):
+            privileged.append(argv)
+            return subprocess.CompletedProcess(argv, rc, "", "denied" if rc else "")
+
+        monkeypatch.setattr(svc_linux, "_sudo_run", _sudo_run)
+        return privileged
+
+    @pytest.mark.parametrize("linger", [False, None], ids=["reported-off", "not-reported"])
+    def test_install_turns_linger_on_unless_it_is_on(self, monkeypatch, capsys, linger):
+        """The system install already holds root, so it turns linger on itself rather
+        than leaving the account's runtimes to die at its last logout. An account
+        logind does not track (no session) reads as unknown and needs it most."""
+        from kiro_crew.service import apparmor, controller
+        from kiro_crew.service import linux as svc_linux
+        from kiro_crew.service.common import Platform
+
+        privileged = self._linger_host(monkeypatch, linger=linger)
+        monkeypatch.setattr(controller, "current_platform", lambda: Platform.SYSTEMD)
+        monkeypatch.setattr(svc_linux, "install", lambda **_kw: apparmor.ProfileOutcome(False, ""))
+        monkeypatch.setattr(controller, "installed_unit_path", lambda: None)
+        assert controller.install_service() == 0
+        assert privileged == [("/usr/bin/loginctl", "enable-linger", "1000")]
+        out = capsys.readouterr().out
+        assert "   linger turned on for tester" in out
+        assert "sudo loginctl disable-linger 1000" in out
+
+    def test_a_failed_enable_names_the_command_to_run(self, monkeypatch):
+        from kiro_crew.service import linux as svc_linux
+
+        self._linger_host(monkeypatch, linger=None, rc=1)
+        ok, line = svc_linux.enable_service_account_linger()
+        assert ok is False
+        assert "could not turn linger on for tester (denied)" in line
+        assert "sudo loginctl enable-linger 1000" in line
+
+    @pytest.mark.parametrize(
+        "linger,manager,loginctl,uid",
+        [
+            (True, "user@.service", "/usr/bin/loginctl", 1000),
+            (False, None, "/usr/bin/loginctl", 1000),
+            (None, "user@.service", None, 1000),
+            (False, "user@.service", "/usr/bin/loginctl", None),
+        ],
+        ids=["already-on", "no-per-user-manager", "no-trusted-loginctl", "uid-unresolved"],
+    )
+    def test_linger_is_left_alone_when_it_has_nothing_to_do(
+        self, monkeypatch, linger, manager, loginctl, uid
+    ):
+        """Already on, a host with no per-user manager for linger to keep, no trusted
+        ``loginctl``, or an unresolved uid (the unit then bakes no user bus): no
+        privileged call and nothing printed."""
+        from kiro_crew.service import linux as svc_linux
+
+        privileged = self._linger_host(
+            monkeypatch, linger=linger, manager=manager, loginctl=loginctl, uid=uid
+        )
+        assert svc_linux.enable_service_account_linger() is None
+        assert privileged == []
+
     def test_uninstall_is_idempotent_when_unit_missing(self, tmp_path, monkeypatch):
         from kiro_crew.service import linux as svc_linux
 
@@ -515,6 +687,315 @@ class TestLinuxUnitRendering:
         assert report.user == "not installed"
         assert all("show" in c and "sudo" not in c for c in run.calls), run.calls
         assert any(c[:3] == ["systemctl", "--user", "show"] for c in run.calls), run.calls
+
+
+class TestLinuxInstallBesideAUserScopeUnit:
+    """``install()`` asks the calling account's own manager about ``kirocrew.service``
+    before it writes anything: a per-user unit of ours that is enabled or running would
+    start a second gateway for the same data home beside the new system unit, and the
+    two would contend for the gateway lock. The refusal names the cleanup and runs no
+    ``sudo``; a user scope with no such unit, or one this shell cannot reach, installs
+    as before. ``kirocrew doctor`` reports the same condition once both scopes hold our
+    unit."""
+
+    _FRAGMENT = "/home/tester/.config/systemd/user/kirocrew.service"
+
+    def _install(self, monkeypatch, run):
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setattr(svc_linux, "_home_for_user", lambda _user: "/home/tester")
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
+        with (
+            patch(
+                "kiro_crew.service.common.shutil.which",
+                return_value="/usr/local/bin/kirocrew",
+            ),
+            patch("kiro_crew.service.linux.subprocess.run", side_effect=run),
+        ):
+            return svc_linux.install()
+
+    def _assert_cleanup_named(self, message, fragment=_FRAGMENT):
+        unit = f"{SERVICE_NAME}.service"
+        lines = [line.strip() for line in message.splitlines()]
+        stop, disable = lines.index(f"systemctl --user stop {unit}"), lines.index(
+            f"systemctl --user disable {unit}"
+        )
+        move = lines.index(f"mv -i {fragment} /home/tester/{unit}.user-unit.bak")
+        reload = lines.index("systemctl --user daemon-reload")
+        assert stop < disable < move < reload, lines
+        assert "--now" not in message
+        assert "gateway lock" in message
+
+    @pytest.mark.parametrize(
+        "user, unit_file_state",
+        [
+            pytest.param(_DEAD, "enabled", id="enabled"),
+            pytest.param(_DEAD, "enabled-runtime", id="enabled-runtime"),
+            pytest.param(_RUNNING, "disabled", id="running"),
+        ],
+    )
+    def test_install_refuses_before_any_sudo_call(
+        self, monkeypatch, user, unit_file_state
+    ):
+        from kiro_crew.service import linux as svc_linux
+
+        run = _fake_systemctl(
+            system=None,
+            user=user,
+            user_fragment=self._FRAGMENT,
+            user_unit_file_state=unit_file_state,
+        )
+        self._assert_refused_without_sudo(monkeypatch, svc_linux, run)
+
+    @pytest.mark.parametrize("load", ["masked", "not-found"])
+    def test_a_user_unit_still_running_under_another_load_state_refuses(
+        self, monkeypatch, load
+    ):
+        """A gateway kept running after a runtime mask, or after its file was
+        removed and the manager reloaded, holds the lock all the same."""
+        from kiro_crew.service import linux as svc_linux
+
+        run = _fake_systemctl(system=None, user=_RUNNING, user_load=load, user_fragment="")
+        self._assert_refused_without_sudo(monkeypatch, svc_linux, run, fragment=None)
+
+    def _assert_refused_without_sudo(self, monkeypatch, svc_linux, run, fragment=_FRAGMENT):
+
+        with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
+            self._install(monkeypatch, run)
+
+        assert all(c[0] != "sudo" for c in run.calls), run.calls
+        assert all(
+            c[:3] == ["systemctl", "--user", "show"] for c in run.calls
+        ), run.calls
+        assert not svc_linux.UNIT_PATH.exists()
+        message = str(exc_info.value)
+        assert "service uninstall` removes our unit in BOTH scopes" in message
+        assert "uninstall` already" not in message
+        if fragment is None:
+            assert f"systemctl --user mask {SERVICE_NAME}.service" in message
+            return
+        assert fragment in message
+        self._assert_cleanup_named(message, fragment)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({"user": None}, id="no-user-unit"),
+            pytest.param({"user": None, "user_bus_error": _NO_BUS}, id="unreachable"),
+            pytest.param(
+                {"user": _DEAD, "user_unit_file_state": "disabled"}, id="disabled"
+            ),
+            pytest.param(
+                {
+                    "user": _RUNNING,
+                    "user_id": "other.service",
+                    "user_unit_file_state": "enabled",
+                },
+                id="alias",
+            ),
+        ],
+    )
+    def test_install_proceeds_when_no_user_unit_of_ours_would_start(
+        self, monkeypatch, kwargs
+    ):
+        run = _fake_systemctl(system=None, user_fragment=self._FRAGMENT, **kwargs)
+
+        self._install(monkeypatch, run)
+
+        assert ["sudo", "systemctl", "enable", f"{SERVICE_NAME}.service"] in run.calls
+        assert ["sudo", "systemctl", "restart", f"{SERVICE_NAME}.service"] in run.calls
+
+    @pytest.mark.parametrize(
+        "fragment, expected_move",
+        [
+            pytest.param(
+                "/etc/systemd/user/kirocrew.service",
+                "systemctl --user mask kirocrew.service",
+                id="outside-the-home-is-masked-not-moved",
+            ),
+            pytest.param(
+                "/run/user/1000/systemd/transient/kirocrew.service",
+                "systemctl --user mask kirocrew.service",
+                id="transient-is-masked-not-moved",
+            ),
+            pytest.param(
+                "/home/tester/my units/kirocrew.service",
+                "mv -i '/home/tester/my units/kirocrew.service' "
+                "/home/tester/kirocrew.service.user-unit.bak",
+                id="quoted",
+            ),
+        ],
+    )
+    def test_the_move_line_follows_where_the_loaded_file_lies(
+        self, monkeypatch, fragment, expected_move
+    ):
+        from kiro_crew.service import linux as svc_linux
+
+        run = _fake_systemctl(
+            system=None,
+            user=_DEAD,
+            user_fragment=fragment,
+            user_unit_file_state="enabled",
+        )
+
+        with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
+            self._install(monkeypatch, run)
+
+        lines = [line.strip() for line in str(exc_info.value).splitlines()]
+        assert expected_move in lines, lines
+        assert not any(line.startswith("mv") for line in lines if line != expected_move), lines
+        assert not any(line.startswith("sudo") for line in lines), lines
+
+    def test_a_root_home_owns_no_unit_file(self, monkeypatch):
+        """An account whose home is `/` is under every path; its unit file is
+        still not one the account can move, so the cleanup masks."""
+        from kiro_crew.service import linux as svc_linux
+
+        run = _fake_systemctl(
+            system=None,
+            user=_DEAD,
+            user_fragment="/usr/lib/systemd/user/kirocrew.service",
+            user_unit_file_state="enabled",
+        )
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setattr(svc_linux, "_home_for_user", lambda _user: "/")
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
+        with patch(
+            "kiro_crew.service.common.shutil.which", return_value="/usr/local/bin/kirocrew"
+        ), patch("kiro_crew.service.linux.subprocess.run", side_effect=run):
+            with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
+                svc_linux.install()
+
+        lines = [line.strip() for line in str(exc_info.value).splitlines()]
+        assert f"systemctl --user mask {SERVICE_NAME}.service" in lines
+        assert not any(line.startswith("mv") for line in lines), lines
+
+    def test_a_unit_with_no_fragment_path_is_masked_not_moved(self, monkeypatch):
+        """Every cleanup line is a command the shell can run as pasted: with
+        nothing to move, the account-scoped ``mask`` stands in for the ``mv``,
+        never a placeholder."""
+        from kiro_crew.service import linux as svc_linux
+
+        run = _fake_systemctl(system=None, user=_RUNNING, user_fragment="")
+
+        with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
+            self._install(monkeypatch, run)
+
+        lines = [line.strip() for line in str(exc_info.value).splitlines()]
+        unit = f"{SERVICE_NAME}.service"
+        assert f"systemctl --user stop {unit}" in lines
+        assert f"systemctl --user disable {unit}" in lines
+        assert f"systemctl --user mask {unit}" in lines
+        assert "systemctl --user daemon-reload" in lines
+        assert not any(line.startswith("mv") or "<" in line for line in lines), lines
+
+    def test_the_user_unit_is_asked_about_after_the_other_refusals(self, monkeypatch):
+        """A root account is refused before the user scope is spawned for: the
+        refusal that needs no subprocess comes first, as the SELinux one does."""
+        from kiro_crew.service import linux as svc_linux
+
+        run = _fake_systemctl(
+            system=None,
+            user=_DEAD,
+            user_fragment=self._FRAGMENT,
+            user_unit_file_state="enabled",
+        )
+        monkeypatch.setenv("USER", "root")
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
+
+        with (
+            patch(
+                "kiro_crew.service.common.shutil.which",
+                return_value="/usr/local/bin/kirocrew",
+            ),
+            patch("kiro_crew.service.linux.subprocess.run", side_effect=run),
+        ):
+            with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
+                svc_linux.install()
+
+        assert "as root" in str(exc_info.value)
+        assert run.calls == []
+
+    @pytest.mark.parametrize(
+        "kwargs, fires",
+        [
+            pytest.param(
+                {"system": _RUNNING, "user": _DEAD, "user_unit_file_state": "enabled"},
+                True,
+                id="both-scopes-user-enabled",
+            ),
+            pytest.param(
+                {"system": _RUNNING, "user": _RUNNING, "user_unit_file_state": "disabled"},
+                True,
+                id="both-scopes-user-running",
+            ),
+            pytest.param(
+                {
+                    "system": _DEAD,
+                    "system_unit_file_state": "enabled",
+                    "user": _DEAD,
+                    "user_unit_file_state": "enabled",
+                },
+                True,
+                id="both-scopes-both-enabled-and-stopped",
+            ),
+            pytest.param(
+                {
+                    "system": _DEAD,
+                    "system_unit_file_state": "disabled",
+                    "user": _DEAD,
+                    "user_unit_file_state": "enabled",
+                },
+                False,
+                id="system-unit-disabled-and-stopped",
+            ),
+            pytest.param({"system": _RUNNING, "user": None}, False, id="system-only"),
+            pytest.param(
+                {"system": None, "user": _DEAD, "user_unit_file_state": "enabled"},
+                False,
+                id="user-only",
+            ),
+            pytest.param(
+                {"system": _RUNNING, "user": _DEAD, "user_unit_file_state": "disabled"},
+                False,
+                id="user-unit-disabled-and-stopped",
+            ),
+            pytest.param(
+                {"system": _RUNNING, "user": _RUNNING, "user_id": "other.service"},
+                False,
+                id="user-name-is-an-alias",
+            ),
+        ],
+    )
+    def test_the_doctor_note_fires_only_when_both_scopes_hold_our_unit(
+        self, monkeypatch, kwargs, fires
+    ):
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
+        run = _fake_systemctl(user_fragment=self._FRAGMENT, **kwargs)
+        with (
+            patch("kiro_crew.service.linux.subprocess.run", side_effect=run),
+            patch.object(svc_linux, "_home_for_user", lambda _user: "/home/tester"),
+        ):
+            note = svc_linux.two_scope_unit_note()
+
+        assert all(c[0] != "sudo" for c in run.calls), run.calls
+        if not fires:
+            assert note is None
+            return
+        assert note is not None
+        assert note.startswith(
+            f"{SERVICE_NAME}.service is installed in both systemd scopes"
+        )
+        assert "uninstall" not in note
+        self._assert_cleanup_named(note)
+        headline, *cleanup = note.splitlines()
+        assert len(cleanup) == 4 and not any(
+            line.startswith("sudo") for line in cleanup
+        ), note
 
 
 class TestLinuxPrivilegeResolution:
@@ -587,6 +1068,25 @@ class TestLinuxPrivilegeResolution:
         monkeypatch.setenv("USER", "root")
         monkeypatch.setenv("SUDO_USER", "alice")
         assert svc_linux._current_user() == "alice"
+
+    def test_current_user_falls_back_to_the_uid_owner(self, monkeypatch):
+        """A non-interactive `ssh host kirocrew service install` sets neither
+        USER nor LOGNAME, but the process still runs as a uid whose passwd
+        entry names the account, so `User=` resolves from that entry."""
+        from kiro_crew.service import linux as svc_linux
+
+        for name in ("USER", "LOGNAME", "SUDO_USER"):
+            monkeypatch.delenv(name, raising=False)
+
+        def _getpwuid(uid):
+            if uid != 1000:
+                raise KeyError(f"getpwuid(): uid not found: {uid}")
+            return MagicMock(pw_name="tester")
+
+        monkeypatch.setitem(sys.modules, "pwd", MagicMock(getpwuid=_getpwuid))
+        monkeypatch.setattr(svc_linux.os, "getuid", lambda: 1000, raising=False)
+
+        assert svc_linux._current_user() == "tester"
 
     def test_unit_home_matches_the_resolved_user_not_process_home(self, monkeypatch):
         """Under `sudo -H` the process HOME is /root but User= is the sudo human.
@@ -984,6 +1484,8 @@ class TestMacOSPlistRendering:
         from kiro_crew.service import macos as svc_macos
 
         monkeypatch.setattr(svc_macos, "LIVE_PROGRAM", tmp_path / "live-gateway")
+        # The PATH branch of the resolver, not the running install's own script.
+        monkeypatch.setattr(svc_common, "_running_install_bin", lambda: None)
         with patch(
             "kiro_crew.service.common.shutil.which", return_value="/opt/homebrew/bin/kirocrew"
         ):
@@ -1091,6 +1593,8 @@ class TestMacOSPlistRendering:
         monkeypatch.setattr(svc_macos, "LOG_DIR", log_dir)
         monkeypatch.setattr(svc_macos, "STDOUT_LOG", log_dir / "gateway.log")
         monkeypatch.setattr(svc_macos, "STDERR_LOG", log_dir / "gateway.err")
+        # The stub answers every verb rc 0, so a bootout never reads as settled.
+        monkeypatch.setattr(svc_macos, "_BOOTOUT_SETTLE_SECS", 0.0)
 
         run = MagicMock(returncode=0, stdout="", stderr="")
         with patch(

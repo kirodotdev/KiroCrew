@@ -31,6 +31,7 @@ Files:
 | `store_events.py` | The `task_events` log: `_append_event_in_tx` (each write's own event), `append_event`, `events`, `latest_events`, `lost_owner_recoveries`. |
 | `store_waits.py` | The wait-row writes and reads behind `waits.WaitLedger`: `enter_wait`, `update_wait`, `wake_wait`, `children_of`, `waiting_rows`, `orphaned_children`. |
 | `store_reads.py` | Row reads: `get`, `state_of`, the dispatch reads (`fetch_dispatchable`, `fetch_dispatchable_fair`, `pending_lanes`, `next_eligible_at`), the pending listings (`list_pending`, `fetch_pending_by_batch`), the counts (`count_pending`, `count`, `count_by_state`, `oldest_wait_secs`), `list_rows`, `active_rows`, and `overdue_unleased_rows` (the doctor's stranded-row read). |
+| `store_wal.py` | The check that the `-wal` and `-shm` a store holds are still the files on disk (`reopen_where_wal_was_deleted`, § Journal mode and network filesystems): the files each store opened, and the checkpoint and reopen of every store on a file whose files were deleted. |
 | `migrate.py` | Schema versioning (`SCHEMA_VERSION`, `apply_schema`) and the idempotent legacy import. |
 | `reconcile.py` | `reconcile_on_boot`: settle every row a dead incarnation still owned. |
 | `__init__.py` | `open_default_store(home)`: open, import, reconcile, in that order. |
@@ -139,8 +140,9 @@ CREATE TABLE meta (key PRIMARY KEY, value);   -- schema_version, incarnation
 ```
 
 `task_events` is append-only. Core store kinds include `accepted`, `claimed`,
-`transition`, `deferred`, `stale_result`, `rejected_transition`, `deliver`,
-`imported`, `awaiting_adapter`, `wake`, `wait_updated`, and `child_settled`;
+`transition`, `deferred`, `stale_result`, `rejected_transition`, `reported`,
+`imported`, `awaiting_adapter`, `wake`, `wait_updated`, `child_settled` and
+`children_settled`;
 wait, dependency, input-answer, and stop-recovery adapters append the additional
 named event kinds described in their sections below. `apply_schema`
 runs the one `CREATE ... IF NOT EXISTS` set above on every open (idempotent; a
@@ -170,6 +172,15 @@ Pinned by
 `test_taskq_admission_integration.py::test_an_ad_hoc_auto_approval_is_never_persisted_on_the_row`,
 and the legacy importer drops a persisted `auto_approve` for the same reason
 (`migrate.import_legacy`).
+
+### Accepted-work rows (Shared Crew)
+
+`taskq.store_work` adds two tables to the same file: `accepted_work` (one admission
+record per accepted unit of work, unique on its idempotency `scope`, written through
+the writer thread with compare-and-set on `revision`) and `principal_storage` (the
+per-principal byte ledger). Both are created by `apply_schema` with `IF NOT EXISTS`;
+the schema version is unchanged because an older build that does not know the tables
+leaves them in place. `shared_crew.work_store` is their only writer.
 
 ## State machine
 
@@ -313,7 +324,7 @@ which reads the row's state before it writes: raw, it left `taskq_mark`'s
 best-effort hand-off (`_post_store_write`, which catches the typed error only) and
 reached the spawn gate and the run loop, where the pre-queue `store.transition`
 had swallowed the identical condition. Pinned in
-`test_subagent_dependency_mark.py` and `test_taskq_runner_adapter.py`
+`test_subagent_dependency_mark.py` and `test_taskq_runner_adapter_durability.py`
 (`_requeue_unstarted`'s read-back).
 
 **Off the event loop.** `BEGIN IMMEDIATE` waits up to the busy timeout for
@@ -357,7 +368,8 @@ run -- write-before-ack, with the write off-loop. The same shape serves every
 other accept path: `continue_conversation_async` (the follow-up watcher
 and `POST /api/spawn/{id}/continue`; the sync `continue_conversation` shares its
 prelude, `_continue_prelude`), the app `SpawnSDK` (`apps/spawn_sdk.py`,
-which awaits `spawn_async` when the manager has it), and the CHANNEL keyword
+which awaits `spawn_async` when the manager has it, and
+`continue_conversation_async` for `ctx.spawn.continue_`), and the CHANNEL keyword
 spawn door -- `spawn <task>` / `bg <task>` from Slack and `/spawn <task>` from
 Telegram, which reach `messaging.commands.spawn_task_reply`. That helper and
 `spawn_command_reply` are `async` for exactly this reason, and
@@ -609,7 +621,9 @@ stop's record and is refused. A release refused
 because the row moved on needs no retry. The
 registration and terminal writes (`taskq_mark`, `taskq_fail`, `taskq_settle`'s
 `finish`) are POSTED to the writer thread through `_post_store_write` /
-`store.run` -- the single worker keeps them in submission order, so
+`store.run`. `taskq_settle` builds the row's `result_ref` inside that posted job
+too, because `agent_dir_for_display` resolves the run directory, a filesystem
+call that must not run on the loop. The single worker keeps them in submission order, so
 `admitted -> starting` (written awaited by the off-loop claimer, posted by the
 inline one) lands before the run's later `running`, and a `starting`
 that did not land at all is replayed by that later mark's own store phase
@@ -658,7 +672,8 @@ loop-apply phase rather than dropping a whole coordinator into a thread:
   possible outcome instead of the loud one it was closed to produce. A refusal
   whose row already holds the state the write asked for lost nothing (another
   write settled it the same way first: a queued stop whose cancel did not land
-  re-posts it ahead of its settle, and the re-posted cancel wins), so that one
+  settles that cancel beside its report (`taskq_settle_unlanded_cancel`), and
+  either may write `cancelled` first), so that one
   is logged at DEBUG. A
   queued stop whose own cancel landed (Stop all, the stage Cancel, a parent-end
   teardown, a single `cancel`) skips the write altogether
@@ -685,7 +700,10 @@ loop-apply phase rather than dropping a whole coordinator into a thread:
   `recovering_async` / `settle_async` / `done_async` / `fail_async` /
   `cancel_async`, plus `recorded_answer_async` / `consume_answer_async` for the
   operator-answer replay the step body drives. `admit` routes each of its own
-  store touches through `_db`, and so do those two. A terminal write inside an
+  store touches through `_db`, and so do those two, except the three whose result
+  hands the caller a row (those two entry points and `admit`'s claim): they go
+  through `_db_owned`, which shields the job so a caller cancel cannot leave the
+  row it wrote without an owner (§ Runner adapters). A terminal write inside an
   `except CancelledError` arm stays SYNCHRONOUS on purpose: an `await` there can
   be interrupted before the write is submitted, and a dropped terminal write
   leaves the row active for the next boot's reconciler.
@@ -916,7 +934,7 @@ Callers:
 | Caller | `only_from` | Refusal means |
 |---|---|---|
 | `RunnerAdmission.cancel_wait` (operator, `/api/tasks/{id}`) | `PARKED` | the row went live or moved on: 409, and the live lever is `/cancel` |
-| `admission.taskq_cancel_queued` (a single `cancel`, `_unqueue`, and Stop all's `taskq_cancel_queued_each`) | `CLAIMABLE + admitted` | the drain started it: the caller falls through to the live reap. The cancel passes `only_from` but no `generation`: a claim, requeue or wake can bump only the generation while the row stays unstarted, and a generation fence dropped that stop as `stale_result` -- a `retry_wait` row is outside the boot reconciler's `ACTIVE` set and stays in the parent's queued count, so it was never recovered (#17158). `only_from` alone keeps a started row out of reach |
+| `admission.taskq_cancel_queued` (a single `cancel`, `_unqueue`, and Stop all's `taskq_cancel_queued_each`) | `CLAIMABLE + admitted` | the drain started it: the caller falls through to the live reap. The cancel passes `only_from` but no `generation`: a claim, requeue or wake can bump only the generation while the row stays unstarted, and a generation fence dropped that stop as `stale_result` -- a `retry_wait` row is outside the boot reconciler's `ACTIVE` set and stays in the parent's queued count, so it was never recovered. `only_from` alone keeps a started row out of reach |
 | `RunnerAdmission._end_row_on_cancel` (unwinding `admit`) | `queued` | another admission owns the row; its own path settles it |
 | `adopt_orphaned_rows`' never-started sweep | `queued` | an `accept`/`admit` re-attached it while the sweep ran |
 
@@ -949,7 +967,7 @@ rests on, and a caller may execute only once it has COMMITTED:
   leave different rows: that one, and a requeue that COMMITTED where only the
   read-back failed, leaving `queued`. So the `None` names no state, and neither
   does its warning — both refusals are unstarted and claimable again, which is all
-  it may claim (`test_taskq_runner_adapter.py`, one case per refusal).
+  it may claim (`test_taskq_runner_adapter_durability.py`, one case per refusal).
   **What that `None` costs, and why it is a cost and not a leak.** The requeued
   `queued` container row has no dispatcher (`fetch_dispatchable_fair` is only ever
   called with `KIND_SUBAGENT`) and the boot reconciler is ACTIVE-only, so it
@@ -1092,9 +1110,20 @@ Metrics: a lane key is a session key and so never a metric attribute (the
 data instead: `GET /api/spawn/lanes` (`admission.lane_snapshot_async()`): per-lane
 `queued` / `running` / `waiting` / `weight`, the scheduler credit, and the
 `CapacityView` (`cap_total`, `roots_cap`, `running`, `child_reserve`,
-`reserve_active`, `waiting_parents`, `lifted_from`). A closed
+`reserve_active`, `waiting_parents`, `lifted_from`). A live run counts once:
+`waiting` when it has released its slot, else `running`. Its resume entry in the
+window (`entry_is_resident_resume`) is not also counted as `queued`. A closed
 `lane_kind ∈ {system, session}` attribute on `kirocrew.taskq.depth` is left to
 the health sampler.
+
+### Per-person lanes (Shared Crew)
+
+While Shared Crew fair admission is on, the admission gate installs
+`lanes.set_lane_resolver`: a root session whose running work has an initiator maps to
+the lane `principal:<id>`, so the same round-robin is fair across people and one
+person's many sessions share one lane. A key the resolver does not know keeps its
+session lane; children still inherit their root's lane. See
+[shared-crew.md](shared-crew.md) section 4.
 
 ## Deferral (memory pressure)
 
@@ -1153,12 +1182,19 @@ without re-reading one whose clear has not landed yet.
 ## Journal mode and network filesystems
 
 WAL, `synchronous=NORMAL`, `busy_timeout` 2s. `detect_network_filesystem`
-reads `/proc/mounts` (Linux; longest mount-point prefix), `statfs`
+reads `/proc/mounts` (Linux; longest mount-point prefix, the table read as bytes,
+split only at LF and one space, and each mount point decoded with the launcher's
+`_unescape_mount_point`, as the kernel octal-escapes a space, tab, newline or
+backslash in it and writes every other byte as it is), `statfs`
 (`f_fstypename`, `MNT_LOCAL`; macOS) or — Windows having no mount table — the
 volume ROOT's drive type (`platform_compat.path_volume_is_remote`, which reports
 a UNC path and a mapped network drive alike as remote and asks about the root
 alone, so a disconnected drive costs no SMB round trip). A network mount gets
-`journal_mode=DELETE` and a warning in `TaskStore.warnings`.
+`journal_mode=DELETE` and a warning in `TaskStore.warnings`. `sqlite_wal.enable_wal`
+asks the same detector for the other WAL stores, which move a file out of WAL on a
+positive network answer only (memory-skills-hooks, "No WAL on a network
+filesystem"). The detector reports the three answers; each caller decides the
+journal mode for each.
 
 **WAL needs a POSITIVE local answer; `None` is not `False`.** The detector has
 three answers and every failure gives the third — an unreadable `/proc/mounts`, a
@@ -1184,6 +1220,18 @@ remote and gets DELETE: the safe direction (slower, never a refusal), and
 reversal) is passed by `taskq_open` → `open_default_store(journal_mode=)` →
 `TaskStore(network_fs=None|False|True)`: `auto` detects, the other two force
 the mode and skip detection (a forced `delete` still warns, naming the key).
+With `wal` or `delete`, the live file's two other openers never flip it under the
+gateway: one connection's switch into WAL changes the file under another, and leaving
+WAL is refused while another connection holds the file. The Shared Crew
+admission store (`admission_gate._open_default_store`) takes `gateway_network_fs`:
+the choice the gateway's store made for its latest open, failed or not (the key's
+before that store tries one), which it then fixes for the process before its own open,
+so the gateway's store, which reads the key at each open, reopens in it too. With
+`wal` or `delete`, `kirocrew doctor`'s diagnostic open keeps the mode the file is in
+and warns when it is not the key's (an empty file takes the key's); a file in the
+key's mode gets no note, so a forced `delete` does not fail doctor. A value saved
+after the gateway booted waits for its restart, a failed open in between included,
+except at doctor once the key is back at `auto`: doctor then detects, as on main.
 The store never refuses to open over the filesystem. `store.doctor_lines()` renders depth,
 oldest wait and the warnings for `kirocrew doctor` (`doctor_checks/workload.py` prints
 them under the task-store section).
@@ -1201,6 +1249,27 @@ parent's `count_pending`, which is why its parent slot answers
 `409 slot_subagents_running`. A read the store refuses prints `not checked` and no
 issue.
 
+**A deleted `-wal` is saved and the store reopened.** When the last connection a process
+holds closes, SQLite checkpoints and deletes `-wal` and `-shm` if it can take an
+exclusive lock, and a process that closed any descriptor of the file has lost its locks
+(`sqlite_wal.keep_wal_on_close`). Another opener's close can therefore delete both under
+the gateway, whose later commits then land in a file no new connection reads, and a crash
+loses them. `open` records the path SQLite opened and the device and inode of the `-wal`
+and `-shm` beside it (none in DELETE mode); `close` drops the record. Every reaper sweep
+(60 s) runs `store_wal.reopen_where_wal_was_deleted` off the loop
+(`taskq_reopen_if_wal_deleted`, which logs a failed check and never raises). For a file whose
+`-wal` or `-shm` on disk is missing or another inode, it logs an ERROR, checkpoints
+(`TRUNCATE`) through a held connection so every commit reaches the database, closes the
+connection of every store in the process on that file without deleting anything on disk
+(the gateway's store and the Shared Crew admission store share one `-shm` mapping, so a
+store reopened while the other still maps the deleted one would write a new `-wal` under
+the old index), then opens each again (`open`, with its integrity check and quarantine).
+A busy checkpoint keeps every store open; a store that does not open stays closed, its
+calls refused as unavailable, and a store that opened while a file was still missing is
+checked again; the next sweep retries each. Pinned by
+`test_taskq_store_wal.py::test_every_store_on_a_file_whose_wal_was_deleted_reopens_and_keeps_its_commits`
+and `test_taskq_startup.py::test_the_reaper_sweep_checks_the_stores_write_ahead_log_off_the_loop`.
+
 ## Legacy import (`migrate.import_legacy`)
 
 Runs on every open before reconcile; keyed on id, so a second boot inserts
@@ -1208,7 +1277,7 @@ nothing. Sources:
 
 | Source | Rows | Notes |
 |---|---|---|
-| `<home>/subagents/<id>/state.json` without `tombstone.json` | `kind=subagent`, `state=recovering`, `attempts=1`, `result_ref=<folder>`, class `unknown` | the same set `list_orphans()` scans; a folder whose state names another id, or is unreadable, is skipped |
+| `<home>/subagents/<id>/state.json` without `tombstone.json` | `kind=subagent`, `state=recovering`, `attempts=1`, `result_ref=<folder>`, class `unknown` | the same set `list_orphans()` scans; a folder whose state names another id, or is unreadable, is skipped; a `max_turns` of `"unlimited"` (or `infinite`, `inf`, `no limit`, `none`, or a JSON `Infinity`) imports as `SUBAGENT_MAX_TURNS_CEILING`, the largest cap the runner allows, since `0` means "not set" and falls back to the configured default; any other value `int()` cannot read imports as `0` with a warning, so one bad folder never costs the others their rows |
 | TaskRunner `runs.json` entries with `status=="paused"` | `id=taskrunner:<task_id>`, `kind=taskrunner_step`, `state=recovering`, `scope_ref={"auto_approve": false}` | `runs.json` lives in the runner's work dir, so its path is a parameter of `open_default_store`; the persisted `auto_approve` is never carried |
 
 Old files are never deleted or rewritten.
@@ -1228,14 +1297,191 @@ rows this incarnation has since claimed are skipped.
 | class `unknown` | `unknown_side_effect` |
 | class `none` / `idempotent_key` | `recovering`, `next_run_at = now + backoff(attempts)` (`2·2^attempts`, cap 120s); the dispatcher re-claims it. A row this table already sent to `recovering` `model.RECOVERY_MAX_ATTEMPTS` (3) times goes to `failed` instead, with `reconciled: lost_owner_limit`, the count and a readable `error` on its transition event, so a run that takes its gateway down cannot restart it on every boot. The count is `store.lost_owner_recoveries`, read from the row's `reconciled: lost_owner` transitions into `recovering`, never `attempts`, which also counts `retry_wait` re-dispatches |
 
-The reconciler deliberately still examines only `ACTIVE` rows: it is
-kind-agnostic, and a CLAIMABLE row is normally its dispatcher's — a `queued`
-`subagent` row is exactly what the window refill exists to pick up. The
-`queued` rows of a kind with NO dispatcher are therefore the kind-scoped
+The table above is the `ACTIVE` pass. A `queued` row is claimed by nobody and
+is normally its dispatcher's — a `queued` `subagent` row is exactly what the
+window refill exists to pick up — so the reconciler reads the `queued` rows,
+and with them the `retry_wait` rows (a start given back before registration,
+or a parked backoff: claimable by the same refill, so refused the same way)
+(`store.queued_rows()`, snapshotted BEFORE the active pass, so a row that pass
+requeues from `admitted` is not read twice; counted in
+`ReconcileReport.queued_examined`, not `examined`) for two markers only: an
+`artifact_probe` verdict of `REFUSED` (the subagent refusal tombstone,
+`cause="refused"`, [subagent](subagent.md) § Refused-row settle), settled
+`failed`, and one of `STOPPED` (the queued-stop tombstone, `cause="queued_stop"`,
+written when a Stop of a waiting run could not land its cancel, or a `parent_end`
+tombstone, written when the row's parent conversation ended), settled
+`cancelled`; a store that refuses either write holds the row out of every claim
+for that state (`hold_until_settled(id, state)`; a hold given a
+`guard=(only_from, generation)` retries the conditional `cancel` instead, and a
+guard that refuses releases it). An `admitted` row carrying the
+queued-stop marker is settled `cancelled` by the active pass, through the same
+verdict. It never applies a class verdict to a `queued` row, and it does NOT
+settle one on a plain `done` / `failed` / `cancelled`: a row comes back to
+`queued` after an earlier attempt (a dependency wake of a parked `retry_wait`
+row, this table's own lost-owner requeue), and that attempt's ending on disk
+need not be this row's; the refusal marker is written only for a spawn refused before
+its row was claimed, and the queued-stop marker only for a run stopped before it
+started, so either can only be this row's own. A parent end ends every attempt of
+its row, because the conversation that owns the row is gone. A `queued` row whose
+artifacts say nothing, or record only such an ending, is left as it was.
+
+One plain ending is acted on, for one state: a `cancelled` verdict on a
+`retry_wait` row (every write into that state clears the lease) whose CURRENT
+attempt recorded it, settled with
+`cancel(only_from={retry_wait, queued}, generation=<read>)` and counted in
+`settled_cancelled` (a dependency wake makes a parked row `queued` without a
+claim, and from either state only a claim or a cancel moves the generation).
+That row is a run whose own cancel was lost after its start was given back (the
+stop's settle is a best-effort write), and `count_pending`
+keeps counting it, so without this the parent's attached-children guard answers
+`409 slot_subagents_running` on every turn. The run folder is the row id's and a
+claim reads no tombstone, so a row claimed again runs over an earlier attempt's
+stop; the match is therefore by identity, never by time. An attempt is named by
+the generation of the claim that began it: the `claimed` event records it, the
+registered run keeps it as `SubagentInfo._taskq_attempt` (a wait wake moves
+`_taskq_generation`, never this), and the run's tombstone records it as
+`taskq_attempt`, carried through a later rewrite that records no ending (the
+delivery acknowledgement), as `outcome` is. The pass reads the row's latest
+`claimed` event and asks `artifact_probe(row, attempt=<its generation>)`; the
+subagent probe then answers only from a tombstone naming that attempt. A
+tombstone from an earlier attempt or naming none, a row with no claim, and a
+`failed` or `done` ending leave the row as it was. A store that refuses the
+`latest_events` read or the cancel write is named in `report.errors` either
+way, and the two failures are answered apart. A refused `latest_events` READ
+leaves the attempt unknown, so no hold can say whether the row owes its ending:
+the queued pass reports itself incomplete (it still walks every page) and
+dispatch is fenced as for a refused `queued_rows` page; the fence's re-run
+(`_fenced_pass`) retries such a row from the read that found it parked, before
+the pass. A refused cancel WRITE holds the row with the cancel's `only_from` /
+generation condition as the guard (`hold_until_settled(id, cancelled,
+guard=({retry_wait, queued}, <read generation>))`, counted in `held`): the
+hold's retry is that same conditional `cancel`, never the plain `transition`
+the other holds retry with. Either way a row the dependency coordinator woke
+meanwhile (rebuilt from its `dependency_wait` event, `retry_wait -> queued`
+under the same generation, a state the pass does not cancel from) is still that
+attempt and is cancelled; a row claimed again since -- running, or parked under
+a later generation -- is left uncancelled, and a hold on it released. The
+case the marker settle closes is a refusal recorded for a row the dispatcher never claimed
+whose own `failed` write was lost before the crash: without the pass the
+pump starts that row under an id whose tombstone already records an ending,
+and the next crash's probe reads the stale ending as that execution's. The
+`queued` rows of a kind with NO dispatcher are otherwise the kind-scoped
 adopter's half of the job (§ Runner adapters, `adopt_orphaned_rows`), and the
 two are complementary rather than overlapping: the adopter also picks up the
 row this table just requeued from `admitted`, which for such a kind would
 otherwise sit claimable with nothing to claim it.
+
+## A pruned run's spawner (`recorded_sessions.py`)
+
+A subagent's run folder is pruned after it ends; its task row is not. `recorded_session_key(task_id)` returns the session a `subagent` row was accepted under, read through the coordinator the subagent manager registers (`dependency.current_coordinator`), and None when no coordinator or store is registered, no row exists, the row is of another kind, or the read fails. `task_store_open()` says which of the first case and the others applies. The scratch ownership check reads both for a subagent binding that has neither a run record nor a parent row (see [subagent](subagent.md)).
+
+## Task timeline (`timeline.py`)
+
+One task's history is recorded in three places that share only an id: its
+`task_events` rows, the `subagent/*` entries of the crew log of the session that
+dispatched it, and the run events of the workflow a workflow-agent row belongs
+to. `timeline.render_timeline(task_id, *, store, scrub, events_limit, sources)`
+reads each through its owner's existing surface, merges them into one list in
+time order and renders markdown. It is a read-only view: no table, no file, no
+write into any stream, and no mirroring of queue transitions into the crew log
+(there is no `task/*` entry type). It returns `None` for an id the store does
+not hold.
+
+**Streams.**
+
+| Stream | Applies to | Read through | Bound |
+|---|---|---|---|
+| `task_events` | every row | `TaskStore.events(task_id, limit=events_limit)` | the caller's tail; the route passes the detail route's `_EVENTS_TAIL` |
+| `crew_log` | `subagent` rows (the row id is the child's run id, the row's `session_key` the parent's) | `crew_log.resolve.child_record` over each slot `crew_log_slots_for` names for the parent (the `subagents` fold STATE, which keeps a dismissed row, and the row's `seq_spawned`; the first slot that holds the child is read), then ONE `crew_log.read.read_page` from that seq, filtered to `subagent/*` with `data.agent_id == task_id` | `CREW_SCAN_MAX` entries read, `CREW_ENTRIES_MAX` kept (newest) |
+| `workflow` | `workflow_agent` rows (`workflow:<run>:agent<N>`) | the run registry's handle for `<run>` (live, or restored from the persisted run JSON), its `events` read in place | `WORKFLOW_EVENTS_MAX` kept (newest) |
+
+**Every bound is applied before anything is copied or rendered.** The queue tail
+is bounded by the store read itself (`events(limit + 1)`: one probe row past the
+bound tells a full tail from one exactly the bound long, and only the tail is
+rendered). The crew-log and workflow streams each make one pass over their
+entries parsing only the time, into a buffer of their bound (`_newest`, a
+`deque(maxlen=...)`): an entry that falls off the front and an entry whose time
+does not read are counted and never kept, and only the kept entries have their
+data copied, scrubbed and rendered. `events_from_registry` hands the run's event
+objects over as they are, so a run with thousands of events costs the view
+`WORKFLOW_EVENTS_MAX` conversions, not the run's length. The stream reads an
+event's `ts`, `seq`, `type` and `data` from the object or from its JSON form
+alike, and labels the event with its `type` as the other two streams label
+theirs, whatever the store holds (scrubbed).
+
+The fold row alone cannot serve the crew-log side: it keeps one summary per child
+and does not read `subagent/steered`. Nothing about a child precedes its dispatch,
+so the page starts at `seq_spawned`.
+
+The parent's log is found without an open tab. `chat_utils.crew_log_slots_for`
+lists every slot name a crew-log writer may have used for the parent's session
+key: the live tab's name (`subagent_event_slot`), the transcript stem of a channel
+key (the channel dispatcher's name), and for a cron key the job's tab, the
+per-run tab and the transcript stem. `read_child_entries` tries them in order.
+
+The child is looked up in the fold's state, not its render. The render leaves a
+dismissed row out of `by_id` because the panel draws only the cards the user kept, and
+`unit_holding_child`, which the dismissal writer asks, keeps that rule; a cleared
+card still has a history, so the timeline reads the state through `child_record`.
+The slot's units are resolved through `session_ledger.crew_log_units` with
+`strict`, so a permanently deleted conversation's unit is never searched. A
+dispatch past the fold's retain cap (`OPEN_RETAIN_LIMIT`) has no row at all: when
+the child is not found and a searched unit's state counts `omitted` above zero,
+the stream is `absent (not_retained)` rather than `absent (no_record)`.
+
+**The workflow side is the run's events, not one call's.** The row id's call
+number is a 1-based counter in the agent pool; an event's `call_index` is a
+0-based counter in the runner. They count different things, so no event is
+attributed to one row. Every `agent_started` and `agent_finished` event of the
+run is shown with its own `agent_id` (a required data key of both); a running
+call's `agent_progress` is left out, since as rows it would push the run's other
+events out of the kept window. The run-level events (`log`, `phase_started`,
+`budget_update`, `approval_requested`, `run_*`) carry no agent id. A sibling
+call's events appear beside this call's.
+
+**Order.** Each stream's time is normalised to epoch seconds (`task_events.ts`
+is seconds, a crew-log entry's `time` is milliseconds, a workflow event's `ts` is
+an ISO 8601 string read as UTC when naive). Items sort by `(time, stream order,
+the stream's own sequence)` with the stream order `task_events`, `crew_log`,
+`workflow`, so a tie is deterministic. An entry whose time cannot be read is not
+placed; it is counted in the stream's `dropped`.
+
+**Reporting.** Every stream has a `StreamReport {stream, status, count, reason,
+dropped}` on the result and one line in the markdown's `## Streams` table; the
+route serves the table, not the reports.
+Status is `ok`, `absent` (nothing recorded, or the stream does not apply:
+reasons `no_record`, `not_retained`, `not_applicable`), `truncated` (reasons `tail_limit`,
+`scan_limit`, `kept_limit`) or `unavailable` (reasons `read_failed`, `no_source`).
+A stream that fails does not fail the others, and an unreadable stream is never
+rendered as an empty one. The store read of the row itself is the one error that
+propagates.
+
+**Scrubbing.** `scrub` is a required argument with no default and the module
+defines and imports no scrubber; the route passes `tasks._scrub_value`, the helper
+every other task payload goes through. Before anything is encoded, each event's
+data is copied with every leaf and every mapping key, at any depth, scrubbed as
+the text it holds: a string as it is, bytes decoded as UTF-8, any other object
+through `str`; numbers, booleans and `None` are kept. Every encoding step (`str`
+or `repr` of bytes, JSON of a string) escapes a newline, so a multiline
+credential scrubbed after encoding would no longer match its pattern. The copy
+holds only string keys and JSON scalars, so its JSON encoding cannot fail. The
+encoded text of every value, every `key=value` key and every label is scrubbed
+again before it is cut at `VALUE_MAX_CHARS`, so the cut never keeps the prefix
+of a credential, and every rendered line is scrubbed, so a damaged store's
+`kind`, `type` or row fields are scrubbed too.
+
+**Route.** `GET /api/tasks/{task_id}/timeline` (`dashboard/handlers/tasks.py`
+`api_task_timeline`). It passes the dashboard's token middleware and then the
+shared owner gate (`require_owner_dashboard_request`, operation `task_timeline`)
+FIRST, so an app token, a non-owner user or a request with no claims is refused
+(403 `owner_only`, or 401 for a stale pre-owner subject) before the row is read.
+The view reaches further than the detail route (the spawning session's log and a
+workflow run), which is why it is stricter than that route's middleware-only
+gate. It adds no internal-path or MCP entry and no agent tool. Responses:
+`200 {task_id, markdown, entries}`; 404 `not_found` for an unknown id;
+404 `unavailable` when this gateway has no task store; 503 `unavailable` when the
+store read fails. Every read runs in `asyncio.to_thread`. The route table gains
+exactly this one GET; the five existing task routes are unchanged.
 
 ## Waits (`waits.py`)
 
@@ -1274,11 +1520,11 @@ the record on disk is the identity.
 `WaitLedger` (store-backed, stateless): `enter` (`running → state`, same
 generation -- only correct behind a LANDED `running` write, which is why
 `yield_slot` posts its `enter_wait` onto the same writer thread as the mark
-rather than hoping about timing), `wake` (`→ running`, generation+1, lease
-refreshed -- the
-re-admission fence: a callback from the wait period carries the old generation
-and is `stale_result`), `park` (`→ retry_wait`, the one write that ends the
-residency charge), `fail`, `on_child_terminal`, `cancel_tree` (children first),
+rather than hoping about timing), `wake` (generation+1 -- the re-admission
+fence: a callback from the wait period carries the old generation and is
+`stale_result`; the row lands in `retry_wait`, unleased and claimable at once,
+or with `resident=True` in `running` under a fresh lease), `park`
+(`→ retry_wait`, the one write that ends the residency charge), `fail`, `on_child_terminal`, `cancel_tree` (children first),
 `expire` (deadlines → `failed`), `signal`, `rebuild` (boot: wake parents whose
 awaited children are all terminal, cancel non-terminal children of a terminal
 parent -- `orphaned_children`, fail past deadlines; idempotent). `store.cancel`
@@ -1295,8 +1541,8 @@ half too -- a non-waiting row is refused); `park` and `fail` are the two whose
 refusal half is only reachable through the ledger, since the deadline sweep and
 `on_child_terminal` call them with no generation at all.
 
-**Re-admission never bypasses admission.** A wake writes `running` in the
-store but the run holds NO slot until the pump pops its `_resume_id` entry
+**Re-admission never bypasses admission.** A woken run holds NO slot, and its
+row does not reach `running`, until the pump pops its `_resume_id` entry
 (`admission.request_resume` / `resume_grant`): capacity and the stagger apply,
 so a dependency recovering for 500 waiting trees produces 500 rows eligible
 for re-admission, not 500 simultaneous runtimes. Resume entries sit at the
@@ -1326,8 +1572,15 @@ a parked row, the boot `rebuild`, the runner's own waits -- lands in
 at once, so the dispatcher (or the runner's `_resume_after_wait` → `admit` →
 `claim`) writes `running` when capacity is actually granted. A crash in the gap
 leaves a claimable row (`retry_wait` is not ACTIVE, so the boot reconciler
-leaves it alone) instead of a dead-owner `running` row that reconciles to
-`unknown_side_effect`. For a LIVE parent whose last child ended,
+settles it only on a stop its current attempt recorded) instead of a dead-owner `running` row that reconciles to
+`unknown_side_effect`. With the store reachable, a caller cancellation after
+a persisted dependency wake first uses the handle's generation-fenced terminal
+write. If the wake made that generation stale, a second write fenced to
+`retry_wait` and the wake's exact generation ends only that unclaimed handoff;
+a later `retry_wait` epoch, an answered-input handoff, or a row already claimed
+into `admitted`, `starting` or `running` is refused. Pinned by
+`test_taskq_runner_wait_cancel.py`.
+For a LIVE parent whose last child ended,
 `on_child_terminal(defer_wake=True)` records `children_settled` and leaves the
 row `waiting_children` until `resume_grant`. `answer_input` stores the answer
 text on the `wake` event so a crash cannot lose it: `waiting_input` reads the
@@ -1374,7 +1627,7 @@ re-dispatch for retry-safe work, at most `model.RECOVERY_MAX_ATTEMPTS` (3)
 gateway lives per row: each life that resumes the row records an
 `adopted_resume` event, and a row earlier lives resumed that many times ends
 `failed` (`adopted: lost_owner_limit`) instead of being resumed again
-(`test_taskq_runner_adapter.py::test_crash_during_a_deferred_terminal_write_reconciles_the_row`,
+(`test_taskq_runner_adapter_durability.py::test_crash_during_a_deferred_terminal_write_reconciles_the_row`,
 `::test_a_run_that_takes_its_gateway_down_is_adopted_a_bounded_number_of_times`).
 The pending write is therefore NOT persisted as its own event: the row's own
 state plus the lease already say everything reconcile needs, and a second
@@ -1405,10 +1658,10 @@ cancels orphans.
 ## Dependency waits (`dependency.py`, `adapters/`)
 
 An external dependency — the GitHub API, an HTTP host, a model provider —
-refuses work for a while. Every entry point used to notice that on its own and
-run its own retry loop, so five sessions hitting one GitHub rate limit produced
-five backoff timers and five simultaneous retries when it lifted. Two things
-replace that (RFC §14.4, SPEC-ADDENDUM §4):
+refuses work for a while. If every entry point noticed that on its own and ran
+its own retry loop, five sessions hitting one GitHub rate limit would produce five
+backoff timers and five simultaneous retries when it lifted. Two things prevent
+that (RFC §14.4, SPEC-ADDENDUM §4):
 
 ### `DependencySignal`
 
@@ -1423,7 +1676,7 @@ DependencySignal {kind, dependency_scope, source, retry_at: float?, retryable: b
 | `dependency_unavailable` | down or unreachable | yes | HTTP 5xx, `ECONNREFUSED`, `could not resolve host`, model capacity rollout, IAM propagation delay |
 | `rate_limited` | up, asked us to slow down | yes; `retry_at` honoured exactly | GitHub 403/429 with `X-RateLimit-Reset` / `Retry-After`, GraphQL `RATE_LIMITED`, Bedrock `ThrottlingException`, any HTTP 429 |
 | `concurrency_exceeded` | too many in flight from us | yes | Bedrock `ServiceQuotaExceededException` |
-| `quota_exhausted` | an allowance is spent until it resets | only with a known `retry_at` | `monthly usage limit`, `MonthlyLimitError` |
+| `quota_exhausted` | an allowance is spent until it resets | only with a known `retry_at` | `monthly usage limit`, `MonthlyLimitError`; with the `usage_limit_pause` preview on, an `AcpError` tagged `usage_limit` whose reset is known is retryable on the one scope `provider:usage_limit` with `retry_at` at that reset, and the scope's wall-clock deadline counts from the reset (`error-handling.md`, "Usage limit mid-turn") |
 | `auth_failed` | credentials rejected or expired | **never** | 401, 403 (non-rate-limit), `bad credentials`, `AccessDeniedException`, session expired |
 | `permanent_param_error` | the request itself is wrong | **never** | 404, 422, `could not resolve to a repository`, `Improperly formed request` |
 
@@ -1435,12 +1688,21 @@ task reporting the same scope waits on the same schedule; scopes never share
 one.
 
 `classify_exception(exc, scope)` runs the registered adapters in order —
-`github` (headers, GraphQL `errors[]`, `gh` stderr wording), `http` (status
-codes, `Retry-After` delay-seconds or HTTP-date, `X-RateLimit-Reset` epoch,
-duck-typed over `urllib`/`aiohttp`/`httpx` error shapes) and `acp_provider`
+`github` (headers, or, when no header names a time, the `Retry-After` the error
+text names or, for a rate limit, its `X-RateLimit-Reset`, a text reset already past
+naming none; GraphQL `errors[]`; `gh` stderr wording), `http` (status
+codes, `Retry-After` delay-seconds or HTTP-date, `X-RateLimit-Reset` epoch
+(or, below `1e9`, seconds left in the window),
+duck-typed over `urllib`/`aiohttp`/`httpx` error shapes; a retry hint that is
+no usable time, such as a 400-digit `Retry-After`, `inf`, or an instant more
+than 366 days out, from a header or from the error text, is dropped and the
+status-based retry stands, rather than raising out of the adapter or parking
+the task on a wait that never ends) and `acp_provider`
 (reuses the ACP layer's own throttle / usage-limit / auth / 5xx patterns and
-`_is_transient_raw_error`, defined in `acp.transport_errors` and read through
-`acp.client`, so a third copy cannot drift) — and returns the
+`_is_transient_raw_error`, defined in `acp.transport_errors_classification` and read through
+`acp.client`, so a third copy cannot drift; an `AcpError` tagged
+`sign_in_needed` or `auth_required` from its raw frame is `auth_failed` for every
+harness, without reading its wording) — and returns the
 first match, or `None` when the error is not a dependency error at all. An
 exception carrying a pre-attached `dependency_signal` wins outright, and an
 `AcpProcessDied` flagged `ambiguous_delivery` is never a dependency error, whatever
@@ -1459,8 +1721,8 @@ One `ScopeSchedule` per `dependency_scope`; the rules:
 | one schedule per scope | the first `report(task_id, signal)` creates it; later reports JOIN it (no second timer). A later server-stated `retry_at` extends it; an earlier one never shortens it |
 | honour the server | `retry_at` (`Retry-After` / `X-RateLimit-Reset`) is used exactly and is not clamped by the backoff cap. A RECORDED server instant (`ScopeSchedule.server_retry_at`) still ahead of now is a FLOOR under every later recomputation for that scope: a headerless failure or an earlier server statement can only leave it where it is. A ramp batch fails item by item and only some members carry a header, so without the floor one headerless 503 would discard the reset a sibling's 429 stated and retry against a dependency that said it would refuse. Two exits only: the instant passing (after which the ladder resumes normally) and `recovered(scope)` |
 | bounded backoff | otherwise the shared recovery schedule (`recovery/policy.py` `LayerPolicy.backoff_secs`: `raw = min(agent.recovery_backoff_max_secs, base·2^(attempts-1))`, `delay ~ U[raw/2, raw]` — equal jitter; `dependency.dependency_backoff()` builds it from `RecoveryPolicy.from_config`) — a dependency wait has no backoff keys of its own |
-| one attempt per scope | when the scope is due, exactly ONE waiter is woken as the probe (`phase=probe`). A report from a waiter the scope WOKE (`in_flight`) while that wake is still uncounted (`phase != waiting`, which only `tick()` moves it off) is the probe FAILING: `attempts += 1`, new backoff (never earlier than an unexpired server `retry_at`), back to `waiting` — once for the wave however many of its members report, so a capacity-sized ramp costs one probe and not one per woken task. A task the scope never woke is a JOINER whatever the phase: `dependency_max_attempts` bounds probe CYCLES, and charging a newcomer's own first failure to that budget makes `attempts` climb with arrival volume, failing every waiter in the scope well inside 20 real probes |
-| staged wake by capacity | `wake_spacing_secs` after a probe that did not fail (or as soon as the probe completes, via `forget(task_id)`), the scope ramps: `wake_per_tick` waiters (0 = the current effective admission capacity) per spacing until none remain. A wake never bypasses admission — a live waiter goes `waiting_dependency → retry_wait` under a NEW generation (`WaitLedger.wake`, whose `resident=True` / straight-to-`running` form belongs to admission's own `resume_grant`) and is re-claimed through the lane; a parked one goes `retry_wait → queued` with `next_run_at = now` for the dispatcher to claim. The `dependency_wake` event's `to` is the state the row actually reached, `running` only on the delegated path where admission writes it |
+| one attempt per scope | when the scope is due, exactly ONE waiter is woken as the probe (`phase=probe`). A report from a waiter the scope WOKE (`in_flight`) while that wake is still uncounted (`phase != waiting`, which only `tick()` moves it off) is the probe FAILING: `attempts += 1`, new backoff (never earlier than an unexpired server `retry_at`), back to `waiting` — once for the wave however many of its members report, so a capacity-sized ramp costs one probe and not one per woken task. `in_flight` records the wave that woke each task (`wave`, bumped by each `waiting → probe` move), and only the current wave answers the probe: a late report from a member of an earlier wave joins like a newcomer, and its finish (`forget`) does not ramp the scope. A task the scope never woke is a JOINER whatever the phase: `dependency_max_attempts` bounds probe CYCLES, and charging a newcomer's own first failure to that budget makes `attempts` climb with arrival volume, failing every waiter in the scope well inside 20 real probes |
+| staged wake by capacity | `wake_spacing_secs` after a probe that did not fail (or as soon as the probe completes, via `forget(task_id)`), the scope ramps: `wake_per_tick` waiters (0 = the current effective admission capacity) per spacing until none remain. A task that joins while the probe is out with no waiter behind it (the scope still due) waits one `wake_spacing_secs` from its own report, so the next tick does not send it straight back while the probe is out; a ramp that is already due is never pushed back by a joiner. A wake never bypasses admission — a live waiter goes `waiting_dependency → retry_wait` under a NEW generation (`WaitLedger.wake`, whose `resident=True` / straight-to-`running` form belongs to admission's own `resume_grant`) and is re-claimed through the lane; a parked one goes `retry_wait → queued` with `next_run_at = now` for the dispatcher to claim. The `dependency_wake` event's `to` is the state the row actually reached, `running` only on the delegated path where admission writes it |
 | a wake the store could not write is not a wake | `WaitLedger.wake` raising `TaskStoreUnavailable` says nothing about the ROW: the waiter is put back on its scope one spacing out (as a refused delegated wake is), no `dependency_wake` event is appended and `tick()` does not report it woken. Read as "the row was parked in `retry_wait`" it would instead draw the `waiting_dependency → queued` write the transition table forbids, and the popped waiter — already reported woken — would be held by nobody. A REFUSED write (row gone, terminal, or under another generation) is the opposite answer: another owner's decision, so the waiter is dropped, again with no event |
 | never infinite | `attempts > agent.dependency_max_attempts` or `now − since > agent.dependency_wait_deadline_secs` fails every waiter in the scope with the reason (`dependency_failed` event, `failed` row) and drops the schedule |
 | terminal signals | `permanent_param_error` and a reset-less `quota_exhausted` → `failed` at once; `auth_failed` → `waiting_input` (`WaitRecord.input("auth:<scope>")` — signing in is real user input) when the row is running, else `failed`. Never scheduled, never retried |
@@ -1492,17 +1754,42 @@ sweep sees it, and the row is left in the state it was reported from (`running`)
 so nothing outside that caller's own process knows a wait is in progress at all.
 `unpersisted` and `no_row` still carry the scope's `retry_at`, so a caller can
 retry locally the way the coordinator-less arm of
-`RunnerAdmission.yield_dependency` already does with an `enter_wait` that did not
-land; the sub-agent run does so only for `no_row`. A store OUTAGE is never answered
-with a park: `retry_wait` has an edge to neither `running` nor `done`, so a live
-run parked there would have its own terminal write refused too. The waiter is
+`RunnerAdmission.yield_dependency` already does with an `enter_wait` the store
+could not take (an outage); the sub-agent run does so only for a `no_row` it gets
+from a coordinator that cannot hold it (below). A store
+OUTAGE is never answered with a park: `retry_wait` has an edge to neither
+`running` nor `done`, so a live run parked there would have its own terminal
+write refused too. The waiter is
 dropped from the schedule with the verdict, because a schedule holding a waiter
 its caller was told to abandon would wake a row this coordinator never wrote.
 One consequence to keep in mind when writing a test: a `report()` for a task id
-with NO row is `no_row`, not a wait — the coordinator refuses to schedule a
-caller that holds no task row, as `shared_retry_at` already states.
+with NO row is `no_row`, not a wait, unless the caller passes `hold_rowless`.
 
-Persistence: the schedule is in memory; every entry appends
+**A live run with no row waits in memory (`hold_rowless`).** The sub-agent run
+reports a provider throttle (`rate_limited`, `concurrency_exceeded`) outside our
+own `mcp_gateway:*` scopes with `hold_rowless=True`
+(`RunEventCoordinator._dependency_verdict`); its other dependency kinds and
+the L1 rung keep `no_row`. When the answer would be `no_row` and the
+coordinator has a `wake_through` seam, the schedule keeps the waiter and answers
+`Verdict(wait)` with `state` left at the state it was reported from: the caller is
+a live run in this process that owns its work, and its wake can only come back
+through `wake_through` and admission, the path a persistent live run's wake takes.
+Nothing about that waiter is written. It gets no `dependency_wait`,
+`dependency_wake` or `dependency_failed` event and no `finish`, whether a give-up
+(its `on_fail` hook is all it gets) or a terminal signal ends it, and its later
+reports skip the store altogether.
+Whether a waiter has no row is decided under `_lock` together with the wake plan
+or the give-up it belongs to, so a `forget()` landing between the decision and the
+write cannot turn it into a row-backed one. `rebuild()` never sees it, so a
+restart forgets it together with the run. A wake the run can no longer take (it is missing from
+the pass's `live_waiters`, or the inline `wake_through` refuses) drops the waiter:
+there is no row path to fall back to. Without the seam the answer stays `no_row`.
+So on a provider throttle incognito and temporary sub-agents share the scope's ONE
+schedule, its probe, staged wake, `dependency_max_attempts` and
+`dependency_wait_deadline_secs`, instead of the in-turn ladder. Pinned by `test_dependency_coordinator.py::TestRowlessWaiter`
+and `test_runloop_rowless_throttle.py`.
+
+Persistence: the schedule is in memory; every entry of a waiter with a row appends
 `task_events(kind="dependency_wait", {signal…, retry_at, server_retry_at,
 attempts, since, state})`, every wake `dependency_wake` and every give-up
 `dependency_failed`. Both instants are the SCHEDULE's as of that report, not the
@@ -1525,7 +1812,7 @@ pump when to call `tick()`.
 `coordinator_from_config(store, agent_config, capacity=..., on_wake=...)`
 builds it from the `agent.dependency_*` keys.
 
-**Run-loop wiring (X1).** The subagent manager owns ONE coordinator (`subagent_manager/monitoring.py::taskq_coordinator`, built lazily from `agent.dependency_*` over the admission store, `capacity = manager._max_concurrent`, registered via `register_coordinator`; `current_coordinator()` / `shared_retry_at(scope)` are the read-only accessors for callers with no task row, e.g. the main chat). Two seams distinguish a LIVE run from a parked row on wake: `wake_through(task_id, generation) -> bool` is asked before the store wake — `True` means the manager owns a yielded live run and has queued its `request_resume`, so the coordinator writes only the `dependency_wake` event (`via: admission`) and admission's `resume_grant` performs the `wake_wait` under the run's own generation (one wake, one write, no stale-generation fence); `False` keeps the row path (`ledger.wake` for a waiting row, `retry_wait -> queued` for a parked one, then `on_wake`). **On the worker path the seam is asked one tick LATE, so its refusal has to requeue.** `tick()` runs on the store's writer thread, where the seam cannot be called (it touches loop-owned manager state), so it POPS the waiter and hands `wake_through` back as a callback the loop runs — committing to delegation before the answer exists. A `False` or a raise then arrives on a waiter no schedule holds, and dropping it leaves the row unwoken with nobody owning it: the live run sits on a resume event nothing will set until its deadline cancels it. `_wake_through_or_requeue` therefore returns the waiter to its scope and re-arms `retry_at` one spacing out, which is the same answer the INLINE arm reaches by testing the boolean. A scope deleted meanwhile is NOT re-created — its last waiter left and the dependency recovered. Pinned by `test_dependency_coordinator.py::test_a_refused_delegated_wake_puts_the_waiter_back_on_its_scope`, the only test in the suite a commit-and-forget delegation reds. `on_fail(task_id, reason)` is told about every waiter a deadline or the attempts cap fails from `tick()` / `report()`, so a run parked on its resume event ends instead of waiting for a grant that will never come. **Those hooks are handed to the LOOP, because the give-up is the last releaser there is.** Both `on_wake` and `on_fail` end in a loop-affine `asyncio.Event.set()` — `SubagentInfo._resume_event`, `RunnerAdmission._wakes[task_id]` — and both `report()` and `tick()` run on the store's writer thread; a `set()` made there is not delivered to a loop that never wakes to see it, and after `_fail_scope` clears the schedule nothing else will release the scope's OTHER waiters. `tick()`'s worker path already defers them as `callbacks` the loop drains, and `report()`'s give-up has no such caller, so `DependencyCoordinator._on_hook_loop` marshals any off-loop emission with `call_soon_threadsafe` onto the loop it recorded when the hooks were registered (`subscribe`, or a loop-side construction) — the door `apps/event_bus.build_broadcast_fn` uses for the same reason. Pinned by `test_dependency_coordinator.py::test_a_report_driven_give_up_releases_a_parked_run_on_the_loop`, which asserts the THREAD: a loop that happens to wake for another reason hides a lost `set()` completely. **`_lock` is the schedule's, never a write's.** `report()` and `tick()` decide under it and take a `ScopeInstant` snapshot, then run every store write and every hook with it released: one `BEGIN IMMEDIATE` waits up to `BUSY_TIMEOUT_SECS` for a competing writer, and a batch of them under `_lock` would stall every loop-side reader of the same schedule (`forget`, `recovered`, `waiters`, `next_deadline`, `shared_retry_at`) for that many timeouts, with nothing in `store.loop_thread_calls` to show it because the loop thread never reaches the store there. It is the separation `TaskStore._executor_lock` keeps for the same hazard, pinned by `test_dependency_coordinator.py::test_the_schedule_lock_is_never_held_across_a_store_write`. The pump (`taskq_pump`) calls `tick()` at `next_deadline()` via a one-shot timer, from every reaper sweep, and whenever a run parks; `forget()` is called when a run reaches a terminal state. **A fired one-shot is SPENT, and `taskq_arm_tick` cannot tell that from the handle** — asyncio runs a timer whose `when` is within `loop._clock_resolution` of now (15.625 ms wherever `monotonic()` rides the system tick, against ~1 ns on Linux), so a pass re-entering through its own handle reads `loop.time() < handle.when()` and would dedup against itself, arming nothing for the next rung; since the one-shot is the only tick between sweeps, every waiter behind that scope would then wait for a sweep, or forever in a process with no reaper. The handle is therefore cleared by `_taskq_pump_fired` BEFORE the pass runs, which states the spent-ness the timer cannot. Pinned by `test_runloop_integration.py::test_the_ramp_is_woken_when_the_pump_timer_fires_inside_the_clock_resolution`. `admission.yield_slot(..., persist=False)` is the lane-slot release for a wait the coordinator already wrote. The sub-agent run's stop recovery uses the SAME wait shape without the coordinator: `WaitRecord.dependency("session:<stop class>", source=liveness_oracle)` + `request_resume` (see [subagent.md](subagent.md) § Stop reason → state); the gateway-capacity L1 rung joins the coordinator on scope `mcp_gateway:<class>` with the ladder's delay as `retry_at`.
+**Run-loop wiring (X1).** The subagent manager owns ONE coordinator (`subagent_manager/monitoring.py::taskq_coordinator`, built lazily from `agent.dependency_*` over the admission store, `capacity = manager._max_concurrent`, registered via `register_coordinator`; `current_coordinator()` / `shared_retry_at(scope)` are the read-only accessors for callers with no task row, e.g. the main chat). Two seams distinguish a LIVE run from a parked row on wake: `wake_through(task_id, generation) -> bool` is asked before the store wake — `True` means the manager owns a yielded live run and has queued its `request_resume`, so the coordinator writes only the `dependency_wake` event (`via: admission`) and admission's `resume_grant` performs the `wake_wait` under the run's own generation (one wake, one write, no stale-generation fence); `False` keeps the row path (`ledger.wake` for a waiting row, `retry_wait -> queued` for a parked one, then `on_wake`). **On the worker path the seam is asked one tick LATE, so its refusal has to requeue.** `tick()` runs on the store's writer thread, where the seam cannot be called (it touches loop-owned manager state), so it POPS the waiter and hands `wake_through` back as a callback the loop runs — committing to delegation before the answer exists. A `False` or a raise then arrives on a waiter no schedule holds, and dropping it leaves the row unwoken with nobody owning it: the live run sits on a resume event nothing will set until its deadline cancels it. `_wake_through_or_requeue` therefore returns the waiter to its scope and re-arms `retry_at` one spacing out. The INLINE arm needs no requeue: it tests the boolean in the same tick, so a `False` keeps the row path above (`_wake_rowless`, for a waiter no row holds, drops it instead). A scope deleted meanwhile is NOT re-created — its last waiter left and the dependency recovered. Pinned by `test_dependency_coordinator.py::test_a_refused_delegated_wake_puts_the_waiter_back_on_its_scope`, the only test in the suite a commit-and-forget delegation reds. **Which waiters are live is the loop's snapshot, taken before the pass queues its `tick`** (`taskq_sweep_pass`'s `live_waiters`): a run that has yielded its slot (`_slot_released`), or one still parking (`_dependency_parking`, from just before its report is queued until `yield_slot` runs). Each entry carries `_taskq_generation or None`, the generation the park's report recorded, so a run with no row (generation 0, reported as `None`) matches its own waiter. The park's report and the pass's `tick` share the writer thread, so a report queued between the pass's expire write and its `tick`, with the provider's `retry_at` already due, is woken by that same `tick`. Read from `_slot_released` alone, the snapshot would leave that run out: its wake would take the row path into `retry_wait`, and the run would wait on a resume nothing requests until its deadline. A parking run's delegated wake that lands before `yield_slot` is refused and requeued like any other. Pinned by `test_runloop_integration.py::test_a_park_reported_inside_a_pump_pass_is_woken_through_admission`. `on_fail(task_id, reason)` is told about every waiter a deadline or the attempts cap fails from `tick()` / `report()`, so a run parked on its resume event ends instead of waiting for a grant that will never come. **Those hooks are handed to the LOOP, because the give-up is the last releaser there is.** Both `on_wake` and `on_fail` end in a loop-affine `asyncio.Event.set()` — `SubagentInfo._resume_event`, `RunnerAdmission._wakes[task_id]` — and both `report()` and `tick()` run on the store's writer thread; a `set()` made there is not delivered to a loop that never wakes to see it, and after `_fail_scope` clears the schedule nothing else will release the scope's OTHER waiters. `tick()`'s worker path already defers them as `callbacks` the loop drains, and `report()`'s give-up has no such caller, so `DependencyCoordinator._on_hook_loop` marshals any off-loop emission with `call_soon_threadsafe` onto the loop it recorded when the hooks were registered (`subscribe`, or a loop-side construction) — the door `apps/event_bus.build_broadcast_fn` uses for the same reason. Pinned by `test_dependency_coordinator.py::test_a_report_driven_give_up_releases_a_parked_run_on_the_loop`, which asserts the THREAD: a loop that happens to wake for another reason hides a lost `set()` completely. **`_lock` is the schedule's, never a write's.** `report()` and `tick()` decide under it and take a `ScopeInstant` snapshot, then run every store write and every hook with it released: one `BEGIN IMMEDIATE` waits up to `BUSY_TIMEOUT_SECS` for a competing writer, and a batch of them under `_lock` would stall every loop-side reader of the same schedule (`forget`, `recovered`, `waiters`, `next_deadline`, `shared_retry_at`) for that many timeouts, with nothing in `store.loop_thread_calls` to show it because the loop thread never reaches the store there. It is the separation `TaskStore._executor_lock` keeps for the same hazard, pinned by `test_dependency_coordinator.py::test_the_schedule_lock_is_never_held_across_a_store_write`. The pump (`taskq_pump`) calls `tick()` at `next_deadline()` via a one-shot timer, from every reaper sweep, and whenever a run parks; `forget()` is called when a run reaches a terminal state. **A fired one-shot is SPENT, and `taskq_arm_tick` cannot tell that from the handle** — asyncio runs a timer whose `when` is within `loop._clock_resolution` of now (15.625 ms wherever `monotonic()` rides the system tick, against ~1 ns on Linux), so a pass re-entering through its own handle reads `loop.time() < handle.when()` and would dedup against itself, arming nothing for the next rung; since the one-shot is the only tick between sweeps, every waiter behind that scope would then wait for a sweep, or forever in a process with no reaper. The handle is therefore cleared by `_taskq_pump_fired` BEFORE the pass runs, which states the spent-ness the timer cannot. Pinned by `test_runloop_integration.py::test_the_ramp_is_woken_when_the_pump_timer_fires_inside_the_clock_resolution`. `admission.yield_slot(..., persist=False)` is the lane-slot release for a wait the coordinator already wrote. The sub-agent run's stop recovery uses the SAME wait shape without the coordinator: `WaitRecord.dependency("session:<stop class>", source=liveness_oracle)` + `request_resume` (see [subagent.md](subagent.md) § Stop reason → state); the gateway-capacity L1 rung joins the coordinator on scope `mcp_gateway:<class>` with the ladder's delay as `retry_at`.
 
 ## Runner adapters (`adapters/runner.py`)
 
@@ -1565,11 +1852,11 @@ Persistent executions retain write-before-ack and lease-fenced settlement.
 | `lane_for(session_key, source)` | `lanes.lane_key_for(session_key)` (the ONE lane-key policy) plus the runner's launch `source`: a `cron` / `hook` root is `system` whatever its key says. Stored on the row as `params.lane` and honoured by `_lane_in_tx`. |
 | `owner_of(task_id)` | `(owner, run_id)` for a runner row id (`taskrunner:<run>[:task<N>]` → the TaskRunner run; `workflow:<run>:agent<N>` → the workflow run); the `/api/tasks/{id}/cancel` adapter routes on it: a parked row ends through `cancel_wait`, a row whose runtime is live (`starting`, `running`) cancels its run (`TaskRunner.cancel` / `WorkflowService.cancel`) -- a step is one unit of its run. |
 | `RunnerLane(cap, mode=, pinned=)` | FIFO execution gate bounded by the LIVE effective cap. `cap` is a callable read on every decision (the factory passes `SubagentManager.max_concurrent`, already the controller's clamp under the user ceiling), so the lane always SEES the current cap — but reading it is not a wake. `pump()` is the raise EDGE, called from `SubagentManager._notify_cap_raised` through the `set_cap_raise_listener` handle the gateway installs, at BOTH the manager's raise sites (`set_effective_cap`, `apply_limits`). It has to be pushed: a waiter parked while the cap was `0` holds no slot, so no `release()` of its own will ever come, and `RunnerAdmission.tick` does not pump. `pump` grants exactly the FIFO prefix the new cap allows and nothing at all while the effective cap is still `0`, so a pause keeps pausing. `set_effective_cap(n \| None)` is the lane-local override (it pumps too); `mode=fixed` pins the bound at `pinned` (or the ceiling) whatever the controller says. Waiters hold a future, nothing else; no asyncio primitive exists at import or construction. `acquire(task_id, ancestors=)` books the slot to `task_id` (`holders`) and REFUSES rather than parks when the row's own ancestry holds every slot (§ A descendant is never parked behind its own ancestor) |
-| `RunnerAdmission(store, lane=, pressure=, admit_wait_secs=, clock=, sleep=, ladder=, coordinator=)` | `accept(kind, task_id, ...)` writes the row before returning it (a `TaskStoreUnavailable` is `RunnerAdmissionRefused`: nothing accepted); an existing claimable / waiting row is returned, not duplicated (that is how a resume re-attaches) with `params.accepted_by` re-stamped to THIS incarnation (`TaskStore.restamp_accepted_by`) so the queued-orphan sweep cannot cancel a row the returning `admit` is about to park on, a terminal one gets a `~N` suffix. `admit(task_id)` runs the subagent order minus the policy refusals: pressure (`resource_status.cached_admission_check` shape) → `store.defer` + wait, a lane slot, `store.claim` → `starting`; a step that PARKED for its slot re-checks pressure at the grant and, refused, gives the slot back BEFORE the deferral's wait (a slot held through that sleep would block the lane for nothing) and defers again, because the lane does not pause on memory (the execution cap reads work evidence only, [adaptive-concurrency.md](adaptive-concurrency.md)) and the check it passed before parking is stale by then; a row cancelled meanwhile raises `RunnerTaskCancelled`. The `starting` write is a FENCE, not a mark: no handle exists until it commits, and a refusal releases the slot, requeues the row and refuses the admission (§ The claim/start boundary). A CALLER cancel delivered while `admit` waits (the pressure sleep, the lane slot, a deferred row's re-check, the `starting` write) is `admit`'s OWN to clean up: the lane slot goes back and the row is ENDED `cancelled` before the `CancelledError` is re-raised, because nothing ran under it and these kinds have no dispatcher — a row left claimable there would hold a queue place for as long as the store lives. Only two rows are its to end: one this call claimed itself (the generation it took fences the write) and one still `queued` and unleased (cancelled `only_from=queued` under the generation that read returned, so an admission that claimed it in between keeps it). `retry_wait` / `recovering` are excluded — the first can carry the operator's persisted answer, the second an attempt count, and `accept` re-attaches both on resume. `yield_dependency` owns its cancel the same way (the awaiting coroutine is the wait's only wake path in this incarnation); `waiting_input` deliberately does not. `claim_only` claims a container row without a slot, under the same fence. With no store the lane is the whole admission (legacy behaviour, never a refused run) |
+| `RunnerAdmission(store, lane=, pressure=, admit_wait_secs=, clock=, sleep=, ladder=, coordinator=)` | `accept(kind, task_id, ...)` writes the row before returning it (a `TaskStoreUnavailable` is `RunnerAdmissionRefused`: nothing accepted); an existing claimable / waiting row is returned, not duplicated (that is how a resume re-attaches) with `params.accepted_by` re-stamped to THIS incarnation (`TaskStore.restamp_accepted_by`) so the queued-orphan sweep cannot cancel a row the returning `admit` is about to park on, a terminal one gets a `~N` suffix. `admit(task_id)` runs the subagent order minus the policy refusals: pressure (`resource_status.cached_admission_check` shape) → `store.defer` + wait, a lane slot, `store.claim` → `starting`; a step that PARKED for its slot re-checks pressure at the grant and, refused, gives the slot back BEFORE the deferral's wait (a slot held through that sleep would block the lane for nothing) and defers again, because the lane does not pause on memory (the execution cap reads work evidence only, [adaptive-concurrency.md](adaptive-concurrency.md)) and the check it passed before parking is stale by then; a row cancelled meanwhile raises `RunnerTaskCancelled`. The `starting` write is a FENCE, not a mark: no handle exists until it commits, and a refusal releases the slot, requeues the row and refuses the admission (§ The claim/start boundary). A CALLER cancel delivered while `admit` waits (the pressure sleep, the lane slot, a deferred row's re-check, the `starting` write) is `admit`'s OWN to clean up: the lane slot goes back and the row is ENDED `cancelled` before the `CancelledError` is re-raised, because nothing ran under it and these kinds have no dispatcher — a row left claimable there would hold a queue place for as long as the store lives. Only two rows are its to end: one this call claimed itself (the generation it took fences the write) and one still `queued` and unleased (cancelled `only_from=queued` under the generation that read returned, so an admission that claimed it in between keeps it). `retry_wait` / `recovering` are excluded — the first can carry the operator's persisted answer, the second an attempt count, and `accept` re-attaches both on resume. A cancel that lands while the claim itself is RUNNING on the writer thread cannot stop it, and the cancel arm's read alone cannot tell that claim from another admission's, so the claim goes through `_db_owned`: the job is shielded, and once it lands its own result (the row and the generation it took) is handed to `_end_row_on_cancel`, queued on the writer from the job's done-callback so the cancel arm still awaits nothing. `accept_async` and `claim_only_async` close the same window for the row they write, and a job the writer had not started when the cancel landed writes nothing. `yield_dependency` owns its cancel the same way (the awaiting coroutine is the wait's only wake path in this incarnation); `waiting_input` deliberately does not. `claim_only` claims a container row without a slot, under the same fence. With no store the lane is the whole admission (legacy behaviour, never a refused run) |
 | `Admitted` | the claimed row's handle: `running` / `progress` / `renew` / `settle` (`done` / `fail` / `cancel`, once; releases the slot; a committed `done` of a lane-metered row calls `RunnerLane.note_done()`, which counts `settled_ok` — the completions the adaptive controller reads, exposed in `stats()` — so a fail, cancel or recovery never counts), `recovering(reason, delay_secs)` (`running → recovering`, `next_run_at`, slot released) + `reclaim()` (a fresh claim = new generation; late writes are `stale_result`) |
-| waits | `yield_dependency(handle, signal)`: coordinator `report` when one is attached (the scope's ONE schedule), else `WaitRecord.dependency` with `retry_at`; slot released, session resident; `tick()` / `signal(scope)` / the coordinator's `on_wake` resume it through capacity, and a `retry_wait`-parked row is re-claimed. Returns False when the wait ended terminal. `waiting_input(handle, tool_call_id)` ↔ `answer_input(task_id, text)` / `cancel_wait(task_id, generation=)`: the cancel is `only_from=PARKED` and, with a generation, fenced on it — False when the row is no longer the parked one the caller read, and then no wake is sent either |
+| waits | `yield_dependency(handle, signal)`: coordinator `report` when one is attached (the scope's ONE schedule), else `WaitRecord.dependency` with `retry_at`; an `enter_wait` the store cannot take (`TaskStoreUnavailable`) is waited out locally until that `retry_at`, as with no store at all, before the retry (a signal with no `retry_at` means "back off": the local wait is `dependency_backoff` over the ladder's policy at the row's own count of local waits, never an immediate re-run); a refused one (the row is another owner's or has ended) ends the step with the slot taken back and nothing re-run; a parked wait releases the slot and keeps the session resident; `tick()` / `signal(scope)` / the coordinator's `on_wake` resume it through capacity, and a `retry_wait`-parked row is re-claimed. Returns False when the wait ended terminal or was refused. `waiting_input(handle, tool_call_id)` ↔ `answer_input(task_id, text)` / `cancel_wait(task_id, generation=)`: the cancel is `only_from=PARKED` and, with a generation, fenced on it — False when the row is no longer the parked one the caller read, and then no wake is sent either |
 | `decide_recovery(handle, unit, reason)` | the ladder's L3 verdict for one stalled turn (`None` without a ladder); `recovered(unit)` clears it |
-| `adopt_orphaned_rows(store, kinds=, resume=)` | the recovery adapter for the kinds the boot reconciler stamps `awaiting_adapter`: `admitted → queued`; an unleased ACTIVE run row that `is_safe_retry` (`params.safe_retry`, or class `none` / `idempotent_key`) → `recovering` + `resume(rec)` (each gateway life that resumes a row first appends an `adopted_resume` event naming its incarnation, which `TaskStore.lost_owner_recoveries` counts once per earlier life beside the reconciler's; a row that already spent `model.RECOVERY_MAX_ATTEMPTS` (3) goes `failed` instead, with `adopted: lost_owner_limit`, the count and a readable `error`, counted in `AdoptReport.lost_owner_limit`, which `TaskRunner.adopt_task_rows` turns into a "Run not auto-resumed" notice for the paused run); not safe → `unknown_side_effect` (never re-run blind); step rows (`parent_id` set) → `failed` when safe (the run's resume re-runs them from its checkpoint) else `unknown_side_effect`; rows this incarnation still leases are skipped. It ALSO settles the `queued` rows of its kinds that a previous incarnation accepted and never claimed → `cancelled` ("never started"), counted in `AdoptReport.cancelled`: nothing ran under such a row, so `unknown_side_effect` would be a lie, and a resume is a new row anyway. The owner test is `params.accepted_by` (the accepting `TaskStore.incarnation`), NOT the lease — a queued row has never been claimed and so has no lease, and a row this incarnation just accepted, or RE-accepted (`accept` re-stamps it), is waiting for a lane slot inside a live `admit`. The cancel itself is `only_from=queued` under the generation the scan read, because the re-stamp and the `admit` that follows it are two writes and a sweep beside a live gateway can run between them. `retry_wait` / `recovering` are left alone (persisted answer, attempt count, and `recovering` is ACTIVE so the reconciler already sees it). The `queued` scan PAGES until each kind is drained (`_ADOPT_SCAN_PAGE` is a page size, never a total): `queued` is the one claimable state no other sweep reaches, so a row this sweep stops short of stays accepted with no dispatcher and no reconciler, and one restart behind a large backlog would strand it permanently. Pinned by `test_taskq_runner_adapter.py::test_adopt_pages_past_its_scan_size_so_no_queued_row_is_stranded`, the only test in the suite a capped scan reds |
+| `adopt_orphaned_rows(store, kinds=, resume=)` | the recovery adapter for the kinds the boot reconciler stamps `awaiting_adapter`: `admitted → queued`; an unleased ACTIVE run row that `is_safe_retry` (`params.safe_retry`, or class `none` / `idempotent_key`) → `recovering` + `resume(rec)` (each gateway life that resumes a row first appends an `adopted_resume` event naming its incarnation, which `TaskStore.lost_owner_recoveries` counts once per earlier life beside the reconciler's; a row that already spent `model.RECOVERY_MAX_ATTEMPTS` (3) goes `failed` instead, with `adopted: lost_owner_limit`, the count and a readable `error`, counted in `AdoptReport.lost_owner_limit`, which `TaskRunner.adopt_task_rows` turns into a "Run not auto-resumed" notice for the paused run); not safe → `unknown_side_effect` (never re-run blind); step rows (`parent_id` set) → `failed` when safe (the run's resume re-runs them from its checkpoint) else `unknown_side_effect`; rows this incarnation still leases are skipped. It ALSO settles the `queued` rows of its kinds that a previous incarnation accepted and never claimed → `cancelled` ("never started"), counted in `AdoptReport.cancelled`: nothing ran under such a row, so `unknown_side_effect` would be a lie, and a resume is a new row anyway. The owner test is `params.accepted_by` (the accepting `TaskStore.incarnation`), NOT the lease — a queued row has never been claimed and so has no lease, and a row this incarnation just accepted, or RE-accepted (`accept` re-stamps it), is waiting for a lane slot inside a live `admit`. The cancel itself is `only_from=queued` under the generation the scan read, because the re-stamp and the `admit` that follows it are two writes and a sweep beside a live gateway can run between them. `retry_wait` / `recovering` are left alone (persisted answer, attempt count, and `recovering` is ACTIVE so the reconciler already sees it). The `queued` scan PAGES until each kind is drained (`_ADOPT_SCAN_PAGE` is a page size, never a total): `queued` is the one claimable state no other sweep reaches, so a row this sweep stops short of stays accepted with no dispatcher and no reconciler, and one restart behind a large backlog would strand it permanently. Pinned by `test_taskq_runner_adapter_durability.py::test_adopt_pages_past_its_scan_size_so_no_queued_row_is_stranded`, the only test in the suite a capped scan reds |
 | `runner_admission_for(manager, cfg=, ladder=, coordinator=)` | the gateway's one-call factory over a `SubagentManager`: store getter `manager._taskq`, lane ceiling `manager.max_concurrent`, mode `agent.adaptive_concurrency_mode` (live), defer interval `agent.admit_wait_secs`. The store getter is LIVE and catches up on its own; `coordinator` is a plain field, which is why the late `attach_coordinator` below exists |
 
 The boot reconciler deliberately keeps these kinds OUT of its adapter set: it
@@ -1696,17 +1983,21 @@ container row parks and runs) and `test_workflows_agent_pool.py` (a nested
 `ctx.agent()` call is reported, not hung, and the same call runs once the
 ancestor lets go).
 
-**Every accepted row ends with an owner, a wait, or a terminal state.** The two
+**Every accepted row ends with an owner, a wait, or a terminal state.** The
 ways one could have neither, and what closes each: a caller cancel between
-`accept` and the claim (closed inside `admit` / `yield_dependency`, above), and a
-restart between them (closed by the adopter's `queued` sweep). Pinned per path —
+`accept` and the claim (closed inside `admit` / `yield_dependency`, above), a
+caller cancel while the accept or the claim is itself running on the writer
+thread (closed by `_db_owned`, above), and a restart between them (closed by the
+adopter's `queued` sweep). Pinned per path —
 `test_taskq_runner_adapter.py` (queued cancel, cancel after the grant, cancel
-after the claim, a row another owner claimed, no-store, dependency-wait cancel;
+after the claim, a cancel while the accept, the claim or `claim_only` commits, a
+cancel that beats the accept to the writer, a row another owner claimed, no-store,
+dependency-wait cancel;
 a `starting` write a REAL locked database refuses — transient and for the whole
 outage, plus `claim_only`'s — where the assertion is that the step body never
-ran; adopt over accept-only + admit-only rows, twice, and the three rows it must
-NOT touch: this incarnation's live `queued` row, a `retry_wait` row holding an
-answer, any `subagent` row), `test_workflows_agent_pool.py` and
+ran), `test_taskq_runner_adapter_durability.py` (adopt over accept-only + admit-only
+rows, twice, and the three rows it must NOT touch: this incarnation's live `queued`
+row, a `retry_wait` row holding an answer, any `subagent` row), `test_workflows_agent_pool.py` and
 `test_taskrunner_taskq.py` (the same cancel and restart cases end to end through
 `admitted_agent_fn` and `_execute_single_task`).
 
@@ -1835,7 +2126,10 @@ theirs, not the class's:
   KEPT when the store is unavailable (`retry_terminal_writes` replays it until it
   commits or is fenced), so a False is either that retry taking ownership or a
   newer generation having already ended the row, and there is nothing a caller
-  could do with it that the row does not already say.
+  could do with it that the row does not already say. A cancel that lands while
+  one of the awaited forms waits is answered by `settle_async` with the
+  synchronous `settle` before it re-raises, so the slot is released and a write
+  the cancel dropped from the writer queue is still made.
 - `Admitted.reclaim`: not a discarded boolean at all. It returns True or raises
   (`RunnerTaskCancelled` for a row that ended while it waited,
   `RunnerAdmissionRefused` from `admit`), and `execute_task`'s stall arm handles
@@ -1861,9 +2155,8 @@ get pre-queue behaviour, because these are new bounds and new results that no
 flag reverts:
 
 - The gatewayd spawn gate still bounds concurrent backend spawns at
-  `mcp_gateway.spawn_concurrency_initial` (4 by default). Before this change a
-  private/exclusive backend was bounded by nothing, so this is a NEW ceiling that
-  the fixed mode pins rather than removes. `mcp_gateway.spawn_concurrency_max`
+  `mcp_gateway.spawn_concurrency_initial` (4 by default), private/exclusive backends included; the fixed mode pins that
+  ceiling rather than removes it. `mcp_gateway.spawn_concurrency_max`
   (raised to the subagent ceiling when that is higher) bounds how far the
   controller raises it; nothing returns it to unbounded.
 - `agent.session_start_concurrency` bounds concurrent `session/new` calls, and
@@ -1911,6 +2204,8 @@ startup), so later edits require restart. Fairness settings (`lane_weights`,
 - `test_store_taskq_owner_paths.py`: the failure arms of the moved writes and of the deferral beside them, on a real store: an `append_event`, `defer`, `expedite`, `update_wait` or `wake_wait` whose `COMMIT` fails raises `TaskStoreUnavailable` and leaves the row and its events as they were; an event whose `data_json` is not JSON reads back as an empty dict, and a deferral whose `until` is unreadable counts no parked time.
 - `test_taskq_claim_fencing.py`: two real threads on separate connections, 40 rows → each row won exactly once; stale generation `finish` is a no-op with a `stale_result` event; terminal never regresses; duplicate completion no-op; cancel before/after claim and during run all end `cancelled`.
 - `test_taskq_reconcile.py`: crash at queued / admitted / running / result-written-not-acked → nothing lost, terminals kept, `admitted→queued`, class-driven recovery, cancelled never revives, idempotent; legacy import fields and idempotency.
+- `test_taskq_timeline.py`: the merge orders by time, then stream, then each stream's own order, and a concatenation of the streams fails it; the queue-only markdown has one fixed shape; a stream that is unreadable (a failing crew-log or workflow reader, no workflow service), past a bound (`tail_limit`, `scan_limit`, `kept_limit`) or without a readable time is reported on the result and in the markdown and never dropped, while the other streams still render; a run with 1,000 events is bounded before any event is converted or rendered (no `to_json` call, at most `WORKFLOW_EVENTS_MAX` data reads), the crew-log and workflow streams hand the renderer at most their bound, and an unreadable time inside or outside the kept window is counted as dropped; a credential planted in each of the three streams (a value, a nested value, a key block, a label, a value the line bound would cut, and a key block held as bytes in a value, a mapping, a list or a key) and in the row's own fields never reaches the output, and the renderer has no default scrubber; on a real crew log the reader returns only the child's `subagent/*` entries in order, finds a child dispatched before a reset in the older unit and a child whose card was dismissed, reports a dispatch the fold did not retain as `not_retained`, an absent child as absent, a child in a permanently deleted conversation as not found and a failing unit search as unavailable; a unit listing or a fold read that fails makes the real `child_record` raise `UnitSearchFailed`, and the stream renders `unavailable (read_failed)`, never an empty `ok` stream; the route refuses an app token, a non-owner user and a claimless request before reading the row, takes the configured owner, answers 404 `not_found` / `unavailable` and 503 `unavailable` with a `code`, scrubs a credential the store holds, and changes no row or event; the route table registers the timeline GET, and its path does not resolve to the detail route.
+- `test_taskq_timeline_structure.py`: tree scans pin `timeline.py` as a leaf with no scrubber and no mutating call, reaching the crew log only through `read_page` and `child_record`, with one `render_timeline` caller.
 - `test_taskq_admission_integration.py` + `test_subagent_scale_queue.py::TestDurableQueueScale`: real admission + fake worker; 2000 submissions → 2000 rows before any id returned, window ≤ 64 throughout, 2000 unique `done`, depth 0; FIFO across the window boundary; store-only cancel never starts; a queued row the drain CLAIMED and started inside `taskq_cancel_queued`'s own read is not cancelled under the spawn (the caller falls through to the live reap); a `queued` or `retry_wait` row a concurrent claim moved to a new generation inside that read is still cancelled, with no `stale_result` refusal (`test_a_stop_whose_generation_moved_under_an_unstarted_row_still_cancels`); restart with a fresh manager re-dispatches queued rows; `task_queue_enabled=false` leaves no `tasks/` directory.
 - `test_overload_integration_glue.py` (the route's own cancel pins, real store + real `RunnerAdmission` + the real handler): `cancel_wait` over every state in `STATES` — each `PARKED` one cancels, each `EXECUTING` one is 409 `not_waiting`, each terminal one is 409 `terminal`, and the three sets are asserted to partition `STATES`; and the RACE — the handler's row read held open while a real `admit` claims that row and takes it `running`, after which the cancel is refused (409 `not_waiting`, row `running`) and the live worker's own `done` still commits with no `stale_result` event.
 - `test_fairness_lanes.py`: `lane_key_for` mapping; smooth WRR is round-robin at equal weights, spreads a weight-3 lane, ties go to the oldest head, FIFO inside a lane; accept derives root / `system` / inherited lanes and never guesses an orphan's; `fetch_dispatchable_fair` interleaves lanes (and is FIFO with one lane), `children_only` and `pending_lanes`; on the real manager: 200 rows from one session, one row from another and one cron root at cap 1 → the small lane and `system` each start within three grants while the big lane stays FIFO; `lane_weights` 3:1 gives 6:2 of eight grants; `lane_weights["system"]=2` gives 4:2 of six; the child reserve on a three-level tree at cap 2 (children and resumes take the last slot, roots wait, roots fill the cap again once nothing nested is pending); a waiting parent whose child runs reserves nothing; `child_reserve=0` disables the rule; an adaptive cap of 1 is lifted to 2 for the child while a parent waits, roots still see 1, and the lift ends with the wait; no lift for a non-adaptive cap; the lift never exceeds `max_subagents`; settings clamp; no checkpoint-pause flag exists (RFC Q3); `wait_resume_granted` is immediate for a run holding its slot, times out for a yielded one, and is released by the grant event (one event per wait); `GET /api/spawn/{id}/resume` reports, holds and releases on the grant; the MCP hold re-asks after each held request, releases on `granted`, on `known=False`, on an error payload and for a chat-turn parent, and names `resume_pending` only after it observed an ungranted slot at the deadline; `spawn_sub_agents` holds until the second answer says granted and still returns the children's results.
@@ -1918,6 +2213,7 @@ startup), so later edits require restart. Fairness settings (`lane_weights`,
 - `test_taskq_nested_propagation.py` (real admission, fake worker): 3-level tree holds zero slots while unrelated work completes; one slot + waiting parents still progresses to completion; wake on the LAST child (`child_settled` events); two waking parents re-admitted one at a time; `continue` vs `fail_parent`; parent cancel cascades to live and store-only children; wait deadline fails the parent; restart preserves links, revives nothing, cancels the orphaned queued grandchild; `rebuild` wakes a parent whose children finished; a `spawn_run` (non-blocking) parent keeps its slot; yield/resume idempotent and generation-fenced.
 - `test_dependency_signals.py`: each adapter maps its real error shapes (GitHub 403 rate limit + `X-RateLimit-Reset`, 429 + `Retry-After` delay and HTTP-date, GraphQL `RATE_LIMITED`, `gh` stderr; generic 429/503 with host scope; Bedrock throttle / usage limit / auth / model-unavailable via `AcpError`); `Retry-After` and `X-RateLimit-Reset` become an exact `retry_at`; auth and parameter errors are terminal whatever the adapter said; pre-attached signals win; a raising adapter is skipped; the monitors' `_classify_cli_error` answers exactly what the shared parser does.
 - `test_dependency_coordinator.py`: five tasks on one scope → one schedule, one probe at `retry_at`, and a probe failure costs the scope ONE attempt — one per wake WAVE however wide the ramp, while a newcomer arriving mid-wave spends none of the probe budget (`dependency_max_attempts` counts probe cycles, not arrivals) and a woken waiter's failure still spends one and still exhausts the scope; two scopes: one throttled, the other's waiter completes; staged wake = probe, then capacity-sized batches per spacing, never all at once; a server `retry_at` is honoured exactly and only extends, and an unexpired one floors the backoff a headerless probe or ramp failure would otherwise shorten (the published `shared_retry_at` included), with expiry and `recovered` as its only exits, so a scope keeps its attempts for after the stated reset instead of failing its waiters early; jitter stays in `[ceiling/2, ceiling]`, where `ceiling = min(cap, base·2^(n−1))`; attempts cap and wall-clock deadline fail every waiter with the reason; `auth_failed` → `waiting_input`, `permanent_param_error` → `failed`, neither scheduled; a fresh coordinator's `rebuild()` restores the schedule, its waiters and the server floor from the rows and events, so a restart mid-throttle keeps the stated reset (a row written without the floor key restores no floor, and a restored floor still expires into the ladder); a `starting` row parks in `retry_wait` with `next_run_at` = the scope deadline and wakes to `queued`, and the verdict names that state rather than the live one; a wake the store could not WRITE keeps the waiter on its scope with no wake event and nothing reported woken, while a wake the store REFUSED drops it (also with no event); a wait that persisted NOWHERE answers `unpersisted` — no `dependency_wait` event, nothing for `rebuild()` to find, and no waiter left on the schedule; a give-up reached through `report()` on the writer thread runs its hooks ON the loop their `asyncio.Event`s belong to; and no store write of any kind is made with the schedule lock held.
+- `test_dependency_stale_wave_member.py`: with a counted wave's members still out when the next probe goes out, a late failure from one of them charges no attempt and its finish does not ramp the scope, while the new probe's own success ramps it and its failure costs one attempt; a task joining after the probe took the last waiter (a late member or a newcomer) waits one spacing before the ramp wakes it, while a joiner never holds back a ramp that is due (after the probe's success, or after a silent probe's spacing), and a joiner carrying a server reset keeps it while the probe is out.
 - `test_taskq_startup.py`: the open is off-loop and every spawn is refused typed until it attaches; a failed open keeps that refusal immediately after startup; a TRANSIENT failure (`database is locked`) is re-attempted and the store then attaches, `taskq_accept` going from the refusal reason to a committed row; the reaper sweep is what asks; the delay is `RecoveryPolicy`'s equal-jitter step over `agent.recovery_backoff_*`, nothing is armed before its deadline, and a re-open never un-attaches an open store.
 - `test_task_executor_stall_recovery.py` (real store + real `RunnerAdmission` +
   real `RecoveryLadder`, the executor driven end to end): a stall the ladder

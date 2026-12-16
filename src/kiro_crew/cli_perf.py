@@ -58,12 +58,20 @@ def _read_gateway_pid() -> int | None:
     since profiling a dead pid is worse than refusing. An indeterminate probe
     (:class:`gateway_lock.LockProbeError`) reads as "cannot confirm" and
     returns None -- fail closed, since the failure mode is profiling the wrong
-    process.
+    process. A lock positively held with its stamp hidden (``held``, a Windows
+    mandatory lock) is named from the gateway's own fresh run record for its
+    port instead, as ``kirocrew stop`` does; no fresh record returns None.
     """
     try:
         holder = gateway_lock.lock_holder(config_dir())
-    except gateway_lock.LockProbeError:
-        return None
+    except gateway_lock.LockProbeError as exc:
+        if not exc.held:
+            return None
+        # Deferred for import weight: every CLI command imports this module.
+        from kiro_crew.cli_server_peer import _recorded_gateway_pid
+        from kiro_crew.port_resolution import resolve_client_port
+
+        return _recorded_gateway_pid(resolve_client_port(None))
     if holder.pid is None or not holder.alive:
         return None
     return holder.pid
@@ -107,13 +115,29 @@ def _write_artifact(output: Path, text: str) -> bool:
     message and a nonzero exit, not a traceback over a profile that was collected
     successfully.
 
-    0o600 because a profile names code paths and file layout from the user's
-    machine; it is diagnostic data, not world-readable output.
+    Owner-only because a profile names code paths and file layout from the user's
+    machine; it is diagnostic data, not world-readable output. ``restrict_to_owner``
+    rather than ``mode=0o600``: on Windows a mode sets no DACL, so the file would
+    keep whatever its folder grants by inheritance. Where the lockdown cannot be
+    applied (a POSIX mount whose chmod fails), the profile is still written and
+    the failure logged, as before: a finished sampling run is worth more than the
+    permissions on a diagnostic file.
     """
+    # Expand a leading ``~``/``~user`` on the caller-supplied path, matching every
+    # other caller path in the CLI (cli_commands_app, cli_config, ...). Without it
+    # ``--output ~/x`` lands under a literal ``~`` dir in the CWD, not in $HOME.
+    # expanduser() raises RuntimeError for a ``~user`` naming no such account, so
+    # it runs inside the handler: an unwritable --output should cost a clear
+    # message and a nonzero exit, not a traceback over an already-collected profile.
     try:
+        output = output.expanduser()
         output.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(output, text, mode=0o600)
-    except OSError as exc:
+        # restrict_to_owner also refuses a parent that is a link. The operator
+        # names this path, so a linked parent (macOS ``/tmp``) is their layout:
+        # resolve it so the write lands where they asked instead of failing.
+        output = output.parent.resolve() / output.name
+        atomic_write(output, text, restrict_to_owner=True, restrict_on_error="warn")
+    except (OSError, RuntimeError) as exc:
         print(f"Could not write the profile to {output}: {exc}", file=sys.stderr)
         return False
     return True

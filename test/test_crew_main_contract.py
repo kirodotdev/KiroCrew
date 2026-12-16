@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from crew_log_drain import assert_drained
 
 from kiro_crew.crew_main_contract import (
     _DECISION_WORDS,
@@ -52,6 +53,7 @@ from kiro_crew.dashboard.dynamic_cards import (
     CardBudget,
     normalize_card,
 )
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 FOLD_NAMES = ("status", "usage", "approvals", "work")
 
@@ -195,9 +197,7 @@ def _reply(**data: str) -> str:
     return json.dumps({"html": LAYOUT, "data": data})
 
 
-# --------------------------------------------------------------------------
 # the provider is TOTAL: no branch can leave a field unanswered
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("unreadable", [(), *[(name,) for name in FOLD_NAMES], FOLD_NAMES])
@@ -270,9 +270,7 @@ def test_the_state_says_which_thing_is_open(lifecycle: str, state: str) -> None:
     assert build_crew_main(_reads(status=status))["state"] == state
 
 
-# --------------------------------------------------------------------------
 # absence is three-state, in words
-# --------------------------------------------------------------------------
 
 
 def test_an_unread_fold_and_an_empty_one_read_differently() -> None:
@@ -404,9 +402,7 @@ def test_a_credit_charge_is_shown_to_two_places_and_never_rounded_to_zero() -> N
     assert "e-" not in tiny
 
 
-# --------------------------------------------------------------------------
 # the model cannot reach a number
-# --------------------------------------------------------------------------
 
 
 def test_the_merge_ignores_a_derived_key_even_when_one_reaches_it() -> None:
@@ -549,9 +545,7 @@ def test_every_field_name_is_one_the_host_accepts() -> None:
         assert _FIELD_NAME.fullmatch(field), field
 
 
-# --------------------------------------------------------------------------
 # the same values as phrases, for the dashboard to render in its language
-# --------------------------------------------------------------------------
 
 _PHRASE_CASES: list[dict] = json.loads(
     (Path(__file__).parent / "fixtures" / "crew_main_phrases.json").read_text(encoding="utf-8")
@@ -660,9 +654,7 @@ def test_the_prompt_puts_the_layouts_labels_in_the_cards_language() -> None:
     assert "every label the HTML shows in ONE language" in " ".join(_ROOT_PROMPT.split())
 
 
-# --------------------------------------------------------------------------
 # whose card this is
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -694,9 +686,7 @@ def test_a_slot_with_no_local_crew_log_gets_no_card(kwargs: dict) -> None:
     assert _lifecycle()._eligible(_slot("s", **kwargs)) is False
 
 
-# --------------------------------------------------------------------------
 # root means no parent edge, and there are two places an edge can live
-# --------------------------------------------------------------------------
 
 
 class _Node:
@@ -764,7 +754,7 @@ def test_an_unseeded_tree_is_not_read_as_root_and_asks_for_a_seed(monkeypatch) -
     from kiro_crew.dashboard import state as dashboard_state
 
     asks: list[int] = []
-    monkeypatch.setattr(dashboard_state, "_request_lineage_seed", lambda: asks.append(1))
+    monkeypatch.setattr(dashboard_state, "_request_lineage_seed", lambda *_a: asks.append(1))
     monkeypatch.setattr(
         session_tree_projection,
         "projection",
@@ -819,9 +809,7 @@ def test_the_root_test_does_no_file_io(monkeypatch) -> None:
     assert is_root_session(_slot("tab", created_by="")) is True
 
 
-# --------------------------------------------------------------------------
 # end to end: the generator, the refresher and the worker
-# --------------------------------------------------------------------------
 
 
 def _wire(monkeypatch, reads: dict, replies: list[str]):
@@ -849,7 +837,7 @@ def _wire(monkeypatch, reads: dict, replies: list[str]):
 async def _settle(lifecycle) -> None:
     for task in (lifecycle.worker, lifecycle._derived_worker):
         if task is not None:
-            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 2)
+            await finished(asyncio.gather(task, return_exceptions=True), "settle", timeout=2)
 
 
 @pytest.mark.asyncio
@@ -896,7 +884,7 @@ async def test_numbers_follow_the_log_between_generations_with_no_model_call(mon
     reads["now"] = _reads(work={"items": [{"state": "accepted", "status": "done"}], "omitted": 0})
     lifecycle.notify(root, "progress")
     # Only the refresher settles: the model queue now waits out the hour.
-    await asyncio.wait_for(lifecycle._derived_worker, 2)
+    await await_until(lifecycle._derived_worker, timeout=2)
     card = (await lifecycle.read(root))["card"]
     assert card["data"]["items_done"] == "1 of 1 items accepted"
     assert card["data"][PHRASES_FIELD] == crew_main_phrases(reads["now"])
@@ -938,7 +926,7 @@ def test_the_session_folds_are_read_from_the_unit_the_slot_writes(_real_log) -> 
     emit.on_session_opened("unit-a", slot="root", agent="default", memory="global")
     emit.on_turn_started("unit-a", 1)
     emit.on_turn_completed("unit-a", 1, credits=0.5, stop_reason="end_turn")
-    assert emit.flush(10.0)
+    assert_drained()
     reads = card_lifecycle._read_card_folds("root")
     assert reads["status"]["slot"] == "root"
     assert reads["status"]["turns_completed"] == 1
@@ -947,10 +935,101 @@ def test_the_session_folds_are_read_from_the_unit_the_slot_writes(_real_log) -> 
     assert data["state"] != NOT_RECORDED
 
 
+@pytest.fixture
+def _no_eager_worker(_real_log, monkeypatch):
+    """The real emitter with the eager worker held off, so only the test moves the cell."""
+    from kiro_crew.crew_log import eager
+
+    monkeypatch.setattr(eager, "note_commit", lambda *args, **kwargs: None)
+    eager.stop_for_tests()
+    yield _real_log
+    eager.stop_for_tests()
+
+
+def _one_turn(emit, unit: str, turn: int) -> None:
+    emit.on_turn_started(unit, turn)
+    emit.on_turn_completed(unit, turn, credits=0.5, stop_reason="end_turn")
+    assert_drained()
+
+
+def test_a_refresh_reads_the_session_folds_from_the_warm_cell(
+    _no_eager_worker, monkeypatch
+) -> None:
+    # The eager folder continues the unit's session folds in memory on every committed
+    # entry, and the card re-reads its numbers on every growth. Resuming the unit from
+    # its savepoint on each of those reads repeats work the cell already holds.
+    from kiro_crew.crew_log import projection, projection_session
+
+    emit = _no_eager_worker
+    emit.on_session_opened("unit-w", slot="root", agent="default", memory="global")
+    _one_turn(emit, "unit-w", 1)
+    projection.fold_session_warm("unit-w")
+    resumed: list[str] = []
+    real_resume = projection_session._resume_from_disk
+
+    def recording(handle, wanted):
+        resumed.append(handle.id)
+        return real_resume(handle, wanted)
+
+    monkeypatch.setattr(projection_session, "_resume_from_disk", recording)
+    reads = card_lifecycle._read_card_folds("root")
+    assert reads["status"]["turns_completed"] == 1
+    assert resumed == []
+
+
+def test_a_refresh_leaves_the_warm_cell_to_the_eager_worker(_no_eager_worker) -> None:
+    # The eager worker publishes a session frame only for the folds its own pass moved.
+    # A card read that advanced or minted the cell first would leave that pass with
+    # nothing moved, so the frame for those entries would never be sent.
+    from kiro_crew.crew_log import projection
+
+    emit = _no_eager_worker
+    emit.on_session_opened("unit-e", slot="root", agent="default", memory="global")
+    _one_turn(emit, "unit-e", 1)
+    projection.fold_session_warm("unit-e")
+    _one_turn(emit, "unit-e", 2)
+    assert card_lifecycle._read_card_folds("root")["status"]["turns_completed"] == 2
+    assert "status" in projection.fold_session_warm("unit-e").changed
+
+
+def test_a_refresh_of_a_forgotten_unit_keeps_no_cell(_no_eager_worker) -> None:
+    # A closed unit's cell is forgotten once its closer is folded. A card read after
+    # that must not hold the unit warm again.
+    from kiro_crew.config.paths import data_home
+    from kiro_crew.crew_log import projection, projection_session_memo
+
+    emit = _no_eager_worker
+    emit.on_session_opened("unit-c", slot="root", agent="default", memory="global")
+    _one_turn(emit, "unit-c", 1)
+    projection.fold_session_warm("unit-c")
+    projection.forget_session_folds("unit-c")
+    assert card_lifecycle._read_card_folds("root")["status"]["turns_completed"] == 1
+    assert (str(data_home()), "unit-c") not in projection_session_memo._session_memos
+
+
+def test_a_refresh_after_growth_counts_the_new_entries(_real_log) -> None:
+    from kiro_crew.crew_log import projection
+
+    emit = _real_log
+    emit.on_session_opened("unit-g", slot="root", agent="default", memory="global")
+    emit.on_turn_started("unit-g", 1)
+    emit.on_turn_completed("unit-g", 1, stop_reason="end_turn")
+    assert_drained()
+    assert card_lifecycle._read_card_folds("root")["status"]["turns_completed"] == 1
+    emit.on_turn_started("unit-g", 2)
+    emit.on_turn_completed("unit-g", 2, stop_reason="end_turn")
+    assert_drained()
+    reads = card_lifecycle._read_card_folds("root")
+    cold = projection.fold_session("unit-g", ("status", "usage", "approvals"))
+    assert reads["status"]["turns_completed"] == 2
+    for name in ("status", "usage", "approvals"):
+        assert reads[name] == cold.projection(name).value, name
+
+
 def test_a_slot_with_no_unit_reads_not_recorded_rather_than_zero(_real_log) -> None:
     emit = _real_log
     emit.on_session_opened("unit-b", slot="other", agent="default", memory="global")
-    assert emit.flush(10.0)
+    assert_drained()
     data = build_crew_main(card_lifecycle._read_card_folds("root"))
     for field in ("state", "turns", "entries", "credits", "tokens", "approvals_open"):
         assert data[field] == NOT_RECORDED, field
@@ -981,7 +1060,7 @@ async def test_the_model_is_told_which_tools_the_log_recorded(_real_log, monkeyp
     emit.on_tool_called("unit-t", 1, name="autonudge_stop", call_id="c2")
     emit.on_tool_completed("unit-t", 1, name="autonudge_stop", call_id="c2", status="ok")
     emit.on_turn_completed("unit-t", 1, stop_reason="end_turn")
-    assert emit.flush(10.0)
+    assert_drained()
     reads = {"now": card_lifecycle._read_card_folds("root")}
     # The real log re-roots the session tree; the root gate has its own cases.
     monkeypatch.setattr(card_lifecycle, "is_root_session", lambda slot: True)
@@ -1009,7 +1088,7 @@ def test_a_tool_called_in_an_earlier_unit_of_the_slot_is_listed(_real_log) -> No
     emit.on_tool_called("unit-old", 1, name="autonudge_stop", call_id="c1")
     emit.on_tool_completed("unit-old", 1, name="autonudge_stop", call_id="c1", status="ok")
     emit.on_turn_completed("unit-old", 1, stop_reason="end_turn")
-    assert emit.flush(10.0)
+    assert_drained()
     emit.on_session_opened(
         "unit-new", slot="root", agent="default", memory="global", previous_sid="unit-old"
     )
@@ -1017,7 +1096,7 @@ def test_a_tool_called_in_an_earlier_unit_of_the_slot_is_listed(_real_log) -> No
     emit.on_tool_called("unit-new", 1, name="monitor_start", call_id="c2")
     emit.on_tool_completed("unit-new", 1, name="monitor_start", call_id="c2", status="ok")
     emit.on_turn_completed("unit-new", 1, stop_reason="end_turn")
-    assert emit.flush(10.0)
+    assert_drained()
     reads = card_lifecycle._read_card_folds("root")
     # The card's own numbers still come from the unit the slot writes now.
     assert reads["status"]["previous"] == "unit-old"
@@ -1049,7 +1128,7 @@ def test_a_chain_cut_short_never_licenses_a_never_called_claim(
     emit.on_turn_started("unit-new", 1)
     emit.on_tool_called("unit-new", 1, name="monitor_start", call_id="c1")
     emit.on_turn_completed("unit-new", 1, stop_reason="end_turn")
-    assert emit.flush(10.0)
+    assert_drained()
     sids = () if ended == "unknown" else ("unit-new",)
     chain = ChainReading(SlotChain("root", sids, ended), incomplete=incomplete)
     monkeypatch.setattr(read, "slot_chain", lambda unit: chain)
@@ -1097,18 +1176,18 @@ def test_a_unit_off_the_chain_is_not_listed_as_this_conversations(_real_log) -> 
     emit.on_turn_started("unit-orphan", 1)
     emit.on_tool_called("unit-orphan", 1, name="autonudge_stop", call_id="c0")
     emit.on_turn_completed("unit-orphan", 1, stop_reason="end_turn")
-    assert emit.flush(10.0)
+    assert_drained()
     emit.on_session_opened(
         "unit-a", slot="root", agent="default", memory="global", previous_undecided=False
     )
-    assert emit.flush(10.0)
+    assert_drained()
     emit.on_session_opened(
         "unit-b", slot="root", agent="default", memory="global", previous_sid="unit-a"
     )
     emit.on_turn_started("unit-b", 1)
     emit.on_tool_called("unit-b", 1, name="monitor_start", call_id="c1")
     emit.on_turn_completed("unit-b", 1, stop_reason="end_turn")
-    assert emit.flush(10.0)
+    assert_drained()
     reads = card_lifecycle._read_card_folds("root")
     assert reads["unit"] == "unit-b"
     record = card_lifecycle._tool_record(card_lifecycle._read_card_tools("root", reads))
@@ -1126,7 +1205,7 @@ def test_an_oldest_unit_that_does_not_state_it_is_first_is_a_gap(_real_log, flag
     emit.on_turn_started("unit-g", 1)
     emit.on_tool_called("unit-g", 1, name="monitor_start", call_id="c1")
     emit.on_turn_completed("unit-g", 1, stop_reason="end_turn")
-    assert emit.flush(10.0)
+    assert_drained()
     reads = card_lifecycle._read_card_folds("root")
     assert reads["unit"] == "unit-g"
     record = card_lifecycle._tool_record(card_lifecycle._read_card_tools("root", reads))
@@ -1141,7 +1220,7 @@ def test_the_refresh_path_never_reads_the_tool_chain(_real_log, monkeypatch) -> 
 
     emit = _real_log
     emit.on_session_opened("unit-r", slot="root", agent="default", memory="global")
-    assert emit.flush(10.0)
+    assert_drained()
 
     def forbidden(unit):
         raise AssertionError("the card fold read walked the slot chain")
@@ -1189,11 +1268,12 @@ async def test_a_log_commit_with_no_transcript_row_re_binds_the_numbers(monkeypa
     reads["now"] = _reads(work={"items": [{"state": "accepted", "status": "done"}], "omitted": 0})
     await asyncio.to_thread(lifecycle.log_grew, "other")
     await asyncio.to_thread(lifecycle.log_grew, "u")
-    for _ in range(50):
-        await asyncio.sleep(0.01)
-        card = (await lifecycle.read(root))["card"]
-        if card["data"]["items_done"] == "1 of 1 items accepted":
-            break
+
+    async def _card_items_done():
+        return (await lifecycle.read(root))["card"]["data"]["items_done"] == "1 of 1 items accepted"
+
+    await async_wait_until(_card_items_done)
+    card = (await lifecycle.read(root))["card"]
     assert card["data"]["items_done"] == "1 of 1 items accepted"
     assert card["data"]["lede"] == "Reviewing."
     assert len(prompts) == 1
@@ -1215,11 +1295,12 @@ async def test_a_workers_report_re_binds_the_conductors_numbers(monkeypatch) -> 
     await _settle(lifecycle)
     reads["now"] = _reads(work={"items": [bound], "omitted": 0})
     await asyncio.to_thread(lifecycle.log_grew, "w")
-    for _ in range(50):
-        await asyncio.sleep(0.01)
-        card = (await lifecycle.read(root))["card"]
-        if card["data"]["items_progress"].startswith("1 "):
-            break
+
+    async def _card_items_progress():
+        return (await lifecycle.read(root))["card"]["data"]["items_progress"].startswith("1 ")
+
+    await async_wait_until(_card_items_progress)
+    card = (await lifecycle.read(root))["card"]
     assert card["data"]["items_progress"] == "1 of 1 open items reporting progress"
     assert len(prompts) == 1
     await lifecycle.shutdown()

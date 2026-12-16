@@ -10,19 +10,25 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import dataclasses
+import errno
 import json
+import logging
 import socket
 import sys
 import threading
 import time
+import types
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
 from kiro_crew import cli_doctor, cli_server, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.mcp_gateway import daemon_control as dc
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="AF_UNIX listener")
 
@@ -94,7 +100,7 @@ def _daemon_on(path: Path, reply: bytes | None, *, chunked: bool = False):
                     # A stream hands back whatever is buffered, not whole frames.
                     for i in range(0, len(reply), 4):
                         conn.sendall(reply[i : i + 4])
-                        time.sleep(0.002)
+                        time.sleep(0.002)  # flake-ok: paces chunks so reads return partial frames
                 else:
                     conn.sendall(reply)
             except OSError:
@@ -154,12 +160,78 @@ class TestThePingIsARealRoundTrip:
     def test_a_daemon_that_accepts_but_never_answers_is_bounded(
         self, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """The deadline is the client's: every step of the round trip, the read the
+        daemon never answers included, is awaited under the client's own timeout.
+
+        The client's 0.2 s is recorded for every phase but enforced only on the
+        silent read. Connect, drain and close get a lost-run wait instead, so a
+        slow host that would time out connecting still reaches the read; a phase
+        awaited with no deadline is still missing from the record."""
         sock = short_sock_dir / "gw.sock"
         monkeypatch.setattr(dc, "_PING_TIMEOUT_SECS", 0.2)
-        started = time.monotonic()
+        deadlines = _ClientDeadlines(monkeypatch, lost_run=("connect", "drain", "wait_closed"))
         with _daemon_on(sock, None):
             assert dc.describe_daemon(sock) is None
-        assert time.monotonic() - started < 5.0, "the deadline is the client's"
+        assert deadlines.waits == [
+            (phase, 0.2) for phase in ("connect", "drain", "readuntil", "wait_closed")
+        ], "the deadline is the client's"
+
+
+class _ClientDeadlines:
+    """Every ``asyncio.wait_for`` the ping client makes, as ``(phase, timeout)``.
+
+    Installed as ``daemon_control``'s own ``asyncio``, so only the client's waits
+    are seen. The phase is the awaited coroutine's name (``connect``, ``drain``,
+    ``readuntil``, ``wait_closed``). While one runs, :func:`_require_deadline`
+    passes; a stall the client awaits with no deadline of its own fails by name
+    at once instead of hanging the test.
+
+    A phase named in ``lost_run`` is still recorded with the client's timeout but
+    awaited under ``FALLBACK_TIMEOUT_SECS``, for a real transport whose short
+    deadline would otherwise end the round trip before the phase under test.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, lost_run: tuple[str, ...] = ()) -> None:
+        self.waits: list[tuple[str, float]] = []
+        real_wait_for = asyncio.wait_for
+
+        async def wait_for(aw, timeout):
+            name = getattr(aw, "__qualname__", type(aw).__name__)
+            phase = name.rsplit(".", 1)[-1]
+            self.waits.append((phase, timeout))
+            previous = _UNDER_CLIENT_DEADLINE.get()
+            _UNDER_CLIENT_DEADLINE.set(True)
+            try:
+                if phase in lost_run:
+                    return await real_wait_for(aw, FALLBACK_TIMEOUT_SECS)
+                return await real_wait_for(aw, timeout)
+            finally:
+                _UNDER_CLIENT_DEADLINE.set(previous)
+
+        proxy = types.ModuleType("asyncio")
+        proxy.__dict__.update(vars(asyncio))
+        proxy.wait_for = wait_for
+        proxy._records_deadlines = True
+        monkeypatch.setattr(dc, "asyncio", proxy)
+
+
+_UNDER_CLIENT_DEADLINE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_UNDER_CLIENT_DEADLINE", default=False
+)
+
+
+def _require_deadline(phase: str) -> None:
+    """Fail by name when the client awaits ``phase`` outside its own deadline.
+
+    Enforced only while :class:`_ClientDeadlines` is installed.
+    """
+    if getattr(dc.asyncio, "_records_deadlines", False) and not _UNDER_CLIENT_DEADLINE.get():
+        raise AssertionError(f"the ping client awaited {phase} with no deadline of its own")
+
+
+async def _stall(phase: str) -> None:
+    _require_deadline(phase)
+    await asyncio.sleep(3600)
 
 
 class _Writer:
@@ -180,14 +252,14 @@ class _Writer:
 
     async def drain(self) -> None:
         if self._drain_stalls:
-            await asyncio.sleep(3600)
+            await _stall("drain")
 
     def close(self) -> None:
         self.closed = True
 
     async def wait_closed(self) -> None:
         if self._close_stalls:
-            await asyncio.sleep(3600)
+            await _stall("wait_closed")
 
 
 def _double_transport(
@@ -213,7 +285,7 @@ def _double_transport(
     async def connect(path, **kw):
         holder["path"] = str(path)
         if connect_stalls:
-            await asyncio.sleep(3600)
+            await _stall("connect")
         if connect_raises is not None:
             raise connect_raises
         reader = asyncio.StreamReader()
@@ -269,9 +341,15 @@ class TestThePingContractOnEveryPlatform:
     ) -> None:
         monkeypatch.setattr(dc, "_PING_TIMEOUT_SECS", 0.05)
         _double_transport(monkeypatch, reply=json.dumps(_pong()).encode() + b"\n", **{stall: True})
-        started = time.monotonic()
+        deadlines = _ClientDeadlines(monkeypatch)
         assert dc.describe_daemon(tmp_path / "gw.sock") is None
-        assert time.monotonic() - started < 5.0, f"{stall} is not bounded"
+        # The stalled phase is the last one awaited under the budget; a stalled
+        # drain still closes the writer under it too.
+        phases = {
+            "connect_stalls": ("connect",),
+            "drain_stalls": ("connect", "drain", "wait_closed"),
+        }[stall]
+        assert deadlines.waits == [(p, 0.05) for p in phases], f"{stall} is not bounded"
 
     def test_a_reply_that_never_arrives_is_bounded(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -279,9 +357,25 @@ class TestThePingContractOnEveryPlatform:
         """Accepted, drained, then silence: the read carries its own deadline."""
         monkeypatch.setattr(dc, "_PING_TIMEOUT_SECS", 0.05)
         _double_transport(monkeypatch, reply=None, eof=False)
-        started = time.monotonic()
+        doubled_connect = dc.transport.connect
+
+        async def connect(path, **kw):
+            reader, writer = await doubled_connect(path, **kw)
+            silent_readuntil = reader.readuntil
+
+            async def readuntil(separator=b"\n"):
+                _require_deadline("readuntil")
+                return await silent_readuntil(separator)
+
+            reader.readuntil = readuntil
+            return reader, writer
+
+        monkeypatch.setattr(dc.transport, "connect", connect)
+        deadlines = _ClientDeadlines(monkeypatch)
         assert dc.describe_daemon(tmp_path / "gw.sock") is None
-        assert time.monotonic() - started < 5.0
+        assert deadlines.waits == [
+            (phase, 0.05) for phase in ("connect", "drain", "readuntil", "wait_closed")
+        ]
 
     def test_a_stalled_close_does_not_swallow_the_answer(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -292,10 +386,12 @@ class TestThePingContractOnEveryPlatform:
         _double_transport(
             monkeypatch, reply=json.dumps(_pong(pid=4321)).encode() + b"\n", close_stalls=True
         )
-        started = time.monotonic()
+        deadlines = _ClientDeadlines(monkeypatch)
         info = dc.describe_daemon(tmp_path / "gw.sock")
         assert info is not None and info.pid == 4321
-        assert time.monotonic() - started < 5.0, "the close wait is bounded"
+        assert deadlines.waits == [
+            (phase, 0.05) for phase in ("connect", "drain", "readuntil", "wait_closed")
+        ], "the close wait is bounded"
 
 
 class TestThePingRefusesWhatItCannotAttribute:
@@ -362,7 +458,7 @@ class TestTheWindowsStopPathIsReachable:
 
     def _windows_daemon(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
-        monkeypatch.setattr(dc, "_ping", lambda p: _pong(pid=9999))
+        monkeypatch.setattr(dc, "_ping_detailed", lambda p: ("ok", _pong(pid=9999)))
         monkeypatch.setattr(
             platform_compat,
             "process_command_line",
@@ -397,7 +493,16 @@ class TestTheWindowsStopPathIsReachable:
     def test_the_doctor_reports_the_revision(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
     ) -> None:
-        """The in-app diagnosis an operator needs: which daemon, whose code."""
+        """The in-app diagnosis an operator needs: which daemon, whose code.
+
+        The install side is pinned to a git revision. ``code_fingerprint()`` is
+        cached per process, and on a POSIX runner with ``IS_WINDOWS`` set its
+        first call takes the mtime rule (no trusted git), which puts the two
+        sides on different rules and turns the mismatch into "another install".
+        """
+        import kiro_crew.code_fingerprint as fp_mod
+
+        monkeypatch.setattr(fp_mod, "code_fingerprint", lambda: "b4cf148542b8e6a5")
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
         monkeypatch.setattr(
             dc, "_ping_detailed", lambda p: ("ok", _pong(pid=9999, fingerprint="old-checkout"))
@@ -431,7 +536,7 @@ class TestConfiguredSocketPath:
         socket must not make them report "absent" for a running daemon."""
         seen: list[Path] = []
         monkeypatch.setattr(dc, "configured_socket_path", lambda: Path("/srv/crew/custom.sock"))
-        monkeypatch.setattr(dc, "_ping", lambda p: seen.append(p) or None)
+        monkeypatch.setattr(dc, "_ping_detailed", lambda p: seen.append(p) or ("absent", None))
         assert dc.describe_daemon() is None
         assert dc.stop_daemon() == "absent"
         assert seen == [Path("/srv/crew/custom.sock")] * 2
@@ -439,14 +544,14 @@ class TestConfiguredSocketPath:
 
 class TestStopDaemon:
     def test_absent(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        monkeypatch.setattr(dc, "_ping", lambda p: None)
+        monkeypatch.setattr(dc, "_ping_detailed", lambda p: ("absent", None))
         assert dc.stop_daemon(tmp_path / "gw.sock") == "absent"
 
     def test_refuses_to_signal_a_pid_that_is_not_gatewayd(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """A forged pong cannot aim a SIGTERM at an arbitrary process."""
-        monkeypatch.setattr(dc, "_ping", lambda p: _pong(pid=1))
+        monkeypatch.setattr(dc, "_ping_detailed", lambda p: ("ok", _pong(pid=1)))
         monkeypatch.setattr(platform_compat, "process_command_line", lambda pid: "/sbin/init")
         killed: list[int] = []
         monkeypatch.setattr(
@@ -458,7 +563,7 @@ class TestStopDaemon:
     def test_a_daemon_that_reported_no_start_token_is_not_signalled(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        monkeypatch.setattr(dc, "_ping", lambda p: _pong(pid=9999, start_time=""))
+        monkeypatch.setattr(dc, "_ping_detailed", lambda p: ("ok", _pong(pid=9999, start_time="")))
         monkeypatch.setattr(
             platform_compat,
             "process_command_line",
@@ -475,7 +580,9 @@ class TestStopDaemon:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """POSIX kill_pid_pinned has no handle to hold; the compare is here."""
-        monkeypatch.setattr(dc, "_ping", lambda p: _pong(pid=9999, start_time="1000"))
+        monkeypatch.setattr(
+            dc, "_ping_detailed", lambda p: ("ok", _pong(pid=9999, start_time="1000"))
+        )
         monkeypatch.setattr(
             platform_compat,
             "process_command_line",
@@ -493,7 +600,7 @@ class TestStopDaemon:
     def test_a_pid_recycled_between_ping_and_signal_is_not_signalled(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        monkeypatch.setattr(dc, "_ping", lambda p: _pong(pid=9999))
+        monkeypatch.setattr(dc, "_ping_detailed", lambda p: ("ok", _pong(pid=9999)))
         monkeypatch.setattr(
             platform_compat,
             "process_command_line",
@@ -507,7 +614,7 @@ class TestStopDaemon:
     def test_sigterms_and_waits_for_the_lock(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        monkeypatch.setattr(dc, "_ping", lambda p: _pong(pid=9999))
+        monkeypatch.setattr(dc, "_ping_detailed", lambda p: ("ok", _pong(pid=9999)))
         monkeypatch.setattr(
             platform_compat,
             "process_command_line",
@@ -529,10 +636,37 @@ class TestStopDaemon:
             (9999, "1000", platform_compat.SIGTERM)
         ], "SIGTERM through the start-time-pinned kill, never SIGKILL: the drain reaps the pool"
 
+    @pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])
+    def test_a_stop_reaps_the_backend_record_only_on_windows(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, windows: bool
+    ) -> None:
+        """Windows SIGTERM is TerminateProcess: gatewayd never drained its pool."""
+        monkeypatch.setattr(dc, "_ping_detailed", lambda p: ("ok", _pong(pid=9999)))
+        monkeypatch.setattr(
+            platform_compat,
+            "process_command_line",
+            lambda pid: "python -m kiro_crew.mcp_gateway.gatewayd",
+        )
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        monkeypatch.setattr(platform_compat, "process_start_time", lambda pid: "1000")
+        monkeypatch.setattr(platform_compat, "kill_pid_pinned", lambda pid, start, sig: True)
+        monkeypatch.setattr(dc.transport, "singleton_lock_free", lambda p: True)
+        monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: False)
+        reap = AsyncMock(return_value=1)
+        monkeypatch.setattr(dc.backend_record, "reap", reap)
+        assert dc.stop_daemon(tmp_path / "gw.sock") == "stopped"
+        if windows:
+            reap.assert_awaited_once_with(
+                Path(f"{tmp_path / 'gw.sock'}.backends"),
+                reason="TerminateProcess skips gatewayd's drain on Windows",
+            )
+        else:
+            reap.assert_not_awaited()
+
     def test_a_slow_drain_is_reported_not_forced(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        monkeypatch.setattr(dc, "_ping", lambda p: _pong(pid=9999))
+        monkeypatch.setattr(dc, "_ping_detailed", lambda p: ("ok", _pong(pid=9999)))
         monkeypatch.setattr(
             platform_compat,
             "process_command_line",
@@ -545,7 +679,7 @@ class TestStopDaemon:
         assert dc.stop_daemon(tmp_path / "gw.sock", wait_secs=0.2) == "draining"
 
     def test_permission_error(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        monkeypatch.setattr(dc, "_ping", lambda p: _pong(pid=9999))
+        monkeypatch.setattr(dc, "_ping_detailed", lambda p: ("ok", _pong(pid=9999)))
         monkeypatch.setattr(
             platform_compat,
             "process_command_line",
@@ -568,6 +702,7 @@ class TestCliStopTakesTheDaemonDown:
             ("draining", "draining"),
             ("denied", "No permission to stop the MCP gateway daemon"),
             ("unverified", "left it alone"),
+            ("unreachable", "Could not reach the MCP gateway daemon"),
             ("absent", None),
         ],
     )
@@ -581,6 +716,59 @@ class TestCliStopTakesTheDaemonDown:
             assert out == ""
         else:
             assert fragment in out
+
+    def _stop_over(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **kw) -> list[int]:
+        """Run the CLI stop over a doubled transport; the pids it signalled."""
+        # Only the two timeout cases wait on it; the others end before any await.
+        monkeypatch.setattr(dc, "_PING_TIMEOUT_SECS", 0.05)  # flake-ok: the bound under test
+        monkeypatch.setattr(dc, "configured_socket_path", lambda: tmp_path / "gw.sock")
+        killed: list[int] = []
+        monkeypatch.setattr(
+            platform_compat, "kill_pid_pinned", lambda pid, start, sig: killed.append(pid) or True
+        )
+        _double_transport(monkeypatch, **kw)
+        cli_server._stop_mcp_gateway_daemon()
+        return killed
+
+    @pytest.mark.parametrize(
+        ("kw", "outcome"),
+        [
+            ({"connect_raises": PermissionError(errno.EACCES, "denied")}, dc.PROBE_CONNECT_ERROR),
+            ({"connect_stalls": True}, dc.PROBE_CONNECT_TIMEOUT),
+            ({"reply": None, "eof": False}, dc.PROBE_RESPONSE_TIMEOUT),
+            ({"reply": b'{"type":"pong"'}, dc.PROBE_CONNECTION_LOST),
+        ],
+    )
+    def test_a_daemon_the_probe_could_not_reach_is_reported_not_read_as_absent(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        caplog: pytest.LogCaptureFixture,
+        tmp_path: Path,
+        kw,
+        outcome,
+    ) -> None:
+        """A daemon may still run behind it: one line, one WARNING naming the outcome."""
+        with caplog.at_level(logging.WARNING, logger=dc.__name__):
+            assert self._stop_over(monkeypatch, tmp_path, **kw) == [], "nothing is signalled"
+        out = capsys.readouterr().out
+        assert out.count("\n") == 1 and "Could not reach the MCP gateway daemon" in out
+        warnings = [r.getMessage() for r in caplog.records if r.name == dc.__name__]
+        assert len(warnings) == 1 and f"({outcome})" in warnings[0]
+
+    def test_nothing_listening_stays_silent(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        caplog: pytest.LogCaptureFixture,
+        tmp_path: Path,
+    ) -> None:
+        """Most stops find no daemon, so verified absence prints and logs nothing."""
+        gone = FileNotFoundError(errno.ENOENT, "gone")
+        with caplog.at_level(logging.WARNING, logger=dc.__name__):
+            assert self._stop_over(monkeypatch, tmp_path, connect_raises=gone) == []
+        assert capsys.readouterr().out == ""
+        assert [r for r in caplog.records if r.name == dc.__name__] == []
 
     def test_the_service_path_stops_the_daemon_too(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -771,6 +959,10 @@ class TestDoctorSaysNotRunningOnlyForVerifiedAbsence:
         from kiro_crew.doctor_checks.mcp import _DAEMON_PROBE_REASONS
 
         assert set(_DAEMON_PROBE_REASONS) == dc.PROBE_OUTCOMES - {dc.PROBE_OK, dc.PROBE_ABSENT}
+        unreachable = {
+            k for k, (label, _) in _DAEMON_PROBE_REASONS.items() if label == "unreachable"
+        }
+        assert unreachable == dc._UNREACHABLE_OUTCOMES, "the stop and Doctor agree on unreachable"
 
     def test_the_detailed_result_carries_outcome_and_no_endpoint(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

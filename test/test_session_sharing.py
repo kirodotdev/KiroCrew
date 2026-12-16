@@ -8,17 +8,29 @@ fresh processes — and that fallback to legacy path works correctly.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew import subagent
 from kiro_crew.acp.runtime import AcpRuntimeDead
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import AcpEvent
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_CODEX,
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
+    ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_STRANDS,
+)
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
 from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 # ``SubagentManager.spawn`` refuses -- registering no task -- while the host
 # looks short of memory, which is the runner's state, not this test's input.
@@ -34,47 +46,26 @@ def _close_subagent_managers(close_subagent_managers) -> None:
 # ``_isolate_subagents_dir`` fixture in ``conftest.py`` — no per-file fixture needed.
 
 
-async def _wait_until_done(info, *, timeout: float = 30.0) -> None:
+async def _wait_until_done(info) -> None:
     """Wait for a spawned subagent to finish, deterministically.
 
-    ``manager.spawn`` runs the subagent as a background asyncio task that flips
-    ``info.done`` once ``_run`` completes. Sleeping a fixed amount races that
-    task under load — the source of the intermittent
-    ``test_shared_session_cleanup_destroys_handle`` failure (``info.done`` still
-    ``False`` when the assertion ran). Polling ``info.done`` against a deadline
-    is race-free: it returns as soon as the task settles and only fails if the
-    task genuinely never completes.
+    ``info.done`` flips in a background task, so a fixed sleep races it under load;
+    polling against a deadline does not.
     """
-    loop = asyncio.get_event_loop()
-    deadline = loop.time() + timeout
-    while not info.done:
-        if loop.time() >= deadline:
-            raise AssertionError(
-                f"subagent {info.id} did not complete within {timeout}s"
-            )
-        await asyncio.sleep(0.01)
+    await async_wait_until(
+        lambda: info.done, describe=lambda: f"subagent {info.id} has not completed"
+    )
 
 
-async def _wait_until_awaited(mock_attr, label: str, *, timeout: float = 30.0) -> None:
+async def _wait_until_awaited(mock_attr, label: str) -> None:
     """Wait for an async mock to have been awaited, deterministically.
 
-    Companion to :func:`_wait_until_done`, for assertions about TEARDOWN rather
-    than completion. ``info.done`` flips inside ``_run_inner``, but the
-    shared-session teardown that reaches ``handle.destroy()`` runs strictly
-    afterwards — the ``asyncio.wait_for`` future in ``_run`` has to resolve, then
-    its cleanup awaits ``provider.shutdown()``. So ``_wait_until_done``
-    returning does NOT imply teardown has happened, and asserting on it
-    immediately races the completion task in exactly the way the fixed sleep did
-    before #574 — that fix made the ``info.done`` half deterministic and left
-    this half racing. Polling the await against a deadline closes it: it returns
-    as soon as teardown lands, and still fails if teardown never happens.
+    For TEARDOWN assertions: ``handle.destroy()`` runs after ``info.done`` flips, so
+    :func:`_wait_until_done` returning does NOT mean teardown has happened.
     """
-    loop = asyncio.get_event_loop()
-    deadline = loop.time() + timeout
-    while not mock_attr.await_count:
-        if loop.time() >= deadline:
-            raise AssertionError(f"{label} was not awaited within {timeout}s")
-        await asyncio.sleep(0.01)
+    await async_wait_until(
+        lambda: mock_attr.await_count, describe=lambda: f"{label} has not been awaited"
+    )
 
 
 def _mock_sessions(*, sharing_eligible: bool = True) -> MagicMock:
@@ -146,6 +137,9 @@ def _cfg_patch(session_sharing: bool = True):
     cfg.agent.session_sharing = session_sharing
     cfg.agent.spawn_min_memory_gb = 0  # disable memory check
     cfg.agent.subagent_cwd_allowed_roots = ["~/workspace", "~/workplace"]
+    cfg.agent.acp_backend = ACP_BACKEND_KIRO
+    # The factory's selection: a pin comes back as itself, nothing pinned as "".
+    cfg.acp_effective_model = MagicMock(side_effect=lambda _agent, model, **_kw: model or "")
     return patch("kiro_crew.subagent.KiroCrewConfig.load", return_value=cfg)
 
 
@@ -154,10 +148,21 @@ class TestSessionSharingDecision:
 
     def test_private_crew_target_cannot_share_a_global_parent(self):
         sessions = _mock_sessions(sharing_eligible=True)
-        manager = SubagentManager(sessions=sessions, ctx_builder=_mock_ctx_builder_auto(), is_yolo=lambda: True)
+        manager = SubagentManager(
+            sessions=sessions, ctx_builder=_mock_ctx_builder_auto(), is_yolo=lambda: True
+        )
         from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
-        execution = ExecutionContext("review", MemoryStoreRef("member-review", "review"), "member", "kirocrew")
-        info = SubagentInfo(id="private-review", task="review", parent_session_key="dashboard:global", memory_store="member-review", execution_context=execution)
+
+        execution = ExecutionContext(
+            "review", MemoryStoreRef("member-review", "review"), "member", "kirocrew"
+        )
+        info = SubagentInfo(
+            id="private-review",
+            task="review",
+            parent_session_key="dashboard:global",
+            memory_store="member-review",
+            execution_context=execution,
+        )
         with _cfg_patch(session_sharing=True):
             assert manager._should_use_session_sharing(info) is False
         sessions.is_session_sharing_eligible.assert_not_called()
@@ -225,11 +230,11 @@ class TestSessionSharingDecision:
 
         from kiro_crew.subagent import SubagentInfo
 
-        # model override forces CC path
         info = SubagentInfo(
-            id="test4", task="hello",
+            id="test4",
+            task="hello",
             parent_session_key="dashboard:slot1",
-            model="opus-4",
+            allowed_tools=["read"],
         )
         with _cfg_patch(session_sharing=True):
             result = manager._should_use_session_sharing(info)
@@ -251,6 +256,276 @@ class TestSessionSharingDecision:
         with _cfg_patch(session_sharing=True):
             result = manager._should_use_session_sharing(info)
         assert result is False
+
+
+#: A model id no catalog lists, so every harness takes it as its own pin.
+_PIN = "pin-model-x"
+
+
+def _pinned_parent(sessions: MagicMock, backend: str = ACP_BACKEND_KIRO, **caps: bool) -> MagicMock:
+    """Give *sessions* a live parent on *backend*, and a shared session that records its model.
+
+    The parent answers only the capability question (``capabilities``), as a real
+    provider does; *caps* overrides one answer for a harness that lacks it.
+    """
+    sessions.get_provider = MagicMock(
+        return_value=SimpleNamespace(
+            capabilities=dataclasses.replace(capabilities_for(backend), **caps)
+        )
+    )
+    runtime = sessions.get_subagent_runtime.return_value
+    runtime.acp_backend = backend
+    handle = runtime.create_session.return_value
+    handle.available_models = [{"modelId": _PIN}]
+    handle.model_pin_refused = ""
+    handle.set_model = AsyncMock()
+    return handle
+
+
+def _pin_cfg_patch(*, inherited_effort: str = "", role_model: str = "", role_effort: str = ""):
+    """``_cfg_patch`` with the three config answers a pinned start reads."""
+    cfg = MagicMock()
+    cfg.agent.session_sharing = True
+    cfg.agent.spawn_min_memory_gb = 0
+    cfg.agent.subagent_cwd_allowed_roots = ["~/workspace", "~/workplace"]
+    cfg.agent.role_models = {"subagent": role_model} if role_model else {}
+    cfg.agent.role_efforts = {"subagent": role_effort} if role_effort else {}
+    cfg.agent.acp_backend = ACP_BACKEND_KIRO
+    cfg.resolve_session_effort = MagicMock(return_value=inherited_effort)
+    # The factory's selection: an in-scope pin comes back as itself.
+    cfg.acp_effective_model = MagicMock(side_effect=lambda _agent, model, **_kw: model)
+    return patch("kiro_crew.subagent.KiroCrewConfig.load", return_value=cfg)
+
+
+class TestPinnedModelSharing:
+    """A run started on a model shares its parent's runtime where that runtime
+    can put one session on it, and takes a process of its own everywhere else."""
+
+    @staticmethod
+    def _manager(sessions: MagicMock) -> SubagentManager:
+        return SubagentManager(
+            sessions=sessions, ctx_builder=_mock_ctx_builder_auto(), is_yolo=lambda: True
+        )
+
+    @staticmethod
+    def _info(**kwargs) -> SubagentInfo:
+        kwargs.setdefault("agent", "kirocrew")
+        return SubagentInfo(id="pinned", task="t", parent_session_key="dashboard:slot1", **kwargs)
+
+    @pytest.mark.parametrize(
+        "backend",
+        [
+            pytest.param(ACP_BACKEND_KIRO, id="kiro"),
+            pytest.param(ACP_BACKEND_CODEX, id="codex"),
+            pytest.param(ACP_BACKEND_KAS, id="kas"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "pin",
+        [
+            pytest.param({"model": _PIN}, id="per-spawn"),
+            pytest.param({"routed_model": _PIN}, id="routed"),
+        ],
+    )
+    def test_a_pinned_run_shares_on_a_per_session_model_backend(self, backend, pin):
+        sessions = _mock_sessions(sharing_eligible=True)
+        _pinned_parent(sessions, backend)
+        with _pin_cfg_patch() as load:
+            plan = self._manager(sessions)._sharing_plan(self._info(**pin), cfg=load.return_value)
+        assert plan.shared is True
+        assert plan.eff_model == _PIN
+
+    def test_a_role_model_shares_like_a_per_spawn_one(self):
+        sessions = _mock_sessions(sharing_eligible=True)
+        _pinned_parent(sessions)
+        with _pin_cfg_patch(role_model=_PIN) as load:
+            plan = self._manager(sessions)._sharing_plan(self._info(), cfg=load.return_value)
+        assert (plan.eff_model, plan.shared) == (_PIN, True)
+
+    def test_a_backend_without_the_capability_takes_a_dedicated_process(self):
+        """Sharing-eligible is not enough: the per-session model is its own answer."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        _pinned_parent(sessions, takes_model_per_session=False)
+        manager = self._manager(sessions)
+        with _pin_cfg_patch() as load:
+            cfg = load.return_value
+            assert manager._sharing_plan(self._info(model=_PIN), cfg=cfg).shared is False
+            # The same run without its model would share, so the pin is the reason.
+            assert manager._sharing_plan(self._info(), cfg=cfg).shared is True
+
+    def test_a_parent_that_cannot_answer_takes_a_dedicated_process(self):
+        """A double with no capability record reads as every capability withheld."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        with _pin_cfg_patch() as load:
+            assert (
+                self._manager(sessions)
+                ._sharing_plan(self._info(model=_PIN), cfg=load.return_value)
+                .shared
+                is False
+            )
+
+    @pytest.mark.parametrize(
+        "effort",
+        [
+            pytest.param({"info": {"reasoning_effort": "high"}}, id="per-spawn-effort"),
+            pytest.param({"cfg": {"role_effort": "high"}}, id="role-effort"),
+            pytest.param({"cfg": {"inherited_effort": "high"}}, id="config-default-effort"),
+        ],
+    )
+    def test_an_effort_with_the_model_pin_keeps_the_dedicated_start(self, effort):
+        """A level is applied when a process starts, never to a session that joins one."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        _pinned_parent(sessions)
+        with _pin_cfg_patch(**effort.get("cfg", {})) as load:
+            plan = self._manager(sessions)._sharing_plan(
+                self._info(model=_PIN, **effort.get("info", {})), cfg=load.return_value
+            )
+        assert plan.shared is False
+
+    @pytest.mark.parametrize(
+        "effort",
+        [
+            pytest.param({"info": {"reasoning_effort": "high"}}, id="per-spawn-effort"),
+            pytest.param({"cfg": {"role_effort": "high"}}, id="role-effort"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("model", "dropped"),
+        [
+            pytest.param("claude-haiku-4.5", True, id="takes-no-effort"),
+            pytest.param("claude-sonnet-5.5", False, id="takes-effort"),
+        ],
+    )
+    def test_a_level_the_runs_own_process_would_drop_pins_nothing(self, effort, model, dropped):
+        """The run (and the receipt) read the verdict off the loop; the admission
+        probe, which has none, keeps pricing the start dedicated."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        _pinned_parent(sessions)
+        manager = self._manager(sessions)
+        with _pin_cfg_patch(**effort.get("cfg", {})) as load:
+            cfg = load.return_value
+            info = self._info(model=model, **effort.get("info", {}))
+            probe = manager._sharing_plan(info, cfg=cfg)
+            drop = subagent._dedicated_start_drops_effort(info, probe, ACP_BACKEND_KIRO)
+            plan = manager._sharing_plan(info, cfg=cfg, effort_dropped=bool(drop))
+        assert (probe.shared, probe.reason) == (False, "a reasoning-effort pin")
+        assert (bool(drop), plan.shared) == (dropped, dropped)
+        assert (plan.eff_model, plan.eff_effort) == (model, "high")
+
+    def test_an_unpinned_run_whose_default_model_drops_the_level_shares(self):
+        sessions = _mock_sessions(sharing_eligible=True)
+        _pinned_parent(sessions)
+        manager = self._manager(sessions)
+        info = self._info(reasoning_effort="high")
+        with (
+            _pin_cfg_patch() as load,
+            patch("kiro_crew.session._session_model", return_value="claude-haiku-4.5"),
+        ):
+            cfg = load.return_value
+            probe = manager._sharing_plan(info, cfg=cfg)
+            drop = subagent._dedicated_start_drops_effort(info, probe, ACP_BACKEND_KIRO)
+            plan = manager._sharing_plan(info, cfg=cfg, effort_dropped=bool(drop))
+        assert "claude-haiku-4.5" in drop
+        assert (plan.eff_model, plan.shared) == ("", True)
+
+    @pytest.mark.parametrize(
+        ("start_backend", "require"),
+        [
+            pytest.param(ACP_BACKEND_STRANDS, (), id="launch-effort-backend"),
+            pytest.param(ACP_BACKEND_OPENCODE, (), id="advertised-levels-backend"),
+            pytest.param(ACP_BACKEND_KIRO, ("kas",), id="required-run"),
+            pytest.param(None, (), id="unresolved-backend"),
+        ],
+    )
+    def test_a_level_the_runs_own_process_may_apply_keeps_the_dedicated_start(
+        self, start_backend, require
+    ):
+        """Judged on the harness that process starts on, not the parent's."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        _pinned_parent(sessions)
+        info = self._info(model="claude-haiku-4.5", reasoning_effort="high", require=require)
+        with _pin_cfg_patch() as load:
+            plan = self._manager(sessions)._sharing_plan(info, cfg=load.return_value)
+            assert subagent._dedicated_start_drops_effort(info, plan, start_backend) == ""
+        assert plan.shared is False
+
+    @pytest.mark.asyncio
+    async def test_a_run_whose_level_would_be_dropped_starts_on_the_shared_arm(self, caplog):
+        sessions = _mock_sessions(sharing_eligible=True)
+        handle = _pinned_parent(sessions)
+        handle.available_models = [{"modelId": "claude-haiku-4.5"}]
+        manager = self._manager(sessions)
+        caplog.set_level("WARNING", logger="kiro_crew.subagent")
+        with (
+            _pin_cfg_patch(role_effort="high"),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
+            info = manager.spawn(
+                "t", parent_session_key="dashboard:slot1", model="claude-haiku-4.5"
+            )
+            await _wait_until_done(info)
+
+        assert info._session_sharing is True
+        sessions.get_or_create.assert_not_awaited()
+        said = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.subagent"]
+        assert [m for m in said if "reasoning effort 'high' will not be applied" in m] == [
+            f"reasoning effort 'high' will not be applied (session subagent:{info.id}) — the "
+            "model or harness the sub-agent resolves to takes no effort level, so it runs on "
+            "its parent's runtime"
+        ]
+
+    def test_a_kept_run_owns_its_process_whatever_its_model(self):
+        """``spawn_continue`` of a shared pinned child resumes on a dedicated process,
+        where the same pin is applied by the same function."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        _pinned_parent(sessions)
+        with _pin_cfg_patch() as load:
+            plan = self._manager(sessions)._sharing_plan(
+                self._info(model=_PIN, keep=True), cfg=load.return_value
+            )
+        assert (plan.eff_model, plan.shared) == (_PIN, False)
+
+    @pytest.mark.asyncio
+    async def test_the_shared_session_is_put_on_the_pinned_model(self):
+        sessions = _mock_sessions(sharing_eligible=True)
+        handle = _pinned_parent(sessions)
+        manager = self._manager(sessions)
+        with _pin_cfg_patch(), patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+            info = manager.spawn("t", parent_session_key="dashboard:slot1", model=_PIN)
+            await _wait_until_done(info)
+
+        assert info._session_sharing is True
+        sessions.get_or_create.assert_not_awaited()
+        handle.set_model.assert_awaited_once_with(_PIN)
+        assert info.requested_model == _PIN
+
+    @pytest.mark.asyncio
+    async def test_an_unpinned_shared_session_is_sent_no_model(self):
+        sessions = _mock_sessions(sharing_eligible=True)
+        handle = _pinned_parent(sessions)
+        manager = self._manager(sessions)
+        with _pin_cfg_patch(), patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+            info = manager.spawn("t", parent_session_key="dashboard:slot1")
+            await _wait_until_done(info)
+
+        assert info._session_sharing is True
+        handle.set_model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_model_write_that_fails_keeps_the_shared_session(self):
+        """As on a dedicated start: the run goes on, on the model the session has."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        handle = _pinned_parent(sessions)
+        handle.set_model = AsyncMock(side_effect=RuntimeError("write refused"))
+        manager = self._manager(sessions)
+        with _pin_cfg_patch(), patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+            info = manager.spawn("t", parent_session_key="dashboard:slot1", model=_PIN)
+            await _wait_until_done(info)
+
+        assert info._session_sharing is True
+        assert not info.error
+        sessions.get_or_create.assert_not_awaited()
 
 
 class TestSessionSharingSpawn:
@@ -295,6 +570,7 @@ class TestSessionSharingSpawn:
         async def stream(*args, **kwargs):
             worker = sessions.get_or_create.call_args.args[0]
             from kiro_crew.execution_context import read_session_execution
+
             published = await asyncio.to_thread(read_session_execution, worker, required=True)
             assert published.store.store_id == store
             observed.append(worker)
@@ -303,9 +579,13 @@ class TestSessionSharingSpawn:
 
         provider.stream.side_effect = stream
         try:
-            info = manager.spawn("Read private context", parent_session_key=parent, memory_store=store)
+            info = manager.spawn(
+                "Read private context", parent_session_key=parent, memory_store=store
+            )
             assert info is not None
-            await asyncio.wait_for(asyncio.gather(*list(manager._tasks.values())), timeout=10)
+            await await_until(
+                asyncio.gather(*list(manager._tasks.values())), what="every subagent task finishes"
+            )
             assert info.done and not info.error, info.error
             assert observed == [f"subagent:{info.id}"]
         finally:
@@ -368,15 +648,15 @@ class TestSessionSharingSpawn:
             is_yolo=lambda: True,
         )
 
-        with _cfg_patch(session_sharing=True), \
-             patch("kiro_crew.subagent.Stats"), \
-             patch("kiro_crew.subagent.sel"):
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
             info = manager.spawn("test task", parent_session_key="dashboard:slot1")
             assert info is not None
-            # Wait for the subagent to complete
             await _wait_until_done(info)
 
-        # Verify runtime.create_session was called (not get_or_create)
         sessions.get_subagent_runtime.assert_awaited_once()
         assert sessions.get_subagent_runtime.await_args.args == ("dashboard:slot1",)
         runtime = await sessions.get_subagent_runtime("dashboard:slot1")
@@ -394,10 +674,14 @@ class TestSessionSharingSpawn:
             is_yolo=lambda: True,
         )
 
-        with _cfg_patch(session_sharing=True), \
-             patch("kiro_crew.subagent.Stats"), \
-             patch("kiro_crew.subagent.sel"), \
-             patch("kiro_crew.messaging.identity.publish_turn_identity", new_callable=AsyncMock) as publish:
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch(
+                "kiro_crew.messaging.identity.publish_turn_identity", new_callable=AsyncMock
+            ) as publish,
+        ):
             info = manager.spawn("test task", parent_session_key="dashboard:slot1")
             await _wait_until_done(info)
 
@@ -435,10 +719,13 @@ class TestSessionSharingSpawn:
                 return ""
             raise identity_error
 
-        with patch(
-            "kiro_crew.subagent.asyncio.to_thread",
-            AsyncMock(side_effect=fail_identity_write),
-        ), patch("kiro_crew.subagent.update_state", side_effect=OSError("disk full")):
+        with (
+            patch(
+                "kiro_crew.subagent.asyncio.to_thread",
+                AsyncMock(side_effect=fail_identity_write),
+            ),
+            patch("kiro_crew.subagent.update_state", side_effect=OSError("disk full")),
+        ):
             provider = await manager._create_shared_session(
                 info,
                 "subagent:shared-persist-fail",
@@ -535,9 +822,11 @@ class TestSessionSharingSpawn:
             is_yolo=lambda: True,
         )
 
-        with _cfg_patch(session_sharing=True), \
-             patch("kiro_crew.subagent.Stats"), \
-             patch("kiro_crew.subagent.sel"):
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
             info = manager.spawn("test task", parent_session_key="dashboard:slot1")
             await _wait_until_done(info)
 
@@ -554,6 +843,52 @@ class TestSessionSharingSpawn:
         await _wait_until_awaited(handle.destroy, "handle.destroy")
 
     @pytest.mark.asyncio
+    async def test_a_shared_shutdown_that_never_returns_still_frees_the_slot(self):
+        """The slot is released once the bounded shutdown wait runs out."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        manager = SubagentManager(
+            sessions=sessions,
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+        shutdown_started = asyncio.Event()
+        shutdown_cancelled = asyncio.Event()
+
+        async def _shutdown_that_never_returns(_provider):
+            shutdown_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                shutdown_cancelled.set()
+                raise
+
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.subagent._RESET_TIMEOUT", 0.2),
+            patch.object(AcpSessionProvider, "shutdown", _shutdown_that_never_returns),
+        ):
+            info = manager.spawn("test task", parent_session_key="dashboard:slot1")
+            await _wait_until_done(info)
+            await async_wait_until(
+                shutdown_started.is_set, describe=lambda: "the shared shutdown never started"
+            )
+            await async_wait_until(
+                lambda: manager._running_count == 0 and info.id not in manager._tasks,
+                describe=lambda: f"slot still held: running={manager._running_count}",
+            )
+            await async_wait_until(
+                shutdown_cancelled.is_set, describe=lambda: "the hung shutdown was not cancelled"
+            )
+
+        # Cancelling the teardown's shutdown spends no recovery budget.
+        assert not info._cancel_retry_used
+        # A completed run keeps its clean record; the unfinished close is logged.
+        assert info.outcome == "completed"
+        assert not info.error
+
+    @pytest.mark.asyncio
     async def test_legacy_path_when_sharing_off(self):
         """When session_sharing=False, legacy get_or_create path is used."""
         sessions = _mock_sessions(sharing_eligible=True)
@@ -563,9 +898,11 @@ class TestSessionSharingSpawn:
             is_yolo=lambda: True,
         )
 
-        with _cfg_patch(session_sharing=False), \
-             patch("kiro_crew.subagent.Stats"), \
-             patch("kiro_crew.subagent.sel"):
+        with (
+            _cfg_patch(session_sharing=False),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
             info = manager.spawn("test task", parent_session_key="dashboard:slot1")
             await _wait_until_done(info)
 
@@ -582,10 +919,7 @@ class TestSessionSharingFallback:
     async def test_fallback_on_runtime_dead(self):
         """When runtime dies during create_session, falls back to legacy path."""
         sessions = _mock_sessions(sharing_eligible=True)
-        # Make get_subagent_runtime raise AcpRuntimeDead
-        sessions.get_subagent_runtime = AsyncMock(
-            side_effect=AcpRuntimeDead("process died")
-        )
+        sessions.get_subagent_runtime = AsyncMock(side_effect=AcpRuntimeDead("process died"))
 
         manager = SubagentManager(
             sessions=sessions,
@@ -593,17 +927,52 @@ class TestSessionSharingFallback:
             is_yolo=lambda: True,
         )
 
-        with _cfg_patch(session_sharing=True), \
-             patch("kiro_crew.subagent.Stats"), \
-             patch("kiro_crew.subagent.sel"):
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
             info = manager.spawn("test task", parent_session_key="dashboard:slot1")
             await _wait_until_done(info)
 
-        # Should have fallen back to get_or_create
         sessions.get_or_create.assert_awaited()
-        # Flags should be reset
         assert info._session_sharing is False
         assert info._shared_provider is None
+
+    @pytest.mark.asyncio
+    async def test_scope_admission_timeout_ends_the_start_without_a_dedicated_process(self):
+        """A companion spawn whose systemd scope was not admitted in time is
+        congestion of the user manager: the attempt ends naming it, with no
+        dedicated process (another scope on the same manager) and no L3 count."""
+        from kiro_crew.acp.runtime import AcpScopeAdmissionTimeout
+
+        sessions = _mock_sessions(sharing_eligible=True)
+        sessions.get_subagent_runtime = AsyncMock(
+            side_effect=AcpScopeAdmissionTimeout(
+                "systemd did not move the agent process (PID 4242) into its scope "
+                "kirocrew-rt-test.scope within 60s"
+            )
+        )
+        ladder = MagicMock()
+        manager = SubagentManager(
+            sessions=sessions,
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.recovery.ladder.default_ladder", return_value=ladder),
+        ):
+            info = manager.spawn("test task", parent_session_key="dashboard:slot1")
+            await _wait_until_done(info)
+
+        ladder.observe_failure.assert_not_called()
+        sessions.get_or_create.assert_not_awaited()
+        assert "start_timeout:" in info.error, info.error
+        assert "kirocrew-rt-test.scope" in info.error, info.error
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("eligible", [True, False], ids=["fallback", "dedicated-arm"])
@@ -632,9 +1001,11 @@ class TestSessionSharingFallback:
 
         manager._ensure_dedicated_start_priced = _reprice  # type: ignore[method-assign]
 
-        with _cfg_patch(session_sharing=True), \
-             patch("kiro_crew.subagent.Stats"), \
-             patch("kiro_crew.subagent.sel"):
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
             info = manager.spawn("test task", parent_session_key="dashboard:slot1")
             await _wait_until_done(info)
 
@@ -648,9 +1019,7 @@ class TestSessionSharingFallback:
         mock_runtime = MagicMock()
         mock_runtime.is_alive.return_value = True
         mock_runtime.pid = 99999
-        mock_runtime.create_session = AsyncMock(
-            side_effect=RuntimeError("session limit reached")
-        )
+        mock_runtime.create_session = AsyncMock(side_effect=RuntimeError("session limit reached"))
         sessions.get_subagent_runtime = AsyncMock(return_value=mock_runtime)
 
         manager = SubagentManager(
@@ -659,13 +1028,14 @@ class TestSessionSharingFallback:
             is_yolo=lambda: True,
         )
 
-        with _cfg_patch(session_sharing=True), \
-             patch("kiro_crew.subagent.Stats"), \
-             patch("kiro_crew.subagent.sel"):
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
             info = manager.spawn("test task", parent_session_key="dashboard:slot1")
             await _wait_until_done(info)
 
-        # Should have fallen back to get_or_create
         sessions.get_or_create.assert_awaited()
         assert info._session_sharing is False
 
@@ -701,10 +1071,69 @@ class TestSessionSharingReaper:
         with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
             await manager._force_reap("reap1", info, 1800.0)
 
-        # shutdown called on the shared provider
         mock_provider.shutdown.assert_awaited_once()
-        # reset NOT called (no dedicated process to kill)
+        # No dedicated process to kill, so no reset.
         sessions.reset.assert_not_awaited()
+        assert info._reap_started is True
+        assert "reap1" not in manager._reaps_in_flight
+
+    @pytest.mark.asyncio
+    async def test_force_reap_finishes_when_the_shared_shutdown_never_returns(self):
+        """A hung shared shutdown is cut at the bound, and the reap finishes and frees the run."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        manager = SubagentManager(
+            sessions=sessions,
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+        shutdown_cancelled = asyncio.Event()
+
+        async def _shutdown_that_never_returns():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                shutdown_cancelled.set()
+                raise
+
+        mock_provider = MagicMock()
+        mock_provider.shutdown = _shutdown_that_never_returns
+        info = SubagentInfo(
+            id="reap-hung",
+            task="long task",
+            parent_session_key="dashboard:slot1",
+            _session_sharing=True,
+            _shared_provider=mock_provider,
+        )
+        run_task = MagicMock(done=MagicMock(return_value=False))
+        manager._agents["reap-hung"] = info
+        manager._tasks["reap-hung"] = run_task
+
+        with (
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.subagent._RESET_TIMEOUT", 0.2),
+        ):
+            reap = asyncio.ensure_future(manager._force_reap("reap-hung", info, 1800.0))
+            try:
+                await async_wait_until(
+                    reap.done, describe=lambda: "the reap is still awaiting the shared shutdown"
+                )
+            finally:
+                reap.cancel()
+            reap.result()
+            await async_wait_until(
+                shutdown_cancelled.is_set, describe=lambda: "the hung shutdown was not cancelled"
+            )
+
+        # The run task is cancelled and its slot freed once the bound runs out.
+        run_task.cancel.assert_called_once()
+        assert "reap-hung" not in manager._tasks
+        assert "reap-hung" not in manager._reaps_in_flight
+        assert info.done is True
+        # No process of this run's is left and the runtime is the parent's, so the
+        # cut shutdown is not a kill failure that would hold the conversation.
+        assert not info._kill_unconfirmed
+        assert "kill failed" not in (info.error or "")
 
     @pytest.mark.asyncio
     async def test_force_reap_legacy_calls_reset(self):
@@ -731,8 +1160,9 @@ class TestSessionSharingReaper:
         with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
             await manager._force_reap("reap2", info, 1800.0)
 
-        # Legacy path: reset called
         sessions.reset.assert_awaited_once()
+        assert sessions.reset.await_args.args[0] == "subagent:reap2"
+        assert info._reap_started is True
 
 
 class TestSessionSharingMultiAgent:
@@ -751,9 +1181,11 @@ class TestSessionSharingMultiAgent:
         # Disable stagger so both spawns start immediately
         manager._spawn_stagger_secs = 0.0
 
-        with _cfg_patch(session_sharing=True), \
-             patch("kiro_crew.subagent.Stats"), \
-             patch("kiro_crew.subagent.sel"):
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
             info1 = manager.spawn("task A", parent_session_key="dashboard:slot1")
             info2 = manager.spawn("task B", parent_session_key="dashboard:slot1")
             await _wait_until_done(info1)
@@ -769,6 +1201,56 @@ class TestSessionSharingMultiAgent:
         assert calls[1].args[0] == "dashboard:slot1"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("host", ["parent", "companion"])
+    @pytest.mark.parametrize(
+        ("backend", "second_shares"), [(ACP_BACKEND_CODEX, False), (ACP_BACKEND_KIRO, True)]
+    )
+    async def test_a_codex_process_takes_no_subagent_once_one_has_left_it(
+        self, host, backend, second_shares
+    ):
+        """codex's ``session/close`` leaves the closed session's MCP fleet running.
+
+        So once a subagent has left a codex process, the parent's next subagent
+        gets a process of its own instead of adding another fleet there. On the
+        parent's own process and on a companion alike; kiro-cli keeps sharing.
+        """
+        sessions = _mock_sessions(sharing_eligible=True)
+        runtime = sessions.get_subagent_runtime.return_value
+        runtime.acp_backend = backend
+        runtime.subagent_departed = False
+        if host == "parent":
+            parent_client = MagicMock(spec=AcpSessionProvider)
+            parent_client._runtime = runtime
+            sessions.get_provider.return_value = MagicMock(client=parent_client)
+        else:
+            sessions._subagent_runtimes = {"dashboard:slot1": runtime}
+        manager = SubagentManager(
+            sessions=sessions,
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+        # The second spawn follows the first inside the stagger window, which would
+        # queue it and return a placeholder that never completes.
+        manager._spawn_stagger_secs = 0.0
+
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
+            first = manager.spawn("task A", parent_session_key="dashboard:slot1")
+            await _wait_until_done(first)
+            handle = runtime.create_session.return_value
+            await _wait_until_awaited(handle.destroy, "handle.destroy")
+            second = manager.spawn("task B", parent_session_key="dashboard:slot1")
+            await _wait_until_done(second)
+
+        assert first._session_sharing is True
+        assert second._session_sharing is second_shares
+        assert runtime.create_session.await_count == (2 if second_shares else 1)
+        assert sessions.get_or_create.await_count == (0 if second_shares else 1)
+
+    @pytest.mark.asyncio
     async def test_two_subagents_different_parents_get_separate_runtimes(self):
         """Subagents from different parents call get_subagent_runtime with their own key."""
         sessions = _mock_sessions(sharing_eligible=True)
@@ -780,9 +1262,11 @@ class TestSessionSharingMultiAgent:
         )
         manager._spawn_stagger_secs = 0.0
 
-        with _cfg_patch(session_sharing=True), \
-             patch("kiro_crew.subagent.Stats"), \
-             patch("kiro_crew.subagent.sel"):
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
             info1 = manager.spawn("task A", parent_session_key="dashboard:slot1")
             info2 = manager.spawn("task B", parent_session_key="dashboard:slot2")
             await _wait_until_done(info1)
@@ -805,9 +1289,11 @@ class TestSessionSharingMultiAgent:
             is_yolo=lambda: True,
         )
 
-        with _cfg_patch(session_sharing=True), \
-             patch("kiro_crew.subagent.Stats"), \
-             patch("kiro_crew.subagent.sel"):
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
             info = manager.spawn("test task", parent_session_key="dashboard:slot1")
             await _wait_until_done(info)
 
@@ -831,14 +1317,12 @@ class TestSessionSharingParentReset:
         cfg = KiroCrewConfig.load()
         sm = SessionManager(cfg)
 
-        # Simulate a subagent runtime being registered
         mock_runtime = MagicMock()
         mock_runtime.is_alive.return_value = True
         mock_runtime.kill = AsyncMock()
         sm._subagent_runtimes["dashboard:slot1"] = mock_runtime
         sm._subagent_runtime_locks["dashboard:slot1"] = asyncio.Lock()
 
-        # Call release_subagent_runtime
         await sm.release_subagent_runtime("dashboard:slot1")
 
         # Runtime should be killed
@@ -856,8 +1340,7 @@ class TestSessionSharingParentReset:
         cfg = KiroCrewConfig.load()
         sm = SessionManager(cfg)
 
-        # Should not raise
-        await sm.release_subagent_runtime("nonexistent:key")
+        assert await sm.release_subagent_runtime("nonexistent:key") is False
 
     @pytest.mark.asyncio
     async def test_release_subagent_runtime_handles_kill_failure(self):
@@ -873,9 +1356,7 @@ class TestSessionSharingParentReset:
         sm._subagent_runtimes["dashboard:slot1"] = mock_runtime
         sm._subagent_runtime_locks["dashboard:slot1"] = asyncio.Lock()
 
-        # Should not raise despite kill() failing
         await sm.release_subagent_runtime("dashboard:slot1")
-        # Entry should still be cleaned up
         assert "dashboard:slot1" not in sm._subagent_runtimes
 
     @pytest.mark.asyncio
@@ -893,7 +1374,6 @@ class TestSessionSharingParentReset:
         sm._subagent_runtimes["dashboard:slot1"] = mock_runtime
         sm._subagent_runtime_locks["dashboard:slot1"] = asyncio.Lock()
 
-        # Mock the _sessions dict for agent lookup
         mock_session = MagicMock()
         mock_session.agent = "kirocrew"
         sm._sessions["dashboard:slot1"] = mock_session
@@ -929,8 +1409,10 @@ class TestSessionSharingParentReset:
                 return True
 
         monkeypatch.setattr("kiro_crew.acp.runtime.AcpRuntime", _LiveRuntime)
-        await sm.get_subagent_runtime("dashboard:slot1")
+        fresh = await sm.get_subagent_runtime("dashboard:slot1")
 
+        assert isinstance(fresh, _LiveRuntime)
+        assert sm._subagent_runtimes["dashboard:slot1"] is fresh
         dead.kill.assert_awaited_once()
         assert dead.kill.await_args.kwargs.get("reason")
 
@@ -947,8 +1429,10 @@ class TestSessionSharingParentReset:
         sm._subagent_runtimes["dashboard:slot1"] = runtime
         sm._subagent_runtime_locks["dashboard:slot1"] = asyncio.Lock()
 
-        await sm.release_subagent_runtime("dashboard:slot1")
+        released = await sm.release_subagent_runtime("dashboard:slot1")
 
+        assert released is True
+        assert "dashboard:slot1" not in sm._subagent_runtimes
         runtime.kill.assert_awaited_once()
         assert runtime.kill.await_args.kwargs.get("reason")
 
@@ -968,7 +1452,7 @@ class TestSessionSharingParentReset:
         calls = {"n": 0}
 
         class _FlakyRuntime:
-            def __init__(self, agent=None):
+            def __init__(self, agent=None, background_qos=False):
                 self._alive = False
 
             async def spawn(self, start_priority=None):
@@ -1003,7 +1487,7 @@ class TestSessionSharingParentReset:
         calls = {"n": 0}
 
         class _DeadRuntime:
-            def __init__(self, agent=None):
+            def __init__(self, agent=None, background_qos=False):
                 pass
 
             async def spawn(self, start_priority=None):
@@ -1069,7 +1553,7 @@ class TestSessionSharingParentReset:
         await asyncio.sleep(0)
         assert events == [f"queued:{START_QUEUE_COMPANION}"]
         lock.release()
-        runtime = await asyncio.wait_for(waiter, timeout=5)
+        runtime = await await_until(waiter, what="the queued runtime start acquires the lock")
         assert runtime.is_alive()
         assert events == [
             f"queued:{START_QUEUE_COMPANION}",
@@ -1115,3 +1599,235 @@ class TestSessionSharingParentReset:
         else:
             await sm.get_subagent_runtime("taskrunner:run", start_priority=StartPriority.FOREGROUND)
         assert seen == [StartPriority.FOREGROUND]
+
+
+class TestSharedSessionCliDefaultModel:
+    """A shared sub-agent on a KAS parent starts on kiro-cli's ``chat.defaultModel``
+    for its own folder when Crew pins its agent no model."""
+
+    def _manager(self, monkeypatch, *, backend: str, agent_model: str = ""):
+        sessions = _mock_sessions(sharing_eligible=True)
+        sessions._cfg.acp_effective_model = MagicMock(return_value=agent_model)
+        manager = SubagentManager(
+            sessions=sessions, ctx_builder=_mock_ctx_builder_auto(), is_yolo=lambda: True
+        )
+        runtime = sessions.get_subagent_runtime.return_value
+        runtime.acp_backend = backend
+        runtime.create_session.return_value.set_model = AsyncMock()
+        read_dirs: list[object] = []
+
+        def _cli_default(work_dir=None):
+            read_dirs.append(work_dir)
+            return "cli-default-model"
+
+        monkeypatch.setattr("kiro_crew.acp.kas_cli_settings.kiro_cli_default_model", _cli_default)
+        return manager, sessions, runtime, read_dirs
+
+    @staticmethod
+    def _info(name: str) -> SubagentInfo:
+        return SubagentInfo(
+            id=name, task="t", parent_session_key="dashboard:slot1", cwd="/work/child"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("agent_model", ["", "auto"])
+    async def test_an_unpinned_kas_sub_agent_inherits_its_folders_cli_default(
+        self, monkeypatch, agent_model
+    ):
+        from kiro_crew.acp.types import ACP_BACKEND_KAS
+
+        manager, sessions, runtime, read_dirs = self._manager(
+            monkeypatch, backend=ACP_BACKEND_KAS, agent_model=agent_model
+        )
+        info = self._info("kas-cli-default")
+        provider = await manager._create_shared_session(info, "subagent:kas-cli-default", "kc")
+        handle = runtime.create_session.return_value
+        assert handle.set_model.await_args_list == [((("cli-default-model",)), {"inherit": True})]
+        assert read_dirs == ["/work/child"]
+        sessions._cfg.acp_effective_model.assert_called_once_with(
+            "kc", None, namespace=capabilities_for(ACP_BACKEND_KAS).model_id_namespace
+        )
+        assert info._shared_provider is provider
+        await provider.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_late_adopted_kas_sub_agent_inherits_it_too(self, monkeypatch):
+        from kiro_crew.acp.types import ACP_BACKEND_KAS
+
+        manager, _sessions, runtime, read_dirs = self._manager(monkeypatch, backend=ACP_BACKEND_KAS)
+        late = MagicMock(session_id="late-session", memory_mode="persistent")
+        late.set_model = AsyncMock()
+        adopted: list[bool] = []
+
+        async def _timeout_then_adopt(**kwargs):
+            adopted.append(await kwargs["late_adopter"](late))
+            raise RuntimeError("session/new timed out")
+
+        runtime.create_session.side_effect = _timeout_then_adopt
+        info = self._info("kas-late")
+        with pytest.raises(RuntimeError):
+            await manager._create_shared_session(info, "subagent:kas-late", "kc")
+        assert adopted == [True]
+        assert late.set_model.await_args_list == [((("cli-default-model",)), {"inherit": True})]
+        assert read_dirs == ["/work/child"]
+        await info._late_start_provider.shutdown()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("backend", [ACP_BACKEND_KIRO, ACP_BACKEND_CODEX])
+    @pytest.mark.parametrize("agent_model", ["", "spec-model"])
+    async def test_other_backends_send_nothing(self, monkeypatch, backend, agent_model):
+        manager, sessions, runtime, read_dirs = self._manager(
+            monkeypatch, backend=backend, agent_model=agent_model
+        )
+        provider = await manager._create_shared_session(
+            self._info("other-parent"), "subagent:other-parent", "kc"
+        )
+        runtime.create_session.return_value.set_model.assert_not_awaited()
+        sessions._cfg.acp_effective_model.assert_not_called()
+        assert read_dirs == []
+        await provider.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_model_crew_pins_is_applied(self, monkeypatch):
+        manager, sessions, runtime, read_dirs = self._manager(
+            monkeypatch, backend=ACP_BACKEND_KAS, agent_model="spec-model"
+        )
+
+        def _resolve(*args, **kwargs):
+            # Reading agent files must not block the event loop.
+            with pytest.raises(RuntimeError, match="no running event loop"):
+                asyncio.get_running_loop()
+            return "spec-model"
+
+        sessions._cfg.acp_effective_model.side_effect = _resolve
+        apply_model = AsyncMock()
+        monkeypatch.setattr("kiro_crew.agent_sdk.drivers.acp.apply_configured_model", apply_model)
+        provider = await manager._create_shared_session(
+            self._info("kas-spec-model"), "subagent:kas-spec-model", "kc"
+        )
+        apply_model.assert_awaited_once_with(
+            runtime.create_session.return_value, "spec-model", backend=ACP_BACKEND_KAS
+        )
+        sessions._cfg.acp_effective_model.assert_called_once_with(
+            "kc", None, namespace=capabilities_for(ACP_BACKEND_KAS).model_id_namespace
+        )
+        assert read_dirs == []
+        await provider.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_runs_own_pin_is_not_replaced_by_the_cli_default(self, monkeypatch):
+        """The pin was applied in the bind; the inherited default must not follow it."""
+        from kiro_crew.acp.types import ACP_BACKEND_KAS
+
+        manager, sessions, runtime, read_dirs = self._manager(
+            monkeypatch, backend=ACP_BACKEND_KAS, agent_model="spec-model"
+        )
+        info = self._info("kas-run-pin")
+        info.requested_model = "run-pin"
+        with patch("kiro_crew.subagent._apply_shared_start_model", AsyncMock()):
+            provider = await manager._create_shared_session(info, "subagent:kas-run-pin", "kc")
+        runtime.create_session.return_value.set_model.assert_not_awaited()
+        sessions._cfg.acp_effective_model.assert_not_called()
+        assert read_dirs == []
+        await provider.shutdown()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("resolution_fails", [False, True])
+    async def test_a_failed_crew_pin_still_starts_without_a_cli_default(
+        self, monkeypatch, resolution_fails
+    ):
+        manager, sessions, runtime, read_dirs = self._manager(
+            monkeypatch, backend=ACP_BACKEND_KAS, agent_model="spec-model"
+        )
+        if resolution_fails:
+            sessions._cfg.acp_effective_model.side_effect = OSError("agent unreadable")
+        apply_model = AsyncMock(side_effect=RuntimeError("model not served"))
+        monkeypatch.setattr("kiro_crew.agent_sdk.drivers.acp.apply_configured_model", apply_model)
+        info = self._info("kas-pin-refused")
+        provider = await manager._create_shared_session(info, "subagent:kas-pin-refused", "kc")
+        assert info._shared_provider is provider
+        assert apply_model.await_count == (0 if resolution_fails else 1)
+        runtime.create_session.return_value.set_model.assert_not_awaited()
+        assert read_dirs == []
+        await provider.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_cli_default_still_starts_the_sub_agent(self, monkeypatch):
+        from kiro_crew.acp.types import ACP_BACKEND_KAS
+
+        manager, _sessions, runtime, _read_dirs = self._manager(
+            monkeypatch, backend=ACP_BACKEND_KAS
+        )
+        handle = runtime.create_session.return_value
+        handle.set_model.side_effect = RuntimeError("model not served")
+        info = self._info("kas-refused")
+        provider = await manager._create_shared_session(info, "subagent:kas-refused", "kc")
+        handle.set_model.assert_awaited_once_with("cli-default-model", inherit=True)
+        assert info._shared_provider is provider
+        await provider.shutdown()
+
+
+class TestPlacementLogLine:
+    """Each run logs once, at INFO, whether it shares and, when it does not, why."""
+
+    @staticmethod
+    def _placements(caplog) -> list[str]:
+        said = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.subagent"]
+        return [m for m in said if " session shared" in m or " session dedicated" in m]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "sharing, expected",
+        [
+            pytest.param(True, "session shared: on the parent's runtime", id="shared"),
+            pytest.param(
+                False, "session dedicated: agent.session_sharing is off", id="setting-off"
+            ),
+        ],
+    )
+    async def test_a_run_names_its_placement(self, caplog, sharing, expected):
+        manager = SubagentManager(
+            sessions=_mock_sessions(sharing_eligible=True),
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+        caplog.set_level("INFO", logger="kiro_crew.subagent")
+        with (
+            _cfg_patch(session_sharing=sharing),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
+            info = manager.spawn("test task", parent_session_key="dashboard:slot1")
+            await _wait_until_done(info)
+
+        assert self._placements(caplog) == [f"Subagent {info.id} {expected}"]
+
+    @pytest.mark.parametrize(
+        "info_kwargs, eligible, reason",
+        [
+            pytest.param({}, True, "", id="shared"),
+            pytest.param({"keep": True}, True, "a kept or continued run", id="keep"),
+            pytest.param({"reasoning_effort": "high"}, True, "a reasoning-effort pin", id="effort"),
+            pytest.param({}, False, "the parent session cannot share its runtime", id="parent"),
+            pytest.param(
+                {"allowed_tools": ["read"]}, True, "allowed_tools or bare spawn", id="cc-spawn"
+            ),
+        ],
+    )
+    def test_the_plan_says_why_it_does_not_share(self, info_kwargs, eligible, reason):
+        manager = SubagentManager(
+            sessions=_mock_sessions(sharing_eligible=eligible),
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+        info = SubagentInfo(
+            id="why",
+            task="t",
+            parent_session_key="dashboard:slot1",
+            agent="kirocrew",
+            **info_kwargs,
+        )
+        with _pin_cfg_patch() as load:
+            plan = manager._sharing_plan(info, cfg=load.return_value)
+
+        assert (plan.shared, plan.reason) == (not reason, reason)

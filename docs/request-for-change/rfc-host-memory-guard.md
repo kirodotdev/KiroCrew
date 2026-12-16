@@ -1,0 +1,926 @@
+---
+title: Host memory guard — the gateway stops the heaviest non-gateway tree at critical memory, and the conductor keeps the host healthy
+status: implemented
+author: zejiangg (drafted with an agent session)
+created: 2026-11-18
+last-audited: 2026-12-09
+audited-at: 229e86afa1
+doc-pr: 39188
+implementation-prs: [39270, 39289, 39755, 40991]
+tracking-issues: [22681]
+supersedes: []
+superseded-by: []
+---
+
+# RFC: Host memory guard
+
+Status: implemented. #39188 was approved and merged 2026-11-18 20:57Z; the
+repository owner approved the design as proposed in the conductor chat on
+2026-11-18. PR A (fast layer, `pressure_reclaim` in `session_memory_guard.py`,
+`apply_guard_report` in `work_ledger_writes.py`) shipped in #39270 with the
+follow-up #39755; PR B (per-worker view, posture-change wake, host-health rule)
+shipped in #39289. Every code
+reference below was read at `6bd6d5b3ce` (origin/main, 2026-11-18T18:04Z),
+except §2.3, §4.1 point 4, the `fall` and shared-runtime parts of §4.2, the
+kernel kills in §4.4 and §4.7, read at `e894e08989` (origin/main, 2026-12-09),
+and §2.4 and tier 3 in §4.2, read at `3e1f710eff` (origin/main, 2026-12-10).
+Code paths without a leading directory are under `src/kiro_crew/`. Code is cited
+by symbol and file, as `scripts/docs_lint.py` requires; each was checked by grep
+at that commit.
+
+This document goes RFC-first, as its own pull request, because it changes a
+recorded decision: the 2026-11-14 narrowing of
+[`rfc-work-ledger-resource-pressure.md`](rfc-work-ledger-resource-pressure.md),
+which [#37164](https://github.com/kirodotdev/KiroCrew/pull/37164) (`05aab93d27`,
+merged 2026-11-15) implemented. It also extends what Crew may kill by default,
+and the First Principles lane reads that decision from the base branch.
+
+## 0. The owner's decision
+
+The repository owner, 2026-11-18, in the conductor chat that dispatched this
+document:
+
+> When host memory is critical, Crew must free memory by stopping internal
+> non-gateway process trees, heavy tests first, never the gateway; each stop
+> leaves a log line and a message in the owning chat, and the conductor that
+> dispatched that chat must be told.
+
+The owner widened it the same day (~18:40Z): the conductor must actively manage
+memory **and disk**, not only read `resource_status` to size a dispatch wave. It
+reads resources on every patrol turn, sees memory and disk per child chat it
+dispatched, and is woken when the host posture changes. The owner then narrowed
+the conductor half (~18:45Z): resource management is not only for coding work
+(a conductor may run research, documents, data, browser or eval work), so the
+conductor guidance is **high-level and task-agnostic**: a goal, the facts it
+gets, a few hard bounds, and the method left to the model. Concrete actions
+appear only as labelled examples.
+
+The owner is asked to restate this decision on the pull request, so it is on
+record outside a private chat.
+
+### What this changes in the 2026-11-14 ruling
+
+The 2026-11-14 ruling ("开精简 PR，只留 critical 拒绝", quoted in full in
+`rfc-work-ledger-resource-pressure.md`) kept only the critical `create`
+refusal: `_refuse_if_host_critical` (`src/kiro_crew/work_ledger_writes.py`,
+called from `_create_item`), code `host_memory_critical`
+(`src/kiro_crew/work_ledger_records.py`). #37164 removed the
+`host_pressure` record, the notifier's `pressure_sink` and level-change wake,
+the pressure wake in `conductor_wake` and `WorkLedgerProbe`, and the conductor's
+`host_pressure` prompt rule.
+
+This RFC changes exactly two things in that ruling, one per layer:
+
+| Layer | Change | Not changed |
+|---|---|---|
+| Fast (gateway guard) | **One event on the bound work item** when the guard stops one of that item's worker's trees (§4.4). | No `host_pressure` record. No new wake channel: the event is a `report`, which already wakes the conductor. |
+| Slow (conductor) | **A conductor wake when the host posture changes** (memory or disk: ample, tight, critical), carrying the reading (§5.2). A short task-agnostic conductor rule (§5.4), and a per-child view in `resource_status` (§5.3). | No `host_pressure` record file. The `create` refusal stays as it is. The conductor is not told to pause by rule; pausing is one example among others. |
+
+The slow layer reverses more of #37164 than the fast layer does: it brings back
+a posture-change wake, which #37164 deleted. That is the owner's 2026-11-18
+decision, quoted above.
+
+## 1. Summary
+
+Two layers, each acting at its own speed.
+
+- **Fast layer, in the gateway.** When `ResourcePressureNotifier` reads
+  `critical`, the cleanup watchdog runs a *pressure reclaim pass*: it picks the
+  largest test-runner sub-tree under any Crew session host (else the largest
+  other tool sub-tree above 512 MB), sends it SIGTERM, then SIGKILL after 5 s,
+  one tree per pass, and re-reads memory before the next. It never touches the
+  gateway, a session host process, an MCP server, or anything outside Crew's
+  session trees. Each stop writes one log line, one notice in the owning chat,
+  and, when that chat is a bound worker, one `report` event on its work item,
+  which wakes the conductor. Linux only in the first PR; macOS and Windows log
+  and notify but do not stop.
+- **Slow layer, in the conductor.** The conductor reads `resource_status` at
+  the start of every patrol turn. `resource_status` gains a block with each of
+  its own workers' memory and the free space of the volumes they use. The
+  gateway wakes the conductor once per posture change. A few lines in the
+  conductor prompt state the goal (keep the host healthy so the gateway and
+  every worker survive), the facts, and the hard bounds; the model picks the
+  method.
+- [#22683](https://github.com/kirodotdev/KiroCrew/pull/22683)
+  (`oom_score_adj` 1000 on session hosts with no cgroup scope) stays as the
+  kernel's last-resort layer below both.
+
+## 2. Motivation
+
+### 2.1 What ended the gateway on the dev host
+
+Read from `~/.kiro/crew/gateway.log*`, `~/.kiro/crew/logs/gateway-boots/`,
+`~/.kiro/crew/logs/crash-dumps/`, `last -x` and `journalctl --list-boots` on the
+owner's host (alinux, kernel 5.10, 61 GB RAM, **no swap**, **cgroup v1**, PSI
+present at `/proc/pressure/memory`). The kernel log is not readable as the
+user, so no OOM-kill line could be checked.
+
+| Gateway PID | Started | End |
+|---|---|---|
+| 9276 | loop-stall dump 2026-11-14T17:35:10Z, no `.clean` | journal silent after 19:25:32; host reboot 22:35 |
+| 24035 | 2026-11-15 02:01:10, loop-stall dump 02:01:18Z, no `.clean` | journal silent after 02:01:30; host back 02:36:28 |
+| 30571, 31864, 4995 | — | graceful shutdowns |
+
+Both abrupt ends are **whole-host deaths** during heavy test runs, not the
+kernel OOM killer picking the gateway: a swapless host with no cgroup ceiling
+stops logging for ~35 minutes, then reboots. That is page-cache thrash, the case
+`_doctor_memory_pressure` warns about
+(`src/kiro_crew/doctor_checks/resources.py`). It is not proven without the
+kernel log, but nothing points at a gateway-only kill. An `oom_score_adj` bias
+only helps once the kernel OOM killer fires, and on this host it fired late or
+never.
+
+### 2.2 What main has, and why none of it stops a running test
+
+| Guard | Where | What it does | Stops a running test tree? | Tells chat / conductor? |
+|---|---|---|---|---|
+| Spawn memory floor | `_spawn_memory_floor_and_cost`, `src/kiro_crew/subagent_parts/start_pricing.py` | refuses or queues new sub-agent starts | No | caller only |
+| Work-ledger create refusal | `_refuse_if_host_critical`, `work_ledger_writes.py` | 409 `host_memory_critical` on new items | No | conductor sees the 409 |
+| `ResourcePressureNotifier` | `src/kiro_crew/notifications/resource_pressure.py`; `observe`; `SAMPLE_INTERVAL_SECS = 30.0`; channel `system.resources` | tight / critical / recovery toasts | No | a human toast only |
+| Cleanup watchdog RSS ceiling | `_rss_threshold_check`, `src/kiro_crew/session_cleanup.py`; default `DEFAULT_WATCHDOG_RSS_MAX_MB = 4096` (`config/sections_defaults.py`), key `session.watchdog_rss_max_mb` (`config/sections_session.py`) | recycles an **idle** session over a fixed per-tree ceiling (`reset(..., skip_if_busy=True)`) | No: a session running pytest is busy and is only reported (`report_busy_sessions`, `session_cleanup.py` → `session_cleanup_leftovers.py`) | chat notice (`on_leftover_memory`, `dashboard/state_parts/session_events.py`); conductor no |
+| Mid-turn leftover end | `session.watchdog_end_leftovers_mid_turn` (`config/sections_session.py`), off by default; Linux only (`can_end_leftovers`) | ends processes that left the runtime's tree, when the session is over its ceiling | Only detached leftovers, only when opted in | chat notice |
+| Tool OOM bias | `_bias_child_oom_score`, `src/kiro_crew/security/helpers.py` (called from the preexec `_set_limits`); `--oom-bias` added at `sandbox_rlimit.py`; `_bias_oom_score` in `_spawn_exec_shim.py` and `_process_group_supervisor.py` | `oom_score_adj = 1000` on tool children | Only if the kernel OOM killer fires | No |
+| cgroup scope / agents slice | `acp/launch.py`; `sandbox_cgroup.py` (`_CGROUP_MEMORY_FRACTION`: `memory.max` = 65% RAM per scope; `_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT`: `memory.high` 90%) | throttles, then the kernel OOM-kills inside one scope | Yes, by the kernel, inside the scope | slice OOM is read back into the notifier; **unavailable on cgroup v1** |
+
+The gaps: nothing is pressure-driven and acts on a busy session; the notifier
+samples every 30 s, too slow on a thrashing host; nothing tells the owning chat
+*and* the conductor that work was stopped; and the conductor sees only its own
+session's memory.
+
+### 2.3 What ended the gateway on 2026-12-09
+
+Read from `dmesg -T`, `~/.kiro/crew/gateway.log.prev` and
+`~/.kiro/crew/logs/crash-dumps/loopstall-20261209T083047Z.txt` on a 184 GB host
+with no swap and no cgroup scope (the systemd user bus was not running).
+
+| Time (UTC) | Event |
+|---|---|
+| 07:24, 07:41, 08:34 | the kernel OOM killer ends a `kas-rs` tool process at 144-155 GB anon RSS |
+| 11:02:34 | last gateway log line |
+| 11:03:17 | the kernel OOM killer ends `kas-rs` (pid 15550) at 152 GB anon RSS, `oom_score_adj` 1000 |
+| 11:04:11 | the loop watchdog's alarm fires, 64 s after it was due; the gateway exits |
+
+Three gaps, each read in the code at `e894e08989`:
+
+1. **The guard never ran.** The notifier samples every 30 s while the host
+   reads ample, and the guard's thresholds are fixed at 4 and 2 GB. A tool that
+   takes 150 GB at several GB/s crosses from ample to exhausted between two
+   samples, so no sample ever read tight or critical. The log has no
+   `Memory guard:` line in that run.
+2. **The watchdog ended a paused gateway.** The configured budget was 25 s,
+   below `stall_after` (30 s), so the exact alarm applied (the desktop rule in
+   `loop_watchdog.py`). The host stopped running user processes for about 90 s
+   while it reclaimed; the alarm expired during that pause and fired on resume,
+   before any thread could look. The next boot itself reported "a host-wide
+   pause, not a gateway stall".
+3. **Nobody was told.** A kernel kill is not a guard stop, so neither the chat
+   that ran `kas-rs` nor its conductor learned why the command died.
+
+### 2.4 What the guard missed on 2026-12-10
+
+Read from `dmesg -T` and `~/.kiro/crew/gateway.log.prev` on the same host. A
+test drove 32 parallel searches through a TS KAS engine. Each search ran
+ripgrep (`rg`), and each `rg` grew to 6-12 GB. Between 07:16 and 07:21 the
+kernel OOM killer ended about 15 `rg` processes and nothing else; the gateway
+log has no `Memory guard:` line, and the gateway exited on its loop watchdog.
+
+The guard had no tree to pick, read in the code at `3e1f710eff`:
+
+1. **An engine's own `rg` roots no tree.** KAS's `grep_search` runs `rg`
+   straight from the engine process, with no shell, so it is neither a tier-1
+   test runner nor a tier-2 shell.
+2. **A one-command tool call roots no tree.** A shell runs its last simple
+   command in its own process (`zsh -c 'python direct.py'` becomes `python`),
+   so the root of most tool calls is the command, not a shell, and tier 2
+   misses it.
+
+Tier 3 (§4.2) covers both.
+
+## 3. Goals and non-goals
+
+Goals:
+
+1. At critical host memory, free memory by stopping Crew's own heaviest
+   non-gateway tree, tests first, before a swapless host thrashes.
+2. Never stop the gateway, a session host, an MCP server, or any process
+   outside Crew's session trees.
+3. Every stop is visible: a log line, a chat notice in the owning chat, and an
+   event on the bound work item that wakes the conductor.
+4. The conductor sees the host's memory and disk and its own workers' share,
+   on every patrol turn and on a posture change, and keeps the host healthy by
+   whatever method fits the work.
+
+Non-goals are in §9.
+
+## 4. Fast layer: the gateway guard
+
+### 4.1 Trigger
+
+**Decision: reuse `ResourcePressureNotifier`'s posture.** One small sampler
+thread was added later (point 4): it only reads free memory and asks the
+notifier for an early sample, so there is still one posture. The notifier already runs on the event-loop heartbeat
+(`dashboard/server_runtime/heartbeat.py`, every 5 s), already runs its probe
+off the loop (`asyncio.to_thread` with a timeout below the heartbeat), and
+already classifies `critical` as `MemAvailable` (or the cgroup-clamped reading)
+at or below `agent.resource_critical_gb`, default 2 GB
+(`_DEFAULT_CRITICAL_GB` and `_classify` in `resource_status.py`).
+
+Three changes make it act before a swapless host thrashes:
+
+1. **Sample faster while tight or critical.** The 30 s gate
+   (`SAMPLE_INTERVAL_SECS`) drops to the heartbeat's 5 s while the last posture
+   was `tight` or `critical`, and returns to 30 s on `ample`. Reason: the probe
+   is a few `/proc` and `/sys` reads; at 30 s a host can go from tight to
+   livelock between two samples. 5 s is the heartbeat's own floor, so this adds
+   no timer.
+2. **Read PSI as a second trigger on Linux.** While the posture is `tight`, a
+   `/proc/pressure/memory` `full avg10` of 10 or more counts as critical for the
+   guard only (not for toasts, the spawn gate or the 409). Reason: on a swapless
+   host, reclaim stalls (the start of thrash) can begin while `MemAvailable`
+   still reads above 2 GB, because `MemAvailable` counts page cache the kernel
+   is already fighting to keep. Requiring `tight` as well keeps an IO-only PSI
+   spike on an ample host from stopping anything. Main has no PSI reader today
+   (`git grep 'pressure/memory'` finds nothing in `src/`); the reader is about
+   15 lines in `platform_compat_metrics.py` beside `_linux_available_mib`, returns `None` when the file is missing (older kernels, macOS,
+   Windows), and fails open.
+
+   One exception reads the free figure as no evidence: a container whose memory
+   cgroup is out of view. The topmost cgroup the gateway can see is a child
+   cgroup (it has `cgroup.events`) whose `cgroup.controllers` has no `memory`,
+   no cgroup v1 memory hierarchy is in view, and the kernel was not booted with
+   the memory controller off (`cgroup_disable=memory`, or a `memory` row in
+   `/proc/cgroups` with `enabled` 0; from Linux 6.12 a kernel built without
+   `CONFIG_MEMCG_V1` lists no `memory` row, so a missing row is no evidence).
+   The kernel then charges the container's memory to an ancestor above the
+   mount, so the free figure is the host's `MemAvailable` and the container's
+   limit is never read; no file in view shows whether that ancestor sets one.
+   An ample host reading reports posture `unknown`; tight and critical host
+   readings keep those postures. The resource and spawn-floor lines name the
+   unreadable limit while admission keeps using the host figure. There, the stall
+   of Crew's own tasks is the evidence: a host figure that classifies as `tight`
+   or `ample` counts as the `psi-cgroup` trigger when that visible cgroup's own
+   `memory.pressure` shows every task in it stalled 10% or more of the time
+   since the last sample, the growth of its `full` `total=` counter over the
+   time between two samples. That file counts the stalls of
+   the tasks in view and of no task outside it, so a neighbour's stall on a
+   shared host stops nothing here. A share, not `avg10`: `avg10` takes about
+   13 s to fall below 10 after a 37.5% stall ends, so the samples at 5 s and
+   10 s would each stop another tree (§4.3). On a `tight` reading the host's
+   PSI keeps its own `psi` trigger and is judged first. Sampling stays at 5 s
+   while the memory cgroup is out of view: the free figure does not show the
+   hidden limit, and at 30 s a stall can reach livelock between two samples.
+   A `critical` reading reads no stall: it hands off on its own trigger.
+3. **Act through a callback, off the event loop.** `observe` calls one
+   in-process callback with the sample when the guard trigger holds. The
+   callback schedules a single-flight `pressure_reclaim()` on the cleanup
+   watchdog; it does not wait for the watchdog's own tick, which can be up to
+   300 s (`MAX_TICK_INTERVAL_SECS`, `session_cleanup.py`). Every `/proc`
+   walk and every signal runs on the maintenance executor, as the leftover
+   path already does (`session_cleanup_leftovers.py`, `_end`). This callback is
+   not the `pressure_sink` #37164 removed: it writes no record and wakes nobody.
+
+4. **Watch free memory once a second, off the loop** (§2.3). A daemon
+   thread, `MemoryFallWatch` in `notifications/memory_fall_watch.py`, reads
+   `MemAvailable` every second on Linux and hands the notifier one of two
+   signals on the loop (`on_fall_signal`):
+   - `sample`, when free memory crosses below `agent.resource_pressure_gb`: the
+     next sample runs now, not up to 30 s later;
+   - `fall`, when free memory fell at least 0.5 GB/s on average over the last
+     5 s (`FALL_MIN_GB_PER_SEC`, `FALL_WINDOW_SECS`) and, at that rate, reaches
+     `agent.resource_critical_gb` within 30 s (`FALL_HORIZON_SECS`). The next
+     sample hands the guard the trigger `fall` with the rate, whatever the
+     posture reads; `critical` wins over it. At most one `fall` per 5 s.
+   The window keeps a short burst (a linker, an unpack) from reading as a rate.
+   The notifier starts the thread on its first sample once the guard is wired,
+   and only in the gateway (`fall_watch=True` from `DashboardState`). A
+   replay of the §2.3 shape (60 GB free, 5 GB/s from t=20 s, heartbeat every
+   5 s) asks the guard nothing before the host runs out at t=32 s on
+   `e894e08989`, and asks it for `fall` at t=22 s with 50 GB free with this
+   watch.
+
+The off switch is the existing one: `agent.resource_critical_gb = 0` disables
+the critical posture at the source (`_classify`). The guard reads the same
+threshold, so with it at `0` the guard is off on **every** trigger: the
+critical posture never occurs, and the PSI triggers in point 2 are skipped too
+(they only stand in for critical, so they are armed only while
+`critical_gb > 0`). No new config key.
+
+### 4.2 Victim choice
+
+**Population.** Every live session runtime pid in the session manager's map,
+the same map `_rss_threshold_check` reads, **without** its skip of persistent
+and channel sessions: that skip protects a session from being *recycled*, and
+this pass never recycles a session. For each runtime: its descendants
+(`_iter_descendant_pids`, `acp/runtime_process_tree.py`) plus its detached
+leftovers (`find_session_leftovers`, `session_pid_rss.py`), which keep the
+runtime's session id.
+
+**Never a victim**, checked on every pass:
+
+- the gateway's own pid and anything that is not a descendant or leftover of a
+  session runtime (processes in the user's own terminals are outside every
+  session tree);
+- every session runtime pid itself, the warm-pool spares (`_pool_pids`), the
+  companion sub-agent runtimes (`_companion_runtime_pids`) and in-flight
+  launches (`_in_flight_pids`), passed as `protected_pids`;
+- any process whose basename is a managed agent runtime
+  (`_MANAGED_AGENT_RUNTIME_BASENAMES`, `session_pid_harness.py`), so a
+  nested harness is never mistaken for a tool;
+- any sub-tree whose root matches the MCP predicates the orphan sweep already
+  uses (`_is_orphan_mcp` and
+  `_is_marked_mcp_launcher` in `session_pid_orphan_scan.py`).
+
+**Tier 1, test runners.** A sub-tree whose root is the topmost process matching
+`_work_sweep_cmdline_is_test_runner` (`session_pid_orphan_scan.py`: argv0
+`pytest`, `-m pytest`, or the xdist bootstrap). Topmost means its parent does
+not match, so a pytest run and its xdist workers are one tree, by ancestry, not
+by name. Reason for reuse: the classifier is structural (never a substring), is
+already trusted to pick kill targets in the orphan sweep, and covers the
+workload that killed the host. Node runners (`vitest`, `jest`, `mocha`) are not
+in it; they fall to tier 2 by size. Adding them to tier 1 is later tuning.
+
+**Tier 2, other tool trees.** When no tier-1 tree exists, a sub-tree rooted at a
+shell child of a session host (basename `sh`, `bash`, `zsh`, `dash`, `fish`,
+`cmd.exe`, `powershell`, `pwsh`): the agent's shell tool. Reason: MCP servers
+are exec'd directly (`npx`, `uvx`, `node`, `python`), never through a shell, so
+requiring a shell root keeps a user-configured MCP server that matches no
+marker out of reach.
+
+**Tier 3, other processes the agent process started.** When no tier-1 or
+tier-2 tree is at or over the floor, a sub-tree rooted at a child of a session
+host (the process the agent's tools run under, `hosts_tools` in `scan`) that
+is no test runner, shell, harness or session host itself, and outside every
+tier-1 and tier-2 tree (`TIER_ENGINE_CHILD`, `session_memory_guard.py`). Its
+root must be one of:
+
+- a process carrying the shell tool's launch marker (`SHELL_TOOL_MARKERS`): a
+  tool command the shell exec'd into, with everything it started; or a
+  detached leftover carrying it. The marker counts only when the process
+  above it (the session host, or the runtime for a leftover) does not carry it
+  too: a gateway started from an agent's shell passes it to every engine and
+  MCP server below it;
+- a search binary the engine runs itself, by basename
+  (`ENGINE_TOOL_BASENAMES`: `rg`, which KAS's `grep_search` and `file_search`
+  and Claude Code's Grep run). Each `rg` is its own tree, so the guard stops
+  the one that is largest or grew most, and the engine keeps running.
+
+Reason: an MCP server the agent starts is also a child of the session host,
+and one a user configures matches no MCP predicate (`builder-mcp` here). It
+carries no marker and is not `rg`, so it stays out of reach. The engine
+itself, the session host, is never a root and never in a tree. A harness's only
+child reads as its engine, unless it carries a marker the harness does not: a
+marked command that is the harness's only child is still a root.
+`shortcut: ripgrep only; add another engine-run binary to ENGINE_TOOL_BASENAMES
+when one is seen to grow.` Many small `rg`, each under the floor, stop
+nothing: on this host about 360 of them would be needed to exhaust memory.
+
+**Ranking.** Within a tier, by tree RSS
+(`_rss_tree_mb_for_pids`, `runtime_process_tree.py`). A tree under
+**512 MB** is never picked in any tier: stopping it frees too little to be
+worth the lost work. `shortcut: one fixed floor; make it a fraction of RAM if
+small hosts show it never fires.`
+
+**On `fall`.** Free memory is falling but nothing may be low yet, so the
+largest tree is not the cause unless it is the one growing. The pass measures
+every candidate, waits 1 s (`GROWTH_REMEASURE_SECS`), measures the same members
+again (`remeasure`), and stops the one that grew the most, regardless of tier or
+cool-down (`pick_growing`). A tree that grew under 256 MB
+(`GROWTH_TREE_MIN_MB`), or is under the 512 MB floor, is never picked, so a
+fall that no Crew tree causes stops nothing.
+
+**Shared runtimes.** On a runtime several chats share, the tree's root carries
+the ACP session id of the chat whose shell tool started it, as
+`KIRO_SESSION_ID`. When exactly one sharer has that id (`owners`), the tree is
+that chat's: it gets the notice and, as a bound worker, the report. Otherwise
+every sharer gets the shared notice and no report is filed. The id is read from
+the root's environment, which the tree itself can set, so it only chooses among
+the chats already sharing that runtime.
+
+**PID-reuse safety.** The candidate tree is captured with each pid's start id
+(`_capture_child_records`, `runtime_process_tree.py`). Signals go through
+`terminate_pids_pinned` (`platform_compat_kill.py`), which pins each target
+with a pidfd and re-identifies it before signalling; a target that cannot be
+pinned is never signalled by pid.
+
+### 4.3 Stop
+
+- **SIGTERM to the whole sub-tree, leaf first, then SIGKILL after a 5 s grace**,
+  through `terminate_pids_pinned(targets, protected_pids=..., grace_secs=5.0)`.
+  Reason for 5 s: pytest and node runners exit on SIGTERM within a second; a
+  longer grace keeps memory held while the host is critical.
+- **One tree per pass.** After a stop, the next pass runs on the next
+  notifier sample (≤ 5 s) and only if the trigger still holds. Reason: one large
+  test tree is usually the whole excess; stopping several at once kills work
+  that did not need to die. The `psi-cgroup` share is measured afresh after
+  every hand-off: no reading taken at the hand-off, or while the pass that
+  `pressure_reclaim` runs is still going, becomes its baseline. So the next
+  share starts after the stop ends, and the stall behind one stop, including
+  the seconds the tree takes to exit, cannot cause a second one.
+- **Per-session cool-down of 60 s.** After a stop in session S, S's trees are
+  skipped while another session has a candidate. If S is the only session with
+  a candidate, it is picked anyway: the host must not die to honour a
+  cool-down.
+- The session itself is never reset: its agent sees its command fail and
+  carries on with the chat notice in front of it.
+
+### 4.4 Tell
+
+Each stop does three things, in the same pass. They ship in the same PR as the
+kill, because a stop without them is the silent failure the owner ruled out.
+
+1. **Log line**, `logger.warning`, one line:
+   `Memory guard: stopped tier=test session=<key> root_pid=<pid> start=<start id> cmd=<basename> tree_rss_mb=<n> procs=<n> available_gb=<x> psi_full_avg10=<x|-> trigger=<critical|psi|psi-cgroup> signal=<TERM|KILL> freed=<yes|no>`.
+   For `trigger=psi-cgroup` the PSI field is `psi_full_pct=<x>`, the visible
+   cgroup's stall share, and the notice and summary say what was measured
+   and name the host figure as such: "Memory was under heavy pressure
+   (stalled in Crew's cgroup, whose memory use Crew cannot read; ~11.3 GB free
+   on the host)".
+2. **Chat notice** in the owning chat, through the existing
+   `on_leftover_memory`-style callback (a sibling `on_memory_guard_stop`), worded
+   in the chat's language through the usual i18n keys:
+   "Host memory was critically low (1.4 GB free), so Crew stopped `pytest`
+   (3.1 GB, 9 processes) that this chat started. The session keeps running.
+   Retry with fewer parallel workers, or wait until memory frees."
+   A chat that lives on a channel with no dashboard tab gets the same text in
+   its channel conversation, through the governed legs the auto-compact notice uses.
+3. **Work-ledger event** when the owning session is a bound worker
+   (`read_binding`, `work_ledger_writes.py`): one `report` event on its
+   item, written by the gateway through a new `apply_guard_report` beside
+   `apply_worker_report` (`work_ledger_writes.py`), under the same
+   `item_lock`.
+   - `status: question`, `reason` unset. Reason for `question`: deciding how to
+     re-plan (fewer workers, one heavy step at a time) is the conductor's
+     decision, and `question` always wakes it, while a `blocked` right after a
+     `blocked` is suppressed as a repeat (`repeats_status`,
+     `ledger_wake.py`). `reason` stays unset because no person must act.
+   - `summary`: `memory guard: stopped pytest (3.1 GB) at 1.4 GB free; the
+     worker keeps running`.
+   - It carries the item's current `artifacts`, `pr` and `discussion` forward
+     unchanged, so the worker's pointers are not wiped (a plain
+     `apply_worker_report` would replace them).
+   - The worker's next own report replaces it, as any report does.
+   - Nothing else is written: no `host_pressure` record, no new event kind, no
+     new wake path. The conductor wakes through the existing report wake
+     (`conductor_wake.py`, `_report_stamp` moves).
+
+A stop in a session with no binding (a person's own chat) writes the log line
+and the chat notice only.
+
+**Kernel kills.** When the guard is too late and the kernel's OOM killer ends a
+tool process, the same three things happen (`session_memory_guard_oom.py`).
+Every pass keeps each member of every candidate tree it saw, by pid, for 300 s
+(`MemoryGuardState.seen`, `SEEN_TTL_SECS`). The notifier's probe thread reads
+new kills from `kernel_oom_log.KernelOomLog`:
+
+- `/dev/kmsg`, opened non-blocking and read from its end, where the kernel log
+  is readable (`kernel.dmesg_restrict` 0): each `Killed process <pid> (<comm>)`
+  record, host-wide or memory-cgroup, names the victim. A victim whose pid and
+  `comm` match a seen member is that member's chat's;
+- otherwise `/proc/vmstat` `oom_kill`, the kernel's kill count. It names no
+  victim, so a rise is logged and no chat is told: a guess would tell a chat a
+  false cause.
+
+Who a kill is told to is settled when the pass sees the tree (§4.2's owner
+rule against that pass's tenants), so a chat that leaves the runtime later
+never hands its kill to a co-tenant. The item that chat was bound to is read with it, and the report lands only while the chat is still bound to that item (`record_guard_report` `expect_item`); a chat rebound since, or unbound when seen, gets the notice and no report. A memory-cgroup record says Crew's agent
+memory limit was reached, not that host memory ran out. A tree the guard itself
+stopped is dropped from the seen members, and members past the 4,096 kept are
+dropped with a WARNING. Log line: `Memory guard: kernel
+OOM killer killed pid=<pid> cmd=<comm> rss_mb=<n> session=<key> tenants=<n>`; a
+kill that matches nothing is logged with `session=-` and told to nobody. Notice: "Host memory ran
+out, and the kernel's out-of-memory killer ended `kas-rs` (148.4 GB), which this
+chat started. The session keeps running. Before running it again, cap its
+memory (for example `prlimit --as=<bytes> -- <command>`) or run fewer heavy jobs
+at once." Report summary: `kernel OOM killer: killed kas-rs (148.4 GB) this
+worker started; the worker keeps running`. Shared runtimes follow the rule in
+§4.2. Each kill is told once.
+
+### 4.5 Relation to #22683
+
+[#22683](https://github.com/kirodotdev/KiroCrew/pull/22683) ("fix(sandbox):
+OOM-bias session hosts that no cgroup scope bounds", read live 2026-11-18:
+`OPEN`, `MERGEABLE`, head `483d4b683f`, landed by another chat) sets
+`oom_score_adj = 1000` on session hosts with no cgroup scope. It stays as the
+**kernel last-resort layer**. The guard acts earlier, at 2 GB free or at PSI
+stall, while the kernel OOM killer acts only at exhaustion. With both, the
+order on a host with no cgroup is: guard stops a test tree → if memory still
+runs out, the kernel kills a biased session host or tool → the gateway (score
+0) is last. Neither PR depends on the other.
+
+### 4.6 Per OS
+
+| Host | Today | After |
+|---|---|---|
+| Linux, cgroup v2 with delegation | the kernel OOM-kills inside one agent scope at 65% RAM; several scopes can still sum past RAM | same scope limit; the guard also runs at host level, and the log line names which layer acted |
+| Linux, no cgroup (v1 or no delegation) | nothing acts until the kernel OOM killer, which may never fire before thrash | the guard stops the heaviest test tree at critical / PSI stall; #22683 stays below it |
+| Linux, a container whose memory cgroup is out of view (its limit sits on an ancestor above the cgroup mount) | nothing acts until the kernel OOM-kills inside the container's limit; posture reads the host's free memory, so it stays `ample` | an `ample` host reading reports posture `unknown` while `tight` and `critical` stay visible; the report names the unreadable container limit; the guard stops the heaviest test tree when the visible cgroup's `memory.pressure` stalls 10% of the time between two samples (§4.1 point 2, `psi-cgroup`) |
+| macOS | toasts only; no `/proc`, no `oom_score_adj` | the guard picks a victim the same way (RSS via libproc, `_get_rss_mb` in `runtime_process_tree.py`) and writes the log line and chat notice saying it could not stop the tree on this host; **no stop, no ledger event**. Reason: `terminate_pids_pinned` signals nothing off Linux, and a pid-only kill there has a reuse window |
+| Windows | toasts only | same as macOS: log line and chat notice, no stop |
+
+Linux-first is deliberate: it is the host that died. macOS and Windows stops
+need a pinned tree kill there (`kill_process_tree_pinned` exists for Windows,
+`platform_compat_kill.py`, with hard termination only) and are a later PR.
+
+### 4.7 The loop watchdog through a host memory stall
+
+The gateway's loop watchdog (`dashboard/loop_watchdog.py`) ends a gateway
+whose event loop stays silent past its budget, by a kernel alarm that fires
+even when no thread can run. A swapless host running out of memory stops every
+user process for a minute or more, and an alarm armed before that fires the
+moment the host resumes (§2.3). So on Linux every watchdog poll reads the host's
+memory PSI (`host_memory_stalled`: `/proc/pressure/memory` `full avg10` at or over
+`HOST_STALL_PSI_FULL_AVG10`, 10). While it reads a stall, each beat and that
+poll arm the alarm `HOST_STALL_GRACE_MAX_SECS` (300 s) past the budget, and the
+daemon thread makes the budget's exit itself, net of the time it could not run
+(`_hold_while_host_stalls`, `_decide_exit`), on any budget.
+
+- A loop that wedges while the daemon thread runs still exits on its budget.
+- A loop that holds the GIL in a C call during a stall exits at the backstop.
+- A pause the PSI did not read before it began still ends a gateway on a
+  desktop budget on resume.
+- Off for a gateway the desktop app hosts (`KIROCREW_DESKTOP_GATEWAY`): its
+  liveness probe ends a silent gateway about a minute in regardless, so a later
+  alarm there only loses the stack dump.
+
+The stall reading is PSI `full avg10` at or over 10, or free memory under the
+notifier's tight line (the guard's posture, tight or critical), so a host that
+runs short without a PSI reading holds too. Free memory is the notifier's own
+cgroup-clamped reading (`resource_status._read_posture_available_gb`), so a
+container short of its limit on an ample host counts, and an unreadable cgroup
+reads as unknown, not low. A stop is recorded even when the loop beats while
+the step runs, and an exit record is written only once the exit commits.
+
+**The watchdog steps in only once the guard has nothing left to stop.** On
+2026-12-10 a gateway exited on its own watchdog while tool processes were still
+filling the host. The guard runs on the event loop, so it cannot act while the
+loop is the thing that is silent. So when a silence that read a stall reaches
+its budget (net of pauses), the daemon thread asks the guard's off-loop step
+(`TreeHold.step`, `session_memory_guard_hold.py`) before it exits:
+
+| What the step finds | What the watchdog does |
+|---|---|
+| The guard's trigger holds (free under critical, or under tight with PSI >= 10) and a tree it would pick is left | Stops that one tree (the guard's `scan_host`, `pick`, pinned `stop`), writes a `hold` record, holds |
+| A stop just happened, or a tree would not end | Holds for `HOST_STALL_SETTLE_SECS` (10 s): freed memory must page the loop back in, and `avg10` takes about 10 s to fall |
+| Nothing left to stop (or the guard is off, not wired, or cannot stop trees here) and the settle is over | Exits with the stack dump and an `exit` record |
+| The loop beats | No exit; the records are told now |
+| Silence reaches the outer bound | Exits whatever is left |
+
+- The step reads only what the loop published (`publish`): every guard pass,
+  and every notifier sample (the lines always; the runtimes, spawn identities,
+  protected pids, sharers and binding reader while memory is tight or
+  critical). Both are built by one function, `session_memory_guard_hold.inputs_of`
+  (the pass reads it under the session manager's lock, `guard_inputs`), so the
+  step honours the same protected pids as the pass. Its trigger uses the
+  notifier's own `GUARD_PSI_FULL_AVG10`. With nothing published it stops nothing.
+- One tree per poll (5 s, plus up to the guard's 5 s TERM-to-KILL grace). A
+  tree tried once in a silence is not tried again and does not count as left,
+  so a tree that refuses to die cannot hold the gateway.
+- The outer bound is the budget plus `HOST_STALL_GRACE_MAX_SECS` (300 s) less
+  three polls (one of them for a step's own scan and stop), so the daemon thread writes its record and stack before the
+  kernel alarm, held at budget plus 300 s, can fire. 300 s keeps the value
+  #50219 chose for the alarm: at one stop per 5 to 10 s it lets the guard stop
+  30 or more trees, and on this host the kernel OOM killer had cleared each
+  stall within about five minutes (2026-12-10, 07:16 to 07:21). The bound
+  follows the alarm actually armed: while a paging deferral has moved that alarm
+  later (up to the budget plus `PAGING_GRACE_MAX_SECS`), the bound moves with it,
+  so the hold never ends a paging gateway sooner than main's deferral would.
+- A wedge that read no stall exits on its budget as before; the step is never
+  asked. A silence that read a stall only from tight free memory, where no step
+  found the guard's own trigger held and nothing was stopped (including a stall
+  reading that ended before any step ran), is recorded as a `wedge` too, so no
+  chat is told memory caused it.
+- The step records how old the loop's published inputs were
+  (`inputs_age_secs`), since it acts on the last snapshot taken before the loop
+  went silent; `left` lists every tier the guard picks from, including
+  `engine-child`, read again after every stop, so a tree that
+  held the stopped one (a shell tool's tree around its test run) is measured
+  without the processes the step just ended. When that read fails, the scan
+  before the stop stands, less the stopped tree's members only if every one of
+  them ended.
+
+**Every hold and every exit leaves a reason** (`dashboard/watchdog_reasons.py`).
+Before each, the daemon thread appends one JSON line to
+`<data home>/diag/watchdog-reasons.jsonl` (in `diag/`, which every sandbox mode masks, written through `atomic_write.append_line` with `O_NOFOLLOW`, every byte or none, a torn tail started on a fresh line; owner-only, 16 KB per line, a longer record split into parts that lose no tree, 1 MB per
+file): time, event (`hold` or `exit`), why (`wedge`,
+`memory_stall_stopping`, `memory_stall_nothing_left`,
+`memory_stall_outer_bound`), budget, silence, seconds paused, PSI and free
+memory, why the guard did not act, the trees stopped, refused and left, the five
+heaviest at exit, their chats and items, and the live thread count. The loop
+thread's stack stays in the crash dump, where the exit writes it first
+(`_write_loop_stack`), since faulthandler lists only the newest 100 threads. Exits the kernel alarm makes (a
+desktop budget, or a daemon thread that could not run) write no record.
+
+The next boot (once the dashboard has restored its chats), and the first beat
+after a held silence, claim the file whole by one rename (serialized with every append, so no write lands in a claimed file), so each line is told
+once. Each record is logged. One silence's records are merged, and each chat
+that owned a named tree is told once per silence through the guard's own seam
+(`on_memory_guard_stop`): one notice in the chat, and for a bound worker's own
+tree one `question` report on the item it was bound to then (§4.4), which wakes
+its conductor. A wedge record is logged only.
+
+A paging deferral (the loop thread still faulting pages in) moves the exit past
+the budget, but not the guard's turn: a stalled silence past its own budget
+still steps, and the outer bound still holds.
+
+The hold stops only guard trees (§4.2). The 2026-12-10 memory was in `rg`
+processes that agent engines started under a probe script; a tree that holds an
+agent harness is never a guard tree, so for such a run the step finds nothing
+left and the watchdog exits on its budget as before, now with a reason record.
+
+### 4.8 How the layers work together
+
+```mermaid
+flowchart TD
+    A[Tool process grows] --> B{cgroup scope delegated?}
+    B -- yes --> C[scope memory.max: kernel OOM-kills inside the scope]
+    B -- no --> D[oom_score_adj 1000 on tool children]
+    C --> E
+    D --> E[Spawn gate and adaptive concurrency refuse or queue new work]
+    E --> F[Notifier samples posture: 30 s ample, 5 s tight or critical]
+    E --> G[Fall watch: MemAvailable every 1 s]
+    F -- critical or PSI stall --> H[Guard stops the largest test or shell tree]
+    G -- fast fall --> I[Guard scans twice and stops the fastest-growing tree]
+    H --> N
+    I --> N
+    F -. too late .-> K[Kernel OOM killer ends a process]
+    G -. too late .-> K
+    K --> L[Probe thread reads /dev/kmsg: victim pid and comm]
+    K --> M[No kernel log: /proc/vmstat oom_kill count, logged only]
+    L -- matches a member a pass saw --> N[Log line, notice in the chat, question report on its item]
+    N --> O[Conductor wakes and serializes or shrinks work]
+    K -. host stalls while it reclaims .-> P{Loop watchdog: loop silent}
+    P -- PSI full avg10 >= 10 or memory tight --> Q[Kernel alarm held 300 s past budget]
+    Q --> S{At budget: guard tree left?}
+    S -- yes --> T[Watchdog thread stops one tree off the loop, writes a hold record]
+    T --> S
+    S -- no, settle over --> U[Exit with stack dump and exit record]
+    Q -- outer bound --> U
+    T -- loop beats --> V[No exit; records told now]
+    U --> W[Next boot: notice in each owning chat, question report on its item]
+    P -- no host stall --> R[Real wedge: exit on budget with a stack dump and a wedge record]
+```
+
+| Layer | Trigger | Action | If it is missing |
+|---|---|---|---|
+| cgroup scope `memory.max` | scope over its limit (delegated cgroup v2 only) | kernel kills inside the scope | nothing bounds one runtime below host RAM |
+| `oom_score_adj` 1000 | kernel OOM, no scope | kernel picks the tool, not the gateway | the kernel may kill the gateway |
+| Spawn gate, adaptive concurrency | free memory under the spawn floor | refuse or queue new sub-agents | new work piles onto a full host |
+| Notifier sampling | 30 s while ample, 5 s while tight or critical | posture notes, guard trigger | no posture, no guard |
+| Fall watch (new) | free memory falls 0.5 GB/s over 5 s, critical within 30 s | guard `fall` trigger now | a fast fall crosses ample to exhausted between two samples |
+| Guard stop | critical, PSI stall, or `fall` | stop one tree, pinned, leaf first | only the kernel acts, after the host stalls |
+| Kernel OOM killer | memory exhausted | kills the biased tool | host thrashes or dies |
+| Kernel kill reader (new) | a `Killed process` record in `/dev/kmsg` | match the victim to a seen tree member | the chat and conductor never learn why the command died |
+| Notice and `question` report | a stop or a matched kernel kill | chat notice, report on the bound item | the conductor repeats the same heavy step |
+| Watchdog host-stall hold (new) | memory PSI `full avg10` >= 10 | alarm 300 s past budget; daemon thread exits on budget | the alarm fires on resume and ends a paused gateway |
+
+Cost: the fall watch is one off-loop daemon thread reading `/proc/meminfo` once a
+second (about 26 µs per read, measured on the §2.3 host); the guard's second scan
+runs only on a `fall`; the kernel log read rides the notifier's existing probe
+thread.
+
+## 5. Slow layer: the conductor
+
+### 5.1 When it reads resources
+
+**Every patrol turn, plus a wake on posture change.** The conductor's rule says
+to call `resource_status` at the start of every patrol turn that does work, not
+only before a dispatch wave. A quiet patrol cycle under `watch="work-ledger"`
+costs no turn today and still costs none: the rule applies only to a turn that
+runs.
+
+### 5.2 The posture-change wake
+
+**Decision: the notifier, on a change of the combined posture, pulls each
+watched conductor's patrol forward; the patrol tick emits one wake with the
+reading.** The combined posture is the worse of memory (`ample` / `tight` /
+`critical`, as today) and disk (§5.3: `tight` when any watched volume is low by
+the existing `TempHeadroom.low` rule, `resource_status.py` `TEMP_FREE_PCT_WARN
+= 10.0`, `TEMP_FREE_INODES_FLOOR = 1000`; `critical` under 3% space or 200
+inodes).
+
+- Delivery reuses `conductor_wake._fire` (`conductor_wake.py`) over
+  `_watched_boards`, the path a worker report already uses; the tick's
+  `WorkLedgerProbe` (`probes/work_ledger.py`) reads the **live** posture,
+  not a record file, and emits one observation keyed `posture:<level>` per
+  conductor, deduped against the last level it emitted for that conductor.
+- The wake text names the reading: `[work-ledger wake] host posture is tight
+  (memory 3.1 GB free; /tmp 6% free)`.
+- Only boards with an active work-ledger patrol loop are watched
+  (`_watched_boards`), so a conductor that armed no patrol is not woken.
+- This is the wake #37164 removed, rebuilt without the `host_pressure` record:
+  #36481 needed the record because its probe read a cross-process file; the
+  probe runs in the gateway, so it reads the posture directly.
+
+### 5.3 What it sees: a per-child view in `resource_status`
+
+Today `resource_status` shows the host and the caller's own session: its
+runtime, its sub-agent runtime and its runs, through `GET
+/api/spawn/session-memory` (`api_spawn_session_memory` and
+`caller_memory_view` in `dashboard/handlers/session_memory_scope.py`). A conductor's workers are separate chats, so it
+sees none of them.
+
+**Decision: that route, for a conductor caller, adds one `workers` list; the
+tool renders it as a "Your workers" block.** One row per open item on the
+caller's **own** board whose worker is bound (`read_binding`):
+
+| Field | Meaning |
+|---|---|
+| `item_id` | the conductor's own item id (it already knows it) |
+| `rss_mb`, `procs` | the worker session's tree, as the route measures its own row |
+| `test_mb` | the largest tier-1 tree in it (§4.2), or 0 |
+| `turn` | `busy` or `idle` |
+| `volume_free_pct` | free space of the volume holding the worker's working directory |
+
+Scope rule: only sessions bound to the caller's own items, which are its own
+descendants. The route keeps its contract: counts, sizes and flags only; no
+session key, title, path or pid of any session leaves it, and a session bound
+to someone else's board is never listed. Host disk stays per volume: `/tmp`,
+`$TMPDIR` (`temp_roots`, `resource_status.py`) and each worker's working
+volume. **No per-child `du`**: walking build trees on every patrol would load
+the same disk that is short. A conductor that needs a worker's own usage asks
+the worker, which can measure its own tree.
+
+### 5.4 What it does, and where the rule lives
+
+The rule is a few lines of principle, task-agnostic, replacing the current
+`resource_wave` rule (`agent_parts/spec_prompts.py`) and its mirror in the
+goal-conductor skill (the "Capacity decides the wave" paragraph in
+`src/kiro_crew/builtin_skills/goal-conductor/SKILL.md`). Proposed
+text:
+
+> **Keep the host healthy.** Your goal is that the gateway and every worker
+> survive. Read `resource_status` at the start of every patrol turn; it shows
+> host memory and disk and each of your workers' share, and you are woken when
+> the posture changes. On `tight` or `critical`, act on what your workers are
+> doing, by whatever method fits the work. Hard bounds: never stop or slow the
+> gateway; never delete or overwrite anything outside your own workers' output
+> without asking the owner; tell the affected worker, and say in your reply
+> what you did. *Examples only, not a rulebook:* dispatch less or none, ask the
+> heaviest worker to serialize or shrink a heavy step, close an idle finished
+> worker chat (`session_close` archives), ask a worker to remove its own build
+> output once its work is pushed.
+
+What stays out of the rule, on purpose: per-task recipes (test worker counts,
+browser tabs, dataset sizes), a fixed pause rule, and any number of the
+conductor's own. The existing wave sizing by posture remains true but becomes
+one example.
+
+## 6. Implementation plan (round 2)
+
+| PR | Layer | Contents | Exit criteria |
+|---|---|---|---|
+| A | fast | PSI reader; notifier fast sampling while tight/critical and the guard callback; `pressure_reclaim()` on the cleanup watchdog (victim choice, pinned stop, cool-down); log line; chat notice; `apply_guard_report`; macOS/Windows notice-only arm; i18n keys; this RFC's status → `in-progress` | tests in §8 pass; on a Linux host with no cgroup, a synthetic 3 GB pytest tree is stopped within 10 s of `critical`, its chat shows the notice, its bound item shows the `question` report, and its conductor wakes |
+| B | slow | `workers` list on `/api/spawn/session-memory` and its rendering; disk posture in the notifier; posture-change wake through `_fire` and `WorkLedgerProbe`; the §5.4 rule in `spec_prompts.py`, `crewmate_prompts.json` and goal-conductor `SKILL.md` with the parity pin; this RFC's status → `implemented` when both land | tests in §8 pass; a conductor with two workers sees both rows; one posture change produces one wake per watched conductor and a repeat produces none |
+
+Kill and notify ship together in PR A. PR B does not depend on PR A and may
+land first. Both extend existing code (cleanup watchdog, notifier, session-memory
+route, work-ledger probe); neither adds a daemon, a sampler, a record file or a
+config key.
+
+## 7. Backward compatibility and security
+
+- No config key, persisted format or public API changes. The only new
+  `report` writer is the gateway, through one function, on items it resolves
+  from a worker's own binding.
+- Kill authority widens: Crew may now stop a **running** tool tree in a busy
+  session without the user opting in. It is bounded to descendants and
+  leftovers of Crew session hosts, excludes session hosts, MCP servers and
+  harnesses, signals only pinned identities, and is off when
+  `agent.resource_critical_gb = 0`.
+- The `fall` trigger widens when Crew acts, not what it may stop: the same
+  population, walls and pinned stop, at any posture, and only a tree that grew
+  256 MB in 1 s. Reading `/dev/kmsg` grants nothing: it is opened read-only,
+  only where the kernel already lets the user read it, and its text reaches a
+  notice only as a pid, a `[A-Za-z0-9._+-]` name and a size.
+- The per-child view reveals nothing outside the caller's own board: sizes and
+  flags keyed by its own item ids.
+- `session.watchdog_end_leftovers_mid_turn` keeps its meaning: it governs the
+  RSS-ceiling path, not the pressure path.
+
+## 8. Tests the implementation must have
+
+PR A:
+
+1. Victim choice picks the largest tier-1 tree over a larger tier-2 tree, and
+   the topmost pytest with its xdist workers as one tree.
+2. A session host pid, a pool spare, a companion runtime, an MCP-marked root,
+   a managed-harness basename and a non-session process are never picked, even
+   when largest.
+3. A tier-2 root that is not a shell is never picked; a tree under 512 MB is
+   never picked.
+4. A recycled pid (start id changed) is not signalled.
+5. SIGTERM, then SIGKILL after the grace for a survivor; one tree per pass; the
+   next pass re-reads memory and stops nothing once the trigger clears; a
+   `psi-cgroup` stall that the stop ends stops exactly one tree, and no
+   reading taken at a hand-off or while its pass still runs is a baseline.
+6. Cool-down skips a just-stopped session while another has a candidate, and
+   picks it when it is the only one.
+7. Trigger: `critical` fires; `tight` with PSI `full avg10 ≥ 10` fires; PSI
+   alone on `ample` does not; while the memory cgroup is out of view, an
+   `ample` host figure reports posture `unknown`, `tight` and `critical` keep
+   their postures, and a host figure classifying as `tight` or `ample` fires
+   `psi-cgroup` when the visible cgroup stalled 10% or more of the time since
+   the last sample. The first reading, or one after a missing reading, is only
+   a baseline; a kernel booted with the memory controller off is never out of
+   view, and a missing `/proc/cgroups` row is no evidence of that; a missing
+   PSI file fails open; `resource_critical_gb = 0` disables the guard,
+   including on a `tight` reading with PSI `full avg10 ≥ 10`.
+8. Sampling drops to 5 s on tight/critical and while the memory cgroup is out
+   of view, and returns to 30 s on ample.
+9. The kill path does not run on the event loop (executor called; loop not
+   blocked).
+10. Each stop writes the log line with every field, one chat notice, and on a
+    bound worker exactly one `report` event with `status: question`, no
+    reason, and the item's prior `artifacts`, `pr` and `discussion` unchanged;
+    an unbound session gets no ledger write; the conductor's report wake fires.
+11. One test per platform arm: Linux stops; macOS and Windows write the log and
+    notice and stop nothing and write no ledger event.
+
+PR B:
+
+12. The `workers` list holds only items on the caller's own board; a session
+    bound to another board is absent; no key, title, path or pid is served.
+13. One wake per conductor per posture change (memory and disk), none on a
+    repeat, none for a board with no active work-ledger patrol.
+14. Parity pin: the §5.4 rule text is identical in `spec_prompts.py`,
+    `crewmate_prompts.json` and the goal-conductor skill.
+
+Tier 3 (§2.4, `test_session_memory_guard_engine_child.py`):
+
+- Each `rg` an engine runs is its own tier-3 candidate, and the engine is in
+  none; a user MCP server with no marker is never one; the largest `rg` is
+  picked at critical and the one that grew most on `fall`, the engine kept;
+  an `rg` that exits between the two scans is not picked.
+- A tool command the shell exec'd is one tree with the engine and `rg` it
+  started; so is a detached one.
+- With the marker inherited from the gateway, only `rg` is a root.
+- A marked command that is a harness's only child is picked, with or without
+  a sibling.
+- The engine (even one carrying a marker it inherited), the gateway, an MCP server's own
+  `rg` and a process outside every session tree are never candidates; a
+  recycled pid is never a target.
+- An `rg` inside a shell tree stays in that tier-2 tree, and a tier-2 tree is
+  picked before a larger tier-3 one; 32 `rg` each under the floor stop
+  nothing, and one large among them is picked.
+
+The fall watch, kernel kills and the watchdog hold (§2.3):
+
+15. A sustained fall within the horizon signals `fall`; a burst shorter than
+    the window, a slow fall and a fall far from the threshold signal nothing; a
+    crossing below tight signals `sample`; `resource_critical_gb = 0` turns it
+    off; one `fall` per cool-down (`test_memory_fall_watch.py`).
+16. A `fall` signal samples inside the 30 s gate and hands the guard `fall` with
+    the rate once; `critical` wins; the watch starts only in the gateway; kernel
+    kills reach the guard on the loop (`test_resource_pressure_fall.py`).
+17. On `fall` the growing tree is stopped, not the largest; nothing is stopped
+    when no tree grew 256 MB; a root's ACP session id names the one sharer
+    (`test_session_memory_guard_fall.py`).
+18. A kill the kernel log names by pid and `comm` is told and reported once; a
+    different `comm` on that pid is not; a count rise alone tells no chat; an
+    expired view and a tree the guard stopped name nobody; a shared runtime gets
+    no report; the log is read from its end (`test_kernel_oom_log.py`).
+19. While the host stalls, beats and polls arm the alarm 300 s past the budget,
+    a host pause does not exit, a wedge still exits on the budget, and a
+    desktop-hosted gateway holds nothing; a real watchdog on a 3 s budget
+    survives a 6 s `SIGSTOP` with the hold and dies on resume without it
+    (`test_loop_stall_host_memory_hold.py`).
+20. Through a stall the watchdog holds while the guard step stops trees, and a
+    loop that recovers never exits; with nothing left it exits after the settle
+    with an `exit` record; with no tree at all it exits on the budget; a wedge
+    with no stall exits on the budget and asks the step nothing; the outer
+    bound exits whatever is left; a tree that refuses to die is tried once; a
+    desktop-hosted gateway holds nothing; the step acts only where the guard
+    would (guard off, PSI missing or low on a tight host, no inputs, a host that
+    cannot stop trees); delivery tells each owning chat once, reports only a
+    sole owner's item, and tells nothing on a second boot
+    (`test_loop_stall_guard_hold.py`).
+
+## 9. Out of scope
+
+- CPU or load average, CI queue depth, network.
+- Creating cgroups on v1 hosts, installing `systemd-oomd` or `earlyoom`
+  (doctor already advises).
+- Stopping on macOS and Windows (a later PR, §4.6).
+- Node test runners in tier 1 (later tuning, §4.2).
+- Per-child disk usage by walking trees (§5.3).
+- Any change to the idle RSS recycle, the spawn-floor admission decision, or the `create` 409.
+- A `host_pressure` record or any ledger record of host state.
+- Automatic deletion of anything by the gateway: disk cleanup is the
+  conductor's, through its own workers, inside the §5.4 bounds.
+
+## 10. Alternatives considered
+
+| Alternative | Why not |
+|---|---|
+| Rely on #22683 alone | it acts only when the kernel OOM killer fires; the observed failure is thrash where it fires late or never |
+| A separate memory daemon or sampler | the notifier already samples off the loop on the heartbeat; a second sampler would disagree with it. The one-second watch in §4.1 point 4 is not one: it reads one figure, judges no posture and only asks the notifier to sample |
+| Reset the whole session (the RSS-ceiling path) | loses the chat's in-flight turn and every other process in it; a sub-tree stop frees the same memory |
+| Kill by largest process, any kind | can pick an MCP server, a harness or a dev server the user watches |
+| Write the stop as a new event kind | needs a new wake path; the owner's bound is no new wake channel |
+| `status: blocked` for the stop event | a `blocked` after a `blocked` is suppressed as a repeat, so the conductor could miss it |
+| A per-task conductor rulebook (test workers, tabs, batch sizes) | the owner ruled the conductor guidance task-agnostic (2026-11-18 ~18:45Z) |
+
+## 11. Open questions
+
+None blocking. The thresholds (5 s grace, 512 MB floor, PSI 10, disk 3% /
+200 inodes, 60 s cool-down) are first values to tune from the log line's data.

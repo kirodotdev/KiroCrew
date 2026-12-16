@@ -1,0 +1,62 @@
+name: Build vendored libllama
+
+# Builds src/kiro_crew/_vendor/llama_cpp_libs/linux_x86_64/libllama.so with
+# scripts/build-vendored-libllama.sh: the pinned llama-cpp-python 0.3.34 sdist,
+# upstream's manylinux2014 wheel recipe, and the patches in scripts/llama-cpp/.
+# The `upstream` leg builds the same sdist without the patches, so its
+# before-rename sha256 can be compared with upstream's wheel
+# (9c1b95c4… in src/kiro_crew/_vendor/README.md).
+#
+# Build only: the bytes are committed by hand after their vectors are checked
+# against the real model (CI has none), and the vendor-manifest job pins them.
+# A pull request that changes the script, a patch or this file runs it, so the
+# recipe stays runnable.
+
+on:
+  pull_request:
+    paths:
+      - scripts/build-vendored-libllama.sh
+      - scripts/llama-cpp/**
+      - .github/workflows/build-vendored-libllama.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-vendored-libllama-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        variant: [patched, upstream]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install patchelf
+        run: python3 -m pip install --user patchelf==0.17.2.1
+
+      - name: Build
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          flag=()
+          [ "$VARIANT" = "upstream" ] && flag=(--no-patch)
+          bash scripts/build-vendored-libllama.sh "dist/$VARIANT" ${flag[@]+"${flag[@]}"}
+          (cd "dist/$VARIANT" && sha256sum libllama.so && cat before.sha256)
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: libllama-linux_x86_64-${{ matrix.variant }}
+          path: dist/${{ matrix.variant }}
+          if-no-files-found: error
+          retention-days: 30

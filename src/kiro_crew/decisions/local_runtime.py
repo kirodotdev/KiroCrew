@@ -53,9 +53,10 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
-from kiro_crew import asset_downloader
+from kiro_crew import asset_downloader, constants
 from kiro_crew import env as _env
 from kiro_crew import platform_compat
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import data_home
@@ -73,7 +74,7 @@ WEIGHTS_SUBDIR = Path("decisions") / "models"
 #: Each preset's environment and server log. The sandboxed uv and the server write
 #: here, so the runtime's own spawns are handed this preset's directory as a
 #: writable carve-out (``extra_writable_dirs``) out of the ``run`` seal, the same
-#: shape the MCP probe's ``run/mcp-tmp/<probe>`` TMPDIR uses. It cannot live under
+#: shape the MCP probe's ``run/t/<probe>`` TMPDIR uses. It cannot live under
 #: ``models``: that leaf is READONLY in every sandbox mode and a private window
 #: opens only inside a HIDDEN tree, so uv and the server would meet EROFS there.
 #: The gateway writes into it only through :func:`_refuse_links` and exclusive,
@@ -105,6 +106,9 @@ UV_TIMEOUT_SECS = 1800
 RUN_POLL_SECS = 0.5
 #: The PyTorch CPU-only wheel index (Linux); other platforms' PyPI torch is CPU.
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
+#: Oldest glibc the locks' torch has a Linux wheel for: torch 2.14.1 ships only
+#: ``manylinux_2_28`` wheels, on that index and on PyPI. A torch bump re-reads it.
+TORCH_GLIBC_FLOOR = (2, 28)
 #: Python every lock was resolved and served with.
 ENV_PYTHON = "3.12"
 
@@ -158,6 +162,18 @@ def _prefixes(rel: Path) -> list[Path]:
         acc = acc / name
         out.append(acc)
     return out
+
+
+def host_glibc_too_old() -> dict[str, str] | None:
+    """This host's glibc and :data:`TORCH_GLIBC_FLOOR` as ``{found, required}`` when older.
+
+    None otherwise, and when the version cannot be read (macOS, Windows, musl): only a
+    host known to be too old is turned away, so every other one installs as before.
+    """
+    glibc = constants._host_glibc_version()
+    if glibc is None or glibc >= TORCH_GLIBC_FLOOR:
+        return None
+    return {"found": "%d.%d" % glibc, "required": "%d.%d" % TORCH_GLIBC_FLOOR}
 
 
 def models_root() -> Path:
@@ -326,6 +342,10 @@ class LocalModelRuntime:
     def installed_ids(self) -> list[str]:
         return [m.id for m in local_models.LOCAL_MODELS if self.is_installed(m)]
 
+    def downloaded_ids(self) -> list[str]:
+        """Presets whose every pinned file is verified, whether or not their environment built."""
+        return [m.id for m in local_models.LOCAL_MODELS if not self._missing_files(m)]
+
     # -- control -------------------------------------------------------------
 
     def activate(self, m: LocalModel, port: int) -> None:
@@ -418,6 +438,16 @@ class LocalModelRuntime:
         try:
             if run.stop.is_set():
                 return
+            # Before the download: the environment step would fail only once the
+            # weights had arrived, and no retry on this host can succeed.
+            too_old = host_glibc_too_old()
+            if too_old is not None:
+                self._fail(
+                    run,
+                    f"local models need glibc {too_old['required']} or newer to install torch; "
+                    f"this host has glibc {too_old['found']}",
+                )
+                return
             if not self._ensure_weights(run):
                 return
             if not self._ensure_env(run):
@@ -461,7 +491,7 @@ class LocalModelRuntime:
         tmp = path.with_suffix(".tmp")
         _refuse_links(self.root, tmp)
         tmp.write_text(json.dumps(receipt, indent=1, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
+        replace_with_retry(tmp, path)
 
     def _ensure_weights(self, run: _Run) -> bool:
         m = run.model
@@ -854,6 +884,20 @@ _RUNTIME: LocalModelRuntime | None = None
 _RUNTIME_LOCK = threading.Lock()
 
 
+def presets_payload(runtime: LocalModelRuntime) -> list[dict]:
+    """Every preset as the card reads it: its numbers, whether it is installed, and whether
+    its weights are all on disk, which is what Remove frees whether or not its environment built."""
+    installed, downloaded = set(runtime.installed_ids()), set(runtime.downloaded_ids())
+    return [
+        {
+            **local_models.as_payload(m),
+            "installed": m.id in installed,
+            "downloaded": m.id in downloaded,
+        }
+        for m in local_models.LOCAL_MODELS
+    ]
+
+
 def get_runtime() -> LocalModelRuntime:
     """The gateway's one runtime."""
     global _RUNTIME
@@ -869,8 +913,9 @@ def resume_configured() -> str:
     Called at gateway start, off the event loop. A preset whose download or
     install was interrupted resumes from where the receipt left it. Nothing runs
     when the fleet withdrew local models, by pinning either
-    ``capabilities.decisions`` or ``capabilities.decisions_local`` off; the preset
-    then stays configured and idle until the owner picks another model. The owner's
+    ``capabilities.decisions`` or ``capabilities.decisions_local`` off, or when the
+    ceiling's ``providers`` list does not allow this preset; the preset then stays
+    configured and idle until the owner picks another model. The owner's
     switch is deliberately not consulted: with it off nothing is sent anyway, and
     the preset must be running for the send path to read it as local at all.
     """
@@ -878,7 +923,7 @@ def resume_configured() -> str:
     endpoint = gate.configured_endpoint(cfg)
     provider = getattr(getattr(cfg, "decisions", None), "provider", None)
     m = local_models.get(local_models.active_id(endpoint, getattr(provider, "model", "")))
-    if m is None or capability.is_decisions_denied(local=True):
+    if m is None or capability.is_decisions_denied(local=True, provider=m.id):
         return ""
     port = urlsplit(endpoint).port
     if port is None:

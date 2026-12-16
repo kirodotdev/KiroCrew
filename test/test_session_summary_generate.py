@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 
 import pytest
 from chat_test_helpers import move_transcript_past
@@ -27,6 +28,7 @@ from kiro_crew.session_summary import (
     count_user_turns_in_records,
     extract_turns,
 )
+from kiro_crew.testing.wait import await_until, finished
 
 
 def _make_slot(messages=None, memory_mode="persistent"):
@@ -117,6 +119,14 @@ def env(tmp_path):
     return state, slot
 
 
+def _drop_metadata_line(log, hkey):
+    """Rewrite *hkey*'s transcript as one written before lines carried ``created_at``."""
+    path = log._path(hkey)
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    path.write_text("".join(ln for ln in lines if '"metadata"' not in ln), "utf-8")
+    log._invalidate_cache(hkey)
+
+
 def _stub_llm(monkeypatch, reply, calls=None):
     async def fake(*args, **kwargs):
         if calls is not None:
@@ -187,7 +197,9 @@ class TestGating:
         """
         state, slot = env
         assert slot.memory_mode == "persistent"
-        state.conversation_log.update_metadata(state.hkey, {"memory_mode": line_mode})
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata, state.hkey, {"memory_mode": line_mode}
+        )
         called = []
         _stub_llm(monkeypatch, _GOOD_REPLY, called)
         assert await chat_summary.generate_session_summary(state, slot, cfg=_cfg()) is False
@@ -295,18 +307,10 @@ class TestGating:
     async def test_the_turn_being_summarised_is_flushed_before_the_signature(
         self, env, monkeypatch
     ):
-        """The reason the panel stayed empty on every real session.
+        """A dirty slot at dispatch is flushed first, then the post-flush mtime is stamped.
 
-        ``_ChatSlot.append`` marks the slot dirty; the bytes reach disk on the 5s
-        flush loop. This pass is dispatched from ``_finish_queue_cycle`` in the
-        same block that appended the turn's final assistant message, so the write
-        lands AFTER dispatch. A signature captured before it is stale the moment
-        the flush fires, and ``set_cached_intent_summary`` then refuses the
-        payload — on every turn, forever, since the next turn repeats it.
-
-        Here the slot carries a turn its transcript does not, which is exactly
-        the dirty-slot state at dispatch. The pass must flush it, then stamp the
-        post-flush mtime.
+        The final message reaches disk on the 5s flush after dispatch, so a signature taken
+        before it makes ``set_cached_intent_summary`` refuse the payload on every turn.
         """
         state, slot = env
         log = state.conversation_log
@@ -334,16 +338,10 @@ class TestGating:
     async def test_the_flush_loop_firing_mid_model_call_does_not_lose_the_summary(
         self, env, monkeypatch
     ):
-        """The production symptom, reproduced.
+        """A flush during the model call must not invalidate the signature.
 
-        The 5s flush loop is what actually invalidated the signature: it fires
-        while the model call is in flight, writes the dirty slot, and advances
-        the mtime past a signature captured before dispatch. The write guard then
-        refuses the payload and the panel never fills.
-
-        The stub below flushes the slot mid-call, standing in for that loop.
-        Flushing first makes it a no-op — the slot is already clean — so the
-        signature still matches at write time.
+        The stub flushes mid-call, standing in for the 5s flush loop; flushing first makes
+        it a no-op, so the signature still matches at write time.
         """
         state, slot = env
         log = state.conversation_log
@@ -406,7 +404,7 @@ class TestGating:
         @contextlib.contextmanager
         def _timeout_on_publish(self, stems):
             calls["n"] += 1
-            if calls["n"] == 2:
+            if calls["n"] == 3:
                 raise HistoryLockTimeout("publication lock held")
             with real_locked_stems(self, stems):
                 yield
@@ -418,26 +416,23 @@ class TestGating:
             stored = await chat_summary.generate_session_summary(state, slot, cfg=_cfg())
 
         assert stored is False
-        assert calls["n"] == 2
-        assert "the transcript was busy during summarisation" in caplog.text
+        assert calls["n"] == 3
+        assert any(
+            "the transcript was busy during summarisation" in record.getMessage()
+            for record in caplog.records
+            if record.name == chat_summary.__name__
+        )
         assert log.get_cached_intent_summary(state.hkey) is None
         assert not log._intent_summary_cache_path(state.hkey).exists()
 
     async def test_a_turn_starting_during_the_model_call_refuses_the_forced_write(
         self, env, monkeypatch
     ):
-        """The liveness gate runs before the model call, so a turn that starts
-        DURING it cannot be caught by that gate -- the write guard is what closes
-        the window, and it closes it for the forced path too.
+        """A turn that starts during the model call is caught by the write guard, forced
+        path included.
 
-        This is the longest unguarded window in a pass (a model call runs for tens
-        of seconds while no lock is held), and it is the one a reader assumes the
-        `running` check covers. It does not: the signature captured at generation
-        start does not match once the racing turn's message is on disk, so
-        `set_cached_intent_summary` refuses the payload instead of publishing a
-        summary that predates the turn under a current signature. The guard is
-        strictly stronger than re-checking `slot.running` would be, because it
-        catches an append from ANY writer, not just this slot's own turn.
+        The `running` check runs before the call, so only the signature mismatch makes
+        `set_cached_intent_summary` refuse; it catches an append from ANY writer.
         """
         state, slot = env
         log = state.conversation_log
@@ -473,16 +468,10 @@ class TestGating:
     async def test_an_unflushed_turn_during_the_model_call_refuses_the_write(
         self, env, monkeypatch
     ):
-        """The mtime guard only sees DISK. A turn that starts during the model
-        call and has not reached the 5s flush leaves the transcript's mtime
-        untouched, so the signature still matches and the write would be accepted
-        -- then BROADCAST as current, showing a summary that omits that turn until
-        the flush finally moves the mtime.
+        """An unflushed append (`_dirty`) blocks publishing even though the mtime matches.
 
-        So the in-memory state is re-validated before publishing: `_dirty` means
-        an append exists that disk has not seen yet. This is the half of the race
-        the signature cannot cover, and it is the case a signature-only argument
-        wrongly calls benign.
+        The mtime guard only sees DISK, so without this a summary missing that turn would
+        be broadcast as current until the 5s flush.
         """
         state, slot = env
         log = state.conversation_log
@@ -511,16 +500,53 @@ class TestGating:
         assert slot._dirty is True
         assert log.get_cached_intent_summary(state.hkey) is None
 
-    async def test_two_concurrent_passes_spend_only_one_model_call(self, env, monkeypatch):
-        """The in-flight guard is taken before the first await, so a second pass
-        cannot slip past it while the first is still awaiting the flush, the mtime
-        or the transcript read.
+    @pytest.mark.parametrize("legacy", [False, True], ids=["created-at", "no-created-at"])
+    async def test_a_chat_recreated_during_the_model_call_gets_no_summary(
+        self, env, monkeypatch, legacy
+    ):
+        """Not even on the same mtime tick and generation (a recreated chat restarts at 0)."""
+        state, slot = env
+        log = state.conversation_log
+        path = log._path(state.hkey)
+        if legacy:
+            _drop_metadata_line(log, state.hkey)
+        mtime_ns = path.stat().st_mtime_ns
+        sig_at_start = log.session_mtime(state.hkey)
+        gen_at_start = log.rotation_generation(state.hkey)
+        assert (log.thread_transcript_identity(state.hkey) is None) is legacy
 
-        On-demand generation is what makes this reachable: two clicks from two
-        clients (or a click racing a turn-end pass) are concurrent callers of a
-        function that sets its marker only after four awaits. The
-        signature guard made the outcome safe but not free -- the second pass had
-        already paid for a model call by the time its write was refused.
+        async def recreating_model_call(*args, **kwargs):
+            rows = [{"_type": "metadata", "created_at": "2099-01-01T00:00:00+00:00"}]
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            os.utime(path, ns=(mtime_ns, mtime_ns))
+            log._invalidate_cache(state.hkey)
+            return _GOOD_REPLY
+
+        monkeypatch.setattr(chat_summary, "run_bg_oneliner", recreating_model_call)
+        assert (
+            await chat_summary.generate_session_summary(state, slot, cfg=_cfg(), force=True)
+            is False
+        )
+        assert log.session_mtime(state.hkey) == sig_at_start
+        assert log.rotation_generation(state.hkey) == gen_at_start
+        assert log.get_cached_intent_summary(state.hkey) is None
+        assert log.read_intent_summary(state.hkey) == (None, False)
+
+    async def test_an_unchanged_chat_with_no_created_at_gets_its_summary(self, env, monkeypatch):
+        state, slot = env
+        _drop_metadata_line(state.conversation_log, state.hkey)
+        assert state.conversation_log.thread_transcript_identity(state.hkey) is None
+        _stub_llm(monkeypatch, _GOOD_REPLY)
+
+        assert await chat_summary.generate_session_summary(state, slot, cfg=_cfg(), force=True)
+        assert state.conversation_log.get_cached_intent_summary(state.hkey) is not None
+
+    async def test_two_concurrent_passes_spend_only_one_model_call(self, env, monkeypatch):
+        """The in-flight guard is taken before the first await, so a second pass cannot slip
+        past it.
+
+        Two on-demand clicks are concurrent callers; without this the second pass pays for
+        a model call whose write is then refused.
         """
         state, slot = env
         calls: list[str] = []
@@ -645,6 +671,134 @@ class TestCaching:
         assert cached["user_turns"] == 3
 
 
+def _rewrite_transcript(log, hkey, rows):
+    """Replace the transcript the way a Regenerate, edit or rewind save does.
+
+    The save rewrites the rows and advances the content generation
+    (``metadata_line``: a rewrite save bumps ``rotation_generation``); the
+    mtime is pinned past the old signature so the cache cannot match.
+    """
+    sig = log.session_mtime(hkey)
+    log.rewrite_session(hkey, rows)
+    log.update_metadata(hkey, {"rotation_generation": log.rotation_generation(hkey) + 1})
+    move_transcript_past(log, hkey, sig)
+
+
+async def _rewrite_like_a_dashboard_save(state, slot, rows):
+    """Run the session-file writes on a worker thread, where the rename retries."""
+    await asyncio.to_thread(_rewrite_transcript, state.conversation_log, state.hkey, rows)
+    slot.messages = [{"role": r["role"], "content": r["content"]} for r in rows]
+
+
+class TestCadenceAfterARewrite:
+    """The cadence counts turns of one transcript; a rewrite starts a new count."""
+
+    pytestmark = pytest.mark.asyncio
+
+    async def test_a_regenerated_last_reply_is_summarized(self, env, monkeypatch):
+        state, slot = env
+        called = []
+        _stub_llm(monkeypatch, _GOOD_REPLY, called)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=_cfg()) is True
+        rows = state.conversation_log._read_messages(state.hkey)
+        rows[-1] = {**rows[-1], "content": "a different reply"}
+        await _rewrite_like_a_dashboard_save(state, slot, rows)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=_cfg()) is True
+        assert len(called) == 2
+
+    async def test_a_rewind_is_summarized_on_its_next_turn(self, env, monkeypatch):
+        state, slot = env
+        called = []
+        _stub_llm(monkeypatch, _GOOD_REPLY, called)
+        cfg = _cfg(min_user_turns=2)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is True
+        assert slot._summary_turn_mark == 3
+        kept = state.conversation_log._read_messages(state.hkey)[:2]
+        new_turn = [
+            {**kept[0], "content": "a new direction"},
+            {**kept[1], "content": "new reply"},
+        ]
+        await _rewrite_like_a_dashboard_save(state, slot, kept + new_turn)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is True
+        assert len(called) == 2
+        assert slot._summary_turn_mark == 2
+
+    async def test_plain_appends_keep_the_cadence(self, env, monkeypatch):
+        state, slot = env
+        called = []
+        _stub_llm(monkeypatch, _GOOD_REPLY, called)
+        cfg = _cfg(regenerate_after_turns=2)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is True
+        log = state.conversation_log
+        sig = log.session_mtime(state.hkey)
+        log.append(state.hkey, "user", "another")
+        log.append(state.hkey, "assistant", "another reply")
+        move_transcript_past(log, state.hkey, sig)
+        slot.messages = slot.messages + [
+            {"role": "user", "content": "another"},
+            {"role": "assistant", "content": "another reply"},
+        ]
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is False
+        assert len(called) == 1
+        assert slot._summary_turn_mark == 3
+
+
+class TestATurnThatEndsDuringAPass:
+    """A turn ends while the previous turn's pass is in its model call."""
+
+    pytestmark = pytest.mark.asyncio
+
+    @pytest.mark.parametrize("earlier_turns", [2, 10, 40])
+    async def test_the_turn_is_summarized_when_the_pass_ends(
+        self, tmp_path, monkeypatch, earlier_turns
+    ):
+        log = ConversationLog(base_dir=tmp_path)
+        rows = _turns(earlier_turns)
+        slot = _make_slot(list(rows))
+        state = _FakeState(log)
+        state.hkey = slot_history_key(slot)
+        _write_transcript(log, state.hkey, rows)
+        cfg = _cfg()
+        # A turn-end pass reads the config itself.
+        monkeypatch.setattr(chat_summary.KiroCrewConfig, "load", staticmethod(lambda: cfg))
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def held(*args, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                entered.set()
+                await release.wait()
+            return _GOOD_REPLY
+
+        monkeypatch.setattr(chat_summary, "run_bg_oneliner", held)
+        first = asyncio.create_task(chat_summary.generate_session_summary(state, slot, cfg=cfg))
+        try:
+            await await_until(entered, what="the first pass's model call")
+            sig = log.session_mtime(state.hkey)
+            follow_up = [
+                {"role": "user", "content": "thanks"},
+                {"role": "assistant", "content": "you're welcome"},
+            ]
+            _write_transcript(log, state.hkey, follow_up)
+            move_transcript_past(log, state.hkey, sig)
+            slot.messages = slot.messages + follow_up
+            own = await finished(
+                chat_summary.generate_session_summary(state, slot), "the follow-up turn's pass"
+            )
+            assert own is False
+        finally:
+            release.set()
+        await await_until(first, what="the first pass")
+        payload, stale = log.read_intent_summary(state.hkey)
+        covered = (payload or {}).get("user_turns")
+        assert covered == earlier_turns + 1 and not stale, (
+            f"model calls {len(calls)}, stored summary covers {covered} user turns "
+            f"(stale={stale}) after turn {earlier_turns + 1} ended inside the first pass"
+        )
+        assert len(calls) == 2
+
+
 class TestFailureContainment:
     pytestmark = pytest.mark.asyncio
 
@@ -759,11 +913,15 @@ class TestPromptCarriesTheTraps:
         assert "timestamp" in p
         assert "correction" in p
 
-    def test_progress_is_specified_as_a_runbook(self):
-        assert "RUNBOOK" in chat_summary._PROMPT
-
-    def test_next_steps_are_specified_as_inferences(self):
-        assert "inferences" in chat_summary._PROMPT
+    @pytest.mark.parametrize(
+        "needle",
+        [
+            pytest.param("RUNBOOK", id="progress_is_specified_as_a_runbook"),
+            pytest.param("inferences", id="next_steps_are_specified_as_inferences"),
+        ],
+    )
+    def test_the_prompt_specifies(self, needle):
+        assert needle in chat_summary._PROMPT
 
     def test_the_two_status_axes_are_explained(self):
         p = chat_summary._PROMPT

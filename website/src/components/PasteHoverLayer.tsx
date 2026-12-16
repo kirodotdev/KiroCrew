@@ -1,9 +1,12 @@
 import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useRef, useState } from 'react'
 import { OverlayPortal } from './overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { findTokenRanges, type PasteBlock } from '../utils/pasteTokens'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import { PREVIEW_OPEN_DELAY_MS, PREVIEW_MAX_HEIGHT } from './pastePreviewConstants'
 import PastePreviewTooltip from './PastePreviewTooltip'
+import { usePreviewScrollDismiss } from './usePreviewScrollDismiss'
+import { i18nT } from '../i18n/t'
 
 export interface PasteHoverHandle {
   /** Call on textarea mousemove to check if a paste token is under the cursor. */
@@ -78,14 +81,13 @@ const PasteHoverLayer = forwardRef<PasteHoverHandle, Props>(function PasteHoverL
   // Clear pending timer on unmount.
   useEffect(() => () => { if (openTimer.current) clearTimeout(openTimer.current) }, [])
 
-  // Dismiss on scroll/resize (preview is position:fixed).
-  useEffect(() => {
-    if (!anchor) return
-    const close = () => { activeBlockId.current = null; setAnchor(null); setHovered(null) }
-    window.addEventListener('scroll', close, true)
-    window.addEventListener('resize', close)
-    return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close) }
-  }, [anchor])
+  // Dismiss on resize, and on a scroll that moved the token's chip span
+  // (preview is position:fixed).
+  usePreviewScrollDismiss(
+    previewOpen,
+    () => (hovered ? mirrorRef.current?.querySelector(`[data-paste-seq="${hovered.seq}"]`) : null),
+    () => { activeBlockId.current = null; setAnchor(null); setHovered(null) },
+  )
 
   const cancelOpen = useCallback(() => {
     if (openTimer.current) clearTimeout(openTimer.current)
@@ -100,15 +102,20 @@ const PasteHoverLayer = forwardRef<PasteHoverHandle, Props>(function PasteHoverL
   // edited. This addresses the UX concern about hover+typing overlap.
   useEffect(() => { cancelOpen() }, [value, cancelOpen])
 
-  // Dismiss on Escape or outside pointerdown.
+  // Dismiss on Escape or outside pointerdown. Escape answers through the
+  // Escape stack (issue #25202), so one press closes only the preview and the
+  // composer under it does not also hear it.
+  const dismiss = useCallback(() => { activeBlockId.current = null; setAnchor(null); setHovered(null); if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = null } }, [])
+  useEscapeLayer(anchor !== null, e => {
+    if (e.isComposing) return 'yield'
+    dismiss()
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
   useEffect(() => {
     if (!anchor) return
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') { activeBlockId.current = null; setAnchor(null); setHovered(null); if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = null } } }
-    const onPointerDown = () => { activeBlockId.current = null; setAnchor(null); setHovered(null); if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = null } }
-    document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('pointerdown', onPointerDown)
-    return () => { document.removeEventListener('keydown', onKeyDown); document.removeEventListener('pointerdown', onPointerDown) }
-  }, [anchor])
+    document.addEventListener('pointerdown', dismiss)
+    return () => document.removeEventListener('pointerdown', dismiss)
+  }, [anchor, dismiss])
 
   /** Resolve the chip-span rect for a paste block from the mirror div. */
   const rectForBlock = useCallback((block: PasteBlock): DOMRect | null => {
@@ -214,6 +221,11 @@ const PasteHoverLayer = forwardRef<PasteHoverHandle, Props>(function PasteHoverL
       content={hovered ? hovered.content : ''}
       seq={hovered ? hovered.seq : 0}
       testIdPrefix="composer-paste-preview"
+      escapeOwner
+      // The gestures pasteEditor's handleTextareaClick and Backspace handler
+      // honour. The preview never opens on touch, so the mouse wording is
+      // the only one a reader of this line can see.
+      hint={i18nT('components.pastedChip.preview_gesture_hint')}
     />
   </OverlayPortal>
 })

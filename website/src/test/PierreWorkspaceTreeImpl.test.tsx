@@ -51,6 +51,9 @@ import {
   waitForTree,
 } from './PierreWorkspaceTreeImplTestUtils'
 import type { TreePayload } from './PierreWorkspaceTreeImplTestUtils'
+// At module scope: the first load of every catalog takes seconds, and more under
+// host load, which is too long to spend inside one test's timeout.
+import { i18next } from '../i18n/all'
 
 beforeEach(() => {
   treeMock.reset()
@@ -240,7 +243,7 @@ describe('PierreWorkspaceTreeImpl — data loading', () => {
     }))
     renderTree()
     const notice = await screen.findByTestId('workspace-tree-root-truncated')
-    expect(notice).toHaveTextContent('Workspace too large to list: limit of 10,000 items reached')
+    expect(notice).toHaveTextContent('Nothing is wrong. This project has too many files and folders to list here (the limit is 10,000).')
     expect(screen.queryByText('No files in this workspace yet')).not.toBeInTheDocument()
   })
 
@@ -1117,6 +1120,43 @@ describe('PierreWorkspaceTreeImpl — state row under a childless folder', () =>
       await waitFor(() => expect(recallDismissedUnreadable(ROOT)).toEqual([]))
     })
 
+    it('keeps a dismissal while a one-level payload has not read the parent yet', async () => {
+      // The tree reads one level per request: on a remount the root listing
+      // names `vault` as a folder to read on open and says nothing of
+      // `vault/locked`, which is not knowledge that the folder is gone.
+      vi.mocked(api.projectTree).mockResolvedValue(locked())
+      const { qc } = renderTree()
+      await waitForTree()
+      fireEvent.click(await screen.findByRole('button', { name: DISMISS }))
+      expect(recallDismissedUnreadable(ROOT)).toEqual(['vault/locked'])
+
+      vi.mocked(api.projectTree).mockResolvedValue(locked({
+        directories: ['vault'],
+        unreadableDirectories: [],
+        nestedRepoDirectories: ['vault'],
+      }))
+      await act(async () => { await qc.refetchQueries({ queryKey: ['project-tree', ROOT], exact: true }) })
+      await act(async () => { await Promise.resolve() })
+      expect(recallDismissedUnreadable(ROOT)).toEqual(['vault/locked'])
+    })
+
+    it('keeps a dismissal for a folder the one-level payload lists but has not read', async () => {
+      vi.mocked(api.projectTree).mockResolvedValue(locked({ directories: ['vault'], unreadableDirectories: ['vault'] }))
+      const { qc } = renderTree()
+      await waitForTree()
+      fireEvent.click(await screen.findByRole('button', { name: DISMISS }))
+      expect(recallDismissedUnreadable(ROOT)).toEqual(['vault'])
+
+      vi.mocked(api.projectTree).mockResolvedValue(locked({
+        directories: ['vault'],
+        unreadableDirectories: [],
+        nestedRepoDirectories: ['vault'],
+      }))
+      await act(async () => { await qc.refetchQueries({ queryKey: ['project-tree', ROOT], exact: true }) })
+      await act(async () => { await Promise.resolve() })
+      expect(recallDismissedUnreadable(ROOT)).toEqual(['vault'])
+    })
+
     it('forgets a dismissal once a truncated payload lists the parent whole without the folder', async () => {
       // The cut did not reach `vault`: it is listed and not truncated, so a
       // `vault/locked` missing beneath it is gone, not hidden -- and the same
@@ -1334,7 +1374,6 @@ describe('PierreWorkspaceTreeImpl — state row under a childless folder', () =>
     await waitForTree()
     expect(treeMock.last().calls.resetPaths.at(-1)).toContain(`empty/Empty folder${M}`)
 
-    const { i18next } = await import('../i18n/all')
     try {
       await act(async () => { await i18next.changeLanguage('fr') })
       // The provider's repaint, which this harness has no provider to deliver.
@@ -1342,6 +1381,26 @@ describe('PierreWorkspaceTreeImpl — state row under a childless folder', () =>
       await waitFor(() =>
         expect(treeMock.last().calls.resetPaths.at(-1)).toContain(`empty/${i18next.t('components.workspaceTree.row_empty')}${M}`),
       )
+      expect(i18next.t('components.workspaceTree.row_empty')).not.toBe('Empty folder')
+    } finally {
+      await act(async () => { await i18next.changeLanguage('en') })
+    }
+  })
+
+  it('re-plans the rows on the switch itself, so a re-render that bails out before the repaint cannot keep the old language', async () => {
+    // A store-driven re-render (a react-query notification, say) that lands
+    // between the switch and the provider's repaint changes nothing React
+    // tracks, so React bails out of it: the memos keep the new labels, the
+    // effect that resets the model is dropped, and the repaint then finds
+    // that effect's deps unchanged. Following the switch itself closes that.
+    vi.mocked(api.projectTree).mockResolvedValue(mkTree({ paths: ['README.md'], directories: ['empty'] }))
+    renderTree()
+    await waitForTree()
+    expect(treeMock.last().calls.resetPaths.at(-1)).toContain(`empty/Empty folder${M}`)
+
+    try {
+      await act(async () => { await i18next.changeLanguage('fr') })
+      expect(treeMock.last().calls.resetPaths.at(-1)).toContain(`empty/${i18next.t('components.workspaceTree.row_empty')}${M}`)
       expect(i18next.t('components.workspaceTree.row_empty')).not.toBe('Empty folder')
     } finally {
       await act(async () => { await i18next.changeLanguage('en') })

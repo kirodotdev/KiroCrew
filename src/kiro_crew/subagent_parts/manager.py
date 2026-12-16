@@ -38,6 +38,7 @@ from kiro_crew.subagent_parts.run_limits import (
 
 if TYPE_CHECKING:
     from kiro_crew.subagent import (
+        _MEMORY_PRICE_HOLDERS,
         _STARTUP_COLLECT_GRACE_SECS,
         _STARTUP_HANDSHAKES,
         _STARTUP_LAUNCH_MARGIN_SECS,
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
         Callable,
         ClaimPoint,
         ContextBuilder,
+        HostSpawnDecision,
         KiroCrewConfig,
         LLMEvent,
         MemoryWait,
@@ -63,7 +65,6 @@ if TYPE_CHECKING:
         SpawnApprovalCallback,
         SubagentEventCallback,
         SubagentInfo,
-        ToolApprovalCallback,
         _AgingIdSet,
         _PendingDepthEmit,
         _PendingDepthRetry,
@@ -131,7 +132,9 @@ class SubagentManager:
         default_timeout: int = _TIMEOUT_SECS,
         startup_timeout: int = 0,
         stall_idle_secs: int = _STALL_IDLE_SECS,
-        on_tool_approval: ToolApprovalCallback | None = None,
+        on_tool_approval: (
+            Callable[[LLMEvent, str], Awaitable[bool | HostSpawnDecision]] | None
+        ) = None,
         on_tool_approval_factory: (
             Callable[["SubagentInfo"], Callable[[LLMEvent], Awaitable[bool]]] | None
         ) = None,
@@ -144,32 +147,24 @@ class SubagentManager:
         completion_keep_chars: int = COMPLETION_KEEP_DEFAULT_CHARS,
         memory_mode_for_session: Callable[[str], str] | None = None,
         defer_queue_dispatch: bool = False,
+        hold_orphan_notices: bool = False,
     ):
         self._sessions = sessions
-        # Run ids a parent-end teardown stopped. Keyed by ID rather than carried
-        # only on the run record because a QUEUED run has no ``_agents`` row at
-        # all: ``_report_queued_stop`` builds a fresh ``SubagentInfo`` for its
-        # synthetic terminal, which would default the flag to False and walk
-        # straight through the delivery gate. The gate reads this set, so live
-        # runs, queued runs and follow-up synthetics are all covered by the one
-        # place the teardown writes.
+        # Run ids a parent-end teardown stopped, read by the delivery gate. Keyed by
+        # id, not a flag on the record: a QUEUED run has no ``_agents`` row, and the
+        # fresh ``SubagentInfo`` ``_report_queued_stop`` builds would default to False.
         self._teardown_cancelled_ids = _AgingIdSet(_TEARDOWN_GATE_TTL_SECS)
-        # The parent-end store sweep's fence (``CancellationCoordinator``
-        # ``note_teardown_snapshot``): per parent key, the ids of the rows
-        # accepted for it since its latest snapshot -- a successor's, which the
-        # sweep must spare. Pending here until the cancel takes it, then in
-        # ``_teardown_store_sweeps`` until that cancel is done, recording all
-        # along. Accept-ordered, not clock-ordered: a wall clock stepped back
-        # would stamp a successor's row "before" the snapshot. Under the lock
-        # because the accept that records runs on the store's writer thread.
-        # A snapshot whose cancel never ran is replaced by the next one.
+        # The parent-end store sweep's fence (``note_teardown_snapshot``): per parent
+        # key, the ids of rows accepted since its latest snapshot -- a successor's,
+        # which the sweep must spare. Here until the cancel takes it, then in
+        # ``_teardown_store_sweeps`` until the cancel is done. Accept-ordered, not
+        # clock-ordered, so a wall clock stepped back cannot misplace a row. Under
+        # the lock: the recording accept runs on the store's writer thread.
         self._teardown_store_fences: dict[str, set[str]] = {}
         self._teardown_store_sweeps: list[tuple[str, set[str]]] = []
-        # TENTATIVE admission fences the identity sweep opens before it decides
-        # retire-vs-defer: they record admissions (so a concurrent /api/spawn is
-        # seen by the retire-vs-defer re-check) but do NOT drive delivery
-        # suppression, because the parent may be SPARED. Only a committed teardown
-        # fence (``_teardown_store_fences``) suppresses an expiring row's delivery.
+        # TENTATIVE fences the identity sweep opens before it decides retire-vs-defer:
+        # they record admissions for the re-check but never suppress delivery, since
+        # the parent may be spared. Only ``_teardown_store_fences`` suppresses it.
         self._identity_sweep_fences: dict[str, set[str]] = {}
         # Sweeps whose store read was refused: ``(key, fence, verb)``. Each fence
         # stays in ``_teardown_store_sweeps`` (recording, and gating an expiry of
@@ -177,18 +172,25 @@ class SubagentManager:
         self._teardown_sweeps_owed: list[tuple[str, AbstractSet[str], str]] = []
         self._teardown_fence_lock = threading.Lock()
         self._memory_mode_for_session = memory_mode_for_session
+        #: Parent session key -> the folder steering directories that parent
+        #: receives. Wired by the gateway (``DashboardState``); unset in a
+        #: process with no chat folders, where children get no folder steering.
+        self._parent_steering_dirs: Callable[[str], Awaitable[tuple[str, ...]]] | None = None
         self._ctx_builder = ctx_builder
         self._on_done = on_done
-        #: While True the staggered pump admits nothing: the durable rows that
-        #: survived a restart wait for :meth:`release_queue_dispatch`. The
-        #: gateway sets it so the boot drain (``start_reaper`` /
-        #: ``_initialize_taskq``) cannot claim a row during the memory barrier;
-        #: a manager built without it (tests, tools) pumps as soon as it can.
+        #: While True the pump admits nothing until :meth:`release_queue_dispatch`,
+        #: so the boot drain cannot claim a row during the gateway's memory barrier.
         self._queue_dispatch_held = bool(defer_queue_dispatch)
-        #: Set by the pump the first time it refuses a pass under the hold, so
-        #: a hold that is never released leaves one debug line behind instead
-        #: of the silent "accepted, never claimed" queue this fix diagnoses.
+        #: Set the first time the pump refuses a pass under the hold, so a hold
+        #: never released leaves one debug line instead of a silent stuck queue.
         self._queue_dispatch_hold_logged = False
+        #: Holds the boot orphan sweep's notices (not its kills) until
+        #: :meth:`release_orphan_notices`, bounded by ``_ORPHAN_NOTICE_HOLD_SECS``:
+        #: before the gateway restores the dashboard tabs, a notice finds no tab
+        #: and falls back to the owner DM. ``None`` sends them at once.
+        self._orphan_notice_gate: asyncio.Event | None = (
+            asyncio.Event() if hold_orphan_notices else None
+        )
         # ``_max_concurrent`` is the EFFECTIVE cap every admission read site
         # consults: ``min(user cap, adaptive cap)``. The user's resolved cap
         # (``agent.max_subagents`` / the auto ceiling) is the ceiling in
@@ -242,18 +244,20 @@ class SubagentManager:
         # keyed by run id. Set with the ClaimPoint reservation, popped by the
         # re-entry that registers it or ``release_reservation``.
         self._claim_prices: dict[str, tuple[float, bool]] = {}
+        # Claims admitted as shared starts but not registered yet: run id -> parent
+        # session key. Counted toward the parent's shared places
+        # (``_kas_shared_places_left``) and read back by the re-entry, so pending
+        # claims cannot all take the same last place; set and popped with
+        # ``_claim_prices``.
+        self._shared_claims: dict[str, str] = {}
         # One start admitted at the shared price re-checks the floor at a time,
         # so waiters do not each count the others' raised prices and all hold.
         self._dedicated_topup_lock = asyncio.Lock()
-        # Strong refs to in-flight shielded terminal reports (see
-        # `_spawn_terminal_report`); drained in `cancel_all`.
+        # Strong refs to in-flight shielded terminal reports; drained in `cancel_all`.
         self._report_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
-        # follow_up watchers (spawn_steer mode="follow_up"), keyed by run id.
-        # Manager-OWNED on purpose: these tasks can spawn a brand-new run
-        # (continue_conversation), so per this module's containment contract
-        # (see _schedule_cancel_recovery) they must be reachable by
-        # cancel_all() — a watcher parked in the global _safe_fire set would
-        # survive shutdown and dispatch against a closing SessionManager.
+        # follow_up watchers (spawn_steer mode="follow_up"), keyed by run id. Owned
+        # here so cancel_all() reaches them: a watcher can start a new run, and one in
+        # the global _safe_fire set would dispatch against a closing SessionManager.
         self._followup_watchers: dict[str, asyncio.Task] = {}  # type: ignore[type-arg]
         # Run id -> parent session for each live watcher. Kept separately from
         # `_agents` because completed-record eviction can remove the run while
@@ -286,25 +290,25 @@ class SubagentManager:
         self._last_spawn_ts: float = 0.0  # monotonic time of the last actual start (stagger gate)
         self.hook_store: Any = None  # Optional ScriptHookStore, set by server.py
         self._agents: dict[str, SubagentInfo] = {}
-        # Continuable conversations: session_key ("subagent:<conv-id>") →
-        # last-used ``time.monotonic()`` reading. Drives the reaper's idle-TTL
-        # sweep. Rebuilt from state.json (keep=True runs) on the reaper's first
-        # pass after a gateway restart, which turns each stored wall-clock stamp
-        # into an age, so promoted conversations stay owned by
-        # the TTL sweep across restarts; a spawn_continue on an unknown key
-        # also re-registers it on demand.
+        # Shared sessions bound to another session's runtime: ACP session id ->
+        # (runtime, session key). Kept apart from the run records, which a run
+        # leaves while its session may still be resident on the process;
+        # ``shared_session_keys_on_pid`` drops an entry once it is not.
+        self._shared_tenants: dict[str, tuple[Any, str]] = {}
+        # Host memory sizing reads what our settled runtimes hold (macOS) from
+        # every live manager (``_host_mem_term``).
+        _MEMORY_PRICE_HOLDERS.add(self)
+        # Continuable conversations: session_key ("subagent:<conv-id>") -> last-used
+        # ``time.monotonic()`` reading, for the reaper's idle-TTL sweep. The reaper's
+        # first pass rebuilds it from state.json (keep=True runs) after a restart; a
+        # spawn_continue on an unknown key re-registers it.
         self._conversations: dict[str, float] = {}
         self._conv_registry_rebuilt = False
-        # Run ids whose bounded state-write drain EXPIRED, so a pool worker is
-        # still live and its stale whole-file rewrite would roll back the
-        # retention `keep` a promote / release writes on the loop.
-        # `_conversation_busy` reports these as held, which defers both retention
-        # writes past the worker. Keyed by run id, each entry the run's workers
-        # still writing; each worker's own done-callback removes itself, and the
-        # id goes with the last one, so a run can hold several. It lives on the
-        # MANAGER, not on the run's SubagentInfo, because `evict_completed_agents`
-        # prunes completed runs out of `_agents` and an eviction must not silently
-        # release the hold.
+        # Run id -> its pool workers still writing state after the bounded drain
+        # expired. Their stale whole-file rewrite would roll back a promote/release
+        # `keep`, so `_conversation_busy` reports these runs as held. Each worker's
+        # done-callback removes itself. On the manager, not the SubagentInfo, so
+        # `evict_completed_agents` cannot release the hold.
         self._abandoned_state_writers: dict[str, set[asyncio.Future[Any]]] = {}
         # Conversation ids whose continuation start is in flight: the start claim for
         # every continuation, held here and not on the opening run's registry record,
@@ -320,40 +324,35 @@ class SubagentManager:
         except AttributeError:
             pass  # test doubles without the setter
         self._tasks: dict[str, asyncio.Task] = {}  # type: ignore[type-arg]
+        # Actual outer task -> (run id, parent), retained until task completion.
+        # Independent of completed-record eviction and the pre-cleanup _tasks pop;
+        # task keys also keep overlapping recovery attempts of one id distinct.
+        self._run_task_owners: dict[asyncio.Task[None], tuple[str, str]] = {}
         # Teardown gates for runs whose terminal report has started, keyed by id and
         # OUTLIVING both dicts above. A "delivered" tombstone excludes a folder from
-        # restart orphan reconciliation, so it must never be written while the run's
-        # child is still being killed -- and the settlement that writes it can happen
-        # outside the run (the parent's queue drain), long after a
-        # dashboard "clear completed" / "cancel" has popped BOTH ``_agents`` and
-        # ``_tasks`` for a done-but-still-tearing-down run. Reading the gate from
-        # here, rather than inferring "record gone means teardown finished", is what
-        # makes that inference unnecessary. Removed by the same ``finally`` that sets
-        # the event, so a missing entry always means "nothing left to wait for".
+        # restart orphan reconciliation, so it must not be written while the child is
+        # still being killed; the settlement that writes it can run after a dashboard
+        # clear or cancel popped ``_agents`` and ``_tasks``. Removed by the
+        # ``finally`` that sets the event: a missing entry means nothing to wait for.
         self._teardown_gates: dict[str, asyncio.Event] = {}
         #: run id -> the kill handles of every process its session key named,
         #: RETAINED across the reset that pops the session from the map (see
         #: :class:`kiro_crew.process_identity.ProcessHandle`).
         #: Written by :meth:`_retain_process_handles` from whichever teardown path
-        #: reaches the reset first -- the run's own ``finally`` or the reaper --
-        #: and read by the other on a session-map miss, so a force-stop that
-        #: arrives while the first reset is hanging can still name, verify and
-        #: signal the process. Cleared when the path that holds it has decided
-        #: (the handles were consumed by the kill, or the survivor check found
-        #: the processes gone); an entry that outlives its run is one small record.
+        #: (the run's ``finally`` or the reaper) reaches the reset first, and read by
+        #: the other on a session-map miss, so a force-stop during a hanging reset
+        #: can still verify and signal the process. Cleared once the kill used the
+        #: handles or the survivor check found the processes gone.
         self._process_handles: dict[str, list[ProcessHandle]] = {}
-        # Queued spawns store the FULL spawn() kwarg set (not just a 5-tuple), so a
-        # drained spawn preserves approval_mode / silent / model / allowed_tools / bare —
-        # dropping them made a queued headless/auto spawn hit the deny-by-default gate and
-        # a queued silent spawn emit output. See _drain_queue.
+        # Queued spawns store the FULL spawn() kwarg set, so a drained spawn keeps
+        # approval_mode / silent / model / allowed_tools / bare. Without them a queued
+        # auto spawn hits the deny-by-default gate and a silent one emits output.
         self._queue: list[dict[str, Any]] = []
         # parent_session_key -> the last wait the gate labelled for that parent
         # (``{"reason": <QUEUED_REASON_*>, "available_gb"?, "required_gb"?}``).
-        # ``_emit_queue_depth`` attaches it to every ``subagent_queued`` it sends
-        # while the parent still has rows waiting, and forgets it at depth 0: the
-        # drain and the cancel paths re-emit the depth without a verdict of their
-        # own, and without this memory each re-emit would flip a memory-deferred
-        # wave back to the default (concurrency) text.
+        # ``_emit_queue_depth`` attaches it to each ``subagent_queued`` until depth 0,
+        # so a drain or cancel re-emit, which has no verdict of its own, does not flip
+        # a memory-deferred wave back to the concurrency text.
         self._queue_wait: dict[str, dict[str, Any]] = {}
         # parent_session_key -> its one in-flight coalesced depth emit. An entry
         # lives only while that emit's read task does (``_emit_queue_depth``;
@@ -389,18 +388,13 @@ class SubagentManager:
         self._pressure_episode_read_at = 0.0
         self._pressure_holds: dict[str, float] = {}
         self._pressure_hold_expired: set[str] = set()
-        # The pressure hold's per-lane progress. A lane is the parent session a
-        # root row waits behind (``taskq.lanes.lane_key_for``), the one the
-        # pump's weighted pick serves FIFO. A held row's bound counts from the
-        # later of its first hold and its lane's last root start, so a lane
-        # that keeps starting rows never expires the rows waiting behind them,
-        # whichever wave they came from, and a lane none of whose rows starts
-        # still ends them after the bound. Another lane's starts never extend
-        # it; automation keys all share ``SYSTEM_LANE``, one FIFO queue, so
-        # they are one lane here too. agent_id -> its lane, lane -> how many
-        # rows it holds, and
-        # lane -> its last root start (monotonic), kept only while the lane
-        # holds a row; ``_forget_pressure_clock`` drops all three.
+        # The pressure hold's per-lane progress. A lane is the parent session a root
+        # row waits behind (``taskq.lanes.lane_key_for``); automation keys share
+        # ``SYSTEM_LANE``. A held row's bound counts from the later of its first hold
+        # and its lane's last root start, so a lane that keeps starting rows never
+        # expires the rows behind them, and only its own starts extend it.
+        # agent_id -> lane, lane -> rows held, lane -> last root start (monotonic),
+        # kept while the lane holds a row; ``_forget_pressure_clock`` drops all three.
         self._pressure_hold_lanes: dict[str, str] = {}
         self._pressure_lane_held: dict[str, int] = {}
         self._pressure_lane_started_at: dict[str, float] = {}
@@ -410,7 +404,18 @@ class SubagentManager:
         # cannot see it, so the gate bounds it from this clock
         # (``agent.subagent_queue_max_wait_secs``) at each re-park.
         self._floor_waits: dict[str, tuple[int, int, int]] = {}
+        # Member id -> the parent turn attempt that spawned a member the gate
+        # queued (``api_spawn``), handed to the real record when the pump starts
+        # it (``_spawned_under``). In memory only: the token holds an asyncio
+        # task, so it never enters a queue row or the durable store. Bounded to
+        # ``_QUEUED_SPAWN_ATTEMPT_LIMIT``, oldest first (``carry_spawn_attempt``);
+        # a restart forgets it and that member holds nothing.
+        self._queued_spawn_attempts: dict[str, tuple[str, Any, int]] = {}
         self._pressure_recheck_handle: asyncio.TimerHandle | None = None
+        # One-shot timers, one per held wave result, that run the hold-deadline
+        # sweep at ``DIGEST_HOLD_SECS`` (``arm_digest_hold_deadline``). Each
+        # leaves the set when it fires; ``cancel_all`` cancels the rest.
+        self._digest_hold_timers: set[asyncio.TimerHandle] = set()
         # agent_id -> the ``approval_mode`` a durable row was accepted with, for
         # as long as it waits: the store never carries it, so a window refill
         # restores it from here (``_refill_apply``).
@@ -437,14 +442,11 @@ class SubagentManager:
         # durable state is still QUEUED, so without this set every store-backed
         # depth read between pop and claim counts them as waiting.
         self._dispatching_ids: set[str] = set()
-        # The same popped ids, read by ``is_queued`` (the serial-lock
-        # done-probe) while a row is in neither ``_queue`` nor ``_agents``:
-        # without it the probe reads such a row as finished and releases the
-        # guard. It is the ONLY record of a popped non-durable row; a durable
-        # one is also in the store's unstarted index. Marked with
-        # ``_dispatching_ids`` but outlives it across a retained claim, which
-        # still holds pending work until the retry registers or refuses it
-        # (``retry_retained_claims``).
+        # The same popped ids, read by ``is_queued`` (the serial-lock done-probe)
+        # while a row is in neither ``_queue`` nor ``_agents``, so the probe does not
+        # read it as finished. The ONLY record of a popped non-durable row. Outlives
+        # ``_dispatching_ids`` across a retained claim until ``retry_retained_claims``
+        # registers or refuses it.
         self._dispatch_window_ids: set[str] = set()
         # A popped row with no durable record (incognito or temporary memory,
         # or the task queue off), keyed by id, while the coroutine pump awaits
@@ -481,41 +483,43 @@ class SubagentManager:
         self._batched_stop_parents: dict[str, str] = {}
         # Batch ids whose spawn_batch_started event has already fired.
         self._seen_batches: set[str] = set()
-        # Submission accounting per wave: batch_id -> (submitted, expected).
-        # Guards the wave digest against firing before every member's POST has
-        # arrived — a fast-failing first member must not let the completion
-        # fallback see "no pending members" while later submissions are still
-        # in flight. Pruned by finalize_batch().
+        # Submission accounting per wave: batch_id -> (submitted, expected), so a
+        # fast-failing first member cannot fire the wave digest while later POSTs
+        # are still in flight. Pruned by finalize_batch().
         self._batch_submitted: dict[str, list[int]] = {}
-        # Wave liveness: last submission-progress time.monotonic() per batch_id,
-        # aged against the reaper's monotonic reading so a wall-clock step cannot
-        # move it.
-        # Drives the reaper's stuck-wave backstop (a wave with lost
-        # submissions and no progress is force-reconciled). Pruned by
-        # finalize_batch alongside _batch_submitted.
+        # batch_id -> the ``(app, parent session key)`` every counted submission
+        # was admitted under, or ``None`` when owner-only members span parents.
+        # Both counting sites check and claim synchronously: a conflicting
+        # submission involving an app is refused without counting, changing the
+        # owner or announcing into the wave. Written from what the route handed
+        # the gate, so an app token joins or reconciles only its own wave,
+        # whatever its members' state (queued, refused, finished, evicted).
+        # Pruned by finalize_batch.
+        self._batch_owner: dict[str, tuple[str, str] | None] = {}
+        # batch_id -> last submission-progress time.monotonic(), for the reaper's
+        # stuck-wave backstop (a wave with lost submissions and no progress is
+        # force-reconciled). Pruned by finalize_batch.
         self._batch_progress_ts: dict[str, float] = {}
         # parent_session_key -> the ``subagent_queued`` depth last published for
         # it, recorded by ``_fire_event`` and serialized on each slot as
         # ``subagents_queued`` (see ``subagent_manager.published_depth``).
         self._published_depths = PublishedQueueDepths()
-        # Done-but-unreported holds per wave: batch_id -> agent ids whose
-        # ``done`` has flipped but whose terminal report the completion
-        # consumer has not yet consumed. Held OUTSIDE the agent records
-        # because ``_agents`` membership is operator-mutable (DELETE
-        # /api/spawn pops done members) -- the wave-close fallback must not
-        # lose its hold to a concurrent clear. Armed by the
-        # report machinery at the done-flip, disarmed by the consumer when
-        # the contribution lands or structurally when a report ends without
-        # reaching the consumer. Pruned by finalize_batch.
+        # batch_id -> agent ids that are done but whose terminal report the
+        # completion consumer has not consumed. Outside the agent records because
+        # DELETE /api/spawn pops done members, and the wave-close fallback must not
+        # lose its hold to that. Armed at the done-flip, disarmed when the report
+        # lands or ends without reaching the consumer. Pruned by finalize_batch.
         self._reports_in_flight: dict[str, set[str]] = {}
+        # agent_id -> a wave member DELETE /api/spawn popped while the gateway still
+        # held its result for the digest, so the hold-deadline sweep still ages the
+        # hold. Pruned by that sweep once the chunk fires or a parent-end teardown
+        # gates it (its snapshot reads this map too), and by finalize_batch.
+        self._dismissed_held_infos: dict[str, SubagentInfo] = {}
         self._reaper_task: asyncio.Task | None = None  # type: ignore[type-arg]
-        # Every ``_force_reap`` that runs OUTSIDE the reaper task -- a dashboard
-        # Stop or a parent-end cancel, each awaited inside its
-        # caller's own task. ``cancel_all`` cancels these beside the reaper task
-        # so their cancellation arms finish the record and release the report
-        # inside the shutdown drain: a reap the shutdown never touched sat in
-        # its hanging reset until the gateway's budget hard-exited the process,
-        # with its report waiting on a gate nobody released.
+        # Every ``_force_reap`` running OUTSIDE the reaper task (a dashboard Stop or
+        # a parent-end cancel). ``cancel_all`` cancels these too, so a reap stuck in
+        # a hanging reset still finishes its record and releases its report inside
+        # the shutdown drain.
         self._reap_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
         # The one reap in flight per run, by agent id: a future its owner settles
         # on every exit. A second stop path arriving while it is pending (a
@@ -551,23 +555,16 @@ class SubagentManager:
             )
         except Exception:
             self._spawn_stagger_secs = 0.25
-        # In-startup bound (dynamic-subagent-sizing.md, Configuration). The
-        # stagger bounds the RATE of starts and ``_max_concurrent`` the RUNNING
-        # population; :meth:`_startup_cap` bounds how many admitted agents may
-        # be between execution start and their first runtime/stream/turn at
-        # once, derived from the session-start gate's width alone -- there is
-        # no key for it (see ``_startup_cap`` for why). ``session_start_concurrency``
-        # is boot-only (``restart=True``), so it is captured here and never
-        # re-read by ``apply_limits``: the SessionStartGate it sizes is fixed
-        # for the loop's lifetime, and the derived bound must track the gate
-        # that exists, not a value nothing is serving yet.
-        # The manager is built on the gateway boot path and ``_startup_cap`` runs
-        # on the event loop, so neither may probe the host for ``"auto"``. The
-        # configured value is captured here (the same config read this block
-        # always made); ``_startup_cap`` sizes it from the cached host reading
-        # the gateway takes in a worker thread after the socket binds, and uses
-        # the floor until that reading exists. ``_session_start_concurrency``
-        # stays None unless a test pins a width.
+        # In-startup bound (dynamic-subagent-sizing.md, Configuration). The stagger
+        # bounds the RATE of starts, ``_max_concurrent`` the RUNNING population, and
+        # :meth:`_startup_cap` how many admitted agents may be before their first
+        # runtime/stream/turn at once, from the session-start gate's width alone.
+        # ``session_start_concurrency`` is boot-only (``restart=True``), so it is
+        # captured here and never re-read by ``apply_limits``: the bound must track
+        # the gate that exists. Neither this boot path nor the loop may probe the
+        # host for ``"auto"``: ``_startup_cap`` sizes it from the gateway's cached
+        # host reading, and uses the floor until that exists.
+        # ``_session_start_concurrency`` stays None unless a test pins a width.
         try:
             self._session_start_configured: object = (
                 KiroCrewConfig.load().agent.session_start_concurrency
@@ -580,16 +577,11 @@ class SubagentManager:
         # re-entry that registers or on ``release_reservation``.
         self._startup_reservations = 0
 
-        # Every limit captured above is a copy of config.json. The live watcher
-        # pushes a rewrite at this object through ``reconfigure`` so a write from
-        # the dashboard, ``kirocrew config set`` or ``$EDITOR`` lands without a
-        # gateway restart. The subscription holds ``self`` weakly, so a discarded
-        # manager (tests, provider reloads) falls out of the registry by itself.
-        # The prefixes ARE the watched-path list, so the dispatcher filters an
-        # unrelated ``agent.*`` write rather than the applier re-deriving on it.
-        # ``None`` until the first ``reconfigure`` runs, so that first reload
-        # always resolves the cap rather than comparing against a snapshot that
-        # was never taken.
+        # Every limit above is a copy of config.json; the live watcher pushes a
+        # rewrite through ``reconfigure`` so it lands without a gateway restart. The
+        # subscription holds ``self`` weakly, so a discarded manager drops out by
+        # itself. ``None`` until the first ``reconfigure``, so that first reload
+        # always resolves the cap.
         self._last_sizing_fields: tuple[object, ...] | None = None
         self._config_sub: live.Subscription | None = None
         try:
@@ -715,8 +707,10 @@ class SubagentManager:
         without this every manager leaks the connection's descriptors and its
         writer executor for the life of the process. Idempotent and safe to call
         from a synchronous teardown: it cancels a still-pending async open, then
-        closes the store if one was attached.
+        closes the store if one was attached. A closed manager also leaves the
+        set host memory sizing reads our settled runtimes from.
         """
+        _MEMORY_PRICE_HOLDERS.discard(self)
         taskq_open_task = self._taskq_init_task
         if taskq_open_task is not None and not taskq_open_task.done():
             taskq_open_task.cancel()
@@ -725,11 +719,9 @@ class SubagentManager:
         if store is not None:
             store.close()
 
-    #: Dotted config paths whose value this manager copies at construction. They
-    #: are the subscription's prefixes, so a reload that touches none of them
-    #: never reaches this object; one that touches any of them re-derives EVERY
-    #: copy from the new config (cheaper and safer than a per-field diff, and the
-    #: derivations are all O(1)).
+    #: Dotted config paths this manager copies at construction, and the
+    #: subscription's prefixes. A reload touching any of them re-derives EVERY copy
+    #: (all O(1), and safer than a per-field diff).
     LIVE_CONFIG_PATHS: tuple[str, ...] = (
         "agent.max_subagents",
         "agent.subagent_auto_max",
@@ -747,13 +739,9 @@ class SubagentManager:
         "agent.subagent_queue_max_wait_secs",
     )
 
-    #: The subset of ``LIVE_CONFIG_PATHS`` that actually feeds
-    #: :func:`resolve_max_subagents` (the explicit pin, the auto ceiling, and
-    #: the floor switch plus the memory terms the auto cap is sized from when
-    #: ``agent.spawn_min_memory_gb`` disables the floor). Every other watched
-    #: path only affects a plain field copy in :meth:`apply_limits`, so a
-    #: reload that touches none of these has no way to change the resolved cap
-    #: and must not pay for :func:`resolve_max_subagents`'s memory probe.
+    #: The subset of ``LIVE_CONFIG_PATHS`` that feeds :func:`resolve_max_subagents`.
+    #: A reload touching none of these cannot change the resolved cap, so it skips
+    #: that function's memory probe.
     SIZING_CONFIG_PATHS: tuple[str, ...] = (
         "agent.max_subagents",
         "agent.subagent_auto_max",
@@ -832,6 +820,47 @@ class SubagentManager:
         pending += len(self._abandoned_state_writers)
         return pending
 
+    @property
+    def restart_unresumable_count(self) -> int:
+        """``pending_work_count`` less the runs the overnight restart may cut.
+
+        A run executing its turn (started, not done) with a parent and persistent
+        memory is cut, and the next start resumes it or tells its parent it was
+        interrupted (``subagent_restart_resume``, the orphan sweep), so it does
+        not wait (the maintainer's ruling). A run with no parent or no persistent
+        record gets neither, so it waits, and so does every other item
+        ``pending_work_count`` counts: a queued spawn, a run parked at its spawn
+        approval or done and still finishing, an announce, follow-up watchers,
+        terminal reports, the orphan reconciliation and abandoned state writers.
+        """
+        executing = {
+            run_id
+            for run_id, info in list(self._agents.items())
+            if not info.done
+            and info._exec_started is not None
+            and info.parent_session_key
+            and info.memory_mode == "persistent"
+        }
+        waiting = {
+            id(task)
+            for key, task in list(self._tasks.items())
+            if not task.done() and key not in executing
+        }
+        # The running-slot floor, less the runs that may be cut.
+        held = len(self._queue) + max(
+            max(0, int(self._running_count)) - len(executing), len(waiting)
+        )
+        seen = {id(task) for task in self._tasks.values()}
+        extra = [*self._report_tasks, *self._followup_watchers.values()]
+        reconcile = getattr(self, "_reconcile_task", None)
+        if reconcile is not None:
+            extra.append(reconcile)
+        for task in extra:
+            if id(task) not in seen:
+                seen.add(id(task))
+                held += 0 if task.done() else 1
+        return held + len(self._abandoned_state_writers)
+
     # Bounds for the follow_up watcher: poll cadence, post-done busy retries
     # (finalization may briefly hold the conversation), and a hard deadline so
     # a wedged run can never leave an immortal watcher behind.
@@ -867,6 +896,7 @@ class SubagentManager:
     reconfigure = _config_surface.reconfigure
     apply_limits = _config_surface.apply_limits
     release_queue_dispatch = _config_surface.release_queue_dispatch
+    release_orphan_notices = _config_surface.release_orphan_notices
     _clamp_effective_cap = _config_surface._clamp_effective_cap
     set_cap_raise_listener = _config_surface.set_cap_raise_listener
     _notify_cap_raised = _config_surface._notify_cap_raised
@@ -882,11 +912,13 @@ class SubagentManager:
     _leave_startup = _admission_surface._leave_startup
     running_agents_for = _admission_surface.running_agents_for
     task_memory_rows = _admission_surface.task_memory_rows
+    settled_runtime_hold_gb = _admission_surface.settled_runtime_hold_gb
     spawn = _admission_surface.spawn
     _spawn_after_memory_read = _admission_surface._spawn_after_memory_read
     prepare_spawn = _admission_surface.prepare_spawn
     _check_agent_off_loop = _admission_surface._check_agent_off_loop
     spawn_async = _admission_surface.spawn_async
+    _spawn_async_start = _admission_surface._spawn_async_start
     _spawn_async_accepted = _admission_surface._spawn_async_accepted
     _safe_announce = _admission_surface._safe_announce
     _announce_rejection = _admission_surface._announce_rejection
@@ -897,6 +929,8 @@ class SubagentManager:
     _pressure_lane_started = _admission_surface._pressure_lane_started
     _forget_pressure_clock = _admission_surface._forget_pressure_clock
     _forget_pending_start = _admission_surface._forget_pending_start
+    carry_spawn_attempt = _admission_surface.carry_spawn_attempt
+    _take_spawn_attempt = _admission_surface._take_spawn_attempt
     _drain_queue = _admission_surface._drain_queue
     _admit_released_start = _admission_surface._admit_released_start
     _release_admitted_start = _admission_surface._release_admitted_start
@@ -956,6 +990,7 @@ class SubagentManager:
     _is_startup_stalled = _monitor_surface._is_startup_stalled
     _note_tool_dispatch = staticmethod(_monitor_surface._note_tool_dispatch)
     _note_tool_result = staticmethod(_monitor_surface._note_tool_result)
+    _note_tool_update = staticmethod(_monitor_surface._note_tool_update)
     _clear_tool_dispatch = staticmethod(_monitor_surface._clear_tool_dispatch)
     _retire_subagent_oracle = staticmethod(_monitor_surface._retire_subagent_oracle)
     _stall_verdict = _monitor_surface._stall_verdict
@@ -982,18 +1017,22 @@ class SubagentManager:
     _sessions_under = _terminal_surface._sessions_under
     _retain_process_handles = _terminal_surface._retain_process_handles
     notify_injection_failed = _terminal_surface.notify_injection_failed
+    suppress_retired_delivery = _terminal_surface.suppress_retired_delivery
     batch_members_pending = _terminal_surface.batch_members_pending
     batch_reports_in_flight = _terminal_surface.batch_reports_in_flight
     arm_report_in_flight = _terminal_surface.arm_report_in_flight
     consume_report_hold = _terminal_surface.consume_report_hold
     batch_members_pending_async = _terminal_surface.batch_members_pending_async
     wave_has_live_nested_spawns = _terminal_surface.wave_has_live_nested_spawns
+    wave_has_live_nested_spawns_async = _terminal_surface.wave_has_live_nested_spawns_async
     finalize_batch = _terminal_surface.finalize_batch
     record_lost_submission = _terminal_surface.record_lost_submission
     _sweep_stuck_waves = _terminal_surface._sweep_stuck_waves
     _sweep_stuck_waves_async = _terminal_surface._sweep_stuck_waves_async
     _sweep_digest_holds = _terminal_surface._sweep_digest_holds
     _sweep_digest_holds_async = _terminal_surface._sweep_digest_holds_async
+    arm_digest_hold_deadline = _terminal_surface.arm_digest_hold_deadline
+    _cancel_digest_hold_timers = _terminal_surface._cancel_digest_hold_timers
     force_digest_flush = _terminal_surface.force_digest_flush
     _announce_digest_flush = _terminal_surface._announce_digest_flush
     settle_queued_delivery = _terminal_surface.settle_queued_delivery
@@ -1002,6 +1041,8 @@ class SubagentManager:
 
     # subagent_parts/run_surface.py
     has_live_shared_session = _run_surface.has_live_shared_session
+    running_shared_providers = _run_surface.running_shared_providers
+    shared_session_keys_on_pid = _run_surface.shared_session_keys_on_pid
     get = _run_surface.get
     is_queued = _run_surface.is_queued
     _teardown_run_session = _run_surface._teardown_run_session
@@ -1013,6 +1054,8 @@ class SubagentManager:
     queued_count_for = _run_surface.queued_count_for
     queued_count_for_async = _run_surface.queued_count_for_async
     published_queued_depths = _run_surface.published_queued_depths
+    published_queued_labels = _run_surface.published_queued_labels
+    has_current_execution_for = _run_surface.has_current_execution_for
     has_in_memory_pending_work_for = _run_surface.has_in_memory_pending_work_for
     has_unfinished_report_for = _run_surface.has_unfinished_report_for
     queued_count_or_none_async = _run_surface.queued_count_or_none_async
@@ -1022,10 +1065,17 @@ class SubagentManager:
     _write_state_off_loop = _run_surface._write_state_off_loop
     _write_finished_result_off_loop = _run_surface._write_finished_result_off_loop
     _start_result_file = _run_surface._start_result_file
+    _append_result_chunk = _run_surface._append_result_chunk
     _drain_state_writer = _run_surface._drain_state_writer
     _hold_for_detached_writer = _run_surface._hold_for_detached_writer
+    _write_tombstone_off_loop = _run_surface._write_tombstone_off_loop
+    _tombstone_landed = _run_surface._tombstone_landed
+    _write_record_in_order = _run_surface._write_record_in_order
+    _await_record_writer = _run_surface._await_record_writer
+    _await_spawn_record = _run_surface._await_spawn_record
     _cap_unclaimed_result = _run_surface._cap_unclaimed_result
     _record_reap_ending = _run_surface._record_reap_ending
+    _leave_for_next_start = _run_surface._leave_for_next_start
     _run_inner = _run_surface._run_inner
     _stop_recovery_wanted = _run_surface._stop_recovery_wanted
     _yield_for_stop_recovery = _run_surface._yield_for_stop_recovery

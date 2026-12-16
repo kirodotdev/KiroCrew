@@ -25,6 +25,7 @@ from kiro_crew.messaging.identity import publish_turn_identity
 from kiro_crew.session import SessionManager
 from kiro_crew.session_pid_sig import verify_session_pid
 from kiro_crew.subagent import SubagentInfo
+from kiro_crew.testing.wait import finished
 from kiro_crew.testing.workflow_memory_scenario import (
     spawn_progress_summary,
     wait_for_spawn_result,
@@ -118,8 +119,10 @@ async def test_stream_publishes_each_dedicated_attempt_not_shared(tmp_path, monk
             persist_member_config(cfg, "parent-member", create=True)
             from kiro_crew.history import ConversationLog
 
-            bind_private_session_store("dashboard:parent", store)
-            ConversationLog().update_metadata("dashboard:parent", {"memory_store": store})
+            await asyncio.to_thread(bind_private_session_store, "dashboard:parent", store)
+            await asyncio.to_thread(
+                ConversationLog().update_metadata, "dashboard:parent", {"memory_store": store}
+            )
             await asyncio.to_thread(publish_session_pid, first.pid, "dashboard:parent")
             await asyncio.to_thread(publish_session_pid, replacement.pid, "dashboard:parent")
             manager._should_use_session_sharing = lambda _info: True
@@ -129,7 +132,7 @@ async def test_stream_publishes_each_dedicated_attempt_not_shared(tmp_path, monk
 
             manager._create_shared_session = shared_provider
         monkeypatch.setattr("kiro_crew.subagent.transient_retry_delay", lambda _attempt: 0)
-        await asyncio.wait_for(manager._run_inner(info, key), 10)
+        await finished(manager._run_inner(info, key), "the run completing", timeout=10)
         assert calls == [first.pid, first.pid, replacement.pid]
         assert Path(info.result_path).read_text(encoding="utf-8") == payload
         assert json.loads(Path(info.result_path).read_text(encoding="utf-8")) == json.loads(payload)
@@ -140,8 +143,10 @@ async def test_member_turn_publishes_ordinary_signed_pid_and_keeps_execution(tmp
     """Process replacement changes transport identity, not the member snapshot."""
     from kiro_crew.config.loader import KiroCrewAgentConfig
     from kiro_crew.memory_stores import persist_member_config, provision_member_memory
+    from kiro_crew.sel import sel
     from kiro_crew.subagent_persistence import create_agent_folder
 
+    sel()  # Normal gateway trust-root initialization in the fixture-owned directory.
     cfg = KiroCrewConfig.load()
     cfg.agents["identity-member"] = KiroCrewAgentConfig(kiro_agent="kirocrew")
     store = provision_member_memory(cfg, "identity-member")

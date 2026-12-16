@@ -189,7 +189,6 @@ class TestANullFieldIsNeverGivenAGuessedType:
             },
             source_fold="probe",
             keyed_by=dt.KEYED_BY_SESSION,
-            owner_served=False,
             state_version=1,
             row_bytes=None,
         )

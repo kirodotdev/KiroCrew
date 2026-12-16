@@ -10,7 +10,7 @@ import asyncio
 import logging
 import urllib.parse
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 from slack_sdk.errors import SlackClientError
@@ -20,15 +20,29 @@ from slack_sdk.http_retry.response import HttpResponse
 from slack_sdk.http_retry.state import RetryState
 from slack_sdk.web.async_client import AsyncWebClient
 
+from kiro_crew.http_proxy import resolve_proxy
+from kiro_crew.slack.agent_sessions.fence import note_message, turn_muted
+from kiro_crew.slack.channel_policy import require_channel
+from kiro_crew.slack.team_ids import use_channel_team_store
+from kiro_crew.slack.web_api import SlackRelayModeOff, async_web_client, relay_mode
+
+if TYPE_CHECKING:
+    from kiro_crew.slack.agent_sessions.status import AgentSessionStatus
+
 logger = logging.getLogger(__name__)
 
 # conversations.list pagination limits
 _CONVERSATIONS_LIST_MAX_PAGES = 20  # 20 pages × 1000 = 20k channels max
 _CONVERSATIONS_LIST_PAGE_SIZE = 1000
 
+# fetch_history pagination limits: 20 pages × 200 = 4k messages max
+_HISTORY_MAX_PAGES = 20
+_HISTORY_PAGE_SIZE = 200
+
 # A Slack file fetch is the one outbound request that carries the bot token in
 # an ``Authorization`` header, and its URL is not ours: it is whatever
-# ``url_private_download`` / ``url_private`` the inbound event envelope carried.
+# ``url_private_download`` / ``url_private`` the inbound event envelope carried,
+# or ``files.info`` returned for a Slack Connect file.
 # So the host is constrained to Slack's own domain, which is the boundary that
 # makes attaching the credential safe at all — anything else is a request to
 # hand bot-level workspace access to a third party. Suffix-matched rather than
@@ -37,10 +51,31 @@ _CONVERSATIONS_LIST_PAGE_SIZE = 1000
 # credential stays inside Slack either way.
 _SLACK_FILE_DOMAIN = "slack.com"
 
-# A download that stalls holds an ingest slot and a temp file. 60s is generous
-# for the 20 MiB document ceiling in ``messaging/attachments.py`` while still
-# bounded, where aiohttp's 5-minute default is not.
-_FILE_DOWNLOAD_TIMEOUT_SECS = 60
+# A stalled download holds an ingest slot and a temp file, so a silent peer is cut
+# at the idle bound; the total fits ``files._LIMITS``' 50 MiB cap at ~0.7 Mbit/s.
+_FILE_DOWNLOAD_TIMEOUT_SECS = 600
+_FILE_DOWNLOAD_IDLE_SECS = 60
+
+# Redirect hops ``download_file`` follows by hand. Slack's file and sign-in
+# redirects take one or two; more than this is a loop.
+_FILE_DOWNLOAD_MAX_REDIRECTS = 3
+
+
+def _check_slack_file_url(url: str, refusal: str) -> None:
+    """Raise ``ValueError(refusal)`` unless *url* may carry the bot token:
+    HTTPS, a host inside :data:`_SLACK_FILE_DOMAIN`, and the default port."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("invalid Slack file URL") from exc
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme != "https"
+        or not (host == _SLACK_FILE_DOMAIN or host.endswith(f".{_SLACK_FILE_DOMAIN}"))
+        or port not in (None, 443)
+    ):
+        raise ValueError(refusal)
 
 
 #: Block Kit fields and block types that make SLACK'S OWN SERVERS fetch remote
@@ -72,6 +107,52 @@ def blocks_request_remote_media(blocks: Any) -> bool:
                 return True
             if obj.get("type") in _BLOCK_REMOTE_MEDIA_TYPES:
                 return True
+            pending.extend(obj.values())
+        elif isinstance(obj, list):
+            pending.extend(obj)
+    return False
+
+
+#: Action ids only the gateway's own code-channel messages carry (the wrap-up's
+#: Archive button, the hand-off notice's Turn-on button). An agent may not post or
+#: edit in a button that wears one: its handler would act on the owner's click as
+#: consent to a message the agent wrote.
+RESERVED_ACTION_PREFIX = "kc_code_channel_"
+#: Error code for that refusal, shared by both agent block paths.
+BLOCKS_RESERVED_ACTION_ERROR = "blocks_reserved_action"
+
+
+def _id_text(value: str) -> str:
+    """*value* as an id reads once ANSI escapes and control/format characters go,
+    in Unicode compatibility form (NFKC: fullwidth letters as their ASCII ones).
+
+    The agent block paths sanitize after this check (ANSI stripped from keys and
+    values), so a key the check saw as ``"action_id\\x1b[0m"`` can be published as
+    ``"action_id"``. Matching on this normal form keeps the raw check and the
+    published tree in agreement.
+    """
+    import unicodedata
+
+    from kiro_crew.messaging.display_safety import strip_ansi
+
+    text = unicodedata.normalize("NFKC", strip_ansi(value))
+    return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf")).strip().lower()
+
+
+def blocks_use_reserved_action(blocks: Any) -> bool:
+    """Whether a Block Kit tree carries an action id reserved for the gateway."""
+    pending: list[Any] = [blocks]
+    while pending:
+        obj = pending.pop()
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                if (
+                    isinstance(key, str)
+                    and _id_text(key) in ("action_id", "block_id")
+                    and isinstance(value, str)
+                    and _id_text(value).startswith(RESERVED_ACTION_PREFIX)
+                ):
+                    return True
             pending.extend(obj.values())
         elif isinstance(obj, list):
             pending.extend(obj)
@@ -146,16 +227,47 @@ class SlackClientOps(ABC):
         """List pinned messages in a channel as [{ts, text}, ...]."""
         return []
 
+    async def get_permalink(self, channel: str, ts: str) -> str:
+        """A message's permalink (``chat.getPermalink``), or ``""`` when unavailable."""
+        return ""
+
+    async def create_canvas(self, channel: str, title: str, markdown: str) -> str:
+        """Make a canvas of the app's own, shown as a tab of *channel*; its id."""
+        return ""
+
+    async def replace_canvas(self, channel: str, canvas_id: str, markdown: str) -> None:
+        """Replace the whole document of a canvas :meth:`create_canvas` made for *channel*."""
+
+    async def set_canvas_read_only(self, channel: str, canvas_id: str) -> None:
+        """Lower *channel*'s access to the canvas to read."""
+
+    async def canvas_permalink(self, canvas_id: str) -> str:
+        """A canvas's permalink (``files.info``), or ``""`` when unavailable."""
+        return ""
+
+    async def file_info(self, file_id: str) -> dict:
+        """A file's own entry (``files.info``): name, type and download URL; ``{}`` when unavailable."""
+        return {}
+
     @abstractmethod
     async def upload_file(
         self,
         channel: str,
         thread_ts: str,
-        file: str,
+        file: str | bytes,
         filename: str,
         title: str,
+        initial_comment: str | None = None,
     ) -> None:
-        """Upload a file to a Slack thread."""
+        """Upload a file to a Slack thread.
+
+        *file* is a path, or the bytes themselves when the caller has already
+        checked them and must not have the path reopened.
+
+        *initial_comment* is an optional message posted with the file as its
+        Slack ``initial_comment``; ``None`` (the default) carries no comment, so
+        callers that have none (voice replies, the outbox copy) are unchanged.
+        """
 
     @abstractmethod
     async def open_dm(self, user_id: str) -> str:
@@ -207,8 +319,17 @@ class SlackClientOps(ABC):
         """Append text to a streaming message. Returns True on success."""
         return False
 
-    async def stop_stream(self, channel: str, ts: str, final_text: str | None = None) -> bool:
-        """Stop a streaming message. Returns True on success."""
+    async def stop_stream(
+        self,
+        channel: str,
+        ts: str,
+        final_text: str | None = None,
+        blocks: list[dict] | None = None,
+    ) -> bool:
+        """Stop a streaming message. Returns True on success.
+
+        ``blocks`` render at the bottom of the finalized message.
+        """
         return False
 
     async def append_task(
@@ -224,14 +345,28 @@ class SlackClientOps(ABC):
         """Append a task_update chunk to a streaming message. Returns True on success."""
         return False
 
-    async def set_thread_status(self, channel: str, thread_ts: str, status: str) -> None:
+    async def set_plan_title(self, channel: str, ts: str, title: str) -> bool:
+        """Retitle a streaming message's plan (a plan_update chunk). True on success."""
+        return False
+
+    async def set_thread_status(self, channel: str, thread_ts: str, status: str) -> bool:
         """Set assistant thread status via assistant.threads.setStatus.
 
-        Pass an empty string to clear the status indicator.
+        Pass an empty string to clear the status indicator. Returns True only
+        when Slack accepted it -- i.e. this thread shows the bot's native
+        status -- so a caller can tell whether another progress signal is needed.
         """
+        return False
 
     async def set_thread_title(self, channel: str, thread_ts: str, title: str) -> None:
         """Set assistant thread title via assistant.threads.setTitle."""
+
+    async def set_session_status(self, channel: str, thread_ts: str | None, status: str) -> bool:
+        """Move an agent session to a lifecycle state (``agents.sessions.setStatus``).
+
+        False when agent sessions are not live for this client. No-op default.
+        """
+        return False
 
     async def set_suggested_prompts(
         self, channel: str, thread_ts: str, prompts: list[dict[str, str]]
@@ -290,6 +425,20 @@ class SlackClientOps(ABC):
         """Fetch thread replies. Returns list of message dicts with 'user'/'bot_id' and 'text'.
 
         *oldest* / *latest* bound the range by ts, both exclusive.
+        """
+        return []
+
+    async def fetch_history(
+        self, channel: str, limit: int, *, thread_ts: str | None = None, oldest: str | None = None
+    ) -> list[dict]:
+        """The newest *limit* messages no bot posted, newest first; errors raise."""
+        raise NotImplementedError
+
+    async def fetch_channel_messages(self, channel: str, *, latest: str, limit: int) -> list[dict]:
+        """The channel timeline's newest *limit* messages before *latest* (exclusive),
+        bots' included, newest first. A failed read returns ``[]``.
+
+        Default returns empty list -- subclasses override to hit Slack.
         """
         return []
 
@@ -362,9 +511,17 @@ class _ConnectSetupRetryHandler(AsyncRetryHandler):
 class RealSlackClient(SlackClientOps):
     """Slack Web API client backed by slack_sdk."""
 
+    #: The ``agents.sessions.*`` driver, attached at boot only when
+    #: ``slack.agent_sessions`` is on (``agent_sessions.status.configure``). A class
+    #: default so instances built without ``__init__`` read it as off.
+    agent_sessions: AgentSessionStatus | None = None
+
     def __init__(self, bot_token: str):
-        self._web = AsyncWebClient(
-            token=bot_token,
+        # In relay mode this client calls the relay's answer door on the host
+        # token (slack.web_api); *bot_token* is then empty and unused.
+        self._relay = relay_mode()
+        self._web: AsyncWebClient = async_web_client(
+            bot_token,
             retry_handlers=[_ConnectSetupRetryHandler(max_retry_count=_SLACK_CONNECT_RETRY_COUNT)],
         )
         # Channel→workspace team_id cache. Populated ONLY from
@@ -377,6 +534,9 @@ class RealSlackClient(SlackClientOps):
         # never feed this cache. Empty for non-org-wide installs —
         # _inject_team becomes a no-op in that case.
         self._channel_team: dict[str, str] = {}
+        # The agent child env (KIROCREW_SLACK_TEAM_ID) reads this same store, so
+        # there is one channel -> home-workspace answer, not two to keep in step.
+        use_channel_team_store(self._channel_team)
         # Channels whose home team could not be resolved this process. One
         # failed lookup must not become one extra API call per inbound
         # message for the rest of the run; a gateway restart clears the set
@@ -399,9 +559,10 @@ class RealSlackClient(SlackClientOps):
         if cache is None:
             cache = {}
             self._channel_team = cache
+            use_channel_team_store(cache)
         cache[channel] = team_id
 
-    async def ensure_channel_team(self, channel: str) -> None:
+    async def ensure_channel_team(self, channel: str, *, retry: bool = False) -> None:
         """Resolve a channel's HOME workspace into the routing cache.
 
         Inbound handlers call this once per message. conversations_info
@@ -416,7 +577,9 @@ class RealSlackClient(SlackClientOps):
         the cache, which leaves outbound calls without team_id — the same
         routing Slack does for a cache miss — and lands in
         ``_channel_team_unresolvable`` so the failure costs one lookup per
-        process rather than one per message.
+        process rather than one per message. *retry* looks it up again anyway,
+        for a caller that gates access on the answer and must not deny for
+        the rest of the run on one transient failure.
         """
         if not channel:
             return
@@ -427,7 +590,7 @@ class RealSlackClient(SlackClientOps):
         if unresolvable is None:
             unresolvable = set()
             self._channel_team_unresolvable = unresolvable
-        if channel in unresolvable:
+        if channel in unresolvable and not retry:
             return
         try:
             resp = await self._web.conversations_info(channel=channel)
@@ -446,6 +609,7 @@ class RealSlackClient(SlackClientOps):
             home = ""
         if home:
             self.record_channel_team(channel, home)
+            unresolvable.discard(channel)
         else:
             unresolvable.add(channel)
 
@@ -481,6 +645,9 @@ class RealSlackClient(SlackClientOps):
         prompt-injected agent the one bit it needs to re-enable the fetch. See
         docs/request-for-change/rfc-redaction-explain-and-reveal.md §5.
         """
+        require_channel(channel)
+        if turn_muted(channel, thread_ts):
+            return ""
         kwargs: dict[str, Any] = {"channel": channel, "text": text}
         if thread_ts is not None:
             kwargs["thread_ts"] = thread_ts
@@ -490,6 +657,7 @@ class RealSlackClient(SlackClientOps):
             kwargs["reply_broadcast"] = True
         self._inject_team(channel, kwargs)
         resp = await self._web.chat_postMessage(**kwargs)
+        note_message(channel, resp["ts"])
         return resp["ts"]
 
     async def post_blocks(
@@ -509,6 +677,9 @@ class RealSlackClient(SlackClientOps):
         Block Kit, so it is unaffected.
         """
         _refuse_remote_media(blocks)
+        require_channel(channel)
+        if turn_muted(channel, thread_ts):
+            return ""
         kwargs: dict[str, Any] = {"channel": channel, "blocks": blocks, "text": text}
         if thread_ts is not None:
             kwargs["thread_ts"] = thread_ts
@@ -518,6 +689,7 @@ class RealSlackClient(SlackClientOps):
             kwargs["reply_broadcast"] = True
         self._inject_team(channel, kwargs)
         resp = await self._web.chat_postMessage(**kwargs)
+        note_message(channel, resp["ts"])
         return resp["ts"]
 
     async def update_message(
@@ -536,6 +708,11 @@ class RealSlackClient(SlackClientOps):
         # property of their fetchers, established by live check rather than by a
         # flag this code can set. See the messaging spec's preview invariant.
         _refuse_remote_media(blocks)
+        # An edit writes new content too, so a channel the policy stopped
+        # admitting after the post is refused here as well.
+        require_channel(channel)
+        if turn_muted(channel, ts=ts):
+            return
         kwargs: dict[str, Any] = {"channel": channel, "ts": ts, "text": text}
         if blocks:
             kwargs["blocks"] = blocks
@@ -594,6 +771,57 @@ class RealSlackClient(SlackClientOps):
                 pins.append({"ts": ts, "text": msg.get("text", "")})
         return pins
 
+    async def get_permalink(self, channel: str, ts: str) -> str:
+        kwargs: dict[str, Any] = {"channel": channel, "message_ts": ts}
+        self._inject_team(channel, kwargs)
+        resp = await self._web.chat_getPermalink(**kwargs)
+        return str(resp.get("permalink") or "")
+
+    async def create_canvas(self, channel: str, title: str, markdown: str) -> str:
+        """``canvases.create`` with *channel* as the channel it is tabbed in.
+
+        The canvas is the app's own: no canvas a person made is named here.
+        """
+        require_channel(channel)
+        resp = await self._web.canvases_create(
+            title=title,
+            channel_id=channel,
+            document_content={"type": "markdown", "markdown": markdown},
+        )
+        return str(resp.get("canvas_id") or "")
+
+    async def replace_canvas(self, channel: str, canvas_id: str, markdown: str) -> None:
+        """``canvases.edit`` with one ``replace`` of the whole document.
+
+        Only for a canvas :meth:`create_canvas` made: a whole-document replace
+        of any other canvas would delete what people wrote in it.
+        """
+        require_channel(channel)
+        await self._web.canvases_edit(
+            canvas_id=canvas_id,
+            changes=[
+                {
+                    "operation": "replace",
+                    "document_content": {"type": "markdown", "markdown": markdown},
+                }
+            ],
+        )
+
+    async def set_canvas_read_only(self, channel: str, canvas_id: str) -> None:
+        """``canvases.access.set``: *channel*'s members read the canvas, only the app edits it."""
+        require_channel(channel)
+        await self._web.canvases_access_set(
+            canvas_id=canvas_id, access_level="read", channel_ids=[channel]
+        )
+
+    async def canvas_permalink(self, canvas_id: str) -> str:
+        return str((await self.file_info(canvas_id)).get("permalink") or "")
+
+    async def file_info(self, file_id: str) -> dict:
+        resp = await self._web.files_info(file=file_id)
+        file = resp.get("file")
+        return dict(file) if isinstance(file, dict) else {}
+
     async def views_publish(self, user_id: str, view: dict) -> None:
         await self._web.views_publish(user_id=user_id, view=view)
 
@@ -601,16 +829,26 @@ class RealSlackClient(SlackClientOps):
         self,
         channel: str,
         thread_ts: str,
-        file: str,
+        file: str | bytes,
         filename: str,
         title: str,
+        initial_comment: str | None = None,
     ) -> None:
+        require_channel(channel)
+        if turn_muted(channel, thread_ts):
+            return
+        # initial_comment defaults to None, which files_upload_v2 treats as "no
+        # comment" -- the same call the comment-less callers (voice replies)
+        # rely on. Explicit kwargs, not a dict spread, because the SDK's kwargs
+        # are heterogeneously typed (list/bool/str), which mypy cannot check
+        # through a single dict[str, str].
         await self._web.files_upload_v2(
             channel=channel,
             thread_ts=thread_ts,
             file=file,
             filename=filename,
             title=title,
+            initial_comment=initial_comment,
         )
 
     async def open_dm(self, user_id: str) -> str:
@@ -631,6 +869,9 @@ class RealSlackClient(SlackClientOps):
         # fetchers exactly like a channel post does. A seam where one method out
         # of three checks is a seam callers can route around by accident.
         _refuse_remote_media(blocks)
+        require_channel(channel)
+        if turn_muted(channel, thread_ts):
+            return
         kwargs: dict = {"channel": channel, "user": user_id, "text": text}
         if blocks:
             kwargs["blocks"] = blocks
@@ -702,6 +943,11 @@ class RealSlackClient(SlackClientOps):
         user_id: str | None = None,
     ) -> str | None:
         """Start a streaming message via chat.startStream with task plan mode."""
+        # Outside the try: a refused channel must not demote to a plain post,
+        # which the same check refuses anyway.
+        require_channel(channel)
+        if turn_muted(channel, thread_ts):
+            return None
         try:
             # Resolve this channel's home workspace before reading the cache.
             # Inbound Slack handlers call ensure_channel_team() once per message,
@@ -721,11 +967,17 @@ class RealSlackClient(SlackClientOps):
             # call when the channel is already cached or already known
             # unresolvable, which one inbound message per channel guarantees.
             await self.ensure_channel_team(channel)
+            # Again after that await: a policy installed while it ran must hold.
+            require_channel(channel)
             body: dict[str, Any] = {
                 "channel": channel,
-                "thread_ts": thread_ts,
                 "task_display_mode": "plan",
             }
+            # A Slack Code channel streams TOP-LEVEL (the whole channel is one
+            # session), which Slack spells by omitting thread_ts: an empty string
+            # is rejected. Every threaded caller passes a real ts, unchanged.
+            if thread_ts:
+                body["thread_ts"] = thread_ts
             # Workspace routing for org-wide installs.  Prefer the cached
             # home team for this channel — that's the workspace the channel
             # lives in, which is what ``body["team_id"]`` must route to.
@@ -754,6 +1006,7 @@ class RealSlackClient(SlackClientOps):
             if chunks:
                 body["chunks"] = chunks
             resp = await self._web.api_call("chat.startStream", json=body)
+            note_message(channel, resp.get("ts"))
             return resp.get("ts")
         except Exception as exc:
             # A turn with no originating Slack user -- a subagent run, or a cron
@@ -778,7 +1031,11 @@ class RealSlackClient(SlackClientOps):
 
     async def append_stream(self, channel: str, ts: str, text: str) -> bool:
         """Append markdown text to a streaming message via chat.appendStream."""
+        if turn_muted(channel, ts=ts):
+            return False
         try:
+            # Each chunk is new content; see update_message.
+            require_channel(channel)
             body: dict[str, Any] = {
                 "channel": channel,
                 "ts": ts,
@@ -802,7 +1059,11 @@ class RealSlackClient(SlackClientOps):
         output: str = "",
     ) -> bool:
         """Append a task_update chunk to a streaming message."""
+        if turn_muted(channel, ts=ts):
+            return False
         try:
+            # Each chunk is new content; see update_message.
+            require_channel(channel)
             task: dict[str, Any] = {
                 "type": "task_update",
                 "id": task_id,
@@ -821,15 +1082,52 @@ class RealSlackClient(SlackClientOps):
             logger.debug("chat.appendStream task_update failed", exc_info=True)
             return False
 
-    async def stop_stream(self, channel: str, ts: str, final_text: str | None = None) -> bool:
+    async def set_plan_title(self, channel: str, ts: str, title: str) -> bool:
+        """Retitle a streaming message's plan with a plan_update chunk."""
+        if turn_muted(channel, ts=ts):
+            return False
+        try:
+            require_channel(channel)
+            body: dict[str, Any] = {
+                "channel": channel,
+                "ts": ts,
+                "chunks": [{"type": "plan_update", "title": title}],
+            }
+            self._inject_team(channel, body)
+            await self._web.api_call("chat.appendStream", json=body)
+            return True
+        except Exception:
+            logger.debug("chat.appendStream plan_update failed", exc_info=True)
+            return False
+
+    async def stop_stream(
+        self,
+        channel: str,
+        ts: str,
+        final_text: str | None = None,
+        blocks: list[dict] | None = None,
+    ) -> bool:
         """Stop a streaming message via chat.stopStream.
 
         We intentionally do NOT call chat.update after stopping — the streamed
         content already has rich formatting (syntax-highlighted code blocks, etc.)
         that chat.update would downgrade to plain mrkdwn.
+
+        ``blocks`` (e.g. the timing footer) render at the bottom of the finalized
+        message. False means Slack did not take them either.
         """
+        if turn_muted(channel, ts=ts):
+            return False
         try:
+            # The same blocks check as every other method here that takes a tree;
+            # a refused tree returns False with no call made, so the caller's
+            # retry without blocks still closes the stream.
+            _refuse_remote_media(blocks)
+            # Each chunk is new content; see update_message.
+            require_channel(channel)
             body: dict[str, Any] = {"channel": channel, "ts": ts}
+            if blocks:
+                body["blocks"] = blocks
             self._inject_team(channel, body)
             await self._web.api_call("chat.stopStream", json=body)
             return True
@@ -837,19 +1135,62 @@ class RealSlackClient(SlackClientOps):
             logger.debug("chat.stopStream failed", exc_info=True)
             return False
 
-    async def set_thread_status(self, channel: str, thread_ts: str, status: str) -> None:
-        """Set assistant thread loading status via assistant.threads.setStatus."""
+    async def set_thread_status(self, channel: str, thread_ts: str, status: str) -> bool:
+        """Set the thread's loading status.
+
+        With agent sessions live this drives ``agents.sessions.setStatus`` (the
+        text picks the lifecycle state; see ``agent_sessions.status``); otherwise,
+        or when that driver hands the call back, ``assistant.threads.setStatus``.
+
+        True when Slack shows it: the agent-session driver handled it, or Slack
+        accepted the old call (the SDK raises on an ``ok: false`` answer, e.g. a
+        thread that is not an assistant thread, which reads as False). A write a
+        native Stop silenced shows nothing, so it reads as False.
+        """
+        if turn_muted(channel, thread_ts or None):
+            return False
+        driver = self.agent_sessions
+        if driver is not None:
+            if await driver.set_text(channel, thread_ts, status):
+                return True
+            # A Stop can land while the native call is in flight: the old call
+            # must not post after it.
+            if turn_muted(channel, thread_ts or None):
+                return False
         try:
+            if status:  # clearing the indicator adds no content
+                require_channel(channel)
             await self._web.api_call(
                 "assistant.threads.setStatus",
                 params={"channel_id": channel, "thread_ts": thread_ts, "status": status},
             )
         except Exception:
             logger.debug("assistant.threads.setStatus failed", exc_info=True)
+            return False
+        return True
 
     async def set_thread_title(self, channel: str, thread_ts: str, title: str) -> None:
-        """Set assistant thread title via assistant.threads.setTitle."""
+        """Set the thread's title: ``agents.sessions.rename`` when live, else setTitle.
+
+        Callers pass a session key (``slack:<ts>``) as often as a bare ts; the
+        agent-session call needs the bare thread ts and skips a key naming none.
+        """
+        from kiro_crew.slack.agent_sessions.status import thread_ts_of
+
+        bare = thread_ts_of(thread_ts)
+        # Keyed by thread: a Stop silences only its own thread's title, never
+        # another thread's in the same channel. A key naming no thread (a
+        # single-session DM) addresses the channel, as before.
+        if turn_muted(channel, bare):
+            return
+        driver = self.agent_sessions
+        if driver is not None:
+            if bare is None or await driver.rename(channel, bare, title):
+                return
+            if turn_muted(channel, bare):
+                return  # a Stop landed during the native call
         try:
+            require_channel(channel)  # thread text is content; see update_message
             await self._web.api_call(
                 "assistant.threads.setTitle",
                 params={"channel_id": channel, "thread_ts": thread_ts, "title": title},
@@ -857,11 +1198,23 @@ class RealSlackClient(SlackClientOps):
         except Exception:
             logger.debug("assistant.threads.setTitle failed", exc_info=True)
 
+    async def set_session_status(self, channel: str, thread_ts: str | None, status: str) -> bool:
+        """``agents.sessions.setStatus`` through the live driver; False when off."""
+        if turn_muted(channel, thread_ts):
+            return False
+        driver = self.agent_sessions
+        if driver is None:
+            return False
+        return await driver.set_status(channel, thread_ts, status)
+
     async def set_suggested_prompts(
         self, channel: str, thread_ts: str, prompts: list[dict[str, str]]
     ) -> None:
         """Set suggested prompts via assistant.threads.setSuggestedPrompts."""
+        if turn_muted(channel, thread_ts):
+            return
         try:
+            require_channel(channel)  # thread text is content; see update_message
             import json
 
             await self._web.api_call(
@@ -1045,6 +1398,60 @@ class RealSlackClient(SlackClientOps):
             logger.debug("fetch_thread_replies failed for %s/%s", channel, thread_ts, exc_info=True)
         return []
 
+    async def fetch_channel_messages(self, channel: str, *, latest: str, limit: int) -> list[dict]:
+        """One ``conversations.history`` page before *latest* (exclusive), newest first."""
+        kwargs: dict[str, Any] = {"channel": channel, "latest": latest, "limit": limit}
+        self._inject_team(channel, kwargs)
+        try:
+            resp = await self._web.conversations_history(**kwargs)
+        except (SlackClientError, aiohttp.ClientError, asyncio.TimeoutError):
+            logger.debug("fetch_channel_messages failed for %s", channel, exc_info=True)
+            return []
+        messages: list[dict] = resp.get("messages", [])
+        return messages
+
+    async def fetch_history(
+        self, channel: str, limit: int, *, thread_ts: str | None = None, oldest: str | None = None
+    ) -> list[dict]:
+        """The newest *limit* messages no bot posted, newest first.
+
+        Reads one thread when *thread_ts* is set, else the channel timeline;
+        only messages after *oldest* count. Bot posts are dropped before *limit*
+        applies, so a run of them cannot hide a reply. Unlike
+        ``fetch_thread_replies`` every error raises: a caller waiting for a reply
+        must not read one as "none".
+        """
+        kwargs: dict[str, Any] = {"channel": channel, "limit": _HISTORY_PAGE_SIZE}
+        if thread_ts:
+            kwargs["ts"] = thread_ts
+        if oldest:
+            kwargs["oldest"] = oldest
+        self._inject_team(channel, kwargs)
+        read = self._web.conversations_replies if thread_ts else self._web.conversations_history
+
+        def wanted(m: dict) -> bool:
+            # conversations.replies returns the thread's parent whatever oldest says.
+            newer = not oldest or float(m.get("ts") or 0) > float(oldest)
+            return newer and not (m.get("bot_id") or m.get("subtype") == "bot_message")
+
+        found: dict[str, dict] = {}  # by ts: a repeated parent is kept once
+        for _ in range(_HISTORY_MAX_PAGES):
+            resp = await read(**kwargs)
+            page: list[dict] = resp.get("messages", [])
+            found.update((str(m.get("ts")), m) for m in page if wanted(m))
+            kwargs["cursor"] = (resp.get("response_metadata") or {}).get("next_cursor")
+            # The timeline is newest-first, so it stops once it has enough; a
+            # thread is oldest-first, so its newest replies are on the last page.
+            if not kwargs["cursor"] or (not thread_ts and len(found) >= limit):
+                break
+        else:
+            raise RuntimeError(
+                f"{thread_ts or channel} has more than {_HISTORY_MAX_PAGES} pages to read; "
+                "pass a later oldest"
+            )
+        newest = sorted(found.values(), key=lambda m: float(m.get("ts") or 0), reverse=True)
+        return newest[:limit]
+
     async def conversations_list(self) -> list[dict]:
         """Fetch all public + private channels the bot is a member of.
 
@@ -1087,40 +1494,67 @@ class RealSlackClient(SlackClientOps):
 
         The URL comes from the inbound event envelope, not from us, so it is
         validated before the bot token is attached to a request for it: HTTPS,
-        a host inside :data:`_SLACK_FILE_DOMAIN`, and the default port. Redirects
-        are refused rather than followed, because aiohttp replays an explicitly
-        set ``Authorization`` header across a redirect — so following one would
-        let an allowed URL bounce a bot-level workspace credential to an
-        arbitrary host, and the host check would have been true only of the hop
-        that did not carry the bytes. Mirrors
-        ``discord/client.py::download_attachment``, which guards its (credential
-        -free) CDN fetch the same way.
+        a host inside :data:`_SLACK_FILE_DOMAIN`, and the default port.
+
+        Redirects are followed by hand, at most ``_FILE_DOWNLOAD_MAX_REDIRECTS``
+        hops, and each hop's target passes the same check before the token is
+        sent to it. aiohttp's own redirect handling stays off because it
+        replays an explicitly set ``Authorization`` header to any host; a hop
+        that leaves Slack is refused with the token never sent to it. When
+        Slack answers a redirect with an HTML page (its sign-in page, which is
+        where it sends a token that lacks ``files:read``), the error names that
+        scope instead of saving the page as the file. Mirrors
+        ``discord/client.py::download_attachment``, which guards its
+        (credential-free) CDN fetch the same way.
         """
-        try:
-            parsed = urllib.parse.urlsplit(url)
-            port = parsed.port
-        except ValueError as exc:
-            raise ValueError("invalid Slack file URL") from exc
-        host = (parsed.hostname or "").lower()
-        if (
-            parsed.scheme != "https"
-            or not (host == _SLACK_FILE_DOMAIN or host.endswith(f".{_SLACK_FILE_DOMAIN}"))
-            or port not in (None, 443)
-        ):
-            raise ValueError("refusing non-Slack file URL")
+        if getattr(self, "_relay", False):
+            # The token here is the relay host token, which must never reach
+            # Slack's file host; relay mode carries no files.
+            raise SlackRelayModeOff("Slack files are not available in relay mode")
+        _check_slack_file_url(url, "refusing non-Slack file URL")
 
         headers = {"Authorization": f"Bearer {self._web.token}"}
-        timeout = aiohttp.ClientTimeout(total=_FILE_DOWNLOAD_TIMEOUT_SECS)
+        timeout = aiohttp.ClientTimeout(
+            total=_FILE_DOWNLOAD_TIMEOUT_SECS,
+            sock_connect=_FILE_DOWNLOAD_IDLE_SECS,
+            sock_read=_FILE_DOWNLOAD_IDLE_SECS,
+        )
+        redirected = False
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, headers=headers, allow_redirects=False) as resp:
-                if 300 <= resp.status < 400:
-                    raise ValueError("refusing redirected Slack file URL")
-                resp.raise_for_status()
-                # Off-loop: a 20 MiB document is ~2,500 write() calls, and this
-                # runs on the gateway's single event loop.
-                fh = await asyncio.to_thread(open, dest, "wb")
-                try:
-                    async for chunk in resp.content.iter_chunked(8192):
-                        await asyncio.to_thread(fh.write, chunk)
-                finally:
-                    await asyncio.to_thread(fh.close)
+            for _ in range(_FILE_DOWNLOAD_MAX_REDIRECTS + 1):
+                async with session.get(
+                    url,
+                    headers=headers,
+                    allow_redirects=False,
+                    proxy=resolve_proxy(url),
+                ) as resp:
+                    if 300 <= resp.status < 400:
+                        location = resp.headers.get("Location", "")
+                        if not location:
+                            raise ValueError("Slack file redirect has no Location")
+                        url = urllib.parse.urljoin(url, location)
+                        _check_slack_file_url(
+                            url, "refusing Slack file redirect to a non-Slack URL"
+                        )
+                        redirected = True
+                        continue
+                    resp.raise_for_status()
+                    if redirected and resp.content_type == "text/html":
+                        logger.warning(
+                            "Slack file download was redirected to an HTML page;"
+                            " the bot token likely lacks the files:read scope"
+                        )
+                        raise ValueError(
+                            "Slack sent a sign-in page instead of the file: add the"
+                            " files:read bot scope to the Slack app and reinstall it"
+                        )
+                    # Off-loop: a 20 MiB document is ~320 write() calls, and this
+                    # runs on the gateway's single event loop.
+                    fh = await asyncio.to_thread(open, dest, "wb")
+                    try:
+                        async for chunk in resp.content.iter_chunked(65536):
+                            await asyncio.to_thread(fh.write, chunk)
+                    finally:
+                        await asyncio.to_thread(fh.close)
+                    return
+        raise ValueError("too many Slack file redirects")

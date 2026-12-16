@@ -4,6 +4,7 @@ Covers:
 - Old request + fresh ping -> not recycled, single warning logged
 - Old request + stale ping -> wedged (recycled)
 - HARD_WEDGE_CEILING_SECS exceeded -> wedged even with fresh pings
+- An open subscriptions/listen never reaches that ceiling (pings fresh), but still counts once pings stop
 - Cold-start not insta-reaped (fresh _last_ping_response_mono)
 - notifications/cancelled cancels running tool, no response emitted
 - Unknown notification silently ignored
@@ -114,7 +115,6 @@ async def test_old_request_fresh_ping_not_recycled() -> None:
     assert state == "alive", f"Expected alive but got {state}"
     assert backend.is_alive
     assert backend._dead_reason is None
-    # Should have warned about the slow request
     assert "gw-9999-1" in backend._warned_slow_ids
 
 
@@ -135,14 +135,12 @@ async def test_old_request_fresh_ping_warns_once() -> None:
         pending=pending,
         last_ping_response_mono=now - 10,
     )
-    # First heartbeat: should warn
     await backend._heartbeat_once(now=now)
     assert "gw-9999-1" in backend._warned_slow_ids
 
     # Second heartbeat: same id already warned, no duplicate
     with patch("kiro_crew.mcp_gateway.backend.logger") as mock_logger:
         await backend._heartbeat_once(now=now + 60)
-        # Should NOT have called warning with "slow in-flight" again
         for call in mock_logger.warning.call_args_list:
             assert "slow in-flight" not in str(call)
 
@@ -191,6 +189,56 @@ async def test_hard_ceiling_wedged_even_with_fresh_pings() -> None:
     assert state == "wedged"
     assert not backend.is_alive
     assert "hard ceiling" in backend._dead_reason
+
+
+@pytest.mark.parametrize(
+    "method, ping_age, verdict",
+    [
+        ("subscriptions/listen", 5.0, "alive"),
+        ("tools/call", 5.0, "wedged"),
+        ("subscriptions/listen", PING_STALE_SECS + 1, "wedged"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_open_listen_does_not_reach_the_hard_ceiling(
+    method: str, ping_age: float, verdict: str
+) -> None:
+    """A ``subscriptions/listen`` stays open for the client's whole session, so
+    with fresh pings its age past the hard ceiling is no wedge, while a tool
+    call that old still is; with pings stopped the listen still counts."""
+    now = time.monotonic()
+    pending = {
+        "gw-9999-1": _PendingRequest(
+            stub_uuid="stub-A",
+            original_id="listen-1",
+            method=method,
+            t_start_ms=(now - (HARD_WEDGE_CEILING_SECS + 100)) * 1000.0,
+        ),
+    }
+    backend = _make_backend(pending=pending, last_ping_response_mono=now - ping_age)
+    assert await backend._heartbeat_once(now=now) == verdict
+
+
+@pytest.mark.asyncio
+async def test_an_open_listen_does_not_make_a_young_call_read_as_slow() -> None:
+    """The listen is the only old entry and is skipped, so the young tool call
+    beside it is neither warned about nor marked warned (which would silence
+    the warning it earns once it really is slow)."""
+    now = time.monotonic()
+    pending = {
+        "gw-9999-1": _PendingRequest(
+            stub_uuid="stub-A",
+            original_id="listen-1",
+            method="subscriptions/listen",
+            t_start_ms=(now - (HARD_WEDGE_CEILING_SECS + 100)) * 1000.0,
+        ),
+        "gw-9999-2": _PendingRequest(
+            stub_uuid="stub-A", original_id=2, method="tools/call", t_start_ms=(now - 2) * 1000.0
+        ),
+    }
+    backend = _make_backend(pending=pending, last_ping_response_mono=now - 5)
+    assert await backend._heartbeat_once(now=now) == "alive"
+    assert backend._warned_slow_ids == set()
 
 
 @pytest.mark.asyncio
@@ -245,7 +293,6 @@ async def test_warned_ids_pruned_on_completion() -> None:
     await backend._heartbeat_once(now=now)
     assert "gw-9999-1" in backend._warned_slow_ids
 
-    # Simulate request completion
     backend._pending_requests.clear()
     await backend._heartbeat_once(now=now + 60)
     assert "gw-9999-1" not in backend._warned_slow_ids
@@ -569,15 +616,12 @@ def test_ping_answered_while_tool_in_flight() -> None:
         )
         loop_thread.start()
 
-        # Wait for tool to start
         assert tool_started.wait(timeout=5), "Tool did not start"
         # Wait until the loop actually answers the ping (no fixed sleep)
         assert ping_responded.wait(timeout=5), "Ping response not emitted in time"
-        # Release tool
         tool_release.set()
         loop_thread.join(timeout=5)
 
-    # Verify: ping (id=99) got an empty-object response
     ping_responses = [(rid, res) for rid, res, err in respond_calls if rid == 99]
     assert (
         len(ping_responses) == 1

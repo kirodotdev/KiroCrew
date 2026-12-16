@@ -25,6 +25,7 @@ from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 
 from kiro_crew import pinned_fs
 from kiro_crew import snapshot as snap
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -57,6 +58,7 @@ FACADE_NAMES = frozenset(
         "Enum",
         "ExitStack",
         "MANIFEST_VERSION",
+        "SKIP_LINKED_TREE_ROOT",
         "MEMBER_BACKUPS_DIR_NAME",
         "MEMORY_STORES_DIR_NAME",
         "ManifestUnreadable",
@@ -92,6 +94,7 @@ FACADE_NAMES = frozenset(
         "_FIRST_VERSION_WITH_NAMED_STORES",
         "_HOST_LOCAL_PATHS",
         "_JSON_OBJECT_LISTS",
+        "_LINKABLE_TREE_ROOTS",
         "_LOCKED_DOCUMENT_TREES",
         "_MAX_ARCHIVE_BYTES",
         "_MAX_ARCHIVE_MEMBERS",
@@ -145,6 +148,7 @@ FACADE_NAMES = frozenset(
         "_merge_named_stores",
         "_merge_notifications",
         "_never_ships",
+        "_may_hold_host_local",
         "_notification_key",
         "_print_manifest",
         "_read_cron_store_once",
@@ -159,6 +163,7 @@ FACADE_NAMES = frozenset(
         "_refuse_unsound_required_capture",
         "_rejection_recording_filter",
         "_remove_locked_document",
+        "_report_named_workspaces_left_out",
         "_report_redacted_bundle",
         "_report_redaction",
         "_report_skip",
@@ -278,6 +283,16 @@ def test_the_snapshot_command_line_is_unchanged() -> None:
             "_StoreTrueAction",
         ),
         (("--to",), "to", None, None, None, None, argparse.SUPPRESS, "_StoreAction"),
+        (
+            ("--max-archive-gib",),
+            "max_archive_gib",
+            None,
+            None,
+            None,
+            None,
+            snap._MAX_ARCHIVE_GIB_HELP,
+            "_StoreAction",
+        ),
     ]
 
 
@@ -285,7 +300,17 @@ def test_the_restore_command_line_is_unchanged() -> None:
     assert _parser_rows(snap.restore_main) == [
         (("-h", "--help"), "help", 0, None, argparse.SUPPRESS, None, _HELP, "_HelpAction"),
         ((), "snapshot", "?", None, None, None, None, "_StoreAction"),
-        (("--mode",), "mode", None, None, None, ("replace", "merge"), None, "_StoreAction"),
+        (
+            ("--mode",),
+            "mode",
+            None,
+            None,
+            None,
+            ("replace", "merge"),
+            "replace = overwrite existing state, merge = keep it and add; asked on a "
+            "terminal when omitted, refused off a terminal",
+            "_StoreAction",
+        ),
         (("--dry-run",), "dry_run", 0, True, False, None, None, "_StoreTrueAction"),
         (
             ("--force",),
@@ -310,6 +335,16 @@ def test_the_restore_command_line_is_unchanged() -> None:
             "descriptor. Without this the restore is refused there rather than run with a "
             "destination an ancestor swap could redirect.",
             "_StoreTrueAction",
+        ),
+        (
+            ("--max-archive-gib",),
+            "max_archive_gib",
+            None,
+            None,
+            None,
+            None,
+            snap._MAX_ARCHIVE_GIB_HELP,
+            "_StoreAction",
         ),
     ]
 
@@ -398,7 +433,13 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.mark.parametrize(
     ("extra", "root_prefix", "components", "members"),
     [
-        ([], "kirocrew-snapshot-", list(snap.COMPONENTS), _COMPLETE_MEMBERS),
+        (
+            [],
+            "kirocrew-snapshot-",
+            # Every component but the opt-in `named-workspaces`.
+            [c for c in snap.COMPONENTS if c != "named-workspaces"],
+            _COMPLETE_MEMBERS,
+        ),
         (
             ["--components", "memory,crons"],
             "kirocrew-partial-",
@@ -429,7 +470,8 @@ def test_the_bundle_a_snapshot_writes_is_unchanged(
                 continue
             # A database is re-copied through the backup API, so only its presence is
             # the archive's promise; every other staged file is its live bytes.
-            assert tf.extractfile(m).read() == (home / rel).read_bytes(), rel
+            live = home / (_CRONS_FILE if rel == "crons.json" else rel)
+            assert tf.extractfile(m).read() == live.read_bytes(), rel
         manifest = json.loads(tf.extractfile(f"{root}/MANIFEST.json").read())
 
     assert list(manifest) == _MANIFEST_KEYS

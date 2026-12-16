@@ -36,6 +36,15 @@ describe('extractChatLinks', () => {
     expect(links).toHaveLength(1)
   })
 
+  it('does not extract links from a hidden steering-only reply', () => {
+    const messages = [
+      msg('user', 'Check the result'),
+      msg('inject', '[Tool blocked — reason sent to the agent] policy'),
+      msg('assistant', '[STEERING steer-ab12: Ignore https://example.com/hidden]'),
+    ]
+    expect(extractChatLinks(messages)).toEqual([])
+  })
+
   it('does not dedup URLs with different fragments', () => {
     const messages = [
       msg('user', 'https://github.com/acme/repo/pull/123/files#diff-1'),
@@ -161,6 +170,18 @@ describe('dedupResourceLinks', () => {
       .toBe(resourceKey('https://github.com/acme/repo/pull/274/commits'))
   })
 
+  it('treats a GitLab work-item URL as an issue and keys it like one', () => {
+    const links = extractChatLinks([msg('user', 'see https://gitlab.com/acme/service/-/work_items/9')])
+    expect(links[0].type).toBe('issue')
+    expect(links[0].label).toBe('#9')
+    // A note fragment collapses onto the bare work item, as `/-/issues/` does.
+    expect(resourceKey('https://gitlab.com/acme/service/-/work_items/9#note_1'))
+      .toBe('https://gitlab.com/acme/service/-/work_items/9')
+    // Merge requests are unchanged.
+    expect(extractChatLinks([msg('user', 'https://gitlab.com/acme/service/-/merge_requests/4')])[0].type)
+      .toBe('cr')
+  })
+
   it('collapses root-level review paths and their sub-path variants', () => {
     // A registered provider may serve reviews at the path root; a revision pin
     // must key to the same base as the bare mention (issue #7250).
@@ -174,5 +195,35 @@ describe('dedupResourceLinks', () => {
     // A path segment merely containing "reviews" is not a reviews arm.
     expect(resourceKey('https://host.example/nonreviews/CR-1'))
       .toBe('https://host.example/nonreviews/CR-1')
+  })
+})
+
+describe('extractChatLinks bare URL characters', () => {
+  const urls = (content: string) => extractChatLinks([msg('assistant', content)]).map((l) => l.url)
+
+  it.each([
+    ['a port', 'Docs at https://wiki.example.com:8443/docs/start for now', 'https://wiki.example.com:8443/docs/start'],
+    ['a colon', 'See https://en.wikipedia.org/wiki/Special:Search for it', 'https://en.wikipedia.org/wiki/Special:Search'],
+    ['a percent escape', 'Open https://example.com/files/a%20b.pdf please', 'https://example.com/files/a%20b.pdf'],
+    ['a plus', 'Build https://ci.example.com/job/a+b/12/ done', 'https://ci.example.com/job/a+b/12/'],
+    ['a plus in a query', 'Search https://example.com/search?q=a+b&page=2 for it', 'https://example.com/search?q=a+b&page=2'],
+    ['a tilde', 'Home https://example.com/~bob/page ok', 'https://example.com/~bob/page'],
+    ['an at sign', 'Pkg https://example.com/path/@scope/pkg ok', 'https://example.com/path/@scope/pkg'],
+    ['a final plus', 'Read https://en.wikipedia.org/wiki/C++ today', 'https://en.wikipedia.org/wiki/C++'],
+    ['a final at sign', 'Profile https://example.com/people/@ ok', 'https://example.com/people/@'],
+  ])('keeps %s in a bare URL', (_name, text, expected) => {
+    expect(urls(text)).toEqual([expected])
+  })
+
+  it('leaves a trailing tilde out, so a struck-through link ends before it', () => {
+    expect(urls('Old: ~~https://example.com/page~~ use the new one')).toEqual(['https://example.com/page'])
+    expect(urls('Old: ~~https://example.com/dir/~~ gone')).toEqual(['https://example.com/dir/'])
+    expect(urls('See https://example.com/page~ there')).toEqual(['https://example.com/page'])
+  })
+
+  it('still drops the punctuation that ends a sentence', () => {
+    expect(urls('Report: https://example.com/report?id=7&lang=en.')).toEqual(['https://example.com/report?id=7&lang=en'])
+    expect(urls('Repo https://github.com/org/repo/pull/12, merged')).toEqual(['https://github.com/org/repo/pull/12'])
+    expect(urls('Is it https://example.com/docs: yes')).toEqual(['https://example.com/docs'])
   })
 })

@@ -29,20 +29,20 @@ import math
 import os
 import tempfile
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from kiro_crew import irq, platform_compat
-from kiro_crew.work_vocab import WORK_WAKE_STATUSES
+from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.platform_lock_compat import file_lock, open_lock_file
+from kiro_crew.work_vocab import WORK_WAKE_STATUSES, wake_statuses
 
 logger = logging.getLogger(__name__)
 
-#: The store's per-conductor item cap, spelled here as a literal rather than read
-#: from ``work_ledger`` so this module does not import the store for one integer --
-#: importing the whole store to derive a rate bound would spend a store-seam slot
-#: (``_PERMITTED_STORE_IMPORTERS``) for no store access. It must stay equal to
-#: ``work_ledger.MAX_ITEMS_PER_CONDUCTOR``; ``test_probe_work_ledger.py`` asserts
-#: ``_MAX_TRACKED_ITEMS >= work_ledger.MAX_ITEMS_PER_CONDUCTOR``, which fails loudly
-#: if the source cap ever grows past this derivation.
+#: Mirrors ``work_ledger.MAX_ITEMS_PER_CONDUCTOR`` as a literal: importing the store
+#: for one integer would spend a ``_PERMITTED_STORE_IMPORTERS`` slot.
+#: ``test_probe_work_ledger.py`` fails if the source cap grows past it.
 _MAX_ITEMS_PER_CONDUCTOR = 32
 
 #: Worker statuses whose ARRIVAL needs the conductor, as this gate reads them.
@@ -52,15 +52,15 @@ _MAX_ITEMS_PER_CONDUCTOR = 32
 #: spelling here would let a trigger push for news this gate refuses -- a turn's
 #: worth of latency bought for nothing, and invisible from either side. The import
 #: costs this module nothing it was avoiding: ``work_vocab`` is a leaf with no
-#: imports of its own.
+#: imports of its own. ``reply`` is in it but wakes only under the remote-dispatch
+#: preview: :func:`is_actionable_event` takes that switch from its caller, so this
+#: gate stays pure and reads no config.
 WAKE_STATUSES = frozenset(WORK_WAKE_STATUSES)
 
 #: Event kinds a worker can produce. Only ``report`` is one -- every other kind in
 #: ``work_ledger.EVENT_KINDS`` (``create``, ``bind``, ``decision``, ``verdict``,
 #: ``close``) is written by the CONDUCTOR itself, and a gate that wakes on its
-#: owner's own writes never sleeps. This is the same rule the RFC states for
-#: Phase 5's ``channel_open`` / ``channel_close``, applied to the kinds that are
-#: actually on this base.
+#: owner's own writes never sleeps.
 WORKER_EVENT_KINDS = frozenset({"report"})
 
 #: Wakes one item may cause per hour. Past it the revision still advances and the
@@ -81,8 +81,8 @@ _MAX_TRACKED_ITEMS = 4 * _MAX_ITEMS_PER_CONDUCTOR
 #: Tokens remembered per item. They are the item's SEEN set: :func:`already_woke`
 #: answers from them, and the probe never re-reports a token found there. Derived, not
 #: guessed: every token the probe can still re-read must fit, and that is one per
-#: report in its eight-event tail plus the newest silence (``note_wake``'s
-#: *replaces* drops the older ones). The hourly budget dominates both that and
+#: report in its eight-event tail plus the newest silence and the last delivered
+#: wait's cause (``note_wake``'s *replaces* and *cause* drop the older ones). The hourly budget dominates both that and
 #: everything one window can charge. A smaller bound evicts a token the tail still
 #: holds, and the probe then wakes its conductor again for a report it already
 #: delivered.
@@ -123,15 +123,12 @@ def _wake_times(entry: Any, *, since: float) -> tuple[float, ...]:
     allowance early in the next both satisfy it, while an hour containing both does
     not. Counting the moments answers for whichever hour is being asked about.
 
-    Entries that are not usable numbers are dropped by :func:`_as_number`, which reads
-    them as older than every real moment. A file written before this shape existed
-    therefore has no moments to count and reads as an unspent budget, which costs at
-    most one window's wakes once.
+    Unusable entries read as older than every real moment (:func:`_as_number`), so a
+    file without moments reads as an unspent budget, costing at most one window's
+    wakes once.
 
-    The comparison is strict, so a moment exactly one window old has aged out. That is
-    the boundary the marker-and-tally form had, and keeping it means an item charged to
-    its cap in one instant may spend again exactly one window later rather than one
-    tick after that.
+    The comparison is strict: a moment exactly one window old has aged out, so an item
+    charged to its cap may spend again exactly one window later.
     """
     if not isinstance(entry, dict):
         return ()
@@ -152,10 +149,12 @@ _MAX_RATE_BYTES = 256_000
 def worker_running(slot_table: Any, session_key: str) -> bool:
     """Whether *session_key*'s slot has a TURN IN FLIGHT, per *slot_table*.
 
-    The gate's liveness question, as a function of a value rather than as a closure
-    inside a gateway constructor. It lives here so it can be tested without a live
-    gateway: the driver binds it to the dashboard's slot table and hands the result
-    to the probe, and nothing in this module imports the dashboard to do it.
+    A model-turn question only, as a function of a value so it can be tested without
+    a live gateway; nothing in this module imports the dashboard to answer it. It is
+    NOT what the gateway injects as the probe's ``worker_running``: that binding asks
+    the broader ``session_activity.session_work_pending`` (proven current or queued
+    session-owned work). Callers that want only a turn, such as the Slack work
+    board's running word, call this.
 
     RUNNING, not merely open. A worker whose tab is still there but which stopped
     without reporting is exactly the case a stall wake exists to surface, so testing
@@ -205,8 +204,8 @@ def worker_closed(slot_table: Any, session_key: str) -> bool:
     reported, that skips the window and records a permanent stall for a live worker.
 
     Anything unreadable answers False, which is the direction that cannot invent a stall:
-    a slot table this cannot interrogate leaves the staleness window measuring time, which
-    is what shipped. A table with no ``slot_exists`` is unreadable in that sense: no other
+    a slot table this cannot interrogate leaves the staleness window measuring time. A
+    table with no ``slot_exists`` is unreadable in that sense: no other
     accessor answers existence for a slot being built. Note the asymmetry with
     :func:`worker_running`, whose safe direction is also False -- there "unknown" must not
     SUPPRESS a wake, here it must not CAUSE one, and False happens to be both.
@@ -266,6 +265,65 @@ def worker_looping(nudge_service: Any, session_key: str) -> bool:
     read as looping has its stall wake SUPPRESSED, which an uncertain answer must not
     do -- the same rule :func:`worker_running` keeps.
     """
+    return _any_loop(
+        nudge_service,
+        session_key,
+        lambda loop: _loop_can_fire(loop) or _monitor_can_fire(loop),
+    )
+
+
+def _monitor_can_fire(loop: Any) -> bool:
+    """Whether *loop* is an active structured monitor (``monitor_watch``) with budget left.
+
+    A structured monitor is always bounded, but by ``monitor.budgets`` (its runtime
+    budget is mandatory), not by the prompt loop's ``max_cycles`` and
+    ``max_runtime_secs``, which it leaves at zero, so :func:`_loop_can_fire` reads it
+    as unbounded. Budget left is the controller's own stop rule
+    (``monitor_budget_reason``); a settled watch (``outcome`` set) and one held on an
+    approval wake nobody. Anything unreadable answers False.
+    """
+    try:
+        from kiro_crew.autonudge_service.model import is_structured_monitor_loop
+        from kiro_crew.monitoring.decision import monitor_budget_reason
+
+        if getattr(loop, "active", False) is not True or not is_structured_monitor_loop(loop):
+            return False
+        if getattr(loop, "approval_stalled", False):
+            return False
+        monitor = loop.monitor
+        return monitor.outcome is None and not monitor_budget_reason(monitor, now=time.time())
+    except Exception:
+        logger.debug("wake gate: monitor state unreadable", exc_info=True)
+        return False
+
+
+def worker_loop_will_fire(nudge_service: Any, session_key: str) -> bool:
+    """Whether *session_key*'s session holds an ACTIVE loop whose next tick fires a turn.
+
+    :func:`worker_looping` less a structured monitor and a loop in its person-wait
+    hold. A structured monitor fires a turn only when its probe has something to
+    report, so a wake that skipped on it would skip the worker's check-ins. A
+    work-ledger watch holds (``_holds_for_person_wait``, ``waiting_on_person``) while
+    every open item waits on a person and nothing moved since its last turn. A held
+    tick fires no turn and the hold has no bound of its own, yet
+    :func:`worker_looping` still counts the loop, on purpose: the worker it shelters
+    stays unflaggable and the crew row keeps reading it as work. A gateway wake that
+    skips only while a loop will fire again (``goal_reminder._monitor_loop_drives``)
+    reads this one. Judged per loop, so a held patrol under one key spelling does not
+    hide a loop that will fire under another.
+
+    Anything unreadable answers False, the same direction :func:`worker_looping`
+    takes, so such a wake runs as it would with no loop.
+    """
+    return _any_loop(
+        nudge_service,
+        session_key,
+        lambda loop: _loop_can_fire(loop) and not getattr(loop, "waiting_on_person", False),
+    )
+
+
+def _any_loop(nudge_service: Any, session_key: str, fires: Callable[[Any], bool]) -> bool:
+    """Whether a loop under one of *session_key*'s spellings satisfies *fires*."""
     if nudge_service is None or not session_key:
         return False
     getter = getattr(nudge_service, "get_by_slot", None)
@@ -277,8 +335,68 @@ def worker_looping(nudge_service: Any, session_key: str) -> bool:
         except Exception:
             logger.debug("wake gate: loop lookup failed for %s", candidate, exc_info=True)
             return False
-        if loop is not None and _loop_can_fire(loop):
+        if loop is not None and fires(loop):
             return True
+    return False
+
+
+def worker_loop_failing(nudge_service: Any, session_key: str) -> bool:
+    """Whether one of *session_key*'s active loops has failed its recent turns.
+
+    A loop whose turns fail still counts as looping until it stands down, yet it
+    wakes a worker that does nothing. The quiet-floor check
+    (:mod:`kiro_crew.probes.ledger_floor_check`) spends the conductor's turn on it.
+    Anything unreadable answers True: here the dangerous direction is False, which
+    lets the check stay quiet.
+    """
+    if nudge_service is None or not session_key:
+        return False
+    getter = getattr(nudge_service, "get_by_slot", None)
+    if not callable(getter):
+        return True
+    try:
+        for candidate in _loop_keys(session_key):
+            loop = getter(candidate)
+            if loop is not None and getattr(loop, "active", False) is True:
+                if (getattr(loop, "consecutive_failed_cycles", 0) or 0) > 0 or (
+                    getattr(loop, "consecutive_start_failures", 0) or 0
+                ) > 0:
+                    return True
+    except Exception:
+        logger.debug("wake gate: loop failure lookup failed for %s", session_key, exc_info=True)
+        return True
+    return False
+
+
+def worker_loop_held(nudge_service: Any, session_key: str) -> bool:
+    """Whether *session_key*'s session holds an ACTIVE loop that cannot fire.
+
+    Held on an unanswered approval, or past its runtime budget or cycle cap. Such a
+    loop is what a worker's ``progress`` report may lean on ("my loop checks every 20
+    minutes"), yet it wakes nobody, so ``work_ledger.is_stale`` stops honouring that
+    report's ``wake_at``. A stopped loop is no loop: its worker's ``wake_at`` is a
+    plain wait the ``wait_due`` wake ends.
+
+    Anything unreadable answers False, which keeps today's ``wake_at`` deferral.
+    """
+    if nudge_service is None or not session_key:
+        return False
+    getter = getattr(nudge_service, "get_by_slot", None)
+    if not callable(getter):
+        return False
+    try:
+        from kiro_crew.autonudge_service.model import budget_elapsed, cap_reached
+
+        for candidate in _loop_keys(session_key):
+            loop = getter(candidate)
+            if loop is not None and getattr(loop, "active", False) is True:
+                return bool(
+                    getattr(loop, "approval_stalled", False)
+                    or budget_elapsed(loop)
+                    or cap_reached(loop)
+                )
+    except Exception:
+        logger.debug("wake gate: loop hold lookup failed for %s", session_key, exc_info=True)
     return False
 
 
@@ -334,7 +452,7 @@ def revision(newest_event_ids: dict[str, str]) -> str:
     return hashlib.sha256(packed.encode("utf-8")).hexdigest()[:16]
 
 
-def is_actionable_event(kind: str, status: str | None) -> bool:
+def is_actionable_event(kind: str, status: str | None, *, remote_dispatch: bool = False) -> bool:
     """Whether one work-ledger event needs the conductor.
 
     A worker's ``report`` carrying a waking status, and nothing else. The kind is
@@ -344,10 +462,117 @@ def is_actionable_event(kind: str, status: str | None) -> bool:
 
     A worker that stopped to wait reports ``progress``, which is not a waking status,
     so a pause is refused here by the status alone and needs no clause of its own.
+
+    *remote_dispatch* is ``work_ledger.remote_dispatch`` as the caller read it: a
+    ``reply`` wakes only with it on (:func:`~kiro_crew.work_vocab.wake_statuses`).
     """
     if (kind or "").strip() not in WORKER_EVENT_KINDS:
         return False
-    return (status or "").strip() in WAKE_STATUSES
+    return (status or "").strip() in wake_statuses(remote_dispatch)
+
+
+#: The waking statuses a same-status repeat may be suppressed for: a wait
+#: (``blocked``) or a finish (``done``) said again carries no new ask.
+_REPEATABLE_STATUSES = frozenset({"blocked", "done"})
+
+
+def repeats_status(
+    previous_kind: str | None, previous_status: str | None, status: str | None
+) -> bool:
+    """Whether a report says the same status as the event just before it.
+
+    Such a report does not wake: the conductor already woke on the first one, and
+    the board still holds the new text for its next read. Only the event RIGHT
+    before counts, so a ``progress`` in between, or any write of the conductor's own
+    (a ``decision``, a ``verdict``) makes the next report news again. With no event
+    before it (the first report, or a tail cut short) it is news too. A changed
+    summary or pr on the same status does not count: telling real news from a
+    re-worded wait is not something a status gate can do.
+
+    Only a WAIT repeats (:data:`_REPEATABLE_STATUSES`). A ``question`` or a ``reply``
+    is a new answer the conductor must read each time, and a conductor that answers
+    by ``session_send`` writes no ledger event between two of them.
+    """
+    if (status or "").strip() not in _REPEATABLE_STATUSES:
+        return False
+    if (previous_kind or "").strip() not in WORKER_EVENT_KINDS:
+        return False
+    return (previous_status or "").strip() == (status or "").strip()
+
+
+#: The waits whose repeat stays no news across the conductor's own writes: a worker
+#: answered with a ``decide`` that says the same ``blocked`` again has nothing new to
+#: say. ``done`` keeps :func:`repeats_status`'s back-to-back rule.
+_WAIT_STATUSES = frozenset({"blocked", "question"})
+
+#: Seen-set prefix of the CAUSE (status and reason) of the last delivered wait.
+CAUSE_KEY = "cause:"
+
+
+def cause_token(status: str | None, reason: str | None) -> str:
+    """The seen-set token naming a delivered wait's cause: its status and reason."""
+    return f"{CAUSE_KEY}{(status or '').strip()}:{(reason or '').strip()}"
+
+
+def previous_report(events: list[Any], index: int) -> Any:
+    """The newest report before ``events[index]`` since the item's last ``bind``, or ``None``.
+
+    The conductor's own writes (``decision``, ``verdict``, ``ask``) are skipped: they
+    are things the conductor already knows, so a worker saying the same wait on
+    either side of one has still said nothing new. A ``bind`` ends the search: it
+    starts a new worker's run (a bind needs a released item), and that worker's first
+    wait is news even when the worker before it said the same.
+    """
+    for prior in reversed(events[:index]):
+        kind = (getattr(prior, "kind", "") or "").strip()
+        if kind in WORKER_EVENT_KINDS:
+            return prior
+        if kind == "bind":
+            return None
+    return None
+
+
+def repeats_wait(
+    previous_status: str | None, previous_text: str | None, status: str | None, text: str | None
+) -> bool:
+    """Whether a ``blocked`` / ``question`` report repeats the worker report before it.
+
+    The same status, and for a ``question`` the same summary too: a re-worded
+    question is a new ask, while a ``blocked`` re-worded is the same wait. The
+    REASON is not on an event, so the caller checks it against the cause it last
+    delivered (:func:`cause_token`) before it treats the newest report as a repeat.
+    """
+    current = (status or "").strip()
+    if current not in _WAIT_STATUSES or (previous_status or "").strip() != current:
+        return False
+    return current == "blocked" or (previous_text or "") == (text or "")
+
+
+def stall_episode(item: Any, events: list[Any], *, closed: bool, handed_back: str | None) -> str:
+    """What one stall wake is ABOUT, so the same silence wakes the conductor once.
+
+    The item's status, the newest worker report whose status differs from it (the
+    status run's anchor), a ``decide`` the worker has not answered (*handed_back*),
+    a ``wake_at`` the worker declared, and whether its session is gone. A
+    ``progress`` report that keeps the status moves none of these, so a worker that
+    says "still waiting" and stops again is not a second stall; a status change, a
+    new unanswered decide, a new ``wake_at`` or the session ending is.
+
+    The anchor is read from the event tail: an anchor rolled out of it reads as
+    none, which costs one repeated stall rather than a lost one. The stale flag on
+    the board and the patrol's floor turn still show an item that stays quiet.
+    """
+    status = item.status or "none"
+    anchor = ""
+    for event in reversed(events):
+        if (event.kind or "").strip() in WORKER_EVENT_KINDS and (event.status or "") != (
+            item.status or ""
+        ):
+            anchor = event.id
+            break
+    return ":".join(
+        (status, anchor, handed_back or "", item.wake_at or "", "closed" if closed else "open")
+    )
 
 
 def _rate_path(conductor_key: str):
@@ -360,16 +585,37 @@ def _rate_path(conductor_key: str):
     the opposite kind of state: worthless once the watch ends, and safe to lose at any
     moment because losing it costs at most one extra wake.
 
-    ``irq.state_path`` puts it beside the watch state, whose retention it now shares:
-    ``irq`` does NOT delete its state files, and nothing sweeps that directory today,
-    so this file is retained rather than collected. What the move buys is that it is
-    retained somewhere an operator or a future sweeper may freely delete, instead of
-    somewhere deletion is deliberately prevented. The fold/digest naming is reused
-    rather than reinvented. The job id is fixed because the budget is per ITEM per
-    hour across that conductor's watches -- two watches on one ledger share the
-    allowance, since the item they would wake for is the same item.
+    ``irq.state_path`` puts it beside the watch state and shares its retention:
+    nothing deletes it, but an operator or a sweeper may. The job id is fixed because
+    the budget is per ITEM per hour across that conductor's watches, so two watches on
+    one ledger share the allowance.
     """
     return irq.state_path("work-ledger-rate", conductor_key, "rate")
+
+
+@contextmanager
+def _rate_lock(conductor_key: str) -> Iterator[None]:
+    """Hold this conductor's rate file for one read-change-write.
+
+    Two watches on one ledger share the file (see :func:`_rate_path`), and each
+    charge reads it, changes it in memory and renames a new copy over it. Two
+    charges that overlap would both start from the same copy, and the second
+    rename would drop the first one's wake and seen token: a wake not counted
+    against the hour, and a watch that wakes its conductor again for a report it
+    already delivered.
+
+    A sidecar beside the file, taken with the shared cross-process helper, which
+    raises ``OSError`` rather than letting a caller in unserialized. The directory
+    is screened for a link first, as :func:`_write_rate` does, so the lock file is
+    never created through one.
+    """
+    path = _rate_path(conductor_key)
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if platform_compat.is_link_or_junction(parent):
+        raise OSError("the rate file's directory is a symlink or junction")
+    with open_lock_file(path.with_name(f"{path.name}.lock")) as fd, file_lock(fd):
+        yield
 
 
 def _read_rate(conductor_key: str) -> dict[str, Any]:
@@ -425,11 +671,8 @@ def within_rate_limit(conductor_key: str, item_id: str, *, now: float | None = N
     Read-only: it answers without spending the budget, so an item refused for some
     other reason has not used a wake. :func:`note_wake` is what spends it.
 
-    The window is sliding rather than fixed, so an item that was noisy for an hour
-    is not muted for the rest of the run, and no hour anywhere permits more than the
-    budget. A start-of-window marker with a tally would give both: it resets on
-    expiry, so a full allowance just before a reset and another just after it both
-    pass while the hour spanning them holds twice the budget.
+    The window is sliding, so an item noisy for an hour is not muted for the rest of
+    the run and no hour permits more than the budget (see :func:`_wake_times`).
 
     It counts DISTINCT wakes only because the probe asks :func:`already_woke` first:
     a token already charged never reaches this question, so a re-read of an
@@ -468,15 +711,25 @@ def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
 
     The probe calls this for items that closed. A closed item never wakes again, so
     keeping its tokens only grows the file. Writes only when one of the items is
-    present, so a quiet tick with closed items costs a read and no write.
+    present, so a quiet tick with closed items costs a read and no write or lock.
+    The write re-reads under :func:`_rate_lock`, so a charge another watch made
+    since the first read is kept; a lock that cannot be taken answers False.
     """
     current = _read_rate(conductor_key)
-    present = [item_id for item_id in item_ids if item_id in current]
-    if not present:
+    if not any(item_id in current for item_id in item_ids):
         return True
-    for item_id in present:
-        current.pop(item_id, None)
-    return _write_rate(conductor_key, current)
+    try:
+        with _rate_lock(conductor_key):
+            current = _read_rate(conductor_key)
+            present = [item_id for item_id in item_ids if item_id in current]
+            if not present:
+                return True
+            for item_id in present:
+                current.pop(item_id, None)
+            return _write_rate(conductor_key, current)
+    except OSError:
+        logger.debug("wake gate: the rate file's lock could not be taken", exc_info=True)
+        return False
 
 
 def note_wake(
@@ -486,12 +739,15 @@ def note_wake(
     token: str = "",
     replaces: str = "",
     watcher: str = "",
+    cause: str = "",
     now: float | None = None,
 ) -> bool:
     """Spend one wake from *item_id*'s budget; whether the write landed.
 
     The budget is shared by every watch on the ledger, because the item it would
-    wake is the same item. *token* joins *watcher*'s seen set only.
+    wake is the same item. *token* joins *watcher*'s seen set only. *cause*
+    (:func:`cause_token`) joins it beside *token* and replaces the older cause,
+    because only the last delivered wait's cause is compared against.
 
     *replaces* is a token prefix whose older tokens can never be read again once
     *token* exists, so they are dropped from the seen set rather than kept. The
@@ -505,40 +761,57 @@ def note_wake(
     A caller that treats False as authorization has no bound at all, though, because
     an unwritable file leaves every later tick reading an unspent budget -- so the
     probe refuses the wake it could not charge and folds it forward instead.
+
+    The read, the change and the write run under :func:`_rate_lock`, so two watches
+    charging at once both land. A lock that cannot be taken answers False, the same
+    as a write that did not land.
     """
     moment = time.time() if now is None else now
-    current = _read_rate(conductor_key)
-    entry = current.get(item_id)
-    remembered = _seen_tokens(entry, watcher)
-    charged = [moment] + list(_wake_times(entry, since=moment - _RATE_WINDOW_SECS))
-    if not isinstance(entry, dict):
-        entry = {}
-    entry["wakes"] = charged[:_MAX_STORED_WAKES]
-    entry.pop("window_start", None)
-    entry.pop("count", None)
-    entry.pop("recent_tokens", None)
-    if token:
-        # Newest first, bounded by what the probe can still re-read; see
-        # ``_MAX_REMEMBERED_TOKENS``.
-        kept = [t for t in remembered if t != token and not (replaces and t.startswith(replaces))]
-        stored = entry.get("seen")
-        seen = {
-            str(key): value
-            for key, value in (stored.items() if isinstance(stored, dict) else ())
-            if key != watcher and isinstance(value, list)
-        }
-        # Re-inserted last, so dict order is write order and the oldest set goes first.
-        seen[watcher] = [token] + kept[: _MAX_REMEMBERED_TOKENS - 1]
-        entry["seen"] = dict(list(seen.items())[-_MAX_WATCHERS_PER_ITEM:])
-    current[item_id] = entry
-    if len(current) > _MAX_TRACKED_ITEMS:
-        ordered = sorted(
-            current.items(),
-            key=lambda kv: max(_wake_times(kv[1], since=-1.0), default=-1.0),
-            reverse=True,
-        )
-        current = dict(ordered[:_MAX_TRACKED_ITEMS])
-    return _write_rate(conductor_key, current)
+    try:
+        with _rate_lock(conductor_key):
+            current = _read_rate(conductor_key)
+            entry = current.get(item_id)
+            remembered = _seen_tokens(entry, watcher)
+            charged = [moment] + list(_wake_times(entry, since=moment - _RATE_WINDOW_SECS))
+            if not isinstance(entry, dict):
+                entry = {}
+            entry["wakes"] = charged[:_MAX_STORED_WAKES]
+            entry.pop("window_start", None)
+            entry.pop("count", None)
+            entry.pop("recent_tokens", None)
+            if token:
+                # Newest first, bounded by what the probe can still re-read; see
+                # ``_MAX_REMEMBERED_TOKENS``.
+                kept = [
+                    t
+                    for t in remembered
+                    if t != token and not (replaces and t.startswith(replaces))
+                ]
+                head = [token]
+                if cause:
+                    kept = [t for t in kept if not t.startswith(CAUSE_KEY)]
+                    head.append(cause)
+                stored = entry.get("seen")
+                seen = {
+                    str(key): value
+                    for key, value in (stored.items() if isinstance(stored, dict) else ())
+                    if key != watcher and isinstance(value, list)
+                }
+                # Re-inserted last, so dict order is write order and the oldest set goes first.
+                seen[watcher] = head + kept[: _MAX_REMEMBERED_TOKENS - len(head)]
+                entry["seen"] = dict(list(seen.items())[-_MAX_WATCHERS_PER_ITEM:])
+            current[item_id] = entry
+            if len(current) > _MAX_TRACKED_ITEMS:
+                ordered = sorted(
+                    current.items(),
+                    key=lambda kv: max(_wake_times(kv[1], since=-1.0), default=-1.0),
+                    reverse=True,
+                )
+                current = dict(ordered[:_MAX_TRACKED_ITEMS])
+            return _write_rate(conductor_key, current)
+    except OSError:
+        logger.debug("wake gate: the rate file's lock could not be taken", exc_info=True)
+        return False
 
 
 def _write_rate(conductor_key: str, current: dict[str, Any]) -> bool:
@@ -579,7 +852,7 @@ def _write_rate(conductor_key: str, current: dict[str, Any]) -> bool:
                 # Insertion order is kept: a seen map's order is its write order,
                 # which is what its eviction reads.
                 json.dump(current, handle)
-            os.replace(tmp_name, path)
+            replace_with_retry(tmp_name, path)
         except BaseException:
             # Nothing sweeps this directory, so a temporary left behind by a failed
             # write is permanent: the cleanup is load-bearing, not boilerplate.
@@ -605,14 +878,21 @@ def wake_brief(*, item_id: str, status: str) -> str:
     the boundary the store's importer allowlist exists to draw, without the
     server-resolved identity check that path requires.
 
-    Nothing is lost by it. The conductor reads the record with ``work_ledger_read``,
-    which is exactly what the footer tells it to do, so the wake's job is to name
-    WHICH item moved and how, not to restate what the tool returns whole.
+    Nothing is lost by it. The conductor reads the record with the tool the footer
+    names (``work_ledger_read``, or ``accept_eval`` for a ``done`` item, whose reply
+    carries the worker's report), so the wake's job is to name WHICH item moved and
+    how, not to restate what the tool returns whole.
     """
     return f"[work-ledger wake] item={item_id} status={status or '(unset)'}"
 
 
-def stall_brief(*, item_id: str, status: str | None) -> str:
+def stall_brief(
+    *,
+    item_id: str,
+    status: str | None,
+    closed: bool = False,
+    background_launch_secs: float | None = None,
+) -> str:
     """Text for a SILENCE wake, marked as such.
 
     A different shape from :func:`wake_brief` because it says the opposite thing:
@@ -620,9 +900,48 @@ def stall_brief(*, item_id: str, status: str | None) -> str:
     longer running". A conductor that could not tell them apart would go looking
     for a report that does not exist.
 
-    Structural only, for the reason :func:`wake_brief` gives.
+    ``worker=`` says which silence it is: the session is gone (``closed``) or still
+    open with no turn (``idle``). For an idle worker, *background_launch_secs* is how
+    long ago its harness last launched work that runs on after the turn (a
+    backgrounded command), so a conductor can tell a worker parked on its own
+    command from one that died. It is the newest launch, not proof the work is still
+    running: the harness reports no end. Text only; it never decides whether this
+    wake fires.
+
+    Structural only, for the reason :func:`wake_brief` gives. The launch's own
+    description is left out for the same reason: it is the command the worker ran.
     """
-    return f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
+    text = f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
+    if closed:
+        return f"{text} worker=closed"
+    text = f"{text} worker=idle"
+    if background_launch_secs is not None and math.isfinite(background_launch_secs):
+        minutes = max(0, int(background_launch_secs // 60))
+        text = f"{text} background_launched={minutes}m_ago"
+    return text
+
+
+def recheck_brief(*, item_id: str) -> str:
+    """Text for a ``pending`` acceptance whose recheck time has come.
+
+    Neither a report nor a silence: the conductor's own ``pending`` verdict named a
+    ``pending_wake_at``, and the patrol reached it. ``status=done`` sends the conductor
+    to ``accept_eval`` for the item (:data:`WAKE_READ_POINTER`). Structural only, for
+    the reason :func:`wake_brief` gives.
+    """
+    return f"[work-ledger wake] item={item_id} reason=recheck_due status=done"
+
+
+def undelivered_wake_brief(*, item_id: str, tool: str) -> str:
+    """Text for a worker whose ``work_report`` / ``work_brief`` call never arrived.
+
+    Its own shape for the reason :func:`stall_brief` has one: it says neither "this
+    worker reported" nor "this worker went quiet" but "this worker tried, and the
+    harness did not deliver the call". *tool* is one of the two worker tool names,
+    never anything the worker wrote. Structural only, for the reason
+    :func:`wake_brief` gives.
+    """
+    return f"[work-ledger wake] item={item_id} reason=report_undelivered tool={tool}"
 
 
 #: Chars the briefs may contribute to a delivered wake. ``irq`` already bounds the
@@ -635,20 +954,24 @@ MAX_WAKE_BRIEF_CHARS = 4_000
 #: The POINTER that closes a delivered wake: where the conductor goes for the state,
 #: rather than the state itself.
 #:
-#: A wake names what moved and says where to look, and carries no copy of the board.
-#: Inlining the board costs a payload proportional to the WHOLE goal for news that
-#: only ever means that ONE item moved: on a twenty-item board that is tens of
-#: kilobytes of mostly-closed rows per wake, every one of them already read on the
-#: wake before, spent to save a tool call the conductor can make for a fraction of
-#: the context. A pointer is constant in size and leaves the ledger as the single
-#: source of truth rather than something a wake hands out stale copies of.
+#: No copy of the board: that would cost a payload the size of the whole goal for
+#: news about one item. A pointer is constant in size and keeps the ledger the single
+#: source of truth.
 #:
 #: Both read shapes are spelled because the two next moves need different reads: the
 #: item that moved is one row, and the conductor's periodic sweep of everything else
 #: is the compact board. The ``<id>`` is deliberately a placeholder -- the ids are on
 #: the brief lines above this one, and one wake can name several.
+#:
+#: A ``done`` item is the one move that needs no read first: ``accept_eval`` reads the
+#: item's bar from the ledger itself and returns what the worker reported beside the
+#: verdict, so pointing a ``done`` at a read would cost the conductor a model round
+#: trip for a document it then hands straight back.
 WAKE_READ_POINTER = (
-    "[work-ledger] read the ledger before acting: work_ledger_read(item_id=<id>) "
+    "[work-ledger] for status=done call accept_eval(item_id=<id>): it reads the "
+    "item's bar itself and returns the worker's report beside the verdict, so no "
+    "read is needed first. "
+    "Otherwise read the ledger before acting: work_ledger_read(item_id=<id>) "
     "for an item named above, or work_ledger_read(compact=true) for the board."
 )
 
@@ -662,10 +985,8 @@ def wake_turn_text(briefs: str) -> str:
     it. The delivery site owns where this string goes -- prefixed onto the nudge
     prompt, or steered into a turn already running -- and both get the same text.
 
-    NO BOARD. The wake is a notification, not a transfer of state: it tells the
-    conductor which item moved and leaves the ledger where the ledger lives, so the
-    cost of a wake does not grow with the size of the goal. ``work_ledger_read`` is
-    the conductor's own identity-gated read and is available to it in that same turn.
+    NO BOARD (see :data:`WAKE_READ_POINTER`): ``work_ledger_read`` is the conductor's
+    own identity-gated read, available in that same turn.
 
     Empty briefs answer ``""`` rather than a pointer to nothing -- a tick that
     observed no news has no item to point AT, and the caller then delivers the plain

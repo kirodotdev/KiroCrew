@@ -134,8 +134,8 @@ ARTIFACT_SUFFIX = re.compile(
 
 # The channel-qualified product name, which is a **space**-separated OS
 # identifier: ``PRODUCT_NAMES`` in ``cli_desktop.py`` spells the macOS log
-# directory ``~/Library/Logs/KiroCrew Nightly`` and the Windows config directory
-# the same way, and electron's ``instance-guard.js`` keeps ``appName`` distinct
+# directory ``~/Library/Logs/KiroCrew Nightly``, and electron's
+# ``instance-guard.js`` keeps ``appName`` distinct
 # from its ``displayName`` for exactly this reason. Prose and identifier are the
 # same characters here, so no rule can separate them — the identifier wins,
 # because renaming it would move a user's logs and config out from under them.
@@ -155,6 +155,21 @@ URL_START = re.compile(
 # it, so `<a href="https://example.com/">KiroCrew` must not read as "inside a URL"
 # — the brand there is visible prose.
 URL_TERMINATOR = re.compile(r"[\"'<>()\[\]`,;\s]")
+
+
+def _git_names():
+    """``scripts/git_names.py``: the one builder of a parsed git call's argv and env."""
+    scripts = os.path.dirname(os.path.abspath(__file__))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
+
+
+def _shown(name: str) -> str:
+    """``scripts/git_names.shown``: a printed name is never more than one line."""
+    return _git_names().shown(name)
 
 
 def hyphen_interior(line: str, start: int) -> bool:
@@ -283,7 +298,7 @@ class Violation:
     text: str
 
     def render(self) -> str:
-        head = f"{self.path}:{self.line_no}: {self.token!r} -> {CORRECT!r}"
+        head = f"{_shown(self.path)}:{self.line_no}: {self.token!r} -> {CORRECT!r}"
         return f"{head}\n    {self.text.strip()[:160]}"
 
 
@@ -465,18 +480,20 @@ def git(args: list[str]) -> str:
     costs nothing. Strictness belongs in :func:`read_lines`, which is where an
     undecodable file becomes a deliberate fail-closed.
     """
+    # Bytes, decoded here: text mode turns a CR inside a name into a newline.
     return subprocess.run(
-        ["git", *args],
+        _git_names().git_argv(*args),
         cwd=REPO_ROOT,
         capture_output=True,
         check=True,
-        encoding="utf-8",
-        errors="replace",
-    ).stdout
+        env=_git_names().git_env(),
+    ).stdout.decode("utf-8", "replace")
 
 
 def tracked_files() -> list[str]:
-    return [p for p in git(["ls-files"]).splitlines() if in_scope(p)]
+    # `-z`: line output C-quotes a name with a quote, a backslash, a control
+    # character or a non-ASCII byte, and the quoted spelling fails in_scope.
+    return [p for p in git(["ls-files", "-z"]).split("\0") if p and in_scope(p)]
 
 
 _SCOPE_MODULE = None
@@ -633,7 +650,7 @@ def self_test() -> int:
     #
     # Two shapes, because they reach different checks. A filler separated from the
     # brand by a space leaves `token_prefix` empty, so it exercises CONCATENATED,
-    # UNCAPITALISED and the backtick scan but never `inside_url`. Only a filler
+    # UNCAPITALISED and the backtick scan but never `url_spans`. Only a filler
     # GLUED to the brand hands `URL_START` the whole prefix, which is the one
     # place an unbounded host quantifier would go quadratic.
     start = time.monotonic()
@@ -792,7 +809,7 @@ def report(violations: Iterable[Violation], *, enforcing: bool, base: str | None
             tally[f"{head}/" if tail else head] = tally.get(f"{head}/" if tail else head, 0) + 1
         print(f"\nby top-level path ({len(tally)} entries, all {len(violations)} lines):")
         for name, count in sorted(tally.items(), key=lambda kv: (-kv[1], kv[0])):
-            print(f"  {count:>5}  {name}")
+            print(f"  {count:>5}  {_shown(name)}")
         print()
 
     for v in violations[:shown]:
@@ -837,7 +854,7 @@ def enforce_diff(base: str) -> int:
             "or add their suffix to SKIP_SUFFIXES in scripts/check_brand_name.py:"
         )
         for path in unreadable:
-            print(f"  {path}")
+            print(f"  {_shown(path)}")
         return 1
 
     return report(found, enforcing=True, base=base)
@@ -874,7 +891,7 @@ def main(argv: list[str]) -> int:
                 "product name in them was never checked:"
             )
             for path in unreadable:
-                print(f"  {path}")
+                print(f"  {_shown(path)}")
             return 1
         found = [v for p in explicit for v in scan_file(p)]
         return report(found, enforcing=True, base=None)

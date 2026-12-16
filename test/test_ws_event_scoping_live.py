@@ -37,14 +37,12 @@ _clear_module_caches = ws_event_scoping_helpers._clear_module_caches
 _clear_ws_scope_module_caches = ws_event_scoping_helpers._clear_ws_scope_module_caches
 
 
-# ---------------------------------------------------------------------------
 # Slots re-push payload filtering — an app that declared slots:own must NOT
 # receive other apps' or users' slot metadata on ``push_slots_update`` /
 # ``_broadcast`` re-pushes.  The filter runs inside DashboardState.
 # _serialize_for_client on the send layer, so we assert that behaviour by
 # reading the module source to guard against regression (constructing a real
 # DashboardState in-process here would be over-engineered).
-# ---------------------------------------------------------------------------
 
 
 class TestSlotsRepushFilter:
@@ -132,12 +130,10 @@ class TestSlotsRepushFilter:
         assert state._serialize_for_client(ws, "chat_chunk", {}, default) == default
 
 
-# ---------------------------------------------------------------------------
 # A socket's scope must be able to SHRINK while it stays open. `_allowed_events`
 # is resolved at connect, so a narrowed or deleted manifest would otherwise keep
 # granting revoked scopes until the connection happens to drop — and
 # `disable_app` rewrites the registry without closing sockets.
-# ---------------------------------------------------------------------------
 
 
 class TestLiveScopeNarrowing:
@@ -211,8 +207,9 @@ class TestLiveScopeNarrowing:
             patch.object(mod, "get_app_manifest") as gm,
             patch.object(mod, "_schedule_declared_refresh"),
         ):
-            mod.effective_allowed_events("mochi-pet", self._snapshot())
+            eff = mod.effective_allowed_events("mochi-pet", self._snapshot())
             gm.assert_not_called()
+        assert eff == self._snapshot(), "a cold cache falls back to the connect snapshot"
 
     def test_refresh_is_coalesced(self):
         from kiro_crew.dashboard import ws_event_scope as mod
@@ -222,6 +219,7 @@ class TestLiveScopeNarrowing:
             for _ in range(20):
                 mod._schedule_declared_refresh("mochi-pet")
         assert loop.run_in_executor.call_count == 1
+        assert mod._declared_refreshing == {"mochi-pet"}
 
     def test_disabled_app_declares_nothing_even_with_manifest_intact(self):
         """`disable_app` flips `enabled` and leaves `app.json` alone.
@@ -258,7 +256,7 @@ class TestLiveScopeNarrowing:
             patch.object(mod, "is_app_enabled", return_value=False),
             patch.object(mod, "get_app_manifest") as gm,
         ):
-            mod._read_declared_events("mochi-pet")
+            assert mod._read_declared_events("mochi-pet") == (False, frozenset())
             gm.assert_not_called()
 
     def test_missing_manifest_reads_as_no_declarations_but_not_revoked(self):
@@ -373,6 +371,8 @@ class TestLiveScopeNarrowing:
         state._slots = {}
         state._ws_client_allowed = DashboardState._ws_client_allowed.__get__(state)
         state._ws_log_subscribers = {ws}
+        # The owner's socket: the log reaches only the owner set.
+        state._owner_ws_clients = {ws}
         with patch("kiro_crew.sel.sel") as sel_mock:
             _aio.run(upd._safe_ws_send(ws, '{"type":"log"}', state))
         assert sent == ['{"type":"log"}'], "the owner must still receive the line"
@@ -401,11 +401,19 @@ class TestLiveScopeNarrowing:
             Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "dashboard" / "ws.py"
         ).read_text(encoding="utf-8")
         assert (
-            'for _owner_only in ("branch", "commit")' in src
-        ), "the periodic dashboard frame must withhold checkout identity from apps"
+            "strip_owner_only_status(data)" in src
+        ), "the periodic dashboard frame must withhold checkout identity and the policy path"
+        # One list, shared with the SSE stream's app readers.
+        from kiro_crew.dashboard import ws_event_scope as mod
+
+        assert mod.OWNER_ONLY_STATUS_FIELDS == ("branch", "commit", "update_policy_file")
         assert 'if not ws.get("_is_dashboard_user", False):' in src
-        # And the owner surfaces must NOT be narrowed: /api/status and SSE run on
-        # dashboard-user tokens and still need the full snapshot.
+        # The live auto-approve grant joins the frame only for a dashboard user.
+        assert (
+            'dashboard_user=ws.get("_is_dashboard_user", False)' in src
+        ), "the periodic dashboard frame must carry the grant to the dashboard user alone"
+        # And the owner surfaces must NOT be narrowed: /api/status and the SSE
+        # stream's dashboard-user readers still need the full snapshot.
         state_src = _state_source()
         assert (
             "branch, commit = self._build_info" in state_src
@@ -442,7 +450,6 @@ class TestLiveScopeNarrowing:
 #
 # There are THREE entry points into that default and only one of them passes
 # through `ws_event_allowed`, so each is asserted separately here.
-# ---------------------------------------------------------------------------
 
 
 class TestDisabledAppLosesTheOwnSlotDefault:
@@ -706,7 +713,6 @@ class TestDisabledAppLosesTheOwnSlotDefault:
         ), "indistinguishable by scope set -- hence app_events_revoked"
 
 
-# ---------------------------------------------------------------------------
 # The COMPOSITION seam: ``_send_ws_all`` is the chokepoint, and the three parts
 # it wires together (``_ws_client_allowed``, ``_serialize_for_client``, the
 # fan-out loop) are each covered in isolation above. Isolation is not enough
@@ -717,7 +723,6 @@ class TestDisabledAppLosesTheOwnSlotDefault:
 # socket, with an app token present -- every other ``_send_ws_all`` test in the
 # suite flags every fake socket ``_is_dashboard_user=True`` and so only exercises
 # the bypass branch.
-# ---------------------------------------------------------------------------
 
 
 class TestSendWsAllComposition:
@@ -825,12 +830,10 @@ class TestSendWsAllComposition:
         assert self._sent_to(wire, app), "a dead peer must not stop live delivery"
 
 
-# ---------------------------------------------------------------------------
 # The ``slots`` ENVELOPE (not its ``data``) carries global safety-posture
 # booleans. Filtering the slot list does not narrow them, so they need their
 # own decision or an app with only ``slots:own`` reads the operator's live
 # blanket-approval state off every re-push.
-# ---------------------------------------------------------------------------
 
 
 class TestSlotsEnvelopePosture:
@@ -924,11 +927,9 @@ class TestSlotsEnvelopePosture:
         assert mod._YOLO_SCOPE == mod._GLOBAL_EVENT_DECLARATIONS["yolo_expired"]
 
 
-# ---------------------------------------------------------------------------
 # ``ws_event_allowed`` is synchronous and runs inside ``_send_ws_all``'s
 # per-client loop, so nothing it calls may touch the disk: a blocking read on
 # the broadcast path stalls every other request and the heartbeat with it.
-# ---------------------------------------------------------------------------
 
 
 class TestExposeToCacheNeverBlocksTheLoop:
@@ -990,6 +991,7 @@ class TestExposeToCacheNeverBlocksTheLoop:
             for _ in range(25):
                 mod._schedule_expose_to_refresh("other-app")
         assert loop.run_in_executor.call_count == 1
+        assert mod._exposeto_refreshing == {"other-app"}
 
     def test_no_running_loop_falls_back_to_sync_load(self):
         """Off the loop (tests, CLI) blocking is fine -- and refusing to load
@@ -1078,9 +1080,7 @@ class TestExposeToCacheNeverBlocksTheLoop:
         assert "from_json_file" in src and "cache" not in src.lower()
 
 
-# ---------------------------------------------------------------------------
 # subscribe_logs / subscribe_subagents subscription-layer gate
-# ---------------------------------------------------------------------------
 
 
 class TestSubscribeHandlerGates:
@@ -1169,9 +1169,7 @@ class TestSubscribeHandlerGates:
             assert any("log_scope_not_declared" in o for o in outcomes)
 
 
-# ---------------------------------------------------------------------------
 # exposeToApps TTL cache — hot-path performance vs disk I/O
-# ---------------------------------------------------------------------------
 
 
 class TestExposeToAppsCache:

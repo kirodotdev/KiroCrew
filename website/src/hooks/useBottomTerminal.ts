@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { safeGetItem, safeGetSessionItem, safeRemoveItem, safeSetItem, safeSetSessionItem } from '../utils/safeStorage'
 import { secureRandomId } from '../utils/secureId'
 import { createTerminalHydrateRuling } from '../utils/terminalHydrateRuling'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /* ── App-wide bottom terminal panel ───────────────────────────────────────
  * A single docked terminal panel shared by the ENTIRE app (every route), as
@@ -30,6 +31,10 @@ export interface TermTab {
   id: string
   /** Working directory the shell spawned in (undefined = server default). */
   cwd?: string
+  /** The chat a command hand-off (a `!` command, Run in terminal) opened this
+   *  shell for. Sent with the socket, so the gateway refuses a local shell once
+   *  that chat runs on a Session Environment, whatever the browser last read. */
+  chatSlot?: string
   /** User label; absent means follow the shell's live title. */
   name?: string
 }
@@ -52,6 +57,11 @@ interface BottomTerminalState {
   /** Whether THIS window shows the panel. Per window (sessionStorage), never
    *  adopted from another window; see the module note above. */
   open: boolean
+  /** Whether THIS window shows the panel at full dashboard size. Per window for
+   *  the same reason `open` is: a maximized terminal in one tab must not grow
+   *  the panel in another. It overrides the grip dimension at render time
+   *  without discarding it, so exiting fullscreen restores the dragged size. */
+  fullscreen: boolean
   /** Panel height in px (resizable via the top grip, used when position = 'bottom'). */
   height: number
   /** Panel width in px (resizable via the left grip, used when position = 'right'). */
@@ -74,6 +84,11 @@ const STORAGE_KEY = 'mc-bottom-terminal'
  *  too, the one residual of #7638 this slice does not remove (RFC #7649,
  *  "duplicated tabs"). */
 const OPEN_KEY = 'mc-bottom-terminal-open'
+/** sessionStorage key for this window's `fullscreen` flag. Per browsing context
+ *  for the same reason as `open`: a maximized terminal belongs to the window
+ *  that maximized it. It is cleared the moment the panel closes, so a reopen
+ *  never comes back maximized unasked. */
+const FULLSCREEN_KEY = 'mc-bottom-terminal-fullscreen'
 const NAME_KEY_PREFIX = 'mc-terminal-name:'
 /** Dropped writes stay local until a successful rename, a foreign label event,
  *  or removal. Keep the fallback separate so layout writes cannot persist them. */
@@ -155,9 +170,6 @@ const DEFAULT_HEIGHT = 300
 export const MIN_WIDTH = 200
 /** Default panel width when first docked right. */
 const DEFAULT_WIDTH = 420
-/** Max concurrent terminal tabs (each is a live PTY). */
-export const MAX_TERMINALS = 8
-
 /** Fraction of the viewport height the bottom-docked panel may occupy. */
 export const MAX_VH = 0.72
 /** Fraction of the viewport width the right-docked panel may occupy. */
@@ -193,28 +205,42 @@ function persistOpen(open: boolean): void {
   } catch { /* locked storage */ }
 }
 
+function loadFullscreen(): boolean {
+  return safeGetSessionItem(FULLSCREEN_KEY) === '1'
+}
+
+function persistFullscreen(fullscreen: boolean): void {
+  if (fullscreen) { safeSetSessionItem(FULLSCREEN_KEY, '1'); return }
+  try {
+    if (typeof sessionStorage === 'undefined') return
+    sessionStorage.removeItem(FULLSCREEN_KEY)
+  } catch { /* locked storage */ }
+}
+
 /** Read the shared layout from localStorage. `open` is this window's flag, not
  *  part of that layout: at boot it comes from sessionStorage, and on a foreign
  *  `storage` event the caller passes the current local value so another window
  *  opening its panel never opens this one. An `open` left in the layout by a
  *  build that still shared it is ignored. */
-function loadPersisted(open = loadOpen()): BottomTerminalState {
-  const base: BottomTerminalState = { open: false, height: DEFAULT_HEIGHT, width: DEFAULT_WIDTH, position: 'bottom', tabs: [], activeId: null }
-  if (typeof localStorage === 'undefined') return base
+function loadPersisted(open = loadOpen(), fullscreen = loadFullscreen()): BottomTerminalState {
+  const base: BottomTerminalState = { open: false, fullscreen: false, height: DEFAULT_HEIGHT, width: DEFAULT_WIDTH, position: 'bottom', tabs: [], activeId: null }
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = safeGetItem(STORAGE_KEY)
     if (!raw) return base
     // `splits` is read as a fallback for the pre-tab-model dev shape.
     const p = JSON.parse(raw) as (Partial<BottomTerminalState> & { splits?: TermTab[] }) | null
     if (!p || typeof p !== 'object') return base
     const rawTabs = Array.isArray(p.tabs) ? p.tabs : Array.isArray(p.splits) ? p.splits : []
     const tabs = (rawTabs.filter(t => t && typeof (t as TermTab).id === 'string') as TermTab[])
-      .slice(0, MAX_TERMINALS)
       .map(withLiveName)
     return {
       // Only keep "open" when there are tabs to show — an open flag with no
       // tabs would render an empty panel.
       open: open && tabs.length > 0,
+      // Fullscreen is meaningless unless the panel is actually shown, so it
+      // follows `open`: a maximized flag with the panel closed would snap the
+      // panel to full size the instant it reopened.
+      fullscreen: fullscreen && open && tabs.length > 0,
       height: typeof p.height === 'number' ? clampHeight(p.height) : DEFAULT_HEIGHT,
       width: typeof p.width === 'number' ? clampWidth(p.width) : DEFAULT_WIDTH,
       position: p.position === 'right' ? 'right' : 'bottom',
@@ -233,6 +259,7 @@ let state: BottomTerminalState = loadPersisted()
 // a later reload once another window adds tabs. Settle the flag to the state
 // that was actually loaded.
 persistOpen(state.open)
+persistFullscreen(state.fullscreen)
 const listeners = new Set<() => void>()
 
 function emit() { for (const cb of listeners) cb() }
@@ -310,8 +337,14 @@ if (typeof window !== 'undefined') {
     if (e.key === null || e.key === STORAGE_KEY) {
       if (e.key === null) volatileNames.clear()
       const wasOpen = state.open
-      state = loadPersisted(wasOpen)
+      const wasFullscreen = state.fullscreen
+      state = loadPersisted(wasOpen, wasFullscreen)
       if (state.open !== wasOpen) persistOpen(state.open)
+      // Fullscreen is this window's flag, like `open`, but it can only be
+      // settled down: the adopted layout emptying the panel (open→false) drops
+      // it, which loadPersisted has already applied, so re-settle the stored
+      // value to match.
+      if (state.fullscreen !== wasFullscreen) persistFullscreen(state.fullscreen)
       for (const id of volatileNames.keys()) {
         if (!state.tabs.some(tab => tab.id === id)) volatileNames.delete(id)
       }
@@ -348,16 +381,20 @@ function set(next: BottomTerminalState) {
   const removed = state.tabs.filter(tab => !next.tabs.some(t => t.id === tab.id)).map(tab => tab.id)
   for (const id of removed) volatileNames.delete(id)
   const wasOpen = state.open
-  state = { ...next, tabs: withLiveNames(next.tabs) }
+  const wasFullscreen = state.fullscreen
+  // A hidden panel cannot be fullscreen: closing it clears the flag so a later
+  // reopen is at the grip size, not maximized unasked.
+  state = { ...next, fullscreen: next.open ? next.fullscreen : false, tabs: withLiveNames(next.tabs) }
   emit()
   if (state.open !== wasOpen) persistOpen(state.open)
+  if (state.fullscreen !== wasFullscreen) persistFullscreen(state.fullscreen)
   const tabs = state.tabs.map(tab => {
     const local = volatileNames.get(tab.id)
     return local ? withStoredName({ ...tab, name: local.fallback }) : tab
   })
-  // The shared layout carries no `open`: that flag is this window's alone.
-  // JSON.stringify drops an undefined field.
-  try { safeSetItem(STORAGE_KEY, JSON.stringify({ ...state, open: undefined, tabs })) } catch { /* quota / locked storage */ }
+  // The shared layout carries neither `open` nor `fullscreen`: both are this
+  // window's alone. JSON.stringify drops an undefined field.
+  try { safeSetItem(STORAGE_KEY, JSON.stringify({ ...state, open: undefined, fullscreen: undefined, tabs })) } catch { /* quota / locked storage */ }
   cleanRemovedNames(removed)
 }
 
@@ -381,17 +418,12 @@ export function toggleBottomTerminal(cwd?: string): void {
   else openBottomTerminal(cwd)
 }
 
-/** Open a new terminal tab instantly (mints a fresh PTY session). At the cap,
- *  focuses the last tab instead of spawning. Returns the new session id, or
- *  null at the cap. */
-export function addTab(cwd?: string): string | null {
-  if (state.tabs.length >= MAX_TERMINALS) {
-    const last = state.tabs[state.tabs.length - 1]
-    if (last) set({ ...state, open: true, activeId: last.id })
-    return null
-  }
+/** Open a new terminal tab instantly (mints a fresh PTY session). There is no
+ *  tab cap here: the gateway's own ceiling refuses a shell past it, and that
+ *  tab says so. Returns the new session id. */
+export function addTab(cwd?: string, chatSlot?: string): string {
   const id = mintId()
-  set({ ...state, open: true, tabs: [...state.tabs, { id, cwd }], activeId: id })
+  set({ ...state, open: true, tabs: [...state.tabs, { id, cwd, ...(chatSlot ? { chatSlot } : {}) }], activeId: id })
   return id
 }
 
@@ -399,10 +431,9 @@ export function addTab(cwd?: string): string | null {
  *  when moving a chat's terminal into the app-wide panel. The session id is
  *  preserved so its live shell + scrollback come along (the PTY/xterm live in
  *  terminalRegistry/termCache keyed by session id, independent of the view).
- *  Returns false at the cap so the caller leaves the tab in its source view. */
+ *  Always true: the dock has no tab cap. */
 export function adoptTab(id: string, cwd?: string): boolean {
   if (state.tabs.some(t => t.id === id)) { set({ ...state, open: true, activeId: id }); return true }
-  if (state.tabs.length >= MAX_TERMINALS) return false
   set({ ...state, open: true, tabs: [...state.tabs, { id, cwd }], activeId: id })
   return true
 }
@@ -424,8 +455,7 @@ export function hasTab(id: string): boolean {
  *
  *  "Current" means the focused tab, not simply the most recently created one:
  *  a user may select an older shell because that is where their active login
- *  lives. A stale or missing active id falls back to the last tab, matching the
- *  cap fallback in `addTab` and keeping old persisted state recoverable. The
+ *  lives. A stale or missing active id falls back to the last tab, keeping old persisted state recoverable. The
  *  PTY is NEVER minted here: a null return means there is no settled shell to
  *  focus, so the caller skips the focus step — it does NOT mint and run a fresh
  *  tab, because reuse-on always copies the command for manual paste and never
@@ -513,6 +543,46 @@ export function toggleTerminalPosition(): void {
   setTerminalPosition(state.position === 'bottom' ? 'right' : 'bottom')
 }
 
+/** Set the panel's fullscreen (maximized) flag. Opens the panel if it is
+ *  closed when maximizing, so the Cmd+Shift+F chord from a focused shell cannot
+ *  land on a hidden panel. Exiting restores the grip size, which was never
+ *  discarded. */
+export function setTerminalFullscreen(fullscreen: boolean): void {
+  if (!fullscreen) {
+    if (!state.fullscreen) return
+    setFullscreenFlag(false)
+    return
+  }
+  if (state.open && state.fullscreen) return
+  if (state.open) { setFullscreenFlag(true); return }
+  // openBottomTerminal mints a first tab when there is none and flips `open`;
+  // that is a real layout change and goes through the shared write. Read the
+  // post-open state, then flip fullscreen on its own per-window path.
+  openBottomTerminal()
+  setFullscreenFlag(true)
+}
+
+/** Flip only this window's `fullscreen` flag: update module state, persist to
+ *  sessionStorage, and notify subscribers — WITHOUT rewriting the shared
+ *  localStorage layout. `fullscreen` is per-window (like `open`) and not part of
+ *  that layout, so routing it through `set()` would re-persist this window's
+ *  possibly-stale `tabs` over another window's concurrent layout change and drop
+ *  its new tab. A hidden panel cannot be fullscreen, so the flag only sticks
+ *  while `open`. */
+function setFullscreenFlag(fullscreen: boolean): void {
+  const next = fullscreen && state.open
+  if (next === state.fullscreen) return
+  state = { ...state, fullscreen: next }
+  clampedSource = null
+  emit()
+  persistFullscreen(next)
+}
+
+/** Toggle the panel's fullscreen flag (Cmd+Shift+F). */
+export function toggleTerminalFullscreen(): void {
+  setTerminalFullscreen(!state.fullscreen)
+}
+
 /* ── React binding ── */
 
 function subscribe(cb: () => void): () => void {
@@ -557,6 +627,16 @@ export function useBottomTerminalOpen(): boolean {
  *  which has to decide about focus BEFORE the panel unmounts. */
 export function isBottomTerminalOpen(): boolean { return state.open }
 
+/** The dock tab on screen now, or null while the panel is closed. */
+export function shownTabId(): string | null { return state.open ? state.activeId : null }
+
+/** Selector for just the `fullscreen` flag. A primitive so the Object.is check
+ *  skips re-renders on unrelated state changes, same as the open selector. */
+function getFullscreenSnapshot(): boolean { return state.fullscreen }
+export function useTerminalFullscreen(): boolean {
+  return useSyncExternalStore(subscribe, getFullscreenSnapshot, getFullscreenSnapshot)
+}
+
 /** Selector for just the `position` field. */
 function getPositionSnapshot(): TerminalPosition { return state.position }
 export function useTerminalPosition(): TerminalPosition {
@@ -574,17 +654,19 @@ export function useTerminalHydratePending(): boolean {
 /** Test-only: reset the module store and its persisted copy. */
 export function __resetBottomTerminal(): void {
   volatileNames.clear()
-  state = { open: false, height: DEFAULT_HEIGHT, width: DEFAULT_WIDTH, position: 'bottom', tabs: [], activeId: null }
+  state = { open: false, fullscreen: false, height: DEFAULT_HEIGHT, width: DEFAULT_WIDTH, position: 'bottom', tabs: [], activeId: null }
   restoredIds = new Set()
   ruling = newRuling(restoredIds)
   emit()
   setTerminalCloseFailed(false)
   persistOpen(false)
+  persistFullscreen(false)
   if (typeof localStorage !== 'undefined') {
     try { localStorage.removeItem(STORAGE_KEY) } catch { /* ignore */ }
     cleanOrphanNames()
   }
 }
+registerModuleStateReset(__resetBottomTerminal)
 
 /* ── Close-failure notice ──
  * A rejected PTY DELETE for a tab that is already gone locally. A boolean flag,
@@ -610,15 +692,13 @@ export function setTerminalCloseFailed(failed: boolean): void {
   if (failed === closeFailed) return
   closeFailed = failed
   emitCloseError()
-  if (typeof localStorage === 'undefined') return
-  try {
-    // A UNIQUE value per failure, not a constant: `storage` only fires when the
-    // stored value changes, so a constant retained from a session that was never
-    // dismissed (the key is deliberately not read at launch) would swallow the
-    // next failure's event. Readers test presence, never the value.
-    if (failed) safeSetItem(CLOSE_ERROR_KEY, String(Date.now()))
-    else localStorage.removeItem(CLOSE_ERROR_KEY)
-  } catch { /* quota / locked storage — the in-window notice still rendered */ }
+  // A UNIQUE value per failure, not a constant: `storage` only fires when the
+  // stored value changes, so a constant retained from a session that was never
+  // dismissed (the key is deliberately not read at launch) would swallow the
+  // next failure's event. Readers test presence, never the value. A refused
+  // write (quota, locked storage) leaves the in-window notice rendered.
+  if (failed) safeSetItem(CLOSE_ERROR_KEY, String(Date.now()))
+  else safeRemoveItem(CLOSE_ERROR_KEY)
 }
 export function useTerminalCloseFailed(): boolean {
   return useSyncExternalStore(subscribeCloseError, getCloseFailed, getCloseFailed)

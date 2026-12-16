@@ -14,6 +14,12 @@ managed agent name the checkout claims. It matters only where kiro-cli resolves
 ``--agent`` itself, so it is pinned per ``--agent`` site rather than per admission
 site.
 
+A fourth, ``project_agent_command_refusal`` (``kiro_runtime_command_refusal`` on a
+runtime), refuses a kiro-cli session whose agent is
+a checkout's own spec declaring MCP servers or hooks. kiro-cli reads the spec off
+disk at the spawn, at each session start and at each ``session/set_mode``, so it is
+pinned at each of those sites (``COMMAND_SITES``).
+
 This module is that record, as pinned tables read off the source tree by AST:
 
 * ``ADMISSION_SITES`` -- every function that references either gate, and which
@@ -55,8 +61,10 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
 FORK = "require_fork_governance"
 FRESH = "require_fresh_derived_spec"
 SHADOW = "managed_agent_shadow_refusal"
+COMMANDS = "project_agent_command_refusal"
+RUNTIME_COMMANDS = "kiro_runtime_command_refusal"
 GATES = frozenset({FORK, FRESH})
-SCANNED = GATES | {SHADOW}
+SCANNED = GATES | {SHADOW, COMMANDS, RUNTIME_COMMANDS}
 AGENT_FLAG = "--agent"
 
 Site = tuple[str, str]
@@ -64,21 +72,32 @@ Site = tuple[str, str]
 # (module path under src/kiro_crew, dotted enclosing function) -> gates referenced.
 ADMISSION_SITES: dict[Site, frozenset[str]] = {
     ("acp/client_start.py", "_spawn"): frozenset({FORK, FRESH}),
+    # A claude session's own agent on a process a session tree shares.
+    ("acp/harness/claude.py", "ClaudeHarness.prepare_session"): frozenset({FRESH}),
     ("acp/harness/kas.py", "KasHarness.session_extras._build"): frozenset({FORK, FRESH}),
     ("acp/harness/kiro.py", "KiroHarness.resolve_spawn"): frozenset({FORK}),
-    ("acp/runtime.py", "AcpRuntime._activate_mode_bracketed"): frozenset({FRESH}),
+    # A KAS session's sub-agent target, registered in the same batch as its agent.
+    ("acp/kas_subagent_targets.py", "_project_target"): frozenset({FORK, FRESH}),
+    ("acp/runtime_mode_activation.py", "_activate_mode_bracketed"): frozenset({FRESH}),
     ("acp/runtime_spawn_launch.py", "_resolve_spawn_plan"): frozenset({FRESH}),
     ("acp/session_mcp.py", "_agent_spec_and_snapshot_for"): frozenset({FRESH}),
+    ("providers/chat_share.py", "ChatSharePlacement._admit_joiner"): frozenset({FORK}),
 }
 
 # Per admission site: (gates it does not reference, whether something else covers it).
 KNOWN_GAPS: dict[Site, tuple[frozenset[str], str]] = {
+    ("acp/harness/claude.py", "ClaudeHarness.prepare_session"): (
+        frozenset({FORK}),
+        "covered for a joiner by ChatSharePlacement._admit_joiner, which checks fork "
+        "governance for the agent the joining session runs; the founding session's "
+        "agent is the spawn's, whose gap the _resolve_spawn_plan entry names",
+    ),
     ("acp/harness/kiro.py", "KiroHarness.resolve_spawn"): (
         frozenset({FRESH}),
         "covered: AcpRuntime._resolve_spawn_plan runs the freshness gate after this "
         "method returns, as the last check before the process is created",
     ),
-    ("acp/runtime.py", "AcpRuntime._activate_mode_bracketed"): (
+    ("acp/runtime_mode_activation.py", "_activate_mode_bracketed"): (
         frozenset({FORK}),
         "UNCOVERED: a shared runtime spawned as one agent and switched to another "
         "here passes no fork-governance check for the agent it switched to; a "
@@ -95,11 +114,28 @@ KNOWN_GAPS: dict[Site, tuple[frozenset[str], str]] = {
         "not a start path: it resolves the spec whose MCP servers a session mounts, "
         "and the spawn that consumes it runs its own admission",
     ),
+    ("providers/chat_share.py", "ChatSharePlacement._admit_joiner"): (
+        frozenset({FRESH}),
+        "covered: this is the SHARED-runtime JOIN confirmation, not a spawn. The "
+        "founder ran both gates inside _found_shared_runtime -> spawn(), so a joiner "
+        "lands on a process already admitted for freshness; and the confirmation "
+        "block re-reads agent_spec_generation and releases-and-retries on a moved "
+        "spec, so a joiner can never attach across a spec change. Only fork "
+        "governance is checked here, because a failed fork refresh leaves the spec "
+        "bytes unchanged and so is invisible to the generation re-read. The "
+        "enterprise ceiling needs no join-time check: the joiner's own "
+        "create_session / load_session runs AcpRuntime._refuse_over_ceiling_start "
+        "for the agent it will run, against the ceiling as it stands at that start",
+    ),
 }
 
 # (module, function) -> the admission sites that govern the spawn it builds, or a
 # string stating why no admission gate applies.
 AGENT_ARGV_SITES: dict[Site, tuple[Site, ...] | str] = {
+    ("acp/harness/strands.py", "StrandsLaunch.resolve_spawn"): (
+        "UNGATED: the Strands CLI's own --agent names Kiro Crew's sealed gate module, a "
+        "Python project file, not a Kiro agent spec, so no spec admission applies"
+    ),
     ("acp/client_start.py", "_spawn"): (("acp/client_start.py", "_spawn"),),
     ("acp/harness/kiro.py", "KiroHarness.resolve_spawn"): (
         ("acp/harness/kiro.py", "KiroHarness.resolve_spawn"),
@@ -118,8 +154,29 @@ AGENT_ARGV_SITES: dict[Site, tuple[Site, ...] | str] = {
     ("mcp_gateway/rewriter_spec.py", "_build_stub_entry"): (
         "not a kiro-cli spawn: the agent name is an argument to the MCP gateway stub"
     ),
+    ("mcp_gateway/rewriter_spec.py", "_refusing_stub_entry"): (
+        "not a kiro-cli spawn: the agent name is an argument to the MCP gateway stub, "
+        "which runs with --refuse and starts nothing"
+    ),
+    ("mcp_gateway/footprint_probe.py", "_probe_argv"): (
+        "not a kiro-cli spawn: the agent name is an argument to the one idle MCP "
+        "gateway stub the footprint probe measures, which serves no backend"
+    ),
+    ("mcp_gateway/claim.py", "stub_entry_agents._walk"): (
+        "not a kiro-cli spawn: reads the agent name back out of the MCP gateway "
+        "stub entries a session request already carries"
+    ),
     ("testing/workflow_memory_scenario.py", "respond"): (
         "not a kiro-cli spawn: a test scenario reading its own argv"
+    ),
+    ("acp/kas_env_launch.py", "_shim_entry"): (
+        "not a kiro-cli spawn: the KAS MCP launcher's own --agent names the snapshot to read"
+    ),
+    ("acp/kas_env_launch.py", "batch_snapshot_names"): (
+        "not a kiro-cli spawn: reads the KAS MCP launcher's --agent back from a projected entry"
+    ),
+    ("kas_env_shim.py", "_resolve_snapshot"): (
+        "not a kiro-cli spawn: the KAS MCP launcher declaring its own --agent option"
     ),
 }
 
@@ -132,7 +189,21 @@ SHADOW_SITES: frozenset[Site] = frozenset(
     }
 )
 
-_NEEDLES = (FORK, FRESH, SHADOW, AGENT_FLAG)
+# Functions that reference the project-agent command refusal: every place kiro-cli
+# reads the selected agent's spec off disk -- the two spawns (the runtime's after it
+# knows the process cwd, an app launch copy's own directory included), the session
+# start and the mode switch.
+COMMAND_SITES: frozenset[Site] = frozenset(
+    {
+        ("acp/client_start.py", "_spawn"),
+        ("acp/runtime_mode_activation.py", "_activate_mode_bracketed"),
+        ("acp/runtime_session_setup.py", "_refuse_over_ceiling_start"),
+        ("acp/project_agent_commands.py", "kiro_runtime_command_refusal"),
+        ("acp/runtime_spawn_launch.py", "_spawn_admitted"),
+    }
+)
+
+_NEEDLES = (FORK, FRESH, SHADOW, COMMANDS, RUNTIME_COMMANDS, AGENT_FLAG)
 
 
 def _is_agent_flag(value: object) -> bool:
@@ -335,4 +406,13 @@ def test_every_governed_argv_site_refuses_a_shadowed_managed_agent(site):
     assert SHADOW_SITES & set(governed_by), (
         f"{site} starts kiro-cli in a session's cwd, but none of the sites that "
         "govern it refuses a project copy of a managed agent name"
+    )
+
+
+def test_every_project_agent_command_site_is_listed(scanned):
+    gate_refs, _ = scanned
+    found = {key for key, names in gate_refs.items() if names & {COMMANDS, RUNTIME_COMMANDS}}
+    assert found == COMMAND_SITES, (
+        "the functions that refuse a project agent spec declaring commands changed; "
+        f"update COMMAND_SITES in the same change: {_diff(found, set(COMMAND_SITES))}"
     )

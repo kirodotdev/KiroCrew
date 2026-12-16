@@ -1,9 +1,10 @@
 """Crew log declarations for a crewmate's panel and dashboard, and a conversation's cards.
 
-The ``panel/``, ``dashboard/``, ``card/`` and ``guide/`` types: a crew's published
-webview, an accepted change to a crewmate's dynamic dashboard, an agentic value it wrote
-and a refused write its mistake book reads back, and the change cards and guides the
-agent offers in a conversation, with how each one ended. The entry types, read ceilings
+The ``panel/``, ``dashboard/``, ``card/`` and ``guide/`` types: a crew's
+published webview, an accepted change to a crewmate's dynamic dashboard, an agentic value
+it wrote and a refused write its mistake book reads back, the change cards and guides the
+agent offers in a conversation, with how each one ended, and the crewmate's own goal
+record and "waiting on you" list as the gateway records them for its Dashboard page. The entry types, read ceilings
 and fold names the panel and dashboard folds share sit beside them, as do the statuses
 a card or a guide can finish with.
 
@@ -23,18 +24,17 @@ from kiro_crew.crew_log.entry_types_fields import (
     Field,
 )
 
-#: The crew webview's entry type, named here for the reason ``RADAR_ENTRY_TYPE`` and
-#: ``WORK_ENTRY_TYPE`` are: the fold in ``projection`` matches on this type, and a
-#: type the fold does not match drops a real publish with nothing raised -- so the
-#: matched value and the declared one are one constant. The panel store imports it
-#: rather than restating it.
+#: The crew webview's entry type, named here for the reason ``WORK_ENTRY_TYPE`` is:
+#: the fold in ``projection`` matches on this type, and a type the fold does not match
+#: drops a real publish with nothing raised -- so the matched value and the declared
+#: one are one constant. The panel store imports it rather than restating it.
 PANEL_ENTRY_TYPE = "panel/published"
 
 #: Ceilings the panel fold RE-APPLIES to the bytes it reads. The writer clamps too,
 #: but these come off a file a reader does not control, so a planted or damaged line
 #: is exactly the input that ignores the writer's rule. Equal to the store's own caps
-#: by construction -- ``test_agent_panel_crew_log`` pins them against
-#: ``agent_panel`` -- because a lower ceiling here would truncate an ordinary
+#: by construction -- ``test_agent_panel_crew_log`` pins the title cap and the key
+#: width against ``agent_panel`` -- because a lower ceiling here would truncate an ordinary
 #: accepted panel on every read, which is silent corruption rather than a bound.
 PANEL_TITLE_LIMIT = 200
 PANEL_TEMPLATE_LIMIT = 64
@@ -146,17 +146,96 @@ MISTAKE_CORRECTION_LIMIT = 3
 
 MISTAKES_FOLD_NAME = "mistakes"
 
+# -- a crewmate's own record, as folds its Dashboard page reads ---------- #
+
+#: The entry a crewmate's goal record lands as each time it changes: the goals, and
+#: each milestone with its target, its latest reading and whether that reading meets
+#: the target. A SNAPSHOT, so the fold keeps the newest whole and a page bound to it
+#: moves the moment the record does, with no value typed by the crewmate.
+GOAL_ENTRY_TYPE = "dashboard/goal_recorded"
+GOAL_FOLD_NAME = "goal"
+#: The entry a crewmate's "waiting on you" list lands as each time it changes: its
+#: open ``[OPTIONS]`` questions, ``ask_question`` cards and pending change cards.
+#: A snapshot too, so a reply or a card press empties the fold by the next entry.
+WAITING_ENTRY_TYPE = "dashboard/waiting_changed"
+WAITING_FOLD_NAME = "waiting"
+#: Milestones or goals the goal fold keeps, items the waiting fold keeps, choices one
+#: waiting item keeps, and characters per text cell: re-applied on read, and sized so a
+#: snapshot at every clamp still fits one entry.
+CREWMATE_ROW_LIMIT = 12
+CREWMATE_WAITING_LIMIT = 6
+CREWMATE_OPTION_LIMIT = 6
+CREWMATE_TEXT_LIMIT = 240
+
+# -- custom records a script writes for a crewmate's Dashboard page ---------- #
+
+#: The entry one custom record lands as: a value no host Python computes and no model
+#: turn writes, appended on a script's behalf by the gateway into the crewmate the
+#: script is bound to. ONE registered type for every record kind -- the record's own
+#: name travels in ``type`` inside the data, the way an agentic value's field name does
+#: -- so the registry stays closed while the vocabulary of records stays open.
+CUSTOM_ENTRY_TYPE = "dashboard/custom_value"
+CUSTOM_FOLD_NAME = "custom"
+#: Characters a record type name may run to. One dashboard PATH SEGMENT -- letters,
+#: digits and underscores, the characters a Model's fold path allows between its dots
+#: -- so the name is a key a page can bind as ``custom.latest.<type>`` and can never
+#: spell a dot, a slash, a colon or a path; and short enough for a page author to type.
+CUSTOM_TYPE_NAME_LIMIT = 64
+#: Bytes one record's ``data`` may occupy once serialized -- the agentic value's own
+#: ceiling, for the same reason: a record is a cell or a short series, and without a
+#: cap one record could fill the log line and take every other type's row down with it.
+CUSTOM_RECORD_BYTES = DASHBOARD_VALUE_BYTES
+#: How deep a record's ``data`` may nest. A page binds a dotted path into it, so depth
+#: past this serves no page and only costs the reader.
+CUSTOM_RECORD_DEPTH = 8
+#: Distinct record types one slot's custom fold retains. Least recently WRITTEN goes,
+#: so the types kept are the ones a script is still feeding.
+CUSTOM_TYPE_LIMIT = 64
+#: Characters the stamped ``writer`` and ``member`` cells keep on read. The gateway
+#: writes both, so these clamp a planted line, never a real one.
+CUSTOM_WRITER_LIMIT = 128
+#: The range a record's optional ``max_age_s`` may declare, in seconds: how long the
+#: script promises the record stays current. A minute is the scheduler's shortest
+#: interval, so a shorter promise can never be kept; thirty days is past any poll a
+#: page reads as current. The fold renders ``stale_after`` from the GATEWAY's ``at``
+#: plus this, so a script names how long, never when.
+CUSTOM_MAX_AGE_MIN_S = 60
+CUSTOM_MAX_AGE_MAX_S = 30 * 24 * 3600
+#: The entry a member-bound script cron's FAILED run lands as in its crewmate's log.
+#: Written by the gateway's scheduler, never by a script: a failed run writes no
+#: record, so without it a page keeps showing the last good one as if it were current.
+CUSTOM_FAILED_ENTRY_TYPE = "dashboard/custom_failed"
+#: Characters a failure's ``error`` keeps. A sentence the person reads, not a log.
+CUSTOM_ERROR_LIMIT = 240
+#: The entry a gateway-started turn lands as when it woke a Bot because fields on its
+#: page went out of date (``dashboard/stale_wake.py``). Each one is a model turn the
+#: person pays for, so each one is recorded on the Bot's own log.
+DASHBOARD_STALE_WAKE_ENTRY_TYPE = "dashboard/stale_wake"
+#: Writers the custom fold remembers a failure for. Least recently FAILED goes; one
+#: crewmate has a handful of crons, so this bounds a planted line, not real use.
+CUSTOM_FAILURE_LIMIT = 16
+
+
 #: The ``code`` a CORRECTION entry carries.
 #:
 #: A correction is the other shape on ``dashboard/agentic_refused``: it says an
 #: accepted write used a field an earlier refusal had reached wrongly. It needs a
 #: code of its own because ``code`` is REQUIRED on the type -- a line that cannot
-#: say what it is gets refused at the append, which is the guard working, and was
-#: how an earlier draft of this entry (a correction with no code) was caught by
-#: the validator rather than by a test. Branching on this value also beats
+#: say what it is gets refused at the append, which is the guard working: a
+#: correction with no code is caught by the validator, not left for a test.
+#: Branching on this value also beats
 #: branching on the presence of ``corrects``: the one key that is always there is
 #: the one worth deciding on.
 MISTAKE_CORRECTED_CODE = "corrected"
+
+#: Refusal codes about the field NAME. A group under one is answered by an accepted
+#: write to a DIFFERENT field; a value refusal only by a write to the SAME field.
+#: The write check and the fold share it.
+MISTAKE_NAME_CODES = frozenset({"unknown_field", "field_not_agentic"})
+
+#: Refusal codes about the PAGE (none, or a Model that does not load). Any accepted
+#: write answers one, since it proves the page is in force; a new one reopens it.
+MISTAKE_PAGE_CODES = frozenset({"no_instance", "package_model_invalid", "package_unreadable"})
 
 #: What a change card can END as -- the card store's finished statuses. CLOSED: the
 #: store is the only writer and the emitter refuses anything else, so an entry
@@ -258,7 +337,7 @@ TYPES: tuple[EntryType, ...] = (
     # -- dashboard ----------------------------------------------------------- #
     EntryType(
         DASHBOARD_INSTANCE_ENTRY_TYPE,
-        "One accepted change to a crewmate's own dynamic dashboard.",
+        "One accepted change to a Bot's own dynamic dashboard.",
         (
             Field(
                 "slug",
@@ -267,7 +346,7 @@ TYPES: tuple[EntryType, ...] = (
                 note=(
                     "Whose dashboard changed. Carried on the entry because two crew names "
                     "can resolve to one DM slot, so a reader of one entry must be able to "
-                    "say which crewmate's instance this is without resolving the slot."
+                    "say which Bot's instance this is without resolving the slot."
                 ),
             ),
             Field(
@@ -304,7 +383,7 @@ TYPES: tuple[EntryType, ...] = (
                 required=True,
                 note=(
                     "The template version that was copied, frozen at adopt. An edit does "
-                    "not move it: editing a copy does not make the crewmate the template's "
+                    "not move it: editing a copy does not make the Bot the template's "
                     "author."
                 ),
             ),
@@ -330,7 +409,7 @@ TYPES: tuple[EntryType, ...] = (
             Field("at_ms", JSON_INT, note="When the change was accepted, epoch milliseconds."),
         ),
         note=(
-            "One entry per accepted change, appended to the crewmate's own DM session log, "
+            "One entry per accepted change, appended to the Bot's own DM session log, "
             "and the instance's history is a fold over them. The entry carries what CHANGED "
             "and never the page: the page is kept per version under the member's own space, "
             "so this entry is bounded by construction and can never be refused for size. "
@@ -341,7 +420,7 @@ TYPES: tuple[EntryType, ...] = (
     # -- the dynamic dashboard ----------------------------------------------- #
     EntryType(
         DASHBOARD_AGENTIC_ENTRY_TYPE,
-        "One agentic dashboard value the crewmate wrote, already type-checked.",
+        "One agentic dashboard value the Bot wrote, already type-checked.",
         (
             Field(
                 "field",
@@ -401,12 +480,12 @@ TYPES: tuple[EntryType, ...] = (
             ),
         ),
         note=(
-            "One entry per accepted agentic write, appended to the crewmate's own DM "
+            "One entry per accepted agentic write, appended to the Bot's own DM "
             "session log and folded under its slot -- the same slot the panel entry folds "
-            "under, so a crewmate's dashboard, its values and its mistake book all answer "
-            "for one crewmate. Each write replaces that one FIELD and leaves the others "
+            "under, so a Bot's dashboard, its values and its mistake book all answer "
+            "for one Bot. Each write replaces that one FIELD and leaves the others "
             "alone, unlike the panel entry's whole-document replacement: the fields are "
-            "independent cells, and a crewmate that learns one number should not have to "
+            "independent cells, and a Bot that learns one number should not have to "
             "restate the rest to report it."
         ),
     ),
@@ -464,7 +543,7 @@ TYPES: tuple[EntryType, ...] = (
         ),
         note=(
             "One entry per refused write AND one per write that corrected an earlier "
-            "refusal, appended to the crewmate's own DM session log and folded under its "
+            "refusal, appended to the Bot's own DM session log and folded under its "
             "slot. Written on the REFUSAL path, which no other entry type covers: every "
             "other type records something that happened, and this one records something "
             "that was prevented. Best-effort like the publish entry -- the refusal is "
@@ -577,6 +656,256 @@ TYPES: tuple[EntryType, ...] = (
                 enum_closed=True,
                 note="Why, when the status alone misleads: a cancelled guide whose save went through.",
             ),
+        ),
+    ),
+    # -- a crewmate's own record ------------------------------------------- #
+    EntryType(
+        GOAL_ENTRY_TYPE,
+        "A Bot's goal record after a change: its goals and its milestones.",
+        (
+            Field(
+                "goals",
+                JSON_ARRAY,
+                required=True,
+                item_type=JSON_OBJECT,
+                fields=(Field("text", JSON_STRING, note="The goal's text."),),
+                note="Each goal as {text}, in the record's order.",
+            ),
+            Field(
+                "milestones",
+                JSON_ARRAY,
+                required=True,
+                item_type=JSON_OBJECT,
+                fields=(
+                    Field("text", JSON_STRING, note="What the milestone measures."),
+                    Field("target", JSON_STRING, note="The target, as the Bot set it."),
+                    Field(
+                        "current",
+                        JSON_STRING,
+                        note="The reading the Bot last recorded, its own status for it.",
+                    ),
+                    Field("at", JSON_STRING, note="When the latest reading was taken, ISO 8601."),
+                ),
+                note=(
+                    "Each milestone as {text, target, current, at}: current is the "
+                    "reading the Bot last recorded with key_result_progress and at "
+                    "its time; whether the target is reached is the Bot's own word "
+                    "in that reading, not judged by the gateway. At most "
+                    "CREWMATE_ROW_LIMIT rows; the totals count the rest."
+                ),
+            ),
+            Field("goals_total", JSON_INT, note="How many goals the record holds in all."),
+            Field(
+                "milestones_total", JSON_INT, note="How many milestones the record holds in all."
+            ),
+        ),
+        note=(
+            "Appended by the gateway to the Bot's own DM session log whenever the "
+            "goal record changes (a goal set, milestones applied, a reading recorded), "
+            "and folded under its slot as the goal fold."
+        ),
+    ),
+    EntryType(
+        WAITING_ENTRY_TYPE,
+        "What a Bot waits on the person for, after that list changed.",
+        (
+            Field(
+                "items",
+                JSON_ARRAY,
+                required=True,
+                item_type=JSON_OBJECT,
+                fields=(
+                    Field("kind", JSON_STRING, note="options, question or card."),
+                    Field("text", JSON_STRING, note="The question or the card's title, redacted."),
+                    Field(
+                        "options",
+                        JSON_ARRAY,
+                        item_type=JSON_STRING,
+                        note=(
+                            "The choices the person can answer with, when it names any; "
+                            "at most CREWMATE_OPTION_LIMIT."
+                        ),
+                    ),
+                    Field(
+                        "options_total",
+                        JSON_INT,
+                        note="How many choices it offers in all, including any cut.",
+                    ),
+                    Field("asked_at", JSON_STRING, note="When it was asked, ISO 8601."),
+                ),
+                note=(
+                    "Each item as {kind, text, options, asked_at}, newest first: kind is "
+                    "options, question or card (dashboard.member_waiting.waiting_items). "
+                    "At most CREWMATE_WAITING_LIMIT; total counts the rest."
+                ),
+            ),
+            Field(
+                "total",
+                JSON_INT,
+                note="How many items wait in all, including any past the items list.",
+            ),
+        ),
+        note=(
+            "Appended by the gateway to the Bot's own DM session log when the "
+            "list it reads off the thread changes: a question asked, answered by a "
+            "reply or an [OPTIONS] chip, or a card raised or pressed. Folded under its "
+            "slot as the waiting fold."
+        ),
+    ),
+    # -- custom records a script writes for a crewmate's page ---------------- #
+    EntryType(
+        CUSTOM_ENTRY_TYPE,
+        "One custom record a script cron wrote for its Bot, stamped with who wrote it.",
+        (
+            Field(
+                "type",
+                JSON_STRING,
+                required=True,
+                note=(
+                    "The record type the script named: letters, digits and underscores "
+                    "only, at most CUSTOM_TYPE_NAME_LIMIT characters, so it is one segment "
+                    "of a page's fold path. The custom fold keys its latest value on it, so "
+                    "a page binds custom.latest.<type>.data."
+                ),
+            ),
+            Field(
+                "data",
+                JSON_OBJECT,
+                required=True,
+                note=(
+                    "The record itself, an object of at most CUSTOM_RECORD_BYTES serialized "
+                    "and CUSTOM_RECORD_DEPTH deep. Its members are the script's own and are "
+                    "deliberately undeclared, the posture panel/published's data takes."
+                ),
+            ),
+            Field(
+                "writer",
+                JSON_STRING,
+                required=True,
+                note=(
+                    "Who wrote it, stamped by the GATEWAY from the caller's attested "
+                    "identity and never taken from the request: cron:<job id> for a script "
+                    "cron. A reader attributes the record to this, and a script cannot "
+                    "choose it."
+                ),
+            ),
+            Field(
+                "member",
+                JSON_STRING,
+                note=(
+                    "The slug of the Bot the writer is bound to, stamped by the gateway "
+                    "from the same identity. Carried so a reader of one entry can say whose "
+                    "record it is without resolving the slot."
+                ),
+            ),
+            Field(
+                "crew_key",
+                JSON_STRING,
+                note=(
+                    "Digest of that Bot's EXACT name, for the reason the agentic value "
+                    "carries one: a slot can hold two crews, and one crew's records must "
+                    "not fill the other's page."
+                ),
+            ),
+            Field(
+                "max_age_s",
+                JSON_INT,
+                note=(
+                    "How many seconds the script says the record stays current, between "
+                    "CUSTOM_MAX_AGE_MIN_S and CUSTOM_MAX_AGE_MAX_S. The script's promise, not "
+                    "provenance: the fold adds it to the entry's own time to render "
+                    "stale_after, so the script names how long and never when. Absent when "
+                    "the script declared none."
+                ),
+            ),
+        ),
+        note=(
+            "Appended by the gateway to the Bot's own DM session log when a script "
+            "cron bound to that Bot calls ctx.crew_log_append, and folded under its "
+            "slot as the custom fold, which keeps the latest record per type. The entry's "
+            "src is gateway like every gateway write; the provenance is the writer and "
+            "member cells, which the route stamps and the body cannot set. The data is a "
+            "script's own words: a page draws it as text, and nothing frames it as an "
+            "instruction to an agent."
+        ),
+    ),
+    EntryType(
+        CUSTOM_FAILED_ENTRY_TYPE,
+        "A run of a script cron bound to this Bot ended in error, stamped by the gateway.",
+        (
+            Field(
+                "writer",
+                JSON_STRING,
+                required=True,
+                note=(
+                    "The job that failed, cron:<job id>, from the scheduler's own record of "
+                    "the run. The same spelling a dashboard/custom_value writer carries, so "
+                    "the fold marks that writer's records with the failure."
+                ),
+            ),
+            Field(
+                "error",
+                JSON_STRING,
+                note=(
+                    "The run's last_error, redacted and cut to CUSTOM_ERROR_LIMIT characters. "
+                    "The scheduler's words about the run, never the script's record."
+                ),
+            ),
+            Field(
+                "member",
+                JSON_STRING,
+                note="The slug of the Bot the job is bound to, stamped by the gateway.",
+            ),
+            Field(
+                "crew_key",
+                JSON_STRING,
+                note="Digest of that Bot's exact name, as dashboard/custom_value carries.",
+            ),
+        ),
+        note=(
+            "Appended BEST-EFFORT by the gateway's scheduler to the bound Bot's own DM "
+            "session log when a script cron's run ends with last_status error (an exception, "
+            "a refused crew_log_append such as quota_exceeded, a timeout, a denial). Folded "
+            "by the custom fold: every latest record that writer wrote earlier gains "
+            "failed_at and last_error, and failures lists the writer. A later "
+            "dashboard/custom_value from the writer replaces its row and so clears the "
+            "mark. No script can append one: the record route only ever writes "
+            "dashboard/custom_value."
+        ),
+    ),
+    EntryType(
+        DASHBOARD_STALE_WAKE_ENTRY_TYPE,
+        "The gateway started a turn in this Bot's thread because fields on its page went out of date.",
+        (
+            Field(
+                "actor",
+                JSON_STRING,
+                required=True,
+                enum=("gateway",),
+                note="Who started the turn: always the gateway, never the Bot or a person.",
+            ),
+            Field(
+                "reason",
+                JSON_STRING,
+                required=True,
+                enum=("stale_fields",),
+                note="Why the turn was started. Open: a later wake reason names its own word.",
+            ),
+            Field(
+                "fields",
+                JSON_ARRAY,
+                required=True,
+                item_type=JSON_STRING,
+                note=(
+                    "The agentic field names the turn asks the Bot to write again, every "
+                    "field out of date at the wake, sorted."
+                ),
+            ),
+        ),
+        note=(
+            "Appended BEST-EFFORT by the gateway to the Bot's own DM session log right "
+            "after it starts the turn (preview dashboard_stale_wake). The record of a "
+            "model turn no one typed: a reader adding up what wakes cost reads it here."
         ),
     ),
 )

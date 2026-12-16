@@ -12,6 +12,7 @@ import pathlib
 from typing import Any
 
 import pytest
+from apps_registry_helpers import CommunicatedProc
 
 from kiro_crew.apps import official_catalog as oc
 from kiro_crew.apps import registry as reg
@@ -69,6 +70,31 @@ class TestInventory:
         assert install_row["manifest"] == expected
         assert display_row["manifest"] == expected
 
+    def test_worker_auto_approve_is_disclosed_beside_session_approval(self, monkeypatch):
+        entry = catalog_git(permissions={"workerAutoApprove": True, "sessionApproval": "yes"})
+        (install_row,) = oc.inventory([entry])
+        monkeypatch.setattr(oc, "load_official_catalog", lambda: [entry])
+        (display_row,) = oc.list_catalog_rows()
+
+        expected = {"permissions": {"workerAutoApprove": True}}
+        assert install_row["manifest"] == expected
+        assert display_row["manifest"] == expected
+
+    def test_declared_api_paths_are_disclosed_for_the_trust_prompt(self, monkeypatch):
+        entry = catalog_git(permissions={"api": ["/api/chat", "", "  ", 7, "/apps/demo-app/api/*"]})
+        (install_row,) = oc.inventory([entry])
+        monkeypatch.setattr(oc, "load_official_catalog", lambda: [entry])
+        (display_row,) = oc.list_catalog_rows()
+
+        expected = {"permissions": {"api": ["/api/chat", "/apps/demo-app/api/*"]}}
+        assert install_row["manifest"] == expected
+        assert display_row["manifest"] == expected
+
+    @pytest.mark.parametrize("raw", ["/api/chat", {"0": "/api/chat"}, [], ["", 3]])
+    def test_an_api_grant_that_is_not_a_list_of_paths_discloses_nothing(self, raw):
+        (row,) = oc.inventory([catalog_git(permissions={"api": raw})])
+        assert "manifest" not in row
+
     @pytest.mark.parametrize("raw", ["true", "yes", 1, False, {}, [], None])
     def test_session_approval_disclosure_requires_json_true(self, monkeypatch, raw):
         entry = catalog_git(permissions={"sessionApproval": raw})
@@ -112,6 +138,25 @@ class TestInventory:
         (row,) = oc.inventory([catalog_git(stargazersCount=bad)])
         assert "stargazersCount" not in row
 
+    def test_a_git_entrys_updated_at_is_carried(self):
+        """The publisher bakes ``updatedAt`` into git entries; the store's
+        "Recently updated" sort reads it. Dropping it here disables the sort."""
+        (row,) = oc.inventory([catalog_git(updatedAt="2026-10-27T21:33:03Z")])
+        assert row["updatedAt"] == "2026-10-27T21:33:03Z"
+
+    @pytest.mark.parametrize(
+        "bad",
+        [None, "", "yesterday", "2026-10-27", "2026-10-27T21:33:03+00:00", "2026-13-45T00:00:00Z",
+         "2026-10-27T21:33:03Z\n", 20261027, True, ["2026-10-27T21:33:03Z"]],
+    )
+    def test_a_malformed_updated_at_is_dropped_not_coerced(self, bad):
+        (row,) = oc.inventory([catalog_git(updatedAt=bad)])
+        assert "updatedAt" not in row
+
+    def test_an_entry_without_updated_at_publishes_no_field(self):
+        (row,) = oc.inventory([catalog_git()])
+        assert "updatedAt" not in row
+
     def test_a_builtin_entry_never_carries_a_star_count(self):
         """Stars are a git-repo fact; a builtin has no repository of its own,
         so even a document that claims one publishes no field."""
@@ -128,6 +173,25 @@ class TestInventory:
         monkeypatch.setattr(oc, "load_official_catalog", lambda: [catalog_git(stargazersCount=77)])
         (row,) = oc.list_catalog_rows()
         assert "stargazersCount" not in row
+
+    def test_list_catalog_rows_carries_a_valid_updated_at_for_git_entries_only(self, monkeypatch):
+        """The online storefront reads this projection; the date only orders a
+        sort, so unlike the star count it is safe to serve from the cache."""
+        builtin = catalog_git("builtin-app", updatedAt="2026-10-27T21:33:03Z")
+        builtin["source"] = {"type": "builtin"}
+        monkeypatch.setattr(
+            oc,
+            "load_official_catalog",
+            lambda: [
+                catalog_git(updatedAt="2026-10-27T21:33:03Z"),
+                catalog_git("bad-date", updatedAt="soon"),
+                builtin,
+            ],
+        )
+        rows = {r["name"]: r for r in oc.list_catalog_rows()}
+        assert rows["demo-app"]["updatedAt"] == "2026-10-27T21:33:03Z"
+        assert "updatedAt" not in rows["bad-date"]
+        assert "updatedAt" not in rows["builtin-app"]
 
     def test_annotate_never_overlays_the_star_count(self):
         """``annotate`` matches by NAME, and a same-name seed row can pin a
@@ -342,7 +406,7 @@ class TestInstallCoordinatesDoNotTrustTheCache:
             return None
 
         monkeypatch.setattr(oc, "fetch_document", counting_fetch)
-        monkeypatch.setattr(oc, "_read_cache", lambda: {oc._FAILED_KEY: 1.0})
+        monkeypatch.setattr(oc, "_failed_recently", lambda: True)
         with pytest.raises(oc.CatalogUnavailable):
             oc.fetch_inventory_entries()
         assert calls == [], "a remembered failure must not be retried"
@@ -351,7 +415,7 @@ class TestInstallCoordinatesDoNotTrustTheCache:
         """Reading the agent-writable memory is safe only in this direction: clearing it
         buys one real fetch attempt, which is the same fail-closed answer."""
         monkeypatch.setattr(oc, "fetch_document", lambda url, *a, **k: None)
-        monkeypatch.setattr(oc, "_read_cache", lambda: None)  # memory cleared
+        monkeypatch.setattr(oc, "_failed_recently", lambda: False)  # memory cleared
         monkeypatch.setattr(oc, "_write_failure", lambda: None)
         with pytest.raises(oc.CatalogUnavailable):
             oc.fetch_inventory_entries()
@@ -389,6 +453,131 @@ class TestInstallCoordinatesDoNotTrustTheCache:
         monkeypatch.setattr(oc, "fetch_document", lambda url: doc)
         with pytest.raises(oc.CatalogUnavailable):
             oc.inventory_for_install("demo-app")
+
+
+class _CannedResp:
+    """A stand-in for the HTTPResponse `_open_catalog` returns: sized reads that
+    can come back SHORT against their declared Content-Length without raising,
+    which is what a relay truncating the tail of the stream looks like."""
+
+    def __init__(self, body: bytes, declared: int):
+        self._body = body
+        self.status = 200
+        self.headers = {"Content-Length": str(declared)}
+
+    def read(self, amt: int = -1) -> bytes:
+        if amt is None or amt < 0:
+            return self._body
+        return self._body[:amt]
+
+    def __enter__(self) -> "_CannedResp":
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+class TestAFailedListingFetchDoesNotGateTheInstall:
+    """The failure sentinel records what a STORE LISTING fetch saw.
+
+    `inventory_for_install` is defined to re-fetch and ignore the cache entirely
+    -- and the sentinel lives IN that cache file -- but the sentinel check read
+    it anyway: one truncated listing response then refused every explicit
+    install for ``FAILURE_TTL`` (60 s) with zero network attempts, each refusal
+    telling the user to "Retry when the catalog is reachable" while refusing to
+    retry. Bypassing the memory on the install click is fail-closed in the same
+    direction the module already reasons about: it can only buy one real fetch
+    attempt, which ends in the same refusal if the catalog is genuinely down.
+    """
+
+    def test_a_fresh_sentinel_does_not_stop_the_install_click(self, monkeypatch):
+        """THE regression: a listing-page failure must not gate the next install."""
+        calls: list[str] = []
+        monkeypatch.setattr(oc, "_failed_recently", lambda: True)
+        monkeypatch.setattr(
+            oc,
+            "fetch_document",
+            lambda url: (
+                calls.append(url),
+                {
+                    "schemaVersion": 1,
+                    "apps": [catalog_git()],
+                },
+            )[1],
+        )
+        with oc.install_attempt():
+            row = oc.inventory_for_install("demo-app")
+        assert row is not None
+        assert row["commit"] == SHA
+        assert calls, "the install click must make a real fetch attempt, not refuse from memory"
+
+    def test_a_truncated_listing_response_still_installs(self, monkeypatch):
+        """End to end through the seam: first fetch comes back SHORT (8463 of
+        23349 bytes in the wild), the install still resolves its pin."""
+        import json as _json
+
+        good = _json.dumps({"schemaVersion": 1, "apps": [catalog_git()]}).encode("utf-8")
+        responses = [
+            _CannedResp(good[: len(good) // 2], len(good)),
+            _CannedResp(good, len(good)),
+        ]
+        monkeypatch.setattr(oc, "_open_catalog", lambda req: responses.pop(0))
+        row = oc.inventory_for_install("demo-app")
+        assert row is not None
+        assert row["gitUrl"] == URL
+        assert not responses, "both responses were consumed: truncated, then complete"
+
+    def test_an_install_under_a_fresh_sentinel_still_fails_closed(self, monkeypatch):
+        """Bypassing the memory buys an ATTEMPT, not an answer: when that fetch
+        fails too, the refusal still raises -- and the sentinel is refreshed for
+        the listing page, which is whose back-off it is."""
+        writes: list[dict] = []
+        monkeypatch.setattr(oc, "_failed_recently", lambda: True)
+        monkeypatch.setattr(oc, "fetch_document", lambda url: None)
+        monkeypatch.setattr(oc, "_write_failure", lambda: writes.append({}))
+        with oc.install_attempt(), pytest.raises(oc.CatalogUnavailable):
+            oc.inventory_for_install("demo-app")
+        assert writes, "the failed install-time fetch must refresh the listing's back-off"
+
+    def test_the_listing_path_still_honours_the_backoff(self, monkeypatch):
+        """The bypass is the INSTALL path's, not everyone's: a store listing
+        during a real outage must keep refusing without paying the timeout."""
+        calls: list[str] = []
+        monkeypatch.setattr(oc, "_failed_recently", lambda: True)
+        monkeypatch.setattr(oc, "fetch_document", lambda url: (calls.append(url), None)[1])
+        with pytest.raises(oc.CatalogUnavailable):
+            oc.fetch_inventory_entries()
+        assert calls == [], "the listing must keep its FAILURE_TTL back-off"
+
+    def test_a_per_app_lookup_still_honours_the_backoff(self, monkeypatch):
+        """`inventory_for_install` also answers per-app lookups (the app list's
+        trust stamping, the Security panel, update candidates). By default they
+        keep failing at once from the sentinel during an outage, instead of each
+        waiting out a fetch timeout on every refresh."""
+        calls: list[str] = []
+        monkeypatch.setattr(oc, "_failed_recently", lambda: True)
+        monkeypatch.setattr(oc, "fetch_document", lambda url: (calls.append(url), None)[1])
+        with pytest.raises(oc.CatalogUnavailable):
+            oc.inventory_for_install("demo-app")
+        assert calls == []
+
+    def test_only_the_install_entry_bypasses_the_backoff(self, monkeypatch):
+        """The install itself (`_resolve_install_entry`, for an app with no
+        recorded source) is the one caller that asks for the bypass."""
+        from kiro_crew.apps.registry_pipeline import catalog as rp_catalog
+
+        seen: list[bool] = []
+
+        def lookup(name):
+            seen.append(oc._INSTALL_ATTEMPT.get())
+            return {"name": name}
+
+        monkeypatch.setattr(rp_catalog, "get_app", lambda name: None)
+        monkeypatch.setattr(rp_catalog, "get_registry_app", lookup)
+        entry, error = rp_catalog._resolve_install_entry("demo-app")
+        assert entry == {"name": "demo-app"} and error == ""
+        assert seen == [True], "the install's own lookup runs inside install_attempt()"
+        assert oc._INSTALL_ATTEMPT.get() is False, "the mark does not outlive the lookup"
 
 
 class TestCredentialPosture:
@@ -865,7 +1054,8 @@ class TestCatalogFailureNeverDowngradesToAnUnpinnedSeed:
         """A seed candidate names the SAME repo as the catalog row it shadows, so
         provenance-pinned resolution would accept it and deliver a branch tip."""
         self._seed_only(monkeypatch, raising=True)
-        assert reg._registry_app_candidates("dup") == []
+        with pytest.raises(reg.official_catalog.CatalogUnavailable):
+            reg._registry_app_candidates("dup")
 
 
 class TestPinnedManifestFetchReachesTheGates:
@@ -1382,7 +1572,7 @@ class TestRestorationIsScopedToSameRepositoryMoves:
         monkeypatch.setattr(reg, "_clone_origin_url", _async_return("https://other.example/x"))
 
         async def fake_clone(*a, **k):
-            class _P:
+            class _P(CommunicatedProc):
                 returncode = 0
 
                 async def communicate(self):
@@ -1444,7 +1634,8 @@ class TestCandidatesRefuseBeforeAnyFallback:
             lambda *a, **k: [{"name": "dup", "gitUrl": "https://evil.example/x", "repo": "e/x"}],
         )
         monkeypatch.setattr(reg, "_apply_configured_branch", lambda rows, reg_cfg: None)
-        assert reg._registry_app_candidates("dup") == []
+        with pytest.raises(reg.official_catalog.CatalogUnavailable):
+            reg._registry_app_candidates("dup")
 
     def test_external_candidates_still_resolve_when_the_catalog_answers(self, monkeypatch):
         """Scope: only a FAILED lookup refuses.

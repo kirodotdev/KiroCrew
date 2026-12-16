@@ -1,6 +1,8 @@
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import RestartButton from './RestartButton'
 import { api } from '../api/client'
+import { statusErrText } from '../api/apiError'
+import { confirmAction } from '../test/confirmAction'
 
 vi.mock('../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../api/client')>()
@@ -12,22 +14,21 @@ const restartSessions = vi.mocked(api.restartSessions)
 describe('RestartButton', () => {
   beforeEach(() => {
     restartSessions.mockReset()
-    // The button asks before it relaunches; these cases are about what
-    // happens after the operator has said yes.
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     vi.useFakeTimers({ shouldAdvanceTime: true })
   })
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
-  it('asks first, saying what stays and what stops, and does nothing when declined', () => {
+  it('asks first, saying what stays, what finishes first and what does not wait, and does nothing when declined', async () => {
     // The reassurance has to land at the moment of the click, not only in a
     // hover title: a reader who reads "Restart" as breaking something never
     // presses it, and a saved template change never reaches a running chat.
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     render(<RestartButton />)
     fireEvent.click(screen.getByRole('button'))
-    expect(confirm).toHaveBeenCalledTimes(1)
-    expect(confirm.mock.calls[0][0]).toMatch(/Your chats and their history stay; a reply in progress stops/)
+    const dialog = await screen.findByRole('dialog', { name: /apply & restart/i })
+    // The reset waits for a turn in progress (reset_sessions defers busy sessions),
+    // so the confirm must not say a running reply stops.
+    expect(dialog).toHaveTextContent(/Chats and their history stay; a running reply or scheduled run finishes first\. Agents in a channel restart at once, and in-flight shared MCP calls fail\./)
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' })) })
     expect(restartSessions).not.toHaveBeenCalled()
   })
 
@@ -36,6 +37,7 @@ describe('RestartButton', () => {
     render(<RestartButton />)
 
     fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
     const ok = await screen.findByText(/sessions restarted/i)
     expect(ok.className).toContain('text-ok')
     expect(restartSessions).toHaveBeenCalledTimes(1)
@@ -51,6 +53,7 @@ describe('RestartButton', () => {
     render(<RestartButton />)
 
     fireEvent.click(screen.getByRole('button', { name: /apply & restart/i }))
+    await confirmAction(/apply & restart/i)
     const notice = await screen.findByTestId('restart-button-error')
     expect(notice).toHaveAttribute('role', 'alert')
     // The page's sentence leads; the server's reason follows it.
@@ -64,11 +67,25 @@ describe('RestartButton', () => {
     expect(screen.queryByTestId('restart-button-error')).not.toBeInTheDocument()
   })
 
+  it('ends the sentence once when the reason is a proxy 502 page', async () => {
+    // The restart is pressed while a tunnel serves its own 502 page; the
+    // template adds the period after the reason, so the reason must not.
+    restartSessions.mockRejectedValue(new Error(statusErrText(502, '<!DOCTYPE html><html><body>502</body></html>')))
+    render(<RestartButton />)
+
+    fireEvent.click(screen.getByRole('button', { name: /apply & restart/i }))
+    await confirmAction(/apply & restart/i)
+    expect(await screen.findByTestId('restart-button-error')).toHaveTextContent(
+      'Could not restart — The server is temporarily unavailable (HTTP 502). Wait a moment, then press Apply & Restart again.',
+    )
+  })
+
   it('falls back to the generic failure text for a non-Error rejection', async () => {
     restartSessions.mockRejectedValue('zzq-not-an-error')
     render(<RestartButton />)
 
     fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
     const notice = await screen.findByTestId('restart-button-error')
     expect(notice).toHaveTextContent(/restart failed/i)
   })
@@ -81,10 +98,13 @@ describe('RestartButton', () => {
     render(<RestartButton />)
 
     fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
     const button = await screen.findByRole('button')
     await waitFor(() => expect(button).toBeDisabled())
     expect(button.className).toContain('cursor-wait')
     expect(screen.getByText(/restarting/i)).toBeInTheDocument()
+    fireEvent.click(button)
+    expect(restartSessions).toHaveBeenCalledTimes(1)
 
     await act(async () => { release?.() })
     await waitFor(() => expect(screen.getByRole('button')).toBeEnabled())
@@ -103,9 +123,66 @@ describe('RestartButton', () => {
     render(<RestartButton />)
 
     fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
     const notice = await screen.findByTestId('restart-button-error')
     expect(notice).toHaveTextContent(/mcp sync failed/i)
     expect(screen.queryByText(/config applied/i)).not.toBeInTheDocument()
+  })
+
+  it('reports shared MCP servers that did not restart instead of claiming success', async () => {
+    restartSessions.mockResolvedValue({
+      ok: true,
+      sessions_reset: 2,
+      mcp_synced: 0,
+      mcp_sync_ok: true,
+      mcp_broker_restarted: false,
+      mcp_not_restarted: ['alpha', 'echo'],
+    } as never)
+    render(<RestartButton />)
+
+    fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
+    const notice = await screen.findByTestId('restart-button-error')
+    expect(notice).toHaveTextContent(/shared MCP servers didn't restart \(alpha, echo\)/i)
+    expect(screen.queryByText(/config applied/i)).not.toBeInTheDocument()
+  })
+
+  it('names the servers that did not restart when the MCP sync failed too', async () => {
+    restartSessions.mockResolvedValue({
+      ok: true,
+      sessions_reset: 2,
+      mcp_synced: 0,
+      mcp_sync_ok: false,
+      mcp_broker_restarted: false,
+      mcp_not_restarted: ['alpha', 'echo'],
+    } as never)
+    render(<RestartButton />)
+
+    fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
+    const notice = await screen.findByTestId('restart-button-error')
+    // One sentence for both failures: it says "Sessions restarted" once.
+    expect(notice).toHaveTextContent(/mcp sync failed and shared MCP servers didn't restart \(alpha, echo\)/i)
+    expect(notice.textContent?.match(/Sessions restarted/g)).toHaveLength(1)
+    expect(screen.queryByText(/config applied/i)).not.toBeInTheDocument()
+  })
+
+  it.each([true, false])('leaves out an empty server list (sync ok: %s)', async syncOk => {
+    restartSessions.mockResolvedValue({
+      ok: true,
+      sessions_reset: 2,
+      mcp_synced: 0,
+      mcp_sync_ok: syncOk,
+      mcp_broker_restarted: false,
+      mcp_not_restarted: [],
+    } as never)
+    render(<RestartButton />)
+
+    fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
+    const notice = await screen.findByTestId('restart-button-error')
+    expect(notice).toHaveTextContent(/shared MCP servers didn't restart — check gateway logs/i)
+    expect(notice).not.toHaveTextContent('()')
   })
 
   it('still reports plain success when the reconcile is ok', async () => {
@@ -118,7 +195,19 @@ describe('RestartButton', () => {
     render(<RestartButton />)
 
     fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
     const ok = await screen.findByText(/config applied/i)
     expect(ok.className).toContain('text-ok')
+  })
+
+  it('keeps one question open for repeated restart presses', async () => {
+    render(<RestartButton />)
+    const button = screen.getByRole('button', { name: /apply & restart/i })
+    fireEvent.click(button)
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(button)
+    expect(screen.getAllByRole('dialog')).toEqual([dialog])
+    expect(restartSessions).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' })) })
   })
 })

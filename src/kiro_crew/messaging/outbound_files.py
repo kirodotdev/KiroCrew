@@ -47,16 +47,17 @@ prompt-injected agent chooses what it writes:
 
 * a containment check against the approved roots (:func:`approved_roots`):
   the provider's working directory the channel authorized, plus the browser
-  CLI's own output directory. Anywhere else -- ``![x](~/Pictures/id.png)`` --
+  tool's own screenshot directory. Anywhere else -- ``![x](~/Pictures/id.png)`` --
   is refused before a single metadata probe, because "any readable raster on
   the host" is not what the reader of a chat channel agreed to receive. The
-  browser directory is admitted because it holds only what ``playwright-cli``
-  wrote while the agent drove it, and because the gateway pins that directory
-  under its data home (:func:`kiro_crew.browser_cli.snapshots.snapshot_dir`)
-  rather than under any working directory, so a screenshot the agent was asked
-  to send could otherwise never be sent inline -- and admitting it grants
-  nothing the explicit ``file_send`` tool does not already deliver from that
-  same directory. The read below is pinned to whichever root admitted the
+  browser directory is admitted because it holds only what the ``browser``
+  tool's ``screenshot`` op wrote while the agent drove it, and because the
+  gateway pins that directory under its data home
+  (:func:`kiro_crew.browser_snapshots.snapshot_dir`) rather than under any
+  working directory, so a screenshot the agent was asked to send could
+  otherwise never be sent inline -- and admitting it grants nothing the
+  explicit ``file_send`` tool does not already deliver from that same
+  directory. The read below is pinned to whichever root admitted the
   path, so a linked ancestor inside one root cannot reach outside it -- and the
   browser root is pinned by its CANONICAL spelling (real data home, literal
   leaf), so replacing the snapshot directory itself with a link admits nothing.
@@ -93,16 +94,20 @@ All filesystem work here is blocking, so async callers MUST use
 from __future__ import annotations
 
 import asyncio
-import bisect
 import logging
+import ntpath
 import os
 import re
+import string
+import urllib.parse
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
 
 from kiro_crew.agent_scratch import scratch_root as managed_scratch_root
-from kiro_crew.browser_cli.snapshots import snapshot_dir
+from kiro_crew.browser_snapshots import snapshot_dir
+from kiro_crew.file_uri import file_uri_path_text
 from kiro_crew.hooks import (
     FileTooLargeError,
     is_unc_shape,
@@ -110,14 +115,22 @@ from kiro_crew.hooks import (
     screen_windows_linked_ancestors,
     unc_probe_allowed,
 )
+from kiro_crew.messaging.literal_markers import _BLANK_LINE_RE  # noqa: F401 (re-exported)
+from kiro_crew.messaging.literal_markers import is_code_indent  # noqa: F401 (re-exported)
+from kiro_crew.messaging.literal_markers import (
+    _MarkerReader,
+    conservative_fallback_at,
+    list_content_at,
+)
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
 from kiro_crew.messaging.split import iter_fence_spans
 from kiro_crew.platform import binary_content_is_flagged
-from kiro_crew.platform_compat import is_link_or_junction
+from kiro_crew.platform_compat import is_link_or_junction, short_path_name
 from kiro_crew.security import (
     is_sensitive_path,
     redact_credentials,
     redact_exfiltration_urls,
+    refuses,
 )
 from kiro_crew.widget_parse import mask_inline_code
 
@@ -402,7 +415,10 @@ def _walk_destination(rest: str) -> tuple[str | None, int]:
 
     Markdown allows unescaped parentheses in a destination as long as they
     balance, which is exactly the common ``screenshot(1).png`` case, so this
-    tracks depth rather than stopping at the first ``)``. Backslash escapes are
+    tracks depth rather than stopping at the first ``)``. Inside a ``<...>`` wrap
+    that opens the destination (:func:`angle_destination_close`) a parenthesis is a
+    character, as CommonMark reads it, because the composer wraps exactly the paths
+    whose parentheses may not balance (``</tmp/p(aren/x.png>``). Backslash escapes are
     honoured only before markdown-significant characters
     (:data:`_MD_ESCAPABLE`): a native Windows path is ``C:\\Users\\me\\shot.png``,
     and treating every backslash as an escape strips the separators and leaves a
@@ -412,8 +428,10 @@ def _walk_destination(rest: str) -> tuple[str | None, int]:
     this walk as a regex unit, bounded to one nesting level with escaped
     parentheses and a ``[`` that opens a nested ``[label](`` refused, for the channel
     renderers and the display-safety screen that compose it into one ``re.sub``
-    pass. Wherever it matches it closes at the
-    same ``)`` as this walk; only the text can differ, because this walk drops the
+    pass. Wherever it matches it closes at the same ``)`` as this walk, except in
+    an angle destination whose parentheses do not balance: the unit has no angle
+    form, so it counts them and closes at another ``)``. Only the text can differ,
+    because this walk drops the
     backslash of an escaped non-parenthesis character and :func:`_finish_destination`
     rewrites or rejects what it collected once the close is found. Neither moves the end.
     ``test/test_markdown_link_parentheses.py`` pins the shared end.
@@ -423,6 +441,10 @@ def _walk_destination(rest: str) -> tuple[str | None, int]:
     # Indices into `out` of characters that arrived escaped, so the finish can
     # tell a `\>` in the path from the `>` that closes a `<...>` wrap.
     escaped: set[int] = set()
+    # The `>` closing the angle destination this walk opens with, else -1. Inside
+    # it a parenthesis is a character, as in CommonMark, so the composer's
+    # `</tmp/p(aren/x.png>` closes at the `)` after its `>`.
+    angle_close = _angle_destination_after(rest, 0)
     i = 0
     while i < len(rest):
         ch = rest[i]
@@ -433,17 +455,55 @@ def _walk_destination(rest: str) -> tuple[str | None, int]:
             out.append(rest[i + 1])
             i += 2
             continue
-        if ch == "(":
-            depth += 1
-            if depth > _MAX_DESTINATION_PAREN_DEPTH:
-                return None, 0
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return _finish_destination("".join(out), escaped), i + 1
+        if i > angle_close:
+            if ch == "(":
+                depth += 1
+                if depth > _MAX_DESTINATION_PAREN_DEPTH:
+                    return None, 0
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return _finish_destination("".join(out), escaped), i + 1
         out.append(ch)
         i += 1
     return None, 0
+
+
+def angle_destination_close(markup: str, start: int) -> int:
+    """Index of the ``>`` closing the angle destination opened by ``markup[start]``, or ``-1``.
+
+    ``markup[start]`` is the ``<`` of a ``<...>`` destination. CommonMark closes it
+    at the first unescaped ``>``; an unescaped ``<`` or a line break before that
+    means it is no angle destination, and the parenthesis walk reads it as a bare
+    one. The tokenisation is :func:`_walk_destination`'s. Each scan stops at the
+    next ``<``, so scans started from different ``<`` never overlap.
+    """
+    i = start + 1
+    while i < len(markup):
+        ch = markup[i]
+        if ch == "\\" and i + 1 < len(markup) and markup[i + 1] in _MD_ESCAPABLE:
+            i += 2
+            continue
+        if ch == ">":
+            return i
+        if ch in "<\r\n":
+            return -1
+        i += 1
+    return -1
+
+
+def _angle_destination_after(markup: str, start: int) -> int:
+    """:func:`angle_destination_close` for a destination starting at ``markup[start]``.
+
+    *start* is just past the ``(`` that follows a link's ``]``. CommonMark allows
+    blanks before the ``<``; anything else first means a bare destination, ``-1``.
+    """
+    i = start
+    while i < len(markup) and markup[i] in " \t":
+        i += 1
+    if i < len(markup) and markup[i] == "<":
+        return angle_destination_close(markup, i)
+    return -1
 
 
 def angle_wrap_close(markup: str, start: int, limit: int) -> int:
@@ -465,6 +525,61 @@ def angle_wrap_close(markup: str, start: int, limit: int) -> int:
             return i
         i += 1
     return -1
+
+
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+
+
+def _has_url_scheme(dest: str) -> bool:
+    """Whether *dest* opens with a URL scheme (``https:``, ``file:``, ``data:``).
+
+    A Windows drive letter is a path, so a scheme here is at least two characters.
+    Read with one ``partition`` rather than a regex, so its cost stays linear in
+    a destination the model wrote.
+    """
+    scheme, colon, _ = dest.partition(":")
+    return (
+        bool(colon)
+        and len(scheme) >= 2
+        and scheme[0].isascii()
+        and scheme[0].isalpha()
+        and all(char in _SCHEME_CHARS for char in scheme)
+    )
+
+
+_PERCENT_ESCAPE_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+
+
+class _WrappedPath(str):
+    """A local path read from inside a ``<...>`` wrap, already decoded.
+
+    Every writer of a picture destination wraps a path holding ``#``, ``?`` or
+    ``%`` and writes ``%`` as ``%25`` inside the wrap (``mdImageDest`` in
+    ``website/src/utils/fileTokens.ts``, ``chat_attachments._encode_destination``),
+    and the dashboard reads such a wrap as the whole path. So
+    :func:`strip_url_syntax` keeps its ``#`` and ``?``: in a wrapped path they are
+    folder or file name characters, never a query or fragment.
+    """
+
+    __slots__ = ()
+
+
+def _percent_decode(dest: str) -> str:
+    """*dest* percent-decoded once, or as written when that is not valid encoding.
+
+    Mirrors the dashboard's ``decodeLocalPath``: a ``%`` not followed by two hex
+    digits, bytes that are not UTF-8, or a decoded control character keep the
+    raw form rather than a guess at it.
+    """
+    if "%" not in dest or _PERCENT_ESCAPE_RE.search(dest):
+        return dest
+    try:
+        decoded = urllib.parse.unquote(dest, errors="strict")
+    except UnicodeDecodeError:
+        return dest
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        return dest
+    return decoded
 
 
 def _finish_destination(raw: str, escaped: set[int] | frozenset[int] = frozenset()) -> str | None:
@@ -491,6 +606,8 @@ def _finish_destination(raw: str, escaped: set[int] | frozenset[int] = frozenset
         if end == -1:
             return None  # unterminated -- don't guess at the path
         dest = dest[1:end].strip()
+        if not _has_url_scheme(dest):
+            dest = _WrappedPath(_percent_decode(dest))
     # Bare destination: a `"title"` suffix is separated by whitespace, so the path
     # ends at the first space.
     elif " " in dest or "\t" in dest:
@@ -525,41 +642,72 @@ class _ParenIndex:
     The index is exact for a destination that starts right after the ``(`` of an
     :data:`IMAGE_MD_RE` opener: that ``(`` follows a ``]``, never a backslash, so
     it is a token of its own here exactly as it is for a walk started after it.
+
+    A destination that opens with an angle wrap is walked from the wrap's ``>`` at
+    depth one, so it closes at the ``)`` that pops whatever is on top of the stack
+    there; with nothing open, a stand-in is pushed to take that place, which no
+    other walk's answer can see. Many wraps can close at that one ``)``, so only
+    the wrap itself is walked: :func:`_finish_destination` reads nothing past its
+    ``>``, and wraps never overlap, so these walks stay linear too. The pass itself
+    counts every parenthesis, so a walk from any other ``(`` reads exactly as before.
     """
 
     def __init__(self, text: str) -> None:
-        self._close: dict[int, int] = {}
+        # The ``)`` that pops each stack entry, and the last push that took the stack
+        # past the depth cap above it: an entry at stack index ``s`` is that deep once
+        # the stack holds ``s + _MAX_DESTINATION_PAREN_DEPTH + 1`` entries, so a walk
+        # from it stops there before it closes.
+        self._pops: dict[int, int] = {}
+        self._capped_at: dict[int, int] = {}
+        # For a destination that opens with an angle wrap, keyed by its ``(``: the
+        # entry whose ``)`` closes it, and the wrap's ``>``.
+        self._wrapped: dict[int, tuple[int, int]] = {}
+        # Just past each wrap's ``>``, the ``(`` its destination opened at.
+        wrap_ends: dict[int, int] = {}
         stack: list[int] = []
-        # Positions whose walk stops on the depth cap before it closes: a ``(`` at
-        # stack index ``s`` is that deep once the stack holds
-        # ``s + _MAX_DESTINATION_PAREN_DEPTH + 1`` entries.
-        capped: set[int] = set()
+        after_bracket = False
         i = 0
         n = len(text)
         while i < n:
+            opened_at = wrap_ends.pop(i, None)
+            if opened_at is not None:
+                if not stack:
+                    stack.append(-1 - i)
+                self._wrapped[opened_at] = (stack[-1], i - 1)
             ch = text[i]
             if ch == "\\" and i + 1 < n and text[i + 1] in _MD_ESCAPABLE:
+                after_bracket = False
                 i += 2
                 continue
             if ch == "(":
                 stack.append(i)
                 deep = len(stack) - _MAX_DESTINATION_PAREN_DEPTH - 1
                 if deep >= 0:
-                    capped.add(stack[deep])
+                    self._capped_at[stack[deep]] = i
+                if after_bracket:
+                    angle_close = _angle_destination_after(text, i + 1)
+                    if angle_close != -1:
+                        wrap_ends[angle_close + 1] = i
             elif ch == ")":
                 if stack:
-                    opened = stack.pop()
-                    if opened not in capped:
-                        self._close[opened] = i
+                    self._pops[stack.pop()] = i
             elif ch in "\r\n":
                 stack.clear()
+            after_bracket = ch == "]"
             i += 1
 
     def walk(self, text: str, start: int) -> tuple[str | None, int]:
         """:func:`_walk_destination` of ``text[start:]``, where ``text[start - 1]`` is ``(``."""
-        close = self._close.get(start - 1)
-        if close is None:
+        opened = start - 1
+        wrapped = self._wrapped.get(opened)
+        entry, walked_from = wrapped if wrapped is not None else (opened, opened)
+        close = self._pops.get(entry)
+        if close is None or self._capped_at.get(entry, -1) > walked_from:
             return None, 0
+        if wrapped is not None:
+            # Many wraps can close at one `)`, and the finish reads nothing past
+            # the wrap's `>`, so only the wrap is walked.
+            return _walk_destination(text[start : walked_from + 1] + ")")[0], close + 1 - start
         return _walk_destination(text[start : close + 1])
 
 
@@ -630,8 +778,15 @@ def seam_carries_markup_debt(source_head: str, tail: str) -> bool:
          direction (including the tab-led tail, where the reader keys its indent
          verdict off the marker's column), and any fence/inline opener that
          changes the FIRST line's reading -- present or arriving later.
+      3. Does an indented probe line after the tail's first line read real alone
+         but literal with the prefix, by list structure? List content
+         (``list_content_lines``) depends on earlier lines, so a mid-line cut can
+         turn the tail's first line into a list item that the source line is
+         not. A source that reads the line as code only by its conservative rule
+         (a loose list, a ``<`` line or a lone carriage return keeps no list
+         content) is not debt.
 
-    Any disagreement degrades. ``_literal_image_marker`` folds all four contexts
+    Any other disagreement degrades. ``_literal_image_marker`` folds all four contexts
     with the block segmentation the real reader uses. Empty inputs return False.
     """
     if not source_head or not tail:
@@ -672,12 +827,31 @@ def seam_carries_markup_debt(source_head: str, tail: str) -> bool:
     full_probe = source_head + tail_probe
     tail_verdict = _literal_image_marker(tail_probe, at, list(iter_fence_spans(tail_probe)))
     full_verdict = _literal_image_marker(full_probe, base + at, list(iter_fence_spans(full_probe)))
-    return tail_verdict != full_verdict
-
-
-#: Blank-line block divider -- a lone paragraph break, the same boundary the
-#: upload extraction reader uses to bound an inline-code block.
-_BLANK_LINE_RE = re.compile(r"\n[ \t]*\r?\n")
+    # A probe the source reads as real only because its indented line is list
+    # content is indented code to the tail alone, as it was to both before list
+    # content counted, so it is no debt. shortcut: such a marker right after a
+    # cut ships as text, as before; carry list state across the seam to upload it.
+    if tail_verdict != full_verdict and not (
+        tail_verdict and list_content_at(full_probe, base + at)
+    ):
+        return True
+    # Check 3: an indented probe line after the tail's first line. Whether such
+    # a line is list content depends on the lines before it, and a mid-line cut
+    # can make the tail's first line a list item alone but not in the source
+    # (``x`` | ``1. a``). Only that direction can upload literal text: after the
+    # first line, the tail alone never holds list content the source does not.
+    # Where the source reads the line as code only by its conservative rule, the
+    # tail's reading is the one list structure gives, so it is no debt; degrading
+    # there would ship every picture in the segment as text.
+    at = newlines + len(first_line)
+    tail_probe = tail[:at] + "\n    " + probe + tail[at:]
+    full_probe = source_head + tail_probe
+    at += 5
+    return (
+        not _literal_image_marker(tail_probe, at, list(iter_fence_spans(tail_probe)))
+        and _literal_image_marker(full_probe, base + at, list(iter_fence_spans(full_probe)))
+        and not conservative_fallback_at(full_probe, base + at)
+    )
 
 
 def _block_bounds(text: str, offset: int, fenced: list[tuple[int, int]]) -> tuple[int, int]:
@@ -696,61 +870,6 @@ def _literal_image_marker(text: str, offset: int, fenced: list[tuple[int, int]])
     return _MarkerReader(text, fenced).literal(offset)
 
 
-class _MarkerReader:
-    """Whether a marker in one text is literal, in O(log n) per marker after one linear pass.
-
-    The verdict is :func:`_literal_image_marker`'s: an odd backslash run before
-    the marker, a fenced span, a four-wide indent, or an inline-code span in the
-    marker's block. The whole-text work behind it -- block boundaries, line
-    starts, the inline-code mask of each block -- is done once per text and
-    reused, so a scan that asks about every marker in a long text stays linear
-    instead of re-reading the text once per marker.
-    """
-
-    def __init__(self, text: str, fenced: list[tuple[int, int]]) -> None:
-        self._text = text
-        self._fenced_starts = [start for start, _end in fenced]
-        self._fenced_ends = [end for _start, end in fenced]
-        boundaries = [*fenced, *(m.span() for m in _BLANK_LINE_RE.finditer(text))]
-        self._boundary_starts = sorted(start for start, _end in boundaries)
-        self._boundary_ends = sorted(end for _start, end in boundaries)
-        self._newlines = [m.start() for m in re.finditer("\n", text)]
-        self._masks: dict[tuple[int, int], str] = {}
-
-    def block_bounds(self, offset: int) -> tuple[int, int]:
-        # Latest boundary end at or before *offset*; earliest boundary start after it.
-        i = bisect.bisect_right(self._boundary_ends, offset)
-        start = self._boundary_ends[i - 1] if i else 0
-        j = bisect.bisect_right(self._boundary_starts, offset)
-        end = self._boundary_starts[j] if j < len(self._boundary_starts) else len(self._text)
-        return start, end
-
-    def _fenced(self, offset: int) -> bool:
-        # Fenced spans are ordered and never overlap, so only the last one
-        # starting at or before *offset* can hold it.
-        i = bisect.bisect_right(self._fenced_starts, offset) - 1
-        return i >= 0 and offset < self._fenced_ends[i]
-
-    def literal(self, offset: int) -> bool:
-        text = self._text
-        backslashes = 0
-        while offset - backslashes > 0 and text[offset - backslashes - 1] == "\\":
-            backslashes += 1
-        if backslashes % 2 == 1 or self._fenced(offset):
-            return True
-        i = bisect.bisect_left(self._newlines, offset)
-        line_start = self._newlines[i - 1] + 1 if i else 0
-        # Four columns of indent depend on at most the first four characters,
-        # since every character expands to at least one column.
-        if text[line_start : min(offset, line_start + 4)].expandtabs(4).startswith("    "):
-            return True
-        bounds = self.block_bounds(offset)
-        mask = self._masks.get(bounds)
-        if mask is None:
-            mask = self._masks[bounds] = mask_inline_code(text[bounds[0] : bounds[1]])
-        return mask[offset - bounds[0]] == " "
-
-
 #: Windows extended-length path prefix (``\\?\``). ``os.readlink`` returns a
 #: symlink target in this form, and its ``?`` is part of the prefix, not a URL
 #: query delimiter -- so the query/fragment split below must not run on it.
@@ -762,6 +881,8 @@ def strip_url_syntax(raw_dest: str) -> str:
 
     Drops anything after ``?`` or ``#`` -- a local path has no query or fragment,
     so those would be taken for part of the filename -- and unwraps ``file://``.
+    A path read from a ``<...>`` wrap (:class:`_WrappedPath`) is already the
+    whole path and is returned unchanged.
 
     A Windows extended-length path (``\\?\C:\...``, or the share spelling
     ``\\?\UNC\server\share``) is returned unchanged: its ``?`` belongs to the
@@ -770,11 +891,11 @@ def strip_url_syntax(raw_dest: str) -> str:
     device and object-namespace spellings are refused and a drive-local path is
     not. Mirrors the fold in ``hooks.validate_file_path``.
     """
-    if raw_dest.startswith(_EXTENDED_LENGTH_PREFIX):
+    if raw_dest.startswith(_EXTENDED_LENGTH_PREFIX) or isinstance(raw_dest, _WrappedPath):
         return raw_dest
     clean = raw_dest.split("?", 1)[0].split("#", 1)[0]
     if clean.startswith("file://"):
-        clean = clean[len("file://") :]
+        clean = file_uri_path_text(clean)
     return clean
 
 
@@ -789,6 +910,19 @@ def local_destination(raw_dest: str) -> Path | None:
     """
     try:
         clean = strip_url_syntax(raw_dest)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return local_path(clean)
+
+
+def local_path(clean: str) -> Path | None:
+    """Resolve a raw filesystem path to an absolute local path, or ``None``.
+
+    The checks of :func:`local_destination` without its markdown reading. A path
+    a record stores as a path (an attachment list, a sent file's record) has no
+    query or fragment, so its ``#`` and ``?`` are name characters and stay.
+    """
+    try:
         if os.name == "nt" and is_unc_shape(clean) and not unc_probe_allowed(clean):
             return None
         path = Path(clean).expanduser()
@@ -901,15 +1035,14 @@ def approved_roots(within_root: str, scratch_root: str = "") -> tuple[ApprovedRo
 
     *within_root* is the provider's resolved working directory, handed over by
     the channel dispatcher once the provider is acquired; its read pin is
-    unchanged from before the browser root existed. The browser CLI's output
-    directory comes second: the gateway forces every ``playwright-cli``
-    invocation to write there (``PLAYWRIGHT_MCP_OUTPUT_DIR``), so it is the one
-    place a screenshot the agent just took can be, and it is never inside a
-    working directory by construction.
+    unchanged from before the browser root existed. The browser tool's
+    screenshot directory comes second: its ``screenshot`` op writes only there,
+    so it is the one place a screenshot the agent just took can be, and it is
+    never inside a working directory by construction.
 
     The browser root's read pin is CANONICAL: the data home around it resolved
     (a ``/home`` alias or a dotfile manager's link to the data home is an
-    ordinary layout), the ``playwright-snapshots`` leaf kept literal and never
+    ordinary layout), the ``browser-snapshots`` leaf kept literal and never
     followed. The read compares the opened descriptor's real path against that
     literal spelling, so a snapshot directory replaced by a link -- at rest or
     swapped in after this call -- resolves the file somewhere else and fails the
@@ -945,16 +1078,124 @@ def containing_root(path: Path, within_root: str, scratch_root: str = "") -> App
     cannot land inside a root it names, and nothing here follows a link. The
     link cases belong to the read that follows, which is pinned to the root
     returned here and rechecks the opened descriptor's real path against it.
+
+    On Windows a reply may also spell the root by its 8.3 short name, which
+    ``GetFullPathNameW`` does not expand. The short spelling is asked of the
+    ROOT only, which comes from configuration, and only after the long compare
+    missed; a reply path is never probed. A reply that mixes long and short
+    components inside the root matches neither spelling and stays refused.
     """
-    target = os.path.abspath(path)
+    target = str(path)
     for root in approved_roots(within_root, scratch_root):
-        try:
-            if os.path.commonpath((target, root.lexical)) == root.lexical:
+        if lexically_within(target, root.lexical, os.path):
+            return root
+        if os.name == "nt":
+            short = short_path_name(root.lexical)
+            if short and short != root.lexical and lexically_within(target, short, os.path):
                 return root
-        except ValueError:
-            # Different drives on Windows: not inside this root.
-            continue
     return None
+
+
+#: The extended-length prefix ``\\?\``. Only a drive-local spelling, this
+#: prefix followed by ``X:\``, is read past it; ``\\?\UNC\...``,
+#: ``\\?\Volume{...}``, a bare ``\\?\C:`` and every other namespace keep their
+#: prefix, so they never compare equal to a drive-letter root.
+_EXTENDED_PREFIX = "\\\\?\\"
+
+#: The drive letters a drive-local extended path may name: ASCII only.
+_DRIVE_LETTERS = frozenset(string.ascii_letters)
+
+#: Prefixes of every other Win32 or NT namespace spelling (after ``/`` is read as
+#: ``\``). None is a plain drive path, so the compare refuses them outright.
+_NAMESPACE_PREFIXES = (_EXTENDED_PREFIX, "\\\\.\\", "\\??\\")
+
+
+def _drive_local_extended_rest(path: str) -> str | None:
+    r"""What follows ``\\?\`` when *path* is spelled ``\\?\X:\...``, else ``None``.
+
+    Exact character checks: the prefix as written (no ``/`` for ``\``), then
+    one ASCII letter, ``:`` and ``\``.
+    """
+    if not path.startswith(_EXTENDED_PREFIX):
+        return None
+    rest = path[len(_EXTENDED_PREFIX) :]
+    if len(rest) >= 3 and rest[0] in _DRIVE_LETTERS and rest[1] == ":" and rest[2] == "\\":
+        return rest
+    return None
+
+
+#: ASCII-only case fold. NTFS compares names through its own upcase table,
+#: which does not fold every pair Unicode lowercasing does (U+212A KELVIN SIGN
+#: and ``k`` are two names on disk), so a full Unicode fold could map a sibling
+#: onto the root. Folding ASCII only can refuse a non-ASCII case variant of an
+#: inside path, which fails closed.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _windows_containment_key(path: str) -> str | None:
+    r"""*path* folded for the Windows containment compare, or ``None`` to refuse.
+
+    A plain drive or share path goes through ``ntpath.abspath``, which on a
+    Windows host ends in ``GetFullPathNameW``, the routine the open itself runs
+    (``..`` and ``.`` collapsed, ``/`` read as ``\``, trailing dots and spaces
+    dropped), so the key names the file the read opens. Any other namespace
+    spelling (``\\?\UNC\``, ``\\.\``, ``\??\``, a volume GUID) is refused.
+
+    Folding case assumes the usual case-insensitive directory. A directory
+    marked case-sensitive (``fsutil file setCaseSensitiveInfo``, or one WSL
+    created) can hold a sibling that folds onto the root; the descriptor-pinned
+    read that follows refuses such a file, because it compares the opened
+    file's real path against the root's.
+
+    A drive-local ``\\?\X:\`` path is opened LITERALLY: Windows applies none of
+    that normalisation under the prefix. Normalising it here would make the key
+    name a different file from the one opened (``\\?\C:\ws.\x`` is a sibling
+    directory named ``ws.``, not ``C:\ws``), so the prefix is dropped and the
+    remainder is kept as written, and any segment whose meaning differs between
+    the two spellings -- empty, ``.``, ``..``, ending in a dot or space, or
+    holding ``/`` -- refuses the whole path.
+    """
+    extended = _drive_local_extended_rest(path)
+    if extended is None:
+        if path.replace("/", "\\").startswith(_NAMESPACE_PREFIXES):
+            # ``\\?\UNC\``, ``\\.\``, ``\??\`` or a volume spelling: opened
+            # literally, yet ``normpath`` would collapse its ``..``. Refused.
+            return None
+        key = ntpath.abspath(path)
+    else:
+        drive, _, rest = extended.partition("\\")
+        segments = rest.split("\\") if rest else []
+        if segments and segments[-1] == "":
+            segments.pop()
+        for segment in segments:
+            if segment in ("", ".", "..") or "/" in segment or segment[-1] in ". ":
+                return None
+        key = drive + "\\" + "\\".join(segments)
+    return key.translate(_ASCII_LOWER)
+
+
+def lexically_within(target: str, root: str, pathmod: ModuleType = os.path) -> bool:
+    r"""Whether *target* is *root* or lies under it, compared lexically.
+
+    *pathmod* is the path module whose rules apply (``os.path`` in production;
+    a test passes ``ntpath`` to check the Windows rules on any host). On POSIX
+    the compare is exact on ``abspath``. On Windows both sides are folded by
+    :func:`_windows_containment_key`; paths on different drives, or in another
+    ``\\?\`` namespace, are never within.
+    """
+    try:
+        if pathmod is not ntpath:
+            key = pathmod.abspath(target)
+            root_key = pathmod.abspath(root)
+            return bool(pathmod.commonpath((key, root_key)) == root_key)
+        win_key = _windows_containment_key(target)
+        win_root = _windows_containment_key(root)
+    except ValueError:
+        # Different drives, or a string the OS refuses: not inside this root.
+        return False
+    if win_key is None or win_root is None:
+        return False
+    return win_key == win_root or win_key.startswith(win_root.rstrip("\\") + "\\")
 
 
 def _inspect(
@@ -1080,7 +1321,8 @@ class LocalRef:
     #: Character span of the whole ``![alt](dest)`` markup.
     start: int
     end: int
-    #: The destination as written, escapes intact.
+    #: The destination as the reader resolved it: unescaped, and percent-decoded
+    #: when it was wrapped in ``<...>``.
     dest: str
     #: The alt text, unescaped and stripped.
     alt: str
@@ -1172,6 +1414,17 @@ def hide_local_refs(text: str) -> str:
     return _apply_cuts(text, spans)
 
 
+def hide_complete_local_refs(text: str) -> str:
+    """*text* with only its complete image references cut out, reading no files.
+
+    For the finished reply of a channel whose frames ran :func:`hide_local_refs`:
+    nothing more arrives, so an opener that never closed (``news![1]``,
+    ``![flow][fig1]``) is prose or malformed markup and stays as written, as it
+    does for extraction.
+    """
+    return _apply_cuts(text, [(ref.start, ref.end) for ref in iter_local_refs(text)])
+
+
 #: Extension per sniffed mime. Keyed on the SNIFF, never on the path's own
 #: suffix: a shell script named ``.png`` is refused by extraction, and deriving
 #: the sent name from the same answer keeps the two from disagreeing about one
@@ -1206,9 +1459,10 @@ def upload_filename(file: "OutboundFile", index: int = 0) -> str:
     stem = stem[: -len(Path(stem).suffix)] if Path(stem).suffix else stem
     stem = stem.strip("._")[:64]
     name = f"{stem or f'image_{index}'}.{ext}"
-    redacted, _ = redact_exfiltration_urls(name)
-    redacted, _ = redact_credentials(redacted)
-    return name if redacted == name else f"image_{index}.{ext}"
+    # A safety decision: it judges in full whatever the owner's redaction setting.
+    if refuses(name, lambda text: redact_credentials(redact_exfiltration_urls(text)[0])[0]):
+        return f"image_{index}.{ext}"
+    return name
 
 
 def extract_local_refs(

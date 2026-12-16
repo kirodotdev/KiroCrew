@@ -13,14 +13,16 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import asyncio
     import re
+    import uuid
 
     from kiro_crew.slack.gateway import (
         _BACKGROUND_APPROVAL_SOURCES,
+        DENY_CAUSE_APPROVAL_TIMEOUT,
         HEARTBEAT_KEY,
         Callable,
         DashboardState,
@@ -34,12 +36,15 @@ if TYPE_CHECKING:
         _slot_is_trusted,
         command_invokes_git,
         dashboard_slot_key,
+        escape_mrkdwn,
         is_read_only_bash,
         logger,
         name_grant,
         redact,
         redact_credentials,
         redact_exfiltration_urls,
+        redact_for_display,
+        redact_log_via_context,
         safety_override,
         sel,
     )
@@ -89,6 +94,9 @@ def _interactive_approval(
     nudge_key: str = "",
     *,
     raise_when_unreachable: bool = False,
+    requester: str = "",
+    on_host_decision: Callable[[str, str], None] | None = None,
+    follows_approval_mode: bool = False,
 ) -> ToolApprovalCallback:
     """Return an approval callback that races dashboard vs Slack DM.
 
@@ -107,12 +115,67 @@ def _interactive_approval(
     received. Only the spawn gate sets it, because only the spawn gate has a
     terminal path that can report the refusal to the calling agent; a mid-run
     tool approval parks on the prompt instead.
+
+    ``requester`` names what asked, in plain text (a cron job's name, id and
+    agent), shown on the Slack card, its fallback and the answered card.
+
+    ``on_host_decision`` is told ``(request_id, cause)`` on every answer given
+    with nobody asked: an auto-approve source, the ``--approval`` mode, the YOLO
+    override, slot trust, no UI at all, or a prompt whose window closed on Slack or
+    on the dashboard alone. *cause* is a ``DENY_CAUSE_*`` code when one names the
+    host's reason (an expired window), ``""`` otherwise. A dashboard-only wait that
+    is cancelled raises to such a caller instead of answering ``False``.
+
+    ``follows_approval_mode`` makes the source answer as a channel turn does under
+    the gateway's approval mode (the CLI ``--approval`` flag, else config
+    ``agent.approval_mode``): under ``auto`` a call reaching this callback, which the
+    tool gate did not deny, is approved like an ``auto_approve_sources`` one. A call
+    under a held Bot limit, a low-fidelity child request and a host whose policy
+    denies ``trust`` still go to the prompt. The gateway sets it only for an app
+    turn whose session runs one of that app's own agents. Resolved when the
+    callback is made; the mode takes effect at restart, as it does for every channel.
     """
 
     is_background = source in _BACKGROUND_APPROVAL_SOURCES
+    if follows_approval_mode:
+        # The channel dispatchers' own resolver, so the two cannot drift.
+        from kiro_crew.slack.events_queue import _configured_approval_mode
+
+        mode_auto = _configured_approval_mode(self) == "auto"
+    else:
+        mode_auto = False
+    # A job name is user-authored. Folded to one visible line first, so a line
+    # break or control character cannot draw a forged line (a fake "Approved")
+    # on the card; then redacted and escaped once, because Slack parses entity
+    # markup in the block text AND the top-level fallback text (a job named
+    # ``<!channel>`` would notify the channel from either sink).
+    # Redacted in display form: Slack renders emphasis away, so ``AKIA*<rest>*``
+    # would show an intact key that a literal scan sees as split.
+    requester_safe = escape_mrkdwn(
+        redact_for_display(
+            " ".join("".join(ch if ch.isprintable() else " " for ch in requester).split()),
+            redact,
+        )[0]
+    )
+    requester_md = f"From {requester_safe}" if requester_safe else ""
+
+    def _mode_auto_permitted() -> bool:
+        # Asked per call, as a cron job's ``auto`` is: a policy that denies
+        # ``trust`` sends the call to the prompt instead.
+        if not mode_auto:
+            return False
+        from kiro_crew.approval_mode_policy import session_mode_permitted
+
+        return session_mode_permitted("trust")
 
     async def _approve(event: LLMEvent, parent_session_key: str = "") -> bool:
         request_id = str(event.request_id)
+
+        def _by_host(approved: bool, cause: str = "") -> bool:
+            if on_host_decision is not None:
+                on_host_decision(request_id, cause)
+            return approved
+
         # Low-fidelity CHILD request: the structured security context is
         # absent, so every field a content-matching shortcut below would
         # judge (title, read-only classification, trust patterns) is
@@ -140,8 +203,74 @@ def _interactive_approval(
         _child_grant_eligible = (not _child_lf) or (
             getattr(event, "child_unconditional_grant_eligible", False) is True
         )
+        # A call under a moved Bot's limit its worker could not carry exactly
+        # (``mate_held_rules``): marked by the unattended gate, or found here for
+        # the parent session (a sub-agent of the Bot's worker). No shortcut below
+        # approves it; only the person's prompt at the end can.
+        from kiro_crew import mate_held_rules
+
+        _held_call = mate_held_rules.call_is_held() or bool(
+            await asyncio.to_thread(mate_held_rules.held_for, event, session_key=parent_session_key)
+        )
+        # A call only a person may approve (``person_ask``): only
+        # the person's prompt may answer it, as for a held Bot limit.
+        from kiro_crew import person_ask
+
+        # A cloud command that cannot be undone asks too, but not under YOLO and not
+        # for a background source (cron, task runner, app, loop) or a sub-agent whose
+        # parent is not a dashboard chat, which run it as before and leave an audit
+        # row. The sub-agent scope is the one ``subagent_manager.run`` holds under.
+        _root_key = parent_session_key
+        if _root_key.startswith("subagent:") and self.dashboard_state is not None:
+            # A nested run: the chat its spawn tree started from decides.
+            from kiro_crew.dashboard.handlers.files import _subagent_parent_session_key
+
+            _root_key = _subagent_parent_session_key(self.dashboard_state, _root_key)
+        from kiro_crew.security.soft_confirm import person_drives
+
+        _unattended = is_background or (source == "subagent" and not person_drives(_root_key))
+        _soft = not (_unattended or safety_override().is_active() or self._approval_mode == "yolo")
+        _web_ask = await person_ask.needs_person(event, soft_confirm=_soft)
+        if _unattended:
+            from kiro_crew.security import soft_confirm as _soft_confirm
+
+            await _soft_confirm.audit_unattended(
+                event, session_key=parent_session_key, agent=source, surface=source or "background"
+            )
+        # Passed only when set, so every other request is made exactly as before.
+        _person_only: dict[str, Any] = (
+            {
+                "person_only": True,
+                **person_ask.aws_card_mark(_web_ask),
+                **await person_ask.soft_card_mark(_web_ask, event),
+            }
+            if _web_ask
+            else {}
+        )
+        from kiro_crew.subagent_backend_guards import guard_hold_in
+
+        # A start held for a backend guard: a bulk Trust or YOLO change is not a
+        # person's answer to it, and its card offers a one-time answer only.
+        _guard_held = guard_hold_in(mate_held_rules.current_held()) is not None
+        if _guard_held:
+            _person_only.setdefault("person_only", True)
+        _held_call = _held_call or bool(_web_ask)
+        if _held_call:
+            _child_grant_eligible = False
+        # A tool request's id is the backend's JSON-RPC id, counted per connection,
+        # so two runtimes ask with the same one (each sub-agent's first is ``1``).
+        # Every background source shares the dashboard's approval registry, so the
+        # id registered there names THIS call; a reused id would replace the other
+        # request's record and leave it waiting with no card. The backend is still
+        # answered through the event's own id. A spawn id already names one agent,
+        # and the spawn card and ``slot_resolver`` read its form, so it is kept.
+        approval_id = (
+            request_id
+            if request_id.startswith("spawn:")
+            else f"{request_id}-{uuid.uuid4().hex[:12]}"
+        )
         # Background callers pass the authoritative parent session key. Prefer it
-        # over a request-ID resolver because tool permission IDs are opaque UUIDs,
+        # over a request-ID resolver because a tool permission ID names no agent,
         # unlike spawn approvals (``spawn:<agent_id>``). Treating a tool request ID
         # as an agent ID loses the dashboard slot and hides the approval prompt.
         # ``dashboard_slot_key`` answers "which tab shows this conversation?", so a
@@ -152,17 +281,17 @@ def _interactive_approval(
         # autonudge) that supplies neither an authoritative parent session
         # nor a ``slot_resolver`` has no owning conversation, and there is
         # no way to guess one. Borrowing "the first slot that is running"
-        # hijacked an unrelated chat and was wrong in three directions at
+        # hijacks an unrelated chat and is wrong in three directions at
         # once:
-        #   * the prompt surfaced in a conversation that never raised it,
+        #   * the prompt surfaces in a conversation that never raised it,
         #     with a truncated label and no provenance;
-        #   * the Trust control resolved against that innocent slot, so
-        #     trusting a cron's command granted blanket auto-approval to
-        #     the borrowed session (and did nothing for the cron);
-        #   * conversely, a borrowed slot that already had trust enabled
-        #     silently auto-approved the background command below —
+        #   * the Trust control resolves against that innocent slot, so
+        #     trusting a cron's command grants blanket auto-approval to
+        #     the borrowed session (and does nothing for the cron);
+        #   * conversely, a borrowed slot that already has trust enabled
+        #     silently auto-approves the background command below —
         #     privilege the cron was never granted.
-        # Unowned approvals now carry slot="" and are surfaced ONLY on the
+        # Unowned approvals carry slot="" and are surfaced ONLY on the
         # global approvals surface (notification feed / /api/approvals).
         if parent_slot:
             approval_slot = parent_slot
@@ -174,9 +303,21 @@ def _interactive_approval(
                 approval_slot = ""
         else:
             approval_slot = ""
+        # A nested run's prompt is shown in the tab of the chat its spawn tree
+        # started from, while Trust below is still read from ``approval_slot``.
+        prompt_slot = approval_slot
+        if parent_session_key.startswith("subagent:") and self.dashboard_state is not None:
+            from kiro_crew.dashboard.handlers.files import _subagent_parent_session_key
+
+            prompt_slot = (
+                dashboard_slot_key(
+                    _subagent_parent_session_key(self.dashboard_state, parent_session_key)
+                )
+                or approval_slot
+            )
 
         # Per-source auto-approve (e.g. cron, taskrunner, subagent)
-        if source in self._cfg.hooks.get("auto_approve_sources", []):
+        if source in self._cfg.hooks.get("auto_approve_sources", []) and not _held_call:
             if not _child_grant_eligible:
                 # The operator explicitly configured this source to run
                 # UNATTENDED — nobody is watching the interactive window,
@@ -190,9 +331,25 @@ def _interactive_approval(
                     "agent-authored)",
                     source,
                 )
-                return False
+                return _by_host(False)
             logger.info("Auto-approving tool %s from source %s", event.title, source)
-            return True
+            return _by_host(True)
+
+        # A source that follows the gateway's ``auto`` approval mode (an app
+        # turn on its own agent), as a channel turn does. A held call (it set
+        # ``_child_grant_eligible`` False above) or a low-fidelity child request
+        # falls through to the prompt below.
+        if _child_grant_eligible and _mode_auto_permitted():
+            try:
+                sel().log_api_access(
+                    caller="config:approval_mode=auto",
+                    operation=f"{source}.approval_mode_auto_approve",
+                    outcome="ok",
+                    resources=redact_log_via_context(event.title or ""),
+                )
+            except Exception:
+                logger.warning("SEL audit failed for approval-mode auto-approve", exc_info=True)
+            return _by_host(True)
 
         # CLI --approval flag override (composable test mode).
         # 'yolo' auto-approves all; 'reads' auto-approves read-only tools;
@@ -229,11 +386,14 @@ def _interactive_approval(
                 # (consumes no event data) and stays unverified by design.
                 _ng_refusal = await name_grant.refusal_for_event(event)
                 if _ng_refusal is not None:
-                    logger.warning(
-                        "declining a reads-mode auto-approve: %s; the "
-                        "request falls through to the interactive prompt",
-                        _ng_refusal.log_text,
-                    )
+                    # Once per session for a platform-scope code (its text is a
+                    # constant); the audit row below is still written per call.
+                    if name_grant.should_log_decline(parent_session_key, _ng_refusal):
+                        logger.warning(
+                            "declining a reads-mode auto-approve: %s; the "
+                            "request falls through to the interactive prompt",
+                            _ng_refusal.log_text,
+                        )
                     name_grant.log_decline(
                         source="background",
                         session_key=parent_session_key,
@@ -260,11 +420,11 @@ def _interactive_approval(
                     logger.warning(
                         "SEL audit failed for cli --approval auto-approve", exc_info=True
                     )
-                return True
+                return _by_host(True)
 
         # Check both YOLO sources: Slack handler (!yolo on) and dashboard UI
         if safety_override().is_active() and _child_grant_eligible:
-            return True
+            return _by_host(True)
 
         if self.dashboard_state:
             # Check if the parent slot is trusted (not all slots).
@@ -296,7 +456,19 @@ def _interactive_approval(
                 # re-checked here per request and never renewed from here.
                 _ps_trusted = bool(_ps) and _slot_is_trusted(_ps)
                 _ps_via_scope = _ps_trusted and _auto_approve_reason(_ps, False) == "trust_scope"
-                if _ps_trusted and not _child_grant_eligible:
+                # A Crew Mode card trust ("Trust this worker") is a slot trust
+                # here like any other (``_slot_is_trusted``): it covers the
+                # worker's spawn_run and its subagents' tools.
+                if _ps_trusted and _held_call:
+                    # Slot IS trusted; a limit the Bot's move could not apply
+                    # is what blocks the auto-approve, so the audit names it.
+                    _sel_log(
+                        caller=f"slot:{_parent_slot_key}",
+                        operation=f"{source}.{person_ask.held_audit_reason(_web_ask)}",
+                        outcome="not_auto_approved",
+                        resources=_safe_title,
+                    )
+                elif _ps_trusted and not _child_grant_eligible:
                     # Slot IS trusted; the fidelity gate is what blocks
                     # the auto-approve. A distinct audit reason — an
                     # auditor reading "not_trusted" for a trusted slot
@@ -314,7 +486,7 @@ def _interactive_approval(
                         outcome="ok",
                         resources=f"scope:{getattr(_ps, '_trust_scope', '')} {_safe_title}",
                     )
-                    return True
+                    return _by_host(True)
                 elif _ps_trusted:
                     _sel_log(
                         caller=f"slot:{_parent_slot_key}",
@@ -322,7 +494,7 @@ def _interactive_approval(
                         outcome="ok",
                         resources=_safe_title,
                     )
-                    return True
+                    return _by_host(True)
                 elif _ps:
                     _sel_log(
                         caller=f"slot:{_parent_slot_key}",
@@ -372,8 +544,31 @@ def _interactive_approval(
                     resources=_safe_title,
                 )
 
-        # Post approval buttons to Slack DM if available
-        if self.slack and self._owner_id:
+        # Post approval buttons to Slack DM if available. Not for a Crew Mode crew
+        # member's request (its spawn, its subagents) once the routing is live: the
+        # conductor's card is the one place it is decided. Read from the lineage the
+        # slot frame reads, so a released crew member gets its buttons again; off
+        # while ``crew_mode.APPROVAL_ROUTING_LIVE`` is, and on any fault.
+        _crew_member = False
+        if approval_slot and self.dashboard_state is not None:
+            try:
+                from kiro_crew import crew_mode
+
+                if crew_mode.APPROVAL_ROUTING_LIVE:
+                    from kiro_crew.dashboard.session_control_parts.crew_filing import (
+                        _frame_parents,
+                    )
+
+                    _crew_member = bool(
+                        crew_mode.live_stamps(
+                            self.dashboard_state._slots or {},
+                            _frame_parents(self.dashboard_state),
+                            settled=crew_mode.lineage_is_settled(),
+                        ).get(approval_slot, ("", False))[0]
+                    )
+            except Exception:
+                logger.debug("Bot check failed for %s", approval_slot, exc_info=True)
+        if self.slack and self._owner_id and not _crew_member:
             try:
                 # Resolve parent thread context for threaded approval prompts
                 thread_ts: str | None = None
@@ -403,10 +598,22 @@ def _interactive_approval(
                     _PendingApproval,
                 )
 
-                blocks = _build_approval_blocks(event, is_dm=is_dm, source=source)
+                # A start held for a backend guard: no Trust button.
+                blocks = _build_approval_blocks(
+                    event,
+                    is_dm=is_dm and not _guard_held,
+                    source=source,
+                    notice=person_ask.soft_card_text(_person_only),
+                )
+                if requester_md:
+                    blocks.append(
+                        {"type": "context", "elements": [{"type": "mrkdwn", "text": requester_md}]}
+                    )
                 title_safe, _ = redact_exfiltration_urls(event.title)
                 title_safe, _ = redact_credentials(title_safe)
                 fallback = f"🔐 [{source}] Approve: {title_safe}?"
+                if requester_safe:
+                    fallback += f" ({requester_safe})"
                 approval_ts = await self.slack.post_blocks(
                     channel, blocks, fallback, thread_ts  # type: ignore[arg-type]
                 )
@@ -418,6 +625,7 @@ def _interactive_approval(
                     provider=None,  # type: ignore[arg-type]
                     request_id=request_id,
                     session_key=parent_session_key,
+                    one_time=_guard_held,
                 )
                 key = f"{channel}:{approval_ts}"
                 _pending_approvals[key] = pending
@@ -427,13 +635,15 @@ def _interactive_approval(
                 if self.dashboard_state:
                     dashboard_future = asyncio.ensure_future(
                         self.dashboard_state.request_approval(
-                            request_id,
+                            approval_id,
                             source,
                             event.title,
                             tool_input=event.tool_input,
                             tool_purpose=event.tool_purpose,
-                            slot=approval_slot,
+                            slot=prompt_slot,
                             is_background=is_background,
+                            requester=requester,
+                            **_person_only,
                         )
                     )
 
@@ -455,6 +665,9 @@ def _interactive_approval(
                     if is_background
                     else DashboardState._APPROVAL_TIMEOUT
                 )
+                # Read by the cleanup below even when the wait is cancelled,
+                # so a cancelled caller is not turned into a dashboard wait.
+                outcome = "expired"
                 try:
                     outcome = await asyncio.wait_for(pending.future, timeout=approval_timeout)
                     # Answered on Slack or the dashboard: a loop paused for
@@ -464,7 +677,7 @@ def _interactive_approval(
 
                         release_approval_hold_for(nudge_key, why="an approval was answered")
                 except asyncio.TimeoutError:
-                    outcome = "rejected"
+                    outcome = "expired"
                     # Nobody answered on either surface -- this branch also
                     # cancels the dashboard future below, so it is the single
                     # authoritative "unanswered" point for a channel-bound
@@ -481,19 +694,27 @@ def _interactive_approval(
                     _pending_approvals.pop(key, None)
                     # Resolve dashboard approval if Slack responded first
                     if self.dashboard_state:
-                        self.dashboard_state.resolve_approval(request_id, outcome == "approved")
+                        self.dashboard_state.resolve_approval(approval_id, outcome == "approved")
                     if dashboard_future and not dashboard_future.done():
                         dashboard_future.cancel()
 
                 # Clean up Slack message
                 try:
                     status = "✅ Approved" if outcome == "approved" else "🚫 Rejected"
-                    await self.slack.update_message(
-                        channel, approval_ts, text=f"🔐 *{title_safe}* — {status}"
-                    )
+                    # The answered card keeps who asked: it is the record the
+                    # user scrolls back to.
+                    resolved = f"🔐 *{title_safe}* — {status}"
+                    if requester_md:
+                        resolved += f"\n{requester_md}"
+                    await self.slack.update_message(channel, approval_ts, text=resolved)
                 except Exception:
                     pass
 
+                if outcome == "expired":
+                    from kiro_crew.llm_helpers import note_approval_expired
+
+                    note_approval_expired()
+                    return _by_host(False, DENY_CAUSE_APPROVAL_TIMEOUT)
                 return outcome == "approved"
             except Exception:
                 logger.debug("Slack approval failed, falling back to dashboard", exc_info=True)
@@ -509,20 +730,27 @@ def _interactive_approval(
             if raise_when_unreachable and not self._dashboard_client_attached():
                 raise SpawnApprovalUnreachable("no dashboard client is connected")
             return await self.dashboard_state.request_approval(
-                request_id,
+                approval_id,
                 source,
                 event.title,
                 tool_input=event.tool_input,
                 tool_purpose=event.tool_purpose,
-                slot=approval_slot,
+                slot=prompt_slot,
                 is_background=is_background,
+                requester=requester,
+                **_person_only,
+                on_host_decision=(
+                    None
+                    if on_host_decision is None
+                    else lambda cause: on_host_decision(request_id, cause)
+                ),
             )
-        if _child_lf:
+        if _child_lf or _held_call:
             # No human surface answered and none of the (skipped)
-            # shortcuts may speak for an agent-authored request:
-            # fail closed.
-            return False
-        return True  # no UI → auto-approve
+            # shortcuts may speak for an agent-authored request, or for a
+            # call a held Bot limit covers: fail closed.
+            return _by_host(False)
+        return _by_host(True)  # no UI → auto-approve
 
     return _approve
 
@@ -592,6 +820,21 @@ async def _heartbeat_approval(
             critical=critical,
         )
 
+    from kiro_crew import person_ask
+
+    _person_term = await person_ask.needs_person(event)
+    if _person_term:
+        # A call only a person may approve (``person_ask``): the heartbeat has
+        # nobody to ask, so it refuses the call, never approves it.
+        try:
+            _audit("denied", reason=person_ask.audit_reason(_person_term))
+        except Exception:
+            logger.warning(
+                "SEL audit failed on heartbeat web-ask deny path — tool was still rejected",
+                exc_info=True,
+            )
+        return False
+
     if _is_heartbeat_safe_tool(event):
         # A shell command passed on its text; the program names in it still
         # resolve through a PATH that can lead with agent-writable directories,
@@ -601,11 +844,13 @@ async def _heartbeat_approval(
         if event.is_shell:
             _ng_refusal = await name_grant.refusal_for_event(event)
             if _ng_refusal is not None:
-                logger.warning(
-                    "declining a heartbeat shell auto-approve: %s; the request "
-                    "falls through to deny-by-default",
-                    _ng_refusal.log_text,
-                )
+                # Once per session for a platform-scope code; audited per call.
+                if name_grant.should_log_decline(HEARTBEAT_KEY, _ng_refusal):
+                    logger.warning(
+                        "declining a heartbeat shell auto-approve: %s; the request "
+                        "falls through to deny-by-default",
+                        _ng_refusal.log_text,
+                    )
                 name_grant.log_decline(
                     source="heartbeat",
                     session_key=HEARTBEAT_KEY,

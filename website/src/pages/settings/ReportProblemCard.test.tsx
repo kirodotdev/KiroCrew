@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ReportProblemCard from './ReportProblemCard'
 import { api } from '../../api/client'
+import { i18nT } from '../../i18n/t'
 
 vi.mock('../../api/client', () => ({
   api: {
@@ -46,6 +47,16 @@ describe('ReportProblemCard', () => {
     brandingEnv.directLocal = true
   })
 
+  it('keeps what the report sends visible on the card, not behind an info button', () => {
+    renderCard()
+    // The report sends data off this computer, so that line is body text.
+    const blurb = screen.getByTestId('report-problem-blurb')
+    expect(blurb.textContent).toBe(i18nT('pages.settings.reportProblemCard.blurb'))
+    expect(blurb.closest('.sr-only')).toBeNull()
+    expect(blurb.closest('[data-settings-hint]')).toBeNull()
+    expect(screen.queryByRole('button', { name: i18nT('components.infoTip.more_information') })).toBeNull()
+  })
+
   it('opens the modal from the Report a Problem button', () => {
     renderCard()
     fireEvent.click(screen.getByRole('button', { name: /report a problem/i }))
@@ -57,10 +68,10 @@ describe('ReportProblemCard', () => {
     renderCard()
 
     fireEvent.click(screen.getByRole('button', { name: /report a problem/i }))
-    fireEvent.click(screen.getByRole('button', { name: /create report/i }))
+    fireEvent.click(screen.getByRole('button', { name: /prepare issue/i }))
 
     await waitFor(() =>
-      expect(screen.getByText(/3 secret\(s\) redacted/i)).toBeInTheDocument(),
+      expect(screen.getByText(/3 secrets redacted across 2 files/i)).toBeInTheDocument(),
     )
     expect(api.collectDiagnostics).toHaveBeenCalledWith({ note: '', include_logs: true })
 
@@ -84,7 +95,7 @@ describe('ReportProblemCard', () => {
     renderCard()
 
     fireEvent.click(screen.getByRole('button', { name: /report a problem/i }))
-    fireEvent.click(screen.getByRole('button', { name: /create report/i }))
+    fireEvent.click(screen.getByRole('button', { name: /prepare issue/i }))
 
     await waitFor(() =>
       expect(screen.getByText(/failed to collect diagnostics/i)).toBeInTheDocument(),

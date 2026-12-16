@@ -3,25 +3,81 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import socket
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, patch
 
 import aiohttp
 import pytest
+from aiohttp import web
+from unread_future_helpers import unread_failures
 
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 from kiro_crew.wecom.client import (
     WeComClient,
     WeComInbound,
     _build_subscribe_frame,
 )
 
-# ------------------------------------------------------------------
 # Helpers
-# ------------------------------------------------------------------
+
+_PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy")
+_WAIT_CEILING_S = 30
+
+
+@contextlib.asynccontextmanager
+async def _wecom_ws_wire(
+    monkeypatch: pytest.MonkeyPatch, frames: list[dict]
+) -> AsyncIterator[tuple[str, list[dict]]]:
+    """A loopback WebSocket server standing in for the WeCom long connection.
+
+    It records the client's first frame (the subscribe), sends ``frames`` in
+    order, then waits for the client to close. Yields its ``ws://`` URL and the
+    frames it received. Proxies are cleared and name lookups other than loopback
+    are refused, so a connection that misses the server fails instead of leaving
+    the host.
+    """
+    for var in _PROXY_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", dict)
+    real_getaddrinfo = socket.getaddrinfo
+
+    def _loopback_only(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if host not in ("127.0.0.1", "localhost"):
+            raise OSError(f"wecom wire: refused name lookup for {host!r} (loopback only)")
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _loopback_only)
+    received: list[dict] = []
+
+    async def _handle(request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        received.append(await asyncio.wait_for(ws.receive_json(), _WAIT_CEILING_S))
+        for frame in frames:
+            await ws.send_json(frame)
+        # Drain until the client closes; anything else it sends is recorded.
+        while True:
+            msg = await asyncio.wait_for(ws.receive(), _WAIT_CEILING_S)
+            if msg.type != aiohttp.WSMsgType.TEXT:
+                break
+            received.append(json.loads(msg.data))
+        return ws
+
+    app = web.Application()
+    app.router.add_get("/ws", _handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    port = runner.addresses[0][1]
+    try:
+        yield f"ws://127.0.0.1:{port}/ws", received
+    finally:
+        await asyncio.wait_for(runner.cleanup(), timeout=_WAIT_CEILING_S)
 
 
 @dataclass
@@ -56,9 +112,21 @@ class FakeWS:
         raise StopAsyncIteration
 
 
-# ------------------------------------------------------------------
+class _StalledWS(FakeWS):
+    """A socket whose send parks until the connection dies under it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parked = asyncio.Event()
+        self.died = asyncio.Event()
+
+    async def send_json(self, data: dict) -> None:
+        self.parked.set()
+        await self.died.wait()
+        raise ConnectionResetError("Cannot write to closing transport")
+
+
 # Tests: send_stream builds correct aibot_respond_msg frame
-# ------------------------------------------------------------------
 
 
 class TestSendStream:
@@ -157,9 +225,7 @@ class TestSendStream:
         assert fake_ws.sent[1]["body"]["stream"]["finish"] is True
 
 
-# ------------------------------------------------------------------
 # Tests: send_reply POSTs to response_url
-# ------------------------------------------------------------------
 
 
 class TestSendReply:
@@ -220,8 +286,8 @@ class TestSendReply:
             ws_url="wss://fake",
             on_message=AsyncMock(),
         )
-        # Should not raise
-        await client.send_reply("", "Hello!")
+        # No response_url means nothing was delivered, and the verdict says so.
+        assert await client.send_reply("", "Hello!") is False
 
     @pytest.mark.asyncio
     async def test_reuses_live_ws_session_without_closing_it(self) -> None:
@@ -261,10 +327,62 @@ class TestSendReply:
         assert posted == ["https://example.com/resp"]
         assert closed["n"] == 0  # a reused (not owned) session must not be closed
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "body", "accepted"),
+        [
+            (200, None, True),
+            (200, [], True),
+            (200, "ok", True),
+            (200, 7, True),
+            (500, None, False),
+            (500, ["x"], False),
+            (200, {"errcode": 0}, True),
+            (200, {}, True),
+            (200, {"errcode": 40001}, False),
+        ],
+    )
+    async def test_a_body_that_is_not_an_object_is_read_without_raising(
+        self, status, body, accepted
+    ) -> None:
+        """A 200 whose JSON body is null, a list or a scalar carries no errcode.
 
-# ------------------------------------------------------------------
+        It reads like an object with no errcode, rather than raising
+        ``AttributeError`` out of the last-resort reply path.
+        """
+
+        class FakeResp:
+            async def json(self, content_type=None):
+                return body
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                pass
+
+        FakeResp.status = status
+
+        class LiveSession:
+            closed = False
+
+            def post(self, url, json=None, proxy=None, timeout=None):
+                return FakeResp()
+
+            async def close(self):
+                pass
+
+        client = WeComClient(bot_id="b", secret="s", ws_url="wss://fake")
+        client._session = LiveSession()  # type: ignore[assignment]
+
+        try:
+            result = await client.send_reply("https://example.com/resp", "Hi")
+        except AttributeError as exc:
+            pytest.fail(f"send_reply raised on a {type(body).__name__} body: {exc}")
+        assert result is accepted
+
+
 # Tests: inbound aibot_msg_callback dispatches to on_message
-# ------------------------------------------------------------------
 
 
 class TestInboundDispatch:
@@ -383,9 +501,7 @@ class TestInboundDispatch:
         await asyncio.sleep(0.01)
 
 
-# ------------------------------------------------------------------
 # Tests: ACK/pong handling
-# ------------------------------------------------------------------
 
 
 class TestAckPongHandling:
@@ -455,6 +571,8 @@ class TestAckPongHandling:
             ws_url="wss://fake",
             on_message=AsyncMock(),
         )
+        client._stream_of_req["some-req"] = "stream-1"
+        client._mark_stream_rejected("stream-1")
         ack_frame = json.dumps(
             {
                 "headers": {"req_id": "some-req"},
@@ -462,11 +580,12 @@ class TestAckPongHandling:
             }
         )
         await client._handle_message(ack_frame)
+        # An acceptance supersedes the earlier refusal on the same stream.
+        assert client.stream_had_rejection("stream-1") is False
+        assert client.stream_is_dead("stream-1") is False
 
 
-# ------------------------------------------------------------------
 # Tests: disconnected_event stops reconnection
-# ------------------------------------------------------------------
 
 
 class TestDisconnectedEvent:
@@ -496,9 +615,7 @@ class TestDisconnectedEvent:
         assert fake_ws.closed is True
 
 
-# ------------------------------------------------------------------
 # Tests: reconnect backoff timing
-# ------------------------------------------------------------------
 
 
 class TestReconnectBackoff:
@@ -534,9 +651,7 @@ class TestReconnectBackoff:
         assert sleep_calls[2] == pytest.approx(4.0)
 
 
-# ------------------------------------------------------------------
 # Tests: subscribe frame structure
-# ------------------------------------------------------------------
 
 
 class TestSubscribeFrame:
@@ -594,9 +709,7 @@ class TestThresholdClamp:
         assert c.hard_threshold_pct == 100
 
 
-# ------------------------------------------------------------------
 # Tests: malformed frames are isolated from the receive loop
-# ------------------------------------------------------------------
 
 
 class TestMalformedFrames:
@@ -616,6 +729,7 @@ class TestMalformedFrames:
         await client._handle_message(json.dumps(payload))
 
         handler.assert_not_awaited()
+        assert client._handler_tasks == set()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -647,34 +761,28 @@ class TestMalformedFrames:
         await client._handle_message(json.dumps(frame))
 
         handler.assert_not_awaited()
+        # No turn task was started for the malformed frame.
+        assert client._handler_tasks == set()
 
     @pytest.mark.asyncio
-    async def test_handler_error_does_not_abort_receive_loop(self) -> None:
-        fake_ws = FakeWS(["first", "second"])
+    async def test_handler_error_does_not_abort_receive_loop(self, monkeypatch) -> None:
+        # The real client over a real socket. The first frame makes the real
+        # handler raise (an unhashable req_id meets the ping set); the kick that
+        # follows is still read and acted on.
+        frames = [
+            {"errcode": 0, "headers": {"req_id": ["unhashable"]}},
+            {"cmd": "disconnected_event", "headers": {}, "body": {}},
+        ]
+        async with _wecom_ws_wire(monkeypatch, frames) as (url, received):
+            client = WeComClient(bot_id="bot1", secret="sec1", ws_url=url)
+            try:
+                await asyncio.wait_for(client._connect_and_serve(), timeout=_WAIT_CEILING_S)
+            finally:
+                await asyncio.wait_for(client.close(), timeout=_WAIT_CEILING_S)
 
-        class FakeConnection:
-            async def __aenter__(self):
-                return fake_ws
-
-            async def __aexit__(self, *args):
-                return None
-
-        class FakeSession:
-            closed = False
-
-            def ws_connect(self, url, proxy=None):
-                return FakeConnection()
-
-        client = WeComClient(bot_id="bot1", secret="sec1", ws_url="wss://fake")
-        client._session = FakeSession()  # type: ignore[assignment]
-        client._handle_message = AsyncMock(  # type: ignore[method-assign]
-            side_effect=[ValueError("malformed"), None]
-        )
-        client._ping_loop = AsyncMock()  # type: ignore[method-assign]
-
-        await client._connect_and_serve()
-
-        assert client._handle_message.await_count == 2
+        assert [frame["cmd"] for frame in received] == ["aibot_subscribe"]
+        assert received[0]["body"] == {"bot_id": "bot1", "secret": "sec1"}
+        assert client._kicked is True, "the frame after the failing one was dropped"
 
     @pytest.mark.asyncio
     async def test_non_object_frame_warning_omits_payload(
@@ -700,9 +808,7 @@ class TestMalformedFrames:
         assert "type=str" in caplog.text
 
 
-# ------------------------------------------------------------------
 # Tests: log sites never emit externally-derived frame content
-# ------------------------------------------------------------------
 
 
 class TestFrameLoggingOmitsContent:
@@ -841,9 +947,7 @@ class TestStatusCallback:
         assert "dns boom" in seen[0][1]
 
 
-# ------------------------------------------------------------------
 # Tests: media upload handshake + file send
-# ------------------------------------------------------------------
 
 
 def _make_client() -> WeComClient:
@@ -1010,6 +1114,31 @@ class TestUploadMedia:
             await client.upload_media(b"hi there", "file", "f.txt")
         # No pending upload waiter is left behind (leak-safe registration).
         assert not [r for r in client._pending_responses if r.startswith("aibot_upload_media-")]
+
+    async def test_a_close_while_an_upload_send_is_parked_leaves_no_unread_failure(self) -> None:
+        """``close()`` fails every upload waiter, whether or not its send went out.
+
+        The init frame's send is parked when the client closes, so its waiter is
+        failed while the send is in flight. The connection then dies under the send,
+        which raises. The failure ``close()`` set must have been read, or asyncio
+        reports it as never retrieved once the waiter is collected.
+        """
+        from kiro_crew.wecom.media_upload import WeComUploadError
+
+        stalled = _StalledWS()
+        client = _make_client()
+        client._ws = stalled  # type: ignore[assignment]
+        with unread_failures() as unread:
+            upload = asyncio.ensure_future(client.upload_media(b"hi there", "file", "f.txt"))
+            await await_until(stalled.parked, what="the init frame's send to park")
+            unread.watch(next(iter(client._pending_responses.values())))
+            await finished(client.close(), "the client to close")
+            assert not upload.done(), "the upload ended before its send failed"
+            stalled.died.set()
+            with pytest.raises(WeComUploadError, match="send failed"):
+                await await_until(upload, what="the upload the connection died under")
+            del upload
+            assert unread.collect() == []
 
     async def test_pending_responses_does_not_disturb_pending_acks(self) -> None:
         # A stream/proactive int-ACK still routes to _pending_acks even while an

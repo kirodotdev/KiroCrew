@@ -52,6 +52,12 @@ describe('a recurring schedule always states its recurrence', () => {
     expect(fmtCardCron('0 */2 * * *')).toBe('Every 2 hours')
   })
 
+  it('keeps a step that does not divide the hour or the day exact', () => {
+    // `*/45` fires at :00 and :45; `0 */23` at 00:00 and 23:00.
+    expect(fmtCardCron('*/45 * * * *')).toBe('*/45 * * * *')
+    expect(fmtCardCron('0 */23 * * *')).toBe('0 */23 * * *')
+  })
+
   it('keeps an expression neither humanizer knows exact', () => {
     expect(fmtCardCron('0 0 * * 1,2,4,6')).toBe('0 0 * * 1,2,4,6')
     expect(fmtCardCron('30 * * * *')).toBe('30 * * * *')
@@ -87,10 +93,10 @@ describe('an applied card says what now exists', () => {
     expect(resultSummary(sched)).toBe('Schedule created: Morning GitHub PR check · 9:00 AM · Every day')
   })
 
-  it('a setting, a crewmate, and the generic fallback', () => {
+  it('a setting, a mate, and the generic fallback', () => {
     expect(resultSummary(card())).toBe('Setting changed: Response verbosity')
-    expect(resultSummary(card({ kind: 'crewmate.create', title: 'Create crewmate “Scout”', params: { name: 'Scout', goal: 'g' } })))
-      .toBe('Crewmate created: Scout')
+    expect(resultSummary(card({ kind: 'crewmate.create', title: 'Create bot “Scout”', params: { name: 'Scout', goal: 'g' } })))
+      .toBe('Bot created: Scout')
     expect(resultSummary(card({ kind: 'mcp.install', title: 'Install MCP server “fetch”', params: { id: 'fetch' } })))
       .toBe('Applied: Install MCP server “fetch”')
   })
@@ -98,7 +104,7 @@ describe('an applied card says what now exists', () => {
   it('leaves undone, cancelled and a partial summary as they were', () => {
     expect(resultSummary(card({ status: 'undone' }))).toBe('Restored: Change Response verbosity')
     expect(resultSummary(card({ status: 'cancelled' }))).toBe('Declined: Change Response verbosity')
-    expect(resultSummary(card({ status: 'partial', result: { summary: 'Created crewmate “Scout”, but its schedule was not saved' } })))
-      .toBe('Created crewmate “Scout”, but its schedule was not saved')
+    expect(resultSummary(card({ status: 'partial', result: { summary: 'Created mate “Scout”, but its schedule was not saved' } })))
+      .toBe('Created mate “Scout”, but its schedule was not saved')
   })
 })

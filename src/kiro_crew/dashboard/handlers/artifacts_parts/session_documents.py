@@ -7,7 +7,9 @@ slug collision with an existing record.
 
 from __future__ import annotations
 
+import asyncio
 import os
+from collections.abc import Iterator, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -20,7 +22,10 @@ from kiro_crew.artifacts import (
     get_default_store,
     is_document_path,
 )
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import _serialize
 from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _artifact_source_for_request,
@@ -34,13 +39,19 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     logger,
 )
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_with_identity, stat_identity
-from kiro_crew.security import is_sensitive_path, redact_credentials, redact_exfiltration_urls
+from kiro_crew.security import (
+    gate_expands_spelling,
+    is_sensitive_canonical_path,
+    is_sensitive_path,
+)
 
 
 def _collect_session_docs(
     conversation_log: Any,
-    saved_map: dict[str, str],
+    saved_map: Mapping[str, str],
     session_key: str | None = None,
+    *,
+    indexed: bool = False,
 ) -> list[dict[str, Any]]:
     """Scan ALL sessions for non-code document file-changes (blocking).
 
@@ -49,6 +60,12 @@ def _collect_session_docs(
     slug}`` — with the **TRUE on-disk path** (never redacted). ``saved`` is True
     when the path already backs a real (materialized) artifact. Sorted
     newest-first. Runs OFF the event loop — reads every session's jsonl.
+
+    *indexed* reads each session's file changes at the identity the listing
+    index holds (``listing_identities``), so an unchanged session costs no
+    ``stat``. A change another process made then shows after the index's next
+    reconcile, as the listing's own rows do. The authorization scan leaves it
+    off and checks every session's file.
 
     INTERNAL ONLY — the raw ``path``/``name``/``session_title`` may contain a
     credential-shaped substring. Callers that reach an external surface MUST go
@@ -61,10 +78,16 @@ def _collect_session_docs(
     """
     best: dict[str, dict[str, Any]] = {}
     try:
-        sessions = conversation_log.list_sessions()
+        sessions = conversation_log.list_sessions_indexed()
     except Exception as exc:  # noqa: BLE001 — a corrupt history dir must not 500 the page
         logger.warning("session-docs: list_sessions failed: %s", exc)
         return []
+    identities = None
+    if indexed:
+        listing_identities = getattr(conversation_log, "listing_identities", None)
+        identities = listing_identities() if callable(listing_identities) else None
+        if not isinstance(identities, dict):
+            identities = None
     for sess in sessions:
         if not isinstance(sess, dict):
             continue  # malformed session entry — skip, never crash the scan
@@ -87,11 +110,12 @@ def _collect_session_docs(
         session_title = sess.get("title") or key
         try:
             file_change_reader = getattr(conversation_log, "read_file_change_messages", None)
-            msgs = (
-                file_change_reader(key)
-                if callable(file_change_reader)
-                else conversation_log.read_messages(key)
-            )
+            if not callable(file_change_reader):
+                msgs = conversation_log.read_messages(key)
+            elif identities is not None:
+                msgs = file_change_reader(key, identity=identities.get(key))
+            else:
+                msgs = file_change_reader(key)
         except Exception:  # noqa: BLE001 — skip an unreadable session, keep scanning
             continue
         for m in msgs:
@@ -135,7 +159,7 @@ def _collect_session_docs(
 
 def _scan_session_docs(
     conversation_log: Any,
-    saved_map: dict[str, str],
+    saved_map: Mapping[str, str],
     session_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """Display-safe session-doc scan for the ``/session-docs`` API.
@@ -150,11 +174,12 @@ def _scan_session_docs(
     """
 
     def _redact(text: str) -> str:
-        cleaned, _ = redact_credentials(text or "")
-        cleaned, _ = redact_exfiltration_urls(cleaned)
+        from kiro_crew.security import redact
+
+        cleaned = redact(text or "")
         return cleaned
 
-    out = _collect_session_docs(conversation_log, saved_map, session_key)
+    out = _collect_session_docs(conversation_log, saved_map, session_key, indexed=True)
     for e in out:
         e["path"] = _redact(e["path"])
         e["name"] = _redact(e["name"])
@@ -175,8 +200,9 @@ def _recorded_doc_identities(conversation_log: Any) -> set[tuple[int, int]]:
     the authorized target and the read target are guaranteed identical.
 
     Identities are resolved through ``hooks.stat_identity`` — the centralized
-    sensitive-path gate — so a recorded path that resolves into ``~/.aws`` etc.
-    is refused rather than ``stat``'d directly. Only absolute recorded paths are
+    sensitive-path gate, in its canonical form on the artifact worker — so a
+    recorded path that resolves into ``~/.aws`` etc. is refused rather than
+    ``stat``'d directly. Only absolute recorded paths are
     trustworthy; a relative path would resolve against the gateway CWD (not the
     session's project) and could match an unrelated same-named file, so relative
     entries are skipped.
@@ -191,7 +217,7 @@ def _recorded_doc_identities(conversation_log: Any) -> set[tuple[int, int]]:
         expanded = os.path.expanduser(e["path"])
         if not os.path.isabs(expanded):
             continue
-        ident = stat_identity(expanded)
+        ident = stat_identity(expanded, canonical_gate=True)
         if ident is not None:
             out.add(ident)
     return out
@@ -207,6 +233,13 @@ def _collision_report(art: Any) -> str:
     its slug, carries an empty field and cannot report a phantom collision.
     """
     return str(getattr(art, "slug_collided_with", "") or "")
+
+
+def _is_own_strict_realpath(path: str) -> bool:
+    try:
+        return os.path.realpath(path, strict=True) == path
+    except OSError:
+        return False
 
 
 def _materialize_and_pin(
@@ -249,8 +282,16 @@ def _materialize_and_pin(
     if not is_document_path(canonical):
         raise ArtifactValidationError("only document files can be saved this way")
     # Defense in depth: a resolved target under a sensitive dir is never a chat
-    # document — refuse before opening.
-    if is_sensitive_path(canonical):
+    # document — refuse before opening. This runs on the artifact worker, where the
+    # canonical gate answers inline, so a resolver stall cannot refuse a healthy file.
+    # Its verdict stands only for a path that is its own strict realpath: a spelling the
+    # gate expands names another path, and a strict resolution that did not complete can
+    # leave a link in the result, which only the bounded gate's own resolution follows.
+    if _is_own_strict_realpath(canonical) and not gate_expands_spelling(canonical):
+        refused = is_sensitive_canonical_path(canonical)
+    else:
+        refused = is_sensitive_path(canonical)
+    if refused:
         raise ArtifactValidationError("path is not a document from your chat history")
     # Authorize AND read through the centralized hooks chokepoint: the helper
     # opens the file ONCE with O_NOFOLLOW and only returns bytes if the opened
@@ -258,7 +299,7 @@ def _materialize_and_pin(
     # swap between realpath() and open() cannot substitute an unauthorized file.
     try:
         data = safe_read_file_bytes_with_identity(
-            canonical, _recorded_doc_identities(conversation_log)
+            canonical, _recorded_doc_identities(conversation_log), canonical_gate=True
         )
     except PermissionError as exc:
         raise ArtifactValidationError("path is not a document from your chat history") from exc
@@ -285,10 +326,44 @@ def _materialize_and_pin(
     return store.set_pinned(art.slug, True), _collision_report(art)
 
 
+class _PinnedSourcePaths(Mapping[str, str]):
+    """Pinned artifacts by backing file path → slug, read on the first lookup.
+
+    Each session doc reports saved-status and a slug to unsave against from
+    this map. Building it reads every artifact's ``meta.json``, and a scan that
+    finds no document never looks a path up, so it never pays for that read.
+    """
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+        self._map: dict[str, str] | None = None
+
+    def _loaded(self) -> dict[str, str]:
+        if self._map is None:
+            self._map = {
+                a.source_path: a.slug
+                for a in self._store.list()
+                if getattr(a, "source_path", "") and getattr(a, "pinned", False)
+            }
+        return self._map
+
+    def __getitem__(self, key: str) -> str:
+        return self._loaded()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._loaded())
+
+    def __len__(self) -> int:
+        return len(self._loaded())
+
+
 async def api_artifact_session_docs(request: web.Request) -> web.Response:
     """GET /api/artifacts/session-docs — virtual list of non-code documents
     produced across all chat sessions (the "All" firehose). Read-only; creates
     no artifact records."""
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_session_docs")
+    if denied is not None:
+        return denied
     state = request.app.get("state")
     if state is None or _is_restricted_session(state, request):
         _audit(
@@ -311,20 +386,14 @@ async def api_artifact_session_docs(request: web.Request) -> web.Response:
     session = request.query.get("session") or None
 
     def work() -> list[dict[str, Any]]:
-        # Map pinned artifacts by their backing file path → slug, so each
-        # session doc can report saved-status and a slug to unsave against.
-        saved_map = {
-            a.source_path: a.slug
-            for a in store.list()
-            if getattr(a, "source_path", "") and getattr(a, "pinned", False)
-        }
-        return _scan_session_docs(clog, saved_map, session)
+        return _scan_session_docs(clog, _PinnedSourcePaths(store), session)
 
     try:
         docs = await _run_off_loop(work)
     except Exception as exc:  # noqa: BLE001 — audit + redacted 500 on any scan/list failure
-        _rc, _ = redact_credentials(str(exc))
-        safe_err, _ = redact_exfiltration_urls(_rc)
+        from kiro_crew.security import redact
+
+        safe_err = redact(str(exc))
         _audit(
             tool="artifact_session_docs",
             request=request,
@@ -374,8 +443,9 @@ async def api_artifact_materialize(request: web.Request) -> web.Response:
     path = path.strip()
     # Redacted copy for audit/error metadata — never emit a raw (LLM-influenced)
     # path into the SEL audit log (credential/exfiltration redaction rule).
-    _rc, _ = redact_credentials(path)
-    audit_path, _ = redact_exfiltration_urls(_rc)
+    from kiro_crew.security import redact
+
+    audit_path = redact(path)
     clog = getattr(state, "conversation_log", None)
     if clog is None:
         _audit(
@@ -424,6 +494,6 @@ async def api_artifact_materialize(request: web.Request) -> web.Response:
     # the older text. This response only: the value describes this call, so the
     # artifact record would carry it empty on every GET and LIST, and would keep
     # naming a collision after the artifact that caused it is deleted.
-    payload = _serialize(art, include_content=True)
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
     payload["slug_collided_with"] = collided_with
     return _json_response(payload)

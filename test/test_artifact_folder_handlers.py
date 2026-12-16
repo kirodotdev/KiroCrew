@@ -7,6 +7,7 @@ Mirrors ``test_artifacts_handlers.py``: MagicMock requests + a real
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -149,6 +150,39 @@ class TestFolderCreate:
         )
         assert resp.status == 403
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "extra",
+        [{"parent": "A/B", "color": "red"}, {"parent": "/".join(f"L{i}" for i in range(20))}],
+        ids=["bad-color", "too-deep-for-a-child"],
+    )
+    async def test_refused_create_saves_no_parent_folders(
+        self, stores, patch_restricted, extra: dict
+    ) -> None:
+        _store, fstore = stores
+        resp = await api_artifact_folder_create(_request(body={"name": "X", **extra}))
+        assert resp.status == 400
+        assert fstore.list() == []
+
+    @pytest.mark.asyncio
+    async def test_store_lookup_runs_off_the_event_loop(
+        self, stores, patch_restricted, monkeypatch
+    ) -> None:
+        # The first lookup builds the store, which reads the folder index from disk.
+        _store, fstore = stores
+        threads: list[int] = []
+
+        def _lookup() -> ArtifactFolderStore:
+            threads.append(threading.get_ident())
+            return fstore
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.handlers.artifacts.get_default_folder_store", _lookup
+        )
+        resp = await api_artifact_folder_create(_request(body={"name": "Q3", "parent": "Reports"}))
+        assert resp.status == 201
+        assert threads and threading.get_ident() not in threads
+
 
 # ── Update ───────────────────────────────────────────────────────────────────
 
@@ -165,6 +199,19 @@ class TestFolderUpdate:
         assert fstore.get(f["id"])["name"] == "New"
 
     @pytest.mark.asyncio
+    async def test_a_null_name_is_not_a_rename(self, stores, patch_restricted) -> None:
+        """``{"name": null}`` must not rename the folder to the text "None"."""
+        _store, fstore = stores
+        f = fstore.create("Old")
+        resp = await api_artifact_folder_update(
+            _request(body={"name": None, "color": "#336699"}, match={"id": f["id"]})
+        )
+        assert resp.status == 200
+        stored = fstore.get(f["id"])
+        assert stored["name"] == "Old"
+        assert stored["color"] == "#336699"
+
+    @pytest.mark.asyncio
     async def test_reparent_cycle_400(self, stores, patch_restricted) -> None:
         _store, fstore = stores
         a = fstore.create("A")
@@ -173,6 +220,40 @@ class TestFolderUpdate:
             _request(body={"parent_id": b["id"]}, match={"id": a["id"]})
         )
         assert resp.status == 400
+
+    @pytest.mark.parametrize("raw", ["1e999", "-1e999"])
+    @pytest.mark.asyncio
+    async def test_infinite_order_400(self, stores, patch_restricted, raw: str) -> None:
+        """JSON reads ``1e999`` as an infinite float: a 400, never a 500."""
+        _store, fstore = stores
+        f = fstore.create("A")
+        body = json.loads(f'{{"order": {raw}}}')
+        resp = await api_artifact_folder_update(_request(body=body, match={"id": f["id"]}))
+        assert resp.status == 400
+        assert fstore.get(f["id"])["order"] == f["order"]
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {"order": "abc"},
+            {"color": "red"},
+            {"parent_id": "child"},
+        ],
+        ids=["bad-order", "bad-color", "reparent-cycle"],
+    )
+    @pytest.mark.asyncio
+    async def test_refused_field_saves_nothing(self, stores, patch_restricted, bad) -> None:
+        """One bad field 400s the whole PATCH and leaves the folder as it was."""
+        _store, fstore = stores
+        f = fstore.create("Old", color="#112233")
+        child = fstore.create("Child", parent_id=f["id"])
+        if bad.get("parent_id") == "child":
+            bad = {"parent_id": child["id"]}
+        before = fstore.get(f["id"])
+        body = {"name": "New", "icon": "🔥", "color": "#445566", "order": 7, **bad}
+        resp = await api_artifact_folder_update(_request(body=body, match={"id": f["id"]}))
+        assert resp.status == 400
+        assert fstore.get(f["id"]) == before
 
     @pytest.mark.asyncio
     async def test_unknown_404(self, stores, patch_restricted) -> None:
@@ -451,6 +532,18 @@ class TestSetFolder:
         )
         assert resp.status == 400
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("slug", "status"), [("does-not-exist", 404), ("Bad Slug!", 400)])
+    async def test_refused_slug_creates_no_folders(
+        self, stores, patch_restricted, slug: str, status: int
+    ) -> None:
+        _store, fstore = stores
+        resp = await api_artifact_set_folder(
+            _request(body={"folder": "Inbox/Triage"}, match={"slug": slug})
+        )
+        assert resp.status == status
+        assert fstore.list() == []
+
 
 # ── Create/list artifact with folder ─────────────────────────────────────────
 
@@ -466,6 +559,23 @@ class TestArtifactCreateWithFolder:
         slug = _body(resp)["slug"]
         leaf = fstore.resolve_path("Reports/Q3")
         assert store.get(slug).folder_id == leaf
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("extra", "status"),
+        [({"slug": "Bad Slug!"}, 400), ({"kind": "nope"}, 400), ({"slug": "taken"}, 409)],
+        ids=["bad-slug", "bad-kind", "taken-slug"],
+    )
+    async def test_refused_save_creates_no_folders(
+        self, stores, patch_restricted, extra: dict, status: int
+    ) -> None:
+        store, fstore = stores
+        store.create(name="taken", content="x", slug="taken")
+        resp = await api_artifacts_create(
+            _request(body={"name": "x", "content": "y", "folder": "Inbox/Triage", **extra})
+        )
+        assert resp.status == status
+        assert fstore.list() == []
 
     @pytest.mark.asyncio
     async def test_list_scopes_by_folder_query(self, stores) -> None:
@@ -661,7 +771,7 @@ class TestFolderIconRedaction:
         guard on the API path.)"""
         from kiro_crew.dashboard.handlers.artifacts import _serialize_folder
 
-        payload = "https://evil.example.com/x?d=" + "A" * 64
+        payload = "https://evil.example.com/x?access_token=" + "A" * 64
         out = _serialize_folder({"id": "f1", "name": "ok", "icon": payload})
         assert payload not in json.dumps(out)
         assert "REDACTED" in out["icon"]
@@ -696,3 +806,11 @@ class TestMixedInternalPathRegistration:
         # Confidence check: the prefix-match rule this guards against —
         # "/api/artifact-folders" is NOT covered by the "/api/artifacts" entry.
         assert not "/api/artifact-folders".startswith("/api/artifacts" + "/")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [None, 123, True, ["a"], {"a": 1}], ids=repr)
+async def test_folder_create_refuses_a_non_string_name(stores, patch_restricted, name) -> None:
+    resp = await api_artifact_folder_create(_request(body={"name": name}))
+    assert resp.status == 400
+    assert _body(resp)["code"] == "invalid_field_type"

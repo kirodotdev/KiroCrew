@@ -64,7 +64,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     queue_persist_signature,
 )
 from kiro_crew.dashboard.slot_registry import SlotRegistry
-from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.dashboard.system_notices import is_system_notice, newest_first_past_file_changes_row
 from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_WS_FLAG, WebSocketHub, WsPayload
 from kiro_crew.deny_guidance import remediation_for
 from kiro_crew.deny_notice import (  # noqa: F401 -- re-exported for dashboard importers
@@ -149,6 +149,18 @@ import importlib as _importlib  # noqa: E402
 import sys as _sys  # noqa: E402
 
 from kiro_crew import _facade_mirror  # noqa: E402
+from kiro_crew.dashboard.state_parts.bot_worker_cap import (  # noqa: E402,F401 -- re-exported; see state_parts
+    bot_max_workers,
+    bot_member,
+    bot_worker_cap_refusal,
+    count_restored_workers,
+    note_bot_session,
+    note_new_worker,
+    own_worker_member,
+    read_worker_execution,
+    refresh_bot_session,
+    worker_cap_refusal,
+)
 from kiro_crew.dashboard.state_parts.chat_slot import (  # noqa: E402,F401 -- re-exported; see state_parts
     _ChatSlot,
 )
@@ -190,9 +202,12 @@ from kiro_crew.dashboard.state_parts.injected_turns import (  # noqa: E402,F401 
     REFUSAL_RECOVERY_PREFIX,
     STALE_RECOVERY_PREFIX,
     SUBAGENT_COMPLETION_PREFIXES,
+    SUBAGENT_FINAL_COMPLETION_NOTE,
     SUBAGENT_SYNTHESIS_PREFIX,
     SUBAGENT_SYNTHESIS_PROMPT,
     TOOL_STALL_RECOVERY_PREFIX,
+    WEBHOOK_WAKE_END,
+    WEBHOOK_WAKE_PREFIX,
     build_infra_retry_prompt,
     build_refusal_recovery_prompt,
     build_stale_recovery_prompt,
@@ -232,6 +247,7 @@ from kiro_crew.dashboard.state_parts.session_events import (  # noqa: E402,F401 
     _RESTART_MEMORY_TAIL,
     _SESSION_RECYCLED_NOTICE,
     _STUCK_TURN_NOTICE,
+    _displaying_slot,
     _record_crew_log_class,
     note_crew_log_class,
     stuck_turn_notice,
@@ -248,7 +264,9 @@ from kiro_crew.dashboard.state_parts.slot_directory import (  # noqa: E402,F401 
     _SLOT_KEY_HASH_CHARS,
     _SLOT_KEY_KEEP_CHARS,
     _SLOT_KEY_MAX_CHARS,
+    CREATOR_CAP_RESERVE,
     MAX_LIVE_SLOTS,
+    MAX_PER_CREATOR_SETTING,
     MAX_SLOTS_PER_CREATOR,
     NATIVE_SUBAGENT_DONE_RESULT_CAP,
     NATIVE_SUBAGENT_DONE_TRUNC_MARKER,
@@ -256,14 +274,21 @@ from kiro_crew.dashboard.state_parts.slot_directory import (  # noqa: E402,F401 
     NATIVE_SUBAGENT_OUTPUT_TAIL,
     NATIVE_SUBAGENT_TERMINAL_KEEP,
     NATIVE_SUBAGENT_TERMINAL_TTL_SECS,
+    SlackChannelAgentMismatch,
+    SlackThreadTaken,
     SlotOrigin,
     _ascii_slot_key,
     _is_genuine_slack_link,
     _mint_slot_key,
     _normalize_slot_key,
     _slot_index_from_key,
+    creator_slot_cap_refusal,
+    max_slots_per_creator,
     native_subagent_output_tail,
     request_slot_origin,
+)
+from kiro_crew.dashboard.state_parts.slot_list_hold import (  # noqa: E402,F401 -- re-exported; see state_parts
+    _SLOT_LIST_PARTIAL_DEADLINE_S,
 )
 from kiro_crew.dashboard.state_parts.slot_session import (  # noqa: E402,F401 -- re-exported; see state_parts
     _SLOT_KEY_TITLE_RE,
@@ -295,10 +320,13 @@ from kiro_crew.dashboard.state_parts.slot_transcript import (  # noqa: E402,F401
     load_window_off_loop,
 )
 from kiro_crew.dashboard.state_parts.slot_turns import (  # noqa: E402,F401 -- re-exported; see state_parts
+    _MAX_CONSUMED_MERGE_CARDS,
+    _MAX_CONTEXT_PER_SOURCE,
     _MAX_PENDING_CONTEXT,
     _MAX_PENDING_SUBAGENT_DELIVERIES,
     PERSISTED_SUBAGENT_REPLAY_KEEP,
     PERSISTED_SUBAGENT_REPLAY_MAX_AGE_SECS,
+    _ConsumedMergeCard,
     _delivery_key,
     _log_task_exception,
     _note_authorized_elsewhere,
@@ -313,6 +341,7 @@ from kiro_crew.dashboard.state_parts.slots_frame import (  # noqa: E402,F401 -- 
     _expected_binding,
     _lineage_seed_lock,
     _link_label,
+    _live_roster_of,
     _mirror_link_nonce,
     _published_queued_by_slot,
     _redacted_link_target,
@@ -368,6 +397,9 @@ from kiro_crew.dashboard.state_parts.transcript_rows import (  # noqa: E402,F401
     chat_message_frame,
     chat_message_note,
     durable_row_count,
+    holds_conversation,
+    is_interruption_stale,
+    is_model_unavailable_row,
     is_quiet_end_row,
     is_stop_event_row,
     is_turn_interrupted,
@@ -451,6 +483,7 @@ _BOUND_FOR_IMPORTERS = (
     mint_row_mid,
     mkdirs_owner_only,
     monotonic_transcript_ts,
+    newest_first_past_file_changes_row,
     normalize_note,
     os,
     owner_only_opener,
@@ -493,9 +526,13 @@ _OWNERS = (
     "kiro_crew.dashboard.state_parts.session_events",
     "kiro_crew.dashboard.state_parts.status_payload",
     "kiro_crew.dashboard.state_parts.slot_directory",
+    "kiro_crew.dashboard.state_parts.bot_worker_cap",
     "kiro_crew.dashboard.state_parts.sidebar_stores",
+    "kiro_crew.dashboard.state_parts.slots_diff",
     "kiro_crew.dashboard.state_parts.slots_frame",
     "kiro_crew.dashboard.state_parts.slots_push",
+    "kiro_crew.dashboard.state_parts.refresh_coalesce",
+    "kiro_crew.dashboard.state_parts.slot_list_hold",
     "kiro_crew.dashboard.state_parts.dashboard_state",
 )
 for _owner in _OWNERS:

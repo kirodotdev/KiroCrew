@@ -123,7 +123,7 @@ class TestPendingStrReplaceResolution:
         slot = _make_slot_with_assistant_message()
         self._snapshot(f, self.BEFORE, slot)
         entry = self._flush(slot, f, self.AFTER)
-        assert set(entry) == {"path", "before", "after"}
+        assert set(entry) == {"path", "before", "after", "before_fragment"}
 
     def test_append_style_edit_keeps_the_fragment(self, short_tmp_dir: Path):
         """oldStr ⊂ newStr (the mirror shape): here the POST-write disk state is
@@ -694,6 +694,8 @@ class TestLargeFileEditShapes:
         (entry,) = slot.messages[-1]["meta"]["file_changes"]
         assert not entry.get("truncated")
         assert _changed_lines(entry["before"], entry["after"]) == (1, 0)
+        # Settled on the whole texts, so the stored before is the whole file.
+        assert entry["before_fragment"] is False
 
     def test_whole_candidate_refused_after_a_shell(self, short_tmp_dir: Path):
         f = short_tmp_dir / "big.py"
@@ -889,9 +891,9 @@ class TestLargeFileEditRedaction:
         assert not entry.get("truncated")
         assert _changed_lines(entry["before"], entry["after"]) == (1, 1)
         stored = entry["before"] + entry["after"]
-        # The window's 20 context lines above the edit fall inside the key body.
+        # The window's 20 context lines above the edit fall inside the key body. The
+        # body is the secret; the END line names the block and stays readable.
         assert not any(line.strip() in stored for line in key[1:-1])
-        assert key[-1].strip() not in stored
 
     def test_flush_redaction_leaves_a_redacted_window_unchanged(self):
         from kiro_crew.security import redact as redact_text
@@ -1245,6 +1247,53 @@ class TestFailedWriteRecordsNoChange:
         assert (entry["before"], entry["after"]) == ("old\n", "half")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("shape", ["str-replace-block", "str-replace-disk", "create"])
+    @pytest.mark.parametrize("appears", [False, True], ids=["still-absent", "appears"])
+    async def test_a_failed_write_to_a_missing_path(self, short_tmp_dir, shape, appears):
+        # Nothing at the path before the call, so a failure that leaves nothing
+        # there changed nothing and shows no chip. A file that turns up was
+        # written, so its path stays: as an unverified write after a strReplace,
+        # as the change itself after a create, whose content block is its before.
+        f = short_tmp_dir / "no-such-dir" / "cfg"
+        if shape == "create":
+            call = _write_call(1, f, "")[0]
+        else:
+            call = _str_replace_call("call-1", f, "value = 1", "value = 2")
+            if shape == "str-replace-disk":
+                call.diff_old_text = None
+        events: list[AcpEvent | Do] = [call]
+        if appears:
+            events.append(Do(lambda ctx: (f.parent.mkdir(), f.write_text("half"))))
+        record = await _snapshot_turn(*events, _result("call-1", "failed"), *_LANDS)
+        meta = _persisted_meta(record, "done")
+        if not appears:
+            assert "file_changes" not in meta
+            return
+        (entry,) = meta["file_changes"]
+        if shape == "create":
+            assert (entry["before"], entry["after"]) == ("", "half")
+        else:
+            _assert_unverified(entry)
+
+    @pytest.mark.asyncio
+    async def test_a_failed_create_under_a_home_spelling_keeps_its_change(
+        self, short_tmp_dir, monkeypatch
+    ):
+        # "~/cfg" names a file that exists: the absence probe reads the same
+        # file the snapshot read, so the partial write still shows.
+        # Path.home() reads USERPROFILE on Windows and never HOME; pin both.
+        monkeypatch.setenv("HOME", str(short_tmp_dir))
+        monkeypatch.setenv("USERPROFILE", str(short_tmp_dir))
+        f = short_tmp_dir / "cfg"
+        f.write_text("old\n")
+        call = _write_call(1, Path("~/cfg"), "old\n")[0]
+        record = await _snapshot_turn(
+            call, Do(lambda ctx: f.write_text("half")), _result("call-1", "failed"), *_LANDS
+        )
+        (entry,) = _persisted_meta(record, "done")["file_changes"]
+        assert (entry["before"], entry["after"]) == ("old\n", "half")
+
+    @pytest.mark.asyncio
     async def test_the_same_edit_completing_still_shows_its_diff(self, short_tmp_dir):
         f = short_tmp_dir / "cfg"
         f.write_text(self.DISK)
@@ -1405,7 +1454,16 @@ class TestFailedWriteRecordsNoChange:
         elif cancel_point == "compaction-notice":
             monkeypatch.setattr(chat_runner, "_notice_compaction_after_turn", cancel_async)
         elif cancel_point == "after-reads":
-            monkeypatch.setattr(chat_runner, "_turn_after_reads", cancel)
+            # Both turn exits read off the loop now: the landed path's read is
+            # cancelled, and the finally's flush reads again and attaches.
+            real_after_reads = chat_runner._turn_after_reads
+
+            def cancel_first_read(*args, **kwargs):
+                if not reached:
+                    cancel(*args, **kwargs)
+                return real_after_reads(*args, **kwargs)
+
+            monkeypatch.setattr(chat_runner, "_turn_after_reads", cancel_first_read)
 
         f, other = short_tmp_dir / "cfg", short_tmp_dir / "other"
         f.write_text(self.DISK)

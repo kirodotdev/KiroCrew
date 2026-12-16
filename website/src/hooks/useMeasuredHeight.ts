@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+
+const rectHeight = (node: HTMLElement) => node.getBoundingClientRect().height
 
 /**
  * The rendered height of an element, measured rather than predicted.
@@ -37,8 +40,20 @@ import { useCallback, useEffect, useRef, useState } from 'react'
  * the observer dead after the first render and the height frozen at its mount
  * value (the list dock stayed at its search-row height while an error notice
  * grew it). The effect therefore re-attaches to the node it still holds.
+ *
+ * `measure` defaults to the rect height. A caller inside a scaling ancestor
+ * (a dialog's zoom-in) passes `offsetHeight`, which ignores transforms: a
+ * transform ending fires no `ResizeObserver` entry, so a scaled read sticks.
  */
-export function useMeasuredHeight<T extends HTMLElement>(): [(node: T | null) => void, number] {
+export function useMeasuredHeight<T extends HTMLElement>(
+  measure: (node: T) => number = rectHeight,
+  /** Take the first value from the observer's first delivery, after the
+   *  browser's own layout and before it paints (`flushSync` renders it in that
+   *  frame), instead of reading in the ref callback. For a node that mounts with
+   *  the page shell: there a read in the ref callback forces a layout of the
+   *  whole page inside the commit that mounts it. */
+  { firstFromObserver = false }: { firstFromObserver?: boolean } = {},
+): [(node: T | null) => void, number] {
   const [height, setHeight] = useState(0)
   const nodeRef = useRef<T | null>(null)
   const observerRef = useRef<ResizeObserver | null>(null)
@@ -46,13 +61,13 @@ export function useMeasuredHeight<T extends HTMLElement>(): [(node: T | null) =>
   const observe = useCallback((node: T) => {
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(entries => {
-      for (const entry of entries) {
-        setHeight(entry.target.getBoundingClientRect().height)
-      }
+      const apply = () => { for (const entry of entries) setHeight(measure(entry.target as T)) }
+      if (firstFromObserver) flushSync(apply)
+      else apply()
     })
     observer.observe(node)
     observerRef.current = observer
-  }, [])
+  }, [measure, firstFromObserver])
 
   const measuredRef = useCallback((node: T | null) => {
     observerRef.current?.disconnect()
@@ -62,9 +77,9 @@ export function useMeasuredHeight<T extends HTMLElement>(): [(node: T | null) =>
       setHeight(0)
       return
     }
-    setHeight(node.getBoundingClientRect().height)
+    if (!firstFromObserver || typeof ResizeObserver === 'undefined') setHeight(measure(node))
     observe(node)
-  }, [observe])
+  }, [observe, measure, firstFromObserver])
 
   useEffect(() => {
     if (nodeRef.current && !observerRef.current) observe(nodeRef.current)

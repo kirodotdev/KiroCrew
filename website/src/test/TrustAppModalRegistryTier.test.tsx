@@ -49,9 +49,8 @@ function renderModal(app: TrustAppTarget) {
 function expectConsentStepsIntact(dialog: HTMLElement) {
   const text = dialog.textContent ?? ''
   for (const key of [
-    `${K}.scope`, `${K}.intro`, `${K}.capability_python`, `${K}.capability_backend`,
-    `${K}.capability_shell`, `${K}.capability_note`, `${K}.source`, `${K}.not_reviewed`,
-    `${K}.install_outcome`, `${K}.install_on_cancel`, `${K}.revocable`,
+    `${K}.can_heading`, `${K}.capability_python`, `${K}.capability_backend`,
+    `${K}.capability_shell`, `${K}.source`, `${K}.not_reviewed`, `${K}.revocable`,
   ]) expect(text).toContain(key)
   expect(within(dialog).getByRole('button', { name: `${K}.confirm_install` })).toBeTruthy()
   expect(within(dialog).getByRole('button', { name: `${K}.cancel` })).toBeTruthy()
@@ -140,6 +139,16 @@ describe('TrustAppModal registry tier', () => {
     expect(within(dialog).queryByTestId('trust-app-registry-community')).toBeNull()
     expect(dialog.textContent).not.toContain(NOT_VETTED)
     expectConsentStepsIntact(dialog)
+  })
+})
+
+describe('TrustAppModal for a LOCAL install', () => {
+  it('claims no listing on the source line', () => {
+    const dialog = within(renderModal({ name: 'folder-app', displayName: 'Folder App', origin: 'local' }))
+    expect(dialog.getByText('appStoreSources.source')).toBeTruthy()
+    expect(dialog.getByText('appStoreSources.local')).toBeTruthy()
+    expect(dialog.getByText(`${K}.not_reviewed`)).toBeTruthy()
+    expect(dialog.queryByText(`${K}.source`)).toBeNull()
   })
 })
 
@@ -258,6 +267,10 @@ describe('useAppActions trust target tier', () => {
 
   it('carries no tier for a LOCAL install that shares a registry row name', () => {
     expect(targetFor('local').registryReview).toBeUndefined()
+  })
+
+  it('names no registry for a LOCAL install that shares a registry row name', () => {
+    expect(targetFor('local')._registry).toBeUndefined()
   })
 
   // The source badge and the not-vetted box must name the same registry, or

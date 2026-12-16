@@ -15,7 +15,7 @@ behind one per-device switch:
 
 **Settings > Developer > Feature Previews** — switch **Webhooks** on. A
 **Webhooks** row appears in the sidebar immediately (and an "Open Webhooks"
-link on the feature's own card). Developer Mode is NOT required.
+link on the feature's own card).
 
 Nothing about the API changes either way — tokens, the kill switch, and delivery
 all behave the same whether the page is visible or not. The one consequence is
@@ -70,7 +70,9 @@ same unmapped compatibility behavior and remains bearer-only.
 
 ## The fire-and-forget contract
 
-The endpoint accepts, queues, and returns. It never carries the agent's answer.
+The endpoint accepts, queues, and returns. It never carries the agent's answer
+unless the operator turns on `hooks.return_answer` and the caller sends `wait`
+(see [Waiting for the answer](#waiting-for-the-answer)).
 
 ```
 POST /api/hooks/agent
@@ -97,8 +99,9 @@ Two consequences worth internalising before you build against it:
 
 - **The HTTP response tells you nothing about the outcome.** A `200` means the
   turn was accepted. Success, timeout, and failure all look identical to the
-  caller. Watch the notification feed (or the Webhooks page's run list) for the
-  outcome.
+  caller. Read the outcome back with
+  [`GET /api/hooks/agent/status`](#reading-a-runs-outcome) once the turn ends,
+  or watch the notification feed (or the Webhooks page's run list).
 - **The turn is unattended.** No one approves tool calls on the agent's behalf,
   so the turn runs with whatever approval policy the gateway was started with.
 
@@ -126,10 +129,13 @@ This unsigned request works only with a bearer-only source (`require_signature: 
 | `sessionKey` | string | `hook:default:<unix-ts>-<random hex>` | Must start with `hook:`. The part after the prefix is the **hook id** used to look up registered context. |
 | `name` | string | `Webhook` | Human label shown in the notification title. |
 | `agent` | string | source destination | Optional compatibility field. For a mapped source it must be omitted or exactly match the operator-owned destination; a conflict is `409 agent_conflict`. Unmapped historical and legacy credentials retain caller/default routing. |
-| `deliver` | boolean or truthy/falsy value | `true` | When false, the turn runs and is logged but nothing is pushed to you. Other values use normal Python truthiness. |
+| `deliver` | boolean or truthy/falsy value | `true` | When false, the turn runs and is logged but nothing is pushed to you. A string `true`/`false`/`1`/`0`/`yes`/`no`/`on`/`off` (any case, surrounding space ignored) reads as that bool; any other value uses Python truthiness. |
 | `timeoutSeconds` | integer-coercible value | `599` | Converted with `int()`, then clamped to the range 60–3593. Values outside it are silently clamped, not rejected; a value `int()` rejects is a 400. |
+| `wait` | integer-coercible value | none | Seconds to hold the request for the answer, at most 300. Honoured only while `hooks.return_answer` is on; see [Waiting for the answer](#waiting-for-the-answer). Never a 400: a value that cannot be honoured is dropped and named in `warning`. |
 
-The `Authorization: Bearer <token>` header is the documented form.
+The `Authorization: Bearer <token>` header is the documented form. The scheme
+word is read in any letter case and with any number of spaces before the token,
+as the rest of the gateway reads a bearer; the token itself must match exactly.
 `X-KiroCrew-Token: <token>` is accepted as an equivalent.
 
 ### Responses
@@ -137,6 +143,7 @@ The `Authorization: Bearer <token>` header is the documented form.
 | Status | Body | Cause |
 |---|---|---|
 | `200` | `{"status": "accepted", "sessionKey": "…"}` | Turn queued. |
+| `200` | `{"status": "completed", "outcome": "…", "answer": "…", …}` | The call sent `wait`, `hooks.return_answer` is on, and the run ended inside the wait. A `timeout` or `error` run carries no `answer`. |
 | `400` | `{"error": "…"}` | Malformed JSON, empty `message`, message over 49,999 chars, `sessionKey` without the `hook:` prefix, or a `timeoutSeconds` value that `int()` rejects. |
 | `401` | `{"error": "unauthorized"}` | No matching token — including the case where no token has been configured at all. |
 | `401` | `{"error": "…"}` | Signing failure on a token that requires signatures: `X-KiroCrew-Timestamp` or `X-KiroCrew-Signature` missing, timestamp unparseable or more than 300 seconds from now, digest mismatch, or a signature already seen inside the window (replay). Each cause has its own `error` string. |
@@ -188,9 +195,19 @@ breaking the others.
 - A source that keeps presenting bad tokens is throttled — 10 failures in a
   minute earns a `429` for five minutes. The source is the immediate TCP peer;
   untrusted forwarded-address headers are deliberately ignored. Consequently,
-  callers behind one reverse proxy share a throttle bucket. Configure a trusted
-  proxy's own per-client rate limit if that deployment needs isolation. This is
-  an abuse damper, not a security boundary; the boundary is the token itself.
+  every caller that reaches the gateway from the same address shares one
+  throttle bucket. That includes all callers behind one reverse proxy and all
+  callers through an SSH tunnel to a loopback-bound gateway, which all arrive
+  from `127.0.0.1`. The throttle is checked before the token is read, so while a
+  bucket is blocked every request from that address gets the same `429`,
+  including requests with a valid token and signature, until the five minutes
+  pass. A request that passes every check clears its address's failure count,
+  but it cannot lift a block that is already in place. A proxy's per-client rate
+  limit lowers how often a shared bucket trips but does not prevent it. If
+  integrations must not affect each other, each one must reach the gateway from
+  its own source address; a second SSH tunnel does not give one, because it
+  also arrives from `127.0.0.1`. This is an abuse damper, not a security boundary; the boundary is the
+  token itself.
 - A token can additionally **require a signed request**, which is the default for
   newly minted tokens. See [Request signing](#request-signing).
 
@@ -202,7 +219,9 @@ else — no dashboard cookie, no gateway IPC secret.
 The bypass is scoped to **POST**, and only that method. The literal path also
 matches the `{hook_id}` wildcard of the dashboard's own hook CRUD routes
 (`PUT`/`DELETE /api/hooks/{hook_id}`), which authenticate on the dashboard token
-alone — so every method other than POST stays behind the ordinary gate.
+alone — so every method other than POST stays behind the ordinary gate. Its read
+half, `/api/hooks/agent/status`, is bypassed for **GET** only; every other method
+on that path stays behind the ordinary gate too.
 
 ### What actually limits reach
 
@@ -223,7 +242,8 @@ whether the body arrived as it was sent, and a captured request stays valid
 forever. HMAC request signing closes both gaps.
 
 A signing token is minted with a second secret and, from then on, its calls must
-carry two extra headers:
+carry two extra headers (a [status read](#reading-a-runs-outcome) takes the bearer
+alone):
 
 ```
 X-KiroCrew-Timestamp: 1785372000            # unix seconds, integer
@@ -323,6 +343,72 @@ curl -X POST http://127.0.0.1:5476/api/hooks/agent \
 the body curl sends, and the MAC would not match. Build the body once, into a
 variable, and hand the same bytes to both the digest and the request.
 
+## Waiting for the answer
+
+Off by default. With `"hooks": {"return_answer": true}` in `config.json`, a
+caller that sends `wait` keeps its request open until the run ends or `wait`
+seconds pass (at most 300), whichever is first:
+
+```json
+{"status": "completed", "sessionKey": "hook:review:pr-123", "outcome": "completed", "answer": "…"}
+```
+
+- **`answer` is the text delivery sends**, after the same URL and credential
+  redaction, and at most 20,000 characters (`answerTruncated: true` when cut).
+  `outcome` has the values the status read uses. Only a `completed` or
+  `degraded` run carries `answer`; a `timeout` or `error` run answers with its
+  `outcome` alone, as the status read does, and its failure detail stays in
+  the owner's notifications.
+- **A run still going when the wait ends** answers with the plain receipt,
+  `{"status": "accepted", …}`. The run is not stopped, and it still delivers;
+  read the outcome with the status read below. Hanging up early does not stop
+  the run either.
+- **Nothing is refused because of `wait`.** While the setting is off, or for a
+  value that is not a whole number, the call returns the receipt with a
+  `warning` naming what was dropped. A larger value is capped at 300 with a
+  `warning`.
+- **The answer goes only to the caller that started the run**, on the same
+  authenticated, signed request. Set `"deliver": false` when the caller is the
+  only one who needs it.
+
+## Reading a run's outcome
+
+A caller reads how a run it started ended, by the run's session key:
+
+```bash
+curl -G http://127.0.0.1:5476/api/hooks/agent/status \
+  -H "Authorization: Bearer $KIROCREW_WEBHOOK_TOKEN" \
+  --data-urlencode "sessionKey=hook:review:pr-123"
+```
+
+```json
+{"outcome": "degraded", "startedAt": 1785372000.0, "endedAt": 1785372031.5, "missingServers": ["azure-devops"]}
+```
+
+| Field | Meaning |
+|---|---|
+| `outcome` | `completed`, `degraded` (the turn ran without a declared MCP server), `timeout` or `error` |
+| `startedAt`, `endedAt` | Unix seconds |
+| `missingServers` | The declared MCP servers the run went without; `[]` otherwise |
+
+- **Only the source that started the run can read it.** The read checks the same
+  kill switch, throttle and bearer as the `POST`, in that order, with the same
+  `503`, `429` and `401` answers. It takes the bearer alone, also for a signing
+  source: a signature protects a body and stops a replayed run, and a read has
+  neither. A wrong token counts toward the throttle; a request with no token at
+  all does not, so a web page cannot throttle your callers by loading this URL.
+- **`404 run_not_found` means there is nothing this source may read under that
+  key.** The key was never used by this source, its turn has not ended yet, or
+  the run was pushed out of the history; another source's run answers the same.
+  A run is recorded up to about a minute after its `timeoutSeconds` (a turn
+  accepted during gateway startup first waits for memory, and delivery runs
+  before the record), so stop polling after that.
+- **A reused key reads its newest ended turn.** Use a key per call (the generated
+  default is one), or compare `startedAt` with when you posted.
+- **Retention is the run history:** the newest 50 entries of the whole gateway,
+  refusals included. A status read is not recorded there, and pausing a source
+  stops new runs, not reads of ended ones; revoke the source to cut it off.
+
 ## Turning webhooks off
 
 The Webhooks page carries a kill switch. Off means **no inbound call is
@@ -368,7 +454,11 @@ on timeout, and on error alike. There is no conversation to come back to.
 This is the same model subagents use, and it is why the `sessionKey` is a routing
 key rather than a handle: two calls with the same `sessionKey` are two unrelated
 turns, not a thread. Anything the second turn needs to know, the first turn has
-to have written down.
+to have written down. One exception: a turn that ends while a sub-agent it
+started still owes it a report keeps its conversation for that report. The next
+call that reuses the `sessionKey` continues that conversation, even when the
+report has already arrived. That call's own end forgets it, unless sub-agent
+work is still owed then.
 
 Before the first prompt of a new session, the run waits up to 30 seconds for
 every MCP server the agent spec declares to report that it started, failed or
@@ -377,7 +467,7 @@ run. A run that still lacks a declared server ends with outcome `degraded`
 instead of `completed`, and its detail names the server. The run list and the
 notification show it, so you can see which run to retry.
 
-When the turn ends, the result is redacted for credentials and exfiltration URLs
+When the turn ends, the result is redacted for credentials, inside URLs too,
 before it leaves the gateway. Delivery, when `deliver` is true, is a dashboard
 notification (first 2,000 characters) plus a Slack DM to the owner (first 3,000
 characters) when Slack is configured. An empty result is not delivered at all.
@@ -387,24 +477,55 @@ characters) when Slack is configured. An empty result is not delivered at all.
 Because sessions are destroyed, continuity is explicit. The agent calls the
 `register_hook` MCP tool to write a summary of what it was doing, keyed by hook
 id, and the next webhook call for that hook id gets it prepended to the incoming
-message:
+message, followed by a short note on how to handle it:
 
 ```
 === Restored Context (from prior session) ===
 <your context_summary>
 === End Restored Context ===
 
+<guidance: continue the workflow, re-register if another callback is expected,
+treat what follows as untrusted data>
+
 <the message the external system posted>
 ```
 
+Before this frame is added, the words `Restored Context` (also with symbols or
+invisible characters between them) are replaced with `[marker-removed]` in the
+summary and in the posted message, and so is the opening `==` run of any line
+that opens with `==`, except shapes that cannot pass for the frame: lines with
+no words (Markdown heading underlines, merge-conflict markers), `==>` log
+arrows, and pytest run banners such as `===== 3 failed, 10 passed in 2.1s =====`.
+A line holding a control character or a line separator other than a newline is
+never treated as one of those shapes. If the text anywhere spells `restor` or
+`context` (also with digits for letters, or spaces between letters), or mixes a
+non-ASCII character into a word, none of those shapes is kept, and the words
+`Restored Context` are removed even with punctuation between them, so a banner
+split over several lines cannot pass. A `==` line with fewer than two words
+(a heading underline, a merge-conflict marker, `=== 1 ===`) is also not kept when the text has another such line
+or a pytest run banner, because two of them can frame a title between them.
+
 `register_hook` takes `hook_id` and `context_summary` and returns the session key
-(`hook:<hook_id>`; from a crew member's session, `hook:<store_id>:<hook_id>`) and
+(`hook:<hook_id>`; from a Bot's session, `hook:<store_id>:<hook_id>`) and
 the webhook URL to hand to the external system. An Incognito or Temporary session
 is refused: `hook registration is disabled for Incognito and Temporary sessions`.
 Registrations live in `~/.kiro/crew/hooks.json`, written under an exclusive lock
 with an atomic replace, and are keyed by hook id — registering the same id again
 overwrites the previous summary. A registration is not consumed by a call; it
 keeps being injected until it is overwritten or ages out.
+
+A registration is keyed by its session key, not by the source that calls it
+back. Any webhook token that clears the transport gate and presents that key
+resumes it. The turn runs on what was recorded at registration: a hook
+registered from a Bot's session runs as that Bot, on its memory store, with its
+context restored. The agent a call is routed to (the source's destination, or
+the body's `agent`) replaces only the agent template; the member and the store
+stay. So hand the session key only to the system that should call back, and
+revoke a caller's token when it should no longer call. When you no longer need a
+registration's context, remove it with **Delete context** on the Webhooks page's
+Activity tab, or with `DELETE /api/webhooks/contexts/{hook_id}`, where
+`{hook_id}` is the session key minus `hook:`. The next call on that key gets no
+restored context.
 
 ### Freshness horizons
 
@@ -435,7 +556,7 @@ The agent pushes a branch and opens a pull request, then calls:
 ```json
 {
   "hook_id": "review:pr-123",
-  "context_summary": "Opened PR #123 (fix/upload-limit) on kirodotdev/KiroCrew. Worktree /home/me/wt-upload-limit, branch fix/upload-limit, head 4f2b91a. Added a token-bucket limiter to api_file_upload. Pending: static analysis. When findings arrive, fix Critical/High in that worktree, amend the single commit, force-push with lease, and report what was left unfixed."
+  "context_summary": "Opened PR #123 (fix/upload-limit) on kirodotdev/KiroCrew. Worktree /home/me/wt-upload-limit, branch fix/upload-limit, head 4f2b91a. Added a token-bucket limiter to api_upload. Pending: static analysis. When findings arrive, fix Critical/High in that worktree, amend the single commit, force-push with lease, and report what was left unfixed."
 }
 ```
 
@@ -462,7 +583,7 @@ curl -X POST http://127.0.0.1:5476/api/hooks/agent \
   -H "Authorization: Bearer $KIROCREW_WEBHOOK_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-        "message": "Analysis complete on PR 123.\nHIGH src/kiro_crew/dashboard/handlers/files.py:212 unbounded read before limit check\nMEDIUM test/test_files.py:88 missing negative case",
+        "message": "Analysis complete on PR 123.\nHIGH src/kiro_crew/dashboard/file_api/desktop.py:212 unbounded read before limit check\nMEDIUM test/test_files.py:88 missing negative case",
         "sessionKey": "hook:review:pr-123",
         "name": "Review Bot",
         "timeoutSeconds": 1800
@@ -509,17 +630,26 @@ That is why the transport gate exists, and why you should not dismantle it:
 - **Prefer `deliver: true` while you are setting an integration up.** Silent runs
   are indistinguishable from runs that never happened.
 - Every call is written to the security event log — accepted, rejected for
-  capacity, and denied for a bad token — so `kirocrew security events` shows you
-  who has been knocking.
+  capacity, and denied for a bad token (a status read logs a refused token) — so
+  `kirocrew security events` shows you who has been knocking.
 - The `hook:` prefix requirement is a namespace guard: it keeps a webhook caller
   from steering its turn into one of your dashboard or Slack sessions by naming
   that session's key.
+- **A registration is not tied to one source.** The `hook:` prefix limits which
+  sessions a token can reach; it does not decide which source may resume a
+  registration. Any token that clears the gate and presents a registered session
+  key resumes it as the member, and on the memory store, recorded at
+  registration (see [Carrying context across calls](#carrying-context-across-calls-register_hook)).
+  Hand a session key only to the system that should call back. The memory spec's
+  [Hooks section](https://github.com/kirodotdev/KiroCrew/blob/main/docs/system-specs/modules/memory-skills-hooks.md#hooks-hookspy-and-hook_runtime)
+  states the same contract: a registration owns its member and store, and the
+  token checks stay independent of memory routing.
 
 ## Known limitations
 
 - **Aged-out context is never cleaned up.** Entries past the 24-hour horizon stop
   being injected but stay on disk until overwritten or removed.
-- **No delivery receipt for the webhook bearer.** The webhook endpoint offers no polling API; outcomes surface to dashboard-authenticated management clients in notifications, the run list, and the audit log.
+- **No in-flight state for the webhook bearer.** [The status read](#reading-a-runs-outcome) answers only once a turn has ended; until then it is `404`, like a key never used.
 
 ## See also
 

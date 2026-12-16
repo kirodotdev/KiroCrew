@@ -23,6 +23,7 @@ import { anchorFromRange } from '../utils/selectionAnchor'
 import { paintAnnotationHighlight } from '../utils/annotationHighlight'
 import { useSelectionComposerAnchor } from '../hooks/useSelectionComposerAnchor'
 import { announceCommentsChanged, onCommentsChanged } from '../utils/artifactCommentsSync'
+import { usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import type { ArtifactComment } from '../types'
 
 import { i18nT } from '../i18n/t'
@@ -100,20 +101,24 @@ export function useArtifactDetailPageComments({
       ? (resolveSourcePos(range, root, sourceContent) ?? findCoords(sourceContent, raw) ?? findCoords(sourceContent, anchor))
       : (findCoords(sourceContent, raw) ?? findCoords(sourceContent, anchor))
     // Rendered-text offset of the selection start, in the same space the
-    // highlighter's indexTextNodes/rangeForAnchor use — pins the highlight to
+    // highlighter's indexTextNodes/rangesForAnchor use — pins the highlight to
     // THIS occurrence when the quote repeats (line/col drive the agent prompt;
     // the offset drives the visual anchor).
     // The box is about to take focus and collapse the selection: paint the
     // passage so the reader can still see what the open box is attached to.
     paintAnnotationHighlight(highlightOwner, range)
-    // prefix/suffix ride along: `rangeForAnchor` scores a repeated quote by its
+    // prefix/suffix ride along: `rangesForAnchor` scores a repeated quote by its
     // neighbours, so a comment on the second "beta" re-anchors to the second.
     return { anchor, line: coords?.line, column: coords?.column, prefix: derived.prefix, suffix: derived.suffix, startOffset: derived.startOffset, endOffset: derived.endOffset }
   }, [isMarkdown, sourceContent, previewRef])
 
-  const invalidateComments = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: ['artifact-comments', slug] })
-  }, [queryClient, slug])
+  const invalidateCommentsOf = useCallback((forSlug: string) => {
+    queryClient.invalidateQueries({ queryKey: ['artifact-comments', forSlug] })
+  }, [queryClient])
+  const invalidateComments = useCallback(() => invalidateCommentsOf(slug), [invalidateCommentsOf, slug])
+  // The artifact on screen now, for a write that settles after the route moved on.
+  const slugRef = useRef(slug)
+  useEffect(() => { slugRef.current = slug }, [slug])
   // Last failed comment write (post/reply/resolve/review/reopen/delete/edit).
   // Rendered via ErrorNotice near the top of the page; cleared by the next
   // successful write or by dismissal.
@@ -129,11 +134,16 @@ export function useArtifactDetailPageComments({
   // show in the other until staleness (~30s). Announce every local mutation
   // and refetch on announcements from other windows — comments mirror
   // immediately in both directions.
-  const invalidateAndAnnounce = useCallback(() => {
-    setCommentActionError(null)
-    invalidateComments()
-    announceCommentsChanged(slug)
-  }, [invalidateComments, slug])
+  // A pending write is handed the LATEST options on every render, so a settle callback
+  // that read `slug` would act on the artifact on screen when the write settles. Each write
+  // records the artifact it started on (`onMutate`) and settles on that one.
+  const startedOn = () => slug
+  const invalidateAndAnnounce = useCallback((forSlug: string) => {
+    if (slugRef.current === forSlug) setCommentActionError(null)
+    invalidateCommentsOf(forSlug)
+    announceCommentsChanged(forSlug)
+  }, [invalidateCommentsOf])
+  const settledOk = (_data: unknown, _vars: unknown, forSlug: string) => invalidateAndAnnounce(forSlug)
   useEffect(() => {
     if (!slug) return
     return onCommentsChanged(slug, invalidateComments)
@@ -144,53 +154,59 @@ export function useArtifactDetailPageComments({
   // invalidation is centralized. Errors invalidate locally only (safety-net
   // refetch) — a failed mutation didn't change server state, so there's
   // nothing for other windows to sync.
-  const onMutErr = useCallback((e: unknown) => {
-    setCommentActionError((errMessage(e) || i18nT('components.errorBoundary.something_went_wrong')))
-    invalidateComments()
-  }, [invalidateComments])
+  const onMutErr = useCallback((e: unknown, forSlug: string) => {
+    if (slugRef.current === forSlug) setCommentActionError((errMessage(e) || i18nT('components.errorBoundary.something_went_wrong')))
+    invalidateCommentsOf(forSlug)
+  }, [invalidateCommentsOf])
+  const settledErr = (e: unknown, _vars: unknown, forSlug: string | undefined) => onMutErr(e, forSlug ?? slug)
   const postCommentMut = useMutation({
     mutationFn: (vars: { text: string; scope?: string; anchor?: object }) => api.postArtifactComment(slug, vars),
-    onSuccess: invalidateAndAnnounce, onError: onMutErr,
+    onMutate: startedOn, onSuccess: settledOk, onError: settledErr,
   })
   // The composer's own post: its refusal is reported INSIDE the box (text kept,
   // retry offered), so it does not also raise the page's failure banner — one
   // failure, one notice, and the raw server reason stays out of the page.
   const postAnchoredMut = useMutation({
     mutationFn: (vars: { text: string; scope?: string; anchor?: object }) => api.postArtifactComment(slug, vars),
-    onSuccess: invalidateAndAnnounce, onError: invalidateComments,
+    onMutate: startedOn, onSuccess: settledOk, onError: (_e, _vars, forSlug) => invalidateCommentsOf(forSlug ?? slug),
   })
   const replyCommentMut = useMutation({
     mutationFn: (vars: { parentId: string; text: string }) => api.replyArtifactComment(slug, vars.parentId, { text: vars.text }),
-    onSuccess: (_d: unknown, vars: { parentId: string; text: string }) => {
+    onMutate: startedOn,
+    onSuccess: (_d: unknown, vars: { parentId: string; text: string }, forSlug: string) => {
       // The reply itself succeeded — announce it immediately so other windows
       // mirror it, regardless of what the follow-up reopen does.
-      invalidateAndAnnounce()
+      invalidateAndAnnounce(forSlug)
       // Replying to a resolved thread auto-reopens it. A second
       // announce picks up the status change; a reopen failure only refetches
-      // locally (the reply was already announced above).
-      const parent = durableComments.find(c => c.id === vars.parentId)
+      // locally (the reply was already announced above). Once the page moved on, the
+      // thread is read from the cache of the artifact the reply was made on.
+      const thread = slugRef.current === forSlug
+        ? durableComments
+        : queryClient.getQueryData<{ comments: ArtifactComment[] }>(['artifact-comments', forSlug])?.comments ?? []
+      const parent = thread.find(c => c.id === vars.parentId)
       if (parent && parent.status === 'resolved') {
-        api.reopenComment(slug, vars.parentId).then(invalidateAndAnnounce).catch(onMutErr)
+        api.reopenComment(forSlug, vars.parentId).then(() => invalidateAndAnnounce(forSlug)).catch(e => onMutErr(e, forSlug))
       }
     },
-    onError: onMutErr,
+    onError: settledErr,
   })
-  const resolveCommentMut = useMutation({ mutationFn: (id: string) => api.resolveComment(slug, id), onSuccess: invalidateAndAnnounce, onError: onMutErr })
-  const markReviewCommentMut = useMutation({ mutationFn: (id: string) => api.markCommentReview(slug, id), onSuccess: invalidateAndAnnounce, onError: onMutErr })
-  const reopenCommentMut = useMutation({ mutationFn: (id: string) => api.reopenComment(slug, id), onSuccess: invalidateAndAnnounce, onError: onMutErr })
-  const removeCommentMut = useMutation({ mutationFn: (id: string) => api.deleteArtifactComment(slug, id), onSuccess: invalidateAndAnnounce, onError: onMutErr })
-  const editCommentMut = useMutation({ mutationFn: (vars: { id: string; text: string }) => api.editArtifactComment(slug, vars.id, { text: vars.text }), onSuccess: invalidateAndAnnounce, onError: onMutErr })
+  const resolveCommentMut = useMutation({ mutationFn: (id: string) => api.resolveComment(slug, id), onMutate: startedOn, onSuccess: settledOk, onError: settledErr })
+  const markReviewCommentMut = useMutation({ mutationFn: (id: string) => api.markCommentReview(slug, id), onMutate: startedOn, onSuccess: settledOk, onError: settledErr })
+  const reopenCommentMut = useMutation({ mutationFn: (id: string) => api.reopenComment(slug, id), onMutate: startedOn, onSuccess: settledOk, onError: settledErr })
+  const removeCommentMut = useMutation({ mutationFn: (id: string) => api.deleteArtifactComment(slug, id), onMutate: startedOn, onSuccess: settledOk, onError: settledErr })
+  const editCommentMut = useMutation({ mutationFn: (vars: { id: string; text: string }) => api.editArtifactComment(slug, vars.id, { text: vars.text }), onMutate: startedOn, onSuccess: settledOk, onError: settledErr })
 
   // Doc-level add (from the sidebar) — works for ALL kinds, including
   // HTML/widget where in-iframe text selection isn't reachable.
   const addDocComment = useCallback((text: string) => {
     // A DOCUMENT-level comment needs no text selection, so unlike the anchored
     // path it can be left on an empty document -- and it must still count as
-    postCommentMut.mutate({ text, scope: 'private' })
+    return postCommentMut.mutateAsync({ text, scope: 'private' }).then(() => true, () => false)
   }, [postCommentMut])
 
   const replyComment = useCallback((parentId: string, text: string) => {
-    replyCommentMut.mutate({ parentId, text })
+    return replyCommentMut.mutateAsync({ parentId, text }).then(() => true, () => false)
   }, [replyCommentMut])
 
   const resolveComment = useCallback((id: string) => { resolveCommentMut.mutate(id) }, [resolveCommentMut])
@@ -200,7 +216,7 @@ export function useArtifactDetailPageComments({
   const reopenComment = useCallback((id: string) => { reopenCommentMut.mutate(id) }, [reopenCommentMut])
 
   const removeComment = useCallback((id: string) => { removeCommentMut.mutate(id) }, [removeCommentMut])
-  const editComment = useCallback((id: string, text: string) => { editCommentMut.mutate({ id, text }) }, [editCommentMut])
+  const editComment = useCallback((id: string, text: string) => editCommentMut.mutateAsync({ id, text }).then(() => true, () => false), [editCommentMut])
 
   return {
     commentable, resolveSelectionAnchor, invalidateComments, commentActionError, setCommentActionError,
@@ -241,10 +257,15 @@ export function useArtifactDetailPageComposer({
   const quoteOf = useCallback((a: PendingAnchor) => a.anchor, [])
   const quoteOnly = useCallback((anchor: string): PendingAnchor => ({ anchor }), [])
   // A composer post refused after its box was closed: the page's comment
-  // failure banner says so (the draft waits in the store).
+  // failure banner says so (the draft waits in the store). The notice names a passage of
+  // the artifact the post was made on, and the post's own submit holds this callback, so
+  // its `slug` is that artifact: once the route moved on, the notice is not shown.
+  const slugRef = useRef(slug)
+  useEffect(() => { slugRef.current = slug }, [slug])
   const onRefusedAfterClose = useCallback((quote: string) => {
+    if (slugRef.current !== slug) return
     setCommentActionError(i18nT('components.selectionToolbar.comment_post_failed_closed', { quote }))
-  }, [setCommentActionError])
+  }, [setCommentActionError, slug])
   // The shared composer wiring (pending/staged anchors, external selection,
   // highlight, draft mirror + guard). The draft store is per artifact, per
   // passage — the same record the side panel uses for this artifact, so a draft
@@ -252,10 +273,22 @@ export function useArtifactDetailPageComposer({
   // switch unmount the toolbar (and the box with it), so both run
   // `guardCommentDraft` first — in the draft's own words, since "unsaved
   // changes" would read as file edits at risk.
+  // The anchor of the last post that SUCCEEDED, bumped per post: a code block
+  // clears the line range that post was made on (see useArtifactCodeComments).
+  // Taken from the post itself, so a draft the composer kept, a refused post,
+  // or someone else's comment never counts.
+  const [lastPosted, setLastPosted] = useState<{ startOffset: number; quote: string; seq: number } | null>(null)
+  const submitAndRecord = useCallback((text: string, pending: PendingAnchor) => submitAnchored(text, pending).then(ok => {
+    if (ok && pending.startOffset != null && pending.anchor) {
+      const { startOffset, anchor: quote } = pending
+      setLastPosted(p => ({ startOffset, quote, seq: (p?.seq ?? 0) + 1 }))
+    }
+    return ok
+  }), [submitAnchored])
   const {
     selectionComposer, iframeSelection, stageIframeSelection, clearSelectionState, guardCommentDraft, hasCommentDraft,
   } = useSelectionComposerAnchor<PendingAnchor>({
-    resolveDomAnchor: resolveSelectionAnchor, quoteOf, quoteOnly, submit: submitAnchored,
+    resolveDomAnchor: resolveSelectionAnchor, quoteOf, quoteOnly, submit: submitAndRecord,
     draftKey: `mc-artifact-composer-draft:${slug}`, confirmDiscard: confirmDiscardDraft, onRefusedAfterClose,
   })
   // Navigating between artifacts drops any anchor of the departing document.
@@ -274,12 +307,33 @@ export function useArtifactDetailPageComposer({
   // cost, accepted by the owner: if the create then fails, the discarded draft
   // is gone even though the page stayed.
   const sidebarDraftDirtyRef = useRef(false)
-  const onSidebarDraftDirtyChange = useCallback((dirty: boolean) => { sidebarDraftDirtyRef.current = dirty }, [])
   // The floating thread popover's reply and edit boxes count the same way; a
   // confirmed discard closes the popover, which drops its text.
   const threadDraftDirtyRef = useRef(false)
-  const onThreadDraftDirtyChange = useCallback((dirty: boolean) => { threadDraftDirtyRef.current = dirty }, [])
+  // Both refs as state, for the browser Back guard, which must know before any gesture.
+  const [sidebarDraftAtStake, setSidebarDraftAtStake] = useState(false)
+  const syncSidebarDraftStake = useCallback(() => {
+    setSidebarDraftAtStake(sidebarDraftDirtyRef.current || threadDraftDirtyRef.current)
+  }, [])
+  const onSidebarDraftDirtyChange = useCallback((dirty: boolean) => {
+    sidebarDraftDirtyRef.current = dirty
+    syncSidebarDraftStake()
+  }, [syncSidebarDraftStake])
+  const onThreadDraftDirtyChange = useCallback((dirty: boolean) => {
+    threadDraftDirtyRef.current = dirty
+    syncSidebarDraftStake()
+  }, [syncSidebarDraftStake])
   const [sidebarDiscardSignal, setSidebarDiscardSignal] = useState(0)
+  const discardSidebarDrafts = useCallback(() => {
+    if (sidebarDraftDirtyRef.current) {
+      sidebarDraftDirtyRef.current = false
+      setSidebarDiscardSignal((n) => n + 1)
+    }
+    if (threadDraftDirtyRef.current) {
+      threadDraftDirtyRef.current = false
+      setOpenThread(null)
+    }
+  }, [])
   const [composerResetNonce, setComposerResetNonce] = useState(0)
   // The remount lands on the next commit; until then the hook still reports
   // the discarded box as dirty, which must not count as a new draft.
@@ -288,17 +342,7 @@ export function useArtifactDetailPageComposer({
   const discardDraftsBeforeLeaving = useCallback((): Promise<boolean> => new Promise((resolve) => {
     const sidebar = sidebarDraftDirtyRef.current || threadDraftDirtyRef.current
     const composer = hasCommentDraft() && !composerDiscardPendingRef.current
-    const discardSidebar = () => {
-      if (!sidebar) return
-      if (sidebarDraftDirtyRef.current) {
-        sidebarDraftDirtyRef.current = false
-        setSidebarDiscardSignal((n) => n + 1)
-      }
-      if (threadDraftDirtyRef.current) {
-        threadDraftDirtyRef.current = false
-        setOpenThread(null)
-      }
-    }
+    const discardSidebar = () => { if (sidebar) discardSidebarDrafts() }
     if (composer) {
       // One prompt covers both: the hook asks and clears the composer's slot.
       let ok = false
@@ -326,7 +370,17 @@ export function useArtifactDetailPageComposer({
     } else {
       resolve(true)
     }
-  }), [confirmDiscardDraft, guardCommentDraft, hasCommentDraft, clearSelectionState])
+  }), [confirmDiscardDraft, guardCommentDraft, hasCommentDraft, clearSelectionState, discardSidebarDrafts])
+  // Leaving loses the sidebar's and the popover's unsent text, opening another
+  // artifact included (both mount fresh for it), so a shell exit asks first, as
+  // the editor's buffer does, and is repeated after a discard. The composer's
+  // draft waits under its artifact's key, so it is not asked about here.
+  useRegisterNavigationLeaveGuard(() => {
+    if (!sidebarDraftDirtyRef.current && !threadDraftDirtyRef.current) return true
+    void confirmDiscardDraft().then((ok) => { if (ok) discardSidebarDrafts() })
+    return false
+  })
+  usePublishNavigationStake(sidebarDraftAtStake)
   const guardSendToSession = useCallback((proceed: (recheck: (go: () => void) => void) => void | Promise<void>) => {
     if (popout) { void proceed((go) => go()); return }
     void (async () => {
@@ -360,7 +414,7 @@ export function useArtifactDetailPageComposer({
   return {
     selectionComposer, iframeSelection, clearSelectionState, guardCommentDraft, onSidebarDraftDirtyChange,
     onThreadDraftDirtyChange, sidebarDiscardSignal, composerResetNonce, guardSendToSession, selectionActions,
-    handleIframeSelect, openThread, setOpenThread,
+    handleIframeSelect, stageIframeSelection, openThread, setOpenThread, lastPosted,
   }
 }
 

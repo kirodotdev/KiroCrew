@@ -10,9 +10,8 @@ unreadable result means — makes the copies agree by luck rather than by
 structure. This module is the one owner of the
 COUNTING. Every caller keeps its own POLICY about what the counts mean,
 because the surfaces intentionally disagree: the update check offers only a
-fast-forward, the apply precondition refuses only true divergence, the CLI
-refuses to reset even an ahead-only checkout, and the papyrus status panel
-merely displays the distance.
+fast-forward, the apply precondition refuses only true divergence, and the
+CLI refuses to reset even an ahead-only checkout.
 
 The one property no caller may lose: **failure is never (0, 0)**. A count
 that cannot be read returns :class:`DivergenceUnreadable`, a distinct type,
@@ -28,8 +27,8 @@ Three call shapes are deliberate, not redundancy:
   update`` CLI path that runs with no event loop.
 * :func:`divergence_count_args` + :func:`parse_divergence_counts` — the raw
   argv and the parser, for a caller that must spawn through its own hardened
-  runner (papyrus routes every git call through its sandbox chokepoint with
-  config-override pins, and counting through this module's spawns would
+  runner (one that routes every git call through its sandbox chokepoint with
+  config-override pins, where counting through this module's spawns would
   bypass that). The primitives keep the fragile details here even when the
   spawn cannot be.
 """
@@ -41,6 +40,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from kiro_crew.platform_compat import kill_and_reap
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 #: Wall-clock ceiling for the count. ``rev-list`` walks local objects only —
@@ -112,18 +112,29 @@ def parse_divergence_counts(output: str) -> DivergenceCounts | None:
 
 
 async def count_divergence(
-    repo: str | Path, upstream: str, *, timeout: float = DIVERGENCE_TIMEOUT_SEC
+    repo: str | Path,
+    upstream: str,
+    *,
+    timeout: float = DIVERGENCE_TIMEOUT_SEC,
+    git: str = "git",
+    env: dict[str, str] | None = None,
 ) -> DivergenceCounts | DivergenceUnreadable:
     """Count HEAD's divergence from *upstream* in *repo*, off the event loop.
 
     stderr is discarded: the async callers are HTTP handlers whose responses
     carry their own machine-readable codes, so git's message has no reader.
+
+    *env* is the environment the caller's OWN git commands use. An update path
+    that strips ``GIT_DIR`` and its siblings for its reset must count with the
+    same env, or an inherited redirect makes the guard judge another repository.
+    *git* is the binary to run; a hardened caller passes its trusted git.
     """
     try:
         proc = await asyncio.create_subprocess_exec(
-            "git",
+            git,
             *divergence_count_args(upstream),
             cwd=repo,
+            env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
@@ -136,12 +147,15 @@ async def count_divergence(
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
-        await proc.communicate()
+        # Tree kill and a bounded reap: a bare kill() reaches only the process we
+        # started (on Windows, the cmd\git.exe launcher), and an unbounded
+        # communicate() then waits for any child of it still holding the pipe.
+        await kill_and_reap(proc)
         return DivergenceUnreadable(UNREADABLE_TIMEOUT, detail=f"timed out after {timeout:g}s")
+    except asyncio.CancelledError:
+        # A cancelled caller (a gateway shutdown) must not leave git running.
+        await kill_and_reap(proc)
+        raise
     if proc.returncode != 0:
         return DivergenceUnreadable(UNREADABLE_GIT_FAILED)
     text = out.decode(errors="replace")
@@ -152,7 +166,11 @@ async def count_divergence(
 
 
 def count_divergence_sync(
-    repo: str | Path, upstream: str, *, timeout: float = DIVERGENCE_TIMEOUT_SEC
+    repo: str | Path,
+    upstream: str,
+    *,
+    timeout: float = DIVERGENCE_TIMEOUT_SEC,
+    env: dict[str, str] | None = None,
 ) -> DivergenceCounts | DivergenceUnreadable:
     """Blocking :func:`count_divergence`, for CLI paths with no event loop.
 
@@ -165,6 +183,7 @@ def count_divergence_sync(
         result = subprocess.run(
             ["git", *divergence_count_args(upstream)],
             cwd=repo,
+            env=env,  # see count_divergence
             capture_output=True,
             timeout=timeout,
             **UTF8_TEXT,

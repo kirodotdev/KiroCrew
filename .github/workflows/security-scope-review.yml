@@ -53,6 +53,115 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ── Stage 0: the review diff, built where there is nothing to reach ──────────
+  # The diff `generate`'s model reads comes from .github/scripts/review_diff.py,
+  # which omits the body of a whole-file deletion off the security-relevant
+  # paths and of a locale catalog hunk that removes lines and adds none. That
+  # is a Python program, and `generate` holds the Bedrock credential
+  # and runs none, so it is built HERE and crosses to `generate` as an artifact.
+  # This job holds `contents: read` and nothing else: no `id-token`, so no AWS
+  # assume is possible, and no write scope. It runs the builder's BASE commit
+  # blob, never the checkout's copy, for the reason every review lane does.
+  #
+  # The scope is resolved in `generate`, so this job cannot know it and builds
+  # the diff for every same-repo event Dependabot did not open. Its failure must
+  # cost exactly what a failed prefetch costs, no more: `continue-on-error` keeps
+  # a failed build from reddening the run, and `generate` runs whatever this job
+  # concluded (`!cancelled()`), so it still resolves the scope and the human
+  # override itself and its download fails closed exactly where the diff is
+  # read. A change outside the surface, a Dependabot PR and an accepted override
+  # read no diff, so a failed build leaves them as they were.
+  diff:
+    name: Security scope diff (no credential)
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]'
+    # On the label alongside `validate` and `publish`, the lane's other jobs that
+    # hold no credential. Label rather than `group:` for the reason `generate`
+    # gives.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    continue-on-error: true
+    # A full-history checkout on the runner fleet can take most of fifteen
+    # minutes even with the blobless filter below; 20 leaves headroom.
+    timeout-minutes: 20
+    steps:
+      # The trusted BASE, as in `generate`: the head arrives as objects only and
+      # is never checked out, so no file the pull request commits lands here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          # Full history: the three-dot range below needs the merge-base.
+          fetch-depth: 0
+          # Blobless: every commit still arrives and the checked-out tree is
+          # complete; git fetches older blobs on demand instead of downloading
+          # every historical blob up front.
+          filter: blob:none
+          persist-credentials: false
+
+      # The same three-dot range `generate` resolves the review scope over, read
+      # as data and never applied or executed.
+      - name: Build the review diff (base-owned builder, data only)
+        id: build
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PATCH: ${{ runner.temp }}/authentic.patch
+        run: |
+          set -uo pipefail
+          # `git diff` needs the OBJECTS. This workspace is the BASE checkout, so
+          # fetch-depth: 0 supplies the base history and the head is fetched here.
+          for sha in "$BASE_SHA" "$HEAD_SHA"; do
+            if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$sha" || true
+            fi
+          done
+          if ! git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
+            echo "::error::head SHA $HEAD_SHA not present after fetch; failing closed."
+            exit 1
+          fi
+          # From the base branch the checkout fetched, not base.sha, which can predate
+          # a rebased branch's base; base.sha stays the builder's source.
+          diff_base="$(git rev-parse --verify -q "refs/remotes/origin/$BASE_REF^{commit}")" || diff_base="$BASE_SHA"
+          rm -f "$PATCH"
+          builder=.github/scripts/review_diff.py
+          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- "$builder")"; then
+            echo "::error::Could not read the base commit's tree ($BASE_SHA) for $builder; failing closed."
+            exit 1
+          elif [ -n "$listed" ]; then
+            staged="$(mktemp -d "$RUNNER_TEMP/review-diff.XXXXXX")/review_diff.py"
+            git show "$BASE_SHA:.github/scripts/review_diff.py" > "$staged" \
+              && python3 "$staged" --base-commit "$BASE_SHA" "$diff_base...$HEAD_SHA" > "$PATCH" \
+              || { echo "::error::The base-owned review diff builder failed; failing closed."; exit 1; }
+          else
+            echo "::warning::$builder is absent on the base commit ($BASE_SHA); handing over the raw diff (bootstrap for the pull request that introduces it)."
+            if git --attr-source="$BASE_SHA" rev-parse --verify -q "$BASE_SHA^{commit}" > /dev/null 2>&1; then
+              git --attr-source="$BASE_SHA" diff --no-color "$diff_base...$HEAD_SHA" > "$PATCH" \
+                || { echo "::error::git diff failed; failing closed."; exit 1; }
+            else
+              echo "::warning::This git cannot read attributes from the base commit; diffing every file as text."
+              git diff --no-color "$diff_base...$HEAD_SHA" --text --no-textconv --no-ext-diff > "$PATCH" \
+                || { echo "::error::git diff failed; failing closed."; exit 1; }
+            fi
+          fi
+          echo "Built the review diff ($(wc -c < "$PATCH") bytes)."
+
+      # The diff of a pull request whose page already shows it, so the artifact
+      # discloses nothing new. `generate` downloads it under RUNNER_TEMP and
+      # applies the size and empty-diff refusals there. Only a build that
+      # finished uploads: a failed one leaves `generate` nothing to download,
+      # which is the fail-closed answer, never a partial patch.
+      - name: Upload the review diff
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: security-scope-diff
+          path: ${{ runner.temp }}/authentic.patch
+          if-no-files-found: error
+          retention-days: 1
+
   # ── Stage 1 of 4: the model's half ───────────────────────────────────────────
   # Proposes candidates and emits the review. Publishes no verdict and no comment:
   # both belong to the deterministic stages below.
@@ -78,20 +187,88 @@ jobs:
     # comment at the fence's definition already names as a known weakness of
     # a hardcoded path. Revisit once the fence itself is CodeBuild-portable
     # (an expression, not a literal path) rather than routing this job before
-    # that lands.
-    runs-on: ubuntu-latest
+    # that lands. The larger-runner group is a different destination from the
+    # fleet, so this exclusion stands unchanged; the fork lane already runs
+    # this identical fence on this same group.
+    #
+    # Of the jobs in either lane, only `generate` holds `id-token: write`, so
+    # only `generate` assumes the Bedrock role. `diff`, `generate` and `publish`
+    # have no `paths:` filter, so every same-repo pull-request event that is not
+    # superseded draws three jobs from this definition's cap (two for
+    # Dependabot), which the review lanes also draw on.
+    #
+    # Targeted by LABEL, not `group:`: this workflow fires on `pull_request`,
+    # so a contributor's own fork runs it in a repository no organization
+    # group admits.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    # `!cancelled()`, not the implicit `success()`: `diff` is skipped on a fork or
+    # Dependabot PR and may fail, and this job must still resolve the scope and
+    # the override in both cases, exactly as it does with nothing upstream.
+    needs: diff
+    if: ${{ !cancelled() }}
     # OIDC for Bedrock, and read-only on the PR: this stage proposes candidates and
     # posts nothing.
     permissions:
       contents: read
       pull-requests: read
       id-token: write
-    timeout-minutes: 30
+    # 30 for the review itself, plus the 20-minute rate-limit wait the
+    # `Resolve human override` read may spend.
+    timeout-minutes: 50
     outputs:
       in_scope: ${{ steps.scope.outputs.in_scope }}
       override: ${{ steps.human_override.outputs.active }}
       override_actor: ${{ steps.human_override.outputs.actor }}
     steps:
+      # Measurement only: counts this job's GitHub API calls by kind so the
+      # shared GITHUB_TOKEN quota can be attributed per workflow. Every later
+      # `gh` resolves to a shim that appends one line to a counter file and
+      # then `exec`s the real gh with the same arguments, so arguments,
+      # stdin, stdout, stderr and exit code are the real gh's own. A counter
+      # that cannot be installed or written is skipped; it never fails the job.
+      # Pinned identical in every job by test_gh_call_counter.py.
+      - name: Count GitHub API calls (measurement only)
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        run: |
+          real="$(command -v gh || true)"
+          dir="$RUNNER_TEMP/gh-call-count"
+          if [ -z "$real" ] || [ "$real" = "$dir/gh" ]; then exit 0; fi
+          mkdir -p "$dir" && : > "$dir/calls" || exit 0
+          {
+            echo '#!/usr/bin/env bash'
+            printf 'REAL_GH=%q\n' "$real"
+            printf 'COUNT_FILE=%q\n' "$dir/calls"
+            cat <<'SHIM'
+          # Kinds follow gh 2.103 at github.com/cli/cli: `api` is one REST
+          # request (`--paginate` one per page, so it is also tallied apart),
+          # `api graphql` one GraphQL request, `pr comment` a GraphQL lookup
+          # plus a GraphQL addComment, `pr view` and `label list` GraphQL,
+          # `label create` REST. `api rate_limit` costs no quota. Anything
+          # else is `other`, counted but unclassified.
+          {
+            kind=other n=1
+            case "${1-} ${2-}" in
+              "api rate_limit" | "api /rate_limit") kind=free ;;
+              api\ *)
+                kind=rest
+                for arg in "${@:2}"; do
+                  case "$arg" in
+                    graphql) kind=graphql ;;
+                    --paginate) printf 'paginate 1\n' >> "$COUNT_FILE" ;;
+                  esac
+                done
+                ;;
+              "pr comment") kind=graphql n=2 ;;
+              "pr view" | "label list") kind=graphql ;;
+              "label create") kind=rest ;;
+            esac
+            printf '%s %s\n' "$kind" "$n" >> "$COUNT_FILE"
+          } 2> /dev/null
+          exec "$REAL_GH" "$@"
+          SHIM
+          } > "$dir/gh" && chmod 755 "$dir/gh" && echo "$dir" >> "$GITHUB_PATH" || true
+
       # persist-credentials:false stops actions/checkout from writing the
       # GITHUB_TOKEN into .git/config, where the agentic reviewer -- which reads
       # untrusted PR diff content -- could otherwise read and leak it. `git diff`
@@ -116,10 +293,14 @@ jobs:
           # applied -- the posture fork-security-scope-review.yml has always run,
           # which also ends the last trust-posture divergence between the two lanes.
           ref: ${{ github.event.pull_request.base.sha }}
-          # Full history: `git show` must reach the BASE tree for the contract, the
-          # scope resolver diffs base...head, and the prefetch below needs both
-          # objects -- a shallow base clone has neither.
+          # Full history: `git show` must reach the BASE tree for the contract, and
+          # the scope resolver diffs base...head, which needs both objects -- a
+          # shallow base clone has neither.
           fetch-depth: 0
+          # Blobless: every commit still arrives and the checked-out tree is
+          # complete; git fetches older blobs on demand instead of downloading
+          # every historical blob up front.
+          filter: blob:none
           persist-credentials: false
 
       # The surface list, and the maintainer escape from it. A tightening that
@@ -131,6 +312,7 @@ jobs:
         if: github.event.pull_request.head.repo.full_name == github.repository
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           FORCED: ${{ contains(github.event.pull_request.labels.*.name, 'security-scope-review') }}
         run: |
@@ -159,9 +341,12 @@ jobs:
             fi
           done
           # The same surface Denial Differential gates, plus this lane's own three
-          # inputs. That lane's `paths:` also names its own workflow file; the
-          # analogue here is this file, which is named below. Another LANE's workflow file
-          # stays out -- a change to it is not a tightening of anything.
+          # inputs, which this lane reads from the base commit. No workflow file is
+          # on it, this one included, though Denial Differential's `paths:` names
+          # its own. On `pull_request` the lane runs the head's copy of this file,
+          # so listing it only has an edit judge itself, and an edit that tightens
+          # nothing leaves the model nothing to propose: `validate` refuses that
+          # empty candidate file by design (exit 2), which would red every such head.
           #
           # THE FORK LANE READS THIS ARRAY OUT OF THIS FILE, at the base commit, so
           # the two lanes resolve one list rather than two that drift. That is why
@@ -183,18 +368,21 @@ jobs:
             'scripts/scope_candidates.py'
             'scripts/scope_redact.py'
             '.github/review-prompts/security-scope.md'
-            '.github/workflows/security-scope-review.yml'
           )
           # SCOPE-SURFACE-END
           # `|| true` on this diff was the same defect one layer down: a git
           # failure produced an empty `touched`, which the `else` writes as
           # `in_scope=false` -- "measured, nothing here" over a run that measured
           # nothing. Keep the status separate from the output, and say which it was.
+          #
+          # The range starts where `diff`'s build starts it, at the base branch as
+          # the checkout fetched it, for the reason given there.
+          diff_base="$(git rev-parse --verify -q "refs/remotes/origin/$BASE_REF^{commit}")" || diff_base="$BASE_SHA"
           rc=0
-          touched="$(git diff --name-only "$BASE_SHA...$HEAD_SHA" -- \
+          touched="$(git diff --name-only "$diff_base...$HEAD_SHA" -- \
             ${surface[@]+"${surface[@]}"} 2>&1)" || rc=$?
           if [ "$rc" -ne 0 ]; then
-            echo "::error::could not diff $BASE_SHA...$HEAD_SHA against the review surface, so whether this change touches it is unknown. Failing closed rather than answering \`false\`. git said: $touched"
+            echo "::error::could not diff $diff_base...$HEAD_SHA against the review surface, so whether this change touches it is unknown. Failing closed rather than answering \`false\`. git said: $touched"
             exit 1
           fi
           if [ -n "$touched" ]; then
@@ -226,18 +414,44 @@ jobs:
           # string as "no override recorded" re-gates a verdict a human has
           # already cleared, so absorb the transient case here and fail CLOSED
           # on a read that never succeeds.
+          #
+          # A read refused by a spent API rate limit waits for the reset, not a
+          # second: the limit resets hourly, and a run that fails here leaves a
+          # `failure` the same-repo per-head floor then keeps for this head.
+          # As in .github/actions/gh-rate-limit: until the REST `core` reset
+          # that `gh api rate_limit` (no quota) reports, 60s when core is not
+          # spent (a secondary limit), at most 1200s in all; a later reset
+          # fails closed.
+          rl_waited=0
+          wait_out_rate_limit() {
+            grep -qi 'rate limit' "$1" || return 1
+            local reset delay
+            reset="$(gh api rate_limit --jq '.resources.core | select(.remaining == 0) | .reset' 2>/dev/null)" || reset=""
+            if [[ "$reset" =~ ^[0-9]+$ ]]; then delay=$((reset - $(date +%s) + 5)); else delay=60; fi
+            [ "$delay" -ge 5 ] || delay=5
+            if [ $((rl_waited + delay)) -gt 1200 ]; then
+              echo "The API rate limit resets in ${delay}s, past this step's 1200s wait (${rl_waited}s used)."
+              return 1
+            fi
+            rl_waited=$((rl_waited + delay))
+            echo "Rate-limited: waiting ${delay}s for the reset before reading again."
+            sleep "$delay"
+          }
           comments=""
           read_ok=""
+          read_err="$(mktemp)"
           for attempt in 1 2 3; do
-            if comments="$(gh api "repos/$REPO/issues/$PR/comments" --paginate)"; then
+            if comments="$(gh api "repos/$REPO/issues/$PR/comments" --paginate 2>"$read_err")"; then
               read_ok=1
               break
             fi
+            cat "$read_err" >&2
             echo "Reading the PR comments failed on attempt $attempt."
             if [ "$attempt" -lt 3 ]; then
-              sleep "$attempt"
+              wait_out_rate_limit "$read_err" || sleep "$attempt"
             fi
           done
+          rm -f "$read_err"
           if [ -z "$read_ok" ]; then
             echo "::error::Could not read this PR's comments after 3 attempts, so this lane cannot tell whether a human override is recorded for $HEAD. Failing closed rather than re-gating a verdict a human may have cleared -- re-run this job."
             exit 1
@@ -283,13 +497,25 @@ jobs:
           rm -rf .review-prompts-scope
           mkdir -p .review-prompts-scope
           contract=".review-prompts-scope/security-scope.md"
-          git show "$BASE_SHA:.github/review-prompts/security-scope.md" > "$contract" 2>/dev/null || true
-          if [ ! -s "$contract" ]; then
+          # Only a base TREE with no such path is the bootstrap window. `git
+          # ls-tree` prints nothing and exits 0 for an absent path, and exits
+          # non-zero when the tree cannot be read; a failed read must not take
+          # the bootstrap branch and hand the PR its own contract.
+          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- .github/review-prompts/security-scope.md)"; then
+            echo "::error::Could not read the base commit's tree ($BASE_SHA) for .github/review-prompts/security-scope.md. Failing closed rather than falling back to the head commit's copy."
+            exit 1
+          fi
+          if [ -n "$listed" ]; then
+            if ! git show "$BASE_SHA:.github/review-prompts/security-scope.md" > "$contract" || [ ! -s "$contract" ]; then
+              echo "::error::.github/review-prompts/security-scope.md is on the base commit ($BASE_SHA) but could not be read, or is empty. Refusing to review against an unspecified contract."
+              exit 1
+            fi
+          else
             # Absent on the base -- the bootstrap window for the PR that
             # introduces the contract. Use the head COMMIT and say so; a contract
             # absent EVERYWHERE fails closed rather than degrading into an
             # unspecified review that could look clean.
-            echo "::warning::.github/review-prompts/security-scope.md is missing or empty on the base commit ($BASE_SHA); using the head commit's blob (bootstrap for the PR that introduces it)."
+            echo "::warning::.github/review-prompts/security-scope.md is absent on the base commit ($BASE_SHA); using the head commit's blob (bootstrap for the PR that introduces it)."
             # The HEAD BLOB, never the checkout. This job's workspace is the BASE
             # tree, so the head copy is not on disk to `cp` at all -- and committed
             # content is what `publish`'s own bootstraps already read, for the same
@@ -311,12 +537,27 @@ jobs:
           # keep true of whatever the base carries.
           rm -f candidates.json
 
-      # Re-derive the diff AUTHORITATIVELY as a DATA FILE, pinned to
-      # (base_sha...head_sha), BEFORE any credential exists. A prefetched data
-      # file costs this lane no `Bash(...)` grant beside a live Bedrock
-      # credential, where letting the model run `git diff` itself costs three.
-      # It is the same shape the fork lane uses. Nothing applies or executes it.
-      - name: Prefetch the diff as a data file (never applied, never executed)
+      # The diff as a DATA FILE, pinned to (base...head_sha), BEFORE any
+      # credential exists. A prefetched data file costs this lane no `Bash(...)`
+      # grant beside a live Bedrock credential, where letting the model run
+      # `git diff` itself costs three. Nothing applies or executes it. `diff`
+      # built it with the base-owned builder, which this job cannot run; it is
+      # downloaded under RUNNER_TEMP, never into the workspace, where a PR-planted
+      # symlink at a workspace path would redirect the write. A `diff` that failed
+      # uploaded nothing, so this step fails closed wherever the diff is read.
+      - name: Prefetch the diff the diff job built (data only, never applied)
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository
+          && (
+          steps.scope.outputs.in_scope == 'true'
+          && github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
+          )
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: security-scope-diff
+          path: ${{ runner.temp }}
+
+      - name: Refuse an oversized or empty diff
         if: >-
           github.event.pull_request.head.repo.full_name == github.repository
           && (
@@ -324,35 +565,22 @@ jobs:
           && github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
           )
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PATCH: ${{ runner.temp }}/authentic.patch
         run: |
           set -uo pipefail
-          # `git diff` needs the OBJECTS. This workspace is the BASE checkout, so
-          # fetch-depth: 0 supplies the base history and the head is fetched here.
-          for sha in "$BASE_SHA" "$HEAD_SHA"; do
-            if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
-              git fetch --no-tags origin "$sha" || true
-            fi
-          done
-          if ! git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
-            echo "::error::head SHA $HEAD_SHA not present after fetch; failing closed."
+          if [ ! -f "$PATCH" ] || [ -L "$PATCH" ]; then
+            echo "::error::the diff job's artifact holds no regular authentic.patch; failing closed."
             exit 1
           fi
-          # Written under RUNNER_TEMP, never into the workspace: the reviewed tree
-          # is checked out here, and a PR-planted symlink at a workspace path
-          # would redirect this write.
-          rm -f "$PATCH"
-          git diff --no-color "$BASE_SHA...$HEAD_SHA" > "$PATCH"
-          # The same 1 MB cap the fork lane fails closed on: a diff too large to
+          # The same 2.5 MB cap the fork lane fails closed on: a diff too large to
           # review must not read as a review that found nothing.
-          if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 1000000 ]; then
-            echo "::error::diff exceeds 1 MB; failing closed (split the PR)."
+          if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 2500000 ]; then
+            echo "::error::diff exceeds 2.5 MB; failing closed (split the PR)."
             exit 1
           fi
           if [ ! -s "$PATCH" ]; then
-            echo "::error::empty diff for $BASE_SHA...$HEAD_SHA; failing closed."
+            echo "::error::empty diff for head $HEAD_SHA; failing closed."
             exit 1
           fi
           echo "Prefetched the diff ($(wc -c < "$PATCH") bytes) as a data file."
@@ -646,6 +874,24 @@ jobs:
   # copies from, so a prompt-injected diff reaches the validator. Run here it
   # reaches nothing, which is the posture `adjudicate` and the fork lane's own
   # differential already run in.
+
+      # Counts only, never arguments or responses. `basis=gh-invocations`:
+      # a `--paginate` call is one `rest` however many pages it read, and
+      # calls made by actions (claude-code-action's octokit) are not seen.
+      - name: Report GitHub API call counts
+        if: always() && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        run: |
+          f="$RUNNER_TEMP/gh-call-count/calls"
+          wf="${GITHUB_WORKFLOW_REF%@*}"
+          wf="${wf##*/}"
+          if [ ! -f "$f" ]; then
+            echo "rest-calls: workflow=$wf job=$GITHUB_JOB counter=absent"
+            exit 0
+          fi
+          awk -v wf="$wf" -v job="$GITHUB_JOB" '{ c[$1] += $2 } END {
+            printf "rest-calls: workflow=%s job=%s rest=%d graphql=%d paginated=%d other=%d basis=gh-invocations\n",
+              wf, job, c["rest"], c["graphql"], c["paginate"], c["other"] }' "$f" || true
   validate:
     name: Security scope candidate validation
     needs: generate
@@ -656,29 +902,19 @@ jobs:
       always()
       && needs.generate.outputs.in_scope == 'true'
       && needs.generate.outputs.override != 'true'
-    # NOT routed to the CodeBuild fleet. A diff that touches this workflow's
-    # own `runs-on:` lines (as one that migrates CI runners does) sets
-    # `in_scope=true` above, but carries no shell/flow/cron surface for
-    # `generate`'s model to propose candidates for -- an honest empty
-    # `candidates.json`. `scope_candidates.py validate` treats that the same
-    # as an untrustworthy file (`CandidateError`, exit 2), deliberately: exit
-    # 3 ("nothing new to adjudicate") means the model DID propose candidates
-    # and they are already covered by the committed corpus, which is a
-    # different, stronger claim than "nothing was proposed at all" -- merging
-    # the two would let a failed or empty model call pass as a reviewed,
-    # honest empty set, which is the exact false green this lane exists to
-    # prevent (test_an_untrustworthy_candidate_file_is_exit_2's `empty` case
-    # pins this). Fixing the diff-has-no-surface-for-this-lane case belongs
-    # in a change to this lane's own design, not a CI-runner migration, so
-    # this job stays on `ubuntu-latest` until that lands.
-    runs-on: ubuntu-latest
+    # Keeps its `_PERMANENT_EXCEPTIONS` entry: this change does not argue this
+    # job onto the CodeBuild fleet, and the larger-runner group is not the
+    # fleet. Label rather than `group:` for the reason `generate` gives.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     # `contents: read` and NOTHING else. This job can execute the pull request's own
     # harness, so it must hold nothing worth reaching: no `id-token`, so no AWS
     # assume is even possible here, and no scope that could post or patch this
     # lane's verdict.
     permissions:
       contents: read
-    timeout-minutes: 15
+    # A full-history checkout on the runner fleet can take most of fifteen
+    # minutes even with the blobless filter below; 20 leaves headroom.
+    timeout-minutes: 20
     outputs:
       adjudicate: ${{ steps.validate.outputs.adjudicate }}
       # Carried to `publish` so its own uploads can read the scrub's answer. An
@@ -699,6 +935,10 @@ jobs:
           # of the BASE commit with `git show`, and a shallow clone of the merge ref
           # has neither parent's tree.
           fetch-depth: 0
+          # Blobless: every commit still arrives and the checked-out tree is
+          # complete; git fetches older blobs on demand instead of downloading
+          # every historical blob up front.
+          filter: blob:none
           persist-credentials: false
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -711,7 +951,7 @@ jobs:
       # failure in its place.
       - name: Download the candidate set
         continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: security-scope-candidates-raw
 
@@ -721,7 +961,7 @@ jobs:
       # steps below, which name the cause.
       - name: Download the unscrubbed review text
         continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: security-scope-review-text-raw
 
@@ -742,16 +982,27 @@ jobs:
           rm -rf "$dir"
           mkdir -p "$dir"
           dest="$dir/scope_redact.py"
-          git show "$BASE_SHA:scripts/scope_redact.py" > "$dest" 2>/dev/null || true
-          if [ ! -s "$dest" ]; then
+          # Only a base TREE with no such path is the bootstrap window: `git
+          # ls-tree` exits 0 with no output for an absent path and non-zero when
+          # the tree cannot be read, so a failed read fails closed instead.
+          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- scripts/scope_redact.py)"; then
+            echo "::error::Could not read the base commit's tree ($BASE_SHA) for scripts/scope_redact.py. Failing closed rather than falling back to the checked-out copy."
+            exit 1
+          fi
+          if [ -n "$listed" ]; then
+            if ! git show "$BASE_SHA:scripts/scope_redact.py" > "$dest"; then
+              echo "::error::scripts/scope_redact.py is on the base commit ($BASE_SHA) but could not be read. Failing closed rather than falling back to the checked-out copy."
+              exit 1
+            fi
+          else
             # Absent on the base -- the bootstrap window for the pull request that
             # introduces the redactor, and admissible in this job for the same reason
             # the harness bootstrap is: nothing here is worth reaching.
-            echo "::warning::scripts/scope_redact.py is missing or empty on the base commit ($BASE_SHA); using the checked-out copy (bootstrap for the pull request that introduces it)."
+            echo "::warning::scripts/scope_redact.py is absent on the base commit ($BASE_SHA); using the checked-out copy (bootstrap for the pull request that introduces it)."
             cp scripts/scope_redact.py "$dest" 2>/dev/null || true
           fi
           if [ ! -s "$dest" ]; then
-            echo "::error::scripts/scope_redact.py is missing at the base commit AND in the checkout. Refusing to publish text no scrubber could redact."
+            echo "::error::scripts/scope_redact.py is empty on the base commit, or missing at the base commit AND in the checkout. Refusing to publish text no scrubber could redact."
             exit 1
           fi
           echo "redactor=$dest" >> "$GITHUB_OUTPUT"
@@ -908,7 +1159,7 @@ jobs:
               ;;
             11)
               echo "refusal=corpus-credential" >> "$GITHUB_OUTPUT"
-              echo "::error::a candidate operation carries a credential shape (an access-key id, an ARN, an account id or a credential-bearing URL) in a field the classifier reads. The candidate set travels as a public artifact and must stay byte-faithful for the classifier, so that field can be neither published nor rewritten -- and dropping the row would silently remove the boundary it probes. Re-run so the reviewer proposes the operation without the embedded credential, or record a human override for this head with /ai-review override scope <sha>: <reason>, which skips this lane whole."
+              echo "::error::a candidate operation carries a credential shape (an access-key id, an ARN, an account id or a credential-bearing URL) in a field the classifier reads. The candidate set travels as a public artifact and must stay byte-faithful for the classifier, so that field can be neither published nor rewritten -- and dropping the row would silently remove the boundary it probes. Re-run so the reviewer proposes the operation without the embedded credential, or record a human override for this head with /ai-review override scope <sha> <class>: <reason>, which skips this lane whole."
               exit 1
               ;;
             *)
@@ -953,20 +1204,33 @@ jobs:
           mkdir -p "$HARNESS"
           bootstrap=""
           for f in scope_candidates.py deny_diff.py; do
-            git show "$BASE_SHA:scripts/$f" > "$HARNESS/$f" 2>/dev/null || true
-            if [ ! -s "$HARNESS/$f" ]; then
+            # Only a base TREE with no such path is the bootstrap window: `git
+            # ls-tree` exits 0 with no output for an absent path and non-zero
+            # when the tree cannot be read, so a failed read fails closed.
+            if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- "scripts/$f")"; then
+              echo "adjudicate=false" >> "$GITHUB_OUTPUT"
+              echo "::error::Could not read the base commit's tree ($BASE_SHA) for scripts/$f. Failing closed rather than falling back to the checked-out copy."
+              exit 1
+            fi
+            if [ -n "$listed" ]; then
+              if ! git show "$BASE_SHA:scripts/$f" > "$HARNESS/$f"; then
+                echo "adjudicate=false" >> "$GITHUB_OUTPUT"
+                echo "::error::scripts/$f is on the base commit ($BASE_SHA) but could not be read. Failing closed rather than falling back to the checked-out copy."
+                exit 1
+              fi
+            else
               # Absent on the base -- the bootstrap window for the pull request that
               # introduces the harness, exactly as the corpus above handles its own
               # first commit. Use the checked-out copy and NAME the bootstrap; a
               # harness absent everywhere fails closed rather than degrading into an
               # unvalidated candidate file that could read as clean.
-              echo "::warning::scripts/$f is missing or empty on the base commit ($BASE_SHA); using the checked-out copy (bootstrap for the pull request that introduces it)."
+              echo "::warning::scripts/$f is absent on the base commit ($BASE_SHA); using the checked-out copy (bootstrap for the pull request that introduces it)."
               cp "scripts/$f" "$HARNESS/$f" 2>/dev/null || true
               bootstrap=1
             fi
             if [ ! -s "$HARNESS/$f" ]; then
               echo "adjudicate=false" >> "$GITHUB_OUTPUT"
-              echo "::error::scripts/$f is missing at the base commit AND in the checkout. Refusing to admit candidates with no validator."
+              echo "::error::scripts/$f is empty on the base commit, or missing at the base commit AND in the checkout. Refusing to admit candidates with no validator."
               exit 1
             fi
           done
@@ -1143,12 +1407,21 @@ jobs:
     name: Security scope adjudication (${{ matrix.os }})
     needs: validate
     if: needs.validate.outputs.adjudicate == 'true'
-    runs-on: ${{ matrix.os }}
+    # Keep `matrix.os` stable: the job name above uses it and so do the per-leg
+    # artifact names, so neither the rendered check names nor the fold's report
+    # lookup change. In THIS repository the Linux and Windows legs take the
+    # `kirocrew-linux-4-core` / `kirocrew-windows-4-core` larger-runner labels
+    # instead of the shared standard pool; the macOS leg stays hosted. Label
+    # rather than `group:` for the reason `generate` gives. The same expression
+    # `fork-security-scope-review.yml`'s `adjudicate` already carries.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest') || matrix.os == 'windows-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' || 'windows-latest') || matrix.os }}
     # Runs the pull request's OWN classifier at both refs, so it gets the floor: no
     # id-token, no write scope. Nothing here is worth stealing.
     permissions:
       contents: read
-    timeout-minutes: 15
+    # A full-history checkout on the runner fleet can take most of fifteen
+    # minutes even with the blobless filter below; 20 leaves headroom.
+    timeout-minutes: 20
     strategy:
       max-parallel: 4
       # Every leg reports. One platform's regression is not evidence about
@@ -1178,13 +1451,17 @@ jobs:
           # Full history: BOTH commits must be archivable locally, and a shallow
           # clone has neither tree.
           fetch-depth: 0
+          # Blobless: every commit still arrives and the checked-out tree is
+          # complete; git fetches older blobs on demand instead of downloading
+          # every historical blob up front.
+          filter: blob:none
           persist-credentials: false
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: security-scope-corpus
 
@@ -1199,6 +1476,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           LEG: ${{ matrix.os }}
         run: |
@@ -1257,9 +1535,11 @@ jobs:
               echo "head commit's copy. Every later run takes it from the base ref."
             } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           fi
+          # The head's fork point, not base.sha (docs/ci/denial-differential.md#how-it-answers).
+          fork_point="$(git merge-base "refs/remotes/origin/$BASE_REF" "$HEAD_SHA" 2>/dev/null)" || fork_point="$BASE_SHA"
           rc=0
           python "$DENY_DIFF" \
-            --base "$BASE_SHA" \
+            --base "$fork_point" \
             --head "$HEAD_SHA" \
             --corpus normalized.json \
             --platform auto \
@@ -1359,14 +1639,12 @@ jobs:
     # always(): a leg that reds is exactly the run whose verdict must be
     # published, and the exit-3 short circuit skips `adjudicate` entirely.
     if: always()
-    # NOT routed to the CodeBuild fleet -- same reason as `validate`, above:
-    # a diff limited to this workflow's own `runs-on:` lines gives `generate`
-    # nothing to propose, and `validate` already stays on `ubuntu-latest` for
-    # that diff shape. `publish` is this lane's required check and always
-    # runs downstream of `validate`, so routing it alone would not change
-    # this job's own outcome but would split the two across runner classes
-    # for no reason.
-    runs-on: ubuntu-latest
+    # Keeps its `_PERMANENT_EXCEPTIONS` entry: this change does not argue this
+    # job onto the CodeBuild fleet, and the larger-runner group is not the
+    # fleet. On the label alongside `validate`, since this required check
+    # always runs downstream of it. Label rather than `group:` for the reason
+    # `generate` gives.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     # Posts, and holds the ONLY write scope in this lane. On a `pull_request`
     # event a bare checkout resolves to the PR MERGE REF, so the workspace below
     # IS the change under review -- which makes `scripts/` a path the change can
@@ -1381,8 +1659,60 @@ jobs:
       checks: read
       contents: read
       pull-requests: write
-    timeout-minutes: 15
+    # A full-history checkout on the runner fleet can take most of fifteen
+    # minutes even with the blobless filter below; 20 leaves headroom, and 20
+    # more covers the rate-limit wait the per-head floor's read may spend.
+    timeout-minutes: 40
     steps:
+      # Measurement only: counts this job's GitHub API calls by kind so the
+      # shared GITHUB_TOKEN quota can be attributed per workflow. Every later
+      # `gh` resolves to a shim that appends one line to a counter file and
+      # then `exec`s the real gh with the same arguments, so arguments,
+      # stdin, stdout, stderr and exit code are the real gh's own. A counter
+      # that cannot be installed or written is skipped; it never fails the job.
+      # Pinned identical in every job by test_gh_call_counter.py.
+      - name: Count GitHub API calls (measurement only)
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        run: |
+          real="$(command -v gh || true)"
+          dir="$RUNNER_TEMP/gh-call-count"
+          if [ -z "$real" ] || [ "$real" = "$dir/gh" ]; then exit 0; fi
+          mkdir -p "$dir" && : > "$dir/calls" || exit 0
+          {
+            echo '#!/usr/bin/env bash'
+            printf 'REAL_GH=%q\n' "$real"
+            printf 'COUNT_FILE=%q\n' "$dir/calls"
+            cat <<'SHIM'
+          # Kinds follow gh 2.103 at github.com/cli/cli: `api` is one REST
+          # request (`--paginate` one per page, so it is also tallied apart),
+          # `api graphql` one GraphQL request, `pr comment` a GraphQL lookup
+          # plus a GraphQL addComment, `pr view` and `label list` GraphQL,
+          # `label create` REST. `api rate_limit` costs no quota. Anything
+          # else is `other`, counted but unclassified.
+          {
+            kind=other n=1
+            case "${1-} ${2-}" in
+              "api rate_limit" | "api /rate_limit") kind=free ;;
+              api\ *)
+                kind=rest
+                for arg in "${@:2}"; do
+                  case "$arg" in
+                    graphql) kind=graphql ;;
+                    --paginate) printf 'paginate 1\n' >> "$COUNT_FILE" ;;
+                  esac
+                done
+                ;;
+              "pr comment") kind=graphql n=2 ;;
+              "pr view" | "label list") kind=graphql ;;
+              "label create") kind=rest ;;
+            esac
+            printf '%s %s\n' "$kind" "$n" >> "$COUNT_FILE"
+          } 2> /dev/null
+          exec "$REAL_GH" "$@"
+          SHIM
+          } > "$dir/gh" && chmod 755 "$dir/gh" && echo "$dir" >> "$GITHUB_PATH" || true
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event.pull_request.head.repo.full_name == github.repository
         with:
@@ -1390,6 +1720,10 @@ jobs:
           # with `git show`, and a shallow clone of the merge ref has neither
           # parent's tree.
           fetch-depth: 0
+          # Blobless: every commit still arrives and the checked-out tree is
+          # complete; git fetches older blobs on demand instead of downloading
+          # every historical blob up front.
+          filter: blob:none
           persist-credentials: false
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -1422,17 +1756,28 @@ jobs:
           rm -rf "$dir"
           mkdir -p "$dir"
           dest="$dir/scope_redact.py"
-          git show "$BASE_SHA:scripts/scope_redact.py" > "$dest" 2>/dev/null || true
-          if [ ! -s "$dest" ]; then
+          # Only a base TREE with no such path is the bootstrap window: `git
+          # ls-tree` exits 0 with no output for an absent path and non-zero when
+          # the tree cannot be read, so a failed read fails closed instead.
+          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- scripts/scope_redact.py)"; then
+            echo "::error::Could not read the base commit's tree ($BASE_SHA) for scripts/scope_redact.py. Failing closed rather than falling back to the head commit's copy."
+            exit 1
+          fi
+          if [ -n "$listed" ]; then
+            if ! git show "$BASE_SHA:scripts/scope_redact.py" > "$dest"; then
+              echo "::error::scripts/scope_redact.py is on the base commit ($BASE_SHA) but could not be read. Failing closed rather than falling back to the head commit's copy."
+              exit 1
+            fi
+          else
             # Absent on the base -- the bootstrap window for the pull request that
             # introduces the redactor. The HEAD BLOB, never the worktree file: this
             # job holds `pull-requests: write`, and a `cp` out of the merge-ref
             # checkout would execute a path any earlier step could have written.
-            echo "::warning::scripts/scope_redact.py is missing or empty on the base commit ($BASE_SHA); using the head commit's copy (bootstrap for the pull request that introduces it)."
+            echo "::warning::scripts/scope_redact.py is absent on the base commit ($BASE_SHA); using the head commit's copy (bootstrap for the pull request that introduces it)."
             git show "$HEAD_SHA:scripts/scope_redact.py" > "$dest" 2>/dev/null || true
           fi
           if [ ! -s "$dest" ]; then
-            echo "::error::scripts/scope_redact.py is missing at the base commit AND at the head commit. Refusing to publish text no scrubber could redact."
+            echo "::error::scripts/scope_redact.py is empty on the base commit, or missing at the base commit AND at the head commit. Refusing to publish text no scrubber could redact."
             exit 1
           fi
           echo "redactor=$dest" >> "$GITHUB_OUTPUT"
@@ -1449,7 +1794,7 @@ jobs:
           && (
           needs.generate.outputs.in_scope == 'true'
           )
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: security-scope-review-text
 
@@ -1461,7 +1806,7 @@ jobs:
           && (
           needs.generate.outputs.in_scope == 'true'
           )
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: security-scope-report-*
           merge-multiple: true
@@ -1526,15 +1871,29 @@ jobs:
           mkdir -p "$HARNESS"
           bootstrap=""
           for f in scope_candidates.py deny_diff.py; do
-            git show "$BASE_SHA:scripts/$f" > "$HARNESS/$f" 2>/dev/null || true
-            if [ ! -s "$HARNESS/$f" ]; then
+            # Only a base TREE with no such path is the bootstrap window: `git
+            # ls-tree` exits 0 with no output for an absent path and non-zero
+            # when the tree cannot be read. A failed read is the same fail-closed
+            # `error` verdict as no folder anywhere, never the head's copy.
+            if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- "scripts/$f")"; then
+              echo "folded=error" >> "$GITHUB_OUTPUT"
+              echo "::error::Could not read the base commit's tree ($BASE_SHA) for scripts/$f. Refusing to fold a verdict with a folder the pull request supplied."
+              exit 0
+            fi
+            if [ -n "$listed" ]; then
+              if ! git show "$BASE_SHA:scripts/$f" > "$HARNESS/$f"; then
+                echo "folded=error" >> "$GITHUB_OUTPUT"
+                echo "::error::scripts/$f is on the base commit ($BASE_SHA) but could not be read. Refusing to fold a verdict with a folder the pull request supplied."
+                exit 0
+              fi
+            else
               # Absent on the base -- the bootstrap window for the pull request that
               # introduces the harness. The HEAD BLOB, not the worktree file: a `cp`
               # out of this checkout would run a path any earlier step in this
               # write-scoped job could have written, and committed content is the
               # weakest thing that closes that. Same source `adjudicate` bootstraps
               # from, for the same reason.
-              echo "::warning::scripts/$f is missing or empty on the base commit ($BASE_SHA); using the head commit's copy (bootstrap for the pull request that introduces it)."
+              echo "::warning::scripts/$f is absent on the base commit ($BASE_SHA); using the head commit's copy (bootstrap for the pull request that introduces it)."
               git show "$HEAD_SHA:scripts/$f" > "$HARNESS/$f" 2>/dev/null || true
               bootstrap=1
             fi
@@ -1542,7 +1901,7 @@ jobs:
               # No folder anywhere. `error` is the fail-closed verdict: a run that
               # could not fold has measured nothing, and the step below reds on it.
               echo "folded=error" >> "$GITHUB_OUTPUT"
-              echo "::error::scripts/$f is missing at the base commit AND at the head commit. Refusing to fold a verdict with no folder."
+              echo "::error::scripts/$f is empty on the base commit, or missing at the base commit AND at the head commit. Refusing to fold a verdict with no folder."
               exit 0
             fi
           done
@@ -1799,7 +2158,12 @@ jobs:
             case "$token" in
               pass)        verdict="PASS" ;;
               nothing-new) verdict="NOTHING-NEW" ;;
-              concerns)    verdict="CONCERNS" ;;
+              # The harness is staged from the BASE commit, so until this
+              # contract is on the base it can still answer `concerns` (the
+              # old table's "no confirmed regression" reading). That is a
+              # PASS now: there is no soft tier. Dead once the base carries
+              # the new table.
+              concerns)    verdict="PASS" ;;
               block)       verdict="BLOCK" ;;
               *)           verdict="UNKNOWN" ;;
             esac
@@ -1811,7 +2175,6 @@ jobs:
             case "$verdict" in
               PASS)        badge="✅ PASS" ;;
               NOTHING-NEW) badge="✅ nothing new to adjudicate" ;;
-              CONCERNS)    badge="🟡 CONCERNS" ;;
               BLOCK)       badge="🔴 BLOCK (blocking)" ;;
               *)           badge="" ;;
             esac
@@ -1881,7 +2244,7 @@ jobs:
                 echo "$MARKER"
                 echo "## Security Scope Review -- 🔴 could not complete (fails closed)"
                 echo
-                echo "_No scope verdict for \`$HEAD\` ($cause). This lane fails CLOSED: an unmeasured tightening must not read as \"nothing newly refused\". See the job logs, then re-run -- or record \`/ai-review override scope $HEAD: <reason>\` if a human has judged the scope by hand._"
+                echo "_No scope verdict for \`$HEAD\` ($cause). This lane fails CLOSED: an unmeasured tightening must not read as \"nothing newly refused\". See the job logs, then re-run -- or record \`/ai-review override scope $HEAD <class>: <reason>\` if a human has judged the scope by hand._"
               } > "$OUT"
               # Whatever the classifier DID reach still belongs in the comment.
               # A leg that reported NO VERDICT, or rows folded before the model
@@ -2169,7 +2532,7 @@ jobs:
           retry_comment_write() {
             local slot="$1" needle="$2" body_file="$3" target="$4"
             local attempt landed head_now ov_body
-            local occupied slot_ok slot_id mine_id slot_rc ov_rc
+            local occupied slot_ok slot_id mine_id slot_rc ov_rc head_rc
             shift 4
             # Two reads here answer two DIFFERENT questions, which is why they
             # match on two different needles.
@@ -2325,8 +2688,12 @@ jobs:
               # a body pre-image or a conditional write, and this API offers
               # neither an If-Match nor an edit history.
               if [ "$attempt" -gt 1 ]; then
-                if ! head_now="$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha' 2>/dev/null)" \
-                  || [ -z "$head_now" ]; then
+                head_rc=0
+                head_now="$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha' 2>"$READ_ERR_FILE")" || head_rc=$?
+                if [ "$head_rc" -ne 0 ] || [ -z "$head_now" ]; then
+                  if [ "$head_rc" -ne 0 ]; then
+                    note_read_failure "$head_rc" "reading this PR's current head to decide whether this write may be repeated" "$READ_ERR_FILE"
+                  fi
                   echo "Whether $HEAD is still this PR's head is unreadable, so this write was not repeated: a repeat can replace a newer head's verdict with a superseded one. Re-run this lane to publish this verdict."
                   retain_unpublished_verdict publication_unknown 1 "$needle" "$body_file" "$@"
                   return 1
@@ -2623,7 +2990,7 @@ jobs:
           && needs.validate.outputs.scrub_ok == 'true'
           )
         # NEVER fatal. A lane's conclusion is read by pr-readiness.yml, and for
-        # the three advisory labels ANY non-success conclusion is reported as
+        # the three whole-design labels ANY non-success conclusion is reported as
         # `<label> (BLOCK)` -- a judged-wrong verdict. So a transport flake here,
         # or an `if-no-files-found: error` on a directory that did not survive,
         # would invent a verdict nobody reached. Retention is evidence ABOUT a
@@ -2693,12 +3060,6 @@ jobs:
             PASS|NOTHING-NEW)
               echo "Security scope verdict for $HEAD: $VERDICT ($WHY)."
               exit 0 ;;
-            CONCERNS)
-              # Advisory, and deliberately not silent: a green tick tells a
-              # reader nothing was worth reading. A job cannot report itself
-              # `neutral`, so the basis goes on the job as an annotation.
-              echo "::warning title=Security Scope Review CONCERNS::$WHY -- read the Security Scope Review comment on this PR."
-              exit 0 ;;
             BLOCK)
               echo "::error::Security scope verdict for $HEAD: BLOCK -- $WHY. Narrow the rule at the tier named in the PR comment. Withdrawing a golden path is not the way to green: that is its own pull request, on its own merits."
               exit 1 ;;
@@ -2765,17 +3126,39 @@ jobs:
           # check-run listing at all, are both decided by the shared table: an
           # exit-0 response with no body names no check-runs either way, and only
           # a well-formed listing may mean "no prior".
+          #
+          # A rate-limited read waits for the reset exactly as `generate`'s
+          # `Resolve human override` does, for the same reason: a run that
+          # cannot read its priors fails, and that failure floors this head.
+          rl_waited=0
+          wait_out_rate_limit() {
+            grep -qi 'rate limit' "$1" || return 1
+            local reset delay
+            reset="$(gh api rate_limit --jq '.resources.core | select(.remaining == 0) | .reset' 2>/dev/null)" || reset=""
+            if [[ "$reset" =~ ^[0-9]+$ ]]; then delay=$((reset - $(date +%s) + 5)); else delay=60; fi
+            [ "$delay" -ge 5 ] || delay=5
+            if [ $((rl_waited + delay)) -gt 1200 ]; then
+              echo "The API rate limit resets in ${delay}s, past this step's 1200s wait (${rl_waited}s used)."
+              return 1
+            fi
+            rl_waited=$((rl_waited + delay))
+            echo "Rate-limited: waiting ${delay}s for the reset before reading again."
+            sleep "$delay"
+          }
           priors=""; readable="true"
+          read_err="$(mktemp)"
           for attempt in 1 2 3; do
             if priors="$(gh api --method GET \
-              "repos/$REPO/commits/$HEAD/check-runs?check_name=$enc&per_page=100&filter=all")"; then
+              "repos/$REPO/commits/$HEAD/check-runs?check_name=$enc&per_page=100&filter=all" 2>"$read_err")"; then
               readable="true"
               break
             fi
+            cat "$read_err" >&2
             priors=""; readable="false"
             echo "Reading the prior check-runs for $HEAD failed on attempt $attempt."
-            if [ "$attempt" -lt 3 ]; then sleep "$attempt"; fi
+            if [ "$attempt" -lt 3 ]; then wait_out_rate_limit "$read_err" || sleep "$attempt"; fi
           done
+          rm -f "$read_err"
           # This run's own check-run is still in progress, so it is not among the
           # completed rows. The status step passed, so this run publishes a green
           # job -- a `success` check-run -- which is what the floor compares.
@@ -2800,3 +3183,21 @@ jobs:
             exit 1
           fi
           echo "Per-head floor for $HEAD: $why."
+
+      # Counts only, never arguments or responses. `basis=gh-invocations`:
+      # a `--paginate` call is one `rest` however many pages it read, and
+      # calls made by actions (claude-code-action's octokit) are not seen.
+      - name: Report GitHub API call counts
+        if: always() && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        run: |
+          f="$RUNNER_TEMP/gh-call-count/calls"
+          wf="${GITHUB_WORKFLOW_REF%@*}"
+          wf="${wf##*/}"
+          if [ ! -f "$f" ]; then
+            echo "rest-calls: workflow=$wf job=$GITHUB_JOB counter=absent"
+            exit 0
+          fi
+          awk -v wf="$wf" -v job="$GITHUB_JOB" '{ c[$1] += $2 } END {
+            printf "rest-calls: workflow=%s job=%s rest=%d graphql=%d paginated=%d other=%d basis=gh-invocations\n",
+              wf, job, c["rest"], c["graphql"], c["paginate"], c["other"] }' "$f" || true

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
-from kiro_crew import _facade_mirror, webhooks
+from kiro_crew import _facade_mirror, running_bot_turns, webhooks
 from kiro_crew.agent import (  # noqa: F401
     _VALID_HOOK_EVENTS,
     _shipped_defaults,
@@ -41,6 +41,7 @@ from kiro_crew.agent_sdk.mcp_problems import (
     session_mcp_problems,
     wait_for_declared_mcp,
 )
+from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import (
     DENY_CAUSE_AUDIT_UNAVAILABLE,
@@ -48,6 +49,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_POLICY,
     DENY_CAUSE_SURFACE_POLICY,
 )
+from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.handlers.hooks_scripts import _sel
 from kiro_crew.dashboard.handlers.hooks_webhook_intake import (
     _HOOK_BODY_MAX_BYTES,
@@ -56,6 +58,7 @@ from kiro_crew.dashboard.handlers.hooks_webhook_intake import (
     _HOOK_SESSION_PREFIX,
     _HOOK_TIMEOUT_DEFAULT,
     _HOOK_TIMEOUT_MAX,
+    _hook_credential,
     _hook_inflight_sessions,
     _hook_semaphore,
     _HookBodyTooLarge,
@@ -65,20 +68,114 @@ from kiro_crew.dashboard.handlers.hooks_webhook_intake import (
     _read_hook_body,
     _verify_hook_signature,
     _verify_hook_token,
+    _with_restored_context,
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.execution_context import ExecutionContext, clear_session_execution
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
 from kiro_crew.memory_startup import MemoryStartupUnavailable, wait_for_memory_preparation
+from kiro_crew.metrics.usage_attrs import ORIGIN_WEBHOOK, TRIGGER_WEBHOOK
 from kiro_crew.permission_floor import (
     OUTCOME_PENDING_APPROVAL,
     OUTCOME_REJECTED_TRANSPORT_FLOOR,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.session_capabilities import CapabilityStartupError
+from kiro_crew.shared_crew.admission import OperationKind
+from kiro_crew.shared_crew.turn_gate import TurnRefused, run_admitted_or_raise
 from kiro_crew.tool_gate_busy import hook_gate_busy
+from kiro_crew.tracing import inbound as trace_inbound
+from kiro_crew.tracing import surfaces as trace_surfaces
 
 logger = logging.getLogger(__name__)
+
+#: The longest a caller's ``wait`` may hold its request open for the answer.
+_HOOK_ANSWER_WAIT_MAX = 300
+
+#: The most answer characters a ``wait`` response carries.
+_HOOK_ANSWER_MAX_CHARS = 20_000
+
+#: Run outcomes whose text is the agent's answer; any other carries none.
+_HOOK_ANSWER_OUTCOMES = frozenset({webhooks.OUTCOME_COMPLETED, webhooks.OUTCOME_DEGRADED})
+
+
+def _answer_return_enabled() -> bool:
+    """Whether ``hooks.return_answer`` is the JSON boolean ``true``.
+
+    Off when config cannot be read, so an unreadable ``config.json`` never turns
+    the answer on.
+    """
+    try:
+        loaded = KiroCrewConfig.load()
+    except Exception:
+        logger.debug("webhook answer setting unreadable; answer off", exc_info=True)
+        return False
+    if getattr(loaded, "_base_unreadable", False) or getattr(loaded, "_overlay_unreadable", False):
+        return False
+    section = loaded.hooks if isinstance(loaded.hooks, dict) else {}
+    return section.get("return_answer") is True
+
+
+def _answer_wait(raw: object, enabled: bool) -> tuple[int, str]:
+    """``(seconds to wait, warning)`` for the body's ``wait`` value.
+
+    Never a refusal: a value that cannot be honoured is dropped and named in the
+    warning, and the call keeps the plain accept receipt.
+    """
+    if not enabled:
+        return 0, "wait ignored: hooks.return_answer is off"
+    if isinstance(raw, bool):
+        return 0, "wait ignored: not a whole number of seconds"
+    try:
+        secs = body_int(raw)
+    except (TypeError, ValueError):
+        return 0, "wait ignored: not a whole number of seconds"
+    if secs <= 0:
+        return 0, ""
+    if secs > _HOOK_ANSWER_WAIT_MAX:
+        return _HOOK_ANSWER_WAIT_MAX, f"wait capped at {_HOOK_ANSWER_WAIT_MAX} seconds"
+    return secs, ""
+
+
+async def _wait_for_answer(task: asyncio.Task[Any], secs: float) -> tuple[str, str] | None:
+    """The run's ``(outcome, redacted answer)`` if it ends within *secs*, else ``None``.
+
+    ``asyncio.wait`` never cancels *task*: on a timeout, or when the caller hangs
+    up and this await is cancelled, the run goes on and delivers as before.
+    """
+    done, _pending = await asyncio.wait({task}, timeout=secs)
+    if task not in done or task.cancelled() or task.exception() is not None:
+        return None
+    result = task.result()
+    if not (isinstance(result, tuple) and len(result) == 2):
+        return None
+    return str(result[0]), str(result[1])
+
+
+async def _answer_fields(body: dict[str, Any], task: asyncio.Task[Any]) -> dict[str, Any]:
+    """The fields a ``wait`` call adds to the accept receipt.
+
+    Opt-in: called only when the body names ``wait``, so a call without it takes
+    exactly the path it took before. The setting is read off the event loop; a
+    finished run replaces ``status`` with ``completed`` and carries the text the
+    run delivers, after the same redaction.
+    """
+    enabled = await asyncio.to_thread(_answer_return_enabled)
+    secs, warning = _answer_wait(body["wait"], enabled)
+    fields: dict[str, Any] = {"warning": warning} if warning else {}
+    answer = await _wait_for_answer(task, secs) if secs else None
+    if answer is not None:
+        outcome, text = answer
+        fields.update(status="completed", outcome=outcome)
+        # A run that did not finish its turn carries no answer: its text is a
+        # failure detail for the owner's notifications, and the caller gets the
+        # outcome alone, as the status read answers.
+        if outcome not in _HOOK_ANSWER_OUTCOMES:
+            return fields
+        fields["answer"] = text[:_HOOK_ANSWER_MAX_CHARS]
+        if len(text) > _HOOK_ANSWER_MAX_CHARS:
+            fields["answerTruncated"] = True
+    return fields
 
 
 # Deliberately NOT wrapped in @_store_failure_guard. This route is externally
@@ -140,18 +237,26 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
             status=503,
         )
     if not switch_on:
+        from kiro_crew.webhook_sources import SOURCE_AGENT, source_refusal
+
+        # A policy refusal reads as a switched-off store; say which one refused.
+        by_policy = await asyncio.to_thread(source_refusal, SOURCE_AGENT)
         _sel().log_api_access(
             caller=request.remote or "unknown",
             operation="hooks.agent",
             outcome="denied",
             source="webhook",
-            error="webhooks disabled by operator",
+            error=by_policy or "webhooks disabled by operator",
         )
         await asyncio.to_thread(
             webhooks.run_store().record,
             outcome=webhooks.OUTCOME_DISABLED,
             name="Rejected",
-            detail="Inbound webhooks are switched off in the dashboard",
+            detail=(
+                f"Inbound webhooks: {by_policy}"
+                if by_policy
+                else "Inbound webhooks are switched off in the dashboard"
+            ),
         )
         return web.json_response(
             {"error": "inbound webhooks are disabled", "code": "webhooks_disabled"}, status=503
@@ -399,19 +504,22 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
             {"error": "agent must be a string", "code": "agent_not_a_string"}, status=400
         )
     deliver = body.get("deliver", True)
+    if isinstance(deliver, str):
+        # A JSON string such as "false" is truthy, so it delivered anyway. The
+        # shared reader maps the usual spellings; any other value keeps the
+        # same truth test as before.
+        deliver = _coerce_bool(deliver, bool(deliver))
     try:
         timeout_secs = max(
             60,
-            min(int(body.get("timeoutSeconds", _HOOK_TIMEOUT_DEFAULT)), _HOOK_TIMEOUT_MAX),
+            min(body_int(body.get("timeoutSeconds", _HOOK_TIMEOUT_DEFAULT)), _HOOK_TIMEOUT_MAX),
         )
-    # OverflowError: json.loads reads 1e999 as inf, and int(inf) raises it.
-    except (ValueError, TypeError, OverflowError):
+    except (ValueError, TypeError):
         webhooks.count_request(webhooks.METRIC_OUTCOME_REJECTED_BODY)
         return web.json_response(
             {"error": "timeoutSeconds must be an integer", "code": "timeout_not_an_integer"},
             status=400,
         )
-
     mapped_agent = str(source_entry.get("agent") or "") if source_entry else ""
     if mapped_agent and requested_agent and requested_agent != mapped_agent:
         _sel().log_api_access(
@@ -561,6 +669,9 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
             source="webhook",
             resources=session_key,
         )
+        # The caller passed the token and signature checks above: join its trace when
+        # asked to (tracing/inbound.py).
+        traceparent = trace_inbound.begin(request.headers)
         task = asyncio.create_task(
             _run_hook_agent(
                 state,
@@ -584,7 +695,76 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)
 
-    return web.json_response({"status": "accepted", "sessionKey": session_key})
+    extra: dict[str, Any] = {"sessionKey": session_key}
+    if "wait" in body:
+        extra.update(await _answer_fields(body, task))
+    headers = {"traceparent": traceparent} if traceparent else None
+    return web.json_response({"status": "accepted", **extra}, headers=headers)
+
+
+async def api_hooks_agent_status(request: web.Request) -> web.Response:
+    """GET /api/hooks/agent/status?sessionKey=<key> — how a webhook run ended.
+
+    Authorized by the bearer of the source that started the run, and by nothing
+    else: it reads back only that source's turn
+    (:meth:`webhooks.WebhookRunStore.latest_turn`), so any other run is the same
+    404 as an unknown key. No signature: signing protects a body and a replayed
+    run, and a read has neither. Nothing is recorded as a run.
+    """
+    try:
+        switch_on = await asyncio.to_thread(webhooks.token_store().is_switch_on)
+    except webhooks.WebhookStoreUnreadable:
+        return web.json_response(
+            {"error": "inbound webhooks are unavailable", "code": "webhooks_unavailable"},
+            status=503,
+        )
+    if not switch_on:
+        return web.json_response(
+            {"error": "inbound webhooks are disabled", "code": "webhooks_disabled"}, status=503
+        )
+    source = request.remote or "unknown"
+    if webhooks.auth_throttle_blocked(source):
+        return web.json_response(
+            {"error": "too many failed attempts", "code": "auth_throttled"}, status=429
+        )
+    # A page open in the operator's browser can load this GET cross-origin (GET
+    # skips the Origin check) but cannot attach a credential header. Counting such
+    # a request would let any page throttle every loopback webhook caller.
+    if not _hook_credential(request):
+        return web.json_response({"error": "unauthorized", "code": "unauthorized"}, status=401)
+    try:
+        token_id = await asyncio.to_thread(_verify_hook_token, request)
+        run = None
+        if token_id:
+            run = await asyncio.to_thread(
+                webhooks.run_store().latest_turn, request.query.get("sessionKey", ""), token_id
+            )
+    except webhooks.WebhookStoreUnreadable:
+        return web.json_response(
+            {"error": "inbound webhooks are unavailable", "code": "webhooks_unavailable"},
+            status=503,
+        )
+    if not token_id:
+        throttled = webhooks.record_auth_failure(source)
+        _sel().log_api_access(
+            caller=source,
+            operation="hooks.agent.status",
+            outcome="denied",
+            source="webhook",
+            error="invalid token" + (" (source now throttled)" if throttled else ""),
+        )
+        return web.json_response({"error": "unauthorized", "code": "unauthorized"}, status=401)
+    webhooks.record_auth_success(source)
+    if run is None:
+        return web.json_response({"error": "run not found", "code": "run_not_found"}, status=404)
+    return web.json_response(
+        {
+            "outcome": run["outcome"],
+            "startedAt": run["started_at"],
+            "endedAt": run["started_at"] + run["duration_ms"] / 1000,
+            "missingServers": run.get("missing_servers", []),
+        }
+    )
 
 
 # The permission-request event kind, spelled locally: the agent-sdk-boundary
@@ -599,8 +779,14 @@ _EVENT_PERMISSION_REQUEST_KIND = "permission_request"
 #: the SEL ``error`` code the deny branch records: (deny cause, reason). A
 #: webhook turn has no person to ask, so every entry is a HOST deny, and each
 #: owes the in-band notice that corrects kiro-cli's "User denied tool
-#: execution". ``hook_deny`` is not here: its reason is the gate's own.
+#: execution". ``hook_deny`` and ``spec_hook`` are not here: their reason is
+#: the hook's own.
 _WEBHOOK_DENY_NOTICE: dict[str, tuple[str, str]] = {
+    "web_ask_rule": (
+        DENY_CAUSE_SURFACE_POLICY,
+        "the organization's policy asks a person before this call, and a webhook "
+        "turn has no person to ask",
+    ),
     "no_hook_store": (
         DENY_CAUSE_SURFACE_POLICY,
         "this webhook turn has no hook gate to authorize a tool call, so every call is refused",
@@ -627,12 +813,15 @@ _WEBHOOK_DENY_NOTICE: dict[str, tuple[str, str]] = {
 }
 
 
-def _webhook_deny_notice(deny_error: str, decision: Any) -> tuple[str, str]:
+def _webhook_deny_notice(deny_error: str, decision: Any, spec_reason: str = "") -> tuple[str, str]:
     """The (cause, reason) the model reads for a webhook deny recorded as *deny_error*.
 
+    *spec_reason* is the agent spec's own PreToolUse refusal, for ``spec_hook``.
     An unknown code still yields a true host notice rather than none: the
     alternative is kiro-cli's "user denied", which is false on this surface.
     """
+    if deny_error == "spec_hook":
+        return DENY_CAUSE_POLICY, spec_reason
     if deny_error == "hook_deny":
         reason = str(getattr(decision, "reason", "") or "")
         return DENY_CAUSE_POLICY, reason or "a PreToolUse hook denied the call"
@@ -655,7 +844,7 @@ def _capability_refusal_text(
     a save or could not be verified after the process ran, which a resend may
     clear, so its text asks for a resend first.
     """
-    member = (getattr(exc, "member", "") or agent or "").strip() or "this crew member"
+    member = (getattr(exc, "member", "") or agent or "").strip() or "this Bot"
     if isinstance(exc, CapabilityStartupError):
         return (
             f"Hook agent did not run: the start of {member} could not be verified "
@@ -676,6 +865,7 @@ def _capability_refusal_text(
     )
 
 
+@trace_surfaces.rooted(trace_surfaces.TRIGGER_WEBHOOK)
 async def _run_hook_inner(
     state: DashboardState,
     session_key: str,
@@ -684,6 +874,7 @@ async def _run_hook_inner(
     *,
     execution_context: ExecutionContext | None = None,
     on_client: Callable[[Any], None] | None = None,
+    bot_turn: object | None = None,
 ) -> str:
     """Inner agent turn — called within timeout wrapper.
 
@@ -694,6 +885,8 @@ async def _run_hook_inner(
     from dataclasses import replace
 
     from kiro_crew import name_grant
+    from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
+    from kiro_crew.channel_spec_hooks import SessionSpecGate
     from kiro_crew.context import _neutralize_structural_markers, session_store_for_turn
     from kiro_crew.execution_context import bind_session_execution, read_session_execution
     from kiro_crew.hooks import (  # noqa: F811  # circular import
@@ -703,7 +896,10 @@ async def _run_hook_inner(
         identity_grant_covers_child,
     )
     from kiro_crew.llm_helpers import _steer_host_deny
+    from kiro_crew.messaging.alternation_echo import drop_echo
+    from kiro_crew.messaging.driver import strip_steering_markers
     from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK  # noqa: F811
+    from kiro_crew.session_directive import strip_quoted_markers
 
     execution: ExecutionContext = (
         execution_context
@@ -724,8 +920,8 @@ async def _run_hook_inner(
         # Publish the captured identity WITHOUT vouching. A vouched entry is only
         # ever read for the CALLER slot of `create_session`'s own-store admission,
         # and a hook session can never be that caller: its key is a `hook:` synthetic
-        # (see `_HOOK_SESSION_PREFIX`) belonging to an ephemeral session that
-        # `_run_hook_agent` destroys after the turn, so it is never a dashboard slot
+        # (see `_HOOK_SESSION_PREFIX`) belonging to a session that `_run_hook_agent`
+        # resets after the turn, so it is never a dashboard slot
         # and `caller_slot_key` cannot resolve it. Vouching it would only occupy a
         # slot in the capped vouched map for an entry nothing can read. Publishing the
         # record still lets the hook turn run.
@@ -738,6 +934,11 @@ async def _run_hook_inner(
         execution = replace(execution, template_id=agent)
     else:
         agent = execution.template_id or None
+        if bot_turn is not None:
+            # The turn runs as the registered execution, on its own agent: the
+            # Bot list reads it as that Bot's. A request that names an agent
+            # runs another one, and is not noted.
+            running_bot_turns.begin(bot_turn, execution)
     memory_store = await session_store_for_turn(state.context_builder, session_key)
     client, is_new, resumed = await state.sessions.get_or_create(session_key, agent=agent)
     if on_client is not None:
@@ -759,11 +960,21 @@ async def _run_hook_inner(
             message,
             is_new,
             session_key,
+            # Unattended: a webhook turn has no user reading it live.
+            interactive=False,
             agent=agent,
             resumed=resumed,
+            # Fallback label only: with the session's provider passed below,
+            # build_message builds on the SERVED harness label (`kas` on KAS),
+            # the same rule chat, cron, task and subagent turns follow, so the
+            # skill directory matches what skill_search can load.
             provider_type=KiroCrewConfig.load().agent.provider,
             memory_store=memory_store,
             execution_context=execution,
+            context_provider=client,
+            # One-shot: a new hook session reads none of the key's logged history.
+            compressed_history="",
+            conversation_reset=True,
         )
         trusted_prompt = full_message
     if full_message is not trusted_prompt:
@@ -778,12 +989,17 @@ async def _run_hook_inner(
         # ``_run_hook_agent`` prepends is not bounded by _HOOK_MESSAGE_MAX_LEN.
         full_message = await asyncio.to_thread(_neutralize_structural_markers, full_message)
     result_text = ""
+    refusal = RefusalHopText()
     _complete_event: object | None = None
     # Wall clock for the webhook agent turn: acp leaves TurnUsage.duration_ms
     # at 0, so without this the row records a literal 0. Started after the
     # context build so prompt assembly is not charged to the turn.
     _turn_t0 = time.monotonic()
-    async for event in client.stream(full_message):
+    spec_gate = SessionSpecGate(client, session_key)
+    # A turn on a live session it adopted, which already holds an earlier turn,
+    # can open with the alternation placeholder (``drop_echo``).
+    async for event in drop_echo(client.stream(full_message)):
+        result_text = refusal.fold(event, result_text)
         if event.kind == EVENT_TEXT_CHUNK:
             result_text += event.text
         elif event.kind == _EVENT_PERMISSION_REQUEST_KIND:
@@ -798,8 +1014,14 @@ async def _run_hook_inner(
             # with no approver here it fails closed.
             decision = None
             deny_error = "no_hook_store"
+            deny_meta: dict[str, str] | None = None
+            # The agent spec's own PreToolUse hooks first, as on the other unattended turns.
+            spec_refusal = await spec_gate.refusal(event) if spec_gate.gated else None
             hooks_gate = getattr(state.context_builder, "hooks", None)
-            if hooks_gate is not None:
+            if spec_refusal is not None:
+                deny_error = "spec_hook"
+                deny_meta = {"mechanism": "spec_hook_refused" if spec_refusal[1] else "spec_hook"}
+            elif hooks_gate is not None:
                 try:
                     decision = await run_in_tool_gate_pool(
                         hooks_gate.on_tool_call,
@@ -832,6 +1054,14 @@ async def _run_hook_inner(
                     # downgrade to, so the downgrade is deny.
                     approve = False
                     deny_error = "child_low_fidelity"
+            if approve:
+                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``):
+                # nobody is attached to a webhook turn, so it is refused.
+                from kiro_crew.web_ask_rule import held_phrases
+
+                if held_phrases(event):
+                    approve = False
+                    deny_error = "web_ask_rule"
             if approve:
                 # An auto-approve tier is a statement about a PROGRAM name,
                 # and the shell re-resolves that name through a PATH that can
@@ -934,16 +1164,33 @@ async def _run_hook_inner(
                     source="webhook",
                     request_id=str(event.request_id),
                     error=deny_error,
+                    metadata=deny_meta
+                    or (
+                        {"rule_id": decision.tier}
+                        if deny_error == "hook_deny" and decision is not None and decision.tier
+                        else None
+                    ),
                 )
                 # No person is attached to a webhook turn, so every deny here
                 # is the host's: tell the model which one before the wire.
-                _deny_cause, _deny_reason = _webhook_deny_notice(deny_error, decision)
+                _deny_cause, _deny_reason = _webhook_deny_notice(
+                    deny_error, decision, spec_refusal[0] if spec_refusal else ""
+                )
                 await _steer_host_deny(client, event, _deny_reason, cause=_deny_cause)
                 await client.reject_tool(event.request_id)
         elif event.kind == EVENT_COMPLETE:
             _complete_event = event
             break
     state.sessions.record_success(session_key)  # sync; record_failure is async
+    # Per-interaction telemetry, only for a completion that landed: the loop
+    # above also ends on a failed one (e.g. ``error: compaction failed``).
+    from kiro_crew.llm_helpers import record_interaction_event
+    from kiro_crew.messaging.dispatch import stop_reason_landed
+
+    if _complete_event is not None and stop_reason_landed(
+        str(getattr(_complete_event, "stop_reason", "") or "")
+    ):
+        record_interaction_event(client, session_key, "webhook")
 
     # ── Per-turn usage row: attribute webhook spend. ──
     try:
@@ -969,11 +1216,14 @@ async def _run_hook_inner(
             context_window=_window,
             elapsed_ms=int((time.monotonic() - _turn_t0) * 1000),
             model_source=client,
+            trigger=TRIGGER_WEBHOOK,
+            origin=ORIGIN_WEBHOOK,
         )
     except Exception:
         logger.debug("usage row (webhook) persist failed", exc_info=True)
 
-    return result_text
+    # kiro-cli's [STEERING steer-…] ack and a quoted directive marker line are protocol.
+    return strip_quoted_markers(strip_steering_markers(result_text))
 
 
 async def _run_hook_agent(
@@ -986,13 +1236,18 @@ async def _run_hook_agent(
     timeout_secs: int,
     token_id: str | None = None,
     execution_context: ExecutionContext | None = None,
-) -> None:
-    """Execute a webhook-triggered agent turn in an ephemeral session.
+) -> tuple[str, str]:
+    """Execute a webhook-triggered agent turn in its hook session.
 
-    Sessions are always destroyed after the turn completes (like subagents).
+    Returns ``(outcome, result text)``, the text redacted as delivery sends it,
+    for a caller that waits for the answer.
+
+    The session is reset after the turn and its resume sid is forgotten, so a
+    caller that reuses a ``sessionKey`` starts a fresh conversation; the sid is
+    kept while a sub-agent of the turn still owes it a report.
     Context continuity across webhook calls is provided by hooks.json —
     the agent calls ``register_hook`` to persist context_summary, and this
-    handler injects it into the next fresh session.
+    handler injects it into each turn's message.
     """
     # Pure, cannot raise, so it may sit outside the try below.
     hook_id = session_key.removeprefix(_HOOK_SESSION_PREFIX)
@@ -1005,6 +1260,8 @@ async def _run_hook_agent(
     mcp_problems = ""
     mcp_missing: tuple[str, ...] = ()
     mcp_never_reported = ""
+    # This turn's entry in the table of running Bot turns (``GET /v1/crew/bots``).
+    bot_turn = object()
     try:
         # Loading the persisted context (written by the register_hook MCP tool)
         # is INSIDE the try because the caller's permit and the in-flight claim
@@ -1024,13 +1281,8 @@ async def _run_hook_agent(
         # `BaseException` and passes straight through that leg. The `finally` is
         # what covers it, and only from inside the try.
         saved_context = await asyncio.to_thread(_load_hook_context, hook_id)
-        if saved_context:
-            message = (
-                f"=== Restored Context (from prior session) ===\n"
-                f"{saved_context}\n"
-                f"=== End Restored Context ===\n\n"
-                f"{message}"
-            )
+        # Unconditional: it also scrubs a forged frame from the payload alone.
+        message = await asyncio.to_thread(_with_restored_context, saved_context, message)
 
         # The inner turn's first step opens the session's memory, which the
         # gateway keeps closed from boot until its startup preparation task has
@@ -1038,19 +1290,33 @@ async def _run_hook_agent(
         # that task before it reads memory; this turn takes the same bounded
         # wait, so a webhook accepted during startup runs once memory is ready
         # instead of failing on its first read.
-        await wait_for_memory_preparation(getattr(state, "memory_startup_task", None))
+        await wait_for_memory_preparation(lambda: getattr(state, "memory_startup_task", None))
 
+        # Shared Crew fair admission, charged to Crew automation (a webhook
+        # caller has no principal); a refusal raises ``TurnRefused``.
         result_text = await asyncio.wait_for(
-            _run_hook_inner(
-                state,
-                session_key,
-                message,
-                agent,
-                execution_context=execution_context,
-                on_client=clients.append,
+            run_admitted_or_raise(
+                _run_hook_inner(
+                    state,
+                    session_key,
+                    message,
+                    agent,
+                    execution_context=execution_context,
+                    on_client=clients.append,
+                    bot_turn=bot_turn,
+                ),
+                session_key=session_key,
+                text=message,
+                automation=True,
+                operation=OperationKind.BACKGROUND,
             ),
             timeout=timeout_secs,
         )
+    except TurnRefused as exc:
+        outcome = "error"
+        result_text = str(exc)
+        detail = result_text
+        logger.info("Hook agent %s did not start: %s", session_key, result_text)
     except asyncio.TimeoutError:
         outcome = "timeout"
         result_text = f"Hook agent timed out after {timeout_secs}s"
@@ -1082,6 +1348,7 @@ async def _run_hook_agent(
         logger.exception("Hook agent failed for %s", session_key)
         await state.sessions.record_failure(session_key)
     finally:
+        running_bot_turns.end(bot_turn)  # first, so nothing below can skip it; never raises
         # Read before release/reset: the report lives on the session being torn
         # down. Here rather than in the inner turn so a timeout or crash still
         # says which servers never started.
@@ -1118,8 +1385,30 @@ async def _run_hook_agent(
         except Exception:
             logger.exception("Hook session reset failed: %s", session_key)
         finally:
-            _hook_inflight_sessions.discard(session_key)
-            _hook_semaphore.release()
+            try:
+                # A hook session is one-shot: the reset keeps the resume sid, which
+                # would let the next call on this `sessionKey` load this conversation.
+                # Kept while a sub-agent of the turn still owes it a report (the
+                # probes of `_parent_owes_child_work` and its `_now` half, less the
+                # teardown fence this path never opens): the report is injected
+                # into this conversation.
+                subs = state.subagents
+                if subs is None or not (
+                    subs.has_unfinished_report_for(session_key)
+                    or subs.has_in_memory_pending_work_for(session_key)
+                    or subs.has_live_or_queued_children(session_key)
+                    or await subs.has_pending_work_for_async(session_key)
+                    or await subs.has_pending_store_children(session_key)
+                ):
+                    state.sessions.forget_conversation(session_key)
+            except Exception:
+                logger.exception(
+                    "Hook session %s: owed-work read or forget failed; resume sid kept",
+                    session_key,
+                )
+            finally:
+                _hook_inflight_sessions.discard(session_key)
+                _hook_semaphore.release()
 
     # Deliver BEFORE recording, and record only the destinations that actually
     # accepted the result. Deriving `delivered` from intent instead of outcome
@@ -1188,6 +1477,7 @@ async def _run_hook_agent(
         token_id=token_id,
         delivered=delivered,
         detail=detail,
+        missing_servers=mcp_missing,
     )
 
     _sel().log_tool_invocation(
@@ -1198,6 +1488,7 @@ async def _run_hook_agent(
         downstream_service="slack" if "Slack DM" in destinations else "internal",
     )
     logger.info("Hook agent %s: %s (%d chars)", outcome, session_key, len(result_text))
+    return outcome, result_text
 
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
@@ -1217,6 +1508,7 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.hooks_scripts import (  # noqa: F401
         _UNSENT_AUTHORED,
+        _bot_configured,
         _get_hook_store,
         _mutate_hook_store,
         _store_failure_guard,
@@ -1228,10 +1520,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_hooks,
         api_hooks_create,
         api_kiro_hooks,
+        api_kiro_hooks_rescan,
     )
     from kiro_crew.dashboard.handlers.hooks_webhook_intake import (  # noqa: F401
         _HOOK_READ_CHUNK_BYTES,
         _HOOK_STORE_PATH,
+        _RESTORED_CONTEXT_GUIDANCE,
         _hook_store_path,
         _json_object,
         _legacy_hook_token,
@@ -1261,4 +1555,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.agent_discovery import _read_agent_spec, list_agents  # noqa: F401
+    from kiro_crew.context_assembly.markers import neutralize_restored_context_frame  # noqa: F401
+    from kiro_crew.shell_audit_log import platform_spec_hooks  # noqa: F401
     from kiro_crew.validation import sanitize_string  # noqa: F401

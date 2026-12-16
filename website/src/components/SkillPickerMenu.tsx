@@ -3,12 +3,15 @@ import { OverlayPortal } from './overlayRoot'
 import { useQuery } from '@tanstack/react-query'
 import { Lock, Sparkles } from 'lucide-react'
 import { usePickerSource } from './dashboardPickerSource'
+import ErrorNotice from './ErrorNotice'
 import { pickerQueryKey } from '../chat-core/composer/pickerSource'
-import { unwrapSkills } from '../lib/skillsPayload'
+import { isListOnlySkill, unwrapSkills } from '../lib/skillsPayload'
 import type { SkillsPayload } from '../lib/skillsPayload'
 import { useListKeyboardNav } from '../hooks/useListKeyboardNav'
+import { useAnchorTracking } from '../hooks/useAnchorTracking'
 import { menuGeometry, bottomUpOrder } from '../lib/pickerMenu'
 import { skillsCacheStaleTime } from '../lib/skillsCache'
+import { dollarToken, leafOf, rankSkills } from '../lib/skillPickerSearch'
 import type { SendMode } from '../pages/chat/ChatSettings'
 
 import { i18nT } from '../i18n/t'
@@ -20,9 +23,12 @@ import { i18nT } from '../i18n/t'
 
 interface SkillItem {
   key: string          // full key, e.g. "WorkforceEmploymentKnowledgeBase/oncall-handover"
-  name: string
+  name: string         // `name:` from SKILL.md; the key when the frontmatter has none
   description: string
   source?: string      // kirocrew | aim | kiro-user | kiro-workspace
+  // Keys the listing dropped when it collapsed two spellings of this same
+  // SKILL.md (e.g. the loader's bare key under a `kiro-user/` row).
+  aliases?: string[]
   // Only present on `kiro-workspace` rows: whether the operator has granted
   // this project directory trust. An untrusted row is LISTED but not usable —
   // its `$token` would expand to nothing, because SkillsLoader gates the
@@ -66,12 +72,6 @@ interface Props {
   sendOnEnter?: SendMode
 }
 
-// Last path segment of a skill key — this is what `$token` matches against.
-function leafOf(key: string): string {
-  const i = key.lastIndexOf('/')
-  return i === -1 ? key : key.slice(i + 1)
-}
-
 // A workspace skill the operator has not consented to yet.
 function needsTrust(s: SkillItem): boolean {
   return s.source === 'kiro-workspace' && s.trusted === false
@@ -94,7 +94,7 @@ export default function SkillPickerMenu({
   // `loading` below is `isLoading && open` and isLoading clears only on settle,
   // so an unbounded fetch leaves "Loading skills…" up forever.
   const source = usePickerSource()
-  const { data, isLoading, isFetching, isError } = useQuery<SkillsPayload<SkillItem>>({
+  const { data, isLoading, isFetching, isError, refetch } = useQuery<SkillsPayload<SkillItem>>({
     queryKey: pickerQueryKey(source, ['skills', slotKey ?? null, project ?? null, agent ?? null]),
     queryFn: ({ signal }) => source.skills!(slotKey, agent, signal) as Promise<SkillsPayload<SkillItem>>,
     enabled: open && !!source.skills,
@@ -102,10 +102,36 @@ export default function SkillPickerMenu({
   })
   const loading = isLoading && open
 
+  // A manual retry is in flight: set when the user presses Retry on the
+  // load-failure notice, cleared when that re-ask settles. Mirrors the sibling
+  // pickers' own busy flag (WorkspacePicker's `browsing`, ProjectPicker's
+  // `retryingRecent`) rather than reading a query internal: on a refetch after
+  // an error react-query flips back to its pending state (isLoading true), so
+  // without this the generic "Loading skills…" copy would replace the notice
+  // and its control mid-re-ask instead of the inert "Retrying…" the siblings
+  // show. Cleared off `isFetching` going false below.
+  const [retrying, setRetrying] = useState(false)
+  useEffect(() => { if (!isFetching) setRetrying(false) }, [isFetching])
+  const retryLoad = useCallback(() => {
+    if (isFetching) return
+    setRetrying(true)
+    void refetch()
+  }, [isFetching, refetch])
+  // The re-ask is in flight THIS render. `retrying` state alone clears one
+  // commit late (its effect runs after the settle commit), so on a Retry that
+  // succeeds with zero rows the failed role="alert" copy would show — and a
+  // screen reader could announce it — for one frame before flipping to "No
+  // matching". Anding with `isFetching`, which is false
+  // the moment the query settles, closes that frame.
+  const retryInFlight = retrying && isFetching
   // Unwrap the two payload shapes once (the cache stores the RAW payload so
   // ChatInput's focus-prefetch — same query key, same queryFn — stays
   // interchangeable with this reader).
   const { items, agentScoped, scopedAgent } = useMemo(() => unwrapSkills(data), [data])
+  // Current at keypress time, like resultsRef: `choose` reads the whole catalog
+  // to decide whether a chosen row's leaf is shared.
+  const itemsRef = useRef<SkillItem[]>([])
+  itemsRef.current = items
 
   // The pinned scope footer shows for ANY scoped non-empty catalog — including
   // one the typed query filtered to zero rows, where "No matching skills"
@@ -121,32 +147,33 @@ export default function SkillPickerMenu({
     const r = resultsRef.current
     const s = r[idx >= r.length ? 0 : idx]
     if (!s) return
-    const info = { leaf: leafOf(s.key || s.name), key: s.key || s.name }
+    // `leaf` is the text inserted after `$`: the last folder while unique in
+    // the catalog, else the loader key, so same-leaf skills each resolve
+    // (#42694). Listed rows always have one (rankSkills hides the rest); the
+    // leaf fallback only guards the type.
+    const key = s.key || s.name
+    const info = { leaf: dollarToken(s, itemsRef.current) ?? leafOf(key), key }
     // Route an unconsented project skill to the consent step. Inserting its
     // token instead would look like success and then do nothing at all.
     if (needsTrust(s) && onTrustRequest) onTrustRequest(info)
     else onSelect(info)
   }, [onSelect, onTrustRequest])
 
-  // Filter by leaf-name substring (case-insensitive). Empty query lists all,
-  // capped for menu height. Dedupe by leaf so the same $token isn't ambiguous
-  // (mirrors the backend's leaf-addressed resolution). Memoized (not computed
-  // in the ordering effect below) so the keyboard-release gate reads the SAME
-  // render's match set — a gate derived from the `results` state would lag one
-  // effect flush behind and could release Enter while matches exist.
-  const matched = useMemo(() => {
-    const q = query.toLowerCase()
-    const seen = new Set<string>()
-    const out: SkillItem[] = []
-    for (const s of items) {
-      const leaf = leafOf(s.key || s.name).toLowerCase()
-      if (q && !leaf.includes(q)) continue
-      if (seen.has(leaf)) continue
-      seen.add(leaf)
-      out.push(s)
-    }
-    return out.slice(0, 50)
-  }, [items, query])
+  // Filter and rank (case-insensitive) against the skill's `name:`, its last
+  // folder, every path segment and the full key — see rankSkills (#42694):
+  // exact and prefix matches on name/leaf first, then path segments, then
+  // substrings, then word-start fuzzy matches best score first. Empty query
+  // lists all, capped for menu height. Rows are deduped by leaf so the same
+  // $token isn't ambiguous (mirrors the backend's leaf-addressed resolution).
+  // Memoized (not computed in the ordering effect below) so the
+  // keyboard-release gate reads the SAME render's match set — a gate derived
+  // from the `results` state would lag one effect flush behind and could
+  // release Enter while matches exist.
+  // Kiro cloud rows are list-only (isListOnlySkill): Crew cannot expand their $token.
+  const matched = useMemo(
+    () => rankSkills(items.filter((s) => !isListOnlySkill(s)), query).slice(0, 50),
+    [items, query],
+  )
 
   // "Settled and genuinely empty": only then does the menu have no claim on
   // Enter/Tab — release them so the composer's own Enter action still works
@@ -162,12 +189,14 @@ export default function SkillPickerMenu({
   const releaseKeysWhenEmpty = !isFetching && (data !== undefined || isError) && matched.length === 0
 
   // Shared Arrow/Enter/Tab/Escape + scroll-into-view (see useListKeyboardNav).
-  const { selected, setSelected, selectedRef, itemRefs } = useListKeyboardNav({
+  const retryRef = useRef<HTMLButtonElement>(null)
+  const { selected, setSelected, selectedRef, itemRefs, hoverSelect, restoreEmptyFocus } = useListKeyboardNav({
     open,
     count: results.length,
     onChoose: choose,
     onClose,
     releaseKeysWhenEmpty,
+    emptyActionRef: retryRef,
   })
 
   // Populate bottom-up when the menu opens above the input (shared helper —
@@ -200,6 +229,8 @@ export default function SkillPickerMenu({
     itemRefs.current[selectedRef.current]?.scrollIntoView({ block: 'nearest' })
   }, [results, open, selectedRef, itemRefs])
 
+  useAnchorTracking(open, anchorRef)
+
   if (!open || !anchorRef.current) return null
 
   const { above, top, bottom, left, width, maxHeight } = menuGeometry(
@@ -215,8 +246,13 @@ export default function SkillPickerMenu({
   // branches preserve the Enter/Ctrl+Enter release announcement.
   const mappedEmpty = agentScoped && items.length === 0
   // A settled ERROR is not an empty catalog: both release Enter, but "No matching
-  // skills" asserts something false about the user's skills.
-  const loadFailed = isError && items.length === 0
+  // skills" asserts something false about the user's skills. `retryInFlight` is
+  // held too: on a Retry with no cached data react-query v5 resets the query to
+  // `pending` with `error: null`, so `isError` briefly goes false while the
+  // re-ask is out — without pinning it here the copy would flip to "No matching
+  // skills" for the whole re-ask. It ands `retrying` with `isFetching` so the
+  // failed copy does not linger one frame past the settle commit.
+  const loadFailed = (isError || retryInFlight) && items.length === 0
   const emptyKey = loadFailed
     ? (!releaseKeysWhenEmpty
         ? 'components.skillPickerMenu.skills_load_failed'
@@ -241,7 +277,42 @@ export default function SkillPickerMenu({
     ? 'components.skillPickerMenu.loading_skills_ctrl_enter_held'
     : 'components.skillPickerMenu.loading_skills_enter_held'
 
-  const empty = loading
+  const empty = loadFailed
+    // A failed load is an ERROR surface, so it renders through ErrorNotice
+    // (errors-use-error-notice) — never a hand-written red/status div — and
+    // gains the re-ask the four sibling pickers already carry (#7068). No
+    // hand-off: this floats over the composer's unsaved draft, and the agent
+    // hand-off would navigate away from it; the Retry is the local recovery.
+    // `refetch()` re-issues the SAME query; on success the menu re-renders from
+    // `data` with no error, so the notice clears itself. `loadFailed` holds
+    // through the re-ask (it admits `retryInFlight`), so this branch precedes the
+    // generic `loading` one and shows an inert "Retrying…", not the first-load
+    // "Loading skills…" copy. The ErrorNotice is role="alert", which announces
+    // the Enter-sends flip the empty copy carries. Retry is inert-but-focusable
+    // while busy. Mousedown preserves composer focus; Tab reaches Retry and
+    // Tab/Shift+Tab return to the composer. Activation restores focus before
+    // refetch, and the nav hook returns focus to the composer whenever the
+    // button unmounts while holding it (a retry already in flight landing),
+    // so focus never drops to <body>.
+    ? <div className="px-3 py-3 flex items-center gap-2" aria-busy={retryInFlight || undefined}>
+        {/* No hand-off: this picker floats over the composer's unsaved draft. */}
+        <ErrorNotice
+          variant="inline"
+          className="flex-1 min-w-0 whitespace-normal"
+          message={i18nT(emptyKey, { agent: scopedAgent })}
+        />
+        <button
+          type="button"
+          ref={retryRef}
+          onMouseDown={e => e.preventDefault()}
+          onClick={() => { restoreEmptyFocus(); retryLoad() }}
+          aria-disabled={retryInFlight || undefined}
+          className="px-2 py-1 text-[11px] bg-accent/20 text-accent rounded hover:bg-accent/30 shrink-0 aria-disabled:opacity-50"
+        >
+          {retryInFlight ? i18nT('components.skillPickerMenu.retrying') : i18nT('components.skillPickerMenu.retry')}
+        </button>
+      </div>
+    : loading
     ? <div role="status" className="px-3 py-3 text-[12px] text-muted">{i18nT(loadingKey)}</div>
     // Enter's meaning flips with the release gate (pick → send), so the copy
     // must announce it at the point of action rather than silently sending.
@@ -273,9 +344,17 @@ export default function SkillPickerMenu({
         className="overflow-y-auto flex-1 min-h-0"
       >
         {results.length === 0 ? empty : results.map((s, i) => {
-          const leaf = leafOf(s.key || s.name)
+          const key = s.key || s.name
           const gated = needsTrust(s)
-          const info = { leaf, key: s.key || s.name }
+          const token = dollarToken(s, items) ?? leafOf(key)
+          const info = { leaf: token, key }
+          // The bold label IS the token a pick inserts (`$leaf`, or the full
+          // key for a shared leaf), so what the row says is what the user can
+          // later type by hand. The skill's `name:` and its path go on the
+          // second line whenever they add something the token does not, so two
+          // groups' same-leaf skills read apart (#42694).
+          const name = s.name && s.name !== token && s.name !== leafOf(key) && s.name !== key ? s.name : ''
+          const showPath = key !== token && key !== s.name
           return (
             <div
               role="option"
@@ -285,7 +364,7 @@ export default function SkillPickerMenu({
               ref={el => { itemRefs.current[i] = el }}
               className={`w-full text-left px-3 py-2 flex items-center gap-3 cursor-pointer transition-colors ${i === selected ? 'bg-accent-subtle text-text' : 'text-muted hover:bg-bg-hover hover:text-text'}`}
               title={s.key}
-              onMouseEnter={() => setSelected(i)}
+              onMouseMove={e => hoverSelect(i, e)}
               onMouseDown={e => {
                 e.preventDefault()
                 if (gated && onTrustRequest) onTrustRequest(info)
@@ -296,9 +375,19 @@ export default function SkillPickerMenu({
                 ? <Lock size={14} className="shrink-0 lucide-inline" />
                 : <Sparkles size={14} className="shrink-0 lucide-inline" />}
               <div className="flex-1 min-w-0">
-                <div className={`text-[13px] font-mono font-semibold truncate ${gated ? 'text-muted' : ''}`}>${leaf}</div>
-                <div className="text-[11px] text-muted truncate">
-                  {gated ? i18nT('components.skillPickerMenu.trust_needed_hint') : (s.description || s.key)}
+                <div className={`text-[13px] font-mono font-semibold truncate ${gated ? 'text-muted' : ''}`}>${token}</div>
+                <div className="text-[11px] text-muted flex gap-2 min-w-0">
+                  {gated
+                    ? <span className="truncate">{i18nT('components.skillPickerMenu.trust_needed_hint')}</span>
+                    : <>
+                        {/* Every span shrinks and truncates: on a 320px composer
+                            the name and path alone outrun the row, and a fixed
+                            pair would scroll the listbox sideways and squeeze
+                            the description to nothing. */}
+                        {name && <span className="min-w-0 truncate" data-testid="skill-name">{name}</span>}
+                        {showPath && <span className="font-mono min-w-0 truncate" data-testid="skill-path">{key}</span>}
+                        <span className="min-w-0 truncate">{s.description || (showPath || name ? '' : key)}</span>
+                      </>}
                 </div>
               </div>
               {gated

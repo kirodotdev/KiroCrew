@@ -19,18 +19,21 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from slack_wire_helpers import SlackWire, slack_wire
 
 from conftest import MockSlackClient
 from kiro_crew import agent_discovery
-from kiro_crew.config.loader import ConfigReadError
+from kiro_crew.config.loader import ConfigReadError, ConfigWriteRefused
 from kiro_crew.messaging import auto_title
 from kiro_crew.messaging import commands as mc
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.slack import handler as h
 
-# ──────────────────────────────────────────────────────────────────────
+#: These tests start background helper turns, which are skipped while the host's
+#: memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+
 # doubles
-# ──────────────────────────────────────────────────────────────────────
 
 
 #: These tests exercise the SLACK side (thread renaming), not the record
@@ -38,6 +41,22 @@ from kiro_crew.slack import handler as h
 #: pin. ``maybe_auto_title`` requires it, which is what stops a call site
 #: from reading the record inside the task and reopening the window.
 _PRESENT_PIN = auto_title.RecordPin(auto_title.RECORD_PRESENT, "")
+
+
+def _wire_trace(wire: SlackWire) -> list[tuple[str, str, str]]:
+    """``(method, channel, text-or-reaction)`` of every request the real client sent."""
+    return [(c.method, c.get("channel"), c.get("text") or c.get("name")) for c in wire.calls]
+
+
+def _remove_reaction_raises(monkeypatch: pytest.MonkeyPatch, wire: SlackWire) -> None:
+    """The real remove reaches the wire, then raises as a client that does not swallow would."""
+    real_remove = wire.client.remove_reaction
+
+    async def _remove_then_raise(*args, **kwargs):
+        await real_remove(*args, **kwargs)
+        raise RuntimeError("slack remove_reaction unavailable")
+
+    monkeypatch.setattr(wire.client, "remove_reaction", _remove_then_raise)
 
 
 class FlakySlack(MockSlackClient):
@@ -94,9 +113,7 @@ def _texts(slack: MockSlackClient) -> str:
     )
 
 
-# ──────────────────────────────────────────────────────────────────────
 # state hygiene
-# ──────────────────────────────────────────────────────────────────────
 @pytest.fixture(autouse=True)
 def _clean_state():
     """Reset the module globals these tests touch, before and after."""
@@ -139,6 +156,7 @@ def sessions():
     sm._session_map = None
     sm.try_acquire = AsyncMock(return_value=True)
     sm.has_session = MagicMock(return_value=False)
+    sm.is_retiring = MagicMock(return_value=False)
     sm.release = MagicMock()
     sm.destroy = AsyncMock()
     sm.discard_conversation = AsyncMock()
@@ -146,9 +164,7 @@ def sessions():
     return sm
 
 
-# ──────────────────────────────────────────────────────────────────────
-# StatusReactionController — Slack API failures and the stall watchdog
-# ──────────────────────────────────────────────────────────────────────
+# StatusReactionController — Slack API failures
 class TestStatusReactionControllerFailures:
     """Every reaction call is best-effort; none may propagate."""
 
@@ -156,104 +172,18 @@ class TestStatusReactionControllerFailures:
     async def test_swap_emoji_swallows_add_and_remove_failures(self):
         slack = FlakySlack("add_reaction", "remove_reaction")
         ctrl = h.StatusReactionController(slack, "C1", "1.0")
-        try:
-            # Immediate phase: add_reaction raises inside _swap_emoji.
-            ctrl.set_phase("queued")
-            await _drain()
-            assert ctrl._current_emoji == h._PHASE_EMOJIS["queued"]
-
-            # Debounced phase fired by hand: now there IS an old emoji, so the
-            # remove_reaction failure arm runs too.
-            ctrl.set_phase("coding")
-            ctrl._cancel_debounce()
-            ctrl._fire_debounce()
-            await _drain()
-            assert ctrl._current_emoji == h._PHASE_EMOJIS["coding"]
-        finally:
-            ctrl._cancel_debounce()
-            ctrl._cancel_stall_timers()
-
-    @pytest.mark.asyncio
-    async def test_apply_pending_is_a_noop_once_finalized(self):
-        slack = FlakySlack()
-        ctrl = h.StatusReactionController(slack, "C1", "1.0")
-        ctrl._pending_phase = "coding"
-        ctrl._finalized = True
-        await ctrl._apply_pending()
-        assert ctrl._current_emoji is None
-
-    @pytest.mark.asyncio
-    async def test_stall_emojis_upgrade_and_finalize_despite_failures(self):
-        slack = FlakySlack("add_reaction", "remove_reaction")
-        ctrl = h.StatusReactionController(slack, "C1", "1.0")
-        try:
-            ctrl._on_stall_soft()
-            await _drain()
-            assert ctrl._stall_emoji == h._STALL_EMOJI_SOFT
-
-            # Upgrading soft -> hard removes the previous stall emoji first;
-            # that remove_reaction raises and must be swallowed.
-            ctrl._on_stall_hard()
-            await _drain()
-            assert ctrl._stall_emoji == h._STALL_EMOJI_HARD
-
-            # finalize() clears the stall emoji before the terminal swap.
-            ctrl.finalize(error=True)
-            await _drain()
-            assert ctrl._stall_emoji is None
-            assert ctrl._current_emoji == h._PHASE_EMOJIS["error"]
-        finally:
-            ctrl._cancel_stall_timers()
-
-    @pytest.mark.asyncio
-    async def test_add_stall_emoji_after_finalize_is_dropped(self):
-        slack = FlakySlack()
-        ctrl = h.StatusReactionController(slack, "C1", "1.0")
-        ctrl._finalized = True
-        await ctrl._add_stall_emoji(h._STALL_EMOJI_SOFT)
-        assert ctrl._stall_emoji is None
-
-    @pytest.mark.asyncio
-    async def test_reset_watchdog_clears_stall_emoji_and_swallows_failure(self):
-        slack = FlakySlack("remove_reaction")
-        ctrl = h.StatusReactionController(slack, "C1", "1.0")
-        try:
-            ctrl._stall_emoji = h._STALL_EMOJI_SOFT
-            ctrl._reset_stall_watchdog()
-            await _drain()
-            assert ctrl._stall_emoji is None
-            assert ctrl._stall_soft_handle is not None
-        finally:
-            ctrl._cancel_stall_timers()
-
-    @pytest.mark.asyncio
-    async def test_reset_watchdog_arms_nothing_while_paused(self):
-        slack = FlakySlack()
-        ctrl = h.StatusReactionController(slack, "C1", "1.0")
-        ctrl.pause_stall_watchdog()
-        ctrl._reset_stall_watchdog()
-        assert ctrl._stall_soft_handle is None
-        assert ctrl._stall_hard_handle is None
-        # on_progress() must stay inert while paused.
-        ctrl.on_progress()
-        assert ctrl._stall_soft_handle is None
-
-    @pytest.mark.asyncio
-    async def test_disabled_controller_never_arms_timers(self):
-        slack = FlakySlack()
-        ctrl = h.StatusReactionController(slack, "C1", "1.0", enabled=False)
-        ctrl._reset_stall_watchdog()
-        ctrl.resume_stall_watchdog()
-        ctrl.set_phase("coding")
-        ctrl.finalize()
-        assert ctrl._stall_soft_handle is None
-        assert ctrl._debounce_handle is None
-        assert ctrl._current_emoji is None
+        # The ack: add_reaction raises inside _swap_emoji.
+        ctrl.start(native_status=False)
+        await _drain()
+        assert ctrl._current_emoji == h._PHASE_EMOJIS["queued"]
+        # The error swap: now there IS an old emoji, so the remove_reaction
+        # failure arm runs too.
+        ctrl.finalize(error=True)
+        await _drain()
+        assert ctrl._current_emoji == h._PHASE_EMOJIS["error"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # config writers — read/write failures must surface as ValueError
-# ──────────────────────────────────────────────────────────────────────
 class TestConfigWriteFailures:
     """Both writers fail CLOSED: a bad read must never write a {} baseline."""
 
@@ -299,6 +229,42 @@ class TestConfigWriteFailures:
         with pytest.raises(ValueError, match="Failed to write config"):
             h._persist_channel_config("C1", agent="kirocrew")
 
+    @pytest.mark.parametrize("cmd", ["!channel observe", "!agent off", "!voice global on"])
+    @pytest.mark.parametrize(
+        "error,shown,logged",
+        [
+            (
+                OSError(28, "No space left on device", "/home/someone/.kiro/crew/config.json"),
+                "gateway log",
+                "/home/someone",
+            ),
+            (
+                ConfigReadError("could not read config at /home/someone/.kiro/crew/config.json"),
+                "gateway log",
+                "/home/someone",
+            ),
+            # A refused value tells the owner what to fix: its text still reaches the chat.
+            (ConfigWriteRefused("agent.env FOO reaches no agent"), "agent.env FOO", ""),
+        ],
+        ids=["write", "read", "refused"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_failed_save_keeps_its_detail_out_of_the_chat(
+        self, cmd, error, shown, logged, monkeypatch, sessions, owner, caplog
+    ):
+        # A read or write error names a host path: the chat gets a fixed line, the log the detail.
+        def _boom(_path, *, mutate):
+            raise error
+
+        monkeypatch.setattr(h, "update_config_locked", _boom)
+        caplog.set_level("WARNING", logger=h.logger.name)
+        slack = MockSlackClient()
+        await h._handle_slash_command(cmd, slack, sessions, "C1", "t1", "m1", "slack:t1", owner)
+        posted = _texts(slack)
+        assert shown in posted
+        assert "/home/someone" not in posted and "No space left" not in posted
+        assert logged in caplog.text
+
     def test_persist_channel_config_merges_both_fields(self, monkeypatch, tmp_path):
         # Real file through the real locked primitive: the write must merge
         # into existing settings, not overwrite them.
@@ -323,9 +289,7 @@ class TestSensitivePathRefusal:
             h._persist_channel_config("C1", activation="mention")
 
 
-# ──────────────────────────────────────────────────────────────────────
 # set_yolo_mode — the headless --slack-only startup path
-# ──────────────────────────────────────────────────────────────────────
 class TestSetYoloMode:
     def test_enabled_grants_a_standing_yolo(self, monkeypatch):
         calls: list[str] = []
@@ -342,9 +306,7 @@ class TestSetYoloMode:
         assert calls == ["duration"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # agent-name resolution — project specs, path validation, bad JSON
-# ──────────────────────────────────────────────────────────────────────
 class TestResolveAgentName:
     def test_project_spec_wins_over_user_level_agents(self, monkeypatch, tmp_path):
         spec = tmp_path / "reviewer.agent-spec.json"
@@ -404,10 +366,20 @@ class TestIterCcAgentNames:
     def test_declared_name_is_yielded(self, tmp_path):
         assert list(h._iter_cc_agent_names(self._cc_dir(tmp_path))) == ["reviewer"]
 
+    def test_a_file_saved_with_a_utf8_byte_order_mark_is_yielded(self, tmp_path):
+        cc = self._cc_dir(tmp_path)
+        (cc / "plugin" / "agents" / "two.md").write_bytes(
+            b"\xef\xbb\xbf---\r\nname: bom-agent\r\n---\r\nbody\r\n"
+        )
+        assert list(h._iter_cc_agent_names(cc)) == ["reviewer", "bom-agent"]
 
-# ──────────────────────────────────────────────────────────────────────
+    def test_a_byte_order_mark_without_frontmatter_is_still_skipped(self, tmp_path):
+        cc = self._cc_dir(tmp_path)
+        (cc / "plugin" / "agents" / "two.md").write_bytes(b"\xef\xbb\xbfname: bom-agent\n")
+        assert list(h._iter_cc_agent_names(cc)) == ["reviewer"]
+
+
 # !compact — every cosmetic/teardown failure arm
-# ──────────────────────────────────────────────────────────────────────
 def _provider(*, compact_raises: bool = False, result: str = "completed") -> MagicMock:
     provider = MagicMock()
     if compact_raises:
@@ -432,20 +404,37 @@ class TestCompactCommandFailureArms:
     async def test_compact_failure_tears_down_even_when_every_cleanup_fails(
         self, sessions, monkeypatch
     ):
-        slack = FlakySlack("post_message", "remove_reaction")
         sessions.get_provider = MagicMock(return_value=_provider(compact_raises=True))
         sessions.discard_conversation = AsyncMock(side_effect=RuntimeError("registry locked"))
-        await h._handle_compact_command(slack, sessions, "C1", "t1", "m1", "slack:t1")
+        async with slack_wire(monkeypatch) as wire:
+            wire.fail("chat.postMessage", "channel_not_found")
+            _remove_reaction_raises(monkeypatch, wire)
+            await h._handle_compact_command(wire.client, sessions, "C1", "t1", "m1", "slack:t1")
         sessions.discard_conversation.assert_awaited_once_with("slack:t1")
         sessions.release.assert_called_once_with("slack:t1")
+        # Every report and cleanup is still attempted after each one before it failed.
+        assert _wire_trace(wire) == [
+            ("reactions.add", "C1", "recycle"),
+            ("chat.postMessage", "C1", "🔄 Compacting context…"),
+            ("chat.postMessage", "C1", "❌ Compaction failed unexpectedly."),
+            ("reactions.remove", "C1", "recycle"),
+        ]
 
     @pytest.mark.asyncio
     async def test_reporting_and_audit_failures_are_swallowed(self, sessions, monkeypatch):
-        slack = FlakySlack("post_message", "remove_reaction")
         sessions.get_provider = MagicMock(return_value=_provider())
         monkeypatch.setattr(h, "sel", _raising_sel(method="log_tool_invocation"))
-        await h._handle_compact_command(slack, sessions, "C1", "t1", "m1", "slack:t1")
+        async with slack_wire(monkeypatch) as wire:
+            wire.fail("chat.postMessage", "channel_not_found")
+            _remove_reaction_raises(monkeypatch, wire)
+            await h._handle_compact_command(wire.client, sessions, "C1", "t1", "m1", "slack:t1")
         sessions.release.assert_called_once_with("slack:t1")
+        assert _wire_trace(wire) == [
+            ("reactions.add", "C1", "recycle"),
+            ("chat.postMessage", "C1", "🔄 Compacting context…"),
+            ("chat.postMessage", "C1", "✅ Context compacted."),
+            ("reactions.remove", "C1", "recycle"),
+        ]
 
     @pytest.mark.asyncio
     async def test_failed_verdict_reports_the_backend_error(self, sessions):
@@ -479,9 +468,7 @@ class TestCompactCommandFailureArms:
         sessions.release.assert_called_once_with("slack:t1")
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !unknown — the catch-all that must not fall through to the LLM
-# ──────────────────────────────────────────────────────────────────────
 class TestUnknownBangCommand:
     @pytest.mark.asyncio
     async def test_unknown_command_is_answered_not_forwarded(self, sessions, owner):
@@ -494,9 +481,7 @@ class TestUnknownBangCommand:
         assert "Unknown command" in _texts(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # small command helpers — empty-argument early returns
-# ──────────────────────────────────────────────────────────────────────
 class TestCommandHelperEarlyReturns:
     @pytest.mark.asyncio
     async def test_spawn_with_no_task_declines(self):
@@ -521,9 +506,7 @@ class TestCommandHelperEarlyReturns:
         runner = MagicMock()
         runner.running = False
         missing = tmp_path / "no-such-spec.yaml"
-        out = await h._handle_run_command(
-            f"task run {missing}", runner, FlakySlack(), "C1", "t1"
-        )
+        out = await h._handle_run_command(f"task run {missing}", runner, FlakySlack(), "C1", "t1")
         assert out is not None and "Spec file not found" in out
 
     @pytest.mark.asyncio
@@ -535,9 +518,7 @@ class TestCommandHelperEarlyReturns:
         assert await h._handle_cron_command("cron bogus job1", cron, "C1", "t1") is None
 
 
-# ──────────────────────────────────────────────────────────────────────
 # auto-title — manual-title race and conversation-log failure
-# ──────────────────────────────────────────────────────────────────────
 class _TitleClient:
     """Minimal ACP client double that streams a one-chunk title."""
 
@@ -566,7 +547,14 @@ class TestAutoTitle:
         slack = FlakySlack()
         h._titled_threads["slack:t1"] = "manual"
         await h._maybe_auto_title_slack(
-            slack, title_sessions, "C1", "slack:t1", None, "hello", "hi there", pin=_PRESENT_PIN,
+            slack,
+            title_sessions,
+            "C1",
+            "slack:t1",
+            None,
+            "hello",
+            "hi there",
+            pin=_PRESENT_PIN,
         )
         assert not [a for a in slack.actions if a[0] == "set_thread_title"]
 
@@ -576,7 +564,14 @@ class TestAutoTitle:
         log = MagicMock()
         log.set_title = MagicMock(side_effect=RuntimeError("log locked"))
         await h._maybe_auto_title_slack(
-            slack, title_sessions, "C1", "slack:t1", log, "hello", "hi there", pin=_PRESENT_PIN,
+            slack,
+            title_sessions,
+            "C1",
+            "slack:t1",
+            log,
+            "hello",
+            "hi there",
+            pin=_PRESENT_PIN,
         )
         titled = [a for a in slack.actions if a[0] == "set_thread_title"]
         assert titled and titled[0][1]["title"] == "Deploy the gateway"
@@ -589,26 +584,51 @@ class TestAutoTitle:
         title_sessions.get_or_create = AsyncMock(return_value=(_TitleClient("SKIP"), None, None))
         h._titled_threads["slack:t1"] = "auto"
         await h._maybe_auto_title_slack(
-            slack, title_sessions, "C1", "slack:t1", None, "hello", "hi", pin=_PRESENT_PIN,
+            slack,
+            title_sessions,
+            "C1",
+            "slack:t1",
+            None,
+            "hello",
+            "hi",
+            pin=_PRESENT_PIN,
         )
         assert "slack:t1" not in h._titled_threads
         assert not [a for a in slack.actions if a[0] == "set_thread_title"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # handle_message — early keyword dispatch and permission replies
-# ──────────────────────────────────────────────────────────────────────
 async def _msg(slack, sessions, text, *, user="U1", **kw):
     await h.handle_message(slack, sessions, "C1", text, None, "m1", user, **kw)
 
 
 class TestHandleMessageKeywordDispatch:
     @pytest.mark.asyncio
-    async def test_linked_thread_intercept_short_circuits(self, sessions, owner, monkeypatch):
+    @pytest.mark.parametrize(
+        ("gate", "verdict", "text"),
+        [
+            pytest.param(
+                "maybe_route_linked_thread",
+                True,
+                "anything at all",
+                id="test_linked_thread_intercept_short_circuits",
+            ),
+            pytest.param(
+                "channel_inbound_permitted",
+                False,
+                "status",
+                id="test_governance_denial_drops_the_message",
+            ),
+        ],
+    )
+    async def test_gate_drops_the_message(self, sessions, owner, monkeypatch, gate, verdict, text):
         slack = FlakySlack()
-        monkeypatch.setattr(h, "maybe_route_linked_thread", AsyncMock(return_value=True))
-        await _msg(slack, sessions, "anything at all")
+        gate_mock = AsyncMock(return_value=verdict)
+        monkeypatch.setattr(h, gate, gate_mock)
+        await _msg(slack, sessions, text)
+        gate_mock.assert_awaited_once()
         assert slack.actions == []
+        sessions.get_or_create.assert_not_called()
 
     # NOTE: the bare ``status`` keyword (handler.py:2642) is NOT covered here.
     # ``handle_message`` re-imports ``current_context`` locally further down its
@@ -622,8 +642,9 @@ class TestHandleMessageKeywordDispatch:
         slack = FlakySlack()
         called: dict = {}
 
-        async def _fake(cmd_text, _slack, channel, reply_ts, msg_ts, session_key, log,
-                        *, sessions=None):
+        async def _fake(
+            cmd_text, _slack, channel, reply_ts, msg_ts, session_key, log, *, sessions=None
+        ):
             called["session_key"] = session_key
 
         monkeypatch.setattr(h, "_handle_sessions_command", _fake)
@@ -639,11 +660,26 @@ class TestHandleMessageKeywordDispatch:
         h._handle_sessions_command.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_compact_keyword_dispatches_for_the_owner(self, sessions, owner, monkeypatch):
+    @pytest.mark.parametrize(
+        "text",
+        [
+            pytest.param("!compact", id="test_compact_keyword_dispatches_for_the_owner"),
+            pytest.param(
+                "<@UBOT|kirocrew> !compact",
+                id="test_mention_prefix_is_stripped_before_command_matching",
+            ),
+        ],
+    )
+    async def test_compact_keyword_dispatch(self, sessions, owner, monkeypatch, text):
         slack = FlakySlack()
         monkeypatch.setattr(h, "_handle_compact_command", AsyncMock())
-        await _msg(slack, sessions, "!compact")
+        await _msg(slack, sessions, text)
         h._handle_compact_command.assert_awaited_once()
+        args = h._handle_compact_command.await_args.args
+        assert args[0] is slack and args[1] is sessions
+        assert args[2] == "C1"
+        assert args[4] == "m1"
+        assert args[5] == h.canonical_key("m1")
 
     @pytest.mark.asyncio
     async def test_compact_keyword_denied_for_a_stranger(self, sessions, owner, monkeypatch):
@@ -654,36 +690,29 @@ class TestHandleMessageKeywordDispatch:
         h._handle_compact_command.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_allowed_user_command_denied_for_a_stranger(self, sessions, owner, monkeypatch):
-        slack = FlakySlack()
-        monkeypatch.setattr(h, "_handle_slash_command", AsyncMock(return_value=""))
-        await _msg(slack, sessions, "!dashboard", user="U999")
-        assert "Not authorized." in _texts(slack)
-        h._handle_slash_command.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_owner_only_command_denied_for_a_stranger(self, sessions, owner, monkeypatch):
-        slack = FlakySlack()
-        monkeypatch.setattr(h, "_handle_slash_command", AsyncMock(return_value=""))
-        await _msg(slack, sessions, "!agent kirocrew", user="U999")
-        assert "Owner-only command." in _texts(slack)
-        h._handle_slash_command.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_mention_prefix_is_stripped_before_command_matching(
-        self, sessions, owner, monkeypatch
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            pytest.param(
+                "!dashboard",
+                "Not authorized.",
+                id="test_allowed_user_command_denied_for_a_stranger",
+            ),
+            pytest.param(
+                "!agent kirocrew",
+                "Only the owner can use that.",
+                id="test_owner_only_command_denied_for_a_stranger",
+            ),
+        ],
+    )
+    async def test_command_denied_for_a_stranger(
+        self, sessions, owner, monkeypatch, text, expected
     ):
         slack = FlakySlack()
-        monkeypatch.setattr(h, "_handle_compact_command", AsyncMock())
-        await _msg(slack, sessions, "<@UBOT|kirocrew> !compact")
-        h._handle_compact_command.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_governance_denial_drops_the_message(self, sessions, owner, monkeypatch):
-        slack = FlakySlack()
-        monkeypatch.setattr(h, "channel_inbound_permitted", AsyncMock(return_value=False))
-        await _msg(slack, sessions, "status")
-        assert slack.actions == []
+        monkeypatch.setattr(h, "_handle_slash_command", AsyncMock(return_value=""))
+        await _msg(slack, sessions, text, user="U999")
+        assert expected in _texts(slack)
+        h._handle_slash_command.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_hook_auto_reply_answers_without_touching_acp(self, sessions, owner):
@@ -697,34 +726,44 @@ class TestHandleMessageKeywordDispatch:
         sessions.get_or_create.assert_not_called()
 
 
-# ──────────────────────────────────────────────────────────────────────
 # _safe_update / _safe_final_update — Slack edit failures
-# ──────────────────────────────────────────────────────────────────────
 class TestSafeUpdates:
     @pytest.mark.asyncio
     async def test_safe_update_truncates_and_swallows_failure(self):
+        sent: list[str] = []
+
         class _Boom(MockSlackClient):
             async def update_message(self, channel, ts, text):
+                sent.append(text)
                 raise RuntimeError("message_not_found")
 
         await h._safe_update(_Boom(), "C1", "1.0", "x" * (h.SLACK_MSG_LIMIT + 50))
+        assert len(sent) == 1
+        assert sent[0].startswith("x" * h.SLACK_MSG_LIMIT)
+        assert not sent[0][h.SLACK_MSG_LIMIT :].startswith("x")
 
     @pytest.mark.asyncio
     async def test_safe_final_update_swallows_both_edit_and_followup_failures(self):
-        slack = FlakySlack("post_message")
+        calls: list[str] = []
 
         class _BoomUpdate(FlakySlack):
             async def update_message(self, channel, ts, text):
+                calls.append("update")
                 raise RuntimeError("message_not_found")
+
+            async def post_message(self, channel, text, thread_ts=None):
+                calls.append("post")
+                return await super().post_message(channel, text, thread_ts)
 
         boom = _BoomUpdate("post_message")
         await h._safe_final_update(boom, "C1", "1.0", "y" * (h.SLACK_MSG_LIMIT * 2), "t1")
-        assert isinstance(slack, FlakySlack)
+        # The failed edit does not stop the overflow parts from being attempted.
+        assert calls[0] == "update"
+        assert "post" in calls[1:]
+        assert boom.actions == []
 
 
-# ──────────────────────────────────────────────────────────────────────
 # agent listing — union across both sources, dedup, hidden variant
-# ──────────────────────────────────────────────────────────────────────
 class TestListAllAgentNames:
     def test_union_dedups_and_hides_the_internal_variant(self, monkeypatch, tmp_path):
         agents = tmp_path / "agents"

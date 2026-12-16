@@ -15,9 +15,9 @@ Three findings, one class each:
   ``stopReason: end_turn`` with no status frame, and the next ordinary turn read
   14577 with the model answering from a summary.
 * goose serves a manual ``/compact`` inside the turn too.  Driven live on goose
-  1.50.1, ``used`` climbed 1529 -> 2453 over three turns, ``/compact`` answered
+  1.62.0, ``used`` climbed 1167 -> 1390 over four turns, ``/compact`` answered
   ``Compaction complete`` and ``end_turn`` with no status frame, and the next
-  ordinary turn read 1749.
+  ordinary turn read 1265.
 * pi looks the same in SOURCE -- pi-acp 0.0.33 dispatches ``/compact`` before any
   model turn and returns the turn itself -- but it could not be driven here, so it
   does not join on the weaker evidence class.  It stays unclassified, which still
@@ -45,12 +45,15 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import STOP_REASON_END_TURN
 from kiro_crew.acp_backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_COPILOT,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
@@ -142,6 +145,21 @@ class TestTheHarnessThatWasDrivenAndProved:
         assert ACP_BACKEND_PI in ACP_BACKENDS_INLINE_COMPACTION
         assert capabilities_for(ACP_BACKEND_PI).compacts_inline is True
         provider = AcpProvider(acp_backend=ACP_BACKEND_PI)
+        assert messaging_commands.compact_unsupported_backend(provider) is None
+
+    def test_copilot_can_serve_a_manual_compact(self) -> None:
+        """Copilot CLI joins on the same bar: a driven session whose
+        ``usage_update.used`` fell after ``/compact``. The capture is
+        ``test/fixtures/acp_frames/copilot/compact-live.jsonl``."""
+        assert ACP_BACKEND_COPILOT in ACP_BACKENDS_COMPACT
+
+    def test_copilot_finishes_inside_the_prompt_turn(self) -> None:
+        """Its ``/compact`` turn carries the ``Compacted conversation history`` chunk
+        and ends with ``end_turn`` and nothing after it, so the turn's terminal is the
+        done signal."""
+        assert ACP_BACKEND_COPILOT in ACP_BACKENDS_INLINE_COMPACTION
+        assert capabilities_for(ACP_BACKEND_COPILOT).compacts_inline is True
+        provider = AcpProvider(acp_backend=ACP_BACKEND_COPILOT)
         assert messaging_commands.compact_unsupported_backend(provider) is None
 
     def test_kiro_stays_on_the_waiting_arm(self) -> None:
@@ -246,8 +264,18 @@ class TestEveryKnownBackendIsClassified:
     """
 
     #: Known backends deliberately outside all three compaction sets, each with why.
-    #: Empty: every known backend is classified.
-    UNCLASSIFIED: frozenset = frozenset()
+    #:
+    #: ``strands``: the Strands CLI's project mode sends no compaction status
+    #: (``test/fixtures/acp_frames/strands/``), so Crew's ``/compact`` cannot be
+    #: driven and the usage 0.6.0 reports is not read for a recycle, and whether the
+    #: context is bounded is the PROJECT's choice (strands-harness's
+    #: ``context_manager`` defaults to ``"auto"``, an operator's project may pass
+    #: ``"off"``). Claiming harness-managed would be true for the bundled project
+    #: only, so it declines and the gate's WARNING says so.
+    #:
+    #: ``antigravity``: Antigravity 1.4.4 has no verified manual-compaction command
+    #: or status frame; declining is safer than claiming Crew can compact it.
+    UNCLASSIFIED: frozenset = frozenset({"strands", ACP_BACKEND_ANTIGRAVITY})
 
     def test_every_known_backend_is_classified_or_listed(self) -> None:
         classified = (
@@ -458,10 +486,12 @@ class TestTheInlineCompletionLivesOnTheSeam:
         """The other direction, which the seam must not take with it: kiro-cli
         answers later, so short-circuiting it would acknowledge a compaction that
         had not happened."""
-        provider = self._provider(ACP_BACKEND_KIRO, {"type": "completed"})
+        queued = {"type": "completed", "summary": "from the status frame"}
+        provider = self._provider(ACP_BACKEND_KIRO, queued)
 
-        await provider.wait_for_compaction()
+        result = await provider.wait_for_compaction()
 
+        assert result == queued
         provider._client.wait_for_compaction.assert_awaited()
 
     @pytest.mark.asyncio
@@ -538,7 +568,7 @@ class TestTheInlineCompletionLivesOnTheSeam:
         compaction completed that nothing ever ran; withholding it leaves them on
         the arm they were on before the capability existed.
         """
-        handle = AcpSessionHandle.__new__(AcpSessionHandle)
+        handle = bare_session_handle(runtime=None)
         assert handle._compacts_inline() is False
 
     def test_the_arm_is_on_the_wait_not_on_compact(self) -> None:

@@ -8,6 +8,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_RUNTIME_CEILING_SECS = 604_800
 MAX_RUNTIME_CEILING_SECS = 2_592_000
+MAX_BUDGET_NOTICE_PCT = 99
 
 _DURATION_UNITS: tuple[tuple[int, str], ...] = (
     (86_400, "day"),
@@ -41,13 +42,18 @@ def coerce_runtime_ceiling(value: object) -> int:
     if type(value) is int and 1 <= value <= MAX_RUNTIME_CEILING_SECS:
         return value
     if value is not None:
-        logger.warning(
+        # Once per disk read of the config files: ``load()`` runs this on every call.
+        # Local, like this module's other config imports.
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+        _warn_agent_field_once(
             "monitoring.max_runtime_secs=%r is not an integer between 1 and %d; "
             "using the shipped ceiling of %d seconds (%s) instead",
             value,
             MAX_RUNTIME_CEILING_SECS,
             DEFAULT_RUNTIME_CEILING_SECS,
             describe_duration(DEFAULT_RUNTIME_CEILING_SECS),
+            log=logger.warning,
         )
     return DEFAULT_RUNTIME_CEILING_SECS
 
@@ -63,6 +69,35 @@ def runtime_ceiling_secs() -> int:
     if config is None:
         config = KiroCrewConfig.load()
     return coerce_runtime_ceiling(getattr(config.monitoring, "max_runtime_secs", None))
+
+
+def coerce_budget_notice_pct(value: object) -> int:
+    """Read ``monitoring.budget_notice_pct``: a whole number from 1 to 99, else off.
+
+    Zero is off. A value this read cannot honour (a string, a bool, a number out of
+    range) also reads as off, silently: the setting only adds a line to a wake, so
+    the safe reading of a bad value is the envelope main already sends.
+    """
+    if type(value) is int and 1 <= value <= MAX_BUDGET_NOTICE_PCT:
+        return value
+    return 0
+
+
+def budget_notice_pct() -> int:
+    """The live share of a watch's budget at which a wake names it; 0 is off.
+
+    Reads the applied config snapshot only. A wake is built on the event loop, so
+    this never loads the config file: with no snapshot (a process whose gateway has
+    not started) the notice is off.
+    """
+    # Local to avoid a cycle: config.service_sections and config.section_builders
+    # import this module.
+    from kiro_crew.config.live import snapshot
+
+    config = snapshot()
+    if config is None:
+        return 0
+    return coerce_budget_notice_pct(getattr(config.monitoring, "budget_notice_pct", None))
 
 
 def validate_runtime_secs(value: object, *, allow_unbounded: bool = False) -> int:

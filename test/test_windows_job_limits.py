@@ -30,6 +30,7 @@ import time
 import pytest
 
 from kiro_crew import platform_compat, sandbox
+from kiro_crew.testing.wait import wait_until
 
 _WINDOWS_ONLY = pytest.mark.skipif(
     not platform_compat.IS_WINDOWS, reason="Job objects are Windows-only"
@@ -113,10 +114,11 @@ class TestApplyJobLimits:
         pin. The security property is that unbounded forking stops.
         """
         child = subprocess.Popen(
-            [sys.executable, "-c", _MEMBER_SRC],
+            [sys.executable, "-X", "utf8", "-c", _MEMBER_SRC],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
             creationflags=platform_compat._SUBPROCESS_NO_WINDOW,
         )
         try:
@@ -185,9 +187,10 @@ class TestSuspendedSpawnHandshake:
         child might simply have been running the whole time.
         """
         child = subprocess.Popen(
-            [sys.executable, "-c", "print('RAN', flush=True)"],
+            [sys.executable, "-X", "utf8", "-c", "print('RAN', flush=True)"],
             stdout=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
             creationflags=(
                 platform_compat.CREATE_NEW_PROCESS_GROUP | platform_compat.CREATE_SUSPENDED
             ),
@@ -201,9 +204,10 @@ class TestSuspendedSpawnHandshake:
 
     def test_assign_while_suspended_then_resume_runs_the_child(self) -> None:
         child = subprocess.Popen(
-            [sys.executable, "-c", "print('RAN', flush=True)"],
+            [sys.executable, "-X", "utf8", "-c", "print('RAN', flush=True)"],
             stdout=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
             creationflags=(
                 platform_compat.CREATE_NEW_PROCESS_GROUP | platform_compat.CREATE_SUSPENDED
             ),
@@ -386,14 +390,27 @@ class TestApplyWindowsResourceCeiling:
         def _fake_limits() -> tuple[int, int, int, int]:
             return (7, 321, 100, 0)  # max_procs, max_mem_mb, cpu_weight, max_cpu_pct
 
-        def _fake_apply(pid: int, *, max_procs: int, max_memory_bytes: int) -> bool:
-            seen.update(pid=pid, max_procs=max_procs, max_memory_bytes=max_memory_bytes)
+        def _fake_apply(
+            pid: int, *, max_procs: int, max_memory_bytes: int, cpu_weight: int = 0
+        ) -> bool:
+            seen.update(
+                pid=pid,
+                max_procs=max_procs,
+                max_memory_bytes=max_memory_bytes,
+                cpu_weight=cpu_weight,
+            )
             return True
 
         monkeypatch.setattr(sandbox, "_cgroup_limits_from_config", _fake_limits)
         monkeypatch.setattr(sandbox.platform_compat, "apply_job_limits", _fake_apply)
         assert sandbox.apply_windows_resource_ceiling(4242) is True
-        assert seen == {"pid": 4242, "max_procs": 7, "max_memory_bytes": 321 * 1024 * 1024}
+        # A foreground spawn sets no Job CPU weight (windows_background_qos).
+        assert seen == {
+            "pid": 4242,
+            "max_procs": 7,
+            "max_memory_bytes": 321 * 1024 * 1024,
+            "cpu_weight": 0,
+        }
 
 
 class TestPosixIsUnaffected:
@@ -653,9 +670,11 @@ class TestPythonLauncherHops:
             assert outcome.failure == "timeout", outcome
             assert pid_file.is_file(), "the interpreter never started, so the test measured nothing"
             child_pid = int(pid_file.read_text())
-            deadline = time.monotonic() + 10
-            while platform_compat.pid_exists(child_pid) and time.monotonic() < deadline:
-                time.sleep(0.1)
+            wait_until(
+                lambda: not platform_compat.pid_exists(child_pid),
+                timeout=10,
+                describe=lambda: f"interpreter {child_pid} is still alive",
+            )
             assert not platform_compat.pid_exists(
                 child_pid
             ), f"interpreter {child_pid} outlived its redirector"

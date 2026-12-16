@@ -17,7 +17,9 @@
  *
  * Deliberately NOT a mic owner and NOT a persistence layer: the microphone, the
  * MediaRecorder and the streaming socket still stop on unmount, so leaving Chat
- * never leaves a recording running without any UI to see or stop it. Only the
+ * never leaves a recording running without any UI to see or stop it. A stream
+ * whose capture had already stopped keeps only its socket until the final
+ * transcript arrives, and settles here like a batch request. Only the
  * pending request lives here, plus the audio of the latest failed one (see
  * `failed`), and only until the tab unloads.
  *
@@ -37,6 +39,17 @@
  * single-subscriber shape, which each host's own routing (ChatPage: append to
  * that slot's persisted draft; a pane: drop) then decides.
  */
+
+/**
+ * Live words a stream wrote into a composer: `shown` at offset `at` of the
+ * composer value `written`. A final replaces them only while the draft is still
+ * exactly `written`, so typed text that happens to read the same is never hit.
+ */
+export interface ShownSpan {
+  shown: string
+  written: string
+  at: number
+}
 
 /** A transcription request in flight. */
 export interface PendingTranscription {
@@ -72,6 +85,13 @@ export interface TranscriptResult {
   error?: string
   sessionId: string | null
   /**
+   * The live text a streaming dictation already left in its composer, which
+   * `text` replaces rather than follows. Set only for a stream handed over here
+   * because its composer unmounted before the final transcript arrived (null
+   * when that text could not be pinned down: the final is then appended).
+   */
+  replaces?: ShownSpan | null
+  /**
    * The audio of a failed request. Settling a result that carries one makes it
    * the inbox's single held capture (see `failedCapture`).
    */
@@ -100,6 +120,13 @@ export interface TranscriptSink {
    * when nobody can take it the inbox keeps it until an owner appears.
    */
   acceptsUnowned?: boolean
+  /**
+   * Failures of the sessions this subscriber owns are private: they reach only
+   * those sessions' owners, and their held audio is never replayed to anyone
+   * else. A comment box's dictation uses it, so its failure never shows up as a
+   * Retry notice in a chat composer that cannot put the words back.
+   */
+  exclusive?: boolean
   /**
    * The inbox has let go of the capture of failed request `id`: it was discarded,
    * taken for a retry, or dropped for a new recording. A subscriber offering
@@ -151,12 +178,24 @@ function hold(result: TranscriptResult): void {
   if (held.length > HELD_MAX) held.splice(0, held.length - HELD_MAX)
 }
 
+/** True while `flushHeld` is handing results over; see `deliveringHeld`. */
+let flushing = false
+
 /** Try every held result against the live subscribers; keep what still has no home. */
 function flushHeld(releaseBusy: boolean): void {
   if (!held.length || !sinks.size) return
   const batch = held.splice(0, held.length)
-  for (const r of batch) if (!dispatchSettle(r, releaseBusy)) hold(r)
+  flushing = true
+  try { for (const r of batch) if (!dispatchSettle(r, releaseBusy)) hold(r) } finally { flushing = false }
 }
+
+/**
+ * True while a subscriber's `settle` is receiving a HELD result: one that
+ * settled with no composer for its session on screen and is handed over now (a
+ * subscribe, or `redeliverPending`), so a composer it lands in can say the
+ * dictation was added.
+ */
+export function deliveringHeld(): boolean { return flushing }
 
 /**
  * Deliver one settled result to the live subscribers with single-owner text
@@ -183,10 +222,12 @@ function dispatchSettle(result: TranscriptResult, releaseBusy: boolean): boolean
   const takers = live.filter(s => s.acceptsUnowned)
   const taker = takers.length ? takers[takers.length - 1] : null
   const targets = owner ? new Set([owner]) : new Set(taker ? [taker] : [])
-  // An error has no composer to land in; every subscriber may surface it.
+  // An error has no composer to land in; every subscriber may surface it,
+  // unless an exclusive owner keeps its session's failures to its owners.
   const isError = !result.text
+  const privateError = isError && owners.some(s => s.exclusive)
   for (const s of live) {
-    const deliver = isError || targets.has(s)
+    const deliver = isError ? (!privateError || owners.includes(s)) : targets.has(s)
     if (deliver || releaseBusy) s.settle(result, deliver)
   }
   return isError || targets.size > 0
@@ -222,7 +263,9 @@ export function subscribeTranscripts(next: TranscriptSink): () => void {
   // shown again to the newcomer: its notice is the only way to that audio.
   // Deferred like the hand-over above, and only to this subscriber while it is
   // still live; a failure still in `held` reaches it through the flush instead.
-  if (failed && !held.some(r => r.id === failed!.id)) {
+  const sid = failed?.sessionId ?? null
+  const privateFailure = [...sinks].some(s => s !== next && s.exclusive && s.owns?.(sid) === true)
+  if (failed && !held.some(r => r.id === failed!.id) && (!privateFailure || next.owns?.(sid) === true)) {
     const replay = failed
     queueMicrotask(() => { if (failed === replay && sinks.has(next)) next.settle(replay, true) })
   }

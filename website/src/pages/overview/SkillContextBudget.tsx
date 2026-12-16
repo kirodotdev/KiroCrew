@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Gauge, Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, Btn, Toggle, EmptyState } from '../../components/ui'
+import ErrorNotice from '../../components/ErrorNotice'
 import {
   Select,
   SelectTrigger,
@@ -11,11 +12,27 @@ import {
   SelectContent,
   SelectItem,
 } from '../../components/ui/select'
-import type { SkillBudgetResponse, SkillBudgetRow } from '../../types'
-import { fmtBytes, fmtCompact, fmtPercent } from '../../i18n/format'
+import type { SkillAllowanceSource, SkillBudgetResponse, SkillBudgetRow } from '../../types'
+import { fmtBytes, fmtCompact, fmtNumber, fmtPercent, joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 
 type SortKey = 'cost' | 'size' | 'recent'
+
+/** One whole sentence per allowance and source, so no locale has to splice a
+ *  source phrase into a sentence it cannot reorder. */
+const indexAllowanceText = (chars: number, source: SkillAllowanceSource) => {
+  const values = { chars: fmtNumber(chars) }
+  if (source === 'policy') return i18nT('pages.overview.skillsTab.budget_index_allowance_policy', values)
+  if (source === 'config') return i18nT('pages.overview.skillsTab.budget_index_allowance_config', values)
+  return i18nT('pages.overview.skillsTab.budget_index_allowance_default', values)
+}
+
+const projectAllowanceText = (chars: number, source: SkillAllowanceSource) => {
+  const values = { chars: fmtNumber(chars) }
+  if (source === 'policy') return i18nT('pages.overview.skillsTab.budget_project_allowance_policy', values)
+  if (source === 'config') return i18nT('pages.overview.skillsTab.budget_project_allowance_config', values)
+  return i18nT('pages.overview.skillsTab.budget_project_allowance_default', values)
+}
 
 /** Humanize a skill name for display.
  *
@@ -47,7 +64,7 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
   const [pendingKeys, setPendingKeys] = useState<Set<string>>(new Set())
   const [failedKey, setFailedKey] = useState<string | null>(null)
 
-  const { data, isLoading } = useQuery<SkillBudgetResponse>({
+  const { data, isLoading, error } = useQuery<SkillBudgetResponse>({
     queryKey: ['skills-budget'],
     queryFn: () => api.skillsBudget(),
     staleTime: 0,
@@ -122,6 +139,20 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
     )
   }
 
+  // A failed read with nothing held is an error, not an empty budget. A failed
+  // refetch keeps the answer it holds, rows or the empty budget.
+  if (!data && error) {
+    return (
+      <div className="mt-4">
+        <Btn onClick={onBack} className="mb-3">
+          <ArrowLeft size={14} /> {i18nT('pages.overview.skillsTab.budget_back')}
+        </Btn>
+        {/* Read-only view: no draft sits beside this notice, so the agent hand-off is safe. */}
+        <ErrorNotice askAgent message={error.message} testId="skill-budget-read-failure" />
+      </div>
+    )
+  }
+
   if (rows.length === 0) {
     return (
       <div className="mt-4">
@@ -147,7 +178,32 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
         <ArrowLeft size={14} /> {i18nT('pages.overview.skillsTab.budget_back')}
       </Btn>
       <h4 className="text-lg font-semibold text-text-strong mb-1">{i18nT('pages.overview.skillsTab.budget_title')}</h4>
-      <p className="text-[12.5px] text-muted mb-3">{i18nT('pages.overview.skillsTab.budget_subtitle')}</p>
+      <p className="text-[12.5px] text-muted mb-1">{i18nT('pages.overview.skillsTab.budget_subtitle')}</p>
+      {/* How many skills the model can see by name at session start. The
+       *  count comes from the same render that builds the block, so it is
+       *  the figure the model gets, not an estimate; the sentence says which
+       *  session it describes, because a mapped agent or an open project
+       *  sees its own index. */}
+      {data?.index_listed != null && data.index_total != null && data.index_total > 0 && (
+        <p className="text-[12.5px] text-muted mb-1" data-testid="startup-index-count">
+          {i18nT('pages.overview.skillsTab.budget_startup_index', { listed: data.index_listed, count: data.index_total })}
+          {data.index_listed < data.index_total && (
+            <> {i18nT('pages.overview.skillsTab.budget_startup_index_hidden')}</>
+          )}
+        </p>
+      )}
+      {/* The two allowances in use and who set them: an operator who raised one,
+       *  or whose organization's policy did, sees which value won. */}
+      {data?.index_budget_chars != null && data.index_budget_source != null && (
+        <p className="text-[12.5px] text-muted mb-1" data-testid="skill-allowances">
+          {joinSentences([
+            indexAllowanceText(data.index_budget_chars, data.index_budget_source),
+            data.project_always_budget_chars != null && data.project_always_budget_source != null
+              && projectAllowanceText(data.project_always_budget_chars, data.project_always_budget_source),
+          ])}
+        </p>
+      )}
+      <p className="text-[12.5px] text-muted mb-3">{i18nT('pages.overview.skillsTab.budget_why')}</p>
       <Card>
         {/* Header row */}
         <div className="flex items-center justify-between md:px-4 py-3 border-b border-border">
@@ -182,7 +238,7 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
         {/* Group 1: Counting toward context */}
         <GroupHeader
           label={i18nT('pages.overview.skillsTab.budget_group_counting')}
-          right={i18nT('pages.overview.skillsTab.budget_group_counting_detail', { count: String(countingRows.length), pct: String(hotPct) })}
+          right={i18nT('pages.overview.skillsTab.budget_group_counting_detail', { count: countingRows.length, pct: String(hotPct) })}
         />
         {countingRows.map(row => (
           <BudgetRow
@@ -199,7 +255,7 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
         {/* Group 2: Never fired in 30 days */}
         <GroupHeader
           label={i18nT('pages.overview.skillsTab.budget_group_cold')}
-          right={i18nT('pages.overview.skillsTab.budget_group_cold_detail', { count: String(coldRows.length), size: coldKB })}
+          right={i18nT('pages.overview.skillsTab.budget_group_cold_detail', { count: coldRows.length, size: coldKB })}
         />
         {coldRows.map(row => (
           <BudgetRow
@@ -252,6 +308,33 @@ function GroupHeader({ label, right, accent }: { label: string; right: string; a
   )
 }
 
+/** Past this many characters a description is clamped to two lines, with a
+ *  button to show the rest. A character count, not a measured overflow, so the
+ *  control is stable across widths and needs no layout read. */
+const DESCRIPTION_CLAMP_CHARS = 140
+
+function RowDescription({ text }: { text: string }) {
+  const [open, setOpen] = useState(false)
+  const long = text.length > DESCRIPTION_CLAMP_CHARS
+  return (
+    <div className="text-[11.5px] text-muted mt-0.5">
+      <p className={`break-words ${long && !open ? 'line-clamp-2' : ''}`}>{text}</p>
+      {long && (
+        <Btn
+          type="button"
+          className="mt-1 -ml-1.5 px-1.5 py-0 text-[11px] text-accent border-transparent hover:border-border"
+          aria-expanded={open}
+          onClick={() => setOpen(o => !o)}
+        >
+          {open
+            ? i18nT('pages.overview.skillsTab.budget_description_less')
+            : i18nT('pages.overview.skillsTab.budget_description_more')}
+        </Btn>
+      )}
+    </div>
+  )
+}
+
 function BudgetRow({
   row,
   maxChars,
@@ -278,10 +361,23 @@ function BudgetRow({
     <div
       className={`flex flex-wrap md:flex-nowrap items-center gap-x-3.5 gap-y-1 py-2 md:px-4 border-b border-border/50 hover:bg-bg-hover transition-colors ${frozen ? 'opacity-80' : ''}`}
     >
-      {/* Column 1: name + key */}
+      {/* Column 1: name + origin, key, and what the skill is. A reader who
+       *  finds a skill they never added here must be able to tell what it is
+       *  and where it came from without leaving the screen. */}
       <div className="flex-1 min-w-0 basis-full md:basis-auto">
-        <div className={`text-[12.5px] truncate ${frozen ? 'text-muted' : 'text-text'}`}>
-          {displayName(row.name)}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className={`text-[12.5px] truncate ${frozen ? 'text-muted' : 'text-text'}`}>
+            {displayName(row.name)}
+          </span>
+          {row.origin && (
+            <span className="text-[10px] px-1.5 py-[1px] rounded-full border border-border text-muted shrink-0">
+              {row.origin === 'builtin'
+                ? i18nT('pages.overview.skillsTab.budget_source_builtin')
+                : row.origin === 'app'
+                  ? i18nT('pages.overview.skillsTab.budget_source_app')
+                  : i18nT('pages.overview.skillsTab.budget_source_yours')}
+            </span>
+          )}
         </div>
         <div className="text-[10.5px] text-muted font-mono truncate">
           {row.key}
@@ -289,6 +385,7 @@ function BudgetRow({
             <span className="text-muted"> + {row.folded_from.join(', ')} {i18nT('pages.overview.skillsTab.budget_renamed')}</span>
           )}
         </div>
+        {row.description && <RowDescription text={row.description} />}
       </div>
 
       {/* Column 2: bar + chars. A row whose cost is unmeasurable (always: true)

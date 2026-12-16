@@ -80,6 +80,19 @@ test("binds a stored custom accelerator", () => {
   assert.ok("CommandOrControl+Shift+J" in state.registered);
 });
 
+test("the bound chord is reserved from apps, and a fallback reserves the default too", () => {
+  const { shellShortcutReservations } = require("../shell-shortcut-reservations");
+  const { mod } = loadModule({ failFor: new Set(["CommandOrControl+Alt+J"]) });
+  mod.bindGlobalHotkey("CommandOrControl+Shift+J", () => {});
+  assert.strictEqual(shellShortcutReservations.isReserved("CommandOrControl+Shift+J"), true);
+  mod.bindGlobalHotkey("CommandOrControl+Alt+J", () => {});
+  assert.strictEqual(shellShortcutReservations.isReserved("CommandOrControl+Shift+J"), false);
+  assert.strictEqual(shellShortcutReservations.isReserved("CommandOrControl+Alt+J"), true);
+  assert.strictEqual(shellShortcutReservations.isReserved(DEFAULT), true);
+  mod.bindGlobalHotkey("", () => {});
+  assert.strictEqual(shellShortcutReservations.isReserved(DEFAULT), false);
+});
+
 test("a non-string stored value falls back to the default", () => {
   const { mod, state } = loadModule();
   for (const bad of [42, { accel: "x" }, true]) {
@@ -117,6 +130,18 @@ test("a stored accelerator taken by another app falls back to the default", () =
   assert.ok(DEFAULT in state.registered);
   assert.ok(logs.some((l) => /failed to register/.test(l)), logs);
   assert.ok(logs.some((l) => /falling back to default/.test(l)), logs);
+  // What was asked for survives the fallback, so the UI can say so.
+  assert.strictEqual(mod.requestedGlobalHotkey(), "CommandOrControl+Shift+J");
+});
+
+test("the requested accelerator tells a turned-off hotkey from a taken default", () => {
+  const { mod } = loadModule({ failFor: new Set([DEFAULT]) });
+  mod.setGlobalHotkeyLogger(() => {});
+  mod.bindGlobalHotkey(null, () => {});
+  assert.deepStrictEqual([mod.currentGlobalHotkey(), mod.requestedGlobalHotkey()], ["", DEFAULT]);
+  // Rebinding to off must clear what the earlier bind asked for.
+  mod.bindGlobalHotkey("", () => {});
+  assert.deepStrictEqual([mod.currentGlobalHotkey(), mod.requestedGlobalHotkey()], ["", ""]);
 });
 
 test("a malformed stored accelerator (register throws) is caught and falls back", () => {
@@ -312,4 +337,75 @@ test("unregister is idempotent and safe before any register", () => {
   assert.doesNotThrow(() => mod.unregisterGlobalHotkey());
   assert.deepStrictEqual(state.unregisterCalls, []);
   assert.strictEqual(state.unregisterAllCalls, 0);
+});
+
+// --- planFreshInstallHotkeySeed: the opt-in-for-new-installs decision --------
+// A global accelerator is exclusive, so the platform default is opt-in for new
+// installs: a fresh store is seeded "" (disabled); an upgrading user is left at
+// null and keeps the auto-bound default. These are the fresh / upgrade / rename
+// / already-chosen cases the boot path feeds the helper.
+
+test("fresh install with an untouched default (null) is seeded disabled", () => {
+  const { mod } = loadModule();
+  assert.strictEqual(mod.planFreshInstallHotkeySeed(null, true), "");
+});
+
+test("an upgrading user (not fresh) is left untouched, even at the null default", () => {
+  const { mod } = loadModule();
+  // Upgrade = store pre-existed OR the npm-rename seed carried settings, so
+  // isFreshInstall is false. null keeps meaning "platform default" for them.
+  assert.strictEqual(mod.planFreshInstallHotkeySeed(null, false), null);
+});
+
+test("a fresh install that already chose a chord is left untouched", () => {
+  const { mod } = loadModule();
+  assert.strictEqual(mod.planFreshInstallHotkeySeed("Alt+Shift+J", true), null);
+});
+
+test("a fresh install that already disabled it (\"\") is left untouched", () => {
+  const { mod } = loadModule();
+  assert.strictEqual(mod.planFreshInstallHotkeySeed("", true), null);
+});
+
+// ── What the Settings recorder may send over IPC ────────────────────────────
+
+test("the recorder's value is kept when it holds Cmd, Ctrl or Alt", () => {
+  const { mod } = loadModule();
+  for (const ok of [
+    "",
+    "Alt+Shift+K",
+    "Cmd+Shift+K",
+    "Ctrl+Alt+Space",
+    "Cmd+Ctrl+Alt+Shift+F12",
+    "Ctrl+7",
+    "Alt+PageDown",
+  ]) {
+    assert.strictEqual(mod.parseRecordedHotkey(ok), ok, JSON.stringify(ok));
+  }
+});
+
+test("the recorder's value is refused when it could swallow plain typing or is not its spelling", () => {
+  const { mod } = loadModule();
+  for (const bad of [
+    "K", // a bare key
+    "Shift+K", // Shift alone only types a capital
+    "F5",
+    "Shift+Alt+K", // not the recorder's modifier order
+    "Alt+Alt+K",
+    "Alt+k",
+    "Alt+",
+    "Alt+F25",
+    "Alt+K+J",
+    " Alt+K",
+    "CommandOrControl+Shift+K", // config-file spellings, not recorded ones
+    "Command+Shift+K",
+    "Control+Alt+K",
+    "Alt+Shift+K\nAlt+J",
+    null,
+    undefined,
+    7,
+    ["Alt+K"],
+  ]) {
+    assert.strictEqual(mod.parseRecordedHotkey(bad), null, JSON.stringify(bad));
+  }
 });

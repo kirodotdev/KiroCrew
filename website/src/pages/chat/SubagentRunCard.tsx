@@ -14,9 +14,10 @@
  * the Subagents side panel.
  */
 import { memo } from 'react'
+import { shallowEqual } from 'react-redux'
 import { Bot, Loader2, CheckCircle2, AlertCircle, Clock, Square, Hand } from 'lucide-react'
 import { SidePanelGlyph } from '../../components/SidePanelGlyph'
-import { useAppSelector, useAppDispatch } from '../../store'
+import { useAppSelector, useAppDispatch, type RootState } from '../../store'
 import { openActivityToTab, selectSubagent, switchSlot, isActiveSubagent, isAwaitingSpawnApproval, isSpawnApprovalGone, isSpawnApprovalRetired } from '../../store/chatSlice'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import type { ChatMessage, SubagentActivity } from '../../types'
@@ -143,6 +144,12 @@ export function isSpawnRunTool(message: ChatMessage): boolean {
 
 const EMPTY_SUBAGENTS: Record<string, SubagentActivity> = {}
 
+// Not `selectSlotSubagents`, which reads an empty slot as the active chat; the card
+// reads the active chat's map only when `slot === activeSlot`.
+function slotSubagents(s: RootState, slot: string): Record<string, SubagentActivity> {
+  return slot === s.chat.activeSlot ? s.chat.subagents : s.chat.slotActivity[slot]?.subagents ?? EMPTY_SUBAGENTS
+}
+
 /** Terminal statuses, tallied across the launch's own ids only. */
 function tally(agents: (SubagentActivity | undefined)[]) {
   let running = 0, awaiting = 0, done = 0, failed = 0, stopped = 0, unknown = 0, neverStarted = 0, neverStartedPressure = 0
@@ -177,25 +184,24 @@ function tally(agents: (SubagentActivity | undefined)[]) {
 const SubagentRunCard = memo(function SubagentRunCard({
   launch,
   slot,
-  onOpenPanel,
 }: {
   launch: SpawnRunLaunch
   slot: string
-  /** How the HOST opens its Subagents view. The chat page leaves it unset and
-   *  the card drives the chat store (`switchSlot` + `openActivityToTab`), which
-   *  is that page's panel. A host whose panel is not the chat store's — the
-   *  Members page, where `chat.activeSlot` is never the member slot and the
-   *  side panel is its own tab model — passes its opener, so the click lands on
-   *  THIS page's panel instead of silently switching the chat page's active
-   *  slot and opening nothing here (#21138). */
-  onOpenPanel?: () => void
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const dispatch = useAppDispatch()
   const activeSlot = useAppSelector(s => s.chat.activeSlot)
-  const subagents = useAppSelector(s =>
-    slot === s.chat.activeSlot ? s.chat.subagents : s.chat.slotActivity[slot]?.subagents ?? EMPTY_SUBAGENTS,
-  )
+  // The card draws its wave's counts and states, never an agent's streamed text,
+  // and every streamed sub-agent chunk replaces the slot's map. Counting inside
+  // the selector keeps the card still while only that text moves.
+  const counts = useAppSelector(s => {
+    const subagents = slotSubagents(s, slot)
+    return tally(launch.ids.map(id => subagents[id]))
+  }, shallowEqual)
+  const firstPresent = useAppSelector(s => {
+    const subagents = slotSubagents(s, slot)
+    return launch.ids.find(id => subagents[id])
+  })
   // Agents accepted but not yet started (behind the concurrency cap / stagger
   // gate) have no per-agent entry — without this the card reads as idle during
   // the exact window the user is most likely to be looking at it.
@@ -205,8 +211,6 @@ const SubagentRunCard = memo(function SubagentRunCard({
   // null for the ordinary capacity wait and for a count with no reason.
   const waitText = queuedWaitText(queuedReason)
 
-  const mine = launch.ids.map(id => subagents[id])
-  const counts = tally(mine)
   // `unknown` = ids the live slice no longer holds (history reload, or dismissed
   // from the panel). Treat them as neither running nor terminal.
   //
@@ -266,19 +270,10 @@ const SubagentRunCard = memo(function SubagentRunCard({
     // reads "No subagents running" — the card's own label promising otherwise.
     // Safe inside split view: the auto-enter effect is gated on splitMode being
     // off, so switching does not reseed or leave the grid.
+    if (slot && slot !== activeSlot) dispatch(switchSlot({ key: slot, announceOnMissing: true, gesture: true }))
     // Deep-link to the first agent of THIS wave so the panel lands on the
     // transcript the card refers to, not whatever was last selected.
-    const first = launch.ids.find(id => subagents[id])
-    // A host with its own panel: select the wave's agent in the store (its
-    // Subagents view reads the same selection) and let the host reveal it.
-    // Never `switchSlot` here -- the host's active slot is not the chat store's.
-    if (onOpenPanel) {
-      if (first) dispatch(selectSubagent(first))
-      onOpenPanel()
-      return
-    }
-    if (slot && slot !== activeSlot) dispatch(switchSlot({ key: slot, announceOnMissing: true }))
-    if (first) dispatch(selectSubagent(first))
+    if (firstPresent) dispatch(selectSubagent(firstPresent))
     dispatch(openActivityToTab('subagents'))
   }
 
@@ -306,6 +301,25 @@ const SubagentRunCard = memo(function SubagentRunCard({
       : null,
   ].filter((note): note is string => note !== null)
 
+  // The state glyph and the chip icons are aria-hidden (lucide's default), so a
+  // screen reader would hear only bare numbers. Each one carries sr-only words,
+  // ranked exactly like the glyph below. The idle Bot glyph states nothing.
+  // "Finished" needs the same proof as the headline: a wave not fully observable
+  // gets no state words, and its chips report the members actually seen.
+  const stateLabel = counts.running > 0
+    ? i18nT('pages.chat.subagentRunCard.state_running')
+    : counts.awaiting > 0
+      ? i18nT('pages.chat.subagentRunCard.state_awaiting')
+      : counts.failed > 0
+        ? i18nT('pages.chat.subagentRunCard.state_failed')
+        : settled > 0
+          ? settled >= total && fullyObservable
+            ? i18nT('pages.chat.subagentRunCard.state_finished')
+            : null
+          : queued > 0
+            ? i18nT('pages.chat.subagentRunCard.state_queued')
+            : null
+
   const card = (
     <button
       type="button"
@@ -329,6 +343,7 @@ const SubagentRunCard = memo(function SubagentRunCard({
                 : queued > 0
                   ? <Clock size={15} className="text-muted" />
                   : <Bot size={15} className="text-accent/70" />}
+        {stateLabel && <span className="sr-only" data-testid="subagent-card-state">{stateLabel}</span>}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 flex-wrap">
@@ -336,7 +351,7 @@ const SubagentRunCard = memo(function SubagentRunCard({
           <span className="truncate text-[13px] leading-5 font-medium text-text-strong">{label}</span>
           {queued > 0 && settled === 0 && (
             <span
-              className="shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded bg-muted/15 border border-border text-muted"
+              className="shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded bg-bg-hover border border-border text-muted"
               data-testid="subagent-card-queued"
               title={waitText ?? i18nT('pages.chat.subagentRunCard.waiting_to_start_queued_behind_the_concurrency_l')}
             >
@@ -349,22 +364,26 @@ const SubagentRunCard = memo(function SubagentRunCard({
               data-testid="subagent-card-awaiting"
               title={i18nT('pages.chat.subagentRunCard.waiting_for_your_approval_to_start')}
             >
-              <Hand size={10} aria-hidden /> {counts.awaiting}
+              <Hand size={10} aria-hidden /> <span aria-hidden="true">{counts.awaiting}</span>
+              <span className="sr-only">{i18nT('pages.chat.subagentRunCard.chip_awaiting', { count: counts.awaiting })}</span>
             </span>
           )}
           {counts.done > 0 && (
-            <span className="shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded bg-ok-subtle border border-ok/20 text-ok-text">
-              <CheckCircle2 size={10} aria-hidden /> {counts.done}
+            <span className="shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded bg-ok-subtle border border-ok/20 text-ok-text" data-testid="subagent-card-done">
+              <CheckCircle2 size={10} aria-hidden /> <span aria-hidden="true">{counts.done}</span>
+              <span className="sr-only">{i18nT('pages.chat.subagentRunCard.chip_done', { count: counts.done })}</span>
             </span>
           )}
           {counts.failed > 0 && (
-            <span className="shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded bg-danger-subtle border border-danger/20 text-danger-text">
-              <AlertCircle size={10} aria-hidden /> {counts.failed}
+            <span className="shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded bg-danger-subtle border border-danger/20 text-danger-text" data-testid="subagent-card-failed">
+              <AlertCircle size={10} aria-hidden /> <span aria-hidden="true">{counts.failed}</span>
+              <span className="sr-only">{i18nT('pages.chat.subagentRunCard.chip_failed', { count: counts.failed })}</span>
             </span>
           )}
           {counts.stopped > 0 && (
-            <span className="shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded bg-muted/15 border border-border text-muted">
-              <Square size={10} aria-hidden /> {counts.stopped}
+            <span className="shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded bg-bg-hover border border-border text-muted" data-testid="subagent-card-stopped">
+              <Square size={10} aria-hidden /> <span aria-hidden="true">{counts.stopped}</span>
+              <span className="sr-only">{i18nT('pages.chat.subagentRunCard.chip_stopped', { count: counts.stopped })}</span>
             </span>
           )}
         </div>

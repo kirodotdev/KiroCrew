@@ -23,7 +23,8 @@ from subagent_persistence_helpers import (  # noqa: F401 -- the fixture is reque
 
 # ``SubagentManager.spawn`` refuses -- registering no task -- while the host
 # looks short of memory, which is the runner's state, not this test's input.
-pytestmark = pytest.mark.usefixtures("healthy_host_memory")
+# Every manager a test builds is closed at teardown, releasing its task store.
+pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
 
 
 # ── Slice 2: spawn() creates agent folder ────────────────────────────
@@ -75,7 +76,6 @@ class TestSpawnCreatesFolder:
             # flake-ok: the spawned run task ends on its own once the stubbed empty stream completes; the test never has to unblock it; moved verbatim
             await manager._tasks[info.id]
 
-        # Agent folder should exist with state.json
         state_path = agent_root / info.id / "state.json"
         assert state_path.exists(), f"Expected {state_path} to exist"
         state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -99,7 +99,6 @@ class TestSpawnCreatesFolder:
 
         assert info is not None
         assert info.done
-        # No folder should exist for rejected agents
         assert not (agent_root / info.id).exists()
 
     @pytest.mark.asyncio
@@ -148,11 +147,11 @@ class TestSpawnCreatesFolder:
             # Assert the invariant WHILE info2 is still queued — a queued agent has no
             # folder, because the sandbox is created when the agent actually STARTS, not
             # when it is accepted. This MUST run before draining info1: completing info1's
-            # task frees the slot, which promotes info2 and lets it create its folder. The
-            # earlier version awaited first and then asserted "no folder", which is a
-            # wall-clock race — it passed only when info2's promotion had not finished yet,
-            # and failed on a slow (Windows) runner where it had. Asserted against info2's
-            # real id, which does not carry a `q<n>` sentinel name to filter on.
+            # task frees the slot, which promotes info2 and lets it create its folder.
+            # Awaiting first and then asserting "no folder" is a wall-clock race that
+            # fails on a slow (Windows) runner where the promotion has finished.
+            # Asserted against info2's real id, which does not carry a `q<n>`
+            # sentinel name to filter on.
             assert info2 is not None
             assert info2.queued is True
             folders = list(agent_root.iterdir()) if agent_root.exists() else []
@@ -220,12 +219,60 @@ class TestResultStreamingToAgentFolder:
             # flake-ok: the spawned run task ends on its own once the stubbed chunk stream completes; the test never has to unblock it; moved verbatim
             await manager._tasks[info.id]
 
-        # Result should be in agent folder
         result_path = agent_root / info.id / "result.txt"
         assert result_path.exists()
         assert result_path.read_text(encoding="utf-8") == "hello world"
         # info.result_path should point to agent folder
         assert info.result_path == str(result_path)
+
+    @pytest.mark.asyncio
+    async def test_every_chunk_is_written_off_the_event_loop_in_order(
+        self, agent_root, monkeypatch
+    ):
+        """Each chunk's write resolves the run folder and opens result.txt, so
+        it runs in a worker, never on the gateway's event loop, and the
+        appends still land byte for byte in the order the chunks streamed."""
+        import threading
+
+        from subagent_stop_reason_helpers import (
+            _complete,
+            _manager,
+            _mock_sessions,
+            _spawn_and_wait,
+            _text,
+        )
+
+        import kiro_crew.subagent as subagent
+        from kiro_crew.acp.types import STOP_REASON_END_TURN
+
+        loop_thread = threading.get_ident()
+        real_write = subagent.write_result_chunk
+        on_loop: list[str] = []
+        chunks = [f"chunk {i}\n" for i in range(200)]
+        streamed: list[str] = []
+
+        def _recording_write(agent_id, text, *, fresh=False):
+            if threading.get_ident() == loop_thread:
+                on_loop.append(text)
+            return real_write(agent_id, text, fresh=fresh)
+
+        def factory(msg, *a, **kw):
+            async def _gen():
+                for chunk in chunks:
+                    yield _text(chunk)
+                # What the writes left, read before the ending rewrites it whole.
+                (result_path,) = agent_root.glob("*/result.txt")
+                streamed.append(result_path.read_text(encoding="utf-8"))
+                yield _complete(STOP_REASON_END_TURN)
+
+            return _gen()
+
+        monkeypatch.setattr(subagent, "write_result_chunk", _recording_write)
+        info = await _spawn_and_wait(_manager(_mock_sessions(factory)))
+
+        assert info.outcome == "completed"
+        assert on_loop == []
+        assert streamed == ["".join(chunks)]
 
 
 # ── Slice 4: Per-turn state.json updates ─────────────────────────────
@@ -381,7 +428,7 @@ class TestTombstoneOnAbnormalExit:
 
         with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
             # Simulate what _run does on TimeoutError
-            manager._write_tombstone(info, "timeout")
+            await manager._tombstone_landed(info, manager._write_tombstone(info, "timeout"))
 
         ts = json.loads((agent_root / "timeout1" / "tombstone.json").read_text(encoding="utf-8"))
         assert ts["cause"] == "timeout"
@@ -412,10 +459,10 @@ class TestTombstoneOnAbnormalExit:
         manager._agents["reaped_timeout"] = info
         manager._running_count = 1
 
+        release = asyncio.Event()
+
         async def _hang(*a, **kw):
-            # flake-ok: the stubbed _run_inner hangs so the patched 10 ms run timeout fires; the hang is under test, never a barrier
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- the stubbed _run_inner's own hang, which the patched run timeout cuts; moved verbatim
-            await asyncio.sleep(999)
+            await release.wait()
 
         with (
             patch.object(manager, "_run_inner", _hang),
@@ -425,15 +472,15 @@ class TestTombstoneOnAbnormalExit:
             patch.object(manager, "_fire_event", new_callable=AsyncMock),
             patch.object(manager, "_on_done", new_callable=AsyncMock),
         ):
-            # flake-ok: _run returns on its patched 10 ms timeout over the hanging stub; that timeout path is under test; moved verbatim
-            await manager._run(info)
+            try:
+                await manager._run(info)
+            finally:
+                release.set()
 
-        # Tombstone should still say "reaped", not "timeout"
         ts = json.loads(
             (agent_root / "reaped_timeout" / "tombstone.json").read_text(encoding="utf-8")
         )
         assert ts["cause"] == "reaped"
-        # Error should not be overwritten
         assert info.error == "reaped by reaper"
 
     @pytest.mark.asyncio
@@ -502,7 +549,7 @@ class TestTombstoneOnAbnormalExit:
         info = SubagentInfo(id="error1", task="t", parent_session_key="dashboard:default")
         create_agent_folder("error1", task="t")
 
-        manager._write_tombstone(info, "error")
+        await manager._tombstone_landed(info, manager._write_tombstone(info, "error"))
 
         ts = json.loads((agent_root / "error1" / "tombstone.json").read_text(encoding="utf-8"))
         assert ts["cause"] == "error"
@@ -653,10 +700,10 @@ class TestFolderCleanupOnSuccess:
         ctx.hooks.on_tool_call = MagicMock()
         ctx.hooks.auto_approve_subagent_spawn = True
 
+        release = asyncio.Event()
+
         async def _slow_on_done(_info):
-            # flake-ok: the stubbed on_done hangs so the patched 10 ms delivery timeout fires; the hang is under test, never a barrier
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- the stubbed on_done's own hang, which the patched delivery timeout cuts; moved verbatim
-            await asyncio.sleep(999)
+            await release.wait()
 
         manager = SubagentManager(sessions=sessions, ctx_builder=ctx, on_done=_slow_on_done)
 
@@ -666,8 +713,9 @@ class TestFolderCleanupOnSuccess:
             patch("kiro_crew.subagent.sel"),
         ):
             info = manager.spawn("delivery failure test", parent_session_key="dashboard:default")
-            # flake-ok: the run task returns once the patched 10 ms delivery timeout cuts the hanging on_done; that path is under test; moved verbatim
-            await manager._tasks[info.id]
+            try:
+                await manager._tasks[info.id]
+            finally:
+                release.set()
 
-        # Folder must survive when delivery times out
         assert (agent_root / info.id).exists()

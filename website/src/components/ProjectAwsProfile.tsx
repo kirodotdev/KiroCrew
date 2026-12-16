@@ -4,8 +4,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api, type ProjectAwsProfile } from '../api/client'
 import { ApiError } from '../api/apiError'
+import { isDeadlineError, refetchWhileFailed, retryThroughRestart } from '../api/queryClient'
 import { i18nT } from '../i18n/t'
+import { uiLocation } from '../uiLocations/uiLocation'
 import ErrorNotice from './ErrorNotice'
+import TruncatedText from './TruncatedText'
 
 /** The AWS profile-name charset the server enforces (`AWS_PROFILE_NAME_RE`). A UX hint only:
  *  the PUT re-validates and refuses anything else. */
@@ -16,15 +19,36 @@ export const projectAwsProfileQueryKey = (project: string) => ['project-aws-prof
 /** The binding read shared by the pill status and the picker section. A 403 is the
  *  owner-only gate answering a non-owner, which is an expected outcome, not a failure. */
 function useProjectAwsProfile(project: string) {
-  const query = useQuery({
+  // Typed: `retryThroughRestart` takes `error: unknown`, which would widen the inferred error type.
+  const query = useQuery<ProjectAwsProfile, Error>({
     queryKey: projectAwsProfileQueryKey(project),
     queryFn: () => api.projectAwsProfile(project),
     staleTime: 60_000,
-    retry: false,
+    // A failure is a standing notice, so a gateway restart or a dropped link is
+    // ridden out first (see `retryThroughRestart`).
+    retry: retryThroughRestart,
+    // Re-read while failed, so a read that failed during a restart recovers on its own.
+    refetchInterval: refetchWhileFailed,
     enabled: !!project,
   })
   const refused = query.error instanceof ApiError && query.error.status === 403
   return { ...query, refused }
+}
+
+/** The headline for a failed read. A timeout, a dropped connection or a proxy's
+ *  502/503/504 means the gateway did not answer, which says nothing about the project's
+ *  AWS profile; saying "could not read the profile" sends the user to fix credentials
+ *  that are fine. A 500 is the handler itself failing to read, so it keeps that text. */
+function isUnreachable(error: Error): boolean {
+  return isDeadlineError(error)
+    || error instanceof TypeError
+    || (error instanceof ApiError && [502, 503, 504].includes(error.status))
+}
+
+function readFailureText(error: Error): string {
+  return i18nT(isUnreachable(error)
+    ? 'components.projectAwsProfile.read_unreachable'
+    : 'components.projectAwsProfile.read_failed')
 }
 
 function statusTitle(data: ProjectAwsProfile, profile: string): string {
@@ -47,20 +71,23 @@ function statusTitle(data: ProjectAwsProfile, profile: string): string {
  * (`ProjectAwsProfileSection`). Renders nothing for an unbound project or a refused read.
  */
 export default function ProjectAwsProfileStatus({ project, shelfCompact }: { project: string; shelfCompact?: boolean }) {
-  const { data, error, refused } = useProjectAwsProfile(project)
-  if (error && !refused) {
+  const { data, error, errorUpdateCount, refused } = useProjectAwsProfile(project)
+  // Keep cached data when the gateway does not answer. Without cached data, keep
+  // the first settled failure quiet through one 30s re-read; a second unanswered
+  // read shows the failure so a lasting outage cannot look like an unbound project.
+  if (error && !refused && (!isUnreachable(error) || (!data && errorUpdateCount >= 2))) {
     // A failed read must not look like an unbound project. Compact on purpose: the pill
     // has no room for a sentence, so the reason rides the tooltip.
     // No hand-off: this segment renders inside the chat composer (ChatInput), whose unsent
     // message draft shares this tree; the hand-off's navigation would unmount it.
     return (
-      <span className="inline-flex items-center gap-1 min-w-0" data-aws-status="read-failed">
+      <span className="inline-flex items-center gap-1 min-w-0 overflow-hidden" data-aws-status="read-failed">
         <span className="opacity-40 shrink-0" aria-hidden="true">·</span>
         <ErrorNotice
           variant="inline"
           className="min-w-0"
           messageClassName="truncate"
-          message={i18nT('components.projectAwsProfile.read_failed')}
+          message={readFailureText(error)}
           messageTooltip={error.message}
         />
       </span>
@@ -72,7 +99,7 @@ export default function ProjectAwsProfileStatus({ project, shelfCompact }: { pro
   const title = statusTitle(data, profile)
   return (
     <span
-      className={`inline-flex items-center gap-1 min-w-0 ${warn ? 'text-warn' : 'text-muted'}`}
+      className={`inline-flex items-center gap-1 min-w-0 overflow-hidden ${warn ? 'text-warn' : 'text-muted'}`}
       title={title}
       data-aws-status={data.status || 'ok'}
     >
@@ -132,7 +159,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
           className="whitespace-normal"
           askAgent={errorHandoff}
           onHandoff={onHandoff}
-          title={i18nT('components.projectAwsProfile.read_failed')}
+          title={readFailureText(error)}
           message={error.message}
         />
       </div>
@@ -179,6 +206,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
   return (
     <div className="px-3 py-1.5 border-t border-border flex flex-col gap-1 text-[12px] max-h-[55%] overflow-y-auto shrink-0" data-testid="pp-aws-profile">
       <button
+        {...uiLocation('composer.project-aws-profile')}
         type="button"
         aria-expanded={expanded}
         aria-controls={listId}
@@ -204,7 +232,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
               {i18nT('components.projectAwsProfile.inherited_note', { dir: data.boundDir })}
             </div>
           )}
-          <div className="text-[11px] font-mono text-muted truncate" title={data.path}>{data.path}</div>
+          <TruncatedText full={data.path} className="block text-[11px] font-mono text-muted" />
           {warn && (
             <div className="flex gap-1.5 items-start text-[11px] leading-snug text-warn">
               <TriangleAlert size={12} className="shrink-0 mt-px" aria-hidden="true" />

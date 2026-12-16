@@ -10,7 +10,7 @@ that the owner still reaches the file.
 while that one takes a search ROOT and answers with every matching name under
 it, so a refusal has to withhold the listing and not merely the bytes.
 
-``/api/file-raw`` is declared in a shipped App Kit manifest (design_critique's
+``/api/file-raw`` is declared in an App Kit manifest (Design Critique's
 ``permissions.api``), so a named app token keeps its path there; the gate binds
 the dashboard-user class, including a request with no app claim at all.
 """
@@ -45,9 +45,16 @@ GET_ROUTES = [
 ]
 
 
+class _NoIndexRegistry:
+    """Stand-in for FileIndexRegistry whose ensure() always falls back to walk."""
+
+    async def ensure(self, root):
+        return None
+
+
 class _State:
     owner_id = ""
-    file_indexes: dict = {}
+    file_indexes = _NoIndexRegistry()
 
 
 @web.middleware

@@ -33,10 +33,8 @@ def _full_stream() -> EventStream:
     return EventStream("wf_test")
 
 
-# --------------------------------------------------------------------------- #
 # A7 — vocabulary coverage: a builder exists for every event type, and the
 # required-data table covers exactly EVENT_TYPES.
-# --------------------------------------------------------------------------- #
 
 
 def test_required_keys_cover_exactly_event_types() -> None:
@@ -74,9 +72,7 @@ def test_seq_is_monotonic_from_zero() -> None:
     assert all(e.run_id == "wf_test" for e in (e0, e1, e2))
 
 
-# --------------------------------------------------------------------------- #
 # A7 — validation rejects off-contract events
-# --------------------------------------------------------------------------- #
 
 
 def test_validate_rejects_unknown_type() -> None:
@@ -98,9 +94,7 @@ def test_validate_allows_extra_keys() -> None:
     validate_event(ev)  # forward-compatible: extra keys OK
 
 
-# --------------------------------------------------------------------------- #
 # B4 — JSON-only persistence
-# --------------------------------------------------------------------------- #
 
 
 def test_round_trip_through_json() -> None:
@@ -124,7 +118,9 @@ def test_serialize_output_is_pure_json() -> None:
     s = _full_stream()
     text = serialize_events([s.log(TS, message="m")])
     # json.loads must succeed — proves no pickle/marshal framing.
-    json.loads(text)
+    assert json.loads(text) == [
+        {"run_id": "wf_test", "seq": 0, "ts": TS, "type": "log", "data": {"message": "m"}}
+    ]
 
 
 def test_deserialize_rejects_non_json() -> None:

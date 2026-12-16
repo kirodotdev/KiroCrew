@@ -16,20 +16,12 @@ vi.mock('framer-motion', async () => {
   }
 })
 
-// Mock window.confirm for delete operations
-const mockConfirm = vi.fn()
-Object.defineProperty(window, 'confirm', {
-  writable: true,
-  value: mockConfirm,
-})
-
 /** The skills list is a master-detail layout: a list of skill rows on the
  *  left, a directory browser + edit affordances on the right.  The first
  *  skill is auto-selected on load. */
 describe('SkillsTab Integration Tests', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockConfirm.mockReturnValue(true)
   })
 
   // ── Loading & Display ──────────────────────────────────────────────
@@ -50,7 +42,7 @@ describe('SkillsTab Integration Tests', () => {
     renderWithProviders(<SkillsTab />)
 
     await waitFor(() => {
-      const list = screen.getByRole('listbox', { name: 'Skills' })
+      const list = screen.getByRole('group', { name: 'Skills' })
       expect(within(list).getByText('Amazon Writing')).toBeInTheDocument()
       expect(within(list).getByText('Code Search')).toBeInTheDocument()
     })
@@ -199,6 +191,11 @@ describe('SkillsTab Integration Tests', () => {
   // ── Delete Skill ───────────────────────────────────────────────────
 
   it('deletes a skill with confirmation', async () => {
+    const deleted = vi.fn()
+    server.use(http.delete('/api/skills/:name', ({ params }) => {
+      deleted(params.name)
+      return HttpResponse.json({ ok: true })
+    }))
     const user = userEvent.setup()
     renderWithProviders(<SkillsTab />)
 
@@ -209,7 +206,12 @@ describe('SkillsTab Integration Tests', () => {
     const delBtn = await screen.findByRole('button', { name: /delete/i }, { timeout: 3000 })
     await user.click(delBtn)
 
-    expect(mockConfirm).toHaveBeenCalledWith(expect.stringContaining('code-search'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('code-search')
+    expect(deleted).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(deleted).toHaveBeenCalledWith('code-search'))
   })
 
   // ── Create Skill ───────────────────────────────────────────────────
@@ -237,8 +239,8 @@ describe('SkillsTab Integration Tests', () => {
     fireEvent.change(filterInput, { target: { value: 'writing' } })
 
     // "Amazon Writing" appears in both the list row and the auto-selected
-    // detail header, so scope the row assertion to the listbox.
-    const list = screen.getByRole('listbox', { name: 'Skills' })
+    // detail header, so scope the row assertion to the list group.
+    const list = screen.getByRole('group', { name: 'Skills' })
     expect(within(list).getByText('Amazon Writing')).toBeInTheDocument()
     expect(within(list).queryByText('Code Search')).not.toBeInTheDocument()
   })
@@ -251,7 +253,7 @@ describe('SkillsTab Integration Tests', () => {
       expect(screen.getByText('Code Search')).toBeInTheDocument()
     })
 
-    const list = screen.getByRole('listbox', { name: 'Skills' })
+    const list = screen.getByRole('group', { name: 'Skills' })
     const filterInput = screen.getByPlaceholderText(/filter skills/i)
     fireEvent.change(filterInput, { target: { value: 'writing' } })
     expect(within(list).queryByText('Code Search')).not.toBeInTheDocument()
@@ -278,7 +280,7 @@ describe('SkillsTab Integration Tests', () => {
     await user.click(refreshBtn)
 
     await waitFor(() => {
-      const list = screen.getByRole('listbox', { name: 'Skills' })
+      const list = screen.getByRole('group', { name: 'Skills' })
       expect(within(list).getByText('Amazon Writing')).toBeInTheDocument()
     })
   })

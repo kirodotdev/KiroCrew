@@ -32,12 +32,13 @@ import json
 import os
 import subprocess
 import sys
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from test_gateway_lock import _lock_failure_evidence, kernel_lock_home  # noqa: F401
+
+from kiro_crew.testing.wait import wait_until
 
 pytestmark = pytest.mark.skipif(
     not hasattr(os, "fork"), reason="fork-inheritance semantics are POSIX-only"
@@ -167,15 +168,14 @@ def _start_orphaning_holder(home: Path, reap: list[int]) -> _OrphaningHolder:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    deadline = time.monotonic() + 30
-    while not pid_file.exists():
-        if proc.poll() is not None:
-            pytest.fail(f"lock holder exited {proc.returncode} before publishing its child")
-        if time.monotonic() > deadline:
-            proc.kill()
-            proc.wait(timeout=10)
-            pytest.fail("lock holder did not publish its child within 30s")
-        time.sleep(0.02)
+    try:
+        wait_until(lambda: pid_file.exists() or proc.poll() is not None)
+    except AssertionError:
+        proc.kill()
+        proc.wait(timeout=10)
+        pytest.fail("lock holder did not publish its child")
+    if not pid_file.exists():
+        pytest.fail(f"lock holder exited {proc.returncode} before publishing its child")
     child = int(pid_file.read_text().strip())
     reap.append(child)
     return _OrphaningHolder(home=home, parent=proc, child=child, release=release)
@@ -220,11 +220,12 @@ def _kernel_lock_records(lock_path: Path, orphan: int) -> dict:
     and the whole of ``/proc/locks`` is scanned for the inode key with no owner
     filter. Each read that fails is recorded under ``errors``: the classifier
     treats a recorded error as a measurement that did not happen, never as
-    absence.
+    absence. ``proc_locks`` stays ``None`` when ``/proc/locks`` itself could not
+    be read.
     """
     key = _device_inode_key(lock_path)
     info = lock_path.stat()
-    records: dict = {"key": key, "orphan": orphan, "fdinfo": [], "proc_locks": [], "errors": []}
+    records: dict = {"key": key, "orphan": orphan, "fdinfo": [], "proc_locks": None, "errors": []}
     fd_dir = Path(f"/proc/{orphan}/fd")
     try:
         descriptors = sorted(fd_dir.iterdir())
@@ -260,14 +261,22 @@ def _classify_kernel_records(records: dict, parent: int) -> str:
     """``"retained"`` or ``"discarded"``; anything else is a failed measurement.
 
     Retained: the orphan's one descriptor on the lock file carries one FLOCK
-    record naming the dead parent on the exact inode key, and ``/proc/locks``
-    names that same parent for the key and nobody else.
+    record naming the parent on the exact inode key, and ``/proc/locks`` names
+    no other owner for the key.
 
     Discarded: that one record is blank (``lock:`` with nothing after it) or
     names owner 0 on the exact key, and ``/proc/locks`` has no FLOCK owner row
     for the key at all. A descriptor with no lock record, a record on another
     inode, a record naming anyone else, a disagreement between the two
     surfaces, or any read error is neither -- the caller fails with the records.
+
+    ``/proc/locks`` is not a snapshot: the kernel hands it out a page per
+    ``read()`` and resumes by ordinal index, so locks any process on the host
+    takes or drops between two reads shift the rows under the resume point,
+    and a held lock's row can print more than once or not at all. Every row a
+    scan prints was a lock at some instant of the scan, so a row naming another
+    owner is real; the descriptor's fdinfo, one atomic record, is what says the
+    parent holds the lock once.
     """
     detail = json.dumps(records, sort_keys=True)
     if records["errors"]:
@@ -284,7 +293,7 @@ def _classify_kernel_records(records: dict, parent: int) -> str:
         len(fields) >= 7 and fields[2:5] == ["FLOCK", "ADVISORY", "WRITE"] and fields[6] == key
     )
     if populated and fields[5] == str(parent):
-        if owners == [str(parent)]:
+        if set(owners) <= {str(parent)}:
             return "retained"
         pytest.fail(f"fdinfo names the acquirer but /proc/locks disagrees: {detail}")
     if fields == ["lock:"] or (populated and fields[5] == "0"):
@@ -337,13 +346,11 @@ def _run_orphan_scenario(holder: _OrphaningHolder, *, strict: bool) -> str:
     with pytest.raises(GatewayLockError):
         GatewayLock(home).acquire()
     if sys.platform == "linux":
-        key = _device_inode_key(lock_path)
-        try:
-            rows = Path("/proc/locks").read_text(encoding="utf-8").splitlines()
-        except OSError as error:
-            _step_aside(f"/proc/locks unreadable: {error!r}")
-        live = [fields[4] for fields in _flock_rows(rows, key)]
-        assert live == [str(parent)], f"kernel record for the live acquirer: {live}"
+        live = _kernel_lock_records(lock_path, orphan)
+        if live["proc_locks"] is None:
+            _step_aside(f"/proc/locks unreadable: {live['errors']}")
+        verdict = _classify_kernel_records(live, parent)
+        assert verdict == "retained", f"kernel record for the live acquirer: {json.dumps(live)}"
         assert platform_compat.flock_owner_pid(lock_path) == parent, "live acquirer lookup"
         assert lock_holder(home) == LockHolder(pid=parent, alive=True, source="flock_owner")
 
@@ -475,6 +482,9 @@ def _records(fdinfo_rows, proc_locks=(), errors=()):
     "records, verdict",
     [
         (_records([[_RETAINED_ROW]], [_PROC_LOCKS_ROW]), "retained"),
+        # A scan that repeated the held row across a page boundary, or dropped it there.
+        (_records([[_RETAINED_ROW]], [_PROC_LOCKS_ROW, "2" + _PROC_LOCKS_ROW[1:]]), "retained"),
+        (_records([[_RETAINED_ROW]]), "retained"),
         (_records([["lock:\t"]]), "discarded"),
         (_records([[f"lock:\t1: FLOCK ADVISORY WRITE 0 {_KEY} 0 EOF"]]), "discarded"),
     ],
@@ -509,7 +519,6 @@ def test_classifier_accepts_only_a_positively_observed_record(records, verdict):
             "unrecognised",
             id="record-lock-not-flock",
         ),
-        pytest.param(_records([[_RETAINED_ROW]]), "disagrees", id="fdinfo-only"),
         pytest.param(_records([["lock:\t"]], [_PROC_LOCKS_ROW]), "lacks", id="blank-but-listed"),
         pytest.param(
             _records([[_RETAINED_ROW]], [_PROC_LOCKS_ROW, _PROC_LOCKS_ROW.replace("4242", "77")]),
@@ -623,6 +632,46 @@ def test_refusal_names_the_live_acquirer_from_proc_locks(monkeypatch, refused_lo
     assert err.live_holder is True
 
 
+@pytest.mark.parametrize(
+    ("bind", "address", "family", "url", "names_token"),
+    [
+        (None, "127.0.0.1", "4", "http://127.0.0.1:5477", True),
+        # `kirocrew token` dials 127.0.0.1 only, so it cannot reach a `::` bind.
+        ("::", "::1", "6", "http://[::1]:5477", False),
+    ],
+)
+def test_a_serving_holder_refusal_leads_with_how_to_open_it(
+    monkeypatch, refused_lock, bind, address, family, url, names_token
+):
+    """A second `kirocrew gateway` on a served home is usually a lost tab or URL.
+
+    So the refusal leads with where the gateway answered and, where it can reach
+    that gateway, the command that prints a sign-in link, and keeps stopping it
+    or another home as the way to start a separate one.
+    """
+    from kiro_crew import gateway_lock, platform_compat
+
+    monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: 16968)
+    monkeypatch.setattr(platform_compat, "pid_exists", lambda _p: True)
+    monkeypatch.setattr(platform_compat, "pids_holding_file", lambda _p: [16968])
+    monkeypatch.setattr(platform_compat, "process_thread_count", lambda _p: 118)
+    monkeypatch.setattr(
+        platform_compat,
+        "find_port_listeners",
+        lambda _p: _listeners(16968, address=address, family=family),
+    )
+    monkeypatch.setattr(gateway_lock, "_port_answers_http", lambda *_a, **_k: True)
+
+    with pytest.raises(gateway_lock.GatewayLockError) as excinfo:
+        gateway_lock.GatewayLock(refused_lock, port=5477, bind_address=bind).acquire()
+    text = str(excinfo.value)
+    assert text.startswith(f"Kiro Crew is already running for this home at {url} (pid 16968).")
+    assert ("kirocrew token" in text) is names_token
+    assert ("kirocrew token --port 5477\n" in text) is names_token
+    assert "kirocrew stop" in text and "KIROCREW_HOME" in text
+    assert excinfo.value.live_holder is True
+
+
 def test_a_live_acquirer_without_the_port_is_not_a_live_holder(monkeypatch, refused_lock):
     """Alive but not on the port: a sibling still starting, or one shutting down
     that has closed its listener and will release the lock next. Either way the
@@ -643,6 +692,44 @@ def test_a_live_acquirer_without_the_port_is_not_a_live_holder(monkeypatch, refu
     # With no port to weigh at all (`--port auto`, `--slack-only`), the verdict
     # cannot be reached and the refusal likewise stays restartable.
     assert _refusal(refused_lock).live_holder is False
+
+
+@pytest.mark.parametrize(
+    ("command_line", "names_a_gateway"),
+    [
+        ("flock -x /home/u/.kiro/crew/gateway.lock sleep 3000", False),
+        ("/venv/bin/python3 -m kiro_crew gateway", True),
+        ("/venv/bin/kirocrew -v gateway", True),
+        ("/venv/bin/kirocrew --no-jail gateway", True),
+        ("/venv/bin/python3 -m kiro_crew -v gateway", True),
+        ("/venv/bin/python3 -mkiro_crew gateway --slack-only", True),
+        ("", True),  # unreadable: no evidence the holder is something else
+    ],
+)
+def test_a_portless_acquirer_is_called_a_gateway_only_when_it_may_be_one(
+    monkeypatch, refused_lock, command_line, names_a_gateway
+):
+    """A holder without the port is a gateway starting or stopping -- or a
+    stray process that took the lock. Only a command line read and recognised
+    as not a Kiro Crew server earns the second wording; the exit stays
+    restartable either way."""
+    from kiro_crew import gateway_lock, platform_compat
+
+    monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: 16968)
+    monkeypatch.setattr(platform_compat, "pid_exists", lambda _p: True)
+    monkeypatch.setattr(platform_compat, "pids_holding_file", lambda _p: [16968])
+    monkeypatch.setattr(platform_compat, "process_thread_count", lambda _p: 1)
+    monkeypatch.setattr(platform_compat, "find_port_listeners", lambda _p: [])
+    monkeypatch.setattr(platform_compat, "process_command_line", lambda _p: command_line)
+    monkeypatch.setattr(gateway_lock, "_port_answers_http", lambda *_a, **_k: False)
+
+    for port in (5477, None):
+        err = _refusal(refused_lock, port=port)
+        text = str(err)
+        assert err.holder_pid == 16968
+        assert err.live_holder is False
+        assert ("another gateway already owns" in text) is names_a_gateway
+        assert ("which is not a Kiro Crew gateway" in text) is not names_a_gateway
 
 
 def test_a_live_acquirer_listening_but_not_answering_http_is_not_a_live_holder(

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from pid_lifecycle_helpers import reaped_pid
 
 from kiro_crew.metrics import sessions as sess
 
@@ -253,7 +254,11 @@ class TestEnd:
         assert len(calls) == 1
         assert calls[0]["unit"] == "ms"
         assert 55_000 < calls[0]["value"] < 70_000
-        assert calls[0]["attrs"] == {"end_reason": "reset", "session_source": "dashboard"}
+        assert calls[0]["attrs"] == {
+            "end_reason": "reset",
+            "session_source": "dashboard",
+            "harness": "unknown",
+        }
         assert _crumbs(home) == [], "the end must consume the crumb"
 
     def test_no_crumb_unlink_runs_on_the_event_loop(self, home, rec, monkeypatch):
@@ -510,9 +515,7 @@ class TestEnd:
         assert "run_in_executor(" in body, "the hop must be a bare future, not a Task"
         assert "asyncio.shield(" in body, "a cancellation must not reach the queued item"
         assert "to_thread(" not in body, "shield would wrap a coroutine in a cancellable Task"
-        assert (
-            "_unlink_all(paths)" not in body
-        ), "the unlink must never run on the event loop, which is what #7537 is about"
+        assert "_unlink_all(paths)" not in body, "the unlink must never run on the event loop"
 
     def test_no_end_path_hands_its_caller_a_new_abort_point(self):
         """All three absorb; the helper owns not-dropping the unlink.
@@ -878,11 +881,17 @@ class TestCrossProcessOwnership:
 
     def test_a_crumb_whose_owner_is_gone_is_still_claimed(self, home, rec):
         started = time.time() - 7200
-        _write_crumb(home, "dashboard:chat-1", started, owner_pid=424242)
+        gone = reaped_pid()
+        _write_crumb(home, "dashboard:chat-1", started, owner_pid=gone)
         TestCrashedBackfill()._transcript(home, "dashboard:chat-1", started + 3600)
-        with patch(
-            "kiro_crew.platform_compat.get_process_start_id",
-            side_effect=lambda pid: None if pid == 424242 else "self",
+        # Windows can hand a freed PID to a new process at once, so the probe is pinned
+        # for the reaped PID rather than trusted to still read it as gone.
+        with (
+            patch("kiro_crew.platform_compat.pid_exists", side_effect=lambda pid: pid != gone),
+            patch(
+                "kiro_crew.platform_compat.get_process_start_id",
+                side_effect=lambda pid: None if pid == gone else "self",
+            ),
         ):
             assert sess.backfill_crashed_sessions() == 1
         assert _duration_calls(rec)[0]["attrs"]["end_reason"] == "crashed"
@@ -1017,16 +1026,14 @@ class TestReviewFixes:
         assert len(_crumbs(home)) == 1
 
     def test_a_superseded_start_leaves_only_the_successors_crumb(self, home, rec, monkeypatch):
-        """Review rounds 3-5 all lived here; the inline write ended the class.
+        """The crumb is written inline, under the lock that installs the start.
 
         A deferred write could land after its own session ended, or after a
-        SUCCESSOR registered under the same key. Guarding it with an ended-key
-        set, then with a generation compared before and after the write, both
-        failed -- the post-write check acted on the path the successor SHARES, so
-        a late predecessor deleted the crumb its successor had just written and
-        lost that session's crash. Writing under the lock that installs the start
-        removes the interleaving rather than detecting it: there is no window in
-        which two starts are both mid-write.
+        SUCCESSOR registered under the same key. A post-write check cannot guard
+        it: it acts on the path the successor SHARES, so a late predecessor would
+        delete the crumb its successor had just written and lose that session's
+        crash. Writing under the lock removes the interleaving rather than
+        detecting it: there is no window in which two starts are both mid-write.
         """
         _stamp_starts(monkeypatch, _FIRST_START, _SECOND_START)
         _start("dashboard:chat-1")
@@ -1234,6 +1241,28 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             "activation id -- not the session registry's dict[str, _SessionEntry], "
             "and it writes no crumb, so a removal there cannot leave one behind"
         ),
+        "agent_sdk.kas_step_identity": (
+            "a KAS workflow step's tool-call identity caches, an OrderedDict[str, "
+            "_Caches] keyed by step session id and bounded by an LRU -- not the "
+            "session registry, and it writes no crumb, so dropping a step's caches "
+            "cannot leave one behind"
+        ),
+        "shared_crew.send_race": (
+            "the send-race registry's OrderedDict[str, _Session] of per-session "
+            "send revisions, bounded by an idle-only LRU -- not the session registry, "
+            "and it writes no crumb, so evicting a revision cannot leave one behind"
+        ),
+        "browser_harness.live_hub": (
+            "the live browser card hub's dict[str, LiveSession] of per-chat card "
+            "state, dropped when the chat's tab closes -- not the session registry, "
+            "and it writes no crumb, so dropping a card cannot leave one behind"
+        ),
+        "computer_use.live_source": (
+            "the Computer Use live view's DrivingRegistry, a dict[str, _Driving] of which "
+            "window each session's computer use calls drive, bounded at "
+            "MAX_TRACKED_SESSIONS by evicting an idle entry -- not the session registry, "
+            "and it writes no crumb, so evicting an entry cannot leave one behind"
+        ),
     }
 
     @staticmethod
@@ -1262,7 +1291,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             if "__pycache__" in path.parts:
                 continue
             rel_parts = path.relative_to(root).parts
-            # A container image's build context, under ``apps/builtins/<app>/crew/runtime/**``.
+            # A container image's build context, under ``crew_image/runtime/**``.
             # This walk hands each hit to ``importlib.import_module``, and that tree is the
             # one place under ``src/kiro_crew`` that must never be imported from here:
             # ``test_spawn_audit.py::test_container_image_assets_are_not_imported`` forbids
@@ -1274,11 +1303,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             # This does not weaken the discovered-not-listed property the docstring
             # defends. That property is about GATEWAY removal paths, and nothing in an
             # image that runs on Fargate participates in this process's session registry.
-            if (
-                rel_parts[:2] == ("apps", "builtins")
-                and "crew" in rel_parts
-                and "runtime" in rel_parts
-            ):
+            if rel_parts[:2] == ("crew_image", "runtime"):
                 continue
             try:
                 if "_sessions" not in path.read_text(encoding="utf-8"):
@@ -1377,7 +1402,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
         import kiro_crew
 
         root = Path(kiro_crew.__file__).resolve().parent
-        image_root = root / "apps" / "builtins" / "aws_control" / "crew" / "runtime"
+        image_root = root / "crew_image" / "runtime"
         matching = [
             p
             for p in image_root.rglob("*.py")
@@ -1387,7 +1412,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             "no file under the image tree mentions the registry, so the skip in "
             "_owning_modules is vacuous -- remove it or re-point it"
         )
-        leaked = [m for m in self._owning_modules() if "crew.runtime" in m]
+        leaked = [m for m in self._owning_modules() if "crew_image.runtime" in m]
         assert not leaked, f"the image tree reached an import-based walk: {leaked}"
 
 

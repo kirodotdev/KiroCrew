@@ -1,8 +1,12 @@
 """Reading a request body or an upstream response within a byte budget.
 
 ``read_bounded_json`` decodes a JSON request body only after its declared type and
-length pass, and answers a refusal a route can return as it is;
-``read_capped_response`` reads an upstream response up to a cap.
+length pass, and answers a refusal a route can return as it is; ``read_capped_body``
+reads a request body up to a cap for a route that answers in its own words;
+``read_capped_response`` reads an upstream response up to a cap. It is defined in
+:mod:`kiro_crew.dashboard.upstream_read`, outside the handler package, because the
+source-provider owners read through it too and must not import this package; it is
+bound here so the facade serves it.
 
 Served through :mod:`kiro_crew.dashboard.handlers._shared`, which callers and tests
 import and patch; this module never imports it."""
@@ -14,6 +18,8 @@ from typing import Any
 
 import aiohttp
 from aiohttp import web
+
+from kiro_crew.dashboard.upstream_read import read_capped_response  # noqa: F401
 
 # Shared body cap for the small JSON-object endpoints that must bound the
 # request BEFORE decoding (the strict-internal notification routes). Kept
@@ -70,6 +76,24 @@ def _json_content_type_error(request: web.Request) -> web.Response | None:
         },
         status=415,
     )
+
+
+async def read_capped_body(request: web.Request, max_bytes: int) -> bytes | None:
+    """The request body, or ``None`` once it is longer than *max_bytes*.
+
+    For a route that keeps its own refusal codes: the cap holds whether or not the
+    body declares a Content-Length, and a chunked body is read only until it passes.
+    """
+    if request.content_length is not None and request.content_length > max_bytes:
+        return None
+    chunks: list[bytes] = []
+    received = 0
+    async for chunk in request.content.iter_chunked(8192):
+        received += len(chunk)
+        if received > max_bytes:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 async def read_bounded_json(
@@ -218,26 +242,85 @@ async def read_bounded_json(
                 {"error": "invalid JSON", "code": "invalid_json"}, status=400
             )
     else:
-        chunks: list[bytes] = []
-        received = 0
-        async for chunk in request.content.iter_chunked(8192):
-            received += len(chunk)
-            if received > max_bytes:
-                return None, web.json_response(
-                    {"error": "payload too large", "code": "payload_too_large"}, status=413
-                )
-            chunks.append(chunk)
+        raw = await read_capped_body(request, max_bytes)
+        if raw is None:
+            return None, web.json_response(
+                {"error": "payload too large", "code": "payload_too_large"}, status=413
+            )
         try:
-            body = json.loads(b"".join(chunks).decode(request.charset or "utf-8"))
+            body = json.loads(raw.decode(request.charset or "utf-8"))
         except (LookupError, RecursionError, ValueError):
             return None, web.json_response(
                 {"error": "invalid JSON", "code": "invalid_json"}, status=400
             )
-    if not isinstance(body, dict):
-        return None, web.json_response(
-            {"error": "body must be a JSON object", "code": "body_not_object"}, status=400
-        )
+    not_object = body_not_object_error(body)
+    if not_object is not None:
+        return None, not_object
     return body, None
+
+
+def body_not_object_error(body: object) -> web.Response | None:
+    """The 400 for a parsed JSON body that is not an object, or ``None`` for one that is.
+
+    For a handler that parses with ``await request.json()`` itself and then reads
+    fields with ``body.get()``: a list, string or number body is valid JSON, so
+    the parse succeeds, and the ``.get()`` then raises ``AttributeError`` -- a 500
+    for a client mistake. Return this right after the parse. The answer is the
+    one :func:`read_bounded_json` gives, so the two paths cannot drift apart.
+    """
+    if isinstance(body, dict):
+        return None
+    return web.json_response(
+        {"error": "body must be a JSON object", "code": "body_not_object"}, status=400
+    )
+
+
+_NOT_MULTIPART_ERROR = "expected multipart/form-data with a boundary"
+
+
+async def open_multipart(
+    request: web.Request,
+) -> tuple[aiohttp.MultipartReader | None, web.Response | None]:
+    """The request's multipart reader, or the 400 that refuses a body that is not one.
+
+    ``request.multipart()`` asserts a ``multipart/*`` type and raises ``KeyError``,
+    ``AssertionError`` or ``ValueError`` for a missing type, another type, or a
+    missing or over-long boundary -- a 500 for a client that sent JSON to an
+    upload route. The type is checked first so the refusal holds under ``python
+    -O`` too, where the assert is stripped.
+    """
+    if not (request.content_type or "").startswith("multipart/"):
+        return None, web.json_response(
+            {"error": _NOT_MULTIPART_ERROR, "code": "not_multipart"}, status=400
+        )
+    try:
+        return await request.multipart(), None
+    except (AssertionError, KeyError, ValueError):
+        return None, web.json_response(
+            {"error": _NOT_MULTIPART_ERROR, "code": "not_multipart"}, status=400
+        )
+
+
+def string_field_error(field: str, value: object) -> web.Response | None:
+    """The 400 for a body field that should be text but is not, or ``None`` for a string.
+
+    A handler that reads ``body.get(field, "").strip()`` raises ``AttributeError``
+    -- a 500 for a client mistake -- when the field holds a number, list, object,
+    bool or ``null``. Check the value first; a string passes untouched, so every
+    string keeps the answer it gets today.
+    """
+    if isinstance(value, str):
+        return None
+    return web.json_response(
+        {"error": f"{field} must be a string", "code": "invalid_field_type"}, status=400
+    )
+
+
+def message_required_error() -> web.Response:
+    """The 400 for a send whose message is empty once stripped."""
+    return web.json_response(
+        {"error": "message is required", "code": "message_required"}, status=400
+    )
 
 
 def bounded_json_error_code(error: web.Response) -> str | None:
@@ -271,33 +354,3 @@ def bounded_json_error_as_exception(error: web.Response) -> web.HTTPException:
     if error.status == 413:
         return web.HTTPRequestEntityTooLarge(max_size=0, actual_size=0, **kwargs)
     return web.HTTPBadRequest(**kwargs)
-
-
-# Chunk size for draining an OUTBOUND HTTP response to EOF. Matches the
-# bounded-read shape in ``mcp_providers.official._fetch_json``: large enough
-# that a typical body arrives in a handful of iterations, small enough that
-# the over-cap check fires long before an oversized body is buffered whole.
-_RESPONSE_READ_CHUNK_BYTES = 64 * 1024
-
-
-async def read_capped_response(resp: "aiohttp.ClientResponse", cap: int) -> bytes:
-    """Read *resp*'s body to EOF, returning at most ``cap + 1`` bytes.
-
-    A single ``StreamReader.read(n)`` resolves as soon as ANY bytes are
-    buffered -- on a chunked response (no Content-Length) that is the first
-    buffered chunk, so the caller silently works on a truncated body. This
-    drains ``iter_chunked`` chunks until EOF, enforcing the cap against the
-    ACCUMULATED total: reading stops as soon as the total exceeds *cap*, so a
-    hostile oversized body is refused mid-stream rather than buffered whole.
-    The return is clamped to ``cap + 1`` bytes so callers keep the established
-    over-cap sentinel (``len(body) > cap`` means "exceeded the cap"), while a
-    body of exactly *cap* bytes is still delivered complete.
-    """
-    chunks: list[bytes] = []
-    total = 0
-    async for chunk in resp.content.iter_chunked(_RESPONSE_READ_CHUNK_BYTES):
-        chunks.append(chunk)
-        total += len(chunk)
-        if total > cap:
-            break
-    return b"".join(chunks)[: cap + 1]

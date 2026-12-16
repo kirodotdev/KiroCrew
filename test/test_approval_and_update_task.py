@@ -10,13 +10,14 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from kiro_crew.task_models import Project, Task
-from kiro_crew.task_planner import update_plan_tasks
+from kiro_crew.task_planner import plan_to_chat_context, update_plan_tasks
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 
 # ── Helpers ──
@@ -136,6 +137,37 @@ class TestUpdateTask:
             await runner.update_task("t1", 1, {"title": "x" * 501})
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "raw",
+        ["x" * 500 + "\n", "x" * 500 + " ", "  " + "x" * 499],
+        ids=["trailing-newline", "trailing-space", "leading-spaces"],
+    )
+    async def test_padded_title_that_fits_after_trim_is_saved(
+        self, tmp_path: Path, raw: str
+    ) -> None:
+        runner = self._make_runner(tmp_path)
+        run = TaskRun(spec_path="s.md", spec_content="s", status="running", task_id="t1")
+        run.tasks = [Step(index=1, title="T", description="d")]
+        runner._runs = {"t1": run}
+        try:
+            saved = (await runner.update_task("t1", 1, {"title": raw}))["title"]
+        except ValueError as exc:
+            saved = f"refused: {exc}"
+        # A prefix and the length, so a refusal reads plainly instead of as a 500-character diff.
+        assert (saved[:30], len(saved)) == (raw.strip()[:30], len(raw.strip()))
+        assert run.tasks[0].title == raw.strip()
+
+    @pytest.mark.asyncio
+    async def test_reject_title_over_cap_after_trim(self, tmp_path: Path) -> None:
+        runner = self._make_runner(tmp_path)
+        run = TaskRun(spec_path="s.md", spec_content="s", status="running", task_id="t1")
+        run.tasks = [Step(index=1, title="T", description="d")]
+        runner._runs = {"t1": run}
+        with pytest.raises(ValueError, match="title too long"):
+            await runner.update_task("t1", 1, {"title": " " + "x" * 501 + " "})
+        assert run.tasks[0].title == "T"
+
+    @pytest.mark.asyncio
     async def test_reject_long_description(self, tmp_path: Path) -> None:
         runner = self._make_runner(tmp_path)
         run = TaskRun(spec_path="s.md", spec_content="s", status="running", task_id="t1")
@@ -225,6 +257,37 @@ class TestUpdatePlanTasksForceApproval:
             run, [{"title": "Old"}, {"title": "Brand New"}]
         )
         assert updated.tasks[1].force_approval is False
+
+    @staticmethod
+    def _chat_tasks_json(run: Project) -> list[dict]:
+        ctx = plan_to_chat_context(run)
+        body = ctx.split("## Tasks JSON\n", 1)[1].split("```json\n", 1)[1].split("\n```", 1)[0]
+        return json.loads(body)
+
+    def test_chat_json_insert_keeps_each_task_own_gate(self) -> None:
+        """A step inserted into the chat's Tasks JSON leaves every gate on its own task."""
+        run = Project(spec_path="s.md", spec_content="s", status="planned", task_id="r1")
+        run.tasks = [
+            Task(index=1, title="Build", description="build it"),
+            Task(index=2, title="Deploy", description="deploy it", depends_on=[1], force_approval=True),
+        ]
+        items = self._chat_tasks_json(run)
+        items.insert(0, {"title": "Lint", "description": "lint it"})
+        updated = update_plan_tasks(run, items)
+        by_title = {t.title: t.force_approval for t in updated.tasks}
+        assert by_title == {"Lint": False, "Build": False, "Deploy": True}
+
+    def test_chat_json_delete_keeps_each_task_own_gate(self) -> None:
+        """A step deleted from the chat's Tasks JSON does not pass its gate to the next task."""
+        run = Project(spec_path="s.md", spec_content="s", status="planned", task_id="r1")
+        run.tasks = [
+            Task(index=1, title="Gate", description="g", force_approval=True),
+            Task(index=2, title="Report", description="r"),
+        ]
+        items = self._chat_tasks_json(run)
+        del items[0]
+        updated = update_plan_tasks(run, items)
+        assert [(t.title, t.force_approval) for t in updated.tasks] == [("Report", False)]
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -323,7 +386,8 @@ class TestApprovalCancelledError:
 
         async def _wait():
             try:
-                return await asyncio.wait_for(fut, timeout=1.0)
+                # The task is cancelled at once, so the ceiling is never reached.
+                return await asyncio.wait_for(fut, timeout=1.0)  # flake-ok: the cancelled wait_for is the shape under test
             except asyncio.CancelledError:
                 return False
 

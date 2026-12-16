@@ -8,7 +8,7 @@
  * reassigned, src/i18n/dynamicKeys.test.ts allows L's assembled key only in
  * a .test. file.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -21,9 +21,11 @@ import { store } from '../store'
 import { setActiveSlot } from '../store/chatSlice'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
 import { type Guide, type GuideAction } from '../api/guide'
+import { TAB_ID } from '../api/tabId'
 import { _resetViewedThreadForTests } from '../lib/viewedThread'
 import { i18nT } from '../i18n/t'
 import { GuideProvider } from './GuideContext'
+import { loadGuideEngine } from './guideEngineLoader'
 import GuideLayer, { stepCaution } from './GuideLayer'
 import type { GuideStepPlan } from './guideActions'
 import GuideOfferCard from './GuideOfferCard'
@@ -33,6 +35,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { resetFindStates } from './findByName'
 import { registerProbeTarget } from './probeRegistry'
 import { marks } from '../test/guideTargets'
+import SidePanelLayout from '../components/SidePanelLayout'
+
+const mobile = vi.hoisted(() => ({ value: false }))
+vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => mobile.value }))
 import {
   tickTracker,
   waitFor,
@@ -71,6 +77,11 @@ function renderGuide(path: string, extra?: ReactNode, chatSlot: string | null = 
     </Provider>,
   )
 }
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -171,13 +182,13 @@ describe('ui.find: point at a control by its name', () => {
   })
 
   it('says there is nothing to act on, not "open a menu", for a control drawn only with something to clear', async () => {
-    const g = findGuide({ label: 'Clear', location_id: 'notifications.page-clear-all' })
+    const g = findGuide({ label: 'Clear all', location_id: 'notifications.page-clear-all' })
     pending = [g]
     walk(g)
     renderGuide('/chat/slot-A', <p>No notifications</p>)
     fireEvent.click(await screen.findByTestId('guide-start'))
     expect(await screen.findByTestId('guide-find-nothing-yet', {}, { timeout: 5000 })).toBeTruthy()
-    expect(screen.getByText(L('find_nothing_yet', { label: 'Clear' }))).toBeTruthy()
+    expect(screen.getByText(L('find_nothing_yet', { label: 'Clear all' }))).toBeTruthy()
     expect(screen.queryByTestId('guide-find-not-found')).toBeNull()
   })
 
@@ -290,6 +301,25 @@ describe('ui.find: point at a control by its name', () => {
     expect(screen.getByTestId('guide-next')).not.toBeDisabled()
     expect(writes('/api/guide/progress').some(w => w.body.outcome === 'target_missing')).toBe(false)
     window.history.pushState({}, '', '/')
+  })
+
+  it.each([
+    ['away from its page', '/chat/slot-A'],
+    ['on its page, under a repeated query key', '/settings/memory?tag=a&tag=b'],
+  ])('a page guide gone missing %s offers only Cancel: its way back never leaves this page', async (_where, at) => {
+    // The "you're here" step of a page guide. Its enter plan keeps the
+    // address (the guide never takes the person there), so a button naming
+    // the page would open nothing.
+    pending = [{ ...findGuide({ label: 'Memory', route: '/settings/memory', page: true }), status: 'target_missing', owner_tab: TAB_ID, step_index: 1, revision: 4 }]
+    const before = { state: window.history.state as unknown, url: `${window.location.pathname}${window.location.search}` }
+    window.history.replaceState({}, '', at)
+    try {
+      renderGuide(at)
+      expect(await screen.findByText(L('target_missing'), {}, { timeout: 3000 })).toBeTruthy()
+      expect(screen.getByRole('button', { name: L('cancel_guide') })).toBeTruthy()
+      expect(screen.queryByText(L('open_page', { page: 'Memory' }))).toBeNull()
+      expect(screen.queryByTestId('guide-go-back')).toBeNull()
+    } finally { window.history.replaceState(before.state, '', before.url) }
   })
 
   it('a step that points at nothing is never reported missing, however long it waits', () => {
@@ -418,7 +448,7 @@ describe('ui.find: point at a control by its name', () => {
     fireEvent.pointerDown(screen.getByTestId('more'), { button: 0, ctrlKey: false })
     await waitFor(() => expect(writes('/api/guide/progress')[0]?.body).toMatchObject({ step_index: 0, outcome: 'observed' }), { timeout: 3000 })
     const list = await screen.findByTestId('guide-find-ambiguous', {}, { timeout: 5000 })
-    expect(within(list).getAllByRole('button')).toHaveLength(2)
+    expect(within(list).getAllByRole('radio')).toHaveLength(2)
     fireEvent.click(within(list).getByTestId('guide-find-pick-2'))
     await waitFor(() => expect(writes('/api/guide/progress').some(c => c.body.outcome === 'target_found')).toBe(true), { timeout: 5000 })
   })
@@ -494,5 +524,108 @@ describe('ui.find: point at a control by its name', () => {
 
   it('refuses a trust-root page on the offer itself', () => {
     expect(resolveGuideActions([find({ route: '/settings/computer-use', label: 'Enable' })])).toEqual({ ok: false, reason: 'sensitive_page' })
+  })
+
+  // A page tab: being on the page the tab's route opens, with that tab open, is the find, at every width.
+  afterEach(() => {
+    mobile.value = false
+    window.history.pushState({}, '', '/')
+  })
+
+  function Customize() {
+    return (
+      <SidePanelLayout title="Customize" tabs={[{ key: 'crews', label: 'Bots' }, { key: 'hooks', label: 'Hooks', description: 'Shell commands' }]}>
+        {tab => (tab === 'hooks' ? <section><h3>Hooks</h3><input aria-label="Filter hooks" /></section> : <p>bots</p>)}
+      </SidePanelLayout>
+    )
+  }
+
+  function Settings() {
+    return (
+      <SidePanelLayout title="Settings" basePath="/settings" tabs={[{ key: 'general', label: 'General' }, { key: 'memory', label: 'Memory' }]}>
+        {tab => <p>{tab}</p>}
+      </SidePanelLayout>
+    )
+  }
+
+  const cases = [
+    { name: 'a Customize tab', page: <Customize />, params: { route: '/capabilities?tab=hooks', label: 'Hooks', role: 'tab', location_id: 'tab.capabilities.hooks' } },
+    { name: 'a Settings tab', page: <Settings />, params: { route: '/settings/memory', label: 'Memory', role: 'tab', location_id: 'settings.tab.memory' } },
+    { name: 'a Settings tab, from one of its sub-pages,', page: <Settings />, params: { route: '/settings/memory', label: 'Memory', role: 'tab', location_id: 'settings.tab.memory' }, at: '/settings/memory/audit' },
+  ]
+  for (const c of cases) {
+    for (const width of ['desktop', 'phone'] as const) {
+      it(`${c.name} is found on the ${width} once the person is on that tab: Done closes the guide, nothing goes missing`, async () => {
+        mobile.value = width === 'phone'
+        const g = findGuide(c.params)
+        pending = [g]
+        walk(g)
+        const at = c.at ?? c.params.route
+        window.history.pushState({}, '', at)
+        renderGuide(at, c.page)
+        fireEvent.click(await screen.findByTestId('guide-start'))
+        expect(await screen.findByText(L('step_page_here'), {}, { timeout: 5000 })).toBeTruthy()
+        expect(screen.queryByTestId('guide-find-not-found')).toBeNull()
+        expect(screen.getByTestId('guide-next')).not.toBeDisabled()
+        expect(writes('/api/guide/progress').some(w => w.body.outcome === 'target_missing')).toBe(false)
+      })
+    }
+  }
+
+  // The URL names the tab, but the page shows another one open: the guide keeps looking for the tab.
+  const notArrived = [
+    { name: 'a tab the page does not draw', page: <Settings />, params: { route: '/settings/people', label: 'People', role: 'tab', location_id: 'settings.tab.people' }, missing: true },
+    { name: 'a drawn tab that is not the open one', page: <><button type="button">Hooks</button><div {...marks({ anchor: 'open-tab:crews' })} /></>, params: { route: '/capabilities?tab=hooks', label: 'Hooks', role: 'tab', location_id: 'tab.capabilities.hooks' }, missing: false },
+  ]
+  for (const c of notArrived) {
+    it(`${c.name} is not arrived at: no Done line, and the guide ${c.missing ? 'reports the tab missing' : 'points at the tab'}`, async () => {
+      const g = findGuide(c.params)
+      pending = [g]
+      walk(g)
+      window.history.pushState({}, '', c.params.route)
+      renderGuide(c.params.route, c.page)
+      fireEvent.click(await screen.findByTestId('guide-start'))
+      if (c.missing) {
+        await waitFor(() => expect(writes('/api/guide/progress').some(w => w.body.outcome === 'target_missing')).toBe(true), { timeout: 15000 })
+      } else expect(await screen.findByTestId('guide-target-outline', {}, { timeout: 5000 })).toBeTruthy()
+      expect(screen.queryByText(L('step_page_here'))).toBeNull()
+    })
+  }
+
+  it('the first tab stays arrived at when a press on it drops the tab from the address (desktop)', async () => {
+    const g = findGuide({ route: '/capabilities?tab=crews', label: 'Bots', role: 'tab', location_id: 'tab.capabilities.crews' })
+    pending = [g]
+    walk(g)
+    window.history.pushState({}, '', '/capabilities?tab=crews')
+    renderGuide('/capabilities?tab=crews', <Customize />)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    expect(await screen.findByText(L('step_page_here'), {}, { timeout: 5000 })).toBeTruthy()
+    // What the rail writes for its first tab: the page's own path, the Bots tab still drawn open.
+    window.history.pushState({}, '', '/capabilities')
+    await tickTracker(Math.ceil((GUIDE_EARLIER_STEP_WAIT_MS * 3) / GUIDE_TRACK_TICK_MS))
+    expect(screen.getByTestId('guide-next')).not.toBeDisabled()
+    expect(writes('/api/guide/progress').some(w => w.body.outcome === 'target_missing')).toBe(false)
+  })
+
+  it('names the row on a find narrowed to one list row', async () => {
+    const g = findGuide({ label: 'Disable hook', container: 'Release guard' })
+    pending = [g]
+    walk(g)
+    renderGuide('/chat/slot-A', <ul>{['Guard the app repo', 'Release guard'].map((n, i) => (
+      <li key={n} aria-labelledby={`row-${i}`}><span id={`row-${i}`}>{n}</span><button type="button" aria-label="Disable hook" /></li>
+    ))}</ul>)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    expect(await screen.findByText(L('step_ui_show_here_in', { label: 'Disable hook', container: 'Release guard' }), {}, { timeout: 5000 })).toBeTruthy()
+  })
+
+  it('a page tab find whose route is not the page that tab opens keeps looking for the tab', () => {
+    const first = (route: string, location_id: string) => { const r = resolveGuideAction({ id: 'ui.find', params: { route, label: 'X', role: 'tab', location_id } }, 'g1', 0); return r.ok ? r.action.steps[0] : null }
+    for (const [route, id] of [['/capabilities', 'tab.capabilities.hooks'], ['/capabilities?tab=crews', 'tab.capabilities.hooks'], ['/settings', 'settings.tab.memory'], ['/settings/general', 'settings.tab.memory']]) expect(first(route, id)?.target.kind).toBe('find-container')
+    expect(first('/settings/channels/discord', 'settings.sub.channels.discord')?.complete.kind).toBe('arrive')
+  })
+
+  it('a find of a control that is not a page tab keeps looking for the control', () => {
+    const r = resolveGuideAction({ id: 'ui.find', params: { route: '/capabilities?tab=crews', label: 'General', role: 'tab', location_id: 'agents.section-model' } }, 'g1', 0)
+    expect(r.ok && r.action.steps[0].target.kind).toBe('find-container')
   })
 })

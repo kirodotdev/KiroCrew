@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES
+from kiro_crew.lesson_tiers import LESSON_APPLIES_VALUES
 
 # ── Constants ──
 
@@ -28,8 +28,8 @@ MAX_LONG_STRING = 50_000  # task specs, inline content
 # audit write, and for a steer an RPC that suspends -- so an unbounded audience is
 # a way to occupy the event loop for as long as the caller likes.
 #
-# The VALUE is tied to ``dashboard.state.MAX_SLOTS_PER_CREATOR`` (50) and must
-# never fall below it. The broadcast's DEFAULT audience is "every live session
+# The VALUE is tied to ``dashboard.state.MAX_SLOTS_PER_CREATOR`` (50, the default
+# per-creator slot cap) and must never fall below it. The broadcast's `all: true` audience is "every live session
 # this caller created" (``broadcast_audience``), and that set is bounded by the
 # per-creator slot cap and by nothing else -- so a cap under it makes the
 # documented default path refuse itself with ``too_many_targets`` as soon as a
@@ -38,14 +38,20 @@ MAX_LONG_STRING = 50_000  # task specs, inline content
 # cap makes the default audience structurally unable to exceed this bound instead
 # of merely unlikely to.
 #
+# shortcut: this bound does not follow ``session.max_per_creator``. An owner who
+# raises that setting above 50 lets one creator hold more sessions than one
+# broadcast reaches, so its `all: true` then answers ``too_many_targets`` and the
+# caller sends to named subsets of up to this many. Upgrade when a creator that
+# large needs one-call fan-out: the request budget below must grow with it.
+#
 # It is a literal rather than an import because ``kiro_crew.dashboard.state``
 # imports this module (a derived value here would be a cycle), so the relation is
 # held by a test instead: ``test_session_broadcast.py`` asserts
 # ``MAX_BROADCAST_TARGETS >= MAX_SLOTS_PER_CREATOR``. Raise that cap and the test
-# names this line; lower this one and it names it too. Note the second consumer of
-# this number: ``mcp_dashboard`` sizes its one HTTP request as
-# ``cap * BROADCAST_TARGET_ALLOWANCE_SECS + BROADCAST_RESPONSE_MARGIN_SECS``, so
-# the worst-case broadcast request budget moves with it (50 -> 260s).
+# names this line; lower this one and it names it too. A full audience of slow
+# targets takes ``cap * BROADCAST_TARGET_ALLOWANCE_SECS`` (250 s), longer than an
+# MCP tool call lives, so the backend stops starting targets at
+# ``BROADCAST_DELIVERY_BUDGET_SECS`` and the targets past it come back unsent.
 #
 # It lives HERE, with the other input bounds, because the argument schema and the
 # verb must refuse at the same number: two literals would let one layer enforce a
@@ -63,25 +69,46 @@ MAX_SESSION_STATUS_ROWS = 256
 # text before it enters a retained roster row and, later, a model's context.
 MAX_SESSION_STATUS_TITLE_CHARS = 500
 
+# The most keys a worker's trigger list (``session_create(skills=...)``) holds, and
+# the longest key, shared by the argument schema and ``kiro_crew.worker_trigger_skills``.
+MAX_TRIGGER_SKILLS = 32
+MAX_TRIGGER_SKILL_KEY_LEN = 200
+
 # Seconds ONE broadcast delivery may take before the loop stops waiting for it and
 # moves to the next target. Enforced per delivery, never over the fan-out: the
-# bound exists so a single unresponsive session cannot starve the ones behind it,
-# and a shared budget the early targets could spend would do exactly that.
+# bound exists so a single unresponsive session cannot starve the ones behind it.
+# The delivery budget (``BROADCAST_DELIVERY_BUDGET_SECS``) is shared over the
+# fan-out, but it only decides which targets START: one is started only while a
+# whole allowance is left, and every target it does not reach comes back named as
+# not sent.
 #
 # It lives beside the cap because the two bound the same fan-out from opposite
-# ends and BOTH layers read it: the backend enforces it per delivery, and the MCP
-# client multiplies it by the cap to size its one HTTP request. A client budget
-# below the enforced bound would let a full audience expire the request and
-# discard the per-target report the verb exists to produce, so the two must move
-# together -- which is what one name guarantees and two literals only hope for.
+# ends: the backend enforces it per delivery and starts a target only while one is
+# left in the budget, so the two move together -- which is what one name
+# guarantees and two literals only hope for.
 BROADCAST_TARGET_ALLOWANCE_SECS = 5.0
 
-# Seconds the one broadcast request allows beyond the backend's worst-case
-# delivery time. This covers the per-target gate and audit work, the broadcast's
-# own audit write, and the HTTP response itself. It is an allowance, not a value
-# derived from measurement: the client budget must EXCEED the sequential delivery
-# bound, never merely equal it, so the per-target report still reaches the caller.
+# Seconds the one broadcast request allows beyond the delivery budget. This covers
+# the per-target gate and audit work, the broadcast's own audit write, and the
+# HTTP response itself. It is an allowance, not a value derived from measurement:
+# the client's wait must EXCEED the delivery budget, never merely equal it, so the
+# per-target report still reaches the caller.
 BROADCAST_RESPONSE_MARGIN_SECS = 10.0
+
+# kiro-cli's per-server timeout when none is set (``default_timeout``), in ms: how
+# long kiro-cli lets one MCP tool call run. KAS reads ``timeout`` in ms too and
+# defaults it to 60 000. ``acp.kas_settings_mcp`` stamps it on the servers it
+# projects; it lives here so a tool server can size its work to it without
+# importing the ACP layer.
+KIRO_CLI_MCP_TIMEOUT_MS = 120_000
+
+# Seconds the gateway may spend delivering one broadcast. A full audience of slow
+# targets takes ``MAX_BROADCAST_TARGETS * BROADCAST_TARGET_ALLOWANCE_SECS``, longer
+# than the MCP tool call that asked for it lives, and a call ended there returns
+# no report, so its caller's retry would deliver to every target again. Two
+# response margins are left inside the call: one for the HTTP reply the tool
+# waits for, one for the tool's answer to reach kiro-cli.
+BROADCAST_DELIVERY_BUDGET_SECS = KIRO_CLI_MCP_TIMEOUT_MS / 1000 - 2 * BROADCAST_RESPONSE_MARGIN_SECS
 # Longest backend-authored ACP session id Kiro Crew RETAINS in a store of its
 # own: the native-child rosters and a created slot's frozen creator id (held in
 # memory only, never written to the transcript), and through it the crew log's
@@ -196,7 +223,8 @@ ALLOWED_SCHEDULE_KINDS = frozenset({"every", "cron", "at"})
 # Every event a script hook may be authored against: the five the gateway fires,
 # plus the six a Kiro Agent session owns, which are stored and fired by no event
 # (``hooks.HOOK_EVENTS_KAS_ONLY``, whose header says which of the six a Kiro
-# Agent even asks for and why Test still runs one). Spelled
+# Agent even asks for and why Test still runs one), plus ``SessionLaneChanged``,
+# which the dashboard's tag writers fire. Spelled
 # out rather than imported from ``kiro_crew.hooks``, which imports this module --
 # ``test_hook_validation_parity`` pins the two sets equal, so a member added
 # there and forgotten here fails a test instead of silently refusing the new
@@ -214,14 +242,24 @@ ALLOWED_HOOK_EVENTS = frozenset(
         "FileEdited",
         "FileDeleted",
         "UserTriggered",
+        "SessionLaneChanged",
     }
 )
 
 _AGENT_NAME_RE: re.Pattern[str] = re.compile(
     r"^(?:[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}[a-zA-Z0-9]|[a-zA-Z0-9])\Z"
 )
+#: The shape ``_AGENT_NAME_RE`` (and ``WORKSPACE_NAME_RE``) admits, in words, for a
+#: CLI refusal.
+AGENT_NAME_HINT = (
+    "expected 1-64 letters, digits, '-' or '_', starting and ending with a letter or digit"
+)
 
 TEMPLATE_NAME_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,61}[A-Za-z0-9]|[A-Za-z0-9])\Z")
+#: The shape ``TEMPLATE_NAME_RE`` admits, in words, for a CLI refusal.
+TEMPLATE_NAME_HINT = (
+    "expected 1-63 letters, digits, '.', '_' or '-', starting and ending with a letter or digit"
+)
 
 #: The union of the two identifier grammars, as one pattern for ``FieldSpec``:
 #: a tool argument that names a registered agent SPEC (``spawn_run(agent=...)``,
@@ -243,7 +281,7 @@ def is_registered_agent_name(value: object) -> bool:
     )
 
 
-# Artifact slug grammar — mirrors kiro_crew.artifacts._SLUG_RE (kept here so
+# Artifact slug grammar — mirrors kiro_crew.artifact_store.rules._SLUG_RE (kept here so
 # consumers outside the store module share one public definition). It
 # validates the companion-chat `artifact` slot binding at EVERY
 # boundary it crosses: slot create (chat_handlers) and history-metadata
@@ -255,18 +293,40 @@ def is_registered_agent_name(value: object) -> bool:
 ARTIFACT_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?\Z")
 
 # Valid model names are an ordinary dotted and dashed identifier with at most one
-# trailing bounded qualifier (``gpt-6-astra[high]``), or a provider-qualified id as a
+# trailing bounded qualifier (``gpt-6-astra[high]``), a provider-qualified id as a
 # backend that resolves its model from its advertised list spells it
-# (``provider/org/model``, ``ollama/qwen3:8b``). Every segment starts alphanumeric, so
-# an id is never an option flag, an absolute path or a ``.``/``..`` hop; only the last
-# segment may carry a ``:tag``. The Settings model pins share the qualified branch.
+# (``provider/org/model``, ``ollama/qwen3:8b``), or the Bedrock model ARN Claude
+# Code on Bedrock advertises. Every segment starts alphanumeric, so an id is never
+# an option flag, an absolute path or a ``.``/``..`` hop; only the last segment may
+# carry a ``:tag``. The Settings model pins share the qualified and ARN branches.
 _MODEL_SEGMENT = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 QUALIFIED_MODEL_PATTERN: str = rf"{_MODEL_SEGMENT}(?:/{_MODEL_SEGMENT})+(?::{_MODEL_SEGMENT})?"
+# A Bedrock model ARN, anchored piece by piece rather than ``arn:.*``: the ``aws``
+# partition (``aws-cn``, ``aws-us-gov``, ...), the ``bedrock`` service, a lowercase
+# region, a 12-digit account (empty only for a foundation model, which has none),
+# one of the three model resource types, and ONE resource id in the model-segment
+# charset with up to two ``:version`` parts (``-v2:0``, ``-v2:1:200k``) and the
+# ``[1m]`` window suffix claude-agent-acp serves. ASCII digit classes throughout:
+# ``\d`` would also admit every Unicode decimal digit. Nothing else carries a
+# colon before its first slash, so ``provider:x/model`` and an IAM ARN stay refused.
+BEDROCK_MODEL_ARN_PATTERN: str = (
+    r"arn:aws(?:-[a-z]+)*:bedrock:[a-z]{2,}(?:-[a-z0-9]+)+:"
+    r"(?:[0-9]{12}:(?:application-)?inference-profile|:foundation-model)/"
+    rf"{_MODEL_SEGMENT}(?::{_MODEL_SEGMENT}){{0,2}}(?:\[1m\])?"
+)
 # The bound ``model_registry`` keeps on an advertised id.
 _QUALIFIED_MODEL_MAX_CHARS = 256
 _MODEL_NAME_RE = re.compile(
     rf"(?:{_MODEL_SEGMENT}(?:\[[A-Za-z0-9._-]+\])?"
-    rf"|(?=.{{1,{_QUALIFIED_MODEL_MAX_CHARS}}}\Z){QUALIFIED_MODEL_PATTERN})\Z"
+    rf"|(?=.{{1,{_QUALIFIED_MODEL_MAX_CHARS}}}\Z)"
+    rf"(?:{QUALIFIED_MODEL_PATTERN}|{BEDROCK_MODEL_ARN_PATTERN}))\Z"
+)
+#: The shape ``_MODEL_NAME_RE`` admits, in words, for a CLI refusal. The
+#: refusal names the shape and never echoes the rejected value.
+MODEL_NAME_HINT = (
+    "expected a model id of letters, digits, '.', '_' and '-' that starts with a "
+    "letter or digit (optionally with one [qualifier]), a provider/model id or a "
+    f"Bedrock model ARN of at most {_QUALIFIED_MODEL_MAX_CHARS} characters, or 'auto'"
 )
 
 # Content-bound theme-persona consent hash: sha256 rendered as EXACTLY 64
@@ -351,7 +411,7 @@ def infer_use_case(session_key: str) -> str:
         return "dashboard"
     if session_key == "cli_chat" or session_key.startswith("cli_chat:"):
         return "cli"
-    if SLACK_THREAD_TS_RE.match(session_key):
+    if SLACK_THREAD_TS_RE.fullmatch(session_key):
         return "slack"
     return "unknown"
 

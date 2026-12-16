@@ -9,10 +9,13 @@ report as it printed before the rows moved into ``kiro_crew.doctor_checks``.
 
 from __future__ import annotations
 
+import os
+import shlex
 import sys
 from pathlib import Path
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 
 from kiro_crew import cli_doctor, platform_compat
 
@@ -120,6 +123,32 @@ EXPECTED: dict[str, str] = {
     "backend:transient-no-reason": (
         "  backend:     ⚠️  probe failed transiently — not cached; the next spawn re-probes\n"
         "               (no probe detail recorded)\n"
+    ),
+    "backend:userns-cap-zero:False": (
+        "  backend:     ❌ none — user namespaces are disabled on this host (user.max_user_namespaces=0)\n"
+        "               (denied by policy)\n"
+        "               User namespaces are disabled on this host: user.max_user_namespaces is 0, so the\n"
+        "               kernel refuses every unprivileged user namespace and Kiro Crew cannot build its\n"
+        "               sandbox. A value of 0 is a deliberate hardening setting (CIS benchmarks and many\n"
+        "               IT-managed images apply it), so check with whoever manages this host before\n"
+        "               changing it. To allow user namespaces, raise it with\n"
+        "               `sudo sysctl -w user.max_user_namespaces=15000` and make it persistent with\n"
+        "               `echo 'user.max_user_namespaces=15000' | sudo tee /etc/sysctl.d/99-userns.conf`.\n"
+        "               This result is cached for the life of the gateway, so restart the gateway after\n"
+        "               raising the value.\n"
+    ),
+    "backend:userns-cap-zero:True": (
+        "  backend:     ❌ none — user namespaces are disabled on this host (user.max_user_namespaces=0)\n"
+        "               (denied by policy)\n"
+        "               User namespaces are disabled on this host: user.max_user_namespaces is 0, so the\n"
+        "               kernel refuses every unprivileged user namespace and Kiro Crew cannot build its\n"
+        "               sandbox. A value of 0 is a deliberate hardening setting (CIS benchmarks and many\n"
+        "               IT-managed images apply it), so check with whoever manages this host before\n"
+        "               changing it. To allow user namespaces, raise it with\n"
+        "               `sudo sysctl -w user.max_user_namespaces=15000` and make it persistent with\n"
+        "               `echo 'user.max_user_namespaces=15000' | sudo tee /etc/sysctl.d/99-userns.conf`.\n"
+        "               This result is not cached: the next spawn checks the host again, so no restart\n"
+        "               is needed once the value is raised.\n"
     ),
     "backend:userns-vantage": (
         "  backend:     ⏭  cannot be verified from this shell\n"
@@ -339,6 +368,23 @@ def test_a_named_linux_refusal_is_an_issue(monkeypatch, capsys, guidance) -> Non
     assert issues == ["sandbox backend"]
 
 
+@pytest.mark.parametrize("kind", ["transient", "permanent"])
+def test_a_disabled_userns_cap_is_an_issue(monkeypatch, capsys, kind) -> None:
+    """A cap read as 0 is a broken backend with its fix, even on the uncached verdict."""
+    _backend(monkeypatch, kind=kind, remedy=cli_doctor.sandbox.REMEDY_USERNS_CAP_ZERO)
+    issues: list[str] = []
+
+    cli_doctor._doctor_sandbox_backend(issues)
+
+    out = capsys.readouterr().out
+    transient = kind == "transient"
+    _check(f"backend:userns-cap-zero:{transient}", out)
+    assert "user.max_user_namespaces=0" in out
+    assert ("no restart" if transient else "restart the gateway") in out
+    assert "transiently" not in out
+    assert issues == ["sandbox backend"]
+
+
 @pytest.mark.parametrize(
     ("key", "permitted_by", "declared"),
     [
@@ -354,11 +400,44 @@ def test_the_no_backend_posture_rows(monkeypatch, capsys, key, permitted_by, dec
     value = getattr(sb, permitted_by) if permitted_by else ""
     monkeypatch.setattr(sb, "unsandboxed_exec_permitted_by", lambda: value)
     monkeypatch.setattr(cli_doctor, "unsandboxed_exec_declared", lambda: declared)
+    monkeypatch.setattr(sb, "_config_not_read", lambda: "")
     issues: list[str] = []
 
     cli_doctor._doctor_sandbox_backend(issues)
 
     _check(f"posture:{key}", capsys.readouterr().out)
+    assert issues == []
+
+
+@pytest.mark.parametrize(
+    ("state", "platform_allows", "says"),
+    [
+        ("CONFIG_MISSING", True, "There is no ~/.kiro/crew/config.json"),
+        ("CONFIG_UNREADABLE", True, "could not read ~/.kiro/crew/config.json"),
+        ("CONFIG_UNREADABLE", False, "could not read ~/.kiro/crew/config.json"),
+        ("CONFIG_MISSING", False, "no opt-in is declared"),
+    ],
+)
+@pytest.mark.usefixtures("default_data_home")
+def test_a_refusal_with_no_config_read_names_the_file(
+    monkeypatch, capsys, state, platform_allows, says
+) -> None:
+    """A missing or unreadable config.json is named, as the spawn refusal does."""
+    _backend(monkeypatch, kind="permanent", remedy="none", platform="win32")
+    sb = cli_doctor.sandbox
+    monkeypatch.setattr(sb, "unsandboxed_exec_permitted_by", lambda: "")
+    monkeypatch.setattr(cli_doctor, "unsandboxed_exec_declared", lambda: False)
+    monkeypatch.setattr(sb, "_config_not_read", lambda: getattr(sb, state))
+    monkeypatch.setattr(sb, "_platform_allows_unsandboxed", lambda: platform_allows)
+    issues: list[str] = []
+
+    cli_doctor._doctor_sandbox_backend(issues)
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert "REFUSED on this host" in out
+    assert says in out
+    if says != "no opt-in is declared":
+        assert "no opt-in is declared" not in out
     assert issues == []
 
 
@@ -429,6 +508,36 @@ def test_the_masked_leaf_rows(monkeypatch, capsys, key, rows, confined, issue) -
 
     _check(f"aliases:{key}", capsys.readouterr().out)
     assert issues == (["masked credential leaf alias"] if issue else [])
+
+
+@pytest.mark.parametrize(
+    "folder",
+    ["My Projects (Team) + Shared", "O'Brien's Projects (Team) + Shared"],
+    ids=["space", "space-and-apostrophe"],
+)
+@pytest.mark.parametrize("accounted", [True, False], ids=["search-hint", "refusal"])
+def test_a_spaced_data_home_prints_the_remedys_paths_whole(
+    monkeypatch, capsys, tmp_path, accounted, folder
+) -> None:
+    """Both paths are longer than a wrapped line, so a wrap free to break at their spaces
+    has to. Read through the real sentences, which shell-quote each path: an apostrophe
+    makes that quoted spelling differ from the path itself."""
+    sb = cli_doctor.sandbox
+    search_hint, refusal = sb._masked_leaf_alias_search_hint, sb._masked_leaf_multilink_detail
+    home = str(tmp_path / folder / ".kiro" / "crew")
+    leaf = os.path.join(home, ".env")
+    _aliases(monkeypatch, rows=[(leaf, 2, home, accounted)], home=home)
+    monkeypatch.setattr(sb, "_masked_leaf_alias_search_hint", search_hint)
+    monkeypatch.setattr(sb, "_masked_leaf_multilink_detail", refusal)
+
+    cli_doctor._doctor_masked_credential_aliases([])
+
+    out = capsys.readouterr().out
+    assert shlex.quote(home) in out
+    assert shlex.quote(leaf) in out
+    if not accounted:
+        # The refusal also opens with the leaf unquoted: "cannot mask <leaf>: ...".
+        assert f"{leaf}:" in out
 
 
 def test_a_failed_alias_probe_is_reported_not_raised(monkeypatch, capsys) -> None:

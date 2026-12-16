@@ -36,6 +36,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from redaction_structured_cases import github_classic
 
 import kiro_crew.autonudge as autonudge
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop, _AutoNudgeMaintenanceView
@@ -164,19 +165,21 @@ _BASE_REACHED_IMPORTS = frozenset(
 #: twelve hex digits of the SHA-256 of ``_signature_text`` -- every parameter, ``self``/``cls``
 #: included, with its kind, default and annotation, and the return annotation.
 _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
-    "__init__": ("method", "38ac57f125dd"),
-    "_acquire_mutation_lock": ("method+async", "e26080a5a8bc"),
-    "_add_locked": ("method+async", "4c98efc62188"),
-    "_add_monitor_locked": ("method+async", "55179b26aeff"),
-    "_add_unserialized": ("method+async", "4c98efc62188"),
+    "__init__": ("method", "4864a5958612"),
+    "_acquire_mutation_lock": ("method+async", "34bd8c98b4d6"),
+    "_add_locked": ("method+async", "71d798975d9e"),
+    "_add_monitor_locked": ("method+async", "b4507b9f02c8"),
+    "_add_unserialized": ("method+async", "71d798975d9e"),
+    "_admit_mutation": ("method", "f52a8c13366d"),
     "_append_judge_labels": ("method", "05f9e694d3d7"),
     "_apply_monitor_budget_stop": ("method", "c05b26fec956"),
     "_apply_monitor_user_stop": ("method", "0d02c6c3b88e"),
     "_apply_staged_monitor": ("method", "1eecbc416bc8"),
-    "_arm_from_deadline": ("method", "fa9fb3019298"),
+    "_arm_and_announce_deadline": ("method", "fa9fb3019298"),
+    "_arm_from_deadline": ("method", "5302b33936a0"),
     "_arm_timer": ("method", "e290ef84f151"),
     "_begin_maintenance_quiesce": ("method", "f7956b1e6531"),
-    "_cancel_timer": ("method", "bbb2f1624984"),
+    "_cancel_timer": ("method", "6e9a6a7e05ba"),
     "_compact_quarantine_sidecar": ("method", "35d06f40fb45"),
     "_compact_quarantine_sidecar_locked": ("method", "35d06f40fb45"),
     "_commit_judge_pr_seen": ("method+async", "441c236a15de"),
@@ -184,9 +187,11 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "_deactivate_and_wait_unserialized": ("method+async", "4aa7e82c7c52"),
     "_deactivate_unwired_monitor": ("method+async", "f7956b1e6531"),
     "_drop_quarantine_sidecar": ("method", "35d06f40fb45"),
+    "_effective_admission": ("method", "fb2622357af7"),
     "_emit": ("method", "2a11698d553e"),
     "_end_maintenance_quiesce": ("method", "f7956b1e6531"),
     "_find_by_slot": ("method", "1a9a46af4d72"),
+    "_finish_fire_cycle": ("method+async", "fa9fb3019298"),
     "_judge_quiet_streak_floor": ("method", "a149538e830d"),
     "_judge_tick_is_quiet": ("method+async", "13350afdc048"),
     "_label_judge_delivery_locked": ("method+async", "ebb80b654e73"),
@@ -196,10 +201,11 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "_monitor_tick_is_quiet": ("method+async", "3a33d55b099b"),
     "_move_aside_locked": ("method", "8bdc12b93966"),
     "_move_aside_unreadable_sidecar": ("method", "35d06f40fb45"),
+    "_mutation_allowed": ("method", "359131a1c6db"),
     "_persist_judge_state": ("method+async", "3a33d55b099b"),
-    "_persist_locked": ("method+async", "35d06f40fb45"),
+    "_persist_locked": ("method+async", "64c46df75286"),
     "_persist_soon": ("method", "35d06f40fb45"),
-    "_persist_staged_monitor_locked": ("method+async", "1eecbc416bc8"),
+    "_persist_staged_monitor_locked": ("method+async", "273f9f2cfd40"),
     "_provider_credentials_authorized": ("static+async", "1009d6af5d26"),
     "_publish_pr_observation": ("method+async", "c0572291a250"),
     "_quarantine_rows_on_disk": ("method", "f21967637259"),
@@ -207,49 +213,65 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "_reconcile_forever": ("method+async", "35d06f40fb45"),
     "_reconcile_once": ("method", "35d06f40fb45"),
     "_record_judge_verdict": ("method", "6b6aa33c7755"),
+    "_record_monitor_turn_completion_admitted": ("method+async", "83cbb4dc3924"),
     "_record_stops_committed": ("method", "b02c548f23ec"),
     "_refuse_writes_and_preserve_sidecar": ("method", "35d06f40fb45"),
-    "_remove_unserialized": ("method+async", "f25b8e2642a7"),
+    "_remove_unserialized": ("method+async", "2daef84659bd"),
     "_restore_provider_credentials": ("static+async", "c0e5298bfbb4"),
     "_retain_accepted_terminal_completion": ("method", "0d02c6c3b88e"),
     "_revoke_provider_credentials_before_removal": ("static+async", "631ee4d210f4"),
     "_revoke_self_arm": ("static", "631ee4d210f4"),
     "_revoke_self_arm_for": ("method", "fa9fb3019298"),
     "_run_fire_cycle": ("method+async", "fa9fb3019298"),
+    "_run_timer_callback": ("method+async", "fa9fb3019298"),
     "_save": ("method", "35d06f40fb45"),
     "_serialize_loop": ("static", "25c5a9ba35d5"),
     "_serialize_state": ("method", "070d0bf328d9"),
     "_serialized_loops": ("method", "297c6249aa5f"),
     "_set_monitor_deadline": ("method", "a9f111186976"),
+    "_settle_delivered_terminal": ("method+async", "fa9fb3019298"),
+    "_settle_fire_cycle": ("method+async", "c04d230bcaeb"),
     "_sidecar_transaction": ("method", "140eaa502228"),
+    "_start_persistence": ("method", "3582b2532748"),
+    "_stop_monitor_admitted": ("method+async", "5cc2e2081504"),
     "_sync_terminal_completion_timer": ("method", "fa9fb3019298"),
-    "_terminal_still_holds": ("method+async", "75f382f079fb"),
+    "_terminal_still_holds": ("method+async", "938b69872e36"),
     "_extend_for_open_ledger": ("method+async", "1d8c864f30a4"),
     "_holds_for_person_wait": ("method+async", "3a33d55b099b"),
+    "_pull_remote_reports": ("method+async", "fa9fb3019298"),
     "_timer": ("method+async", "e290ef84f151"),
-    "_update_locked": ("method+async", "db9765212236"),
-    "_update_unserialized": ("method+async", "db9765212236"),
+    "_unpublish": ("method", "35d06f40fb45"),
+    "_update_locked": ("method+async", "426a50e84b7e"),
+    "_update_monitor_admitted": ("method+async", "36817a5b72b8"),
+    "_update_unserialized": ("method+async", "426a50e84b7e"),
     "_waits_for_terminal_completion": ("method", "3a33d55b099b"),
     "_withdraw_judge_suppression": ("method", "fa9fb3019298"),
     "_worker_running": ("method", "490393185551"),
+    # A stall wake's text: the worker's newest background launch, injected the same way.
+    "_worker_background": ("method", "410b57f55c1c"),
     # The close side of the same liveness question, injected the same way.
     "_worker_closed": ("method", "490393185551"),
     # The loop side of the same liveness question, read from this service's own table.
+    "_worker_loop_held": ("method", "490393185551"),
     "_worker_looping": ("method", "490393185551"),
     # Reads one loop's monitor kind: the startup resume treats a work-ledger
     # watch differently, because its news arrives by a push a restart loses.
     "_observes_work_ledger": ("method", "3a33d55b099b"),
-    "_write_monitor_snapshot_locked": ("method+async", "048a7479cdcf"),
+    "_write_monitor_snapshot_locked": ("method+async", "4ddd0126133b"),
     "_write_quarantine_rows": ("method", "54f84a64e0fe"),
     "_write_quarantine_sidecar": ("method", "35d06f40fb45"),
     "_write_quarantine_sidecar_locked": ("method", "35d06f40fb45"),
     "_write_state": ("method", "b02c548f23ec"),
-    "add": ("method+async", "d490ef767593"),
-    "add_monitor": ("method+async", "b07c1299b741"),
-    "apply_monitor_probe": ("method+async", "7e318e77ec64"),
+    "add": ("method+async", "85b1ff9d88ec"),
+    "add_monitor": ("method+async", "cce6b5b1161a"),
+    # Credits a suspend or a wall-clock step back to a watch's budget under the lock.
+    "align_monitor_budget_clock": ("method+async", "250fc074e6a3"),
+    "apply_monitor_probe": ("method+async", "50806bdda985"),
     "clear_terminal_monitor": ("method+async", "82db71923663"),
     "commit_monitor_replacement": ("method", "f7956b1e6531"),
     "deactivate_and_wait": ("method+async", "61dc2e194fa8"),
+    # The public entry a channel's post-reply bookkeeping uses to join the shutdown drain.
+    "drain_section": ("method", "81284b5ee7cb"),
     # ``delay`` arms a pulled-forward cycle after a batching window instead of at once,
     # which is how several worker reports arriving together share one conductor turn.
     "fire_now": ("method+async", "db9a43f4541c"),
@@ -270,7 +292,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "notify_user_input": ("method", "fad3ce03aadf"),
     "pending_wake_briefs": ("method", "45a16f5ce541"),
     "record_monitor_completion_evidence_unavailable": ("method+async", "400845dc24be"),
-    "release_approval_hold": ("method+async", "3e62765820c2"),
+    "release_approval_hold": ("method+async", "d9496ee75440"),
     "record_monitor_dispatch_busy": ("method+async", "400845dc24be"),
     "record_monitor_dispatch_failure": ("method+async", "716192392c13"),
     "record_monitor_dispatched": ("method+async", "400845dc24be"),
@@ -282,13 +304,17 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "retire_monitor_for_session_close": ("method+async", "d67247ca6bd0"),
     "rollback_monitor_replacement": ("method+async", "61dc2e194fa8"),
     "rollback_monitor_update": ("method+async", "d86807019e86"),
+    # The public wait a gateway runs after its own cut of ``shutdown()``, so the hard
+    # exit that follows the teardown cannot abandon an admitted write.
+    "settle_admitted_writes": ("method+async", "264ea1e19c8f"),
+    "shutdown": ("method+async", "35d06f40fb45"),
     "start": ("method+async", "35d06f40fb45"),
-    "stop": ("method", "35d06f40fb45"),
+    "stop": ("method", "10e8f4686a48"),
     "stop_monitor": ("method+async", "bddc1c278f12"),
     "stop_monitor_if_budget_exhausted": ("method+async", "7ab50d99dd32"),
     "subscribe": ("method", "7a1b8e1c52f1"),
     "update": ("method+async", "db9765212236"),
-    "update_monitor": ("method+async", "15a27e52eef4"),
+    "update_monitor": ("method+async", "9901ed7bb7ff"),
 }
 
 #: The same, for the maintenance view.
@@ -344,8 +370,9 @@ _BASE_NUDGELOOP_FIELDS: list[tuple[str, str | None]] = [
 
 
 _FIXED_NOW = 1_790_000_000.0
-#: AWS's documented example key: credential-shaped, so the loader holds its row aside.
-_HELD_ID = "AKIAIOSFODNN7EXAMPLE"
+#: A GitHub token with a valid checksum: credential-shaped, so the loader holds its
+#: row aside. (An AWS key ID is an identifier to the redactor and stays visible.)
+_HELD_ID = github_classic(seed=181)
 
 #: ``autonudge.json`` as the golden scenario writes it, each ``monitor`` object folded
 #: to ``<MONITOR>``: those bytes belong to ``monitoring.models.monitor_state_to_dict``,
@@ -425,8 +452,7 @@ _GOLDEN_STORE = """\
       "self_armed": false,
       "config_generation": 0,
       "default_patrol": false,
-      "inflight_cycle": 4,
-      "inflight_undelivered": true
+      "inflight_cycle": 4
     },
     {
       "id": "gated001",
@@ -519,12 +545,12 @@ _GOLDEN_SIDECAR = """\
   "version": 1,
   "quarantined": [
     {
-      "id": "AKIAIOSFODNN7EXAMPLE",
+      "id": "<HELD_ID>",
       "slot_key": "chat-3-300",
       "message": "held aside"
     }
   ]
-}"""
+}""".replace("<HELD_ID>", _HELD_ID)
 
 _MONITOR_OBJECT = re.compile(r'(?ms)^      "monitor": \{\n.*?^      \},\n')
 
@@ -693,7 +719,6 @@ async def _write_golden_scenario(base: Path) -> AutoNudgeService:
                         "created_ts": _FIXED_NOW - 500,
                         "next_due_ts": 0.0,
                         "inflight_cycle": 4,
-                        "inflight_undelivered": True,
                     },
                     {"id": _HELD_ID, "slot_key": "chat-3-300", "message": "held aside"},
                     {"id": "broken01", "slot_key": "chat-4-400"},
@@ -822,7 +847,13 @@ class TestModuleSeamsReachTheCodeThatReadsThem:
         monkeypatch.setattr(autonudge, "replace_with_retry", _replace)
         monkeypatch.setattr(autonudge, "fsync_dir", _fsync)
         svc._save()
-        assert calls == [("replace", "autonudge.json"), ("fsync_dir", tmp_path.name)]
+        # The row digest record lands first, so the store never commits an unrecorded row.
+        assert calls == [
+            ("replace", "autonudge-row-digests.json"),
+            ("fsync_dir", ".vault"),
+            ("replace", "autonudge.json"),
+            ("fsync_dir", tmp_path.name),
+        ]
 
     @pytest.mark.asyncio
     async def test_the_judge_scrub(self, tmp_path, monkeypatch) -> None:
@@ -973,7 +1004,7 @@ class TestInstanceSeamsReachEveryInternalCaller:
         svc = AutoNudgeService(base_dir=tmp_path)
         persisted = asyncio.Event()
 
-        async def _persist():
+        async def _persist(*, admission=None):
             persisted.set()
 
         monkeypatch.setattr(svc, "_persist_locked", _persist)
@@ -1003,7 +1034,7 @@ class TestInstanceSeamsReachEveryInternalCaller:
             assert events == [("added", "mut00001")]
             assert cancelled[-1] == "mut00001"
 
-            async def _claimed_by_maintenance(loop_id):
+            async def _claimed_by_maintenance(loop_id, *, admission=None):
                 return None
 
             monkeypatch.setattr(svc, "_acquire_mutation_lock", _claimed_by_maintenance)
@@ -1023,13 +1054,13 @@ class TestInstanceSeamsReachEveryInternalCaller:
         real_staged = svc._persist_staged_monitor_locked
         real_snapshot = svc._write_monitor_snapshot_locked
 
-        async def _staged(loop, replacement):
+        async def _staged(loop, replacement, *, admission=None):
             staged.append(loop.id)
-            await real_staged(loop, replacement)
+            await real_staged(loop, replacement, admission=admission)
 
-        async def _snapshot(payload=None):
+        async def _snapshot(payload=None, *, admission=None):
             written.append(len(payload["loops"]) if payload else -1)
-            await real_snapshot(payload)
+            await real_snapshot(payload, admission=admission)
 
         monkeypatch.setattr(svc, "_persist_staged_monitor_locked", _staged)
         monkeypatch.setattr(svc, "_write_monitor_snapshot_locked", _snapshot)
@@ -1128,14 +1159,18 @@ _BINDINGS = {
     "notify_cycle_landed": "timers",
     "notify_turn_complete": "timers",
     "notify_user_input": "timers",
+    "drain_section": "timers",
+    "settle_admitted_writes": "timers",
     "_cancel_timer": "timers",
     "_arm_timer": "timers",
     "_arm_from_deadline": "timers",
+    "_arm_and_announce_deadline": "timers",
     "_reconcile_forever": "timers",
     "_reconcile_once": "timers",
     "_commit_judge_pr_seen": "gate",
     "_publish_pr_observation": "gate",
     "_monitor_tick_is_quiet": "gate",
+    "_settle_delivered_terminal": "gate",
     "_terminal_still_holds": "gate",
     "_judge_quiet_streak_floor": "judge_tick",
     "_judge_tick_is_quiet": "judge_tick",
@@ -1146,9 +1181,13 @@ _BINDINGS = {
     "_append_judge_labels": "judge_tick",
     "_persist_judge_state": "judge_tick",
     "_timer": "firing",
+    "_run_timer_callback": "firing",
     "_extend_for_open_ledger": "firing",
     "_holds_for_person_wait": "firing",
+    "_pull_remote_reports": "firing",
     "_run_fire_cycle": "firing",
+    "_settle_fire_cycle": "firing",
+    "_finish_fire_cycle": "firing",
     "fire_now": "firing",
     "add": "mutations",
     "_mint_loop_id": "mutations",
@@ -1175,16 +1214,20 @@ _BINDINGS = {
     "_apply_staged_monitor": "monitor_records",
     "_persist_staged_monitor_locked": "monitor_records",
     "apply_monitor_probe": "monitor_records",
+    "align_monitor_budget_clock": "monitor_records",
     "stop_monitor_if_budget_exhausted": "monitor_records",
     "_set_monitor_deadline": "monitor_records",
     "stop_monitor": "monitor_records",
+    "_stop_monitor_admitted": "monitor_records",
     "mark_terminal_notification_delivered": "monitor_records",
     "retire_monitor_for_session_close": "monitor_records",
     "restore_monitor_after_failed_session_close": "monitor_records",
     "update_monitor": "monitor_records",
+    "_update_monitor_admitted": "monitor_records",
     "rollback_monitor_update": "monitor_records",
     "mark_monitor_action_in_flight": "monitor_records",
     "record_monitor_turn_completion": "monitor_records",
+    "_record_monitor_turn_completion_admitted": "monitor_records",
     "_apply_monitor_budget_stop": "monitor_records",
     "_apply_monitor_user_stop": "monitor_records",
     "_retain_accepted_terminal_completion": "monitor_records",
@@ -1203,12 +1246,16 @@ _BOUND_AS = {"_serialize_loop": "LoopStore.serialize_loop"}
 
 #: The owner modules, in the order each may import the ones before it.
 _OWNER_ORDER = (
+    "boot_pacer",
     "model",
+    "memory_hold",
     "subject",
     "store",
     "maintenance",
     "timers",
+    "patrol_floor",
     "gate",
+    "subject_reads",
     "judge_tick",
     "firing",
     "mutations",
@@ -1216,7 +1263,7 @@ _OWNER_ORDER = (
     "store_loader",
 )
 
-#: The names owner code reads through ``kiro_crew.autonudge`` at call time: the six
+#: The names owner code reads through ``kiro_crew.autonudge`` at call time: the seven
 #: tests patch there, and the four that stay defined there (the sentinel repair, the
 #: singleton, and the two lock registries the boot smoke tracks by name).
 _SEAMS = frozenset(
@@ -1224,6 +1271,7 @@ _SEAMS = frozenset(
         "_INSTANCE",
         "_MAINTENANCE_LOCKS",
         "_MUTATION_LOCK_OWNERS",
+        "_DRAIN_CANCEL_GRACE_SECS",
         "_OVERDUE_REARM_SECS",
         "_RECONCILE_INTERVAL_SECS",
         "_bounded_judge_verdict",
@@ -1478,6 +1526,9 @@ _FACADE_PATCHES_FOR_CONSUMERS = {
     # dashboard/session_directive_apply_monitor.py imports is_structured_monitor_loop per call;
     # these tests hand it a SimpleNamespace service, so no owner code runs.
     ("test/test_autonudge_member_self_arm.py", "is_structured_monitor_loop"): "directive consumer",
+    # session_directive_apply_monitor._default_cycle_cap imports infer_monitor per call;
+    # the test stubs the service and authorizer, so no owner code runs.
+    ("test/test_permanent_patrol.py", "infer_monitor"): "directive consumer",
 }
 
 

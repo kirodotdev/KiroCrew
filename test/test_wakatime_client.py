@@ -69,13 +69,28 @@ def _client_with(session: _FakeSession) -> WakaTimeClient:
     return client
 
 
-async def test_auth_header_is_basic_base64_of_the_key() -> None:
+async def test_auth_header_is_basic_base64_of_the_bare_key() -> None:
     session = _FakeSession([_FakeResp(200, {"data": []})])
     client = _client_with(session)
     await client.get_summaries("2026-09-01", "2026-09-03")
     sent = session.calls[0]["headers"]["Authorization"]
-    expected = base64.b64encode(f"{_FAKE_KEY}:".encode()).decode("ascii")
+    # The key is the whole credential: base64 of the key alone, no trailing
+    # colon. A colon makes a self-hosted Wakapi/Hackatime backend reject the key.
+    expected = base64.b64encode(_FAKE_KEY.encode()).decode("ascii")
     assert sent == f"Basic {expected}"
+
+
+async def test_auth_header_has_no_trailing_colon_for_self_hosted_backends() -> None:
+    # Regression: a trailing colon (the HTTP user:pass empty-password form) is
+    # rejected by Wakapi/Hackatime, which base64-decode and match the value
+    # exactly. The decoded credential must be the key with nothing appended.
+    session = _FakeSession([_FakeResp(200, {"data": []})])
+    client = _client_with(session)
+    await client.get_summaries("2026-09-01", "2026-09-03")
+    sent = session.calls[0]["headers"]["Authorization"]
+    decoded = base64.b64decode(sent.removeprefix("Basic ")).decode("ascii")
+    assert decoded == _FAKE_KEY
+    assert not decoded.endswith(":")
 
 
 async def test_auth_header_is_bearer_when_oauth_token_configured() -> None:
@@ -91,7 +106,7 @@ async def test_auth_header_falls_back_to_basic_when_oauth_token_is_empty() -> No
     client = WakaTimeClient(api_key=_FAKE_KEY, oauth_access_token="")
     client._session = session  # type: ignore[assignment]
     await client.get_summaries("2026-09-01", "2026-09-03")
-    expected = base64.b64encode(f"{_FAKE_KEY}:".encode()).decode("ascii")
+    expected = base64.b64encode(_FAKE_KEY.encode()).decode("ascii")
     assert session.calls[0]["headers"]["Authorization"] == f"Basic {expected}"
 
 
@@ -208,6 +223,32 @@ async def test_fetch_stats_raises_on_server_error() -> None:
         await client.fetch_stats("last_7_days")
 
 
+@pytest.mark.parametrize("status", [401, 403])
+async def test_fetch_stats_raises_rejected_on_refused_credential(status: int) -> None:
+    # WakaTime refuses a read with an API key since 1 November 2026.
+    session = _FakeSession([_FakeResp(status)])
+    client = _client_with(session)
+    with pytest.raises(WakaTimeAuthError):
+        await client.fetch_stats("last_7_days")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_fetch_summaries_raises_rejected_on_refused_credential(status: int) -> None:
+    session = _FakeSession([_FakeResp(status)])
+    client = _client_with(session)
+    with pytest.raises(WakaTimeAuthError):
+        await client.fetch_summaries("2026-09-01", "2026-09-03")
+
+
+async def test_fetch_stats_server_error_is_not_a_rejection() -> None:
+    # A 500 is an outage: plain unavailable, never "reconnect".
+    session = _FakeSession([_FakeResp(500)])
+    client = _client_with(session)
+    with pytest.raises(WakaTimeUnavailableError) as info:
+        await client.fetch_stats("last_7_days")
+    assert not isinstance(info.value, WakaTimeAuthError)
+
+
 async def test_fetch_stats_raises_when_response_has_no_data_dict() -> None:
     # A non-JSON 200 coerces to {} in _api; no data dict means failure, not a
     # false-empty stats payload.
@@ -289,3 +330,48 @@ async def test_close_is_idempotent() -> None:
     await client.close()
     assert session.closed is True
     await client.close()
+
+
+def _set_proxy(monkeypatch: pytest.MonkeyPatch, proxy: str) -> None:
+    from kiro_crew import http_proxy
+
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {"https": proxy})
+    monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass", lambda _host: False)
+
+
+async def test_api_and_verify_go_through_the_configured_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a proxy-only network both the read verbs and the key check use the proxy."""
+    proxy = "http://proxy.invalid:3128"
+    _set_proxy(monkeypatch, proxy)
+    session = _FakeSession([_FakeResp(200, {"data": []}), _FakeResp(200, {"data": {}})])
+    client = _client_with(session)
+
+    await client.get_summaries("2026-09-01", "2026-09-03")
+    await client.verify()
+
+    assert [call["proxy"] for call in session.calls] == [proxy, proxy]
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "http://localhost:3000/api",
+        "http://127.0.0.1:3000/api",
+        "http://[::1]:3000/api",
+        "http://kirocrew.localhost:3000/api",
+    ],
+)
+async def test_a_loopback_wakapi_is_never_sent_through_the_proxy(
+    monkeypatch: pytest.MonkeyPatch, base: str
+) -> None:
+    """The request carries the API key, so a loopback base must stay on the machine."""
+    _set_proxy(monkeypatch, "http://proxy.invalid:3128")
+    session = _FakeSession([_FakeResp(200, {"data": {}})])
+    client = WakaTimeClient(api_key=_FAKE_KEY, api_base=base)
+    client._session = session  # type: ignore[assignment]
+
+    await client.verify()
+
+    assert session.calls[0]["proxy"] is None

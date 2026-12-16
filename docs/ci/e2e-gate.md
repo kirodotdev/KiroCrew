@@ -8,8 +8,10 @@ One command is the whole offline browser gate. It boots a real gateway wired to 
 packaged fake model backend, then shells the in-tree Playwright suite at it. No
 model, no credentials, no network, no cost.
 
-The main browser job is Linux-only: it uses the CodeBuild fleet where eligible
-and otherwise falls back to `ubuntu-latest`. It cannot rely on an unprivileged
+The main browser job is Linux-only: it uses the CodeBuild fleet where eligible,
+otherwise the `kirocrew-linux-4-core` runner when the run executes in this
+repository, and `ubuntu-latest` in a fork running its own CI. It cannot
+rely on an unprivileged
 user namespace (CodeBuild refuses `unshare(CLONE_NEWUSER)`, and this job does not
 alter the hosted runner's namespace policy). Its disposable fake-backend gateway
 alone seeds `agent.sandbox_allow_unsandboxed_exec=true`; authenticated browser setup
@@ -19,9 +21,13 @@ must succeed before scenarios run, and the model backend remains the packaged fa
 executable.
 
 The real private-workflow MCP test runs separately in the
-`e2e-private-namespace` job on `ubuntu-latest`. That job enables unprivileged user
+`e2e-private-namespace` job on a hosted Linux runner (`kirocrew-linux-4-core` in
+this repository, `ubuntu-latest` in a fork). That job enables unprivileged user
 namespaces, requires `unshare --mount --map-root-user true` to succeed, and fails
-if either the precondition or the test fails.
+if either the precondition or the test fails. Before the test it compiles
+`src/kiro_crew` into the bytecode cache the suite's conftest points every
+interpreter at, so its first gateway boot reads the product's bytecode instead of
+compiling it inside the 60 s readiness window.
 
 `setup.py::E2eTestCommand` is the entry point (registered under `cmdclass` as
 `test_e2e`). It runs exactly two pytest files:
@@ -113,10 +119,10 @@ Config facts worth knowing before you touch a spec:
 | `testDir` | `./playwright` | Specs live at `website/playwright/*.spec.ts`. |
 | `baseURL` | `process.env.PLAYWRIGHT_BASE_URL` or `http://localhost:5476` | 5476 is the default dashboard port, so an ad-hoc local run against a normal gateway works. |
 | `locale` | `en-US` | Most specs assert English prose. The app resolves language from `navigator.languages` when nothing is stored, and the harness storage state carries no `mc-lang`, so a `zh-*` runner would render the zh-CN catalog and fail those assertions. Pinning makes that an explicit dependency. |
-| `workers` | 1 under `CI` | The harness sets `CI=1`, so the browser leg is serial. |
+| `workers` | 1 under `CI` | The harness sets `CI=1`, so the browser leg is serial. Specs rely on being the only worker against their gateway, so CI shortens the suite with more gateways, not more workers ([shards](#the-suite-runs-as-shards-each-with-its-own-gateway)). |
 | `retries` | 2 under `CI` | A detector, not a fix. A spec that passes only on a retry is counted under `flaky` in the JSON report (the HTML report lists it too), and `MAX_FLAKY_SPECS` then fails the run: fix the spec, never raise `retries`. |
 | `timeout` | 30s per test | Assertion (`expect`/`poll`) timeout stays at Playwright's 5s default so a genuine slowdown surfaces instead of passing inside a wide window. |
-| `grepInvert` | excludes `@needs-agent` unless `PLAYWRIGHT_RUN_AGENT_SPECS` | The default run is the credential-less green set. The harness wires the fake backend, so it opts the agent specs back in. `@needs-live-agent` stays excluded either way and currently tags nothing. |
+| `grepInvert` | excludes `@needs-agent` unless `PLAYWRIGHT_RUN_AGENT_SPECS` | The default run is the credential-less green set. The harness wires the fake backend, so it opts the agent specs back in. `@needs-live-agent` stays excluded either way and currently tags nothing. `@shared-crew` (two verified principals) is excluded unless `PLAYWRIGHT_RUN_SHARED_CREW`, and `@memory-evidence` unless `PLAYWRIGHT_RUN_MEMORY_EVIDENCE` ([below](#memory-embedding-states-one-dedicated-gateway-per-state)). |
 | browser | Playwright's own bundled Chromium | This fork vends no browser binary; CI installs it with `npx playwright install chromium`, restored from an `actions/cache` entry keyed on the exact `@playwright/test` version. `--with-deps` is deliberately NOT used — see [what CI does](#what-ci-does-around-the-command). |
 
 ### Auth flow
@@ -181,8 +187,9 @@ darkening rather than at the reported failure):
   `area: tests`, as the `kirocrew-prepare-pr` skill describes) and rerun the job once.
   Never raise the ceiling or `retries` for it.
 
-The run itself is bounded by `PLAYWRIGHT_RUN_CEILING_SECS` (17 min, so the stop, the
-report and the summary fit inside the job's 25), and the harness stops Playwright as
+The run itself is bounded by `PLAYWRIGHT_RUN_CEILING_SECS`: the job's
+`timeout-minutes` less a 300 s reserve for the steps around the run,
+capped at 1500 s, which both routes' budgets reach. The harness stops Playwright as
 soon as the gateway it drives exits, quoting the gateway's own output, so a dead
 gateway is reported as one, not as every remaining spec timing out on retries. A
 stopped run first gets SIGINT so it writes its report, and the failure quotes
@@ -193,26 +200,97 @@ evidence. The floor helper has its own unit tests in the same file, deliberately
 **ungated** so they run in the default pytest pass: an unverified guard against
 silent darkening is no guard.
 
+### The suite runs as shards, each with its own gateway
+
+`ci.yml` runs the `e2e` job as a matrix over `shard: [1, 2]`. The job name is
+`E2E (stub ACP backend, offline, <i>/<K>)`. Each leg boots its own gateway, keeps
+`workers: 1` and `retries: 2`, and runs one part of the suite: the test step sets
+`KIROCREW_E2E_SHARD=<i>/<K>` and the harness adds `--shard=<i>/<K>` to the
+`playwright test` command. K is `strategy.job-total`, so the length of that list
+is the only place the shard count is written. With the variable unset, which is
+every run outside this job, the command and the floor are the unsharded ones
+above.
+
+A leg cannot see the other legs, so each one proves the whole division before
+it runs a spec, in `_shard_share()`:
+
+1. It lists the whole suite (`playwright test --list --reporter=json`) and each
+   of the K shards (`--list --shard=<j>/<K>`), in the environment the run uses.
+   The listings run one at a time: Playwright processes that start together on a
+   runner with no transform cache race to write it, and the loser lists a spec
+   file short while exiting 0.
+2. The whole suite's list must hold at least `MIN_EXECUTED_SPECS` tests.
+3. Every listed test must be in exactly one shard. A test in no shard, in two
+   shards, or in a shard but not in the suite fails the leg before it runs. The
+   one exception is the `setup` project, which `chromium` depends on: Playwright
+   runs a dependency project in every shard, so its test must be in all K.
+4. It lists the K shards again under `LC_ALL=C`, and that division must be the
+   same one.
+
+After the run, `_assert_shard_ran_its_share()` requires the JSON report to hold
+exactly this leg's list, with every test run, and `MAX_SKIPPED_SPECS` and
+`MAX_FLAKY_SPECS` apply to each leg as they do to an unsharded run. A leg that
+passes therefore ran each test on its list once, and the lists of the K legs
+cover the suite once.
+
+Step 4 is what lets two machines rely on each other. Playwright derives a shard
+from the ordered test list alone (`packages/playwright/src/runner/testGroups.ts`
+at the pinned version): `createTestGroups` puts each test in a group, and
+`filterForShard` gives a group to the shard whose index range holds the group's
+first test. Nothing in it reads a clock, a random number or the host. The one
+machine input is the order of the spec files, which `collectFiles` sorts with
+`localeCompare`, the collation of the process locale. A leg that passes step 4
+holds the division of the `C` locale, so two legs that both pass hold the same
+one.
+
+The same grouping keeps serial tests together. `fullyParallel: true` makes each
+test of an ordinary file its own group, so such a file can be divided between
+two legs. A file that calls `test.describe.configure({ mode: 'serial' })` at the
+top, or a `describe` block in serial mode, is one group and goes whole to one
+leg. A spec that needs state from another file is not protected by this: it has
+to seed that state itself, which is also what a reordering of the suite requires
+of it.
+
+Each leg uploads its JSON report as `e2e-playwright-report-<i>` on every
+outcome. The report lists each test's id and status, so the division can be
+checked from outside the job: the ids of the K reports together are the ids of
+`playwright test --list`, and no id of the `chromium` project is in two reports.
+
+Leg 1 also carries everything that runs once per pull request: the four
+asserting harness steps before the suite and the memory UI lane of
+`scripts/ci_e2e_parallel.py`. Every other leg runs the smoke lane only. Artifact
+names end in the leg number (`voice-recovery-evidence-<i>`,
+`member-memory-ui-evidence-<i>`, `e2e-playwright-failures-<i>`,
+`e2e-host-pressure-<i>`), because one run can use an artifact name once; an
+artifact is empty or absent on a leg whose part of the suite did not write it.
+
+On a fork pull request both legs run on the hosted route
+(`kirocrew-linux-4-core`, or `ubuntu-latest` in a fork's own CI) with the same
+40-minute budget each. The split takes two of those runners for about half the
+suite each instead of one for all of it.
+
 ## What CI does around the command
 
-`ci.yml`'s `e2e` job (`E2E (stub ACP backend, offline)`) installs the backend
+Each leg of `ci.yml`'s `e2e` job (`E2E (stub ACP backend, offline, <i>/<K>)`) installs the backend
 with `--group dev`, runs `npm ci` and `npm run build` in `website/`, stages
 `website/dist` into `src/kiro_crew/static/dist` so the specs render the real
 bundled dashboard rather than a 404, installs Chromium, then runs
-`python scripts/ci_e2e_parallel.py`. The separate `e2e-private-namespace` job
+`python scripts/ci_e2e_parallel.py`, which on leg 1 runs both lanes below and on
+every other leg the `test_e2e` lane alone. The separate `e2e-private-namespace` job
 owns the real private-workflow MCP test and does not serialize the browser job.
 The CI-only helper overlaps the unchanged `python setup.py test_e2e` command and
 the dedicated Memory UI pytest command. Both outcomes are awaited; no failure
 cancels or hides the other lane. Both helper outcomes remain mandatory, with the
-same 25-minute browser-job ceiling. The private namespace coverage is a separate
-mandatory CI job instead of a serial prerequisite, so it does not consume the
-browser lane's critical path.
+same browser-job ceiling (30 minutes on the CodeBuild fleet, 40 off it; see
+"The browser install is budgeted" below). The private namespace coverage is a
+separate mandatory CI job instead of a serial prerequisite, so it does not
+consume the browser lane's critical path.
 
 The head+base i18n render gate is its own `i18n-render` job rather than a third
 lane here, for the same reason: it needs no gateway, and on the hosted 4-vCPU
 runner a fork PR gets, its two DEV builds plus a two-tree Chromium render ran
 about 13 minutes alongside the suite and pushed `test_dashboard_playwright_suite`
-past its 1020 s ceiling on 27% of fork-PR runs (2.5% on the fleet's large
+past the 1020 s ceiling it then had on 27% of fork-PR runs (2.5% on the fleet's large
 instance, where the same overlap fit). The suite's ceiling is sized for this step
 to hold two browser lanes, not three. [i18n-gates.md](i18n-gates.md) describes
 that job.
@@ -251,9 +329,13 @@ failure propagation and cancellation cleanup, not private-MCP or browser proof.
 
 ### The browser install is budgeted, and installs no apt packages
 
-The job's ceiling is `timeout-minutes: 25`, and the browser install is the step
-that historically consumed it. It carries three constraints, all in service of
-leaving the specs enough of that budget to actually run:
+The job's ceiling is route-aware, like `backend-test`'s: 30 minutes when the run
+is admitted to the CodeBuild fleet, the smallest budget whose derived Playwright
+run ceiling reaches the 1500 s cap, and 40 when it is not and the job falls back to
+`kirocrew-linux-4-core`, where the slowest observed fork run took 23.9 of the
+old 25. The browser install is the step that historically consumed that budget.
+It carries three constraints, all in service of leaving the specs enough of it
+to actually run:
 
 - **`${RUNNER_TEMP}/ms-playwright` is cached**, keyed on the exact `@playwright/test`
   version read out of `website/package-lock.json`. `PLAYWRIGHT_BROWSERS_PATH`
@@ -287,14 +369,14 @@ and photographs the highlighted Text-to-speech provider field.
 These tests reuse the suite's authenticated page/browser fixtures and production
 dashboard, with fixture API responses and injected `voice-error` events; they
 neither record the microphone nor prove audible speech. After E2E, the
-`voice-recovery-evidence` artifact retains six PNGs on a successful run plus
+`voice-recovery-evidence-<i>` artifact of the leg that ran the spec retains six PNGs on a successful run plus
 per-attempt provenance: checkout, PR-head, source-file, build, served-document
 and frame hashes, viewport and browser version. Playwright owns retries and
 timeouts; each attempt writes its own output directory, including partial
 evidence if a later assertion fails.
 
 `website/playwright/member-memory.spec.ts` also captures the real dashboard
-with synthetic member and memory data in ten focused scenarios. The `member-memory-ui-evidence` artifact
+with synthetic member and memory data in ten focused scenarios. The `member-memory-ui-evidence-<i>` artifact of the leg that ran the spec
 retains its PNGs and focused-spec WebM recordings on successful and failed attempts: desktop/mobile records,
 copy selection, record details, proposals, restore confirmation and pending
 restore, a working legacy V1 member and creation of a separate empty V2 member, plus V1/V2 bulk
@@ -328,28 +410,37 @@ supplies these recordings; source authoring alone is not rendered evidence.
 Its retention is seven days, and it does not fail when setup produced no images.
 
 `website/playwright/dashboard-preview-link.spec.ts` opens the link
-`dashboard_preview` hands a crewmate and asserts that it resolves: the Members page
+`dashboard_preview` hands a Bot and asserts that it resolves: the Members page
 draws the staged page under its **Preview, not applied** label, and the dashboard read accepts the
-crewmate the link names. Before the browser starts, the harness
-(`test_playwright_e2e._stage_dashboard_preview`) seeds one crewmate in the disposable
+Bot the link names. Before the browser starts, the harness
+(`test_playwright_e2e._stage_dashboard_preview`) seeds one Bot in the disposable
 config, stages the `standup` template for it with the production store, and passes
 the link that store's `wire()` returns in `KIROCREW_E2E_DASHBOARD_PREVIEW`. The spec
 never builds the link itself. `standup` is not the default page, so a tab still
 showing the live page fails. The spec guards against a person being asked to approve
 a page they could not open.
 
-When the job fails, a final `if: failure()` step uploads
+When the job fails, an `if: failure()` step uploads
 `website/test-results/` and `website/playwright-report/` as the
-`e2e-playwright-failures` artifact (7-day retention). `test-results/` holds one
+`e2e-playwright-failures-<i>` artifact of that leg (7-day retention). `test-results/` holds one
 directory per failed attempt: `error-context.md` (the ARIA snapshot of the page
 at the failing assertion — the thing that says whether a locator matched the
 wrong row or no row), the `on-first-retry` trace, and any screenshot. The html
 report next to it is the one `--reporter=html` writes.
 
+A failed job also uploads `e2e-host-pressure-<i>` (7-day retention): a log a
+background step writes every 5 s while the suite runs, with a UTC timestamp,
+`/proc/pressure/{cpu,io,memory}`, the `cpu ` line of `/proc/stat` (steal),
+`/proc/loadavg`, and the job cgroup's `cpu.stat` and `memory.events`. It exists
+to tell a runner that stopped scheduling the gateway from a stall inside it when
+the loop-stall watchdog ends the gateway with -14. Inside the container
+`/proc/pressure` and `/proc/stat` are host-wide, and a gap in the log's own
+timestamps means the sampler was frozen too.
+
 The job's log alone is not enough to triage a spec failure: it names
-`error-context.md` and prints nothing from it. #8526 (a ghost transcript from the
-previous session rendering for a few hundred ms after the first send) was
-narrowed for hours from that one line before a local run produced the snapshot.
+`error-context.md` and prints nothing from it. A failure such as a ghost
+transcript from the previous session rendering for a few hundred ms after the
+first send cannot be narrowed from that one line; the snapshot can.
 Download the artifact first; bisect second.
 
 `if-no-files-found: ignore`, deliberately: a run that fails before the specs
@@ -389,8 +480,8 @@ download manager; the fake ACP model backend is the only stand-in.
 | Scenario | How the gateway gets there | What the spec asserts and photographs |
 |---|---|---|
 | `missing-custom-legacy` | `memory.embed_model_path` set to a file that does not exist, plus `embed_model_legacy_ids`, written to the gateway's own `config.json` (the knob is config-file-only by design) | `setup_error_code=model_path_not_found` + `legacy_embedding_vectors`; the legacy warning says "fix the path first" and owns the only settings link, that link focuses the model path field, no duplicate error pointer appears, the Embedding Model field shows `No file at that path.` exactly once with none of the backend prose, the button reads `Rebuild memory vectors` (the field still holds the configured path) and is disabled, no rebuild line |
-| `missing-custom-pointer` | The same missing `memory.embed_model_path`, with NO `embed_model_legacy_ids` | `setup_error_code=model_path_not_found` and an empty `setup_warning_code`; no legacy warning, so the Vector Memory card renders the short `embedding-setup-error-pointer` (the fault and its cost: keyword search meanwhile) that carries neither the message nor the path, names "settings" exactly once through its only settings link (`href="#embed-model-path"`, focuses the field) rather than restating the destination in prose, and no diagnostic block; `No file at that path.` appears exactly once, under the field, the full path appears in no text node (it remains in the input value and disclosure tooltip), the custom filename appears exactly once in the existing model disclosure with the API's dimension and not in either error notice, `Rebuild memory vectors` is disabled, no rebuild line |
-| `configured-inactive` | A fresh gateway: the bundled file was never downloaded | `model_id`/`model_dim` known, `model_active=false`; header `data-state=inactive` reading `Configured: … · not active`, never `Active model unknown`; badge muted (`text-[var(--muted)]`, never the `text-ok` success colour); no re-embedding progressbar, no rebuild line, no field error, no alert, no raw `setup_error` prose, no keyword-search reassurance; the Vector Memory card's Embeddings stat tile (`embeddings-stat-badge`) reads `data-state=inactive` / `not active` in the same muted colour, never `text-warn`/`text-ok` and never `model loading`; the button offers an ENABLED `Rebuild memory vectors` for the unchanged bundled default. Second image: that stat tile scrolled into the viewport (it sits on the Vector Memory card, above the header framed by the first image) so the muted `not active` tile is photographed, not only asserted. Third image: that button clicked opens the confirm modal under the card's own neutral `Embedding Model` title (never `Change the embedding model?`), with a `Rebuild memory vectors` confirm (no `Change model`) and the configured-model reload and vector-rebuild warning (no "new one" claim); the modal is then CANCELLED, the dialog is gone, and the status read afterwards shows no apply in flight (`reembed.step` not `applying`/`running`, `model_active` still `false`) — nothing is submitted to a gateway whose bundled file is absent. The manifest records `reapplyConfirm.opened/cancelled` and the step read after cancel |
+| `missing-custom-pointer` | The same missing `memory.embed_model_path`, with NO `embed_model_legacy_ids` | `setup_error_code=model_path_not_found` and an empty `setup_warning_code`; no legacy warning, so the setup status inside the Embedding Model card renders the short `embedding-setup-error-pointer` (the fault and its cost: keyword search meanwhile) that carries neither the message nor the path, names "settings" exactly once through its only settings link (`href="#embed-model-path"`, focuses the field) rather than restating the destination in prose, and no diagnostic block; `No file at that path.` appears exactly once, under the field, the full path appears in no text node (it remains in the input value and disclosure tooltip), the custom filename appears exactly once in the existing model disclosure with the API's dimension and not in either error notice, `Rebuild memory vectors` is disabled, no rebuild line |
+| `configured-inactive` | A fresh gateway: the bundled file was never downloaded | `model_id`/`model_dim` known, `model_active=false`; header `data-state=inactive` reading `Configured: … · not active`, never `Active model unknown`; badge muted (`text-[var(--muted)]`, never the `text-ok` success colour); no re-embedding progressbar, no rebuild line, no field error, no alert, no raw `setup_error` prose, no keyword-search reassurance, never `model loading`; the button offers an ENABLED `Rebuild memory vectors` for the unchanged bundled default. Second image: that button clicked opens the confirm modal under the card's own neutral `Embedding Model` title (never `Change the embedding model?`), with a `Rebuild memory vectors` confirm (no `Change model`) and the configured-model reload and vector-rebuild warning (no "new one" claim); the modal is then CANCELLED, the dialog is gone, and the status read afterwards shows no apply in flight (`reembed.step` not `applying`/`running`, `model_active` still `false`) — nothing is submitted to a gateway whose bundled file is absent. The manifest records `reapplyConfirm.opened/cancelled` and the step read after cancel |
 | `deferred-repair` | `memory.embed_rebuild_generation` set, a `memory_stores` entry declared but never opened, two facts written through `PUT /api/memory/semantic` | `reembed.step=deferred`; the single `embed-model-repair-status` line names only the NON-ZERO counts exactly as the API reports them, each with its own plural form, joined by `Intl.ListFormat` for the UI language (the spec recomputes the expected sentence from the API counts), never their sum, never a `0 …` clause, and not `repair_unknown`; the status has no progress bar and no alert; the muted `Keyword search still works. Safe to leave this page.` reassurance renders exactly once under it, and no failure hint |
 | `download-failed` | Exported `KIROCREW_EMBED_MODEL_URL=https://127.0.0.1:<closed port>/…` and an empty `OLLAMA_MODELS`; boot with a missing custom path so the boot-time background download (6 attempts, hours of backoff, holds the manager lock) declines; `restart(skip_model_download=False)`; remove the path from `config.json`; the spec POSTs `/api/memory/enable-embeddings` (the dashboard's Retry) | Polls until `download_step == "failed"` (not `waiting_retry`), requires `waiting_retry` to have been observed, `download_attempt=3`, `setup_error_code=model_download_failed`; photographs the terminal notice with `View details` collapsed, then expanded, then collapsed again; the raw `setup_error` prose is inside the expanded details and nowhere else (not in the notice, not on the Embedding Model card), and no field error or rebuild line renders |
 
@@ -428,11 +519,25 @@ scenario costs about three minutes; the CI helper enforces a 12-minute ceiling
 for the dedicated UI lane, without imposing that ceiling on the shared suite.
 `harness_environment()` is unit-tested in `test/test_harness.py`: the default
 skip, the drop, and that `KIROCREW_HOME`/`KIRO_HOME` stay pinned either way.
+It pins `KIROCREW_WORKSPACE` to `<home>-workspace`, a sibling folder removed with
+the home, over any inherited value: a fresh home has no saved workspace root, so
+without the pin `workspace_root()` falls back to `~/workplace/kirocrew-workspace`
+under the real HOME and the gateway's chat and task folders land there. It is not
+inside the home, because the essential-context guard refuses every path under
+`KIROCREW_HOME` outside a memory workspace as managed state.
+`test/test_e2e_smoke.py::test_a_chat_turn_writes_nothing_under_the_real_home`
+runs a chat turn on a real harness gateway with HOME pointed at a test folder and
+checks that no `workplace` folder appears under it.
 It also pins `KIROCREW_SKIP_APP_STORE_FETCH=1`, which no caller can drop: the
 app store answers from the bundled seed, so `GET /api/apps/registry` never pays
 the live catalog's uncached HTTPS round trip (bounded by `FETCH_TIMEOUT`, the
 same 10 s the Discover specs wait for their ready signal) or a per-row manifest
 clone. `kiro_crew.apps.official_catalog.SKIP_FETCH_ENV` owns the name.
+It pins `KIROCREW_HARNESS_ADOPTION_PINS` too, to a path under the home that nothing
+writes: the former built-in adoption pin table is read from there instead of the
+wheel, so a harness boot never fetches a shipped app from GitHub, and a test that
+drives adoption writes a fixture pin there (app-kit-platform.md § Former built-in
+adoption). `kiro_crew.apps.builtin_adoption_pins.HARNESS_PINS_ENV` owns the name.
 The supervisor restart test also verifies that only the download switch changes:
 all other environment values retain the initial launch snapshot. The failed
 mirror port stays bound without listening until teardown, and loopback hosts
@@ -440,7 +545,7 @@ are excluded from proxies for this scenario.
 
 Dedicated outputs land under the runner's temporary
 `memory-embedding-evidence/<scenario>/` directory, or `tmp_path/evidence/<scenario>`
-without the CI override. The `member-memory-ui-evidence` uploader collects
+without the CI override. Leg 1's `member-memory-ui-evidence-1` uploader collects
 `memory-v2-embedding-*.png` and `memory-v2-embedding-evidence.json` from that
 explicit temporary root. These files do not live under `website/test-results`;
 the ordinary shared suite's output paths remain unchanged. The
@@ -485,7 +590,7 @@ Two legs cover it, and neither costs a PR any minutes: both live in
 | Leg | Job | Script | What only a real install shows |
 | --- | --- | --- | --- |
 | Linux | `build-desktop.yml` -> `Smoke-install Linux packages (deb + rpm)` | `scripts/smoke-linux-packages.sh` | dependency names resolve in Ubuntu 24.04 and Amazon Linux 2023, the `.desktop` entry's `StartupWMClass` equals Electron's app_id, the maintainer scripts place and remove `/usr/bin/<exe>`, and the beacon stamp names THIS format |
-| Windows | `build-windows.yml` -> `Smoke-install Windows installer (x64)` | `scripts/smoke-windows-install.ps1` | the uninstall registration and the `InstallLocation` in its paired install-info key (`<hive>\Software\<GUID>`, where electron-builder writes it), the install-root ownership boundary, where the Start Menu shortcut POINTS, that the bundled CLI runs, that the installed gateway answers `/api/health`, and that a silent uninstall removes the registration, the install-info key and the tree |
+| Windows | `build-windows.yml` -> `Smoke-install Windows installer (x64)` | `scripts/smoke-windows-install.ps1` | the uninstall registration and the `InstallLocation` in its paired install-info key (`<hive>\Software\<GUID>`, where electron-builder writes it), the install-root ownership boundary, where the Start Menu shortcut POINTS, that the bundled CLI runs, that the staged KAS engine root is in the installed tree and the installed `kirocrew kas status` reports it `(built into the app)` when `KIROCREW_BUNDLED_KAS_DIR` names it, that the installed gateway answers `/api/health`, and that a silent uninstall removes the registration, the install-info key and the tree |
 
 The Windows leg is gated on the build job's `artifact_uploaded` output rather
 than on `needs` alone: publish runs build Windows under `continue-on-error`
@@ -515,8 +620,10 @@ so the file on disk still says `KiroCrew` while the artifact says otherwise.
 
 There is no `PATH` edit to assert. The `nsis` block in
 `website/electron/package.json` declares no PATH handling and
-`website/electron/build/installer.nsh` touches only shortcuts and the
-electron-updater cache, so a desktop install puts no `kirocrew` on `PATH`. The
+`website/electron/build/installer.nsh` touches only shortcuts, the
+electron-updater cache and installed files too deep for the previous
+uninstaller to move (`KiroClearUnmovableFiles`), so a desktop install puts no
+`kirocrew` on `PATH`. The
 bundled CLI is exercised at its packaged path
 (`resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd`) as its own new
 process instead, which is the path
@@ -528,12 +635,16 @@ managed-server invocation resolves.
 `build.yml`'s `build-windows-installer` job compiles an NSIS installer on every
 qualifying PR (one that changed a Windows-packaging input, per `desktop-matrix`'s
 `windows_installer` filter; a merge group always qualifies, and so does a push
-to main unless `MERGE_QUEUE_ENABLED` is `'true'`),
+to main unless the merge queue landed it with `MERGE_QUEUE_ENABLED` `'true'`),
 installs it silently, and runs
 `.github/scripts/test-windows-installer.ps1` with NO `-SkipGatewayValidation`.
 The script starts the just-installed bundled interpreter against an isolated data
 home and requires `/api/ready` within 50 seconds, so an artifact that installs
 but cannot boot fails at review time.
+It also plants an over-budget bytecode cache and an over-budget ordinary file in
+the installed tree and re-runs the installer over each: the cache must be deleted
+and the update go through, and the other file must stop the installer with exit
+code 2 before any file is moved.
 
 Its backend payload is a real python-build-standalone runtime carrying the wheel
 `build-wheel` produced (the job `needs` it, so the bundled bytes are the ones
@@ -582,21 +693,21 @@ The browser and private-namespace lanes above are Linux-only.
 `test/e2e/test_gateway_boot_matrix.py` is the one asset that boots a real gateway
 on **macOS and Windows too**, and `ci.yml`'s
 `e2e-boot-matrix` job is what runs it: `fail-fast: false`,
-`needs: [changes, await-fast-gate]`, 20 minutes. `strategy.matrix.os` has three
+`needs: [changes, await-fast-gate, lint-gate]`, 20 minutes. `strategy.matrix.os` has three
 states:
 
 | Event | OS legs | `needs` |
 |---|---|---|
-| `pull_request`, `merge_group` | `ubuntu-latest`, `windows-latest` | must succeed |
-| push to `main`, `MERGE_QUEUE_ENABLED == 'true'` | `macos-15` alone | skipped; the condition admits the push |
-| push to `main`, variable not `'true'` | `ubuntu-latest`, `macos-15`, `windows-latest` | must succeed |
+| `pull_request`, `merge_group` | `ubuntu-latest`, `windows-latest` | must succeed (`lint-gate` too) |
+| push to `main` the merge queue landed (`MERGE_QUEUE_ENABLED == 'true'`, `github.actor == 'github-merge-queue[bot]'`) | `macos-15` alone | skipped (including `lint-gate`); the condition admits the push |
+| any other push to `main` | `ubuntu-latest`, `macos-15`, `windows-latest` | must succeed (`lint-gate` too) |
 
 The mac leg is event-conditional for the queue, not the runtime: a `macos-15`
 runner waits about 200 minutes, so a mac leg on every pull request would hold
-every PR behind it, while on main the wait costs nobody a merge. With the queue
-on, the merge group already booted Linux and Windows on the same tree, so the
-push runs mac alone. The real-Darwin boot is covered twice: that leg, and
-`nightly.yml`'s `pod-scenarios`, which boots a real service-managed pod on
+every PR behind it, while on main the wait costs nobody a merge. On a
+queue-landed push the merge group already booted Linux and Windows on the same
+tree, so the push runs mac alone. The real-Darwin boot is covered twice: that
+leg, and `nightly.yml`'s `pod-scenarios`, which boots a real service-managed pod on
 `macos-15`.
 
 ### Why it exists
@@ -604,7 +715,7 @@ push runs mac alone. The real-Darwin boot is covered twice: that leg, and
 Outside this job, no macOS or Windows job starts a gateway: the whole E2E
 surface is gated on `KIROCREW_E2E`, which only `setup.py test_e2e` sets, and
 only the Linux `e2e` job runs that. A unit test cannot close that gap.
-[#8117](https://github.com/kirodotdev/KiroCrew/pull/8117) is the defining case:
+The defining case:
 a settings-file probe in `sandbox.wrap_argv`'s Windows delegation branch made
 the Kiro ACP spawn on a fresh Windows host (where that file does not exist) fall
 through to the no-backend fail-closed path, so the gateway never became usable.
@@ -633,7 +744,7 @@ and Windows that tail is the only evidence a maintainer without that OS gets.
 | `test_prompt_returns_the_fake_backend_reply` | One session create plus one prompt returns the fake backend's reply. `/api/health` can answer while the ACP spawn is refused, so this is the load-bearing one. |
 | `test_tool_marker_prompt_completes_the_turn` | A `[[TOOL]]` prompt still completes its turn. |
 | `test_seeded_sandbox_mode_boots_and_runs_a_turn[minimal]` | `agent.sandbox: "off"` boots and serves. |
-| `test_seeded_sandbox_mode_boots_and_runs_a_turn[rich]` | The shipped `auto` default boots and serves. **This is the #8117 pin.** |
+| `test_seeded_sandbox_mode_boots_and_runs_a_turn[rich]` | The shipped `auto` default boots and serves. **This pins the Windows sandbox-delegation case above.** |
 | `test_shutdown_leaves_no_gateway_child_alive` | Teardown reaps the tree: the pid is gone (via `platform_compat.pid_exists`, never `os.kill(pid, 0)`) and the port refuses connections. |
 
 The tier is expressed as a SEED FIXTURE rather than a post-boot config write,
@@ -685,7 +796,7 @@ Linux user namespaces) must complete the turn; a host that genuinely has none
 must FAIL CLOSED with a named sandbox refusal and stay healthy. `ubuntu-latest`
 is that second host: its unprivileged user namespaces are AppArmor-restricted,
 which is why `backend-test-sandbox` has to clear a sysctl to get one. On Windows
-the expectation is unconditionally the first, so a #8117-style regression cannot
+the expectation is unconditionally the first, so a regression like the sandbox-delegation case above cannot
 hide in the fail-closed branch.
 
 ### `KIROCREW_E2E_REQUIRE=1` on the boot matrix
@@ -694,6 +805,58 @@ The boot-matrix module reads the same `KIROCREW_E2E_REQUIRE` marker described
 above, and the `e2e-boot-matrix` job sets it. An unmet PRECONDITION (the packaged
 fake ACP backend missing, `kiro_crew.testing` not importable) is a graceful
 `pytest.skip` on a local run and a `pytest.fail` on the job.
+
+## The Crew API contract cases
+
+`test/e2e/test_crew_api_contract.py` calls each Crew API operation on a real
+gateway and holds the answer to the spec
+(`docs/request-for-change/assets/crew-api/` and the error table in
+`docs/request-for-change/rfc-crew-api.md`): the status, the `X-Request-Id`,
+`Crew-API-Version` and `WWW-Authenticate` headers, the body's schema, and the
+error's row in the table. The Linux leg of `e2e-boot-matrix` runs it after the
+boot tests, with the same `KIROCREW_E2E` and `KIROCREW_E2E_REQUIRE` markers. Its
+canary is "some passed and none skipped", not a count, because the count grows
+with every operation.
+
+One gateway serves the whole module, booted by the boot matrix's own `_booted`
+(the engine is the packaged fake ACP backend behind
+`test/e2e/crew_api_contract_gated_engine.py`, which makes its one tool call ask
+for approval of a command the gateway holds, so the Owner approval routes have
+an approval to read and answer; it runs no command). A case is a row, not a boot, so
+the module costs one boot however many operations it covers. The callers are
+the machine owner (a session minted through `/api/token/local`), an app the
+owner approved through local authorization, a call with no credential and a
+call with a credential the gateway did not sign.
+
+To cover an operation, add
+`test/e2e/crew_api_contract_cases/<operationId>.py` with a `CASES` list. A case
+that needs something on the gateway first (a grant, a grant request nobody
+answered) names a `before` step, which runs on the booted gateway ahead of its
+call. `test/test_crew_api_contract_coverage.py` runs with the unit tests, boots
+nothing, and fails when an operation the spec marks `x-crew-status: available`
+has no such file, or when a case asks for a status or an error code the spec
+does not document. The first check reads that mark alone: while no operation in
+the spec carries it, the test skips and says so, and a served route without
+cases is not reported. A case that fails because the gateway and the spec disagree
+is not rewritten to the gateway's answer: one of the two is fixed, or the
+difference is named in `test/e2e/crew_api_contract_differences.py`.
+
+The fake backend answers the turns, so the cases hold the gateway's side of
+`POST /v1/responses` (what it accepts, refuses and the shape it answers in), not
+what a signed-in engine says.
+
+The same step runs `test/e2e/test_crew_api_openai_client.py`. It boots one
+`kirocrew gateway --headless` (`spawn_feature_gateway(headless=True)`) and calls
+it with the unmodified `openai` package, built with only `base_url`, `api_key`, a
+bounded timeout and no retries: the client lists the models, parses a streamed
+and a plain response to completion, turns a wrong key into its
+`AuthenticationError`, and the gateway serves no dashboard page and listens on
+loopback only. `openai` is a test-only pin in the dev dependency group.
+
+A harness gateway never inherits the variables a running gateway exports to its
+sessions (its port, checkout, interpreter and data home;
+`harness._RUNNING_INSTANCE_ENV`), so a test started from inside a Kiro Crew
+session boots against its own checkout and nothing else.
 
 ## Real-`kiro-cli` opt-in smoke
 
@@ -711,16 +874,38 @@ latency, and account usage, so it is never part of the default offline gate.
   `<KIROCREW_HOME>/kiro`; authentication uses the existing independent OS/account
   store without changing HOME, USERPROFILE, or account-store locations. Failed
   authentication never falls back to real-home session storage.
+- The smoke does not find a `kiro-cli` installed under your home, `~/.local/bin`
+  (where the vendor installer puts it) included: for any search of the real home,
+  `_hide_the_operators_kiro_cli` in `test/conftest_floor_home.py` drops the
+  directories inside it, `PATH` entries too, unless they sit under the temp
+  directory the run starts with (`$TMPDIR`, else `/tmp`). To run the smoke against
+  that install, link it from a fresh temp directory, put that directory first on
+  `PATH`, and keep the run in one process (`-n0`, as below):
+
+  ```bash
+  link_dir="$(mktemp -d)"
+  ln -s ~/.local/bin/kiro-cli "$link_dir/kiro-cli"
+  PATH="$link_dir:$PATH" KIROCREW_E2E_REAL_KIRO_REQUIRE=1 python -m pytest -v \
+    -p no:cacheprovider -o addopts= -n0 --timeout=600 test/e2e/test_real_kiro_smoke.py
+  ```
 - Every token-bearing dashboard request uses `build_loopback_opener`, which
   disables environment proxies and rejects redirects.
 - The gateway uses `--approval interactive`. The live test accepts hook
   auto-approval of the confined nonce read; the exact allow-once polling verifier
   and rejection of a different path remain independently covered offline.
-- A private project agent is derived with the existing grant-stripping helper,
-  from a minimal test spec rather than a host spec. It mounts only the test's
-  `@real-smoke/read` MCP tool: no native filesystem, shell, network, global MCP,
-  lifecycle hooks, resources, or native automatic grants. No host agent file is
-  created or changed.
+- A private agent is derived with the existing grant-stripping helper, from a
+  minimal test spec rather than a host spec. The preflight writes it into the
+  harness-private `<KIROCREW_HOME>/kiro/agents` before boot, because Kiro Crew
+  drops a folder agent's `mcpServers` and the tool would never start. The tool's
+  server gets that same `KIROCREW_HOME`, so its audit log never lands in the real
+  data home. It mounts only the test's `@real-smoke/read` MCP tool: no native
+  filesystem, shell, network, global MCP, lifecycle hooks, resources, or native
+  automatic grants. No host agent file is created or changed.
+- kiro-cli can load a tool before it calls it, and that loading step is a tool
+  event too. The smoke counts only tool calls whose input names a file (`path` or
+  `operations`); the loading step names a tool `id`, so it is not counted. It
+  counts each call id once: an auto-approved call gets a second tool row with the
+  same call id.
 - A test-only policy confines `filesystem.read` to the exact nonce path and MCP
   access to that one tool. The gateway must report the read ceiling installed.
   The small stdio tool reuses `run_mcp_stdio_loop` and the production
@@ -745,6 +930,13 @@ nonempty guard. This prepared case omits gateway `--seed`; ordinary callers
 without a preflight retain startup seeding. No replacement or preflight-data
 wipe is used.
 
+The smoke's preflight also writes its own project into that `config.json`
+(`dashboard.default_project`, with `session.eager_spawn` off), so the gateway's
+start takes it as the approved config. On a host that seals `config.json`, the
+test process's own write after boot would stay pending review (its data home is
+another one, so nothing endorses it), and the smoke's chat would start in the
+harness workspace instead.
+
 The native CLI documents `KIRO_HOME` as relocating agents, settings, and sessions
 ([native configuration scopes](https://kiro.dev/docs/configuration/#scopes)). This
 is the native writer control, not the Python-only session-reader overrides. A
@@ -755,7 +947,8 @@ settings, credential files, or real-home transcript directories are inspected,
 copied, linked, or modified by this preflight.
 
 After each successful turn the smoke requires nonempty, regular native transcript
-files under the owned `KIRO_HOME/sessions/cli` directory. This observes actual
+files under the owned `KIRO_HOME/sessions` tree: kiro-cli's `cli/<uuid>.jsonl`, or
+the KAS route's per-session `<id>/sess_<uuid>/messages.jsonl`. This observes actual
 native files without reading their contents or depending on a deferred session
 map. The harness owns the entire directory from before native process startup:
 a transcript written before session creation responds or initialization fails is
@@ -820,8 +1013,7 @@ any run made under it.
   Windows. It lives in the job env, not the test, so a slow runner is retunable
   without a code change. Windows needs the widest window: subprocess spawn and
   filesystem latency there are measurably slower, the conditions
-  [#9172](https://github.com/kirodotdev/KiroCrew/pull/9172) addressed when a slow
-  disk killed the gateway.
+  under which a slow disk can kill the gateway.
 - **`-n0` with `--timeout=420`**: the module spawns a real process per test, and
   under xdist a block takes the worker with it, which on Windows aborts the run.
   The cap sits above the widest readiness window plus the per-turn reply ceiling,
@@ -830,7 +1022,8 @@ any run made under it.
   `pytest` exits 0 on a fully skipped module, so the exit code cannot tell seven
   booted gateways from a module that was never collected. Raise the number when
   you add a test to that file.
-- **`shell: bash` on every leg**, so one command text serves all three; the
+- **bash on every leg** (`shell: bash` on macOS and Windows, the
+  `/usr/local/bin/ci-shell` bash wrapper on Ubuntu), so one command text serves all three; the
   Windows default is pwsh, where `tee` and `grep` are not these tools.
 
 `pr-readiness.yml` needs no entry: it resolves lanes by WORKFLOW FILE
@@ -1010,7 +1203,7 @@ session can reach, and the pod's `require_backend()` probes it by creating a tas
 
 ### The canary
 
-Copied from `ci.yml`'s macOS peer-identity step: run by path with `-v -n0`, tee
+Copied from `platform-tests.yml`'s macOS peer-identity step: run by path with `-v -n0`, tee
 to `pod-scenarios.log`, then `grep -qE '(^|[^0-9])55 passed'` and fail the step
 otherwise. 55 is six user-flow scenarios plus the 49 fixture-isolation checks in
 `test/e2e/scenarios/test_conftest.py`, which run in the same invocation. An exit
@@ -1125,7 +1318,8 @@ and in the boot canary above.
 
 `nightly.yml`'s `process-leak-invariant` job (`Process Leak Invariant + Chaos
 (Linux)`) runs `test/e2e/test_process_leak_invariant.py` and
-`test/e2e/test_process_chaos.py` on `ubuntu-latest`. It is not a PR gate.
+`test/e2e/test_process_chaos.py` on `kirocrew-linux-4-core` in this repository
+(`ubuntu-latest` in a fork). It is not a PR gate.
 
 - **A real `systemd --user` session.** The suites need a usable `systemd --user`
   scope backend. The job creates one the same way `pod-scenarios` does

@@ -10,6 +10,8 @@ import ShortcutsModal, {
   PanelToggleRows,
   GlobalHotkeyRow,
 } from './ShortcutsModal'
+import { loadChatConfig, saveChatConfig } from '../pages/chat/ChatSettings'
+import { shortcutLabel } from '../hooks/useKeyboardShortcuts'
 
 function renderWithQuery(ui: React.ReactElement) {
   const client = new QueryClient({
@@ -96,6 +98,29 @@ describe('ShortcutsModal & subcomponents', () => {
     expect(screen.getByText(/search everywhere/i)).toBeInTheDocument()
   })
 
+  it('SearchEverywhereRow in double-shift mode shows only ⇧⇧, not a Ctrl+K alias (issue #20363)', () => {
+    // ⌘K/Ctrl+K no longer fires in double-shift mode, so the reference row must
+    // not advertise it — the row would otherwise promise a dead shortcut.
+    localStorage.setItem('mc-quicksearch-shortcut', JSON.stringify({ mode: 'double-shift' }))
+    renderWithQuery(<SearchEverywhereRow />)
+    // The double-Shift gesture renders as two Shift caps (non-mac test env) —
+    // a key legend. No Ctrl/Cmd + K alias is shown (it no longer fires here).
+    expect(screen.getAllByText('Shift').length).toBe(2)
+    expect(screen.queryByText('Ctrl')).toBeNull()
+    expect(screen.queryByText('⌘')).toBeNull()
+    expect(screen.queryByText('K')).toBeNull()
+    localStorage.removeItem('mc-quicksearch-shortcut')
+  })
+
+  it('SearchEverywhereRow in mod-k mode shows Ctrl+K as the gesture', () => {
+    // mod-k is where the chord is the real trigger, so it is still shown.
+    localStorage.setItem('mc-quicksearch-shortcut', JSON.stringify({ mode: 'mod-k' }))
+    renderWithQuery(<SearchEverywhereRow />)
+    expect(screen.getByText('Ctrl')).toBeInTheDocument()
+    expect(screen.getByText('K')).toBeInTheDocument()
+    localStorage.removeItem('mc-quicksearch-shortcut')
+  })
+
   it('renders PanelToggleRows with custom ids', () => {
     const { rerender } = renderWithQuery(<PanelToggleRows ids={['left-sidebar', 'session-panel', 'side-panel']} />)
     expect(screen.getAllByText(/toggle|sidebar|panel/i).length).toBeGreaterThan(0)
@@ -151,6 +176,28 @@ describe('ShortcutsModal & subcomponents', () => {
     // Search by chord with '+' separator
     fireEvent.change(searchInput, { target: { value: 'alt+k' } })
     expect(screen.queryAllByText(/keyboard shortcuts/i).length).toBeGreaterThan(0)
+  })
+
+  it('lists Tab and Shift+Tab for indenting a list line, found by searching the key (#14848)', () => {
+    renderWithQuery(<ShortcutsModal onClose={vi.fn()} />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'tab' } })
+    const caps = (label: string) => screen.getByText(label).parentElement?.querySelector('[data-testid="shortcut-combo"]')?.textContent
+    expect(caps('Indent list line')).toBe('Tab')
+    expect(caps('Outdent list line')).toBe('Shift+Tab')
+  })
+
+  it('leaves the Tab rows out while Style Markdown While Typing is on, where Tab does not indent', () => {
+    saveChatConfig({ ...loadChatConfig(), inlineMarkdown: true })
+    const ids = groupShortcuts('actions', true).map(s => s.id)
+    expect(ids).toContain('edit-last-message')
+    expect(ids).not.toContain('list-indent')
+    expect(ids).not.toContain('list-outdent')
+  })
+
+  it('lists no key that stops the running turn: Stop is the button alone', () => {
+    const ids = groupShortcuts('actions', true).map(s => s.id)
+    expect(ids).not.toContain('stop-turn')
+    expect(groupShortcuts('actions', true).map(s => shortcutLabel(s))).not.toContain('Stop generation')
   })
 
   it('handles Escape key: clears search input first, then closes modal', () => {

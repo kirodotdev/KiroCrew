@@ -22,9 +22,9 @@ beforeEach(() => {
   mockApi.grantSkillTrust.mockResolvedValue({ trusted: true })
 })
 
-function Host({ initial = '' }: { initial?: string }) {
+function Host({ initial = '', inlineToolbarWhileFits = false }: { initial?: string; inlineToolbarWhileFits?: boolean }) {
   const [value, setValue] = useState(initial)
-  return <ChatInput value={value} onChange={setValue} onSend={vi.fn()} />
+  return <ChatInput value={value} onChange={setValue} onSend={vi.fn()} inlineToolbarWhileFits={inlineToolbarWhileFits} />
 }
 
 function input() {
@@ -36,7 +36,7 @@ function typeWithCaret(marked: string) {
   const caret = marked.indexOf('|')
   const value = marked.replace('|', '')
   const ta = input()
-  ta.focus()
+  act(() => { ta.focus() })
   fireEvent.change(ta, { target: { value } })
   ta.setSelectionRange(caret, caret)
   return ta
@@ -102,18 +102,33 @@ describe('ChatInput: Tab indents list lines', () => {
     typeWithCaret('- item|')
     const ids = ta.getAttribute('aria-describedby') ?? ''
     expect(ids).not.toBe('')
-    expect(document.getElementById(ids)?.textContent).toMatch(/Escape, then Tab/)
+    expect(document.getElementById(ids)?.textContent).toMatch(/Shift\+Tab outdents\. Press Escape, then Tab/)
   })
 
-  it('shows the Esc then Tab hint on screen while the textarea has focus', () => {
+  it('shows nothing on screen for the hint, focused or not, and has no Dismiss button', () => {
     renderWithProviders(<Host />)
     const ta = typeWithCaret('- item|')
-    fireEvent.blur(ta)
-    expect(screen.getByTestId('list-indent-hint').className).toContain('sr-only')
     fireEvent.focus(ta)
-    const hint = screen.getByTestId('list-indent-hint')
-    expect(hint.className).not.toContain('sr-only')
-    expect(hint.textContent).toMatch(/Escape, then Tab/)
+    expect(screen.getByTestId('list-indent-hint').className).toBe('sr-only')
+    expect(screen.queryByTestId('list-indent-hint-dismiss')).toBeNull()
+    fireEvent.blur(ta)
+    expect(screen.getByTestId('list-indent-hint').className).toBe('sr-only')
+  })
+
+  // A small manual height must not squeeze the text column under the textarea's
+  // 44px floor, or the textarea paints over the hint. jsdom has no layout, so
+  // this pins the two floors that keep the hint below the text.
+  it('a manually sized composer floors the box at min-content and the text column at 44px', () => {
+    localStorage.setItem('mc-input-height', '93')
+    renderWithProviders(<Host />)
+    const ta = typeWithCaret('- item|')
+    const wrapper = screen.getByTestId('input-wrapper')
+    expect(wrapper.style.height).toBe('93px')
+    expect(wrapper.classList.contains('min-h-min')).toBe(true)
+    expect(wrapper.classList.contains('min-h-0')).toBe(false)
+    const column = ta.parentElement!
+    expect(column.classList.contains('min-h-[44px]')).toBe(true)
+    expect(column.classList.contains('min-h-0')).toBe(false)
   })
 
   it('Tab on a plain line is left alone so focus moves', () => {
@@ -136,6 +151,27 @@ describe('ChatInput: Tab indents list lines', () => {
     ta.setSelectionRange(2, 6)
     expect(tab(ta)).toBe(true)
     expect(ta.value).toBe('- item')
+  })
+
+  it('Tab over several lines indents each list line and keeps them selected', async () => {
+    renderWithProviders(<Host />)
+    const ta = typeWithCaret('- one\n- two|')
+    ta.setSelectionRange(2, '- one\n- two'.length, 'backward')
+    expect(tab(ta)).toBe(false)
+    expect(ta.value).toBe('  - one\n  - two')
+    await flushFrame()
+    expect([ta.selectionStart, ta.selectionEnd, ta.selectionDirection]).toEqual([4, '  - one\n  - two'.length, 'backward'])
+  })
+
+  it('Tab on a numbered item restarts it at 1 and renumbers the items below; Shift+Tab takes both back', async () => {
+    renderWithProviders(<Host />)
+    const ta = typeWithCaret('1. one\n2. two|\n3. three')
+    expect(tab(ta)).toBe(false)
+    expect(ta.value).toBe('1. one\n   1. two\n2. three')
+    await flushFrame()
+    expect(ta.selectionStart).toBe('1. one\n   1. two'.length)
+    expect(tab(ta, { shiftKey: true })).toBe(false)
+    expect(ta.value).toBe('1. one\n2. two\n3. three')
   })
 
   it('Tab during IME composition is left alone', () => {

@@ -16,7 +16,7 @@ import contextlib
 import ctypes.util
 import logging
 from ctypes import wintypes
-from typing import Mapping
+from typing import Callable, Iterator, Mapping
 
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.platform_compat_descendants import (
@@ -327,6 +327,55 @@ def _windows_foreign_descendant_pids(
     return foreign
 
 
+def _windows_is_older_orphan(
+    child_pid: int,
+    parent_pid: int,
+    first_map: Mapping[int, int],
+    fresh_map: Mapping[int, int],
+    pinned: Mapping[int, int],
+    opened_here: set[int],
+    root_created: int,
+) -> bool:
+    """Return whether creation order proves *child_pid* is not the root's descendant.
+
+    A process created before the root cannot descend from it, and it already
+    held its PID when the first scan ran, so that scan listed it under the same
+    parent. Its children in that scan cannot descend from the root either: each
+    names its PID, or the PID of an earlier holder that died before it was
+    created. A grandchild proves nothing, because its parent's PID may have been
+    recycled from a process of this tree. So every child must be childless in
+    both scans and pinned by a handle opened in this call: an unpinned PID may
+    hold a new process by the fresh scan, and a retained one was proven to belong
+    to this tree by an earlier scan. The fresh scan runs after those handles
+    open, so it must still list each child under *child_pid*; otherwise the
+    child's PID was reused before its handle opened. The children come from
+    both scans, so a child that appears between them faces the same checks.
+    An unreadable instant proves nothing.
+    """
+
+    children = {
+        process_pid
+        for snapshot in (first_map, fresh_map)
+        for process_pid, parent in snapshot.items()
+        if parent == child_pid
+    }
+    if (
+        first_map.get(child_pid) != parent_pid
+        or not children <= opened_here
+        or not children.isdisjoint(first_map.values())
+        or not children.isdisjoint(fresh_map.values())
+        or any(fresh_map.get(process_pid) != child_pid for process_pid in children)
+    ):
+        return False
+    handle = pinned.get(child_pid)
+    if handle is None:
+        instant = _windows_process_query_creation(child_pid)
+    else:
+        identity = _windows_process_handle_identity(handle)
+        instant = identity[1] if identity is not None and identity[0] == child_pid else None
+    return instant is not None and instant < root_created
+
+
 def descendant_termination_handles(
     pid: int,
     retained_handles: Mapping[int, int] | None = None,
@@ -386,9 +435,10 @@ def descendant_termination_handles(
             # OpenProcess failure (including ACCESS_DENIED) is not proof of
             # death. Require a fresh, successful FULL snapshot and account for
             # surviving entries that still reference a vanished candidate.
-            # Enumeration errors propagate; pid_exists(False) is ambiguous.
+            # Enumeration errors propagate.
             fresh_map = _windows_process_parent_map()
             remaining = unopened.intersection(fresh_map)
+            opened_here = set(opened)
             if remaining:
                 # A process that already existed before the root cannot descend
                 # from it, and that instant is readable through a query-only
@@ -427,8 +477,27 @@ def descendant_termination_handles(
                     f"Windows descendant handles unavailable: {sorted(remaining)[:3]}; {details}"
                 )
             vanished = unopened.difference(fresh_map)
+            # An orphan of an earlier holder of a vanished candidate's PID still names
+            # that PID. When _windows_is_older_orphan proves it predates the root, its
+            # pair does not refuse, and the handles for it and its children close below.
+            orphans = {
+                child
+                for child, parent in fresh_map.items()
+                if parent in vanished
+                and _windows_is_older_orphan(
+                    child,
+                    parent,
+                    first_map,
+                    fresh_map,
+                    {**retained, **opened},
+                    opened_here,
+                    root_identity[1],
+                )
+            }
             dangling = sorted(
-                (child, parent) for child, parent in fresh_map.items() if parent in vanished
+                (child, parent)
+                for child, parent in fresh_map.items()
+                if parent in vanished and child not in orphans
             )
             if dangling:
                 # These children may have appeared only after the first scan.
@@ -438,6 +507,13 @@ def descendant_termination_handles(
                     "Windows descendant ancestry incomplete: vanished unopened parents; "
                     f"diagnostic_only(total={len(dangling)}, child_parent_ids<=3): {dangling[:3]}"
                 )
+            for child_pid in sorted(opened):
+                if (
+                    child_pid in orphans
+                    or first_map.get(child_pid) in orphans
+                    or fresh_map.get(child_pid) in orphans
+                ):
+                    close_process_handle(opened.pop(child_pid))
         if not opened:
             return {}
 
@@ -535,18 +611,78 @@ async def descendant_termination_handles_async(
     retained_handles: Mapping[int, int] | None = None,
     root_handle: int | None = None,
 ) -> dict[int, int]:
-    """Async variant of :func:`descendant_termination_handles`."""
+    """Async variant of :func:`descendant_termination_handles`.
+
+    A started executor job cannot be cancelled: the worker keeps reading the
+    caller's root and retained handles and keeps opening new ones. So a
+    cancelled caller does not return until the worker has settled. Until then
+    the borrowed handles are still in use and must stay open, and the handles
+    the worker opened would otherwise reach nobody. A repeated cancellation
+    while settling is absorbed, since abandoning the worker then is the same
+    loss. Once settled, every handle a successful worker opened is closed here,
+    because the cancelled caller never receives them, and the cancellation
+    propagates. A failed worker has already closed what it opened.
+    """
 
     if not IS_WINDOWS:
         return {}
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
+    worker = loop.run_in_executor(
         subprocess_executor(),
         descendant_termination_handles,
         pid,
         dict(retained_handles or {}),
         root_handle,
     )
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not worker.cancelled() and worker.exception() is None:
+            for handle in worker.result().values():
+                close_process_handle(handle)
+        raise
+
+
+@contextlib.contextmanager
+def windows_lineage_tree_pids(pid: int) -> Iterator[set[int] | None]:
+    """*pid* and its lineage-validated Windows descendants, or None when unreadable.
+
+    The tree :func:`descendant_termination_handles` certifies: what
+    ``proc_rss_tree_mb_for_pid`` sums. Its handles stay open until the ``with``
+    block exits, so no member's PID can be reused while the caller reads it. None
+    off Windows, when *pid* cannot be anchored by an exact handle (gone, refused or
+    recycled), and when the walk fails: never the root alone in place of a tree it
+    could not read.
+    """
+    if not IS_WINDOWS or type(pid) is not int or pid <= 1:
+        yield None
+        return
+    root_handle = _open_process_termination_handle(pid)
+    if root_handle is None:
+        yield None
+        return
+    descendants: dict[int, int] = {}
+    tree: set[int] | None = None
+    try:
+        identity = _windows_process_handle_identity(root_handle)
+        if identity is not None and identity[0] == pid:
+            try:
+                descendants = descendant_termination_handles(pid, root_handle=root_handle)
+                tree = {pid, *descendants}
+            except Exception:
+                tree = None
+        yield tree
+    finally:
+        for handle in descendants.values():
+            close_process_handle(handle)
+        close_process_handle(root_handle)
 
 
 # ---------------------------------------------------------------------------
@@ -568,15 +704,24 @@ _JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
 # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000) is deliberately NOT set. It would
 # terminate the agent tree as soon as the last job handle closed, changing
 # process LIFECYCLE (a gateway exit would kill running agents) rather than merely
-# adding a resource ceiling. Omitting it also means the handle need not be held:
-# a job object stays alive while processes are assigned to it, so the limits keep
-# being enforced after CloseHandle. That makes this fire-and-forget, with no
-# handle registry and no teardown semantics to get wrong.
+# adding a resource ceiling. Omitting it also means the limits do not depend on a
+# held handle: a job object stays alive while processes are assigned to it. The
+# handle is kept only for a root admitted to Windows tree cleanup, whose teardown
+# ends the job after its exact-handle drain (``adopt_windows_tree_job``); a
+# gateway exit just closes it, and the agents keep running.
 _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9  # JobObjectExtendedLimitInformation
+#: ``adopt_windows_tree_job``, bound by ``platform_compat_wintree`` when it loads:
+#: that module sits above this one, so this one cannot import it.
+_adopt_job: Callable[[int, int], bool] | None = None
 
 
-def apply_job_limits(pid: int, *, max_procs: int, max_memory_bytes: int) -> bool:
+def apply_job_limits(
+    pid: int, *, max_procs: int, max_memory_bytes: int, cpu_weight: int = 0
+) -> bool:
     """Bound *pid* and its descendants with a Windows Job object.
+
+    A positive *cpu_weight* (1-9) also gives the job a weight-based CPU share
+    (``windows_background_qos``); failing to set it leaves the ceilings in force.
 
     The Windows analogue of ``sandbox.cgroup_scope_argv``:
 
@@ -600,8 +745,11 @@ def apply_job_limits(pid: int, *, max_procs: int, max_memory_bytes: int) -> bool
     once ``ActiveProcessLimit`` is reached the member's ``CreateProcess`` calls
     fail with ``ERROR_NOT_ENOUGH_QUOTA``, and an allocation past
     ``JobMemoryLimit`` fails, rather than the tree being killed outright.
-    Nothing about process lifetime changes (see the ``KILL_ON_JOB_CLOSE`` note
-    above).
+    The limits change nothing about process lifetime (see the
+    ``KILL_ON_JOB_CLOSE`` note above). When *pid* is the pinned root of an
+    admitted Windows cleanup tree, the job handle stays with that tree, and its
+    teardown ends the job once the exact-handle drain completes; otherwise the
+    handle is closed here.
 
     Returns ``True`` when the limits were applied. Returns ``False`` — never
     raises — on POSIX (where ``cgroup_scope_argv`` owns this), on a non-positive
@@ -689,6 +837,10 @@ def apply_job_limits(pid: int, *, max_procs: int, max_memory_bytes: int) -> bool
                 pid,
             )
             return False
+        if cpu_weight > 0:
+            from kiro_crew.windows_background_qos import set_job_cpu_weight
+
+            set_job_cpu_weight(kernel32, job, cpu_weight)
 
         proc_handle = kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
         if not proc_handle:
@@ -713,6 +865,8 @@ def apply_job_limits(pid: int, *, max_procs: int, max_memory_bytes: int) -> bool
             max_procs,
             max_memory_bytes // (1024 * 1024),
         )
+        if _adopt_job is not None and _adopt_job(pid, job):
+            job = None
         return True
     except Exception:
         logger.warning("apply_job_limits failed for pid %s", pid, exc_info=True)
@@ -720,8 +874,193 @@ def apply_job_limits(pid: int, *, max_procs: int, max_memory_bytes: int) -> bool
     finally:
         # Safe to close BOTH handles: without KILL_ON_JOB_CLOSE the job object
         # outlives our handle for as long as processes remain assigned, so the
-        # limits stay in force. Leaking these would be a per-spawn handle leak in
-        # a long-lived gateway.
+        # limits stay in force. A job adopted by an admitted tree is not closed
+        # here; that tree's teardown ends and closes it. Leaking these would be a
+        # per-spawn handle leak in a long-lived gateway.
+        for handle in (proc_handle, job):
+            if handle and kernel32 is not None:
+                try:
+                    kernel32.CloseHandle(handle)
+                except Exception:
+                    logger.debug("CloseHandle failed", exc_info=True)
+
+
+#: Lets a member that asks for ``CREATE_BREAKAWAY_FROM_JOB`` leave the job, as it
+#: could before it was in one; nothing leaves silently.
+_JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
+
+
+def assign_windows_tree_job(pid: int) -> bool:
+    """Put *pid* in a Job that sets no ceiling, kept by its admitted cleanup tree.
+
+    For a tree whose teardown must reach members the parent-PID walk cannot (a
+    child whose own parent exited first) and that has no ceiling to apply. The
+    Job is handed to the tree :func:`platform_compat.pin_windows_process_tree`
+    admitted for *pid*, which ends it after its exact-handle drain; with no such
+    tree the Job would end nothing, so it is closed and False returned. The only
+    limit set is ``BREAKAWAY_OK``, so a member that asks to leave still can.
+    ``KILL_ON_JOB_CLOSE`` stays unset, as for :func:`apply_job_limits`, and the
+    same ``CREATE_SUSPENDED`` pairing makes it race-free. Returns False, never
+    raises, on POSIX or any Win32 failure.
+    """
+    if IS_POSIX:
+        return False
+    job = None
+    proc_handle = None
+    kernel32 = None
+    try:  # pragma: no cover -- Windows-only ctypes plumbing, see apply_job_limits
+        _PROCESS_SET_QUOTA = 0x0100  # noqa: N806 — Windows API constant
+        _PROCESS_TERMINATE = 0x0001  # noqa: N806 — AssignProcessToJobObject needs it
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            logger.warning("CreateJobObject failed for pid %d (err=%s)", pid, _windows_last_error())
+            return False
+        info = _JobObjectExtendedLimitInformation()
+        info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        if not kernel32.SetInformationJobObject(
+            job,
+            _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        ):
+            logger.warning(
+                "SetInformationJobObject failed for pid %d (err=%s)", pid, _windows_last_error()
+            )
+            return False
+        proc_handle = kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+        if not proc_handle:
+            logger.warning(
+                "OpenProcess(SET_QUOTA|TERMINATE) failed for pid %d (err=%s)",
+                pid,
+                _windows_last_error(),
+            )
+            return False
+        if not kernel32.AssignProcessToJobObject(job, proc_handle):
+            logger.warning(
+                "AssignProcessToJobObject failed for pid %d (err=%s)", pid, _windows_last_error()
+            )
+            return False
+        if _adopt_job is not None and _adopt_job(pid, job):
+            job = None
+            return True
+        return False
+    except Exception:
+        logger.warning("assign_windows_tree_job failed for pid %s", pid, exc_info=True)
+        return False
+    finally:
+        for handle in (proc_handle, job):
+            if handle and kernel32 is not None:
+                try:
+                    kernel32.CloseHandle(handle)
+                except Exception:
+                    logger.debug("CloseHandle failed", exc_info=True)
+
+
+#: Ends every process still in a Job once the last handle to it closes.
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+
+
+def open_kill_on_close_job(pid: int, *, max_procs: int, max_memory_bytes: int) -> int | None:
+    """Put the SUSPENDED child *pid* in a new Job that ends with its one handle.
+
+    For a tree whose whole lifetime belongs to the process that started it (an app's
+    sandboxed child, the App Kit handle). The Job carries ``KILL_ON_JOB_CLOSE``,
+    so closing the returned handle, or the holder exiting for any reason, ends every
+    process in it, and ``TerminateJobObject`` on the handle ends the tree at once.
+    ``BREAKAWAY_OK`` is not set, so no member can leave. It applies the same
+    ``ActiveProcessLimit`` and ``JobMemoryLimit`` as :func:`apply_job_limits` when both
+    are positive, and the same ``CREATE_SUSPENDED`` pairing makes it race-free. This
+    one changes lifetime on purpose, which is why the other two never set the flag
+    (the ``KILL_ON_JOB_CLOSE`` note above), and the handle stays the caller's: no
+    cleanup tree adopts it.
+
+    Returns the Job handle, or ``None`` (never raises) on POSIX or on any Win32
+    failure, in which case no Job holds the child and the caller refuses it.
+    """
+    if IS_POSIX:
+        return None
+    job = None
+    proc_handle = None
+    kernel32 = None
+    try:  # pragma: no cover -- Windows-only ctypes plumbing, see apply_job_limits
+        _PROCESS_SET_QUOTA = 0x0100  # noqa: N806 — Windows API constant
+        _PROCESS_TERMINATE = 0x0001  # noqa: N806 — AssignProcessToJobObject needs it
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            logger.warning("CreateJobObject failed for pid %d (err=%s)", pid, _windows_last_error())
+            return None
+        info = _JobObjectExtendedLimitInformation()
+        flags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if max_procs > 0 and max_memory_bytes > 0:
+            flags |= _JOB_OBJECT_LIMIT_ACTIVE_PROCESS | _JOB_OBJECT_LIMIT_JOB_MEMORY
+            info.BasicLimitInformation.ActiveProcessLimit = max_procs
+            info.JobMemoryLimit = max_memory_bytes
+        info.BasicLimitInformation.LimitFlags = flags
+        if not kernel32.SetInformationJobObject(
+            job,
+            _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        ):
+            logger.warning(
+                "SetInformationJobObject failed for pid %d (err=%s)", pid, _windows_last_error()
+            )
+            return None
+        proc_handle = kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+        if not proc_handle:
+            logger.warning(
+                "OpenProcess(SET_QUOTA|TERMINATE) failed for pid %d (err=%s)",
+                pid,
+                _windows_last_error(),
+            )
+            return None
+        if not kernel32.AssignProcessToJobObject(job, proc_handle):
+            logger.warning(
+                "AssignProcessToJobObject failed for pid %d (err=%s)", pid, _windows_last_error()
+            )
+            return None
+        kept, job = int(job), None
+        return kept
+    except Exception:
+        logger.warning("open_kill_on_close_job failed for pid %s", pid, exc_info=True)
+        return None
+    finally:
+        # The Job is closed here only when it was not handed back: before it holds the
+        # child that ends nothing, and closing it is what a failed setup must do.
         for handle in (proc_handle, job):
             if handle and kernel32 is not None:
                 try:

@@ -25,8 +25,8 @@
  * the other writers of that shared banner without mocking the banner itself.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, screen, fireEvent, waitFor } from '@testing-library/react'
-import { renderWithProviders } from '../../test/helpers'
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { createConnectedTestStore, renderWithProviders } from '../../test/helpers'
 
 const { refreshAppStore, refreshRegistries } = vi.hoisted(() => ({
   refreshAppStore: vi.fn(),
@@ -51,7 +51,9 @@ vi.mock('../../i18n/t', async importOriginal => {
 
 // An empty, settled data shape: no featured blocks, no shelf rows, no pending
 // updates — the page renders its empty states and the header controls, which is
-// all the refresh wiring needs.
+// all the refresh wiring needs. `shelf` lets one test fill the browse list.
+const shelf = vi.hoisted(() => ({ browseApps: [] as unknown[], categories: [] as unknown[] }))
+
 vi.mock('./useAppsData', async importOriginal => {
   const orig = await importOriginal<typeof import('./useAppsData')>()
   return {
@@ -62,9 +64,9 @@ vi.mock('./useAppsData', async importOriginal => {
       appsError: null,
       registryError: null,
       loading: false,
-      browseApps: [],
+      browseApps: shelf.browseApps,
       featuredSections: [],
-      categories: [],
+      categories: shelf.categories,
       sources: [],
       installedApps: [],
       updatables: [],
@@ -81,15 +83,19 @@ vi.mock('./useAppsData', async importOriginal => {
  * write faithfully while the banner state itself stays real.
  */
 let pageSetError: ((message: string) => void) | null = null
+/** The page's Update All next-step setter, captured the same way. */
+let pageSetNotice: ((message: string) => void) | null = null
 
 vi.mock('./useAppUpdates', () => ({
-  useAppUpdates: ({ setError }: { setError: (m: string) => void }) => {
+  useAppUpdates: ({ setError, setNotice }: { setError: (m: string) => void; setNotice?: (m: string) => void }) => {
     pageSetError = setError
+    pageSetNotice = setNotice ?? null
     return {
       updatingAll: false,
       updatePending: {},
       runUpdate: vi.fn(),
       updateAll: vi.fn(),
+      trustHandoff: [],
     }
   },
 }))
@@ -99,7 +105,7 @@ import DiscoverPage from './DiscoverPage'
 /** The registries response shape (api/client/apps.ts `refreshRegistries`). */
 function registriesResult(over: Partial<{
   ok: boolean; refreshed: string[]; failed: string[]
-  results: { name: string; ok: boolean }[]; apps: number; lastSyncedAt: string
+  results: { name: string; ok: boolean; reason?: 'auth'; host?: string }[]; apps: number; lastSyncedAt: string
 }> = {}) {
   return {
     ok: true, refreshed: [], failed: [], results: [], apps: 0, lastSyncedAt: '',
@@ -135,6 +141,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   sessionStorage.clear()
   pageSetError = null
+  shelf.browseApps = []
+  shelf.categories = []
   refreshAppStore.mockResolvedValue({ ok: true })
   refreshRegistries.mockResolvedValue(registriesResult())
 })
@@ -144,14 +152,32 @@ describe('DiscoverPage manual refresh outcome reporting', () => {
     refreshRegistries.mockResolvedValue(
       registriesResult({ ok: false, failed: ['broken-registry'] }),
     )
-    renderWithProviders(<DiscoverPage />)
+    renderWithProviders(<DiscoverPage />, { store: createConnectedTestStore() })
     await clickRefresh()
     expect(await screen.findByText(FAILED_BANNER)).toBeInTheDocument()
   })
 
+  it('leads with the fix and names the host when a registry refused sign-in', async () => {
+    refreshRegistries.mockResolvedValue(registriesResult({
+      ok: false,
+      failed: ['locked-registry', 'down-registry'],
+      results: [
+        { name: 'locked-registry', ok: false, reason: 'auth', host: 'git.example.com' },
+        { name: 'down-registry', ok: false },
+      ],
+    }))
+    renderWithProviders(<DiscoverPage />, { store: createConnectedTestStore() })
+    await clickRefresh()
+    expect(await screen.findByText(
+      'components.registryManager.refresh_sign_in_refused '
+      + '{"host":"git.example.com","names":"locked-registry"} '
+      + `${PARTIAL_FAILURE_KEY} {"names":"locked-registry, down-registry"}`,
+    )).toBeInTheDocument()
+  })
+
   it('surfaces a rejected refresh POST via its error message, and still refetches', async () => {
     refreshRegistries.mockRejectedValue(new Error('registry backend unreachable'))
-    const { queryClient } = renderWithProviders(<DiscoverPage />)
+    const { queryClient } = renderWithProviders(<DiscoverPage />, { store: createConnectedTestStore() })
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     await clickRefresh()
     expect(
@@ -165,7 +191,7 @@ describe('DiscoverPage manual refresh outcome reporting', () => {
 
   it('keeps both sources firing: a rejected store refresh still reports, and the registries call still ran', async () => {
     refreshAppStore.mockRejectedValue(new Error('store refresh failed'))
-    renderWithProviders(<DiscoverPage />)
+    renderWithProviders(<DiscoverPage />, { store: createConnectedTestStore() })
     await clickRefresh()
     expect(await screen.findByText('store refresh failed')).toBeInTheDocument()
     expect(refreshRegistries).toHaveBeenCalledTimes(1)
@@ -175,7 +201,7 @@ describe('DiscoverPage manual refresh outcome reporting', () => {
     refreshRegistries.mockResolvedValue(
       registriesResult({ ok: false, failed: ['broken-registry'] }),
     )
-    const { queryClient } = renderWithProviders(<DiscoverPage />)
+    const { queryClient } = renderWithProviders(<DiscoverPage />, { store: createConnectedTestStore() })
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     await clickRefresh()
     expect(await screen.findByText(FAILED_BANNER)).toBeInTheDocument()
@@ -189,7 +215,7 @@ describe('DiscoverPage manual refresh outcome reporting', () => {
     refreshRegistries.mockResolvedValueOnce(
       registriesResult({ ok: false, failed: ['broken-registry'] }),
     )
-    renderWithProviders(<DiscoverPage />)
+    renderWithProviders(<DiscoverPage />, { store: createConnectedTestStore() })
     await clickRefresh()
     expect(await screen.findByText(FAILED_BANNER)).toBeInTheDocument()
 
@@ -201,8 +227,23 @@ describe('DiscoverPage manual refresh outcome reporting', () => {
     )
   })
 
+  it('says so when the refreshed listing is the offline fallback', async () => {
+    // Offline the store POST still resolves ok and the listing still answers
+    // 200, so only the listing's own flag can explain why the store shrank.
+    const { queryClient } = renderWithProviders(<DiscoverPage />, { store: createConnectedTestStore() })
+    queryClient.setQueryData(['registry'], { apps: [], catalogUnavailable: true })
+    await clickRefresh()
+    expect(await screen.findByText('pages.appsPage.store_catalog_unreachable')).toBeInTheDocument()
+
+    queryClient.setQueryData(['registry'], { apps: [], catalogUnavailable: false })
+    await clickRefresh()
+    await waitFor(() =>
+      expect(screen.queryByText('pages.appsPage.store_catalog_unreachable')).not.toBeInTheDocument(),
+    )
+  })
+
   it('leaves a banner another writer set alone on a successful refresh', async () => {
-    renderWithProviders(<DiscoverPage />)
+    renderWithProviders(<DiscoverPage />, { store: createConnectedTestStore() })
     await screen.findByRole('button', { name: REFRESH_LABEL })
 
     // Stand in for the update hook reporting a failed Update All — the same
@@ -213,5 +254,67 @@ describe('DiscoverPage manual refresh outcome reporting', () => {
 
     await clickRefresh()
     expect(screen.getByText(foreign)).toBeInTheDocument()
+  })
+})
+
+describe('DiscoverPage Update All notices', () => {
+  it('renders consent lines in a warn-toned status notice, apart from the error alert', async () => {
+    renderWithProviders(<DiscoverPage />, { store: createConnectedTestStore() })
+    await screen.findByRole('button', { name: REFRESH_LABEL })
+
+    const failure = 'pages.appsPage.failed_to_update {"names":"Docs"}'
+    const nextStep = 'pages.appsPage.updated_needs_session_approval_consent {"name":"Notes"}'
+    act(() => {
+      pageSetError!(failure)
+      pageSetNotice!(nextStep)
+    })
+
+    const notice = await screen.findByTestId('update-all-notice')
+    expect(notice).toHaveAttribute('role', 'status')
+    expect(notice).toHaveAttribute('data-tone', 'warn')
+    expect(notice).toHaveTextContent(nextStep)
+    expect(notice).not.toHaveTextContent(failure)
+    const alert = screen.getByText(failure).closest('[role="alert"]')
+    expect(alert).not.toBeNull()
+    expect(alert).not.toHaveTextContent(nextStep)
+
+    fireEvent.click(within(notice).getByRole('button'))
+    expect(screen.queryByTestId('update-all-notice')).toBeNull()
+    expect(screen.getByText(failure)).toBeInTheDocument()
+  })
+})
+
+describe('DiscoverPage category names', () => {
+  it('names a category by its catalog label in the rail and the heading, and still filters by its id', async () => {
+    // The category id ('Developer Tools') is English by design; only its
+    // catalog label may be shown. `i18nT` echoes the key, so the key on screen
+    // proves the label went through the catalog.
+    shelf.browseApps = [{ name: 'demo', displayName: 'Demo', description: '', version: '1.0.0', author: 'acme', tags: ['developer-tools'] }]
+    shelf.categories = [{ category: 'Developer Tools', count: 1 }]
+    renderWithProviders(<DiscoverPage />)
+    fireEvent.click(await screen.findByRole('radio', { name: 'components.appstore.categories.developer_tools 1' }))
+    expect(screen.getByRole('heading', { level: 3, name: 'components.appstore.categories.developer_tools' })).toBeInTheDocument()
+    expect(screen.getByText('Demo')).toBeInTheDocument()
+    expect(screen.queryByText('Developer Tools')).toBeNull()
+  })
+})
+
+describe('DiscoverPage sort', () => {
+  const app = (name: string, updatedAt?: string) => ({ name, displayName: name, description: '', version: '1.0.0', author: 'acme', tags: [], updatedAt })
+
+  it('on "Recently updated" lists apps newest first with undated apps last', async () => {
+    shelf.browseApps = [
+      app('Alpha'),
+      app('Bravo', '2026-01-01T00:00:00Z'),
+      app('Charlie', '2026-09-01T00:00:00Z'),
+    ]
+    renderWithProviders(<DiscoverPage />)
+    await screen.findByText('Alpha')
+    const order = () => screen.getAllByText(/^(Alpha|Bravo|Charlie)$/).map(el => el.textContent)
+    fireEvent.click(screen.getByLabelText('pages.appsPage.sort_apps'))
+    fireEvent.click(await screen.findByRole('option', { name: 'pages.appsPage.recently_updated' }))
+    expect(order()).toEqual(['Charlie', 'Bravo', 'Alpha'])
+    // Radix hands focus back to the trigger on a frame: await it before the test ends.
+    await waitFor(() => expect(screen.getByLabelText('pages.appsPage.sort_apps')).toHaveFocus())
   })
 })

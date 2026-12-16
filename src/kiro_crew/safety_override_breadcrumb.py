@@ -51,12 +51,12 @@ class DroppedGrant:
 
 # ─── Restart-drop breadcrumb ─────────────────────────────────────────────────
 #
-# A grant lives in memory only, so a restart ends it. That is the DESIGNED
-# behaviour and this module does not change it -- it makes the ending VISIBLE.
-# Otherwise an operator who grants six hours of auto-approval and restarts the
-# gateway an hour later gets no reply telling them the remaining five hours are
-# gone, and the next unattended run simply stops and waits for an approval
-# nobody is watching for.
+# An ad-hoc grant comes back after any exit the user did not choose, from the
+# signed record ``kept_yolo`` keeps; this module does not restore anything. It
+# makes an ending VISIBLE when the grant does NOT come back (the user stopped Kiro
+# Crew, the policy now denies it, its record could not be verified). Otherwise an
+# operator who granted six hours of auto-approval gets no word that the remaining
+# time is gone, and the next unattended run waits for an approval nobody gives.
 #
 # So the file below records that a grant WAS live, never that it may resume. It
 # holds the wall-clock deadline (the in-memory deadlines are
@@ -66,9 +66,9 @@ class DroppedGrant:
 #
 # It is deliberately NOT signed, and that follows from what it can do: the file
 # confers no authority, so the worst a forged one achieves is a spurious "your
-# override was dropped" notice. A restored GRANT would need signing -- and a
-# planned-vs-crash discriminator this codebase does not have -- which is exactly
-# why restoring one is not what this does.
+# override was dropped" notice. The record a grant is restored from is signed,
+# lives in a sandbox-masked directory and is read only after the user-stop mark
+# was checked (``kept_grants``), which is why it is a separate file.
 #
 # One record per data home is correct, not a shared-state hazard: the file lives
 # in ``config_dir()``, which is the very directory ``gateway_lock`` holds an
@@ -90,7 +90,7 @@ _breadcrumb_io_lock = threading.Lock()
 #: the approval-policy read on every dashboard turn), so a synchronous
 #: ``atomic_write`` there would put filesystem latency on the gateway's event
 #: loop -- and a slow or stalled filesystem would then stall gateway traffic and
-#: the heartbeat with it (found in review). A queue rather than a thread per
+#: the heartbeat with it. A queue rather than a thread per
 #: transition so thread churn is bounded, and FIFO ordering reinforces the
 #: generation guard.
 _breadcrumb_queue: "queue.Queue[Callable[[], None]]" = queue.Queue()
@@ -99,7 +99,7 @@ _breadcrumb_worker_lock = threading.Lock()
 #: Set while nothing is queued AND nothing is mid-write. ``flush`` waits on this
 #: rather than joining the queue: a write stalled on a hung filesystem would make
 #: an unconditional ``join()`` wait forever, and the caller is a restart path, so
-#: blocking it is worse than losing the record (found in review).
+#: blocking it is worse than losing the record.
 _breadcrumb_idle = threading.Event()
 _breadcrumb_idle.set()
 _breadcrumb_pending = 0
@@ -138,8 +138,30 @@ def _breadcrumb_pump() -> None:
                     _breadcrumb_idle.set()
 
 
+#: Called after every grant transition's publish is queued, on the transition's own
+#: thread, so a second record of the grant (``kept_yolo``) follows the same
+#: transitions without a hook in each one. A listener must do no I/O: it queues work.
+_transition_listeners: list[Callable[[], None]] = []
+
+
+def add_transition_listener(listener: Callable[[], None]) -> None:
+    """Register *listener* for every grant transition. Idempotent."""
+    if listener not in _transition_listeners:
+        _transition_listeners.append(listener)
+
+
 def _enqueue_breadcrumb(job: Callable[[], None]) -> None:
-    """Hand a publish to the worker, starting it on first use."""
+    """Hand a transition's publish to the worker, then tell the transition listeners."""
+    _enqueue_job(job)
+    for listener in list(_transition_listeners):
+        try:
+            listener()
+        except Exception:
+            logger.debug("safety override: transition listener failed", exc_info=True)
+
+
+def _enqueue_job(job: Callable[[], None]) -> None:
+    """Hand *job* to the worker, starting it on first use."""
     global _breadcrumb_worker, _breadcrumb_pending
     with _breadcrumb_worker_lock:
         if _breadcrumb_worker is None or not _breadcrumb_worker.is_alive():
@@ -192,13 +214,9 @@ def _write_breadcrumb(*, path: Path, source: str, expires_at_wall: float, perman
                 # Whose record this is. A reader in the SAME process image must not
                 # treat it as a dropped grant -- that is what lets the read happen
                 # anywhere in startup rather than having to run before this
-                # process can write one of its own (found in review). Keyed on the
+                # process can write one of its own. Keyed on the
                 # import-time nonce, NOT the pid: os.execv keeps the pid.
                 "image": _IMAGE_TOKEN,
-                # Whose record this is. A reader in the SAME process must not treat
-                # it as a dropped grant -- that is what lets the read happen
-                # anywhere in startup rather than having to run before this
-                # process can write one of its own (found in review).
             }
         )
         # 0600: the record names the auto-approval posture and its deadline.
@@ -261,9 +279,9 @@ def _consume_breadcrumb() -> Optional[DroppedGrant]:
     * **No record.** No grant was live.
     * **The grant had no expiry** (``permanent``). A DECLARED grant is
       re-established from config on this very startup, so it was not lost at
-      all; an ``until_shutdown`` grant is already contracted to the operator as
-      "stays on until Kiro Crew restarts", so its ending is the documented
-      behaviour rather than news.
+      all; an ``until_shutdown`` grant comes back through ``kept_yolo`` unless
+      the user stopped Kiro Crew, and a stop the user chose ends it as the
+      contract says ("stays on until you stop Kiro Crew"), so neither is news.
     * **The deadline has passed.** The grant would have expired on its own by
       now, so the restart cost the operator nothing.
     """
@@ -271,7 +289,7 @@ def _consume_breadcrumb() -> Optional[DroppedGrant]:
     # Opened by descriptor rather than read by name, because the SHAPE of the file
     # matters as much as its size. A FIFO planted at this path reports st_size 0,
     # so it sails through a size check and then blocks FOREVER on read -- which
-    # would hang gateway initialization before readiness (found in review). So:
+    # would hang gateway initialization before readiness. So:
     # O_NONBLOCK so no open or read can wait on a writer, O_NOFOLLOW so a symlink
     # cannot redirect the read at something else, and an fstat that refuses
     # anything that is not a regular file.
@@ -353,16 +371,11 @@ def _consume_breadcrumb() -> Optional[DroppedGrant]:
     # THIS process image's own live grant. Left untouched -- consuming it would
     # delete the record for a grant that is in force, so a later restart would
     # have nothing to report. This is also what frees the read from having to run
-    # before the startup grant is applied (found in review). Compared on the
+    # before the startup grant is applied. Compared on the
     # import-time nonce, because os.execv preserves the pid and every restart this
     # feature instruments goes through exec.
     if writer_image and writer_image == _IMAGE_TOKEN:
         return None
-
-    # THIS process's own live grant. Left untouched -- consuming it would delete
-    # the record for a grant that is in force, so a later restart would have
-    # nothing to report. This is also what frees the read from having to run
-    # before the startup grant is applied (found in review).
 
     # From here the record belongs to a previous process, so it is consumed
     # whatever the verdict: one dropped grant cannot notify twice, and a record

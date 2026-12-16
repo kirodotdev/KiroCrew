@@ -1,25 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router-dom'
 import { useMutation } from '@tanstack/react-query'
-import { useAppSelector, useAppDispatch } from '../store'
-import { createSlot } from '../store/chatSlice'
+import { useAppSelector, useAppDispatch, useAppStore } from '../store'
+import { createChatForView, type CreatedChatView } from '../lib/createdChatView'
 import { X, Plus } from 'lucide-react'
 import ErrorNotice from './ErrorNotice'
+import { AllTabsMenu } from './AllTabsMenu'
 import { errMessage } from '../utils/thunkError'
 import { safeSetSessionItem } from '../utils/safeStorage'
+import { isUntitledSession, sessionDisplayTitle } from '../utils/sessionDisplayTitle'
 import { useScrollEdges } from '../hooks/useScrollEdges'
+import { useWheelToHorizontal } from '../hooks/useWheelToHorizontal'
+import { TAB_ID_ATTR, useRevealActiveTab } from '../hooks/useRevealActiveTab'
+import { OWNS_SCROLL_X_PROPS } from '../hooks/useTrackpadSwipe'
 import {
-  TAB_STATUS_COLOR,
   removeTabAt,
   tabStatus,
-  tabStatusPulses,
   truncateTabTitle,
   type TabStatus,
 } from '../lib/sessionTabs'
-import type { ChatSlot } from '../types'
-
+import { sessionTabMenuGlyph, sessionTabStatusMark } from '../lib/sessionTabMark'
 import { i18nT } from '../i18n/t'
 interface Tab { slug: string }
+/** A Sessions tab has no slug, so its position names it. */
+const tabId = (tab: Tab, i: number) => tab.slug || `new-${i}`
 
 /** Tab state injected by the host embedding plugin onto `window`. */
 interface EmbedTabsWindow extends Window {
@@ -67,6 +71,7 @@ function loadTabs(activeSlot: string | null): { tabs: Tab[]; index: number } {
 export default function EmbedTabStrip() {
   const navigate = useNavigate()
   const dispatch = useAppDispatch()
+  const store = useAppStore()
   const slots = useAppSelector(s => s.dashboard.slots)
   const activeSlot = useAppSelector(s => s.chat.activeSlot)
 
@@ -97,15 +102,35 @@ export default function EmbedTabStrip() {
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const createSlotMutation = useMutation({
-    mutationFn: () => dispatch(createSlot(undefined)).unwrap(),
-    onSuccess: (slot: ChatSlot) => {
+    // The tab the user was on when they asked, passed in so a late success can
+    // tell a tab switch. The route is no guide here: the embedded chat rewrites
+    // its own `/embed/chat/<slug>` when the create opens the new session. The
+    // tab is held by identity, not index: a drag reorder moves the user's tab
+    // to another index but keeps the same object, and a Sessions tab has no
+    // slug that tells it apart from another.
+    mutationFn: (_fromTab: Tab | undefined) => createChatForView(dispatch, store.getState, { crewModeDefault: true, previousProject: true }),
+    onSuccess: ({ slot, opened, shown: onSamePage }: CreatedChatView, fromTab: Tab | undefined) => {
       const key = slot?.key
       if (!key) return
+      // The `activeSlot` effect below can already have put the new session in
+      // a Sessions tab, whether the user asked from it or opened it during
+      // the create. That tab shows it, so a second tab for it would be a
+      // duplicate.
+      if (tabsRef.current.some(t => t.slug === key)) return
+      // The tab and the page are separate questions. When the create opened
+      // the session and the user is still on the tab they asked from, the
+      // store already shows it there, so that tab's place goes to the new
+      // tab and the strip stays in step with the chat. Only a user still on
+      // the chat page is navigated to it: one who went to a page such as
+      // embedded Settings stays there, and its Back lands on the new session
+      // under the new tab. A user who switched tabs keeps the tab they
+      // picked; the new session still gets its tab, behind it.
+      const selected = opened && !!fromTab && tabsRef.current[activeIndexRef.current] === fromTab
       const newTabs = [...tabsRef.current, { slug: key }]
-      const newIndex = newTabs.length - 1
+      const newIndex = selected ? newTabs.length - 1 : activeIndexRef.current
       setTabs(newTabs)
       setActiveIndex(newIndex)
-      navigate(`/embed/chat/${key}?sid=${key}`)
+      if (selected && onSamePage) navigate(`/embed/chat/${key}?sid=${key}`)
       persist(newTabs, newIndex)
     },
   })
@@ -225,11 +250,10 @@ export default function EmbedTabStrip() {
     setActiveIndex(newIndex)
     navigate('/embed/sessions')
     persist(newTabs, newIndex)
-    setTimeout(() => tabRefs.current[newIndex]?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' }), 0)
   }
 
   // --- Drag reorder: tab follows cursor, reorder on drop ---
-  const dragRef = useRef<{ index: number; slug: string; startX: number; active: boolean } | null>(null)
+  const dragRef = useRef<{ index: number; slug: string; startX: number; originX: number; scroll: number; active: boolean } | null>(null)
   // Armed only when setPointerCapture THROWS on pointer-down (see
   // onPointerDown below). An uncaptured drag gets no retargeting and no
   // lostpointercapture, so a release outside the strip never reaches it and
@@ -258,13 +282,18 @@ export default function EmbedTabStrip() {
   const stripRef = useRef<HTMLDivElement | null>(null)
   const [attachEdges, edges, remeasure] = useScrollEdges<HTMLDivElement>()
 
-  // The hook owns the node's edge measurement; this keeps a plain handle to
-  // the same node for the drag auto-scroll, pointer capture, and the wheel
-  // translation, which all read stripRef directly.
+  const attachWheel = useWheelToHorizontal<HTMLDivElement>()
+  const activeTabId = tabs[activeIndex] ? tabId(tabs[activeIndex], activeIndex) : null
+  const [attachReveal, reveal] = useRevealActiveTab<HTMLDivElement>(activeTabId)
+
+  // The hooks own edge measurement, wheel scrolling and reveal; the drag
+  // auto-scroll and pointer capture also need the node.
   const setStrip = useCallback((node: HTMLDivElement | null) => {
     stripRef.current = node
     attachEdges(node)
-  }, [attachEdges])
+    attachWheel(node)
+    attachReveal(node)
+  }, [attachEdges, attachWheel, attachReveal])
 
   // Tabs opening, closing, or renaming keep the strip's own box, so neither
   // the ResizeObserver nor a scroll event reports the changed content width —
@@ -287,6 +316,8 @@ export default function EmbedTabStrip() {
       index,
       slug: tabs[index].slug || `new-${index}`,
       startX: e.clientX,
+      originX: e.clientX,
+      scroll: strip.scrollLeft,
       active: false,
     }
     let captured = true
@@ -325,8 +356,16 @@ export default function EmbedTabStrip() {
   const onPointerMove = (e: React.PointerEvent) => {
     const d = dragRef.current
     if (!d) return
+    // Keep the tab under the cursor through any scroll since the last move:
+    // the edge auto-scroll below, the wheel, or the reveal that activating the pressed tab causes.
+    const strip = stripRef.current
+    if (strip) {
+      d.startX -= strip.scrollLeft - d.scroll
+      d.scroll = strip.scrollLeft
+    }
     const dx = e.clientX - d.startX
-    if (!d.active && Math.abs(dx) > 6) {
+    // The threshold counts pointer travel only, so a scroll cannot turn a click into a drag.
+    if (!d.active && Math.abs(e.clientX - d.originX) > 6) {
       d.active = true
       setDragSlug(d.slug)
     }
@@ -334,19 +373,14 @@ export default function EmbedTabStrip() {
     setDragOffset(dx)
 
     // Auto-scroll when dragging near edges
-    const strip = stripRef.current
     if (strip) {
       const rect = strip.getBoundingClientRect()
       const edgeZone = 40
-      const prevScroll = strip.scrollLeft
       if (e.clientX < rect.left + edgeZone) {
         strip.scrollLeft -= 8
       } else if (e.clientX > rect.right - edgeZone) {
         strip.scrollLeft += 8
       }
-      // Compensate startX so tab stays under cursor
-      const scrollDelta = strip.scrollLeft - prevScroll
-      d.startX -= scrollDelta
     }
   }
 
@@ -415,7 +449,16 @@ export default function EmbedTabStrip() {
 
   const getTitle = (slug: string, _index: number) => {
     if (!slug) return i18nT('components.embedTabStrip.sessions')
-    return slots.find(s => s.key === slug)?.title || slug
+    // A slug with no slot row has an unknown title, so it shows the slug
+    // rather than claiming the session is untitled.
+    const slot = slots.find(s => s.key === slug)
+    return slot ? sessionDisplayTitle(slot) : slug
+  }
+  // An untitled tab's hover keeps its key, so two untitled tabs stay tellable
+  // apart; the label itself never shows the key.
+  const getHoverTitle = (slug: string, title: string) => {
+    const slot = slug ? slots.find(s => s.key === slug) : undefined
+    return slot && isUntitledSession(slot) ? `${title} · ${slug}` : title
   }
 
   // Status dot color per tab
@@ -436,12 +479,11 @@ export default function EmbedTabStrip() {
           of the scroller itself would travel with the scrolled content, so the
           fades anchor to this non-scrolling parent. It also owns the flex
           sizing so the scroller keeps filling the row. */}
-      <div className="relative min-w-0 flex-1">
+      <div className="relative min-w-0 flex-1" {...OWNS_SCROLL_X_PROPS}>
         <div
           ref={setStrip}
           className="flex items-center gap-1 overflow-x-auto relative"
           style={{ scrollbarWidth: 'none' }}
-          onWheel={e => { if (stripRef.current) stripRef.current.scrollLeft += e.deltaY }}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerCancel}
@@ -450,18 +492,22 @@ export default function EmbedTabStrip() {
           const active = i === activeIndex
           const title = getTitle(tab.slug, i)
           const truncated = truncateTabTitle(title)
-          const isDragged = dragSlug != null && (tab.slug || `new-${i}`) === dragSlug
+          const isDragged = dragSlug != null && tabId(tab, i) === dragSlug
           return (
             <div
-              key={tab.slug || `new-${i}`}
+              key={tabId(tab, i)}
               ref={el => { tabRefs.current[i] = el }}
               role="tab"
+              {...{ [TAB_ID_ATTR]: tabId(tab, i) }}
               tabIndex={0}
               aria-selected={active}
+              title={getHoverTitle(tab.slug, title)}
               onPointerDown={e => onPointerDown(e, i)}
               onClick={() => { if (!dragRef.current?.active) selectTab(i) }}
               onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectTab(i) } }}
-              className={`group/tab flex items-center gap-2 pl-2 pr-2 py-1.5 rounded-md cursor-pointer select-none shrink-0 text-xs ${
+              // Inset keyboard ring: the unpadded overflow scroller clips an
+              // outset ring.
+              className={`group/tab flex items-center gap-2 pl-2 pr-2 py-1.5 rounded-md cursor-pointer select-none shrink-0 text-xs focus-visible:outline-offset-[-2px] ${
                 active
                   ? 'bg-bg-elevated text-text border border-border'
                   : 'text-muted hover:text-text hover:bg-bg-elevated/50 border border-transparent'
@@ -479,10 +525,9 @@ export default function EmbedTabStrip() {
               {tab.slug && (() => {
                 const status = getStatus(tab.slug)
                 return (
-                  <span
-                    className={`shrink-0 w-1.5 h-1.5 rounded-full self-center mr-0.5 ${tabStatusPulses(status) ? 'animate-pulse' : ''}`}
-                    style={{ background: TAB_STATUS_COLOR[status] }}
-                  />
+                  <span className="shrink-0 inline-flex items-center self-center mr-0.5">
+                    {sessionTabStatusMark(status)}
+                  </span>
                 )
               })()}
               <span className="whitespace-nowrap">{truncated}</span>
@@ -517,7 +562,7 @@ export default function EmbedTabStrip() {
         onClick={e => {
           if (e.shiftKey) {
             // Shift+click: create new session directly
-            createSlotMutation.mutate()
+            createSlotMutation.mutate(tabsRef.current[activeIndexRef.current])
           } else {
             addTab()
           }
@@ -528,6 +573,29 @@ export default function EmbedTabStrip() {
       >
         <Plus size={14} />
       </button>
+      <AllTabsMenu
+        groups={[{
+          id: 'tabs',
+          rows: tabs.map((tab, i) => {
+            const title = getTitle(tab.slug, i)
+            return {
+              id: tabId(tab, i),
+              glyph: sessionTabMenuGlyph(tab.slug ? getStatus(tab.slug) : null),
+              title,
+              tooltip: getHoverTitle(tab.slug, title),
+            }
+          }),
+        }]}
+        currentId={activeTabId}
+        onSelect={id => {
+          const i = tabs.findIndex((tab, j) => tabId(tab, j) === id)
+          if (i === -1) return
+          // Picking the current tab still navigates back to it, as clicking it does.
+          selectTab(i)
+          if (i === activeIndex) reveal(id)
+        }}
+        label={i18nT('pages.chat.sidePanel.all_tabs')}
+      />
     </div>
       {createSlotMutation.isError && (
         // A rejected createSlot otherwise leaves the "+" looking dead. Its own

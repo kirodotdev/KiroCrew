@@ -60,9 +60,24 @@ HAZARDS_FILENAME = "observed-hazards.json"
 # the contract and must not be renamed without updating the catalogs.
 HAZARD_UNROUTABLE_SERVER_REQUEST = "unroutable_server_request"
 HAZARD_UNATTRIBUTABLE_NOTIFICATION = "unattributable_notification"
+#: The server asked its client for the chat's roots (``roots/list``): it works on
+#: the project folder, so one copy for every chat would mix projects. Unlike the
+#: two above it is recorded with a single client attached too, because the request
+#: itself, not a second tenant, is the evidence (``mcp_gateway.folder_use``).
+HAZARD_ROOTS_REQUESTED = "roots_requested"
+#: The server drives ONE browser page for the whole process and offers no tab a
+#: caller could own (``tab_tenancy.single_page_browser``): another chat's call
+#: moves that page, so it runs one copy per chat. Recorded from its tool list,
+#: with a single client attached too.
+HAZARD_SINGLE_PAGE_BROWSER = "single_page_browser"
 
 _KNOWN_HAZARDS = frozenset(
-    {HAZARD_UNROUTABLE_SERVER_REQUEST, HAZARD_UNATTRIBUTABLE_NOTIFICATION}
+    {
+        HAZARD_UNROUTABLE_SERVER_REQUEST,
+        HAZARD_UNATTRIBUTABLE_NOTIFICATION,
+        HAZARD_ROOTS_REQUESTED,
+        HAZARD_SINGLE_PAGE_BROWSER,
+    }
 )
 
 # Deliberately NOT bumped for the per-identity shape. A reader that does not know
@@ -75,9 +90,7 @@ _KNOWN_HAZARDS = frozenset(
 _SCHEMA = 1
 
 
-def launch_identity(
-    command_args_hash: str, env_hash: str, binary_version: str
-) -> str:
+def launch_identity(command_args_hash: str, env_hash: str, binary_version: str) -> str:
     """Stable string for what a launch actually ran.
 
     Built from fields ``PoolKey`` already carries, so the recording site can
@@ -103,32 +116,15 @@ class _Record:
 class HazardLedger:
     """Per-server hazard observations, persisted as one small JSON object.
 
-    ``record``/``clear`` run on gatewayd's event loop; ``flush`` runs off it
-    (offloaded via ``asyncio.to_thread``) and reads the same ``_records``
-    state while building its payload — genuinely concurrent OS threads, not
-    just interleaved coroutines. Rather than share a lock between them (which
-    would make the event-loop side wait, however briefly, on whatever the
-    worker-thread side happens to be doing), ``_records`` and every
-    ``_Record`` are copy-on-write: ``record``/``clear`` never mutate an
-    existing dict or ``_Record`` in place, they build new ones and swap in a
-    new ``self._records`` with a single attribute assignment — atomic under
-    the GIL, so no reader ever observes a partially-updated structure and no
-    lock is needed for that swap. ``flush`` reads ``self._records`` into a
-    local variable ONCE at the very top (also just an atomic reference read)
-    and iterates that frozen snapshot; a concurrent ``record`` cannot mutate
-    the dict/set objects that snapshot points to, because it never mutates
-    ANY existing dict/set -- it only ever builds new ones and moves
-    ``self._records`` to point at them. So ``record``/``clear`` take no lock
-    at all, and can never block on anything ``flush`` is doing, I/O included.
+    ``record``/``clear`` run on gatewayd's event loop; ``flush`` runs on a
+    worker thread and reads the same state. So that the loop never waits on a
+    lock, ``_records`` and every ``_Record`` are copy-on-write: writers build
+    new objects and swap ``self._records`` in one assignment (atomic under the
+    GIL), and ``flush`` reads ``self._records`` ONCE and iterates that
+    snapshot. Never mutate an existing dict, set or ``_Record`` in place.
 
-    ``_flush_lock`` is the one lock left, and only ``flush`` ever touches it:
-    it serializes concurrent flushers against EACH OTHER (the periodic sweep
-    and the shutdown flush can overlap) across the whole call, disk write
-    included -- unrelated to the record/flush relationship above, and never a
-    concern for the event-loop side. The dashboard only ever reads the
-    persisted file, never this in-memory state; a reader that races a writer
-    there sees either the old or the new file because the write is atomic —
-    never a torn one.
+    ``_flush_lock`` only serializes concurrent flushers (periodic sweep vs
+    shutdown flush). The persisted file is written atomically.
     """
 
     def __init__(self, path: Path) -> None:
@@ -224,6 +220,36 @@ class HazardLedger:
         self._generation += 1
         return True
 
+    def retract(self, server_name: str, code: str, identity: str = "") -> bool:
+        """Forget *code* for *server_name* under *identity* only. True if it was there.
+
+        For an observation that stopped being evidence because the gateway now
+        handles the behaviour itself (``roots_requested`` once the gateway
+        answers the server's roots). Copy-on-write like :meth:`record`.
+        """
+        records = self._records
+        per_identity = records.get(server_name, {})
+        old_rec = per_identity.get(identity)
+        if old_rec is None or code not in old_rec.codes:
+            return False
+        new_per_identity = dict(per_identity)
+        codes = old_rec.codes - {code}
+        if codes:
+            new_per_identity[identity] = _Record(
+                codes=codes, count=old_rec.count, last_seen=old_rec.last_seen
+            )
+        else:
+            del new_per_identity[identity]
+        new_records = dict(records)
+        if new_per_identity:
+            new_records[server_name] = new_per_identity
+        else:
+            del new_records[server_name]
+        self._records = new_records
+        self._dirty = True
+        self._generation += 1
+        return True
+
     def flush(self) -> None:
         """Persist if anything changed. Safe to call often; cheap when clean.
 
@@ -269,9 +295,7 @@ class HazardLedger:
                         # records above, in the same payload, so the two cannot
                         # disagree; a reader that understands ``identities``
                         # ignores these three.
-                        "codes": sorted(
-                            {c for rec in per_identity.values() for c in rec.codes}
-                        ),
+                        "codes": sorted({c for rec in per_identity.values() for c in rec.codes}),
                         "count": sum(rec.count for rec in per_identity.values()),
                         "lastSeen": max(
                             (rec.last_seen for rec in per_identity.values()),
@@ -459,6 +483,28 @@ def observed_codes(server_name: str, identity: str = "") -> tuple[str, ...]:
     if _sink is None:
         return ()
     return _sink.codes_for(server_name, identity)
+
+
+def retreat_codes(server_name: str, identity: str = "") -> tuple[str, ...]:
+    """Observed hazards that require a private backend for this launch.
+
+    Roots alone follow ``folder_use.roots_keeps_per_chat``, including its saved
+    answer and declaration exceptions. An unroutable request still retreats.
+    """
+    return tuple(
+        code for code in observed_codes(server_name, identity) if code != HAZARD_ROOTS_REQUESTED
+    )
+
+
+def retract_observed(server_name: str, code: str, identity: str = "") -> bool:
+    """Forget *code* for one launch of *server_name* on the process sink.
+
+    Only ``roots_requested`` is retractable: every other code stays until the
+    launch changes or an operator clears it.
+    """
+    if _sink is None or code != HAZARD_ROOTS_REQUESTED:
+        return False
+    return _sink.retract(server_name, code, identity)
 
 
 def clear_observed(server_name: str) -> bool:

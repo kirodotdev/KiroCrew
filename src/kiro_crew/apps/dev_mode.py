@@ -8,6 +8,15 @@ When an installed app has ``dev: true`` in its ``installed.json``:
   the recommended dev setup symlinks ``ui/`` to the developer's source tree)
   and broadcasts an ``app_reload`` WebSocket event whenever any file changes.
   The dashboard's AppHost reloads so edits appear without a manual refresh.
+  On Windows, link ``ui/`` with a directory junction instead: from cmd, keep
+  the installed ``ui\\`` as a backup
+  (``ren "%USERPROFILE%\\.kiro\\crew\\apps\\<name>\\ui" ui.bak``), run
+  ``mklink /J "%USERPROFILE%\\.kiro\\crew\\apps\\<name>\\ui" "<source>\\ui"``, then re-run
+  ``kirocrew app dev <name> --confirm-out-of-install-root`` so the dev grant
+  binds to the link target. A junction needs no privilege, while a directory
+  symlink needs Developer Mode or an elevated shell. A junction must point at
+  a local absolute path. The route and the watcher follow it the same way
+  they follow a symlink.
 
 Link the whole ``ui/`` DIRECTORY, never individual files inside it: the UI route
 opens the final name with ``O_NOFOLLOW`` (the swap-resistant open that closes
@@ -31,6 +40,7 @@ Cost model (dev mode is off for essentially all production gateways):
   (:data:`_dev_apps_cache`) so ``handle_app_ui_file`` can decide the cache header
   without any per-request disk IO on the event loop.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -45,12 +55,17 @@ from typing import Any, Callable, Iterator
 from kiro_crew import platform_compat
 from kiro_crew.apps.manager import (
     _check_path_safety,
+    _is_sidecar_entry,
     _read_installed,
     _write_installed,
     app_dir,
     apps_dir,
+    hold_app_record_lock,
+    holds_app_record_locks,
 )
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
+from kiro_crew.edition_locks import LOCKED_BY_POLICY
+from kiro_crew.extension_governance import developer_mode_permitted
 from kiro_crew.security import is_sensitive_path, path_contains_sensitive
 from kiro_crew.sel import sel
 
@@ -128,7 +143,7 @@ def _read_dev_sentinel() -> set[str]:
     """Read the raw dev-app-name set from the sentinel file (empty on any error)."""
     try:
         data = json.loads(_sentinel_path().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return set()
     if isinstance(data, list):
         return {str(x) for x in data}
@@ -149,6 +164,8 @@ def _load_dev_apps() -> set[str]:
     sentinel changes and at seeding, never per UI request.
     """
     keep: set[str] = set()
+    if not developer_mode_permitted():
+        return keep
     for name in _read_dev_sentinel():
         try:
             meta = _read_installed(name)
@@ -179,22 +196,48 @@ def _read_dev_grants() -> dict[str, str]:
     """
     try:
         data = json.loads(_grants_path().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return {}
     if isinstance(data, dict):
         return {
-            str(k): str(v)
-            for k, v in data.items()
-            if isinstance(k, str) and isinstance(v, str)
+            str(k): str(v) for k, v in data.items() if isinstance(k, str) and isinstance(v, str)
         }
     return {}
 
 
+def _read_dev_grants_for_update() -> dict[str, str] | None:
+    """The grant map a read-modify-write starts from; ``None`` when it cannot be used.
+
+    Unlike :func:`_read_dev_grants`, only a missing file is empty. A record that is
+    cut off, is not an object or cannot be opened answers ``None`` (a file with no
+    content at all is the empty record the write probe creates). Writing it back
+    from an empty read would drop every other app's grant, and an out-of-install
+    grant is restored only by the operator's explicit confirmation.
+    """
+    try:
+        text = _grants_path().read_text(encoding="utf-8")
+        # The write probe creates the record empty (see :func:`_grant_record_unwritable`),
+        # so a file with no content holds no grants.
+        data = json.loads(text) if text.strip() else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {str(k): str(v) for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+
+
 def _write_dev_grants(grants: dict[str, str]) -> None:
-    """Atomically write the operator grant map to the grants file."""
+    """Atomically write the operator grant map to the grants file.
+
+    The file and its directory are synced before this returns, so a revoked grant
+    stays revoked after a power loss.
+    """
     path = _grants_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, json.dumps(grants, indent=2, sort_keys=True) + "\n")
+    atomic_write(path, json.dumps(grants, indent=2, sort_keys=True) + "\n", fsync=True)
+    fsync_dir(path.parent)
 
 
 def _grant_record_unwritable() -> str | None:
@@ -251,23 +294,25 @@ def _scan_installed_dev_apps() -> set[str]:
     Unlike :func:`_load_dev_apps` (which only *filters* the sentinel against
     on-disk metadata and can never *add* an entry the sentinel is missing), this
     walks the apps directory and reads each app's ``installed.json`` ``dev``
-    flag directly. It is the source of truth for reconciling the sentinel at
-    startup, so a ``dev: true`` written to ``installed.json`` out-of-band
-    (snapshot restore, hand-edit, a crash between the metadata write and the
-    sentinel write) is actually honored — the documented contract field, not
-    the internal sentinel, decides. Blocking filesystem IO — offload to a
-    thread; called only once at watcher init, never on the hot path.
+    flag directly. It is the source of truth the sentinel is rebuilt from, at
+    startup and on every toggle, so a ``dev: true`` written to ``installed.json``
+    out-of-band (snapshot restore, hand-edit, a crash between the metadata write
+    and the sentinel write) is actually honored — the documented contract field,
+    not the internal sentinel, decides. Blocking filesystem IO — offload to a
+    thread; called at watcher init and by :func:`set_dev_mode`, never on the hot
+    path.
     """
     keep: set[str] = set()
     root = apps_dir()
     if not root.is_dir():
         return keep
     for entry in sorted(root.iterdir()):
-        if not entry.is_dir():
+        if _is_sidecar_entry(entry.name) or not entry.is_dir():
             continue
         try:
             meta = _read_installed(entry.name)
         except Exception:
+            # An install record that fails to load is left out, like a missing one.
             continue
         if meta is not None and meta.dev:
             keep.add(entry.name)
@@ -337,7 +382,7 @@ def _reconcile_sentinel_from_installed() -> set[str]:
             # but the record's existence also keeps the operator-attestation
             # write probe exercising the same open() the seal governs.
             _write_dev_grants(live)
-        _set_dev_cache(installed)
+        _set_gated_dev_cache(installed)
     return installed
 
 
@@ -355,6 +400,16 @@ def _set_dev_cache(names: set[str]) -> None:
     _dev_apps_cache = set(names)
 
 
+def _set_gated_dev_cache(names: set[str]) -> None:
+    """:func:`_set_dev_cache`, emptied when governance turns developer mode off.
+
+    Blocking (a governance read): for the off-loop writers only. The watcher sets
+    the set :func:`_load_dev_apps` already filtered.
+    """
+    _set_dev_cache(names if developer_mode_permitted() else set())
+
+
+@holds_app_record_locks
 def set_dev_mode(
     name: str, enabled: bool, *, confirm_out_of_install_root: bool = False
 ) -> dict[str, Any]:
@@ -373,8 +428,20 @@ def set_dev_mode(
     """
     if not _check_path_safety(name):
         return {"error": f"invalid app name {name!r}"}
-    # Cheap validation read outside the lock — builtin/not-installed status does
-    # not change under us. The authoritative read → mutate → write happens again
+    if enabled and not developer_mode_permitted(audit=True):
+        # Audited here, not by the caller, so the CLI and the HTTP toggle both record it.
+        sel().log_api_access(
+            caller=f"app:{name}",
+            operation="app_dev_mode",
+            outcome="denied",
+            source="apps",
+            resources=f"{name} enabled=True",
+            error="locked_by_policy",
+        )
+        return {"error": LOCKED_BY_POLICY, "code": "locked_by_policy"}
+    hold_app_record_lock(name)
+    # Cheap validation read outside the sentinel lock (the record lock above is
+    # already held) — builtin/not-installed status does not change under us. The authoritative read → mutate → write happens again
     # INSIDE the lock below so the installed.json write is atomic with the
     # sentinel update.
     meta = _read_installed(name)
@@ -395,6 +462,21 @@ def set_dev_mode(
             return {"error": f"app {name!r} is not installed"}
         granted_root: str | None = None
         out_of_install_confirmed = False
+        # Read the grant record once, here: it is only written under this lock, and a
+        # record that cannot be read must not be written back as empty. An enable
+        # refuses; a disable has no grant to find in it and leaves it as it is (an
+        # unreadable record grants nothing, see :func:`dev_mode_granted_root`).
+        grants = _read_dev_grants_for_update()
+        if grants is None and enabled:
+            return {
+                "error": (
+                    f"cannot toggle dev mode for app {name!r}: the dev-mode grant "
+                    f"record ({_grants_path()}) could not be read, and writing it "
+                    "back would drop the grants it holds — repair or remove the "
+                    "file, then retry"
+                ),
+                "code": "dev_mode_grant_record_unreadable",
+            }
         # VALIDATE BEFORE ANY WRITE: every enable (and any disable of a granted
         # app) mutates the grant record, and that record is sealed read-only
         # against agent-sandboxed processes at the OS level (see
@@ -406,7 +488,7 @@ def set_dev_mode(
         # sandboxed process go through the gateway (the dashboard toggle),
         # which owns the record; the CLI path is for processes on the host
         # outside agent confinement.
-        if enabled or name in _read_dev_grants():
+        if enabled or (grants is not None and name in grants):
             unwritable = _grant_record_unwritable()
             if unwritable is not None:
                 sel().log_api_access(
@@ -446,9 +528,7 @@ def set_dev_mode(
                 # Anchor = resolved apps ROOT + literal name (same rule as the
                 # route): re-resolving through the app's own entry would race
                 # a concurrent swap of that entry.
-                Path(granted_root).relative_to(
-                    Path(os.path.realpath(apps_dir())) / name
-                )
+                Path(granted_root).relative_to(Path(os.path.realpath(apps_dir())) / name)
             except ValueError:
                 # BOTH directions of the sensitivity test: a root that IS
                 # sensitive (inside `~/.ssh`) and a root that CONTAINS
@@ -456,9 +536,7 @@ def set_dev_mode(
                 # only its `config.json` is — and `~` contains everything).
                 # Either shape would let the unauthenticated UI route serve
                 # credential material out of an allowlisted extension.
-                if is_sensitive_path(granted_root) or path_contains_sensitive(
-                    granted_root
-                ):
+                if is_sensitive_path(granted_root) or path_contains_sensitive(granted_root):
                     return {
                         "error": (
                             f"app {name!r} has a ui root resolving to a "
@@ -556,23 +634,21 @@ def set_dev_mode(
             # app, which the reconcile never expires because the app still
             # exists — and the app could then write ``dev: true`` back into
             # its own metadata and re-satisfy the grant check unaided.
-            grants = _read_dev_grants()
-            if name in grants:
+            if grants is not None and name in grants:
                 grants.pop(name)
                 _write_dev_grants(grants)
         meta.dev = enabled
         _write_installed(name, meta)
-        names = _read_dev_sentinel()
-        if enabled:
-            names.add(name)
-        else:
-            names.discard(name)
+        # The sentinel is derived from every ``installed.json`` (this app's flag was
+        # just written above), so it is rebuilt from them, never patched from a
+        # sentinel that may be cut off or unreadable.
+        names = _scan_installed_dev_apps()
         _write_dev_sentinel(names)
         if enabled and granted_root is not None:
             # The AUTHORIZATION record, written LAST on enable (mirror of the
             # revoke-first rule above: a crash mid-toggle must always leave
             # the un-granted state) and only here / in :func:`remove_dev_app`.
-            grants = _read_dev_grants()
+            assert grants is not None  # an enable returned above when the record was unreadable
             grants[name] = granted_root
             _write_dev_grants(grants)
             if out_of_install_confirmed:
@@ -588,7 +664,7 @@ def set_dev_mode(
                 )
         # Update the in-process cache immediately so a same-process POST toggle
         # takes effect on the very next UI request (no wait for a watcher tick).
-        _set_dev_cache(names)
+        _set_gated_dev_cache(names)
     return {"name": name, "dev": enabled}
 
 
@@ -618,7 +694,7 @@ def remove_dev_app(name: str) -> None:
             if name in names:
                 names.discard(name)
                 _write_dev_sentinel(names)
-                _set_dev_cache(names)
+                _set_gated_dev_cache(names)
     except Exception:
         logger.debug("dev-mode sentinel cleanup for %r failed", name, exc_info=True)
 
@@ -635,7 +711,7 @@ def is_dev_mode(name: str) -> bool:
     authorization decision use :func:`dev_mode_granted_root`, which also requires
     the gateway-owned sentinel.
     """
-    if not _check_path_safety(name):
+    if not _check_path_safety(name) or not developer_mode_permitted():
         return False
     meta = _read_installed(name)
     return bool(meta and meta.dev)
@@ -686,6 +762,9 @@ def is_dev_mode_cached(name: str) -> bool:
 
     Safe to call on the event loop per-request. The cache is seeded at watcher
     init and refreshed each tick, so it lags disk by at most one poll interval.
+    It holds only apps :func:`_load_dev_apps` admitted, and that read asks
+    governance (``capabilities.app_dev_mode``), so a policy that turns developer
+    mode off empties the cache within one tick without a governance read here.
     """
     return name in _dev_apps_cache
 
@@ -729,7 +808,8 @@ async def _watch_loop(broadcast_fn: Callable[[str, dict], None]) -> None:
     """Poll dev-mode apps' ui/ dirs; broadcast ``app_reload`` on change.
 
     Steady-state cost when NO app is in dev mode: one ``stat()`` of the sentinel
-    per tick — no ``list_apps()``, no ``ui/`` walks, no writes. The dev-app set
+    and one governance read per tick, both off the loop — no ``list_apps()``, no
+    ``ui/`` walks, no writes. The dev-app set
     is re-read (off the event loop) only when the sentinel's stat changes.
 
     Per-app state is (file_count, digest): a changed count catches
@@ -739,14 +819,19 @@ async def _watch_loop(broadcast_fn: Callable[[str, dict], None]) -> None:
     """
     state: dict[str, tuple[int, int]] = {}
     sentinel_sig: tuple[float, int] | None = None
+    was_permitted: bool | None = None
     dev_apps: set[str] = set()
     while True:
         try:
             await asyncio.sleep(POLL_INTERVAL_SECS)
             # Cheap change-detection: stat one small file off the event loop.
             sig = await asyncio.to_thread(_stat_sentinel)
-            if sig != sentinel_sig:
+            # A governance change re-reads the dev-app set too: the set is
+            # filtered by ``capabilities.app_dev_mode`` (``_load_dev_apps``).
+            permitted = await asyncio.to_thread(developer_mode_permitted)
+            if sig != sentinel_sig or permitted != was_permitted:
                 sentinel_sig = sig
+                was_permitted = permitted
                 dev_apps = await asyncio.to_thread(_load_dev_apps)
                 _set_dev_cache(dev_apps)
                 # Drop state for apps that left dev mode so re-enabling re-seeds.

@@ -14,6 +14,7 @@ Tests pin $HOME to tmp_path so the real filesystem is never touched.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 from pathlib import Path
@@ -22,6 +23,8 @@ from unittest.mock import MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from named_cases_helpers import named_cases
+from redaction_structured_cases import github_classic
 
 import kiro_crew.dashboard.handlers.steering as steering_mod
 from kiro_crew.dashboard.handlers._shared import active_project_dir, active_project_state
@@ -43,6 +46,9 @@ from kiro_crew.dashboard.handlers.steering import (
     resolve_steering_file,
     steering_roots,
 )
+from kiro_crew.slugs import slug_hash_fallback
+from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 
 # ── Fixtures / helpers ──
 
@@ -275,6 +281,132 @@ class TestListing:
             _write_steering(root, f"doc{i:04d}.md")
         assert len(list_steering_blocking(None)["files"]) == STEERING_MAX_FILES
 
+    def test_linked_directory_cycle_is_not_walked(self, fake_home):
+        """Two links back at their parent made the walk endless on Windows.
+
+        ``make_dir_link`` makes a junction on Windows and a directory symlink
+        elsewhere; both go through the same ``is_link_or_junction`` prune. The
+        real subfolder is still listed.
+        """
+        root = fake_home / ".kiro" / "steering"
+        _write_steering(root, "a/one.md")
+        _write_steering(root, "a/two.md")
+        make_dir_link(root / "a" / "loop1", root / "a")
+        make_dir_link(root / "a" / "loop2", root / "a")
+        keys = [f["key"] for f in list_steering_blocking(None)["files"]]
+        assert keys == ["user/a/one.md", "user/a/two.md"]
+
+    def test_a_directory_the_link_probe_flags_is_pruned(self, fake_home, monkeypatch):
+        """A junction is no symlink to ``os.walk``: the prune must ask the probe."""
+        root = fake_home / ".kiro" / "steering"
+        _write_steering(root, "kept.md")
+        _write_steering(root, "junction/inside.md")
+        real_probe = steering_mod.is_link_or_junction
+        monkeypatch.setattr(
+            steering_mod,
+            "is_link_or_junction",
+            lambda p: Path(p).name == "junction" or real_probe(p),
+        )
+        keys = [f["key"] for f in list_steering_blocking(None)["files"]]
+        assert keys == ["user/kept.md"]
+
+    def test_walk_stops_at_the_cap(self, fake_home, monkeypatch):
+        """The cap bounds the enumeration, not only the result."""
+        root = fake_home / ".kiro" / "steering"
+        for i in range(10):
+            _write_steering(root, f"d{i}/doc.md")
+        walked: list[str] = []
+        real_entries = steering_mod._sorted_entries
+
+        def _counting_entries(directory, limit):
+            walked.append(directory)
+            return real_entries(directory, limit)
+
+        # The handler's own binding, so no other caller in the worker is counted.
+        monkeypatch.setattr(steering_mod, "_sorted_entries", _counting_entries)
+        monkeypatch.setattr(steering_mod, "STEERING_MAX_FILES", 2)
+        keys = [f["key"] for f in list_steering_blocking(None)["files"]]
+        assert keys == ["user/d0/doc.md", "user/d1/doc.md"]
+        # The root, d0 and d1: nothing past the last admitted document is read.
+        assert len(walked) == 3
+
+    def test_walk_reads_no_more_than_its_entry_budget(self, fake_home, monkeypatch):
+        """A tree with no documents is bounded by entries read, not by the cap."""
+        root = fake_home / ".kiro" / "steering"
+        for i in range(6):
+            (root / f"d{i}" / "sub").mkdir(parents=True)
+        consumed: list[int] = []
+        real_entries = steering_mod._sorted_entries
+
+        def _counting_entries(directory, limit):
+            got = real_entries(directory, limit)
+            consumed.append(len(got))
+            return got
+
+        monkeypatch.setattr(steering_mod, "_sorted_entries", _counting_entries)
+        monkeypatch.setattr(steering_mod, "STEERING_MAX_WALK_ENTRIES", 4)
+        out = list_steering_blocking(None)
+        assert out["files"] == []
+        assert out["roots"][0]["truncated"] is True
+        # The root's four plus the one probe that tells a cut from an exact fit.
+        assert sum(consumed) == 5
+
+    def test_budget_end_keeps_the_entries_already_gathered(self, fake_home, monkeypatch, caplog):
+        """A directory past the budget is skipped; its gathered siblings still list."""
+        root = fake_home / ".kiro" / "steering"
+        _write_steering(root, "a/inside.md")
+        _write_steering(root, "z.md")
+        monkeypatch.setattr(steering_mod, "STEERING_MAX_WALK_ENTRIES", 2)
+        with caplog.at_level(logging.WARNING, logger=steering_mod.__name__):
+            out = list_steering_blocking(None)
+        assert [f["key"] for f in out["files"]] == ["user/z.md"]
+        assert out["roots"][0]["truncated"] is True
+        assert caplog.text.count("steering walk stopped") == 1
+
+    def test_an_exact_fit_is_not_truncated(self, fake_home, monkeypatch):
+        root = fake_home / ".kiro" / "steering"
+        _write_steering(root, "a.md")
+        _write_steering(root, "b.md")
+        monkeypatch.setattr(steering_mod, "STEERING_MAX_WALK_ENTRIES", 2)
+        out = list_steering_blocking(None)
+        assert [f["key"] for f in out["files"]] == ["user/a.md", "user/b.md"]
+        assert out["roots"][0]["truncated"] is False
+
+    def test_refused_candidates_do_not_spend_the_cap(self, fake_home, monkeypatch):
+        """The cap counts listed documents, not paths the walk offered."""
+        root = fake_home / ".kiro" / "steering"
+        (root / "a.md").mkdir(parents=True)
+        (root / "b.md").mkdir()
+        _write_steering(root, "c.md")
+        _write_steering(root, "d.md")
+        monkeypatch.setattr(steering_mod, "STEERING_MAX_FILES", 2)
+        keys = [f["key"] for f in list_steering_blocking(None)["files"]]
+        assert keys == ["user/c.md", "user/d.md"]
+
+    def test_unreadable_entries_end_their_branch_only(self, fake_home, tmp_path, monkeypatch):
+        """A directory that cannot be listed, or an entry that cannot be typed,
+        yields nothing more of its own and never fails the listing."""
+        assert steering_mod._sorted_entries(str(tmp_path / "missing"), 10) == []
+
+        class _Untyped:
+            name = "odd.md"
+            path = str(tmp_path / "odd.md")
+
+            def is_dir(self, follow_symlinks=True):
+                raise OSError("stat failed")
+
+        monkeypatch.setattr(steering_mod, "_sorted_entries", lambda d, limit: [_Untyped()])
+        found = list(steering_mod._steering_candidates(tmp_path, lambda: False, lambda: None))
+        assert found == [tmp_path / "odd.md"]
+
+    def test_link_free_order_matches_sorted_rglob(self, fake_home):
+        root = fake_home / ".kiro" / "steering"
+        for rel in ("b.md", "a/z.md", "a.md", "a-b.md", "a/b/c.md", "x/y.md"):
+            _write_steering(root, rel)
+        rels = [f["rel"] for f in list_steering_blocking(None)["files"]]
+        expected = [p.relative_to(root).as_posix() for p in sorted(root.rglob("*.md"))]
+        assert rels == expected
+
 
 class TestInclusionMetadata:
     """The listing reports each document's declared ``inclusion``.
@@ -295,6 +427,20 @@ class TestInclusionMetadata:
         string ``inclusion: manual``."""
         entry = self._entry(fake_home, "---\ninclusion: manual\n---\n# Payroll rules\nbody\n")
         assert entry["description"] == "Payroll rules"
+
+    @pytest.mark.parametrize(
+        "body,expected",
+        [
+            ("---\ninclusion: always\n--- # end of front matter\n# Title\n", "Title"),
+            ("```bash\n# setup the client\n```\n# Title\n", "Title"),
+            ("    # fast suite only\n\nBody text.\n", "Body text."),
+            ("~~~\nonly code\n", ""),
+        ],
+        ids=["closing-fence-comment", "fenced-code", "indented-code", "only-code"],
+    )
+    def test_a_fence_comment_or_code_is_not_the_description(self, fake_home, body, expected):
+        """The rest of the closing fence's line and lines of code are not the title."""
+        assert self._entry(fake_home, body)["description"] == expected
 
     @pytest.mark.parametrize("mode", STEERING_INCLUSION_MODES)
     def test_each_documented_mode_round_trips(self, fake_home, mode):
@@ -318,6 +464,16 @@ class TestInclusionMetadata:
         entry = self._entry(fake_home, "---\ninclusion: manaul\n---\n# Typo\n")
         assert entry["inclusion"] == STEERING_INCLUSION_DEFAULT
         assert entry["inclusion_declared"] == "manaul"
+
+    def test_a_byte_order_mark_does_not_hide_the_declared_mode(self, fake_home):
+        """A document saved as "UTF-8 with BOM" lists with its declared mode."""
+        path = fake_home / ".kiro" / "steering" / "doc.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xef\xbb\xbf---\ninclusion: manual\n---\n# Payroll rules\n")
+        entry = list_steering_blocking(None)["files"][0]
+        assert entry["inclusion"] == "manual"
+        assert entry["inclusion_declared"] == "manual"
+        assert entry["description"] == "Payroll rules"
 
     def test_mode_spelling_is_canonicalized(self, fake_home):
         entry = self._entry(fake_home, "---\ninclusion: FILEMATCH\n---\n# Doc\n")
@@ -359,12 +515,12 @@ class TestInclusionMetadata:
     def test_free_text_metadata_is_redacted(self, fake_home):
         """``inclusion``/``fileMatchPattern`` are author-supplied text on the
         same never-round-tripped path as the description."""
-        leak = "AKIAIOSFODNN7EXAMPLE1234567890abcdefghij"
+        leak = github_classic(seed=31)
         entry = self._entry(
             fake_home,
             f"---\ninclusion: fileMatch\nfileMatchPattern: {leak}\n---\n# Doc\n",
         )
-        assert "AKIAIOSFODNN7EXAMPLE" not in entry["file_match_pattern"]
+        assert leak not in entry["file_match_pattern"]
 
     def test_free_text_metadata_is_capped(self, fake_home):
         entry = self._entry(
@@ -389,16 +545,39 @@ class TestKeyParsing:
         assert _split_key("workspace/team/style.md") == ("workspace", "team/style.md")
 
     @pytest.mark.parametrize("raw,expected", [
-        ("api standards", "api standards.md"),
-        ("API_Standards.md", "API_Standards.md"),
-        ("../../etc/passwd", "etc/passwd.md"),
-        ("nested/../thing", "nested/thing.md"),
-        ("bad;chars|here", "bad-chars-here.md"),
-        ("   ", ""),
-        ("/", ""),
+        *named_cases("test_safe_rel_name", "raw,expected", [
+            ("api standards", "api standards.md"),
+            ("API_Standards.md", "API_Standards.md"),
+            ("../../etc/passwd", "etc/passwd.md"),
+            ("nested/../thing", "nested/thing.md"),
+            ("bad;chars|here", "bad-chars-here.md"),
+            ("   ", ""),
+            ("/", ""),
+        ]),
+        *named_cases("test_segment_keeping_ascii_is_rewritten_as_before", "raw,expected", [
+            ("规范v2", "--v2.md"),
+            ("a.md.md", "a.md.md"),
+            ("x/.md", "x/.md"),
+            ("---", "---.md"),
+        ]),
     ])
     def test_safe_rel_name(self, raw, expected):
         assert _safe_rel_name(raw) == expected
+
+    def test_distinct_cjk_names_derive_distinct_hashed_keys(self):
+        first, second = _safe_rel_name("编码规范"), _safe_rel_name("测试规则")
+        assert first == f"{slug_hash_fallback('编码规范', 'steering')}.md"
+        assert second == f"{slug_hash_fallback('测试规则', 'steering')}.md"
+        assert first != second
+
+    def test_cjk_name_derives_the_same_key_every_time(self):
+        assert _safe_rel_name("编码规范") == _safe_rel_name("编码规范")
+        assert _safe_rel_name("编码规范.md") == _safe_rel_name("编码规范")
+
+    def test_nested_path_hashes_only_the_erased_segment(self):
+        hashed = slug_hash_fallback("编码规范", "steering")
+        assert _safe_rel_name("team/编码规范") == f"team/{hashed}.md"
+        assert _safe_rel_name("编码规范/style") == f"{hashed}/style.md"
 
 
 class TestResolution:
@@ -488,6 +667,7 @@ class TestLinkedEntries:
         entry = by_key["user/conventions.md"]
         assert entry["linked"] is True
         assert entry["editable"] is False
+        assert entry["readable"] is True
         # The description comes from the TARGET's head, and the resolved
         # target travels with the entry (home collapsed to ``~``). Display
         # paths are OS-native, so fold the separator before comparing.
@@ -511,10 +691,107 @@ class TestLinkedEntries:
         assert [f["key"] for f in out["files"]] == []
         assert "nope" not in json.dumps(out)
 
-    def test_link_escaping_home_stays_hidden(self, fake_home, tmp_path):
-        outside = tmp_path / "outside.md"
+    def test_link_escaping_home_lists_by_name_only(self, fake_home, tmp_path):
+        """kiro-cli loads a link wherever it points, so the tab lists it.
+
+        The entry names the link and nothing about its target: no target path,
+        size or head metadata, and ``readable`` is False.
+        """
+        outside = tmp_path / "workplace" / "outside.md"
+        outside.parent.mkdir()
+        outside.write_text("# Outside heading\nbody-token-xyz\n", encoding="utf-8")
+        self._link(fake_home, "outside.md", outside)
+
+        out = list_steering_blocking(None)
+        assert [f["key"] for f in out["files"]] == ["user/outside.md"]
+        entry = out["files"][0]
+        assert entry["linked"] is True
+        assert entry["editable"] is False
+        assert entry["readable"] is False
+        assert entry["target"] == ""
+        assert entry["size"] == 0
+        assert entry["description"] == ""
+        dumped = json.dumps(out)
+        assert "Outside heading" not in dumped
+        assert "body-token-xyz" not in dumped
+        assert str(outside.parent) not in dumped
+
+    def test_a_refused_link_logs_its_reason_without_the_path(self, fake_home, tmp_path, caplog):
+        """The listing names the admission test a leaf link failed, never the path."""
+        outside = tmp_path / "workplace" / "outside.md"
+        outside.parent.mkdir()
+        outside.write_text("# Outside\n", encoding="utf-8")
+        (fake_home / "folder").mkdir()
+        self._link(fake_home, "outside.md", outside)
+        self._link(fake_home, "folder.md", fake_home / "folder")
+
+        with caplog.at_level(logging.DEBUG, logger=steering_mod.logger.name):
+            out = list_steering_blocking(None)
+
+        assert [f["key"] for f in out["files"]] == ["user/outside.md"]
+        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("steering")]
+        assert sorted(lines) == [
+            "steering document not admitted: reason=not_a_file",
+            "steering document not admitted: reason=outside_base",
+        ]
+
+    def test_link_escaping_home_never_opens_or_stats_target(
+        self, fake_home, tmp_path, monkeypatch
+    ):
+        """The outside target is judged from its resolved path, never touched."""
+        outside = tmp_path / "workplace" / "outside.md"
+        outside.parent.mkdir()
         outside.write_text("# Outside\n", encoding="utf-8")
         self._link(fake_home, "outside.md", outside)
+        touched: list[str] = []
+        real_stat = Path.stat
+        real_open = os.open
+
+        def spy_stat(self, *args, **kwargs):
+            if Path(self) == outside:
+                touched.append("stat")
+            return real_stat(self, *args, **kwargs)
+
+        def spy_open(path, *args, **kwargs):
+            if Path(path) == outside:
+                touched.append("open")
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", spy_stat)
+        monkeypatch.setattr(os, "open", spy_open)
+        assert [f["key"] for f in list_steering_blocking(None)["files"]] == ["user/outside.md"]
+        assert touched == []
+
+    def test_link_to_the_trust_base_itself_stays_hidden(self, fake_home):
+        """A link to $HOME is a directory inside the base, not an outside file."""
+        root = fake_home / ".kiro" / "steering"
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "home.md").symlink_to(fake_home, target_is_directory=True)
+        assert list_steering_blocking(None)["files"] == []
+
+    @pytest.mark.asyncio
+    async def test_read_endpoint_refuses_link_escaping_home(self, fake_home, tmp_path):
+        outside = tmp_path / "outside.md"
+        outside.write_text("# Outside\nbody-token-xyz\n", encoding="utf-8")
+        self._link(fake_home, "outside.md", outside)
+        async with TestClient(TestServer(_make_app(_state()))) as client:
+            resp = await client.get("/api/steering/user/outside.md")
+            assert resp.status == 404
+            assert "body-token-xyz" not in await resp.text()
+
+    def test_link_to_sensitive_target_outside_home_stays_hidden(
+        self, fake_home, tmp_path, monkeypatch
+    ):
+        secret = tmp_path / "vault" / "secret.md"
+        secret.parent.mkdir()
+        secret.write_text("key\n", encoding="utf-8")
+        self._link(fake_home, "innocent.md", secret)
+        real = steering_mod.is_sensitive_path
+        monkeypatch.setattr(
+            steering_mod,
+            "is_sensitive_path",
+            lambda p, *a, **k: Path(p) == secret.resolve() or real(p, *a, **k),
+        )
         assert list_steering_blocking(None)["files"] == []
 
     def test_dangling_link_stays_hidden(self, fake_home):
@@ -551,7 +828,7 @@ class TestLinkedEntries:
         # The target itself is also a plain listed document.
         assert by_key["workspace/shared/conventions.md"]["linked"] is False
 
-    def test_workspace_link_to_project_file_outside_root_stays_hidden(self, fake_home, tmp_path):
+    def test_workspace_link_to_project_file_outside_root_is_never_read(self, fake_home, tmp_path):
         """A repository-committed link must not read project files through steering.
 
         ``workspace`` has no session loader following links (kiro-cli reads the
@@ -567,12 +844,16 @@ class TestLinkedEntries:
         root.mkdir(parents=True)
         (root / "leak.md").symlink_to(env)
         out = list_steering_blocking(proj)
-        assert [f["key"] for f in out["files"]] == []
+        # Listed by name only: the target is outside the steering root, so its
+        # bytes, path and size never reach the response.
+        assert [(f["key"], f["readable"], f["target"]) for f in out["files"]] == [
+            ("workspace/leak.md", False, "")
+        ]
         assert "nope" not in json.dumps(out)
         assert resolve_steering_file("workspace/leak.md", proj, follow_links=True) is None
 
-    def test_workspace_link_escaping_project_stays_hidden(self, fake_home, tmp_path):
-        """A link out of the project entirely (into $HOME) is likewise hidden."""
+    def test_workspace_link_escaping_project_lists_by_name_only(self, fake_home, tmp_path):
+        """A link out of the project (into $HOME) is listed, never read."""
         notes = fake_home / ".config" / "notes.md"
         notes.parent.mkdir(parents=True)
         notes.write_text("home file a repo link must not reach\n", encoding="utf-8")
@@ -580,8 +861,11 @@ class TestLinkedEntries:
         root = proj / ".kiro" / "steering"
         root.mkdir(parents=True)
         (root / "notes.md").symlink_to(notes)
-        entries = list_steering_blocking(proj)["files"]
-        assert [f["key"] for f in entries] == []
+        out = list_steering_blocking(proj)
+        assert [f["key"] for f in out["files"]] == ["workspace/notes.md"]
+        entry = out["files"][0]
+        assert (entry["readable"], entry["editable"], entry["target"]) == (False, False, "")
+        assert "must not reach" not in json.dumps(out)
         assert resolve_steering_file("workspace/notes.md", proj, follow_links=True) is None
 
     @pytest.mark.asyncio
@@ -819,7 +1103,8 @@ class TestProjectStateReason:
 class TestRedaction:
     """Listing metadata is redacted; editor content deliberately is not."""
 
-    FAKE = "aws_secret_access_key=AKIAIOSFODNN7EXAMPLE1234567890abcdefghij"
+    SECRET = SAMPLE_AWS_SECRET
+    FAKE = f"aws_secret_access_key={SECRET}"
 
     @pytest.mark.asyncio
     async def test_listing_description_is_redacted(self, fake_home):
@@ -827,7 +1112,7 @@ class TestRedaction:
         async with TestClient(TestServer(_make_app(_state()))) as client:
             data = await (await client.get("/api/steering")).json()
         desc = data["files"][0]["description"]
-        assert "AKIAIOSFODNN7EXAMPLE" not in desc
+        assert self.SECRET not in desc
 
     @pytest.mark.asyncio
     async def test_detail_content_is_verbatim(self, fake_home):
@@ -915,6 +1200,17 @@ class TestReadEndpoint:
         assert err is not None
         assert "aws_secret_access_key" not in content
 
+    def test_the_editor_read_drops_a_byte_order_mark(self, fake_home):
+        """The editor gets text without the mark, so a mode edit finds the fence."""
+        from kiro_crew.dashboard.handlers import steering as mod
+
+        path = fake_home / ".kiro" / "steering" / "a.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xef\xbb\xbf---\ninclusion: manual\n---\n# Doc\n")
+        content, _display, err = mod._resolve_and_read_blocking("user/a.md", None)
+        assert err is None
+        assert content == "---\ninclusion: manual\n---\n# Doc\n"
+
     @pytest.mark.asyncio
     async def test_growth_past_cap_mid_read_is_413_not_500(self, fake_home, monkeypatch):
         """The helper raises FileTooLargeError if the file grows after the lstat."""
@@ -957,7 +1253,7 @@ class TestReadEndpoint:
             assert resp.status == 404
             body = await resp.json()
         # Same body an unknown key answers.
-        assert body == {"error": "not found"}
+        assert body == {"error": "not found", "code": "steering_not_found"}
         reads = [
             c
             for c in sel_mock.log_tool_invocation.call_args_list
@@ -1014,6 +1310,22 @@ class TestCreateEndpoint:
         async with TestClient(TestServer(_make_app(_state()))) as client:
             resp = await client.post("/api/steering", json={"name": "dup.md", "content": "x"})
             assert resp.status == 409
+
+    @pytest.mark.asyncio
+    async def test_two_cjk_names_both_create(self, fake_home):
+        async with TestClient(TestServer(_make_app(_state()))) as client:
+            first = await client.post(
+                "/api/steering", json={"name": "编码规范", "content": "# a", "source": "user"}
+            )
+            second = await client.post(
+                "/api/steering", json={"name": "测试规则", "content": "# b", "source": "user"}
+            )
+            assert (first.status, second.status) == (200, 200)
+            keys = [(await first.json())["key"], (await second.json())["key"]]
+        assert keys[0] != keys[1]
+        root = fake_home / ".kiro" / "steering"
+        assert (root / keys[0].removeprefix("user/")).read_text() == "# a"
+        assert (root / keys[1].removeprefix("user/")).read_text() == "# b"
 
     @pytest.mark.asyncio
     async def test_traversal_name_is_confined_to_root(self, fake_home):
@@ -1235,6 +1547,7 @@ class TestUpdateDeleteEndpoints:
             assert captured["source_bytes"] == b"original\n"
         else:  # pragma: no cover - exercised on Windows CI only
             assert kwargs["preserve_access_control_from"] is None
+        assert kwargs["preserve_windows_dacl"] is True
         # Additive to the permission-bit carry, not a replacement.
         assert kwargs["newline"] == ""
         assert kwargs["fsync"] is True
@@ -1376,6 +1689,18 @@ class TestDeclarationEdit:
             data = await resp.json()
         assert resp.status == 400
         assert data["code"] == "steering_field_unrepresentable"
+
+    @pytest.mark.asyncio
+    async def test_clearing_a_mode_that_would_change_another_field_is_refused(self, fake_home):
+        root = fake_home / ".kiro" / "steering"
+        body = "---\ndescription: |-\n  Ship.\ninclusion: manual\n  # note\n---\n# Doc\n"
+        _write_steering(root, "doc.md", body)
+        async with TestClient(TestServer(_make_app(_state()))) as client:
+            resp = await self._put(client, {"content": body, "inclusion": ""})
+            data = await resp.json()
+        assert resp.status == 400
+        assert data["code"] == "steering_edit_changes_other_field"
+        assert (root / "doc.md").read_text() == body
 
     @pytest.mark.asyncio
     async def test_content_only_put_leaves_front_matter_alone(self, fake_home):

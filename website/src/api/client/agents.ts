@@ -7,7 +7,58 @@
 
 import type { KiroCrewAgent } from '../../components/AgentSelector'
 import type { ProjectionsBlock } from '../../state/memberProjectionTypes'
+import type { ChatSlot, PublicPrincipal } from '../../types'
+import { activeLocale } from '../../i18n/format'
+import { agentPath, needsProxySafePath } from '../agentPath'
+import { toApiError } from '../apiError'
+import { isOwnerOnlyRefusal } from '../crewApiError'
 import type { ClientTransport } from './transport'
+
+/** The profile card's Export toggles (rfc-crewmate-share.md §5.3). */
+export interface CrewmateExportChoices {
+  rules: boolean
+  goals: boolean
+  crons: boolean
+  /** Skill folders to carry; every one that passes when absent. */
+  skills?: string[]
+  /** The lessons editor's text; null while the toggle is off. */
+  lessons?: string | null
+  /** The fingerprint of the preview the owner confirmed; the server refuses (409) a
+   *  file whose content no longer matches it. */
+  confirm?: string
+}
+
+/** What `POST /api/members/{slug}/export` with `preview: true` answers: every part
+ *  the file holds, in full, and every part it leaves out with the reason. */
+export interface CrewmateExportPreview {
+  name: string
+  filename: string
+  description: string
+  model: string
+  reasoning_effort: string
+  /** A `builtin:` template id, or '' (left_out says when a custom page stays home). */
+  dashboard: string
+  avatar: '' | 'image' | 'ghost'
+  avatar_digest: string
+  rules: string | null
+  goals: { longTerm: string; keyResults: { text: string; target: string }[] } | null
+  crons: { name: string; cron_expr: string; message?: string; timezone?: string; script?: string; source?: string }[]
+  skills: { name: string; lessons: boolean; files: Record<string, string> }[]
+  mcp_servers: { server: string; placeholders: string[] }[]
+  /** False until the per-mate config lands: MCP servers are listed, not carried. */
+  mcp_in_file: boolean
+  left_out: { kind: string; name: string; reason: string }[]
+  /** Digest of everything above, echoed back as `confirm` on the download. */
+  fingerprint: string
+}
+
+/** One held limit of a Bot, as `GET /api/members/{slug}/held-limits` answers it.
+ *  `text` is stored text; `capability` names what it covers (`*`: every action,
+ *  `none`: a hook that does not run on its worker). */
+export interface MemberHeldLimit {
+  text: string
+  capability: string
+}
 
 /** One row of GET /api/members — a global crew as a Crew Members roster entry.
  *  Crew-record fields (kiro_agent, workspace, memory_store, model, …) are
@@ -23,6 +74,12 @@ export interface MemberRosterRow {
   slot_key: string
   /** O(1) liveness: the bound slot is mid-turn right now. */
   running: boolean
+  /** Shared Crew: the people who have written in the DM thread, creator first,
+   *  read from the live slot (`shared_crew.participants`). Absent on a relay
+   *  teammate's roster, which masks the owner's thread. */
+  participants?: PublicPrincipal[]
+  /** How many people the gateway's capped `participants` list dropped. */
+  participants_dropped?: number
   /** Epoch seconds of the DM transcript's last write; 0 = never talked. */
   last_active_ts?: number
   last_message?: string
@@ -35,6 +92,14 @@ export interface MemberRosterRow {
    *  the newest event is not a stop, and absent again once a newer
    *  conversational row lands. */
   last_message_stopped?: boolean
+  /** The Bot is paused from its Profile card: its thread is a paused root
+   *  (the conductor mode pause record). Omitted (not `false`) otherwise. */
+  paused?: boolean
+  /** The agent file this bot runs on is gone (its package was uninstalled, or
+   *  the file was deleted), so its chats and schedules fail until the file is
+   *  back. The row is kept, because the bot still holds its memory and chats;
+   *  the page marks it and offers Delete bot. Omitted (not `false`) otherwise. */
+  agent_missing?: boolean
   kiro_agent?: string
   workspace?: string
   memory_store?: string
@@ -49,6 +114,17 @@ export interface MemberRosterRow {
   worker_model?: string
   /** Same for the reasoning effort; '' = the crewmate's own level. */
   worker_reasoning_effort?: string
+  /** How many worker sessions this Bot may have open at once: 1-32, or 0 (the
+   *  default) for no limit. Only the owner sets it; the session verbs refuse past it. */
+  max_workers?: number
+  /** The crewmate's "Auto-compact at", in percent; 0 inherits the global
+   *  `session.autocompact_pct`. A thread's own override still wins. */
+  autocompact_pct?: number
+  /** Workers can conduct (default off): each worker this Bot's thread opens may
+   *  split its task and open further workers of this Bot. Only the owner sets it,
+   *  on the Profile tab or through `PUT /api/agents/{name}`. Absent on an older
+   *  gateway: read it as off. */
+  worker_conducts?: boolean
   /** Optional presentation label shown in place of `name`. `name` stays the
    *  identity every per-member route and binding is keyed on. */
   display_name?: string
@@ -56,11 +132,37 @@ export interface MemberRosterRow {
    *  the crew manager), 'builtin', or 'package' (agent-sync-installed; the
    *  legacy 'aim' spelling and any unknown value collapse to this). */
   source?: 'kirocrew' | 'builtin' | 'package' | string
-  /** User's favourite mark; toggled via PUT /api/agents/{name}. */
+  /** User's favourite mark; toggled via PUT /api/agents/{name}. A starred
+   *  crewmate is also a row in the left dock. */
   starred?: boolean
-  /** Created on the dashboard: `source` is `kirocrew` AND the record carries
-   *  a member id. Listed on the roster unasked. Absent on an older gateway. */
+  /** The starred crewmate's place in the left dock: 1 is the top, 0 is not
+   *  placed yet (sorts last). Written by dragging a dock row. Absent on an
+   *  older gateway. */
+  star_order?: number
+  /** Preview, off by default: whether a Dashboard-tab button may send its reply
+   *  in one click. Absent on an older gateway, which has no such switch, or when
+   *  the crewmate never opted in: read it as off. */
+  dashboard_card_send?: boolean
+  /** Whether the sessions this Bot's thread opens also show in the person's
+   *  Sessions list while `dashboard.show_bot_sessions_in_list` is off (which lists
+   *  every Bot's). Off by default; absent reads as off. */
+  show_sessions_in_list?: boolean
+  /** Whether the config saves a member id for this row; a legacy built-in binding has none. */
+  has_member_id?: boolean
+  /** The prompts the Bot's empty chat offers as buttons: up to four lines of at most
+   *  120 characters, already checked by the gateway. Absent on an older gateway. */
+  starters?: string[]
+  /** The person created this crewmate (the Crewmates page's create, or an
+   *  approved `crewmate.create` / `crewmate.import` card): `source` is
+   *  `kirocrew` AND the record carries a member id. Never true for the reserved
+   *  `default` member. Listed on the roster even with an empty chat. Absent on
+   *  an older gateway. */
   dashboard_created?: boolean
+  /** The reserved `default` row only: its DM thread holds a message the person
+   *  sent (not a welcome, a scheduled run, an auto-nudge or a relayed
+   *  `session_send`). The roster lists `default` only when this is true.
+   *  Absent on every other row and on an older gateway. */
+  has_user_dm_message?: boolean
   /** The Crewmates-page DM thread holds at least one message (a live slot's
    *  unflushed rows included). Listed on the roster unasked. Absent on an
    *  older gateway. */
@@ -74,6 +176,12 @@ export interface MemberRosterRow {
    *  it created Mate). Absent or false = never owed; the Crewmates page then
    *  treats Mate as already seen. */
   welcome_owed?: boolean
+  /** The crewmate holds at least one goal (its goal record, `GET
+   *  /api/members/{slug}/goals`). Absent on an older gateway. */
+  has_goal?: boolean
+  /** The crewmate's heartbeat is on: it wakes on its own schedule to move its
+   *  goals forward, so it is on watch. Absent on an older gateway. */
+  heartbeat_on?: boolean
   /** Baseline projections (roster/activity/wake/driving) at a known seq, fed
    *  to the per-member projection store so the page renders from pushed
    *  frames. Absent on an older gateway that predates the event log. */
@@ -82,29 +190,66 @@ export interface MemberRosterRow {
 }
 
 /** One entry of GET /api/members/{slug}/activity — a recorded engagement.
- *  `via` distinguishes a session the user opened with the member ('chat')
- *  from an orchestrator routing decision ('select_crew'); the latter records
- *  intent, not a run. */
+ *  `via` distinguishes a session the user opened with the member ('chat'),
+ *  an orchestrator routing decision ('select_crew', intent, not a run), a
+ *  delegated `spawn_run(crew=...)` run ('spawn') and a run an app's own runner
+ *  made (that app's id). */
+/** `GET /api/agents/resolved-model`: what a new session on a crew runs. The
+ *  harness fields come only for the owner and only for a configured crew: the
+ *  crewmate's pin is read here and nowhere else (`GET /api/agents` leaves it out). */
+export interface AgentResolvedModel {
+  model: string
+  agent: string
+  kiro_agent: string
+  pinned: boolean
+  /** `model` is the agent's own: its crew pin, its template setting or its template file's `model`. */
+  agent_model?: boolean
+  reasoning_effort: string
+  effort_pinned: boolean
+  /** The stored pin in the config spelling (`kiro`, `kas`, ...); `''` inherits. */
+  acp_backend?: string
+  /** What clearing the pin would run on (the install's member harness), same spelling. */
+  inherited_harness?: string
+  /** Where `inherited_harness` comes from: `legacy` (`agent.member_acp_backend`), `settings` (`agent.acp_backend`), `fallback` (KAS, because Crew bots cannot run on `settings_harness`), or `worker_spec` (KAS, because `settings_harness` cannot carry this Crew bot's worker tool limits, hooks, permissions or toolsSettings). */
+  inherited_source?: 'legacy' | 'settings' | 'fallback' | 'worker_spec'
+  /** Harnesses a pin to which runs the Bot on KAS (config spelling); its models are KAS's. */
+  kas_pin_harnesses?: string[]
+  /** Where a pin in `kas_pin_harnesses` runs (config spelling): `kas`, or the floor when policy denies KAS. */
+  kas_pin_landing?: string
+  /** `agent.acp_backend` in the config spelling, which a fallback names. */
+  settings_harness?: string
+  /** What the crewmate's chat runs on, same spelling; `''` when the pin cannot start. */
+  harness?: string
+  /** The model a crew with a `member_id` starts its DM on (`''` when the harness picks); absent otherwise. */
+  harness_model?: string
+  /** Why the pinned harness cannot start, when it cannot. */
+  harness_error?: string
+  /** The harnesses a crewmate may be pinned to here: selectable on this gateway
+   *  and crewmate-capable (`crewmate_harness.crewmate_harnesses`). A save takes
+   *  only these, so the picker offers exactly this list and never its own. */
+  harnesses?: string[]
+  /** The harnesses a crewmate's worker sessions can run on. */
+  worker_harnesses?: string[]
+  /** The harness whose own model list the editor offers, when it is not the configured one. */
+  models_backend?: string
+  /** The id that harness serves the pin as (`''` for none); absent until a session advertises. */
+  pin_served_as?: string
+  /** Whether a pair-id harness's build takes an effort pin; `null` until a live session answers. */
+  effort_supported?: boolean | null
+  /** The levels that build takes, when it answered. */
+  effort_levels?: string[]
+}
+
 export interface MemberActivityEntry {
   /** Epoch seconds (UTC) the engagement was recorded. */
   ts: number
-  via: 'chat' | 'select_crew' | string
+  via: 'chat' | 'select_crew' | 'spawn' | string
   project?: string
 }
 
 /** One team of crewmates (GET /api/teams). `members` are exact crew NAMES in
  *  the user's order; a crewmate is on at most one team, which the store
  *  enforces on every write. */
-/** GET /api/members/{slug}/recap: the work a crewmate holds, for its cold-start
- *  welcome. Goals still open (in its thread or a recent session), then the
- *  newest other sessions that ran as it. */
-export interface MemberRecap {
-  slug: string
-  member: string
-  paused: { goal: string; next: string }[]
-  recent: { title: string; ts: number }[]
-}
-
 /** One key result: how the crewmate will know its goal is reached. */
 export interface GoalKeyResult {
   id: string
@@ -131,7 +276,10 @@ export interface MemberGoal {
   updated_by: 'user' | 'crewmate' | null
 }
 
-/** The check-in switches and their shared timing. weekday: 0 = Sunday. */
+/** The check-in switches and their shared timing. weekday: 0 = Sunday.
+ *  The heartbeat runs every `interval` minutes (30, 60, 120 or 240; 60 by default), not at `time`,
+ *  and only in its active hours: whole hours from `active_from` (0-23) up to, not including,
+ *  `active_to` (1-24); 0 and 24, the default, are the whole day. */
 export interface GoalSchedules {
   time: string
   timezone: string
@@ -140,6 +288,10 @@ export interface GoalSchedules {
   weekday: number
   monthly: boolean
   month_day: number
+  heartbeat: boolean
+  interval: number
+  active_from: number
+  active_to: number
 }
 
 /** A saved weekly report or monthly review (an artifact). */
@@ -149,6 +301,13 @@ export interface GoalReport {
   title: string
   at: number
 }
+
+/** What the Bot's work used, summed once per worker session from the metered
+ *  charges. `partial` means the total is a lower bound. */
+export type GoalSpend =
+  | { status: 'reported'; credits: number; partial: boolean }
+  | { status: 'not_reported'; partial: boolean }
+  | { status: 'pending' }
 
 /** GET /api/members/{slug}/goals: the crewmate's goal record. */
 export interface MemberGoals {
@@ -165,12 +324,49 @@ export interface MemberGoals {
   removed_goal: { id: string; text: string; at: number } | null
   /** The goal a write added or changed (write answers only). */
   goal_id?: string
+  /** Each control character, joiner or bidi control a goal or milestone save took out
+   *  of the text as typed, by code point (`U+200D`; write answers only, absent when none). */
+  dropped_characters?: string[]
+  /** The credits the Bot's work used (GET only; a write answer omits it). `null`
+   *  when the gateway could not read it, `pending` while it is read the first time. */
+  spend?: GoalSpend | null
   limits: {
     goal_text_max_chars: number
     key_result_text_max_chars: number
     key_result_value_max_chars: number
     key_result_reading_max_chars: number
   }
+}
+
+/** The periods the Usage card offers, in days (1 is today). */
+export type UsagePeriod = 1 | 7 | 30
+
+/** What the Bot's chat and the sessions doing its tasks used over a period. A
+ *  `null` figure was not reported by any harness that ran; `partial` means some
+ *  worker sessions may be missing, so each figure is a lower bound. `last_used`
+ *  is the newest counted row's time (UTC ISO), `null` when none counts. */
+export type MemberUsage =
+  | {
+    status: 'reported'
+    partial: boolean
+    credits: number | null
+    cost: number | null
+    model_calls: number | null
+    input_tokens: number | null
+    output_tokens: number | null
+    last_used: string | null
+    /** What each model the counted rows name used, credit models first; `''` is a
+     *  blank model, and a `null` figure is Not reported, as in the totals. */
+    models: { model: string; credits: number | null; cost: number | null }[]
+  }
+  | { status: 'pending' }
+
+/** GET /api/members/{slug}/usage: `usage` is `null` when there is nothing to show. */
+export interface MemberUsageAnswer {
+  slug: string
+  member: string
+  days: UsagePeriod
+  usage: MemberUsage | null
 }
 
 export interface CrewTeam {
@@ -217,8 +413,6 @@ export interface DashboardRead {
    *  to a different package. Absent where no package is bound, which is every root
    *  session today: only a crewmate carries a binding. */
   dashboard?: string
-  /** The person's layout lock: while true the crewmate cannot apply or roll back a page. */
-  structure_locked?: boolean
   /** Set on a `preview` read: this body is the staged page, not the record. */
   preview?: boolean
   /** Set on a `preview` read: which staged page this is. Keep sends it back. */
@@ -239,7 +433,7 @@ export interface DashboardManifest {
   fields: Record<string, DashboardFieldSpec>
 }
 
-export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
+export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembers, sessionKeyHeader: _sk }: ClientTransport) {
   const crew = {
     // Agents
     agentsInstalled: () => fetch('/api/agents/installed').then(j),
@@ -260,6 +454,16 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
     // vice versa). May reject with origin_missing / stale_binding / not_a_private_copy
     // / ambiguous_template_name / rebind_failed.
     agentReset: (name: string, crew: string) => fetch('/api/agents/detail/' + encodeURIComponent(name) + '/reset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ crew }) }).then(j),
+    // Settings > Developer: mount one opt-in managed set (`kirocrew-dashboard`,
+    // `kirocrew-debug`) on the default agent through the mount-only record. The body
+    // names no entry and the request carries no card: the gateway builds the managed
+    // launch line and records it under its own Settings card id
+    // (`handlers/template_server_request.py`). Rejects 409 `already_added` when the
+    // record already holds the server.
+    defaultMcpSetAdd: (server: string) => fetch('/api/agents/detail/kirocrew/mcp-additions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ server, mount_only: true }) }).then(j) as Promise<{ sessions_reset?: number }>,
+    // Its counterpart: delete the server's mount-only record on the default agent,
+    // whichever card recorded it. Rejects 409 `not_found` when there is none.
+    defaultMcpSetRemove: (server: string) => fetch('/api/agents/detail/kirocrew/mcp-additions/' + encodeURIComponent(server), { method: 'DELETE' }).then(j) as Promise<{ sessions_reset?: number }>,
     // Kiro Crew agents
     // sessionKey identifies the CHAT SLOT whose project scope applies. The
     // server resolves project-local agents through
@@ -274,18 +478,23 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
       }).then(j),
     /** The model a new session on this Kiro Crew agent would run on. Empty
      *  `agent` resolves the configured default agent; `app` adds the owning
-     *  app's own model setting. */
-    agentResolvedModel: (agent: string, app?: string) =>
+     *  app's own model setting. `kind` is the namespace a chat was stamped in
+     *  (its `agent_kind`), so a template chat named like a Bot is answered for
+     *  the template; omitted, a Bot's name resolves to the Bot. */
+    agentResolvedModel: (agent: string, app?: string, kind?: ChatSlot['agent_kind']) =>
       fetch('/api/agents/resolved-model?agent=' + encodeURIComponent(agent)
-        + (app ? '&app=' + encodeURIComponent(app) : '')).then(j),
+        + (app ? '&app=' + encodeURIComponent(app) : '')
+        + (kind ? '&kind=' + encodeURIComponent(kind) : '')).then(j) as Promise<AgentResolvedModel>,
     /** Execution choices for a chat: configured members AND installed shared
      *  templates, each row tagged with its `selection_kind`. Read-only -- unlike
      *  the sync route it enrols nothing and allocates no member memory, so
      *  every picker can call it without side effects. Same `X-Session-Key`
      *  scoping as `kirocrewAgents`: project templates come from THIS chat's
-     *  project, never from another open pane's. */
-    agentCatalog: (sessionKey?: string) =>
-      fetch('/api/agents/catalog', {
+     *  project, never from another open pane's. With no chat to name,
+     *  `projectPath` names the directory instead (the folder settings modal);
+     *  the server honours it for the owner only. */
+    agentCatalog: (sessionKey?: string, projectPath?: string) =>
+      fetch('/api/agents/catalog' + (projectPath ? '?project_path=' + encodeURIComponent(projectPath) : ''), {
         headers: sessionKey ? { 'X-Session-Key': sessionKey } : { ..._sk },
       }).then(j) as Promise<{
         agents: KiroCrewAgent[]
@@ -296,6 +505,10 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
         markdown_refused_backends?: string[]
         /** The harnesses that load a markdown agent spec. */
         markdown_spec_backends?: string[]
+        /** The conductor Crew Mode runs (`agent.crew_mode_agent`). */
+        crew_mode_agent?: string
+        /** Every conductor template; a normal chat's picker leaves these out. */
+        conductor_agents?: string[]
       }>,
     /** `extra` carries per-request headers (a guided create's `X-Guide-*`);
      *  it rides THIS request only, never the shared transport. */
@@ -303,8 +516,16 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
       (extra ? post('/api/agents', body, undefined, extra) : post('/api/agents', body)).then(j),
     // Crew Members page — roster of GLOBAL crews with DM-thread binding and the
     // cheap live-status fields the backend can answer without IO (richer live
-    // detail rides the already-subscribed WS `slots` frames).
-    members: () => fetch('/api/members').then(j) as Promise<{ members: MemberRosterRow[] }>,
+    // detail rides the already-subscribed WS `slots` frames). A non-owner's 403
+    // `owner_only` still throws but is not journaled (see `jMembers` in client.ts).
+    // Read through the Crew API Owner route; `GET /api/members` serves the same body.
+    // A relay teammate is not the owner, so the Owner route refuses them `owner_only`;
+    // `/api/members` still serves them the narrowed roster, so that refusal falls back
+    // to it. A non-owner dashboard user gets `owner_only` from both, as before.
+    members: () =>
+      fetch('/v1/crew/owner/bots')
+        .then(async (r) => ((await isOwnerOnlyRefusal(r)) ? fetch('/api/members') : r))
+        .then(jMembers) as Promise<{ members: MemberRosterRow[] }>,
     // Idempotent get-or-create of a member's pinned DM thread. Member slots are
     // born ONLY through this route (the generic slot-create endpoint refuses
     // mode="member"), so this is also the only place a member slot key comes from.
@@ -314,8 +535,11 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
     // turn only on the empty pinned thread of Mate or of a crewmate whose
     // create asked for it (`first_greeting`), at most once
     // ever, and answers every other case with the outcome that declined it.
+    // `X-UI-Lang` is the language this tab renders: the greeting has no user
+    // text to follow, so on a "follow the browser" install it is the only
+    // language the server can write the welcome in.
     memberGreet: (slug: string) =>
-      post('/api/members/' + encodeURIComponent(slug) + '/greet').then(j) as Promise<{ outcome: string }>,
+      post('/api/members/' + encodeURIComponent(slug) + '/greet', undefined, undefined, { 'X-UI-Lang': activeLocale() }).then(j) as Promise<{ outcome: string }>,
     // Fresh start on a crewmate's pinned thread: stop any turn, then drop the
     // conversation so the next turn starts clean. Same slot key; the
     // transcript stays. `reset_at` is the server's time of the reset; `outcome`
@@ -326,6 +550,28 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
     // regardless) is what the user sees; only a reload loses it.
     memberFreshStart: (slug: string) =>
       post('/api/members/' + encodeURIComponent(slug) + '/fresh-start').then(j) as Promise<{ slot: string; reset_at: string; outcome: 'cleared' | 'queued'; reset_persisted: boolean }>,
+    // Export one crewmate as a .crewmate file (owner-only). The preview and the
+    // file come from one server-side plan, so the view lists what the file holds.
+    memberExportPreview: (slug: string, member: string, choices?: CrewmateExportChoices) =>
+      post('/api/members/' + encodeURIComponent(slug) + '/export', { member, ...choices, preview: true }).then(j) as Promise<CrewmateExportPreview>,
+    // One tool-less turn that drafts the lessons skill from the crewmate's own
+    // memory. The draft is only answered, never stored on the server.
+    memberExportLessonsDraft: (slug: string, member: string) =>
+      post('/api/members/' + encodeURIComponent(slug) + '/export/lessons-draft', { member }).then(j) as Promise<{ text: string }>,
+    memberExportFile: async (slug: string, member: string, choices: CrewmateExportChoices) => {
+      const r = await post('/api/members/' + encodeURIComponent(slug) + '/export', { member, ...choices })
+      if (!r.ok) throw await toApiError(r)
+      return r.blob()
+    },
+    // A Bot's held limits (owner or Shared Crew teammate): the limits its upgrade
+    // move could not apply as written, which make it ask a person first.
+    memberHeldLimits: (slug: string, member: string) =>
+      fetch(
+        '/api/members/' + encodeURIComponent(slug) + '/held-limits?member=' + encodeURIComponent(member),
+      ).then(j) as Promise<{ limits: MemberHeldLimit[]; kiro_cli: boolean }>,
+    // Ends every one of them, only while they are still `limits` (else 409).
+    memberHeldLimitsRelease: (slug: string, member: string, limits: MemberHeldLimit[]) =>
+      post('/api/members/' + encodeURIComponent(slug) + '/held-limits/release', { member, limits }).then(j) as Promise<{ released: MemberHeldLimit[] }>,
     // A member's recent activity pointers (real recorded signal only: session
     // participations and routing decisions). `member` is the exact crew name —
     // slugs are lossy, so the backend filters the shared log by exact name.
@@ -375,7 +621,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
       ).then(j) as Promise<DashboardRead | null>,
     // The person's Keep: install exactly the staged page the preview read named by
     // `staged_ms`. Owner-only, refused to an agent's internal-secret caller, 409
-    // `preview_changed` when another page was staged since, 423 `dashboard_locked`.
+    // `preview_changed` when another page was staged since.
     memberDashboardPreviewApply: (slug: string, member: string, stagedMs: number) =>
       post('/api/members/' + encodeURIComponent(slug) + '/dashboard/preview/apply?member=' + encodeURIComponent(member), { staged_ms: stagedMs })
         .then(j) as Promise<{ ok: boolean; instance_version: number; template_id: string }>,
@@ -385,11 +631,6 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
     memberDashboardPreviewDiscard: (slug: string, member: string, stagedMs: number) =>
       post('/api/members/' + encodeURIComponent(slug) + '/dashboard/preview/discard?member=' + encodeURIComponent(member), { staged_ms: stagedMs })
         .then(j) as Promise<{ ok: boolean }>,
-    // Set or clear that lock. Owner-only on the gateway, and refused to an agent's
-    // internal-secret caller: only the person, from the crewmate's Profile card, can move it.
-    memberDashboardLock: (slug: string, member: string, locked: boolean) =>
-      post('/api/members/' + encodeURIComponent(slug) + '/dashboard/lock?member=' + encodeURIComponent(member), { locked })
-        .then(j) as Promise<{ ok: boolean; structure_locked: boolean }>,
     // A ROOT session's own dynamic dashboard, the same body as `memberDashboard`.
     // Keyed by the slot: the gateway reads every field from that session's own work
     // ledger and crew log, and answers 404 `not_root_session` for a dispatched or
@@ -429,9 +670,8 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
         text: string
         /** Last-modified timestamp, or null when no notes file exists yet. */
         updated_ts: number | null
-        /** The text above was redacted on the way out (a secret-like string or an
-         *  exfiltration URL replaced by its placeholder); the panel says so above
-         *  the notes. */
+        /** The text above was redacted on the way out (a secret-like string
+         *  replaced by its placeholder); the panel says so above the notes. */
         redacted: boolean
         /** The file ran past the briefing cap, so the text above ends in the
          *  truncation marker instead of the tail; the panel says so above the
@@ -448,12 +688,14 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
         } | null
         truncated: boolean
       }>,
-    // The work a crewmate holds (open goals, recent sessions), read for its
-    // cold-start welcome. `member` is the exact crew name (slugs are lossy).
-    memberRecap: (slug: string, member: string) =>
+    // A Bot's own Soul (the editor's Soul section). Owner-only read and write;
+    // `member` is the exact Bot name (slugs are lossy). An empty `soul` clears it.
+    memberSoul: (slug: string, member: string) =>
       fetch(
-        '/api/members/' + encodeURIComponent(slug) + '/recap?member=' + encodeURIComponent(member),
-      ).then(j) as Promise<MemberRecap>,
+        '/api/members/' + encodeURIComponent(slug) + '/soul?member=' + encodeURIComponent(member),
+      ).then(j) as Promise<{ soul: string; voice: boolean; max_chars: number }>,
+    saveMemberSoul: (slug: string, member: string, soul: string, voice: boolean) =>
+      put('/api/members/' + encodeURIComponent(slug) + '/soul', { member, soul, voice }).then(j) as Promise<{ ok: boolean }>,
     // A crewmate's goals (the Goals tab). Every write is an owner action and
     // answers the whole record; `member` is the exact crew name (slugs are lossy).
     memberGoals: (() => {
@@ -476,6 +718,9 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
           post(base(slug) + '/key-results/' + encodeURIComponent(id) + '/restore', { member }).then(j) as Promise<MemberGoals>,
         setSchedules: (slug: string, member: string, changes: Partial<GoalSchedules>) =>
           put(base(slug) + '/schedules', { member, ...changes }).then(j) as Promise<MemberGoals>,
+        /** The Usage section's period sums (a read beside the goals GET, not under it). */
+        usage: (slug: string, member: string, days: UsagePeriod) =>
+          fetch('/api/members/' + encodeURIComponent(slug) + '/usage' + q(member) + '&days=' + days).then(j) as Promise<MemberUsageAnswer>,
       }
     })(),
     // Crewmate teams: a name plus an ordered member list, stored by the gateway
@@ -490,10 +735,17 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
         put('/api/teams/' + encodeURIComponent(id), body).then(j) as Promise<{ team: CrewTeam }>,
       remove: (id: string) => del('/api/teams/' + encodeURIComponent(id)).then(j) as Promise<{ ok: boolean }>,
     },
-    updateKirocrewAgent: (name: string, body: object) =>
-      put('/api/agents/' + encodeURIComponent(name), body).then(j),
-    deleteKirocrewAgent: (name: string) =>
-      del('/api/agents/' + encodeURIComponent(name)).then(j),
+    updateKirocrewAgent: (name: string, body: object) => {
+      // Names with characters that need URL encoding (e.g. spaces → %20) are
+      // sent via the body-form route PUT /api/agents so a path-normalising
+      // proxy cannot decode the path segment to an HTTP delimiter and return 502.
+      // Same predicate as the server's `agent_record_write`.
+      if (needsProxySafePath(name)) {
+        return put('/api/agents', { ...body, name }).then(j)
+      }
+      return put('/api/agents/' + encodeURIComponent(name), body).then(j)
+    },
+    deleteKirocrewAgent: (name: string) => del(agentPath(name)).then(j),
     /** Stage a crew's picture on the server (a `.pending` file only — the
      *  config PUT with `avatar: {kind:'image'}` is what promotes it live,
      *  keeping the editor's Apply→Save two-step a real commit point). */
@@ -539,7 +791,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, sessio
     uploadCrewAvatar: (name: string, file: Blob) => {
       const form = new FormData()
       form.append('file', file, 'avatar.png')
-      return fetch('/api/agents/' + encodeURIComponent(name) + '/avatar', {
+      return fetch(agentPath(name, '/avatar'), {
         method: 'POST',
         body: form,
       }).then(j) as Promise<{ ok?: boolean; staged?: boolean; token?: string; error?: string }>

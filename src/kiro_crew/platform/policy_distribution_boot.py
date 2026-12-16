@@ -17,10 +17,10 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
+from kiro_crew.asset_downloader import network_failure_cause
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance import (
     MIN_REFRESH_INTERVAL_SECS,
@@ -51,10 +51,14 @@ from kiro_crew.platform.policy_distribution_source import (
     POLICY_URL_ENV,
     FetchedPolicy,
     FetchRequest,
+    _assert_signed_in_unchanged,
     _body_digest,
     _fetcher_for,
+    _is_lts,
+    _source_identity,
     _split_url,
     cache_only,
+    host_pinned_source,
     request_headers,
     resolve_distribution,
 )
@@ -65,6 +69,31 @@ logger = logging.getLogger("kiro_crew.platform.policy_distribution")
 # ──────────────────────────────────────────────────────────────────────────
 # Parse + verify one fetched document
 # ──────────────────────────────────────────────────────────────────────────
+
+
+def _without_legacy_terminal_refusal(data: Dict[str, Any]) -> Dict[str, Any]:
+    """*data* with ``boot.allow_terminal`` dropped when an older translation wrote it.
+
+    The enterprise translation (``enterprise_policy_translate.BOOT``) does not state
+    ``allow_terminal``; translations before ``TRANSLATION_REVISION`` ``t3`` wrote
+    ``false``, which nothing enforced. So a translated document that states it is an
+    older build's cached copy, and reading the key as left out keeps the terminal those
+    hosts have today, offline included. Any other document applies as written.
+    shortcut: detected by content, not by the cache's revision, because the etag does
+    not reach this parse; if the translation ever states the key, make this
+    revision-aware.
+    """
+    from kiro_crew.platform.enterprise_policy_fetch import ISSUER_PREFIX
+
+    identity = data.get("identity")
+    issuer = identity.get("issuer") if isinstance(identity, dict) else None
+    boot = data.get("boot")
+    if not (isinstance(issuer, str) and issuer.startswith(ISSUER_PREFIX)):
+        return data
+    if not (isinstance(boot, dict) and "allow_terminal" in boot):
+        return data
+    trimmed = {key: value for key, value in boot.items() if key != "allow_terminal"}
+    return {**data, "boot": trimmed}
 
 
 def parse_distributed_policy(body: bytes, *, source: str) -> GovernanceCeiling:
@@ -101,7 +130,7 @@ def parse_distributed_policy(body: bytes, *, source: str) -> GovernanceCeiling:
         raise PlatformCompositionError(f"policy fetched from {label} is not a JSON object")
 
     state = _verify_policy_signature(data, source=label)
-    ceiling = parse_policy(data, signature_state=state)
+    ceiling = parse_policy(_without_legacy_terminal_refusal(data), signature_state=state)
     # Mandated provenance is enforced HERE as well as at the shared boot gate, so a
     # refused document never reaches the cache. The opt-in is ``require_policy_signature``
     # in the admission policy — the operator-controlled trust root that is on the
@@ -144,7 +173,9 @@ def load_distributed_policy(
 
     Order within the tier is cache-first-when-fresh, and that is a boot-latency
     decision as much as an availability one: a warm host must not make startup wait
-    on a network round trip it is about to make again in the background anyway.
+    on a network round trip it is about to make again in the background anyway. An
+    LTS build is the exception (:func:`_lts_boot_fetches_first`): its first load in a
+    signed-in process fetches, and the cache is only the outage fallback there.
 
     **This function is not called only at boot**, which is what the fetch window
     below exists for. ``load_security_policy`` is also re-run per app callback by
@@ -159,11 +190,12 @@ def load_distributed_policy(
         return None
 
     cached = read_cache()
+    fetch_first = _lts_boot_fetches_first()
     # A cache recorded against a DIFFERENT source is not this source's
     # last-known-good. Serving it would let a retired endpoint keep governing a
     # host that has been repointed — including a redirect made specifically to
     # replace a compromised source.
-    if cached is not None and cached.source_digest != _source_digest(dist.source):
+    if cached is not None and cached.source_digest != _source_digest(_source_identity(dist.source)):
         logger.info("the cached ceiling came from a different source; ignoring it after a repoint")
         cached = None
 
@@ -186,12 +218,14 @@ def load_distributed_policy(
     boot_only = dist.effective_refresh_interval() == 0 and central_ceiling_installed()
     fresh_enough = (
         cached is not None
+        and not fetch_first
         and (boot_only or cached.age_secs() < window)
         # Both declarations, tightest-wins: a bound set only in the published document
         # would otherwise be dropped at every restart, which is the case it exists for.
         and not _cache_is_too_old(dist, cached)
     )
     if fresh_enough and cached is not None:
+        _assert_signed_in_unchanged(dist.source, cached.body)
         try:
             ceiling = parse_distributed_policy(cached.body, source=dist.source)
             # Record it: a ceiling served from the cache is still a ceiling this tier
@@ -232,11 +266,27 @@ def load_distributed_policy(
         _unavailable(dist, reason)
         return None
 
-    outcome = _load_by_fetch(dist, cached)
+    outcome = _load_by_fetch(dist, cached, unconditional=fetch_first)
     if outcome.ceiling is not None:
         return outcome.ceiling
     _unavailable(dist, outcome.reason)  # raises under the fail-closed default
     return None
+
+
+def _lts_boot_fetches_first() -> bool:
+    """Must this load skip the cache shortcut and go to the control plane first?
+
+    True for the first load of a signed-in LTS process. On LTS the central policy is the
+    organisation's ceiling, but the cache sits in the account-writable data home and
+    nothing authenticates it, so a fresh copy there is not proof the control plane sent
+    it. The cache stays the fallback when the fetch fails, which keeps outage boots.
+    Later loads keep the shortcut, so the per-app-call re-read stays bounded.
+    """
+    if not _is_lts() or central_ceiling_installed():
+        return False
+    from kiro_crew.platform.enterprise_policy_fetch import pinned_scope
+
+    return bool(pinned_scope())
 
 
 def _load_cache_only(dist: PolicyDistribution) -> GovernanceCeiling:
@@ -252,6 +302,16 @@ def _load_cache_only(dist: PolicyDistribution) -> GovernanceCeiling:
     the failure is a disabled app rather than an unbounded one.
     """
     cached = read_cache()
+    if (
+        cached is not None
+        and _is_lts()
+        # The child's pin is its gateway's: it sees no sign-in of its own.
+        and cached.source_digest != _source_digest(_source_identity(dist.source))
+    ):
+        # An LTS build has exactly one source (RFC D2), so a cache recorded
+        # against any other address is not the fleet's ceiling, even for a child.
+        logger.info("the cached ceiling came from a different source; ignoring it")
+        cached = None
     if cached is None:
         raise PlatformCompositionError(
             "cache-only policy resolution found no cached ceiling. The gateway is "
@@ -323,16 +383,17 @@ def central_ceiling_installed() -> bool:
 
 
 def _env_pins_the_source() -> bool:
-    """Is the address coming from the environment rather than from a document?
+    """Is the address coming from the host (env, or an LTS build) rather than a document?
 
     When it is, a document's own ``distribution.source`` is already ignored:
     :func:`resolve_distribution` lets the environment win per setting, precisely so
     whatever provisions the host owns the address. So a declaration that differs is not a
     migration this host would follow, and refusing the document over it would break the
     ordinary canary — one host pinned elsewhere by env while the fleet publishes its
-    canonical address.
+    canonical address. An LTS build always pins: its source is a build-time
+    constant (RFC D2), so no document can move it.
     """
-    return bool(os.environ.get(POLICY_URL_ENV, "").strip())
+    return bool(host_pinned_source())
 
 
 def _declared_source(body: bytes) -> str:
@@ -415,8 +476,18 @@ def _fetch_window(dist: PolicyDistribution) -> int:
     return dist.effective_refresh_interval() or MIN_REFRESH_INTERVAL_SECS
 
 
-def _load_by_fetch(dist: PolicyDistribution, cached: Optional[CachedPolicy]) -> _LoadOutcome:
-    """Fetch, and on failure fall back to whatever the cache can still offer."""
+def _load_by_fetch(
+    dist: PolicyDistribution, cached: Optional[CachedPolicy], *, unconditional: bool = False
+) -> _LoadOutcome:
+    """Fetch, and on failure fall back to whatever the cache can still offer.
+
+    *unconditional* is the LTS boot fetch (:func:`_lts_boot_fetches_first`): the cache is
+    not trusted until the control plane confirms it, so its validators are not sent (an
+    "unchanged" answer would install the cached bytes) and a copy another process wrote
+    during the fetch is not adopted in place of what the control plane sent. *cached* is
+    still the outage fallback.
+    """
+    validators = None if unconditional else cached
     # Observed BEFORE the fetch, for the same reason and with the same ordering the live
     # refresh uses: the concurrent publish this guards against lands DURING the fetch, so a
     # snapshot taken afterwards already includes it. Boot is not exempt — a slow fetch of v2
@@ -425,7 +496,7 @@ def _load_by_fetch(dist: PolicyDistribution, cached: Optional[CachedPolicy]) -> 
     # the one code path where nothing is running yet to notice.
     expect_pair = _cache_pair(read_cache_meta())
     try:
-        fetched = fetch_once(dist, cached)
+        fetched = fetch_once(dist, validators)
     except PlatformCompositionError as exc:
         # A configuration error (unknown scheme, refused transport, an empty
         # document) is not transient. It must not be papered over by a cache,
@@ -442,14 +513,15 @@ def _load_by_fetch(dist: PolicyDistribution, cached: Optional[CachedPolicy]) -> 
         # ``_sanitize_detail``, not ``_redact_source``: the exception text is the
         # ENDPOINT's, and an error page or a proxy echoing the request can carry the
         # Authorization header back. Redacting only the configured source would print it.
+        why = network_failure_cause(exc) or exc
         reason = _sanitize_detail(
-            f"could not fetch the ceiling from {dist.source}: {exc}", dist.source
+            f"could not fetch the ceiling from {dist.source}: {why}", dist.source
         )
         logger.warning("%s", reason)
         return _LoadOutcome(ceiling=_from_cache_on_outage(dist, cached, reason), reason=reason)
 
     if fetched.not_modified:
-        if cached is None:
+        if validators is None or cached is None:
             # A fetcher answered "unchanged" against validators we never sent.
             # Treating that as success would adopt nothing at all.
             return _LoadOutcome(
@@ -460,6 +532,7 @@ def _load_by_fetch(dist: PolicyDistribution, cached: Optional[CachedPolicy]) -> 
         body, provenance = cached.body, "the re-validated cached copy"
     else:
         body, provenance = fetched.body, dist.source
+    _assert_signed_in_unchanged(dist.source, body)
 
     try:
         ceiling = parse_distributed_policy(body, source=dist.source)
@@ -536,12 +609,15 @@ def _load_by_fetch(dist: PolicyDistribution, cached: Optional[CachedPolicy]) -> 
     elif not fetched.not_modified:
         published = write_cache(
             body,
-            source=dist.source,
+            source=_source_identity(dist.source, body),
             etag=fetched.etag,
             last_modified=fetched.last_modified,
             expect_pair=expect_pair,
         )
-        if not published and _cache_pair(read_cache_meta()) != expect_pair:
+        # Not on the LTS boot fetch: there the winner is unauthenticated bytes on disk and
+        # the fetched body is what the control plane sent, so the winner is discarded below
+        # as a disagreeing cache and the refresher catches up with any newer publish.
+        if not published and not unconditional and _cache_pair(read_cache_meta()) != expect_pair:
             # The swap lost: another writer published while this fetch was in flight, and
             # what is on disk now may be NEWER than what we hold. Boot must install
             # something, and the right something is the winner — so adopt the cache rather
@@ -592,11 +668,12 @@ def _load_from_cached_winner(dist: PolicyDistribution, winner: CachedPolicy) -> 
         # winner was published by another process, and that process may have been configured
         # for a different source. Re-gating parse, migration and composition but not
         # provenance would let source B's ceiling govern a host pointed at source A.
-        if winner.source_digest != _source_digest(dist.source):
+        if winner.source_digest != _source_digest(_source_identity(dist.source)):
             raise PlatformCompositionError(
-                "it was cached against a different source, so it is not this host's "
-                "last-known-good"
+                "it was cached against a different source or sign-in, so it is not this "
+                "host's last-known-good"
             )
+        _assert_signed_in_unchanged(dist.source, winner.body)
         ceiling = parse_distributed_policy(winner.body, source=dist.source)
         migrated = _declared_source(winner.body)
         if migrated and migrated != dist.source and not _env_pins_the_source():
@@ -676,6 +753,11 @@ def _from_cache_on_outage(
     """
     if cached is None:
         return None
+    # Asked again here, after the fetch: the sign-in may have changed while it ran.
+    if cached.source_digest != _source_digest(_source_identity(dist.source)):
+        logger.error("the cached ceiling was read for another sign-in, and %s", reason)
+        return None
+    _assert_signed_in_unchanged(dist.source, cached.body)
     age = cached.age_secs()
     if _cache_is_too_old(dist, cached):
         logger.error(
@@ -714,6 +796,12 @@ def _unavailable(dist: PolicyDistribution, reason: str) -> None:
         )
         return None
     mark_governance_incident("failed_closed", "policy_distribution:unavailable")
+    if _is_lts():
+        # No local lever to suggest: an LTS build requires its central policy.
+        raise PlatformCompositionError(
+            f"this LTS build requires its central policy, and no ceiling could be "
+            f"established ({detail}). Refusing to start."
+        )
     raise PlatformCompositionError(
         f"central policy distribution is configured but no ceiling could be "
         f"established ({detail}). Refusing to run ungoverned. Set "

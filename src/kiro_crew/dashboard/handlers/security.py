@@ -1,12 +1,14 @@
-"""Denied-commands REST API — Settings > Security opt-out surface.
+"""Denied-commands REST API — Settings > Security denied-commands surface.
 
-The 6 CRUD endpoints let a user disable/enable individual built-in denied
-commands, disable them all at once, and add/remove their own patterns. Opt-out
-state lives in the KEYSTONE file ``<config_dir>/denied_commands.json`` (on
-``security._SENSITIVE_HOME_DIRS`` — the agent cannot read OR write it), NOT in
-the agent-readable ``config.json``. The file root IS the opt-out object:
+The 6 CRUD endpoints let a user turn individual built-in denied commands on and
+off, turn them all off at once, and add/edit/remove their own patterns. Every
+built-in rule ships off. The state lives in the KEYSTONE file
+``<config_dir>/denied_commands.json`` (on ``security._SENSITIVE_HOME_DIRS`` — the
+agent cannot read OR write it), NOT in the agent-readable ``config.json``. The
+file root IS the state object:
 
     {
+      "enabled_ids": ["<builtin-rule-id>", ...],
       "disable_all": false,
       "disabled_ids": ["<builtin-rule-id>", ...],
       "user_added": [{"id": "user-xxxx", "pattern": "rm -rf /tmp/mine",
@@ -15,15 +17,22 @@ the agent-readable ``config.json``. The file root IS the opt-out object:
 
 ``note`` is optional operator prose surfaced in the refusal when the rule fires,
 so the caller reads remediation instead of a raw regex. It is metadata only: it
-never participates in matching. Create-only, mirroring ``pattern`` — neither has
-an edit endpoint; you delete the rule and re-add it.
+never participates in matching. The PATCH edits ``pattern`` and ``note`` through
+the add's own checks, so an edit cannot store what an add refuses. Each
+``user_added`` row of the snapshot also carries ``capped``, computed and never
+stored: true when the matcher checks that pattern only within the first 2,000
+characters of a command.
 
 Mutations run under the shared config lock, write atomically (owner-only
 before the payload is published), and emit a SEL audit entry (``ok`` on
-success, ``denied`` on reject). Governance
-``commands``-scope pins force a built-in rule enabled even when the user disabled
-it or set disable-all (tightest-wins): a pinned rule cannot be turned off (409)
-and always counts as enabled in the snapshot.
+success, ``denied`` on reject). A built-in rule is on while its id is in
+``enabled_ids``, not in ``disabled_ids`` (an older file's opt-outs), and
+``disable_all`` is false. Governance ``commands``-scope pins force a built-in
+rule on even when the owner left it off, disabled it or set disable-all
+(tightest-wins): a pinned rule cannot be turned off (409). A ceiling pin holds
+for every session and counts as enabled in the snapshot; a pin from a profile
+alone holds only for sessions bound to it, so its row shows the owner's own
+choice and can still be turned on.
 
 All file I/O is offloaded to a thread executor (``build_denied_commands_snapshot_async``
 + ``_write_denied_state``) so the async handlers never block the gateway event
@@ -73,15 +82,38 @@ def _read_denied_data() -> dict:
 
     For the READ/snapshot path only — a corrupt file degrades to empty state so
     GET still renders. Mutations MUST use :func:`_read_denied_strict`. The file
-    root IS the opt-out object (``{disable_all, disabled_ids, user_added}``).
+    root IS the state object (``{enabled_ids, disable_all, disabled_ids, user_added}``).
+
+    The read retries the Windows sharing violation a concurrent
+    ``_write_denied_state`` replace causes (``loosening_provenance.read_regular_with_retry``), so a
+    reader that lands in that window gets the file, not ``{}``. The rule
+    toggle/delete pre-checks read through here off the event loop; folding that
+    transient into ``{}`` would answer 404 "unknown user rule" for a rule that
+    exists.
     """
-    path = denied_commands_path()
-    if not path.exists():
-        return {}
+    from kiro_crew.config import loosening_provenance
+    from kiro_crew.user_json import loads_user_json
+
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        # Shows what the gate enforces: where the sandbox seals this keystone, a
+        # tampered, deleted or unreadable file reads as the gateway-endorsed copy.
+        content = loosening_provenance.reconciled_bytes(
+            loosening_provenance.LEAF_DENIED_COMMANDS,
+            denied_commands_path(),
+            loosening_provenance.read_regular_with_retry,
+        )
+        if content is None:
+            return {}
+        loaded = loads_user_json(content.decode("utf-8"))
         return loaded if isinstance(loaded, dict) else {}
-    except (OSError, json.JSONDecodeError):
+    except OSError:
+        # A read that raises is not an empty file: show what the gate enforces,
+        # which keeps the last rules it read rather than dropping them.
+        logger.warning("denied_commands.json unreadable; showing the gate's state", exc_info=True)
+        from kiro_crew.hooks import load_denied_commands_state
+
+        return load_denied_commands_state()
+    except (UnicodeDecodeError, json.JSONDecodeError):
         logger.warning("denied_commands.json unreadable/corrupt; treating as empty", exc_info=True)
         return {}
 
@@ -89,14 +121,29 @@ def _read_denied_data() -> dict:
 def _read_denied_strict() -> dict:
     """Read denied_commands.json for a MUTATION: raise on corrupt, ``{}`` if absent."""
     path = denied_commands_path()
-    if not path.exists():
-        return {}
     try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
+        # Same sharing-violation retry as the tolerant reader: a transient
+        # Windows read contention is not a corrupt file. Mutate what the gate
+        # enforces, not a tampered file: where the namespace sandbox seals this
+        # keystone, a direct in-sandbox rewrite or delete reads as the
+        # gateway-endorsed copy, so this save cannot re-endorse it. See
+        # loosening_provenance.reconciled_bytes.
+        from kiro_crew.config import loosening_provenance
+
+        content = loosening_provenance.reconciled_bytes(
+            loosening_provenance.LEAF_DENIED_COMMANDS,
+            path,
+            loosening_provenance.read_regular_with_retry,
+        )
+        if content is None:
+            return {}
+        raw = content.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
         raise ConfigCorruptError(str(exc)) from exc
+    from kiro_crew.user_json import loads_user_json
+
     try:
-        loaded = json.loads(raw)
+        loaded = loads_user_json(raw)
     except json.JSONDecodeError as exc:
         raise ConfigCorruptError(f"denied_commands.json is not valid JSON: {exc}") from exc
     if not isinstance(loaded, dict):
@@ -108,7 +155,7 @@ def _denied_state(data: dict) -> dict:
     """Normalize the denied_commands.json object with defaults filled.
 
     Defensive against a hand-edited file (mirrors ``HooksConfig.from_dict``):
-    ``disabled_ids`` is filtered to non-empty strings so a malformed entry (e.g.
+    ``enabled_ids`` and ``disabled_ids`` are filtered to non-empty strings so a malformed entry (e.g.
     ``[{}]``) can't later raise ``TypeError: unhashable type: 'dict'`` when the
     snapshot builds ``set(...)``, and ``disable_all`` goes through
     ``_coerce_bool`` so a hand-typed ``"false"`` (truthy under plain ``bool()``)
@@ -122,8 +169,12 @@ def _denied_state(data: dict) -> dict:
     disabled_ids = denied.get("disabled_ids", [])
     if not isinstance(disabled_ids, list):
         disabled_ids = []
+    enabled_ids = denied.get("enabled_ids", [])
+    if not isinstance(enabled_ids, list):
+        enabled_ids = []
     user_added = denied.get("user_added", [])
     return {
+        "enabled_ids": [i for i in enabled_ids if isinstance(i, str) and i],
         "disable_all": _coerce_bool(denied.get("disable_all", False), default=False),
         "disabled_ids": [i for i in disabled_ids if isinstance(i, str) and i],
         "user_added": list(user_added) if isinstance(user_added, list) else [],
@@ -166,33 +217,80 @@ async def _pinned_ids_for_snapshot_async() -> set:
     return await _run_off_loop(pinned_builtin_command_ids_for_snapshot)
 
 
+def owner_turned_on(state: dict) -> frozenset[str]:
+    """The built-in rule ids the owner turned on in *state* (``_denied_state``'s result)."""
+    from kiro_crew.security import owner_enabled_rule_ids
+
+    return owner_enabled_rule_ids(state["enabled_ids"], state["disabled_ids"], state["disable_all"])
+
+
+def visible_rule_ids(pinned: "set[str] | frozenset[str]", on: frozenset[str]) -> set[str]:
+    """The ids to pass ``builtin_denied_rules`` so it lists every row the owner can act on.
+
+    A pin-only compatibility row is listed while a governance pin names it, and
+    also while the owner has it turned on (*on*, :func:`owner_turned_on`). The
+    resolver enforces that opt-in in every session, so the row must stay listed,
+    with a switch the owner can turn off, after the profile pin that first showed
+    it is removed.
+    """
+    from kiro_crew.security.denied_rules import PIN_ONLY_DENIED_RULES
+
+    return set(pinned) | {r.id for r in PIN_ONLY_DENIED_RULES if r.id in on}
+
+
+def profile_only_rule_ids(rules, state) -> set[str]:
+    """Ids of built-in rules the owner did not turn on that stay on only through a profile pin.
+
+    *rules* are snapshot rows and *state* is ``_denied_state``'s result. The gate
+    keeps a ceiling pin on for every session and a profile pin only for sessions
+    bound to that profile, so the snapshot marks a rule pinned only by a profile
+    with ``lock_reason`` ``profile``. Such a rule the owner did not turn on
+    (:func:`owner_turned_on`) is not enforced everywhere, and is in this set.
+    """
+    on = owner_turned_on(state)
+    return {
+        rid for r in rules if r.get("lock_reason") == "profile" and (rid := r.get("id")) not in on
+    }
+
+
 def build_denied_commands_snapshot() -> dict:
     """Compute the full snapshot returned by every endpoint.
 
-    ``enabled = pinned OR floor-enforced OR (not disable_all AND id not in
-    disabled_ids)``; ``governance_locked = len(pinned_builtin_command_ids()) > 0``;
+    ``enabled = floor-enforced OR pinned for every session OR (not disable_all
+    AND id in enabled_ids AND id not in disabled_ids)``, so a rule ships off;
+    ``governance_locked`` is true while any ceiling or profile pin exists;
     ``effective_count = #enabled builtins + #enabled user_added``.
 
     Each builtin carries an additive ``lock_reason`` discriminator so the UI can
     say WHY a rule is locked: ``"floor"`` (enforced by an always-on floor,
-    never opt-out-able), ``"policy"`` (governance-pinned), or ``None``
-    (freely toggleable). ``pinned`` keeps its existing governance-only meaning
-    for current consumers.
+    never opt-out-able), ``"policy"`` (pinned for every session: the ceiling,
+    or every pin-only row while a profile cannot load), ``"profile"`` (pinned
+    only by a governance profile, so enforced only for sessions bound to it: the
+    row shows the owner's own choice and the owner can turn it on, but not off),
+    or ``None`` (freely toggleable). ``pinned`` stays true for any governance
+    pin, ceiling or profile.
     """
     from kiro_crew.security import (
+        _DenyMatcher,
         builtin_denied_rules,
         floor_enforced_builtin_command_ids,
+        pinned_builtin_command_ids,
         pinned_builtin_command_ids_for_snapshot,
+        unloadable_profile_pin_ids,
     )
 
     state = _denied_state(_read_denied_data())
     disable_all = state["disable_all"]
-    disabled_ids = set(state["disabled_ids"])
+    on = owner_turned_on(state)
     # Snapshot is surface-agnostic → union pins across ALL profiles so a
-    # profile-pinned rule renders locked (never a no-op opt-out). The ENFORCEMENT
-    # gate uses the ctx-scoped pinned_builtin_command_ids + bound-profile plane,
-    # so this display-only union does not widen enforcement.
+    # profile-pinned rule is marked and its disable is refused (never a no-op
+    # opt-out). The ENFORCEMENT gate uses the ctx-scoped pinned_builtin_command_ids
+    # + bound-profile plane, so this display-only union does not widen enforcement.
     pinned = pinned_builtin_command_ids_for_snapshot()
+    # The pins the gate adds for EVERY session (resolve_effective_denied_regexes):
+    # the ceiling, plus every pin-only row while a profile cannot load. Only these
+    # render forced on; a pin from a profile alone holds just for bound sessions.
+    everywhere = (pinned_builtin_command_ids() | unloadable_profile_pin_ids()) & pinned
     floor_ids = floor_enforced_builtin_command_ids()
 
     builtins: list[dict] = []
@@ -201,7 +299,9 @@ def build_denied_commands_snapshot() -> dict:
     # carry source="edition" so a consumer can tell them apart, and they are
     # never pinned or floor-enforced: a governance pin resolves a pattern to a
     # rule id against the static catalog only, so a pin cannot name one.
-    catalog: list[tuple[dict, bool]] = [(r, False) for r in builtin_denied_rules()]
+    catalog: list[tuple[dict, bool]] = [
+        (r, False) for r in builtin_denied_rules(visible_rule_ids(pinned, on))
+    ]
     catalog += [
         (
             {
@@ -218,17 +318,20 @@ def build_denied_commands_snapshot() -> dict:
         rid = rule["id"]
         is_pinned = (not from_edition) and rid in pinned
         is_floor = (not from_edition) and rid in floor_ids
-        # Floor-enforced rules render forced-on even when the id somehow sits in
-        # disabled_ids (state persisted before the toggle rejected it): the floor
-        # consults no opt-out state, so honesty requires enabled=true.
-        enabled = is_pinned or is_floor or (not disable_all and rid not in disabled_ids)
+        # Floor-enforced rules render forced-on whatever the file says (an id in
+        # disabled_ids persisted before the toggle rejected it, or no enabled_ids):
+        # the floor consults no keystone state, so honesty requires enabled=true.
+        is_everywhere = is_pinned and rid in everywhere
+        enabled = is_everywhere or is_floor or rid in on
         # "floor" wins over "policy": the floor holds even if every governance
         # pin were removed, so it is the stronger (and always-true) reason.
         lock_reason: str | None
         if is_floor:
             lock_reason = "floor"
-        elif is_pinned:
+        elif is_everywhere:
             lock_reason = "policy"
+        elif is_pinned:
+            lock_reason = "profile"
         else:
             lock_reason = None
         builtins.append(
@@ -262,6 +365,10 @@ def build_denied_commands_snapshot() -> dict:
                 # key absent here is stored on disk but invisible to every
                 # endpoint, so the Settings row could never render the note.
                 "note": str(entry.get("note", "") or ""),
+                # The matcher's own engine choice, built uncached: a capped rule
+                # matches only within the first 2,000 characters of a command, so
+                # the row must not read as enforcing over the whole of it.
+                "capped": _DenyMatcher(str(entry.get("pattern", "")))._bounded,
             }
         )
 
@@ -302,13 +409,18 @@ async def _snapshot_response() -> web.Response:
     return web.json_response(await build_denied_commands_snapshot_async())
 
 
-async def _write_denied_state(mutate) -> dict:
+async def _write_denied_state(mutate, *, resolving_pending: bool = False) -> dict:
     """Read-modify-write the keystone ``denied_commands.json`` atomically.
 
     ``mutate(denied: dict) -> None`` edits the opt-out object (the file root) in
-    place. Runs under the shared config lock. Returns the updated object so the
-    caller can hot-reload the live HookManager.     The file is locked down to the
-    owner only on every write: 0600 on POSIX and an owner-only DACL on Windows.
+    place. Runs under the shared config lock and, from read to publish, the file's
+    cross-process sidecar lock (``denied_commands.json.lock``), so the gateway and
+    the ``kirocrew security ssh-ports`` CLI never lose each other's update. Returns
+    the updated object so the
+    caller can hot-reload the live HookManager. *resolving_pending* is True only for the
+    owner's Apply or Discard of a pending change; any other save of a pending file
+    raises ``PendingEditBlocksSave`` before anything is written. The file is locked
+    down to the owner only on every write: 0600 on POSIX and an owner-only DACL on Windows.
     The lockdown is applied to the temp file before any content reaches it, so
     the keystone never exists in a world-readable file.
 
@@ -316,21 +428,45 @@ async def _write_denied_state(mutate) -> dict:
     replace) runs in a thread executor so it never stalls the gateway event
     loop; the async config lock still serializes concurrent mutations.
     """
-    from kiro_crew.atomic_write import atomic_write
+    from kiro_crew.atomic_write import atomic_write, text_bytes
 
     path: Path = denied_commands_path()
 
     def _read_modify_write() -> dict:
+        from kiro_crew.config.loader_document import _config_write_lock, _lock_target
+
+        # The asyncio lock serializes one process only; the CLI writes this file from
+        # another, so the whole read-modify-publish holds the file's sidecar lock too.
+        with _config_write_lock(_lock_target(path)):
+            return _read_modify_write_locked()
+
+    def _read_modify_write_locked() -> dict:
+        from kiro_crew.config import loosening_provenance
+
+        if not resolving_pending:
+            # Before the read: a stale endorsed copy must not be published over an Apply.
+            loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_DENIED_COMMANDS)
         denied = _read_denied_strict()
         mutate(denied)
-        # atomic_write(..., restrict_to_owner=True) refuses a linked parent
-        # before it mkdir's, then locks the temp. A mkdir here would walk
-        # through a planted link and create dirs under its target first.
-        atomic_write(
-            path,
-            json.dumps(denied, indent=2) + "\n",
-            restrict_to_owner=True,
-        )
+        payload = text_bytes(json.dumps(denied, indent=2) + "\n")
+        # Endorse these exact bytes BEFORE the rename publishes them, so
+        # load_denied_commands_state keeps this opt-out and drops one written directly
+        # inside a sandbox (the per-file read-only bind stops covering this file after
+        # the rename), and nothing landed on the name around the rename is endorsed.
+        # The same bytes are published, so the copy equals the file on every platform.
+        with loosening_provenance.endorsing(
+            loosening_provenance.LEAF_DENIED_COMMANDS,
+            payload,
+            resolving_pending=resolving_pending,
+        ):
+            # atomic_write(..., restrict_to_owner=True) refuses a linked parent
+            # before it mkdir's, then locks the temp. A mkdir here would walk
+            # through a planted link and create dirs under its target first.
+            atomic_write(path, payload, restrict_to_owner=True)
+        # The gate's fallback for a read that raises must reflect this save.
+        from kiro_crew import hooks as hooks_mod
+
+        hooks_mod.record_denied_state_save(path, json.dumps(denied))
         return denied
 
     async with _get_config_lock():
@@ -341,13 +477,14 @@ async def _write_denied_state(mutate) -> dict:
 def _reload_live_hooks(request: web.Request, denied_state: dict) -> None:
     """Hot-reload the running HookManager so the opt-out takes effect NOW.
 
-    The PreToolUse gate reads ``HookManager._config`` (built once at gateway
-    boot); without this refresh a Settings>Security change would not enforce
-    until the gateway restarted — a newly-added user deny would provide no
-    protection, and an opt-out would stay enforced. The live manager's existing
-    flat hook keys are preserved; only the denied-command opt-out fields are
-    replaced from *denied_state* (the keystone file's new content). Best-effort:
-    a missing context builder (e.g. in a unit test harness) is a no-op.
+    The PreToolUse gate reads ``HookManager._config`` (built at gateway boot). The
+    manager that watches config reads the file again itself at its next deny-set
+    read (``HookManager._follow_denied_file``); this refresh applies a
+    Settings>Security change at once, on whichever manager the dashboard holds.
+    The live manager's existing flat hook keys are preserved; only the
+    denied-command opt-out fields are replaced from *denied_state* (the keystone
+    file's new content). Best-effort: a missing context builder (e.g. in a unit
+    test harness) is a no-op.
     """
     from kiro_crew.hooks import HooksConfig, splice_denied_commands
 
@@ -378,8 +515,13 @@ async def _apply_mutation(request: web.Request, op: str, mutate) -> web.Response
     populated-but-unparseable opt-out file. On success the live HookManager is
     hot-reloaded so the change enforces without a restart.
     """
+    from kiro_crew.config.loader import PendingEditBlocksSave
+
     try:
         denied_state = await _write_denied_state(mutate)
+    except PendingEditBlocksSave as exc:
+        _audit(request, operation=op, outcome="denied", resources="file_pending_review")
+        return web.json_response({"error": str(exc), "code": exc.code}, status=409)
     except ConfigCorruptError as exc:
         _audit(request, operation=op, outcome="denied", resources="config_corrupt")
         logger.error("refusing denied-commands mutation: %s", exc)
@@ -396,6 +538,11 @@ async def _apply_mutation(request: web.Request, op: str, mutate) -> web.Response
 
 async def api_denied_commands_list(request: web.Request) -> web.Response:
     """GET /api/security/denied-commands — full snapshot (no audit; read)."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "denied_commands.list")
+    if denied is not None:
+        return denied
     return await _snapshot_response()
 
 
@@ -426,7 +573,7 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
         body = await request.json()
     except Exception:
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=invalid_json")
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
 
     # A valid-but-non-object body (e.g. `[]`) must yield a clean 400, not a 500.
     if not isinstance(body, dict):
@@ -438,15 +585,22 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
 
     # Union the edition-contributed ids: a rule listed in the panel must be
     # toggleable there, or the UI offers a switch the API 404s.
-    known_ids = {r["id"] for r in builtin_denied_rules()} | {r.id for r in edition_denied_rules()}
+    # Resolve profile pins off-loop once, for both visibility and the policy lock.
+    pinned = await _pinned_ids_for_snapshot_async()
+    # A pin-only row the owner turned on stays listed after its pin goes, so it
+    # stays toggleable here too: the owner can turn off what they turned on.
+    on = await _run_off_loop(lambda: owner_turned_on(_denied_state(_read_denied_data())))
+    known_ids = {r["id"] for r in builtin_denied_rules(visible_rule_ids(pinned, on))} | {
+        r.id for r in edition_denied_rules()
+    }
     if rule_id not in known_ids:
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=unknown")
         return web.json_response({"error": "unknown builtin rule"}, status=404)
 
     # Floor-enforced rules (always-on git-publish floor) are never opt-out-able:
-    # a disable must be rejected here, before any state write, or disabled_ids
-    # records an id nothing ever reads (silent no-op opt-out). Re-enabling stays
-    # a no-op success below. Pure set lookup — no FS, safe on the event loop.
+    # a disable must be rejected here, before any state write, or the write
+    # records a choice nothing ever reads (silent no-op opt-out). Enabling stays a
+    # harmless write below. Pure set lookup — no FS, safe on the event loop.
     if not enabled and rule_id in floor_enforced_builtin_command_ids():
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=floor_enforced")
         return web.json_response(
@@ -460,7 +614,7 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
     # Snapshot-scoped (all-profile union) to match what the UI renders locked:
     # a rule shown pinned must reject a disable with 409, not silently 200.
     # Offloaded — walks the governance profile store (FS) off the event loop.
-    if not enabled and rule_id in await _pinned_ids_for_snapshot_async():
+    if not enabled and rule_id in pinned:
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=pinned")
         return web.json_response(
             {"error": "rule is enforced by governance policy and cannot be disabled"},
@@ -468,13 +622,20 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
         )
 
     def _mutate(denied: dict) -> None:
-        current = denied.get("disabled_ids")
+        # A rule is on only while ``enabled_ids`` names it, so the toggle writes
+        # that list. Turning a rule on also drops it from ``disabled_ids``, where an
+        # older file's opt-out would otherwise keep it off.
+        current = denied.get("enabled_ids")
         current = list(current) if isinstance(current, list) else []
         if enabled:
+            if rule_id not in current:
+                current.append(rule_id)
+            opted_out = denied.get("disabled_ids")
+            if isinstance(opted_out, list) and rule_id in opted_out:
+                denied["disabled_ids"] = [rid for rid in opted_out if rid != rule_id]
+        else:
             current = [rid for rid in current if rid != rule_id]
-        elif rule_id not in current:
-            current.append(rule_id)
-        denied["disabled_ids"] = current
+        denied["enabled_ids"] = current
 
     err = await _apply_mutation(request, op, _mutate)
     if err is not None:
@@ -503,7 +664,7 @@ async def api_denied_commands_disable_all(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         _audit(request, operation=op, outcome="denied", resources="invalid_json")
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
 
     if not isinstance(body, dict):
         body = {}
@@ -525,41 +686,35 @@ async def api_denied_commands_disable_all(request: web.Request) -> web.Response:
 # ── user add ──
 
 
-async def api_denied_command_user_add(request: web.Request) -> web.Response:
-    """POST /api/security/denied-commands/user — {pattern: str, note?: str}."""
-    op = "security.denied_commands.user_add"
+def _reject_user_pattern(
+    request: web.Request, op: str, pattern: object, subject: str = ""
+) -> web.Response | None:
+    """The 400 for a custom deny pattern the gate must never store, else ``None``.
 
-    # Body-scope import, like the sibling gates in this package
-    # (``connections.py``, ``mcp_apps.py``, ``files.py``): ``source_providers``
-    # reaches back into sibling handler modules, so importing the helper at
-    # module scope from here would close a cycle.
-    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+    Shared by the add and the edit, so an edit cannot store a pattern an add
+    refuses. ``subject`` prefixes the audit resource (the edit's ``<id>=``).
+    """
+    problem = _user_pattern_problem(pattern)
+    if problem is None:
+        return None
+    resource, error = problem
+    _audit(request, operation=op, outcome="denied", resources=f"{subject}{resource}")
+    return web.json_response({"error": error}, status=400)
 
-    denied = await require_owner_dashboard_request(request, op)
-    if denied is not None:
-        return denied
-    try:
-        body = await request.json()
-    except Exception:
-        _audit(request, operation=op, outcome="denied", resources="invalid_json")
-        return web.json_response({"error": "invalid JSON"}, status=400)
 
-    if not isinstance(body, dict):
-        body = {}
-    pattern = body.get("pattern")
+def _user_pattern_problem(pattern: object) -> tuple[str, str] | None:
+    """``(audit resource, reason)`` for a custom deny pattern the gate must never
+    store, else ``None``. The one rule behind the add, the edit and the Settings
+    review of a hand-edited ``denied_commands.json`` (:func:`denied_edit_problem`).
+    """
     if not isinstance(pattern, str) or not pattern.strip():
-        _audit(request, operation=op, outcome="denied", resources="empty")
-        return web.json_response({"error": "pattern must be a non-empty string"}, status=400)
+        return "empty", "pattern must be a non-empty string"
     if len(pattern) > _MAX_PATTERN_LEN:
-        _audit(request, operation=op, outcome="denied", resources="oversize")
-        return web.json_response(
-            {"error": f"pattern must be at most {_MAX_PATTERN_LEN} characters"}, status=400
-        )
+        return "oversize", f"pattern must be at most {_MAX_PATTERN_LEN} characters"
     try:
         re.compile(pattern)
     except re.error as exc:
-        _audit(request, operation=op, outcome="denied", resources="bad_regex")
-        return web.json_response({"error": f"invalid regex: {exc}"}, status=400)
+        return "bad_regex", f"invalid regex: {exc}"
 
     # Reject catastrophic-backtracking (ReDoS) patterns before they can enter the
     # effective set: the gate runs user regexes synchronously on the event loop,
@@ -601,31 +756,43 @@ async def api_denied_command_user_add(request: web.Request) -> web.Response:
                     " the trigger. It is exempt only inside a complete built-in"
                     " pattern, so remove or rewrite that fragment"
                 )
-        _audit(request, operation=op, outcome="denied", resources="redos_unsafe")
-        return web.json_response({"error": error}, status=400)
+        return "redos_unsafe", error
+    return None
 
-    # Optional operator note. Absent is the norm (and the pre-existing shape), so
-    # a missing key is NOT an error — but a present-and-wrong-typed one is, to
-    # match how ``pattern`` is handled rather than silently dropping input the
-    # caller believes it supplied.
-    note_raw = body.get("note", "")
+
+def _clean_user_note(
+    request: web.Request, op: str, note_raw: object, subject: str = ""
+) -> tuple[str, web.Response | None]:
+    """A custom deny's note collapsed to one line, or ``("", <the 400>)``.
+
+    Shared by the add and the edit, like :func:`_reject_user_pattern`.
+    """
+    note, problem = _user_note_check(note_raw)
+    if problem is None:
+        return note, None
+    resource, error, code = problem
+    _audit(request, operation=op, outcome="denied", resources=f"{subject}{resource}")
+    return "", web.json_response({"error": error, "code": code}, status=400)
+
+
+def _user_note_check(note_raw: object) -> tuple[str, tuple[str, str, str] | None]:
+    """A custom deny's note collapsed to one line, or ``("", (resource, reason, code))``.
+
+    The one rule behind :func:`_clean_user_note` and :func:`denied_edit_problem`.
+    """
+    # A wrong-typed note is a 400, matching how ``pattern`` is handled rather
+    # than silently dropping input the caller believes it supplied.
     if not isinstance(note_raw, str):
-        _audit(request, operation=op, outcome="denied", resources="note_bad_type")
-        return web.json_response(
-            {"error": "note must be a string", "code": "note_not_a_string"}, status=400
-        )
+        return "", ("note_bad_type", "note must be a string", "note_not_a_string")
     # Newlines would forge extra lines in the refusal, where the first line is a
     # parsed contract (RecoveryCard's per-line POLICY_RE). Collapse rather than
     # reject: the intent is unambiguous and a 400 over whitespace is hostile.
     note = " ".join(note_raw.split())
     if len(note) > _MAX_NOTE_LEN:
-        _audit(request, operation=op, outcome="denied", resources="note_oversize")
-        return web.json_response(
-            {
-                "error": f"note must be at most {_MAX_NOTE_LEN} characters",
-                "code": "note_too_long",
-            },
-            status=400,
+        return "", (
+            "note_oversize",
+            f"note must be at most {_MAX_NOTE_LEN} characters",
+            "note_too_long",
         )
     # The note is emitted on its own line of the refusal, and RecoveryCard parses
     # refusals with a GLOBAL per-line regex — so a note carrying the refusal
@@ -636,14 +803,115 @@ async def api_denied_command_user_add(request: web.Request) -> web.Response:
     # so "…policy:forged" parses as a refusal line without matching the emitted
     # prefix.
     if DENY_REASON_MATCH_PREFIX in note:
-        _audit(request, operation=op, outcome="denied", resources="note_forges_reason")
-        return web.json_response(
-            {
-                "error": f"note must not contain {DENY_REASON_MATCH_PREFIX!r}",
-                "code": "note_forges_reason",
-            },
-            status=400,
+        return "", (
+            "note_forges_reason",
+            f"note must not contain {DENY_REASON_MATCH_PREFIX!r}",
+            "note_forges_reason",
         )
+    return note, None
+
+
+def denied_edit_problem(endorsed: dict, edited: dict) -> str | None:
+    """Why a hand edit of ``denied_commands.json`` cannot be applied, else ``None``.
+
+    Applies the save routes' own rules to what the edit CHANGES against *endorsed*
+    (the version in force), the way each route judges only the field it sets:
+    ``disable_all`` must be a boolean (the disable-all PATCH); ``enabled_ids`` and
+    ``disabled_ids`` must be lists of rule ids; a newly disabled built-in may not be
+    floor-enforced or governance-pinned (the builtin toggle's 409s). Dropping such a
+    rule from ``enabled_ids`` is not refused: a floor rule and a ceiling-pinned rule
+    stay on whatever the list says, but a rule pinned only by a governance profile
+    then holds only for sessions bound to that profile, where the toggle would
+    answer 409. That hand edit is reviewed like any other. Every new or changed
+    custom rule needs a non-empty string ``id`` unique in the file, a pattern the
+    add accepts, a string note the add accepts and a boolean ``enabled``. Notes are collapsed to one line in *edited* as the add stores them.
+    Synchronous: the pin check walks the governance profile store.
+    """
+    from kiro_crew.security import (
+        floor_enforced_builtin_command_ids,
+        pinned_builtin_command_ids_for_snapshot,
+    )
+    from kiro_crew.user_json import strict_json_equal
+
+    # Type-strict: ``1`` is not the ``true`` in force, so it is a change to judge.
+    if "disable_all" in edited and not strict_json_equal(
+        edited.get("disable_all"), endorsed.get("disable_all")
+    ):
+        if not isinstance(edited["disable_all"], bool):
+            return "disable_all must be a boolean"
+    turned_on = edited.get("enabled_ids", [])
+    if not isinstance(turned_on, list) or not all(isinstance(i, str) for i in turned_on):
+        return "enabled_ids must be a list of rule ids"
+    disabled = edited.get("disabled_ids", [])
+    if not isinstance(disabled, list) or not all(isinstance(i, str) for i in disabled):
+        return "disabled_ids must be a list of rule ids"
+    before = endorsed.get("disabled_ids")
+    newly = set(disabled) - {
+        i for i in (before if isinstance(before, list) else []) if isinstance(i, str)
+    }
+    if newly & floor_enforced_builtin_command_ids():
+        return "a rule enforced by an always-on security floor cannot be disabled"
+    if newly & pinned_builtin_command_ids_for_snapshot():
+        return "a rule enforced by governance policy cannot be disabled"
+    rules = edited.get("user_added", [])
+    if not isinstance(rules, list):
+        return "user_added must be a list of rules"
+    prior = endorsed.get("user_added")
+    unchanged = [r for r in prior if isinstance(r, dict)] if isinstance(prior, list) else []
+    ids: set[str] = set()
+    for rule in rules:
+        if not isinstance(rule, dict):
+            return "each custom rule must be an object"
+        rid = rule.get("id")
+        if not isinstance(rid, str) or not rid:
+            return "each custom rule needs a non-empty string id"
+        if rid in ids:
+            return f"custom rule id {rid!r} is used twice"
+        ids.add(rid)
+        if any(strict_json_equal(rule, kept) for kept in unchanged):
+            continue
+        problem = _user_pattern_problem(rule.get("pattern"))
+        if problem is not None:
+            return f"custom rule {rid!r}: {problem[1]}"
+        note, note_problem = _user_note_check(rule.get("note", ""))
+        if note_problem is not None:
+            return f"custom rule {rid!r}: {note_problem[1]}"
+        if not isinstance(rule.get("enabled", True), bool):
+            return f"custom rule {rid!r}: enabled must be a boolean"
+        if "note" in rule:
+            rule["note"] = note
+    return None
+
+
+async def api_denied_command_user_add(request: web.Request) -> web.Response:
+    """POST /api/security/denied-commands/user — {pattern: str, note?: str}."""
+    op = "security.denied_commands.user_add"
+
+    # Body-scope import, like the sibling gates in this package
+    # (``connections.py``, ``mcp_apps.py``, ``files.py``): ``source_providers``
+    # reaches back into sibling handler modules, so importing the helper at
+    # module scope from here would close a cycle.
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    denied = await require_owner_dashboard_request(request, op)
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+    except Exception:
+        _audit(request, operation=op, outcome="denied", resources="invalid_json")
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+
+    if not isinstance(body, dict):
+        body = {}
+    pattern = body.get("pattern")
+    rejected = _reject_user_pattern(request, op, pattern)
+    if rejected is not None:
+        return rejected
+    # An absent note is the norm (and the pre-existing shape), so it reads as empty.
+    note, rejected = _clean_user_note(request, op, body.get("note", ""))
+    if rejected is not None:
+        return rejected
 
     rule_id = "user-" + uuid.uuid4().hex[:12]
 
@@ -664,7 +932,11 @@ async def api_denied_command_user_add(request: web.Request) -> web.Response:
 
 
 async def api_denied_command_user_toggle(request: web.Request) -> web.Response:
-    """PATCH /api/security/denied-commands/user/{id} — {enabled: bool}."""
+    """PATCH /api/security/denied-commands/user/{id} — {enabled?, pattern?, note?}.
+
+    Sets only the fields the body carries; a body with none of them is refused
+    as a missing ``enabled``. ``pattern`` and ``note`` pass the add's own checks.
+    """
     op = "security.denied_commands.user_toggle"
 
     # Body-scope import, like the sibling gates in this package
@@ -681,15 +953,28 @@ async def api_denied_command_user_toggle(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=invalid_json")
-        return web.json_response({"error": "invalid JSON"}, status=400)
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
 
     # A valid-but-non-object body (e.g. `[]`) must yield a clean 400, not a 500.
     if not isinstance(body, dict):
         body = {}
-    enabled = body.get("enabled")
-    if not isinstance(enabled, bool):
-        _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=bad_type")
-        return web.json_response({"error": "enabled must be a boolean"}, status=400)
+    changes: dict[str, object] = {}
+    if "pattern" in body:
+        rejected = _reject_user_pattern(request, op, body["pattern"], f"{rule_id}=")
+        if rejected is not None:
+            return rejected
+        changes["pattern"] = body["pattern"]
+    if "note" in body:
+        note, rejected = _clean_user_note(request, op, body["note"], f"{rule_id}=")
+        if rejected is not None:
+            return rejected
+        changes["note"] = note
+    if "enabled" in body or not changes:
+        enabled = body.get("enabled")
+        if not isinstance(enabled, bool):
+            _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=bad_type")
+            return web.json_response({"error": "enabled must be a boolean"}, status=400)
+        changes["enabled"] = enabled
 
     if rule_id not in await _user_rule_ids_async():
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=unknown")
@@ -701,12 +986,13 @@ async def api_denied_command_user_toggle(request: web.Request) -> web.Response:
             return
         for entry in entries:
             if isinstance(entry, dict) and entry.get("id") == rule_id:
-                entry["enabled"] = enabled
+                entry.update(changes)
 
     err = await _apply_mutation(request, op, _mutate)
     if err is not None:
         return err
-    _audit(request, operation=op, outcome="ok", resources=f"{rule_id}={enabled}")
+    resources = f"{rule_id}={json.dumps(changes, sort_keys=True)}"
+    _audit(request, operation=op, outcome="ok", resources=resources)
     return await _snapshot_response()
 
 
@@ -761,6 +1047,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.security_trusted_apps import (  # noqa: F401
         _TRUST_SETTING_NAMES,
         TrustSettingOverlayOwned,
+        _apply_allow_all,
+        _blanket_fence_apps,
         _mutate_agent_config,
         _overlay_owned_trust_settings,
         _preflight_agent_config_mutable,
@@ -814,8 +1102,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _external_registry_cache_path,
         _git_target_is_unsupported,
         _git_url_host,
+        _grant_repository,
         _is_supported_registry_transport,
-        _normalize_git_target,
         _pinned_registries,
         _same_git_target,
         _strip_git_target_userinfo,
@@ -835,7 +1123,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         config_local_path,
         config_path,
         read_config_text,
+        read_endorsed_config_text,
         update_config_locked,
+    )
+    from kiro_crew.edition_locks import (  # noqa: F401
+        POLICY_ONLY_SCOPES,
     )
     from kiro_crew.executors import (  # noqa: F401
         governance_executor,
@@ -857,6 +1149,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         ScopedRuleset,
         _AndRuleset,
         _compose_controls,
+        policy_level_control,
     )
     from kiro_crew.platform.governance_profiles import (  # noqa: F401
         HOST_SESSION_KEY,

@@ -1,7 +1,7 @@
 """Tests for voice_reply module — text preparation and provider resolution.
 
 Markdown stripping, SSML, rate and pitch validation and sentence splitting, then
-which TTS provider and engine a host resolves (system, Piper, Polly), the system
+which TTS provider and engine a host resolves (system, Polly), the system
 engine's rate mapping and SAPI command, and how the system voices are listed. Each provider's synthesis is covered in
 ``test_voice_reply_synthesis.py``; the pipeline around it (dispatch, upload,
 streaming, stitching) in ``test_voice_reply_pipeline.py``.
@@ -13,21 +13,22 @@ import asyncio
 import base64
 import os
 import re
+import subprocess
 import threading
-import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from redaction_structured_cases import github_classic
 from voice_reply_helpers import _no_argv_prefixers  # noqa: F401
-from voice_reply_helpers import _make_executable, _mock_subprocess
+from voice_reply_helpers import _mock_subprocess
 
+from kiro_crew import platform_compat
 from kiro_crew.voice_reply import (
     _SAY_VOICE_RE,
-    DEFAULT_LENGTH_SCALE,
     DEFAULT_PITCH,
     DEFAULT_PROVIDER,
     DEFAULT_RATE,
-    PROVIDER_PIPER,
+    MAX_CHARS,
     PROVIDER_POLLY,
     PROVIDER_SYSTEM,
     SYSTEM_ENGINE_ESPEAK,
@@ -37,7 +38,6 @@ from kiro_crew.voice_reply import (
     VALID_PROVIDERS,
     SystemVoiceProbeError,
     _parse_system_voices,
-    _resolve_piper_binary,
     _sapi_encoded_command,
     _sapi_rate,
     _system_wpm,
@@ -50,8 +50,8 @@ from kiro_crew.voice_reply import (
     resolve_system_tts_async,
     split_sentences,
     strip_markdown,
+    synthesis_settings,
     text_to_ssml,
-    validate_length_scale,
 )
 
 
@@ -90,6 +90,36 @@ class TestStripMarkdown:
     def test_removes_emoji_shortcodes(self) -> None:
         assert strip_markdown("hello :wave: world") == "hello world"
 
+    @pytest.mark.parametrize(
+        ("text", "spoken"),
+        [
+            # Content that is spoken as written, or with word breaks kept.
+            ("meet at 10:30:45 today", "meet at 10:30:45 today"),
+            ("aspect 16:9:1 frame", "aspect 16:9:1 frame"),
+            ("set max_retry_count to 3", "set max retry count to 3"),
+            ("call __init__ first", "call init first"),
+            ("open ~/x now", "open ~/x now"),
+            ("open ~user/x now", "open ~user/x now"),
+            ("meet at 9:05 today", "meet at 9:05 today"),
+            ("score 16:100:1 final", "score 16:100:1 final"),
+            ("set *max_retry_count* to 3", "set max retry count to 3"),
+            ("set __max_retry_count__ to 3", "set max retry count to 3"),
+            ("see https://example.com/a_b~c now", "see (link) now"),
+            # Markers that are removed.
+            ("_italic_ and __bold__", "italic and bold"),
+            ("**bold** and *italic*", "bold and italic"),
+            ("~struck~ and ~~gone~~", "struck and gone"),
+            ("~~/tmp/old~~ gone", "/tmp/old gone"),
+            ("~~see https://example.com~~ now", "see (link) now"),
+            ("*see https://example.com/a_b*", "see (link)"),
+            ("pick one\n[OPTIONS: Open https://example.com]", "pick one"),
+            ("done :white_check_mark: ok", "done ok"),
+            ("yes :+1: :100: ok", "yes ok"),
+        ],
+    )
+    def test_read_aloud_cleanup_keeps_content(self, text: str, spoken: str) -> None:
+        assert strip_markdown(text) == spoken
+
     def test_preserves_plain_text(self) -> None:
         assert strip_markdown("hello world") == "hello world"
 
@@ -98,6 +128,7 @@ class TestStripMarkdown:
         # shared with the frontend recognizer. Stacked tags all go.
         assert strip_markdown("report body\n<!-- keep-visible -->") == "report body"
         assert strip_markdown("done\n<!-- deliver:dashboard -->") == "done"
+        assert strip_markdown("done\n<!-- option-action:close=Done -->") == "done"
         assert (
             strip_markdown("report\n<!-- keep-visible -->\n<!-- deliver:slack -->") == "report"
         )
@@ -118,7 +149,7 @@ class TestStripMarkdown:
 
     def test_recognized_tag_quoted_in_inline_code_is_preserved(self) -> None:
         # A RECOGNIZED tag in inline code renders literally — quoted visible
-        # content, so speech keeps it (round-5 grammar unification).
+        # content, so speech keeps it.
         assert strip_markdown("the `<!-- keep-visible -->` tag") == (
             "the <!-- keep-visible --> tag"
         )
@@ -148,17 +179,26 @@ class TestStripMarkdown:
 
     def test_credential_rejoined_by_emphasis_strip_is_redacted(self) -> None:
         # Same class, different strip: `**` emphasis markers inside a key id
-        # are removed by the [*_~]+ pass. The invariant covers every strip,
+        # are removed by the emphasis pass. The invariant covers every strip,
         # not just the control-tag one.
-        out = strip_markdown("key AKIAIOSF**ODNN7EXAMPLE** end")
-        assert "AKIAIOSFODNN7EXAMPLE" not in out
+        key = github_classic(seed=7)
+        out = strip_markdown(f"key {key[:8]}**{key[8:]}** end")
+        assert key not in out
+
+    def test_credential_with_an_identifier_underscore_is_redacted_whole(self) -> None:
+        # The token pattern includes "_", so the re-scan sees the underscore
+        # before identifier underscores turn into spoken word breaks.
+        out = strip_markdown("bot 110201543:AA**HdqTcvCH1v_GWJxfSeofSAs0K5PALDsaw end")
+        assert "HdqTcvCH1v" not in out
+        assert "GWJxfSeofSAs0K5PALDsaw" not in out
 
     def test_contiguous_credential_still_redacted_after_strip(self) -> None:
         # Idempotence: a credential the pre-strip scan would catch is also
         # caught by the post-strip pass when strip_markdown is used alone
         # (split_sentences path has no pre-strip redaction).
-        out = strip_markdown("key AKIAIOSFODNN7EXAMPLE end")
-        assert "AKIAIOSFODNN7EXAMPLE" not in out
+        key = github_classic(seed=7)
+        out = strip_markdown(f"key {key} end")
+        assert key not in out
 
     def test_control_tag_regex_linear_on_adversarial_input(self) -> None:
         # CodeQL py/polynomial-redos, two vectors: (a) "<!--deliver:" + many
@@ -166,21 +206,20 @@ class TestStripMarkdown:
         # repeated prefix "<!--deliver:" * n, where an UNBOUNDED body lets
         # each of n start positions rescan an O(n) tail = quadratic.
         # Bounding every quantifier keeps a failed attempt constant work.
-        # This times the shared helper; strip_markdown's other passes are
-        # not under test.
-        # Polynomial time at this size hangs for minutes; linear completes
-        # in milliseconds. Generous bound for slow CI.
-        import time
-
+        # This guards the shared helper; strip_markdown's other passes are
+        # not under test. The cost is inside the regex engine, which no work
+        # counter can see, so the shared ramp holds this thread's CPU to its
+        # default budget for each vector, one unit at a time and then at growing
+        # pumps, each costing at most a linear multiple of the one before.
+        from conftest import assert_rejected_without_backtracking
         from kiro_crew.constants import strip_control_comments
 
-        start = time.monotonic()
-        out_tabs = strip_control_comments("<!--deliver:" + "\t" * 50_000)
-        out_reps = strip_control_comments("<!--deliver:" * 20_000)
-        assert time.monotonic() - start < 5.0
-        # Unterminated tags are preserved (no swallow), not stripped.
-        assert out_tabs.startswith("<!--deliver:")
-        assert out_reps.startswith("<!--deliver:")
+        def preserved(text: str) -> None:
+            # Unterminated tags are preserved (no swallow), not stripped.
+            assert strip_control_comments(text) == text
+
+        assert_rejected_without_backtracking(preserved, lambda n: "<!--deliver:" + "\t" * n)
+        assert_rejected_without_backtracking(preserved, lambda n: "<!--deliver:" * n)
 
     def test_unterminated_tag_preserved_through_full_strip(self) -> None:
         # Same no-swallow contract through the full TTS pipeline.
@@ -263,6 +302,13 @@ class TestTextToSsml:
         # Should end with a period (sentence boundary truncation)
         assert result.endswith("</prosody></speak>")
 
+    def test_truncates_long_text_after_the_last_sentence_end_of_any_script(self) -> None:
+        for sentence, last_word in (("नमस्ते दुनिया। ", "दुनिया।"), ("Is it? ", "it?")):
+            result = text_to_ssml(sentence * 1000, engine="neural")
+            body = result.removeprefix("<speak>").removesuffix("</speak>")
+            assert body.endswith(last_word)
+            assert len(body) <= MAX_CHARS
+
     def test_adds_paragraph_breaks(self) -> None:
         result = text_to_ssml("para one\n\npara two")
         assert 'break time="600ms"' in result
@@ -293,18 +339,6 @@ class TestValidation:
         assert _validate_pitch("10%") == DEFAULT_PITCH  # missing +/-
         assert _validate_pitch("") == DEFAULT_PITCH
 
-    def test_valid_length_scale(self) -> None:
-        assert validate_length_scale(1.5) == 1.5
-        assert validate_length_scale("0.85") == 0.85
-        assert validate_length_scale(2) == 2.0
-
-    def test_invalid_length_scale_returns_default(self) -> None:
-        # Non-numeric, non-finite, zero/negative, and OverflowError (huge int)
-        # all fall back to the default rather than reaching synthesis or being
-        # persisted as unserializable JSON.
-        for bad in ["fast", None, float("inf"), float("nan"), 0, -1.0, 10 ** 400, [1]]:
-            assert validate_length_scale(bad) == DEFAULT_LENGTH_SCALE
-
     def test_valid_engines(self) -> None:
         assert "neural" in VALID_ENGINES
         assert "generative" in VALID_ENGINES
@@ -332,6 +366,25 @@ class TestSplitSentences:
             "Another one.",
         ]
 
+    def test_splits_at_devanagari_danda_and_double_danda(self) -> None:
+        assert split_sentences("नमस्ते। आप कैसे हैं? मैं ठीक हूँ॥ धन्यवाद।") == [
+            "नमस्ते।",
+            "आप कैसे हैं?",
+            "मैं ठीक हूँ॥",
+            "धन्यवाद।",
+        ]
+
+    def test_splits_at_danda_with_no_following_space(self) -> None:
+        assert split_sentences("প্রথম।দ্বিতীয়।") == ["প্রথম।", "দ্বিতীয়।"]
+
+    def test_splits_at_arabic_question_mark_and_urdu_full_stop(self) -> None:
+        assert split_sentences("كيف حالك؟ أنا بخير. یہ پہلا ہے۔ یہ دوسرا ہے۔") == [
+            "كيف حالك؟",
+            "أنا بخير.",
+            "یہ پہلا ہے۔",
+            "یہ دوسرا ہے۔",
+        ]
+
 
 # ── Provider constants ──────────────────────────────────────────────────
 
@@ -339,7 +392,6 @@ class TestSplitSentences:
 class TestProviderConstants:
     def test_constants_defined(self) -> None:
         assert PROVIDER_POLLY == "polly"
-        assert PROVIDER_PIPER == "piper"
         assert PROVIDER_SYSTEM == "system"
         # The host's built-in engine is the default because it is the only
         # provider that needs nothing installed, so auto-speak works on a fresh
@@ -348,7 +400,7 @@ class TestProviderConstants:
         assert DEFAULT_PROVIDER == PROVIDER_SYSTEM
         assert DEFAULT_PROVIDER != PROVIDER_POLLY
         assert PROVIDER_POLLY in VALID_PROVIDERS
-        assert PROVIDER_PIPER in VALID_PROVIDERS
+        assert "piper" not in VALID_PROVIDERS
         assert PROVIDER_SYSTEM in VALID_PROVIDERS
 
 
@@ -363,47 +415,6 @@ class TestIsAvailable:
     def test_polly_unavailable_when_aws_missing(self) -> None:
         with patch("kiro_crew.voice_reply.shutil.which", return_value=None):
             assert is_available(PROVIDER_POLLY) is False
-
-    def test_piper_unavailable_when_binary_missing(self, tmp_path) -> None:
-        model = tmp_path / "voice.onnx"
-        model.write_bytes(b"fake")
-        with patch(
-            "kiro_crew.voice_reply._resolve_piper_binary", return_value=None,
-        ):
-            assert is_available(
-                PROVIDER_PIPER, piper_binary="", piper_model=str(model),
-            ) is False
-
-    def test_piper_unavailable_when_model_empty(self, tmp_path) -> None:
-        bin_path = tmp_path / "piper"
-        _make_executable(str(bin_path))
-        with patch(
-            "kiro_crew.voice_reply._resolve_piper_binary", return_value=str(bin_path),
-        ):
-            assert is_available(PROVIDER_PIPER, piper_model="") is False
-
-    def test_piper_unavailable_when_model_file_missing(self, tmp_path) -> None:
-        bin_path = tmp_path / "piper"
-        _make_executable(str(bin_path))
-        with patch(
-            "kiro_crew.voice_reply._resolve_piper_binary", return_value=str(bin_path),
-        ):
-            # Model path provided but file doesn't exist.
-            assert is_available(
-                PROVIDER_PIPER, piper_model=str(tmp_path / "nope.onnx"),
-            ) is False
-
-    def test_piper_available_when_binary_and_model_exist(self, tmp_path) -> None:
-        bin_path = tmp_path / "piper"
-        _make_executable(str(bin_path))
-        model = tmp_path / "voice.onnx"
-        model.write_bytes(b"fake model")
-        with patch(
-            "kiro_crew.voice_reply._resolve_piper_binary", return_value=str(bin_path),
-        ):
-            assert is_available(
-                PROVIDER_PIPER, piper_model=str(model),
-            ) is True
 
     def test_unknown_provider_returns_false(self, caplog) -> None:
         assert is_available("bogus") is False
@@ -438,11 +449,57 @@ class TestResolveSystemTts:
         # and throws in pwsh 7, so resolving anything else would report a
         # provider as available that fails on every call.
         ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-        with patch("kiro_crew.voice_reply.IS_MACOS", False), patch(
-            "kiro_crew.voice_reply.IS_WINDOWS", True
-        ), patch("kiro_crew.voice_reply.trusted_system_bin", return_value=ps) as probe:
+        with (
+            patch("kiro_crew.voice_reply.IS_MACOS", False),
+            patch("kiro_crew.voice_reply.IS_WINDOWS", True),
+            patch("kiro_crew.voice_reply.trusted_system_bin", return_value=ps) as probe,
+            patch("kiro_crew.powershell_language_mode.full_language", return_value=True) as mode,
+        ):
             assert resolve_system_tts() == (SYSTEM_ENGINE_SAPI, ps)
         probe.assert_called_once_with("powershell")
+        mode.assert_called_once_with(ps)
+
+    @pytest.mark.parametrize(
+        ("answer", "engine"),
+        [
+            (subprocess.CompletedProcess([], 0, b"FullLanguage\r\n", b""), True),
+            (subprocess.CompletedProcess([], 0, b"ConstrainedLanguage\r\n", b""), False),
+            (subprocess.CompletedProcess([], 1, b"", b"refused"), True),
+            (subprocess.TimeoutExpired("powershell", 15), True),
+        ],
+        ids=["full", "constrained", "probe-exit-1", "probe-timeout"],
+    )
+    def test_windows_language_mode_decides_sapi(self, monkeypatch, answer, engine) -> None:
+        """Constrained Language Mode refuses Add-Type, so SAPI there is no engine.
+
+        Only a mode the probe printed takes the engine away; a probe that fails
+        to answer leaves it reported. Either answer is read once per process.
+        """
+        ps = r"C:\language-mode-probe\powershell.exe"
+        calls: list[list[str]] = []
+
+        def run(argv, **_kwargs):
+            calls.append(argv)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(subprocess, "run", run)
+        monkeypatch.setattr("kiro_crew.voice_reply.IS_MACOS", False)
+        monkeypatch.setattr("kiro_crew.voice_reply.IS_WINDOWS", True)
+        monkeypatch.setattr("kiro_crew.voice_reply.trusted_system_bin", lambda _name: ps)
+        assert resolve_system_tts() == ((SYSTEM_ENGINE_SAPI, ps) if engine else None)
+        assert resolve_system_tts() == ((SYSTEM_ENGINE_SAPI, ps) if engine else None)
+        assert calls == [
+            [
+                ps,
+                "-NoProfile",
+                "-NonInteractive",
+                "-NoLogo",
+                "-Command",
+                "$ExecutionContext.SessionState.LanguageMode",
+            ]
+        ]
 
     def test_linux_prefers_espeak_ng_then_espeak(self) -> None:
         calls: list[str] = []
@@ -574,6 +631,13 @@ class TestSapiEncodedCommand:
         script = self._decode(_sapi_encoded_command("o'ut.wav", "in.txt", "", 0))
         assert "'o''ut.wav'" in script
 
+    @pytest.mark.parametrize("quote", ["\u2018", "\u2019", "\u201a", "\u201b"])
+    def test_a_typographic_quote_in_a_path_is_doubled(self, quote: str) -> None:
+        """PowerShell also ends a single-quoted string on U+2018..U+201B, so a temp
+        folder named O\u2019Brien must not cut the script short."""
+        script = self._decode(_sapi_encoded_command(f"O{quote}Brien.wav", "in.txt", "", 0))
+        assert f"'O{quote * 2}Brien.wav'" in script
+
     def test_the_voice_name_is_read_from_a_file_never_the_script(self) -> None:
         """The configured voice must not reach argv, only its temp path.
 
@@ -664,8 +728,8 @@ class TestParseSystemVoices:
         output, but a third-party installed voice supplies its own name.
 
         Asserted as SHAPE first, because that is deterministic: no separator may
-        appear in the repeated group's character class. The timing check is a
-        generously-bounded backstop for a future rewrite that reintroduces the
+        appear in the repeated group's character class. The ramped thread-CPU
+        guard is the backstop for a future rewrite that reintroduces the
         ambiguity some other way.
         """
         # The repeated group is `(?:<sep class><tail class>+)`. Ambiguity exists
@@ -679,12 +743,16 @@ class TestParseSystemVoices:
         for sep in ("-", "_"):
             assert not tail.match(sep), f"locale tail also matches {sep!r}: {classes[1]}"
 
-        adversarial = "Voice  en" + "_0" * 5_000 + "!\n"
-        start = time.perf_counter()
-        assert _parse_system_voices(SYSTEM_ENGINE_SAY, adversarial) == []
-        # Linear parsing lands near a millisecond; the ambiguous form would not
-        # finish. The ceiling is loose on purpose — this is not a benchmark.
-        assert time.perf_counter() - start < 2.0
+        from conftest import assert_rejected_without_backtracking
+
+        def rejected(text: str) -> None:
+            assert _parse_system_voices(SYSTEM_ENGINE_SAY, text) == []
+
+        # One pump unit is two repetitions: the ambiguous form grows ~1.9x per
+        # repetition, so the one-unit ramp overruns its budget by about 13 units
+        # instead of staying under it to 24 and hanging on the long pumps. The
+        # long pumps keep the original 2.0 s budget, the helper default.
+        assert_rejected_without_backtracking(rejected, lambda n: "Voice  en" + "_0_0" * n + "!\n")
 
 
 # ── list_system_voices() ─────────────────────────────────────────────────
@@ -757,6 +825,36 @@ class TestListSystemVoices:
             with pytest.raises(asyncio.CancelledError):
                 await list_system_voices()
 
+    @pytest.mark.asyncio
+    async def test_the_sapi_listing_pins_utf8_so_a_non_ascii_voice_id_round_trips(self) -> None:
+        """Windows PowerShell 5.1 writes piped stdout in the console's OEM code
+        page unless the script sets the output encoding. The listing is decoded
+        as UTF-8, so without the pin an accented name, and the id that must
+        select it again, comes back corrupted."""
+        commands: list[tuple[str, ...]] = []
+        flags: list[object] = []
+
+        async def fake_exec(*cmd, **kw):
+            commands.append(cmd)
+            flags.append(kw.get("creationflags"))
+            return _mock_subprocess(stdout="Amélie|fr-CA\r\nA日本|ja-JP\r\n".encode())
+
+        with patch(
+            "kiro_crew.voice_reply.resolve_system_tts",
+            return_value=(SYSTEM_ENGINE_SAPI, "powershell.exe"),
+        ), patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+            voices = await list_system_voices()
+
+        script = base64.b64decode(commands[0][-1]).decode("utf-16-le")
+        pin = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
+        assert script.startswith(pin)
+        # The pin switches the code page of the console the child runs in.
+        assert flags == [platform_compat._SUBPROCESS_NO_WINDOW]
+        assert [(v["id"], v["name"]) for v in voices] == [
+            ("Amélie", "Amélie"),
+            ("A日本", "A日本"),
+        ]
+
 
 # ── resolve_polly_cli() ─────────────────────────────────────────
 
@@ -801,106 +899,19 @@ class TestResolvePollyCli:
         assert is_available(PROVIDER_POLLY) is False
 
 
-# ── _resolve_piper_binary() ─────────────────────────────────────────────
-
-
-class TestResolvePiperBinary:
-    def test_configured_path_preferred(self, tmp_path) -> None:
-        bin_path = tmp_path / "my-piper"
-        _make_executable(str(bin_path))
-        assert _resolve_piper_binary(str(bin_path)) == str(bin_path)
-
-    def test_configured_path_missing_returns_none(self, tmp_path) -> None:
-        assert _resolve_piper_binary(str(tmp_path / "nope")) is None
-
-    def test_windows_rejects_a_non_launchable_suffix(self, tmp_path, monkeypatch) -> None:
-        """A `.txt` must not pass as a Windows binary.
-
-        `os.access(X_OK)` calls any readable file executable there, so without a
-        suffix check a configured notes file reports the provider available, the
-        caller skips its "voice unavailable" notice, and the spawn then fails
-        with nothing shown to the user.
-        """
-        monkeypatch.setattr("kiro_crew.voice_reply.IS_WINDOWS", True)
-        monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
-        notes = tmp_path / "piper_notes.txt"
-        notes.write_text("not a binary")
-        assert _resolve_piper_binary(str(notes)) is None
-        exe = tmp_path / "piper.exe"
-        exe.write_text("stub")
-        assert _resolve_piper_binary(str(exe)) == str(exe)
-        # Case is not significant on Windows, and PATHEXT is operator-extensible.
-        ps1 = tmp_path / "piper.PS1"
-        ps1.write_text("stub")
-        assert _resolve_piper_binary(str(ps1)) is None
-        monkeypatch.setenv("PATHEXT", ".COM;.EXE;.PS1")
-        assert _resolve_piper_binary(str(ps1)) == str(ps1)
-        # An extensionless explicit path stands: PATHEXT governs how a bare NAME
-        # resolves against PATH, not what CreateProcess launches from a full
-        # path, and a PE image carries no required suffix.
-        bare = tmp_path / "my-piper"
-        bare.write_text("stub")
-        assert _resolve_piper_binary(str(bare)) == str(bare)
-
-    def test_configured_path_not_executable_returns_none(self, tmp_path) -> None:
-        p = tmp_path / "not-exec"
-        p.write_bytes(b"")  # exists but not chmod +x
-        assert _resolve_piper_binary(str(p)) is None
-
-    def test_configured_expanduser(self, tmp_path, monkeypatch) -> None:
-        bin_path = tmp_path / "piper-home"
-        _make_executable(str(bin_path))
-        monkeypatch.setenv("HOME", str(tmp_path))
-        assert _resolve_piper_binary("~/piper-home") == str(bin_path)
-
-    def test_falls_back_to_path(self, tmp_path) -> None:
-        with patch(
-            "kiro_crew.voice_reply.shutil.which", return_value="/usr/local/bin/piper",
-        ), patch("os.path.isfile", return_value=False):
-            assert _resolve_piper_binary("") == "/usr/local/bin/piper"
-
-    def test_falls_back_to_venv(self, tmp_path, monkeypatch) -> None:
-        venv_bin = tmp_path / "piper-venv" / "bin"
-        venv_bin.mkdir(parents=True)
-        bin_path = venv_bin / "piper"
-        _make_executable(str(bin_path))
-        monkeypatch.setenv("HOME", str(tmp_path))
-        with patch("kiro_crew.voice_reply.shutil.which", return_value=None):
-            assert _resolve_piper_binary("") == str(bin_path)
-
-    def test_nothing_found_returns_none(self, tmp_path, monkeypatch) -> None:
-        monkeypatch.setenv("HOME", str(tmp_path))  # no venv exists
-        with patch("kiro_crew.voice_reply.shutil.which", return_value=None):
-            assert _resolve_piper_binary("") is None
-
-
 # ── resolve_configured_provider() ────────────────────────────────────────
+
+
+@pytest.fixture
+def fresh_removed_warning(monkeypatch):
+    """The removed-provider notice fires once per process; give each test its own."""
+    monkeypatch.setattr("kiro_crew.voice_reply._warned_removed_providers", set())
 
 
 class TestResolveConfiguredProvider:
     def test_named_provider_is_kept(self) -> None:
-        for name in (PROVIDER_SYSTEM, PROVIDER_PIPER, PROVIDER_POLLY):
+        for name in (PROVIDER_SYSTEM, PROVIDER_POLLY):
             assert resolve_configured_provider({"provider": name}) == name
-
-    @pytest.mark.parametrize("malformed", [{}, [], 0, 3, None, "", "   "])
-    def test_a_malformed_piper_model_does_not_claim_a_piper_install(self, malformed):
-        """The migration gate must read a real path, not any truthy stringification.
-
-        It answers one question -- did an operator configure Piper? -- and keeping
-        Piper for an upgrader is only correct when the answer is yes. ``str({})``
-        is ``"{}"``, which is truthy, so a malformed value would answer yes and
-        hand that operator a provider with no model file: silence, which is the
-        precise failure the new default exists to remove. A config with no usable
-        model resolves to the default instead.
-        """
-        assert resolve_configured_provider({"piper_model": malformed}) == DEFAULT_PROVIDER
-
-    def test_a_real_piper_model_still_keeps_piper(self):
-        """The migration guarantee itself -- tightening the gate must not drop it."""
-        assert (
-            resolve_configured_provider({"piper_model": "/models/en_US.onnx"})
-            == PROVIDER_PIPER
-        )
 
     def test_absent_section_resolves_to_the_default(self) -> None:
         assert resolve_configured_provider(None) == DEFAULT_PROVIDER
@@ -917,28 +928,79 @@ class TestResolveConfiguredProvider:
     def test_unhashable_provider_does_not_raise(self) -> None:
         # config.json can hold a list or dict where a string belongs; `in
         # VALID_PROVIDERS` would raise TypeError on those.
-        assert resolve_configured_provider({"provider": ["piper"]}) == DEFAULT_PROVIDER
+        assert resolve_configured_provider({"provider": ["polly"]}) == DEFAULT_PROVIDER
         assert resolve_configured_provider({"provider": {"a": 1}}) == DEFAULT_PROVIDER
 
-    def test_a_configured_piper_model_keeps_piper_when_unnamed(self) -> None:
-        # The upgrade case: a working Piper install from before the built-in
-        # engine became the default. Resolving it to the default would silently
-        # downgrade the voice with nothing to alert the operator.
-        assert (
-            resolve_configured_provider({"piper_model": "~/voices/en.onnx"})
-            == PROVIDER_PIPER
-        )
-        assert resolve_configured_provider({"provider": "", "piper_model": "~/v.onnx"}) == (
-            PROVIDER_PIPER
-        )
 
-    def test_a_blank_piper_model_does_not_win(self) -> None:
-        assert resolve_configured_provider({"piper_model": "   "}) == DEFAULT_PROVIDER
+class TestRemovedPiperProvider:
+    """A saved Piper config keeps speaking, through the local default, and says why."""
 
-    def test_an_explicit_provider_outranks_a_configured_model(self) -> None:
-        assert (
-            resolve_configured_provider(
-                {"provider": PROVIDER_SYSTEM, "piper_model": "~/voices/en.onnx"}
+    def test_a_named_piper_provider_resolves_to_the_local_default(
+        self, caplog, fresh_removed_warning
+    ) -> None:
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.voice_reply"):
+            got = resolve_configured_provider({"provider": "piper", "piper_model": "~/v.onnx"})
+        assert got == DEFAULT_PROVIDER == PROVIDER_SYSTEM
+        notices = [r.message for r in caplog.records if "was removed" in r.message]
+        assert len(notices) == 1
+        assert "'piper'" in notices[0] and "23154" in notices[0]
+        # The remedy must be one the operator can act on: Settings shows the
+        # resolved `system` already selected, so re-picking it saves nothing.
+        assert "config.json" in notices[0]
+
+    def test_an_unnamed_provider_with_a_piper_model_resolves_to_the_default(
+        self, caplog, fresh_removed_warning
+    ) -> None:
+        # The pre-system-default upgrade shape: no provider, only a model path.
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.voice_reply"):
+            assert resolve_configured_provider({"piper_model": "~/v.onnx"}) == DEFAULT_PROVIDER
+            assert resolve_configured_provider({"provider": "", "piper_model": "~/v.onnx"}) == (
+                DEFAULT_PROVIDER
             )
-            == PROVIDER_SYSTEM
+        assert sum("was removed" in r.message for r in caplog.records) == 1
+
+    @pytest.mark.parametrize("malformed", [{}, [], 0, 3, None, "", "   "])
+    def test_a_malformed_piper_model_resolves_quietly(
+        self, malformed, caplog, fresh_removed_warning
+    ) -> None:
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.voice_reply"):
+            assert resolve_configured_provider({"piper_model": malformed}) == DEFAULT_PROVIDER
+        assert not any("was removed" in r.message for r in caplog.records)
+
+    def test_the_notice_is_logged_once_per_process(self, caplog, fresh_removed_warning) -> None:
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.voice_reply"):
+            for _ in range(3):
+                resolve_configured_provider({"provider": "piper"})
+        assert sum("was removed" in r.message for r in caplog.records) == 1
+
+    def test_an_explicit_provider_outranks_a_leftover_model(
+        self, caplog, fresh_removed_warning
+    ) -> None:
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.voice_reply"):
+            got = resolve_configured_provider(
+                {"provider": PROVIDER_POLLY, "piper_model": "~/voices/en.onnx"}
+            )
+        assert got == PROVIDER_POLLY
+        assert not any("was removed" in r.message for r in caplog.records)
+
+    def test_leftover_piper_keys_are_not_synthesis_settings(self, fresh_removed_warning) -> None:
+        settings = synthesis_settings(
+            {
+                "provider": "piper",
+                "piper_binary": "/opt/piper",
+                "piper_model": "~/v.onnx",
+                "piper_length_scale": 0.8,
+            }
         )
+        assert settings["provider"] == PROVIDER_SYSTEM
+        assert not any("piper" in key or "length_scale" in key for key in settings)

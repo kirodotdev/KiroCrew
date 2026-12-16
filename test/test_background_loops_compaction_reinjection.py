@@ -1,8 +1,9 @@
 """The background turn loops consume the post-compaction flag.
 
 ``session_compaction`` marks ``needs_reinjection`` on a live session after an
-in-place compaction dropped its session-start context. The two cron turn loops in
-``slack/gateway_runtime/cron_turn.py`` (single-agent and ``agent_sequence``) and the task runner's
+in-place compaction dropped its session-start context. The two cron turn loops,
+``slack/gateway_runtime/cron_turn.py`` (single-agent) and ``cron_turn_sequence.py``
+(``agent_sequence``), and the task runner's
 ``execute_task`` loop are their own copies of the turn loop, so each must
 read-and-clear the flag itself, forward it to ``build_message``, and put it back
 when the turn that consumed it never lands -- the contract the dashboard runner
@@ -55,6 +56,7 @@ def gw_and_cb() -> tuple[Any, Callable[[], Any], Callable[..., Any]]:
     gw._owner_id = "U000"
     gw.subagent_mgr = None
     gw._cron_injecting = {}
+    gw._cron_runs_holding = set()
     gw._no_crons = False
     gw._interactive_approval = MagicMock(return_value="interactive_cb")
 
@@ -211,6 +213,25 @@ class TestSingleAgentCronTurn:
 
         gw.sessions.mark_needs_reinjection.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("stop_reason", "marks"),
+        [("max_tokens", 0), ("max_turn_requests", 0), ("refusal", 1), ("error: boom", 1)],
+    )
+    def test_a_capped_turn_keeps_its_copy(self, gw_and_cb, stop_reason, marks) -> None:
+        # The backend keeps a turn cut at its token or step cap, so the context
+        # it carried is in the conversation; a refused or errored turn is not.
+        gw, get_cb, capture_cron = gw_and_cb
+
+        async def stops(*a: Any, **k: Any) -> str:
+            k["on_complete"](SimpleNamespace(stop_reason=stop_reason))
+            return "partial"
+
+        _run(gw, get_cb, capture_cron, _job(), stops)
+
+        assert _reinjection_kwargs(gw) == [True]
+        assert gw.sessions.mark_needs_reinjection.call_count == marks
+        gw.sessions.note_turn_landed.assert_not_called()
+
     def test_a_stream_that_ends_without_a_completion_puts_the_flag_back(self, gw_and_cb) -> None:
         # No EVENT_COMPLETE reached on_complete: nothing proves the prompt landed.
         gw, get_cb, capture_cron = gw_and_cb
@@ -319,6 +340,19 @@ class TestAgentSequenceCronTurn:
 
         assert _reinjection_kwargs(gw) == [True]
         gw.sessions.mark_needs_reinjection.assert_called_once_with("cron:j1:alpha")
+
+    @pytest.mark.parametrize("stop_reason", ["max_tokens", "max_turn_requests"])
+    def test_a_capped_agent_turn_keeps_its_copy(self, gw_and_cb, stop_reason) -> None:
+        gw, get_cb, capture_cron = gw_and_cb
+
+        async def capped(*a: Any, **k: Any) -> str:
+            k["on_complete"](SimpleNamespace(stop_reason=stop_reason))
+            return "partial"
+
+        _run(gw, get_cb, capture_cron, _job(agent_sequence=["alpha", "beta"]), capped)
+
+        assert _reinjection_kwargs(gw)[0] is True
+        gw.sessions.mark_needs_reinjection.assert_not_called()
 
     def test_a_backend_compaction_arms_the_flag_under_that_agents_key(self, gw_and_cb) -> None:
         gw, get_cb, capture_cron = gw_and_cb

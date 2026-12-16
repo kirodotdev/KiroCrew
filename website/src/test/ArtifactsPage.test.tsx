@@ -1,8 +1,11 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { PREVIEW_ARTIFACT_DEPLOY } from '../utils/previewFlags'
-import { screen, waitFor, fireEvent, within } from '@testing-library/react'
+import { screen, waitFor, fireEvent, within, act } from '@testing-library/react'
+import { i18nT } from '../i18n/t'
+import { confirmAction } from './confirmAction'
 import userEvent from '@testing-library/user-event'
 import type { ComponentType } from 'react'
+import { useNavigate } from 'react-router-dom'
 import ArtifactsPage from '../pages/ArtifactsPage'
 import { renderWithProviders, createTestStore } from './helpers'
 import { sseConnected } from '../store/dashboardSlice'
@@ -26,6 +29,12 @@ beforeEach(() => {
 
 
 vi.mock('../api/client')
+// The library browse layout these suites pin (root gallery, folder cards, the
+// split button) ships on a phone; a desktop opens on Home with the side list
+// instead (ArtifactsPage.home.test.tsx). A test of a desktop-only
+// control flips this off.
+let mobile = true
+vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => mobile }))
 
 // `directLocal` gates the session-document path's open-in-editor launch; every
 // other test runs with the context default (false).
@@ -73,6 +82,11 @@ const mkArtifact = (slug: string, overrides: Partial<Artifact> = {}): Artifact =
 const kindTrigger = () => screen.getByRole('combobox', { name: 'Filter by kind' })
 const tagTrigger = () => screen.getByRole('combobox', { name: 'Filter by tag' })
 
+function ChangeArtifactScope() {
+  const navigate = useNavigate()
+  return <button onClick={() => navigate('/artifacts?touched_by=chat-b')}>Next scope</button>
+}
+
 describe('ArtifactsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -83,6 +97,19 @@ describe('ArtifactsPage', () => {
     vi.mocked(api).artifacts = vi.fn().mockResolvedValue({ artifacts: [] })
     renderWithProviders(<ArtifactsPage />)
     await waitFor(() => expect(screen.getByText(/No artifacts yet/i)).toBeInTheDocument())
+  })
+
+  it('renders when storage access throws (an opaque-origin relayed pane)', async () => {
+    vi.mocked(api).artifacts = vi.fn().mockResolvedValue({ artifacts: [] })
+    const denied = () => { throw new DOMException('denied', 'SecurityError') }
+    const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(denied)
+    try {
+      renderWithProviders(<ArtifactsPage />)
+      // The page's list query settles first; an explicit budget, not the default 1 s.
+      await waitFor(() => expect(screen.getByText(/No artifacts yet/i)).toBeInTheDocument(), { timeout: 5000 })
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('renders the library with artifacts', async () => {
@@ -807,10 +834,12 @@ describe('ArtifactsPage', () => {
     await user.click(screen.getByLabelText('Star document'))
 
     // Both slugs must appear: the one it landed at, and the one already taken.
-    // The page has other status regions, so pick the one carrying the slug.
-    const statuses = await screen.findAllByRole('status')
-    const notice = statuses.find((n) => (n.textContent ?? '').includes('findings-md-2'))
-    if (!notice) throw new Error('collision notice did not render')
+    // The page has other status regions, so wait for the one carrying the slug.
+    const notice = await waitFor(() => {
+      const found = screen.getAllByRole('status').find((n) => (n.textContent ?? '').includes('findings-md-2'))
+      if (!found) throw new Error('collision notice did not render')
+      return found
+    })
     expect(notice.textContent).toMatch(/findings-md["”']/)
 
     // The cards render a.name only, so the notice is the only place either slug
@@ -819,7 +848,34 @@ describe('ArtifactsPage', () => {
     const openOld = screen.getByRole('button', { name: /Open older findings-md/ })
     expect(notice).toContainElement(openNew)
     expect(notice).toContainElement(openOld)
+    // At rest neither may be the stock transparent Btn, which disappears on the warn tint.
+    // Its dismiss button as well.
+    for (const btn of [openNew, openOld, within(notice).getByRole('button', { name: 'Dismiss' })]) {
+      expect(btn).toHaveClass('bg-bg-elevated', 'border-border-strong')
+      expect(btn).not.toHaveClass('bg-transparent')
+    }
     await user.click(openNew)
+  })
+
+  it('gives the saved notice dismiss button a resting fill and a strong edge on its tint', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api).artifacts = vi.fn().mockResolvedValue({ artifacts: [] })
+    vi.mocked(api).artifactSessionDocs = vi.fn().mockResolvedValue({
+      docs: [mkDoc('/ws/research/FINDINGS.md', 'FINDINGS.md')],
+    })
+    vi.mocked(api).materializeArtifact = vi.fn().mockResolvedValue({ slug: 'findings-md' })
+    renderWithProviders(<ArtifactsPage />, { store: connectedStore() })
+    await waitFor(() => expect(screen.getByText('FINDINGS.md')).toBeInTheDocument())
+
+    await user.click(screen.getByLabelText('Star document'))
+
+    // Wait on the notice's own text: the page always mounts another status region.
+    const saved = (await screen.findByText('Saved “FINDINGS.md” to your artifacts.')).closest<HTMLElement>('[role="status"]')
+    if (!saved) throw new Error('saved notice has no status region')
+    const dismiss = within(saved).getByRole('button', { name: 'Dismiss' })
+    expect(dismiss).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(dismiss).not.toHaveClass('bg-transparent')
+    expect(dismiss).not.toHaveClass('border-border')
   })
 
   // Negative control for the test above: the notice must be driven by the FIELD,
@@ -938,12 +994,102 @@ describe('ArtifactsPage', () => {
     })
     const deleteSpy = vi.fn().mockResolvedValue({ ok: true })
     vi.mocked(api).deleteArtifact = deleteSpy
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const nativeConfirm = vi.spyOn(window, 'confirm')
     renderWithProviders(<ArtifactsPage />)
     await waitFor(() => expect(screen.getByText('cr queue')).toBeInTheDocument())
     const deleteBtn = screen.getByLabelText('Remove from artifacts library')
     await userEvent.click(deleteBtn)
-    expect(deleteSpy).toHaveBeenCalledWith('cr-queue')
+    const dialog = await screen.findByRole('dialog', { name: 'Remove from library' })
+    expect(Array.from(dialog.querySelectorAll('p'), p => p.textContent).join('\n\n')).toBe(i18nT('pages.artifactsPage.remove_artifact_confirm', { slug: 'cr-queue' }))
+    await confirmAction('Remove from library')
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('cr-queue'))
+    expect(nativeConfirm).not.toHaveBeenCalled()
+  })
+
+  it('keeps removal confirmation mounted while a new artifact scope loads', async () => {
+    const user = userEvent.setup()
+    const destination = deferred<{ artifacts: Artifact[] }>()
+    const artifactA = mkArtifact('artifact-a')
+    const artifacts = vi.fn().mockImplementation((filters?: { touchedBy?: string }) => {
+      if (filters?.touchedBy === 'chat-a') return Promise.resolve({ artifacts: [artifactA] })
+      if (filters?.touchedBy === 'chat-b') return destination.promise
+      return Promise.resolve({ artifacts: [artifactA] })
+    })
+    vi.mocked(api).artifacts = artifacts
+    const deleteSpy = vi.fn().mockResolvedValue({ ok: true })
+    vi.mocked(api).deleteArtifact = deleteSpy
+    renderWithProviders(
+      <><ChangeArtifactScope /><ArtifactsPage /></>,
+      { route: '/artifacts?touched_by=chat-a', store: connectedStore() },
+    )
+
+    expect(await screen.findByText('artifact a')).toBeInTheDocument()
+    await user.click(screen.getByLabelText('Remove from artifacts library'))
+    const question = await screen.findByText(/Remove artifact “artifact-a” from your library\?/)
+
+    await user.click(screen.getByRole('button', { name: 'Next scope' }))
+    await waitFor(() => expect(artifacts).toHaveBeenCalledWith(
+      expect.objectContaining({ touchedBy: 'chat-b' }),
+    ))
+    expect(screen.getByText('Loading…')).toBeInTheDocument()
+    expect(question).toBeInTheDocument()
+
+    await confirmAction('Remove from library')
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(1))
+    expect(deleteSpy).toHaveBeenCalledWith('artifact-a')
+
+    await act(async () => { destination.resolve({ artifacts: [] }) })
+    expect(await screen.findByText('No artifacts match your filters.')).toBeInTheDocument()
+  })
+
+  it('keeps removal confirmation available while reporting a failed library refresh', async () => {
+    vi.mocked(api).artifacts = vi.fn().mockResolvedValue({ artifacts: [mkArtifact('cr-queue')] })
+    vi.mocked(api).deleteArtifact = vi.fn().mockResolvedValue({ ok: true })
+    const { queryClient } = renderWithProviders(<ArtifactsPage />)
+    fireEvent.click(await screen.findByLabelText('Remove from artifacts library'))
+    await screen.findByRole('dialog')
+    vi.mocked(api).artifacts = vi.fn().mockRejectedValue(new Error('library unavailable'))
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['artifacts'] }) })
+    expect(await screen.findByText('library unavailable')).toBeInTheDocument()
+    await confirmAction('Remove from library')
+    await waitFor(() => expect(vi.mocked(api).deleteArtifact).toHaveBeenCalledWith('cr-queue'))
+  })
+
+  it('ignores duplicate removal presses while the mutation is pending', async () => {
+    const removal = deferred<{ ok: boolean }>()
+    vi.mocked(api).artifacts = vi.fn().mockResolvedValue({ artifacts: [mkArtifact('cr-queue')] })
+    vi.mocked(api).deleteArtifact = vi.fn().mockReturnValue(removal.promise)
+    renderWithProviders(<ArtifactsPage />)
+    fireEvent.click(await screen.findByLabelText('Remove from artifacts library'))
+    await confirmAction('Remove from library')
+    await waitFor(() => expect(vi.mocked(api).deleteArtifact).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByLabelText('Remove from artifacts library'))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(vi.mocked(api).deleteArtifact).toHaveBeenCalledTimes(1)
+    await act(async () => { removal.resolve({ ok: true }) })
+  })
+
+  it('ignores another removal press while a question is open and removes a second artifact while the first delete is pending', async () => {
+    const removal = deferred<{ ok: boolean }>()
+    vi.mocked(api).artifacts = vi.fn().mockResolvedValue({ artifacts: [mkArtifact('cr-queue'), mkArtifact('other-doc')] })
+    vi.mocked(api).deleteArtifact = vi.fn().mockImplementation(slug => slug === 'cr-queue' ? removal.promise : Promise.resolve({ ok: true }))
+    renderWithProviders(<ArtifactsPage />)
+    await screen.findByText('cr queue')
+    const [first, second] = screen.getAllByLabelText('Remove from artifacts library')
+    fireEvent.click(first)
+    const question = await screen.findByRole('dialog')
+    expect(Array.from(question.querySelectorAll('p'), p => p.textContent).join('\n\n')).toBe(i18nT('pages.artifactsPage.remove_artifact_confirm', { slug: 'cr-queue' }))
+    fireEvent.click(second)
+    expect(screen.getByRole('dialog')).toBe(question)
+    await confirmAction('Remove from library')
+    await waitFor(() => expect(vi.mocked(api).deleteArtifact).toHaveBeenCalledWith('cr-queue'))
+    fireEvent.click(second)
+    await confirmAction('Cancel')
+    expect(vi.mocked(api).deleteArtifact).not.toHaveBeenCalledWith('other-doc')
+    fireEvent.click(second)
+    await confirmAction('Remove from library')
+    await waitFor(() => expect(vi.mocked(api).deleteArtifact).toHaveBeenCalledWith('other-doc'))
+    await act(async () => { removal.resolve({ ok: true }) })
   })
 
   it('does not delete when user cancels', async () => {
@@ -952,10 +1098,12 @@ describe('ArtifactsPage', () => {
     })
     const deleteSpy = vi.fn()
     vi.mocked(api).deleteArtifact = deleteSpy
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
     renderWithProviders(<ArtifactsPage />)
     await waitFor(() => expect(screen.getByText('cr queue')).toBeInTheDocument())
     await userEvent.click(screen.getByLabelText('Remove from artifacts library'))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(deleteSpy).not.toHaveBeenCalled()
   })
 
@@ -1012,6 +1160,9 @@ describe('ArtifactsPage', () => {
     // Artifact Deploy is a Feature Preview, so the door is only offered to an
     // operator who opted in. The flag is a plain localStorage key.
     localStorage.setItem(PREVIEW_ARTIFACT_DEPLOY, '1')
+    // The visible Deploy button is a desktop control; a phone keeps it in the menu.
+    mobile = false
+    onTestFinished(() => { mobile = true })
     vi.mocked(api).artifacts = vi.fn().mockResolvedValue({ artifacts: [] })
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     await waitFor(() => expect(screen.getByText('Artifact Deploy')).toBeInTheDocument())
@@ -1062,7 +1213,7 @@ describe('ArtifactsPage — New Artifact split button', () => {
     // The import entry lives in the dropdown, not the toolbar, so it must not
     // be reachable until the caret is opened.
     expect(screen.queryByText(/Import from a file/i)).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: /More ways to add an artifact/i }))
+    await userEvent.click(screen.getByRole('button', { name: /More actions/i }))
     expect(await screen.findByText(/Import from a file/i)).toBeInTheDocument()
   })
 })
@@ -1137,3 +1288,9 @@ describe('ArtifactsPage list-fetch failure', () => {
     expect(screen.queryByText(/No artifacts yet/i)).not.toBeInTheDocument()
   })
 })
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}

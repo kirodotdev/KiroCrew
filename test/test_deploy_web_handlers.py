@@ -11,6 +11,7 @@ from __future__ import annotations
 import json as _j2
 import os
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,7 @@ from deploy_web_handlers_helpers import _force_posix_shell  # noqa: F401
 from deploy_web_handlers_helpers import _isolate_config  # noqa: F401
 from deploy_web_handlers_helpers import _mock_base_stack  # noqa: F401
 from deploy_web_handlers_helpers import _fake_store, _run, _set_profile
+from host_path_text import mentions, split_root_elements, use_split_root
 
 from kiro_crew.deploy import engine, handlers
 
@@ -32,7 +34,7 @@ from kiro_crew.deploy import engine, handlers
 # by the _force_posix_shell fixture in deploy_web_handlers_helpers.py instead.
 _POSIX_ONLY = pytest.mark.skipif(
     sys.platform == "win32",
-    reason="POSIX-only file-permission semantics; reduced Windows backend scope (#2041)",
+    reason="POSIX-only file-permission semantics; reduced Windows backend scope",
 )
 
 
@@ -50,8 +52,8 @@ class _NonRestrictedState:
     _slots: dict = {}
 
 
-class _FakeReq:
-    """Test request with a non-restricted app state installed."""
+class _FakeReq(dict):
+    """Test request with a non-restricted app state installed (a mapping, like ``web.Request``)."""
 
     def __init__(self, body, *, match_info=None):
         self._body = body
@@ -170,14 +172,36 @@ def test_deploy_blocks_sensitive_local_dir(monkeypatch, tmp_path):
     assert "sensitive credential path" in payload["error"]
 
 
-def test_deploy_rejects_invalid_local_dir_chars(monkeypatch):
-    """validation.py schema rejects shell-metacharacter / control chars in
-    local_dir before any filesystem or subprocess use — see review-bot f-* (126)."""
+def test_deploy_reads_shell_syntax_in_local_dir_as_a_folder_name(monkeypatch):
+    """local_dir reaches no shell, so `;rm -rf /` is part of a folder name: even on
+    confirm the deploy only looks for that folder and refuses it as missing. Control
+    characters are refused before any filesystem use (test_invalid_local_dir_charset)."""
     _set_profile(monkeypatch)
     status, payload = _run(handlers._do_deploy(
         {"site_id": "s", "local_dir": "/tmp/foo;rm -rf /", "confirm": True}))
     assert status == 400
-    assert "invalid local_dir" in payload["error"]
+    assert payload["error"] == "local_dir not found: /tmp/foo;rm -rf /"
+
+
+@pytest.mark.parametrize("local_dir", ["\\\\host\\share\\site", "//host/share/site"])
+def test_deploy_refuses_a_unc_local_dir_before_resolving_it(monkeypatch, local_dir):
+    """A UNC-shaped local_dir is refused on the string: resolving it would reach a
+    remote host (SMB) before the containment check, so Path.resolve never sees it."""
+    _set_profile(monkeypatch)
+    resolved: list[str] = []
+    real_resolve = Path.resolve
+
+    def _spy_resolve(self, *args, **kwargs):
+        resolved.append(str(self))
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", _spy_resolve)
+
+    status, payload = _run(handlers._do_deploy({"site_id": "s", "local_dir": local_dir}))
+
+    assert status == 400
+    assert payload["error"] == "invalid local_dir: network paths are not deployable"
+    assert not any("host" in p for p in resolved)
 
 
 def test_deploy_rejects_local_dir_outside_allowed_roots(monkeypatch, tmp_path):
@@ -350,7 +374,7 @@ def test_deploy_local_dir_missing(monkeypatch):
 
 # --- authorization guard: restricted sessions denied on all mutating routes ---
 
-class _RestrictedReq:
+class _RestrictedReq(dict):
     """Fake request that simulates a restricted session."""
 
     def __init__(self, method="POST", match_info=None, body=None):
@@ -396,7 +420,7 @@ def test_mutating_handlers_deny_restricted_session(handler_fn, kwargs):
 def test_teardown_persistent_manifest_unreachable_returns_502(monkeypatch):
     """If manifest expiry fails and the deploy is persistent, return 502 without
     tombstoning (card retains Tear down button for retry)."""
-    # F2 (r4): teardown validates metadata profile against the registry —
+    # Teardown validates metadata profile against the registry —
     # register the fake profile so these tests exercise the paths under test.
     from kiro_crew.deploy import profiles as _profiles_mod
     monkeypatch.setattr(_profiles_mod, "load_registry", lambda: {
@@ -426,14 +450,13 @@ def test_teardown_persistent_manifest_unreachable_returns_502(monkeypatch):
     )
     monkeypatch.setattr(handlers, "get_default_store", lambda: store, raising=False)
 
-    # Make _expire_manifest_best_effort return "unreachable"
     async def _fake_expire(a):
         return "unreachable"
 
     monkeypatch.setattr(handlers, "_expire_manifest_best_effort", _fake_expire)
 
     # Non-restricted request with confirm=True
-    class _Req:
+    class _Req(dict):
         headers = {"X-Session-Key": "dashboard:ui"}
         match_info = {"slug": "test-slug"}
         app = {"state": MagicMock(_restricted_keys=set(), _slots={})}
@@ -501,9 +524,72 @@ def test_expire_manifest_uses_art_slug_not_meta_slug(monkeypatch):
     s3_cmd = [c for c in captured_args if "s3" in c and "cp" in c]
     assert s3_cmd  # R12 F2: read + write — check every s3 call uses art.slug
     for cmd in s3_cmd:
-        s3_args_str = " ".join(cmd)
-        assert "real-slug/.kirocrew-deploy.json" in s3_args_str
-        assert "FORGED-SLUG" not in s3_args_str
+        _assert_manifest_uses_the_real_slug(cmd)
+
+
+def _assert_manifest_uses_the_real_slug(cmd) -> None:
+    """Fail unless the S3 call names the real slug's manifest and never the forged one.
+
+    The substring check reads the argv, ignoring only a word written wholly inside the test's temp or checkout path:
+    the local temp path beside the URI can contain any word.
+    """
+    uris = [arg for arg in cmd if arg.startswith("s3://")]
+    assert uris == ["s3://my-bucket/real-slug/.kirocrew-deploy.json"], cmd
+    assert not mentions(cmd, "FORGED-SLUG"), cmd
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param(["s3://my-bucket/FORGED-SLUG/.kirocrew-deploy.json"], id="forged-uri"),
+        pytest.param(
+            ["s3://my-bucket/real-slug/.kirocrew-deploy.json", "--metadata", "slug=FORGED-SLUG"],
+            id="forged-arg",
+        ),
+        pytest.param(["s3://my-bucket/other-slug/.kirocrew-deploy.json"], id="wrong-uri"),
+    ],
+)
+def test_the_slug_check_still_rejects(extra):
+    """Every shape the joined-substring check rejected is still rejected."""
+    with pytest.raises(AssertionError):
+        _assert_manifest_uses_the_real_slug(["s3", "cp", "manifest.json", *extra])
+
+
+@pytest.mark.parametrize("temp", ["/opt/kc-temp", "/bin", "/usr/bin"])
+def test_the_slug_check_rejects_everything_main_rejects(monkeypatch, temp):
+    """Every case main's check rejects, under each temp directory, the rewritten one rejects too."""
+    monkeypatch.setattr(tempfile, "tempdir", temp)
+    uri = "s3://my-bucket/real-slug/.kirocrew-deploy.json"
+    cases = [
+        [uri],
+        ["s3://my-bucket/FORGED-SLUG/.kirocrew-deploy.json"],
+        [uri, "--metadata", "slug=FORGED-SLUG"],
+        ["/usr/FORGED-SLUG/m.json", uri],
+        ["s3://my-bucket/other-slug/.kirocrew-deploy.json"],
+    ]
+    looser = []
+    for extra in cases:
+        cmd = ["s3", "cp", "m.json", *extra]
+        joined = " ".join(cmd)
+        if "real-slug/.kirocrew-deploy.json" in joined and "FORGED-SLUG" not in joined:
+            continue
+        try:
+            _assert_manifest_uses_the_real_slug(cmd)
+        except AssertionError:
+            continue
+        looser.append(cmd)
+    assert not looser, looser
+
+
+def test_the_slug_check_ignores_words_in_host_paths(monkeypatch, tmp_path):
+    """A temp directory named FORGED-SLUG is not the forged slug."""
+    trap = tmp_path / "FORGED-SLUG"
+    trap.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(trap))
+    local = str(trap / "manifest.json")
+    _assert_manifest_uses_the_real_slug(
+        ["s3", "cp", local, "s3://my-bucket/real-slug/.kirocrew-deploy.json"]
+    )
 
 
 def test_expire_manifest_unregistered_profile_returns_unreachable(monkeypatch):
@@ -631,7 +717,7 @@ def test_deploy_rejects_on_windows(monkeypatch):
 
 def test_teardown_reaper_present_tombstones(monkeypatch):
     """Teardown proceeds (tombstones) when the reaper stack exists."""
-    # F2 (r4): teardown validates metadata profile against the registry —
+    # Teardown validates metadata profile against the registry —
     # register the fake profile so these tests exercise the paths under test.
     from kiro_crew.deploy import profiles as _profiles_mod
     monkeypatch.setattr(_profiles_mod, "load_registry", lambda: {
@@ -641,7 +727,6 @@ def test_teardown_reaper_present_tombstones(monkeypatch):
     })
     from kiro_crew.deploy import handlers
 
-    # Mock _check_reaper_installed to return True
     monkeypatch.setattr(handlers, "_check_reaper_installed", lambda p, r: True)
 
     # Create a minimal artifact namespace with webapp metadata
@@ -677,7 +762,7 @@ def test_teardown_reaper_present_tombstones(monkeypatch):
 
 def test_teardown_reaper_absent_returns_409(monkeypatch):
     """Teardown returns 409 when the reaper stack is not installed."""
-    # F2 (r4): teardown validates metadata profile against the registry —
+    # Teardown validates metadata profile against the registry —
     # register the fake profile so these tests exercise the paths under test.
     from kiro_crew.deploy import profiles as _profiles_mod
     monkeypatch.setattr(_profiles_mod, "load_registry", lambda: {
@@ -687,10 +772,8 @@ def test_teardown_reaper_absent_returns_409(monkeypatch):
     })
     from kiro_crew.deploy import handlers
 
-    # Mock _check_reaper_installed to return False
     monkeypatch.setattr(handlers, "_check_reaper_installed", lambda p, r: False)
 
-    # Create a minimal artifact
     meta = SimpleNamespace(
         deploy_target=SimpleNamespace(profile="p", region="us-west-2", slug="x"),
         lifecycle=SimpleNamespace(persistent=True),
@@ -742,7 +825,6 @@ def test_do_deploy_local_dir_stages_public_dir(monkeypatch, tmp_path):
         return {"url": "https://fake.cloudfront.net/my-app/"}
 
     monkeypatch.setattr(engine, "deploy", fake_deploy)
-    # Mock _allowed_local_roots to include tmp_path
     monkeypatch.setattr(handlers, "_allowed_local_roots", lambda: [tmp_path])
 
     status, body = _run(handlers._do_deploy({
@@ -968,7 +1050,6 @@ def test_migrated_builtin_cleans_hyphenated_name(tmp_path, monkeypatch):
     monkeypatch.setattr(mgr, "apps_dir", lambda: tmp_path)
     app_path = tmp_path / "deploy-web"
     app_path.mkdir()
-    # Write minimal installed.json (origin=builtin)
     import json as _json
     (app_path / "installed.json").write_text(_json.dumps({
         "name": "deploy-web",
@@ -1110,8 +1191,20 @@ def test_register_routes_assertion_coverage():
     """Every /api/deploy handler is either allowed or @_internal_denied."""
     from aiohttp import web
     app = web.Application()
-    # Should NOT raise — all handlers are properly covered
     handlers.register_routes(app)
+    routes = {
+        (route.method, route.resource.canonical)
+        for route in app.router.routes()
+        if route.resource is not None
+    }
+    assert {
+        ("POST", "/api/deploy/deploy"),
+        ("POST", "/api/deploy/pending/{id}/confirm"),
+        ("POST", "/api/deploy/recall"),
+        ("POST", "/api/deploy/destroy"),
+        ("POST", "/api/deploy/teardown/{slug}"),
+        ("GET", "/api/deploy/list"),
+    } <= routes
 
 
 def test_internal_secret_profiles_post_denied():
@@ -1247,7 +1340,7 @@ def test_allowed_local_roots_no_bare_tmp(monkeypatch, tmp_path):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# F1 (R11): NUL-prepended file still scanned for credentials
+# NUL-prepended file still scanned for credentials
 # ══════════════════════════════════════════════════════════════════════════════
 
 
@@ -1277,3 +1370,15 @@ def test_scan_tree_real_binary_no_credentials_deploys_clean(tmp_path):
     findings, byte_size = handlers._scan_tree(src)
     cred_findings = [f for f in findings if f.severity == "credential"]
     assert len(cred_findings) == 0, f"Real binary should produce no credential findings: {findings}"
+
+
+@pytest.mark.parametrize("where", ["temp", "checkout"])
+def test_the_slug_check_rejects_a_root_split_across_two_elements(monkeypatch, where):
+    """A root spelled across two argv elements hides nothing main's check rejects."""
+    monkeypatch.setattr(tempfile, "tempdir", "/opt/kc-temp")
+    use_split_root(monkeypatch, where)
+    cmd = ["s3", "cp", "m.json", "s3://my-bucket/real-slug/.kirocrew-deploy.json"]
+    cmd += split_root_elements()
+    assert "FORGED-SLUG" in " ".join(cmd)
+    with pytest.raises(AssertionError):
+        _assert_manifest_uses_the_real_slug(cmd)

@@ -109,7 +109,6 @@ def _read(**overrides: Any) -> dict[str, Any]:
         fields,
         agentic=["headline", "tone"],
         seq=914827,
-        stale=False,
         missing=["nothing"],
         written_at={"headline": "2026-10-15T09:00:00Z", "tone": "2026-10-15T09:00:01Z"},
         last_user_at="2026-10-15T08:59:59Z",
@@ -149,7 +148,7 @@ def _scalars(value: Any) -> Iterator[Any]:
 def _content(read: dict[str, Any]) -> Iterator[Any]:
     """The values of a read that are the record's: not the names, flags and tags."""
     for key, value in read.items():
-        if key not in ("agentic", "missing", "stale", "locale", "subject"):
+        if key not in ("agentic", "missing", "locale", "subject"):
             yield from _scalars(value)
 
 
@@ -207,9 +206,7 @@ def _same_shape(real: Any, fake: Any, path: str = "read") -> None:
             assert len(real) == len(fake), path
 
 
-# --------------------------------------------------------------------------- #
 # 1. The shape
-# --------------------------------------------------------------------------- #
 
 
 def test_the_copy_has_exactly_the_shape_of_the_record():
@@ -358,9 +355,7 @@ def test_a_combining_mark_is_replaced_by_a_combining_mark():
     assert "\u0323" not in fake
 
 
-# --------------------------------------------------------------------------- #
 # 2. The content
-# --------------------------------------------------------------------------- #
 
 
 def test_no_value_of_the_record_is_in_the_copy():
@@ -546,6 +541,29 @@ def test_eight_distinct_symbols_stay_eight_and_a_map_keyed_by_them_is_copied():
         assert len(fields["tally"]) == 8, seed
 
 
+SHORT_LINKS = ["https://kiro.dev", "https://github.com/x", "https://x.com/abc"]
+
+
+def test_short_links_stay_different():
+    real = _read(links=SHORT_LINKS)
+
+    for seed in range(40):
+        links = _copy(real, seed=seed)["fields"]["links"]
+        assert all(link.startswith("https://example.invalid/") for link in links)
+        assert len(set(links)) == 3, links
+
+
+def test_a_map_keyed_by_short_links_is_copied():
+    real = _read(sites={link: n for n, link in enumerate(SHORT_LINKS, start=1)})
+
+    for seed in range(40):
+        try:
+            sites = _copy(real, seed=seed)["fields"]["sites"]
+        except dashboard_synth.SynthesisRefused as exc:
+            sites = {"refused": str(exc)}
+        assert len(sites) == 3, sites
+
+
 def test_a_uuid_key_is_an_id_even_when_the_page_spells_it():
     key = "123e4567-e89b-12d3-a456-426614174000"
     real = _read(doc={key: {"total": 3}, "summary": 1})
@@ -602,9 +620,7 @@ def test_a_type_json_cannot_carry_becomes_null():
     assert fake["fields"]["thing"] is None and fake["fields"]["stamp_object"] is None
 
 
-# --------------------------------------------------------------------------- #
 # 3. What is kept so the page takes the same path
-# --------------------------------------------------------------------------- #
 
 
 def test_the_words_of_a_closed_vocabulary_are_kept():
@@ -687,9 +703,7 @@ def test_distinct_values_never_become_one():
     assert len(set(fields["counts"])) == 300
 
 
-# --------------------------------------------------------------------------- #
 # 4. Keys
-# --------------------------------------------------------------------------- #
 
 
 def test_the_fields_a_read_carries_and_the_keys_the_page_names_are_kept():
@@ -698,7 +712,7 @@ def test_the_fields_a_read_carries_and_the_keys_the_page_names_are_kept():
     assert list(fake["fields"]) == list(FIELDS)
     assert list(fake["fields"]["items"][0]) == list(FIELDS["items"][0])
     assert fake["agentic"] == ["headline", "tone"] and fake["missing"] == ["nothing"]
-    assert fake["locale"] == "en" and fake["subject"] == "crewmate" and fake["stale"] is False
+    assert fake["locale"] == "en" and fake["subject"] == "crewmate" and "stale" not in fake
     assert list(fake["written_at"]) == ["headline", "tone"]
 
 
@@ -878,9 +892,7 @@ def test_a_key_that_is_a_field_of_a_known_shape_stays():
     assert list(fake) == ["spawned", "completed"] and fake["spawned"] != 4821
 
 
-# --------------------------------------------------------------------------- #
 # 5. Bounds
-# --------------------------------------------------------------------------- #
 
 
 def test_the_copy_is_no_larger_than_the_record():

@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import json
+import logging
 import re
 import tempfile
 import unittest.mock
@@ -27,13 +28,13 @@ from hypothesis import strategies as st
 
 import kiro_crew.config.loader as loader_module
 from kiro_crew.config.loader import (
-    _HAS_JSONSCHEMA,
     AgentConfig,
     DashboardConfig,
     KiroCrewConfig,
     MemoryConfig,
     SessionConfig,
     SlackConfig,
+    coerce_config_field,
 )
 
 # Fields with enum constraints and their allowed values
@@ -42,18 +43,12 @@ _ENUM_FIELDS: list[tuple[str, str, list[str]]] = [
     ("agent", "provider", ["acp"]),
     ("agent", "sandbox", ["auto", "strict", "off"]),
     ("agent", "log_level", ["DEBUG", "INFO", "WARNING", "ERROR"]),
-    ("memory", "embedding_provider", ["llama_cpp"]),
+    ("memory", "embedding_provider", ["llama_cpp", "ollama_http"]),
 ]
 
 # Top-level keys recognised by the schema. Keep the property strategy aligned
 # with the loader's emitted config sections as new sections are added.
 _KNOWN_TOP_KEYS = set(loader_module._KNOWN_CONFIG_SECTIONS)
-
-# Skip marker for tests that require jsonschema validation
-_requires_jsonschema = pytest.mark.skipif(
-    not _HAS_JSONSCHEMA,
-    reason="jsonschema not available — validation tests require it",
-)
 
 
 def _load_absent_config() -> KiroCrewConfig:
@@ -181,9 +176,110 @@ class TestMalformedConfigValuesNeverCrashLoad:
         assert _load_from_dict({"skills": {"extra_paths": ["/a", 9]}}).skills.extra_paths == ["/a"]
 
 
-# ---------------------------------------------------------------------------
+class TestSlackAllowedUsersLoad:
+    """slack.allowed_users load-time validation and coercion.
+
+    A near-miss `user_id` key is coerced to `slack_id` with a warning, since dropping
+    it would look like a failed save. A non-string id would crash the set built in
+    `slack/gateway_runtime/orchestrator_init.py`.
+    """
+
+    def test_canonical_slack_id_entry_passes_through(self) -> None:
+        loaded = _load_from_dict(
+            {"slack": {"allowed_users": [{"slack_id": "U0C7AP0SY12", "name": "Clint"}]}}
+        )
+        assert loaded.slack.allowed_users == [{"slack_id": "U0C7AP0SY12", "name": "Clint"}]
+
+    def test_user_id_key_is_coerced_to_slack_id_not_dropped(self) -> None:
+        # A `user_id` key with no `slack_id`: the value is kept under `slack_id`,
+        # not discarded, so config get reads it back.
+        loaded = _load_from_dict({"slack": {"allowed_users": [{"user_id": "U0C7AP0SY12"}]}})
+        assert loaded.slack.allowed_users == [{"slack_id": "U0C7AP0SY12"}]
+
+    def test_user_id_coercion_keeps_other_keys_and_orders_slack_id_first(self) -> None:
+        loaded = _load_from_dict(
+            {"slack": {"allowed_users": [{"user_id": "U0C7AP0SY12", "name": "Clint"}]}}
+        )
+        assert loaded.slack.allowed_users == [{"slack_id": "U0C7AP0SY12", "name": "Clint"}]
+        assert list(loaded.slack.allowed_users[0].keys())[0] == "slack_id"
+
+    def test_slack_id_wins_when_both_keys_present(self) -> None:
+        loaded = _load_from_dict(
+            {"slack": {"allowed_users": [{"slack_id": "UCANON", "user_id": "UIGNORED"}]}}
+        )
+        # slack_id is canonical, so the entry passes through unchanged (no rename).
+        assert loaded.slack.allowed_users == [{"slack_id": "UCANON", "user_id": "UIGNORED"}]
+
+    def test_empty_slack_id_falls_through_to_user_id(self) -> None:
+        # An empty `slack_id` is not usable, so the `user_id` value is adopted and
+        # the empty key never clobbers it.
+        loaded = _load_from_dict(
+            {"slack": {"allowed_users": [{"slack_id": "", "user_id": "U0C7AP0SY12"}]}}
+        )
+        assert loaded.slack.allowed_users == [{"slack_id": "U0C7AP0SY12"}]
+
+    def test_non_string_slack_id_is_dropped(self) -> None:
+        # A list/dict id would raise TypeError when
+        # slack/gateway_runtime/orchestrator_init.py builds a set of ids. Such an entry is dropped, not kept with an unhashable value.
+        loaded = _load_from_dict(
+            {
+                "slack": {
+                    "allowed_users": [
+                        {"slack_id": ["U0C7AP0SY12"]},
+                        {"slack_id": {"id": "U0C7AP0SY12"}},
+                        {"slack_id": "U0C7AP0SY12"},
+                    ]
+                }
+            }
+        )
+        assert loaded.slack.allowed_users == [{"slack_id": "U0C7AP0SY12"}]
+        # The surviving ids are hashable, so a set build cannot crash.
+        assert {u["slack_id"] for u in loaded.slack.allowed_users} == {"U0C7AP0SY12"}
+
+    def test_non_string_user_id_is_not_coerced(self) -> None:
+        loaded = _load_from_dict(
+            {"slack": {"allowed_users": [{"user_id": ["U0C7AP0SY12"]}, {"user_id": 42}]}}
+        )
+        assert loaded.slack.allowed_users == []
+
+    def test_junk_entries_are_ignored(self) -> None:
+        loaded = _load_from_dict(
+            {
+                "slack": {
+                    "allowed_users": [
+                        {"slack_id": "U0C7AP0SY12"},
+                        {"name": "no id at all"},
+                        "U0C7AP0SY12",  # a bare string is not a coerced shape
+                        42,
+                        None,
+                    ]
+                }
+            }
+        )
+        assert loaded.slack.allowed_users == [{"slack_id": "U0C7AP0SY12"}]
+
+    def test_coerced_entry_survives_to_dict_round_trip(self) -> None:
+        loaded = _load_from_dict({"slack": {"allowed_users": [{"user_id": "U0C7AP0SY12"}]}})
+        reloaded = _load_from_dict(loaded.to_dict())
+        assert reloaded.slack.allowed_users == [{"slack_id": "U0C7AP0SY12"}]
+
+    def test_coercion_says_so_in_the_log(self) -> None:
+        cfg, logs = _load_from_dict_with_logs(
+            {"slack": {"allowed_users": [{"user_id": "U0C7AP0SY12"}]}}
+        )
+        assert cfg.slack.allowed_users == [{"slack_id": "U0C7AP0SY12"}]
+        said = [m for m in logs if "slack.allowed_users" in m and "auto-coerced" in m]
+        assert said, logs
+
+    def test_valid_entry_draws_no_coercion_line(self) -> None:
+        cfg, logs = _load_from_dict_with_logs(
+            {"slack": {"allowed_users": [{"slack_id": "U0C7AP0SY12"}]}}
+        )
+        assert cfg.slack.allowed_users == [{"slack_id": "U0C7AP0SY12"}]
+        assert not [m for m in logs if "slack.allowed_users" in m and "auto-coerced" in m]
+
+
 # Property Tests
-# ---------------------------------------------------------------------------
 
 
 class TestConfigLoaderProperties:
@@ -266,7 +362,6 @@ class TestConfigLoaderProperties:
             assert loaded.workspaces["default"].dir == "workspace"
 
     # Feature: config-schema, Property 9: Type mismatch falls back to default
-    @_requires_jsonschema
     @given(
         field_idx=st.integers(min_value=0, max_value=4),
         wrong_idx=st.integers(min_value=0, max_value=3),
@@ -320,7 +415,6 @@ class TestConfigLoaderProperties:
         ), f"Expected default for {section}.{key} after type mismatch"
 
     # Feature: config-schema, Property 10: Enum violation falls back to default
-    @_requires_jsonschema
     @given(
         field_idx=st.integers(min_value=0, max_value=3),
         bad_value=st.text(min_size=1, max_size=20),
@@ -351,7 +445,6 @@ class TestConfigLoaderProperties:
         )
 
     # Feature: config-schema, Property 11: Unrecognized keys are detected
-    @_requires_jsonschema
     @given(
         extra_keys=st.lists(
             st.text(
@@ -421,7 +514,6 @@ class TestConfigLoaderProperties:
         assert isinstance(result.auto_update, bool)
 
     # Feature: config-schema, Property 14: Deprecated fields are accepted during loading
-    @_requires_jsonschema
     @given(
         command_val=st.text(min_size=1, max_size=20),
     )
@@ -430,12 +522,9 @@ class TestConfigLoaderProperties:
         self,
         command_val: str,
     ) -> None:
-        """When a field is marked deprecated, load() must still accept
-        and apply the provided value (not fall back to default).
+        """load() still applies the value of a field marked deprecated.
 
-        Since there are currently no deprecated fields in the config,
-        this test temporarily marks ``slack.command`` as deprecated and
-        verifies the value is still loaded.
+        No field is deprecated today, so ``slack.command`` is marked for the test.
 
         **Validates: Requirements 8.2**
         """
@@ -534,13 +623,9 @@ class TestArchiveRetentionDays:
     def test_schema_permits_null_sentinel(self) -> None:
         """The generated JSON Schema must accept ``null`` for this field.
 
-        Regression guard: ``null`` is the disable sentinel. If the
-        schema emits a bare ``{"type": "integer"}`` then, on any host where
-        jsonschema is installed, ``validate_config_data`` strips the null and
-        the loader silently reverts to the default 30 (cleanup stays ON — the
-        opposite of intent). This assertion is interpreter-independent: it
-        checks the schema shape directly, so it fails everywhere if the
-        ``nullable`` marker regresses, not only where jsonschema is installed.
+        ``null`` is the disable sentinel; a bare integer schema would let
+        ``validate_config_data`` strip it and revert to 30. The schema shape is checked
+        directly so this fails even where jsonschema is not installed.
         """
         from kiro_crew.config.schema import JSON_SCHEMA
 
@@ -553,18 +638,14 @@ class TestArchiveRetentionDays:
         """When jsonschema runs, ``null`` must survive validation (not be stripped)."""
         from kiro_crew.config import validation
 
-        if not validation._HAS_JSONSCHEMA:
-            pytest.skip("jsonschema not installed on this interpreter")
         data = {"session": {"archive_retention_days": None}}
         validated = validation.validate_config_data(data)
         assert validated["session"]["archive_retention_days"] is None
 
 
-# ---------------------------------------------------------------------------
 # Security: load-time clamping of resource-limit knobs (config-loader bound
 # bypass pentest). A direct edit of config.json must not exceed the same
 # ceilings the dashboard API enforces at write time.
-# ---------------------------------------------------------------------------
 
 
 class TestSecurityBoundClamping:
@@ -761,14 +842,11 @@ class TestSecurityBoundClamping:
         assert d["session"]["pool_size"] == 10
 
     def test_numeric_string_ceiling_is_still_enforced_at_extraction(self) -> None:
-        """``_clamp_security_bounds`` runs over the RAW dict and deliberately
-        skips non-int values (see ``test_non_int_value_not_clamped``) --
-        ``_safe_int``'s own docstring says clamping at the coercion site is
-        what actually enforces the range for a numeric STRING that slips past
-        it. ``max_subagents``/``subagent_max_turns`` reach the
-        dataclass with NO coercion at all, and ``subagent_auto_max``/
-        ``pool_size`` are ``_safe_int``-coerced but without bounds -- all
-        four let a numeric-string value bypass the declared ceiling entirely."""
+        """A numeric string is clamped at extraction, not only by the raw-dict pass.
+
+        ``_clamp_security_bounds`` skips non-int values, so the coercion site must
+        clamp ``max_subagents``, ``subagent_max_turns``, ``subagent_auto_max`` and
+        ``pool_size``."""
         from kiro_crew.config.loader import (
             POOL_SIZE_MAX,
             SUBAGENT_AUTO_MAX_CEILING,
@@ -905,13 +983,9 @@ class TestSecurityBoundClamping:
 
 
 class TestAutocompactPctLoadClamp:
-    """session.autocompact_pct clamps into the documented 5-90 range at load
-    time.
+    """session.autocompact_pct clamps into the documented 5-90 range at load time.
 
-    The dashboard config API rejected out-of-range writes but a hand-edited
-    config.json loaded verbatim: at 500 the autocompactor trigger
-    (``pct >= autocompact_pct``) can never fire, silently disabling the
-    context-window backstop, and at 0 or below it fires on every turn.
+    A hand-edited 500 would never fire the autocompactor; 0 or below fires every turn.
     """
 
     def test_above_range_clamped_to_max(self) -> None:
@@ -960,17 +1034,11 @@ class TestAutocompactPctLoadClamp:
 
 
 class TestPoolSizeDefaultSingleSource:
-    """``session.pool_size`` has TWO independent paths to its default and they
-    must not be able to disagree.
+    """``session.pool_size`` has two default paths and they must agree.
 
-    A home with no ``config.json`` at all constructs ``SessionConfig()`` and
-    takes the dataclass field default; a home WITH a ``config.json`` that omits
-    the key reaches ``load()``'s file-parse fallback instead. An install that has
-    run setup is always the second case, so a literal at the parse site decides
-    the real default for essentially every host while the field default decides
-    what the schema, the docs, and a never-set-up home report. The disagreement
-    is invisible on disk: nothing serializes the difference, and each pooled slot
-    it silently buys is a kiro-cli process plus that agent's MCP stdio servers.
+    No ``config.json`` uses the dataclass default; a file without the key uses the
+    ``load()`` fallback, which is what every set-up host runs. A mismatch is invisible
+    on disk, and each extra slot is a kiro-cli process plus its MCP servers.
     """
 
     def test_field_default_reads_the_shared_constant(self) -> None:
@@ -1022,17 +1090,10 @@ class TestPoolSizeDefaultSingleSource:
 
 
 class TestMalformedConfigNeverBricksLoad:
-    """load() must honor its documented "fall back to defaults, never raise"
-    contract for malformed-but-writable values reachable via `kirocrew config
-    set` (cli_config._parse_value returns the raw string, _dict_set accepts any
-    existing key with no type/schema check). Pre-fix three classes crashed
-    load() with an uncaught exception, and because `config get/set` and the
-    gateway all call load() first, the CLI recovery path was bricked too — the
-    user had to hand-edit the JSON.
+    """load() falls back to defaults, never raises, on values `kirocrew config set` can write.
 
-    (1) a non-dict section value (taskrunner was the only unguarded section)
-    (2) a non-dict `slack` value (raw re-reads bypassed the guarded slack_data)
-    (3) a non-numeric string where an int/float was expected (bare coercions)
+    `config get/set` call load() first, so a raise would also block the CLI fix.
+    Cases: a non-dict section, a non-dict `slack`, a non-numeric string for a number.
     """
 
     def test_non_dict_taskrunner_section_falls_back(self) -> None:
@@ -1147,3 +1208,83 @@ class TestEmptyResponseMaxContinuesWiring:
     def test_above_range_clamps_to_max(self) -> None:
         cfg = _load_from_dict({"session": {"empty_response_max_continues": 999}})
         assert cfg.session.empty_response_max_continues == 10
+
+
+def _loader_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "kiro_crew.config.loader"]
+
+
+class TestCoerceConfigField:
+    """``coerce_config_field`` gives raw config readers the loader's posture for a
+    nested value: a wrong type degrades to the default and logs, an absent key
+    takes the default silently."""
+
+    def test_a_correctly_typed_value_is_returned(self) -> None:
+        assert coerce_config_field({"n": 7}, "n", int, 10) == 7
+        assert coerce_config_field({"s": "ok"}, "s", str, "def") == "ok"
+        assert coerce_config_field({"xs": [1, 2]}, "xs", list, []) == [1, 2]
+        assert coerce_config_field({"d": {"a": 1}}, "d", dict, {}) == {"a": 1}
+
+    def test_an_absent_key_takes_the_default_silently(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            assert coerce_config_field({}, "n", int, 10) == 10
+        # Absent is the unconfigured state, not a degradation.
+        assert _loader_warnings(caplog) == []
+
+    @pytest.mark.parametrize("bad", [[], {}, "x", 1.5, None])
+    def test_a_wrong_typed_int_field_degrades_to_the_default(self, bad: object) -> None:
+        assert coerce_config_field({"n": bad}, "n", int, 10) == 10
+
+    @pytest.mark.parametrize("bad", [1, [], {}, None, True])
+    def test_a_wrong_typed_str_field_degrades_to_the_default(self, bad: object) -> None:
+        assert coerce_config_field({"s": bad}, "s", str, "def") == "def"
+
+    @pytest.mark.parametrize("bad", [1, "x", {}, None])
+    def test_a_wrong_typed_list_field_degrades_to_the_default(self, bad: object) -> None:
+        assert coerce_config_field({"xs": bad}, "xs", list, []) == []
+
+    @pytest.mark.parametrize("bad", [1, "x", [], None])
+    def test_a_wrong_typed_dict_field_degrades_to_the_default(self, bad: object) -> None:
+        assert coerce_config_field({"d": bad}, "d", dict, {"fallback": True}) == {"fallback": True}
+
+    def test_a_degrade_logs_a_warning_naming_the_key_and_got_type(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING):
+            coerce_config_field({"fetch_top_n": []}, "fetch_top_n", int, 10)
+        assert any("fetch_top_n" in m and "list" in m for m in _loader_warnings(caplog))
+
+    def test_a_bool_is_not_accepted_for_an_int_field(self) -> None:
+        """JSON ``true``/``false`` is distinct from a number, so a mistyped
+        ``true`` cannot pose as ``1``."""
+        assert coerce_config_field({"n": True}, "n", int, 10) == 10
+        assert coerce_config_field({"n": False}, "n", int, 10) == 10
+
+    def test_a_bool_is_accepted_for_a_bool_field(self) -> None:
+        assert coerce_config_field({"b": True}, "b", bool, False) is True
+        assert coerce_config_field({"b": False}, "b", bool, True) is False
+
+    def test_a_tuple_of_types_accepts_any_member(self) -> None:
+        assert coerce_config_field({"v": 1}, "v", (int, float), 0) == 1
+        assert coerce_config_field({"v": 1.5}, "v", (int, float), 0) == 1.5
+        assert coerce_config_field({"v": "x"}, "v", (int, float), 0) == 0
+
+
+class TestKasDeleteDelaySecs:
+    """session.kas_delete_delay_secs: 0 by default, which deletes a finished session's
+    record at once, and a hand-edited delay is capped at one day."""
+
+    def test_the_default_deletes_at_once(self) -> None:
+        cfg = _load_from_dict({})
+        assert cfg.session.kas_delete_delay_secs == 0
+
+    @pytest.mark.parametrize(
+        "stored, loaded",
+        [(1800, 1800), (0, 0), (-5, 0), (86400, 86400), (10**9, 86400), ("abc", 0)],
+        ids=["thirty-minutes", "zero", "negative", "one-day", "beyond-a-day", "not-a-number"],
+    )
+    def test_the_loader_bounds_the_delay(self, stored: object, loaded: int) -> None:
+        cfg = _load_from_dict({"session": {"kas_delete_delay_secs": stored}})
+        assert cfg.session.kas_delete_delay_secs == loaded

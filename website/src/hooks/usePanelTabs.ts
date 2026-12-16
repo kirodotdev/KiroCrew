@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { Artifact } from '../types'
+import type { PartialCause } from '../utils/fileReadQuery'
 import { i18nT } from '../i18n/t'
 import { safeSetItem } from '../utils/safeStorage'
 import { secureRandomId } from '../utils/secureId'
@@ -9,10 +10,20 @@ import {
   panelTabDescriptor,
   type PanelTabDescriptor,
 } from './panelTabRegistry'
-import { pathBasename, stripTrailingSeparators } from '../utils/pathBasename'
+import { pathBasename, stripTrailingSeparators, uploadDisplayName } from '../utils/pathBasename'
+import { normalizeWindowsPath } from '../utils/fileTokens'
+
+/** A file tab's identity. A Windows path is folded to one spelling first, so
+ *  `C:\p\a.ts`, `C:\p/a.ts` and `C:/p/a.ts` (a chat chip, the Files tree and
+ *  git each spell one file differently) name ONE tab, as the composer's
+ *  attachment list already treats them (`addPendingFile`). A POSIX path, where
+ *  `\` is a legal filename character, is used as given. */
+export function fileTabId(path: string): string {
+  return `file:${normalizeWindowsPath(path)}`
+}
 
 /** Singleton "view" tabs (opened from the + menu, one instance each). */
-export type ViewKind = 'changes' | 'issues' | 'links' | 'files' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'browser' | 'git' | 'summary' | 'pins' | 'command-center'
+export type ViewKind = 'changes' | 'issues' | 'links' | 'files' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'browser' | 'git' | 'summary' | 'pins' | 'pinned-memory' | 'command-center' | 'workers'
 /** All tab kinds: singleton views + on-demand document/terminal tabs. */
 /** `app` hosts an MCP App (a sandboxed iframe with a live JSON-RPC bridge).
  *  It is deliberately a TabKind and NOT a ViewKind: SidePanel unmounts
@@ -47,9 +58,10 @@ export type TabKind = ViewKind | 'file' | 'diff' | 'wtdiff' | 'artifact' | 'term
  *
  *  `syncPinned` below is PARAMETERISED and would drop a view left out of the set
  *  it is handed, so the FUNCTION reads as content-gated on its own. It is not:
- *  the one production caller — `SidePanel`'s `syncPinned(PINNED_VIEWS)`,
- *  unconditional in an effect keyed only on the callback — always passes this
- *  whole list, so no pinned view is ever removed. Pinned at the render level by
+ *  the one production caller — `usePinnedViews`'s `syncPinned(PINNED_VIEWS, …)`,
+ *  unconditional in an effect keyed only on the callback and on Pin Summary —
+ *  always passes this whole list, so no pinned view is ever removed. Pin Summary
+ *  only adds Summary ahead of the block. Pinned at the render level by
  *  `sidePanelPinnedAlwaysPresent.test.tsx`. A host that cannot feed a pinned
  *  view (`SidePanel.hiddenViews`, the Members page and `changes`) hides it at
  *  RENDER time and leaves the bucket alone.
@@ -86,10 +98,13 @@ export const PINNED_VIEWS: ViewKind[] = ['changes', 'artifacts', 'files']
  *  onto the Members page unfed — the default is not "offered", it is "decide". */
 export const VIEW_DATA_SOURCE: Record<ViewKind, 'slot' | 'chat-transcript'> = {
   'command-center': 'slot',
+  workers: 'slot',
   changes: 'chat-transcript',
   issues: 'chat-transcript',
   links: 'chat-transcript',
   pins: 'chat-transcript',
+  // Its own per-slot read (`PinnedMemoryTab`).
+  'pinned-memory': 'slot',
   files: 'slot',
   artifacts: 'slot',
   subagents: 'slot',
@@ -132,15 +147,21 @@ export interface PanelTab {
    *  `content` whose absence it explains, and re-established by the same
    *  hydration read that refills the buffer. */
   binary?: boolean
-  /** The read that filled this buffer did not hand over the whole file: the
-   *  gateway cut it at its cap (`X-Truncated`) or rewrote credentials in it
-   *  (`X-Redacted`). Owned HERE, not derived from the body, so it survives a
-   *  panel remount and a file deleted meanwhile is offered for download as
-   *  the partial copy it is, never under the file's own name as if whole.
+  /** Why the read that filled this buffer did not hand over the whole file
+   *  (`partialReadCause`), `false` or absent when it did. Owned HERE, not
+   *  derived from the body, so it survives a panel remount and a file deleted
+   *  meanwhile is offered for download as the partial copy it is, never under
+   *  the file's own name as if whole.
    *  TRANSIENT like `binary`: stripped in `serializeBucket`, re-established by
    *  the hydration read that refills the buffer, and moved by every
    *  disk-originated refresh alongside `content`. */
-  partial?: boolean
+  partial?: PartialCause | false
+  /** The buffer is the host's "file not found" sentence, seeded because the
+   *  read answered 404, not a copy of the file. Carried as a flag because the
+   *  sentence is localized: a language switch repaints the tab without
+   *  re-seeding it. TRANSIENT like `binary`; set by the read that seeds the
+   *  sentence, cleared by an edit and by any read that lands a body. */
+  placeholder?: boolean
   original?: string
   modified?: string
   /** Last selected working-tree diff view for file tabs. Persisted with the
@@ -183,6 +204,9 @@ export interface PanelTab {
   sessionId?: string
   /** Working directory the shell spawns in (the chat's project dir, if any). */
   cwd?: string
+  /** Set for a shell in a chat's REMOTE session workspace: the gateway opens it
+   *  over `coder ssh` for this slot instead of spawning a local shell. */
+  remoteSlot?: string
 }
 
 /**
@@ -203,6 +227,7 @@ export interface PanelTab {
  */
 const VIEW_TITLE_KEY: Record<ViewKind, string> = {
   'command-center': 'commandCenter.title',
+  workers: 'commandCenter.workers',
   changes: 'hooks.usePanelTabs.changes',
   issues: 'hooks.usePanelTabs.issues',
   files: 'hooks.usePanelTabs.files',
@@ -218,6 +243,8 @@ const VIEW_TITLE_KEY: Record<ViewKind, string> = {
   git: 'hooks.usePanelTabs.git',
   summary: 'hooks.usePanelTabs.summary',
   pins: 'hooks.usePanelTabs.pins',
+  // The same name as the Settings -> Memory switch that turns it on.
+  'pinned-memory': 'pages.overview.memoryTab.pinned_memory',
 }
 
 /** Localised strip label for a singleton view. */
@@ -270,10 +297,6 @@ function localiseTitles(tabs: PanelTab[]): PanelTab[] {
  *  re-creates the tab and re-renders it. Only in-app edit state is lost. */
 export const MAX_APP_TABS_PER_CHAT = 3
 
-/** Max concurrent terminal tabs per chat (each is a live PTY). At the cap,
- *  openTerminal focuses/reuses the most-recent terminal instead of spawning. */
-export const MAX_TERMINALS_PER_CHAT = 4
-
 /** Monotonic id for reveal requests — see `PanelTab.revealLine`. Module-level so
  *  it is unique across slots and across tab identities, which is all the
  *  consumer's effect needs to tell one request from the next. */
@@ -282,10 +305,23 @@ const nextRevealNonce = (): number => ++revealSeq
 
 /** Last path segment. Trailing slashes are stripped first: '/a/b/'.split('/')
  *  ends in '' which is falsy, so the naive form would fall back to the whole
- *  path and title a directory tab '/a/b/' instead of 'b'. */
-const basename = (p: string) => pathBasename(stripTrailingSeparators(p)) || p
+ *  path and title a directory tab '/a/b/' instead of 'b'. A dashboard upload
+ *  is titled by the name it was attached as (`uploadDisplayName`). */
+const basename = (p: string) => {
+  const bare = stripTrailingSeparators(p)
+  return uploadDisplayName(bare) ?? (pathBasename(bare) || p)
+}
 
-type Bucket = { tabs: PanelTab[]; activeId: string | null }
+/** `recent` is the strip's focus history, oldest first and the current focus
+ *  last, each id once. Only `mutateSlot` writes it (see `trackFocus`); closing
+ *  the focused tab reads it to return to the tab viewed before. A bucket
+ *  persisted before the history existed has none. */
+type Bucket = { tabs: PanelTab[]; activeId: string | null; recent?: string[] }
+/** Most ids the focus history keeps. A closed tab leaves the history, so it
+ *  holds only open tabs and the host's leading tabs; the cap bounds what a
+ *  drifted or hand-edited store can carry. Declared above `store`, whose
+ *  load at module evaluation reads it. */
+const MAX_RECENT = 50
 type BySlot = Record<string, Bucket>
 /** Module-level so an empty strip yields STABLE tabs/activeId identities
  *  (a per-render fallback object would churn the hook's memoized return). */
@@ -429,16 +465,148 @@ function getSnapshot(): BySlot { return store }
 const NO_SLOT_KEY = '__no_slot__'
 const bucketKey = (slotKey: string | null): string => slotKey ?? NO_SLOT_KEY
 
+/** Move `id` to the most recent end of the focus history. */
+function touchRecent(recent: string[], id: string): string[] {
+  if (recent[recent.length - 1] === id) return recent
+  return [...recent.filter(r => r !== id), id].slice(-MAX_RECENT)
+}
+
+/** Carry the focus history across one bucket change. Ids of tabs the change
+ *  removed drop out. A focus that moved records the tab it left as well as the
+ *  one it reached: the focus a bucket was loaded with is on no history yet
+ *  (one persisted before the history existed, or one `serializeBucket` moved
+ *  off a dropped tab), and it is still the tab the user was looking at.
+ *  `left` is that tab: the stored focus, or what a strip with none shows. */
+function trackFocus(prev: Bucket, next: Bucket, left: string | null): Bucket {
+  const open = new Set(next.tabs.map(t => t.id))
+  const closed = new Set(prev.tabs.filter(t => !open.has(t.id)).map(t => t.id))
+  let recent = (prev.recent ?? []).filter(id => !closed.has(id))
+  if (next.activeId !== prev.activeId) {
+    if (left !== null && !closed.has(left)) recent = touchRecent(recent, left)
+    if (next.activeId !== null) recent = touchRecent(recent, next.activeId)
+  }
+  return { ...next, recent }
+}
+
 /** Apply a transform to one slot's bucket, publish the new store, and persist.
  *  A new top-level object is created only on real change so useSyncExternalStore
- *  consumers re-render exactly when their store reference changes. */
-function mutateSlot(key: string, fn: (b: Bucket) => Bucket): void {
+ *  consumers re-render exactly when their store reference changes.
+ *
+ *  `unfocusedShows` is the tab a bucket with no stored focus displays: the
+ *  bound host's first leading tab, which `usePanelTabs` derives on read rather
+ *  than storing. Passing it lets the focus history record that tab when the
+ *  focus moves off it, so a close outside the host (a shell that exits) can
+ *  return to it too. Callers with no host leave it `null`.
+ *
+ *  `choice` marks a tab that was asked for (see `takePlainPanelShow`); it is
+ *  counted even when it names the tab already shown, since that ask still
+ *  decides the tab and releases any Summary landing that owned focus. */
+function mutateSlot(key: string, fn: (b: Bucket) => Bucket, unfocusedShows: string | null = null, opts?: { choice?: boolean }): void {
+  if (opts?.choice) {
+    tabChoices.set(key, (tabChoices.get(key) ?? 0) + 1)
+    stoppedAt.set(key, null)
+    heldViews.delete(key)
+  }
   const prev = store[key] ?? { tabs: [], activeId: null }
-  const nextBucket = fn(prev)
-  if (nextBucket === prev) return
+  const changed = fn(prev)
+  if (changed === prev) return
+  const nextBucket = trackFocus(prev, changed, prev.activeId ?? unfocusedShows)
   store = { ...store, [key]: nextBucket }
   for (const cb of listeners) cb()
   schedulePersist(key)
+  syncUnloadGuard()
+}
+
+/** Whether a tab is a file whose buffer holds edits it never saved: the panel's own
+ *  close rule (`content !== savedContent` on a `file` tab). */
+const holdsUnsavedEdits = (t: PanelTab): boolean => t.kind === 'file' && t.content !== t.savedContent
+
+/** Whether chat `slot`'s side panel holds unsaved edits for the file at `path`. A
+ *  file link's "Pop out to window" reads it (with `subscribePanelTabs`) to stay
+ *  disabled while the panel's own row is: the window reads the file from disk,
+ *  not that buffer. */
+export function panelFileUnsaved(slot: string | null, path: string): boolean {
+  const tab = store[bucketKey(slot)]?.tabs.find(t => t.id === fileTabId(path))
+  return !!tab && holdsUnsavedEdits(tab)
+}
+
+/** Subscribe to every change of the panel tab store, for a reader outside it. */
+export const subscribePanelTabs = (onChange: () => void): (() => void) => subscribe(onChange)
+
+/** A file tab's unsaved buffer lives in memory only: `serializeBucket` strips it, so a
+ *  reload or a closed browser tab restores a bare path and the edit is gone. While any
+ *  slot holds one, ask before the document unloads, as `RemoteFilesPanel` and the file
+ *  pop-out do. Dirty is `holdsUnsavedEdits`. Re-checked on every store change, so a
+ *  clean store holds no listener. */
+const warnUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+let unloadArmed = false
+function syncUnloadGuard(): void {
+  if (typeof window === 'undefined') return
+  const dirty = Object.values(store).some(b => b.tabs.some(holdsUnsavedEdits))
+  if (dirty === unloadArmed) return
+  unloadArmed = dirty
+  if (dirty) window.addEventListener('beforeunload', warnUnload)
+  else window.removeEventListener('beforeunload', warnUnload)
+}
+
+/* ── Plain opens of the side panel ─────────────────────────────────────────
+ * Pin Summary lands the panel on Summary once per show of a strip, and only
+ * when nothing asked for a tab since the panel last stopped showing it. Each
+ * strip counts its tab CHOICES: an open or a focus a person or a request asked
+ * for (a file chip, a sub-agent card, an app render, a chip click), the tab
+ * already shown included. A write the store makes on its own (the pinned-block
+ * reconcile, a dead terminal's refocus) and an `automatic` open (a tab created
+ * for discovery: Git, or Changes for a new link) are not choices. Once a
+ * landing selects pinned Summary, a later discovery open keeps that focus
+ * while Summary stays pinned and active. The chat page reports the strip with
+ * `notePanelShown`, which ends a show when the panel closes or shows another
+ * chat; the panel calls `takePlainPanelShow` when it shows a strip. A remount
+ * (a resize across the phone breakpoint, or a return to
+ * the chat page on the same chat) stops nothing, so it lands nothing. With Keep
+ * side panel open on, a phone width or an embedded chat holds the setting off
+ * and closes a panel the setting opened, so the panel it reopens afterwards is
+ * a new show. In-memory only: a reload is a plain open. */
+const tabChoices = new Map<string, number>()
+/** The choice count when the panel last stopped showing the strip; `landed`
+ *  while this show still owns the Summary focus; or `null` once this show was
+ *  checked but did not land. No entry means the strip has not been shown in
+ *  this page session, which is a plain open. */
+const stoppedAt = new Map<string, number | 'landed' | null>()
+/** Per strip, a tab opened with `hold: true` (`openPanelView`, or a folder via
+ *  `openFolder`) that a discovery open may not take the focus from (see there). */
+const heldViews = new Map<string, string>()
+/** Ends the show of `slot`'s strip: the panel closed, or it shows another chat
+ *  (see `notePanelShown`). */
+export function notePanelStoppedShowing(slot: string | null): void {
+  const key = bucketKey(slot)
+  stoppedAt.set(key, tabChoices.get(key) ?? 0)
+  heldViews.delete(key)
+}
+/** Take this show's landing: true once per show, when nothing has asked for a
+ *  tab in `slot`'s strip since the panel last stopped showing it. A successful
+ *  take stays marked so later discovery opens can keep its Summary focus. */
+export function takePlainPanelShow(slot: string | null): boolean {
+  const key = bucketKey(slot)
+  const at = stoppedAt.has(key) ? stoppedAt.get(key) : 0
+  if (at === 'landed') return false
+  const lands = at !== null && at === (tabChoices.get(key) ?? 0)
+  stoppedAt.set(key, lands ? 'landed' : null)
+  return lands
+}
+/** The chat whose strip the panel showed at the chat page's last report, or
+ *  `null`: the panel was closed, or no chat was active. Module state, so it
+ *  outlives the chat page: a page that mounts again compares its first report
+ *  with the last one made before it unmounted. */
+let shownPanelSlot: string | null = null
+/** Called by the chat page with the chat whose strip the panel shows, or `null`
+ *  when it shows none. A change ends the previous strip's show: the panel
+ *  closed, or it shows another chat. That includes a chat change made while the
+ *  chat page was unmounted (the Projects page, a notification, the command
+ *  palette). The same strip reported again ends nothing, as on a return to the
+ *  same chat. */
+export function notePanelShown(slot: string | null): void {
+  if (shownPanelSlot !== null && shownPanelSlot !== slot) notePanelStoppedShowing(shownPanelSlot)
+  shownPanelSlot = slot
 }
 
 /* Hydrate-time ruling on restored terminal tabs: the dock store's two-look
@@ -495,14 +663,67 @@ function upsertInBucket(b: Bucket, tab: PanelTab, replaceId?: string): Bucket {
 }
 
 /** Open (and focus) a singleton view tab in a SPECIFIC slot's strip, with no
- *  hook binding.
+ *  hook binding. Always a tab choice (see `takePlainPanelShow`): both callers,
+ *  a session row's chip and a first pin, act on a click.
  *
  *  The sidebar asks for a panel view on a chat that is not active yet — clicking
  *  a session row's PR chip switches sessions and opens Changes in one gesture.
  *  `usePanelTabs` is bound to whichever slot was active when it rendered, so
  *  going through `openView` there would open the tab on the chat being LEFT. */
-export function openPanelView(slotKey: string | null, kind: ViewKind): void {
-  mutateSlot(bucketKey(slotKey), b => upsertInBucket(b, { id: kind, kind, title: viewTitle(kind) }))
+/** Add view *kind* to *slotKey*'s strip if it is missing, and make it the tab
+ *  the strip opens on while nobody has picked one. For a view a session should
+ *  always be able to reach and land on -- a Crew Mode chat's Workers -- on a
+ *  fresh browser, a reload or a reopened tab.
+ *
+ *  "Nobody has picked one" is read from the stored strip, not a new store: no
+ *  focus at all, or focus still on the first pinned view (Changes, which
+ *  `syncPinned` writes on its own) with the focus history never having left it
+ *  and no tab asked for in this page session (`tabChoices`: a PR chip opening
+ *  Changes is such an ask). Any other stored focus is kept. */
+export function offerPanelView(slotKey: string | null, kind: ViewKind): void {
+  const key = bucketKey(slotKey)
+  mutateSlot(key, b => {
+    const has = b.tabs.some(t => t.id === kind)
+    const unpicked = b.activeId === null
+      || (b.activeId === PINNED_VIEWS[0] && !tabChoices.get(key)
+        && (b.recent ?? []).every(id => id === b.activeId))
+    if (has && !(unpicked && b.activeId !== kind)) return b
+    const tabs = has ? b.tabs : [...b.tabs, { id: kind, kind, title: viewTitle(kind) }]
+    return { tabs, activeId: unpicked ? kind : b.activeId }
+  })
+}
+
+/** What *slotKey*'s strip holds now: its tab ids and the tab in front. Read
+ *  before a change that may have to be undone (a failed conductor mode turn-on). */
+export function panelStripOf(slotKey: string | null): { ids: readonly string[], activeId: string | null } {
+  const b = store[bucketKey(slotKey)] ?? EMPTY_BUCKET
+  return { ids: b.tabs.map(t => t.id), activeId: b.activeId }
+}
+
+/** remove views a turned-off (or failed) conductor mode put on a strip. When the tab
+ *  in front goes, or is one of `restore.over` (a tab the caller itself put in
+ *  front), `restore.focus` comes back to the front if it is still there; a tab
+ *  in front that went falls back to the first tab. */
+export function dropPanelViews(slotKey: string | null, kinds: readonly ViewKind[], restore?: { focus: string | null, over: readonly ViewKind[] }): void {
+  mutateSlot(bucketKey(slotKey), b => {
+    const tabs = b.tabs.filter(t => !(kinds as readonly string[]).includes(t.id))
+    const keep = (id: string | null) => !!id && tabs.some(t => t.id === id)
+    const refocus = !!restore && keep(restore.focus) && (!keep(b.activeId) || (restore.over as readonly (string | null)[]).includes(b.activeId))
+    const activeId = refocus ? restore!.focus : keep(b.activeId) ? b.activeId : (tabs[0]?.id ?? null)
+    if (tabs.length === b.tabs.length && activeId === b.activeId) return b
+    return { tabs, activeId }
+  })
+}
+
+export function openPanelView(slotKey: string | null, kind: ViewKind, opts?: { hold?: boolean }): void {
+  const key = bucketKey(slotKey)
+  mutateSlot(key, b => upsertInBucket(b, { id: kind, kind, title: viewTitle(kind) }), null, { choice: true })
+  // `hold`: a discovery open (Changes for a link the chat's history turns out
+  // to hold) keeps this view in front until the next tab choice or the end of
+  // this show. The conductor mode board opens a worker with Workers in front, and
+  // the worker's history loads after it: without the hold, its PR link took
+  // the focus and hid the panel's way back to the root.
+  if (opts?.hold) heldViews.set(key, kind)
 }
 
 /** Drop every document body the panel holds in memory, in EVERY slot, so the
@@ -532,8 +753,17 @@ export function openPanelView(slotKey: string | null, kind: ViewKind): void {
 let documentBodyEpoch = 0
 export function documentBodyEpochNow(): number { return documentBodyEpoch }
 
+/** Bodies held outside the tab store (the file pop-out window's own copy) drop a
+ *  clean copy on every `evictDocumentBodies`, by the same rule as a file tab. */
+const evictionListeners = new Set<() => void>()
+export function onDocumentBodiesEvicted(listener: () => void): () => void {
+  evictionListeners.add(listener)
+  return () => { evictionListeners.delete(listener) }
+}
+
 export function evictDocumentBodies(): number {
   documentBodyEpoch++
+  for (const listener of evictionListeners) listener()
   let touched = 0
   for (const key of Object.keys(store)) {
     mutateSlot(key, b => {
@@ -614,17 +844,26 @@ export function closePanelTerminalTabs(sessionId: string): void {
       if (doomed.length === 0) return b
       const at = b.tabs.indexOf(doomed[0])
       const next = b.tabs.filter(t => !doomed.includes(t))
-      // Move focus only when it was on the dead tab; then take the left
-      // neighbour, as closeTab does. A focus on a host-owned leading tab names
-      // no bucket tab and must be kept. An emptied strip stores `null`.
+      // Move focus only when it was on the dead tab. A focus on a host-owned
+      // leading tab names no bucket tab and must be kept.
       const droppedFocus = b.activeId !== null && doomed.some(t => t.id === b.activeId)
-      const activeId = !droppedFocus
-        ? b.activeId
-        : next.length === 0 ? null : (next[at - 1] ?? next[at] ?? next[next.length - 1]).id
-      return { tabs: next, activeId }
+      if (!droppedFocus) return { tabs: next, activeId: b.activeId }
+      // Then back to the tab viewed before it, as closeTab does. This runs with
+      // no host, so a recorded id that names no stored tab is taken for a
+      // leading tab, which never sits in the bucket. Nor can it tell which app
+      // tabs are hidden: a hidden one it picks is shown as the last visible tab
+      // by the read path, as a hidden left neighbour was. With nothing to
+      // return to, take the left neighbour; an emptied strip stores `null`.
+      const back = b.recent?.findLast(r => next.some(t => t.id === r) || !b.tabs.some(t => t.id === r))
+      const neighbour = next.length === 0 ? null : (next[at - 1] ?? next[at] ?? next[next.length - 1]).id
+      return { tabs: next, activeId: back ?? neighbour }
     })
   }
 }
+
+/** Every `keepFocusIds` entry any strip was given: on-demand host tabs whose
+ *  focus `serializeBucket` never persists. */
+const onDemandFocusIds = new Set<string>()
 
 /** Strip heavy bodies (file/diff/artifact content) before persisting — those
  *  can be MBs and blow the localStorage quota. Terminal + view tabs and all
@@ -645,7 +884,7 @@ export function closePanelTerminalTabs(sessionId: string): void {
 function serializeBucket(b: Bucket): string {
   const tabs = b.tabs
     .filter(t => t.kind !== 'diff' && t.kind !== 'app')
-    .map(t => { const copy = { ...t }; delete copy.content; delete copy.savedContent; delete copy.binary; delete copy.partial; delete copy.revealLine; return copy })
+    .map(t => { const copy = { ...t }; delete copy.content; delete copy.savedContent; delete copy.binary; delete copy.partial; delete copy.placeholder; delete copy.revealLine; return copy })
   // If the focused tab was a DROPPED diff/app tab, refocus a surviving tab.
   // Only then: a focus that names no stored tab at all is one of the host's
   // leading tabs (`usePanelTabs(…, { leadingIds })` — the Crewmates page's Notes /
@@ -655,16 +894,49 @@ function serializeBucket(b: Bucket): string {
   const droppedFocus = b.activeId !== null
     && b.tabs.some(t => t.id === b.activeId)
     && !tabs.some(t => t.id === b.activeId)
+  // The focus history loses the same dropped tabs and keeps every other id,
+  // a leading tab's included, for the reason the focus above does. An on-demand
+  // host tab (`keepFocusIds`) is never written: a reload must not bring it back.
+  const recent = b.recent?.filter(id => !onDemandFocusIds.has(id) && (tabs.some(t => t.id === id) || !b.tabs.some(t => t.id === id)))
   const activeId = droppedFocus
     ? (tabs.length ? tabs[tabs.length - 1].id : null)
-    : b.activeId
-  return JSON.stringify({ activeId, tabs })
+    : b.activeId !== null && onDemandFocusIds.has(b.activeId)
+      ? (recent?.at(-1) ?? tabs.at(-1)?.id ?? null)
+      : b.activeId
+  return JSON.stringify({ activeId, tabs, recent })
+}
+
+/** A stored strip can name a Windows file tab by a raw path spelling, or hold
+ *  two tabs of one file, from before `fileTabId` folded the id. Give each file
+ *  tab its folded id and keep the first of any pair: a stored tab carries no
+ *  buffer (`serializeBucket` drops it), so the dropped twin holds no edit. */
+function rekeyFileTabs(b: Bucket): Bucket {
+  const renamed = new Map<string, string>()
+  const kept = new Set<string>()
+  const tabs: PanelTab[] = []
+  for (const t of b.tabs) {
+    // `?.`: stored data, so an entry can be anything; the readers skip it.
+    if (t?.kind !== 'file' || typeof t.path !== 'string') { tabs.push(t); continue }
+    const id = fileTabId(t.path)
+    renamed.set(t.id, id)
+    if (kept.has(id)) continue
+    kept.add(id)
+    tabs.push(id === t.id ? t : { ...t, id })
+  }
+  const rename = (id: string) => renamed.get(id) ?? id
+  const recent = b.recent?.map(rename)
+  return {
+    tabs,
+    activeId: b.activeId === null ? null : rename(b.activeId),
+    // A twin's id now repeats in the history; its latest focus is the one kept.
+    recent: recent?.filter((id, i) => recent.lastIndexOf(id) === i),
+  }
 }
 
 function loadPersisted(): BySlot {
-  if (typeof localStorage === 'undefined') return {}
   const out: BySlot = {}
   try {
+    if (typeof localStorage === 'undefined') return out
     // Load every per-slot bucket (mc-panel-tabs:<slot>). Tolerate shape drift:
     // keep only well-formed buckets.
     for (let i = 0; i < localStorage.length; i++) {
@@ -681,7 +953,14 @@ function loadPersisted(): BySlot {
           // app tabs are hidden on the READ path instead (see `usePanelTabs`),
           // which also handles an app disabled mid-session and restores the tab
           // if it is re-enabled.
-          out[slot] = { tabs: b.tabs as PanelTab[], activeId: (b.activeId as string | null) ?? null }
+          out[slot] = rekeyFileTabs({
+            tabs: b.tabs as PanelTab[],
+            activeId: (b.activeId as string | null) ?? null,
+            // Ids only: a non-string entry could become the focus on a close.
+            recent: Array.isArray(b.recent)
+              ? b.recent.filter(r => typeof r === 'string').slice(-MAX_RECENT)
+              : undefined,
+          })
         }
       } catch { /* skip malformed bucket */ }
     }
@@ -719,6 +998,10 @@ export function __resetPanelTabs(): void {
   terminalRuling = newTerminalRuling(new Set())
   inlineDrafts.clear()
   autoOpenedApps.clear()
+  tabChoices.clear()
+  stoppedAt.clear()
+  heldViews.clear()
+  shownPanelSlot = null
   clearTimeout(persistTimer)
   dirtySlots.clear()
   if (typeof localStorage !== 'undefined') {
@@ -732,6 +1015,7 @@ export function __resetPanelTabs(): void {
     } catch { /* ignore */ }
   }
   for (const cb of listeners) cb()
+  syncUnloadGuard()
 }
 
 /**
@@ -766,17 +1050,32 @@ export function usePanelTabs(
   opts?: {
     /** Ids of the HOST-OWNED leading tabs (SidePanel's `leadingTabs`), in strip
      *  order: tabs that sit ahead of the pinned block, are never in the bucket,
-     *  and whose bodies the host renders. The bucket only ever holds one of them
-     *  as `activeId`. Naming them here is what lets focus fall back to them — a
-     *  fresh strip opens on `leadingIds[0]` rather than on the first pinned view,
+     *  and whose bodies the host renders. The bucket holds them only as a focus
+     *  (`activeId` and its history). Naming them here is what lets focus fall
+     *  back to them — a fresh strip opens on `leadingIds[0]` rather than on the
+     *  first pinned view, closing a tab can return to the one viewed before it,
      *  and a stored focus on any of them is never "repaired" away by `syncPinned`
      *  for not being a stored tab. Pass a module constant: the array is a
      *  dependency of the strip callbacks. */
     leadingIds?: readonly string[]
+    /** A conductor mode chat (a crew root or one of its workers): the Board leads
+     *  the strip and only a person moves the focus. An `automatic` open (a PR
+     *  or issue link found, Pin Summary's landing, an app render opening on its
+     *  own, the Git tab) adds or updates its tab and leaves the focus where it
+     *  is: on the Board, or on the tab the person last clicked. */
+    boardFirst?: boolean
+    /** Ids of on-demand host tabs, shown only while something is open (a
+     *  chat's history search): like `leadingIds`, a focus on one is never
+     *  "repaired" away by `syncPinned`, but none is ever the strip's default
+     *  focus, and none is persisted. Pass a module constant. */
+    keepFocusIds?: readonly string[]
   },
 ) {
   const key = bucketKey(slotKey)
   const leadingIds = opts?.leadingIds
+  const keepFocusIds = opts?.keepFocusIds
+  keepFocusIds?.forEach(id => onDemandFocusIds.add(id))
+  const boardFirst = !!opts?.boardFirst
   const defaultLeadingId = leadingIds?.[0] ?? null
   const bySlot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   const { tabs: storedTabs, activeId } = bySlot[key] ?? EMPTY_BUCKET
@@ -828,22 +1127,32 @@ export function usePanelTabs(
   )
 
   /** Apply a bucket transform to the CURRENT slot's strip. */
-  const update = useCallback((fn: (b: Bucket) => Bucket) => {
-    mutateSlot(key, fn)
-  }, [key])
+  const update = useCallback((fn: (b: Bucket) => Bucket, opts?: { choice?: boolean }) => {
+    mutateSlot(key, fn, defaultLeadingId, opts)
+  }, [key, defaultLeadingId])
 
   /** Add tab if its id is absent, otherwise merge patch into the existing tab;
    *  either way focus it. When `replaceId` is given (e.g. a file opened FROM
    *  the Files tab replaces that Files tab), the new tab takes the replaced
    *  tab's strip position; if the new tab already exists elsewhere, the
-   *  replaced tab is simply closed. */
-  const upsert = useCallback((tab: PanelTab, replaceId?: string) => {
-    update(b => upsertInBucket(b, tab, replaceId))
+   *  replaced tab is simply closed. A tab choice unless `choice` is false. */
+  const upsert = useCallback((tab: PanelTab, replaceId?: string, choice = true) => {
+    update(b => upsertInBucket(b, tab, replaceId), { choice })
   }, [update])
 
-  const openView = useCallback((kind: ViewKind) => {
-    upsert({ id: kind, kind, title: viewTitle(kind) })
-  }, [upsert])
+  /** `automatic`: a tab created for discovery, not asked for, so it does not
+   *  stop Pin Summary's landing (see `takePlainPanelShow`). After that landing,
+   *  discovery updates its tab without replacing the pinned Summary focus. */
+  const openView = useCallback((kind: ViewKind, opts?: { automatic?: boolean }) => {
+    const automatic = !!opts?.automatic
+    update(b => {
+      const next = upsertInBucket(b, { id: kind, kind, title: viewTitle(kind) })
+      const keepSummary = automatic && stoppedAt.get(key) === 'landed'
+        && b.activeId === 'summary' && b.tabs[0]?.id === 'summary'
+      const keepHeld = automatic && b.activeId !== null && heldViews.get(key) === b.activeId
+      return keepSummary || keepHeld || (automatic && boardFirst) ? { ...next, activeId: b.activeId } : next
+    }, { choice: !automatic })
+  }, [key, update, boardFirst])
 
   /** Open an app-contributed body-owning tab (one instance per kind, like a
    *  view). Persists the metadata (`appName`/`appTabId`) needed to re-mount the
@@ -860,18 +1169,21 @@ export function usePanelTabs(
 
   /** Reconcile the pinned views (Changes / Artifacts / Files) to exactly the
    *  ``available`` set: its members are kept (or created), pinned to the FRONT in
-   *  PINNED_VIEWS order; a pinned view left OUT of it is removed. Dynamic tabs
-   *  (documents / terminal / other views) keep their order after the pinned
+   *  PINNED_VIEWS order; a pinned view left OUT of it is removed. ``leading``
+   *  views are pinned AHEAD of that block (Summary, while Pin Summary is on);
+   *  one that leaves the list stays in the strip as an ordinary tab. Dynamic
+   *  tabs (documents / terminal / other views) keep their order after the pinned
    *  block. No-ops when already in the target shape so it's safe to call from an
-   *  effect that runs on every render.
+   *  effect that runs on every render. Its focus write is not a tab choice
+   *  (see `takePlainPanelShow`).
    *
    *  The removal arm is reachable through the ARGUMENT, not through content: the
    *  one production caller passes PINNED_VIEWS whole, so it does not fire in the
    *  shipped app. See PINNED_VIEWS above. */
-  const syncPinned = useCallback((available: ViewKind[]) => {
+  const syncPinned = useCallback((available: ViewKind[], leading: readonly ViewKind[] = []) => {
     update(b => {
-      const desired = PINNED_VIEWS.filter(k => available.includes(k))
-      const dynamic = b.tabs.filter(t => !(PINNED_VIEWS as string[]).includes(t.id))
+      const desired = [...leading, ...PINNED_VIEWS.filter(k => available.includes(k))]
+      const dynamic = b.tabs.filter(t => !(PINNED_VIEWS as string[]).includes(t.id) && !(leading as readonly string[]).includes(t.id))
       const pinned = desired.map(
         k => b.tabs.find(t => t.id === k) ?? { id: k, kind: k, title: viewTitle(k) },
       )
@@ -893,7 +1205,7 @@ export function usePanelTabs(
       // would throw away a choice the person made.
       // Without leading tabs there is nothing to derive from on read, so the
       // first pinned view is still written, exactly as before.
-      const keep = b.activeId && (leadingIds?.includes(b.activeId) || nextTabs.some(t => t.id === b.activeId))
+      const keep = b.activeId && (leadingIds?.includes(b.activeId) || keepFocusIds?.includes(b.activeId) || nextTabs.some(t => t.id === b.activeId))
         ? b.activeId
         : null
       const activeId = keep
@@ -904,9 +1216,9 @@ export function usePanelTabs(
       if (sameOrder && activeId === b.activeId) return b
       return { tabs: nextTabs, activeId }
     })
-  }, [update, leadingIds])
+  }, [update, leadingIds, keepFocusIds])
 
-  const openFile = useCallback((path: string, content: string, slot: string | null = null, opts?: { replaceId?: string; line?: number; endLine?: number; diffMode?: boolean; binary?: boolean; partial?: boolean }) => {
+  const openFile = useCallback((path: string, content: string, slot: string | null = null, opts?: { replaceId?: string; line?: number; endLine?: number; diffMode?: boolean; binary?: boolean; partial?: PartialCause | false; placeholder?: boolean; hold?: boolean }) => {
     // `revealLine` is always present in the object, `undefined` when absent:
     // `upsert` merges onto an existing tab with a spread, which only overwrites
     // keys the incoming object HAS. Omitting it would leave a previous chip's
@@ -921,8 +1233,13 @@ export function usePanelTabs(
     // bucket, keyed elsewhere). Routing the mutation to `bucketKey(slot)` keeps
     // the stamp and the bucket the SAME slot. `null` slot keeps the bound key.
     const target = slot !== null ? bucketKey(slot) : key
+    // Only the bound bucket shows this host's leading tab when unfocused.
     mutateSlot(target, b => {
-      const prev = b.tabs.find(t => t.id === `file:${path}`)
+      const prev = b.tabs.find(t => t.id === fileTabId(path))
+      // An open tab keeps the spelling it was opened with: its panel keys the
+      // unsent comment and instruction drafts by `tab.path`, so a respelling
+      // would hide them.
+      const tabPath = prev?.path ?? path
       if (prev && prev.content !== prev.savedContent) {
         // The tab holds edits that were never saved (its buffer differs from
         // its saved baseline; a baseline-less tab with a buffer — legacy or
@@ -939,24 +1256,28 @@ export function usePanelTabs(
         // the buffer: a clean reopen (branch below), or Cancel/Refresh in
         // MarkdownPanel.readFromDisk, which patch both content and verdict.
         return upsertInBucket(b, {
-          id: `file:${path}`, kind: 'file', title: basename(path), path, slot,
+          id: fileTabId(path), kind: 'file', title: basename(tabPath), path: tabPath, slot,
           revealLine: reveal,
           ...(opts?.diffMode != null ? { diffMode: opts.diffMode } : {}),
         }, opts?.replaceId)
       }
       return upsertInBucket(b, {
-        id: `file:${path}`, kind: 'file', title: basename(path), path, content, slot,
+        id: fileTabId(path), kind: 'file', title: basename(tabPath), path: tabPath, content, slot,
         savedContent: content,
         // Always present, `undefined` when absent: `upsert` spreads onto an
         // existing tab, so omitting it would leave a previous read's verdict on
         // a tab whose file has since been replaced by a text one.
         binary: opts?.binary,
         partial: opts?.partial,
+        placeholder: opts?.placeholder,
         revealLine: reveal,
         ...(opts?.diffMode != null ? { diffMode: opts.diffMode } : {}),
       }, opts?.replaceId)
-    })
-  }, [key])
+    }, target === key ? defaultLeadingId : null, { choice: true })
+    // `hold`: as in `openFolder` — a split pane opens this in its own chat's
+    // strip while the panel switches to that chat, whose history loads after.
+    if (opts?.hold) heldViews.set(target, fileTabId(path))
+  }, [key, defaultLeadingId])
 
   /** Open (and focus) a file's WORKING-TREE DIFF as its own tab, keyed
    *  `wtdiff:${path}` so it coexists with the plain `file:${path}` tab instead
@@ -971,7 +1292,7 @@ export function usePanelTabs(
    *  no in-tab flip to an editable view), so it is never dirty. The `file:` tab
    *  is the one editable buffer per path. A re-open FOCUSES the existing tab and
    *  refreshes its disk content, since there are no unsaved edits to preserve. */
-  const openWorkingTreeDiff = useCallback((path: string, content: string, slot: string | null = null, opts?: { binary?: boolean; partial?: boolean }) => {
+  const openWorkingTreeDiff = useCallback((path: string, content: string, slot: string | null = null, opts?: { binary?: boolean; partial?: PartialCause | false; placeholder?: boolean }) => {
     // Same slot/bucket routing as openFile (see its note): the stamp and the
     // bucket must name the same slot, and a `null` slot keeps the bound key.
     const target = slot !== null ? bucketKey(slot) : key
@@ -991,9 +1312,10 @@ export function usePanelTabs(
       savedContent: content,
       binary: opts?.binary,
       partial: opts?.partial,
+      placeholder: opts?.placeholder,
       diffMode: true,
-    }))
-  }, [key])
+    }), target === key ? defaultLeadingId : null, { choice: true })
+  }, [key, defaultLeadingId])
 
   const openDiff = useCallback((path: string, modified: string, original = '') => {
     upsert({ id: `diff:${path}`, kind: 'diff', title: i18nT('hooks.usePanelTabs.diff', { name: basename(path) }), path, modified, original })
@@ -1002,9 +1324,17 @@ export function usePanelTabs(
   /** Open a directory listing as its own tab. Keyed `folder:${path}` so a
    *  directory and a same-named file never collide on id, and so re-opening the
    *  same directory focuses the existing tab instead of stacking duplicates. */
-  const openFolder = useCallback((path: string, slot: string | null = null) => {
-    upsert({ id: `folder:${path}`, kind: 'folder', title: basename(path), path, slot })
-  }, [upsert])
+  const openFolder = useCallback((path: string, slot: string | null = null, opts?: { hold?: boolean }) => {
+    // Same slot/bucket routing as openFile (see its note).
+    const target = slot !== null ? bucketKey(slot) : key
+    const id = `folder:${path}`
+    mutateSlot(target, b => upsertInBucket(b, {
+      id, kind: 'folder', title: basename(path), path, slot,
+    }), target === key ? defaultLeadingId : null, { choice: true })
+    // `hold`: as in `openPanelView` — a split pane opens this in its own chat's
+    // strip just before switching to it, and that chat's history loads after.
+    if (opts?.hold) heldViews.set(target, id)
+  }, [key, defaultLeadingId])
 
   /** Open (or refocus) the app tab hosting one MCP App render. Keyed by
    *  tool-call id, so a re-render of the same app reuses its tab instead of
@@ -1016,15 +1346,17 @@ export function usePanelTabs(
    *  render, so two same-tick opens would both read a stale pre-insert `tabs` and
    *  each conclude there was room. The currently-focused tab is never a candidate
    *  (belt-and-braces: focus stamping already sorts it last). */
-  const openApp = useCallback((toolCallId: string, title: string, slot: string | null = null) => {
+  const openApp = useCallback((toolCallId: string, title: string, slot: string | null = null, opts?: { automatic?: boolean }) => {
     const id = `app:${toolCallId}`
+    // A conductor mode chat keeps its focus when a render opens on its own (see `boardFirst`).
+    const keepFocus = !!opts?.automatic && boardFirst
     update(b => {
       const now = Date.now()
       const i = b.tabs.findIndex(t => t.id === id)
       if (i !== -1) {
         const next = b.tabs.slice()
         next[i] = { ...next[i], title, appToolCallId: toolCallId, slot, appActiveAt: now }
-        return { tabs: next, activeId: id }
+        return { tabs: next, activeId: keepFocus ? b.activeId : id }
       }
       let kept = b.tabs
       // Count EVERY app tab toward the budget (including the focused one), but
@@ -1056,9 +1388,9 @@ export function usePanelTabs(
         kept = kept.filter(t => !doomed.has(t.id))
       }
       const tab: PanelTab = { id, kind: 'app', title, appToolCallId: toolCallId, slot, appActiveAt: now }
-      return { tabs: [...kept, tab], activeId: id }
-    })
-  }, [update])
+      return { tabs: [...kept, tab], activeId: keepFocus ? b.activeId : id }
+    }, { choice: !keepFocus })
+  }, [update, boardFirst])
 
   const openArtifact = useCallback((art: { slug: string; kind: Artifact['kind']; title?: string }, content: string, slot: string | null = null) => {
     upsert({ id: `artifact:${art.slug}`, kind: 'artifact', title: art.title ?? art.slug, artifactSlug: art.slug, artifactKind: art.kind, content, slot })
@@ -1081,15 +1413,18 @@ export function usePanelTabs(
       const i = b.tabs.findIndex(t => t.id === id)
       if (i === -1) return b
       const next = b.tabs.filter(t => t.id !== id)
-      // Refocus a neighbor when closing the active tab (prefer the left one);
-      // an emptied strip falls back to the host's first leading tab when there
-      // is one.
-      const activeId = b.activeId !== id
-        ? b.activeId
-        : next.length === 0 ? defaultLeadingId : (next[i - 1] ?? next[i] ?? next[next.length - 1]).id
-      return { tabs: next, activeId }
+      if (b.activeId !== id) return { tabs: next, activeId: b.activeId }
+      // Closing the focused tab returns to the tab viewed before it, which may
+      // be one of the host's leading tabs. A tab hidden because its app is gone
+      // is skipped: it stays stored, but the strip cannot show it. With none to
+      // return to, a host with leading tabs rests on its first one (what a
+      // fresh strip shows), and a host without them takes the left neighbour,
+      // then the right.
+      const back = b.recent?.findLast(r => (next.some(t => t.id === r) && !prunedIds.has(r)) || !!leadingIds?.includes(r))
+      const neighbour = next.length === 0 ? null : (next[i - 1] ?? next[i] ?? next[next.length - 1]).id
+      return { tabs: next, activeId: back ?? defaultLeadingId ?? neighbour }
     })
-  }, [update, defaultLeadingId])
+  }, [update, leadingIds, defaultLeadingId, prunedIds])
 
   const closeAll = useCallback(() => { update(() => ({ tabs: [], activeId: null })) }, [update])
 
@@ -1103,7 +1438,7 @@ export function usePanelTabs(
       const next = b.tabs.slice()
       next[i] = { ...next[i], appActiveAt: Date.now() }
       return { tabs: next, activeId: id }
-    })
+    }, { choice: true })
   }, [update])
 
   /** Replace the tab order wholesale (drag-to-reorder in the strip). */
@@ -1135,16 +1470,10 @@ export function usePanelTabs(
 
   /** Open a NEW terminal tab (its own PTY session). Unlike singleton views,
    *  every call mints a fresh session so a chat can hold several shells; the
-   *  per-slot bucketing makes those sessions chat-specific automatically. At
-   *  the per-chat cap we focus (reuse) the most-recent terminal instead of
-   *  spawning another. Returns the session id to connect / run against. */
-  const openTerminal = useCallback((opts?: { cwd?: string }): string => {
-    const terms = tabs.filter(t => t.kind === 'terminal')
-    if (terms.length >= MAX_TERMINALS_PER_CHAT) {
-      const last = terms[terms.length - 1]
-      setActive(last.id)
-      return last.sessionId ?? ''
-    }
+   *  per-slot bucketing makes those sessions chat-specific automatically.
+   *  No per-chat cap: the gateway's ceiling refuses a shell past it, and that
+   *  tab says so. Returns the session id to connect / run against. */
+  const openTerminal = useCallback((opts?: { cwd?: string; remoteSlot?: string; title?: string }): string => {
     // Cryptographically-strong id — a terminal session id is a security token
     // that addresses a live PTY, so it must not come from Math.random().
     // secureRandomId() uses crypto.randomUUID in a secure context and a
@@ -1154,10 +1483,12 @@ export function usePanelTabs(
     upsert({
       id: `terminal:${sessionId}`, kind: 'terminal',
       title: opts?.cwd ? basename(opts.cwd) : 'Terminal',
+      ...(opts?.title ? { title: opts.title } : {}),
       sessionId, cwd: opts?.cwd,
+      ...(opts?.remoteSlot ? { remoteSlot: opts.remoteSlot } : {}),
     })
     return sessionId
-  }, [tabs, upsert, setActive])
+  }, [upsert])
 
   const activeTab = useMemo(() => tabs.find(t => t.id === effectiveActiveId) ?? null, [tabs, effectiveActiveId])
 
@@ -1166,5 +1497,6 @@ export function usePanelTabs(
     openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openArtifact, openFolder, openApp,
     patchTab, closeTab, closeAll, setActive, setOrder, syncPinned,
     hasTabs: tabs.length > 0,
-  }), [tabs, effectiveActiveId, activeTab, openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openArtifact, openFolder, openApp, patchTab, closeTab, closeAll, setActive, setOrder, syncPinned])
+    boardFirst,
+  }), [boardFirst, tabs, effectiveActiveId, activeTab, openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openArtifact, openFolder, openApp, patchTab, closeTab, closeAll, setActive, setOrder, syncPinned])
 }

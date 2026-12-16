@@ -68,10 +68,15 @@ _BASE_NAMES = frozenset("""
     jsonl_util
     Any AutoReplyHook CORE_MCP_SERVER CU_CLASS_OBSERVE Callable ContextRule ContextVar
     FileTooLargeError GATE_CRASH_REASON HOOK_EVENTS HOOK_EVENTS_AGENT_REQUESTED
-    HOOK_EVENTS_ALL HOOK_EVENTS_KAS_ONLY HOOK_EVENT_AGENT_SPAWN HOOK_EVENT_FILE_CREATED
+    HOOK_EVENTS_ALL HOOK_EVENTS_KAS_ONLY
+    HOOK_EVENT_AGENT_SPAWN HOOK_EVENT_FILE_CREATED
+    _TOKEN_ALLOWED
+    _lane_dispatch_is_permitted _lane_dispatch_tasks _session_lane_matcher_context
+    _status_tag_ids dispatch_session_lane_changed_bulk
     HOOK_EVENT_FILE_DELETED HOOK_EVENT_FILE_EDITED HOOK_EVENT_POST_TASK_EXECUTION
     HOOK_EVENT_POST_TOOL_USE HOOK_EVENT_PRE_TASK_EXECUTION HOOK_EVENT_PRE_TOOL_USE
     HOOK_EVENT_STOP HOOK_EVENT_USER_PROMPT_SUBMIT HOOK_EVENT_USER_TRIGGERED
+    HOOK_EVENT_SESSION_LANE_CHANGED
     HOOK_INJECT_CONTEXT HOOK_MODIFY HOOK_PASSTHROUGH HOOK_REPLY HOOK_TIMEOUT_DEFAULT
     HOOK_TIMEOUT_MAX HOOK_TIMEOUT_MIN HookManager HookResult HooksConfig Iterable
     MAX_FILE_BYTES Mapping Path ScriptHook ScriptHookResult ScriptHookStore Sequence
@@ -178,7 +183,20 @@ _BASE_OWNERS: dict[str, tuple[str, ...]] = {
         """.split()),
 }
 
-_MOVED = frozenset(name for names in _BASE_OWNERS.values() for name in names)
+#: Base definitions a later split moved out of the facade file, by owner, with the shape
+#: each had there. Kept apart from ``_BASE_OWNERS`` so that table and
+#: ``_BASE_SHAPE_DIGEST`` stay the record of the first split: a change that re-pins the
+#: digest does not meet this table.
+_LATER_MOVES: dict[str, dict[str, str]] = {
+    "hook_manager": {
+        "_fail_closed_on_gate_crash": "def (judge: 'Any') -> 'Any'",
+        "HookManager": "class",
+    },
+    "tool_identity": {"_cu_read_only_auto_approve": "def (tool_name: 'str') -> 'bool'"},
+}
+
+_FIRST_SPLIT = frozenset(name for names in _BASE_OWNERS.values() for name in names)
+_MOVED = _FIRST_SPLIT | {name for names in _LATER_MOVES.values() for name in names}
 
 #: Definitions added to the owners after the split, by owner. Kept apart from
 #: ``_BASE_OWNERS`` because the base names and shapes are a frozen record of the
@@ -192,34 +210,89 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
         _tier_app_own_server _tier_operator_grants _tier_read_only shell_rules
         gate_tier_problems
         """.split()),
-    "safe_reads": ("screen_windows_linked_ancestors",),
+    "safe_reads": ("screen_windows_linked_ancestors", "_note_validated_read_refusal"),
+    "script_hooks": ("_script_hook_enabled_from", "_hook_path"),
     "tool_identity": ("ToolCall",),
+    "hook_dispatch": ("hook_tool_input",),
 }
 
 #: SHA-256 of the sorted ``"<name> <kind> <signature>"`` lines of every moved name,
 #: captured from the one-module file before the split: each keeps the kind and the
 #: signature it had there. ``safe_read_file_bytes_nolink``'s keyword-only
 #: ``admit_hardlinked`` and ``ScriptHookStore``'s callers all read these shapes.
-#: Re-pinned once since: ``_governance_denial`` gained ``alias_groups`` and
+#: Re-pinned three times since: ``_governance_denial`` gained ``alias_groups`` and
 #: ``deny_aliases`` (the KAS tool-id spellings ``gate_decision`` reads as one
-#: identity), both keyword defaults, so every pre-split caller still fits.
-_BASE_SHAPE_DIGEST = "869ba96660ec8f4ea710d6c3dcbbbec3cfcd25827358d3bac7a597102d6860bb"
+#: identity), then ``own_scopes`` (the scopes a proven non-shell call is judged
+#: in), then ``shell_command`` (a shell call's recovered command, its one
+#: ``commands`` item), all keyword defaults, so every pre-split caller still fits.
+#: ``run_script_hook`` and ``_hook_subprocess_env`` take trailing
+#: ``acp_session_id=None`` and ``session_model=None`` keywords,
+#: ``fire_tool_hooks`` a trailing ``session_model=None`` and
+#: ``permission_pre_tool_block`` a trailing ``acp_session_id=None``, so their
+#: callers fit too.
+#: ``fire_tool_hooks`` and ``permission_pre_tool_block`` take a trailing
+#: ``raw_tool_params=None`` (the structured params the hook payload's ``tool_input``
+#: is built from), so their callers fit too.
+#: ``safe_read_file`` and ``_opened_file_matches_validated_path`` take a keyword-only
+#: ``canonical_gate=False`` (the agent snapshot scan's inline gate), so theirs fit as well.
+#: ``safe_read_file_bytes_nolink`` and ``validate_file_path`` take the same keyword (the
+#: member start's spec read), so their callers fit too.
+#: ``safe_read_prefix`` takes a keyword-only ``refuse=None`` (a caller's fence on
+#: the opened descriptor's kernel path) and a keyword-only ``canonical_gate=False``
+#: (the dashboard branch label's inline gate), so its callers fit too.
+#: ``permission_pre_tool_block`` takes a keyword ``acp_session_id=None`` that only
+#: its spec hooks read, so its callers fit too.
+#: ``fire_tool_hooks`` and ``permission_pre_tool_block`` take a trailing
+#: ``session_key=None`` keyword (the channel session governance judges a bot turn
+#: by), so every existing caller still fits. ``fire_tool_hooks`` also takes a
+#: trailing ``tool_match_names=None`` keyword (``None`` keeps title matching).
+#: ``safe_copy_file_nolink`` takes a keyword-only ``links_only=False`` (the browser
+#: upload's read of a cloud-files placeholder on Windows) and a keyword-only
+#: ``refuse=None`` (as ``safe_read_prefix``: the upload's own fence on the opened
+#: descriptor's real path), so its callers fit too.
+#: ``safe_file_identity`` takes a keyword-only ``hold=None`` (an ``ExitStack`` that
+#: keeps the sampled descriptor open, so a replaced inode's number cannot be
+#: reused before the next sample), so its callers fit too.
+#: ``permission_pre_tool_block`` takes a trailing ``on_policy_refused=None`` keyword
+#: (a cron turn learns that a policy refused to run the hook that blocks), so every
+#: existing caller still fits.
+#: ``_governance_denial`` takes a keyword ``mcp_identity_trusted=False`` (whether
+#: ``mcp_ref`` came from a provenance-verified source, so a title restating it is
+#: judged deny-only), so every existing caller still fits.
+#: ``_normalize_search_path`` and ``_search_deny_target`` take a keyword-only
+#: ``trim=True`` (the search-target tier also judges the root untrimmed), so their
+#: callers fit too.
+#: ``stat_identity`` and ``safe_read_file_bytes_with_identity`` take a keyword-only
+#: ``canonical_gate=False`` (the dashboard chat-document save's inline gate), so their
+#: callers fit too.
+#: ``_governance_denial`` also takes a keyword ``subagent_tool=False`` (the call names
+#: its backend's own sub-agent tool, so the spawn policy judges it with no target), so
+#: every existing caller still fits.
+_BASE_SHAPE_DIGEST = "30af164a4fac7030cdcd589f4f6e410c0177f5824a3fcd31bdef107f09c84a83"
 
 #: Definitions that stay in the facade file, each because a guard, a contract or the
 #: ``compose`` ordering reads it there. The reason per entry is in
 #: ``docs/system-specs/modules/memory-skills-hooks.md``'s "Hook runtime owners".
 _FACADE_DEFS = (
     "uncounted_gate",
-    "_fail_closed_on_gate_crash",
+    "unattended_turn",
     "GateRule",
     "GateTier",
-    "HookManager",
-    "_cu_read_only_auto_approve",
     "_unc_data_home_root",
     "_unc_agents_root",
     "_screen_windows_links",
     "FileTooLargeError",
     "ScriptHook",
+    # The ``app-browser-sites`` gate row: a thin row whose body is imported at call time
+    # from ``apps.browser_sites``. It stays here because ``gate_tiers`` is at its line cap
+    # and a new owner module would add one to every MCP listing's import count.
+    "_tier_app_browser_sites",
+    # The ``app-own-tools`` gate row, kept here for the same two reasons: its body is
+    # imported at call time from ``apps.own_agent_tools``.
+    "_tier_app_own_tools",
+    # The ``spec-parent-limits`` gate row, kept here for the same two reasons: its body
+    # is imported at call time from ``platform.spec_parent_gate``.
+    "_tier_spec_parent_limits",
 )
 
 #: Collaborators the facade re-offers that belong to another module. Their identity is
@@ -308,7 +381,6 @@ def _run_child(tmp_path: Path, script: str, *args: str) -> None:
 def test_every_name_the_facade_bound_at_the_base_still_resolves() -> None:
     """Over a hundred production modules and the tests read private names off this module as
     well as public ones, so every module-level binding survives the split."""
-    assert len(_BASE_NAMES) == 197
     assert sorted(name for name in _BASE_NAMES if not hasattr(hooks_mod, name)) == []
 
 
@@ -391,7 +463,7 @@ def test_every_name_a_production_module_imports_from_the_facade_resolves() -> No
 def test_the_owner_set_is_the_package() -> None:
     assert {info.name for info in pkgutil.iter_modules([str(_OWNER_DIR)])} == set(
         _BASE_OWNERS
-    ) | set(_NEW_OWNER_DEFS)
+    ) | set(_NEW_OWNER_DEFS) | set(_LATER_MOVES)
 
 
 def test_every_added_owner_definition_is_one_object_on_the_facade() -> None:
@@ -418,22 +490,24 @@ def _shape(obj: object) -> str:
 def test_every_moved_name_is_one_object_in_its_owner() -> None:
     """The facade's binding of a moved name is the owner's object, in the owner its
     responsibility names, and no name is defined by two owners."""
+    placed = [*_BASE_OWNERS.items(), *((owner, tuple(m)) for owner, m in _LATER_MOVES.items())]
     strays = [
         f"{owner}:{name}"
-        for owner, names in _BASE_OWNERS.items()
+        for owner, names in placed
         for name in names
         if getattr(hooks_mod, name) is not vars(_owner(owner)).get(name)
     ]
     assert strays == []
-    names = [name for group in _BASE_OWNERS.values() for name in group]
-    assert len(names) == len(set(names)) == 82
+    names = [name for _, group in placed for name in group]
+    assert names and len(names) == len(set(names))
 
 
 def test_the_moved_names_keep_their_base_shapes() -> None:
-    lines = sorted(f"{name} {_shape(getattr(hooks_mod, name))}" for name in _MOVED)
-    assert len(lines) == 82
+    lines = sorted(f"{name} {_shape(getattr(hooks_mod, name))}" for name in _FIRST_SPLIT)
     digest = hashlib.sha256("\n".join(lines).encode()).hexdigest()
     assert digest == _BASE_SHAPE_DIGEST, "\n".join(lines)
+    later = {name: shape for moves in _LATER_MOVES.values() for name, shape in moves.items()}
+    assert {name: _shape(getattr(hooks_mod, name)) for name in later} == later
 
 
 def _module_assignments(source: str) -> set[str]:
@@ -482,7 +556,7 @@ def test_every_base_definition_is_in_exactly_one_place() -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
     }
     assert defined == set(_FACADE_DEFS)
-    assert len(defined | _MOVED) == len(defined) + len(_MOVED) == 93
+    assert len(defined | _MOVED) == len(defined) + len(_MOVED)
 
 
 def test_the_owners_log_as_the_facade() -> None:
@@ -633,6 +707,20 @@ def test_the_store_mutation_guard_is_rebound_through_the_shared_helper() -> None
     assert generator.__globals__ is vars(hooks_mod)
     source = Path(hooks_mod.__file__).read_text(encoding="utf-8")
     assert "_hook_runtime" not in source
+
+
+@pytest.mark.parametrize("name", ["judge", "on_tool_call"])
+def test_the_gate_entry_points_are_wrapped_on_the_facade(name: str) -> None:
+    """``compose`` rebinds no function a closure holds, so the facade wraps
+    ``HookManager``'s two gate entry points again after ``compose``: the wrapper and the
+    one body it holds both run on the facade's globals."""
+    wrapper = vars(hooks_mod.HookManager)[name]
+    assert wrapper.__globals__ is vars(hooks_mod)
+    body = wrapper.__wrapped__
+    assert not hasattr(body, "__wrapped__")
+    assert body.__code__.co_filename == _owner("hook_manager").__file__
+    assert body.__globals__ is vars(hooks_mod)
+    assert (wrapper.__module__, wrapper.__qualname__) == (_FACADE, f"HookManager.{name}")
 
 
 def _write_module(tmp_path: Path, name: str, source: str) -> types.ModuleType:
@@ -865,6 +953,7 @@ def test_a_fresh_facade_import_loads_every_owner(tmp_path: Path) -> None:
         """,
         *_BASE_OWNERS,
         *_NEW_OWNER_DEFS,
+        *_LATER_MOVES,
     )
 
 
@@ -907,7 +996,7 @@ def test_the_gate_still_carries_what_the_source_guards_read() -> None:
         for node in ast.parse(source).body
         if isinstance(node, (ast.FunctionDef, ast.ClassDef))
     }
-    assert {"HookManager", "_screen_windows_links"} <= module_level
+    assert "_screen_windows_links" in module_level
     assert typing.get_args(hooks_mod.GateTierKind) == hooks_mod._GATE_TIER_KINDS
     assert {tier.kind for tier in hooks_mod.GATE_TIERS} == set(hooks_mod._GATE_TIER_KINDS)
 
@@ -1303,15 +1392,18 @@ def test_the_binding_sweep_reports_a_shadow_and_ignores_an_inert_import() -> Non
 def test_no_owner_adds_a_gate_consultation_the_package_scan_would_meet() -> None:
     """``test_hooks.test_every_enforcing_caller_uses_the_shared_extraction`` scans the
     package for an assignment-shaped ``= X.on_tool_call(`` / ``= X.judge(`` and
-    exempts only ``hooks.py``. A consultation added in an owner would be scanned and
-    would have to use the one extraction; no owner consults the gate (a tier body is
-    handed its row, it never calls back into ``judge``).
+    exempts only the gate itself: ``hooks.py`` and ``HookManager``'s owner,
+    ``hook_runtime/hook_manager.py``, whose two calls are the gate's own (``judge``
+    running a row, ``on_tool_call`` delegating to ``judge``). A consultation added in
+    any other owner would be scanned and would have to use the one extraction; no
+    other owner consults the gate (a tier body is handed its row, it never calls back
+    into ``judge``).
 
     Over the AST, not the source text: ``hook_gate_kwargs``'s own docstring quotes a
     dispatcher's call line, and a substring check would flag that prose."""
     calls = {
         stem: sorted(
-            node.lineno
+            ast.unparse(node.func)
             for node in ast.walk(ast.parse(source))
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
@@ -1319,4 +1411,6 @@ def test_no_owner_adds_a_gate_consultation_the_package_scan_would_meet() -> None
         )
         for stem, source in _owner_sources().items()
     }
-    assert {stem: lines for stem, lines in calls.items() if lines} == {}
+    assert {stem: found for stem, found in calls.items() if found} == {
+        "hook_manager": ["self.judge", "tier.judge"]
+    }

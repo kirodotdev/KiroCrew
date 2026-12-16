@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging as _logging
 import secrets as _secrets
 import time as _time
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
         SubagentInfo,
         ToolApprovalCallback,
     )
+    from ..tracing.steps import Approval
 
 #: Delayed re-reads armed, one after another, while the store cannot answer the
 #: queue depth; the last one that still fails says so at WARNING.
@@ -108,7 +110,7 @@ def _unverified_title(title: str) -> str:
     approval is an informed judgment rather than a title-only rubber stamp.
     """
     return (
-        "⚠️ UNVERIFIED child request (security context "
+        "Warning: UNVERIFIED child request (security context "
         f"missing — title is agent-authored): {title or '<unknown tool>'}"
     )
 
@@ -131,7 +133,9 @@ class _ApprovalPrompt:
         self._run = run
         self._info = info
 
-    def opened(self, ask: Ask) -> tuple[str, tuple[str, int]]:
+    def opened(self, ask: Ask) -> tuple[str, tuple[str, int], Approval | None]:
+        from kiro_crew.tracing import steps as trace_steps
+
         info = self._info
         info._awaiting_approval = True
         approval_id = self._run._crew_log_approval_id(info, ask.request_id)
@@ -141,15 +145,31 @@ class _ApprovalPrompt:
             tool=ask.event.tool_name or "",
             reason=ask.event.title or "",
         )
-        return approval_id, origin
+        # Its span, under the child's own open turn (tracing/steps.py).
+        trace = trace_steps.approval_opened(
+            approval_id,
+            subagent_id=info.id,
+            tool_call_id=str(getattr(ask.event, "tool_call_id", "") or ""),
+        )
+        return approval_id, origin, trace
 
-    def closed(self, token: object, decision: str, by: str) -> None:
-        approval_id, origin = cast("tuple[str, tuple[str, int]]", token)
+    def closed(self, token: object, decision: str, by: str, cause: str) -> None:
+        from kiro_crew.tracing import steps as trace_steps
+
+        approval_id, origin, trace = cast("tuple[str, tuple[str, int], Approval | None]", token)
         self._info._awaiting_approval = False
         self._info.last_activity = _time.time()
         self._info._last_activity_mono = _time.monotonic()
         self._run._record_crew_log_approval_decided(
-            origin, approval_id=approval_id, decision=decision, by=by
+            origin, approval_id=approval_id, decision=decision, by=by, cause=cause
+        )
+        # "" is an answer this site cannot attribute (a person, or a host shortcut
+        # the approver did not report), so the span names nobody, as the crew-log
+        # entry does.
+        trace_steps.approval_closed(
+            trace,
+            approved=decision == "approved",
+            by=trace_steps.decided_by(host=True) if by == "host" else "",
         )
 
 
@@ -199,9 +219,8 @@ def _stop_in_progress(info: SubagentInfo) -> bool:
     """Whether *info* is being stopped: a Stop, a parent end or a reap has begun.
 
     Read live by the run loop and by its permission ladder (``Policy.stopping``).
-    The stop cancels the run task only after its session teardown, and the
-    approval wait turns that cancel into a denial, so a run can still be reading
-    its stream while this holds.
+    The stop cancels the run task only after its session teardown, so a run can
+    still be reading its stream while this holds.
     """
     return bool(info._reap_started or info.user_stopped or info.reaped)
 
@@ -217,7 +236,8 @@ class RunEventCoordinator(ManagerComponent):
     _write_run_agent = staticmethod(write_run_agent)
     __slots__ = ()
     # Each member below is bound from the owner module that defines it, as a function whose
-    # first parameter is ``self`` (through ``staticmethod`` for the two ``*_db`` members).
+    # first parameter is ``self`` (through ``staticmethod`` for the two ``*_db`` members and
+    # ``_park_cause``).
     # ``bind_component_globals`` rebinds a bound ``*_impl`` in place onto ``kiro_crew.subagent``'s
     # globals, exactly as one defined in this class body; a member without the suffix runs on
     # its owner's globals.
@@ -228,8 +248,14 @@ class RunEventCoordinator(ManagerComponent):
     _write_state_off_loop_impl = _run_records._write_state_off_loop_impl
     _write_finished_result_off_loop_impl = _run_records._write_finished_result_off_loop_impl
     _start_result_file_impl = _run_records._start_result_file_impl
+    _append_result_chunk_impl = _run_records._append_result_chunk_impl
     _drain_state_writer_impl = _run_records._drain_state_writer_impl
     _hold_for_detached_writer_impl = _run_records._hold_for_detached_writer_impl
+    _write_tombstone_off_loop_impl = _run_records._write_tombstone_off_loop_impl
+    _tombstone_landed_impl = _run_records._tombstone_landed_impl
+    _write_record_in_order_impl = _run_records._write_record_in_order_impl
+    _await_record_writer_impl = _run_records._await_record_writer_impl
+    _await_spawn_record_impl = _run_records._await_spawn_record_impl
     _cap_unclaimed_result_impl = _run_records._cap_unclaimed_result_impl
     _remember_identity_off_loop = _run_records._remember_identity_off_loop
     _await_identity_write = _run_records._await_identity_write
@@ -239,6 +265,7 @@ class RunEventCoordinator(ManagerComponent):
     update_completion_keep_impl = _run_lifecycle.update_completion_keep_impl
     _teardown_run_session_impl = _run_lifecycle._teardown_run_session_impl
     _record_reap_ending_impl = _run_lifecycle._record_reap_ending_impl
+    _leave_for_next_start_impl = _run_lifecycle._leave_for_next_start_impl
     _run_impl = _run_lifecycle._run_impl
     _touch_activity_impl = _run_lifecycle._touch_activity_impl
     _fire_event_impl = _run_lifecycle._fire_event_impl
@@ -250,19 +277,25 @@ class RunEventCoordinator(ManagerComponent):
     _yield_for_stop_recovery_impl = _run_yields._yield_for_stop_recovery_impl
     _await_lane_resume_impl = _run_yields._await_lane_resume_impl
     _withdraw_resume = _run_yields._withdraw_resume
+    _release_dead_runtime_waits = _run_yields._release_dead_runtime_waits
     _yield_for_dependency_impl = _run_yields._yield_for_dependency_impl
     _yield_for_infra_retry_impl = _run_yields._yield_for_infra_retry_impl
     ensure_running_marked = _run_yields.ensure_running_marked
     _dependency_report_db = staticmethod(_run_yields._dependency_report_db)
+    _park_cause = staticmethod(_run_yields._park_cause)
     _dependency_verdict = _run_yields._dependency_verdict
     lane_wait_for_status = _run_yields.lane_wait_for_status
     _taskq_note_stop_recovery_impl = _run_yields._taskq_note_stop_recovery_impl
     _stop_recovery_note_db = staticmethod(_run_yields._stop_recovery_note_db)
     _stop_error_text_impl = _run_yields._stop_error_text_impl
+    _shared_reap_echo = _run_yields._shared_reap_echo
     # How a run gets its session (shared or dedicated, priced, gated, adopted late): ``run_start``.
     _should_use_session_sharing_impl = _run_start._should_use_session_sharing_impl
     _sharing_plan_impl = _run_start._sharing_plan_impl
     _aws_profile_split_possible = _run_start._aws_profile_split_possible
+    _aws_profile_rules_out_sharing = _run_start._aws_profile_rules_out_sharing
+    _kas_shared_slot_taken = _run_start._kas_shared_slot_taken
+    _kas_shared_places_left = _run_start._kas_shared_places_left
     _resolve_child_aws_profile = _run_start._resolve_child_aws_profile
     _ensure_dedicated_start_priced_impl = _run_start._ensure_dedicated_start_priced_impl
     _gate_exit_reset_impl = _run_start._gate_exit_reset_impl
@@ -273,8 +306,14 @@ class RunEventCoordinator(ManagerComponent):
     _get_parent_runtime_impl = _run_start._get_parent_runtime_impl
 
     def running_agents_for_impl(self, parent_key: str) -> list[dict]:
-        """Return summary dicts for agents belonging to *parent_key*."""
+        """Return summary dicts for agents belonging to *parent_key*.
+
+        ``awaitingSpawnApproval`` marks a row parked on the spawn approval: it has
+        no process yet and starts only if a person answers the card.
+        """
+        # circular import: kiro_crew.subagent imports this package at module level.
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+        from kiro_crew.subagent import _parked_at_spawn_approval
 
         def _r(s: str) -> str:
             s, _ = redact_exfiltration_urls(s)
@@ -291,6 +330,7 @@ class RunEventCoordinator(ManagerComponent):
                 "tool_count": a.tool_count,
                 "stalled": a.stalled,
                 "startedAt": a.started,
+                "awaitingSpawnApproval": _parked_at_spawn_approval(a),
             }
             for a in self._manager._agents.values()
             if not a.done and a.parent_session_key == parent_key
@@ -423,11 +463,9 @@ class RunEventCoordinator(ManagerComponent):
     def _has_live_parent_run_task(self, parent_session_key: str, *, exclude_id: str = "") -> bool:
         """Whether a parent-owned run can still register its terminal report.
 
-        ``_run_inner`` publishes ``info.done`` before ``_run_impl`` resumes its
-        ``finally`` and registers the report task. During that scheduling gap the
-        ordinary ``running`` view is empty, but the outer task is still live.
-        Keep the parent pending until that task is removed; by then the report is
-        registered in ``_report_owners`` and the delivery barrier owns the wait.
+        The run-id task index ends at teardown, before the outer task awaits its
+        report. Counting that report-waiting task would stop the last completion
+        from arming synthesis while a sibling's delivery waits on the parent turn.
         """
         for info in self._manager._agents.values():
             if info.parent_session_key != parent_session_key or info.id == exclude_id:
@@ -440,12 +478,11 @@ class RunEventCoordinator(ManagerComponent):
     def has_unfinished_report_for_impl(self, parent_session_key: str) -> bool:
         """Whether a terminal report owned by *parent_session_key* is still running.
 
-        The span after :meth:`_has_live_parent_run_task` goes false: the run's
-        task is gone, and its report sits in ``_report_owners`` until delivery
-        resolves -- for a reaped run, across the reap's reset and kill awaits. A
-        parent teardown in that span marks the child teardown-cancelled and the
-        report skips ``_on_done``, so a caller deciding whether a parent may be
-        torn down must count it. Synchronous, in-memory, loop-safe.
+        Reports retain their own ownership until delivery resolves, independently
+        of the outer run task -- for a reaped run, across the reap's reset and kill
+        awaits. A parent teardown in that span marks the child teardown-cancelled
+        and the report skips ``_on_done``, so a caller deciding whether a parent may
+        be torn down must count it. Synchronous, in-memory, loop-safe.
         """
         if not parent_session_key:
             return False
@@ -463,17 +500,43 @@ class RunEventCoordinator(ManagerComponent):
             for run_id, task in watchers.items()
         )
 
+    def has_current_execution_for_impl(self, parent_session_key: str) -> bool:
+        """Whether this parent owns executing or finalizing subagent work.
+
+        Queue entries and parked spawn approvals are not execution. A live outer
+        run covers the done-to-report gap and cleanup after report settlement;
+        task ownership, reports and follow-up watchers survive run-record eviction.
+        All reads are in memory and synchronous on the gateway loop.
+        """
+        from kiro_crew.subagent import _parked_at_spawn_approval
+
+        return (
+            any(
+                parent == parent_session_key and not task.done()
+                for task, (_run_id, parent) in self._manager._run_task_owners.items()
+            )
+            or self._has_live_parent_followup_watcher(parent_session_key)
+            or self.has_unfinished_report_for_impl(parent_session_key)
+            or any(
+                not info.done
+                and info.parent_session_key == parent_session_key
+                and not _parked_at_spawn_approval(info)
+                for info in self._manager._agents.values()
+            )
+        )
+
     def has_in_memory_pending_work_for_impl(
         self, parent_session_key: str, *, exclude_id: str = ""
     ) -> bool:
         """The terms of :meth:`has_pending_work_for_impl` that need no store read.
 
-        A spawn in the dispatch window, a run whose terminal report is still
-        waiting on its teardown (*exclude_id* leaves out the run asking, whose
-        own task is live while its completion is delivered), and a live
-        follow-up watcher. With ``running_agents_for`` this is everything the
-        synthesis ARM consults: the store half is the fire gate's, so the
-        delivery path never waits on the task store's writer.
+        A spawn in the dispatch window, a sibling still present in the run-id
+        task index (*exclude_id* leaves out the run asking), and a live follow-up
+        watcher. A report-waiting outer task remains current execution but does
+        not block the last completion from arming synthesis. With
+        ``running_agents_for`` this is everything the synthesis ARM consults:
+        the store half is the fire gate's, so the delivery path never waits on
+        the task store's writer.
         """
         return (
             self._in_window_count(parent_session_key) > 0
@@ -488,14 +551,13 @@ class RunEventCoordinator(ManagerComponent):
         return None if overflow is None else in_window + overflow
 
     def has_pending_work_for_impl(self, parent_session_key: str) -> bool:
-        """True while a parent has queued, running, or finalizing sub-agents.
+        """True while a parent has queued, pre-report, or follow-up work.
 
-        The reset-deferral guards must consult this, not ``running`` alone —
-        see :meth:`queued_count_for` for why. A parent session reset while a
-        spawn is still queued strands that agent's completion on a
-        cold-started, context-free replacement session. A completed inner run
-        remains pending until its live outer task registers the terminal report,
-        and a follow-up watcher remains pending until it dispatches or settles.
+        The reset-deferral guards pair this with ``has_unfinished_report_for``;
+        report delivery remains current execution without blocking synthesis.
+        A parent session reset while a spawn is still queued strands that agent's
+        completion on a cold-started, context-free replacement session. A
+        follow-up watcher remains pending until it dispatches or settles.
         """
         if self._manager._queued_depth(parent_session_key) > 0:
             return True
@@ -532,7 +594,8 @@ class RunEventCoordinator(ManagerComponent):
         *wait* is the gate's label for WHY the rows wait (a ``QUEUED_REASON_*``
         ``reason``, plus ``available_gb`` / ``required_gb`` for the memory
         kinds, or ``cause`` in place of ``available_gb`` when the cgroup usage
-        is unreadable; ``memory_pressure`` carries no figures). It is recorded per parent with the request and rides on every
+        is unreadable or the host read did not answer; ``memory_pressure``
+        carries no figures). It is recorded per parent with the request and rides on every
         later non-zero frame for that parent until a depth-0 read that no
         request overlapped forgets it; an overlapped 0 read is published bare
         and keeps the label, since the overlapping request may have written it.
@@ -621,10 +684,13 @@ class RunEventCoordinator(ManagerComponent):
                     answering |= retry.batch_ids
                     must_publish = True
                 self._disarm_queue_depth_retry(parent_session_key)
+                if depth <= 0 and not overlapped:
+                    # Whether or not this read is published. An overlapping
+                    # request may be the verdict which wrote the label, for a
+                    # row the read predates, so an overlapped 0 keeps it.
+                    self._manager._queue_wait.pop(parent_session_key, None)
                 if must_publish or depth != self._published_depth(parent_session_key):
-                    await self._publish_queue_depth(
-                        parent_session_key, depth, _one_wave(answering), forget_label=not overlapped
-                    )
+                    await self._publish_queue_depth(parent_session_key, depth, _one_wave(answering))
             if not emit.again:
                 return
             # Asked during the read (past the withhold cap) or while the frame
@@ -636,7 +702,7 @@ class RunEventCoordinator(ManagerComponent):
         return self._manager._published_depths.get(parent_session_key)
 
     async def _publish_queue_depth(
-        self, parent_session_key: str, depth: int, batch_id: str, *, forget_label: bool
+        self, parent_session_key: str, depth: int, batch_id: str
     ) -> None:
         # Imported here: this helper is not an ``_impl``, so it keeps this
         # module's namespace, where the facade's names are only type hints.
@@ -644,10 +710,6 @@ class RunEventCoordinator(ManagerComponent):
 
         manager = self._manager
         if depth <= 0:
-            # Not on a read a request overlapped: that request may be the
-            # verdict which wrote the label, for a row the read predates.
-            if forget_label:
-                manager._queue_wait.pop(parent_session_key, None)
             extra: dict[str, Any] = {"queued": depth}
         else:
             extra = {"queued": depth, **manager._queue_wait.get(parent_session_key, {})}
@@ -727,6 +789,29 @@ class RunEventCoordinator(ManagerComponent):
         overflow = await self._manager._admission.taskq_chip_overflow_async(parent_session_key)
         return None if overflow is None else in_window + overflow
 
+    async def _crew_tools_withheld_reason(self, info: SubagentInfo, client: LLMProvider) -> str:
+        """Why this run's session holds none of Crew's MCP tools, or ``""`` when it does.
+
+        A claude session whose folder's ``.claude`` settings file Crew cannot govern
+        gets no ``mcpServers`` array at all, and only the client's own warning in the
+        gateway log says why. This is the session's answer (``settings_withheld_reason``,
+        a file read, so off the loop): the fact alone, without the remedy the chat
+        notice adds, because it reaches this run's prompt and its parent's, and the
+        remedy is the person's to apply. It adds no log line of its own.
+        Best-effort: a read that fails says nothing rather than failing the run.
+        """
+        read = getattr(client, "settings_withheld_reason", None)
+        if not callable(read):
+            return ""
+        try:
+            reason = await asyncio.to_thread(read)
+        except Exception:
+            _logging.getLogger(__name__).debug(
+                "Subagent %s: settings-withheld reason unreadable", info.id, exc_info=True
+            )
+            return ""
+        return reason if isinstance(reason, str) else ""
+
     def _warn_unusable_mcp_servers(self, info: SubagentInfo, client: LLMProvider) -> str:
         """Log ONE warning naming the MCP servers this run's session cannot use,
         and return the same line for the run's own prompt (``""`` when clean).
@@ -765,6 +850,11 @@ class RunEventCoordinator(ManagerComponent):
         Not an ``*_impl`` method: it is called through ``self`` from
         ``_run_inner_impl``, so it keeps this module's own globals.
         """
+        if info.crew_tools_withheld:
+            # Every Crew server is missing for that one reason, which the client's
+            # own warning already logged, and the report would call each one "not
+            # configured". The prompt says it instead (``_spawn_mcp_notice``).
+            return ""
         log = _logging.getLogger(__name__)
         try:
             report = client.mcp_session_report() if client is not None else None
@@ -783,7 +873,7 @@ class RunEventCoordinator(ManagerComponent):
         )
         return names_only
 
-    def _spawn_mcp_notice(self, summary: str) -> str:
+    def _spawn_mcp_notice(self, summary: str, withheld: str = "") -> str:
         """The block a spawn's own first turn carries when its servers are broken.
 
         The operator's log cannot stop the hunting, because the run never reads
@@ -808,9 +898,22 @@ class RunEventCoordinator(ManagerComponent):
         takes that away. The failure reasons never reach here at all -- see
         ``_warn_unusable_mcp_servers``.
 
+        *withheld* is the session's reason for holding none of Crew's servers
+        (``_crew_tools_withheld_reason``): Crew's own words, so unfenced.
+
         Empty in, empty out, so the caller concatenates unconditionally and a
         healthy spawn's prompt is byte-for-byte what it was.
         """
+        if withheld:
+            # Imported here: not an ``_impl``, so this module's namespace, where the
+            # facade's names are only type hints.
+            from ..subagent import CREW_OWN_TOOLS
+
+            return (
+                f"[Kiro Crew] None of {CREW_OWN_TOOLS} are in this session, because "
+                f"{withheld}. Do not go looking for them: say in your result that they "
+                "were unavailable and continue with the tools you do have.\n\n"
+            )
         if not summary:
             return ""
         nonce = _secrets.token_hex(4)
@@ -912,34 +1015,47 @@ class RunEventCoordinator(ManagerComponent):
         *,
         spec: Any,
         parent_policy: str,
+        ask_key: str,
         consult: Callable[[LLMEvent], object],
         sel: Callable[[], Any],
         log: _logging.Logger,
+        parent_revoked: Callable[[], bool] | None = None,
     ) -> Policy:
         """The subagent surface's permission ladder for one run and its current agent.
 
         In order: the agent spec's PreToolUse hooks; the hook gate (*consult*);
         ``parent_policy=auto`` (BEFORE the gate's grant for a low-fidelity child,
-        AFTER it otherwise); then the per-subagent approval factory, the gateway's
-        approver, and with neither the headless refusal. A low-fidelity child
-        request -- a backend child whose security context is absent, so any
-        auto-approve would rest on the agent-authored title alone -- honours only
-        an unconditional grant it is eligible for and the identity-keyed hook
-        grant, and is handed to an attached approver under an UNVERIFIED title; an
-        approver that raises there counts as a rejection. Only a truly headless run
-        refuses it outright. A refusal row the audit cannot write is logged and the
-        request still answered. *sel* and *log* are the facade's own bindings, so
-        its audit and log seams see every row and line.
+        AFTER it otherwise; withheld while *parent_revoked* answers true); then the
+        per-subagent approval factory, the gateway's approver (asked under *ask_key*),
+        and with neither the headless refusal. A low-fidelity child request -- a backend
+        child whose security context is absent, so any auto-approve would rest on the
+        agent-authored title alone -- honours only an unconditional grant it is eligible
+        for and the identity-keyed hook grant, and is handed to an attached approver under
+        an UNVERIFIED title; an approver that raises there counts as a rejection. Only a
+        truly headless run refuses it outright. A refusal row the audit cannot write is
+        logged and the request still answered. *sel* and *log* are the facade's own
+        bindings, so its audit and log seams see every row and line.
 
         The facade's deny reasons are imported inside the body on purpose. This
         method does NOT end in ``_impl``, so it keeps this module's own globals.
         """
+        from kiro_crew.dashboard.child_deny_override import spawned_child_session_waivers
+        from kiro_crew.dashboard.deny_override import (
+            SPAWN_DASHBOARD_STATE,
+            SPAWN_FOLLOWS_CHAT_MODE,
+            spawned_child_deny_pass,
+        )
+        from kiro_crew.security.soft_confirm import person_drives as soft_confirm_person_drives
         from kiro_crew.subagent import (  # circular import: the facade imports this module
             _HEADLESS_DENY_REASON,
             _LOW_FIDELITY_DENY_REASON,
         )
 
         manager = self._manager
+        if info._deny_follows_chat_mode is None:
+            # Read once, in the run's own task, which copied the spawn's value. A
+            # member started from the queue was set False when it was admitted.
+            info._deny_follows_chat_mode = SPAWN_FOLLOWS_CHAT_MODE.get()
         rows = SubagentRows(info.id)
         prompt = _ApprovalPrompt(self, info)
 
@@ -953,13 +1069,17 @@ class RunEventCoordinator(ManagerComponent):
 
         def _ask_parent(event: LLMEvent) -> Awaitable[object]:
             approve = cast("ToolApprovalCallback", manager._on_tool_approval)
-            return approve(event, info.parent_session_key)
+            return approve(event, ask_key)
 
         def _ask_for_child(event: LLMEvent) -> Awaitable[object]:
             if manager._on_tool_approval_factory:
                 return _factory_approver()(event)
             return _ask_parent(event)
 
+        # The operator's ``auto_approve_subagent_tools`` grant is not a Trust, so a
+        # ``permission_mode`` deny of ``trust`` does not end it.
+        _hooks = manager._ctx_builder.hooks if manager._ctx_builder else None
+        _trust_gated = not (_hooks is not None and _hooks.auto_approve_subagent_tools is True)
         return Policy(
             gate=HookGate(consult),
             audit=SelAudit(rows, on_refusal_failure="answer", sel=sel, log=log),
@@ -973,9 +1093,14 @@ class RunEventCoordinator(ManagerComponent):
                     subagent_id=info.id,
                     parent_session_key=info.parent_session_key or None,
                     agent_role=info.agent or None,
+                    # The run's own key, as its other hooks get (scoped hooks).
+                    session_key=info.conversation_key or f"subagent:{info.id}",
                 ),
             ),
-            grants=(GATE_GRANT, ParentPolicyAuto(parent_policy)),
+            grants=(
+                GATE_GRANT,
+                ParentPolicyAuto(parent_policy, parent_revoked, trust_gated=_trust_gated),
+            ),
             responders=(
                 CallbackResponder(
                     _factory_approver,
@@ -993,7 +1118,10 @@ class RunEventCoordinator(ManagerComponent):
             child=ChildRule.enforce(
                 # For such a child the unconditional grant is tried BEFORE the
                 # gate's (identity-keyed) one.
-                grants=(ParentPolicyAuto(parent_policy), GATE_GRANT),
+                grants=(
+                    ParentPolicyAuto(parent_policy, parent_revoked, trust_gated=_trust_gated),
+                    GATE_GRANT,
+                ),
                 unattended=Refusal.host(
                     "child_unattended", _LOW_FIDELITY_DENY_REASON, DENY_CAUSE_SURFACE_POLICY
                 ),
@@ -1010,4 +1138,29 @@ class RunEventCoordinator(ManagerComponent):
             ),
             narrator=_SubagentNarrator(info, rows, log),
             stopping=lambda: self._stop_in_progress(info),
+            # A sub-agent whose spawn tree started from a dashboard chat holds an
+            # irreversible cloud command for that chat's person, as the chat itself
+            # does; one under a cron or another unattended root runs it as before.
+            soft_confirm=soft_confirm_person_drives(
+                info.root_session_key or info.parent_session_key or ""
+            ),
+            # Under a live YOLO of the chat the spawn tree started from, an unlocked
+            # deny rule is passed once (``tool_permission._deny_rule_pass``).
+            deny_pass=functools.partial(
+                spawned_child_deny_pass,
+                info.root_session_key or info.parent_session_key or "",
+                info,
+                # Its override card's wait is a person's prompt like any other.
+                watch=prompt,
+                # Copied from the spawn, as the flag above is.
+                state=SPAWN_DASHBOARD_STATE.get(),
+            ),
+            # The chat's "Allow for this session" rules, waived from the first
+            # judgement on, as the chat's own calls are.
+            session_waivers=functools.partial(
+                spawned_child_session_waivers,
+                info.root_session_key or info.parent_session_key or "",
+                info,
+                state=SPAWN_DASHBOARD_STATE.get(),
+            ),
         )

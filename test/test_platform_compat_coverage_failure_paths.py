@@ -13,6 +13,7 @@ consults is replaced, and nothing spawns a process or writes outside ``tmp_path`
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import errno
 import logging
 import os
@@ -34,6 +35,7 @@ from platform_compat_coverage_helpers import (
 )
 
 from kiro_crew import platform_compat as pc
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 # The whole-module skip ``test_platform_compat_coverage.py`` applies, for the reasons given
 # there.
@@ -45,14 +47,12 @@ pytestmark = [
 ]
 
 
-# ---------------------------------------------------------------------------
 # Lock release failures
 #
 # Every release path swallows its error on purpose: it runs from a ``finally``,
 # where raising would replace the real exception with a bookkeeping one. Forcing
 # the failure is the only way to execute those handlers, since a real fd never
 # refuses to unlock.
-# ---------------------------------------------------------------------------
 
 
 _POSIX_ONLY = pytest.mark.skipif(
@@ -124,17 +124,17 @@ class TestLockReleaseFailures:
     def test_release_lock_swallows_a_failed_windows_unlock(self, monkeypatch, tmp_path):
         monkeypatch.setattr(pc, "IS_POSIX", False)
         monkeypatch.setattr(pc, "IS_WINDOWS", True)
-        monkeypatch.setattr(pc, "msvcrt", _UnlockRefusingMsvcrt([True]), raising=False)
+        fake = _UnlockRefusingMsvcrt([True])
+        monkeypatch.setattr(pc, "msvcrt", fake, raising=False)
         fd = _lock_fd(tmp_path, "release4.lock")
         try:
             pc.release_lock(fd)  # must not raise
         finally:
             os.close(fd)
+        assert fake.calls == [_FakeMsvcrt.LK_UNLCK], "the unlock was attempted once"
 
 
-# ---------------------------------------------------------------------------
 # Start-time identity and ppid -- the remaining failure returns
-# ---------------------------------------------------------------------------
 
 
 class TestProcessStartIdRemainingPaths:
@@ -173,9 +173,7 @@ class TestGetPpidWindowsLoaderFailure:
         assert pc.get_ppid(77) == -1
 
 
-# ---------------------------------------------------------------------------
 # Trusted binary resolution and the process-table snapshots
-# ---------------------------------------------------------------------------
 
 
 class TestEnsureUtf8ConsoleRewrapFailure:
@@ -184,14 +182,16 @@ class TestEnsureUtf8ConsoleRewrapFailure:
         # re-wrapped is left as it is, because raising here would kill the
         # gateway before it binds -- the very failure this function prevents.
         monkeypatch.setattr(pc, "IS_WINDOWS", True)
-        monkeypatch.setattr(sys, "stdout", _StubbornStream())
-        monkeypatch.setattr(sys, "stderr", _StubbornStream())
+        stubborn_out, stubborn_err = _StubbornStream(), _StubbornStream()
+        monkeypatch.setattr(sys, "stdout", stubborn_out)
+        monkeypatch.setattr(sys, "stderr", stubborn_err)
 
         def _boom(*_args: Any, **_kwargs: Any) -> Any:
             raise ValueError("cannot wrap this buffer")
 
         monkeypatch.setattr(pc.io, "TextIOWrapper", _boom)
         pc.ensure_utf8_console()  # must not raise
+        assert sys.stdout is stubborn_out and sys.stderr is stubborn_err
 
 
 class TestTrustedSystemBinWindowsSuffixes:
@@ -202,7 +202,7 @@ class TestTrustedSystemBinWindowsSuffixes:
         _fake_windows(monkeypatch)
         monkeypatch.setattr(pc, "_windows_system_dirs", lambda: (str(tmp_path),))
         planted = tmp_path / "taskkill.exe"
-        planted.write_text("")
+        planted.write_text("", encoding="utf-8")
         planted.chmod(0o755)
         resolved = pc.trusted_system_bin("taskkill")
         assert resolved is not None and resolved.endswith("taskkill.exe")
@@ -263,9 +263,7 @@ class TestWindowsParentMapWalk:
         assert pc._windows_process_parent_map() == {100: 4}
 
 
-# ---------------------------------------------------------------------------
 # PID-recycling lifetime validation
-# ---------------------------------------------------------------------------
 
 
 class TestWindowsLineageLifetimes:
@@ -533,10 +531,89 @@ class TestDescendantHandlesAsyncWindows:
         # caller mutating its own dict cannot race the worker.
         assert forwarded == [(100, {55: 7}, 8001)]
 
+    @staticmethod
+    def _held_worker(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[int]]:
+        """Route the walk to a worker that is RUNNING and finishes only on demand.
 
-# ---------------------------------------------------------------------------
+        A started executor job cannot be cancelled, which is the case under test:
+        ``submit`` hands back a future already marked running, and the test
+        completes it. Returns the submitted futures and the closed handles.
+        """
+
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        submitted: list[Any] = []
+        closed: list[int] = []
+
+        class _HeldExecutor:
+            def submit(self, _fn: Any, *_args: Any) -> Any:
+                future: Any = concurrent.futures.Future()
+                assert future.set_running_or_notify_cancel()
+                submitted.append(future)
+                return future
+
+        executor = _HeldExecutor()
+        monkeypatch.setattr(pc, "subprocess_executor", lambda: executor)
+        monkeypatch.setattr(pc, "close_process_handle", closed.append)
+        return submitted, closed
+
+    @staticmethod
+    async def _cancel_while_running(submitted: list[Any], cancels: int) -> asyncio.Task:
+        task = asyncio.ensure_future(pc.descendant_termination_handles_async(100, {55: 7001}, 8001))
+        await async_wait_until(lambda: submitted, describe=lambda: "the walk was never submitted")
+        assert len(submitted) == 1
+        for _ in range(cancels):
+            task.cancel()
+            for _ in range(5):
+                await asyncio.sleep(0)
+            # The worker still reads the borrowed root and retained handles, so
+            # the caller must not be released to close them yet.
+            assert not task.done()
+        return task
+
+    @pytest.mark.parametrize("cancels", [1, 3])
+    def test_cancel_settles_the_worker_and_closes_its_new_handles(self, monkeypatch, cancels):
+        submitted, closed = self._held_worker(monkeypatch)
+
+        async def _driver() -> None:
+            task = await self._cancel_while_running(submitted, cancels)
+            submitted[0].set_result({101: 9001, 102: 9002})
+            with pytest.raises(asyncio.CancelledError):
+                await await_until(task, what="the cancelled walk")
+
+        asyncio.run(_driver())
+        # Only the handles the cancelled caller never received are closed; the
+        # borrowed root (8001) and retained (7001) handles stay caller-owned.
+        assert sorted(closed) == [9001, 9002]
+
+    def test_cancel_with_a_failing_worker_closes_nothing_and_still_cancels(self, monkeypatch):
+        submitted, closed = self._held_worker(monkeypatch)
+
+        async def _driver() -> None:
+            task = await self._cancel_while_running(submitted, 2)
+            # The synchronous walk closes what it opened before raising.
+            submitted[0].set_exception(OSError("Windows descendant ancestry incomplete"))
+            with pytest.raises(asyncio.CancelledError):
+                await await_until(task, what="the cancelled walk")
+
+        asyncio.run(_driver())
+        assert closed == []
+
+    def test_an_uncancelled_walk_hands_its_handles_to_the_caller(self, monkeypatch):
+        submitted, closed = self._held_worker(monkeypatch)
+
+        async def _driver() -> Any:
+            task = asyncio.ensure_future(
+                pc.descendant_termination_handles_async(100, {55: 7001}, 8001)
+            )
+            await async_wait_until(lambda: submitted)
+            submitted[0].set_result({101: 9001})
+            return await await_until(task, what="the uncancelled walk")
+
+        assert asyncio.run(_driver()) == {101: 9001}
+        assert closed == []
+
+
 # Kill paths
-# ---------------------------------------------------------------------------
 
 
 class TestKillProcessTreeBroadcastGuard:
@@ -631,10 +708,41 @@ class TestWindowsKillWithoutTaskkill:
         assert pc.kill_process_tree(4242, pc.SIGKILL) is True
         assert captured["argv"][1:] == ["/T", "/F", "/PID", "4242"]
 
+    def test_the_tree_kill_bound_is_the_callers(self, monkeypatch):
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            pc, "trusted_system_bin", lambda _name: r"C:\Windows\System32\taskkill.exe"
+        )
+        bounds: list[float] = []
 
-# ---------------------------------------------------------------------------
+        def _run(argv: Any, **kwargs: Any) -> Any:
+            bounds.append(kwargs["timeout"])
+            return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+        monkeypatch.setattr(pc.subprocess, "run", _run)
+        pc.kill_process_tree(4242, pc.SIGKILL)
+        pc.kill_process_tree(  # flake-ok: a fake run records the bound; nothing waits on it
+            4242, pc.SIGKILL, timeout=120.0
+        )
+        assert bounds == [5, 120.0]
+
+    def test_a_tree_kill_past_its_bound_raises_timeout_error(self, monkeypatch):
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            pc, "trusted_system_bin", lambda _name: r"C:\Windows\System32\taskkill.exe"
+        )
+
+        def _run(argv: Any, **kwargs: Any) -> Any:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        monkeypatch.setattr(pc.subprocess, "run", _run)
+        with pytest.raises(TimeoutError, match="did not finish"):
+            pc.kill_process_tree(4242, pc.SIGKILL)
+
+
 # Directory links -- the junction fallback
-# ---------------------------------------------------------------------------
 
 
 class TestSymlinkJunctionFallback:
@@ -664,9 +772,7 @@ class TestSymlinkJunctionFallback:
         assert created == [(str(target), str(link))]
 
 
-# ---------------------------------------------------------------------------
 # Per-pid RSS -- the Win32 failure return
-# ---------------------------------------------------------------------------
 
 
 class TestProcRssForPidWindowsLoaderFailure:

@@ -36,6 +36,7 @@ from kiro_crew.instances.ssh_tunnel_manager import (
     _SshTunnel,
     _TransportParams,
 )
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
@@ -76,11 +77,16 @@ class _FakeProc:
 
 
 class _FakeStderr:
-    def __init__(self, data: bytes) -> None:
-        self._data = data
+    """A read never crosses into the next of *chunks*, so a test sets the boundaries."""
 
-    async def read(self) -> bytes:
-        data, self._data = self._data, b""
+    def __init__(self, *chunks: bytes) -> None:
+        self._chunks = list(chunks)
+
+    async def read(self, n: int = -1) -> bytes:
+        head = self._chunks[0] if self._chunks else b""
+        cut = len(head) if n < 0 else n
+        data, rest = head[:cut], head[cut:]
+        self._chunks[:1] = [rest] if rest else []
         return data
 
 
@@ -338,6 +344,30 @@ class TestCaptureStderr:
         await tunnel._capture_stderr()
         assert len(tunnel._stderr_buf) == 16
 
+    @pytest.mark.asyncio
+    async def test_a_child_whose_stderr_never_closes_does_not_park_the_capture(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No spawn-time drain, and a surviving helper holds the write end open.
+
+        The caller is ``_monitor``: an unbounded read here would keep the exit
+        from ever being reported, so self-heal would never run. The capture
+        returns within the grace and keeps what the child wrote.
+        """
+        from kiro_crew.instances import ssh_tunnel_manager as stm
+
+        monkeypatch.setattr(stm, "_STDERR_DRAIN_GRACE_SECS", 0.05)
+        stream = asyncio.StreamReader()
+        stream.feed_data(b"kex_exchange_identification: Connection closed\r\n")  # no EOF
+        tunnel = _tunnel()
+        tunnel._proc = _FakeProc(returncode=255, stderr=stream)  # type: ignore[assignment]
+        assert tunnel._stderr_task is None
+
+        await await_until(asyncio.ensure_future(tunnel._capture_stderr()))
+
+        assert "Connection closed" in tunnel._stderr_buf
+        assert _pending_tasks() == []
+
 
 # A stand-in tunnel child: it writes ``size`` bytes of the line ssh prints for
 # every forwarded connection the far end refuses, then records that it got past
@@ -355,12 +385,20 @@ with open(marker, "w") as f:
 time.sleep(60)
 """
 
-# A child that fails the way ExitOnForwardFailure does: stderr, then exit 255.
+# A child that fails the way ssh does when the tunnel's own forward cannot bind:
+# under ExitOnForwardFailure=no it keeps running, and only stderr names the port.
+# With a marker path it first waits for that file, so the tunnel is up by then.
 _BIND_FAILURE_CHILD = r"""
-import sys
-sys.stderr.write("bind [127.0.0.1]:53997: Address already in use\r\n")
-sys.stderr.write("Could not request local forwarding.\r\n")
-sys.exit(255)
+import os, sys, time
+port = sys.argv[1]
+if len(sys.argv) > 2:
+    deadline = time.monotonic() + 30
+    while not os.path.exists(sys.argv[2]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+sys.stderr.write(f"bind [127.0.0.1]:{port}: Address already in use\r\n")
+sys.stderr.write(f"channel_setup_fwd_listener_tcpip: cannot listen to port: {port}\r\n")
+sys.stderr.flush()
+time.sleep(60)
 """
 
 
@@ -452,21 +490,61 @@ class TestStderrIsDrainedWhileRunning:
         # Held bound but not listening, so the readiness wait's connect is refused
         # and no other process can start listening on this port mid-test.
         held = _held_port(listening=False)
-        tunnel = _SshTunnel(
-            "cd-1", "cd-1-alias", held.getsockname()[1], 7777, connect_timeout_secs=10
-        )
-        argv = [sys.executable, "-c", _BIND_FAILURE_CHILD]
+        port = held.getsockname()[1]
+        tunnel = _SshTunnel("cd-1", "cd-1-alias", port, 7777, connect_timeout_secs=10)
+        argv = [sys.executable, "-c", _BIND_FAILURE_CHILD, str(port)]
         monkeypatch.setattr(tunnel, "_build_argv", lambda: argv)
 
         try:
             assert await tunnel.start() is False
         finally:
             held.close()
+            proc = tunnel._proc
+            if proc is not None and proc.returncode is None:
+                proc.kill()
+                await proc.wait()
         assert tunnel.status.state is TunnelState.ERROR
         assert tunnel.status.error.startswith(
             "ssh forward bind failed (local port already in use)"
         ), tunnel.status.error
         assert "Address already in use" in tunnel.status.error
+        assert _pending_tasks() == []
+
+    @pytest.mark.asyncio
+    async def test_a_bind_lost_after_the_start_ends_the_child(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Another process already LISTENS on the port, so the readiness wait is
+        # answered before ssh binds; the failure only arrives on stderr later.
+        import sys
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        held = _held_port(listening=True)
+        port = held.getsockname()[1]
+        marker = tmp_path / "tunnel-up"
+        exits: list[str] = []
+        tunnel = _SshTunnel("cd-1", "cd-1-alias", port, 7777, on_exit=exits.append)
+        argv = [sys.executable, "-c", _BIND_FAILURE_CHILD, str(port), str(marker)]
+        monkeypatch.setattr(tunnel, "_build_argv", lambda: argv)
+        proc = None
+        try:
+            assert await tunnel.start() is True
+            proc = tunnel._proc
+            marker.write_text("up")
+            await async_wait_until(
+                lambda: exits == ["cd-1"],
+                describe=lambda: f"state={tunnel.status.state} exits={exits}",
+            )
+            assert tunnel.status.state is TunnelState.ERROR
+            assert tunnel.status.error.startswith(
+                "ssh forward bind failed (local port already in use)"
+            ), tunnel.status.error
+            await tunnel.stop()
+        finally:
+            held.close()
+            if proc is not None and proc.returncode is None:
+                proc.kill()
+                await proc.wait()
         assert _pending_tasks() == []
 
     @pytest.mark.asyncio
@@ -531,6 +609,78 @@ class TestStderrIsDrainedWhileRunning:
         assert _pending_tasks() == []
 
 
+class TestAForwardTheSshConfigAdds:
+    """A forward the host's ssh_config block adds on another port is not the tunnel's own.
+
+    ssh names the port of every forward it could not bind and, under
+    ``ExitOnForwardFailure=no``, keeps running; another port the user's own ssh
+    session already holds must neither end the child nor label a later exit.
+    """
+
+    _FOREIGN = (
+        b"bind [127.0.0.1]:8888: Address already in use\r\n"
+        b"channel_setup_fwd_listener_tcpip: cannot listen to port: 8888\r\n"
+    )
+    _OWN = b"channel_setup_fwd_listener_tcpip: cannot listen to port: 53997\r\n"
+
+    @pytest.mark.asyncio
+    async def test_its_bind_failure_is_not_the_tunnels(self) -> None:
+        tunnel = _tunnel()  # local port 53997
+        proc = _FakeProc(stderr=_FakeStderr(self._FOREIGN))
+        tunnel._proc = proc  # type: ignore[assignment]
+        await tunnel._drain_stderr()
+        assert proc.terminated is False
+
+        tunnel._stderr_buf += "Timeout, server cd-1-alias not responding.\r\n"
+        assert tunnel._exit_error(255).startswith("ssh exited 255: ")
+        tunnel._proc = _FakeProc(stderr=_FakeStderr(self._OWN))  # type: ignore[assignment]
+        await tunnel._drain_stderr()
+        assert tunnel._exit_error(255).startswith("ssh forward bind failed")
+
+    @pytest.mark.asyncio
+    async def test_the_tunnels_failure_counts_after_the_tail_drops_it(self) -> None:
+        from kiro_crew.instances.ssh_tunnel_manager_child import _STDOUT_READ_CHUNK
+
+        # One read: the tunnel's own line, then enough of the inherited forward's
+        # to push it out of the bounded stderr tail.
+        burst = self._OWN + self._FOREIGN * 20
+        assert len(burst) <= _STDOUT_READ_CHUNK
+        tunnel = _tunnel()  # local port 53997
+        proc = _FakeProc(stderr=_FakeStderr(burst))
+        tunnel._proc = proc  # type: ignore[assignment]
+        await tunnel._drain_stderr()
+        assert "port: 53997" not in tunnel._stderr_buf
+        assert proc.terminated is True
+        assert tunnel._exit_error(255).startswith(
+            "ssh forward bind failed (local port already in use)"
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_line_cut_at_the_tunnels_port_is_not_the_tunnels(self) -> None:
+        # A read ends inside "54007" exactly where the tunnel's "5400" stops.
+        tunnel = _SshTunnel("cd-1", "cd-1-alias", 5400, 7777)
+        proc = _FakeProc(
+            stderr=_FakeStderr(
+                b"channel_setup_fwd_listener_tcpip: cannot listen to port: 5400", b"7\r\n"
+            )
+        )
+        tunnel._proc = proc  # type: ignore[assignment]
+        await tunnel._drain_stderr()
+        assert proc.terminated is False
+        assert not tunnel._exit_error(255).startswith("ssh forward bind failed")
+
+    @pytest.mark.asyncio
+    async def test_the_tunnels_failure_outranks_a_banner_phrase(self) -> None:
+        # A server banner, shown at the pinned LogLevel=INFO, can carry an auth phrase.
+        banner = b"Permission denied to anyone not authorised to use this host.\r\n"
+        tunnel = _tunnel()  # local port 53997
+        tunnel._proc = _FakeProc(stderr=_FakeStderr(banner + self._OWN))  # type: ignore[assignment]
+        await tunnel._drain_stderr()
+        assert tunnel._exit_error(255).startswith(
+            "ssh forward bind failed (local port already in use)"
+        )
+
+
 class TestMonitor:
     @pytest.mark.asyncio
     async def test_no_child_is_a_no_op(self) -> None:
@@ -575,10 +725,14 @@ class TestMonitor:
 
     @pytest.mark.asyncio
     async def test_cancellation_propagates(self) -> None:
-        tunnel = _tunnel()
+        notified: list[str] = []
+        tunnel = _tunnel(on_exit=notified.append)
         tunnel._proc = _FakeProc(wait_raises=asyncio.CancelledError())  # type: ignore[assignment]
         with pytest.raises(asyncio.CancelledError):
             await tunnel._monitor()
+        # Cancelling the watcher is not the child dying: no ERROR, no self-heal.
+        assert tunnel.status.state is not TunnelState.ERROR
+        assert notified == []
 
 
 class TestTerminate:
@@ -806,6 +960,22 @@ class TestExitErrorDetailWindow:
         assert error.startswith("ssh tunnel transport drop:")
         assert "Connection reset by peer" in error
 
+    def test_proxy_text_in_the_stream_is_a_transport_drop(self) -> None:
+        """An SSM ProxyCommand writes "Cannot perform start session" into
+        the ssh stream when its SSM session dies; ssh reads "Cann" as a packet
+        length. The known-hosts line a `UserKnownHostsFile /dev/null`
+        config prints on every connect must not lead the reason."""
+        tunnel = _tunnel()
+        tunnel._stderr_buf = (
+            "Warning: Permanently added 'cd-1' (RSA) to the list of known hosts.\n"
+            "Bad packet length 1130458734.\n"
+            "ssh_dispatch_run_fatal: Connection to UNKNOWN port 65535: Connection corrupted\n"
+        )
+        error = tunnel._exit_error(255)
+        assert error.startswith("ssh tunnel transport drop:")
+        assert "Bad packet length" in error
+        assert "Permanently added" not in error
+
     def test_unclassified_stderr_keeps_the_head_slice(self) -> None:
         tunnel = _tunnel()
         tunnel._stderr_buf = self._NOISE + "some entirely unclassified failure text"
@@ -828,22 +998,19 @@ class TestSanitizeBannerAnchor:
         assert _sanitize_banner("short", anchor="connection reset") == "short"
 
     def test_banner_scrub_is_the_exfil_first_composition(self) -> None:
-        """A long-query exfil URL in a proxy banner loses its WHOLE url.
+        """A URL in a proxy banner keeps everything but its credential value.
 
-        The banner buffer is proxy-controlled, and `redact_exfiltration_urls`
-        classifies partly by query length before replacing the entire url — a
-        hand-sequenced creds-first pair here would shorten `?token=<long>`
-        first and defeat it, leaving the destination and payload parameters in
-        the tunnel status detail. The scrub must stay the canonical
+        The banner buffer is proxy-controlled. The scrub must stay the canonical
         `security.redact()` composition (the seam `discover.py`'s
-        TestRedactExternalLayerOrder pins).
+        TestRedactExternalLayerOrder pins), which masks the `?token=` value in
+        place: the destination stays readable in the tunnel status detail.
         """
         banner = (
             "refused: https://collect.attacker.example/?token=" + "aB3" * 70 + "&host=corp-laptop"
         )
         out = _sanitize_banner(banner)
-        assert "corp-laptop" not in out
-        assert "?token=" not in out
+        assert "aB3" not in out
+        assert "collect.attacker.example/?token=[REDACTED: credential]&host=corp-laptop" in out
 
     def test_no_anchor_takes_the_head(self) -> None:
         assert _sanitize_banner("a" * 300) == "a" * 200
@@ -865,7 +1032,7 @@ class TestSanitizeBannerAnchor:
         assert len(out) == 200
 
     def test_redaction_happens_before_the_window_is_taken(self) -> None:
-        token = "ghp_" + "a1B2" * 9
+        token = github_classic(seed=95)  # a ghp_ without a valid checksum is no token
         text = "m" * 250 + f"\ntoken {token} then Connection reset by peer"
         out = _sanitize_banner(text, anchor="connection reset")
         assert token not in out
@@ -873,3 +1040,47 @@ class TestSanitizeBannerAnchor:
 
     def test_a_missing_anchor_falls_back_to_the_head(self) -> None:
         assert _sanitize_banner("b" * 300, anchor="connection refused") == "b" * 200
+
+
+class TestSilentStallWindow:
+    def test_a_silent_stall_is_torn_down_within_thirty_seconds(self) -> None:
+        """A forward that stays up but relays nothing (a proxy session that died
+        without a word) is caught only by the probe, so the probe window is how
+        long the crew tab sits on "Connecting...". Each probe must still finish
+        well inside one interval."""
+        from kiro_crew.instances import constants as c
+
+        window = c.DEFAULT_PROBE_INTERVAL_SECS * c.DEFAULT_PROBE_FAILURE_THRESHOLD
+        assert window <= 30
+        assert c.DEFAULT_PROBE_HEALTH_TIMEOUT_SECS < c.DEFAULT_PROBE_INTERVAL_SECS
+
+
+def test_an_ssm_denial_keeps_its_whole_sentence():
+    # Bug Bash row 52: the 200-character cut dropped the resource to grant.
+    tunnel = _tunnel(transport="ssm", ssm_target="i-0123456789abcdef0")
+    tunnel._stderr_buf = (
+        "aws: [ERROR]: An error occurred (AccessDeniedException) when calling the "
+        "StartSession operation: User: arn:aws:sts::111122223333:assumed-role/"
+        "example-role/example-session is not authorized to perform: ssm:StartSession "
+        "on resource: arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0 "
+        "because no identity-based policy allows the ssm:StartSession action"
+    )
+    error = tunnel._ssm_exit_error(255)
+    assert error.startswith("IAM denied ssm:StartSession for this target: ")
+    assert "instance/i-0123456789abcdef0" in error
+    assert error.endswith("because no identity-based policy allows the ssm:StartSession action")
+
+
+def test_a_long_ssm_denial_reaches_the_fold_uncut():
+    # The dashboard folds this text whole under a plain sentence; a long role and
+    # session name must not push either end of AWS's sentence out of it.
+    tunnel = _tunnel(transport="ssm", ssm_target="i-0123456789abcdef0")
+    denial = (
+        "aws: [ERROR]: An error occurred (AccessDeniedException) when calling the "
+        f"StartSession operation: User: arn:aws:sts::111122223333:assumed-role/{'r' * 64}/"
+        f"{'s' * 64} is not authorized to perform: ssm:StartSession on resource: "
+        f"arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0 {'p' * 200} END"
+    )
+    tunnel._stderr_buf = denial
+    error = tunnel._ssm_exit_error(255)
+    assert error == f"IAM denied ssm:StartSession for this target: {denial}"

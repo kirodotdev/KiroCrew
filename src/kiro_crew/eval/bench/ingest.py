@@ -43,6 +43,7 @@ finding, an unreachable ceiling that is silent is a wrong number.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -84,8 +85,7 @@ class IngestConfig:
     turn-level recall means anything, and because it is the harder, more honest
     retrieval task: the store must find one utterance among thousands rather than
     one document among forty. Note that NEITHER matches what production
-    consolidation writes — production writes LLM-summarized fragments. That
-    difference is the whole reason :mod:`.pipeline` exists as a separate mode.
+    consolidation writes — production writes LLM-summarized fragments.
 
     ``timeline`` — see the module docstring. ``"anchored"`` preserves the corpus's
     relative time structure while placing its most recent session at "now", which
@@ -475,7 +475,8 @@ def ingest_instance(
                 # first and let the drop be counted below.
                 first_seen = text in text_to_turn
                 embedding = embed_fn(text)
-                if embedding is None:
+                # A NaN, an infinity or only zeros is stored as a NULL embedding too.
+                if embedding is None or not (all(map(math.isfinite, embedding)) and any(embedding)):
                     # Empty and whitespace-only text was already skipped above, so a
                     # None here is an INFERENCE failure, not a benign empty input.
                     # Storing the row anyway leaves a NULL vector that search_episodic
@@ -487,7 +488,8 @@ def ingest_instance(
                     # makes that trade at startup, so a mid-run failure has to make it
                     # too, or the guarantee covers only the first fragment.
                     raise IngestError(
-                        "the embedder returned no vector for a non-empty fragment "
+                        "the embedder returned no vector (or one with a NaN, an infinity "
+                        "or only zeros) for a non-empty fragment "
                         f"after readiness was confirmed ({report.attempted} fragments "
                         "in). Continuing would store a NULL embedding, which is "
                         "reachable only by keyword match, and report the result as "
@@ -527,7 +529,7 @@ def ingest_instance(
         report.dropped_gold = tuple(dropped_gold)
 
         if cfg.timeline != "now":
-            report.backdated = _backdate(store, times, text_to_turn, inst)
+            report.backdated = _backdate(store, times, inst)
 
         # Only meaningful when FAISS is present; returns 0 otherwise, which is why the
         # backend is reported separately rather than inferred from this call.
@@ -557,7 +559,6 @@ def ingest_instance(
 def _backdate(
     store: VectorMemoryStore,
     times: dict[str, datetime],
-    text_to_turn: dict[str, str],
     inst: BenchInstance,
 ) -> int:
     """Rewrite ``created_at`` so the decay term sees the corpus's real structure.

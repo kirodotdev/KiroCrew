@@ -8,9 +8,13 @@ therefore decided once for the whole family rather than by each handler.
 :func:`slot_ownership_middleware` decides it once, at the route, for every handler
 registered under the family, whatever the slot segment is called:
 
-* A caller with no app claim (the dashboard user, an internal-secret call with no
-  derived app) is untouched here. Handlers keep their own owner and identity
-  checks for those callers.
+* A dashboard session (a present, empty app claim) passes only as the owner or an
+  admitted Shared Crew teammate (``require_owner_for_dashboard_caller``); any other
+  dashboard session is refused ``403 owner_only``, on this family and on the routes
+  in :data:`PERSON_CHECKPOINT_ROUTES` (``POST /api/chat`` and
+  ``POST /v1/chat/completions``, whose slot is in the body). An internal-secret call
+  with no derived app (the claim absent) is untouched here. Handlers keep their own
+  owner and identity checks on top.
 * An app caller passes only when it is the slot's OWNER app,
   ``slot._app == request["app"]``, AND the slot still runs on its own session and
   writes its own transcript (:func:`app_owns_slot_session`). Identity is positive:
@@ -52,14 +56,20 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
+from kiro_crew import mate_worker
 from kiro_crew import members as members_mod
 from kiro_crew.apps import permissions as app_permissions
+from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_bindings
+from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard.chat_utils import (
     _history_key_for,
     effective_session_key,
     slot_history_key,
 )
 from kiro_crew.dashboard.state import SlotOrigin, load_window_off_loop
+from kiro_crew.execution_context import is_bot_own_execution
+from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -77,8 +87,10 @@ class SlotRoutePolicy(enum.Enum):
     #: The default: only the slot's owner app, on its own session and transcript.
     OWNER = "owner"
     #: :func:`app_may_control_session`: the owner app, or an app holding
-    #: ``permissions.sessionApproval`` acting on a local user session. The
-    #: handler additionally requires the grant from every app caller.
+    #: ``permissions.sessionApproval`` acting on a local user session (a
+    #: member's pinned DM thread included when it also holds
+    #: ``permissions.memberThreads``). The handler additionally requires the
+    #: grant from every app caller.
     SESSION_GRANT = "session_grant"
     #: The route addresses a slot that is usually not live yet, so there is no
     #: slot object to judge here; the handler makes the ownership decision.
@@ -101,6 +113,31 @@ SLOT_ROUTE_POLICIES: dict[tuple[str, str], tuple[SlotRoutePolicy, str]] = {
     ),
 }
 
+#: Routes outside the per-slot family that act on a slot named in the body or the
+#: query, or on every slot, so the checkpoint decides a dashboard session on them
+#: too: a chat send runs a turn, or a slash command, on the slot it names; the
+#: reply threads read a Bot chat's threads and run its crewmate's turn; the bulk
+#: writes reset, archive or import chats. App callers are judged by the handler.
+PERSON_CHECKPOINT_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/chat"),
+        # A completion runs a turn on the chat its body ``id`` names, or on a new one.
+        ("POST", "/v1/chat/completions"),
+        # A named create reopens an existing chat and re-titles, re-files or
+        # re-binds it, so it acts on the owner's chat like the per-slot routes.
+        ("POST", "/api/chat/slots"),
+        ("GET", "/api/chat/threads"),
+        ("GET", "/api/chat/threads/{mid}"),
+        ("POST", "/api/chat/threads/{mid}/reply"),
+        # The bulk chat writes: each changes every chat, not one.
+        ("POST", "/api/chat/slots/model"),
+        ("POST", "/api/chat/slots/cleanup"),
+        ("GET", "/api/chat/slots/follow-default"),
+        ("POST", "/api/chat/slots/follow-default"),
+        ("POST", "/api/chat/slots/import"),
+    }
+)
+
 #: The SEL ``source`` every app-isolation decision is filed under, shared with the
 #: handler-level checks so one query finds all of them.
 APP_ISOLATION_SOURCE = "app_isolation"
@@ -113,6 +150,10 @@ CHECKPOINT_SLOT_KEY = "slot_ownership.checkpoint_slot"
 
 #: Request key memoizing this request's ``permissions.sessionApproval`` read.
 _SESSION_GRANT_KEY = "slot_ownership.session_grant"
+
+#: Request key memoizing whether that grant also reaches member threads
+#: (``permissions.memberThreads``), written by the same read.
+_MEMBER_THREAD_GRANT_KEY = "slot_ownership.member_thread_grant"
 
 #: Slot-key prefixes the gateway mints for sessions no app owns: a cron job's tab
 #: (``cron-<job_id>``) and a workflow result tab (``workflow-<run_id>``). Their
@@ -157,9 +198,136 @@ def slot_route_policy(method: str, canonical: str) -> SlotRoutePolicy | None:
     return decision[1] if decision is not None else None
 
 
+#: Why an app's request or turn that would run its session as a Bot is refused.
+BOT_IDENTITY_DENIED = "an app's session cannot run as a Bot"
+#: The refusal when an app's agent choice cannot be judged: the config that names the
+#: Bots was not read whole (:func:`bot_rows_unreadable`), or did not load at all.
+AGENT_CHECK_UNAVAILABLE = "app's agent choice could not be checked"
+#: The config sections whose loss hides a Bot's ``config.agents`` row.
+_BOT_ROW_SECTIONS = frozenset({"agents", DEGRADED_WHOLE_CONFIG})
+
+
 def slot_not_found() -> web.Response:
     """The one 404 an app gets for a slot it may not act on, or that does not exist."""
     return web.json_response({"error": "not found", "code": "slot_not_found"}, status=404)
+
+
+def selects_bot_identity(bindings: Any) -> bool:
+    """Whether resolved *bindings* would run a session on what is a Bot's own.
+
+    A Bot's own is its memory store, its chat and its own file. Bindings that
+    run a Bot's own file (``mate_worker.is_mate_owned_agent``), in either
+    namespace, take that Bot's prompt, servers and tools. Bindings that carry an
+    execution record are judged on that record alone, by the one test every
+    path uses (``execution_context.is_bot_own_execution``): a record on a store
+    other than the shared one counts whatever its kind. Bindings with no record
+    are a ``config.agents`` row judged the same way: bound to a store other than
+    the shared one, or chatting on the conductor (a Bot with its own file: that
+    chat takes the Bot's Permissions and dispatches its workers). A row on the
+    shared store with a plain template (the reserved ``default`` row, a row the
+    agent sync wrote) has nothing of its own to give: it names a template with a
+    workspace and a model pin, on the memory a template session already has.
+    """
+    if bindings is None:
+        return False
+    if mate_worker.is_mate_owned_agent(str(getattr(bindings, "kiro_agent", "") or "")):
+        return True
+    execution = getattr(bindings, "execution_context", None)
+    if execution is not None:
+        return is_bot_own_execution(execution)
+    if getattr(bindings, "selection_kind", "") != "member":
+        return False
+    store = getattr(bindings, "memory_store_name", "") or DEFAULT_MEMORY_STORE
+    return store != DEFAULT_MEMORY_STORE or bindings.kiro_agent == MATE_CONDUCTOR_AGENT
+
+
+def bot_rows_unreadable(cfg: Any) -> bool:
+    """Whether the load that built *cfg* could not read the rows that name the Bots.
+
+    A Bot is a ``config.agents`` row. When ``config.json`` or ``config.local.json`` is
+    present but unparseable and loads as defaults (``_base_unreadable``,
+    ``_overlay_unreadable``; on a host where the loader serves the endorsed copy the
+    read succeeds and neither is set), or this read discarded the ``agents`` section,
+    that row is missing, and a Bot's name resolves as an agent nothing knows, which
+    :func:`selects_bot_identity` answers as no Bot. The per-read section marker is
+    asked, not the process-wide one, so a repaired file is judged again on its next
+    load. Strict ``is True`` reads, so a stand-in object answers False.
+    """
+    if getattr(cfg, "_base_unreadable", False) is True:
+        return True
+    if getattr(cfg, "_overlay_unreadable", False) is True:
+        return True
+    degraded = getattr(cfg, "_read_degraded_sections", None)
+    if not isinstance(degraded, (set, frozenset)):
+        degraded = getattr(cfg, "degraded_sections", None)
+    return isinstance(degraded, (set, frozenset)) and bool(degraded & _BOT_ROW_SECTIONS)
+
+
+def app_agent_refusal(cfg: Any, bindings: Any, *, named: bool = True) -> str:
+    """Why an app may not run its session on *bindings* resolved from *cfg*, or ``""``.
+
+    The one rule every path that lets an app name its session's agent asks: bindings
+    that run as a Bot's own (:func:`selects_bot_identity`) are
+    :data:`BOT_IDENTITY_DENIED`, and, for an agent the app *named*, a config that could
+    not say whether they do (none loaded, or :func:`bot_rows_unreadable`) is
+    :data:`AGENT_CHECK_UNAVAILABLE`, because a defaults-only answer is no evidence the
+    agent is not a Bot. *named* is False for an agent the app did not choose: the
+    default template a create or a switch stamps comes from the defaults themselves,
+    and the agent already on the app's own slot changes nothing. A caller with no app
+    does not ask it, so the owner's own choice is unchanged.
+    """
+    if bindings is not None and selects_bot_identity(bindings):
+        return BOT_IDENTITY_DENIED
+    if named and (cfg is None or bot_rows_unreadable(cfg)):
+        return AGENT_CHECK_UNAVAILABLE
+    return ""
+
+
+async def app_names_bot(
+    request_app: str,
+    agent: object,
+    agent_kind: object,
+    operation: str,
+    slot_key: str,
+    *,
+    stamped_agent: object = "",
+) -> bool:
+    """True, audited, when *request_app* names a Bot as the agent of its session.
+
+    *agent* is resolved as a turn on the session would resolve it, in the
+    *agent_kind* namespace the slot is stamped in, so a ``template`` stamp on a
+    name a Bot shares still names the template; :func:`selects_bot_identity`
+    judges the result. The caller answers with the 404 an app gets for anything
+    it may not reach. Turn admission
+    (``chat_turn.app_agent_binding.app_session_selects_bot``) refuses the same
+    selection whichever route stamped it; this answers the request itself. A
+    dashboard caller (no app) and an empty name are never refused. An app's name is
+    refused as :data:`AGENT_CHECK_UNAVAILABLE` when the config load or the resolution
+    raises, or the config loaded without the rows that name the Bots
+    (:func:`app_agent_refusal`), since resolving on its defaults would answer "no
+    Bot" for any name; unless it is *stamped_agent*, the agent already on the app's
+    own slot, which that half leaves alone because naming it changes nothing.
+    """
+    if not request_app or not isinstance(agent, str) or not agent:
+        return False
+    named = agent != stamped_agent
+
+    def _refusal() -> str:
+        kind = str(agent_kind) if agent_kind in ("member", "template") else ""
+        cfg = KiroCrewConfig.load()
+        bindings = resolve_agent_bindings(
+            cfg, agent, validate_memory_files=False, selection_kind=kind
+        )
+        return app_agent_refusal(cfg, bindings, named=named)
+
+    try:
+        refusal = await asyncio.to_thread(_refusal)
+    except Exception:  # noqa: BLE001 - an agent nobody could check is not admitted
+        logger.warning("could not resolve the agent an app named for its session", exc_info=True)
+        refusal = AGENT_CHECK_UNAVAILABLE if named else ""
+    if refusal:
+        _record_isolation_denial(request_app, operation, f"slot={slot_key}", refusal)
+    return bool(refusal)
 
 
 def _record_isolation_denial(caller: str, operation: str, resources: str, reason: str) -> None:
@@ -303,7 +471,27 @@ def deny_app_slot_session_access(
     return slot_not_found()
 
 
-def app_reserved_key_reason(slot_key: str, history_key: str) -> str:
+#: The audit reason for a member key an app may not hold or name.
+MEMBER_KEY_RESERVED = "app cannot access member slots"
+
+
+def is_member_thread(slot: Any) -> bool:
+    """Whether *slot* is a member's pinned DM thread, by both marks it is born with.
+
+    ``POST /api/members/{slug}/thread`` is the only birthplace of such a slot: it
+    mints it under a ``member-`` key with ``mode="member"``, and both round-trip
+    through a restart. Judged on BOTH, positively: a member-mode slot under some
+    other key, or a ``member-`` key some other mode holds, is not a member
+    thread, so nothing the scope reaches is decided by one mark alone.
+    """
+    if slot is None or getattr(slot, "mode", "") != members_mod.DM_SLOT_MODE:
+        return False
+    return str(getattr(slot, "key", "") or "").startswith(members_mod.DM_SLOT_KEY_PREFIX)
+
+
+def app_reserved_key_reason(
+    slot_key: str, history_key: str, *, live_member_thread: bool = False
+) -> str:
     """Why an app may never hold the slot *slot_key*, whose history key is *history_key*, or ``""``.
 
     Judged on the HISTORY key, the one every spelling of a slot name folds to, so
@@ -311,13 +499,20 @@ def app_reserved_key_reason(slot_key: str, history_key: str) -> str:
     cron or workflow key past the check. A slot key that is not the bare form of
     its own history key (``dashboard_s9`` writes ``dashboard:s9``) would share a
     transcript with the slot that IS that bare form, so an app may not hold one.
+
+    *live_member_thread* says the caller found a live member thread under
+    exactly *slot_key* on a route the ``sessionApproval`` grant reaches. The
+    member reservation then stands down for that key, because the thread is
+    decided by the session-control rule (:func:`app_may_control_session`, with the
+    ``memberThreads`` scope) rather than minted: an app still never creates a
+    member slot, and every other reservation here still applies.
     """
     bare = history_key.split(":", 1)[1] if history_key.startswith("dashboard:") else history_key
     if bare != slot_key:
         return "app cannot name a session by another session's transcript key"
     folded = bare.casefold()
-    if folded.startswith(members_mod.DM_SLOT_KEY_PREFIX):
-        return "app cannot access member slots"
+    if folded.startswith(members_mod.DM_SLOT_KEY_PREFIX) and not live_member_thread:
+        return MEMBER_KEY_RESERVED
     if folded.startswith((CRON_SLOT_PREFIX, WORKFLOW_SLOT_PREFIX)):
         return "app cannot name a cron or workflow session"
     return ""
@@ -357,7 +552,9 @@ def live_case_alias_reason(state: Any, slot_key: str, history_key: str) -> str:
     return ""
 
 
-def app_new_key_refusal(state: Any, slot_key: str, history_key: str) -> tuple[bool, str]:
+def app_new_key_refusal(
+    state: Any, slot_key: str, history_key: str, *, session_grant_route: bool = False
+) -> tuple[bool, str]:
     """Whether an app may not name *slot_key* for a slot it would create, and why.
 
     Returns ``(refused, reason)``. The checks shared by send, create and resume's
@@ -366,8 +563,16 @@ def app_new_key_refusal(state: Any, slot_key: str, history_key: str) -> tuple[bo
     live slot (:func:`live_case_alias_reason`). An empty *reason* on a refusal is
     the key under construction, which is answered with no audit row: a session
     being imported is nobody's to name yet.
+
+    On a *session_grant_route* a live member thread under exactly *slot_key* is
+    not reserved: the caller judges it by the session-control rule. With no live
+    thread the member key stays reserved, grant or not, so an app never mints
+    one; and ``get_or_create_slot`` hands the caller the live thread, not a new slot.
     """
-    reserved = app_reserved_key_reason(slot_key, history_key)
+    live_member_thread = session_grant_route and is_member_thread(
+        getattr(state, "_slots", {}).get(slot_key)
+    )
+    reserved = app_reserved_key_reason(slot_key, history_key, live_member_thread=live_member_thread)
     if reserved:
         return True, reserved
     if under_construction_alias(state, slot_key):
@@ -376,33 +581,50 @@ def app_new_key_refusal(state: Any, slot_key: str, history_key: str) -> tuple[bo
     return bool(alias), alias
 
 
+#: The creator a script cron's chat routes stamp on a slot they open (``cron:<job id>``).
+CRON_CREATOR_PREFIX = "cron:"
+
+
+def gateway_key_holder(slot: Any) -> tuple[str, str]:
+    """The app or script cron that holds *slot*, and why no binder adopts it.
+
+    ``("", "")`` for a missing slot and for one neither holds: the person's own
+    tab, a tab the gateway minted, a session an agent created. Only an app and a
+    script cron open a slot under a name they choose, so only theirs can sit
+    under a key the gateway mints for a job or a run.
+    """
+    app = getattr(slot, "_app", "") if slot is not None else ""
+    if isinstance(app, str) and app:
+        return app, "an app-owned slot holds a gateway-minted key"
+    creator = getattr(slot, "_created_by", "") if slot is not None else ""
+    if isinstance(creator, str) and creator.startswith(CRON_CREATOR_PREFIX):
+        return creator, "a slot a script cron opened holds a gateway-minted key"
+    return "", ""
+
+
 def app_holds_gateway_key(state: Any, name: str, operation: str, actor: str = "gateway") -> bool:
-    """Whether an app owns the live slot under a key the gateway mints for itself.
+    """Whether an app or a script cron holds the live slot under a key the gateway mints for itself.
 
     For the binders that find a ``cron-<job_id>`` or ``workflow-<run_id>`` slot
-    by name and link it to the job's or run's own transcript. An app-owned slot
-    under such a key is never adopted by them: linking it would hand the app
-    that transcript, and the binder's rows would land in the app's session. The
-    binder stands down instead, and its result stays in the job's or run's own
-    record. Apps cannot pick these names (:func:`app_reserved_key_reason`); this
-    covers a slot that holds one anyway.
+    by name and link it to the job's or run's own transcript. A slot an app owns,
+    or one a script cron opened, under such a key is never adopted by them:
+    linking it would hand that holder the transcript, and the binder's rows
+    would land in the holder's session. The binder stands down instead, and its
+    result stays in the job's or run's own record. Neither can pick these names
+    (:func:`app_reserved_key_reason`, ``cron_creator_admission``); this covers a
+    slot that holds one anyway.
 
     The refusal is recorded under *actor*, who asked for the bind (the gateway
-    for a run, the request's caller for a to-chat click), with the holder app in
+    for a run, the request's caller for a to-chat click), with the holder in
     the resources: the holder made no request, so it is not filed as the caller.
     """
     getter = getattr(state, "get_slot", None)
     slot = getter(name) if getter is not None else getattr(state, "_slots", {}).get(name)
-    holder = getattr(slot, "_app", "") if slot is not None else ""
-    if not isinstance(holder, str) or not holder:
+    holder, reason = gateway_key_holder(slot)
+    if not holder:
         return False
-    logger.warning("not adopting the app-owned slot %s for %s", name, operation)
-    _record_isolation_denial(
-        actor,
-        operation,
-        f"slot={name} holder={holder}",
-        "an app-owned slot holds a gateway-minted key",
-    )
+    logger.warning("not adopting the slot %s held by %s for %s", name, holder, operation)
+    _record_isolation_denial(actor, operation, f"slot={name} holder={holder}", reason)
     return True
 
 
@@ -441,25 +663,38 @@ def transcript_acquisition_reason(log: Any, history_key: str, request_app: str) 
     return "app does not own this transcript"
 
 
-def app_slot_is_local_user_session(slot: Any) -> bool:
+def app_slot_is_local_user_session(slot: Any, *, member_threads: bool = False) -> bool:
     """A USER-origin, dashboard-run slot: the only kind the grant reaches.
 
     Judged on the EFFECTIVE session, not the origin alone -- a user-created slot
     that a cron injection or channel binder re-linked to ``cron:<id>`` /
     ``slack:<ts>`` runs its turns on that foreign session.
+
+    A member's pinned DM thread (:func:`is_member_thread`) is a user-origin
+    slot on its own ``dashboard:`` session too, but it is reached only with the
+    ``memberThreads`` scope, *member_threads*. Any other member-mode slot is
+    refused whatever the scope.
     """
     if str(getattr(slot, "_origin", "") or "") != SlotOrigin.USER:
         return False
-    if getattr(slot, "mode", "") == "member" or getattr(slot, "executor", "") == "remote":
+    if getattr(slot, "executor", "") == "remote":
+        return False
+    if getattr(slot, "mode", "") == members_mod.DM_SLOT_MODE and not (
+        member_threads and is_member_thread(slot)
+    ):
         return False
     return effective_session_key(slot).startswith("dashboard:")
 
 
-async def read_session_grant(request_app: str) -> bool:
-    """One live read of the app's ``permissions.sessionApproval`` grant, off the loop."""
-    return bool(
-        await asyncio.to_thread(app_permissions.app_can_manage_session_approvals, request_app)
-    )
+async def read_session_control_grant(request_app: str) -> app_permissions.SessionControlGrant:
+    """One live read of the app's ``permissions.sessionApproval`` grant and its
+    member-thread scope, off the loop.
+
+    Both come from the one manifest
+    :func:`~kiro_crew.apps.permissions.app_session_control_grant` judges, so the
+    scope can never be paired with a grant consented under an earlier manifest.
+    """
+    return await asyncio.to_thread(app_permissions.app_session_control_grant, request_app)
 
 
 async def session_grant(request: web.Request, request_app: str, *, fresh: bool = False) -> bool:
@@ -468,25 +703,45 @@ async def session_grant(request: web.Request, request_app: str, *, fresh: bool =
     Never cached across requests: the manifest is read live so that removing the
     flag revokes the grant at once. *fresh* re-reads, for a check that runs after
     a long await such as a body upload.
+
+    The member-thread scope arrives in the same read, for every app caller
+    alike, and is memoized under :data:`_MEMBER_THREAD_GRANT_KEY` for
+    :func:`member_thread_grant`: the cost of a verdict never depends on which
+    kind of session the request named, and the scope stored is the one the
+    grant's own manifest declared, never a later read's.
     """
     cached = request.get(_SESSION_GRANT_KEY)
     if fresh or not isinstance(cached, bool):
-        cached = await read_session_grant(request_app)
+        grant = await read_session_control_grant(request_app)
+        cached = grant.granted
         request[_SESSION_GRANT_KEY] = cached
+        request[_MEMBER_THREAD_GRANT_KEY] = grant.member_threads
     return cached
 
 
-def app_may_control_session(request_app: str, slot: Any, granted: bool) -> bool:
+def member_thread_grant(request: web.Request) -> bool:
+    """This request's member-thread scope, as :func:`session_grant` last read it.
+
+    Synchronous, so a check that must not suspend between its verdict and its
+    write can read it; ``False`` when no grant read has run on this request.
+    """
+    return request.get(_MEMBER_THREAD_GRANT_KEY) is True
+
+
+def app_may_control_session(
+    request_app: str, slot: Any, granted: bool, *, member_threads: bool = False
+) -> bool:
     """The session-control rule, given the grant verdict.
 
     The owner app on its own session and transcript (:func:`app_owns_slot_session`),
-    or an app holding the grant on a local user session.
+    or an app holding the grant on a local user session -- a member's pinned DM
+    thread among them only when it also holds the scope, *member_threads*.
     """
     if not request_app:
         return True
     if getattr(slot, "_app", ""):
         return app_owns_slot_session(request_app, slot)
-    return granted and app_slot_is_local_user_session(slot)
+    return granted and app_slot_is_local_user_session(slot, member_threads=member_threads)
 
 
 def _slot_still_live(request: web.Request, slot: Any) -> bool:
@@ -520,7 +775,9 @@ async def deny_app_session_control(
         # *slot* detached, and a verdict on it says nothing about the replacement.
         audit_app_slot_denial(request_app, operation, name, "slot replaced during the grant read")
         return slot_not_found()
-    if slot is not None and app_may_control_session(request_app, slot, granted):
+    if slot is not None and app_may_control_session(
+        request_app, slot, granted, member_threads=member_thread_grant(request)
+    ):
         return None
     if slot is not None:
         audit_app_slot_denial(request_app, operation, name, SESSION_CONTROL_DENIED)
@@ -540,13 +797,44 @@ def checkpoint_slot_replaced(request: web.Request, slot: Any) -> bool:
     return request[CHECKPOINT_SLOT_KEY] is not slot
 
 
+def _canonical(request: web.Request) -> str:
+    """The canonical template of the route *request* matched, or ``""``."""
+    resource = request.match_info.route.resource
+    return resource.canonical if resource is not None else ""
+
+
 async def slot_route_denial(request: web.Request) -> web.Response | None:
     """Apply the checkpoint to *request*: the refusal to send, or None to proceed."""
     request_app = request.get("app", "")
     if not request_app:
-        return None
-    resource = request.match_info.route.resource
-    canonical = resource.canonical if resource is not None else ""
+        canonical = _canonical(request)
+        # aiohttp's ``add_get`` also answers HEAD, which runs the GET handler.
+        method = "GET" if request.method == "HEAD" else request.method
+        if "app" not in request:
+            # An internal caller (no app claim) keeps its own controls, except
+            # that one off the host acts only on its own slot on a few routes.
+            # Imported here: it reaches ``token_auth_sessionless``.
+            from kiro_crew.dashboard.sandboxed_internal_caller import own_slot_route_refusal
+
+            return await own_slot_route_refusal(
+                request, method, canonical, slot_route_param(canonical)
+            )
+        if (
+            _route_decision(method, canonical) is None
+            and (method, canonical) not in PERSON_CHECKPOINT_ROUTES
+        ):
+            # A route outside the family is not this checkpoint's.
+            return None
+        # A dashboard session: the owner's chats are the owner's or a teammate's
+        # to act on. Another dashboard session holds the same empty app claim, so
+        # it is refused here, once for the whole family.
+        # Imported here: ``handlers._shared`` reaches back into this module.
+        from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+        return await require_owner_for_dashboard_caller(
+            request, f"slot_route {request.method} {canonical}"
+        )
+    canonical = _canonical(request)
     decision = _route_decision(request.method, canonical)
     if decision is None or decision[1] is SlotRoutePolicy.HANDLER:
         return None
@@ -593,6 +881,14 @@ async def load_routed_slot_window(request: web.Request) -> None:
     if param is None:
         return
     if request.method == "DELETE" and canonical == f"/api/chat/slots/{{{param}}}":
+        return
+    if (
+        request.method == "GET"
+        and canonical == f"/api/chat/slots/{{{param}}}"
+        and "limit" in request.query
+    ):
+        # A bounded page read serves a row that has not loaded its window
+        # straight from disk, and loads the window itself on every other path.
         return
     name = request.match_info.get(param, "")
     slot = getattr(request.app.get("state"), "_slots", {}).get(name) if name else None

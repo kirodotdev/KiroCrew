@@ -5,6 +5,7 @@ import AskAgentButton, { askAgentHard } from './AskAgentButton'
 import { recordError } from '../utils/errorReport'
 
 import { i18nT } from '../i18n/t'
+import { isFailedChunkError } from '../lib/preloadReloadBudget'
 interface State { error: Error | null }
 
 interface Props {
@@ -33,6 +34,14 @@ interface Props {
    * draft, turning a contained render crash into data loss.
    */
   retryOnly?: boolean
+  /**
+   * The active language generation (`useLanguageGeneration()`), passed by a
+   * parent the React Compiler compiles. A class cannot subscribe through the
+   * hook, and the compiled parent would otherwise hand back the same cached
+   * element after a language switch, leaving a visible crash card in the old
+   * language. A changed prop re-renders the boundary without resetting it.
+   */
+  languageGeneration?: number
 }
 
 export default class ErrorBoundary extends Component<Props, State> {
@@ -140,8 +149,16 @@ export default class ErrorBoundary extends Component<Props, State> {
               hard
             />
           )}
-          <button className="px-4 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer bg-transparent text-muted border border-border hover:text-text hover:border-text-strong transition-colors"
-            onClick={() => this.setState({ error: null })}>{i18nT('components.errorBoundary.try_again')}</button>
+          {/* A lazy chunk that failed stays failed in this page's module map, so
+              Try Again would render the same error; only a new page fetches it
+              again. Not under retryOnly: a reload would drop the editor's draft. */}
+          {isFailedChunkError(this.state.error) && !this.props.retryOnly ? (
+            <button className="px-4 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer bg-transparent text-muted border border-border hover:text-text hover:border-text-strong transition-colors"
+              onClick={() => window.location.reload()}>{i18nT('components.errorBoundary.reload_page')}</button>
+          ) : (
+            <button className="px-4 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer bg-transparent text-muted border border-border hover:text-text hover:border-text-strong transition-colors"
+              onClick={() => this.setState({ error: null })}>{i18nT('components.errorBoundary.try_again')}</button>
+          )}
         </div>
       </div>
     )

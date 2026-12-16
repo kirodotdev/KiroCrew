@@ -51,6 +51,8 @@ const EXEC = "kirocrew-desktop";
 const NIGHTLY_EXEC = "kirocrew-desktop-nightly";
 const PENDING = path.join(DUMPS, "pending");
 const COMPLETED = path.join(DUMPS, "completed");
+// Crashpad's Windows dump folder, not the macOS `.ips` folder `REPORTS` names.
+const CRASHPAD_REPORTS = path.join(DUMPS, "reports");
 const LOG = path.join(LOGS, CRASH_LOG_BASENAME);
 const STATE = path.join(LOGS, CRASH_STATE_BASENAME);
 
@@ -422,6 +424,19 @@ describe("classifyMinidump", () => {
     assert.equal(verdict.reason, "not-a-crash");
   });
 
+  it("rejects Crashpad's Windows snapshot code 0x517a7ed, which is DumpWithoutCrash and not a crash", () => {
+    // A Windows snapshot of our own executable is not a crash; a real Windows
+    // exception on the same module is.
+    const exe = `C:\\Program Files\\${APP}\\${APP}.exe`;
+    assert.deepEqual(classifyMinidump(parsed({ exceptionCode: 0x517a7ed, mainModule: exe }), APP), {
+      crash: false,
+      readable: true,
+      reason: "not-a-crash",
+      deletable: true,
+    });
+    assert.equal(classifyMinidump(parsed({ exceptionCode: 0xc0000005, mainModule: exe }), APP).crash, true);
+  });
+
   it("leaves an own dump pending when the exception code could not be read", () => {
     // exceptionCode null = the stream was absent or too short to read, not a
     // parsed 0. Reading that as code 0 would write our own crash off as
@@ -763,6 +778,22 @@ describe("collectCrashReports — the activation cutoff", () => {
     assert.equal(scan.inspected, 2, "candidates are inspected, not written off");
     assert.equal(scan.newCrashes.length, 1, "the real own crash is collected, not lost");
     assert.equal(scan.newCrashes[0].name, "own.dmp");
+  });
+
+  it("writes off a pre-cutoff dump in a folder the baseline run never read", () => {
+    // A Windows install baselined by a build that did not read reports/: its
+    // dumps reach a later scan unseen, and one older than the cutoff is history.
+    const old = path.join(CRASHPAD_REPORTS, "before.dmp");
+    const recent = path.join(CRASHPAD_REPORTS, "after.dmp");
+    const fs = fakeFs({
+      [old]: buildMinidump(),
+      [recent]: buildMinidump(),
+      [STATE]: JSON.stringify({ version: 1, activatedAt: new Date(1000).toISOString(), baselinedAt: new Date(1500).toISOString(), seen: [] }),
+    });
+    fs.mtimes = { [old]: 500, [recent]: 2000 };
+    const scan = collectCrashReports({ logsDir: LOGS, crashDumpsDir: DUMPS, appName: APP, fs });
+    assert.deepEqual(scan.newCrashes.map((c) => c.name), ["after.dmp"]);
+    assert.equal(scan.inspected, 1, "the pre-cutoff dump was never read");
   });
 
   it("keeps the cutoff across scans that rewrite the state", () => {
@@ -1205,6 +1236,19 @@ describe("collectCrashReports — bounds and failure", () => {
     assert.match(fs.readFileSync(LOG), new RegExp(`module=${EXEC}`));
   });
 
+  // Windows Crashpad has no pending/ or completed/: every dump stays in reports/.
+  it("collects a Windows crash, which Crashpad keeps in reports/", () => {
+    const fs = fakeFs({
+      [path.join(CRASHPAD_REPORTS, "win.dmp")]: buildMinidump({
+        moduleName: `C:\\Program Files\\${APP}\\${EXEC}.exe`,
+      }),
+    });
+    const scan = collectCrashReports({ ...withBaseline(fs), execName: EXEC, diagnosticReportsDir: "" });
+    assert.equal(scan.candidates, 1);
+    assert.equal(scan.newCrashes.length, 1);
+    assert.match(fs.readFileSync(LOG), /kind=minidump file=win\.dmp/);
+  });
+
   // The same dump without the executable name is the regression itself: judged
   // foreign, and — because a proven-foreign dump is acknowledged — written off for
   // good, so no later fix ever revisits it. Asserting the seen-set is the point.
@@ -1258,17 +1302,43 @@ describe("collectCrashReports — bounds and failure", () => {
 });
 
 describe("crashNoticeSummary", () => {
-  it("exposes a count and nothing else — no path, filename, or timestamp", () => {
+  it("exposes the count and the newest crash's time — no path or filename", () => {
     const fs = fakeFs({ [path.join(PENDING, "own.dmp")]: buildMinidump() });
-    const summary = crashNoticeSummary(collectCrashReports(withBaseline(fs)));
-    assert.deepEqual(Object.keys(summary).sort(), ["newCount"]);
+    const scan = collectCrashReports(withBaseline(fs));
+    const summary = crashNoticeSummary(scan);
+    assert.deepEqual(Object.keys(summary).sort(), ["lastCrashAt", "newCount"]);
     assert.equal(summary.newCount, 1);
+    assert.equal(summary.lastCrashAt, scan.newCrashes[0].at);
     assert.equal(JSON.stringify(summary).includes("own.dmp"), false);
     assert.equal(JSON.stringify(summary).includes(LOGS), false);
   });
 
+  it("reports the newest crash's time, wherever it sits in the list", () => {
+    const summary = crashNoticeSummary({
+      newCrashes: [
+        { kind: "minidump", name: "a.dmp", at: "2026-10-10T19:58:23.706Z" },
+        { kind: "minidump", name: "b.dmp", at: "2026-10-28T19:19:55.283Z" },
+        { kind: "minidump", name: "c.dmp", at: "2026-10-20T08:00:00.000Z" },
+      ],
+    });
+    assert.deepEqual(summary, { newCount: 3, lastCrashAt: "2026-10-28T19:19:55.283Z" });
+  });
+
+  it("compares parsed times and ignores an `at` that does not parse", () => {
+    const summary = crashNoticeSummary({
+      newCrashes: [{ at: "not a time" }, { at: "2026-10-10T19:58:23.706Z" }, {}],
+    });
+    assert.deepEqual(summary, { newCount: 3, lastCrashAt: "2026-10-10T19:58:23.706Z" });
+    assert.deepEqual(crashNoticeSummary({ newCrashes: [{ at: "garbage" }] }), { newCount: 1, lastCrashAt: null });
+    // Later as a string, earlier as a time (2026-10-28T19:00:00Z).
+    assert.deepEqual(
+      crashNoticeSummary({ newCrashes: [{ at: "2026-10-28T19:19:55.283Z" }, { at: "2026-10-29T03:00:00+08:00" }] }),
+      { newCount: 2, lastCrashAt: "2026-10-28T19:19:55.283Z" },
+    );
+  });
+
   it("is safe on a scan that never ran", () => {
-    assert.deepEqual(crashNoticeSummary(null), { newCount: 0 });
+    assert.deepEqual(crashNoticeSummary(null), { newCount: 0, lastCrashAt: null });
   });
 });
 
@@ -1310,8 +1380,8 @@ it("the crash collector exports its twenty names, in order, with their values", 
   assert.strictEqual(collector.MAX_CRASH_LOG_LINES, 500);
   assert.strictEqual(collector.MAX_INSPECT_PER_RUN, 25);
   assert.strictEqual(collector.MAX_PENDING_ATTEMPTS, 3);
-  assert.deepStrictEqual(collector.crashNoticeSummary({ newCrashes: [{}, {}] }), { newCount: 2 });
-  assert.deepStrictEqual(collector.crashNoticeSummary(null), { newCount: 0 });
+  assert.deepStrictEqual(collector.crashNoticeSummary({ newCrashes: [{}, {}] }), { newCount: 2, lastCrashAt: null });
+  assert.deepStrictEqual(collector.crashNoticeSummary(null), { newCount: 0, lastCrashAt: null });
 });
 
 it("the crash collector loads without Electron and touches no file at load", () => {
@@ -1474,7 +1544,7 @@ describe("collectCrashReports — the acknowledged backlog sweep", () => {
     const own = [
       path.join(PENDING, "own-mac.dmp"),
       path.join(PENDING, "own-linux.dmp"),
-      path.join(COMPLETED, "own-windows.dmp"),
+      path.join(CRASHPAD_REPORTS, "own-windows.dmp"),
     ];
     const torn = path.join(PENDING, "torn.dmp");
     const unseen = path.join(PENDING, "unseen-dev.dmp");

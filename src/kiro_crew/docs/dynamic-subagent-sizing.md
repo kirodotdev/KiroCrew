@@ -76,10 +76,12 @@ cap = 3                              when host memory cannot be read at all
   The count is then the only bound, and it is sized from host memory:
   `floor((avail_gb * buf - pool_size * typical - heavy_peak) / typical)`, with
   `buf = 1 - subagent_mem_buffer_pct / 100`, clamped to
-  `[3, agent.subagent_auto_max]` -- the same figure the TaskRunner's auto value
-  uses. `typical` and `heavy_peak` come from the learned cost store (below);
-  before any are learned, `typical` is `agent.subagent_cost_gb` and nothing is
-  reserved.
+  `[3, agent.subagent_auto_max]`. `typical` and `heavy_peak` come from the
+  learned **settled** figures (below), the agent's own kiro-cli and MCP
+  servers, which is what the disabled floor would have priced a start at; a
+  run's builds and tests are not in them, so one 132 GB whole-run sample does
+  not hold the count at 3. Before any are learned, `typical` is
+  `agent.subagent_cost_gb` and nothing is reserved.
 - **`subagent_auto_max`** — the ceiling itself (see "Why a hard cap" below).
 
 The figure the model is told -- the `{{MAX_SUBAGENTS}}` prompt token and the
@@ -102,13 +104,16 @@ Kiro Crew doesn't hard-code how much an agent costs — it measures it:
 - The memory floor prices a dedicated start of an agent at its learned settled
   figure once three runs have measured it (below). The TaskRunner's auto
   parallel-step cap (`taskrunner.max_parallel_steps = 0`) is still sized from
-  the whole-run figures, because no per-start floor prices a TaskRunner step;
-  that is the one memory-sized count left (plus the disabled-floor fallback
-  above). It prices every slot at a **typical** run -- the p50 of each agent's
-  last N samples, then the median across agent names, each agent counted once
-  -- so one build-heavy agent does not price every slot, and it **reserves the
-  heaviest agent's p90 once** to cover that agent's growth after it starts.
-  One reserve means several concurrent heavy runs are an accepted risk.
+  the whole-run figures, because no per-start floor prices a TaskRunner step
+  and nothing re-checks memory when one starts. It prices every slot at a
+  **typical** run -- the p50 of each agent's last N samples, then the median
+  across agent names, each agent counted once -- so one build-heavy agent does
+  not price every slot, and it **reserves the heaviest agent's p90 once** to
+  cover that agent's growth after it starts. One reserve means several
+  concurrent heavy runs are an accepted risk. The disabled-floor fallback
+  above prices the same way from the settled figures (dedicated runs only,
+  aged out like the floor's), leaving growth after start to the memory buffer
+  (`agent.subagent_mem_buffer_pct`), as the floor leaves it.
 
 The sample log is bounded to the last N records per agent (FIFO compaction at
 startup and periodically at runtime), so it never grows without limit. Before
@@ -129,11 +134,14 @@ the learned cost. So the sampler special-cases them:
 
 - **Shared** sub-agents attribute the runtime's measured RSS/CPU **divided by
   the number of concurrently-live shared sessions** on that PID — an empirical
-  per-session *average share*, not a guessed constant.
+  per-session *average share*, not a guessed constant. Each sweep walks a shared
+  runtime's process tree once and gives that one reading to every sub-agent
+  sharing it, and to a dedicated run hosting them, so the walk does not repeat
+  per sharer.
 - **Dedicated** (per-process) spawns keep the per-PID subtree sampling above.
   A spawn takes that path when it sets `model`, `reasoning_effort`,
   `allowed_tools`, `bare`, `backend`, or `keep: true`; when `agent.role_models["subagent"]`
-  or `agent.role_efforts["subagent"]` is pinned; when it runs as a crew member;
+  or `agent.role_efforts["subagent"]` is pinned; when it runs as a Bot;
   when `agent.session_sharing` is off; when there is no parent session; or when
   the parent is not ACP/kiro-backed (e.g. a Claude-Code parent).
 
@@ -159,7 +167,11 @@ The MCP gateway's backend spawn gate (`mcp_gateway.spawn_concurrency_max`, how
 many MCP server processes fork and initialize at once) is raised to this ceiling
 when it is lower, so a fan-out the cap admits is not queued behind eight
 backend initializations. It still starts at `spawn_concurrency_initial` and
-grows only while backends keep initializing cleanly.
+grows only while backends keep initializing cleanly. Starts that wait at that
+gate are served in the gateway's start order: the MCP servers of a chat a
+person has just started go first, in arrival order within a priority, and after
+four of them in a row have gone ahead of a start no person is waiting on, the
+oldest such start goes next, so none is starved.
 
 ## Configuration
 
@@ -168,7 +180,6 @@ grows only while backends keep initializing cleanly.
 | `agent.max_subagents` | `0` | `0` = auto: the `subagent_auto_max` ceiling (default); `>0` = explicit cap |
 | `agent.subagent_mem_buffer_pct` | `20` | % of memory reserved for the OS and other processes when sizing the TaskRunner's auto parallel-step cap; it sizes the sub-agent auto cap only while `spawn_min_memory_gb <= 0` disables the floor |
 | `agent.subagent_cost_gb` | `0.5` | Minimum price of a warming dedicated start in the admission gate (the measured or learned projection applies when higher); also the TaskRunner figure's fallback (GB/agent) until a learned cost exists, and the sub-agent auto cap's while `spawn_min_memory_gb <= 0` |
-| `agent.subagent_cpu_cost_cores` | `1.0` | **Deprecated, inert.** CPU no longer sizes anything; kept so an existing config is not rewritten |
 | `agent.subagent_auto_max` | `32` | The sub-agent count ceiling when `max_subagents=0` (provider-concurrency and fd/PID stand-in); memory binds below it on most hosts. With the floor disabled it caps the memory-sized figure instead |
 | `agent.spawn_min_memory_gb` | `2.0` | Free memory (GB) that must remain after admitting a start; a spawn that does not fit waits in the queue, never refused (one in temporary or incognito memory mode, or with `agent.task_queue_enabled` off, is lost if the gateway restarts), for at most `agent.subagent_queue_max_wait_secs` before it ends as `never started: waiting for memory (not enough memory freed up in time); retry once memory frees up`. `0` disables the gate, and the sub-agent auto cap is then sized from memory like the TaskRunner figure |
 | `agent.subagent_spawn_stagger_secs` | `0.25` | Delay between successive spawns (initial fill and queued drain), so a high cap never bursts on cold start |
@@ -217,7 +228,10 @@ reap.
 The bound is tied to the session-start gate, not to the running cap:
 `2 × session_start_concurrency` (`_STARTUP_CAP_GATE_ROUNDS` rounds of the
 gate's width), clamped to `[1, cap]` (with the default `"auto"` width, the
-floor of 2 until the gateway has sized it from the host just after boot),
+floor of 2 until the gateway has sized it from the host just after boot; while
+memory, not the cores, sets that width the gateway reads the host again every
+60 seconds and widens the gate when more memory is available, never narrowing
+it, and the bound follows),
 because the gate is the one resource
 every start in startup contends for: `session/new` runs under `G` permits, so
 at most `G` starts make progress at any moment, and every other admitted start
@@ -249,7 +263,8 @@ Time spent WAITING FOR A PERMIT is not charged to the startup deadline, on
 either start path. A start can queue at three places: the session manager's
 cold-start semaphore, the gateway's spawn admission, and the ACP
 `SessionStartGate` (`agent.session_start_concurrency`, default `auto`: 2..16
-sized from the host) around `session/new`.
+sized from the host at boot and widened when memory frees later; an explicit
+number is fixed until a restart) around `session/new`.
 Each fires two callbacks around its wait: `on_gate_queued` immediately before
 the wait begins, and `on_gate_acquired` when the permit is granted, with the
 wait and the queue's name. The manager's `_gate_wait_mark` stamps
@@ -288,7 +303,7 @@ agent the sweep before had left inside its window.
 When the memory floor is enabled, admission also reserves memory for the next
 start, for claimed starts awaiting registration, and for workers the reaper has
 not measured twice yet, each in full at the price it was admitted at (a row no
-sweep can measure, on macOS or Windows, settles two sweep intervals after its
+sweep can measure, on macOS, settles two sweep intervals after its
 session first answered); a settled worker owes nothing, because its memory is
 already in the free-memory reading. A dedicated start is priced at what such a runtime
 settles at: the learned settled RSS of its agent once three runs have measured
@@ -338,7 +353,7 @@ not what a runtime holds once it is up.
 On macOS the floor also reads the kernel's memory-pressure level
 (`kern.memorystatus_vm_pressure_level`). While it is WARN or CRITICAL and a
 dedicated subagent of this gateway is running, a start waits even when the
-reclaimable figure clears the floor, for at most 30 minutes, after which it ends
+available figure clears the floor, for at most 30 minutes, after which it ends
 without starting; with none running
 it is judged on the figure alone. The level lags (it can read NORMAL on a Mac
 that is already swapping), so it backs the figure up rather than replacing it.
@@ -348,19 +363,20 @@ What the floor guarantees, stated plainly: admission never takes the host below
 the floor, except that a nested sub-agent sharing its parent's runtime can take it
 below by that one start's shared price (above). It does not shed running work: a settled sub-agent that later runs a
 build or a test suite, or another application, can still push free memory below
-it, and then new starts wait. On Windows the floor reads available physical
-memory, not the commit charge, so a host near its commit limit can admit a
-start that later fails to commit (an accepted gap, tracked as
-[#16983](https://github.com/kirodotdev/KiroCrew/issues/16983)).
+it, and then new starts wait. On Windows the floor reads the smaller of
+available physical memory and commit headroom, so a host near its commit
+limit waits even while physical memory is free.
 
 ## Notes
 
 - Stdlib only — no new dependencies. Memory/CPU are read per platform:
   Linux reads `/proc/meminfo`, `/proc/<pid>/stat`, and cgroup limits; macOS
   reads *available* memory in-process via the Mach `host_statistics64` syscall
-  through `ctypes`/`libSystem` (free + inactive + speculative + purgeable
-  pages × page size) — no subprocess, so it is safe on the gateway event loop
-  and passes the spawn-audit guard; Windows reads available memory via
+  through `ctypes`/`libSystem` (free + active + inactive pages × page size:
+  everything not wired and not compressed, the kernel's own figure that
+  `memory_pressure` reports) — no subprocess, so it is safe on the gateway
+  event loop and passes the spawn-audit guard. The spawn floor reads the same
+  figure; Windows reads available memory via
   `GlobalMemoryStatusEx` (through `platform_compat.host_available_mib`) and has
   no cgroup clamp.
 - On a platform with no probe yet, or with no usable memory bound, the memory reader
@@ -377,9 +393,9 @@ start that later fails to commit (an accepted gap, tracked as
   leave the host-memory fallback intact. Ancestors hidden above the cgroup
   mount cannot be measured.
 - Usage there means the working set: `memory.current` (v1:
-  `memory.usage_in_bytes`) minus the group's inactive page cache
-  (`inactive_file`, v1 `total_inactive_file`), so reclaimable cache does not
-  read as used. The agents slice (`kirocrew-agents.slice`) is a second clamp:
+  `memory.usage_in_bytes`) minus the group's clean page cache
+  (`active_file + inactive_file - file_dirty - file_writeback`, v1 the
+  `total_` keys), so reclaimable cache does not read as used. The agents slice (`kirocrew-agents.slice`) is a second clamp:
   its headroom is the smaller of `memory.high` and `memory.max`, minus the
   slice's own working set.
 - Design rationale and worked examples:

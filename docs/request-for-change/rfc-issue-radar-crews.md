@@ -4,23 +4,32 @@ status: partial
 revision: v1
 author: kirocrew agent session, directed by diwm
 created: 2026-08-08
-last-audited: 2026-10-06
-audited-at: 9348a25a34
-doc-pr:
-implementation-prs: []
+last-audited: 2026-11-20
+audited-at: 0c5d8bd5f3
+doc-pr: 2300
+implementation-prs: [2300]
 tracking-issues: []
 supersedes: []
 superseded-by: []
 ---
 # RFC: Issue Radar Crews — autonomous issue workers with a public claim ledger
 
-Status: partial — the crew ledger and its agent surface are implemented in
+Status: partial — core no longer ships the Issue Radar copy: the app runs from
+[KiroCrewCaptain/kirocrew-app-issue-radar](https://github.com/KiroCrewCaptain/kirocrew-app-issue-radar)
+(its `backend/` holds `crew_runtime.py`, `agent_tools.py`, `crew_brief.md` and
+`crew_ledger_spec.md`), so the core paths below name the deleted copy. The crew
+ledger and its agent surface were implemented in
 `src/kiro_crew/apps/builtins/issue_radar/backend/crew_runtime.py`,
 `src/kiro_crew/apps/builtins/issue_radar/backend/crew_store.py`,
 `src/kiro_crew/apps/builtins/issue_radar/backend/crew_routes.py`, and the Issue
 Radar Crews UI under `website/src/apps/issue-radar/`; the two agent ledger tools
-live in `src/kiro_crew/mcp_tools/apps.py`. This audit did not re-classify every
-later phase of the RFC. The body below remains the historical
+are declared in the app's `app.json` `agentTools` block and served by
+`src/kiro_crew/apps/builtins/issue_radar/backend/agent_tools.py` (moved out of
+the core `mcp_tools/apps.py` by #33156). The §15 client surface
+(`update_issue_comment` and `create_pull_request` in `github_client_writes.py`,
+`POST /issue/comment` in `crew_routes.py`) and the Phase 3 auto-merge path
+(`may_arm_auto_merge` in `crew_runtime_prompt.py`) are on main; no crew-level
+semaphore (§14, Phase 4) is. The body below remains the historical
 design record and differs from the shipped implementation where later safety
 work superseded a mechanism (for example, a scoped `SafetyOverride` replaces
 `slot._trust`).
@@ -56,7 +65,8 @@ They mount as a fourth `MainView`, so the app's existing three-column shell
 carries them unchanged. There is deliberately no human inbox: nothing queues for a
 human, so there would be nothing for one to show.
 
-Two companion documents carry the detail this one deliberately does not repeat:
+Two companion documents carry the detail this one deliberately does not repeat
+(both now in the app repository's `backend/`):
 
 - `src/kiro_crew/apps/builtins/issue_radar/backend/crew_brief.md` — the crew's
   behavioural contract, delivered to the model verbatim.
@@ -102,8 +112,9 @@ per-crew page therefore shows *phase and next step*, not a velocity number.
 | Authorisation | per-slot trust, re-established every cycle |
 | Workspace | one git worktree per issue |
 
-The closest existing precedent is `auto_research`
-(`src/kiro_crew/apps/builtins/auto_research/campaign/agent_mode.py`): an app-owned
+The closest existing precedent is Research Lab (`auto-research`), which runs from
+its own repository (`backend/campaign/agent_mode.py` in
+[kirocrew-app-auto-research](https://github.com/KiroCrewCaptain/kirocrew-app-auto-research)): an app-owned
 dashboard slot, an autonudge loop, per-slot trust, a STOP sentinel, and a TTL
 watchdog. That launch sequence is the one to copy.
 
@@ -361,7 +372,7 @@ own usage shards (3,241 records over 10 days):
 
 Anything appended to `slot.messages` **accumulates**: a nudge is appended as a user
 message (`state_parts/chat_slot.py`, `enqueue_or_run_prompt`), and so is a tool result
-(`dashboard/chat_runner.py`). A brief re-sent on all ~80 turns of a day is therefore
+(`dashboard/chat_turn/tool_results.py`). A brief re-sent on all ~80 turns of a day is therefore
 present ~80 times, costing about 0.5·N² ≈ **3,200 credits/day/crew** — three times
 the entire real session above. Reading it from a file each turn is worse still: the
 tool result accumulates identically *and* costs an extra full-context round-trip.
@@ -406,7 +417,7 @@ upserts work-item state and appends one event together, so a phase cannot change
 without a logged reason. The allowlist entry must be the **full path**, never the
 `/api/apps/issue-radar` prefix: prefix-matching there would also admit the app's
 GitHub write routes to anything holding the internal secret
-(`_MIXED_INTERNAL_API_PATHS` in `dashboard/server.py`).
+(`_MIXED_INTERNAL_API_PATHS` in `dashboard/server_internal_paths.py`).
 
 ## 11. UI
 
@@ -449,20 +460,21 @@ fixtures via `scripts/lib/issue-radar-crews-fixtures.mjs`.
 
 ## 12. Identity
 
-**Avatars are Kiro ghosts.** The 24×28 bitmap already exists
-(`hooks/sceneText.ts:145` `KIRO_GHOST_PIXELS`), as does an 8-entry outfit table
-that differentiates ghosts by hat, glasses and cape rather than body colour
-(`scenes/GhostScene.tsx:36`), and a canvas renderer for it
-(`useSceneInteraction.tsx:20` `MiniGhost`). The outfit is selected by a djb2 hash
-of the avatar seed — the same technique `WateringHoleScene.tsx:92` already uses to
-keep an agent's species stable.
+**Avatars are Kiro ghosts.** The 24×28 body bitmap (`KIRO_GHOST_PIXELS`) and an
+8-entry outfit table that differentiates ghosts by hat, glasses and cape rather
+than body colour (`OUTFITS`) live in
+`website/src/apps/issue-radar/components/crew-ghost-sprite.gen.mjs`, a hand-run
+program that bakes them into the sprite sheet `crew-ghost-sprite.png` beside it.
+`components/CrewGhost.tsx` shows one cell of that sheet as a plain `<img>`. The
+outfit is selected by a djb2 hash of the avatar seed (`djb2` in `CrewGhost.tsx`),
+so a crew's look stays stable.
 
 DiceBear `pixel-art` (`components/CrewAvatar.tsx`) is deliberately *not* reused:
 it is already the visual language of the agent-template roster, and a crew must not
-look like an agent definition. Ghost art is also brand-correct and needs no new
-asset — which matters, because `AUTOSDE.yaml`'s `use-lucide-icons` rule blocks new
-inline `<svg viewBox>` in any `.tsx` file including tests. Canvas is exempt and
-already precedented.
+look like an agent definition. Ghost art is also brand-correct, which matters,
+because `AUTOSDE.yaml`'s `use-lucide-icons` rule blocks new inline
+`<svg viewBox>` in any `.tsx` file including tests. The baked png meets that
+rule's brand-mark exception (an asset, a full-colour `<img>`, the Kiro mark).
 
 `avatar_seed` is stored **separately from `name`**, so renaming a crew keeps its
 face. An explicit `avatar_variant` pins one outfit.
@@ -488,7 +500,7 @@ which is also astronomically correct. Uniqueness is enforced server-side on crea
 All crews run allow-all-tools and unattended. What that means, and what is left:
 
 **Still enforced in code.** The PreToolUse hook path fires independently of
-`allowedTools` (the PreToolUse path in `dashboard/chat_runner.py` — `allowedTools` skips *approval*, not the
+`allowedTools` (the PreToolUse paths in `dashboard/chat_turn/tool_rows.py` and `tool_approval.py` — `allowedTools` skips *approval*, not the
 hook), so Kiro Crew's own policy still hard-refuses destructive commands,
 force-pushes to protected branches, and credential-file reads. Branch protection
 keeps crews off `main`. Every PR needs human approval before merge, so nothing

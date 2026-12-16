@@ -4,21 +4,29 @@ import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext
 import { useLexicalNodeSelection } from '@lexical/react/useLexicalNodeSelection'
 import {
   $applyNodeReplacement,
+  $createLineBreakNode,
   $createNodeSelection,
+  $createTextNode,
   $getNodeByKey,
+  $getRoot,
   $getSelection,
   $isNodeSelection,
+  $isTextNode,
   $setSelection,
   DecoratorNode,
   type EditorConfig,
   type LexicalEditor,
+  type LexicalNode,
+  type LineBreakNode,
+  type TextNode,
   type NodeKey,
   type SerializedLexicalNode,
 } from 'lexical'
 import type { JSX } from 'react'
 import PastePreviewTooltip from './PastePreviewTooltip'
+import { usePreviewScrollDismiss } from './usePreviewScrollDismiss'
 import { PREVIEW_MAX_HEIGHT, PREVIEW_OPEN_DELAY_MS } from './pastePreviewConstants'
-import { formatToken, type PasteBlock } from '../utils/pasteTokens'
+import { blockExpansion, formatToken, type PasteBlock } from '../utils/pasteTokens'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import Clickable from './Clickable'
@@ -27,6 +35,61 @@ export type SerializedPasteTokenNode = SerializedLexicalNode & {
   block: PasteBlock
   type: 'paste-token'
   version: 1
+}
+
+/** Convert plain text into Lexical nodes: one TextNode per non-empty line,
+ *  a LineBreakNode between lines. The one place the composer turns text into
+ *  nodes, shared by the draft loader and paste-chip expansion. */
+export function appendPlainText(text: string, append: (node: TextNode | LineBreakNode) => void): void {
+  const lines = text.split('\n')
+  lines.forEach((line, index) => {
+    if (line) append($createTextNode(line))
+    if (index < lines.length - 1) append($createLineBreakNode())
+  })
+}
+
+/** The offset of `node` in the root's text content. */
+export function $nodeStartOffset(node: LexicalNode): number {
+  let offset = 0
+  let current: LexicalNode | null = node
+  while (current) {
+    let sibling = current.getPreviousSibling()
+    while (sibling) {
+      offset += sibling.getTextContentSize()
+      sibling = sibling.getPreviousSibling()
+    }
+    current = current.getParent()
+  }
+  return offset
+}
+
+/** Replace the paste-token node `nodeKey` with the text the draft would send
+ *  for it (`blockExpansion`, as the textarea composer's expansion does) as
+ *  plain text (one TextNode per line, LineBreakNodes between them) and put the
+ *  caret right after the inserted text. A no-op when the key is not a paste
+ *  token. */
+export function $expandPasteTokenNode(nodeKey: NodeKey): void {
+  const node = $getNodeByKey(nodeKey)
+  if (!$isPasteTokenNode(node)) return
+  const draft = $getRoot().getTextContent()
+  const start = $nodeStartOffset(node)
+  const text = blockExpansion(draft, start, start + node.getTextContentSize(), node.getBlock())
+  const parts: LexicalNode[] = []
+  appendPlainText(text, part => parts.push(part))
+  const [first, ...rest] = parts
+  if (!first) {
+    node.selectNext(0, 0)
+    node.remove()
+    return
+  }
+  node.replace(first)
+  let last = first
+  for (const part of rest) {
+    last.insertAfter(part)
+    last = part
+  }
+  if ($isTextNode(last)) last.select()
+  else last.selectNext(0, 0)
 }
 
 function PasteTokenChip({ block, nodeKey }: { block: PasteBlock; nodeKey: NodeKey }) {
@@ -64,16 +127,7 @@ function PasteTokenChip({ block, nodeKey }: { block: PasteBlock; nodeKey: NodeKe
     if (timerRef.current) clearTimeout(timerRef.current)
   }, [])
 
-  useEffect(() => {
-    if (!anchor) return
-    const close = () => setAnchor(null)
-    window.addEventListener('scroll', close, true)
-    window.addEventListener('resize', close)
-    return () => {
-      window.removeEventListener('scroll', close, true)
-      window.removeEventListener('resize', close)
-    }
-  }, [anchor])
+  usePreviewScrollDismiss(anchor !== null, () => editor.getElementByKey(nodeKey), () => setAnchor(null))
 
   const previewOpen = anchor !== null
   const actionLabel = i18nT(previewOpen ? 'components.pastedChip.hide_paste_preview' : 'components.pastedChip.show_paste_preview')
@@ -95,15 +149,31 @@ function PasteTokenChip({ block, nodeKey }: { block: PasteBlock; nodeKey: NodeKe
         }}
         onClick={(event) => {
           event?.preventDefault()
-          const extend = event?.shiftKey ?? false
-          editor.update(() => {
-            const current = $getSelection()
-            const selection = extend && $isNodeSelection(current) ? current : $createNodeSelection()
-            if (!selection.has(nodeKey)) selection.add(nodeKey)
-            $setSelection(selection)
-          })
+          // A read-only editor keeps its state untouched: the click still
+          // toggles the preview, but does not select the chip. A double-click
+          // sends two clicks first, so this also keeps that gesture inert.
+          if (editor.isEditable()) {
+            const extend = event?.shiftKey ?? false
+            editor.update(() => {
+              const current = $getSelection()
+              const selection = extend && $isNodeSelection(current) ? current : $createNodeSelection()
+              if (!selection.has(nodeKey)) selection.add(nodeKey)
+              $setSelection(selection)
+            })
+          }
           if (previewOpen) closePreview()
           else openPreview()
+        }}
+        // A double-click inserts the full pasted text in the chip's place, the
+        // same gesture the textarea composer honours (pasteEditor's
+        // handleTextareaClick) and the preview hint names. The block drops out
+        // of the sidecar on its own: the composer derives it from the nodes.
+        onDoubleClick={(event) => {
+          if (!editor.isEditable()) return
+          event.preventDefault()
+          closePreview()
+          editor.update(() => { $expandPasteTokenNode(nodeKey) })
+          editor.focus()
         }}
         // Opened from the pointer's own enter, not from mouseenter: a tap's
         // replayed mouseenter would open the preview mid-tap (iOS then drops

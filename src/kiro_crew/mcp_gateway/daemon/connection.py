@@ -12,33 +12,41 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from collections import deque
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.json_line import parse_json_object_line, recover_line_id
-from kiro_crew.mcp_gateway import hazards
-from kiro_crew.mcp_gateway.admission import Admission
+from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
+from kiro_crew.mcp_gateway import hazards, socketsec
+from kiro_crew.mcp_gateway.admission import QUEUED_KEEPALIVE_SECS, Admission
 from kiro_crew.mcp_gateway.backend import (
     INTERNAL_STUB_PREFIXES,
     Backend,
     BackendGone,
     has_recyclable_in_flight,
 )
-from kiro_crew.mcp_gateway.daemon import logger
+from kiro_crew.mcp_gateway.backend_stubs import _relabel_stub
+from kiro_crew.mcp_gateway.backend_wire import ForwardWithdrawn
+from kiro_crew.mcp_gateway.daemon import logger, session_describe
 from kiro_crew.mcp_gateway.daemon.admission_protocol import (
     _LEGACY_SPAWN_WAIT_SECS,
+    REJECT_CLASS_ISOLATION,
     _await_answering_pings,
     _negotiated_wait_budget,
     _PeerGone,
     _refuse_ensure_backend,
     _refuse_lazy_spawn,
 )
-from kiro_crew.mcp_gateway.daemon.audit import _audit_disconnect_cancel
+from kiro_crew.mcp_gateway.daemon.audit import (
+    _audit_declaring_agent_denied,
+    _audit_disconnect_cancel,
+)
 from kiro_crew.mcp_gateway.daemon.control import _serve_control_frame
-from kiro_crew.mcp_gateway.daemon.control_plane import _caller_for_backend
+from kiro_crew.mcp_gateway.daemon.control_plane import CONTROL_PLANE_BACKENDS, _caller_for_backend
 from kiro_crew.mcp_gateway.daemon.diagnostics import (
     _emit_backend_acquire_metric,
     _emit_lazy_load_metrics,
@@ -51,7 +59,7 @@ from kiro_crew.mcp_gateway.daemon.identity import (
     _resolve_register_identity,
     _StubConn,
 )
-from kiro_crew.mcp_gateway.daemon.launch import TargetResolver
+from kiro_crew.mcp_gateway.daemon.launch import TargetResolver, bound_to_owner_port
 from kiro_crew.mcp_gateway.daemon.replacement import _ReplacementRefused
 from kiro_crew.mcp_gateway.daemon.wire import (
     _jsonrpc_error,
@@ -62,8 +70,11 @@ from kiro_crew.mcp_gateway.daemon.wire import (
     _StubProbe,
     _write_json_line,
 )
+from kiro_crew.mcp_gateway.hashing import queue_session_digest
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
+from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
+from kiro_crew.start_priority import priority_from_wire
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway import gatewayd as facade
@@ -108,6 +119,275 @@ REGISTERED_CAPABILITIES: tuple[str, ...] = (
     "spawn_queue",
     "tenant_nonce",
 )
+
+#: The request that opens a stateless-era MCP connection instead of ``initialize``.
+_ERA_PROBE_METHOD = "server/discover"
+_JSONRPC_METHOD_NOT_FOUND = -32601
+
+
+def _is_era_probe(msg: dict[str, Any]) -> bool:
+    """Whether *msg* is a ``server/discover`` request (it has an id to answer)."""
+    return msg.get("method") == _ERA_PROBE_METHOD and msg.get("id") is not None
+
+
+def _method_not_found(msg: dict[str, Any]) -> dict[str, Any]:
+    """The JSON-RPC "method not found" answer to request *msg*."""
+    return {
+        "jsonrpc": "2.0",
+        "id": msg.get("id"),
+        "error": {"code": _JSONRPC_METHOD_NOT_FOUND, "message": "Method not found"},
+    }
+
+
+def _should_leave_unshareable(backend: Any, stub_uuid: str, msg: Any) -> bool:
+    """Whether this request should move its session off a backend marked
+    unshareable. Waits while the old backend still owes this session an
+    answer (a call in flight, an MCP Apps delivery, a subscribe parked on a
+    lease): leaving detaches the stub, and that answer would reach no one."""
+    if not getattr(backend, "unshareable_reason", "") or backend.exclusive_token:
+        return False
+    if not isinstance(msg, dict) or "method" not in msg or msg.get("id") is None:
+        return False
+    if any(p.stub_uuid == stub_uuid for p in backend._pending_requests.values()):
+        return False
+    return not _holds_answer_off_the_table(backend, stub_uuid)
+
+
+def _holds_answer_off_the_table(backend: Any, stub_uuid: str) -> bool:
+    """Whether *backend* may still answer *stub_uuid* from outside its pending table.
+
+    Leaving detaches the stub, and such an answer would then reach no one.
+    """
+    # An MCP Apps interception still running holds a tool result it has taken
+    # off the pending table; it is not tracked per stub, so any one waits.
+    if any(not task.done() for task in backend._apps_tasks):
+        return True
+    # A settlement in progress may still answer this stub (a lease rider);
+    # it is not tracked per stub, so any one waits.
+    if backend._settling:
+        return True
+    # A subscribe or unsubscribe parked locally on a lease is answered only by
+    # this backend's verdict; detaching drops it unanswered.
+    parked = (
+        backend._lease_pending_riders,
+        backend._lease_release_waiters,
+        backend._lease_replacement_subscribes,
+    )
+    return any(
+        owner == stub_uuid for table in parked for waiters in table.values() for owner, _ in waiters
+    )
+
+
+def _warn_no_declared_env(server_name: str) -> None:
+    """Warn that a routed server's private stub starts with no declared env.
+
+    A process that is not the owning gateway (``kirocrew chat`` / ``run`` /
+    ``eval`` / knowledge consolidate) cannot bind its stubs' agents: the daemon
+    takes a declaring agent only from the owner it is bound to, so a non-owner
+    binding is refused and the private backend reads no declared-env sidecar.
+    Fail-closed by design -- the credentials a routed server needs are resolved
+    only in the dashboard's gateway.
+    """
+    logger.warning(
+        "MCP server %r started with no declared env: only the owning gateway can "
+        "bind a stub's agent, so credentials for routed servers are available only "
+        "from the dashboard",
+        server_name or "?",
+    )
+
+
+async def _declaring_agent(frame_agent: str, conn: _StubConn, writer: asyncio.StreamWriter) -> str:
+    """The agent whose declaration *conn*'s backend is served with, or ``""``.
+
+    The Register's *frame_agent* is taken only when the gateway vouches for it:
+    the owning gateway bound it to this connection's session token
+    (``conn.bound_agents``, from an ``agent-binding`` frame), or the owning
+    gateway is the registrant itself (a resource-subscription holder, whose
+    Register is the one the daemon kept with the agent it resolved). Anything
+    else answers ``""``, the value a stub that names no agent always had: no
+    sidecar is read (``launch._read_declared_env_sidecar``) and an app render's
+    callbacks have no agent to be governed by (``app_call._agent_for_call``).
+    A stub with no session token never has a binding, so it gets ``""`` too.
+    """
+    if not frame_agent:
+        return ""
+    if frame_agent in conn.bound_agents:
+        return frame_agent
+    _peer_pid, refusal = await facade._owner_sender_refusal(writer)
+    if not refusal:
+        return frame_agent
+    # The owner check hops to a thread; the owner's binding can land meanwhile
+    # (a replay after a daemon restart refreshes ``conn.bound_agents``). Read the
+    # bound set again, so a genuine late binding is not refused as forged.
+    if frame_agent in conn.bound_agents:
+        return frame_agent
+    logger.info(
+        "stub %s names agent %r, which the gateway did not bind to its session; "
+        "serving it with no declaring agent",
+        conn.stub_uuid,
+        frame_agent,
+    )
+    return ""
+
+
+def _confined(conn: _StubConn) -> bool:
+    """Whether *conn* is served from inside a confined runtime (``identity._caller_confined``)."""
+    return facade._caller_confined(conn.stub_session_token, conn.attested_pids, conn.pid_start_ids)
+
+
+def _barred(conn: _StubConn, backend: Optional[Backend]) -> bool:
+    """Whether *conn* is inside a confined runtime and not reaching Kiro Crew's control plane.
+
+    The control plane runs outside every chat's sandbox by design, and a confined
+    session keeps it on the gateway (``stub._attested_control_plane``): run in the
+    chat, it would lose the gateway credential the sandbox hides. With a backend,
+    the exemption is that backend's own spawn-time attestation
+    (``Backend.control_plane``); with none acquired yet, it is the attestation of
+    the target the daemon resolved for it (:func:`_attest_control_plane`), so no
+    other target is ever started for a confined caller. Never the reserved name.
+    """
+    if not _confined(conn):
+        return False
+    if backend is not None:
+        return getattr(backend, "control_plane", False) is not True
+    return not conn.control_plane_target
+
+
+async def _attest_control_plane(
+    conn: _StubConn, pool_key: PoolKey, resolver: TargetResolver
+) -> None:
+    """Record whether *conn*'s target is Kiro Crew's own control plane, before any spawn.
+
+    The check a spawn makes (``control_plane._spawns_own_control_plane``), asked of
+    the target the daemon resolves for *pool_key*, so a reserved name whose target
+    is anything else is refused before it can start a process. Asked only for a
+    confined caller with no backend yet; off the loop, since it reads config and
+    the filesystem. Anything unresolvable is not the control plane.
+    """
+    if conn.control_plane_target or pool_key.server_name not in CONTROL_PLANE_BACKENDS:
+        return
+    try:
+        target = await facade._resolve_target_off_loop(resolver, pool_key)
+        if target is None:
+            return
+        command, args, env, work_dir = target
+        conn.control_plane_target = await asyncio.to_thread(
+            facade._spawns_own_control_plane,
+            pool_key.server_name,
+            command,
+            list(args),
+            env=env,
+            work_dir=work_dir,
+        )
+    except Exception as exc:  # noqa: BLE001 -- not attested: the confined side
+        logger.warning(
+            "stub %s: control-plane check of server %r failed (%s); not exempt",
+            conn.stub_uuid,
+            pool_key.server_name,
+            type(exc).__name__,
+        )
+
+
+def _admission(conn: _StubConn, backend: Optional[Backend]) -> Callable[[], bool]:
+    """The write-time check a forward hands *backend* (``forward_from_stub(admitted=...)``)."""
+    return lambda: not _barred(conn, backend)
+
+
+def _drop_if_confined(conn: _StubConn, backend: Optional[Backend]) -> bool:
+    """True, logged and audited, when *conn* is barred (:func:`_barred`).
+
+    The caller returns, and the connection's teardown releases whatever backend
+    it attached.
+    """
+    if not _barred(conn, backend):
+        return False
+    logger.warning("stub %s is inside a confined runtime; dropping conn", conn.stub_uuid)
+    facade._audit_peer_denied(f"stub {conn.stub_uuid}: inside a confined runtime")
+    return True
+
+
+async def _await_declaring_agent(
+    frame_agent: str,
+    stub_agent: str,
+    conn: _StubConn,
+    exclusive_stub_uuid: str,
+    deadline: Optional[float],
+    writer: asyncio.StreamWriter,
+    server_name: str = "",
+) -> str:
+    """Resolve the declaring agent for a private backend, waiting for a late binding.
+
+    A connection-private backend reads its agent's declared-env sidecar at spawn.
+    The owner gateway's binding can land just after the stub registered -- a
+    warm-pool race, or a reconnect to a restarted daemon before the gateway
+    replays its bindings. So for a private backend whose tokened Register named
+    an agent that is not bound yet, wait a short, bounded time for the binding,
+    the way a pooled control-plane backend waits for the owner port
+    (``launch._await_owner_port``), then re-resolve. The wait is bounded by one
+    keepalive interval (and the acquire's own deadline when shorter) so it never
+    reaches the stub's spawn-queue silence window; it is skipped on an unowned
+    daemon or a connection the owner does not descend, which can receive no
+    binding. Returns ``""`` when none binds in time
+    -- the same fail-closed value, which the next forward replaces once the
+    binding does arrive.
+    """
+    if stub_agent or not exclusive_stub_uuid or not frame_agent or not conn.stub_session_token:
+        return stub_agent
+
+    def _deny(reason: str, *, warn: bool = False) -> str:
+        # The refusal decides whether this private backend is started with the
+        # framed agent's rotating secrets, so record it in the SEL beside the
+        # register-time token refusal and the agent-binding accept/deny. One
+        # event per refusal; the bearer token is never logged.
+        if warn:
+            _warn_no_declared_env(server_name)
+        _audit_declaring_agent_denied(
+            socketsec.get_peer_pid(writer), conn.stub_uuid, frame_agent, reason
+        )
+        return ""
+
+    # A token already bound to an agent set that excludes the framed agent is the
+    # forged case (a Register naming an agent its session does not run): fail fast.
+    # Only an as-yet-unbound token is still waiting for its binding to arrive.
+    if conn.bound_agents:
+        return _deny("framed agent is not in the token's bound set")
+    # A binding can arrive only from the gateway that owns this daemon, and only
+    # for a connection that owner descends -- its pid is then in the stub's
+    # kernel-attested host chain (``conn.attested_pids``). An unowned daemon can
+    # send none; a non-owner session (a local ``kirocrew chat`` / ``run`` /
+    # ``eval`` while the dashboard owns the daemon) is not owner-descended, so its
+    # binding was already refused and will never arrive. Either way, fail closed
+    # at once rather than waiting out the keepalive before every private backend.
+    if facade._OWNER_PID <= 0 or facade._OWNER_PID not in conn.attested_pids:
+        return _deny("no owner binding: the registrant is not owner-descended", warn=True)
+    # Stay silent for at most one keepalive interval, well under the stub's own
+    # spawn-queue silence window (``stub._SPAWN_QUEUE_SILENCE_SECS``, 25s): a
+    # longer silent wait makes the stub give up and fall back to per-session
+    # exec. The acquire's own deadline caps it further when it is shorter.
+    bound = time.monotonic() + QUEUED_KEEPALIVE_SECS
+    if deadline is not None:
+        bound = min(bound, deadline)
+    event = facade._agent_binding_event()
+    while True:
+        resolved = await _declaring_agent(frame_agent, conn, writer)
+        if resolved:
+            # The retained Register (track_live_conn) still holds the empty agent
+            # this connection registered with; a resource-subscription holder
+            # built from it (session_describe -> holder_register_frame) would
+            # otherwise carry "" and its private backend get no declared env.
+            # Update it now, before the backend is acquired.
+            if conn.register is not None and "agent_name" in conn.register:
+                conn.register["agent_name"] = resolved
+            return resolved
+        if conn.bound_agents:
+            # A binding arrived but does not name this agent: forged, stop waiting.
+            return _deny("framed agent is not in the token's bound set")
+        remaining = bound - time.monotonic()
+        if remaining <= 0:
+            return _deny("no binding arrived before the wait deadline", warn=True)
+        tick = min(QUEUED_KEEPALIVE_SECS, remaining)
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(event.wait(), timeout=tick)
 
 
 async def _handle_connection(
@@ -178,21 +458,17 @@ async def _handle_connection(
         return
 
     stub_uuid = str(register.get("stub_uuid", ""))
-    # The agent this stub was wrapped for. NOT a pool dimension, so it is read
-    # off the frame here rather than off ``pool_key``, which does not carry it,
-    # and it never reaches pool identity -- it can neither split nor merge a
-    # partition. Two readers, both needing "whose declaration is this" rather
-    # than "which backend is this":
-    #
-    # * the declared-env sidecar THIS stub's own private backend must read
-    #   (``daemon.launch._read_declared_env_sidecar``), and
-    # * ``Backend.agent_for_stub``, which stamps it into an intercepted app
-    #   render's spool record so the callback is governed by the agent that
-    #   produced it (``app_call._agent_for_call``).
-    #
-    # It arrives over the uid socket from the stub the rewriter wrote, which is
-    # what makes it an answer the governed agent cannot author.
-    stub_agent = str(register.get("agent_name") or "")
+    # The agent this stub's Register NAMES. NOT a pool dimension, so it is read
+    # off the frame rather than off ``pool_key``, which does not carry it. It is
+    # only a request: any process at this uid can write a Register, so the
+    # declaring agent the backend is served with (``stub_agent`` below) is the
+    # one the gateway bound to this stub's session token, see
+    # :func:`_declaring_agent`.
+    frame_agent = str(register.get("agent_name") or "")
+    # Where this stub's spawn waits in the gate's queue: the priority its
+    # session start has (``kiro_crew.start_priority``). Not a pool dimension. A
+    # frame without the field, as an older stub sends, is background.
+    start_priority = priority_from_wire(register.get("start_priority"))
     # Absent ``poolable`` means this connection gets its own backend. Absence is
     # the safe default in both directions: an overlay written before the flag
     # existed never silently starts sharing, and a malformed frame cannot widen
@@ -216,7 +492,7 @@ async def _handle_connection(
     # the same topology it would have with no gateway at all. The cost of a
     # wrong retreat is therefore lost process reuse, never a broken server.
     if poolable_requested:
-        observed = hazards.observed_codes(
+        observed = hazards.retreat_codes(
             pool_key.server_name,
             hazards.launch_identity(
                 pool_key.command_args_hash,
@@ -282,68 +558,129 @@ async def _handle_connection(
         return
 
     conn = await _resolve_register_identity(register, writer, stub_uuid, pool_key)
+    if _confined(conn):
+        try:
+            await _attest_control_plane(conn, pool_key, resolver)
+        except BaseException:
+            # Identity resolution indexed conn; a cancelled check must not leave it.
+            _conn_index_discard(conn)
+            raise
+    if _barred(conn, None):
+        # Served from inside a runtime its owner said is fenced tighter than any
+        # backend this daemon starts: refused with a fallback class, so the stub
+        # runs the server per chat inside its own sandbox.
+        _conn_index_discard(conn)
+        reason = "caller is inside a confined runtime; run this server per chat"
+        logger.warning("rejected Register: stub %s %s", stub_uuid, reason)
+        facade._audit_peer_denied(f"stub {stub_uuid}: {reason}")
+        await _write_json_line(
+            writer,
+            {
+                "type": "rejected",
+                "reason": reason,
+                "class": REJECT_CLASS_ISOLATION,
+                "fallback": True,
+            },
+        )
+        return
     caller = conn.caller
 
-    # Register this connection for the keepalive probe. Scoped to the handler's
-    # own task so a dead transport can cancel exactly the coroutine that is
-    # parked on the read, letting its finally run the detach.
+    def _queue_session() -> str:
+        # Read at each gate snapshot, not now: a claim can name this
+        # connection while its spawn queues.
+        return queue_session_digest(conn.caller.session_key if conn.caller else "")
+
+    # Identity resolution already added conn to the claim index. Until bridge
+    # takes ownership, a failed reply or cancelled task must undo that entry
+    # and any probe this block created.
     _probe: Optional[_StubProbe] = None
-    _self_task = asyncio.current_task()
-    if _self_task is not None:
-        _probe = _StubProbe(stub_uuid, writer, _self_task)
-        _stub_probe_add(_probe)
+    try:
+        # Whose declaration this connection's backend is served with. Two
+        # readers, both needing "whose declaration is this" rather than "which
+        # backend is this": the declared-env sidecar THIS stub's own private
+        # backend reads (``daemon.launch._read_declared_env_sidecar``), and
+        # ``Backend.agent_for_stub``, which stamps it into an intercepted app
+        # render's spool record so the callback is governed by the agent that
+        # produced it (``app_call._agent_for_call``).
+        stub_agent = await _declaring_agent(frame_agent, conn, writer)
+        if frame_agent and not stub_agent and not (exclusive_stub_uuid and conn.stub_session_token):
+            # A pooled or tokenless stub never reaches ``_await_declaring_agent``,
+            # which audits the private, tokened refusal once its wait settles; so
+            # this refusal is recorded here, the only place it is decided.
+            _audit_declaring_agent_denied(
+                socketsec.get_peer_pid(writer),
+                conn.stub_uuid,
+                frame_agent,
+                "framed agent is not bound to this connection's session token",
+            )
+        # Register this connection for the keepalive probe. Scoped to the handler's
+        # own task so a dead transport can cancel exactly the coroutine that is
+        # parked on the read, letting its finally run the detach.
+        _self_task = asyncio.current_task()
+        if _self_task is not None:
+            _probe = _StubProbe(stub_uuid, writer, _self_task)
+            _stub_probe_add(_probe)
 
-    # Provisional backend_id: the real pid isn't known until the backend
-    # spawns. Using the pool digest gives operators a stable grep key that
-    # ties together every stub sharing the same backend even before spawn.
-    provisional_id = f"pending-{pool_key.stable_hash()[:12]}"
-    await _write_json_line(
-        writer,
-        {
-            "type": "registered",
-            "backend_id": provisional_id,
-            "pool_label": pool_key.human_readable(),
-            # A Kiro Crew-owned stub requires an exact match before it entrusts
-            # its session to this broker. An older daemon omits this field, so a
-            # new stub takes its existing direct-exec fallback at cold start
-            # instead of mixing protocol generations after an in-place package
-            # upgrade; a stub reconnecting mid-session has no exec left and
-            # refuses that generation terminally rather than retrying it.
-            "fingerprint": code_fingerprint(),
-            # Capability advertisement: lets a new stub detect a
-            # new gateway and run the ensure_backend pre-flight. Absent on an
-            # old gateway, so the new stub skips the pre-flight (no 25s skew
-            # penalty) and falls back to the legacy lazy-spawn path.
-            #
-            # ``bridge_ping`` gates the stub's bridge-phase liveness monitor the
-            # same way. It must be negotiated rather than assumed: a daemon that
-            # outlived a package upgrade has no ``{"type": "ping"}`` handler, so
-            # the frame would fall through to the forward path and no pong would
-            # ever return — turning any call slower than the grace window into a
-            # forced degrade of a perfectly healthy pooled session.
-            "capabilities": list(REGISTERED_CAPABILITIES),
-        },
-    )
-    logger.info(
-        "registered stub_uuid=%s pool=%s",
-        stub_uuid,
-        pool_key.human_readable(),
-    )
-    # Accepting an identified stub is a permission decision; record it in the
-    # SEL alongside the denial path so the audit trail covers both outcomes.
-    facade._audit_peer_allowed(caller.session_key if caller else "", pool_key.human_readable())
+        # Provisional backend_id: the real pid isn't known until the backend
+        # spawns. Using the pool digest gives operators a stable grep key that
+        # ties together every stub sharing the same backend even before spawn.
+        provisional_id = f"pending-{pool_key.stable_hash()[:12]}"
+        await _write_json_line(
+            writer,
+            {
+                "type": "registered",
+                "backend_id": provisional_id,
+                "pool_label": pool_key.human_readable(),
+                # A Kiro Crew-owned stub requires an exact match before it entrusts
+                # its session to this broker. An older daemon omits this field, so a
+                # new stub takes its existing direct-exec fallback at cold start
+                # instead of mixing protocol generations after an in-place package
+                # upgrade; a stub reconnecting mid-session has no exec left and
+                # refuses that generation terminally rather than retrying it.
+                "fingerprint": code_fingerprint(),
+                # Capability advertisement: lets a new stub detect a
+                # new gateway and run the ensure_backend pre-flight. Absent on an
+                # old gateway, so the new stub skips the pre-flight (no 25s skew
+                # penalty) and falls back to the legacy lazy-spawn path.
+                #
+                # ``bridge_ping`` gates the stub's bridge-phase liveness monitor the
+                # same way. It must be negotiated rather than assumed: a daemon that
+                # outlived a package upgrade has no ``{"type": "ping"}`` handler, so
+                # the frame would fall through to the forward path and no pong would
+                # ever return — turning any call slower than the grace window into a
+                # forced degrade of a perfectly healthy pooled session.
+                "capabilities": list(REGISTERED_CAPABILITIES),
+            },
+        )
+        logger.info(
+            "registered stub_uuid=%s pool=%s",
+            stub_uuid,
+            pool_key.human_readable(),
+        )
+        # Accepting an identified stub is a permission decision; record it in the
+        # SEL alongside the denial path so the audit trail covers both outcomes.
+        facade._audit_peer_allowed(caller.session_key if caller else "", pool_key.human_readable())
 
-    # Warm-pool observation: tally this accepted register so the hottest
-    # PoolKeys can be prewarmed on the next startup. In-memory only here —
-    # O(1), no IO — so it never slows the handshake; persistence is batched
-    # by the flush sweeper. ``None`` when prewarming is disabled.
-    if hot_keys is not None:
-        hot_keys.record(register)
-        # Hit-rate metric: a warm backend already pooled for this key (from a
-        # prewarm or a prior chat) is a HIT; otherwise this register will fall
-        # through to a lazy spawn below — a MISS. ``get`` is a non-mutating
-        # lookup, so reading it here does not pin or alter the backend.
-        hot_keys.record_outcome(hit=await pool.get(pool_key) is not None)
+        # Warm-pool observation: tally this accepted register so the hottest
+        # PoolKeys can be prewarmed on the next startup. In-memory only here —
+        # O(1), no IO — so it never slows the handshake; persistence is batched
+        # by the flush sweeper. ``None`` when prewarming is disabled.
+        if hot_keys is not None:
+            hot_keys.record(register)
+            # Hit-rate metric: a warm backend already pooled for this key (from a
+            # prewarm or a prior chat) is a HIT; otherwise this register will fall
+            # through to a lazy spawn below — a MISS. ``get`` is a non-mutating
+            # lookup, so reading it here does not pin or alter the backend.
+            hot_keys.record_outcome(hit=await pool.get(pool_key) is not None)
+
+    except BaseException:
+        # No backend has been acquired yet. Undo only this registration's
+        # resources: releasing by UUID could reap an overlapping connection's
+        # private backend. Both discards are synchronous, even under cancellation.
+        _conn_index_discard(conn)
+        if _probe is not None:
+            _stub_probe_discard(_probe)
+        raise
 
     # Bridge phase — ensure any attach is undone even if we bail early.
     backend: Optional[Backend] = None
@@ -368,10 +705,42 @@ async def _handle_connection(
     # by ``_MAX_PENDING_FRAMES`` / ``_MAX_PENDING_BYTES``, since only the loop
     # below drains it and it cannot run while a wait is being served.
     pending: deque[bytes] = deque()
+    # Set when the agent-binding pickup below finds a private backend that was
+    # started with no declaring agent; consumed by the next forward.
+    restart_for_agent = False
     try:
+        # Inside the ``try``: whatever tracking raises, the teardown below
+        # still clears the claim index and the keepalive probe table.
+        session_describe.track_live_conn(
+            conn,
+            register,
+            private_backend=bool(exclusive_stub_uuid),
+            agent_name=stub_agent,
+        )
+        # The backend whose gone wake this connection already took.
+        woken: Optional[Backend] = None
         while True:
             try:
-                line = pending.popleft() if pending else await reader.readuntil(b"\n")
+                if pending:
+                    line = pending.popleft()
+                else:
+                    gone = (
+                        None
+                        if backend is None or backend is woken
+                        else _scope_hooks.gone_event(backend)
+                    )
+                    read = await _read_line_or_gone(reader, gone)
+                    if read is None:
+                        # The backend went while this stub had calls queued
+                        # behind another call: none reached the server, so they
+                        # go through the forward below, which respawns it.
+                        woken = backend
+                        if backend is not None:
+                            pending.extend(
+                                _frame_lines(_scope_hooks.take_resend(backend, stub_uuid))
+                            )
+                        continue
+                    line = read
             except asyncio.IncompleteReadError:
                 return
             except asyncio.LimitOverrunError:
@@ -402,10 +771,31 @@ async def _handle_connection(
                     except (OSError, ConnectionError):
                         return
                 continue
+            # A confining claim that landed after this stub registered (a
+            # warm-pool claim, or the owner's re-claim after a daemon restart):
+            # nothing more is forwarded for it. Asked again after every await
+            # below that can let such a claim land, before ``ready`` and before
+            # each forward.
+            if backend is None and _confined(conn):
+                await _attest_control_plane(conn, pool_key, resolver)
+            if _drop_if_confined(conn, backend):
+                return
             # Claim-push pickup: a concurrent ``claim`` connection may have
             # re-targeted this connection's identity via ``conn.caller``.
             # Sync per-frame so the very next forward carries the new caller.
             caller = conn.caller
+            # Agent-binding pickup: a binding that arrived after this stub
+            # registered (``control._apply_agent_binding`` refreshes
+            # ``conn.bound_agents``). A private backend started without the
+            # declaration is replaced before the next forward, so it starts
+            # again with the agent's declared env.
+            if not stub_agent and frame_agent and frame_agent in conn.bound_agents:
+                stub_agent = frame_agent
+                if conn.register is not None and "agent_name" in conn.register:
+                    conn.register["agent_name"] = stub_agent
+                if backend is not None:
+                    await _relabel_stub(backend, stub_uuid, stub_agent)
+                    restart_for_agent = bool(exclusive_stub_uuid)
             if msg.get("type") == "unregister":
                 logger.info("stub %s sent Unregister; closing", stub_uuid)
                 return
@@ -419,7 +809,7 @@ async def _handle_connection(
             # malformed key yields ``None`` from ``_caller_from_register`` and
             # is ignored, so a bad recaller can never clobber a good caller.
             if msg.get("type") == "recaller":
-                _apply_recaller(msg, conn, pool_key.human_readable())
+                await _apply_recaller(msg, conn, pool_key.human_readable(), writer)
                 continue
 
             # Bridge-phase liveness ping: the stub sends ``{"type": "ping"}``
@@ -459,6 +849,17 @@ async def _handle_connection(
                     async def _on_queued(position: Any) -> None:
                         await _write_json_line(writer, position.frame())
 
+                    # A private backend reads its agent's sidecar at spawn; wait
+                    # for a late binding before acquiring (see _await_declaring_agent).
+                    stub_agent = await _await_declaring_agent(
+                        frame_agent,
+                        stub_agent,
+                        conn,
+                        exclusive_stub_uuid,
+                        deadline,
+                        writer,
+                        server_name=pool_key.server_name,
+                    )
                     _acquire_t0 = time.monotonic()
                     try:
                         backend, _was_spawned = await _await_answering_pings(
@@ -474,6 +875,8 @@ async def _handle_connection(
                                 admission=admission,
                                 wait_deadline=deadline,
                                 on_queued=_on_queued if queue_aware else None,
+                                priority=start_priority,
+                                queue_session=_queue_session,
                             ),
                             stub_uuid=stub_uuid,
                         )
@@ -508,13 +911,43 @@ async def _handle_connection(
                     # OTEL metric: acquire-only duration (captured above, before
                     # attach_stub + create_task overhead).
                     _emit_backend_acquire_metric(_acquire_ms, warm=not _was_spawned)
+                if _drop_if_confined(conn, backend):
+                    return
                 await _write_json_line(writer, {"type": "ready"})
+                continue
+
+            # The stateless MCP era opens with ``server/discover`` instead of
+            # ``initialize``. A backend pipe serves the era of its FIRST
+            # request, and everything here (the init cache other stubs are
+            # answered from, the permit held until the first handshake, the
+            # handshake replay after a restart) is built on the handshake era.
+            # Forwarded, the probe left the permit held for the whole init
+            # deadline, and a probe that the client gave up on still locked
+            # the pipe, so its fallback ``initialize`` got -32022. Method not
+            # found is the answer every client treats as "use initialize".
+            if _is_era_probe(msg):
+                try:
+                    await _write_json_line(writer, _method_not_found(msg))
+                except (OSError, ConnectionError):
+                    return
                 continue
 
             # Lazy backend spawn on first forwarded message. The pool
             # dedups concurrent first-attaches so even if two stubs race
             # into this block at the same tick they share one backend.
             if backend is None:
+                _lazy_deadline = (
+                    None if admission is None else time.monotonic() + _LEGACY_SPAWN_WAIT_SECS
+                )
+                stub_agent = await _await_declaring_agent(
+                    frame_agent,
+                    stub_agent,
+                    conn,
+                    exclusive_stub_uuid,
+                    _lazy_deadline,
+                    writer,
+                    server_name=pool_key.server_name,
+                )
                 _lazy_t0 = time.monotonic()
                 try:
                     backend, _lazy_was_spawned = await _await_answering_pings(
@@ -533,6 +966,8 @@ async def _handle_connection(
                                 if admission is None
                                 else time.monotonic() + _LEGACY_SPAWN_WAIT_SECS
                             ),
+                            priority=start_priority,
+                            queue_session=_queue_session,
                         ),
                         stub_uuid=stub_uuid,
                     )
@@ -559,18 +994,65 @@ async def _handle_connection(
             # Stash the initialize frame so a transparent respawn can re-prime
             # a fresh backend without kiro-cli re-sending initialize.
             if msg.get("method") == "initialize":
+                # Counted here so the stub never builds a recorder; the first
+                # ``initialize`` on a reconnect Register is the replayed handshake.
+                if register.get("reconnect") is True and captured_init is None:
+                    emit_counter(MCP_RECONNECTS, {"pool": not exclusive_stub_uuid})
                 captured_init = dict(msg)
+                session_describe.track_initialize(conn, captured_init)
 
-            # ``caller`` itself stays tokenless for the life of the connection:
-            # the token is attached to a per-forward copy, decided against the
-            # backend that receives THIS frame. A respawn hands the tokenless
-            # base on and re-decides for the replacement.
-            forward_caller = _caller_for_backend(backend, caller, conn)
-
+            # Whether the frame forcing this iteration's replacement is the
+            # session's own ``initialize`` (a late agent binding replacing an
+            # agent-less backend). The replacement is primed from it, so its
+            # cached handshake -- not a retry error -- is what this frame returns.
+            agent_rebind_initialize = False
+            # Whether a BackendGone below is known to have come before this frame
+            # reached the backend: a precheck here, or a backend already dead
+            # when the forward starts (``forward_from_stub`` refuses it first).
+            # A write that failed may still have delivered the call.
+            unsent = True
             try:
+                if restart_for_agent:
+                    restart_for_agent = False
+                    agent_rebind_initialize = msg.get("method") == "initialize"
+                    raise BackendGone("its declaring agent was bound after it started")
+                if not bound_to_owner_port(backend):
+                    # The owner announced a new port after this connection
+                    # attached (``control._apply_owner_port``). The pool hands
+                    # this backend to no one else, but this connection still
+                    # holds it, and it dials the old port. Replaced through the
+                    # respawn below BEFORE the forward, so neither this frame
+                    # nor the caller block it would carry reaches a process
+                    # bound to a port that another process can now bind.
+                    raise _scope_hooks.gone_before_send(
+                        f"bound to owner port {backend.owner_port}, "
+                        f"which is now {facade._OWNER_PORT}"
+                    )
+                if _drop_if_confined(conn, backend):
+                    return
+                if _should_leave_unshareable(backend, stub_uuid, msg):
+                    # The server sent a request no single chat owns. This
+                    # session moves to a private backend between calls, so no
+                    # call in flight is lost; the request is replayed there.
+                    raise BackendGone(backend.unshareable_reason)
+                # ``caller`` itself stays tokenless for the life of the
+                # connection: the token is attached to a per-forward copy,
+                # decided against the backend that receives THIS frame. A
+                # respawn hands the tokenless base on and re-decides for the
+                # replacement.
+                forward_caller = _caller_for_backend(backend, caller, conn)
+                unsent = not getattr(backend, "is_alive", True)
                 await backend.forward_from_stub(
-                    stub_uuid, msg, caller=forward_caller, tenant_nonce=conn.tenant_nonce
+                    stub_uuid,
+                    msg,
+                    caller=forward_caller,
+                    tenant_nonce=conn.tenant_nonce,
+                    admitted=_admission(conn, backend),
                 )
+            except ForwardWithdrawn:
+                # Never written: confinement landed while the call waited.
+                _drop_if_confined(conn, backend)
+                return
             except BackendGone as exc:
                 # Transparent respawn: a shared backend dying must NOT brick
                 # this stub's transport (which would make kiro-cli mark the
@@ -579,24 +1061,41 @@ async def _handle_connection(
                 # handshake from the captured initialize, re-attach this stub,
                 # and fail ONLY this one in-flight request with a retryable
                 # error. The transport stays open, so the next call self-heals.
+                old = backend
+                if _scope_hooks.retired(old):
+                    # Retired for a chat that is not local: drained, so the pool
+                    # hands it to no one and its calls in flight finish there.
+                    await pool.drain_matching_to_bluegreen(lambda b: b is old)
                 try:
                     recovered = await _await_answering_pings(
                         reader,
                         writer,
                         pending,
-                        facade._respawn_backend_for_stub(
-                            pool,
-                            pool_key,
-                            resolver,
+                        _scope_hooks.after_own_calls(
+                            old,
                             stub_uuid,
-                            writer,
-                            captured_init,
-                            backend,
-                            inbox,
-                            writer_task,
-                            caller=caller,
-                            conn=conn,
-                            admission=admission,
+                            lambda: facade._respawn_backend_for_stub(
+                                pool,
+                                pool_key,
+                                resolver,
+                                stub_uuid,
+                                writer,
+                                captured_init,
+                                old,
+                                inbox,
+                                writer_task,
+                                caller=caller,
+                                conn=conn,
+                                admission=admission,
+                            ),
+                            pending,
+                            lambda frame: old.forward_from_stub(
+                                stub_uuid,
+                                frame,
+                                caller=_caller_for_backend(old, caller, conn),
+                                tenant_nonce=conn.tenant_nonce,
+                            ),
+                            lambda: _holds_answer_off_the_table(old, stub_uuid),
                         ),
                         stub_uuid=stub_uuid,
                     )
@@ -616,15 +1115,78 @@ async def _handle_connection(
                     # per-session exec rather than churn against a dead server.
                     await _write_json_line(writer, _jsonrpc_error(msg, f"backend gone: {exc}"))
                     return
-                backend, inbox, writer_task = recovered
-                # Fail only this in-flight request; kiro-cli retries it on the
-                # now-healthy transport. A duplicate error for this id from the
-                # dying backend's broadcast is harmless — clients dedupe by id.
-                if isinstance(msg, dict) and "method" in msg and msg.get("id") is not None:
+                # Calls the dead backend held for this stub while this frame
+                # was being handled run after it, on the replacement; one this
+                # frame cancels, or a cancel read during the respawn names, is
+                # dropped: none of them reached a server.
+                cancelled = _scope_hooks.cancelled_ids(pending)
+                held = [
+                    f
+                    for f in _scope_hooks.take_resend(backend, stub_uuid, msg)
+                    if not _scope_hooks.names_one_of(f.get("id"), cancelled)
+                ]
+                pending.extendleft(reversed(_frame_lines(held)))
+                replacement, inbox, writer_task = recovered
+                backend = replacement
+                # The respawn awaited; a confining frame may have landed. Asked
+                # before either forward to the replacement below.
+                if _drop_if_confined(conn, replacement):
+                    return
+                if agent_rebind_initialize:
+                    # This frame is the session's own ``initialize`` and the
+                    # replacement was primed from it (``prime_initialize`` left
+                    # it ``ready``), so answer it from the replacement's cached
+                    # handshake. A retry error here is read as terminal by the
+                    # stub's ``_replay_initialize`` (``stub_link.py``), which
+                    # would drop this MCP server for the whole session.
+                    forward_caller = _caller_for_backend(replacement, caller, conn)
+                    try:
+                        await replacement.forward_from_stub(
+                            stub_uuid,
+                            msg,
+                            caller=forward_caller,
+                            tenant_nonce=conn.tenant_nonce,
+                            admitted=_admission(conn, replacement),
+                        )
+                    except ForwardWithdrawn:
+                        _drop_if_confined(conn, replacement)
+                        return
+                    continue
+                # A request the old backend is known never to have received is
+                # sent to the replacement, so it runs exactly once: not every
+                # client retries an error reply (KAS shows it to the model). One
+                # whose write failed may have run there already, so it gets the
+                # retryable error, as does one whose replacement dies too. So
+                # does a ``ping``: it asks whether the backend it was talking to
+                # is still there, and that answer is no (the resource holder
+                # reports its gap from it). One cancelled while the replacement
+                # was made never ran, and a cancelled request is owed no reply.
+                is_request = isinstance(msg, dict) and "method" in msg and msg.get("id") is not None
+                unsent = unsent or _scope_hooks.never_sent(exc)
+                if is_request and unsent and _scope_hooks.names_one_of(msg.get("id"), cancelled):
+                    continue
+                if is_request and (not unsent or msg.get("method") == "ping"):
                     await _write_json_line(
                         writer,
                         _jsonrpc_error(msg, f"backend restarted mid-call, retry: {exc}"),
                     )
+                elif is_request:
+                    try:
+                        await replacement.forward_from_stub(
+                            stub_uuid,
+                            msg,
+                            caller=_caller_for_backend(replacement, caller, conn),
+                            tenant_nonce=conn.tenant_nonce,
+                            admitted=_admission(conn, replacement),
+                        )
+                    except ForwardWithdrawn:
+                        _drop_if_confined(conn, replacement)
+                        return
+                    except BackendGone as again:
+                        await _write_json_line(
+                            writer,
+                            _jsonrpc_error(msg, f"backend restarted mid-call, retry: {again}"),
+                        )
                 continue
             except Exception as exc:  # pragma: no cover — defensive
                 logger.exception("forward_from_stub failed for %s", stub_uuid)
@@ -632,6 +1194,37 @@ async def _handle_connection(
                 return
     finally:
         await _teardown_connection(conn, _probe, backend, writer_task, pool, stub_uuid)
+
+
+async def _read_line_or_gone(
+    reader: asyncio.StreamReader, gone: Optional[asyncio.Event]
+) -> Optional[bytes]:
+    """The stub's next line, or ``None`` once *gone* is set first.
+
+    Cancelling ``readuntil`` leaves a partial line in the reader's buffer, so
+    the next read gets it whole (as in ``_await_answering_pings``).
+    """
+    if gone is None:
+        return await reader.readuntil(b"\n")
+    if gone.is_set():
+        return None
+    read = asyncio.ensure_future(reader.readuntil(b"\n"))
+    wake = asyncio.ensure_future(gone.wait())
+    try:
+        await asyncio.wait({read, wake}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        wake.cancel()
+        if not read.done():
+            read.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await read
+    if read.cancelled():
+        return None
+    return read.result()
+
+
+def _frame_lines(frames: list[dict[str, Any]]) -> list[bytes]:
+    return [(json.dumps(f, separators=(",", ":")) + "\n").encode("utf-8") for f in frames]
 
 
 async def _teardown_connection(
@@ -650,6 +1243,7 @@ async def _teardown_connection(
     writer stops last.
     """
     _conn_index_discard(conn)
+    session_describe.forget_live_conn(conn)
     if probe is not None:
         _stub_probe_discard(probe)
     if backend is not None:

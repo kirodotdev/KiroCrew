@@ -8,12 +8,14 @@ Each function here whose first parameter is ``self`` is an ``AcpRuntime`` method
 binds it by name, so it reads and writes the runtime's own state on the instance, and a patch
 of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_bound_workspace_fd``, ``_child_pids``, ``_process``,
-``_process_instance``, ``_process_tree_confirmed_dead``, ``_scope_unit``,
-``_spawn_work_dir``.
+Instance fields written: ``_bound_workspace_fd``, ``_child_pids``, ``_descendant_rescan_task``,
+``_private_state_dir``, ``_process``, ``_process_instance``, ``_process_tree_confirmed_dead``,
+``_scope_unit``, ``_start_tree_scans``, ``_spawn_work_dir``, ``_unreaped_pids``, ``_windows_cleanup_receipt``.
 
-Instance fields read: ``_descendant_scan_lock``, ``_exit_watch_task``, ``_pid``,
-``_reader_task``, ``_spawn_start_token``, ``_start_time``, ``_stderr_task``, ``_work_dir``.
+Instance fields read: ``_KILL_TREE_WAIT_SECS``, ``_close_remote_workspace``, ``_descendant_scan_lock``,
+``_exit_watch_task``, ``_native_skill_projection``, ``_pid``, ``_reader_task``,
+``_rescan_descendants_later``, ``_spawn_skill_projection``, ``_spawn_start_token``,
+``_start_time``, ``_stderr_task``, ``_work_dir``, ``wait_tree_recorded``.
 """
 
 from __future__ import annotations
@@ -21,9 +23,9 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Awaitable, Callable
 
-from kiro_crew import platform_compat
+from kiro_crew import agent_scratch, platform_compat
 from kiro_crew.acp import runtime_process_tree
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _capture_child_records, _get_child_pids
 from kiro_crew.executors import subprocess_executor
@@ -39,12 +41,15 @@ from kiro_crew.session_pid import (
     _untrack_pid_if_dead,
     _untrack_root_by_identity,
     _untrack_session_pid,
+    end_session_leftovers,
+    find_session_leftovers,
     group_vouching_available,
     unregister_protected_pid,
 )
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
+    from kiro_crew.session_pid_rss import SessionLeftovers
 
 #: The runtime's logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.runtime")
@@ -70,6 +75,100 @@ def _escapee_is_still_ours(pid: int, record: ChildRecord) -> bool:
     return platform_compat.get_process_start_id(pid) == recorded
 
 
+async def _read_root_leftovers(pid: int, start_id: str) -> SessionLeftovers | None:
+    """Root *pid*'s session leftovers, or None unless the reading names *start_id*'s process."""
+    try:
+        leftovers = await asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(), find_session_leftovers, pid
+        )
+    except Exception:
+        logger.debug("session leftovers of root PID %d unreadable", pid, exc_info=True)
+        return None
+    if leftovers is None or leftovers.root_start != start_id or not leftovers.items:
+        return None
+    return leftovers
+
+
+async def _end_root_leftovers(pid: int, leftovers: SessionLeftovers) -> None:
+    """End the *leftovers* still in root *pid*'s session, once the root is gone."""
+    try:
+        ended = await asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(),
+            functools.partial(end_session_leftovers, pid, leftovers, only_if_root_gone=True),
+        )
+    except Exception:
+        logger.warning("Could not end the leftover processes of root PID %d", pid, exc_info=True)
+        return
+    if ended:
+        logger.warning(
+            "Runtime teardown: ended %d leftover process(es) of root PID %d's session "
+            "outside its tree: %s",
+            ended,
+            pid,
+            ", ".join(f"pid {item.pid} {item.name}" for item in leftovers.items),
+        )
+
+
+async def kill_ending_session_leftovers(
+    pid: int | None, start_id: str | None, kill: Callable[[], Awaitable[None]]
+) -> None:
+    """Run *kill*, then end what root *pid* left in its session outside its tree.
+
+    A job the agent's shell left running (started under ``set -m``, or by a shell
+    that ran in its own group) is reparented to init when its shell exits. No walk
+    from the root finds it and no signal to the root's group reaches it, but it
+    keeps the root's session id. So the session is read first, while the root is
+    alive and still *start_id*'s process, and what was read is ended through
+    ``end_session_leftovers`` once *kill* has returned or raised, which signals
+    nothing while the root is still that process. A cancel that lands in the read
+    still lets *kill* run, and then propagates unless *kill* raises. Linux only,
+    as the pinned terminator is; a *pid* of None (no live root) reads nothing.
+    """
+    leftovers: SessionLeftovers | None = None
+    cancel: asyncio.CancelledError | None = None
+    if platform_compat.IS_LINUX and pid is not None and start_id is not None:
+        try:
+            leftovers = await _read_root_leftovers(pid, start_id)
+        except asyncio.CancelledError as exc:
+            cancel = exc
+    try:
+        await kill()
+    finally:
+        if pid is not None and leftovers is not None:
+            await _end_root_leftovers(pid, leftovers)
+    if cancel is not None:
+        raise cancel
+
+
+def _release_stdin(process: asyncio.subprocess.Process) -> None:
+    """Close this gateway's write end of *process*'s stdin, discarding unsent bytes.
+
+    The kill's last word to a tree no signal reached. A root that exits before its
+    tree does -- the leader killed first, or a launcher that died under its agent --
+    leaves descendants holding the write ends of stdout and stderr, so asyncio's
+    transport never sees every pipe close, never finishes, and never closes stdin
+    either. The agent below then reads no EOF and outlives the session for as long
+    as the gateway runs. Where the leaderless group cannot be vouched
+    (``group_vouching_available`` is Linux-only), nothing else reaches it unless a
+    descendant was recorded before the root died, so on macOS this is the whole
+    teardown of a tree whose root died during the initialize handshake.
+
+    Signals nothing: only holders of the pipe's other end see the EOF, and those
+    are by construction this spawn's own tree. ``abort`` rather than ``close``,
+    because ``close`` waits for buffered bytes to drain into a reader that may
+    never read again, and the stdin pipe's transport rather than the subprocess
+    transport, whose ``close`` kills a root that is still running.
+    """
+    stdin = getattr(process, "stdin", None)
+    transport = getattr(stdin, "transport", None)
+    if transport is None or transport.is_closing():
+        return
+    try:
+        transport.abort()
+    except Exception:  # noqa: BLE001 - a teardown never fails on a pipe close
+        logger.debug("AcpRuntime kill: could not release the root's stdin", exc_info=True)
+
+
 def _prune_dead_descendants(saved: dict[int, ChildRecord]) -> list[int]:
     """Untrack the descendants that are gone; return the ones still alive.
 
@@ -92,6 +191,67 @@ def _prune_dead_descendants(saved: dict[int, ChildRecord]) -> list[int]:
                 "AcpRuntime: untracking descendant PIDs %s failed", list(dead), exc_info=True
             )
     return [pid for pid in saved if pid not in dead]
+
+
+#: How often a kill re-reads whether the group a root left behind has emptied.
+_GROUP_EXIT_POLL_SECS = 0.05
+
+
+async def _wait_for_group_exit(pgid: int, deadline: float) -> None:
+    """Wait until process group *pgid* has no member left, or until *deadline* (loop time).
+
+    The group of a root whose identity held at the SIGTERM and that exited inside
+    the kill's grace. The SIGTERM went to every member through the live root, so a
+    member still there is still stopping, or has exited and is not yet reaped by
+    the init it was reparented to. ``pgroup_exists`` counts both, which is the
+    reading the checks after the kill take, so the wait ends only once they would
+    agree that the group is gone. A root that exits between the identity read and
+    the signal leaves a group no SIGTERM reached; that costs the rest of the grace.
+
+    The root's number cannot be reissued while its group has a member. A number
+    the kernel reissues to a new group leader after the group emptied reads as
+    still there, which costs the rest of the grace and never a signal. Nothing is
+    signalled here either: a member still standing at *deadline* is left to the
+    survivor tracking that follows.
+
+    The probe runs on the loop, not on the subprocess executor: it is a signal-0
+    probe of the group (on macOS also the kernel's group listing) that cannot
+    block, and a hung tree walk holding that executor would otherwise hold the
+    probe, and the kill, past *deadline*.
+    """
+    loop = asyncio.get_running_loop()
+    while platform_compat.pgroup_exists(pgid):
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return
+        await asyncio.sleep(min(_GROUP_EXIT_POLL_SECS, remaining))
+
+
+def _untrack_killed_root(pid: int, start_token: str | None) -> None:
+    """Retire the killed root's PID-registry entry, by identity when it has one.
+
+    A synchronous unit so the caller can hand the whole thing to a worker
+    thread, the same way ``_prune_dead_descendants`` is: the untrack takes the
+    PID file's exclusive lock and rewrites it through ``atomic_write``, neither
+    of which may run on the event loop. ``unregister_protected_pid`` is
+    ``_PROTECTED_LOCK``-guarded, so it is safe on the worker thread too.
+
+    A recorded start token names the session line that is ours, so the retire
+    goes by identity; the bare line is removed only while the number is dead at
+    that moment -- never by number alone. A root whose identity could not be
+    read at spawn has no token to compare and keeps the prefix-matched untrack.
+    """
+    if start_token:
+        if not _untrack_root_by_identity(pid, start_token):
+            # No session line of ours to retire (spawn's append
+            # failed, or a successor already replaced it): the
+            # bare line still goes, but only while the number
+            # is dead -- never by number alone.
+            _untrack_pid_if_dead(pid)
+    else:
+        _untrack_pid(pid)
+        _untrack_session_pid(pid)
+    unregister_protected_pid(pid)
 
 
 async def _discard_bound_workspace(self: AcpRuntime) -> None:
@@ -161,9 +321,54 @@ async def refresh_process_tree(self: AcpRuntime) -> None:
     The snapshot otherwise runs only at spawn, create and resume, so a child
     a turn started is missing from the handle, and only a recorded member may
     vouch for a leaderless group (``process_identity._group_member_vouches``).
-    Same guarded pass as every other snapshot (:meth:`_snapshot_descendants`).
+    Same guarded pass as every other snapshot (:meth:`_snapshot_descendants`),
+    taken after any background pass still running has written its record.
     """
+    await self.wait_tree_recorded()
     await self._snapshot_descendants()
+
+
+def _record_tree_in_background(self: AcpRuntime, *, retry_when_empty: bool = False) -> None:
+    """Run a descendant pass beside a start or a turn's end, not in front of it.
+
+    A runtime's spawn, every session start on it (fresh or resumed), and every
+    turn on it fork processes the last pass could not see, so the tree is
+    walked again once the ``initialize`` handshake, ``session/new`` or
+    ``session/load`` has succeeded, and when a turn ends
+    (``process_identity.record_live_children_after_turn``).
+    The pass is the same guarded :meth:`_snapshot_descendants`, and its caller
+    does not wait for it, because a person's first prompt has no use for the
+    record. What does use it is a kill, so every path that signals by the
+    record or takes a kill handle from it waits for this pass first
+    (:meth:`wait_tree_recorded`): the runtime's own kill and the pre-teardown
+    refresh. The record is therefore the same identity data, written before
+    anything kills by it; a pass the kill's bound (``_KILL_TREE_WAIT_SECS``)
+    cuts short is cancelled, and the kill acts on the earlier record.
+
+    The pass swallows its own failures, so the task never ends in an
+    exception; a cancellation (loop shutdown) leaves the earlier record.
+    """
+    scans = getattr(self, "_start_tree_scans", None)
+    if scans is None:
+        scans = self._start_tree_scans = set()
+    task = asyncio.ensure_future(self._snapshot_descendants(retry_when_empty=retry_when_empty))
+    scans.add(task)
+    task.add_done_callback(scans.discard)
+
+
+async def wait_tree_recorded(self: AcpRuntime, timeout: float | None = None) -> bool:
+    """Return once every background descendant pass has finished.
+
+    Waits without cancelling: a caller cancelled while it waits leaves the
+    pass running, so the record still lands for the orphan sweep. With a
+    *timeout*, returns ``False`` when a pass is still running at its expiry,
+    and leaves that pass running; ``True`` otherwise.
+    """
+    pending = [t for t in getattr(self, "_start_tree_scans", ()) if not t.done()]
+    if not pending:
+        return True
+    _done, still = await asyncio.wait(pending, timeout=timeout)
+    return not still
 
 
 async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = False) -> None:
@@ -212,16 +417,34 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
     session start that called it -- the cost is a leak the sweep still
     reports, not a broken session -- but it logs at WARNING, because that
     report is then the only signal left. A CANCELLATION is not a failure and
-    is deliberately NOT swallowed: it reaches the caller's cleanup guard,
-    which owns the half-built runtime or session it must tear down.
+    is deliberately NOT swallowed: it reaches the awaiting caller (a refresh,
+    or the failed-start record before its kill), or ends a background pass.
 
-    POSIX-shaped: ``_get_child_pids`` short-circuits on Windows, where the
-    tree kill walks descendants itself through ``taskkill /T``.
+    Never waits for a tree to appear. *retry_when_empty* asks for one more
+    look when this pass sees no descendant, and that look runs as a task of
+    its own after ``_DESCENDANT_RESCAN_DELAY``, so the caller -- the spawn a
+    user is waiting on -- returns at once. The spawn asks because its root
+    has only just answered ``initialize`` and may fork a moment later; every
+    session start scans again, so one retry is enough.
+
+    On Windows the walk is ``platform_compat.attributed_descendants`` from the
+    root's spawn identity, every parent-child edge attributed by creation
+    order, so the rows a gateway that exits uncleanly leaves name the exact
+    processes the next one's orphan sweep may end. No retry is scheduled
+    there: only the POSIX walk waits (``runtime_process_tree.wait_for_descendants``).
     """
     pid = self._pid
-    if pid is None:
+    observes = runtime_process_tree.walk_observes_descendants()
+    if pid is None or not (observes or platform_compat.IS_WINDOWS):
         return
     try:
+        walk = (
+            _get_child_pids
+            if observes
+            else functools.partial(
+                platform_compat.attributed_descendants, root_token=self._start_time or ""
+            )
+        )
         async with self._descendant_scan_lock:
             # The root's own number can be reused too, and a walk from a
             # recycled root enumerates a stranger's whole tree, so the pass
@@ -232,7 +455,7 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 pid,
                 self._child_pids,
                 probes=runtime_process_tree.TreeProbes(
-                    walk=_get_child_pids,
+                    walk=walk,
                     capture=_capture_child_records,
                     start_id=platform_compat.get_process_start_id,
                     write=_replace_child_pids,
@@ -241,8 +464,14 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 root_holds=self._root_identity_holds,
                 replace=True,
                 keep_unwalked=_escapee_is_still_ours,
-                retry_delay=self._DESCENDANT_RESCAN_DELAY if retry_when_empty else None,
             )
+            if result.outcome == "empty" and retry_when_empty and observes:
+                pending = getattr(self, "_descendant_rescan_task", None)
+                if pending is None or pending.done():
+                    self._descendant_rescan_task = asyncio.ensure_future(
+                        self._rescan_descendants_later()
+                    )
+                return
             if result.outcome == "write_failed":
                 logger.warning(
                     "AcpRuntime: could not write the descendant PIDs of root %d -- "
@@ -266,6 +495,18 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
             pid,
             exc_info=True,
         )
+
+
+async def _rescan_descendants_later(self: AcpRuntime) -> None:
+    """The one more look a spawn asked for after its scan saw no descendant.
+
+    Runs as a task of its own, so nobody waits on the delay. It is an ordinary
+    pass once it wakes: serialized with the session-start scans, bracketed by
+    the root's identity (a root that died or was replaced meanwhile records
+    nothing), and silent on failure. ``_kill_inner`` cancels it.
+    """
+    if await runtime_process_tree.wait_for_descendants(self._DESCENDANT_RESCAN_DELAY):
+        await self._snapshot_descendants()
 
 
 async def _signal_tree(
@@ -442,15 +683,78 @@ async def kill(self: AcpRuntime, *, expected: bool = False, reason: str = "") ->
     *process*, not to this handle: releasing them under a runtime another
     lease is still using would strand a live agent on a deleted workspace,
     which is worse than the leak the kill was meant to prevent.
+
+    An admitted kill also ends what the root left in its session outside its tree
+    (:func:`kill_ending_session_leftovers`): a job the agent's shell left outside
+    the process group would otherwise outlive the chat that started it.
     """
     if not authorize_runtime_kill(self, reason=reason or "runtime kill", caller="AcpRuntime.kill"):
         return
-    self._process_tree_confirmed_dead = False
+    # A kill with no process left keeps the verdict the kill that reaped it wrote:
+    # resetting it here would read a tree confirmed dead earlier as unconfirmed.
+    if self._process is not None:
+        self._process_tree_confirmed_dead = False
+        self._unreaped_pids = ()
     try:
-        await self._kill_inner(expected=expected, reason=reason)
+        # Marked dead before the leftover read's await, as `_kill_inner` would at
+        # once: a turn that claims this runtime while its session is read is refused
+        # before it sends, not killed mid-turn. `_kill_inner`'s own call then returns.
+        self._mark_dead(f"killed ({reason})" if reason else "killed", expected=expected)
+        process = self._process
+        await kill_ending_session_leftovers(
+            process.pid if process is not None and process.returncode is None else None,
+            getattr(self, "_start_time", None),
+            functools.partial(self._kill_inner, expected=expected, reason=reason),
+        )
+        # The skill views the process ran on are its resources too: released
+        # once it is gone, like the direct client's, so this home's unused
+        # views are pruned now rather than at a next boot that a stopped and
+        # deleted home never has. Not after a raised kill (a Windows tree still
+        # draining keeps them). The objects stay: a frame still being drained
+        # may name one of their aliases.
+        for projection in (
+            getattr(self, "_spawn_skill_projection", None),
+            getattr(self, "_native_skill_projection", None),
+        ):
+            if projection is not None:
+                try:
+                    projection.release()
+                except Exception:
+                    logger.debug("skill projection release failed", exc_info=True)
+        # A Codex runtime's private SQLite home is mounted by this process alone, so a
+        # kill that confirmed the tree dead reclaims it now: the sweep's own checks for
+        # that one directory, with no idle wait. Every other ending leaves it to the sweep.
+        private_state = getattr(self, "_private_state_dir", None)
+        if private_state is not None and self._process_tree_confirmed_dead:
+            try:
+                await asyncio.to_thread(agent_scratch.sweep_dead_scratch, only=private_state.name)
+            except Exception:
+                logger.debug("private-state reclaim at kill failed", exc_info=True)
+            self._private_state_dir = None
     finally:
         self._discard_sandbox_cleanup()
         await self._discard_bound_workspace()
+        await self._close_remote_workspace()
+        await _end_remaining_session_states(self)
+
+
+async def _end_remaining_session_states(runtime: AcpRuntime) -> None:
+    """Release what each session still registered had prepared (its settings seed).
+
+    The process is gone, so its sessions are too; a session no teardown reached
+    would otherwise leave its prepared state behind. ``end_session`` runs once per
+    state and sends nothing. Never raises.
+    """
+    states = getattr(runtime, "_session_harness_states", None)
+    if not states:
+        return
+    held = list(states.values())
+    states.clear()
+    for state in held:
+        try:
+            await asyncio.shield(runtime._harness.end_session(state))
+        except BaseException:  # noqa: BLE001 - a kill's cleanup must finish
+            logger.debug("releasing a session's harness state at kill failed", exc_info=True)
 
 
 async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str = "") -> None:
@@ -492,6 +796,35 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         except (asyncio.CancelledError, Exception):
             pass
 
+    # A background pass still running is waited for: its record is what the
+    # signals below and the survivor retention after them act on, and the root
+    # is not signalled until it is written. Waited for first, because a pass
+    # that sees no descendant schedules the deferred rescan cancelled next.
+    # Bounded: a pass still running at the bound (a hung walk) is cancelled,
+    # and the kill acts on the record the earlier passes wrote, the same as a
+    # kill that ran before the pass started.
+    if not await self.wait_tree_recorded(timeout=self._KILL_TREE_WAIT_SECS):
+        logger.warning(
+            "AcpRuntime: a descendant pass was still running after %.1fs "
+            "-- killing on the earlier record",
+            self._KILL_TREE_WAIT_SECS,
+        )
+        stuck = [t for t in getattr(self, "_start_tree_scans", ()) if not t.done()]
+        for task in stuck:
+            task.cancel()
+        await asyncio.gather(*stuck, return_exceptions=True)
+    # A deferred descendant scan must not change this runtime's record under the
+    # kill. A file write it already handed to the executor still lands, as one
+    # from a cancelled session-start scan does: those lines stay for the orphan
+    # sweep, which acts on each by its recorded identity.
+    rescan_task = getattr(self, "_descendant_rescan_task", None)
+    if rescan_task is not None and not rescan_task.done():
+        rescan_task.cancel()
+        try:
+            await rescan_task
+        except (asyncio.CancelledError, Exception):
+            pass
+
     if self._process and platform_compat.IS_WINDOWS:
         # The Windows completion of the same teardown ``_signal_tree`` drives
         # on POSIX, and it runs INSTEAD of that ladder rather than inside it.
@@ -518,6 +851,8 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
             # cleanup sweep resumes this drain. One line, because a traceback
             # here reads as the crash and buries the failure that asked for
             # this kill. Still raised, so the caller retains.
+            # The receipt the sweep retires once drained: a close retry's evidence.
+            self._windows_cleanup_receipt = getattr(process, "_windows_cleanup_state", None)
             logger.warning(
                 "AcpRuntime Windows tree for PID %s did not finish one bounded drain "
                 "pass (%d member(s) pending cleanup); its handles stay pinned and the "
@@ -541,6 +876,7 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # the placeholder true for a tree it could not confirm.
         self._note_reaped_after_kill(process.returncode)
         self._process_tree_confirmed_dead = process.returncode is not None
+        self._unreaped_pids = ()
         self._process = None
         self._process_instance = ""
         self._scope_unit = ""
@@ -561,6 +897,11 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # Read before the kill clears it: the group fallback needs the
         # incarnation this process was spawned as, not the empty successor.
         instance = self._process_instance
+        # Read before the signal too: while the root's identity holds, the
+        # SIGTERM goes through it to its whole group, and only that group is
+        # waited out below.
+        root_held = self._root_identity() == "holds"
+        grace_ends = asyncio.get_running_loop().time() + self._KILL_TERM_TIMEOUT
         orphaned_group = await self._signal_tree(pid, platform_compat.SIGTERM, instance=instance)
         escalated = False
         try:
@@ -604,6 +945,17 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                 await asyncio.shield(escalate())
                 raise
             await escalate()
+        elif root_held and not escalated:
+            # The root went down inside the grace, but its group need not have:
+            # the sandbox launcher dies on the SIGTERM at once, and the agent it
+            # forked into the same group closes the root's pipes as it exits, so
+            # wait() returns while that agent is still exiting or not yet
+            # reaped. Pruning now would retain it as a survivor, and a reset's
+            # survivor check would force-kill a process the SIGTERM already ended.
+            await _wait_for_group_exit(pid, grace_ends)
+        # Before the handle is dropped, whatever the ladder reached: see
+        # _release_stdin for the tree this is the whole teardown of.
+        _release_stdin(self._process)
         # Before the handle is dropped: the death line above was
         # written pre-signal and says returncode=<not reaped>.
         root_confirmed_dead = self._process.returncode is not None
@@ -630,29 +982,16 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
 
             # Untrack the PID so the orphan sweep doesn't chase a dead entry
             # (mirrors AcpClient._reset_state). Best-effort — a leftover entry
-            # is only pruned lazily otherwise.
+            # is only pruned lazily otherwise. _untrack_killed_root retires it
+            # by identity when a start token names the line that is ours.
             #
-            # By IDENTITY, the same way an observed death retires. The reap
-            # above proved THIS process dead, not that its number is still
-            # ours: the kernel can hand the number to a root this gateway
-            # spawns next before this line runs, and a prefix-matched untrack
-            # would then take the successor's lines with it. The recorded
-            # start token names the line that is ours; the bare line is
-            # removed only while the number is dead at that moment. A root
-            # whose identity could not be read at spawn has no token to
-            # compare, so it keeps the prefix-matched untrack it always had.
+            # Run off the loop: the untrack takes the PID file's exclusive lock
+            # and rewrites it through atomic_write, a syscall that blocks the
+            # event loop (and so the wait_for timeout that bounds this kill)
+            # on a slow disk. Hand it to a worker thread, the same way
+            # _prune_dead_descendants below is.
             try:
-                if self._spawn_start_token:
-                    if not _untrack_root_by_identity(pid, self._spawn_start_token):
-                        # No session line of ours to retire (spawn's append
-                        # failed, or a successor already replaced it): the
-                        # bare line still goes, but only while the number
-                        # is dead -- never by number alone.
-                        _untrack_pid_if_dead(pid)
-                else:
-                    _untrack_pid(pid)
-                    _untrack_session_pid(pid)
-                unregister_protected_pid(pid)
+                await asyncio.to_thread(_untrack_killed_root, pid, self._spawn_start_token)
             except Exception:
                 logger.debug("AcpRuntime: PID untracking failed for %s", pid, exc_info=True)
 
@@ -672,3 +1011,5 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                     survivors,
                 )
         self._process_tree_confirmed_dead = root_confirmed_dead and not survivors
+        # What a later evict re-checks: the PIDs this kill could not show gone.
+        self._unreaped_pids = tuple(survivors) + ((pid,) if not root_confirmed_dead else ())

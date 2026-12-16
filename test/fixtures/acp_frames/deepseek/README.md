@@ -1,7 +1,10 @@
 # DeepSeek Harness frame corpus
 
-Seven files, all live. Read `../README.md` first for what a fixture is and what
-the corpus does and does not prove.
+Eight files, all live, every one off dsh 0.2.2-rc.5, the Real Adapter Contract
+lane's pin. The ACP bridge answers `initialize` as 0.0.1 on every release, so each
+header's `agent_version` names both, `0.0.1 (dsh 0.2.2-rc.5)`, and
+`test/test_real_adapter_fixture_pins.py` holds it to the pin. Read `../README.md`
+first for what a fixture is and what the corpus does and does not prove.
 
 | File | Provenance | Frame classes it carries |
 |---|---|---|
@@ -11,7 +14,8 @@ the corpus does and does not prove.
 | `mcp-stdio-rollback-live.jsonl` | live | the same mount with an unstartable command: `session/new` fails WHOLE and names the server |
 | `permission-request-live.jsonl` | live | `tool_call`, the `session/request_permission` the harness sends with Kiro Crew's gate plugin composed, and the `tool_call_update` through `completed` |
 | `tool-call-id-reuse-live.jsonl` | live | the SAME `toolCallId` (`call_0`) across two consecutive turns of one session: `tool_call`, `session/request_permission` and a terminal `tool_call_update` for each, with the first turn's `session/prompt` result between them |
-| `side-read-only-live.jsonl` | live | six calls in one turn with Kiro Crew's gate plugin composed (dsh 0.2.0-rc.2): `read`, `grep`, `glob`, `write`, `bash` and an unknown `mcp__probe__read`, each a `tool_call` naming the tool in `title`, the `session/request_permission` it raised, and its terminal `tool_call_update` (the three reads `completed` on allow-once, the rest `failed` on reject-once). The evidence `ACP_BACKENDS_SIDE_READONLY` admits deepseek on |
+| `side-read-only-live.jsonl` | live | six calls in one turn with Kiro Crew's gate plugin composed (dsh 0.2.2-rc.5): `read`, `grep`, `glob`, `write`, `bash` and an unknown `mcp__probe__read`, each a `tool_call` naming the tool in `title`, the `session/request_permission` it raised, and its terminal `tool_call_update` (the three reads `completed` on allow-once, the rest `failed` on reject-once). The evidence `ACP_BACKENDS_SIDE_READONLY` admits deepseek on |
+| `crew-oauth-bridge-args-live.jsonl` | live | dsh 0.2.2-rc.5 with Crew's gate composed: an MCP `tool_call` titled `mcp__probe__lookup` whose `rawInput` equals the arguments the stub server received, and the `session/request_permission` naming only its call id; the evidence deepseek joins `ACP_BACKENDS_CREW_OAUTH_BRIDGE` on |
 
 ## What the MCP mount captures establish
 
@@ -55,9 +59,9 @@ mcp-client(kirocrew-core): initial connection or tool synchronization failed
 It does **not** drop the offending element the way codex-acp does. So one pooled
 broker stub that cannot start costs a whole session here.
 
-Captured off `dsh --profile acp` 0.0.1, driving a model served locally so no
-provider credential was involved. Agent-to-client lines are verbatim except where
-a `_meta.note` says a field was pruned.
+Captured off `dsh --profile acp` 0.2.2-rc.5 (bridge 0.0.1), driving a model
+served locally so no provider credential was involved. Agent-to-client lines are
+verbatim except where a `_meta.note` says a field was pruned.
 
 ## What the `session/load` rejection establishes
 
@@ -153,10 +157,10 @@ is reached when the MODEL asks to escalate past the sandbox, not once per tool
 call. An in-policy action runs silently and an out-of-policy one is denied by the
 sandbox itself, with the denial in the tool result and a `status` of `completed`.
 
-One thing this fixture does *not* pin. It was observed on the ACP bridge
-reporting `agentInfo.version` 0.0.1, and nothing in this repository pins per-call
-emission across upgrades the way the load-marker read-back pins that the plugin
-loaded -- `agent-host-contract.md` records the version.
+One thing this fixture does *not* pin. It was observed on dsh 0.2.2-rc.5 (bridge
+0.0.1). A dsh bump reds the fixture pin test until it is re-captured, but nothing
+pins per-call emission between captures the way the load-marker read-back pins
+that the plugin loaded.
 
 ## What the id-reuse capture establishes
 
@@ -185,12 +189,13 @@ consuming at the terminal frame drops nothing a live call still needs.
 ## What was pruned, and by what
 
 A live frame is host data until proved otherwise, so each frame was rebuilt field
-by field rather than copied, and three things were pruned:
+by field rather than copied, and these things are pruned:
 
-- the `session/list` summaries, each of which carried the recording host's
-  absolute working directory;
-- the `session/new` config options in `turn-live.jsonl`, which named the local
-  provider route configured for the credential-free turn;
+- the `session/list` summaries, each of which carries the recording host's
+  absolute working directory (the 0.2.2-rc.5 handshake's list came back empty,
+  its session having taken no turn, so there was none to prune);
+- the `session/new` config options in `turn-live.jsonl` and
+  `mcp-stdio-mount-live.jsonl`, whose results keep only the `sessionId`;
 - the model catalog in `handshake-live.jsonl`, cut to one model option and one
   effort level -- a catalog is an inventory, and a corpus pins frame shapes.
 
@@ -199,14 +204,13 @@ Session ids, and the per-message `messageId` the harness mints on every
 deliberately not uuid-shaped: `scripts/check_acp_frame_host_data.py` reads any
 uuid in a frame as a run id the recording host leaked, and a synthetic value that
 looks like one cannot be told apart from one. The one path the model probed
-outside its working directory in `turn-live.jsonl` was an absolute scratch path
-on the recording host and is replaced with a relative placeholder that still lies
-outside the working directory. Every reduction is named in the file's own
-`_meta.note`.
+outside its working directory in `turn-live.jsonl` is a relative one, so that
+frame carries no path of the recording host; the work dir in the
+`side-read-only-live.jsonl` read result reads `/work`. Every reduction is named in
+the file's own `_meta.note`.
 
-The prune is enforced rather than remembered: the build script sweeps the written
-files against host-marker patterns -- the recording username, `/home/`, the
-scratch run id, the local provider and model names, the catalog entries that
-were cut, and every pattern the repository's own host-data gate names -- and
-refuses to finish if any survives. Re-record through that sweep
-rather than by hand.
+The prune is checked rather than remembered: the written files were swept for
+the recording username and host name, `/home/`, the scratch and run paths, the
+model stub's port, any IP address or uuid, and the catalog entries that were cut,
+and `scripts/check_acp_frame_host_data.py` passes over the whole corpus.
+Re-record through such a sweep rather than by hand.

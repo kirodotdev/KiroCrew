@@ -20,8 +20,13 @@ from typing import Dict, Mapping, Optional, Protocol, Tuple, runtime_checkable
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance_parts.matching import (
     _DEFAULT_MATCHER,
+    _DENY_MATCHERS,
     _MATCHERS,
     _ORDINAL_SCALES,
+    _WINDOWS_PATHS,
+    _expand,
+    _Marker,
+    _path_allowed,
     _url_host,
 )
 
@@ -159,6 +164,10 @@ class ScopedRuleset:
                 "(Rule 1: allow beats deny); put hard bounds in policy, not a profile deny",
                 len(deny),
             )
+        # Only the list the engine reads: ``permits`` never consults ``allow``
+        # in deny mode, and an allow-mode ``deny`` is already reported above.
+        listed, live = ("allow", allow) if mode == MODE_ALLOW else ("deny", deny)
+        effect = "refuses" if mode == MODE_ALLOW else "permits"
         # The ``host`` matcher tests an EXTRACTED host (``_url_host``), never the
         # URL an operator fetched, so an entry carrying a character no host can
         # contain never matches any item.  Warn rather than raise: a dead deny
@@ -167,10 +176,6 @@ class ScopedRuleset:
         # outright would instead turn one stale entry into a boot failure on
         # upgrade for a policy that loads today.
         if matcher == "host":
-            # Only the list the engine reads: ``permits`` never consults ``allow``
-            # in deny mode, and an allow-mode ``deny`` is already reported above.
-            listed, live = ("allow", allow) if mode == MODE_ALLOW else ("deny", deny)
-            effect = "refuses" if mode == MODE_ALLOW else "permits"
             for index, pattern in enumerate(live):
                 # Each reason is a character or shape a host cannot carry, read off the
                 # pattern itself.  Round-tripping ``_url_host`` is no test: it cuts a
@@ -207,19 +212,44 @@ class ScopedRuleset:
                 )
                 args: Tuple[object, ...] = (scope, listed, index, why, effect)
                 logger.warning(reason, *args)
+        # A Windows gateway gives every local item a drive (``_norm_item`` runs
+        # ``abspath``) and never normalizes a pattern, so an entry rooted by one
+        # separator (``/data/**``) meets no path on a drive letter.  It can still
+        # meet a share (``/**`` against ``\\server\share\x``) or a remote-workspace
+        # path, so the warning says what it misses, not that it is dead.
+        if matcher == "path" and _WINDOWS_PATHS:
+            for index, pattern in enumerate(live):
+                expanded = _expand(pattern)
+                if expanded[:1] not in ("/", "\\") or expanded[1:2] in ("/", "\\"):
+                    continue
+                logger.warning(
+                    "scope %r uses matcher=path and %s[%d] is rooted without a drive, so "
+                    "on this Windows gateway it meets no path on a drive letter (only a "
+                    "share or a remote-workspace path), and the scope %s the local path "
+                    "it names",
+                    scope,
+                    listed,
+                    index,
+                    effect,
+                )
         return ScopedRuleset(mode=mode, allow=allow, deny=deny, matcher=matcher)
 
     def permits(self, item: str) -> Decision:
         """Rule 1 — within a single level."""
         match = _MATCHERS[self.matcher]
         if self.mode == MODE_ALLOW:
-            ok = any(match(item, pat) for pat in self.allow)
-            return Decision(
-                ok,
-                f"{item!r} {'in' if ok else 'not in'} allow-set",
-                rule="rule1-allow",
-            )
+            if self.matcher == "path":
+                # Every reading of a Windows ``%VAR%`` item must be covered.
+                ok = _path_allowed(item, self.allow)
+            else:
+                ok = any(match(item, pat) for pat in self.allow)
+            reason = f"{item!r} {'in' if ok else 'not in'} allow-set"
+            if not ok and isinstance(item, _Marker):
+                # A marker names no real target, so its own refusal says why.
+                reason = item.refusal
+            return Decision(ok, reason, rule="rule1-allow")
         # deny mode: permitted unless explicitly denied.
+        match = _DENY_MATCHERS.get(self.matcher, match)
         hit = next((pat for pat in self.deny if match(item, pat)), None)
         if hit is not None:
             return Decision(
@@ -391,6 +421,75 @@ class OrdinalControl:
         return self.rank() >= ceiling.rank()
 
 
+def _unmatchable_glob(glob: str) -> str:
+    """Why a host glob can match no reading, or ``""`` when it might.
+
+    A character check only: a reading holds only a URL host's characters
+    (``matching._PLAIN_HOST_RE``), so a glob holding a ``[`` class, ``@``, ``/``,
+    ``\\``, whitespace, a zone, or a ``:`` outside a hex IPv6 glob can never match. How an IP glob spells its
+    numbers is not checked: it matches canonical readings as written (an
+    alternate numeric spelling is tracked in the deferral issue for these lists).
+    """
+    import re
+
+    from kiro_crew.platform.governance_parts.matching import _PLAIN_HOST_RE
+
+    if "[" in glob:
+        return "uses a [ ] character class; host lists take * and ? only"
+    body = glob.replace("*", "").replace("?", "")
+    if ":" in body and not re.fullmatch(r"[0-9a-f:]*", body):
+        return "is not an IPv6 glob in canonical form (hex groups only, no zone or port)"
+    if body and not _PLAIN_HOST_RE.fullmatch(body):
+        return "has a character no host reading holds ('@', '/', a backslash or a space)"
+    return ""
+
+
+def _refuse_unmatchable_host_entries(scope_name: str, ruleset: "ScopedRuleset") -> None:
+    """Refuse a ``host`` entry in a capability's list that no host reading can match.
+
+    A capability's ``host`` lists are asked about hosts as clients send them
+    (``matching.url_policy_hosts``): ASCII, no root dot, an IP literal in canonical
+    form. An exact entry in another spelling would match nothing, so a deny would
+    refuse nothing and an allow would admit nothing, silently. It fails to load
+    instead, and the message says which form to write. A glob gets a character
+    check only (``_unmatchable_glob``); how it spells IP numbers is not checked.
+    Top-level ``network.egress`` keeps its
+    own parsing; this applies only to lists inside a capability.
+    """
+    from kiro_crew.platform.governance_parts.matching import _PLAIN_HOST_RE, _canonical_ip
+
+    for listed, entries in (("allow", ruleset.allow), ("deny", ruleset.deny)):
+        for index, raw in enumerate(entries):
+            entry = raw.strip()
+            spelled = entry.lower()
+            why = ""
+            if not entry.isascii():
+                why = "is not ASCII; write the name in its xn-- (IDNA) form"
+            elif entry.endswith("."):
+                why = "ends in a root dot; write it without the dot"
+            elif entry.startswith("[") and ":" in entry:
+                why = "is a bracketed IPv6 literal; write the address without brackets"
+            elif any(c in entry for c in "*?["):
+                why = _unmatchable_glob(spelled)
+            else:
+                # Exactly the form a host is asked in, or the entry can never match.
+                ip = _canonical_ip(spelled)
+                if ip:
+                    asked = ip.split("%", 1)[0]
+                    if asked != spelled:
+                        why = f"is an IP literal not in the form hosts are asked in; write {asked}"
+                elif ":" in spelled or not _PLAIN_HOST_RE.fullmatch(spelled):
+                    why = (
+                        "is not a host as clients send it "
+                        "(brackets, a zone, a port, '/', '@', a backslash or a space)"
+                    )
+            if why:
+                # The position, never the value: an entry can be a pasted URL.
+                raise PlatformCompositionError(
+                    f"capability scope {scope_name!r} {listed}[{index}] {why}"
+                )
+
+
 # ──────────────────────────────────────────────────────────────────────────
 # Archetype 3 — CapabilityGate
 # ──────────────────────────────────────────────────────────────────────────
@@ -418,11 +517,23 @@ class CapabilityGate:
         if not isinstance(raw_scopes, dict):
             raise PlatformCompositionError("CapabilityGate.scopes must be an object")
         matchers = scope_matchers or {}
+        for k, v in raw_scopes.items():
+            # A declared list in the wrong shape would otherwise be dropped below,
+            # leaving the capability with no bound on that list at all.
+            if str(k) in matchers and not isinstance(v, dict):
+                raise PlatformCompositionError(
+                    f"CapabilityGate.scopes.{k} must be an object such as "
+                    '{"mode": "allow", "allow": [...]}, '
+                    f"got {type(v).__name__}"
+                )
         scopes: Dict[str, RulesetLike] = {
             str(k): ScopedRuleset.from_dict(v, matcher=matchers.get(str(k), _DEFAULT_MATCHER))
             for k, v in raw_scopes.items()
             if isinstance(v, dict)
         }
+        for name, ruleset in scopes.items():
+            if isinstance(ruleset, ScopedRuleset) and ruleset.matcher == "host":
+                _refuse_unmatchable_host_entries(name, ruleset)
         if "enabled" not in d:
             enabled_flag = default_enabled
         else:

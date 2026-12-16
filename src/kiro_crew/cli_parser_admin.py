@@ -2,7 +2,7 @@
 ``Develop Kiro Crew itself`` commands.
 
 One registrar per command of those ``cli_help.COMMAND_GROUPS`` sections: secrets,
-security, file-delivery, policy, telemetry, cloud, tailnet, snapshot, restore, pod and
+security, policy, telemetry, cloud, crew-bundle, tailnet, snapshot, restore, pod and
 eval (``bench``, ``perf`` and ``desktop`` register from their own modules).
 ``kiro_crew.cli.main`` builds the top-level parser and calls every registrar in the command
 line's registration order, so a new command of these sections gets a registrar here and a
@@ -18,8 +18,10 @@ from __future__ import annotations
 import argparse
 from typing import TYPE_CHECKING
 
-from kiro_crew import cli_help
+from kiro_crew import cli_help, platform_compat
+from kiro_crew.cli_arg_types import positive_int
 from kiro_crew.cli_cloud import add_size_choices as _cloud_size_choices
+from kiro_crew.sel_filter import FIELD_KEYS
 
 if TYPE_CHECKING:
     _Commands = argparse._SubParsersAction[argparse.ArgumentParser]
@@ -77,6 +79,18 @@ def register_snapshot_parser(sub: _Commands) -> None:
         ),
     )
 
+    snap_parser.add_argument(
+        "--max-archive-gib",
+        type=int,
+        default=None,
+        dest="max_archive_gib",
+        help=(
+            "Set the bound on a bundle's uncompressed content in GiB (default 4, at most "
+            "1024) for this run only. A bundle written past the default restores with a "
+            "--max-archive-gib at least as large on restore."
+        ),
+    )
+
     # Retired, and defined only so it fails with a pointer instead of a bare argparse
     # error. Dropping it entirely would still fail loudly ("unrecognized arguments"), but
     # an operator whose muscle memory or old cron line still says `--to s3://bucket/prefix`
@@ -90,7 +104,10 @@ def register_restore_parser(sub: _Commands) -> None:
     rest_parser.add_argument(
         "--mode",
         choices=("replace", "merge"),
-        help="replace = overwrite existing state, merge = keep it and add (default: auto-detect)",
+        help=(
+            "replace = overwrite existing state, merge = keep it and add; "
+            "asked on a terminal when omitted, refused off a terminal"
+        ),
     )
     rest_parser.add_argument(
         "--dry-run", action="store_true", help="Preview what would be restored, write nothing"
@@ -112,6 +129,31 @@ def register_restore_parser(sub: _Commands) -> None:
             "rather than run with a destination an ancestor swap could redirect."
         ),
     )
+    rest_parser.add_argument(
+        "--max-archive-gib",
+        type=int,
+        default=None,
+        dest="max_archive_gib",
+        help=(
+            "Set the bound on a bundle's uncompressed content in GiB (default 4, at most "
+            "1024) for this run only. A bundle written past the default restores with a "
+            "--max-archive-gib at least as large on restore."
+        ),
+    )
+
+
+class _StoreGiven(argparse.Action):
+    """Store the value and note that the flag was typed."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        setattr(namespace, self.dest, values)
+        namespace.limit_given = True
 
 
 def register_security_parser(sub: _Commands) -> None:
@@ -120,8 +162,25 @@ def register_security_parser(sub: _Commands) -> None:
     sec_sub = sec_parser.add_subparsers(dest="sec_action")
     sec_sub.add_parser("audit", help="Scan conversation history for suspicious tool usage")
     sec_sub.add_parser("deny-list", help="Show active deny patterns")
+    ports_parser = sec_sub.add_parser(
+        "ssh-ports",
+        help="List the loopback ports that are tunnels to other machines (owner only)",
+    )
+    ports_sub = ports_parser.add_subparsers(dest="ssh_ports_action")
+    ports_sub.add_parser("list", help="Show the listed ports")
+    for _verb, _what in (("add", "List"), ("remove", "Stop listing")):
+        _p = ports_sub.add_parser(_verb, help=f"{_what} a loopback tunnel port")
+        _p.add_argument("port", help="Port number, 1-65535, not 22")
     sel_parser = sec_sub.add_parser("events", help="Show recent security event log entries")
-    sel_parser.add_argument("-n", "--limit", type=int, default=20, help="Number of entries")
+    sel_parser.add_argument(
+        "-n",
+        "--limit",
+        type=positive_int,
+        default=20,
+        action=_StoreGiven,
+        help="Number of entries (default: 20; an export holds every match unless -n is given)",
+    )
+    sel_parser.set_defaults(limit_given=False)
     # A count alone cannot express "what happened around 14:05" — on a busy log
     # 6000 entries reach only 15 minutes back, so answering a question about a
     # two-hour-old event means pulling ~90k entries and filtering by hand.
@@ -132,7 +191,36 @@ def register_security_parser(sub: _Commands) -> None:
     )
     sel_parser.add_argument("--since", default="", help=f"Only entries at or after {_time_help}")
     sel_parser.add_argument("--until", default="", help=f"Only entries before {_time_help}")
+    # Each filter keeps a row only when its own field equals the value exactly.
+    for _name, _key in FIELD_KEYS.items():
+        _field = _key.replace("_", " ")
+        sel_parser.add_argument(
+            f"--{_name}", default="", help=f"Only entries whose {_field} is this"
+        )
+    sel_parser.add_argument(
+        "--format",
+        default="text",
+        help="text (default), jsonl or csv; jsonl and csv write every matching entry, oldest first",
+    )
+    sel_parser.add_argument(
+        "--out",
+        default="",
+        help="Write a jsonl or csv export to this new file, with FILE.manifest.json beside it",
+    )
+    sel_parser.add_argument(
+        "--by-type",
+        action="store_true",
+        help=(
+            "Print the count and stored bytes of each event type in the window "
+            "instead of the events"
+        ),
+    )
     sec_sub.add_parser("verify", help="Verify security event log HMAC integrity")
+    report = sec_sub.add_parser(
+        "report", help="Write one evidence file of the security facts; changes no security setting"
+    )
+    help_text = "Write the report to FILE (owner-only; never overwrites), else print it"
+    report.add_argument("--out", metavar="FILE", help=help_text)
 
 
 def register_eval_parser(sub: _Commands, _jail_opts: argparse.ArgumentParser) -> None:
@@ -144,7 +232,13 @@ def register_eval_parser(sub: _Commands, _jail_opts: argparse.ArgumentParser) ->
 Examples:
   kirocrew eval                         # smoke test (~30s)
   kirocrew eval memory_recall_basic     # specific scenario
+  kirocrew eval capture chat-3-1700000000   # save a recorded chat as a scenario in ./evals/
   kirocrew eval --all                   # all scenarios (slow)
+  kirocrew eval --dir ./evals           # your own scenario files (.json, .yaml, .yml)
+  kirocrew eval --file ./evals/a.yaml --agent reviewer --model my-model-id --repeat 3
+  kirocrew eval --dir ./evals --baseline eval_results/main.json --max-drop 0.05 --junit eval.xml
+  kirocrew eval run --suite tasks --check   # each case fails on its base, passes on its reference
+  kirocrew eval run --suite tasks --tier simple --harness crew-chat,claude-code --eval-home /srv/eval
 """,
         formatter_class=_fmt,
         parents=[_jail_opts],
@@ -153,12 +247,125 @@ Examples:
         "scenarios",
         nargs="*",
         default=[],
-        help="Scenario names to run (without extension). Default: smoke_test",
+        help="Scenario names to run (without extension). Default: smoke_test. "
+        "'capture KEY' saves the recorded chat KEY as a scenario file instead",
     )
     eval_parser.add_argument(
         "--all", action="store_true", dest="all_scenarios", help="Run all scenarios"
     )
     eval_parser.add_argument("--judge", action="store_true", help="Enable LLM judge scoring")
+    eval_parser.add_argument(
+        "--force",
+        action="store_true",
+        dest="eval_force",
+        help="With 'capture': replace the file if it exists",
+    )
+    eval_parser.add_argument(
+        "--dir",
+        dest="eval_dir",
+        metavar="PATH",
+        help="Run every scenario file (.json, .yaml, .yml) in this folder instead of the bundled ones",
+    )
+    eval_parser.add_argument(
+        "--file",
+        dest="eval_file",
+        metavar="PATH",
+        help="Run one scenario file instead of the bundled ones",
+    )
+    eval_parser.add_argument(
+        "--agent", metavar="NAME", help="Crew member or agent that answers (default: from config)"
+    )
+    eval_parser.add_argument(
+        "--model", metavar="ID", help="Model that answers (default: the agent's or the config's)"
+    )
+    eval_parser.add_argument(
+        "--repeat",
+        type=positive_int,
+        default=None,
+        metavar="N",
+        help="Run the scenarios N times; a scenario passes only when all N runs pass (pass^k). "
+        "With eval run: runs per case (default: the tier's k)",
+    )
+    eval_parser.add_argument(
+        "--baseline",
+        metavar="PATH",
+        help="A saved eval_<timestamp>.json to compare with; exit 1 when a scenario's score drops",
+    )
+    eval_parser.add_argument(
+        "--max-drop",
+        dest="max_drop",
+        metavar="FRACTION",
+        help="With --baseline, how far (0 to 1) a scenario's score may fall before it is named a regression (default 0)",
+    )
+    eval_parser.add_argument(
+        "--junit", metavar="PATH", help="Also write the results as a JUnit XML file at PATH"
+    )
+    # kirocrew eval run (rfc-builtin-eval.md §3.4): `run` as the first name selects it.
+    run = eval_parser.add_argument_group("kirocrew eval run")
+    run.add_argument(
+        "--suite", metavar="tasks|DIR", help="tasks (evals/tasks here) or a suite directory"
+    )
+    run.add_argument(
+        "--tier",
+        choices=["simple", "medium", "complex", "long", "all"],
+        default=None,
+        help="Default: all",
+    )
+    run.add_argument(
+        "--harness",
+        metavar="LIST",
+        help="Comma list of crew-chat, crew-conductor, kiro-cli-v3, claude-code, codex, or all",
+    )
+    run.add_argument(
+        "--case", dest="case_ids", action="append", metavar="ID", help="Only this case (repeatable)"
+    )
+    run.add_argument(
+        "--eval-home",
+        dest="eval_home",
+        metavar="DIR",
+        help="Root for the per-run isolated homes (required to run arms)",
+    )
+    run.add_argument(
+        "--out",
+        metavar="PATH",
+        help="Results directory (default: ./eval_results). With 'capture': the scenario "
+        "file, or a folder to put it in (default: ./evals/captured_<transcript key>.json)",
+    )
+    run.add_argument("--json", action="store_true", help="Print the summary as one JSON object")
+    run.add_argument(
+        "--use-operator-credentials",
+        dest="use_operator_credentials",
+        action="store_true",
+        help="Run every arm as you, with your own kiro-cli and Claude Code sign-ins (risky)",
+    )
+    run.add_argument(
+        "--keep-run-logs",
+        dest="keep_run_logs",
+        action="store_true",
+        help="Also keep each run's kiro-cli logs and sessions, usage rows and gateway log, redacted",
+    )
+    run.add_argument(
+        "--crew-model",
+        dest="crew_model",
+        metavar="ID",
+        help="Model every Crew arm runs on (default: claude-opus-5.5)",
+    )
+    run.add_argument(
+        "--claude-model",
+        dest="claude_model",
+        metavar="ID",
+        help="Model the claude-code arm runs on (default: claude-opus-5-5)",
+    )
+    run.add_argument(
+        "--effort",
+        metavar="LEVEL",
+        help="Reasoning effort on every arm: low, medium, high, xhigh or max (default: xhigh)",
+    )
+    run.add_argument(
+        "--check",
+        action="store_true",
+        help="No model: check each case fails on its base and passes on its reference",
+    )
 
 
 def register_tailnet_parser(sub: _Commands) -> None:
@@ -188,10 +395,15 @@ def register_telemetry_parser(sub: _Commands) -> None:
     tel_parser = cli_help.add_command(sub, "telemetry")
     tel_sub = tel_parser.add_subparsers(dest="telemetry_action")
     tel_sub.add_parser(
-        "status", help="Show exactly what the anonymous beacon sends (and whether it will)"
+        "status",
+        help="Show whether local metric recording is on and exactly what the anonymous beacon sends",
     )
-    tel_sub.add_parser("disable", help="Turn the anonymous beacon off permanently")
-    tel_sub.add_parser("enable", help="Turn the anonymous beacon back on")
+    tel_sub.add_parser(
+        "disable", help="Turn local metric recording and the anonymous beacon off permanently"
+    )
+    tel_sub.add_parser(
+        "enable", help="Turn local metric recording and the anonymous beacon back on"
+    )
 
 
 def register_policy_parser(sub: _Commands) -> None:
@@ -216,13 +428,24 @@ def register_policy_parser(sub: _Commands) -> None:
     explain_parser = policy_sub.add_parser(
         "explain", help="Explain a tool/scope decision for a surface"
     )
-    explain_parser.add_argument("scope", help="Governed scope, e.g. 'commands' or 'mcp'")
-    explain_parser.add_argument("item", help="The item to evaluate, e.g. 'git push origin'")
+    explain_parser.add_argument("scope", nargs="?", help="Governed scope, e.g. 'commands' or 'mcp'")
+    explain_parser.add_argument(
+        "item", nargs="?", help="The item to evaluate, e.g. 'git push origin'"
+    )
     explain_parser.add_argument(
         "--session-key", default="cli_chat", help="Surface session key (default: cli_chat)"
     )
     explain_parser.add_argument("--agent", default="", help="Agent name (optional)")
     explain_parser.add_argument("--app", default="", help="App slug (optional)")
+    explain_parser.add_argument(
+        "--json", action="store_true", help="Print the answer as one JSON object"
+    )
+    explain_parser.add_argument(
+        "--batch",
+        metavar="FILE",
+        help="Explain each JSON Lines request in FILE ('-' for stdin): "
+        "scope, item, and optional session_key, agent, app; one JSON answer per line",
+    )
     profile_show = policy_sub.add_parser("profile", help="Show a profile by name")
     profile_show.add_argument("name", help="Profile file stem (without .json)")
     policy_sub.add_parser(
@@ -255,14 +478,91 @@ def register_secrets_parser(sub: _Commands) -> None:
         action="store_true",
         help="Store the secrets and rewrite .env to secret:// refs (default: dry-run)",
     )
+    # authorize -- the owner binds a stored Custom secret to an exact https origin
+    # for the mediated ``call_api_with_secret`` tool, and SIGNS the policy so
+    # trusted host code can confirm the owner (not the agent) set the destination.
+    secrets_authorize = secrets_sub.add_parser(
+        "authorize",
+        help="Authorize a Custom secret for one exact https origin (agent write requests)",
+    )
+    # Parsed as ``name``: it is the vault ENTRY's name, never its value, and is
+    # echoed back in the CLI's confirmation line.
+    secrets_authorize.add_argument(
+        "name", metavar="SECRET_NAME", help="Name of the stored Custom secret"
+    )
+    secrets_authorize.add_argument(
+        "origin",
+        nargs="?",
+        default=None,
+        help=(
+            "Exact https origin the agent may call, e.g. https://api.example.com "
+            "(required when adding; omit it with --remove)"
+        ),
+    )
+    secrets_authorize.add_argument(
+        "--header",
+        default=None,
+        help="Inject the secret into this request header (default: Authorization: Bearer)",
+    )
+    secrets_authorize.add_argument(
+        "--remove",
+        action="store_true",
+        help="Remove the authorization for SECRET_NAME instead of adding it",
+    )
+    secrets_authorize.add_argument(
+        "--reset",
+        action="store_true",
+        help=(
+            "Discard an existing policy that does not verify or does not parse, and "
+            "start fresh. Without it, authorize refuses rather than erase entries."
+        ),
+    )
+
+
+def _add_pod_limit_args(parser: argparse.ArgumentParser) -> None:
+    """``--memory`` / ``--cpu`` for ``pod up`` and ``pod restart``.
+
+    Validated by ``kiro_crew.pod.limits``, which this parser does not import at
+    startup; argparse only carries the strings.
+    """
+    parser.add_argument(
+        "--memory",
+        metavar="SIZE",
+        default=None,
+        help=(
+            "Memory ceiling for this pod, e.g. 16G or 8192M (default 4G). Capped at "
+            "80%% of host RAM. Persisted per pod as MEMORY= in its env file; "
+            "applies at boot. Enforced as MemoryMax on Linux; recorded but not "
+            "enforced on macOS and Windows."
+        ),
+    )
+    parser.add_argument(
+        "--cpu",
+        metavar="QUOTA",
+        default=None,
+        help=(
+            "CPU ceiling for this pod as a percentage of one core, e.g. 800%% for "
+            "eight cores, or a bare core count such as 8 (default 200%%). Capped at "
+            "the host CPU count. Persisted per pod as CPU= in its env file; applies "
+            "at boot. Enforced as CPUQuota on Linux only."
+        ),
+    )
 
 
 def register_pod_parser(sub: _Commands) -> None:
     # pod — isolated, throwaway, full-stack test instances per worktree (kubectl-style)
+    #
+    # Help that names a mechanism names the one this host runs: only Linux
+    # has the systemd --user template unit and a journal; launchd and Task
+    # Scheduler route a pod's stdout/stderr to files and have nothing to install,
+    # and Windows refuses `pod restart` (runtime_lifecycle.restart_pod). Read at
+    # call time, not import time, so tests can monkeypatch the platform.
+    on_linux = not (platform_compat.IS_MACOS or platform_compat.IS_WINDOWS)
+    on_windows = platform_compat.IS_WINDOWS
     pod_parser = cli_help.add_command(sub, "pod")
     pod_sub = pod_parser.add_subparsers(
         dest="pod_action",
-        metavar="{up,down,ls,prune,status,token,url,scenarios,api,logs,exec,provision,install}",
+        metavar="{up,down,restart,ls,prune,status,token,url,scenarios,api,logs,exec,provision,install}",
     )
     pod_up = pod_sub.add_parser("up", help="Schedule an isolated pod for a worktree")
     pod_up.add_argument("name", help="Worktree name")
@@ -271,6 +571,19 @@ def register_pod_parser(sub: _Commands) -> None:
         "--provision",
         action="store_true",
         help="Provision (venv + SPA dist) if needed before bringing the pod up",
+    )
+    pod_up.add_argument(
+        "--checkout",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Boot this checkout instead of the one the worktree name resolves to. "
+            "PATH is resolved once to its real path (every link followed), and that "
+            "path is the one pinned and booted; a path that does not resolve to a "
+            "directory refuses. The pin is written under the pod's lock, and a pod "
+            "already pinned to another checkout, or whose pin cannot be read, "
+            "refuses and nothing is started"
+        ),
     )
     pod_up.add_argument("--ttl", default="2h", help="Token TTL (default: 2h)")
     pod_up.add_argument(
@@ -281,7 +594,7 @@ def register_pod_parser(sub: _Commands) -> None:
             "Boot the pod but do NOT mint a dashboard token: `token` in the "
             "--json handle is empty and no /api/token/local call is made. The "
             "gateway's agent pod surface uses this so it can mint in-process "
-            "instead (see agent_pod_api); a sandboxed `pod up` child is in its "
+            "instead (Dev Fleet's pod tools); a sandboxed `pod up` child is in its "
             "own user namespace and the pod refuses to certify it as the local "
             "owner. A human running `pod up` should omit this and let the CLI "
             "mint, then `pod token` to re-mint."
@@ -304,8 +617,14 @@ def register_pod_parser(sub: _Commands) -> None:
         choices=["reads", "yolo", "interactive"],
         help=(
             "Approval mode the pod's gateway boots with, forwarded to "
-            "`kirocrew gateway --approval`. Persisted per pod so it survives a "
-            "service-manager restart. Omit to leave the gateway's own default in "
+            "`kirocrew gateway --approval`. "
+            + (
+                # Task Scheduler never restarts a crashed pod (pod/windows.py).
+                "Persisted per pod in its env file. "
+                if on_windows
+                else "Persisted per pod so it survives a service-manager restart. "
+            )
+            + "Omit to leave the gateway's own default in "
             "force, which resolves from config agent.approval_mode (default: "
             "auto). Applies at boot, so re-up a stopped pod to change it."
         ),
@@ -334,6 +653,20 @@ def register_pod_parser(sub: _Commands) -> None:
         ),
     )
     pod_up.add_argument(
+        "--env",
+        dest="env",
+        action="append",
+        metavar="KEY=VALUE",
+        default=None,
+        help=(
+            "Set an environment variable in the pod's gateway, to point it at a "
+            "test double. Repeatable. Only KIROCREW_KIRO_BIN is accepted (an "
+            "absolute path to an executable, such as a fake kiro-cli); other keys "
+            "are refused. Every `pod up` replaces the pod's overrides with the ones "
+            "it names, so an up without --env clears them. Applies at boot."
+        ),
+    )
+    pod_up.add_argument(
         "--wait-secs",
         dest="wait_secs",
         type=int,
@@ -347,10 +680,92 @@ def register_pod_parser(sub: _Commands) -> None:
             "below 5 are raised to 5, values above 3600 are capped at 3600."
         ),
     )
+    _add_pod_limit_args(pod_up)
+    if on_windows:
+        restart_help = "Not supported on Windows; use `pod down` then `pod up`"
+        restart_description = (
+            "Not supported on Windows, and refused before anything is stopped: a "
+            "Windows pod cannot start again over the home and run record its stop "
+            "keeps. `kirocrew pod down <name>` then `kirocrew pod up <name>` "
+            "restarts it with a fresh home."
+        )
+    else:
+        restart_help = "Restart a pod in place, keeping its home (applies new --memory/--cpu)"
+        restart_description = (
+            "Stop the pod's gateway, keep its isolated home (sessions, config, apps, "
+            "models), and start it again from its env file. Use it to apply a new "
+            "--memory or --cpu, or to revive a pod that crashed. No token is minted; "
+            "`kirocrew pod token <name>` mints one."
+        )
+    pod_restart = pod_sub.add_parser("restart", help=restart_help, description=restart_description)
+    pod_restart.add_argument("name", help="Worktree name")
+    pod_restart.add_argument("--json", action="store_true", help="Emit the handle as JSON")
+    pod_restart.add_argument(
+        "--wait-secs",
+        dest="wait_secs",
+        type=int,
+        metavar="SECS",
+        default=None,
+        help="Health-wait budget in seconds (same default and bounds as `pod up`)",
+    )
+    _add_pod_limit_args(pod_restart)
     pod_down = pod_sub.add_parser("down", help="Evict a pod (zero residue)")
     pod_down.add_argument("name", help="Worktree name")
+    pod_down.add_argument(
+        "--expect-checkout",
+        dest="expect_checkout",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Stop and reclaim the pod only if its env file pins this checkout. The pin "
+            "is read under the pod's lock, so the check, the stop and the reclaim are "
+            "one step; a pin that names another checkout, none, or cannot be read "
+            "refuses, and nothing is stopped"
+        ),
+    )
+    pod_down.add_argument(
+        "--expect-missing",
+        dest="expect_missing",
+        action="store_true",
+        help=(
+            "With --expect-checkout, also refuse unless nothing is at that path (a link "
+            "there counts as present). Checked under the same lock, after the pin "
+            "compare and before anything is stopped; without --expect-checkout it is a "
+            "usage error"
+        ),
+    )
+    pod_down.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "Print one {name, outcome, pin, checkout, was_up, had_home, refused, error} "
+            "object. outcome is stopped, reclaimed, handed_over or failed, and the exit "
+            "status is 0 only for stopped and reclaimed; every failed stop is failed, "
+            "a refusal names its guard in refused"
+        ),
+    )
     pod_ls = pod_sub.add_parser("ls", help="List running pods")
     pod_ls.add_argument("--json", action="store_true", help="Emit rows as JSON")
+    pod_ls.add_argument(
+        "--orphans",
+        action="store_true",
+        help=(
+            "With --json, print {pods, orphans}: pods is the usual row array and "
+            "orphans lists every pod HOME left with no pod ({name, home, age, "
+            "unused}, age in seconds since its last activity or null). Without "
+            "--json the orphans are always listed"
+        ),
+    )
+    pod_ls.add_argument(
+        "--usage",
+        action="store_true",
+        help=(
+            "With --json, add usage to each pod row: on Linux the unit's MemoryCurrent, "
+            "MemoryMax, CPUUsageNSec, TasksCurrent and InvocationID from one "
+            "service-manager query; null where there is no such readout (macOS, "
+            "Windows, or a query that fails). Without --usage no row carries it"
+        ),
+    )
     pod_prune = pod_sub.add_parser(
         "prune", help="Reclaim orphaned pod HOMEs in bulk (the N-at-once `pod down`)"
     )
@@ -386,6 +801,7 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_token.add_argument("--ttl", default="2h", help="Token TTL (default: 2h)")
     pod_url = pod_sub.add_parser("url", help="Print a pod's base URL")
     pod_url.add_argument("name", help="Worktree name")
+    pod_url.add_argument("--json", action="store_true", help="Emit {name, port, base_url} as JSON")
     pod_scenarios = pod_sub.add_parser(
         "scenarios",
         help="List the seed scenarios `pod up --seed <scenario>` accepts",
@@ -439,9 +855,22 @@ def register_pod_parser(sub: _Commands) -> None:
         action="store_true",
         help="Permit POST, PUT, PATCH, or DELETE (off by default)",
     )
-    pod_logs = pod_sub.add_parser("logs", help="Tail a pod's journal")
+    pod_logs = pod_sub.add_parser(
+        "logs",
+        help=(
+            "Tail a pod's journal"
+            if on_linux
+            # pod/cli.py _logs: launchd and Task Scheduler have no journal.
+            else "Tail a pod's stdout/stderr log files"
+        ),
+    )
     pod_logs.add_argument("name", help="Worktree name")
-    pod_logs.add_argument("-n", "--lines", type=int, default=50, help="Lines to tail (default: 50)")
+    pod_logs.add_argument(
+        "-n", "--lines", type=positive_int, default=50, help="Lines to tail (default: 50)"
+    )
+    pod_logs.add_argument(
+        "--json", action="store_true", help="Emit {name, lines, log} as one JSON object"
+    )
     pod_exec = pod_sub.add_parser(
         "exec",
         help="Run a kirocrew command against a pod, using the pod's own binary and data",
@@ -460,8 +889,17 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_prov.add_argument(
         "--venv-only", action="store_true", help="Build only the venv (skip the slow dist)"
     )
-    pod_sub.add_parser("install", help="Lay down the systemd --user template unit (once)")
-    # Hidden verbs: `_run` is the unit's ExecStart body; `_cleanup` is the
+    pod_sub.add_parser(
+        "install",
+        help=(
+            "Lay down the systemd --user template unit (once)"
+            if on_linux
+            # runtime_lifecycle.install_backend returns early off Linux.
+            else "Linux only; a no-op here (each pod's definition is created at `pod up`)"
+        ),
+    )
+    # Hidden verbs: `_run` is the boot body (the systemd unit's ExecStart, the
+    # launchd plist's program, the Windows .cmd wrapper's re-entry); `_cleanup` is the
     # single-name manual reclaim (teardown itself lives on the `down` path).
     # Registered without `help=` so they stay out of `pod --help` while remaining
     # dispatchable (the metavar above also omits them from the usage line).
@@ -471,16 +909,15 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_cleanup.add_argument("name")
 
 
-def register_file_delivery_parser(sub: _Commands) -> None:
-    file_delivery_parser = cli_help.add_command(sub, "file-delivery")
-    file_delivery_parser.add_argument(
-        "action",
-        choices=["approve"],
-        help=(
-            "approve: finish a flagged-file delivery consent armed from the "
-            "dashboard's Security panel (proves you are at the host)"
-        ),
-    )
+def register_crew_bundle_parser(sub: _Commands) -> None:
+    # crew-bundle -- the crew bundle builder (kiro_crew.crew_packaging). Its own parser
+    # reads every argument after the command name, so the verbs (`build`, the default,
+    # and `plan`), their flags and `--help` behave exactly as they do under
+    # `python -m kiro_crew.crew_packaging.build`. This parser only collects them: with
+    # `-` not a prefix character here, an option-first line such as
+    # `crew-bundle --crew X --out D` is not read as options this parser lacks.
+    crew_bundle = cli_help.add_command(sub, "crew-bundle", add_help=False, prefix_chars="+")
+    crew_bundle.add_argument("crew_bundle_args", nargs=argparse.REMAINDER)
 
 
 def register_cloud_parser(sub: _Commands) -> None:
@@ -600,6 +1037,12 @@ Examples:
         help="Do not inherit this machine's Kiro sign-in (kiro-cli whoami) as the "
         "crew's identity; sign the crew in with Builder ID unless --identity-provider is given",
     )
+    _c_launch.add_argument(
+        "--no-login",
+        action="store_true",
+        help="Skip the Kiro sign-in on the new crew (a crew on another agent harness "
+        "needs none); sign in later from the crew's Settings or with `kirocrew cloud login`",
+    )
 
     _c_list = cloud_sub.add_parser("list", help="List your Kiro Crew cloud instances")
     _cloud_creds_opts(_c_list)
@@ -630,7 +1073,7 @@ Examples:
     )
     _tunnel_opts(_c_tunnel)
     _c_login = cloud_sub.add_parser(
-        "login", help="Sign kiro-cli in on the instance (fixes 'not logged in' chat errors)"
+        "login", help="Sign Kiro in on the instance (fixes 'not logged in' chat errors)"
     )
     _cloud_common(_c_login)
     _c_login.add_argument(
@@ -638,7 +1081,7 @@ Examples:
     )
     _cloud_identity_opts(_c_login)
     _c_logout = cloud_sub.add_parser(
-        "logout", help="Sign kiro-cli out on the instance (to switch Kiro account)"
+        "logout", help="Sign Kiro out on the instance (to switch Kiro account)"
     )
     _cloud_common(_c_logout)
     _c_stop = cloud_sub.add_parser("stop", help="Stop the instance (pause billing)")
@@ -656,9 +1099,22 @@ Examples:
     )
 
     _c_iam = cloud_sub.add_parser(
-        "iam-policy", help="Print the least-privilege IAM policy to apply"
+        "iam-policy",
+        help="Print the least-privilege IAM policy to apply",
+        description="Print the launcher's least-privilege IAM policy as one JSON document. "
+        "It is too big for an inline user policy: create it as a customer-managed policy "
+        "(aws iam create-policy --policy-document file://launcher-policy.json) and attach "
+        "it to the IAM user, group or role behind the launch profile, or reference it from "
+        "an Identity Center permission set. See 'Applying the launcher policy' in "
+        "docs/guides/cloud-instance-ssm-vs-ssh.md, which also lists what it denies.",
     )
     _cloud_creds_opts(_c_iam)
+    _c_iam.add_argument(
+        "--host-policies",
+        action="store_true",
+        help="Print the second policy that lets the launcher attach this build's "
+        "host policies (only when the edition adds some)",
+    )
     _c_boundary = cloud_sub.add_parser(
         "iam-boundary",
         help="Pre-create the immutable EC2 + Fargate permissions boundaries (admin, one-time)",
@@ -669,6 +1125,12 @@ Examples:
         action="store_true",
         help="Also pre-create the opt-in KMS-session instance boundary that "
         "`cloud launch --ssm-kms-key` uses",
+    )
+    _c_boundary.add_argument(
+        "--upgrade",
+        action="store_true",
+        help="Upgrade an existing instance boundary that holds the document an earlier "
+        "build created (with --ssm-kms, the KMS-session boundary too)",
     )
     _c_doctor = cloud_sub.add_parser("doctor", help="Check cloud prerequisites + AWS reachability")
     _cloud_creds_opts(_c_doctor)

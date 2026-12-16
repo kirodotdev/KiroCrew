@@ -15,6 +15,7 @@ import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
+import { clearSlotSuccession, resolveSlotSuccession } from '../utils/slotSuccession'
 
 interface VirtuosoMockProps {
   data?: unknown[]
@@ -73,8 +74,12 @@ import { __resetComposerSendHoldsForTests, isComposerSendHeld, takeComposerArriv
 // same reason the app does. (The miss degrades safely to the surface-free
 // sentence, which is what the unregistered-surface case below asserts.)
 import '../surfaces/builtins'
+import { clickOptimizeAsync } from './optimizeRow'
 
 beforeEach(() => {
+  // runMemorySwitch records each hand-over; a chain left by an earlier test
+  // would change what a later one resolves.
+  clearSlotSuccession()
   createChatSlot.mockReset()
   deleteChatSlot.mockReset().mockResolvedValue(undefined)
   vi.mocked(api.chatSlotDetail).mockReset().mockImplementation(async () => ({
@@ -104,7 +109,10 @@ const settledSwitches: string[] = []
 /** Replacement slots whose `createSlot` has fulfilled. */
 const createdSlots: string[] = []
 const recordSettledSwitch: Middleware = () => next => action => {
-  if (switchSlot.fulfilled.match(action) || switchSlot.rejected.match(action)) settledSwitches.push(action.meta.arg)
+  if (switchSlot.fulfilled.match(action) || switchSlot.rejected.match(action)) {
+    const arg = action.meta.arg
+    settledSwitches.push(typeof arg === 'string' ? arg : arg.key)
+  }
   if (createSlot.fulfilled.match(action) && action.payload?.key) createdSlots.push(action.payload.key)
   return next(action)
 }
@@ -185,9 +193,13 @@ describe('memory chip above the composer', () => {
     fireEvent.click(screen.getByText('Choose memory mode').closest('button')!)
     fireEvent.click(screen.getByText('Incognito').closest('button')!)
 
-    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a'), SWITCH_CHAIN_WAIT)
+    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), SWITCH_CHAIN_WAIT)
+    // The replacement names the chat it replaces, so the agent resolves in its project.
+    expect(createChatSlot.mock.calls[0][12]).toBe('slot-a')
     // deleteSlot rethrows its own 'save failed' in place of the API error.
     await waitFor(() => expect(screen.getByTestId('action-error')).toHaveTextContent('save failed'), SWITCH_CHAIN_WAIT)
+    // slot-a is still alive, so it is no longer recorded as replaced.
+    expect(resolveSlotSuccession('slot-a')).toBe('slot-a')
   })
 
   it('keeps the unsent draft when switching memory mode, both directions', async () => {
@@ -203,8 +215,10 @@ describe('memory chip above the composer', () => {
     fireEvent.click(screen.getByText('Choose memory mode').closest('button')!)
     fireEvent.click(screen.getByText('Incognito').closest('button')!)
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('slot-b'), SWITCH_CHAIN_WAIT)
-    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a'), SWITCH_CHAIN_WAIT)
+    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), SWITCH_CHAIN_WAIT)
     await waitFor(() => expect(composer().value).toBe('half-written prompt'), SWITCH_CHAIN_WAIT)
+    // The hand-over is recorded, so a host embedding slot-a can follow it.
+    expect(resolveSlotSuccession('slot-a')).toBe('slot-b')
 
     // And back: the "switch to persistent" chip recreates the slot again.
     fireEvent.change(composer(), { target: { value: 'half-written prompt, more' } })
@@ -228,7 +242,7 @@ describe('memory chip above the composer', () => {
       const store = await renderWith({ messages: [] })
       const composer = () => screen.getAllByRole('textbox').at(-1)! as HTMLTextAreaElement
       fireEvent.change(composer(), { target: { value: 'rough prompt' } })
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Optimize prompt' })) })
+      await clickOptimizeAsync()
 
       // While the optimize runs the chip is inert: a switch now would carry
       // 'rough prompt' and send the rewrite to the session it deletes.
@@ -272,9 +286,31 @@ describe('memory chip above the composer', () => {
 
     // The unused replacement is dropped; slot A (and its draft) survives and
     // the view stays where the user put it.
-    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-b'), SWITCH_CHAIN_WAIT)
-    expect(deleteChatSlot).not.toHaveBeenCalledWith('slot-a')
+    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-b', undefined), SWITCH_CHAIN_WAIT)
+    expect(deleteChatSlot).not.toHaveBeenCalledWith('slot-a', undefined)
     expect(store.getState().chat.activeSlot).toBe('slot-x')
+  })
+
+  it('abandons the switch, keeping the old session, when the user goes away and back mid-create', async () => {
+    let resolveCreate: (v: unknown) => void = () => {}
+    createChatSlot.mockImplementationOnce(() => new Promise(r => { resolveCreate = r }))
+    deleteChatSlot.mockClear()
+    const store = await renderWith({ messages: [], slotKeys: ['slot-a', 'slot-x'] })
+
+    fireEvent.click(screen.getByText('Choose memory mode').closest('button')!)
+    fireEvent.click(screen.getByText('Incognito').closest('button')!)
+    await waitFor(() => expect(createChatSlot).toHaveBeenCalled(), SWITCH_CHAIN_WAIT)
+
+    // The user opens another session and returns to A before the create ends.
+    await act(async () => { await store.dispatch(switchSlot('slot-x')) })
+    await act(async () => { await store.dispatch(switchSlot('slot-a')) })
+
+    await act(async () => { resolveCreate({ key: 'slot-b', messages: 0, running: false, memory_mode: 'incognito' }) })
+
+    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-b', undefined), SWITCH_CHAIN_WAIT)
+    expect(deleteChatSlot).not.toHaveBeenCalledWith('slot-a', undefined)
+    expect(settledSwitches).not.toContain('slot-b')
+    expect(store.getState().chat.activeSlot).toBe('slot-a')
   })
 
   it('reports a failed cleanup of the abandoned replacement', async () => {
@@ -406,6 +442,7 @@ describe('memory chip above the composer', () => {
     fireEvent.click(screen.getByText('Choose memory mode').closest('button')!)
     fireEvent.click(screen.getByText('Incognito').closest('button')!)
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('slot-b'), SWITCH_CHAIN_WAIT)
+    expect(resolveSlotSuccession('slot-a')).toBe('slot-b')
 
     // While slot-b's transcript is still loading, the user goes back to slot-a
     // and then on to a third session before the switch resolves.
@@ -415,8 +452,10 @@ describe('memory chip above the composer', () => {
 
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('slot-x'), SWITCH_CHAIN_WAIT)
     // The switch was abandoned, so its replacement must not linger.
-    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-b'), SWITCH_CHAIN_WAIT)
-    expect(deleteChatSlot).not.toHaveBeenCalledWith('slot-a')
+    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-b', undefined), SWITCH_CHAIN_WAIT)
+    expect(deleteChatSlot).not.toHaveBeenCalledWith('slot-a', undefined)
+    // slot-a stays the session: no hand-over is left recorded.
+    expect(resolveSlotSuccession('slot-a')).toBe('slot-a')
   })
 
   it('keeps the failure notice when the switch to the replacement is rejected', async () => {
@@ -439,10 +478,11 @@ describe('memory chip above the composer', () => {
     await waitFor(() => expect(screen.getByTestId('action-error')).toHaveTextContent('replacement unreachable'), SWITCH_CHAIN_WAIT)
     expect(store.getState().chat.activeSlot).toBe('slot-a')
     // The unused replacement is dropped rather than left as a stray empty session.
-    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-b'), SWITCH_CHAIN_WAIT)
+    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-b', undefined), SWITCH_CHAIN_WAIT)
     expect(screen.getByTestId('action-error')).toBeInTheDocument()
-    expect(deleteChatSlot).not.toHaveBeenCalledWith('slot-a')
+    expect(deleteChatSlot).not.toHaveBeenCalledWith('slot-a', undefined)
     expect(screen.getByLabelText('Message input')).not.toHaveAttribute('aria-disabled')
+    expect(resolveSlotSuccession('slot-a')).toBe('slot-a')
   })
 
   it('keeps the replacement the user typed in when the switch rejects after the timeout', async () => {
@@ -482,8 +522,8 @@ describe('memory chip above the composer', () => {
     await waitFor(() => expect(settledSwitches).toContain('slot-b'), SWITCH_CHAIN_WAIT)
     // The rejection is reported; the cleanup it skipped would have run in the same branch.
     await waitFor(() => expect(screen.getByTestId('action-error')).toHaveTextContent('replacement unreachable'), SWITCH_CHAIN_WAIT)
-    expect(deleteChatSlot).not.toHaveBeenCalledWith('slot-b')
-    expect(deleteChatSlot).not.toHaveBeenCalledWith('slot-a')
+    expect(deleteChatSlot).not.toHaveBeenCalledWith('slot-b', undefined)
+    expect(deleteChatSlot).not.toHaveBeenCalledWith('slot-a', undefined)
   })
 
   it('keeps the composer locked while the switch loads, then unlocks it in the replacement with the draft', async () => {
@@ -509,7 +549,7 @@ describe('memory chip above the composer', () => {
     await act(async () => { releaseDetail() })
     await waitFor(() => expect(settledSwitches).toContain('slot-b'), SWITCH_CHAIN_WAIT)
     await waitFor(() => expect(composer()).not.toHaveAttribute('aria-disabled'), SWITCH_CHAIN_WAIT)
-    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a'), SWITCH_CHAIN_WAIT)
+    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), SWITCH_CHAIN_WAIT)
     expect(composer().value).toBe('carried')
   })
 
@@ -540,7 +580,7 @@ describe('memory chip above the composer', () => {
     await act(async () => { finishUpload() })
     await act(async () => { releaseDetail() })
 
-    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a'), SWITCH_CHAIN_WAIT)
+    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), SWITCH_CHAIN_WAIT)
     await waitFor(() => expect(screen.getByRole('group', { name: '/uploads/during-switch.png' })).toBeInTheDocument(), SWITCH_CHAIN_WAIT)
   })
 
@@ -576,6 +616,60 @@ describe('memory chip above the composer', () => {
     expect(takeComposerArrivals('slot-b')).toEqual([])
   })
 
+  /** Start an upload in slot-a, pick Incognito, and fail the upload while
+   *  slot-b's history load is held. Returns the release for that load. */
+  async function failUploadWhileSwitchLoads(detailAnswer: () => Promise<unknown>) {
+    localStorage.clear()
+    __resetComposerSendHoldsForTests()
+    deleteChatSlot.mockClear()
+    createChatSlot.mockResolvedValueOnce({ key: 'slot-b', messages: 0, running: false, memory_mode: 'incognito' })
+    let failUpload: () => void = () => {}
+    vi.mocked(api.uploadFiles).mockImplementationOnce(() => new Promise(r => {
+      failUpload = () => r({ paths: [], error: 'disk full' } as never)
+    }))
+    const store = await renderWith({ messages: [] })
+    let releaseDetail: () => void = () => {}
+    vi.mocked(api.chatSlotDetail).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      releaseDetail = () => { detailAnswer().then(resolve, reject) }
+    }))
+
+    await act(async () => { pasteImage(screen.getByLabelText('Message input'), new File(['px'], 'lost.png', { type: 'image/png' })) })
+    await waitFor(() => expect(api.uploadFiles).toHaveBeenCalled(), SWITCH_CHAIN_WAIT)
+    fireEvent.click(screen.getByText('Choose memory mode').closest('button')!)
+    fireEvent.click(screen.getByText('Incognito').closest('button')!)
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('slot-b'), SWITCH_CHAIN_WAIT)
+
+    // The upload fails while slot-b is on screen but the switch has not committed:
+    // the failure is slot-a's, so slot-b shows nothing.
+    await act(async () => { failUpload() })
+    await waitFor(() => expect(isComposerSendHeld('slot-a')).toBe(false), SWITCH_CHAIN_WAIT)
+    expect(screen.queryByTestId('upload-error')).not.toBeInTheDocument()
+    return { store, releaseDetail }
+  }
+
+  it('shows an upload failure from the switch window in the old session when the switch fails', async () => {
+    const { store, releaseDetail } = await failUploadWhileSwitchLoads(
+      () => Promise.reject(Object.assign(new Error('replacement unreachable'), { status: 404 })),
+    )
+    await act(async () => { releaseDetail() })
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('slot-a'), SWITCH_CHAIN_WAIT)
+    await waitFor(() => expect(screen.getByTestId('upload-error')).toHaveTextContent('disk full'), SWITCH_CHAIN_WAIT)
+    expect(screen.getByTestId('action-error')).toHaveTextContent('replacement unreachable')
+    expect(deleteChatSlot).not.toHaveBeenCalledWith('slot-a', undefined)
+  })
+
+  it('moves an upload failure from the switch window into the replacement when the switch commits', async () => {
+    const { store, releaseDetail } = await failUploadWhileSwitchLoads(
+      async () => ({ messages: [], running: false, has_more: false, total: 0 }),
+    )
+    await act(async () => { releaseDetail() })
+
+    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), SWITCH_CHAIN_WAIT)
+    expect(store.getState().chat.activeSlot).toBe('slot-b')
+    await waitFor(() => expect(screen.getByTestId('upload-error')).toHaveTextContent('disk full'), SWITCH_CHAIN_WAIT)
+  })
+
   it('holds Send in the replacement while an upload from the old session is still running', async () => {
     localStorage.clear()
     __resetComposerSendHoldsForTests()
@@ -592,7 +686,7 @@ describe('memory chip above the composer', () => {
     fireEvent.click(screen.getByText('Choose memory mode').closest('button')!)
     fireEvent.click(screen.getByText('Incognito').closest('button')!)
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('slot-b'), SWITCH_CHAIN_WAIT)
-    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a'), SWITCH_CHAIN_WAIT)
+    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), SWITCH_CHAIN_WAIT)
 
     expect(isComposerSendHeld('slot-b')).toBe(true)
     await act(async () => { finishUpload() })
@@ -683,7 +777,7 @@ describe('memory chip above the composer', () => {
     fireEvent.click(screen.getByText('Choose memory mode').closest('button')!)
     fireEvent.click(screen.getByText('Incognito').closest('button')!)
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('slot-b'), SWITCH_CHAIN_WAIT)
-    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a'), SWITCH_CHAIN_WAIT)
+    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), SWITCH_CHAIN_WAIT)
 
     await act(async () => { finishUpload() })
     await waitFor(() => expect(screen.getByRole('group', { name: '/uploads/after-switch.png' })).toBeInTheDocument(), SWITCH_CHAIN_WAIT)

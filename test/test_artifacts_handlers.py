@@ -14,6 +14,7 @@ document type, webapp metadata, the content token and dashboard-package bindings
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -120,7 +121,7 @@ class TestList:
     async def test_empty(self, isolated_store, patch_restricted) -> None:
         resp = await api_artifacts_list(_request())
         assert resp.status == 200
-        assert _json_body(resp) == {"artifacts": []}
+        assert _json_body(resp) == {"artifacts": [], "output_cap": 200}
 
     @pytest.mark.asyncio
     async def test_returns_items(self, isolated_store, patch_restricted, monkeypatch) -> None:
@@ -236,6 +237,44 @@ class TestList:
         isolated_store.create(name="Alpha", content="the quick brown fox")
         resp = await api_artifacts_list(_request(query={"q": "brown"}))
         assert _json_body(resp)["artifacts"] == []
+
+    @pytest.mark.asyncio
+    async def test_content_search_follows_an_external_edit_of_a_linked_file(
+        self, isolated_store, patch_restricted, tmp_path: Path
+    ) -> None:
+        # A live pointer reads its file on every get, so an edit made outside
+        # the store changes the content without moving version or updated_at.
+        src = tmp_path / "notes.md"
+        src.write_text("# notes\nalphaword here\n", encoding="utf-8")
+        art = isolated_store.create(
+            name="Linked notes", content=src.read_text(), source_path=str(src)
+        )
+        assert not art.source_copy_only
+
+        async def _found(word: str) -> list[str]:
+            resp = await api_artifacts_list(_request(query={"q": word, "content": "1"}))
+            return [a["slug"] for a in _json_body(resp)["artifacts"]]
+
+        assert await _found("alphaword") == [art.slug]
+        src.write_text("# notes\nbetaword here plus more\n", encoding="utf-8")
+        assert "betaword" in (isolated_store.get(art.slug).content or "")
+        assert (await _found("betaword"), await _found("alphaword")) == ([art.slug], [])
+
+    @pytest.mark.asyncio
+    async def test_prefix_snippet_follows_an_external_edit_of_a_linked_file(
+        self, isolated_store, patch_restricted, tmp_path: Path
+    ) -> None:
+        src = tmp_path / "notes.md"
+        src.write_text("alphaword here", encoding="utf-8")
+        isolated_store.create(name="Linked notes", content=src.read_text(), source_path=str(src))
+
+        async def _snippet() -> str:
+            resp = await api_artifacts_list(_request(query={"snippet": "1"}))
+            return _json_body(resp)["artifacts"][0]["snippet"]
+
+        assert await _snippet() == "alphaword here"
+        src.write_text("betaword here plus more", encoding="utf-8")
+        assert await _snippet() == "betaword here plus more"
 
     @pytest.mark.asyncio
     async def test_filter_by_tag(self, isolated_store, patch_restricted) -> None:
@@ -452,6 +491,17 @@ class TestCreate:
         assert "name" in _json_body(resp)["error"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("source", [["dashboard"], {"a": 1}], ids=["list", "dict"])
+    async def test_a_list_or_object_source_returns_400(
+        self, isolated_store, patch_restricted, source
+    ) -> None:
+        body = {"name": "x", "content": "a", "slug": "kept-out", "source": source}
+        resp = await api_artifacts_create(_request(body=body))
+        assert resp.status == 400
+        assert _json_body(resp)["error"].startswith("source must be str")
+        assert not (isolated_store.root / "kept-out").exists()
+
+    @pytest.mark.asyncio
     async def test_duplicate_slug_returns_409(self, isolated_store, patch_restricted) -> None:
         body = {"name": "x", "content": "a", "slug": "taken"}
         await api_artifacts_create(_request(body=body))
@@ -659,7 +709,11 @@ class TestCreate:
         }
         resp = await api_artifacts_create(_request(body=body))
         assert resp.status == 201
-        assert _json_body(resp)["content"] == real
+        # The artifact holds the source's bytes. The response shows them as every
+        # surfaced copy is shown, with the value masked by the server's own tag, not
+        # the client's placeholder.
+        assert isolated_store.get(_json_body(resp)["slug"]).content == real
+        assert _json_body(resp)["content"] == "secret = [REDACTED: credential]"
 
     @pytest.mark.asyncio
     async def test_promotion_of_an_oversized_source_is_refused_not_a_500(
@@ -916,6 +970,88 @@ class TestPromoteVerdict:
         assert second.status == 200
         assert _json_body(second)["slug"] == _json_body(first)["slug"]
         assert len(isolated_store.list()) == 1
+
+    @pytest.mark.asyncio
+    async def test_re_promoting_an_edited_disposable_file_bumps_its_text(
+        self, isolated_store, patch_restricted, disposable_file
+    ) -> None:
+        """The file panel's Snapshot of a copy re-promotes the file.
+
+        A copy's own snapshot re-reads only its stored bytes, so the panel relies
+        on this dedup bump to carry the file's NEW text (read server-side, not the
+        client's body) into a new version of the same artifact.
+        """
+        first = await api_artifacts_create(
+            _request(body={"name": "scratch", "content": "x", "source_path": str(disposable_file)})
+        )
+        assert first.status == 201
+        disposable_file.write_text("# scratch v2", encoding="utf-8")
+        isolated_store.update(_json_body(first)["slug"], name="Renamed scratch")
+        # The panel sends no name on a re-promote, so the stored one is kept.
+        second = await api_artifacts_create(
+            _request(body={"content": "stale", "source_path": str(disposable_file)})
+        )
+        assert second.status == 200
+        bumped = _json_body(second)
+        assert bumped["slug"] == _json_body(first)["slug"]
+        assert bumped["version"] == _json_body(first)["version"] + 1
+        assert bumped["content"] == "# scratch v2"
+        assert bumped["name"] == "Renamed scratch"
+
+    @pytest.mark.asyncio
+    async def test_re_promotion_refuses_a_save_made_after_its_read(
+        self, isolated_store, patch_restricted, disposable_file
+    ) -> None:
+        """``expected_token`` fences the dedup bump like the update route.
+
+        The panel reads the artifact, versions any unversioned edits, then
+        re-promotes. A save landing after that read must be refused, not
+        overwritten with the file's text.
+        """
+        first = await api_artifacts_create(
+            _request(body={"name": "scratch", "content": "x", "source_path": str(disposable_file)})
+        )
+        slug = _json_body(first)["slug"]
+        read_token = isolated_store.get(slug, assign_token=True).content_token
+        isolated_store.update(slug, content="# saved on the artifact page")
+        disposable_file.write_text("# scratch v2", encoding="utf-8")
+        resp = await api_artifacts_create(
+            _request(
+                body={
+                    "name": "scratch",
+                    "content": "stale",
+                    "source_path": str(disposable_file),
+                    "expected_token": read_token,
+                }
+            )
+        )
+        assert resp.status == 409
+        assert isolated_store.get(slug).content == "# saved on the artifact page"
+
+    @pytest.mark.asyncio
+    async def test_the_source_path_lookup_runs_off_the_event_loop(
+        self, isolated_store, patch_restricted, disposable_file, monkeypatch
+    ) -> None:
+        """The dedup lookup scans every meta.json under the store lock."""
+        real_find = isolated_store.find_by_source_path
+        threads: list[int] = []
+
+        def _find(*args, **kwargs):
+            threads.append(threading.get_ident())
+            return real_find(*args, **kwargs)
+
+        monkeypatch.setattr(isolated_store, "find_by_source_path", _find)
+        resp = await api_artifacts_create(
+            _request(
+                body={
+                    "name": "scratch",
+                    "content": "# scratch",
+                    "source_path": str(disposable_file),
+                }
+            )
+        )
+        assert resp.status == 201
+        assert threads and threading.get_ident() not in threads
 
     @pytest.mark.asyncio
     async def test_copied_artifact_survives_source_deletion(

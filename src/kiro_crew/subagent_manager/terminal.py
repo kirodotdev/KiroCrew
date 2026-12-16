@@ -13,6 +13,7 @@ if TYPE_CHECKING:
         _TEARDOWN_REPORT_GRACE,
         MAX_ERROR_DETAIL_LEN,
         SUBAGENT_COMPLETION_PREFIX,
+        Iterable,
         Mapping,
         ProcessHandle,
         Stats,
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
         add_handle,
         asyncio,
         child_process_helpers,
+        completion_notes,
         ending_fence,
         failure_name,
         format_subagent_usage,
@@ -38,6 +40,7 @@ if TYPE_CHECKING:
         os,
         process_handle_of,
         process_survived_async,
+        read_worktree_note,
         refresh_live_process_tree,
         sel,
         spawn_in_flight,
@@ -106,10 +109,19 @@ class TerminalCoordinator(ManagerComponent):
             # positive and finite. Screening here as well would put that rule in two
             # places, where only one of them is the writer.
             credits = float(info.credits or 0.0)
+            # The session the child last ran in: this attempt's, or an earlier
+            # attempt's when a recovery never got one; "" when none ever did.
+            child_sid = str(
+                getattr(info, "_session_id", "") or getattr(info, "_last_session_id", "") or ""
+            )
             outcome = info.outcome
             if outcome == "completed":
                 crew_log_emit.on_subagent_completed(
-                    sid, agent_id=info.id, duration_ms=elapsed_ms, credits=credits
+                    sid,
+                    agent_id=info.id,
+                    duration_ms=elapsed_ms,
+                    credits=credits,
+                    child_sid=child_sid,
                 )
             else:
                 crew_log_emit.on_subagent_failed(
@@ -119,6 +131,7 @@ class TerminalCoordinator(ManagerComponent):
                     outcome=outcome,
                     duration_ms=elapsed_ms,
                     credits=credits,
+                    child_sid=child_sid,
                 )
         except Exception:
             _logger.debug("crew log: closing a subagent entry failed", exc_info=True)
@@ -142,13 +155,20 @@ class TerminalCoordinator(ManagerComponent):
         this counter describe a population nobody chose.
 
         The outcome is the runtime's own three-way classification, folded onto a
-        closed enum. Nothing else from the record is published: the ``error``
-        text, the agent name and the task are all free text.
+        closed enum. ``result`` says only whether a completed run's result was
+        empty (``events.SUBAGENT_RESULT_VALUES``). Nothing else from the record is
+        published: the ``error`` text, the result text, the agent name and the
+        task are all free text.
 
         Like every other name in this module's methods, the import is inside the
         body (see :meth:`_record_crew_log_terminal`).
         """
-        from kiro_crew.metrics.events import SUBAGENT_COMPLETED, emit_counter, subagent_outcome
+        from kiro_crew.metrics.events import (
+            SUBAGENT_COMPLETED,
+            emit_counter,
+            subagent_outcome,
+            subagent_result_kind,
+        )
         from kiro_crew.subagent import logger as _logger
 
         try:
@@ -159,7 +179,50 @@ class TerminalCoordinator(ManagerComponent):
             # one the remainder member names.
             _logger.debug("metrics: reading a subagent terminal outcome failed", exc_info=True)
             outcome = subagent_outcome(None)
-        emit_counter(SUBAGENT_COMPLETED, {"outcome": outcome})
+        try:
+            # Only whether the result was empty leaves this method, never its text.
+            result = subagent_result_kind(
+                outcome,
+                getattr(info, "result", ""),
+                getattr(info, "result_truncated", False),
+                returned_reply=getattr(info, "returned_reply", None),
+            )
+        except Exception:
+            result = "none"
+        emit_counter(SUBAGENT_COMPLETED, {"outcome": outcome, "result": result})
+
+    def _finish(self, info: SubagentInfo) -> None:
+        """Make *info*'s ending final, in the one order every terminal report uses.
+
+        The order is settle, record, flip. Usage still pending is settled first,
+        as the reap does before its tombstone, so the crew log closer, the
+        tombstone and the ``subagent_done`` frame all carry the same credits. The
+        crew log closer and the terminal metric are then written from the settled
+        record, and only after them is ``done`` flipped. The caller broadcasts
+        next, so the frame is built from the record this method made final.
+
+        Called once per run, from the exclusive terminal report past the finalize
+        claim.
+
+        Contains no ``await``: the steps cannot interleave with another task.
+        Every name is imported inside the body, like
+        :meth:`_record_crew_log_terminal`.
+        """
+        if info._credit_accounting is not None:
+            info._credit_accounting.settle()
+        self._record_crew_log_terminal(info)
+        self._record_terminal_metric(info)
+        # This flip matters on the paths that reach a terminal without the run
+        # loop. On the normal path the loop flipped ``done`` long ago, and the
+        # closer above is covered by the child's origin pin, which
+        # `_record_crew_log_terminal` holds until the closer reaches the writer.
+        info.done = True
+        # Arm the done-but-unreported hold in the same synchronous block as
+        # the flip, so the hold and the flip can never be observed apart: from
+        # this line until the completion consumer lands the member's
+        # contribution, ``batch_reports_in_flight`` holds the wave-close
+        # fallback open.
+        self._manager.arm_report_in_flight(info)
 
     def _claim_finalize_impl(self, info: SubagentInfo, *, supersede_recovery: bool = False) -> bool:
         """Claim the exclusive right to report ``info``'s terminal outcome.
@@ -212,6 +275,53 @@ class TerminalCoordinator(ManagerComponent):
         info._finalized = True
         return True
 
+    def suppress_retired_delivery_impl(
+        self, info: SubagentInfo, members: Iterable[str] = ()
+    ) -> bool:
+        """Suppress *info*'s delivery when its parent has been retired; True if it did.
+
+        Retired means the teardown marked *info*'s own id, or one of *members*
+        (the ids a parked completion carries or holds), in
+        ``_teardown_cancelled_ids``. ``_on_done`` and the gateway's routes resolve
+        the parent key through the session registry and inject, which CREATES a
+        session when none is live, so delivering a retired completion rebuilds the
+        conversation the teardown took down and seeds it with a retired run's text.
+        The terminal report asks this before ``_on_done``, and a parked completion
+        before its route (``_finish_parked``). False leaves the record untouched.
+
+        On True the delivery is stopped and the wave hold released with it. A wave
+        member parks its siblings' announces on its own digest (``_digest_held_at``,
+        ``_digest_settle_deliveries``), and the reaper's hold-expiry sweep arms a
+        ``force_digest_flush`` for a batch whose hold has aged out. That flush builds
+        a SYNTHETIC record with a fresh id, which the id gate cannot match, so it
+        would reach ``_on_done`` on its own and rebuild the retired parent's
+        conversation. Dropping *info* out of the hold and marking the siblings it was
+        holding leaves no injector armed for the wave. The siblings are NOT marked
+        delivered: their results never reached a parent, so orphan reconciliation
+        must still be able to find them. A memory-wait expiry held here is the
+        exception: it has no folder, and the store owes its report only to the parent
+        that ended, so its owed mark is cleared. *info*'s own id is discarded from the
+        gate, which has done its job for it, so the gate depends on its age backstop
+        only for an id whose delivery is never attempted; and ``_report_delivered``
+        is set, since the report was owed only to the parent that ended. The run's
+        result file is unaffected; a caller holding the completion's own delivery
+        marks writes them.
+        """
+        gate = getattr(self._manager, "_teardown_cancelled_ids", ())
+        if info.id not in gate and not any(member in gate for member in members):
+            return False
+        info._digest_held_at = 0.0
+        held, info._digest_settle_deliveries = info._digest_settle_deliveries, []
+        if held:
+            self._manager._teardown_cancelled_ids.update(delivery.agent_id for delivery in held)
+            owed = [delivery.agent_id for delivery in held if delivery.report_owed]
+            if owed:
+                self._manager._admission.taskq_clear_owed_reports(owed)
+        logger.info("Reaper: skipping parent delivery for %s — its parent ended", info.id)
+        self._manager._teardown_cancelled_ids.discard(info.id)
+        info._report_delivered = True
+        return True
+
     async def _report_terminal_impl(
         self,
         info: SubagentInfo,
@@ -249,6 +359,8 @@ class TerminalCoordinator(ManagerComponent):
         then; ``False`` when the claim went to another path, which reports, and
         this task returns without a word (its caller disowns it from
         ``_report_owners`` before releasing it, so its exit latches nothing).
+        A stop of a queued run whose cancel did not land passes one too: it
+        resolves once that cancel is durably settled (``_report_queued_stop``).
 
         The two call sites (reap vs. ``_run``'s ``finally``) differ only in the
         injection-timeout reason string, the log ``source`` prefix, and whether
@@ -269,20 +381,19 @@ class TerminalCoordinator(ManagerComponent):
         # it. So the payload is built only once the teardown is done: the event
         # is set in the caller's ``finally`` whatever the teardown did (return,
         # raise or cancellation), and the wait is bounded so the report can
-        # never wedge -- but the bound covers the teardown's RESET half only
-        # (``_RESET_TIMEOUT``); its kill half (the fallback's executor hops,
-        # sequential over every handle, queued behind whatever closes are
-        # wedged there) is not bounded, so the wait can run out with the kill
-        # UNDECIDED. Published clean then, the record said the run ended well,
-        # ``mark_delivered`` wrote the tombstone that excludes the folder from
-        # orphan reconciliation, and the teardown's later decision could not
-        # land on it (a ``delivered`` tombstone is never re-written) -- the
-        # survivor was recorded nowhere. So a wait that runs out publishes the
-        # record with the kill named undecided, through the one spelling of the
-        # suffix (``with_kill_failure``): the completion says so, ``outcome``
-        # reads ``failed``, no ``delivered`` tombstone is written, and the
-        # teardown's eventual decision joins the record it finds. ``None`` is a
-        # caller that decided the kill before spawning this (the reap).
+        # never wedge. The teardown's reset half is bounded by ``_RESET_TIMEOUT`` and its kill
+        # half by ``_TEARDOWN_KILL_TIMEOUT``, so an ordinary teardown decides in
+        # this grace; one held past both can still leave the kill UNDECIDED.
+        # Published clean then, ``mark_delivered`` would write the tombstone that
+        # excludes the folder from orphan reconciliation, and the teardown's later
+        # decision could not land on it (a ``delivered`` tombstone is never
+        # re-written). So a wait that runs out publishes the record with the kill
+        # named undecided, through the one spelling of the suffix
+        # (``with_kill_failure``): ``outcome`` reads ``failed``, no ``delivered``
+        # tombstone is written, and the teardown's eventual decision joins the
+        # record it finds. A run that claimed its completed ending keeps its
+        # answer in that completion (``_compose_subagent_completion``). ``None``
+        # is a caller that decided the kill before spawning this (the reap).
         if teardown_done is not None and not teardown_done.is_set():
             grace = _RESET_TIMEOUT + _TEARDOWN_REPORT_GRACE
             try:
@@ -303,26 +414,8 @@ class TerminalCoordinator(ManagerComponent):
         # are scheduled, with ``done=False`` as a batch-completion hold. The
         # exclusive report task owns the terminal transition; flipping here
         # means only the last sibling can observe the batch as fully settled.
-        #
-        # The crew log entry is handed over before this flip, but that order is
-        # NOT what protects the log, and reading it that way was wrong: on the
-        # normal completion path the run loop has already set `done` well before
-        # this method runs, so by here the flip is a no-op re-flip and the child
-        # left the manager's running set long ago. What covers that gap is the
-        # child's origin pin, which `_record_crew_log_terminal` holds until the
-        # closer is handed to the writer. This flip stays ahead of the event for
-        # the paths that reach a terminal without the run loop.
-        self._record_crew_log_terminal(info)
-        self._record_terminal_metric(info)
-        info.done = True
-        if info._credit_accounting is not None:
-            info._credit_accounting.settle()
-        # Arm the done-but-unreported hold in the same synchronous block as
-        # the flip, so the hold and the flip can never be observed apart: from
-        # this line until the completion consumer lands the member's
-        # contribution, ``batch_reports_in_flight`` holds the wave-close
-        # fallback open.
-        self._manager.arm_report_in_flight(info)
+        # ``_finish`` settles, records and flips; the broadcast below follows it.
+        self._finish(info)
         try:
             return await self._report_terminal_guarded_impl(
                 info,
@@ -363,17 +456,21 @@ class TerminalCoordinator(ManagerComponent):
         ``bind_component_globals``' rebind set, like every other coordinator
         body that touches ``subagent`` module globals.)
         """
+        # A report a Stop or a reap publishes does not wait for the run's own
+        # ``finally``, where an isolated run's worktree line is read.
+        await read_worktree_note(info)
         await self._manager._fire_event(
             "subagent_done",
             info,
             {
                 "elapsed": info.elapsed,
                 "credits": info.credits,
+                "cost_usd": info.cost_usd,
                 "error": _redact(info.error) if info.error else None,
                 "stopped": info.user_stopped,
                 "outcome": info.outcome,
                 "task": _redact(info.task),
-                "agent": _redact(info.agent),
+                "agent": _redact(getattr(info, "run_agent", info.agent)),
                 "label": _redact(info.label),
                 # The sub-agent's own session key (see build_subagent_snapshot):
                 # lets a client fetch this node's own context-trace even after
@@ -395,6 +492,9 @@ class TerminalCoordinator(ManagerComponent):
                 "stop_reason": info.stop_reason,
                 "stop_class": info.stop_class,
                 "partial": info.partial,
+                # A normal end whose final segment leaked a tool call as
+                # text: completed, but that last call never ran.
+                "leaked_tool_call": bool(getattr(info, "leaked_tool_call", False)),
             },
         )
         # A terminal is where the user watches the wave settle, so it
@@ -413,48 +513,22 @@ class TerminalCoordinator(ManagerComponent):
                 self._manager._emit_queue_depth(info.parent_session_key, info.batch_id)
             except Exception:
                 logger.debug("queue-depth re-emit failed after terminal", exc_info=True)
+        # The ending's tombstone is written on a worker thread, and a reap queues
+        # it without waiting so its slot release and row settle stay in one loop
+        # step. The wait is here, past the frames above: the record is on disk
+        # before delivery is tried and before the reap that awaits this returns.
+        # A cancel is re-raised, so a report the shutdown cancels here ends
+        # cancelled and ``cancel_all`` re-admits the run to orphan recovery.
+        await self._manager._await_record_writer(info)
         if not self._manager._on_done:
             # No parent consumer is wired: nothing will ever deliver it here.
             info._report_delivered = True
             return True
-        if info.id in getattr(self._manager, "_teardown_cancelled_ids", ()):
-            # The parent this would report to has been retired. ``_on_done``
-            # resolves the parent key through the session registry and injects,
-            # which CREATES a session when none is live — so delivering here
-            # rebuilds the conversation the teardown just took down and seeds it
-            # with a retired run's terminal text. The ``subagent_done`` event above
-            # has already gone out, so a dashboard watching the card still sees it
-            # end; what is skipped is the injection into a conversation that is
-            # over. The run's own result file and tombstone are unaffected.
-            # Releasing the hold is part of the same statement. A wave member parks
-            # its siblings' announces on its own digest (``_digest_held_at``,
-            # ``_digest_settle_deliveries``), and the reaper's hold-expiry sweep arms a
-            # ``force_digest_flush`` for a batch whose hold has aged out. That flush
-            # builds a SYNTHETIC record with a fresh id, so the gate above can never
-            # match it: it would reach ``_on_done`` on its own and rebuild the retired
-            # parent's conversation minutes after this skip. Dropping this run out of
-            # the hold, and marking the siblings it was holding, leaves no injector
-            # armed for the wave. The siblings are NOT marked delivered -- their results
-            # never reached a parent, so orphan reconciliation must still be able to
-            # find them. A memory-wait expiry held here is the exception: it has no
-            # folder, and the store owes its report only to the parent that ended,
-            # so the mark is cleared rather than left for a restart to deliver.
-            info._digest_held_at = 0.0
-            held, info._digest_settle_deliveries = info._digest_settle_deliveries, []
-            if held:
-                self._manager._teardown_cancelled_ids.update(delivery.agent_id for delivery in held)
-                owed = [delivery.agent_id for delivery in held if delivery.report_owed]
-                if owed:
-                    self._manager._admission.taskq_clear_owed_reports(owed)
-            logger.info("Reaper: skipping parent delivery for %s — its parent ended", info.id)
-            # The gate has now done its job for this run: the delivery it existed to stop
-            # has been stopped, and ``_on_done`` was never called, so none of the gateway's
-            # injection paths can fire for it either. Discarding here is what keeps the gate
-            # from depending on its age backstop in the ordinary case -- an id is retained
-            # until the run's delivery is actually suppressed rather than for a fixed span.
-            self._manager._teardown_cancelled_ids.discard(info.id)
-            # Owed only to the parent that ended, so this skip settles it.
-            info._report_delivered = True
+        # A retired parent gets no injection. The ``subagent_done`` event above has
+        # already gone out, so a dashboard watching the card still sees the run end.
+        if self.suppress_retired_delivery_impl(info):
+            return True
+        if info._left_for_next_start:  # reported by the next start's orphan sweep
             return True
         try:
             await asyncio.wait_for(self._manager._on_done(info), timeout=_ON_DONE_TIMEOUT)
@@ -482,6 +556,9 @@ class TerminalCoordinator(ManagerComponent):
             if (
                 mark_delivered_on_success
                 and not info.error
+                # A completed run whose kill failed keeps an empty error, so the
+                # flag sends it to the ``leaked_process`` branch below.
+                and not info._leaked_process
                 and not info._digest_held
                 and not info._delivery_queued
                 # A report the gateway gave up on reached the parent at most as a
@@ -490,12 +567,9 @@ class TerminalCoordinator(ManagerComponent):
                 # settles it.
                 and not info._report_undelivered
             ):
-                # The teardown has decided by now (this report waited for it
-                # before publishing), so an empty error means the reset ended
-                # the process or the kill landed: only then is the run's folder
-                # excluded from orphan reconciliation. A kill the teardown could
-                # not deliver is in ``info.error`` and leaves no ``delivered``
-                # tombstone, so reconciliation still reaches the survivor.
+                # The teardown has decided by now (this report waited for it), so
+                # no error and no leaked process means the process is gone: only
+                # then does a plain ``delivered`` tombstone end reconciliation.
                 #
                 # Retain result.txt for a TTL grace window instead of deleting
                 # it now, so the parent can read the full transcript
@@ -503,14 +577,16 @@ class TerminalCoordinator(ManagerComponent):
                 # "delivered" tombstone excludes it from orphan reconciliation;
                 # the reaper prunes it after agent.subagent_result_ttl_secs.
                 try:
-                    # Off the loop: this writes a file and now also reads the
+                    # Off the loop: this writes a file and also reads the
                     # existing tombstone, so that the terminal outcome an earlier
                     # write recorded is not erased by this one. The drained path
                     # offloads the same call for the same reason. The terminal
                     # usage still travels with it -- offloading must not cost the
-                    # tombstone its elapsed and credits.
-                    await asyncio.to_thread(
-                        mark_delivered, info.id, elapsed=info.elapsed, credits=info.credits
+                    # tombstone its elapsed and credits. Through the run's writer
+                    # queue, so it lands after an ending's tombstone that is
+                    # still on its worker thread.
+                    await self._manager._write_record_in_order(
+                        (info,), mark_delivered, info.id, elapsed=info.elapsed, credits=info.credits
                     )
                 except Exception:
                     logger.debug("Failed to mark subagent %s delivered", info.id, exc_info=True)
@@ -531,7 +607,8 @@ class TerminalCoordinator(ManagerComponent):
                 # and re-delivers the completion; so does an injection the
                 # gateway gave up on, which returns normally from ``_on_done``.
                 try:
-                    await asyncio.to_thread(
+                    await self._manager._write_record_in_order(
+                        (info,),
                         mark_delivered,
                         info.id,
                         elapsed=info.elapsed,
@@ -569,9 +646,21 @@ class TerminalCoordinator(ManagerComponent):
             )
             # Kill the parent session's kiro-cli process so the next agent's
             # injection gets a clean provider instead of hitting "Prompt already
-            # in progress" on the stuck one.
+            # in progress" on the stuck one. The cancelled injection has released
+            # any lease it held by now, so a turn still holding the session is the
+            # parent's own, which the injection was only waiting behind: that one
+            # is left running. A permit that release just handed to a queued
+            # claimant names no holder yet, and that claimant gets the clean one.
             try:
-                await self._manager._sessions.reset(info.parent_session_key)
+                if self._manager._sessions.turn_holder(info.parent_session_key) is None:
+                    await self._manager._sessions.reset(info.parent_session_key)
+                else:
+                    logger.info(
+                        "%s: left parent %s running after the injection timeout: "
+                        "its own turn holds the session",
+                        source,
+                        info.parent_session_key,
+                    )
             except Exception:
                 logger.debug(
                     "Failed to reset parent session %s after injection timeout",
@@ -934,7 +1023,48 @@ class TerminalCoordinator(ManagerComponent):
                     # Shutdown the shared provider handle only
                     try:
                         if info._shared_provider:
-                            await info._shared_provider.shutdown()
+                            try:
+                                info._shared_provider.set_keep_transcript(True)
+                            except Exception:
+                                logger.debug("set_keep_transcript failed", exc_info=True)
+                            # Bounded, because the run task is cancelled and its
+                            # slot freed only after this returns. ``asyncio.wait``
+                            # rather than ``wait_for``: on its timeout ``wait_for``
+                            # cancels the shutdown and then waits for it to end, and
+                            # the shutdown's own cleanup can be the await that hangs.
+                            # Past the bound, or on a cancellation, the shutdown is
+                            # cancelled where it waits and runs on, held by
+                            # ``_report_tasks``, which ``cancel_all`` drains.
+                            reap_shutdown = asyncio.ensure_future(info._shared_provider.shutdown())
+                            self._manager._report_tasks.add(reap_shutdown)
+                            reap_shutdown.add_done_callback(self._manager._report_tasks.discard)
+                            try:
+                                finished, _ = await asyncio.wait(
+                                    {reap_shutdown}, timeout=_RESET_TIMEOUT
+                                )
+                            except asyncio.CancelledError:
+                                reap_shutdown.cancel()
+                                raise
+                            if finished:
+                                reap_shutdown.result()
+                            else:
+                                # Not a kill failure: no process of this run's is
+                                # left, and the shared runtime is the parent's. A
+                                # close the cancel cuts short inside the session's
+                                # terminate stays in the runtime's unconfirmed
+                                # teardowns, which a continuation of a shared
+                                # session reads.
+                                # shortcut: a cancel landing before the terminate is
+                                # sent (in the elicitation cancel) leaves no record
+                                # and nothing retries the close; record it there if
+                                # that step is ever seen to hang.
+                                reap_shutdown.cancel()
+                                logger.warning(
+                                    "Reaper: the shared session's shutdown had not finished "
+                                    "%.0fs into the reap of %s; cancelled, not confirmed",
+                                    _RESET_TIMEOUT,
+                                    agent_id,
+                                )
                     except Exception:
                         logger.debug(
                             "Reaper: shared session shutdown failed for %s",
@@ -1046,6 +1176,12 @@ class TerminalCoordinator(ManagerComponent):
                     "recording and reporting it before the cancellation goes through",
                     agent_id,
                 )
+            if kill_failed is not None:
+                # Marked whichever record branch below runs, the delivered one
+                # included: a continuation reads it (``process_stop_unconfirmed``)
+                # and must not start the conversation beside a process this kill
+                # may have left running.
+                info._kill_unconfirmed = True
 
             task = self._manager._tasks.pop(agent_id, None)
             if task and not task.done():
@@ -1123,6 +1259,10 @@ class TerminalCoordinator(ManagerComponent):
                         # run that never read one. A config reload moves the
                         # default without moving this run's deadline.
                         info.error = f"Reaped after {int(elapsed)}s (exceeded {info.timeout_secs or self._manager._default_timeout}s deadline) [{_timeout_context(info, include_elapsed=False, turn_limit=self._manager._effective_turn_limit(info))}]"
+                    info._deadline_ending = True
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 if kill_failed is not None:
                     # The caller's error text names what the fallback could not
                     # do, next to the reap that asked for it; ``outcome`` still
@@ -1144,8 +1284,10 @@ class TerminalCoordinator(ManagerComponent):
                 # this teardown), ahead of the kill's decision, and LEFT THE
                 # REPORT TO THIS REAP (see ``_run``), so the tombstone it wrote
                 # does not know the failure. Append it and re-write the
-                # tombstone under the same cause, so the record on disk carries
-                # the failure BEFORE the report is released below.
+                # tombstone under the same cause. The write is queued behind the
+                # run's own, and the report released below waits for it
+                # (``_await_record_writer``), so the record on disk carries the
+                # failure BEFORE delivery is tried.
                 info.error = with_kill_failure(info.error, kill_failed)
                 self._manager._write_tombstone(
                     info, info._reap_reason or "reaped", leaked_process=True
@@ -1540,8 +1682,10 @@ class TerminalCoordinator(ManagerComponent):
         info._report_undelivered = True
         try:
             # Lazy: the dashboard layer must not be imported by a core module at
-            # import time.
+            # import time. ``clip_preview`` is imported here because an ``_impl``
+            # runs on the subagent module's globals.
             from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+            from kiro_crew.preview_text import clip_preview
 
             # The failure is queued into a SLOT, so the gate is whether the
             # parent has a tab — true for a channel-born parent whose session
@@ -1552,9 +1696,31 @@ class TerminalCoordinator(ManagerComponent):
                 return
 
             # Build failure message the LLM will see on next turn
-            task_preview = _redact((info.task or "")[:100])
+            task_preview = clip_preview(_redact(info.task or ""), 100)
             result_hint = ""
-            if info.result_path:
+            if info.memory_mode != "persistent":
+                # An incognito or temporary run writes no result.txt, so a path
+                # would lead nowhere: its answer travels in the notice, bounded by
+                # the completion keep it was already cut to. Finished means what
+                # ``_compose_subagent_completion`` reads as finished, including a
+                # whole answer a stop got to first (``_answer_finished``). A
+                # partial answer is the only copy of that output, so it travels
+                # too, named incomplete.
+                from kiro_crew.context_management import kept_answer
+
+                if info.result and info.partial:
+                    result_hint = (
+                        "\nThis run keeps no result file; its partial answer, "
+                        "which is incomplete:\n"
+                        + kept_answer(_redact(info.result), truncated=info.result_truncated)
+                    )
+                elif info.result and (
+                    info.outcome == "completed" or info._answer_finished or info._ending_claimed
+                ):
+                    result_hint = "\nThis run keeps no result file; its answer:\n" + kept_answer(
+                        _redact(info.result), truncated=info.result_truncated
+                    )
+            elif info.result_path:
                 try:
                     size = os.path.getsize(info.result_path)
                     size_str = f"{size:,} bytes"
@@ -1567,11 +1733,29 @@ class TerminalCoordinator(ManagerComponent):
                 )
             failure_msg = (
                 f"{SUBAGENT_COMPLETION_PREFIX}\n"
-                f"Agent `{info.id}` ❌ {reason}\n"
+                f"Agent `{info.id}` failed: {reason}\n"
                 f"Task: {task_preview}\n"
                 f"Usage: {format_subagent_usage(info.credits, info.elapsed)}\n"
                 f"{_injection_notice_outcome(info)}{result_hint}"
             )
+            # The lines the completion event would have ended with: ``result.txt``,
+            # which the notice points at, holds none of them.
+            notes = completion_notes(info, completed=info.outcome == "completed")
+            if notes:
+                failure_msg = f"{failure_msg}\n\n{notes}"
+            # A wave digest that failed to deliver carried its held members'
+            # results too, so each one is named here by the line the digest
+            # held for it: its result path, or the kept answer of a run with no
+            # result file. The line was captured with the hold, so a record that
+            # left ``_agents`` since loses nothing. The drain of this notice is
+            # their delivery.
+            held = list(info._digest_settle_deliveries)
+            for delivery in held:
+                failure_msg += (
+                    f"\n\nAgent `{delivery.agent_id}` was held in the same wave digest, "
+                    "so its result was not delivered either."
+                    + (f"\n{_redact(delivery.notice_line)}" if delivery.notice_line else "")
+                )
 
             # Queue for LLM context drain on next _run_chat
             if self._manager._on_event:
@@ -1583,9 +1767,12 @@ class TerminalCoordinator(ManagerComponent):
                             "error": reason,
                             "slot": slot_name,
                             "failure_msg": failure_msg,
+                            "held_deliveries": held,
                         },
                     )
                 )
                 _task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+                self._manager._report_tasks.add(_task)
+                _task.add_done_callback(self._manager._report_tasks.discard)
         except Exception:
             logger.debug("notify_injection_failed failed for %s", info.id, exc_info=True)

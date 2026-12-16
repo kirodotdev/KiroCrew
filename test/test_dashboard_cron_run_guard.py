@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from functools import partial
 from pathlib import Path
 from typing import Callable
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,8 +19,10 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import platform_compat
 from kiro_crew.cron import CronJob, CronSchedule, CronService, _RunClaim
 from kiro_crew.dashboard.handlers.cron import api_cron_run
+from kiro_crew.testing.wait import async_wait_until
 
 
 def _make_job(job_id: str = "j1", name: str = "etl job") -> CronJob:
@@ -49,8 +52,13 @@ def _make_state(job: CronJob | None, *, is_running: bool = False):
     # rather than silently passing against a stale snapshot.
     state.crons.list_jobs.return_value = []
     state.crons.get_job_async = AsyncMock(return_value=job)
+    state.crons.get_history.return_value.get_job_history = AsyncMock(return_value=([], 0))
     state.crons.is_running.return_value = is_running
     state.crons.run_job = AsyncMock(return_value=True)
+    # The route claims through the shared CronService.trigger_run; run the real
+    # one against these mocked primitives so the guard, claim and attach pinned
+    # below are the shipped section, not a stub of it.
+    state.crons.trigger_run = partial(CronService.trigger_run, state.crons)
     state.push_refresh = MagicMock()
     return state
 
@@ -65,7 +73,7 @@ class TestApiCronRun:
             data = await resp.json()
         assert data["ok"] is True
         # A run was started and its task handed to the claim run_job took.
-        state.crons.run_job.assert_called_once_with("j1")
+        state.crons.run_job.assert_called_once_with("j1", expected_owner=None)
         state.crons.attach_run_task.assert_called_once()
         assert state.crons.attach_run_task.call_args.args[0] == "j1"
 
@@ -102,11 +110,8 @@ class TestApiCronRun:
     async def test_run_finds_job_absent_from_the_cache_only_snapshot(self) -> None:
         """A job created by another process must be runnable immediately.
 
-        `kirocrew cron add` and the MCP cron_add tool write crons.json from a
-        separate process. The gateway's in-memory snapshot only picks that up on
-        its timer tick, so resolving the id through the cache-only `list_jobs()`
-        made this endpoint 404 for up to _TIMER_POLL_SECS after creation. The
-        handler must use the freshness-guaranteed lookup instead.
+        The cache-only `list_jobs()` sees another process's write only on the timer
+        tick, so it would 404 for up to _TIMER_POLL_SECS; the handler uses a fresh lookup.
         """
         state = _make_state(_make_job("just-created"))
         # Explicitly model the stale gateway: the cache does not contain it yet.
@@ -115,7 +120,7 @@ class TestApiCronRun:
             resp = await client.post("/api/crons/just-created/run")
             assert resp.status == 200
         state.crons.get_job_async.assert_awaited_once_with("just-created")
-        state.crons.run_job.assert_called_once_with("just-created")
+        state.crons.run_job.assert_called_once_with("just-created", expected_owner=None)
 
     @pytest.mark.asyncio
     async def test_concurrent_runs_still_yield_one_200_and_one_409(self) -> None:
@@ -133,7 +138,7 @@ class TestApiCronRun:
 
         state = _make_state(_make_job("j1"))
 
-        def _claiming_run_job(job_id: str):
+        def _claiming_run_job(job_id: str, *, expected_owner: str | None):
             # The real run_job claims the job synchronously while the call is
             # evaluated, so the next guard read answers "running".
             state.crons.is_running.return_value = True
@@ -150,31 +155,22 @@ class TestApiCronRun:
         finally:
             gate.set()
         # Exactly one run was started despite both requests passing the lookup.
-        state.crons.run_job.assert_called_once_with("j1")
+        state.crons.run_job.assert_called_once_with("j1", expected_owner=None)
 
 
 async def _wait_until(predicate: Callable[[], bool], *, timeout: float = 5.0) -> None:
     """Poll the loop until *predicate* holds; the handler starts its run as a
     background task, so the test has to let that task get through its
     off-loop store read before inspecting the service."""
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        if time.monotonic() > deadline:
-            raise AssertionError("condition not met before the poll deadline")
-        await asyncio.sleep(0.01)
+    await async_wait_until(predicate, timeout=timeout)
 
 
 class TestApiCronRunStaleFinishedTask:
     """A tracked task that has already finished is not a run in flight.
 
-    A run's claim is released by ``_run_job_isolated``'s ``finally``. A run
-    whose task ends without reaching it leaves the claim stored with nothing on
-    that path to release it, and a guard that trusts the claim alone answers
-    ``POST /api/crons/{id}/run`` with 409 "job is already running" for that job
-    until the reaper sweep meets the finished task, while ``crons.json`` and the
-    in-flight directory show it idle. The route must not wait for that sweep.
-    These tests run the handler against a REAL ``CronService`` so the guard's
-    self-heal is exercised, not mocked away.
+    A task that ends without reaching ``_run_job_isolated``'s ``finally`` leaves its
+    claim stored; trusting the claim would answer 409 until the reaper sweep. Runs
+    against a REAL ``CronService`` so the guard's self-heal is not mocked away.
     """
 
     @staticmethod
@@ -210,7 +206,7 @@ class TestApiCronRunStaleFinishedTask:
         svc._claims[job.id] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - 60,
-            started_monotonic=time.monotonic() - 60,
+            started_monotonic=platform_compat.awake_now() - 60,
             task=stale,
         )
         assert svc.is_running(job.id)

@@ -1,12 +1,7 @@
 """The frame: what a template's page must be, and what the minted document grants.
 
-A template's `template.html` is an inert body, never a document. This file pins
-both halves of that: `validate_page` refuses anything that is already a document
-or is too large, and `compose` mints the body into a page whose own policy closes
-egress while allowing the page's script to run.
-
-Kept apart from the write path's tests because the frame knows nothing about who
-filled a field -- it draws whatever payload it is handed.
+`validate_page` refuses a full document or an oversized body; `compose` mints the body
+into a page whose policy closes egress but lets the page's script run.
 """
 
 from __future__ import annotations
@@ -152,7 +147,13 @@ class TestTheFramesSecurityPolicy:
             / "CrewDynamicDashboard.tsx"
         )
         source = component.read_text(encoding="utf-8")
-        assert "export const CREW_DASHBOARD_SANDBOX = 'allow-scripts'" in source
+        # The grant is defined once, in lib/crewDashboardSandbox.ts, and the
+        # component imports exactly that definition.
+        grant = component.parents[2] / "lib" / "crewDashboardSandbox.ts"
+        assert "export const CREW_DASHBOARD_SANDBOX = 'allow-scripts'" in grant.read_text(
+            encoding="utf-8"
+        )
+        assert "import { CREW_DASHBOARD_SANDBOX } from '../../lib/crewDashboardSandbox'" in source
         # The static mount is the empty attribute, which is every restriction
         # applied; a non-empty value here would be a second grant set.
         assert "export const CREW_DASHBOARD_SANDBOX_STATIC = ''" in source
@@ -205,6 +206,32 @@ class TestTheComposedDocument:
         a page it then presents as the template's."""
         assert self.page() in self.doc()
 
+    def test_the_body_carries_the_tabs_scheme_marker_and_no_class(self) -> None:
+        """The tab's frame marks its scheme on the body as an attribute, so an offline
+        run must meet the same body: a page whose own ``.light`` rule once styled a body
+        classed ``light`` was squashed on the tab while the save's check and the snapshot,
+        composed over a bare ``<body>``, drew it whole. A class would put the host in the
+        page's class namespace; an attribute keeps every class name the page's own."""
+        doc = self.doc()
+        assert f'<body {dashboard_frame.MODE_ATTRIBUTE}="{dashboard_frame.OFFLINE_MODE}">' in doc
+        assert re.search(r"<body[^>]*\sclass=", doc) is None
+
+    def test_the_scheme_marker_is_the_browser_wrappers(self) -> None:
+        """One attribute on both sides, read out of the wrapper rather than restated, and the
+        wrapper's Tailwind ``dark:`` variant reads that attribute and no class."""
+        from pathlib import Path
+
+        from kiro_crew import dashboard_snapshot_look
+
+        wrapper = (
+            Path(__file__).resolve().parents[1] / "website" / "src" / "lib" / "widgetSrcdoc.ts"
+        ).read_text(encoding="utf-8")
+        attribute = re.search(r"export const FRAME_MODE_ATTRIBUTE = '([^']+)'", wrapper)
+        assert attribute is not None and attribute.group(1) == dashboard_frame.MODE_ATTRIBUTE
+        directives = dashboard_snapshot_look.TAILWIND_DIRECTIVES
+        assert f"[{dashboard_frame.MODE_ATTRIBUTE}=dark]" in directives
+        assert ".dark" not in directives
+
     def test_the_data_island_precedes_the_page(self) -> None:
         """A page's own inline script runs during parse, so a bootstrap placed after
         it would leave the first script reading ``undefined`` -- and a chart that
@@ -220,11 +247,8 @@ class TestTheComposedDocument:
     def test_the_init_guard_is_installed_before_the_page(self) -> None:
         """It has to see an error in the page's FIRST script.
 
-        Separate scripts are independent, so a throw aborts only the script it
-        happened in and every later one still runs: reaching the beacon says nothing
-        about the page. The guard installed ahead of the page is what makes the
-        difference observable at all, and installed after it would miss exactly the
-        failure that matters most -- a library missing at the top of the page.
+        A throw aborts only its own script, so reaching the beacon proves nothing. The guard
+        must be installed ahead of the page to catch a library missing at the top.
         """
         doc = self.doc()
         flag = dashboard_frame._INIT_FAILED_FLAG
@@ -258,11 +282,16 @@ class TestTheComposedDocument:
             doc.index("JSON.parse(el.textContent)") < probe < doc.index("<h1 data-dashboard-field")
         )
 
-    def test_the_band_does_not_count_as_a_page_that_refills(self) -> None:
-        """The band script runs after the page and listens for the refill event. Through
-        the wrapped ``addEventListener`` it would mark every page refill-capable, and a
-        page that does not redraw would then show stale values instead of reloading."""
-        assert "EventTarget.prototype.addEventListener.call(window" in dashboard_frame._BAND_JS
+    def test_nothing_the_host_adds_after_the_page_listens_for_the_refill(self) -> None:
+        """Only the beacon runs after the page, and it registers no listener for the
+        refill event. A host listener there would pass through the wrapped
+        ``addEventListener`` and mark every page refill-capable, so a page that does
+        not redraw would show old values instead of reloading."""
+        page = self.page()
+        doc = self.doc()
+        after = doc[doc.index(page) + len(page) :]
+        assert after == f"\n<script>{dashboard_frame._BEACON_JS}</script>\n</body>\n</html>\n"
+        assert f"{dashboard_frame.PAGE_EVENT!r}" not in dashboard_frame._BEACON_JS
 
     def test_the_beacon_reports_whether_the_page_refills(self) -> None:
         beacon = dashboard_frame._BEACON_JS
@@ -337,11 +366,32 @@ class TestTheComposedDocument:
         assert "<script>evil()" not in doc
         assert "&lt;/title&gt;&lt;script&gt;evil()" in doc
 
-    def test_the_stale_band_is_host_markup_above_the_page(self) -> None:
-        """A template cannot suppress it: it is not in the fragment, and the page has
-        no way to remove an element it did not create before the reader sees it."""
-        doc = self.doc(stale=True, missing=["entries"])
-        assert doc.index("kirocrew-stale-band") < doc.index("kirocrew-dashboard-data")
+    @pytest.mark.parametrize(
+        "read",
+        [
+            {},
+            {"missing": ["entries"]},
+            {"missing": ["entries", "risk_note"]},
+        ],
+        ids=["current", "missing", "two-missing"],
+    )
+    def test_the_host_draws_no_stale_band_in_any_state(self, read: dict[str, Any]) -> None:
+        """The person is never told some numbers are older: a field that does not
+        resolve is the crewmate's to fix, and its turn block says so. Asked of the
+        composed document and of the body-only compose, in every read shape."""
+        doc = self.doc(**read)
+        body = dashboard_frame.compose_body(
+            "<p data-dashboard-field='entries'>x</p>", dashboard_frame.read_payload({}, **read)
+        )
+        for text in (doc, body):
+            for marker in (
+                "kirocrew-stale-band",
+                "data-dashboard-stale",
+                "data-stale-detail",
+                "Some numbers are older",
+                "from an earlier read",
+            ):
+                assert marker not in text, f"{marker!r} is still in the composed frame"
 
     def test_the_agentic_cells_are_marked(self) -> None:
         """A number the crewmate asserted and a number the log recorded are different
@@ -349,17 +399,17 @@ class TestTheComposedDocument:
         which."""
         assert "data-dashboard-agentic" in self.doc(agentic=["risk_note"])
 
-    def test_a_read_that_will_not_serialize_composes_an_empty_stale_one(self) -> None:
+    def test_a_read_that_will_not_serialize_composes_an_empty_one(self) -> None:
         """A value this module could not encode must not blank somebody's
-        dashboard."""
+        dashboard, and the empty read carries no staleness flag."""
         doc = dashboard_frame.compose("<p>x</p>", {"fields": {"a": object()}})
         island = doc.split('id="kirocrew-dashboard-data">')[1].split("</script>")[0]
-        assert json.loads(island)["stale"] is True
+        assert json.loads(island)["fields"] == {}
+        assert "stale" not in json.loads(island)
 
     def test_an_unresolved_field_keeps_its_last_value_rather_than_blanking(self) -> None:
-        """Blanking would turn one unresolved path into a page of em dashes and make a
-        stale dashboard look like an empty one."""
-        assert "data-dashboard-missing" in self.doc(stale=True, missing=["entries"])
+        """Blanking would turn one unresolved path into a page of em dashes."""
+        assert "data-dashboard-missing" in self.doc(missing=["entries"])
 
     def test_the_read_payload_is_built_one_way_for_the_document_and_the_refill(self) -> None:
         """Two builders could describe the same read differently, which a reader
@@ -369,7 +419,6 @@ class TestTheComposedDocument:
             "fields": {"a": 1},
             "agentic": ["a"],
             "seq": 4,
-            "stale": False,
             "missing": ["b"],
             # Empty rather than absent: a page reads this map unconditionally, and a
             # missing key would make a template branch on whether the host is new.
@@ -434,12 +483,8 @@ class TestTheComposedDocument:
     def test_a_refill_from_anyone_but_the_minting_window_is_dropped(self) -> None:
         """The one sender entitled to refill this page is the window that minted it.
 
-        This frame runs with ``allow-scripts`` and so does every other frame the
-        dashboard embeds, so a sibling running script of its own reaches
-        ``parent.frames[i]`` and can post here. Unchecked, it would replace every
-        recorded cell with values it chose and the page would present them exactly as
-        it presents the host's -- which is the single property the fold-sourced fields
-        exist to guarantee.
+        A sibling ``allow-scripts`` frame reaches ``parent.frames[i]`` and could otherwise
+        replace recorded cells with values shown as the host's.
         """
         doc = self.doc()
         assert "event.source !== parent" in doc
@@ -464,24 +509,17 @@ class TestTheComposedDocument:
 def test_compose_body_carries_the_rules_its_own_markup_needs():
     """The host builds the HEAD, so a body-only compose must bring its stylesheet.
 
-    These rules are not decoration. They are what DIMS a missing cell, underlines an
-    agentic one, and makes the stale band a band rather than a line of plain text -- so
-    a body composed without them renders a page whose own marks say nothing. The slice
-    takes what sits between `<body>` and `</body>`, which is why the head's stylesheet
-    needed carrying explicitly.
-
-    Checked by selector rather than by substring of the whole sheet, so the pin names
-    the three marks that have to keep working instead of freezing the file's text.
+    The rules dim a missing cell and underline an agentic one, and the `<body>` slice drops
+    the head. Checked by selector so the pin names marks, not the file's text.
     """
     body = dashboard_frame.compose_body(
         "<p data-dashboard-field='entries'>x</p>",
-        dashboard_frame.read_payload({"entries": 3}, agentic=[], seq=1, stale=True, missing=["a"]),
+        dashboard_frame.read_payload({"entries": 3}, agentic=[], seq=1, missing=["a"]),
     )
     assert "<style>" in body, "the body-only compose carries no stylesheet at all"
     for selector in (
         "[data-dashboard-missing='true']",
         "[data-dashboard-agentic='true']",
-        "#kirocrew-stale-band",
     ):
         assert selector in body, (
             f"{selector} has no rule in the composed body, so that mark renders "
@@ -489,8 +527,8 @@ def test_compose_body_carries_the_rules_its_own_markup_needs():
         )
     # The stylesheet leads, so the rules are parsed before the markup they apply to.
     assert body.index("<style>") < body.index(
-        'kirocrew-stale-band"'
-    ), "the stylesheet follows the band it styles"
+        "data-dashboard-field='entries'"
+    ), "the stylesheet follows the markup it styles"
 
 
 class TestTheCodeTextOfAPage:
@@ -504,8 +542,26 @@ class TestTheCodeTextOfAPage:
     def texts(html: str) -> list[str]:
         return [html[start:end] for start, end in dashboard_frame.code_spans(html)]
 
-    def test_a_page_with_neither_element_has_no_span(self) -> None:
-        assert self.texts('<p data-dashboard-field="goal"></p><b onclick="f()">x</b>') == []
+    @pytest.mark.parametrize(
+        "html",
+        [
+            pytest.param(
+                '<p data-dashboard-field="goal"></p><b onclick="f()">x</b>',
+                id="a_page_with_neither_element_has_no_span",
+            ),
+            pytest.param(
+                "<scripted>x</scripted><styles>y</styles>", id="a_longer_name_is_not_one_of_them"
+            ),
+            pytest.param("<script></script><style></style>", id="an_empty_element_has_no_span"),
+            pytest.param("<plaintext><script>a</script>", id="plaintext_ends_the_scan"),
+            pytest.param(
+                "<a =x><script>a</script>",
+                id="an_attribute_name_the_scan_cannot_read_ends_the_scan",
+            ),
+        ],
+    )
+    def test_no_span(self, html: str) -> None:
+        assert self.texts(html) == []
 
     def test_the_span_is_the_text_and_the_tags_stay_markup(self) -> None:
         html = '<p>a</p><script type="module">let x = 1;</script><b>b</b><style>.a{c:red}</style>'
@@ -514,22 +570,32 @@ class TestTheCodeTextOfAPage:
     def test_the_names_fold_case_and_an_end_tag_may_carry_whitespace(self) -> None:
         assert self.texts("<SCRIPT>a</Script ><Style>b</STYLE\n>") == ["a", "b"]
 
-    def test_a_longer_name_is_not_one_of_them(self) -> None:
-        assert self.texts("<scripted>x</scripted><styles>y</styles>") == []
-
-    def test_an_empty_element_has_no_span(self) -> None:
-        assert self.texts("<script></script><style></style>") == []
-
-    def test_an_end_tag_must_end_its_name(self) -> None:
-        assert self.texts("<script>a</scripts>b</script>") == ["a</scripts>b"]
-
-    def test_the_first_end_tag_ends_the_element_as_the_parser_reads_it(self) -> None:
-        assert self.texts("<script>var s = '</script>';</script>") == ["var s = '"]
-
-    def test_a_style_inside_a_script_is_script_text(self) -> None:
-        assert self.texts("<script>var a = '<style>x</style>';</script>") == [
-            "var a = '<style>x</style>';"
-        ]
+    @pytest.mark.parametrize(
+        "html, spans",
+        [
+            pytest.param(
+                "<script>a</scripts>b</script>", ["a</scripts>b"], id="an_end_tag_must_end_its_name"
+            ),
+            pytest.param(
+                "<script>var s = '</script>';</script>",
+                ["var s = '"],
+                id="the_first_end_tag_ends_the_element_as_the_parser_reads_it",
+            ),
+            pytest.param(
+                "<script>var a = '<style>x</style>';</script>",
+                ["var a = '<style>x</style>';"],
+                id="a_style_inside_a_script_is_script_text",
+            ),
+            pytest.param(
+                "<script data-note=\">\" data-k='>'>var x</script><p>t</p>",
+                ["var x"],
+                id="a_greater_than_inside_a_quoted_value_does_not_end_the_start_tag",
+            ),
+            pytest.param("1 < 2 and 3 <4 <script>a</script>", ["a"], id="a_lone_less_than_is_text"),
+        ],
+    )
+    def test_the_span_is_the_element_text(self, html: str, spans: list[str]) -> None:
+        assert self.texts(html) == spans
 
     def test_a_limit_stops_the_scan_after_that_many(self) -> None:
         html = "<script>a</script><style>b</style><script>c</script>"
@@ -554,9 +620,6 @@ class TestTheCodeTextOfAPage:
         assert self.texts('<p title="<style>">x</p>') == []
         assert self.texts("<p title='<script>'>x</p><script>a</script>") == ["a"]
         assert self.texts('<a href="x" data-t="<script>">t</a><style>b</style>') == ["b"]
-
-    def test_a_greater_than_inside_a_quoted_value_does_not_end_the_start_tag(self) -> None:
-        assert self.texts("<script data-note=\">\" data-k='>'>var x</script><p>t</p>") == ["var x"]
 
     @pytest.mark.parametrize("name", ["textarea", "title", "xmp", "iframe", "noembed", "noframes"])
     def test_the_content_of_a_raw_text_element_is_text(self, name: str) -> None:
@@ -597,9 +660,6 @@ class TestTheCodeTextOfAPage:
         assert self.texts("<![CDATA[<script>x</script>]]><script>a</script>") == ["a"]
         assert self.texts("<?xml <script> ?><script>a</script>") == ["a"]
         assert self.texts("</ <script>><script>a</script>") == ["a"]
-
-    def test_a_lone_less_than_is_text(self) -> None:
-        assert self.texts("1 < 2 and 3 <4 <script>a</script>") == ["a"]
 
     # -- names are read as the tokenizer reads them, not as Python folds them ---------
 
@@ -709,12 +769,6 @@ class TestTheCodeTextOfAPage:
         assert self.texts("<p><script/></p><script>a</script>") == []
         assert self.texts("<script src=a/><script>a</script>") == []
 
-    def test_plaintext_ends_the_scan(self) -> None:
-        assert self.texts("<plaintext><script>a</script>") == []
-
-    def test_an_attribute_name_the_scan_cannot_read_ends_the_scan(self) -> None:
-        assert self.texts("<a =x><script>a</script>") == []
-
     def test_a_page_that_needs_more_steps_than_the_bound_gets_no_more_spans(self) -> None:
         reads = dashboard_frame._MAX_SCAN_STEPS
         assert self.texts("<!---->" * (reads // 2) + "<script>a</script>") == ["a"]
@@ -823,168 +877,100 @@ class TestTheScanAgreesWithItselfOnRandomPages:
         assert checked > 100, "the corpus no longer produces spans, so this proves nothing"
 
 
-class TestMappingAPageByKind:
-    """``map_page_text`` is the markup function's page, with code's result in script and style text.
+#: The CSS generic families a role variable may be built from.
+_GENERIC_FAMILIES = frozenset(
+    {"system-ui", "sans-serif", "ui-sans-serif", "ui-serif", "serif", "ui-monospace", "monospace"}
+)
 
-    The markup function runs over the whole page first and its answer is the baseline. The one
-    change allowed is to put the code function's result for an element's text where the markup
-    function's was, and the result is checked before it is served.
+
+def _roles(css: str) -> dict[str, list[str]]:
+    return {
+        name: [part.strip() for part in value.split(",")]
+        for name, value in re.findall(r"(--font-(?:sans|serif|mono))\s*:\s*([^;}]+)", css)
+    }
+
+
+def test_type_comes_from_three_role_variables_of_generic_families_only() -> None:
+    """Each OS draws its own face: the frame names no typeface, only roles."""
+    css = dashboard_frame._HOST_CSS
+    roles = _roles(css)
+    assert set(roles) == {"--font-sans", "--font-serif", "--font-mono"}
+    for name, families in roles.items():
+        assert families and set(families) <= _GENERIC_FAMILIES, (name, families)
+    assert roles["--font-sans"] == ["system-ui", "sans-serif"]
+    assert roles["--font-serif"] == ["ui-serif", "serif"]
+    assert roles["--font-mono"] == ["ui-monospace", "monospace"]
+    body = re.search(r"body\s*\{([^}]*)\}", css)
+    assert body and "var(--font-sans)" in body.group(1)
+    for face in ("apple-system", "BlinkMacSystemFont", "Segoe UI"):
+        assert face not in body.group(1)
+
+
+class TestThePageToHostMessageTypes:
+    """The types a page posts up, exported once and pinned to the tab that reads them."""
+
+    def test_the_tab_reads_the_types_the_built_in_pages_post(self) -> None:
+        """A rename on one side would leave a button that posts to nobody."""
+        from pathlib import Path
+
+        root = Path(dashboard_frame.__file__).resolve().parents[2]
+        tab = root / "website" / "src" / "pages" / "members" / "CrewDynamicDashboard.tsx"
+        # FAILS rather than skips: a pin that cannot find a side has not been satisfied.
+        assert tab.exists(), f"the tab this pin compares against is not at {tab}"
+        text = tab.read_text(encoding="utf-8")
+        assert "const ACT_MESSAGE_TYPE = 'kirocrew-dashboard:act'" in text
+        assert "const SEND_MESSAGE_TYPE = 'kirocrew-dashboard:send'" in text
+        builtin = root / "src" / "kiro_crew" / "dashboard_templates" / "builtin"
+        pages = "".join(
+            (builtin / n / "template.html").read_text(encoding="utf-8")
+            for n in ("goal-board", "office", "project-report")
+        )
+        assert pages.count("type: 'kirocrew-dashboard:send'") == 3
+
+    def test_the_server_and_the_tab_agree_on_the_text_bound(self) -> None:
+        from pathlib import Path
+
+        from kiro_crew.dashboard import card_send
+
+        tab = (
+            Path(dashboard_frame.__file__).resolve().parents[2]
+            / "website"
+            / "src"
+            / "pages"
+            / "members"
+        )
+        text = (tab / "CrewDynamicDashboard.tsx").read_text(encoding="utf-8")
+        assert f"const ACT_MAX_CHARS = {card_send.CARD_MAX_CHARS}" in text
+
+
+@pytest.mark.parametrize(
+    ("value", "js_text"),
+    [
+        (3.0, "3"),
+        (100.0, "100"),
+        (-2.0, "-2"),
+        (0.0, "0"),
+        (2.5, "2.5"),
+        (0.1, "0.1"),
+        (0.00001, "0.00001"),
+        (1.5e-7, "1.5e-7"),
+        (1e21, "1e+21"),
+        (1.25e22, "1.25e+22"),
+        (123456789012345680000.0, "123456789012345680000"),
+        (7, "7"),
+        ({"done": 2.0, "rate": 1e-5}, '{"done":2,"rate":0.00001}'),
+        ([1.0, 0.5], "[1,0.5]"),
+    ],
+)
+def test_a_number_cell_reads_as_the_bootstrap_fills_it(value: Any, js_text: str) -> None:
+    """The no-script fill spells a number as JS ``String``/``JSON.stringify`` does.
+
+    The bootstrap reads JSON, so ``3.0`` arrives as the JS number 3 and shows ``3``.
     """
-
-    PAGES = (
-        "",
-        "<p>x</p>",
-        "<script>a</script>",
-        "<script></script><i>c</i>",
-        "<p>a</p><script>b</script><i>c</i><style>d</style>",
-        "<p>a</p><style>b{}</style><script>unclosed",
-    )
-
-    def test_two_identity_functions_give_the_page_back(self) -> None:
-        for html in self.PAGES:
-            assert dashboard_frame.map_page_text(html, lambda s: s, lambda s: s) == html
-
-    def test_script_and_style_text_gets_the_code_function_and_the_rest_the_markup_function(
-        self,
-    ) -> None:
-        html = "<p>KC</p><script>KC</script><i>KC</i><style>KC</style>"
-        out = dashboard_frame.map_page_text(
-            html, lambda s: s.replace("K", "#"), lambda s: s.replace("C", "-")
-        )
-        assert out == "<p>#C</p><script>K-</script><i>#C</i><style>K-</style>"
-
-    def test_the_code_function_sees_only_the_text_of_each_element(self) -> None:
-        seen: list[str] = []
-
-        def code(piece: str) -> str:
-            seen.append(piece)
-            return piece
-
-        html = "<p>a</p><script>b</script><i>c</i><style>d</style>"
-        dashboard_frame.map_page_text(html, lambda s: s.upper(), code)
-        assert seen == ["b", "d"]
-
-    def test_a_page_with_no_code_reaches_the_markup_function_whole(self) -> None:
-        seen: list[str] = []
-
-        def markup(piece: str) -> str:
-            seen.append(piece)
-            return piece
-
-        def not_code(piece: str) -> str:
-            raise AssertionError(f"{piece!r} is not code")
-
-        html = "<p>x</p>"
-        assert dashboard_frame.map_page_text(html, markup, not_code) == html
-        assert seen == [html]
-
-    def test_a_page_the_markup_function_leaves_alone_never_reaches_the_code_function(self) -> None:
-        def not_code(piece: str) -> str:
-            raise AssertionError(f"{piece!r} was handed over although nothing was scrubbed")
-
-        html = "<p>x</p><script>a</script>"
-        assert dashboard_frame.map_page_text(html, lambda s: s, not_code) == html
-
-    def test_a_run_that_the_markup_function_reads_whole_is_not_cut_by_the_code_function(
-        self,
-    ) -> None:
-        """A key id glued to a partial key is one run to the markup function.
-
-        Letting the code function rewrite the prose first would leave the markup function a
-        tail too short to match, and the tail would be served.
-        """
-        html = "<p>AAAAKKKK</p><style>a{}</style>"
-
-        def markup(piece: str) -> str:
-            return re.sub(r"[AK]{8,}", "#", piece)
-
-        def code(piece: str) -> str:
-            return piece.replace("AAAA", "[R]")
-
-        out = dashboard_frame.map_page_text(html, markup, code)
-        assert out == markup(html) == "<p>#</p><style>a{}</style>"
-
-    def test_a_rule_that_reaches_across_a_start_tag_gives_the_page_to_the_markup_function(
-        self,
-    ) -> None:
-        """The pieces scrubbed one by one must add up to the page scrubbed whole."""
-        html = "<p>1</p>x<script>K</script><i>K</i>"
-
-        def markup(piece: str) -> str:
-            return piece.replace("x<script>K</script>", "#").replace("K", "k")
-
-        out = dashboard_frame.map_page_text(html, markup, lambda s: s)
-        assert out == markup(html) == "<p>1</p>#<i>k</i>"
-
-    def test_text_that_would_end_early_once_the_code_function_is_done_is_not_kept_as_code(
-        self,
-    ) -> None:
-        """Dropping a nested script opener moves where the element ends; what follows is prose."""
-        html = "<script>A<!--<script>B</script>C</script><p>K</p>"
-
-        def code(piece: str) -> str:
-            return piece.replace("<!--<script>", "")
-
-        def markup(piece: str) -> str:
-            return piece.replace("K", "k").replace("C", "c")
-
-        out = dashboard_frame.map_page_text(html, markup, code)
-        assert out == markup(html) == "<script>A<!--<script>B</script>c</script><p>k</p>"
-
-    def test_a_markup_function_that_moves_where_an_element_ends_gets_the_page_whole(self) -> None:
-        html = "<script>K</script><p>K</p>"
-
-        def markup(piece: str) -> str:
-            return piece.replace("</script>", "").replace("K", "k")
-
-        out = dashboard_frame.map_page_text(html, markup, lambda s: s)
-        assert out == markup(html) == "<script>k<p>k</p>", "the script text was kept as code"
-
-    def test_a_markup_function_that_leaves_the_elements_alone_keeps_the_code_text(self) -> None:
-        html = "<p>K</p><script>K</script><p>K</p><style>K</style>"
-        out = dashboard_frame.map_page_text(html, lambda s: s.replace("K", "k"), lambda s: s)
-        assert out == "<p>k</p><script>K</script><p>k</p><style>K</style>"
-
-    def test_the_number_of_calls_is_bounded_however_many_elements_the_page_holds(self) -> None:
-        """Each stretch between elements is a call; thousands of tiny elements must not cost thousands."""
-        extra = 40
-        bound = dashboard_frame.MAX_CODE_PIECES
-        html = "<script>a</script>" * (bound + extra)
-        calls = {"markup": 0, "code": 0}
-
-        def count(kind: str):
-            def fn(piece: str) -> str:
-                calls[kind] += 1
-                return piece.replace("a", "b") if kind == "markup" else piece
-
-            return fn
-
-        dashboard_frame.map_page_text(html, count("markup"), count("code"))
-        assert calls["code"] == bound
-        # the whole page, then each stretch outside (one more than the elements) and each text
-        assert calls["markup"] == 1 + (bound + 1) + bound
-
-    def test_an_element_past_the_bound_goes_to_the_stricter_function(self) -> None:
-        html = "<script>a</script>" * (dashboard_frame.MAX_CODE_PIECES + 1)
-        out = dashboard_frame.map_page_text(
-            html, lambda s: s.replace("a", "="), lambda s: s.replace("a", "-")
-        )
-        assert out.count("-") == dashboard_frame.MAX_CODE_PIECES
-        assert out.endswith("<script>=</script>"), "the last element was kept as code"
-
-    def test_neither_function_is_called_with_an_empty_piece(self) -> None:
-        markup_seen: list[str] = []
-        code_seen: list[str] = []
-
-        def markup(piece: str) -> str:
-            markup_seen.append(piece)
-            return piece.replace("a", "x")
-
-        def code(piece: str) -> str:
-            code_seen.append(piece)
-            return piece
-
-        html = "<script>a</script><style>b</style><script>c"
-        dashboard_frame.map_page_text(html, markup, code)
-        assert code_seen == ["a", "b"]
-        assert all(markup_seen), markup_seen
+    read = dashboard_frame.read_payload({"rate": value})
+    out = dashboard_frame.fill_bindings_as_text('<p data-dashboard-field="rate"></p>', read)
+    escaped = js_text.replace('"', "&quot;")
+    assert out in (
+        f'<p data-dashboard-field="rate">{js_text}</p>',
+        f'<p data-dashboard-field="rate">{escaped}</p>',
+    ), out

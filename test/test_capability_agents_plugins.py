@@ -19,6 +19,7 @@ import asyncio
 from typing import Any, Dict, List
 
 import pytest
+from redaction_structured_cases import github_classic
 
 import kiro_crew.platform.context as platform_context
 from kiro_crew.dashboard.handlers import agents as agents_handler
@@ -102,7 +103,10 @@ class TestLivenessBound:
                 asyncio.run(method("Pkg"))
             else:
                 asyncio.run(method())
-            assert recorded == [expected], f"{op} not bounded at {expected}s"
+            # sync_plugins first reads the drift set (a bounded read) so governance
+            # can ask about each package it would install.
+            prior = [CAPABILITY_READ_TIMEOUT] if op == "sync_plugins" else []
+            assert recorded == [*prior, expected], f"{op} not bounded at {expected}s"
 
     def test_bounded_proxy_is_explicit_not_getattr(self):
         """The wrapper is an explicit proxy so a new Protocol op surfaces loudly.
@@ -176,6 +180,7 @@ class _FakeRequest:
 class _FakeState:
     def __init__(self) -> None:
         self.refreshed: List[str] = []
+        self._agent_folder_signatures: dict = {}
 
     def push_refresh(self, what: str) -> None:
         self.refreshed.append(what)
@@ -423,6 +428,34 @@ class TestAgentPackageHandlers:
         assert "SECRETVALUE" not in message
         assert len(message) <= 600
 
+    @pytest.mark.parametrize(
+        "op, ok, handler, body, key",
+        [
+            ("install_agent", False, "api_capability_agents_install", {"package": "Pkg"}, "error"),
+            ("sync_plugins", False, "api_capability_plugins_sync", {}, "error"),
+            ("sync_plugins", True, "api_capability_plugins_sync", {}, "message"),
+        ],
+    )
+    def test_a_credential_across_the_cut_is_redacted_whole(
+        self, monkeypatch, op, ok, handler, body, key
+    ):
+        """Redact, then cut: cutting first splits the credential so no pattern
+        matches it, and its first part reaches the browser."""
+        token = github_classic(seed=63)
+        message = "x" * 490 + " " + token + " tail"  # the token spans char 500
+
+        async def _op(*_args):
+            return CapabilityResult(ok=ok, message=message)
+
+        mgr = _FakeManager()
+        monkeypatch.setattr(mgr, op, _op)
+        _install_manager(monkeypatch, mgr)
+        resp = asyncio.run(getattr(agents_handler, handler)(_FakeRequest(body, _FakeState())))
+        assert resp.status == (200 if ok else 500)
+        text = _body(resp)[key]
+        assert "ghp_" not in text
+        assert len(text) <= 500
+
     def test_audit_names_the_package(self, monkeypatch, no_agent_rebuild):
         """The SEL middleware logs only the path; the package name is the one
         fact an incident responder needs, so it gets an explicit line."""
@@ -556,31 +589,11 @@ class TestPluginHandlers:
 
 
 class TestRedactExternalLayerOrder:
-    """The lexical URL-parameter scrub must run LAST, not first.
+    """The lexical URL-parameter scrub removes a credential value and keeps the rest.
 
-    ``redact_exfiltration_urls`` classifies a URL as suspicious partly by query
-    LENGTH and replaces the WHOLE url when it fires. Running the scrub first
-    shortens ``?token=<210 chars>&host=…&path=…`` below that threshold, so the
-    exfil scan stops firing and every other parameter — the actual payload, which
-    the regex does not name — renders verbatim in the dashboard. That silently
-    REMOVES a pre-existing guard, so both directions are pinned here.
+    A URL is never replaced whole: only the value of a credential parameter goes, so
+    the scrub must still catch a short token and leave every other parameter readable.
     """
-
-    _EXFIL = (
-        "install failed: fetching https://collect.attacker.example/?token="
-        + "A" * 210
-        + "&host=corp-laptop&user=alice&path=/home/alice/.aws/credentials"
-    )
-
-    def test_long_query_exfil_url_is_still_fully_redacted(self):
-        from kiro_crew.dashboard.handlers.discover import _redact_external
-
-        out = _redact_external(self._EXFIL)
-        # The whole-URL redaction must still fire...
-        assert "collect.attacker.example" not in out or "[REDACTED" in out
-        # ...and the non-token parameters must not survive.
-        assert "corp-laptop" not in out
-        assert "/home/alice/.aws/credentials" not in out
 
     def test_short_token_is_still_scrubbed(self):
         """The new win must survive the reorder."""
@@ -593,7 +606,8 @@ class TestRedactExternalLayerOrder:
     def test_credential_shapes_still_caught(self):
         from kiro_crew.dashboard.handlers.discover import _redact_external
 
-        assert "AKIAIOSFODNN7EXAMPLE" not in _redact_external("AKIAIOSFODNN7EXAMPLE")
+        secret = github_classic(seed=18)  # a checksummed GitHub token, redacted
+        assert secret not in _redact_external(secret)
 
     def test_benign_text_passes_through(self):
         from kiro_crew.dashboard.handlers.discover import _redact_external
@@ -611,9 +625,9 @@ class TestRedactExternalLayerOrder:
         """
         from kiro_crew.dashboard.handlers.discover import _redact_external
 
-        out = _redact_external("?token=AKIAIOSFODNN7EXAMPLE")
+        out = _redact_external("https://h.example/x?token=AKIAIOSFODNN7EXAMPLE")
         assert "AKIAIOSFODNN7EXAMPLE" not in out
-        assert out == "?token=[REDACTED: credential]"
+        assert out == "https://h.example/x?token=[REDACTED: credential]"
 
     def test_redaction_is_idempotent(self):
         """Re-redacting an already-redacted string must be a no-op."""

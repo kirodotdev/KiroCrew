@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { setBusySendDefault } from '../components/BusySendButton'
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
 import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -51,6 +52,9 @@ const GRANTED = ['/api/chat', '/api/chat/slots', EMBED_UPLOAD_PATH]
 const UNGRANTED = ['/api/chat', '/api/chat/slots']
 
 beforeEach(() => {
+  // These tests are about the busy send that queues; the steer side is
+  // ChatEmbed.busySend.test.tsx. The shipped default is Steer.
+  setBusySendDefault('queue')
   vi.clearAllMocks()
   resetEmbedRecoveryForTests()
   // A Once-queued response a failed test never consumed must not leak.
@@ -118,6 +122,33 @@ describe('ChatEmbed attachments with the upload grant', () => {
     fireEvent.change(screen.getByTestId('chat-embed-file-input'), { target: { files: [pdf()] } })
     await waitFor(() => expect(screen.queryByTestId('stop-button-armed')).toBeNull())
     expect(screen.getByRole('button', { name: 'Queue message' })).toBeInTheDocument()
+  })
+
+  it('holds Send in the Stop slot while a pasted image uploads during a turn', async () => {
+    // The image is staged only once its upload lands; a press in that gap
+    // must not stop the running turn instead of sending the image.
+    let settle!: (response: Response) => void
+    mockRaw.mockReturnValueOnce(new Promise<Response>(resolve => { settle = resolve }))
+    mockGet.mockResolvedValue({ messages: [{ role: 'user', content: 'hi', ts: 1 }], running: true, title: '' })
+    await act(async () => { mount(GRANTED) })
+    expect(await screen.findByTestId('stop-button-armed')).toBeInTheDocument()
+    fireEvent.paste(screen.getByLabelText('Chat message'), { clipboardData: { files: [png()], types: ['Files'] } })
+    await waitFor(() => expect(mockRaw).toHaveBeenCalledTimes(1))
+    expect(screen.queryByTestId('stop-button-armed')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
+    await act(async () => settle(new Response(JSON.stringify({ paths: ['/up/shot.png'] }))))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Queue message' })).not.toBeDisabled())
+    expect(screen.queryByTestId('stop-button-armed')).toBeNull()
+  })
+
+  it('gives the slot back to Stop when a pasted upload fails during a turn', async () => {
+    mockRaw.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'too big' }), { status: 413 }))
+    mockGet.mockResolvedValue({ messages: [{ role: 'user', content: 'hi', ts: 1 }], running: true, title: '' })
+    await act(async () => { mount(GRANTED) })
+    expect(await screen.findByTestId('stop-button-armed')).toBeInTheDocument()
+    fireEvent.paste(screen.getByLabelText('Chat message'), { clipboardData: { files: [png()], types: ['Files'] } })
+    await waitFor(() => expect(mockRaw).toHaveBeenCalledTimes(1))
+    expect(await screen.findByTestId('stop-button-armed')).toBeInTheDocument()
   })
 
   it('leaves a plain-text paste to the textarea', async () => {
@@ -223,7 +254,7 @@ describe('ChatEmbed attachments with the upload grant', () => {
     const sendBtn = screen.getByLabelText('Send message')
     await waitFor(() => expect(sendBtn).not.toBeDisabled())
     await act(async () => { fireEvent.click(sendBtn) })
-    expect(onSend).toHaveBeenCalledWith(expect.stringContaining('[attached_file 1]'), { files: ['/up/spec.pdf'] })
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining('[attached_file 1]'), { files: ['/up/spec.pdf'], sendId: expect.any(String) })
   })
 
   it('keeps the text of a paste that carries text and an image of it', async () => {
@@ -349,7 +380,7 @@ describe('shared Attach integration', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send message' })))
     await waitFor(() => expect(screen.getByLabelText('Chat message')).toHaveValue('my draft'))
     expect(screen.getByRole('group', { name: '/up/spec.pdf' })).toBeInTheDocument()
-    expect(onSend).toHaveBeenCalledWith(expect.stringContaining('[attached_file 1]'), { files: ['/up/spec.pdf'] })
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining('[attached_file 1]'), { files: ['/up/spec.pdf'], sendId: expect.any(String) })
     expect(mockPost).not.toHaveBeenCalled()
   })
 })

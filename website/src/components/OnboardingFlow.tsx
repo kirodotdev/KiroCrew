@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Check, Monitor, Sun, Moon } from 'lucide-react'
 import { useTheme, type ModePreference, type ColorTheme } from '../hooks/useTheme'
+import { useThemeSheetsPrewarm } from '../hooks/themeSheetsPrewarm'
 import { GhostWithArm } from '../assets/onboarding/GhostIcons'
 import { Btn, SendBtn } from './ui'
 import { SettingsToggle } from './settings'
@@ -12,17 +13,22 @@ import { LIQUID_GLASS_STORAGE_KEY, liquidGlassSeeded, markLiquidGlassSeeded } fr
 import { LookPreview } from './LookPreview'
 import ErrorNotice from './ErrorNotice'
 import OnboardingChapterShell, { OnboardingShellContext } from './OnboardingChapterShell'
-import { api } from '../api/client'
+import { apiErrorCode, CONFIG_UNREADABLE_CODE, configUnreadableAnswersMessage, saveFailureText } from '../api/apiError'
+import { api, type KasBundleStatus } from '../api/client'
 import { capRoleOther, clampRoleOther } from '../lib/userProfile'
 import { ROLE_SLUGS, TECH_SLUGS } from '../lib/profileOptions'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 
 import { i18nT } from '../i18n/t'
 import { useDocumentImeLatch, useImeGuard } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
+import { RadioChipGroup, radioChip } from './RadioChipGroup'
+import { builtInEngineOn } from './FirstRunSignInHold'
 /**
  * First-run onboarding flow (5 steps) — the Customize chapter plus the feature
- * tour. It is the LAST of the three first-run chapters: Import setup runs first,
- * then the mandatory Privacy chapter (`PrivacyChapter`), then this.
+ * tour. It is the LAST of the two first-run chapters: Import setup runs first,
+ * then this.
  *   1. Pick your look   — centered modal, reuses the real theme picker.
  *   2. About you        — centered modal: role + technical comfort. Persisted
  *                         to dashboard.user_role / dashboard.user_technical_level
@@ -90,6 +96,14 @@ const POP_BODY_KEY: Record<string, string> = {
   chat: 'components.onboardingFlow.pop_chat_body',
 }
 
+/** Catalog key for each button of the look step's mode switch. Scheduled is
+ *  offered in Settings only: it needs two times, which first run does not ask for. */
+const MODE_LABEL_KEYS: Record<Exclude<ModePreference, 'schedule'>, string> = {
+  system: 'components.onboardingFlow.mode_system',
+  light: 'components.onboardingFlow.mode_light',
+  dark: 'components.onboardingFlow.mode_dark',
+}
+
 // Steps 1-2 are the centered Customize modals; 3-5 are the anchored tour
 // popovers. Popovers 3-4 show "Next"; popover 5 is the last step of first-run,
 // so it shows "Done", drops its Skip, and finishes the flow.
@@ -100,7 +114,8 @@ const LAST_STEP = 5
  * resumes it. `mc-onboarded` is written only when the tour ends, so without
  * this a reload anywhere in steps 2-5 reopened the flow at step 1 and the user
  * met "Pick your look" again on every reload until they reached "Done".
- * Removed when the flow ends; ignored once `mc-onboarded` is set, so a
+ * Removed when the flow ends and whenever the user becomes onboarded by any
+ * path; ignored once `mc-onboarded` is set, so a
  * `/onboarding` replay never resumes a stale step.
  */
 const TOUR_STEP_KEY = 'mc-onboarding-step'
@@ -215,9 +230,7 @@ export default function OnboardingFlow({
   initialOpen: boolean
   onComplete: () => void
   // Abandoning the tour early — "Skip all", a popover's "Skip", or Escape. Kept
-  // SEPARATE from onComplete because a skip must still pass through the mandatory
-  // Privacy chapter if that has not happened yet, while finishing the tour with
-  // "Done" cannot possibly need to (Privacy precedes this chapter). Falls back to
+  // apart from onComplete so a host can tell the two exits apart. Falls back to
   // onComplete when the host does not distinguish the two.
   onSkipAll?: () => void
 }) {
@@ -229,9 +242,25 @@ export default function OnboardingFlow({
     allThemes,
     preference: modePref,
     setTheme: setModePref,
+    onboarded,
+    prewarmThemeSheets,
   } = useTheme()
   const [open, setOpen] = useState(initialOpen)
   const [step, setStep] = useState(() => (initialOpen ? resumedStep() : 1))
+  // Step 1 is the look picker: ready the installed packs once it is idle.
+  useThemeSheetsPrewarm(open && step === 1 ? prewarmThemeSheets : undefined)
+  // The gateway's word, the one the chat's sign-in prompt reads, read only for the
+  // tour's last card: "your agent is ready" is untrue while it says a new chat
+  // would fail for lack of a Kiro sign-in.
+  const kasBundle = useQuery<KasBundleStatus>({
+    queryKey: ['kas-bundle'],
+    queryFn: () => api.kasBundleStatus(),
+    enabled: POPS[step]?.navId === 'chat',
+    retry: false,
+    // Stale at once, so reaching the card refetches past an answer cached earlier.
+    staleTime: 0,
+  })
+  const kiroSignInNeeded = kasBundle.data?.chat_needs_sign_in === true
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
   // The focus trap queries the dialog element. Inside a persistent shell host
   // the dialog is host-owned, so use its ref; standalone we own it locally.
@@ -262,6 +291,9 @@ export default function OnboardingFlow({
   const [techLevel, setTechLevel] = useState('')
   const [savingProfile, setSavingProfile] = useState(false)
   const [profileSaveError, setProfileSaveError] = useState(false)
+  // The first refusal of the last failed save: its code picks the notice's
+  // sentence (a config.json that does not parse says so and links the note).
+  const profileSaveFailure = useRef<unknown>(null)
   // Armed after a dismissal-save fails; the next Skip/Escape discards
   // explicitly. Reset on reopen and on any successful save.
   const skipDiscardArmed = useRef(false)
@@ -340,10 +372,12 @@ export default function OnboardingFlow({
     if (jobs.length === 0) return true
     const results = await Promise.allSettled(jobs.map(j => j.p))
     let ok = true
+    profileSaveFailure.current = null
     results.forEach((r, i) => {
       if (r.status === 'fulfilled') {
         initialProfile.current = { ...initialProfile.current, [jobs[i].key]: jobs[i].value }
       } else {
+        if (ok) profileSaveFailure.current = r.reason
         ok = false
       }
     })
@@ -369,6 +403,13 @@ export default function OnboardingFlow({
       setOpen(false)
     }
   }, [initialOpen])
+
+  // Once the user is onboarded by any path (this flow's finish, Import setup's
+  // "Skip all", or the server saying so on this or another machine),
+  // the first run is over: a saved step must not resume a later first run.
+  useEffect(() => {
+    if (onboarded) safeRemoveItem(TOUR_STEP_KEY)
+  }, [onboarded])
 
   // Remember the first-run step so a reload resumes it (see TOUR_STEP_KEY).
   useEffect(() => {
@@ -397,8 +438,8 @@ export default function OnboardingFlow({
   // informed dismissal, never a trap. Succeeding or no-op saves close in one
   // press (the await is a local loopback call, imperceptible).
   //
-  // `skipped` routes the exit: an abandoned tour goes to onSkipAll (which may
-  // still owe the user the Privacy chapter), a finished one to onComplete.
+  // `skipped` routes the exit: an abandoned tour goes to onSkipAll, a finished
+  // one to onComplete.
   const finish = useCallback(async (skipped: boolean) => {
     if (!skipDiscardArmed.current) {
       // Freeze inputs for this await too (same race as Next's save): the
@@ -484,30 +525,32 @@ export default function OnboardingFlow({
     return () => window.removeEventListener('resize', onResize)
   }, [open, step, positionFor])
 
-  // Escape on the ANCHORED popover steps (3-5). Those steps are non-modal, so
-  // they are exempt from the Tab trap below — but Escape still has to mean
-  // "skip all", because the rule is global: one keystroke abandons the rest of
-  // first run from any point. Split out rather than folded into the trap effect
-  // so the popovers gain the key binding without gaining a focus trap.
-  // Neither key binding applies while its Crew is hidden behind a remote one
+  // Escape means "skip all" on every step, because the rule is global: one
+  // keystroke abandons the rest of first run from any point. It answers through
+  // the page-wide Escape stack (#25202), so one press skips the tour and does
+  // not also close a flyout or menu open beside it. The centered Customize
+  // modals (steps 1-2) rank as dialogs, so the newer of a modal and a menu
+  // answers; the anchored popovers (steps 3-5) are non-modal and rank with
+  // flyouts, as the Explore sheet does. A press is frozen while a save is in flight (same
+  // reason the Skip button is disabled): `finish` awaits a profile PATCH, so a
+  // second Escape would re-enter it and report the skip twice. Neither key
+  // binding applies while its Crew is hidden behind a remote one
   // (components/overlayRoot): "skip all" would abandon first run unseen.
   const crewHidden = useLocalCrewHidden()
-  useEffect(() => {
-    if (!open || crewHidden || step <= 2) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.preventDefault()
-      // Same freeze as the modal steps: `finish` awaits a profile PATCH, so a
-      // second Escape mid-flight would re-enter it and report the skip twice.
-      if (!savingProfile) skipAll()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [open, crewHidden, step, skipAll, savingProfile])
+  // The page stays usable beside a tour popover, so a modal the user opens
+  // from it is in front of the tour: its Escape is the modal's, not a skip.
+  // So is a press from inside another dialog in front, and an Escape that
+  // ends IME composition.
+  useEscapeLayer(open, e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, step <= 2 ? dialogRef.current : null)) return 'yield'
+    if (step > 2 && document.querySelector('[aria-modal="true"]')) return 'yield'
+    if (!savingProfile) skipAll()
+    return 'take'
+  }, step <= 2 ? ESCAPE_PRIORITY.dialog : ESCAPE_PRIORITY.flyout)
 
-  // Modal-step a11y (website/AGENTS.md): move focus into the dialog, trap Tab,
-  // and dismiss on Escape. Applies to the centered Customize modals (steps 1-2);
-  // the anchored popovers (steps 3-5) are non-modal and exempt.
+  // Modal-step a11y (website/AGENTS.md): move focus into the dialog and trap
+  // Tab (Escape is the layer above). Applies to the centered Customize modals
+  // (steps 1-2); the anchored popovers (steps 3-5) are non-modal and exempt.
   useEffect(() => {
     if (!open || crewHidden || step > 2) return
     const node = dialogRef.current
@@ -517,7 +560,10 @@ export default function OnboardingFlow({
         node.querySelectorAll<HTMLElement>(
           'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
         ),
-      ).filter(el => !el.hasAttribute('disabled'))
+      // `tabIndex >= 0` drops the unchecked options of a RadioChipGroup: they
+      // are buttons, but Tab never reaches them, so the trap's first/last
+      // comparisons must not land on one.
+      ).filter(el => !el.hasAttribute('disabled') && el.tabIndex >= 0)
     // Focus the first control on ENTERING the dialog step — not on every
     // re-run. This effect re-runs whenever `finish` / `savingProfile` change
     // identity, which now includes every keystroke in the "Other" role field
@@ -528,28 +574,27 @@ export default function OnboardingFlow({
     // `savingProfile` IS part of the key: every step-2 control is disabled
     // during the save, so `getFocusable()` is empty and the browser drops focus
     // to <body>. Without re-seating focus when the freeze lifts, the failed-save
-    // path (modal stays open with an error) would leave the Tab trap's
-    // first/last comparisons unmatched and Tab would escape the dialog.
+    // path (modal stays open with an error) would leave focus on <body>,
+    // outside the dialog with no visible ring, until the next Tab re-enters it.
     const focusKey = `${step}:${shellHost?.sectionSlot ? 1 : 0}:${savingProfile ? 1 : 0}`
     if (initialFocusKeyRef.current !== focusKey) {
       initialFocusKeyRef.current = focusKey
       getFocusable()[0]?.focus()
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        // Dismissal is frozen while a save is in flight (same reason the
-        // Skip button is disabled): the PATCH payload is already snapshotted.
-        if (!savingProfile) skipAll()
-        return
-      }
       if (e.key !== 'Tab') return
       const items = getFocusable()
       if (items.length === 0) return
       const first = items[0]
       const last = items[items.length - 1]
-      const wrapsBackward = e.shiftKey && document.activeElement === first
-      const wrapsForward = !e.shiftKey && document.activeElement === last
+      // Focus outside the dialog (the chat composer behind the scrim) re-enters
+      // it on Tab, unless it sits in another modal, such as a theme pack's
+      // consent dialog, whose own trap owns the key.
+      const active = document.activeElement
+      const outside = !node.contains(active)
+      if (outside && active?.closest('[aria-modal="true"]')) return
+      const wrapsBackward = e.shiftKey && (outside || active === first)
+      const wrapsForward = !e.shiftKey && (outside || active === last)
       // A mid-dialog Tab is the browser's to move, so it is also not the
       // trap's to claim — claiming it would consume legitimate navigation
       // inside the post-composition latch window.
@@ -580,6 +625,9 @@ export default function OnboardingFlow({
       const ok = await persistProfile()
       setSavingProfile(false)
       if (!ok) {
+        // The notice now on screen says Continue retries and Skip all leaves
+        // without saving, so one Skip all must leave, as after a failed Skip.
+        skipDiscardArmed.current = true
         setProfileSaveError(true)
         return
       }
@@ -610,7 +658,7 @@ export default function OnboardingFlow({
         }
         onSkipAll={skipAll}
         dialogRef={dialogRef}
-        footer={<SendBtn type="button" onClick={next}>{i18nT('components.onboardingFlow.continue')}</SendBtn>}
+        footer={<SendBtn type="button" className="focus-ring-accent" onClick={next}>{i18nT('components.onboardingFlow.continue')}</SendBtn>}
       >
         {/* The product itself, scaled down, as the live preview of every pick
             (mode, Translucent panels, color theme), beside the two switches it
@@ -619,21 +667,23 @@ export default function OnboardingFlow({
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
         <LookPreview className="w-full shrink-0 sm:w-[52%]" />
         <div className="min-w-0 flex-1">
-        <div className="flex gap-1 border border-border rounded-[10px] p-1" style={{ background: 'var(--panel-strong)' }}>
-          {(['system', 'light', 'dark'] as ModePreference[]).map(m => (
+        <RadioChipGroup className="flex gap-1 border border-border rounded-[10px] p-1" style={{ background: 'var(--panel-strong)' }} ariaLabel={i18nT('components.onboardingFlow.mode_switch_label')}>
+          {(['system', 'light', 'dark'] as const).map(m => (
             <button
               key={m}
+              type="button"
+              {...radioChip(modePref === m)}
               onClick={() => setModePref(m)}
-              className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-[7px] text-[13px] cursor-pointer border-none transition-colors ${
+              className={`focus-ring-accent flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-[7px] text-[13px] cursor-pointer border-none transition-colors ${
                 modePref === m ? 'font-medium' : 'bg-transparent text-muted hover:text-text'
               }`}
               style={modePref === m ? { background: ACCENT_20, color: 'var(--accent)' } : undefined}
             >
               {m === 'system' ? <Monitor size={14} /> : m === 'light' ? <Sun size={14} /> : <Moon size={14} />}
-              {m[0].toUpperCase() + m.slice(1)}
+              {i18nT(MODE_LABEL_KEYS[m])}
             </button>
           ))}
-        </div>
+        </RadioChipGroup>
 
         {/* The same Translucent panels switch as Settings -> Display -> View
             (`useLiquidGlass`, browser-local `mc-liquid-glass`): the glass/solid
@@ -648,13 +698,16 @@ export default function OnboardingFlow({
         <div className="mt-3 text-[11px] uppercase tracking-wide text-muted mb-1.5">
           {i18nT('components.onboardingFlow.color_theme')}
         </div>
-        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4" role="group" aria-label={i18nT('components.onboardingFlow.color_theme')}>
+        <RadioChipGroup className="grid grid-cols-3 gap-1.5 sm:grid-cols-4" ariaLabel={i18nT('components.onboardingFlow.color_theme')}>
           {allThemes.map(t => (
             <button
               key={t.value}
+              type="button"
               onClick={() => setColorTheme(t.value as ColorTheme)}
-              aria-pressed={colorTheme === t.value}
-              className={`flex min-w-0 items-center justify-center gap-1.5 truncate rounded-lg border px-2 py-1.5 text-[13px] cursor-pointer transition-colors ${
+              {...radioChip(colorTheme === t.value)}
+              translate={t.translated ? undefined : 'no'}
+              data-i18n-opaque={t.translated ? undefined : ''}
+              className={`focus-ring-accent flex min-w-0 items-center justify-center gap-1.5 truncate rounded-lg border px-2 py-1.5 text-[13px] cursor-pointer transition-colors ${
                 colorTheme === t.value
                   ? 'border-accent font-medium'
                   : 'border-border bg-transparent text-text hover:text-text-strong'
@@ -664,7 +717,7 @@ export default function OnboardingFlow({
               {t.label}
             </button>
           ))}
-        </div>
+        </RadioChipGroup>
       </OnboardingChapterShell>
     )
   }
@@ -713,7 +766,7 @@ export default function OnboardingFlow({
             <Btn type="button" className="h-9 rounded-lg px-4" disabled={savingProfile} onClick={() => setStep(1)}>
               {i18nT('components.onboardingFlow.back')}
             </Btn>
-            <SendBtn type="button" disabled={savingProfile} onClick={next}>
+            <SendBtn type="button" className="focus-ring-accent" disabled={savingProfile} onClick={next}>
               {savingProfile ? i18nT('components.onboardingFlow.saving') : i18nT('components.onboardingFlow.continue')}
             </SendBtn>
           </>
@@ -725,14 +778,15 @@ export default function OnboardingFlow({
         >
           {i18nT('components.onboardingFlow.your_role')}
         </div>
-        <div className="flex flex-wrap gap-1.5" role="group" aria-labelledby="onboarding-role-label">
+        <RadioChipGroup className="flex flex-wrap gap-1.5" ariaLabelledBy="onboarding-role-label">
           {ROLE_OPTIONS.map(o => (
             <button
               key={o.value}
+              type="button"
               onClick={() => pickRole(o.value)}
               disabled={savingProfile}
-              aria-pressed={role === o.value}
-              className={`flex items-center gap-1 rounded-full px-3 py-1.5 text-[13px] cursor-pointer transition-colors border ${
+              {...radioChip(role === o.value)}
+              className={`focus-ring-accent flex items-center gap-1 rounded-full px-3 py-1.5 text-[13px] cursor-pointer transition-colors border ${
                 role === o.value
                   ? 'border-accent font-medium'
                   : 'border-border bg-transparent text-text hover:text-text-strong'
@@ -743,7 +797,7 @@ export default function OnboardingFlow({
               {i18nT(ROLE_LABEL_KEY[o.value])}
             </button>
           ))}
-        </div>
+        </RadioChipGroup>
 
         {/* "Other" is the only answer the six chips cannot express, so it
             reveals a free-text field instead of being a dead end. Optional:
@@ -777,18 +831,18 @@ export default function OnboardingFlow({
         >
           {i18nT('components.onboardingFlow.how_technical_are_you')}
         </div>
-        <div
+        <RadioChipGroup
           className="flex flex-col gap-1.5"
-          role="group"
-          aria-labelledby="onboarding-tech-label"
+          ariaLabelledBy="onboarding-tech-label"
         >
           {TECH_OPTIONS.map(o => (
             <button
               key={o.value}
+              type="button"
               onClick={() => pickTech(o.value)}
               disabled={savingProfile}
-              aria-pressed={techLevel === o.value}
-              className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-[13px] cursor-pointer transition-colors ${
+              {...radioChip(techLevel === o.value)}
+              className={`focus-ring-accent flex items-center gap-2 rounded-lg border px-3 py-2.5 text-[13px] cursor-pointer transition-colors ${
                 techLevel === o.value
                   ? 'border-accent font-medium'
                   : 'border-border bg-transparent text-text hover:text-text-strong'
@@ -799,7 +853,7 @@ export default function OnboardingFlow({
               {i18nT(TECH_LABEL_KEY[o.value])}
             </button>
           ))}
-        </div>
+        </RadioChipGroup>
 
         {/* No hand-off: the onboarding answers (techLevel and the other
             chapter picks) are unsaved wizard state — this notice exists
@@ -807,7 +861,12 @@ export default function OnboardingFlow({
         {profileSaveError && (
           <ErrorNotice
             className="mt-3 text-[12.5px]"
-            message={i18nT('components.onboardingFlow.couldn_t_save_your_answers_press_next_to_retry_o')}
+            message={apiErrorCode(profileSaveFailure.current) === CONFIG_UNREADABLE_CODE
+              ? configUnreadableAnswersMessage()
+              : saveFailureText(
+                profileSaveFailure.current,
+                i18nT('components.onboardingFlow.couldn_t_save_your_answers_press_next_to_retry_o').replace(/\s+/g, ' '),
+              )}
             testId="onboarding-profile-save-error"
           />
         )}
@@ -831,7 +890,15 @@ export default function OnboardingFlow({
           <GhostWithArm />
         </div>
         <h3 className="text-[18px] font-semibold text-text-strong leading-tight">{i18nT(POP_TITLE_KEY[pop.navId])}</h3>
-        <p className="text-[13px] text-muted mt-2.5 leading-relaxed">{i18nT(POP_BODY_KEY[pop.navId])}</p>
+        <p className="text-[13px] text-muted mt-2.5 leading-relaxed">
+          {pop.navId === 'chat' && kiroSignInNeeded
+            // With the built-in engine on, the chat shows one sign-in strip above
+            // the message box; with it off, the sign-in lives in Settings.
+            ? (kasBundle.data && builtInEngineOn(kasBundle.data)
+              ? i18nT('components.onboardingFlow.pop_chat_body_almost_ready')
+              : i18nT('components.onboardingFlow.pop_chat_body_sign_in_first'))
+            : i18nT(POP_BODY_KEY[pop.navId])}
+        </p>
         <div className="flex items-center mt-[18px]">
           <div className="flex items-center gap-1.5">
             {[0, 1, 2].map(i => (

@@ -19,6 +19,7 @@ from kiro_crew.apps.backend_runtime.pidfile import (
     _pidfile_lock,
     _proc_start_time,
     _read_pidfile,
+    _read_pidfile_for_update,
     _write_pidfile,
 )
 from kiro_crew.apps.backend_runtime.termination import _REAP_POLL_INTERVAL, _REAP_SIGTERM_GRACE
@@ -144,7 +145,10 @@ def _reap_stale_app_backends() -> int:
     A leader that is already DEAD is not the end of the story: its process group
     outlives it and its members can still hold the app's port, so that branch
     hands the group to :func:`_reap_orphaned_backend_group` instead of merely
-    dropping the row. The row is that orphan's ONLY handle, so retention follows a
+    dropping the row. A live leader that exits on the SIGTERM (the Linux sandbox
+    launcher's parent does, while the server it forked may not) lands in the same
+    state, so on a host that can vouch the group the escalation hands it the same
+    way. The row is that orphan's ONLY handle, so retention follows a
     census taken at DECISION time rather than the signals or the opening snapshot:
     the row is dropped once that final reading finds no live member, kept while it
     finds any (one no signal could reach, or one forked after the first census), and
@@ -169,7 +173,7 @@ def _reap_stale_app_backends() -> int:
     # different entry, which must survive (clobbering it would re-introduce the
     # orphan leak this feature prevents).
     handled: dict[str, Any] = {}
-    reaped: list[tuple[str, int, Any]] = []
+    reaped: list[tuple[str, int, Any, dict[str, Any]]] = []
     # Groups whose opening census found live members, as ``(app, pgid, instance,
     # signalled, entry)``. Only the SIGNALLED set is carried: it is the escalation's
     # target set, and it is the one thing a later pass cannot re-derive. The opening
@@ -181,6 +185,12 @@ def _reap_stale_app_backends() -> int:
     # grace window is seconds long and must not be paid serially inside the scan.
     group_reaped: list[tuple[str, int, str, dict[int, str | None], dict[str, Any]]] = []
     for app_name, entry in data.items():
+        if not isinstance(entry, dict):
+            # A hand-edited or foreign row ({"app": 4242}, null) names no process
+            # this reaper can pin; dropped like an unparseable pid, never raised,
+            # because this runs on every gateway start.
+            handled[app_name] = entry
+            continue
         try:
             pid = int(entry.get("pid", 0))
         except (TypeError, ValueError):
@@ -269,10 +279,12 @@ def _reap_stale_app_backends() -> int:
                 pid,
             )
             continue
-        handled[app_name] = entry
-        # Carry recorded_st so the delayed SIGKILL can re-confirm identity before
-        # signalling (PID-reuse guard, below).
-        reaped.append((app_name, pid, recorded_st))
+        # NOT marked handled yet: whether the row may go depends on what the
+        # escalation finds, because a leader that exits on SIGTERM can leave a live
+        # group behind it (below). Carry recorded_st so the delayed SIGKILL can
+        # re-confirm identity before signalling (PID-reuse guard, below), and the
+        # entry so the final merge drops only the exact row acted on.
+        reaped.append((app_name, pid, recorded_st, entry))
         try:
             sel().log_api_access(
                 caller="gateway",
@@ -286,12 +298,35 @@ def _reap_stale_app_backends() -> int:
     # gets its OWN grace window — a shared deadline would let the first slow
     # exiter consume the whole budget and SIGKILL the rest instantly. No lock is
     # held here: the kill/poll touches no shared file and can sleep for seconds.
-    for app_name, pid, recorded_st in reaped:
+    for app_name, pid, recorded_st, entry in reaped:
         deadline = time.monotonic() + _REAP_SIGTERM_GRACE
         while _facade()._pid_alive(pid) and time.monotonic() < deadline:
             time.sleep(_REAP_POLL_INTERVAL)
         if not _facade()._pid_alive(pid):
+            if not group_vouching_available():
+                # No vouch on this host, so nothing after the leader can be
+                # signalled safely, and no later start on this host could do
+                # better, so the row goes.
+                handled[app_name] = entry
+                continue
+            # The leader is gone but its GROUP may not be. On Linux the recorded
+            # leader is the sandbox launcher's parent, which dies on the group
+            # SIGTERM at once while the server it forked can ignore that signal and
+            # keep the app's port. From here the row is in exactly the dead-leader
+            # state, so it takes the dead-leader path: every further signal goes to
+            # instance-vouched members pinned to pid and start instant, never to the
+            # bare group number, and the row is kept while that census finds any.
+            group_vouched, group_signalled, keep_row = _reap_orphaned_backend_group(
+                app_name, pid, entry
+            )
+            if group_vouched:
+                group_reaped.append(
+                    (app_name, pid, str(entry["spawn_instance"]), group_signalled, entry)
+                )
+            elif not keep_row:
+                handled[app_name] = entry
             continue
+        handled[app_name] = entry
         # Re-confirm identity before the destructive SIGKILL. The pid may have
         # exited and been recycled to an unrelated process during the grace
         # window (macOS's ~99998 PID space makes reuse materially likely within
@@ -409,15 +444,21 @@ def _reap_stale_app_backends() -> int:
     # entry ONLY if it still equals what we handled: a mid-scan re-record (new
     # pid) yields a different entry that must be kept.
     with _pidfile_lock:
-        current = _read_pidfile()
-        for app_name, handled_entry in handled.items():
-            if current.get(
-                app_name
-            ) == handled_entry and not platform_compat.windows_tree_cleanup_pending(
-                handled_entry.get("pid"), handled_entry.get("start_time")
-            ):
-                current.pop(app_name, None)
-        _write_pidfile(current)
+        current = _read_pidfile_for_update()
+        # An unreadable file is left alone: writing would replace every row this
+        # pass kept (a group still alive, an identity it could not confirm) with
+        # nothing. The rows it handled are re-checked at the next start.
+        if current is not None:
+            for app_name, handled_entry in handled.items():
+                is_row = isinstance(handled_entry, dict)
+                if current.get(app_name) == handled_entry and not (
+                    is_row
+                    and platform_compat.windows_tree_cleanup_pending(
+                        handled_entry.get("pid"), handled_entry.get("start_time")
+                    )
+                ):
+                    current.pop(app_name, None)
+            _write_pidfile(current)
     if reaped:
         logger.info("Startup stale-reap: terminated %d orphaned app backend(s)", len(reaped))
     if group_reaped:

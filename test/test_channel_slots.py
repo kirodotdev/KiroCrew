@@ -4,11 +4,8 @@ Covers the eligibility rules (recency window, closed, ephemeral memory modes,
 pin/folder exemption), the slot-creation/binding behaviour, and the async
 reconcile pass.
 
-One conversation has one session key and one transcript. A channel session's
-dashboard tab is BOUND to that key (``linked_session_key``), so metadata — a
-``closed`` flag, a pin, a memory mode — is written once and read once. Fixtures
-therefore key metadata on the channel session key, never on the slot name
-derived from it.
+A channel tab is bound to its session key (``linked_session_key``), so fixtures key
+metadata on that key, never on the slot name derived from it.
 """
 
 from __future__ import annotations
@@ -22,9 +19,13 @@ from typing import Any
 
 import pytest
 from chat_test_helpers import _make_state
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.history import _safe_key
+from kiro_crew.history_listing_index import SessionListingIndex
+from kiro_crew.history_projection import METADATA_LINE_READABLE
+from kiro_crew.history_search import SessionCatalogProjection
 from kiro_crew.messaging.link import (
     channel_namespace_of,
     is_channel_session_key,
@@ -40,15 +41,10 @@ NOW = time.time()
 
 @pytest.fixture
 def frozen_clock(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin ``time.time`` to the module's NOW for tests that call the real
-    reconcile pass.
+    """Pin ``time.time`` to the module's NOW for tests of the real reconcile pass.
 
-    ``reconcile_channel_slots`` derives its recency cutoff from the live clock
-    (``channel_slots.py``: ``cutoff = time.time() - window_minutes * 60``),
-    while fixtures stamp sessions against the import-time NOW. Freezing the one
-    clock both sides read makes eligibility pure arithmetic: the tests hold at
-    any elapsed time, and the ``== 0`` assertions cannot pass vacuously because
-    an eligible stamp can never age out mid-suite.
+    ``reconcile_channel_slots`` reads the live clock while fixtures stamp the
+    import-time NOW; freezing it keeps ``== 0`` assertions from passing vacuously.
     """
     monkeypatch.setattr(time, "time", lambda: NOW)
 
@@ -544,15 +540,16 @@ class TestSurfaceChannelSession:
         assert tampered.reasoning_effort == ""
 
     def test_redacts_titles_and_messages(self, dashboard_state: Any) -> None:
+        secret = github_classic(seed=141)
         slot = channel_slots.surface_channel_session(
             dashboard_state,
-            _session("slack:1.1", title="key AKIAIOSFODNN7EXAMPLE"),
+            _session("slack:1.1", title=f"key {secret}"),
             {},
-            [{"role": "assistant", "content": "token AKIAIOSFODNN7EXAMPLE"}],
+            [{"role": "assistant", "content": f"token {secret}"}],
         )
         assert slot is not None
-        assert "AKIAIOSFODNN7EXAMPLE" not in slot.title
-        assert "AKIAIOSFODNN7EXAMPLE" not in slot.messages[0]["content"]
+        assert secret not in slot.title
+        assert secret not in slot.messages[0]["content"]
 
 
 class _FakeLog:
@@ -577,9 +574,20 @@ class _FakeLog:
     def list_sessions(self) -> list[dict[str, Any]]:
         return list(self._sessions)
 
+    def list_sessions_status(self) -> tuple[list[dict[str, Any]], bool]:
+        # Routed through list_sessions so a test that patches it on the instance
+        # still drives the reconciler's listing.
+        return self.list_sessions(), True
+
     def get_metadata(self, key: str) -> dict[str, Any]:
         self.meta_reads.append(key)
         return dict(self._meta.get(key, {}))
+
+    def get_metadata_status(self, key: str) -> tuple[dict[str, Any], bool]:
+        return self.get_metadata(key), True
+
+    def metadata_line_state(self, key: str) -> str:
+        return METADATA_LINE_READABLE
 
     def mtime_of(self, key: str) -> float | None:
         return self.mtimes.get(key)
@@ -670,11 +678,8 @@ class TestReconcilePass:
     ) -> None:
         """A rebind changes the slot's effective key, so the registry must be rebuilt.
 
-        Every gate asking whether a session has an open tab reads that registry, so a
-        rebound-but-unpublished tab is falsely refused a question card, an approval
-        prompt or a tab-directed event until some unrelated slot change republishes.
-        The reconciler's own sync is gated on a surfaced count that a rebind never
-        increments, which is why the rebind itself has to republish.
+        Open-tab gates read that registry, and the reconciler's own sync keys on a
+        surfaced count a rebind never increments, so the rebind must republish.
         """
         dashboard_state.conversation_log = _FakeLog([_session("slack_1.1")], {})
         dashboard_state.push_slots_update = lambda: None  # type: ignore[method-assign]
@@ -716,11 +721,8 @@ class TestReconcilePass:
     ) -> None:
         """Persisted provenance is agent-writable, so it cannot authorize a rebind.
 
-        ``channel_origin`` reaches a rehydrated slot from the transcript's own metadata
-        line, so whoever can write that file can hand a lookalike named for a live stem
-        the marker and the restore arrives already carrying it. Binding on it would route
-        that tab's turns into the real conversation, which is why the rebind additionally
-        requires the in-process record that this run surfaced the slot itself.
+        ``channel_origin`` comes from the transcript, so a forged lookalike could carry it.
+        The rebind also requires the in-process record that this run surfaced the slot.
         """
         dashboard_state.conversation_log = _FakeLog([_session("slack_1.1")], {})
         dashboard_state.push_slots_update = lambda: None  # type: ignore[method-assign]
@@ -766,6 +768,29 @@ class TestReconcilePass:
         assert "slack_1.1" in dashboard_state._slots
         assert log.cleared == ["slack:1.1"]
         assert "closed" not in log._meta["slack:1.1"]
+
+    def test_a_surfacing_pass_refreshes_the_older_sessions_listing(
+        self, dashboard_state: Any
+    ) -> None:
+        """A surfaced session becomes an open tab and leaves Older Sessions, which
+        tabs re-read only on a ``history`` frame; a pass that surfaces nothing sends none."""
+        log = _FakeLog(
+            [_session("slack:1.1", modified=NOW)],
+            {"slack:1.1": {"closed": True, "closed_at": NOW - 600}},
+        )
+        dashboard_state.conversation_log = log
+        dashboard_state.push_slots_update = lambda: None  # type: ignore[method-assign]
+        refreshes: list[str] = []
+        dashboard_state.push_listing_refresh = (  # type: ignore[method-assign]
+            lambda: refreshes.append("history")
+        )
+
+        assert asyncio.run(channel_slots.reconcile_channel_slots(dashboard_state, 30)) == 1
+        assert refreshes == ["history"]
+
+        refreshes.clear()
+        assert asyncio.run(channel_slots.reconcile_channel_slots(dashboard_state, 30)) == 0
+        assert refreshes == []
 
     def test_legacy_close_reopens_via_file_mtime_fallback(self, dashboard_state: Any) -> None:
         """A pre-stamp `closed` flag (no closed_at) reactivates off the
@@ -951,7 +976,6 @@ class TestReconcilePass:
         """A tombstone follows the same outrun rule as the disk flag: channel
         activity strictly newer than the close re-surfaces the conversation."""
         channel_slots.note_slot_closed(dashboard_state, "slack_1.1")
-        time.sleep(0.01)
         # Activity AFTER the close: the person kept talking on the channel.
         log = _FakeLog([_session("slack:1.1", modified=time.time() + 1)], {})
         dashboard_state.conversation_log = log
@@ -1082,11 +1106,8 @@ class TestClosedAtStamp:
     ) -> None:
         """Closing a tab must not immediately reopen it.
 
-        The reconciler decides whether a close still stands by comparing the
-        transcript's mtime against ``closed_at`` — activity newer than the close
-        means the conversation moved on. Writing the close flag IS a write to the
-        shared transcript, so without preserving the pre-close mtime the close
-        outruns itself and the tab reopens on the next pass.
+        The reconciler compares mtime with ``closed_at``, and writing the close flag
+        touches the transcript, so the pre-close mtime must be kept.
         """
         from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
 
@@ -1199,11 +1220,13 @@ class TestReconcileMore:
 
     def test_list_sessions_failure_is_swallowed(self, dashboard_state: Any) -> None:
         class Boom:
-            def list_sessions(self) -> list[dict[str, Any]]:
+            def list_sessions_status(self) -> tuple[list[dict[str, Any]], bool]:
                 raise OSError("disk gone")
 
         dashboard_state.conversation_log = Boom()
         assert asyncio.run(channel_slots.reconcile_channel_slots(dashboard_state, 30)) == 0
+        assert dashboard_state._slot_list_hold_channels is True
+        assert dashboard_state.slot_list_held_keys() == []
 
     def test_one_bad_session_does_not_block_the_others(
         self, dashboard_state: Any, monkeypatch: pytest.MonkeyPatch
@@ -1223,18 +1246,54 @@ class TestReconcileMore:
         assert asyncio.run(channel_slots.reconcile_channel_slots(dashboard_state, 30)) == 1
         assert "slack_2.2" in dashboard_state._slots
 
+    def test_a_refused_surface_keeps_the_reconcile_incomplete(
+        self, dashboard_state: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        dashboard_state.conversation_log = _FakeLog([_session("slack:1.1")], {})
+        dashboard_state.push_slots_update = lambda: None  # type: ignore[method-assign]
+        monkeypatch.setattr(channel_slots, "surface_channel_session", lambda *_args, **_kwargs: None)
+
+        surfaced, complete = asyncio.run(channel_slots._reconcile_with_status(dashboard_state, 30))
+
+        assert surfaced == 0
+        assert complete is False
+        assert "slack_1.1" not in dashboard_state._slots
+        assert dashboard_state.slot_list_held_keys() == ["slack_1.1"]
+
+    def test_a_crashed_pass_holds_every_channel_key_until_one_completes(
+        self, dashboard_state: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A pass that dies on an unexpected exception knows no more about the
+        sessions it missed than one whose listing was unreadable, so it holds
+        every channel key. Without that, the partial-label deadline clears with
+        no hold at all and the next complete-labelled list drains the unread
+        entries and question drafts of every channel session no pass surfaced.
+        """
+        dashboard_state.conversation_log = _FakeLog([_session("slack:1.1")], {})
+        pushes: list[int] = []
+        dashboard_state.push_slots_update = lambda: pushes.append(1)  # type: ignore[method-assign]
+        real = channel_slots._reconcile_channel_slots_locked
+
+        async def boom(state: Any, window_minutes: int) -> tuple[int, bool]:
+            raise RuntimeError("executor gone")
+
+        monkeypatch.setattr(channel_slots, "_reconcile_channel_slots_locked", boom)
+
+        assert asyncio.run(channel_slots._reconcile_pass(dashboard_state, 30)) is False
+        assert dashboard_state._slot_list_hold_channels is True
+        assert pushes == [1], "the hold must reach the dashboard, not only state"
+
+        monkeypatch.setattr(channel_slots, "_reconcile_channel_slots_locked", real)
+        assert asyncio.run(channel_slots._reconcile_pass(dashboard_state, 30)) is True
+        assert dashboard_state._slot_list_hold_channels is False
+        assert dashboard_state.slot_list_held_keys() == []
+
 
 class TestReconcileClockCoherence:
-    """Regression pins: reconcile eligibility verdicts must be a
-    function of the stamps alone, never of wall-clock time elapsed since this
-    module was imported.
+    """Reconcile eligibility depends on the stamps alone, not time since import.
 
-    ``NOW`` is captured at import while the real pass computes its cutoff from
-    the live clock, so before ``frozen_clock`` the module had a 30-minute shelf
-    life: any CI shard running longer aged every default stamp out of the
-    window, failing the nonzero assertions while the ``== 0`` ones passed
-    vacuously. These pins simulate the long-running shard directly instead of
-    waiting to become one.
+    Without ``frozen_clock`` a shard running past 30 minutes ages every stamp out;
+    these simulate that long shard directly.
     """
 
     #: Simulated seconds since module import — well past every window in use.
@@ -1350,8 +1409,8 @@ class TestFailedTranscriptReadDefers:
     async def test_a_failed_read_defers_surfacing(self, dashboard_state: Any) -> None:
         state = dashboard_state
         _map_stems(state, "slack:1.1")
-        state.conversation_log.list_sessions = lambda: [_session("slack_1.1")]
-        state.conversation_log.get_metadata = lambda key: {}
+        state.conversation_log.list_sessions_status = lambda: ([_session("slack_1.1")], True)
+        state.conversation_log.get_metadata_status = lambda key: ({}, True)
 
         def _boom(key: str) -> Any:
             raise OSError("transient read failure")
@@ -1366,22 +1425,77 @@ class TestFailedTranscriptReadDefers:
     ) -> None:
         state = dashboard_state
         _map_stems(state, "slack:1.1")
-        state.conversation_log.list_sessions = lambda: [_session("slack_1.1")]
-        state.conversation_log.get_metadata = lambda key: {}
+        state.conversation_log.list_sessions_status = lambda: ([_session("slack_1.1")], True)
+        state.conversation_log.get_metadata_status = lambda key: ({}, True)
         state.conversation_log.read_messages = lambda key: []
         assert await channel_slots.reconcile_channel_slots(state, 60) == 1
         assert "slack_1.1" in state._slots
+
+    @pytest.mark.asyncio
+    async def test_a_listing_that_skipped_one_file_still_surfaces_the_rest(
+        self, dashboard_state: Any
+    ) -> None:
+        state = dashboard_state
+        _map_stems(state, "slack:1.1")
+        # complete=False: one unrelated session file could not be stat'ed.
+        state.conversation_log.list_sessions_status = lambda: ([_session("slack_1.1")], False)
+        state.conversation_log.get_metadata_status = lambda key: ({}, True)
+        state.conversation_log.read_messages = lambda key: []
+        surfaced, complete = await channel_slots._reconcile_with_status(state, 60)
+        assert surfaced == 1
+        assert "slack_1.1" in state._slots
+        # The pass still cannot name the session it skipped, so every channel key stays held.
+        assert complete is False
+        assert state.slot_list_hold_channels() is True
+
+
+@pytest.mark.usefixtures("frozen_clock")
+def test_a_pass_after_a_channel_turn_reads_one_listing_row_at_any_size(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass lists sessions from the listing index, so its cost follows the change.
+
+    A channel turn written in this process moves the write epoch, which made the
+    direct scan re-read a row per transcript on the next pass; the index re-reads
+    the one transcript that changed, however many sit beside it.
+    """
+    reads: dict[int, int] = {}
+    real = SessionCatalogProjection._listing_row
+    for bulk in (50, 800):
+        (tmp_path / str(bulk)).mkdir()
+        state = _make_state(tmp_path / str(bulk))
+        _map_stems(state, "slack:1.1")
+        state.push_slots_update = lambda: None  # type: ignore[method-assign]
+        log = state.conversation_log
+        # A stopped clock: no stat reconcile falls due, so none can add its reads to the count.
+        log._listing_index = SessionListingIndex(log, clock=lambda: 0.0)
+        log.append("slack:1.1", "user", "hi")
+        for i in range(bulk):
+            (log._dir / f"dashboard_chat-{i}-{i}.jsonl").write_text(
+                json.dumps({"_type": "metadata", "title": f"t{i}"}) + "\n", encoding="utf-8"
+            )
+        assert asyncio.run(channel_slots.reconcile_channel_slots(state, 30)) == 1
+        log.append("slack:1.1", "assistant", "a channel reply")
+        calls: list[str] = []
+
+        def _counted(self: Any, path: str, key: str, entry: Any) -> Any:
+            if self._log is log:
+                calls.append(key)
+            return real(self, path, key, entry)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(SessionCatalogProjection, "_listing_row", _counted)
+            asyncio.run(channel_slots.reconcile_channel_slots(state, 30))
+        reads[bulk] = len(calls)
+    assert reads == {50: 1, 800: 1}
 
 
 @pytest.mark.usefixtures("frozen_clock")
 class TestReconcileKeepsMarkedEffort:
     """A backend-advertised effort level outlives a restart on channel surfacing.
 
-    After a restart the process-global effort vocabulary holds only the
-    fallback set, so a persisted ``minimal`` is unknown until a session
-    re-advertises it. The reconcile pass reads the gateway-owned marker off
-    the loop and hands it to ``surface_channel_session``; without that, the
-    strict validator drops the level and the next save persists the loss.
+    After a restart ``minimal`` is unknown to the effort vocabulary, so reconcile
+    hands the gateway-owned marker to ``surface_channel_session`` to keep the level.
     """
 
     @pytest.mark.asyncio
@@ -1406,12 +1520,15 @@ class TestReconcileKeepsMarkedEffort:
         monkeypatch.setattr(chat_persistence, "_has_validated_effort_marker", fake_marker)
         state = dashboard_state
         _map_stems(state, "slack:1.1", "slack:1.2")
-        state.conversation_log.list_sessions = lambda: [
-            _session("slack_1.1"),
-            _session("slack_1.2"),
-        ]
+        state.conversation_log.list_sessions_status = lambda: (
+            [_session("slack_1.1"), _session("slack_1.2")],
+            True,
+        )
         efforts = {"slack_1.1": "minimal", "slack_1.2": "turbo"}
-        state.conversation_log.get_metadata = lambda key: {"reasoning_effort": efforts[key]}
+        state.conversation_log.get_metadata_status = lambda key: (
+            {"reasoning_effort": efforts[key]},
+            True,
+        )
         state.conversation_log.read_messages = lambda key: []
 
         assert await channel_slots.reconcile_channel_slots(state, 60) == 2
@@ -1419,3 +1536,40 @@ class TestReconcileKeepsMarkedEffort:
         # Marked level is kept; an unmarked unknown level is still rejected.
         assert state._slots["slack_1.1"].reasoning_effort == "minimal"
         assert state._slots["slack_1.2"].reasoning_effort == ""
+
+
+def test_an_incomplete_pass_still_pushes_a_channel_turn_ending(tmp_path: Any) -> None:
+    """A pass whose listing fails still pushes when a channel tab's turn ends.
+
+    The flip comes from the tab's turn lease, not from the listing, so the push
+    must not wait for the next complete pass.
+    """
+    from unittest.mock import MagicMock
+
+    state = _make_state(tmp_path)
+    state.sessions.channel_key_for_stem = lambda stem: ""
+    busy = {"slack:1.1"}
+    state.sessions.is_busy = lambda key: key in busy
+    slot = channel_slots.surface_channel_session(
+        state,
+        {"key": "slack:1.1", "title": "Slack thread", "modified": 0},
+        {},
+        [{"role": "user", "content": "ask", "ts": "2026-10-20T21:00:16+00:00"}],
+        session_key="slack:1.1",
+    )
+    assert slot is not None and slot.linked_session_key == "slack:1.1"
+
+    def _unreadable() -> Any:
+        raise OSError("session folder unreadable")
+
+    state.conversation_log = SimpleNamespace(list_sessions_status=_unreadable)
+    state.push_slots_update = MagicMock()
+
+    assert asyncio.run(channel_slots._reconcile_with_status(state, 30)) == (0, False)
+    pushes = state.push_slots_update.call_count
+    assert asyncio.run(channel_slots._reconcile_with_status(state, 30)) == (0, False)
+    assert state.push_slots_update.call_count == pushes, "no flip and no new hold, no push"
+
+    busy.discard("slack:1.1")
+    assert asyncio.run(channel_slots._reconcile_with_status(state, 30)) == (0, False)
+    assert state.push_slots_update.call_count == pushes + 1, "turn end pushed"

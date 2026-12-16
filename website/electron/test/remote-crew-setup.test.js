@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 "use strict";
 
 const { EventEmitter } = require("node:events");
@@ -138,6 +139,14 @@ test("saveRemoteCrewConfig stores a validated crew under the launch port", () =>
   });
 });
 
+test("saveRemoteCrewConfig saves an SSH config alias with an underscore", () => {
+  for (const host of ["my_host", "_box", "host_1.example.com"]) {
+    const store = fakeStore();
+    assert.deepStrictEqual(saveRemoteCrewConfig(store, 5476, { host }), { saved: true, error: null }, host);
+    assert.strictEqual(store.data.remoteHosts[5476].host, host);
+  }
+});
+
 test("saveRemoteCrewConfig records the managed-tunnel opt-in, and clears it when unchecked", () => {
   const store = fakeStore();
   saveRemoteCrewConfig(store, 5477, { host: "devbox", manageTunnel: true });
@@ -191,7 +200,7 @@ test("saveRemoteCrewConfig writes nothing when the form is refused", () => {
 
 test("the failure dialog offers the crew form and retries once it is saved", () => {
   const source = SUPERVISOR_FILES
-    .map((file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8"))
+    .map((file) => readSource(path.join(__dirname, "..", file), "utf8"))
     .join("\n");
 
   assert.match(
@@ -226,13 +235,18 @@ test("the failure dialog offers the crew form and retries once it is saved", () 
   );
   assert.match(
     source,
-    /action === "enable-retry"\s*\|\|\s*action === "configure-remote"\s*\)/,
+    /const RETRY_ACTIONS = new Set\(\[[^\]]*"configure-remote"[^\]]*\]\);/,
+    "a saved crew is one of the retry actions",
+  );
+  assert.match(
+    source,
+    /if \(RETRY_ACTIONS\.has\(action\)\) \{\s*gatewayStartFailure = null;/,
     "a saved crew falls into the existing retry path",
   );
 });
 
 test("one parser and one writer serve both surfaces", () => {
-  const lifecycle = fs.readFileSync(
+  const lifecycle = readSource(
     path.join(__dirname, "..", "window-lifecycle.js"),
     "utf8",
   );
@@ -280,14 +294,57 @@ test("remoteCrewDraft normalizes whatever the form reopens on", () => {
   );
 });
 
+test("remoteCrewDraft opens on the tunnel default only where no choice was stated", () => {
+  const on = { tunnelByDefault: true };
+  assert.strictEqual(remoteCrewDraft({}, on).manageTunnel, true, "a crew being added");
+  assert.strictEqual(
+    remoteCrewDraft({ host: "myhost", binPath: "kirocrew" }, on).manageTunnel,
+    true,
+    "a crew saved before the option existed",
+  );
+  assert.strictEqual(
+    remoteCrewDraft({ host: "myhost", manageTunnel: false }, on).manageTunnel,
+    false,
+    "a stated opt-out is kept",
+  );
+  assert.strictEqual(remoteCrewDraft({ manageTunnel: true }).manageTunnel, true);
+});
+
+test("saving the dialog's form unticked ends the fallback forward, and Retry does not reopen it", async () => {
+  const crew = { host: "devbox", binPath: "kirocrew", remotePort: "", remotePath: "", manageTunnel: false };
+  const { supervisor, hostWindow, tunnels } = captureDialogHtml(
+    { runLocalGateway: false, remoteHosts: { 5476: crew } },
+    // dialog -> open the form -> save it unticked -> the Retry's dialog -> quit
+    ["mc-action:configure-remote", JSON.stringify({ host: "devbox", manageTunnel: false }), "mc-action:quit"],
+    // The listener probe finds the port free, so the launch keeps a fallback.
+    { execFileFn: (_file, _args, _options, callback) => callback(null, "", "") },
+  );
+  await supervisor.start();
+  assert.strictEqual(tunnels.length, 1, "the launch keeps a fallback forward");
+  await supervisor.connect(hostWindow);
+  assert.ok(tunnels[0].child.killed, "the save that stays unticked ends it");
+  assert.strictEqual(tunnels.length, 1, "and the Retry's probe opens no new one");
+});
+
+test("the error dialog's Add Remote Crew form opens with the tunnel ticked", async () => {
+  const { supervisor, hostWindow, loaded } = captureDialogHtml(
+    { runLocalGateway: false },
+    ["mc-action:configure-remote", null, "mc-action:quit"],
+  );
+  await supervisor.start();
+  await supervisor.connect(hostWindow);
+  assert.match(loaded[1], /id="mt" checked/, "a new crew must not be saved without its forward");
+});
+
 // The dialog's markup is the product here, so these drive the REAL dialog
 // through the supervisor with a fake BrowserWindow and read what it loaded.
 // A structural assertion cannot tell a button that is built from one that is
 // rendered.
-function captureDialogHtml(storeData, actions = ["mc-action:quit"]) {
+function captureDialogHtml(storeData, actions = ["mc-action:quit"], options = {}) {
   const loaded = [];
   const queue = [...actions];
   const messageBoxes = [];
+  const tunnels = [];
   const BrowserWindowFake = class {
     constructor(options) {
       this.options = options;
@@ -375,8 +432,25 @@ function captureDialogHtml(storeData, actions = ["mc-action:quit"]) {
         return request;
       },
     },
-    spawnFn() { throw new Error("spawn must not run: the local gateway is off"); },
-    execFileFn() { throw new Error("execFile must not run in this harness"); },
+    // A stored crew nothing answers gets the app's own forward (tunnel-keeper.js);
+    // that keeper is the only child this client-only harness may start.
+    spawnFn(_bin, args) {
+      if (!Array.isArray(args) || args[0] !== "desktop") {
+        throw new Error("spawn must not run: the local gateway is off");
+      }
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = Object.assign(new EventEmitter(), { end() {}, write() {} });
+      child.killed = false;
+      child.kill = () => { child.killed = true; };
+      tunnels.push(Object.assign([...args], { child }));
+      return child;
+    },
+    // The forward never answers here, so its readiness polls end at once.
+    setTimeoutFn: (fn, ms) => (ms === 500 ? setImmediate(fn) : setTimeout(fn, ms)),
+    execFileFn: options.execFileFn
+      || (() => { throw new Error("execFile must not run in this harness"); }),
     execFileSyncFn() { throw new Error("execFileSync must not run in this harness"); },
     processRef: {
       platform: "test",
@@ -388,7 +462,7 @@ function captureDialogHtml(storeData, actions = ["mc-action:quit"]) {
     dirname: "/virtual/electron",
   });
 
-  return { supervisor, hostWindow, loaded, messageBoxes, store };
+  return { supervisor, hostWindow, loaded, messageBoxes, store, tunnels };
 }
 
 async function dialogHtmlFor(storeData) {
@@ -470,6 +544,7 @@ function lifecycleHarness(tabPort, savedFields, { platform = "test" } = {}) {
   const messageBoxes = [];
   const forms = [];
   const syncs = [];
+  const edits = [];
   const tab = {
     _mcBackendUrl: `http://localhost:${tabPort}`,
     isDestroyed: () => false,
@@ -517,10 +592,11 @@ function lifecycleHarness(tabPort, savedFields, { platform = "test" } = {}) {
     requestQuit() {},
     connectWindow: async () => {},
     syncTunnel: () => { syncs.push(true); },
+    onConnectionEdited: () => { edits.push(true); },
     platform,
   });
 
-  return { lifecycle, store, messageBoxes, forms, syncs };
+  return { lifecycle, store, messageBoxes, forms, syncs, edits };
 }
 
 // The close handler runs on the tick after loadURL, so the assertions wait for
@@ -574,6 +650,22 @@ test("Set Remote Host offers the tunnel option on the launch port and applies it
   assert.strictEqual(syncs.length, 1, "a save must re-apply the tunnel choice without a relaunch");
 });
 
+test("a secondary window's saved connection still tells the sharing host", async () => {
+  const { lifecycle, syncs, edits } = lifecycleHarness("5478", { host: "devbox" });
+  await lifecycle.promptRemoteHost();
+  await settle();
+
+  assert.strictEqual(syncs.length, 0, "only the launch port re-applies the tunnel");
+  assert.strictEqual(edits.length, 1, "every window's save re-sends the sharing connections");
+});
+
+test("Set Remote Host opens with the tunnel ticked for a crew being added", async () => {
+  const { lifecycle, forms } = lifecycleHarness("5476", null);
+  await lifecycle.promptRemoteHost();
+  await settle();
+  assert.match(forms[0], /id="mt" style="width:auto" checked/);
+});
+
 test("Set Remote Host leaves the option out for other tabs and on Windows", async () => {
   for (const [tabPort, platform] of [["5478", "test"], ["5476", "win32"]]) {
     const { lifecycle, forms, syncs } = lifecycleHarness(tabPort, { host: "clouddesk" }, { platform });
@@ -606,12 +698,12 @@ test("the Developer panel's local-gateway help names the tunnel option verbatim 
   // locale pointing at a control that no longer exists. en-XA is the
   // generated pseudolocale and mangles it by design.
   const { TUNNEL_OPTION_LABEL } = require("../remote-crew-setup");
-  const menuSource = fs.readFileSync(path.join(__dirname, "..", "app-menu.js"), "utf8");
+  const menuSource = readSource(path.join(__dirname, "..", "app-menu.js"), "utf8");
   const MENU_LABEL = /label: "(Set Remote Host…)"/.exec(menuSource)?.[1];
   assert.ok(MENU_LABEL, "app-menu.js no longer has a Set Remote Host… item");
   const dir = path.join(__dirname, "..", "..", "src", "i18n", "locales");
   for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".json") && f !== "en-XA.json" && f !== "en.manual.json")) {
-    const catalog = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
+    const catalog = JSON.parse(readSource(path.join(dir, file), "utf8"));
     const text = catalog.pages.settings.developerPanel.turn_it_off_only_when_a_gateway_already_answers;
     assert.ok(text.includes(TUNNEL_OPTION_LABEL), `${file} does not quote "${TUNNEL_OPTION_LABEL}"`);
     // The menu item the copy sends the user to; read from the menu source so
@@ -621,9 +713,9 @@ test("the Developer panel's local-gateway help names the tunnel option verbatim 
 });
 
 test("the local-gateway guide link targets a heading that exists in the remote guide (#3810)", () => {
-  const panel = fs.readFileSync(path.join(__dirname, "..", "..", "src", "pages", "settings", "DeveloperPanel.tsx"), "utf8");
+  const panel = readSource(path.join(__dirname, "..", "..", "src", "pages", "settings", "DeveloperPanel.tsx"), "utf8");
   const anchor = /LOCAL_GATEWAY_TUNNEL_GUIDE = '[^'#]*remote-and-mobile\.md#([a-z0-9-]+)'/.exec(panel)[1];
-  const guide = fs.readFileSync(path.join(__dirname, "..", "..", "..", "docs", "guides", "remote-and-mobile.md"), "utf8");
+  const guide = readSource(path.join(__dirname, "..", "..", "..", "docs", "guides", "remote-and-mobile.md"), "utf8");
   // GitHub's slug: lowercase, drop punctuation except hyphens, spaces to hyphens.
   const slugs = guide.split("\n").filter((l) => /^#{1,6} /.test(l))
     .map((l) => l.replace(/^#+ /, "").toLowerCase().replace(/[^\p{L}\p{N} -]/gu, "").replace(/ /g, "-"));

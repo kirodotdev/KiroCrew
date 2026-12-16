@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     import time
 
     from kiro_crew.subagent import (
+        HostSpawnDecision,
         Iterable,
         Iterator,
         LLMEvent,
@@ -52,10 +53,89 @@ def _injection_notice_outcome(info: "SubagentInfo") -> str:
             return "The run was stopped before it started, so there is no result to deliver."
         return "The run was stopped before it completed."
     if outcome == "failed":
+        if info._ending_claimed and info.result and not info.partial:
+            # Failed only because the teardown could not confirm its process
+            # stop: the answer itself is whole, and the hint below names it.
+            return (
+                "The agent finished its answer, but stopping its process was not "
+                "confirmed and the answer could not be delivered."
+            )
         if never_ran:
             return "The run failed before it started, so there is no result to deliver."
         return "The agent failed before a result could be delivered."
     return "The agent finished, but its result could not be delivered."
+
+
+def completion_notes(info: "SubagentInfo", *, completed: bool) -> str:
+    """The warning and note lines a run's completion ends with, ``""`` for none.
+
+    The same lines, on the same outcomes, as the ``[Subagent completion event]``
+    (``_compose_subagent_completion``), for the injection-failure notice that stands
+    in for it, because ``result.txt`` holds none of them. The
+    no-tool-calls, leaked-call and unverified-model lines are for a *completed* run
+    only (a stop's or failure's own text already says the output is not a finished
+    result); the watchdog, worktree and withheld-tools lines ride on any outcome.
+    A wave's flush-only stand-in record never ran, so it carries none of them.
+    """
+    from kiro_crew.constants import (
+        LEAKED_TOOL_CALL_NOTE,
+        NO_TOOL_CALLS_NOTE,
+        UNVERIFIED_MODEL_NOTE,
+    )
+
+    if getattr(info, "_digest_flush_only", False) is True:
+        return ""
+    lines: list[str] = []
+    if completed and info.made_no_tool_calls:
+        lines.append(f"Warning: Agent `{info.id}` {NO_TOOL_CALLS_NOTE}")
+    if completed and info.leaked_tool_call:
+        lines.append(f"Warning: Agent `{info.id}` {LEAKED_TOOL_CALL_NOTE}")
+    if info.stale_turn_end_note:
+        lines.append(f"Warning: Agent `{info.id}` {info.stale_turn_end_note}")
+    if completed and info.served_model_unverified:
+        lines.append(f"Warning: Agent `{info.id}` {UNVERIFIED_MODEL_NOTE}")
+    # An isolated run (``spawn_run`` ``isolate``) names its worktree and commits,
+    # whatever its outcome: a failed run may have committed too.
+    worktree_note = str(getattr(info, "worktree_note", "") or "")
+    if worktree_note:
+        lines.append(worktree_note)
+    # A run whose session got none of Crew's tools, because a settings file in its
+    # folder withheld them, says so and why on any outcome.
+    withheld = getattr(info, "crew_tools_withheld_note", "")
+    if isinstance(withheld, str) and withheld:
+        lines.append(f"Warning: Agent `{info.id}` {withheld}")
+    return "\n".join(lines)
+
+
+async def read_worktree_note(info: "SubagentInfo") -> None:
+    """Read an isolated run's worktree line onto its record, if it has none yet.
+
+    The run's own ``finally`` reads it before it spawns its report, but a Stop, a
+    parent end or a reap publishes the report from ``_force_reap``, which does not
+    wait for that ``finally``, so the report reads it too. Off the loop and
+    bounded; a read that fails or is cancelled leaves the path-only line, and a
+    cancellation is raised again.
+    """
+    import asyncio
+    import logging
+
+    worktree = info.worktree
+    if worktree is None or info.worktree_note or info._recovering:
+        return
+    from kiro_crew.subagent_worktree import completion_note
+
+    try:
+        info.worktree_note = await asyncio.wait_for(
+            asyncio.to_thread(completion_note, info.id, worktree), 30
+        )
+    except (asyncio.CancelledError, Exception) as exc:
+        logging.getLogger(__name__).debug("worktree note for %s not read", info.id, exc_info=True)
+        info.worktree_note = (
+            info.worktree_note
+            or f"Note: Agent `{info.id}` worked in its own git worktree {worktree.path}."
+        )
+        if isinstance(exc, asyncio.CancelledError):
+            raise
 
 
 # Event callback: (event_type, info, extra_data) -> None
@@ -105,25 +185,19 @@ class SpawnApprovalUnreachable(Exception):
 class SpawnApprovalCallback(Protocol):
     async def __call__(
         self, request_id: str, description: str, parent_session_key: str = ""
-    ) -> bool:
+    ) -> bool | HostSpawnDecision:
         pass
 
 
-# ── Delivery routing state: enumerated from the PRODUCING side ────────────────
+# Delivery routing state, enumerated from the producing side.
 #
-# Every ``SubagentInfo`` attribute that the modules owning terminal-outcome routing
-# WRITE -- ``subagent_manager/terminal.py``, ``subagent_manager/waves.py``,
-# ``subagent_manager/cancellation.py`` and the gateway's completion consumer
-# (``slack/gateway_runtime/subagent_wiring.py``, ``subagent_report.py``,
-# ``subagent_injection.py`` and ``runtime_charge.py``) -- classified by what it says
-# about whether the outcome has reached the parent.
+# Every ``SubagentInfo`` attribute that the ``DELIVERY_ROUTING_MODULES`` write,
+# classified by what it says about whether the outcome has reached the parent.
 #
-# The list exists because "has this run's outcome reached its parent" has more than one
-# representation, and reading only the obvious one was wrong four separate times. A
-# parent-end teardown has to suppress the delivery of a run whose parent is gone, so a
-# representation it does not know about is a delivery that lands in a conversation that
-# ended -- and the injector CREATES a session when none is live, so that delivery rebuilds
-# the conversation the teardown just took down.
+# "Has this run's outcome reached its parent" has more than one representation. A
+# parent-end teardown must suppress the delivery of a run whose parent is gone, and the
+# injector CREATES a session when none is live, so a representation the teardown misses
+# rebuilds the conversation it just took down.
 #
 # ``PARKS_WHEN_SET``  -- truthy means the outcome is parked somewhere and has not landed.
 # ``PARKS_WHEN_UNSET`` -- falsy means it has not landed; truthy means it has.
@@ -175,7 +249,11 @@ DELIVERY_ROUTING_FIELDS: "dict[str, str]" = {
     # only whether the run's ``delivered`` tombstone is written.
     "_report_undelivered": NOT_DELIVERY_STATE,
     # Run bookkeeping these modules also write. None of them says where an outcome is.
+    "_deadline_ending": NOT_DELIVERY_STATE,
     "_finalized": NOT_DELIVERY_STATE,
+    # A reap's kill could not confirm the process ended. It holds the conversation
+    # against a continuation; the outcome's delivery is decided by the states above.
+    "_kill_unconfirmed": NOT_DELIVERY_STATE,
     "_reap_reason": NOT_DELIVERY_STATE,
     "_reap_started": NOT_DELIVERY_STATE,
     "_recovering": NOT_DELIVERY_STATE,
@@ -262,18 +340,12 @@ def _audit_ids(ids: "Iterable[str]", cap: int = 20) -> str:
     return ",".join(listed[:cap]) + f",+{len(listed) - cap}-more"
 
 
-# How long the delivery gate remembers a teardown-cancelled run id when nothing has
-# explicitly discarded it.
+# How long the delivery gate remembers a teardown-cancelled run id nobody discarded.
 #
-# A BACKSTOP, not the primary rule. The primary rule is that the gate keeps an id until
-# that run's delivery has actually been suppressed, which is what ``_report_terminal_impl``
-# discards on -- so the ordinary case never depends on this number. It exists for a marked
-# run that never reaches a terminal at all.
-#
-# A day rather than an hour, because an approval-parked run is deliberately NOT cancelled
-# (the approval is a person's decision to make) and a person can take far longer than an
-# hour to answer. An hour let a later teardown prune the mark while such a run was still
-# waiting, and its completion then injected into whatever the key served by then.
+# A backstop: normally ``_report_terminal_impl`` discards the id once that run's delivery
+# was suppressed. This covers a marked run that never reaches a terminal. A full day,
+# because an approval-parked run is not cancelled and a person may take hours to answer;
+# pruning its mark earlier would let its completion inject into whatever the key serves.
 _TEARDOWN_GATE_TTL_SECS = 86400.0
 
 

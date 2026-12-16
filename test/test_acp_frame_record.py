@@ -1,13 +1,8 @@
 """The opt-in ACP frame recorder that produces a replay-corpus fixture.
 
-``kiro_crew.acp._frame_record.record_frame`` sits on the hot path of every frame
-of every session, so the properties worth pinning are the ones whose absence
-would be a production incident rather than a wrong fixture: silent when off, off
-the event loop when on, silent when broken, scrubbed when it writes, and
-owner-only on disk.
-
-The replay corpus itself (``test/fixtures/acp_frames/``) and its snapshot test
-are ``test/test_acp_frame_replay.py``; this module covers only the recorder.
+``record_frame`` is on every frame's hot path, so it must be silent when off, off the
+event loop when on, silent when broken, scrubbed, and owner-only on disk. The corpus
+itself is tested in ``test/test_acp_frame_replay.py``.
 """
 
 from __future__ import annotations
@@ -21,12 +16,12 @@ import os
 import stat
 import sys
 import threading
-import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from denied_commands_security_helpers import _interpreter_work, _linear_work
 from stray_line_helpers import cyclic_gc_quiesced  # noqa: F401 - fixture
 
 from kiro_crew import security_posture
@@ -61,16 +56,9 @@ def _isolated_recorder(monkeypatch):
 def _pin_acl_gate_open(monkeypatch) -> None:
     """Run the recorder's LOGIC on any POSIX host; only the gate tests flip it back.
 
-    Production refuses to record anywhere but Linux (``_require_acl_inspectable``:
-    only Linux exposes ACLs through ``os.listxattr``). Left unpinned, that gate made
-    75 tests in this module and its provider-safety sibling FAIL on every macOS dev
-    box while CI (Linux) was green, a platform-dependent failure rather than a skip. The
-    redaction, the owner-only modes, the symlink and hardlink refusals and the drain
-    are POSIX-generic and are exactly what a developer on a Mac wants checked before
-    pushing, so the gate is pinned to the platform the feature targets and, where the
-    host has no ``os.listxattr`` at all, an inspector that reports no ACLs (a Linux
-    filesystem without xattrs). The two tests OF the gate set ``IS_LINUX`` False
-    themselves and are unaffected.
+    Production records only on Linux (``_require_acl_inspectable``), which would fail
+    these POSIX-generic tests on macOS. Without ``os.listxattr`` the inspector reports
+    no ACLs. The gate's own tests set ``IS_LINUX`` False.
     """
     monkeypatch.setattr(_frame_record.platform_compat, "IS_LINUX", True)
     if not hasattr(os, "listxattr"):
@@ -81,11 +69,8 @@ def _pin_acl_gate_open(monkeypatch) -> None:
 async def _live_writer():
     """Await the drain task's cancellation on the way out, even when the body fails.
 
-    An ``async with`` helper rather than an ``@pytest_asyncio.fixture``, by this
-    repo's convention. The teardown has to await: a task still pending when the
-    test's loop closes is reported by pytest as destroyed, and its executor write
-    can still be touching the test's directory. ``try/finally`` so an assertion
-    failure in the body does not skip it.
+    A pending task at loop close is reported destroyed and may still write to the
+    test's directory.
     """
     try:
         yield
@@ -189,6 +174,51 @@ def test_a_frame_lands_in_the_backend_file(monkeypatch, tmp_path):
     lines = kiro_file.read_text(encoding="utf-8").splitlines()
     assert [json.loads(ln)["id"] for ln in lines] == [1, 2]
     assert json.loads((Path(dest) / "kas.jsonl").read_text(encoding="utf-8"))["id"] == 3
+
+
+def test_an_outbound_frame_lands_in_its_own_file_scrubbed(monkeypatch, tmp_path):
+    """A written frame arrives as its encoded bytes and lands beside the inbound
+    file, never in it, scrubbed like any other frame."""
+    _clean(monkeypatch)
+    dest = str(tmp_path / "frames")
+    secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB"
+    _frame_record.write_frame(ACP_BACKEND_KIRO, {"jsonrpc": "2.0", "id": 1}, dest)
+    sent = {"jsonrpc": "2.0", "id": 2, "method": "session/prompt", "params": {"token": secret}}
+    _frame_record.write_frame(ACP_BACKEND_KIRO, json.dumps(sent).encode(), dest)
+
+    inbound = (Path(dest) / "kiro.jsonl").read_text(encoding="utf-8").splitlines()
+    outbound = (Path(dest) / "kiro.out.jsonl").read_text(encoding="utf-8")
+    assert [json.loads(ln)["id"] for ln in inbound] == [1]
+    assert json.loads(outbound)["method"] == "session/prompt"
+    assert secret not in outbound
+    assert _mode(Path(dest) / "kiro.out.jsonl") == _frame_record.FILE_MODE
+
+
+def test_an_outbound_frame_never_records_mcp_server_config(monkeypatch, tmp_path):
+    """An MCP server's env value is a credential whatever its name; the servers
+    are replaced by their count at any depth, and the rest of the frame stays."""
+    _clean(monkeypatch)
+    server = {
+        "name": "jira",
+        "command": "jira-mcp",
+        "env": [{"name": "JIRA_PAT", "value": "pat-1"}],
+    }
+    sent = {
+        "method": "session/new",
+        "params": {
+            "cwd": "/w",
+            "mcpServers": [server],
+            "_meta": {"agent": {"mcpServers": {"j": server}}},
+        },
+    }
+    _frame_record.write_frame("kas", json.dumps(sent).encode(), str(tmp_path))
+
+    written = (tmp_path / "kas.out.jsonl").read_text(encoding="utf-8")
+    assert "pat-1" not in written
+    params = json.loads(written)["params"]
+    assert params["cwd"] == "/w"
+    assert params["mcpServers"] == params["_meta"]["agent"]["mcpServers"]
+    assert params["mcpServers"] == "[1 MCP server(s) not recorded]"
 
 
 def _nested(depth: int, *, as_dict: bool) -> object:
@@ -557,19 +587,23 @@ def test_many_keys_collapsing_to_one_spelling_cost_linear_work(monkeypatch):
     """A frame whose every key is a secret under ``Authorization`` collapses
     them all to ``[REDACTED: credential]``; the ``#n`` suffixing must not
     rescan every taken suffix per key, or such a frame pins the writer.
-    Rescanning from ``#2`` each time is quadratic (about n*n/2 probes: ~2e8
-    for this frame, tens of seconds); one probe per key is well under a
-    second even on a slow CI box."""
+    Rescanning from ``#2`` each time is quadratic (about n*n/2 probes); one
+    probe per key is linear. Asserted as the interpreter work the scrub costs
+    at three equally spaced frame sizes, which a rescan's probe loop grows
+    quadratically, rather than as seconds, which read the host."""
     _clean(monkeypatch)
-    n = 20000
-    frame = {"Authorization": {f"Basic blob{i} {i}": i for i in range(n)}}
-    started = time.monotonic()
-    out = json.loads(_frame_record.scrub_frame(frame))
-    elapsed = time.monotonic() - started
+
+    def frame_of(n: int) -> dict:
+        return {"Authorization": {f"Basic blob{i} {i}": i for i in range(n)}}
+
+    n = 600
+    out = json.loads(_frame_record.scrub_frame(frame_of(n)))
     inner = out["Authorization"]
     assert len(inner) == n, len(inner)
     assert all(k.startswith("[REDACTED: credential]") for k in inner), list(inner)[:3]
-    assert elapsed < 5.0, elapsed
+    frames = [frame_of(size) for size in (n, 2 * n, 3 * n)]
+    work = [_interpreter_work(lambda f=f: _frame_record.scrub_frame(f)) for f in frames]
+    assert _linear_work(work), f"suffixing rescans taken suffixes: work {work} at {n}, 2n, 3n keys"
 
 
 def test_a_name_value_pair_naming_a_plain_field_is_not_redacted(monkeypatch):
@@ -685,11 +719,8 @@ def test_every_known_backend_maps_to_a_usable_file_stem():
 def test_a_fresh_recording_is_created_owner_only(monkeypatch, tmp_path):
     """A recording holds redacted-but-not-guaranteed-clean transcripts.
 
-    The first version of this recorder used a bare ``mkdir()`` and ``open("a")``,
-    so a recording took the umask default -- 0o755 / 0o644 on most hosts -- and
-    any other local user could read a developer's transcripts. Passing the mode
-    to ``mkdir`` and ``os.open`` closes that on a fresh path; the pre-existing
-    path is the next test.
+    Under a 0o022 umask a bare ``mkdir``/``open`` is world-readable, so the mode is
+    passed explicitly. The pre-existing path is the next test.
     """
     _clean(monkeypatch)
     old = os.umask(0o022)
@@ -944,12 +975,9 @@ async def test_a_full_queue_drops_and_stands_down_instead_of_waiting(monkeypatch
 
 @pytest.mark.asyncio
 async def test_a_burst_of_large_frames_is_bounded_by_bytes_not_count(monkeypatch, tmp_path):
-    """The transports admit frames of up to 10 MiB, so a count-only bound would
-    let a burst hold gigabytes of parsed JSON behind one wedged writer.
+    """Frames can be 10 MiB, so the backlog is bounded by wire bytes, not count.
 
-    The byte bound counts the WIRE length the reader loop already has, not a
-    re-serialization on the loop. Three 1 KiB "frames" under a 2.5 KiB cap:
-    the third must be dropped and stand recording down, well under
+    Three 1 KiB frames under a 2.5 KiB cap: the third is dropped, well under
     ``QUEUE_LIMIT``.
     """
     _clean(monkeypatch)
@@ -975,22 +1003,52 @@ async def test_a_burst_of_large_frames_is_bounded_by_bytes_not_count(monkeypatch
 async def test_record_frame_never_waits_on_the_byte_budget_lock(monkeypatch, tmp_path):
     """The budget lock is shared with the drain thread. If its holder is
     preempted, a reader loop must not block behind it: the frame is dropped,
-    recording stands down, and ``record_frame`` returns promptly."""
+    recording stands down, and ``record_frame`` returns promptly.
+
+    "Promptly" is asserted as what the call asks of the lock: every acquire it
+    makes is non-blocking. A blocking one is refused on the spot, so a regression
+    fails here instead of waiting out a timeout, whatever the host's speed."""
     _clean(monkeypatch)
     async with _live_writer():
         monkeypatch.setenv(_frame_record.ENV_RECORD_FRAMES, str(tmp_path))
         assert _frame_record.start_recorder()
         writer = _frame_record._writer
         assert writer is not None
+        real_lock = writer.lock
+        this_thread = threading.get_ident()
+        asked: list[tuple[bool, float]] = []
+
+        class _HeldLock:
+            """The real lock for the drain thread; for this thread, a record of each ask."""
+
+            def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+                if threading.get_ident() != this_thread:
+                    return real_lock.acquire(blocking, timeout)
+                asked.append((blocking, timeout))
+                assert not blocking, "record_frame asked the budget lock to wait"
+                return real_lock.acquire(False)
+
+            def release(self) -> None:
+                real_lock.release()
+
+            def locked(self) -> bool:
+                return real_lock.locked()
+
+            def __enter__(self) -> bool:
+                return self.acquire()
+
+            def __exit__(self, *exc: object) -> None:
+                self.release()
+
         # Hold the lock for the whole call, as a preempted holder would.
-        assert writer.lock.acquire(blocking=False)
+        assert real_lock.acquire(blocking=False)
+        monkeypatch.setattr(writer, "lock", _HeldLock())
         try:
-            started = time.monotonic()
             await _frame_record.record_frame("kas", {"jsonrpc": "2.0", "method": "x"}, 32)
-            elapsed = time.monotonic() - started
         finally:
-            writer.lock.release()
-        assert elapsed < 0.5, f"record_frame waited {elapsed:.3f}s on the budget lock"
+            monkeypatch.setattr(writer, "lock", real_lock)
+            real_lock.release()
+        assert asked == [(False, -1)], "the frame must try the busy lock once, without waiting"
         assert _frame_record.recording_destination() == "", "a busy lock must stand down, not wait"
         assert not writer.items, "the frame must be dropped, not queued behind the lock"
 
@@ -1081,11 +1139,8 @@ async def test_queued_bytes_are_released_as_frames_are_written(monkeypatch, tmp_
 def test_the_lockdown_is_applied_to_the_opened_descriptor_not_the_path(monkeypatch, tmp_path):
     """A path-based chmod after the open protects whatever the path names NOW.
 
-    If another local user swaps the parent between the directory check and the
-    open, the descriptor holds their file while the path has been restored, so
-    ``chmod(path)`` tightens the wrong inode and the frame lands attacker-
-    readable. ``fchmod`` on the descriptor cannot be redirected. This pins the
-    mechanism: a chmod by path must not be what tightens the file.
+    A parent swapped between check and open makes ``chmod(path)`` hit the wrong inode;
+    ``fchmod`` on the descriptor cannot be redirected.
     """
     _clean(monkeypatch)
     by_path: list = []
@@ -1445,11 +1500,8 @@ def test_a_hard_link_planted_inside_the_directory_is_refused(monkeypatch, tmp_pa
 def _vanishing_mkdir(leaf: str, *, once: bool, counter: list[int], plant: Path | None = None):
     """A ``mkdir`` that makes *leaf* and then removes it again, as a remover would.
 
-    The removal lands exactly where a concurrent one would: after the directory
-    exists and before anything has opened it. Deterministic, so the window is a
-    test fixture rather than something to reproduce under load. With *plant*, a
-    link to that path is left at the name instead of nothing, which is the other
-    thing an actor who won the race can do.
+    Removed after it exists and before anything opens it. With *plant*, a link is left
+    at the name instead.
     """
     real_mkdir = os.mkdir
 
@@ -1767,16 +1819,10 @@ def test_two_keys_that_scrub_to_one_spelling_both_survive(monkeypatch, tmp_path)
 
 
 def test_two_event_loops_share_one_writer_and_one_byte_budget(monkeypatch, tmp_path):
-    """The two transports read on different threads and loops. A writer bound
-    to whichever loop recorded first would be replaced each time the other
-    loop recorded, so two writers would append to the same file at once and
-    each would count the byte budget from zero. One process-wide queue means
-    frames from both loops land in one file in arrival order, and the second
-    loop is held to the same backlog bound as the first.
+    """The two transports' loops share one process-wide writer and byte budget.
 
-    Both loops here are wedged behind one gate so nothing is written while
-    the second loop enqueues; the byte cap is sized so that only the SUM of
-    the two loops' frames exceeds it."""
+    Both loops are wedged behind one gate; the cap is sized so only the sum of their
+    frames exceeds it."""
     _clean(monkeypatch)
     monkeypatch.setenv(_frame_record.ENV_RECORD_FRAMES, str(tmp_path))
     _frame_record.start_recorder()
@@ -1841,7 +1887,8 @@ def test_both_transports_record_their_inbound_frames() -> None:
     refresh their corpus.
     """
     client_family = (client_module, *(sys.modules[n] for n in client_module._CLIENT_OWNERS))
-    for modules in ((runtime_module,), client_family):
+    runtime_family = (runtime_module, *(sys.modules[n] for n in runtime_module._RUNTIME_OWNERS))
+    for modules in (runtime_family, client_family):
         path = Path(modules[0].__file__ or "")
         source = "".join(Path(m.__file__ or "").read_text(encoding="utf-8") for m in modules)
         assert "await record_frame(" in source, (

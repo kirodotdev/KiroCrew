@@ -1,16 +1,45 @@
-import React, { useEffect } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams, useLocation, useNavigate } from 'react-router-dom'
 import { ChevronRight } from 'lucide-react'
+import { MoreBelowCue } from './MoreBelowCue'
 import { NavBackBar } from './NavBackBar'
+import { useMayLeaveSidePanelPane } from './SidePanelLayout'
 import { SUBNAV_PARAM, SUBNAV_LEGACY_PARAMS, deleteSubSelection, COARSE_TOUCH_TARGET, SUBNAV_PUSH_STATE, toPathSegment, parsePathSegments } from './subNavParams'
 import { useContainerWidth } from '../hooks/useContainerWidth'
 import { useIsMobile } from '../hooks/useIsMobile'
+import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
+import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { guideTarget, maybe } from '../uiLocations/targetRegistry'
 
 /** Below this container width the rail and the detail pane stack: the rail
  *  becomes the whole view and choosing an item replaces it (with a back
  *  link). Shared by every SubNav host so the responsive contract is uniform. */
 const TWO_PANE_MIN_WIDTH = 760
+
+/** Gap between the pinned two-pane list and the top of its scroll area. It is
+ *  also the gap left below the list when its height is capped. */
+const RAIL_PIN_INSET_PX = 8
+
+const SCROLLING_OVERFLOW = new Set(['auto', 'scroll', 'hidden', 'overlay'])
+
+/** The nearest ancestor that scrolls or clips, i.e. the box the browser pins a
+ *  sticky element against. */
+function stickyScrollport(el: HTMLElement): HTMLElement | null {
+  for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+    const style = getComputedStyle(parent)
+    if (SCROLLING_OVERFLOW.has(style.overflowX) || SCROLLING_OVERFLOW.has(style.overflowY)) return parent
+  }
+  return null
+}
+
+/** Space between the bottom of `row` and the end of `scrollArea`'s content. A
+ *  sticky element never leaves its row, so at the end of the scroll the row's
+ *  bottom, not the scroll area's, is where the pinned list can reach. */
+function spaceBelow(row: HTMLElement, scrollArea: HTMLElement): number {
+  const rowBottom =
+    row.getBoundingClientRect().bottom - scrollArea.getBoundingClientRect().top - scrollArea.clientTop + scrollArea.scrollTop
+  return scrollArea.scrollHeight - rowBottom
+}
 
 export interface SubNavItem<K extends string = string> {
   key: K
@@ -41,8 +70,10 @@ interface SettingsSubNavProps<K extends string> {
   /** Detail pane for the current selection. `null` only in narrow mode while
    *  the list itself is the view. The child is reconciled by POSITION across
    *  width changes (same slot order in both layouts) so a width transition
-   *  never remounts it — remounting would discard unsaved form drafts. */
-  children: (active: K | null) => React.ReactNode
+   *  never remounts it — remounting would discard unsaved form drafts.
+   *  `select` opens another sub-page the same way a rail click does, so a pane
+   *  can point the user at a sibling (a "go there next" link). */
+  children: (active: K | null, select: (key: K) => void) => React.ReactNode
   /** Rail width in the two-pane layout. */
   railWidth?: number
   /** Accessible name for the listbox. */
@@ -95,6 +126,7 @@ export function SettingsSubNav<K extends string>({
   const [params, setParams] = useSearchParams()
   const location = useLocation()
   const navigate = useNavigate()
+  const renderedLocationIsCurrent = useRenderedLocationIsCurrent()
   const [containerRef, width] = useContainerWidth<HTMLDivElement>()
   const isMobile = useIsMobile()
   // null width = first paint before measurement; assume wide to avoid flashing
@@ -166,6 +198,7 @@ export function SettingsSubNav<K extends string>({
   // not push: a healed URL is a correction, not a level.
   useEffect(() => {
     if (raw != null && selectedKey == null) {
+      if (!renderedLocationIsCurrent()) return
       if (pathMode) {
         if (tabSeg != null) navigate(pathTarget(null), { replace: true })
         return
@@ -177,7 +210,7 @@ export function SettingsSubNav<K extends string>({
       }, { replace: true })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [raw, selectedKey])
+  }, [raw, selectedKey, renderedLocationIsCurrent])
 
   const select = (key: K | null) => {
     // Clearing the selection (the back bar) POPS when this stack pushed the
@@ -214,6 +247,16 @@ export function SettingsSubNav<K extends string>({
     }, writeOpts)
   }
 
+  const mayLeavePane = useMayLeaveSidePanelPane()
+  /** A person's click on a row or the back bar. The page on screen may hold an
+   *  unsaved draft that the new selection unmounts, so its leave guards are
+   *  asked first, as the layout's own tab rail asks. Re-selecting the page
+   *  already shown unmounts nothing, so it asks nothing. */
+  const choose = (key: K | null) => {
+    if (key !== effectiveKey && mayLeavePane && !mayLeavePane(() => select(key))) return
+    select(key)
+  }
+
   // Canonicalize the wide-mode implicit selection into the URL. Without this,
   // shrinking the container below the two-pane breakpoint would flip
   // effectiveKey to null and drop the implicitly-selected pane to the bare
@@ -222,10 +265,58 @@ export function SettingsSubNav<K extends string>({
   // reports would make a fresh narrow visit open a pane instead of the list.
   // tabSegment is a dep so a path-mode mount that predates the tab's own
   // canonicalization (select() no-ops without a tab) retries once it lands.
+  // The measurement that arms this write can commit while a tab click's
+  // navigation is still pending, so the write is gated on the rendered
+  // location still being the current entry.
   useEffect(() => {
-    if (width !== null && twoPane && !selectedKey && items.length > 0) select(items[0].key)
+    if (width !== null && twoPane && !selectedKey && items.length > 0 && renderedLocationIsCurrent()) select(items[0].key)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [width, twoPane, selectedKey, tabSegment])
+  }, [width, twoPane, selectedKey, tabSegment, renderedLocationIsCurrent])
+
+  // Height cap for the pinned two-pane list. The observer callback owns every
+  // measuring setState; render reads the cap only while two-pane, and tearing
+  // the observer down clears it, so re-entering two-pane starts uncapped until
+  // the fresh measurement lands.
+  const navRef = useRef<HTMLElement>(null)
+  const listboxRef = useRef<HTMLDivElement | null>(null)
+  const [railCapState, setRailCapState] = useState<number | null>(null)
+  const railCap = twoPane ? railCapState : null
+  // The capped list scrolls inside the nav, so the "More below" cue follows the
+  // scroller's edges. Both refs below are attached in two-pane mode only.
+  const [attachScroller, edges, , attachEdgeContent] = useScrollEdgesY<HTMLDivElement>()
+  // The cue scrolls this box when clicked.
+  const scrollerRef = useRef<HTMLDivElement | null>(null)
+  const attachScrollerNode = useCallback((node: HTMLDivElement | null) => {
+    scrollerRef.current = node
+    attachScroller(node)
+  }, [attachScroller])
+  const attachListbox = useCallback((node: HTMLDivElement | null) => {
+    listboxRef.current = node
+    attachEdgeContent(node)
+  }, [attachEdgeContent])
+  useEffect(() => {
+    if (!twoPane) return
+    const nav = navRef.current
+    const listbox = listboxRef.current
+    const row = nav?.parentElement
+    const scrollArea = nav ? stickyScrollport(nav) : null
+    if (!nav || !row || !listbox || !scrollArea || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      // The list keeps RAIL_PIN_INSET_PX clear of the area's top, and at the
+      // end of the scroll clear of whatever sits below its row.
+      const room = Math.floor(
+        scrollArea.clientHeight - RAIL_PIN_INSET_PX - Math.max(RAIL_PIN_INSET_PX, spaceBelow(row, scrollArea)),
+      )
+      setRailCapState(room > 0 && listbox.offsetHeight > room ? room : null)
+    })
+    observer.observe(scrollArea)
+    observer.observe(row)
+    observer.observe(listbox)
+    return () => {
+      observer.disconnect()
+      setRailCapState(null)
+    }
+  }, [twoPane])
 
   // Adjacent items sharing a `group` render under one header (order in
   // `items` drives everything; entries of a group must stay adjacent).
@@ -250,14 +341,16 @@ export function SettingsSubNav<K extends string>({
         type="button"
         role={twoPane ? 'option' : undefined}
         aria-selected={twoPane ? active : undefined}
-        onClick={() => select(item.key)}
+        onClick={() => choose(item.key)}
         {...maybe(guideTargetPrefix && `${guideTargetPrefix}${item.key}`, guideTarget)}
         // No title attribute: labels WRAP (line-clamp-2) rather than truncate,
         // and a title mirroring a hardcoded brand name (WeCom, Teams) registers
         // as an untranslated-attribute site on the i18n render gate.
         // min-h-11 under a coarse pointer = Apple HIG's 44pt touch minimum;
         // desktop pointer density is unchanged.
-        className={`flex items-center gap-2.5 w-full px-2.5 py-2 ${COARSE_TOUCH_TARGET} rounded-md text-left cursor-pointer border-none transition-colors ${
+        // The focus ring is drawn inside the row (`focus-visible:outline-offset-[-2px]`),
+        // because the capped two-pane list scrolls and its scroller clips the x axis.
+        className={`flex items-center gap-2.5 w-full px-2.5 py-2 ${COARSE_TOUCH_TARGET} rounded-md text-left cursor-pointer border-none transition-colors focus-visible:outline-offset-[-2px] ${
           active ? 'bg-accent-subtle text-accent' : 'bg-transparent text-muted hover:text-text hover:bg-bg-hover'
         } ${item.dimmed ? 'opacity-60' : ''}`}
       >
@@ -271,10 +364,9 @@ export function SettingsSubNav<K extends string>({
         )}
         <span className="flex-1 min-w-0">
           {/* Wraps to two lines rather than truncating: verbose locales inflate
-              the longest labels past any fixed rail width. `title` covers the
-              pathological case. */}
+              the longest labels past any fixed rail width. */}
           <span
-            className="block text-[13px] font-medium line-clamp-2"
+            className="text-[13px] font-medium line-clamp-2"
             data-i18n-opaque={item.labelOpaque ? '' : undefined}
           >
             {item.label}
@@ -289,9 +381,27 @@ export function SettingsSubNav<K extends string>({
 
   const list = (
     // -ml-2.5 cancels the item px-2.5 so icons sit on the page title's left
-    // edge and the highlight pill bleeds into the gutter.
-    <nav className={twoPane ? 'shrink-0 -ml-2.5' : 'w-full'} style={twoPane ? { width: railWidth } : undefined}>
-      <div className="flex flex-col gap-0.5" role={twoPane ? 'listbox' : 'list'} aria-label={listLabel}>
+    // edge and the highlight pill bleeds into the gutter. The two-pane nav is
+    // sticky inside its items-start row, so it pins RAIL_PIN_INSET_PX below the
+    // top of the scroll area while the detail pane scrolls. A list taller than
+    // that area is capped to the measured room and scrolls on its own; the
+    // height is measured off the real scroll area, not derived from the
+    // viewport, so the cap also holds in an embedded pane. The cap covers the
+    // scroller and the "More below" strip under it, a flex sibling outside the
+    // scrolling box so it stays on the visible bottom edge while the rows
+    // scroll. The scroller is a child of the nav in both layouts so a width
+    // change never remounts the list. Overflow is set only while capped.
+    <nav
+      aria-label={listLabel}
+      ref={twoPane ? navRef : undefined}
+      className={twoPane ? 'shrink-0 -ml-2.5 sticky flex flex-col' : 'w-full'}
+      style={twoPane ? { width: railWidth, top: RAIL_PIN_INSET_PX, ...(railCap != null && { maxHeight: railCap }) } : undefined}
+    >
+      <div
+        ref={twoPane ? attachScrollerNode : undefined}
+        className={twoPane && railCap != null ? 'min-h-0 overflow-y-auto' : undefined}
+      >
+      <div ref={twoPane ? attachListbox : undefined} className="flex flex-col gap-0.5" role={twoPane ? 'listbox' : 'list'} aria-label={listLabel}>
         {grouped.map(({ group, items: groupItems }, gi) =>
           group ? (
             // `group` is a valid owned child of listbox only; inside role=list
@@ -309,6 +419,10 @@ export function SettingsSubNav<K extends string>({
           ),
         )}
       </div>
+      </div>
+      {railCap != null && (edges.top || edges.bottom) && (
+        <MoreBelowCue visible={edges.bottom} testId="settings-subnav-more" scrollerRef={scrollerRef} />
+      )}
     </nav>
   )
 
@@ -331,10 +445,10 @@ export function SettingsSubNav<K extends string>({
           // is container-width-driven and also fires in a squeezed desktop
           // window whose pane pads px-6 — there the bar renders inset rather
           // than mis-bled by the wrong constant.
-          <NavBackBar label={backLabel ?? listLabel} onBack={() => select(null)} className={isMobile ? '-mx-4 -mt-1' : ''} />
+          <NavBackBar label={backLabel ?? listLabel} onBack={() => choose(null)} className={isMobile ? '-mx-4 -mt-1' : ''} />
         )}
         {!twoPane && effectiveKey && banner}
-        <div className={twoPane ? 'flex-1 min-w-0' : 'w-full'}>{children(effectiveKey)}</div>
+        <div className={twoPane ? 'flex-1 min-w-0' : 'w-full'}>{children(effectiveKey, select)}</div>
       </div>
     </div>
   )

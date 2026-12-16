@@ -48,6 +48,13 @@ class TestFormatScheduleTimezone:
         result = format_schedule(sched, tz_name="Asia/Tokyo")
         assert "JST" in result or "Tokyo" in result or "Asia" in result
 
+    def test_name_zone_names_the_iana_zone(self) -> None:
+        sched = CronSchedule(kind="cron", cron_expr="0 9 * * *")
+        assert format_schedule(sched, tz_name="Asia/Seoul") == "At 9:00 AM KST"
+        assert (
+            format_schedule(sched, tz_name="Asia/Seoul", name_zone=True) == "At 9:00 AM Asia/Seoul"
+        )
+
 
 class TestDashboardCronsTimezone:
     """GET /api/crons uses job.timezone for schedule display and returns timezone field."""
@@ -214,8 +221,10 @@ class TestCliCronTimezone:
             mock_cls.return_value.list_jobs.return_value = [job]
             cli_commands._cron_dispatch(Namespace(cron_action="list"))
         result = capsys.readouterr().out
-        assert "KST" in result
-        assert "EDT" not in result and "EST" not in result
+        # The zone reads as the Schedule page names it, not as an abbreviation.
+        assert "At 9:00 AM Asia/Seoul" in result
+        assert "KST" not in result
+        assert "America/New_York" not in result and "EDT" not in result and "EST" not in result
 
     def test_cron_add_uses_returned_job_timezone(self, capsys) -> None:
         from argparse import Namespace
@@ -242,8 +251,8 @@ class TestCliCronTimezone:
             mock_cls.return_value.add_job.return_value = job
             cli_commands._cron_dispatch(args)
         result = capsys.readouterr().out
-        assert "KST" in result
-        assert "EDT" not in result and "EST" not in result
+        assert "At 9:00 AM Asia/Seoul" in result
+        assert "America/New_York" not in result and "EDT" not in result and "EST" not in result
 
 
 class TestCronTimezoneDst:
@@ -276,6 +285,60 @@ class TestCronTimezoneDst:
 
         assert next_local.hour == 1 and next_local.minute == 0
         assert next_local.tzname() in rendered
+
+    @pytest.mark.parametrize(
+        ("now_utc", "zone", "expr", "expected"),
+        [
+            # An ordinary week: the next run and the clock share an offset.
+            (
+                "2026-10-27T03:00:00+00:00",
+                "America/Los_Angeles",
+                "0 22 * * 1-5",
+                "At 10:00 PM PDT, Monday through Friday",
+            ),
+            ("2026-10-27T03:00:00+00:00", "America/Los_Angeles", "0 3 * * *", "At 3:00 AM PDT"),
+            # Clock in daylight time, next run after the autumn fall-back.
+            (
+                "2026-10-31T03:00:00+00:00",
+                "America/New_York",
+                "0 22 * * 1-5",
+                "At 10:00 PM EST, Monday through Friday",
+            ),
+            (
+                "2026-10-31T06:00:00+00:00",
+                "America/Los_Angeles",
+                "0 22 * * 1-5",
+                "At 10:00 PM PST, Monday through Friday",
+            ),
+            ("2026-11-01T06:00:00+00:00", "America/Los_Angeles", "0 3 * * *", "At 3:00 AM PST"),
+            # Clock in standard time, next run after the spring-forward.
+            (
+                "2027-03-13T12:00:00+00:00",
+                "America/Los_Angeles",
+                "0 22 * * 1-5",
+                "At 10:00 PM PDT, Monday through Friday",
+            ),
+        ],
+    )
+    def test_fixed_time_label_keeps_its_wall_time_across_a_dst_change(
+        self, now_utc: str, zone: str, expr: str, expected: str
+    ) -> None:
+        """A job that runs at 22:00 local reads 10:00 PM, whichever offset the clock is in."""
+        from datetime import datetime as real_datetime
+
+        fixed_now = real_datetime.fromisoformat(now_utc)
+
+        class FrozenDateTime(real_datetime):
+            @classmethod
+            def now(cls, tz=None):
+                if tz is None:
+                    return fixed_now.replace(tzinfo=None)
+                return fixed_now.astimezone(tz)
+
+        with patch("kiro_crew.cron.datetime", FrozenDateTime):
+            rendered = format_schedule(CronSchedule(kind="cron", cron_expr=expr), tz_name=zone)
+
+        assert rendered == expected
 
 
 class TestSlackCronListTimezone:

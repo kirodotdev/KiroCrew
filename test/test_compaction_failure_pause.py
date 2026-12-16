@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew import session_compaction_mark
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.chat_compaction_notice import notice_text
 from kiro_crew.messaging.queue_drain import (
@@ -25,8 +26,12 @@ from kiro_crew.messaging.queue_drain import (
     reset_drains,
 )
 from kiro_crew.session import SessionManager
-from kiro_crew.session_compaction import COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS
-from kiro_crew.testing.wait import async_wait_until, await_until, until_parked
+from kiro_crew.session_compaction import (
+    COMPACT_OUTCOME_CANCELLED,
+    COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS,
+)
+from kiro_crew.session_map import COMPACTED_FLAG, SessionMap
+from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
 
 
 async def _no_events(_command: str):
@@ -62,7 +67,13 @@ class _Runs:
 
     def __init__(self, parent: str, order: list[str], *, shared: bool = True) -> None:
         self.child = SimpleNamespace(
-            id="a1", parent_session_key=parent, conversation_key="", _stop_origin=""
+            id="a1",
+            parent_session_key=parent,
+            conversation_key="",
+            _stop_origin="",
+            _reap_reason="",
+            _reap_started=False,
+            done=False,
         )
         self.live = {"subagent:a1"} if shared else set()
         self.order = order
@@ -88,6 +99,7 @@ class _Runs:
     async def cancel(self, agent_id: str) -> bool:
         self.order.append("stop")
         self.stopped_reports.append((agent_id, self.child._stop_origin))
+        self.child.done = True
         self.finish()
         return True
 
@@ -131,8 +143,7 @@ async def test_restart_waits_for_a_shared_sub_agent_then_runs_when_it_finishes()
     session = mgr._sessions[key]
 
     task = asyncio.ensure_future(mgr._compact_in_place(key, session, 95.0))
-    await _settle()
-    await asyncio.sleep(0.05)
+    await async_wait_until(lambda: notices, describe=lambda: notices)
     assert not task.done()
     assert order == [], "the restart must not fire while the sub-agent runs"
     assert notices == [(False, COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS)]
@@ -383,6 +394,35 @@ async def test_a_successor_that_fails_to_start_keeps_the_old_session(slack_drain
     await mgr.close_all()
 
 
+@pytest.mark.parametrize("status, rearmed", [(None, True), ("failed", False)])
+@pytest.mark.asyncio
+async def test_a_kept_session_rearms_the_startup_context_only_without_a_status(status, rearmed):
+    """With no status the harness can still finish the ``/compact`` after the next
+    prompt is built, so that prompt carries the startup context; a reported
+    ``failed`` means the harness is done with it."""
+    from kiro_crew.acp.types import EVENT_COMPACTION_STATUS
+
+    mgr, key, runs, order, _notices = await _setup()
+    session = mgr._sessions[key]
+    if status is not None:
+
+        async def _reported(_command: str):
+            yield SimpleNamespace(kind=EVENT_COMPACTION_STATUS, text=status)
+
+        session.provider.stream_command = MagicMock(side_effect=_reported)
+
+    result = await _restart(mgr, key, runs, before_restart=lambda: order.append("fail-start"))
+
+    assert result == "failed"
+    assert mgr._sessions[key] is session
+    # The kept session's mark is on disk too, so a restart still owes it.
+    assert (SessionMap().get_flag(key, COMPACTED_FLAG) is True) is rearmed
+    session.needs_context_reinjection = False  # what a restart leaves
+    assert mgr.consume_needs_reinjection(key) is rearmed
+    order.remove("fail-start")
+    await mgr.close_all()
+
+
 @pytest.mark.parametrize("fail_start", [False, True])
 @pytest.mark.asyncio
 async def test_a_restart_records_one_recycled_end(monkeypatch, fail_start):
@@ -395,7 +435,7 @@ async def test_a_restart_records_one_recycled_end(monkeypatch, fail_start):
     async def _ended(k, *, end_reason):
         calls.append(("end", end_reason))
 
-    async def _started(k):
+    async def _started(k, provider=None, *, trigger=None):
         calls.append(("start", ""))
 
     monkeypatch.setattr(sc, "record_session_ended", _ended)
@@ -455,8 +495,7 @@ async def test_an_uncompactable_restart_also_waits_for_a_shared_sub_agent():
     session = mgr._sessions[key]
 
     task = asyncio.ensure_future(mgr._compaction._recycle_unmanaged(key, session, 95.0))
-    await _settle()
-    await asyncio.sleep(0.05)
+    await async_wait_until(lambda: notices, describe=lambda: notices)
     assert not task.done()
     assert order == [], "the restart must not fire while the sub-agent runs"
     assert notices == [(False, COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS)]
@@ -584,8 +623,159 @@ async def test_a_sub_agent_on_its_own_process_does_not_hold_the_restart():
     await mgr.close_all()
 
 
+class _ReapStillRunning(_Runs):
+    """A shared sub-agent whose reap has started but that still reads live."""
+
+    async def cancel(self, agent_id: str) -> bool:
+        self.order.append("stop")
+        self.stopped_reports.append((agent_id, self.child._stop_origin))
+        self.child._reap_started = True
+        return True
+
+
+def _hold_the_mark_write(monkeypatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the failed arm's reinjection-mark write open until the test sets *written*."""
+    writing, written = asyncio.Event(), asyncio.Event()
+    write_mark = session_compaction_mark.aflush
+
+    async def _held_write(session_map, mark_key):
+        writing.set()
+        await await_until(written, what="the test releasing the mark write")
+        await write_mark(session_map, mark_key)
+
+    monkeypatch.setattr(session_compaction_mark, "aflush", _held_write)
+    return writing, written
+
+
+@pytest.mark.parametrize("sub_agent", ["stopped_by_the_stop", "still_live", "on_its_own_process"])
+@pytest.mark.asyncio
+async def test_a_hard_stop_while_the_failed_compaction_writes_its_mark_settles_cancelled(
+    monkeypatch, sub_agent
+):
+    """The failed arm writes the reinjection mark before the hold starts, so a force
+    Stop can land there. It resets the parent, stopping the sub-agent that shares its
+    process, and respawns the successor, so the restart is stale whatever the
+    sub-agent reads afterwards: the compaction settles cancelled with no hold, no
+    second stop and no second shutdown."""
+    mgr, key, runs, order, notices = await _setup(shared=sub_agent != "on_its_own_process")
+    if sub_agent == "still_live":
+        mgr.set_child_teardown_handler(None)
+        runs = _ReapStillRunning(key, order)
+        mgr.set_child_teardown_handler(runs)
+    session = mgr._sessions[key]
+    writing, written = _hold_the_mark_write(monkeypatch)
+    task = asyncio.ensure_future(mgr._compact_in_place(key, session, 95.0))
+    await await_until(writing, what="the failed compaction writing its reinjection mark")
+
+    assert await mgr.stop_turn(key, force=True) == "hard"
+    written.set()
+    assert await await_until(task, what="the compaction settling") == "cancelled"
+    assert notices == [(False, COMPACT_OUTCOME_CANCELLED)]
+    stop = [] if sub_agent == "on_its_own_process" else ["stop"]
+    assert order == [*stop, "shutdown"], "the Stop's reset is the only stop and shutdown"
+    assert runs.cancelled == []
+    runs.finish()
+    await mgr.close_all()
+
+
+@pytest.mark.parametrize("arm", ["restart", "compacts_on_its_own"])
+@pytest.mark.asyncio
+async def test_a_hard_stop_recorded_before_its_reset_settles_the_failed_compaction_cancelled(
+    monkeypatch, arm
+):
+    """A force Stop is recorded first and resets the parent only after it aborts the
+    session's gateway work, so the mark write can return while the failed session is
+    still registered. Both arms after the write read that Stop: the restart, which
+    would hold for the live sub-agent, and the arm for a backend that compacts on its
+    own, which would report a failure. The compaction settles cancelled at once, and
+    the Stop's reset is the only stop and shutdown."""
+    mgr, key, runs, order, notices = await _setup()
+    session = mgr._sessions[key]
+    if arm == "compacts_on_its_own":
+        session.provider.harness_managed_compaction_backend = "kas"
+    writing, written = _hold_the_mark_write(monkeypatch)
+    lifecycle = mgr._lifecycle_boundary()
+    real_abort = lifecycle._send_abort_for_session
+    aborting, aborted = asyncio.Event(), asyncio.Event()
+
+    async def _held_abort(abort_key, abort_session):
+        aborting.set()
+        await await_until(aborted, what="the test releasing the Stop's abort")
+        await real_abort(abort_key, abort_session)
+
+    lifecycle._send_abort_for_session = _held_abort  # type: ignore[method-assign]
+    task = asyncio.ensure_future(mgr._compact_in_place(key, session, 95.0))
+    await await_until(writing, what="the failed compaction writing its reinjection mark")
+    stop = asyncio.ensure_future(mgr.stop_turn(key, force=True))
+    await await_until(aborting, what="the Stop recorded and aborting before its reset")
+
+    written.set()
+    assert await await_until(task, what="the compaction settling") == "cancelled"
+    assert mgr._sessions.get(key) is session, "the Stop's reset has not run yet"
+    assert notices == [(False, COMPACT_OUTCOME_CANCELLED)]
+    aborted.set()
+    assert await await_until(stop, what="the Stop's reset") == "hard"
+    assert order == ["stop", "shutdown"], "the Stop's reset is the only stop and shutdown"
+    assert runs.cancelled == []
+    runs.finish()
+    await mgr.close_all()
+
+
 def test_a_channel_is_told_the_restart_is_waiting():
     text = notice_text("slack", 95.0, success=False, outcome=COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS)
 
     assert "waiting for its sub-agents" in text
     assert "cooldown" not in text
+
+
+@pytest.mark.parametrize("uncompactable", [False, True])
+@pytest.mark.asyncio
+async def test_a_force_stop_during_the_successor_start_frees_the_old_permit_once(uncompactable):
+    """A hard Stop while the restart waits on its successor's start resets the held session.
+
+    That reset releases the held permit for the restart, and the successor's claim
+    takes the Stop's record of it, so the restart must not release the permit again.
+    """
+    order: list[str] = []
+    base = _factory(order)
+    entered, opened = asyncio.Event(), asyncio.Event()
+    made: list = []
+
+    def factory(*args, **kwargs):
+        provider = base(*args, **kwargs)
+        made.append(provider)
+        if len(made) == 2:  # the successor the restart starts
+
+            async def _start(*_args, **_kwargs):
+                entered.set()
+                await opened.wait()
+
+            provider.start.side_effect = _start
+        return provider
+
+    mgr = SessionManager(KiroCrewConfig(), provider_factory=factory)
+    await mgr.get_or_create("dashboard:chat-1")
+    key = mgr._fold_key("dashboard:chat-1")
+    mgr.release(key)
+    session = mgr._sessions[key]
+    restart = mgr._compaction._recycle_unmanaged if uncompactable else mgr._compact_in_place
+    task = asyncio.ensure_future(restart(key, session, 95.0))
+    await await_until(entered, what="the successor's start")
+
+    assert await mgr.stop_turn(key, force=True) == "hard"
+    opened.set()
+    try:
+        assert await await_until(task, what="the restart") == "recycled"
+    except ValueError as exc:
+        pytest.fail(f"the restart released the reset session's permit again: {exc}")
+    await await_until(asyncio.gather(*mgr._background_tasks), what="the Stop's respawn")
+
+    assert not session.semaphore.locked()
+    successor = mgr._sessions[key]
+    assert successor is not session and not successor.semaphore.locked()
+    provider, _is_new, _ = await finished(
+        mgr.get_or_create("dashboard:chat-1"), "a claim after the restart"
+    )
+    assert provider is successor.provider and successor.semaphore.locked()
+    mgr.release(key)
+    await mgr.close_all()

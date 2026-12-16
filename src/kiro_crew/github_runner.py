@@ -2,15 +2,15 @@
 
 Single source of the gh TRUST POLICY — binary validation, resolution order,
 and the child-environment key set — for every ``gh``-spawning surface: the
-dashboard's PR sidebar (``dashboard/handlers/source_providers.py``), Issue
-Radar (``apps/builtins/issue_radar/backend/github_client.py``), and Code
-Review Sage (``apps/builtins/code_review_sage/sage_lib/discovery.py`` /
-``pipeline.py``). Without one home each carries its own copy of the
+dashboard's PR sidebar (``dashboard/handlers/source_providers.py``), the app
+registry's private-source fetch (``apps/registry_pipeline/gh_credential.py``), and
+the ``gh`` an app runs through its context (``apps/github_cli_sdk.py``,
+``ctx.github_cli``). Without one home each carries its own copy of the
 hardened-runner pattern, so a hardening fix has to land in three places and a
 missed copy silently keeps the weaker guard.
 
-Spawning is shared for the sync app-side callers only: Issue Radar and Sage
-route every spawn through :func:`run_gh` below, while the sidebar keeps its
+Spawning is shared for the sync callers only: the registry fetch and the app
+``gh`` seam route every spawn through :func:`run_gh` below, while the sidebar keeps its
 own async, sandbox-routed, output-bounded spawn (``_run_json``) and consumes
 only this module's validation/candidates/env-key policy. A spawn-level
 hardening change must therefore land in ``run_gh`` AND ``_run_json`` — two
@@ -36,9 +36,8 @@ The shared pieces:
 This module MUST NOT import ``kiro_crew.dashboard.*`` (at module scope or
 lazily): it exists to dissolve that cross-layer dependency. Heavy runtime deps
 (``kiro_crew.sel``, ``kiro_crew.apps.registry``, ``kiro_crew.config.loader``)
-are imported lazily inside functions so Code Review Sage's standalone import
-path (``sage_lib`` without the Kiro Crew runtime) keeps working for callers
-that guard their import of this module.
+are imported lazily inside functions, so a caller that only parses a repository
+URL or validates a binary does not load the runtime.
 """
 
 from __future__ import annotations
@@ -64,8 +63,8 @@ class SetupError(RuntimeError):
     """``gh`` is missing or unusable on this host — a setup problem the user
     must fix (install / sign in / fix an override path), distinct from a
     transient API failure. Callers wrap this into their own error taxonomy
-    (``SourceProviderError``, Issue Radar's ``GhSetupError``, Sage's
-    ``GhSetupError``) so route-level handlers and UI treatment are untouched.
+    (``SourceProviderError``, for one) so route-level handlers and UI treatment are
+    untouched.
 
     ``reason`` is an optional fixed, credential-free word (for example
     ``executable_not_found`` or ``executable_untrusted``) an audit row can
@@ -90,7 +89,7 @@ class RepoUrlError(ValueError):
 # Off by default — see validate_provider_executable for the current policy.
 STRICT_PROVIDER_BIN_ENV = "KIROCREW_PROVIDER_BIN_STRICT"
 TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
-# Well-known install dirs searched (in order) before the ambient PATH. Shared
+# Well-known POSIX install dirs searched (in order) before the ambient PATH. Shared
 # by every gh/glab-spawning surface so all panels accept exactly the same set
 # of CLI locations and never drift.
 PROVIDER_EXECUTABLE_DIRS = (
@@ -128,10 +127,16 @@ WINDOWS_PROVIDER_EXECUTABLE_SUBDIRS = {
     "glab": ("GitLab CLI", "glab"),
     "az": (os.path.join("Microsoft SDKs", "Azure", "CLI2", "wbin"),),
 }
+# winget package ids for the Windows arm of the provider setup guidance; the
+# POSIX text says ``brew install <exe>`` where none of brew/apt runs.
+PROVIDER_WINGET_ID = {
+    "gh": "GitHub.cli",
+    "glab": "GLab.GLab",
+}
 WINDOWS_PROGRAM_ROOT_VARS = ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")
 
 # Generic operator override for the gh binary, honored by every caller after
-# its own caller-specific override (KIROCREW_ISSUE_RADAR_GH / KIROCREW_SAGE_GH).
+# any caller-specific override of its own.
 GH_BIN_ENV = "KIROCREW_GH_BIN"
 PROVIDER_CLI_OVERRIDE_ENV = {
     "gh": GH_BIN_ENV,
@@ -219,9 +224,9 @@ def _user_bus_socket_candidates() -> tuple[str, ...]:
 def session_bus_address() -> str | None:
     """The explicit ``DBUS_SESSION_BUS_ADDRESS`` an allowlist-built provider CLI child gets.
 
-    Applied by the five builders that assemble a provider-CLI environment from an
-    allowlist (:func:`gh_env`, ``monitoring.provider_cli.provider_cli_env``, the
-    dashboard source-provider runner, Issue Radar's glab and az clients). A spawn
+    Applied by the builders that assemble a provider-CLI environment from an
+    allowlist (:func:`gh_env`, ``monitoring.provider_cli.provider_cli_env`` and the
+    dashboard source-provider runner). A spawn
     that inherits the scrubbed gateway environment instead keeps the gateway's own
     bus locators and is not in this class.
 
@@ -312,10 +317,10 @@ def path_parents(path: Path) -> list[Path]:
     """Return every parent through the filesystem root, LEXICALLY.
 
     Names each ancestor spelling and never a symlink hop, so it serves the
-    Windows ACL chain in :func:`validate_provider_executable` only; the POSIX
-    provenance walk there enumerates with
-    :func:`kiro_crew.platform_compat.traversed_components`, which visits every
-    directory the walk actually reads.
+    Windows ACL chain in :func:`validate_provider_executable` only, where
+    :func:`windows_link_hop_dirs` adds the hops; the POSIX provenance walk there
+    enumerates with :func:`kiro_crew.platform_compat.traversed_components`,
+    which visits every directory the walk actually reads.
     """
     parents: list[Path] = []
     current = path.parent
@@ -324,6 +329,77 @@ def path_parents(path: Path) -> list[Path]:
         if current.parent == current:
             return parents
         current = current.parent
+
+
+# Windows' own limit on reparse points expanded in one path resolution.
+_MAX_WINDOWS_LINK_HOPS = 63
+# Windows' extended-length ("verbatim") path prefix, ``\\?\``.
+_VERBATIM_PREFIX = "\\\\?\\"
+
+
+def windows_link_hop_dirs(path: Path) -> list[Path]:
+    r"""Each directory a link chain from *path* reads after its first hop.
+
+    The Windows ACL chain is the lexical parents of the original and the
+    resolved spellings, which never name the middle of a chain: for
+    ``C:\bin\gh.exe -> D:\mid\gh.exe -> C:\real\gh.exe`` the walk reads
+    ``D:\mid``, and whoever can write ``D:\mid`` can retarget the launch. This
+    follows the chain the way the OS expands it: the first link (symlink or
+    junction) in the current spelling is replaced by its target, and from the
+    second link on, the directory holding it and that directory's ancestors are
+    returned. The first link's directories are the original spelling's own
+    parents, which the caller already asks.
+
+    It only ADDS directories to the two chains the callers ask, so a chain it
+    cannot follow (an unreadable link, more hops than Windows allows) ends the
+    walk with what it found and leaves the two chains as they were. A relative
+    target is joined onto the directory holding its link, as the OS does.
+
+    An extended-length target (``\\?\D:\mid.\gh.exe``) is kept verbatim, never
+    folded to its plain spelling: the plain spelling drops a trailing dot or
+    space and so names a different directory, and the directory returned must
+    be the one the link really reads. ``..`` in a verbatim spelling is a name,
+    not a step up, so the walk stops there.
+    shortcut: a verbatim target that names no drive or UNC share (a volume
+    mount point's ``\\?\Volume{...}``) ends the walk too; follow it if mount
+    points in a provider chain come up.
+    """
+    found: list[Path] = []
+    spelling = os.path.normpath(str(path))
+    for hop in range(_MAX_WINDOWS_LINK_HOPS):
+        parts = Path(spelling).parts
+        if not parts:
+            return found
+        current = parts[0]
+        verbatim = current.startswith(_VERBATIM_PREFIX)
+        for index, name in enumerate(parts[1:], start=1):
+            if name == os.pardir:
+                if verbatim:
+                    return found
+                current = os.path.dirname(current)
+                continue
+            candidate = os.path.join(current, name)
+            if os.path.islink(candidate) or os.path.isjunction(candidate):
+                break
+            current = candidate
+        else:
+            return found
+        if hop:
+            found += [p for p in path_parents(Path(candidate)) if p not in found]
+        try:
+            target = os.readlink(candidate)
+        except OSError:
+            return found
+        if target.startswith(_VERBATIM_PREFIX):
+            rest = target[len(_VERBATIM_PREFIX) :]
+            if rest[1:2] != ":" and not rest.upper().startswith("UNC\\"):
+                return found
+        spelling = os.path.join(current, target, *parts[index + 1 :])
+        if not os.path.isabs(spelling):
+            # A drive-relative target (``D:x``) names a directory through the
+            # process's per-drive cwd, which this walk cannot model.
+            return found
+    return found
 
 
 def strict_provider_bins() -> bool:
@@ -352,7 +428,9 @@ def agent_writable_roots() -> tuple[Path, ...]:
         if not raw:
             continue
         try:
-            roots.append(Path(raw).resolve())
+            # Spelled without Windows' ``\\?\`` prefix; callers fold their side
+            # the same way, so the two spellings of one path compare equal.
+            roots.append(platform_compat.strip_extended_length_prefix(Path(raw).resolve()))
         except OSError:
             continue
     return tuple(roots)
@@ -744,6 +822,112 @@ def _report_resolved_launch(
     )
 
 
+def validate_provider_directory(candidate: str) -> str:
+    """Return a fallback directory after applying the provider path policy.
+
+    The directory and every component in its resolution path must satisfy the same
+    ownership, write-access, agent-tree, strict-mode, and Windows ACL checks as
+    a provider executable. Strict mode follows :func:`strict_provider_bins`. The
+    returned path is canonical; callers may retain the original spelling only as
+    the PATH entry whose chain was checked.
+    """
+    if not os.path.isabs(candidate):
+        raise ValueError("path must be absolute")
+
+    windows = sys.platform == "win32"
+    uid = -1
+    me_sid = ""
+    if windows:
+        me_sid = platform_compat.current_user_sid() or ""
+        if not me_sid:
+            raise ValueError(
+                "provider execution is disabled: the gateway user's SID is unverifiable"
+            )
+    else:
+        getuid = getattr(os, "getuid", None)
+        geteuid = getattr(os, "geteuid", getuid)
+        if getuid is None or geteuid is None:
+            raise ValueError("filesystem ownership checks are unavailable")
+        if geteuid() == 0:
+            raise ValueError("provider execution is disabled for a root gateway")
+        uid = geteuid()
+    strict = strict_provider_bins()
+
+    def _check(target: Path, *, label: str) -> None:
+        if windows:
+            check_provider_path_component_windows(target, label=label, me_sid=me_sid, strict=strict)
+        else:
+            check_provider_path_component(target, label=label, uid=uid, strict=strict)
+
+    original = Path(candidate)
+    try:
+        resolved = original.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        loop = isinstance(exc, RuntimeError) or platform_compat.is_symlink_loop_error(exc)
+        message = "path does not resolve" if loop else "path does not exist"
+        raise ValueError(message) from exc
+    same_path = (
+        original.as_posix().casefold() == resolved.as_posix().casefold()
+        if windows
+        else original == resolved
+    )
+    if strict and not same_path:
+        raise ValueError("path must be canonical and contain no symlinks")
+    try:
+        if not stat.S_ISDIR(resolved.stat().st_mode):
+            raise ValueError("path is not a directory")
+    except OSError as exc:
+        raise ValueError("directory hierarchy is not accessible") from exc
+
+    if not strict:
+        folded = platform_compat.strip_extended_length_prefix(resolved)
+        for root in agent_writable_roots():
+            if folded == root or root in folded.parents:
+                raise ValueError(f"directory is inside the agent-writable tree {root}")
+
+    if windows:
+        components = [resolved, *path_parents(resolved)]
+        if not strict and not same_path:
+            components += [p for p in [original, *path_parents(original)] if p not in components]
+            components += [p for p in windows_link_hop_dirs(original) if p not in components]
+    else:
+        walk = platform_compat.traversed_components_and_links(original)
+        if walk is None:
+            raise ValueError("directory hierarchy is not accessible")
+        components, _links = walk
+        if components[-1] != resolved:
+            raise ValueError("directory path did not resolve consistently")
+    for component in components:
+        try:
+            component_stat = component.stat()
+            if not stat.S_ISDIR(component_stat.st_mode):
+                raise ValueError("directory hierarchy contains a non-directory component")
+        except OSError as exc:
+            raise ValueError("directory hierarchy is not accessible") from exc
+        _check(component, label="directory")
+        if windows or strict:
+            continue
+        mode = component_stat.st_mode
+        # The PATH entry itself must keep every other account from ADDING a file:
+        # the child looks a helper up by name, and a sticky bit only stops another
+        # account replacing an entry, not creating a name the child has not found
+        # yet. Above the entry a sticky bit is enough, because nobody but an
+        # entry's owner can swap the next directory down.
+        path_entry = component == resolved
+        if path_entry and mode & stat.S_IWOTH:
+            raise ValueError("directory is writable by every account")
+        if mode & stat.S_IWGRP and (path_entry or not mode & stat.S_ISVTX):
+            # Root and the accounts that can become root by default (on macOS the
+            # admin group, the group Homebrew's bin belongs to) are not another
+            # account here.
+            admitted = platform_compat.group_write_admits_another_account(
+                component, component_stat.st_gid, trust_root=True
+            )
+            if admitted is not None:
+                raise ValueError(f"directory is writable by {admitted}")
+    return str(resolved)
+
+
 def validate_provider_executable(candidate: str, *, require_protected: bool = False) -> str:
     """Return the path a provider CLI is launched by, or raise.
 
@@ -770,7 +954,7 @@ def validate_provider_executable(candidate: str, *, require_protected: bool = Fa
     (``~/.config/gh`` among them) but leaves the rest of the filesystem
     writable, while a provider child runs UNSANDBOXED with those credentials.
     A root agent can therefore overwrite a root-owned ``/usr/bin/gh`` and have
-    the next Issue Radar call execute it with the credentials the sandbox hid
+    the next provider call execute it with the credentials the sandbox hid
     from it — and this walk cannot tell that write from the operator's install,
     because both are root. Refusing the root gateway is what keeps the mask a
     boundary. Where there is no such boundary the refusal protects nothing:
@@ -864,8 +1048,9 @@ def validate_provider_executable(candidate: str, *, require_protected: bool = Fa
         raise ValueError("file is not executable")
 
     if not strict:
+        folded = platform_compat.strip_extended_length_prefix(resolved)
         for root in agent_writable_roots():
-            if resolved == root or root in resolved.parents:
+            if folded == root or root in folded.parents:
                 raise ValueError(f"executable is inside the agent-writable tree {root}")
 
     _check(resolved, label="executable")
@@ -874,10 +1059,12 @@ def validate_provider_executable(candidate: str, *, require_protected: bool = Fa
         # The ACL walk asks its question of lexical spellings, and the
         # component-by-component walker below is POSIX-shaped (``os.sep``-rooted),
         # so Windows keeps the two chains: the resolved path's parents plus, in
-        # relaxed mode, the original spelling's.
+        # relaxed mode, the original spelling's and the directory of every later
+        # link hop, which neither chain names.
         parents = list(path_parents(resolved))
         if not strict and not same_path:
             parents += [p for p in path_parents(original) if p not in parents]
+            parents += [p for p in windows_link_hop_dirs(original) if p not in parents]
     else:
         # Every directory the walk to the target actually reads: the original
         # spelling's side, each symlink hop's side and the target's side. Two
@@ -942,6 +1129,9 @@ def provider_executable_candidates(executable: str) -> tuple[str, ...]:
     module has never heard of (asdf, mise, ``~/.local/bin``). ``PATH`` is not
     consulted in strict mode, which by definition only trusts system dirs.
 
+    On Windows the drive-less POSIX dirs are left out: there ``/usr/bin/gh``
+    resolves against the current drive, to a folder any local account can create.
+
     Resolution inside a directory is delegated to :func:`shutil.which`, which
     applies whatever the platform defines as "runnable there": ``PATHEXT`` on
     Windows, so a bare ``gh`` matches ``gh.exe``, and ``X_OK`` on POSIX. Joining
@@ -974,7 +1164,10 @@ def provider_executable_candidates(executable: str) -> tuple[str, ...]:
         target = os.path.normcase(os.path.abspath(candidate))
         return os.path.dirname(target) == base
 
-    ordered: dict[str, None] = dict.fromkeys(PROVIDER_EXECUTABLE_CANDIDATES.get(executable, ()))
+    wellknown = PROVIDER_EXECUTABLE_CANDIDATES.get(executable, ())
+    if sys.platform == "win32":
+        wellknown = tuple(c for c in wellknown if not c.startswith("/"))
+    ordered: dict[str, None] = dict.fromkeys(wellknown)
     searched = list(_wellknown_windows_dirs(executable))
     if not strict_provider_bins():
         searched += [e for e in (os.environ.get("PATH") or "").split(os.pathsep) if e]
@@ -1037,8 +1230,9 @@ def _consume_prevalidated(value: str) -> str:
         raise SetupError(f"{GH_PREVALIDATED_ENV} target is world-writable")
     if not os.access(resolved, os.X_OK):
         raise SetupError(f"{GH_PREVALIDATED_ENV} target is not executable")
+    folded = platform_compat.strip_extended_length_prefix(resolved)
     for root in agent_writable_roots():
-        if resolved == root or root in resolved.parents:
+        if folded == root or root in folded.parents:
             raise SetupError(
                 f"{GH_PREVALIDATED_ENV} target is inside the agent-writable tree {root}"
             )
@@ -1126,9 +1320,13 @@ def resolve_gh(*, override_env: str = "", cache: bool = True) -> str:
 
     hint = override_env or GH_BIN_ENV
     detail = f" (last check: {last_error})" if last_error else ""
+    if sys.platform == "win32":
+        install = f"(`winget install --id {PROVIDER_WINGET_ID['gh']}`)"
+    else:
+        install = "(`brew install gh` or your distro's package manager)"
     raise SetupError(
         f"no usable `gh` CLI found on this host{detail} — install it "
-        "(`brew install gh` or your distro's package manager) and run "
+        f"{install} and run "
         f"`gh auth login`, or set {hint} to an absolute gh path",
         reason="executable_untrusted" if last_error else "executable_not_found",
     )
@@ -1161,7 +1359,13 @@ def gh_env(pin_host: str = "") -> dict[str, str]:
 
 
 def _audit_run(
-    caller: str, target: str, outcome: str, *, error: str = "", critical: bool = False
+    caller: str,
+    target: str,
+    outcome: str,
+    *,
+    error: str = "",
+    critical: bool = False,
+    source: str = "builtin-app",
 ) -> None:
     """SEL event for a gh spawn (reads and writes).
 
@@ -1171,9 +1375,11 @@ def _audit_run(
     are best-effort — the spawn already happened and its ``invoked`` record
     landed, so a failed outcome write is logged at warning, never silently.
 
-    The operation name is namespaced from *caller* (``core:issue-radar`` →
-    ``issue_radar.gh_run``) so each surface keeps its historical SEL operation
-    identity while the emission point is shared.
+    The operation name is namespaced from *caller* (``core:app-registry`` →
+    ``app_registry.gh_run``) so each surface keeps its historical SEL operation
+    identity while the emission point is shared. *source* is the row's source:
+    ``builtin-app`` for a packaged caller, ``app_context`` for an app's
+    ``ctx.github_cli`` (``apps/github_cli_sdk.py``).
     """
     namespace = caller.split(":", 1)[-1].replace("-", "_") or "github_runner"
     try:
@@ -1183,7 +1389,7 @@ def _audit_run(
             caller=caller,
             operation=f"{namespace}.gh_run",
             outcome=outcome,
-            source="builtin-app",
+            source=source,
             resources=target[:200],
             error=error[:200] if error else "",
             critical=critical,
@@ -1203,6 +1409,8 @@ def run_gh(
     input_text: str | None = None,
     audit_caller: str,
     pin_host: str = "",
+    audit_source: str = "builtin-app",
+    audit_target: str = "",
 ) -> subprocess.CompletedProcess[str]:
     """Single spawn chokepoint for the sync app-side ``gh`` callers.
 
@@ -1212,12 +1420,15 @@ def run_gh(
     receives exactly :func:`gh_env` (minimal, gh-scoped — this is what keeps
     unrelated gateway secrets away from a substituted or compromised gh), a
     bounded *timeout*, and SEL audit events tagged with *audit_caller*
-    (``core:issue-radar``, ``core:code-review-sage``, …): a fail-closed
+    (``core:app-registry``, ``app:<name>``, …): a fail-closed
     ``invoked`` event before the spawn (audit unavailable ⇒ the call is
     refused with :class:`SetupError`), then a best-effort outcome event on
     success, non-zero exit, timeout, and spawn ``OSError``. ``pin_host`` is forwarded to :func:`gh_env`
     for callers whose bare API paths never pass ``--hostname`` and must not
-    drift to an ambient ``GH_HOST``.
+    drift to an ambient ``GH_HOST``. ``audit_source`` and ``audit_target`` are
+    each row's source and resource, the resource ``gh <first two arguments>``
+    when no target is given; an app's ``ctx.github_cli`` names the command it
+    matched instead, so no argument of the call is recorded.
 
     Error mapping is deliberately transparent: ``subprocess.TimeoutExpired``
     and ``FileNotFoundError`` are re-raised (after auditing) so each caller
@@ -1236,12 +1447,12 @@ def run_gh(
             "run_gh requires a validated absolute gh path as argv[0] — resolve it "
             "with resolve_gh()"
         )
-    operation = f"gh {' '.join(argv[1:3])}"  # e.g. "gh api repos/…" (bounded)
+    operation = audit_target or f"gh {' '.join(argv[1:3])}"  # e.g. "gh api repos/…" (bounded)
     # Audit-or-deny, matching the sidebar's _run_json: the invoked event is
     # written synchronously and critically BEFORE the spawn, so unwritable or
     # full SEL storage refuses the gh call instead of running it unaudited.
     try:
-        _audit_run(audit_caller, operation, "invoked", critical=True)
+        _audit_run(audit_caller, operation, "invoked", critical=True, source=audit_source)
     except Exception as exc:
         raise SetupError("gh spawn audit unavailable — refusing to run gh unaudited") from exc
     try:
@@ -1271,10 +1482,16 @@ def run_gh(
             env=gh_env(pin_host=pin_host),
         )
     except FileNotFoundError:
-        _audit_run(audit_caller, operation, "failure", error="gh not found")
+        _audit_run(audit_caller, operation, "failure", error="gh not found", source=audit_source)
         raise
     except subprocess.TimeoutExpired:
-        _audit_run(audit_caller, operation, "failure", error=f"timeout after {timeout}s")
+        _audit_run(
+            audit_caller,
+            operation,
+            "failure",
+            error=f"timeout after {timeout}s",
+            source=audit_source,
+        )
         raise
     except OSError as exc:
         # A cached binary can go bad between resolution and spawn (deleted is
@@ -1282,7 +1499,9 @@ def run_gh(
         # lands here as PermissionError / "Exec format error"). Audit with the
         # coarse exception class only — no path or errno text — then let the
         # caller's own error taxonomy handle it.
-        _audit_run(audit_caller, operation, "failure", error=type(exc).__name__)
+        _audit_run(
+            audit_caller, operation, "failure", error=type(exc).__name__, source=audit_source
+        )
         raise
     try:
         decoded = subprocess.CompletedProcess(
@@ -1295,14 +1514,22 @@ def run_gh(
         # gh emits UTF-8, so this is a genuine anomaly rather than a locale
         # mismatch. Audit and raise with the stream and offset only -- never the
         # offending bytes, which are provider payload.
-        _audit_run(audit_caller, operation, "failure", error="undecodable output")
+        _audit_run(
+            audit_caller, operation, "failure", error="undecodable output", source=audit_source
+        )
         raise SetupError(
             f"gh returned output that is not valid UTF-8 (at byte {exc.start})"
         ) from exc
     if decoded.returncode != 0:
-        _audit_run(audit_caller, operation, "failure", error=f"exit {decoded.returncode}")
+        _audit_run(
+            audit_caller,
+            operation,
+            "failure",
+            error=f"exit {decoded.returncode}",
+            source=audit_source,
+        )
     else:
-        _audit_run(audit_caller, operation, "ok")
+        _audit_run(audit_caller, operation, "ok", source=audit_source)
     return decoded
 
 

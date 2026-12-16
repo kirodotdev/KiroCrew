@@ -105,6 +105,14 @@ class TestFilterCommentsForForward:
     def test_empty_input(self):
         assert filter_comments_for_forward([]) == []
 
+    @pytest.mark.parametrize("bad", [["root"], {"id": "root"}], ids=["list", "object"])
+    def test_a_parent_id_that_is_not_a_string_ends_the_walk(self, bad):
+        """A hand-edited parent_id names no comment; the rest still filter."""
+        root = _c("root", status="resolved", thread_id="")
+        odd = _c("odd", parent_id=bad, thread_id="")
+        reply = _c("reply", parent_id="root", thread_id="")
+        assert [c.id for c in filter_comments_for_forward([root, odd, reply])] == ["odd"]
+
 
 # ── Handler integration: query-param filtering ───────────────────────────────
 
@@ -169,3 +177,71 @@ class TestHandlerFiltering:
         resp = await h.api_artifact_comments(_req("test", {"exclude_resolved": "true"}))
         ids = [c["id"] for c in _j(resp)["comments"]]
         assert ids == ["old", "cur"]
+
+    @pytest.mark.asyncio
+    async def test_exclude_resolved_answers_over_a_non_string_parent_id(self, store):
+        """comments.json is decoded verbatim, so a hand edit can store a list."""
+        (store.root / "test" / "comments.json").write_text(
+            json.dumps(
+                [
+                    {"id": "done", "status": "resolved"},
+                    {"id": "odd", "parent_id": ["done"], "thread_id": "gone"},
+                    {"id": "open"},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        resp = await h.api_artifact_comments(_req("test", {"exclude_resolved": "true"}))
+        assert resp.status == 200
+        assert [c["id"] for c in _j(resp)["comments"]] == ["odd", "open"]
+
+
+class TestCommentsAnAppWrote:
+    @pytest.mark.asyncio
+    async def test_without_the_flag_no_app_comment_is_listed(self, store):
+        """An old client never asks, so it never shows an app's text as a person's."""
+        _store_c(store, "mine", author="me")
+        _store_c(store, "apps", author="app", created_by_grant="grt_1")
+        # A person's reply in the app's thread goes with it: left alone it would read
+        # as a root of its own.
+        store.add_comment(
+            "test", ArtifactComment(id="reply", thread_id="apps", parent_id="apps", author="me")
+        )
+        resp = await h.api_artifact_comments(_req("test"))
+        body = _j(resp)
+        assert resp.status == 200
+        assert [c["id"] for c in body["comments"]] == ["mine"]
+        resp = await h.api_artifact_comments(
+            _req("test", {"include_app_comments": "0", "exclude_resolved": "true"})
+        )
+        assert [c["id"] for c in _j(resp)["comments"]] == ["mine"]
+
+    @pytest.mark.asyncio
+    async def test_a_resolved_app_thread_is_not_forwarded_to_an_old_client(self, store):
+        """Resolve sets the root alone; the reply must not come back as open feedback."""
+        _store_c(store, "apps", author="app", created_by_grant="grt_1")
+        store.add_comment(
+            "test", ArtifactComment(id="reply", thread_id="apps", parent_id="apps", author="me")
+        )
+        store.update_comment("test", "apps", status="resolved")
+        resp = await h.api_artifact_comments(_req("test", {"exclude_resolved": "true"}))
+        assert _j(resp)["comments"] == []
+        resp = await h.api_artifact_comments(
+            _req("test", {"exclude_resolved": "true", "include_app_comments": "1"})
+        )
+        assert _j(resp)["comments"] == []
+
+    @pytest.mark.asyncio
+    async def test_with_the_flag_app_comments_are_listed_and_marked(self, store):
+        _store_c(store, "mine", author="me")
+        _store_c(store, "agents", author="agent", is_agent=True)
+        _store_c(store, "apps", author="app", created_by_grant="grt_1")
+        resp = await h.api_artifact_comments(_req("test", {"include_app_comments": "1"}))
+        body = _j(resp)
+        assert [(c["id"], c["from_app"]) for c in body["comments"]] == [
+            ("mine", False),
+            ("agents", False),
+            ("apps", True),
+        ]
+        # The grant itself is not sent to the dashboard.
+        assert "grt_1" not in json.dumps(body)

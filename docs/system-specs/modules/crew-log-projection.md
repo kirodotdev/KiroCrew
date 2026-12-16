@@ -1,13 +1,16 @@
 # Crew Log Projections
 
+<!-- docs-lint: defines prHolders -->
+
 ## 1. Purpose
 
 A session's crew log is an append-only file (`crew-log-core.md`). Every view of it
 is a FOLD: `status`, `usage`, `timeline`, `tools`, `approvals`, `subagents` and
 `class` -- the session side panel of the RFC's section 5 table, plus the one fold a
 READER of another unit's log consults rather than a panel. This module is those six
-advertised folds, the internal `class` fold, the slot-keyed `ledger`, `radar`,
-`work`, `panel`, `agentic`, `mistakes` and `workstreams` folds, the two read routes that serve them, and the frame that pushes a fold
+advertised folds, the internal session folds `class`, `outline`, `otel_usage` and
+`otel_session_tree`, the slot-keyed `ledger`,
+`work`, `panel`, `agentic`, `mistakes`, `workstreams`, `goal`, `waiting`, `custom`, `objects` and `workers` folds (with `worker`, the internal part `workers` merges), the tree-keyed `worktree` fold, the two read routes that serve them, and the frame that pushes a fold
 when the file grows.
 
 The split it implements is RFC NFR-2: the backend folds and cuts pages, the
@@ -19,11 +22,13 @@ sends, so `PROJECTION_NAMES` holds those six. A fold in `SLOT_PROJECTION_NAMES` 
 keyed by a SLOT rather than by one unit: a slot owns one ACP session id at a time,
 so the state it accrues over its life is spread across a unit per id it ran under,
 and answering for it means joining them. `SLOT_PROJECTION_NAMES` holds `ledger`,
-`radar`, `work`, `panel`, `agentic`, `mistakes` and `workstreams`, and those names are kept OUT of
+`work`, `panel`, `agentic`, `mistakes`, `workstreams`, `goal`, `waiting`, `custom`, `objects` and `workers`, and those names are kept OUT of
 `PROJECTION_NAMES` for that reason -- the growth push and the side panel address a
 session, and pushing a slot-wide value under one session's id would report a partial
-answer as the whole one. `FOLD_NAMES` is the union of the two, and the import-time
-registry check compares a requested name against it.
+answer as the whole one. `FOLD_NAMES` is the union of those two with
+`INTERNAL_PROJECTION_NAMES`, `INTERNAL_SLOT_PROJECTION_NAMES` and
+`TREE_PROJECTION_NAMES`, in registry order; an import-time check refuses a registry
+(`_FOLDS`) that disagrees with it, and `require_name` refuses a requested name outside it.
 
 Scope: the SESSION kind. The crew-kind projections (`roster`, `activity`,
 `board`, `budget`, ...) are out of scope here because no crew-kind fold exists yet;
@@ -47,19 +52,28 @@ only its registry entry (`_FOLDS`, in `crew_log/projection_registry.py`) beside 
 | `crew_log/projection_values.py` | the bounded coercions every fold applies to entry data (`_as_str`, `_as_id`, `_keyable`, `TEXT_LIMIT`, `ID_LIMIT`) and `_rows_in` |
 | `crew_log/projection_side_panel.py` | the `status`, `timeline`, `tools` and `approvals` folds and their caps |
 | `crew_log/projection_usage.py` | the `usage` fold, its caps, and the credit table (`CREDIT_SOURCES`) every billing fold charges by |
+| `crew_log/projection_usage_measured.py` | the context part of the `usage` fold: one fixed-size state and its `context_render` |
 | `crew_log/projection_subagents.py` | the `subagents` fold |
 | `crew_log/projection_ledger.py` | the `ledger` slot fold |
 | `crew_log/projection_internal.py` | the internal `class` and `outline` folds |
-| `crew_log/projection_radar.py` | the `radar` slot fold |
-| `crew_log/projection_dashboard.py` | the `panel`, `agentic` and `mistakes` slot folds |
-| `crew_log/projection_work.py` | the `work` slot fold, and which units a work board spans (`_work_units`, `work_slots_naming_board`) |
-| `crew_log/projection_workstreams.py` | the `workstreams` slot fold and its board closure |
+| `crew_log/projection_otel_usage.py` | the internal `otel_usage` fold the OTel export reads |
+| `crew_log/projection_otel_session_tree.py` | the internal `otel_session_tree` fold the OTel export reads |
+| `crew_log/projection_objects.py` | the `objects` slot fold: the newest `object/observed` record per subject and producer |
+| `crew_log/projection_dashboard.py` | the `panel`, `agentic`, `mistakes` and `custom` slot folds |
+| `crew_log/projection_crewmate.py` | the `goal` and `waiting` slot folds, a Bot's own record |
+| `crew_log/projection_workers.py` | the `workers` slot fold (the worker sessions a Bot created) and its internal per-worker part `worker` (what one worker is doing), merged at read |
+| `crew_log/projection_work.py` | the `work` slot fold and the rebuild's `work_slots_naming_board` |
+| `crew_log/work_relay.py` | copies a bound worker's charges, and a sub-board's records, into the parent board's own log |
+| `crew_log/work_relay_feed.py` | the relay's consumer thread: decides each copy off the writer, on the board fixed when the entry committed |
+| `crew_log/projection_workstreams.py` | the `workstreams` slot fold and the own-units selection both board folds read (`_own_board_units`) |
 | `crew_log/projection_worktree.py` | the `worktree` tree fold |
 | `crew_log/projection_registry.py` | `_FOLDS`: what each fold touches, copies and retains, its eager or lazy posture, and the import-time checks over the registry |
 | `crew_log/projection_kernel.py` | `Checkpoint` and the pure fold API (`require_name`, `fold_state_version`, `initial`, `advance`, `projection_of`, `fold`) |
 | `crew_log/projection_budget.py` | the warm memo's byte budget: each fold's measured row cost and the operator ceiling |
 | `crew_log/projection_session.py` | folding one session's log on the projection kernel (`SessionProjections`, `fold_session`) and its savepoint |
+| `crew_log/projection_unit_mark_cache.py` | a quiet unit's `_UnitMark`, the newest included, reused while one `lstat` of its directory and of each segment still match |
 | `crew_log/projection_slot_memo.py` | a slot's folds kept warm: the memo, its locks, the revision counter, resume and persist |
+| `crew_log/projection_slot_share.py` | one walk of a slot's units for every cold or stale cell the prime has queued for that slot (`prime_slot_projections`) |
 | `crew_log/projection_readers.py` | reading a slot's and a tree's folds (`fold_slot_checkpoint`, `read_slot_projection`, `units_in_succession`, `read_tree_projection`) |
 | `crew_log/projection_session_memo.py` | a session's folds kept warm, and `read_projection` |
 
@@ -88,19 +102,20 @@ and two declarations about itself:
 **Eager is the default, and lazy is the exception a fold has to justify.** `mode`
 defaults to `"eager"`, and `_Fold.__post_init__` refuses a lazy fold that declares no
 `lazy_reason` -- so a fold added without anyone deciding its posture is eager, and one
-that stays lazy has said why in its own declaration. The earlier default was the other
-way round, which is how four slot folds a dashboard polls on a timer stayed lazy with
-nobody having chosen that: an omission read as a decision.
+that stays lazy has said why in its own declaration, so an omission is never read as a
+decision. `__post_init__` also refuses a `lazy_reason` on an eager fold.
 
 `mode = "eager"` requires `affects`, and `_Fold.__post_init__` refuses that pair at
 import too, spelled out even when it is every type: the kernel skips the copy and the
 step for an entry a fold does not name, and `None` would leave a reader unable to tell
 "all of them" from "not decided".
 
-**Every fold is eager today, and `LAZY_FOLD_REASONS` is empty.** The two families each
-have their own warm path (section 5.1): the seven SLOT folds -- `ledger`, `radar`, `work`,
-`panel`, `agentic`, `mistakes` and `workstreams` -- are continued in the slot memo, and the seven SESSION folds -- the six the
-crew-log panel draws plus the internal `class` -- in the session memo.
+**Every fold but two is eager, and `LAZY_FOLD_REASONS` names those two.** The two families each
+have their own warm path (section 5.1): the eleven SLOT folds -- `ledger`, `work`,
+`panel`, `agentic`, `mistakes`, `workstreams`, `goal`, `waiting`, `custom`, `objects` and `workers` -- are continued in the slot memo, and the ten SESSION folds -- the six the
+crew-log panel draws plus the internal `class`, `outline`, `otel_usage` and `otel_session_tree` -- in the session memo. The tree-keyed `worktree` fold is LAZY (a tree's value goes stale when any member's log grows, and no publisher raises that), and the internal slot
+fold `worker` is LAZY with its reason: it is a part of `workers`, folded
+only when `workers` is read, in a slot-memo cell of its own per worker.
 `EAGER_SLOT_FOLD_NAMES` and `EAGER_SESSION_FOLD_NAMES` name the two halves, and an eager
 fold in neither is refused at import, because it would be woken for and then have
 nothing to continue. `timeline` is eager like the rest: the panel's feed section reads
@@ -109,6 +124,21 @@ it, and its value is bounded by `TIMELINE_LIMIT` whatever the session's length.
 `status` and `class` declare `affects = KNOWN_TYPES` rather than `None`, because both
 are moved by every entry. That is also why EVERY committed entry wakes the eager worker
 (section 5.1).
+
+`KNOWN_TYPES` is the declared session vocabulary, the retired types
+(`entry_types.RETIRED_SESSION_ENTRY_TYPES`: types no writer appends any more and logs an
+earlier build wrote still hold, today `radar/recorded`, which the deleted Issue Radar copy
+appended; an unknown one would stop every later fold of such a log), plus every well-formed
+app guest type, `app:<name>/<action>` (`schema.GuestAwareTypes`, whose membership test
+answers all three while its members, its length and its set algebra stay the declared and
+retired types). A guest's entry
+lands in a session log only through the chat-slot crew-log seam (app-kit-platform.md
+§41, "Crew log"), is a fact of the app that wrote it, and is never one a fold here
+interprets, so nothing after it depends on it being read. Known, it reaches every fold
+whose `affects` is the whole vocabulary: `status` counts it and `class` sees its seq.
+Unknown, it would be skipped as ignorable, and the skip is a seq gap the `class` fold
+reads as damage, so `recorded_class` would refuse a session an app wrote into. The
+seam still writes it `ignorable`, for an older build whose vocabulary has no guests.
 
 `fold(name, entries)` is those pieces run over every entry. The INCREMENTAL form
 is the primitive and the whole-file form is one line on top of it, so a resumed
@@ -157,9 +187,9 @@ writer omits an unbilled charge instead.
 
 **A session's bill is not only its turns.** Three entry types carry a `credits`
 charge -- `turn/completed`, the two subagent closers, and `background/completed` --
-and `usage.credits` is the sum of all three. Billing turns alone made a session
-that spent most of its budget on a wave of children read as cheap, and left the
-credits `background/completed` already carried unfolded. The split beside the total,
+and `usage.credits` is the sum of all three. Billing turns alone would make a session
+that spent most of its budget on a wave of children read as cheap, and would leave the
+credits `background/completed` carries unfolded. The split beside the total,
 `credits_by_source`, keeps it readable: buckets `turn`, `subagent` and `background`,
 each with its own `credits` and the `reported` count of charges it covers. The set
 of buckets is CLOSED and every bucket is present from the start, so a source that
@@ -251,10 +281,10 @@ and its one caller asks the registry for it by name.
 | projection | what it answers |
 |---|---|
 | `status` | Is this session open, and what is it doing: lifecycle, the open turn and its attempt, agent/owner/slot/cwd, current model and provider, turns completed and refused, the last stop reason, dropped writes. |
-| `usage` | What it spent: credits from all three spenders, split by which spent what in `credits_by_source`; the four token dimensions, per model; the per-turn context bill by source kind from `context/composed`, plus `context.turns`, a bounded list of per-turn rows (ordinal, phase, window, occupancy); compaction count and the context they freed; step count and time. The usage route also reads it per SLOT (`read_slot_projection(slot, "usage")`), with the slot's units ordered by `previous` succession (`units_in_succession`) rather than by `createdAt`. |
+| `usage` | What it spent: credits from all three spenders, split by which spent what in `credits_by_source`; the four token dimensions, per model; the context bill summed from `context/composed` (`context.tokens`, `chars`, `blocks`, `estimated_turns`), plus the context part, one fixed-size state that does not grow with the session (`projection_usage_measured`): Crew's five running sums since the engine's context last restarted (a new unit or an engine compaction restarts them, and a `compaction/applied` keeps only what was composed after the newest turn closed with an occupancy reading), the newest `context/measured` breakdown and time to first output (last-wins; a `compaction/applied` withdraws the breakdown of the turn closed before it), the newest occupancy reading from `turn/completed` (reset by a new unit; a `compaction/applied` replaces it with its `pct_after` of the same window, or with unknown when the reading had no window), a 30-row trend ring whose rows each hold one turn whole (its ordinal, its Kiro Crew blocks by name up to 64, its own engine measurement and occupancy reading), the newest session-start row kept apart, and the newest 200 dated occupancy readings plus the configured window, for the fullest-turn peak the context trace reports. It renders slim, so a push stays a few KB: `context.latest` (the newest turn whole), `trend` (each row its ordinal, five sums, `loop` and its own reading `used` only), `start` (the same plus `figure`), `earlier` (the turns before the ring, exact), `turns` (the turn counter) and `chars_per_token`; a kept row's whole turn is read from the state on demand (`context_turn`, `GET /api/telemetry/context-trace?turn=`); the turn number the composer stamped behind an ordinal, for the newest unit only, is `context_turn_number`, read by `GET /api/telemetry/prompt-as-sent`; compaction count and the context they freed; step count and time. The context-trace routes also read it per SLOT (`read_slot_state(slot, "usage")` in `dashboard/handlers/usage_context.py`), with the slot's units ordered by `previous` succession (`units_in_succession`) rather than by `createdAt`. |
 | `timeline` | The newest turn, lifecycle and cost MOMENTS, oldest first. Message, step and tool entries are deliberately absent: they are the bulk of a log, the page route and `tools` already serve them, and including them would make the timeline a second copy of the file. |
 | `tools` | Calls matched to completions by `call_id`: totals, per name, open calls, unmatched completions. An error is `status` in `refused`/`error`/`failed` OR `is_error` true -- two independent signals, and an absent `is_error` is not a claim that the call worked. |
-| `approvals` | Requests matched to decisions by `approval_id`: pending, decided, the decision tally, the last decision. The native permission path writes both types (`on_approval_requested` / `on_approval_decided` in the chat runner); coordinator approvals and question cards are not recorded. |
+| `approvals` | Requests matched to decisions by `approval_id`: pending, decided, the decision tally, the last decision. The native permission path writes both types (`on_approval_requested` / `on_approval_decided`, called from `dashboard/chat_turn/permission_prompt.py`), and so do a child's tool approvals and a spawn's admission approval, filed in the dispatching session's log (`subagent_manager/run.py`, `subagent_manager/admission/gate_reporting.py`, `subagent_manager/_component.py`); coordinator approvals and question cards are not recorded. |
 | `subagents` | The children this session dispatched, matched to their closers by `agent_id`: per child its agent, model, the task it was asked to do, outcome, duration, credits and a failure reason; plus whole-session totals, how many are still running, and how many dispatches were not retained. See below for the rules a reader has to know. |
 | `class` (INTERNAL -- not advertised, not pushed) | What KIND of session this log belongs to, over the log's WHOLE LIFE: the memory mode, the owning app, and whether the conversation was ever published to a channel. Each of those three is held at the most RESTRICTIVE value the log ever recorded, from the `class` object on the log's first `session/opened` plus every later `session/class` move, so a session published to a channel for one turn keeps reading as channel-published after the link is dropped -- that turn's content is still in this log. It also carries `workspace`, which folds differently because it is an IDENTITY rather than a restriction: there is no more-restrictive workspace to keep, so the FIRST one stated is held and a later different one sets `workspace_moved`, which is itself the restrictive fact -- a log whose content spans two workspaces is owned by neither. `recorded` says a class was stated at all and `complete` says the history has a beginning, and a reader deciding an authorization question refuses on either being false. The only fold whose consumer is a READER of another unit rather than a panel, which is why it is held restrictive rather than current: a fold that reported the present value would answer a question nobody asks of a log. |
 
@@ -347,8 +377,7 @@ are the EARLIEST dispatches and the omitted ones are the newest. That is why the
 children on a long session are the omitted ones, and why a surface saying which rows it has
 must say the first ones, not the most recent. Evicting a closed row to admit a new dispatch
 would keep the table nearer the children a reader can still act on; it is deliberately not
-done here, because it changes what the stored state means and every other cap in this module
-refuses rather than evicts.
+done here, because it changes what the stored state means.
 
 **A closer with no row still bills into the totals.** `subagent/completed` and
 `subagent/failed` move `totals.<outcome>` whether or not a row exists for their `agent_id`,
@@ -390,12 +419,23 @@ reopened.
 | projection | what it answers |
 |---|---|
 | `ledger` | The session work ledger's state record: goal, phase, resumable next step, rejected approaches, artifact pointers, and a bounded event tail. It interprets only `ledger/recorded` and renders the ten fields every reader of that record expects (`session-work-ledger.md`). |
-| `radar` | An Issue Radar crew's ledger: its work items (newest progress first), a bounded tail of progress lines, its own passes for the repository's shared skip index, and the per-item history of phase entries. It interprets only `radar/recorded` and renders the shapes the crew page, the fabric and the `issue_radar_crew_read` tool already expect (`apps/builtins/issue_radar/backend/crew_ledger_spec.md`). |
 | `work` | The conductor work board: its header, items, bindings, worker reports and bounded per-item event tails. It interprets only `work/recorded`; entries naming another board are excluded. The header carries `last_entry_at`, the greatest accepted entry time in the current generation, which is where board age comes from; a checkpoint without it is discarded and cold-folded. |
 | `panel` | The crew's published webview, folded from `panel/published` entries in the member's own DM session log. |
-| `agentic` | The crewmate's own dynamic-dashboard values, the latest per field, folded from `dashboard/agentic_value` entries in the member's own DM session log. It keeps up to `DASHBOARD_VALUE_LIMIT` fields, re-checks each value's declared type and byte size against the template manifest, and evicts the least recently written field past the cap. |
-| `mistakes` | The crewmate's mistake book: refused dashboard writes grouped by `(code, field)` from `dashboard/agentic_refused` entries, worst group first, carrying the correction a later accepted write recorded. It keeps up to `MISTAKE_GROUP_LIMIT` groups. |
-| `workstreams` | The project report: every board this slot reaches, keyed by `(slot, generation)`, each task costed by the credits of the worker session bound to it. It reads `work/recorded`, `session/opened` and the three turn closers, and counts board, task and spender overflow rather than dropping it silently. |
+| `agentic` | The Bot's own dynamic-dashboard values, the latest per field, folded from `dashboard/agentic_value` entries in the member's own DM session log. It keeps up to `DASHBOARD_VALUE_LIMIT` fields, re-checks each value's declared type and byte size against the template manifest, and evicts the least recently written field past the cap. |
+| `mistakes` | The Bot's mistake book: refused dashboard writes grouped by `(code, field)` from `dashboard/agentic_refused` entries, worst group first, carrying the correction a later accepted write recorded. A correction lands only on a group it answers: a page group (`MISTAKE_PAGE_CODES`) by any accepted write, a name group (`MISTAKE_NAME_CODES`) by a write to another field, a value group by a write to the same field. A new page refusal reopens its group. It keeps up to `MISTAKE_GROUP_LIMIT` groups. |
+| `custom` | The latest record per type a script cron bound to the Bot, or an installed app holding the `/api/member-records/*` grant, appended through the record door (`dashboard/handlers/agent_panel_record.py` for the cron's `ctx.crew_log_append`, `agent_panel_record_app.py` for the app's `POST /api/member-records/{slug}`; both call `record_through_door`), from `dashboard/custom_value` entries: `latest` keyed by the record `type` the writer named (an app's is stored as `<app id with - as _>__<type>`, one bindable path segment that splits one way, so two apps never share a key and `__` is refused in every caller's type), each row `{data, at, seq, writer, member, crew_key}` where `data` is the writer's object (at most `CUSTOM_RECORD_BYTES` serialized, `CUSTOM_RECORD_DEPTH` deep) and `writer` (`cron:<job id>` or `app:<app id>`) and `member` are what the gateway stamped, never the body; `types_omitted` (types evicted past `CUSTOM_TYPE_LIMIT`, least recently written first) and `wrote` (accepted records over the slot's life). Every cap is re-applied on read, and a line naming no type or no writer is skipped, so a planted line is never keyed. Read over the slot's units in succession, like `agentic`, because the latest record per type is what it keeps. A row also carries `max_age_s` and `stale_after` (the entry's own `time` plus the writer's declared `max_age_s`, never a body-supplied time) when the writer declared one, and `failed_at` / `last_error` once a `dashboard/custom_failed` entry for the same writer folds after it; `failures` lists each writer's latest failed run (at most `CUSTOM_FAILURE_LIMIT`, evictions counted in `failures_omitted`), newest first, so a cron that never landed a record is still visible. Lives in `crew_log/projection_dashboard.py` beside `agentic`. |
+| `goal` | A Bot's goal record, from the newest `dashboard/goal_recorded` snapshot: `goal` (the first goal's text), `goals`, `goals_total`, `goals_omitted`, `milestones` (each with its target and the reading the Bot last recorded, as text, and its time; whether a milestone is reached is the Bot's own word in that reading, never judged here), `milestones_total`, `milestones_omitted` and `changes`. It keeps up to `CREWMATE_ROW_LIMIT` rows per list and `CREWMATE_TEXT_LIMIT` characters per cell; every count covers the whole snapshot, and `*_omitted` says how many rows a list cut. |
+| `objects` | The newest `object/observed` record per subject and producer, so the conductor Board draws a pull request's state with its read time and no network read: `latest` (`{target: {producer: {kind, facts, observed_at}}}`) and `omitted` (subjects evicted). It keeps up to `OBJECTS_TARGET_LIMIT` subjects, the least recently observed evicted first, re-clamps every cell, and drops facts wider than `OBJECTS_FACTS_BYTES` whole (`crew_log/projection_objects.py`). Read over the slot's units in succession, like `goal`. |
+| `worker` | INTERNAL, bound by no page and served by no route: one worker's `row` and the `parent` its first opener named, folded over that worker's own units (`worker_units`); the per-worker part `workers` merges. Lazy. |
+| `waiting` | What a Bot waits on the person for, from the newest `dashboard/waiting_changed` snapshot: `items` (newest first), `count` (how many wait in all, from the snapshot's `total`), `omitted` (how many the list cut; each item's `options_omitted` likewise for its choices), `newest` (the newest item's text, `""` when nothing waits) and `changes`. It keeps up to `CREWMATE_WAITING_LIMIT` items, the same bound the producer cuts at, and `CREWMATE_OPTION_LIMIT` choices each. |
+| `workers` | The worker sessions a Bot created with `session_create`, newest first: `items` (each with `slot`, `task` -- from the FIRST user message only, `""` when that message carries `chunks` instead of `text`; the line of what it was given that names the ask: a `TASK:` or `GOAL:` heading, else the first line past the relay's provenance line and a leading `You are ...` role preamble --, `state`, `agent`, `started_at`, `last_activity_at`, `last_said` -- the last line of its newest reply, `""` when that reply was too long for one entry and carries `chunks` instead of `text` --, `report` and `report_status` from its own work report, `turns`, `stop_reason`, `closed_reason`), `counts` per state, `total` and `omitted`. Two folds merged at read (`read_slot_projection` → `_read_workers` → `merge_render`): `workers` reads `session/spawned` in the Bot's OWN units (its creates, under the cap), and the internal `worker`, one slot-memo cell per child, reads that child's own units in `previous_sid` succession order (`units_in_succession`), its first unit (which holds the task) and its newest `WORKERS_UNITS_PER_CHILD` while its creator still holds it and every unit once the session tree's current parent is not its creator -- released, or released and then adopted (`worker_units`, `_let_go`) -- so one worker writing continues its own cell, the others answer warm, and a released worker stays `released`. The merged revision is minted fresh whenever any part's moves, and one Bot's whole merged read, parts and revision, runs under its own lock (`_WORKERS_READ_LOCKS`), so a read that captured older parts never gets the higher revision. Until the session tree is seeded for the current store (`tree_seeded`), it names no children and no creator, and the read is served at revision 0, so the provisional value never outranks the one read after the seed. A worker's own `progress` report after a `done` or `blocked` one puts the row back to what its turns say. The children are the newest `2 * WORKERS_LIMIT` the session tree's creation records name, and a worker is drawn when the Bot's log holds its create or its own `session/opened` names the Bot as `parent`. From the worker's log: `turn/started`, `turn/completed`, `message/received`, `message/sent`, `work/recorded` (actor `worker`), `session/closed`, `session/released` and `session/adopted` (one naming a parent other than the worker's creator reads `released`, released first or not). A `session/closed` with reason `reset` between turns is the process recycle `SessionManager.reset` makes while the session goes on (the idle sweep, a provider reload, a model switch), so it leaves the row, and its `last_activity_at`, as its turns and reports put it; one that cuts a running turn short, and every other reason, reads `closed`. Task, reply, report and close lines keep up to `WORKERS_TEXT_LIMIT` characters and end in "…" when cut. States: `starting`, `running`, `idle` (between turns), `done` and `blocked` (only from the worker's own report), `failed` (a `stop_reason` that `metrics.turns.turn_outcome` classifies as anything but `ok`, `cancelled`, `tool_stall` or `stale_recover` -- a timeout, an error, an interrupt; those four leave it `idle`), `closed`, `released`. Whether a worker FINISHED its task is not in the log without a `done` report, so such a worker reads `idle`. The eager path routes a worker's entry to its creator's cell (`eager._creator_slot`). It keeps up to `WORKERS_LIMIT` rows and `WORKERS_TEXT_LIMIT` characters per cell. |
+| `workstreams` | The project report: every board this slot's own log holds (its own and the sub-boards relayed into it), keyed by `(slot, generation)`, each task costed by the credits of the worker session bound to it. It reads `work/recorded`, `work/charged`, `session/opened` and the three turn closers, and counts board, task and spender overflow rather than dropping it silently. At `WORKSTREAMS_SPENDER_LIMIT` spend rows, a newly bound worker takes the place of the first-stored row no held task is bound to; a worker no task is bound to, or one that finds every row bound, is refused. Each dropped row and each refused charge adds one to `spenders_omitted`. At `WORKSTREAMS_TASK_LIMIT` tasks, a board's new task takes the place of its oldest closed task (a closed task whose worker is a board the fold holds goes last), and a board with every task open refuses it; each task let go or refused adds one to that board's `tasks_omitted`, and a later entry for one is dropped. A board's `needs_you` and each task row's `awaits_person` use the Board's own rule (`awaits_person`): an open item the conductor asked the person about after its last report (the fold's `asked`; a baseline reads it from the record's `written_at`), with no `decide` or `steer` after that `ask`, whatever the report said. The fold has no live session state, so a worker mid-turn still counts here. |
+
+A worker's newest reply, in the `workers` row's `last_said`, is one model call's reply:
+the `message/sent` parts of that call (same turn, same step above 0) joined in order,
+as `outline` rule 2a joins them, since the runner gives a run the redactor held at a
+tool call back as a second part. `last_said` is the last line of that joined text, and
+`""` when any part of the call carries `chunks` instead of `text`.
 
 No fold interprets `card/*` or `guide/*`. They are declared in the type registry, so
 every fold's `known=` vocabulary includes them and a log holding them folds as
@@ -407,78 +447,198 @@ A slot-keyed fold is the module's stated exception to "one fold, one unit", and 
 is stated rather than assumed, because a reader has to know which kind of fold it
 holds. A slot owns one ACP session id at a time rather than for its whole life, so
 the record it answers for is spread over a unit per id the slot ran under.
-`fold_slot_checkpoint` folds those units oldest first, RE-BASING the seq guard at
+`fold_slot_checkpoint` folds those units oldest first, RE-BASING the position at
 each one: a seq is comparable only within one file, so the second unit's entries all
-sit at or below the first unit's seq, and `advance` would refuse the whole file as a
-re-fold. The state carries forward across the boundary while the seq restarts. This
+sit at or below the first unit's seq, and one `advance` across them would refuse the
+whole file as a re-fold. The state carries forward across the boundary while the seq
+restarts. `fold_slot_checkpoints` is the same fold for several folds over the same
+units in one pass, and the single-fold form is that with one name. This
 is not general: `timeline` is a single-succession-unit fold, and a multi-unit slot fold
 of it is refused with `CrewLogError` `bad_data` at the seq that went backwards.
-`fold_slot` renders the result for the ledger's and the work board's routes; the radar
-fold's owner (the crew store) renders the checkpoint itself, since it also advances it
-over the entry it is appending. The returned `last_seq` belongs to the newest unit
-folded.
+`fold_slot` renders the result for the ledger's and the work board's routes. The
+returned `last_seq` belongs to the newest unit folded.
+
+**A carried state replaces the fold's.** Every fold in `CARRIED_FOLD_NAMES` (the slot-keyed
+folds above, `worker` included, the `worktree` tree fold, and the `status` session fold the gone
+rows of `session_status` read over a slot, `CARRIED_SESSION_FOLD_NAMES`) is moved by
+`session/carried` as well as by its own types: the entry the emitter writes into a slot's newest unit with that fold's
+state over every unit the slot ran under before it (crew-log-emitter.md, "The slot carry"). The
+tree fold is carried under its ROOT's slot, because it reads the root board's own units, the ones
+the root's carry replaces. A driver that meets one for the fold AND the slot it is folding replaces
+its state with the carried one (`projection_kernel.carried_state`), so the units before it stop
+changing the answer and retention may collect them once they are closed `superseded`
+(crew-log-core.md). A write its writer resolved to one of those units before the carry landed is
+filed under the slot's newest unit instead, decided on the slot's writer lane
+(`late_writes.hand_to_carrier`): the ledger, the work board and its relay, the panel, and the
+dashboard's `agentic`, `custom`, `mistakes`, `goal` and `waiting` writes (crew-log-emitter.md,
+"The slot carry"), so a carried fold does not drop an entry written behind its carry. The session
+tree's own writers do not hand over: a `session/adopted`, `session/released` or `session/spawned`
+filed behind the carry, in a unit closed `superseded`, stays there, and the sweep keeps that unit
+(crew-log-core.md). The session tree itself is not carried:
+a slot whose older units hold a session-tree or creation record stands its carry down and keeps
+them all (crew-log-emitter.md, "The slot carry"). Nor is an app's own guest entry or a retired
+entry (section 2, `KNOWN_TYPES`): no fold here reads either, so a unit holding one is never closed
+`superseded` and the sweep keeps it (crew-log-core.md, "What the sweep selects"). A carry an earlier process wrote is read off the later unit's log, so a restart
+in between changes none of this. The drivers apply it, not a fold's `step`: the slot-memo adapter `_SlotFold`
+(which `read_tree_projection`'s cell is, keyed by the root), `fold_slot_checkpoints`, and
+`advance` when its caller names a slot (`fold_tree_checkpoint` names the root). Only a driver knows which slot it folds, and a unit of
+another slot joined through `also_slots` carries that slot's own state. The ledger also applies a carry
+for another slot: over a unit list that leads with units headed with another spelling of the slot,
+that spelling's own ledger carry applies inside the leading run of its units, where the state holds
+nothing but those units, and a carry of a later spelling never does. The slot-memo drivers take the
+run from the whole list (`projection_slot_memo._leading_run`) and tag each streamed entry of it
+(`_Ordinal.also`), on every stream of a pass, a warm tail and a savepoint resume included; the
+ledger's savepoint version moved with the rule. `fold_joined_checkpoint`, the ledger carry's cold
+fold over such a join, applies the same run and answers `None` when a unit of a later spelling holds
+one (crew-log-core.md, "A joined spelling with carries of its own"). An entry carried for
+another fold or slot, one that does not decode to an object of this fold's shape
+(`_state_matches_fold`), and any carry met by a caller that names no slot change nothing, so a
+read of `status` for one unit still answers for that unit alone. The `usage` and `tools` session
+folds are read over a slot too and are not carried (crew-log-core.md, "A slot's units are
+carried"). The version the state was written under is recorded and NOT compared: a savepoint is a cache a
+version move retires to a cold fold, but a carried state is the only record left of the units it
+came from once they are collected, so a fold that changes what it stores owes a reader for its
+older carried states rather than a refusal that would drop them. That reader is the fold's
+`_Fold.carried_defaults`, filled before the shape check for keys a carry lacks: `status` reads
+a carry written before it stored `close_by_self` with the flag `false`, and the check still
+refuses any other shape. It works forward only: a build without the key refuses a carry
+that has it, so a downgrade drops the history such a carry held.
 
 How far a fold reaches differs by fold, and only the `work` board reaches past one
-slot. The `ledger` and `radar` folds join exactly one slot's own units -- the radar
-fold's one cross-crew read, the repository's skip index, is a union the app makes OVER
-per-crew folds, not a fold that reads another slot's units. A board's writes are made
+slot. The `ledger` fold joins exactly one slot's own units. A board's writes are made
 by the conductor AND by each worker bound to it, each into its own log, so the `work`
 fold answers whole only when those units are folded together; which units those are is
 decided from the board's own recorded bindings rather than from the reader's request.
 
 Unit selection belongs to the fold: `read_slot_projection` asks `_slot_units_for_fold`
-for the list before folding, and a fold with no rule of its own gets
-`session_units_for_slot`. It names the units whose HEADER can be
-PROVED to belong to the store holding it, ordered by the header's `createdAt` and
-then by unit id so a tie is stable -- which is the order the units were opened in,
-and therefore the order their entries happened in, so a later update wins over an
-earlier one. A caller that cannot tolerate a clock's ordering re-orders the list
-itself: the ledger's `crew_log_units` applies its own append-order log and drops the
-units a permanent delete excluded before folding, because a backward clock step
-would otherwise apply a retired session's goal over a later one's
-(`session-work-ledger.md`); the radar fold's owner keeps the order the crew RECORDED
-into its units and pins the crew's LIVE unit last, for the same reason. `read_slot_projection`
-is the slot-keyed read the `ledger`, `work` and per-slot `usage` routes use, and `slot_of_session` resolves a
+for the list before folding. The store's listing, `session_units_for_slot`, names the
+units whose HEADER can be PROVED to belong to the store holding it, ordered by the
+header's `createdAt` and then by unit id so a tie is stable, and no fold reads it in
+that order: a backward clock step between two units of one slot lists the newer one
+first, which applies a retired session's update over a later one's, and once the slot
+carries (above) it folds a unit again after the carry that already holds it, which a
+later carry would keep for good. So a fold whose owner records the order its units were
+written in reads that order: the ledger's `crew_log_units` applies its append-order log
+and drops the units a permanent delete excluded (`session-work-ledger.md`), the work
+board, the project report, the work tree and the panel read their own order logs. The
+core folds place a unit their log does not name by the slot's `previous_sid` succession,
+after the recorded units before it there (`session_ledger_control._succession_placed_units`),
+so the newest unit, which the slot carry writes into before it records, folds after the
+units its carry holds. Every other fold
+(`status`, `mistakes`, `workers`, `worker` and the rest) reads `units_in_succession`,
+the same chain. The carry is folded over exactly the list the fold's reader folds,
+which must end with the carrying unit (crew-log-emitter.md, "The slot carry").
+`read_slot_projection`
+is the slot-keyed read the `ledger` and `work` routes use (the per-slot `usage` read takes
+the state beneath it, `read_slot_state`), and `slot_of_session` resolves a
 session-addressed request to the slot recorded in that session's header: the header
 rather than a session mapping, because it is written once inside the fenced tree and
-cannot be made to name another conversation's slot. The radar fold takes no generic
-read route: this module folds it for its owner and the owner serves it, so no reader
-can be handed the listing as stored without the owner's ordering.
+cannot be made to name another conversation's slot.
 
 A reader that folds on every loop wake would re-walk the whole log each time, since
 the fold interprets only its own entry type but still reads every line to find it.
-So the ledger and the radar store read through one shared memo, `fold_slot_warm`,
-kept per data home, slot and fold. A warm read reads ONE file -- the newest unit, from
+So the ledger reads through a shared memo, `fold_slot_warm`,
+kept per data home, slot and fold. Like a session pass, one slot pass resolves each crew
+log path once (`resolved_home_for_pass`): the data home, the kind root's check and each
+unit directory's check run on a pass's first use and are reused for the rest of that
+pass, so 20 sessions reading their ledgers at once do not each pay a realpath for every
+file the pass touches. A ledger read or record is one such pass from start to end
+(`kiro_crew.resolved_pass`, which also holds the ledger's own directory checks). A
+directory swapped for a link between two passes is refused by the next pass's first
+check. A swap inside one pass (one call; a ledger record can wait up to its flush
+timeout inside it) is seen by the next one: the crew log and ledger roots are hidden
+from sandboxed processes, so only a writer that could already write the log can make
+it. A pass that ended is closed, so a context copied during it starts a fresh one. A
+warm read reads ONE file -- the newest unit, from
 its remembered position -- after checking each unit's `_UnitMark` fingerprint and
 proving the newest unit's already-folded prefix intact, which it needs because the store
 can rewrite a committed prefix on its recovery paths. The proof is the unit's CUT COUNT
 (`CrewLog.cuts`, section 7.2), read in a few bytes; hashing that prefix is the fallback
-for a log that states no count. A changed unit list, a unit whose seq went backwards,
-growth in any unit but the newest, a cut count that moved, a prefix that hashes
-differently, or a cold memo each force a full refold, because each would otherwise be a
-wrong answer rather than a slow one.
+for a log that states no count. An OLDER unit's mark is reused while
+an `lstat` of its directory and of each segment match the ones taken before that mark was
+read, so an idle older unit costs two calls rather than an open, a realpath, two header
+reads and a listing; a unit touched within the last 2 s is never reused, and any
+difference, a missing file or a link reads the full mark again
+(`projection_unit_mark_cache.py`). The NEWEST unit's mark is reused the same way, but it
+is stamped only when a full read shows its newest segment unmoved for longer than those
+2 s, so an idle slot costs two calls per unit while a unit being written costs its full
+mark and no stamp pass, and a cached mark the unit has outgrown is dropped on the read
+that finds it changed. A unit list that only GAINED units at its end -- a
+session rollover -- is continued too: the held newest unit is read from above what the
+cell folded and each new unit from its first record, in the order a cold fold reads
+them, with the same ordinal bases, so a long-lived slot does not refold its whole
+history on every rollover. With no warm cell, the savepoint beside the newest unit is
+tried first, then the one beside the newest OLDER unit that has one (a restart after a
+rollover): it is admitted on the unit list it was written for and carried over the
+later units the same way. Only the `OLDER_SAVEPOINT_PROBES` (8) units before the newest
+are looked beside, by this read and by the shared prime's start: every unit keeps its own
+savepoint, and when none admits (a fold whose stored shape changed refuses them all) a
+slot that ran under 115 sessions read 115 files per fold per pass. That was most of a
+24 s cold Dashboard read of such a slot on a gateway; with the bound the read took 4 s. Any other change to the unit list, a unit whose seq went
+backwards, growth in any unit but the held newest, a cut count that moved, a prefix that
+hashes differently, or a cold memo each force a full refold, because each would
+otherwise be a wrong answer rather than a slow one.
 
-The radar fold's own rules, applied to the bytes as the writer applies them to a
-request: an entry naming a crew other than the fold's first is left out (every unit
-of one slot belongs to one crew); an entry identical to the item's LAST applied
-update is applied once (a retry re-stamped later), while an identical update after
-intervening ones is a new update and applies; a name in the entry's `clear` list
-empties that field before the same entry's set fields apply; consecutive crew-level
-sweeps coalesce; a crew-level kind with a number, or a number-less entry with an
-item kind, is dropped; the FIRST pass recorded on a number stands; each CI member and
-the label count are re-bounded to the record tool's own limits; and a `carried`
-entry re-states a pre-projection record with its own stamps (a rejected approach it
-already lists is not appended again), while a carried pass on an issue the crew never
-worked records the row and no work item.
+The `work` and `workstreams` folds read the board's OWN units only
+(`session_ledger.work_crew_log_units(slot)`; `_own_board_units` caps the project
+report's at `WORKSTREAMS_UNIT_LIMIT`, newest kept). Nothing walks a bind to find a
+worker's log. What the board needs from other sessions is written into its log by the
+gateway, the one writer of every log:
 
-The `work` fold extends the conductor's own units with worker units discovered
-from recorded bindings. `_work_units` scans the conductor units for
-`work/recorded` entries whose action is `bind`, whose `slot` is the board being
-folded, and whose non-empty `worker_session_key` names a worker slot. Every unit
-proved for those worker slots is appended after the conductor units, with unit ids
-de-duplicated. `_work_step` filters every retained entry by the bound board slot,
-so a worker unit shared by several boards contributes only entries that name this
-board.
+- `api_work_report` writes a bound worker's report twice: the worker's own copy, and
+  the board's copy in the conductor's unit (`_conductor_unit`), which is the one the
+  fold reads. The writer job decides on the board slot's lane whether a newer unit
+  carried the board since that unit was resolved, and if so lands the copy there
+  (`emit_surfaces.on_work_recorded`). The route reports success once the board's copy
+  lands; a mirror that fails is logged and the report stands.
+- `work_relay` copies each charge-bearing closer (`turn/completed`,
+  `subagent/completed`, `subagent/failed`, `background/completed`) of a bound session
+  into the binding board's newest unit as `work/charged`, and relays a board's own
+  `work/recorded` and `work/charged` up into its parent board's unit when that board's
+  conductor is itself bound (`relay` names the origin). Copies are deduplicated per
+  (origin, board) in memory and per `closer` in the fold.
+- The relay DECIDES off the writer (`work_relay_feed`). The append job reads only what
+  fixes the board when the entry committed: the unit's slot (noted by the writer when it
+  opened the unit; one header read, cached, for a unit it did not open) and the binding
+  (one `stat`, a read only when the file changed). It queues that and returns. The
+  relay's consumer thread finds the board's newest unit (a whole-store listing on a cold
+  start), builds the copy and hands it back to the writer: one follow-on per board unit
+  and run of up to 64 copies, written with one `append_many` and one `work-unit-order`
+  publish. The follow-on decides its unit again on the board slot's writer lane, as the
+  board's copy of a report does (`late_writes.hand_to_carrier`): a unit the board's
+  newest unit carried past since the consumer resolved it hands the run to that newest
+  unit, and the order is published for the unit the run landed in, so a late copy never
+  makes the work fold replay a carried unit's history over its carry. A run the store
+  refuses whole is written one copy at a time, so only the refused copy is lost. Past
+  4096 queued wakes the writer decides inline, after every wake queued before it (one
+  decider at a time), so a copy is never dropped or written
+  ahead of an earlier one. `emit.flush()` returns True only after one round finds the
+  writer quiet, the relay idle and no wake noted since the round began (`timeout=None`
+  waits with no deadline). Both look the relay module up only once a job has loaded it,
+  and through `importlib.import_module` (`emit_runtime._relay_feed`), so a lookup that
+  lands while another thread is still importing it waits for that import rather than
+  reading a module whose functions are not defined yet. The eager barrier
+  (`eager.drain`) reads `slot_prime`, which its worker imports lazily, the same way.
+  `drain_for_shutdown` alternates the relay's decisions and the
+  writer's shutdown drain, so a copy a nested board's drained copy relays up is written
+  too; it stops when a round queues nothing new, and answers False with a WARNING naming
+  what is left when its budget or its 16 rounds run out. With no consumer thread to start
+  (interpreter exit), a wake is decided on the caller. The queue is
+  in memory: a crash between an entry's commit
+  and its copy landing loses the copy.
+
+There is no migration: a bound open item whose report has not reached the conductor's
+log renders `summary: "waiting for next report"` (`WORK_AWAITING_REPORT`) until the
+worker reports again, and a closed item renders its own state with no worker summary.
+`_work_step` filters every entry by the bound board slot, so a relayed
+sub-board entry folds only into the sub-board's own row of the project report. The
+`worktree` tree fold reads the same units (`tree_fold_units` returns
+`_own_board_units(root)`): each nested board reaches it as the copies relayed into
+the root's log, so no bind is walked and no other board's log is opened.
+`read_tree_projection` folds them in the root's warm slot cell, so a read with no new
+entry reads none and a restart resumes from the savepoint. The root's newest unit carries the
+tree (`session/carried`, above), so the root's older units may be collected without the tree
+losing a board.
 
 `_Fold.bind_slot` is the optional fourth fold operation. The `work` fold registers
 `_work_bind_slot`, and `fold_slot_checkpoint` invokes it before the first entry.
@@ -491,15 +651,21 @@ supplemental slot's proved units is appended after the owned units, with the sam
 unit-id de-duplication. The work-ledger rebuild supplies cached worker bindings and
 slots whose own logs already carry entries naming the board; these sources recover
 a worker bound before the board's recorded `bind` entry existed. Supplemental
-slots never replace or reorder the fold-owned units.
+slots never replace or reorder the fold-owned units. A supplement that adds units folds
+them in a throwaway cell (`read_slot_state`): a plain fold of the longer list, with no
+warm memo and no savepoint. The warm cell is keyed by slot and fold, not by list, so
+sharing it would leave every other reader a memo it cannot continue, and would write the
+savepoint beside the list's newest unit, which belongs to another slot. That would
+overwrite that slot's own file. On the request path (`cold=False`) such a read answers
+`SlotFoldNotReady`.
 
 ## 4. Reads
 
 | route | answers |
 |---|---|
 | `GET /api/sessions/{id}/crew-log?from=&to=` | The entries in a seq range, oldest first, with every `ref` on the page resolved (FR-4). |
-| `GET /api/sessions/{id}/crew-log/projection/{name}` | One fold's `value` and the `seq` it folded through. A slot-keyed name this route serves (`ledger`, `work`, `panel`) is resolved to the slot recorded in that session's own header first, and the fold then joins every unit the slot ran under; a session whose slot cannot be proved gets the empty fold, never another slot's. A slot-keyed fold served by its OWNER (`radar`) is refused here (400 `unknown_projection`, the answer an unregistered name gets): folding the one unit this route addresses would serve a part of the record as the whole. |
-| `GET /api/sessions/{id}/crew-log/projections` | Every fold, keyed by name, from ONE resolution and ONE pass over the unit, so a caller showing them together cannot be handed a mix from two units. Each fold keeps its own `seq`, which differs by design: an entry advances the folds it belongs to and leaves the rest. |
+| `GET /api/sessions/{id}/crew-log/projection/{name}` | One fold's `value` and the `seq` it folded through. A slot-keyed name (any of `SLOT_PROJECTION_NAMES`) is resolved to the slot recorded in that session's own header first, and the fold then joins every unit the slot ran under; a session whose slot cannot be proved gets the empty fold, never another slot's. When no header names a slot -- the slot's ACP session is not live (an idle timeout, a gateway restart before its next turn) or has not run a turn yet -- the route reads the slot the key names if that slot is open in the dashboard (`_open_slot_key`); a header that names a slot wins, and an id naming no open slot gets the empty fold. A tree-keyed fold (`worktree`) is refused here (400 `unknown_projection`, the answer an unregistered name gets): folding the one unit this route addresses would serve a part of the record as the whole. |
+| `GET /api/sessions/{id}/crew-log/projections` | Every ADVERTISED fold (`PROJECTION_NAMES`), keyed by name, from ONE resolution and ONE warm read of the unit (`fold_session_warm`), so a caller showing them together cannot be handed a mix from two units; `unit` names the unit they came from. Each fold keeps its own `seq`, which differs by design: an entry advances the folds it belongs to and leaves the rest. |
 
 **The BATCH read answers two things the folds cannot.** A fold says what it holds;
 it cannot say why it holds nothing, nor whether it was read mid-write. Both fields
@@ -522,13 +688,13 @@ retired id. `SessionMap.get` repairs or removes an entry it judges stale, so
 consulting it would make a panel READ mutate session state, which is the reason
 `crew_log/resolve.py` documents for never touching it. And a retired unit belongs
 to a session this slot no longer is: presenting its totals here would imply a
-whole-life figure. Both halves a whole-life figure needs now exist -- the lineage
+whole-life figure. Both halves a whole-life figure needs exist -- the lineage
 pointer `session/opened.data.previous`, and `session_tree.fold_slot_chain`, which
 walks it newest unit first, bounded, cycle-guarded and held to one slot -- but this
 route calls neither, so what it reports is still what is addressable. Joining the
 folds those ids name is the remaining step, and it must read the walk's own `ended`
 reason: only `first` means the chain reached the slot's first unit, so any other
-reason totals PART of a life and must not be presented as the whole of one (§8).
+reason totals PART of a life and must not be presented as the whole of one (section 6.1).
 
 `recording` -- false when `KIROCREW_CREW_LOG` has switched the crew log off. Only then
 does the read add `flag_value`: that one variable's value, stripped, printable
@@ -770,6 +936,68 @@ says the first caller with a permission model owns the question; these routes ar
 that caller. A crew log holds the session's message bodies, redacted but whole,
 so the audience is the person the conversation belongs to.
 
+### 4.1 Read budget
+
+Every fold is meant to resume from its delta. `crew_log/read_budget.py` counts what a
+read on the gateway really decodes, so a read that walks a unit from its first record
+shows up. Only the gateway process counts: `cli.py`'s gateway dispatch calls
+`mark_gateway_process()`, and a child process (a fresh interpreter) or another
+subcommand never does.
+
+One call is one fold pass (`fold_slot_warm_revised` for a slot, `fold_session` for a
+session) or, outside a pass, one read: an `iter_from` walk, a `get`, a `page` /
+`thread_page`, or a raw prefix walk (`raw_prefix_digest`, `raw_records_through`). Each
+read names its own fold in the warning (`iter_from`, `get`, `page`, `digest`,
+`records_through`) with the unit in the line, so one call site warns once however many
+units it reads. Its budget is `delta + K`, where `delta` is what the read answers:
+
+| read | delta |
+|---|---|
+| `iter_from(seq)` | the records at or above `seq` |
+| `iter_from` from the top of the unit with no resume point, outside a pass | 0: it read the whole unit |
+| `get(seq)` | 1 (0 on a miss) |
+| `page` / `thread_page` | the entries the page kept |
+| raw prefix walk | 0: it re-reads records a fold already consumed |
+| a fold pass | the records above its position; 0 when cold |
+
+Inside a pass, every read adds to the pass, so a digest check during a session resume is
+counted against that session fold. `resolve` stops reading at the last cited seq, so it
+costs the span. `get`, `page` and a `strict_seq=False` `iter_from` (`read_page`) on a
+unit of one segment bisect its bytes by seq first, so they cost about one 16 KiB span
+plus their answer; a unit of more segments, or a seek that cannot prove its window, reads
+from the top as before.
+
+`K` is 256, the same number as `checkpoint.MIN_ADVANCE_ENTRIES`, from the busy host's numbers: session
+savepoints there never lagged their unit by more than 255 entries (16,372 files), a
+healthy resume re-reads 1 record per unit, units per slot is 3 at p99, and records per
+unit is 194 at p50. So a cold fold of a small slot stays under K and the reported
+calls are the costly ones (records per slot is 1,168 at p90).
+
+A call over budget bumps the counters in the diag recorder's `gateway` row
+(`crew_log_reads`: `over_budget`, `cold_over_budget`, `max_records`, `mode`, `k`) and
+logs one WARNING per call site:
+
+```
+crew log read over budget: slot=<slot> fold=<fold> unit=<unit> records=<n> delta=<d> k=256 cold=<bool> caller=<file:line func> < ...
+```
+
+`KIROCREW_CREW_LOG_READ_BUDGET` picks the mode, read per call: `report` (the default,
+and any unknown value) counts and warns and changes no read; `off` counts nothing. `raise`
+is the CI mode: the gateway still reads it as `report`, and the Linux `Backend Tests` job
+sets it so the test suite counts every test as the gateway (except a test module that
+resets the budget in its own fixture, as the budget's own tests do) and fails a test whose
+reads went over budget at a site not on the list in `test/conftest_floor_read_budget.py`;
+a test's own reads are not checked, and a fixed site leaves the list. A
+mode that answers "not ready" instead of folding cold comes with the first change that
+opts a real caller into it. `test_crew_log_read_budget.py` pins today's gateway callers
+of the cold-fold API per file, and `test_crew_log_read_budget_gaps.py` pins the callers
+of the whole-unit reads (`.page(`, `.thread_page(`, `.get(<seq>)` on a log handle,
+`iter_from(1`); each count may only go down.
+
+`list_session_units` builds a row from the unit's `status` fold when the fold's count
+covers every seq; the first listing of a unit folds it from the top and writes its
+`status` savepoint, so later listings read only the records since.
+
 ## 5. The push
 
 A `session_projection` frame carries `{session_id, slot, name, seq, value, revision}`
@@ -845,7 +1073,7 @@ off the installer builds no publisher and registers no listener.
 
 ### 5.1 Eager folds
 
-A fold marked `eager` -- every fold, today -- is folded when its entry lands, not when a
+A fold marked `eager` -- every fold but `worker` and `worktree` (`LAZY_FOLD_REASONS`) -- is folded when its entry lands, not when a
 reader asks. The two families get there differently. A SLOT fold interprets one entry
 type, and its reader has to walk every line of every unit the slot ran under to find it,
 so a cell with no savepoint behind it is O(the slot's whole history) for a value that is a
@@ -857,12 +1085,15 @@ the history.
 
 **One worker, one wake, both families.** The wake names the unit. A slot fold is
 advanced for the slot that unit's entry belongs to (`read_slot_projection`); the unit's
-session folds are advanced for the unit itself (`fold_session_warm`), all seven in one
+session folds are advanced for the unit itself (`fold_session_warm`), all ten in one
 pass over its one file. Slot folds go first and drop before they advance on a closer;
 session folds advance first and drop after, because they READ the closer -- `status`
 reports the session closed -- so the closing value is one a dashboard must be handed.
 The session cell is dropped only when no entry of that unit in the batch came after the
-closer.
+closer. A reader that runs on every growth of a unit and needs no revision (a root card's
+numbers) continues from the cell without storing into it (`fold_session_from_memo`): a
+store or a mint there would leave the worker's pass with nothing moved to publish. With no
+cell held it resumes from the savepoint, as any other read does, and leaves no cell.
 
 **The session memo keeps the slot memo's discipline.** A cell is continued only from a
 bundle `fold_session` itself accepts as `since=` (same file, same origin, not ahead of the
@@ -876,25 +1107,41 @@ instead, replaying at most `MIN_ADVANCE_ENTRIES` entries and writing it back.
 
 **What the append path pays is one `queue.Queue.put_nowait`.** Not the slot lookup,
 not the fold, and not the frame. `emit`'s append job calls
-`crew_log.eager.note_commit(unit_id, entry_type, seq, board)` after the append
+`crew_log.eager.note_commit(unit_id, entry_type, seq, board)` (through
+`emit_state._note_eager`) after the append
 returns, and EVERY committed type wakes: `status` and `class` read the whole
 vocabulary, so a type filter would pass everything and cost a lookup to say so. One
 daemon thread drains the queue and coalesces a burst to one fold per (unit, fold).
-`_WAKE_TYPES` survives as the set of the slot folds' types plus the closer, and
+`_WAKE_TYPES` is the set of the slot folds' types plus the closer, and
 `test_the_slot_wake_types_cover_every_eager_slot_folds_types` derives it from the
 registry so a slot fold's type is named where a reader finds it.
 
 The hook sits in the emitter's generic `_write` job, which every ordinary entry type
-takes, so a fold marked eager later needs no second edit; the two emitters that build
-their own append job (`work/recorded`, `panel/published`) call it themselves.
+takes, so a fold marked eager later needs no second edit; the emitters that build
+their own append job (`work/recorded`, `panel/published` and the other surface writers in
+`emit_surfaces.py`, `session/spawned`, `session/released` and `session/adopted` in
+`emit_session.py`, `turn/started` and `message/received` in `emit_turn.py`) call
+`_note_eager` themselves.
 
 **The wake carries the BOARD, and that is a correctness requirement.** A unit's header
 names the slot that unit ran under, which is the board for a conductor's own entry. A
-worker's `work/recorded` names the CONDUCTOR's board in its own `slot` field and reaches
-that fold only by being joined into it (`_work_units`). So resolving the header would
-advance the worker's own board -- which nothing reads -- and leave the conductor's exactly
-as stale as before. The emitter holds the entry, so it reads the board there; an empty
+worker's `work/recorded` names the CONDUCTOR's board in its own `slot` field, while the
+board's own copy of it lands in the conductor's unit. So resolving the header for the
+worker's copy would advance the worker's own board -- which nothing reads. The emitter holds the entry, so it reads the board there; an empty
 board means the header names it, which is true of every type that carries none.
+
+**The wake carries the HOME too.** `note_commit` records the data home the committing
+thread resolved (`data_home()`, a memo hit right after the append; a wake whose home
+cannot be resolved carries none, and the worker folds it under the home its own thread
+resolves), the coalesced key leads with it,
+and `_fold_coalesced` folds each home's share through `config.paths.run_with_data_home`.
+So nothing the fold calls reads `KIROCREW_HOME` on the worker's thread, which a test body
+that clears the variable would otherwise send to the default home (#41332). A cold cell's
+background prime (`slot_prime.schedule`) folds under the home its key names, pinned on the
+prime thread the same way. The pin is per thread: a bus subscriber called on the fold
+thread reads the wake's home, and work it schedules on a loop runs on the loop's thread,
+which the pin does not reach. The home rides each wake rather than the thread because the
+worker outlives any one caller. A real gateway has one home, so a batch is one pass.
 
 **The wake is enqueued AFTER the causal order is recorded.** Both eager entry types are
 folded over units ordered by a record the emitter writes beside the append
@@ -903,11 +1150,11 @@ decide which unit applies last. A wake enqueued first can be folded on the other
 while this unit is still unordered -- and the `panel` fold takes the newest entry whole, so
 it would serve a retired session's panel as the current one.
 
-**A full queue DROPS and counts (`eager_dropped`), and never waits.** Same posture the
+**A full queue DROPS and counts (`dropped_wakes`), and never waits.** Same posture the
 emitter takes about its own buffer: a slow consumer must cost currency, not turn
 latency. Dropping is safe because the fold is not the record -- the log is -- so a
 dropped wake leaves the memo behind the file and the next READ carries it forward,
-which is exactly the lazy behaviour that was there before.
+which is the lazy behaviour.
 
 **The worker runs the read path, not a second folding path.** It calls
 `read_slot_projection`, which is what the dashboard route calls: the rules about
@@ -923,7 +1170,7 @@ followed by a `panel/published` would otherwise keep only the panel's wake and l
 ledger fold stale. A unit writes a fixed vocabulary, so the batch stays bounded.
 
 **One pass per (slot, fold) at a time.** `fold_slot_warm` holds a per-key lock for its
-whole body, and the reason is a defect eager folding created rather than a tidiness rule.
+whole body, and the reason is a race eager folding makes possible rather than a tidiness rule.
 Two warm passes on one key SHARE the cell: the continuation drives `memo.registry`, and
 `_slot_checkpoint` then reads that live cell and pairs it with the CALLER's own `reached`.
 So a pass whose stream ended earlier could return the other pass's newer state labelled
@@ -940,10 +1187,13 @@ when it arrives. `test_two_concurrent_folds_never_pair_one_passs_seq_with_anothe
 forces the interleaving rather than racing for it, and reports the mismatch as "3 items at
 seq 2" when the lock is removed.
 
-**A closed session drops its slot's memos.** `session/closed` wakes the worker like any
-other type and it calls `forget_slot_folds(slot=...)`: a unit that will never append
-again has no value being held warm for it. This costs the next read of that slot one
-cold fold and never an answer.
+**A closed session seals, then drops, its slot's memos.** `session/closed` wakes the worker
+like any other type. For each eager slot fold it first calls `seal_slot_fold`, which
+brings a held cell up to the log and writes its savepoint whatever the advance (a closed
+unit will not earn the usual threshold again), then `forget_slot_folds(slot=...)`: a unit
+that will never append again has no value being held warm for it. The next read of that
+slot, after a restart or a reopen in a new unit, resumes from that savepoint. A slot with
+no held cell is not sealed, so the worker never folds cold here.
 
 **The warm slot memos are bounded by RESIDENT BYTES, and each cell is charged what it
 retains.** `slot_fold_cache_bytes()` is the one ceiling for every slot cell together,
@@ -954,26 +1204,29 @@ default standing, because a typo'd ceiling must not silently cost every read a c
 A cell is charged `(rows + 1) x` its fold's ROW cost, where `rows` is the fold's own
 `count_rows` over the state -- every container it keeps, INCLUDING a list nested inside
 each item -- and the `+ 1` covers the flat header fields. Per row and not per cell,
-because three of the four folds nest a capped list inside each capped item, so a cell's
-cap-state is the PRODUCT of two caps and no figure measured once per cell bounds it. A
-static per-cell charge was the earlier design and was not an upper bound at all.
+because two of the three folds nest a capped list inside each capped item, so a cell's
+cap-state is the PRODUCT of two caps and no figure measured once per cell bounds it.
 
 The row cost is the marginal bytes of one more row of the fold's WIDEST kind, with every
 free-text field at the clamp the fold applies, weighed as
 `len(json.dumps(state, ensure_ascii=False).encode("utf-8"))`. The text is 4-byte UTF-8
 characters, because the clamps count characters and an ASCII row is a quarter of the
-bytes the same clamp admits. Two exceptions. `radar`'s figure is its widest item weighed
-alone, each field from its own entry, since one entry cannot carry them all and an
-average over the item's companion rows sits below it. `panel` is driven in ASCII: its row
+bytes the same clamp admits. One exception. `panel` is driven in ASCII: its row
 is one entry's document kept whole, the entry's byte cap binds, and an entry stores a
 non-ASCII character in more bytes than the state does.
 
 | fold | bytes per row | widest row | cap-state rows | cap-state charge |
 |---|---|---|---|---|
 | `panel` | 52,000 | an owner's published document, filling one entry (51,655 measured) | `PANEL_OWNER_LIMIT` x `PANEL_HISTORY_LIMIT` | 10.1 MiB |
-| `radar` | 163,500 | a work item, every field it keeps at its clamp (163,464 measured) | `RADAR_ITEM_LIMIT` x `RADAR_TRIED_LIMIT` + one `phase_lines` list per item x `RADAR_PHASE_LINE_LIMIT` + skips: about 156,500 | 24,402 MiB |
 | `ledger` | 16,100 | a tried row, two fields at `LEDGER_TEXT_LIMIT` (16,065 measured) | flat | 2.8 MiB |
 | `work` | 2,705 | an item with title, summary and decision at their clamps | `WORK_ITEM_LIMIT` x `WORK_EVENT_LIMIT`, plus each item's `acceptance` and `artifacts` at 64 KiB | 165.6 MiB |
+
+The other slot folds carry measured row costs in the same table
+(`_SLOT_FOLD_ROW_BYTES`, `crew_log/projection_budget.py`): `agentic` 8,400, `mistakes`
+1,100, `workstreams` 1,150, `goal` 1,700, `waiting` 11,000, `objects` 9,200, `custom`
+8,900, `workers` 2,100 and `worker` 7,700 bytes per row. A fold with no figure is charged
+`_UNMEASURED_ROW_BYTES` (64 KiB, `MAX_ENTRY_BYTES`) a row, and the tree fold's figure
+lives apart in `_TREE_FOLD_ROW_BYTES` because it has no warm cell.
 
 The `work` row is the fold's own ceiling, not what a board the store admits reaches. The
 fold forgets a closed item once `WORK_CLOSED_WINDOW` (32) newer closed items sit behind
@@ -987,34 +1240,31 @@ item's `acceptance` (the one field the store does not cap), its `artifacts` map,
 parked entry. A row cost cannot bound those, so each one present is charged
 `MAX_ENTRY_BYTES` (64 KiB), the entry that carried it (`_Fold.count_opaque`). That is
 counting, not serializing. A board holding the full parked set (256 x 64 entries) is
-charged about 1 GiB, over the ceiling, so it joins `radar` in being skipped on wake.
+charged about 1 GiB, over the ceiling, so it is skipped on wake.
 
-One figure per fold covers its widest row kind, so a `radar` skip, tried or progress row
-is charged as a whole item. That over-charges every cell but one made of full items, which
-is the safe direction: the table then holds fewer cells than its bytes allow, never more.
-`test_every_slot_folds_row_cost_is_derived_from_its_own_rows` re-derives all four and
+One figure per fold covers its widest row kind, so a `work` event row is charged as a
+whole item. That over-charges every cell but one made of full items, which is the safe
+direction: the table then holds fewer cells than its bytes allow, never more.
+`test_every_slot_folds_row_cost_is_derived_from_its_own_rows` re-derives each and
 also checks that a driven cell weighs no more than it is charged, so a clamp raised
 without re-measuring fails CI.
 
 A count ceiling cannot bound the resident total. A ceiling of 64 cells treats cells as
-comparable, and they are not: a `panel` cell is a few hundred KiB and a `radar` cell at
-its caps about 24 GiB (24,402 MiB), so one ceiling of 64 priced a resident total across four orders of
-magnitude with no number in the code moving. Eager folding makes the high end reachable,
-because the worker stores a cell for every board this process WRITES. And the first byte
-budget charged each fold one figure measured at its caps -- 26,473,153 bytes for
-`radar`, itself a correction of an earlier 995,342 that measured the items half at
-200-character fields -- which missed the nested lists and so understated the same cell
-by about 90x.
+comparable, and they are not: a `panel` cell is a few hundred KiB and a `work` board
+holding its full parked set about 1 GiB, so a cell-count ceiling would price a resident
+total across orders of magnitude. Eager folding makes the high end reachable,
+because the worker stores a cell for every board this process WRITES. A single figure
+per fold measured at its caps would miss the nested lists.
 
 Counting is affordable where weighing is not: the count is a handful of `len` calls and
 one pass over the items, bounded by the fold's own item cap, where serializing a
-24 GiB state on every store would cost more than the fold that produced it. And it is
+1 GiB state on every store would cost more than the fold that produced it. And it is
 still an upper bound, because each row's own text is clamped by the fold.
 
-**A cell that cannot fit the whole ceiling is not stored.** `radar` at its caps is
-charged more than any sane ceiling, and both alternatives are worse: parking it would
-hold about 24 GiB until the next store, and evicting everything else first would empty the
-table for one cell that still does not fit. So it is refused, the read still answers,
+**A cell that cannot fit the whole ceiling is not stored.** A `work` board holding its
+full parked set is charged more than the default ceiling, and both alternatives are
+worse: parking it would hold about 1 GiB until the next store, and evicting everything
+else first would empty the table for one cell that still does not fit. So it is refused, the read still answers,
 and that slot folds cold next time -- time, never an answer. An operator's answer to a
 deployment that needs it warm is a higher ceiling.
 
@@ -1025,9 +1275,9 @@ one more fold, refused and recorded again). A later wake for that (slot, fold) i
 skipped: folding a cell it cannot keep is a fold of every entry above that slot's
 savepoint, thrown away, once per wake. The read path still folds it when asked, which is
 the lazy behaviour. A pass that can store the cell -- a raised ceiling, a state that
-shrank -- clears the record. At the declared caps and the default ceiling, `radar` is the
-one fold that lands here; the other three fit with room to spare. A `work` board holding
-its full parked set also lands here, because each parked entry is charged a whole entry.
+shrank -- clears the record. At the declared caps and the default ceiling, every fold's
+rows fit with room to spare; a `work` board holding its full parked set is the one cell
+that lands here, because each parked entry is charged a whole entry.
 Session cells are not skipped: a session fold's savepoint is per unit and its tail is one
 file's, so a pass there costs less than a slot's does across the units it joins.
 
@@ -1037,7 +1287,7 @@ what is being bounded is resident bytes and not cell count.
 
 **The warm SESSION memos have a ceiling of their own**, `session_fold_cache_bytes()`,
 64 MiB by default, lowered with `KIROCREW_SESSION_FOLD_CACHE_BYTES`. A session cell is
-charged its SERIALIZED size, summed over its seven folds and weighed only for the folds
+charged its SERIALIZED size, summed over its ten folds and weighed only for the folds
 a pass changed. That is affordable here for a reason the slot table does not have: a
 session fold's state is flat and small, and the fold already copies it for every entry
 that moves it (`copy_state`), so weighing it once per pass is the same order of work.
@@ -1061,9 +1311,9 @@ from the back, and the next wake for the evicted board folds it cold. The worker
 to bounded churn -- one cold fold per wake, on one thread, at the cap -- and the queue's own
 limit absorbs the rest by dropping wakes and counting them, which costs a reader a cold
 fold and never an answer. So passing the budget makes eager folding stop paying without
-making anything slower than the lazy path it replaced.
+making anything slower than the lazy path.
 
-How many boards that is now depends on what each board holds, which is the behaviour a
+How many boards that is depends on what each board holds, which is the behaviour a
 count ceiling could not express. A deployment whose boards are larger than the default
 leaves room for raises `KIROCREW_SLOT_FOLD_CACHE_BYTES`, which is why the ceiling is a
 variable rather than a constant.
@@ -1073,20 +1323,18 @@ entry exists while some pass holds or waits for that key's lock, and the last ho
 leave drops it. Dropping one any earlier would hand the next caller a different lock object,
 which serializes nothing.
 
-**What eager folding does NOT make free: unit discovery.** A slot read has two halves --
-finding which units name this board, then folding them -- and only the second is moved.
-Discovery is not free either: the only record that a worker belongs to a board is a `bind`
-entry in the conductor's own log, so `_work_units` parses every entry of every conductor
-unit before the fold is asked for anything. That is a per-read cost by design
-(`test_work_fold_warm_read.py` measures it separately and names it discovery), it is
-unchanged here, and the eager worker pays it once per batch
-(`test_a_burst_of_entries_costs_the_worker_one_pass`).
+**Unit discovery is a listing, not a walk.** A slot read has two halves -- finding which
+units name this board, then folding them. For `work` and `workstreams` the first is the
+board's own unit listing: no entry is parsed to find a worker, because a worker's report
+and charges are written into the board's own log (see the `work` fold above).
+`test_an_eager_advance_with_no_new_entry_reads_no_old_entry` pins that an idle advance of
+either fold walks no entry.
 
 Which half dominates is measured, not assumed. On a board with four bound workers -- each
 with its own message-heavy log -- and a message-heavy conductor log, 1,813 entries total:
 a cold `read_slot_projection(slot, "work")` parses 2,422 entries, 609 of them discovery and
-1,813 the fold. The warm read parses 609. So this change removes 74% of a cold read's parse
-work, and what remains is discovery, on every read, unchanged.
+1,813 the fold. The warm read parses 609. So a warm cell saves 74% of a cold read's parse
+work, and what remains is discovery, on every read.
 
 The fold measurement is therefore taken at `fold_slot_warm` with the unit list handed in:
 `test_a_fold_after_an_eager_fold_parses_no_entries` reads 0 entries parsed warm against 41
@@ -1118,20 +1366,32 @@ registration order, logs and skips a subscriber that raises, and retains nothing
 event with no subscriber is dropped, which is safe for the same reason a dropped wake is.
 The dashboard's `CrewLogPublisher` subscribes once per process, at the one place the
 dashboard state exists, so the crew log names no dashboard symbol. The conductor
-pull-forward (`conductor_wake`) is the second subscriber: it holds one keyed
+pull-forward (`conductor_wake`) is a second subscriber: it holds one keyed
 `(slot, <board>, work)` `FOLD_ADVANCED` subscription per board with an active work-ledger
 loop, joined with `baseline=True`, kept in step with the loop table (`install`,
 `sync_subscriptions`) and disposed when the loop ends or the service stops. On a board's event it diffs each item's `last_report_at` against the
 board it last saw and pulls the conductor's armed work-ledger loop forward for an item
-that moved AND whose status is in `work_vocab.WORK_WAKE_STATUSES` (`done`, `blocked`,
-`question`) -- the event's `key` is the conductor's board, so it reads no binding, and a
+that moved AND whose status is in `work_vocab.wake_statuses` (`done`, `blocked`,
+`question`, and `reply` while `work_ledger.remote_dispatch` is on) -- the event's `key` is the conductor's board, so it reads no binding, and a
 `progress` report advances the board without buying a tick the conductor's own gate
-would answer quiet. It is the only wake: a worker's slot closing and a worker's turn
+would answer quiet. The first waking report arms the tick one batch window ahead
+(`conductor_wake.DEFAULT_WAKE_BATCH_SECS`) so reports that land together share one
+turn; a report from the only open item bound to a worker arms it at once, since no
+second report can join it. Which items those are is read off the same rendered board
+(`state`, `worker_session_key`), so the subscriber still reads no store. It is the only wake: a worker's slot closing and a worker's turn
 ending reach none, and a crashed worker is surfaced by the item's `stale` / `orphaned`
 flags on the loop's scheduled tick.
-Further consumers -- a summary fold over a session's events, the automatic-card sentence
-trigger, channel notifications -- are expected to subscribe the same way and are not
-built here.
+A conductor turn that ends inside the batch window keeps the pushed tick, armed or already
+reading the ledger, and one that a person's message or a settings update retired before it
+delivered (`_cancel_timer(owe_push=...)`, on an active loop only) is owed as a boot replay
+is (`_boot_replays`) and runs at the next arm rather than at the patrol's deadline; a
+replacing arm owes nothing. A pause, a removal or the service stopping drops
+the owed tick, so a revive starts a fresh countdown.
+Other subscribers take the same door: the dynamic dashboard's data channel
+(`dashboard_feed.DashboardFeed`, one `baseline=True` subscription per manifest cell), the
+crew page's followed `work` boards (`dashboard/crew_work.py`), the code channel's board
+watcher (`slack/code_channels/board`), and the OTel export
+(`metrics/crew_log_export.py`, every `session`-scoped `FOLD_ADVANCED`).
 
 **Subscribing: keys, disposers and a baseline.** `subscribe(kind, callback, *, scope=,
 key=, fold=, baseline=False)` returns a disposer. Calling it removes the subscription; a
@@ -1141,7 +1401,7 @@ after it was collected. The filters are the index: subscribers are stored by
 (kind, scope, key, fold) with `None` as a wildcard, so a publish looks up the at most
 eight buckets its event can match and never walks a subscriber keyed to another cell.
 An unfiltered subscription receives every event of its kind, which is how the WS
-exporter subscribes.
+exporter takes `TREE_ADVANCED`.
 
 `baseline=True` (with all three filters set) is for a consumer that joins after a fold
 already advanced. The subscription is registered FIRST, then the current value is read
@@ -1153,21 +1413,87 @@ The read runs on the subscriber's own thread: never the append path and never th
 worker, so a caller on an event loop calls it through `asyncio.to_thread`. A read that
 raises removes the subscription and propagates.
 
-The dashboard's `CrewLogPublisher` holds three subscriptions -- `FOLD_ADVANCED` scoped to
-`slot`, `FOLD_ADVANCED` scoped to `session`, and an unfiltered `TREE_ADVANCED` -- and keeps
-their disposers so a second install in one process swaps all three instead of doubling
-them. The conductor wake subscribes the same way, keyed to its board with a
+A slot baseline NEVER folds cold. It reads with `read_slot_projection(..., cold=False)`,
+which continues a warm cell or resumes a savepoint (O(entries since the
+savepoint)) and raises `SlotFoldNotReady` where it would otherwise stream every unit of
+the slot. The subscriber then gets no baseline -- the same shape as a fold with no
+revision yet -- and `crew_log/slot_prime.py` schedules one background prime for that
+(home, slot, fold): one worker thread, one fold per cell at a time however many
+subscribers and wakes ask, published on the bus as an ordinary `FoldAdvanced` when it
+ends. A subscriber registered before that publish receives it through the hold-and-replay
+above; one registered after reads the now-warm cell. A failed prime is logged; the next
+request retries once, and after two failures in a row the cell waits 60 s before another
+attempt. The eager worker's `_advance` takes the same path, so a cold cell never stalls
+the fold worker either, and `eager.drain` (the shutdown barrier) also waits for primes.
+
+When a prime starts, it also takes every other cell of the same slot that is queued
+behind it and folds them over one shared walk (`projection_slot_share.prime_slot_projections`):
+the cold cells read every unit once, and the cells resumed from a savepoint beside the
+newest unit read that unit's tail once, from the lowest savepoint. Each cell is then built by its
+own pass's steps, so its state, savepoint and watermark are the per-cell pass's. A
+cell whose lock another pass holds is left out (the lock is tried, never waited for). A
+cell that is warm, resumed beside an older unit, or alone in its group takes its own
+pass, and its lock is released before the walk. Every cell the walk holds is marked cold
+while held, so a `cold=False` read of it answers "not ready" at once. If the shared walk
+raises, nothing is installed and each cell folds alone. While the backfill child is
+usable (the gateway default), the resumed cells share that walk in the gateway, and the
+cells still cold after it go to ONE child together (`slot_backfill_child.backfill_group`),
+which folds them over one walk and stages a savepoint for each. A cell is handed to a
+shared child once per prime run; a cell whose file that child did not stage takes its own
+child, as a lone cold cell does.
+
+Siblings are queued in time for this because one reader's subscriptions are scheduled as
+one batch: `DashboardFeed.subscribe` runs its baseline subscriptions inside
+`slot_prime.batched()`, which marks each cold cell running at once and submits the primes
+only when the block ends. Without it the prime thread started the first cell while the page
+was still subscribing the rest, so a page binding `work`, `workstreams` and `agentic` paid
+three walks (and, in the gateway, two children and a third cold fold on the request thread).
+`member_dashboard.read_fields` subscribes the `agentic` fold with the rest when the page has
+agentic fields, so it is primed in the same batch.
+
+The dashboard's `CrewLogPublisher` holds `FOLD_ADVANCED` scoped to `session`, an
+unfiltered `TREE_ADVANCED`, and its slot subscriptions (`sync_slot_subscriptions`): one
+`FOLD_ADVANCED` scoped to `slot` with no key while any open owner tab does not route by
+watch set, otherwise one keyed `(board, work)` subscription per watched board, added
+before the old ones are removed. It keeps their disposers so a second install in one
+process swaps them instead of doubling them. The conductor wake subscribes the same way, keyed to its board with a
 baseline: [`rfc-crew-log-wake`, amendment 2026-10-02](../../request-for-change/rfc-crew-log-wake.md)
 records the decision that the eager folder only folds and publishes, and consumers
 subscribe.
+
+**The `work` fold also publishes a delta.**
+[`rfc-fold-delta-push`](../../request-for-change/rfc-fold-delta-push.md) section 4
+splits the work. A `work` `FoldAdvanced` carries `kind` (`delta` or `snapshot_needed`),
+`base_revision` and `delta`, and `value=None`: the whole render does not ride on the
+event. A receiver rebuilds it with `fold_delta.value_after` on the value it holds, with
+`eager.published_value` / `eager.try_published_value` (the render recorded for that
+exact revision, inside or right after the publish), or with a snapshot read
+(`conductor_wake._read_board`, `DashboardFeed._resync_soon`). The delta
+base is a RENDER DIFF: eager holds the last published render per board (at most 64,
+narrowed to the boards delta-capable tabs watch while the dashboard exporter runs) and `fold_delta.diff_work` compares the new
+render with it item by item. The fold step and the memo cell are untouched. With no
+base held, or a revision that does not rise, the event is `snapshot_needed`.
+`fold_delta.apply_work` is the one apply rule; `website/src/hooks/websocket/workDelta.ts`
+is its TypeScript twin, and both run `website/src/test/fixtures/work-delta-cases.json`.
+`eager.read_labelled` labels a snapshot with the base its next delta applies on: it
+folds OUTSIDE `_published_lock`, then compares the value's revision with the recorded
+base under the lock. The receivers on this path are the bus (each keyed subscriber
+gets a delta only on the revision it took last; any other is relabelled
+`snapshot_needed`), `conductor_wake` (restamps only the items a delta changed), the WS
+exporter (a `slot_fold` frame to a tab that declared `fold_delta.2` and watches the
+board, instead of its `slot_projection` frame; every other tab gets the whole value from
+`eager.published_value`, serialized only when such a tab is a target), `DashboardFeed`
+(applies the delta on its cell, else takes the recorded render, else re-reads on its
+own thread), the browser, and the REST board read (`published_revision`). Change marks
+in the fold step and the memo cell in place of the held render (RFC section 2.1) are
+not built; eager still renders the board once per publish to diff it.
 
 **Why that needed a revision, and why `seq` could not be it.** A slot fold's `last_seq` is
 the NEWEST unit's own seq by contract, and conductor units are folded before worker units.
 So a conductor-side change on a board with any worker bound leaves that number unmoved, and
 adding a unit to a board can move the folded value while moving the seq DOWN -- a fresh unit
-starts at 1. A client ordering frames by seq discards the newer value in both cases. That
-is why the first version of eager folding pushed nothing at all: the obstacle was real, and
-the missing piece was a number the read path and the frame share.
+starts at 1. A client ordering frames by seq discards the newer value in both cases, so
+a push needs a number the read path and the frame share.
 
 **The contract.** For a session fold it is `fold_session_warm(unit)`, which returns the
 bundle, each fold's revision and the folds it minted for, inside the session's own lock.
@@ -1201,10 +1527,18 @@ every (re)connect re-bases the tab. It clears its own ledger when the socket ope
 folds' cached revisions come from the process now serving. The counter is not
 persisted, because nothing outside one process orders by it.
 
-**The slot frame.** One kind, `slot_projection`, in two shapes. `{slot}` alone is the original
-growth signal and still means "re-read this slot". `{slot, fold, revision, value}` is what
-an eager advance sends. The client keeps the highest revision per (slot, fold), discards
-anything lower OR equal, and seeds its own cache from the value -- so the read is removed
+**The slot frame.** One kind, `slot_projection`, in two shapes. `{slot}` alone is the
+growth signal and means "re-read this slot". `{slot, fold, revision, value}` is what
+an eager advance of the `work` fold sends. Every other slot fold's advance is sent as
+`{slot, fold, revision}` with no value: the client caches only `work` by fold, so it
+would drop any other value and re-read the board either way, and a frame with no value
+takes that same path as the growth signal. A `work` frame for a tab that does not apply
+deltas carries the render recorded for that revision; when none is recorded (an older or
+repeated revision) the frame is bare `{slot, fold, revision}` and the tab re-reads the
+board. On the bus, every fold but `work` keeps its whole value; a `work` event carries
+none (above). For a valued frame the client keeps the
+highest revision per (slot, fold), discards anything lower OR equal, and seeds its own
+cache from the value -- so the read is removed
 rather than made cheaper. The seed never moves a cached value backwards: a REST read
 records no revision in the client's frame ledger, so a delayed frame can pass that
 ledger and still be older than what the cache holds, and then the held value stays --
@@ -1247,7 +1581,7 @@ fold) once per batch. A session value is, for the reason section 5 gives.
 
 Every fold above reads its own unit's file and nothing else (FR-4). Two readers
 look across logs for the PARENT edge, and they read the SAME recorded edge for
-different questions: the session tree here, and the dispatch fence in section 5.
+different questions: the session tree here, and the dispatch fence in section 4.
 The `session_create` edge is recorded on the CHILD (`crew-log-core.md` section 5),
 so "which session opened which" is not in any one log. A SECOND edge, on a
 different axis, is recorded on the same entry and walked by the same module --
@@ -1257,11 +1591,29 @@ The tree (`crew_log/session_tree.py`) folds EVERY log and keys the result by
 SLOT, because it answers "what does the whole tree look like" for a display, and
 the live row a child nests under is the slot's -- a slot outlives its ACP
 session. The fence (`crew_log/read.py`, `dispatch_view`) keys on SLOT for the
-same reason, and does not fold the collection a second time: it calls
-`session_tree.SessionTree.records` and `session_tree.fold_tree` and adds only the
+same reason, and folds with the same `session_tree.fold_tree` over the head
+records only (no adoption, release or spawn decisions), adding only the
 unit-to-slot map a read needs, because a request names a unit while the lineage
-is recorded between slots. So the two readers share one fold and cannot disagree
-about who dispatched whom -- an earlier sid-keyed walk here could not, since a
+is recorded between slots. Its records come from one of two places. The fast path
+folds the in-memory session tree projection's records once per projection state
+and serves later requests from that fold while the projection hands out the same
+`nodes` object. A request that finds the projection unseeded seeds it first
+(`ensure_seeded`, idempotent), so the store is scanned once per process rather than
+once per request. Before a grant from the cached fold, the named unit and every held
+record citing the creator its slot chain was placed under are re-read by name and
+must still read cleanly with the same slot and creator; otherwise the request takes
+the scan, so a held record whose bytes are gone (a checkpoint written before a partial
+removal) cannot grant. The fast path is taken only when the projection is seeded for this
+store, not a failed seed's stand-in (`seed_given_up`), and COMPLETE (no head fault at seed,
+nothing past the cap, no open decision or spawn re-read fault in `_fault_sids`;
+a later clean re-read of the unit clears its fault and a forgotten or evicted unit
+takes its fault with it); and only when every unit the request names is held, or
+has no log on disk (one by-name probe each), and no held named unit's creator chain
+cites a slot the projection holds no log for. Anything else takes the
+`SessionTree.reading` scan, so the scan's own answer and `incomplete` flag decide.
+The scoped listing (`list_session_units`) always takes the scan: it walks the root
+anyway, and the projection may lack a child log another process wrote. So the two readers share one fold and cannot disagree
+about who dispatched whom -- a sid-keyed walk could not, since a
 restart gives a tab a new session id and the recorded `parent.sid` then named a
 unit the re-attached creator no longer writes to. `sid` stays on the entry as the
 audit citation for which log held the creating call, which is what the module
@@ -1301,11 +1653,11 @@ without a `parent` folds to the parent its earlier log recorded. Only
 `session/released` retracts an edge. A `session/spawned` on a CREATOR's log fills a
 child's creating edge only when none of the child's own records names a parent, and
 gives a child with no log yet a node of its own, so a restart between `session_create`
-and the child's first turn keeps the child under its creator (#18341). The tree is keyed by slot and reads `parent.slot` only:
+and the child's first turn keeps the child under its creator. The tree is keyed by slot and reads `parent.slot` only:
 `parent.sid` on the entry is the creator's ACP session id at the moment of
 creation, an audit citation for a reader of the logs themselves (`crew-log-core.md`
 section 5), and a slot outlives its ACP session, so it is not what a live row
-nests on. Nothing reads it today; a reader that shows a session's own log would.
+nests on. No reader keys on it.
 
 **The cache, and its bound.** `SessionTree` keeps one head per unit directory,
 validated per scan against the segment path and its `(st_dev, st_ino)`. No mtime:
@@ -1385,8 +1737,10 @@ resident (`SessionTreeProjection`), so a poll does not scan. The per-poll lineag
 of `GET /api/sessions/memory` is `ensure_seeded(live_sids)` then `nodes()`, an in-memory
 read; the `SessionTree` scan above runs only as the cold seed when no checkpoint can be
 used. The projection is checkpointed in `session-tree.json` under the store's
-`projections` directory (`CHECKPOINT_VERSION` 5: edges, scans, spawns with their own scan cache, and a root binding; a
-version or root mismatch discards the file and re-seeds). It is kept current by hooks
+`projections` directory (`CHECKPOINT_VERSION` 6: edges, spawns, a per-unit mark, and a root binding; a
+version or root mismatch discards the file and re-seeds). The mark is the `ResumePoint` the last boot's
+`CrewLog.iter_from` walk of that unit reached, so a boot reads each unit through `iter_from`
+from that point; a unit with no mark, or whose segments changed under it, is read in full. It is kept current by hooks
 rather than by rescans: the emitter's `record_opened` on every `session/opened`, the
 `session/adopted` / `session/released` edge records (`reconcile_edge`), the
 `session/spawned` records (`record_spawned`, re-read by `reconcile_edge` too), and
@@ -1395,6 +1749,17 @@ rather than by rescans: the emitter's `record_opened` on every `session/opened`,
 fail-soft, and is retried after `SEED_RETRY_COOLDOWN_SECS` (30 s) rather than latched
 for the life of the process. The poll costs above (376 ms cold, 90-120 ms warm at the
 cap) are the cold seed's, not a poll's.
+
+**The checkpoint's own size ceiling.** The tree checkpoint is measured against
+`MAX_SESSION_TREE_CHECKPOINT_BYTES` (32 MiB), on the write and on the read, and not against
+`MAX_CHECKPOINT_BYTES` (the 2 MiB crew-log payload ceiling every other savepoint keeps). The caps
+hold at most `TREE_UNIT_CAP` records, decisions and spawns; a row at its string bounds is about
+1.3 KB, so the largest file they admit is about 16 MiB and the ceiling is twice that. A save that is
+refused for size, or that fails, logs a WARNING and writes `session-tree.refused.json` beside the
+checkpoint (`reason` `over_ceiling` or `write_failed`, with `bytes` for the first); the save that
+next lands removes it. `kirocrew doctor` reads that marker in its Session Tree Checkpoint section
+and counts it as an issue, since a gateway that cannot save the checkpoint replays the crew log
+from an older one at the next start.
 
 **Where the projection's code lives.** `crew_log/session_tree_projection.py` is the module
 every caller imports and patches. It keeps `SessionTreeProjection`'s state, its reads,
@@ -1405,15 +1770,15 @@ of its responsibility:
 
 | Owner | Holds |
 |---|---|
-| `crew_log/session_tree_projection_checkpoint.py` | the checkpoint: `CHECKPOINT_NAME`, `CHECKPOINT_VERSION`, the store identity a payload is bound to (`_current_root`), the row codec with the string bounds every door into the state applies (`_within_bounds`, `_edge_within_bounds`), `_load_checkpoint`, `_save_checkpoint`, and the debounced write (`_schedule_checkpoint`, `flush_checkpoint`, `cancel_pending_checkpoint`) |
-| `crew_log/session_tree_projection_seed.py` | the cold start: `ensure_seeded`, the tail replay (`_replay_tail`, `_replay_spawned`), the install over commits made while the scan ran, and the timed re-attempt of a seed that raised (`SEED_RETRY_COOLDOWN_SECS`) |
+| `crew_log/session_tree_projection_checkpoint.py` | the checkpoint: `CHECKPOINT_NAME`, `CHECKPOINT_VERSION`, the store identity a payload is bound to (`_current_root`), the row codec with the string bounds every door into the state applies (`_within_bounds`, `_edge_within_bounds`), `_load_checkpoint`, `_save_checkpoint` with its refusal marker (`checkpoint_refusal`), the ceiling (`MAX_SESSION_TREE_CHECKPOINT_BYTES`), and the debounced write (`_schedule_checkpoint`, `flush_checkpoint`, `cancel_pending_checkpoint`) |
+| `crew_log/session_tree_projection_seed.py` | the cold start: `ensure_seeded`, the tail replay (`_replay_tail`), the install over commits made while the scan ran, and the timed re-attempt of a seed that raised (`SEED_RETRY_COOLDOWN_SECS`) |
 
 The module is a mirror facade (`kiro_crew._facade_mirror`). An owner function whose first
 parameter is `self` is bound as the `SessionTreeProjection` attribute of the same name, so
 its `__module__` and `__qualname__` name the owner. Their annotations resolve for type
 checkers only: both owners import `SessionTreeProjection`, and the seed owner
 `ScanIdentity` and `_ReplayResult`, under `TYPE_CHECKING`, so `typing.get_type_hints` or
-`inspect.signature(..., eval_str=True)` on any of the 15 bound members raises `NameError`
+`inspect.signature(..., eval_str=True)` on any of the 14 bound members raises `NameError`
 at run time. A moved name the facade's own code reads (`_current_root`, `_within_bounds`,
 `_edge_within_bounds`, `ScanIdentity`) is bound in the facade by import, and every other
 one is served by the owner that binds it; a patch through the facade reaches every owner
@@ -1455,15 +1820,47 @@ is one, and the creator's expander names the relation ("Collapse sessions under
 create it, so the citation it shows names `slot` rather than `key` -- crediting the
 creating to the ancestor would name a session that did not do it. A created row that
 could NOT be nested (nothing open above it, a cycle)
-says who opened it as VISIBLE text under its name -- "Created by {creator} (not
-running, so shown top-level)", the creator's display name when it has a live row, else the slot the
-log cited; the parenthetical names the one reason a created row is top-level
-that real creation order can produce (a cycle is the other, and cannot arise
-from ``session_create``, which never lets a child create its own ancestor) --
-never as a native `title`: a keyboard or touch reader sees no tooltip, and this
-row has nothing else that says it. The table re-checks the edge it is handed --
+says who opened it as VISIBLE text under its name, and the text names the
+creator by its display name, never by a raw slot id. A creator that still has a
+live row reads "Created by {name} (not running, so shown top-level)"; the
+parenthetical names the one reason a created row is top-level that real creation
+order can produce (a cycle is the other, and cannot arise from ``session_create``,
+which never lets a child create its own ancestor). A creator that has closed is
+named by its LAST-KNOWN title when the payload carries one: "Created by {title}
+(closed)". `lineage_parents` adds `parent.title` only for a creator with no live
+row in that payload (checked under both spellings of `slot`, so a cycle or
+self-citation on a live creator never gets one), read from
+`dashboard/creator_titles.py` -- a bounded in-memory LRU (1024 spellings) that
+every live row's already-redacted title is written to by the same join (slots
+rows), by the sampler before it (Sessions-table rows), and by `push_slot_patch`
+for a title published as a patch (a rename, via
+`session_memory.remember_slot_title`), so neither payload
+reads history metadata from disk. The not-yet-generated placeholder title is
+never stored. A creator the process never saw live (closed before a restart,
+or evicted from the LRU) carries no `title`, and the row reads the fixed
+"Created by a closed session" -- the user-facing fact is that the creator
+closed, and the slot id nobody can read adds nothing. The sidebar's orphan glyph
+reads the same way: "Opened by {title} (closed)" with `parent.title`, "Opened by
+a closed session" without. The slot the log cited is kept only on the `data-orphan-of` attribute,
+for the sidebar glyph, not in this visible text. The line is VISIBLE text, never
+a native `title`: a keyboard or touch reader sees no tooltip, and this row has
+nothing else that says it. The table re-checks the edge it is handed --
 a key naming no row in the payload, or a chain returning to its own start --
 because a table must never fail to paint on a payload it did not produce.
+
+Credits nest on a narrower rule. A row's Credits figure (`creditsTotal`) is its own
+measured spend plus that of every subagent task nested under it, at any depth: a
+task row carries `credits` from its live run, so a subagent's spend is charged to
+the session that spawned it while it runs (an ended task leaves the table, and its
+spend leaves the figure with it). A nested created SESSION is never folded into its
+creator, because it is a different conversation with its own row. Under that
+figure the cell draws a bar whose length is that figure's share of every row's
+own credits in the payload. A task row under another row draws no bar, because
+its spend is already in that row's figure and bar. The Credits header sorts on
+the figure, most first on the first click. A group header under Group by adds the
+figure of every session row it still shows, a created session nested at any depth
+included, so each task counts once and a row the filter hides counts not at all.
+It draws its bar only while folded, because an open group's rows draw their own.
 
 ### 6.1 The succession walk -- one slot's own chain of logs
 
@@ -1473,7 +1870,7 @@ SUCCESSION between two logs of ONE slot: a slot owns one ACP session id at a tim
 rather than for its whole life, so a supersede -- a restart whose `session/load`
 does not re-attach, a reset, an agent, model or effort switch, a compaction, a
 provider swap -- gives that slot a new log under a new id, and the new log names the
-one it replaced (`crew-log-emitter.md`, `session-types.md`).
+one it replaced (`crew-log-emitter.md`, `docs/reference/crew-log/session-types.md`).
 
 Parenthood is keyed by slot and folded over the whole collection. Succession is
 keyed by ACP session id and WALKED from one log backwards, because what it answers
@@ -1481,8 +1878,9 @@ is the ORDER a slot's logs came in, which a slot-keyed fold cannot express: ever
 log of one slot folds to the same key.
 
 `session_tree.fold_slot_chain(records, head_sid)` is that walk, pure over the same
-`OpenedRecord`s the tree folds, and `SessionTree.chain` is the scanner entry point.
-It answers a `SlotChain`: the slot, its logs newest first starting with `head_sid`,
+`OpenedRecord`s the tree folds, and `SessionTree.chain` is the scanner entry point
+(a `ChainReading`: the `SlotChain` plus whether a predecessor's bytes faulted,
+`incomplete`). The walk answers a `SlotChain`: the slot, its logs newest first starting with `head_sid`,
 the reason it stopped, and the id it could not follow.
 
 **Three constraints, each of which can end the walk.** It visits at most
@@ -1506,12 +1904,15 @@ on the walk, reachable only through forged or damaged records. `cap` means the b
 was reached. `unknown` means the log the walk was ASKED to start from answered no
 usable record, so there is no slot to walk.
 
-**Completeness travels with the answer.** `SessionTree.chain` returns a
-`ChainReading` pairing the walk with the scan's own `incomplete`, for the reason
-`TreeReading` is a pair and with a sharper consequence: a predecessor the scan never
-admitted -- past `TREE_UNIT_CAP`, or a unit whose bytes faulted -- is absent from
-the records, so the walk reports `missing` for a log that is on disk and readable.
-The walk cannot tell those apart; only the scan can.
+**Completeness travels with the answer.** `SessionTree.chain` reads the chain's own
+units by name (`_chain_records`: the head, then each cited `previous_sid` while the
+walk stays on the head's slot, at most `SLOT_CHAIN_CAP` units), never listing the
+root, and returns a `ChainReading` pairing the walk with whether any of those reads
+FAULTED, for the reason `TreeReading` is a pair: a predecessor whose bytes faulted is
+absent from the records, so the walk reports `missing` for a log that is on disk.
+The walk cannot tell those apart; only the read can. Because every cited predecessor
+is probed by name, `missing` without `incomplete` means the log is gone, never that a
+cap hid it.
 
 **Order comes from the edges, never from a timestamp.** `header.createdAt` is wall
 clock, so a backward step across a restart gives the newer log the earlier stamp and
@@ -1521,11 +1922,10 @@ why it was recorded.
 **The head the walk starts from comes from the edges too.** `fold_slot_head` answers a
 slot's newest log as the log no other log of that slot cites as `previous`, and
 `slot_chain_head` reads that from the units on disk for a caller holding only the slot
-key. That is the DURABLE half of what the emitter's `previous` edge is taken from, and it
-is what closes the gap this section used to record: the id was held only in the process
-that wrote it, so a restart inside a replay-pending allocation was left with the
-mapping's behind-by-one answer, two successive logs cited one predecessor, and the log
-between them was cited by nobody. The slot's own record still sits AHEAD of this read and
+key. That is the DURABLE half of what the emitter's `previous` edge is taken from: an id
+held only in the process that wrote it would leave a restart inside a replay-pending
+allocation with the mapping's behind-by-one answer, two successive logs citing one
+predecessor, and the log between them cited by nobody. The slot's own record still sits AHEAD of this read and
 is not replaced by it -- a create is queued to the writer thread, so a log whose unit has
 not landed yet is nameable only there.
 
@@ -1612,7 +2012,10 @@ short, and that is the ordinary launch -- a crew log switched off, or one whose 
 has yet to be created. Answering UNDECIDED there would leave the mapping, the only source
 such a launch has, unreachable for every slot for good.
 
-No shipped route calls this walk yet. Closing a superseded log's own interrupted turn
+One reader calls this walk: the card lifecycle's `tools` read
+(`dashboard/card_lifecycle.py`, through `crew_log.read.slot_chain`) folds `tools` over
+the chain oldest first, so a resumed slot's earlier unit is included and a reset's is
+not. Closing a superseded log's own interrupted turn
 and tool calls is a WRITE into another log; that supersede tail repair is specified in
 [crew-log-emitter.md](crew-log-emitter.md).
 
@@ -1629,15 +2032,15 @@ run, best of five runs on one host:
 184.4 ms to fold cold, 44.8 ms to resume with nothing new to fold, 105.5 ms to
 resume with a short tail, 197.1 ms on the read that also earns a new savepoint,
 and 24 KB of files. Read those as ratios on one host rather than as portable
-constants. They predate the `subagents` fold and were not re-run for
-it: a sixth fold adds its own savepoint file, so the 24 KB total and the cold-fold time
-are both floors under what six now cost. Re-measuring on a different host would replace a
+constants. They do not cover the `subagents` fold or the internal session folds: each
+adds its own savepoint file, so the 24 KB total and the cold-fold time are both floors
+under what the ten session folds cost. Re-measuring on a different host would replace a
 self-consistent set of ratios with two hosts' numbers mixed together, which is the reading
 this paragraph warns against.
 
 The resume cost is dominated by the prefix digest: it is verified on the way in
 and rechecked after the pass, and those two hashes are essentially the whole of
-the 44.8 ms. Section 6 gives the attribution.
+the 44.8 ms. The prefix-digest paragraphs below give the attribution.
 
 One file per fold, inside the unit's own directory, which the RFC's section 3
 already names:
@@ -1646,9 +2049,39 @@ already names:
 <store dir>/projections/<fold>.json
 {"v", "key", "state_version", "watermark",
  "identity": {"unit", "origin", "first_seq"},
- "witness": {"seq", "prefix_sha", "prefix_records"},
+ "witness": {"seq", "prefix_cuts"} or {"seq", "prefix_sha", "prefix_records"},
+             plus optional "resume" and "prefix_extent",
  "state"}
 ```
+
+**What a resume costs.** A unit with a cut counter is written with a `prefix_cuts`
+witness, settled by one small read; a unit without one gets the digest. Every witness
+also carries two ADDITIVE keys: `resume`, the byte position
+(segment, offset, seq, cuts) of the record at the savepoint's seq, which the tail read
+seeks to instead of decoding every record below it (`CrewLog.iter_from(resume=)`
+re-checks it against the live file first); and `prefix_extent`
+(`crew_log/prefix_extent.py`): device, inode, size and mtime of the segment the prefix
+ends in, the name, size and mtime of every older segment, and a SHA-256 of the last
+16 KiB of the prefix (and device and inode for every segment). A unit with a cut
+counter is admitted when the count matches and the files are untouched or only appended
+to. A unit without one is admitted on the extent only while EVERY segment is untouched
+(same file, size and mtime); any change, an append included, costs one full re-hash,
+after which the extent is re-taken. When the extent does not hold, a digest witness
+falls back to the full re-hash and a count witness is refused, so a segment rewritten in
+place, truncated or replaced is still caught. A payload written
+before these keys lacks them and is checked as it always was; a build that predates
+them ignores them. A digest-witnessed file is rewritten once, on its first resume,
+with a count witness (unit has a counter) or with an extent (unit has none and the
+file stored a position). The append-tolerant form of the extent, used only beside a cut
+count, does not see an outside edit deep inside the newest segment followed by an
+append; the count still covers every rewrite the store itself makes.
+
+A bundle CACHED in this process (`fold_session(since=)`) carries the same position and
+extent, plus the cut count it was folded under (`SessionProjections.cuts`). While the
+extent holds and the count reads the same, that bundle has custody of its prefix, so
+an advance that earns a savepoint write persists the state it already holds instead of
+folding from disk; the eager warm path then costs the new entries alone. A bundle on a
+unit with no counter keeps the old rule and refolds from disk to earn a write.
 
 The envelope is the projection kernel's (`kiro_crew.projection.checkpoint`), and this
 package supplies the two blocks inside it. The `identity` block holds the facts a
@@ -1666,11 +2099,11 @@ one, and the payload is DISCARDED and cold-folded rather than migrated -- and si
 the file name did not change, the cold fold's own write replaces it instead of leaving
 it for a collector that does not exist.
 
-One file per fold rather than one for all six, so a payload this build cannot
+One file per fold rather than one for all of them, so a payload this build cannot
 read costs that fold its savepoint instead of costing all of them, and so a caller
 asking for one projection writes one file. The name is a fold name that passed
-`require_name`, so it can only ever be one of the six words this package
-declares. The store reads its segments by name (`log.jsonl`, `log.<first_seq>.jsonl`)
+`require_name`, so it can only ever be one of the session fold names this package
+declares (`SESSION_FOLD_NAMES`). The store reads its segments by name (`log.jsonl`, `log.<first_seq>.jsonl`)
 and ignores every other neighbour, and removal deletes the unit's whole directory,
 so the files need no registration on either side.
 
@@ -1793,7 +2226,7 @@ pay a pass over the whole file.
 **A savepoint is allowed to LAG, and that is what keeps the write off the hot
 path.** One is written only once the bundle has advanced `MIN_ADVANCE_ENTRIES`
 past what is on disk; resuming from an older one replays the tail and reaches the
-same value. Without the threshold the push would rewrite six files each time a
+same value. Without the threshold the push would rewrite every session fold's file each time a
 session grew by one entry, which is the cost this removes rather than relocates.
 It also means a short session leaves no file at all: folding it from the start is
 already cheap. `SessionProjections.saved_seq` carries what is on disk, so a caller
@@ -1853,23 +2286,19 @@ the failure.
 
 There is ONE number per fold and no module-wide one beside it. A savepoint is written
 with, and demanded back at, `fold_state_version(name)`, which is the only spelling either
-side of the round trip uses. A maximum over the folds was kept for a while on the grounds
-that `checkpoint.py` published it as `CHECKPOINT_VERSION` for its store's payload table;
-that was wrong -- `session_tree_projection_checkpoint.py` declares its own `CHECKPOINT_VERSION` and
-imports neither name -- so both are gone, and a fold's version is unreachable except
-through its own fold.
+side of the round trip uses; `checkpoint.py` publishes no `CHECKPOINT_VERSION` (the one
+in `session_tree_projection_checkpoint.py` versions the session tree's own file), so a
+fold's version is unreachable except through its own fold.
 
 A single shared version number is the rejected alternative, and the reason it is
 tempting is worth keeping. One shared number OVER-retires, and
 over-retiring costs a refold while under-retiring serves a wrong number. That
-argument held while nothing proved the bump had happened for the fold that needed
-it: a per-fold number with a global pin can be forgotten for one fold, and the
-forgotten one is the one that serves stale state. What changed is the enforcement,
-not the appetite for risk -- the digest pin is now per fold and names the fold whose
-version it wants moved, so under-retiring fails CI rather than shipping. With that in
-place the shared number's only remaining effect was its cost: a counting fix in one
-fold retired all six, and the units that paid the six refolds were the long-lived
-ones savepoints exist for.
+argument holds only while nothing proves the bump happened for the fold that needed
+it: a per-fold number with a global pin can be forgotten for one fold. The digest pin
+is per fold and names the fold whose version it wants moved, so under-retiring fails
+CI rather than shipping, and a shared number's only remaining effect would be its
+cost: a counting fix in one fold would retire every fold's savepoints, and the units
+paying those refolds are the long-lived ones savepoints exist for.
 
 ### 7.1 The SLOT fold's savepoint
 
@@ -1896,8 +2325,28 @@ Same store, same kernel envelope, same `prefix_admit`, in a leaf of its own:
 {"v", "key", "state_version", "watermark",
  "identity": {"slot", "units", "marks", "unit", "origin", "first_seq"},
  "witness": {"seq", "prefix_cuts"} or {"seq", "prefix_sha", "prefix_records"},
+             plus optional "resume" and "prefix_extent" (as for a session fold),
  "state"}
 ```
+
+**A backfill child stages here first.** The background prime (`slot_prime.py`) folds a
+cell with nothing to resume in a child process (`slot_backfill_child.py`) when the gateway
+enabled it, and reads `cold=False` before and after. The child runs the same
+`read_slot_projection`, but `checkpoint.slot_save_dir` points `save_slot` at
+`<home>/crew-log/slot-staging/<newest unit's store dir>/<fold>.json` and it takes no lease:
+the gateway's writers hold it. The staging tree is outside every unit's directory, so a
+unit removal never races a file the child writes. When neither savepoint resume worked,
+`_fold_slot_warm_locked` (fold lock held) moves a staged file into the newest unit's
+`slot-projections/` under that unit's lease (`slot_backfill_child.admit`) and resumes from it,
+so `load_slot` checks the identity block and the witness against the files as they are
+now, exactly as for a savepoint the gateway wrote. A refused file is a refused savepoint:
+the read goes on as before. A unit being removed refuses the lease and the staged file is
+deleted; a staged file never admitted is deleted after `STALE_STAGED_SECS` (1 h) by the
+next backfill. At most one child runs per process; three failures in a row turn it off for
+the process with one WARNING; `KIROCREW_SLOT_BACKFILL_CHILD=0` keeps it off. The request on
+the child's stdin is `{"home", "slot", "folds"}`: with more than one fold the child primes
+them together (`prime_slot_projections`) before reading each, so one child start, one
+listing of the session units and one walk serve every fold it was asked for.
 
 **Beside the session folds' `projections/`, never inside it.** The kernel store derives a
 file name from the fold name alone, and `tools` is read both as a session fold and as a
@@ -1908,8 +2357,8 @@ neither fold a savepoint it ever gets to use.
 **At the NEWEST unit**, which is the only unit a continuation lets grow and the one whose
 bytes the witness stands for. The file therefore inherits the `crew-log` fence and is
 removed with the unit, and a slot that gains a unit -- a session reset -- finds no
-savepoint at its new newest unit and folds cold once, which is what the warm cell already
-does for a changed unit list.
+savepoint at its new newest unit. A warm cell in the same process carries over that
+rollover; a new process with no warm cell folds cold once.
 
 **The identity block carries the whole unit vector**, because the state was folded over
 all of it: the slot key, the units in fold order, and every EARLIER unit's whole mark
@@ -1997,8 +2446,8 @@ re-compares is the unit vector rather than one log's.
 
 **THE ORDER OF A STATE'S KEYS IS PART OF THE STATE.** `DirectoryCheckpointStore.save`
 serializes with `sort_keys=True`, which is right for an envelope a person greps and
-wrong for these folds: `ledger`'s artifact map and `radar`'s `last_update` are ordered by
-INSERTION and age out `next(iter(...))`. A state handed to the kernel as an object comes
+wrong for these folds: `ledger`'s artifact map is ordered by
+INSERTION and ages out `next(iter(...))`. A state handed to the kernel as an object comes
 back alphabetical, so on a map whose keys are not already in alphabetical order the
 resumed read evicts whichever key sorts first instead of the oldest one -- which can be
 the artifact recorded LAST, and the record served then disagrees with a cold fold for the
@@ -2009,6 +2458,21 @@ own audit before that sort could be called safe to drop. A payload from before t
 framing decodes to a state with none of the fold's keys, which `Checkpoint.from_dict`
 refuses, so it is retired to one cold fold rather than misread. The escaping costs about
 1 KB on a 207 KB `ledger` savepoint, against the 2 MiB cap.
+
+**A large state is stored compressed, and the cap does not move.** The kernel refuses a
+file over `MAX_PAYLOAD_BYTES` (2 MiB) on write and on read, and the two must stay one
+number: a file written under a larger cap is ignored by a build with the smaller one, and
+the slot then resumes from an older, staler savepoint. A bounded state can still encode
+past it (a busy board's `work` state is about 2.4 MB of JSON), and such a cell would
+have no loadable savepoint at all, so every restart would re-read its unit's tail since
+the last file that fit. So once the encoded state passes half the cap, counted as the kernel
+writes it (escaped to ASCII, where a Cyrillic or Greek letter takes six bytes), `save_slot`
+stores it zlib-compressed and base64-encoded under `state_zlib` instead of `state_json`
+(`crew_log/slot_state_codec.py`). The same JSON string is compressed, so its key order is
+kept. A read inflates at most `MAX_DECODED_BYTES` and refuses a stream that goes past it.
+A build that predates `state_zlib` refuses the file and falls back, which is slower and
+never wrong. A cell over the warm-memory ceiling is still never serialized
+(`_persist_slot_fold`), so no giant string is built to measure it.
 
 The remaining linear cost of a resumed read is not the fold. On a log settled by the
 digest it is the prefix digests (about 4.9 s each of the 21.2 s above -- one read before
@@ -2023,6 +2487,13 @@ itself -- the 60 s the cold read spends -- is gone, and it is where the cost was
 
 `<unit's store dir>/.cuts`, a decimal count, seeded `0` at `create`. Not named like a
 history segment, so every segment walk and retention ignore it, and it goes with the unit.
+
+A unit that states no count (made before the counter existed, or retired by a failed raise)
+gets one from the next handle that appends (`store_cuts._adopt_cuts`): a fresh even value,
+written under the append lock that every cut also holds, so no cut is in flight and the value
+can equal no count the unit issued before. Without it a busy unit, which is never cut, would
+stay on the digest path for good: its slot savepoints refused or never written, and every
+resume walking it from its first record.
 
 **What question it answers.** A warm continuation and a savepoint resume both have to prove
 the same thing before standing on state folded earlier: that the records that fold consumed
@@ -2146,7 +2617,7 @@ question was whether a cut had happened and fail the whole fold.
 **Upgrade story.** Nothing migrates and nothing is rewritten. A log from before the counter
 carries none, which reads as not proven, so it keeps being settled by the digest exactly as
 section 7 describes; its first cut creates the counter and every read after that is cheap. A
-log created from now on is cheap from its first entry.
+log created by a build with the counter is cheap from its first entry.
 
 **What it narrows, accepted.** For a unit with a counter the proof is "nothing the store does
 changed these records", not "these records hash the same". So a same-length in-place rewrite
@@ -2159,11 +2630,11 @@ an optimisation token and a write fault costs only speed -- `_seed_cuts` at `cre
 for that reason, since there is nothing to protect yet and a create that refused over it would
 refuse a good log.
 
-**What it does not fix on the cold path.** A warm continuation now carries a resume point
+**What it does not fix on the cold path.** A warm continuation carries a resume point
 (`ResumePoint`, held as `_SlotMemo.resume`) naming the byte offset in the newest unit's
 segment where its fold stopped, vouched by that unit's cut count and the seq at that
 offset. `CrewLog.iter_from`, given a point it can confirm, opens the segment at that
-record and decodes only what follows, so a warm continuation no longer walks the prefix
+record and decodes only what follows, so a warm continuation does not walk the prefix
 below its resume seq. The point is dropped and the full walk restored when the cut count
 moved, the segment was retention-dropped, the offset no longer frames the expected seq, or
 the point's seq disagrees with the one reached. So `CrewLog.iter_from` decodes every
@@ -2410,7 +2881,7 @@ The question "was this unit retired between the scans" is asked of the UNIT, nev
 of its slot. A slot present in the lineage says only that SOME unit holds it now,
 and a slot is reused the moment a new session takes the vacancy, so a probe keyed
 on the slot skips exactly the retirement it is looking for whenever the vacancy was
-filled -- which in Crew Mode is the normal case rather than the exception.
+filled -- which in conductor mode is the normal case rather than the exception.
 
 The window is applied on the way OUT and never while caching. A read position
 advances on the bytes CONSUMED, not on the records kept, so filtering while
@@ -2489,7 +2960,7 @@ to share one instance between callers.
   resolved on the page like any other citation. The session tree (section 6)
   folds the `session_create` edge only: a `spawn_run` subagent has no session
   log of its own to record a parent on, and a fork stamps no creator.
-- **SPA rendering.** The frame shape is specified here so the client can follow.
+- **SPA rendering.** The client lives under `website/src` (`hooks/websocket/sessionProjection.ts`, `slotProjection.ts`); this module specifies only the frame shape it reads.
 - **`turn/completed` carrying `attempt`.** It does not, so a fold cannot pair a
   completion with its start by field. The pairing is positional: a `turn/started`
   opens the current attempt at that ordinal and the next `turn/completed` for it

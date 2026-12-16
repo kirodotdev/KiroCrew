@@ -22,10 +22,11 @@ import os
 import stat
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from kiro_crew import hooks, platform_compat
+from kiro_crew.agent_sdk.claude_transcripts import claude_session_paths
 from kiro_crew.chat_attachments import ATTACHMENTS_DIR_SUFFIX, attachments_dir
 from kiro_crew.config.paths import (
     CONFIG_DIR_LEAF,
@@ -69,15 +70,12 @@ from kiro_crew.session_storage_parts.store_layout import (
 
 # ------------------------------------------------------------------ scan cache
 #
-# Enumerating both stores is the whole cost of every read on this surface. The
-# measured motivating machine holds ~470,000 replay files, which is ~2s of
-# stat() per pass — and one open of the inventory screen needs the same
-# enumeration for the row list, again for the totals printed beside it, and again
-# for every row the user expands. That is seconds of disk per interaction for an
-# answer that cannot meaningfully change between them.
+# Enumerating both stores is the whole cost of every read here. One measured
+# machine holds ~470,000 replay files, ~2s of stat() per pass, and one open of
+# the inventory screen needs the enumeration for the rows, again for the totals,
+# and again per expanded row: seconds of disk for an answer that does not change.
 #
-# So a pass is kept for a few seconds and shared. Two properties make that safe
-# rather than merely faster:
+# So a pass is kept for a few seconds and shared. Two properties make that safe:
 #
 # * Only the filesystem halves are cached — the store scan and, on read paths,
 #   the co-tenant pass beside it (its own cache, further down). The flags derived
@@ -90,12 +88,18 @@ from kiro_crew.session_storage_parts.store_layout import (
 #   the index inside the mutation lock, so the selection it acts on is current.
 #
 # A mutation invalidates the entry outright, so a screen refetching after a move
-# does not show what it just deleted.
+# does not show what it just deleted. A pass that was already running when the
+# mutation invalidated is not stored either (see ``_scan_epoch``).
 _SCAN_CACHE_TTL = 30.0
 
 _scan_cache_lock = threading.Lock()
 # (expires_at, cache key, units)
 _scan_cache: tuple[float, tuple[object, ...], list[_RawUnit]] | None = None
+#: Bumped by every :func:`invalidate_scan_cache`, in place (one item, never rebound). A
+#: read pass enumerates with no mutation lock held, so a move can finish and invalidate
+#: while that pass is still running; the pass then describes the stores from before the
+#: move, and :func:`_store_scan` keeps it only if no invalidation landed since it began.
+_scan_epoch = [0]
 
 
 def _scan_key(sid_for_stem: Mapping[str, str]) -> tuple[object, ...]:
@@ -137,9 +141,19 @@ def _cached_scan(sid_for_stem: Mapping[str, str]) -> list[_RawUnit] | None:
         return units
 
 
-def _store_scan(sid_for_stem: Mapping[str, str], units: list[_RawUnit]) -> None:
+def _scan_started() -> int:
+    """The invalidation count a pass about to enumerate the stores starts under."""
+    with _scan_cache_lock:
+        return _scan_epoch[0]
+
+
+def _store_scan(sid_for_stem: Mapping[str, str], units: list[_RawUnit], started: int) -> None:
     global _scan_cache
     with _scan_cache_lock:
+        if _scan_epoch[0] != started:
+            # A mutation invalidated the cache while this pass ran, so the pass may
+            # predate it. Return it to this caller, but do not serve it to the next.
+            return
         _scan_cache = (time.monotonic() + _SCAN_CACHE_TTL, _scan_key(sid_for_stem), units)
 
 
@@ -162,6 +176,7 @@ def invalidate_scan_cache() -> None:
     global _scan_cache, _cotenant_cache
     with _scan_cache_lock:
         _scan_cache = None
+        _scan_epoch[0] += 1
     with _cotenant_cache_lock:
         _cotenant_cache = None
 
@@ -245,9 +260,10 @@ def _scan_raw(
         hit = _cached_scan(sid_for_stem)
         if hit is not None:
             return hit
+    started = _scan_started()
     result = _scan_raw_uncached(sid_for_stem, strict=strict)
     if cached:
-        _store_scan(sid_for_stem, result)
+        _store_scan(sid_for_stem, result, started)
     return result
 
 
@@ -281,7 +297,7 @@ def _scan_raw_uncached(sid_for_stem: Mapping[str, str], *, strict: bool = False)
                 except OSError:
                     continue
                 sid = entry.name.rsplit(".", 1)[0]
-                if not _UNIT_ID_RE.match(sid):
+                if not _UNIT_ID_RE.fullmatch(sid):
                     continue
                 sids[sid] = sid
                 stems.setdefault(sid, [])
@@ -309,11 +325,11 @@ def _scan_raw_uncached(sid_for_stem: Mapping[str, str], *, strict: bool = False)
                 except OSError:
                     continue
                 stem = entry.name[: -len(_TRANSCRIPT_SUFFIX)]
-                if not _UNIT_ID_RE.match(stem):
+                if not _UNIT_ID_RE.fullmatch(stem):
                     continue
                 uid = attribute(stem)
                 add_stem(uid, stem)
-                sids.setdefault(uid, sid_for_stem.get(stem, "") if uid != stem else "")
+                sids.setdefault(uid, "")
                 record(uid, st.st_size, st.st_mtime)
     except OSError:
         logger.debug("transcript store unreadable", exc_info=True)
@@ -333,7 +349,7 @@ def _scan_raw_uncached(sid_for_stem: Mapping[str, str], *, strict: bool = False)
         adirs = []
     for name in adirs:
         stem = name[: -len(ATTACHMENTS_DIR_SUFFIX)]
-        if not _UNIT_ID_RE.match(stem):
+        if not _UNIT_ID_RE.fullmatch(stem):
             continue
         try:
             files = _attachment_files(_crew_sessions_dir() / name)
@@ -398,7 +414,7 @@ def _scan_raw_uncached(sid_for_stem: Mapping[str, str], *, strict: bool = False)
     scan_now = time.time()
     for name, sidecar_st in thread_entries:
         stem = name[: -len(THREADS_SIDECAR_SUFFIX)]
-        if not _UNIT_ID_RE.match(stem):
+        if not _UNIT_ID_RE.fullmatch(stem):
             continue
         uid = attribute(stem)
         if uid not in sizes and uid not in stems:
@@ -498,18 +514,43 @@ def _crew_log_owner(
     """The session a crew-log unit belongs to, or ``""`` when it cannot be named.
 
     The header's slot is the conversation: a dashboard slot's transcript is
-    ``dashboard_<slot>`` and a channel slot's IS its stem, so every unit a reset left
-    behind joins the transcript it wrote beside. Without a matching transcript the
-    unit joins the replay log that shares its id, and otherwise it is a row of its own.
+    ``dashboard_<slot>`` and a channel slot's IS its stem. The restore paths' slot-name
+    rule resolves the name to a transcript too: a cron job's ``cron-<job_id>`` tab writes
+    ``cron_<job_id>``, a sequence step's ``cron-<job_id>-<agent>`` writes
+    ``cron_<job_id>_<agent>``, and a Slack thread headed ``slack_<ts>`` logs under
+    ``slack_<ts>`` or, when older, its bare ``<ts>``. The rule reads only a name, and a
+    person can name a dashboard tab ``cron-<job_id>`` too, so when the rule's transcript
+    is another one, it is taken only on the unit's own word: when the session key the
+    unit's opening recorded names it. A cron job's, a sequence step's and a Slack thread's
+    unit records that key, so it joins the transcript it wrote beside, even when a reset
+    left it behind. An opening that records no key (an older build's, such as a unit
+    headed with a raw ``slack:<ts>``), names another conversation, or cannot be read
+    leaves the unit with the header's own transcript. Without one the unit joins the
+    replay log that shares its id, and otherwise it is a row of its own.
     """
     if slot:
-        for stem in (slot, f"dashboard_{slot}"):
-            owner = stem_owner.get(stem)
-            if owner:
-                return owner
+        # Function-local, the way the ledger's ``canonical_slot`` reads the dashboard: at
+        # module level the dashboard's slot-name rule would load the dashboard for every
+        # importer of this package.
+        from kiro_crew.dashboard.chat_utils import slot_transcript_key
+        from kiro_crew.history import transcript_lock_stems
+
+        named = next(filter(None, map(stem_owner.get, (slot, f"dashboard_{slot}"))), "")
+        # The symmetric set, because a Slack thread's transcript has either spelling.
+        stems = transcript_lock_stems(slot_transcript_key(slot))
+        resolved = next(filter(None, map(stem_owner.get, stems)), "")
+        if resolved and resolved != named:
+            from kiro_crew.crew_log import store as crew_store
+            from kiro_crew.crew_log.schema import KIND_SESSION
+
+            key = crew_store.unit_opened_session_key(KIND_SESSION, unit_id)
+            if key and resolved in map(stem_owner.get, transcript_lock_stems(key)):
+                return resolved
+        if named:
+            return named
     if unit_id in units:
         return unit_id
-    return unit_id if _UNIT_ID_RE.match(unit_id) else ""
+    return unit_id if _UNIT_ID_RE.fullmatch(unit_id) else ""
 
 
 def _cli_index() -> dict[str, list[Path]]:
@@ -522,9 +563,17 @@ def _cli_index() -> dict[str, list[Path]]:
     be left behind, which is exactly the partial-session removal this module
     exists to prevent.
 
+    A file goes under its name minus the last suffix, except the dashboard image
+    repair's copy of the original replay log, ``<sid>.jsonl.pre-image-repair.bak``
+    (``session_image_repair.apply_repair``), which goes under the ``<sid>`` its name
+    was made from: with that session while it exists, never with another, even one
+    whose own id is ``<sid>.jsonl.pre-image-repair``, and with no session while its
+    own is gone.
+
     Built once per operation: globbing per session would be quadratic across a
     store that reaches six figures of files.
     """
+    backup = ".jsonl.pre-image-repair.bak"
     index: dict[str, list[Path]] = {}
     try:
         with os.scandir(kiro_sessions_dir()) as it:
@@ -535,7 +584,9 @@ def _cli_index() -> dict[str, list[Path]]:
                 except OSError:
                     continue
                 sid = entry.name.rsplit(".", 1)[0]
-                if not _UNIT_ID_RE.match(sid):
+                if entry.name.endswith(backup):
+                    sid = entry.name.removesuffix(backup)
+                if not _UNIT_ID_RE.fullmatch(sid):
                     continue
                 index.setdefault(sid, []).append(Path(entry.path))
     except OSError:
@@ -672,12 +723,40 @@ def _same_filesystem(a: Path, b: Path) -> bool:
     return dev_a is not None and dev_a == dev_b
 
 
+def _claude_code_usage(sessions: Iterable[tuple[str, str]]) -> tuple[int, int]:
+    """``(bytes, sessions)`` Claude Code keeps for these ``(sid, cwd)`` pairs.
+
+    Each path is sized once, so a sid two pairs name is never counted twice, and
+    a sid with none of its paths present is not a session here. Reads only.
+    """
+    sized: set[Path] = set()
+    found: set[str] = set()
+    total = 0
+    for sid, cwd in sessions:
+        for path in claude_session_paths(sid, cwd):
+            if path in sized:
+                found.add(sid)
+                continue
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            sized.add(path)
+            found.add(sid)
+            if stat.S_ISDIR(info.st_mode):
+                total += _tree_bytes(path)
+            elif stat.S_ISREG(info.st_mode):
+                total += info.st_size
+    return total, len(found)
+
+
 def measure(
     index: SessionIndex,
     *,
     now: float | None = None,
     units: list[SessionUnit] | None = None,
     batches: list[TrashBatch] | None = None,
+    claude_sessions: Iterable[tuple[str, str]] = (),
 ) -> StorageReport:
     """Measure session storage and report what is reclaimable.
 
@@ -691,8 +770,14 @@ def measure(
     every batch manifest uncached on each call — so a caller that already has the
     list should always hand it over, and a payload that lists the batches beside
     these totals must not let the two describe different instants.
+
+    *claude_sessions* are the ``(sid, cwd)`` pairs of this instance's mapped
+    Claude chats. What Claude Code keeps for them is sized on every call, never
+    cached, and lands only in ``claude_code_bytes`` / ``claude_code_sessions``:
+    Storage never moves those files, so no other total includes them.
     """
     clock = time.time() if now is None else now
+    claude_bytes, claude_count = _claude_code_usage(claude_sessions)
     units = _scan_units(index, cached=True) if units is None else units
     active = [u for u in units if u.active]
     # Sub-floor sessions are neither active nor offered: reporting them as
@@ -711,6 +796,8 @@ def measure(
         trash_batches=len(batches),
         trash_same_filesystem=_same_filesystem(kiro_sessions_dir(), trash_root()),
         reclaim_blocked_reason=reclaim_block_reason(cached=True),
+        claude_code_bytes=claude_bytes,
+        claude_code_sessions=claude_count,
     )
     # The per-store split stays out of the report but is the first thing worth
     # knowing when a total looks wrong.
@@ -937,7 +1024,7 @@ def cotenant_sids(*, cached: bool = False) -> tuple[frozenset[str], tuple[tuple[
             # exists for — a co-tenant old enough to predate the pod store split
             # is also old enough to have been written in that format.
             if isinstance(entry, str):
-                if entry and _UNIT_ID_RE.match(entry):
+                if entry and _UNIT_ID_RE.fullmatch(entry):
                     claimed.add(entry)
                 continue
             if not isinstance(entry, dict):
@@ -948,7 +1035,7 @@ def cotenant_sids(*, cached: bool = False) -> tuple[frozenset[str], tuple[tuple[
             # instance's behalf.
             for field_name in ("sid", "discarded_sid"):
                 value = entry.get(field_name)
-                if isinstance(value, str) and value and _UNIT_ID_RE.match(value):
+                if isinstance(value, str) and value and _UNIT_ID_RE.fullmatch(value):
                     claimed.add(value)
 
         protected |= claimed

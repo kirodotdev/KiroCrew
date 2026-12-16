@@ -27,11 +27,20 @@ from kiro_crew.auth.login.endpoints import (
     oidc_url,
     social_service_url,
 )
+from kiro_crew.auth.login.external_idp import granted_scope
 from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform_compat import acquire_lock, release_lock
 
 logger = logging.getLogger(__name__)
+
+# Every request to the sign-in service is bounded. aiohttp's own default is five
+# minutes, which on a black-holed route leaves a poll or a renewal hanging many
+# times longer than the dashboard's poll cadence or the engine's wait for a token;
+# 30s is longer than any healthy auth call and short enough that a dead route is
+# visible inside one login.
+HTTP_TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
 
 # Per-identity in-process locks, so concurrent coroutines in THIS process serialize
 # on the asyncio lock (cooperative, no event-loop block) before contending the
@@ -83,6 +92,19 @@ class RefreshRejected(RefreshError):
     """
 
 
+class RefreshBlocked(RefreshError):
+    """The refresh could not even be ATTEMPTED: a local precondition is missing.
+
+    Raised from :meth:`KasToken.refresh_blocker` -- a refresh token with no
+    stored client credentials, an external IdP entry with no token endpoint.
+    Like :class:`RefreshRejected` it is permanent: nothing on this machine will
+    change between polls, so a retry cannot help and only a new sign-in writes
+    the missing input. Unlike it, no issuer was asked, so no marker is recorded
+    on the store. Readers that choose between "sign in again" and "try later"
+    treat both subclasses as the former.
+    """
+
+
 # The issuer statuses that mean "this grant is refused" rather than "try later".
 _REJECTED_STATUSES = frozenset({400, 401, 403})
 
@@ -110,14 +132,25 @@ async def ensure_fresh(
     token: KasToken,
     *,
     session: aiohttp.ClientSession,
+    rejected_access_token: str | None = None,
 ) -> KasToken:
     """Return a token satisfying the KAS refresh margin, refreshing under lock if needed.
 
     If ``token`` is still outside the refresh buffer it is returned unchanged. Otherwise
     the cross-process lock is taken; the store is re-read inside the lock and, if a peer
     already refreshed, that fresher token is returned without an HTTP call.
+
+    *rejected_access_token* is an access token a service refused before its expiry. It
+    forces a refresh only while the stored token is still that one. A stored token that
+    differs is treated as usual: a peer already replaced the refused one.
     """
-    if not token.is_expired():
+
+    def _keep(stored: KasToken) -> bool:
+        if rejected_access_token is not None and stored.access_token == rejected_access_token:
+            return False
+        return not stored.is_expired()
+
+    if rejected_access_token is None and not token.is_expired():
         return token
 
     # Two-layer serialization so a contended refresh never blocks the event loop:
@@ -132,7 +165,7 @@ async def ensure_fresh(
         # refreshed while we waited, making both the flock and the HTTP call moot.
         # Vault reads do file IO (plus owner-only key checks) — off-loop.
         current = await asyncio.to_thread(store.load, token.identity)
-        if current is not None and not current.is_expired():
+        if current is not None and _keep(current):
             return current
 
         def _open_refresh_lock() -> int:
@@ -141,7 +174,9 @@ async def ensure_fresh(
             # whole lock-file setup stays off the event loop.
             lock_path = store.lock_path(token.identity)
             lock_path.parent.mkdir(parents=True, exist_ok=True)
-            return os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+            from kiro_crew.platform_compat import open_create_or_existing
+
+            return open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)
 
         fd = await asyncio.to_thread(_open_refresh_lock)
         try:
@@ -155,8 +190,17 @@ async def ensure_fresh(
                 current = await asyncio.to_thread(store.load, token.identity)
                 if current is None:
                     raise IdentitySignedOut(f"identity {token.identity} was signed out")
-                if not current.is_expired():
+                if _keep(current):
                     return current
+                # The issuer already refused this very refresh token in this
+                # process: asking again cannot change the answer, and a KAS engine
+                # asks about twice a second while signed out, so each ask would be
+                # one more issuer call. A new sign-in saves another refresh token,
+                # which this check does not match.
+                if store.refused_in_process(current):
+                    raise RefreshRejected(
+                        f"{current.identity} refresh token was already refused by the issuer"
+                    )
                 try:
                     refreshed = await _refresh(current, session=session)
                 except RefreshRejected:
@@ -165,7 +209,9 @@ async def ensure_fresh(
                     # sign-in that replaces that token (save clears it in the
                     # same lock). Recorded, then re-raised unchanged: callers see
                     # the same failure they always did.
-                    await asyncio.to_thread(store.mark_refresh_rejected, token.identity)
+                    await asyncio.to_thread(
+                        store.mark_refresh_rejected, token.identity, current.refresh_token
+                    )
                     raise
                 # store.save does blocking file IO (owner-only lockdown included) — off-loop.
                 # This coroutine already holds the identity's refresh lock on `fd`;
@@ -187,7 +233,7 @@ async def _refresh(token: KasToken, *, session: aiohttp.ClientSession) -> KasTok
     # tokens are renewable.
     blocker = token.refresh_blocker()
     if blocker:
-        raise RefreshError(blocker)
+        raise RefreshBlocked(blocker)
     if token.identity == "social":
         return await _refresh_social(token, session=session)
     if token.identity == "external_idp":
@@ -198,7 +244,10 @@ async def _refresh(token: KasToken, *, session: aiohttp.ClientSession) -> KasTok
 async def _refresh_social(token: KasToken, *, session: aiohttp.ClientSession) -> KasToken:
     url = f"{social_service_url()}/refreshToken"
     async with session.post(
-        url, json={"refreshToken": token.refresh_token}, headers=_JSON_HEADERS
+        url,
+        json={"refreshToken": token.refresh_token},
+        headers=_JSON_HEADERS,
+        proxy=resolve_proxy(url),
     ) as resp:
         if resp.status != 200:
             body = await resp.text()
@@ -215,6 +264,7 @@ async def _refresh_social(token: KasToken, *, session: aiohttp.ClientSession) ->
         refresh_token=data.get("refreshToken") or token.refresh_token,
         profile_arn=profile_arn,
         region=token.region,
+        extra=dict(token.extra),
     )
 
 
@@ -227,7 +277,9 @@ async def _refresh_sso_oidc(token: KasToken, *, session: aiohttp.ClientSession) 
         "grantType": "refresh_token",
         "refreshToken": token.refresh_token,
     }
-    async with session.post(url, json=payload, headers=_AMZ_HEADERS) as resp:
+    async with session.post(
+        url, json=payload, headers=_AMZ_HEADERS, proxy=resolve_proxy(url)
+    ) as resp:
         if resp.status != 200:
             body = await resp.text()
             raise _http_failure("SSO-OIDC", resp.status, body)
@@ -242,6 +294,8 @@ async def _refresh_sso_oidc(token: KasToken, *, session: aiohttp.ClientSession) 
         region=region,
         client_id=token.client_id,
         client_secret=token.client_secret,
+        client_secret_expires_at=token.client_secret_expires_at,
+        extra=dict(token.extra),
     )
 
 
@@ -256,7 +310,16 @@ async def _refresh_external_idp(token: KasToken, *, session: aiohttp.ClientSessi
     }
     if token.client_id:
         form["client_id"] = token.client_id
-    async with session.post(endpoint, data=form, headers={"User-Agent": USER_AGENT}) as resp:
+    if token.scopes:
+        form["scope"] = token.scopes
+    if token.audience:
+        form["audience"] = token.audience
+    async with session.post(
+        endpoint,
+        data=form,
+        headers={"User-Agent": USER_AGENT},
+        proxy=resolve_proxy(endpoint),
+    ) as resp:
         if resp.status != 200:
             body = await resp.text()
             raise _http_failure("external IdP", resp.status, body)
@@ -272,6 +335,9 @@ async def _refresh_external_idp(token: KasToken, *, session: aiohttp.ClientSessi
         auth_method="external_idp",
         client_id=token.client_id,
         token_endpoint=token.token_endpoint,
+        scopes=granted_scope(data, token.scopes or ""),
+        audience=token.audience,
+        extra=dict(token.extra),
     )
 
 

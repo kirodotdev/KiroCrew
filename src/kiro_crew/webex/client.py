@@ -24,15 +24,19 @@ import asyncio
 import base64
 import json
 import logging
-import os
+import math
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass
+from email.message import Message
+from email.utils import collapse_rfc2231_value
 from typing import Any, Awaitable, Callable, Mapping, cast
 from urllib.parse import urlparse
 
 import aiohttp
 
+from kiro_crew.http_proxy import env_or_system_proxy, proxy_for_url
 from kiro_crew.messaging.split import truncate_utf8 as _truncate_utf8
 
 logger = logging.getLogger(__name__)
@@ -45,8 +49,8 @@ _API_BASE = "https://webexapis.com/v1"
 _DEVICE_BASE = "https://wdm-a.wbx2.com/wdm/api/v1"
 # User-to-Capabilities: maps a token to the service hosts for ITS org's cluster.
 _U2C_CATALOG = "https://u2c.wbx2.com/u2c/api/v1/catalog?format=hostmap"
-# Default Hydra cluster, used only when an activity carries no usable target URL
-# to derive the real one from.
+# Default Hydra cluster, used until an activity's target id (``target.globalId``)
+# names the real one.
 _DEFAULT_CLUSTER = "us"
 
 # Webex caps a message's text/markdown at 7439 BYTES; stay comfortably under.
@@ -60,8 +64,8 @@ def truncate_utf8(text: str, max_bytes: int = WEBEX_MAX_TEXT) -> str:
     The implementation is the shared one in ``messaging.split``; this wrapper
     exists only to keep ``WEBEX_MAX_TEXT`` as the default for this module's three
     call sites. It loses the tail, so it is the last-resort guard for a SINGLE
-    send — multi-message content is split losslessly first, by the shared
-    ``messaging.split.chunk_utf8_bytes`` at the renderer's answer path.
+    send — multi-message content is split first, by the fence-aware byte path of
+    ``messaging.renderer.chunk_for_transport`` at the renderer's answer path.
     """
     return _truncate_utf8(text, max_bytes)
 
@@ -70,29 +74,24 @@ def truncate_utf8(text: str, max_bytes: int = WEBEX_MAX_TEXT) -> str:
 # the reconnect backoff. A connect->immediate-close (bad token) stays on the
 # backoff curve so it cannot hot-loop with zero delay. Mirrors WeComClient.
 _MIN_HEALTHY_CONN_SECS = 5.0
+#: Floor between retries of a bot identity lookup that failed, so a lookup that
+#: keeps failing costs one request per window rather than one per message.
+_IDENTITY_RETRY_SECS = 30.0
 
-# Minimum quiet time between unparseable-frame WARNINGs on one connection
-# (repeats inside the window log at DEBUG; a reconnect starts a fresh window —
-# bounded to roughly one WARNING per _MIN_HEALTHY_CONN_SECS in the worst
-# close-and-reconnect case, and reconnect churn is already surfaced by
-# _run_loop's own disconnect warnings). A peer interleaving non-JSON frames
-# must not flood WARNING at socket rate, while the window re-arms so genuine
-# corruption later on a long-lived connection still surfaces.
+# Minimum quiet time between unparseable-frame WARNINGs on one connection;
+# repeats inside the window log at DEBUG and a reconnect starts a fresh window.
+# Non-JSON frames must not flood WARNING at socket rate, but later corruption on
+# a long-lived connection still surfaces.
 _UNPARSEABLE_WARN_INTERVAL_SECS = 60.0
 
 # Seam for tests: patching time.monotonic itself would perturb asyncio's own
 # loop.time() process-wide.
 _monotonic = time.monotonic
 
-# How many recently-dispatched message ids to remember for deduplication.
-#
-# The device WebSocket redelivers an activity that was not acknowledged, and a
-# reconnect can replay one the previous connection already handed off. Without a
-# dedup memory the same user message starts a SECOND turn, or — worse — arrives
-# while the first is still running and gets folded in as a mid-turn steer, so the
-# agent is steered by an echo of the instruction it is already following.
-# Bounded FIFO: only the recent window can plausibly be redelivered, and an
-# unbounded set on a long-lived gateway is a leak.
+# How many recently-dispatched message ids to remember for deduplication. The
+# device WebSocket redelivers unacknowledged activities and a reconnect can replay
+# one, which would start a second turn or fold an echo in as a mid-turn steer.
+# Bounded FIFO: only the recent window can be redelivered.
 _DEDUP_WINDOW = 512
 
 # Activity verbs this client accepts, as a POSITIVE set rather than a widened
@@ -138,16 +137,14 @@ _SAFE_QUARANTINE = frozenset(("safe", ""))
 # by the same envelope and a room's membership is small either way.
 _PERSON_CACHE_MAX = 256
 
-# How long to keep re-requesting a file Webex is still scanning, in total. A
-# BUDGET rather than an attempt count: the server sets the pacing through
-# Retry-After, so N attempts is an unpredictable amount of wall clock — four
-# attempts at the 1s floor gives a scan 3 seconds, which it routinely outlasts,
-# and the file is then lost for the turn. Webex's own second chance (the `update`
-# activity) cannot recover it either, because the `share` that started this ingest
-# has already dedup-marked the message id.
+# Total time to keep re-requesting a file Webex is still scanning. A time
+# BUDGET, not an attempt count: the server paces retries with Retry-After, so
+# four attempts at the 1s floor give a scan 3 seconds, which it often outlasts,
+# and the file is lost for the turn. The later `update` activity cannot recover
+# it, since the `share` already dedup-marked the message id.
 #
-# Bounded because the user is waiting on a reply, and this runs before the turn
-# starts: past this the honest answer is "still scanning, re-send shortly".
+# Bounded because the user is waiting and the turn has not started; past it the
+# answer is "still scanning, re-send shortly".
 _SCAN_WAIT_BUDGET_S = 60.0
 
 # Host suffixes a Device Manager URL may name. The bearer token rides device
@@ -188,9 +185,10 @@ def _is_webex_host(url: str) -> bool:
 _STILL_SCANNING = "still being scanned, re-send shortly"
 
 # Bounds on the server-supplied Retry-After for the SCAN-WAIT ladder (the 423 path
-# in ``download_content``, via ``_retry_after``): a missing header must not mean zero
-# (a hot loop) and a hostile one must not park the turn. The 429 API back-off in
-# ``_api`` is a separate policy with its own narrower bounds, and does not read these.
+# in ``head_content`` and ``download_content``, via ``_retry_after``): a missing
+# header must not mean zero (a hot loop) and a hostile one must not park the
+# turn. The 429 API back-off in ``_api`` is a separate policy with its own
+# narrower bounds, and does not read these.
 _RETRY_AFTER_MIN_S = 1.0
 _RETRY_AFTER_MAX_S = 15.0
 # Chunk size for streaming a download to disk, so a 100 MB file never lands in
@@ -243,8 +241,9 @@ def hydra_id(raw_id: str, resource_type: str = "MESSAGE", cluster: str = _DEFAUL
     The CLUSTER is part of the id, and getting it wrong is a silent failure: the
     REST fetch simply returns nothing, so an org that does not live in ``us``
     sees every inbound message vanish behind a green badge. Callers pass the
-    cluster read off the activity's own target URL (:func:`cluster_of`) and fall
-    back to this default only when the frame carries none.
+    cluster decoded from the activity's own target id (:func:`cluster_of` on
+    ``target.globalId``); a frame that carries none gets the last cluster seen,
+    and this default only before any has been.
     """
     if not raw_id:
         return ""
@@ -336,7 +335,8 @@ class WebexClient:
         self._device_pin = pin
         self._device_base = self._device_pin or _DEVICE_BASE
         self._api_base = api_base.rstrip("/")
-        self._proxy = proxy or _resolve_proxy()
+        # ``""`` is a proxy the caller resolved off the loop as "connect directly".
+        self._proxy = _resolve_proxy() if proxy is None else proxy or None
         self._session: aiohttp.ClientSession | None = None
         self._session_lock: asyncio.Lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -347,6 +347,9 @@ class WebexClient:
         # Display name, for stripping the bot's own @mention out of a group
         # message — Webex leaves it in the text.
         self.bot_name: str = ""
+        # When the identity lookup was last tried, so a failed one is retried on a
+        # later message at most every ``_IDENTITY_RETRY_SECS``.
+        self._identity_tried_at: float = float("-inf")
         # Set once the WS is connected + authorized (cleared while
         # disconnected/reconnecting). ``wait_ready`` gates "connected" status.
         self.ready: asyncio.Event = asyncio.Event()
@@ -357,11 +360,14 @@ class WebexClient:
         # connect and on disconnect — lets the gateway keep the dashboard
         # status badge truthful after boot. Mirrors DiscordClient.
         self.on_state_change: Callable[[bool, str], None] | None = None
+        # Set by the gateway to retire this channel's process-global registrations
+        # (its queue drain) when the client closes. Mirrors DiscordClient.
+        self.on_close: Callable[[], None] | None = None
         # Live turn tasks -- prevent GC of in-flight handlers.
         self._handler_tasks: set[asyncio.Task[None]] = set()
         # Recently dispatched message ids, oldest first (see _DEDUP_WINDOW).
         self._seen: dict[str, None] = {}
-        # Hydra cluster for this org, learned from the wire on first activity.
+        # Hydra cluster for this org, learned from the wire (see _cluster_for).
         self._cluster = _DEFAULT_CLUSTER
         # person id -> email, for authorizing an Adaptive Card press.
         self._person_emails: dict[str, str] = {}
@@ -383,6 +389,13 @@ class WebexClient:
     async def close(self) -> None:
         """Gracefully shut down."""
         self._closed = True
+        # Retire the registrations first, so nothing routes to a dispatcher that is
+        # going away while the tasks below unwind.
+        if self.on_close is not None:
+            try:
+                self.on_close()
+            except Exception:
+                logger.debug("Webex on_close callback failed", exc_info=True)
         # Session close in a `finally` -- see DiscordClient.close() for why the
         # steps above it can raise and what leaking the session costs.
         try:
@@ -506,7 +519,7 @@ class WebexClient:
                 url,
                 data=form,
                 headers=self._headers(),
-                proxy=self._proxy,
+                proxy=self._proxy_for(url),
                 timeout=aiohttp.ClientTimeout(total=300),
             ) as resp:
                 if not 200 <= resp.status < 300:
@@ -549,35 +562,43 @@ class WebexClient:
         """``(filename, mimetype, size)`` for a content URL, without downloading.
 
         A HEAD returns Content-Disposition / Type / Length, so an oversized or
-        unwanted file can be refused before any bytes move. Returns empty/zero
-        values on failure; the caller decides what to do with an unknown file.
+        unwanted file can be refused before any bytes move. A 423 (still being
+        scanned) is waited out within the same budget ``download_content`` uses,
+        since a message is dispatched before its files are scanned. Returns
+        empty/zero values on failure; the caller decides what to do with an
+        unknown file.
         """
         session = await self._ensure_session()
         if not self._is_content_url(url):
             return "", "", 0
-        try:
-            async with session.head(
-                url,
-                headers=self._headers(),
-                proxy=self._proxy,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=30),
-            ) as resp:
-                if not 200 <= resp.status < 300:
-                    return "", "", 0
-                disposition = resp.headers.get("Content-Disposition", "")
-                name = ""
-                if "filename=" in disposition:
-                    name = disposition.split("filename=", 1)[1].strip().strip('"; ')
-                mimetype = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
-                try:
-                    size = int(resp.headers.get("Content-Length") or 0)
-                except ValueError:
-                    size = 0
-                return name, mimetype, size
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            logger.warning("Webex content HEAD error: %s", type(exc).__name__)
-            return "", "", 0
+        deadline = time.monotonic() + _SCAN_WAIT_BUDGET_S
+        while True:
+            try:
+                async with session.head(
+                    url,
+                    headers=self._headers(),
+                    proxy=self._proxy_for(url),
+                    allow_redirects=False,
+                    timeout=aiohttp.ClientTimeout(total=30),
+                ) as resp:
+                    if resp.status == 423:
+                        delay = _retry_after(resp.headers)
+                        if time.monotonic() + delay >= deadline:
+                            return "", "", 0
+                        await asyncio.sleep(delay)
+                        continue
+                    if not 200 <= resp.status < 300:
+                        return "", "", 0
+                    name = _disposition_filename(resp.headers.get("Content-Disposition", ""))
+                    mimetype = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
+                    try:
+                        size = int(resp.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        size = 0
+                    return name, mimetype, size
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                logger.warning("Webex content HEAD error: %s", type(exc).__name__)
+                return "", "", 0
 
     async def download_content(self, url: str, dest: str) -> None:
         """Download a ``/v1/contents/{id}`` file to *dest*.
@@ -609,9 +630,10 @@ class WebexClient:
                 async with session.get(
                     url,
                     headers=self._headers(),
-                    proxy=self._proxy,
+                    proxy=self._proxy_for(url),
                     allow_redirects=False,
-                    timeout=aiohttp.ClientTimeout(total=300),
+                    # A silent peer is cut at 60 s; 600 s in all fits a 50 MiB file at ~0.7 Mbit/s.
+                    timeout=aiohttp.ClientTimeout(total=600, sock_connect=60, sock_read=60),
                 ) as resp:
                     if resp.status == 423:
                         delay = _retry_after(resp.headers)
@@ -652,14 +674,36 @@ class WebexClient:
 
     # ── Identity ──
 
-    async def _fetch_me(self) -> None:
-        """Resolve the bot's own identity once (self-message filtering)."""
+    async def _fetch_me(self) -> bool:
+        """Resolve the bot's own identity (self-message filtering, @mention strip).
+
+        False when the lookup failed; :meth:`_ensure_identity` retries it later.
+        """
+        self._identity_tried_at = time.monotonic()
         me = await self._api("GET", "/people/me", None)
-        if isinstance(me, dict):
-            emails = me.get("emails") or []
-            self.bot_email = (emails[0] if emails else "").lower()
-            self.bot_person_id = me.get("id", "")
-            self.bot_name = str(me.get("displayName") or me.get("nickName") or "")
+        if not isinstance(me, dict):
+            return False
+        emails = me.get("emails") or []
+        self.bot_email = (emails[0] if emails else "").lower()
+        self.bot_person_id = me.get("id", "")
+        self.bot_name = str(me.get("displayName") or me.get("nickName") or "")
+        # An empty or unreadable 2xx body names nobody, so it is a failure too.
+        return bool(self.bot_email)
+
+    async def _ensure_identity(self) -> None:
+        """Retry an identity lookup that failed, throttled, before a message is read.
+
+        A connection is served even when the lookup failed, so
+        a lookup that fails for good never keeps the bot offline. Until it lands,
+        group @mentions stay unstripped and self-echoes rely on the person-id and
+        allow-list checks.
+        """
+        if self.bot_email or self._identity_tried_at == float("-inf"):
+            # Known, or never tried yet: the connect is what looks it up first.
+            return
+        if time.monotonic() - self._identity_tried_at < _IDENTITY_RETRY_SECS:
+            return
+        await self._fetch_me()
 
     # ── WebSocket serve loop ──
 
@@ -691,7 +735,10 @@ class WebexClient:
                 reason = "server closed connection immediately"
 
             attempt += 1
-            delay = min(1.0 * (2 ** (attempt - 1)), 60.0)
+            # The exponent is capped before the power is taken: past 1,024 failures
+            # ``2 ** (attempt - 1)`` does not fit a float, and the OverflowError
+            # would end this loop.
+            delay = min(1.0 * (2 ** min(attempt - 1, 16)), 60.0)
             self.last_error = str(reason)[:120]
             self._notify_state(False, self.last_error)
             logger.warning("Webex WS disconnected (%s), reconnect in %.1fs", reason, delay)
@@ -700,8 +747,9 @@ class WebexClient:
     async def _connect_and_serve(self) -> None:
         """Single connection lifecycle: register device, connect, authorize, serve."""
         session = await self._ensure_session()
-        if not self.bot_email:
-            await self._fetch_me()
+        if not self.bot_email and not await self._fetch_me():
+            # Served anyway: the lookup is retried on a later message.
+            logger.warning("Webex: could not resolve the bot's identity; retrying later")
 
         ws_url = await self._get_websocket_url()
         if not ws_url:
@@ -709,7 +757,7 @@ class WebexClient:
 
         # heartbeat= keeps protocol-level ping/pong flowing so a dead
         # connection surfaces as an error instead of hanging silently.
-        async with session.ws_connect(ws_url, proxy=self._proxy, heartbeat=20) as ws:
+        async with session.ws_connect(ws_url, proxy=self._proxy_for(ws_url), heartbeat=20) as ws:
             auth_frame = {
                 "id": str(uuid.uuid4()),
                 "type": "authorization",
@@ -717,14 +765,9 @@ class WebexClient:
             }
             await ws.send_json(auth_frame)
             logger.info("Webex WS connected and authorized")
-            # cast, and deliberately to the UNPARAMETERIZED type: aiohttp makes
-            # ClientWebSocketResponse generic over its autoping flag, so
-            # ``ws_connect`` yields ``[bool]`` while the attribute's bare
-            # annotation resolves to the default ``[Literal[True]]``. Which
-            # parameter it carries is irrelevant here — the socket only ever sends
-            # an ack frame — and the versions differ between the two
-            # Python lanes, so subscripting the annotation would fix one and break
-            # the other.
+            # Cast to the UNPARAMETERIZED type: aiohttp's generic autoping
+            # parameter differs between the two Python lanes' versions, so
+            # subscripting the annotation would fix one lane and break the other.
             self._ws = cast("aiohttp.ClientWebSocketResponse", ws)
             self.ready.set()
             self.last_error = ""
@@ -732,60 +775,51 @@ class WebexClient:
             last_warn = float("-inf")  # rate-limits the unparseable-frame WARNING
             try:
                 async for msg in ws:
-                    if msg.type in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
-                        # Mercury delivers activity events as BINARY frames whose
-                        # payload is UTF-8 encoded JSON; TEXT frames carry the
-                        # same shape. Decode explicitly so a malformed BINARY
-                        # frame hits the same guarded drop path as malformed TEXT.
-                        try:
-                            raw = (
-                                msg.data.decode("utf-8")
-                                if isinstance(msg.data, (bytes, bytearray))
-                                else msg.data
-                            )
-                            frame = json.loads(raw)
-                        except (ValueError, RecursionError):
-                            # ValueError covers JSONDecodeError and
-                            # UnicodeDecodeError (both subclasses) AND the
-                            # plain ValueError json.loads raises for an
-                            # over-long integer literal (int()'s digit limit,
-                            # Python 3.10.7+/3.11+) — well-formed JSON syntax,
-                            # so no JSONDecodeError precedes it. RecursionError:
-                            # json.loads recurses per nesting level, so a
-                            # deeply nested frame is unparseable input, not a
-                            # handler bug. The log is content-free (byte
-                            # length only, never the frame) and rate-limited:
-                            # a peer interleaving non-JSON frames must not
-                            # amplify into WARNING at socket rate, while a
-                            # quiet period re-arms the WARNING so later
-                            # corruption on a long-lived connection surfaces.
-                            size = (
-                                len(msg.data)
-                                if isinstance(msg.data, (bytes, bytearray))
-                                else len(msg.data.encode("utf-8", "replace"))
-                            )
-                            now = _monotonic()
-                            if now - last_warn >= _UNPARSEABLE_WARN_INTERVAL_SECS:
-                                last_warn = now
-                                logger.warning("Webex WS: unparseable frame (%d bytes)", size)
-                            else:
-                                logger.debug("Webex WS: unparseable frame (%d bytes)", size)
-                        else:
-                            # Dispatch OUTSIDE the parse guard: an exception
-                            # raised by the handler (even a JSONDecodeError
-                            # from some nested parse) is a handler bug and
-                            # must keep its traceback, not be misreported as
-                            # an unparseable frame.
-                            try:
-                                self._handle_frame(frame)
-                            except Exception:
-                                logger.exception("Webex WS: frame handler error; dropping frame")
-                    elif msg.type in (
+                    if msg.type in (
                         aiohttp.WSMsgType.CLOSED,
                         aiohttp.WSMsgType.CLOSING,
                         aiohttp.WSMsgType.ERROR,
                     ):
                         break
+                    if msg.type not in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
+                        continue
+                    # Mercury delivers activity events as BINARY frames whose
+                    # payload is UTF-8 encoded JSON; TEXT frames carry the same
+                    # shape. Decode explicitly so a malformed BINARY frame hits
+                    # the same guarded drop path as malformed TEXT.
+                    try:
+                        raw = (
+                            msg.data.decode("utf-8")
+                            if isinstance(msg.data, (bytes, bytearray))
+                            else msg.data
+                        )
+                        frame = json.loads(raw)
+                    except (ValueError, RecursionError):
+                        # ValueError covers JSONDecodeError, UnicodeDecodeError and
+                        # the over-long integer literal (int()'s digit limit);
+                        # RecursionError a deeply nested frame. The log is
+                        # content-free (byte length only) and rate-limited (see
+                        # _UNPARSEABLE_WARN_INTERVAL_SECS).
+                        size = (
+                            len(msg.data)
+                            if isinstance(msg.data, (bytes, bytearray))
+                            else len(msg.data.encode("utf-8", "replace"))
+                        )
+                        now = _monotonic()
+                        if now - last_warn >= _UNPARSEABLE_WARN_INTERVAL_SECS:
+                            last_warn = now
+                            logger.warning("Webex WS: unparseable frame (%d bytes)", size)
+                        else:
+                            logger.debug("Webex WS: unparseable frame (%d bytes)", size)
+                        continue
+                    # Dispatch OUTSIDE the parse guard: an exception raised by the
+                    # handler (even a JSONDecodeError from some nested parse) is a
+                    # handler bug and must keep its traceback, not be misreported
+                    # as an unparseable frame.
+                    try:
+                        self._handle_frame(frame)
+                    except Exception:
+                        logger.exception("Webex WS: frame handler error; dropping frame")
             finally:
                 self._ws = None
 
@@ -806,7 +840,7 @@ class WebexClient:
             async with session.get(
                 _U2C_CATALOG,
                 headers=self._headers(),
-                proxy=self._proxy,
+                proxy=self._proxy_for(_U2C_CATALOG),
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 if resp.status != 200:
@@ -837,7 +871,7 @@ class WebexClient:
                 f"{self._device_base}/devices",
                 json=_DEVICE_PAYLOAD,
                 headers=self._headers(),
-                proxy=self._proxy,
+                proxy=self._proxy_for(self._device_base),
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
                 if resp.status in (200, 201):
@@ -847,7 +881,7 @@ class WebexClient:
             async with session.get(
                 f"{self._device_base}/devices",
                 headers=self._headers(),
-                proxy=self._proxy,
+                proxy=self._proxy_for(self._device_base),
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
                 data = await resp.json(content_type=None)
@@ -920,20 +954,10 @@ class WebexClient:
             if verb == VERB_CARD_ACTION
             else self._hydrate_and_dispatch(public_id)
         )
-        # The dedup mark goes in BEFORE the fetch and the ack goes out AFTER it,
-        # and the two together are what make a message neither lost nor doubled.
-        #
-        # Acking first (the obvious order, since the ack stops redelivery) means a
-        # transient REST failure during hydration silently drops the message for
-        # good: the activity is acknowledged, so Webex never sends it again, and
-        # the dedup mark would refuse it if it did. Marking-but-not-acking is the
-        # inverse: the mark absorbs a redelivery that races the fetch, while the
-        # missing ack leaves Webex free to try again once the fetch has actually
-        # failed and released the id.
-        #
-        # A failure downstream of hydration — the TURN itself — is deliberately
-        # NOT retried. It has already been dispatched, so a redelivery would fold
-        # into the running turn as a steer rather than answering anything.
+        # Dedup mark BEFORE the fetch, ack AFTER it, so a message is neither lost
+        # nor doubled: acking first would drop it for good on a transient fetch
+        # failure, while the mark absorbs a redelivery that races the fetch. A
+        # failed TURN is not retried: a redelivery would fold into it as a steer.
         task = asyncio.create_task(self._ack_after(activity.get("id"), public_id, coro))
         self._handler_tasks.add(task)
         task.add_done_callback(self._handler_tasks.discard)
@@ -965,11 +989,12 @@ class WebexClient:
     def _public_id(self, activity: dict, object_id: str, resource: str) -> str:
         """The public ("Hydra") id for an activity's object.
 
-        The cluster is read from the activity's own ``target.url`` when it has
-        one, because that URL is issued by the org's own conversation service and
-        therefore names the right cluster. Synthesising ``us`` instead is what
-        makes a non-US org silently drop every message: the REST fetch resolves
-        nothing and the failure surfaces as no reply at all.
+        The cluster is decoded from the activity's own target id
+        (``target.globalId``) when it has one, because that id is issued by the
+        org's own conversation service and therefore names the right cluster.
+        Synthesising ``us`` instead is what makes a non-US org silently drop
+        every message: the REST fetch resolves nothing and the failure surfaces
+        as no reply at all.
         """
         if not object_id:
             return ""
@@ -978,8 +1003,9 @@ class WebexClient:
     def _cluster_for(self, activity: dict) -> str:
         """The Hydra cluster to build ids in for this activity.
 
-        Prefers a cluster observed on the wire (learned once per connection from
-        a target id the service issued), then the configured default.
+        Prefers the cluster decoded from this activity's target id, which is also
+        kept for the frames that follow; a frame without one gets the last cluster
+        kept, which starts as ``_DEFAULT_CLUSTER``.
         """
         target = activity.get("target")
         if isinstance(target, dict):
@@ -1022,8 +1048,8 @@ class WebexClient:
         dispatched and a redelivery would fold into it as a steer.
         """
         msg = await self._fetch_for_dispatch(message_id)
-        if msg is None:
-            return
+        # Before the message is read: its @mention strip and self filter need it.
+        await self._ensure_identity()
         try:
             person_id = msg.get("personId", "")
             # Belt-and-braces self filter: the WS actor email can be absent.
@@ -1047,23 +1073,22 @@ class WebexClient:
         except Exception:
             logger.exception("Webex on_message handler raised")
 
-    async def _fetch_for_dispatch(self, message_id: str) -> dict | None:
-        """The message record, or ``None`` when it is genuinely not ours to answer.
+    async def _fetch_for_dispatch(self, message_id: str) -> dict:
+        """The message record; raises :class:`_HydrationFailed` when there is none.
 
-        Separates the two failure kinds the dedup/ack pair depends on: a fetch
-        that ERRORED is retryable and raises, while a fetch that succeeded and
-        returned nothing is a message that does not exist — retrying that forever
-        would be a redelivery loop over a permanent condition.
+        A fetch that errored and one that answered with nothing both raise, so
+        :meth:`_ack_after` leaves either for the service to redeliver.
         """
         try:
             msg = await self.fetch_message(message_id)
         except Exception as exc:
-            raise _HydrationFailed(str(type(exc).__name__)) from exc
+            raise _HydrationFailed(type(exc).__name__) from exc
         if not msg:
             # ``fetch_message`` maps a transport/HTTP error onto None as well, so
             # this is retried too: an empty answer is far more likely a 5xx or a
             # dropped connection than a message id Webex just announced and then
-            # denied. The dedup window bounds how often one id can come back.
+            # denied. Each redelivery of this id fetches again: ``_ack_after``
+            # releases its dedup mark on this failure.
             raise _HydrationFailed("empty message record")
         return msg
 
@@ -1136,8 +1161,15 @@ class WebexClient:
         if cached is not None:
             return cached
         person = await self._api("GET", f"/people/{person_id}", None)
+        if person is None:
+            # A failed lookup (5xx, timeout, rate limit) is not an answer: caching
+            # its "" would refuse every later press by this person until restart.
+            return ""
         emails = (person.get("emails") or []) if isinstance(person, dict) else []
         email = str(emails[0]).lower() if emails else ""
+        if not email:
+            # Nor is a reply that names no email (an unreadable 2xx body included).
+            return ""
         # Bounded: a room's membership is small, but a long-lived gateway seeing
         # many rooms should not accumulate without limit.
         if len(self._person_emails) >= _PERSON_CACHE_MAX:
@@ -1174,6 +1206,10 @@ class WebexClient:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"}
 
+    def _proxy_for(self, url: str) -> str | None:
+        """The forward proxy for *url*, or ``None`` when ``NO_PROXY`` lists its host."""
+        return proxy_for_url(self._proxy, url)
+
     async def _ensure_session(self) -> aiohttp.ClientSession:
         """Return the shared ClientSession, creating it once on demand.
 
@@ -1208,7 +1244,7 @@ class WebexClient:
                     url,
                     json=payload,
                     headers=self._headers(),
-                    proxy=self._proxy,
+                    proxy=self._proxy_for(url),
                     timeout=aiohttp.ClientTimeout(total=timeout),
                 ) as resp:
                     if resp.status == 429 and attempt == 0:
@@ -1218,6 +1254,9 @@ class WebexClient:
                             # Mirrors the header default above, so a malformed value
                             # paces exactly like a missing one. The clamp below is
                             # what bounds the wait either way.
+                            retry_after = 1.0
+                        if not math.isfinite(retry_after):
+                            # NaN survives the clamp and would sleep forever.
                             retry_after = 1.0
                         await asyncio.sleep(min(max(retry_after, 0.5), 10.0))
                         continue
@@ -1239,11 +1278,56 @@ class WebexClient:
         return None
 
 
+def _disposition_filename(disposition: str) -> str:
+    """The file name a ``Content-Disposition`` value carries, or ``""``.
+
+    Parsed as header parameters, so a quoted name ends at its closing quote and
+    a later parameter (``; size=123``) is not read into it. The RFC 5987
+    ``filename*`` form is decoded in its charset and wins over a plain
+    ``filename`` when both are sent, as RFC 6266 asks; an empty extended form
+    falls back to the plain one. Percent-decoding can produce control characters
+    a raw header never carries, so they are dropped and a name stays one line.
+    """
+    if not disposition:
+        return ""
+    msg = Message()
+    msg["Content-Disposition"] = disposition
+    plain = extended = ""
+    for key, value in msg.get_params(header="content-disposition", failobj=[]):
+        if key.lower() != "filename":
+            continue
+        if isinstance(value, tuple):
+            extended = extended or _printable(collapse_rfc2231_value(value, errors="replace"))
+        else:
+            plain = plain or _printable(str(value))
+    return extended or plain
+
+
+def _printable(name: str) -> str:
+    """*name* without control characters or line and paragraph separators.
+
+    Only those can break a name across lines; every space character, a
+    non-breaking one included, is part of the name and stays.
+    """
+    return "".join(ch for ch in name if unicodedata.category(ch) not in _NAME_BREAKING).strip()
+
+
+#: Unicode categories dropped from a decoded file name: controls (CR, LF, NUL
+#: ...), line separators and paragraph separators.
+_NAME_BREAKING = frozenset({"Cc", "Zl", "Zp"})
+
+
 def _retry_after(headers: Any) -> float:
-    """The scan retry delay, clamped. A missing header must not mean zero."""
+    """The scan retry delay, clamped. A missing header must not mean zero.
+
+    A non-finite value counts as missing: NaN survives the clamp and would
+    make ``asyncio.sleep`` wait forever.
+    """
     try:
         value = float(headers.get("Retry-After") or _RETRY_AFTER_MIN_S)
     except (TypeError, ValueError):
+        value = _RETRY_AFTER_MIN_S
+    if not math.isfinite(value):
         value = _RETRY_AFTER_MIN_S
     return min(max(value, _RETRY_AFTER_MIN_S), _RETRY_AFTER_MAX_S)
 
@@ -1251,13 +1335,10 @@ def _retry_after(headers: Any) -> float:
 async def _write_stream(resp: Any, dest: str) -> None:
     """Stream a response body to *dest* without holding it in memory.
 
-    Every filesystem touch here is a blocking syscall, so all three run in a
-    worker thread — the OPEN and the CLOSE as much as the writes. The gateway
-    shares one event loop with every other conversation and the liveness
-    heartbeat: a 100 MB write on it would stall all of them, and on a
-    network-backed or FUSE temp directory an open or a close (which flushes)
-    stalls just as long for the same reason. Off-loading only the middle of the
-    three leaves the cheapest-looking calls holding the loop.
+    The open, the writes and the close all run in a worker thread: the gateway
+    shares one event loop with every conversation and the liveness heartbeat, and
+    on a network-backed or FUSE temp directory an open or a flushing close stalls
+    as long as a large write.
     """
     handle = await asyncio.to_thread(open, dest, "wb")
     try:
@@ -1268,9 +1349,5 @@ async def _write_stream(resp: Any, dest: str) -> None:
 
 
 def _resolve_proxy() -> str | None:
-    """Resolve an outbound proxy from the environment, if set."""
-    for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
-        val = os.environ.get(var)
-        if val:
-            return val
-    return None
+    """Resolve an outbound proxy from the environment, then the OS proxy settings."""
+    return env_or_system_proxy()

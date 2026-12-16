@@ -2,18 +2,26 @@ import { useState, useCallback, useMemo, type RefObject } from 'react'
 import type { CrewmateIdentity } from '../pages/chat/CrewmateMessage'
 import { queuedSendStash } from '../hooks/useQueuedMessageActions'
 import { store, type AppDispatch, type RootState } from '../store'
-import { capturePendingAskId, confirmOptimisticSend, markSendUnconfirmed, resolveOptimisticSteer, selectSendAccepted, selectSendConfirmed, appendSlotMessage, pendingQuestionFor } from '../store/chatSlice'
+import { capturePendingAskId, confirmOptimisticSend, markSendUnconfirmed, recordSendAttempt, resolveOptimisticSteer, selectSendAccepted, selectSendConfirmed, selectSlotRunEpoch, appendSlotMessage, pendingQuestionFor } from '../store/chatSlice'
+import { warnDeliveryUnconfirmed } from '../utils/deliveryWarning'
+import { forgetSendRecovery, markSendRecoveryResent } from '../utils/sendRecoveryStore'
+import { announceIfRemovedSendDelivered, type RecoveredSends } from './useDeliveryWarningStrip'
 import { readPaneDraft, writePaneDraft } from '../utils/chatPaneDrafts'
-import { expandAll as expandPasteTokens } from '../utils/pasteTokens'
-import { sendTurn, mintSendId, type SendReceiptStatus } from '../chat-core/transport/sendTurn'
+import { expandAll as expandPasteTokens, carryPastes, type PasteBlock } from '../utils/pasteTokens'
+import { prependQuote, readMessageQuote, type MessageQuote } from '../chat-core/composer/messageQuote'
+import { mergeRecoveredDraft } from '../utils/chatDrafts'
+import { sanitizePasteBlocks } from '../utils/chatPasteDrafts'
+import { holdForStop, sendTurn, mintSendId, type SendReceiptStatus } from '../chat-core/transport/sendTurn'
 import { applySteerReceipt } from '../chat-core/transport/steerReceipt'
 import { useMessageQuote } from '../chat-core/composer/useMessageQuote'
 import { buildOutgoingTurn, isEmptyTurn } from '../chat-core/composer/outgoingTurn'
 import { storeSentPastes } from '../chat-core/composer/composerPastes'
+import { PANE_DICTATION_SCOPE, clearDictated, markDictated, noteDictatedSend, takeDictated, wantsDictationNote } from '../chat-core/composer/dictationProvenance'
 import { revealComposer } from '../pages/chat/composerFocus'
 import { drainPendingChunks } from '../lib/pendingChunkDrain'
 import { agentSwitchTarget, interceptSlashCommand, isInterceptedSlashCommand, isSideCommand } from '../pages/chat/ChatInput'
 import { extractKnowledgeQuery } from '../pages/chat/useKnowledgeFetch'
+import { loadChatConfig } from '../pages/chat/ChatSettings'
 import { resolveAskAfterSend } from '../lib/resolveAskAfterSend'
 import type { ComposerHandle } from '../chat-core/composer/Composer'
 import { isComposerSendHeld } from '../utils/composerSendHolds'
@@ -30,14 +38,74 @@ import type { useChatPaneDraft } from './useChatPaneDraft'
  * was typed into, through the draft's `restoreIntoComposer`.
  */
 
-/** Client-only commands the pane never runs: it has no knowledge picker. */
-const PANE_REFUSED_COMMANDS: readonly string[] = ['/kb']
+/** Client-only commands the pane never runs: it has no knowledge picker, and
+ *  `/fork` opens its fork in the main chat. */
+const PANE_REFUSED_COMMANDS: readonly string[] = ['/kb', '/fork']
 
 /** Delay before the post-send bottom pin, so the optimistic bubble's commit has
  *  landed in the tail window the pin mounts (ChatPage uses the same figure). */
 const SCROLL_AFTER_RENDER_MS = 100
 
-export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRef, busy, running, paneSlot, scrollToBottom, openSideChat, agentLocked, paneAgentName, pendingQuestion, markCrewmateSent }: {
+/** What a pane send consumed, in the shape the pane's `restoreIntoComposer` puts back. A crewmate
+ *  pane raises none: its transcript draws messages only, so the notice that a removed send was
+ *  delivered after all could never reach the user there. */
+/** What an option send came to, in ChatPage.send's delivery classes. */
+export type PaneSendOutcome = 'sent' | 'refused' | 'indeterminate'
+
+/**
+ * Classify one doSend receipt. `landed`: an echo or queue custody already
+ * proved this send reached the server. A refusal did not go out. A lost answer
+ * (the fetch failed, or the deadline passed) may still be running, so a retry
+ * could start it twice. Anything accepted, `unknown` included (a 2xx whose body
+ * did not parse), counts as sent, as ChatPage.send counts it.
+ */
+function paneSendOutcome(status: SendReceiptStatus, landed: boolean): PaneSendOutcome {
+  if (landed) return 'sent'
+  if (status === 'refused') return 'refused'
+  if (status === 'transport-error' || status === 'response-late') return 'indeterminate'
+  return 'sent'
+}
+
+export interface PaneSentRestore {
+  text: string
+  files: string[]
+  pastes: PasteBlock[]
+  quote: MessageQuote | null
+  /** The text held dictated words (`dictationProvenance`), so the restore puts
+   *  the mark back and the re-send adds the note once. */
+  dictated?: boolean
+}
+
+/** A recovered hand-back keeps its quote in the text, which a park stores; the stage is never saved. */
+export const paneRestoreText = (sent: PaneSentRestore, recoverInto: (t: string, q: MessageQuote | null, live?: boolean) => string, live: boolean, recovered?: RecoveredSends) => recoverInto(sent.text, sent.quote, live && !recovered?.ids.length)
+
+/** Two pane sends' payloads as one, so a single restore puts both back. The stage holds one
+ *  quote, so a second goes into its own text. */
+export function mergePaneSends(earlier: PaneSentRestore, later: PaneSentRestore): PaneSentRestore {
+  const laterText = earlier.quote && later.quote ? prependQuote(later.text, later.quote) : later.text
+  const carried = carryPastes(laterText, later.pastes, earlier.pastes)
+  return {
+    text: mergeRecoveredDraft(earlier.text, carried.text),
+    files: [...new Set([...earlier.files, ...later.files])],
+    pastes: carried.pastes,
+    quote: earlier.quote ?? later.quote,
+    ...(earlier.dictated || later.dictated ? { dictated: true } : {}),
+  }
+}
+
+/** A persisted pane payload, or `null` when `isEmptyTurn` would refuse it. The quote comes back
+ *  inside the text, because the stage is not parked with the pane's draft. */
+export function parsePaneSent(v: unknown): PaneSentRestore | null {
+  if (!v || typeof v !== 'object') return null
+  const r = v as Record<string, unknown>
+  if (typeof r.text !== 'string') return null
+  const files = Array.isArray(r.files) ? r.files.filter((f): f is string => typeof f === 'string') : []
+  const quote = readMessageQuote({ quote: r.quote })
+  if (!r.text.trim() && !files.length && !quote) return null
+  return { text: quote ? prependQuote(r.text, quote) : r.text, files, pastes: sanitizePasteBlocks(r.pastes) ?? [], quote: null, ...(r.dictated === true ? { dictated: true } : {}) }
+}
+
+export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRef, busy, running, paneSlot, scrollToBottom, openSideChat, agentLocked, paneAgentName, pendingQuestion, markCrewmateSent, announceSent }: {
   slotKey: string
   crewmate?: CrewmateIdentity
   dispatch: AppDispatch
@@ -52,8 +120,11 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
   paneAgentName: string
   pendingQuestion: ReturnType<typeof pendingQuestionFor>
   markCrewmateSent: (sendId: string) => void
+  /** Speaks the sent message through the transcript's live region (`useTranscriptAnnouncement`). */
+  announceSent?: (markdown: string) => void
 }) {
-  const { input, setInput, pendingFiles, setPendingFiles, pasteBlocks, setPasteBlocks, readPastes, slotKeyRef, inputRef, mountedRef, restoreIntoComposer } = draft
+  const { input, setInput, pendingFiles, setPendingFiles, pasteBlocks, setPasteBlocks, readPastes, slotKeyRef, inputRef, mountedRef, restoreIntoComposer, takeRecovered } = draft
+  const project = paneSlot?.project
   // In-pane report of a client-only slash command that did not run, keyed by
   // the slot it was typed in so a rebind does not carry it to another thread.
   const [slashError, setSlashError] = useState<{ slot: string; message: string; elsewhere?: boolean } | null>(null)
@@ -99,8 +170,9 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
   // `/onboarding`) and the knowledge-fetch prefixes (`/kb`, `@kb`): the same
   // matchers and the same `interceptSlashCommand` ChatPage.send runs, so the
   // pane never posts them to the agent as text. The pane has no knowledge
-  // picker, and a host may give it no Side Chat (`openSideChat` omitted);
-  // those commands are refused here with the composer kept. Returns true when
+  // picker, `/fork` opens its fork in the main chat, and a host may give it no
+  // Side Chat (`openSideChat` omitted); those commands are refused here with
+  // the composer kept. Returns true when
   // the composer text was a command (handled or refused), so the caller must
   // not send it.
   // Commands the pane refuses (see interceptPaneSlash), kept out of its menu
@@ -125,8 +197,8 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
       setSlashError({ slot: sentSlot, message: i18nT('pages.chatPage.agent_locked_command', { agent: paneAgentName }) })
       return true
     }
-    if (knowledge || (isSideCommand(raw) && !openSideChat)) {
-      const command = raw.split(/\s/, 1)[0]
+    const command = raw.split(/\s/, 1)[0]
+    if (knowledge || PANE_REFUSED_COMMANDS.includes(command) || (isSideCommand(raw) && !openSideChat)) {
       setSlashError({ slot: sentSlot, message: i18nT('pages.chatPage.command_not_available_here', { command }), elsewhere: true })
       return true
     }
@@ -146,7 +218,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
         const fallback = res.stage === 'agent' ? 'pages.chatPage.agent_command_not_run' : 'pages.chatPage.side_command_not_run'
         const message = res.error || i18nT(fallback)
         // Off screen (the pane was rebound or is gone): the refusal goes to
-        // the sending slot's transcript, as reportUploadFailure does.
+        // the sending slot's transcript.
         if (live) setSlashError({ slot: sentSlot, message })
         else dispatch(appendSlotMessage({ slot: sentSlot, message: { role: 'error', content: message, cls: '' } }))
         return
@@ -157,6 +229,9 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
         if (inputRef.current.trim() === raw && readPastes() === blocks) {
           setInput('')
           setPasteBlocks([])
+          // The command took the composer's words, dictated or not, so the
+          // next message starts unmarked.
+          clearDictated(sentSlot, PANE_DICTATION_SCOPE)
         }
         return
       }
@@ -164,12 +239,15 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
       // slot's draft. Drop it there, or coming back would offer to run it
       // again. Parked files are not the command and stay.
       const parked = readPaneDraft(sentSlot)
-      if (parked.text.trim() === raw) writePaneDraft(sentSlot, { text: '', files: parked.files, pastes: [] })
+      if (parked.text.trim() === raw) {
+        writePaneDraft(sentSlot, { text: '', files: parked.files, pastes: [] })
+        clearDictated(sentSlot, PANE_DICTATION_SCOPE)
+      }
     })
     return true
   }, [input, slotKey, openSideChat, agentLocked, paneAgentName, readPastes, setPasteBlocks, dispatch, composerRef, mountedRef, slotKeyRef, inputRef, setInput])
 
-  const doSend = useCallback((optionText?: string, steerNow?: boolean) => {
+  const doSend = useCallback((optionText?: string, steerNow?: boolean | 'auto', onOutcome?: (outcome: PaneSendOutcome) => void, ownFiles: readonly string[] = [], queueOnly = false) => {
     // `optionText` mirrors ChatPage.send's first parameter: the follow-up
     // bar's direct-send gesture (double-click / split button) hands the option
     // label here so it bypasses the setInput race, superseding any composer
@@ -180,6 +258,15 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // parent turn already ended, so there is no live turn to inject into). It
     // asks the server to skip the hold that parks a message behind them and
     // start a real turn instead of queueing. Same `/api/chat` flag as a steer.
+    //
+    // `onOutcome` hears once what an option send came to (a discussion card
+    // shows it), in ChatPage.send's delivery classes: see `paneSendOutcome`.
+    //
+    // `ownFiles`: an option send's own uploaded files (a discussion card's
+    // pictures). Only these go with it, never the composer's staged files.
+    //
+    // `queueOnly` (the MCP sign-in notice's button): the send must start its
+    // own turn, so a crewmate chat leaves out `responsive`, which steers first.
     const text = (optionText || input).trim()
     // A staged quote alone is a sendable message. An option pill's send is its
     // own text and leaves the stage untouched, as it leaves files and pastes.
@@ -199,7 +286,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // quote stays staged for the real one.
     if (!optionText && interceptPaneSlash()) return
     const sentQuote = optionText ? null : consumeQuote('').quote
-    if (isEmptyTurn({ text, files: pendingFiles, quote: sentQuote })) return
+    if (isEmptyTurn({ text, files: pendingFiles, quote: sentQuote })) { onOutcome?.('refused'); return }
     // A send while STREAMING dictation is live ends the dictation, before the
     // composer is read and cleared (see useComposerVoice.disarmForSend).
     composerRef.current?.voice()?.disarmForSend()
@@ -217,8 +304,9 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // gate: no send-without-clear (duplicate) and no clear-without-send (silent
     // loss). Consuming the draft or attachments here would wipe text the user
     // never sent and attach files to a message they never composed.
-    const files = optionText ? [] : pendingFiles
+    const files = optionText ? [...ownFiles] : pendingFiles
     const blocks = optionText ? [] : pasteBlocks
+    let recovered = optionText ? undefined : takeRecovered(), replaced = false
     if (!optionText) {
       setInput('')
       setPendingFiles([])
@@ -230,20 +318,24 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // the ORDERED non-image list on `meta.files` (the agent's image extraction
     // matches absolute paths in the PROMPT TEXT, and the bubble renders images
     // only from their markdown); folder tokens as `[attached_dir N]`
-    // markers with `meta.dirs` (the pane has no project context, so tokens are
-    // absolute and serialize as-is); the live paste tokens expanded on the wire
-    // while the bubble keeps them plus `meta.pastes`, and the side table
+    // markers with `meta.dirs`, a picked `@rel/` resolved against the slot's
+    // project the way the picker inserted it; the live paste tokens expanded
+    // on the wire while the bubble keeps them plus `meta.pastes`, and the side table
     // re-collapses the server's expanded echo to that chip on history load; the
     // quoted message opening both texts.
-    const turn = buildOutgoingTurn({ text, files, pastes: blocks, quote: sentQuote }, 'send')
+    // Whether the composer text held dictated words; only a composer send takes
+    // it, and a restore below puts it back.
+    const wasDictated = !optionText && takeDictated(slotKey, PANE_DICTATION_SCOPE)
+    const turn = buildOutgoingTurn({ text, files, pastes: blocks, quote: sentQuote, project, dictationNote: wantsDictationNote(wasDictated) }, 'send')
     const { wire: llm, bubble: displayTxt, pastes: bubblePastes } = turn
-    storeSentPastes(turn.storedPaste)
     // sendId correlation (same contract as ChatPage): the wire text differs
     // from the bubble text whenever a folder token serialized, so the store's
     // content-equality fallback can never reconcile the server echo against
     // the optimistic bubble — without this id the echo appends a SECOND user
     // bubble carrying the raw marker.
     const sendId = mintSendId()
+    if (wasDictated) noteDictatedSend(sendId)
+    storeSentPastes(turn.storedPaste, sendId)
     // A crewmate send always appears immediately and stays one bubble: a real
     // queued receipt keeps it, and the queue entry takes its place in the
     // thread. Ordinary Sessions keep their busy-send bubble policy and
@@ -259,7 +351,13 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
         slot: slotKey,
         message: { role: 'user', content: displayTxt, cls: 'msg msg-u', ts: new Date().toISOString(), meta: { ...meta, ...(crewmate ? { responsiveSend: true } : {}) } },
       }))
+      // Same record as ChatPage's send: ↑ can recall it if the bubble is lost.
+      dispatch(recordSendAttempt({ slot: slotKey, text: displayTxt, sendId, pastes: bubblePastes }))
     }
+    // Spoken at the send, as on ChatPage: a user row at the tail is also what a
+    // still-running session looks like on first load.
+    announceSent?.(displayTxt)
+    const sendEpoch = selectSlotRunEpoch(store.getState(), slotKey)
     // Sending is explicit intent to be at the end, so the pane force-pins the
     // transcript exactly as ChatPage does after its own optimistic append: the
     // reader lands on the bubble they just sent, and follow is re-armed for the
@@ -268,7 +366,8 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // a crewmate DM sent from mid-history streamed its answer below the fold.
     // Through the virtualizer's own handle, not a raw scrollTop write, so the
     // follow guard accounts for the move (followPolicy's write invariant).
-    setTimeout(scrollToBottom, SCROLL_AFTER_RENDER_MS)
+    // Settings -> Chat can turn the send-time jump off (#25754).
+    if (loadChatConfig().scrollOnSend) setTimeout(scrollToBottom, SCROLL_AFTER_RENDER_MS)
     // A failed send has to say so on the pane it was typed into. This path
     // reported nothing at all: the composer had already cleared and a rejected
     // fetch was swallowed by `.catch(() => undefined)`, so an undelivered
@@ -284,7 +383,19 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // `response-late` proves no refusal either; restoring either one here could
     // invite a retry that duplicates a turn already in flight, side effects
     // included, so the optimistic composer row stays pending.
-    void sendTurn({ message: llm, slot: slotKey, meta, ...(crewmate ? { responsive: true } : steerNow ? { steer: true } : {}) }).then((receipt) => {
+    //
+    // The returned verdict is what ChatInput's prompt stash reads: only
+    // `dispatched` / `queued` or a correlated echo of this send prove the
+    // server holds the message, so only they let a restored draft's stash
+    // entry go. This pane's recovery lives in component state, so a refusal
+    // or an unconfirmed send must leave that entry stored for a reload to find.
+    if (recovered?.ids.length) markSendRecoveryResent(slotKey, recovered.ids, sendId)
+    return sendTurn({ message: llm, slot: slotKey, meta, ...(crewmate && !queueOnly ? { responsive: true } : steerNow ? { steer: steerNow } : {}), stopHold: !running && !paneSlot?.running ? holdForStop(slotKey) : undefined }).then((receipt) => {
+      // Read before the rulings below settle the bubble: an echo that already
+      // proved this send landed outranks a lost or refused answer.
+      onOutcome?.(paneSendOutcome(receipt.status, selectSendConfirmed(store.getState(), slotKey, sendId) || (!!crewmate && selectSendAccepted(store.getState(), slotKey, sendId))))
+      const delivered = receipt.status === 'dispatched' || receipt.status === 'queued'
+        || selectSendConfirmed(store.getState(), slotKey, sendId)
       // Receipt policy, owned once in chat-core (issue #9457). This is the
       // PARTIAL copy: doSend is a full send, not only a steer, so the rulings
       // applySteerReceipt owns (echo short-circuit, refused/response-late/
@@ -311,9 +422,10 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
         restore: (status) => {
           if (optionText) return
           if (status === 'response-late' && bubbleMinted) return
+          if (wasDictated) markDictated(slotKey, PANE_DICTATION_SCOPE)
           // The quote: back on the stage when this pane is still live and the
           // stage is free, else in the restored text (a rebound pane parks it).
-          restoreIntoComposer(recoverQuoteInto(text, sentQuote, mountedRef.current && slotKey === slotKeyRef.current), files, bubblePastes, slotKey)
+          restoreIntoComposer(recoverQuoteInto(text, sentQuote, mountedRef.current && slotKey === slotKeyRef.current), files, bubblePastes, slotKey, recovered); recovered = undefined
         },
         // Report ONLY -- the error row. The restore is `restore`'s job above;
         // handing the payload back here too would restore a `refused` twice.
@@ -326,7 +438,8 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
         warnUnconfirmed: () => {
           if (bubbleMinted) {
             dispatch(markSendUnconfirmed({ slot: slotKey, sendId }))
-            dispatch(appendSlotMessage({ slot: slotKey, message: { role: 'notice', content: '\u26A0\uFE0F ' + i18nT('pages.chatPage.delivery_unconfirmed_pending'), cls: '' } }))
+            if (!crewmate) replaced = warnDeliveryUnconfirmed<PaneSentRestore>(slotKey, { sendId, surface: 'pane', epoch: sendEpoch, sent: { text, files, pastes: bubblePastes, quote: sentQuote, ...(wasDictated ? { dictated: true } : {}) } })
+            dispatch(appendSlotMessage({ slot: slotKey, message: { role: 'notice', content: '\u26A0\uFE0F ' + i18nT(crewmate ? 'pages.chatPage.delivery_unconfirmed_resend_manually' : 'pages.chatPage.delivery_unconfirmed_pending'), cls: '', meta: { deliveryNoticeFor: sendId } } }))
           } else if (!optionText) {
             dispatch(appendSlotMessage({ slot: slotKey, message: { role: 'notice', content: '\u26A0\uFE0F ' + i18nT('pages.chatPage.delivery_unconfirmed'), cls: '' } }))
           }
@@ -355,6 +468,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
             sendId,
             mid: typeof receipt.body.mid === 'string' ? receipt.body.mid : undefined,
           }))
+          announceIfRemovedSendDelivered(dispatch, slotKey, sendId)
         },
         // The receipt names the queue entry this send became: bind the pre-send
         // composer state to it so cancelling that card restores the TYPED text
@@ -366,16 +480,19 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
         // conservative shape ChatPage's cancel restores through), so the token
         // string alone would be a dead chip that sends literally on retry —
         // the pasted text itself is the lossless form of what the user put in.
-        stashDemoted: (queueId) => { if (!optionText) queuedSendStash.set(queueId, { raw: bubblePastes.length ? expandPasteTokens(text, bubblePastes) : text, files, sent: llm, ...(sentQuote ? { quote: sentQuote } : {}) }) },
+        stashDemoted: (queueId) => { if (!optionText) queuedSendStash.set(queueId, { raw: bubblePastes.length ? expandPasteTokens(text, bubblePastes) : text, files, sent: llm, ...(sentQuote ? { quote: sentQuote } : {}), ...(wasDictated ? { dictated: true } : {}) }) },
       })
+      // The records this send carried away retire once the server is proved to hold the text, a replacement record is durably stored in their place, or an `unknown` answer accepted it with no restore and no new record (the page send retires there too): a refused write leaves them the only copy.
+      if (delivered || replaced || receipt.status === 'unknown') for (const id of recovered?.ids ?? []) forgetSendRecovery(slotKey, id)
       // -- doSend's send-machinery tail (not steer-receipt policy) --
       // Blocking ask resolution, owned by doSend and run on every accepted
       // receipt. Guarded independently of the rulings above so a `steered` or
       // `queued` receipt still settles the ask correctly.
-      if (!askAtSend) return
+      if (!askAtSend) return delivered
       void resolveAskAfterSend(receipt.body, askAtSend, dispatch, slotKey)
+      return delivered
     })
-  }, [input, pendingFiles, pasteBlocks, setPasteBlocks, busy, crewmate, slotKey, dispatch, restoreIntoComposer, reportSendFailure, scrollToBottom, consumeQuote, recoverQuoteInto, interceptPaneSlash, markCrewmateSent, composerRef, mountedRef, slotKeyRef, setInput, setPendingFiles])
+  }, [input, pendingFiles, pasteBlocks, setPasteBlocks, busy, running, paneSlot?.running, crewmate, slotKey, project, dispatch, restoreIntoComposer, reportSendFailure, scrollToBottom, consumeQuote, recoverQuoteInto, interceptPaneSlash, markCrewmateSent, announceSent, composerRef, mountedRef, slotKeyRef, setInput, setPendingFiles, takeRecovered])
 
   // Mid-turn steer: inject the composer content into the RUNNING turn instead
   // of queueing behind it. The pane's counterpart to ChatPage.steer, on the
@@ -407,7 +524,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // showed only when the server echoed it. A stale flag
     // is safe: the server finds no turn, dispatches one, and the receipt's
     // `turn` ruling demotes the steer bubble to a plain row.
-    if (!running && !paneSlot?.running) { doSend(undefined, true); return }
+    if (!running && !paneSlot?.running) return doSend(undefined, true)
     // A command typed mid-turn is still a command, never steered in as text
     // (ChatPage's steer gates on the same matcher).
     if (interceptPaneSlash()) return
@@ -428,9 +545,11 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // The text-only steer turn: files inlined, the live paste tokens expanded
     // (ChatPage's steer shows the expanded text in its bubble too, so this one
     // does), the quote opening the text.
-    const turn = buildOutgoingTurn({ text: raw, files, pastes: pasteBlocks, quote: sentQuote }, 'steer')
+    const wasDictated = takeDictated(slotKey, PANE_DICTATION_SCOPE)
+    const turn = buildOutgoingTurn({ text: raw, files, pastes: pasteBlocks, quote: sentQuote, dictationNote: wantsDictationNote(wasDictated) }, 'steer')
     const { wire: txt, pastes: steerPastes } = turn
     const sendId = mintSendId()
+    if (wasDictated) noteDictatedSend(sendId)
     // `meta.files` is the ORDERED non-image list the `[attached_file N]`
     // tokens index into: the transcript chip resolves marker N to
     // files[N-1]. Without it the renderer falls back to a whitespace-bounded
@@ -446,8 +565,10 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
       slot: slotKey,
       message: { role: 'user', content: txt, cls: 'msg msg-u', ts: new Date().toISOString(), meta: { steer: true, optimistic: true, ...steerMeta } },
     }))
+    announceSent?.(txt)
     // Cleared HERE (not in ChatInput) so text, attachments and paste blocks
     // clear atomically.
+    let recovered: RecoveredSends | undefined = takeRecovered()
     setInput('')
     setPendingFiles([])
     setPasteBlocks([])
@@ -455,7 +576,9 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // (`decisions/points/message_steer.py`); the receipt policy below is unchanged,
     // because a decided send still comes back as a steer's `dispatched` or a
     // queue's `queued`.
-    void sendTurn({ message: txt, slot: slotKey, steer: opts?.auto === true ? 'auto' : true, meta: steerMeta }).then((receipt) => {
+    // The verdict is the prompt stash's delivery signal, as in doSend.
+    if (recovered?.ids.length) markSendRecoveryResent(slotKey, recovered.ids, sendId)
+    return sendTurn({ message: txt, slot: slotKey, steer: opts?.auto === true ? 'auto' : true, meta: steerMeta }).then((receipt) => {
       // Receipt policy, owned once in chat-core (issue #9457) -- the same
       // rulings as ChatPage's steerMutation. applySteerReceipt decides WHICH
       // ruling; the adapter below is this pane's HOW.
@@ -467,7 +590,10 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
         sendAccepted: () => !!crewmate && selectSendAccepted(store.getState(), slotKey, sendId),
         // refused / response-late hand the payload back into this pane's
         // composer (raw text + files), addressed to the slot it was typed into.
-        restore: () => restoreIntoComposer(recoverQuoteInto(raw, sentQuote, mountedRef.current && slotKey === slotKeyRef.current), files, steerPastes, slotKey),
+        restore: () => {
+          if (wasDictated) markDictated(slotKey, PANE_DICTATION_SCOPE)
+          restoreIntoComposer(recoverQuoteInto(raw, sentQuote, mountedRef.current && slotKey === slotKeyRef.current), files, steerPastes, slotKey, recovered); recovered = undefined
+        },
         reportFailure: (reason, status) => reportSendFailure(reason, status),
         // \u26A0 is NoticeCard's warn-tone selector (parseNotice).
         warnUnconfirmed: () => dispatch(appendSlotMessage({ slot: slotKey, message: { role: 'notice', content: '\u26A0\uFE0F ' + i18nT('pages.chatPage.delivery_unconfirmed'), cls: '' } })),
@@ -482,14 +608,16 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
         // chip gone (#560).
         // Expanded for the same reason as doSend's stash: no blocks travel
         // with the card, so the token alone would restore as a dead chip.
-        stashDemoted: (queueId) => queuedSendStash.set(queueId, { raw: steerPastes.length ? expandPasteTokens(raw, steerPastes) : raw, files, sent: txt, ...(sentQuote ? { quote: sentQuote } : {}) }),
+        stashDemoted: (queueId) => queuedSendStash.set(queueId, { raw: steerPastes.length ? expandPasteTokens(raw, steerPastes) : raw, files, sent: txt, ...(sentQuote ? { quote: sentQuote } : {}), ...(wasDictated ? { dictated: true } : {}) }),
       })
+      const landed = receipt.status === 'dispatched' || receipt.status === 'queued' || selectSendConfirmed(store.getState(), slotKey, sendId)
+      // A steer parks no replacement record, so the records it carried away retire on proof the server holds the text, or on an `unknown` answer, which accepted it and restores nothing.
+      if (landed || receipt.status === 'unknown') for (const id of recovered?.ids ?? []) forgetSendRecovery(slotKey, id)
       // Release a blocking card only once the gateway accepted the steer, so the agent is told to read a message that arrived.
-      if (askAtSteer && (receipt.status === 'dispatched' || receipt.status === 'queued')) {
-        void resolveAskAfterSend(receipt.body, askAtSteer, dispatch, slotKey)
-      }
+      if (askAtSteer && (receipt.status === 'dispatched' || receipt.status === 'queued')) void resolveAskAfterSend(receipt.body, askAtSteer, dispatch, slotKey)
+      return landed
     })
-  }, [running, paneSlot?.running, doSend, input, pendingFiles, pasteBlocks, setPasteBlocks, slotKey, dispatch, reportSendFailure, restoreIntoComposer, consumeQuote, recoverQuoteInto, interceptPaneSlash, crewmate, composerRef, mountedRef, slotKeyRef, setInput, setPendingFiles])
+  }, [running, paneSlot?.running, doSend, input, pendingFiles, pasteBlocks, setPasteBlocks, slotKey, dispatch, reportSendFailure, restoreIntoComposer, consumeQuote, recoverQuoteInto, interceptPaneSlash, crewmate, composerRef, mountedRef, slotKeyRef, setInput, setPendingFiles, announceSent, takeRecovered])
 
   // The pending-question card's one-click answer (`PendingQuestionCard.onDirectSend`).
     /* No-ask_id card: the card IS the interaction, answered in one click.
@@ -557,6 +685,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     if (steerLive || crewmate) drainPendingChunks()
     if (crewmate) markCrewmateSent(sendId)
     dispatch(appendSlotMessage({ slot: slotKey, message: { role: 'user', content: text, cls: 'msg msg-u', ts: new Date().toISOString(), meta: { ...(steerLive ? { steer: true } : {}), ...(crewmate ? { responsiveSend: true } : {}), optimistic: true, sendId } } }))
+    announceSent?.(text)
     void sendTurn({ message: text, slot: slotKey, meta: { sendId }, ...(crewmate ? { responsive: true } : {}), ...(steerLive ? { steer: true } : {}) }).then((receipt) => {
       applySteerReceipt(receipt, {
         // A confirmed echo is stronger evidence than a missing/late HTTP

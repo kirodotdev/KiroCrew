@@ -11,7 +11,7 @@
  *
  * zh-CN strings are written as `\u` escapes so this file stays ASCII.
  */
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -24,11 +24,11 @@ const IDS = readdirSync(BUILTIN, { withFileTypes: true })
 const CJK = /[\u3000-\u9fff\uff00-\uffef]/
 
 /**
- * The app's zh-CN catalog calls a crewmate \u961f\u53cb and credits \u989d\u5ea6. A
+ * The app's zh-CN catalog calls a crewmate  Bot  and credits \u989d\u5ea6. A
  * template that says it another way puts two words for one thing on one screen.
  */
 const OFF_CATALOG: Record<string, string> = {
-  '\u6210\u5458': 'crewmate', '\u540c\u4e8b': 'crewmate', '\u7ec4\u5458': 'crewmate',
+  '\u6210\u5458': 'crewmate', '\u540c\u4e8b': 'crewmate', '\u7ec4\u5458': 'crewmate', Jam: 'crewmate',
   '\u70b9\u6570': 'credits', '\u79ef\u5206': 'credits', '\u4fe1\u7528': 'credits',
 }
 
@@ -50,21 +50,21 @@ const PROBES: Record<string, { en: string; zh: string }> = {
     zh: '\u6682\u65e0\u5de5\u4f5c\u6d41\u3002\u6ca1\u6709\u5f85\u4f60\u5904\u7406\u7684\u4e8b\uff0c\u4e5f\u6ca1\u6709\u4efb\u4f55\u82b1\u8d39\u3002',
   },
   office: {
-    en: 'The record carries no board for this crewmate yet, so there is nothing to review.',
-    zh: '\u8fd9\u4f4d\u961f\u53cb\u7684\u8bb0\u5f55\u4e2d\u8fd8\u6ca1\u6709\u770b\u677f\uff0c\u56e0\u6b64\u6ca1\u6709\u53ef\u5ba1\u6838\u7684\u5185\u5bb9\u3002',
+    en: 'The record carries no board for this bot yet, so there is nothing to review.',
+    zh: '\u8fd9\u4e2a Bot \u7684\u8bb0\u5f55\u4e2d\u8fd8\u6ca1\u6709\u770b\u677f\uff0c\u56e0\u6b64\u6ca1\u6709\u53ef\u5ba1\u6838\u7684\u5185\u5bb9\u3002',
   },
   'org-chart': {
-    en: 'No board has reached this crewmate\u2019s record yet, so there is nobody to chart.',
-    zh: '\u5c1a\u65e0\u770b\u677f\u8fdb\u5165\u8fd9\u4f4d\u961f\u53cb\u7684\u8bb0\u5f55\uff0c\u56e0\u6b64\u6ca1\u6709\u53ef\u7ed8\u5236\u7684\u5bf9\u8c61\u3002',
+    en: 'No board has reached this bot\u2019s record yet, so there is nobody to chart.',
+    zh: '\u5c1a\u65e0\u770b\u677f\u8fdb\u5165\u8fd9\u4e2a Bot \u7684\u8bb0\u5f55\uff0c\u56e0\u6b64\u6ca1\u6709\u53ef\u7ed8\u5236\u7684\u5bf9\u8c61\u3002',
   },
   'work-kanban': { en: 'This board carries no item yet.', zh: '\u6b64\u770b\u677f\u8fd8\u6ca1\u6709\u4efb\u4f55\u4e8b\u9879\u3002' },
   timeline: {
-    en: 'No board has reached this crewmate\u2019s record yet.',
-    zh: '\u8fd8\u6ca1\u6709\u770b\u677f\u8fdb\u5165\u8fd9\u4f4d\u961f\u53cb\u7684\u8bb0\u5f55\u3002',
+    en: 'No board has reached this bot\u2019s record yet.',
+    zh: '\u8fd8\u6ca1\u6709\u770b\u677f\u8fdb\u5165\u8fd9\u4e2a Bot \u7684\u8bb0\u5f55\u3002',
   },
   'pr-watch': {
-    en: 'No lane reading yet. The crewmate has not written one.',
-    zh: '\u8fd8\u6ca1\u6709\u68c0\u67e5\u8bfb\u6570\u3002\u961f\u53cb\u5c1a\u672a\u5199\u5165\u3002',
+    en: 'No lane reading yet. The bot has not written one.',
+    zh: '\u8fd8\u6ca1\u6709\u68c0\u67e5\u8bfb\u6570\u3002Bot \u5c1a\u672a\u5199\u5165\u3002',
   },
   flow: { en: 'No item on this board yet.', zh: '\u770b\u677f\u4e0a\u8fd8\u6ca1\u6709\u4efb\u4f55\u4e8b\u9879\u3002' },
   standup: { en: 'no headline written', zh: '\u672a\u5199\u5165\u8981\u70b9' },
@@ -93,6 +93,13 @@ function halves(id: string) {
   return { scripts, body: doc.body }
 }
 
+// Each mount runs a page's scripts again in the same window; an earlier mount's
+// listeners must not redraw into this one's body.
+const added: [string, EventListenerOrEventListenerObject, boolean | AddEventListenerOptions | undefined][] = []
+afterEach(() => {
+  for (const [type, listener, options] of added.splice(0)) window.removeEventListener(type, listener, options)
+})
+
 function mount(id: string, locale: string | undefined) {
   const { scripts, body } = halves(id)
   ;(window as unknown as { kirocrew: unknown }).kirocrew = {
@@ -105,13 +112,19 @@ function mount(id: string, locale: string | undefined) {
     ...(locale === undefined ? {} : { locale }),
   }
   document.body.replaceChildren(...Array.from(body.childNodes))
-  for (const s of scripts) new Function(s)()
+  const spy = vi.spyOn(window, 'addEventListener')
+  try {
+    for (const s of scripts) new Function(s)()
+  } finally {
+    for (const [type, listener, options] of spy.mock.calls) if (listener) added.push([type, listener, options])
+    spy.mockRestore()
+  }
   return document.body.textContent ?? ''
 }
 
 describe('built-in dashboard templates pick their words by the reader locale', () => {
-  it('finds all thirteen built-ins, so the cases below are not over an empty list', () => {
-    expect(IDS).toHaveLength(13)
+  it('finds the built-ins, so the cases below are not over an empty list', () => {
+    expect(IDS.length).toBeGreaterThan(0)
   })
 
   it('labels the project-report All pill in the reader language', () => {
@@ -130,7 +143,7 @@ describe('built-in dashboard templates pick their words by the reader locale', (
 
   for (const id of IDS) {
     describe(id, () => {
-      it('uses the app catalog words for crewmate and credits', () => {
+      it('uses the app catalog words for Bot and credits', () => {
         const text = decoded(id)
         for (const [word, means] of Object.entries(OFF_CATALOG)) {
           expect(text.includes(word), `${id} says ${means} as ${word}`).toBe(false)

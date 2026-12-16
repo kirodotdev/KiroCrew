@@ -14,6 +14,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../../api/client'
 import { apiErrorCode } from '../../../api/apiError'
 import AgentDropdownList, { type AgentItem } from '../../../components/AgentDropdownList'
+import { agentRowLabel } from '../../../components/AgentSelector'
 import type { ApprovalModeRemote } from '../../../components/ApprovalModePicker'
 import { Input } from '../../../components/ui'
 import { useAnchoredTriggerRect } from '../../../hooks/useAnchoredTriggerRect'
@@ -26,7 +27,7 @@ import { errMessage } from '../../../utils/thunkError'
 import type { RemoteCrewCapabilities } from '../../../types'
 
 /** The agent and approval fields of the peer's slot row. */
-export interface PeerAgentModeFields { agent?: string; trust?: boolean; trust_scope?: string; trust_reads?: boolean }
+export interface PeerAgentModeFields { agent?: string; agent_kind?: string; trust?: boolean; trust_scope?: string; trust_reads?: boolean }
 
 /** How often the peer's YOLO flag is re-read while the window is
  *  open, so the picker follows YOLO turning on or expiring. */
@@ -85,7 +86,7 @@ export function useCrewWindowAgentMode({ instanceId, slotKey, slotPath, name, sl
   )
   const defaultAgent = caps?.default_agent ?? ''
   const activeAgent = slot?.agent || defaultAgent
-  const dd = useFilteredDropdown(agents)
+  const dd = useFilteredDropdown(agents, agentRowLabel)
   const { rect, anchorTo } = useAnchoredTriggerRect(dd.open)
   const pickAgent = useCallback((agent: string) => {
     dd.setOpen(false)
@@ -103,7 +104,7 @@ export function useCrewWindowAgentMode({ instanceId, slotKey, slotPath, name, sl
 
   const chipProps = {
     agentName: activeAgent,
-    agentLabel: agentOrDefaultLabel(slot?.agent, defaultAgent),
+    agentLabel: agentOrDefaultLabel(slot?.agent, defaultAgent, slot?.agent_kind),
     agentIsInheritedDefault: !slot?.agent && !!defaultAgent,
     agentSource: agents.find(a => a.name === activeAgent)?.source,
     // No roster, no list: an empty menu would read as "this crew has no agents".

@@ -40,10 +40,47 @@ At spawn the gateway resolves `secret://MY_MCP_SECRET` from the vault.  If the
 named secret does not exist, the server fails to start rather than launching
 with a missing credential.
 
+### Logins and notes
+
+A vault entry can also be a **login** (username, password, the sites it
+belongs to, notes) or a **note**. Store one with the typed
+body of `POST /api/secrets`:
+
+```jsonc
+{
+  "name": "GITHUB",
+  "type": "login",
+  "fields": {
+    "username": "octocat",
+    "password": "…",
+    "urls": ["https://github.com"]
+  }
+}
+```
+
+Pick a field with `#`:
+
+| Reference | Resolves to |
+|---|---|
+| `secret://GITHUB` | the password (a login's default field) |
+| `secret://GITHUB#username` | the username |
+| `secret://GITHUB#url` | the first stored URL |
+| `secret://MY_NOTE` | a note's text |
+
+A field the item does not have fails the spawn, the same way a missing name
+does. Plain secrets are unchanged: `secret://NAME` on one still means its value,
+and a new name may not contain `#` (one stored earlier still resolves whole).
+`#field` works in an MCP server's environment only; a channel credential in
+`.env` reads `secret://NAME` as a whole name.
+
+To change a login without retyping its password, send the fields you change and
+leave `password` and `notes` out: each keeps its stored value. Send `notes`
+as `""` to clear it; `password` is required and cannot be cleared.
+
 ### Route the server through the gateway
 
 The gateway is the only place a reference is resolved, so **route the server
-through the gateway**: in **Developer → MCP Management**, turn routing on for
+through the gateway**: in **MCP Servers** (MCP Management), turn routing on for
 the server (this adds it to `mcp_gateway.stub_servers`). For the servers the
 default agent mounts (from either `mcp.json` above), an unrouted server with a
 `secret://` value is not started at all, and a warning names the env key —
@@ -51,8 +88,8 @@ rather than starting it with the literal `secret://` text as its credential.
 Routing takes effect at the next gateway start, as any routing change does,
 and the server stays off until then: it counts as routed only once the running
 gateway serves it. Switching the server on in MCP Management, or **Enable
-all**, does not start it before that either. In the MCP servers table under
-**Customize → Connections**, its row reads Outdated and states why: the
+all**, does not start it before that either. In the server table on the
+**MCP Servers** page (`/mcp`), its row reads Outdated and states why: the
 dashboard does not probe it, and the line names the env key that holds the
 `secret://` value. On a platform where the MCP
 gateway does not run, no reference can be resolved: put the credential in the
@@ -68,6 +105,12 @@ in either `mcp.json` back on by itself. A server declared only in
 switch-off and lists no row for it in MCP Management. To clear it, delete both
 keys from its entry in that file. Either way the older release can again start
 the server with the literal `secret://` text as its credential.
+
+With MCP registry mode on (`agent.mcp_registry_mode`), routing cannot help:
+the gateway starts none of your own servers, and nothing resolves a
+`secret://` reference in the env of a server the registry lists either, a
+`"type": "registry"` entry in either `mcp.json` included. While that mode is
+on, no `secret://` reference is resolved for any of your MCP servers.
 
 ### Managed secrets in Settings
 
@@ -89,19 +132,46 @@ count as multiple runtime entries, so they never accidentally enable the global
 fallback. For a single host, an already-stored per-host token remains visible
 because the runtime gives it precedence.
 
+Gerrit follows the same rule from `dashboard.gerrit_hosts`, as kind
+`gerrit_http_credential` with `host` set on every row: one listed host is
+offered the global `GERRIT_HTTP_CREDENTIAL` slot (or its already-stored
+`GERRIT_HTTP_CREDENTIAL_<HEX>`, which the provider prefers); two or more hosts
+are each offered their own `GERRIT_HTTP_CREDENTIAL_<HEX>` row. The dashboard
+labels each row by host, so the hex-suffixed name is never typed by hand.
+
 A stored Connections OAuth client secret,
 `KIROCREW_CONNECTIONS_<SLUG>_CLIENT_SECRET`, appears in the catalog as kind
 `connections_client_secret`, with `host` set to the provider slug. It is listed
 only once stored. The Secrets routes do not edit it: a write or delete of that
 name returns `409` with code `managed_by_connections`; change it under
-**Settings → OAuth Apps**.
+**Settings → Connections**.
+
+The two WakaTime OAuth read-auth entries appear in the catalog as kind
+`wakatime_oauth`: `WAKATIME_OAUTH_CLIENT_SECRET` and `WAKATIME_OAUTH_TOKENS`.
+They are listed only once stored. The client secret is the one a user pastes
+after creating an app at `wakatime.com/apps`. The tokens entry is written by
+the OAuth flow: one JSON object with the access and refresh credentials, the
+access expiry and the redirect URI. It rotates on refresh and clears on
+disconnect. The Secrets routes do not edit it: a write or delete of that name
+returns `409` with code `managed_by_wakatime_oauth`; remove it with
+`POST /api/wakatime/oauth/disconnect`.
+
+Connected computers keeps its own state in two vault entries:
+`CONNECTED_COMPUTERS_LOCAL` (this computer's shares, its install identity and
+the queued remote revokes) and `CONNECTED_COMPUTERS_DEVICES` (the computers
+enrolled with this gateway). Each is one JSON document that feature writes by
+compare-and-swap. The Secrets routes leave both out of the listing and refuse a
+write or delete of either name with `409` and code
+`managed_by_connected_computers`; change sharing under
+**Settings → Connected computers** or with `kirocrew connected-computer`.
 
 When a stored integration name is one the runtime will not read, the response
 also carries an `unused` list of `{name, reason}` entries. The reasons are
 `wakatime_disabled` (`WAKATIME_API_KEY` stored while WakaTime is off),
-`jira_multi_host` (`JIRA_API_TOKEN` stored with more than one Jira host), and
+`jira_multi_host` (`JIRA_API_TOKEN` stored with more than one Jira host),
 `jira_host_precedence` (`JIRA_API_TOKEN` stored beside the single host's own
-`JIRA_TOKEN_<HEX>`, which wins).
+`JIRA_TOKEN_<HEX>`, which wins), and their Gerrit counterparts
+`gerrit_multi_host` and `gerrit_host_precedence` for `GERRIT_HTTP_CREDENTIAL`.
 
 The catalog is deliberately based on **actual vault consumers**, not the broader
 set of credential names accepted from `.env`. Most channel credentials still
@@ -148,7 +218,7 @@ of the file, delete that plaintext copy once you have verified the migration.
 
 ### Channel tokens and the vault
 
-A channel token saved from the dashboard (Settings > Channels) is stored in the
+A channel token saved from the dashboard (Settings > Messaging Channels) is stored in the
 vault under its key name, and its `.env` line is written as
 `KEY=secret://KEY`. A token already in `.env` as plaintext keeps working as it
 is: every channel reader accepts either form, and a hand-edited
@@ -160,8 +230,9 @@ that its `secret://KEY` line pointed at.
 
 A release that predates this behaviour reads a `KEY=secret://KEY` line as the
 token itself, so after a downgrade the channels saved this way fail to
-authenticate. To go back, re-enter each channel token under Settings > Channels
-on the older release (vault values cannot be read back), or put the plaintext
+authenticate. To go back, re-enter each channel token under Settings > Messaging
+Channels on the older release (named Channels before 2026-09-21; vault values
+cannot be read back), or put the plaintext
 token on its `.env` line by hand before downgrading.
 
 ### Jira uses the vault automatically
@@ -269,8 +340,9 @@ kirocrew config set agent.env '{"HTTPS_PROXY": "http://proxy.example:3128", "NO_
   execute code the command did not name: `LD_*`, `DYLD_*`, `PYTHON*`,
   `NODE_OPTIONS`, `BASH*`, `SHELLOPTS`, `PS4`, `ZDOTDIR`, `IFS`, `SSH_*`, `GIT_*`
   (except `GIT_TERMINAL_PROMPT` and `GIT_SSL_CAINFO`), and any name ending in
-  `PATH`, `LIB`, `OPT`, `OPTS`, `OPTIONS`, `FLAGS`, `COMMAND`, `SHELL`,
-  `EXECUTABLE`, `EDITOR`, `PAGER`, `ASKPASS` or `BROWSER`. That includes the
+  `PATH`, `LIB`, `LIBS`, `MODULE`, `MODULES`, `OPT`, `OPTS`, `OPTIONS`,
+  `FLAGS`, `_PRELOAD`, `COMMAND`, `SHELL`, `EXECUTABLE`, `EDITOR`, `PAGER`,
+  `ASKPASS`, `BROWSER`, `_RSH`, `WRAPPER` or `RUNNER`. That includes the
   location of a config file a tool may read a program from: `KUBECONFIG`,
   `AWS_CONFIG_FILE`, and any name ending in `CONFIG`, `CONFIG_DIR`,
   `CONFIG_FILE` or `CONFIG_HOME` (`GH_CONFIG_DIR`, `OPENCODE_CONFIG_DIR`). This
@@ -305,3 +377,26 @@ kirocrew config set agent.env '{"HTTPS_PROXY": "http://proxy.example:3128", "NO_
   via filesystem reads. A root-owned service environment file does not fix the
   runtime boundary: its values enter the gateway before server selection. Use
   the vault.
+
+## Where a vault item is used
+
+Each item's pane in Settings → Secrets has a **Used by** card. It lists the places that read the item now:
+
+- **MCP server**: a `secret://NAME` value in the server's `env`, or the sign-in
+  entries Kiro Crew keeps for an owner-added remote server.
+- **File**: a `secret://NAME` line on a credential key of the data-home `.env`.
+- **Scheduled job**: an approved secret grant on the job.
+- **Setting**: `agent.deepseek_env`, `agent.strands_env`, the key of an
+  `agent.strands_providers` entry, or `tunnel.relay_lease_credential`.
+- **Connection**: the sign-in entries of a Connections card.
+- **Integration**: the Bitbucket Server host token, the Linear API key, the Jev
+  decision key (while referenced and consented to) and vault-sourced
+  OpenTelemetry trace headers.
+- **Approved API**: an item `kirocrew secrets authorize` approved for an origin.
+- **Sprites profile**: the token a Sprites profile names, and the token each
+  saved Sprites machine was made with (it is still needed to archive, reopen or
+  delete that machine after its profile is removed).
+
+"No use found" means none of these places reads the item. It is not proof that
+nothing does: a feature that reads the vault by name and is not on this list
+shows as no use found. When a place cannot be read, the card says so instead.

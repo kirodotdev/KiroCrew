@@ -16,7 +16,7 @@ Instance fields written: ``_acp_config_options``, ``_activated_model``,
 ``model_pin_partial``, ``model_pin_refused``.
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``,
-``_derived_spec_snapshot``, ``_extra_env``, ``_mcp_gateway_overlay``,
+``_derived_spec_snapshot``, ``_engine_fallback``, ``_extra_env``, ``_mcp_gateway_overlay``,
 ``_mcp_gateway_socket``, ``_permission_mode``, ``_sandbox_mode``, ``_session_id``,
 ``_session_key``, ``_work_dir``, ``last_prompt_stats``.
 """
@@ -29,15 +29,20 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import model_registry, model_scope
-from kiro_crew.acp import runtime_models
+from kiro_crew.acp import harness_notices, launch_tuning, raw_sdk_tasks, runtime_models
 from kiro_crew.acp._dispatch import build_session_new_params, parse_session_modes
 from kiro_crew.acp.client_timeouts import _INIT_TIMEOUT
+from kiro_crew.acp.harness.mimocode import mimocode_model_rows
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL, model_is_unusable, pick_served_default
-from kiro_crew.acp.transport_errors import AcpError, AcpModelUnavailable, AcpProcessDied
+from kiro_crew.acp.transport_errors import AcpError, AcpModelUnavailable
 from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_MIMOCODE,
+    ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL,
     ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION,
+    ACP_BACKENDS_MODEL_AT_LAUNCH,
     ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
+    ACP_BACKENDS_MODEL_SELECT_UNCHECKED,
     ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION,
     METHOD_INITIALIZE,
     METHOD_SESSION_NEW,
@@ -48,7 +53,8 @@ from kiro_crew.acp.types import (
     effort_config_option_value,
 )
 from kiro_crew.agent import require_unchanged_derived_spec
-from kiro_crew.agent_sdk.backends import model_refusal_phrase
+from kiro_crew.agent_sdk.backends import effort_config_option_levels, model_refusal_phrase
+from kiro_crew.effort import EFFORT_LEVELS
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -94,6 +100,72 @@ def _is_config_value_rejection(exc: AcpError, config_id: str, backend: str = "")
         or getattr(exc, "code", None) == _JSONRPC_INVALID_PARAMS
         or (bool(phrase) and phrase.lower() in lowered)
     )
+
+
+async def apply_effort_config_option(
+    session: Any,
+    level: str,
+    *,
+    backend: str,
+    advertised: list[str] | None,
+    require_exact: bool = False,
+) -> bool | None:
+    """Write an effort option, using the session's advertised vocabulary.
+
+    Live changes can step down on value refusal. Exact mode returns None when
+    the session does not offer the option or level, and False when an offered
+    level is refused or its readback differs. Transport failures propagate in
+    both modes.
+    """
+    option = effort_config_option_id(backend)
+    if not session.supports_config_option(option):
+        logger.debug("adapter exposes no %r config option; skipping effort push", option)
+        return None if require_exact else False
+    target = effort_config_option_value(backend, level, advertised)
+    if target != level:
+        logger.info("effort %r spelled %r on backend %s", level, target, backend)
+    if (advertised or require_exact) and target not in (advertised or []):
+        logger.info(
+            "effort %r is not advertised by backend %s; skipping effort push", level, backend
+        )
+        return None if require_exact else False
+    if require_exact:
+        ladder = [target]
+    elif target in EFFORT_LEVELS:
+        ladder = list(reversed(EFFORT_LEVELS[: EFFORT_LEVELS.index(target) + 1]))
+        if advertised:
+            ladder = [candidate for candidate in ladder if candidate in advertised]
+    else:
+        await session.set_config_option(option, target)
+        return True
+
+    last_exc: AcpError | None = None
+    for candidate in ladder:
+        try:
+            await session.set_config_option(option, candidate)
+        except AcpError as exc:
+            if "unknown config option" in str(exc).lower():
+                logger.debug("adapter rejected %r as unknown; skipping", option)
+                return False
+            if not _is_config_value_rejection(exc, option):
+                raise
+            last_exc = exc
+            continue
+        if candidate != target:
+            logger.info(
+                "CC effort %r unsupported by model %s — applied %r instead",
+                level,
+                session._model,
+                candidate,
+            )
+        return not require_exact or any(
+            item.get("id") == option and item.get("currentValue") == target
+            for item in session.config_options
+            if isinstance(item, dict)
+        )
+    if last_exc is not None and not require_exact:
+        raise last_exc
+    return False
 
 
 async def _push_model_via_effort_split(driver: Any, backend: str, model_id: str) -> str:
@@ -185,6 +257,11 @@ async def set_model(self: AcpClient, model_id: str) -> None:
     """Switch model on a running session (used by warm pool post-claim)."""
     if not self._session_id:
         raise AcpError("Cannot set model before session is initialized")
+    if self.backend in ACP_BACKENDS_MODEL_AT_LAUNCH:
+        # The harness took its model when it started and has no wire channel to
+        # move it: the switch relaunches the process and reloads this session.
+        await launch_tuning.switch_launch_model(self, model_id)
+        return
     # This path deliberately does not scope: an explicit pick must reach the
     # adapter because its advertised list can omit an entitlement the adapter
     # accepts, and inherited pins are already scoped by their callers.
@@ -225,6 +302,9 @@ async def set_model(self: AcpClient, model_id: str) -> None:
     self._model = model_id
     self.model_pin_refused = ""
     self._resolved_model_id = self._last_substitution_model or model_id
+    # The switch is what the session runs next, so the next prompt must not
+    # restore the model the last turn's engine hop moved off.
+    self._engine_fallback.note_model_set()
     if self._seeds_local_settings:
         # Re-seed the per-session settings file: a pooled runtime seeded it at
         # spawn with the POOL DEFAULT model + its allowlist, and the spawn-only
@@ -235,7 +315,7 @@ async def set_model(self: AcpClient, model_id: str) -> None:
         # Capability-gated (not ``_is_claude``) so a future settings-seeding
         # adapter re-seeds on a warm claim by joining the set.
         try:
-            await asyncio.to_thread(self._write_claude_local_settings)
+            await asyncio.to_thread(self._write_settings_seed)
         except (OSError, ValueError, TypeError):
             logger.warning("re-seed of settings.local.json on set_model failed", exc_info=True)
     # The previous model's window (and its authoritative usage_update, if
@@ -244,10 +324,9 @@ async def set_model(self: AcpClient, model_id: str) -> None:
     # turn's telemetry (and so _backfill_context_window is un-gated).
     # Keyed on the SERVED id, not the requested one: a config-option
     # advisory can substitute the model this switch actually got, and the
-    # meter describes what is serving. Rebasing on model_id showed the
-    # requested model's window against the substitute's token counts, so
-    # the percentage was wrong for exactly the sessions that were
-    # silently moved.
+    # meter describes what is serving. Rebasing on model_id would show the
+    # requested model's window against the substitute's token counts, a
+    # wrong percentage for exactly the sessions that were silently moved.
     served_model_id = self._resolved_model_id or model_id
     win = (
         model_registry.model_window(served_model_id)
@@ -270,8 +349,9 @@ def _capture_available_models(self: AcpClient, session_resp: dict) -> None:
     The shape walk is delegated to
     :func:`kiro_crew.acp.session_handle.parse_advertised_models` so this
     snapshot stays directly comparable with the pooled-runtime probe.
-    This path keeps its dict-only ``models`` gate and its
-    non-empty assignment guard — both are call-site policy, not parsing.
+    The ``configOptions`` fold can replace a conflicting ``models`` object for a
+    host whose model select is canonical. The non-empty assignment guard remains
+    call-site policy, not parsing.
 
     Also records ``currentModelId`` for ``_track_metadata``'s context
     window lookup.
@@ -281,11 +361,16 @@ def _capture_available_models(self: AcpClient, session_resp: dict) -> None:
     from kiro_crew.acp.session_handle import models_from_config_options
 
     models = session_resp.get("models")
-    if not isinstance(models, dict):
+    if (
+        not isinstance(models, dict)
+        or self.backend in ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL
+    ):
         # Adapters that omit `models` still advertise via configOptions. One
         # authoring, shared with the shared-runtime driver's own capture.
-        models = models_from_config_options(session_resp, self.backend)
-        if models is None:
+        select_models = models_from_config_options(session_resp, self.backend)
+        if select_models is not None:
+            models = select_models
+        elif not isinstance(models, dict):
             return
     current_model_id = models.get("currentModelId")
     if isinstance(current_model_id, str) and current_model_id:
@@ -302,6 +387,8 @@ def _capture_available_models(self: AcpClient, session_resp: dict) -> None:
     # ``availableModels``; nothing may be appended after this block
     # without re-adding that malformed-payload guard.
     captured = parse_advertised_models({"models": models})
+    if self.backend == ACP_BACKEND_MIMOCODE:
+        captured = mimocode_model_rows(captured)
     if captured:
         self._available_models = captured
         self._available_models_captured_at = time.monotonic()
@@ -319,7 +406,10 @@ def _capture_available_models(self: AcpClient, session_resp: dict) -> None:
         # keyed by its own registry namespace.
         if self._uses_advertised_model_selection:
             self._advertised_models_changed = model_registry.refresh_advertised_models(
-                self._model_registry_namespace, self._advertised_model_ids()
+                self._model_registry_namespace,
+                self._advertised_model_ids(),
+                rows=self._available_models,
+                confirm_shrink=True,
             )
 
 
@@ -337,6 +427,9 @@ async def _persist_advertised_models_if_changed(self: AcpClient) -> None:
         return
     self._advertised_models_changed = False
     await asyncio.to_thread(model_registry.persist_advertised_models)
+    # Before the start can still be refused (opencode's hosted fall-back): the
+    # picker the refusal points at then lists what this session advertised.
+    model_registry.notify_advertised_models_changed()
 
 
 def available_models(self: AcpClient) -> list[dict[str, str]]:
@@ -498,8 +591,9 @@ async def _entitlement_probe_answer(self: AcpClient) -> tuple[list[dict[str, str
     from kiro_crew.acp.session_handle import advertised_models_from_session
 
     await self._spawn()
+    budget = await self._admit_scope()
     init_id = await self._send_request(METHOD_INITIALIZE, self._initialize_params())
-    await self._wait_for_response(init_id, timeout=_INIT_TIMEOUT)
+    await self._wait_for_response(init_id, timeout=budget)
     # Close the verify->create bracket every other spawn path closes between
     # initialize and session/new: a spec revoked during probe init must not
     # create a session (which starts that spec's MCP server commands). A stale
@@ -521,6 +615,8 @@ async def _entitlement_probe_answer(self: AcpClient) -> tuple[list[dict[str, str
     )
     answered_at = time.monotonic()
     fresh = advertised_models_from_session(resp, self.backend)
+    if self.backend == ACP_BACKEND_MIMOCODE:
+        fresh = mimocode_model_rows(fresh)
     probe_sid = str(resp.get("sessionId") or "")
     if probe_sid:
         policy = harness_for(self.backend).teardown
@@ -585,7 +681,21 @@ async def _push_model_config_option(self: AcpClient, model_id: str, *, strict: b
     # Each push describes only itself; the split below sets it again.
     self.model_pin_partial = ""
     last_exc: AcpError | None = None
-    for cand in self._model_config_candidates(model_id):
+    candidates = self._model_config_candidates(model_id)
+    if self.backend in ACP_BACKENDS_MODEL_SELECT_UNCHECKED:
+        # This harness accepts any value and then fails every prompt on one it
+        # cannot resolve, so its acceptance proves nothing. Judge the value
+        # against the advertised select here instead: only the advertised
+        # spelling is written, and a value the select does not carry takes the
+        # refusal path below without touching the wire. A cold cache has
+        # nothing to judge against and keeps the ladder as it was.
+        advertised = self._advertised_model_ids()
+        if advertised:
+            resolved = runtime_models.resolve_pin_spelling_on(
+                model_id, advertised, backend=self.backend
+            )
+            candidates = [resolved] if resolved else []
+    for cand in candidates:
         try:
             await self.set_config_option("model", cand)
         except AcpError as exc:
@@ -643,9 +753,13 @@ async def _push_model_config_option(self: AcpClient, model_id: str, *, strict: b
             ),
         ) from last_exc
     logger.warning(
-        "ACP model %s rejected by the adapter; staying on the backend default %s "
-        "(advertised: %s)",
+        "ACP model %s %s; staying on the backend default %s (advertised: %s)",
         _rejected_log,
+        (
+            "is not in the advertised model list and was not sent"
+            if not candidates
+            else "rejected by the adapter"
+        ),
         self._resolved_model_id or DEFAULT_MODEL,
         ", ".join(advertised_ids) or "none",
     )
@@ -667,8 +781,10 @@ async def _ensure_served_default(self: AcpClient) -> None:
     ``session/set_model`` accepts, so "absent from the list" genuinely means
     unusable. The claude backend advertises a different namespace than the
     model it runs and announces its own substitutions instead. Its gap is a
-    different one, closed by :meth:`_reassert_adapter_resolved_model`: the
-    model it reports is not always the model Claude Code runs.
+    different one, closed by the claude client's own ``_ensure_served_default``
+    (``client_claude_session._reassert_adapter_resolved_model``): the model it
+    reports is not always the model Claude Code runs. Every other backend keeps
+    the default it was given.
 
     ``self._model`` is deliberately left alone. ``""``/``"auto"`` there mean
     "inherit" to every reader of that field (the settings seed, the
@@ -696,8 +812,10 @@ async def _ensure_served_default(self: AcpClient) -> None:
             ", ".join(advertised),
             fallback,
         )
-    elif self._is_claude:
-        await self._reassert_adapter_resolved_model()
+    else:
+        # A backend whose session/new can land on a model of its own choosing that
+        # Crew refuses (opencode's hosted fall-back): its client class decides.
+        self._refuse_harness_default_model()
 
 
 def _note_agent_switched(self: AcpClient, params: dict[str, Any] | None) -> None:
@@ -746,57 +864,10 @@ async def _judge_activated_model(self: AcpClient) -> None:
         await self._ensure_served_default()
 
 
-async def _reassert_adapter_resolved_model(self: AcpClient) -> None:
-    """Send an inheriting claude session the model its adapter reports.
-
-    claude-agent-acp resolves an inheriting session's model from
-    ``ANTHROPIC_MODEL`` or the user's ``settings.model`` and reports it as the
-    ``model`` option's current value. When that value is the setting verbatim it
-    does not pass it on, trusting Claude Code to have read the same setting; a
-    resumed session can instead run Claude Code's built-in default while the
-    adapter still reports the settings model. A custom gateway that does not
-    serve that built-in default then refuses every turn. The report cannot tell
-    the two cases apart, so the reported id is sent back over
-    ``session/set_config_option``: the write the picker and ``/model`` make,
-    which the adapter always passes on to Claude Code.
-
-    Nothing is sent when the reported id is the head of the advertised list:
-    with no model setting the adapter reports that entry (its ``default``
-    pseudo-model), so there is no setting to re-apply. Nothing is sent for an
-    id the list does not carry either, since the adapter would refuse it.
-
-    Best effort: the session started without this write, so a refused value or
-    a failed request leaves it on the adapter's own model and only logs. A dead
-    process still propagates, because the session cannot continue.
-    """
-    advertised = self._advertised_model_ids()
-    reported = self._resolved_model_id or ""
-    if reported not in advertised or reported == advertised[0]:
-        return
-    _reported_log = redact_log_via_context(reported)
-    # An advisory belongs to the request that emitted it (see set_model).
-    self._last_substitution_model = None
-    try:
-        sent = await self._push_model_config_option(reported, strict=False)
-    except AcpProcessDied:
-        raise
-    except AcpError as exc:
-        logger.warning(
-            "ACP model %s reported by the backend could not be re-applied: %s",
-            _reported_log,
-            redact_log_via_context(str(exc)),
-        )
-        return
-    if not sent:
-        return
-    self._resolved_model_id = self._last_substitution_model or sent
-    logger.info("ACP model: re-applied %s, resolved by the backend's settings", _reported_log)
-
-
 async def _apply_startup_model(self: AcpClient) -> None:
     """Apply the configured model to a freshly initialized session.
 
-    Split out of ``_init_session`` step 5 so the withhold decision is
+    Split out of ``_initialize_session`` step 5 so the withhold decision is
     reachable without standing up a whole session.
 
     The model here was NOT chosen for this turn: it arrives from the agent
@@ -832,6 +903,12 @@ async def _apply_startup_model(self: AcpClient) -> None:
     the base window. Same call as :meth:`set_model` uses, so an explicit switch
     and a startup application agree on one exact spelling.
     """
+    if self.backend in ACP_BACKENDS_MODEL_AT_LAUNCH:
+        # The launch passed the pin as an argument (the adapter's own model
+        # scoping applies there); nothing is sent on the wire.
+        self._resolved_model_id = self._model or DEFAULT_MODEL
+        logger.info("ACP model: %s (a launch argument)", self._model or "auto")
+        return
     if not self._model or self._model == DEFAULT_MODEL:
         logger.info(
             "ACP model: %s (from agent config; backend reports %s)",
@@ -874,7 +951,7 @@ async def _apply_startup_model(self: AcpClient) -> None:
         # model the backend fully serves: resolve to the advertised
         # spelling and send THAT, so the session runs the model the pin
         # names instead of silently dropping to the default. Same fold the
-        # display verdict uses (chat_runner._pinned_model_verdict), so the
+        # display verdict uses (chat_turn.model_fallback._pinned_model_verdict), so the
         # chip and the wire cannot disagree about what "usable" means. A
         # pin absent under either spelling still takes the withhold below.
         _resolved = runtime_models.resolve_pin_spelling(self._model, self._advertised_model_ids())
@@ -935,6 +1012,9 @@ async def _apply_startup_model(self: AcpClient) -> None:
             # pin so a caller billing by it can tell it never ran.
             self.model_pin_refused = self._model
             self._model = DEFAULT_MODEL
+            # The session now runs session/new's own model, which on opencode can
+            # be its hosted fall-back: judged as an inherited one would be.
+            self._refuse_harness_default_model()
             return
         self.model_pin_refused = ""
         self._model = sent
@@ -994,23 +1074,44 @@ def _store_session_config(self: AcpClient, resp: dict) -> None:
     # Assigned unconditionally so a re-init that omits `modes` clears any
     # stale state rather than guarding on it.
     self._available_mode_ids, _current_mode, self._modes_advertised = parse_session_modes(resp)
+    # The mode names a mode-change notice reads (``acp.harness_notices``).
+    harness_notices.note_session_modes(self, resp)
+    # The background tasks of the session this one replaced do not report here.
+    raw_sdk_tasks.forget_tasks(self)
 
 
-def _handle_config_option_update(self: AcpClient, msg: JsonRpcMessage) -> None:
+def _handle_config_option_update(self: AcpClient, msg: JsonRpcMessage) -> bool:
     """Process a config_option_update session notification.
 
     ACP emits this when config changes (e.g. model switch rebuilds effort options).
     The payload is a full configOptions array that replaces the previous one.
+
+    A frame that names another session is not this session's configuration:
+    claude-agent-acp sends each subagent's options under the child's own
+    ``sessionId``, as a model-only list, and a ``session/load`` that failed
+    before its ``session/new`` fallback leaves frames naming the session that did
+    not load. The start and new-conversation drains pass frames here without a
+    native-child filter (the turn path filters first), so the check lives in the
+    handler every caller shares. A frame that names no session is still this one's.
+
+    Returns False for a frame it left alone because it names another session, so
+    the start's drain can still hand that report to the drift check; True otherwise.
     """
     params = msg.params or {}
+    frame_session = params.get("sessionId")
+    own = self._session_id
+    if isinstance(frame_session, str) and frame_session and own and frame_session != own:
+        logger.debug("ACP config options update for session %s ignored", frame_session)
+        return False
     update = params.get("update", {})
     if not isinstance(update, dict):
-        return
+        return True
     config_options = update.get("configOptions")
     if isinstance(config_options, list):
         self._acp_config_options = config_options
         logger.debug("ACP config options updated: %d entries", len(config_options))
         self._sync_effort_levels()
+    return True
 
 
 def _sync_effort_levels(self: AcpClient) -> None:
@@ -1067,7 +1168,9 @@ def get_valid_effort_levels(self: AcpClient) -> list[str]:
     extracts its ``options[].value`` list in the order ACP reported them.
     Resolving the id here is what fills the dropdown on a backend that spells
     it differently; a hard-coded spelling returns an empty list there, which
-    every caller reads as "this model has no effort levels".
+    every caller reads as "this model has no effort levels". A value the
+    backend uses for "no override" (opencode's ``default``) is not a level and
+    is dropped.
     """
     effort_option = effort_config_option_id(self.backend)
     for opt in self._acp_config_options:
@@ -1076,5 +1179,8 @@ def get_valid_effort_levels(self: AcpClient) -> list[str]:
         if opt.get("id") == effort_option:
             options = opt.get("options", [])
             if isinstance(options, list):
-                return [o["value"] for o in options if isinstance(o, dict) and "value" in o]
+                return effort_config_option_levels(
+                    self.backend,
+                    [o["value"] for o in options if isinstance(o, dict) and "value" in o],
+                )
     return []

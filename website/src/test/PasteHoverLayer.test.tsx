@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { render, screen, waitFor, cleanup, act } from '@testing-library/react'
 import { createRef } from 'react'
 import PasteHoverLayer, { type PasteHoverHandle } from '../components/PasteHoverLayer'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import type { PasteBlock } from '../utils/pasteTokens'
 import { formatToken, findTokenRanges } from '../utils/pasteTokens'
 
@@ -29,6 +30,12 @@ function valueWith(...blocks: PasteBlock[]): string {
 }
 
 afterEach(() => { cleanup(); touchEnv.touch = false })
+
+/** A lower Escape layer, as the sidebar flyout registers one (issue #25202). */
+function FlyoutBelow({ log }: { log: string[] }) {
+  useEscapeLayer(true, () => { log.push('flyout'); return 'take' }, ESCAPE_PRIORITY.flyout)
+  return null
+}
 
 /** Mock getBoundingClientRect on [data-paste-seq] spans to simulate layout. */
 function mockChipRects() {
@@ -69,18 +76,22 @@ function setup(blocks: PasteBlock[], value: string) {
   const result = render(<Wrapper blocks={blocks} value={value} />)
 
   const moveOver = (chipIndex = 0) => {
-    hoverRef.current!.handleMouseMove({
-      clientX: 15 + chipIndex * 220,
-      clientY: 105,
-    } as MouseEvent)
+    act(() => {
+      hoverRef.current!.handleMouseMove({
+        clientX: 15 + chipIndex * 220,
+        clientY: 105,
+      } as MouseEvent)
+    })
   }
 
   const moveOutside = () => {
-    hoverRef.current!.handleMouseMove({ clientX: -100, clientY: -100 } as MouseEvent)
+    act(() => {
+      hoverRef.current!.handleMouseMove({ clientX: -100, clientY: -100 } as MouseEvent)
+    })
   }
 
   const leave = () => {
-    hoverRef.current!.handleMouseLeave()
+    act(() => { hoverRef.current!.handleMouseLeave() })
   }
 
   const rerender = (newBlocks: PasteBlock[], newValue: string) => {
@@ -122,7 +133,7 @@ describe('PasteHoverLayer hover preview', () => {
     expect(screen.queryByTestId('composer-paste-preview-1')).not.toBeInTheDocument()
     act(() => { vi.advanceTimersByTime(350) })
     expect(screen.getByTestId('composer-paste-preview-1')).toBeInTheDocument()
-    expect(screen.getByText(/composer line 1/)).toBeInTheDocument()
+    expect(screen.getByText('composer line 1')).toBeInTheDocument()
   })
 
   it('caps the preview at PREVIEW_MAX_LINES and shows "+N more" footer', () => {
@@ -137,6 +148,14 @@ describe('PasteHoverLayer hover preview', () => {
     expect(panel.textContent).toContain('composer line 12')
     expect(panel.textContent).not.toContain('composer line 13')
     expect(panel.textContent).toContain('8 more lines')
+  })
+
+  it('names the double-click expand and Backspace remove gestures', () => {
+    const { moveOver } = setup([shortBlock], valueWith(shortBlock))
+    resetIdx()
+    moveOver()
+    act(() => { vi.advanceTimersByTime(350) })
+    expect(screen.getByTestId('composer-paste-preview-2-hint').textContent).toBe('Double-click to insert the full text · Backspace removes the paste')
   })
 
   it('shows full content without footer for short pastes', () => {
@@ -201,9 +220,26 @@ describe('PasteHoverLayer hover preview', () => {
     act(() => { vi.advanceTimersByTime(350) })
     expect(screen.getByTestId('composer-paste-preview-1')).toBeInTheDocument()
 
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     vi.useRealTimers()
     await waitFor(() => expect(screen.queryByTestId('composer-paste-preview-1')).not.toBeInTheDocument())
+  })
+
+  it('one Escape closes only the preview over a lower layer; the next reaches it', async () => {
+    const log: string[] = []
+    render(<FlyoutBelow log={log} />)
+    const { moveOver } = setup([block], valueWith(block))
+    resetIdx()
+    moveOver()
+    act(() => { vi.advanceTimersByTime(350) })
+    expect(screen.getByTestId('composer-paste-preview-1')).toBeInTheDocument()
+
+    act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(log).toEqual([])
+    vi.useRealTimers()
+    await waitFor(() => expect(screen.queryByTestId('composer-paste-preview-1')).not.toBeInTheDocument())
+    act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(log).toEqual(['flyout'])
   })
 
   it('renders nothing when blocks array is empty', () => {

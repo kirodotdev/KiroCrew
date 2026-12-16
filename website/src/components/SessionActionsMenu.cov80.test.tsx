@@ -1,7 +1,7 @@
 import { screen, fireEvent } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from '../test/helpers'
 import SessionActionsMenu from './SessionActionsMenu'
-import { sseSlots, markSlotUnread } from '../store/dashboardSlice'
+import { sseSlots, markSlotUnread, sseConnected } from '../store/dashboardSlice'
 import { sseSubagentSpawn } from '../store/chatSlice'
 import { api } from '../api/client'
 import type { ChatSlot } from '../types'
@@ -19,16 +19,29 @@ const { Item, Separator } = vi.hoisted(() => ({
   ),
   Separator: () => <hr data-testid="zzq-sep" />,
 }))
+/** Second-level menus render their rows in place, so a row inside one is
+ *  reached the same way as a top-level row. */
+const { Sub, SubTrigger, SubContent } = vi.hoisted(() => ({
+  Sub: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  SubTrigger: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  SubContent: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+}))
 
 vi.mock('./ui/dropdown-menu', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   DropdownMenuItem: Item,
   DropdownMenuSeparator: Separator,
+  DropdownMenuSub: Sub,
+  DropdownMenuSubTrigger: SubTrigger,
+  DropdownMenuSubContent: SubContent,
 }))
 vi.mock('./ui/context-menu', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   ContextMenuItem: Item,
   ContextMenuSeparator: Separator,
+  ContextMenuSub: Sub,
+  ContextMenuSubTrigger: SubTrigger,
+  ContextMenuSubContent: SubContent,
 }))
 
 // Child sections are covered by their own suites; stub them so this file's
@@ -75,6 +88,7 @@ function setup(
   unread = false,
 ) {
   const store = createTestStore()
+  store.dispatch(sseConnected())
   store.dispatch(sseSlots([{ key: 'zzq-slot', messages: 0, running: false, ...slot } as ChatSlot]))
   if (unread) store.dispatch(markSlotUnread('zzq-slot'))
   return renderWithProviders(
@@ -91,12 +105,13 @@ describe('SessionActionsMenu', () => {
     Object.values(popouts).forEach(fn => fn.mockReset())
     popouts.isPoppedOut.mockReturnValue(false)
     popouts.isSelfPopout.mockReturnValue(false)
+    actions.copyLink.mockResolvedValue(true)
     openTagPopover.mockReset()
     chatFolders.mockReset()
     chatFolders.mockResolvedValue([] as never)
   })
 
-  it('wires the tab-modifier actions to the slot', () => {
+  it('wires the tab-modifier actions to the slot', async () => {
     setup()
     fireEvent.click(btn('Mark as unread'))
     expect(actions.toggleRead).toHaveBeenCalledWith('zzq-slot')
@@ -106,6 +121,8 @@ describe('SessionActionsMenu', () => {
     expect(openTagPopover).toHaveBeenCalledWith('zzq-slot')
     fireEvent.click(btn('Copy link'))
     expect(actions.copyLink).toHaveBeenCalledWith('zzq-slot')
+    // The resolved boolean is read: a landed copy flips the item to "Copied".
+    expect(await screen.findByText('Copied')).toBeTruthy()
     fireEvent.click(btn('Close session'))
     expect(actions.close).toHaveBeenCalledWith('zzq-slot')
   })
@@ -177,6 +194,7 @@ describe('SessionActionsMenu', () => {
     // backend still 409s (the reset would tear down the children's shared
     // runtime), so the item must not offer the click.
     const store = createTestStore()
+    store.dispatch(sseConnected())
     store.dispatch(sseSlots([{ key: 'zzq-slot', messages: 0, running: false } as ChatSlot]))
     store.dispatch(sseSubagentSpawn({ slot: 'zzq-slot', id: 'sa-1', task: 't', agent: 'a' }))
     renderWithProviders(
@@ -264,6 +282,7 @@ describe('SessionActionsMenu', () => {
 
   it('renders the same item set through the context-menu family', () => {
     const store = createTestStore()
+    store.dispatch(sseConnected())
     store.dispatch(sseSlots([{ key: 'zzq-slot', messages: 0, running: false } as ChatSlot]))
     renderWithProviders(
       <SessionActionsMenu variant="context" slotKey="zzq-slot" />,

@@ -34,12 +34,14 @@ from unittest.mock import MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from dashboard_owner_helpers import as_owner
 
 from kiro_crew import _facade_mirror
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, config_dir
 from kiro_crew.cron import CronService
 from kiro_crew.dashboard.handlers.cron import api_crons_create
 from kiro_crew.memory_stores import provision_member_memory
+from kiro_crew.metrics.provider import get_recorder
 
 _CRON_ROUTE_PREFIX = "api_cron"
 _NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
@@ -56,6 +58,9 @@ def member_home(tmp_path, monkeypatch):
     )
     provision_member_memory(cfg, "SampleMemberAgent")
     cfg.save()
+    # A real gateway builds the metrics recorder off the loop at boot, so its
+    # first build is not part of what this test measures.
+    get_recorder()
 
 
 def _dashboard_app(add_job_async: Any) -> web.Application:
@@ -65,7 +70,7 @@ def _dashboard_app(add_job_async: Any) -> web.Application:
         push_refresh=MagicMock(),
     )
     app.router.add_route("*", "/api/crons", api_crons_create)
-    return app
+    return as_owner(app)
 
 
 # ── The member split runs on a worker thread ─────────────────────────────────

@@ -4,6 +4,7 @@ import { renderWithProviders } from './helpers'
 import WelcomeView, { normalizeSuggestion, welcomeGreetingKeys, welcomeGreetings } from '../components/WelcomeView'
 import { i18nT } from '../i18n/t'
 import { MemoryModeChip } from '../components/MemoryModeChip'
+import { pressMouse } from './mousePress'
 
 const defaultProps = {
   setInput: vi.fn(),
@@ -41,6 +42,25 @@ describe('WelcomeView', () => {
     expect(last(18)).toBe('Good evening. Where should we start?')
   })
 
+  it("draws the chat's agent greeting under the heading", () => {
+    renderWithProviders(<WelcomeView {...defaultProps} agentWelcome={'Drop a URL.\nI will draft the slides.'} />)
+    const greeting = screen.getByTestId('agent-welcome')
+    expect(greeting.textContent).toBe('Drop a URL.\nI will draft the slides.')
+    expect(greeting.previousElementSibling).toBe(screen.getByRole('heading', { level: 2 }))
+  })
+
+  it('draws the greeting as plain text, never as markup', () => {
+    renderWithProviders(<WelcomeView {...defaultProps} agentWelcome={'<b>bold</b> [link](https://x.test)'} />)
+    const greeting = screen.getByTestId('agent-welcome')
+    expect(greeting.textContent).toBe('<b>bold</b> [link](https://x.test)')
+    expect(greeting.querySelector('b, a')).toBeNull()
+  })
+
+  it('draws no greeting when the chat has none', () => {
+    renderWithProviders(<WelcomeView {...defaultProps} agentWelcome="" />)
+    expect(screen.queryByTestId('agent-welcome')).not.toBeInTheDocument()
+  })
+
   it('keeps the memory chip out of the welcome body (ChatPage puts it above the composer)', () => {
     renderWithProviders(<WelcomeView {...defaultProps} />)
     expect(screen.queryByText('Choose memory mode')).not.toBeInTheDocument()
@@ -67,7 +87,7 @@ describe('WelcomeView', () => {
       // fireEvent returns false when the (cancelable) event had preventDefault
       // called — i.e. focus stays in the textarea instead of moving to the pill,
       // so a follow-up Enter sends instead of re-activating this button.
-      const notCancelled = fireEvent.mouseDown(pill)
+      const notCancelled = pressMouse(pill)
       expect(notCancelled).toBe(false)
     })
 

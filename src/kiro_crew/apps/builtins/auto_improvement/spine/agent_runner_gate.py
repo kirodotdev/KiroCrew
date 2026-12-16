@@ -58,14 +58,14 @@ class _GovernanceDeny(str):
 
 #: Forbidden ``(binary, subcommand-path)`` pairs. Structured rather than flat strings
 #: because a substring match is trivially evaded by a GLOBAL OPTION between the two:
-#: ``gh --repo o/r pr ready 123`` and ``git -C /tmp/x push`` both slipped past a
-#: ``"gh pr ready"``/``"git push"`` check. Measured before fixing. Raised by review.
+#: ``gh --repo o/r pr ready 123`` and ``git -C /tmp/x push`` both slip past a
+#: ``"gh pr ready"``/``"git push"`` check. Measured.
 #: GLOBAL options that consume the following word, per binary — the only ones for which the
 #: subcommand scan may skip ahead. Everything else is treated as valueless.
 #:
-#: Enumerated rather than guessed. The previous rule assumed any option without `=` took a
-#: value, which let a VALUELESS option swallow the subcommand: `git --no-pager push` was
-#: ALLOWED while bare `git push` was REFUSED. Getting this list wrong in the other direction
+#: Enumerated rather than guessed. Assuming any option without `=` takes a value lets a
+#: VALUELESS option swallow the subcommand: `git --no-pager push` would be ALLOWED while
+#: bare `git push` is REFUSED. Getting this list wrong in the other direction
 #: is safe for a denylist — an unlisted value-taking option means its value is read as a
 #: subcommand, which can only over-refuse.
 #:
@@ -96,11 +96,11 @@ _FORBIDDEN_SUBCOMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
         # PUBLISHING verbs. A watcher's whole job is to READ review comments and PR
         # bodies — attacker-controlled text — so any verb that writes back to GitHub
         # converts "the agent read a malicious comment" into "the agent posted
-        # attacker-directed content under the operator's identity". `pr comment` was
-        # the one review found; the rest are the same capability under other names, and
-        # naming only the reported instance is how this denylist got evaded three times
-        # already. The app's own draft PR comes from `pr_recipe.py`, which builds its
-        # argv directly and never passes through here, so nothing legitimate is lost.
+        # attacker-directed content under the operator's identity". `pr comment` is
+        # one; the rest are the same capability under other names, and naming only a
+        # reported instance is how a denylist gets evaded. The app's own draft PR comes
+        # from `pr_recipe.py`, which builds its argv directly and never passes through here,
+        # so nothing legitimate is lost.
         ("pr", "comment"),
         ("pr", "review"),
         ("pr", "edit"),
@@ -114,6 +114,45 @@ _FORBIDDEN_SUBCOMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
         ("api",),  # can PATCH/POST anything the token reaches
         ("secret",),
         ("workflow", "run"),
+        ("alias",),  # `alias set m 'pr merge'` would hide a verb from this list
+    ),
+    # The GitLab watcher reads outsider-written MR comments (`glab mr view <url> --comments`),
+    # so `glab` gets exactly the limit `gh` has: each entry is the `glab` twin of one above.
+    "glab": (
+        ("mr", "merge"),
+        ("mr", "accept"),  # glab's alias of `mr merge`
+        ("mr", "update"),  # `pr ready` / `pr edit`
+        ("mr", "close"),
+        ("mr", "note"),  # `pr comment`
+        ("mr", "comment"),  # glab's alias of `mr note`
+        ("mr", "approve"),  # `pr review`
+        ("mr", "create"),
+        ("mr", "new"),  # glab's alias of `mr create`
+        ("mr", "for"),  # creates an MR for an issue: `mr create` by another name
+        ("mr", "new-for"),  # glab's aliases of `mr for`
+        ("mr", "create-for"),
+        ("mr", "for-issue"),
+        ("issue", "note"),
+        ("issue", "comment"),  # glab's alias of `issue note`
+        ("issue", "create"),
+        ("issue", "new"),  # glab's alias of `issue create`
+        ("issue", "update"),
+        ("issue", "close"),
+        # An incident is an issue; these are its `issue note` / `issue close`.
+        ("incident", "note"),
+        ("incident", "comment"),
+        ("incident", "close"),
+        ("incident", "resolve"),
+        ("release",),
+        ("auth",),
+        ("api",),
+        ("variable",),  # `secret`
+        ("ci", "run"),  # `workflow run`
+        ("ci", "create"),  # glab's alias of `ci run`
+        ("ci", "push"),  # glab's alias of `ci artifact`; refused as before
+        ("ci", "run-trig"),  # runs a pipeline with a trigger token
+        ("schedule", "run"),  # runs a scheduled pipeline now
+        ("alias",),  # `alias set m 'mr merge'` would hide a verb from this list
     ),
     "git": (
         ("push",),
@@ -124,6 +163,54 @@ _FORBIDDEN_SUBCOMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
 #: Binaries a loop/watcher agent must never invoke at all — network fetch and remote shell.
 #: No subcommand analysis needed: the binary itself is the capability.
 _FORBIDDEN_BINARIES = ("curl", "wget", "nc", "ncat", "netcat", "ssh", "scp", "sftp", "telnet")
+
+#: glab's top-level commands, from ``internal/commands/root.go`` (gitlab-org/cli
+#: d8d1e57), with cobra's ``help``/``completion``. glab runs a word outside this set
+#: as a user alias, which can name any verb, so an unknown verb is refused.
+_GLAB_COMMANDS = frozenset(
+    "alias api ar artifact-registry attestation auth autoflow changelog check-update ci "
+    "cluster completion conf config container-registry cr deploy-key deploy-token "
+    "dependency-firewall df duo govern gpg-key help incident issue iteration job label mcp "
+    "milestone minder mr opentofu orbit packages pipe pipeline project rc release repo "
+    "runner runner-controller sched schedule search securefile security service-account "
+    "skd skills snippet ssh-key stack stacks terraform tf timelog todo token update user "
+    "v var variable version whatsnew work-items".split()
+)
+#: glab's own aliases of a top-level command the denylist names.
+_GLAB_ALIASES = {
+    "pipe": "ci",
+    "pipeline": "ci",
+    "var": "variable",
+    "sched": "schedule",
+    "skd": "schedule",
+}
+
+
+def _segments(text: str) -> list[list[str]]:
+    """``text`` split on shell separators, each piece tokenized into shell words.
+
+    Each shell-separated segment is its own command. ``&&``/``||``/``;``/``|``, a bare
+    ``&``, ``$(``/backtick substitutions and subshell parentheses all start a new one.
+    """
+    normalized = text.replace("&&", "\n").replace("||", "\n").replace(";", "\n")
+    normalized = normalized.replace("|", "\n").replace("$(", "\n").replace("`", "\n")
+    # A BARE `&` backgrounds its left side and starts a new command, exactly like `;` —
+    # but is NOT caught by the `&&` replace above (that consumed the doubled form). Without
+    # this, `true & gh pr comment --body X` tokenizes to `binary='true'` (harmless) and the
+    # `gh pr comment`/`curl` behind the `&` slips past the denylist the watcher's
+    # outsider-writable prompt exists to enforce. Ordered AFTER `&&` so only the single-`&`
+    # separator remains to split on. As with the wrapper options: a parser that inspects
+    # fixed positions is evaded by adding a position.
+    normalized = normalized.replace("&", "\n")
+    # Split on the subshell / command-substitution PARENTHESES too. `$(` and backtick above
+    # open a substitution, but the CLOSING `)` stayed attached to the last inner token, so
+    # `echo $(gh pr ready)` tokenized the verb as `ready)` (≠ `ready`) and slipped past the
+    # `("pr","ready")` denylist; a bare subshell `(gh pr ready)` has the same shape. A `(` or
+    # `)` is never part of a legitimate command word here, so splitting on both isolates the
+    # inner command with no trailing bracket — over-checking at worst, the safe direction for a
+    # denylist.
+    normalized = normalized.replace("(", "\n").replace(")", "\n")
+    return [_shell_words(segment) for segment in normalized.splitlines()]
 
 
 def _shell_words(command: str) -> list[str]:
@@ -181,7 +268,7 @@ _COMMAND_WRAPPERS: dict[str, int] = {
 #: value" because most wrapper long options are flags (``env --ignore-environment``,
 #: ``timeout --preserve-status``) and over-consuming there would drop the real command from
 #: view and UNDER-refuse — the wrong direction for a denylist. A ``--opt=value`` form carries
-#: its value inline and is not listed. Raised by the GPT review.
+#: its value inline and is not listed.
 _WRAPPER_VALUE_TAKING_LONG_OPTIONS: dict[str, int] = {
     "--unset": 1,  # `env --unset NAME cmd` — NAME is a variable name, not the command
     "--chdir": 1,  # `env --chdir=DIR` is inline, but `env --chdir DIR cmd` is separate
@@ -223,27 +310,64 @@ def _refusal(text: str, *, depth: int) -> str:
         # denylist, so exhausting the budget must not become a way through it.
         return "command nests shells too deeply to analyze"
 
-    # Each shell-separated segment is its own command; check them all.
-    normalized = text.replace("&&", "\n").replace("||", "\n").replace(";", "\n")
-    normalized = normalized.replace("|", "\n").replace("$(", "\n").replace("`", "\n")
-    # A BARE `&` backgrounds its left side and starts a new command, exactly like `;` —
-    # but is NOT caught by the `&&` replace above (that consumed the doubled form). Without
-    # this, `true & gh pr comment --body X` tokenizes to `binary='true'` (harmless) and the
-    # `gh pr comment`/`curl` behind the `&` slips past the denylist the watcher's
-    # outsider-writable prompt exists to enforce. Ordered AFTER `&&` so only the single-`&`
-    # separator remains to split on. Same lesson as the wrapper-option fix: a parser that
-    # inspects fixed positions is evaded by adding a position. Raised by the Opus review.
-    normalized = normalized.replace("&", "\n")
-    # Split on the subshell / command-substitution PARENTHESES too. `$(` and backtick above
-    # open a substitution, but the CLOSING `)` stayed attached to the last inner token, so
-    # `echo $(gh pr ready)` tokenized the verb as `ready)` (≠ `ready`) and slipped past the
-    # `("pr","ready")` denylist; a bare subshell `(gh pr ready)` has the same shape. A `(` or
-    # `)` is never part of a legitimate command word here, so splitting on both isolates the
-    # inner command with no trailing bracket — over-checking at worst, the safe direction for a
-    # denylist. Raised by the GPT review.
-    normalized = normalized.replace("(", "\n").replace(")", "\n")
-    for segment in normalized.splitlines():
-        words = _shell_words(segment)
+    # Each shell-separated command is checked on its own. A walk over the characters with
+    # quote state marks only UNQUOTED separators (`\x01`) and substitution openers outside
+    # single quotes (`\x00`; backtick and `$(` run inside double quotes too), so quoted
+    # text such as `';'` or `'$(curl'` stays data while `sh -c 'a; b'` still yields `b`.
+    seps, out, quote, i = "\x00\x01", [], "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":  # an escaped character is never a quote or separator
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if quote != "'" and (c == "`" or text.startswith("$(", i)):
+            out.append("\x00")
+            i += 1 if c == "`" else 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c in "();|&\n":
+            c = "\x01"
+        elif c == "$" and text[i + 1 : i + 2] in ("'", '"'):
+            # bash reads `$'...'` / `$"..."` as quoting: drop the `$` so the quote opens
+            # here and the script inside is re-analyzed like any quoted word.
+            i += 1
+            continue
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\r\n;|&()"):
+            # An unquoted word-initial `#` starts a comment to the newline, as in bash, so
+            # quotes inside it never pair up with quotes elsewhere.
+            i = text.find("\n", i) if "\n" in text[i:] else len(text)
+            continue
+        out.append(c)
+        i += 1
+    lex = shlex.shlex("".join(out), posix=True, punctuation_chars=seps)
+    lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
+    try:
+        tokens: list[str] | None = list(lex)
+    except ValueError:
+        # Unclosed quotes, or an apostrophe in a heredoc body: only the quote-blind split
+        # below runs, as on main.
+        tokens = None
+    segments: list[list[str]] = [[]]
+    for tok in tokens or []:
+        if tok and set(tok) <= set(seps):
+            segments.append([])
+            continue
+        if "\x00" in tok:  # a quoted word holding a substitution: check what it runs
+            reason = _refusal(tok, depth=depth + 1)
+            if reason:
+                return reason
+        segments[-1].append(tok)
+    # shlex and bash read some quotes differently (comments, heredocs, `${x:-"'"}`), so
+    # the quote-aware split above only ADDS commands to check. The quote-blind split is
+    # always run too, so whatever it finds stays refused.
+    segments += _segments(text)
+    # Both splits usually find the same commands; check each distinct one once, so the
+    # cost of nested wrappers does not multiply per level.
+    for words in map(list, dict.fromkeys(map(tuple, segments))):
         # Drop leading VAR=value assignments (`GH_TOKEN=x gh api …`).
         while words and "=" in words[0] and not words[0].startswith("-"):
             words = words[1:]
@@ -264,6 +388,33 @@ def _refusal(text: str, *, depth: int) -> str:
                     break
             # Fall through: a shell invoked WITHOUT -c still gets its own args checked below.
 
+        # `eval` joins its arguments and runs them as a script. Re-check that script
+        # whole, before any option or VAR=value stripping: the wrapper path would drop
+        # a quoted script word that holds `=` (`eval 'GH_TOKEN=x gh pr merge'`).
+        if binary == "eval":
+            script = words[1:]
+            if script[:1] == ["--"]:
+                script = script[1:]
+            reason = _refusal(" ".join(script), depth=depth + 1)
+            if reason:
+                return reason
+            continue
+
+        # `script -c CMD` / `--command[=]CMD` runs CMD in a shell; the skip below eats it.
+        # getopt reads a value glued to `-c` (`-c'git push'`, `-qcCMD`), and getopt_long
+        # takes any unique prefix of a long option; `--command` is the only one of
+        # script's long options starting with `c`, so `--c`, `--comm=` count.
+        if binary == "script":
+            for i, w in enumerate(words[1:], start=1):
+                short_c = w.startswith("-") and not w.startswith("--") and "c" in w
+                name, eq, value = w.partition("=")
+                long_c = name.startswith("--c") and "--command".startswith(name)
+                glued = w[w.find("c") + 1 :] if short_c else ""
+                takes_next = (short_c and not glued) or (long_c and not eq)
+                nxt = words[i + 1] if i + 1 < len(words) and takes_next else None
+                cmd = value if long_c and eq else (glued or nxt)
+                if cmd is not None and (reason := _refusal(cmd, depth=depth + 1)):
+                    return reason
         # A wrapper runs the command that follows it, so check that command instead.
         if binary in _COMMAND_WRAPPERS:
             wrapped = list(words[1:])
@@ -305,9 +456,11 @@ def _refusal(text: str, *, depth: int) -> str:
             while wrapped and "=" in wrapped[0] and not wrapped[0].startswith("-"):
                 wrapped = wrapped[1:]
             if wrapped:
-                reason = _refusal(" ".join(wrapped), depth=depth + 1)
-                if reason:
-                    return reason
+                # Some wrappers pass their words on unparsed (re-quoted), some hand them
+                # joined to a shell, and an option may swallow the real binary; check both.
+                for joined in dict.fromkeys((" ".join(wrapped), shlex.join(wrapped))):
+                    if reason := _refusal(joined, depth=depth + 1):
+                        return reason
             continue
         if binary in _FORBIDDEN_BINARIES:
             return f"{binary!r} cannot be run here"
@@ -332,10 +485,14 @@ def _refusal(text: str, *, depth: int) -> str:
                 # and `--no-replace-objects` were all ALLOWED. An UNKNOWN option is treated as
                 # valueless, which over-matches at worst (a stray value could be read as a
                 # subcommand and refuse a benign command) — the safe direction for a denylist.
-                # `--opt=value` never consumes the next word. Raised by the GPT review.
+                # `--opt=value` never consumes the next word.
                 skip_next = "=" not in word and word.split("=", 1)[0] in value_taking
                 continue
             rest.append(word.lower())
+        if binary == "glab" and rest:
+            if rest[0] not in _GLAB_COMMANDS:
+                return f"glab {rest[0]!r} is not a glab command this gate knows"
+            rest[0] = _GLAB_ALIASES.get(rest[0], rest[0])
         for path in forbidden:
             if tuple(rest[: len(path)]) == path:
                 return f"{binary} {' '.join(path)} cannot mutate state here"
@@ -383,7 +540,7 @@ def _governance_denial(
         # config.json cannot affect the deny ceiling". Measured with an operator rule in the
         # keystone file: `from_dict` yielded [] where the helper yielded ['^curl\s'], so a
         # custom denied command was silently unenforced for the UNATTENDED agent — the one
-        # caller that most needs it. Raised by the GPT review.
+        # caller that most needs it.
         manager = HookManager(hooks_config_from_config_dict(getattr(cfg, "hooks", {}) or {}))
         if tool_kind is None:
             # ``tool_purpose`` is the agent's own prose about the call (display text

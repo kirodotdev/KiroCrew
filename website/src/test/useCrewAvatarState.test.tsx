@@ -127,6 +127,12 @@ describe('useCrewAvatarState — the face', () => {
     expect(stateText()).toBe('idle')
   })
 
+  it('a member whose turn waits in fair admission is not drawn working', () => {
+    const store = makeStore([slot({ running: true, admission_queued: true } as Partial<ChatSlot>)])
+    render(<Provider store={store}><Switcher slotKey={SLOT} /></Provider>)
+    expect(stateText()).toBe('idle')
+  })
+
   it('working outranks a flash still on screen', () => {
     const { rerender } = mount(true)
     act(() => { rerender(false) })
@@ -183,6 +189,13 @@ describe('useCrewAvatarState — the sound', () => {
 
   it('honours a muted global volume', () => {
     settings.mockReturnValue({ enabled: true, volume: 0, perCategory: {} })
+    const { rerender } = mount(false, [slot()], { working: 'blip' })
+    act(() => { rerender(true) })
+    expect(played).not.toHaveBeenCalled()
+  })
+
+  it('honours a timed mute that has not run out', () => {
+    settings.mockReturnValue({ enabled: true, volume: 0.5, perCategory: {}, mutedUntil: Number.MAX_SAFE_INTEGER })
     const { rerender } = mount(false, [slot()], { working: 'blip' })
     act(() => { rerender(true) })
     expect(played).not.toHaveBeenCalled()

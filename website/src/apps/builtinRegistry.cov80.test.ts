@@ -12,19 +12,12 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { lazy } from 'react'
 
-// No editor stub is needed for the code surfaces any more. The editor pages
-// (/papyrus, /md-notebook) reach Pierre only through `src/pierre`, whose public
-// wrappers hold the `@pierre/diffs` runtime behind `React.lazy` — importing a
-// page module therefore pulls no highlighter and no shadow-DOM renderer, only a
-// thenable that this test never resolves. (Monaco, which the earlier revision
-// had to stub here because it was pulled eagerly, is no longer a dependency.)
-
-// `/papyrus` reaches ChatPage through CoAuthorPanel, which drags the ENTIRE chat
-// tree (chat rows, markdown, KaTeX, the tool panels) into this file's transform
-// budget — on its own that one route cost ~4.8s locally, i.e. the only test here
-// anywhere near a CI runner's per-test ceiling. ChatPage is not a lazy builtin:
-// App.tsx imports it eagerly and its own suites assert its default export, so
-// re-proving it here buys nothing. Stubbed so each route test stays ~sub-second.
+// A page that reaches ChatPage drags the ENTIRE chat tree (chat rows, markdown,
+// KaTeX, the tool panels) into this file's transform budget, which on its own
+// costs seconds, near a CI runner's per-test ceiling. ChatPage is not a lazy
+// builtin: App.tsx imports it eagerly and its own suites assert its default
+// export, so re-proving it here buys nothing. Stubbed so each route test stays
+// ~sub-second.
 vi.mock('../pages/ChatPage', () => ({ default: () => null }))
 
 import {
@@ -34,6 +27,7 @@ import {
   registerBuiltinComponents,
   type LazyComponent,
 } from './builtinRegistry'
+import { wheelCopyDrift } from '../test/shippedWheelCopies'
 
 /**
  * The import factory React.lazy was handed. Reaching for `_payload` is the only
@@ -54,7 +48,8 @@ const CORE_ROUTES = Object.keys(BUILTIN_COMPONENT_REGISTRY)
 
 describe('BUILTIN_COMPONENT_REGISTRY', () => {
   it('registers every builtin under a single plain path segment', () => {
-    expect(CORE_ROUTES.length).toBeGreaterThan(15)
+    const appIds = CORE_ROUTES.map((route) => BUILTIN_COMPONENT_REGISTRY[route].appId)
+    expect(wheelCopyDrift(appIds), 'a page for every shipped wheel copy').toEqual({ added: [], dropped: [] })
     for (const route of CORE_ROUTES) {
       expect(route).toMatch(/^\/[A-Za-z0-9][A-Za-z0-9._~-]*$/)
     }
@@ -62,7 +57,7 @@ describe('BUILTIN_COMPONENT_REGISTRY', () => {
 
   // One case per route, not one loop in one test: a cold CI runner pays Vite's
   // transform cost for whichever route's subtree lands first, and a single case
-  // carrying all 21 modules puts that whole bill against ONE per-test timeout.
+  // carrying every module puts that whole bill against ONE per-test timeout.
   // Timeout raised past the 15s default because the bill is runner-speed-bound,
   // not assertion-bound — locally every case is comfortably sub-2s.
   it.each(CORE_ROUTES)(
@@ -102,12 +97,13 @@ describe('registerBuiltinComponents', () => {
   })
 
   it('lets the core win a duplicate route, loudly in dev/test', () => {
-    const core = BUILTIN_COMPONENT_REGISTRY['/worlds']
+    const route = CORE_ROUTES[0]
+    const core = BUILTIN_COMPONENT_REGISTRY[route]
     const shadow = lazy(async () => ({ default: Dummy }))
     expect(() =>
-      registerBuiltinComponents({ '/worlds': { component: shadow, appId: 'agent-worlds' } }),
+      registerBuiltinComponents({ [route]: { component: shadow, appId: core.appId } }),
     ).toThrow(/already registered/)
-    expect(getBuiltinApp('/worlds')).toBe(core)
+    expect(getBuiltinApp(route)).toBe(core)
   })
 
   it.each([

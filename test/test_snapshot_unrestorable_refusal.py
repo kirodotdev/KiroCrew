@@ -75,25 +75,25 @@ class TestANewArchiveIsBoundedBeforeSuccessAndPrune:
         import inspect
 
         src = inspect.getsource(snap.snapshot_main)
-        bound = src.index("_refuse_oversized_archive(probe)")
+        bound = src.index("_refuse_oversized_archive(probe")
         assert bound < src.index("Snapshot created:")
         assert bound < src.index("Pruned:")
 
     def test_every_archive_reader_applies_the_bound(self):
         """Every path that opens an archive applies the same bound.
 
-        Counting occurrences of the name would count its own ``def`` line, so a
-        threshold of N silently passes with N-1 real callers. Assert instead
-        that each function that opens an archive contains the call: creating a
-        bundle, restoring one, and producing the redacted outbound copy. A new
-        archive reader that skips the bound has to be added here to stay green.
+        Checked per reader, not by counting occurrences: a count includes the ``def``
+        line, so N-1 real callers would pass a threshold of N.
         """
         import inspect
 
-        readers = ("snapshot_main", "restore_main", "_redacted_upload_copy")
+        readers = ("snapshot_main", "restore_main", "redacted_bundle_copy")
         for name in readers:
             body = inspect.getsource(getattr(snap, name))
             assert (
                 "_refuse_oversized_archive(" in body
             ), f"{name} opens an archive without applying the member bound"
+        # The upload opens its archive only through the shared redacted copy.
+        upload = inspect.getsource(snap._redacted_upload_copy)
+        assert "redacted_bundle_copy(" in upload and "tarfile.open(" not in upload
         assert tarfile  # the fixtures above build real archives

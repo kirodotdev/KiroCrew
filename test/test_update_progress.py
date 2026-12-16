@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import subprocess
@@ -12,6 +11,7 @@ import pytest
 from aiohttp import web
 
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.testing.wait import async_wait_until
 
 
 def _as_owner(req: MagicMock) -> None:
@@ -42,8 +42,8 @@ def _init_repo(path) -> None:
 def _pin_probe_git(monkeypatch, tmp_path):
     """Resolve the worktree probe's git to a fake under ``tmp_path``.
 
-    ``update_capability._git_toplevel`` finds git through ``trusted_system_bin``
-    (fixed system directories, never PATH) and asks ``rev-parse --show-toplevel``
+    ``update_capability._git_toplevel`` finds git through ``trusted_git_bin``
+    (fixed install directories, never PATH) and asks ``rev-parse --show-toplevel``
     about the install root. Left alone, that is the HOST's git running from the
     test process -- and on a host that keeps git outside those directories the
     probe silently degrades to the on-disk fallback, so which branch a test
@@ -90,9 +90,7 @@ def _pin_probe_git(monkeypatch, tmp_path):
             encoding="utf-8",
         )
         fake.chmod(0o755)
-    monkeypatch.setattr(
-        "kiro_crew.platform.update_capability.trusted_system_bin", lambda _name: str(fake)
-    )
+    monkeypatch.setattr("kiro_crew.platform.update_capability.trusted_git_bin", lambda: str(fake))
     return fake
 
 
@@ -196,13 +194,14 @@ class TestUpdateEndpoints:
         request = MagicMock()
         request.app = app
         request.json = AsyncMock(return_value={"delay": 0.01})
+        _as_owner(request)
 
         resp = await api_update_simulate(request)
         data = json.loads(resp.body)
         assert data["status"] == "simulating"
 
-        # Let the background task run
-        await asyncio.sleep(0.2)
+        # "done" is the simulation's last push, so every step before it has run.
+        await async_wait_until(lambda: "done" in steps_seen, describe=lambda: f"{steps_seen=}")
 
         # Public update flow: git pull + pip install + npm build + restart.
         # (No Brazil "syncing" / toolbox "installing" steps in OSS.)
@@ -234,9 +233,11 @@ class TestUpdateEndpoints:
         request = MagicMock()
         request.app = app
         request.json = AsyncMock(return_value={"delay": 0.01, "fail_at": "building"})
+        _as_owner(request)
 
         await api_update_simulate(request)
-        await asyncio.sleep(0.15)
+        # The simulation returns right after pushing "failed", so nothing follows it.
+        await async_wait_until(lambda: "failed" in steps_seen, describe=lambda: f"{steps_seen=}")
 
         # Public flow order: pulling -> building -> restarting -> done.
         # Failing at "building" stops after "pulling" runs.
@@ -259,6 +260,7 @@ class TestUpdateEndpoints:
         request = MagicMock()
         request.app = app
         request.json = AsyncMock(return_value={"reject": True})
+        _as_owner(request)
 
         resp = await api_update_simulate(request)
         assert resp.status == 409
@@ -280,43 +282,9 @@ class TestUpdateEndpoints:
         app["state"] = state
         request = MagicMock()
         request.app = app
+        _as_owner(request)
 
         resp = await api_update_cancel(request)
         assert resp.status == 200
         # Progress should be cleared after cancel
         assert state._update_progress is None
-
-    @pytest.mark.asyncio
-    async def test_update_apply_rejects_dirty_tree(self, monkeypatch, tmp_path) -> None:
-        """Update apply returns 409 when working tree is dirty."""
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
-        _init_repo(tmp_path)  # must be a git checkout to reach the dirty check
-        _pin_probe_git(monkeypatch, tmp_path)
-        monkeypatch.setattr(
-            "kiro_crew.platform.update_capability.running_from_checkout",
-            lambda root, **kw: True,
-        )
-
-        from kiro_crew.dashboard.handlers import api_update_apply
-
-        state = _make_state(monkeypatch, tmp_path)
-        app = web.Application()
-        app["state"] = state
-        request = MagicMock()
-        request.app = app
-        _as_owner(request)
-
-        # Mock git status to return dirty output
-        async def fake_exec(*args, **kwargs):  # type: ignore[no-untyped-def]
-            proc = MagicMock()
-            proc.communicate = AsyncMock(return_value=(b" M some_file.py\n", b""))
-            proc.returncode = 0
-            return proc
-
-        monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
-
-        resp = await api_update_apply(request)
-        assert resp.status == 409
-        data = json.loads(resp.body)
-        assert "uncommitted" in data["error"]

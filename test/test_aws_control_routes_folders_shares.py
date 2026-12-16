@@ -14,6 +14,7 @@ import logging
 from unittest import mock
 from unittest.mock import AsyncMock
 
+import pytest
 from aws_control_routes_helpers import (
     ACCOUNT,
     _consent_ok,
@@ -27,9 +28,7 @@ from aws_control_routes_helpers import (
 from kiro_crew.apps.builtins.aws_control.backend import routes as routes_mod
 from kiro_crew.deploy.engine import AWSError
 
-# ---------------------------------------------------------------------------
 # Drive folder create
-# ---------------------------------------------------------------------------
 
 
 class TestDriveFolderCreate:
@@ -86,9 +85,7 @@ class TestDriveFolderCreate:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive folder delete (recursive)
-# ---------------------------------------------------------------------------
 
 
 class TestDriveFolderDelete:
@@ -148,10 +145,8 @@ class TestDriveFolderDelete:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive share — success + validation edges (missing-object + governance + backup
 # section covered in test_aws_control_app.py)
-# ---------------------------------------------------------------------------
 
 
 class TestDriveShare:
@@ -240,6 +235,16 @@ class TestDriveShare:
         assert _payload(resp)["code"] == "invalid_expiry"
         presign.assert_not_called()
 
+    @pytest.mark.parametrize("raw", ["1e999", "-1e999"])
+    def test_share_rejects_an_infinite_expiry(self, raw):
+        """JSON reads ``1e999`` as an infinite float, which ``int`` cannot convert."""
+        body = json.loads('{"section": "drive", "key": "a.txt", "expiresSecs": %s}' % raw)
+        resp, presign, recorder = self._share(body)
+        assert resp.status == 400
+        assert _payload(resp)["code"] == "invalid_expiry"
+        presign.assert_not_called()
+        recorder.assert_not_called()
+
     def test_share_surfaces_an_aws_error_from_object_exists(self):
         handlers = _registered()
         p1, p2, p3 = _enabled_owner_env()
@@ -317,9 +322,7 @@ class TestDriveShare:
         assert "[ not json" not in json.dumps(body)
 
 
-# ---------------------------------------------------------------------------
 # Shares list + forget
-# ---------------------------------------------------------------------------
 
 
 class TestSharesListForget:

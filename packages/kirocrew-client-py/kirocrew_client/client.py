@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Awaitable
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 import aiohttp
 
@@ -97,6 +97,19 @@ def _compute_backoff(attempt: int, base_delay: float) -> float:
     return base_delay * (2**attempt)
 
 
+def _is_source_cap_refusal(err: KiroCrewError) -> bool:
+    """Whether *err* is the pending-context route's per-source cap refusal.
+
+    ``POST /api/chat/slots/{slot}/context`` answers 429 ``capacity_reached`` when
+    the entry's ``source`` already holds the per-source maximum. Like
+    ``context_not_queued`` only a turn clears it, so it is neither retried nor
+    re-buffered. Read off the body code, not the status alone: other routes'
+    429s (``/api/spawn``'s ``capacity_reached`` included) stay retryable.
+    """
+    body = err.body
+    return err.status == 429 and isinstance(body, dict) and body.get("code") == "capacity_reached"
+
+
 def _auth_cookie_name(base_url: str, cookie_port: int | None = None) -> str:
     """Name of the Gateway's access cookie for *base_url* or *cookie_port*.
 
@@ -137,7 +150,15 @@ _SLOT_SCOPED_APPROVAL_MODES = frozenset({"normal", "trust_reads", "trust"})
 
 
 def _read_app_secret(app_name: str) -> str:
-    """Read the per-app secret from disk. Returns empty string if unavailable."""
+    """The per-app secret, or an empty string if unavailable.
+
+    A backend the Gateway starts gets its secret in ``KIROCREW_PROXY_SECRET``, beside
+    its name in ``KIROCREW_APP_NAME``; current Gateways keep no copy the app can read.
+    The file in the app's folder is read only for a Gateway older than that.
+    """
+    env_secret = os.environ.get("KIROCREW_PROXY_SECRET", "").strip()
+    if env_secret and os.environ.get("KIROCREW_APP_NAME") == app_name:
+        return env_secret
     home = os.environ.get("KIROCREW_HOME", str(Path.home() / ".kiro" / "crew"))
     secret_path = Path(home) / "apps" / app_name / ".app_secret"
     try:
@@ -188,6 +209,7 @@ class KiroCrewClient:
         base_url: str = "",
         token: str = "",
         app_name: str = "",
+        app_secret: str = "",
         timeout: int = _DEFAULT_TIMEOUT,
         max_retries: int = _DEFAULT_MAX_RETRIES,
         retry_base_delay: float = _DEFAULT_RETRY_BASE_DELAY,
@@ -209,11 +231,14 @@ class KiroCrewClient:
         self._default_slot: str | None = None
         self._last_flush_dropped = 0
 
-        # Auto-token: if app_name is set and no explicit auth, read secret
+        # Auto-token: with app_name set, use the given app secret, or look it up
+        # when no explicit auth is given
         self._app_secret = ""
-        has_explicit_auth = bool(token or on_auth_expired)
-        if app_name and not has_explicit_auth:
-            self._app_secret = _read_app_secret(app_name)
+        if app_name:
+            if app_secret:
+                self._app_secret = app_secret
+            elif not (token or on_auth_expired):
+                self._app_secret = _read_app_secret(app_name)
 
         if self._app_secret and not on_auth_expired:
             self._on_auth_expired = self._auto_refresh_token
@@ -221,11 +246,11 @@ class KiroCrewClient:
             self._on_auth_expired = on_auth_expired
 
     async def _auto_refresh_token(self) -> str:
-        """Exchange the on-disk app secret for a fresh token."""
+        """Exchange the app secret for a fresh token."""
         return await _exchange_app_token(self.base_url, self.app_name, self._app_secret)
 
     async def authenticate(self) -> bool:
-        """Bootstrap app auth by exchanging the on-disk secret for a token.
+        """Bootstrap app auth by exchanging the app secret for a token.
 
         Call once after construction if no explicit token was provided.
         No-op if the client already has a token or no app secret is available.
@@ -325,8 +350,12 @@ class KiroCrewClient:
                     # clear (only a turn drains the queue, and the client cannot
                     # send one while it is sleeping on retries). Carve it out so
                     # it fails fast with its own code instead of RATE_LIMITED.
+                    # The pending-context route's per-source cap is the same
+                    # kind of refusal, so it fails fast on that route too.
                     err = http_error(resp.status, await _error_body(resp))
-                    if err.code == ErrorCode.CONTEXT_NOT_QUEUED:
+                    if err.code == ErrorCode.CONTEXT_NOT_QUEUED or (
+                        path.endswith("/context") and _is_source_cap_refusal(err)
+                    ):
                         raise err
                     last_error = err
 
@@ -514,15 +543,16 @@ class KiroCrewClient:
         """Send *message* as a turn on *slot_id*.
 
         When *slot_id* is the default slot, buffered context is flushed to it
-        first. An entry the Gateway refuses for good (``context_not_queued`` or
-        ``context_secret_shaped``) is dropped so it cannot block this send, and
-        the send still goes through. Read ``last_flush_dropped`` after the call
-        to learn how many entries this send dropped; it is 0 when nothing was
-        dropped or nothing was buffered. That attribute is shared by the whole
-        client, so it describes this send only while sends on one client do not
-        overlap. A caller that sends concurrently awaits
-        ``flush_pending_context(slot_id)`` itself before the send and reads the
-        count it returns, which belongs to that call alone.
+        first. An entry the Gateway refuses for good (``context_not_queued``, the
+        per-source ``capacity_reached`` or ``context_secret_shaped``) is dropped
+        so it cannot block this send, and the send still goes through. Read
+        ``last_flush_dropped`` after the call to learn how many entries this
+        send dropped; it is 0 when nothing was dropped or nothing was
+        buffered. That attribute is shared by the whole client, so it
+        describes this send only while sends on one client do not overlap. A
+        caller that sends concurrently awaits ``flush_pending_context(slot_id)``
+        itself before the send and reads the count it returns, which belongs
+        to that call alone.
         """
         self._last_flush_dropped = 0
         if len(message) > self.message_length_limit:
@@ -633,6 +663,8 @@ class KiroCrewClient:
         slot_id: str = "",
         *,
         pattern: str = "",
+        request_mid: str = "",
+        instance: str = "",
     ) -> None:
         """Resolve a pending tool approval.
 
@@ -657,15 +689,41 @@ class KiroCrewClient:
         one session the app may control is refused; pass *slot_id* to name it.
         Any refusal other than the missing grant is the 404 an unknown id also
         gets, raised as ``ErrorCode.NOT_FOUND``.
+
+        A request id recurs, so a decide that names only the id resolves
+        whichever request holds it when the call lands, possibly not the one
+        the caller saw. Pass the request's target to decide only that request:
+
+        - *request_mid* (needs *slot_id*), for a chat runner's request: the
+          ``meta.mid`` of its permission row in the slot history
+          (:meth:`get_slot_history`). Sent on the slot route as
+          ``origin: "native"`` with ``request_mid``.
+        - *instance*, for a request from :meth:`list_approvals`: the record's
+          ``instance``, with its ``slot`` as *slot_id* (empty for a slotless
+          record). Sent as ``POST /api/approvals/{id}/{action}?origin=coordinator``
+          with ``slot`` and ``instance``; the actions are those of the route
+          without a slot.
+
+        Passing both, or *request_mid* without *slot_id*, raises
+        ``ErrorCode.VALIDATION_ERROR`` before any request. Without either the
+        call sends the bare id, the form a later Gateway refuses.
+        A target that no longer names a pending request is the same 404.
         """
         if not request_id:
             raise KiroCrewError(ErrorCode.VALIDATION_ERROR, "request_id is required")
+        if request_mid and instance:
+            raise KiroCrewError(
+                ErrorCode.VALIDATION_ERROR,
+                "pass request_mid or instance, not both",
+            )
+        if request_mid and not slot_id:
+            raise KiroCrewError(ErrorCode.VALIDATION_ERROR, "request_mid needs slot_id")
         if action in ("trust_command", "trust_base") and not pattern:
             raise KiroCrewError(
                 ErrorCode.VALIDATION_ERROR,
                 f"pattern is required for {action}",
             )
-        if slot_id:
+        if slot_id and not instance:
             # The slot route denies any action it does not recognise, so the
             # global spellings must be translated rather than passed through.
             slot_action = {"approve": "approved", "reject": "rejected"}.get(action, action)
@@ -675,6 +733,9 @@ class KiroCrewClient:
                     f"action must be one of {sorted(_SLOT_APPROVAL_ACTIONS)} with a slot_id",
                 )
             body = {"action": slot_action, "request_id": request_id}
+            if request_mid:
+                body["origin"] = "native"
+                body["request_mid"] = request_mid
             if pattern:
                 body["pattern"] = pattern
             await self._post(
@@ -686,10 +747,16 @@ class KiroCrewClient:
         if http_action not in _GLOBAL_APPROVAL_ACTIONS:
             raise KiroCrewError(
                 ErrorCode.VALIDATION_ERROR,
-                f"action must be one of {sorted(_GLOBAL_APPROVAL_ACTIONS)} without a slot_id",
+                f"action must be one of {sorted(_GLOBAL_APPROVAL_ACTIONS)}"
+                + (" with an instance" if instance else " without a slot_id"),
             )
+        qs = ""
+        if instance:
+            # The route reads the target from the query string.
+            target = {"origin": "coordinator", "slot": slot_id, "instance": instance}
+            qs = "?" + urlencode(target)
         await self._post(
-            f"/api/approvals/{quote(request_id, safe='')}/{quote(http_action, safe='')}"
+            f"/api/approvals/{quote(request_id, safe='')}/{quote(http_action, safe='')}{qs}"
         )
 
     async def set_approval_mode(self, mode: str, slot_id: str = "") -> None:
@@ -919,11 +986,17 @@ class KiroCrewClient:
         dropped. A ``context_not_queued`` refusal is not transient — only a turn
         drains the queue, and ``send_message`` calls this right before sending
         that turn — so re-queuing such an entry and raising would block every
-        later send behind a queue only the blocked send could drain. A
-        ``context_secret_shaped`` refusal is permanent for those bytes. Both are
-        dropped (with a warning) and the call returns rather than
-        raising. A transient failure (network, auth, 5xx) is different: the entry
-        is put back and the first such error is raised, so a retry can resend it.
+        later send behind a queue only the blocked send could drain. The
+        per-source ``capacity_reached`` refusal is the same: only a turn drains
+        that source's bucket. A ``context_secret_shaped`` refusal is permanent
+        for those bytes. All three are dropped (with a warning) and the call
+        returns rather than raising. A transient failure (network, auth, 5xx)
+        is different: the entry is put back and the first such error is
+        raised, so a retry can resend it.
+
+        The Gateway counts ``maxAge`` from the POST, so an entry buffered with
+        ``max_age`` is sent with the life it has left, and one whose life has
+        run out is skipped (not counted as dropped).
 
         The dropped count is also stored in ``last_flush_dropped``, including
         when the call raises, so entries dropped before a transient failure are
@@ -938,6 +1011,11 @@ class KiroCrewClient:
         dropped = 0
         last_exc: Exception | None = None
         for entry in to_flush:
+            max_age = entry.max_age
+            if max_age is not None:
+                max_age = entry.injected_at + max_age - time.time()
+                if max_age <= 0:
+                    continue
             try:
                 await self._post(
                     f"/api/chat/slots/{quote(slot_id, safe='')}/context",
@@ -945,7 +1023,7 @@ class KiroCrewClient:
                         "content": entry.content,
                         "source": entry.source,
                         "ephemeral": entry.ephemeral,
-                        "maxAge": entry.max_age,
+                        "maxAge": max_age,
                     },
                 )
             except KiroCrewError as exc:
@@ -957,6 +1035,18 @@ class KiroCrewClient:
                     logger.warning(
                         "Dropped a pending context entry for slot %s: the "
                         "Gateway's context queue is full (context_not_queued)",
+                        slot_id,
+                    )
+                    continue
+                if _is_source_cap_refusal(exc):
+                    # This entry's source already holds the per-source maximum on
+                    # the Gateway. Only a turn drains that bucket -- the send this
+                    # flush runs before -- so re-buffering and raising would block
+                    # that send and every later one. Drop it, as a full queue is.
+                    dropped += 1
+                    logger.warning(
+                        "Dropped a pending context entry for slot %s: its source "
+                        "holds the Gateway's per-source maximum (capacity_reached)",
                         slot_id,
                     )
                     continue

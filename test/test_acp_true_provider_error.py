@@ -43,9 +43,7 @@ def _err(data: str, message: str = "Internal error") -> dict:
 
 
 # The exact reported shape, request id included.
-_MONTHLY_LIMIT = _err(
-    f"{_ENVELOPE}The monthly usage limit has been reached (request_id: {_REQ})"
-)
+_MONTHLY_LIMIT = _err(f"{_ENVELOPE}The monthly usage limit has been reached (request_id: {_REQ})")
 
 
 class TestUsageLimitIsTerminalAndTruthful:
@@ -61,18 +59,20 @@ class TestUsageLimitIsTerminalAndTruthful:
         # request_id survives for support correlation, and exactly once.
         assert out.count(_REQ) == 1
 
-    def test_says_retrying_will_not_help(self):
-        out = _format_acp_error(_MONTHLY_LIMIT)
-        assert "Retrying will not help" in out
+    @pytest.mark.parametrize(
+        "expected",
+        [
+            pytest.param("Retrying will not help", id="says_retrying_will_not_help"),
+            # Provider text has no trailing period; guidance must not run into it.
+            pytest.param("reached. Retrying", id="provider_sentence_is_punctuated_before_guidance"),
+        ],
+    )
+    def test_guidance_wording(self, expected):
+        assert expected in _format_acp_error(_MONTHLY_LIMIT)
 
     def test_is_not_retried(self):
         """The retry ladder must not spend attempts on a spent allowance."""
         assert _is_transient_raw_error(_MONTHLY_LIMIT) is False
-
-    def test_provider_sentence_is_punctuated_before_guidance(self):
-        """Provider text has no trailing period; guidance must not run into it."""
-        out = _format_acp_error(_MONTHLY_LIMIT)
-        assert "reached. Retrying" in out
 
     @pytest.mark.parametrize(
         "data",
@@ -139,6 +139,37 @@ class TestClaudeSeatUsageLimitWording:
         assert "It resets Monday at 9am" in week
 
 
+class TestKiroOverageLimit:
+    """Kiro refuses an account at its overage cap with "You've reached your
+    overage limit. (Request ID: <uuid>)": a spent allowance, handled like the
+    monthly limit, with the id shown once."""
+
+    _TEXT = f"You've reached your overage limit. (Request ID: {_REQ})"
+
+    @pytest.mark.parametrize(
+        "frame",
+        [
+            pytest.param(_err(_TEXT), id="in_data"),
+            pytest.param(
+                {"code": -32000, "message": _TEXT, "data": {"errorType": "x"}},
+                id="in_message_beside_structured_data",
+            ),
+        ],
+    )
+    def test_is_a_usage_limit_with_the_id_once(self, frame):
+        from kiro_crew.acp.client import AcpError, _raise_acp_error
+        from kiro_crew.dashboard.chat_runner import _terminal_error_meta
+
+        assert _is_transient_raw_error(frame) is False
+        with pytest.raises(AcpError) as info:
+            _raise_acp_error(frame)
+        assert info.value.usage_limit is True
+        assert _terminal_error_meta(info.value) == {"kind": "usage_limit"}
+        out = str(info.value)
+        assert out.startswith("You've reached your overage limit. Retrying will not help")
+        assert out.count(_REQ) == 1
+
+
 class TestEnvelopeIsNotATransientSignal:
     def test_envelope_alone_is_not_transient(self):
         """The regression: the wrapper by itself must decide nothing."""
@@ -171,6 +202,12 @@ class TestProviderDetail:
             _provider_detail(f"{_ENVELOPE}Something broke (request_id: {_REQ})")
             == "Something broke"
         )
+
+    @pytest.mark.parametrize("spelling", ["Request ID: ", "request id=", "REQUEST_ID:"])
+    def test_strips_every_spelling_the_suffix_reader_takes(self, spelling):
+        assert _provider_detail(f"Something broke ({spelling}{_REQ})") == "Something broke"
+        out = _format_acp_error(_err(f"Something broke ({spelling}{_REQ})"))
+        assert out == f"Something broke (request_id: {_REQ})"
 
     def test_passes_through_unwrapped_text(self):
         assert _provider_detail("ValidationException: bad field") == (
@@ -206,10 +243,11 @@ class TestMalformedRequestIsTerminalAndActionable:
         assert "structural" in out.lower()
         # It says retrying as-is won't help.
         assert "will not help" in out.lower()
-        # It offers a concrete repair affordance. Only `/compact` is accepted;
-        # the non-existent `/chat new` is not, per
-        # docs/system-specs/common/error-handling.md.
-        assert "/compact" in out
+        # It names the one repair that works, a new conversation, and says
+        # `/compact` will not help: it sends the same conversation to be
+        # summarized, per docs/system-specs/common/error-handling.md.
+        assert "neither will `/compact`" in out
+        assert "Start a new conversation" in out
 
     def test_request_id_is_preserved(self):
         out = _format_acp_error(self._MALFORMED)
@@ -285,6 +323,4 @@ class TestThrottleWordingByBackend:
         # genuine Bedrock throttle on kiro-cli still reads as a retryable
         # throttle, named Bedrock, generic rate-limit wording included.
         assert _is_transient_raw_error(self._GENERIC_RATE) is True
-        assert _format_acp_error(self._GENERIC_RATE, backend="").startswith(
-            "Bedrock is throttling"
-        )
+        assert _format_acp_error(self._GENERIC_RATE, backend="").startswith("Bedrock is throttling")

@@ -1,46 +1,34 @@
 """Privileged-intent grant probe for the Discord application.
 
-Discord's three privileged Gateway intents (Message Content, Server Members,
-Presence) are toggled in the Developer Portal, never in Kiro Crew's config, so
-the two can disagree without anything on the Kiro Crew side noticing. A thread
-allow-list can be perfectly configured while Message Content is off, and the
-result is not an error but silence: Discord delivers thread messages with empty
-content, or closes the Gateway with code 4014. The app itself is the only
-witness, and it reports the state as a flags bitfield on
-``GET /oauth2/applications/@me``.
+The privileged Gateway intents (Message Content, Server Members, Presence) are
+toggled in the Developer Portal, not in Kiro Crew's config. With Message Content
+off, thread messages arrive empty (or the Gateway closes with 4014) and nothing
+errors, so the probe reads the app's flags from ``GET /oauth2/applications/@me``.
 
-Each intent occupies a PAIR of flag bits: an unlimited bit, set once the app is
-verified for 100 or more servers, and a limited bit for the ordinary
-unverified case. Both mean the toggle is ON, so a grant decodes to a tri-state
-(:data:`INTENT_ENABLED` / :data:`INTENT_LIMITED` / :data:`INTENT_DISABLED`) and
-never to a bare boolean. A boolean built from the unlimited bit alone reports
-every working small install as "off", which is the opposite of the truth and
-sends the operator to re-toggle a switch that is already on.
+Each intent has two flag bits: unlimited (app verified for 100+ servers) and
+limited (unverified). Either means ON, so a grant decodes to a tri-state
+(:data:`INTENT_ENABLED` / :data:`INTENT_LIMITED` / :data:`INTENT_DISABLED`);
+reading the unlimited bit alone would report every small install as off.
 
-This is the Discord analogue of :mod:`kiro_crew.slack.scope_probe`, and it
-carries the same two contracts:
-
-* **Read-only.** One GET with no body. It reads what the install granted and
-  changes nothing.
-* **Never fatal.** Every failure path (no token, rejected token, HTTP error,
-  malformed body, network fault) returns :data:`INTENT_UNKNOWN` with a short
-  reason instead of raising, because its caller is ``kirocrew doctor``, and a
-  diagnostic that dies on a network hiccup produces no report at all.
-
-The probe owns its own :class:`aiohttp.ClientSession` and is driven from the
-caller's own event loop (``kirocrew doctor`` gives it a throwaway
-``asyncio.run``), so it never borrows the gateway's loop or the live
-:class:`~kiro_crew.discord.client.DiscordClient` session, whose REST ladder
-serves message traffic.
+Like :mod:`kiro_crew.slack.scope_probe`, it is read-only (one GET) and never
+fatal: every failure returns :data:`INTENT_UNKNOWN` with a reason, because its
+callers are ``kirocrew doctor`` and the Discord settings page
+(``GET /api/discord/intents``). It owns its own :class:`aiohttp.ClientSession` on
+the caller's loop and never borrows the live ``DiscordClient`` session.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import logging
 import re
+import time
 from dataclasses import dataclass, replace
 
 import aiohttp
+
+from kiro_crew.http_proxy import proxy_for_url
 
 logger = logging.getLogger(__name__)
 
@@ -141,10 +129,19 @@ async def probe_intent_grants(token: str, *, timeout: float = PROBE_TIMEOUT_SECS
     if not token:
         return IntentGrants(error="no bot token")
     try:
+        # The bot's own proxy rule, so a host that reaches Discord only through
+        # HTTPS_PROXY gets the same answer here as the running bot. Imported here:
+        # the client module is heavy and only this call needs it.
+        from kiro_crew.discord.client import _resolve_proxy
+
+        # Reading the OS proxy settings blocks, so it runs off the loop.
+        proxy = proxy_for_url(await asyncio.to_thread(_resolve_proxy), APPLICATION_URL)
         client_timeout = aiohttp.ClientTimeout(total=timeout)
         async with aiohttp.ClientSession(timeout=client_timeout) as session:
             async with session.get(
-                APPLICATION_URL, headers={"Authorization": f"Bot {token}"}
+                APPLICATION_URL,
+                headers={"Authorization": f"Bot {token}"},
+                proxy=proxy,
             ) as resp:
                 status = resp.status
                 if status == 401:
@@ -162,3 +159,32 @@ async def probe_intent_grants(token: str, *, timeout: float = PROBE_TIMEOUT_SECS
         decode_intent_flags(data.get("flags")),
         application_id=app_id if _SNOWFLAKE_RE.match(app_id) else "",
     )
+
+
+#: How long :func:`cached_intent_grants` reuses an answer for the same token.
+CACHE_TTL_SECS = 10.0
+
+# One entry, keyed by a digest of the token so no token is held here. Reset per
+# test by ``test/conftest_resets_discord.py::_forget_discord_intent_answers``.
+_cache: dict[str, tuple[float, IntentGrants]] = {}
+
+#: The cache's clock, a module name so a test can move it without touching ``time``.
+_now = time.monotonic
+
+
+async def cached_intent_grants(token: str) -> IntentGrants:
+    """:func:`probe_intent_grants`, reusing an answer under :data:`CACHE_TTL_SECS` old.
+
+    For the Settings page, which checks again each time its tab regains focus: a
+    run of reads costs Discord one call, so a busy page cannot add up to Discord's
+    invalid-request limit on a rejected token. Short, so turning the switch on in
+    the Developer Portal shows by the time the user is back on the page.
+    """
+    key = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    hit = _cache.get(key)
+    if hit is not None and _now() - hit[0] < CACHE_TTL_SECS:
+        return hit[1]
+    grants = await probe_intent_grants(token)
+    _cache.clear()  # one bot per gateway: keep only the newest answer
+    _cache[key] = (_now(), grants)
+    return grants

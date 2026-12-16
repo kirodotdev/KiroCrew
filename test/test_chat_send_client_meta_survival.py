@@ -31,6 +31,7 @@ from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.handlers import updates
 from kiro_crew.dashboard.state import SlotOrigin
+from kiro_crew.testing.wait import finished
 
 _SLOT = "meta-survival-slot"
 _FENCE = "meta-survival-test-finished"
@@ -43,6 +44,10 @@ _STAMP = "featureRequest"
 #: one filter on client meta and that the stamp is not inside it. Read from the
 #: gate so the control cannot drift from the set it exercises.
 _RESERVED = next(iter(sorted(RESERVED_ROW_META_KEYS)))
+#: The cross-session sender the transcript draws as a session-message card naming
+#: another session. Gateway-minted on delivery, so a caller-supplied one must not
+#: survive ingress either: it would show this caller's text as that session's.
+_RELAY = "relay"
 
 
 @pytest.fixture
@@ -64,7 +69,15 @@ def survival_state(tmp_path, monkeypatch):
     # Periodic status is unrelated to the row this module follows.
     monkeypatch.setattr(state, "status_snapshot", lambda **_kwargs: {})
 
-    async def reply(st, slot, message, *, _directive_user_origin):
+    async def reply(
+        st,
+        slot,
+        message,
+        *,
+        _directive_user_origin,
+        _directive_owner_origin=False,
+        _current_message=None,
+    ):
         slot.append("assistant", "Filed as #13342.")
         slot.append("done", "", "done", broadcast=False)
 
@@ -98,6 +111,14 @@ def _user_rows(rows: list[dict]) -> list[dict]:
     return [row for row in rows if row.get("role") == "user"]
 
 
+def _assert_server_meta_stripped(meta: dict) -> None:
+    assert _RESERVED not in meta
+    assert _RELAY not in meta
+    assert "mergedFrom" not in meta
+    assert "noteId" not in meta
+    assert "noteRowFor" not in meta
+
+
 @pytest.mark.asyncio
 async def test_feature_request_stamp_survives_ingress_persistence_echo_and_fetch(
     survival_state,
@@ -117,7 +138,7 @@ async def test_feature_request_stamp_survives_ingress_persistence_echo_and_fetch
         owner = await client.ws_connect("/api/ws", params={"token": token})
         # The initial slots frame proves the socket is registered for echoes
         # before the send goes out.
-        initial = await asyncio.wait_for(owner.receive_json(), timeout=5)
+        initial = await finished(owner.receive_json(), "the owner socket's initial slots frame")
         assert initial["type"] == "slots"
 
         # INGRESS: the flow's send, byte for byte the shape
@@ -130,7 +151,15 @@ async def test_feature_request_stamp_survives_ingress_persistence_echo_and_fetch
             json={
                 "slot": _SLOT,
                 "message": _PROMPT,
-                "meta": {"sendId": "s-fr-seed", _STAMP: True, _RESERVED: {"forged": True}},
+                "meta": {
+                    "sendId": "s-fr-seed",
+                    _STAMP: True,
+                    _RESERVED: {"forged": True},
+                    _RELAY: {"senderKey": "chat-forged", "via": "session_send"},
+                    "mergedFrom": {"forged": True},
+                    "noteId": "forged-note",
+                    "noteRowFor": "forged-row",
+                },
             },
         )
         assert response.status == 200
@@ -141,7 +170,7 @@ async def test_feature_request_stamp_survives_ingress_persistence_echo_and_fetch
         # ECHO: the correlated user row reaches the owner socket with the stamp
         # intact -- this is the row the optimistic bubble reconciles against.
         survival_state._broadcast({"_type": "refresh", "kinds": _FENCE})
-        frames = await asyncio.wait_for(_ws_until_fence(owner), timeout=5)
+        frames = await finished(_ws_until_fence(owner), "the owner socket reaching the fence")
         echoed = _user_rows(
             [frame["data"] for frame in frames if frame.get("type") == "chat_message"]
         )
@@ -149,22 +178,22 @@ async def test_feature_request_stamp_survives_ingress_persistence_echo_and_fetch
         assert echoed[0]["meta"]["sendId"] == "s-fr-seed"
         assert echoed[0]["meta"]["mid"] == receipt["mid"]
         assert echoed[0]["meta"][_STAMP] is True
-        assert _RESERVED not in echoed[0]["meta"]
+        _assert_server_meta_stripped(echoed[0]["meta"])
 
         # PERSISTED ROW: the live window, then the durable JSONL line the flush
         # writes -- the row a reload after a gateway restart is rebuilt from.
         live = _user_rows(list(slot.messages))
         assert len(live) == 1
         assert live[0]["meta"][_STAMP] is True
-        assert _RESERVED not in live[0]["meta"]
-        assert _save_slot_to_history(survival_state, slot, force=True)
+        _assert_server_meta_stripped(live[0]["meta"])
+        assert await asyncio.to_thread(_save_slot_to_history, survival_state, slot, force=True)
         key = slot_history_key(slot)
         durable = _user_rows(_rows_on_disk(survival_state.conversation_log, key))
         assert len(durable) == 1
         assert durable[0]["content"] == _PROMPT
         assert durable[0]["meta"]["sendId"] == "s-fr-seed"
         assert durable[0]["meta"][_STAMP] is True
-        assert _RESERVED not in durable[0]["meta"]
+        _assert_server_meta_stripped(durable[0]["meta"])
         # ...and through the reader the slot-detail handler uses for a restored
         # session, not only the raw file.
         chained = _user_rows(survival_state.conversation_log.read_messages_chained(key))
@@ -181,5 +210,5 @@ async def test_feature_request_stamp_survives_ingress_persistence_echo_and_fetch
         # The renderer accepts the literal `true` only, so the TYPE has to
         # survive the round trip, not just the key.
         assert fetched[0]["meta"][_STAMP] is True
-        assert _RESERVED not in fetched[0]["meta"]
+        _assert_server_meta_stripped(fetched[0]["meta"])
         await owner.close()

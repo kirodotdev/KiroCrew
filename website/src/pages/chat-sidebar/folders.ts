@@ -1,16 +1,17 @@
-/** Folder state the lanes render from: the sort mode (server config), visibility
- *  (hide-when-empty, the reveal override, filter-menu hides), the subtree index and
- *  ancestor expansion, the filter-menu rows, and the folder writes. */
+/** Folder state the lanes render from: the sort mode and the unfiled-sessions
+ *  placement (server config), visibility (hide-when-empty, the reveal override,
+ *  filter-menu hides), the subtree index and ancestor expansion, the filter-menu
+ *  rows, and the folder writes. */
 import { useMemo, useState, useRef, useCallback, useEffect, type Dispatch, type SetStateAction } from 'react'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { useOptimisticConfigPaths, setConfigPathValue } from '../settings/useOptimisticConfigPaths'
 import { useFolderSortRead, type FolderSortConfigBody } from '../../hooks/useFolderSortMode'
 import { type FolderSortMode, folderComparator, coveredByHiddenAncestor, collectFolderSubtreeIds } from '../../utils/folderTree'
 import { api } from '../../api/client'
-import { CHAT_FOLDERS_WRITE_KEY, invalidateFoldersWhenIdle } from '../../api/chatFoldersWrite'
+import { CHAT_FOLDERS_WRITE_KEY, invalidateFoldersWhenIdle, seedCreatedChatFolder } from '../../api/chatFoldersWrite'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
-import { computeActiveSubtree, folderIsHidden } from '../../utils/folderVisibility'
+import { computeActiveSubtree, folderIsHidden, computePinnedSubtree, computePinnedAncestors, computeFirstPinnedDescendant } from '../../utils/folderVisibility'
 import type { ChatFolder } from '../../types'
 import type { Slot } from './types'
 
@@ -147,11 +148,60 @@ export function useFolderSort({ queryClient, mcCfg, mcCfgStatus, mcCfgError, mcC
   }
 }
 
+/** Config path of the sidebar's unfiled-sessions placement. */
+export const UNFILED_ABOVE_FOLDERS_CONFIG_PATH = 'dashboard.unfiled_sessions_above_folders'
+
+/** The slice of the `['kirocrewConfig']` body the placement read looks at. */
+export type UnfiledAboveFoldersConfigBody = { dashboard?: { unfiled_sessions_above_folders?: unknown } }
+
+/**
+ * Where the lanes draw the sessions filed in no folder: above the folder list
+ * when `dashboard.unfiled_sessions_above_folders` is on, below it otherwise.
+ *
+ * Read from the shared config body. Anything but `true` is off, so an older
+ * gateway without the field, or a hand-edited value, draws the layout every
+ * earlier build drew. Drawn optimistically, as the session sort is. Nothing
+ * outside the dashboard reads this key, so a toggle reorders the lane at once.
+ * A refused save puts the stored value back (the overlay's own settle). It
+ * also sets `unfiledAboveFoldersError` to the failure's text for the setting's
+ * own notice. The next toggle or a dismiss clears it. Saves go out one at a
+ * time in pick order, so the last toggle is what the gateway keeps.
+ */
+export function useUnfiledAboveFolders({ queryClient, mcCfg }: {
+  queryClient: QueryClient
+  mcCfg: UnfiledAboveFoldersConfigBody | undefined
+}) {
+  const cfgOverlay = useOptimisticConfigPaths(queryClient)
+  const stored = mcCfg?.dashboard?.unfiled_sessions_above_folders === true
+  const unfiledAboveFolders = cfgOverlay.shown(UNFILED_ABOVE_FOLDERS_CONFIG_PATH, stored)
+  const [unfiledAboveFoldersError, setUnfiledAboveFoldersError] = useState('')
+  const unfiledAboveFoldersMut = useMutation({
+    ...cfgOverlay.mutationOpts<boolean>({
+      queryKey: ['kirocrewConfig'],
+      mutationFn: (on: boolean) => api.patchConfig(UNFILED_ABOVE_FOLDERS_CONFIG_PATH, on),
+      path: () => UNFILED_ABOVE_FOLDERS_CONFIG_PATH,
+      displayValue: v => v,
+      applyToCache: (cached, on) => setConfigPathValue(cached, UNFILED_ABOVE_FOLDERS_CONFIG_PATH, on),
+      onFailure: e => setUnfiledAboveFoldersError(errMessage(e) || i18nT('components.errorBoundary.something_went_wrong')),
+      onSupersede: () => setUnfiledAboveFoldersError(''),
+    }),
+    scope: { id: UNFILED_ABOVE_FOLDERS_CONFIG_PATH },
+  })
+  const { mutate } = unfiledAboveFoldersMut
+  // Negates the SHOWN value. A second toggle during an in-flight save then
+  // sends the opposite of the first, not the same value twice.
+  const toggleUnfiledAboveFolders = useCallback(() => mutate(!unfiledAboveFolders), [mutate, unfiledAboveFolders])
+  const dismissUnfiledAboveFoldersError = useCallback(() => setUnfiledAboveFoldersError(''), [])
+  return { unfiledAboveFolders, toggleUnfiledAboveFolders, unfiledAboveFoldersError, dismissUnfiledAboveFoldersError }
+}
+
 /** Which folders each slot sits in and which folders are hidden. */
-export function useFolderVisibility({ folders, localSlots, filterHiddenFolders }: {
+export function useFolderVisibility({ folders, localSlots, filterHiddenFolders, hideEmptyFolders }: {
   folders: ChatFolder[]
   localSlots: Slot[]
   filterHiddenFolders: Set<string>
+  /** Hide every folder whose subtree holds no active session (`ChatConfig.hideEmptyFolders`). */
+  hideEmptyFolders: boolean
 }) {
   const slotFolders = useMemo(() => {
     const valid = new Set(folders.map(f => f.id))
@@ -168,9 +218,10 @@ export function useFolderVisibility({ folders, localSlots, filterHiddenFolders }
     return computeActiveSubtree(folders, direct)
   }, [folders, localSlots, slotFolders])
 
-  // A folder drops out of the active list only when the user hid it AND it is
-  // currently empty (no active session in its subtree). Re-engaging a session
-  // clears `hidden` server-side, so visibility is `!hidden || hasActive`.
+  // A folder drops out of the active list only when the user hid it (or hides
+  // every empty folder) AND it is currently empty (no active session in its
+  // subtree). Re-engaging a session clears `hidden` server-side, so visibility
+  // is `hasActive || !(hidden || hideEmptyFolders)`.
   //
   // A reveal adds its target's ancestor chain to `revealForcedVisible`, which
   // overrides the hide for as long as this component lives. That is the whole
@@ -180,17 +231,43 @@ export function useFolderVisibility({ folders, localSlots, filterHiddenFolders }
   // so the override cannot outlive the visit it was needed for.
   const [revealForcedVisible, setRevealForcedVisible] = useState<Set<string>>(new Set())
   const isFolderHidden = useCallback(
-    (f: ChatFolder) => !revealForcedVisible.has(f.id) && folderIsHidden(f, foldersWithActiveSubtree),
-    [foldersWithActiveSubtree, revealForcedVisible],
+    (f: ChatFolder) => !revealForcedVisible.has(f.id) && folderIsHidden(f, foldersWithActiveSubtree, hideEmptyFolders),
+    [foldersWithActiveSubtree, revealForcedVisible, hideEmptyFolders],
   )
+
+  // Folder IDs covered by a folder pin (the pinned folders and everything under
+  // them). A pinned folder's sessions stay listed while the status chips, the tag
+  // chips or the folder checkboxes narrow the list, so every consumer that
+  // narrows asks this set first. Text search is deliberately NOT stepped over:
+  // a query names what the person wants to see, a chip only trims the view.
+  const pinnedFolderSubtree = useMemo(() => computePinnedSubtree(folders), [folders])
+  // The folders ABOVE a pinned one. The pinned block renders inside them, so the
+  // folder hide cannot take them away while the pin holds: their checkboxes and
+  // Hide folder items are inert. Their own sessions still answer to the chips.
+  const pinnedFolderAncestors = useMemo(() => computePinnedAncestors(folders), [folders])
+  // The unchecks the pin leaves in force: the saved set minus every folder under
+  // or above a pin. The saved set itself is left alone, so a hide on such a folder
+  // comes back on unpin. Every lane reads the folder hide through this set.
+  const effectiveHiddenFolders = useMemo(() => {
+    if (pinnedFolderSubtree.size === 0 && pinnedFolderAncestors.size === 0) return filterHiddenFolders
+    const effective = new Set(filterHiddenFolders)
+    for (const id of pinnedFolderSubtree) effective.delete(id)
+    for (const id of pinnedFolderAncestors) effective.delete(id)
+    return effective
+  }, [filterHiddenFolders, pinnedFolderSubtree, pinnedFolderAncestors])
 
   // Folder IDs whose sessions are excluded from the flat lane because the
   // folder — or any ancestor — is unchecked in the filter menu's folder list.
   // Unchecking a parent hides its whole subtree, matching what the user sees
   // in the tree. Cycle-guarded: a hand-edited folders.json can contain a
   // parent_id loop and must not freeze the tab.
+  //
+  // Built from the effective set, so a folder under or above a pin is never in
+  // it: neither is unchecked there, and no unchecked folder sits above a pinned
+  // subtree. That is what makes a pinned folder's sessions survive the hide in
+  // the tree, the flat lane, the conductor lane and the board alike.
   const filterHiddenSubtree = useMemo(() => {
-    if (filterHiddenFolders.size === 0) return new Set<string>()
+    if (effectiveHiddenFolders.size === 0) return new Set<string>()
     const byId = new Map(folders.map(f => [f.id, f]))
     const hidden = new Set<string>()
     for (const f of folders) {
@@ -198,27 +275,32 @@ export function useFolderVisibility({ folders, localSlots, filterHiddenFolders }
       const visited = new Set<string>()
       while (cur && !visited.has(cur.id)) {
         visited.add(cur.id)
-        if (filterHiddenFolders.has(cur.id)) { hidden.add(f.id); break }
+        if (effectiveHiddenFolders.has(cur.id)) { hidden.add(f.id); break }
         cur = cur.parent_id ? byId.get(cur.parent_id) : undefined
       }
     }
     return hidden
-  }, [folders, filterHiddenFolders])
-  return { slotFolders, foldersWithActiveSubtree, setRevealForcedVisible, isFolderHidden, filterHiddenSubtree }
+  }, [folders, effectiveHiddenFolders])
+  return { slotFolders, foldersWithActiveSubtree, setRevealForcedVisible, isFolderHidden, filterHiddenSubtree, effectiveHiddenFolders, pinnedFolderSubtree, pinnedFolderAncestors }
 }
 
 /** The rows that announce folders the filter menu is hiding, and their peeks. */
-export function useFolderFilterReveal({ folderFilterActive, filterHiddenFolders, folders, isFolderHidden, folderCompare, boardLaneActive }: {
+export function useFolderFilterReveal({ folderFilterActive, effectiveHiddenFolders: filterHiddenFolders, folders, isFolderHidden, folderCompare, boardFoldersDrawn }: {
   folderFilterActive: boolean
-  filterHiddenFolders: Set<string>
+  /** The unchecks a pin leaves in force (`useFolderVisibility`). Everything below
+   *  reads this set, never the raw one, so the block, the reveal rows and the
+   *  count agree with the rows on screen. */
+  effectiveHiddenFolders: Set<string>
   folders: ChatFolder[]
   isFolderHidden: (f: ChatFolder) => boolean
   folderCompare: (a: ChatFolder, b: ChatFolder) => number
-  boardLaneActive: boolean
+  /** The board is on screen with its folder blocks: not board-flat, which draws none. */
+  boardFoldersDrawn: boolean
 }) {
-  // List view (the folder tree) drops an unchecked folder's whole block —
-  // header and sessions together. Only the folder's OWN id is checked here:
-  // removing a parent block already takes its descendants with it.
+  // List view (the folder tree) drops an unchecked folder's whole block --
+  // header and sessions together -- and the board column does the same. Only
+  // the folder's OWN id is checked: removing a parent block already takes its
+  // descendants with it.
   const isFolderFilteredOut = useCallback(
     (f: ChatFolder) => folderFilterActive && filterHiddenFolders.has(f.id),
     [folderFilterActive, filterHiddenFolders],
@@ -282,13 +364,14 @@ export function useFolderFilterReveal({ folderFilterActive, filterHiddenFolders,
    *  absent at all.
    *
    *  `allHiddenFolders` is the wrong number too, and in the opposite direction, for a
-   *  BOARD: it drops a folder its own hide-when-empty attribute would remove, and a
-   *  board column draws a folder block whatever that attribute says
+   *  BOARD WITH FOLDER BLOCKS: it drops a folder its own hide-when-empty attribute
+   *  would remove, and a board column draws a folder block whatever that attribute says
    *  (`relevantFolders` filters on `isFolderFilteredOut` alone). So on a board the
    *  uncheck does take that block away, and dropping it announces nothing while the
    *  header disappears — the exact traceless hide this row exists to end. The other
-   *  lanes narrow by `isFolderHidden` themselves, so there the uncheck takes nothing
-   *  a reader would otherwise have seen, and counting it would over-report.
+   *  lanes narrow by `isFolderHidden` themselves, and board-flat draws no folder block
+   *  at all, so there the uncheck takes nothing a reader would otherwise have seen,
+   *  and counting it would over-report.
    *
    *  Hence one predicate and two scopes, not two unrelated counts. A count and not a
    *  list, because nothing renders this population: the reveal rows draw from
@@ -299,12 +382,12 @@ export function useFolderFilterReveal({ folderFilterActive, filterHiddenFolders,
     let n = 0
     for (const f of folders) {
       if (!filterHiddenFolders.has(f.id)) continue
-      if (!boardLaneActive && isFolderHidden(f)) continue
+      if (!boardFoldersDrawn && isFolderHidden(f)) continue
       if (coveredByHiddenAncestor(f, folders, filterHiddenFolders)) continue
       n += 1
     }
     return n
-  }, [folders, folderFilterActive, filterHiddenFolders, isFolderHidden, boardLaneActive])
+  }, [folders, folderFilterActive, filterHiddenFolders, isFolderHidden, boardFoldersDrawn])
   return {
     isFolderFilteredOut, revealedContainers, toggleReveal, hiddenByContainer, allHiddenFolders,
     hiddenFolderCount,
@@ -312,23 +395,32 @@ export function useFolderFilterReveal({ folderFilterActive, filterHiddenFolders,
 }
 
 /** The filter menu folder rows, in tree order with direct counts. */
-export function useFolderFilterRows({ folderTree, folders, folderCompare, filterHiddenFolders, filterHiddenSubtree }: {
+export function useFolderFilterRows({ folderTree, folders, folderCompare, filterHiddenFolders, filterHiddenSubtree, pinnedFolderSubtree, pinnedFolderAncestors }: {
   /** The row model's folder index: the filtered rows filed directly in each folder. */
   folderTree: { rowsIn: (folderId: string) => Slot[] }
   folders: ChatFolder[]
   folderCompare: (a: ChatFolder, b: ChatFolder) => number
   filterHiddenFolders: Set<string>
   filterHiddenSubtree: Set<string>
+  pinnedFolderSubtree: Set<string>
+  pinnedFolderAncestors: Set<string>
 }) {
+  const pinnedDescendantOf = useMemo(
+    () => (pinnedFolderAncestors.size === 0 ? new Map<string, ChatFolder>() : computeFirstPinnedDescendant(folders, folderCompare)),
+    [folders, folderCompare, pinnedFolderAncestors],
+  )
+
   // Folder rows for the filter menu: every folder in tree order, each with the
-  // count of flat-lane sessions filed directly in it, and whether an unchecked
-  // ancestor is already hiding it (that row renders inert).
+  // count of flat-lane sessions filed directly in it, whether an unchecked
+  // ancestor is already hiding it, whether a folder pin covers it, and the
+  // pinned folder it holds when it sits above one. All but the first plain case
+  // render inert: the hide is the ancestor's, or the pin overrides the checkbox.
   const folderFilterRows = useMemo(() => {
     // Same roots + childrenOf walk the "New chat in folder" menu uses, with a
     // visited set so a parent_id cycle terminates instead of recursing forever.
     const roots = folders.filter(f => !f.parent_id).sort(folderCompare)
     const childrenOf = (pid: string) => folders.filter(f => f.parent_id === pid).sort(folderCompare)
-    const rows: { folder: ChatFolder; depth: number; count: number; hidden: boolean; hiddenByAncestor: boolean }[] = []
+    const rows: { folder: ChatFolder; depth: number; count: number; hidden: boolean; hiddenByAncestor: boolean; pinned: boolean; pinnedDescendant: ChatFolder | null }[] = []
     const visited = new Set<string>()
     const walk = (list: ChatFolder[], depth: number) => {
       for (const f of list) {
@@ -340,6 +432,8 @@ export function useFolderFilterRows({ folderTree, folders, folderCompare, filter
           count: folderTree.rowsIn(f.id).length,
           hidden: filterHiddenFolders.has(f.id),
           hiddenByAncestor: !filterHiddenFolders.has(f.id) && filterHiddenSubtree.has(f.id),
+          pinned: pinnedFolderSubtree.has(f.id),
+          pinnedDescendant: pinnedDescendantOf.get(f.id) ?? null,
         })
         walk(childrenOf(f.id), depth + 1)
       }
@@ -356,10 +450,12 @@ export function useFolderFilterRows({ folderTree, folders, folderCompare, filter
         count: folderTree.rowsIn(f.id).length,
         hidden: filterHiddenFolders.has(f.id),
         hiddenByAncestor: !filterHiddenFolders.has(f.id) && filterHiddenSubtree.has(f.id),
+        pinned: pinnedFolderSubtree.has(f.id),
+        pinnedDescendant: pinnedDescendantOf.get(f.id) ?? null,
       })
     }
     return rows
-  }, [folders, folderTree, filterHiddenFolders, filterHiddenSubtree, folderCompare])
+  }, [folders, folderTree, filterHiddenFolders, filterHiddenSubtree, pinnedFolderSubtree, pinnedDescendantOf, folderCompare])
   return { folderFilterRows }
 }
 
@@ -374,18 +470,23 @@ export function useFolderMutations({ queryClient, setFolderActionError, setFolde
 }) {
   // Folder mutations
   const createFolderMutation = useMutation({
-    mutationFn: (v: { name: string; parentId?: string; projectDir?: string; defaultAgent?: string; color?: string; icon?: string; tags?: string[]; steeringDirs?: string[] }) =>
+    mutationFn: (v: { name: string; parentId?: string; projectDir?: string; defaultAgent?: string; defaultDestinationCrew?: string; defaultPrompt?: string; chatExpiryHours?: number; color?: string; icon?: string; tags?: string[]; steeringDirs?: string[] }) =>
       api.createChatFolder(v.name.trim(), v.parentId, {
         project_dir: v.projectDir || undefined,
         default_agent: v.defaultAgent || undefined,
+        default_destination_crew: v.defaultDestinationCrew || undefined,
+        default_prompt: v.defaultPrompt || undefined,
+        chat_expiry_hours: v.chatExpiryHours,
         color: v.color || undefined,
         icon: v.icon || undefined,
         tags: v.tags && v.tags.length > 0 ? v.tags : undefined,
         steering_dirs: v.steeringDirs && v.steeringDirs.length > 0 ? v.steeringDirs : undefined,
       }),
-    // Through the idle gate, not a direct invalidate: a refetch here would
-    // land inside a still-pending update's optimistic window.
-    onSuccess: () => invalidateFoldersWhenIdle(queryClient),
+    // The create modal reveals the new folder right after this resolves, and the
+    // reveal looks the folder up in the cache, so the server's record is seeded
+    // there before the refetch (`seedCreatedChatFolder` says why, and why only
+    // into a list that already loaded).
+    onSuccess: (created: unknown) => seedCreatedChatFolder(queryClient, created),
     onError: (e) => { setFolderActionError((errMessage(e) || i18nT('components.errorBoundary.something_went_wrong'))); setFolderOfflineNotice('') },
   })
   const deleteFolderMutation = useMutation({
@@ -456,7 +557,31 @@ export function useFolderMutations({ queryClient, setFolderActionError, setFolde
     }
     updateFolderMutation.mutate({ id, body: { collapsed: !f.collapsed } })
   }, [folders, updateFolderMutation, connected, queryClient])
-  return { createFolderMutation, deleteFolderMutation, updateFolderMutation, toggleCollapse }
+  // "Collapse all folders": the server closes the whole tree in one write. A
+  // failure changes nothing there, so the settle-time refetch redraws it.
+  const closeAllInCache = useCallback(() => {
+    queryClient.setQueryData<ChatFolder[]>(['chat-folders'], old =>
+      (old ?? []).map(f => f.collapsed ? f : { ...f, collapsed: true }))
+  }, [queryClient])
+  const collapseAllMutation = useMutation({
+    mutationKey: CHAT_FOLDERS_WRITE_KEY,
+    mutationFn: () => api.collapseAllChatFolders(),
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['chat-folders'] })
+      closeAllInCache()
+    },
+    onError: (err) => {
+      setFolderActionError((errMessage(err) || i18nT('components.errorBoundary.something_went_wrong')))
+      setFolderOfflineNotice('')
+    },
+    onSettled: () => invalidateFoldersWhenIdle(queryClient),
+  })
+  const collapseAllFolders = useCallback(() => {
+    // Offline it closes the cached tree and sends nothing, as `toggleCollapse` does.
+    if (!connected) closeAllInCache()
+    else collapseAllMutation.mutate()
+  }, [connected, closeAllInCache, collapseAllMutation])
+  return { createFolderMutation, deleteFolderMutation, updateFolderMutation, toggleCollapse, collapseAllFolders }
 }
 
 /** The folder writes, typed once for the owners that call them. */

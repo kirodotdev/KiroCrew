@@ -42,9 +42,17 @@ export interface CloudPreflight {
   ssm_reachable: boolean
   note: string
   detail: string
+  /** Why the credentials check failed, when the gateway could tell: 'cli_missing',
+   *  'profile_not_found' or 'region_rejects_credentials'; "" when it could not. */
+  cause?: string
+  /** For 'profile_not_found': the profile name the AWS CLI said it could not find. */
+  profile_missing?: string
   /** The bare program name the AWS CLI could not find while resolving
    *  credentials (usually the profile's `credential_process` command), or "". */
   credential_helper_missing?: string
+  /** True when the check failed without a profile and the gateway's own
+   *  credentials are environment variables, which are not passed to the CLI. */
+  env_credentials?: boolean
   session_manager_plugin: boolean
   /** Copy-pasteable install command for the GATEWAY's platform, resolved
    *  server-side (the browser cannot know that host's OS). "" when the platform
@@ -64,13 +72,26 @@ export interface CloudPreflight {
   session_manager_plugin_refused_owner?: string
   /** For 'other_owner': the owning account's uid; otherwise null. */
   session_manager_plugin_refused_owner_uid?: number | null
-  /** The same five fields for an `aws` CLI the gateway found and refused, set
+  /** For 'other_owner': every file and folder the check refuses on the way to
+   *  the plugin, each with its path and the check's English reason; empty when
+   *  the reason above names the only one. */
+  session_manager_plugin_refused_components?: { path: string; reason: string }[]
+  /** An installed plugin the gateway's aws and ssh children still do not find by
+   *  name: where it was found, the folder the gateway leaves off their PATH, and the
+   *  check's English reason; each "" otherwise. `session_manager_plugin` stays true. */
+  session_manager_plugin_left_off_path?: string
+  session_manager_plugin_left_off_folder?: string
+  session_manager_plugin_left_off_reason?: string
+  /** 'strict_policy' when the strict check is on (its step names that check's rules), else "". */
+  session_manager_plugin_left_off_code?: string
+  /** The same six fields for an `aws` CLI the gateway found and refused, set
    *  only when credentials did not resolve. No command: none is known to clear it. */
   aws_cli_refused_path?: string
   aws_cli_refused_reason?: string
   aws_cli_refused_code?: string
   aws_cli_refused_owner?: string
   aws_cli_refused_owner_uid?: number | null
+  aws_cli_refused_components?: { path: string; reason: string }[]
 }
 
 /** One remote-instance provisioner the gateway offers, from
@@ -130,6 +151,17 @@ export interface CloudIdentity {
   discovery?: 'read' | 'unknown'
 }
 
+/** One row of `GET /api/cloud/instance-types`: an EC2 instance type the Region
+ *  OFFERS for a Crew host. Offered is not in stock: free capacity is known only
+ *  when the launch runs. `zones` are the Availability Zones that offer it. */
+export interface CloudInstanceType {
+  instance_type: string
+  vcpu: number
+  memory_gib: number
+  arch: 'arm64' | 'x86_64'
+  zones: string[]
+}
+
 export interface LaunchJob {
   id: string
   /** Which provisioner ran this job. A job persisted before the provisioner seam
@@ -141,13 +173,34 @@ export interface LaunchJob {
   profile: string
   region: string
   size_key: string
+  /** A custom EC2 instance type launched instead of the `size_key` tier; empty
+   *  or absent means the tier. */
+  instance_type?: string
   tag: string
   status: LaunchJobStatus
   steps: LaunchStep[]
   instance_id?: string
   signin?: CloudLaunchSignin | null
   signin_detected?: boolean
+  /** The owner launched without the Kiro sign-in, or skipped it on the card. A
+   *  choice, not a failure: such a crew is not badged "Needs sign-in". */
+  signin_skipped?: boolean
+  /** The gateway accepted a cancel the launch has not acted on yet. */
+  cancel_requested?: boolean
   error?: string
+  /** AWS's own text for the failure, whole, when `error` is its plain sentence;
+   *  shown folded under it. Absent from an older gateway. */
+  error_detail?: string
+  /** True only when a failed provision's rollback found no stack or task for
+   *  the launch's tag and its delete confirmed. False or absent (an older
+   *  gateway) says nothing either way. */
+  never_created?: boolean
+  /** A failed provision whose rollback confirmed its delete. */
+  rolled_back?: boolean
+  /** The last lines the machine printed before it was removed, scrubbed (empty when none). */
+  failure_log?: string
+  /** A failed launch that left no machine and no crew: closing its card deletes the record. */
+  left_nothing?: boolean
   created_at: number
   updated_at: number
 }
@@ -196,7 +249,15 @@ export function createCloudEndpoints({ get, post, del, j }: ClientTransport) {
       const s = p.toString()
       return get('/api/cloud/preflight' + (s ? '?' + s : '')).then(j) as Promise<CloudPreflight>
     },
-    cloudIamPolicy: () => get('/api/cloud/iam-policy').then(j) as Promise<{ policy: string }>,
+    // `host_policies` is a second launcher policy, present only when the edition
+    // attaches host policies to each instance role; `host_policies_notice` says how
+    // to apply it, `host_policies_error` why it could not be built.
+    cloudIamPolicy: () => get('/api/cloud/iam-policy').then(j) as Promise<{
+      policy: string
+      host_policies?: string
+      host_policies_notice?: string
+      host_policies_error?: string
+    }>,
     // Which provisioners this gateway offers. Answers on every platform (a Windows
     // host still lists the POSIX-only built-in, and refuses the launch itself), so
     // the setup tab can pick a form before it knows whether a launch would be
@@ -208,7 +269,17 @@ export function createCloudEndpoints({ get, post, del, j }: ClientTransport) {
     cloudIdentity: () => get('/api/cloud/identity').then(j) as Promise<CloudIdentity>,
     // `provider_id` is optional on the wire: the server defaults it to "aws_ec2"
     // and answers 400 `unknown_provisioner` for an id it does not offer.
-    cloudLaunch: (body: { provider_id?: string; profile: string; region: string; size_key: string; subnet_id?: string; login_target?: KiroLoginTarget }) =>
+    // The instance types the Region offers for a Crew host (cached briefly by the
+    // gateway). 400 for a malformed Region, 502 `aws_call_failed` when AWS could
+    // not be read.
+    cloudInstanceTypes: (profile: string, region: string) => {
+      const p = new URLSearchParams({ region })
+      if (profile) p.set('profile', profile)
+      return get('/api/cloud/instance-types?' + p.toString()).then(j) as Promise<{ region: string; instance_types: CloudInstanceType[] }>
+    },
+    // `instance_type` launches that offered type instead of the `size_key` tier;
+    // 400 `invalid_instance_type` when the Region does not offer it.
+    cloudLaunch: (body: { provider_id?: string; profile: string; region: string; size_key: string; subnet_id?: string; instance_type?: string; login_target?: KiroLoginTarget; skip_signin?: boolean }) =>
       post('/api/cloud/launch', body).then(j) as Promise<LaunchJob>,
     cloudLaunchStatus: (id: string) =>
       get('/api/cloud/launch/' + encodeURIComponent(id)).then(j) as Promise<LaunchJob>,
@@ -220,6 +291,9 @@ export function createCloudEndpoints({ get, post, del, j }: ClientTransport) {
     // route here that runs the AWS CLI.
     cloudLaunchTask: (id: string) =>
       get('/api/cloud/launch/' + encodeURIComponent(id) + '/task').then(j) as Promise<LaunchTaskReport>,
+    // Removes a failed launch that left nothing (409 launch_job_kept for any other).
+    cloudLaunchDelete: (id: string) =>
+      del('/api/cloud/launch/' + encodeURIComponent(id)).then(j) as Promise<{ deleted: string }>,
     cloudLaunchCancel: (id: string) =>
       post('/api/cloud/launch/' + encodeURIComponent(id) + '/cancel').then(j) as Promise<LaunchJob>,
     // Fetches the device-code prompt while the job is awaiting sign-in; 409 when
@@ -234,6 +308,11 @@ export function createCloudEndpoints({ get, post, del, j }: ClientTransport) {
     // job never created a crew (there is nothing to sign in).
     cloudLaunchSigninRestart: (id: string) =>
       post('/api/cloud/launch/' + encodeURIComponent(id) + '/signin/restart').then(j) as Promise<LaunchJob>,
+    // Goes on to Connect without the Kiro sign-in, while a launch is signing in.
+    // The gateway stops the remote login and marks the step skipped. 409 once
+    // the launch is over or its crew is already registered.
+    cloudLaunchSigninSkip: (id: string) =>
+      post('/api/cloud/launch/' + encodeURIComponent(id) + '/signin/skip').then(j) as Promise<LaunchJob>,
     // The gateway resolves the stack from the tag but needs the launch's AWS
     // coordinates: a crew created under a non-default profile/region is invisible
     // to the default ones, so omitting them makes stop/start/destroy fail. destroy

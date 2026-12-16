@@ -3,18 +3,12 @@
 from __future__ import annotations
 
 import json
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from kiro_crew.auth.store import (
-    REFRESH_MARGIN_SECS,
-    KasToken,
-    TokenStore,
-    TokenStoreError,
-)
+from kiro_crew.auth.store import REFRESH_MARGIN_SECS, KasToken, TokenStore, TokenStoreError
 
 
 def _token(identity: str = "social", *, expires_in: int = 3600, **overrides) -> KasToken:
@@ -105,10 +99,16 @@ def test_delete_removes_token(tmp_path: Path):
 
 
 def test_delete_missing_is_noop(tmp_path: Path):
-    TokenStore(tmp_path).delete("social")  # no store yet — must not raise
+    store = TokenStore(tmp_path)
+    store.delete("social")  # no store yet — must not raise
+    assert store.load("social") is None
+    # Deleting a missing identity must leave the other identities' tokens alone.
+    store.save(_token("builder_id"))
+    store.delete("social")
+    kept = store.load("builder_id")
+    assert kept is not None and kept.access_token == "at-value"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="contention timing assumes POSIX flock")
 def test_delete_waits_for_the_identity_refresh_lock(tmp_path: Path):
     """``delete`` serializes with a refresh holding the identity's lock, so a
     logout can never land in the middle of a refresh's read-renew-save and be
@@ -136,7 +136,6 @@ def test_delete_waits_for_the_identity_refresh_lock(tmp_path: Path):
     assert store.load("social") is None
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="contention timing assumes POSIX flock")
 def test_save_waits_for_the_identity_refresh_lock(tmp_path: Path):
     """A sign-in landing a NEW account in a slot is ordered against a refresh of
     the OLD one, so the refresher's save cannot overwrite it; the refresher itself
@@ -211,12 +210,17 @@ def test_load_non_object_envelope_returns_none(tmp_path: Path):
     # must be treated as a corrupt store, not crash status with a 500.
     store = TokenStore(tmp_path)
     store.save(_token())
-    (tmp_path / "kas" / ".vault" / "secrets.enc").write_text("[1, 2, 3]")
+    vault = tmp_path / "kas" / ".vault"
+    (vault / "secrets.enc").write_text("[1, 2, 3]")
     assert store.load("social") is None
-    with pytest.raises(TokenStoreError):
-        store.save(_token())
+    # A sign-off over a store nothing can open still reports the failure...
     with pytest.raises(TokenStoreError):
         store.delete("social")
+    # ...while a new sign-in keeps the dead file aside and starts a new vault
+    # (test_kas_auth_store_lost_key.py).
+    store.save(_token())
+    assert store.load("social") is not None
+    assert [p.read_text() for p in vault.glob("secrets.enc.corrupt-*")] == ["[1, 2, 3]"]
 
 
 def test_load_malformed_token_json_returns_none(tmp_path: Path):

@@ -18,9 +18,8 @@ off the confinement plan (``sandbox._spawn_plan``), or off the plan line of the 
 ``namespace_argv`` wrote when the spawn path itself is under test.
 
 :class:`TestCeilingsThatMustNotBeMaterialized` is the fence in the opposite direction,
-and it is the one to read before adding a leaf: three ceilings read a present-but-empty
-file as something other than absent, and a fourth would be pinned stale in the dangerous
-direction by the bind mount itself.
+and it is the one to read before adding a leaf: two ceilings read a present-but-empty
+file as something other than absent, and a third is seeded at first run.
 
 The alias decision over the no-alias and masked leaves, with the shapes it tolerates, has
 a module of its own, ``test_sandbox_absent_ceiling_seal_symlinks.py``; a second hard link on
@@ -112,7 +111,7 @@ def _namespace_plan(tier: str, **kwargs: object) -> ConfinementPlan:
 
 
 @_POSIX_ONLY
-@pytest.mark.parametrize("leaf", ("subagents", "member-memory-bindings"))
+@pytest.mark.parametrize("leaf", ("subagents", "member-memory-bindings", "session-tokens"))
 def test_run_authority_root_is_sealed_before_its_first_record(
     crew_home, tmp_path, monkeypatch, leaf
 ):
@@ -125,6 +124,19 @@ def test_run_authority_root_is_sealed_before_its_first_record(
         (str(target), _MS_BIND),
         (str(target), _MS_REMOUNT | _MS_BIND | _MS_RDONLY),
     ]
+
+
+@_POSIX_ONLY
+def test_deny_ceiling_is_primed_before_the_operator_first_saves_it(crew_home, monkeypatch):
+    """An absent deny ceiling is created for the seal, and the deny set it yields is unchanged."""
+    from kiro_crew.config import loader
+    from kiro_crew.hooks import effective_denied_regexes_from_config
+
+    target = crew_home / "denied_commands.json"
+    monkeypatch.setattr(loader, "denied_commands_path", lambda: target)
+    before = effective_denied_regexes_from_config()
+    assert str(target) in sandbox._materialize_sealable_ceilings()
+    assert effective_denied_regexes_from_config() == before
 
 
 @_POSIX_ONLY
@@ -383,6 +395,7 @@ class TestSealAppliesToAPreviouslyAbsentCeiling:
             sandbox._CREW_PRECREATE_READONLY_DIR_LEAVES
             + sandbox._CREW_PRECREATE_READONLY_FILE_LEAVES
             + sandbox._CREW_PRECREATE_HIDDEN_DIR_LEAVES
+            + (".env", "refresh_chains.json", "token_signing.key")
         )
         missing = [
             leaf
@@ -390,6 +403,34 @@ class TestSealAppliesToAPreviouslyAbsentCeiling:
             if (crew_home / leaf).exists() and str(crew_home / leaf) not in required
         ]
         assert not missing, f"materialised but not named as required: {missing}"
+
+    def test_an_uncreatable_bot_move_ledger_refuses_and_a_created_one_is_required(
+        self, crew_home, tmp_path, monkeypatch
+    ):
+        """The ledger holds a moved Bot's held limits, and a Bot can move after a spawn.
+
+        One that cannot be created would stay writable inside the sandbox, so the spawn
+        is refused; one this spawn created is required, so the launcher refuses it gone.
+        """
+        (ledger,) = sandbox._resolved_mate_ledger_targets()
+        assert ledger.startswith(str(tmp_path) + os.sep)
+        assert os.path.isdir(os.path.dirname(os.path.dirname(ledger)))
+        assert not os.path.lexists(ledger)
+        real = sandbox._publish_empty_ceiling
+
+        def no_ledger(target, *args, **kwargs):
+            return False if target == ledger else real(target, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(sandbox, "_publish_empty_ceiling", no_ledger)
+            with pytest.raises(sandbox.SandboxCeilingUnsealable) as refused:
+                sandbox.namespace_argv(["/bin/true"])
+            assert ledger in str(refused.value)
+            assert not os.path.lexists(ledger)
+
+        argv = sandbox.namespace_argv(["/bin/true"])
+        assert os.path.isfile(ledger)
+        assert ledger in _written_plan(argv)["required_mask_targets"]
 
     def test_relocated_data_home_is_covered(self, tmp_path, monkeypatch):
         """A data home that escapes ``$HOME`` gets the same treatment.
@@ -784,7 +825,9 @@ class TestADanglingSymlinkRefusesTheSpawn:
 
 @_POSIX_ONLY
 class TestGatewayLauncherDirectoryNeedsARealLeaf:
-    @pytest.mark.parametrize("leaf", ("playwright-cli", "subagents", "member-memory-bindings"))
+    @pytest.mark.parametrize(
+        "leaf", ("browser-harness", "subagents", "member-memory-bindings", "session-tokens")
+    )
     def test_a_resolving_symlink_refuses_the_spawn(self, crew_home, tmp_path, leaf):
         real = tmp_path / "attacker-controlled"
         real.mkdir()
@@ -796,8 +839,17 @@ class TestGatewayLauncherDirectoryNeedsARealLeaf:
 
         assert target.is_symlink(), "the operator must remove the refused link"
 
+    def test_a_regular_file_at_the_session_records_name_refuses_the_spawn(self, crew_home):
+        target = crew_home / "session-tokens"
+        target.write_text("planted", encoding="utf-8")
+
+        with pytest.raises(sandbox.SandboxCeilingUnsealable):
+            sandbox._materialize_sealable_ceilings()
+
+        assert target.read_text(encoding="utf-8") == "planted", "the refused file is left alone"
+
     def test_a_symlink_winning_the_create_race_refuses(self, crew_home, tmp_path, monkeypatch):
-        target = crew_home / "playwright-cli"
+        target = crew_home / "browser-harness"
         real = tmp_path / "race-winner"
         real.mkdir()
         real_mkdir = os.mkdir
@@ -894,20 +946,16 @@ class TestAnAliasBackedCeilingIsReported:
 
 @_POSIX_ONLY
 class TestCeilingsThatMustNotBeMaterialized:
-    """Four ceilings the seal deliberately does not reach, for two distinct reasons.
+    """Three ceilings the seal deliberately does not create.
 
-    ``denied_commands.json`` reads ``{}`` as its absent default, but a bind mount pins
-    the INODE while every dashboard writer publishes a NEW one through ``atomic_write``,
-    so a sealed stub would report "nothing is denied" to in-sandbox ``mcp_cron`` for the
-    rest of the sandbox's life. The other three read a present-but-empty file as
-    something other than absent: ``security_policy.json`` raises
-    ``PlatformCompositionError`` out of ``governance.load_security_policy`` (which reruns
-    at boot and per app callback), ``app_admission.json`` flips ``open_default()`` into
-    deny-all, and ``admission_policy.json`` is already seeded at first run.
+    Two read a present-but-empty file as something other than absent:
+    ``security_policy.json`` raises ``PlatformCompositionError`` out of
+    ``governance.load_security_policy`` (which reruns at boot and per app callback), and
+    ``app_admission.json`` flips ``open_default()`` into deny-all. The third,
+    ``admission_policy.json``, is already seeded at first run.
     """
 
     EXCLUDED = (
-        "denied_commands.json",
         "security_policy.json",
         "app_admission.json",
         "admission_policy.json",
@@ -1008,7 +1056,29 @@ class TestMaskableDirsAreMaterializedBeforeTheSpawn:
     def test_namespace_argv_materializes_the_masked_dirs(self, crew_home):
         sandbox.namespace_argv(["/bin/true"])
 
+        assert (crew_home / "transfer-staging").is_dir()
         assert (crew_home / "aws-control-staging").is_dir()
+
+    @_POSIX_ONLY
+    @pytest.mark.parametrize("mode", ["standard", "cc", "strict"])
+    def test_files_already_under_the_legacy_staging_leaf_stay_masked(self, crew_home, mode):
+        """A host that holds files under ``aws-control-staging`` keeps them hidden.
+
+        The gateway's own staging leaf is ``transfer-staging``, and the AWS Control
+        app's copies stage under the other name. Both are masked in every mode, and a
+        populated legacy directory is left as it is: nothing moves or removes it.
+        """
+        legacy = crew_home / "aws-control-staging"
+        legacy.mkdir(mode=0o700)
+        (legacy / "left-over").write_bytes(b"object bytes")
+
+        sandbox._materialize_maskable_dirs()
+        hidden = set(_namespace_plan(mode).sensitive_dirs)
+
+        assert str(legacy) in hidden
+        assert str(crew_home / "transfer-staging") in hidden
+        assert (crew_home / "transfer-staging").is_dir()
+        assert (legacy / "left-over").read_bytes() == b"object bytes"
 
     def test_a_file_squatting_the_name_refuses_the_spawn(self, crew_home):
         # A plain file where the directory should be cannot be masked by the dir

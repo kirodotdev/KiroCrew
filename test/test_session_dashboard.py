@@ -27,8 +27,8 @@ from kiro_crew.crew_log import session_tree_projection
 from kiro_crew.dashboard.handlers import agent_panel as panel_routes
 from kiro_crew.dashboard.handlers import member_dashboard as routes
 from kiro_crew.dashboard_templates import catalog, instance
-
-pytestmark = pytest.mark.asyncio
+from kiro_crew.platform_compat import symlink_or_junction
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 ROOT = "chat-100"
 DISPATCHED = "chat-101"
@@ -115,7 +115,7 @@ def _env(tmp_path, _floor_monkeypatch):
         lambda: SimpleNamespace(nodes=lambda: nodes, seeded_for_current_store=True),
     )
     _floor_monkeypatch.setattr(routes, "_deny_app_caller", _none)
-    _floor_monkeypatch.setattr(routes, "_owner_only", _none)
+    _floor_monkeypatch.setattr(routes, "require_owner_dashboard_request", _none)
     # The write gate's own vetting, opened: each is tested where it is defined, and
     # what is under test here is the root-session branch after them.
     _floor_monkeypatch.setattr(panel_routes, "_recognize_session", _none)
@@ -134,6 +134,9 @@ async def _client(*, internal: bool = True):
         @web.middleware
         async def _internal(request, handler):
             request["internal_auth"] = True
+            # The Unix-socket peer attestation an internal caller arrives with; the
+            # panel publish routes refuse a declared key without one.
+            request["peer_verified"] = True
             return await handler(request)
 
         app.middlewares.append(_internal)
@@ -155,9 +158,7 @@ def _as(slot: str) -> dict[str, str]:
     return {"X-Session-Key": f"dashboard:{slot}"}
 
 
-# --------------------------------------------------------------------------
 # the store key
-# --------------------------------------------------------------------------
 
 
 def test_a_session_key_names_its_own_directory_and_no_member_slug_can():
@@ -170,11 +171,10 @@ def test_a_session_key_names_its_own_directory_and_no_member_slug_can():
         instance.instance_dir("session:../../members/x")
 
 
-# --------------------------------------------------------------------------
 # the read the side panel does
-# --------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_a_root_session_gets_its_page():
     instance.adopt(instance.session_instance_key(ROOT), "fixture-board")
     async with _client() as client:
@@ -186,6 +186,7 @@ async def test_a_root_session_gets_its_page():
         assert "rendered_html" in body
 
 
+@pytest.mark.asyncio
 async def test_a_dispatched_session_gets_no_page():
     async with _client() as client:
         resp = await client.get(_read(DISPATCHED))
@@ -193,6 +194,7 @@ async def test_a_dispatched_session_gets_no_page():
         assert (await resp.json())["code"] == "not_root_session"
 
 
+@pytest.mark.asyncio
 async def test_an_adopted_session_gets_no_page():
     async with _client() as client:
         resp = await client.get(_read(ADOPTED))
@@ -200,6 +202,7 @@ async def test_an_adopted_session_gets_no_page():
         assert (await resp.json())["code"] == "not_root_session"
 
 
+@pytest.mark.asyncio
 async def test_an_unknown_slot_is_a_404():
     async with _client() as client:
         resp = await client.get(_read("chat-nope"))
@@ -207,17 +210,19 @@ async def test_an_unknown_slot_is_a_404():
         assert (await resp.json())["code"] == "slot_not_found"
 
 
+@pytest.mark.asyncio
 async def test_the_slot_read_is_owner_only(monkeypatch):
     async def _deny(_request, _op):
         return web.json_response({"error": "owner only", "code": "owner_only"}, status=403)
 
-    monkeypatch.setattr(routes, "_owner_only", _deny)
+    monkeypatch.setattr(routes, "require_owner_dashboard_request", _deny)
     async with _client() as client:
         resp = await client.get(_read(ROOT))
         assert resp.status == 403
         assert (await resp.json())["code"] == "owner_only"
 
 
+@pytest.mark.asyncio
 async def test_the_slot_read_denies_an_app_caller(monkeypatch):
     async def _deny(_request, _op):
         return web.json_response({"error": "apps", "code": "app_denied"}, status=403)
@@ -228,9 +233,10 @@ async def test_the_slot_read_denies_an_app_caller(monkeypatch):
         assert resp.status == 403
 
 
+@pytest.mark.asyncio
 async def test_the_slot_read_is_redacted(tmp_path):
     # Assembled at runtime so the source holds no credential-shaped literal.
-    token = "ghp" + "_" + "ZXAMPLEzxampleZXAMPLEzxampleZXAMPLE12"
+    token = github_classic(seed=75)
     manifest = tmp_path / "builtin" / "fixture-board" / "manifest.json"
     manifest.write_text(json.dumps(_manifest(title=f"board {token}")), encoding="utf-8")
     instance.adopt(instance.session_instance_key(ROOT), "fixture-board")
@@ -240,6 +246,7 @@ async def test_the_slot_read_is_redacted(tmp_path):
     assert "board" in text
 
 
+@pytest.mark.asyncio
 async def test_the_session_route_is_bound_through_the_deferred_binder():
     import inspect
 
@@ -249,11 +256,10 @@ async def test_the_session_route_is_bound_through_the_deferred_binder():
     assert '"/api/chat/slots/{slot}/dashboard", _deferred("member_dashboard",' in flat
 
 
-# --------------------------------------------------------------------------
 # the agent's write gate
-# --------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_a_root_session_writes_its_own_page():
     async with _client() as client:
         staged = await client.post(
@@ -282,6 +288,7 @@ async def test_a_root_session_writes_its_own_page():
         assert not [frame for frame in state.broadcasts if "slot" in dict(frame[1])]
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("slot", [DISPATCHED, ADOPTED])
 async def test_a_non_root_session_is_refused_the_write(slot):
     async with _client() as client:
@@ -295,6 +302,7 @@ async def test_a_non_root_session_is_refused_the_write(slot):
     assert instance.staged_preview(instance.session_instance_key(slot)) is None
 
 
+@pytest.mark.asyncio
 async def test_a_subagent_with_no_slot_is_refused_the_write():
     async with _client() as client:
         resp = await client.get(
@@ -304,6 +312,7 @@ async def test_a_subagent_with_no_slot_is_refused_the_write():
         assert (await resp.json())["code"] == "no_dashboard_slot"
 
 
+@pytest.mark.asyncio
 async def test_a_root_session_still_cannot_publish_a_crew_webview():
     """The widened branch is the dynamic dashboard's alone, not the crew panel's."""
     async with _client() as client:
@@ -314,6 +323,7 @@ async def test_a_root_session_still_cannot_publish_a_crew_webview():
         assert (await resp.json())["code"] == "no_crew"
 
 
+@pytest.mark.asyncio
 async def test_the_write_gate_still_wants_the_internal_secret():
     async with _client(internal=False) as client:
         resp = await client.get("/api/agent-panel/dashboard/templates", headers=_as(ROOT))
@@ -321,6 +331,7 @@ async def test_the_write_gate_still_wants_the_internal_secret():
         assert (await resp.json())["code"] == "internal_secret_required"
 
 
+@pytest.mark.asyncio
 async def test_an_unseeded_tree_refuses_the_write(monkeypatch):
     """`is_root_session` fails closed before the tree is seeded, and so does the gate."""
     monkeypatch.setattr(
@@ -335,9 +346,7 @@ async def test_an_unseeded_tree_refuses_the_write(monkeypatch):
         assert (await resp.json())["code"] == "not_root_session"
 
 
-# --------------------------------------------------------------------------
 # whose page it is
-# --------------------------------------------------------------------------
 
 
 def _subject(rendered: str) -> str:
@@ -349,6 +358,7 @@ def _subject(rendered: str) -> str:
     return match.group(1)
 
 
+@pytest.mark.asyncio
 async def test_a_session_page_is_told_it_is_a_session():
     instance.adopt(instance.session_instance_key(ROOT), "fixture-board")
     async with _client() as client:
@@ -356,6 +366,7 @@ async def test_a_session_page_is_told_it_is_a_session():
     assert _subject(body["rendered_html"]) == "session"
 
 
+@pytest.mark.asyncio
 async def test_a_session_page_is_told_when_the_person_last_spoke_in_that_session(monkeypatch):
     """The session's OWN chat, read off its own slot: a steer there is the reply."""
     from kiro_crew.history import HUMAN_TURN_META_KEY
@@ -395,13 +406,11 @@ def test_project_report_words_its_heading_for_a_session():
     page = real.read_text("utf-8")
     assert 'id="pr-eyebrow"' in page
     assert "'What this session is doing'" in page
-    assert "'What this crewmate is doing'" in page
+    assert "'What this bot is doing'" in page
     assert ".subject === 'session'" in page
 
 
-# --------------------------------------------------------------------------
 # a planted link under the session pages
-# --------------------------------------------------------------------------
 
 
 def _planted(tmp_path, *, at_root: bool = False):
@@ -510,6 +519,46 @@ def test_the_lstat_walk_refuses_a_planted_link_on_its_own(tmp_path, at_root):
 
     with pytest.raises(instance.InstanceError):
         instance._refuse_linked_session_dir(data_home() / "session-dashboards" / digest)
+
+
+def _resolve_with_prefix(monkeypatch, directory: Path) -> None:
+    """Give *directory*'s resolve the ``\\\\?\\`` prefix a racing ``ntpath.realpath`` keeps."""
+    real = Path.resolve
+
+    def _resolve(self: Path, strict: bool = False) -> Path:
+        resolved = real(self, strict=strict)
+        return Path("\\\\?\\" + str(resolved)) if self == directory else resolved
+
+    monkeypatch.setattr(Path, "resolve", _resolve)
+    # The lstat walk is pinned by its own tests; this one isolates the root compare.
+    monkeypatch.setattr(instance, "refuse_linked_parent", lambda _path: None)
+
+
+def test_a_prefixed_resolve_of_a_real_session_page_directory_passes(monkeypatch):
+    """One resolve prefixed and the other plain still name one directory."""
+    from kiro_crew.config.paths import data_home
+
+    digest = instance.session_instance_key(ROOT)[len(instance.SESSION_KEY_PREFIX) :]
+    directory = data_home() / "session-dashboards" / digest
+    directory.mkdir(parents=True)
+    _resolve_with_prefix(monkeypatch, directory)
+    assert str(directory.resolve()).startswith("\\\\?\\")
+    instance._refuse_linked_session_dir(directory)
+
+
+def test_a_prefixed_link_to_another_data_home_folder_is_still_refused(monkeypatch):
+    """The fold is lexical: a link elsewhere inside the data home still resolves elsewhere."""
+    from kiro_crew.config.paths import data_home
+
+    digest = instance.session_instance_key(ROOT)[len(instance.SESSION_KEY_PREFIX) :]
+    target = data_home() / "members" / "someone" / "dashboard"
+    target.mkdir(parents=True)
+    root = data_home() / "session-dashboards"
+    root.mkdir(parents=True)
+    symlink_or_junction(target, root / digest)
+    _resolve_with_prefix(monkeypatch, root / digest)
+    with pytest.raises(instance.InstanceError, match="outside the session pages"):
+        instance._refuse_linked_session_dir(root / digest)
 
 
 @pytest.mark.skipif(

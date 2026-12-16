@@ -1,6 +1,7 @@
 """Size-rotation tests for kiro_crew.sel, and the writers and readers that race it.
 
-Pins rotation at the size cap and segment retention, the cross-process rotation lock,
+Pins rotation at the size cap and segment retention (and the operator's ``sel.keep``
+raise of the count kept), the cross-process rotation lock,
 which threads may rotate, genesis handling in a fresh log, the collision retry's
 unconditional re-anchor, and a prune or a foreign process racing a rotation. It also
 holds the session-directory ratchet, which judges every module listed in
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import os
 import time
 from dataclasses import asdict
@@ -28,9 +30,10 @@ from sel_helpers import (  # noqa: F401 -- fixtures are requested by name
     sel_dir_fixture,
     small_segments_fixture,
 )
+from windows_sim import replace_sharing_violation
 
 import kiro_crew.sel as sel_mod
-from kiro_crew import platform_compat
+from kiro_crew import atomic_write, platform_compat
 from kiro_crew import sel as kiro_crew_sel
 from kiro_crew.sel import SecurityEventLog
 
@@ -287,6 +290,10 @@ class TestSizeRotation:
 
     def test_rotation_failure_still_writes_the_event(self, sel_dir, small_segments, caplog):
         """An audit record must never be lost to a rotation that cannot happen."""
+        # Each failed rotation logs a warning with a traceback, about 35 MiB over this
+        # test, and pytest keeps captured logs for the whole session. No assertion
+        # reads them.
+        caplog.set_level(logging.ERROR, logger="kiro_crew.sel")
         log = SecurityEventLog(base_dir=sel_dir, sync=True)
         _fill(log, 200)
         before = len(log.recent(limit=10_000))
@@ -394,6 +401,9 @@ class TestRotationIsSerializedAcrossProcesses:
     def test_below_the_cap_no_cross_process_lock_is_taken(self, sel_dir, small_segments):
         """The audit hot path must not pay for a lock it does not need."""
         log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        # With the real lock: nothing below the cap ever creates the lock file.
+        _fill(log, 3)  # nowhere near the cap
+        assert not (sel_dir / "security_events.d" / ".rotate.lock").exists()
         with patch("kiro_crew.sel.platform_compat.try_acquire_lock") as locker:
             _fill(log, 3)  # nowhere near the cap
         locker.assert_not_called()
@@ -501,7 +511,11 @@ class TestRotationIsSerializedAcrossProcesses:
         assert protected.read_bytes() == before, "rotation wrote through the planted link"
         assert not planted.is_symlink(), "the planted link survived"
 
-    def test_an_unremovable_lock_link_declines_to_rotate(self, sel_dir, small_segments):
+    def test_an_unremovable_lock_link_declines_to_rotate(self, sel_dir, small_segments, caplog):
+        # Each declined rotation logs a warning with a traceback, about 35 MiB over
+        # this test, and pytest keeps captured logs for the whole session. No
+        # assertion reads them.
+        caplog.set_level(logging.ERROR, logger="kiro_crew.sel")
         log = SecurityEventLog(base_dir=sel_dir, sync=True)
         _fill(log, 200)
         before = log._segments_oldest_first()
@@ -565,6 +579,7 @@ class TestRetentionStopsAtAnUndeletableSegment:
 
         monkeypatch.setattr(sel_mod, "_SEGMENT_KEEP", 3)
         assert len(accumulated) - sel_mod._SEGMENT_KEEP == 3, "precondition: 3 to sweep"
+        log._keep_fresh = True  # as if this batch had just read the count
         oldest = accumulated[0]
         real_unlink = Path.unlink
 
@@ -583,6 +598,162 @@ class TestRetentionStopsAtAnUndeletableSegment:
                 f"{kept.name} was deleted to make room for a segment that could not "
                 "be removed -- newer audit history traded for older"
             )
+
+
+def _write_config(sel_dir: Path, text: str, name: str = "config.json") -> None:
+    (sel_dir / name).write_text(text, encoding="utf-8")
+
+
+class TestTheOperatorKeepCount:
+    """``sel.keep`` raises the count kept, and no writer trims below a count it did not read.
+
+    ``small_segments`` sets the shipped keep count to 3; the log lives beside the config.
+    """
+
+    @pytest.mark.parametrize("name", ["config.json", "config.local.json"])
+    def test_a_raised_count_is_kept(self, sel_dir, small_segments, name):
+        _write_config(sel_dir, json.dumps({"sel": {"keep": 5}}), name)
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 900)
+        assert len(log._segments_oldest_first()) == 5
+
+    def test_a_writer_built_before_the_raise_keeps_the_new_count(self, sel_dir, small_segments):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 600)
+        assert len(log._segments_oldest_first()) == 3
+        _write_config(sel_dir, json.dumps({"sel": {"keep": 5}}))
+        _fill(log, 900, start=600)
+        assert len(log._segments_oldest_first()) == 5
+
+    @pytest.mark.parametrize(("keep", "kept"), [(1, 3), (99, 4)])
+    def test_an_out_of_range_count_is_held_to_the_bounds(
+        self, sel_dir, small_segments, monkeypatch, caplog, keep, kept
+    ):
+        monkeypatch.setattr("kiro_crew.sel_rotation._SEGMENT_KEEP_CEILING", 4)
+        _write_config(sel_dir, json.dumps({"sel": {"keep": keep}}))
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        with caplog.at_level("WARNING", logger="kiro_crew.sel"):
+            _fill(log, 900)
+        assert len(log._segments_oldest_first()) == kept
+        assert [r.getMessage() for r in caplog.records].count(
+            "SEL config key sel.keep must be a whole number from 3 to 4; using the nearest of the two"
+        ) == 1
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "{not json",
+            "[]",
+            json.dumps({"sel": {"keep": "sk-pasted-secret"}}),
+            json.dumps({"sel": {"keep": True}}),
+            json.dumps({"sel": {"keep": 5.0}}),
+            json.dumps({"sel": "sk-pasted-secret"}),
+        ],
+    )
+    def test_an_unclean_read_keeps_up_to_the_ceiling_and_warns_once(
+        self, sel_dir, small_segments, monkeypatch, caplog, text
+    ):
+        monkeypatch.setattr("kiro_crew.sel_rotation._SEGMENT_KEEP_CEILING", 5)
+        _write_config(sel_dir, text)
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        with caplog.at_level("WARNING", logger="kiro_crew.sel"):
+            _fill(log, 900)
+        assert len(log._segments_oldest_first()) == 5, "not the ceiling: trimmed to 3, or unbounded"
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len([m for m in warnings if "keeping up to" in m]) == 1
+        assert not any("sk-pasted-secret" in m for m in warnings)
+
+    def test_a_range_warning_does_not_hide_a_later_type_warning(
+        self, sel_dir, small_segments, caplog
+    ):
+        _write_config(sel_dir, json.dumps({"sel": {"keep": 1}}))
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        with caplog.at_level("WARNING", logger="kiro_crew.sel"):
+            _fill(log, 300)
+            _write_config(sel_dir, json.dumps({"sel": {"keep": "30"}}))
+            _fill(log, 300, start=300)
+        messages = [r.getMessage() for r in caplog.records]
+        assert any(m.endswith("using the nearest of the two") for m in messages)
+        assert any(m.endswith("keeping up to the larger until it is") for m in messages)
+
+    def test_a_config_missing_after_a_clean_read_is_not_read_as_the_default(
+        self, sel_dir, small_segments
+    ):
+        """An editor that deletes the file before writing the new one must not read as 3."""
+        _write_config(sel_dir, json.dumps({"sel": {"keep": 5}}))
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 900)
+        before = log._segments_oldest_first()
+        assert len(before) == 5
+        (sel_dir / "config.json").unlink()
+        _fill(log, 300, start=900)
+        after = log._segments_oldest_first()
+        assert set(before) <= set(after) and len(after) > 5
+        _write_config(sel_dir, json.dumps({"sel": {"keep": 5}}))
+        _fill(log, 300, start=1200)
+        assert len(log._segments_oldest_first()) == 5
+
+    def test_a_saved_config_missing_on_first_read_is_not_read_as_the_default(
+        self, sel_dir, small_segments, monkeypatch
+    ):
+        """A process whose first read lands in an editor's save window must not read 3."""
+        from kiro_crew.config import loosening_provenance
+
+        # No config.json on disk, served as it is (no seal), but the gateway saved one.
+        monkeypatch.setattr("kiro_crew.sel_rotation._SEGMENT_KEEP_CEILING", 5)
+        monkeypatch.setattr(loosening_provenance, "enforcement_active", lambda: False)
+        monkeypatch.setattr(loosening_provenance, "leaf_for", lambda path: path.name)
+        monkeypatch.setattr(loosening_provenance, "endorsed_bytes", lambda leaf: b'{"sel": {}}')
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 600)
+        assert len(log._segments_oldest_first()) == 5, "read the mid-save file as the default"
+
+    def test_a_batch_that_read_no_count_trims_only_to_the_ceiling(
+        self, sel_dir, small_segments, monkeypatch
+    ):
+        """A sibling can push the log over the cap while this batch waits for the chain lock.
+
+        Its pre-lock stat then saw a small file and read nothing, so it must not trim to 3.
+        """
+        monkeypatch.setattr("kiro_crew.sel_rotation._SEGMENT_KEEP_CEILING", 5)
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+
+        def saw_a_small_file(inner_self):
+            inner_self._keep_fresh = False
+
+        with patch.object(SecurityEventLog, "_refresh_operator_keep", saw_a_small_file):
+            _fill(log, 900)
+        assert (
+            len(log._segments_oldest_first()) == 5
+        ), "rotation stopped, a batch trimmed to 3, or the count is unbounded"
+
+    def test_a_failing_read_never_costs_the_audit_record(self, sel_dir, small_segments):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+
+        def broken_read(log_dir, seen):
+            raise RuntimeError("unexpected")
+
+        with patch.object(kiro_crew_sel._sel_rotation, "_read_operator_keep", broken_read):
+            _fill(log, 300)
+        assert log._segments_oldest_first(), "rotation stopped"
+        assert log.recent(limit=1)[0]["resources"] == "seq=299", "the last audit record was lost"
+
+    def test_the_count_is_read_with_no_lock_held(self, sel_dir, small_segments):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        rotation_lock = sel_dir / "security_events.d" / ".rotate.lock"
+        chain_lock = sel_dir / "trust" / "security_events.lock"
+        held: list[bool] = []
+        real_read = kiro_crew_sel._sel_rotation._read_operator_keep
+
+        def recording_read(log_dir, seen):
+            held.append(
+                log._lock.locked() or _lock_is_held(rotation_lock) or _lock_is_held(chain_lock)
+            )
+            return real_read(log_dir, seen)
+
+        with patch.object(kiro_crew_sel._sel_rotation, "_read_operator_keep", recording_read):
+            _fill(log, 200)
+        assert held and not any(held), "the config was read under a lock audits wait on"
 
 
 class TestASiblingsAppendDoesNotReadAsCorruption:
@@ -833,6 +1004,49 @@ class TestCollisionRetryReanchorsUnconditionally:
         total, valid = log.verify_integrity()
         assert total == valid, f"{total - valid} entries failed verification"
 
+    # may_rotate=False is the inline path (a critical audit): it skips the pre-append
+    # re-anchor, so the append guard's collision retry is what re-reads the tip.
+    @pytest.mark.parametrize("may_rotate", [True, False])
+    def test_a_foreign_append_re_anchors_without_a_log_line(
+        self, sel_dir, small_segments, caplog, may_rotate
+    ):
+        """Every process sharing the data home appends here, so a foreign append is
+        the routine case: re-reading the tip for it must not write a log line."""
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 5)
+        live = sel_dir / "security_events.jsonl"
+        sibling = _make_event(event_id="grow1", resources="sibling-grew")
+        sibling.prev_hash = log._last_hash
+        sibling.entry_hash = log._compute_hash(sibling)
+        with open(live, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(asdict(sibling)) + "\n")
+
+        with patch.object(SecurityEventLog, "_may_rotate", return_value=may_rotate):
+            with caplog.at_level(logging.DEBUG, logger="kiro_crew.sel"):
+                _fill(log, 1, start=7000)
+
+        ours = json.loads(live.read_text(encoding="utf-8").splitlines()[-1])
+        assert ours["prev_hash"] == sibling.entry_hash, "the tip was not re-read"
+        noise = [r.getMessage() for r in caplog.records if "moved on" in r.getMessage()]
+        assert noise == []
+
+    @pytest.mark.parametrize("may_rotate", [True, False])
+    def test_a_replaced_live_log_still_logs_at_info(
+        self, sel_dir, small_segments, caplog, may_rotate
+    ):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 5)
+        live = sel_dir / "security_events.jsonl"
+        live.rename(sel_dir / "rotated-away.jsonl")
+
+        with patch.object(SecurityEventLog, "_may_rotate", return_value=may_rotate):
+            with caplog.at_level(logging.DEBUG, logger="kiro_crew.sel"):
+                _fill(log, 1, start=8000)
+
+        assert json.loads(live.read_text(encoding="utf-8").splitlines()[-1])["prev_hash"] == ""
+        moved = [r for r in caplog.records if "moved on" in r.getMessage()]
+        assert [r.levelno for r in moved] == [logging.INFO]
+
     def test_reanchor_now_refreshes_without_asking(self, sel_dir, small_segments):
         log = SecurityEventLog(base_dir=sel_dir, sync=True)
         _fill(log, 5)
@@ -1041,6 +1255,50 @@ class TestPruneCannotClobberAConcurrentRotation:
         with patch.object(SecurityEventLog, "_open_rotation_lock", return_value=None):
             log.prune(keep_days=365)
         assert live.read_text(encoding="utf-8") == before, "swept without the lock"
+
+    @staticmethod
+    def _aged_log(sel_dir) -> SecurityEventLog:
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        base = datetime(2020, 1, 1, tzinfo=timezone.utc)
+        for i in range(3):
+            log.log(
+                _make_event(
+                    event_id=f"old{i:04d}",
+                    timestamp=(base + timedelta(seconds=i)).isoformat(),
+                )
+            )
+        _fill(log, 1, start=950)
+        return log
+
+    def test_prune_retries_a_held_live_log_rename(self, sel_dir, small_segments, monkeypatch):
+        """A Windows reader briefly holding the live log does not cost the day's prune."""
+        log = self._aged_log(sel_dir)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+        with replace_sharing_violation(match="security_events.jsonl", times=2) as sim:
+            removed = log.prune(keep_days=365)
+        assert sim["n"] == 3
+        assert removed >= 3
+        live = (sel_dir / "security_events.jsonl").read_text(encoding="utf-8")
+        assert "old0000" not in live and "seq=950" in live
+        assert not list(sel_dir.glob(".sel_prune_*"))
+
+    def test_prune_raises_a_rename_held_past_the_retry(self, sel_dir, small_segments, monkeypatch):
+        """Raised, not logged as a lock skip, so the heartbeat's prune_failed counter sees it."""
+        log = self._aged_log(sel_dir)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+        live = sel_dir / "security_events.jsonl"
+        before = live.read_text(encoding="utf-8")
+        with (
+            replace_sharing_violation(
+                match="security_events.jsonl", times=atomic_write._REPLACE_MAX_ATTEMPTS
+            ),
+            pytest.raises(PermissionError),
+        ):
+            log.prune(keep_days=365)
+        assert live.read_text(encoding="utf-8") == before
+        assert not list(sel_dir.glob(".sel_prune_*"))
 
     def test_prune_re_anchors_after_replacing_the_live_log(self, sel_dir, small_segments):
         """The replace changes the inode, so the cached identity must follow.

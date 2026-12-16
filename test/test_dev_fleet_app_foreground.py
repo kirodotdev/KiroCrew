@@ -1,4 +1,4 @@
-"""Dev Fleet foreground last-resort restart and the cutover lock's artifact checks.
+"""The gateway's foreground last-resort restart and the cutover lock's artifact checks.
 
 Covers the foreground backend, make-live's foreground fallback, and the artifact
 and pointer probes the cutover runs inside its lock and off the event loop.
@@ -14,20 +14,25 @@ import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import gateway_cutover_facade as cutover_mod
 import pytest
-from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _POSIX_ONLY, _mk_make_live_wt, _stub_make_live
+from dev_fleet_cutover_helpers import _cutover_targets_the_stubbed_worktree  # noqa: F401 - fixture
+from dev_fleet_cutover_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
+from dev_fleet_cutover_helpers import (
+    _mk_make_live_wt,
+    _stub_make_live,
+    simulate_live_platform,
+)
 
-import kiro_crew.apps.builtins.dev_fleet.server as mod
-from kiro_crew.apps.builtins.dev_fleet import live as live_mod
-from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
+from kiro_crew.gateway_cutover import host_tools
 
-# =============================================================================
+_POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX-only make-live semantics",
+)
+
+
 # Foreground last-resort restart
-# =============================================================================
 
 
 def _mk_kcbin(tmp_path: Path, name: str = "kirocrew") -> Path:
@@ -51,9 +56,10 @@ def _fg(
     ports: "list[int] | None" = None,
     pids: "dict[int, int] | None" = None,
     confined: "str | None" = None,
+    desktop: bool = False,
 ):
     """A ForegroundBackend wired to fakes. Returns (backend, spawned_argvs)."""
-    from kiro_crew.apps.builtins.dev_fleet import gateway_service as gs
+    from kiro_crew.service import gateway_backends as gs
 
     spawned: list[list[str]] = []
 
@@ -69,6 +75,7 @@ def _fg(
         pid_exists=lambda p: alive,
         spawn=spawn if spawn is not None else default_spawn,
         confinement=lambda: confined,
+        desktop_supervised=lambda p: desktop,
     )
     return backend, spawned
 
@@ -145,11 +152,36 @@ async def test_foreground_backend_refuses_when_confined(tmp_path):
     assert spawned == []
 
 
+@pytest.mark.asyncio
+async def test_foreground_backend_reports_a_desktop_supervised_gateway(tmp_path):
+    """The CLI's restart refuses the desktop app's gateway, so the backend says
+    so up front instead of spawning a restart that changes nothing."""
+    kc = _mk_kcbin(tmp_path)
+    fg, _ = _fg(tmp_path, launcher=str(kc), desktop=True)
+    assert await fg.status() == "desktop_app_supervised"
+
+
+def test_default_desktop_supervised_asks_the_cli_check_for_that_port(monkeypatch):
+    from kiro_crew import cli_server_stop
+    from kiro_crew.service import gateway_backends as gs
+
+    seen = []
+
+    def probe(port, *, explicit_port):
+        seen.append((port, explicit_port))
+        return (2**22 + 1, 2**22 + 2) if port == 7777 else None
+
+    monkeypatch.setattr(cli_server_stop, "desktop_app_supervisor", probe)
+    assert gs.default_desktop_supervised(7777) is True
+    assert gs.default_desktop_supervised(7778) is False
+    assert seen == [(7777, True), (7778, True)]
+
+
 def test_default_confinement_detects_sandbox_marker(monkeypatch):
     """KIROCREW_SANDBOX_ACTIVE — the launcher-exported in-sandbox marker — is
     detected as confinement (checked before the cgroup read, so this is
     deterministic on any host)."""
-    from kiro_crew.apps.builtins.dev_fleet import gateway_service as gs
+    from kiro_crew.service import gateway_backends as gs
 
     monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
     reason = gs.default_confinement()
@@ -194,11 +226,11 @@ async def test_make_live_foreground_last_resort_cutover(monkeypatch, tmp_path):
         wt = _mk_make_live_wt(tmp_path / status, venv=True, dist=True)
         ptr_dir = tmp_path / "ptr" / status
         _stub_make_live(monkeypatch, wt, unit_status=status, pointer_dir=ptr_dir)
-        monkeypatch.setattr(live_mod, "_MAKE_LIVE_COMMITTED", False, raising=False)
+        monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_COMMITTED", False, raising=False)
         fg, spawned = _fg(tmp_path, port=7777, pid=31337, launcher=str(kc))
-        monkeypatch.setattr(live_mod, "_foreground_backend", lambda fg=fg: fg)
+        monkeypatch.setattr(cutover_mod, "_foreground_backend", lambda fg=fg: fg)
 
-        res = await mod._make_live(str(wt), dry_run=False)
+        res = await cutover_mod.make_live(str(wt), dry_run=False)
         assert res["ok"] is True and res["cutover"] is True, f"{status}: {res}"
         assert "staged_only" not in res
         assert res["start_id"] == "31337"
@@ -207,7 +239,7 @@ async def test_make_live_foreground_last_resort_cutover(monkeypatch, tmp_path):
         data = json.loads((ptr_dir / "live_target.json").read_text())
         assert Path(data["checkout"]).resolve() == wt.resolve()
         # A restart IS pending: latched like the drivable path.
-        assert mod._MAKE_LIVE_COMMITTED is True
+        assert cutover_mod._MAKE_LIVE_COMMITTED is True
 
 
 @pytest.mark.asyncio
@@ -216,12 +248,12 @@ async def test_make_live_foreground_is_strictly_last_resort(monkeypatch, tmp_pat
     whose manager exists but is mis-set-up (named-remedy codes) — the
     foreground backend is never even constructed."""
     factory = MagicMock()
-    monkeypatch.setattr(live_mod, "_foreground_backend", factory)
+    monkeypatch.setattr(cutover_mod, "_foreground_backend", factory)
     # Drivable systemd host: full managed cutover, no foreground.
     wt = _mk_make_live_wt(tmp_path / "ok", venv=True, dist=True)
     _stub_make_live(monkeypatch, wt, unit_status="ok", pointer_dir=tmp_path / "ptr-ok")
-    monkeypatch.setattr(live_mod, "_MAKE_LIVE_COMMITTED", False, raising=False)
-    res = await mod._make_live(str(wt), dry_run=False)
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_COMMITTED", False, raising=False)
+    res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True and "staged_only" not in res
     factory.assert_not_called()
     # Mis-set-up managers keep their named remedy; foreground must not bounce
@@ -234,8 +266,8 @@ async def test_make_live_foreground_is_strictly_last_resort(monkeypatch, tmp_pat
     ):
         wt = _mk_make_live_wt(tmp_path / status, venv=True, dist=True)
         _stub_make_live(monkeypatch, wt, unit_status=status, pointer_dir=tmp_path / f"ptr-{status}")
-        monkeypatch.setattr(live_mod, "_MAKE_LIVE_COMMITTED", False, raising=False)
-        res = await mod._make_live(str(wt), dry_run=False)
+        monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_COMMITTED", False, raising=False)
+        res = await cutover_mod.make_live(str(wt), dry_run=False)
         assert res["ok"] is True and res["staged_only"] is True, f"{status}: {res}"
         factory.assert_not_called()
 
@@ -249,15 +281,15 @@ async def test_make_live_foreground_spawn_failure_keeps_advisory(monkeypatch, tm
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
     ptr_dir = tmp_path / "ptr"
     _stub_make_live(monkeypatch, wt, unit_status="no_systemd", pointer_dir=ptr_dir)
-    monkeypatch.setattr(live_mod, "_MAKE_LIVE_COMMITTED", False, raising=False)
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_COMMITTED", False, raising=False)
 
     def bad_spawn(argv):
         raise OSError("spawn refused")
 
     fg, _ = _fg(tmp_path, launcher=str(kc), spawn=bad_spawn)
-    monkeypatch.setattr(live_mod, "_foreground_backend", lambda: fg)
+    monkeypatch.setattr(cutover_mod, "_foreground_backend", lambda: fg)
 
-    res = await mod._make_live(str(wt), dry_run=False)
+    res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True and res["staged_only"] is True
     assert res["manual_restart"]
     assert res["manual_restart"] in res["notice"]
@@ -267,31 +299,42 @@ async def test_make_live_foreground_spawn_failure_keeps_advisory(monkeypatch, tm
     data = json.loads((ptr_dir / "live_target.json").read_text())
     assert Path(data["checkout"]).resolve() == wt.resolve()
     # No restart pending -> not latched; a re-point must stay allowed.
-    assert mod._MAKE_LIVE_COMMITTED is False
+    assert cutover_mod._MAKE_LIVE_COMMITTED is False
 
 
 @pytest.mark.asyncio
 async def test_make_live_foreground_unavailable_keeps_advisory(monkeypatch, tmp_path):
     """Eligible codes without a usable foreground gateway (no/ambiguous marker,
-    unresolvable binary, confined backend) keep the pre-existing staged_only
-    behaviour."""
+    unresolvable binary, confined backend, a service-launched gateway) keep the
+    pre-existing staged_only behaviour."""
     kc = _mk_kcbin(tmp_path)
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
     ptr_dir = tmp_path / "ptr"
     for label, fg_kwargs in (
         ("no_marker", dict(ports=[], pids={}, launcher=None)),
         ("confined", dict(launcher=str(kc), confined="backend is sandboxed")),
+        # The CLI's restart refuses a desktop-supervised gateway, so a spawn
+        # would latch a cutover that never lands.
+        ("desktop", dict(launcher=str(kc), desktop=True)),
+        # A generated service definition launched the gateway, so its manager
+        # owns the restart (last: the marker stays set).
+        ("service_managed", dict(launcher=str(kc))),
     ):
+        if label == "service_managed":
+            monkeypatch.setenv("KIROCREW_SERVICE_MANAGED", "1")
         _stub_make_live(monkeypatch, wt, unit_status="no_systemd", pointer_dir=ptr_dir / label)
-        monkeypatch.setattr(live_mod, "_MAKE_LIVE_COMMITTED", False, raising=False)
+        monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_COMMITTED", False, raising=False)
         fg, spawned = _fg(tmp_path, **fg_kwargs)
-        monkeypatch.setattr(live_mod, "_foreground_backend", lambda fg=fg: fg)
+        monkeypatch.setattr(cutover_mod, "_foreground_backend", lambda fg=fg: fg)
 
-        res = await mod._make_live(str(wt), dry_run=False)
+        res = await cutover_mod.make_live(str(wt), dry_run=False)
         assert res["ok"] is True and res["staged_only"] is True, f"{label}: {res}"
         assert res["manual_restart"] in res["notice"]
+        # Only the desktop case says to quit the app first: the CLI refuses
+        # the app's gateway while the app runs.
+        assert ("quit the app, then run" in res["notice"]) is (label == "desktop"), label
         assert spawned == []
-        assert mod._MAKE_LIVE_COMMITTED is False
+        assert cutover_mod._MAKE_LIVE_COMMITTED is False
 
 
 @pytest.mark.asyncio
@@ -303,9 +346,9 @@ async def test_make_live_foreground_dry_run_plan(monkeypatch, tmp_path):
     ptr_dir = tmp_path / "ptr"
     _stub_make_live(monkeypatch, wt, unit_status="no_systemd", pointer_dir=ptr_dir)
     fg, spawned = _fg(tmp_path, port=7777, pid=1, launcher=str(kc))
-    monkeypatch.setattr(live_mod, "_foreground_backend", lambda: fg)
+    monkeypatch.setattr(cutover_mod, "_foreground_backend", lambda: fg)
 
-    res = await mod._make_live(str(wt), dry_run=True)
+    res = await cutover_mod.make_live(str(wt), dry_run=True)
     assert res["ok"] is True and res["dry_run"] is True
     plan = res["plan"]
     assert plan["restart"] == "automatic"
@@ -322,58 +365,45 @@ async def test_gateway_start_id_foreground_fallback(monkeypatch, tmp_path):
     host it stays None (degrade, never wait forever)."""
     kc = _mk_kcbin(tmp_path)
     fg, _ = _fg(tmp_path, pid=8080, launcher=str(kc))
-    monkeypatch.setattr(live_mod, "_foreground_backend", lambda: fg)
+    monkeypatch.setattr(cutover_mod, "_foreground_backend", lambda: fg)
     with (
-        patch.object(live_mod, "sys", MagicMock(platform="linux")),
-        patch.object(live_mod, "shutil", MagicMock(which=MagicMock(return_value=None))),
+        patch.object(cutover_mod, "sys", MagicMock(platform="linux")),
+        patch.object(cutover_mod, "shutil", MagicMock(which=MagicMock(return_value=None))),
     ):
         # No systemctl at all -> primary yields None -> foreground pid.
-        assert await mod._gateway_start_id() == "8080"
+        assert await cutover_mod._gateway_start_id() == "8080"
     with (
         patch.object(
-            live_mod,
+            cutover_mod,
             "_live_user_unit_status",
             new_callable=AsyncMock,
             return_value="user_unit_inactive",
         ),
-        patch.object(live_mod, "sys", MagicMock(platform="linux")),
-        patch.object(live_mod, "shutil", MagicMock(which=MagicMock(return_value=None))),
+        patch.object(cutover_mod, "sys", MagicMock(platform="linux")),
+        patch.object(cutover_mod, "shutil", MagicMock(which=MagicMock(return_value=None))),
     ):
-        assert await mod._gateway_start_id() is None
+        assert await cutover_mod._gateway_start_id() is None
 
 
-# ---------------------------------------------------------------------------
-# Regression tests: make-live artifact validation inside the cutover lock
-# ---------------------------------------------------------------------------
+# Make-live artifact validation inside the cutover lock
 
 
 @pytest.mark.asyncio
 @_POSIX_ONLY
 async def test_make_live_artifact_changed_before_lock_is_revalidated(monkeypatch, tmp_path):
-    """Artifacts that are valid at early-probe time but gone before the lock
-    is acquired are caught by the in-lock re-validation.
+    """Artifacts valid at early-probe time but gone before the lock is acquired
+    are caught by the in-lock re-validation: ``missing_venv``, no pointer.
 
-    A side-effecting lock wrapper removes the venv binary at the instant the
-    lock is acquired, reproducing a concurrent provision that replaces the
-    binary between the early check and the commit.  The cutover must refuse
-    with ``missing_venv`` and must NOT write the pointer.
-
-    Without the production fix the early probe passes, the lock is acquired,
-    and the cutover proceeds to write the pointer and stage a restart — the
-    stale validation is never repeated and the race window is not closed.
-    This test proves the ordering by observing the final response code and
-    the pointer-file state.
+    The lock wrapper removes the venv binary as the lock is entered, like a
+    concurrent provision between the early check and the commit.
     """
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
     ptr_dir = tmp_path / "ptr"
     _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir)
-    monkeypatch.setattr(live_mod, "_MAKE_LIVE_COMMITTED", False)
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_COMMITTED", False)
 
     kcbin = wt / ".venv" / "bin" / "kirocrew"
 
-    # Wrap _MAKE_LIVE_LOCK so that entering the lock removes the binary,
-    # simulating a concurrent rebuild that completes between the early probe
-    # and the lock-acquire.
     real_lock = asyncio.Lock()
 
     class _SideEffectLock:
@@ -384,16 +414,15 @@ async def test_make_live_artifact_changed_before_lock_is_revalidated(monkeypatch
 
         async def __aenter__(self):
             await real_lock.__aenter__()
-            # Binary vanishes at the moment the lock body begins.
             kcbin.unlink(missing_ok=True)
             return self
 
         async def __aexit__(self, *args):
             return await real_lock.__aexit__(*args)
 
-    monkeypatch.setattr(live_mod, "_MAKE_LIVE_LOCK", _SideEffectLock())
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_LOCK", _SideEffectLock())
 
-    res = await mod._make_live(str(wt), dry_run=False)
+    res = await cutover_mod.make_live(str(wt), dry_run=False)
 
     assert res["ok"] is False, (
         "cutover must be refused when the binary disappears inside the lock; "
@@ -411,33 +440,20 @@ async def test_make_live_artifact_changed_before_lock_is_revalidated(monkeypatch
 @pytest.mark.asyncio
 @_POSIX_ONLY
 async def test_make_live_artifact_checks_are_executor_offloaded(monkeypatch, tmp_path):
-    """The artifact filesystem checks (``is_file`` / ``os.access``) are
-    submitted to ``loop.run_in_executor`` rather than called inline on the
-    event loop, preventing a slow or network-backed filesystem from stalling
-    all Dev Fleet requests.
-
-    The test wraps ``subprocess_executor()`` to record every callable submitted
-    via ``loop.run_in_executor``.  A helper named ``_validate_artifacts_sync``
-    must be submitted at least twice — once for the early probe and once for
-    the in-lock re-validation — proving the checks are offloaded.
-
-    Without the production fix, the checks are plain synchronous expressions
-    (``kcbin.is_file()``, ``os.access()``, ``dist_index.is_file()``) executed
-    inline; no callable named ``_validate_artifacts_sync`` is ever submitted.
+    """The artifact checks (``is_file`` / ``os.access``) go through
+    ``loop.run_in_executor`` so a slow filesystem cannot stall the gateway's
+    requests: ``_validate_artifacts_sync`` is submitted for the early probe and
+    again for the in-lock re-validation.
     """
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
     ptr_dir = tmp_path / "ptr"
     _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir)
-    monkeypatch.setattr(live_mod, "_MAKE_LIVE_COMMITTED", False)
-    monkeypatch.setattr(live_mod, "_MAKE_LIVE_LOCK", asyncio.Lock())
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_COMMITTED", False)
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_LOCK", asyncio.Lock())
 
     submitted_qualnames: list[str] = []
 
-    # Intercept every run_in_executor call by wrapping the event loop's method.
-    # asyncio.get_running_loop() inside _make_live returns the SAME object that
-    # asyncio.get_event_loop() returns under pytest-asyncio's per-test loop.
-    # We patch the loop object's method directly so the intercept is in place
-    # when _make_live calls loop.run_in_executor(…).
+    # _make_live's get_running_loop() is this same per-test loop object.
     running_loop = asyncio.get_running_loop()
     real_run_in_executor = running_loop.run_in_executor
 
@@ -447,7 +463,7 @@ async def test_make_live_artifact_checks_are_executor_offloaded(monkeypatch, tmp
 
     monkeypatch.setattr(running_loop, "run_in_executor", _recording_run_in_executor)
 
-    await mod._make_live(str(wt), dry_run=False)
+    await cutover_mod.make_live(str(wt), dry_run=False)
 
     validate_submissions = [q for q in submitted_qualnames if "_validate_artifacts_sync" in q]
     assert len(validate_submissions) >= 2, (
@@ -468,8 +484,8 @@ async def test_make_live_pointer_and_path_probes_are_executor_offloaded(monkeypa
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
     ptr_dir = tmp_path / "ptr"
     _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir)
-    monkeypatch.setattr(live_mod, "_MAKE_LIVE_COMMITTED", False)
-    monkeypatch.setattr(live_mod, "_MAKE_LIVE_LOCK", asyncio.Lock())
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_COMMITTED", False)
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_LOCK", asyncio.Lock())
 
     submitted: list[str] = []
     running_loop = asyncio.get_running_loop()
@@ -481,7 +497,7 @@ async def test_make_live_pointer_and_path_probes_are_executor_offloaded(monkeypa
 
     monkeypatch.setattr(running_loop, "run_in_executor", _recording_run_in_executor)
 
-    res = await mod._make_live(str(wt), dry_run=False)
+    res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True, res
 
     joined = " ".join(submitted)
@@ -510,12 +526,11 @@ async def test_gateway_pointer_flows_call_no_filesystem_primitive_on_the_loop_th
     (``os.stat``/``lstat``, ``readlink``, ``os.path.exists``/``realpath``/
     ``samefile``, ``shutil.which``) and fail if ANY of them runs on the loop thread
     while the gateway-side flows run — the live-target read (``pointer_state``), the
-    service-manager resolution behind it and the cutover itself. A primitive nobody
-    enumerated is exactly the one the next review finds."""
+    service-manager resolution behind it and the cutover itself."""
     # Fixture work first: it resolves paths on this very thread, which the traps
-    # below must not count.
-    expected_live = str(tmp_path.resolve())
+    # below must not count. The unit names a checkout, as a cutover's drop-in does.
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    expected_live = str(wt.resolve())
 
     which_threads: list[int] = []
 
@@ -524,37 +539,25 @@ async def test_gateway_pointer_flows_call_no_filesystem_primitive_on_the_loop_th
         return "/usr/bin/systemctl"
 
     async def fake_run_cmd(cmd, **kw):
-        return (0, f"{tmp_path}\n", "")
+        return (0, f"{wt}\n", "")
 
-    monkeypatch.setattr(live_mod, "sys", MagicMock(platform="linux"))
-    monkeypatch.setattr(live_mod, "shutil", MagicMock(which=_which))
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
-    monkeypatch.setattr(live_mod, "_POINTER_PROVIDER", None, raising=False)
-    monkeypatch.setattr(live_mod, "_LIVE_CHECK_AT", 0.0, raising=False)
-    monkeypatch.setattr(live_mod, "_LIVE_WORKTREE", None, raising=False)
-    monkeypatch.setattr(live_mod.live_target, "read_target", lambda: None)
+    simulate_live_platform(monkeypatch, "linux")
+    monkeypatch.setattr(cutover_mod, "shutil", MagicMock(which=_which))
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
+    monkeypatch.setattr(cutover_mod, "_POINTER_PROVIDER", None, raising=False)
+    monkeypatch.setattr(cutover_mod, "_LIVE_CHECK_AT", 0.0, raising=False)
+    monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", None, raising=False)
+    monkeypatch.setattr(cutover_mod.live_target, "read_target", lambda: None)
 
     loop_thread = threading.get_ident()
     on_loop: list[str] = []
 
-    # The trap stays a catch-all: it must still see EVERY product filesystem
-    # read on the loop thread, including ones outside ``tmp_path`` — the
-    # isolation fixture's data-home pointer (``read_previous_target`` /
-    # ``_staged_target``) and the running checkout's ``src/`` that steps 1–2
-    # reach before the cutover stub redirects them. The only calls that must not
-    # count are pytest's own lazy imports: under ``-n auto`` the first test in a
-    # worker to touch ``pygments`` / ``_pytest.assertion.rewrite`` / ``_pytest._io``
-    # triggers ``lstat``/``realpath`` walks over the interpreter and
-    # ``site-packages`` to resolve each module's ``__file__``; when that lands on
-    # the loop thread inside the trapped window a path-blind trap miscounts them
-    # as product work. So EXCLUDE (never allow-list): drop a call only when its
-    # path is under the interpreter prefixes or a ``site-packages``/
-    # ``dist-packages`` tree. Everything else — any product path, anywhere — is
-    # still recorded, so a regression that moves a real read onto the loop still
-    # fails the test.
-    #
-    # Classification is pure string work (``abspath``/``normpath``, no
-    # ``stat``/``lstat``/``realpath``), so it never re-enters one of the traps.
+    # The trap must see EVERY product read on the loop thread, inside ``tmp_path``
+    # or not. Under ``-n auto`` pytest's own lazy imports (``pygments``,
+    # ``_pytest.assertion.rewrite``) walk the interpreter and ``site-packages``
+    # with ``lstat``/``realpath``, so EXCLUDE (never allow-list) only paths under
+    # the interpreter prefixes or a ``site-packages``/``dist-packages`` tree.
+    # Classification is pure string work, so it never re-enters a trap.
     _real_fspath = os.fspath
     _real_fsdecode = os.fsdecode
 
@@ -623,24 +626,24 @@ async def test_gateway_pointer_flows_call_no_filesystem_primitive_on_the_loop_th
     _trap(builtins, "open")
 
     # 1. The service-manager fallthrough of ``_live_worktree_path`` (no pointer).
-    assert await mod._live_worktree_path(fresh=True) == expected_live
+    assert await cutover_mod._live_worktree_path(fresh=True) == expected_live
     assert which_threads and all(
         t != loop_thread for t in which_threads
     ), "shutil.which walks PATH; it must run off the loop"
 
     # 2. The read broker the GET live-target route awaits.
-    monkeypatch.setattr(live_mod, "_LIVE_WORKTREE", None, raising=False)
-    await live_mod.pointer_state(fresh=True)
+    monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", None, raising=False)
+    await cutover_mod.pointer_state(fresh=True)
     assert on_loop == [], f"filesystem primitives ran on the loop thread: {on_loop!r}"
 
     # 3. The cutover. The stub replaces the live-path resolution the first two steps
     # exercised, so it goes in only now; its own fixture-time path work is not the
     # production flow and is discounted.
     _stub_make_live(monkeypatch, wt, pointer_dir=tmp_path / "ptr")
-    monkeypatch.setattr(live_mod, "_MAKE_LIVE_COMMITTED", False)
-    monkeypatch.setattr(live_mod, "_MAKE_LIVE_LOCK", asyncio.Lock())
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_COMMITTED", False)
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_LOCK", asyncio.Lock())
     on_loop.clear()
-    res = await mod._make_live(str(wt), dry_run=False)
+    res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True, res
 
     assert on_loop == [], f"filesystem primitives ran on the loop thread: {on_loop!r}"
@@ -664,7 +667,7 @@ async def test_service_backend_availability_probe_runs_off_the_loop_thread(platf
     async def _run(cmd, **kw):
         return (0, "12345\n", "")
 
-    be = live_mod.gateway_service.backend(
+    be = cutover_mod.gateway_service.backend(
         _run,
         unit=lambda: "kirocrew.service",
         label=lambda: "dev.kirocrew.gateway",

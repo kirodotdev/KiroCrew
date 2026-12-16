@@ -15,8 +15,9 @@ and take the store as ``self``. Store fields read: ``_db_lock``, ``_sem_rel``,
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from kiro_crew import memory_recall_filters as recall_filters
 from kiro_crew import memory_record_metadata as record_meta
 
 if TYPE_CHECKING:
@@ -57,14 +58,24 @@ def with_record_metadata(self: VectorMemoryStore, rows: list[dict]) -> list[dict
         return result
 
 
-def _ineligible_ids(self: VectorMemoryStore, record_ids: list[str] | None = None) -> set[str]:
-    """Filter before rank/cap; validity is evaluated again on every recall."""
+#: The ``memory_record_meta`` rows that can make a record ineligible; a record with
+#: no such row is eligible at every instant. SQL over that table's columns.
+MAY_BLOCK = "status != 'active' OR valid_from != '' OR valid_until != ''"
+
+
+def _ineligible_ids(
+    self: VectorMemoryStore,
+    record_ids: list[str] | None = None,
+    written: dict[str, Any] | None = None,
+) -> set[str]:
+    """Filter before rank/cap; validity is evaluated again on every recall. *written*
+    dates the rows the caller holds (``memory_recall_filters.held_stamps``)."""
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
     _MAX_SQL_PARAMS = vm._MAX_SQL_PARAMS
 
-    predicate = "status != 'active' OR valid_from != '' OR valid_until != ''"
+    predicate = MAY_BLOCK
     if record_ids is None:
         rows = self._fetch_all_locked(
             "SELECT record_id, status, valid_from, valid_until "
@@ -75,8 +86,6 @@ def _ineligible_ids(self: VectorMemoryStore, record_ids: list[str] | None = None
         rows = []
         for start in range(0, len(unique), _MAX_SQL_PARAMS):
             chunk = unique[start : start + _MAX_SQL_PARAMS]
-            if not chunk:
-                continue
             placeholders = ",".join("?" * len(chunk))
             rows.extend(
                 self._fetch_all_locked(
@@ -86,25 +95,58 @@ def _ineligible_ids(self: VectorMemoryStore, record_ids: list[str] | None = None
                     tuple(chunk),
                 )
             )
-    return record_meta.ineligible_record_ids(rows)
+    # A timed recall leaves out what was written outside its filters here, so a search that
+    # dates its rows drops it before its limit rather than after it. MAY_BLOCK keeps every
+    # row with a valid_from, so these rows name each record that has one.
+    outside = (
+        recall_filters.written_outside(
+            written, {row["record_id"] for row in rows if row["valid_from"]}
+        )
+        if written
+        else set()
+    )
+    as_of = recall_filters.as_of_now()
+    if as_of is not None:
+        # A recall asked what was true at a past instant: judge each record's
+        # window at that instant, so a fact whose window has since closed is found.
+        stamp = as_of.isoformat()
+        return outside | {
+            row["record_id"] for row in rows if not record_meta.eligible(dict(row), now=stamp)
+        }
+    return outside | record_meta.ineligible_record_ids(rows)
 
 
 def _eligible_rows(self: VectorMemoryStore, rows, kind: str) -> list:
-    blocked = self._ineligible_ids()
-    kept = []
+    # Only these candidate rows are ever tested against ``blocked``, so scope
+    # the ineligibility lookup to their ids: it then goes through the
+    # record_id PRIMARY KEY instead of scanning all of memory_record_meta
+    # (which only grows). ``identity in blocked`` is unchanged because
+    # ``blocked`` is restricted to ids drawn from these same candidates.
+    # A legacy row with no identity carries no metadata and cannot be
+    # ranked: recall_evidence drops its non-string id and the payload
+    # builder then reads row["id"]. Drop it here (both when blocked is
+    # empty and when it is not) so it never reaches ranking; the row
+    # stays visible in the read-only list and on disk, untouched.
+    candidates = []
     for row in rows:
         identity = record_meta.record_identity_or_none(
             kind, row["id"] if kind == "episode" else row["key"]
         )
-        # A legacy row with no identity carries no metadata and cannot be
-        # ranked: recall_evidence drops its non-string id and the payload
-        # builder then reads row["id"]. Drop it here (both when blocked is
-        # empty and when it is not) so it never reaches ranking; the row
-        # stays visible in the read-only list and on disk, untouched.
-        if identity is None or identity in blocked:
-            continue
-        kept.append(row)
-    return kept
+        if identity is not None:
+            candidates.append((row, identity))
+    identities = [identity for _, identity in candidates]
+    written = recall_filters.held_stamps(kind, candidates)
+    # Inside one recall attempt on this store the lesson block and the lesson total ask
+    # about the same identities, so the second ask reuses the first one's answer.
+    answers = recall_filters.shared_eligibility(self)
+    if answers is None:
+        blocked = self._ineligible_ids(identities, written)
+    else:
+        read_key = (recall_filters.timed_filters(), frozenset(identities))
+        if read_key not in answers:
+            answers[read_key] = self._ineligible_ids(identities, written)
+        blocked = answers[read_key]
+    return [row for row, identity in candidates if identity not in blocked]
 
 
 def _record_mutation(
@@ -116,6 +158,7 @@ def _record_mutation(
     *,
     metadata: dict | None = None,
     operation: str = "update",
+    new_value: bool = False,
 ) -> dict:
     """Caller holds the lock and transaction; preserve canonical view shape."""
     with self._db_lock:
@@ -139,6 +182,7 @@ def _record_mutation(
             metadata=metadata,
             operation=operation,
             limit_v1_history=self.algorithm_version == "v1",
+            new_value=new_value,
         )
 
 
@@ -150,8 +194,14 @@ def _log_event(
     old_value: str | None,
     new_value: str | None,
     source: str,
-) -> None:
-    """Append to the audit trail."""
+    *,
+    commit: bool = True,
+) -> int | None:
+    """Append to the audit trail; return the new row's id, or None when it was not written.
+
+    ``commit=False`` is for a caller that holds its own write transaction (a
+    copy job's group): the event then commits, or rolls back, with that write.
+    """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
@@ -162,14 +212,17 @@ def _log_event(
         # unlocked callers, so serialize on the (reentrant) _db_lock: an
         # unsynchronized INSERT races a concurrent writer's implicit BEGIN.
         with self._db_lock:
-            self.db.execute(
+            cursor = self.db.execute(
                 "INSERT INTO memory_events (event_type, memory_type, memory_key, "
                 "old_value, new_value, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (event_type, memory_type, key, old_value, new_value, source, _now_iso()),
             )
-            self.db.commit()
+            if commit:
+                self.db.commit()
+            return cursor.lastrowid
     except Exception:
         logger.debug("Failed to log memory event", exc_info=True)
+        return None
 
 
 def get_events(self: VectorMemoryStore, limit: int = 50, offset: int = 0) -> list[dict]:
@@ -233,13 +286,15 @@ def get_rejection_stats(self: VectorMemoryStore) -> dict[str, int]:
     writes. The other codes
     stay semantic-scoped: ``conflict_skip`` is also emitted for episodic
     FAISS dedup, so counting episodic there would conflate benign
-    deduplication with policy rejections.
+    deduplication with policy rejections. ``consolidation_value_size`` is
+    written by the consolidation pass, not by ``validate_semantic``.
     """
     rows = self._fetch_all_locked(
         "SELECT event_type, COUNT(*) as count FROM memory_events "
         "WHERE event_type = 'injection_blocked' "
         "OR (memory_type = 'semantic' AND event_type IN "
-        "('allowlist_reject', 'low_confidence', 'conflict_skip', 'value_empty')) "
+        "('allowlist_reject', 'low_confidence', 'conflict_skip', 'value_empty', 'work_state', "
+        "'consolidation_value_size')) "
         "GROUP BY event_type"
     )
     return {r["event_type"]: r["count"] for r in rows}

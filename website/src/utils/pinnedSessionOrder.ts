@@ -8,8 +8,12 @@ import { safeGetItem, safeRemoveItem } from './safeStorage'
  * the flyout, the Sessions page and every browser the person opens agree.
  *
  * Pinned rows without a rank follow the ranked ones in the surface's own sort.
- * Before any reorder no row has a rank, so the pinned section keeps its plain
- * sort.
+ * No reorder is needed for rows to gain a rank: the sidebar's first load seeds
+ * an order (this browser's old local order if it kept one, then the natural
+ * order it shows), so later pins append instead of sorting in. The pinned
+ * section keeps its plain sort only while no order is saved: on a board view
+ * with no old local order, on an empty roster, and until the seed's request
+ * succeeds (a failed seed is sent again when the sidebar next mounts).
  */
 
 /**
@@ -71,6 +75,21 @@ export function reconcilePinnedSessionOrder(
     }
   }
   return out
+}
+
+/** Seat a newly pinned key just before or after a pinned key. Returns `order`
+ *  unchanged when *overKey* is not in it or *key* already is. */
+export function insertPinnedSession(
+  order: readonly string[],
+  key: string,
+  overKey: string,
+  place: 'before' | 'after',
+): string[] {
+  const at = order.indexOf(overKey)
+  if (at < 0 || order.includes(key)) return [...order]
+  const next = [...order]
+  next.splice(place === 'after' ? at + 1 : at, 0, key)
+  return next
 }
 
 /** Move one pinned key to another key's position. Unknown/equal keys are inert. */

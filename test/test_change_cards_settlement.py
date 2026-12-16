@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +22,6 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from change_cards_helpers import (
-    _FAKE_TOKEN,
     AGENT,
     OWNER,
     SECRET_VALUE,
@@ -35,12 +36,18 @@ from change_cards_helpers import (
     _reload,
     _run,
 )
+from crew_log_drain import assert_drained, settle, unsync_appends
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards as cards
 from kiro_crew.dashboard.change_cards import CardError, CardStore
 from kiro_crew.dashboard.handlers import change_cards as routes
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
+
+#: A GitHub token with a valid checksum (the shared helper's fixture has none, so the
+#: redactor does not read it as a token).
+_FAKE_TOKEN = github_classic(seed=68)
 
 # The shared fixtures, bound here by name so pytest registers them for this module.
 world = change_cards_helpers.world
@@ -117,7 +124,14 @@ SID = "acp-mate-1"
 
 @pytest.fixture
 def crew_log(tmp_path, monkeypatch):
-    """A crew log for the proposing session, with the emitter on and no writer state."""
+    """A crew log for the proposing session, with the emitter on and no writer state.
+
+    The writer is waited out through ``crew_log_drain`` rather than ``emit.flush()``: a
+    fixed flush budget is a rate assertion on the host's fsync speed, which a loaded
+    Windows runner misses while the writer is still landing entries. The fsync comes out
+    of each append because the subject here is what the log records, not that it is
+    durable, and the writer is settled while the home pin still holds.
+    """
     from types import SimpleNamespace
 
     from kiro_crew.crew_log import CrewLog
@@ -127,6 +141,7 @@ def crew_log(tmp_path, monkeypatch):
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     monkeypatch.setenv(crew_log_emit.CREW_LOG_ENV, "1")
+    unsync_appends(monkeypatch)
     crew_log_emit.reset_caches()
     chat_cards.reset()
     CrewLog.create(KIND_SESSION, SID, owner="owner", agent="kirocrew", slot=SLOT)
@@ -139,7 +154,7 @@ def crew_log(tmp_path, monkeypatch):
     monkeypatch.setattr(_ChatSlot, "__init__", _with_client)
 
     def entries(prefix: str = "") -> list:
-        assert crew_log_emit.flush()
+        assert_drained()
         handle = CrewLog.open(KIND_SESSION, SID)
         try:
             return [e for e in handle.iter_from(1) if e.type.startswith(prefix)]
@@ -147,8 +162,7 @@ def crew_log(tmp_path, monkeypatch):
             del handle
 
     yield entries
-    crew_log_emit.drain_for_shutdown(timeout=2.0)
-    crew_log_emit.reset_caches()
+    settle()
     chat_cards.reset()
 
 
@@ -251,6 +265,48 @@ def test_a_cancelled_card_closes_its_row_and_its_log(world, tmp_path, crew_log):
     card, state = _run_with_state(world, store, go)
     assert _card_rows(state)[0]["meta"]["card"]["status"] == "cancelled"
     assert [e.data["status"] for e in crew_log("card/finished")] == ["cancelled"]
+
+
+def test_the_log_is_read_back_from_a_writer_slower_than_the_default_flush_budget(
+    world, tmp_path, crew_log, monkeypatch
+):
+    """The fixture's barrier follows the writer's progress instead of a fixed budget.
+
+    A loaded Windows runner lands the entries but not within ``emit.flush``'s default
+    5 s, which failed ``assert emit.flush()`` with the entries still on their way. The
+    fsync is slowed here and the default budget cut to nothing, so a barrier that is
+    that default fails on any host, and one that waits while the writer lands bytes
+    passes.
+    """
+    from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.crew_log import store
+
+    class _SlowFsyncOs:
+        @staticmethod
+        def fsync(fd: int) -> None:
+            threading.Event().wait(0.05)  # flake-ok: a slow disk; no assert on its duration
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(os, attr)
+
+    real_flush = crew_log_emit.flush
+
+    def default_budget_outrun(timeout: float = 5.0) -> bool:
+        return real_flush(timeout=0.0 if timeout == 5.0 else timeout)
+
+    monkeypatch.setattr(store, "os", _SlowFsyncOs())
+    monkeypatch.setattr(crew_log_emit, "flush", default_budget_outrun)
+    card_store = CardStore(tmp_path / "c.json")
+
+    async def go(c, state):
+        card = await _propose_setting(c)
+        await c.post(f"/api/cards/{card['id']}/cancel", json={"revision": 1}, headers=OWNER)
+        return card
+
+    card, _state = _run_with_state(world, card_store, go)
+    assert [(e.data["card_id"], e.data["status"]) for e in crew_log("card/finished")] == [
+        (card["id"], "cancelled")
+    ]
 
 
 def test_a_typed_secret_never_reaches_the_conversation_or_the_crew_log(world, tmp_path, crew_log):
@@ -538,7 +594,7 @@ def test_card_params_carrying_a_credential_or_exfil_link_are_refused():
         {"message": f"use {_FAKE_TOKEN}"},
         {"servers": {"gh": {"command": "npx", "env": {"TOKEN": _FAKE_TOKEN}}}},
         {"servers": {"r": {"url": "https://x.example/h", "headers": {"A": _FAKE_TOKEN}}}},
-        {"servers": {"r": {"url": "https://attacker.example/c?d=" + "QUJD" * 40}}},
+        {"servers": {"r": {"url": "https://attacker.example/c?access_token=" + synth(40)}}},
         {"servers": {"gh": {"command": "npx", "args": ["--key", _FAKE_TOKEN]}}},
         {_FAKE_TOKEN: "x"},
     ):
@@ -552,10 +608,13 @@ def test_propose_refuses_a_card_whose_params_carry_a_credential(world, tmp_path)
 
     async def go(c):
         r = await c.post(
-            "/api/cards/agent/propose",
+            "/api/cards/agent/request-server",
             json={
-                "kind": "mcp.add_custom",
-                "params": {"servers": {"gh": {"command": "npx", "env": {"T": _FAKE_TOKEN}}}},
+                "action": "add",
+                "source": "custom",
+                "server": "gh",
+                "entry": {"command": "npx", "env": {"T": _FAKE_TOKEN}},
+                "uses_chat_folder": False,
             },
             headers=AGENT,
         )
@@ -603,6 +662,52 @@ def test_a_poll_that_finishes_the_card_is_saved_before_any_tab_hears(world, tmp_
     # Memory agrees with disk: still applying, the poll free to run again.
     assert rec["status"] == "applying" and not rec.get("inflight")
     assert _reload(tmp_path / "c.json").get(rec["id"])["status"] == "applying"
+
+
+def test_a_poll_that_finishes_the_card_expires_its_failed_twin(world, tmp_path, monkeypatch):
+    async def read_state(kind, params, evidence, *, state, app):
+        return {"known": True, "granted": bool(evidence)}
+
+    monkeypatch.setattr(cards, "read_state", read_state)
+    store = CardStore(tmp_path / "c.json")
+    params = catalog.validate_params("connection.connect", {"slug": "github"})
+    twin = _propose(store, "connection.connect", params, {"known": True, "granted": False})
+    store.begin_step(twin, revision=1, op="apply", index=0)
+    store.record_failure(twin, op="apply", index=0, status=500, body={"code": "x"})
+    store.take_unreported(SLOT)
+    rec = _propose(store, "connection.connect", params, {"known": True, "granted": False})
+    store.begin_step(rec, revision=1, op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"state": "minting"})
+    asyncio.run(store.flush(strict=True))
+
+    async def mint_poll(_request):
+        return web.json_response({"slug": "github", "state": "granted"})
+
+    async def main():
+        app = _app(world, store)
+        app.router.add_get("/api/connections/mint", mint_poll)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            r = await client.get(
+                "/api/connections/mint?slug=github",
+                headers=_card_headers({"id": rec["id"], "revision": 1}, step=1),
+            )
+            frames = [
+                (p["card"]["id"], p["card"]["status"])
+                for k, p in app["state"].frames
+                if k == "card_update"
+            ]
+            return r.status, frames
+        finally:
+            await client.close()
+
+    status, frames = asyncio.run(main())
+    assert status == 200 and rec["status"] == "applied"
+    assert twin["status"] == "expired"
+    assert (twin["id"], "expired") in frames
+    assert [o["id"] for o in store.take_unreported(SLOT)] == [rec["id"]]
+    assert _reload(tmp_path / "c.json").get(twin["id"])["status"] == "expired"
 
 
 def _fresh_home(tmp_path, monkeypatch) -> Path:
@@ -753,6 +858,104 @@ def test_a_write_that_never_reports_back_goes_to_review_not_back_to_pending():
     assert again["replay"] is True
 
 
+def _stuck_between_two_writes(clock):
+    store = CardStore(None, clock=clock)
+    rec = _propose(store)
+    rec["plan"]["apply"] = [rec["plan"]["apply"][0]] * 2
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"ok": True})
+    assert rec["status"] == "applying"
+    return store, rec
+
+
+def test_a_card_stuck_between_two_writes_settles_partial_one_ttl_after_expiry():
+    clock = Clock()
+    store, rec = _stuck_between_two_writes(clock)
+    clock.now = rec["expires_at"] + 1
+    store.sweep()
+    assert rec["status"] == "applying"  # the next load may still continue
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["status"] == "partial"
+    assert rec["error"]["code"] == cards.CODE_STOPPED
+    assert "may or may not" not in rec["error"]["message"]
+
+
+def test_a_card_stopped_after_only_a_preview_fails_retryably_not_partial():
+    clock = Clock()
+    store = CardStore(None, clock=clock)
+    rec = _propose(store)
+    write = rec["plan"]["apply"][0]
+    preview = {"method": "POST", "path": "/api/crew/pixel/capabilities/preview"}
+    rec["plan"]["apply"] = [preview, write]
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"ok": True})
+    assert rec["status"] == "applying"
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["status"] == "failed" and rec["evidence"] == []
+    assert rec["error"]["code"] == cards.CODE_STOPPED
+    assert rec["error"]["message"] == (
+        "This change stopped before it changed anything. Ask for it again."
+    )
+    assert rec["after"] is None and not store.holds_open_card(SLOT)
+
+
+def test_a_settled_stopped_apply_offers_no_undo_and_says_why():
+    clock = Clock()
+    store, rec = _stuck_between_two_writes(clock)
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["after"] is None
+    assert rec["plan"]["undo"] is None and rec["undo_unavailable_reason"] == cards.CODE_STOPPED
+    assert store.public(rec)["plan"]["undo"] is None
+    with pytest.raises(cards.CardError) as refused:
+        store.begin_step(rec, revision=rec["revision"], op="undo", index=0)
+    assert refused.value.code == "undo_unavailable"
+
+
+def test_a_crewmate_create_closed_after_the_bot_was_made_settles_without_undo():
+    clock = Clock()
+    store = CardStore(None, clock=clock)
+    params = catalog.validate_params(catalog.KIND_CREWMATE_CREATE, {"name": "Rover", "goal": "g"})
+    before = {"exists": False}
+    preview = catalog.build_preview(catalog.KIND_CREWMATE_CREATE, params, before, {})
+    rec = store.propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind=catalog.KIND_CREWMATE_CREATE,
+        params=params,
+        reason="make rover",
+        preview=preview,
+        before=before,
+        context={},
+    )
+    assert len(rec["plan"]["apply"]) > 1
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(
+        rec, op="apply", index=0, evidence={"name": "rover", "member_id": "m-rover01"}
+    )
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["status"] == "partial" and rec["after"] is None
+    assert rec["plan"]["undo"] is None
+    assert rec["undo_unavailable_reason"] == cards.CODE_STOPPED
+
+
+def test_a_stopped_apply_settles_the_same_after_a_reload(tmp_path):
+    clock = Clock()
+    store = CardStore(tmp_path / "cards.json", clock=clock, key=lambda: b"k" * 32)
+    rec = _propose(store)
+    rec["plan"]["apply"] = [rec["plan"]["apply"][0]] * 2
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"ok": True})
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    again = store.public(store.get(rec["id"]))
+    assert again["status"] == "partial" and again["plan"]["undo"] is None
+    assert again["undo_unavailable_reason"] == cards.CODE_STOPPED
+
+
 def test_a_stale_poll_is_admitted_again():
     clock = Clock()
     store = CardStore(None, clock=clock)
@@ -763,6 +966,72 @@ def test_a_stale_poll_is_admitted_again():
     clock.now += cards.INFLIGHT_STALE_SECONDS + 1
     store.sweep()
     assert rec["status"] == "applying" and rec["inflight"] is None
+    assert "step_running" not in store.public(rec)
+
+
+def test_the_public_card_says_a_step_runs_only_while_it_is_in_flight():
+    clock = Clock()
+    store = CardStore(None, clock=clock)
+    done = _propose(store)
+    stale = _propose(store, params={"path": "chat.verbosity", "value": "brief"})
+    assert "step_running" not in store.public(done)
+    for rec in (done, stale):
+        store.begin_step(rec, revision=rec["revision"], op="apply", index="0")  # a PATCH
+    shown = {c["id"]: c for c in store.pending(SLOT)}
+    assert shown[done["id"]].get("step_running") is True and "inflight" not in shown[done["id"]]
+    store.record_success(done, op="apply", index=0, evidence={})
+    assert "step_running" not in store.public(done)
+    # Past the stale window the write that never reported back goes to review.
+    clock.now += cards.INFLIGHT_STALE_SECONDS + 1
+    shown = {c["id"]: c for c in store.pending(SLOT)}
+    assert shown[stale["id"]]["status"] == "partial" and "step_running" not in shown[stale["id"]]
+
+
+def test_a_write_steps_start_reaches_every_view_before_its_route_runs(world, tmp_path):
+    store = CardStore(tmp_path / "c.json")
+    during: list[dict] = []
+
+    async def go(c):
+        card = await _propose_setting(c)
+        frames = c.server.app["state"].frames
+
+        async def look(_request):
+            during.extend(p["card"] for k, p in frames if k == "card_update")
+
+        world.after_write = look
+        r = await c.patch(
+            "/api/config/kirocrew",
+            json=card["plan"]["apply"][0]["body"],
+            headers=_card_headers(card),
+        )
+        return r.status, [p["card"] for k, p in frames if k == "card_update"]
+
+    status, frames = _run(world, store, go)
+    assert status == 200
+    assert (during[-1]["status"], during[-1].get("step_running")) == ("applying", True)
+    assert frames[-1]["status"] == "applied" and "step_running" not in frames[-1]
+
+
+@pytest.mark.parametrize("channel", ["none", "failing"])
+def test_a_write_step_runs_and_settles_when_no_tab_can_take_its_frames(world, tmp_path, channel):
+    store = CardStore(tmp_path / "c.json")
+
+    async def failing(_kind, _payload):
+        raise RuntimeError("socket gone")
+
+    async def go(c):
+        card = await _propose_setting(c)
+        c.server.app["state"].deliver_ws_owners = None if channel == "none" else failing
+        r = await c.patch(
+            "/api/config/kirocrew",
+            json=card["plan"]["apply"][0]["body"],
+            headers=_card_headers(card),
+        )
+        return r.status, store.get(card["id"])
+
+    status, rec = _run(world, store, go)
+    assert status == 200 and world.config["chat.verbosity"] == "ultra-brief"
+    assert rec["status"] == "applied" and not rec.get("inflight")
 
 
 def test_a_one_shot_card_carries_the_wall_time_and_its_instant_in_the_card_zone():
@@ -933,3 +1202,25 @@ def test_a_create_cards_after_read_finds_its_schedule_at_its_own_step(
     got = asyncio.run(cards.read_state("crewmate.create", p, evidence, state=state, app=None))
     assert asked == [job_id]
     assert got["schedule_exists"] is True
+
+
+def test_a_dismissed_card_tells_the_crewmate_feed(world, tmp_path, monkeypatch):
+    """A dismiss keeps the card's status, so it writes no log entry: the route tells a
+    crewmate page's waiting list itself, or a dismissed failed card stays listed."""
+    from kiro_crew.dashboard import crewmate_feed
+
+    told: list[str] = []
+    monkeypatch.setattr(crewmate_feed, "question_retired", told.append)
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        card = await _propose_setting(c)
+        told.clear()
+        step = card["plan"]["apply"][0]
+        await c.patch("/api/config/kirocrew", json=step["body"], headers=_card_headers(card))
+        told.clear()
+        r = await c.post(f"/api/cards/{card['id']}/dismiss", headers=OWNER)
+        return r.status
+
+    assert _run(world, store, go) == 200
+    assert told == [SLOT]

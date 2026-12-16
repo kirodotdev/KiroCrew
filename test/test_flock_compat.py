@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import ast
 import builtins
-import importlib
-import sys
+
+from kiro_crew.testing.module_table import load_private_copy
 
 
 def _unconditional_fcntl_imports(source: str) -> list[int]:
@@ -46,7 +46,9 @@ class TestFlockCompat:
         # Simulate Windows (no fcntl): the module must still import, HAVE_FCNTL
         # is False, flock is a harmless no-op, and constants are present — so the
         # CLI (and `kirocrew cloud` on Windows) can import the lock-using modules.
-        sys.modules.pop("kiro_crew.flock_compat", None)
+        # The Windows view is a private copy of the module: evicting the shared one
+        # and importing it again would leave every later test a module object that
+        # the lock-using modules never imported (D11).
         real_import = builtins.__import__
 
         def _blocked(name, *a, **k):
@@ -54,9 +56,9 @@ class TestFlockCompat:
                 raise ImportError("simulated Windows: no fcntl")
             return real_import(name, *a, **k)
 
-        monkeypatch.setattr(builtins, "__import__", _blocked)
-        try:
-            fc = importlib.import_module("kiro_crew.flock_compat")
+        with monkeypatch.context() as mp:
+            mp.setattr(builtins, "__import__", _blocked)
+            fc = load_private_copy("kiro_crew.flock_compat", "_flock_compat_without_fcntl", mp)
             assert fc.HAVE_FCNTL is False
             assert fc.flock(0, fc.LOCK_EX) is None  # no-op, no raise
             assert (fc.LOCK_EX, fc.LOCK_SH, fc.LOCK_UN, fc.LOCK_NB) == (2, 1, 8, 4)
@@ -66,11 +68,6 @@ class TestFlockCompat:
 
             with pytest.raises(NotImplementedError):
                 fc.ioctl(0, 0)
-        finally:
-            # Restore the real (POSIX) module for the rest of the suite.
-            monkeypatch.undo()
-            sys.modules.pop("kiro_crew.flock_compat", None)
-            importlib.import_module("kiro_crew.flock_compat")
 
     def test_cli_import_graph_has_no_bare_fcntl_import(self):
         # Regression guard for the Windows cloud client: NO module reachable from

@@ -2,7 +2,7 @@
  * The find_ui index generator (`scripts/lib/ui-index.mjs`): marker scanning,
  * label resolution and index assembly on synthetic sources, plus golden
  * assertions on the committed index. The full freshness check
- * (`npm run gen:ui -- --check`) runs once in frontend-lint and in the build, not
+ * (`npm run gen:ui -- --check`) runs once in frontend-ratchets and in the build, not
  * here.
  */
 import { describe, expect, it, afterEach } from 'vitest'
@@ -20,6 +20,7 @@ import {
   GUIDE_CAUTION_IDS,
   GUIDE_DENY_IDS,
   OPENER_FACT_PREDICATES,
+  serializeGuideIndex,
   serializeGuidePlans,
   collectKeyMap,
   collectObjectList,
@@ -33,8 +34,9 @@ import {
 import { freshnessVerdict, STALE_EXIT, strictFromEnv } from '../../scripts/lib/ui-index-freshness.mjs'
 import AddJobSplitButton from '../components/AddJobSplitButton'
 import { Glass } from '../components/Glass'
+import HeaderControl from '../pages/members/HeaderControl'
 import { MemoryModeChip } from '../components/MemoryModeChip'
-import { Btn, IconButton, SendBtn } from '../components/ui'
+import { Btn, IconButton, SendBtn, Toggle } from '../components/ui'
 import Clickable from '../components/Clickable'
 import SegmentedControl from '../components/SegmentedControl'
 import SimpleSelect from '../components/SimpleSelect'
@@ -42,6 +44,7 @@ import { Link, MemoryRouter } from 'react-router-dom'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
 import { Table } from '../components/ui/table'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
+import { SUPPORTED_LANGUAGES } from '../i18n/languages'
 import { UI_CONDITION_OPPOSITES, UI_CONDITIONS, UI_REVEAL_SCOPES, UI_REVEAL_STATES, UI_RUNTIME_PREDICATES } from './conditions'
 import { LEGACY_PAGE_CANONICAL, UI_LOCATION_AREAS, UI_LOCATIONS } from './descriptors'
 import { UI_LOCATION_ATTR, uiLocation } from './uiLocation'
@@ -257,7 +260,7 @@ describe('a marker on a custom component reaches the DOM only if the component f
  * site test above until it is added here with its own rendered test.
  */
 const FORWARDING_PROVEN = [
-  'Btn', 'SendBtn', 'DropdownMenuItem', 'Glass',
+  'Btn', 'SendBtn', 'DropdownMenuItem', 'Glass', 'HeaderControl',
   // Proven ahead of the wave-3 area batches (so none of them edits this file):
   // each forwards unknown props to the element a person activates.
   'IconButton', 'Clickable', 'Link',
@@ -270,13 +273,16 @@ const FORWARDING_PROVEN = [
   // Proven in src/test/sidePanelAddMenu.test.tsx: the side panel "+" menu's
   // AddMenuItem forwards the marker to the DropdownMenuItem it renders.
   'AddMenuItem',
+  // Proven in src/test/Tablist.test.tsx: a `segments` entry's marker lands on
+  // that tab's <button> and on no other.
+  'Tablist',
   // Proven below: SimpleSelect forwards only the marker, to its trigger (Radix)
   // or its native <select> (touch); SegmentedControl draws a segment's own
   // marker on that segment's radio.
   'SimpleSelect', 'SegmentedControl',
-  // Proven in src/test/CrewEditorRail.test.tsx: a segment's marker lands on
-  // that section's tab in the crew editor's rail.
-  'CrewEditorRail',
+  // Proven in src/test/CrewEditorNextRail.test.tsx: a segment's marker lands
+  // on that section's tab in the crewmate editor's rail.
+  'CrewEditorNextRail',
   // Proven below: the shadcn Table puts the marker (and its name) on the
   // <table> itself, the picker a guide's "choose the job" step points at.
   'Table',
@@ -287,6 +293,23 @@ const FORWARDING_PROVEN = [
   // ContextMenuItem, which spreads its props onto the Radix item the same way
   // (src/components/ui/context-menu.tsx); the row menu draws the dropdown one.
   'Item',
+  // SessionActionsMenu's `SubTrigger` (the Title row) is DropdownMenuSubTrigger
+  // (proven below) or ContextMenuSubTrigger, which spreads its props onto the
+  // Radix sub-trigger the same way (src/components/ui/context-menu.tsx).
+  'SubTrigger',
+  // Proven in src/test/NotificationFeed.senderStacks.test.tsx: the feed's
+  // two-press clear forwards its ref to its <button>, and both clear-all
+  // call sites register their location.
+  'NotificationClearButton',
+  // Proven in src/pages/ChatPage.views.test.tsx: the chat header's
+  // TipClickable forwards its ref to the Clickable it renders, so the
+  // side-panel toggle is the one element registered as chat.side-panel-open.
+  'TipClickable',
+  // Proven in src/test/sidePanelLeadingTab.test.tsx: a `segments` entry's
+  // marker lands, registered, on that leading tab's chip and on no other.
+  'SidePanel',  // Proven below: Toggle puts the marker, registered, on its role="switch"
+  // button, beside the auto tier's own data-ui-auto.
+  'Toggle',
 ]
 
 describe('a marker must register the element it sits on', () => {
@@ -330,6 +353,20 @@ describe('the custom components real markers sit on forward them', () => {
     ))
     expect(r.container.querySelector(`button[${UI_LOCATION_ATTR}="artifacts.new"]`)?.textContent).toBe('New')
     expect(r.container.querySelector(`button[${UI_LOCATION_ATTR}="schedule.create-first"]`)?.textContent).toBe('Create')
+    expect(unregisteredMarkers()).toEqual([])
+    r.unmount()
+  })
+
+  it('Toggle puts the marker on its switch, with or without an auto-tier stamp', () => {
+    const h = React.createElement
+    const r = render(h(React.Fragment, null,
+      h(Toggle, { checked: false, onChange: () => {}, label: 'Show Ada in my Sessions', ...uiLocation('members.bot-sessions-switch') }),
+      h(Toggle, { checked: true, onChange: () => {}, label: 'Other', 'data-ui-auto': 'auto:fixture' }),
+    ))
+    const marked = r.container.querySelectorAll(`[${UI_LOCATION_ATTR}]`)
+    expect(marked).toHaveLength(1)
+    expect(marked[0].getAttribute('role')).toBe('switch')
+    expect(marked[0].getAttribute('aria-label')).toBe('Show Ada in my Sessions')
     expect(unregisteredMarkers()).toEqual([])
     r.unmount()
   })
@@ -432,6 +469,18 @@ describe('the custom components real markers sit on forward them', () => {
     r.unmount()
   })
 
+  it('HeaderControl puts the marker on its button, as a Glass chip and as a bare bar icon', () => {
+    for (const inBar of [false, true]) {
+      const r = render(React.createElement(HeaderControl, { inBar, chipClassName: 'chip', barClassName: 'bar', ...uiLocation('members.back') }, 'Roster'))
+      const marked = r.container.querySelectorAll(`[${UI_LOCATION_ATTR}]`)
+      expect(marked).toHaveLength(1)
+      expect(marked[0].tagName).toBe('BUTTON')
+      expect(marked[0].getAttribute(UI_LOCATION_ATTR)).toBe('members.back')
+      expect(unregisteredMarkers()).toEqual([])
+      r.unmount()
+    }
+  })
+
   it('the memory-mode chip carries its marker in every mode, on the button it is', () => {
     for (const mode of ['persistent', 'incognito', 'temporary']) {
       const r = render(React.createElement(MemoryModeChip, { memoryMode: mode, onSwitchMode: () => {} }))
@@ -516,7 +565,6 @@ function baseInputs(over: Record<string, unknown> = {}) {
     catalogs: { en: EN, 'zh-CN': ZH },
     locales: ['en', 'zh-CN'],
     productName: 'Kiro Crew',
-    inputDigest: 'sha256:test',
     routes: ROUTES,
     conditions: UI_CONDITIONS,
     revealStates: UI_REVEAL_STATES,
@@ -542,6 +590,32 @@ describe('index assembly', () => {
     expect(byId['setting:chat.a-setting'].placements[0].parent_ids).toEqual(['page.settings', 'settings.tab.chat'])
     expect(index.labels['zh-CN']['k.older']).toBe('较早的会话')
     expect(missing['zh-CN']).toContain('k.toggle')
+  })
+
+  it('gives a setting and a sub-page on a preview-gated tab the tab\'s preview requirement', () => {
+    const { index, errors } = build({
+      settingsTabPreview: { chat: 'mc-preview-x' },
+      previewEnablers: { 'mc-preview-x': 'chat.a-setting' },
+      settingsSubs: { chat: [{ id: 'sub', key: 'tab.chat' }] },
+    })
+    expect(errors).toEqual([])
+    const byId = Object.fromEntries(index.locations.map(l => [l.id, l]))
+    const want = [{ kind: 'preview_flag', flag: 'mc-preview-x', location: 'setting:chat.a-setting' }]
+    expect(byId['settings.tab.chat'].placements[0].requires).toEqual(want)
+    expect(byId['settings.sub.chat.sub'].placements[0].requires).toEqual(want)
+    expect(byId['setting:chat.a-setting'].placements[0].requires).toEqual(want)
+  })
+
+  it('gives one setting its own preview requirement on an ungated tab', () => {
+    const { index, errors } = build({
+      settingPreview: { 'chat.a-setting': 'mc-preview-x' },
+      previewEnablers: { 'mc-preview-x': 'chat.a-setting' },
+    })
+    expect(errors).toEqual([])
+    const byId = Object.fromEntries(index.locations.map(l => [l.id, l]))
+    expect(byId['settings.tab.chat'].placements[0].requires).toEqual([])
+    expect(byId['setting:chat.a-setting'].placements[0].requires)
+      .toEqual([{ kind: 'preview_flag', flag: 'mc-preview-x', location: 'setting:chat.a-setting' }])
   })
 
   it('derives a chain through a registered parent', () => {
@@ -576,14 +650,52 @@ describe('index assembly', () => {
 
   it('carries curated search terms from a descriptor and from SEARCH_TERMS, in locale order', () => {
     const descriptors = { ...baseInputs().descriptors, 'chat.older': { ...baseInputs().descriptors['chat.older'], terms: { 'zh-CN': ['历史对话'], en: ['old chats'] } } }
-    const { index, errors } = build({ descriptors, searchTerms: { 'page.chat': { en: ['chats'] }, 'setting:chat.a-setting': { en: ['  a knob '] } } })
+    const { index, errors } = build({
+      descriptors,
+      searchTerms: { 'page.chat': { en: ['chats'] }, 'setting:chat.a-setting': { 'zh-CN': ['一个开关'] } },
+      settingKeywords: { 'chat.a-setting': ['  a knob '] },
+    })
     expect(errors).toEqual([])
     const byId = Object.fromEntries(index.locations.map(l => [l.id, l]))
     expect(byId['chat.older'].terms).toEqual({ en: ['old chats'], 'zh-CN': ['历史对话'] })
     expect(Object.keys(byId['chat.older'].terms!)).toEqual(['en', 'zh-CN'])
     expect(byId['page.chat'].terms).toEqual({ en: ['chats'] })
-    expect(byId['setting:chat.a-setting'].terms).toEqual({ en: ['a knob'] })
+    expect(byId['setting:chat.a-setting'].terms).toEqual({ en: ['a knob'], 'zh-CN': ['一个开关'] })
     expect(byId['chat.toggle'].terms).toBeUndefined()
+  })
+
+  it("leaves out a palette word that is one word, repeats a spelling or the setting's label, or is another location's name or term", () => {
+    const descriptors = { ...baseInputs().descriptors, 'chat.older': { ...baseInputs().descriptors['chat.older'], terms: { en: ['old chats'] } } }
+    const { index, errors } = build({
+      descriptors,
+      settingKeywords: { 'chat.a-setting': ['auto update', 'auto-update', 'A setting', 'Settings', 'old chats', 'per-app', 'a knob'] },
+    })
+    expect(errors).toEqual([])
+    const byId = Object.fromEntries(index.locations.map(l => [l.id, l]))
+    expect(byId['setting:chat.a-setting'].terms).toEqual({ en: ['auto update', 'a knob'] })
+  })
+
+  it("leaves out a palette word that is a run of words inside another location's label, unless GUIDE_ONE_WORD_TERMS names it", () => {
+    const { index, errors } = build({
+      // 'all sessions' sits in a label too long for find_ui to answer it with
+      // (2 of 6 words), so it stays.
+      catalogs: { en: { ...EN, 'k.older': 'Show older sessions', 'k.toggle': 'Show the list of all sessions' }, 'zh-CN': ZH },
+      settingKeywords: { 'chat.a-setting': ['older sessions', 'older', 'sessions older', 'all sessions', 'a knob'] },
+      guideOneWords: { 'chat.a-setting': ['older'] },
+    })
+    expect(errors).toEqual([])
+    const byId = Object.fromEntries(index.locations.map(l => [l.id, l]))
+    expect(byId['setting:chat.a-setting'].terms).toEqual({ en: ['older', 'sessions older', 'all sessions', 'a knob'] })
+  })
+
+  it('keeps a one-word palette word that GUIDE_ONE_WORD_TERMS names for the setting', () => {
+    const { index, errors } = build({
+      settingKeywords: { 'chat.a-setting': ['colors', 'apps', 'a knob'] },
+      guideOneWords: { 'chat.a-setting': ['Colors'] },
+    })
+    expect(errors).toEqual([])
+    const byId = Object.fromEntries(index.locations.map(l => [l.id, l]))
+    expect(byId['setting:chat.a-setting'].terms).toEqual({ en: ['colors', 'a knob'] })
   })
 
   const termCases: [string, Record<string, unknown>, RegExp][] = [
@@ -595,6 +707,10 @@ describe('index assembly', () => {
     ['a repeated term', { searchTerms: { 'page.chat': { en: ['Chats', 'chats!'] } } }, /listed twice/],
     ['a term that only repeats the label', { searchTerms: { 'page.chat': { 'zh-CN': ['会话'] } } }, /only repeats the zh-CN label/],
     ['an overlong term', { searchTerms: { 'page.chat': { en: ['x'.repeat(61)] } } }, /longer than 60/],
+    ["a setting's English in the overlay", { searchTerms: { 'setting:chat.a-setting': { en: ['a knob'] } } }, /English words live in settingsKeywords\.ts/],
+    ['palette words for an unknown setting', { settingKeywords: { 'chat.nope': ['x'] } }, /settingsKeywords\.ts names unknown setting 'chat\.nope'/],
+    ['a guide one-word term not in the palette list', { settingKeywords: { 'chat.a-setting': ['a knob'] }, guideOneWords: { 'chat.a-setting': ['colors'] } }, /GUIDE_ONE_WORD_TERMS 'chat\.a-setting': 'colors' is not in its SETTINGS_KEYWORDS list/],
+    ['a guide one-word term for an unknown setting', { guideOneWords: { 'chat.nope': ['x'] } }, /GUIDE_ONE_WORD_TERMS names unknown setting 'chat\.nope'/],
   ]
   for (const [name, over, re] of termCases) {
     it(`fails on search terms with ${name}`, () => {
@@ -788,7 +904,7 @@ describe('ui.show select and gate steps', () => {
     },
     markerSites: [...baseInputs().markerSites, site('chat.picker', 'k.inner', 3)],
     selectionScopes: { session_open: { picker: 'chat.picker', entity: 'session' } },
-    gates: { developer_mode: { setting: 'chat.a-setting' } },
+    gates: { terminal_enabled: { setting: 'chat.a-setting' } },
     ...over,
   })
   const plan = (b: ReturnType<typeof build>) => b.index.locations.find(l => l.id === 'chat.older')?.guide_plan as UiGuidePlan | undefined
@@ -806,18 +922,18 @@ describe('ui.show select and gate steps', () => {
   })
 
   it('a gate condition or a preview flag becomes a leading gate step naming its setting', () => {
-    const b = build(withPicker([{ kind: 'condition', id: 'developer_mode' }, { kind: 'shown_by', location: 'chat.toggle' }]))
+    const b = build(withPicker([{ kind: 'condition', id: 'terminal_enabled' }, { kind: 'shown_by', location: 'chat.toggle' }]))
     expect(b.errors).toEqual([])
-    expect(plan(b)!.placements[0].steps.map(s => s.id)).toEqual(['any:gate:developer_mode', 'any:chat.toggle', 'any:chat.older'])
-    expect(plan(b)!.placements[0].steps[0]).toEqual({ id: 'any:gate:developer_mode', kind: 'gate', gate: 'developer_mode', setting_id: 'chat.a-setting' })
+    expect(plan(b)!.placements[0].steps.map(s => s.id)).toEqual(['any:gate:terminal_enabled', 'any:chat.toggle', 'any:chat.older'])
+    expect(plan(b)!.placements[0].steps[0]).toEqual({ id: 'any:gate:terminal_enabled', kind: 'gate', gate: 'terminal_enabled', setting_id: 'chat.a-setting' })
     const flagged = build(withPicker([], { previewEnablers: { 'mc-preview-x': 'chat.a-setting' } }))
     const raw = flagged.index as unknown as { guide_gates: Record<string, unknown> }
     expect(raw.guide_gates['preview_flag:mc-preview-x']).toEqual({ setting_id: 'chat.a-setting' })
   })
 
   it('refuses a gate on an unknown setting, a picker that is not registered, and an overlap with a predicate', () => {
-    expect(build(withPicker([], { gates: { developer_mode: { setting: 'no.such' } } })).errors)
-      .toContainEqual(expect.stringMatching(/gate 'developer_mode' names unknown setting 'no.such'/))
+    expect(build(withPicker([], { gates: { terminal_enabled: { setting: 'no.such' } } })).errors)
+      .toContainEqual(expect.stringMatching(/gate 'terminal_enabled' names unknown setting 'no.such'/))
     expect(build(withPicker([], { selectionScopes: { session_open: { picker: 'no.picker', entity: 'session' } } })).errors)
       .toContainEqual(expect.stringMatching(/picker 'no.picker' is not a registered location/))
     expect(build(withPicker([], { selectionScopes: { has_open_sessions: { picker: 'chat.picker', entity: 'session' } } })).errors)
@@ -954,6 +1070,7 @@ describe('ui.show guide plans', () => {
   it('the committed browser module carries exactly the committed plans', () => {
     const file = path.join(__dirname, 'guidePlans.gen.ts')
     expect(fs.readFileSync(file, 'utf-8')).toBe(serializeGuidePlans(committed))
+    expect(fs.readFileSync(path.join(__dirname, 'guideIndex.gen.ts'), 'utf-8')).toBe(serializeGuideIndex(committed))
   })
 })
 
@@ -1027,6 +1144,13 @@ describe('index assembly, continued', () => {
   it('fails on an id generated twice', () => {
     const settingsTabs = [{ id: 'chat', key: 'tab.chat' }, { id: 'chat', key: 'tab.chat' }]
     expect(build({ settingsTabs }).errors.some(e => /duplicate location id 'settings.tab.chat'/.test(e))).toBe(true)
+  })
+
+  it('stores an interpolated alias without its placeholder, so find_ui never searches the placeholder name', () => {
+    const older = baseInputs().descriptors['chat.older']
+    const { index, errors } = build({ descriptors: { ...baseInputs().descriptors, 'chat.older': { ...older, aliasKeys: ['k.count'] } } })
+    expect(errors).toEqual([])
+    expect(index.labels.en['k.count']).toBe('items')
   })
 
   it('serializes deterministically and changes when a label changes (the --check oracle)', () => {
@@ -1192,7 +1316,7 @@ describe('gen:ui --out', () => {
   it('refuses to write the build-time auto tier next to the committed index, or with no file', () => {
     const r = run('--auto-out', path.join(path.dirname(COMMITTED), 'ui-index.auto.json'))
     expect(r.status).toBe(2)
-    expect(r.stderr).toMatch(/--auto-out must not be in src\/kiro_crew\/docs/)
+    expect(r.stderr).toMatch(/--auto-out must not be in src[\\/]kiro_crew[\\/]docs/)
     expect(fs.existsSync(path.join(path.dirname(COMMITTED), 'ui-index.auto.json'))).toBe(false)
     expect(run('--auto-out').stderr).toMatch(/--auto-out needs a file path/)
   })
@@ -1353,8 +1477,10 @@ const committed = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf-8')) as Index
 const byId = new Map(committed.locations.map(l => [l.id, l]))
 
 describe('the committed index', () => {
-  it('ships the 12 authored locales and not the pseudolocale', () => {
-    expect(committed.locales).toHaveLength(12)
+  it('ships every authored locale, in registry order, and not the pseudolocale', () => {
+    const authored = SUPPORTED_LANGUAGES.filter(l => !l.devOnly).map(l => l.code)
+    expect(authored.length).toBeGreaterThan(0)
+    expect(committed.locales).toEqual(authored)
     expect(committed.locales).not.toContain('en-XA')
   })
 
@@ -1382,11 +1508,29 @@ describe('the committed index', () => {
     expect(preview.placements[0].parent_ids).toEqual(['page.settings', 'settings.tab.chat', 'settings.sub.chat.transcript'])
   })
 
-  it('keeps Crewmates behind its preview, naming the switch that shows it', () => {
-    expect(byId.get('page.members')!.placements[0].requires).toEqual([
-      { kind: 'preview_flag', flag: 'mc-preview-crew', location: 'setting:developer.crewmates' },
-    ])
-    expect(byId.has('setting:developer.crewmates')).toBe(true)
+  it('keeps the Session Environments tab and every setting on it behind its preview', () => {
+    const want = [{ kind: 'preview_flag', flag: 'mc-preview-session-environments', location: 'setting:developer.session-environments' }]
+    expect(byId.get('settings.tab.session-environments')!.placements[0].requires).toEqual(want)
+    const onTab = committed.locations.filter(l => l.kind === 'setting' && l.setting_id?.startsWith('session-environments.'))
+    expect(onTab.map(l => l.setting_id)).toContain('session-environments.coder-url')
+    for (const loc of onTab) expect(loc.placements[0].requires).toEqual(want)
+    // The switch that shows the tab is not itself behind it.
+    expect(byId.get('setting:developer.session-environments')!.placements[0].requires).toEqual([])
+  })
+
+  it('keeps General > Explore behind the Explore preview, and not its own switch', () => {
+    const want = [{ kind: 'preview_flag', flag: 'mc-preview-explore', location: 'setting:developer.explore' }]
+    expect(byId.get('setting:general.explore')!.placements[0].requires).toEqual(want)
+    expect(byId.get('setting:developer.explore')!.placements[0].requires).toEqual([])
+  })
+
+  it('shows Start New Chats in conductor mode with no prerequisite, and no conductor mode preview switch', () => {
+    expect(byId.get('setting:chat.start-new-chats-in-conductor-mode')!.placements[0].requires).toEqual([])
+    expect(byId.has('setting:developer.conductor-mode')).toBe(false)
+  })
+
+  it('shows Mates with no prerequisite', () => {
+    expect(byId.get('page.members')!.placements[0].requires).toEqual([])
   })
 
   it('resolves every parent, prerequisite and label it references', () => {
@@ -1422,7 +1566,11 @@ describe('the committed index', () => {
           continue
         }
         const hit = matchRoute(routes, p.route) as { redirect: string | null } | null
-        if (!hit) expect(appOnly.has(p.route.split('?')[0])).toBe(true)
+        if (loc.id.startsWith('apppage.')) {
+          // A packaged app's page is served by the built-in-app arm, never a core route.
+          expect(hit).toBeNull()
+          expect(routes.some((r) => r.path === '/:builtinApp/*')).toBe(true)
+        } else if (!hit) expect(appOnly.has(p.route.split('?')[0])).toBe(true)
         else expect(hit.redirect).toBeNull()
       }
     }
@@ -1433,9 +1581,9 @@ describe('the committed index', () => {
     const crews = byId.get('tab.capabilities.crews') as { alias_keys?: string[]; placements: { route: string }[] }
     expect(crews.placements[0].route).toBe('/capabilities?tab=crews')
     expect(crews.alias_keys).toContain('components.commandPalette.providers.pagesProvider.kirocrew_agents')
-    // "Tasks" keeps the Task Runner page's own gate.
+    // "Tasks" keeps the Task Runner page's own gate, its on/off setting.
     const projects = byId.get('page.projects')!
-    expect(projects.placements[0].requires).toEqual([{ kind: 'condition', id: 'app_enabled' }])
+    expect(projects.placements[0].requires).toEqual([{ kind: 'condition', id: 'page_switched_on' }])
   })
 
   it('names an explicit tab for every Customize location, so a remembered tab cannot answer instead', () => {
@@ -1458,16 +1606,16 @@ describe('the committed index', () => {
     expect(at('schedule.add-job').placements[0]).toMatchObject({ route: '/schedule', parent_ids: ['page.schedule'], requires: [{ kind: 'condition', id: 'has_schedules' }] })
     expect(en[at('schedule.add-job').label_key]).toBe('Add Job')
     expect(zh[at('schedule.add-job').label_key]).toBe('添加任务')
-    // Artifacts: import hangs under the desktop caret menu.
+    // Artifacts: import hangs under the quick-create row's more-ways-to-add menu.
     expect(at('artifacts.import').placements[0]).toMatchObject({ route: '/artifacts', parent_ids: ['page.artifacts', 'artifacts.add-menu'], entry_kind: 'menu' })
-    // MCP: Connections opens on Services, so the MCP Servers sub-tab is in the path.
+    // MCP: the add buttons are on Customize → MCP Servers, Servers view.
     for (const id of ['mcp.add-custom', 'mcp.add-server']) {
       expect(at(id).placements[0]).toMatchObject({
-        route: '/capabilities?tab=mcp',
-        parent_ids: ['page.capabilities', 'tab.capabilities.mcp', 'connections.mcp-servers-tab'],
+        route: '/capabilities?tab=mcp-servers',
+        parent_ids: ['page.capabilities', 'tab.capabilities.mcp-servers', 'mcp.servers-view'],
       })
     }
-    expect(zh[at('connections.mcp-servers-tab').label_key]).toBe('MCP 服务器')
+    expect(zh[at('mcp.servers-view').label_key]).toBe('服务器')
     expect((at('mcp.add-custom') as { guide_ref?: unknown }).guide_ref).toEqual({ action_id: 'mcp.open_add' })
     expect((at('mcp.add-server') as { guide_ref?: unknown }).guide_ref).toBeUndefined()
     // Search Everywhere: shell chrome, on every page.
@@ -1499,7 +1647,6 @@ describe('the committed index', () => {
       { kind: 'condition', id: 'session_open' },
       // The shelf unmounts with a collapsed message box.
       { kind: 'shown_by', location: 'composer.expand', when: 'composer_collapsed' },
-      { kind: 'condition', id: 'no_response_running' },
     ])
     expect(byId.get('chat.memory-mode')!.placements[0].requires).toEqual([{ kind: 'condition', id: 'empty_session' }])
     // Only a description location carries a description key.

@@ -15,14 +15,16 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from crew_log_drain import assert_drained
 from turn_harness import Do, ScriptedProvider, SlotSpec, TurnScript, run_turn
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
 from kiro_crew.crew_log import bus, emit
 from kiro_crew.crew_log import session_tree_projection as stp
 from kiro_crew.crew_log.session_tree import EDGE_NAMED, EDGE_NONE, EdgeRecord, OpenedRecord
-from kiro_crew.dashboard.state import DashboardState, SlotOrigin
+from kiro_crew.dashboard.state import CrewLogPrevious, DashboardState, SlotOrigin, _ChatSlot
 from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_WS_FLAG
+from kiro_crew.testing.wait import wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -160,20 +162,13 @@ def test_a_restored_slot_s_first_turn_seeds_before_it_reads():
 async def test_a_restored_child_that_never_ran_writes_no_creator_into_its_first_log():
     """The nesting a just-dispatched child gets is IN MEMORY, and a restart ends it.
 
-    The sidebar nests such a child from the row's own ``created_by``, gated on
-    ``lineage_minted`` -- a witness this process holds and never persists. After a
-    restart the slot comes back with the claim and without the witness, so it nests
-    nowhere and its first ``session/opened`` cites no creator.
-
-    That is base behaviour and it is pinned here on purpose, because the obvious
-    improvement is unsafe: the claim is restored from a transcript an agent's file
-    tools can edit, and a slot KEY is reusable, so promoting it would let a fenced
-    caller that forged an archived tab's ``created_by`` be recorded as that tab's
-    creator in an append-only entry -- which is what
-    ``session_control.revive_session``'s ownership check then reads.
+    Nesting is gated on ``lineage_minted``, which is never persisted, so after a restart
+    the first ``session/opened`` cites no creator. That is deliberate: ``created_by`` is
+    restored from an editable transcript, and trusting it would let a forged claim pass
+    ``session_control.revive_session``'s ownership check.
     """
     emit.on_session_opened("s-lead", agent="kirocrew-lead", slot="lead")
-    assert emit.flush(timeout=5.0) is True
+    assert_drained()
     stp.reset_for_tests()
     emit.reset_caches()
 
@@ -215,7 +210,7 @@ def test_a_restored_child_with_no_predecessor_inherits_from_the_spawn():
 
     emit.on_session_opened("s-lead", agent="kirocrew-lead", slot="lead")
     emit.on_session_spawned("s-lead", creator_slot="lead", child_slot="worker")
-    assert emit.flush(timeout=5.0) is True
+    assert_drained()
     stp.reset_for_tests()
     emit.reset_caches()
 
@@ -229,6 +224,39 @@ def test_a_restored_child_with_no_predecessor_inherits_from_the_spawn():
     # A slot the spawn never named inherits nothing.
     other = SimpleNamespace(key="stranger", _created_by="lead")
     assert chat_runner._crew_log_inherited_parent(other, "") == ""
+
+
+def test_a_confirmed_absence_outlives_the_prefetch_mapping_its_successor():
+    """The prefetch reads "no predecessor" for a restored logless child, then maps its
+    own session; the turn's read of that mapping must not replace the absence, or the
+    take cites the store being written and the spawn's creator is never consulted."""
+    from kiro_crew.dashboard import chat_runner
+
+    emit.on_session_opened("s-lead", agent="kirocrew-lead", slot="lead")
+    emit.on_session_spawned("s-lead", creator_slot="lead", child_slot="worker")
+    assert_drained()
+    stp.reset_for_tests()
+    emit.reset_caches()
+
+    child = _ChatSlot("worker")
+    child._created_by = "lead"
+    asyncio.run(chat_runner._crew_log_seed_tree(child))
+    mapping = {"worker": ""}
+    sessions = SimpleNamespace(mapped_sid=mapping.get)
+
+    async def _latch() -> None:
+        previous = await chat_runner._slot_predecessor_store(sessions, child, "worker")
+        child.latch_crew_log_previous(
+            previous.sid, undecided=previous.undecided, from_mapping=previous.from_mapping
+        )
+
+    asyncio.run(_latch())  # the eager prefetch, before it allocates
+    mapping["worker"] = "s-worker"  # the prefetch maps its own session
+    asyncio.run(_latch())  # the first real turn
+
+    edge = child.take_crew_log_previous(now_writing="s-worker")
+    assert edge == CrewLogPrevious(sid="", undecided=False)
+    assert chat_runner._crew_log_inherited_parent(child, edge.sid) == "lead"
 
 
 def test_an_adopter_is_never_re_cited_as_the_creator():
@@ -263,7 +291,6 @@ def test_a_failed_seed_is_retried_without_a_reader(monkeypatch):
     a retry that queued on it would never run.
     """
     import threading
-    import time
 
     monkeypatch.setattr(stp, "SEED_RETRY_COOLDOWN_SECS", 0.05)
     proj = stp.SessionTreeProjection()
@@ -284,9 +311,7 @@ def test_a_failed_seed_is_retried_without_a_reader(monkeypatch):
         proj.ensure_seeded()
         assert proj.reading().incomplete
         assert done.wait(5)
-        deadline = time.monotonic() + 5
-        while len(heard) < 2 and time.monotonic() < deadline:
-            time.sleep(0.01)
+        wait_until(lambda: len(heard) >= 2, describe=lambda: heard)
     finally:
         proj.cancel_pending_checkpoint()
 
@@ -523,13 +548,10 @@ def test_a_removed_lead_re_states_its_pending_child_as_orphaned(state):
 
 
 def test_a_removed_conductor_re_states_its_workers_under_the_lead(state):
-    """The close that re-parents: a lead, a conductor under it, two workers under the
-    conductor, and the conductor goes.
+    """Closing a conductor re-parents its workers to the lead.
 
-    The removal patch must carry the workers' NEW parent -- the lead, with
-    ``ancestor`` -- and not only rows whose key went null. Left out, the client keeps
-    the closed conductor's key and every worker renders top-level with the orphan
-    glyph until a full frame arrives.
+    The removal patch must carry the workers' NEW parent with ``ancestor``, or the
+    client renders them top-level with the orphan glyph until a full frame arrives.
     """
     for key in ("lead", "worker-a", "worker-b"):
         state.get_or_create_slot(key, origin=SlotOrigin.USER)
@@ -798,8 +820,9 @@ async def test_a_cancel_requested_while_the_class_is_read_finds_the_log_opened(m
     assert record.calls("stream") == []
 
 
-def test_a_replay_marks_every_unit_whose_decision_it_did_not_read(monkeypatch):
-    """Past the cap the replay keeps records it reads no decision for; those are suspect."""
+def test_a_replay_past_the_cap_keeps_one_capped_population(monkeypatch):
+    """Past the cap the replay drops the checkpoint units it ranks last, so the records it
+    returns and the ones it reads decisions for are the same set."""
     from kiro_crew.crew_log.session_tree import _ScanFaults
 
     emit.on_session_opened("s-a", agent="kirocrew-worker", slot="a")
@@ -816,6 +839,4 @@ def test_a_replay_marks_every_unit_whose_decision_it_did_not_read(monkeypatch):
 
     records, *_ = proj._replay_tail(loaded, {}, faults=faults)
 
-    unread = [r.sid for r in list(records.values())[2:]]
-    assert unread
-    assert set(unread) <= set(faults.sids)
+    assert len(records) == 2

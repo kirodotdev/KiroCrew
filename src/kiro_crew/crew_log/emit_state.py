@@ -80,7 +80,8 @@ _last_config: "OrderedDict[str, tuple[Any, ...]]" = OrderedDict()
 #: dropped transition would silently widen who may read the log.
 _last_class: "OrderedDict[str, tuple[str, str, bool, str]]" = OrderedDict()
 
-#: dispatched child id -> (parent session id, the parent turn that asked, opened).
+#: dispatched child id -> (parent session id, the parent turn that asked, opened,
+#: that turn's attempt or 0 when unobserved).
 #: A child's spawn entry, steer and terminal outcome are all produced after the
 #: asking turn has ended, so the ordinal cannot be re-derived when they land; it is
 #: captured at the dispatch and read back here. ``opened`` says whether the run
@@ -89,7 +90,13 @@ _last_class: "OrderedDict[str, tuple[str, str, bool, str]]" = OrderedDict()
 #: NOT trimmed by turn liveness like the maps above -- an entry deliberately
 #: OUTLIVES the turn that created it, which is the whole reason it exists -- so it
 #: is bounded FIFO and released by the child's own terminal entry.
-_child_origin: "OrderedDict[str, tuple[str, int, bool]]" = OrderedDict()
+_child_origin: "OrderedDict[str, tuple[str, int, bool, int]]" = OrderedDict()
+
+#: parent session id -> how many child closers were handed to the writer for it and have
+#: not landed or been dropped yet. The closer path releases a child's pin right after
+#: that hand-over, so this is what covers the unit from then until the closer resolves,
+#: the way ``TurnTracker.closing`` covers a turn's terminal. A key is dropped at zero.
+_child_closers_owed: "dict[str, int]" = {}
 
 #: Superseded crew logs whose tail THIS process has repaired, oldest first, so a
 #: predecessor walk (:func:`_walk_to_predecessor`) stops at one rather than walking
@@ -107,6 +114,14 @@ _repair_walked: "OrderedDict[str, None]" = OrderedDict()
 #: names no reader. Survives ``reset_caches``: a listener is installed once per
 #: process, and each writer generation reports growth through the same list.
 _growth_listeners: "list[Callable[[str], None]]" = []
+
+#: The process's answer to "which session-map key maps this session id", at most one,
+#: registered by the gateway (:func:`~kiro_crew.crew_log.emit_session.set_session_key_probe`).
+#: A list filled in place rather than a rebound global, so the facade's mirror needs no
+#: rebound slot for it. Empty means no probe: no slot carry runs and no unit is closed
+#: ``superseded``. Survives ``reset_caches``, like the growth listeners: it is a property
+#: of the process.
+_session_key_probe: "list[Callable[[str], str | None]]" = []
 
 #: Guards installing the collaborators ``emit_runtime`` holds. Its own lock, so a caller already
 #: holding :data:`_lock` (the handle cache trimming through the tracker) can install
@@ -163,11 +178,19 @@ def session_id_of(client: Any) -> str:
 #: worker's report carries the conductor's ``slot``, so that is the fold it belongs to.
 #: Spelled here rather than imported from ``entry_types``: this module is the boot-path
 #: import gate (see ``_crew_log``), and one string is cheaper than pulling the vocabulary
-#: in. ``test_the_real_append_path_wakes_the_eager_fold`` drives this path end to end.
+#: in. ``test_the_real_append_path_wakes_the_eager_fold`` drives this path end to end, and
+#: ``test_the_real_emitter_sends_a_worker_report_to_the_conductors_board`` pins the slot.
 _WORK_TYPE: Final[str] = "work/recorded"
 
 
-def _note_eager(entry: Any, entry_type: str, session_id: str, data: Mapping[str, Any]) -> None:
+def _note_eager(
+    entry: Any,
+    entry_type: str,
+    session_id: str,
+    data: Mapping[str, Any],
+    *,
+    board: "str | None" = None,
+) -> None:
     """Tell the eager folder one entry of *entry_type* committed. Never raises.
 
     Called from inside the append job, immediately after the append returned -- the same
@@ -200,7 +223,8 @@ def _note_eager(entry: Any, entry_type: str, session_id: str, data: Mapping[str,
         # is paid by the first process that actually commits an eager entry.
         from kiro_crew.crew_log import eager
 
-        board = str(data.get("slot") or "") if entry_type == _WORK_TYPE else ""
+        if board is None:
+            board = str(data.get("slot") or "") if entry_type == _WORK_TYPE else ""
         eager.note_commit(session_id, entry_type, seq, board)
     except Exception:  # pragma: no cover - a cache must not cost a committed entry
         # Rendered text, never ``exc_info``: this runs inside the append job, whose frame
@@ -216,3 +240,11 @@ def _note_eager(entry: Any, entry_type: str, session_id: str, data: Mapping[str,
                 entry_type,
                 traceback.format_exc().rstrip(),
             )
+    # The board above this unit hears about the same commit here, for the same reason
+    # the eager wake does: the entry is on disk and nothing has read it yet. A charge or
+    # a sub-board record is copied into the parent board's own log, which is the only
+    # log that board's folds read (``work_relay``). Its own membership test returns at
+    # once for every other type.
+    from kiro_crew.crew_log import work_relay
+
+    work_relay.relay(entry, entry_type, session_id, data)

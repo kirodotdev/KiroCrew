@@ -21,12 +21,13 @@ between the layers, the process-substitution boundary, the one quote model and t
 nested-payload extraction -- is pinned in ``test_push_branch_gate_parser.py``.
 """
 
-import time
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from denied_commands_security_helpers import _assert_scan_is_linear
 
-from kiro_crew import security
+from kiro_crew import platform_compat, security
 from kiro_crew.security import (
     _is_git_publish,
     _is_push_to_protected_branch,
@@ -278,7 +279,9 @@ class TestGitPushEnforcement:
         allow = [e for e in captured_sel_events if e.event_type == "push_allowed"]
         assert len(allow) == 1
         audited = allow[0].metadata["command"]
-        assert "akia" not in audited.lower(), audited
+        # An AWS key ID is an Identifier with the structured detectors on, so its
+        # clipped head stays in the audit.
+        assert planted[: 200 - 190] in audited, audited
         assert "Feature-" in audited, audited
 
     def test_protected_push_blocked_no_audit(self, captured_sel_events) -> None:
@@ -336,6 +339,85 @@ class TestGitPushEnforcement:
             "Blocked by security policy"
         )
 
+    def test_protected_push_after_a_multi_line_commit_message_blocked(
+        self, captured_sel_events
+    ) -> None:
+        """A push to main after a multi-line quoted commit message is refused by the
+        push floor, bare or behind a PATH prefix."""
+        for prefix in ("", "env PATH=/x:$PATH ", "PATH=/x "):
+            cmd = f"git commit -m 'a\n\nb' && {prefix}{PUSH} origin main"
+            assert "rule=git-publish-" in (is_denied(cmd) or ""), cmd
+
+    def test_protected_push_beside_a_multi_line_gh_body_blocked(self, captured_sel_events) -> None:
+        """A push to main beside a multi-line gh body stays refused: before or after the
+        body, through a quote-stripping filter, or on a line inside the body itself."""
+        for cmd in (
+            f'gh pr create --body "notes"\n{PUSH} origin main',
+            f'gh pr create --body "x\n" && {PUSH} origin main',
+            f'{PUSH} origin main\ngh pr create --body "a\n"',
+            f"echo 'gh pr create --body \"n\n{PUSH} origin main\n\"' | tr -d '\"' | bash",
+            f'gh pr create --body "notes\n{PUSH} origin main\nmore"',
+        ):
+            assert "rule=git-publish-" in (is_denied(cmd) or ""), cmd
+
+    def test_a_feature_push_after_a_multi_line_message_on_one_line_stays_refused(
+        self, captured_sel_events
+    ) -> None:
+        """Every newline ends a segment, so a feature push written after a multi-line
+        quoted message on the same line is unverifiable (a stated residual), while the
+        one-line, -F and own-line forms pass and a push to main after a comment quote is read."""
+        cmd = f'git commit -q -m "fix: a\n\nbody line" && {PUSH} -q origin feature/x'
+        assert "rule=git-publish-target-unverifiable" in (
+            is_denied(cmd) or ""
+        ), "GH #35629: once this push is allowed, move it to the allowed forms below"
+        for cmd in (
+            f'git commit -q -m "fix: a" -m "body line" && {PUSH} -q origin feature/x',
+            f"git commit -q -F msg.txt && {PUSH} -q origin feature/x",
+            f'git commit -q -m "fix: a\n\nbody line"\n{PUSH} -q origin feature/x',
+        ):
+            assert is_denied(cmd) is None, cmd
+        for cmd in (
+            f'{PUSH} origin feature # "\n{PUSH} origin main\n# "',
+            f"{PUSH} origin feat # don't\n{PUSH} origin main\n# won't",
+        ):
+            assert "rule=git-publish-push-protected-branch-name" in (is_denied(cmd) or ""), cmd
+
+    def test_an_unquoted_expansion_before_the_subcommand_is_unverifiable(
+        self, captured_sel_events, monkeypatch
+    ) -> None:
+        # `$d` word-splits at run time, so this can push main. The quoted form stays
+        # one word, and an ordinary non-push command keeps working.
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        P = "pus" + "h"
+        for cmd in (
+            f"d='x {P} origin main'; git -C $d {P} origin feature",
+            f"git --git-dir=$d {P} origin feature",
+        ):
+            assert "rule=git-publish-target-unverifiable" in (is_denied(cmd) or ""), cmd
+        assert is_denied(f'git -C "$d" {P} origin feature') is None
+        assert is_denied("git -C $d status") is None
+
+    def test_a_dollar_quote_before_the_subcommand_is_one_word(
+        self, captured_sel_events, monkeypatch
+    ) -> None:
+        # `$'...'` and `$"..."` are quoting, not expansions: they cannot word-split.
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        P = "pus" + "h"
+        assert is_denied(f"git -C $'/tmp/repo' {P} origin feature") is None
+        assert is_denied(f'git -C $"/tmp/repo" {P} origin feature') is None
+        assert "rule=git-publish-target-unverifiable" in (
+            is_denied(f"git -C $'/tmp/'$d {P} origin feature") or ""
+        )
+
+    def test_powershell_keeps_a_variable_before_the_subcommand_one_word(
+        self, captured_sel_events, monkeypatch
+    ) -> None:
+        # PowerShell, the shell on Windows, does not word-split a variable.
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        P = "pus" + "h"
+        assert is_denied(f"git -C $env:WORKTREE {P} -u origin feat/example") is None
+        assert is_denied(f"git -C $PWD {P} origin feat/example") is None
+
     def test_chained_dangerous_command_denied_without_allow_audit(
         self, captured_sel_events
     ) -> None:
@@ -352,30 +434,68 @@ class TestGitPushEnforcement:
         assert len(allow) == 1
         assert allow[0].operation == "git_push"
 
-    @pytest.mark.timeout(10)
+    @pytest.mark.asyncio
+    async def test_allow_audit_writes_inline_when_the_pool_cannot_start_a_worker(
+        self, captured_sel_events, monkeypatch
+    ) -> None:
+        """A maintenance pool whose first worker cannot start refuses the audit where it
+        is built, so the event is written inline instead of lost on a failed future."""
+        from kiro_crew import executors
+
+        executors.shutdown_maintenance_executor()
+        real_start = threading.Thread.start
+
+        def refusing_start(thread: threading.Thread) -> None:
+            if thread.name == "mc-maint_0":
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+
+        monkeypatch.setattr(threading.Thread, "start", refusing_start)
+        _schedule_push_allow_audit(f"{PUSH} origin my-feature")
+        allow = [e for e in captured_sel_events if e.event_type == "push_allowed"]
+        assert len(allow) == 1
+
+    @pytest.mark.timeout(60)
     def test_redos_safe_on_pathological_input(self) -> None:
         """is_denied must not backtrack exponentially on whitespace-laden flags.
 
-        The 10s ceiling is the real guarantee: a catastrophic pattern would run
-        for seconds-to-minutes and trip it. The elapsed bound is deliberately
-        wide (load-tolerant) — a shared, parallel CI runner can inflate the
-        sub-ms linear scan to a few hundred ms without that being a regression.
+        Asserted on counts, never a clock, by the shared ReDoS check in
+        ``denied_commands_security_helpers``: every pattern a matcher hands the regex
+        engine over the full command is free of the exponential aws flag run and
+        of a top-level ``.*`` gap, and the interpreter instructions the call
+        executes grow linearly over three pump sizes, with the verdict "allowed"
+        at each size.
 
-        The ceiling belongs to pytest-timeout, NOT to a hand-installed SIGALRM
-        here. Arming the itimer in the test body meant disarming it again in a
-        ``finally``, which cancelled the run-wide 120s watchdog the plugin had
-        armed for this whole item: the trailing assert and the entire teardown
-        phase then ran with no hang guard at all, so a wedge there was a lost
-        run with no stack dump rather than a named failure. Deferring to the
-        mark keeps arm/cancel inside ``pytest_timeout_set_timer`` /
-        ``pytest_timeout_cancel_timer``, and a backtracking regression now
-        fails as ``Timeout >10.0s`` attributed to this test — with stacks —
-        instead of a bare TimeoutError.
+        The 60s ceiling is a lost-run bound owned by pytest-timeout's mark, not
+        a SIGALRM armed in the body: the mark keeps the run-wide watchdog armed
+        through the assert and teardown, so a hang fails as ``Timeout >60.0s``
+        attributed to this test, with stacks. No check here reads the wall clock,
+        so the mark sizes the run and decides no verdict: CI's coverage shard
+        spends 5-8 s of wall clock in this body (``linux-pytest-progress-3``),
+        and 60 s, half the suite's ``--timeout=120``, is over seven times the
+        slowest of those runs.
         """
-        t = time.perf_counter()
-        is_denied("git " + ("\t-! " * 5000) + "x")
-        elapsed = time.perf_counter() - t
-        assert elapsed < 5.0
+        _assert_scan_is_linear(
+            lambda n: "git " + ("\t-! " * n) + "x", (100, 200, 300), denied=False
+        )
+        # Instructions cannot see a regex the engine runs in C, so the same pump also
+        # goes through the shared ramped thread-CPU check. The gate's own Python walk
+        # dominates that CPU and coverage multiplies it, so the long pumps carry a
+        # twentieth of the flags (1 000 at the top); the one-unit ramp keeps every
+        # flag, and the 10x step between long pumps that the growth check reads is
+        # unchanged. The long pumps are held to that growth ratio alone: their
+        # absolute seconds are the traced walk, which the instruction count above
+        # holds linear, and the ratio refuses any added cost that outgrows the walk.
+        from conftest import assert_rejected_without_backtracking
+
+        def _allowed(command: str) -> None:
+            assert not is_denied(command)
+
+        assert_rejected_without_backtracking(
+            _allowed,
+            lambda n: "git " + ("\t-! " * (n if n < 200 else n // 20)) + "x",
+            budget_seconds=None,
+        )
 
 
 class TestDefaultsJsonPushRegexes:

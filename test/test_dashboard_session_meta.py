@@ -3,7 +3,7 @@
 Pinned here:
 
 * a session on disk answers its list row, found by its transcript stem or by the
-  slot key a chat link carries;
+  slot key a chat link carries, a closed cron tab's name included;
 * a key with no transcript is a 404, never an empty 200 (``GET
   /api/sessions/{key}`` answers ``[]`` for both, which is why a link could not
   use it to tell them apart);
@@ -16,12 +16,14 @@ Real auth middleware and real route table, as in ``test_app_route_trust_gate``.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from unittest.mock import MagicMock
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from app_token_records import mark_apps_live
 from chat_test_helpers import _make_state
 
 from kiro_crew.apps.manifest import AppManifest
@@ -54,13 +56,22 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     monkeypatch.setattr(token_auth, "_get_secret", lambda: b"session-meta-key")
+    mark_apps_live(monkeypatch)
     monkeypatch.setattr(token_auth, "_state", token_auth.TokenStateManager())
     monkeypatch.setattr(token_auth, "_app_perms_cache", {})
+    # The app tokens here stand for owner-enabled apps (the sealed marker).
+    monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True)
     monkeypatch.setattr(token_auth, "_revoked_store_singleton", None)
     monkeypatch.setattr(revocation_gen, "_gen", 0)
     monkeypatch.setattr("kiro_crew.apps.manager.get_app_manifest", _MANIFESTS.get)
     monkeypatch.setattr("kiro_crew.apps.permissions.get_app_manifest", _MANIFESTS.get)
     monkeypatch.setattr("kiro_crew.apps.permissions.is_app_enabled", _MANIFESTS.__contains__)
+    from kiro_crew.apps.manager import InstalledApp
+
+    monkeypatch.setattr(
+        "kiro_crew.apps.permissions._read_installed",
+        lambda name, **_kw: InstalledApp(name=name) if name in _MANIFESTS else None,
+    )
     st = _make_state(tmp_path)
     st.broadcast_ws = MagicMock()
     st.push_slots_update = MagicMock()
@@ -82,7 +93,7 @@ def _q(app_name: str = "") -> dict[str, str]:
     return {"token": token_auth.generate_token("local-app", app=app_name)}
 
 
-def _transcript(state, key: str, title: str, app_name: str = "") -> None:
+def _write_transcript(state, key: str, title: str, app_name: str) -> None:
     log = state.conversation_log
     log.append(key, "user", "hello")
     log.append(key, "assistant", "noted")
@@ -92,15 +103,59 @@ def _transcript(state, key: str, title: str, app_name: str = "") -> None:
     log.update_metadata(key, meta)
 
 
+async def _transcript(state, key: str, title: str, app_name: str = "") -> None:
+    """Seed a transcript the way an async gateway caller must: off the loop.
+
+    ``update_metadata`` ends in ``atomic_write.replace_with_retry``, which makes
+    one rename attempt on the event-loop thread by design. A Windows sharing
+    violation on the transcript just appended to then fails the setup outright.
+    On a worker thread the bounded retry applies.
+    """
+    await asyncio.to_thread(_write_transcript, state, key, title, app_name)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("asked", ["chat-7-1784661951", "dashboard_chat-7-1784661951"])
 async def test_closed_session_answers_its_row_by_slot_key_or_stem(state, asked):
-    _transcript(state, "dashboard:chat-7-1784661951", "Earlier work")
+    await _transcript(state, "dashboard:chat-7-1784661951", "Earlier work")
     async with _serve(state) as client:
         resp = await client.get(f"/api/sessions/{asked}/meta", params=_q())
         assert resp.status == 200
         body = await resp.json()
     assert body == {"key": "dashboard_chat-7-1784661951", "title": "Earlier work"}
+
+
+_JOB = "abcdef12"
+_RUN = "0123abcd"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "stem", "title"),
+    [
+        (f"cron-{_JOB}-{_RUN}", f"cron_{_JOB}_{_RUN}", "One run"),
+        (f"cron-{_JOB}", f"cron_{_JOB}", "The job"),
+    ],
+)
+async def test_closed_cron_tab_answers_the_session_it_showed(state, asked, stem, title):
+    # A run's own tab (``new_chat_per_run``) shows ``cron:<job>:<run>``; the
+    # job's tab shows ``cron:<job>``.
+    await _transcript(state, f"cron:{_JOB}", "The job")
+    await _transcript(state, f"cron:{_JOB}:{_RUN}", "One run")
+    async with _serve(state) as client:
+        resp = await client.get(f"/api/sessions/{asked}/meta", params=_q())
+        assert resp.status == 200
+        body = await resp.json()
+    assert body == {"key": stem, "title": title}
+
+
+@pytest.mark.asyncio
+async def test_tab_named_like_a_cron_run_is_not_read_as_one(state):
+    # ``nightly`` is no minted job id, so the name stands for its own tab only.
+    await _transcript(state, "cron:nightly:run", "Not this one")
+    async with _serve(state) as client:
+        resp = await client.get("/api/sessions/cron-nightly-run/meta", params=_q())
+        assert (resp.status, await resp.json()) == (404, _NOT_FOUND)
 
 
 @pytest.mark.asyncio
@@ -112,7 +167,7 @@ async def test_missing_key_is_404_not_an_empty_answer(state):
 
 @pytest.mark.asyncio
 async def test_probe_reads_no_transcript_body_and_scans_no_directory(state, monkeypatch):
-    _transcript(state, "dashboard:chat-7-1784661951", "Earlier work")
+    await _transcript(state, "dashboard:chat-7-1784661951", "Earlier work")
     log = state.conversation_log
     read = MagicMock(side_effect=AssertionError("transcript body read"))
     monkeypatch.setattr(log, "read_messages", read)
@@ -135,7 +190,7 @@ async def test_probe_reads_no_transcript_body_and_scans_no_directory(state, monk
 @pytest.mark.asyncio
 @pytest.mark.parametrize("owner", ["", _OTHER])
 async def test_app_cannot_probe_a_transcript_it_does_not_own(state, owner):
-    _transcript(state, "dashboard:chat-7-1784661951", "Not yours", owner)
+    await _transcript(state, "dashboard:chat-7-1784661951", "Not yours", owner)
     async with _serve(state) as client:
         resp = await client.get("/api/sessions/chat-7-1784661951/meta", params=_q(_APP))
         assert (resp.status, await resp.json()) == (404, _NOT_FOUND)
@@ -143,7 +198,7 @@ async def test_app_cannot_probe_a_transcript_it_does_not_own(state, owner):
 
 @pytest.mark.asyncio
 async def test_app_probes_its_own_transcript(state):
-    _transcript(state, "dashboard:chat-7-1784661951", "Mine", _APP)
+    await _transcript(state, "dashboard:chat-7-1784661951", "Mine", _APP)
     async with _serve(state) as client:
         resp = await client.get("/api/sessions/chat-7-1784661951/meta", params=_q(_APP))
         assert resp.status == 200
@@ -154,7 +209,7 @@ async def test_app_probes_its_own_transcript(state):
 async def test_app_ownership_is_rechecked_under_the_transcript_lock(state, monkeypatch):
     """A recreate by another owner between the first check and the read is refused."""
     key = "dashboard:chat-7-1784661951"
-    _transcript(state, key, "Mine", _APP)
+    await _transcript(state, key, "Mine", _APP)
     log = state.conversation_log
     real_locked = log._locked
     taken_over: list[bool] = []
@@ -178,7 +233,7 @@ async def test_app_ownership_is_rechecked_under_the_transcript_lock(state, monke
 
 @pytest.mark.asyncio
 async def test_app_probe_answers_busy_on_a_lock_timeout(state, monkeypatch):
-    _transcript(state, "dashboard:chat-7-1784661951", "Mine", _APP)
+    await _transcript(state, "dashboard:chat-7-1784661951", "Mine", _APP)
     monkeypatch.setattr(
         state.conversation_log, "_locked", MagicMock(side_effect=HistoryLockTimeout("busy"))
     )

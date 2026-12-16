@@ -17,7 +17,7 @@
  * pulls in that is irrelevant here, and capture the props handed to the panel.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -29,12 +29,15 @@ import { __resetPanelTabs } from '../hooks/usePanelTabs'
 const SLOT = 'slot-1'
 /** Mentioned by the AGENT: the extractor emits it, so the panel knows it. */
 const AGENT_PR = 'https://github.com/acme/widgets/pull/10'
+/** The agent's pull request as a chip may spell it: GitHub ignores the case. */
+const AGENT_PR_OTHER_CASE = 'https://github.com/Acme/Widgets/pull/10'
 /** Pasted by the USER: a chip, but NOT a panel tab. */
 const USER_PR = 'https://github.com/acme/widgets/pull/99'
 const USER_ISSUE = 'https://github.com/acme/widgets/issues/55'
 
 interface PanelSnapshot {
   sources: string[]
+  dismissSource?: (url: string) => void
   issues: string[]
   selectedSourceUrl: string
   selectedIssueUrl: string
@@ -48,10 +51,12 @@ vi.mock('../pages/chat/SidePanel', () => ({
     issues?: { url: string }[]
     selectedSourceUrl?: string
     selectedIssueUrl?: string
+    onDismissSource?: (url: string) => void
     tabsCtl: { activeId: string | null }
   }) => {
     panelSnapshots.push({
       sources: (props.sources ?? []).map(s => s.url),
+      dismissSource: props.onDismissSource,
       issues: (props.issues ?? []).map(i => i.url),
       selectedSourceUrl: props.selectedSourceUrl ?? '',
       selectedIssueUrl: props.selectedIssueUrl ?? '',
@@ -73,6 +78,7 @@ vi.mock('../pages/ChatSidebar', () => ({
     <>
       <button type="button" onClick={() => onOpenSource?.(SLOT, { url: USER_PR, kind: 'change' })}>reveal-pr</button>
       <button type="button" onClick={() => onOpenSource?.(SLOT, { url: USER_ISSUE, kind: 'issue' })}>reveal-issue</button>
+      <button type="button" onClick={() => onOpenSource?.(SLOT, { url: AGENT_PR_OTHER_CASE, kind: 'change' })}>reveal-pr-other-case</button>
     </>
   ),
   SIDEBAR_MIN: 200,
@@ -236,6 +242,30 @@ describe('ChatPage – sidebar chip reveals a source in the panel', () => {
 
     expect(latest().sources).not.toContain(USER_PR)
     expect(latest().selectedSourceUrl).toBe(AGENT_PR)
+  })
+
+  it('a chip spelling a listed pull request in another case adds no second tab', async () => {
+    renderChatPage()
+    fireEvent.click(screen.getByText('reveal-pr-other-case'))
+    fireEvent.click(screen.getByText('reveal-pr-other-case'))
+
+    await waitFor(() => expect(screen.getByTestId('side-panel')).toBeInTheDocument())
+    expect(latest().sources).toEqual([AGENT_PR])
+    expect(latest().activeTabId).toBe('changes')
+  })
+
+  it('a chip reopens a pull request the user closed from the strip', async () => {
+    renderChatPage()
+    fireEvent.click(screen.getByText('reveal-pr'))
+    await waitFor(() => expect(latest().sources).toEqual([USER_PR, AGENT_PR]))
+
+    // Closing it beats the reveal that put it there.
+    act(() => latest().dismissSource?.(USER_PR))
+    await waitFor(() => expect(latest().sources).toEqual([AGENT_PR]))
+
+    fireEvent.click(screen.getByText('reveal-pr'))
+    await waitFor(() => expect(latest().sources).toEqual([USER_PR, AGENT_PR]))
+    expect(latest().selectedSourceUrl).toBe(USER_PR)
   })
 
   it('the reveal survives a reload instead of silently swapping the panel', async () => {

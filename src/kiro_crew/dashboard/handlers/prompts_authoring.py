@@ -21,6 +21,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import pinned_fs
+from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
 from kiro_crew.dashboard.handlers.prompts_caller_gates import (
     _deny_non_owner_prompt_write,
     _prompt_audit,
@@ -51,9 +52,9 @@ from kiro_crew.hooks import (
     verified_replace_file_nolink,
 )
 from kiro_crew.platform_compat import is_link_or_junction
-from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.user_json import wide_bom_reason
 
-from ._shared import _read_session_key
+from ._shared import _read_session_key, string_field_error
 
 MAX_PROMPT_BYTES = 100_000  # 100 KB — public constant, imported across dashboard + gateway + tests
 
@@ -209,8 +210,9 @@ async def api_prompt_detail(request: web.Request) -> web.Response:
     # given, so a redacted copy must never be offered as an edit base: saving it
     # would replace the real token with the redaction marker. The write path
     # cannot detect that after the fact, so the read path says so here.
-    content, cred_hits = redact_credentials(content)
-    content, url_hits = redact_exfiltration_urls(content)
+    from kiro_crew.security import redact_with_findings
+
+    content, cred_hits, url_hits = redact_with_findings(content)
     out = dict(p)
     _redact_prompt(out)
     # Strip full filesystem path — return display-only relative path
@@ -294,6 +296,9 @@ async def api_prompts_create(request: web.Request) -> web.Response:
     if not isinstance(body, dict):
         _refuse(op, "bad_request", "invalid_json")
         return web.json_response({"error": "invalid JSON body", "code": "invalid_json"}, status=400)
+    if (bad_name := string_field_error("name", body.get("name", ""))) is not None:
+        _refuse(op, "bad_request", "name_not_string")
+        return bad_name
     raw_name = str(body.get("name", "")).strip()
     content = body.get("content")
     scope = str(body.get("scope", "global"))
@@ -420,7 +425,7 @@ async def api_prompts_create(request: web.Request) -> web.Response:
             #       a few hundred lines below goes through
             #       safe_read_file_bytes_nolink and refuses st_nlink > 1 -- a
             #       prompt with two links answers 403 forever, which is a worse
-            #       dead end than the 409 this fixes;
+            #       dead end than a 409;
             #   (4) leave nothing behind when the process dies mid-write.
             #
             # O_EXCL straight onto <stem>.md breaks (1): the name holds the body
@@ -507,7 +512,7 @@ async def api_prompts_create(request: web.Request) -> web.Response:
                     # It RAISES rather than being logged and swallowed. 201 is a
                     # claim the prompt is on disk, and a create that cannot flush
                     # the entry has not established that, so reporting success
-                    # would be the very failure this change exists to close.
+                    # would risk the acknowledged-then-vanished case.
                     # Answering 500 costs little here: the body is already
                     # written, flushed and linked, so the caller sees a complete
                     # and readable prompt, and a retry gets a truthful 409 on a
@@ -679,7 +684,9 @@ async def _api_user_prompt_detail(request: web.Request, name: str, scope: str) -
         # that race on the coded 413 path instead of an unaudited 500.
         try:
             raw = safe_read_file_bytes_nolink(
-                str(target), within_root=str(target_dir), max_bytes=MAX_PROMPT_BYTES
+                _share_as_drive(str(target)),
+                within_root=str(target_dir),
+                max_bytes=MAX_PROMPT_BYTES,
             )
         except FileTooLargeError:
             return None, "", "too large", "", False, ""
@@ -688,10 +695,11 @@ async def _api_user_prompt_detail(request: web.Request, name: str, scope: str) -
         # Content tolerates undecodable bytes (the pane shows what is there),
         # but the description does not: strict-decode for metadata so a file
         # that is not UTF-8 yields no description rather than mojibake, which
-        # is what the listing path does too.
+        # is what the listing path does too. utf-8-sig drops a leading BOM,
+        # which would otherwise hide the column-0 frontmatter fence.
         lossy = False
         try:
-            description = _description_from_text(raw.decode("utf-8"))
+            description = _description_from_text(raw.decode("utf-8-sig"))
         except UnicodeDecodeError:
             # The content copy below substitutes U+FFFD for the bytes it could
             # not decode. That copy is a TRANSFORMATION of the file, so it must
@@ -701,6 +709,8 @@ async def _api_user_prompt_detail(request: web.Request, name: str, scope: str) -
             # for a redacted copy.
             lossy = True
             description = ""
+        # A UTF-16 or UTF-32 file names its re-save reason, as its listing row does.
+        description = wide_bom_reason(raw) or description
         return (
             raw.decode("utf-8", errors="replace"),
             # From the validated bytes, NOT by reopening the path: the gate
@@ -747,8 +757,9 @@ async def _api_user_prompt_detail(request: web.Request, name: str, scope: str) -
             {"error": "file too large", "code": "content_too_large"}, status=413
         )
     body = content or ""
-    body, cred_hits = redact_credentials(body)
-    body, url_hits = redact_exfiltration_urls(body)
+    from kiro_crew.security import redact_with_findings
+
+    body, cred_hits, url_hits = redact_with_findings(body)
     # Metadata gets the same treatment as the unscoped branch: a description read
     # out of frontmatter is file content too, and can carry a token.
     out = {
@@ -848,7 +859,7 @@ async def _api_prompt_write(request: web.Request) -> web.Response:
         # hands out the file's hash; a PUT that cannot present one was seeded
         # from something other than the file — exactly the copies (stale cache,
         # redacted, lossy) this feature refuses as edit bases everywhere else.
-        # The API is new in this change, so requiring it breaks no caller.
+        # No caller predates this field, so requiring it breaks none.
         # Checked LAST among the body checks so each earlier refusal keeps its
         # own code: a caller fixing an oversize body should hear "too large",
         # not "missing hash".
@@ -950,7 +961,7 @@ async def _api_prompt_write(request: web.Request) -> web.Response:
             # coded 400 before the executor was entered.
             assert base_hash is not None
             outcome = verified_replace_file_nolink(
-                str(target),
+                _share_as_drive(str(target)),
                 content,
                 base_hash,
                 within_root=str(target_dir),
@@ -960,6 +971,8 @@ async def _api_prompt_write(request: web.Request) -> web.Response:
                 # too_large means the file outgrew the cap since the edit base
                 # was read — by definition not the state the edit was based on.
                 return "conflict"
+            if outcome == "busy":
+                return "busy"
             if outcome != "ok":
                 return "write refused"
         return None
@@ -995,6 +1008,16 @@ async def _api_prompt_write(request: web.Request) -> web.Response:
                 "code": "content_conflict",
             },
             status=409,
+        )
+    if err == "busy":
+        # Another process held the prompt file open (Windows refuses to replace
+        # an open file, and to open one held with no sharing at all). Nothing
+        # was written, and the same save can succeed once that handle closes,
+        # so this is a retryable 503, not the security refusal below.
+        _refuse(op, "error", "prompt_busy", name=name, scope=scope)
+        return web.json_response(
+            {"error": "the prompt file is open in another program; retry", "code": "prompt_busy"},
+            status=503,
         )
     if err == "write refused":
         # The writer failed closed — a hardlink, a non-regular file, an escape

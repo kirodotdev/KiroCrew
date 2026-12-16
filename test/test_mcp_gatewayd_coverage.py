@@ -10,6 +10,15 @@ watchdog, the backend acquire/respawn helpers, and the CLI entry points.
 Everything here is driven with in-memory doubles -- no socket is bound, no
 subprocess is spawned, and every filesystem write lands under ``tmp_path`` or
 the per-test ``KIROCREW_HOME`` that Kiro Crew's conftest pins.
+
+This file pins the CLI socket default, the periodic sweepers, the shutdown outstanding-work
+check, the credential-change drain and rewarm, the abort frame, the SEL audit emitters, the
+frame codec, the stub inbox drain, declared env and target resolution, the zombie-diagnostic
+watchdog and its probes, the CLI entry points, the metric emitters, and register-PID
+extraction with the connection index. Backend acquire and the respawn cases
+(``_acquire_backend``, ``_respawn_backend_for_stub``) live in
+``test_mcp_gatewayd_coverage_acquire_respawn.py``, and the shared doubles, ``_await_kwargs``,
+``_drain_task`` and the autouse registry reset in ``mcp_gatewayd_coverage_helpers.py``.
 """
 
 from __future__ import annotations
@@ -20,57 +29,38 @@ import json
 import logging
 import os
 import sys
-import threading
-import time
 from pathlib import Path
-from typing import Any, Optional, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any, Iterator, Optional, cast
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from mcp_gatewayd_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
+    _await_kwargs,
+    _clean_gateway_globals,
+    _drain_task,
+    _fake_backend,
+    _FakeWriter,
+    _pool_key,
+)
+from named_cases_helpers import named_cases
 
 from kiro_crew.mcp_caller import CallerContext
+from kiro_crew.mcp_gateway import backend as backend_mod
 from kiro_crew.mcp_gateway import gatewayd as gw
-from kiro_crew.mcp_gateway.backend import Backend, BackendGone
 from kiro_crew.mcp_gateway.hashing import hash_effective_env
-from kiro_crew.mcp_gateway.pool import BackendPool, BackendUnavailable, PoolKey
+from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey, _safe_shutdown
 from kiro_crew.mcp_gateway.rewriter import (
     env_sidecar_dir,
     env_sidecar_name,
     resolve_overlay_dir,
 )
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
 
 _POSIX_ONLY = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX-only fallback shape (Windows uses ctypes)"
 )
-
-
-# --- doubles -----------------------------------------------------------------
-
-
-class _FakeWriter:
-    """``asyncio.StreamWriter`` double recording writes, optionally failing."""
-
-    def __init__(self, *, fail: Optional[BaseException] = None, hang: bool = False) -> None:
-        self.writes: list[bytes] = []
-        self.drains = 0
-        self._fail = fail
-        self._hang = hang
-
-    def write(self, payload: bytes) -> None:
-        self.writes.append(payload)
-
-    async def drain(self) -> None:
-        self.drains += 1
-        if self._hang:
-            await asyncio.sleep(3600)
-        if self._fail is not None:
-            raise self._fail
-
-    def frames(self) -> list[Any]:
-        return [json.loads(p.decode("utf-8")) for p in self.writes]
 
 
 class _FakeReader:
@@ -84,70 +74,6 @@ class _FakeReader:
         if self._exc is not None:
             raise self._exc
         return self._line
-
-
-def _pool_key(server: str = "demo-mcp", env_hash: str = "e" * 8) -> PoolKey:
-    return PoolKey(
-        server_name=server,
-        command_args_hash="a" * 8,
-        effective_env_hash=env_hash,
-        work_dir="/tmp/cov",
-        binary_version="1.0",
-        os_uid=1000,
-    )
-
-
-async def _noop_pump() -> None:
-    return None
-
-
-def _fake_backend(key: Optional[PoolKey] = None, pid: int = 4242) -> Backend:
-    """A ``Backend`` over mock pipes: alive, with an inert stdout pump."""
-    proc = MagicMock()
-    proc.returncode = None
-    proc.pid = pid
-    stdin = MagicMock()
-    stdin.write = MagicMock()
-    stdin.drain = AsyncMock()
-    now = time.monotonic()
-    backend = Backend(
-        pool_key=key or _pool_key(),
-        process=proc,
-        stdin=stdin,
-        stdout=MagicMock(),
-        created_at=now,
-        last_used_at=now,
-    )
-    # Never read the mock stdout: the acquire path starts the pump as a task.
-    backend.run_stdout_pump = _noop_pump  # type: ignore[method-assign]
-    return backend
-
-
-def _await_kwargs(mock: Any) -> dict[str, Any]:
-    """Keyword arguments of a mock's most recent await (fails loudly if none)."""
-    assert mock.await_args is not None, "expected the mock to have been awaited"
-    return dict(mock.await_args.kwargs)
-
-
-async def _drain_task(task: Optional[asyncio.Task[Any]]) -> None:
-    """Cancel and await a helper-created task so nothing outlives the test."""
-    if task is None:
-        return
-    task.cancel()
-    try:
-        await task
-    except (asyncio.CancelledError, Exception):
-        pass
-
-
-@pytest.fixture(autouse=True)
-def _clean_gateway_globals():
-    """gatewayd keeps process-global stub/PID registries; never leak between tests."""
-    gw._STUB_PROBES.clear()
-    gw._CONN_INDEX.clear()
-    yield
-    gw._STUB_PROBES.clear()
-    gw._CONN_INDEX.clear()
 
 
 # --- CLI socket default ------------------------------------------------------
@@ -181,7 +107,7 @@ class TestIdleSweeper:
         stop.set()
         await await_until(task)
         assert pool.evict_idle.await_count >= 1
-        pool.evict_idle.assert_awaited_with(300)
+        pool.evict_idle.assert_awaited_with(300, keep_alive_servers=frozenset())
 
     @pytest.mark.asyncio
     async def test_prefired_stop_event_never_sweeps(self):
@@ -219,28 +145,21 @@ class TestIdleSweeper:
 
 class TestHotKeysFlushSweeper:
     @pytest.mark.asyncio
-    async def test_flushes_off_the_loop(self):
+    @pytest.mark.parametrize(
+        "wrote", [True, False], ids=["flushes-off-the-loop", "no-write-is-a-quiet-noop"]
+    )
+    async def test_flush_logs_only_a_real_write(self, caplog, wrote):
         hot = MagicMock()
-        hot.flush = MagicMock(return_value=True)
+        hot.flush = MagicMock(return_value=wrote)
         hot.path = "hot-keys.json"
         stop = asyncio.Event()
-        task = asyncio.create_task(gw._hot_keys_flush_sweeper(cast(Any, hot), 0.01, stop))
-        await async_wait_until(lambda: bool(hot.flush.call_count))
-        stop.set()
-        await await_until(task)
+        with caplog.at_level("DEBUG"):
+            task = asyncio.create_task(gw._hot_keys_flush_sweeper(cast(Any, hot), 0.01, stop))
+            await async_wait_until(lambda: bool(hot.flush.call_count))
+            stop.set()
+            await await_until(task)
         assert hot.flush.call_count >= 1
-
-    @pytest.mark.asyncio
-    async def test_no_write_is_a_quiet_noop(self):
-        hot = MagicMock()
-        hot.flush = MagicMock(return_value=False)
-        hot.path = "hot-keys.json"
-        stop = asyncio.Event()
-        task = asyncio.create_task(gw._hot_keys_flush_sweeper(cast(Any, hot), 0.01, stop))
-        await async_wait_until(lambda: bool(hot.flush.call_count))
-        stop.set()
-        await await_until(task)
-        assert hot.flush.call_count >= 1
+        assert ("hot-keys: flushed to hot-keys.json" in caplog.text) is wrote
 
     @pytest.mark.asyncio
     async def test_stop_event_during_the_wait_skips_the_periodic_flush(self):
@@ -314,11 +233,9 @@ class _SweeperPool:
     def __init__(
         self,
         entries: list[tuple[PoolKey, Any]],
-        pids: Optional[list[int]] = None,
         reap: Optional[list[Any]] = None,
     ):
         self._entries = entries
-        self._pids = pids or []
         self.deaths: list[str] = []
         self.healthy: list[str] = []
         self.evicted: list[PoolKey] = []
@@ -338,28 +255,21 @@ class _SweeperPool:
         self.evicted.append(key)
         return expected
 
+    def spawn_shutdown(self, backend: Any) -> asyncio.Task[None]:
+        # The pool's own reap, so the fake carries no shutdown budget of its own.
+        return asyncio.create_task(_safe_shutdown(backend))
+
     async def reap_draining(self) -> list[Any]:
         out = self._reap_payload
         self._reap_payload = []
         self.reaped.extend(out)
         return out
 
-    def live_backend_identities(self) -> list[tuple[int, Optional[str]]]:
-        return [(pid, f"start-{pid}") for pid in self._pids]
 
-
-async def _run_one_heartbeat_sweep(pool: Any, pidfile: Optional[Path] = None) -> None:
+async def _run_one_heartbeat_sweep(pool: Any) -> None:
     stop = asyncio.Event()
-    task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 0.01, stop, pidfile))
-    await async_wait_until(
-        lambda: bool(
-            pool.deaths
-            or pool.healthy
-            or pool.evicted
-            or pool.reaped
-            or (pidfile is not None and pidfile.exists())
-        )
-    )
+    task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 0.01, stop))
+    await async_wait_until(lambda: bool(pool.deaths or pool.healthy or pool.evicted or pool.reaped))
     stop.set()
     await await_until(task)
 
@@ -429,10 +339,9 @@ class TestHeartbeatSweeper:
         key = _pool_key(server="idle-mcp")
         backend = _fake_backend(key)
         backend._heartbeat_once = AsyncMock(return_value="idle")  # type: ignore[method-assign]
-        pool = _SweeperPool([(key, backend)], pids=[11, 12])
-        pidfile = None
+        pool = _SweeperPool([(key, backend)])
         stop = asyncio.Event()
-        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 0.01, stop, pidfile))
+        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 0.01, stop))
         await async_wait_until(lambda: bool(backend._heartbeat_once.await_count))  # type: ignore[attr-defined]
         stop.set()
         await await_until(task)
@@ -442,26 +351,10 @@ class TestHeartbeatSweeper:
         assert pool.evicted == []
 
     @pytest.mark.asyncio
-    async def test_live_backend_identities_are_persisted_out_of_band(self, tmp_path):
-        """The supervising manager and the next daemon read this file to reap a
-        dead generation, so each pid carries the start id its backend captured
-        at spawn -- never one re-read now, which could name a recycled pid."""
-        pool = _SweeperPool([], pids=[101, 202])
-        pidfile = tmp_path / "backends.pid"
-
-        with patch(
-            "kiro_crew.platform_compat.get_process_start_id",
-            side_effect=AssertionError("the heartbeat must not re-read identities"),
-        ):
-            await _run_one_heartbeat_sweep(pool, pidfile)
-
-        assert pidfile.read_text().splitlines() == ["101 start-101", "202 start-202"]
-
-    @pytest.mark.asyncio
     async def test_cancellation_is_swallowed(self):
         pool = _SweeperPool([])
         stop = asyncio.Event()
-        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop, None))
+        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop))
         await asyncio.sleep(0)
         task.cancel()
         await await_until(task)
@@ -487,7 +380,7 @@ class TestHeartbeatSweeper:
 
             pool = _SweeperPool([])
             stop = asyncio.Event()
-            task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop, None))
+            task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop))
             await asyncio.sleep(0)
             task.cancel()
             await await_until(task)
@@ -515,7 +408,7 @@ class TestHeartbeatSweeper:
         backend._heartbeat_once = AsyncMock(return_value="alive")  # type: ignore[method-assign]
         pool = _SweeperPool([(key, backend)])
         stop = asyncio.Event()
-        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop, None))
+        task = asyncio.create_task(gw._heartbeat_sweeper(cast(Any, pool), 30.0, stop))
         await asyncio.sleep(0.05)
         stop.set()
         await await_until(task)
@@ -661,18 +554,36 @@ _AUDIT_CASES = [
 ]
 
 
+def _stored_sel_rows(root: Path):
+    """A reader for the rows the real SEL bound by ``sel_private_root`` stored."""
+
+    def _rows() -> list[dict[str, Any]]:
+        path = root / "security_events.jsonl"
+        if not path.exists():
+            return []
+        lines = path.read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in lines if line]
+
+    return _rows
+
+
 class TestAuditEmitters:
     @pytest.mark.parametrize("fn_name,args,operation", _AUDIT_CASES)
-    def test_emits_the_documented_operation(self, monkeypatch, fn_name, args, operation):
-        sel = MagicMock()
-        monkeypatch.setattr(gw, "SecurityEventLog", MagicMock(return_value=sel))
+    def test_emits_the_documented_operation(self, sel_private_root, fn_name, args, operation):
+        rows = _stored_sel_rows(sel_private_root)
         getattr(gw, fn_name)(*args)
-        assert sel.log_api_access.call_args.kwargs["operation"] == operation
+        assert [r["operation"] for r in rows()] == [operation]
 
     @pytest.mark.parametrize("fn_name,args,operation", _AUDIT_CASES)
-    def test_audit_failure_never_breaks_the_caller(self, monkeypatch, fn_name, args, operation):
-        monkeypatch.setattr(gw, "SecurityEventLog", MagicMock(side_effect=RuntimeError("sel down")))
-        getattr(gw, fn_name)(*args)  # must not raise
+    def test_audit_failure_never_breaks_the_caller(
+        self, monkeypatch, caplog, fn_name, args, operation
+    ):
+        sel_factory = MagicMock(side_effect=RuntimeError("sel down"))
+        monkeypatch.setattr(gw, "SecurityEventLog", sel_factory)
+        with caplog.at_level("DEBUG"):
+            assert getattr(gw, fn_name)(*args) is None
+        sel_factory.assert_called_once_with()
+        assert "SEL audit emit" in caplog.text and "failed" in caplog.text
 
     def test_denied_abort_reports_the_reason_as_the_error(self, monkeypatch):
         sel = MagicMock()
@@ -682,11 +593,10 @@ class TestAuditEmitters:
         assert kwargs["outcome"] == "denied"
         assert kwargs["error"] == "no valid pids"
 
-    def test_empty_caller_is_normalised_to_unknown(self, monkeypatch):
-        sel = MagicMock()
-        monkeypatch.setattr(gw, "SecurityEventLog", MagicMock(return_value=sel))
+    def test_empty_caller_is_normalised_to_unknown(self, sel_private_root):
+        rows = _stored_sel_rows(sel_private_root)
         gw._audit_pool_fallback("", "demo-mcp", "pool full")
-        assert sel.log_api_access.call_args.kwargs["caller"] == "unknown"
+        assert [r["caller_identity"] for r in rows()] == ["unknown"]
 
 
 # --- frame codec -------------------------------------------------------------
@@ -734,13 +644,20 @@ class TestReadFirstFrame:
         assert await gw._read_first_frame(cast(Any, reader)) is None
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("line", [b"not json\n", b"\xff\xfe\n"])
-    async def test_undecodable_or_invalid_json_returns_none(self, line):
-        assert await gw._read_first_frame(cast(Any, _FakeReader(line=line))) is None
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("line", [b"[1,2]\n", b'"hello"\n', b"7\n"])
-    async def test_non_object_json_is_refused(self, line):
+    @pytest.mark.parametrize(
+        "line",
+        [
+            *named_cases(
+                "test_undecodable_or_invalid_json_returns_none",
+                "line",
+                [b"not json\n", b"\xff\xfe\n"],
+            ),
+            *named_cases(
+                "test_non_object_json_is_refused", "line", [b"[1,2]\n", b'"hello"\n', b"7\n"]
+            ),
+        ],
+    )
+    async def test_a_bad_first_frame_returns_none(self, line):
         assert await gw._read_first_frame(cast(Any, _FakeReader(line=line))) is None
 
     @pytest.mark.asyncio
@@ -787,6 +704,8 @@ class TestWriteJsonLine:
         await await_until(
             asyncio.create_task(gw._write_json_line(cast(Any, writer), {"type": "registered"}))
         )
+        assert writer.frames() == [{"type": "registered"}]
+        assert writer.drains == 1
 
 
 class TestJsonRpcError:
@@ -850,9 +769,12 @@ class TestDrainInboxToStub:
         inbox: asyncio.Queue[bytes] = asyncio.Queue()
         await inbox.put(b'{"id":2}\n')
         writer = _FakeWriter(fail=BrokenPipeError("stub gone"))
-        await await_until(
-            asyncio.create_task(gw._drain_inbox_to_stub(inbox, cast(Any, writer), "stub-2"))
-        )
+        before = gw._active_stub_writes
+        task = asyncio.create_task(gw._drain_inbox_to_stub(inbox, cast(Any, writer), "stub-2"))
+        await await_until(task)
+        assert task.exception() is None
+        assert writer.writes == [b'{"id":2}\n']
+        assert gw._active_stub_writes == before
 
     @pytest.mark.asyncio
     async def test_stub_that_stops_reading_releases_the_writer_task(self, monkeypatch):
@@ -860,9 +782,12 @@ class TestDrainInboxToStub:
         inbox: asyncio.Queue[bytes] = asyncio.Queue()
         await inbox.put(b'{"id":3}\n')
         writer = _FakeWriter(hang=True)
+        before = gw._active_stub_writes
         await await_until(
             asyncio.create_task(gw._drain_inbox_to_stub(inbox, cast(Any, writer), "stub-3"))
         )
+        assert writer.writes == [b'{"id":3}\n']
+        assert gw._active_stub_writes == before
 
     @pytest.mark.asyncio
     async def test_write_lock_is_honoured_and_counter_returns_to_zero(self):
@@ -978,7 +903,8 @@ class TestEnvTargetResolver:
         command, args, env, work_dir = resolved
         assert (command, args) == ("legacy-bin", ["--stdio"])
         assert isinstance(env, dict)
-        assert work_dir == key.work_dir
+        # The daemon's own default work dir, never the register frame's.
+        assert work_dir == str(backend_mod._default_work_dir())
 
     def test_python_namespace_is_stripped_from_managed_spawn_env(self, monkeypatch):
         """Control-plane resolution and the token fence share a closed namespace rule.
@@ -990,6 +916,8 @@ class TestEnvTargetResolver:
         spawn-site tests.
         """
         key = _pool_key(server="kirocrew-core")
+        # A control-plane target is resolved only once its gateway announced a port.
+        monkeypatch.setattr(gw, "_OWNER_PORT", 47211)
         monkeypatch.delenv("KIROCREW_MCP_TARGET_KIROCREW_CORE", raising=False)
         monkeypatch.setenv("MC_MCP_TARGET_KIROCREW_CORE", "kirocrew mcp-core")
         python_env = {
@@ -1033,970 +961,6 @@ class TestEnvTargetResolver:
             "PYTHONDONTWRITEBYTECODE",
         ):
             assert env_key not in env
-
-
-# --- backend acquire / respawn ----------------------------------------------
-
-
-class TestAcquireBackend:
-    @pytest.mark.asyncio
-    async def test_unresolvable_server_is_a_clean_rejection(self):
-        pool = BackendPool(max_backends=2)
-        with pytest.raises(gw._TargetUnknown) as excinfo:
-            await gw._acquire_backend(pool, _pool_key(server="ghost-mcp"), lambda k: None)
-        assert "ghost-mcp" in str(excinfo.value)
-
-    @pytest.mark.asyncio
-    async def test_spawn_reports_was_spawned_and_starts_the_stdout_pump(self, monkeypatch):
-        pool = BackendPool(max_backends=2)
-        key = _pool_key(server="spawn-mcp")
-        backend = _fake_backend(key)
-        monkeypatch.setattr(gw, "spawn_backend", AsyncMock(return_value=backend))
-        monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: {})
-
-        got, was_spawned = await gw._acquire_backend(
-            pool, key, lambda k: ("demo-bin", ["--stdio"], {"A": "1"}, "/tmp/cov")
-        )
-
-        assert got is backend
-        assert was_spawned is True
-        assert backend._stdout_task is not None
-        await _drain_task(backend._stdout_task)
-        await pool.shutdown_all(timeout=0.1)
-
-    @pytest.mark.asyncio
-    async def test_declared_env_is_merged_over_the_inherited_value(self, monkeypatch):
-        pool = BackendPool(max_backends=2)
-        key = _pool_key(server="declared-mcp")
-        backend = _fake_backend(key)
-        spawn = AsyncMock(return_value=backend)
-        monkeypatch.setattr(gw, "spawn_backend", spawn)
-        monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: {"A": "declared"})
-
-        await gw._acquire_backend(
-            pool, key, lambda k: ("demo-bin", [], {"A": "inherited"}, "/tmp/cov")
-        )
-
-        assert _await_kwargs(spawn)["env"]["A"] == "declared"
-        await _drain_task(backend._stdout_task)
-        await pool.shutdown_all(timeout=0.1)
-
-    @pytest.mark.asyncio
-    async def test_secret_temp_skips_raw_precheck_and_reaches_spawn_backend(
-        self, monkeypatch, caplog
-    ) -> None:
-        from kiro_crew import sandbox as sandbox_mod
-
-        pool = BackendPool(max_backends=2)
-        key = _pool_key(server="secret-temp-mcp")
-        backend = _fake_backend(key)
-        captured: dict[str, Any] = {}
-
-        async def _spawn_backend(**kwargs: Any) -> Backend:
-            captured.update(kwargs)
-            captured["env"] = dict(kwargs["env"])
-            return backend
-
-        monkeypatch.setattr(gw, "spawn_backend", AsyncMock(side_effect=_spawn_backend))
-        raw_reference = "secret://../../../../run/x\nFORGED"
-        monkeypatch.setattr(
-            gw,
-            "_declared_env_to_forward",
-            lambda _key: {"TMPDIR": raw_reference},
-        )
-        classified: list[str] = []
-
-        def _sealed(path: str) -> str:
-            classified.append(path)
-            return "sealed"
-
-        monkeypatch.setattr(sandbox_mod, "classify_declared_temp_path", _sealed)
-
-        def _resolve(env: dict[str, str], _config: Path):
-            if "TMPDIR" not in env:
-                return dict(env), set()
-            return {**env, "TMPDIR": "/resolved/secret"}, {"TMPDIR"}
-
-        monkeypatch.setattr(gw, "resolve_secret_uris", _resolve)
-
-        with caplog.at_level(logging.WARNING, logger="kiro_crew.mcp_gateway.gatewayd"):
-            await gw._acquire_backend(
-                pool,
-                key,
-                lambda _key: ("demo-bin", [], {}, "/tmp/cov"),
-            )
-
-        assert classified == []
-        assert raw_reference not in caplog.text
-        assert captured["env"]["TMPDIR"] == "/resolved/secret"
-        assert captured["declared_temp_keys"] == ("TMPDIR",)
-        assert captured["secret_env_keys"] == ("TMPDIR",)
-        await _drain_task(backend._stdout_task)
-        await pool.shutdown_all(timeout=0.1)
-
-    @pytest.mark.asyncio
-    async def test_sealed_declared_temp_is_removed_before_spawn(self, monkeypatch, caplog) -> None:
-        from kiro_crew import sandbox as sandbox_mod
-
-        pool = BackendPool(max_backends=2)
-        key = _pool_key(server="sealed-temp-mcp")
-        backend = _fake_backend(key)
-        spawn = AsyncMock(return_value=backend)
-        monkeypatch.setattr(gw, "spawn_backend", spawn)
-        declared = "/sealed/runtime/tmp\nFORGED"
-        monkeypatch.setattr(
-            gw,
-            "_declared_env_to_forward",
-            lambda _key: {"TMPDIR": declared, "A": "declared"},
-        )
-        loop_thread = threading.get_ident()
-        classifier_threads: list[int] = []
-
-        def _sealed(_path: str) -> str:
-            classifier_threads.append(threading.get_ident())
-            return "sealed"
-
-        monkeypatch.setattr(sandbox_mod, "classify_declared_temp_path", _sealed)
-
-        with caplog.at_level(logging.WARNING, logger="kiro_crew.mcp_gateway.gatewayd"):
-            await gw._acquire_backend(
-                pool,
-                key,
-                lambda _key: (
-                    "demo-bin",
-                    [],
-                    {"TMPDIR": "/ambient/tmp", "A": "inherited"},
-                    "/tmp/cov",
-                ),
-            )
-
-        kwargs = _await_kwargs(spawn)
-        assert declared not in kwargs["env"].values()
-        assert not [key for key in kwargs["env"] if key.upper() in ("TMPDIR", "TMP", "TEMP")]
-        assert kwargs["declared_temp_keys"] == ()
-        assert classifier_threads and all(thread != loop_thread for thread in classifier_threads)
-        warning = next(
-            record.getMessage()
-            for record in caplog.records
-            if "ignoring spec-declared" in record.getMessage()
-        )
-        assert f"TMPDIR={declared!r}" in warning
-        assert "\nFORGED" not in warning
-        assert "inside the sandbox-sealed runtime parent" in warning
-        await _drain_task(backend._stdout_task)
-        await pool.shutdown_all(timeout=0.1)
-
-    @pytest.mark.asyncio
-    async def test_pool_reuse_reports_was_spawned_false(self, monkeypatch):
-        pool = BackendPool(max_backends=2)
-        key = _pool_key(server="reuse-mcp")
-        backend = _fake_backend(key)
-        monkeypatch.setattr(gw, "spawn_backend", AsyncMock(return_value=backend))
-        monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: {})
-
-        first, spawned_first = await gw._acquire_backend(
-            pool, key, lambda k: ("demo-bin", [], {}, "/tmp/cov")
-        )
-        second, spawned_second = await gw._acquire_backend(
-            pool, key, lambda k: ("demo-bin", [], {}, "/tmp/cov")
-        )
-
-        assert (spawned_first, spawned_second) == (True, False)
-        assert first is second
-        await _drain_task(backend._stdout_task)
-        await pool.shutdown_all(timeout=0.1)
-
-
-class TestRespawnBackendForStub:
-    @pytest.mark.asyncio
-    async def test_no_captured_initialize_gives_up(self):
-        pool = BackendPool(max_backends=2)
-        old = _fake_backend()
-        old.detach_stub = AsyncMock(return_value=0)  # type: ignore[method-assign]
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            _pool_key(),
-            lambda k: None,
-            "stub-r1",
-            cast(Any, _FakeWriter()),
-            None,
-            old,
-            None,
-            None,
-        )
-
-        assert out is None
-        old.detach_stub.assert_awaited_once_with("stub-r1")
-
-    @pytest.mark.asyncio
-    async def test_old_writer_task_is_cancelled_and_inbox_flushed(self):
-        """Late replies for the stub's OTHER in-flight ids must still reach it,
-        or kiro-cli hangs waiting on those ids forever."""
-        pool = BackendPool(max_backends=2)
-        old = _fake_backend()
-        old.detach_stub = AsyncMock(return_value=0)  # type: ignore[method-assign]
-        old_inbox: asyncio.Queue[bytes] = asyncio.Queue()
-        await old_inbox.put(b'{"id":9,"error":{}}\n')
-        writer = _FakeWriter()
-        old_task = asyncio.create_task(asyncio.Event().wait())
-        await asyncio.sleep(0)
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            _pool_key(),
-            lambda k: None,
-            "stub-r2",
-            cast(Any, writer),
-            None,
-            old,
-            old_inbox,
-            cast(Any, old_task),
-        )
-
-        assert out is None
-        assert old_task.done()
-        assert writer.writes == [b'{"id":9,"error":{}}\n']
-
-    @pytest.mark.asyncio
-    async def test_acquire_rejection_gives_up_without_churning_spawns(self, monkeypatch):
-        pool = BackendPool(max_backends=2)
-        old = _fake_backend()
-        old.detach_stub = AsyncMock(return_value=0)  # type: ignore[method-assign]
-        monkeypatch.setattr(
-            gw, "_acquire_backend", AsyncMock(side_effect=BackendUnavailable("breaker open"))
-        )
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            _pool_key(),
-            lambda k: None,
-            "stub-r3",
-            cast(Any, _FakeWriter()),
-            {"id": 0, "method": "initialize"},
-            old,
-            None,
-            None,
-        )
-
-        assert out is None
-
-    @pytest.mark.asyncio
-    async def test_prime_failure_gives_up_and_releases_the_reservation(self, monkeypatch):
-        key = _pool_key(server="prime-fail-mcp")
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        old = _fake_backend()
-        old.detach_stub = AsyncMock(return_value=0)  # type: ignore[method-assign]
-        fresh = _fake_backend(key, pid=5150)
-        fresh.prime_initialize = AsyncMock(  # type: ignore[method-assign]
-            side_effect=BackendGone("died during prime")
-        )
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            key,
-            lambda k: None,
-            "stub-r4",
-            cast(Any, _FakeWriter()),
-            {"id": 0, "method": "initialize"},
-            old,
-            None,
-            None,
-        )
-
-        assert out is None
-        pool.unreserve.assert_called_once_with(key)
-
-    @pytest.mark.asyncio
-    async def test_successful_respawn_rebinds_the_stub_transparently(self, monkeypatch, caplog):
-        key = _pool_key(server="respawn-ok-mcp")
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        old = _fake_backend()
-        old.detach_stub = AsyncMock(return_value=0)  # type: ignore[method-assign]
-        fresh = _fake_backend(key, pid=6161)
-        fresh.prime_initialize = AsyncMock()  # type: ignore[method-assign]
-        new_inbox: asyncio.Queue[bytes] = asyncio.Queue()
-        fresh.attach_stub = AsyncMock(return_value=new_inbox)  # type: ignore[method-assign]
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-        with caplog.at_level("INFO"):
-            out = await gw._respawn_backend_for_stub(
-                pool,
-                key,
-                lambda k: None,
-                "stub-r5",
-                cast(Any, _FakeWriter()),
-                {"id": 0, "method": "initialize"},
-                old,
-                None,
-                None,
-            )
-
-        assert out is not None
-        got_backend, got_inbox, got_task = out
-        assert got_backend is fresh
-        assert got_inbox is new_inbox
-        pool.unreserve.assert_called_once_with(key)
-        # The rebind line names the FRESH backend's generation and attempt.
-        [rebound] = [r.getMessage() for r in caplog.records if "rebound to fresh" in r.getMessage()]
-        # It also names the dead backend's generation, so a chain joins across the respawn.
-        assert rebound.endswith(
-            fresh.lifecycle_fields("reconnect_succeeded", "success")
-            + f" previous_backend_generation_id={old.backend_generation_id}"
-        )
-        assert fresh.backend_generation_id != old.backend_generation_id
-        await _drain_task(got_task)
-
-    @pytest.mark.asyncio
-    async def test_a_recorded_hazard_makes_the_respawn_come_back_private(
-        self, monkeypatch, tmp_path
-    ):
-        """The retreat's hole if the respawn inherited the shared binding blindly.
-
-        The recycle that follows an unroutable server request comes straight back
-        here, so re-pooling would hand the SAME stubs a shared backend for the
-        server just observed misbehaving, and no new register happens to
-        re-decide it. Also pins that a now-private respawn releases NO
-        reservation: only ``pool.get_or_create`` reserves, so releasing on the
-        old backend's binding instead would decrement a digest this respawn never
-        reserved and drop a concurrent pooled connection's eviction protection.
-        """
-        from kiro_crew.mcp_gateway import hazards
-
-        key = _pool_key(server="respawn-hazard-mcp")
-        ledger = hazards.HazardLedger(tmp_path / hazards.HAZARDS_FILENAME)
-        ledger.record(
-            "respawn-hazard-mcp",
-            hazards.HAZARD_UNROUTABLE_SERVER_REQUEST,
-            hazards.launch_identity(
-                key.command_args_hash, key.effective_env_hash, key.binary_version
-            ),
-        )
-        monkeypatch.setattr(hazards, "_sink", ledger)
-
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        old = _fake_backend()
-        old.detach_stub = AsyncMock(return_value=0)  # type: ignore[method-assign]
-        assert not old.exclusive_token, "old backend must be POOLED for this case"
-        fresh = _fake_backend(key, pid=6262)
-        fresh.prime_initialize = AsyncMock()  # type: ignore[method-assign]
-        new_inbox: asyncio.Queue[bytes] = asyncio.Queue()
-        fresh.attach_stub = AsyncMock(return_value=new_inbox)  # type: ignore[method-assign]
-        acquire = AsyncMock(return_value=(fresh, True))
-        monkeypatch.setattr(gw, "_acquire_backend", acquire)
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            key,
-            lambda k: None,
-            "stub-hz1",
-            cast(Any, _FakeWriter()),
-            {"id": 0, "method": "initialize"},
-            old,
-            None,
-            None,
-        )
-
-        assert out is not None
-        assert acquire.await_args.kwargs["exclusive_stub_uuid"] == "stub-hz1"
-        pool.unreserve.assert_not_called()
-        await _drain_task(out[2])
-
-    @pytest.mark.asyncio
-    async def test_replay_skipped_when_owner_rekeyed_mid_respawn(self, monkeypatch):
-        """A ``claim`` frame can retarget this connection's identity during
-        the respawn's acquire/prime awaits. The captured URIs belong to the
-        OLD principal — replaying them would resubscribe the old owner's
-        resources onto the rekeyed stub, the exact leak
-        ``evict_stub_subscriptions`` exists to prevent. The replay gate must
-        recheck the live owner and skip when it changed."""
-        key = _pool_key(server="respawn-rekey-mcp")
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        old = _fake_backend()
-        old.detach_stub = AsyncMock(return_value=0)  # type: ignore[method-assign]
-        old.resource_subscription_uris = MagicMock(  # type: ignore[method-assign]
-            return_value=["file:///old-owner.txt"]
-        )
-        fresh = _fake_backend(key, pid=7171)
-        fresh.attach_stub = AsyncMock(return_value=asyncio.Queue())  # type: ignore[method-assign]
-        fresh.replay_resource_subscriptions = AsyncMock()  # type: ignore[method-assign]
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-        old_caller = CallerContext(session_key="dashboard:old")
-        conn = gw._StubConn("stub-r6", [], "pool", old_caller)
-        # The claim lands while prime_initialize is awaited: the connection
-        # identity names a NEW principal before the replay gate runs.
-        fresh.prime_initialize = AsyncMock(  # type: ignore[method-assign]
-            side_effect=lambda *_a, **_k: setattr(
-                conn, "caller", CallerContext(session_key="dashboard:new")
-            )
-        )
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            key,
-            lambda k: None,
-            "stub-r6",
-            cast(Any, _FakeWriter()),
-            {"id": 0, "method": "initialize"},
-            old,
-            None,
-            None,
-            caller=old_caller,
-            conn=conn,
-        )
-
-        assert out is not None  # the respawn itself still succeeds
-        fresh.replay_resource_subscriptions.assert_not_awaited()
-        _backend, _inbox, task = out
-        await _drain_task(task)
-
-    @pytest.mark.asyncio
-    async def test_replay_proceeds_when_owner_unchanged(self, monkeypatch):
-        """Control for the rekey gate: an unchanged owner still gets its
-        subscriptions replayed onto the fresh backend."""
-        key = _pool_key(server="respawn-stable-mcp")
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        old = _fake_backend()
-        old.detach_stub = AsyncMock(return_value=0)  # type: ignore[method-assign]
-        old.resource_subscription_uris = MagicMock(  # type: ignore[method-assign]
-            return_value=["file:///same-owner.txt"]
-        )
-        fresh = _fake_backend(key, pid=7272)
-        fresh.prime_initialize = AsyncMock()  # type: ignore[method-assign]
-        fresh.attach_stub = AsyncMock(return_value=asyncio.Queue())  # type: ignore[method-assign]
-        fresh.replay_resource_subscriptions = AsyncMock()  # type: ignore[method-assign]
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-        same_caller = CallerContext(session_key="dashboard:same")
-        conn = gw._StubConn("stub-r7", [], "pool", same_caller)
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            key,
-            lambda k: None,
-            "stub-r7",
-            cast(Any, _FakeWriter()),
-            {"id": 0, "method": "initialize"},
-            old,
-            None,
-            None,
-            caller=same_caller,
-            conn=conn,
-        )
-
-        assert out is not None
-        fresh.replay_resource_subscriptions.assert_awaited_once_with(
-            "stub-r7", ["file:///same-owner.txt"], caller=same_caller
-        )
-        _backend, _inbox, task = out
-        await _drain_task(task)
-
-    # --- validating the replacement's tool set ------------------------------
-
-    @staticmethod
-    def _surface_pair(*, served, published, stub="stub-r8"):
-        """An old backend that already served *served* TO ``stub``, and a fresh
-        one that publishes *published* — both as projected tool surfaces."""
-        old = _fake_backend()
-        old.detach_stub = AsyncMock(return_value=0)  # type: ignore[method-assign]
-        if served is not None:
-            old._served_tool_surfaces[stub] = served
-        fresh = _fake_backend(_pool_key(server="respawn-surface-mcp"), pid=8383)
-        fresh.prime_initialize = AsyncMock()  # type: ignore[method-assign]
-        fresh.attach_stub = AsyncMock(return_value=asyncio.Queue())  # type: ignore[method-assign]
-        fresh.probe_tool_surface = AsyncMock(return_value=published)  # type: ignore[method-assign]
-        return old, fresh
-
-    @pytest.mark.asyncio
-    async def test_a_replacement_whose_tool_set_moved_is_not_adopted(self, monkeypatch):
-        """The gap this closes: priming the captured handshake proves the fresh
-        process talks MCP, so without this check a server upgraded in place is
-        adopted under a session still holding the DEAD process's schema."""
-        key = _pool_key(server="respawn-surface-mcp")
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        old, fresh = self._surface_pair(
-            served={"read_file": '{"type":"object"}'},
-            published={"readFile": '{"type":"object"}'},
-        )
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-        audits: list[tuple] = []
-        monkeypatch.setattr(gw, "_audit_replacement_validated", lambda *a: audits.append(a))
-
-        with pytest.raises(gw._ReplacementRefused) as excinfo:
-            await gw._respawn_backend_for_stub(
-                pool,
-                key,
-                lambda k: None,
-                "stub-r8",
-                cast(Any, _FakeWriter()),
-                {"id": 0, "method": "initialize"},
-                old,
-                None,
-                None,
-                caller=CallerContext(session_key="dashboard:1"),
-            )
-
-        # The SESSION is told what changed, not just "backend gone".
-        assert "tool set changed" in str(excinfo.value)
-        assert "read_file" in str(excinfo.value)
-
-        # Refused BEFORE adoption: the stub is never bound to the replacement.
-        fresh.attach_stub.assert_not_awaited()
-        # And the give-up still releases the reservation it took, or the digest
-        # is skipped by evict_idle forever.
-        pool.unreserve.assert_called_once_with(key)
-        assert audits and audits[0][0] == "dashboard:1"
-        assert audits[0][2] == "denied"
-        assert "gone=read_file" in audits[0][3]
-
-    @pytest.mark.asyncio
-    async def test_an_unchanged_tool_set_is_adopted(self, monkeypatch):
-        """Control: the check must not cost the transparent recovery when the
-        replacement publishes what the session was already told."""
-        key = _pool_key(server="respawn-surface-mcp")
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        same = {"read_file": '{"type":"object"}'}
-        old, fresh = self._surface_pair(served=same, published=dict(same), stub="stub-r9")
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            key,
-            lambda k: None,
-            "stub-r9",
-            cast(Any, _FakeWriter()),
-            {"id": 0, "method": "initialize"},
-            old,
-            None,
-            None,
-        )
-
-        assert out is not None
-        # ``agent`` carries the dead backend's per-stub label onto the
-        # replacement, so a render spooled after the respawn still names its
-        # producing agent. Empty here: this double declares none.
-        fresh.attach_stub.assert_awaited_once_with("stub-r9", agent="")
-        await _drain_task(out[2])
-
-    @pytest.mark.asyncio
-    async def test_the_respawn_carries_the_agent_read_before_the_detach(self, monkeypatch):
-        """The replacement inherits the dead backend's per-stub agent.
-
-        ORDERING is the whole test, which is why ``detach_stub`` is left REAL
-        here while the sibling tests mock it: detach prunes ``_stub_agents``
-        with the inbox, so reading the agent after it would hand the replacement
-        ``""`` and every render spooled through the respawned backend would name
-        no producing agent and have its callbacks refused. The read therefore
-        sits beside the ``replay_uris``/``old_surface`` captures, before the
-        detach.
-        """
-        key = _pool_key(server="respawn-surface-mcp")
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        same = {"read_file": '{"type":"object"}'}
-        old, fresh = self._surface_pair(served=same, published=dict(same), stub="stub-r21")
-        # Real detach, and a real attach to populate what it prunes.
-        del old.detach_stub
-        await old.attach_stub("stub-r21", agent="gpu-dev")
-        assert old.agent_for_stub("stub-r21") == "gpu-dev", "premise: the agent is recorded"
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            key,
-            lambda k: None,
-            "stub-r21",
-            cast(Any, _FakeWriter()),
-            {"id": 0, "method": "initialize"},
-            old,
-            None,
-            None,
-        )
-
-        assert out is not None
-        fresh.attach_stub.assert_awaited_once_with("stub-r21", agent="gpu-dev")
-        # And the detach really did run, so the pass above is about ordering
-        # rather than about a detach that never happened.
-        assert old.agent_for_stub("stub-r21") == ""
-        await _drain_task(out[2])
-
-    @pytest.mark.asyncio
-    async def test_the_respawn_acquire_carries_the_agent_too(self, monkeypatch):
-        """The SPAWN needs the agent, not just the attach that follows it.
-
-        The declared-env sidecar of a connection-private backend is named for
-        the agent that declared it, and the spawn is where that env is read
-        (``_declared_env_for_private_backend``). A respawn that named the stub
-        but not its agent would look the sidecar up under ``""``, find none, and
-        bring the replacement up with no declared env -- so every server that
-        needs one dies at prime and the transparent recovery fails. The attach
-        happens after the spawn, so carrying it only there is too late.
-        """
-        key = _pool_key(server="respawn-surface-mcp")
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        same = {"read_file": '{"type":"object"}'}
-        old, fresh = self._surface_pair(served=same, published=dict(same), stub="stub-r22")
-        del old.detach_stub
-        await old.attach_stub("stub-r22", agent="gpu-dev")
-        acquire = AsyncMock(return_value=(fresh, True))
-        monkeypatch.setattr(gw, "_acquire_backend", acquire)
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            key,
-            lambda k: None,
-            "stub-r22",
-            cast(Any, _FakeWriter()),
-            {"id": 0, "method": "initialize"},
-            old,
-            None,
-            None,
-        )
-
-        assert out is not None
-        assert acquire.await_args is not None
-        assert acquire.await_args.kwargs.get("declaring_agent") == "gpu-dev", (
-            "the respawn spawned without its declaring agent, so a private "
-            "backend's replacement would come up with no declared env"
-        )
-        await _drain_task(out[2])
-
-    @pytest.mark.asyncio
-    async def test_a_replacement_that_cannot_be_asked_is_not_adopted(self, monkeypatch):
-        """A probe that establishes nothing is not agreement. The old backend
-        answered a listing projectably, so a replacement that will not is the
-        change — adopting on an unanswered probe would be the silent path again."""
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        old, fresh = self._surface_pair(
-            served={"read_file": '{"type":"object"}'}, published=None, stub="stub-r10"
-        )
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-        with pytest.raises(gw._ReplacementRefused):
-            await gw._respawn_backend_for_stub(
-                pool,
-                _pool_key(server="respawn-surface-mcp"),
-                lambda k: None,
-                "stub-r10",
-                cast(Any, _FakeWriter()),
-                {"id": 0, "method": "initialize"},
-                old,
-                None,
-                None,
-            )
-
-        fresh.attach_stub.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_an_owner_rekeyed_mid_respawn_is_not_adopted(self, monkeypatch):
-        """A claim can retarget this connection during the probe. Both sides of
-        the comparison belong to the CAPTURED caller, so across a rekey it
-        describes a principal that does not own the stub — and re-probing would
-        race the same way."""
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        same = {"read_file": '{"type":"object"}'}
-        # The tool set AGREES; only the owner moved.
-        old, fresh = self._surface_pair(served=same, published=dict(same), stub="stub-r14")
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-        audits: list[tuple] = []
-        monkeypatch.setattr(gw, "_audit_replacement_validated", lambda *a: audits.append(a))
-
-        captured = CallerContext(session_key="dashboard:old-owner")
-        conn = gw._StubConn(
-            "stub-r14", [], "pool", CallerContext(session_key="dashboard:new-owner")
-        )
-
-        with pytest.raises(gw._ReplacementRefused):
-            await gw._respawn_backend_for_stub(
-                pool,
-                _pool_key(server="respawn-surface-mcp"),
-                lambda k: None,
-                "stub-r14",
-                cast(Any, _FakeWriter()),
-                {"id": 0, "method": "initialize"},
-                old,
-                None,
-                None,
-                caller=captured,
-                conn=conn,
-            )
-
-        fresh.attach_stub.assert_not_awaited()
-        assert audits and audits[0][2] == "denied"
-        assert "retargeted mid-respawn" in audits[0][3]
-
-    @pytest.mark.asyncio
-    async def test_a_rekey_landing_after_validation_still_refuses(self, monkeypatch):
-        """attach_stub and the subscription replay both await, so a claim can
-        land AFTER the check beside the comparison. The re-check before the
-        return is the one that closes that window; the earlier one only saves
-        the attach."""
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        same = {"read_file": '{"type":"object"}'}
-        old, fresh = self._surface_pair(served=same, published=dict(same), stub="stub-r18")
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-        owner = CallerContext(session_key="dashboard:old-owner")
-        conn = gw._StubConn("stub-r18", [], "pool", owner)
-
-        async def _attach_then_rekey(stub_uuid, *, agent=""):
-            # The claim lands during the adoption await, past the early check.
-            conn.caller = CallerContext(session_key="dashboard:new-owner")
-            return asyncio.Queue()
-
-        fresh.attach_stub = AsyncMock(side_effect=_attach_then_rekey)  # type: ignore[method-assign]
-        fresh.detach_stub = AsyncMock(return_value=0)  # type: ignore[method-assign]
-
-        with pytest.raises(gw._ReplacementRefused):
-            await gw._respawn_backend_for_stub(
-                pool,
-                _pool_key(server="respawn-surface-mcp"),
-                lambda k: None,
-                "stub-r18",
-                cast(Any, _FakeWriter()),
-                {"id": 0, "method": "initialize"},
-                old,
-                None,
-                None,
-                caller=owner,
-                conn=conn,
-            )
-
-        # The stub it had just attached is released, or the refcount holds a stub
-        # that is about to be told the adoption failed.
-        fresh.attach_stub.assert_awaited_once_with("stub-r18", agent="")
-        fresh.detach_stub.assert_awaited_once_with("stub-r18")
-
-    @pytest.mark.asyncio
-    async def test_an_unchanged_owner_still_adopts(self, monkeypatch):
-        """Control for the rekey gate: the same owner is not a rekey, and a
-        connection that cannot answer the question is not one either."""
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        same = {"read_file": '{"type":"object"}'}
-        old, fresh = self._surface_pair(served=same, published=dict(same), stub="stub-r15")
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-        owner = CallerContext(session_key="dashboard:same")
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            _pool_key(server="respawn-surface-mcp"),
-            lambda k: None,
-            "stub-r15",
-            cast(Any, _FakeWriter()),
-            {"id": 0, "method": "initialize"},
-            old,
-            None,
-            None,
-            caller=owner,
-            conn=gw._StubConn("stub-r15", [], "pool", owner),
-        )
-
-        assert out is not None
-        fresh.attach_stub.assert_awaited_once_with("stub-r15", agent="")
-        await _drain_task(out[2])
-
-    @pytest.mark.asyncio
-    async def test_no_listing_ever_served_skips_the_probe_entirely(self, monkeypatch):
-        """With no claim on record there is nothing a replacement can
-        contradict, so the recovery this path already performs must not become a
-        failure — and the extra round-trip must not be paid either."""
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        old, fresh = self._surface_pair(served=None, published=None, stub="stub-r11")
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            _pool_key(server="respawn-surface-mcp"),
-            lambda k: None,
-            "stub-r11",
-            cast(Any, _FakeWriter()),
-            {"id": 0, "method": "initialize"},
-            old,
-            None,
-            None,
-        )
-
-        assert out is not None
-        fresh.probe_tool_surface.assert_not_awaited()
-        await _drain_task(out[2])
-
-    @pytest.mark.asyncio
-    async def test_an_adopted_replacement_is_audited_too(self, monkeypatch):
-        """Both outcomes are access decisions about which process may answer a
-        live session. Recording only refusals would leave the swap this guard
-        exists to make visible as a rotating log line and nothing more — and it
-        must be recorded in the no-anchor case especially, which is exactly where
-        nothing checked it."""
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        audits: list[tuple] = []
-        monkeypatch.setattr(gw, "_audit_replacement_validated", lambda *a: audits.append(a))
-        same = {"read_file": '{"type":"object"}'}
-
-        for stub, served, expected in (
-            ("stub-r16", same, "verified: 1 tool(s) unchanged"),
-            ("stub-r17", None, "not verified"),
-        ):
-            old, fresh = self._surface_pair(
-                served=served,
-                published=dict(same) if served is not None else None,
-                stub=stub,
-            )
-            monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-            out = await gw._respawn_backend_for_stub(
-                pool,
-                _pool_key(server="respawn-surface-mcp"),
-                lambda k: None,
-                stub,
-                cast(Any, _FakeWriter()),
-                {"id": 0, "method": "initialize"},
-                old,
-                None,
-                None,
-                caller=CallerContext(session_key=f"dashboard:{stub}"),
-            )
-
-            assert out is not None
-            await _drain_task(out[2])
-
-        assert [a[2] for a in audits] == ["allowed", "allowed"]
-        assert "verified: 1 tool(s) unchanged" in audits[0][3]
-        assert "not verified" in audits[1][3]
-
-    @pytest.mark.asyncio
-    async def test_the_validated_surface_survives_into_the_next_respawn(self, monkeypatch):
-        """The claim follows the SESSION, not the process. Without carrying it
-        the replacement starts anchor-less, so a second respawn of the same stub
-        adopts blindly while the client's frozen tool set is still its original
-        listing — the guard would cover only the first swap in a session's life."""
-        pool = BackendPool(max_backends=3)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        same = {"read_file": '{"type":"object"}'}
-        old, first = self._surface_pair(served=same, published=dict(same), stub="stub-r19")
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(first, True)))
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            _pool_key(server="respawn-surface-mcp"),
-            lambda k: None,
-            "stub-r19",
-            cast(Any, _FakeWriter()),
-            {"id": 0, "method": "initialize"},
-            old,
-            None,
-            None,
-        )
-        assert out is not None
-        await _drain_task(out[2])
-
-        # The adopted backend now holds the session's claim...
-        assert first.served_tool_surface("stub-r19") == same
-
-        # ...so when IT dies, the second replacement is validated too, and a
-        # drifted one is refused rather than adopted.
-        second = _fake_backend(_pool_key(server="respawn-surface-mcp"), pid=9494)
-        second.prime_initialize = AsyncMock()  # type: ignore[method-assign]
-        second.attach_stub = AsyncMock(return_value=asyncio.Queue())  # type: ignore[method-assign]
-        second.probe_tool_surface = AsyncMock(return_value={})  # type: ignore[method-assign]
-        first.detach_stub = AsyncMock(return_value=0)  # type: ignore[method-assign]
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(second, True)))
-
-        with pytest.raises(gw._ReplacementRefused):
-            await gw._respawn_backend_for_stub(
-                pool,
-                _pool_key(server="respawn-surface-mcp"),
-                lambda k: None,
-                "stub-r19",
-                cast(Any, _FakeWriter()),
-                {"id": 0, "method": "initialize"},
-                first,
-                None,
-                None,
-            )
-
-        second.attach_stub.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_a_co_pooled_stubs_listing_is_not_this_stubs_anchor(self, monkeypatch):
-        """One backend serves several sessions. The comparison must be about the
-        session being recovered, not whichever tenant listed most recently — a
-        sibling's listing must neither supply nor suppress this stub's anchor."""
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        # Only the SIBLING was ever served a listing.
-        old, fresh = self._surface_pair(
-            served={"read_file": '{"type":"object"}'},
-            published={"totally": '{"type":"object"}'},
-            stub="stub-sibling",
-        )
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-        out = await gw._respawn_backend_for_stub(
-            pool,
-            _pool_key(server="respawn-surface-mcp"),
-            lambda k: None,
-            "stub-r12",
-            cast(Any, _FakeWriter()),
-            {"id": 0, "method": "initialize"},
-            old,
-            None,
-            None,
-        )
-
-        # Adopted: stub-r12 holds no declaration, so the replacement's very
-        # different tool set contradicts nothing it was told.
-        assert out is not None
-        fresh.probe_tool_surface.assert_not_awaited()
-        await _drain_task(out[2])
-
-    @pytest.mark.asyncio
-    async def test_the_anchor_is_read_before_the_detach_that_prunes_it(self, monkeypatch):
-        """Real ``detach_stub`` drops the stub's anchor. Reading it after the
-        detach would report "nothing was ever served" for a session that was
-        told plenty, and adopt a drifted replacement."""
-        pool = BackendPool(max_backends=2)
-        pool.unreserve = MagicMock()  # type: ignore[method-assign]
-        old, fresh = self._surface_pair(
-            served={"read_file": '{"type":"object"}'},
-            published={"readFile": '{"type":"object"}'},
-            stub="stub-r13",
-        )
-        # NOT mocked: the real detach prunes the per-stub anchor.
-        del old.detach_stub
-        await old.attach_stub("stub-r13")
-        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(fresh, True)))
-
-        with pytest.raises(gw._ReplacementRefused):
-            await gw._respawn_backend_for_stub(
-                pool,
-                _pool_key(server="respawn-surface-mcp"),
-                lambda k: None,
-                "stub-r13",
-                cast(Any, _FakeWriter()),
-                {"id": 0, "method": "initialize"},
-                old,
-                None,
-                None,
-            )
-
-        fresh.attach_stub.assert_not_awaited()
 
 
 # --- zombie diagnostic ------------------------------------------------------
@@ -2143,7 +1107,9 @@ class TestZombieDiagnostic:
         task = asyncio.create_task(
             gw._zombie_diagnostic(cast(Any, server), BackendPool(max_backends=1), set(), stop)
         )
-        await async_wait_until(lambda: diag.exists(), off_loop=True)
+        await async_wait_until(
+            diag.read_text, off_loop=True, ignoring=(FileNotFoundError, PermissionError)
+        )
         stop.set()
         await await_until(task)
 
@@ -2379,8 +1345,67 @@ class TestAmain:
         handler(loop, {"message": "with exc", "exception": RuntimeError("x")})
         handler(loop, {"message": "no exc"})
 
+    @pytest.mark.asyncio
+    async def test_loop_exception_handler_names_the_task_and_its_async_generator(
+        self, _quiet_amain, monkeypatch, caplog
+    ):
+        """The finalizer's ``aclose()`` on a generator suspended in an ``await`` fails
+        frameless from C, so only the task and generator lines can name it."""
+        monkeypatch.setattr(gw, "run_gatewayd", AsyncMock())
+        loop = asyncio.get_running_loop()
+        previous = loop.get_exception_handler()
+        suspended = asyncio.Event()
+
+        async def suspended_ticker():
+            while True:
+                suspended.set()
+                await loop.create_future()  # never resolved
+                yield 1
+
+        async def consume(agen):
+            async for _ in agen:
+                pass
+
+        async def drop_bare_generator_task():
+            agen = suspended_ticker()
+            holder = loop.create_task(consume(agen))
+            await suspended.wait()  # the generator is suspended in its await
+            task = loop.create_task(agen.aclose())
+            await asyncio.wait({task})  # raises at once: the generator is running
+            del task  # dropped unretrieved: the handler logs it
+            holder.cancel()
+            await asyncio.wait({holder})
+
+        try:
+            assert await gw._amain(_quiet_amain) == 0  # leaves the daemon's handler set
+            with caplog.at_level(logging.ERROR, logger=gw.logger.name):
+                await finished(drop_bare_generator_task(), "the bare aclose() task")
+        finally:
+            loop.set_exception_handler(previous)
+
+        (message,) = [
+            r.getMessage()
+            for r in caplog.records
+            if r.exc_info and "already running" in str(r.exc_info[1])
+        ]
+        code = suspended_ticker.__code__
+        assert message.startswith("gatewayd event-loop exception: ")
+        assert "\nTask: <Task finished" in message
+        assert (
+            f"\nAsync generator: {suspended_ticker.__qualname__} "
+            f"({code.co_filename}:{code.co_firstlineno})"
+        ) in message
+
 
 class TestMain:
+    @pytest.fixture(autouse=True)
+    def _forget_primed_config_keys(self) -> Iterator[None]:
+        from kiro_crew.config import validation
+
+        yield
+        for source in ("apps", "plugins"):
+            validation.replace_extension_config_keys(source, ())
+
     def test_exits_with_the_amain_return_code(self, monkeypatch):
         async def _rc() -> int:
             return 3
@@ -2399,17 +1424,53 @@ class TestMain:
             gw.main()
         assert excinfo.value.code == 0
 
+    def test_a_plugin_owned_section_is_known_before_the_first_config_load(
+        self, monkeypatch, caplog: pytest.LogCaptureFixture
+    ):
+        from kiro_crew.config import validation
+        from kiro_crew.platform import discovery
+        from kiro_crew.platform.admission import PluginManifest
+
+        monkeypatch.setattr(
+            discovery,
+            "refresh_installed_plugin_config_keys",
+            lambda: discovery.refresh_plugin_config_keys(
+                [PluginManifest(name="companion", config_keys=["companion-owned"])]
+            ),
+        )
+
+        async def _validate() -> int:
+            validation.validate_config_data({"companion-owned": {"enabled": True}})
+            return 0
+
+        monkeypatch.setattr(gw, "_amain", _validate)
+        with caplog.at_level(logging.WARNING), pytest.raises(SystemExit):
+            gw.main()
+        assert "unrecognized top-level keys" not in caplog.text
+
 
 # --- metric emitters ---------------------------------------------------------
 
 
 class TestMetricEmitters:
     def test_backend_acquire_metric_carries_the_warm_attribute(self, monkeypatch):
-        rec = MagicMock()
+        from opentelemetry.sdk.metrics import MeterProvider
+        from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+        from kiro_crew.metrics.recorder import MetricsRecorder
+
+        reader = InMemoryMetricReader()
+        rec = MetricsRecorder(MeterProvider(metric_readers=[reader]).get_meter("test"))
         monkeypatch.setattr(gw, "get_recorder", lambda: rec)
         gw._emit_backend_acquire_metric(12.5, warm=True)
-        assert rec.histogram.call_args.args[0] == "kirocrew.mcp.backend.acquire.duration"
-        assert rec.histogram.call_args.kwargs["attrs"] == {"warm": True}
+        points = [
+            (metric.name, dict(dp.attributes), dp.sum)
+            for rm in reader.get_metrics_data().resource_metrics
+            for sm in rm.scope_metrics
+            for metric in sm.metrics
+            for dp in metric.data.data_points
+        ]
+        assert points == [("kirocrew.mcp.backend.acquire.duration", {"warm": True}, 12.5)]
 
     def test_lazy_load_metrics_also_emit_the_acquire_histogram(self, monkeypatch):
         rec = MagicMock()
@@ -2420,12 +1481,16 @@ class TestMetricEmitters:
         assert "kirocrew.mcp.backend.acquire.duration" in names
         assert rec.counter.call_args.args[0] == "kirocrew.mcp.lazy_load.count"
 
-    def test_telemetry_failure_never_breaks_the_hot_path(self, monkeypatch):
-        monkeypatch.setattr(
-            gw, "get_recorder", MagicMock(side_effect=RuntimeError("recorder down"))
-        )
-        gw._emit_lazy_load_metrics(1.0, warm=False)  # must not raise
-        gw._emit_backend_acquire_metric(1.0, warm=True)
+    def test_telemetry_failure_never_breaks_the_hot_path(self, monkeypatch, caplog):
+        get_recorder = MagicMock(side_effect=RuntimeError("recorder down"))
+        monkeypatch.setattr(gw, "get_recorder", get_recorder)
+        with caplog.at_level("DEBUG"):
+            assert gw._emit_lazy_load_metrics(1.0, warm=False) is None
+            assert gw._emit_backend_acquire_metric(1.0, warm=True) is None
+        # lazy-load reads the recorder twice (its own emit, then backend.acquire).
+        assert get_recorder.call_count == 3
+        assert "lazy_load metric emit failed" in caplog.text
+        assert "backend.acquire metric emit failed" in caplog.text
 
 
 # --- register PID extraction / conn index -----------------------------------

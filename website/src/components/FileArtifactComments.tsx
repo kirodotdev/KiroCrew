@@ -316,13 +316,13 @@ export function useFileArtifactComments({
     // parent highlighter) but it IS a stable passage key for the draft slot.
     stageIframeSelection({ quote: sel.quote, prefix: sel.prefix, suffix: sel.suffix }, { text: sel.quote, x: sel.x, y: sel.y, start: sel.startOffset })
   }, [stageIframeSelection])
-  const addDoc = useCallback((text: string) => { if (slug) postMut.mutate({ text, scope: 'private' }) }, [slug, postMut])
-  const reply = useCallback((parentId: string, text: string) => { if (slug) replyMut.mutate({ parentId, text }) }, [slug, replyMut])
+  const addDoc = useCallback((text: string) => (slug ? postMut.mutateAsync({ text, scope: 'private' }).then(() => true, () => false) : Promise.resolve(false)), [slug, postMut])
+  const reply = useCallback((parentId: string, text: string) => (slug ? replyMut.mutateAsync({ parentId, text }).then(() => true, () => false) : Promise.resolve(false)), [slug, replyMut])
   const resolve = useCallback((id: string) => { if (slug) resolveMut.mutate(id) }, [slug, resolveMut])
   const markReview = useCallback((id: string) => { if (slug) markReviewMut.mutate(id) }, [slug, markReviewMut])
   const reopen = useCallback((id: string) => { if (slug) reopenMut.mutate(id) }, [slug, reopenMut])
   const remove = useCallback((id: string) => { if (slug) removeMut.mutate(id) }, [slug, removeMut])
-  const editComment = useCallback((id: string, text: string) => { if (slug) editMut.mutate({ id, text }) }, [slug, editMut])
+  const editComment = useCallback((id: string, text: string) => (slug ? editMut.mutateAsync({ id, text }).then(() => true, () => false) : Promise.resolve(false)), [slug, editMut])
 
   const overlay: ReactNode = slug ? (
     <InlineCommentOverlay

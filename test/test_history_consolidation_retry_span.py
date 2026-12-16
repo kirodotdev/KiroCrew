@@ -1,9 +1,6 @@
 """History consolidation's retry cap stays tied to the span it charges.
 
-Among the cases: a rotation that keeps a capped span's budget or releases it for new
-content, a rotation during the turn, foreign writers that rebuild the metadata line (a
-compaction, the dashboard slot save), an edited transcript earning a fresh budget, and a
-cap that does not outlive its span as the transcript grows. The shared helpers come from
+Covers rotations, foreign metadata rewrites and edits. Shared helpers are in
 ``history_consolidation_retry_helpers.py``.
 """
 
@@ -16,6 +13,7 @@ import pytest
 from history_consolidation_retry_helpers import (
     KEY,
     _make_consolidator,
+    _off_loop,
     _seed_log,
     _span,
     _total,
@@ -34,6 +32,7 @@ from kiro_crew.history import (
     ConversationLog,
     HistoryConsolidator,
 )
+from kiro_crew.testing.wait import finished
 
 # A row big enough that five of them exceed the rotation byte budget whatever it
 # is set to. Rotation on a handful of huge rows is driven by the byte-shrink loop,
@@ -65,18 +64,16 @@ def _dashboard_state(log: ConversationLog) -> DashboardState:
 class TestRotationDoesNotClearACappedBudget:
     """mark_consolidated is also the abandon path, and a rotation resets to 0.
 
-    When the offset is not applied the span stays unconsolidated, so the write
-    must not drop the accounting: clearing it there would hand the span a fresh
-    budget every time a rewrite raced the marker, and the cap would never hold.
-    Whether a LATER read still counts those attempts is a separate question,
-    answered by span identity (see TestRotationReleasesTheBudgetForNewContent) —
-    these tests pin the durable write.
+    An abandoned write must keep the accounting, or every raced rewrite would hand
+    the span a fresh budget. Later reads are covered by
+    TestRotationReleasesTheBudgetForNewContent.
     """
 
     @pytest.mark.asyncio
     async def test_a_generation_change_retains_the_capped_state(self, tmp_path):
         log = _seed_log(tmp_path)
-        with history_mod.allow_on_loop_persist():
+
+        def _write() -> None:
             log.update_metadata(
                 KEY,
                 {
@@ -88,6 +85,8 @@ class TestRotationDoesNotClearACappedBudget:
             # The caller's snapshot generation (2) does not match, so
             # mark_consolidated resets the offset to 0 instead of applying it.
             log.mark_consolidated(KEY, 3, 2)
+
+        await _off_loop(_write)
 
         meta = log.get_metadata(KEY)
         assert meta["last_consolidated"] == 0
@@ -101,7 +100,8 @@ class TestRotationDoesNotClearACappedBudget:
     async def test_an_offset_beyond_the_message_count_retains_the_capped_state(self, tmp_path):
         """The count fallback also resets to 0 without advancing the marker."""
         log = _seed_log(tmp_path)
-        with history_mod.allow_on_loop_persist():
+
+        def _write() -> None:
             log.update_metadata(
                 KEY,
                 {
@@ -111,6 +111,8 @@ class TestRotationDoesNotClearACappedBudget:
             )
             log.mark_consolidated(KEY, 999, 0)
 
+        await _off_loop(_write)
+
         assert log.get_metadata(KEY)["last_consolidated"] == 0
         assert log.consolidation_retry_state(KEY)[0] == _CONSOLIDATION_MAX_ATTEMPTS
 
@@ -118,7 +120,8 @@ class TestRotationDoesNotClearACappedBudget:
     async def test_an_applied_offset_still_releases_the_budget(self, tmp_path):
         """The success path is unchanged: a marked span drops its accounting."""
         log = _seed_log(tmp_path)
-        with history_mod.allow_on_loop_persist():
+
+        def _write() -> None:
             log.update_metadata(
                 KEY,
                 {
@@ -130,6 +133,8 @@ class TestRotationDoesNotClearACappedBudget:
                 },
             )
             log.mark_consolidated(KEY, 3, 0)
+
+        await _off_loop(_write)
 
         meta = log.get_metadata(KEY)
         assert meta["last_consolidated"] == 3
@@ -145,12 +150,8 @@ class TestRotationDoesNotClearACappedBudget:
 class TestRotationReleasesTheBudgetForNewContent:
     """The cap abandons ONE span, so it must not outlive that span.
 
-    A rotation archives the messages the failures were charged against and resets
-    the marker to 0. Carrying a capped count onto the retained tail would silence
-    consolidation for the session permanently — every message written afterwards
-    stays ineligible forever. The counter is therefore bound to the
-    ``(rotation_generation, last_consolidated)`` pair it was charged against: the
-    same span keeps its cap, a genuinely new one gets a fresh bounded budget.
+    The counter is bound to its ``(rotation_generation, last_consolidated)`` pair;
+    carrying a cap past a rotation would silence consolidation for the session.
     """
 
     @pytest.mark.asyncio
@@ -169,8 +170,8 @@ class TestRotationReleasesTheBudgetForNewContent:
     @pytest.mark.asyncio
     async def test_a_new_generation_gets_a_fresh_budget(self, tmp_path):
         log = _seed_log(tmp_path)
-        with history_mod.allow_on_loop_persist():
-            log.update_metadata(
+        await _off_loop(
+            lambda: log.update_metadata(
                 KEY,
                 {
                     "consolidation_attempts": _CONSOLIDATION_MAX_ATTEMPTS,
@@ -180,6 +181,7 @@ class TestRotationReleasesTheBudgetForNewContent:
                     "rotation_generation": 1,
                 },
             )
+        )
 
         assert log.consolidation_retry_state(KEY)[0] == 0, (
             "a capped count from an archived span disabled consolidation for "
@@ -191,8 +193,8 @@ class TestRotationReleasesTheBudgetForNewContent:
     async def test_the_same_span_stays_capped(self, tmp_path):
         """No free attempt while the span is unchanged."""
         log = _seed_log(tmp_path)
-        with history_mod.allow_on_loop_persist():
-            log.update_metadata(
+        await _off_loop(
+            lambda: log.update_metadata(
                 KEY,
                 {
                     "consolidation_attempts": _CONSOLIDATION_MAX_ATTEMPTS,
@@ -201,6 +203,7 @@ class TestRotationReleasesTheBudgetForNewContent:
                     "consolidation_attempts_offset": 0,
                 },
             )
+        )
 
         assert log.consolidation_retry_state(KEY)[0] == _CONSOLIDATION_MAX_ATTEMPTS
         assert (
@@ -211,8 +214,8 @@ class TestRotationReleasesTheBudgetForNewContent:
     async def test_a_fresh_budget_still_waits_out_the_backoff(self, tmp_path):
         """A new span is not a free immediate turn on a host that keeps failing."""
         log = _seed_log(tmp_path)
-        with history_mod.allow_on_loop_persist():
-            log.update_metadata(
+        await _off_loop(
+            lambda: log.update_metadata(
                 KEY,
                 {
                     "consolidation_attempts": _CONSOLIDATION_MAX_ATTEMPTS,
@@ -222,6 +225,7 @@ class TestRotationReleasesTheBudgetForNewContent:
                     "rotation_generation": 1,
                 },
             )
+        )
 
         assert log.consolidation_retry_state(KEY)[0] == 0
         assert _make_consolidator(log).retry_eligible(KEY) is False
@@ -230,8 +234,8 @@ class TestRotationReleasesTheBudgetForNewContent:
     async def test_unstamped_accounting_keeps_the_cap(self, tmp_path):
         """Unknown provenance must fail closed, not grant unbounded retries."""
         log = _seed_log(tmp_path)
-        with history_mod.allow_on_loop_persist():
-            log.update_metadata(
+        await _off_loop(
+            lambda: log.update_metadata(
                 KEY,
                 {
                     "consolidation_attempts": _CONSOLIDATION_MAX_ATTEMPTS,
@@ -239,20 +243,29 @@ class TestRotationReleasesTheBudgetForNewContent:
                     "rotation_generation": 7,
                 },
             )
+        )
 
         assert log.consolidation_retry_state(KEY)[0] == _CONSOLIDATION_MAX_ATTEMPTS
 
     @pytest.mark.asyncio
-    async def test_content_written_after_a_real_rotation_consolidates(self, tmp_path):
+    async def test_content_written_after_a_real_rotation_consolidates(self, tmp_path, monkeypatch):
         """End to end through the real rotation path, not a planted generation.
 
         The capped state is planted rather than accrued: when the abandon path's
         marker write SUCCEEDS it clears the accounting itself, so the state that
         survives a rotation is the one whose marker write was refused.
+
+        The rotation budgets are cut to a tenth (both are read from the facade at
+        rotation time), so the same rotation and the same pass loop run over a
+        tenth of the rows.
         """
+        max_bytes = _SESSION_MAX_BYTES // 10
+        monkeypatch.setattr(history_mod, "_SESSION_MAX_BYTES", max_bytes)
+        monkeypatch.setattr(history_mod, "_SESSION_KEEP_LINES", 20)
         log = _seed_log(tmp_path)
         c = _make_consolidator(log)
-        with history_mod.allow_on_loop_persist():
+
+        def _plant_and_rotate() -> None:
             log.update_metadata(
                 KEY,
                 {
@@ -271,13 +284,14 @@ class TestRotationReleasesTheBudgetForNewContent:
             # test_history_consolidation_bounds.py); it is their NUMBER that
             # overflows the session file and triggers rotation.
             row = "r" * (_CONSOLIDATION_PROMPT_BUDGET_CHARS // 2)
-            rows_to_rotate = (_SESSION_MAX_BYTES // len(row)) + 4
+            rows_to_rotate = (max_bytes // len(row)) + 4
             for i in range(rows_to_rotate):
                 log.append(KEY, "user", f"{i}:{row}")
+
+        await _off_loop(_plant_and_rotate)
         assert log.get_metadata(KEY)["rotation_generation"] >= 1, "no rotation fired"
 
-        with history_mod.allow_on_loop_persist():
-            log.update_metadata(KEY, {"consolidation_retry_at": 0.0})
+        await _off_loop(lambda: log.update_metadata(KEY, {"consolidation_retry_at": 0.0}))
         assert (
             c.retry_eligible(KEY) is True
         ), "a rotation left the session permanently unable to consolidate"
@@ -312,12 +326,8 @@ class TestRotationReleasesTheBudgetForNewContent:
 class TestARotationDuringTheTurnStampsTheAttemptedSpan:
     """The charge must describe what the turn attempted, not what it returns to.
 
-    The billed call is the whole point of the accounting, and the transcript is
-    live while it is in flight — a rotation can land between the pre-turn
-    snapshot and the failure charge. Re-reading the metadata line at charge time
-    stamps the counter with the NEW generation, so the counter claims to have
-    measured content no LLM has seen. At the cap that content is refused with its
-    own identity already on the stamp, and nothing later can release it.
+    A rotation can land mid-turn. Re-reading the metadata at charge time would stamp
+    the NEW generation, and at the cap that unseen content could never be released.
     """
 
     @staticmethod
@@ -325,11 +335,13 @@ class TestARotationDuringTheTurnStampsTheAttemptedSpan:
         """An LLM turn that rotates the transcript, then fails."""
 
         async def _turn(*_a, **_kw):
-            with history_mod.allow_on_loop_persist():
+            def _rotate() -> None:
                 # Blow the byte budget so the real _maybe_rotate archives the
                 # attempted messages and bumps the generation mid-turn.
                 for i in range(5):
                     log.append(KEY, "user", f"{i}" * _OVER_CAP_ROW_CHARS)
+
+            await _off_loop(_rotate)
             assert (
                 log.get_metadata(KEY)["rotation_generation"] >= 1
             ), "premise broken: no rotation fired during the turn"
@@ -398,7 +410,8 @@ class TestForeignWritersCannotEraseTheAccounting:
     async def test_a_compaction_preserves_the_retry_accounting(self, tmp_path):
         log = _seed_log(tmp_path)
         deadline = time.time() + 3600
-        with history_mod.allow_on_loop_persist():
+
+        def _write() -> None:
             log.update_metadata(
                 KEY,
                 {
@@ -410,6 +423,8 @@ class TestForeignWritersCannotEraseTheAccounting:
                 },
             )
             log.rewrite_session(KEY, log._read_messages(KEY)[-1:])
+
+        await _off_loop(_write)
 
         attempts, retry_at = log.consolidation_retry_state(KEY)
         assert attempts == 3, "a compaction reset the backoff and re-billed the span"
@@ -481,16 +496,11 @@ class TestForeignWritersCannotEraseTheAccounting:
 
 
 class TestAnEditedTranscriptEarnsAFreshBudget:
-    """An edit swaps in content no consolidation turn read, so it advances the
-    session's content identity — and that ONE counter carries both guarantees.
+    """An edit advances the session's content identity; a rebuild does not.
 
-    Preserving the accounting across a REBUILD is right; letting it (or a marker
-    written by a turn already in flight) apply to EDITED content is not. A
-    regenerate replaces the assistant tail with a reply the failing turns never
-    saw, and it lands at the same message count, the same marker and the same
-    extent — so nothing but the rotation generation distinguishes it, and without
-    the bump a capped span would strand brand-new content forever while an
-    in-flight attempt would mark it consolidated unread.
+    A regenerate keeps the count, marker and extent, so only the rotation generation
+    tells it apart; without the bump a cap would strand new content and an
+    in-flight turn would mark it consolidated unread.
     """
 
     def _plant_capped_slot(
@@ -608,11 +618,8 @@ class TestAnEditedTranscriptEarnsAFreshBudget:
         """The completion write of a turn that snapshotted the PRE-edit span must
         not mark the replacement tail consolidated.
 
-        The turn read the original reply, the user regenerated it, and only then
-        did the turn finish. Its offset still fits the file — the count, the
-        marker and the extent are all unchanged — so nothing but the advanced
-        generation stops ``mark_consolidated`` from marking a reply no LLM has
-        ever seen as already extracted.
+        The offset still fits the file, so only the advanced generation stops
+        ``mark_consolidated``.
         """
         log = self._plant_capped_slot(tmp_path, monkeypatch)
         key = "dashboard:chat1"
@@ -677,10 +684,10 @@ class TestTheCapDoesNotOutliveTheSpanItMeasured:
     session's history would never be consolidated again.
     """
 
-    def _plant_capped(self, log, count: int | None = None, retry_at: float = -1.0):
+    async def _plant_capped(self, log, count: int | None = None, retry_at: float = -1.0):
         """A span charged to the cap whose abandon-marker write did not land."""
-        with history_mod.allow_on_loop_persist():
-            log.update_metadata(
+        await _off_loop(
+            lambda: log.update_metadata(
                 KEY,
                 {
                     "consolidation_attempts": _CONSOLIDATION_MAX_ATTEMPTS,
@@ -692,6 +699,7 @@ class TestTheCapDoesNotOutliveTheSpanItMeasured:
                     "consolidation_attempts_count": (_total(log) if count is None else count),
                 },
             )
+        )
 
     @pytest.mark.asyncio
     async def test_a_charged_attempt_records_the_spans_extent(self, tmp_path):
@@ -715,8 +723,7 @@ class TestTheCapDoesNotOutliveTheSpanItMeasured:
         c = _make_consolidator(log)
 
         async def _append_then_fail(_prompt, *, memory_store: str = "", session_key: str = ""):
-            with history_mod.allow_on_loop_persist():
-                log.append(KEY, "user", "arrived mid-turn")
+            await _off_loop(lambda: log.append(KEY, "user", "arrived mid-turn"))
             return None
 
         with patch.object(c, "_call_llm", AsyncMock(side_effect=_append_then_fail)):
@@ -734,7 +741,7 @@ class TestTheCapDoesNotOutliveTheSpanItMeasured:
     async def test_a_capped_span_with_no_growth_stays_ineligible(self, tmp_path):
         """An unchanged failing span cannot burn forever."""
         log = _seed_log(tmp_path)
-        self._plant_capped(log)
+        await self._plant_capped(log)
 
         assert log.consolidation_retry_state(KEY, _total(log))[0] == (_CONSOLIDATION_MAX_ATTEMPTS)
         assert _eligible(_make_consolidator(log), log) is False
@@ -743,11 +750,10 @@ class TestTheCapDoesNotOutliveTheSpanItMeasured:
     async def test_transcript_growth_releases_the_cap(self, tmp_path):
         log = _seed_log(tmp_path)
         c = _make_consolidator(log)
-        self._plant_capped(log)
+        await self._plant_capped(log)
         assert _eligible(c, log) is False
 
-        with history_mod.allow_on_loop_persist():
-            log.append(KEY, "user", "arrived after the cap")
+        await _off_loop(lambda: log.append(KEY, "user", "arrived after the cap"))
 
         assert log.consolidation_retry_state(KEY, _total(log))[0] == 0, (
             "one failed abandon write refused every message the session will " "ever write again"
@@ -758,9 +764,8 @@ class TestTheCapDoesNotOutliveTheSpanItMeasured:
     async def test_growth_still_waits_out_the_armed_backoff(self, tmp_path):
         """A fresh budget is not a free immediate turn."""
         log = _seed_log(tmp_path)
-        self._plant_capped(log, retry_at=3600.0)
-        with history_mod.allow_on_loop_persist():
-            log.append(KEY, "user", "arrived after the cap")
+        await self._plant_capped(log, retry_at=3600.0)
+        await _off_loop(lambda: log.append(KEY, "user", "arrived after the cap"))
 
         assert log.consolidation_retry_state(KEY, _total(log))[0] == 0
         assert _eligible(_make_consolidator(log), log) is False
@@ -770,15 +775,16 @@ class TestTheCapDoesNotOutliveTheSpanItMeasured:
         """Growth buys ONE bounded budget, not an escape from the cap."""
         log = _seed_log(tmp_path)
         c = _make_consolidator(log)
-        self._plant_capped(log)
-        with history_mod.allow_on_loop_persist():
-            log.append(KEY, "user", "arrived after the cap")
+        await self._plant_capped(log)
+        await _off_loop(lambda: log.append(KEY, "user", "arrived after the cap"))
         assert _eligible(c, log) is True
 
-        with history_mod.allow_on_loop_persist():
+        def _rearm() -> None:
             for _ in range(_CONSOLIDATION_MAX_ATTEMPTS):
                 log.record_consolidation_failure(KEY, 900.0, 86400.0, _span(log))
                 log.update_metadata(KEY, {"consolidation_retry_at": time.time() - 1})
+
+        await _off_loop(_rearm)
 
         meta = log.get_metadata(KEY)
         assert meta["consolidation_attempts"] == _CONSOLIDATION_MAX_ATTEMPTS
@@ -792,7 +798,7 @@ class TestTheCapDoesNotOutliveTheSpanItMeasured:
     async def test_a_shrink_alone_does_not_release_the_cap(self, tmp_path):
         """Growth is `>`, not `!=` — a rewrite that only drops content adds none."""
         log = _seed_log(tmp_path)
-        self._plant_capped(log, count=99)
+        await self._plant_capped(log, count=99)
 
         assert log.consolidation_retry_state(KEY, _total(log))[0] == (_CONSOLIDATION_MAX_ATTEMPTS)
         assert _eligible(_make_consolidator(log), log) is False
@@ -802,7 +808,7 @@ class TestTheCapDoesNotOutliveTheSpanItMeasured:
         """It runs on the gateway loop; a full-file read there stalls everything."""
         log = _seed_log(tmp_path)
         c = _make_consolidator(log)
-        self._plant_capped(log)
+        await self._plant_capped(log)
         total = _total(log)
 
         reads: list[str] = []
@@ -829,21 +835,24 @@ class TestTheCapDoesNotOutliveTheSpanItMeasured:
         """
         log = _seed_log(tmp_path)
         c = _make_consolidator(log)
-        self._plant_capped(log)
+        await self._plant_capped(log)
 
         with patch.object(c, "_call_llm", AsyncMock(return_value={"history_entry": "x"})) as spy:
             c.consolidate_session(KEY)
-            # flake-ok: pre-existing unbounded gather of scheduled tasks, moved verbatim
-            await asyncio.gather(*list(c._tasks), return_exceptions=True)
+            await finished(
+                asyncio.gather(*list(c._tasks), return_exceptions=True),
+                "the scheduled consolidation tasks",
+            )
         assert spy.await_count == 0, "a capped span with no growth still fired a turn"
 
-        with history_mod.allow_on_loop_persist():
-            log.append(KEY, "user", "arrived after the cap")
+        await _off_loop(lambda: log.append(KEY, "user", "arrived after the cap"))
 
         with patch.object(c, "_call_llm", AsyncMock(return_value={"history_entry": "recovered"})):
             c.consolidate_session(KEY)
-            # flake-ok: pre-existing unbounded gather of scheduled tasks, moved verbatim
-            await asyncio.gather(*list(c._tasks), return_exceptions=True)
+            await finished(
+                asyncio.gather(*list(c._tasks), return_exceptions=True),
+                "the scheduled consolidation tasks",
+            )
 
         assert log.unconsolidated_count(KEY) == 0, (
             "one failed abandon write left the session permanently unable to "

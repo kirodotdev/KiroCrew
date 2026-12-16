@@ -1,173 +1,44 @@
 /**
- * Agent-driven UI automation on the gateway host: the Playwright CLI browser
- * install, token, engine, view and open-URL, and the computer-use opt-in
- * config.
+ * Agent-driven UI automation on the gateway host: the computer-use opt-in
+ * config. (The agent's browser has its own status and install routes, owned
+ * by the browser live harness; nothing here drives it.)
  */
 
-import { ApiError } from '../apiError'
 import type { ClientTransport } from './transport'
+import { TAB_ID } from '../tabId'
 
-/**
- * The Playwright CLI browser view, as reported by `GET /api/browser/view` and
- * returned again by `POST /api/browser/view/start`.
- *
- * The CLI serves its own dashboard over loopback HTTP (`show --port`), which
- * already carries the session grid, live screencast, tab bar and full remote
- * mouse/keyboard input — so the dashboard's Browser panel frames that URL rather
- * than assembling a picture from pushed screenshot frames.
- *
- * Three states, and the UI must be able to tell them apart:
- *   • `running`     — `url` and `port` are set; frame it.
- *   • `stopped`     — installed but no view server up; a start is worth offering.
- *   • `unavailable` — it cannot run here at all (CLI not installed, unsupported
- *                     host). `reason` says why, in words meant for a human.
- *
- * `reason` is server-authored prose, so it is rendered VERBATIM and never
- * translated: inventing a catalog key for it would either drop the detail or
- * assert a cause the server did not report. A null `reason` is the caller's cue
- * to fall back to its own generic (translated) copy.
- */
-export interface BrowserInstallData {
-  installed: boolean
-  cli_path: string | null
-  cli_version: string | null
-  node_ok: boolean
-  node_version: string | null
-  browser_ok: boolean
-  installing: boolean
-  last_error: string | null
-  token: boolean
-  /** Per-engine download state, keyed by engine name (chromium/firefox/webkit).
-   *  Optional so an older gateway that predates it degrades to "unknown" rather
-   *  than rendering every engine as missing. */
-  browsers?: Record<string, boolean>
-  /** The OS-appropriate standalone installer command, composed by the gateway
-   *  because only it knows which OS it runs on. Offered when Node blocks the
-   *  in-app install. Optional so an older gateway simply shows nothing extra
-   *  rather than rendering `undefined`. */
-  standalone_install?: string
-  /** The gateway's current or most recent install operation. `null` means no
-   *  install has run since the gateway started; absent means the gateway
-   *  predates job reporting, so the panel falls back to `installing` alone and
-   *  cannot say which operation is running. */
-  install_job?: BrowserInstallJob | null
-  /** Per-engine detection with an explicit `unknown`, which the `browsers`
-   *  booleans cannot express. Optional for the same older-gateway reason. */
-  browser_status?: Partial<Record<BrowserEngine, BrowserEngineStatus>>
-}
-
-/** Engines the managed install can download. */
-export type BrowserEngine = 'chromium' | 'firefox' | 'webkit'
-
-/** Passive filesystem detection only: `downloaded` is not a launch check. */
-export type BrowserEngineStatus = 'downloaded' | 'missing' | 'unknown'
-
-/**
- * One gateway-owned install operation. Identity, target, stage and outcome all
- * come from the server, so a refreshed page or a second tab attributes progress
- * the same way the tab that pressed the button does.
- */
-export interface BrowserInstallJob {
-  id: string
-  kind: 'cli_setup' | 'engine_download'
-  /** Set for `engine_download`; `null` for `cli_setup`. */
-  engine: BrowserEngine | null
-  status: 'running' | 'succeeded' | 'failed' | 'interrupted'
-  stage: 'preparing' | 'installing_cli' | 'downloading_browser' | 'installing_skills' | 'finishing'
-  started_at: string
-  updated_at: string
-  finished_at: string | null
-  /** Server-computed at response time; the panel ticks it forward locally. */
-  elapsed_s: number
-  error_code: 'step_failed' | 'timeout' | 'exception' | 'interrupted' | null
-  /** Redacted, then truncated, by the gateway. */
-  error_detail: string | null
-}
-
-/**
- * The active job carried by a `409 install_already_running` refusal, or `null`
- * for any other rejection.
- *
- * The refusal is still thrown, so a caller keeps its error path; this reads the
- * body `j()` already kept on the `ApiError` instead of discarding it. Validated
- * field by field because the body is whatever answered the request: an older
- * gateway's 409 carries no job at all, and a proxy's carries HTML.
- */
-export function browserInstallConflictJob(err: unknown): BrowserInstallJob | null {
-  if (!(err instanceof ApiError) || err.status !== 409) return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(err.body)
-  } catch {
-    return null
-  }
-  if (!parsed || typeof parsed !== 'object') return null
-  const job = (parsed as { install_job?: unknown }).install_job
-  if (!job || typeof job !== 'object') return null
-  const { id, kind, status, stage } = job as Record<string, unknown>
-  if (typeof id !== 'string' || typeof status !== 'string' || typeof stage !== 'string') return null
-  if (kind !== 'cli_setup' && kind !== 'engine_download') return null
-  return job as BrowserInstallJob
-}
-
-export interface BrowserViewData {
-  status: 'running' | 'stopped' | 'unavailable'
-  url: string | null
-  port: number | null
-  reason: string | null
-  /** Dashboard-origin relay path (`/browser-view/<token>/`) to FRAME the view
-   * through — same origin as the dashboard, so it works over an SSH forward or
-   * tunnel with no second port. The embedded per-instance capability token is
-   * the relay's auth (the panel frames it in an opaque-origin sandbox that
-   * sends no cookies). Null unless running; absent entirely from an older
-   * gateway, in which case the panel falls back to framing the absolute
-   * loopback `url`. */
-  path?: string | null
-}
-
-/** Answer of POST /api/browser/open: the Browser panel's address bar on the
- * non-native transport, where the gateway host's Playwright CLI browser is the
- * only thing that can render an external site.
- *
- * A launch that FAILED is a 200 with `ok: false`, exactly as a failed view start
- * comes back as a `stopped` status: `error` is the CLI's own text (a Chromium
- * sandbox refusal, a missing browser build), rendered verbatim so the panel
- * explains the cause instead of showing a blank frame. `view` is the post-attempt
- * status of the `show` dashboard, so the panel can frame it without a second
- * read. `session` is the CLI session name (`panel-<8hex>`), one per chat slot. */
-export interface BrowserOpenData {
-  ok: boolean
-  /** The CLI session this chat slot's browser lives in (`panel-<8hex>`), shown
-   * in the view's header so the human can tell it from the other sessions in
-   * the framed dashboard's sidebar. */
-  session: string
-  error: string | null
-  /** Whether the framed `show` dashboard attached its viewport to the session.
-   * `false` means the page is open but the reader is looking at the frame's
-   * session grid and has to pick `session` in its sidebar; the panel says so
-   * only in that case. */
-  attached: boolean
-  view: BrowserViewData
+/** The app macOS holds responsible for the grants: a kind and a display name.
+ * `kind` is one of `unknown`, `self`, `this_app`, `program`, `terminal` and
+ * `other_app`; `self` names no holder (macOS answers it for a background service
+ * and after the starting app quit alike), and its `name` is the app to reopen. */
+export interface ComputerUseResponsibleApp {
+  kind: string
+  name: string
 }
 
 /** ADVISORY macOS permission rows. Never a gate — macOS attributes a TCC grant
- * to the responsible parent process, so `missing` can coexist with a working
- * capture, and `unknown` means the probe could not be run. */
+ * to the process it holds responsible, so `missing` can coexist with a working
+ * capture, and `unknown` means the probe could not be run. The payload's
+ * `responsible_hint` is always empty and is not read. */
 export interface ComputerUsePermissions {
   accessibility: string
   screen_recording: string
-  responsible_hint: string
+  responsible: ComputerUseResponsibleApp
 }
 
 /** Computer-use config as returned by GET /api/computer-use/config.
  *
  * `enabled` comes from the keystone `computer_use.json`, not `config.json`; the
- * numeric fields are the config.json budgets. There is deliberately no
- * `read_only`/governance-lock field — computer use is one operator opt-in with no
- * `computer_use*` governance scope, so nothing can forbid it and there is nothing to
- * grey out. An unsupported platform is the separate `supported: false` branch. */
+ * numeric fields are the config.json budgets. Computer use has no governance scope,
+ * so an oss build never locks it; an LTS build ignores the local opt-in and
+ * says so with `locked_by_policy`. An unsupported platform is the separate
+ * `supported: false` branch. */
 export interface ComputerUseConfigData {
   enabled: boolean
+  /** True when this build ignores the local opt-in (LTS); the enable is greyed out. */
+  locked_by_policy?: boolean
+  /** True when no policy term can lift that lock (LTS, no enterprise term). */
+  locked_by_edition?: boolean
   supported: boolean
   platform: string
   reason: string
@@ -177,10 +48,16 @@ export interface ComputerUseConfigData {
   attach_screenshot: boolean
   screenshot_max_px: number
   screenshot_jpeg_quality: number
-  /** Draw a visible cursor gliding to each real-pointer target. macOS only. */
+  /** Draw a visible cursor gliding to each real-pointer target. macOS and Windows. */
   cursor_motion: boolean
-  /** False off macOS, where there is no overlay to draw — the row is hidden. */
+  /** The owner's live view of the window the agent drives (`computer_use.live`). */
+  live: ComputerUseLiveSetting
+  /** False off macOS and Windows, where there is no overlay to draw: the row is hidden. */
   cursor_motion_supported: boolean
+  /** Keep the screen awake while Computer Use acts. Owner-only, default off. */
+  keep_screen_awake: boolean
+  /** True when a policy pins `capabilities.keep_screen_awake` off: the toggle is locked. */
+  keep_screen_awake_locked_by_policy?: boolean
   allowed_apps: string[]
   extra_denied_apps: string[]
   /** Non-empty ONLY when the keystone's policy could not be parsed. The two lists
@@ -199,6 +76,14 @@ export interface ComputerUseConfigData {
   agent_spec_rewritten?: boolean
 }
 
+/** `computer_use.live`: a display preference in `config.json`, never an enable. */
+export interface ComputerUseLiveSetting {
+  enabled: boolean
+  /** Frames a second at most; one of `max_fps_choices`. */
+  max_fps: number
+  max_fps_choices: number[]
+}
+
 /** Writable computer-use fields sent to PUT /api/computer-use/config. */
 export interface ComputerUseConfigSave {
   enabled: boolean
@@ -209,32 +94,199 @@ export interface ComputerUseConfigSave {
   screenshot_max_px: number
   screenshot_jpeg_quality: number
   cursor_motion: boolean
+  /** Merged key by key into `computer_use.live`, so either field may be sent alone. */
+  live: Partial<Pick<ComputerUseLiveSetting, 'enabled' | 'max_fps'>>
+  keep_screen_awake: boolean
+  /** Keystone leaf: the desktop agent may send screenshots. Only `true` turns it on. */
+  desktop_agent_screenshots: boolean
   allowed_apps: string[]
   extra_denied_apps: string[]
 }
 
-export function createBrowserAndComputerUseEndpoints({ get, post, put, j }: ClientTransport) {
+/** What the desktop agent's run is doing (`State.run`). `reason` says why it
+ *  last stopped or paused: the person, their own input to the target app, Computer
+ *  Use turning off, or the turn ending. `target_app` names the app of the last
+ *  mutating step. */
+export interface DesktopAgentRun {
+  state: 'idle' | 'running' | 'paused' | 'stopped'
+  reason: '' | 'person' | 'takeover' | 'computer_use_off' | 'done'
+  target_app: string
+}
+
+/** `GET /api/computer-use/desktop-agent`, and the `data` of each `desktop_agent_state` frame. */
+export interface DesktopAgentState {
+  available: boolean
+  /** Why `available` is false: `not_macos` or `computer_use_off`; empty otherwise. */
+  reason: string
+  screenshots: boolean
+  speak_replies: boolean
+  /** The current desktop chat, empty when there is none yet. */
+  slot: string
+  session_key: string
+  run: DesktopAgentRun
+}
+
+/** The answer to `POST /api/computer-use/desktop-agent/ask`: the slot the panel
+ *  sends to, or the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
+ *  `desktop_agent_stopped`). */
+export type DesktopAgentAskResult =
+  | { ok: true; slot: string; session_key: string }
+  | { ok: false; error: string }
+
+/** The answer to a live view visibility post. `session_key` is the gateway's own
+ *  spelling of the session, which every live frame and state event carries. */
+export interface ComputerUseLiveVisibility {
+  ok: true
+  session_key: string
+  visible: boolean
+  /** Seconds between the visible posts that keep the stream running. */
+  heartbeat_s: number
+}
+
+/** A refused visibility post (403 or 404) and the gateway's `code`, '' when unreadable. */
+export interface ComputerUseLiveRefusal {
+  ok: false
+  code: string
+}
+
+/** Wire states of the setup document, as `GET /api/computer-use/setup` names them.
+ *  The handler maps anything outside this list to `error`. */
+export type ComputerUseSetupState =
+  | 'disabled'
+  | 'not_configured'
+  | 'installing'
+  | 'install_failed'
+  | 'validating'
+  | 'ready'
+  | 'temporarily_unavailable'
+  | 'unsupported'
+  | 'error'
+
+/** Actions `POST /api/computer-use/setup` accepts. None of them turns the feature
+ *  on: that stays the keystone enable behind `PUT /api/computer-use/config`. The
+ *  private desktop's Start and Stop write only its own keystone key. */
+export type ComputerUseSetupAction =
+  | 'install'
+  | 'verify'
+  | 'restart_driver'
+  | 'reset'
+  | 'use_builtin_driver'
+  | 'start_private_desktop'
+  | 'stop_private_desktop'
+
+/** The private desktop of a Linux gateway with no desktop session, as the setup
+ *  document's `private_desktop` block carries it. `state` is `off` while its
+ *  keystone key is off, else what its owner is doing. */
+export interface ComputerUsePrivateDesktop {
+  /** Start is offered: no desktop session was found and the host allows a start. */
+  offered: boolean
+  state: 'off' | 'unavailable' | 'idle' | 'starting' | 'running' | 'failed' | 'latched' | 'stuck'
+  /** `:<n>` and `<w>x<h>` while it runs, else empty. */
+  display: string
+  size: string
+  /** Programs it still needs, and the line that installs them. */
+  missing: string[]
+  install_hint: string
+  /** Apps open on it while it runs. */
+  apps: number
+  reason: string
+  /** The restart the host check's refusal waits on: the gateway's (an agent process
+   *  that started while the agent sandbox was off still runs, or its folder was
+   *  removed while it ran), or none. */
+  restart: '' | 'gateway'
+}
+
+export interface ComputerUseSetupStep {
+  id: 'install' | 'session' | 'verify' | 'ready'
+  status: 'done' | 'current' | 'pending' | 'failed' | 'not_applicable'
+}
+
+/** Why macOS refused the session: nobody at the login window, another user at
+ *  the Mac, or a process outside the Mac's desktop session. */
+export type ComputerUseSessionCause = 'nobody_signed_in' | 'other_user_at_console' | 'outside_window_server'
+
+/** The setup document. Every key is always present (the handler fills absent
+ *  ones), so the UI never guards a missing branch. It carries no macOS grant
+ *  readings: those are `ComputerUseConfigData.permissions`, probed out of process. */
+export interface ComputerUseSetupDoc {
+  state: ComputerUseSetupState
+  platform: 'macos' | 'windows' | 'linux' | 'unknown'
+  driver: { kind: 'upstream' | 'native' | 'none'; version: string; installed: boolean; healthy: boolean }
+  /** `cause` says why a session was refused, from a closed set ("" otherwise). */
+  session: { kind: 'x11' | 'wayland' | 'windows_interactive' | 'session0' | 'aqua' | 'none'; detail: string; cause: ComputerUseSessionCause | '' }
+  capabilities: {
+    observe_tree: boolean
+    screenshot: boolean
+    background_input: boolean
+    foreground_input: boolean
+    window_capture: boolean
+  }
+  /** Plain sentences from the backend, shown as they are. */
+  limitations: string[]
+  steps: ComputerUseSetupStep[]
+  /** One plain sentence saying what the user should do next, or empty. */
+  user_action: string
+  progress: { last_step: string }
+  /** What is wrong now (failure states only); null otherwise. Failure reasons
+   *  never travel in `limitations`, which holds standing platform limits. */
+  problem?: { code: string; message: string; recoverable: boolean } | null
+  /** How the system stopped the upstream driver at launch ("" when it did not). */
+  blocked?: string
+  /** Present only on a Linux gateway where the private desktop applies. */
+  private_desktop?: ComputerUsePrivateDesktop
+}
+
+export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: ClientTransport) {
   const hostAutomation = {
-    // Playwright CLI browser view. GET reports; POST /start is idempotent and
-    // returns the SAME shape, so a start needs no follow-up read.
-    getBrowserInstall: () => get('/api/browser/install').then(j) as Promise<BrowserInstallData>,
-    setBrowserToken: (token: string) => put('/api/browser/token', { token }).then(j) as Promise<{ok: boolean; token: boolean}>,
-    // Both reject a busy slot with 409 `install_already_running`; the active job
-    // rides on that rejection and `browserInstallConflictJob` reads it back.
-    installBrowserCli: () => post('/api/browser/install', {}).then(j) as Promise<BrowserInstallData>,
-    installBrowserEngine: (engine: BrowserEngine) => post('/api/browser/engine', { engine }).then(j) as Promise<BrowserInstallData>,
-    getBrowserView: () => get('/api/browser/view').then(j) as Promise<BrowserViewData>,
-    startBrowserView: () => post('/api/browser/view/start', {}).then(j) as Promise<BrowserViewData>,
-    // The address bar's launcher: opens an owner-typed URL in the gateway host's
-    // Playwright CLI browser (starting the view first) and returns the view status
-    // alongside the verdict, so a success frames the view with no follow-up read.
-    openInBrowser: (url: string, sessionKey: string) =>
-      post('/api/browser/open', { url, session_key: sessionKey }).then(j) as Promise<BrowserOpenData>,
     // Computer use (desktop automation). The PUT returns the refreshed snapshot so
     // the panel re-renders from server truth rather than its optimistic guess.
     getComputerUseConfig: () => get('/api/computer-use/config').then(j) as Promise<ComputerUseConfigData>,
     saveComputerUseConfig: (body: Partial<ComputerUseConfigSave>) =>
       put('/api/computer-use/config', body).then(j) as Promise<ComputerUseConfigData>,
+    // The setup document. Each POST runs one step and answers with the document
+    // that step left behind, so the dialog renders from server truth.
+    getComputerUseSetup: () => get('/api/computer-use/setup').then(j) as Promise<ComputerUseSetupDoc>,
+    runComputerUseSetupAction: (action: ComputerUseSetupAction) =>
+      post('/api/computer-use/setup', { action }).then(j) as Promise<ComputerUseSetupDoc>,
+    // The owner's live view, posted under this tab's own id so one tab closing leaves
+    // another watching. A refusal (403: the view or Computer Use is off, or the caller
+    // is not the owner; 404: no such session) comes back with its code, not as an
+    // error, because the panel keeps showing the relayed screenshots then.
+    computerUseLiveVisibility: async (sessionKey: string, visible: boolean): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> => {
+      const r = await post('/api/computer-use/live/visibility', { session_key: sessionKey, visible, client: TAB_ID })
+      if (r.status === 403 || r.status === 404) {
+        const body: unknown = await r.json().catch(() => null)
+        const code = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined
+        return { ok: false, code: typeof code === 'string' ? code : '' }
+      }
+      return await j(r) as ComputerUseLiveVisibility
+    },
+    /** The panel painted frame `seq` of `stream`; the gateway sends the next one after this. */
+    computerUseLiveAck: (sessionKey: string, stream: string, seq: number) =>
+      post('/api/computer-use/live/ack', { session_key: sessionKey, stream, seq }).then(j) as Promise<{ ok: boolean; acked: boolean }>,
+    // The desktop agent (owner only, macOS only). `ask` readies the desktop chat
+    // and answers its slot; the panel then sends the words through the chat
+    // send every composer uses. Its 409 is an answer, not a failure.
+    getDesktopAgentState: () => get('/api/computer-use/desktop-agent').then(j) as Promise<DesktopAgentState>,
+    summonDesktopAgent: () =>
+      post('/api/computer-use/desktop-agent/summon', {}).then(j) as Promise<{ front_app: { name: string; bundle_id: string } | null }>,
+    askDesktopAgent: async (fresh: boolean): Promise<DesktopAgentAskResult> => {
+      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true })
+      if (r.status === 409) {
+        const body: unknown = await r.json().catch(() => null)
+        const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined
+        return { ok: false, error: typeof error === 'string' ? error : '' }
+      }
+      const data = await j(r) as { slot?: unknown; session_key?: unknown }
+      const slot = typeof data?.slot === 'string' ? data.slot : ''
+      return slot ? { ok: true, slot, session_key: typeof data.session_key === 'string' ? data.session_key : '' } : { ok: false, error: '' }
+    },
+    stopDesktopAgent: () => post('/api/computer-use/desktop-agent/stop', {}).then(j) as Promise<DesktopAgentState>,
+    pauseDesktopAgent: () => post('/api/computer-use/desktop-agent/pause', {}).then(j) as Promise<DesktopAgentState>,
+    resumeDesktopAgent: () => post('/api/computer-use/desktop-agent/resume', {}).then(j) as Promise<DesktopAgentState>,
+    /** Tell the gateway the person just pressed a key or the pointer in the panel, so
+     *  the run does not read that input as a takeover of the app it drives. */
+    noteDesktopAgentPanelInput: () => post('/api/computer-use/desktop-agent/panel-input', {}).then(j) as Promise<{ ok: true }>,
   }
 
   return { hostAutomation }

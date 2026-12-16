@@ -13,7 +13,7 @@
  *    thinking dedup, a permission arriving for an already-rejected tool,
  *    the steer break and the tail reconcile fallback,
  *  - the approval / permission reducers (`removeByApprovalId`,
- *    `resolveByApprovalId` cross-slot lookup, `clearPendingPermissions`),
+ *    `resolveApprovalRow` cross-slot lookup, `clearPendingPermissions`),
  *  - the per-slot activity seeding read from real localStorage,
  *  - and the thunks whose bodies were never entered: `resumeFromHistory`,
  *    `deleteHistorySession`, `loadOlderMessages`, the delete-navigates-to-a-peer
@@ -44,7 +44,7 @@ import chatReducer, {
   removeQueuedMessage,
   cancelQueuedMessage,
   replaceMessages,
-  resolveByApprovalId,
+  resolveApprovalRow,
   resumeFromHistory,
   selectSubagentActivityCount,
   setActiveSlot,
@@ -71,7 +71,9 @@ import { SPAWN_LAUNCH_MARKER } from '../pages/chat/types'
 import { ASK_ANSWERED_HEADER, ASK_QUESTION_SERVER, MAX_TOOL_RESULT_CHARS } from '../utils/askQuestionTool'
 import type { ChatMessage, ChatSlot } from '../types'
 import type { RootState } from '../store'
+import { reduceResume } from './resumeLanded'
 import { __resetErrorJournalForTests, recordError } from '../utils/errorReport'
+import { addStashEntry, loadPromptStash, makeStashEntry } from '../utils/promptStash'
 
 const apiMock = vi.hoisted(() => ({
   chatSlotDetail: vi.fn(),
@@ -1106,9 +1108,9 @@ describe('chatSlice active-slot frame branches', () => {
       slot: 'A', tool: 'bash', kind: 'shell', purpose: '', input_preview: 'rm -rf', tool_call_id: 'tc-9',
     }))
     store.dispatch(replaceMessages([
-      msg({ role: 'permission', content: 'first ask', meta: { approval_id: 'ap-1', tool_call_id: 'tc-9' } }),
+      msg({ role: 'permission', content: 'first ask', meta: { approval_id: 'ap-1', tool_call_id: 'tc-9', mid: 'm-1' } }),
     ]))
-    store.dispatch(resolveByApprovalId({ slot: 'A', id: 'ap-1', decision: 'rejected' }))
+    store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-1', slot: 'A', mid: 'm-1' }, decision: 'rejected' }))
     // A re-broadcast of the same tool's permission must not reopen the bar.
     store.dispatch(sseChatMessage({
       slot: 'A', role: 'permission', content: 'second ask',
@@ -1320,19 +1322,11 @@ describe('chatSlice approval and permission reducers', () => {
     }))
     store.dispatch(hydrateSlotMessages({
       slot: 'B',
-      messages: [msg({ role: 'permission', content: 'run?', meta: { approval_id: 'ap-5', tool_call_id: 'tc-5' } })],
+      messages: [msg({ role: 'permission', content: 'run?', meta: { approval_id: 'ap-5', tool_call_id: 'tc-5', mid: 'm-5' } })],
     }))
-    store.dispatch(resolveByApprovalId({ id: 'ap-5', slot: 'B', decision: 'rejected' }))
+    store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-5', slot: 'B', mid: 'm-5' }, decision: 'rejected' }))
     expect(chat(store).slotMessages.B[0].meta?.resolved).toBe('rejected')
     expect(chat(store).slotActivity.B.toolLog[0].rejected).toBe(true)
-  })
-
-  it('defaults an unspecified decision to approved', () => {
-    const store = makeStore()
-    store.dispatch(setActiveSlot('A'))
-    store.dispatch(replaceMessages([msg({ role: 'permission', content: 'run?', meta: { approval_id: 'ap-1' } })]))
-    store.dispatch(resolveByApprovalId({ slot: 'A', id: 'ap-1' }))
-    expect(chat(store).messages[0].meta?.resolved).toBe('approved')
   })
 
   it('rejects every unanswered approval and unfinished tool when the turn is stopped', () => {
@@ -1608,7 +1602,7 @@ describe('chatSlice thunks', () => {
 
   it('removes a deleted session from the history list', async () => {
     apiMock.sessions.mockResolvedValue({ sessions: [{ key: 'h1' }, { key: 'h2' }], has_more: false })
-    apiMock.deleteSession.mockResolvedValue({})
+    apiMock.deleteSession.mockResolvedValue({ ok: true })
     const store = makeStore()
     await store.dispatch(fetchHistory(false))
     expect(chat(store).history).toHaveLength(2)
@@ -1629,11 +1623,13 @@ describe('chatSlice thunks', () => {
       status: 409,
       body: JSON.stringify({ ok: false, error: 'owned by nobody', code: 'cron_ownership_unknown' }),
     }))
+    expect(addStashEntry('h1', makeStashEntry('keep refused draft', []))).toBe(true)
     const store = makeStore()
     await store.dispatch(fetchHistory(false))
     await store.dispatch(deleteHistorySession('h1'))
     expect(chat(store).history.map(h => h.key)).toEqual(['h1', 'h2'])
     expect(chat(store).undeletableHistory).toEqual({ key: 'h1', title: 'Nightly digest', code: 'cron_ownership_unknown' })
+    expect(loadPromptStash('h1').map(entry => entry.text)).toEqual(['keep refused draft'])
     store.dispatch(clearUndeletableHistory())
     expect(chat(store).undeletableHistory).toBeNull()
   })
@@ -1677,7 +1673,7 @@ describe('chatSlice thunks', () => {
     await store.dispatch(fetchHistory(false))
     await store.dispatch(deleteHistorySession('h1'))
     expect(chat(store).undeletableHistory).toEqual({ key: 'h1', title: '', code: '' })
-    apiMock.deleteSession.mockResolvedValueOnce({})
+    apiMock.deleteSession.mockResolvedValueOnce({ ok: true })
     await store.dispatch(deleteHistorySession('h1'))
     expect(chat(store).undeletableHistory).toBeNull()
     expect(chat(store).history).toEqual([])
@@ -1691,6 +1687,8 @@ describe('chatSlice thunks', () => {
     const store = makeStore()
     await store.dispatch(clearHistorySessions())
     expect(chat(store).undeletableHistory).toBeNull()
+    // The clear is scoped to the rows the user_only listing shows.
+    expect(apiMock.clearSessions).toHaveBeenCalledWith(true)
   })
 
   it('names the rows a 200 Delete all left behind and counts the failed ones', async () => {
@@ -1747,14 +1745,14 @@ describe('chatSlice thunks', () => {
     let s = chatReducer(initial, setActiveSlot('A'))
     // Arm the cursor the way a resume does: one resident message out of ten, so
     // nine remain above it. Each page then carries the next cursor itself.
-    s = chatReducer(s, lifecycle('chat/resumeFromHistory/fulfilled', 'A', {
+    s = reduceResume(chatReducer, s, {
       ok: true,
       key: 'A',
       nextBefore: 9,
       messages: [msg({ role: 'user', content: 'newest', ts: '9' })],
       hasMore: true,
       total: 10,
-    }))
+    }, 'req-1', { key: 'A', title: 'A' })
     expect(s.slotOldestIndex).toBe(9)
     s = chatReducer(s, lifecycle('chat/loadOlder/pending', 'A', undefined))
     expect(s.loadingOlder).toBe(true)
@@ -1898,6 +1896,30 @@ describe('chatSlice thunks', () => {
     expect(created?.color_index).toBe(4)
     expect(created?.project).toBe('/tmp/worktree')
     expect(chat(store).activeSlot).toBe('fresh')
+  })
+
+  it('keeps the new session uncoloured when the caller may not set a colour', async () => {
+    const refusal = Object.assign(new Error('owner authorization required'), {
+      status: 403,
+      body: JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }),
+    })
+    apiMock.createChatSlot.mockResolvedValue({ key: 'fresh' })
+    apiMock.setSlotColor.mockRejectedValueOnce(refusal)
+    const store = makeStore()
+    const result = await store.dispatch(createSlot({ color_index: 4 }))
+    expect(result.meta.requestStatus).toBe('fulfilled')
+    expect(apiMock.deleteChatSlot).not.toHaveBeenCalled()
+    const created = store.getState().dashboard.slots.find(sl => sl.key === 'fresh')
+    expect(created?.color_index).toBeNull()
+  })
+
+  it('still removes the new session when the carried colour fails for another reason', async () => {
+    apiMock.createChatSlot.mockResolvedValue({ key: 'fresh' })
+    apiMock.setSlotColor.mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500, body: '{}' }))
+    const store = makeStore()
+    const result = await store.dispatch(createSlot({ color_index: 4 }))
+    expect(result.meta.requestStatus).toBe('rejected')
+    expect(apiMock.deleteChatSlot).toHaveBeenCalledWith('fresh', undefined)
   })
 
   it('clears the active view when a delete resolves for the slot still on screen', () => {

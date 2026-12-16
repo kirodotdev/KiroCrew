@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import { useIsMobile } from '../hooks/useIsMobile'
@@ -8,9 +8,11 @@ import { PageHeader, StatCard, Card, CardTitle, EmptyState } from '../components
 import InfoTip from '../components/InfoTip'
 import NotificationFeed from '../components/notifications/NotificationFeed'
 import NotificationDetailPanel from '../components/notifications/NotificationDetailPanel'
+import { useFeedFocusOnDetailClose } from '../components/notifications/feedFocus'
 import type { Notification } from '../types'
 
 import { i18nT } from '../i18n/t'
+import { fmtNumber } from '../i18n/format'
 
 /** Deep-link query param naming one notification by its `ts` store id:
  *  `/notifications?note=<ts>`. External pushers (e.g. an ntfy bridge relaying
@@ -18,6 +20,12 @@ import { i18nT } from '../i18n/t'
  *  is part of the page's public contract — documented in
  *  docs/system-specs/modules/app-notifications.md. */
 export const NOTE_DEEP_LINK_PARAM = 'note'
+
+/** Deep-link query param naming a notification by its `key` instead:
+ *  `/notifications?note_key=<key>` opens the note with that key. For an
+ *  in-app link to a note whose `ts` the linking page cannot know, such as the
+ *  `config-syntax-error` note a refused save points at. */
+export const NOTE_KEY_DEEP_LINK_PARAM = 'note_key'
 
 /**
  * Full Notifications page (route /notifications). Page chrome + master/detail
@@ -28,6 +36,7 @@ export const NOTE_DEEP_LINK_PARAM = 'note'
 export default function NotificationsPage() {
   const dispatch = useAppDispatch()
   const items = useAppSelector(s => s.notifications.items)
+  const feedLoaded = useAppSelector(s => s.notifications.loaded === true)
   const [selectedTs, setSelectedTs] = useState<string | null>(null)
   const [searchParams, setSearchParams] = useSearchParams()
   // Deep-link id captured off the URL, held here until the feed can resolve
@@ -35,6 +44,11 @@ export default function NotificationsPage() {
   // over WS), so the id must survive past first render instead of being
   // resolved against a possibly-empty list.
   const [pendingNoteTs, setPendingNoteTs] = useState<string | null>(null)
+  const [pendingNoteKey, setPendingNoteKey] = useState<string | null>(null)
+  // A link by key that the loaded feed has no note for says so, instead of an
+  // unexplained empty page. It goes once the note arrives or any note is picked.
+  const keyedNoteMissing = pendingNoteKey !== null && feedLoaded
+    && !items.some(i => i.key === pendingNoteKey)
   const isMobile = useIsMobile()
 
   // Mobile shares ONE page-level scroll container between feed and detail
@@ -64,6 +78,37 @@ export default function NotificationsPage() {
   // detail automatically (no separate selection bookkeeping needed).
   const selected = items.find(n => n.ts === selectedTs) || null
 
+  // Mobile swaps the feed for the detail in place, so the control that had
+  // focus (the row, or Back) is hidden or unmounted and focus falls to
+  // <body>. Move it into the detail (its Back button) when one opens, and back
+  // to the opened row's open control when the feed returns. preventScroll:
+  // the scroll effect above already put each view where it belongs.
+  const backRef = useRef<HTMLButtonElement>(null)
+  const feedRef = useRef<HTMLDivElement>(null)
+  const openedTs = useRef<string | null>(null)
+  const shownDetailTs = isMobile && selected ? selected.ts : null
+  useEffect(() => {
+    if (shownDetailTs) {
+      // Only on the swap itself: a detail that changes note while open keeps
+      // focus where the user put it inside the detail.
+      if (!openedTs.current) backRef.current?.focus({ preventScroll: true })
+      openedTs.current = shownDetailTs
+      return
+    }
+    openedTs.current = null
+  }, [shownDetailTs])
+  // Both layouts: Back or Close, or a detail whose note is gone (Approve,
+  // Reject, a delete from another tab), returns focus to the opened row, else
+  // the first row, else the feed's first control.
+  const liveTs = useMemo(() => items.map(n => n.ts), [items])
+  useFeedFocusOnDetailClose(
+    selected ? selected.ts : null,
+    liveTs,
+    feedRef,
+    () => feedRef.current?.querySelector<HTMLElement>('input, button') ?? null,
+    () => true,
+  )
+
   // Auto-ack on select. Also disarms any still-pending deep link: an explicit
   // user tap outranks the URL, so a deep-link target that shows up later must
   // not yank the selection away from (or auto-ack over) the user's choice.
@@ -72,6 +117,7 @@ export default function NotificationsPage() {
     // Back can return them to the same place (the effect above restores it).
     if (scrollRef.current) feedScrollTop.current = scrollRef.current.scrollTop
     setPendingNoteTs(null)
+    setPendingNoteKey(null)
     setSelectedTs(n.ts)
     if (!n.acked) dispatch(ackNotification(n.ts))
   }, [dispatch])
@@ -82,11 +128,14 @@ export default function NotificationsPage() {
   // param cannot drop a deep link the still-loading feed has yet to satisfy.
   useEffect(() => {
     const id = searchParams.get(NOTE_DEEP_LINK_PARAM)
-    if (!id) return
-    setPendingNoteTs(id)
+    const key = searchParams.get(NOTE_KEY_DEEP_LINK_PARAM)
+    if (!id && !key) return
+    if (id) setPendingNoteTs(id)
+    else setPendingNoteKey(key)
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete(NOTE_DEEP_LINK_PARAM)
+      next.delete(NOTE_KEY_DEEP_LINK_PARAM)
       return next
     }, { replace: true })
   }, [searchParams, setSearchParams])
@@ -104,12 +153,15 @@ export default function NotificationsPage() {
   // delivers it, and an expired/cleared id simply never matches — the plain
   // page renders with nothing selected and no error surface.
   useEffect(() => {
-    if (!pendingNoteTs) return
-    const n = items.find(i => i.ts === pendingNoteTs)
+    if (!pendingNoteTs && !pendingNoteKey) return
+    // The bell keeps one note per (source, key), so a key names one note.
+    const n = pendingNoteTs
+      ? items.find(i => i.ts === pendingNoteTs)
+      : items.find(i => i.key === pendingNoteKey)
     if (!n) return
     handleSelect(n)
     setRevealTs(n.ts)
-  }, [pendingNoteTs, items, handleSelect])
+  }, [pendingNoteTs, pendingNoteKey, items, handleSelect])
 
   return (
     <>
@@ -121,17 +173,23 @@ export default function NotificationsPage() {
           a whole instead (the standard page skeleton). */}
       <div ref={scrollRef} className={`px-4 md:px-6 pb-8 flex-1 min-h-0 flex flex-col ${isMobile ? 'overflow-y-auto' : 'overflow-hidden'}`}>
         <div className="grid gap-3.5 grid-cols-[repeat(auto-fit,minmax(120px,1fr))] mb-4 shrink-0">
-          <StatCard label={i18nT('pages.notificationsPage.total')} value={items.length} accent />
-          <StatCard label={i18nT('pages.notificationsPage.unread')} value={unread} />
-          <StatCard label={i18nT('pages.notificationsPage.cron')} value={byCat('cron')} />
-          <StatCard label={i18nT('pages.notificationsPage.hooks')} value={byCat('hook')} />
-          <StatCard label={i18nT('pages.notificationsPage.heartbeat')} value={byCat('heartbeat')} />
+          <StatCard label={i18nT('pages.notificationsPage.total')} value={fmtNumber(items.length)} accent />
+          <StatCard label={i18nT('pages.notificationsPage.unread')} value={fmtNumber(unread)} />
+          <StatCard label={i18nT('pages.notificationsPage.cron')} value={fmtNumber(byCat('cron'))} />
+          <StatCard label={i18nT('pages.notificationsPage.hooks')} value={fmtNumber(byCat('hook'))} />
+          <StatCard label={i18nT('pages.notificationsPage.heartbeat')} value={fmtNumber(byCat('heartbeat'))} />
         </div>
+
+        {keyedNoteMissing && (
+          <p role="status" className="m-0 mb-3 text-[13px] text-muted shrink-0" data-testid="note-key-missing">
+            {i18nT('pages.notificationsPage.note_key_missing')}
+          </p>
+        )}
 
         {/* Split layout: feed + detail */}
         <div className={`flex gap-4 ${isMobile ? '' : 'flex-1 min-h-0'}`}>
           {/* Left: feed */}
-          <div className={`flex flex-col shrink-0 ${isMobile ? 'w-full' : 'min-w-[320px] max-w-[420px] w-[40%]'} ${isMobile && selected ? 'hidden' : ''}`}>
+          <div ref={feedRef} className={`flex flex-col shrink-0 ${isMobile ? 'w-full' : 'min-w-[320px] max-w-[420px] w-[40%]'} ${isMobile && selected ? 'hidden' : ''}`}>
             <Card className="flex flex-col flex-1 min-h-0">
               <CardTitle>{i18nT('pages.notificationsPage.activity_feed')} <InfoTip text={i18nT('pages.notificationsPage.click_a_notification_to_view_details_jump_to_the')} /></CardTitle>
               <NotificationFeed selectedTs={selectedTs} onSelect={handleSelect} revealTs={revealTs} />
@@ -148,7 +206,7 @@ export default function NotificationsPage() {
                   the page scroll container, so it must sit OUTSIDE the Card:
                   .card-glow is overflow-hidden, which disables sticky within. */}
               <div className="sticky top-0 z-10 bg-bg border-b border-border mb-1">
-                <button className="flex items-center gap-1 px-2 py-1.5 text-[13px] text-muted hover:text-text cursor-pointer bg-transparent border-none" onClick={() => setSelectedTs(null)}>
+                <button ref={backRef} className="flex items-center gap-1 px-2 py-1.5 text-[13px] text-muted hover:text-text cursor-pointer bg-transparent border-none" onClick={() => setSelectedTs(null)}>
                   <ArrowLeft size={14} /> {i18nT('pages.notificationsPage.back')}
                 </button>
               </div>

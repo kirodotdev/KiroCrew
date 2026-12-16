@@ -21,6 +21,12 @@ from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from kiro_crew import kiro_cli
+from kiro_crew.agent_sdk.kas_floor_wait import (
+    await_kas_floor_verdict,
+    note_warm_pool_start_failed,
+    warm_pool_start_held,
+)
 from kiro_crew.config.loader import resolve_agent_identity
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 
@@ -166,6 +172,8 @@ class WarmSessionPool:
         self._owner = owner
         self._deps = deps
         self.state = state if state is not None else self._state_from_owner()
+        # Bumped by ``mark_mcp_config_changed``; a fill compares it across its start.
+        self._mcp_config_generation = 0
 
     def _state_from_owner(self) -> WarmPoolState:
         cfg = self._owner._cfg
@@ -273,6 +281,21 @@ class WarmSessionPool:
     @_pool_identity_epoch.setter
     def _pool_identity_epoch(self, value: float) -> None:
         self.state.identity_epoch = value
+
+    def mark_mcp_config_changed(self) -> None:
+        """Note an MCP config write for the fill in flight, if one is.
+
+        The dashboard's live-apply gate marks the providers it can SEE -- the
+        registered sessions and the queued pool -- but the fill loop releases
+        ``_pool_fill_lock`` across each provider start, so a provider between
+        its ``start()`` and its enqueue is in neither snapshot and would join
+        the pool projected from the spec as it was before the write. The
+        fill loop compares this generation across the start and marks such a
+        provider at its enqueue re-check, so its first turn re-sends the
+        projection like every other re-injecting session. A provider that
+        does not re-inject ignores the mark, as it does everywhere else.
+        """
+        self._mcp_config_generation += 1
 
     def mark_identity_epoch(self) -> None:
         """Disqualify every already-queued provider from future claims.
@@ -408,6 +431,9 @@ class WarmSessionPool:
                 # identity change is discarded at the enqueue re-check below
                 # rather than seeded behind the drain, and refused on age at
                 # claim time, whatever order it and the teardown run in.
+                # A defaulted KAS waits (bounded) for the kiro-cli floor first, so a
+                # pooled process is never KAS on a kiro-cli that rejects it.
+                await await_kas_floor_verdict()
                 async with self._pool_fill_lock:
                     factory = self._owner._provider_factory
                     if factory is None or self._warm_pool.qsize() >= self._pool_size:
@@ -417,14 +443,34 @@ class WarmSessionPool:
                         agent=self._pool_agent or None,
                         cwd=self._pool_cwd or None,
                     )
+                # A recorded broken kiro-cli KAS extract, or a start that failed
+                # because kiro-cli is signed out, fails every retry the same way until
+                # it is fixed, so the pool stops here instead of respawning each sweep.
+                if await warm_pool_start_held(provider):
+                    provider = None  # built, never started: nothing to discard
+                    break
                 async with self._owner._start_sem:
                     # Age includes startup time. Startup takes seconds, while
                     # the warm-pool TTL is 1800 seconds; more importantly, a
                     # start spanning an identity epoch stays pre-epoch.
                     spawn_time = time.monotonic()
+                    # The MCP generation this start projects from; compared at the
+                    # enqueue re-check (``mark_mcp_config_changed``).
+                    mcp_generation = self._mcp_config_generation
                     pre_spawn = await pre_spawn_identity(
                         getattr(self._owner, "spawn_identity_reader", None)
                     )
+                    # The permit wait runs with the fill lock released, so a
+                    # config apply can turn the pool off or swap the factory in
+                    # it. A provider whose pool was turned off, filled or given a
+                    # new factory in that wait is never started; the next
+                    # iteration re-reads the installed shape.
+                    if (
+                        self._owner._provider_factory is not factory
+                        or self._warm_pool.qsize() >= self._pool_size
+                    ):
+                        provider = None  # built, never started: nothing to discard
+                        continue
                     await provider.start()
                 # Fill-time is authentication time for a pooled provider --
                 # a claim months of seconds later must compare against THIS
@@ -459,6 +505,12 @@ class WarmSessionPool:
                         )
                         stale_identity = self._claimed_under_previous_identity(provider, spawn_time)
                         if factory_ok and not stale_identity:
+                            if self._mcp_config_generation != mcp_generation:
+                                # An MCP write landed while this provider started,
+                                # after the gate's snapshots could include it.
+                                mark = getattr(provider, "mark_mcp_config_changed", None)
+                                if callable(mark):
+                                    mark()
                             self._warm_pool.put_nowait((provider, spawn_time))
                             provider = None
                     if provider is None:
@@ -486,8 +538,9 @@ class WarmSessionPool:
                 # just re-reads the installed factory next iteration.
                 if stale_identity:
                     break
-            except Exception:
+            except Exception as exc:
                 self._deps.logger.warning("Warm pool: failed to spawn process", exc_info=True)
+                note_warm_pool_start_failed(exc, provider)
                 break
             finally:
                 if provider is not None:
@@ -528,8 +581,16 @@ class WarmSessionPool:
         """Bound, verify, and if necessary hard-kill a discarded provider."""
         client = getattr(provider, "_client", None) or getattr(provider, "client", None)
         pid = getattr(client, "_pid", None)
+        # A pooled process that is discarded unclaimed never ran a turn; its KAS
+        # session's record goes once the shutdown is confirmed. No session key maps
+        # it, so there is no resume to stop.
+        from kiro_crew.kas_record_retirement import never_prompted_session, retire_never_prompted
+
+        unused_sid = never_prompted_session(provider)
         try:
             await asyncio.wait_for(provider.shutdown(), timeout=self._deps.get_discard_timeout())
+            if unused_sid:
+                await asyncio.to_thread(retire_never_prompted, provider, unused_sid)
         except asyncio.CancelledError:
             # Awaiting an offload here would immediately re-raise cancellation;
             # synchronous kill blocks the loop, so dispatch before propagating.
@@ -626,6 +687,18 @@ class WarmSessionPool:
                 claimed = self._owner._claim_from_pool(agent)
                 continue
 
+            if kiro_cli.spawned_before_tools_list_refusal(spawn_time):
+                # It read its never-defer list before a request was refused for a
+                # changed tools list, so it may still defer Kiro Crew's own tools
+                # and hand its claimant the refusal a rebuild is escaping.
+                self._deps.logger.warning(
+                    "Warm pool: claimed provider predates a tools-list refusal, discarding"
+                )
+                discarded = True
+                await self._owner._discard_pool_provider(provider, "Warm pool deferral discard")
+                claimed = self._owner._claim_from_pool(agent)
+                continue
+
             age = time.monotonic() - spawn_time
             if self._pool_ttl_secs and age > self._pool_ttl_secs:
                 try:
@@ -704,6 +777,63 @@ class WarmSessionPool:
         for entry in items:
             self._warm_pool.put_nowait(entry)
         return [provider for provider, _spawn_time in items]
+
+    def _spare_pid_providers(self) -> list[tuple[int, LLMProvider]]:
+        """Snapshot the queued spares as ``(pid, provider)``, int pids only.
+
+        Drain-and-requeue with no await, like :meth:`warm_providers`, so a
+        concurrent claim between the get and the put-back sees a momentarily
+        shorter queue, never a lost provider. The pid is read HERE, inside the
+        pool that owns the spare's runtime, so the caller measures and recycles
+        without reading a runtime pid of its own. A provider whose pid is not an
+        int yet (mid-spawn) is left out.
+        """
+        pairs: list[tuple[int, LLMProvider]] = []
+        items: list[tuple[LLMProvider, float]] = []
+        while not self._warm_pool.empty():
+            try:
+                items.append(self._warm_pool.get_nowait())
+            except asyncio.QueueEmpty:
+                break
+        for entry in items:
+            provider = entry[0]
+            pid = getattr(  # pid-owner-ok: pool owns the spare runtime
+                getattr(provider, "client", None), "_pid", None
+            )
+            if isinstance(pid, int):
+                pairs.append((pid, provider))
+            self._warm_pool.put_nowait(entry)
+        return pairs
+
+    def _remove_pooled_providers_by_pid(self, pids: set[int]) -> list[tuple[int, LLMProvider]]:
+        """Take the queued providers whose runtime pid is in *pids* out of the pool.
+
+        Drain-decide-requeue with no await, like the health sweep's survivor
+        return: a provider matching *pids* is dropped (not requeued) and
+        returned as ``(pid, provider)``; the rest go back. A pid in *pids*
+        absent from the queue was claimed since the caller read it, so nothing
+        is returned for it and the caller leaves it to the session pass. The
+        dropped pids are added to ``_pool_sweep_pids`` so the periodic orphan
+        sweep does not race the caller's own teardown of the same process. The
+        caller uses the returned pid, reading none of its own.
+        """
+        removed: list[tuple[int, LLMProvider]] = []
+        items: list[tuple[LLMProvider, float]] = []
+        while not self._warm_pool.empty():
+            try:
+                items.append(self._warm_pool.get_nowait())
+            except asyncio.QueueEmpty:
+                break
+        for provider, spawn_time in items:
+            pid = getattr(  # pid-owner-ok: pool owns the spare runtime
+                getattr(provider, "client", None), "_pid", None
+            )
+            if isinstance(pid, int) and pid in pids:
+                self._pool_sweep_pids.add(pid)
+                removed.append((pid, provider))
+            else:
+                self._warm_pool.put_nowait((provider, spawn_time))
+        return removed
 
     def _in_flight_pids(self) -> set[int]:
         """Return a copy of the facade's start-to-registration PID guard."""

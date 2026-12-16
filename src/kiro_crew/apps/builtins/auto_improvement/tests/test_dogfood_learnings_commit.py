@@ -196,9 +196,23 @@ class TestQueuedDiffTransport:
 
         def _run(argv, **kwargs):
             captured.update(kwargs)
-            assert argv == ["git", "-C", str(tmp_path), "apply", "--index", "-"]
+            # The apply carries the same exec-vector pins as every host-side call.
+            assert argv == [
+                "git",
+                "-C",
+                str(tmp_path),
+                *commit_mod._GIT_SAFE_CONFIG,
+                "-c",
+                "hook.planted.enabled=false",
+                "apply",
+                "--index",
+                "-",
+            ]
             return subprocess.CompletedProcess(argv, 0, b"", b"")
 
+        monkeypatch.setattr(
+            commit_mod, "hook_off_args", lambda _c: ["-c", "hook.planted.enabled=false"]
+        )
         monkeypatch.setattr(commit_mod.subprocess, "run", _run)
         out = commit_mod.materialize_queued_diff(
             clone=tmp_path,
@@ -206,13 +220,13 @@ class TestQueuedDiffTransport:
             config={},
             diff_text=raw.decode("utf-8", errors="surrogateescape"),
         )
-        assert out == {"ok": True, "base": "origin/work"}
+        assert out == {"ok": True, "base": "refs/remotes/origin/work"}
         assert captured == {
             "input": raw,
             "capture_output": True,
             "timeout": commit_mod._GIT_TIMEOUT_S,
         }, "text-mode stdin can translate patch newlines on Windows"
-        assert git_calls[-1] == ("checkout", "-B", "work", "origin/work")
+        assert git_calls[-1] == ("checkout", "-B", "work", "refs/remotes/origin/work")
 
     @pytest.mark.parametrize("stderr", [b"private\xff" + b"x" * 200, b""])
     def test_apply_failure_decodes_then_redacts_bounds_and_rolls_back(
@@ -236,7 +250,7 @@ class TestQueuedDiffTransport:
         )
         assert decoded == [stderr.decode("utf-8", errors="replace")]
         assert out == {"ok": False, "error": f"the queued diff did not apply: {redacted[:160]}"}
-        assert git_calls[-1] == ("reset", "--hard", "origin/work")
+        assert git_calls[-1] == ("reset", "--hard", "refs/remotes/origin/work")
 
 
 class TestOneClickCommitWorksInAPushDisabledClone:

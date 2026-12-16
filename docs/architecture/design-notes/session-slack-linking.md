@@ -56,6 +56,13 @@ outbound-only mirror. Slack never sets it, because Slack has its own inbound leg
 `slack_linked` / `slack_channel` / `slack_thread_ts`. `DashboardState` keeps
 `_slack_to_slot` (thread_ts -> slot name) for the inbound Slack lookup.
 
+A session born in a Slack thread (key `slack:<ts>` naming its own thread) is a
+self-link, not a mirror: it serializes `slack_linked: false` with empty
+`slack_channel` / `slack_thread_ts`, and instead carries that thread as
+`slack_origin_channel` / `slack_origin_thread_ts` so the session header can link
+to it (`dashboard/state_parts/slots_frame.py` `_slot_link_projection`). Every
+other session sends both origin fields empty.
+
 Both are caches over the session map, not the source of truth:
 
 - `get_or_create_slot` hydrates the three slot fields from
@@ -97,7 +104,7 @@ link untouched, so mirroring would silently resume on the next turn.
 | Dashboard, user action | `POST /api/chat/slots/{name}/slack-link`. Opens a DM (or uses a supplied channel), posts a thread anchor, links, and back-fills context: the opening turn, a gap marker when turns are skipped, then the last 5 turns. |
 | Dashboard, auto-link from a redirect | The same endpoint with `thread_ts` in the body. Links to THAT existing thread instead of posting a new one, which is what makes a thread reply route back bidirectionally. Context back-fill is skipped, since the thread already contains those messages. |
 | Dashboard, automatic link | With `slack.auto_link_sessions` on, a person's own dashboard session gets a thread in the owner DM on its first message (`maybe_auto_link_slack`). Governed, with no back-fill; the send waits up to `AUTO_LINK_HOLD_SECS` (5 s). See [slack-gateway](../../system-specs/modules/slack-gateway.md). |
-| Slack thread imported to dashboard | `!link-to-dashboard` (`/kirocrew link-to-dashboard`) fetches the thread, redacts each message, imports up to the last 50 into a fresh slot, then `link_slack`. Idempotent: an already-linked thread returns its existing slot. |
+| Slack thread imported to dashboard | `!link-to-dashboard` fetches the thread, redacts each message, imports up to the last 50 into a fresh slot, then `link_slack`. Idempotent: an already-linked thread returns its existing slot. |
 | `/kirocrew sessions` resume | Posts a resume header in-thread or in a DM, then `set_slack_link` plus `dashboard_state.link_slack`. |
 
 The anchor message title never exposes a raw slot key. The chain is LLM title,
@@ -131,7 +138,9 @@ need a fresh @mention.
 
 ### Dashboard to Slack
 
-In `chat_runner._run_chat`, gated on `not is_slash and not _is_synthetic`:
+In the dashboard turn, gated on `not is_slash and not _is_synthetic` (`_turn_open` and
+`_turn_dispatch_gates` run steps 1-2, `_on_tool_call` step 3, `_turn_stop_hook` step 4 and
+`_turn_release_session` (`chat_turn/session_reset.py`) step 5, from `_run_chat`'s `finally`):
 
 1. Read `get_slack_link(session_key)`. A dashboard session may hold its link on
    the bare key while the turn runs under the `dashboard:`-prefixed one, so the

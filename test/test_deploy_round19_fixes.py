@@ -4,21 +4,26 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from redaction_structured_cases import github_classic
+
+from kiro_crew.testing.module_table import patched_sys_modules
+
+#: A synthetic GitHub token with a valid checksum, which the credential plan redacts.
+_TOKEN = github_classic(seed=45)
 
 # --- F1: _sanitize_response recursive redaction ---
 
 
 def test_f1_sanitize_response_redacts_credential_in_error():
-    """Error response containing an AKIA key in local_dir path gets redacted."""
+    """Error response containing a token in local_dir path gets redacted."""
     from kiro_crew.deploy.handlers import _sanitize_response
-    payload = {"error": "local_dir not found: /tmp/AKIAIOSFODNN7EXAMPLE/build"}
+    payload = {"error": f"local_dir not found: /tmp/{_TOKEN}/build"}
     result = _sanitize_response(payload)
-    assert "AKIAIOSFODNN7EXAMPLE" not in result.get("error", "")
+    assert _TOKEN not in result.get("error", "")
     assert "[REDACTED" in result.get("error", "") or "***" in result.get("error", "")
 
 
@@ -26,11 +31,11 @@ def test_f1_sanitize_response_recursive_nested():
     """Nested dicts and lists are recursively sanitized."""
     from kiro_crew.deploy.handlers import _sanitize_response
     payload = {
-        "outer": {"inner": "token=AKIAIOSFODNN7EXAMPLE"},
-        "list": ["safe", "AKIAIOSFODNN7EXAMPLE"],
+        "outer": {"inner": f"token={_TOKEN}"},
+        "list": ["safe", _TOKEN],
     }
     result = _sanitize_response(payload)
-    assert "AKIAIOSFODNN7EXAMPLE" not in json.dumps(result)
+    assert _TOKEN not in json.dumps(result)
 
 
 def test_f1_sanitize_response_idempotent_on_clean():
@@ -89,11 +94,12 @@ def _load_attach_backend():
     return mod
 
 
-def test_f3_origin_domain_valid_execute_api():
+def test_f3_origin_domain_valid_execute_api(capsys):
     """Valid execute-api domain passes validation."""
     mod = _load_attach_backend()
-    # Should not raise
-    mod._validate_origin_domain("abc123def4.execute-api.us-west-2.amazonaws.com", "us-west-2")
+    domain = "abc123def4.execute-api.us-west-2.amazonaws.com"
+    assert mod._validate_origin_domain(domain, "us-west-2") is None
+    assert capsys.readouterr().err == ""
 
 
 def test_f3_origin_domain_rejects_attacker():
@@ -121,7 +127,7 @@ def test_f4_reaper_dist_tag_mismatch_skips(capsys):
     )
     spec = importlib.util.spec_from_file_location("reaper", spec_path)
     mod = importlib.util.module_from_spec(spec)
-    # Mock boto3 before loading
+    # index.py imports boto3 at load, so stub it first.
     mock_boto = MagicMock()
     mock_cf = MagicMock()
     mock_s3 = MagicMock()
@@ -129,7 +135,7 @@ def test_f4_reaper_dist_tag_mismatch_skips(capsys):
     mock_boto.client.side_effect = lambda svc, **kw: {
         "s3": mock_s3, "cloudformation": mock_cfn, "cloudfront": mock_cf
     }.get(svc, MagicMock())
-    with _patch.dict(sys.modules, {"boto3": mock_boto, "botocore": MagicMock(), "botocore.exceptions": MagicMock()}):
+    with patched_sys_modules({"boto3": mock_boto, "botocore": MagicMock(), "botocore.exceptions": MagicMock()}):
         with _patch.dict(os.environ, {"BUCKET": "test-bucket", "DIST_ID": "EDIST123"}):
             spec.loader.exec_module(mod)
 

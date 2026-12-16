@@ -16,7 +16,7 @@
  * anchor carries once dispatch completes, which is what the browser's activation
  * behaviour reads.
  */
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { buildSrcdoc } from '../lib/widgetSrcdoc'
 
 function extractLinkShim(): string {
@@ -27,6 +27,20 @@ function extractLinkShim(): string {
     .find((t) => t.includes('new URL(') && t.includes("'_blank'"))
   if (!script) throw new Error('external-link target shim not found in srcdoc')
   return script
+}
+
+// The window listeners each install adds. Every test installs the shim again in the
+// same window, so an earlier test's listener must not rewrite this one's links.
+const added: [string, EventListenerOrEventListenerObject, boolean | AddEventListenerOptions | undefined][] = []
+
+function installShim() {
+  const spy = vi.spyOn(window, 'addEventListener')
+  try {
+    new Function('document', extractLinkShim())(document)
+  } finally {
+    for (const [type, listener, options] of spy.mock.calls) if (listener) added.push([type, listener, options])
+    spy.mockRestore()
+  }
 }
 
 /** Mount `bodyHtml` in the real test document, install the shim against it,
@@ -41,7 +55,7 @@ function clickInShimmedDocument(bodyHtml: string, selector: string, clickSelecto
   const parsed = new DOMParser().parseFromString(bodyHtml, 'text/html')
   Array.from(parsed.body.childNodes).forEach((n) => host.appendChild(document.importNode(n, true)))
   document.body.appendChild(host)
-  new Function('document', extractLinkShim())(document)
+  installShim()
   const a = host.querySelector<HTMLAnchorElement>(selector)
   if (!a) throw new Error(`no anchor for ${selector}`)
   const clickTarget = host.querySelector<HTMLElement>(clickSelector)
@@ -54,6 +68,7 @@ function clickInShimmedDocument(bodyHtml: string, selector: string, clickSelecto
 describe('external-link target shim', () => {
   afterEach(() => {
     document.querySelectorAll('[data-shim-host]').forEach((n) => n.remove())
+    for (const [type, listener, options] of added.splice(0)) window.removeEventListener(type, listener, options)
   })
 
   it('is injected on the default surface, before the LLM body', () => {
@@ -96,7 +111,7 @@ describe('external-link target shim', () => {
     a.textContent = 'late'
     host.appendChild(a)
     document.body.appendChild(host)
-    new Function('document', extractLinkShim())(document)
+    installShim()
     // Widget-authored: registered AFTER the shim (the shim script precedes the
     // LLM body), on the outermost capture target.
     const stopper = (e: Event) => e.stopPropagation()
@@ -121,7 +136,7 @@ describe('external-link target shim', () => {
     root.appendChild(a)
     host.appendChild(component)
     document.body.appendChild(host)
-    new Function('document', extractLinkShim())(document)
+    installShim()
     a.addEventListener('click', (e) => e.preventDefault())
     a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }))
     expect(a.getAttribute('target')).toBe('_blank')

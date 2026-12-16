@@ -1,7 +1,7 @@
 """The import-source registry, and the explicit adapters it dispatches to.
 
 Every foreign agent the engine can read is an adapter module in this package --
-``codex``, ``claude_code``, ``gemini``, ``openclaw``, ``hermes`` -- plus
+``codex``, ``claude_code``, ``gemini``, ``openclaw``, ``hermes``, ``amazon_quick`` -- plus
 ``lineage``, the reader for an install of Kiro Crew's own layout that an
 edition registers through the ``ImportSourceProvider`` CPP seam. An adapter
 knows ONE layout: where its files are, which configs outrank which, and which
@@ -36,6 +36,7 @@ from kiro_crew import onboarding_scan, platform_compat
 from kiro_crew.onboarding_plan import _MAX_WORKSPACE_COMPONENT_CHARS, _deduplicate_items
 from kiro_crew.onboarding_scan import _expand_root, _Scan
 from kiro_crew.onboarding_sources import lineage
+from kiro_crew.onboarding_sources.amazon_quick import _scan_amazon_quick
 from kiro_crew.onboarding_sources.claude_code import _scan_claude
 from kiro_crew.onboarding_sources.codex import _scan_codex
 from kiro_crew.onboarding_sources.gemini import _scan_gemini
@@ -50,22 +51,20 @@ logger = logging.getLogger("kiro_crew.onboarding_import")
 
 _CORE_MANAGED_MCP_NAMES = frozenset(
     {
+        # Kiro Crew's managed servers, always-on and opt-in alike: an entry under
+        # any of these names must never be carried over from a runtime the user is
+        # migrating away from -- it would name a binary that cannot start.
         "kirocrew-core",
         "kirocrew-cron",
         "kirocrew-computer",
         "kirocrew-dashboard",
-        # The three opt-in sets. They are managed names like the four above, so an
-        # entry under any of them must never be carried over from a runtime the
-        # user is migrating away from -- it would name a binary that cannot start.
-        # The work-ledger name was missing here while this list already held every
-        # always-on server; adding the crew-log one without it would have left the
-        # same gap open next to a test that closes it.
         "kirocrew-work",
         "kirocrew-crew-log",
         "kirocrew-debug",
         "kirocrew-panel",
         "kirocrew-guide",
         "kirocrew-mate",
+        # OpenClaw's own servers.
         "openclaw-core",
         "openclaw-cron",
         "openclaw-computer",
@@ -153,7 +152,8 @@ def _source_context(
 #: Ids that are never an import source, whatever a descriptor claims. ``quick`` is
 #: the first-run setup MODE — the spec requires it never appear as an import
 #: option — so accepting it here would register a source the dashboard is obliged
-#: to hide, i.e. one that imports nothing and cannot be diagnosed.
+#: to hide, i.e. one that imports nothing and cannot be diagnosed. The Amazon Quick
+#: app is a source, and is registered as ``amazon_quick`` for that reason.
 _RESERVED_SOURCE_IDS = frozenset({"quick"})
 
 
@@ -308,6 +308,13 @@ def _core_sources() -> tuple[_Builtin, ...]:
             scan=_scan_hermes,
             env_vars=("HERMES_HOME", "HERMES_AGENT_HOME", "HERMES_CONFIG_DIR"),
             home_dir=".hermes",
+        ),
+        # The app documents no override for its root, so it declares none.
+        _Builtin(
+            id="amazon_quick",
+            display_name="Amazon Quick",
+            scan=_scan_amazon_quick,
+            home_dir=".quickwork",
         ),
     )
 
@@ -465,10 +472,10 @@ def _normalize_source(candidate: Any, *, taken: set[str], core: bool) -> _Source
     if len(home_dir) > _MAX_WORKSPACE_COMPONENT_CHARS:
         # A single component longer than the filesystem allows makes every stat
         # of this root raise ENAMETOOLONG rather than answer "absent". The
-        # existence probe now survives that (see ``_stat_kind``), but a source
-        # that can never resolve is a descriptor bug, so refuse it HERE where the
-        # warning names the offender instead of letting it masquerade as an agent
-        # the user has not installed.
+        # existence probe survives that (``_stat_kind`` answers "absent"), but a
+        # source that can never resolve is a descriptor bug, so refuse it HERE
+        # where the warning names the offender instead of letting it masquerade as
+        # an agent the user has not installed.
         logger.warning(
             "ignoring import source %r: home_dir exceeds %d characters",
             source_id,
@@ -565,7 +572,7 @@ def _sources() -> dict[str, _Source]:
         if normalized is not None:
             sources[normalized.id] = normalized
 
-    if complete and ctx is not None:
+    if complete:
         _SOURCES_CACHE = (ctx, sources)
     return sources
 
@@ -648,11 +655,12 @@ def _scan_source(
         # would present that partial state as the user's data.
         for category in scan.items:
             scan.items[category].clear()
-        # A source-level failure, NOT a Settings one: filing it under a category
-        # told the user "Codex: Settings — scanner_failed" while the source itself
-        # vanished from the picker, which misdescribes what happened and points
-        # them at the wrong thing. An empty category marks it as whole-source.
-        scan.diagnostic("", "source_unreadable", unsupported=True)
+        # A source-level failure, NOT a Settings one. Filed under a category, it
+        # would read "Codex: Settings — source_unreadable" while the source itself
+        # is gone from the picker (its items are cleared above), which misdescribes
+        # what happened and points the user at the wrong thing. An empty category
+        # marks it as whole-source.
+        scan.diagnostic("", "source_unreadable", unsupported=True, failed=True)
         return scan
     _deduplicate_items(scan)
     return scan

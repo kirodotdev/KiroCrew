@@ -1,10 +1,10 @@
 ---
 title: Crewmate guides, change cards and Mate, a first crewmate
-status: accepted
+status: implemented
 author: buluoray
 created: 2026-10-08
-last-audited: 2026-10-08
-audited-at: 4f9c5697b9
+last-audited: 2026-11-20
+audited-at: cdb601611f
 doc-pr: 18326
 implementation-prs: [18301, 18317]
 tracking-issues: [18300, 18315]
@@ -14,8 +14,11 @@ superseded-by: []
 
 # RFC: Crewmate guides, change cards and Mate, a first crewmate
 
-- Status: accepted — the product owner's decision of 2026-10-08 after the team
-  review; maintainer acceptance is being requested on the doc PR.
+- Status: implemented — the product owner's decision of 2026-10-08 after the team
+  review, doc PR [#18326](https://github.com/kirodotdev/KiroCrew/pull/18326) merged.
+  Built by #18301 and #18317: at `1d08e941b3` the `kirocrew-guide` server is
+  `src/kiro_crew/mcp_guide.py` and Mate is created by
+  `src/kiro_crew/agent_materialization/first_crewmate.py`.
 - Author: buluoray
 - Amends sections of [rfc-crewmates-launch.md](rfc-crewmates-launch.md),
   [rfc-crewmate-greeting.md](rfc-crewmate-greeting.md) and
@@ -90,6 +93,19 @@ Channel turns are refused. Those non-user dashboard turns can still use the
 read tools. (Amended 2026-10-13: in a crewmate's own thread, its own goal,
 milestones and check-ins cards are admitted from any turn; see
 [rfc-crewmate-goals.md](rfc-crewmate-goals.md) § 3.5.)
+(Amended 2026-12-10, accepted by a maintainer in
+[#50334](https://github.com/kirodotdev/KiroCrew/pull/50334#issuecomment-7576669774): any turn in the
+person's dashboard session may start a guide, because a guide does nothing
+until the person presses Start. An installed app's own session may start only
+`ui.show` and `ui.find` guides; an `app.show` guide is checked and then refused
+with 409 `app_show_not_available`. Cards and `guide.observe` keep the rule
+above. A turn the person did not send cannot replace or cancel a guide the
+person started (409 `guide_in_progress`).)
+(Amended 2026-12-10, accepted by maintainer @buluoray in
+[#50689](https://github.com/kirodotdev/KiroCrew/pull/50689):
+an installed app's own session may also start an `app.show` guide for its own
+app, and the person's own dashboard session may start one for any enabled app,
+checked against that app's declared targets.)
 
 **Where the rules live.** The safety rules live in each tool's description and
 in the server's `next` hints, not in an agent prompt. They hold for every
@@ -118,6 +134,12 @@ crewmate is compared with a session, and that it can help set up Kiro Crew, fix
 problems in it, or show the user around. It asks what the user wants to call
 it, never the user's own name. This changes rfc-crewmate-greeting §6 for Mate's
 first welcome only. Other crewmates keep one greeting mechanism per create path.
+(Amended 2026-10-29: the welcome no longer offers to set up Kiro Crew, fix
+problems in it or show the user around. It asks for its name first, explains
+what a mate is and tours its Profile, Schedules and Goals tabs. The owner,
+Zezhen Xu, decided this on
+[#25476](https://github.com/kirodotdev/KiroCrew/pull/25476#issuecomment-6485903226);
+see [the decision entry](../decisions/2026-10-29-the-first-mate-welcome-introduces-mates-and-tours-their-tabs.md).)
 
 **Renaming itself.** When the user answers, Mate renames itself through
 `rename_self` on `kirocrew-guide`. The tool renames only the caller's own

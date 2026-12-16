@@ -27,6 +27,8 @@ from kiro_crew.platform import redact_via_context as redact
 # address afterwards; a mismatch shows up as the duplicate-creation the
 # too-long-segment test pins.
 _MAX_FOLDER_NAME = 100
+_MAX_FOLDER_SEGMENTS = 64
+_MAX_FOLDER_REF = 2048
 
 
 def _get_rows(client: DashboardClient, path: str) -> tuple[list[dict], str | None]:
@@ -71,44 +73,54 @@ def _resolve_chat_folder_ref(
     client: DashboardClient | None = None,
     session_key: str | None = None,
     before_create: Callable[[str], str | None] | None = None,
+    root: str = "",
 ) -> tuple[str, list[str], str | None]:
     """Resolve a sidebar-folder reference to a folder id. THE resolution chokepoint.
 
-    Every tool addresses a folder through here, so create, move and move-session
-    can never disagree about what a reference means. Returns
-    ``(folder_id, created_names, error)``; ``""`` = top level (empty ref or
-    ``"root"``). ``created_names`` is returned even alongside an error so a
-    partial mkdir -p is reported rather than silently left behind.
+    Every folder tool resolves through here so they agree on what a reference
+    means. Returns ``(folder_id, created_names, error)``; ``""`` = top level (empty
+    or ``"root"``). ``created_names`` comes back even with an error, so a partial
+    mkdir -p is reported.
 
-    Three things a chat-folder reference can mean, in order:
+    * **An id.** An existing id wins; an id-shaped ref matching no id and no folder's
+      exact path fails even with ``create_missing`` (ids are minted server-side).
+    * **A full path.** A folder name may contain ``/``, so ``A/B`` can be one folder
+      or ``B`` inside ``A``. Both readings are computed; if they disagree, or either
+      is duplicated, the reference is refused.
+    * **A path to walk**, creating missing segments when ``create_missing``.
 
-    * **An id.** Unambiguous. An id-shaped ref that does not exist is a lookup
-      failure even when ``create_missing`` — ids are minted server-side, so
-      creating a folder literally named after the hex id is never what a caller
-      meant.
-    * **A full human path.** A folder NAME may itself contain ``/`` (the
-      sidebar permits it), so ``A/B`` can be one folder named ``A/B`` as well as
-      ``B`` inside ``A``, and the tree renders both identically. Both readings
-      are computed; when they disagree, or when either is itself duplicated, the
-      reference is refused rather than resolved to whichever came first.
-    * **A path to walk**, segment by segment, creating what is missing when
-      ``create_missing``.
+    A non-empty ``root`` makes the reference a path BELOW that folder: only the walk
+    applies, starting at ``root``, and an empty path names ``root`` itself.
 
-    Pure apart from the creation leg: the caller already holds the folder list,
-    and re-fetching per reference would let the tree shift between the two
-    lookups of a single move.
+    Uses the caller's folder list, so the tree cannot shift between the two
+    lookups of one move.
     """
     ref = str(ref or "").strip()
+    if root:
+        walked, created, walk_err = _walk_chat_folder_segments(
+            ref,
+            folders,
+            create_missing=create_missing,
+            client=client,
+            session_key=session_key,
+            before_create=before_create,
+            root=root,
+        )
+        if walk_err:
+            return "", created, walk_err
+        if walked:
+            return walked, created, None
+        return "", created, f"folder not found: {redact(ref)}"
     if not ref or ref.lower() == "root":
         return "", [], None
     if any(str(f.get("id") or "") == ref for f in folders):
         return ref, [], None
-    if _CHAT_FOLDER_ID_RE.fullmatch(ref):
-        return "", [], f"folder not found: {redact(ref)}"
 
     # Reading 2: a folder whose own name (or ancestry) renders to exactly this path.
     paths = _chat_folder_paths(folders)
     exact = sorted(fid for fid, p in paths.items() if p.strip().lower() == ref.lower())
+    if not exact and _CHAT_FOLDER_ID_RE.fullmatch(ref):
+        return "", [], f"folder not found: {redact(ref)}"
     if len(exact) > 1:
         return (
             "",
@@ -130,6 +142,7 @@ def _resolve_chat_folder_ref(
         client=client,
         session_key=session_key,
         before_create=before_create,
+        root=root,
     )
     if walk_err:
         return "", created, walk_err
@@ -155,6 +168,54 @@ def _resolve_chat_folder_ref(
     return "", created, f"folder not found: {redact(ref)}"
 
 
+def _resolve_existing_chat_folder_prefix(
+    segments: list[str], folders: list[dict], root: str = ""
+) -> tuple[str, int, str | None]:
+    """The deepest EXISTING folder a path's leading segments name.
+
+    Returns ``(folder_id, consumed, error)``: ``consumed`` segments are covered
+    by ``folder_id`` (``0`` and ``""`` = nothing exists, start at the top level;
+    with a ``root`` folder, ``0`` and ``root`` = nothing exists below it).
+    A folder name may itself contain ``/``, so each step tries every run of the
+    remaining segments as one name (``a/b`` as well as ``a``) and follows every
+    folder that matches, duplicate siblings included. The deepest reading wins;
+    when more than one folder sits at that depth the path is refused rather
+    than resolved to whichever came first. A duplicate sibling on a shallower
+    reading does not refuse a path another reading resolves deeper and
+    uniquely; when duplicate siblings are what made the deepest depth
+    ambiguous, the refusal names them as the per-segment walk always has.
+    """
+    reached: dict[int, set[str]] = {}
+    duplicates: dict[int, str] = {}
+
+    def follow(parent: str, start: int) -> None:
+        reached.setdefault(start, set()).add(parent)
+        for end in range(start + 1, len(segments) + 1):
+            name = redact("/".join(segments[start:end]))
+            matches = _chat_folder_children(folders, parent, name)
+            if len(matches) > 1:
+                duplicates.setdefault(end, _ambiguous_segment_error(name, matches))
+            for match in matches:
+                follow(str(match.get("id") or ""), end)
+
+    follow(root, 0)
+    depth = max(reached)
+    ids = sorted(reached[depth])
+    if len(ids) > 1:
+        if depth in duplicates:
+            return "", 0, duplicates[depth]
+        return (
+            "",
+            0,
+            (
+                f"{redact('/'.join(segments[:depth]))} is ambiguous: it names "
+                f"more than one folder ({', '.join(ids)}) — a folder's own name "
+                "can contain '/' — pass the folder id"
+            ),
+        )
+    return ids[0], depth, None
+
+
 def _walk_chat_folder_segments(
     ref: str,
     folders: list[dict],
@@ -163,32 +224,46 @@ def _walk_chat_folder_segments(
     client: DashboardClient | None = None,
     session_key: str | None = None,
     before_create: Callable[[str], str | None] | None = None,
+    root: str = "",
 ) -> tuple[str, list[str], str | None]:
     """Walk a ``/``-separated path segment by segment. ONE walk, two modes.
 
     Returns ``(folder_id, created_names, error)``; ``folder_id`` is ``""`` when a
     segment is missing and ``create_missing`` is false. Duplicate siblings are
-    refused in BOTH modes — resolving to the first match would act on an
-    arbitrary folder, and creating under it would bury the new folder in
-    whichever duplicate happened to come first.
+    refused in both modes, since picking the first would act on an arbitrary folder.
 
-    ``client`` makes the creates (and the re-read after a lost race), so the
-    create mode needs one. ``folders`` is appended in place for each created row
-    so a later path render sees it. Created names come back even alongside an error, so a partial
-    mkdir -p is reported rather than silently left behind.
+    The create mode needs ``client`` (it also re-reads after a lost race).
+    ``folders`` is appended in place for each created row. Created names come back
+    even with an error, so a partial mkdir -p is reported.
 
-    Two checks run before the FIRST folder is created, so a walk that would
-    stop part-way stops with nothing made. Every segment's length is tested up
-    front. ``before_create`` is called once, with the id of the deepest folder
-    that already exists, just before the first create; an error it returns
-    ends the walk there. It is how ``session_create`` asks whether the create
-    itself would be refused before any folder exists for it.
+    Before the first create, every segment's length is checked and ``before_create``
+    is called once with the deepest existing folder id; an error from it ends the
+    walk with nothing made. ``session_create`` uses it to check its own refusal.
+    The walk starts at ``root`` (``""`` = the top level).
     """
-    walked = ""
-    parent = ""
     created: list[str] = []
     checked_before_create = before_create is None
+    # The prefix resolver below joins and redacts every run of segments, which
+    # grows with the square of the path; a real sidebar path is a few short
+    # segments, so an oversized one is refused before any of that work.
     segments = [s.strip() for s in ref.split("/") if s.strip()]
+    if len(ref) > _MAX_FOLDER_REF or len(segments) > _MAX_FOLDER_SEGMENTS:
+        return (
+            "",
+            created,
+            f"folder path too long: keep it to {_MAX_FOLDER_SEGMENTS} segments "
+            f"and {_MAX_FOLDER_REF} characters or fewer",
+        )
+    # The existing part of the path is resolved first, honouring folder names
+    # that contain ``/``: ``a/b/worker`` under a folder literally named ``a/b``
+    # must file ``worker`` inside it, not mint a fresh ``a`` > ``b`` pair at the
+    # top level. Only the remainder below that prefix is walked one segment at a
+    # time (and created, when ``create_missing``).
+    walked, consumed, prefix_err = _resolve_existing_chat_folder_prefix(segments, folders, root)
+    if prefix_err:
+        return "", created, prefix_err
+    parent = walked
+    segments = segments[consumed:]
     if create_missing:
         for raw in segments:
             seg = redact(raw)
@@ -281,8 +356,10 @@ def _walk_chat_folder_segments(
             # The endpoint handed back this caller's own same-name folder, which
             # a concurrent walk created after our read. Nothing new exists.
             made = {k: v for k, v in made.items() if k != "reused"}
-            if not any(str(f.get("id") or "") == str(made.get("id") or "") for f in folders):
-                folders.append(made)
+            # The returned row is the authority over the earlier read: replace a
+            # stale row for the same id in place, since the caller keeps the list.
+            folders[:] = [f for f in folders if str(f.get("id") or "") != str(made.get("id") or "")]
+            folders.append(made)
             walked = str(made.get("id") or "")
             parent = walked
             continue
@@ -306,6 +383,7 @@ def _ensure_chat_folder_path(
     client: DashboardClient,
     session_key: str,
     before_create: Callable[[str], str | None] | None = None,
+    root: str = "",
 ) -> tuple[str, list[str], str | None]:
     """Resolve a parent-folder reference, creating missing segments (mkdir -p).
 
@@ -320,6 +398,7 @@ def _ensure_chat_folder_path(
         client=client,
         session_key=session_key,
         before_create=before_create,
+        root=root,
     )
 
 

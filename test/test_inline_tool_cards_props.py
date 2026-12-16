@@ -156,7 +156,7 @@ class TestProperty1SegmentFlushOnInterrupt:
             slot.append("chunk", chunk, "chunk")
             assistant_text += chunk
 
-        # Flush segment (simulates what _run_chat does on EVENT_TOOL_CALL).
+        # Flush segment (simulates _on_tool_call in chat_turn/tool_rows.py on EVENT_TOOL_CALL).
         assert assistant_text != ""
         expected_text, _ = redact_exfiltration_urls(assistant_text)
         expected_text, _ = redact_credentials(expected_text)
@@ -166,7 +166,6 @@ class TestProperty1SegmentFlushOnInterrupt:
         # Broadcast the tool_call after flush.
         state.broadcast_ws("tool_call", {"slot": slot.key, "tool": tool_name, "kind": "read"})
 
-        # Verify: chat_segment comes before tool_call.
         types = [event_type for event_type, _data in state.broadcasts]
         assert "chat_segment" in types, "chat_segment must be broadcast"
         assert "tool_call" in types, "tool_call must be broadcast"
@@ -174,7 +173,6 @@ class TestProperty1SegmentFlushOnInterrupt:
         tool_idx = types.index("tool_call")
         assert seg_idx < tool_idx, "chat_segment must precede tool_call"
 
-        # Verify: assistant_text is reset.
         assert assistant_text == ""
 
         # Verify: both representations of pending chunks were released.
@@ -372,7 +370,6 @@ class TestProperty7PrepareMessagesChunkCollapse:
         """
         messages: list[dict] = []
 
-        # Build interleaved assistant/tool prefix
         n_pairs = min(len(assistant_texts), len(tool_names))
         for i in range(n_pairs):
             messages.append(
@@ -387,7 +384,6 @@ class TestProperty7PrepareMessagesChunkCollapse:
                 {"role": "assistant", "content": assistant_texts[i], "cls": "msg msg-a"}
             )
 
-        # Add trailing chunks
         for chunk in trailing_chunks:
             messages.append({"role": "chunk", "content": chunk, "cls": "chunk"})
 

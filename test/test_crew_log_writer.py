@@ -37,6 +37,7 @@ from kiro_crew.crew_log.writer import (
     WriteJob,
     WriterLimits,
 )
+from kiro_crew.testing.wait import default_timeout
 
 UNIT = "acp-writer-0001"
 OTHER = "acp-writer-0002"
@@ -48,9 +49,7 @@ LOGGER = "kiro_crew.crew_log.writer"
 _BACKLOG = 8
 
 
-# --------------------------------------------------------------------------- #
 # Harness
-# --------------------------------------------------------------------------- #
 
 
 class _Clock:
@@ -243,9 +242,7 @@ def _messages(caplog, needle: str) -> list[str]:
     return [r.getMessage() for r in caplog.records if needle in r.getMessage()]
 
 
-# --------------------------------------------------------------------------- #
 # The schedule
-# --------------------------------------------------------------------------- #
 
 
 def test_the_retry_schedule_doubles_from_its_floor_to_its_ceiling():
@@ -263,9 +260,7 @@ def test_the_retry_schedule_doubles_from_its_floor_to_its_ceiling():
     assert spent < shutdown_budget
 
 
-# --------------------------------------------------------------------------- #
 # The inline path and the buffer
-# --------------------------------------------------------------------------- #
 
 
 def test_an_append_with_nothing_owed_is_written_before_submit_returns(units, clock):
@@ -368,9 +363,7 @@ def test_one_units_backoff_does_not_hold_another_units_entries(units, clock):
     assert units.steps(UNIT) == []
 
 
-# --------------------------------------------------------------------------- #
 # The attempt budget, and loss admitted before appending resumes
-# --------------------------------------------------------------------------- #
 
 
 def test_a_spent_attempt_budget_drops_the_batch_and_its_marker_is_written(units, clock, caplog):
@@ -511,9 +504,7 @@ def test_stats_count_a_marker_owed_from_the_map_and_from_a_retained_job(units, c
     assert writer.loss_markers_owed() == 1, "debt riding in a retained marker was not counted"
 
 
-# --------------------------------------------------------------------------- #
 # A refusal is dropped, never retried
-# --------------------------------------------------------------------------- #
 
 
 def test_a_refused_entry_is_dropped_at_once_and_the_pass_continues_past_it(units, clock):
@@ -531,23 +522,53 @@ def test_a_refused_entry_is_dropped_at_once_and_the_pass_continues_past_it(units
     assert writer.stats().dropped == 1
 
 
-def test_a_refusal_on_the_inline_path_is_counted_but_owes_no_marker(units, clock):
-    """Preserved divergence: the batch path's refusal owes a marker (above), the inline
-    path's does not, though the emitter spec states the marked behaviour as intended."""
+def test_an_inline_refusal_owes_a_marker_a_refusing_log_does_not_hold_flush_on(units, clock):
+    """An inline refusal owes a marker like the batch path's. While the log refuses the
+    marker too, the debt stays owed without holding flush, the refused marker is not
+    itself a lost append, and the first append that lands is preceded by the marker."""
     units.create(UNIT)
-    units.fault = _failing(_is_step(1), exc=_refusal)
+    units.fault = _failing(lambda unit, kind, data: True, exc=_refusal)
+    writer = _writer(units, clock)
+    writer.submit(UNIT, _step(units, UNIT, 1, nbytes=9))
+    writer.submit(UNIT, _step(units, UNIT, 2, nbytes=4))
+    assert writer.flush(timeout=None), "a marker the log refuses held flush"
+    assert units.attempts[(UNIT, "write/dropped")] == 1, "the queued append did not retry it"
+    assert (writer.stats().dropped, writer.loss_markers_owed()) == (2, 1)
+    assert not writer.owes(UNIT), "parked debt was read as work a pass will still do"
+
+    units.fault = None
+    writer.submit(UNIT, _step(units, UNIT, 3))
+    assert writer.flush(timeout=None)
+    assert units.entries(UNIT) == [
+        ("write/dropped", {"dropped_count": 2, "dropped_bytes": 13}),
+        ("step/started", {"turn": 1, "step": 3}),
+    ]
+    assert writer.stats().dropped == 2, "recovery counted a further loss"
+
+
+def test_parked_debt_keeps_no_retry_from_a_marker_that_failed_first(units, clock):
+    """A marker that fails, then is refused, parks its debt with nothing retained, so the
+    unit stops reading as owed, carries no spent attempt into its next marker, and leaves
+    the shutdown drain complete while the marker stays owed."""
+    units.create(UNIT)
+    step_refused = _failing(_is_step(1), exc=_refusal)
+    marker_fails = _failing(_is_marker, times=1)
+    marker_refused = _failing(_is_marker, exc=_refusal)
+    units.fault = lambda u, k, d: (
+        step_refused(u, k, d) or marker_fails(u, k, d) or marker_refused(u, k, d)
+    )
     writer = _writer(units, clock)
     writer.submit(UNIT, _step(units, UNIT, 1))
-    stats = writer.stats()
-    assert (stats.dropped, writer.loss_markers_owed()) == (1, 0)
-    assert not writer.owes(UNIT)
     writer.submit(UNIT, _step(units, UNIT, 2))
-    assert units.entries(UNIT) == [("step/started", {"turn": 1, "step": 2})]
+    assert writer.flush(timeout=None), "a refused marker held flush"
+    assert units.attempts[(UNIT, "write/dropped")] == 2, "the marker was not failed, then refused"
+    assert (writer.stats().dropped, writer.loss_markers_owed()) == (2, 1)
+    assert not writer.owes(UNIT), "a stale retry kept parked debt in owes()"
+    report = writer.drain_for_shutdown(timeout=0)
+    assert (report.drained, report.loss_markers_owed) == (True, 1), "parked debt held the drain"
 
 
-# --------------------------------------------------------------------------- #
 # The memory ceilings count overflow and hand the job back
-# --------------------------------------------------------------------------- #
 
 
 def test_the_count_ceiling_rejects_at_the_tail_and_runs_none_of_the_jobs_hooks(
@@ -688,9 +709,7 @@ def test_crossing_the_high_water_mark_is_reported_once_and_sheds_nothing(units, 
     assert writer.stats().dropped == 0
 
 
-# --------------------------------------------------------------------------- #
 # Hooks
-# --------------------------------------------------------------------------- #
 
 
 def test_after_runs_once_when_the_append_lands_and_not_while_it_is_retried(units, clock):
@@ -823,9 +842,7 @@ def test_a_growth_listener_that_raises_is_reported_and_the_drain_continues(units
     assert _messages(caplog, "growth listener")
 
 
-# --------------------------------------------------------------------------- #
 # A write that stalls is named by a producer
-# --------------------------------------------------------------------------- #
 
 
 def test_a_write_stuck_past_the_threshold_is_named_once_by_a_producer(units, clock, caplog):
@@ -856,9 +873,7 @@ def test_a_write_stuck_past_the_threshold_is_named_once_by_a_producer(units, clo
     assert writer.flush()
 
 
-# --------------------------------------------------------------------------- #
 # owes()
-# --------------------------------------------------------------------------- #
 
 
 def test_a_unit_owes_while_anything_of_its_is_queued_retained_or_unadmitted(units, clock):
@@ -913,16 +928,14 @@ def test_a_pass_that_stops_early_releases_what_it_never_reached(units, clock):
     assert not writer.owes(UNIT), "a claim on entries the first pass never reached leaked"
 
 
-# --------------------------------------------------------------------------- #
 # The shutdown drain
-# --------------------------------------------------------------------------- #
 
 
 def test_shutdown_writes_what_is_buffered(units, clock):
     units.create(UNIT)
     writer = _writer(units, clock)
     _on_loop(lambda: [writer.submit(UNIT, _step(units, UNIT, n)) for n in (1, 2, 3)])
-    assert writer.drain_for_shutdown(5.0) == DrainReport(True, 0, 0, False)
+    assert writer.drain_for_shutdown(5.0) == DrainReport(True, 0, 0, 0, False)
     assert units.steps(UNIT) == [1, 2, 3]
 
 
@@ -962,8 +975,8 @@ def test_shutdown_names_a_marker_it_could_not_land(units, clock, caplog):
     writer.submit(UNIT, _step(units, UNIT, 1))
     with caplog.at_level(logging.WARNING, logger=LOGGER):
         report = writer.drain_for_shutdown(0.5)
-    assert report == DrainReport(False, 0, 1, False)
-    assert _messages(caplog, "0 append(s) buffered, 1 loss marker(s) owed")
+    assert report == DrainReport(False, 0, 0, 1, False)
+    assert _messages(caplog, "0 append(s) buffered, 0 entry(ies) claimed, 1 loss marker(s) owed")
 
 
 def test_shutdown_counts_a_marker_still_waiting_inside_its_retained_job(units, clock, caplog):
@@ -981,8 +994,8 @@ def test_shutdown_counts_a_marker_still_waiting_inside_its_retained_job(units, c
     assert writer.flush(timeout=0.01) is False
     with caplog.at_level(logging.WARNING, logger=LOGGER):
         report = writer.drain_for_shutdown(0.01)
-    assert report == DrainReport(False, 1, 1, False)
-    assert _messages(caplog, "1 append(s) buffered, 1 loss marker(s) owed")
+    assert report == DrainReport(False, 1, 0, 1, False)
+    assert _messages(caplog, "1 append(s) buffered, 0 entry(ies) claimed, 1 loss marker(s) owed")
 
 
 def test_a_hung_write_holds_the_backlog_and_a_bounded_shutdown_says_so(units, pool, caplog):
@@ -1006,11 +1019,45 @@ def test_a_hung_write_holds_the_backlog_and_a_bounded_shutdown_says_so(units, po
         assert stats.peak_buffered == _BACKLOG
         with caplog.at_level(logging.WARNING, logger=LOGGER):
             report = writer.drain_for_shutdown(0.2)
-        assert report == DrainReport(False, _BACKLOG, 0, True)
+        assert report == DrainReport(False, _BACKLOG, 0, 0, True)
         assert _messages(caplog, "did not finish writing")
     finally:
         release.set()
     assert writer.flush(timeout=20.0), writer.stats()
+    assert units.steps(UNIT) == list(range(_BACKLOG))
+
+
+def test_a_bounded_shutdown_counts_the_batch_the_writer_already_claimed(units, pool, caplog):
+    """A claimed batch is out of the buffer, so a report read from the buffer alone says 0
+    while every entry the batch has not attempted is still unwritten. The entry being
+    written when the drain gives up is the one ``batch_in_flight`` names."""
+    units.create(UNIT)
+    writer = _writer(units, executor=lambda: pool)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _holds_the_first_step(unit: str, kind: str, data: dict) -> BaseException | None:
+        if kind == "step/started" and data["step"] == 0:
+            entered.set()
+            release.wait(30.0)
+        return None
+
+    units.fault = _holds_the_first_step
+    # The one worker waits on this, so the whole backlog is buffered before a pass claims it.
+    started = threading.Event()
+    pool.submit(started.wait, 30.0)
+    try:
+        _on_loop(lambda: [writer.submit(UNIT, _step(units, UNIT, n)) for n in range(_BACKLOG)])
+        started.set()
+        assert entered.wait(20.0), "the writer never claimed the backlog"
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            report = writer.drain_for_shutdown(0.2)
+        assert _messages(caplog, f"0 append(s) buffered, {_BACKLOG - 1} entry(ies) claimed")
+        assert report == DrainReport(False, 0, _BACKLOG - 1, 0, True)
+    finally:
+        started.set()
+        release.set()
+    assert writer.flush(timeout=default_timeout()), writer.stats()
     assert units.steps(UNIT) == list(range(_BACKLOG))
 
 
@@ -1085,6 +1132,59 @@ def test_a_writer_whose_pool_is_gone_still_drains_at_shutdown(units, caplog):
     assert units.steps(UNIT) == [1]
 
 
+@pytest.mark.parametrize("pool_state", ["cancelled", "gone"])
+def test_an_entry_submitted_during_the_inline_shutdown_drain_queues_behind_it(
+    units, clock, pool_state
+):
+    """With no pass running, the shutdown drain writes on its own thread and holds the
+    writer while it does: an entry submitted meanwhile asks the pool for no pass, which
+    could claim it and write it ahead of the batch the drain is still writing. Both ways
+    a pass can be absent leave the writer's flags differently, so each is run."""
+    units.create(UNIT)
+    passes: list[Callable[[], None]] = []
+
+    class _AbsentPool:
+        def submit(self, fn: Callable[[], None]) -> Future:
+            passes.append(fn)
+            if pool_state == "gone":
+                raise RuntimeError("cannot schedule new futures after shutdown")
+            future: Future = Future()
+            future.cancel()
+            return future
+
+    writer = CrewLogWriter(
+        units.open_unit,
+        executor=lambda: _AbsentPool(),
+        clock=clock,
+        sleep=clock.sleep,
+        logger=logging.getLogger(LOGGER),
+    )
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _held() -> None:
+        entered.set()
+        assert release.wait(20.0)
+        _step(units, UNIT, 1).run()
+
+    _on_loop(lambda: writer.submit(UNIT, WriteJob.append(_held, "a held write")))
+    reports: list[DrainReport] = []
+    shutdown = threading.Thread(
+        target=lambda: reports.append(writer.drain_for_shutdown(5.0)), daemon=True
+    )
+    shutdown.start()
+    try:
+        assert entered.wait(20.0), "the shutdown drain never reached the held write"
+        _on_loop(lambda: writer.submit(UNIT, _step(units, UNIT, 2)))
+        assert len(passes) == 1, "a submit started a pass beside the inline drain"
+    finally:
+        release.set()
+        shutdown.join(20.0)
+    assert not shutdown.is_alive(), "the shutdown drain never returned"
+    assert reports == [DrainReport(True, 0, 0, 0, False)]
+    assert units.steps(UNIT) == [1, 2]
+
+
 def test_entries_from_a_loop_land_in_order_on_the_writer_thread(units, pool):
     units.create(UNIT, OTHER)
     writer = _writer(units, executor=lambda: pool)
@@ -1130,9 +1230,7 @@ def test_claimed_bytes_still_count_toward_the_ceiling(units, pool):
     assert writer.flush(timeout=20.0)
 
 
-# --------------------------------------------------------------------------- #
 # close()
-# --------------------------------------------------------------------------- #
 
 
 def test_close_waits_its_bound_then_discards_what_could_not_land(units, clock):
@@ -1191,9 +1289,7 @@ def test_the_counters_never_scan_the_backlog(units, clock, monkeypatch):
     assert writer.loss_markers_owed() == 1 and scans["n"] == 1
 
 
-# --------------------------------------------------------------------------- #
 # Leases survive a failure raised inside another
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("code", [errno.ENOSPC, errno.EIO], ids=["ENOSPC", "EIO"])
@@ -1241,9 +1337,7 @@ def test_a_write_error_raised_while_handling_another_holds_no_lease(units, clock
     assert all(r.exc_info is None for r in records), "a record carried the exception"
 
 
-# --------------------------------------------------------------------------- #
 # WarningBudget
-# --------------------------------------------------------------------------- #
 
 
 def _budget(clock: _Clock, **kw: Any) -> WarningBudget:

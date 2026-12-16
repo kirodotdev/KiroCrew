@@ -7,6 +7,7 @@
  *      disagrees.
  *  (2) While the jump modifier is held (Alt on non-Mac), the first nine rows
  *      show a digit badge revealing which key picks them; released → gone.
+ *  (3) Reading that order back renders the sidebar body once per reorder.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, fireEvent, act } from '@testing-library/react'
@@ -14,7 +15,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
-import { jumpLetters } from '../hooks/useKeyboardShortcuts'
+import { jumpLetters, orderSlotsBySidebar } from '../hooks/useKeyboardShortcuts'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { ChatFolder, ChatSlot } from '../types'
 import type { RootState } from '../store'
@@ -38,7 +39,14 @@ vi.mock('framer-motion', async () => {
       }
       return React.createElement(tag, { ...clean, ref }, props.children as React.ReactNode)
     })
-  const motion = new Proxy({}, { get: (_t, tag: string) => make(tag) })
+  // One component per tag: a fresh type on every read would remount the subtree.
+  const byTag = new Map<string, ReturnType<typeof make>>()
+  const motion = new Proxy({}, {
+    get: (_t, tag: string) => {
+      if (!byTag.has(tag)) byTag.set(tag, make(tag))
+      return byTag.get(tag)
+    },
+  })
   return {
     motion,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
@@ -73,6 +81,12 @@ Object.defineProperty(window, 'matchMedia', {
     addListener: vi.fn(), removeListener: vi.fn(),
     addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
   })),
+})
+
+const buildCalls = vi.hoisted(() => ({ n: 0 }))
+vi.mock('../pages/chat-sidebar/rows', async (orig) => {
+  const actual = await orig<typeof import('../pages/chat-sidebar/rows')>()
+  return { ...actual, buildSidebarRows: (...a: Parameters<typeof actual.buildSidebarRows>) => { buildCalls.n++; return actual.buildSidebarRows(...a) } }
 })
 
 import ChatSidebar from '../pages/ChatSidebar'
@@ -126,9 +140,15 @@ function renderSidebar(slots: ChatSlot[] = SLOTS, folders: ChatFolder[] = []) {
 beforeEach(() => {
   localStorage.clear()
   mocks.config = undefined
+  buildCalls.n = 0
   localStorage.setItem('mc-session-stale-collapse-ms', '0')
 })
 afterEach(() => vi.clearAllMocks())
+
+const slot = (key: string, modified: number) =>
+  ({ key, title: key, messages: 1, running: false, modified }) as unknown as ChatSlot
+const badgeRows = (els: HTMLElement[]) =>
+  els.map(b => [b.closest('[data-session-row]')?.getAttribute('data-session-row'), b.textContent])
 
 describe('chat sidebar — published shortcut order', () => {
   it('publishes the DISPLAYED order (recency-desc), not store order', () => {
@@ -171,6 +191,17 @@ describe('chat sidebar — published shortcut order', () => {
       [{ id: 'f1', name: 'Alpha', order: 0, collapsed: true }] as ChatFolder[],
     )
     expect(store.getState().dashboard.sidebarOrder).toEqual(['k-b'])
+  })
+
+  it('republishes every reorder while no jump modifier is held', () => {
+    const { store, rerenderWith } = renderSidebar()
+    expect(store.getState().dashboard.sidebarOrder).toEqual(['k-newest', 'k-middle', 'k-oldest'])
+
+    rerenderWith([slot('k-oldest', 4000), slot('k-middle', 2000), slot('k-newest', 3000)])
+    expect(store.getState().dashboard.sidebarOrder).toEqual(['k-oldest', 'k-newest', 'k-middle'])
+
+    rerenderWith([slot('k-oldest', 4000), slot('k-middle', 5000), slot('k-newest', 3000)])
+    expect(store.getState().dashboard.sidebarOrder).toEqual(['k-middle', 'k-oldest', 'k-newest'])
   })
 })
 
@@ -269,6 +300,27 @@ describe('chat sidebar — held-modifier digit badges', () => {
     expect(store.getState().dashboard.sidebarOrder).toEqual(['k-oldest', 'k-newest', 'k-middle'])
   })
 
+  it('takes the snapshot at the first order read when the modifier is pressed before any row exists', () => {
+    const { store, rerenderWith, getAllByTestId, queryAllByTestId } = renderSidebar([])
+    act(() => { fireEvent.keyDown(window, { altKey: true, location: 1 }) })
+    expect(queryAllByTestId('digit-jump-badge')).toHaveLength(0)
+
+    rerenderWith(SLOTS)
+    expect(badgeRows(getAllByTestId('digit-jump-badge'))).toEqual(
+      expect.arrayContaining([['k-newest', '1'], ['k-middle', '2'], ['k-oldest', '3']]),
+    )
+    expect(store.getState().dashboard.sidebarOrder).toEqual(['k-newest', 'k-middle', 'k-oldest'])
+
+    // A reorder mid-hold leaves the snapshot taken at that first read.
+    const reordered = [slot('k-oldest', 4000), slot('k-middle', 2000), slot('k-newest', 3000)]
+    rerenderWith(reordered)
+    expect(badgeRows(getAllByTestId('digit-jump-badge'))).toEqual(
+      expect.arrayContaining([['k-newest', '1'], ['k-middle', '2'], ['k-oldest', '3']]),
+    )
+    expect(orderSlotsBySidebar(reordered, store.getState().dashboard.sidebarOrder).map(s => s.key))
+      .toEqual(['k-newest', 'k-middle', 'k-oldest'])
+  })
+
   it('renumbers badges compactly when a session closes mid-hold, matching the jump handler compaction', () => {
     const { store, rerenderWith, getAllByTestId } = renderSidebar()
     act(() => { fireEvent.keyDown(window, { altKey: true, location: 1 }) })
@@ -289,5 +341,23 @@ describe('chat sidebar — held-modifier digit badges', () => {
     // The published frozen order is untouched — the handler compacts at
     // keypress time from the same live-slot basis the badge map now uses.
     expect(store.getState().dashboard.sidebarOrder).toEqual(['k-newest', 'k-middle', 'k-oldest'])
+  })
+})
+
+describe('chat sidebar — a reorder renders the body once', () => {
+  it('runs buildSidebarRows once per reorder', () => {
+    const N = 20
+    const at = (bumped: number) =>
+      Array.from({ length: N }, (_, i) => slot(`k-${i}`, 10_000 + (i === bumped ? N + 1 : -i)))
+    const { store, rerenderWith } = renderSidebar(at(-1))
+    expect(store.getState().dashboard.sidebarOrder?.[0]).toBe('k-0')
+
+    const REORDERS = 4
+    buildCalls.n = 0
+    for (let r = 1; r <= REORDERS; r++) {
+      rerenderWith(at(N - r))
+      expect(store.getState().dashboard.sidebarOrder?.[0]).toBe(`k-${N - r}`)
+    }
+    expect(buildCalls.n).toBe(REORDERS)
   })
 })

@@ -9,7 +9,7 @@
  * output under the same labels, and the later rows (followers) draw nothing.
  *
  * Adjacency is judged on what the reader sees. A row that draws nothing in the
- * transcript — the ✅/🚫 completion sibling, an approval record (the approval
+ * transcript — the Approved:/Refused: completion sibling, an approval record (the approval
  * bar owns those), a reasoning burst (TurnBlock hoists every burst to the turn
  * top) — does not break a run. Anything else does: a read, a command, a
  * message, an edit to a different file. The timeline therefore stays exact;
@@ -32,7 +32,8 @@
  * from the same store slices. A follower's row renders nothing, and the
  * transcript's row wrappers collapse when empty (`empty:hidden`), so it leaves
  * no spacer. Built once per (messages, toolLog) identity (weakMapMemoize),
- * like selectToolRowIndex.
+ * like selectToolRowIndex. Each row's own facts are kept per row object, so a
+ * rebuild after a streamed frame reads only the new row.
  */
 import { createSelector } from '@reduxjs/toolkit'
 import type { ChatMessage, ToolActivity } from '../../types'
@@ -40,6 +41,8 @@ import { readToolRiskRecord, toolRiskFieldOf } from './toolRiskRecord'
 import { extractFilePath } from '../../components/DiffBlock'
 import { presentToolDiff } from './toolDiff'
 import { isReasoningRole } from './groupDisplayItems'
+import { toolRowKind } from '../../lib/toolRowContract'
+import { perMessage } from '../../utils/perMessage'
 
 export interface EditRunIndex {
   /** Lead row → every member of its run, lead first, one per tool call.
@@ -51,34 +54,63 @@ export interface EditRunIndex {
 
 const EMPTY_INDEX: EditRunIndex = { membersByLead: new Map(), followers: new Set() }
 
-/** Draws nothing in the transcript, so it neither joins nor breaks a run. */
-function isTransparent(m: ChatMessage): boolean {
-  if (m.role === 'permission' || m.role === 'queued' || isReasoningRole(m)) return true
-  return m.role === 'tool' && !m.content?.startsWith('🔧')
+/** What one row says on its own, with no other row or the tool log in view. */
+interface RowFacts {
+  /** Draws nothing in the transcript, so it neither joins nor breaks a run. */
+  transparent: boolean
+  /** The call this row marks unmergeable: its approval record or its Refused: sibling. */
+  mark: { id: string; kind: 'permission' | 'refused' } | null
+  /** The call and file of a card-sized edit, before the call's other rows and
+   *  the tool log rule on it. */
+  edit: { id: string; path: string } | null
+}
+
+// Kept per row object: store rows are replaced, never edited in place (Immer
+// freezes them, and nothing calls setAutoFreeze), so a replaced row is read
+// again and a dropped row's facts go with it.
+const factsOf = perMessage((m): RowFacts => {
+  const id = m.meta?.tool_call_id
+  const callId = typeof id === 'string' && id ? id : null
+  const rowKind = m.role === 'tool' ? toolRowKind(m.content) : null
+  const isCall = rowKind === 'call'
+  let mark: RowFacts['mark'] = null
+  if (callId !== null && m.role === 'permission') mark = { id: callId, kind: 'permission' }
+  else if (callId !== null && rowKind === 'refused') mark = { id: callId, kind: 'refused' }
+  return {
+    transparent: m.role === 'permission' || m.role === 'queued' || isReasoningRole(m) || (m.role === 'tool' && !isCall),
+    mark,
+    edit: isCall && callId !== null ? editOf(m, callId) : null,
+  }
+})
+
+/** The call and file of a card-sized edit tool row, or null when the row alone
+ *  rules out a merge. */
+function editOf(m: ChatMessage, id: string): { id: string; path: string } | null {
+  const meta = m.meta as Record<string, unknown> | undefined
+  const kind = meta?.kind
+  const input = meta?.input
+  if (typeof kind !== 'string' || typeof input !== 'string') return null
+  if (meta?.mcp_app === true) return null
+  if (presentToolDiff(kind, input)?.mode !== 'card') return null
+  // A risk badge belongs to its own row; a merged lead draws only its own.
+  if (readToolRiskRecord(toolRiskFieldOf(m))) return null
+  const path = extractFilePath(input)?.path
+  return path ? { id, path } : null
 }
 
 interface CallState { denied: boolean; hasPerm: boolean }
 
 /** The file a mergeable edit row changes, or null when the row cannot merge. */
 function mergeablePath(m: ChatMessage, calls: Map<string, CallState>, logUnmergeable: Set<string>): { id: string; path: string } | null {
-  if (m.role !== 'tool' || !m.content?.startsWith('🔧')) return null
-  const meta = m.meta as Record<string, unknown> | undefined
-  const id = meta?.tool_call_id
-  const kind = meta?.kind
-  const input = meta?.input
-  if (typeof id !== 'string' || !id || typeof kind !== 'string' || typeof input !== 'string') return null
-  if (meta?.mcp_app === true) return null
-  if (presentToolDiff(kind, input)?.mode !== 'card') return null
-  // A risk badge belongs to its own row; a merged lead draws only its own.
-  if (readToolRiskRecord(toolRiskFieldOf(m))) return null
-  const call = calls.get(id)
+  const edit = factsOf(m).edit
+  if (!edit) return null
+  const call = calls.get(edit.id)
   // A Stop marks an in-flight call rejected in the tool log only
   // (clearPendingPermissions), with no message of its own.
-  if (call?.denied || logUnmergeable.has(id)) return null
+  if (call?.denied || logUnmergeable.has(edit.id)) return null
   // Pending, approved or rejected alike: an approval record pins the row.
   if (call?.hasPerm) return null
-  const path = extractFilePath(input)?.path
-  return path ? { id, path } : null
+  return edit
 }
 
 function buildEditRuns(messages: ChatMessage[], toolLog: ToolActivity[]): EditRunIndex {
@@ -88,21 +120,16 @@ function buildEditRuns(messages: ChatMessage[], toolLog: ToolActivity[]): EditRu
   for (const e of toolLog) if (e.type === 'tool' && e.tool_call_id) newestById.set(e.tool_call_id, e)
   const logUnmergeable = new Set<string>()
   for (const [id, e] of newestById) if (e.rejected || e.output_cut != null) logUnmergeable.add(id)
-  // Pass 1: per-call facts that can arrive AFTER the edit row (its 🚫 deny
+  // Pass 1: per-call facts that can arrive AFTER the edit row (its Refused: deny
   // sibling, its approval record), so pass 2 can judge each row whole.
   const calls = new Map<string, CallState>()
   for (const m of messages) {
-    const id = m.meta?.tool_call_id
-    if (typeof id !== 'string' || !id) continue
-    if (m.role === 'permission') {
-      const c = calls.get(id) ?? { denied: false, hasPerm: false }
-      c.hasPerm = true
-      calls.set(id, c)
-    } else if (m.role === 'tool' && m.content?.startsWith('🚫')) {
-      const c = calls.get(id) ?? { denied: false, hasPerm: false }
-      c.denied = true
-      calls.set(id, c)
-    }
+    const mark = factsOf(m).mark
+    if (!mark) continue
+    const c = calls.get(mark.id) ?? { denied: false, hasPerm: false }
+    if (mark.kind === 'permission') c.hasPerm = true
+    else c.denied = true
+    calls.set(mark.id, c)
   }
 
   let membersByLead: Map<ChatMessage, ChatMessage[]> | null = null
@@ -113,12 +140,12 @@ function buildEditRuns(messages: ChatMessage[], toolLog: ToolActivity[]): EditRu
     run = null
   }
   for (const m of messages) {
-    if (isTransparent(m)) continue
+    if (factsOf(m).transparent) continue
     const edit = mergeablePath(m, calls, logUnmergeable)
     if (!edit) { close(); continue }
     if (run && run.path === edit.path) {
       ;(followers ??= new Set()).add(m)
-      // A second 🔧 row for the same call is the same change written twice;
+      // A second Tool: row for the same call is the same change written twice;
       // it hides with the run but adds no diff of its own.
       if (!run.ids.has(edit.id)) { run.ids.add(edit.id); run.members.push(m) }
       continue

@@ -10,9 +10,11 @@ decides where a cut may fall.
 from __future__ import annotations
 
 import pytest
+from redaction_structured_cases import ALNUM, link_token, synth
 
 from conftest import CREDENTIAL_STRADDLE_SHAPES
 from kiro_crew.messaging.display_safety import (
+    _INTERIOR_RUN_PIECES,
     _balanced_link_reading,
     _first_close_reading,
     _link_free_reading,
@@ -24,6 +26,18 @@ from kiro_crew.messaging.display_safety import (
 )
 from kiro_crew.messaging.renderer import _default_redactor
 from kiro_crew.telegram.renderer import _strip_hr
+
+#: A synthetic Google API key: the plan redacts it whole, and no piece of it shorter
+#: than the whole reads as a credential. It has no ``_``, which the canonical form
+#: drops as markup. (A bare 40-character run stays visible by design.)
+_KEY = "AIza" + synth(35, ALNUM, seed=158)
+#: A bearer value: the plan redacts it only after its ``Authorization: Bearer`` label.
+_BEARER = "Bearer abcdefghijklmnopqrstuvwxyz0123456789"
+#: A synthetic two-segment link token (valid JSON claims, a 43-character signature
+#: with no ``_`` for the canonical form to read as emphasis), and a frame character
+#: that spoils its match on either edge.
+_LINK_TOKEN = link_token(seed=156)
+_SPOILER = "-"
 
 
 class TestTheOracleIsAsStrongAsTheSendPath:
@@ -110,8 +124,8 @@ class TestJoinsToACredential:
             pytest.param("plain prose ending here", " and continuing there", id="prose"),
             pytest.param("emphasis **spanning", " the cut** is harmless", id="emphasis-span"),
             pytest.param("a [link](https://ex.test/a,b) then", " more prose", id="whole-link"),
-            pytest.param("", "AKIAIOSFODNN7EXAMPLE is scrubbed here", id="key-wholly-in-tail"),
-            pytest.param("AKIAIOSFODNN7EXAMPLE is scrubbed here", "", id="key-wholly-in-head"),
+            pytest.param("", f"{_KEY} is scrubbed here", id="key-wholly-in-tail"),
+            pytest.param(f"{_KEY} is scrubbed here", "", id="key-wholly-in-head"),
         ],
     )
     def test_a_harmless_cut_is_allowed(self, head: str, tail: str) -> None:
@@ -125,8 +139,8 @@ class TestJoinsToACredential:
         # Caught ONLY by canonicalising the concatenation: each half alone is an
         # unfinished link, and only together do they form a link that collapses to
         # its label, putting the two halves of the key side by side.
-        head = "[AKIA](https://ex.test/a,b"
-        tail = ")IOSFODNN7EXAMPLE"
+        head = f"[{_KEY[:4]}](https://ex.test/a,b"
+        tail = ")" + _KEY[4:]
         assert joins_to_a_credential(head, tail, _default_redactor)
 
     def test_a_cut_inside_a_link_target_is_reported(self) -> None:
@@ -134,18 +148,24 @@ class TestJoinsToACredential:
         # link makes the concatenation collapse to the label, so the key inside the
         # URL disappears from that reading -- while on screen each half is an
         # unfinished link whose URL text stays visible, and the reader reads through.
-        head = "[l](https://ex.test/x/AKIAIOSF"
-        tail = "ODNN7EXAMPLE)"
+        head = f"[l](https://ex.test/x/{_KEY[:8]}"
+        tail = _KEY[8:] + ")"
         assert joins_to_a_credential(head, tail, _default_redactor)
 
     @pytest.mark.parametrize(
         ("head", "tail", "seen_by_the_join"),
         [
             pytest.param(
-                "[AKIA](https://ex.test/a,b", ")IOSFODNN7EXAMPLE", True, id="cut-closes-a-link"
+                f"[{_KEY[:4]}](https://ex.test/a,b",
+                ")" + _KEY[4:],
+                True,
+                id="cut-closes-a-link",
             ),
             pytest.param(
-                "[l](https://ex.test/x/AKIAIOSF", "ODNN7EXAMPLE)", False, id="cut-inside-a-url"
+                f"[l](https://ex.test/x/{_KEY[:8]}",
+                _KEY[8:] + ")",
+                False,
+                id="cut-inside-a-url",
             ),
         ],
     )
@@ -169,12 +189,12 @@ class TestJoinsToACredential:
 
     def test_a_heading_marker_dropped_after_the_cut_is_reported(self) -> None:
         # Caught ONLY by a further reading, applied per side. Telegram's fallback
-        # and its HTML seal both drop a heading marker, so a field name ending one
-        # message and ``#   : <value>`` opening the next read as the assignment on
+        # and its HTML seal both drop a heading marker, so a header name ending one
+        # message and ``#   Bearer <value>`` opening the next read as the header on
         # screen. The literal join keeps the ``#`` between them, and the canonical
         # form keeps it too, so both scan clean while the reader sees the key.
-        head = "Rotated the key.\n\nSecretAccessKey"
-        tail = "#   : wJalrXUtnFEMI-K7MDENG-bPxRfiCYEXAMPLEKEY"
+        head = "Rotated the key.\n\nAuthorization:"
+        tail = f"#   {_BEARER}"
         assert _default_redactor(head) == head
         assert _default_redactor(tail) == tail
         assert _default_redactor(head + tail) == head + tail
@@ -202,8 +222,8 @@ class TestSafeSplitOffset:
         assert safe_split_offset("anything", 0, _default_redactor) == 0
 
     def test_the_offset_moves_back_off_a_severed_key(self) -> None:
-        head, tail = "[AKIA](https://ex.test/a,b)", "IOSFODNN7EXAMPLE"
-        pad = "x" * 40
+        head, tail = f"[{_KEY[:4]}](https://ex.test/a,b)", _KEY[4:]
+        pad = "x" * 39 + " "  # glued to a letter a key with no checksum is none
         text = pad + head + tail + " tail prose"
         limit = len(pad) + len(head)
 
@@ -223,8 +243,8 @@ class TestSafeSplitOffset:
             calls += 1
             return _default_redactor(text)
 
-        key = "AKIAIOSFODNN7EXAMPLE"
-        text = "x" * 2000 + key[:8] + key[8:] + " tail prose"
+        key = _KEY
+        text = "x" * 1999 + " " + key[:8] + key[8:] + " tail prose"
         limit = 2000 + 8
 
         offset = safe_split_offset(text, limit, counting_redactor)
@@ -246,13 +266,13 @@ class TestSeversACredential:
     """
 
     def test_one_piece_has_no_boundary(self) -> None:
-        assert not severs_a_credential(["AKIAIOSFODNN7EXAMPLE"], _default_redactor)
+        assert not severs_a_credential([_KEY], _default_redactor)
 
     def test_innocent_pieces_stay_clean(self) -> None:
         assert not severs_a_credential(["ordinary ", "prose in ", "three parts"], _default_redactor)
 
     def test_a_key_severed_between_two_pieces_is_caught(self) -> None:
-        key = "AKIAIOSFODNN7EXAMPLE"
+        key = _KEY
         pieces = [key[:8], key[8:]]
         for piece in pieces:
             assert _default_redactor(piece) == piece, "each piece alone must look clean"
@@ -265,31 +285,31 @@ class TestSeversACredential:
         report all three clean. This is why the middle piece being the whole of one
         message is not a defence.
         """
-        key = "AKIAIOSFODNN7EXAMPLE"
+        key = _KEY
         pieces = [key[:6], key[6:13], key[13:]]
         assert severs_a_credential(pieces, _default_redactor)
 
     def test_a_markup_span_covering_a_whole_piece_is_caught(self) -> None:
         """Canonicalising DROPS a link's target, so a piece of any size can vanish.
 
-        Split ``AKIA[label](url)`` so the closing bracket lands in the third piece:
+        Split ``<head>[label](url)`` so the closing bracket lands in the third piece:
         no neighbouring pair canonicalises to anything, while the full join
-        collapses the url away and puts the label straight against ``AKIA``.
+        collapses the url away and puts the label straight against ``<head>``.
         """
-        pieces = ["AKIA", "[IOSFODNN7EXAMPLE](https://ex.test/", "padpadpad)"]
+        pieces = [_KEY[:4], f"[{_KEY[4:]}](https://ex.test/", "padpadpad)"]
         assert severs_a_credential(pieces, _default_redactor)
 
     @pytest.mark.parametrize(
         "pieces",
         [
             [
-                "Rotated the key.\n\nSecretAccessKey",
-                "#   : wJalrXUtnFEMI-K7MDENG-bPxRfiCYEXAMPLEKEY",
+                "Rotated the key.\n\nAuthorization:",
+                f"#   {_BEARER}",
             ],
             [
-                "Rotated the key.\n\nSecretAccess",
-                "Key",
-                "#   : wJalrXUtnFEMI-K7MDENG-bPxRfiCYEXAMPLEKEY",
+                "Rotated the key.\n\nAuthori",
+                "zation:",
+                f"#   {_BEARER}",
             ],
         ],
     )
@@ -304,7 +324,7 @@ class TestSeversACredential:
         assert not severs_a_credential(pieces, _default_redactor)
 
     def test_balanced_link_reading_grades_the_full_sequence(self) -> None:
-        pieces = ["[AKIA](https://x/((a)))", "IOSFODNN7EXAMPLE"]
+        pieces = [f"[{_KEY[:4]}](https://x/((a)))", _KEY[4:]]
         assert severs_a_credential(pieces, _default_redactor)
 
     def test_the_pieces_are_graded_as_delivered_not_as_split(self) -> None:
@@ -314,7 +334,7 @@ class TestSeversACredential:
         pattern tolerates; the delivered pair sits flush. Grading the raw form is
         exactly the miss this function's contract warns callers about.
         """
-        key = "AKIAIOSFODNN7EXAMPLE"
+        key = _KEY
         raw = [key[:8] + "\n\n", "   " + key[8:]]
         delivered = [piece.strip() for piece in raw]
 
@@ -324,20 +344,19 @@ class TestSeversACredential:
     def test_a_key_completed_before_the_last_piece_is_caught(self) -> None:
         """A RUN of messages, with a message after it that spoils the pattern.
 
-        The patterns anchor at their edges: this token's second segment is exactly
-        43 characters followed by ``(?![A-Za-z0-9_-])``, so ONE alphanumeric
+        The detectors anchor at their edges: this link token's second segment is
+        exactly 43 characters with no token character after it, so ONE such
         character after it kills the match. The key is complete once the reader has
-        read messages 1 and 2; message 3 starts with a letter. Every reading that
+        read messages 1 and 2; message 3 starts with a ``-``. Every reading that
         runs to the END of the sequence therefore carries that letter and reports
         clean -- the whole join, the per-piece join, and each suffix. Only the run
         that STOPS at the second message sees the key, and on screen the reader has
         a message break exactly there.
         """
-        segment = "eyJ" + "".join("abcdefghi-"[index % 10] for index in range(96))
-        token = segment + "." + "".join("ABCDEFGHI-"[index % 10] for index in range(43))
+        token = _LINK_TOKEN
         assert _default_redactor(token) != token, "fixture is not a credential"
 
-        pieces = [token[:80], token[80:], "x"]
+        pieces = [token[:80], token[80:], _SPOILER]
         for piece in pieces:
             assert _default_redactor(piece) == piece, "each piece alone must look clean"
         whole = canonicalize_display("".join(pieces))
@@ -358,10 +377,10 @@ class TestSafeSplitOffsetGradesTheDeliveredForm:
 
     #: One trailing space is all it takes: the raw halves are separated by it and
     #: the delivered halves are not.
-    _KEY = "AKIAIOSFODNN7EXAMPLE"
+    _KEY = _KEY
 
     def _text(self) -> tuple[str, int]:
-        pad = "x" * 40
+        pad = "x" * 39 + " "  # glued to a letter a key with no checksum is none
         text = pad + self._KEY[:8] + " " + self._KEY[8:] + " tail prose"
         return text, len(pad) + 8 + 1
 
@@ -400,7 +419,7 @@ class TestTheDeliveredReadingCatchesWhatAPreSplitRedactionCannot:
     """
 
     def test_a_rule_between_the_halves_hides_the_key_from_a_pre_split_scan(self) -> None:
-        key = "AKIAIOSFODNN7EXAMPLE"
+        key = _KEY
         halves = [key[:8] + "\n\n---\n", "\n" + key[8:] + " tail prose"]
         delivered = [_strip_hr(piece).strip() for piece in halves]
 
@@ -430,16 +449,15 @@ class TestAnInteriorRunIsRead:
     splitter rstrips each chunk, so a chunk ending on a letter is the common case.
     """
 
-    #: A link-spanning JWT. Its last segment is a FIXED 43 characters, which is what
-    #: makes an alphanumeric frame on the right genuinely spoil the match: a pattern
-    #: whose tail is open-ended just absorbs the frame and matches anyway, so a
+    #: A link-spanning link token. Its last segment is a FIXED 43 characters, which is
+    #: what makes a token-character frame on the right genuinely spoil the match: a
+    #: pattern whose tail is open-ended just absorbs the frame and matches anyway, so a
     #: variable-length token would be caught by a suffix reading and prove nothing.
-    _FIRST = "eyJ" + "abcdefghij" * 10
-    _LAST = "Z" * 43
+    _FIRST, _LAST = _LINK_TOKEN.split(".")
     #: Two interior pieces whose canonical join is that token: canonicalising DROPS a
     #: link's target, so each label lands against the next one.
     _INTERIOR = [f"[{_FIRST}](https://q/", f"aaa)[.{_LAST}](https://q/bbb)"]
-    _FRAME = "zzz"
+    _FRAME = _SPOILER
 
     def test_an_interior_run_between_two_spoiling_frames_is_read(self) -> None:
         pieces = [self._FRAME, *self._INTERIOR, self._FRAME]
@@ -503,3 +521,178 @@ class TestLinkReadingsAgreeWithoutAnOpener:
             _link_free_reading(window),
         }
         assert len(readings) == 3
+
+
+class TestInteriorRunBoundMutation:
+    """A credential split across more interior pieces than the old cap of four is
+    missed at cap=4 but caught at the current cap of 43.
+
+    The fixture splits the two-segment link token into five consecutive interior
+    messages with a spoiling frame on each side. Every prefix, suffix and whole-
+    sequence reading carries at least one frame character that makes the pattern's
+    negative lookahead or lookbehind fail; only a reading bounded on both sides --
+    an interior window of at least five pieces -- catches it.
+
+    The mutation: temporarily patch ``_INTERIOR_RUN_PIECES`` back to 4 and show
+    the five-piece interior is missed. Restore it and show it is caught.
+    """
+
+    #: Two-segment link token body (eyJ + 100 base64url chars) and fixed-length tail.
+    _FIRST = "eyJ" + "abcdefghij" * 10
+    _LAST = "Z" * 43
+    _TOKEN = _FIRST + "." + _LAST
+
+    #: Five consecutive interior pieces whose join is the link token.
+    _INTERIOR = [_TOKEN[:30], _TOKEN[30:60], _TOKEN[60:100], _TOKEN[100:135], _TOKEN[135:]]
+
+    #: Frame that spoils every prefix, suffix and whole-sequence reading.
+    _FRAME = "zzz"
+
+    def _link_token_redactor(self, text: str) -> str:
+        """Redact only the two-segment link token, for isolation from other patterns."""
+        import re
+
+        return re.sub(
+            r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{96,}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])",
+            "[REDACTED: credential]",
+            text,
+        )
+
+    def test_each_interior_piece_is_clean_alone(self) -> None:
+        redact = self._link_token_redactor
+        for piece in self._INTERIOR:
+            assert redact(piece) == piece, f"piece must look clean alone: {piece[:40]!r}"
+
+    def test_the_whole_join_is_spoiled_by_the_frame(self) -> None:
+        """Whole-sequence join has the frame directly adjacent to the token."""
+        redact = self._link_token_redactor
+        whole = "".join([self._FRAME, *self._INTERIOR, self._FRAME])
+        assert redact(whole) == whole, "frames must spoil the whole-join reading"
+
+    def test_the_inner_join_without_frames_is_caught(self) -> None:
+        """Control: without frames the interior pieces form a catchable token."""
+        redact = self._link_token_redactor
+        inner = "".join(self._INTERIOR)
+        assert redact(inner) != inner, "interior join without frames must be caught"
+
+    def test_a_bound_of_four_misses_the_five_piece_interior(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Patching the bound back to 4 shows the pre-fix miss."""
+        import kiro_crew.messaging.display_safety as ds
+
+        monkeypatch.setattr(ds, "_INTERIOR_RUN_PIECES", 4)
+        redact = self._link_token_redactor
+        pieces = [self._FRAME, *self._INTERIOR, self._FRAME]
+        assert not severs_a_credential(pieces, redact), "bound=4 must miss a five-piece interior"
+
+    def test_the_current_bound_catches_the_five_piece_interior(self) -> None:
+        """At the current cap (43) the five-piece interior is caught."""
+        assert _INTERIOR_RUN_PIECES == 43
+        redact = self._link_token_redactor
+        pieces = [self._FRAME, *self._INTERIOR, self._FRAME]
+        assert severs_a_credential(pieces, redact)
+
+    def test_a_43_piece_split_is_caught_at_the_cap(self) -> None:
+        """A token split into exactly 43 interior pieces (the cap) is still caught.
+
+        The cap applies to the whole token's message span, so 43 consecutive
+        interior messages holding the full token (payload through fixed tail)
+        fit exactly inside the window.  This is the boundary where the guarantee
+        holds; 44 pieces falls outside it (see
+        ``test_a_44_piece_split_is_the_residual``).
+        """
+        redact = self._link_token_redactor
+        n = _INTERIOR_RUN_PIECES  # 43
+
+        # Distribute 147 chars into 43 consecutive pieces.
+        k, r = divmod(len(self._TOKEN), n)
+        pieces, pos = [], 0
+        for i in range(n):
+            end = pos + k + (1 if i < r else 0)
+            pieces.append(self._TOKEN[pos:end])
+            pos = end
+
+        assert len(pieces) == 43
+        assert "".join(pieces) == self._TOKEN
+
+        safe = [self._FRAME, *pieces, self._FRAME]
+        assert severs_a_credential(safe, redact), "a 43-piece token at the cap must be caught"
+
+    def test_a_44_piece_split_is_the_residual(self) -> None:
+        """A token split into 44 interior pieces (one past the cap) is missed.
+
+        This is the first case the window does not reach: 43 consecutive
+        interior messages cannot hold 44 pieces, so no window spans the full
+        token.  The residual is intentional and noted in ``_sequence_readings``.
+        """
+        redact = self._link_token_redactor
+        n = _INTERIOR_RUN_PIECES + 1  # 44
+
+        # Distribute 147 chars into 44 consecutive pieces.
+        k, r = divmod(len(self._TOKEN), n)
+        pieces, pos = [], 0
+        for i in range(n):
+            end = pos + k + (1 if i < r else 0)
+            pieces.append(self._TOKEN[pos:end])
+            pos = end
+
+        assert len(pieces) == 44
+        assert "".join(pieces) == self._TOKEN
+
+        safe = [self._FRAME, *pieces, self._FRAME]
+        assert not severs_a_credential(
+            safe, redact
+        ), "a 44-piece token (one past the cap) is the residual and must be missed"
+
+    @pytest.mark.timeout(120)
+    def test_severs_a_credential_on_2451_pieces_finishes_within_budget(
+        self,
+    ) -> None:
+        """The interior-run cap keeps the readings linear in the piece count.
+
+        A 5000-backtick run at budget 100 produces about 2451 pieces.  At cap=43
+        each start yields up to 42 interior windows, a fixed number per piece, so
+        the readings graded grow linearly with the pieces; without the cap they grow
+        with its square.  Every distinct reading is one call to the redactor, so the
+        calls are counted at three equally spaced piece counts and must grow
+        linearly, which reads the code and not the host.  Every piece differs, so
+        no two windows are one text and each window costs its own scan.
+        """
+        from denied_commands_security_helpers import _linear_work
+
+        def readings(count: int) -> int:
+            calls = 0
+
+            def counting(text: str) -> str:
+                nonlocal calls
+                calls += 1
+                return _default_redactor(text)
+
+            assert not severs_a_credential(
+                [f"w{index} " for index in range(count)], counting
+            ), "numbered words must not look like a credential"
+            return calls
+
+        work = [readings(count) for count in (100, 200, 300)]
+        assert _linear_work(work), (
+            f"redactor calls {work} grow faster than the piece count -- "
+            f"the {_INTERIOR_RUN_PIECES}-piece interior-run cap is gone"
+        )
+
+    def test_a_grade_scans_each_distinct_text_once(self) -> None:
+        """Equal pieces make equal windows; the grade scans each text one time.
+
+        A rotation of a bare backtick run is hundreds of equal pieces, and every
+        interior window of the same width is one string. Scanning it per window
+        is the cost a rotation of such a run pays, so the count is read per text.
+        """
+        scans: dict[str, int] = {}
+
+        def counting(text: str) -> str:
+            scans[text] = scans.get(text, 0) + 1
+            return _default_redactor(text)
+
+        assert not severs_a_credential(["``"] * 200, counting, str.strip)
+        assert scans, "the grade never reached the redactor"
+        assert max(scans.values()) == 1, max(scans.items(), key=lambda item: item[1])

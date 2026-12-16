@@ -21,6 +21,7 @@ import pytest
 
 from conftest import make_dir_link, requires_o_nofollow
 from kiro_crew import platform_compat, portability
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.jsonl_util import UnreadableRecord
 from kiro_crew.portability import (
     EXPORT_EXCLUDE,
@@ -80,7 +81,6 @@ class TestExport:
         assert "hostname" in manifest
         assert "contents" in manifest
 
-        # Verify it's a valid zip
         zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
         names = zf.namelist()
         assert any("MANIFEST.json" in n for n in names)
@@ -137,21 +137,60 @@ class TestExport:
         assert any("2026-05-17.md" in n for n in names)
         zf.close()
 
-    def test_export_includes_skills(self, patched_config_dir):
+    @pytest.mark.skipif(
+        not platform_compat.IS_WINDOWS, reason="only ntpath has the \\\\?\\ spelling"
+    )
+    def test_export_includes_files_under_extended_length_home(self, patched_config_dir):
+        # The SQLite backup builds a file URI that rejects this spelling; it is a separate path.
+        for db in ("memory.db", "memory_index.db"):
+            (patched_config_dir / db).unlink()
+        # A fenced credential under the workspace must stay out under this spelling too.
+        pat = patched_config_dir / "workspace" / "md-notebook" / "pat"
+        pat.parent.mkdir(parents=True, exist_ok=True)
+        pat.write_text("secret")
+        prefixed = "\\\\?\\" + os.path.realpath(patched_config_dir)
+        with patch.dict(os.environ, {"KIROCREW_HOME": prefixed}):
+            zip_bytes, manifest = create_export_zip()
+        assert manifest["contents"]["workspace_files"] >= 4
+        assert manifest["contents"]["plan_memory_files"] == 1
+        assert manifest["contents"]["skill_count"] == 1
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            names = zf.namelist()
+        assert any("preferences.md" in n for n in names)
+        assert not any(n.endswith("md-notebook/pat") for n in names)
+
+    @pytest.mark.parametrize(
+        ("count_key", "member"),
+        [
+            pytest.param("skill_count", "SKILL.md", id="skills"),
+            pytest.param("plan_memory_files", "current_plan.md", id="plan_memory"),
+        ],
+    )
+    def test_export_includes(self, patched_config_dir, count_key, member):
         zip_bytes, manifest = create_export_zip()
-        assert manifest["contents"]["skill_count"] >= 1
+        assert manifest["contents"][count_key] >= 1
         zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
         names = zf.namelist()
-        assert any("SKILL.md" in n for n in names)
+        assert any(member in n for n in names)
         zf.close()
 
-    def test_export_includes_plan_memory(self, patched_config_dir):
-        zip_bytes, manifest = create_export_zip()
-        assert manifest["contents"]["plan_memory_files"] >= 1
-        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
-        names = zf.namelist()
-        assert any("current_plan.md" in n for n in names)
-        zf.close()
+    def test_export_skill_count_counts_skill_directories_not_files(self, patched_config_dir):
+        # The import preview shows this number as "Skills:", and the CLI backup
+        # manifest counts skill directories for the same key. The fixture already
+        # holds one single-file skill, my-skill.
+        skills = patched_config_dir / "skills"
+        one = skills / "deploy-helper"
+        (one / "scripts").mkdir(parents=True)
+        (one / "SKILL.md").write_text("---\nname: deploy-helper\ndescription: d\n---\n")
+        (one / "scripts" / "run.py").write_text("print('hi')\n")
+        (one / "README.md").write_text("notes\n")
+        two = skills / "notes"
+        two.mkdir()
+        (two / "SKILL.md").write_text("---\nname: notes\ndescription: d\n---\n")
+
+        _zip_bytes, manifest = create_export_zip()
+
+        assert manifest["contents"]["skill_count"] == 3
 
     def test_export_excludes_credentials(self, patched_config_dir):
         zip_bytes, _ = create_export_zip()
@@ -170,7 +209,6 @@ class TestExport:
         zf.close()
 
     def test_export_excludes_pid_files(self, patched_config_dir):
-        # Add a .pid file
         (patched_config_dir / "gateway.pid").write_text("99999")
         zip_bytes, _ = create_export_zip()
         zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
@@ -178,8 +216,40 @@ class TestExport:
         assert not any(".pid" in n for n in names)
         zf.close()
 
+    def test_export_leaves_out_folders_tools_rebuild(self, patched_config_dir):
+        proj = patched_config_dir / "workspace" / "proj"
+        for folder in ("node_modules/pkg", ".venv/lib", ".mypy_cache/3.12"):
+            (proj / folder).mkdir(parents=True)
+            (proj / folder / "blob.bin").write_bytes(b"x" * 64)
+        (proj / "notes.md").write_text("keep me")
+        zip_bytes, _ = create_export_zip()
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            names = zf.namelist()
+        assert any(n.endswith("workspace/proj/notes.md") for n in names)
+        assert not any("blob.bin" in n for n in names)
+
+    def test_export_keeps_a_store_or_skill_named_like_a_rebuildable_folder(
+        self, patched_config_dir
+    ):
+        # The rebuildable-folder rule is for the workspace only: a memory store
+        # or a skill may be named ``venv``, and its files are user data.
+        store = patched_config_dir / "memory_stores" / "venv"
+        store.mkdir(parents=True)
+        (store / "notes.md").write_text("store note")
+        skill = patched_config_dir / "skills" / "venv"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("skill body")
+        modules = patched_config_dir / "workspace" / "proj" / "node_modules"
+        modules.mkdir(parents=True)
+        (modules / "blob.bin").write_bytes(b"x" * 64)
+        zip_bytes, _ = create_export_zip()
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            names = zf.namelist()
+        assert any(n.endswith("memory_stores/venv/notes.md") for n in names)
+        assert any(n.endswith("skills/venv/SKILL.md") for n in names)
+        assert not any("node_modules" in n for n in names)
+
     def test_export_skips_symlinks(self, patched_config_dir):
-        # Create a symlink in workspace
         link = patched_config_dir / "workspace" / "memory" / "evil_link.md"
         try:
             link.symlink_to("/etc/passwd")
@@ -716,7 +786,7 @@ class TestTheAncestorSwapIsRefusedNotDetected:
     ):
         """A handle leak here would exhaust an export, not just look untidy.
 
-        `_pin_ancestors` holds one descriptor per directory for every file the walk
+        `_open_contained_file` holds one descriptor per directory for every file the walk
         offers, so an unbalanced open on the refusal path would run a real export
         out of handles part-way through — a failure that would only show up on a
         large workspace.
@@ -1004,7 +1074,6 @@ class TestValidate:
         assert "Invalid zip" in error
 
     def test_validate_missing_manifest(self, tmp_path):
-        # Create a zip without MANIFEST.json
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
             zf.writestr("some-dir/config.json", '{"agent":{}}')
@@ -1024,23 +1093,19 @@ class TestValidate:
         assert ok is False
         assert "version" in error.lower()
 
-    def test_validate_path_traversal(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("member", "content"),
+        [
+            pytest.param("../../../etc/passwd", "root:x:0:0", id="path_traversal"),
+            pytest.param("/etc/shadow", "bad", id="absolute_path"),
+        ],
+    )
+    def test_validate_refuses_an_escaping_member(self, tmp_path, member, content):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("../../../etc/passwd", "root:x:0:0")
+            zf.writestr(member, content)
             zf.writestr("export/MANIFEST.json", json.dumps({"version": 2}))
-        zip_path = tmp_path / "traversal.zip"
-        zip_path.write_bytes(buf.getvalue())
-        ok, error, _ = validate_import_zip(zip_path)
-        assert ok is False
-        assert "traversal" in error.lower()
-
-    def test_validate_absolute_path(self, tmp_path):
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("/etc/shadow", "bad")
-            zf.writestr("export/MANIFEST.json", json.dumps({"version": 2}))
-        zip_path = tmp_path / "absolute.zip"
+        zip_path = tmp_path / "escape.zip"
         zip_path.write_bytes(buf.getvalue())
         ok, error, _ = validate_import_zip(zip_path)
         assert ok is False
@@ -1085,7 +1150,7 @@ class TestImportMerge:
             # memory.db should be copied
             assert (target / "memory.db").is_file()
             # crons.json should be copied
-            assert (target / "crons.json").is_file()
+            assert (target / _CRONS_FILE).is_file()
         finally:
             os.unlink(str(zip_path))
 
@@ -1100,7 +1165,7 @@ class TestImportMerge:
                     apply_import_zip(zip_path, mode="merge")
                     # Import again — should not duplicate
                     apply_import_zip(zip_path, mode="merge")
-            crons = json.loads((target / "crons.json").read_text(encoding="utf-8"))
+            crons = json.loads((target / _CRONS_FILE).read_text(encoding="utf-8"))
             job_names = [j["name"] for j in crons["jobs"]]
             assert job_names.count("daily-check") == 1
         finally:
@@ -1134,6 +1199,33 @@ class TestImportMerge:
             assert "user.name" in keys  # from import
             assert "user.team" in keys  # pre-existing
             conn.close()
+        finally:
+            os.unlink(str(zip_path))
+
+    def test_import_merge_reports_a_refused_memory_merge(self, patched_config_dir, tmp_path):
+        """A refused memory merge imported nothing, so the summary must not call it merged.
+
+        The dashboard handler turns the summary into the result an API caller sees, so
+        ``memory (merged)`` over a refused source database reports a success that brought
+        no row back. It is flagged in ``refused_merges``, as a refused crons merge is.
+        """
+        zip_path = self._make_export(patched_config_dir)
+        try:
+            target = tmp_path / "target_mc"
+            target.mkdir()
+            conn = sqlite3.connect(str(target / "memory.db"))  # live db: the merge branch runs
+            conn.execute("CREATE TABLE semantic_memory (key TEXT PRIMARY KEY)")
+            conn.commit()
+            conn.close()
+
+            with patch("kiro_crew.portability.config_dir", return_value=target):
+                with patch.dict(os.environ, {"KIROCREW_HOME": str(target)}):
+                    # _merge_memory refuses a corrupt or unreadable source by returning False.
+                    with patch("kiro_crew.portability._merge_memory", return_value=False):
+                        summary = apply_import_zip(zip_path, mode="merge")
+
+            assert "memory (merged)" not in summary["items"], summary
+            assert "memory" in (summary.get("refused_merges") or []), summary
         finally:
             os.unlink(str(zip_path))
 

@@ -12,12 +12,21 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
+from kiro_crew.dashboard.handlers import usage as usage_mod
 from kiro_crew.llm_helpers import background_turn, provider_last_turn_usage
 from kiro_crew.providers.base import LLMProvider
+
+#: These tests start background helper turns, which are skipped while the host's
+#: memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 _USAGE_TARGET = "kiro_crew.dashboard.handlers.usage.persist_token_record_async"
 
@@ -148,11 +157,12 @@ class TestBackgroundTurnAccounting(unittest.IsolatedAsyncioTestCase):
 
     async def test_unbilled_turn_writes_no_row(self):
         sessions = _Sessions(_Client())
-        with patch(_USAGE_TARGET) as persist:
-            async with background_turn(sessions, task="skill_dedupe") as client:
-                client.begin_turn(0.0)
+        with tempfile.TemporaryDirectory() as shard_dir:
+            with patch.object(usage_mod, "_TOKEN_USAGE_DIR", Path(shard_dir)):
+                async with background_turn(sessions, task="skill_dedupe") as client:
+                    client.begin_turn(0.0)
 
-        persist.assert_not_awaited()
+            self.assertEqual(list(Path(shard_dir).rglob("*")), [])
 
     async def test_release_precedes_accounting_which_precedes_recycle(self):
         """Two invariants in one order: release is synchronous so it must land
@@ -264,6 +274,126 @@ class TestBackgroundTurnAccounting(unittest.IsolatedAsyncioTestCase):
             sessions.recycle_calls,
             [{"session_key": "_consolidate", "agent": "kirocrew-lite"}],
         )
+
+
+class _CutClient(_Client):
+    """A turn-runner whose backend bills a prompt only as it ends.
+
+    ``cut()`` leaves the turn open, as a caller's timeout does. The session handle
+    declares ``close_abandoned_turn``; closing a cut turn delivers its late credits.
+    """
+
+    def __init__(self, late_credits: float = 0.0) -> None:
+        super().__init__()
+        self.late_credits = late_credits
+        self.cut_open = False
+        self.closes: list[bool] = []
+
+    def cut(self) -> None:
+        self.begin_turn(0.0)
+        self.cut_open = True
+
+    async def close_abandoned_turn(self) -> None:
+        self.closes.append(self.cut_open)
+        if self.cut_open:
+            self.cut_open = False
+            self.last_prompt_stats.credits += self.late_credits
+
+
+class _OrderedCutClient(_CutClient):
+    def __init__(self, sessions_order: list[str], late_credits: float) -> None:
+        super().__init__(late_credits)
+        self._order = sessions_order
+
+    async def close_abandoned_turn(self) -> None:
+        self._order.append("close")
+        await super().close_abandoned_turn()
+
+
+class TestATurnCutByItsTimeoutIsBilledOnce(unittest.IsolatedAsyncioTestCase):
+    async def _run_cut(
+        self, client: _CutClient, sessions: _Sessions | None = None
+    ) -> tuple[_Sessions, MagicMock]:
+        sessions = sessions or _Sessions(client)
+        with patch(_USAGE_TARGET) as persist:
+            with self.assertRaises(asyncio.TimeoutError, msg="the caller lost its timeout"):
+                async with background_turn(sessions, task="telegram_auto_title") as c:
+                    c.cut()
+                    raise asyncio.TimeoutError
+        return sessions, persist
+
+    async def test_late_credits_land_in_one_row_under_the_task(self):
+        client = _CutClient(late_credits=1.5)
+
+        sessions, persist = await self._run_cut(client)
+
+        self.assertEqual(client.closes, [True])
+        self.assertEqual(persist.await_count, 1)
+        self.assertEqual(persist.await_args.kwargs["surface"], "bg:telegram_auto_title")
+        self.assertEqual(persist.await_args.args[2].credits, 1.5)
+        self.assertEqual(sessions.released_keys, ["_bg"])
+
+    async def test_a_cut_turn_whose_close_reports_nothing_writes_no_row(self):
+        client = _CutClient(late_credits=0.0)
+
+        sessions, persist = await self._run_cut(client)
+
+        self.assertEqual(client.closes, [True])
+        persist.assert_not_awaited()
+        self.assertEqual(sessions.released_keys, ["_bg"])
+
+    async def test_a_turn_that_ends_in_time_is_recorded_once(self):
+        client = _CutClient(late_credits=1.5)
+        sessions = _Sessions(client)
+        with patch(_USAGE_TARGET) as persist:
+            async with background_turn(sessions, task="consolidation") as c:
+                c.begin_turn(3.5)
+
+        self.assertEqual(client.closes, [False])
+        self.assertEqual(persist.await_count, 1)
+        self.assertEqual(persist.await_args.args[2].credits, 3.5)
+
+    async def test_the_close_runs_before_the_session_is_released(self):
+        order: list[str] = []
+        client = _OrderedCutClient(order, late_credits=1.5)
+        sessions = _Sessions(client)
+        sessions.order = order
+
+        await self._run_cut(client, sessions)
+
+        self.assertEqual(order, ["close", "release", "recycle"])
+
+    async def test_a_double_without_the_declaration_is_not_closed(self):
+        """A ``MagicMock`` answers every attribute; only a declared close is called."""
+        client = MagicMock()
+        client.last_prompt_stats = _Stats(0.0)
+        sessions = _Sessions(client)  # type: ignore[arg-type]
+        with patch(_USAGE_TARGET) as persist:
+            async with background_turn(sessions, task="consolidation"):
+                pass
+
+        client.close_abandoned_turn.assert_not_called()
+        persist.assert_not_awaited()
+        self.assertEqual(sessions.released_keys, ["_bg"])
+
+    async def test_a_cancel_during_the_close_still_settles_the_turn(self):
+        """A second cancel arrives while the cut turn closes, after part of its bill."""
+
+        class _CancelledWhileClosing(_CutClient):
+            async def close_abandoned_turn(self) -> None:
+                await super().close_abandoned_turn()
+                raise asyncio.CancelledError
+
+        sessions = _Sessions(_CancelledWhileClosing(late_credits=1.5))
+        with patch(_USAGE_TARGET) as persist:
+            with self.assertRaises(asyncio.CancelledError):
+                async with background_turn(sessions, task="telegram_auto_title") as c:
+                    c.cut()
+                    raise asyncio.TimeoutError
+
+        self.assertEqual(persist.await_count, 1)
+        self.assertEqual(persist.await_args.args[2].credits, 1.5)
+        self.assertEqual(sessions.order, ["release", "recycle"])
 
 
 class TestBillingStatsReachThroughTheAdapter(unittest.TestCase):
@@ -646,6 +776,44 @@ class TestBilledAttemptsSurviveARetry(unittest.IsolatedAsyncioTestCase):
         # Cleared even though it was rejected, so a third read cannot see it.
         self.assertFalse(hasattr(provider, _TURN_BILLED_ATTR))
 
+    async def test_a_consolidation_turn_that_checks_its_billing_still_writes_its_row(self):
+        """Consolidation reads an empty reply's billing before ``background_turn``
+        records the turn. Consuming the total there would leave the recording read
+        only the retry's live stats, so the abandoned attempt's spend would never
+        reach the usage store."""
+        from kiro_crew.acp.client import AcpError
+        from kiro_crew.history_consolidation import (
+            HistoryConsolidator,
+            _ConsolidationReplyUnusable,
+        )
+        from kiro_crew.providers.base import EVENT_COMPLETE
+
+        class _RetriedClient(_Client):
+            # A backend in ACP_BACKENDS_REPORT_USAGE, where the billing read decides the charge.
+            reports_turn_usage = True
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.calls = 0
+
+            async def stream(self, message: str, *, allow_image: bool = True):
+                self.calls += 1
+                self.begin_turn(2.0 if self.calls == 1 else 0.0)
+                if self.calls == 1:
+                    raise AcpError("transient error (http 5xx)")
+                yield SimpleNamespace(kind=EVENT_COMPLETE, text="")
+
+        consolidator = HistoryConsolidator.__new__(HistoryConsolidator)
+        consolidator._sessions = _Sessions(_RetriedClient())
+        with (
+            patch(_USAGE_TARGET) as persist,
+            patch("kiro_crew.llm_helpers.transient_retry_delay", return_value=0),
+            self.assertRaises(_ConsolidationReplyUnusable),
+        ):
+            await consolidator._call_llm("extract")
+
+        self.assertEqual([call.args[2].credits for call in persist.await_args_list], [2.0])
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -689,11 +857,12 @@ class TestClaudeSeamBackgroundAccounting(unittest.IsolatedAsyncioTestCase):
         from kiro_crew.acp.types import TurnUsage
 
         sessions = _Sessions(_Client())
-        with patch(_USAGE_TARGET) as persist:
-            async with background_turn(sessions, task="consolidation") as client:
-                client.last_prompt_stats = _ClaudeStats(TurnUsage())
+        with tempfile.TemporaryDirectory() as shard_dir:
+            with patch.object(usage_mod, "_TOKEN_USAGE_DIR", Path(shard_dir)):
+                async with background_turn(sessions, task="consolidation") as client:
+                    client.last_prompt_stats = _ClaudeStats(TurnUsage())
 
-        persist.assert_not_awaited()
+            self.assertEqual(list(Path(shard_dir).rglob("*")), [])
 
 
 class TestSumUsageCarriesTheBilledDimensions(unittest.TestCase):

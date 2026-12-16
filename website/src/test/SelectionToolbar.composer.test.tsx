@@ -16,6 +16,8 @@ import SelectionToolbar, {
   type SelectionAction,
   type SelectionComposer,
 } from '../components/SelectionToolbar'
+import { pressMouse } from './mousePress'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 /** The composer stacks its controls under the input below this viewport width. */
 const STACK_BELOW_PX = 480
@@ -292,7 +294,7 @@ describe('SelectionToolbar — composer mode', () => {
     render(<Harness actions={actions} composer={composer} />)
     await openComposer()
     const copy = screen.getByRole('button', { name: 'Copy' })
-    copy.focus()
+    act(() => { copy.focus() })
     fireEvent.keyDown(copy, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
     expect(composer.onClose).toHaveBeenCalledTimes(1)
@@ -438,7 +440,7 @@ describe('SelectionToolbar — composer mode', () => {
     expect(composer.onClose).not.toHaveBeenCalled()
     // Clearing the draft restores the ordinary click-away.
     fireEvent.change(input, { target: { value: '' } })
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
     expect(composer.onClose).toHaveBeenCalledTimes(1)
   })
@@ -458,7 +460,7 @@ describe('SelectionToolbar — composer mode', () => {
   it('a click away closes the box and tells the host exactly once', async () => {
     render(<Harness actions={actions} composer={composer} />)
     await openComposer()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
     expect(composer.onClose).toHaveBeenCalledTimes(1)
     expect(composer.onSubmit).not.toHaveBeenCalled()
@@ -603,6 +605,39 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     fireEvent.keyDown(outside, { key: 'Enter' })
     expect(input).not.toHaveFocus()
     expect(outside).toHaveFocus()
+  })
+
+  it('Enter on the focusable document container itself moves in; another tabIndex 0 element keeps its Enter', async () => {
+    /* eslint-disable jsx-a11y/no-noninteractive-tabindex -- the fixture is three plain Tab stops: the Enter guard reads the attribute, not a role. */
+    function RegionHarness() {
+      const ref = useRef<HTMLDivElement>(null)
+      return (
+        <main tabIndex={-1}>
+          <div tabIndex={0} data-testid="tab-stop-outside">outside</div>
+          <div ref={ref} tabIndex={0} role="region" aria-label="Document" data-testid="container">
+            {TEXT}
+            <span tabIndex={0} data-testid="tab-stop-inside">inside</span>
+          </div>
+          <SelectionToolbar containerRef={ref} actions={actions} composer={composer} />
+        </main>
+      )
+    }
+    /* eslint-enable jsx-a11y/no-noninteractive-tabindex */
+    render(<RegionHarness />)
+    selectInContainer(screen.getByTestId('container'), 'beta')
+    fireEvent.keyUp(document, { key: 'ArrowRight', shiftKey: true })
+    const input = await screen.findByLabelText('Comment on the selected text')
+    for (const id of ['tab-stop-outside', 'tab-stop-inside']) {
+      const tabStop = screen.getByTestId(id)
+      tabStop.focus()
+      fireEvent.keyDown(tabStop, { key: 'Enter' })
+      expect(input).not.toHaveFocus()
+      expect(tabStop).toHaveFocus()
+    }
+    const container = screen.getByTestId('container')
+    container.focus()
+    fireEvent.keyDown(container, { key: 'Enter' })
+    expect(input).toHaveFocus()
   })
 
   it('suspending hides the box but keeps the draft; resuming brings both back', async () => {
@@ -1165,6 +1200,7 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     fireEvent.change(input, { target: { value: 'kept while hidden' } })
     rerender(<Harness actions={actions} composer={{ ...composer, confirmDiscard }} suspended />)
     await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     fireEvent.keyUp(document.body, { key: 'Escape' })
     await act(async () => { await new Promise(r => setTimeout(r, 30)) })
     expect(confirmDiscard).not.toHaveBeenCalled()
@@ -1179,12 +1215,134 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     const input = await openComposer()
     fireEvent.change(input, { target: { value: 'kept' } })
     // Click-away with a draft keeps the box but moves focus out of it.
-    fireEvent.mouseDown(document.body)
-    ;(document.activeElement as HTMLElement | null)?.blur()
+    pressMouse(document.body)
+    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     fireEvent.keyUp(document.body, { key: 'Escape' })
     await waitFor(() => expect(confirmDiscard).toHaveBeenCalledTimes(1))
     await act(async () => { await new Promise(r => setTimeout(r, 20)) })
     expect(screen.getByTestId('selection-composer')).toBeInTheDocument()
+    expect(input).toHaveValue('kept')
+  })
+
+  /** One real press: keydown, then keyup, on `target`. */
+  const pressEscape = (target: EventTarget) => {
+    fireEvent.keyDown(target, { key: 'Escape' })
+    fireEvent.keyUp(target, { key: 'Escape' })
+  }
+
+  /** Another surface's layer on the Escape stack (#25202), taking every press. */
+  function Layer({ priority, onEscape }: { priority: number; onEscape: () => void }) {
+    useEscapeLayer(true, () => { onEscape() }, priority)
+    return null
+  }
+
+  it('one Escape closes a flyout over the box and keeps the box; the next closes the box, not the panel under it', async () => {
+    const flyoutEscape = vi.fn()
+    const panelEscape = vi.fn()
+    render(<Layer priority={ESCAPE_PRIORITY.panel} onEscape={panelEscape} />)
+    const flyout = render(<Layer priority={ESCAPE_PRIORITY.flyout} onEscape={flyoutEscape} />)
+    render(<Harness actions={actions} composer={composer} />)
+    await openComposer()
+    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+    pressEscape(document.body)
+    await act(async () => {})
+    expect(flyoutEscape).toHaveBeenCalledTimes(1)
+    expect(composer.onClose, 'the press that closed the flyout closes nothing else').not.toHaveBeenCalled()
+    expect(screen.getByTestId('selection-composer')).toBeInTheDocument()
+    flyout.unmount()
+    pressEscape(document.body)
+    await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
+    expect(composer.onClose).toHaveBeenCalledTimes(1)
+    expect(panelEscape, 'the press that closed the box closes nothing else').not.toHaveBeenCalled()
+  })
+
+  it('a full-screen host ranks the box above a card left under it: one Escape closes the box, not the card', async () => {
+    const cardEscape = vi.fn()
+    render(<Layer priority={ESCAPE_PRIORITY.flyout} onEscape={cardEscape} />)
+    const ref = { current: null as HTMLDivElement | null }
+    render(
+      <div>
+        <div ref={el => { ref.current = el }} data-testid="container">{TEXT}</div>
+        <SelectionToolbar containerRef={ref} actions={actions} composer={composer} escapePriority={ESCAPE_PRIORITY.dialog - 1} />
+      </div>,
+    )
+    await openComposer()
+    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+    pressEscape(document.body)
+    await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
+    expect(composer.onClose).toHaveBeenCalledTimes(1)
+    expect(cardEscape).not.toHaveBeenCalled()
+  })
+
+  it('leaves a press the chat composer owns (cancelling an optimize) to the composer and keeps the draft', async () => {
+    const confirmDiscard = vi.fn<() => Promise<boolean>>().mockResolvedValue(true)
+    const composerEscape = vi.fn()
+    render(<Layer priority={ESCAPE_PRIORITY.composer} onEscape={composerEscape} />)
+    render(<Harness actions={actions} composer={{ ...composer, confirmDiscard }} />)
+    const input = await openComposer()
+    fireEvent.change(input, { target: { value: 'kept' } })
+    pressMouse(document.body)
+    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+    pressEscape(document.body)
+    await act(async () => {})
+    expect(composerEscape).toHaveBeenCalledTimes(1)
+    expect(confirmDiscard).not.toHaveBeenCalled()
+    expect(input).toHaveValue('kept')
+  })
+
+  it('leaves an Escape pressed in a sheet in front to the sheet\u2019s own layer', async () => {
+    const confirmDiscard = vi.fn<() => Promise<boolean>>().mockResolvedValue(true)
+    const sheetEscape = vi.fn()
+    // A non-modal sheet (Milestones, notifications): a role="dialog" with a flyout layer.
+    function Sheet() {
+      useEscapeLayer(true, () => { sheetEscape() }, ESCAPE_PRIORITY.flyout)
+      return <div role="dialog" aria-label="Sheet" tabIndex={-1} />
+    }
+    render(<Sheet />)
+    render(<Harness actions={actions} composer={{ ...composer, confirmDiscard }} />)
+    const input = await openComposer()
+    fireEvent.change(input, { target: { value: 'kept' } })
+    pressMouse(document.body)
+    const sheet = screen.getByRole('dialog', { name: 'Sheet' })
+    act(() => { sheet.focus() })
+    pressEscape(sheet)
+    await act(async () => {})
+    expect(sheetEscape).toHaveBeenCalledTimes(1)
+    expect(confirmDiscard).not.toHaveBeenCalled()
+    expect(input).toHaveValue('kept')
+  })
+
+  it('keeps the box and its draft when a field outside claims its own Escape', async () => {
+    const confirmDiscard = vi.fn<() => Promise<boolean>>().mockResolvedValue(true)
+    render(<input aria-label="Search" onKeyDown={e => { if (e.key === 'Escape') e.preventDefault() }} />)
+    render(<Harness actions={actions} composer={{ ...composer, confirmDiscard }} />)
+    const input = await openComposer()
+    fireEvent.change(input, { target: { value: 'kept' } })
+    pressMouse(document.body)
+    const search = screen.getByRole('textbox', { name: 'Search' })
+    act(() => { search.focus() })
+    // The layer answers the press synchronously; the discard prompt would be
+    // asked before its first await.
+    pressEscape(search)
+    await act(async () => {})
+    expect(confirmDiscard).not.toHaveBeenCalled()
+    expect(composer.onClose).not.toHaveBeenCalled()
+    expect(input).toHaveValue('kept')
+  })
+
+  it('leaves an Escape pressed in a dialog in front to that dialog', async () => {
+    const confirmDiscard = vi.fn<() => Promise<boolean>>().mockResolvedValue(true)
+    render(<div role="dialog" aria-label="Prompt" tabIndex={-1} />)
+    render(<Harness actions={actions} composer={{ ...composer, confirmDiscard }} />)
+    const input = await openComposer()
+    fireEvent.change(input, { target: { value: 'kept' } })
+    pressMouse(document.body)
+    const dialog = screen.getByRole('dialog', { name: 'Prompt' })
+    act(() => { dialog.focus() })
+    pressEscape(dialog)
+    await act(async () => {})
+    expect(confirmDiscard).not.toHaveBeenCalled()
     expect(input).toHaveValue('kept')
   })
 
@@ -1199,7 +1357,8 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     selectInContainer(screen.getByTestId('container'), 'gamma')
     fireEvent.mouseUp(document, { clientX: 120, clientY: 50 })
     await waitFor(() => expect(composer.onOpen).toHaveBeenCalledTimes(2))
-    expect(screen.queryByText(/^Copy failed/)).toBeNull()
+    // onOpen fires inside the deferred check; the notice clears in a later render.
+    await waitFor(() => expect(screen.queryByText(/^Copy failed/)).toBeNull())
   })
 
   it('a re-select over an emptied box drops a lingering post-failed notice — it belonged to the passage nothing was posted for', async () => {
@@ -1215,7 +1374,7 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     selectInContainer(screen.getByTestId('container'), 'gamma')
     fireEvent.mouseUp(document, { clientX: 120, clientY: 50 })
     await waitFor(() => expect(composer.onOpen).toHaveBeenCalledTimes(2))
-    expect(screen.queryByText(/Couldn’t save your comment/)).toBeNull()
+    await waitFor(() => expect(screen.queryByText(/Couldn’t save your comment/)).toBeNull())
   })
 
   it('names the way in for touch: "Tap", not "Press Enter"', async () => {
@@ -1321,6 +1480,29 @@ describe('SelectionToolbar — composer opened from an external selection', () =
     await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
     // Submit and close are exclusive here as on the DOM path.
     expect(composer.onClose).not.toHaveBeenCalled()
+  })
+
+  it('a press inside the container that itself hands over a selection does not close the box it opens', async () => {
+    // A code block's gutter button sits inside the container: a touch tap fires
+    // mousedown, mouseup and click in one go, so the host's open lands before
+    // the press's deferred dismissal runs. That dismissal must not undo it.
+    // Fake timers: the press defers its dismissal with a 0ms timer, and
+    // running exactly the pending timers is the barrier — no wall-clock wait.
+    vi.useFakeTimers()
+    try {
+      const { rerender } = render(<ExternalHarness actions={actions} composer={composer} externalSelection={null} />)
+      fireEvent.mouseDown(screen.getByTestId('container'))
+      rerender(<ExternalHarness actions={actions} composer={composer} externalSelection={external} />)
+      expect(screen.getByLabelText('Comment on the selected text')).toBeInTheDocument()
+      act(() => { vi.runOnlyPendingTimers() })
+      expect(screen.getByLabelText('Comment on the selected text')).toBeInTheDocument()
+      // A later plain press inside the container still dismisses an empty box.
+      pressMouse(screen.getByTestId('container'))
+      act(() => { vi.runOnlyPendingTimers() })
+      expect(screen.queryByTestId('selection-composer')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('sits BELOW the point the host handed over, never over the annotated line', async () => {

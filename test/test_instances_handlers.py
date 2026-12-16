@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from instances_helpers import _body, _ConnectedMgr, _enable, _fake_reconfigure, _FakeReq, _State
+
+# 2100-01-01T00:00:00Z: a fixed stamp later than any write the test makes, so it reads as a
+# tunnel connected after the edit without reading the host clock.
+_CONNECTED_AFTER_ANY_WRITE = 4102444800.0
 
 
 class TestHandlers:
@@ -75,67 +80,44 @@ class TestHandlers:
         assert r.status == 201
         r = asyncio.run(handlers.api_instances_list(_FakeReq(state)))
         b = _body(r)
-        # One crew registered => automatic cap 1, and adding it is enough: the
-        # cap does not wait for the tunnel to come up.
-        assert b["warm_set_cap"] == 1 and len(b["instances"]) == 1
+        # The automatic cap is a flat 5, whatever the registry holds: it also
+        # covers relay Crews, which the registry does not count.
+        assert b["warm_set_cap"] == 5 and len(b["instances"]) == 1
         # no manager on this state => enabled-in-config but not active (needs restart)
         assert b["active"] is False
+        # The pane-relay setting is served so the SPA knows whether a non-loopback
+        # dashboard may open a pane through the relay. Off by default.
+        assert b["pane_relay"] is False
 
-    def test_automatic_cap_covers_every_registered_crew_not_just_connected_ones(
-        self, tmp_path, monkeypatch
-    ):
-        """The served cap covers every REGISTERED crew, connected or not.
+    def test_the_list_reports_pane_relay_when_on(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard import handlers_instances as handlers
 
-        This is the regression that produced "one random crew is broken". The cap
-        must not be the live connected count: a crew whose tunnel came up just
-        after this request was not counted, the cap arrived one short, and the
-        viewport evicted a pane to honour it. Eviction unmounts the pane and
-        cold-boots the remote SPA on the next click, which reads as a disconnect —
-        and which crew lost depended on connection order, so the victim moved on
-        every restart. Here 3 are registered and only 2 are connected; the cap
-        must still be 3.
+        _enable(tmp_path, monkeypatch, pane_relay=True)
+        reg = self._reg(tmp_path)
+        state = _State(reg, _ConnectedMgr([]))
+        reg.add(name="crew-0", ssh_host="crew-0")
+        body = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))
+        assert body["pane_relay"] is True
+
+    def test_automatic_cap_does_not_follow_the_registry(self, tmp_path, monkeypatch):
+        """Auto serves 5 for one crew and for eleven alike.
+
+        The cap is shared with relay Crews, which this registry does not hold, so
+        a registered-SSH count would leave a relay-only user no warm pane.
         """
         from kiro_crew.dashboard import handlers_instances as handlers
 
         _enable(tmp_path, monkeypatch)
         reg = self._reg(tmp_path)
-        for name in ("a", "b", "c"):
-            reg.add(name=name, ssh_host=f"{name}-alias")
-        state = _State(reg, _ConnectedMgr(["a", "c"]))
-        b = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))
-        assert len(b["instances"]) == 3
-        assert b["warm_set_cap"] == 3
-
-    def test_automatic_cap_serves_ten_and_then_stops_growing(self, tmp_path, monkeypatch):
-        from kiro_crew.dashboard import handlers_instances as handlers
-
-        _enable(tmp_path, monkeypatch)
-        reg = self._reg(tmp_path)
-        for index in range(11):
-            reg.add(name=f"crew-{index}", ssh_host=f"crew-{index}")
         state = _State(reg, _ConnectedMgr([]))
-
+        reg.add(name="crew-0", ssh_host="crew-0")
+        one = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))["warm_set_cap"]
+        for index in range(1, 11):
+            reg.add(name=f"crew-{index}", ssh_host=f"crew-{index}")
         body = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))
 
         assert len(body["instances"]) == 11
-        assert body["warm_set_cap"] == 10
-
-    def test_adding_a_crew_widens_the_served_cap(self, tmp_path, monkeypatch):
-        """Otherwise every new crew has to be paired with a config edit.
-
-        Forgetting that edit reintroduces the eviction above, so the cap has to
-        rise on its own when the fleet grows.
-        """
-        from kiro_crew.dashboard import handlers_instances as handlers
-
-        _enable(tmp_path, monkeypatch)
-        reg = self._reg(tmp_path)
-        reg.add(name="a", ssh_host="a-alias")
-        state = _State(reg, _ConnectedMgr([]))
-        before = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))["warm_set_cap"]
-        reg.add(name="b", ssh_host="b-alias")
-        after = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))["warm_set_cap"]
-        assert (before, after) == (1, 2)
+        assert (one, body["warm_set_cap"]) == (5, 5)
 
     def test_explicit_cap_is_served_even_below_the_registered_count(self, tmp_path, monkeypatch):
         """An operator's own number is the budget and is not widened for them."""
@@ -519,25 +501,25 @@ class TestHandlers:
             async def refresh_token(self, iid):
                 return None  # re-mint failed (SSH/link unreachable)
 
+            def last_refresh_error(self, iid):
+                return None  # no reason kept: the route's own wording stands
+
         r = asyncio.run(
             handlers.api_instances_connect(_FakeReq(_State(reg, FakeMgr()), match={"id": "cd-1"}))
         )
         assert r.status == 502
         assert "token" not in _body(r)  # never serve a token we couldn't confirm
         assert "STALE_TOK" not in r.body.decode()
+        assert "expired" not in _body(r)["error"]
+        assert "check that its remote gateway is running" in _body(r)["error"]
 
     def test_connect_failure_promotes_the_diagnosis_verdict_to_a_top_level_code(
         self, tmp_path, monkeypatch
     ):
         """A failed connect names WHICH link broke where a client can read it.
 
-        The ladder's verdict already travels in ``diagnosis.code``, but the
-        dashboard's error journal reads a top-level ``code`` — so without the
-        promotion the one field that distinguishes "cannot SSH at all" from "SSH
-        works, the remote gateway is down" never reaches the surface that offers to
-        act on it. Only a NEGATIVE verdict is promoted: the stored diagnosis is the
-        last ladder run, so a stale ``ok`` must not be published as this call's
-        reason.
+        The error journal reads a top-level ``code``, so ``diagnosis.code`` is promoted.
+        Only a NEGATIVE verdict is: the stored diagnosis may be a stale ``ok``.
         """
         from kiro_crew.dashboard import handlers_instances as handlers
         from kiro_crew.instances.ssh_tunnel_manager import TunnelState, TunnelStatus
@@ -590,6 +572,15 @@ class TestHandlers:
             )
         )
         assert _body(stale_ok)["code"] == "instance_connect_failed"
+
+        # The status's own cause rides beside the generic code: the hub reads
+        # `chain_cycle` off this 502 body to take back a row the loop refused.
+        looped = connect_returning(
+            TunnelStatus("cd-1", TunnelState.ERROR, error="a loop", error_code="chain_cycle")
+        )
+        assert looped.status == 502
+        assert _body(looped)["error_code"] == "chain_cycle"
+        assert _body(looped)["code"] == "instance_connect_failed"
 
     def test_connect_missing_manager_and_unknown_id_carry_codes(self, tmp_path, monkeypatch):
         from kiro_crew.dashboard import handlers_instances as handlers
@@ -659,7 +650,7 @@ class TestHandlers:
             )
         )
         assert r.status == 200 and calls == ["cd-1"]
-        # Regression: the diagnosis must be surfaced even with no live tunnel,
+        # The diagnosis must be surfaced even with no live tunnel,
         # otherwise Diagnose on a disconnected instance shows nothing.
         body = _body(r)
         assert body["diagnosis"]["code"] == "remote_down"
@@ -668,11 +659,8 @@ class TestHandlers:
     def test_add_defaults_remote_port_to_the_stock_gateway_port(self, tmp_path, monkeypatch):
         """The ADD endpoint must not carry its own stale port default.
 
-        The registry default and the handler default were separate literals, so
-        correcting the registry left the HTTP path (which is what the Add form
-        actually calls) still handing out an earlier default dashboard port. Every
-        unit test built records via ``reg.add`` directly and so could not see it;
-        an isolated-pod run against the real endpoint did.
+        Driven through the HTTP path the Add form calls: a test via ``reg.add`` cannot
+        see a handler-side literal that drifts from the registry default.
         """
         from kiro_crew.dashboard import handlers_instances as handlers
         from kiro_crew.instances.registry import DEFAULT_REMOTE_PORT
@@ -701,12 +689,8 @@ class TestHandlers:
     def test_add_error_bodies_carry_a_machine_readable_code(self, tmp_path, monkeypatch):
         """Every add rejection names its cause in ``code``, not only in prose.
 
-        The dashboard reads this field (``utils/errorReport``'s ``parseErrorCode``)
-        to attach the failure's cause to an agent hand-off, and a first-time setup
-        rejection is exactly the case where the user cannot diagnose it alone. A
-        duplicate is kept distinct from an invalid field because the two are
-        different user actions — rename versus correct — and a client that cannot
-        tell them apart has to match on prose.
+        ``utils/errorReport``'s ``parseErrorCode`` reads it for agent hand-offs. A
+        duplicate stays distinct from an invalid field: rename versus correct.
         """
         from kiro_crew.dashboard import handlers_instances as handlers
 
@@ -735,6 +719,19 @@ class TestHandlers:
             handlers.api_instances_add(_FakeReq(state, body={"name": "", "ssh_host": ""}))
         )
         assert rejected.status == 400 and _body(rejected)["code"] == "instance_invalid"
+
+    @pytest.mark.parametrize("field", ["remote_port", "via_remote_port"])
+    @pytest.mark.parametrize("raw", ["1e999", "-1e999"])
+    def test_add_infinite_port_is_an_invalid_field(self, tmp_path, monkeypatch, field, raw):
+        """JSON reads ``1e999`` as an infinite float: the invalid_field 400, never a 500."""
+        from kiro_crew.dashboard import handlers_instances as handlers
+
+        _enable(tmp_path, monkeypatch)
+        reg = self._reg(tmp_path)
+        state = _State(reg)
+        body = json.loads(f'{{"name": "Bad", "ssh_host": "h", "{field}": {raw}}}')
+        resp = asyncio.run(handlers.api_instances_add(_FakeReq(state, body=body)))
+        assert resp.status == 400 and _body(resp)["code"] == "invalid_field"
 
     def test_update_paths(self, tmp_path, monkeypatch):
         from kiro_crew.dashboard import handlers_instances as handlers
@@ -995,8 +992,6 @@ class TestHandlers:
         """One teardown, inside the reconfiguration. An extra one after the write
         would hit whatever connected next — i.e. a Connect the user just made on
         the new coordinates."""
-        import time as _time
-
         from kiro_crew.dashboard import handlers_instances as handlers
         from kiro_crew.instances.ssh_tunnel_manager import TunnelState, TunnelStatus
 
@@ -1013,17 +1008,19 @@ class TestHandlers:
                 return True
 
             def status(self, instance_id):
-                # Connected just now — i.e. after the write this handler is about
-                # to make, which is the case the dated sweep must spare.
-                # flake-ok: pre-existing live-clock stamp set 60 s ahead so it reads newer than the edit's write, moved verbatim
+                # Connected after the write this handler is about to make, which is
+                # the case the dated sweep must spare.
                 return TunnelStatus(
                     instance_id=instance_id,
                     state=TunnelState.CONNECTED,
-                    connected_at=_time.time() + 60,
+                    connected_at=_CONNECTED_AFTER_ANY_WRITE,
                 )
 
             def last_error(self, instance_id):
                 return None
+
+            def get_token(self, instance_id):
+                return "TOK"
 
             def token_ttl_remaining(self, instance_id):
                 return None
@@ -1113,7 +1110,7 @@ class TestHandlers:
                 events.append(f"teardown(keep_intent={keep_intent})")
                 return True
 
-            async def reconfigure(self, instance_id, apply):
+            async def reconfigure(self, instance_id, apply, needs_teardown=None):
                 events.append("enter-critical-section")
                 await self.disconnect(instance_id, keep_intent=True)
                 out = apply()
@@ -1165,7 +1162,7 @@ class TestHandlers:
         reg.update("cd-1", was_connected=True)
 
         class _WedgedManager:
-            async def reconfigure(self, instance_id, apply):
+            async def reconfigure(self, instance_id, apply, needs_teardown=None):
                 raise OSError("ssh process will not die")
 
             async def disconnect(self, instance_id, *, keep_intent=False):
@@ -1404,7 +1401,7 @@ class TestHandlers:
             def __init__(self, ok):
                 self._ok = ok
 
-            async def restart_remote(self, iid):
+            async def restart_remote(self, iid, *, force=False):
                 return {"ok": self._ok, "message": "" if self._ok else "fail"}
 
         # success -> 200

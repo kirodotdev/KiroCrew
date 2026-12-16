@@ -1,22 +1,22 @@
 """Liveness and teardown of a ``Backend``.
 
-The heartbeat ping and the two-condition wedge detector, the terminal backend-gone broadcast
-that answers every waiter, the recycle decision for a departing stub's in-flight work, the
-idle recycle, and shutdown.
+The heartbeat ping and the two-condition wedge detector, the warning that names a death the
+backend reached on its own, the terminal backend-gone broadcast that answers every waiter, the
+recycle decision for a departing stub's in-flight work, the idle recycle, and shutdown.
 
 Each function here whose first parameter is ``self`` is a ``Backend`` method: the class
 binds it by name, so it reads and writes the backend's own state on the instance, and a
 patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_dead_reason``, ``_gone_broadcast``, ``_gone_replay_uris``,
-``_init_pending``, ``_init_state``, ``_lease_awaiting_grant``,
+Instance fields written: ``_dead_reason``, ``_gateway_ending``, ``_gone_broadcast``,
+``_gone_replay_uris``, ``_init_pending``, ``_init_state``, ``_lease_awaiting_grant``,
 ``_lease_awaiting_release``, ``_lease_pending_riders``, ``_lease_release_waiters``,
 ``_lease_replacement_subscribes``, ``_pending_requests``, ``_stderr_task``,
 ``_stdout_task``, ``_warned_slow_ids``, ``quarantined``.
 
 Instance fields read: ``_inbox_lock``, ``_init_done_event``,
-``_last_ping_response_mono``, ``_shutdown_lock``, ``_stub_inboxes``, ``pool_key``,
-``process``, ``refcount``, ``reports_inflight``, ``stdin``.
+``_last_ping_response_mono``, ``_shutdown_lock``, ``_stderr_tail``, ``_stub_inboxes``,
+``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``stdin``.
 """
 
 from __future__ import annotations
@@ -24,22 +24,24 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import logging
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.constants import SUBAGENT_TIMEOUT_SECS
 from kiro_crew.mcp_gateway.backend_leases import _RESOURCES_SUBSCRIBE_METHOD
+from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
-from kiro_crew.mcp_gateway.backend_wire import BackendGone, _PendingRequest, _write_json_line
+from kiro_crew.mcp_gateway.backend_wire import (
+    _STDERR_TAIL_LINES,
+    BackendGone,
+    _PendingRequest,
+    _write_json_line,
+)
 from kiro_crew.process_identity import failure_name, with_kill_failure
 from kiro_crew.sel import SecurityEventLog
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
-
-#: The facade's logger: log capture and filters select this code's records by that name.
-logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 
 # Reserved JSON-RPC id for gateway-internal liveness pings.
@@ -91,6 +93,12 @@ HARD_WEDGE_CEILING_SECS = float(SUBAGENT_TIMEOUT_SECS + 300)
 # 210s). Recycling then is the self-heal the 3h ceiling above cannot give.
 PROGRESS_WEDGE_CEILING_SECS = 900.0
 
+# How long the warning that names a backend's own exit waits for the rest of
+# its stderr. The pipe closes with the process but not in step with stdout, so
+# the last lines, where a traceback names its cause, can still be unread when
+# the death is seen. Bounded because a forked child can hold the pipe open.
+_STDERR_DRAIN_WAIT_SECS = 0.5
+
 
 def _is_heartbeat_id(msg_id: Any) -> bool:
     """True if ``msg_id`` is the reserved heartbeat ping id (int or its
@@ -98,11 +106,19 @@ def _is_heartbeat_id(msg_id: Any) -> bool:
     return msg_id == HEARTBEAT_PING_ID or str(msg_id) == str(HEARTBEAT_PING_ID)
 
 
+#: The newer MCP protocol's change stream: a client keeps this one request open
+#: for its whole session, so neither its age nor its abandonment is tool work.
+_LISTEN_METHOD = "subscriptions/listen"
+
 #: Requests a departing stub may abandon without the backend being recycled:
 #: a ping and the read-only listings run no tool work, so there is nothing a
-#: best-effort cancel could fail to stop. ``initialize`` is not listed because
-#: it is never pending under a stub's own uuid: the upstream handshake is
-#: forwarded under the ``__init__`` sentinel. See ``has_recyclable_in_flight``.
+#: best-effort cancel could fail to stop. The newer MCP protocol's
+#: ``server/discover`` handshake and ``subscriptions/listen`` stream are the
+#: same kind: a client and backend that negotiate that protocol keep a listen
+#: open for the whole session, so every disconnect leaves one in flight.
+#: ``initialize`` is not listed because it is never pending under a stub's own
+#: uuid: the upstream handshake is forwarded under the ``__init__`` sentinel.
+#: See ``has_recyclable_in_flight``.
 _RECYCLE_EXEMPT_METHODS = frozenset(
     {
         "ping",
@@ -110,6 +126,8 @@ _RECYCLE_EXEMPT_METHODS = frozenset(
         "prompts/list",
         "resources/list",
         "resources/templates/list",
+        "server/discover",
+        _LISTEN_METHOD,
     }
 )
 
@@ -132,11 +150,71 @@ def has_recyclable_in_flight(pending: Mapping[str, Any], stub_uuid: str) -> bool
     )
 
 
+async def _report_backend_exit(self: Backend, reason: str) -> None:
+    """Record ``reason`` for a death the backend reached on its own, answer every
+    waiter with it, and name the death once at WARNING with the last lines the
+    server wrote to its stderr.
+
+    ``_pump_stderr`` logs each stderr line only at DEBUG, and every reason the
+    gateway can build from the process alone is a return code or a closed pipe,
+    so without this line a dead backend leaves no cause behind at the daemon's
+    log level. These places see the process go while no reason is recorded and
+    the gateway is not ending it (``_gateway_ending``): the stdout pump's end;
+    the heartbeat's reaped check; ``shutdown`` finding the process already
+    reaped, which is how an eviction meets a backend whose stdout a helper it
+    spawned keeps open; and the first-``initialize`` deadline and the respawn
+    prime's timeout finding it reaped, as when the server dies inside the
+    handshake while such a helper holds its stdout. A death the gateway causes
+    records its reason first, or comes after ``_gateway_ending`` is set, and is
+    not named.
+
+    The tail is ``agent_sdk.published_stderr_tail`` of the kept lines, the SDK's
+    rule for a child's stderr tail, judged by ``acp.stderr_tail.safe_stderr_tail``:
+    the lines are judged joined and with the breaks removed, so a secret wrapped
+    across lines is seen whole, and the tail is withheld whole when either
+    spelling holds a secret. Otherwise every kept line is logged, so the ring's
+    bound (``_STDERR_TAIL_LINES`` lines of at most ``_STDERR_TAIL_LINE_MAX``
+    characters) bounds the line. It goes to the daemon's log only, never into
+    ``_dead_reason``: the ``backend gone`` error carrying that reason is sent to
+    every stub attached to a pooled backend, and what the server printed can hold
+    another session's request.
+    """
+    self._dead_reason = reason
+    try:
+        # Every waiter is answered first: a teardown can cancel the wait below,
+        # as ``shutdown`` does when it cancels the stdout pump running this.
+        await self._broadcast_backend_gone(reason)
+        task = self._stderr_task
+        if task is not None and not task.done():
+            await asyncio.wait({task}, timeout=_STDERR_DRAIN_WAIT_SECS)
+    finally:
+        # Function-local, so this owner binds no SDK name the facade would then
+        # have to mirror.
+        from kiro_crew.agent_sdk import published_stderr_tail
+
+        # Written even when cancelled: this is the only line that names the death.
+        logger.warning(
+            "backend pid=%s pool=%s gone: %s; last stderr: %s %s",
+            self.pid,
+            self.pool_key.human_readable(),
+            reason,
+            published_stderr_tail(self._stderr_tail, " | ", _STDERR_TAIL_LINES) or "none",
+            self.lifecycle_fields(
+                "backend_gone",
+                "process_exit" if self.process.returncode is not None else "transport_closed",
+            ),
+        )
+
+
 async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
     """Send a synthetic JSON-RPC error to every attached stub before
     closing. Preserves the existing correlation between in-flight ids
     and stubs: each pending request gets its own error reply.
     """
+    from kiro_crew.mcp_gateway import (
+        backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
+    )
+
     # Idempotent: reachable near-simultaneously from the stdout-pump
     # finally, _heartbeat_once, _fail_oversize_request and the init-fail
     # paths. Without this guard each invocation snapshots pending/init and
@@ -159,6 +237,16 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
         self._init_state = "failed"
         self._dead_reason = self._dead_reason or reason
         self._init_done_event.set()
+    # Serialized calls never written to the server get no error: each stub's
+    # connection takes them back and runs them once on the replacement. Staged
+    # before the first await below: a stub whose next frame meets this backend
+    # gone respawns at once, and finds only what is staged by then.
+    unsent = _scope_hooks.hold_unsent(self)
+    kept = {
+        fid
+        for fid, pending in list(self._pending_requests.items())
+        if fid in unsent and _scope_hooks.keep_for_resend(self, pending.stub_uuid, unsent[fid])
+    }
     async with self._inbox_lock:
         inboxes = dict(self._stub_inboxes)
     for fid, pending in list(self._pending_requests.items()):
@@ -191,6 +279,8 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
         inbox = inboxes.get(pending.stub_uuid)
         if inbox is None:
             continue
+        if fid in kept:
+            continue
         err = {
             "jsonrpc": "2.0",
             "id": pending.original_id,
@@ -216,6 +306,7 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
         ):
             self._gone_replay_uris.setdefault(pending.replay_stub, set()).add(pending.resource_uri)
     self._pending_requests.clear()
+    _scope_hooks.wake_resenders(self)
     self._init_pending.clear()
     # Parked lease work is NOT in ``_pending_requests``: a rider waiting
     # on an in-flight grant, a replacement subscribe parked behind a
@@ -288,9 +379,15 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
     """
     # 1. Process already reaped by the OS.
     if self.process.returncode is not None:
-        if self._dead_reason is None:
-            self._dead_reason = f"process exited rc={self.process.returncode}"
-        await self._broadcast_backend_gone(self._dead_reason)
+        reason = self._dead_reason
+        if reason is None:
+            reason = f"process exited rc={self.process.returncode}"
+            if self._gateway_ending:
+                # The gateway is ending the process: its own death.
+                self._dead_reason = reason
+            else:
+                await self._report_backend_exit(reason)
+        await self._broadcast_backend_gone(reason)
         return "gone"
 
     # 2. No consumers -- leave idle backends to the idle-sweep.
@@ -315,9 +412,11 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
         # healthy backend, but it still says a request is outstanding, so
         # with pings also stopped the two-condition rule recycles as it
         # would for any other old request. It stays in the table for
-        # attribution and the last-stub recycle (Scope B).
+        # attribution and the last-stub recycle (Scope B). An open listen is
+        # skipped the same way: it is the stream a client keeps for its
+        # whole session, not work that can get stuck.
         oldest_any_age = max(oldest_any_age, age)
-        if pending.cancelled:
+        if pending.cancelled or pending.method == _LISTEN_METHOD:
             continue
         if age > oldest_age:
             oldest_age = age
@@ -367,8 +466,13 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
             return "wedged"
 
         # Old request + fresh pings: backend responsive but tool slow.
-        # Log once per request id, don't recycle.
-        if oldest_fid and oldest_fid not in self._warned_slow_ids:
+        # Log once per request id, don't recycle. The skipped entries can be
+        # the only old ones, so the warned request must be old itself.
+        if (
+            oldest_fid
+            and oldest_age >= HEARTBEAT_TIMEOUT_SECS
+            and oldest_fid not in self._warned_slow_ids
+        ):
             self._warned_slow_ids.add(oldest_fid)
             logger.warning(
                 "slow in-flight request %.1fs (method=%s, stub=%s, fid=%s) "
@@ -460,11 +564,16 @@ async def recycle_if_idle(self: Backend) -> bool:
         # process alive while the audit said ``killed``: the same suppressed-
         # failure shape the sub-agent and cron reapers record as ``failed``.
         kill_failed: str | None = None
+        # Marked before the kill: the Windows kill yields (taskkill runs in an
+        # executor), so the stdout pump can see the death before the reason
+        # below is recorded.
+        self._gateway_ending = True
         try:
             await platform_compat.kill_process_tree_async(pid, platform_compat.SIGKILL)
         except ValueError:
             # Refused pid (non-int, or <= 1 which is a killpg broadcast).
             recycled = False
+            self._gateway_ending = False
         except (ProcessLookupError, PermissionError, OSError):
             # Tree already gone or not signalable — fall back to a
             # pid-scoped kill, as this call site did before.
@@ -518,8 +627,19 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
     """
     async with self._shutdown_lock:
         if self.process.returncode is not None:
-            await self._cancel_background_tasks()
+            try:
+                if self._dead_reason is None and not self._gateway_ending:
+                    # Reaped while nothing saw it go, as when a helper the
+                    # server spawned keeps its stdout open: the backend's own
+                    # death. An eviction drops the backend right after this,
+                    # before the heartbeat could name it.
+                    await self._report_backend_exit(f"exit rc={self.process.returncode}")
+            finally:
+                await self._cancel_background_tasks()
             return
+        # Marked before stdin closes, and kept when this is cancelled: the
+        # server exits on that EOF whether or not anything still waits here.
+        self._gateway_ending = True
         try:
             self.stdin.close()
         except Exception:  # pragma: no cover — stdin may already be closed
@@ -543,8 +663,9 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
             # neither name exists on Windows, and the except clause below
             # does not catch AttributeError — so on Windows this raised out
             # of shutdown() and the process.kill() fallback never ran,
-            # leaving the backend alive. The _async variant is required per
-            # test_kill_process_awaits_async_variant_not_sync (Windows
+            # leaving the backend alive. The _async variant is required
+            # (test_mcp_gateway_backend_coverage_process_lifecycle.py::
+            # test_timeout_escalates_to_tree_kill awaits it; Windows
             # taskkill would otherwise block this loop).
             try:
                 await platform_compat.kill_process_tree_async(

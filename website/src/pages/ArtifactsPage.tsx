@@ -1,8 +1,8 @@
-import { safeSetItem } from '../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Bookmark, Globe, X, Loader2, LayoutDashboard, Table as TableIcon, Folder as FolderIcon, FolderPlus, ChevronDown, Star, FileText, FilePlus } from 'lucide-react'
+import { AlertTriangle, Bookmark, Globe, X, Loader2, LayoutDashboard, Table as TableIcon, Folder as FolderIcon, FolderPlus, ChevronDown, Star, FileText, FilePlus, Shapes } from 'lucide-react'
 import { useCollapseOnScroll, COLLAPSE_MS, CHROME_ATTR } from '../hooks/useCollapseOnScroll'
 import { DndContext, DragOverlay, MeasuringStrategy, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core'
 import SegmentedControl from '../components/SegmentedControl'
@@ -31,8 +31,10 @@ import SessionDocPreview from '../components/library/SessionDocPreview'
 import ArtifactScopeChips, { type ArtifactChatScopeParam } from '../components/library/ArtifactScopeChips'
 import type { SortKey, SortState, LibraryDrag, FolderActions } from '../components/library/LibraryTable'
 import { useColumnCount } from '../hooks/useColumnCount'
+import { useConfirm } from '../components/ConfirmDialog'
 
 import { i18nT } from '../i18n/t'
+import { LiveSitesNotice } from '../components/library/LiveSiteLink'
 import { uiLocation } from '../uiLocations/uiLocation'
 import { useGuideSelection } from '../guide/guidePredicates'
 
@@ -47,6 +49,9 @@ import {
 import { type GridEntry, VIRTUALIZE_AT, LibraryMasonry } from './ArtifactsPageGallery'
 import { SessionDocsGallery, RemoteBrowseSection } from './ArtifactsPageSections'
 import { useArtifactsPageCreate } from './useArtifactsPageCreate'
+import { ArtifactsSideNav, type LibrarySelection } from './ArtifactsPageSideNav'
+import { ArtifactsHome, ArtifactCardGrid } from './ArtifactsPageHome'
+import { ArtifactsQuickCreate } from './ArtifactsPageQuickCreate'
 
 export { VIRTUALIZE_AT } from './ArtifactsPageGallery'
 
@@ -64,7 +69,7 @@ export { VIRTUALIZE_AT } from './ArtifactsPageGallery'
  * clipped on the first paint, and a ResizeObserver keeps the number honest when
  * the toolbar rewraps (a rotation, a longer tag name, a locale change).
  */
-function CollapsibleChrome({ collapsed, children }: { collapsed: boolean; children: React.ReactNode }) {
+function CollapsibleChrome({ collapsed, outsetX = false, children }: { collapsed: boolean; outsetX?: boolean; children: React.ReactNode }) {
   const inner = useRef<HTMLDivElement | null>(null)
   const shell = useRef<HTMLDivElement | null>(null)
   const [natural, setNatural] = useState<number | null>(null)
@@ -91,13 +96,17 @@ function CollapsibleChrome({ collapsed, children }: { collapsed: boolean; childr
     <div
       ref={shell}
       {...{ [CHROME_ATTR]: '' }}
-      className="overflow-hidden transition-[height,opacity] ease-out motion-reduce:transition-none"
+      className="overflow-hidden transition-[height,opacity,margin] ease-out motion-reduce:transition-none"
       // Duration comes from the hook's constant, not a Tailwind `duration-*`
       // class: the settle window that stops the collapse from re-triggering is
       // derived from the same number, and a hardcoded class here would let the
       // two drift apart silently.
       style={{
         height: collapsed ? 0 : (natural ?? undefined),
+        // 4px of clip room so a focused control's outline is not cut off. The
+        // inline outset is opt-in: only a parent with a side gutter can absorb it
+        // without gaining a sideways scroll.
+        margin: outsetX ? (collapsed ? '0 -4px' : '-4px') : (collapsed ? '0' : '-4px 0'),
         opacity: collapsed ? 0 : 1,
         transitionDuration: `${COLLAPSE_MS}ms`,
       }}
@@ -108,7 +117,7 @@ function CollapsibleChrome({ collapsed, children }: { collapsed: boolean; childr
         * `offsetHeight` — the measured height then comes out 12px short, the
         * shell clips exactly that margin, and the gap between the chrome and
         * the section below it disappears. */}
-      <div ref={inner} className="flow-root">{children}</div>
+      <div ref={inner} className={`flow-root ${outsetX ? 'p-1' : 'py-1'}`}>{children}</div>
     </div>
   )
 }
@@ -130,10 +139,10 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // Default to "All" artifacts, but remember the last visit's choice: if the
   // user last selected "Starred", start there again.
   const [pinnedOnly, setPinnedOnly] = useState(
-    () => localStorage.getItem('mc-artifacts-pinned-only') === '1',
+    () => safeGetItem('mc-artifacts-pinned-only') === '1',
   )
   const [view, setView] = useState<'grid' | 'table'>(
-    () => (localStorage.getItem('mc-artifacts-view') === 'table' ? 'table' : 'grid'),
+    () => (safeGetItem('mc-artifacts-view') === 'table' ? 'table' : 'grid'),
   )
   // Table column sort persists beside the view choice; null renders the
   // server's order, and stale storage safely falls back to that default.
@@ -154,9 +163,12 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // scoping entirely — matches show flat across all folders.
   const [searchParams, setSearchParams] = useSearchParams()
   const currentFolderId = searchParams.get('folder') || ''
+  // The root ('') is All artifacts on a desktop, where an empty URL is Home: a
+  // breadcrumb's root segment or leaving a deleted top-level folder lands on
+  // the full list it names. A phone has no Home, so its root stays the bare URL.
   const openFolder = useCallback((folderId: string) => {
-    setSearchParams(folderId ? { folder: folderId } : {}, { replace: false })
-  }, [setSearchParams])
+    setSearchParams(folderId ? { folder: folderId } : isMobile ? {} : { scope: 'all' }, { replace: false })
+  }, [setSearchParams, isMobile])
   const { folders } = useArtifactFolders()
   // ── Chat scope ───────────────────────────────────────────────
   // ?touched_by=<slot> and ?chat_folder=<id> narrow the library to what one
@@ -181,11 +193,32 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // than showing a phantom empty view.
   const scopeFolderId = folders.some(f => f.id === currentFolderId) ? currentFolderId : ''
 
+  // ── Side list (desktop) ──────────────────────────────────────
+  // Home, All artifacts or one folder, carried by the URL like the folder
+  // scope: `?folder=<id>`, `?scope=all`, or neither for Home. A phone keeps the
+  // folder cards and has no Home, so none of this applies there.
+  const sideNav = !isMobile
+  const selection: LibrarySelection = scopeFolderId
+    ? { kind: 'folder', id: scopeFolderId }
+    : searchParams.get('scope') === 'all' ? { kind: 'all' } : { kind: 'home' }
+  const selectNav = useCallback((sel: LibrarySelection) => {
+    setSearchParams(
+      sel.kind === 'folder' ? { folder: sel.id } : sel.kind === 'all' ? { scope: 'all' } : {},
+      { replace: false },
+    )
+  }, [setSearchParams])
+  // "All artifacts" lists every artifact flat, across folders, like a filter.
+  const flatAll = sideNav && selection.kind === 'all'
+  // The Starred toggle is not offered on Home, so a persisted Starred choice
+  // must not take Home over either.
+  const isHome = sideNav && selection.kind === 'home'
+    && !(filter || tagFilter || kindFilter || chatScopeActive)
+
   // Tree expansion for the table view — client-local by design (§2.5):
   // collapsed by default, expanded ids persisted per browser.
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => {
     try {
-      const raw = JSON.parse(localStorage.getItem('mc-artifact-folders-expanded') || '[]')
+      const raw = JSON.parse(safeGetItem('mc-artifact-folders-expanded') || '[]')
       return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [])
     } catch { return new Set() }
   })
@@ -250,12 +283,34 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
     },
     onSettled: invalidateFolders,
   })
+  // A mutation like the create and rename above, so a refused delete reaches
+  // the page banner (mutErr).
+  const deleteFolderMut = useMutation({
+    mutationFn: ({ folder, deleteContents }: { folder: ArtifactFolder; deleteContents: boolean }) =>
+      api.deleteArtifactFolder(folder.id, deleteContents),
+    onSettled: (_data, _err, { folder }) => {
+      // If we were inside the deleted subtree, pop back to its parent.
+      if (scopeFolderId && isDescendantFolder(folders, folder.id, scopeFolderId)) {
+        openFolder(folder.parent_id || '')
+      }
+      invalidateFolders()
+    },
+  })
   const [deletingFolder, setDeletingFolder] = useState<ArtifactFolder | null>(null)
   const moveArtifact = useMoveArtifactToFolder()
 
   const [creatingFolder, setCreatingFolder] = useState(false)
   const [newFolderColor, setNewFolderColor] = useState('')
-  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null)
+  // Which folder is being renamed, and from where. A folder can show in the
+  // side list AND in the main column (a tree row, a subfolder card); two
+  // autofocused editors would steal focus from each other and the blur would
+  // close the rename, so only the site that opened it draws the editor.
+  const [renaming, setRenaming] = useState<{ id: string; site: 'nav' | 'main' } | null>(null)
+  const renamingFolderId = renaming?.id ?? null
+  const setRenamingFolderId = useCallback((id: string | null) => {
+    setRenaming(id ? { id, site: 'main' } : null)
+  }, [])
+  const [folderRenameAnnouncement, setFolderRenameAnnouncement] = useState('')
 
   // The emoji icon is derived by a background LLM task server-side after
   // create/rename — refetch shortly after so it pops in without a reload.
@@ -269,14 +324,18 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
     setCreatingFolder(false)
     // In the gallery, create inside the folder being browsed; the tree view
     // creates at root (nest afterwards via drag or the folder menu).
-    const parent = view === 'grid' && !filtersActive ? scopeFolderId : ''
+    // With the side list, a new folder goes inside the selected folder in
+    // either view.
+    const parent = sideNav
+      ? scopeFolderId
+      : view === 'grid' && !filtersActive ? scopeFolderId : ''
     createFolderMut.mutate({
       name,
       ...(parent ? { parent_id: parent } : {}),
       ...(newFolderColor ? { color: newFolderColor } : {}),
     })
     scheduleIconRefetch()
-  }, [createFolderMut, view, filtersActive, scopeFolderId, newFolderColor, scheduleIconRefetch])
+  }, [createFolderMut, sideNav, view, filtersActive, scopeFolderId, newFolderColor, scheduleIconRefetch])
   const {
     addFileInputRef,
     addError,
@@ -288,7 +347,9 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
     handleAddArtifactFile,
     newArtifactMut,
     handleNewArtifact,
-  } = useArtifactsPageCreate({ qc, navigate, invalidateFolders, view, filtersActive, scopeFolderId })
+    newCanvasMut,
+    handleNewCanvas,
+  } = useArtifactsPageCreate({ qc, navigate, invalidateFolders, view, filtersActive, scopeFolderId, sideNav })
 
   const folderActions = useMemo<FolderActions>(() => ({
     onOpen: openFolder,
@@ -302,12 +363,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       // has nothing at stake — delete it immediately, no choice dialog.
       const stats = folderSubtreeStats(folders, f.id)
       if (stats.artifactCount === 0 && stats.subfolderCount === 0) {
-        api.deleteArtifactFolder(f.id, false).finally(() => {
-          if (scopeFolderId && isDescendantFolder(folders, f.id, scopeFolderId)) {
-            openFolder(f.parent_id || '')
-          }
-          invalidateFolders()
-        })
+        deleteFolderMut.mutate({ folder: f, deleteContents: false })
         return
       }
       setDeletingFolder(f)
@@ -319,29 +375,44 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
     onRenameSubmit: (f, name) => {
       setRenamingFolderId(null)
       if (name && name !== f.name) {
-        updateFolderMut.mutate({ id: f.id, body: { name } })
+        setFolderRenameAnnouncement('')
+        updateFolderMut.mutate({ id: f.id, body: { name }, onCommitted: () => setFolderRenameAnnouncement(i18nT('pages.artifactsPage.folder_renamed_to', { name })) })
         scheduleIconRefetch()
       }
     },
     onRenameCancel: () => setRenamingFolderId(null),
-  }), [openFolder, updateFolderMut, folders, renamingFolderId, scheduleIconRefetch, scopeFolderId, invalidateFolders])
+  }), [openFolder, updateFolderMut, deleteFolderMut, folders, renamingFolderId, scheduleIconRefetch, setRenamingFolderId])
+  // The side list's copy: a rename it opens shows its own editor only, and a
+  // rename opened in the main column shows none here.
+  const navFolderActions = useMemo<FolderActions>(() => ({
+    ...folderActions,
+    onRename: (f) => setRenaming({ id: f.id, site: 'nav' }),
+    renamingId: renaming?.site === 'nav' ? renaming.id : null,
+  }), [folderActions, renaming])
+  const mainFolderActions = useMemo<FolderActions>(() => ({
+    ...folderActions,
+    renamingId: renaming?.site === 'main' ? renaming.id : null,
+  }), [folderActions, renaming])
 
   const confirmDeleteFolder = useCallback(async (deleteContents: boolean) => {
     if (!deletingFolder) return
     try {
-      await api.deleteArtifactFolder(deletingFolder.id, deleteContents)
+      await deleteFolderMut.mutateAsync({ folder: deletingFolder, deleteContents })
+    } catch {
+      // The refusal is held in deleteFolderMut.error and shown on the page banner.
     } finally {
       setDeletingFolder(null)
-      // If we were inside the deleted subtree, pop back to its parent.
-      if (scopeFolderId && isDescendantFolder(folders, deletingFolder.id, scopeFolderId)) {
-        openFolder(deletingFolder.parent_id || '')
-      }
-      invalidateFolders()
     }
-  }, [deletingFolder, folders, scopeFolderId, openFolder, invalidateFolders])
+  }, [deletingFolder, deleteFolderMut])
 
-  const { data, isLoading, error, refetch } = useQuery<{ artifacts: Artifact[] }>({
-    queryKey: ['artifacts', { tag: tagFilter, kind: kindFilter, touchedBy: touchedByScope, chatFolder: chatFolderScope }],
+  // With no server-side filter the list is the same unfiltered read the tag
+  // options below make, so it takes their cache entry: one request per open
+  // or refetch answers both.
+  const listFiltered = !!(tagFilter || kindFilter || chatScopeActive)
+  const { data, isLoading, error, refetch } = useQuery<{ artifacts: Artifact[]; output_cap?: number }>({
+    queryKey: listFiltered
+      ? ['artifacts', { tag: tagFilter, kind: kindFilter, touchedBy: touchedByScope, chatFolder: chatFolderScope }]
+      : ['artifacts', 'all-tags'],
     queryFn: () =>
       api.artifacts({
         tag: tagFilter || undefined,
@@ -355,7 +426,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // can switch between tags without first resetting to "all tags". Without
   // this, allTags would be derived only from currently-filtered results and
   // co-occurring tags would disappear when one is selected.
-  const allTagsQ = useQuery<{ artifacts: Artifact[] }>({
+  const allTagsQ = useQuery<{ artifacts: Artifact[]; output_cap?: number }>({
     queryKey: ['artifacts', 'all-tags'],
     queryFn: () => api.artifacts({}),
   })
@@ -577,21 +648,38 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
 
   // Browse-mode gallery scoping: no filters → only artifacts filed in the open
   // folder (a dangling folder_id degrades to unfiled). Any filter active →
-  // flat matches across all folders (§2.6). The tree table buckets for itself.
+  // flat matches across all folders (§2.6), except a folder picked in the
+  // desktop side list: the heading names it, so a filter narrows inside it.
+  // The tree table buckets for itself.
+  const sideNavFolder = sideNav && !!scopeFolderId
   const scopedVisible = useMemo(() => {
-    if (filtersActive) return visible
+    if ((filtersActive && !sideNavFolder) || flatAll) return visible
     const ids = new Set(folders.map(f => f.id))
     return visible.filter(a => {
       const fid = a.folder_id && ids.has(a.folder_id) ? a.folder_id : ''
       return fid === scopeFolderId
     })
-  }, [visible, filtersActive, folders, scopeFolderId])
+  }, [visible, filtersActive, sideNavFolder, flatAll, folders, scopeFolderId])
+  // The table's rows for one selected folder in the side list: that folder's
+  // own artifacts, column-sorted, rather than the whole tree.
+  const sortedScoped = useMemo(() => sortArtifacts(scopedVisible, sort), [scopedVisible, sort])
+  const tableShowsFolder = sideNavFolder
 
-  // Subfolder cards shown above the gallery masonry (browse mode only).
+  // Subfolder cards shown above the gallery masonry (browse mode only). The
+  // side list already shows the top level, so with it only a folder's own
+  // subfolders get cards.
   const subfolders = useMemo(
-    () => (filtersActive ? [] : childFolders(folders, scopeFolderId)),
-    [filtersActive, folders, scopeFolderId],
+    () => (filtersActive || flatAll || (sideNav && !scopeFolderId) ? [] : childFolders(folders, scopeFolderId)),
+    [filtersActive, flatAll, sideNav, folders, scopeFolderId],
   )
+  // Artifacts filed directly in each folder, for the side list's counts.
+  const folderCounts = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const a of allTagsData?.artifacts || []) {
+      if (a.folder_id) m.set(a.folder_id, (m.get(a.folder_id) ?? 0) + 1)
+    }
+    return m
+  }, [allTagsData])
 
   // Up to three preview artifacts per subfolder card — direct children first,
   // then deeper descendants, so every folder card gives a visual glimpse of
@@ -614,7 +702,9 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
 
   const deleteMut = useMutation({
     mutationFn: (slug: string) => api.deleteArtifact(slug),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['artifacts'] }),
+    // The folder cards' counts come from the folder list, so a removal
+    // re-reads it along with the artifact list.
+    onSuccess: invalidateFolders,
   })
 
   const pinMut = useMutation({
@@ -641,7 +731,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   const sessionDocsQ = useQuery<{ docs: SessionDoc[] }>({
     queryKey: ['artifact-session-docs'],
     queryFn: () => api.artifactSessionDocs(),
-    enabled: !pinnedOnly && !chatScopeActive,
+    // Home lists these in its output row whatever the Starred choice is.
+    enabled: (isHome || !pinnedOnly) && !chatScopeActive,
     staleTime: 30_000,
   })
   // A suffixed slug means the canonical one still serves the older artifact, so without
@@ -719,26 +810,44 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   )
   // The library is where an artifact is chosen; opening one makes the pick,
   // reported by the artifact's own page (ArtifactDetailPage).
-  useGuideSelection('artifact_open', { selected: false, available: gridEntries.length > 0 })
+  // Home lists every record (filed ones included), so it offers a pick
+  // whenever the library holds one; the other views offer what they draw.
+  const homeArtifacts = allTagsData?.artifacts ?? artifacts
+  useGuideSelection('artifact_open', {
+    selected: false,
+    available: isHome ? homeArtifacts.length > 0 : gridEntries.length > 0,
+  })
 
-  const handleDelete = useCallback((a: Artifact) => {
-    if (window.confirm(i18nT('pages.artifactsPage.remove_artifact_confirm', { slug: a.slug }))) {
-      deleteMut.mutate(a.slug)
-    }
-  }, [deleteMut])
+  const { confirm, confirmDialog, confirmOpen } = useConfirm()
+  const handleDelete = useCallback(async (a: Artifact) => {
+    if (confirmOpen || (deleteMut.isPending && deleteMut.variables === a.slug)) return
+    const slug = a.slug
+    const ok = await confirm({
+      title: i18nT('pages.artifactsPage.remove_from_library'),
+      // The catalog string holds a paragraph break. Splitting it avoids pre-line, which would
+      // let the slug add breaks of its own.
+      body: i18nT('pages.artifactsPage.remove_artifact_confirm', { slug }).split('\n\n').map((paragraph, i) => (
+        <p key={i} className="mt-2 first:mt-0">{paragraph}</p>
+      )),
+      confirmLabel: i18nT('pages.artifactsPage.remove_from_library'),
+    })
+    if (ok) deleteMut.mutate(slug)
+  }, [confirm, confirmOpen, deleteMut])
 
   const errMessage = error ? (error instanceof Error ? error.message : String(error)) : null
   const asMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
-  // pinMut, createFolderMut and updateFolderMut report here too: the star and
-  // the folder controls live inside rows the library components own, so the
-  // page banner is the one surface every one of them can reach.
+  // pinMut and the folder mutations report here too: the star and the folder
+  // controls live inside rows the library components own, so the page banner
+  // is the one surface every one of them can reach.
   const mutErr = deleteMut.error
     ? asMessage(deleteMut.error)
     : addArtifactMut.error
       ? asMessage(addArtifactMut.error)
       : newArtifactMut.error
         ? asMessage(newArtifactMut.error)
-        : materializeMut.error
+        : newCanvasMut.error
+          ? asMessage(newCanvasMut.error)
+          : materializeMut.error
           ? asMessage(materializeMut.error)
           : pinMut.error
             ? asMessage(pinMut.error)
@@ -746,10 +855,12 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
               ? asMessage(createFolderMut.error)
               : updateFolderMut.error
                 ? asMessage(updateFolderMut.error)
-                : null
+                : deleteFolderMut.error
+                  ? asMessage(deleteFolderMut.error)
+                  : null
   const resetMutErrors = () => {
-    deleteMut.reset(); addArtifactMut.reset(); newArtifactMut.reset(); materializeMut.reset()
-    pinMut.reset(); createFolderMut.reset(); updateFolderMut.reset()
+    deleteMut.reset(); addArtifactMut.reset(); newArtifactMut.reset(); newCanvasMut.reset(); materializeMut.reset()
+    pinMut.reset(); createFolderMut.reset(); updateFolderMut.reset(); deleteFolderMut.reset()
     setAddError(null)
   }
   // The inline folder-name inputs (new folder, rename) are the only unsaved
@@ -769,7 +880,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // in normal page flow rather than shrinking them into a height-locked column.
   // Use provider capability, not asynchronously loaded rows, so pending, empty,
   // filtered, and failed remote reads all keep the same scroll ownership.
-  const galleryOwnsScroll = view === 'grid' && gridEntries.length >= VIRTUALIZE_AT && cols > 1
+  // A desktop draws the card grid in page flow, never the virtualized masonry.
+  const galleryOwnsScroll = !sideNav && view === 'grid' && gridEntries.length >= VIRTUALIZE_AT && cols > 1
     && discoveryProviders.length === 0
   // Hide-on-scroll for the page's own chrome. At 390x844 the title, subtitle,
   // heading row and filter rows pin 317px — 38% of the viewport — above a 527px
@@ -783,7 +895,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   const chromeHostRef = useRef<HTMLDivElement | null>(null)
   const chromeCollapsed = useCollapseOnScroll(chromeHostRef, isMobile && galleryOwnsScroll)
 
-  if (isLoading) return <div className="p-6 text-muted">{i18nT('pages.artifactsPage.loading')}</div>
+  if (isLoading) return <>{confirmDialog}<div className="p-6 text-muted">{i18nT('pages.artifactsPage.loading')}</div></>
 
   // Both controls below are rendered ONCE and placed differently per width, not
   // duplicated per branch: the view switcher owns a framer `layoutId`, and two
@@ -797,10 +909,12 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       value={view}
       onChange={(v) => { setView(v); safeSetItem('mc-artifacts-view', v) }}
       layoutId="artifact-view"
-      // This control sits in a content-hugging group, so its own
-      // measurement always reads "plenty of room". Even on its own line
-      // the two labelled segments do not fit beside the create actions
-      // at 320px, and they are the widest thing in the row.
+      // This control sits in a content-hugging group, so measuring that
+      // group only measures the control itself and the collapse never
+      // settles. Even on its own line the two labelled segments do not fit
+      // beside the create actions at 320px, and they are the widest thing
+      // in the row.
+      collapse={false}
       compact={isMobile}
     />
   )
@@ -830,6 +944,39 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // `isLoading` early return, because hooks cannot run after it.
   return (
     <>
+      {confirmDialog}
+      {/* One DndContext spans the side list, breadcrumb, folder cards and
+          gallery/table so artifacts and folders can be dragged between all
+          of them. It renders no DOM of its own. */}
+      <DndContext
+        sensors={dndSensors}
+        collisionDetection={artifactLibraryCollision}
+        measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
+        onDragStart={handleDragStart}
+        onDragOver={handleDragOver}
+        onDragEnd={handleDragEnd}
+        onDragCancel={handleDragCancel}
+      >
+      <DndActiveProbe report={reportDndActive} />
+      <div className="flex-1 min-h-0 flex">
+      {sideNav && (
+        <ArtifactsSideNav
+          selection={selection}
+          onSelect={selectNav}
+          folders={folders}
+          actions={navFolderActions}
+          expandedIds={expandedIds}
+          onToggleExpand={toggleExpanded}
+          totalCount={allTagsData?.artifacts?.length ?? artifacts.length}
+          counts={folderCounts}
+          creatingFolder={creatingFolder}
+          newFolderColor={newFolderColor}
+          onPickNewFolderColor={setNewFolderColor}
+          onCommitNewFolder={commitNewFolder}
+          onCancelNewFolder={() => setCreatingFolder(false)}
+          onNewFolder={handleNewFolder}
+        />
+      )}
       {/* The scroll host carries NO padding of its own: `PageHeader` brings the
         * page gutter with it, and doubling that would put the title 32px in
         * while the cards it labels stay at 16px. The gutter lives on the inner
@@ -842,7 +989,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       <div
         ref={chromeHostRef}
         data-testid="artifacts-scroll-host"
-        className={`flex-1 min-h-0 flex flex-col ${
+        className={`flex-1 min-w-0 min-h-0 flex flex-col ${
           galleryOwnsScroll ? 'overflow-hidden' : 'overflow-y-auto'
         }`}
       >
@@ -890,6 +1037,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
             <Btn onClick={() => q.refetch()} className="shrink-0">{i18nT('pages.artifactsPage.retry')}</Btn>
           </div>
         ))}
+        {/* The public-web links on the entries come from one site listing. */}
+        <LiveSitesNotice askAgent={handoffSafe} />
 
         {savedNotice && (
           <div className="mb-4 bg-ok-subtle border border-ok/20 rounded-lg p-3 flex items-center gap-3 animate-rise" role="status">
@@ -897,7 +1046,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
             <div className="flex-1 min-w-0 text-sm text-ok break-words">
               {i18nT('pages.artifactsPage.saved_to_library_notice', { name: savedNotice.name })}
             </div>
-            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setSavedNotice(null)} className="text-ok/60 hover:text-ok shrink-0"><X className="lucide-inline" /></Btn>
+            {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
+            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setSavedNotice(null)} className="text-ok/60 hover:text-ok shrink-0 border-border-strong bg-bg-elevated"><X className="lucide-inline" /></Btn>
           </div>
         )}
         {collisionNotice && (
@@ -909,17 +1059,18 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 {i18nT('pages.artifactsPage.promote_slug_taken_body', { slug: collisionNotice.slug, taken: collisionNotice.collidedWith })}
               </div>
               {/* Both slugs are addresses the cards never render, so each needs
-                * its own way in. Slugs run long, so stack before overflowing. */}
+                * its own way in. Slugs run long, so stack before overflowing.
+                * The opaque fill keeps each button's edge visible on the warn tint. */}
               <div className="flex flex-col sm:flex-row sm:items-center gap-2 mt-2 min-w-0">
-                <Btn className="min-w-0 break-all text-left" onClick={() => handleOpen(collisionNotice.slug)}>
+                <Btn className="min-w-0 break-all text-left border-border-strong bg-bg-elevated" onClick={() => handleOpen(collisionNotice.slug)}>
                   {i18nT('pages.artifactsPage.promote_slug_taken_open', { slug: collisionNotice.slug })}
                 </Btn>
-                <Btn className="min-w-0 break-all text-left" onClick={() => handleOpen(collisionNotice.collidedWith)}>
+                <Btn className="min-w-0 break-all text-left border-border-strong bg-bg-elevated" onClick={() => handleOpen(collisionNotice.collidedWith)}>
                   {i18nT('pages.artifactsPage.promote_slug_taken_open_older', { taken: collisionNotice.collidedWith })}
                 </Btn>
               </div>
             </div>
-            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setCollisionNotice(null)} className="text-warn/60 hover:text-warn shrink-0"><X className="lucide-inline" /></Btn>
+            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setCollisionNotice(null)} className="text-warn/60 hover:text-warn shrink-0 border-border-strong bg-bg-elevated"><X className="lucide-inline" /></Btn>
           </div>
         )}
 
@@ -927,37 +1078,46 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
           * the filters are the other 180px of the 317px of pinned chrome; the
           * breadcrumb and folder cards below stay put because they are content,
           * not chrome. */}
-        <CollapsibleChrome collapsed={chromeCollapsed}>
+        <CollapsibleChrome collapsed={chromeCollapsed} outsetX>
         {/* `flex-wrap` moves the ACTION GROUP to its own line when the title
           * cannot share one with it — it does not let the button row itself
           * wrap, which is what would cost the row its ranking. Without it the
           * title is the flex item that gives, and at 320px it is squeezed to a
           * few pixels while the view switcher still hangs off the right edge. */}
         <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
-          <h3 className="text-sm font-semibold text-text-strong">{i18nT('pages.artifactsPage.your_artifacts')}</h3>
+          <h3 className="text-sm font-semibold text-text-strong">
+            {!sideNav
+              ? i18nT('pages.artifactsPage.your_artifacts')
+              : selection.kind === 'folder'
+                ? (folders.find(f => f.id === selection.id)?.name ?? '')
+                : selection.kind === 'all'
+                  ? i18nT('pages.artifactsPage.all_artifacts')
+                  : i18nT('pages.artifactsPage.home')}
+          </h3>
           <div className="flex items-center gap-2">
-            {/* Split button: creating a blank document is the common verb and
-              * gets the zero-click path; importing a file keeps its muscle
-              * memory one click away under the caret. */}
+            {/* Phone: a split button. Creating a blank document is the common
+              * verb and gets the zero-click path; importing a file keeps its
+              * muscle memory one click away under the caret. A desktop gets
+              * the quick-create tiles below the toolbar instead, which carry
+              * the registered UI locations. */}
+            {isMobile && (
             <div className="flex items-center">
               <Btn
                 onClick={handleNewArtifact}
                 disabled={newArtifactMut.isPending}
                 className="flex items-center gap-1.5 rounded-r-none"
                 title={i18nT('pages.artifactsPage.start_a_new_blank_document_in_the_library')}
-                {...uiLocation('artifacts.new')}
+                {...uiLocation('artifacts.new-mobile')}
               >
                 {newArtifactMut.isPending ? <Loader2 size={13} className="animate-spin" /> : <FilePlus size={13} />} {i18nT('pages.artifactsPage.new_artifact')}
               </Btn>
-              <DropdownMenu guideScope="menu:artifacts.add-menu">
+              <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Btn
                     // On a phone this menu also holds the folder action, so an
                     // add-only name would under-promise its contents — and the
                     // name is all a screen reader gets from a chevron.
-                    aria-label={isMobile
-                      ? i18nT('pages.artifactsPage.more_actions')
-                      : i18nT('pages.artifactsPage.more_ways_to_add_an_artifact')}
+                    aria-label={i18nT('pages.artifactsPage.more_actions')}
                     disabled={addArtifactMut.isPending}
                     // The caret holds only a 13px icon, so its content box is
                     // ~7px shorter than the labelled half next to it (whose
@@ -968,14 +1128,16 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                     // pinning a literal height that the label's font would
                     // outgrow.
                     className="rounded-l-none border-l-0 px-1 self-stretch"
-                    {...uiLocation('artifacts.add-menu')}
                   >
                     {addArtifactMut.isPending ? <Loader2 size={13} className="animate-spin" /> : <ChevronDown size={13} />}
                   </Btn>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={handleAddArtifact} {...uiLocation('artifacts.import')}>
+                  <DropdownMenuItem onSelect={handleAddArtifact}>
                     <FileText size={13} className="text-muted shrink-0" /> {i18nT('pages.artifactsPage.import_from_a_file')}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={handleNewCanvas} disabled={newCanvasMut.isPending} data-testid="artifacts-new-canvas">
+                    {newCanvasMut.isPending ? <Loader2 size={13} className="animate-spin shrink-0" /> : <Shapes size={13} className="text-muted shrink-0" />} {i18nT('pages.artifactsPage.new_canvas')}
                   </DropdownMenuItem>
                   {/* On a phone this menu is also where the folder action lives:
                     * three peer controls do not fit a 320px line in the wide
@@ -1007,6 +1169,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
+            )}
             <Input
               ref={addFileInputRef}
               type="file"
@@ -1015,11 +1178,6 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
               className="hidden"
               onChange={handleAddArtifactFile}
             />
-            {!isMobile && (
-              <Btn onClick={handleNewFolder} className="flex items-center gap-1.5" title={i18nT('pages.artifactsPage.create_a_folder_to_organize_your_artifacts')} {...uiLocation('artifacts.new-folder')}>
-                <FolderPlus size={13} /> {i18nT('pages.artifactsPage.new_folder')}
-              </Btn>
-            )}
             {/* On a phone the view switcher moves down to pair with the Starred
               * toggle: both answer "what am I looking at", and putting them on
               * one justified row gives the toolbar's last line a left AND a
@@ -1051,7 +1209,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
               <div className="flex-1 min-w-0 md:flex-initial">
                 <SimpleSelect
                   options={[...KIND_OPTIONS]}
-                  optionLabels={KIND_OPTIONS.map((k) => (k ? `kind: ${k}` : i18nT('pages.artifactsPage.all_kinds')))}
+                  optionLabels={KIND_OPTIONS.map((k) => (k ? i18nT('pages.artifactsPage.kind_option', { kind: k }) : i18nT('pages.artifactsPage.all_kinds')))}
                   value={kindFilter}
                   aria-label={i18nT('pages.artifactsPage.filter_by_kind')}
                   onChange={setKindFilter}
@@ -1086,23 +1244,59 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                   {viewSwitcher}
                 </div>
               )
-              : starredToggle}
+              // Home already separates kept from not kept, so it offers no
+              // Starred filter.
+              : !isHome && starredToggle}
           </div>
           <ArtifactScopeChips touchedBy={touchedByScope} chatFolder={chatFolderScope} onClear={clearChatScope} askAgent={handoffSafe} />
+          {sideNav && (
+            <ArtifactsQuickCreate
+              onNewDoc={handleNewArtifact}
+              newDocBusy={newArtifactMut.isPending}
+              onNewCanvas={handleNewCanvas}
+              newCanvasBusy={newCanvasMut.isPending}
+              onImport={handleAddArtifact}
+              importBusy={addArtifactMut.isPending}
+              onNewFolder={handleNewFolder}
+            />
+          )}
         </CollapsibleChrome>
 
-          {/* One DndContext spans breadcrumb + folder cards + gallery/table so
-              artifacts and folders can be dragged between all of them. */}
-          <DndContext
-            sensors={dndSensors}
-            collisionDetection={artifactLibraryCollision}
-            measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
-            onDragStart={handleDragStart}
-            onDragOver={handleDragOver}
-            onDragEnd={handleDragEnd}
-            onDragCancel={handleDragCancel}
-          >
-            <DndActiveProbe report={reportDndActive} />
+            {/* Folder rename announcement — always mounted so the live region is present for any view. */}
+            <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="folder-rename-status">{folderRenameAnnouncement}</span>
+            {/* A failed read with nothing cached falls through to the truthful
+              * placeholder below: Home's "nothing yet" lines would claim an
+              * empty library the page never read. */}
+            {/* The picker a guide's "choose the artifact" step points at
+              * (artifacts.list): one region around whichever view is drawn,
+              * so Home, the card grid, the masonry and the table share it.
+              * It passes the flex column through when the masonry owns the
+              * page's scroll axis. */}
+            <div
+              {...uiLocation('artifacts.list')}
+              aria-label={i18nT('pages.artifactsPage.your_artifacts')}
+              className={galleryOwnsScroll ? 'flex flex-col flex-1 min-h-0' : ''}
+            >
+            {isHome && !(errMessage && artifacts.length === 0) ? (
+              <ArtifactsHome
+                artifacts={homeArtifacts}
+                sessionDocs={sessionDocs}
+                outputCap={allTagsData?.output_cap ?? data?.output_cap}
+                folders={folders}
+                view={view}
+                // Home ignores the Starred filter, so "See all" turns it off:
+                // it would otherwise hide the very records Home just listed.
+                onSeeAll={() => { setPinnedOnly(false); safeSetItem('mc-artifacts-pinned-only', '0'); selectNav({ kind: 'all' }) }}
+                handlers={{
+                  onOpen: handleOpen,
+                  onTogglePin: handleTogglePin,
+                  pinningSlug,
+                  onMaterialize: handleMaterialize,
+                  materializingPath,
+                  onPreviewDoc: handlePreviewDoc,
+                }}
+              />
+            ) : (<>
             {/* Everything between the chrome and the gallery is capped and
               * scrolls itself once the gallery owns the page's scroll axis.
               *
@@ -1122,14 +1316,15 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
               * above it. */}
             <div
               {...(galleryOwnsScroll ? { [CHROME_ATTR]: '' } : {})}
-              className={galleryOwnsScroll ? 'shrink-0 max-h-[45%] overflow-y-auto' : ''}
+              className={galleryOwnsScroll ? 'shrink-0 max-h-[45%] overflow-y-auto px-1' : ''}
             >
             {view === 'grid' && !filtersActive && scopeFolderId && (
               <FolderBreadcrumbBar folders={folders} currentFolderId={scopeFolderId} onNavigate={openFolder} />
             )}
-            {view === 'grid' && (subfolders.length > 0 || (creatingFolder && !filtersActive)) && (
+            {/* With the side list, a new folder is named there instead. */}
+            {view === 'grid' && (subfolders.length > 0 || (creatingFolder && !filtersActive && !sideNav)) && (
               <FolderCardGrid>
-                {creatingFolder && !filtersActive && (
+                {creatingFolder && !filtersActive && !sideNav && (
                   <div className="mb-3 rounded-lg border border-accent bg-card p-3" style={newFolderColor ? { borderLeft: `3px solid ${newFolderColor}` } : undefined}>
                     <div className="h-[84px] rounded-md border border-dashed border-border flex items-center justify-center text-muted mb-2.5">
                       <FolderPlus size={22} className="opacity-50" />
@@ -1155,12 +1350,12 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                     folder={f}
                     folders={folders}
                     previewArtifacts={folderPreviews.get(f.id) ?? []}
-                    actions={folderActions}
+                    actions={mainFolderActions}
                   />
                 ))}
               </FolderCardGrid>
             )}
-            {(view !== 'grid' || filtersActive) && creatingFolder && (
+            {(view !== 'grid' || filtersActive) && creatingFolder && !sideNav && (
               <div className="mb-2 max-w-[360px]">
                 <div className="flex items-center gap-2">
                   <FolderPlus size={15} className="shrink-0" style={{ color: newFolderColor || 'var(--accent)' }} />
@@ -1184,8 +1379,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
               * discoverability gap this feature exists to close. Table/tree
               * views fold the docs into their own rows instead. Skipped while
               * folder-scoped (docs are unfiled) and in the Starred view. */}
-            {view === 'grid' && !hideSessionDocs && (filtersActive || !scopeFolderId) && (
-              <CollapsibleChrome collapsed={chromeCollapsed}>
+            {view === 'grid' && !hideSessionDocs && ((filtersActive && !sideNavFolder) || !scopeFolderId) && (
+              <CollapsibleChrome collapsed={chromeCollapsed} outsetX>
                 <SessionDocsGallery
                   docs={sessionDocs}
                   pending={sessionDocsQ.isPending}
@@ -1230,9 +1425,29 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                     ? i18nT('pages.artifactsPage.no_artifacts_match_your_filters')
                     : scopeFolderId
                       ? (subfolders.length ? i18nT('pages.artifactsPage.no_artifacts_directly_in_this_folder') : i18nT('pages.artifactsPage.this_folder_is_empty_drag_artifacts_onto_it_to_f'))
-                      : i18nT('pages.artifactsPage.no_unfiled_artifacts_everything_is_filed_in_fold')}
+                      // All artifacts lists every record across folders, so
+                      // an empty list there means the library has none.
+                      : flatAll
+                        ? i18nT('pages.artifactsPage.no_artifacts_yet')
+                        : i18nT('pages.artifactsPage.no_unfiled_artifacts_everything_is_filed_in_fold')}
                 </div>
               )
+            ) : view === 'grid' && sideNav ? (
+              // Desktop: the same equal-height cards as Home, not the masonry.
+              <ArtifactCardGrid
+                artifacts={scopedVisible}
+                folders={folders}
+                onDelete={handleDelete}
+                deletingSlug={deleteMut.isPending ? (deleteMut.variables as string) : null}
+                h={{
+                  onOpen: handleOpen,
+                  onTogglePin: handleTogglePin,
+                  pinningSlug,
+                  onMaterialize: handleMaterialize,
+                  materializingPath,
+                  onPreviewDoc: handlePreviewDoc,
+                }}
+              />
             ) : view === 'grid' ? (
               <LibraryMasonry
                 entries={gridEntries}
@@ -1246,9 +1461,12 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 onTogglePin={handleTogglePin}
                 pinningSlug={pinningSlug}
               />
-            ) : filtersActive ? (
+            ) : filtersActive || tableShowsFolder || flatAll ? (
+              // All artifacts lists every record flat, so a desktop table
+              // there is one list (each row a guide pick), never the tree,
+              // which mounts a filed row only inside an expanded folder.
               <LibraryTable
-                items={sortedVisible}
+                items={tableShowsFolder ? sortedScoped : sortedVisible}
                 sort={sort}
                 onSort={handleSort}
                 onOpen={handleOpen}
@@ -1256,7 +1474,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 deletingSlug={deleteMut.isPending ? (deleteMut.variables as string) : null}
                 onTogglePin={handleTogglePin}
                 pinningSlug={pinningSlug}
-                sessionDocs={hideSessionDocs ? [] : sessionDocs}
+                // Session documents are never filed, so a folder lists none.
+                sessionDocs={hideSessionDocs || tableShowsFolder ? [] : sessionDocs}
                 onMaterialize={pinnedOnly ? undefined : handleMaterialize}
                 onPreviewDoc={handlePreviewDoc}
                 materializingPath={materializingPath}
@@ -1269,7 +1488,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 folders={folders}
                 expandedIds={expandedIds}
                 onToggleExpand={toggleExpanded}
-                folderActions={folderActions}
+                folderActions={mainFolderActions}
                 onOpen={handleOpen}
                 onDelete={handleDelete}
                 deletingSlug={deleteMut.isPending ? (deleteMut.variables as string) : null}
@@ -1283,6 +1502,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 materializingPath={materializingPath}
               />
             )}
+            </>)}
+            </div>
 
             <DragOverlay dropAnimation={null} modifiers={[snapOverlayToCursor]}>
               {activeDrag && (
@@ -1301,7 +1522,6 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 </div>
               )}
             </DragOverlay>
-          </DndContext>
 
           <ArtifactFolderDeleteDialog
             folder={deletingFolder}
@@ -1333,6 +1553,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
         ))}
         </div>
       </div>
+      </div>
+      </DndContext>
 
       {/* Drag-move confirmation + undo. Deliberately a SIBLING of the scroll
           host (exactly as ChatSidebar renders it below the session lanes), so

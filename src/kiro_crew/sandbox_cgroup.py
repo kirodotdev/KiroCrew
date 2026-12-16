@@ -16,9 +16,18 @@ import sys
 import threading
 import time
 import urllib.parse
+from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
 from kiro_crew.config.paths import config_dir
+
+if TYPE_CHECKING:
+    from kiro_crew.config.sections_limits import ResourceLimitsConfig
+
+# The single source of the agents-slice name is sandbox_tiers (beside
+# _IN_SANDBOX_MARKER, in the lowest sandbox layer); re-exported below so this
+# module's public _CGROUP_AGENTS_SLICE name and every reader of it stay unchanged.
+from kiro_crew.sandbox_tiers import _CGROUP_AGENTS_SLICE  # noqa: F401
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -51,9 +60,18 @@ _CGROUP_DEFAULT_MAX_PROCESSES = 8192  # pids.max counts TASKS (threads), not pro
 # the correct default for agent workloads that include legitimate builds.
 _CGROUP_DEFAULT_CPU_WEIGHT = 50
 
+# MemoryHigh for each agent scope, as a percent of that scope's own MemoryMax.
+# A scope at memory.high=max is never reclaimed on its own: page cache it fills
+# grows until the SHARED slice MemoryHigh, where the kernel throttles every
+# runtime together. 90 lets an anon-heavy single tree (a JVM build) on a small
+# host reach its hard MemoryMax at nearly the same point as with no soft
+# ceiling, while every scope reclaims its own cache first. Override
+# via resource_limits.scope_memory_high_pct; 0 emits no MemoryHigh at all.
+_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT = 90
+
 # The memory.max default is HOST-PROPORTIONAL, not a flat cap: the agent
 # subprocess tree may occupy up to this fraction of physical RAM before the
-# kernel OOM-kills the scope. This is a PER-SCOPE ceiling (each spawn gets its
+# kernel OOM-kills a process in the scope. This is a PER-SCOPE ceiling (each spawn gets its
 # own transient scope), so 65% bounds a single runaway tree to a share that
 # leaves headroom for the OS + gateway — it is NOT an aggregate host guarantee
 # across many concurrent scopes. It gives the agent real headroom on the 16–32
@@ -66,11 +84,6 @@ _CGROUP_MEMORY_FRACTION = 0.65
 # missing/unknown). The cgroup path is Linux-only, where SC_PHYS_PAGES exists,
 # so this is a belt-and-suspenders default, not the normal path.
 _CGROUP_FALLBACK_MAX_MEMORY_MB = 8192
-
-# The slice every agent scope nests under (systemd dash-hierarchy places it at
-# kirocrew.slice/kirocrew-agents.slice inside the user manager). It is also
-# the aggregate enforcement boundary — see ensure_agents_slice_limits().
-_CGROUP_AGENTS_SLICE = "kirocrew-agents.slice"
 
 
 def _instance_slice_token() -> str:
@@ -173,6 +186,14 @@ _CGROUP_SCOPE_PROBE_AT = 0.0
 # reads and one non-blocking connect(), so once a minute costs nothing.
 _CGROUP_SCOPE_PROBE_TTL_SECONDS = 60.0
 _CGROUP_SCOPE_PROBE_LOCK = threading.Lock()
+# Counts the user-manager sessions this process has seen enforcement in: it goes
+# up each time the probe computes "available" for the first time, after an
+# "unavailable" answer, or under a new session fingerprint. The slice-level
+# ceilings are ``--runtime`` properties that vanish with the login session, so
+# state recorded for an earlier epoch (an applied value, a failed apply) says
+# nothing about the current user manager; the slice reconcilers compare their
+# stamp with :func:`_cgroup_scope_epoch` to re-apply after a re-login.
+_CGROUP_SCOPE_EPOCH = 0
 _CGROUP_WARNED = False
 # Appended to every "no reachable user manager" reason, so both the one-time
 # warning and the mid-run transition warning name the fix an operator can apply.
@@ -197,12 +218,42 @@ def _warn_cgroup_unavailable(reason: str) -> None:
         return
     _CGROUP_WARNED = True
     logger.warning(
-        "SECURITY: cgroup v2 scope enforcement unavailable (%s); agent "
-        "subprocess fork-bomb / memory-DoS ceilings are NOT enforced on "
-        "this host. RLIMIT_NOFILE still applies. See "
-        "docs/architecture/resource-protection.md.",
+        "SECURITY: cgroup v2 scope enforcement unavailable (%s); %s See "
+        "https://github.com/kirodotdev/KiroCrew/blob/main/"
+        "docs/architecture/resource-protection.md",
         reason,
+        _cgroup_unavailable_effect(),
     )
+
+
+def _cgroup_unavailable_effect() -> str:
+    """What the warning says is and is not enforced, read from what is live here.
+
+    On Windows a per-spawn Job object (``apply_windows_resource_ceiling``) caps the
+    processes and memory of the ACP agent runtime and of pod gateways only; a pod's
+    descendants inherit its Job. Outside a pod, other subprocesses -- cron scripts,
+    app backends -- get no Job of their own, so the warning must not say "each agent
+    tree is capped". ``RLIMIT_NOFILE`` is named only where
+    the ``resource`` module exists to install it -- not on Windows.
+    """
+    try:
+        import resource  # noqa: F401 -- presence is the question: POSIX only
+    except ImportError:
+        rlimit_live = False
+    else:
+        rlimit_live = True
+    if platform_compat.IS_WINDOWS:
+        effect = (
+            "agent subprocess fork-bomb / memory-DoS ceilings are NOT enforced on this "
+            "host, except under a per-spawn Job object: it caps the ACP agent runtime's "
+            "processes and memory, and in a pod the gateway's Job also covers what it "
+            "launches; other subprocesses get no ceiling of their own."
+        )
+    else:
+        effect = "agent subprocess fork-bomb / memory-DoS ceilings are NOT enforced on this host."
+    if rlimit_live:
+        effect += " RLIMIT_NOFILE still applies."
+    return effect
 
 
 def _user_slice_controllers_path() -> str:
@@ -211,12 +262,31 @@ def _user_slice_controllers_path() -> str:
 
 
 def _user_bus_socket_paths() -> tuple[str, ...]:
-    """Filesystem sockets ``systemd-run --user`` may dial, most specific first.
+    """Every socket of each route ``systemd-run --user`` can take to a user manager.
 
-    ``DBUS_SESSION_BUS_ADDRESS``'s ``unix:path=`` entries, then the two sockets
-    systemd derives from ``XDG_RUNTIME_DIR``: the user manager's private socket
-    (``systemd-run --scope`` tries it first) and the session bus. Abstract and
-    non-unix transports are skipped -- they have no path to stat or dial here.
+    ``systemd-run --scope`` dials ``$XDG_RUNTIME_DIR/systemd/private`` and falls
+    back to the session bus (``DBUS_SESSION_BUS_ADDRESS``), but only a user
+    manager can admit the scope. A bus that answers is not one: a gateway under
+    its own ``dbus-run-session`` bus keeps that bus after the manager stops, and a
+    plain ``dbus-daemon --session`` can listen with no manager behind it. Only the
+    manager creates ``<runtime dir>/systemd/private`` (its own bus is
+    ``<runtime dir>/bus``), so there are two kinds of route:
+
+    * ``$XDG_RUNTIME_DIR/systemd/private``, first and on its own: systemd-run
+      dials it directly.
+    * For each ``DBUS_SESSION_BUS_ADDRESS`` ``unix:path=<dir>/bus`` entry whose
+      ``<dir>`` is not ``XDG_RUNTIME_DIR``, ``<dir>/systemd/private`` followed by
+      ``<dir>/bus``. systemd-run never dials that ``systemd/private``; it proves
+      the manager runs there, and the bus is systemd-run's way to it, so the
+      route needs both. A ``<dir>`` equal to ``XDG_RUNTIME_DIR`` adds nothing:
+      its manager socket is the first route.
+
+    The tuple is flat, in that order, so the probe's stat fingerprint covers
+    every socket the probe dials; :func:`_user_bus_reachable` reads the routes
+    back from each path's shape. A bus socket with any other name (a
+    ``dbus-run-session`` socket) has no manager beside it and is skipped, and so
+    are abstract and non-unix transports -- they have no path to stat or dial
+    here.
 
     A D-Bus address value may percent-escape any byte (the spec's escaping is
     ``%XX`` over the raw bytes), so it is decoded before use; probing the
@@ -224,7 +294,9 @@ def _user_bus_socket_paths() -> tuple[str, ...]:
     decoded value carrying a NUL cannot name any filesystem socket and would
     make ``os.stat`` raise ``ValueError`` on the spawn path, so it is skipped.
     """
-    paths: list[str] = []
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "")
+    direct = os.path.join(runtime_dir, "systemd", "private") if runtime_dir else ""
+    paths: list[str] = [direct] if direct else []
     for entry in os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").split(";"):
         transport, _, params = entry.partition(":")
         if transport != "unix":
@@ -235,11 +307,10 @@ def _user_bus_socket_paths() -> tuple[str, ...]:
                 continue
             decoded = urllib.parse.unquote_to_bytes(value)
             if decoded and b"\0" not in decoded:
-                paths.append(os.fsdecode(decoded))
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "")
-    if runtime_dir:
-        paths.append(os.path.join(runtime_dir, "systemd", "private"))
-        paths.append(os.path.join(runtime_dir, "bus"))
+                bus = os.fsdecode(decoded)
+                manager = os.path.join(os.path.dirname(bus), "systemd", "private")
+                if os.path.basename(bus) == "bus" and manager != direct:
+                    paths.extend((manager, bus))
     return tuple(dict.fromkeys(paths))
 
 
@@ -274,31 +345,52 @@ def _cgroup_scope_session_fingerprint() -> tuple[object, ...]:
 
 
 def _user_bus_reachable() -> tuple[bool, str]:
-    """True when some :func:`_user_bus_socket_paths` socket accepts a connection.
+    """True when every socket of some :func:`_user_bus_socket_paths` route answers.
 
-    A socket FILE is not a bus: a manager that died leaves it behind (refused),
+    The routes are read back from the flat tuple by shape: the
+    ``XDG_RUNTIME_DIR`` ``systemd/private`` is a route on its own, and each
+    ``<dir>/bus`` is a route together with the ``<dir>/systemd/private`` listed
+    before it. That manager socket is dialed with its bus and never counts
+    alone: systemd-run reaches that manager only through the bus, so a live
+    manager socket beside a dead bus still fails every spawn.
+
+    A socket FILE is not a manager: one that died leaves it behind (refused),
     and a seccomp or LSM policy can refuse ``connect()`` outright (EPERM) --
     either way ``systemd-run`` dies with ``Failed to connect to bus`` before it
     execs the command it wraps. The connect is NON-BLOCKING, so a listener with
     a full backlog answers EAGAIN instead of stalling the caller; that still
     proves something is listening and counts as reachable. The connection is
     closed at once, before any D-Bus authentication, which the bus treats as an
-    ordinary client hang-up.
+    ordinary client hang-up. When no route answers, the reason lists every
+    socket that failed with its error.
     """
     paths = _user_bus_socket_paths()
     if not paths:
         return (False, "no XDG_RUNTIME_DIR (no systemd user session)")
-    failures: list[str] = []
-    for path in paths:
+
+    def _connect_error(path: str) -> int:
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                 sock.setblocking(False)
                 err = sock.connect_ex(path)
         except OSError as exc:
             err = exc.errno or errno.EIO
-        if err in (0, errno.EAGAIN, errno.EINPROGRESS):
+        return 0 if err in (0, errno.EAGAIN, errno.EINPROGRESS) else err
+
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "")
+    direct = os.path.join(runtime_dir, "systemd", "private") if runtime_dir else ""
+    failures: list[str] = []
+    for path in paths:
+        if path == direct:
+            route: tuple[str, ...] = (path,)
+        elif os.path.basename(path) == "bus":
+            route = (os.path.join(os.path.dirname(path), "systemd", "private"), path)
+        else:
+            continue  # a bus route's manager socket, dialed with that bus
+        failed = [f"{p}: {os.strerror(err)}" for p in route if (err := _connect_error(p))]
+        if not failed:
             return (True, "ok")
-        failures.append(f"{path}: {os.strerror(err)}")
+        failures.extend(failed)
     return (False, f"user bus unreachable ({'; '.join(failures)}): {_CGROUP_LINGER_REMEDY}")
 
 
@@ -307,7 +399,7 @@ def _probe_cgroup_scope() -> tuple[bool, str]:
 
     Requires, on Linux: a pure cgroup-v2 mount, the ``pids`` and ``memory``
     controllers delegated to our user slice, a ``systemd-run`` binary, and a
-    REACHABLE user bus. Any missing piece → not available.
+    REACHABLE user manager. Any missing piece → not available.
 
     The answer follows the user's login rather than the process: it is
     recomputed whenever :func:`_cgroup_scope_session_fingerprint` changes and at
@@ -320,7 +412,7 @@ def _probe_cgroup_scope() -> tuple[bool, str]:
     :func:`_log_cgroup_scope_transition`), so the ceiling is never lost quietly.
     """
     global _CGROUP_SCOPE_PROBE, _CGROUP_SCOPE_PROBE_SESSION, _CGROUP_SCOPE_PROBE_AT
-    global _CPU_DELEGATED
+    global _CPU_DELEGATED, _CGROUP_SCOPE_EPOCH
     session = _cgroup_scope_session_fingerprint()
     now = time.monotonic()
     cached = _CGROUP_SCOPE_PROBE
@@ -338,7 +430,10 @@ def _probe_cgroup_scope() -> tuple[bool, str]:
             and now - _CGROUP_SCOPE_PROBE_AT < _CGROUP_SCOPE_PROBE_TTL_SECONDS
         ):
             return cached
+        previous_session = _CGROUP_SCOPE_PROBE_SESSION
         result = _compute_cgroup_scope_probe()
+        if result[0] and (cached is None or not cached[0] or session != previous_session):
+            _CGROUP_SCOPE_EPOCH += 1
         _CGROUP_SCOPE_PROBE = result
         _CGROUP_SCOPE_PROBE_SESSION = session
         _CGROUP_SCOPE_PROBE_AT = now
@@ -347,6 +442,15 @@ def _probe_cgroup_scope() -> tuple[bool, str]:
     if cached is not None and cached[0] != result[0]:
         _log_cgroup_scope_transition(result)
     return result
+
+
+def _cgroup_scope_epoch() -> int:
+    """Return the current enforcement epoch (see :data:`_CGROUP_SCOPE_EPOCH`).
+
+    Read through this function, not by importing the name, so a caller in
+    another module always sees the value the last probe wrote.
+    """
+    return _CGROUP_SCOPE_EPOCH
 
 
 def _log_cgroup_scope_transition(result: tuple[bool, str]) -> None:
@@ -370,7 +474,9 @@ def _log_cgroup_scope_transition(result: tuple[bool, str]) -> None:
         "SECURITY: cgroup v2 scope enforcement became unavailable while the gateway "
         "was running (%s). New agent subprocesses start WITHOUT the fork-bomb / "
         "memory-DoS ceilings (RLIMIT_NOFILE still applies) instead of failing with "
-        "'Failed to connect to bus'. See docs/architecture/resource-protection.md.",
+        "'Failed to connect to bus'. See "
+        "https://github.com/kirodotdev/KiroCrew/blob/main/"
+        "docs/architecture/resource-protection.md",
         reason,
     )
 
@@ -391,17 +497,20 @@ def _compute_cgroup_scope_probe() -> tuple[bool, str]:
     # stays set after logind removed the directory it names.
     if not os.environ.get("XDG_RUNTIME_DIR"):
         return (False, "no XDG_RUNTIME_DIR (no systemd user session)")
-    bus_ok, bus_reason = _user_bus_reachable()
-    if not bus_ok:
-        return (False, bus_reason)
     # Pure cgroup v2 unified hierarchy.
     try:
-        with open("/proc/self/cgroup", encoding="utf-8") as fh:
+        # Bytes: the kernel prints a group's path raw, and a line ends only at LF.
+        with open("/proc/self/cgroup", "rb") as fh:
             # v2 is a single line beginning "0::".
-            if not any(line.startswith("0::") for line in fh):
+            if not any(line.startswith(b"0::") for line in fh):
                 return (False, "not a cgroup v2 unified hierarchy")
     except OSError as exc:
         return (False, f"cannot read /proc/self/cgroup: {exc}")
+    # After the v2 check: this reason carries the linger remedy, which cannot
+    # help a cgroup v1 host.
+    bus_ok, bus_reason = _user_bus_reachable()
+    if not bus_ok:
+        return (False, bus_reason)
     # The pids + memory controllers must be delegated to our user slice, else
     # systemd-run --scope can set the knobs but the kernel won't enforce them.
     try:
@@ -439,7 +548,35 @@ def _cpu_controller_delegated() -> bool:
     return _CPU_DELEGATED
 
 
-def _cgroup_limits_from_config() -> tuple[int, int, int, int]:
+def _read_resource_limits() -> ResourceLimitsConfig | None:
+    """Parse the ``resource_limits`` block once, or ``None`` when unavailable.
+
+    The one config read behind a scope's limits: :func:`cgroup_scope_argv`
+    calls it once per scope start and hands the result to
+    :func:`_cgroup_limits_from_config` and :func:`_scope_memory_high_mb`, so a
+    spawn reads ``config.json`` once. ``None`` (config unreadable) makes both
+    fall back to their module defaults.
+    """
+    try:
+        # circular import: sandbox is a low-level module imported by
+        # config/security consumers — importing kiro_crew.config.loader at
+        # module load would create an import cycle, so it stays function-level
+        # (same pattern as resource_limit_preexec below).
+        from kiro_crew.config.loader import ResourceLimitsConfig, _raw_config
+
+        # One validated read for the whole block. ResourceLimitsConfig.from_raw
+        # is the only place these keys are coerced, and it is what refuses a
+        # fraction, a NaN/Infinity from json.loads, and a non-number before
+        # ``int()`` can raise on them and abort the remaining fields.
+        return ResourceLimitsConfig.from_raw(_raw_config().get("resource_limits"))
+    except Exception:
+        logger.debug("cgroup limits: config unavailable, using defaults")
+        return None
+
+
+def _cgroup_limits_from_config(
+    rl: ResourceLimitsConfig | None = None,
+) -> tuple[int, int, int, int]:
     """Return ``(max_processes, max_memory_mb, cpu_weight, max_cpu_percent)``
     for the cgroup scope.
 
@@ -453,29 +590,23 @@ def _cgroup_limits_from_config() -> tuple[int, int, int, int]:
     (the default) means "no quota property emitted at all" — hard CPU caps
     slow legitimate builds, so unlike the other ceilings this one is off
     unless an operator explicitly sets ``resource_limits.max_cpu_percent``.
+
+    *rl* is an already-parsed block (:func:`_read_resource_limits`); without
+    one this reads the config itself.
     """
     max_procs = _CGROUP_DEFAULT_MAX_PROCESSES
     max_mem_mb = _default_max_memory_mb()
     cpu_weight = _CGROUP_DEFAULT_CPU_WEIGHT
     max_cpu_percent = 0  # opt-in: 0 = emit no CPUQuota
-    try:
-        # circular import: sandbox is a low-level module imported by
-        # config/security consumers — importing kiro_crew.config.loader at
-        # module load would create an import cycle, so it stays function-level
-        # (same pattern as resource_limit_preexec below).
-        from kiro_crew.config.loader import ResourceLimitsConfig, _raw_config
-
-        # One validated read for the whole block. ResourceLimitsConfig.from_raw
-        # is the only place these keys are coerced, and it is what refuses a
-        # fraction, a NaN/Infinity from json.loads, and a non-number before
-        # ``int()`` can raise on them and abort the remaining fields.
-        rl = ResourceLimitsConfig.from_raw(_raw_config().get("resource_limits"))
+    if rl is None:
+        rl = _read_resource_limits()
+    if rl is not None:
         # ``>= 1``, so 0 lands on the default with everything else out of domain:
         # TasksMax=0 / MemoryMax=0M are rejected by systemd and the scope would
-        # never start, so this ceiling is never left unset. The SAME two keys
-        # mean "leave inherited" when 0 reaches the rlimit path in
-        # security.apply_resource_limits — ResourceLimitsConfig carries both
-        # domains so neither side can be tightened without seeing the other.
+        # never start, so this ceiling is never left unset. On the rlimit path
+        # in security.apply_resource_limits 0 means "leave inherited" for its
+        # own keys -- ResourceLimitsConfig carries both domains so neither side
+        # can be tightened without seeing the other.
         if rl.max_processes is not None and rl.max_processes >= 1:
             max_procs = rl.max_processes
         if rl.max_memory_mb is not None and rl.max_memory_mb >= 1:
@@ -487,6 +618,31 @@ def _cgroup_limits_from_config() -> tuple[int, int, int, int]:
         # Opt-in: 0 keeps the "emit no CPUQuota" default rather than capping.
         if rl.max_cpu_percent is not None and rl.max_cpu_percent > 0:
             max_cpu_percent = rl.max_cpu_percent
-    except Exception:
-        logger.debug("cgroup limits: config unavailable, using defaults")
     return max_procs, max_mem_mb, cpu_weight, max_cpu_percent
+
+
+def _scope_memory_high_mb(max_mem_mb: int, rl: ResourceLimitsConfig | None) -> int | None:
+    """Return the per-scope ``MemoryHigh`` in MB, or ``None`` to emit none.
+
+    A percent (``resource_limits.scope_memory_high_pct``, default
+    :data:`_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT`) of *max_mem_mb*, the scope's
+    own ``MemoryMax`` as resolved by :func:`_cgroup_limits_from_config`. ``0``
+    is the off switch: no property, so the scope stays at ``memory.high=max``.
+    Unset, *rl* ``None`` (config unreadable) or anything the parser refuses (outside 0..100, a fraction
+    that truncates to 0, a bool, a string) uses the default. The result is
+    floored at 1 MB -- ``MemoryHigh=0M`` would throttle the scope from its
+    first page -- and never exceeds ``MemoryMax``.
+
+    *rl* is the block :func:`cgroup_scope_argv` already parsed for this scope,
+    so the percent costs no second config read. Kept apart from
+    :func:`_cgroup_limits_from_config` so that function's four-value return,
+    which several readers unpack, stays as it is.
+    """
+    pct = _CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT
+    # Range-checked at the parse site (0..100), so a value that arrives here is
+    # usable as-is.
+    if rl is not None and rl.scope_memory_high_pct is not None:
+        pct = rl.scope_memory_high_pct
+    if pct <= 0:
+        return None
+    return min(max_mem_mb, max(1, max_mem_mb * pct // 100))

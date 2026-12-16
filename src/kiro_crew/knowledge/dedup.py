@@ -33,7 +33,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import MINYEAR, date, datetime
 from difflib import SequenceMatcher
 
 from kiro_crew.sel import sel
@@ -125,6 +125,29 @@ _MONTH_NAME_RE = re.compile(
     r"(?P<gap>\s*)(?P<n1>\d{1,4})?(?:[\s,]+(?P<n2>\d{2,4}))?",
     re.IGNORECASE)
 
+# A second, stricter reading of the same names, used ONLY as an extra gate after
+# the match above has passed, so it can reject a pair and never admit one. The
+# patterns above take a month as its first three letters followed by any
+# letters, so "Marketing", "Decision", "Novel" or "Marché" read as months: the
+# word is stripped from the stem and taken as a date both names share, which
+# can open the date gate for a monthly series or merge two different titles.
+# Here a month is a real spelling that ends at a letter boundary.
+_REAL_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?"
+    r"|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?![^\W\d_])"
+)
+_REAL_DATE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:\d{4}[-_./]?\d{2}[-_./]?\d{2}"
+    r"|\d{1,2}[-_./]\d{1,2}(?:[-_./]\d{2,4})?"
+    r"|" + _REAL_MONTH + r"\.?\s*\d{0,4})"
+    r"(?![A-Za-z0-9])",
+    re.IGNORECASE)
+_REAL_MONTH_NAME_RE = re.compile(
+    r"(?<![A-Za-z0-9])(" + _REAL_MONTH + r")\.?"
+    r"(?P<gap>\s*)(?P<n1>\d{1,4})?(?:[\s,]+(?P<n2>\d{2,4}))?",
+    re.IGNORECASE)
+
 
 def _norm_year(value: int) -> int:
     """Map a 2-digit year to 20xx; leave 4-digit years untouched."""
@@ -150,6 +173,7 @@ class DocRef:
     resident_since: float   # earliest item created_at epoch (tiebreak)
     file_path: str | None = None  # set only for folder-file docs
     inlines: bool = False  # a folder file with an AsciiDoc include record
+    edited: bool = False  # an item was edited or archived; never a loser (_has_edited_item)
     embedding: list[float] | None = field(default=None, repr=False)
     _norm_stem: str | None = field(default=None, repr=False, compare=False)
 
@@ -178,29 +202,58 @@ class DocRef:
         return (self.source_id, self.file_path or self.content_hash or "")
 
 
-def normalize_filename(name: str) -> str:
+def _collapse_whitespace_runs(text: str) -> str:
+    """Replace each maximal run of whitespace characters with one space.
+
+    ``_COPY_MODIFIER_RE`` holds two adjacent whitespace quantifiers, so its cost
+    grows with the cube of a whitespace run. After this pass no run is longer
+    than one character, which bounds that work for any document name.
+    """
+    out: list[str] = []
+    in_run = False
+    for ch in text:
+        if ch.isspace():
+            if not in_run:
+                out.append(" ")
+                in_run = True
+        else:
+            out.append(ch)
+            in_run = False
+    return "".join(out)
+
+
+def normalize_filename(name: str, date_re: re.Pattern[str] = _DATE_TOKEN_RE) -> str:
     """Lowercase, drop the extension, strip copy/date modifiers, collapse separators.
 
     Dates are stripped (not placeheld) so the stem captures only the title; the
     date itself is compared separately by _dates_compatible.
     """
-    stem = name.rsplit("/", 1)[-1]
+    # A Windows local_folder source stores file_path as a backslash OS path, so
+    # normalise the separator before taking the basename, or the folder prefix
+    # survives into the stem and two copies of one note never collapse.
+    stem = name.replace("\\", "/").rsplit("/", 1)[-1]
     if "." in stem:
         stem = stem.rsplit(".", 1)[0]
-    stem = stem.lower()
+    stem = _collapse_whitespace_runs(stem.lower())
     stem = _COPY_MODIFIER_RE.sub(" ", stem)
-    stem = _DATE_TOKEN_RE.sub(" ", stem)
+    stem = date_re.sub(" ", stem)
     stem = _SEP_RE.sub(" ", stem).strip()
     return stem
 
 
-def _extract_dates(name: str) -> list[tuple[int | None, int, int | None]]:
+def _extract_dates(
+    name: str, month_re: re.Pattern[str] = _MONTH_NAME_RE
+) -> list[tuple[int | None, int, int | None]]:
     """Pull every date-like token from a filename as (year|None, month, day|None).
 
     Used ONLY to block a fuzzy filename match when two otherwise-similar names
     carry materially different dates; it can never create a new match.
     """
-    stem = name.rsplit("/", 1)[-1]
+    # Normalise a Windows backslash OS path to the basename first (see
+    # normalize_filename), or a date in a folder NAME would be read as the
+    # file's date and wrongly block (or, with a shared folder date, wrongly
+    # allow) a fuzzy collapse.
+    stem = name.replace("\\", "/").rsplit("/", 1)[-1]
     out: list[tuple[int | None, int, int | None]] = []
 
     iso_spans: list[tuple[int, int]] = []
@@ -226,7 +279,7 @@ def _extract_dates(name: str) -> list[tuple[int | None, int, int | None]]:
         if 1 <= nmonth <= 12 and 1 <= nday <= 31:
             out.append((nyear, nmonth, nday))
 
-    for m in _MONTH_NAME_RE.finditer(stem):
+    for m in month_re.finditer(stem):
         mmonth = _MONTH_MAP[m.group(1).lower()[:3]]
         n1, n2, gap = m.group("n1"), m.group("n2"), m.group("gap")
         myear: int | None = None
@@ -258,15 +311,20 @@ def _date_distance_days(d1: tuple[int | None, int, int | None],
         ry1 = 2000
     if ry2 is None:
         ry2 = 2000
+    # A four-digit run read as an ISO date can name year 0000 (a zero-padded
+    # counter such as "Scan_00000105"), which `date()` refuses; clamp so the
+    # distance still compares month and day instead of failing the whole sweep.
+    ry1 = max(ry1, MINYEAR)
+    ry2 = max(ry2, MINYEAR)
     day1 = min(dd1 or 15, 28)
     day2 = min(dd2 or 15, 28)
     return abs((date(ry1, m1, day1) - date(ry2, m2, day2)).days)
 
 
-def _dates_compatible(a: str, b: str) -> bool:
+def _dates_compatible(a: str, b: str, month_re: re.Pattern[str] = _MONTH_NAME_RE) -> bool:
     """False only when BOTH names carry dates and the closest pair is more than
     _DATE_MATCH_MAX_DAYS apart. If either name has no date, dates don't block."""
-    da, db = _extract_dates(a), _extract_dates(b)
+    da, db = _extract_dates(a, month_re), _extract_dates(b, month_re)
     if not da or not db:
         return True
     closest = min(_date_distance_days(x, y) for x in da for y in db)
@@ -298,8 +356,29 @@ def _stems_near_match(na: str, nb: str, a: str, b: str) -> bool:
     if not na or not nb:
         return False
     if na == nb or SequenceMatcher(None, na, nb).ratio() >= _FILENAME_RATIO_FLOOR:
-        return _dates_compatible(a, b)
+        # The real-month check runs second and can only reject, so dedup never
+        # merges a pair the existing match keeps apart: a merge deletes the
+        # loser's items. One corrected grammar in place of the existing one
+        # would merge pairs it keeps apart today, since its over-broad month
+        # match strips words like "Marketing" and so shortens their stems.
+        return _dates_compatible(a, b) and _real_month_gate(a, b)
     return False
+
+
+def _real_month_gate(a: str, b: str) -> bool:
+    """The same filename and date test with only real month spellings read as
+    months (see ``_REAL_MONTH``).
+
+    Runs only after the test above has passed, so it can only reject a pair:
+    the merges it allows are a subset of what that test allows on its own.
+    """
+    ra = normalize_filename(a, _REAL_DATE_TOKEN_RE)
+    rb = normalize_filename(b, _REAL_DATE_TOKEN_RE)
+    if not ra or not rb:
+        return False
+    if ra != rb and SequenceMatcher(None, ra, rb).ratio() < _FILENAME_RATIO_FLOOR:
+        return False
+    return _dates_compatible(a, b, _REAL_MONTH_NAME_RE)
 
 
 def _cosine(a: list[float] | None, b: list[float] | None) -> float:
@@ -345,25 +424,45 @@ def _doc_embedding(store, doc: DocRef) -> list[float] | None:
     return pooled
 
 
-def _build_doc(store, *, source_id, source_type, filename, item_ids, file_path,
-               recency, inlines=False) -> DocRef | None:
+ItemMeta = dict[str, tuple[str | None, str | None, str, bool]]
+
+
+def _item_meta(store, item_ids: list[str] | None = None) -> ItemMeta:
+    """``item_id -> (content_hash, embedding_sig, created_at, edited)`` in one read.
+
+    With no *item_ids* it covers every item, which is what ``enumerate_docs``
+    needs: one query for the whole Library instead of one per document.
+    """
+    sql = ("SELECT id, content_hash, embedding_sig, created_at, "
+           "created_at <> updated_at AS edited FROM items")
+    args: list[str] = []
+    if item_ids is not None:
+        if not item_ids:
+            return {}
+        sql += f" WHERE id IN ({','.join('?' * len(item_ids))})"
+        args = list(item_ids)
+    return {r["id"]: (r["content_hash"], r["embedding_sig"], r["created_at"],
+                      bool(r["edited"]))
+            for r in store.db.execute(sql, args)}
+
+
+def _build_doc(*, source_id, source_type, filename, item_ids, file_path,
+               recency, meta: ItemMeta, inlines=False) -> DocRef | None:
     if not item_ids:
         return None
-    placeholders = ",".join("?" * len(item_ids))
-    rows = store.db.execute(
-        f"SELECT content_hash, embedding_sig, created_at FROM items "  # noqa: S608
-        f"WHERE id IN ({placeholders})",
-        item_ids).fetchall()
+    # Sorted ids give the order the former ``WHERE id IN (...)`` read returned
+    # rows in (the primary-key index), so the first non-empty hash is the same.
+    rows = [meta[i] for i in sorted(set(item_ids)) if i in meta]
     if not rows:
         return None
-    content_hash = next((r["content_hash"] for r in rows if r["content_hash"]), None)
-    embedding_sig = next((r["embedding_sig"] for r in rows if r["embedding_sig"]), None)
-    resident_since = min((_iso_to_epoch(r["created_at"]) for r in rows), default=0.0)
+    content_hash = next((h for h, _, _, _ in rows if h), None)
+    embedding_sig = next((s for _, s, _, _ in rows if s), None)
+    resident_since = min((_iso_to_epoch(c) for _, _, c, _ in rows), default=0.0)
     return DocRef(
         source_id=source_id, source_type=source_type, filename=filename,
         item_ids=list(item_ids), content_hash=content_hash, embedding_sig=embedding_sig,
         recency=recency or 0.0, resident_since=resident_since, file_path=file_path,
-        inlines=inlines)
+        inlines=inlines, edited=any(e for _, _, _, e in rows))
 
 
 def _includers(store, source_id: str | None = None) -> set[tuple[str, str]]:
@@ -396,6 +495,7 @@ def _doc_labels(store) -> dict[str, str]:
             rows = store.db.execute(
                 f"SELECT item_ids, name FROM {table}").fetchall()  # noqa: S608
         except Exception:
+            # A table that cannot be read adds no labels; the loop goes on to the next.
             continue
         for r in rows:
             if not r["name"]:
@@ -413,6 +513,7 @@ def enumerate_docs(store) -> list[DocRef]:
     """Build the de-dup unit list: one DocRef per DOCUMENT."""
     docs: list[DocRef] = []
     folder_source_ids: set[str] = set()
+    meta = _item_meta(store)
     folder_rows = store.db.execute(
         "SELECT ffs.source_id, ffs.file_path, ffs.item_ids, ffs.mtime, s.source_type "
         "FROM folder_file_state ffs JOIN sources s ON s.id = ffs.source_id "
@@ -422,9 +523,9 @@ def enumerate_docs(store) -> list[DocRef]:
         folder_source_ids.add(r["source_id"])
         item_ids = json.loads(r["item_ids"] or "[]")
         doc = _build_doc(
-            store, source_id=r["source_id"], source_type=r["source_type"],
+            source_id=r["source_id"], source_type=r["source_type"],
             filename=r["file_path"].rsplit("/", 1)[-1], item_ids=item_ids,
-            file_path=r["file_path"], recency=r["mtime"],
+            file_path=r["file_path"], recency=r["mtime"], meta=meta,
             inlines=(r["source_id"], r["file_path"]) in includers)
         if doc:
             docs.append(doc)
@@ -473,9 +574,9 @@ def enumerate_docs(store) -> list[DocRef]:
                 # either, until the document's next add replaces the group.
                 continue
             doc = _build_doc(
-                store, source_id=r["source_id"], source_type=r["source_type"],
+                source_id=r["source_id"], source_type=r["source_type"],
                 filename=(r["label"] or r["slug"]), item_ids=ids, file_path=None,
-                recency=_iso_to_epoch(r["updated_at"]))
+                recency=_iso_to_epoch(r["updated_at"]), meta=meta)
             if doc:
                 docs.append(doc)
 
@@ -497,9 +598,9 @@ def enumerate_docs(store) -> list[DocRef]:
             continue
         filename = next((labels[i] for i in item_ids if i in labels), r["source_name"])
         doc = _build_doc(
-            store, source_id=r["source_id"], source_type=r["source_type"],
+            source_id=r["source_id"], source_type=r["source_type"],
             filename=filename, item_ids=item_ids, file_path=None,
-            recency=_iso_to_epoch(r["updated_at"]))
+            recency=_iso_to_epoch(r["updated_at"]), meta=meta)
         if doc:
             docs.append(doc)
     return docs
@@ -529,7 +630,9 @@ DEFAULT_FORMAT_RANK = 60
 
 def _file_ext(name: str) -> str:
     """Lowercased filename extension without the dot ('' if the name has none)."""
-    stem = name.rsplit("/", 1)[-1]
+    # Normalise a Windows backslash OS path to the basename first (see
+    # normalize_filename), so a '.' in a folder name is not read as an extension.
+    stem = name.replace("\\", "/").rsplit("/", 1)[-1]
     if "." not in stem:
         return ""
     return stem.rsplit(".", 1)[-1].lower()
@@ -621,7 +724,8 @@ def find_duplicates(store, docs: list[DocRef], threshold: float,
     """Greedy pairwise collapse. Each loser is removed from further consideration, and a
     document that has already won a collapse is protected from later becoming a loser --
     so a deleted document's designated survivor is never itself deleted, and content
-    always survives in exactly one copy.
+    always survives in exactly one copy. A document with an edited item is never a
+    loser either; it stays in play, so a plain copy can still collapse onto another.
 
     Candidates are generated per document and consumed immediately, instead of
     comparing (or storing) every one of the ``n*(n-1)/2`` pairs. A ``_CandidateIndex``
@@ -659,6 +763,8 @@ def find_duplicates(store, docs: list[DocRef], threshold: float,
                 # is. Leave the pair uncollapsed (a stray duplicate is far better than
                 # deleting every copy).
                 continue
+            if loser.edited:
+                continue  # the winner does not carry the person's edit
             actions.append(DedupAction(winner=winner, loser=loser, reason=reason))
             removed.add(loser.key)
             survivors.add(winner.key)
@@ -869,7 +975,58 @@ def _source_is_now_empty(store, source_id: str) -> bool:
     return True
 
 
-def _collapse_doc(store, loser: DocRef, winner: DocRef) -> None:
+def _has_edited_item(store, doc: DocRef) -> bool:
+    """Whether the person edited or archived an item of *doc*, read from the store now.
+
+    ``update_item`` (the dashboard's item PATCH) is the only writer that moves an
+    item's ``updated_at`` after insert, so a stamp apart from ``created_at`` is
+    the person's change. ``DocRef.edited`` is the same test taken when the corpus
+    was read; this one runs under the collapse's write lock, for an edit since.
+    """
+    if not doc.item_ids:
+        return False
+    marks = ",".join("?" * len(doc.item_ids))
+    row = store.db.execute(
+        f"SELECT 1 FROM items WHERE id IN ({marks}) "  # noqa: S608
+        "AND created_at <> updated_at LIMIT 1", doc.item_ids).fetchone()
+    return row is not None
+
+
+def _move_holders_and_delete_in_txn(store, loser: DocRef, winner: DocRef) -> None:
+    """Point every holder of *loser*'s copy at *winner*'s items, then drop that copy.
+
+    The caller holds the write lock and commits. Attach and delete are one unit, so
+    no crash or concurrent writer sees the document reachable from neither copy.
+    """
+    # EVERY source that can reach the loser's copy has to be moved onto the winner's
+    # items, not just the loser itself. Collapses chain: a third source that lost an
+    # earlier round to this loser is still a location of the loser's items, and if it
+    # is left behind the delete below sees a remaining holder and DETACHES instead of
+    # destroying -- leaving a second live copy of the same text, searchable, with the
+    # sweep reporting the duplicate as collapsed.
+    holders = {loser.source_id}
+    for item_id in loser.item_ids:
+        holders.update(store.sources_holding_item(item_id))
+
+    # Attach BEFORE deleting: the winner's items must already be reachable from every
+    # one of those sources when the loser's copy goes. The location insert is OR
+    # IGNORE, so re-attaching a pair that already exists (commonly the winner's own
+    # source) is a no-op.
+    for item_id in winner.item_ids:
+        for holder in holders:
+            store.add_source_location_in_txn(item_id, holder)
+
+    # No owner_source_id: every holder now points at the winner, so there is nothing
+    # left to preserve these items for and they are destroyed outright. Passing an
+    # owner here is what caused the co-owned case to survive -- it means "this ONE
+    # source's copy is gone" and degrades to a detach whenever anyone else still
+    # holds the item. Safe to delete unconditionally because item_ids means "the
+    # items this row owns" and no second state row may name them, so the only other
+    # references were the location claims just migrated.
+    store.delete_items_batch_in_txn(loser.item_ids)
+
+
+def _collapse_doc(store, loser: DocRef, winner: DocRef) -> bool:
     """Collapse a duplicate DOCUMENT onto the copy that won. Never a file on disk.
 
     One document, several locations. The winner's items are the single stored copy;
@@ -892,40 +1049,33 @@ def _collapse_doc(store, loser: DocRef, winner: DocRef) -> None:
     A source is still removed once provably empty -- no items and no document-state
     rows -- which keeps a one-shot upload from lingering as an empty row in the
     Sources UI. A source that still holds documents is never touched.
+
+    A loser holding an item the person edited is left whole and the call answers
+    False: the winner does not carry the edit. The check, the attach and the delete
+    share one write lock (``update_item`` takes it too), so an edit made after the
+    sweep chose its pairs is kept as well.
     """
-    # EVERY source that can reach the loser's copy has to be moved onto the winner's
-    # items, not just the loser itself. Collapses chain: a third source that lost an
-    # earlier round to this loser is still a location of the loser's items, and if it
-    # is left behind the delete below sees a remaining holder and DETACHES instead of
-    # destroying -- leaving a second live copy of the same text, searchable, with the
-    # sweep reporting the duplicate as collapsed.
-    holders = {loser.source_id}
-    for item_id in loser.item_ids:
-        holders.update(store.sources_holding_item(item_id))
-
-    # Attach BEFORE deleting: the winner's items must already be reachable from every
-    # one of those sources when the loser's copy goes, or a crash between the two
-    # steps loses the document. add_source_location is OR IGNORE, so re-attaching a
-    # pair that already exists (commonly the winner's own source) is a no-op.
-    for item_id in winner.item_ids:
-        for holder in holders:
-            store.add_source_location(item_id, holder)
-
-    # No owner_source_id: every holder now points at the winner, so there is nothing
-    # left to preserve these items for and they are destroyed outright. Passing an
-    # owner here is what caused the co-owned case to survive -- it means "this ONE
-    # source's copy is gone" and degrades to a detach whenever anyone else still
-    # holds the item. Safe to delete unconditionally because item_ids means "the
-    # items this row owns" and no second state row may name them, so the only other
-    # references were the location claims just migrated.
-    store.delete_items_batch(loser.item_ids)
+    store.db.execute("BEGIN IMMEDIATE")
+    try:
+        edited = _has_edited_item(store, loser)
+        if not edited:
+            _move_holders_and_delete_in_txn(store, loser, winner)
+        store.db.execute("COMMIT")
+    except Exception:
+        store.db.execute("ROLLBACK")
+        raise
+    if edited:
+        logger.info("dedup: kept %r, an item of it was edited (duplicate of %r)",
+                    loser.filename, winner.filename)
+        return False
+    store.mark_graph_stale()
     if loser.file_path is not None:
         store.db.execute(
             "UPDATE folder_file_state SET status = 'deduped', item_ids = '[]', "
             "merged_into_source_id = ? WHERE source_id = ? AND file_path = ?",
             (winner.source_id, loser.source_id, loser.file_path))
         store.db.commit()
-        return
+        return True
     for table in ("artifact_item_state", "agent_item_state"):
         try:
             rows = store.db.execute(
@@ -945,13 +1095,17 @@ def _collapse_doc(store, loser: DocRef, winner: DocRef) -> None:
                 continue
             if not ids or not set(ids) & set(loser.item_ids):
                 continue
+            # The row takes the hash of the items it gave up, which is what its claim
+            # is matched by: a row can name its items under another hash (a kept read).
             store.db.execute(
                 f"UPDATE {table} SET status = 'deduped', item_ids = '[]', "  # noqa: S608
-                "merged_into_source_id = ? WHERE source_id = ? AND slug = ?",
-                (winner.source_id, loser.source_id, r["slug"]))
+                "merged_into_source_id = ?, content_hash = COALESCE(?, content_hash) "
+                "WHERE source_id = ? AND slug = ?",
+                (winner.source_id, loser.content_hash, loser.source_id, r["slug"]))
     store.db.commit()
     if _source_is_now_empty(store, loser.source_id):
         store.delete_source_cascade(loser.source_id)
+    return True
 
 
 def _action_dict(action: DedupAction) -> dict:
@@ -973,7 +1127,9 @@ def _audit_collapse(action: DedupAction) -> None:
         tool_name="knowledge.dedup.collapse", outcome="ok",
         resources=(
             f"loser_source_id={action.loser.source_id} "
-            f"loser_file={action.loser.file_path or '(whole-source)'} "
+            # A loser is always one document, never a source: without a file
+            # path it is named by its label (an artifact slug, an upload name).
+            f"loser_file={action.loser.file_path or action.loser.filename} "
             f"winner_source_id={action.winner.source_id} reason={action.reason} "
             f"items_deleted={len(action.loser.item_ids)}"),
     )
@@ -1012,13 +1168,13 @@ def dedup_sweep(store, *, threshold: float = DEFAULT_FUZZY_THRESHOLD,
     """
     docs = enumerate_docs(store)
     actions = find_duplicates(store, docs, threshold, max_fuzzy_bucket=max_fuzzy_bucket)
-    results = [_action_dict(a) for a in actions]
-    if apply:
-        for action in actions:
-            if certain_only and not action.reason.startswith("exact"):
-                continue
-            _collapse_doc(store, action.loser, action.winner)
+    results: list[dict] = []
+    for action in actions:
+        if apply and not (certain_only and not action.reason.startswith("exact")):
+            if not _collapse_doc(store, action.loser, action.winner):
+                continue  # edited after the pairs were chosen, so it was kept
             _audit_collapse(action)
+        results.append(_action_dict(action))
     return results
 
 
@@ -1045,11 +1201,12 @@ def _build_doc_for(store, source_id: str, file_path: str | None,
             "WHERE source_id = ? AND file_path = ?", (source_id, file_path)).fetchone()
         if not row:
             return None
+        item_ids = json.loads(row["item_ids"] or "[]")
         return _build_doc(
-            store, source_id=source_id, source_type=s["source_type"],
-            filename=file_path.rsplit("/", 1)[-1],
-            item_ids=json.loads(row["item_ids"] or "[]"),
+            source_id=source_id, source_type=s["source_type"],
+            filename=file_path.rsplit("/", 1)[-1], item_ids=item_ids,
             file_path=file_path, recency=row["mtime"],
+            meta=_item_meta(store, item_ids),
             inlines=(source_id, file_path) in _includers(store, source_id))
     if not content_hash:
         row = store.db.execute(
@@ -1067,8 +1224,9 @@ def _build_doc_for(store, source_id: str, file_path: str | None,
     labels = _doc_labels(store)
     filename = next((labels[i] for i in item_ids if i in labels), s["name"])
     return _build_doc(
-        store, source_id=source_id, source_type=s["source_type"], filename=filename,
-        item_ids=item_ids, file_path=None, recency=_iso_to_epoch(s["updated_at"]))
+        source_id=source_id, source_type=s["source_type"], filename=filename,
+        item_ids=item_ids, file_path=None, recency=_iso_to_epoch(s["updated_at"]),
+        meta=_item_meta(store, item_ids))
 
 
 def dedup_document(store, source_id: str, *, file_path: str | None = None,
@@ -1102,11 +1260,14 @@ def dedup_document(store, source_id: str, *, file_path: str | None = None,
             # The new doc already absorbed an earlier duplicate; deleting it now would
             # orphan that copy. Leave this pair uncollapsed.
             continue
+        if loser.edited:
+            continue  # the winner does not carry the person's edit
         action = DedupAction(winner=winner, loser=loser, reason=reason)
-        results.append(_action_dict(action))
         if apply:
-            _collapse_doc(store, loser, winner)
+            if not _collapse_doc(store, loser, winner):
+                continue  # edited since it was read, so it was kept
             _audit_collapse(action)
+        results.append(_action_dict(action))
         if loser.key == new_doc.key:
             break  # the new document itself was collapsed; stop comparing
         new_doc_won = True

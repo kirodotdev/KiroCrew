@@ -289,7 +289,10 @@ _OWNER_CONFIG_IMPORTS = {
     "kiro_crew.config.fields": set(),
     "kiro_crew.config.service_sections": {"kiro_crew.config.fields"},
     "kiro_crew.config.memory_sections": {"kiro_crew.config.fields"},
-    "kiro_crew.config.integration_sections": {"kiro_crew.config.fields"},
+    "kiro_crew.config.integration_sections": {
+        "kiro_crew.config.fields",
+        "kiro_crew.config.sections_computer_use",
+    },
     "kiro_crew.config.sections_defaults": {"kiro_crew.config.fields"},
     "kiro_crew.config.sections_agent_env": set(),
     "kiro_crew.config.sections_agent_fields": {
@@ -317,6 +320,8 @@ _OWNER_CONFIG_IMPORTS = {
     },
     "kiro_crew.config.sections_dashboard": {
         "kiro_crew.config.fields",
+        "kiro_crew.config.sections_limits",
+        "kiro_crew.config.sections_shared_crew",
         "kiro_crew.config.sections_tailnet",
     },
     "kiro_crew.config.sections_dashboard_hosts": {"kiro_crew.config.sections_dashboard"},
@@ -324,7 +329,10 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.fields",
         "kiro_crew.config.sections_defaults",
     },
-    "kiro_crew.config.sections_channels": {"kiro_crew.config.fields"},
+    "kiro_crew.config.sections_channels": {
+        "kiro_crew.config.fields",
+        "kiro_crew.config.sections_defaults",
+    },
     "kiro_crew.config.sections_telegram": {
         "kiro_crew.config.fields",
         "kiro_crew.config.sections_channels",
@@ -332,6 +340,11 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.sections_slack",
     },
     "kiro_crew.config.sections_stt": {"kiro_crew.config.fields"},
+    "kiro_crew.config.sections_browser": {
+        "kiro_crew.config.fields",
+        "kiro_crew.config.sections_defaults",
+    },
+    "kiro_crew.config.sections_computer_use": {"kiro_crew.config.fields"},
     "kiro_crew.config.sections_decisions": {
         "kiro_crew.config.fields",
         "kiro_crew.config.sections_agent_fields",
@@ -348,15 +361,24 @@ _OWNER_CONFIG_IMPORTS = {
     "kiro_crew.config.migration": {
         "kiro_crew.config.sections",
         "kiro_crew.config.superseded_defaults",
+        "kiro_crew.config.windows_exec_adoption",
     },
     "kiro_crew.config.loader_credentials": {"kiro_crew.config.paths", "kiro_crew.config.sections"},
-    "kiro_crew.config.loader_locations": {"kiro_crew.config.paths", "kiro_crew.config.sections"},
+    "kiro_crew.config.loader_locations": {
+        "kiro_crew.config.loosening_provenance",
+        "kiro_crew.config.paths",
+    },
+    "kiro_crew.config.write_provenance": {"kiro_crew.config.paths"},
     "kiro_crew.config.loader_document": {
         "kiro_crew.config.loader_locations",
+        "kiro_crew.config.loosening_provenance",
         "kiro_crew.config.migration",
         "kiro_crew.config.paths",
+        "kiro_crew.config.resolution",
         "kiro_crew.config.sections",
+        "kiro_crew.config.superseded_defaults",
         "kiro_crew.config.validation",
+        "kiro_crew.config.write_provenance",
     },
     "kiro_crew.config.loader_builders": {
         "kiro_crew.config.loader_document",
@@ -377,6 +399,7 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.loader_document",
         "kiro_crew.config.loader_locations",
         "kiro_crew.config.loader_snapshots",
+        "kiro_crew.config.loosening_provenance",
         "kiro_crew.config.migration",
         "kiro_crew.config.paths",
         "kiro_crew.config.superseded_defaults",
@@ -403,6 +426,7 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.loader_locations",
         "kiro_crew.config.loader_snapshots",
         "kiro_crew.config.loader_writeback",
+        "kiro_crew.config.loosening_provenance",
         "kiro_crew.config.migration",
         "kiro_crew.config.paths",
         "kiro_crew.config.resolution",
@@ -410,6 +434,7 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.sections",
         "kiro_crew.config.superseded_defaults",
         "kiro_crew.config.validation",
+        "kiro_crew.config.windows_exec_adoption",
     },
 }
 

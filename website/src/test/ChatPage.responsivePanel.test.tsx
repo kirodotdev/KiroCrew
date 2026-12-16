@@ -18,6 +18,9 @@ import { ThemeProvider } from '../hooks/useTheme'
 import { __resetPanelTabs, usePanelTabs } from '../hooks/usePanelTabs'
 import { setSidePanelDock } from '../hooks/useSidePanelDock'
 import { switchSlot, toggleActivity } from '../store/chatSlice'
+import { paneCovered } from '../hooks/paneVisibility'
+import { closeCrewWindow, openCrewWindow } from '../pages/chat/crew-window/crewWindowStore'
+import { setRailWidth, __resetRailWidth } from '../hooks/useRailWidth'
 
 // --- Stub child components (same scaffold as ChatPage.embedded test) ---
 vi.mock('react-virtuoso', () => ({ Virtuoso: () => null }))
@@ -34,14 +37,17 @@ vi.mock('../components/SegmentedControl', () => ({ default: () => null }))
 vi.mock('../pages/chat/CollapsibleToolGroup', () => ({ default: () => null }))
 vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
 vi.mock('../pages/chat/SessionColorPicker', () => ({ default: () => null }))
+vi.mock('../pages/chat/crew-window/CrewChatWindow', () => ({ default: () => <div data-testid="crew-chat-window" /> }))
 vi.mock('../pages/chat', () => ({ ChatFooter: () => null, AssistantMessage: () => null, McpInfoButton: () => null }))
 vi.mock('../pages/ChatSidebar', () => ({ default: () => null, SIDEBAR_MIN: 200, SIDEBAR_MAX: 500 }))
 vi.mock('../pages/chat/ChatSettings', () => ({ loadChatConfig: () => ({ contentWidth: 'compact' }), CONTENT_WIDTH: { compact: { messages: '800px', input: '816px' }, comfortable: { messages: '84%', input: '85%' }, full: { messages: '92%', input: '93%' } } }))
 // SidePanel: stub the component (pulls in xterm etc.) but keep the space
 // contract deterministic: threshold = 320 + 560 = 880, reopen at 920.
 vi.mock('../pages/chat/SidePanel', () => ({
-  default: ({ fillWidth }: { fillWidth?: number }) => (
-    <div data-testid="side-panel" data-fill-width={fillWidth ?? ''} />
+  default: ({ fillWidth, extraReserveW, onPutPinInComposer }: { fillWidth?: number; extraReserveW?: number; onPutPinInComposer?: (ts: string) => void }) => (
+    <div data-testid="side-panel" data-fill-width={fillWidth ?? ''} data-extra-reserve-w={extraReserveW ?? ''}>
+      {onPutPinInComposer && <button type="button" aria-label="Put in composer" data-testid="put-pin" onClick={() => onPutPinInComposer('pin-ts')} />}
+    </div>
   ),
   SIDE_PANEL_MIN_W: 320,
   SIDE_PANEL_RESERVED_W: 560,
@@ -73,7 +79,7 @@ vi.mock('../api/client', () => ({
      'chatSlotWorkspace', 'models', 'planFromChat', 'renameSlot',
      'resolveApproval', 'screenshot', 'slackChannels', 'slackLink', 'spawnList',
      'stopChatSlot', 'uploadFiles', 'voiceSynthesize', 'workspaces', 'chatSlots',
-     'notifications', 'status', 'generateTitle'].map(k => [k, vi.fn().mockResolvedValue(
+     'notifications', 'status', 'generateTitle', 'dashboardConfig'].map(k => [k, vi.fn().mockResolvedValue(
       k === 'chatSlotDetail' ? { messages: [], has_more: false, total: 0 } : {}
     )])
   ),
@@ -92,6 +98,7 @@ globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.res
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
 
 import ChatPage from '../pages/ChatPage'
+import { api } from '../api/client'
 
 const setWindowWidth = (w: number) => {
   Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: w })
@@ -155,6 +162,7 @@ describe('ChatPage — pull request panel discovery', () => {
     act(() => { store.dispatch(toggleActivity()) })
     expect(store.getState().chat.activityOpen).toBe(true)
     expect(await screen.findByTestId('side-panel')).toBeInTheDocument()
+    expect(screen.queryByTestId('action-error')).toBeNull()
   })
 })
 
@@ -209,6 +217,7 @@ describe('ChatPage — activity slot self-healing', () => {
     // No slot div in the DOM -> inline fallback inside ChatPage's own tree.
     const inline = await screen.findByTestId('side-panel')
     expect(container.contains(inline)).toBe(true)
+    expect(screen.queryByTestId('action-error')).toBeNull()
 
     // The App shell (re)creates the slot — e.g. after a mobile -> desktop
     // crossing where ChatPage's lookup ran before the shell re-rendered.
@@ -220,6 +229,7 @@ describe('ChatPage — activity slot self-healing', () => {
     await waitFor(() => {
       const panel = screen.getByTestId('side-panel')
       expect(slot.contains(panel)).toBe(true)
+      expect(screen.queryByTestId('action-error')).toBeNull()
     })
   })
 
@@ -234,8 +244,10 @@ describe('ChatPage — activity slot self-healing', () => {
     await waitFor(() => {
       const panel = screen.getByTestId('side-panel')
       expect(slot.contains(panel)).toBe(true)
-      expect(panel.parentElement).toHaveClass('overflow-visible')
-      expect(panel.parentElement).not.toHaveClass('overflow-hidden')
+      const column = panel.closest('[data-testid="side-panel-column"]')
+      expect(column).toHaveClass('overflow-visible')
+      expect(column).not.toHaveClass('overflow-hidden')
+      expect(screen.queryByTestId('action-error')).toBeNull()
     })
   })
 })
@@ -273,6 +285,22 @@ describe('ChatPage — session-header activity toggle (relocated from the top ba
     expect(screen.getByRole('tooltip')).toHaveTextContent('Open activity panel')
   })
 
+  it('the toggle\'s tip does not come back stale after a click opens the panel and the panel closes again', async () => {
+    const { store } = renderWithSlot()
+    const btn = await screen.findByLabelText('Open activity panel')
+    fireEvent.mouseEnter(btn)
+    await screen.findByRole('tooltip')
+    // The click opens the panel, which takes the toggle away under the
+    // pointer: no mouseleave ever reaches it.
+    fireEvent.click(btn)
+    expect(store.getState().chat.activityOpen).toBe(true)
+    await waitFor(() => expect(screen.queryByLabelText('Open activity panel')).toBeNull())
+    // The side-panel chord closes it; the toggle returns with no tip up.
+    act(() => { window.dispatchEvent(new CustomEvent('toggle-activity-panel')) })
+    await screen.findByLabelText('Open activity panel')
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('stays live in the 768-880 band that used to disable it, and opens beside the chat', async () => {
     const { store } = renderWithSlot()
     await screen.findByLabelText('Open activity panel')
@@ -296,6 +324,9 @@ describe('ChatPage — session-header activity toggle (relocated from the top ba
     renderWithSlot()
     fireEvent.click(await screen.findByLabelText('Open activity panel'))
     expect(await screen.findByTestId('side-panel')).toHaveAttribute('data-fill-width', '')
+    expect(screen.queryByTestId('action-error')).toBeNull()
+    // #23564: beside the chat, the transcript stays on screen.
+    expect(paneCovered(document)).toBe(false)
   })
 
   it('opens FILLING the chat column when the rail + sidebar leave too little', async () => {
@@ -303,6 +334,67 @@ describe('ChatPage — session-header activity toggle (relocated from the top ba
     resizeTo(800) // 800 - 236 - 260 = 304 < 640
     fireEvent.click(await screen.findByLabelText('Open activity panel'))
     expect(await screen.findByTestId('side-panel')).toHaveAttribute('data-fill-width', '320')
+    expect(screen.queryByTestId('action-error')).toBeNull()
+    // #23564: filling needs no mark. It squeezes the transcript to zero width,
+    // which the on-screen backstop sees (its matrix covers that box), and a
+    // bottom-docked panel leaves the transcript on screen.
+    expect(paneCovered(document)).toBe(false)
+  })
+
+  it('Put in composer closes a panel that fills the chat column, and leaves one beside the chat open', async () => {
+    const { store } = renderWithSlot()
+    fireEvent.click(await screen.findByLabelText('Open activity panel'))
+    fireEvent.click(await screen.findByTestId('put-pin'))
+    expect(store.getState().chat.activityOpen).toBe(true)
+    resizeTo(800) // 800 - 236 - 260 = 304 < 640: the panel fills the chat column
+    fireEvent.click(await screen.findByTestId('put-pin'))
+    expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
+  it('offers no Put in composer in Split View, whose pane composers are not the single-chat draft', async () => {
+    vi.mocked(api.dashboardConfig).mockResolvedValue({ session_grid: true })
+    try {
+      renderWithSlot()
+      fireEvent.click(await screen.findByLabelText('Open activity panel'))
+      expect(await screen.findByTestId('put-pin')).toBeInTheDocument()
+      fireEvent.click(await screen.findByLabelText('Enter split view'))
+      expect(screen.getByTestId('side-panel')).toBeInTheDocument()
+      expect(screen.queryByTestId('put-pin')).toBeNull()
+    } finally {
+      vi.mocked(api.dashboardConfig).mockResolvedValue({})
+    }
+  })
+
+  it('offers no Put in composer while a crew window covers the chat and its composer', async () => {
+    try {
+      renderWithSlot()
+      fireEvent.click(await screen.findByLabelText('Open activity panel'))
+      expect(await screen.findByTestId('put-pin')).toBeInTheDocument()
+      act(() => { openCrewWindow({ instanceId: 'i1', key: 'k1' }) })
+      // ChatPaneChrome mounts CrewChatWindow through lazyRetry(() => import(...)): wait out that chunk.
+      expect(await screen.findByTestId('crew-chat-window', {}, { timeout: 5000 })).toBeInTheDocument()
+      expect(screen.getByTestId('side-panel')).toBeInTheDocument()
+      expect(screen.queryByTestId('put-pin')).toBeNull()
+    } finally {
+      act(() => { closeCrewWindow() })
+    }
+  })
+
+  it('Put in composer leaves a bottom-docked panel open on a narrow window, where the composer stays on screen', async () => {
+    const slot = document.createElement('div') // the shell's panel column; bottom docking lives there
+    slot.id = 'activity-bar-slot'
+    document.body.appendChild(slot)
+    setSidePanelDock('bottom')
+    try {
+      const { store } = renderWithSlot()
+      resizeTo(800)
+      fireEvent.click(await screen.findByLabelText('Open activity panel'))
+      await waitFor(() => expect(slot.contains(screen.getByTestId('side-panel'))).toBe(true))
+      fireEvent.click(screen.getByTestId('put-pin'))
+      expect(store.getState().chat.activityOpen).toBe(true)
+    } finally {
+      act(() => { setSidePanelDock('right') })
+    }
   })
 
   it('switches an already-open panel from beside to fill on resize, without remounting it', async () => {
@@ -310,12 +402,70 @@ describe('ChatPage — session-header activity toggle (relocated from the top ba
     fireEvent.click(await screen.findByLabelText('Open activity panel'))
     const before = await screen.findByTestId('side-panel')
     expect(before).toHaveAttribute('data-fill-width', '')
+    expect(screen.queryByTestId('action-error')).toBeNull()
 
     resizeTo(800)
     const after = await screen.findByTestId('side-panel')
     expect(after).toHaveAttribute('data-fill-width', '320')
+    expect(screen.queryByTestId('action-error')).toBeNull()
     // Same DOM node: the mode change must not tear the panel down (live PTYs).
     expect(after).toBe(before)
+  })
+})
+
+/**
+ * A popped-out session (`/popout/chat`) renders no nav rail and no
+ * session sidebar. Its shell publishes rail width 0, and the page must not
+ * subtract the shared pinned-sidebar width either, or an 832 px pop-out fills
+ * the chat column with an unresizable panel. Its title row also carries the
+ * same open toggle as the main window.
+ */
+describe('ChatPage — activity panel in a popped-out session window', () => {
+  beforeEach(() => { setWindowWidth(832); localStorage.clear(); setRailWidth(0) })
+  afterEach(() => { __resetRailWidth(); document.getElementById('activity-bar-slot')?.remove() })
+
+  function renderPopout() {
+    const store = createTestStore()
+    act(() => {
+      store.dispatch(switchSlot.pending('req-popout', 'slot-popout'))
+      store.dispatch(switchSlot.fulfilled({
+        key: 'slot-popout',
+        messages: [{ role: 'assistant', content: 'hi', cls: '' }],
+        running: false, hasMore: false, total: 1, queue: [],
+      }, 'req-popout', 'slot-popout'))
+    })
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Provider store={store}>
+          <ThemeProvider>
+            <MemoryRouter initialEntries={['/popout/chat/slot-popout?sid=slot-popout']}>
+              <Routes><Route path="/popout/chat/:slug?" element={<ChatPage embedded embedMode="chat" popout />} /></Routes>
+            </MemoryRouter>
+          </ThemeProvider>
+        </Provider>
+      </QueryClientProvider>,
+    )
+    return { store }
+  }
+
+  it('shows the Open activity panel toggle in the pop-out title row, and it opens the panel', async () => {
+    const { store } = renderPopout()
+    const btn = await screen.findByLabelText('Open activity panel')
+    expect(store.getState().chat.activityOpen).toBe(false)
+    fireEvent.click(btn)
+    expect(store.getState().chat.activityOpen).toBe(true)
+    expect(await screen.findByTestId('side-panel')).toBeInTheDocument()
+  })
+
+  it('opens the panel beside the chat with no sidebar reserve, so it stays resizable', async () => {
+    const { store } = renderPopout()
+    act(() => { store.dispatch(toggleActivity()) })
+    const panel = await screen.findByTestId('side-panel')
+    // 832 - rail 0 - sidebar 0 = 832 >= 640: beside, not fill.
+    expect(panel).toHaveAttribute('data-fill-width', '')
+    expect(panel).toHaveAttribute('data-extra-reserve-w', '0')
+    expect(screen.queryByTestId('action-error')).toBeNull()
   })
 })
 
@@ -348,6 +498,10 @@ describe('ChatPage — activity toggle on mobile', () => {
     expect(store.getState().chat.activityOpen).toBe(true)
     // Mobile has no actbar grid column, so the panel renders inline.
     expect(await screen.findByTestId('side-panel')).toBeInTheDocument()
+    expect(screen.queryByTestId('action-error')).toBeNull()
+    // #23564: open, it is an opaque overlay over the whole content area, so
+    // the transcript under it does not count as on screen.
+    await waitFor(() => expect(paneCovered(document)).toBe(true))
   })
 
   it('does not disable the toggle at widths below the desktop space threshold', async () => {
@@ -399,7 +553,7 @@ describe('ChatPage — message scroller contains its scroll', () => {
  */
 describe('ChatPage — focus-mode caption reserve on the title row', () => {
   beforeEach(() => { setWindowWidth(1400); localStorage.clear(); setSidePanelDock('right') })
-  afterEach(() => { document.getElementById('activity-bar-slot')?.remove(); setSidePanelDock('right') })
+  afterEach(() => { document.getElementById('activity-bar-slot')?.remove(); act(() => { setSidePanelDock('right') }) })
 
   function renderWithSlot() {
     const store = createTestStore()
@@ -435,6 +589,7 @@ describe('ChatPage — focus-mode caption reserve on the title row', () => {
     renderWithSlot()
     fireEvent.click(await screen.findByLabelText('Open activity panel'))
     await screen.findByTestId('side-panel')
+    expect(screen.queryByTestId('action-error')).toBeNull()
 
     // The panel is at the window's trailing edge now and carries the reserve on
     // its own strip; padding the title row too would indent it for nothing.
@@ -446,11 +601,66 @@ describe('ChatPage — focus-mode caption reserve on the title row', () => {
     renderWithSlot()
     fireEvent.click(await screen.findByLabelText('Open activity panel'))
     await screen.findByTestId('side-panel')
+    expect(screen.queryByTestId('action-error')).toBeNull()
 
     // Bottom-docked the panel sits under the chat, so the title row still owns
     // the corner even with the panel open.
     const group = reserved()
     expect(group, 'reserve survives an open bottom-docked panel').not.toBeNull()
     expect(group!.classList.contains('ml-auto')).toBe(true)
+  })
+})
+
+/**
+ * #37165: the embedded chat frame (`/embed/chat`) mounts no session sidebar,
+ * so the stored sidebar width must not come off the width its activity panel
+ * decides beside-or-fill from. A companion chat (`embedMode="chat"` inside the
+ * main window, beside the real chrome) keeps the main window's arithmetic.
+ */
+describe('ChatPage — activity panel in an embedded chat frame', () => {
+  beforeEach(() => { localStorage.clear(); __resetRailWidth() })
+  afterEach(() => { __resetRailWidth() })
+
+  function renderEmbedded(path: string, routePath: string) {
+    const store = createTestStore()
+    act(() => {
+      store.dispatch(switchSlot.pending('req-embed', 'slot-embed'))
+      store.dispatch(switchSlot.fulfilled({
+        key: 'slot-embed',
+        messages: [{ role: 'assistant', content: 'hi', cls: '' }],
+        running: false, hasMore: false, total: 1, queue: [],
+      }, 'req-embed', 'slot-embed'))
+    })
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Provider store={store}>
+          <ThemeProvider>
+            <MemoryRouter initialEntries={[path]}>
+              <Routes><Route path={routePath} element={<ChatPage embedded embedMode="chat" noUrlSync />} /></Routes>
+            </MemoryRouter>
+          </ThemeProvider>
+        </Provider>
+      </QueryClientProvider>,
+    )
+    act(() => { store.dispatch(toggleActivity()) })
+    return store
+  }
+
+  it('sits the panel beside the chat when the frame itself seats both', async () => {
+    // The embed document's shell publishes no rail. 800 >= 640, but 800 minus
+    // the default 260px sidebar it never draws would not.
+    setWindowWidth(800)
+    act(() => { setRailWidth(0) })
+    renderEmbedded('/embed/chat', '/embed/chat/:slug?')
+    expect(await screen.findByTestId('side-panel')).toHaveAttribute('data-fill-width', '')
+  })
+
+  it('keeps the sidebar in the arithmetic for a companion chat in the main window', async () => {
+    // 900 - rail 74 - sidebar 260 = 566 < 640: the narrow companion still fills.
+    setWindowWidth(900)
+    act(() => { setRailWidth(74) })
+    renderEmbedded('/apps/papyrus', '/apps/papyrus')
+    expect(await screen.findByTestId('side-panel')).toHaveAttribute('data-fill-width', '566')
   })
 })

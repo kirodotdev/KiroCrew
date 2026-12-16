@@ -14,16 +14,23 @@ from __future__ import annotations
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent_files import ASSISTANT_MEMBER_NAME
+from kiro_crew.crew_avatar_seed import default_icon_avatar
 
 #: One-time marker for :func:`create_first_crewmate_once`, under the data home.
 FIRST_CREWMATE_MARKER = "mate_member_created.json"
 
-#: The template a crewmate gets when the config names no default one.
-_ORDINARY_TEMPLATE = "kirocrew"
+#: The template the ``default`` binding (a plain chat) gets when the config
+#: names no default one.
+_PLAIN_TEMPLATE = "kirocrew"
+
+#: The template the first crewmate gets when the config names no default one:
+#: its chat runs on the conductor (rfc-mate-owned-agent-config.md, migration
+#: step 1). Never the ``default`` binding's: a plain chat is not a crewmate.
+_ORDINARY_TEMPLATE = "kirocrew-mate-conductor"
 
 
-def _default_template(*sections: object) -> str:
-    """The configured ``agent.default_agent`` among *sections*, else ``kirocrew``.
+def _configured_template(*sections: object) -> str:
+    """The configured ``agent.default_agent`` among *sections*, else ``""``.
 
     The last section that names one wins, so the ``config.local.json`` overlay,
     passed last, outranks ``config.json`` the way the loader merges them.
@@ -32,7 +39,12 @@ def _default_template(*sections: object) -> str:
     for section in sections:
         if isinstance(section, dict) and isinstance(section.get("default_agent"), str):
             template = section["default_agent"].strip()
-    return template or _ORDINARY_TEMPLATE
+    return template
+
+
+def _default_template(*sections: object) -> str:
+    """The template the first crewmate is created on: the configured one, else the conductor."""
+    return _configured_template(*sections) or _ORDINARY_TEMPLATE
 
 
 def _marker(name: str):
@@ -109,12 +121,14 @@ def create_first_crewmate_once() -> None:
         ):
             _mark(FIRST_CREWMATE_MARKER)
             return None
-        template.append(_default_template(data.get("agent"), overlay.get("agent")))
+        configured = _configured_template(data.get("agent"), overlay.get("agent"))
+        template.append(configured or _ORDINARY_TEMPLATE)
         if rows:
             return None
         data["agents"] = {
             "default": {
-                "kiro_agent": template[0],
+                # A plain chat runs the configured template, else the default one.
+                "kiro_agent": configured or _PLAIN_TEMPLATE,
                 "workspace": "default",
                 "memory_store": "default",
             }
@@ -156,14 +170,21 @@ def _create_private(template: str) -> bool:
         _invalidate_config_cache()
         config = KiroCrewConfig.load()
     except Exception:
-        agent_mod.logger.warning("The first crewmate was not created", exc_info=True)
+        agent_mod.logger.warning("The first Bot was not created", exc_info=True)
         return False
     if ASSISTANT_MEMBER_NAME in config.agents:
         _mark(FIRST_CREWMATE_MARKER)
         return False
     # Its own workspace from the start, like its own store: the first crewmate is
     # an ordinary crewmate and gets what every created crewmate gets.
-    member = KiroCrewAgentConfig(kiro_agent=template, workspace=AUTO_WORKSPACE, source="builtin")
+    member = KiroCrewAgentConfig(
+        kiro_agent=template,
+        workspace=AUTO_WORKSPACE,
+        source="builtin",
+        # The same name-seeded icon every create path applies, so the first
+        # crewmate is born an icon rather than the name's trait ghost.
+        avatar=default_icon_avatar(ASSISTANT_MEMBER_NAME),
+    )
     config.agents[ASSISTANT_MEMBER_NAME] = member
     previous_store, previous_id = member.memory_store, member.member_id
     previous_workspace, new_workspace = member.workspace, ""
@@ -190,7 +211,7 @@ def _create_private(template: str) -> bool:
             except Exception:
                 agent_mod.logger.warning("An unpublished store was not retired", exc_info=True)
         agent_mod.logger.warning(
-            "The first crewmate was not created; it is tried again at next start", exc_info=True
+            "The first Bot was not created; it is tried again at next start", exc_info=True
         )
         return False
     return True
@@ -209,6 +230,6 @@ def _owe_first_welcome() -> None:
         _invalidate_config_cache()
         config = KiroCrewConfig.load()
     except Exception:
-        agent_mod.logger.warning("The first crewmate's welcome was not recorded", exc_info=True)
+        agent_mod.logger.warning("The first Bot's welcome was not recorded", exc_info=True)
         return
     mark_welcome_owed(ASSISTANT_MEMBER_NAME, config=config)

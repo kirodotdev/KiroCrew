@@ -16,6 +16,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from real_dashboard_state import _settle_real_dashboard_states  # noqa: F401
+from real_dashboard_state import drain, note_rows, notes, open_feed, real_dashboard_state
 from slack_gateway_coverage_helpers import _awaited, _make_orchestrator, _mock_dashboard_state
 
 from kiro_crew import subagent as _sa
@@ -198,14 +200,17 @@ class TestTaskNotify:
         ds.push_refresh.assert_called_once_with("taskrunner")
 
     @pytest.mark.asyncio
-    async def test_no_meta_without_task_id(self):
+    async def test_no_meta_without_task_id(self, tmp_path):
         orch = _make_orchestrator()
-        ds = _mock_dashboard_state()
+        ds = real_dashboard_state(tmp_path)
+        feed = open_feed(ds)
         orch.dashboard_state = ds
         notify = self._capture(orch)
 
         await notify("Step 2 complete", "all good")
-        assert ds.notify.call_args.kwargs["meta"] is None
+        assert notes(ds) == [("taskrunner", "Step 2 complete", "all good")]
+        assert [row.get("task_id") for row in note_rows(ds)] == [None]
+        assert {"_type": "refresh", "kinds": "taskrunner"} in drain(feed)
 
     @pytest.mark.asyncio
     async def test_approval_title_also_dms_the_owner(self):
@@ -232,29 +237,126 @@ class TestTaskNotify:
         notify = self._capture(orch)
 
         await notify("Task 3 denied", "nope")
-        orch.slack.post_message.assert_awaited_once()
+        orch.slack.post_message.assert_awaited_once_with("D1", "*Task 3 denied*\nnope")
 
     @pytest.mark.asyncio
     async def test_ordinary_title_does_not_dm(self):
         orch = _make_orchestrator()
-        orch.dashboard_state = None
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
         orch.slack = MagicMock()
         orch.slack.open_dm = AsyncMock(return_value="D1")
         orch.slack.post_message = AsyncMock()
         notify = self._capture(orch)
 
         await notify("Investigating gateway error", "looking")
+        assert ds.notify.call_args.args == ("taskrunner", "Investigating gateway error", "looking")
         orch.slack.open_dm.assert_not_called()
+        orch.slack.post_message.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_dm_failure_is_swallowed(self):
         orch = _make_orchestrator()
-        orch.dashboard_state = None
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
         orch.slack = MagicMock()
         orch.slack.open_dm = AsyncMock(side_effect=RuntimeError("slack down"))
+        orch.slack.post_message = AsyncMock()
         notify = self._capture(orch)
 
-        await notify("Task 3 requires approval", "run it?")  # must not raise
+        await notify("Task 3 requires approval", "run it?")
+        orch.slack.open_dm.assert_awaited_once()
+        orch.slack.post_message.assert_not_awaited()
+        assert ds.notify.call_args.args == ("taskrunner", "Task 3 requires approval", "run it?")
+
+    def _origin_tab(self, tmp_path):
+        """A real dashboard with the chat tab a run was started from, and the sink."""
+        orch = _make_orchestrator()
+        ds = real_dashboard_state(tmp_path)
+        orch.dashboard_state = ds
+        orch._deliver_channel_reply = AsyncMock(return_value=False)
+        slot = ds.get_or_create_slot("chat-1")
+        slot.append("user", "please run my stand-up spec")
+        return orch, ds, slot, self._capture(orch)
+
+    @staticmethod
+    def _run_notices(slot) -> list[dict]:
+        return [
+            m for m in slot.messages if (m.get("meta") or {}).get("kind") == "taskrunner_notice"
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "[standup] 💀 Task 1: process died",
+            "[standup] 💀 Watchdog: ACP process died",
+            "[standup] ⏸️ Run not auto-resumed",
+            "[standup] Resumed after a gateway restart",
+        ],
+    )
+    async def test_a_death_or_restart_notice_reaches_the_tab_that_started_the_run(
+        self, tmp_path, title
+    ):
+        orch, ds, slot, notify = self._origin_tab(tmp_path)
+
+        await notify(title, "Recovering (1/2)", "standup_1", session_key="dashboard:chat-1")
+
+        rows = self._run_notices(slot)
+        assert [(r["role"], r["content"]) for r in rows] == [
+            ("assistant", f"{title}\nRecovering (1/2)")
+        ]
+        assert rows[0]["meta"]["task_id"] == "standup_1"
+        assert notes(ds) == [("taskrunner", title, "Recovering (1/2)")]  # the bell still has it
+        orch._deliver_channel_reply.assert_awaited_once_with(
+            "dashboard:chat-1", f"{title}\nRecovering (1/2)", caller="taskrunner"
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_ordinary_run_notice_stays_on_the_bell(self, tmp_path):
+        orch, ds, slot, notify = self._origin_tab(tmp_path)
+
+        await notify(
+            "[standup] ✅ Task 1/2",
+            "Read Taskei tasks",
+            "standup_1",
+            session_key="dashboard:chat-1",
+        )
+
+        assert self._run_notices(slot) == []
+        assert notes(ds) == [("taskrunner", "[standup] ✅ Task 1/2", "Read Taskei tasks")]
+        orch._deliver_channel_reply.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "[Investigate why the process died] ✅ Task 1/2",
+            "[Check what was not auto-resumed] 🚧 GATE Task 2 requires approval",
+        ],
+    )
+    async def test_a_run_named_like_a_death_notice_keeps_its_ordinary_notices_on_the_bell(
+        self, tmp_path, title
+    ):
+        orch, ds, slot, notify = self._origin_tab(tmp_path)
+
+        await notify(title, "Read Taskei tasks", "standup_1", session_key="dashboard:chat-1")
+
+        assert self._run_notices(slot) == []
+        assert notes(ds) == [("taskrunner", title, "Read Taskei tasks")]
+        # Only the approval branch's own delivery, never a second run-notice one.
+        callers = [c.kwargs.get("caller") for c in orch._deliver_channel_reply.await_args_list]
+        assert callers == ([None] if "requires approval" in title else [])
+
+    @pytest.mark.asyncio
+    async def test_a_conversation_no_tab_shows_gets_the_bell_only(self, tmp_path):
+        orch, ds, slot, notify = self._origin_tab(tmp_path)
+
+        title = "[standup] 💀 Task 1: process died"
+        await notify(title, "Recovering (1/2)", "standup_1", session_key="dashboard:chat-gone")
+
+        assert self._run_notices(slot) == []
+        assert notes(ds) == [("taskrunner", title, "Recovering (1/2)")]
 
 
 # ═════════════════════════════════════════════════════════════════════════
@@ -305,27 +407,23 @@ class TestChannelTransportPermittedAuditPaths:
             assert gw._channel_transport_permitted("telegram") is False
         assert degraded.call_args.kwargs["failed_closed"] is True
 
-    def test_governed_allow_is_audited_critically(self):
+    @pytest.mark.parametrize(
+        ("layer", "critical"),
+        [
+            pytest.param("profile", True, id="test_governed_allow_is_audited_critically"),
+            pytest.param("", False, id="test_ungoverned_allow_is_audited_best_effort"),
+        ],
+    )
+    def test_allow_audit_disposition(self, layer: str, critical: bool):
         audit = MagicMock()
         with (
             patch.object(
-                gw, "governance_permits", return_value=_decision(permitted=True, layer="profile")
+                gw, "governance_permits", return_value=_decision(permitted=True, layer=layer)
             ),
             patch.object(gw, "sel", return_value=audit),
         ):
             assert gw._channel_transport_permitted("webex") is True
-        assert audit.log_governance_decision.call_args.kwargs["critical"] is True
-
-    def test_ungoverned_allow_is_audited_best_effort(self):
-        audit = MagicMock()
-        with (
-            patch.object(
-                gw, "governance_permits", return_value=_decision(permitted=True, layer="")
-            ),
-            patch.object(gw, "sel", return_value=audit),
-        ):
-            assert gw._channel_transport_permitted("webex") is True
-        assert audit.log_governance_decision.call_args.kwargs["critical"] is False
+        assert audit.log_governance_decision.call_args.kwargs["critical"] is critical
 
     def test_evaluation_error_fails_closed(self):
         with (
@@ -365,13 +463,16 @@ class TestDigestChunkSize:
         monkeypatch.delenv("KIROCREW_SUBAGENT_DIGEST_CHUNK_SIZE", raising=False)
         assert gw._digest_chunk_size() == 10
 
-    def test_explicit_value_is_honoured(self, monkeypatch):
-        monkeypatch.setenv("KIROCREW_SUBAGENT_DIGEST_CHUNK_SIZE", "25")
-        assert gw._digest_chunk_size() == 25
-
-    def test_malformed_value_falls_back_to_default(self, monkeypatch):
-        monkeypatch.setenv("KIROCREW_SUBAGENT_DIGEST_CHUNK_SIZE", "not-a-number")
-        assert gw._digest_chunk_size() == 10
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param("25", 25, id="test_explicit_value_is_honoured"),
+            pytest.param("not-a-number", 10, id="test_malformed_value_falls_back_to_default"),
+        ],
+    )
+    def test_set_value_is_parsed(self, monkeypatch, raw: str, expected: int):
+        monkeypatch.setenv("KIROCREW_SUBAGENT_DIGEST_CHUNK_SIZE", raw)
+        assert gw._digest_chunk_size() == expected
 
     def test_value_is_clamped_to_a_sane_range(self, monkeypatch):
         monkeypatch.setenv("KIROCREW_SUBAGENT_DIGEST_CHUNK_SIZE", "0")
@@ -389,13 +490,16 @@ class TestDigestHoldSecs:
         monkeypatch.delenv("KIROCREW_SUBAGENT_DIGEST_HOLD_SECS", raising=False)
         assert _sa._digest_hold_secs() == 120.0
 
-    def test_explicit_value_is_honoured(self, monkeypatch):
-        monkeypatch.setenv("KIROCREW_SUBAGENT_DIGEST_HOLD_SECS", "45.5")
-        assert _sa._digest_hold_secs() == 45.5
-
-    def test_malformed_value_falls_back_to_default(self, monkeypatch):
-        monkeypatch.setenv("KIROCREW_SUBAGENT_DIGEST_HOLD_SECS", "not-a-number")
-        assert _sa._digest_hold_secs() == 120.0
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param("45.5", 45.5, id="test_explicit_value_is_honoured"),
+            pytest.param("not-a-number", 120.0, id="test_malformed_value_falls_back_to_default"),
+        ],
+    )
+    def test_set_value_is_parsed(self, monkeypatch, raw: str, expected: float):
+        monkeypatch.setenv("KIROCREW_SUBAGENT_DIGEST_HOLD_SECS", raw)
+        assert _sa._digest_hold_secs() == expected
 
     def test_zero_and_negative_disable_the_deadline(self, monkeypatch):
         monkeypatch.setenv("KIROCREW_SUBAGENT_DIGEST_HOLD_SECS", "0")

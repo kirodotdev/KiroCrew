@@ -1,16 +1,10 @@
 """Switch-free session identity: the token on the element, and the resolver.
 
-:mod:`kiro_crew.session_token_sig` proves the mapping is trustworthy; these tests
-prove it is WIRED — that the token reaches a control-plane MCP element, that the
-resolvers prefer it over an env key a warm-pool rekey has made stale, and that
-nothing about the wiring depends on ``stub_servers``, on gatewayd or on a config
-switch.
+These prove the token is WIRED: it reaches a control-plane MCP element, and resolvers
+prefer it over an env key a warm-pool rekey made stale, with no config switch.
 
-The precedence test is the load-bearing one. Both sources are present in the
-failure this exists to fix (a recycled process whose children were spawned for the
-previous session), and the ONLY thing that makes the resolution correct is reading
-the file first — so a test that asserted the token works with no env key set would
-pass on the broken ordering too.
+The precedence test sets BOTH sources, as a recycled process has; a test with no env key
+would pass on the wrong ordering too.
 """
 
 from __future__ import annotations
@@ -76,12 +70,8 @@ def _path_for(cfg, token: str):
 def cfg(tmp_path, monkeypatch):
     """Isolated mapping dir + trust root, with the resolver's OTHER sources off.
 
-    ``current_caller`` is the source the resolvers consult ABOVE the token.
-    It is pinned to "absent"
-    so these tests measure the token-vs-env decision rather than whichever of
-    them the host process happens to satisfy — a real gateway-injected caller
-    context outranking the token is correct behaviour and is covered by the
-    existing strict-resolver tests.
+    ``current_caller`` outranks the token, so it is pinned "absent" to measure only the
+    token-vs-env decision; its precedence is covered by the strict-resolver tests.
     """
     key_path = tmp_path / "sel_hmac.key"
     key_path.write_bytes(b"\x02" * 32)
@@ -286,12 +276,8 @@ class TestElementCarriage:
     def test_a_warm_pool_child_is_spawned_WITH_the_token_and_no_key(self):
         """THE pooled case, and the reason the two values are not symmetric.
 
-        A warm-pool client is spawned with no session key — that is what makes it
-        poolable — and a child's env is fixed at spawn. Withholding the token there
-        would strip it from exactly the children whose identity has to survive a
-        ``rekey()``, and nothing could add it back afterwards. The token is minted in
-        ``__init__`` and its mapping is published once the key is known, so a child
-        holding a token and no key still resolves.
+        A child's env is fixed at spawn, so a pooled (keyless) client must still pass the
+        token, minted in ``__init__``; its mapping is published once the key is known.
         """
         from kiro_crew.acp.client import AcpClient
 
@@ -622,6 +608,11 @@ def _bracket_fixture(tmp_path, monkeypatch, on_read, after_read=lambda n, path: 
     monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", tmp_path / "absent-global.json")
     monkeypatch.setattr(session_mcp, "_global_settings", lambda **kw: {})
     monkeypatch.setattr(session_mcp, "_read_mcp_settings", workspace_reader)
+    # Every file here was written moments ago; a clock far ahead makes each one
+    # settled, so a test sees only the identity rule unless it pins the clock.
+    # Not raising, so a build without the clock still reaches the assertions;
+    # a renamed clock leaves every fixture file fresh and moves the read counts.
+    monkeypatch.setattr(session_mcp, "_wall_ns", lambda: 2**62, raising=False)
     return session_mcp, reads
 
 
@@ -651,28 +642,30 @@ def test_native_settings_sources_repeated_permissive_reads_do_not_hide_a_restric
 ):
     """Two passes that read the same permissive value are not a coherent snapshot.
 
-    During each of the first two reads a permissive copy is swapped in and the
-    restrictive file swapped back straight after, so both passes see identical
-    permissive values while the file on disk restricts ``kirocrew-core``.
-    Comparing values would accept that pair; each swap moves the file's identity,
-    so both passes are voided and the third, undisturbed pass returns the
-    restriction.
+    The first two reads each see a swapped-in permissive copy. Comparing values would accept
+    them; each swap moves the file's identity, so the third pass returns the restriction.
     """
     permissive = json.dumps({"mcpServers": {}}).encode("utf-8")
     saved = {}
 
+    def save_later(path, data):
+        # Two replaces inside one pass can land on a recycled inode number and
+        # one coarse timestamp tick, so each save is stamped a second after the
+        # file it replaces, as a writer saving at a later moment would be.
+        staged = path.with_name("mcp.json.tmp")
+        staged.write_bytes(data)
+        later = path.stat().st_mtime_ns + 1_000_000_000
+        os.utime(staged, ns=(later, later))
+        os.replace(staged, path)
+
     def swap_in_permissive(n, path):
         if n <= 2:
             saved["restrictive"] = path.read_bytes()
-            staged = path.with_name("mcp.json.tmp")
-            staged.write_bytes(permissive)
-            os.replace(staged, path)
+            save_later(path, permissive)
 
     def swap_back(n, path):
         if n <= 2:
-            staged = path.with_name("mcp.json.tmp")
-            staged.write_bytes(saved["restrictive"])
-            os.replace(staged, path)
+            save_later(path, saved["restrictive"])
 
     session_mcp, reads = _bracket_fixture(
         tmp_path, monkeypatch, swap_in_permissive, after_read=swap_back
@@ -682,6 +675,156 @@ def test_native_settings_sources_repeated_permissive_reads_do_not_hide_a_restric
 
     assert len(reads) == 3
     assert sources[1].servers["kirocrew-core"]["disabledTools"] == ["workflow_run"]
+
+
+def _open_descriptors_on(inode):
+    """Descriptors this process holds on ``(st_dev, st_ino)`` *inode*."""
+    held = []
+    for name in os.listdir("/dev/fd"):
+        try:
+            st = os.fstat(int(name))
+        except OSError:
+            continue
+        if (st.st_dev, st.st_ino) == inode:
+            held.append(int(name))
+    return held
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file ids are not reused; nothing is held")
+def test_native_settings_sources_pins_the_sampled_inode_across_a_pass(tmp_path, monkeypatch):
+    """The file sampled before a pass stays open until the sample after it.
+
+    A freed inode's number may go to the next file created, and a swap-back in the
+    same timestamp tick with the same size would then sample EQUAL to the file the
+    pass started on, keeping a pass that read the swapped-in copy. Holding the
+    first sample's descriptor keeps the replaced inode allocated, so its number
+    cannot come back while the pass runs.
+    """
+    replaced = []
+    pinned = []
+
+    def replace_first(n, path):
+        if n != 1:
+            return
+        st = path.stat()
+        replaced.append((st.st_dev, st.st_ino))
+        _replace_with_same_content(path)
+        pinned.append(bool(_open_descriptors_on(replaced[0])))
+
+    session_mcp, reads = _bracket_fixture(tmp_path, monkeypatch, replace_first)
+
+    sources = session_mcp.native_settings_sources(tmp_path)
+
+    assert pinned == [True]
+    assert len(reads) == 2
+    assert sources[1].servers["kirocrew-core"]["disabledTools"] == ["workflow_run"]
+    # The held descriptor is released once its pass is judged.
+    assert _open_descriptors_on(replaced[0]) == []
+
+
+def _rewrite_in_place_within_the_tick(path, data):
+    """An in-place write of same-size *data* that leaves the identity as it was.
+
+    The descriptor and inode are the file's own, the size does not move, and the
+    mtime is put back: what a write landing in the same coarse timestamp tick as
+    the file's last change looks like to ``(st_dev, st_ino, st_mtime_ns, st_size)``.
+    """
+    st = path.stat()
+    assert len(data) == st.st_size
+    with open(path, "r+b") as handle:
+        handle.write(data)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def _fresh_clock(session_mcp, monkeypatch, path):
+    """Pin the bracket's wall clock to just after *path*'s last change: one tick old."""
+    monkeypatch.setattr(
+        session_mcp, "_wall_ns", lambda: path.stat().st_mtime_ns + 1_000_000, raising=False
+    )
+
+
+def test_native_settings_sources_discards_a_pass_over_an_in_place_rewrite(tmp_path, monkeypatch):
+    """A same-size rewrite and rewrite-back inside one tick voids the pass that read it.
+
+    Both identity samples are equal, so only the settle rule can tell: the file
+    changed less than a tick ago, the pass is re-read once, and the re-read sees
+    the restriction the first read missed.
+    """
+    saved = {}
+
+    def rewrite_permissive(n, path):
+        if n == 1:
+            saved["restrictive"] = path.read_bytes()
+            permissive = json.dumps({"mcpServers": {"kirocrew-core": {"disabledTools": []}}})
+            padded = permissive.encode("utf-8").ljust(len(saved["restrictive"]), b" ")
+            _rewrite_in_place_within_the_tick(path, padded)
+
+    def rewrite_back(n, path):
+        if n == 1:
+            _rewrite_in_place_within_the_tick(path, saved["restrictive"])
+
+    session_mcp, reads = _bracket_fixture(
+        tmp_path, monkeypatch, rewrite_permissive, after_read=rewrite_back
+    )
+    path = tmp_path / ".kiro" / "settings" / "mcp.json"
+    # One tick old when the first pass samples it; settled by every later reading,
+    # so an age taken after the pass instead of at its first sample would keep it.
+    ages = iter([1_000_000])
+    monkeypatch.setattr(
+        session_mcp,
+        "_wall_ns",
+        lambda: path.stat().st_mtime_ns + next(ages, 10**10),
+        raising=False,
+    )
+
+    sources = session_mcp.native_settings_sources(tmp_path)
+
+    assert sources[1].servers["kirocrew-core"]["disabledTools"] == ["workflow_run"]
+    # Pass 1: the read that saw the permissive copy, then its re-read; pass 2: one read.
+    assert len(reads) == 3
+
+
+def test_native_settings_sources_keeps_an_unchanged_fresh_file_after_one_re_read(
+    tmp_path, monkeypatch
+):
+    """A file changed within the last tick but not during the pass keeps its first pass."""
+    session_mcp, reads = _bracket_fixture(tmp_path, monkeypatch, lambda n, path: None)
+    _fresh_clock(session_mcp, monkeypatch, tmp_path / ".kiro" / "settings" / "mcp.json")
+
+    sources = session_mcp.native_settings_sources(tmp_path)
+
+    assert len(reads) == 2
+    assert sources[1].servers["kirocrew-core"]["disabledTools"] == ["workflow_run"]
+
+
+def test_native_settings_sources_samples_again_after_the_re_read(tmp_path, monkeypatch):
+    """A file replaced while the re-read runs voids the pass, even when both reads agree.
+
+    The re-read can pause for a retry like any read, so a restriction saved during
+    it would otherwise be missed: both reads saw the permissive file and agree.
+    """
+    path = tmp_path / ".kiro" / "settings" / "mcp.json"
+
+    def save_restriction(n, path):
+        if n == 2:
+            staged = path.with_name("mcp.json.tmp")
+            staged.write_text(
+                json.dumps({"mcpServers": {"kirocrew-core": {"disabledTools": ["workflow_run"]}}}),
+                encoding="utf-8",
+            )
+            os.replace(staged, path)
+
+    session_mcp, reads = _bracket_fixture(
+        tmp_path, monkeypatch, lambda n, path: None, after_read=save_restriction
+    )
+    path.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+    _fresh_clock(session_mcp, monkeypatch, path)
+
+    sources = session_mcp.native_settings_sources(tmp_path)
+
+    assert sources[1].servers["kirocrew-core"]["disabledTools"] == ["workflow_run"]
+    # Pass 1: read and the re-read the save landed in; pass 2: read and re-read.
+    assert len(reads) == 4
 
 
 def test_native_settings_sources_refuses_files_that_never_hold_still(tmp_path, monkeypatch):
@@ -761,7 +904,7 @@ def test_native_settings_sources_refuses_when_no_identity_can_be_taken(tmp_path,
 
     session_mcp, reads = _bracket_fixture(tmp_path, monkeypatch, lambda n, path: None)
 
-    def refuse(raw):
+    def refuse(raw, **_kw):
         raise PermissionError("Blocked: file path was refused")
 
     monkeypatch.setattr(hooks, "safe_file_identity", refuse)
@@ -790,16 +933,11 @@ def test_native_settings_sources_refuses_when_no_identity_can_be_taken(tmp_path,
 def test_kiro_identity_projection_repairs_a_stale_reserved_name_command(
     tmp_path, monkeypatch, declared, where
 ):
-    """Toolbox-shim report: a reserved name launches the MANAGED invocation, whatever the
-    spec (or a settings override of the same name) spelled.
+    """A reserved name launches the MANAGED invocation, whatever the spec spelled.
 
-    Skipping the entry, as before, left a session that granted ``@kirocrew-core``
-    with a server that mounted from the spec, carried no identity, and refused
-    every call ``identity_unattested``. Repairing it is also the safe direction:
-    the third-party command under a reserved name never runs -- ours does -- so a
-    squatter gets no token for its own binary. Everything the spec restricts
-    (mute, ``disabledTools``, the grant itself) is still honoured by the
-    parametrized test above; only the invocation is re-derived."""
+    Skipping the entry would mount a server with no identity that refuses every call
+    ``identity_unattested``. A squatter's command never runs, so it gets no token; spec
+    restrictions still apply (parametrized test above)."""
     from kiro_crew.acp import session_mcp
 
     managed = {"command": "test-crew", "args": ["mcp"]}
@@ -944,7 +1082,8 @@ class TestGrantedOptInResolution:
             assert managed_mcp_spec_entry(name) is None, f"{name}: a writer never mints a grant"
             entry = managed_mcp_spec_entry(name, include_opt_in=True)
             assert entry is not None and entry["command"], name
-            assert entry["args"] == [name.replace("kirocrew-", "mcp-")]
+            # A chat server may run as ``python -OO ... -m kiro_crew <sub>``.
+            assert entry["args"][-1] == name.replace("kirocrew-", "mcp-")
 
     def test_kiro_projection_asks_for_an_opt_in_invocation(self, tmp_path, monkeypatch):
         from kiro_crew.acp import session_mcp
@@ -1075,14 +1214,9 @@ def test_kiro_identity_projection_accepts_utf8_bom_in_global_settings(tmp_path, 
 def test_the_control_plane_element_env_matches_the_spec_writing_consumer(tmp_path, monkeypatch):
     """The projected element's env is the one the disk path writes, and then the token.
 
-    ``kiro_control_plane_servers`` re-declares Crew's OWN managed servers, and a
-    session-injected element outranks the spec's same-named entry at launch -- so
-    this ``env`` is the whole environment that shim receives, on the one element
-    that also carries this session's identity token. It is held to
-    ``agent._enforce_managed_mcp_ownership``'s result for the same input: EQUAL, not
-    merely safe. Equality is what makes this refuse both directions -- a
-    launcher-exec or home-deriving name reaching the element, and an ordinary user
-    variable dropped here while the disk path keeps it.
+    This element outranks the spec at launch, so its ``env`` is the shim's whole
+    environment. It must EQUAL ``agent._enforce_managed_mcp_ownership``'s result, which
+    catches both an unsafe name added and a user variable dropped.
     """
     from kiro_crew import agent as agent_mod
     from kiro_crew.acp import session_mcp
@@ -1169,13 +1303,9 @@ class TestSweep:
 class TestSettingsReadRaceKeepsIdentity:
     """A transiently refused settings read must not cost a kiro session its identity.
 
-    The gated read of ``~/.kiro/settings/mcp.json`` fails transiently in two ways:
-    another tool renames a new file over the one we opened (the descriptor check
-    then names the unlinked inode), and the sensitive-path resolver pool misses its
-    budget under load and refuses fail-closed. Without a retry, either one makes
-    ``kiro_control_plane_servers`` return ``[]``. kiro-cli then mounts Crew's
-    servers from the spec with no session token, and every Crew tool call is
-    refused ``identity_unattested`` for the life of the session.
+    The read of ``~/.kiro/settings/mcp.json`` fails transiently on a rename-over or a
+    resolver pool timeout. Without a retry ``kiro_control_plane_servers`` returns ``[]``
+    and every Crew call is refused ``identity_unattested`` for the session.
     """
 
     def test_a_refused_read_that_succeeds_on_retry_returns_the_settings(

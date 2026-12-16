@@ -1,32 +1,38 @@
 """Host memory readings and the sub-agent count ceiling they size.
 
 ``/proc/meminfo`` and the native macOS and Windows readers, the cgroup v1/v2 headroom of
-the container and of the agents slice, process-subtree sampling for the reaper, and the
-auto or explicit ceiling ``resolve_max_subagents`` derives from them.
+the container and of the agents slice, whether the container's memory cgroup is out of
+view, process-subtree sampling for the reaper, and the auto or explicit ceiling
+``resolve_max_subagents`` derives from them.
+
+This module also works on its own, before ``kiro_crew.subagent`` is loaded: it imports for
+real every name its functions read, from the module that defines each. A stdio MCP server
+names the ceiling in a tool description it writes before it has loaded the code that runs
+its tools (``kiro_crew.subagent_standalone``), and that code is where the facade loads.
+Once the facade is loaded these same functions run on its globals, like every owner's.
 """
 
 from __future__ import annotations
 
+import logging
+import math
 import os
 import threading
-from typing import TYPE_CHECKING
+import weakref
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any, Optional
 
-from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB
+from kiro_crew import platform_compat
+from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB, DEFAULT_SUBAGENT_COST_GB
+from kiro_crew.mcp_gateway import STUB_MODULE
+from kiro_crew.sandbox_slice import _agents_slice_cgroup_dir
+from kiro_crew.subagent_cost import read_cap_costs
 
 if TYPE_CHECKING:
-    from kiro_crew.subagent import (
-        DEFAULT_SUBAGENT_COST_GB,
-        STUB_MODULE,
-        KiroCrewConfig,
-        Optional,
-        Path,
-        PurePosixPath,
-        _agents_slice_cgroup_dir,
-        logger,
-        math,
-        platform_compat,
-        read_cap_costs,
-    )
+    from kiro_crew.subagent import KiroCrewConfig
+
+#: The facade's logger: a function here logs under one name whichever globals it runs on.
+logger = logging.getLogger("kiro_crew.subagent")
 
 
 #: Cause recorded when a finite cgroup memory limit is set but that level's
@@ -48,6 +54,34 @@ MEMORY_CAUSE_READ_UNANSWERED = "host_read_unanswered"
 _memory_check_cause = threading.local()
 
 
+#: Every live ``SubagentManager``, which registers itself when it is built. Host
+#: memory sizing asks each what its settled runtimes still hold outside the
+#: free-memory reading (:func:`_settled_runtime_hold_total_gb`). Weak, so a
+#: manager that is dropped leaves the set without being unregistered. Empty in
+#: a process with no manager, such as the stdio tool server.
+_MEMORY_PRICE_HOLDERS: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def _settled_runtime_hold_total_gb(cost_gb: float) -> float:
+    """What our settled runtimes and shared sessions hold outside the reading, over every manager.
+
+    0.0 except on macOS, where the figure (free + active + inactive pages)
+    counts a running runtime's resident pages as available, so the reading does
+    not drop as our runtimes start (``SubagentManager.settled_runtime_hold_gb``).
+    A manager whose rows cannot be read adds nothing: sizing must never fail on
+    this term.
+    """
+    if not platform_compat.IS_MACOS:
+        return 0.0
+    total = 0.0
+    for holder in list(_MEMORY_PRICE_HOLDERS):
+        try:
+            total += max(0.0, float(holder.settled_runtime_hold_gb(cost_gb)))
+        except Exception:
+            logger.debug("settled runtime hold unreadable", exc_info=True)
+    return total
+
+
 def pop_memory_check_cause() -> str:
     """Return this thread's last memory-check cause ("" for none) and clear it."""
     cause = getattr(_memory_check_cause, "value", "")
@@ -56,12 +90,17 @@ def pop_memory_check_cause() -> str:
 
 
 def check_memory_available(
-    min_gb: float = DEFAULT_SPAWN_MIN_MEMORY_GB, *, path: str = "/proc/meminfo"
+    min_gb: float = DEFAULT_SPAWN_MIN_MEMORY_GB,
+    *,
+    path: str = "/proc/meminfo",
+    measured_only: bool = False,
 ) -> tuple[bool, float]:
     """Check if enough memory is available to spawn a subagent.
 
-    Reads /proc/meminfo MemAvailable with a plain ``open`` and compares
-    against *min_gb*. The read deliberately does NOT go through
+    Reads /proc/meminfo MemAvailable with a plain ``open`` and compares the
+    figure it returns (rounded to two decimals) against *min_gb*, so a caller
+    that compares that figure against the same bar gets the verdict's answer.
+    The read deliberately does NOT go through
     ``hooks.safe_read_file``: that gate polices agent-supplied paths, and
     this path is a fixed module constant that no caller overrides in
     production, so the gate adds no protection here — while a gate refusal
@@ -71,18 +110,30 @@ def check_memory_available(
     way. The ``path`` keyword is keyword-only and exists for tests only;
     production callers always take the constant.
     Native macOS/Windows readers handle the production path on those hosts.
+    On macOS the floor reads the kernel's own available figure
+    (``_macos_available_memory_gb``, the one ``memory_pressure`` reports). That
+    figure does not drop as our runtimes start, so the gate's reserve keeps
+    each running dedicated runtime's and shared session's price in the bar
+    (``min_gb``). The
+    kernel pressure hold adds a check only for root starts while one of this
+    gateway's dedicated runtimes runs; other starts and TaskRunner sizing see
+    only this figure. On Windows it
+    compares against ``platform_compat.host_available_mib`` through
+    ``_host_available_gb``.
     Linux production reads also respect cgroup headroom. An explicit test path
     always exercises the file reader. With no readable host memory or finite
-    cgroup limit, returns (True, -1.0).
+    cgroup limit, returns (True, -1.0). ``measured_only`` leaves out a cgroup
+    level whose usage is unreadable instead of counting it as zero headroom
+    (see :func:`_container_cgroup_available_gb`).
     """
     if path == "/proc/meminfo" and not platform_compat.IS_LINUX:
         if platform_compat.IS_MACOS:
             avail = _macos_available_memory_gb()
         elif platform_compat.IS_WINDOWS:
-            avail = _windows_available_memory_gb()
+            avail = _host_available_gb()
         else:
             avail = -1.0
-        return (True, -1.0) if avail < 0 else (avail >= min_gb, round(avail, 2))
+        return (True, -1.0) if avail < 0 else (round(avail, 2) >= min_gb, round(avail, 2))
     avail = -1.0
     try:
         with open(path, encoding="utf-8") as handle:
@@ -97,17 +148,17 @@ def check_memory_available(
         pass
     if path == "/proc/meminfo":
         pop_memory_check_cause()  # the cgroup probe below records a fresh one
-        cgroup_gb = _cgroup_available_gb()
+        cgroup_gb = (
+            _cgroup_available_gb(measured_only=True) if measured_only else _cgroup_available_gb()
+        )
         if cgroup_gb >= 0:
             avail = cgroup_gb if avail < 0 else min(avail, cgroup_gb)
-    return (True, -1.0) if avail < 0 else (avail >= min_gb, round(avail, 2))
+    return (True, -1.0) if avail < 0 else (round(avail, 2) >= min_gb, round(avail, 2))
 
 
-# Process-subtree readings come from ONE shared walker,
-# :func:`platform_compat.proc_subtree_sample`. RSS, CPU and the two counts all
-# come from that single walk, which lives above both this module and
-# ``mcp_gateway.pool``, so the 256 ceiling and the sentinels cannot drift
-# between separate copies.
+# RSS, CPU and both counts come from one shared walker,
+# :func:`platform_compat.proc_subtree_sample`, also used by ``mcp_gateway.pool``,
+# so the 256 ceiling and the sentinels cannot drift between copies.
 
 
 def _proc_subtree_sample(pid: Optional[int], *, pss: bool = False) -> platform_compat.SubtreeSample:
@@ -184,12 +235,11 @@ def _attributed_count(total: Optional[int], sharers: int, previous: Optional[int
     return max(1, round(total / sharers))
 
 
-# Legacy hard-coded concurrent cap; also the lower clamp bound for auto-sizing
-# so dynamic sizing never regresses below today's behavior.
+# Fail-safe concurrent cap, and the lower clamp bound for every computed cap.
 _LEGACY_DEFAULT_MAX = 3
 
 
-def _available_memory_gb() -> float:
+def _available_memory_gb(*, measured_only: bool = False) -> float:
     """Effective available memory (GB), dispatched per operating system.
 
     Each OS reports "available" memory through a different, non-portable
@@ -199,11 +249,11 @@ def _available_memory_gb() -> float:
     ``compute_max_subagents`` falls back to the legacy default cap, and the
     TaskRunner's ``compute_memory_sized_parallel_cap`` to its floor.
 
-        • Linux  — ``/proc/meminfo`` ``MemAvailable`` (via ``check_memory_available``),
-                   then clamped by cgroup headroom so the tighter of a
+        • Linux  — ``/proc/meminfo`` ``MemAvailable`` clamped by cgroup headroom,
+                   both read by ``check_memory_available``, so the tighter of a
                    container's limit and the agents slice's ceiling binds.
-        • macOS  — reclaimable memory via Mach ``host_statistics64`` (ctypes,
-                   in-process, no subprocess); see ``_macos_available_memory_gb``.
+        • macOS  — the kernel's available figure via Mach ``host_statistics64``
+                   (ctypes, in-process, no subprocess); see ``_macos_available_memory_gb``.
                    No cgroups.
         • Windows — ``GlobalMemoryStatusEx`` through
                    ``platform_compat.host_available_mib``. No cgroups.
@@ -213,34 +263,40 @@ def _available_memory_gb() -> float:
     returning GB or -1.0, add an ``IS_<OS>`` flag to ``platform_compat``, and
     wire one branch below. Keep the -1.0 fail-open contract so an unmeasurable
     host degrades to the safe legacy default rather than over-spawning.
+
+    ``measured_only`` (Linux) returns the tightest reading that was actually
+    measured: a cgroup level whose usage is unreadable is left out rather than
+    counted as zero headroom, and still records its cause.
     """
     if platform_compat.IS_LINUX:
-        _ok, host_gb = check_memory_available(min_gb=0.0)
-        if host_gb <= 0:
-            return host_gb  # unreadable → caller fails open
-        cg_gb = _cgroup_available_gb()
-        if cg_gb < 0:
-            return host_gb  # no cgroup cap (unconstrained)
-        return min(host_gb, cg_gb)
+        # check_memory_available already takes the minimum with the cgroup
+        # headroom, so its figure is the answer and the tree is walked once.
+        if measured_only:
+            _ok, available_gb = check_memory_available(min_gb=0.0, measured_only=True)
+        else:
+            _ok, available_gb = check_memory_available(min_gb=0.0)
+        return available_gb
     if platform_compat.IS_MACOS:
         return _macos_available_memory_gb()
     if platform_compat.IS_WINDOWS:
-        return _windows_available_memory_gb()
+        return _host_available_gb()
     # Unsupported platform: no probe yet → fail open.
     return -1.0
 
 
-def _windows_available_memory_gb() -> float:
-    """Available memory (GB) on Windows, or ``-1.0`` when it cannot be read.
+def _host_available_gb() -> float:
+    """``platform_compat.host_available_mib`` in GB, or ``-1.0`` when it cannot be read.
 
-    Delegates to ``platform_compat.host_available_mib`` instead of calling
-    ``GlobalMemoryStatusEx`` here. That shim is the single place the MiB unit
-    and the "0 means unreadable, never zero memory" contract are defined, and a
-    second reader would have to restate both to stay correct.
+    Delegates instead of calling ``GlobalMemoryStatusEx`` or the Mach counters
+    here. That shim is the single place the MiB unit and the "0 means
+    unreadable, never zero memory" contract are defined, and a second reader
+    would have to restate both to stay correct.
 
-    Without this branch the cap loses its memory term on Windows entirely and
-    falls open to ``_LEGACY_DEFAULT_MAX``, so a host with tens of GB free is
-    held to the same three concurrent sub-agents as an unmeasurable one.
+    Reader: Windows, everywhere. Without it the cap loses its memory term on
+    Windows entirely and falls open to ``_LEGACY_DEFAULT_MAX``, so a host with
+    tens of GB free is held to the same three concurrent sub-agents as an
+    unmeasurable one. macOS does not read it: every macOS figure here is
+    ``_macos_available_memory_gb``.
     """
     available_mib = platform_compat.host_available_mib()
     if available_mib <= 0:
@@ -249,38 +305,43 @@ def _windows_available_memory_gb() -> float:
 
 
 def _macos_vm_reclaimable_pages() -> Optional[int]:
-    """Reclaimable memory in **pages** via Mach ``host_statistics64``, or ``None``.
+    """The kernel's available memory in **pages** via Mach ``host_statistics64``, or ``None``.
 
-    macOS-only; validated live against ``vm_stat`` on Apple silicon (matches
-    within live-fluctuation noise). The Mach call itself lives in
-    ``platform_compat.macos_vm_statistics``, so the kernel struct is declared in
-    one place; what stays here is this caller's own composition of it.
+    The Mach call itself lives in ``platform_compat.macos_vm_statistics``, so
+    the kernel struct is declared in one place; what stays here is the sum.
 
-    Reclaimable ≈ ``free + inactive + speculative + purgeable`` page classes:
-    memory that can back a new allocation without swapping (the closest analogue
-    to Linux ``MemAvailable``). Wired/active/compressed pages are excluded.
+    Available = ``free_count + active_count + inactive_count``: every page that
+    is neither wired nor held by the compressor. That is the macOS kernel's own
+    figure (xnu ``VM_CHECK_MEMORYSTATUS`` on macOS passes
+    ``AVAILABLE_NON_COMPRESSED_MEMORY``, active + inactive + free + speculative),
+    which ``memory_pressure`` prints as "System-wide memory free percentage" and
+    which drives the pressure level Activity Monitor shows. macOS compresses or
+    swaps idle app pages on demand, so counting only free and cache pages reads
+    a healthy Mac as nearly full. ``free_count`` already holds
+    ``speculative_count``, so speculative is not added again.
+
     Returns ``None`` on any failure (non-macOS, ``libSystem`` absent, non-zero
-    ``kern_return_t``) so the caller falls back to the legacy default.
+    ``kern_return_t``) so the caller falls back to the legacy default. It feeds
+    the spawn floor, the memory posture, the TaskRunner's memory-sized auto
+    value and the auto cap's disabled-floor fallback.
 
-    This sum is knowingly looser than ``platform_compat.host_available_mib``,
-    which bounds ``inactive`` by ``external_page_count`` and does not re-add
-    ``speculative`` (``free_count`` already contains it). The two are not
-    interchangeable: tightening this one moves the spawn memory floor's macOS
-    reading and the TaskRunner's memory-sized auto value
-    (``compute_memory_sized_parallel_cap``), figures that are documented and
-    that operators tune against.
+    A running runtime's resident pages are active or inactive, so this figure
+    does not drop as our own runtimes start. The spawn floor therefore keeps
+    charging each running dedicated runtime and shared session of ours its own
+    start price after it settles (``_owes_price_once_settled``), and the
+    memory-sized counts take what those settled rows hold off it (``_settled_runtime_hold_total_gb``).
     """
     probe = platform_compat.macos_vm_statistics()
     if probe is None:
         return None
     stats, _filled = probe
-    return stats.free_count + stats.inactive_count + stats.speculative_count + stats.purgeable_count
+    return int(stats.free_count) + int(stats.active_count) + int(stats.inactive_count)
 
 
 def _macos_available_memory_gb() -> float:
     """macOS available-memory probe (GB), or ``-1.0`` on failure.
 
-    Combines the in-process Mach reclaimable-page count
+    Combines the in-process Mach available-page count
     (``_macos_vm_reclaimable_pages``) with the page size from ``os.sysconf``.
     macOS has no ``/proc/meminfo`` and ``os.sysconf`` exposes only *total*
     physical pages (no ``SC_AVPHYS_PAGES``), so the Mach VM statistics are the
@@ -329,22 +390,34 @@ def _read_int_file(path: str) -> int | None:
 _MEMORY_STAT_READ_CAP = 64 * 1024
 
 
-def _read_inactive_file_bytes(directory: PurePosixPath | Path, v2: bool) -> int:
-    """Inactive page cache charged to a cgroup, in bytes; 0 when unreadable.
+def _read_reclaimable_file_bytes(directory: PurePosixPath | Path, v2: bool) -> int:
+    """Clean page cache charged to a cgroup, in bytes; 0 when unreadable.
 
     A cgroup's ``memory.current`` (v1: ``memory.usage_in_bytes``) counts the
     page cache its members touched. On a build-heavy host that cache fills the
     group up to its ceiling and stays there, so ``limit - usage`` reads as zero
     headroom while almost all of it is cache the kernel drops on demand.
-    Inactive file pages are the part it reclaims first and cheaply; subtracting
-    them gives the working set, the same figure the kubelet and cAdvisor evict
-    on. Active cache and anonymous memory stay counted as used.
+    Both file LRU lists are reclaimed before the kernel throttles at
+    ``memory.high`` or OOM-kills at ``memory.max``: active pages are only
+    demoted first. So the figure is ``active_file + inactive_file`` less the
+    dirty and writeback pages, which must reach disk before they can go.
+    Anonymous memory and ``shmem`` (tmpfs, which sits on the anon lists and
+    cannot be dropped without swap) stay counted as used. Host ``MemAvailable``
+    also counts most file cache as available, so the two probes roughly agree.
 
-    v2 ``memory.stat`` is hierarchical, so ``inactive_file`` covers the whole
-    subtree. v1 keeps the subtree figure in ``total_inactive_file``. Read
-    through ``kiro_crew.subagent``'s ``open`` for the same reason as :func:`_read_int_file`.
+    v2 ``memory.stat`` is hierarchical. v1 keeps the subtree figures in the
+    ``total_`` keys. Any unparseable value returns 0, so usage counts in full.
+    Read through ``kiro_crew.subagent``'s ``open`` for the same reason as
+    :func:`_read_int_file`.
     """
-    key = "inactive_file" if v2 else "total_inactive_file"
+    # The file LRU lists, then the dirty and writeback pages on them.
+    if v2:
+        reclaimable = ("inactive_file", "active_file")
+        unreclaimable = ("file_dirty", "file_writeback")
+    else:
+        reclaimable = ("total_inactive_file", "total_active_file")
+        unreclaimable = ("total_dirty", "total_writeback")
+    values: dict[str, int] = {}
     try:
         with open(str(directory / "memory.stat"), encoding="ascii") as fh:
             # A kernel-written file of ~40 short lines; the cap only keeps a
@@ -352,71 +425,77 @@ def _read_inactive_file_bytes(directory: PurePosixPath | Path, v2: bool) -> int:
             text = fh.read(_MEMORY_STAT_READ_CAP)
         for line in text.splitlines():
             name, _, value = line.partition(" ")
-            if name == key:
-                return max(0, int(value))
+            if name in reclaimable or name in unreclaimable:
+                values[name] = max(0, int(value))
     except (OSError, UnicodeDecodeError, ValueError):
-        pass
-    return 0
+        return 0
+    cache = sum(values.get(name, 0) for name in reclaimable)
+    pinned = sum(values.get(name, 0) for name in unreclaimable)
+    return max(0, cache - pinned)
 
 
 def _working_set(directory: PurePosixPath | Path, v2: bool, usage: int) -> int:
-    """*usage* minus the group's inactive page cache, never below zero.
+    """*usage* minus the group's clean page cache, never below zero.
 
     The two files are read at different instants, so the cache figure can
     briefly exceed the usage figure; the floor keeps headroom from ever
     reading larger than the limit itself.
     """
-    return max(0, usage - _read_inactive_file_bytes(directory, v2))
+    return max(0, usage - _read_reclaimable_file_bytes(directory, v2))
 
 
 def _cgroup_memory_roots() -> list[tuple[PurePosixPath, PurePosixPath, bool]]:
-    """Return (process directory, mount boundary, v2) for visible memory mounts."""
+    """Return (process directory, mount boundary, v2) for visible memory mounts.
+
+    Both tables are read as bytes and split only at LF, and mountinfo's fields only at
+    one space: the kernel prints a group's path raw, writes a space, tab, newline or
+    backslash in a mount path as a backslash and three octal digits, and prints every
+    other byte, a CR or a no-break space included, as it is.
+    """
     try:
-        with open("/proc/self/cgroup", encoding="utf-8") as handle:
-            memberships = handle.read().splitlines()
-        with open("/proc/self/mountinfo", encoding="utf-8") as handle:
-            mounts = handle.read().splitlines()
-    except (OSError, UnicodeDecodeError):
+        with open("/proc/self/cgroup", "rb") as handle:
+            memberships = handle.read().split(b"\n")
+        with open("/proc/self/mountinfo", "rb") as handle:
+            mounts = handle.read().split(b"\n")
+    except OSError:
         memberships, mounts = [], []
 
     groups: dict[bool, PurePosixPath] = {}
     for line in memberships:
-        fields = line.split(":", 2)
+        fields = line.split(b":", 2)
         if len(fields) != 3:
             continue
-        if fields[0] == "0" and not fields[1]:
+        if fields[0] == b"0" and not fields[1]:
             v2 = True
-        elif "memory" in fields[1].split(","):
+        elif b"memory" in fields[1].split(b","):
             v2 = False
         else:
             continue
-        membership = PurePosixPath(fields[2])
+        membership = PurePosixPath(os.fsdecode(fields[2]))
         if membership.is_absolute() and ".." not in membership.parts:
             groups[v2] = membership
 
     roots = []
     for line in mounts:
-        before, separator, after = line.partition(" - ")
-        fields, fs = before.split(), after.split()
+        before, separator, after = line.partition(b" - ")
+        fields, fs = before.split(b" "), after.split(b" ")
         if not separator or len(fields) < 6 or len(fs) < 3:
             continue
-        v2 = fs[0] == "cgroup2"
-        if not v2 and not (fs[0] == "cgroup" and "memory" in fs[2].split(",")):
+        v2 = fs[0] == b"cgroup2"
+        if not v2 and not (fs[0] == b"cgroup" and b"memory" in fs[2].split(b",")):
             continue
         group = groups.get(v2)
         if group is None:
             continue
-        # mountinfo escapes whitespace and backslashes in its path fields.
-        paths = [
-            PurePosixPath(
-                field.replace(r"\040", " ")
-                .replace(r"\011", "\t")
-                .replace(r"\012", "\n")
-                .replace(r"\134", "\\")
-            )
-            for field in fields[3:5]
-        ]
-        root, mount = paths
+        paths = fields[3:5]
+        if b"\\" in before:
+            # Every escape starts with a backslash, and the kernel escapes a backslash
+            # itself, so a line without one has nothing to decode. Imported only then,
+            # so the common read does not load the launcher program and its parts.
+            from kiro_crew.sandbox_launcher_program import _unescape_mount_point
+
+            paths = [_unescape_mount_point(field) for field in paths]
+        root, mount = (PurePosixPath(os.fsdecode(field)) for field in paths)
         if not root.is_absolute() or not mount.is_absolute():
             continue
         try:
@@ -433,7 +512,7 @@ def _cgroup_memory_roots() -> list[tuple[PurePosixPath, PurePosixPath, bool]]:
     return roots
 
 
-def _cgroup_available_gb() -> float:
+def _cgroup_available_gb(*, measured_only: bool = False) -> float:
     """Cgroup memory headroom (GB) from whichever ceiling binds, or -1.0 if none.
 
     Two cgroups can bound the agents this host runs, and either may be the
@@ -452,20 +531,36 @@ def _cgroup_available_gb() -> float:
     slice term a bare host with tens of GB free reads as "ample" while agent
     process memory has already filled that ceiling, so admission keeps
     admitting into a throttle that reclaim cannot relieve. Both terms measure
-    the working set, so a slice held at ``memory.high`` only by inactive page
+    the working set, so a slice held at ``memory.high`` only by clean page
     cache is not refused; ``sandbox.agents_slice_throttling`` still reports
     that state to the cold-start handshake. The tighter of the two readings is
     returned; -1.0 only when neither constrains (``dynamic-subagent-sizing.md``
-    §9).
+    §9). ``measured_only`` is passed to :func:`_container_cgroup_available_gb`.
     """
-    readings = [
-        gb for gb in (_container_cgroup_available_gb(), _agents_slice_available_gb()) if gb >= 0
-    ]
+    container_gb = (
+        _container_cgroup_available_gb(measured_only=True)
+        if measured_only
+        else _container_cgroup_available_gb()
+    )
+    readings = [gb for gb in (container_gb, _agents_slice_available_gb()) if gb >= 0]
     return min(readings) if readings else -1.0
 
 
-def _container_cgroup_available_gb() -> float:
+def _container_cgroup_available_gb(*, measured_only: bool = False) -> float:
     """Tightest visible cgroup headroom (GB), or -1.0 if unlimited/unknown.
+
+    The headroom half of :func:`_container_cgroup_reading`.
+    """
+    return _container_cgroup_reading(measured_only=measured_only)[1]
+
+
+def _container_cgroup_reading(*, measured_only: bool = False) -> tuple[int | None, float]:
+    """Tightest visible cgroup memory limit (bytes) and headroom (GB) under it.
+
+    ``(None, -1.0)`` when no level carries a finite limit. Spawn admission reads
+    the headroom (:func:`_container_cgroup_available_gb`); the dashboard shows the
+    limit and the headroom as its memory total and free figure, so the two
+    surfaces read one walk.
 
     Reads cgroup v2 (``memory.max``/``memory.current``) then v1
     (``memory.limit_in_bytes``/``memory.usage_in_bytes``) at the process's
@@ -473,10 +568,13 @@ def _container_cgroup_available_gb() -> float:
     SAME level, including siblings charged to a parent. A finite limit with
     unknown usage contributes zero headroom, never zero usage. Ancestors
     hidden above a mount cannot be measured. Usage excludes the level's
-    inactive page cache (:func:`_read_inactive_file_bytes`). An unknown usage
+    clean page cache (:func:`_read_reclaimable_file_bytes`). An unknown usage
     records :data:`MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE` so a deferral can say
-    the headroom is unknown rather than exhausted.
+    the headroom is unknown rather than exhausted. ``measured_only`` leaves
+    such a level out of the minimum instead, so the result is the tightest
+    headroom that was measured (the cause is still recorded).
     """
+    tightest: int | None = None
     available = -1.0
     for leaf, mount, v2 in _cgroup_memory_roots():
         limit_name = "memory.max" if v2 else "memory.limit_in_bytes"
@@ -498,13 +596,117 @@ def _container_cgroup_available_gb() -> float:
                             0.0, (limit - _working_set(directory, v2, current)) / (1024**3)
                         )
                     else:
-                        headroom = 0.0
+                        headroom = -1.0 if measured_only else 0.0
                         _memory_check_cause.value = MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE
-                    available = headroom if available < 0 else min(available, headroom)
+                    if headroom >= 0:
+                        available = headroom if available < 0 else min(available, headroom)
+                    tightest = limit if tightest is None else min(tightest, limit)
             if directory == mount:
                 break
             directory = directory.parent
-    return available
+    return tightest, available
+
+
+#: Upper bound on one small cgroup, PSI or kernel file read (``cgroup.controllers``,
+#: ``cgroup.events``, ``/proc/cgroups``, ``/proc/cmdline``, ``memory.pressure``); each
+#: is a few lines.
+_CGROUP_FLAGS_READ_CAP = 4096
+
+
+def _read_cgroup_text(path: str) -> str | None:
+    """The text of a small cgroup or PSI file, or None when unreadable.
+
+    Read through ``kiro_crew.subagent``'s ``open`` for the same reason as
+    :func:`_read_int_file`.
+    """
+    try:
+        with open(path, encoding="ascii") as fh:
+            return fh.read(_CGROUP_FLAGS_READ_CAP)
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _read_cgroup_flags(path: str) -> list[str] | None:
+    """The whitespace-separated words of a small cgroup file, or None when unreadable."""
+    text = _read_cgroup_text(path)
+    return None if text is None else text.split()
+
+
+def _memory_controller_off() -> bool:
+    """Whether the kernel was booted with the memory controller off, on positive evidence only.
+
+    ``cgroup_disable=`` naming ``memory`` on the kernel command line, or a ``memory`` row
+    in ``/proc/cgroups`` whose ``enabled`` is 0. No cgroup anywhere then carries a memory
+    limit, so none can be out of view. A missing row is no evidence: from Linux 6.12,
+    ``/proc/cgroups`` lists ``memory`` only when the kernel also builds the cgroup v1
+    memory controller (``CONFIG_MEMCG_V1``, off by default).
+    """
+    for word in (_read_cgroup_text("/proc/cmdline") or "").split():
+        name, _, value = word.partition("=")
+        if name == "cgroup_disable" and "memory" in value.split(","):
+            return True
+    for line in (_read_cgroup_text("/proc/cgroups") or "").splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[0] == "memory":
+            return fields[3] == "0"
+    return False
+
+
+def out_of_view_memory_pressure_file() -> str | None:
+    """The topmost visible cgroup's ``memory.pressure`` while the memory cgroup is out of view.
+
+    Out of view, on Linux cgroup v2 and on positive evidence only: the topmost cgroup
+    this process can see (its cgroup2 mount) is a child cgroup, which ``cgroup.events``
+    marks (the real root has none), its ``cgroup.controllers`` does not list
+    ``memory``, and the kernel was not booted with the memory controller off
+    (:func:`_memory_controller_off`). The kernel then charges the process's memory to
+    the nearest ancestor that has the controller, above the mount, so
+    :func:`_container_cgroup_reading` finds no limit and the free figure is the host's
+    ``MemAvailable`` while that ancestor's limit can already be forcing reclaim. That
+    cgroup's own pressure file still counts the stalls of every task in view, and of no
+    task outside it. Of several cgroup2 mounts in view, the topmost is the one farthest
+    above this process's cgroup.
+
+    None when any memory accounting is in view (a cgroup v1 memory hierarchy, which
+    holds the controller so the cgroup2 files say nothing about memory, or a cgroup2
+    mount at the real root or with the controller), when the kernel was booted with
+    the memory controller off, when a cgroup file in view is unreadable, and off Linux.
+    """
+    if not platform_compat.IS_LINUX:
+        return None
+    views = []
+    for leaf, mount, v2 in _cgroup_memory_roots():
+        if not v2:
+            return None
+        controllers = _read_cgroup_flags(str(mount / "cgroup.controllers"))
+        events = _read_cgroup_flags(str(mount / "cgroup.events"))
+        if controllers is None or events is None or "memory" in controllers:
+            return None
+        views.append((len(leaf.relative_to(mount).parts), str(mount / "memory.pressure")))
+    if not views or _memory_controller_off():
+        return None
+    return max(views)[1]
+
+
+def out_of_view_memory_stall_us() -> int | None:
+    """The topmost visible cgroup's total ``full`` memory stall while out of view.
+
+    The ``total=`` field, in microseconds, of the ``full`` line in
+    :func:`out_of_view_memory_pressure_file`: the time every task in that cgroup
+    stalled on memory at once, counted since the cgroup was made. A caller turns two
+    readings into the share of time stalled between them. None while the memory
+    cgroup is in view, and when the line is missing or malformed.
+    """
+    path = out_of_view_memory_pressure_file()
+    text = None if path is None else _read_cgroup_text(path)
+    for line in (text or "").splitlines():
+        if not line.startswith("full "):
+            continue
+        for field in line.split()[1:]:
+            name, _, value = field.partition("=")
+            if name == "total":
+                return int(value) if value.isdigit() else None
+    return None
 
 
 def _agents_slice_available_gb() -> float:
@@ -512,12 +714,12 @@ def _agents_slice_available_gb() -> float:
 
     The slice carries two ceilings: ``memory.high`` (past it the kernel
     throttles-and-reclaims the whole subtree) and ``memory.max`` (past it the
-    kernel OOM-kills a scope). The lower one binds, so headroom is
+    kernel OOM-kills a process). The lower one binds, so headroom is
     ``min(high, max) - working set``, floored at zero: usage can sit ABOVE
     ``memory.high`` while the kernel reclaims, and a negative figure would
     mislead every threshold comparison downstream. The working set is
-    ``memory.current`` minus inactive page cache
-    (:func:`_read_inactive_file_bytes`); without that, a slice whose cache has
+    ``memory.current`` minus clean page cache
+    (:func:`_read_reclaimable_file_bytes`); without that, a slice whose cache has
     filled it to ``memory.high`` reads as zero headroom and raises a critical
     memory alert on a host with hundreds of GB available.
 
@@ -604,7 +806,7 @@ def compute_max_subagents(cfg: KiroCrewConfig) -> int:
     except (AttributeError, TypeError, ValueError):
         floor_off = False
     if floor_off:
-        cap = compute_memory_sized_parallel_cap(cfg)
+        cap = compute_memory_sized_parallel_cap(cfg, settled=True)
         logger.info(
             "subagent auto cap = %d (agent.spawn_min_memory_gb disables the spawn "
             "floor, so the count is sized from host memory)",
@@ -622,7 +824,7 @@ def compute_max_subagents(cfg: KiroCrewConfig) -> int:
     return ceiling
 
 
-def compute_memory_sized_parallel_cap(cfg: KiroCrewConfig) -> int:
+def compute_memory_sized_parallel_cap(cfg: KiroCrewConfig, *, settled: bool = False) -> int:
     """A parallel-step count sized from host memory, for the TaskRunner's auto value.
 
     TaskRunner steps run on the runner lane, which no per-start memory floor
@@ -632,17 +834,23 @@ def compute_memory_sized_parallel_cap(cfg: KiroCrewConfig) -> int:
     agent.subagent_auto_max]``. CPU is deliberately not a term: over-committing
     memory ends in the OOM killer, while over-committing CPU only slows work
     down. Fails safe to the legacy 3 when memory cannot be read.
+
+    ``settled`` prices from the settled runtime instead of the whole run (see
+    :func:`_host_mem_term`): the subagent cap's disabled-floor fallback passes
+    it, since it stands in for a floor that prices starts that way. The
+    TaskRunner never does: nothing re-checks memory when a step starts, so its
+    figure keeps the whole-run reserve for what its steps build and test.
     """
     agent = cfg.agent
     hard_cap = max(_LEGACY_DEFAULT_MAX, agent.subagent_auto_max)
     lo = _LEGACY_DEFAULT_MAX
-    mem_term = _host_mem_term(cfg)
+    mem_term = _host_mem_term(cfg, settled=settled)
     if mem_term is None:
         return lo
     return max(lo, min(mem_term, hard_cap))
 
 
-def _host_mem_term(cfg: KiroCrewConfig) -> int | None:
+def _host_mem_term(cfg: KiroCrewConfig, *, settled: bool = False) -> int | None:
     """How many agents fit in this host's available memory, or None when unreadable.
 
     The one place the memory arithmetic lives, for
@@ -650,17 +858,40 @@ def _host_mem_term(cfg: KiroCrewConfig) -> int | None:
     when the spawn floor is disabled.
 
     ``floor((avail * buf - pool_size * typical - heavy_peak) / typical)``:
-    every slot is priced at a typical run (median across agents of each
+    every slot is priced at a typical agent (median across agents of each
     agent's p50), and the heaviest agent's p90 (``heavy_peak``) is reserved
-    once. The reserve is what covers that agent's growth after it starts,
-    which no per-start price models.
+    once. By default both come from the whole-run peak ``mem_gb``, so the
+    reserve covers that agent's growth after it starts, which no per-start
+    price models. With ``settled`` they come from ``settled_gb`` instead: the
+    agent's own processes -- kiro-cli and the MCP servers up once its session
+    answered, idle -- read from dedicated runs only and aged out after
+    ``SETTLED_SAMPLE_MAX_AGE_SECS``, exactly the figure the spawn floor prices
+    a start at. A run's builds and test suites are not in it, so one 132 GB
+    whole-run sample does not hold that count at its floor; growth after start
+    is left to the buffer, as the floor leaves it.
+
+    On macOS ``avail`` is the kernel figure less what our settled runtimes and
+    shared sessions hold (:func:`_settled_runtime_hold_total_gb`): that figure counts
+    their resident pages as available, so without it a count sized while our
+    runtimes run would count their memory a second time as free. Linux and
+    Windows readings already drop with resident memory.
     """
     agent = cfg.agent
     avail_gb = _available_memory_gb()
     if avail_gb <= 0:
         return None
+    # On macOS the reading does not drop as our runtimes start, so what our
+    # settled runtimes hold comes off it here, as the floor's reserve charges it.
+    avail_gb = max(0.0, avail_gb - _settled_runtime_hold_total_gb(agent.subagent_cost_gb))
     buf = 1.0 - agent.subagent_mem_buffer_pct / 100.0
-    typical, heavy_peak = read_cap_costs("mem_gb")
+    if settled:
+        from kiro_crew.subagent_cost import SETTLED_SAMPLE_MAX_AGE_SECS
+
+        typical, heavy_peak = read_cap_costs(
+            "settled_gb", dedicated_only=True, max_age_secs=SETTLED_SAMPLE_MAX_AGE_SECS
+        )
+    else:
+        typical, heavy_peak = read_cap_costs("mem_gb")
     mem_cost = typical or agent.subagent_cost_gb or DEFAULT_SUBAGENT_COST_GB
     heavy_peak = heavy_peak or 0.0
     pool_size = cfg.session.pool_size
@@ -678,11 +909,8 @@ def resolve_max_subagents(cfg: KiroCrewConfig) -> int:
     """
     configured = _configured_max_subagents(cfg)
     if configured > 0:
-        # An explicit pin below the legacy floor (1 or 2) would silently disable
-        # auto-sizing AND run below today's default; floor it to 3. 0 stays the
-        # auto sentinel. The config loader and dashboard API also enforce this;
-        # defend here so a directly-constructed config can't drop the runtime cap
-        # below the floor.
+        # Floor an explicit pin of 1 or 2 to 3. The config loader and dashboard
+        # API enforce this too; this covers a directly constructed config.
         return max(configured, _LEGACY_DEFAULT_MAX)
     return compute_max_subagents(cfg)
 

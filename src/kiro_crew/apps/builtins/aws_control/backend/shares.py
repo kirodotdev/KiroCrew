@@ -212,7 +212,24 @@ def list_shares(account: str = "") -> list[dict[str, Any]]:
     entries = _prune(_load())
     if account:
         entries = [e for e in entries if e.get("account") == account]
-    return sorted(entries, key=lambda e: e.get("createdAt", ""), reverse=True)
+    return sorted(
+        entries,
+        key=lambda e: e["createdAt"] if isinstance(e.get("createdAt"), str) else "",
+        reverse=True,
+    )
+
+
+def list_shares_strict(account: str = "") -> list[dict[str, Any]]:
+    """Live shares for a check that refuses on a doubt, not a display.
+
+    The same rows as :func:`list_shares`, read with :func:`_load_for_update`, so an
+    unreadable or corrupt ledger raises (``OSError`` or ``json.JSONDecodeError``)
+    instead of reading as "nothing is shared".
+    """
+    entries = _prune(_load_for_update())
+    if account:
+        entries = [e for e in entries if e.get("account") == account]
+    return entries
 
 
 def forget_share(share_id: str) -> Optional[dict[str, Any]]:

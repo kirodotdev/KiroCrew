@@ -2,11 +2,35 @@
 
 Skills are directories containing `SKILL.md` files. Global skills live in `~/.kiro/crew/skills/`.
 
+For project skills and what kiro-cli shares, see [Where Skills, Steering and Agents Live](#where-skills-steering-and-agents-live).
+
 ## How Skills Work
 
-- **Always-on skills**: `always: true` injects full content into every eligible session. A project's own always-on skills share a smaller project budget; one that does not fit is left out and listed in the session with a pointer to read it instead.
+- **Always-on skills**: `always: true` injects full content into every eligible session. A project's own always-on skills share a smaller project budget (24,750 characters unless `skills.project_always_budget_chars` sets another); one that does not fit is left out and listed in the session with a pointer to read it instead.
 - **On-demand skills**: the session starts with a summary; the agent can load the full file when it applies.
+- **The startup index has a limit.** The summary names each on-demand skill with its description inside a character allowance: 24,750 characters (`_SKILLS_CAP` in `context_assembly/budget.py`) unless `skills.index_budget_chars` sets another. It is its own allowance rather than a share of the memory budget, so a large library costs memory nothing. Past it, the highest-ranked skills keep their rows and the index says how many skills it lists of how many; the rest stay reachable through `skill_search` and `$skillname`, but are not triggered by description. **Customize → Skills → Context budget** shows the same "N of M skills listed at session start". To keep a skill injected whatever the count, pin it with `always: true`.
+- **Setting the two allowances.** `kirocrew config set skills.index_budget_chars 60000` lists more skills at session start; `skills.project_always_budget_chars` does the same for a project's always-on bodies, but each body is still read up to 24,750 bytes, so a larger one is left out at any value. `0` (the default) keeps 24,750. Each value is clamped to 5% of the session's model window in characters (four per token: 200,000 on a 1M window, 40,000 on 200K), and the clamp is never below 24,750. An organization sets both for a fleet with the security policy's top-level `skill_budgets` object (`{"skill_budgets": {"index_budget_chars": 60000, "project_always_budget_chars": 40000}}`), which wins over each host's config; a profile cannot carry it. **Customize → Skills → Context budget** shows each value in use and whether it comes from the default, the config or the policy.
 - **Triggered skills**: when `skills.max_triggered` is positive, matching positive triggers inject the skill; the default is `0`, which disables per-turn trigger matching.
+
+## Auto-generated skills
+
+Open **Settings > Skills** and turn on **Auto-generate skills from sessions**.
+It is off by default. Eligible session excerpts need at least
+`skills.auto_min_tool_calls` tool calls (five by default), must pass the
+sensitive-content checks, and must demonstrate a procedure a future session
+could reuse on a different target. Incognito and Temporary chats do not produce
+candidates. A long session alone does not qualify, and duplicate procedures do
+not become new skills.
+
+**Require approval before generated skills go live** is on by default. Review
+pending candidates under **Customize > Skills** before approving them. Turning
+that setting off lets new prose-only skills go live without review. Skills
+containing scripts always require approval, and so does an update to a skill
+that is already live: it waits in the same queue, marked **Update**.
+
+The separate `skills.auto_refine_on_deviation` setting, off by default, works
+differently: when it is on, a session that finds a better procedure for a
+generated skill it used rewrites that skill in place, without review.
 
 ## Skill Structure
 
@@ -47,19 +71,50 @@ Instructions, examples, and reference material that the agent reads when this sk
 | `name` | No | Display name; the loader uses the directory-relative path when it is absent. |
 | `description` | No | Summary used in skill listings; the loader falls back to the directory-relative path. |
 | `always` | No | `true` to inject full content every eligible session. |
-| `triggers` | No | Comma-separated phrases. A positive phrase matches when at least 70% of its words appear in the user text. Case is ignored. Prefix a phrase with `=` to match it exactly as written, for a name that is also an ordinary word: `=Word` fires on "Word" but not on "word". Prefix with `!` for a negative trigger; every negative-trigger word must appear to exclude the skill. |
+| `inclusion` | No | Not read on a skill: it is the [steering](steering-and-hooks.md) key. A skill that sets `inclusion: always` without `always: true` stays on demand, and the log names its file once. Add `always: true`; the two keys can sit side by side. |
+| `triggers` | No | Comma-separated phrases. A positive phrase matches when at least 70% of its words appear in the user text. A word in Chinese, Japanese or Thai, which are written without spaces, matches anywhere inside the text. Case is ignored. Prefix a phrase with `=` to match it exactly as written, for a name that is also an ordinary word: `=Word` fires on "Word" but not on "word". Prefix with `!` for a negative trigger; every negative-trigger word must appear to exclude the skill. |
 | `inject_on_trigger` | No | Defaults to `true`. For non-project skills, `false` contributes a one-line pointer instead of the full body. Trusted project skills always inject their body. |
 | `repo_scope` | No | Restricts injection to a session whose active project or an ancestor contains the specified relative path. |
+| `app` | No | The name of the app this skill belongs to, as its `app.json` spells it (`ops-mission-control`, not the display name). While that app is disabled the skill is withheld everywhere, as the app's own bundled skills are. Needed only by an app skill shipped outside its app's folder; ignored on a trusted project skill. |
 
 `SKILL.md` must be UTF-8 text; a UTF-8 byte-order mark is accepted. A file in any
 other encoding (for example UTF-16 from PowerShell) is skipped, with one log
 warning naming the file. Re-save it as UTF-8 to load it.
 
+## Inspecting Skills from the CLI
+
+Two read-only commands show pending candidates and the live catalog:
+
+```bash
+kirocrew skills list                         # pending candidates (default)
+kirocrew skills list --live                  # active skills
+kirocrew skills list --all --json            # both sets as JSON
+kirocrew skills show <slug>                  # body, metadata, validation status
+```
+
+Neither command changes anything. Approve or dismiss a candidate in **Skills → Pending review**
+in the dashboard.
+
+Skill-derived output is redacted, stripped of terminal escapes, and redacted again, so a
+credential split by an invisible character is still hidden. This includes pending slugs and live
+keys: an identifier that looks like a secret is redacted rather than printed. Each `SKILL.md` and
+helper-script line starts with `| ` so candidate text cannot imitate the validation section, and a
+line too long for one terminal line continues on lines that start with `|+ ` instead of being cut.
+`list` prints at most 500 rows per section and counts the rest. A cold live-catalog read
+waits up to 30 seconds for discovery to finish. If it is still incomplete, text output says
+to start or keep the gateway running and retry; JSON reports `live_status: building` and
+`live_retry: start_or_keep_the_gateway_running_then_retry` instead of reporting no live skills.
+
+`show` uses the dashboard's own bounded detail read and prints a candidate whole or not at all: a
+candidate holding a link, a hard link, an oversized file or text that is not UTF-8 exits
+`candidate_unreadable` with nothing printed. The validation block is the loader's fail-closed
+verdict; if it cannot be computed, the output says `status: unavailable` instead of a clean result.
+
 ## Creating Skills
 
 ### Via Dashboard
 
-Overview → Skills tab → "+ New" button → enter name and content.
+Customize → Skills → Create New Skill → enter name and content.
 
 ### Via Chat
 
@@ -69,9 +124,34 @@ Ask Kiro Crew: "Create a skill called X that does Y"
 
 Create `~/.kiro/crew/skills/my-skill/SKILL.md` with frontmatter and content.
 
+## Audit Pending and Live Skills
+
+**Find overlapping skills** on the Skills page compares pending candidates and live skills pairwise (at most 400 skills, pending first, and 2,000 matching pairs) and reports what overlaps. A package-owned builtin is never paired with another live skill, because neither side can be merged. Clusters are labeled **duplicate** at 0.85 similarity, **subsumed** when a live description covers at least 85% of a candidate's description words or contains its trigger set, and **overlapping** at 0.5 similarity when human judgment is still needed. Each pending candidate also lists its related live skills, one per line; selecting one opens the audit for that pair.
+
+The audit only reports. It never stages, approves, dismisses or edits a skill, so acting on a result stays with the existing **Approve** and **Dismiss** buttons and the skill editor. The comparison is deterministic and local: it caps untrusted descriptions and triggers before comparing, reports how many skills and relationships it left out, and uses description and trigger word overlap without an LLM call. An update candidate is not reported against the skill it updates, and skills of a disabled app are left out, as on the Skills page.
+
 ## Built-in Skills
 
 Kiro Crew ships with built-in skills that are synced from the packaged skills directory on startup. These cover common workflows like URL shortening, code search, and writing assistance.
+
+## Telling Where a Skill Came From
+
+A script that copies only your own skills out of `~/.kiro/crew/skills/` (to a backup or a dotfiles repository, say) can tell them apart from the ones Kiro Crew put there, with no gateway running. These markers are the supported way to do it.
+
+| Marker | Where | Means |
+|---|---|---|
+| `.builtin-skill-provenance` | a file in the skill's folder | a built-in skill (a hidden `.<name>.superseded` copy carries it too) |
+| `.kirocrew-managed` | a file in the skill's folder | a deploy skill Kiro Crew manages (`artifact-deploy`, `deploy-web`) |
+| `.app-skill-links.json` | one file in `~/.kiro/crew/skills/` | the app that owns each app-skill link |
+| `app:` | a line in the frontmatter of a skill that also carries `.builtin-skill-provenance` | that built-in skill belongs to the named app |
+
+An app skill is a link (a junction on Windows) into the app's own folder, so it has no folder of its own to hold a marker. `.app-skill-links.json` lists each such link by its path under the skills folder, the `<app>/<skill>` link and the flat `<skill>` link alike, with the app that owns it:
+
+```json
+{"format": 1, "links": {"dev-fleet/pod-e2e": {"app": "dev-fleet"}, "pod-e2e": {"app": "dev-fleet"}}}
+```
+
+Kiro Crew rewrites it from the links on disk whenever it links or unlinks an app's skills, so a hand edit does not last.
 
 ## Skill Sources and Priority
 
@@ -85,10 +165,23 @@ The startup sync also copies `$KIROCREW_PROJECT_DIR/skills/` and packaged built-
 
 The dashboard can grant trust only to the requesting chat's active project. Before recording a grant, Kiro Crew canonicalizes the path, requires an existing readable directory, and verifies that the reviewed canonical key still matches; trusted project skills are then read from `<project>/.kiro/skills/`. Revoking the grant stops those project skills from loading.
 
+## Where Skills, Steering and Agents Live
+
+The default folders for each of these, in user and project scope. Project scope is the chat's project folder. For skills, the table describes the default agent's skill catalog, the one its `skill_search` reads; what a custom agent gets depends on its mapping and the harness ([Mapping Skills to an Agent](agents.md#mapping-skills-to-an-agent)). There is no separate rules folder: steering files are the rules, and they live under `~/.kiro/`, not `~/.kiro/crew/`.
+
+| Asset | User scope | Project scope | Shared with kiro-cli? |
+|---|---|---|---|
+| Skills | `~/.kiro/crew/skills/` (moved by `KIROCREW_HOME`), plus any extra skill paths | `<project>/.kiro/skills/`, once you [trust that project](#project-skill-trust) | The project folder, yes. kiro-cli's `~/.kiro/skills/`, no: it is not in the catalog until you add it under **Settings → Skills → Extra skill paths**. |
+| Steering | `~/.kiro/steering/**/*.md` | `<project>/.kiro/steering/**/*.md` | Yes, the same folders ([Where they live](steering-and-hooks.md#where-they-live)) |
+| `AGENTS.md` | none | `<project>/AGENTS.md` | Yes, the same file |
+| Agents | `~/.kiro/agents/` | `<project>/.kiro/agents/` | Yes, the same folders kiro-cli looks up `--agent` in ([Custom agents](agents.md#custom-agents)) |
+
+MCP servers and your kiro-cli login carry over as [What carries over](coming-from-kiro-cli.md#what-carries-over) describes. This table covers what Kiro Crew and kiro-cli read, not Kiro IDE.
+
 ## Importing Skills from a GitHub Repository
 
-Settings → Skills → Discover searches a public registry and, when what you type
-looks like a repository address, your own GitHub repositories:
+Customize → Skills → Add Skill searches a public registry and, when what you
+type looks like a repository address, your own GitHub repositories:
 
 ```
 acme/widgets                           every skill in the repo, default branch

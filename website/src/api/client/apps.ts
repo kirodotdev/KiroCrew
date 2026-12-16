@@ -1,11 +1,19 @@
 /**
  * The App Kit platform: the installed-app lifecycle, registries and the app
  * store, registry installs including the streamed install, registration, an
- * app's declared per-session status route, and app-contributed file-menu
- * actions.
+ * app's declared per-session status route, app-contributed file-menu
+ * actions, and app-contributed Sessions New rows.
  */
 
-import { normalizeInstalledApps, normalizeInstalledApp } from '../../components/appstore/types'
+import {
+  normalizeInstalledApps,
+  normalizeInstalledApp,
+  type MarketInstallConfirm,
+  type MarketListingResponse,
+  type MarketListingsResponse,
+  type MarketRegistriesResponse,
+  type MarketSignInView,
+} from '../../components/appstore/types'
 import { i18nT } from '../../i18n/t'
 import { SESSION_CONTROL_STATUS_PATH_RE } from '../../lib/sessionControlStatusPath'
 import { ApiError, toApiError } from '../apiError'
@@ -23,6 +31,14 @@ export interface InstallStreamResult {
    * consent modal to open at all.
    */
   code?: string
+  /**
+   * On an `app_trust_local_only` refusal: the repository this update installs
+   * from, as the server normalized it. The update route takes it back as consent
+   * proof (`updateApp(name, 'registry:' + name, trustRepository)`).
+   */
+  trustRepository?: string
+  /** On a `git_unavailable` refusal: git's download page for the gateway host's OS. */
+  downloadUrl?: string
   needsClientInstall?: boolean
   clientInstall?: { shell?: string; postInstall?: string }
 }
@@ -48,6 +64,74 @@ export type ExternalRegistryRow = {
   review?: string
 }
 
+/** `GET/PUT /api/apps/{name}/bot-grants`: the ticked Bot slugs and the Bot scopes. */
+export interface AppBotGrants {
+  bots: string[]
+  /** What the manifest's `permissions.bots` declares. */
+  declaredScopes: string[]
+  /** The declared scopes the owner approved; an update's new scope waits until then. */
+  scopes: string[]
+}
+
+/** One field of an app's owner-only ceiling, as `app.json`'s `ownerCeilings` declares it. */
+export interface AppOwnerCeilingField {
+  key: string
+  /** The app's own label for the field, shown as written. */
+  label: string
+  type: 'choice' | 'choices' | 'text' | 'pairs' | 'list'
+  help?: string
+  required: boolean
+  choices?: { value: string; label: string }[]
+  maxLength?: number
+  maxItems?: number
+  /** A `list` field's row fields. */
+  fields?: AppOwnerCeilingField[]
+}
+
+/**
+ * `GET /api/apps/{name}/owner-ceilings` row: one declared ceiling file. `values` is sent
+ * only in a state a save may go over (`ok`, `absent`); `revision` goes back with a save.
+ */
+export interface AppOwnerCeiling {
+  file: string
+  title: string
+  description?: string
+  fields: AppOwnerCeilingField[]
+  state: 'ok' | 'absent' | 'unreadable' | 'corrupt' | 'outside_shape' | 'refused'
+  revision: string
+  values?: Record<string, unknown>
+  error?: string
+  /** In a state the page cannot show (not `refused`): where the file is, to fix it by hand. */
+  path?: string
+  /** For `outside_shape`: the declared key whose stored value does not fit. */
+  errorField?: string
+}
+
+export interface AppOwnerCeilings {
+  ceilings: AppOwnerCeiling[]
+}
+
+/** One site on an app's browsing list: where it came from and where it stands. */
+export interface AppBrowserSite {
+  site: string
+  /** `app`: the manifest's `permissions.browserSites` declares it; `owner`: the owner added it. */
+  source: 'app' | 'owner'
+  /**
+   * `pending`: declared, not yet approved; `disabled`: the owner turned it off;
+   * `removed`: declared, the owner removed it (never in force; only `add` acts on it).
+   */
+  status: 'approved' | 'pending' | 'disabled' | 'removed'
+}
+
+/** `GET/POST /api/apps/{name}/browser-sites`: every listed site, and the ones in force. */
+export interface AppBrowserSites {
+  sites: AppBrowserSite[]
+  active: string[]
+}
+
+/** What the owner may do to one site. Only `add` widens what the app's agent may open. */
+export type AppBrowserSiteAction = 'add' | 'remove' | 'disable'
+
 /** The surfaces a contributed file-menu row can appear on. */
 export type FileMenuSurface = 'file-overflow' | 'tree-context' | 'folder-row'
 
@@ -67,7 +151,11 @@ export interface FileMenuContext {
   root?: string
 }
 
-export function createAppsEndpoints({ get, post, put, del, j, jfetch: fetch, sessionKeyHeader: _sk, checkSessionExpired, removeAuthBanner }: ClientTransport) {
+export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fetch, sessionKeyHeader: _sk, checkSessionExpired, removeAuthBanner }: ClientTransport) {
+  // A `relay_apps_teammate` refusal is kept by the transport (`refusedReads` in
+  // `api/client.ts`), so a later ask of `/api/apps` makes no request (#32031).
+  const listApps = (): Promise<ReturnType<typeof normalizeInstalledApps>> =>
+    fetch('/api/apps').then(jApps).then(normalizeInstalledApps)
   const platform = {
     // --- Apps ---
     // Installed-app payloads are normalized HERE rather than in a queryFn. The
@@ -75,13 +163,34 @@ export function createAppsEndpoints({ get, post, put, del, j, jfetch: fetch, ses
     // `useQuery`; `/api/apps` has four (the Apps page, the left rail, the command
     // palette, the migration check), and normalizing per consumer is how the
     // fourth one gets forgotten. This is the boundary all four share.
-    listApps: () => fetch('/api/apps').then(j).then(normalizeInstalledApps),
+    listApps,
     getApp: (name: string) => fetch('/api/apps/' + encodeURIComponent(name)).then(j).then(normalizeInstalledApp),
     getAppManifest: (name: string) => fetch('/api/apps/' + encodeURIComponent(name) + '/manifest').then(j),
+    // The Bots the owner ticked for an app (`permissions.bots`), and its approved scopes.
+    getAppBotGrants: (name: string) => fetch('/api/apps/' + encodeURIComponent(name) + '/bot-grants').then(j) as Promise<AppBotGrants>,
+    setAppBotGrants: (name: string, bots: string[]) => put('/api/apps/' + encodeURIComponent(name) + '/bot-grants', { bots }).then(j) as Promise<AppBotGrants>,
+    // The pages an app's own agent may browse (`permissions.browserSites` and the
+    // owner's own edits). The change is owner-only on the gateway.
+    getAppBrowserSites: (name: string) => fetch('/api/apps/' + encodeURIComponent(name) + '/browser-sites').then(j) as Promise<AppBrowserSites>,
+    changeAppBrowserSite: (name: string, action: AppBrowserSiteAction, site: string) => post('/api/apps/' + encodeURIComponent(name) + '/browser-sites', { action, site }).then(j) as Promise<AppBrowserSites>,
+    // The settings only the owner changes, per ceiling file the app declares
+    // (`ownerCeilings`). Both are owner-only on the gateway.
+    getAppOwnerCeilings: (name: string) => fetch('/api/apps/' + encodeURIComponent(name) + '/owner-ceilings').then(j) as Promise<AppOwnerCeilings>,
+    setAppOwnerCeiling: (name: string, file: string, values: Record<string, unknown>, revision: string) => put('/api/apps/' + encodeURIComponent(name) + '/owner-ceilings/' + encodeURIComponent(file), { values, revision }).then(j) as Promise<AppOwnerCeiling>,
     installApp: (source: string) => post('/api/apps/install', { source }).then(j),
     // grantsConsent names the staged entries the owner was shown; only those are approved.
-    enableApp: (name: string, sessionApprovalConsent = false, grantsConsent?: { api: string[]; events: string[] }) => post('/api/apps/' + encodeURIComponent(name) + '/enable', grantsConsent ? { sessionApprovalConsent, grantsConsent } : { sessionApprovalConsent }).then(j),
+    enableApp: (name: string, sessionApprovalConsent = false, grantsConsent?: { api: string[]; events: string[]; bots?: string[]; linkPreviewHosts?: string[]; linkPreviewTextPatterns?: string[]; linkPreviewFullUrl?: string[]; messageActions?: string[]; linkOpenHosts?: string[]; linkOpenFullUrl?: string[]; composerActions?: string[]; selectionActions?: string[]; workerAutoApprove?: string[]; members?: string[]; unattended?: string[]; slack?: string[]; pods?: string[]; pullRequests?: string[]; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; frameSources?: string[]; browserSites?: string[]; kiroOperations?: string[]; harnessRequirements?: string[]; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; hostData?: string[]; browserRecipes?: string[]; browserRecipeWatch?: string[]; browser?: string[]; agentTools?: string[] }, memberThreadsConsent = false) => post('/api/apps/' + encodeURIComponent(name) + '/enable', {
+      sessionApprovalConsent,
+      // Only a consent whose disclosure named member threads says so; the
+      // server refuses a consent that omits a scope the live manifest declares.
+      ...(sessionApprovalConsent && memberThreadsConsent ? { memberThreadsConsent: true } : {}),
+      ...(grantsConsent ? { grantsConsent } : {}),
+    }).then(j),
+    // Takes approved `agentTools` entries out; owner only, and it does not enable the app.
+    revokeAgentTools: (name: string, entries: string[]) => post('/api/apps/' + encodeURIComponent(name) + '/enable', { agentToolsRevoke: entries }).then(j),
     disableApp: (name: string) => post('/api/apps/' + encodeURIComponent(name) + '/disable').then(j),
+    /** `POST /api/browser/recipe-watch-off`: takes back one watch recipe's run-by-itself yes (owner only). */
+    stopAppRecipeWatch: (name: string, recipe: string) => post('/api/browser/recipe-watch-off', { app: name, recipe }).then(j) as Promise<{ ok: boolean; removed?: boolean; error?: string }>,
     openApp: (name: string) => post('/api/apps/' + encodeURIComponent(name) + '/open').then(j),
     uninstallApp: (name: string, keepData = true, keepDependencies?: boolean, keepSpecific?: string[]) =>
       post('/api/apps/' + encodeURIComponent(name) + '/uninstall', {
@@ -99,13 +208,19 @@ export function createAppsEndpoints({ get, post, put, del, j, jfetch: fetch, ses
           userInstalled: { id: string; type: string; reason: string }[]
         }
       }>,
-    updateApp: (name: string, source?: string) => post('/api/apps/' + encodeURIComponent(name) + '/update', source ? { source } : {}).then(j),
+    // `trustRepository` is the consent proof from an `app_trust_local_only`
+    // refusal, sent with `source: registry:<name>` to switch the app's local-only
+    // grant to that repository for this update (the server puts it back on failure).
+    updateApp: (name: string, source?: string, trustRepository?: string) => post(
+      '/api/apps/' + encodeURIComponent(name) + '/update',
+      { ...(source ? { source } : {}), ...(trustRepository ? { trustRepository } : {}) },
+    ).then(j),
     migrateCleanup: (name: string) => del('/api/apps/' + encodeURIComponent(name) + '/migrate-cleanup').then(j),
     // apps is intentionally `any[]`: each page (AppsPage/MigrationPage/AppDetailPage)
     // narrows it to its own local RegistryApp shape at the call site. Typing it as
     // unknown[] here would break those structural assignments across files.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    listRegistry: () => fetch('/api/apps/registry').then(j) as Promise<{ apps: any[]; serverPlatform: { os: string; arch: string }; categoryOrder?: string[]; editorialSections?: unknown[] }>,
+    listRegistry: () => fetch('/api/apps/registry').then(j) as Promise<{ apps: any[]; catalogUnavailable?: boolean; catalogFetchSkipped?: boolean; registryStatus?: unknown[]; serverPlatform: { os: string; arch: string }; categoryOrder?: string[]; editorialSections?: unknown[]; usageScores?: unknown }>,
     listRegistries: () => fetch('/api/apps/registries').then(j) as Promise<{ registries: ExternalRegistryRow[]; pinned?: ExternalRegistryRow[] }>,
     updateRegistries: (registries: { name: string; repo: string; branch: string; trust?: string }[]) => put('/api/apps/registries', { registries }).then(j) as Promise<{ ok: boolean; registries: ExternalRegistryRow[]; newlyTrustedHosts: string[] }>,
     // Drops the server's on-disk caches of the published documents (catalog /
@@ -116,8 +231,9 @@ export function createAppsEndpoints({ get, post, put, del, j, jfetch: fetch, ses
     // /api/apps/: that namespace grants an app named `registry` implicit
     // path ownership (token_auth._app_owns_path).
     refreshAppStore: () => post('/api/app-store/refresh').then(j) as Promise<{ ok: boolean }>,
-    refreshRegistries: (repo?: string) => post('/api/apps/registries/refresh', repo ? { repo } : {}).then(j) as Promise<{ ok: boolean; refreshed: string[]; failed: string[]; results: { name: string; ok: boolean }[]; apps: number; lastSyncedAt: string }>,
-    installFromRegistry: (name: string) => post('/api/apps/registry/install', { name }).then(j),
+    refreshRegistries: (repo?: string) => post('/api/apps/registries/refresh', repo ? { repo } : {}).then(j) as Promise<{ ok: boolean; refreshed: string[]; failed: string[]; results: { name: string; ok: boolean; reason?: string; host?: string; cached?: boolean }[]; apps: number; lastSyncedAt: string }>,
+    // agentToolsConsent: the `agentTools` entries the trust card listed; only those are approved.
+    installFromRegistry: (name: string, agentToolsConsent?: string[]) => post('/api/apps/registry/install', { name, ...(agentToolsConsent?.length ? { agentToolsConsent } : {}) }).then(j),
     /**
      * Stream install logs via SSE.  Calls `onLog` for each line and resolves
      * with the final result JSON when the install completes.
@@ -126,14 +242,26 @@ export function createAppsEndpoints({ get, post, put, del, j, jfetch: fetch, ses
       name: string,
       onLog: (line: string) => void,
       signal?: AbortSignal,
+      agentToolsConsent?: string[],
+      // The `pods` and `api` entries the same card listed (`listedGrantsConsent`).
+      grantsConsent?: Record<string, string[]>,
     ): Promise<InstallStreamResult> => {
+      const listed = grantsConsent && Object.values(grantsConsent).some(entries => entries.length)
       const res = await fetch('/api/apps/registry/install-stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ..._sk },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, ...(agentToolsConsent?.length ? { agentToolsConsent } : {}), ...(listed ? { grantsConsent } : {}) }),
         signal,
       })
-      if (!res.ok || !res.body) {
+      if (!res.ok) {
+        // A refusal answered before the stream opens (owner-only, a bad body, an
+        // expired or stale-owner session) is a JSON error body: read it through
+        // the shared parser every other call uses, so the page shows its message
+        // and code, not the raw JSON, and the sign-in recovery runs. `j` always
+        // throws on a non-2xx.
+        await j(res)
+      }
+      if (!res.body) {
         const text = await res.text()
         throw new Error(text || `HTTP ${res.status}`)
       }
@@ -170,6 +298,20 @@ export function createAppsEndpoints({ get, post, put, del, j, jfetch: fetch, ses
         reader.releaseLock()
       }
     },
+    // Kiro Space stores as App Store sources (`apps/routes_market_registry.py`).
+    // The open-source build has no store provider: the first answers `offers: []`.
+    getMarketRegistries: () => fetch('/api/apps/market/registries').then(j) as Promise<MarketRegistriesResponse>,
+    setMarketRegistries: (added: string[]) => put('/api/apps/market/registries', { added }).then(j) as Promise<{ ok: boolean; added: string[] }>,
+    marketSignIn: (id: string) => post('/api/apps/market/registries/' + encodeURIComponent(id) + '/signin', {}).then(j) as Promise<MarketSignInView>,
+    marketSignOut: (id: string) => post('/api/apps/market/registries/' + encodeURIComponent(id) + '/signout', {}).then(j) as Promise<MarketSignInView>,
+    listMarketListings: (registry: string) => fetch('/api/apps/market/listings?' + new URLSearchParams({ registry })).then(j) as Promise<MarketListingsResponse>,
+    getMarketListing: (registry: string, ref: string) => fetch('/api/apps/market/listing?' + new URLSearchParams({ registry, ref })).then(j) as Promise<MarketListingResponse>,
+    prepareMarketInstall: (ref: string, account?: string, registry?: string) => post('/api/apps/market/install', {
+      ref,
+      ...(account === undefined ? {} : { account }),
+      ...(registry === undefined ? {} : { registry }),
+    }).then(j) as Promise<{ ok: boolean; stagingId: string; confirm: MarketInstallConfirm }>,
+    confirmMarketInstall: (stagingId: string, confirmed: boolean) => post('/api/apps/market/install/confirm', { stagingId, confirmed }).then(j) as Promise<{ ok: boolean; name?: string; discarded?: boolean }>,
     registerApp: (body: object) => post('/api/apps/register', body).then(j),
   }
 
@@ -249,5 +391,18 @@ export function createAppsEndpoints({ get, post, put, del, j, jfetch: fetch, ses
     },
   }
 
-  return { platform, sessionStatus, fileMenu }
+  const sessionCreate = {
+    // Ask the app behind a Sessions New row to prepare the project the new session
+    // opens on (`sessionCreateContributions.tsx`). No session exists yet, so no
+    // session key rides it. `redirect: 'error'` for the reason `invokeFileMenuItem`
+    // gives: the checked endpoint must be the only URL the request reaches.
+    prepareAppSession: async (item: { id: string; endpoint: string }) => {
+      const r = await post(item.endpoint, { item_id: item.id }, undefined, undefined, 'error')
+      checkSessionExpired(r)
+      if (r.ok) { removeAuthBanner(); return r.json() as Promise<unknown> }
+      throw await toApiError(r)
+    },
+  }
+
+  return { platform, sessionStatus, fileMenu, sessionCreate }
 }

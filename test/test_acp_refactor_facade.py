@@ -1,21 +1,12 @@
-"""``kiro_crew.acp.client`` and ``kiro_crew.acp.runtime`` stay the ACP patch seams after the split.
+"""``kiro_crew.acp.client`` and ``kiro_crew.acp.runtime`` stay the ACP patch seams.
 
-The module-level code moved out of the two transports lives in its owner modules:
-``transport_framing``, ``transport_errors``, ``runtime_models``, ``runtime_process_tree``,
-``runtime_start``, the launch tail ``launch``, and the per-process host adapters under
-``harness`` (``claude``, ``opencode``, ``goose``, ``pi``, ``deepseek``). Each facade keeps
-every moved name readable under its old path. A
-name the facade's own code reads, and that nothing patches through it, is an ordinary
-import; every other moved name is FORWARDED, so a patch through the facade lands on
-the owner, where the owner's own callers read it. The modules the moved helpers probe
-with stay bound on the facade their code came from, and each helper imports them from
-that facade when it runs, so a test that rebinds one there still reaches the helper.
+Names owned by ``transport_*``, ``runtime_*``, ``launch`` and ``harness.*`` stay readable
+on each facade. A name nothing patches through the facade is a plain import; the rest
+are FORWARDED so a facade patch lands on the owner. Probe modules stay bound on the
+facade and are imported from it at call time.
 
-The seam rows patch ONE name on a facade with a stub that raises ``_Reached`` and then
-drive an owner function that must read that name. ``_Reached`` derives from
-``BaseException`` on purpose: several of these helpers are best-effort and swallow
-``Exception``, and a stub such a handler could swallow would let a patch that MISSED
-read as one that landed.
+The seam rows patch one name with a stub raising ``_Reached``, a ``BaseException`` so a
+best-effort ``except Exception`` cannot hide a missed patch.
 """
 
 from __future__ import annotations
@@ -39,6 +30,7 @@ from typing import Any, Callable
 from unittest import mock
 
 import pytest
+import source_corpus
 import test_acp_refactor_create_guard as create_guard
 
 import kiro_crew.acp as acp_package
@@ -62,6 +54,7 @@ from kiro_crew.acp.harness import opencode as opencode_harness
 from kiro_crew.acp.harness import pi as pi_harness
 from kiro_crew.credential_errors import is_credential_propagation_delay
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.testing.wait import await_until, finished
 
 # The patch-target scan parses every test file once; keep it on one worker.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_acp_refactor_facade")
@@ -247,6 +240,7 @@ _MOVED: dict[str, dict[str, tuple[str, ...]]] = {
             "_resolve_claude_acp_bin",
             "_resolve_claude_code_executable",
             "_claude_adapter_installed_version",
+            "_claude_adapter_known_version",
         ),
         "kiro_crew.acp.harness.opencode": (
             "_OPENCODE_LAUNCH",
@@ -446,9 +440,7 @@ def _moved() -> list[tuple[str, str, str]]:
     ]
 
 
-# --------------------------------------------------------------------------- #
 # Where each name lives.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(("facade", "owner", "name"), _moved())
@@ -533,9 +525,7 @@ def test_the_transports_share_one_copy_of_each_moved_helper() -> None:
         assert vars(acp_runtime)[name] is vars(transport_errors)[name]
 
 
-# --------------------------------------------------------------------------- #
 # What a moved object still reports about itself.
-# --------------------------------------------------------------------------- #
 
 _RAISED_CLASSES = (
     "AcpError",
@@ -590,9 +580,7 @@ def test_the_owners_log_under_the_names_their_code_logged_under() -> None:
     assert not hasattr(runtime_models, "logger")
 
 
-# --------------------------------------------------------------------------- #
 # A patch through a facade reaches the owner's own reader.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_patched_child_walk_reaches_the_descendant_scan(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -672,7 +660,7 @@ async def test_a_patched_concurrency_resolver_reaches_the_session_start_gate(
     monkeypatch.setattr(acp_runtime, "_resolve_session_start_concurrency", lambda: 7)
     loop = asyncio.get_running_loop()
     try:
-        gate = await asyncio.wait_for(acp_runtime.session_start_gate(), timeout=5)
+        gate = await finished(acp_runtime.session_start_gate(), "the session start gate resolves")
         assert gate.limit == 7
     finally:
         acp_runtime._session_start_gates.pop(loop, None)
@@ -690,9 +678,7 @@ async def test_a_patched_admission_limit_reaches_the_cold_start_registry(
     assert admission.semaphore._value == 5
 
 
-# --------------------------------------------------------------------------- #
 # A module rebound on a facade reaches the moved helper that probes with it.
-# --------------------------------------------------------------------------- #
 
 
 class _ReachedModule:
@@ -709,7 +695,8 @@ class _ReachedModule:
         raise _Reached(self._label)
 
 
-_POSIX = SimpleNamespace(IS_WINDOWS=False)
+# ``trusted_system_bin`` answers for the macOS ``pgrep`` the children walk spawns.
+_POSIX = SimpleNamespace(IS_WINDOWS=False, trusted_system_bin=lambda name: f"/usr/bin/{name}")
 # ``proc_phys_footprint_bytes_for_pid`` answers None so the macOS RSS helpers
 # reach their ``ps`` fallback, the branch these rows steer onto.
 _POSIX_PS = SimpleNamespace(
@@ -724,20 +711,27 @@ _DARWIN = SimpleNamespace(platform="darwin")
 #: reads it, helper, arguments)``. Each helper reads the name from the facade its code
 #: came from, so the row fails if the helper ever binds its own copy again.
 _MODULE_SEAMS: list[tuple[str, str, dict[str, object], str, tuple[object, ...]]] = [
+    # The walk asks ``walk_observes_descendants`` for its platform, the one place
+    # that says whether a descendant can be seen, so that is the reader here.
+    ("kiro_crew.acp.client", "platform_compat", {}, "walk_observes_descendants", ()),
+    ("kiro_crew.acp.client", "sys", {"platform_compat": _POSIX}, "_direct_children", (1,)),
+    (
+        "kiro_crew.acp.client",
+        "subprocess_mod",
+        {"platform_compat": _POSIX, "sys": _DARWIN},
+        "_direct_children",
+        (1,),
+    ),
     *[
         row
-        for helper, ps in (
-            ("_direct_children", _POSIX),
-            ("_get_start_time", _POSIX_PS),
-            ("_read_basename", _POSIX_PS),
-        )
+        for helper in ("_get_start_time", "_read_basename")
         for row in (
             ("kiro_crew.acp.client", "platform_compat", {}, helper, (1,)),
             ("kiro_crew.acp.client", "sys", {"platform_compat": _POSIX}, helper, (1,)),
             (
                 "kiro_crew.acp.client",
                 "subprocess_mod",
-                {"platform_compat": ps, "sys": _DARWIN},
+                {"platform_compat": _POSIX_PS, "sys": _DARWIN},
                 helper,
                 (1,),
             ),
@@ -813,6 +807,8 @@ def test_a_module_rebound_on_the_facade_reaches_the_moved_helper(
             monkeypatch.setattr(runtime_process_tree, callee, inert)
     # A cached process table would answer before the helper probes anything.
     monkeypatch.setattr(runtime_process_tree, "_ps_table_cache", None)
+    # The children-file branch follows the steered ``sys``, not the host kernel.
+    monkeypatch.setattr(runtime_process_tree, "_CHILDREN_INTERFACE", True)
     for other, value in steer.items():
         monkeypatch.setattr(module, other, value)
     label = f"{facade}.{name}"
@@ -918,7 +914,7 @@ async def test_a_clock_rebound_on_the_runtime_reaches_the_start_collector(
     )
     assert collector.created_at == 7.0
     future.set_result({})
-    await asyncio.wait_for(collector.start().settled.wait(), timeout=5)
+    await await_until(collector.start().settled, what="the start collector settles")
     assert collector.outcome == runtime_start.START_OUTCOME_ERROR
 
 
@@ -937,7 +933,7 @@ async def test_a_death_class_rebound_on_the_runtime_reaches_the_start_collector(
     collector = runtime_start.StartCollector(
         _collector_runtime(), 2, future, permit=None, timeout=5
     ).start()
-    await asyncio.wait_for(collector.settled.wait(), timeout=5)
+    await await_until(collector.settled, what="the start collector settles")
     assert collector.outcome == runtime_start.START_OUTCOME_RUNTIME_DEAD
 
 
@@ -954,7 +950,7 @@ async def test_a_handle_class_rebound_on_the_runtime_reaches_the_transcript_clea
     collector = runtime_start.StartCollector(
         _collector_runtime(), 3, future, permit=None, timeout=5, memory_mode="incognito"
     ).start()
-    await asyncio.wait_for(collector.settled.wait(), timeout=5)
+    await await_until(collector.settled, what="the start collector settles")
     assert collector.outcome == runtime_start.START_OUTCOME_TORN_DOWN
     assert cleaned == ["late-1"]
 
@@ -969,9 +965,7 @@ async def test_a_weakref_rebound_on_the_runtime_reaches_the_admission_registry(
         acp_runtime._cold_start_admission()
 
 
-# --------------------------------------------------------------------------- #
 # The forwarding round-trips, whichever patching tool is used.
-# --------------------------------------------------------------------------- #
 
 _ROUND_TRIP = [
     (acp_client, runtime_process_tree, "_is_our_child"),
@@ -1047,9 +1041,7 @@ def test_a_write_of_a_facade_name_stays_on_the_facade(monkeypatch: pytest.Monkey
     assert vars(acp_client)["_mise_which"] == "stub"
 
 
-# --------------------------------------------------------------------------- #
 # How a read resolves the owner.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_read_resolves_the_owner_through_the_import_system() -> None:
@@ -1138,9 +1130,7 @@ def test_an_unknown_name_is_an_attribute_error() -> None:
         assert getattr(facade, "no_such_name", None) is None
 
 
-# --------------------------------------------------------------------------- #
 # Star import. ``import *`` consults ``__all__`` and never ``__getattr__``.
-# --------------------------------------------------------------------------- #
 
 
 def _star_import(tmp_path: Path, facade: str) -> dict[str, object]:
@@ -1176,6 +1166,7 @@ def test_the_runtime_star_import_is_the_declared_list(tmp_path: Path) -> None:
         "AcpRuntimeDead",
         "AcpRequestTimeout",
         "AcpRuntimeOverloaded",
+        "AcpScopeAdmissionTimeout",
         "SessionStartGate",
         "StartCollector",
         "AcpRuntimeProtocol",
@@ -1189,9 +1180,7 @@ def test_the_runtime_star_import_is_the_declared_list(tmp_path: Path) -> None:
     assert bound["StartCollector"] is runtime_start.StartCollector
 
 
-# --------------------------------------------------------------------------- #
 # Static shape of each facade.
-# --------------------------------------------------------------------------- #
 
 
 def _tree(module: ModuleType) -> ast.Module:
@@ -1335,13 +1324,18 @@ def test_the_facade_import_scan_reads_every_spelling() -> None:
 #: Every function in an owner that imports from a facade: what it reads there, and
 #: from which facade -- always the one its code came from.
 _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
-    **{
-        ("kiro_crew.acp.runtime_process_tree", helper): (
-            "kiro_crew.acp.client",
-            ("Path", "platform_compat", "subprocess_mod", "sys"),
-        )
-        for helper in ("_direct_children", "_read_basename")
-    },
+    ("kiro_crew.acp.runtime_process_tree", "walk_observes_descendants"): (
+        "kiro_crew.acp.client",
+        ("platform_compat",),
+    ),
+    ("kiro_crew.acp.runtime_process_tree", "_direct_children"): (
+        "kiro_crew.acp.client",
+        ("Path", "platform_compat", "subprocess_mod", "sys"),
+    ),
+    ("kiro_crew.acp.runtime_process_tree", "_read_basename"): (
+        "kiro_crew.acp.client",
+        ("Path", "platform_compat", "subprocess_mod", "sys"),
+    ),
     ("kiro_crew.acp.runtime_process_tree", "_get_start_time"): (
         "kiro_crew.acp.client",
         ("platform_compat", "subprocess_mod", "sys"),
@@ -1428,6 +1422,15 @@ def test_an_owner_reads_a_facade_only_for_the_listed_seams() -> None:
     assert found == _SEAM_IMPORTS
 
 
+#: A helper split out of a moved one reads the binding that one read, so its origin is
+#: the helper it came out of: ``walk_observes_descendants`` is the platform test
+#: ``_direct_children`` made itself. ``_direct_children`` still reads ``platform_compat``,
+#: for the trusted ``pgrep`` lookup, not for the platform test.
+_SPLIT_FROM: dict[tuple[str, str], str] = {
+    ("kiro_crew.acp.runtime_process_tree", "walk_observes_descendants"): "_direct_children",
+}
+
+
 @pytest.mark.parametrize(("site", "seam"), list(_SEAM_IMPORTS.items()), ids=repr)
 def test_each_seam_is_a_binding_of_the_facade_the_helper_came_from(
     site: tuple[str, str], seam: tuple[str, tuple[str, ...]]
@@ -1439,7 +1442,7 @@ def test_each_seam_is_a_binding_of_the_facade_the_helper_came_from(
     came_from_the_facade = _MOVED[facade].get(owner, ()) + _MOVED_METHODS.get(facade, {}).get(
         owner, ()
     )
-    assert function.split(".", 1)[0] in came_from_the_facade
+    assert _SPLIT_FROM.get(site, function.split(".", 1)[0]) in came_from_the_facade
     module = _FACADES[facade]
     for name in names:
         assert name in vars(module) and name not in module._EXPORTS, name
@@ -1481,12 +1484,9 @@ def test_each_function_that_reads_a_load_time_binding_imports_it_from_the_facade
 def test_the_owners_depend_on_each_other_one_way() -> None:
     """The owners form layers, read downward only.
 
-    ``transport_errors`` reads the model catalog. The launch tail reads the error
-    family and the stdout bound. Each per-process host reads the launch helpers and
-    the error family, and the DeepSeek host shares pi's sealed artifact directory.
-    Nothing reads a host adapter except another host, and no owner reads back up.
-    Both import spellings are read -- ``from <owner> import name`` and ``from
-    <package> import <owner>`` -- so an edge cannot hide behind the second.
+    Only a host reads a host adapter (DeepSeek shares pi's artifact directory), and no
+    owner reads back up. Both ``from <owner> import name`` and ``from <package> import
+    <owner>`` are read.
     """
     edges: set[tuple[str, str]] = set()
     for owner in _OWNERS.values():
@@ -1515,9 +1515,7 @@ def test_the_owners_depend_on_each_other_one_way() -> None:
     assert edges == expected
 
 
-# --------------------------------------------------------------------------- #
 # Every moved name a test patches through a facade is one the facade forwards.
-# --------------------------------------------------------------------------- #
 
 _SETTERS = frozenset({"setattr", "delattr"})
 _DYNAMIC = create_guard._DYNAMIC
@@ -1714,16 +1712,17 @@ def _facade_patches() -> tuple[tuple[str, int, str, str, str], ...]:
     repo = _SRC.parents[2]
     roots = [repo / "test", *sorted((repo / "src" / "kiro_crew").rglob("tests"))]
     patches: list[tuple[str, int, str, str, str]] = []
-    for root in roots:
-        for path in sorted(root.rglob("*.py")):
-            text = path.read_text(encoding="utf-8")
-            if not create_guard._worth_parsing(text):
-                continue
-            relative = path.relative_to(repo).as_posix()
-            patches.extend(
-                (relative, line, where, facade, name)
-                for line, where, facade, name in _monkeypatch_targets(ast.parse(text))
-            )
+    with source_corpus.untraced():
+        for root in roots:
+            for path in sorted(root.rglob("*.py")):
+                text = path.read_text(encoding="utf-8")
+                if not create_guard._worth_parsing(text):
+                    continue
+                relative = path.relative_to(repo).as_posix()
+                patches.extend(
+                    (relative, line, where, facade, name)
+                    for line, where, facade, name in _monkeypatch_targets(ast.parse(text))
+                )
     return tuple(patches)
 
 
@@ -1756,6 +1755,10 @@ _THIS_FILE = Path(__file__).resolve().relative_to(_SRC.parents[2]).as_posix()
 _UNRESOLVED_FACADE_PATCHES: dict[tuple[str, str], int] = {
     ("test/acp_launch_capture.py", "_capture_runtime_served"): 2,
     ("test/acp_launch_capture.py", "_stub_common"): 4,
+    # The floor's loops over its binding tables; naming ``kiro_crew.acp.client`` in
+    # ``_KIRO_CLI_DIR_BINDINGS`` brings the whole file into this scan.
+    ("test/conftest_floor_home.py", "_hide_the_operators_kiro_cli"): 1,
+    ("test/conftest_floor_home.py", "_isolate_shared_kiro_paths"): 1,
     ("test/test_acp_pod_home_remap.py", "_remap_calls"): 1,
     ("test/test_facade_mirror_guards.py", "patch_reach_failures"): 2,
     ("test/test_harness_parity.py", "test_is_kiro_cli_is_positive"): 2,
@@ -1808,18 +1811,10 @@ def test_the_launch_capture_patches_no_moved_name() -> None:
     assert names and names.isdisjoint(moved)
 
 
-#: Names a test patches through a facade that the facade AND an owner both bind, each
-#: importing its own: such a patch reaches only the facade's own code, which a mirrored
-#: facade's write also reaches in the owner modules that code moved to. Every entry is
-#: patched for code of the facade's own family -- the client's stderr drain and session
-#: init (``logger``), ``AcpClient.send_command`` (``redact_exfiltration_urls``), the
-#: runtime's response bound and descendant snapshot -- or for the launch the driver
-#: starts: each driver hands the launch tail its OWN sandbox wrap, scrub and scratch
-#: module (``_launch_tools``), so those patches reach the launch they drive, while a
-#: host's routing read-back wraps and scrubs with its adapter module's binding, which
-#: that host's tests patch there. ``launch`` on the runtime is the runtime's own call of
-#: the tail, which a test wraps to observe the runtime's steps. A new entry is a
-#: decision that the patch needs no forwarding.
+#: Names both a facade and an owner bind, patched only for the facade's own code: the
+#: client's ``logger``, ``redact_exfiltration_urls``, the runtime's response bound and
+#: snapshot, or the launch each driver starts (``_launch_tools``). A host's read-back uses
+#: its adapter's binding. A new entry is a decision that the patch needs no forwarding.
 _SHARED_BINDINGS_PATCHED: frozenset[tuple[str, str]] = frozenset(
     {
         ("kiro_crew.acp.client", "logger"),
@@ -1827,6 +1822,7 @@ _SHARED_BINDINGS_PATCHED: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.client", "scrub_agent_subprocess_env"),
         ("kiro_crew.acp.client", "wrap_argv"),
         ("kiro_crew.acp.client", "wrap_argv_async"),
+        ("kiro_crew.acp.runtime", "ACP_BACKEND_KAS"),
         ("kiro_crew.acp.runtime", "_RESPONSE_WRITE_BOUND_SECS"),
         ("kiro_crew.acp.runtime", "_get_child_pids"),
         ("kiro_crew.acp.runtime", "agent_scratch"),

@@ -20,6 +20,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 
 import type { PackMeta } from '../apps/mochi/src/shared/appearanceTypes'
+import { pressMouse } from './mousePress'
 
 /** One slot's art as the importer hands it back. */
 interface ImportedFile {
@@ -182,10 +183,10 @@ describe('PackEditor — create mode', () => {
     render(<PackEditor onSave={vi.fn()} onCancel={vi.fn()} />)
 
     expect(saveButton()).toBeDisabled()
-    expect(screen.getByText(/Missing: Idle, Walking, Thinking, Working, Error, Offline/)).toBeTruthy()
+    expect(screen.getByText(/Missing: Idle, Walking, Thinking, Working, Error, and Offline/)).toBeTruthy()
 
     await importInto('Idle', svgFile('idle'))
-    expect(screen.getByText(/Missing: Walking, Thinking, Working, Error, Offline/)).toBeTruthy()
+    expect(screen.getByText(/Missing: Walking, Thinking, Working, Error, and Offline/)).toBeTruthy()
     expect(saveButton()).toBeDisabled()
 
     for (const label of REQUIRED.slice(1)) copyInto(label, 'Idle')
@@ -360,10 +361,10 @@ describe('PackEditor — slot popover', () => {
     render(<PackEditor onSave={vi.fn()} onCancel={vi.fn()} />)
 
     const menu = openSlot('Offline')
-    fireEvent.mouseDown(menu)
+    pressMouse(menu)
     expect(screen.getByRole('menu')).toBeTruthy()
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
@@ -397,7 +398,7 @@ describe('PackEditor — slot popover', () => {
     fireEvent.keyDown(slot('Peeking'), { key: 'x' })
     expect(screen.getByRole('menu')).toBeTruthy()
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     fireEvent.keyDown(slot('Sleepy'), { key: ' ' })
     expect(screen.getByRole('menu').getAttribute('aria-label')).toBe('Sleepy')
   })
@@ -410,7 +411,7 @@ describe('PackEditor — slot popover', () => {
     fireEvent.keyDown(slot('Thinking'), { key: 'Enter' })
     expect(screen.getByRole('menu').getAttribute('aria-label')).toBe('Thinking')
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     fireEvent.keyDown(slot('Walking'), { key: ' ' })
     expect(screen.getByRole('menu').getAttribute('aria-label')).toBe('Walking')
   })
@@ -434,7 +435,7 @@ describe('PackEditor — slot popover', () => {
     expect(clear.style.background).toBe('var(--bg-input)')
     await user.hover(select)
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     // A copy-source item only exists on a slot that is not the source itself.
     const other = openSlot('Walking')
     const copy = within(other).getByRole('menuitem', { name: 'Idle' })
@@ -465,7 +466,7 @@ describe('PackEditor — slot popover', () => {
     // Centred on the anchor: 200 + 50 - 90.
     expect(menu.style.left).toBe('160px')
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     tall.mockReturnValue({
       top: window.innerHeight - 40, left: 200, width: 100, height: 40,
       right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}),
@@ -483,7 +484,7 @@ describe('PackEditor — slot popover', () => {
     // Centring would put it off the left edge, so it clamps to the 4px margin.
     expect(openSlot('Idle').style.left).toBe('4px')
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     spy.mockReturnValue({
       top: 10, left: window.innerWidth, width: 0, height: 20,
       right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}),

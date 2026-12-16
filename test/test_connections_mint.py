@@ -40,7 +40,9 @@ from dashboard_owner_helpers import as_owner
 
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import hooks, mcp_grant
-from kiro_crew.connections import mint
+from kiro_crew.acp.mcp_session_report import McpSessionReport
+from kiro_crew.acp.types import METHOD_MCP_SERVER_INITIALIZED, JsonRpcMessage
+from kiro_crew.connections import mint, registry, tool_test
 from kiro_crew.dashboard.handlers import connections
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -593,7 +595,13 @@ def test_the_handlers_package_does_not_import_the_mint_engine():
         "import sys; import kiro_crew.dashboard.handlers;"
         " print('MINT' if 'kiro_crew.connections.mint' in sys.modules else 'CLEAN')"
     )
-    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=180)
+    out = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=180,
+    )
     assert out.returncode == 0, out.stderr[-2000:]
     assert out.stdout.strip().endswith("CLEAN"), out.stdout
 
@@ -667,6 +675,7 @@ async def _client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     app = web.Application()
     app.router.add_post("/api/connections/mint", connections.api_connections_mint)
     app.router.add_get("/api/connections/mint", connections.api_connections_mint_state)
+    app.router.add_post("/api/connections/test", connections.api_connections_test)
     as_owner(app)
     client = TestClient(TestServer(app))
     await client.start_server()
@@ -756,12 +765,26 @@ async def test_a_mint_with_no_entry_left_fails_instead_of_reporting_granted(monk
     class _NoChallenge:
         def __init__(self, **kwargs):
             self._pid = 0
+            # The server started and asked for no sign-in, as kiro-cli reports it.
+            self.report = McpSessionReport()
+            self.report.record_frame(
+                JsonRpcMessage(
+                    method=METHOD_MCP_SERVER_INITIALIZED, params={"serverName": "notion"}
+                ),
+                owned=True,
+            )
 
         async def ensure_ready(self):
             return None
 
         def pop_pending_oauth_requests(self):
             return []
+
+        def mcp_session_report(self):
+            return self.report
+
+        async def wait_for_declared_mcp(self, timeout):
+            return ()
 
     async def _fake_dispose(holdings):
         return None
@@ -790,6 +813,69 @@ async def test_a_mint_with_no_entry_left_fails_instead_of_reporting_granted(monk
     await mint.start_oauth_mint("notion", "https://example.test/mcp")
     assert mint._mints["notion"]["state"] == "granted"
     mint._mints.pop("notion", None)
+
+
+@pytest.mark.asyncio
+async def test_a_preregistered_provider_that_asks_no_sign_in_is_not_granted(monkeypatch):
+    # Gmail needs an operator-registered OAuth client, so a server that reports
+    # ready without asking for a sign-in (it challenges only at its first tool
+    # call) has granted nothing: Connect must not end on a connected card.
+    from kiro_crew.connections import mint_kas
+
+    class _NoChallenge:
+        def __init__(self, **kwargs):
+            self._pid = 0
+            self.report = McpSessionReport()
+            self.report.record_frame(
+                JsonRpcMessage(
+                    method=METHOD_MCP_SERVER_INITIALIZED, params={"serverName": "gmail"}
+                ),
+                owned=True,
+            )
+
+        async def ensure_ready(self):
+            return None
+
+        def pop_pending_oauth_requests(self):
+            return []
+
+        def mcp_session_report(self):
+            return self.report
+
+        async def wait_for_declared_mcp(self, timeout):
+            return ()
+
+    async def _fake_dispose(holdings):
+        return None
+
+    assert registry.is_preregistered(registry.get_provider("gmail"))
+    monkeypatch.setattr(mint, "_dispose_mint", _fake_dispose)
+    monkeypatch.setattr(mcp_grant, "grant_presence", lambda url: False)
+    monkeypatch.setattr(mint, "_acp_client_factory", lambda: _NoChallenge)
+    monkeypatch.setattr(
+        mint, "_write_mint_agent_spec", lambda slug, pinned=None: ("agent", "/tmp/spec.json")
+    )
+    monkeypatch.setattr(mint, "_agent_spec_entry_missing", lambda slug: False)
+    monkeypatch.setattr(mint_kas, "kas_sign_in_entry", lambda slug, pinned=None: None)
+    logged: list[str] = []
+    monkeypatch.setattr(
+        mint,
+        "_log_mint_outcome",
+        lambda slug, outcome, detail: logged.append(f"{outcome} {detail}"),
+    )
+    url = "https://gmailmcp.googleapis.com/mcp/v1"
+    await mint.start_oauth_mint("gmail", url)
+    assert mint._mints["gmail"]["state"] == "failed"
+    assert mint._mints["gmail"]["reason"] == "mint_no_sign_in_request"
+    assert logged == ["error reason=mint_no_sign_in_request"]
+    mint._mints.pop("gmail", None)
+
+    # An owner-added server under the same name keeps the open-endpoint reading.
+    logged.clear()
+    await mint.start_oauth_mint("gmail", url, pinned={"url": url})
+    assert mint._mints["gmail"]["state"] == "granted"
+    assert logged == ["ok url_minted=False"]
+    mint._mints.pop("gmail", None)
 
 
 @pytest.mark.asyncio
@@ -867,10 +953,18 @@ def test_row_tokens_do_not_repeat_across_a_gateway_restart():
         "from kiro_crew.connections.mint import _new_mint_token as t; print(t())"
     )
     first = subprocess.run(
-        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+        [sys.executable, "-X", "utf8", "-c", probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
     ).stdout.strip()
     second = subprocess.run(
-        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+        [sys.executable, "-X", "utf8", "-c", probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
     ).stdout.strip()
 
     assert first and second and first != second
@@ -967,6 +1061,39 @@ async def test_post_refuses_anything_that_is_not_a_shipped_provider(
     try:
         resp = await client.post("/api/connections/mint", json={"slug": slug})
         # Registry membership bounds what a caller can make the gateway spawn.
+        assert resp.status == 400
+        assert (await resp.json())["code"] == "unknown_provider"
+        await asyncio.sleep(0)
+        assert spawned == []
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize("slug", ["figma", "sentry"])
+@pytest.mark.parametrize("route", ["/api/connections/mint", "/api/connections/test"])
+@pytest.mark.asyncio
+async def test_a_provider_the_gallery_hides_is_never_started(
+    monkeypatch: pytest.MonkeyPatch, route: str, slug: str
+):
+    # figma is vendor-blocked and sentry launch-gated: registry entries the gallery
+    # never shows, so a stale tab or a hand-built request must not start a sign-in
+    # or a Test session for either.
+    assert registry.get_provider(slug) is not None
+    assert slug not in {p["slug"] for p in registry.get_visible_providers()}
+    spawned: list[str] = []
+
+    async def _fake_start(slug_: str, url: str, token: str | None = None, prior=None) -> None:
+        spawned.append(slug_)
+
+    async def _fake_test(provider: dict[str, Any]) -> dict[str, Any]:
+        spawned.append(str(provider["slug"]))
+        return {}
+
+    monkeypatch.setattr(mint, "start_oauth_mint", _fake_start)
+    monkeypatch.setattr(tool_test, "test_connection_tools", _fake_test)
+    client = await _client(monkeypatch)
+    try:
+        resp = await client.post(route, json={"slug": slug})
         assert resp.status == 400
         assert (await resp.json())["code"] == "unknown_provider"
         await asyncio.sleep(0)

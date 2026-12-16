@@ -4,8 +4,8 @@ status: partial
 revision: v5
 author: kirocrew agent session, directed by zejiangg
 created: 2026-09-05
-last-audited: 2026-10-08
-audited-at: 9348a25a34
+last-audited: 2026-11-20
+audited-at: fc89562d69
 doc-pr: 8842
 implementation-prs: [8855, 9152, 9277, 12781, 12792, 16669, 17992]
 tracking-issues: [17977]
@@ -19,12 +19,14 @@ Status: partial. Phases 1, 2, 2.5, the 2.6 conductor swap, Phase 3 (the
 work-ledger wake gate, [#12781](https://github.com/kirodotdev/KiroCrew/pull/12781),
 including the one-call `watch: "work-ledger"` arm on `monitor_start` and
 `monitor_update`) and Phase 4 (the Crew board,
-[#12792](https://github.com/kirodotdev/KiroCrew/pull/12792)) are on main. Five tools
+[#12792](https://github.com/kirodotdev/KiroCrew/pull/12792)) are on main. Five ledger tools
 ship (`work_brief`, `work_report`, `work_ledger_read`, `work_ledger_record`,
-`work_ledger_rebuild`), with the worker/conductor agents, deprecated alias, doctor
+`work_ledger_rebuild`; `kirocrew-work` has since added `accept_eval`, #31849, and
+`work_ask_record`, #33805), with the worker/conductor agents, deprecated alias, doctor
 notice, and ledger cleanup command. Phase 3b (sibling visibility) and Phase 5
 (worker-to-worker communication) are proposed and not implemented: no `siblings`,
-`work_request`, `work_message` or `inbox` exists. Every
+`work_request`, `work_message` or `inbox` exists (the tools are dispatched in
+`src/kiro_crew/mcp_work.py`; checked at `fc89562d69`). Every
 historical code reference below was read at `c02cdd67c`. Material added in v4
 was read at `cc385211d8`, except where it describes one of the two open PRs it
 names, which was read at that PR's own head.
@@ -92,7 +94,7 @@ The same session that reads the record can be woken *by* it. Once progress is a 
 - A worker that stops writing and is not running wakes the conductor, so a crash is distinguishable from work in progress.
 - The record the user sees on the Crew page is the same record the conductor decides from.
 - A session can be a worker to its parent and a conductor to its own children, with the two roles kept in separate data.
-- One board, one mask per reader: a worker sees its own square whole and its siblings only as pointers, and no reader but the conductor sees a session key.
+- One board, one mask per reader: a worker sees its own square whole and its siblings only as pointers, and no reader but the conductor sees another session's key.
 - A worker can ask for a peer's help, and the conductor is the only party that can grant it — with a grant that is scoped, expiring, counted, and fully visible on the board afterwards.
 
 ## Non-goals
@@ -152,6 +154,8 @@ One per conductor session.
 | `depth` | int 0..2 | server | 0 for a root conductor; see §Two-level conductors |
 | `parent_item` | string or null | server | set when this conductor is itself a worker |
 | `created_at` | ISO 8601 | server | |
+| `goal_id` | 16 hex | server | minted with the board and by each `new_goal` (and by the next `goal` write on a header from before the field), so the rounds of one goal share it; the tracer keys a round's trace on it. Rides no crew-log entry: a rebuild keeps the cache's |
+| `round_started_at` | ISO 8601 | server | when the current round began: stamped with the board, and by a `goal` write that changes the round or starts a new goal. The tracer rolls a round's trace over by its age. Rides no crew-log entry: a rebuild keeps the cache's |
 
 There is deliberately **no item roster field**. The item list is derived by listing the items directory, which removes a writer and therefore a class of clobber. `list_work_items` in Issue Radar's `crew_store` already derives its list the same way.
 
@@ -170,6 +174,7 @@ One file per item.
 | `worker_session_key` | string or null | conductor | the binding; see §Binding lifecycle |
 | `round` | int | conductor | the round this item was dispatched in |
 | `fails` | int | conductor | acceptance attempts that came back `fail` |
+| `pending_wake_at` | ISO 8601 or null | conductor | on a `pending` verdict, when the patrol rechecks the acceptance; see [rfc-conductor-pending-recheck.md](rfc-conductor-pending-recheck.md) |
 | `status` | enum or null | **worker** | `progress`, `done`, `blocked`, `question` |
 | `summary` | string ≤ 500 | **worker** | the worker's own account of where it is |
 | `artifacts` | map string→string | **worker** | ≤ 16 keys, key ≤ 64, value ≤ 512 |
@@ -234,6 +239,7 @@ composes a payload. Four readers exist, and this table is the whole contract:
 | `decision` | full | own | **no** | full |
 | `verdict`, `state`, `fails`, `round` | full | own (`round` only) | **no** | full |
 | `worker_session_key` | full | **no** | **no** | **no** |
+| the reader's own session key | own (`conductor.slot_key`) | own (`session_key`) | **no** | n/a |
 | conductor `goal` | full | **no** | **no** | full |
 | `unread_inbox`, `inbox` bodies | full | own | **no** | full |
 | channel records | full | own pairs | own pairs | full |
@@ -250,10 +256,14 @@ with no conductor in between — which is the same objection that keeps `session
 away from workers, at one remove. Q7 records that this is a decision and not an
 oversight.
 
-**No reader but the conductor sees a session key.** `worker_session_key` is the
-capability the binding rests on. It is absent from `work_brief`, absent from the
+**No reader but the conductor sees another session's key.** `worker_session_key` is
+the capability the binding rests on. It is absent from `work_brief`, absent from the
 sibling digest, and absent from the Crew page payload, so no amount of reading the
-board yields something to impersonate with.
+board yields something to impersonate with. The one key a worker reads is its own:
+`work_brief`'s `session_key` names the session making the call, as the conductor's
+own `slot_key` does in its ledger read. That is safe because a caller's identity is
+the session its MCP process authenticates as, never an argument, so knowing your
+own key lets you act as nobody but yourself.
 
 **A worker never learns the goal.** A worker's definition of done is `title` plus
 `acceptance`. The conductor's `goal` is the thing being decomposed, and a worker that
@@ -354,8 +364,8 @@ byte, so the cache never holds a mutation the log never saw. The store's own
 validation still runs first on every accepted write; the entry is then appended
 with the COMMITTED values (an omitted `artifacts` clears the map, and the entry says
 so) and acknowledged: the route answers `200` only once the writer has appended the
-entry, and otherwise `503 crew_log_unrecorded`, carrying the committed `item_id` so
-a `create` is not repeated on retry. Before answering, the route undoes the unrecorded write from the snapshot it took
+entry, and otherwise `503 crew_log_unrecorded`, carrying the write's `item_id` unless
+the undo completed and so removed the item a `create` made, which makes that `create` safe to repeat. Before answering, the route undoes the unrecorded write from the snapshot it took
 of every file the write could touch (the conductor record, the item's record and
 event log, the worker's binding), and removes an item the write created -- an exact
 undo that needs no fold, so a board from before the projection is undone the same
@@ -461,13 +471,13 @@ files stay outside the fold; they are a follow-up, not part of the projection ch
 
 ### Tools
 
-Five tools ship, all mounted on one opt-in MCP server, `kirocrew-work`: `work_brief` and `work_report` for the worker, `work_ledger_read`, `work_ledger_record` and `work_ledger_rebuild` for the conductor (`WORKER_TOOLS` and `CONDUCTOR_TOOLS` in [`src/kiro_crew/mcp_work.py`](../../src/kiro_crew/mcp_work.py)). Which of them answer a given call depends on what the resolved caller is rather than on which spec mounted them; §Agent spec changes gives the dispatch table and argues for that placement. Four shipped in Phase 2, and `work_ledger_rebuild` came with the crew-log projection. `work_request` and `work_message` are Phase 5: proposed, not implemented.
+Five tools ship, all mounted on one opt-in MCP server, `kirocrew-work`: `work_brief` and `work_report` for the worker, `work_ledger_read`, `work_ledger_record` and `work_ledger_rebuild` for the conductor (`WORKER_TOOLS` and `CONDUCTOR_TOOLS` in [`src/kiro_crew/mcp_work.py`](../../src/kiro_crew/mcp_work.py)). Which of them answer a given call depends on what the resolved caller is rather than on which spec mounted them; §Agent spec changes gives the dispatch table and argues for that placement. Four shipped in Phase 2, and `work_ledger_rebuild` came with the crew-log projection. The server has since gained two more: `work_ask_record` in `CONDUCTOR_TOOLS` ([#33805](https://github.com/kirodotdev/KiroCrew/pull/33805)) and the `accept_eval` check in `CHECK_TOOLS` ([#31849](https://github.com/kirodotdev/KiroCrew/pull/31849)). `work_request` and `work_message` are Phase 5: proposed, not implemented.
 
 #### `work_brief` — worker reads its own item
 
 Caller: worker. Input schema: `{}`. No arguments, following `session_ledger_read` and `issue_radar_crew_read`.
 
-**As implemented (Phase 2, [#9152](https://github.com/kirodotdev/KiroCrew/pull/9152)):** returns the item's `item_id`, `title`, `acceptance`, `round`, the conductor's latest `decision`, and the worker's own last `status`/`summary` — `read_work_brief` in [`src/kiro_crew/work_ledger_writes.py`](../../src/kiro_crew/work_ledger_writes.py) composes exactly those seven keys, and the route re-checks channel-mirror containment *after* its thread hop, because a brief carries a private dispatch's acceptance bar.
+**As implemented (Phase 2, [#9152](https://github.com/kirodotdev/KiroCrew/pull/9152)):** returns the item's `item_id`, `title`, `acceptance`, `round`, the conductor's latest `decision`, and the worker's own last `status`/`summary` — `read_work_brief` in [`src/kiro_crew/work_ledger_writes.py`](../../src/kiro_crew/work_ledger_writes.py) composes exactly those seven keys; the route adds `session_key`, the caller's own key (§Visibility model), and re-checks channel-mirror containment *after* its thread hop, because a brief carries a private dispatch's acceptance bar.
 
 **Phase 3b adds `siblings`**, a list over the same conductor's other **open** items:
 
@@ -580,7 +590,7 @@ Caller: conductor. One `action` selects the operation, because the field sets ar
 | `create` | `title`, `acceptance` | mints `item_id`, appends a `create` event |
 | `bind` | `item_id`, `worker_session_key` | writes the binding file, appends `bind` |
 | `decide` | `item_id`, `decision`, optional `round` | appends `decision` |
-| `verdict` | `item_id`, `verdict`, optional `fails` | appends `verdict` |
+| `verdict` | `item_id`, `verdict`, optional `fails`, and on `pending` optional `pending_wake_at` | appends `verdict` |
 | `close` | `item_id`, `state`, optional `decision` | stamps `closed_at`, appends `close` |
 | `goal` | `goal`, `round`, optional `item_cap` (advisory total, 1..256, default 20), `concurrency_cap` (open items at once, 1..32, default 6; a `create` past it is refused `goal_concurrency_cap_reached`), `new_goal` | conductor record only |
 | `channel` | `item_a`, `item_b`, optional `ttl_secs` (≤ 86400), optional `max_messages` (≤ 50) | writes `channels/<pair-id>.json`, appends `channel_open` to **both** items |
@@ -713,9 +723,16 @@ conversation it deliberately delegated; it still advances the fingerprint, so it
 the conductor on its next real wake and cannot hide. `channel_open` and `channel_close`
 are the conductor's own writes, and a gate that wakes on its owner's writes never sleeps.
 
+One conductor write schedules a wake without being one: a `pending` verdict that names
+a `pending_wake_at`. The verdict itself wakes nobody; once that time has come, while the
+item is still `done` and `pending`, the probe raises one wake for it, keyed on the time
+so a re-read never repeats it ([rfc-conductor-pending-recheck.md](rfc-conductor-pending-recheck.md)).
+
 ### Verification stays the conductor's job
 
 A worker's `done` is a claim. The conductor's rule is unchanged from the skill: run `accept_eval.py` over the `accept_batch` and act on its verdict. `work_report` cannot write `verdict`, so a worker cannot mark itself accepted; the strongest thing it can do is assert `status: done`, which is the trigger for verification rather than a substitute for it.
+
+The `accept_eval` tool applies that rule without a copied document: called with no arguments it takes the `accept_batch` entries of the caller's own open items whose status is `done` (`work_verify.select_done`), less any whose `done` the caller already ruled `fail` (that hands the item back to its worker until its next `done`), and evaluates those, returning beside each answer what a read of that item shows (`work_verify.row_facts`: the worker's `summary` and claimed `pr` under `reported`, `fails`, the worker's session key, and `pending_overdue` with the conductor's `decision` and the stored `acceptance` when that flag is set; a bar that is not concrete comes back with its stored `acceptance`). That reply is fitted to the read budget: over it, the stored bars and then the other row facts are left out and the reply says so, and if it is still over, the last results are named under `omitted` for a call of their own. It still writes nothing. The conductor settles a pass with one `work_ledger_record` call, a `close` that carries the `verdict`; the tool sends the `verdict` write and then the `close` write, so the item keeps both events.
 
 When the conductor needs detail the summary does not carry, it uses `session_send` to ask and `session_read_message` to read the answer, exactly as today, and that path keeps its human approval prompt. The ledger removes the polling, not the conversation.
 
@@ -1219,7 +1236,7 @@ recording each dispatched item while keeping their own skills' stores as detail.
 
 ## Open questions
 
-**Q1. Should `session_create` create and bind the item in one call?** The two-step create-then-bind sequence has a window in which a bound-in-intent worker is running unbound. Fusing them into `session_create(work_item=...)` closes it exactly, at the cost of coupling session control to the work ledger — a dependency that has to be justified against the current clean separation. Blocks nothing; Phase 2 ships the two-step form either way.
+**Q1. Should `session_create` create and bind the item in one call?** The two-step create-then-bind sequence has a window in which a bound-in-intent worker is running unbound. Fusing them into `session_create(work_item=...)` closes it exactly, at the cost of coupling session control to the work ledger — a dependency that has to be justified against the current clean separation. Blocks nothing; Phase 2 ships the two-step form either way. [rfc-work-dispatch.md](rfc-work-dispatch.md) proposes the answer: a separate, approval-gated `work_dispatch` tool on `kirocrew-dashboard` that runs the existing routes in order, leaving `session_create` and `kirocrew-work` unchanged.
 
 **Q2 — closed in v3. The ledger gate wins.** A conductor arms the ledger gate and never the pull-request gate: a worker reports the pull request it produced, so the ledger observes a superset of what the PR gate would, one report later. A composite probe was the alternative and is rejected as unnecessary complexity for a case that resolves by policy. A conductor that needs the PR gate directly is a conductor doing a worker's job.
 
@@ -1227,7 +1244,7 @@ recording each dispatched item while keeping their own skills' stores as detail.
 
 **Q4. A `question` report costs a human click.** Answering means `session_send`, which prompts for approval by design. So a conductor cannot answer a worker's question unattended, which caps how autonomous a `question`-heavy goal can be. Either that is the correct safety boundary, or `question` needs a narrow structured answer channel — which would be this RFC's shape inverted, and should be argued separately.
 
-**Q5. Is `depth` 2 the right cap?** Two levels is a guess informed by session multiplication and summary fidelity, not by measurement. A conductor of conductors has not been run, so the number should be re-examined once one has.
+**Q5. Is `depth` 2 the right cap?** Two levels is a guess informed by session multiplication and summary fidelity, not by measurement. A conductor of conductors has not been run, so the number should be re-examined once one has. The cap is now operator-configurable (`work_ledger.max_depth`, 2 to 10, default 2). The default stays 2 until a run with a conductor of conductors shows that three levels keep summaries trustworthy at an acceptable session count.
 
 **Q6 — closed in Phase 1. Consecutive `progress` reports coalesce.** `_coalesce_progress` in `work_ledger_store.py` keeps only the newest of a run of `progress` events on an item, following the rule Issue Radar applies to consecutive sweeps. A rate limit was the alternative and is not needed: coalescing bounds the history cost without refusing a write, so a chatty worker loses nothing it said that still mattered. The rule deliberately does not extend to `message` — see §Security considerations.
 

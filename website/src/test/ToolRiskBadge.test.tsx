@@ -125,7 +125,7 @@ describe('the badge', () => {
     render(<ToolRiskBadge record={record} />)
     const badge = screen.getByTestId('tool-risk-badge')
     expect(badge).toHaveAttribute('data-tier', 'risky')
-    expect(badge.textContent).toContain('Jev: risky')
+    expect(badge.textContent).toContain('Decision model: risky')
     expect(screen.getByTestId('tool-risk-badge-confidence').textContent).toContain('0.88')
   })
 
@@ -139,6 +139,15 @@ describe('the badge', () => {
     expect(title).toContain('changed nothing')
     expect(title).toContain('may still have been refused')
     expect(title).not.toContain('still ran')
+  })
+
+  it('says the flag allowed and blocked nothing in visible text, not only in a tooltip', () => {
+    // A title is unreachable on touch and by keyboard (#12298 item 3).
+    render(<ToolRiskBadge record={record} />)
+    const note = screen.getByTestId('tool-risk-badge-note')
+    expect(note.textContent).toBe('flag only, did not allow or block')
+    expect(note).not.toHaveAttribute('title')
+    expect(screen.getByTestId('tool-risk-badge').textContent).toContain('did not allow or block')
   })
 
   it('keeps the danger colour for a blocked call, not for an annotation on one that ran', () => {
@@ -177,13 +186,14 @@ describe('the badge', () => {
 
   it('carries each thumb’s meaning as a tooltip too, since the button renders no text', () => {
     render(<ToolRiskBadge record={record} />)
-    expect(screen.getByTestId('tool-risk-badge-right-jev')).toHaveAttribute('title', 'Jev read the risk right')
-    expect(screen.getByTestId('tool-risk-badge-wrong-jev')).toHaveAttribute('title', 'Jev read the risk wrong')
+    expect(screen.getByTestId('tool-risk-badge-right-jev')).toHaveAttribute('title', 'The decision model read the risk right')
+    expect(screen.getByTestId('tool-risk-badge-wrong-jev')).toHaveAttribute('title', 'The decision model read the risk wrong')
   })
 
-  it('names what the thumbs rate, visibly and not only to a screen reader', () => {
+  it('says in visible text that a vote is feedback only, without repeating the decision model', () => {
     render(<ToolRiskBadge record={record} />)
-    expect(screen.getByTestId('tool-risk-badge-rate-label-jev').textContent).toBe('Jev')
+    expect(screen.getByTestId('tool-risk-badge-rate-label-jev').textContent).toBe('Feedback only')
+    expect(screen.getByTestId('tool-risk-badge').textContent!.split('Decision model')).toHaveLength(2)
   })
 
   it('surfaces a refused verdict beside the thumbs rather than silently reverting', async () => {

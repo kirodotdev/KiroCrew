@@ -29,6 +29,7 @@ import {
   ContextMenu as MochiContextMenu,
   type ContextMenuEntry as MochiContextMenuEntry,
 } from '../apps/mochi/src/renderer/ContextMenu'
+import { pressMouse } from './mousePress'
 
 /*
  * The mochi copy reaches the main process through `api` (its ONE seam, see
@@ -92,7 +93,7 @@ describe('overlay context menu — click-outside dismissal', () => {
     // overlay's pointer-events:none body would swallow the event before any handler.
     expect(backdrop!.style.pointerEvents).toBe('auto')
     expect(backdrop!.style.background).toBe('transparent')
-    fireEvent.mouseDown(backdrop!)
+    pressMouse(backdrop!)
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
@@ -271,9 +272,10 @@ describe('mochi context menu — role="menu" keyboard contract', () => {
       renderMochiMenu({ onClose })
       // Same 50ms guard as the crew-companion copy: the closing listeners are
       // attached one tick late so the click that OPENED the menu cannot
-      // immediately dismiss it. Step past it before dispatching.
+      // immediately dismiss it. Step past it before dispatching. Escape itself
+      // answers on the Escape stack's document listener (#25202).
       vi.advanceTimersByTime(60)
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
       expect(onClose).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
@@ -376,8 +378,10 @@ describe('mochi context menu — focus returns to the opener on close (#6267 rev
       // Same 50ms guard as everywhere else in this file: the closing listeners
       // are attached one tick late so the click that OPENED the menu cannot
       // dismiss it. Inside `act` because advancing timers runs React effects.
+      // Escape answers on the Escape stack's document listener (#25202), so
+      // the press starts on the focused row, as a real one does.
       act(() => { vi.advanceTimersByTime(60) })
-      fireEvent.keyDown(window, { key: 'Escape' })
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
       // The host really unmounted it — this is the condition the mocked-onClose
       // tests above never reproduce.
       expect(menuRows(container)).toHaveLength(0)
@@ -460,7 +464,7 @@ describe('mochi context menu — focus returns to the opener on close (#6267 rev
       act(() => { vi.advanceTimersByTime(60) })
       // A real click on another control focuses it and then dismisses the menu.
       elsewhere.focus()
-      fireEvent.mouseDown(document.body)
+      pressMouse(document.body)
       expect(menuRows(utils.container)).toHaveLength(0)
       expect(elsewhere).toHaveFocus()
       expect(opener).not.toHaveFocus()
@@ -717,7 +721,7 @@ describe('crew-companion context menu — focus returns to the opener on close (
       act(() => { vi.advanceTimersByTime(60) })
       // A real click on another control focuses it and then dismisses the menu.
       elsewhere.focus()
-      fireEvent.mouseDown(document.body)
+      pressMouse(document.body)
       expect(menuRows(utils.container)).toHaveLength(0)
       expect(elsewhere).toHaveFocus()
       expect(opener).not.toHaveFocus()

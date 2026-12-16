@@ -128,6 +128,25 @@ class TestLinkCommand:
         assert sess.batched_writes and all(sess.batched_writes)
         assert sess.batch_depth == 0
 
+    def test_link_and_unlink_write_the_session_map_off_the_loop(self) -> None:
+        # On the loop ``replace_with_retry`` skips its rename retry, so a
+        # short Windows hold on session_map.json fails the batched write and the
+        # change is lost on disk. Both commands write from a worker thread.
+        d, _cli, sess = _dispatcher({7})
+        wrote_on: list[tuple[str, int]] = []
+        original_opt_out = sess.set_mirror_opt_out
+
+        def _recording(key: str, value: bool) -> None:
+            wrote_on.append(("link" if not value else "unlink", threading.get_ident()))
+            original_opt_out(key, value)
+
+        sess.set_mirror_opt_out = _recording  # type: ignore[method-assign]
+        asyncio.run(d._handle_link(("direct", "7"), 7))
+        asyncio.run(d._handle_unlink(("direct", "7"), 7))
+        loop_thread = threading.get_ident()
+        assert [cmd for cmd, _ in wrote_on] == ["link", "unlink"]
+        assert all(ident != loop_thread for _, ident in wrote_on)
+
     def test_unlink_leaves_other_locations_alone(self) -> None:
         # Exact-match sweep: a mirror into a DIFFERENT chat survives, and the
         # reply stays truthful when nothing points at this conversation.
@@ -304,6 +323,35 @@ class TestAutomaticOriginMirror:
         monkeypatch.setattr(sess, "allocation_predecessor", None)
         self._turn(d)
         assert opened[-1] == ("acp-gen-2", "")
+
+    def test_a_cold_start_with_no_capture_cites_the_slots_newest_store(self, monkeypatch) -> None:
+        """The Telegram twin of the Discord restart pin: with no live session before
+        the claim and nothing captured, the slot's newest store on disk is cited, and
+        the determination reaches ``on_session_opened`` with it."""
+        from kiro_crew.crew_log import emit as crew_log_emit
+        from kiro_crew.history import transcript_stem
+
+        opened: list[tuple[str, str, Any]] = []
+        monkeypatch.setattr(
+            crew_log_emit,
+            "on_session_opened",
+            lambda session_id, **kw: opened.append(
+                (session_id, kw.get("previous_sid", ""), kw.get("previous_undecided"))
+            ),
+        )
+        slots: list[str] = []
+        monkeypatch.setattr(crew_log_emit, "enabled", lambda: True)
+        monkeypatch.setattr(
+            crew_log_emit,
+            "slot_previous_store",
+            lambda slot: slots.append(slot) or ("acp-gen-1", True, True),
+        )
+        monkeypatch.setattr(FakeProvider, "session_id", "acp-gen-2", raising=False)
+        d, _cli, sess = _dispatcher({7})
+        sess.has_session = lambda key: False
+        self._turn(d)
+        assert opened == [("acp-gen-2", "acp-gen-1", False)]
+        assert slots == [transcript_stem(d._session_key(("direct", "7")))]
 
     def test_the_opener_states_the_workspace_off_the_conversations_dashboard_slot(
         self, monkeypatch

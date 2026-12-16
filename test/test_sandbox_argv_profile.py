@@ -11,6 +11,7 @@ import asyncio
 import errno
 import os
 import stat
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -20,6 +21,7 @@ import pytest
 import sandbox_argv_helpers
 
 import kiro_crew.sandbox as sandbox_mod
+from kiro_crew.instances import run_marker
 from kiro_crew.sandbox import (
     _CC_FILES,
     _STRICT_DIRS,
@@ -27,6 +29,7 @@ from kiro_crew.sandbox import (
     detect_backend,
     wrap_argv,
 )
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # Several tests of this suite spawn real child interpreters (subprocess.run([sys.executable,
 # ...])); every part of it pins itself to the same dedicated xdist worker so concurrent
@@ -43,6 +46,40 @@ pytestmark = [
 
 # The shared fixtures, bound here by name so pytest registers them for this module.
 clean_backend = sandbox_argv_helpers.clean_backend
+
+
+def _require_live_sandbox_exec() -> None:
+    """Skip unless the real ``sandbox-exec`` can apply a profile here.
+
+    On a GitHub macOS runner a missing or refused sandbox-exec fails the test, so a green
+    shard means the kernel ran it and not that it was skipped.
+    """
+    if sys.platform != "darwin":
+        pytest.skip("needs macOS sandbox-exec")
+    on_ci = os.environ.get("GITHUB_ACTIONS") == "true"
+    if not os.path.exists("/usr/bin/sandbox-exec"):
+        if on_ci:
+            pytest.fail("the macOS runner has no /usr/bin/sandbox-exec")
+        pytest.skip("needs macOS sandbox-exec")
+    probe = subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
+        capture_output=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        if on_ci:
+            pytest.fail(f"sandbox-exec cannot apply a profile on the runner: {probe.stderr!r}")
+        pytest.skip("already inside a sandbox: sandbox_apply is refused")
+
+
+def _run_sandboxed(profile: str, *cmd: str) -> subprocess.CompletedProcess[bytes]:
+    """Run *cmd* under *profile* with the real ``sandbox-exec``."""
+    return subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", profile, *cmd],
+        capture_output=True,
+        check=False,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 class TestDetectBackend:
@@ -69,16 +106,14 @@ class TestDetectBackend:
 
     @patch("kiro_crew.sandbox._probe_unshare", return_value=True)
     def test_caches_result(self, mock_ns):
-        detect_backend(config_mode="auto")
-        detect_backend(config_mode="auto")
-        # Only probed once due to caching
+        assert detect_backend(config_mode="auto") == "namespace"
+        assert detect_backend(config_mode="auto") == "namespace"
         assert mock_ns.call_count == 1
 
     @patch("kiro_crew.sandbox._probe_unshare", return_value=True)
     def test_invalidates_on_mode_change(self, mock_ns):
-        detect_backend(config_mode="auto")
-        detect_backend(config_mode="off")
-        # Second call with different mode should re-evaluate
+        assert detect_backend(config_mode="auto") == "namespace"
+        assert detect_backend(config_mode="off") == "none"
         assert mock_ns.call_count == 1  # off doesn't probe
 
 
@@ -112,6 +147,8 @@ class TestWrapArgv:
         mock_ns_argv.assert_called_once_with(
             ["kiro-cli"], "strict", strip_python_env=False, forward_ssh_auth_sock=False
         )
+        assert result == mock_ns_argv.return_value
+        assert cleanup == "/tmp/launcher.py"
 
     @patch("kiro_crew.sandbox.detect_backend", return_value="sandbox-exec")
     @patch("kiro_crew.sandbox.sandbox_exec_argv")
@@ -121,6 +158,7 @@ class TestWrapArgv:
         mock_sb_argv.assert_called_once_with(
             ["kiro-cli"], "strict", strip_python_env=False, forward_ssh_auth_sock=False
         )
+        assert (result, cleanup) == mock_sb_argv.return_value
 
     @patch("kiro_crew.sandbox.detect_backend")
     def test_inside_sandbox_passes_through(self, mock_detect, monkeypatch):
@@ -130,6 +168,11 @@ class TestWrapArgv:
         # Deny-by-default: the passthrough is gated SOLELY on the explicit
         # KIROCREW_SANDBOX_ACTIVE marker (not the dual-purpose KIROCREW_HOST_PID).
         monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
+        # The outer tier is unknown here, as from a launcher that exports none, so no
+        # tier downgrade can be proven and the argv passes through unchanged. A host
+        # value (a sandboxed dev shell exports `standard`) would make a `strict`
+        # request a downgrade, which wraps the argv in the stricter env scrub.
+        monkeypatch.delenv("KIROCREW_SANDBOX_LEVEL", raising=False)
         # Fix the macOS kernel cross-check explicitly: "unanswerable" (None) is the
         # platform-neutral input, so this assertion holds on a sandboxed dev
         # machine and an unsandboxed CI runner alike.
@@ -155,6 +198,8 @@ class TestWrapArgv:
         # spawn outage (every in-sandbox MCP spawn bricked). The spawn is
         # confined by the outer namespace regardless, so we log and proceed.
         monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
+        # Unknown outer tier, so no downgrade wrap: see test_inside_sandbox_passes_through.
+        monkeypatch.delenv("KIROCREW_SANDBOX_LEVEL", raising=False)
         monkeypatch.setattr(sandbox_mod, "_macos_sandbox_state", lambda: None)
         argv = ["kiro-cli", "acp"]
         with patch("kiro_crew.sel.sel", side_effect=OSError("SEL transport down")):
@@ -174,6 +219,8 @@ class TestWrapArgv:
             result, cleanup = wrap_argv(["kiro-cli"], mode="strict")
         # Falls through to normal backend detection rather than passing through.
         mock_detect.assert_called_once()
+        assert mock_detect.call_args.kwargs == {"config_mode": "strict"}
+        assert (result, cleanup) == (["kiro-cli"], None)
 
     @patch("kiro_crew.sandbox.detect_backend", return_value="none")
     def test_outside_sandbox_does_not_pass_through(self, mock_detect, monkeypatch):
@@ -184,6 +231,8 @@ class TestWrapArgv:
         with patch("kiro_crew.sandbox._allow_unsandboxed_exec", return_value=True):
             result, cleanup = wrap_argv(["kiro-cli"], mode="strict")
         mock_detect.assert_called_once()
+        assert mock_detect.call_args.kwargs == {"config_mode": "strict"}
+        assert (result, cleanup) == (["kiro-cli"], None)
 
 
 class TestBuildSeatbeltProfile:
@@ -194,6 +243,136 @@ class TestBuildSeatbeltProfile:
         home = str(Path.home())
         for d in _STRICT_DIRS:
             assert os.path.join(home, d) in profile
+
+    @pytest.mark.parametrize("level", ["standard", "cc", "strict"])
+    def test_the_folder_above_a_masked_tree_cannot_be_renamed(self, level, monkeypatch, tmp_path):
+        """``~/.config``, the folder above the masked ``gcloud`` tree, takes a write guard."""
+        home = tmp_path / "home"
+        (home / ".config").mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile(level)
+
+        assert f'(deny file-write* (literal "{home / ".config"}"))' in profile
+
+    def test_a_missing_parent_is_not_guarded(self, monkeypatch, tmp_path):
+        """A parent that does not exist yet stays creatable by the child."""
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile("standard")
+
+        assert f'(deny file-write* (literal "{home / ".config"}"))' not in profile
+
+    def test_a_lifted_tree_leaves_its_parent_renameable(self, monkeypatch, tmp_path):
+        """A tree the spawn lifts has no read deny, so its parent takes no rename guard."""
+        home = tmp_path / "home"
+        (home / ".config" / "gcloud").mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile(
+            "standard", extra_visible_dirs=(str(home / ".config" / "gcloud"),)
+        )
+
+        assert f'(deny file-read* (subpath "{home / ".config" / "gcloud"}"))' not in profile
+        assert f'(deny file-write* (literal "{home / ".config"}"))' not in profile
+
+    def test_a_hidden_sibling_keeps_the_shared_parent_guarded(self, monkeypatch, tmp_path):
+        """``~/.config`` stays guarded while ``gh`` beside a lifted ``gcloud`` is hidden."""
+        home = tmp_path / "home"
+        (home / ".config" / "gcloud").mkdir(parents=True)
+        (home / ".config" / "gh").mkdir()
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile(
+            "strict", extra_visible_dirs=(str(home / ".config" / "gcloud"),)
+        )
+
+        assert f'(deny file-read* (subpath "{home / ".config" / "gcloud"}"))' not in profile
+        assert f'(deny file-read* (subpath "{home / ".config" / "gh"}"))' in profile
+        assert f'(deny file-write* (literal "{home / ".config"}"))' in profile
+
+    @pytest.mark.parametrize("guarded", [True, False], ids=["with_deny_rule", "without_deny_rule"])
+    def test_the_kernel_refuses_to_rename_the_folder_above_a_masked_tree(
+        self, guarded, monkeypatch, tmp_path
+    ):
+        """Run the rendered profile under the real ``sandbox-exec`` (macOS only).
+
+        With the product's profile, ``mv ~/.config ~/.config2`` fails and leaves the folder
+        in place, while creating and writing inside ``~/.config`` still works. The
+        ``without_deny_rule`` case drops the one ``deny file-write*`` rule this change adds
+        and shows the rename then succeeds, so the first case does not pass by accident.
+        Only a temporary HOME is used.
+        """
+        _require_live_sandbox_exec()
+        # Seatbelt matches the resolved path, and macOS temp dirs sit behind a symlink.
+        home = (tmp_path / "home").resolve()
+        creds = home / ".config" / "gcloud" / "creds"
+        creds.parent.mkdir(parents=True)
+        creds.write_text("secret")
+        monkeypatch.setenv("HOME", str(home))
+        rule = f'(deny file-write* (literal "{home / ".config"}"))'
+
+        profile = _build_seatbelt_profile("standard")
+        assert rule in profile
+        if not guarded:
+            profile = profile.replace(rule, "")
+            assert rule not in profile
+
+        def run(*cmd: str) -> subprocess.CompletedProcess[bytes]:
+            return _run_sandboxed(profile, *cmd)
+
+        moved = run("/bin/mv", str(home / ".config"), str(home / ".config2"))
+        if guarded:
+            assert moved.returncode != 0, moved.stderr
+            assert creds.read_text() == "secret"
+            assert not (home / ".config2").exists()
+        else:
+            assert moved.returncode == 0, moved.stderr
+            assert (home / ".config2" / "gcloud" / "creds").exists()
+            (home / ".config2").rename(home / ".config")
+        made = run("/bin/mkdir", str(home / ".config" / "x"))
+        assert made.returncode == 0, made.stderr
+        wrote = run("/bin/sh", "-c", f": > '{home / '.config' / 'x' / 'f'}'")
+        assert wrote.returncode == 0, wrote.stderr
+        assert (home / ".config" / "x" / "f").exists()
+
+    @pytest.mark.parametrize("level", ["standard", "cc", "strict"])
+    def test_the_kernel_keeps_the_default_home_vault_unwritable(self, level, monkeypatch, tmp_path):
+        """Run the rendered profile under the real ``sandbox-exec`` (macOS only).
+
+        At both ``$HOME`` spellings of the data home, overwriting a vault file, creating
+        one and moving one out of ``.vault`` all fail and leave the vault as it was, while
+        a file beside ``.vault`` stays writable. Only a temporary HOME is used.
+        """
+        _require_live_sandbox_exec()
+        # Seatbelt matches the resolved path, and macOS temp dirs sit behind a symlink.
+        home = (tmp_path / "home").resolve()
+        vaults = [home / ".kiro" / "crew" / ".vault", home / ".kirocrew" / ".vault"]
+        for vault in vaults:
+            vault.mkdir(parents=True)
+            (vault / "secrets.enc").write_text("stored")
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile(level)
+
+        for index, vault in enumerate(vaults):
+            stored = vault / "secrets.enc"
+            moved_to = home / f"moved-{index}"
+            wrote = _run_sandboxed(profile, "/bin/sh", "-c", f"echo x > '{stored}'")
+            made = _run_sandboxed(profile, "/usr/bin/touch", str(vault / "planted"))
+            moved = _run_sandboxed(profile, "/bin/mv", str(stored), str(moved_to))
+            assert wrote.returncode != 0, wrote.stderr
+            assert made.returncode != 0, made.stderr
+            assert moved.returncode != 0, moved.stderr
+            assert stored.read_text() == "stored"
+            assert not (vault / "planted").exists()
+            assert not moved_to.exists()
+        beside = home / ".kiro" / "crew" / "notes.txt"
+        wrote = _run_sandboxed(profile, "/bin/sh", "-c", f": > '{beside}'")
+        assert wrote.returncode == 0, wrote.stderr
+        assert beside.exists()
 
     def test_strict_denies_ssh_write(self):
         profile = _build_seatbelt_profile("strict")
@@ -221,6 +400,19 @@ class TestBuildSeatbeltProfile:
         assert f'(deny file-read* (subpath "{relocated}"))' in profile
         assert f'(deny file-write* (subpath "{relocated}"))' in profile
         assert f'(deny file-link (subpath "{relocated}"))' in profile
+
+    def test_a_relocated_home_profile_denies_writes_to_the_default_run_dir(
+        self, monkeypatch, tmp_path
+    ):
+        custom_home = tmp_path / "custom-home"
+        custom_home.mkdir()
+        default_run = tmp_path / "user" / ".kiro" / "crew" / "run"
+        monkeypatch.setattr(sandbox_mod, "config_dir", lambda: custom_home)
+        monkeypatch.setattr(run_marker, "_DEFAULT_RUN_DIR", default_run)
+
+        profile = _build_seatbelt_profile("standard")
+
+        assert f'(deny file-write* (subpath "{default_run}"))' in profile
 
     def test_voice_runtime_denies_lexical_and_canonical_paths_and_parent_renames(
         self, monkeypatch, tmp_path
@@ -857,11 +1049,14 @@ class TestBuildSeatbeltProfile:
         # Standard mode doesn't hide .aws
         assert f'(subpath "{home}/.aws")' not in profile
 
-    def test_cc_mode_skips_aws_on_macos(self):
+    def test_cc_mode_hides_aws_except_config_on_macos(self):
         profile = _build_seatbelt_profile("cc")
-        home = str(Path.home())
-        # CC mode on macOS doesn't hide .aws (credential_process needs it)
-        assert f'(subpath "{home}/.aws")' not in profile
+        aws = os.path.join(str(Path.home()), ".aws")
+        # CC hides .aws and re-exposes only config, so credential_process resolves
+        assert (
+            f'(deny file-read* (require-all (subpath "{aws}")'
+            f' (require-not (literal "{aws}/config"))))'
+        ) in profile.splitlines()
 
     def test_cc_mode_denies_individual_files(self):
         profile = _build_seatbelt_profile("cc")
@@ -869,12 +1064,12 @@ class TestBuildSeatbeltProfile:
         for f in _CC_FILES:
             assert os.path.join(home, f) in profile
 
-    def test_cc_mode_skips_aws_dir(self):
-        """CC mode does NOT deny .aws as a directory (credential_process needs it)."""
+    def test_cc_mode_denies_aws_hardlinks_and_no_whole_dir_read(self):
+        """CC denies hardlinking out of .aws; the read deny carries the config exception."""
         profile = _build_seatbelt_profile("cc")
-        home = str(Path.home())
-        # .aws should not appear as a subpath deny
-        assert f'(subpath "{home}/.aws")' not in profile
+        aws = os.path.join(str(Path.home()), ".aws")
+        assert f'(deny file-link (subpath "{aws}"))' in profile.splitlines()
+        assert f'(deny file-read* (subpath "{aws}"))' not in profile
 
     # ── hardlink bypass ──
     def test_strict_denies_hardlink_creation_to_dirs(self):

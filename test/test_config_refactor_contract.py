@@ -164,7 +164,8 @@ _WHATSAPP_GROUP_COOLDOWN_DEFAULT _WHATSAPP_GROUP_MODES _WORKSPACE_DIR_NAME
 _YOLO_DURATION_DEFAULT _YOLO_DURATION_SECS _actual_type_name _adopt_in_memory
 _apply_document_migrations _apply_field_default _archive_retention_days _build_agent_config
 _build_computer_use_config _build_cron_history_config _build_dashboard_config
-_build_discord_config _build_feishu_config _build_imessage_config _build_instances_config
+_build_discord_config _build_feishu_config _build_heartbeat_config _build_imessage_config
+_build_instances_config
 _build_knowledge_config _build_mcp_config _build_mcp_gateway_config _build_memory_config
 _build_messaging_config _build_monitoring_config
 _build_publish_config _build_session_config _build_session_summary_config _build_skills_config
@@ -199,7 +200,7 @@ coerce_runtime_ceiling computer_use_state_path config_dir config_local_path conf
 config_path consume_managed_service_launch_environment contextlib copy credential_redaction_path
 data_home dataclass datetime decisions_consent_path default_overlay_dir default_project_dir
 default_socket_path degraded_config_files denied_commands_path drift_summary drop_drifted_keys
-ensure_data_home env_path field file_delivery_consent_path inject_kiro_cli_api_key
+ensure_data_home env_path field inject_kiro_cli_api_key
 is_valid_effort iter_agent_spec_files jira_global_token_applicable jira_host_token_name json
 kiro_agents_dir load_loop_stall_exit_after logger logging materialize_workspace_dir math
 memory_store_name_defect model_registry model_scope model_supports_effort
@@ -285,7 +286,12 @@ class TestOwnerLoggers:
 class TestMonitoringRuntimeCeiling:
     def test_field_order_default_and_bounds(self) -> None:
         fields = dataclasses.fields(sections.MonitoringConfig)
-        assert [f.name for f in fields] == ["max_runtime_secs", "prefer_structured_arming"]
+        assert [f.name for f in fields] == [
+            "max_runtime_secs",
+            "prefer_structured_arming",
+            "budget_notice_pct",
+            "require_system_cli",
+        ]
         ceiling = fields[0]
         assert ceiling.type == "int"
         assert ceiling.default == DEFAULT_RUNTIME_CEILING_SECS == 604800
@@ -298,8 +304,18 @@ class TestMonitoringRuntimeCeiling:
 
     def test_serialized_section_keeps_its_key_order(self) -> None:
         section = loader.KiroCrewConfig().to_dict()["monitoring"]
-        assert list(section) == ["max_runtime_secs", "prefer_structured_arming"]
-        assert section == {"max_runtime_secs": 604800, "prefer_structured_arming": False}
+        assert list(section) == [
+            "max_runtime_secs",
+            "prefer_structured_arming",
+            "budget_notice_pct",
+            "require_system_cli",
+        ]
+        assert section == {
+            "max_runtime_secs": 604800,
+            "prefer_structured_arming": False,
+            "budget_notice_pct": 0,
+            "require_system_cli": False,
+        }
 
     def test_unset_value_is_silent(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING):
@@ -307,7 +323,11 @@ class TestMonitoringRuntimeCeiling:
         assert built == sections.MonitoringConfig(
             max_runtime_secs=DEFAULT_RUNTIME_CEILING_SECS, prefer_structured_arming=True
         )
-        assert caplog.records == []
+        assert [
+            r
+            for r in caplog.records
+            if r.name in ("kiro_crew.config.loader", "kiro_crew.monitoring.limits")
+        ] == []
 
     @pytest.mark.parametrize("raw", [0, -1, MAX_RUNTIME_CEILING_SECS + 1, True, "3600", 3600.0])
     def test_rejected_value_warns_with_the_value_and_the_fallback(
@@ -477,7 +497,10 @@ class TestLoaderSeamsReachTheOwners:
 
     def test_moved_builders_are_the_loader_names(self) -> None:
         moved = sorted(n for n in vars(section_builders) if n.startswith("_build_"))
-        assert len(moved) == 27
+        # 33: ``_build_code_channel_defaults`` (Slack Code), ``_build_shared_access``
+        # (slack.shared_access), ``_build_heartbeat_config`` and ``_build_cron_config``
+        # (the ``cron`` section) joined the moved builders.
+        assert len(moved) == 33
         assert [n for n in moved if getattr(loader, n) is not getattr(section_builders, n)] == []
         loader_owned = sorted(
             n
@@ -574,6 +597,7 @@ class TestMigrationContract:
     def test_pending_migrations_produce_this_document_and_are_idempotent(self) -> None:
         """Pins the migrated document, its key order, and that a second pass is a no-op."""
         doc = {
+            "meta": {"lastTouchedVersion": "0.6.0"},
             "agent": {"default_agent": "kiro-base"},
             "workspaces": {"default": "~/w", "kept": {"dir": "~/k"}},
             "connections_ui": False,
@@ -590,7 +614,7 @@ class TestMigrationContract:
         kwargs = {"overlay_kiro_agent": None, "default_kiro_agent": "kirocrew"}
 
         assert loader._apply_document_migrations(doc, pending, **kwargs) is True
-        assert list(doc) == ["agent", "workspaces", "default_agent", "agents"]
+        assert list(doc) == ["meta", "agent", "workspaces", "default_agent", "agents"]
         assert doc["workspaces"] == {"default": {"dir": "~/w"}, "kept": {"dir": "~/k"}}
         assert doc["agents"]["default"]["kiro_agent"] == "kiro-base"
         assert doc["agents"]["default"]["workspace"] == "default"

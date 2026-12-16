@@ -14,10 +14,12 @@ import json
 import signal
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from own_thread_patch_helpers import patch_on_this_thread
 
 from kiro_crew import platform_compat as pc
 from kiro_crew.mcp_gateway import abort as abort_mod
@@ -25,6 +27,7 @@ from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import transport
 from kiro_crew.mcp_gateway.backend import Backend, _PendingRequest
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
+from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
 
@@ -86,7 +89,6 @@ class TestCancelInFlight:
     async def test_cancel_sends_notifications_for_in_flight_requests(self):
         """cancel_in_flight_for_stub sends MCP notifications/cancelled."""
         backend = _make_mock_backend()
-        # Simulate in-flight requests
         backend._pending_requests = {
             "gw-1-1": _PendingRequest(stub_uuid="stub-A", original_id=1, method="tools/call"),
             "gw-1-2": _PendingRequest(stub_uuid="stub-A", original_id=2, method="tools/call"),
@@ -104,7 +106,6 @@ class TestCancelInFlight:
         assert len(cancelled) == 2
         assert "gw-1-1" in cancelled
         assert "gw-1-2" in cancelled
-        # Verify the notification format
         assert all(w["method"] == "notifications/cancelled" for w in written)
         assert written[0]["params"]["requestId"] in ("gw-1-1", "gw-1-2")
 
@@ -183,8 +184,8 @@ class TestRecycleIfIdle:
                 return 99999  # our own pgid — must differ from target
             return pid  # target process pgid
 
-        with patch("os.getpgid", side_effect=fake_getpgid), \
-             patch("os.killpg") as mock_killpg:
+        with patch_on_this_thread("os.getpgid", side_effect=fake_getpgid), \
+             patch_on_this_thread("os.killpg") as mock_killpg:
             result = await backend.recycle_if_idle()
 
         assert result is True
@@ -218,8 +219,8 @@ class TestRecycleIfIdle:
         backend.refcount = 0
         backend.process.pid = 1
 
-        with patch("os.killpg") as mock_killpg, \
-             patch("os.kill") as mock_kill:
+        with patch_on_this_thread("os.killpg") as mock_killpg, \
+             patch_on_this_thread("os.kill") as mock_kill:
             result = await backend.recycle_if_idle()
 
         assert result is False
@@ -304,6 +305,8 @@ class TestKillPathIsPlatformCorrect:
 
         assert mock_async.await_count == 1
         assert mock_async.await_args.args[1] == pc.SIGKILL
+        # The process never reported an exit, so the backend itself must read dead.
+        assert backend.is_alive is False
 
     @pytest.mark.asyncio
     async def test_shutdown_falls_back_to_process_kill_when_tree_kill_fails(self):
@@ -324,6 +327,7 @@ class TestKillPathIsPlatformCorrect:
             await backend.shutdown(timeout=0.01)
 
         backend.process.kill.assert_called_once()
+        assert backend.is_alive is False
 
 
 class TestTeardownUsesPortableSignalConstant:
@@ -379,6 +383,7 @@ class TestTeardownUsesPortableSignalConstant:
             await backend.shutdown(timeout=0.01)
 
         assert mock_async.await_count == 1
+        assert backend.is_alive is False
 
     @pytest.mark.asyncio
     async def test_orphan_reap_survives_without_signal_sigkill(
@@ -404,9 +409,11 @@ class TestTeardownUsesPortableSignalConstant:
                 "kiro_crew.platform_compat.kill_process_group", return_value=True
             ) as mock_group,
         ):
-            await manager._reap_orphaned_backends()
+            await manager._reap_orphaned_backends("test")
 
         assert mock_group.call_args.args == (111, 9)
+        # The reap ran to its end: the record of the gone generation is removed.
+        assert not (tmp_path / "gateway.sock.backends").exists()
 
 
 class TestOrphanReapIsPlatformCorrect:
@@ -446,7 +453,7 @@ class TestOrphanReapIsPlatformCorrect:
             patch("os.getpgid", side_effect=_forbid, create=True),
             patch("os.killpg", side_effect=_forbid, create=True),
         ):
-            await manager._reap_orphaned_backends()
+            await manager._reap_orphaned_backends("test")
 
         assert calls == [(111, True), (222, True)]
 
@@ -494,6 +501,9 @@ class TestDetachOnCancelFailure:
             supports_caller_identity = True
             control_plane = False
             quarantined = False
+            # What ``launch.bound_to_owner_port`` reads before each forward.
+            pool_key = SimpleNamespace(server_name="")
+            owner_port = 0
 
             def __init__(self) -> None:
                 self.detach_called = False
@@ -528,12 +538,20 @@ class TestDetachOnCancelFailure:
             def log_api_access(self, **_kwargs: Any) -> None: ...
 
         class _FakePool:
-            """Fork divergence: the lazy-spawn attach path releases its
-            hand-out reservation via ``pool.unreserve`` in a ``finally``
-            (absent upstream at this commit), so a bare ``object()`` would
-            raise AttributeError. Same double as test_mcp_gateway_claim."""
+            """Minimal pool double for the lazy-spawn attach path.
+
+            The attach path calls ``pool.unreserve`` via ``_release_reservation``
+            (non-exclusive stub), and ``_teardown_connection`` calls
+            ``pool.release_exclusive`` then ``pool.spawn_shutdown``.
+            All three are no-ops here: no real backend process is held."""
 
             def unreserve(self, _key: object) -> None:
+                pass
+
+            async def release_exclusive(self, _stub_uuid: str) -> None:
+                return None
+
+            def spawn_shutdown(self, _backend: object) -> None:
                 pass
 
         monkeypatch.setattr(gw, "SecurityEventLog", _FakeSEL)
@@ -564,13 +582,13 @@ class TestDetachOnCancelFailure:
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": {"name": "x"}}
 
-        await asyncio.wait_for(
+        await finished(
             gw._handle_connection(
                 _FakeReader([register, call]), _FakeWriter(), pool=_FakePool(),
                 resolver=object(), socket_path=Path("/tmp/leak.sock"),
                 hot_keys=None,
             ),
-            timeout=5.0,
+            "the connection handler returning",
         )
 
         # The critical cleanup must run despite the cancel failure.
@@ -623,6 +641,7 @@ class TestAbortModule:
 
     def test_build_abort_frame(self):
         frame = abort_mod.build_abort_frame([100, 200], "test stop")
+        frame.pop("control_proof", None)
         assert frame == {
             "type": "abort",
             "pids": [100, 200],
@@ -699,9 +718,13 @@ class TestConservativeShutdown:
             pass
 
         mgr._fire_event = noop_fire
+        # The reap's kill chokepoint, on this manager only: every SIGKILL the reap
+        # issues goes through ``_sigkill_sessions``, and the reset is the graceful
+        # teardown that ends a runtime. Both are this manager's own attributes, so
+        # a signal another thread of the worker sends never reaches them.
+        mock_kill = mgr._sigkill_sessions = AsyncMock()
 
-        with patch("os.kill") as mock_kill, \
-             patch("kiro_crew.subagent.sel") as mock_sel, \
+        with patch("kiro_crew.subagent.sel") as mock_sel, \
              patch("kiro_crew.subagent.Stats") as mock_stats:
             mock_sel.return_value = MagicMock()
             mock_sel.return_value.log_tool_invocation = MagicMock()
@@ -712,6 +735,7 @@ class TestConservativeShutdown:
 
         # Must NEVER kill the shared runtime — only shutdown the provider handle
         mock_kill.assert_not_called()
+        mgr._sessions.reset.assert_not_called()
         info._shared_provider.shutdown.assert_called_once()
         # SEL audit records conservative-shutdown
         audit_calls = [
@@ -765,9 +789,10 @@ class TestConservativeShutdown:
             pass
 
         mgr._fire_event = noop_fire
+        # The reap's kill chokepoint: see test_session_sharing_never_kills_runtime.
+        mock_kill = mgr._sigkill_sessions = AsyncMock()
 
-        with patch("os.kill") as mock_kill, \
-             patch("kiro_crew.subagent.sel") as mock_sel, \
+        with patch("kiro_crew.subagent.sel") as mock_sel, \
              patch("kiro_crew.subagent.Stats") as mock_stats:
             mock_sel.return_value = MagicMock()
             mock_sel.return_value.log_tool_invocation = MagicMock()
@@ -778,7 +803,11 @@ class TestConservativeShutdown:
 
         # Should NOT kill — conservative shutdown regardless of co-tenants
         mock_kill.assert_not_called()
+        mgr._sessions.reset.assert_not_called()
         info_a._shared_provider.shutdown.assert_called_once()
+        # Only the reaped run is marked and released; its co-tenant runs on.
+        assert (info_a.reaped, info_b.reaped) == (True, False)
+        assert mgr._running_count == 1
 
 
 # --- Scope E: stop_turn outcome logging test ---------------------------------

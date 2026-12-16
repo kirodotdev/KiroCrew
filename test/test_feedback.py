@@ -13,6 +13,7 @@ import json
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from named_cases_helpers import named_cases
 
 from kiro_crew.dashboard.handlers import feedback
 
@@ -156,7 +157,7 @@ class TestRequireDashboardUser:
 
     @pytest.mark.asyncio
     async def test_denial_is_sel_audited(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # GPT-2: an app-token denial must leave a SEL decision record naming
+        # An app-token denial must leave a SEL decision record naming
         # the endpoint, and an audit failure must never break the 403.
         calls: list[dict] = []
 
@@ -188,9 +189,6 @@ class TestIdentityAndConsentHelpers:
             class telemetry:
                 beacon_enabled = True
 
-            class dashboard:
-                privacy_acked = True
-
         class _Verdict:
             def __init__(self, ok: bool) -> None:
                 self.ok = ok
@@ -198,16 +196,16 @@ class TestIdentityAndConsentHelpers:
         seen_audit_tools: list[str] = []
         monkeypatch.setattr(feedback.KiroCrewConfig, "load", staticmethod(lambda: _Cfg()))
 
-        def _tp(*, enabled: bool, acked: bool, audit_tool: str = "") -> "_Verdict":
+        def _tp(*, enabled: bool, audit_tool: str = "") -> "_Verdict":
             seen_audit_tools.append(audit_tool)
-            return _Verdict(enabled and acked)
+            return _Verdict(enabled)
 
         monkeypatch.setattr(feedback.beacon, "telemetry_permitted", _tp)
         assert feedback._telemetry_permitted() is True
 
         _Cfg.telemetry.beacon_enabled = False
         assert feedback._telemetry_permitted() is False
-        # GPT-2: a caller-supplied audit tool is forwarded so the verdict is
+        # A caller-supplied audit tool is forwarded so the verdict is
         # recorded in the SEL trail.
         assert feedback._telemetry_permitted("feedback_submit") is False
         assert seen_audit_tools[-1] == "feedback_submit"
@@ -266,7 +264,14 @@ class TestNewUserSessionWindow:
         assert json.loads(resp.body) == {"eligible": True}
 
     @pytest.mark.asyncio
-    async def test_past_window_but_server_dedup_not_due_stays_not_eligible(
+    @pytest.mark.parametrize(
+        (),
+        [
+            *named_cases("test_past_window_but_server_dedup_not_due_stays_not_eligible"),
+            *named_cases("test_not_eligible_when_aperture_returns_null_body"),
+        ],
+    )
+    async def test_a_null_aperture_body_is_not_eligible(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # The session+cooldown combo at the server layer: the new-user window is
@@ -460,6 +465,17 @@ class TestApiFeedbackSubmit:
         assert resp.status == 502
         assert json.loads(resp.body) == {"code": "aperture_unreachable"}
 
+    @pytest.mark.asyncio
+    async def test_unsupported_proxy_returns_502_unreachable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _allow(monkeypatch)
+        monkeypatch.setenv("HTTPS_PROXY", "socks5://proxy.example:1080")
+        _patch_body(monkeypatch, body={"rating": "Good"})
+        resp = await feedback.api_feedback_submit(_dashboard_req("POST", "/api/feedback/submit"))
+        assert resp.status == 502
+        assert json.loads(resp.body) == {"code": "aperture_unreachable"}
+
 
 class TestApiFeedbackEligible:
     """Route-level coverage for ``api_feedback_eligible`` \u2014 fails CLOSED."""
@@ -495,16 +511,6 @@ class TestApiFeedbackEligible:
         assert json.loads(resp.body) == {"eligible": True}
 
     @pytest.mark.asyncio
-    async def test_not_eligible_when_aperture_returns_null_body(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _allow(monkeypatch)
-        _install_fake_session(monkeypatch, _FakeResp(200, json_body=None))
-        resp = await feedback.api_feedback_eligible(self._req())
-        assert resp.status == 200
-        assert json.loads(resp.body) == {"eligible": False}
-
-    @pytest.mark.asyncio
     async def test_not_eligible_on_non_200(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _allow(monkeypatch)
         _install_fake_session(monkeypatch, _FakeResp(503))
@@ -516,6 +522,16 @@ class TestApiFeedbackEligible:
     async def test_not_eligible_when_request_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _allow(monkeypatch)
         _install_fake_session(monkeypatch, raise_on_call=True)
+        resp = await feedback.api_feedback_eligible(self._req())
+        assert resp.status == 200
+        assert json.loads(resp.body) == {"eligible": False}
+
+    @pytest.mark.asyncio
+    async def test_not_eligible_when_proxy_is_unsupported(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _allow(monkeypatch)
+        monkeypatch.setenv("HTTPS_PROXY", "socks5://proxy.example:1080")
         resp = await feedback.api_feedback_eligible(self._req())
         assert resp.status == 200
         assert json.loads(resp.body) == {"eligible": False}
@@ -680,3 +696,40 @@ class TestSubmitMetadataRedaction:
         assert self._meta(captured["payload"], "sessionId") == "chat-7-1786950000"
         assert self._meta(captured["payload"], "kiro_crew_version") == "1.2.3"
         assert self._meta(captured["payload"], "userId") == "install-xyz"
+
+
+class TestApertureCallsUseTheProxy:
+    """On a proxy-only network both Aperture calls must leave through the proxy."""
+
+    @pytest.mark.asyncio
+    async def test_submit_and_eligibility_pass_the_configured_proxy(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew import http_proxy
+
+        proxy = "http://proxy.invalid:3128"
+        monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {"https": proxy})
+        monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass", lambda _host: False)
+        seen: list[tuple[str, object]] = []
+
+        class _RecordingSession(_FakeSession):
+            def post(self, url: str, **kw: object) -> _FakeResp:  # type: ignore[override]
+                seen.append((url, kw.get("proxy")))
+                return super().post(url, **kw)
+
+            def get(self, url: str, **kw: object) -> _FakeResp:  # type: ignore[override]
+                seen.append((url, kw.get("proxy")))
+                return super().get(url, **kw)
+
+        _allow(monkeypatch)
+        monkeypatch.setattr(
+            feedback.aiohttp,
+            "ClientSession",
+            lambda *_a, **_kw: _RecordingSession(_FakeResp(200, json_body={"prompt": "x"})),
+        )
+        _patch_body(monkeypatch, body={"rating": "Good"})
+
+        await feedback.api_feedback_submit(_dashboard_req("POST", "/api/feedback/submit"))
+        await feedback.api_feedback_eligible(_dashboard_req("GET", "/api/feedback/eligible"))
+
+        assert seen == [(feedback._INGESTION_URL, proxy), (feedback._PROMPT_URL, proxy)]

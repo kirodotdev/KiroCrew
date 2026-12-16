@@ -3,7 +3,7 @@
 A channel tab and its channel share ONE transcript, so the window a dashboard
 save re-serializes can hold turns that arrived from Slack or Discord. Those
 turns must still name their real origin afterwards: ``source_thread`` is what
-``ConversationLog.get_source_threads`` cites across sessions and what SEL
+``ConversationLog.recent_with_provenance`` cites across sessions and what SEL
 attribution and per-surface filtering read.
 
 The load paths are the load-bearing half. Preserving provenance only in the
@@ -99,7 +99,7 @@ class TestCarryProvenance:
         """No key at all, rather than an empty string.
 
         ``ConversationLog.append`` writes each field only when truthy and
-        ``get_source_threads`` filters on the same truthiness, so an empty
+        ``recent_with_provenance`` filters on the same truthiness, so an empty
         string would be a third state that reads as present-but-unusable.
         """
         dest: dict = {}

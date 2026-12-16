@@ -20,7 +20,7 @@
  * singleton, so a separate Provider store would leave the title lookup reading
  * an empty list and the assertions would pass vacuously.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { createElement } from 'react'
 import { Provider } from 'react-redux'
@@ -30,9 +30,13 @@ import { sseSlots } from '../store/dashboardSlice'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { MC_NOTIFICATION_EVENT, type McNotificationDetail } from '../hooks/notificationEvent'
 import {
+  CHAT_COMPLETE_MIN_SECONDS_KEY,
   CHAT_COMPLETE_NOTIFY_KEY,
+  loadChatCompleteMinSeconds,
   loadChatCompleteNotify,
+  saveChatCompleteMinSeconds,
   saveChatCompleteNotify,
+  setChatCompleteHostReader,
   shouldNotifyOnChatComplete,
 } from '../hooks/chatCompleteNotify'
 
@@ -159,6 +163,19 @@ describe('chatCompleteNotify preference and predicate', () => {
     expect(shouldNotifyOnChatComplete({ slot: 'slot-a', reconnecting: true })).toBe(false)
   })
 
+  it.each([
+    // [this origin's storage, hub's relayed opt-in, opted in]
+    [null, true, true],
+    [null, false, false],
+    ['0', true, false],
+    ['1', false, true],
+  ] as const)('reads own storage %s with the hub opt-in %s as %s (#20191)', (own, hostOptIn, expected) => {
+    setChatCompleteHostReader(() => hostOptIn)
+    onTestFinished(() => setChatCompleteHostReader(null))
+    if (own !== null) localStorage.setItem(CHAT_COMPLETE_NOTIFY_KEY, own)
+    expect(loadChatCompleteNotify()).toBe(expected)
+  })
+
   it('stays silent while the OS permission is undecided or refused', () => {
     saveChatCompleteNotify(true)
     setHidden(true)
@@ -166,6 +183,35 @@ describe('chatCompleteNotify preference and predicate', () => {
     expect(shouldNotifyOnChatComplete({ slot: 'slot-a', reconnecting: false })).toBe(false)
     MockNotification.permission = 'denied'
     expect(shouldNotifyOnChatComplete({ slot: 'slot-a', reconnecting: false })).toBe(false)
+  })
+
+  describe('minimum turn length', () => {
+    beforeEach(() => {
+      localStorage.removeItem(CHAT_COMPLETE_MIN_SECONDS_KEY)
+      saveChatCompleteNotify(true)
+      setHidden(true)
+    })
+    afterEach(() => { localStorage.removeItem(CHAT_COMPLETE_MIN_SECONDS_KEY) })
+    const gate = (turnSeconds?: number | null, reconnecting = false) =>
+      shouldNotifyOnChatComplete({ slot: 'slot-a', reconnecting, turnSeconds })
+
+    it('skips only a turn known to be shorter than the chosen length', () => {
+      expect(loadChatCompleteMinSeconds()).toBe(0)
+      expect(gate(0)).toBe(true)
+      saveChatCompleteMinSeconds(30)
+      expect([gate(29), gate(30), gate(400), gate(), gate(null)]).toEqual([false, true, true, true, true])
+      expect(gate(90, true)).toBe(false)
+    })
+
+    it.each(['abc', '-5', '1.5', '', '99999', '3601', ' 30'])('reads the stored value %j as every turn', raw => {
+      localStorage.setItem(CHAT_COMPLETE_MIN_SECONDS_KEY, raw)
+      expect(loadChatCompleteMinSeconds()).toBe(0)
+    })
+
+    it('stores only whole numbers in range', () => {
+      const stored = [60, 3600, 2.5, -1, 3601].map(n => { saveChatCompleteMinSeconds(n); return loadChatCompleteMinSeconds() })
+      expect(stored).toEqual([60, 3600, 0, 0, 0])
+    })
   })
 })
 
@@ -274,14 +320,14 @@ describe('useWebSocket chat_done native toast', () => {
     }
   })
 
-  it('falls back to the slot key when the session has no title', () => {
+  it('names an untitled session "Untitled session", never its slot key (#23084)', () => {
     saveChatCompleteNotify(true)
     const ws = mountOpened()
     seedSlot('slot-b')
 
     act(() => { ws.simulateMessage({ type: 'chat_done', data: { slot: 'slot-b' } }) })
 
-    expect(CONSTRUCTED.map(c => c.title)).toEqual(['slot-b'])
+    expect(CONSTRUCTED.map(c => c.title)).toEqual(['Untitled session'])
   })
 
   it.each([
@@ -298,9 +344,10 @@ describe('useWebSocket chat_done native toast', () => {
     window.addEventListener(MC_NOTIFICATION_EVENT, onSound)
     try {
       act(() => { ws.simulateMessage({ type: 'chat_done', data: { slot: 'slot-input', ...frame } }) })
-      // No question card preceded this frame, so the completion chime is the
-      // one sound — and the toast may carry the OS sound too (not silent).
-      expect(kinds).toEqual(['turn'])
+      // No question card preceded this frame, so the completion's sound is the
+      // one sound, the approval sound because the turn waits on the user — and
+      // the toast may carry the OS sound too (not silent).
+      expect(kinds).toEqual(['approval'])
       expect(CONSTRUCTED).toHaveLength(1)
       expect(CONSTRUCTED[0].title).toBe('Roll out the migration')
       expect(CONSTRUCTED[0].options?.body).toBe('Waiting for your input')
@@ -327,6 +374,21 @@ describe('useWebSocket chat_done native toast', () => {
     expect(CONSTRUCTED[0].options?.silent).toBe(false)
   })
 
+  it('still toasts outside the sound hours, without the OS sound', () => {
+    saveChatCompleteNotify(true)
+    // Sound hours on with no day allowed, so every moment is outside them.
+    localStorage.setItem('mc-notification-sound', JSON.stringify({ schedule: { on: true, days: Array(7).fill(null) } }))
+    onTestFinished(() => { localStorage.removeItem('mc-notification-sound') })
+    const ws = mountOpened()
+    seedSlot('slot-done', 'Refactor the planner')
+
+    act(() => { ws.simulateMessage({ type: 'chat_done', data: { slot: 'slot-done' } }) })
+
+    expect(CONSTRUCTED).toHaveLength(1)
+    expect(CONSTRUCTED[0].options?.body).toBe('Response ready')
+    expect(CONSTRUCTED[0].options?.silent).toBe(true)
+  })
+
   it('does not toast while the user has not opted in', () => {
     const ws = mountOpened()
     seedSlot('slot-a', 'Refactor the planner')
@@ -347,5 +409,51 @@ describe('useWebSocket chat_done native toast', () => {
 
     expect(CONSTRUCTED).toEqual([])
     vi.restoreAllMocks()
+  })
+
+  describe('minimum turn length', () => {
+    afterEach(() => { localStorage.removeItem('mc-notify-min-turn-seconds') })
+    // Pins the persisted key itself: a rename would strand users' saved choice.
+    const openSlot = (minSeconds: number) => {
+      saveChatCompleteNotify(true)
+      localStorage.setItem('mc-notify-min-turn-seconds', String(minSeconds))
+      const ws = mountOpened()
+      seedSlot('slot-a', 'Refactor the planner')
+      return (type: string, data: Record<string, unknown>) => act(() => { ws.simulateMessage({ type, data: { slot: 'slot-a', ...data } }) })
+    }
+
+    it.each([
+      { frame: { run_seconds: 59 }, toasts: 0 },
+      { frame: { run_seconds: 60 }, toasts: 1 },
+      // An older gateway, or a run whose start it did not record: unknown is announced.
+      { frame: {}, toasts: 1 },
+      { frame: { run_seconds: 'long' }, toasts: 1 },
+      { frame: { run_seconds: -1 }, toasts: 1 },
+      { frame: { run_seconds: 2, needs_input: true }, toasts: 1 },
+    ])('reads the run length the gateway reports: %j', ({ frame, toasts }) => {
+      openSlot(60)('chat_done', frame)
+      expect(CONSTRUCTED).toHaveLength(toasts)
+    })
+
+    it('toasts a short run that ended in an error', () => {
+      const send = openSlot(60)
+      send('chat_message', { role: 'error', content: 'x' })
+      send('chat_done', { run_seconds: 2 })
+      expect(CONSTRUCTED.map(c => c.options?.body)).toEqual(['This turn failed. Open the session to see why.'])
+    })
+
+    it('measures a run from the gateway in a window that reloaded mid-run', () => {
+      const send = openSlot(60)
+      // This fresh window's first row is a follow-up turn's opener (a sub-agent
+      // result), seconds before the 20-minute run ends.
+      send('chat_message', { role: 'subagent', content: 'x' })
+      send('chat_done', { run_seconds: 1200 })
+      expect(CONSTRUCTED).toHaveLength(1)
+    })
+
+    it('toasts every finish while no minimum is chosen', () => {
+      openSlot(0)('chat_done', { run_seconds: 0 })
+      expect(CONSTRUCTED).toHaveLength(1)
+    })
   })
 })

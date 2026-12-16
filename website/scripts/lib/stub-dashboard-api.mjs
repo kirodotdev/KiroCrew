@@ -60,6 +60,18 @@ export const KIROCREW_CONFIG_FIXTURE = {
 }
 
 /**
+ * The same config with `agent.acp_backend` set to `kiro`, for a harness that
+ * photographs the Kiro credit surface (the top-bar credit pill and the Kiro
+ * Account modal). Unset, the backend resolves to the default harness, which is
+ * not kiro, and there a failed or empty usage read hides the pill and closes
+ * the modal, so those frames never render.
+ */
+export const KIRO_BACKEND_CONFIG_FIXTURE = {
+  ...KIROCREW_CONFIG_FIXTURE,
+  agent: { ...KIROCREW_CONFIG_FIXTURE.agent, acp_backend: 'kiro' },
+}
+
+/**
  * The `GET /api/kas-bundle` body, matching `KasBundleStatus` in
  * `website/src/api/client/onboarding.ts`: the route off and nothing installed.
  *
@@ -119,6 +131,24 @@ export const KNOWLEDGE_STATS_FIXTURE = {
   embeddings: { enabled: false },
 }
 
+/** A new chat's row in the shape the gateway lists and creates slots in. */
+function newSlotRow(body, counter) {
+  const now = Math.floor(Date.now() / 1000)
+  return {
+    key: body.name || `chat-${counter}-${now}`,
+    title: body.title || '',
+    running: false,
+    last_message: '',
+    messages: 0,
+    agent: body.agent || 'kirocrew',
+    memory_mode: body.memory_mode || 'persistent',
+    project: body.project || '',
+    modified: now,
+    source_links: [],
+    source_links_total: 0,
+  }
+}
+
 /** Whether an unmapped path should be guessed as an object rather than a list. */
 const objectish = path =>
   /(config|tips|voice|autonudge|branding|status|usage-summary)/.test(path)
@@ -135,6 +165,8 @@ const objectish = path =>
  *   preserveStorage?: boolean,
  *   localStorageEntries?: Record<string, string>,
  *   extra?: (path: string, route: import('playwright').Route) => unknown,
+ *   onWebSocket?: (ws: import('playwright').WebSocketRoute) => unknown,
+ *   announced?: Set<string>,
  * }} opts
  */
 export async function stubDashboardApi(page, opts = {}) {
@@ -156,14 +188,20 @@ export async function stubDashboardApi(page, opts = {}) {
     // and a "Message Kiro…" composer, in every harness in this folder.
     botName = 'Kiro Crew',
     extra = null,
+    // Receives the dashboard's mocked websocket, so a harness can push frames
+    // to the page. The socket never reaches a server either way.
+    onWebSocket = () => {},
+    // The unmapped paths already reported. Per install by default, so a long
+    // harness reports each one once rather than once per poll of the same
+    // endpoint; a harness that installs on many pages passes one set to all.
+    announced = new Set(),
   } = opts
 
-  // Per-install, so a long harness reports each unmapped path once rather than
-  // once per poll of the same endpoint.
-  const announced = new Set()
+  // Chats the page created, so each create gets its own key.
+  let createdSlots = 0
 
   // Swallow the dashboard's websocket so it does not retry-storm with no gateway.
-  await page.routeWebSocket(/\/api\/ws/, () => {})
+  await page.routeWebSocket(/\/api\/ws/, onWebSocket)
 
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
@@ -179,7 +217,18 @@ export async function stubDashboardApi(page, opts = {}) {
       })
     }
     if (path === '/api/chat/folders') return json(route, folders)
+    // The gateway answers a create with the new chat's own row, key included
+    // (`api_chat_slot_create`), never with the list: closing a page's last chat
+    // opens a new one, and a keyless answer crashes the sidebar.
+    if (path === '/api/chat/slots' && route.request().method() === 'POST') {
+      createdSlots += 1
+      return json(route, newSlotRow(route.request().postDataJSON() ?? {}, createdSlots))
+    }
     if (path === '/api/chat/slots') return json(route, slots)
+    // The gateway answers `{ pins: [...] }`. The catch-all's `[]` left
+    // `res.pins` undefined, so the pins query never held data and every
+    // transcript row re-rendered on each page render, which no real install does.
+    if (path === '/api/chat/pins') return json(route, { pins: [] })
     if (path.startsWith('/api/instances')) return json(route, { instances: [], active: '' })
     if (path === '/api/status') {
       return json(route, { sessions: slots.length, crons: 0, lessons: 0, uptime: 120, version: '0.5.0' })
@@ -217,6 +266,13 @@ export async function stubDashboardApi(page, opts = {}) {
         default_agent: 'kirocrew',
       })
     }
+    // The crewmates roster, as an owner with no crewmates gets it. The
+    // catch-all's `[]` carries no `members` list, so the roster read would fail
+    // in every stubbed page, and a failed roster read re-reads every 30s
+    // (`refetchWhileFailed`): the render bench would measure a gateway that is
+    // down in every idle window. A capture that needs crewmates, or a failing
+    // read, answers this path in its own `extra`.
+    if (path === '/api/members') return json(route, { members: [] })
     // Named BEFORE the catch-all: both paths match its `config` test, and the
     // `{}` it would return blanks the whole Developer > Config surface (see
     // KIROCREW_CONFIG_FIXTURE for why).
@@ -224,6 +280,10 @@ export async function stubDashboardApi(page, opts = {}) {
     if (path === '/api/agent/config') return json(route, AGENT_CONFIG_FIXTURE)
     if (path === '/api/kas-bundle') return json(route, KAS_BUNDLE_STATUS_FIXTURE)
     if (path === '/api/knowledge/stats') return json(route, KNOWLEDGE_STATS_FIXTURE)
+    // An empty store's memory graph, in the shapes the server answers: a guessed `[]`
+    // reaches the graph's page reader as a list with no `nodes` and shows a raw error.
+    if (path === '/api/memory/graph/overview') return json(route, { status: 'ready', layout: '0.0', clusters: [], totals: {}, revision: '0' })
+    if (path === '/api/memory/graph/nodes') return json(route, { status: 'ready', layout: '0.0', nodes: [], cursor: null })
     // Endpoints not worth naming individually: anything object-shaped gets {},
     // everything else gets []. Guessing wrong only costs an empty panel — in
     // the cases where it does not, the endpoint belongs above this line.
@@ -240,10 +300,33 @@ export async function stubDashboardApi(page, opts = {}) {
     return json(route, objectish(path) ? {} : [])
   })
 
+  // The Crew API (`/v1/...`). The roster reads the Owner route
+  // `/v1/crew/owner/bots` first, so it gets the `/api/members` body. Left
+  // unrouted, a path here reaches the static server's index.html fallback: the
+  // read fails to parse and retries, the failed read the note above describes.
+  // A `/v1/` path with no fixture is therefore answered 404, which the browser
+  // logs as a console error, so a harness that fails on those names the gap.
+  await page.route('**/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (!path.startsWith('/v1/')) return route.fallback()
+    if (extra && (await extra(path, route))) return
+    if (path === '/v1/crew/owner/bots') {
+      // A harness with its own roster answers `/api/members` in `extra`; the
+      // Owner route serves the same body, so that answer is this route's too.
+      if (extra && (await extra('/api/members', route))) return
+      return json(route, { members: [] })
+    }
+    console.log(`STUB: no fixture for ${path} — answering 404`)
+    return json(route, { error: { type: 'not_found_error', code: 'not_found', message: `no stub fixture for ${path}` } }, 404)
+  })
+
   await page.addInitScript(([themeMode, keepStorage, entries]) => {
     if (!keepStorage) localStorage.clear()
     localStorage.setItem('mc-theme', themeMode)
     localStorage.setItem('mc-onboarded', '1')
+    // The year-in-review banner floats over the top of every page until it is
+    // seen (WrappedBanner, pages/wrapped/WrappedHost.tsx; year in wrappedData.ts).
+    localStorage.setItem('kirocrew.wrapped.seen', '2026')
     for (const [k, v] of Object.entries(entries || {})) localStorage.setItem(k, v)
   }, [theme, preserveStorage, localStorageEntries])
 }

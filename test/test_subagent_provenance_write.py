@@ -1,13 +1,8 @@
 """Model provenance is persisted ONCE, at the crash-safe pre-spawn point.
 
-``SubagentInfo.requested_model`` / ``resolved_model`` are written to disk
-before the ``subagent_spawn`` event fires, so a gateway restart in the window
-between the event and any later state write cannot lose them — orphan recovery
-rebuilds the record from disk. The later ``session_id`` state write in ``_run``
-must not re-write the same two fields; that second write would be pure redundant
-I/O on the spawn hot path. These
-tests pin both halves: exactly one provenance write, ordered before the spawn
-event, and a session_id write that does not carry the provenance fields.
+``requested_model`` / ``resolved_model`` reach disk before the ``subagent_spawn`` event, so
+a restart cannot lose them. The later ``session_id`` write must not carry them again: that
+would be redundant I/O on the spawn hot path.
 """
 
 from __future__ import annotations
@@ -19,6 +14,7 @@ import pytest
 
 from kiro_crew.execution_context import execution_for_store
 from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 # ``SubagentManager.spawn`` refuses while the host looks short of memory, which
 # is the runner's state, not this test's input.
@@ -121,7 +117,7 @@ async def test_provenance_written_once_before_the_spawn_event() -> None:
     writes = [kw for tag, kw in trace if tag == "update_state"]
     prov_writes = [kw for kw in writes if "requested_model" in kw or "resolved_model" in kw]
     # Exactly one provenance write on this path (the empty stream never reaches
-    # the CC first-chunk refinement, which only fills a still-empty value).
+    # the first-chunk re-read of the served model).
     assert len(prov_writes) == 1, f"expected one provenance write, got {prov_writes}"
     assert prov_writes[0]["requested_model"] == "model-req"
     assert prov_writes[0]["resolved_model"] == "model-served"
@@ -147,11 +143,17 @@ async def test_provenance_written_once_before_the_spawn_event() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("effort", ["high", ""])
-async def test_provenance_write_records_the_runs_reasoning_effort(effort: str) -> None:
-    """The run's per-spawn reasoning effort rides the same write as
-    ``requested_model``, so a continuation after a gateway restart restores it
-    from state.json. A run spawned without one records ``""``."""
+@pytest.mark.parametrize(
+    ("effort", "task_kind"),
+    [("high", "coding"), ("", "")],
+    ids=["named-kind", "no-kind"],
+)
+async def test_provenance_write_records_the_runs_effort_and_task_kind(
+    effort: str, task_kind: str
+) -> None:
+    """The run's per-spawn reasoning effort and nonempty task kind ride the same
+    write as ``requested_model``, so a continuation after a gateway restart restores
+    them from state.json. A run spawned without either records only the empty effort."""
     sessions = _mock_sessions(served_model="model-served")
     manager = SubagentManager(
         sessions=sessions,
@@ -163,6 +165,7 @@ async def test_provenance_write_records_the_runs_reasoning_effort(effort: str) -
         id="prov02",
         task="provenance task",
         model="model-req",
+        task_kind=task_kind,
     )
     info.reasoning_effort = effort
     manager._log_spawned(info)
@@ -184,6 +187,10 @@ async def test_provenance_write_records_the_runs_reasoning_effort(effort: str) -
     assert len(prov_writes) == 1, f"expected one provenance write, got {prov_writes}"
     assert prov_writes[0]["requested_model"] == "model-req"
     assert prov_writes[0].get("reasoning_effort") == effort, prov_writes[0]
+    if task_kind:
+        assert prov_writes[0].get("task_kind") == task_kind, prov_writes[0]
+    else:
+        assert "task_kind" not in prov_writes[0], prov_writes[0]
 
 
 @pytest.mark.asyncio
@@ -463,15 +470,11 @@ async def _event_loop_checkpoint() -> None:
 
 @pytest.mark.asyncio
 async def test_per_turn_diagnostics_write_is_drained_on_cancellation() -> None:
-    """Cancelling ``await asyncio.to_thread(...)`` detaches the worker thread,
-    and ``update_state`` is an unlocked read-merge-replace — so a stale
-    detached worker could overwrite newer state written by a cancel-respawn
-    recovery run (recovery waits for the old asyncio TASK, not the worker).
-    The fix drains the worker before letting cancellation complete: the
-    cancelled task must NOT finish while the diagnostics write is in flight,
-    which orders any recovery write strictly after the worker's write and
-    closes the race; this is the same worker-drain posture as autonudge's
-    persistence path."""
+    """A cancelled run does not finish while its diagnostics write is in flight.
+
+    Cancelling ``asyncio.to_thread`` detaches the worker, and ``update_state`` is an unlocked
+    read-merge-replace, so a detached worker could overwrite a recovery run's newer state.
+    """
     import asyncio
 
     from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
@@ -521,20 +524,18 @@ async def test_per_turn_diagnostics_write_is_drained_on_cancellation() -> None:
 
             task.cancel()
             # The drain must hold the cancelled task open while the worker is
-            # still writing — a task that completes here is the detached-worker
-            # race (pre-fix behaviour).
+            # still writing — a task that completes here is the detached-worker race.
             await _event_loop_checkpoint()
             assert not task.done(), (
                 "cancelled _run_inner completed while the diagnostics write was "
                 "in flight — the detached worker can now overwrite newer "
-                "recovery state (#6306 review)"
+                "recovery state"
             )
             # While draining, the latch _run's recovery gate reads must be up
             # (3.10 wait_for double-cancel can deliver that gate mid-drain).
             assert info._state_drain_active is True, (
                 "drain did not raise the _state_drain_active latch — on 3.10 a "
-                "second outer cancel can schedule recovery mid-drain (#6306 "
-                "review round 4)"
+                "second outer cancel can schedule recovery mid-drain"
             )
             # A SECOND cancel while draining (reachable: wait_for deadline
             # cancels the run, then shutdown's cancel_all delivers another)
@@ -545,7 +546,7 @@ async def test_per_turn_diagnostics_write_is_drained_on_cancellation() -> None:
             assert not task.done(), (
                 "a second cancel during the drain detached the worker — the "
                 "drain must keep waiting to its deadline through repeated "
-                "cancels (#6306 review round 2)"
+                "cancels"
             )
         finally:
             release.set()
@@ -560,14 +561,10 @@ async def test_per_turn_diagnostics_write_is_drained_on_cancellation() -> None:
 
 @pytest.mark.asyncio
 async def test_no_recovery_scheduled_while_diagnostics_worker_is_live() -> None:
-    """Integration seam: drive ``_run`` (the wait_for
-    wrapper that classifies cancellation and schedules recovery), cancel it
-    twice while the diagnostics worker is gated, and prove recovery is never
-    scheduled while the worker is still live. On 3.11+ the second cancel
-    routes to the child task so the gate runs only post-drain; on 3.10 the
-    second cancel can deliver the gate mid-drain, where the
-    ``_state_drain_active`` latch suppresses it — both paths must satisfy the
-    same invariant asserted here."""
+    """Two cancels of ``_run`` never schedule recovery while the diagnostics worker is live.
+
+    On 3.10 the second cancel can deliver the recovery gate mid-drain, where the
+    ``_state_drain_active`` latch must suppress it."""
     import asyncio
 
     from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
@@ -612,8 +609,7 @@ async def test_no_recovery_scheduled_while_diagnostics_worker_is_live() -> None:
         # is still inside update_state.
         assert not worker_live, (
             "cancel-respawn recovery scheduled while the diagnostics worker "
-            "was still writing — stale-overwrite race re-opened (#6306 "
-            "review round 4)"
+            "was still writing — stale-overwrite race re-opened"
         )
         recovery_calls.append(info_)
 
@@ -697,7 +693,7 @@ async def test_recovery_gate_respects_live_drain_latch() -> None:
         assert bool(recovery_calls) is expect_recovery, (
             f"latch={latch}: expected recovery_scheduled={expect_recovery}, "
             f"got {bool(recovery_calls)} — the recovery gate does not respect "
-            "_state_drain_active (#6306 review round 4)"
+            "_state_drain_active"
         )
 
 
@@ -863,7 +859,7 @@ async def test_abandoned_diagnostics_worker_exception_is_retrieved() -> None:
             await _event_loop_checkpoint()
         assert not unretrieved, (
             "the abandoned diagnostics worker's exception was never retrieved "
-            f"— missing expiry done-callback (#6306 review round 3): {unretrieved}"
+            f"— missing expiry done-callback: {unretrieved}"
         )
     finally:
         loop.set_exception_handler(prev_handler)
@@ -931,16 +927,10 @@ async def test_unpinned_spawn_records_requested_model_auto() -> None:
 
 @pytest.mark.asyncio
 async def test_provenance_write_is_drained_on_cancellation() -> None:
-    """Cancelling a run while the PRE-SPAWN provenance write is
-    in flight must hold cancellation open until that worker finishes.
+    """A cancel during the pre-spawn provenance write waits for that worker to finish.
 
-    A bare ``await asyncio.to_thread(...)`` here would let the cancel
-    detach the worker, the run finalize immediately, and the zombie's
-    WHOLE-FILE rewrite roll back whatever landed after its read --
-    including the ``pid`` / ``session_id`` a cancel-respawn recovery run writes
-    on the loop, without which the reaper cannot reach the child. Same
-    contract as the per-turn diagnostics write, now shared by every
-    off-loop state writer through ``_write_state_off_loop``.
+    A detached worker's whole-file rewrite would roll back the recovery run's ``pid`` /
+    ``session_id``, without which the reaper cannot reach the child.
     """
     import asyncio
 
@@ -987,7 +977,7 @@ async def test_provenance_write_is_drained_on_cancellation() -> None:
             assert not task.done(), (
                 "cancelled _run_inner completed while the pre-spawn provenance "
                 "write was in flight -- the detached worker can still roll back a "
-                "recovery run's pid/session_id (#6308)"
+                "recovery run's pid/session_id"
             )
             # The same latch the per-turn drain raises, for the same reason: on
             # 3.10 a second outer cancel can deliver _run's recovery gate
@@ -1070,7 +1060,7 @@ async def test_cc_refinement_write_is_drained_on_cancellation() -> None:
             assert not task.done(), (
                 "cancelled _run_inner completed while the CC-path refinement "
                 "write was in flight -- the detached worker can still roll back a "
-                "recovery run's pid/session_id (#6308)"
+                "recovery run's pid/session_id"
             )
         finally:
             release.set()
@@ -1082,18 +1072,11 @@ async def test_cc_refinement_write_is_drained_on_cancellation() -> None:
 
 @pytest.mark.asyncio
 async def test_an_abandoned_state_writer_holds_the_conversation() -> None:
-    """The drain is BOUNDED, so on a wedged FS a
-    worker outlives its run -- and its stale whole-file rewrite would roll back
-    the ``keep`` a promote / release writes on the loop in the meantime.
+    """A writer that outlives its bounded drain holds the conversation until it settles.
 
-    Unbounding the drain is not the answer: ``cancel_all()`` gathers run tasks
-    with no timeout, so it would hold gateway shutdown open forever (the posture
-    ``_REPORT_DRAIN_TIMEOUT`` already sets). Neither is keeping the run
-    non-terminal, which would stall its completion event for as long as the FS
-    stays wedged. Instead the manager records the abandoned writer and
-    ``_conversation_busy`` reports the conversation as held until it settles,
-    which defers both retention writes past the zombie. This pins the hold, that
-    it survives ``_agents`` eviction, and its release.
+    Its stale rewrite would otherwise roll back a promote / release ``keep``. The drain stays
+    bounded because ``cancel_all()`` gathers run tasks with no timeout. The hold survives
+    ``_agents`` eviction.
     """
     import asyncio
 
@@ -1149,7 +1132,7 @@ async def test_an_abandoned_state_writer_holds_the_conversation() -> None:
         info.done = True
         assert info.id in manager._abandoned_state_writers, (
             "drain expiry did not record the abandoned state writer -- "
-            "promote/release would run while the zombie is live (#6298)"
+            "promote/release would run while the zombie is live"
         )
         held = manager._conversation_busy(conv_key)
         assert held is not None and held.id == info.id, (
@@ -1176,10 +1159,10 @@ async def test_an_abandoned_state_writer_holds_the_conversation() -> None:
 
         # The zombie lands: the hold releases and the conversation is usable again.
         wedged.set()
-        for _ in range(200):
-            if info.id not in manager._abandoned_state_writers:
-                break
-            await asyncio.sleep(0.01)
+        await async_wait_until(
+            lambda: info.id not in manager._abandoned_state_writers,
+            describe=lambda: f"abandoned writers: {sorted(manager._abandoned_state_writers)}",
+        )
     assert info.id not in manager._abandoned_state_writers, (
         "the hold outlived the worker -- a conversation would stay permanently "
         "un-promotable and un-releasable"
@@ -1190,18 +1173,9 @@ async def test_an_abandoned_state_writer_holds_the_conversation() -> None:
 def test_no_bare_to_thread_update_state_outside_the_drained_helper() -> None:
     """Build gate: the drain invariant must not be convention-only.
 
-    "Every off-loop ``state.json`` writer is drained on cancellation" holds only
-    while writers call ``_write_state_off_loop`` instead of a bare
-    ``asyncio.to_thread(update_state, ...)``. That is precisely the divergence
-    this change had to repair: three structurally identical sites, one given a
-    drain and two left bare, 300 lines apart in one file and identical
-    at the call. A convention cannot catch that; a gate can, matching the
-    repo's other static gates -- see
-    ``test_no_blocking_call_on_loop.py``).
-
-    Deterministic and false-positive-free: an off-loop ``update_state`` has no
-    legitimate undrained form, so exactly one call site is allowed -- the
-    helper's own.
+    Off-loop ``state.json`` writers must call ``_write_state_off_loop``, never a bare
+    ``asyncio.to_thread(update_state, ...)``. An off-loop ``update_state`` has no legitimate
+    undrained form, so the helper's own call is the only one allowed.
     """
     import ast
     from pathlib import Path
@@ -1273,22 +1247,16 @@ def test_no_bare_to_thread_update_state_outside_the_drained_helper() -> None:
         f"`{allowed}`: " + ", ".join(offenders) + ". An off-loop state write must go "
         "through the helper, which drains the worker on cancellation -- an "
         "undrained worker outlives its run and its stale whole-file rewrite rolls "
-        "back every field written after its read (#6298, #6308)."
+        "back every field written after its read."
     )
 
 
 @pytest.mark.asyncio
 async def test_the_conversation_hold_covers_the_whole_drain_not_only_expiry() -> None:
-    """The hold must start at the CANCELLATION, not
-    at the drain deadline.
+    """The hold starts at the cancellation, not at the drain deadline.
 
-    On Python 3.10 a second outer cancel can interrupt ``wait_for``'s
-    ``_cancel_and_wait`` and deliver ``_run``'s finalization while the drain is
-    still in flight -- so a run can go ``done`` with a live writer and WITHOUT
-    ever reaching the expiry branch. A hold armed only on expiry leaves that whole
-    window open, and a continuation reaching a released gate writes ``keep`` for
-    the live writer to erase. Here the drain keeps its real bound (never expires),
-    so the hold under test can only come from the cancellation itself.
+    On 3.10 a second cancel can finalize ``_run`` mid-drain, before any expiry. The drain
+    keeps its real bound here, so the hold can only come from the cancellation.
     """
     import asyncio
 
@@ -1345,7 +1313,7 @@ async def test_the_conversation_hold_covers_the_whole_drain_not_only_expiry() ->
             assert info.id in manager._abandoned_state_writers, (
                 "the conversation is unheld while a writer is live mid-drain -- a "
                 "3.10 double-cancel finalization would let a continuation write "
-                "`keep` for that writer to erase (#6298)"
+                "`keep` for that writer to erase"
             )
             # Simulate exactly that: the run finalizes while the drain is live.
             info.done = True
@@ -1360,10 +1328,10 @@ async def test_the_conversation_hold_covers_the_whole_drain_not_only_expiry() ->
             await task
         # Drained normally (never expired), so the one-shot recovery is intact.
         assert info._cancel_retry_used is False, "a completed drain must not burn the retry"
-        for _ in range(200):
-            if info.id not in manager._abandoned_state_writers:
-                break
-            await asyncio.sleep(0.01)
+        await async_wait_until(
+            lambda: info.id not in manager._abandoned_state_writers,
+            describe=lambda: f"abandoned writers: {sorted(manager._abandoned_state_writers)}",
+        )
     assert info.id not in manager._abandoned_state_writers, "hold outlived the worker"
     assert manager._conversation_busy(conv_key) is None
 
@@ -1371,35 +1339,25 @@ async def test_the_conversation_hold_covers_the_whole_drain_not_only_expiry() ->
 async def _await_off_loop_gate(entered: Any, what: str) -> None:
     """Wait for an off-loop write to reach its gate, BOUNDED.
 
-    The gate only fires when the write goes through ``asyncio.to_thread``, so an
-    unbounded ``await entered.wait()`` turns a regression (the write moved back
-    onto the loop) into a 120s pytest-timeout with no diagnosis -- three of those
-    is six minutes of a shared runner for one mistake. Five seconds is orders of
-    magnitude above the real gate latency (the write is a patched no-op reached
-    within one scheduling pass) and still fails in the same breath as the cause.
+    The gate fires only through ``asyncio.to_thread``; a write moved onto the loop would
+    otherwise be a silent 120s pytest-timeout rather than a named failure.
     """
-    import asyncio
-
-    try:
-        await asyncio.wait_for(entered.wait(), timeout=5.0)
-    except (asyncio.TimeoutError, TimeoutError):  # pragma: no cover - regression path
-        raise AssertionError(
-            f"the {what} write never reached asyncio.to_thread, so it ran ON the "
-            "event loop -- update_state ends in a synchronous fsync and must go "
-            "through _write_state_off_loop (#6288, #7302)"
-        ) from None
+    await await_until(
+        entered,
+        what=(
+            f"the {what} write reaching asyncio.to_thread (a write that never gets there "
+            "ran ON the event loop; update_state ends in a synchronous fsync and must go "
+            "through _write_state_off_loop)"
+        ),
+    )
 
 
 @pytest.mark.asyncio
 async def test_pid_and_session_records_are_written_off_loop() -> None:
     """The PID record and the session record must not fsync on the loop.
 
-    Calling ``update_state`` directly from ``_run_inner``, an ``async
-    def`` body, runs the read-merge-rewrite plus its fsync on the gateway's
-    only loop -- the ``no-blocking-call-on-event-loop`` class, three
-    lines from a provenance write already moved off it. Real
-    ``asyncio.to_thread`` is used here (not a passthrough double) so the thread
-    identity in the assertion is the production one.
+    Real ``asyncio.to_thread`` is used (not a passthrough double) so the thread identity in
+    the assertion is the production one.
     """
     import threading
 
@@ -1447,7 +1405,7 @@ async def test_pid_and_session_records_are_written_off_loop() -> None:
         "state.json write(s) ran on the event loop: "
         + ", ".join(on_loop)
         + ". update_state ends in a synchronous fsync, and the reaper, every chat "
-        "turn and the heartbeat share this loop (#6288, #7302)."
+        "turn and the heartbeat share this loop."
     )
     # Off-loop is also what makes the write take update_state's per-agent lock,
     # which on-loop callers skip -- so this is the interleave fix too.
@@ -1458,11 +1416,8 @@ async def test_pid_and_session_records_are_written_off_loop() -> None:
 async def test_pid_record_write_is_drained_on_cancellation() -> None:
     """The off-loop PID record inherits the same drain contract.
 
-    Moving a writer off the loop is what creates the detached-worker hazard in
-    the first place: cancelling a ``to_thread`` await abandons the worker, and
-    ``update_state`` rewrites the WHOLE file from the snapshot it already read.
-    Going through ``_write_state_off_loop`` rather than a bare ``to_thread`` is
-    what holds cancellation open until the worker lands.
+    Cancelling a ``to_thread`` await abandons the worker, which then rewrites the whole file
+    from its stale snapshot.
     """
     import asyncio
 
@@ -1507,7 +1462,7 @@ async def test_pid_record_write_is_drained_on_cancellation() -> None:
             assert not task.done(), (
                 "cancelled _run_inner completed while the PID record write was in "
                 "flight -- the detached worker's whole-file rewrite can still roll "
-                "back a recovery run's state (#7302)"
+                "back a recovery run's state"
             )
             assert (
                 info._state_drain_active is True
@@ -1571,7 +1526,7 @@ async def test_session_record_write_is_drained_on_cancellation() -> None:
             assert not task.done(), (
                 "cancelled _run_inner completed while the session record write was "
                 "in flight -- its detached worker can roll back the `keep` that "
-                "promote / release write on the loop (#6298, #7302)"
+                "promote / release write on the loop"
             )
             assert (
                 info._state_drain_active is True
@@ -1586,13 +1541,10 @@ async def test_session_record_write_is_drained_on_cancellation() -> None:
 
 @pytest.mark.asyncio
 async def test_shared_session_pid_write_is_drained_on_cancellation() -> None:
-    """The session-sharing PID record is the third moved site.
+    """The session-sharing PID record write is drained on cancellation.
 
-    ``_create_shared_session`` runs on the loop from the spawn path, and its
-    ``update_state`` was the one of the three with no ``except Exception``
-    around it -- so the swap had to preserve a propagating failure while adding
-    the drain. Unlike the other two this site is reached only when
-    ``agent.session_sharing`` puts the child on the parent's runtime.
+    Reached only when ``agent.session_sharing`` puts the child on the parent's runtime; its
+    write has no ``except Exception`` around it, so a failure propagates.
     """
     import asyncio
 
@@ -1643,7 +1595,7 @@ async def test_shared_session_pid_write_is_drained_on_cancellation() -> None:
             assert not task.done(), (
                 "cancelled _create_shared_session completed while its PID record "
                 "write was in flight -- a lost pid is an orphan the reaper can no "
-                "longer reach (#7302)"
+                "longer reach"
             )
             assert (
                 info._state_drain_active is True
@@ -1659,23 +1611,9 @@ async def test_shared_session_pid_write_is_drained_on_cancellation() -> None:
 def test_no_on_loop_update_state_inside_a_coroutine() -> None:
     """Build gate: a coroutine body must not call ``update_state`` directly.
 
-    Sibling of ``test_no_bare_to_thread_update_state_outside_the_drained_helper``
-    for the other half of the same divergence. That gate pins HOW an off-loop
-    write is performed; this one pins WHERE a write may happen at all. An
-    ``async def`` body runs on the gateway's only event loop, so a direct call
-    there is an fsync on the loop by construction -- the exact residue this
-    gate records, and easy to miss because the offending line reads identically
-    to a legitimate one two
-    functions away.
-
-    Scope-aware, so it is deterministic rather than a substring heuristic: only
-    the INNERMOST enclosing frame counts, which is what makes a synchronous
-    helper nested inside a coroutine (the shape a worker thread runs) not an
-    offender. The retention writers are synchronous ``def``s, so they are
-    outside this gate's reach by that same rule: release's disk half
-    (``_release_disk_sync``) runs on a worker thread from every event-loop
-    caller, and ``_promote_conversation_impl`` stays on the loop by design (its
-    busy check, promotion and admission must commit with no await between).
+    Only the innermost enclosing frame counts, so a sync helper nested in a coroutine (run on
+    a worker thread) is not an offender. ``_promote_conversation_impl`` is a sync ``def`` that
+    stays on the loop by design: the busy check and the ``keep=True`` write commit with no await.
     """
     import ast
     from pathlib import Path
@@ -1735,6 +1673,6 @@ def test_no_on_loop_update_state_inside_a_coroutine() -> None:
         + ", ".join(offenders)
         + ". A coroutine runs on the gateway's only event loop, and update_state "
         "ends in a synchronous fsync -- route it through "
-        "`_write_state_off_loop`, which also drains the worker on cancellation "
-        "(#6288, #7302)."
+        "`_write_state_off_loop`, which also drains the worker on cancellation"
+        "."
     )

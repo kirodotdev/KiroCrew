@@ -39,13 +39,19 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         "Run the gateway",
         (
             ("status", "Show runtime stats"),
+            ("usage", "Report recent credit spend per day, model, agent, channel or session"),
             ("restart", "Restart a running gateway (service-aware)"),
+            ("resume", "Resume the chats the last stop cut, named sessions, or --all"),
             ("stop", "Stop a running gateway"),
             ("gateway-pid", "Print the PID holding this home's gateway lock (JSON)"),
+            ("mcp", "Reload one MCP server's running processes without a restart"),
             ("logs", "Show gateway logs"),
             ("token", "Print a dashboard access URL with auth token"),
+            ("grants", "Answer an app's grant request and manage its grants, from a terminal"),
+            ("open", "Open the desktop app on a session (kirocrew:// deep link)"),
             ("logout", "Revoke all active dashboard sessions"),
             ("ledger-sweep", "List finished session/work ledgers; --purge deletes them"),
+            ("tmp", "Remove your idle, unused leftovers from /tmp and /var/tmp"),
             ("update", "Update Kiro Crew to the latest version"),
         ),
     ),
@@ -65,8 +71,11 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("chat", "Chat with the agent"),
             ("run", "Run an autonomous task from a spec file"),
             ("cron", "Manage scheduled jobs"),
+            ("resource-subs", "List or remove sessions' MCP resource subscriptions"),
             ("spawn", "Manage background subagents"),
+            ("models", "List the model names --model accepts"),
             ("computer", "Computer-use (desktop automation) diagnostics"),
+            ("trace", "List traced turns, or show one as a waterfall, from the local span files"),
         ),
     ),
     (
@@ -84,24 +93,32 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         (
             ("app", "Manage Kiro Crew apps"),
             ("agent", "Manage Kiro Crew agent definitions"),
+            ("skills", "List and inspect skill candidates"),
             ("workspace", "Manage workspace definitions"),
+            ("acceptance-check", "Answer a goal acceptance check an installed edition provides"),
         ),
     ),
     (
         "Security and privacy",
         (
-            ("secrets", "Migrate .env credentials into the encrypted secret vault"),
-            ("security", "Security audit and deny list"),
-            ("file-delivery", "Approve delivery of scanner-flagged files (host step-up)"),
+            ("secrets", "Encrypted secret vault: import .env credentials, authorize origins"),
+            ("security", "Security audit, deny list and evidence report"),
             ("policy", "Inspect the governance security policy + profiles"),
-            ("telemetry", "Inspect or disable anonymous usage telemetry"),
+            ("telemetry", "Inspect or turn off usage data (local metrics and the beacon)"),
+            ("project-settings", "Let a folder's own Claude Code settings load, or hold them"),
         ),
     ),
     (
         "Move it and back it up",
         (
             ("cloud", "Run Kiro Crew on your own AWS EC2 instance"),
+            ("crew-bundle", "Package a crew into a reviewed bundle for a remote crew image"),
             ("tailnet", "Publish this dashboard on your tailnet (Tailscale)"),
+            ("remote-control", "Turn personal Remote Control on or off, or see whether it is on"),
+            (
+                "connected-computer",
+                "Share a folder on this computer with a remote gateway (feature preview)",
+            ),
             ("snapshot", "Create a portable backup of Kiro Crew state"),
             ("restore", "Restore Kiro Crew state from a snapshot"),
         ),
@@ -190,7 +207,10 @@ def render_epilog(width: int = 13) -> str:
     for index, (section, commands) in enumerate(COMMAND_GROUPS):
         lines.append(f"{section}:")
         for name, summary in commands:
-            lines.append(f"  {name:<{width}}{summary}")
+            if len(name) < width:
+                lines.append(f"  {name:<{width}}{summary}")
+            else:  # argparse's shape for a name wider than the column
+                lines.extend([f"  {name}", f"  {'':<{width}}{summary}"])
         lines.append("")
         if index == 0:
             lines.extend([_ORIENTATION, ""])

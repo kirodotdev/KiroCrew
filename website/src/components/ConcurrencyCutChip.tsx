@@ -37,13 +37,13 @@ import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
  * Width: both read the header row as a container (`@container/chathead` on the
  * row in `ChatPage`), so the session title keeps its room on a narrow pane at
  * any window size. As the row narrows the chip's sentence gives way to its lead
- * and the reduced cap ("Under load: 2/8"), then to the cap alone ("2/8"), and the
- * marker folds away (the subagent progress bar and the sidebar row still count
- * the queue). A row that also holds the channel-link chip is `crowded` and
- * steps down sooner. On a phone the row is not rendered at all, because the
- * shell's top bar holds the title; there {@link ConcurrencyCutMenuItem} carries
- * the sentence in the bar's overflow menu and {@link ConcurrencyCutDot} marks
- * the menu's trigger.
+ * and the limit ("Under load: up to 2 at once"), then to the limit alone ("up to
+ * 2 at once"), then to the gauge alone, and the marker folds away (the subagent
+ * progress bar and the sidebar row still count the queue). A row that also
+ * holds the channel-link chip is `crowded` and steps down sooner. On a phone the
+ * row is not rendered at all, because the shell's top bar holds the title;
+ * there {@link ConcurrencyCutMenuItem} carries the sentence in the bar's
+ * overflow menu and {@link ConcurrencyCutDot} marks the menu's trigger.
  */
 
 /** How often the header re-reads the controller. A cut lasts minutes, not
@@ -51,8 +51,8 @@ import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
  *  than the capacity card's 5 s. */
 export const THROTTLE_REFETCH_MS = 15_000
 
-/** The Tasks & capacity card: System > Services on the Developer page. */
-export const CAPACITY_CARD_PATH = '/developer?tab=system&plane=services'
+/** The Tasks & capacity card: Settings > Developer > System > Services. */
+export const CAPACITY_CARD_PATH = '/settings/developer/system?plane=services'
 
 /** How long a failed read waits before its one retry. Only a read that fails
  *  twice is reported: a single miss (a gateway restarting) would otherwise
@@ -79,17 +79,38 @@ export function useThrottleView(): { view: ThrottleView | undefined; error: unkn
   return { view: reported != null ? undefined : data?.throttle, error: reported }
 }
 
+/** The execution sentence's keys: no counts, with the running count, and with
+ *  the running and queued counts. */
+const EXEC_REDUCED_KEYS = {
+  bare: 'components.concurrencyCutChip.exec_reduced',
+  running: 'components.concurrencyCutChip.exec_reduced_running',
+  queued: 'components.concurrencyCutChip.exec_reduced_queued',
+} as const
+const EXEC_LOWERED_KEYS = {
+  bare: 'components.concurrencyCutChip.exec_lowered',
+  running: 'components.concurrencyCutChip.exec_lowered_running',
+  queued: 'components.concurrencyCutChip.exec_lowered_queued',
+} as const
+
 /**
  * Which sentence the chip says for a cut, with its values, or null when there
  * is none to show. Each sentence is one catalog key whose `<0>` part names the
  * outcome ("Under load:") and whose `<1>` part names the reduced cap, so a
  * translation can reorder them. The execution cap comes first because it is
  * the one queued work waits on; a gate-only cut names new agents starting,
- * waiting or reduced. `withQueue: false` leaves the queued count out.
+ * waiting or reduced. `withQueue: false` leaves the moving counts (running and
+ * queued) out.
+ *
+ * The execution sentence names the cap as a limit ("up to 2 at once, down from
+ * 8") beside the running count, so the cap never reads as occupancy. Once the
+ * last pressure cut is outside the gateway's window (`recent_cut: false`) a cap still below
+ * its start leads with "Lowered limit" instead of "Under load": the controller
+ * regrows it only on demand at the cap or on idle, so it can stay lowered long
+ * after the pressure is gone.
  *
  * The values are already formatted in the active locale's numerals, the same
- * way {@link throttleShortCap} formats the narrow "2/8", so the sentence and
- * the narrow form never show two numeral systems side by side.
+ * way {@link throttleShortCap} formats the narrow "up to 2 at once", so the
+ * sentence and the narrow form never show two numeral systems side by side.
  */
 export function throttleChipKey(
   view: ThrottleView | undefined,
@@ -100,9 +121,19 @@ export function throttleChipKey(
   const exec = view.exec
   if (exec?.cut && exec.cap != null && exec.configured != null) {
     const pair = { cap: fmtNumber(exec.cap), configured: fmtNumber(exec.configured) }
+    const keys = view.recent_cut === false ? EXEC_LOWERED_KEYS : EXEC_REDUCED_KEYS
+    const running = view.running
+    if (typeof running !== 'number' || !Number.isFinite(running)) {
+      // An older gateway sends the queue but no running count (and no recency).
+      return queued > 0
+        ? { key: 'components.concurrencyCutChip.exec_reduced_queue_only', values: { ...pair, queued: fmtNumber(queued) } }
+        : { key: keys.bare, values: pair }
+    }
+    if (!withQueue) return { key: keys.bare, values: pair }
+    const counted = { ...pair, running: fmtNumber(Math.max(0, Math.floor(running))) }
     return queued > 0
-      ? { key: 'components.concurrencyCutChip.exec_reduced_queued', values: { ...pair, queued: fmtNumber(queued) } }
-      : { key: 'components.concurrencyCutChip.exec_reduced', values: pair }
+      ? { key: keys.queued, values: { ...counted, queued: fmtNumber(queued) } }
+      : { key: keys.running, values: counted }
   }
   const gate = view.gate
   if (gate?.paused) return { key: 'components.concurrencyCutChip.gate_paused', values: {} }
@@ -118,13 +149,17 @@ export function throttleChipLabel(view: ThrottleView | undefined, opts?: { withQ
   return chosen ? i18nT(chosen.key, chosen.values).replace(/<\/?[01]>/g, '') : null
 }
 
-/** The reduced cap as "2/8", what a narrow row shows; null for a cut with no
- *  pair of numbers to show (a paused gate). */
+/** The reduced cap named as a limit, what a narrow row shows ("up to 2 at
+ *  once", or "starting 1 at a time" for the spawn gate); null for a cut with
+ *  no numbers to show (a paused gate). No running count: the cap is per lane
+ *  and the count is in all, so beside it the count would read as a contradiction. */
 export function throttleShortCap(view: ThrottleView | undefined): string | null {
   if (!view?.cut) return null
-  const pair = view.exec?.cut ? view.exec : view.gate?.paused ? null : view.gate?.cut ? view.gate : null
+  const exec = view.exec?.cut ? view.exec : null
+  const pair = exec ?? (view.gate?.paused ? null : view.gate?.cut ? view.gate : null)
   if (!pair || pair.cap == null || pair.configured == null) return null
-  return `${fmtNumber(pair.cap)}/${fmtNumber(pair.configured)}`
+  const key = exec ? 'components.concurrencyCutChip.short_exec' : 'components.concurrencyCutChip.short_gate'
+  return i18nT(key, { cap: fmtNumber(pair.cap) })
 }
 
 function rawMessage(error: unknown): string {
@@ -143,21 +178,32 @@ export function ConcurrencyCutLiveRegion() {
 
 /**
  * Width tiers, as literal class names so the build generates each one. From
- * `sentence` the chip shows its whole sentence; from `lead` the lead and the cap
- * ("Under load: 2/8"); below that the cap alone. A `crowded` row (one that also
- * holds the channel-link chip) moves each step up, and below its `cap` step
- * shows the gauge alone: that row is already full on its own there, and the
- * sentence stays the link's name.
+ * `sentence` the chip shows its whole sentence, which truncates as the row
+ * narrows; below it the limit, led by `lead` ("Under load: up to 2 at once")
+ * where the row has room, and below `cap` the gauge alone. Below `sentence` the
+ * chip keeps its width (`fit`) and the session title truncates instead, so the
+ * limit is never cut mid-word. A `crowded` row (one that also holds the
+ * channel-link chip) shows its sentence from a wider row and the limit only
+ * where it shows the lead. The sentence stays the link's name.
  */
 const widthTiers = {
   roomy: {
     sentence: cn('hidden @[36rem]/chathead:inline'), short: cn('@[36rem]/chathead:hidden'),
-    lead: cn('hidden @[28rem]/chathead:inline'), cap: '', chevron: '',
+    fit: cn('shrink-0 @[36rem]/chathead:shrink'),
+    lead: cn('hidden @[40rem]/chathead:inline'), cap: cn('hidden @[28rem]/chathead:inline'), chevron: cn('hidden @[28rem]/chathead:inline'),
   },
   crowded: {
     sentence: cn('hidden @[48rem]/chathead:inline'), short: cn('@[48rem]/chathead:hidden'),
-    lead: cn('hidden @[40rem]/chathead:inline'), cap: cn('hidden @[32rem]/chathead:inline'), chevron: cn('hidden @[32rem]/chathead:inline'),
+    fit: cn('shrink-0 @[48rem]/chathead:shrink'),
+    lead: cn('hidden @[40rem]/chathead:inline'), cap: cn('hidden @[40rem]/chathead:inline'), chevron: cn('hidden @[40rem]/chathead:inline'),
   },
+} as const
+
+/** The execution-cap sentence runs about twice as long as the spawn gate's,
+ *  so it waits for more room before it shows whole. */
+const execSentenceTiers = {
+  roomy: { sentence: cn('hidden @[48rem]/chathead:inline'), short: cn('@[48rem]/chathead:hidden'), fit: cn('shrink-0 @[48rem]/chathead:shrink') },
+  crowded: { sentence: cn('hidden @[76rem]/chathead:inline'), short: cn('@[76rem]/chathead:hidden'), fit: cn('shrink-0 @[76rem]/chathead:shrink') },
 } as const
 
 export default function ConcurrencyCutChip({ crowded = false }: { crowded?: boolean }) {
@@ -165,8 +211,12 @@ export default function ConcurrencyCutChip({ crowded = false }: { crowded?: bool
   const chosen = throttleChipKey(view)
   const shortCap = throttleShortCap(view)
   const label = throttleChipLabel(view)
-  const hint = i18nT('components.concurrencyCutChip.hint')
-  const tier = widthTiers[crowded ? 'crowded' : 'roomy']
+  // A lowered limit names no current load, so its hint does not either.
+  const lowered = chosen != null && (Object.values(EXEC_LOWERED_KEYS) as string[]).includes(chosen.key)
+  const hint = i18nT(lowered ? 'components.concurrencyCutChip.hint_lowered' : 'components.concurrencyCutChip.hint')
+  const row = crowded ? 'crowded' : 'roomy'
+  const execSentence = chosen?.key.startsWith('components.concurrencyCutChip.exec_') ?? false
+  const tier = { ...widthTiers[row], ...(execSentence ? execSentenceTiers[row] : {}) }
   const lead = chosen ? /<0>(.*?)<\/0>/.exec(i18nT(chosen.key, chosen.values))?.[1] ?? '' : ''
   return (
     <>
@@ -174,7 +224,7 @@ export default function ConcurrencyCutChip({ crowded = false }: { crowded?: bool
       {chosen && (
         <Link
           to={CAPACITY_CARD_PATH}
-          className="pointer-events-auto inline-flex min-w-0 items-center gap-1.5 overflow-hidden rounded-md border border-warn/40 bg-warn/10 px-2 py-0.5 text-[11px] text-text no-underline hover:border-warn transition-colors"
+          className={`pointer-events-auto inline-flex min-w-0 items-center gap-1.5 overflow-hidden rounded-md border border-warn/40 bg-warn/10 px-2 py-0.5 text-[11px] text-text no-underline hover:border-warn transition-colors ${shortCap ? tier.fit : ''}`}
           title={hint}
           data-testid="concurrency-cut-chip"
         >

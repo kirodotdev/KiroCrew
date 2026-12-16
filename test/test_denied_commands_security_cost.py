@@ -1,16 +1,15 @@
 """Tests that the deny walk's cost stays bounded on hostile input.
 
-A user regex that would backtrack catastrophically is refused and never run, every built-in
-that reaches the regex tier runs, the self-protection floor's keyword gate lets a benign
-command skip the descent, the module-flag and nested-payload scans stay linear in token
-count, a polynomial-backtracking regex keeps the bounded engine, and the data-consumer guard
-is charged once per command and once per frame rather than once per nested payload or per
-trigger token.
+A user regex that would backtrack catastrophically is refused and never run, every built-in that
+reaches the regex tier runs, the self-protection floor's keyword gate lets a benign command skip the
+descent, the module-flag and nested-payload scans stay linear in token count, a
+polynomial-backtracking regex keeps the bounded engine, and the data-consumer guard is charged once
+per command and once per frame rather than once per nested payload or per trigger token.
 """
 
 from __future__ import annotations
 
-import time
+from collections import Counter
 
 import pytest
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
@@ -21,13 +20,17 @@ from denied_commands_security_helpers import (
     _RULE_MINT,
     _TOK,
     _denied_by,
+    _interpreter_work,
+    _linear_work,
     _rule_pattern,
 )
+from named_cases_helpers import named_cases
 
+from conftest import assert_rejected_without_backtracking
 from kiro_crew import security
 from kiro_crew.security import _GIT_PUBLISH_RULE_PATTERNS, BUILTIN_DENIED_RULES
 from kiro_crew.security import argv_floor as _argv_floor
-from kiro_crew.security import is_denied, is_safe_user_regex
+from kiro_crew.security import deny_gate, is_denied, is_safe_user_regex
 
 # Each test starts with the macOS libc and libproc handle caches unbuilt and puts them
 # back after, as every test of the test_denied_commands_security family does (see conftest.py).
@@ -41,12 +44,22 @@ class TestUserRegexReDoSGate:
     boundary, and ``_DenyMatcher`` refuses to run an already-stored unsafe
     pattern (defense-in-depth).  Built-ins are ReDoS-safe by construction and
     are unaffected by this gate.
+
+    Nothing here reads a clock. Backtracking happens inside one regex call, where no
+    count can see it, and under a regression it does not finish: the worker is killed
+    at the suite timeout instead of failing a budget. So each guard asserts what the
+    regex engine is HANDED -- nothing at all for a stored catastrophic pattern, never
+    the exponential flag run for a built-in -- before any hostile input is evaluated.
     """
 
-    # Load-tolerant ceiling (see TestIsDeniedReDoSResistance): only has to
-    # separate linear from catastrophic (seconds-to-minutes), not assert a
-    # sub-100ms wall clock on a shared, parallel CI runner.
-    _BUDGET_SECONDS = 5.0
+    @staticmethod
+    def _assert_never_reaches_the_engine(pattern: str) -> None:
+        """The matcher ``is_denied`` uses for ``pattern`` is disabled and compiled nothing."""
+        from kiro_crew.security import _deny_matcher
+
+        matcher = _deny_matcher(pattern)
+        assert matcher._disabled is True, pattern
+        assert matcher._whole_re is None and matcher._frag_res == [], pattern
 
     _CATASTROPHIC = (
         "(a+)+$",
@@ -128,37 +141,54 @@ class TestUserRegexReDoSGate:
             assert is_safe_user_regex(rule.pattern), rule.id
 
     def test_all_builtins_matchable_without_hanging(self):
-        # End-to-end: building + running every built-in matcher on a hostile
-        # 20k input must stay fast (the git-publish patterns are filtered by
-        # is_denied, the rest are linear).
-        hostile = "aws " + ("-x " * 5000) + "delete-"
-        start = time.perf_counter()
-        is_denied(hostile)
-        # flake-ok: pre-existing load-tolerant 5 s ceiling that only separates linear from catastrophic matching, moved verbatim; tracked for a de-flake pass
-        assert time.perf_counter() - start < self._BUDGET_SECONDS
+        # End-to-end: every built-in matcher runs on hostile flag spam without
+        # stalling the gate (the git-publish patterns are filtered by is_denied,
+        # the rest are linear). Two halves, since the walk is Python and the
+        # matching is the regex engine.
+        from kiro_crew.security import _DANGEROUS_AWS_FLAG_RUN, _deny_matcher
+
+        # The engine: the one construct in the catalog that backtracks exponentially
+        # on this input is rewritten before anything is compiled. Asserted first, so
+        # a regression fails here instead of never returning from the spam below.
+        carriers = 0
+        for rule in BUILTIN_DENIED_RULES:
+            if rule.pattern in _GIT_PUBLISH_RULE_PATTERNS:
+                continue
+            carriers += _DANGEROUS_AWS_FLAG_RUN in rule.pattern
+            matcher = _deny_matcher(rule.pattern)
+            assert matcher._disabled is False, rule.id
+            for regex in (*matcher._frag_res, matcher._whole_re):
+                assert regex is None or _DANGEROUS_AWS_FLAG_RUN not in regex.pattern, rule.id
+        assert carriers, "no built-in carries the flag run -- this checks nothing"
+
+        # The walk: the instructions it executes grow linearly with the spam.
+        def work_of(flags: int) -> int:
+            hostile = "aws " + ("-x " * flags) + "delete-"
+            verdicts: "list[str | None]" = []
+            work = _interpreter_work(lambda: verdicts.append(is_denied(hostile)))
+            # Allowed, so the whole catalog was walked rather than cut short by a deny.
+            assert verdicts == [None]
+            return work
+
+        sizes = (250, 500, 750)
+        is_denied("aws -x delete-")
+        work = [work_of(flags) for flags in sizes]
+        assert _linear_work(work), f"{work} instructions at {sizes} flags"
 
     def test_catastrophic_user_regex_does_not_freeze_is_denied(self):
-        # REQUIREMENT: a stored catastrophic pattern must be skipped, not run —
-        # is_denied on a long adversarial input stays far under the budget.
+        # REQUIREMENT: a stored catastrophic pattern must be skipped, not run.
         hostile = "a" * 2000 + "!"
         for pat in self._CATASTROPHIC:
-            start = time.perf_counter()
-            result = is_denied(hostile, denied_regexes=[pat])
-            elapsed = time.perf_counter() - start
-            # flake-ok: pre-existing load-tolerant 5 s ceiling that only separates linear from catastrophic matching, moved verbatim; tracked for a de-flake pass
-            assert elapsed < self._BUDGET_SECONDS, f"{pat}: {elapsed:.3f}s"
+            self._assert_never_reaches_the_engine(pat)
             # Disabled (skipped) — it must not match.
-            assert result is None, pat
+            assert is_denied(hostile, denied_regexes=[pat]) is None, pat
 
     def test_catastrophic_pattern_among_builtins_stays_fast_and_covers(self):
         # Defense-in-depth: a catastrophic user pattern stored ALONGSIDE the
         # built-ins is skipped (no freeze) while the built-ins still enforce.
         regexes = ["(a+)+$", *[r.pattern for r in BUILTIN_DENIED_RULES]]
-        start = time.perf_counter()
-        benign = is_denied("a" * 3000 + "!", denied_regexes=regexes)
-        # flake-ok: pre-existing load-tolerant 5 s ceiling that only separates linear from catastrophic matching, moved verbatim; tracked for a de-flake pass
-        assert time.perf_counter() - start < self._BUDGET_SECONDS
-        assert benign is None
+        self._assert_never_reaches_the_engine(regexes[0])
+        assert is_denied("a" * 3000 + "!", denied_regexes=regexes) is None
         # A real destructive command is still denied despite the stored junk.
         assert (
             is_denied("aws ec2 terminate-instances --instance-ids i-1", denied_regexes=regexes)
@@ -217,6 +247,63 @@ class TestBuiltinRuleMatcherShape:
             assert not matcher._bounded, rule_id
             assert len(matcher._frag_res) == 1, rule_id
 
+    @pytest.mark.parametrize("rule_id", sorted(security._INTERPRETER_RULE_IDS))
+    def test_interpreter_rules_stay_linear_on_one_plain_long_word(self, rule_id):
+        # A hex blob is one long run of word characters, which an optional ``\w+\.``
+        # in front of the sink names rescans from every start.
+        from kiro_crew.security import _deny_matcher
+
+        matcher = _deny_matcher(_rule_pattern(rule_id))
+
+        def reject(text: str) -> None:
+            assert not matcher.match(text)
+
+        assert_rejected_without_backtracking(reject, lambda n: "echo " + "a" * n)
+
+
+class TestInterpreterViewIsBuiltOnlyWhenItCanMatch:
+    """The interpreter rows also read a copy of the command in which every use of a name
+    bound to a quoted literal is replaced by that literal. It is built only when the
+    collapsed command holds the text every alternative of those rows spells, so a
+    command without it keeps its answer."""
+
+    def test_a_command_without_the_name_builds_no_copy(self, monkeypatch):
+        built = []
+        real = deny_gate._inline_interpreter_bindings
+        monkeypatch.setattr(
+            deny_gate, "_inline_interpreter_bindings", lambda t: built.append(t) or real(t)
+        )
+        cmd = "export A='" + " ".join(["a"] * 3000) + "'; " + "; ".join(["echo hi"] * 450)
+        assert is_denied(cmd) is None
+        assert built == []
+
+    def test_every_interpreter_row_spells_the_text_the_copy_needs(self):
+        # Sound only while every way through both rows spells it as plain characters.
+        from re import _parser
+
+        def always_spells(items) -> bool:
+            run = ""
+            for op, value in items:
+                kind = str(op).lower()
+                if kind == "literal":
+                    run += chr(value)
+                    if deny_gate._INTERP_ROW_NEEDS in run:
+                        return True
+                    continue
+                run = ""
+                if (
+                    (kind == "subpattern" and always_spells(value[-1]))
+                    or (kind == "branch" and all(always_spells(alt) for alt in value[1]))
+                    or (kind == "max_repeat" and value[0] >= 1 and always_spells(value[2]))
+                ):
+                    return True
+            return False
+
+        patterns = security._INTERPRETER_RULE_PATTERNS
+        assert patterns
+        for pattern in patterns:
+            assert always_spells(_parser.parse(pattern)), pattern
+
 
 class TestSelfFloorShortCircuit:
     """Perf gate for the self-protection floor.
@@ -266,8 +353,7 @@ class TestSelfFloorShortCircuit:
     def test_gate_is_a_necessary_condition_not_a_name_grep(self):
         """Every obfuscated spelling the floor denies must pass the gate.
 
-        The issue proposed gating on a raw ``_SELF_NAME_RE`` search; that is
-        UNSOUND — each input below fires a predicate today while its raw text
+        Gating on a raw ``_SELF_NAME_RE`` search would be UNSOUND — each input below fires a predicate today while its raw text
         never matches ``kiro[-.]?crew``. The gate must answer True for all of
         them (over-matching is safe; under-matching is a bypass).
         """
@@ -320,7 +406,7 @@ class TestSelfFloorShortCircuit:
         tree: the kill predicates expanduser their targets, so the raw text
         carries neither the self name nor any other machinery character.
         ``~`` must therefore be in the machinery class, or the gate opens a
-        real bypass (pre-push review finding).
+        real bypass.
         """
         from kiro_crew import security
 
@@ -338,8 +424,7 @@ class TestSelfFloorShortCircuit:
         name.  ``python -c "ex""ec(...)"`` carries no product name, no machinery
         character, and no *raw* ``exec(`` — the tokenizer removes the quotes before
         the payload is read, so the gate must search the dynamic-exec marker on the
-        quote-stripped text too, not only on the raw text (pre-merge review
-        finding, confirmed by two reviewers).  The gate is a perf short-circuit:
+        quote-stripped text too, not only on the raw text.  The gate is a perf short-circuit:
         opening it lets the full scan run, it does not decide the verdict.
 
         The verdict is NOT a mint: this payload names nothing of the product.
@@ -371,6 +456,47 @@ class TestSelfFloorShortCircuit:
         assert security._is_credential_mint(reach)
 
 
+class TestGitTarParallelGuardIsLinear:
+    """The git/tar floor's parallel-input guard must stay LINEAR in git-verb count.
+
+    ``_git_tar_read`` loops over every git/tar verb position (``starts``) and tested, per
+    position, ``any(map(_is_parallel, command[found:start]))`` -- re-scanning the slice
+    from the first verb to this one on every iteration.  A command of ``git status`` then
+    thousands of ``git`` words makes ``starts`` O(n) and each scan O(n), so the floor did
+    about n^2/2 ``_is_parallel`` calls on the gateway event loop for an ALLOW verdict, a
+    repeatable stall.  The first ``parallel`` index at or after ``found`` is now found
+    once and the guard is O(1).  The verdict is pinned alongside the cost, since a
+    rewrite that changed which verbs enter the parallel branch would change what the
+    floor denies.
+    """
+
+    @staticmethod
+    def _build(n: int) -> str:
+        # Many ``git`` verbs in ONE command (no separators), under the char and word
+        # caps, so the floor reads every ``start`` rather than refusing the input.
+        return "git status " + "git " * n
+
+    def test_the_repeated_git_verb_scan_is_linear(self):
+        assert is_denied(self._build(400)) is None  # first-call work is spent here
+        sizes = (800, 1600, 2400)
+
+        def work_of(n: int) -> int:
+            command = self._build(n)
+            verdicts: "list[str | None]" = []
+            work = _interpreter_work(lambda: verdicts.append(is_denied(command)))
+            assert verdicts == [None], (n, verdicts)  # benign repeated git: ALLOW
+            return work
+
+        work = [work_of(n) for n in sizes]
+        assert _linear_work(work), f"{work} instructions at sizes {sizes}"
+
+    def test_a_real_self_dial_among_many_git_verbs_is_still_denied(self):
+        # The optimization must not drop a refusal: a self-dial after the repeated
+        # verbs is still caught, as is a bare one.
+        assert is_denied("git status " + "git " * 50 + "clone localhost:x") is not None
+        assert is_denied("git clone localhost:x") is not None
+
+
 class TestSelfModuleIndexIsLinear:
     """The self-protection floor's module-flag scan must stay LINEAR in token count.
 
@@ -389,7 +515,7 @@ class TestSelfModuleIndexIsLinear:
     4x per doubling, against 0.0027 s -> 0.0414 s after -- 186x at 4 000 tokens, and
     the negative-verdict spelling pays the same cost to decide nothing.
 
-    The scan and the normalized forms are now computed once per token list.  Both the
+    The scan and the normalized forms are computed once per token list.  Both the
     verdicts and the complexity are pinned, since a rewrite that changed which token the
     scan stops at would silently change what the floor denies.
     """
@@ -483,23 +609,28 @@ class TestSelfModuleIndexIsLinear:
             assert not security._is_self_module_flag(token), token
 
     def test_the_scan_is_linear_not_quadratic(self, monkeypatch):
-        """What makes the scan linear is asserted DETERMINISTICALLY, not by timing.
+        """What makes the scan linear is asserted DETERMINISTICALLY, never on a clock.
 
-        A timed doubling ratio cannot separate this property from the runner: on a
-        starved shared CI host, scheduler noise, GC pauses, and frequency scaling
-        inflate the ratio past any bound tight enough to catch the quadratic (a run
-        was observed failing the 3x ratio while the absolute budget below passed
-        with 2.1x headroom -- the red measured the runner, not the code), so the
-        ratio form false-reds PRs whose diff never touches this scan. The linearity
-        is structural, so it is asserted structurally, the same two-layer strategy
-        as ``test_mid_dotstar_chain_spam_stays_linear``. A regression has to break
-        one of these to reintroduce the quadratic:
+        A clock cannot separate this property from the runner: coverage tracing
+        multiplies what each executed line costs and a shared host adds its own load,
+        so a ratio between two timings and an absolute CPU budget both read the host.
+        The linearity is structural, so it is asserted structurally, the same strategy
+        as ``test_mid_dotstar_chain_spam_stays_linear``. A regression has to break one
+        of these to reintroduce the quadratic:
 
-          1. PRECOMPUTE ONCE PER FRAME -- ``_self_module_flag_scan`` (the single
+          1. WORK FOR THE WHOLE CALL IS LINEAR -- the interpreter instructions the call
+             executes (``_interpreter_work``) grow by the same amount for each equal
+             step in the token count, and that amount stays under a fixed ceiling, so
+             a slowdown that is the same for every token fails too. This is the one
+             measure that sees cost added OUTSIDE the two counted functions below: a
+             per-token walk that inlines its comparisons calls neither of them, and
+             still executes instructions. What it cannot see is work inside one C
+             call (``"-m" in tokens[i:]``);
+          2. PRECOMPUTE ONCE PER FRAME -- ``_self_module_flag_scan`` (the single
              pair of linear passes that replaced the per-interpreter-token re-walk)
              runs exactly once for the frame, however many interpreter tokens the
              frame holds;
-          2. WORK PER TOKEN IS CONSTANT -- the ``_normalize_operand`` AND
+          3. WORK PER TOKEN IS CONSTANT -- the ``_normalize_operand`` AND
              ``_is_self_module_flag`` call counts each grow as an exact arithmetic
              progression in the token count (equal size steps produce equal call
              increments). The quadratic this test pins against re-normalized the
@@ -511,32 +642,41 @@ class TestSelfModuleIndexIsLinear:
              keeps the normalize count linear, but it must consult the stop
              predicate once per walked token, so that count goes quadratic and
              breaks its progression.
-
-        The absolute budget stays as the machine-independent catastrophic-blowup
-        backstop: the pre-fix quadratic spent 1.94s where the bound is 0.5s, and it
-        also catches cost added outside the instrumented calls, where the counts
-        cannot see it.
         """
-        import time
-
         from kiro_crew import security
 
         def build(n: int) -> str:
             return " ".join(["python"] * n + ["kirocrew", "restart"])
 
-        # Backstop budget, measured BEFORE instrumenting (the counting wrappers
-        # below would bill their own overhead against it). The input is built
-        # OUTSIDE the timed window, and one untimed small-size call warms the
-        # path first, so first-call cost is not billed against the budget when
-        # this test runs alone.
-        security._is_self_restart(build(250))
-        text = build(2000)
-        start = time.perf_counter()
-        assert security._is_self_restart(text) is True
-        large = time.perf_counter() - start
-        # Base spent 1.94 s here; a quadratic scan cannot come near this ceiling.
-        # flake-ok: pre-existing 0.5 s backstop on a scan the base spent 1.94 s on; the linearity is pinned by call counts below; moved verbatim, tracked for a de-flake pass
-        assert large < 0.5, f"2k tokens took {large:.3f}s"
+        sizes = (500, 1000, 1500)
+
+        # (1) Measured BEFORE the counting wrappers below are installed, so their own
+        # instructions are not in it. Each input is built outside the measured call,
+        # and one unmeasured call on a size not measured warms the path first, so
+        # first-call work (imports, compiled patterns) is not read as the scan's. Half
+        # the sizes the call counts use: every instruction costs a callback, and the
+        # count is exact at any size.
+        def work_of(n: int) -> int:
+            text = build(n)
+            verdicts: "list[bool]" = []
+            work = _interpreter_work(lambda: verdicts.append(security._is_self_restart(text)))
+            # Reached through the measured call, or the work is counting nothing.
+            assert verdicts == [True]
+            return work
+
+        security._is_self_restart(build(100))
+        work_sizes = tuple(n // 2 for n in sizes)
+        work = [work_of(n) for n in work_sizes]
+        assert _linear_work(work), (
+            f"the call executed {work} instructions at {work_sizes} tokens -- each "
+            "token costs more as the command grows, which is a per-token walk over the "
+            "rest of the command, wherever in the call it was added"
+        )
+        # Equal steps cannot see a slowdown that is the same for every token, so what
+        # one more token costs is held too, with room for another interpreter version:
+        # about 4,300 instructions as measured.
+        per_token = (work[2] - work[0]) // (work_sizes[2] - work_sizes[0])
+        assert per_token < 20_000, f"each token costs {per_token} instructions"
 
         real_scan = security._self_module_flag_scan
         real_norm = security._normalize_operand
@@ -566,16 +706,16 @@ class TestSelfModuleIndexIsLinear:
             assert security._is_self_restart(build(n)) is True
             return counts["scan"], counts["norm"], counts["flag"]
 
-        results = [measured(n) for n in (500, 1000, 1500)]
+        results = [measured(n) for n in sizes]
 
-        # (1) The precompute runs once per frame, independent of the token count.
+        # (2) The precompute runs once per frame, independent of the token count.
         for scans, _, _ in results:
             assert scans == 1, (
                 f"_self_module_flag_scan ran {scans} times for one frame -- a "
                 "per-token caller is the quadratic re-walk the precompute removed"
             )
 
-        # (2) Per-token work is constant: equal size steps, equal call increments,
+        # (3) Per-token work is constant: equal size steps, equal call increments,
         # for BOTH instrumented costs (see the docstring for why each has teeth).
         for name, series in (
             ("normalize", [norm for _, norm, _ in results]),
@@ -612,7 +752,7 @@ class TestNestedPayloadExtractionIsLinear:
     watchdog fires and the process exits, so this is a denial of service reachable
     from any agent- or injection-authored command.
 
-    The fix precomputes each scan's first-stop index in one backward pass.  The
+    Each scan's first-stop index is precomputed in one backward pass.  The
     payload list is unchanged by construction -- the loops' only exits were that
     first stop token or the end of the list -- and both properties are pinned here:
     the SET, so the transformation cannot silently drop or invent a payload, and the
@@ -956,17 +1096,31 @@ class TestPolynomialBacktrackingStaysBounded:
         matcher = security._DenyMatcher("a+a+$")
         assert matcher._bounded is True, "must not take the unbounded full-input path"
 
-    def test_the_flagged_pattern_evaluates_fast_on_a_long_input(self):
-        # The actual property under test is wall-clock: on the bounded engine a
-        # 20k-character command must not stall the gate. Unbounded, this input
-        # would take minutes.
+    def test_the_flagged_pattern_is_handed_only_the_capped_window(self):
+        # The actual property under test is cost, and what bounds it is how much of
+        # the command the backtracking engine is handed: on the bounded engine, the
+        # first ``_DENY_FALLBACK_SCAN_MAX_CHARS`` characters of a 20k-character
+        # command and nothing more. Unbounded, this input would take minutes, so the
+        # stand-in refuses a longer subject instead of running it and a regression
+        # fails here rather than stalling the worker.
+        cap = security._DENY_FALLBACK_SCAN_MAX_CHARS
+        handed: "list[int]" = []
+
+        class _CappedEngine:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def search(self, text, *args):
+                handed.append(len(text))
+                assert len(text) <= cap, f"the engine was handed {len(text)} characters"
+                return self._inner.search(text, *args)
+
         matcher = security._DenyMatcher("a+a+$")
-        subject = "a" * 20000 + "!"
-        start = time.perf_counter()
-        matcher.match(subject)
-        elapsed = time.perf_counter() - start
-        # flake-ok: pre-existing 1 s wall-clock ceiling on a 20k-character input that takes minutes unbounded, moved verbatim; tracked for a de-flake pass
-        assert elapsed < 1.0, f"deny evaluation took {elapsed:.1f}s — gate would stall"
+        matcher._frag_res = [_CappedEngine(regex) for regex in matcher._frag_res]
+        if matcher._whole_re is not None:
+            matcher._whole_re = _CappedEngine(matcher._whole_re)
+        matcher.match("a" * 20000 + "!")
+        assert handed == [cap], "one search, over the capped window"
 
 
 class TestDataConsumerGuardIsChargedPerCommandNotPerPayload:
@@ -982,13 +1136,13 @@ class TestDataConsumerGuardIsChargedPerCommandNotPerPayload:
     These assertions are STRUCTURAL on purpose.  A wall-clock bound would claim
     a performance budget for every other pass in the gate and would flake on a
     slower runner, so what is pinned is the bounded QUANTITY -- how many times
-    the command-level answer is computed -- which is the property the fix
-    actually establishes.
+    the command-level answer is computed -- which is the property that keeps
+    the guard linear.
     """
 
     @staticmethod
     def _spaced(n: int) -> str:
-        """The issue's repro shape: ``bash -c a0pay -c a1pay ...``."""
+        """The many-payload shape: ``bash -c a0pay -c a1pay ...``."""
         return "bash" + "".join(f" -c a{i}pay" for i in range(n))
 
     @staticmethod
@@ -1023,7 +1177,7 @@ class TestDataConsumerGuardIsChargedPerCommandNotPerPayload:
 
     def test_guard_is_charged_once_however_many_payloads(self, monkeypatch):
         # The count must not scale with the payload count.  Measured: 1 at every
-        # size here; before the fix the guard's work was re-done per payload.
+        # size here; re-doing the guard's work per payload would scale with n.
         counts = {n: self._count_guard_calls(monkeypatch, self._spaced(n)) for n in (30, 60, 120)}
         assert (
             counts[30] == counts[60] == counts[120]
@@ -1036,10 +1190,10 @@ class TestDataConsumerGuardIsChargedPerCommandNotPerPayload:
     @pytest.mark.parametrize("n", [30, 60, 120])
     def test_argv_sweep_is_linear_in_the_argv_not_quadratic_in_payloads(self, monkeypatch, n):
         # ``_SCRIPT_EXECUTES_RE`` sweeps every token.  Charged once per command
-        # that is O(len(tokens)); charged once per payload it was
-        # O(len(tokens) x payloads).  Measured before the fix: 1830 / 7260 /
-        # 28920 sweeps at n = 30 / 60 / 120 (ratio ~3.98, quadratic).  After:
-        # 61 / 121 / 241 (ratio ~1.99, linear).  The bound below is ~3x the argv
+        # that is O(len(tokens)); charged once per payload it would be
+        # O(len(tokens) x payloads).  Measured per-payload: 1830 / 7260 /
+        # 28920 sweeps at n = 30 / 60 / 120 (ratio ~3.98, quadratic).  Per
+        # command: 61 / 121 / 241 (ratio ~1.99, linear).  The bound below is ~3x the argv
         # length, which the linear form clears with room and the quadratic form
         # misses by a factor of forty at n=120.
         cmd = self._spaced(n)
@@ -1195,7 +1349,7 @@ class TestDataConsumerGuardIsChargedPerFrameNotPerTriggerToken:
 
     @staticmethod
     def _triggers(n: int) -> str:
-        """The issue's repro shape: kill-family words as arguments of ``echo``."""
+        """The many-trigger shape: kill-family words as arguments of ``echo``."""
         return "echo " + " ".join([_PK, _NAME] * n)
 
     @staticmethod
@@ -1310,9 +1464,9 @@ class TestDataConsumerGuardIsChargedPerFrameNotPerTriggerToken:
         "floor",
         [
             "_is_credential_mint",
-            "_is_self_kill",
+            "_self_kill_span",
             "_matches_self_subcommand",
-            "_is_ssh_to_self",
+            "_judge_ssh_to_self",
         ],
     )
     def test_the_memo_is_declared_inside_the_frame_loop(self, floor):
@@ -1333,7 +1487,7 @@ class TestDataConsumerGuardIsChargedPerFrameNotPerTriggerToken:
         import inspect
         import textwrap
 
-        tree = ast.parse(textwrap.dedent(inspect.getsource(getattr(security, floor))))
+        tree = ast.parse(textwrap.dedent(inspect.getsource(getattr(_argv_floor, floor))))
 
         def memo_targets(node) -> "list[int]":
             found = []
@@ -1350,12 +1504,19 @@ class TestDataConsumerGuardIsChargedPerFrameNotPerTriggerToken:
                             found.append(sub.lineno)
             return found
 
+        def loops_over_tokens(node) -> bool:
+            # The frame loop binds ``tokens``, either as a bare target or as the
+            # second element of a ``(source, tokens)`` unpacking (the kill floor
+            # walks ``_shell_payload_walk`` for the source it reports a span in).
+            target = node.target
+            if isinstance(target, ast.Name):
+                return target.id == "tokens"
+            if isinstance(target, ast.Tuple):
+                return any(isinstance(el, ast.Name) and el.id == "tokens" for el in target.elts)
+            return False
+
         frame_loops = [
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.For)
-            and isinstance(node.target, ast.Name)
-            and node.target.id == "tokens"
+            node for node in ast.walk(tree) if isinstance(node, ast.For) and loops_over_tokens(node)
         ]
         assert len(frame_loops) == 1, f"{floor} no longer has exactly one frame loop"
         loop = frame_loops[0]
@@ -1416,3 +1577,422 @@ class TestDataConsumerGuardIsChargedPerFrameNotPerTriggerToken:
             f"the argv sweep is quadratic in trigger count: {calls['n']} sweeps for "
             f"an argv of {argv_len} tokens ({n * 2} trigger tokens)"
         )
+
+
+class TestOneDecisionWalksEachTextOnce:
+    """One deny decision walks each text of a long command once PER READING, not once
+    per floor.
+
+    Every floor of ``is_denied`` asks for the same payload walk, and a ``$(`` span
+    with no ``{`` in it gets one paren walk rather than a second ``${...}``-aware one
+    that would take the same steps. A command holding a ``<<`` is read a SECOND time
+    for the additive here-document pass, so each of its texts is walked twice per
+    decision, not once -- a bounded constant (two readings), still shared across all
+    floors rather than re-walked once per floor. Ratcheted on work counts, never
+    timing.
+    """
+
+    _HEREDOC = "git add f && python3 - <<'PY'\n" + "print('a $b \"c\" `d` $(e) f')\n" * 20 + "PY"
+    _NO_HEREDOC = "git add f && python3 -c " + "'print(1)' " * 20 + "&& ls -la"
+
+    def test_each_decision_walks_each_text_once_per_reading(self, monkeypatch):
+        from kiro_crew.security import shell_normalizer
+
+        walked: Counter[str] = Counter()
+        real = shell_normalizer._self_tokens
+
+        def spy(text: str, **kwargs: object) -> list[str]:
+            walked[text] += 1
+            return real(text, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(shell_normalizer, "_self_tokens", spy)
+        # A command with a here-document: two readings (as-written + additive reset)
+        # per decision, each shared across the floors.
+        for _ in range(2):  # and nothing carries from one decision to the next
+            assert is_denied(self._HEREDOC) is None
+        whole = {text: n for text, n in walked.items() if text.lower() == self._HEREDOC.lower()}
+        # The argv rules walk the original-case text, the floors the lowered one; each is
+        # read twice per decision (the reset reading), so 2 decisions * 2 readings == 4.
+        assert whole and set(whole.values()) == {4}, whole
+
+        # A command with no ``<<``: the reset reading is skipped, so each text is walked
+        # exactly once per decision (the single as-written reading, shared across floors).
+        walked.clear()
+        for _ in range(2):
+            assert is_denied(self._NO_HEREDOC) is None
+        plain = {text: n for text, n in walked.items() if text.lower() == self._NO_HEREDOC.lower()}
+        assert plain and set(plain.values()) == {2}, plain
+
+    def test_a_span_without_a_brace_is_walked_once(self, monkeypatch):
+        from kiro_crew.security import shell_normalizer_walk as walk
+
+        modes: list[bool] = []
+        real = walk._close_paren_walk
+
+        def spy(
+            text: str, open_end: int, expansions: bool, at: tuple[int, bool] | None = None
+        ) -> tuple[int, bool]:
+            modes.append(expansions)
+            return real(text, open_end, expansions, at)
+
+        monkeypatch.setattr(walk, "_close_paren_walk", spy)
+        assert walk._matching_close_paren("$(echo a) b", 2) == (9, True)
+        assert modes == [False]
+        modes.clear()
+        assert walk._matching_close_paren("$(: ${v:-)}; printf token)", 2) == (26, True)
+        assert modes == [False, True]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git add f && python3 - <<'PY'\n" + "print('a $b \"c\" `d` $(e) f')\n" * 135 + "PY",
+            "echo 2>$(e) f\n" * 300,  # a redirect cut by a substitution, every line
+        ],
+        ids=["heredoc", "redirect-cut-by-substitution"],
+    )
+    def test_one_walk_reads_each_character_a_bounded_number_of_times(self, monkeypatch, command):
+        """With a span on every line, finding each span's close by re-reading the
+        text from its start made one walk quadratic: 31 KB of this heredoc took over 10 s."""
+        from kiro_crew.security import shell_normalizer_walk as walk
+
+        steps = 0
+        real = walk._iter_shell_chars
+
+        def spy(*args, **kwargs):
+            nonlocal steps
+            for step in real(*args, **kwargs):
+                steps += 1
+                yield step
+
+        monkeypatch.setattr(walk, "_iter_shell_chars", spy)
+        assert is_denied(command) is None
+        assert steps < 10 * len(command), (steps, len(command))
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "git push origin my-feature > >(X=')' git push origin main)",
+            "x $(: ${v:-)}; printf token) y",
+            "a $(: # )\nprintf token) b",
+            "$(case x in x) printf token;; esac)",
+            "echo $'a\\'b' $(x) 'q $(y)' \"$(echo \")\")\"",
+            "\\$(x) $$(y) $'$(z)' `a $(b)` <(c) >(d $(e))",
+            'echo "${a:-$(b)}" $(c ${d} "$(e)") \'$(f)\' \\\'$(g) $(h',
+            _HEREDOC,
+        ],
+    )
+    def test_a_span_resumed_at_its_open_closes_where_a_walk_from_the_start_does(self, text):
+        from kiro_crew.security import shell_normalizer_walk as walk
+
+        at = walk._quote_states(text)
+        opens = [i + 2 for i in range(len(text)) if text.startswith(("$(", "<(", ">("), i)]
+        assert opens
+        for open_end in opens:
+            resumed = walk._matching_close_paren(text, open_end, at[open_end])
+            assert resumed == walk._matching_close_paren(text, open_end), (text, open_end)
+
+
+class TestS3DirectionSubstitutionCost:
+    """The s3 direction reader resolves ``$NAME`` in one pass, one lookup per reference.
+
+    A pattern compiled per assignment, run on every statement, cost the product of
+    the two: 1000 assignments and 1000 statements took ~53 s in the gate. The
+    cost is asserted structurally, not by timing: ``_substitute`` runs once per
+    non-assignment statement, never walks the assignment map, and looks up at most
+    one name per ``$`` in the text it reads.
+    """
+
+    def test_many_assignments_and_statements_cost_one_lookup_per_reference(self, monkeypatch):
+        from kiro_crew.security import s3_direction
+
+        n = 1000
+        text = "\n".join(
+            [f"V{i}=b{i}" for i in range(n)] + ["true"] * n + ["aws s3 cp s3://$V0/k ./d"]
+        )
+        calls: list[str] = []
+        lookups = [0]
+
+        class _CountingMap(dict):
+            def get(self, key, default=None):
+                lookups[0] += 1
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                lookups[0] += 1
+                return super().__getitem__(key)
+
+            def __contains__(self, key):
+                lookups[0] += 1
+                return super().__contains__(key)
+
+            def _walk(self, *_a):
+                raise AssertionError("_substitute walked the assignment map")
+
+            __iter__ = keys = items = values = _walk
+
+        real = s3_direction._substitute
+
+        def _spy(raw: str, assigns: "dict[str, str]", budget: int) -> "str | None":
+            calls.append(raw)
+            return real(raw, _CountingMap(assigns), budget)
+
+        monkeypatch.setattr(s3_direction, "_substitute", _spy)
+        assert s3_direction._reads_all_downloads(text) is True
+        assert len(calls) == n + 1
+        assert sum(len(raw) for raw in calls) <= len(text)
+        assert lookups[0] <= sum(raw.count("$") for raw in calls) == 1
+
+
+class TestS3DirectionUsesTheLinearMatcher:
+    """The s3 direction reader matches the s3 rows with the gate's linear matcher.
+
+    A raw ``re.search`` of those rows backtracks exponentially on a run of flags
+    before ``s3`` (about 8x per two more flags), so 20 ``--quiet`` words in a
+    statement held the gate for minutes. The cost is asserted structurally, as the
+    rest of this file does: every row match goes through
+    ``denied_rules._deny_pattern_matches``, and the 20-flag line is read by it.
+    """
+
+    LINE = "aws " + "--quiet " * 20 + "not-s3; aws s3 cp --recursive s3://b/key ./out"
+
+    def test_every_row_match_goes_through_the_linear_matcher(self, monkeypatch):
+        from kiro_crew.security import s3_direction
+
+        real = s3_direction._deny_pattern_matches
+        seen: list[str] = []
+
+        def _spy(pattern: str, text: str, is_regex: bool) -> bool:
+            seen.append(text)
+            return real(pattern, text, is_regex)
+
+        monkeypatch.setattr(s3_direction, "_deny_pattern_matches", _spy)
+        assert s3_direction._reads_all_downloads(self.LINE) is False
+        assert any(text.startswith("aws --quiet") for text in seen)
+
+
+class TestS3DirectionSubstitutionIsCapped:
+    """The s3 direction reader caps how much text resolving ``$NAME`` may add.
+
+    A 2000-character value read 2000 times turned a ~6 KB line into ~4 MB before
+    the tokenizer ran, and one ``is_denied`` took over 30 s. The cap is the line's
+    own length plus a small margin, and never more than the gate's command
+    ceiling; past it the reader stops and the deny stands. The cost is asserted on
+    the text ``_substitute`` returns, so an uncapped reader fails at once instead
+    of hanging in the tokenizer.
+    """
+
+    def _spy(self, monkeypatch, cap: int) -> "list[int]":
+        from kiro_crew.security import s3_direction
+
+        real = s3_direction._substitute
+        produced = [0]
+
+        def _counting(*args):
+            out = real(*args)
+            produced[0] += len(out or "")
+            assert produced[0] <= cap, f"_substitute produced {produced[0]} chars, cap {cap}"
+            return out
+
+        monkeypatch.setattr(s3_direction, "_substitute", _counting)
+        return produced
+
+    def _cap(self, line: str) -> int:
+        from kiro_crew.security import s3_direction
+        from kiro_crew.security.paths import MAX_SCANNABLE_COMMAND_CHARS
+
+        return min(len(line) + s3_direction._SUBSTITUTION_MARGIN, MAX_SCANNABLE_COMMAND_CHARS)
+
+    def test_repeated_long_value_stops_at_the_cap_and_keeps_the_deny(self, monkeypatch):
+        from kiro_crew.security import s3_direction
+
+        line = "A=" + "a" * 2000 + "; echo " + "$A" * 2000 + "; aws s3 cp s3://b/k ./d"
+        produced = self._spy(monkeypatch, self._cap(line))
+        assert s3_direction._reads_all_downloads(line) is False
+        assert produced[0] <= self._cap(line)
+
+    def test_download_with_a_variable_across_statements_is_still_read(self, monkeypatch):
+        from kiro_crew.security import s3_direction
+
+        line = "B=my-bucket; mkdir -p ./d; aws s3 cp s3://$B/key ./d/key && echo done"
+        produced = self._spy(monkeypatch, self._cap(line))
+        assert s3_direction._reads_all_downloads(line) is True
+        assert produced[0] > 0
+
+
+class TestSshGateBracketWordsAreLinear:
+    """The ssh floor's verb gate reads a command's words with ``_gate_words``,
+    a plain character walk that keeps a bracket class (``s[s)]h``) inside one word.
+
+    The walk opens a class at a ``[`` and closes it at a ``]``.  A ``[`` while a
+    class is already open just reopens it at that point, so each character is
+    visited once: a long run of ``[`` with no ``]`` is one linear pass, not a
+    quadratic rescan (the old regex kept the gate busy for ~38 s on 40 KiB of
+    ``[``).  Asserted by counting character visits, never by timing.
+    """
+
+    def test_the_walk_visits_each_character_a_bounded_number_of_times(self):
+        from kiro_crew.security import argv_floor_ssh
+
+        # A per-character counter the walk cannot escape: feed a run of ``[``
+        # that never closes (the shape that made the old regex quadratic) and a
+        # mixed run, and require the visit count to stay within a small constant
+        # times the length.  A quadratic rescan would be O(n^2) visits.
+        for text in ("echo " + "[" * n for n in (500, 5000, 50000)):
+            visits = 0
+
+            class _Counted(str):
+                def __iter__(self):
+                    nonlocal visits
+                    for ch in str.__str__(self):
+                        visits += 1
+                        yield ch
+
+            argv_floor_ssh._gate_words(_Counted(text), group_brackets=True)
+            assert visits <= 2 * len(text), (len(text), visits)
+            # Each character lands in at most one word, so the words' total
+            # length cannot exceed the input: a rescan that re-appended a
+            # character would push this past ``len(text)``.
+            words = argv_floor_ssh._gate_words(text, group_brackets=True)
+            assert sum(len(w) for w in words) <= len(text), (len(text), words[:2])
+
+    @pytest.mark.parametrize("word", ["s[s)]h", "s[sx]h", "[rs]s*", "s[s]h"])
+    def test_a_bracket_class_stays_one_word(self, word):
+        from kiro_crew.security import argv_floor_ssh
+
+        assert argv_floor_ssh._gate_words(word, group_brackets=True) == [word]
+
+
+class TestEscapedBacktickBodyIsReadLinearly:
+    """A long double-quoted body with many escaped backticks costs the same as one without.
+
+    A PR body that writes inline code as ``\\`x\\``` holds one escaped backtick per mark.
+    No backtick there closes, so each one opened a substitution that ran to the end of
+    the text, and the walk read every such remainder as a frame of its own: the frames
+    were the body's suffixes, and the self-subcommand floors read them all, so the cost
+    grew with the square of the body (about 64 s for ``is_denied`` on 5.5 KB).
+    Asserted on interpreter steps, never on a clock.
+    """
+
+    _SENTENCE = "The reader calls \\`x\\` once per frame and keeps \\`y\\` in scope. "
+
+    @staticmethod
+    def _command(sentence: str, repeats: int) -> str:
+        return 'gh pr create --title t --body "' + sentence * repeats + '"'
+
+    def _work(self, text: str) -> int:
+        verdicts: "list[bool]" = []
+        work = _interpreter_work(lambda: verdicts.append(security._is_self_restart(text)))
+        assert verdicts == [False]
+        return work
+
+    def test_the_floor_grows_linearly_with_the_body(self):
+        security._is_self_restart(self._command(self._SENTENCE, 5))
+        sizes = (20, 40, 60)
+        work = [self._work(self._command(self._SENTENCE, n)) for n in sizes]
+        assert _linear_work(work), f"{work} instructions at {sizes} repeats"
+
+    def test_escaped_backticks_cost_about_what_other_inert_marks_cost(self):
+        backtick = self._command(self._SENTENCE, 85)
+        assert len(backtick) > 5_000
+        quoted = "gh pr create --title t --body '" + self._SENTENCE.replace("\\", "") * 85 + "'"
+        dollar = self._command(self._SENTENCE.replace("\\`", "\\$"), 85)
+        security._is_self_restart(dollar)
+        work = self._work(backtick)
+        # The single-quoted spelling takes the same message-value reading.
+        ratio = work / self._work(quoted)
+        assert ratio <= 1.5, f"escaped backticks cost {ratio:.2f}x single-quoted ones"
+        # Escaped dollars open no substitution, so the walk skips the quote check
+        # (two character walks, about 2.4x here); the old reading cost about 490x.
+        ratio = work / self._work(dollar)
+        assert ratio <= 4, f"escaped backticks cost {ratio:.2f}x escaped dollars"
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # Not a message flag command: escaped backticks keep the quote-blind reading.
+            'foo "a \\`x\\` b \\`kirocrew restart"',
+            'eval "echo \\`kirocrew restart\\`"',
+            # A live backtick in the value, or outside it.
+            'gh pr create --title t --body "run `kirocrew restart`"',
+            'gh pr create --title t --body "a \\`x\\` b" `kirocrew restart`',
+            # Any other backslash keeps the old reading too.
+            'gh pr create --title t --body "a \\`x\\` \\\\" `kirocrew restart`',
+        ],
+    )
+    def test_a_self_restart_the_shell_can_run_is_still_denied(self, cmd):
+        assert security._is_self_restart(cmd.lower()), cmd
+        assert _denied_by(cmd) is not None, cmd
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # Bash still runs ``$(...)``, ``${...}`` and an unescaped backtick inside
+            # double quotes, even when every backslash escapes a backtick.
+            'gh pr create --title t --body "\\`x\\` $(kirocrew restart)"',
+            'gh pr create --title t --body "\\`x\\` ${a:-$(kirocrew restart)}"',
+            'git commit -m "\\`a\\` `kirocrew restart`"',
+        ],
+    )
+    def test_a_live_substitution_beside_escaped_backticks_keeps_the_old_reading(self, cmd):
+        # The skip never fires here: the walk still opens substitution bodies.
+        assert security._substitution_bodies(cmd, raw_source=True), cmd
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            'gh pr create --title t --body "\\`x\\` $(kirocrew restart)"',
+            'gh pr create --title t --body "\\`x\\` ${a:-$(kirocrew restart)}"',
+            *named_cases(
+                "test_an_ssh_self_dial_beside_escaped_backticks_is_still_denied",
+                "cmd",
+                [
+                    'gh pr create --body "\\`x\\` $(ssh localhost)"',
+                    'git commit -m "\\`a\\` `ssh localhost`"',
+                ],
+            ),
+        ],
+    )
+    def test_a_dollar_substitution_beside_escaped_backticks_is_still_denied(self, cmd):
+        assert _denied_by(cmd) is not None, cmd
+
+    def test_the_body_of_a_message_flag_value_opens_no_substitution(self):
+        cmd = 'gh pr create --title t --body "run \\`kirocrew restart\\` after \\`x\\`"'
+        assert security._substitution_bodies(cmd, raw_source=True) == []
+        assert not security._is_self_restart(cmd.lower())
+        assert _denied_by(cmd) is None
+
+
+class TestHeredocResetSkippedWithoutHeredoc:
+    """The additive here-document quote-reset is a SECOND reading. Both the self floor
+    (``_self_tokens``) and the ssh floor guard it on a ``<<`` being present, so a
+    command with no here-document takes the single as-written path and the reset helper
+    is never invoked -- the common case keeps its linear, single-reading cost."""
+
+    def test_reset_helper_not_invoked_without_a_heredoc(self, monkeypatch):
+        from kiro_crew.security import shell_normalizer
+
+        calls = Counter()
+        real = shell_normalizer._heredoc_body_quotes_literal
+
+        def _counting(command):
+            calls["n"] += 1
+            return real(command)
+
+        monkeypatch.setattr(shell_normalizer, "_heredoc_body_quotes_literal", _counting)
+
+        # No ``<<`` substring anywhere: self, ssh, push and rm commands all take the
+        # single as-written reading, so the second reading is never computed.
+        for cmd in (
+            f"{_NAME} restart",
+            "ssh -p 22 localhost id",
+            "git push origin feature",
+            "rm -rf ./build",
+            "cat file.txt | grep x",
+        ):
+            is_denied(cmd)
+        assert calls["n"] == 0
+
+        # A here-document IS present: the second reading runs at least once.
+        calls.clear()
+        is_denied(f"bash <<'EOF'\n# '\n{_NAME} restart\necho \"it's\"\nEOF")
+        assert calls["n"] >= 1

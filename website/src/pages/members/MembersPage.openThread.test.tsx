@@ -5,12 +5,15 @@
  * This file, MembersPage.test.tsx and the other files that import
  * src/test/MembersPageTestUtils.tsx (their shared fixtures) carry the same api
  * mock and module stubs below, word for word: change them together. */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { markSlotUnread, sseSlots } from '../../store/dashboardSlice'
 import { setSlotStatusDetail, sseChatMessage, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../../store/chatSlice'
 import { PILL_ACTIVITY_MAX_CHARS } from './pillActivity'
+import { i18next } from '../../i18n/all'
+import { timeAgo } from '../../utils/timeAgo'
+import { PATROL_TICK_MS } from './MembersPageThread'
 import { __resetPaneDraftsForTests } from '../../utils/chatPaneDrafts'
 import { getViewedThreadSlot, _resetViewedThreadForTests } from '../../lib/viewedThread'
 import { getMountedMemberThreadSlot } from '../../lib/mountedMemberThread'
@@ -27,13 +30,14 @@ import {
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
+    viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     // The roster's team grouping reads the team list; "no teams" keeps the
     // list flat, which is the shape every case here was written against.
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })), create: vi.fn(), update: vi.fn(), remove: vi.fn() },
     // The warm greeting's read of the crewmate's work ledger. No ledger is the
     // state every case not about the greeting wants: the chat opens bare.
     crewBoard: vi.fn(() => Promise.reject(Object.assign(new Error('no_ledger'), { status: 404 }))),
-    memberRecap: vi.fn(() => Promise.reject(new Error('no recap in this test'))),
     memberThread: vi.fn(),
     // Mate's first greeting: the server decides, so the page only asks.
     memberGreet: vi.fn(() => Promise.resolve({ outcome: 'started' })),
@@ -211,8 +215,10 @@ vi.mock('../../components/WebPreviewPanel', () => ({
   ),
 }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -220,7 +226,6 @@ vi.mock('../../utils/terminalRegistry', () => ({
   useTerminalEnabled: () => true,
   useTerminalTitle: () => 'Terminal',
 }))
-vi.mock('../../hooks/useDevMode', () => ({ useDevMode: () => false }))
 
 // The profile settings write the live slot; the stub shows which slot the page
 // handed it, so a refused thread is proven to get none.
@@ -235,15 +240,17 @@ const CrewComposerRef = vi.hoisted(() => ({ current: null as unknown }))
  * contract is only "mount it with the thread's slot key", so a stub that
  * ECHOES the slot key is the strongest cheap assertion available. */
 const chatPaneMounts = vi.hoisted(() => ({ count: 0 }))
+/** Render counts of the page's heavy parts, for the resting line's age tick. */
+const renders = vi.hoisted(() => ({ chatPane: 0, header: 0, column: 0, rows: 0 }))
 vi.mock('../../components/ChatPane', async () => {
   const { useEffect } = await import('react')
-  function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, crewmateGreeting, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown; crewmateGreeting?: import('react').ReactNode } & Record<string, unknown>) {
+  function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown } & Record<string, unknown>) {
+    renders.chatPane += 1
     // Mount count: the New crewmate card must HIDE the pane, never unmount it.
     useEffect(() => { chatPaneMounts.count += 1 }, [])
     return (
-      <div data-testid="chat-pane-stub" data-agent-locked={agentLocked ? '1' : '0'} data-follow-content-width={followContentWidth ? '1' : '0'} data-busy-mode={busyMode ?? 'split'} data-top-inset={topInset ?? ''} data-crew-composer={composerInput === CrewComposerRef.current ? '1' : '0'}>
+      <div data-testid="chat-pane-stub" data-agent-locked={agentLocked ? '1' : '0'} data-follow-content-width={followContentWidth ? '1' : '0'} data-busy-mode={busyMode ?? 'split'} data-top-inset={topInset ?? ''} data-crew-composer={composerInput === CrewComposerRef.current ? '1' : '0'} data-hide-empty-hint={rest.hideEmptyHint ? '1' : '0'}>
         {slotKey}
-        {crewmateGreeting}
         {/* A static opening card is gone: no host may pass one. */}
         {'assistantWelcome' in rest && <div data-testid="assistant-welcome-stub" />}
         {/* Stands in for rendered transcript links (markdown anchors). */}
@@ -263,6 +270,26 @@ vi.mock('../../components/ChatPane', async () => {
     )
   }
   return { default: ChatPaneStub }
+})
+/* Counters around the real roster row, thread header and thread column: each
+ * renders the real component and only notes that a render happened. They are
+ * this file's own, for the age clock block below, and not part of the shared
+ * stubs above. */
+vi.mock('./CrewmateRowBody', async (orig) => {
+  const actual = await orig<typeof import('./CrewmateRowBody')>()
+  const { createElement } = await import('react')
+  const Real = actual.default
+  return { ...actual, default: (p: Parameters<typeof Real>[0]) => { if (p.surface === 'page') renders.rows += 1; return createElement(Real, p) } }
+})
+vi.mock('./MembersPageThreadHeader', async (orig) => {
+  const actual = await orig<typeof import('./MembersPageThreadHeader')>()
+  const { createElement } = await import('react')
+  return { ...actual, MembersPageThreadHeader: (p: Parameters<typeof actual.MembersPageThreadHeader>[0]) => { renders.header += 1; return createElement(actual.MembersPageThreadHeader, p) } }
+})
+vi.mock('./MembersPageThread', async (orig) => {
+  const actual = await orig<typeof import('./MembersPageThread')>()
+  const { createElement } = await import('react')
+  return { ...actual, MembersPageThreadColumn: (p: Parameters<typeof actual.MembersPageThreadColumn>[0]) => { renders.column += 1; return createElement(actual.MembersPageThreadColumn, p) } }
 })
 
 /** Records every navigate() call AND performs it against the MemoryRouter, so
@@ -314,9 +341,6 @@ beforeEach(() => {
   resetFirstGreetingRequests()
   // The remembered member must not leak between cases.
   localStorage.clear()
-  // The page is reached only with the Crewmates preview on; the cases that
-  // pin what happens with it off turn it off themselves.
-  localStorage.setItem('mc-preview-crew', '1')
   // Nor the crewmate-created receipts (browser-session record).
   sessionStorage.clear()
   chatPaneMounts.count = 0
@@ -540,7 +564,7 @@ describe('MembersPage unread drain', () => {
 })
 
 describe('MembersPage identity pill and Profile entry', () => {
-  beforeEach(() => { localStorage.clear(); localStorage.setItem('mc-preview-crew', '1') })
+  beforeEach(() => { localStorage.clear() })
 
   it('the identity pill opens the Profile card, not the editor', async () => {
     localStorage.setItem(PANEL_OPEN_KEY, '0')
@@ -548,7 +572,8 @@ describe('MembersPage identity pill and Profile entry', () => {
     fireEvent.click(await rosterRow('oncall'))
     const pill = await screen.findByTestId('member-identity-pill')
     expect(pill.tagName).toBe('BUTTON')
-    expect(pill.className).toContain('liquid-glass')
+    // The stack is the button; its name chip is the Glass pane under the face.
+    expect(pill.querySelector('.liquid-glass')).toContainElement(screen.getByTestId('member-pill-name'))
     expect(pill).toHaveAccessibleName(expect.stringContaining('oncall'))
     expect(pill).toHaveAccessibleDescription('Profile')
 
@@ -558,7 +583,7 @@ describe('MembersPage identity pill and Profile entry', () => {
     expect(screen.getByTestId('crew-profile-name')).toHaveTextContent('oncall')
   })
 
-  it('the pill\'s second line says what the crewmate is doing: text only, always present, out of the button\'s name', async () => {
+  it('the pill\'s second line says what the mate is doing: text only, always present, out of the button\'s name', async () => {
     const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall', last_active_ts: Math.floor(Date.now() / 1000) - 180 })]) // flake-ok: a stamp three minutes back; the assertion reads only the 'Idle · ' prefix
     act(() => {
       store.dispatch(sseSlots([{ key: 'member-oncall', mode: 'member', running: false, messages: 0 }] as never))
@@ -641,12 +666,37 @@ describe('MembersPage identity pill and Profile entry', () => {
     expect(line).toHaveAttribute('data-activity', 'idle')
   })
 
+  it.each(['streaming', 'tool'] as const)('preparing shows Working instead of a stale %s status', async (kind) => {
+    const slot = 'member-oncall'
+    const { store } = await renderPage([row({ bound: true, slot_key: slot })])
+    fireEvent.click(await rosterRow('oncall'))
+    // The confirmed thread POST mounts the pane before its live readings change.
+    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    const line = screen.getByTestId('member-pill-activity')
+    const frame = { key: slot, mode: 'member', running: false, messages: 1 }
+    act(() => {
+      store.dispatch(sseSlots([{ ...frame, preparing: true }]))
+      store.dispatch(setSlotStatusDetail({ slot, kind, purpose: 'Previous tool step', toolName: 'old-tool', ts: 1 }))
+    })
+    expect(line).toHaveAttribute('data-activity', 'working')
+    expect(line.textContent).toBe('Working')
+    expect(screen.getByTestId('member-pill-activity-sr').textContent).toBe('Working')
+
+    // A live turn keeps its own status even while preparation is flagged.
+    act(() => { store.dispatch(sseSlots([{ ...frame, running: true, preparing: true }])) })
+    expect(line).toHaveAttribute('data-activity', kind === 'streaming' ? 'writing' : 'tool')
+    expect(line.textContent).toBe(kind === 'streaming' ? 'Writing…' : 'Previous tool step')
+
+    act(() => { store.dispatch(sseSlots([{ ...frame, preparing: false }])) })
+    expect(line).toHaveAttribute('data-activity', 'idle')
+  })
+
   it('keeps editing behind the Profile pencil, not the identity pill', async () => {
     localStorage.setItem(PANEL_OPEN_KEY, '0')
     await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
     fireEvent.click(await rosterRow('oncall'))
     const header = await screen.findByTestId('member-thread-header')
-    expect(within(header).queryByLabelText('Edit crewmate')).toBeNull()
+    expect(within(header).queryByLabelText('Edit bot')).toBeNull()
 
     fireEvent.click(screen.getByTestId('member-identity-pill'))
     fireEvent.click(await screen.findByTestId('crew-profile-edit'))
@@ -823,36 +873,16 @@ describe('MembersPage colliding slugs (live projection)', () => {
   })
 })
 
-/** The greeting is drawn INSIDE the chat (ChatPane's `crewmateGreeting`), in
- *  the crewmate's own message bubble, not as a card above the transcript. */
-function expectCrewmateMessage(card: HTMLElement) {
-  expect(within(screen.getByTestId('chat-pane-stub')).getByTestId(card.dataset.testid!)).toBe(card)
-  expect(card.closest('[data-testid="crewmate-message"]')).not.toBeNull()
-  expect(card.querySelector('.message-bubble.crewmate-bubble')).not.toBeNull()
-  // Never wider than the chat column: a long goal must not size it past a 320px chat.
-  expect(within(card).getByTestId('mate-greeting-bubble').style.maxWidth).toBe('min(100%, 72ch)')
-}
-
-describe('MembersPage cold welcome (a new or long-idle thread)', () => {
+describe('MembersPage long-idle open', () => {
   beforeEach(() => { localStorage.clear(); sessionStorage.clear() })
 
-  it('opening a long-idle crewmate with no goal in flight recaps its paused and recent work, once', async () => {
-    vi.mocked(api.memberRecap).mockResolvedValue({
-      slug: 'oncall', member: 'oncall',
-      paused: [{ goal: 'Rotate the pager keys', next: 'confirm with Sam' }],
-      recent: [{ title: 'Triage last night\'s alarms', ts: 1 }],
-    })
+  it('opening a long-idle mate with no goal in flight shows the empty-chat hint and reads no board', async () => {
     await renderPage([row({ last_active_ts: 1 })])
     fireEvent.click(await rosterRow('oncall'))
-    const card = await screen.findByTestId('member-welcome-card', undefined, PANE_READY)
-    // A message from the crewmate in its chat, not a card above it.
-    expectCrewmateMessage(card)
-    expect(api.memberRecap).toHaveBeenCalledExactlyOnceWith('oncall', 'oncall')
-    expect(within(card).getByTestId('member-welcome-items')).toHaveTextContent('Paused: Rotate the pager keys (its next step: confirm with Sam)')
-    expect(within(card).getByTestId('member-welcome-items')).toHaveTextContent("Recent session, may be finished: Triage last night's alarms")
-    expect(screen.queryByTestId('member-resume-card')).toBeNull()
+    const pane = await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    expect(pane.dataset.hideEmptyHint).toBe('0')
+    expect(api.crewBoard).not.toHaveBeenCalled()
     expect(api.sendChat).not.toHaveBeenCalled()
-    expect(localStorage.getItem('kc-mate-welcomed-member-oncall')).toBe('1')
   })
 })
 
@@ -869,18 +899,17 @@ describe('MembersPage active task greeting', () => {
   }
   beforeEach(() => { sessionStorage.clear() })
 
-  it('opening a crewmate mid-goal shows no immediate static warm card', async () => {
+  it('opening a mate mid-goal shows no immediate static warm card', async () => {
     vi.mocked(api.crewBoard).mockResolvedValue(midGoal as never)
     await renderPage([row()])
     fireEvent.click(await rosterRow('oncall'))
     await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
-    await waitFor(() => expect(api.crewBoard).toHaveBeenCalledExactlyOnceWith('member-oncall'))
     expect(screen.queryByTestId('member-resume-card')).toBeNull()
-    expect(api.memberRecap).not.toHaveBeenCalled()
+    expect(api.crewBoard).not.toHaveBeenCalled()
     expect(api.sendChat).not.toHaveBeenCalled()
   })
 
-  it('return summary rows stay ordinary crewmate messages', async () => {
+  it('return summary rows stay ordinary mate messages', async () => {
     vi.mocked(api.crewBoard).mockResolvedValue(midGoal as never)
     const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
     fireEvent.click(await rosterRow('oncall'))
@@ -905,13 +934,99 @@ describe('MembersPage active task greeting', () => {
     expect(messages.slice(-2).map(message => message.role)).toEqual(['assistant', 'assistant'])
     expect(screen.queryByTestId('warm-task-brief-card')).toBeNull()
   })
+})
 
-  it('a failed board read uses the cold-welcome error surface', async () => {
-    vi.mocked(api.crewBoard).mockRejectedValue(Object.assign(new Error('ledger needs repair'), { status: 409 }))
-    await renderPage([row()])
-    fireEvent.click(await rosterRow('oncall'))
-    expect(await screen.findByTestId('member-resume-error', undefined, PANE_READY)).toHaveTextContent("Couldn't read what oncall was working on.")
-    expect(screen.queryByTestId('member-resume-card')).toBeNull()
+describe('MembersPage resting line\'s age clock', () => {
+  const AGE_TICK_MS = PATROL_TICK_MS
+  const TEN_MINUTES_MS = 10 * 60_000
+  const NOW_MS = Date.UTC(2026, 0, 15, 12, 0, 0)
+  /** The open Bot last moved three minutes before NOW_MS, in seconds as the roster sends it. */
+  const SINCE_S = NOW_MS / 1000 - 180
+  const SLOT = 'member-oncall'
+
+  beforeEach(() => {
+    renders.chatPane = 0; renders.header = 0; renders.column = 0; renders.rows = 0
+    // Only Date is faked: the page's waits and React Query keep real timers,
+    // and the age tick is stepped by hand below. The file's afterEach puts
+    // real timers back.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW_MS)
   })
 
+  /** The live intervals on the age tick's period, by id. The page's other
+   *  15 s clocks are in it too, so firing all of it is a superset of the age
+   *  tick: none of them may re-render the page. */
+  function captureAgeTicks(): Map<number, () => void> {
+    const live = new Map<number, () => void>()
+    const realSet = window.setInterval.bind(window)
+    const realClear = window.clearInterval.bind(window)
+    const set = vi.spyOn(window, 'setInterval').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      const id = realSet(fn, ms, ...rest)
+      if (ms === AGE_TICK_MS) live.set(id, fn)
+      return id
+    }) as typeof window.setInterval)
+    const clear = vi.spyOn(window, 'clearInterval').mockImplementation(((id?: number) => {
+      if (id !== undefined) live.delete(id)
+      realClear(id)
+    }) as typeof window.clearInterval)
+    onTestFinished(() => { set.mockRestore(); clear.mockRestore() })
+    return live
+  }
+
+  /** One tick: the clock moves on by the tick's period and every live tick fires. */
+  function tick(live: Map<number, () => void>) {
+    vi.setSystemTime(Date.now() + AGE_TICK_MS)
+    act(() => { live.forEach((fn) => fn()) })
+  }
+
+  const idleLine = () => i18next.t('pages.membersPage.pill_idle_since', { when: timeAgo(SINCE_S) })
+
+  async function openRestingBot(bots: number) {
+    const others = Array.from({ length: bots - 1 }, (_, i) => row({ name: `bot${i}`, slug: `bot${i}`, kiro_agent: `bot${i}`, starred: true, has_dm_message: true }))
+    const { store } = await renderPage([row({ bound: true, slot_key: SLOT, last_active_ts: SINCE_S }), ...others])
+    act(() => { store.dispatch(sseSlots([{ key: SLOT, mode: 'member', running: false, messages: 0 }] as never)) })
+    fireEvent.click(await rosterRow('oncall'))
+    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    const line = await screen.findByTestId('member-pill-activity')
+    expect(line).toHaveAttribute('data-activity', 'idle')
+    expect(line.textContent).toBe(idleLine())
+    return { store, line }
+  }
+
+  it.each([1, 20, 50])('ten idle minutes move the age and re-render nothing else, with %i Bots', async (bots) => {
+    const live = captureAgeTicks()
+    const { line } = await openRestingBot(bots)
+    expect(live.size).toBeGreaterThan(0)
+    const first = line.textContent
+    const before = { ...renders }
+    for (let i = 0; i < TEN_MINUTES_MS / AGE_TICK_MS; i++) {
+      tick(live)
+      expect(line.textContent).toBe(idleLine())
+      expect(screen.getByTestId('member-pill-activity-sr').textContent).toBe(line.textContent)
+    }
+    expect(line.textContent).not.toBe(first)
+    expect(renders).toEqual(before)
+  })
+
+  it('stops while the Bot is busy and starts again once it rests', async () => {
+    const live = captureAgeTicks()
+    const { store, line } = await openRestingBot(1)
+    const resting = live.size
+    act(() => { store.dispatch(sseSlots([{ key: SLOT, mode: 'member', running: true, messages: 1 }] as never)) })
+    expect(line).not.toHaveAttribute('data-activity', 'idle')
+    expect(live.size).toBeLessThan(resting)
+    act(() => { store.dispatch(sseSlots([{ key: SLOT, mode: 'member', running: false, messages: 1 }] as never)) })
+    expect(line).toHaveAttribute('data-activity', 'idle')
+    expect(live.size).toBe(resting)
+    expect(line.textContent).toBe(idleLine())
+  })
+
+  it('re-reads the age in the new language at once', async () => {
+    const { line } = await openRestingBot(1)
+    const english = line.textContent
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await act(async () => { await i18next.changeLanguage('de') })
+    expect(line.textContent).toBe(idleLine())
+    expect(line.textContent).not.toBe(english)
+  })
 })

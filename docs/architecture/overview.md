@@ -16,25 +16,28 @@ For installation and the first run, see
 
 Three layers sit beneath Kiro Crew, and the distinction matters:
 
-1. **An ACP harness** is an agent *runtime*, not an agent. `kiro-cli` is the
-   default and baseline harness; it owns the LLM connection, tool execution
+1. **An ACP harness** is an agent *runtime*, not an agent. The default is KAS,
+   kiro-cli's v3 engine (`kiro-cli acp --agent-engine v3`), and the Kiro CLI
+   harness is the selectable floor. A harness owns the LLM connection, tool execution
    (bash, file read/write, grep, glob), MCP server management, session
    persistence, context compaction, and **ACP** (the Agent Client Protocol): a
    JSON-RPC 2.0 stdio interface any orchestrator can drive. Other selectable
    harnesses implement that same transport with capability-gated differences.
 2. **Agent configs** (JSON under `~/.kiro/agents/`, or a project's own
    `<project>/.kiro/agents/`) tell the default harness *how* to behave: system
-   prompt, enabled tools, MCP servers. With the default backend Kiro Crew runs
-   `kiro-cli acp --agent <name>` and generates its own `kirocrew.json` there
-   (`agent.py`); other harnesses receive the equivalent projection through the
-   ACP provider seam.
+   prompt, enabled tools, MCP servers. Kiro Crew generates its own `kirocrew.json`
+   there (`agent_parts/spec_rebuild.py`). The Kiro CLI harness runs
+   `kiro-cli acp --agent <name>`; KAS and the other harnesses receive the
+   equivalent projection through the ACP provider seam.
 3. **Kiro Crew** is the gateway: a single asyncio process that multiplexes
    surfaces onto the selected harness and adds everything a runtime deliberately
    has no opinion about.
 
 Kiro Crew is **ACP-provider-only**: `agent.provider` is fixed to `acp`.
-`agent.acp_backend` selects the harness, with `kiro-cli` as the required baseline
-and default. The authoritative backend inventory and capability matrix are in
+`agent.acp_backend` selects the harness. Absent or `""` it holds no choice and
+runs KAS (`DEFAULT_ACP_BACKEND` = `kas` in `agent_sdk/backends.py`); a stored
+`"kiro"` picks the Kiro CLI harness, which is the floor in an open-source build
+(harness-parity H1). The authoritative backend inventory and capability matrix are in
 [`../system-specs/modules/providers.md`](../system-specs/modules/providers.md).
 
 | Capability | kiro-cli alone | With Kiro Crew |
@@ -93,7 +96,7 @@ graph TB
     end
 
     subgraph "Agent Backend"
-        KC[ACP harness<br/><i>kiro-cli by default</i>]
+        KC[ACP harness<br/><i>KAS by default</i>]
         LLM[LLM Provider<br/><i>via harness auth</i>]
         MCP[MCP Servers<br/><i>tools</i>]
     end
@@ -121,7 +124,7 @@ sequenceDiagram
     participant Hooks as HookManager
     participant Session as SessionManager
     participant Context as ContextBuilder
-    participant ACP as ACP harness (kiro-cli default)
+    participant ACP as ACP harness (KAS default)
     participant LLM as LLM
 
     User->>Surface: sends message
@@ -143,7 +146,7 @@ sequenceDiagram
 ```
 
 Tool calls do **not** simply pass through: every one is evaluated at Kiro Crew's
-own PreToolUse gate before kiro-cli is allowed to run it. See
+own PreToolUse gate before the harness is allowed to run it. See
 [Security layers](#security-layers).
 
 ## Repository layout
@@ -164,8 +167,9 @@ own PreToolUse gate before kiro-cli is allowed to run it. See
 | `test/` | pytest suite |
 
 A skill that a shipped feature depends on must live in
-`src/kiro_crew/builtin_skills/`; only `src/` is packaged, so a required skill
-placed in top-level `skills/` never reaches an installed user.
+`src/kiro_crew/builtin_skills/` or `src/kiro_crew/deploy/skills/` (installed by
+`kiro_crew.deploy`); only `src/` is packaged, so a required skill placed in
+top-level `skills/` never reaches an installed user.
 
 ## Backend component map
 
@@ -264,9 +268,9 @@ graph TB
     end
 
     subgraph "ACP Harness Processes"
-        P1[default: kiro-cli acp --agent kirocrew]
-        P2[default: kiro-cli acp --agent reviewer]
-        P3[alternative ACP harness]
+        P1[default: KAS, agent kirocrew]
+        P2[default: KAS, agent reviewer]
+        P3[Kiro CLI or another ACP harness]
     end
 
     S1 --> ACTIVE
@@ -430,7 +434,7 @@ graph TB
         AUDIT[SEL<br/><i>hash-chained audit</i>]
     end
 
-    subgraph "kiro-cli"
+    subgraph "ACP harness"
         TOOLS[Tool Execution]
     end
 
@@ -473,9 +477,9 @@ Outer to inner:
    Kiro Crew's sandbox. On macOS, when kiro-cli's own internal sandbox is
    enabled, Kiro Crew delegates to it instead of applying either tier (the two
    are mutually exclusive because nested Seatbelt profiles fail with EPERM).
-5. **Output redaction.** Credential shapes (AWS access key IDs, presigned-URL
-   credential parameters, and more) are scrubbed before text reaches a user or
-   an egress tool.
+5. **Output redaction.** Credential values (vendor tokens, private keys, AWS
+   secret keys, presigned-URL signatures, and more) are masked before text
+   reaches a user or an egress tool; identifiers such as AWS access key IDs stay.
 6. **SEL** (`sel.py`). Append-only, HMAC-SHA256 hash-chained JSONL at
    `<data home>/security_events.jsonl`.
 
@@ -542,6 +546,8 @@ a surface nobody owns. This is what makes the per-job-family overview tractable:
 a team swaps the whole overview, rather than five apps bidding for space inside
 one. The card-composition shape already exists as edition seam 7,
 `registerOverviewStatCards`, and it has no registrants in the stock build.
+A host region may also accept additive app controls under a host-enforced global cap,
+as session controls and the composer spot do; the host owns the region's layout.
 
 **The shipped set is a starting opinion.** Built-in apps are curated defaults, so
 users and field engineers pick which surfaces are central to their work. Because
@@ -553,8 +559,10 @@ becomes a way to decline a feature while appearing to accept it. Three gaps are
 open against that standard today:
 
 - Apps add, and cannot intervene. `backend.hooks` (`routes`, `on_startup`,
-  `on_shutdown`) and `setup.onEnable` / `onDisable` are the in-gateway entry
-  points, and none of them lets an app take a position in a flow the core owns.
+  `on_shutdown`, and the `on_browser_media_ended` and `on_session_title_ready`
+  notices) and
+  `setup.onEnable` / `onDisable` are the in-gateway entry points, and none of
+  them lets an app take a position in a flow the core owns.
   `HookManager` is built only from `config.json`'s `hooks` section
   (`hooks.HookManager.__init__`) and exposes no registration path.
 - The platform states no version for its own app-facing surface.
@@ -621,7 +629,7 @@ graph LR
     end
 
     subgraph "Required"
-        KIRO[kiro-cli<br/><i>baseline/default ACP harness</i>]
+        KIRO[kiro-cli<br/><i>KAS default, Kiro CLI floor</i>]
         LLM2[LLM Provider<br/><i>via selected harness auth</i>]
     end
 
@@ -644,7 +652,7 @@ graph LR
 
 | Dependency | Required | Purpose |
 |---|---|---|
-| **kiro-cli** | Yes | Baseline and default ACP harness; also serves the KAS backend |
+| **kiro-cli** | Yes | Serves the default KAS backend (its v3 engine) and the Kiro CLI floor harness |
 | **LLM provider** | Yes | Reached through the selected ACP harness's authenticated connection |
 | **Alternative ACP harness** | No | Optional runtime selected by `agent.acp_backend`; see the provider spec |
 | **Messaging APIs** | No | Slack, Discord, Telegram, Webex, WeCom, Teams, Weixin gateways (the dashboard works without any) |
@@ -677,7 +685,7 @@ entries:
 ├── memory_stores/          # member/named stores (SQLite memory + lessons)
 ├── sessions/               # JSONL conversation logs (+ archive/)
 ├── lessons.jsonl           # Global V1 learned corrections
-├── crons.json              # scheduled jobs
+├── cron-store/             # crons.json: scheduled jobs (read-only in the sandbox)
 ├── crons/                  # cron script bodies
 ├── hooks.json              # webhook workflow context
 ├── instances.json          # remote instance registry
@@ -702,35 +710,30 @@ detail; this table is only an index.
 
 | Subsystem | Owning source | Spec |
 |---|---|---|
-| ACP client (JSON-RPC transport to kiro-cli) | `src/kiro_crew/acp/` | [acp-client.md](../system-specs/modules/acp-client.md) |
+| ACP client (JSON-RPC transport to the harness) | `src/kiro_crew/acp/` | [acp-client.md](../system-specs/modules/acp-client.md) |
 | App Kit platform contracts | `src/kiro_crew/apps/` | [app-kit-platform.md](../system-specs/modules/app-kit-platform.md) |
 | Artifacts (persisted generated UI) | `src/kiro_crew/artifacts.py` (and its `artifacts_*` owner modules), `artifact_store/` | [artifacts.md](../system-specs/modules/artifacts.md) |
-| Browser automation auth layer | `src/kiro_crew/browser/` | [browser.md](../system-specs/modules/browser.md) |
+| Browser automation (Browser Harness driver, live card) | `src/kiro_crew/browser_harness/` | [browser.md](../system-specs/modules/browser.md) |
 | Channel history buffer | `src/kiro_crew/channel_history.py` | [channel-history.md](../system-specs/modules/channel-history.md) |
 | CLI surface | `src/kiro_crew/cli.py` | [cli.md](../system-specs/modules/cli.md) |
 | Cloud launcher (own EC2 instance) | `src/kiro_crew/cloud/` | [cloud.md](../system-specs/modules/cloud.md) |
 | Computer use (desktop GUI automation) | `src/kiro_crew/computer_use/` | [computer-use.md](../system-specs/modules/computer-use.md) |
 | Configuration (dataclasses, loader, schema) | `src/kiro_crew/config/` | [config.md](../system-specs/modules/config.md) |
-| Dev Fleet app | `src/kiro_crew/apps/builtins/dev_fleet/` | [dev-fleet.md](../system-specs/modules/dev-fleet.md) |
 | Governance model (POLICY ∩ PROFILE) | `src/kiro_crew/platform/governance.py` + `governance_parts/` | [governance.md](../system-specs/modules/governance.md) |
 | Heartbeat (periodic background tasks) | `src/kiro_crew/heartbeat.py` | [heartbeat.md](../system-specs/modules/heartbeat.md) |
 | Conversation history (JSONL + consolidation) | `src/kiro_crew/history.py` | [history.md](../system-specs/modules/history.md) |
 | Instances (multi-instance over SSH) | `src/kiro_crew/instances/` | [instances.md](../system-specs/modules/instances.md) |
-| Issue Radar app | `src/kiro_crew/apps/builtins/issue_radar/` | [issue-radar.md](../system-specs/modules/issue-radar.md) |
 | Knowledge library (ingest + hybrid retrieval) | `src/kiro_crew/knowledge/` | [knowledge.md](../system-specs/modules/knowledge.md) |
 | Self-learning, cron, and dashboard API | `src/kiro_crew/learn.py`, `cron.py`, `cron_service/`, `dashboard/` | [learn-cron-dashboard.md](../system-specs/modules/learn-cron-dashboard.md) |
 | MCP Apps (interactive `ui://` rendering) | `src/kiro_crew/mcp_gateway/` | [mcp-apps.md](../system-specs/modules/mcp-apps.md) |
-| Markdown Notebook app | `src/kiro_crew/apps/builtins/md_notebook/` | [md-notebook.md](../system-specs/modules/md-notebook.md) |
-| Meetings app | `src/kiro_crew/apps/builtins/meetings/` | [meetings.md](../system-specs/modules/meetings.md) |
+| Notes app's legacy state moves and masks (the app ships from its own repository) | `src/kiro_crew/md_notebook_state.py` | [md-notebook.md](../system-specs/modules/md-notebook.md) |
 | Memory, skills, and hooks | `src/kiro_crew/memory.py`, `skills.py`, `hooks.py` | [memory-skills-hooks.md](../system-specs/modules/memory-skills-hooks.md) |
 | Messaging transport abstraction | `src/kiro_crew/messaging/` | [messaging.md](../system-specs/modules/messaging.md) |
 | Metrics telemetry (default off) | `src/kiro_crew/metrics/` | [metrics.md](../system-specs/modules/metrics.md) |
-| Mochi app (desktop pet) | `src/kiro_crew/apps/builtins/mochi/` | [mochi.md](../system-specs/modules/mochi.md) |
+| Mochi desktop windows (the app ships from its own repository) | `website/src/apps/mochi/`, `website/electron/mochi/` | [mochi.md](../system-specs/modules/mochi.md) |
 | Foreign-agent onboarding import | `src/kiro_crew/onboarding_import.py`, `onboarding_scan.py`, `onboarding_plan.py`, `onboarding_apply.py`, `onboarding_sources/` | [onboarding-import.md](../system-specs/modules/onboarding-import.md) |
-| Papyrus app (LaTeX authoring) | `src/kiro_crew/apps/builtins/papyrus/` | [papyrus.md](../system-specs/modules/papyrus.md) |
 | Persistent agent channels | `src/kiro_crew/channel.py` | [persistent-agent-channels.md](../system-specs/modules/persistent-agent-channels.md) |
 | Platform context (CPP seam) | `src/kiro_crew/platform/` | [platform-context.md](../system-specs/modules/platform-context.md) |
-| PPTX Maker app | `src/kiro_crew/apps/builtins/pptx_maker/` | [pptx-maker.md](../system-specs/modules/pptx-maker.md) |
 | Providers (LLMProvider ABC + ACP provider) | `src/kiro_crew/providers/` | [providers.md](../system-specs/modules/providers.md) |
 | Security controls (deny rules, paths, auth) | `src/kiro_crew/security/` | [security.md](../system-specs/modules/security.md) |
 | Security Event Log | `src/kiro_crew/sel.py` | [sel.md](../system-specs/modules/sel.md) |
@@ -771,7 +774,7 @@ graph TB
         SECURITY[Security Layers]
     end
 
-    subgraph "Agent (kiro-cli)"
+    subgraph "Agent (ACP harness)"
         AGENT[Agent Process]
         TOOL_EXEC[Tool Execution]
         MCP_TOOLS[MCP Tools]

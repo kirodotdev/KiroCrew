@@ -184,7 +184,9 @@ def restored(tmp_path, monkeypatch):
         seed.conversation_log.append(history_key, "user", f"{key} question")
         shared = f" and {_pr(99)}" if n < 3 else ""
         seed.conversation_log.append(history_key, "assistant", f"opened {_pr(n)}{shared}")
-    (tmp_path / "open_slots.json").write_text(json.dumps({"keys": _KEYS, "ts": 0.0}))
+    (tmp_path / "open_slots.json").write_text(
+        json.dumps({"keys": _KEYS, "ts": 0.0}), encoding="utf-8"
+    )
     state = _make_state(tmp_path / "sessions")
     assert cp.restore_open_slots(state) == len(_KEYS)
     return state
@@ -284,7 +286,10 @@ async def test_a_non_owner_open_drives_no_read_and_changes_no_tier(restored, mon
     monkeypatch.setattr(source_providers, "schedule_visibility_refresh", MagicMock())
     async with TestClient(TestServer(_make_app(state))) as client:
         response = await client.get(f"/api/chat/slots/{_KEYS[2]}")
-        assert response.status == 200
+        # The local subject is neither the owner nor a teammate here, so the
+        # per-slot owner gate refuses the open before the handler (401: a session
+        # signed before the owner was configured).
+        assert response.status == 401
 
     refresh.assert_not_called()
     assert _pr(3) in state.idle_source_link_urls()
@@ -383,7 +388,9 @@ async def test_two_owner_sockets_over_many_restored_tabs_stay_on_one_small_budge
     release = asyncio.Event()
     sockets = iter([_OwnerSocket(release), _OwnerSocket(release)])
     monkeypatch.setattr(dashboard_ws, "_check_ws_origin", lambda request: None)
-    monkeypatch.setattr(dashboard_ws.web, "WebSocketResponse", lambda **kwargs: next(sockets))
+    monkeypatch.setattr(
+        dashboard_ws, "LagTolerantWebSocketResponse", lambda **kwargs: next(sockets)
+    )
     monkeypatch.setattr(source_providers, "ensure_gitlab_hosts_loaded", AsyncMock())
     monkeypatch.setattr(source_providers, "schedule_visibility_refresh", MagicMock())
     monkeypatch.setattr(source_providers, "CHECK_STATUS_TTL_SECS", 0.01)

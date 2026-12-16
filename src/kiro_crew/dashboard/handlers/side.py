@@ -1,10 +1,10 @@
 """HTTP handlers for /side: ephemeral Q&A attached to a parent slot.
 
 Sidecar buffer on ``slot._side``; isolated ``side:{slot.key}`` LLM session;
-read-only tool calls auto-approved and everything else hard-rejected via
-``READ_ONLY`` (the Reads approval mode's classifier with reject as the
-fallback instead of the approval card). Side messages never enter
-``slot.messages`` or any persistent store.
+read-only tool calls auto-approved (unless a spec PreToolUse hook refuses one)
+and everything else hard-rejected via ``READ_ONLY`` (the Reads approval mode's
+classifier with reject as the fallback instead of the approval card). Side
+messages never enter ``slot.messages`` or any persistent store.
 """
 
 from __future__ import annotations
@@ -18,19 +18,28 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import name_grant, redaction_seams
 from kiro_crew.acp.client import AcpAuthRequired
-from kiro_crew.acp_backends import ACP_BACKEND_GOOSE, ACP_BACKENDS_SIDE_READONLY
+from kiro_crew.acp_backends import (
+    ACP_BACKEND_GOOSE,
+    ACP_BACKEND_STRANDS,
+    ACP_BACKENDS_SIDE_READONLY,
+)
 from kiro_crew.agent_discovery import warm_project_agent_names
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name
 from kiro_crew.agent_sdk.drivers.acp import (
     claude_adapter_honours_session_options,
+    claude_adapter_install_command,
+    claude_adapter_min_version,
     goose_side_home_supported,
 )
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import (
     KiroCrewConfig,
     refresh_materialized_agents,
     resolve_agent_bindings,
 )
+from kiro_crew.dashboard.handlers.side_queue_body import read_side_queue_body
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.side_context import build_side_message
 from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
@@ -43,16 +52,24 @@ from kiro_crew.dashboard.side_state import (
 )
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.dashboard.ws import broadcast_side_queue, broadcast_side_result
+from kiro_crew.dashboard.ws import (
+    broadcast_side_closed,
+    broadcast_side_queue,
+    broadcast_side_result,
+)
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.hooks import HookManager
 from kiro_crew.llm_helpers import (
+    AcpError,
     PromptBusyExhaustedError,
     ToolApprovalPolicy,
     stream_and_collect,
 )
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.sel import sel
+from kiro_crew.session_directive import strip_quoted_markers
+from kiro_crew.shared_crew.admission_gate import actor_budget
+from kiro_crew.shared_crew.turn_gate import capacity_note, initiated_by, run_admitted
 from kiro_crew.start_priority import StartPriority
 
 logger = logging.getLogger(__name__)
@@ -63,6 +80,9 @@ _MAX_QUESTION_BYTES = 32_768
 # release, queue hold, is_complete flip) to run before settling the client
 # anyway. Bounds a wedged ``finally`` so a stop never hangs the request.
 _STOP_CLEANUP_TIMEOUT = 5.0
+
+#: The answer to a side question that reached its start after a Bot worker's chat was closed.
+_CLOSED_WORKER_NOTE = "This chat was closed, so the side question was not answered."
 
 
 def _now_iso() -> str:
@@ -99,7 +119,7 @@ def _dispatch_side_turn(
     is_first_turn = not any(m.get("role") == "assistant" for m in side.messages)
     side.last_run_id = run_id
     side.is_complete = False
-    side.append_user(question)
+    message_id = side.append_user(question, run_id=run_id)
 
     broadcast_side_result(
         state,
@@ -107,16 +127,57 @@ def _dispatch_side_turn(
         run_id=run_id,
         role="user",
         content=question,
+        message_id=message_id,
     )
 
-    task = asyncio.create_task(
-        _run_side_turn(
+    def _refused(reason: object) -> None:
+        # The turn never ran: settle the sidecar as its own ``finally`` would.
+        if side.last_run_id == run_id:
+            side.is_complete = True
+            if side.task is task:
+                side.task = None
+        if slot._side is not side:
+            # Closed (and maybe reopened) while queued: every tab cleared this
+            # conversation, and a reopened one never started this run.
+            return
+        broadcast_side_result(
+            state,
+            slot_key=slot.key,
+            run_id=run_id,
+            role="assistant",
+            content=capacity_note(reason),
+            is_error=True,
+            final=True,
+        )
+
+    async def _turn_on_this_sidecar() -> None:
+        # Admission can hold the turn; a close+reopen meanwhile leaves a NEW
+        # sidecar on the slot, and the turn reads ``slot._side`` at body start,
+        # so it would adopt that sidecar's session, binding and transcript.
+        if slot._side is not side:
+            logger.info(
+                "Side turn dropped: its sidecar closed before it started slot=%s run_id=%s",
+                slot.key,
+                run_id,
+            )
+            return
+        await _run_side_turn(
             state,
             slot,
             run_id,
             question,
             is_first_turn=is_first_turn,
             start_priority=start_priority,
+        )
+
+    # Shared Crew fair admission, charged to the asker (``initiated_by`` at the
+    # handler); a queued question drained later runs as the bounded Unknown.
+    task = asyncio.create_task(
+        run_admitted(
+            _turn_on_this_sidecar(),
+            session_key=_side_session_key(slot.key),
+            text=question,
+            refused=_refused,
         )
     )
     # Store the handle on the sidecar so ``api_side_stop`` can cancel this turn
@@ -157,7 +218,7 @@ def _requeue_unconsumed_side_steers(
         side.steer_mark(entry["id"], STEER_REQUEUED)
     for entry in reversed(orphaned):
         message = entry["text"]
-        qid = side.queue_insert_front(message)
+        qid = side.queue_insert_front(message, steer_id=entry["id"], budget=entry.get("budget", ""))
         if qid is None:
             # Acceptance reserves a slot per in-flight steer, so this should be
             # unreachable. Log loudly rather than broadcasting a null id: a
@@ -196,16 +257,22 @@ def _drain_side_queue(state: DashboardState, slot, run_id: str) -> None:
 
     ``run_id`` is identity-checked against the sidecar's current run so a stale
     task from a closed-and-reopened side can never dispatch onto the new state.
-    No-op when the side is closed, still busy, STOPPING, or the queue is empty.
+    No-op when the side is closed, still busy, STOPPING, or the queue is empty,
+    and on a Bot worker's slot that was closed.
     """
     side = slot._side
     if side is None or not side.open:
         return
+    from kiro_crew.dashboard.crewmate_worktree_scope import is_closed_worker
+
+    if is_closed_worker(state, slot):
+        # Its close cleanup may be removing the folder this sidecar's session runs in.
+        return
     if side.last_run_id != run_id or not side.is_complete or side.is_stopping:
         # ``is_stopping`` holds a deliberately-cancelled turn busy through the
         # stop handler's cleanup even after its own ``finally`` flipped
-        # ``is_complete`` True; draining a successor in that window is the exact
-        # GPT F1 race (a replacement over the still-settling cancelled turn).
+        # ``is_complete`` True; draining a successor in that window would race
+        # a replacement over the still-settling cancelled turn.
         return
     entry = side.queue_pop()
     if entry is None:
@@ -218,7 +285,11 @@ def _drain_side_queue(state: DashboardState, slot, run_id: str) -> None:
         depth=len(side.queue),
     )
     try:
-        _dispatch_side_turn(state, slot, entry["content"])
+        from kiro_crew.shared_crew.turn_gate import independent_turn
+
+        # The successor is the queued sender's turn, charged to their budget.
+        with independent_turn(), initiated_by(entry.get("budget", "")):
+            _dispatch_side_turn(state, slot, entry["content"])
     except Exception:
         # The card is already retired on the client, so put the text back at the
         # head rather than only reporting the failure: "a submit is never
@@ -226,7 +297,10 @@ def _drain_side_queue(state: DashboardState, slot, run_id: str) -> None:
         logger.exception("Side queue drain failed: slot=%s", slot.key)
         # Room is guaranteed here: this path just popped the entry it is putting
         # back. Still handled, so a future change cannot silently broadcast null.
-        qid = side.queue_insert_front(entry["content"])
+        steer_id = entry.get("steer_id", "")
+        qid = side.queue_insert_front(
+            entry["content"], steer_id=steer_id, budget=entry.get("budget", "")
+        )
         if qid is None:
             logger.error("Side re-insert found no room: slot=%s", slot.key)
             return
@@ -238,6 +312,7 @@ def _drain_side_queue(state: DashboardState, slot, run_id: str) -> None:
             content=entry["content"],
             depth=len(side.queue),
             front=True,
+            steer_id=steer_id,
         )
         broadcast_side_result(
             state,
@@ -250,7 +325,9 @@ def _drain_side_queue(state: DashboardState, slot, run_id: str) -> None:
         )
 
 
-async def _try_side_steer(state: DashboardState, slot, question: str) -> str | None:
+async def _try_side_steer(
+    state: DashboardState, slot, question: str, *, budget: str = ""
+) -> str | None:
     """Inject *question* into the side turn already streaming on this slot.
 
     Returns the ledger id the attempt was recorded under, or None when it was
@@ -290,7 +367,7 @@ async def _try_side_steer(state: DashboardState, slot, question: str) -> str | N
         # delivered. Decline here instead: the caller falls through to the queue,
         # which either takes it or answers 429 — both visible, both recoverable.
         return None
-    steer_id = side.steer_register(question)
+    steer_id = side.steer_register(question, budget=budget)
     if steer_id is None:
         # Every ledger slot is an in-flight steer. Fall through to the queue
         # rather than accept a steer whose outcome we could not record.
@@ -328,6 +405,7 @@ async def _side_read_only_tools(side_backend: str | None) -> bool:
     return True
 
 
+@redaction_seams.in_seam(redaction_seams.CHAT)
 async def _run_side_turn(
     state: DashboardState,
     slot,
@@ -343,7 +421,9 @@ async def _run_side_turn(
     # the ``except`` clause has to name the exception.
     from kiro_crew.dashboard.chat_runner import (
         _AppAgentNotLoaded,
+        _commit_reveals,
         _recover_app_agent_binding,
+        _redact_segment_text,
     )
 
     # The sidecar this turn belongs to. Every later mutation is gated on the slot
@@ -363,20 +443,60 @@ async def _run_side_turn(
     # already redacts each frame, but per-frame redaction alone misses a secret
     # split across streaming chunk boundaries; StreamRedactor withholds a
     # trailing credential-class run until it's confirmed safe. Mirrors
-    # chat_runner._wsred so /side has the same protection as the main chat.
+    # the chat turn's ``turn._wsred`` (chat_turn/turn_entry.py) so /side has the
+    # same protection as the main chat.
     _wsred = StreamRedactor()
+
+    def _broadcast(**frame: Any) -> None:
+        """Broadcast one of this run's frames while its sidecar is still the slot's.
+
+        A close tells every tab to clear the conversation (``chat.side_closed``),
+        and after a reopen the conversation on screen is a newer one, so a later
+        frame of this run would land in a conversation it does not belong to: it
+        would clear that conversation's busy state and become its last run.
+        """
+        if slot._side is side_at_start:
+            broadcast_side_result(state, slot_key=slot.key, run_id=run_id, **frame)
+
+    def _redact_answer(raw: str) -> tuple[str, list[dict], dict[str, str]]:
+        """The main chat's credential pass: ``redact(raw)``, its records, their removed values."""
+        pending: dict[str, str] = {}
+        text, records = _redact_segment_text(slot, raw, _reveal_pending=pending)
+        return text, records, pending
 
     def _on_chunk(text: str) -> None:
         chunks.append(text)
         safe = _wsred.feed(text)
         if safe:
-            broadcast_side_result(
-                state,
-                slot_key=slot.key,
-                run_id=run_id,
-                role="assistant",
-                content=safe,
+            _broadcast(role="assistant", content=safe)
+
+    kept = False
+
+    def _keep_streamed() -> None:
+        """Store and broadcast, once, what streamed while the sidecar is on this run.
+
+        An interrupted turn and a stopped one keep it the same way, before their
+        notice row; the stop handler calls it itself when the cancel outlasts its wait.
+        """
+        nonlocal kept
+        if kept or slot._side is not side_at_start or side_at_start.last_run_id != run_id:
+            return
+        kept = True
+        partial, redactions, reveals = _redact_answer("".join(chunks))
+        if partial:
+            _commit_reveals(slot, redactions, reveals)
+            message_id = side_at_start.append_assistant(
+                partial, run_id=run_id, redactions=redactions
             )
+            _broadcast(
+                role="assistant",
+                content=partial,
+                final=True,
+                message_id=message_id,
+                redactions=redactions,
+            )
+
+    side_at_start.keep_streamed = _keep_streamed
 
     def _on_steer_consumed(snapshot: str) -> None:
         """Settle the steers this echo proves the backend injected.
@@ -397,14 +517,16 @@ async def _run_side_turn(
         # still unproven, and committing then duplicated any question the model
         # never consumed (the finally requeues it and the queue runs it for real).
         for entry in side_at_start.steer_settle(snapshot):
-            side_at_start.append_user(entry["text"], steer=True)
+            steer_run_id = side_at_start.last_run_id or ""
+            message_id = side_at_start.append_user(entry["text"], steer=True, run_id=steer_run_id)
             broadcast_side_result(
                 state,
                 slot_key=slot.key,
-                run_id=side_at_start.last_run_id or "",
+                run_id=steer_run_id,
                 role="user",
                 content=entry["text"],
                 steer=True,
+                message_id=message_id,
             )
 
     provider = None
@@ -437,7 +559,18 @@ async def _run_side_turn(
         # landing during an await would have the check run against the old
         # project and the spawn happen in the new one, loading a file the check
         # never saw. A change is picked up by the NEXT turn, whose binding then
-        # differs and cold-starts under its own derivation.
+        # differs and cold-starts under its own derivation. A Bot worker's close
+        # cleanup may be removing the folder the project names: wait it out first.
+        from kiro_crew.dashboard.crewmate_worktree_scope import settle_worker_project
+
+        if not await settle_worker_project(state, slot):
+            logger.info(
+                "Side turn dropped: its Bot worker's chat was closed slot=%s run_id=%s",
+                slot.key,
+                run_id,
+            )
+            _broadcast(role="assistant", content=_CLOSED_WORKER_NOTE, is_error=True, final=True)
+            return
         project: str | None = slot.project or None
         slot_agent: str | None = slot.agent or None
         # The READ_ONLY policy's classifier is the gateway's ONE live hook gate,
@@ -529,20 +662,31 @@ async def _run_side_turn(
         # cannot reach a write: kiro-cli through the derived agent spec below,
         # claude-agent-acp through the session options its client sends for
         # ``side_read_only``, goose through the separate goose home its launch
-        # builds for ``side_read_only``. Off the set — or with the harness unknown because
+        # builds for ``side_read_only``, Strands through its gate module, which
+        # asks about every call, and a launch that mounts no MCP server for
+        # ``side_read_only``. Off the set — or with the harness unknown because
         # the config never loaded — the turn runs the pre-allowance posture: the
         # base agent under REJECT_ALL, and the prompt and fallback say tools are
         # unavailable here.
         tools_available = await _side_read_only_tools(side_backend)
         claude_side = tools_available and is_claude_backend_name(side_backend)
         goose_side = tools_available and side_backend == ACP_BACKEND_GOOSE
+        strands_side = tools_available and side_backend == ACP_BACKEND_STRANDS
         side_session_kwargs: dict[str, Any] = {}
-        if goose_side:
+        if strands_side:
+            # Strands reads no kiro agent spec. Every call asks through Crew's gate
+            # module; on a ``side_read_only`` session only the harness's own file
+            # read is proven, and every other call is refused before the gate.
+            side_agent: str | None = kiro_agent or slot_agent
+            approval_policy = ToolApprovalPolicy.READ_ONLY
+            binding: tuple[str, ...] = (side_agent or "", project or "", "strands_read_only")
+            side_session_kwargs["side_read_only"] = True
+        elif goose_side:
             # goose reads no kiro agent spec either. Its launch starts the side
             # session on a goose home of its own, where no permission.yaml can
             # pre-approve a tool and no MCP server is mounted, so every call
             # reaches the READ_ONLY gate below.
-            side_agent: str | None = kiro_agent or slot_agent
+            side_agent = kiro_agent or slot_agent
             approval_policy = ToolApprovalPolicy.READ_ONLY
             binding = (side_agent or "", project or "", "goose_read_only")
             side_session_kwargs["side_read_only"] = True
@@ -583,6 +727,11 @@ async def _run_side_turn(
             side_agent = kiro_agent or slot_agent
             approval_policy = ToolApprovalPolicy.REJECT_ALL
             binding = (side_agent or "", project or "", "reject_all")
+        if slot.is_restricted:
+            # Memory withheld as in the incognito or temporary parent (on claude,
+            # Claude Code's auto-memory off); in the binding so a tightening rebinds.
+            side_session_kwargs["include_memory"] = False
+            binding = (*binding, "memory_withheld")
 
         # The derivation suspended this task; a close (or close+reopen) may have
         # landed meanwhile. A stale task must not touch any session: its own
@@ -663,13 +812,24 @@ async def _run_side_turn(
         # actually did, not on the sidecar's transcript alone, so the model
         # behind a fresh process is never handed a bare question with nothing
         # telling it where it is or what it may do.
+        send_envelope = is_first_turn or (is_new and not resumed)
+        # A shell read runs only when its program name can be vouched for. While
+        # the environment refuses every name (a PowerShell profile, an inherited
+        # BASH_ENV, an ambiguous PATH) each one is declined and side chat has no
+        # card to fall back to, so the boundary names no shell. The check stats
+        # files, so it runs off the loop and only for a turn that sends the
+        # boundary.
+        shell_available = not (claude_side or goose_side or strands_side)
+        if send_envelope and shell_available:
+            shell_available = await asyncio.to_thread(name_grant.environment_refusal) is None
         message = build_side_message(
             slot,
             question,
-            is_first_turn=is_first_turn or (is_new and not resumed),
+            is_first_turn=send_envelope,
             tools_available=tools_available,
-            shell_available=not (claude_side or goose_side),
+            shell_available=shell_available,
             file_reads_available=not goose_side,
+            searches_available=not strands_side,
             cfg=cfg,
         )
         try:
@@ -693,41 +853,52 @@ async def _run_side_turn(
                 app=slot._app or "",
                 on_chunk=_on_chunk,
                 on_steer_consumed=_on_steer_consumed,
+                # The session's spec PreToolUse hooks (on KAS the user's ``~/.kiro/hooks``
+                # files too), asked before that gate where Kiro Crew fires them.
+                spec_hooks=SessionSpecGate(provider, side_key),
             )
             # Redact the assembled text before it is stored/broadcast as the
             # terminal frame (which replaces the streamed deltas). Never trust
-            # LLM output on an external surface. redact() applies BOTH passes —
-            # redact_exfiltration_urls() then redact_credentials() (security.py)
-            # — so exfil URLs and credentials are both scrubbed here.
-            response_text = redact(response_text)
+            # LLM output on an external surface. A line that only quotes a
+            # directive tool's marker is protocol, not the answer.
+            response_text, redactions, reveals = _redact_answer(strip_quoted_markers(response_text))
         except PromptBusyExhaustedError:
             logger.warning(
                 "Side turn aborted (prompt busy exhausted): slot=%s run_id=%s",
                 slot.key,
                 run_id,
             )
-            response_text = redact("".join(chunks))
-            if slot._side is not None and slot._side.open and slot._side.last_run_id == run_id:
-                slot._side.append_assistant(response_text)
-            broadcast_side_result(
-                state,
-                slot_key=slot.key,
-                run_id=run_id,
+            notice = "(side conversation interrupted — please retry)"
+            # What streamed stays in the history the model is handed, and the notice
+            # is stored after it, so a panel restored from ``GET .../side`` draws the
+            # turn as these frames do. A conversation closed and reopened meanwhile
+            # receives neither: both are gated on this sidecar still being on the run.
+            _keep_streamed()
+            message_id = ""
+            if slot._side is side_at_start and side_at_start.last_run_id == run_id:
+                message_id = side_at_start.append_assistant(notice, run_id=run_id, is_error=True)
+            _broadcast(
                 role="assistant",
-                content="(side conversation interrupted — please retry)",
+                content=notice,
                 is_error=True,
                 final=True,
+                message_id=message_id,
             )
             return
 
-        if not chunks:
+        if not response_text:
+            # The returned text, not the streamed chunks: a prompt-busy retry starts
+            # its text over, so chunks from an earlier attempt can stand beside an
+            # empty answer.
             # Same vocabulary as the composer footer
             # (``pages.chat.sideChat.context_only_tools_unavailable`` on a
             # read-only harness, ``…_backend`` elsewhere): the strings describe one
-            # boundary and must not drift.
+            # boundary and must not drift. The read-only reply also gives the
+            # reason, as the boundary prompt asks the model to.
             response_text = (
                 (
-                    "Side Chat is read-only: lookups work here, but changes don't. "
+                    "Side Chat is read-only: lookups work here, but changes don't, "
+                    "because Side Chat has no approval prompt. "
                     "Use the main chat to take action."
                 )
                 if tools_available
@@ -742,17 +913,21 @@ async def _run_side_turn(
                 run_id,
             )
 
+        message_id = ""
         if slot._side is not None and slot._side.open and slot._side.last_run_id == run_id:
-            slot._side.append_assistant(response_text)
+            _commit_reveals(slot, redactions, reveals)
+            message_id = slot._side.append_assistant(
+                response_text, run_id=run_id, redactions=redactions
+            )
 
-        broadcast_side_result(
-            state,
-            slot_key=slot.key,
-            run_id=run_id,
+        _broadcast(
             role="assistant",
             content=response_text,
             ts=time.time(),
             final=True,
+            message_id=message_id,
+            # Unstored (a turn admitted after a close and reopen): no value kept, no records.
+            redactions=redactions if message_id else None,
         )
     except asyncio.CancelledError:
         # A stop request (``api_side_stop``) cancels this task. The terminal
@@ -761,6 +936,10 @@ async def _run_side_turn(
         # handler is the one place that knows a cancel is deliberate rather than
         # a shutdown. Mark it so the finally holds the queue instead of draining.
         cancelled = True
+        # A stop keeps what streamed, as an interrupted turn does, ahead of the
+        # stop row the handler appends once this unwind is done.
+        if side_at_start.is_stopping:
+            _keep_streamed()
         raise
     except AcpAuthRequired as exc:
         # A signed-out CLI is actionable, so surface its own message rather than
@@ -770,23 +949,15 @@ async def _run_side_turn(
         logger.warning("Side turn auth required: slot=%s run_id=%s", slot.key, run_id)
         # Non-retryable: every queued question would hit the same wall. Draining
         # would spend the whole queue on identical failures and leave nothing to
-        # resume after signing in, so the queue is held intact below. Mirrors the
-        # main chat, which already makes this call in `_run_chat`.
+        # resume after signing in, so the queue is held intact below. Mirrors the main
+        # chat, which already makes this call in `_on_auth_required` (chat_turn/turn_failures.py).
         auth_required = True
         # Local import: chat_runner imports from this package, so a module-level
         # import would close a cycle.
         from kiro_crew.dashboard.chat_runner import _mark_kiro_signed_out
 
         _mark_kiro_signed_out(state)
-        broadcast_side_result(
-            state,
-            slot_key=slot.key,
-            run_id=run_id,
-            role="assistant",
-            content=str(exc),
-            is_error=True,
-            final=True,
-        )
+        _broadcast(role="assistant", content=str(exc), is_error=True, final=True)
     except _AppAgentNotLoaded as exc:
         # Terminal for this turn and deliberately not a generic failure: the
         # message names the agent and says what to do, which the catch-all below
@@ -800,15 +971,7 @@ async def _run_side_turn(
             run_id,
             exc,
         )
-        broadcast_side_result(
-            state,
-            slot_key=slot.key,
-            run_id=run_id,
-            role="assistant",
-            content=str(exc),
-            is_error=True,
-            final=True,
-        )
+        _broadcast(role="assistant", content=str(exc), is_error=True, final=True)
     except ReadOnlySpecError as exc:
         # Terminal for this turn, and never a fallback to the base agent: without
         # the derived spec the READ_ONLY gate would not see the base agent's
@@ -835,27 +998,29 @@ async def _run_side_turn(
             )
         except Exception:  # noqa: BLE001 — the refusal must reach the panel regardless
             logger.debug("SEL audit unavailable for side-turn refusal", exc_info=True)
-        broadcast_side_result(
-            state,
-            slot_key=slot.key,
-            run_id=run_id,
+        _broadcast(
             role="assistant",
             content="Side Chat couldn't start. Try again, or use the main chat.",
             is_error=True,
             final=True,
         )
-    except Exception:
+    except Exception as exc:
         logger.exception(
             "Side turn failed: slot=%s run_id=%s",
             slot.key,
             run_id,
         )
-        broadcast_side_result(
-            state,
-            slot_key=slot.key,
-            run_id=run_id,
+        # Only text Kiro Crew wrote for a person (a throttle's "wait and retry")
+        # is shown; anything else is internal detail and stays in the log. Not
+        # `is_user_worded_failure`: it drops transient errors, and a throttle
+        # that outlasted its retries is one.
+        _broadcast(
             role="assistant",
-            content="(side conversation failed — see server logs)",
+            content=(
+                redact(str(exc))
+                if isinstance(exc, AcpError) and exc.user_worded
+                else "(side conversation failed — see server logs)"
+            ),
             is_error=True,
             final=True,
         )
@@ -870,6 +1035,8 @@ async def _run_side_turn(
             # one). The identity gate above already excludes a superseded
             # sidecar, whose own task handle this task never owned.
             slot._side.task = None
+        if side_at_start.keep_streamed is _keep_streamed:
+            side_at_start.keep_streamed = None
         if acquired_key:
             try:
                 state.sessions.release(acquired_key)
@@ -940,12 +1107,111 @@ async def api_side_open(request: web.Request) -> web.Response:
     )
 
 
+@redaction_seams.in_seam(redaction_seams.CHAT)
+def _wire_side_row(entry: dict[str, Any], workspace: str | None = None) -> dict[str, Any]:
+    """One stored side row as ``GET .../side`` returns it, redacted like its frame.
+
+    An answer carries the blocked-link records of its text under the hosts allowed
+    in *workspace*, and its bounded credential records, as its final frame does.
+    """
+    row: dict[str, Any] = {
+        "id": entry.get("id", ""),
+        "role": entry.get("role", ""),
+        "content": redact(entry.get("content", "") or ""),
+        "ts": entry.get("ts", ""),
+    }
+    if row["role"] == "assistant":
+        # Body-scope import, for the cycle ``api_side_turn`` explains.
+        from kiro_crew.dashboard.chat_utils import (
+            blocked_links_for_workspace,
+            with_bounded_redaction_records,
+        )
+
+        records = blocked_links_for_workspace(row["content"], workspace)
+        if records:
+            row["link_blocks"] = records
+        row.update(with_bounded_redaction_records({"redactions": entry.get("redactions")}))
+    if entry.get("run_id"):
+        row["run_id"] = entry["run_id"]
+    if entry.get("steer"):
+        row["steer"] = True
+    if entry.get("is_error"):
+        row["is_error"] = True
+    return row
+
+
+async def api_side_state(request: web.Request) -> web.Response:
+    """GET /api/chat/slots/{slot}/side — the side conversation this gateway holds.
+
+    A reloaded panel restores from this: the transcript, the queue and whether a
+    turn is still running. It reads the sidecar in memory and writes nothing, so
+    a gateway restart still ends the conversation.
+
+    Owner-only, for every caller: the ``chat.side_result`` and ``chat.side_queue``
+    frames reach owner sockets only, and this read answers the same audience,
+    including for an app on a slot it owns. Every text is redacted the way those
+    frames redact it, so the read reveals nothing a frame would not have.
+    """
+    state: DashboardState = request.app["state"]
+    slot = state._slots.get(request.match_info["slot"])
+    if not slot:
+        return slot_not_found()
+
+    own = _check_slot_ownership(request, slot, "chat.side_state")
+    if own is not None:
+        return own
+
+    # Body-scope import, for the cycle ``api_side_turn`` explains.
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    owner_denied = await require_owner_dashboard_request(request, "chat.side_state")
+    if owner_denied is not None:
+        return owner_denied
+
+    side = slot._side
+    if side is None or not side.open:
+        is_open, message_count, queue_count = False, 0, 0
+        payload: dict[str, Any] = {"open": False}
+    else:
+        is_open, message_count, queue_count = True, len(side.messages), len(side.queue)
+        payload = {
+            "open": True,
+            "created_at": side.created_at,
+            "last_run_id": side.last_run_id,
+            # The busy gate ``api_side_turn`` applies, so the panel offers steer and
+            # queue exactly when a submit would get them.
+            "running": side.turn_in_flight,
+            "messages": [_wire_side_row(entry, slot.workspace) for entry in side.messages],
+            "queue": [
+                {
+                    "id": entry["id"],
+                    "content": redact(entry["content"]),
+                    "ts": entry["ts"],
+                    "rev": entry.get("rev", 0),
+                }
+                for entry in side.queue
+            ],
+        }
+    # Counted from the side state, not the redacted payload: the audit row carries no side text.
+    sel().log_api_access(
+        caller=request.get("app", "") or "dashboard",
+        operation="chat.side_state",
+        outcome="allowed",
+        source="dashboard",
+        resources=f"slot={slot.key},open={is_open},messages={message_count},queue={queue_count}",
+    )
+    return web.json_response(payload)
+
+
 async def api_side_tools(request: web.Request) -> web.Response:
     """GET /api/chat/side/tools — whether a side turn runs read-only tools.
 
     Not per-slot: the answer is the configured harness and the host's adapter.
     ``claude_adapter_outdated`` says the only thing missing is a newer
     claude-agent-acp, so the footer can tell the user to update it.
+    ``claude_adapter_min_version`` and ``claude_adapter_update_command`` are the
+    floor and the ``npm i -g`` step that footer names, read from the constants
+    the turn's own check uses so the copy cannot drift from them.
     ``config_unavailable`` says the config did not load, so the turn runs with
     no tools for that reason rather than because of the harness.
     """
@@ -967,6 +1233,8 @@ async def api_side_tools(request: web.Request) -> web.Response:
         {
             "read_only_tools": read_only_tools,
             "claude_adapter_outdated": claude_adapter_outdated,
+            "claude_adapter_min_version": claude_adapter_min_version(),
+            "claude_adapter_update_command": claude_adapter_install_command(),
             "config_unavailable": config_unavailable,
         }
     )
@@ -1008,14 +1276,14 @@ async def api_side_turn(request: web.Request) -> web.Response:
         return own
 
     if not request.body_exists:
-        return web.json_response({"error": "missing JSON body"}, status=400)
+        return web.json_response({"error": "missing JSON body", "code": "invalid_json"}, status=400)
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON body"}, status=400)
+        return web.json_response({"error": "invalid JSON body", "code": "invalid_json"}, status=400)
     if not isinstance(body, dict):
         return web.json_response(
-            {"error": "body must be a JSON object"},
+            {"error": "body must be a JSON object", "code": "body_not_object"},
             status=400,
         )
 
@@ -1045,7 +1313,7 @@ async def api_side_turn(request: web.Request) -> web.Response:
             status=409,
         )
 
-    if slot._side.last_run_id and (not slot._side.is_complete or slot._side.is_stopping):
+    if slot._side.turn_in_flight:
         # A turn is in flight. Mirror the main chat: steer injects into the
         # RUNNING turn, queue defers it to the next one, and an unavailable
         # steer falls through to the queue so the text is NEVER dropped.
@@ -1054,7 +1322,7 @@ async def api_side_turn(request: web.Request) -> web.Response:
         # the turn busy through its cleanup: the cancelled turn's own ``finally``
         # flips ``is_complete`` True as it unwinds, which lands during the stop
         # handler's bounded await, and without this clause a successor could
-        # dispatch in that window before the stopped row is recorded (GPT F1).
+        # dispatch in that window before the stopped row is recorded.
         # Bind the commit to the sidecar OBJECT and run the steer was aimed at,
         # captured before the RPC suspends. Re-reading them afterwards would
         # attribute a steer to whatever is live now: a close+reopen swaps in a
@@ -1063,7 +1331,7 @@ async def api_side_turn(request: web.Request) -> web.Response:
         side_before = slot._side
         run_before = side_before.last_run_id
         if body.get("steer"):
-            steer_id = await _try_side_steer(state, slot, question)
+            steer_id = await _try_side_steer(state, slot, question, budget=actor_budget(request))
             # Identity is checked on BOTH outcomes: a close+reopen during the RPC
             # leaves ``slot._side`` pointing at a fresh, also-``open`` sidecar, and
             # queueing this question onto it would put it in a side conversation
@@ -1151,7 +1419,7 @@ async def api_side_turn(request: web.Request) -> web.Response:
                 {"error": "side conversation is not open", "code": "side_not_open"},
                 status=409,
             )
-        qid = side.queue_append(question)
+        qid = side.queue_append(question, budget=actor_budget(request))
         if qid is None:
             sel().log_api_access(
                 caller=request.get("app", "") or "dashboard",
@@ -1218,7 +1486,7 @@ async def api_side_turn(request: web.Request) -> web.Response:
         # this state. Dispatching now would run the newest question first and leave
         # the earlier ones behind it, so join the tail and let the head go next.
         # This is also what restarts a held queue: the drain below moves it.
-        qid = idle_side.queue_append(question)
+        qid = idle_side.queue_append(question, budget=actor_budget(request))
         if qid is None:
             return web.json_response(
                 {
@@ -1252,9 +1520,10 @@ async def api_side_turn(request: web.Request) -> web.Response:
 
     # The owner asking is waiting on the panel; an app token is not. A queued
     # question drains BACKGROUND, onto the side session the turn before it warmed.
-    run_id = _dispatch_side_turn(
-        state, slot, question, start_priority=owner_start_priority(request)
-    )
+    with initiated_by(actor_budget(request)):
+        run_id = _dispatch_side_turn(
+            state, slot, question, start_priority=owner_start_priority(request)
+        )
 
     sel().log_api_access(
         caller=request.get("app", "") or "dashboard",
@@ -1351,7 +1620,7 @@ async def api_side_stop(request: web.Request) -> web.Response:
     # ``is_complete`` True here would read as idle, dispatching a replacement R2
     # over the still-cancelling R1, after which the stop handler sees the
     # replacement and returns ``superseded``, leaving R1's user line unanswered
-    # in the history fed to the next turn (GPT F1 / Opus, security-class). Leaving
+    # in the history fed to the next turn (a security-class gap). Leaving
     # ``is_complete`` False keeps both ``api_side_turn`` and ``_drain_side_queue``
     # seeing the turn as in flight, so no replacement is dispatched during the
     # cancel window. ``task`` is already captured above, so clearing the field
@@ -1362,8 +1631,8 @@ async def api_side_stop(request: web.Request) -> web.Response:
     # that lands DURING the ``await`` of the task cleanup below — reopening the
     # busy gate before this handler resumes to record the stopped row. So we also
     # raise ``is_stopping``, which the busy gate honours as "in flight", holding
-    # the turn busy until we clear it in the ``finally`` after settling (GPT F1 /
-    # Opus, security-class). Both writes are a single synchronous claim with no
+    # the turn busy until we clear it in the ``finally`` after settling. Both writes
+    # are a single synchronous claim with no
     # await between them, so the check-and-claim stays atomic.
     side.task = None
     side.is_stopping = True
@@ -1407,8 +1676,8 @@ async def _cancel_and_settle_side_turn(
     # Cancel the task, then AWAIT its cancellation cleanup before publishing
     # idle. ``_run_side_turn`` re-raises CancelledError (marking the turn
     # ``cancelled`` so its finally holds the queue) and its finally releases the
-    # session lease and flips ``is_complete``. Awaiting it here closes the race
-    # GPT flagged: a concurrent side-turn request that replaced ``last_run_id``
+    # session lease and flips ``is_complete``. Awaiting it here closes a race:
+    # a concurrent side-turn request that replaced ``last_run_id``
     # before the cleanup ran would make the cancelled turn's identity-gated
     # requeue skip, losing a pending steer. Awaiting (bounded, shielded from a
     # cancel of THIS request) lets that cleanup finish first.
@@ -1444,12 +1713,12 @@ async def _cancel_and_settle_side_turn(
     #      ``task.cancel()`` landed, the turn took its SUCCESS path — the real
     #      answer was appended and broadcast — and ``task.cancelled()`` is False
     #      with the task genuinely done. Appending a ``(side response stopped)``
-    #      row on top of a delivered answer would corrupt the transcript (Opus
-    #      FINDING), so a genuinely-normal completion gets no row. But a TIMEOUT
+    #      row on top of a delivered answer would corrupt the transcript, so a
+    #      genuinely-normal completion gets no row. But a TIMEOUT
     #      is NOT a normal completion: the task is still running, its finally is
     #      wedged, and ``task.cancelled()`` is also False — folding that into the
     #      normal-completion branch would leave the panel streaming forever in
-    #      the exact deep-hang the endpoint exists to escape (Design FINDING). So
+    #      the exact deep-hang the endpoint exists to escape. So
     #      we settle the stopped row whenever the task was cancelled OR the
     #      cleanup timed out, and skip it only on a genuine normal completion.
     settled_as = None
@@ -1482,12 +1751,16 @@ async def _cancel_and_settle_side_turn(
     # the client, re-reading as busy. ``side.task`` was already cleared at the
     # claim above.
     side.is_complete = True
+    # A cancel that outlasted the wait has not reached the turn's cancel arm, so
+    # what streamed is kept here, still ahead of the stop row.
+    if side.keep_streamed is not None:
+        side.keep_streamed()
 
     # Record the stop in the sidecar transcript so the next turn does not read
     # the stopped question as an open, unanswered ``User:`` line. Without this
     # ``side.messages`` ends ``[user: Q1]`` and ``_format_side_history`` hands
     # the model Q1 as still-pending.
-    side.append_assistant("(side response stopped)")
+    message_id = side.append_assistant("(side response stopped)", run_id=run_id, is_error=True)
 
     # The terminal frame the client needs to clear streaming/pending. A fresh
     # run_id would read as a new turn's answer; this one matches the row the
@@ -1500,6 +1773,7 @@ async def _cancel_and_settle_side_turn(
         content="(side response stopped)",
         is_error=True,
         final=True,
+        message_id=message_id,
     )
 
     sel().log_api_access(
@@ -1516,43 +1790,6 @@ async def _cancel_and_settle_side_turn(
     # audit; the frontend ignores the response body (fires the mutation,
     # wires only ``onError``), so the success body is the minimal ``{ok}``.
     return web.json_response({"ok": True})
-
-
-async def _read_side_queue_body(request: web.Request) -> str | web.Response:
-    """Parse ``{"content": str}`` from a side-queue edit. Returns the trimmed
-    content, or the error response to send."""
-    if not request.body_exists:
-        return web.json_response({"error": "missing JSON body", "code": "missing_body"}, status=400)
-    try:
-        body = await request.json()
-    except Exception:
-        return web.json_response({"error": "invalid JSON body", "code": "invalid_body"}, status=400)
-    if not isinstance(body, dict):
-        return web.json_response(
-            {"error": "body must be a JSON object", "code": "invalid_body"},
-            status=400,
-        )
-    content = body.get("content")
-    if not isinstance(content, str):
-        return web.json_response(
-            {"error": "content must be a string", "code": "invalid_content"},
-            status=400,
-        )
-    content = content.strip()
-    if not content:
-        return web.json_response(
-            {"error": "content must not be empty", "code": "empty_content"},
-            status=400,
-        )
-    if len(content.encode("utf-8")) > _MAX_QUESTION_BYTES:
-        return web.json_response(
-            {
-                "error": f"content too long (max {_MAX_QUESTION_BYTES} bytes)",
-                "code": "content_too_long",
-            },
-            status=400,
-        )
-    return content
 
 
 def _resolve_side_queue_slot(
@@ -1640,7 +1877,7 @@ async def api_side_queue_edit(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     # Body first: `_side` must not be resolved across a suspension point, because a concurrent
     # `/side/close` clears it and every use below would raise.
-    parsed = await _read_side_queue_body(request)
+    parsed = await read_side_queue_body(request, _MAX_QUESTION_BYTES)
     if isinstance(parsed, web.Response):
         return parsed
     slot, err = _resolve_side_queue_slot(request, "chat.side_queue_edit")
@@ -1654,7 +1891,8 @@ async def api_side_queue_edit(request: web.Request) -> web.Response:
             status=409,
         )
     queue_id = request.match_info["queue_id"]
-    if not side.queue_edit(queue_id, parsed):
+    rev = side.queue_edit(queue_id, parsed)
+    if rev is None:
         return web.json_response(
             {"error": "queue entry not found", "code": "queue_entry_not_found"},
             status=404,
@@ -1666,6 +1904,7 @@ async def api_side_queue_edit(request: web.Request) -> web.Response:
         queue_id=queue_id,
         content=parsed,
         depth=len(side.queue),
+        rev=rev,
     )
     sel().log_api_access(
         caller=request.get("app", "") or "dashboard",
@@ -1678,8 +1917,21 @@ async def api_side_queue_edit(request: web.Request) -> web.Response:
 
 
 async def api_side_close(request: web.Request) -> web.Response:
-    """POST /api/chat/slots/{slot}/side/close — drop sidecar + destroy session."""
+    """POST /api/chat/slots/{slot}/side/close — drop sidecar + destroy session.
+
+    Every tab learns of it (``chat.side_closed``): the body's ``client`` names the
+    tab that asked, which clears its own panel when it sends the close.
+    """
     state: DashboardState = request.app["state"]
+    # Read before the sidecar is touched, as the queue cancel does: this is an
+    # await, and nothing below may run against a sidecar it has already dropped.
+    origin_client = ""
+    try:
+        body = await request.json()
+        if isinstance(body, dict) and isinstance(body.get("client"), str):
+            origin_client = body["client"][:128]
+    except Exception:
+        origin_client = ""
     name = request.match_info["slot"]
     slot = state._slots.get(name)
     if not slot:
@@ -1693,8 +1945,25 @@ async def api_side_close(request: web.Request) -> web.Response:
     # The key belongs to the sidecar being closed: read its generation before
     # the sidecar is dropped, so a reopen (a new generation, a new key) that
     # lands while the destroy below is in flight is never the one destroyed.
-    closing_gen = slot._side.gen if slot._side is not None else ""
+    closing_side = slot._side
+    closing_gen = closing_side.gen if closing_side is not None else ""
+    dropped: list[dict[str, str]] = []
+    if closing_side is not None:
+        for entry in closing_side.queue:
+            dropped_entry = {"queue_id": entry["id"]}
+            steer_id = entry.get("steer_id")
+            if isinstance(steer_id, str) and steer_id:
+                dropped_entry["steer_id"] = steer_id
+            dropped.append(dropped_entry)
     slot._side = None
+    # Sent whether or not one was open: a tab can still show a conversation the
+    # gateway lost in a restart, and this is the moment to clear it.
+    broadcast_side_closed(
+        state,
+        slot_key=slot.key,
+        origin_client=origin_client,
+        dropped=dropped,
+    )
 
     side_key = _side_session_key(slot.key, closing_gen)
     try:

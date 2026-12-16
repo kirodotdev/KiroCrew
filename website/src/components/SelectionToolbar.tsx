@@ -5,9 +5,16 @@ import { MessageSquareQuote, MessageCircleQuestionMark, MessageSquarePlus, X, Co
 import { copyToClipboard } from '../utils/clipboard'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import { containedSelectionRange } from '../utils/selectionContainment'
+import { selectionTouchesHostOnly } from '../utils/visibleText'
+import { codePassagePosition, plainCodeFenceAtRangeStart, shadowSelectionRange } from '../utils/pierreShadow'
 import { useImeGuard } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY } from '../hooks/useEscapeLayer'
+import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandlers'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { measureAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import ErrorNotice from './ErrorNotice'
+import { CommentVoiceButton } from './CommentVoiceButton'
+import { spliceDictationText } from '../lib/dictationText'
 import { i18nT } from '../i18n/t'
 import { isEditableTarget } from '../utils/editableTarget'
 
@@ -133,6 +140,9 @@ export interface SelectionAction {
    *  action may return `copyToClipboard`'s promise so the toolbar shows its
    *  checkmark only once the clipboard actually took the text. */
   onClick: (text: string, rect: DOMRect) => void | Promise<boolean>
+  /** Another clipboard write beside `copy`: it gets the same checkmark and
+   *  refusal notice and leaves the box open. Copy on select runs `copy` only. */
+  copies?: boolean
 }
 
 /**
@@ -409,6 +419,36 @@ interface SelectionToolbarProps {
    * action rows only -- a `composer` host keeps its floating box.
    */
   dock?: boolean
+  /**
+   * The host can anchor text selected inside a code block. Pierre draws a code
+   * block into a shadow root, where a drag reaches the document as a collapsed
+   * selection that a host's anchor resolver rejects (a remote artifact comment
+   * would post pinned at offset 0), so a host keeps ignoring such a selection
+   * until it opts in.
+   */
+  codeSelection?: boolean
+  /**
+   * Copy on select: when a MOUSE drag opens the row, run its own Copy action
+   * at once, so the selection is on the clipboard without a second click (the
+   * checkmark and a refused write show exactly as they do for a click). The
+   * row still opens, so the other actions stay one click away. Keyboard and
+   * touch selections are left alone: a Shift+Arrow walk would copy every
+   * intermediate step, and the touch platform has its own Copy callout. A row
+   * with no `copy` action copies nothing.
+   */
+  copyOnSelect?: boolean
+  /**
+   * Items installed apps add (`contributes.selectionActions`), drawn in their own
+   * row under `actions`, so the host's row never grows. Plain rows only.
+   */
+  appActions?: SelectionAction[]
+  /**
+   * Rank of the toolbar's Escape layer (#25202). Default: just under the chat
+   * composer. A host that is itself a full-screen dialog passes a rank just
+   * under `ESCAPE_PRIORITY.dialog`, and its own layer passes while the box is
+   * open, so the box closes ahead of anything left open under the dialog.
+   */
+  escapePriority?: number
 }
 
 /** Gap between the docked row and whatever it sits on (composer or screen edge). */
@@ -447,7 +487,7 @@ function safeAreaBottomPx(): number {
 
 /** Generic floating toolbar that appears when user selects text within a container.
  *  Extensible — pass any actions (quote, copy, etc.) via the `actions` prop. */
-export default function SelectionToolbar({ containerRef, actions, externalSelection, composer, suspended: suspendedProp = false, externalOnly = false, dock: dockProp = false }: SelectionToolbarProps) {
+export default function SelectionToolbar({ containerRef, actions, externalSelection, composer, suspended: suspendedProp = false, externalOnly = false, dock: dockProp = false, codeSelection = false, copyOnSelect = false, appActions, escapePriority = ESCAPE_PRIORITY.composer - 1 }: SelectionToolbarProps) {
   // Behind a remote Crew the toolbar is hidden with its Crew (components/overlayRoot)
   // and suspends like a hidden tab, so a key aimed at the Crew in front cannot
   // reach it. The draft survives and returns with the Crew.
@@ -464,6 +504,18 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
   suspendedRef.current = suspended
   const externalOnlyRef = useRef(externalOnly)
   externalOnlyRef.current = externalOnly
+  // Bumped each time `externalSelection` opens the box. A press inside the
+  // container defers its dismissal a tick; when that same press is what made
+  // the host hand over a selection (a code block's gutter button), the open
+  // can land BEFORE the deferred close — a touch tap fires mousedown, mouseup
+  // and click together — and the close must not undo it.
+  const externalOpenSeqRef = useRef(0)
+  const codeSelectionRef = useRef(codeSelection)
+  codeSelectionRef.current = codeSelection
+  const copyOnSelectRef = useRef(copyOnSelect)
+  copyOnSelectRef.current = copyOnSelect
+  // Runs the row's Copy action; set below once `handleAction` exists.
+  const autoCopyRef = useRef<() => void>(() => {})
   // The composer's draft text lives HERE, not in `ComposerBox`, so it survives
   // a suspension (the box unmounts while its tab is hidden) and comes back
   // with the tab. Reset on submit and on every close.
@@ -507,6 +559,9 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
   // double-click word selection carries its trailing space, and "copy" that
   // drops it is a copy the user has to repair.
   const rawSelectedTextRef = useRef('')
+  // What app items are handed: only the one range inside this container, so a
+  // Firefox ctrl+drag that also selects text elsewhere never reaches an app.
+  const appTextRef = useRef('')
   const toolbarRef = useRef<HTMLDivElement>(null)
   const sourceRef = useRef<'dom' | 'external' | null>(null)
 
@@ -520,6 +575,7 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
   // visibility effect never call a stale closure.
   const composerRef = useRef(composer)
   useEffect(() => { composerRef.current = composer }, [composer])
+  const hasAppRow = !!appActions && appActions.length > 0
   // `onClose` fires exactly once per open. Starts "closed" so the mount-time
   // run of the visibility effect below does not fire it for a composer that
   // was never open. A submit sets it before hiding, so the host is told about
@@ -528,6 +584,8 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
   // The selection as text offsets in the container, saved BEFORE `onOpen` so
   // Escape can put it back (see `rangeFromTextOffset`).
   const savedSelectionRef = useRef<{ start: number; length: number } | null>(null)
+  // The live range of a selection inside a code block, which has no text offset to rebuild it from.
+  const codeRangeRef = useRef<Range | null>(null)
   // Bumped when the input auto-grows, so the clamp/flip below re-measures and
   // a box that grew past the bottom edge flips above the selection.
   const [composerGrowTick, setComposerGrowTick] = useState(0)
@@ -538,6 +596,8 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
   // still under its drag handles (focus collapses them and summons the
   // keyboard). Those open the box unfocused; Enter, or a tap, moves in.
   const [composerAutoFocus, setComposerAutoFocus] = useState(true)
+  // Bumped on every open of the composer over a passage: the dictation key.
+  const [composerOpenSeq, setComposerOpenSeq] = useState(0)
   // The composer's textarea, for the Enter-to-focus path above.
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
   // Whether the input holds unsaved text. A click-away with a draft keeps the
@@ -592,7 +652,13 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     // stays where it is until the draft is submitted or discarded.
     if (visibleRef.current && composerRef.current && composerDraftRef.current) return
     const sel = window.getSelection()
-    if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+    const container = containerRef.current
+    // Text selected inside a code block's shadow root is reported collapsed (both
+    // ends move to the host's parent) while `toString()` still holds it; the
+    // composed range is where it really is. Only a host that opts in takes it, and
+    // only that odd shape pays for the lookup.
+    const inCode = codeSelectionRef.current && sel && container && sel.isCollapsed && sel.toString().trim() ? shadowSelectionRange(sel, container) : null
+    if (!sel || (sel.isCollapsed && !inCode) || !sel.toString().trim()) {
       // Only dismiss if toolbar was shown by DOM selection (not external/editor).
       // An OPEN composer is the exception: its selection is collapsed by design
       // (focus, or the host's <mark> wrapping), so an empty selection is not a
@@ -601,7 +667,6 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
       return
     }
 
-    const container = containerRef.current
     if (!container) { setVisible(false); return }
 
     // Ensure selection is within our container. Containment cannot be judged by
@@ -612,9 +677,17 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     // returns it clamped to the container: an accepted overhang's boundary point
     // would otherwise pull the next block's line box into the rect and park the
     // toolbar one line below the selection on the touch/keyboard paths.
-    const range = sel.getRangeAt(0)
-    const measureRange = containedSelectionRange(range, container)
+    // A code block's own range needs no such test: it is inside the container because
+    // its host is (`shadowSelectionRange` looked only under the container).
+    const measureRange = inCode ?? containedSelectionRange(sel.getRangeAt(0), container)
     if (!measureRange) {
+      setVisible(false)
+      return
+    }
+    // Host-only content (the owner's revealed credential) never feeds Quote,
+    // Ask or an app's selection action: a selection touching it gets no
+    // toolbar. The owner's own Copy button and the browser's copy still work.
+    if (selectionTouchesHostOnly(sel, container)) {
       setVisible(false)
       return
     }
@@ -635,6 +708,10 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     // (above), but a copy that silently drops the other ranges of a Firefox
     // ctrl+drag selection is a copy the user has to redo.
     rawSelectedTextRef.current = sel.toString()
+    // App items get the characters the user selected in range 0, as shown: no
+    // link-card URL substitution, which would hand over address parts the user
+    // never selected.
+    appTextRef.current = measureRange.toString().trim()
 
     const rect = measureRange.getBoundingClientRect()
     selectionRectRef.current = rect
@@ -672,6 +749,17 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
       } catch {
         savedSelectionRef.current = null
       }
+      // Code selections have no stable text offset in the container: a plain
+      // fallback is replaced during highlighting, and a shadow range is outside
+      // the light-DOM text. Their shared passage position keys the draft while
+      // the live range follows scroll; zero length prevents Escape rebuilding a
+      // selection over unrelated light-DOM text.
+      const inPlainCode = !inCode && codeSelectionRef.current && plainCodeFenceAtRangeStart(measureRange) != null
+      const codePosition = inCode || inPlainCode ? codePassagePosition(container, measureRange) : null
+      codeRangeRef.current = inCode ?? (inPlainCode ? measureRange : null)
+      if (inCode || inPlainCode) {
+        savedSelectionRef.current = { start: codePosition == null ? -1 : -codePosition, length: 0 }
+      }
       // A re-open over an already-open composer (the user re-selected) is a
       // fresh open for the host too: it resolves the new anchor and re-paints.
       composerClosedRef.current = false
@@ -679,10 +767,13 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
       // A notice from an earlier copy or post attempt does not belong to this selection.
       setCopyFailed(false)
       setSubmitFailed(false)
+      setComposerOpenSeq(n => n + 1)
       activeComposer.onOpen?.(text)
       restoreDraft(text)
     }
     setVisible(true)
+    // Tells the mouseup path a selection was actually taken (copy on select).
+    return true
   }, [containerRef, restoreDraft])
 
   // After the toolbar mounts/repositions, measure it and clamp its position so
@@ -761,7 +852,9 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     // `suspended` likewise: a hidden tab does not render the box, so a resize
     // while hidden leaves `pos` untouched, and resuming must re-clamp against
     // the viewport it comes back to rather than the one it left.
-  }, [visible, pos, composerGrowTick, composer, copyFailed, submitFailed, suspended, containerRef, dock])
+    // `hasAppRow` likewise: the app row can appear while the toolbar is open
+    // (the app list read lands), and a docked toolbar must move up for it.
+  }, [visible, pos, composerGrowTick, composer, copyFailed, submitFailed, suspended, containerRef, dock, hasAppRow])
 
   // A docked row hangs off the composer, not the selection, so it re-measures
   // when the viewport changes under it (rotation, the address bar collapsing).
@@ -793,32 +886,53 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
       pending.add(id)
     }
 
+    // The document selection as the last press began. Copy on select copies
+    // only when the press itself changed it: a click on a control that keeps
+    // the selection (a `preventDefault` mousedown, such as a Copy button)
+    // leaves it as it was and must not overwrite the clipboard with it again.
+    type SelectionSnapshot = { anchor: Node | null; anchorOffset: number; focus: Node | null; focusOffset: number }
+    const readSelection = (): SelectionSnapshot | null => {
+      const sel = window.getSelection()
+      if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null
+      return { anchor: sel.anchorNode, anchorOffset: sel.anchorOffset, focus: sel.focusNode, focusOffset: sel.focusOffset }
+    }
+    let selectionAtPress: SelectionSnapshot | null = null
+    const selectionChangedSincePress = () => {
+      const now = readSelection()
+      const before = selectionAtPress
+      if (!now || !before) return !!now
+      return now.anchor !== before.anchor || now.anchorOffset !== before.anchorOffset
+        || now.focus !== before.focus || now.focusOffset !== before.focusOffset
+    }
+
     const onMouseUp = (e: MouseEvent) => {
       if (suspendedRef.current) return
       if (toolbarRef.current && toolbarRef.current.contains(e.target as Node)) return
       triggeredByMouseRef.current = true
       lastMouseRef.current = { x: e.clientX, y: e.clientY }
-      // Small delay to let selection finalize
-      defer(checkSelection, 50)
+      // Only a primary-button release can copy. A right-click on macOS selects
+      // the word under the pointer before the context menu opens, and that
+      // must not replace the clipboard.
+      const primary = e.button === 0
+      // Small delay to let selection finalize. Only a selection the check took
+      // is copied: a collapsed click, a whitespace-only drag, one outside the
+      // container, or one under a typed draft returns without it. So is one
+      // this press left untouched (see `selectionAtPress`).
+      defer(() => {
+        if (checkSelection() && primary && copyOnSelectRef.current && selectionChangedSincePress()) autoCopyRef.current()
+      }, 50)
     }
 
     const onKeyUp = (e: KeyboardEvent) => {
-      // A hidden tab's toolbar owns no key: its composer may still be `visible`
-      // (a draft kept it open across the switch), and reacting to a global
-      // Escape from here would pop its discard prompt over the tab in front.
+      // A hidden tab's toolbar owns no key: its selection check must not run
+      // against the tab in front.
       if (suspendedRef.current) return
       // Keys typed INTO the composer are not selection gestures: a shifted
       // letter or Shift+Enter would otherwise re-run the check against the
-      // now-collapsed document selection and close the box mid-sentence. The
-      // composer owns Escape on its own root (see `ComposerBox`).
+      // now-collapsed document selection and close the box mid-sentence.
       if (toolbarRef.current && toolbarRef.current.contains(e.target as Node)) return
-      if (e.key === 'Escape') {
-        // With the composer open but focus elsewhere (a click-away that kept a
-        // draft), Escape takes the composer's own path: the discard prompt over
-        // a draft, the selection handed back — not a silent close.
-        if (composerRef.current && visibleRef.current) { void composerEscapeRef.current() } else setVisible(false)
-        return
-      }
+      // Escape is answered on keydown, through the Escape stack (see below).
+      if (e.key === 'Escape') return
       // Check selection on Shift+Arrow keys (keyboard selection)
       if (e.shiftKey) {
         triggeredByMouseRef.current = false
@@ -827,6 +941,7 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     }
 
     const onMouseDown = (e: MouseEvent) => {
+      selectionAtPress = readSelection()
       if (suspendedRef.current) return
       // Don't dismiss if clicking inside the toolbar
       if (toolbarRef.current && toolbarRef.current.contains(e.target as Node)) return
@@ -836,7 +951,11 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
       // Clicking inside the container clears the selection (cursor reposition) —
       // dismiss after a tick so the new (empty) selection state is readable.
       if (containerRef.current && containerRef.current.contains(e.target as Node)) {
-        defer(() => { if (!window.getSelection()?.toString().trim()) setVisible(false) }, 0)
+        const seq = externalOpenSeqRef.current
+        defer(() => {
+          if (externalOpenSeqRef.current !== seq) return
+          if (!window.getSelection()?.toString().trim()) setVisible(false)
+        }, 0)
         return
       }
       setVisible(false)
@@ -855,8 +974,9 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
       if (isEditableTarget(e)) return
       const target = e.target as HTMLElement | null
       // A control the user Tabbed to (Submit All, a tree row, a link in the
-      // preview) keeps its own Enter: only a bare document target is ours.
-      if (target && target.closest('button, a, summary, [role="button"], [role="link"], [role="treeitem"], [role="menuitem"], [role="tab"], [tabindex]')) return
+      // preview) keeps its own Enter: only a bare document target, or the
+      // document container itself, is ours.
+      if (target && target !== containerRef.current && target.closest('button, a, summary, [role="button"], [role="link"], [role="treeitem"], [role="menuitem"], [role="tab"], [tabindex]')) return
       if (suspendedRef.current) return
       e.preventDefault()
       input.focus()
@@ -912,8 +1032,8 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     // linter without changing the listener lifecycle.
   }, [checkSelection, containerRef])
 
-  const flashCopied = useCallback(() => {
-    setCopiedId('copy')
+  const flashCopied = useCallback((id: string) => {
+    setCopiedId(id)
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     copyTimerRef.current = setTimeout(() => {
       copyTimerRef.current = null
@@ -921,12 +1041,21 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     }, 1500)
   }, [])
 
+  /** An app item: handed only the contained single-range text (`appTextRef`). */
+  const handleAppAction = useCallback((action: SelectionAction) => {
+    const text = appTextRef.current
+    if (!text) return
+    action.onClick(text, selectionRectRef.current || new DOMRect(0, 0, 0, 0))
+    setVisible(false)
+    window.getSelection()?.removeAllRanges()
+  }, [])
+
   const handleAction = useCallback((action: SelectionAction) => {
     const text = selectedTextRef.current
     if (!text) return
     const rect = selectionRectRef.current || new DOMRect(0, 0, 0, 0)
     const outcome = action.onClick(text, rect)
-    if (action.id === 'copy') {
+    if (action.id === 'copy' || action.copies) {
       setCopyFailed(false)
       // A copy action that reports its result gets a truthful checkmark: shown
       // only when the clipboard took the text, and a refusal is surfaced (the
@@ -937,13 +1066,13 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
         // (which never rejects), so a rejection here is a failed action, not a
         // crash.
         void (outcome as Promise<boolean>).then(
-          ok => { if (ok) flashCopied(); else setCopyFailed(true) },
+          ok => { if (ok) flashCopied(action.id); else setCopyFailed(true) },
           () => setCopyFailed(true),
         )
       } else {
         // A void copy action gives no result to wait for. Every in-repo copy
         // action now returns the promise; this is the contract's floor.
-        flashCopied()
+        flashCopied(action.id)
       }
     } else {
       // In composer mode the host's remaining actions are secondary; the box
@@ -953,6 +1082,13 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
       window.getSelection()?.removeAllRanges()
     }
   }, [flashCopied])
+
+  useEffect(() => {
+    autoCopyRef.current = () => {
+      const copy = actions.find(a => a.id === 'copy')
+      if (copy) handleAction(copy)
+    }
+  }, [actions, handleAction])
 
   // Cancel a pending "copied!" reset timer on unmount so it can never fire
   // after the component (or a test's jsdom environment) is torn down.
@@ -1000,6 +1136,8 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     if (visibleRef.current && composerRef.current && composerDraftRef.current) return
     selectedTextRef.current = externalSelection.text
     rawSelectedTextRef.current = externalSelection.text
+    // No DOM range to check against the container: app items get nothing.
+    appTextRef.current = ''
     // The point handed over is the selection's BOTTOM-left; its height is not
     // known, so the composer's above-the-selection placement (which measures
     // from the rect's top) would end exactly over the annotated line. With no
@@ -1007,6 +1145,7 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     selectionRectRef.current = composerRef.current ? null : new DOMRect(externalSelection.x, externalSelection.y, 0, 0)
     setPos({ x: externalSelection.x, y: externalSelection.y + 8 })
     sourceRef.current = 'external'
+    externalOpenSeqRef.current += 1
     const activeComposer = composerRef.current
     if (activeComposer) {
       // The selection lives in another document (or an editor), so there is no
@@ -1014,10 +1153,12 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
       // one (and the scroll-follow from moving the box), while the host's
       // `start` keys the draft slot exactly as a container offset would.
       savedSelectionRef.current = { start: externalSelection.start ?? -1, length: 0 }
+      codeRangeRef.current = null
       composerClosedRef.current = false
       setComposerAutoFocus(!isTouchDevice())
       setCopyFailed(false)
       setSubmitFailed(false)
+      setComposerOpenSeq(n => n + 1)
       activeComposer.onOpen?.(externalSelection.text)
       restoreDraft(externalSelection.text)
     }
@@ -1150,6 +1291,35 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
 
   useEffect(() => { composerEscapeRef.current = handleComposerEscape }, [handleComposerEscape])
 
+  // An Escape from outside the box closes it, through the Escape stack (issue
+  // #25202). It used to be read on document keyup, after every keydown
+  // handler had run, so a press a dialog, menu or panel had already answered
+  // closed the toolbar too. Now it is answered once, on keydown, after the
+  // key handlers on the press's way (a field's own Escape), and only when
+  // none of them claimed it. It ranks just under the chat composer's layer:
+  // a press the composer owns (cancelling an optimize) is the composer's, and
+  // every flyout, sheet, menu and dialog answers first; the docked panel that
+  // holds the toolbar answers after it.
+  //
+  // With the composer open but focus elsewhere (a click-away that kept a
+  // draft), Escape takes the composer's own path: the discard prompt over a
+  // draft, the selection handed back, never a silent close. A hidden tab's
+  // toolbar holds no layer: its composer may still be `visible` (a draft kept
+  // it open across the switch), and its discard prompt would pop over the
+  // tab in front. Left alone: a press inside the composer (`ComposerBox` owns
+  // it) and one the IME owns. A press from a dialog in front (the discard
+  // prompt included) passes, so that dialog's own layer, or its own handler
+  // off the stack, answers it.
+  useEscapeLayerAfterHandlers(visible && !suspended, e => {
+    if (e.isComposing) return 'yield'
+    if (toolbarRef.current?.contains(e.target as Node)) return composerRef.current ? 'yield' : 'pass'
+    if (escapeFromAnotherDialog(e, containerRef.current?.closest('[role="dialog"]') ?? null)) return 'pass'
+    return 'act'
+  }, () => {
+    if (composerRef.current) void composerEscapeRef.current()
+    else setVisible(false)
+  }, { priority: escapePriority })
+
   // Cmd/Ctrl+C in an EMPTY input copies the document selection the box is
   // annotating. Focus stole that selection from the browser, so without this
   // the reflex "select, copy" would copy an empty textarea — the one regression
@@ -1161,7 +1331,7 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     if (!text.trim()) return false
     setCopyFailed(false)
     const ok = await copyToClipboard(text)
-    if (ok) flashCopied(); else setCopyFailed(true)
+    if (ok) flashCopied('copy'); else setCopyFailed(true)
     return ok
   }, [flashCopied])
 
@@ -1192,7 +1362,7 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
         const saved = savedSelectionRef.current
         const container = containerRef.current
         if (!saved || !container) return
-        const range = rangeFromTextOffset(container, saved.start, saved.length)
+        const range = codeRangeRef.current ?? rangeFromTextOffset(container, saved.start, saved.length)
         if (!range) return
         const rect = range.getBoundingClientRect()
         if (rect.width === 0 && rect.height === 0) return
@@ -1245,6 +1415,7 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
               submitting={submitting}
               submitFailed={submitFailed}
               onDismissSubmitFailed={dismissSubmitFailed}
+              voiceTarget={composerOpenSeq}
             />
           ) : (
           <div
@@ -1271,6 +1442,29 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
                 {action.hint && <span id={`${hintIdBase}-${action.id}`} className="sr-only">{action.hint}</span>}
               </Fragment>
             ))}
+            {hasAppRow && appActions && (
+              <div data-testid="selection-app-row" className="basis-full min-w-0 max-w-full flex flex-wrap items-center gap-0.5 border-t border-border pt-0.5">
+                {appActions.map(action => (
+                  <Fragment key={action.id}>
+                  <button
+                    // An app title can be long: the button never outgrows the row,
+                    // and the label truncates inside it (the full name stays in
+                    // aria-label and the tooltip).
+                    className={`flex min-w-0 max-w-full items-center gap-1.5 rounded-md font-medium text-text hover:text-accent hover:bg-bg-hover transition-colors cursor-pointer whitespace-nowrap ${dock ? 'px-3.5 min-h-10 text-[13px]' : 'px-2.5 py-1.5 text-[12px]'}`}
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={() => handleAppAction(action)}
+                    aria-label={action.label}
+                    aria-describedby={action.hint ? `${hintIdBase}-${action.id}` : undefined}
+                    title={action.hint ?? action.label}
+                  >
+                    <span className="shrink-0">{action.icon}</span>
+                    <span className="min-w-0 truncate">{action.label}</span>
+                  </button>
+                  {action.hint && <span id={`${hintIdBase}-${action.id}`} className="sr-only">{action.hint}</span>}
+                  </Fragment>
+                ))}
+              </div>
+            )}
             {/* No hand-off: this row floats over a chat whose composer may hold
                 an unsent draft; the hand-off navigates and would discard it. A
                 refused clipboard write is recoverable in place anyway. */}
@@ -1320,7 +1514,9 @@ const COMPOSER_MAX_INPUT_H = 160
  * its placeholder naming the way in (Enter), and the toolbar's document-level
  * Enter handler moves focus here.
  */
-function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase, onAction, onSubmit, onEscape, onCopyShortcut, onGrow, text, onTextChange, copyFailed, onDismissCopyFailed, submitting, submitFailed, onDismissSubmitFailed }: {
+/** The comment box itself, exported so a box drawn on an image opens the same
+ *  composer a text selection does rather than a look-alike that drifts from it. */
+export function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase, onAction, onSubmit, onEscape, onCopyShortcut, onGrow, text, onTextChange, copyFailed, onDismissCopyFailed, submitting, submitFailed, onDismissSubmitFailed, inputLabel, voiceTarget }: {
   inputRef: React.RefObject<HTMLTextAreaElement>
   autoFocus: boolean
   actions: SelectionAction[]
@@ -1343,6 +1539,12 @@ function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase, onAct
   /** The host refused the last submit: the text is still here, say so. */
   submitFailed: boolean
   onDismissSubmitFailed: () => void
+  /** The input's accessible name. Defaults to the text-selection wording; a
+   *  caller commenting on something other than selected text names its own. */
+  inputLabel?: string
+  /** What the comment is about (a passage open, an image box). A new value
+   *  starts a fresh dictation session and drops one still in flight. */
+  voiceTarget?: string | number
 }) {
   const ime = useImeGuard()
   const stacked = useStackedComposer()
@@ -1377,6 +1579,20 @@ function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase, onAct
     onGrow()
   }, [onGrow])
 
+  // Read when a transcript lands, which can be renders after the press.
+  const textRef = useRef(text)
+  textRef.current = text
+  // The input is read-only while the post is in flight, and a transcript that
+  // settles then is dropped too: written, it would land in the draft slot after
+  // the posted text and outlive the post as a draft of an already-stored comment.
+  const submittingRef = useRef(submitting)
+  submittingRef.current = submitting
+  const [voiceError, setVoiceError] = useState<string | null>(null)
+  // A notice about a dictation for another passage does not belong here.
+  const [errorTarget, setErrorTarget] = useState(voiceTarget)
+  if (errorTarget !== voiceTarget) { setErrorTarget(voiceTarget); setVoiceError(null) }
+  // Re-clamp after the notice changes the rendered box height.
+  useLayoutEffect(() => { onGrow() }, [voiceError, onGrow])
   const canSubmit = text.trim().length > 0 && !submitting
   // The button names the state while the host has the post in flight: a
   // spinner alone reads as "could be loading"; "Saving…" says wait, not retry.
@@ -1385,6 +1601,30 @@ function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase, onAct
   // point of action rather than letting the comment appear later unannounced.
   const closeLabel = submitting ? i18nT('components.selectionToolbar.close_saving_continues') : i18nT('components.commentOverlay.close')
   const iconBtn = 'flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-accent hover:bg-bg-hover transition-colors cursor-pointer bg-transparent border-none'
+
+  // The first host action sits beside ✕; any further one gets a row of its own
+  // under the box, so that group keeps two controls (max-two-buttons-per-row).
+  const [groupAction, ...rowActions] = actions
+  const actionButton = (action: SelectionAction) => (
+    <Fragment key={action.id}>
+      <button
+        type="button"
+        className="flex items-center gap-1 h-7 px-2 rounded-md text-[12px] font-medium text-muted hover:text-accent hover:bg-bg-hover transition-colors cursor-pointer bg-transparent border-none whitespace-nowrap"
+        onMouseDown={e => e.preventDefault()}
+        onClick={() => onAction(action)}
+        aria-label={action.label}
+        aria-describedby={action.hint ? `${hintIdBase}-${action.id}` : undefined}
+        title={action.hint ?? action.label}
+      >
+        {copiedId === action.id ? <Check size={14} className="text-ok" /> : action.icon}
+        {/* The verb stays visible: an unlabelled two-squares glyph next to a
+            comment box reads as "copy the comment", and a first-time user
+            avoids it rather than guess. */}
+        {action.label}
+      </button>
+      {action.hint && <span id={`${hintIdBase}-${action.id}`} className="sr-only">{action.hint}</span>}
+    </Fragment>
+  )
 
   const controls = (
     // In a row the controls are as tall as a ONE-line input (1px border, 6px
@@ -1404,31 +1644,25 @@ function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase, onAct
           has the post in flight, so a slow network reads as saving, not as a
           frozen box. */}
         {submitting ? <Loader2 size={13} className="animate-spin" data-testid="composer-submitting" /> : <MessageSquarePlus size={13} />}{submitLabel}</button>
+      {/* Dictation ADDS to the draft; the person still reads it and adds it.
+          Keyed by the passage, so a dictation started for one never lands in
+          the box after it moved to another. */}
+      <CommentVoiceButton
+        key={voiceTarget}
+        disabled={submitting}
+        onError={setVoiceError}
+        onText={t => {
+          if (submittingRef.current) return
+          onTextChange(spliceDictationText(textRef.current, t.trim(), null).value)
+          requestAnimationFrame(() => { const el = inputRef.current; if (el) { autoGrow(el); el.focus() } })
+        }}
+      />
       <div
         role="group"
         aria-label={i18nT('components.selectionToolbar.more_actions')}
         className="flex items-center gap-0.5 shrink-0 pl-1 border-l border-border"
       >
-        {actions.map(action => (
-          <Fragment key={action.id}>
-            <button
-              type="button"
-              className="flex items-center gap-1 h-7 px-2 rounded-md text-[12px] font-medium text-muted hover:text-accent hover:bg-bg-hover transition-colors cursor-pointer bg-transparent border-none whitespace-nowrap"
-              onMouseDown={e => e.preventDefault()}
-              onClick={() => onAction(action)}
-              aria-label={action.label}
-              aria-describedby={action.hint ? `${hintIdBase}-${action.id}` : undefined}
-              title={action.hint ?? action.label}
-            >
-              {copiedId === action.id ? <Check size={14} className="text-ok" /> : action.icon}
-              {/* The verb stays visible: an unlabelled two-squares glyph next to a
-                  comment box reads as "copy the comment", and a first-time user
-                  avoids it rather than guess. */}
-              {action.label}
-            </button>
-            {action.hint && <span id={`${hintIdBase}-${action.id}`} className="sr-only">{action.hint}</span>}
-          </Fragment>
-        ))}
+        {groupAction && actionButton(groupAction)}
         <button
           type="button"
           className={iconBtn}
@@ -1463,7 +1697,7 @@ function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase, onAct
     >
       <textarea
         ref={inputRef}
-        aria-label={i18nT('components.selectionToolbar.comment_input')}
+        aria-label={inputLabel ?? i18nT('components.selectionToolbar.comment_input')}
         placeholder={focused || autoFocus
           ? i18nT('components.commentOverlay.write_a_comment')
           : isTouchDevice() ? i18nT('components.selectionToolbar.tap_to_comment') : i18nT('components.selectionToolbar.press_enter_to_comment')}
@@ -1495,6 +1729,7 @@ function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase, onAct
         className={`bg-bg border border-border rounded-md px-2.5 py-1.5 text-text text-[13px] font-body outline-hidden focus-ring resize-none leading-[20px] overflow-hidden placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis ${stacked ? 'w-full' : 'flex-1 min-w-[140px]'}`}
       />
       {controls}
+      {rowActions.length > 0 && <div className="basis-full w-full flex flex-wrap items-center gap-0.5 pt-1 border-t border-border">{rowActions.map(actionButton)}</div>}
       {/* No hand-off: the comment draft in this box's textarea is unsaved, and
           the agent hand-off navigates to the chat, which would discard it. A
           refused clipboard write is also recoverable in place (select and copy
@@ -1505,6 +1740,17 @@ function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase, onAct
           className="basis-full"
           message={i18nT('components.selectionToolbar.copy_failed')}
           onDismiss={onDismissCopyFailed}
+        />
+      )}
+      {/* No hand-off: the comment draft in this box is unsaved, and the agent
+          hand-off navigates to the chat, which would discard it. Pressing the
+          mic again is the retry. */}
+      {voiceError && (
+        <ErrorNotice
+          variant="inline"
+          className="basis-full"
+          message={voiceError}
+          onDismiss={() => setVoiceError(null)}
         />
       )}
       {/* No hand-off here either: the text the post refused is still in this
@@ -1521,10 +1767,14 @@ function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase, onAct
   )
 }
 
-/** Pre-built actions for common use cases */
+/** Pre-built actions for common use cases. `copy` is what Copy writes, so a
+ *  host can add a rich-text flavour; plain text by default. */
 export function useSelectionActions(
   onQuote?: (text: string, rect: DOMRect) => void,
   onAsk?: (text: string, rect: DOMRect) => void,
+  copy: (text: string) => Promise<boolean> = copyToClipboard,
+  /** Quote's hint, for a host whose composer is not the main chat's. */
+  quoteHint?: string,
 ): SelectionAction[] {
   const actions: SelectionAction[] = []
 
@@ -1533,9 +1783,10 @@ export function useSelectionActions(
       id: 'quote',
       icon: <MessageSquareQuote size={12} />,
       label: i18nT('components.selectionToolbar.quote'),
-      // The pair's hints disambiguate each other: this one names the main
-      // conversation as the destination, Ask's names the Side Chat.
-      hint: i18nT('components.selectionToolbar.quote_hint'),
+      // The pair's hints disambiguate each other: by default this one names
+      // the main conversation as the destination, Ask's names the Side Chat.
+      // A host whose composer is not the main chat's passes its own.
+      hint: quoteHint ?? i18nT('components.selectionToolbar.quote_hint'),
       onClick: onQuote,
     })
   }
@@ -1562,7 +1813,7 @@ export function useSelectionActions(
     label: i18nT('components.selectionToolbar.copy'),
     // Returns the clipboard result so the toolbar's checkmark is truthful
     // (and a refusal is reported rather than flashed as success).
-    onClick: (text) => copyToClipboard(text),
+    onClick: (text) => copy(text),
   })
 
   return actions

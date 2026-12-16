@@ -12,7 +12,9 @@ once.
 
 Never called while rendering anything. The pre-flight spawns processes, so this
 runs from the explicit probe action the operator already triggers — the same
-action that already spawns every configured server.
+action that already spawns every configured server — and, budgeted, after each
+background probe round over the servers that round just started
+(:func:`first_sight`).
 """
 
 from __future__ import annotations
@@ -25,9 +27,10 @@ from typing import Any
 
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.loop_lock import LoopBoundLock
-from kiro_crew.mcp_discovery import PROBE_MAX_CONCURRENCY
+from kiro_crew.mcp_discovery import PROBE_MAX_CONCURRENCY, same_process_lock
 from kiro_crew.mcp_gateway.hashing import hash_command, hash_effective_env, runs_install_code
 from kiro_crew.mcp_gateway.preflight import PreflightResult, preflight
+from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
 from kiro_crew.mcp_gateway.stub import binary_fingerprint
 from kiro_crew.mcp_gateway.verdict_cache import (
     CachedPreflight,
@@ -212,50 +215,51 @@ async def evaluate_new_servers(
     without a second lookup.
 
     *budget* caps how many servers are measured in this pass. ``None`` lifts the
-    cap, which is for an operator who explicitly asked to measure everything and
-    is watching progress — never for a request that renders a page, where an
-    uncapped pass would spawn two processes per configured server while somebody
-    waits. *on_progress* is called with ``(measured, attempted, total)`` after
-    each measurement so that caller can report where it is; it runs on the event
-    loop, so it must not block.
+    cap, only for an operator watching progress, never for a page render (each
+    measurement spawns two processes). *on_progress* gets ``(measured,
+    attempted, total)`` after each measurement; it runs on the event loop, so it
+    must not block.
 
-    ``measured`` and ``attempted`` are separate because they answer different
-    questions and routinely disagree. A server whose pre-flight could not run --
-    a missing credential, an unreachable tunnel, a host where the probe cannot
-    spawn at all -- was attempted and produced no verdict, so it is still
-    unmeasured afterwards. Reporting one number for both is what let a pass that
-    measured nothing close with "Measured 30 servers" beside a table still
-    showing thirty unmeasured rows. ``attempted`` is what a progress bar has to
-    advance on, or it would sit at zero for the whole pass; ``measured`` is what
-    a claim about the outcome has to be built from.
+    ``attempted`` counts a server whose pre-flight could not run (missing
+    credential, unreachable tunnel); ``measured`` counts only verdicts. A
+    progress bar advances on ``attempted``; a claim about the outcome must use
+    ``measured``.
 
-    Nothing is deleted here. One server owns one row, so a row is replaced by its
-    own server's next measurement and by nothing else — there is no inventory to
-    compare against and no size to bound. That matters because the only caller's
-    list comes from ``probe_all``, which carries consent-disabled rows only as
-    unprobed placeholders that :func:`_measurable` drops at the door: any rule
-    that deleted "servers not measured this pass" would discard the valid
-    measurement of every disabled server.
+    Nothing is deleted: a row is replaced only by its own server's next
+    measurement. A "not measured this pass" rule would discard the rows of
+    consent-disabled servers, which :func:`_measurable` drops at the door.
 
-    Every filesystem touch here is offloaded: this runs inside a request handler
-    on the gateway's event loop, and a slow disk would otherwise stall every chat
-    sharing that loop, not just this probe.
+    Filesystem work is offloaded, since this runs on the gateway's event loop.
 
-    One pass runs at a time, and a BUDGETED pass does not queue behind an uncapped
-    one. An uncapped operator pass runs for minutes; the budgeted caller is a
-    request somebody is waiting on, and waiting for the lock would hold its
-    already-computed response for the whole pass. A budgeted call therefore takes
-    the lock only if it is free and otherwise returns what is already stored.
-    Nothing is lost by yielding: the caller's own cap means it was only ever going
-    to measure a couple of servers, "not measured yet" is a state it already
-    renders, and the uncapped pass holding the lock is measuring the same servers
-    anyway.
+    One pass runs at a time. A BUDGETED call never queues behind an uncapped
+    pass (which can run for minutes): it takes the lock only if free and
+    otherwise returns the stored rows.
     """
     if budget is not None and _PASS_LOCK.locked():
         logger.debug("shareability: a pass is already running; serving stored rows")
         return await asyncio.to_thread(_stored_verdicts, _measurable(servers), runtime_dir)
     async with _PASS_LOCK:
         return await _evaluate_pass(_measurable(servers), runtime_dir, budget, on_progress)
+
+
+def first_sight(servers: list[Any]) -> list[Any]:
+    """The *servers* a pass may measure unasked, right after a probe round.
+
+    Only a stdio server that just answered its probe (``status == "ok"``), so the
+    pre-flight's two spawns repeat a start that already worked. That leaves out
+    a disabled server (consent), one that needs sign-in (``needs_auth``, or a
+    remote one, which has no command), and one whose env holds a ``secret://``
+    reference (only the gateway resolves it, so a spawn here would run without
+    its credential). Its budget stays :data:`MAX_EVALUATIONS_PER_PASS`.
+    """
+    return [
+        s
+        for s in servers
+        if getattr(s, "status", "") == "ok"
+        and getattr(s, "command", "")
+        and not getattr(s, "disabled", False)
+        and not secret_reference_keys(getattr(s, "env", None))
+    ]
 
 
 def _measurable(servers: list[Any]) -> list[Any]:
@@ -348,7 +352,11 @@ async def _evaluate_pass(
     sem = asyncio.Semaphore(_PROBE_FAN_OUT)
 
     async def _measure(server: Any) -> tuple[Any, Any]:
-        async with sem:
+        # Names that start the same process are measured one after another, and
+        # never while a probe of one of them runs: a server that allows one copy
+        # refuses the second, and that reads as "could not measure". Taken before
+        # the slot, as ``probe_all`` does, so a waiting name holds no slot.
+        async with same_process_lock(server), sem:
             try:
                 return server, await preflight(server)
             except Exception:

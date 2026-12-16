@@ -1,12 +1,22 @@
-"""Sign the ``kiro-cli`` backend in on the EC2 instance, over SSM.
+"""Sign the Kiro backend in on the EC2 instance, over SSM.
 
 Backend auth can't be baked into user-data (it needs a human to approve in a
 browser and, possibly, to buy a Kiro subscription). We drive it after the box is
-up: run ``kiro-cli login`` on the instance over SSM, scrape the device-code URL
-+ code, and open that URL in the user's *local* browser. KiroCrew stores **no**
-Kiro credentials — they live in kiro-cli's own store on the instance.
+up: run the box's sign-in program on the instance over SSM, scrape the
+device-code URL + code, and open that URL in the user's *local* browser. The
+local machine stores **no** Kiro credentials — they live on the instance, in
+kiro-cli's own store or in Crew's own vault.
 
-Two remote-login shapes:
+Which program that is, the BOX decides, inside every remote script
+(:func:`kiro_crew.cloud.login_vault.route_prelude`): on the KAS bundle route
+(``agent.acp_backend == "kas"`` with ``agent.kas_bundle`` on) kiro-cli is not
+installed and the scripts drive ``kirocrew kas login|whoami|logout`` against
+Crew's vault; on every other route they drive ``kiro-cli login|whoami|logout``
+exactly as they always have. The local Python reads one set of outputs and
+sentinels whichever program produced them.
+
+Two remote-login shapes on the kiro-cli route (the vault route has only the
+first, since its ``login`` verb always prints a device code):
 
 - **Device code.** Per ``docs/reference/kiro-cli/authentication.md`` the device
   flow covers Builder ID, IAM Identity Center, Google and GitHub: kiro-cli
@@ -24,12 +34,15 @@ import logging
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
+import time
 import webbrowser
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
+from kiro_crew.cloud import login_vault as vault
 from kiro_crew.cloud import ssm
 from kiro_crew.cloud.aws import AWSError
 from kiro_crew.cloud.login_target import (
@@ -37,6 +50,8 @@ from kiro_crew.cloud.login_target import (
     identity_matches_target,
     parse_whoami_output,
 )
+from kiro_crew.cloud.ssm_forward_stdout import port_opened
+from kiro_crew.platform_compat import browser_open_with_user_lookup
 
 logger = logging.getLogger(__name__)
 
@@ -68,14 +83,10 @@ _LOGIN_FIFO_PATH = "$KC_LOGIN_DIR/kiro-login.stdin"
 # resolves to a path whose basename is `kiro-cli` (see `_KIRO_BIN_RESOLVE`), so
 # the launched command line contains this fragment whether or not `stdbuf` wraps
 # it and whatever flags follow. It does not match `kiro-cli logout` or `kiro-cli
-# acp`. `test_cloud_signin_recovery.py` asserts the coupling against the real
-# builders, so a rename on either side fails a test rather than silently
+# acp`. `test_cloud_signin_recovery.py` asserts the device-login form against the
+# real builder, so a rename on that side fails a test rather than silently
 # matching nothing on the box.
 _LOGIN_PROCESS_PATTERN = "kiro-cli login"
-# Printed (and the launch skipped) when the pty driver could not be staged in a
-# fresh private directory on the instance -- the caller reports it instead of
-# guessing at a missing device-code prompt.
-_DRIVER_SETUP_FAILED_SENTINEL = "__KIRO_LOGIN_DRIVER_SETUP_FAILED__"
 # Printed by :func:`_cancel_login_command` when the box has no ``pkill``, so the
 # login could not be stopped -- reported as a failed cancel rather than covered
 # up by trusting a PID read from a file.
@@ -90,59 +101,18 @@ _CANCEL_UNCONFIRMED_SENTINEL = "__KIRO_CANCEL_UNCONFIRMED__"
 _DEVICE_LOGIN_CAPTURE_ATTEMPTS = 20
 _DEVICE_LOGIN_CAPTURE_SLEEP = 1
 
-# Runs `kiro-cli login ...` under a pseudo-terminal on the instance and presses
-# Enter on each prefilled prompt (Identity Center asks for the start URL and the
-# region even when both are on the command line). Everything kiro-cli prints is
-# forwarded to stdout -- which the launcher redirects to the login log -- EXCEPT
-# the prompt lines themselves: they echo the start URL, and a URL in the log is
-# what the capture loop and `parse_login_output` read as the verification URL.
-# Plain Python 3 stdlib only; the instance template installs python3. The
-# driver exits with the child's status once the login completes or fails, so
-# the pid file (its pid) keeps meaning "the login is still running".
-_LOGIN_PTY_DRIVER = r"""
-import os, pty, re, select, sys, time
-cmd = sys.argv[1:]
-pid, fd = pty.fork()
-if pid == 0:
-    os.execvp(cmd[0], cmd)
-PROMPT_CARET = "\u203a".encode("utf-8")
-PROMPT_MARKERS = (b"Enter Start URL", b"Enter Region")
-ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\r")
-buf = b""
-answered = 0
-out = os.fdopen(sys.stdout.fileno(), "wb", buffering=0)
-while True:
-    try:
-        r, _, _ = select.select([fd], [], [], 1.0)
-    except InterruptedError:
-        continue
-    if not r:
-        continue
-    try:
-        chunk = os.read(fd, 4096)
-    except OSError:
-        break
-    if not chunk:
-        break
-    if PROMPT_CARET in chunk and answered < len(PROMPT_MARKERS):
-        time.sleep(0.2)
-        os.write(fd, b"\r")
-        answered += 1
-    buf += ANSI.sub(b"", chunk)
-    # Emit whole lines; drop the ones that are the prompt echo.
-    while b"\n" in buf:
-        line, buf = buf.split(b"\n", 1)
-        if line.strip() and not any(m in line for m in PROMPT_MARKERS):
-            out.write(line + b"\n")
-if buf.strip() and not any(m in buf for m in PROMPT_MARKERS):
-    out.write(buf + b"\n")
-_, status = os.waitpid(pid, 0)
-sys.exit(os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8))
-""".strip()
 _CALLBACK_LOGIN_CAPTURE_ATTEMPTS = 20
 _CALLBACK_LOGIN_CAPTURE_SLEEP = 1
 _TOKEN_PRESENT_SENTINEL = "__KIRO_AUTH_TOKEN_PRESENT__"
 _NOAUTH_SENTINEL = "__NOAUTH__"
+# Reported when a vault-route box produced no device-code prompt. There is no
+# kiro-cli callback flow to degrade into on that route, so the remedy names the
+# box's own sign-in verb and its log.
+_VAULT_NO_DEVICE_CODE_ERROR = (
+    "the instance signs in through Kiro Crew's own vault (KAS bundle route) and its "
+    "`kirocrew kas login` produced no device-code prompt; retry, or run "
+    "`kirocrew cloud connect` and `kirocrew kas login` on the instance to see its error."
+)
 
 # Resolve the kiro-cli binary to an absolute path, PATH-independent. Under SSM's
 # `echo <b64> | base64 -d | sudo -u <run_as> -i bash` wrapper (script on stdin,
@@ -155,6 +125,36 @@ _KIRO_BIN_RESOLVE = (
     '/usr/bin/kiro-cli; do [ -x "$c" ] && KIRO="$c" && break; done; '
     '[ -n "$KIRO" ] || KIRO=kiro-cli'
 )
+
+
+_BOX_REFUSAL_SENTINELS = (vault.ROUTE_UNKNOWN_SENTINEL, vault.NO_SIGNIN_PROGRAM_SENTINEL)
+_BOX_REFUSAL_FALLBACK = (
+    "the instance refused before touching either sign-in program (its route could not be "
+    "read, or it has no kiro-cli and is not on the KAS bundle route)."
+)
+
+
+def _box_refused(stdout: str) -> bool:
+    """Did the remote script stop before running either sign-in program?"""
+    return any(s in stdout for s in _BOX_REFUSAL_SENTINELS)
+
+
+def _box_refusal_error(stdout: str) -> str:
+    """The box's own explanation, from the lines after its refusal sentinel.
+
+    The remote script already wrote the plain-language cause and remedy (see
+    :func:`login_vault.require_sign_in_program`); this returns those lines as the
+    prompt's error so the CLI shows the box's words rather than a second guess.
+    """
+    lines = stdout.splitlines()
+    try:
+        start = next(
+            i for i, ln in enumerate(lines) if any(s in ln for s in _BOX_REFUSAL_SENTINELS)
+        )
+    except StopIteration:
+        return _BOX_REFUSAL_FALLBACK
+    text = "\n".join(ln for ln in lines[start + 1 :] if ln.strip())
+    return text or _BOX_REFUSAL_FALLBACK
 
 
 def _login_dir_guard() -> str:
@@ -228,21 +228,26 @@ class LoginPrompt:
     #: failed sign-in that only ``cloud logout`` can clear, never a warning.
     identity_mismatch: bool = False
     port_forward: Optional[subprocess.Popen] = field(default=None, repr=False, compare=False)
+    #: The ``[::1]`` socket held at the callback port while the tunnel runs
+    #: (``ssm.hold_loopback_port``), so ``localhost`` cannot reach a stranger.
+    v6_hold: Optional[socket.socket] = field(default=None, repr=False, compare=False)
 
     @property
     def actionable(self) -> bool:
         return bool(self.url) or self.already_logged_in
 
     def close(self) -> None:
-        """Tear down any temporary callback-port tunnel."""
+        """Tear down any temporary callback-port tunnel and its ``[::1]`` hold."""
         _close_process(self.port_forward)
+        _close_hold(self.v6_hold)
+        self.v6_hold = None
 
 
 def parse_login_output(text: str, *, ignore_url: str = "") -> LoginPrompt:
     """Extract the verification URL + code (or 'already logged in') from output.
 
-    *ignore_url* is the login target's own start URL: a pinned Identity Center
-    login echoes it (prompt prefill), and it must never be mistaken for the
+    *ignore_url* is the login target's own start URL: if the output carries it
+    bare (a kiro-cli prompt echo does), it must never be mistaken for the
     verification URL the user has to open.
     """
     low = text.lower()
@@ -293,6 +298,10 @@ def _auth_probe(instance_id: str, profile: str = "", region: str = "") -> Option
         total_wait=60,
     )
     out = (res.stdout or "").strip()
+    if _box_refused(out):
+        # The box could not decide its route, or has no kiro-cli and no vault
+        # route: nothing was asked, so the state is unknown -- not "signed out".
+        return None
     if _TOKEN_PRESENT_SENTINEL in out:
         return True
     if _NOAUTH_SENTINEL in out:
@@ -332,11 +341,30 @@ def is_logged_in(
     caller that passes no target at all asks the legacy question "is there
     some session".
     """
-    if _auth_probe(instance_id, profile, region) is not True:
-        return False
-    if target is None:
-        return True
-    return remote_identity_state(instance_id, profile, region, target=target) == "match"
+    return signin_state(instance_id, profile, region, target=target) is True
+
+
+def signin_state(
+    instance_id: str,
+    profile: str = "",
+    region: str = "",
+    *,
+    target: Optional[KiroLoginTarget] = None,
+) -> Optional[bool]:
+    """:func:`is_logged_in` without folding "could not tell" into "signed out".
+
+    ``True`` signed in (as *target* when given), ``False`` a POSITIVE answer that
+    it is not (signed out, or a session for another identity), ``None`` when the
+    box could not answer: SSM unreachable, no sentinel, a box that has neither
+    sign-in program (a crew on another harness with no kiro-cli), or an identity
+    that did not read. A caller that SHOWS the answer must keep ``None`` apart,
+    or it tells the owner a crew it never reached is signed out.
+    """
+    probe = _auth_probe(instance_id, profile, region)
+    if probe is not True or target is None:
+        return probe
+    state = remote_identity_state(instance_id, profile, region, target=target)
+    return None if state == "unknown" else state == "match"
 
 
 def remote_identity(
@@ -360,6 +388,8 @@ def remote_identity(
         return None
     out = (res.stdout or "").strip()
     if not res.ok and not out:
+        return None
+    if _box_refused(out):
         return None
     if _NOAUTH_SENTINEL in out:
         return {}
@@ -408,6 +438,11 @@ def logout(instance_id: str, profile: str = "", region: str = "") -> bool:
     # unconditionally, so `res.ok` only tells us the script ran end-to-end, not
     # that the kills landed — hence the status check, not `res.ok`.)
     if res.status != "Success":
+        return False
+    if vault.VAULT_LOGOUT_FAILED_SENTINEL in (res.stdout or ""):
+        # The vault verb exited non-zero: its sign-out did not complete (the slots
+        # may be gone, but the fence a pending login checks was not written), and
+        # the empty-vault probe below would read as a clean sign-out anyway.
         return False
     return _auth_probe(instance_id, profile, region) is False
 
@@ -481,6 +516,11 @@ def start_device_login(
         total_wait=90,
     )
     prompt = parse_login_output(res.stdout or res.stderr or "", ignore_url=resolved.start_url)
+    if _box_refused(res.stdout or ""):
+        # The box refused before touching either program and printed why and the
+        # remedy. Hand that text on as the error -- there is no flow to fall back to.
+        prompt.error = _box_refusal_error(res.stdout or "")
+        return prompt
     if prompt.already_logged_in:
         # kiro-cli ignores a login over a LIVE session and prints "already
         # logged in" whatever that session's identity is. The caller asked for
@@ -494,15 +534,18 @@ def start_device_login(
             prompt.browser_opened = _open_browser(prompt.url)
         return prompt
 
+    if vault.VAULT_ROUTE_SENTINEL in (res.stdout or ""):
+        # The box took the vault branch: its `kirocrew kas login` prompts for
+        # nothing and prints a device code for every target, so no prompt means
+        # the sign-in itself failed to start, and the box has no kiro-cli whose
+        # social callback flow could stand in. Report what the log says.
+        if not prompt.error:
+            prompt.error = _VAULT_NO_DEVICE_CODE_ERROR
+        return prompt
+
     if resolved.is_identity_center:
         # Pinned: stay on this identity. Report, do not degrade.
-        if _DRIVER_SETUP_FAILED_SENTINEL in (res.stdout or ""):
-            prompt.error = (
-                "could not stage the sign-in driver in a private temporary directory on "
-                "the instance (mktemp/write failed); nothing was started. Retry, or check "
-                "the instance's TMPDIR."
-            )
-        elif not prompt.error:
+        if not prompt.error:
             prompt.error = (
                 f"kiro-cli did not produce a device-code prompt for {resolved.describe()}; "
                 "retry, or check the start URL and Identity Center region."
@@ -544,19 +587,54 @@ def resume_login_daemon(
     )
 
 
+SIGNIN_WAIT_ATTEMPTS = 30
+SIGNIN_POLL_SECONDS = 5
+# The wall-clock budget of the default wait. Each remote check takes seconds of its
+# own, so an attempt count alone cannot bound the wait.
+SIGNIN_WAIT_SECONDS = 150
+# Indirection so tests can drive the sign-in wait's clock.
+_now = time.monotonic
+
+
+def signin_wait_limit() -> str:
+    """How long :func:`wait_until_logged_in` waits by default, worded for the user."""
+    return f"about {SIGNIN_WAIT_SECONDS / 60:g} min"
+
+
+def signin_wait_status(remaining: float) -> str:
+    """The waiting line with the time left in the default wait, as ``m:ss``."""
+    mins, secs = divmod(max(0, int(remaining)), 60)
+    return f"Waiting for sign-in approval… about {mins}:{secs:02d} left"
+
+
 def wait_until_logged_in(
     instance_id: str,
     profile: str = "",
     region: str = "",
     *,
-    attempts: int = 30,
+    attempts: int = SIGNIN_WAIT_ATTEMPTS,
     target: Optional[KiroLoginTarget] = None,
+    on_wait: Optional[Callable[[float], None]] = None,
 ) -> bool:
-    """Poll :func:`is_logged_in` (against *target* when given) until true or attempts exhausted."""
-    for _ in range(max(1, attempts)):
+    """Poll :func:`is_logged_in` (against *target* when given) until true or the budget ends.
+
+    The first check always runs; no later one starts after *attempts* checks or
+    :data:`SIGNIN_WAIT_SECONDS` of wall-clock time, whichever comes first. A check
+    already in flight finishes, so the wait can run one remote check past that.
+    *on_wait* is called with the seconds left before each pause.
+    """
+    deadline = _now() + SIGNIN_WAIT_SECONDS
+    for attempt in range(max(1, attempts)):
+        if attempt and _now() >= deadline:
+            return False
         if is_logged_in(instance_id, profile, region, target=target):
             return True
-        ssm._sleep(5)
+        remaining = deadline - _now()
+        if remaining <= 0:
+            return False
+        if on_wait is not None:
+            on_wait(remaining)
+        ssm._sleep(min(SIGNIN_POLL_SECONDS, remaining))
     return False
 
 
@@ -580,8 +658,10 @@ def cancel_device_login(instance_id: str, profile: str = "", region: str = "") -
     cancelled it. Deliberately not :func:`logout` — the box may hold an older,
     valid session that the cancelled attempt was never meant to drop.
 
-    **Blast radius: every ``kiro-cli login`` under the same uid on that instance.**
-    The kill is `pkill -u "$(id -u)" -f "kiro-cli login"` — a command-line match,
+    **Blast radius: every ``kiro-cli login`` and every ``kirocrew kas login`` under
+    the same uid on that instance.**
+    The kill is `pkill -u "$(id -u)" -f "kiro-cli login"` (and the same for the
+    vault sign-in's command line) — a command-line match,
     not a PID this function tracked, because the PID file sits at a predictable
     path and honouring it would let whoever can write there pick what gets killed.
     So an operator who is running their own ``kiro-cli login`` in a terminal on
@@ -664,6 +744,7 @@ set +e
 killed=0
 if command -v pkill >/dev/null 2>&1; then
   pkill -u "$(id -u)" -f "{_LOGIN_PROCESS_PATTERN}" 2>/dev/null || true
+  pkill -u "$(id -u)" -f "{vault.VAULT_LOGIN_PROCESS_PATTERN}" 2>/dev/null || true
   killed=1
 fi
 {_login_dir_guard()}
@@ -678,7 +759,10 @@ fi
 # Re-probe, and report UNCONFIRMED rather than a clean stop.
 if command -v pgrep >/dev/null 2>&1; then
   for _ in 1 2 3 4 5; do
-    pgrep -u "$(id -u)" -f "{_LOGIN_PROCESS_PATTERN}" >/dev/null 2>&1 || exit 0
+    if ! pgrep -u "$(id -u)" -f "{_LOGIN_PROCESS_PATTERN}" >/dev/null 2>&1 \\
+       && ! pgrep -u "$(id -u)" -f "{vault.VAULT_LOGIN_PROCESS_PATTERN}" >/dev/null 2>&1; then
+      exit 0
+    fi
     sleep 1
   done
   echo "{_CANCEL_UNCONFIRMED_SENTINEL}"
@@ -702,7 +786,13 @@ def _login_check_command() -> str:
     return f"""
 set +e
 {_KIRO_BIN_RESOLVE}
-out="$("$KIRO" whoami < /dev/null 2>&1)"
+{vault.route_prelude()}
+{vault.require_sign_in_program()}
+if {vault.is_vault_route_test()}; then
+  out="$({vault.whoami_line(as_json=False)})"
+else
+  out="$("$KIRO" whoami < /dev/null 2>&1)"
+fi
 rc=$?
 echo "$out"
 if [ "$rc" -eq 0 ]; then
@@ -725,7 +815,13 @@ def _whoami_json_command() -> str:
     return f"""
 set +e
 {_KIRO_BIN_RESOLVE}
-out="$("$KIRO" whoami --format json < /dev/null 2>&1)"
+{vault.route_prelude()}
+{vault.require_sign_in_program()}
+if {vault.is_vault_route_test()}; then
+  out="$({vault.whoami_line(as_json=True)})"
+else
+  out="$("$KIRO" whoami --format json < /dev/null 2>&1)"
+fi
 rc=$?
 if [ "$rc" -ne 0 ]; then
   echo "{_NOAUTH_SENTINEL}"
@@ -751,17 +847,38 @@ def _logout_command() -> str:
 
     The log/PID/FIFO hold the previous device-code URL + code, so they are
     removed too — a stale prompt must never be shown as if it were a fresh one.
+
+    On the vault route the box runs :func:`login_vault.logout_lines` instead:
+    stop a polling ``kirocrew kas login``, then ``kirocrew kas logout``. No engine
+    process is killed there -- the gateway's pre-turn identity-change check
+    retires them on the next turn once the vault's fingerprint has changed. That
+    verb's exit status IS meaningful (non-zero = the sign-out's cross-process
+    fence was not written, so a pending dashboard login could still land), so
+    unlike ``kiro-cli logout``'s it is propagated: the script echoes
+    :data:`login_vault.VAULT_LOGOUT_FAILED_SENTINEL` and exits 1, and
+    :func:`logout` reports failure without probing.
     """
     return f"""
 set +e
 {_KIRO_BIN_RESOLVE}
+{vault.route_prelude()}
+{vault.require_sign_in_program()}
 {_login_dir_guard()}
+KC_LOGOUT_RC=0
+if {vault.is_vault_route_test()}; then
+{vault.logout_lines()}
+else
 if command -v pkill >/dev/null 2>&1; then
   pkill -u "$(id -u)" -f "{_LOGIN_PROCESS_PATTERN}" 2>/dev/null || true
   pkill -u "$(id -u)" -f "kiro-cli acp" 2>/dev/null || true
 fi
 "$KIRO" logout < /dev/null 2>&1
+fi
 rm -f "{_LOGIN_LOG_PATH}" "{_LOGIN_PID_PATH}" "{_LOGIN_FIFO_PATH}"
+if [ "$KC_LOGOUT_RC" -ne 0 ]; then
+  echo "{vault.VAULT_LOGOUT_FAILED_SENTINEL}"
+  exit 1
+fi
 exit 0
 """.strip()
 
@@ -770,79 +887,61 @@ def _device_login_command(
     *,
     replace_existing: bool,
     identity_provider: str = "",
-    license_: str = "",
     idp_region: str = "",
 ) -> str:
-    """Build the remote command that starts login and captures its prompt."""
+    """Build the remote command that starts login and captures its prompt.
+
+    The box picks the sign-in program (``$KC_ROUTE``, see
+    :func:`login_vault.route_prelude`): ``kirocrew kas login`` against Crew's vault
+    on the KAS bundle route, ``kiro-cli login --use-device-flow`` everywhere else.
+    Both write the verification URL + code to the same private log, which the
+    shared capture loop below reads.
+    """
     replace = ""
     if replace_existing:
-        # The same constant the cancel uses: a box may be running the social-login
-        # shape (`kiro-cli login`, no device flag), and a replacement that misses it
-        # leaves that poller alive beside the new one.
+        # The same constants the cancel uses: a box may be running the social-login
+        # shape (`kiro-cli login`, no device flag) or a vault sign-in (`kirocrew kas
+        # login`), and a replacement that misses either leaves that poller alive
+        # beside the new one.
         replace = f"""
 if command -v pkill >/dev/null 2>&1; then
   pkill -u "$(id -u)" -f "{_LOGIN_PROCESS_PATTERN}" 2>/dev/null || true
+  pkill -u "$(id -u)" -f "{vault.VAULT_LOGIN_PROCESS_PATTERN}" 2>/dev/null || true
 fi
 """.strip()
-    # Build optional kiro-cli flags for enterprise / IAM Identity Center login.
+    # Build optional kiro-cli flags for an IAM Identity Center login.
     # Each value is shell-quoted: it flows from a CLI argument into a bash
     # script executed on the remote instance via SSM, so an unquoted value
     # carrying `$(...)`, spaces, or quotes would otherwise be interpreted by
-    # the remote shell (remote command injection).
+    # the remote shell (remote command injection). No `--license`: kiro-cli
+    # takes the start URL and region as answers without a terminal only when
+    # it is left out, and the start URL alone makes the sign-in Identity Center.
     extra_flags = ""
     if identity_provider:
         extra_flags += f" --identity-provider {shlex.quote(identity_provider)}"
-    if license_:
-        extra_flags += f" --license {shlex.quote(license_)}"
     if idp_region:
         extra_flags += f" --region {shlex.quote(idp_region)}"
-    if identity_provider or license_ or idp_region:
-        # Identity Center: kiro-cli PROMPTS for the start URL and region even
-        # when the flags supply them (the flags only prefill the answers), and
-        # it reads those prompts from a TTY. With stdin on /dev/null the answers
-        # come back empty and the flow dies before any device code is printed
-        # ("invalid value for field: region - must be a valid host label"). The
-        # driver gives it a pty and presses Enter on each prefilled prompt.
-        # The driver file must not be a predictable path a second local user
-        # could pre-create or symlink: `mktemp -d` makes a fresh 0700 directory
-        # with an unpredictable name, the write goes inside it, and any failure
-        # aborts the launch (a sentinel the caller reports) instead of running
-        # whatever sits at the path. The directory is removed by the driver's
-        # parent shell once the login process has exited.
-        launch = (
-            'nohup sh -c \'python3 "$0" "$@"; rm -rf "$(dirname "$0")"\' "$KC_DRIVER" '
-            f'"$KIRO" login --use-device-flow{extra_flags} >"{_LOGIN_LOG_PATH}" 2>&1 </dev/null &'
-        )
-        launch_block = f"""
-KC_DRIVER_DIR="$(mktemp -d "${{TMPDIR:-/tmp}}/kirocrew-login-pty.XXXXXXXX")" || KC_DRIVER_DIR=""
-if [ -z "$KC_DRIVER_DIR" ] || [ ! -d "$KC_DRIVER_DIR" ]; then
-  echo "{_DRIVER_SETUP_FAILED_SENTINEL}"
-  exit 0
-fi
-KC_DRIVER="$KC_DRIVER_DIR/driver.py"
-if ! cat > "$KC_DRIVER" <<'PYDRIVER'
-{_LOGIN_PTY_DRIVER}
-PYDRIVER
-then
-  rm -rf "$KC_DRIVER_DIR"
-  echo "{_DRIVER_SETUP_FAILED_SENTINEL}"
-  exit 0
-fi
-{launch}
-""".strip()
-    else:
-        # Builder ID prompts for nothing, so the plain background process is
-        # enough and stays exactly as it is.
-        launch_block = f"""
+    # Nothing prompts with stdin on /dev/null, so every target runs as the same
+    # plain background process.
+    launch_block = f"""
 if command -v stdbuf >/dev/null 2>&1; then
   nohup stdbuf -oL -eL "$KIRO" login --use-device-flow{extra_flags} >"{_LOGIN_LOG_PATH}" 2>&1 </dev/null &
 else
   nohup "$KIRO" login --use-device-flow{extra_flags} >"{_LOGIN_LOG_PATH}" 2>&1 </dev/null &
 fi
 """.strip()
+    # The vault route has ONE launch shape for every target too (its verb prompts
+    # for nothing and prints the prompt itself); the kiro-cli block above sits in
+    # the else branch and runs only where kiro-cli owns the sign-in. `$!` after
+    # the `fi` is the job whichever branch started.
+    vault_launch = vault.login_launch(
+        log_path=_LOGIN_LOG_PATH, identity_provider=identity_provider, idp_region=idp_region
+    )
     return f"""
 set +e
 {_KIRO_BIN_RESOLVE}
+{vault.route_prelude()}
+{vault.require_sign_in_program()}
 {_login_dir_guard()}
 {replace}
 rm -f "{_LOGIN_LOG_PATH}" "{_LOGIN_PID_PATH}" "{_LOGIN_FIFO_PATH}"
@@ -851,7 +950,11 @@ rm -f "{_LOGIN_LOG_PATH}" "{_LOGIN_PID_PATH}" "{_LOGIN_FIFO_PATH}"
 # The files live in the private per-user $KC_LOGIN_DIR (0700, owner-checked
 # above); umask 077 makes the files themselves 0600 on top of that.
 umask 077
+if {vault.is_vault_route_test()}; then
+{vault_launch}
+else
 {launch_block}
+fi
 echo $! > "{_LOGIN_PID_PATH}"
 for _ in $(seq 1 {_DEVICE_LOGIN_CAPTURE_ATTEMPTS}); do
   if [ -s "{_LOGIN_LOG_PATH}" ] && grep -Eiq "https://|verification code|user_code=|already .*logged in|already .*signed in" "{_LOGIN_LOG_PATH}"; then
@@ -882,6 +985,13 @@ def _start_callback_login(
         total_wait=90,
     )
     prompt = parse_login_output(res.stdout or res.stderr or "")
+    if _box_refused(res.stdout or ""):
+        prompt.error = _box_refusal_error(res.stdout or "")
+        return prompt
+    if vault.VAULT_NO_CALLBACK_SENTINEL in (res.stdout or ""):
+        # The box signs in through Crew's vault; the callback flow is kiro-cli's.
+        prompt.error = _VAULT_NO_DEVICE_CODE_ERROR
+        return prompt
     if prompt.already_logged_in:
         return prompt
     if not prompt.ports:
@@ -889,30 +999,43 @@ def _start_callback_login(
 
     port = prompt.ports[0]
     proc: Optional[subprocess.Popen] = None
-    # Refuse if the callback port is already taken: otherwise the SSM child
-    # fails to bind, wait_for_local_port succeeds against the FOREIGN listener,
-    # and kiro-cli's social-login callback (carrying the OAuth authorization
-    # code) is routed to that stranger process. Same guard as connect.connect().
-    if not ssm.port_is_free(port):
-        prompt.error = (
-            f"local callback port {port} is already in use — close whatever is "
-            f"using it and retry the sign-in."
-        )
+    hold: Optional[socket.socket] = None
+    in_use = (
+        f"local callback port {port} is already in use — close whatever is "
+        f"using it and retry the sign-in."
+    )
+    # Refuse if the callback port is already taken: the SSM child cannot bind it,
+    # so the forward could never become ready, and kiro-cli's social-login
+    # callback (carrying the OAuth authorization code) must never reach the
+    # stranger listening there. The callback URL says `localhost`, which a
+    # client may send to [::1] first while the tunnel binds 127.0.0.1 only, so
+    # both loopbacks are checked and [::1] is then held for the tunnel's life.
+    if not ssm.port_is_free(port) or not ssm.port_is_free(port, host="::1"):
+        prompt.error = in_use
         return prompt
     try:
-        proc = ssm.open_port_forward(instance_id, port, port, profile, region)
-        # Pass proc so the wait bails if the SSM child dies rather than latching
-        # onto an unrelated listener that later appears on the same port.
-        ready = ssm.wait_for_local_port(port, proc=proc)
-        # Final ownership recheck (same rationale as connect.connect): only one
-        # process can bind the port, so a listener answering while our SSM child
-        # has exited is a foreign process that won the free-check->bind race —
-        # refuse rather than route the OAuth authorization code to it.
+        hold = ssm.hold_loopback_port(port)
+    except OSError:
+        # Someone bound [::1] between the probe and the hold.
+        prompt.error = in_use
+        return prompt
+    try:
+        proc = ssm.open_port_forward(instance_id, port, port, profile, region, capture_stdout=True)
+        # Same rule as connect.connect: ready only once the forward's own plugin
+        # printed that it opened the port AND the port answers, since the plugin
+        # binds after its session handshake. Passing proc also bails the wait if
+        # the SSM child dies.
+        ready = ssm.wait_for_local_port(port, proc=proc, opened=port_opened(proc))
+        # Final recheck (same rationale as connect.connect): only one process can
+        # bind the port, so a listener answering while our SSM child has exited is
+        # a foreign process that won the free-check->bind race — refuse rather
+        # than route the OAuth authorization code to it.
         if ready and proc.poll() is not None:
             ready = False
         if not ready:
             prompt.error = f"SSM callback port-forward did not become ready on local port {port}."
             _close_process(proc)
+            _close_hold(hold)
             return prompt
 
         continued = ssm.run_command(
@@ -935,17 +1058,20 @@ def _start_callback_login(
             # without calling prompt.close(), orphaning the SSM child + loopback
             # port). Reap the tunnel here and leave out.port_forward unset.
             _close_process(proc)
+            _close_hold(hold)
             out.error = out.error or (
                 "Kiro social sign-in did not return a callback URL — retry "
                 "`kirocrew cloud login`."
             )
             return out
         out.port_forward = proc
+        out.v6_hold = hold
         if open_browser and out.url:
             out.browser_opened = _open_browser(out.url)
         return out
     except Exception as exc:
         _close_process(proc)
+        _close_hold(hold)
         prompt.error = f"Could not automate Kiro callback sign-in: {exc}"
         return prompt
 
@@ -955,6 +1081,12 @@ def _callback_login_command() -> str:
     return f"""
 set +e
 {_KIRO_BIN_RESOLVE}
+{vault.route_prelude()}
+{vault.require_sign_in_program()}
+if {vault.is_vault_route_test()}; then
+  echo "{vault.VAULT_NO_CALLBACK_SENTINEL}"
+  exit 1
+fi
 {_login_dir_guard()}
 if command -v pkill >/dev/null 2>&1; then
   pkill -u "$(id -u)" -f "kiro-cli login" 2>/dev/null || true
@@ -1018,7 +1150,6 @@ cat "{_LOGIN_LOG_PATH}" 2>/dev/null || true
 def _resume_login_command(
     *,
     identity_provider: str = "",
-    license_: str = "",
     idp_region: str = "",
 ) -> str:
     """Build a daemon-only login command for fallback use."""
@@ -1028,7 +1159,7 @@ set +e
 if [ -s "{_LOGIN_PID_PATH}" ] && kill -0 "$(cat "{_LOGIN_PID_PATH}")" 2>/dev/null; then
   exit 0
 fi
-{_device_login_command(replace_existing=False, identity_provider=identity_provider, license_=license_, idp_region=idp_region)}
+{_device_login_command(replace_existing=False, identity_provider=identity_provider, idp_region=idp_region)}
 """.strip()
 
 
@@ -1063,7 +1194,7 @@ def _open_browser(url: str) -> bool:
     if not _browser_open_supported():
         return False
     try:
-        return bool(webbrowser.open(url, new=2))
+        return browser_open_with_user_lookup(webbrowser.open, url, new=2)
     except Exception:  # pragma: no cover - headless/no browser
         # Redact any token-like query value before the persisted log ring;
         # the full URL is already printed on the terminal for the user.
@@ -1085,3 +1216,9 @@ def _close_process(proc: Optional[subprocess.Popen]) -> None:
     ``session-manager-plugin`` child alive holding the OAuth callback port.
     """
     ssm.kill_port_forward(proc)
+
+
+def _close_hold(sock: Optional[socket.socket]) -> None:
+    """Release the ``[::1]`` callback-port hold, if one was taken."""
+    if sock is not None:
+        sock.close()

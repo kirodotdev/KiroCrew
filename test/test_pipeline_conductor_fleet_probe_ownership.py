@@ -18,9 +18,7 @@ from pipeline_conductor_fleet_probe_helpers import proc_pid, stat_fields
 
 from conftest import make_dir_link
 
-# --------------------------------------------------------------------------
 # Comparing paths, and who owns a process
-# --------------------------------------------------------------------------
 
 
 def test_norm_path_strips_the_extended_length_prefix(mod):
@@ -34,9 +32,15 @@ def test_under_uses_a_separator_boundary(mod):
     assert mod._under(os.path.normpath("/oss/wt-a-old"), root) is False
 
 
-def test_program_path_takes_the_first_token(mod):
-    assert mod._program_path("/usr/bin/python3 -m pytest") == "/usr/bin/python3"
-    assert mod._program_path("") == ""
+def test_program_path_is_argv_zero_whole(mod):
+    assert mod._program_path(["/usr/bin/python3", "-m", "pytest"]) == "/usr/bin/python3"
+    assert mod._program_path([]) == ""
+
+
+def test_program_path_keeps_a_space_inside_the_program(mod):
+    """``/proc`` separates arguments with NUL, so a space inside argv[0] is part of the path."""
+    program = "/work/My Projects/.venv/bin/python"
+    assert mod._program_path([program, "-m", "pytest"]) == program
 
 
 @pytest.mark.parametrize(
@@ -118,13 +122,16 @@ def test_a_real_tool_is_not_treated_as_a_wrapper(mod, argv, exe_base):
     assert mod._is_shell_command_wrapper(argv, exe_base) is False
 
 
+SYSTEM_PYTHON_RUN = ["/usr/bin/python3", "-m", "pytest"]
+
+
 def test_program_class_never_guesses_fleet(mod, tmp_path):
     wt = tmp_path / "wt"
     (wt / "bin").mkdir(parents=True)
-    assert mod._program_class("/usr/bin/python3 -m pytest", []) == "unknown"
-    assert mod._program_class("", [str(wt)]) == "unknown"
-    assert mod._program_class(f"{wt}/bin/python -m pytest", [str(wt)]) == "fleet"
-    assert mod._program_class("/usr/bin/python3 -m pytest", [str(wt)]) == "unknown"
+    assert mod._program_class(SYSTEM_PYTHON_RUN, []) == "unknown"
+    assert mod._program_class([], [str(wt)]) == "unknown"
+    assert mod._program_class([f"{wt}/bin/python", "-m", "pytest"], [str(wt)]) == "fleet"
+    assert mod._program_class(SYSTEM_PYTHON_RUN, [str(wt)]) == "unknown"
 
 
 def test_program_class_attributes_a_venv_interpreter_elsewhere(mod, tmp_path):
@@ -133,7 +140,98 @@ def test_program_class_attributes_a_venv_interpreter_elsewhere(mod, tmp_path):
     (other / "pyvenv.cfg").write_text("home = /usr\n", encoding="utf-8")
     fleet = tmp_path / "wt"
     fleet.mkdir()
-    assert mod._program_class(f"{other}/bin/python -m pytest", [str(fleet)]) == "foreign"
+    assert mod._program_class([f"{other}/bin/python", "-m", "pytest"], [str(fleet)]) == "foreign"
+
+
+def _venv_python(root):
+    """A venv interpreter under *root*, with the ``pyvenv.cfg`` that attributes it."""
+    (root / ".venv" / "bin").mkdir(parents=True)
+    (root / ".venv" / "pyvenv.cfg").write_text("home = /usr\n", encoding="utf-8")
+    return str(root / ".venv" / "bin" / "python")
+
+
+def test_program_class_owns_a_fleet_interpreter_under_a_folder_holding_a_space(mod, tmp_path):
+    fleet = tmp_path / "My Projects" / "wt-a"
+    assert mod._program_class([_venv_python(fleet), "-m", "pytest"], [str(fleet)]) == "fleet"
+
+
+def test_program_class_attributes_a_foreign_venv_under_a_folder_holding_a_space(mod, tmp_path):
+    fleet = tmp_path / "wt-a"
+    fleet.mkdir()
+    other = _venv_python(tmp_path / "somebody else" / "repo")
+    assert mod._program_class([other, "-m", "pytest"], [str(fleet)]) == "foreign"
+
+
+def test_program_class_does_not_read_a_sibling_holding_a_space_as_the_fleet_root(mod, tmp_path):
+    """``wt-a old`` cut at its space is ``wt-a``, the fleet root itself, and ``fleet`` is
+    the class that stops a session."""
+    fleet = tmp_path / "wt-a"
+    fleet.mkdir()
+    sibling = _venv_python(tmp_path / "wt-a old")
+    assert mod._program_class([sibling, "-m", "pytest"], [str(fleet)]) == "foreign"
+
+
+@pytest.mark.parametrize("probe_cwd", ["inside-fleet", "outside-fleet"])
+@pytest.mark.parametrize(
+    "program",
+    ["python3", "./bin/python", "../bin/python", "./s pace/bin/python"],
+    ids=["bare-name", "dot-relative", "parent-relative", "relative-with-space"],
+)
+def test_a_relative_program_attributes_nothing_wherever_the_probe_runs(
+    mod, tmp_path, monkeypatch, program, probe_cwd
+):
+    """A relative argv[0] is resolved by the scanned process's cwd, which is unreadable here.
+
+    Resolving it against the probe's own cwd instead reads ``fleet`` whenever the
+    conductor runs the probe from inside a worktree, and ``fleet`` stops a session.
+    """
+    fleet = tmp_path / "wt"
+    for sub in ("src", "bin", "s pace/bin"):
+        (fleet / sub).mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(fleet / "src" if probe_cwd == "inside-fleet" else elsewhere)
+    assert mod._program_class([program, "-m", "pytest", "-n", "8"], [str(fleet)]) == "unknown"
+
+
+@pytest.mark.parametrize("probe_cwd", ["inside-fleet", "outside-fleet"])
+def test_an_absolute_program_is_attributed_wherever_the_probe_runs(
+    mod, tmp_path, monkeypatch, probe_cwd
+):
+    fleet = tmp_path / "wt"
+    for sub in ("src", "bin"):
+        (fleet / sub).mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(fleet / "src" if probe_cwd == "inside-fleet" else elsewhere)
+    assert mod._program_class([f"{fleet}/bin/python", "-m", "pytest"], [str(fleet)]) == "fleet"
+
+
+@pytest.mark.parametrize("program", [".venv/bin/python", "./.venv/bin/python"])
+def test_a_relative_venv_program_is_not_read_as_the_probes_own_venv(
+    mod, tmp_path, monkeypatch, program
+):
+    """The venv check would otherwise find the venv of whatever checkout the probe runs in."""
+    checkout = tmp_path / "other-checkout"
+    (checkout / ".venv" / "bin").mkdir(parents=True)
+    (checkout / ".venv" / "pyvenv.cfg").write_text("home = /usr\n", encoding="utf-8")
+    fleet = tmp_path / "wt"
+    fleet.mkdir()
+    monkeypatch.chdir(checkout)
+    assert mod._program_class([program, "-m", "pytest"], [str(fleet)]) == "unknown"
+
+
+def test_owner_class_does_not_resolve_a_bare_program_against_the_probes_cwd(
+    mod, tmp_path, monkeypatch
+):
+    fleet = tmp_path / "wt"
+    (fleet / "src").mkdir(parents=True)
+    entry = tmp_path / "205"
+    entry.mkdir()
+    monkeypatch.chdir(fleet / "src")
+    assert (
+        mod._owner_class(entry, [str(fleet)], ["python3", "-m", "pytest", "-n", "8"]) == "unknown"
+    )
 
 
 def test_owner_class_reads_the_working_directory(mod, tmp_path):
@@ -163,8 +261,15 @@ def test_owner_class_falls_back_to_the_program_when_the_cwd_is_unreadable(mod, t
     (fleet / "bin").mkdir(parents=True)
     entry = tmp_path / "203"
     entry.mkdir()
-    assert mod._owner_class(entry, [str(fleet)], f"{fleet}/bin/python -m pytest") == "fleet"
-    assert mod._owner_class(entry, [str(fleet)], "/usr/bin/python3 -m pytest") == "unknown"
+    assert mod._owner_class(entry, [str(fleet)], [f"{fleet}/bin/python", "-m", "pytest"]) == "fleet"
+    assert mod._owner_class(entry, [str(fleet)], SYSTEM_PYTHON_RUN) == "unknown"
+
+
+def test_owner_class_falls_back_to_a_program_path_holding_a_space(mod, tmp_path):
+    fleet = tmp_path / "My Projects" / "wt-a"
+    entry = tmp_path / "205"
+    entry.mkdir()
+    assert mod._owner_class(entry, [str(fleet)], [_venv_python(fleet), "-m", "pytest"]) == "fleet"
 
 
 def test_a_root_that_cannot_be_resolved_reads_as_unknown_not_as_fleet(mod, tmp_path, monkeypatch):
@@ -186,12 +291,10 @@ def test_a_root_that_cannot_be_resolved_reads_as_unknown_not_as_fleet(mod, tmp_p
 
     monkeypatch.setattr(mod.os.path, "realpath", refuse)
     assert mod._owner_class(entry, [elsewhere]) == "unknown"
-    assert mod._program_class("/usr/bin/python3 -m pytest", [elsewhere]) == "unknown"
+    assert mod._program_class(SYSTEM_PYTHON_RUN, [elsewhere]) == "unknown"
 
 
-# --------------------------------------------------------------------------
 # Process age, bound to one incarnation of a pid
-# --------------------------------------------------------------------------
 
 
 def test_starttime_survives_a_comm_containing_parentheses(mod, tmp_path):

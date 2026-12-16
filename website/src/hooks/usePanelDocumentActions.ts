@@ -4,13 +4,14 @@ import type { QueryClient } from '@tanstack/react-query'
 import { api, type MemberRosterRow } from '../api/client'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 import { noteStaleOwnerResponse } from '../api/staleOwnerSignal'
-import { clearInlineDraft, getInlineDraft, type usePanelTabs } from './usePanelTabs'
+import { clearInlineDraft, fileTabId, getInlineDraft, type usePanelTabs } from './usePanelTabs'
 import { i18nT } from '../i18n/t'
 import type { Artifact } from '../types'
-import { fetchFileRead, fileReadQueryKey, FILE_READ_STALE_MS, isPartialRead } from '../utils/fileReadQuery'
+import { fetchFileRead, fileReadFailureMessage, fileReadQueryKey, FILE_READ_STALE_MS, partialReadCause } from '../utils/fileReadQuery'
 import { announceDashboardPreviewOpened, dashboardPreviewRef, dashboardPreviewTargetFromRef } from '../utils/dashboardPreview'
 import { errMessage } from '../utils/thunkError'
 import { optsForReplace } from '../pages/chat/replaceGuard'
+import { apiTransport } from '../api/apiTransport'
 
 type MutableRef<T> = { current: T }
 
@@ -25,9 +26,31 @@ export interface PanelDocumentActionsOptions {
    *  point, so the host's notice may hand off to the agent. */
   showActionError: (message: string, title?: string) => void
   /** Runs after a tab was opened and focused. ChatPage uses it to reveal the
-   *  right dock and dismiss the find pane, which shares that dock; a host whose
-   *  panel is permanent passes nothing. Never called on a failed open. */
-  onOpened?: () => void
+   *  side panel and end the history search; a host whose
+   *  panel is permanent passes nothing. Never called on a failed open. A file
+   *  open that named its chat (`opts.slot`, a split pane) passes that chat, so
+   *  ChatPage can show the pane's chat in the panel. It passes nothing when the
+   *  slot came from `slotRef`, or when `slotRef` moved during the read: the
+   *  user went to another chat, and the open must not pull them back. */
+  onOpened?: (slot?: string | null) => void
+}
+
+/** Write a file's new content. `slot` names the chat, so the gateway refuses a
+ *  write for one that runs remotely. Shared with the file pop-out window. */
+export async function writeFile(filePath: string, content: string, slot: string | null | undefined): Promise<void> {
+  const res = await apiTransport.request('/api/file-write' + (slot ? '?slot=' + encodeURIComponent(slot) : ''), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: filePath, content }),
+  })
+  if (!res.ok) {
+    // An owner-gated direct fetch: a session minted before the owner was
+    // configured is denied `401 stale_session_reauth`, which `j` would turn
+    // into the re-auth prompt. Raise it here too, then fail the save as usual
+    // so the editor keeps its unsaved buffer.
+    if (res.status === 401) noteStaleOwnerResponse(res.status, await res.text().catch(() => ''))
+    throw new Error(`Save failed: ${res.status}`)
+  }
 }
 
 /**
@@ -48,7 +71,7 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
   // placeholder tab; any other failure is REPORTED rather than shown as the
   // file's text. Bypassed entirely when the IntelliJ plugin handles file opens
   // — the user wanted IDE-native, not in-dashboard.
-  const openFile = useCallback(async (filePath: string, opts?: { replaceId?: string; line?: number; endLine?: number; diffMode?: boolean; canReplace?: () => boolean; slot?: string | null }) => {
+  const openFile = useCallback(async (filePath: string, opts?: { replaceId?: string; line?: number; endLine?: number; diffMode?: boolean; canReplace?: () => boolean; slot?: string | null; hold?: boolean }) => {
     try { window.dispatchEvent(new CustomEvent('kirocrew-file-open', { detail: { path: filePath } })) } catch { /* the IDE bridge is optional; the dashboard path below still runs */ }
     if ((window as unknown as { __kirocrewPluginHandlesFiles?: boolean }).__kirocrewPluginHandlesFiles) return
     // Capture the slot BEFORE awaiting the read — the same discipline as
@@ -63,6 +86,7 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
     // hosts byte-for-byte unchanged; an explicit `null` is a deliberate
     // "no slot" and is honoured.
     const slot = opts?.slot !== undefined ? opts.slot : (slotRef.current ?? null)
+    const hostSlotAtClick = slotRef.current ?? null
     try {
       const [read] = await Promise.all([
         queryClient.fetchQuery({
@@ -70,18 +94,18 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
           // The shared fetch carries the backend's binary verdict with the text
           // (from the `X-File-Binary` header), so the tab knows whether it has
           // a buffer to edit at all.
-          queryFn: ({ signal }) => fetchFileRead(filePath, signal),
+          queryFn: ({ signal }) => fetchFileRead(filePath, signal, slot),
           staleTime: FILE_READ_STALE_MS,
         }),
         queryClient.prefetchQuery({
           queryKey: ['file-diff', filePath],
-          queryFn: () => api.fileDiff(filePath),
+          queryFn: () => api.fileDiff(filePath, slot),
         }),
       ])
       const { text, ok, status, binary } = read
       if (!ok && status !== 404) {
         // Read failure — nothing in the viewer to lose, so the notice hands off.
-        showActionError(i18nT('pages.chatPage.could_not_read_file_reason', { path: filePath, reason: i18nT('pages.chatPage.http_status', { status }) }))
+        showActionError(fileReadFailureMessage(filePath, read))
         return
       }
       // A 404 is a real answer about the file (it is not on disk), so the
@@ -90,8 +114,9 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
       // read that fills the tab before any panel mounts, so a verdict left
       // behind here would be lost to the panel for good.
       const body = ok ? text : i18nT('pages.chatPage.file_not_found_on_disk_it_may_have_been_moved_or')
-      tabsCtl.openFile(filePath, body, slot, { ...optsForReplace(opts), binary: ok && binary, partial: ok && isPartialRead(read) })
-      onOpened?.()
+      tabsCtl.openFile(filePath, body, slot, { ...optsForReplace(opts), binary: ok && binary, partial: ok && partialReadCause(read), placeholder: !ok })
+      const hostUnmoved = (slotRef.current ?? null) === hostSlotAtClick
+      onOpened?.(opts?.slot !== undefined && hostUnmoved ? slot : undefined)
     } catch (e) {
       // The read itself threw (network, aborted). Reported above the composer
       // rather than as a tab whose "content" is the error sentence.
@@ -113,21 +138,21 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
       const [read] = await Promise.all([
         queryClient.fetchQuery({
           queryKey: fileReadQueryKey(filePath),
-          queryFn: ({ signal }) => fetchFileRead(filePath, signal),
+          queryFn: ({ signal }) => fetchFileRead(filePath, signal, slot),
           staleTime: FILE_READ_STALE_MS,
         }),
         queryClient.prefetchQuery({
           queryKey: ['file-diff', filePath],
-          queryFn: () => api.fileDiff(filePath),
+          queryFn: () => api.fileDiff(filePath, slot),
         }),
       ])
       const { text, ok, status, binary } = read
       if (!ok && status !== 404) {
-        showActionError(i18nT('pages.chatPage.could_not_read_file_reason', { path: filePath, reason: i18nT('pages.chatPage.http_status', { status }) }))
+        showActionError(fileReadFailureMessage(filePath, read))
         return
       }
       const body = ok ? text : i18nT('pages.chatPage.file_not_found_on_disk_it_may_have_been_moved_or')
-      tabsCtl.openWorkingTreeDiff(filePath, body, slot, { binary: ok && binary, partial: ok && isPartialRead(read) })
+      tabsCtl.openWorkingTreeDiff(filePath, body, slot, { binary: ok && binary, partial: ok && partialReadCause(read), placeholder: !ok })
       onOpened?.()
     } catch (e) {
       showActionError(i18nT('pages.chatPage.could_not_read_file_reason', { path: filePath, reason: errMessage(e) || i18nT('pages.chatPage.unknown_error') }))
@@ -181,7 +206,7 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
       api.recordArtifactReference(slug, slot)
         .then(() => {
           // Re-run the involvement scan so the row moves sections live.
-          queryClient.invalidateQueries({ queryKey: ['session-artifact-records', slot] })
+          queryClient.invalidateQueries({ queryKey: ['artifacts', 'session-records', slot] })
         })
         .catch((e) => {
           // An incognito slot answers 403 by design; anything else -- an
@@ -216,26 +241,14 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
     // draft we reconcile must be the one that owned this save, not whatever slot
     // is active when the write resolves.
     const requestSlot = slotRef.current ?? ''
-    const res = await fetch('/api/file-write', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: filePath, content }),
-    })
-    if (!res.ok) {
-      // An owner-gated direct fetch: a session minted before the owner was
-      // configured is denied `401 stale_session_reauth`, which `j` would turn
-      // into the re-auth prompt. Raise it here too, then fail the save as usual
-      // so the editor keeps its unsaved buffer.
-      if (res.status === 401) noteStaleOwnerResponse(res.status, await res.text().catch(() => ''))
-      throw new Error(`Save failed: ${res.status}`)
-    }
+    await writeFile(filePath, content, requestSlot)
     // The saved bytes become the file tab's dirty baseline, so a later re-open
     // of the same path refreshes the buffer instead of (needlessly) preserving
     // it as if it still held unsaved work. The `file:` tab is the ONLY editable
     // buffer for a path — the coexisting `wtdiff:` tab (#9695) is a read-only
     // working-tree diff, so there is no second editor to reconcile and no
     // sibling save to race. Best-effort: a tab not open right now is not found.
-    tabsCtl.patchTab(`file:${filePath}`, { savedContent: content })
+    tabsCtl.patchTab(fileTabId(filePath), { savedContent: content })
     // Reconcile the inline-preview draft for the SAVING slot (drafts are
     // slot+path keyed). Clear it ONLY if it still equals what we just saved -
     // if the user typed more while the write was in flight, the draft now holds

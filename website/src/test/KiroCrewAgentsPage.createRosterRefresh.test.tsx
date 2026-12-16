@@ -97,31 +97,30 @@ describe('NewCrewmateDialog opened from KiroCrewAgentsPage', () => {
     // The Crewmates page's own roster leaf, seeded so this test can see whether
     // that door is still served too: the fix adds a reader, it does not swap one.
     queryClient.setQueryData(MEMBERS_ROSTER_QUERY_KEY, [])
+    // This page reads the config itself (the roster's memory labels), so an
+    // invalidation of it shows as a re-read rather than as a stale entry.
+    await waitFor(() => expect(mockApi.kirocrewConfig).toHaveBeenCalled())
+    const configReads = mockApi.kirocrewConfig.mock.calls.length
     expect(mockApi.kirocrewAgents).toHaveBeenCalledTimes(1)
 
     // No answer at all (a dropped connection), and the reconcile read then finds
     // the row — the create may well have committed.
-    const configReadsBefore = mockApi.kirocrewConfig.mock.calls.length
     mockApi.createKirocrewAgent.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     mockApi.members.mockResolvedValue({ members: [{ name: 'radar', slug: 'radar' }] })
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
-    expect(await screen.findByTestId('crewmate-create-error')).toHaveTextContent('A crewmate named radar already exists.')
+    expect(await screen.findByTestId('crewmate-create-error')).toHaveTextContent('A bot named radar already exists.')
 
     // The host's list was re-read, so `existingNames` now holds radar and a
     // resubmit is refused here instead of posting a second create.
     expect(mockApi.kirocrewAgents).toHaveBeenCalledTimes(2)
     // And the Crewmates-page door is still invalidated by the same reconcile.
     expect(queryClient.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.isInvalidated).toBe(true)
-    // And the crew manager's config-derived list, which the SAME write lands in,
-    // is refreshed too: the reconcile must refresh the identical pair the success
-    // path does, or a committed-but-lost create stays absent from the config view
-    // until a manual reload. (The config query is active on the page, so its
-    // invalidation triggers an immediate refetch — observed as a fresh read, not
-    // a lingering isInvalidated flag, which an active query clears on refetch.)
-    await waitFor(() =>
-      expect(mockApi.kirocrewConfig.mock.calls.length).toBeGreaterThan(configReadsBefore),
-    )
+    // And the config-derived lists, which the SAME write lands in, are
+    // invalidated too: the reconcile must refresh the identical pair the success
+    // path does, or a committed-but-lost create stays absent from the editor's
+    // memory section until a manual reload.
+    await waitFor(() => expect(mockApi.kirocrewConfig.mock.calls.length).toBeGreaterThan(configReads))
   })
 
   it('refreshes this page\'s roster when a dropped create cannot be reconciled at all', async () => {

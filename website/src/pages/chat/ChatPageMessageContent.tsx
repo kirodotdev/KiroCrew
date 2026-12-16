@@ -1,11 +1,13 @@
 import { useState } from 'react'
 import type React from 'react'
-import { BookOpen, Folder, Paperclip } from 'lucide-react'
+import { BookOpen, Folder } from 'lucide-react'
 
+import { FILE_TILE_BOX, FileTileFace } from '../../components/chat-input/AttachmentTile'
 import Clickable from '../../components/Clickable'
 import ErrorNotice from '../../components/ErrorNotice'
 import { revealOrOpen, useRevealFailure } from '../../components/FilePathMenu'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
+import { ReadOnlyCodeCtx } from '../../components/markdown/contexts'
 import MessageErrorBoundary from '../../components/MessageErrorBoundary'
 import PastedChip from '../../components/PastedChip'
 import { i18nT } from '../../i18n/t'
@@ -23,8 +25,11 @@ import {
   resolveDirSegment,
   resolveFileSegment,
   restoreUnreferencedImages,
+  splitLeadingImageBlock,
 } from '../../utils/fileTokens'
 import { findTokenRanges, recollapsePastes, type PasteBlock } from '../../utils/pasteTokens'
+import { rowKnowledgeEnvelopeMark, stripKnowledgeEnvelope } from '../../utils/knowledgeEnvelope'
+import { shownPath } from '../../utils/pathBasename'
 
 /** Per-message identity key with row-id tie-break. `msgKey` alone is NOT
  *  unique — a coarse OS clock can stamp two rows appended in one tick with the
@@ -79,7 +84,7 @@ export function KnowledgeBubbleChip({ knowledge }: { knowledge: { items: number;
         aria-expanded={expanded}
         aria-label={expanded ? i18nT('pages.chatPage.collapse_knowledge_context') : i18nT('pages.chatPage.expand_knowledge_context')}
       >
-        <BookOpen size={12} className="shrink-0" /> {i18nT('pages.chatPage.knowledge_item', { count: knowledge.items })} · {fmtNumber(knowledge.tokens)} {i18nT('pages.chatPage.tokens')}
+        <BookOpen size={12} className="shrink-0" /> {i18nT('pages.chatPage.knowledge_item', { count: knowledge.items })} · {i18nT('pages.chatPage.knowledge_tokens', { count: knowledge.tokens, n: fmtNumber(knowledge.tokens) })}
       </button>
       {expanded && knowledge.content && (
         <div className="mt-1 max-h-[300px] overflow-auto rounded border border-border bg-bg-elevated p-2 text-[11px]">
@@ -110,11 +115,19 @@ export function KnowledgeBubbleChip({ knowledge }: { knowledge: { items: number;
  *  still shows every attachment — an image inline, a file as a card — it just
  *  has no opener to call. Every host with a viewer (main chat, split panes,
  *  member DMs) supplies it (#9487). */
+/** Most file mentions one message segment renders as inline chips; the token
+ *  pattern is capped so a message cannot build an unbounded alternation. */
+const MAX_INLINE_FILE_CHIPS = 20
+
 export type UserContentRenderOpts = {
   content: string
   meta?: Record<string, unknown>
   onFileOpen?: (path: string) => void
   onFolderOpen?: (path: string) => void
+  /** The chat's side Artifacts panel opener, the same one assistant and note
+   *  rows pass, so an `/artifacts/<slug>` link in a USER message opens the
+   *  panel instead of a new tab. Absent, the link stays a new-tab link. */
+  onArtifactOpen?: (slug: string) => void
   linkPreviews?: boolean
   onSessionOpen?: (key: string) => void
   sessions?: ReadonlyMap<string, string>
@@ -144,9 +157,15 @@ export function renderUserContent(opts: UserContentRenderOpts) {
   // to MarkdownRenderer, which owns the CompactImagesCtx provider internally.
   // (Done there, not here, so tests that mock MarkdownRenderer don't need the
   // context export.)
+  //
+  // Fenced code in a user's message is copy-only: Edit & resend is the
+  // message's edit. The context reaches every renderer below, an expanded
+  // paste chip included.
   return (
     <MessageErrorBoundary rawContent={opts.content}>
-      {renderUserContentInner(opts)}
+      <ReadOnlyCodeCtx.Provider value={true}>
+        {renderUserContentInner(opts)}
+      </ReadOnlyCodeCtx.Provider>
     </MessageErrorBoundary>
   )
 }
@@ -157,9 +176,14 @@ function renderUserContentInner(opts: UserContentRenderOpts) {
   // written before the pane serialized attachments the way the main chat
   // does) is re-emitted as its `![image](dest)` line FIRST, so everything
   // below sees the one content shape every surface has always produced.
-  let content = restoreUnreferencedImages(opts.content, meta)
+  const knowledge = meta?.knowledge as { items: number; tokens: number; titles: string[]; content?: { title: string; text: string }[]; envelope?: unknown } | undefined
+  // A row sent with knowledge comes back from history as its wire text, which
+  // opens with the injected block (#18075). The send recorded that block's
+  // length and hash, so exactly that block comes off; the chip shows it. A send
+  // that waited in the queue carries only the mark, so its block comes off too.
+  const typed = stripKnowledgeEnvelope(opts.content, rowKnowledgeEnvelopeMark(meta))
+  let content = restoreUnreferencedImages(typed, meta)
   const pastes = (meta?.pastes as PasteBlock[] | undefined) || []
-  const knowledge = meta?.knowledge as { items: number; tokens: number; titles: string[]; content?: { title: string; text: string }[] } | undefined
 
   // Folder references resolve FIRST, on the whole message: `[attached_dir N]
   // /path` markers (history replay / steer echo) rewrite to `@label/` display
@@ -187,16 +211,21 @@ function renderUserContentInner(opts: UserContentRenderOpts) {
   // the main thread and freezes the tab. Re-collapse deterministically from the
   // blocks that travel with the message so the chip is restored regardless of
   // external state. See recollapsePastes.
-  let text = content
-  let ranges = findTokenRanges(text, pastes)
-  if (!ranges.length) {
+  //
+  let collapsedText = content
+  if (!findTokenRanges(content, pastes).length) {
     const collapsed = recollapsePastes(content, pastes)
-    if (collapsed !== content) {
-      text = collapsed
-      ranges = findTokenRanges(text, pastes)
-    }
+    if (collapsed !== content) collapsedText = collapsed
   }
-  if (!ranges.length) return <>{knowledgeBadge}{renderFileSegment({ ...opts, content: text, keyBase: 'seg', dirMap: dirMentionMap })}</>
+  // The producer's leading image block (`[imgMd, body].join('\n\n')`) comes
+  // off next: the inline segments below are plain spans, so an image line
+  // left in them would show as raw `![image](…)` text (#22401). It is drawn
+  // through MarkdownRenderer ahead of the chip flow instead. The split runs
+  // AFTER the re-collapse, so a paste whose own text opens with an image
+  // line is still matched whole and stays a chip.
+  const { images, body: text } = splitLeadingImageBlock(collapsedText)
+  const ranges = findTokenRanges(text, pastes)
+  if (!ranges.length) return <>{knowledgeBadge}{renderFileSegment({ ...opts, content: collapsedText, keyBase: 'seg', dirMap: dirMentionMap })}</>
 
   // Paste chips are inline by nature, so to keep them flowing with the
   // surrounding text (e.g. "hey [chip] thanks"), render each text segment
@@ -205,6 +234,9 @@ function renderUserContentInner(opts: UserContentRenderOpts) {
   // blocks, headings) inside a message that also contains a paste will
   // render as literal text. That's a rare combination for user messages.
   const out: React.ReactNode[] = []
+  if (images) {
+    out.push(<MarkdownRenderer key="msg-images" content={images} softBreaks compactImages />)
+  }
   let lastIdx = 0
   ranges.forEach((r, i) => {
     // Consume one newline on each side of the token so the chip (inline) and
@@ -235,9 +267,12 @@ function renderUserContentInner(opts: UserContentRenderOpts) {
   const orderedFiles = parseFiles(text, meta)
   const unreferenced = orderedFiles.length ? findUnreferencedAttachments(text, orderedFiles) : []
   if (unreferenced.length) {
-    const labels = buildFileLabels(unreferenced)
-    out.push(
-      <div key="msg-cards" className="flex flex-col gap-1.5 mt-1">
+    // Labelled against the whole list, as the segments' chips are, so a card
+    // and a chip of one message never read the same.
+    const labels = buildFileLabels(orderedFiles)
+    // Right after the leading images and before the text, as in the tray.
+    out.splice(images ? 1 : 0, 0,
+      <div key="msg-cards" className={CARD_ROW}>
         {unreferenced.map((p, i) => (
           <FileAttachmentCard key={`msg-c${i}`} fullPath={p} label={labels.get(p) || p} onFileOpen={onFileOpen} />
         ))}
@@ -302,11 +337,12 @@ function DirChip({ label, fullPath, onOpen }: { label: string; fullPath: string;
       title={fullPath}
       aria-label={i18nT('pages.chatPage.open_folder', { path: fullPath })}
       onClick={e => {
-        // Shift+click copies the path on a remote session. Route through the
-        // shared helper, not bare `api.revealPath`: the transport call is
-        // side-effect-free, so the helper is what writes the clipboard (and,
-        // locally, drives the file manager). A bare call would silently copy
-        // nothing and break the chip's hover promise.
+        // Shift+click reveals. Route through the shared helper, not bare
+        // `api.revealPath`: the transport call is side-effect-free, so the
+        // helper is what writes the clipboard when the gateway host could not
+        // open a file manager (a remote session, a headless host), and
+        // it says so in the notice beside the chip rather than copying
+        // silently.
         if (e && 'shiftKey' in e && e.shiftKey) { void revealOrOpen(fullPath, 'reveal', reveal); return }
         onOpen(fullPath)
       }}
@@ -327,7 +363,7 @@ function renderInlineSegment(content: string, meta: Record<string, unknown> | un
   const parsedFiles = parseFiles(content, meta)
   const dirKeys = dirMap ? [...dirMap.keys()].filter(k => tokenPresent(content, k)).slice(0, 20) : []
   if (!parsedFiles.length && !dirKeys.length) {
-    return <span key={keyBase} style={{ whiteSpace: 'pre-wrap' }}>{content}</span>
+    return <span key={keyBase} data-message-body="" dir="auto" style={{ unicodeBidi: 'plaintext', whiteSpace: 'pre-wrap' }}>{content}</span>
   }
   // Inline-flow variant (adjacent to a paste chip): keep everything inline.
   // Non-image attachments referenced in the text render as inline chips; any
@@ -337,7 +373,7 @@ function renderInlineSegment(content: string, meta: Record<string, unknown> | un
   // level. Pass the ORIGINAL ordered list so token indices line up.
   const { display, mentionMap, cardPaths, labels } = resolveFileSegment(content, parsedFiles)
   if (!mentionMap.size && !cardPaths.length && !dirKeys.length) {
-    return <span key={keyBase} style={{ whiteSpace: 'pre-wrap' }}>{display}</span>
+    return <span key={keyBase} data-message-body="" dir="auto" style={{ unicodeBidi: 'plaintext', whiteSpace: 'pre-wrap' }}>{display}</span>
   }
 
   // Folder tokens join the same split as file mentions. A dir key always ends
@@ -345,13 +381,13 @@ function renderInlineSegment(content: string, meta: Record<string, unknown> | un
   // Longest-first so a staged `report,` is tried before `report` at the same
   // position (ordered alternation); the shared boundary pair keeps the drawing
   // in lockstep with the send path and findUnreferencedAttachments' decision.
-  const keys = [...[...mentionMap.keys()].slice(0, 20), ...dirKeys].sort((a, b) => b.length - a.length)
+  const keys = [...[...mentionMap.keys()].slice(0, MAX_INLINE_FILE_CHIPS), ...dirKeys].sort((a, b) => b.length - a.length)
   const tokPattern = keys.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
   const parts = tokPattern
     ? display.split(mentionSplitRe(tokPattern))
     : [display]
   return (
-    <span key={keyBase} style={{ whiteSpace: 'pre-wrap' }}>
+    <span key={keyBase} data-message-body="" dir="auto" style={{ unicodeBidi: 'plaintext', whiteSpace: 'pre-wrap' }}>
       {parts.map((part, i) => {
         const hit = mentionPart(part, key => mentionMap.has(key) || !!dirMap?.has(key))
         const tok = hit?.key
@@ -399,6 +435,7 @@ function mentionPart(part: string, known: (key: string) => boolean): { key: stri
 
 function FileMentionChip({ label, fullPath, onOpen }: { label: string; fullPath: string; onOpen?: (path: string) => void }) {
   const base = 'inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded bg-accent/15 text-accent text-[12px] font-mono'
+  const shown = shownPath(fullPath, label)
   if (!onOpen) {
     // No file viewer on this host (a split pane or member DM without an
     // opener): the same degrade DirChip makes, so the chip never LOOKS
@@ -406,26 +443,24 @@ function FileMentionChip({ label, fullPath, onOpen }: { label: string; fullPath:
     // full path rides along as visually-hidden text; the visible label is
     // aria-hidden so the basename is not spoken twice; `select-none` keeps the
     // path out of a copied selection. Pinned by pointerOnlyPath.a11y.test.tsx.
-    return <span className={base} title={fullPath}><span aria-hidden="true">@{label}</span><span className="sr-only select-none">{fullPath}</span></span>
+    return <span className={base} title={shown}><span aria-hidden="true">@{label}</span><span className="sr-only select-none">{shown}</span></span>
   }
   return (
-    <Clickable className={`${base} cursor-pointer hover:bg-accent/25 transition-colors`} title={fullPath} onClick={() => onOpen(fullPath)} aria-label={i18nT('pages.chatPage.open_file', { path: fullPath })}>@{label}</Clickable>
+    <Clickable className={`${base} cursor-pointer hover:bg-accent/25 transition-colors`} title={shown} onClick={() => onOpen(fullPath)} aria-label={i18nT('pages.chatPage.open_file', { path: shown })}>@{label}</Clickable>
   )
 }
 
+/** The row of file cards, drawn above the message text like the composer tray. */
+const CARD_ROW = 'flex flex-wrap gap-2 my-1 first:mt-0 last:mb-0'
+
 /** Block card for a single user-attached (non-image) file. Clickable to open
  *  the file in the host's viewer; without a handler it is an inert card (see
- *  FileMentionChip for why). Styled after the agent-side download card (see
- *  components/FileCard.tsx) but carries no size/mime — a user attachment only
- *  has a path here. */
+ *  FileMentionChip for why). It draws the composer tray's file tile face
+ *  (type glyph, name, type label), so the file looks the same after send. */
 function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string; label: string; onFileOpen?: (path: string) => void }) {
-  const base = 'flex items-center gap-2.5 max-w-full bg-card border border-border rounded-lg px-3 py-2 text-sm no-underline text-text animate-scale-in'
-  const body = (
-    <>
-      <Paperclip size={15} className="shrink-0 text-muted" />
-      <span className="font-medium truncate">{label}</span>
-    </>
-  )
+  const base = `${FILE_TILE_BOX} max-w-full no-underline animate-scale-in`
+  const body = <FileTileFace name={fullPath} label={label} />
+  const shown = shownPath(fullPath, label)
   if (!onFileOpen) {
     // The tooltip says WHERE the file opens, because the card looks exactly
     // like the main chat's clickable one and a click here answers nothing.
@@ -434,9 +469,9 @@ function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string;
     // sentence already contains the path, so reading both would say the
     // filename twice per card. `select-none` keeps it out of a copied
     // selection. Pinned by pointerOnlyPath.a11y.test.tsx (#13855).
-    const inert = i18nT('pages.chatPage.attached_file_inert', { path: fullPath })
+    const inert = i18nT('pages.chatPage.attached_file_inert', { path: shown })
     return (
-      <span className={base} title={inert}>
+      <span data-sent-attach-card="" className={base} title={inert}>
         <span aria-hidden="true" className="flex items-center gap-2.5 min-w-0">{body}</span>
         <span className="sr-only select-none">{inert}</span>
       </span>
@@ -444,10 +479,11 @@ function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string;
   }
   return (
     <Clickable
-      className={`${base} hover:border-accent transition-colors cursor-pointer`}
-      title={fullPath}
+      data-sent-attach-card=""
+      className={`${base} hover:ring-accent transition-colors cursor-pointer focus-ring-accent`}
+      title={shown}
       onClick={() => onFileOpen(fullPath)}
-      aria-label={i18nT('pages.chatPage.open_file', { path: fullPath })}
+      aria-label={i18nT('pages.chatPage.open_file', { path: shown })}
     >
       {body}
     </Clickable>
@@ -466,7 +502,7 @@ function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string;
  *  Files referenced inline stay inline chips; the rest become block cards.
  *  Images keep their inline `![image](path)` markdown and are excluded here. */
 function renderFileSegment(opts: FileSegmentOpts) {
-  const { content, meta, onFileOpen, keyBase = 'seg', dirMap, onFolderOpen, linkPreviews, onSessionOpen, sessions, activeSession, messageTs } = opts
+  const { content, meta, onFileOpen, keyBase = 'seg', dirMap, onFolderOpen, onArtifactOpen, linkPreviews, onSessionOpen, sessions, activeSession, messageTs } = opts
   const parsedFiles = parseFiles(content, meta)
   const dirKeys = dirMap ? [...dirMap.keys()].filter(k => tokenPresent(content, k)).slice(0, 20) : []
 
@@ -486,7 +522,7 @@ function renderFileSegment(opts: FileSegmentOpts) {
   // inline-widget seam; a folder-referencing prompt with block markdown is
   // the uncommon combination.
   if (!parsedFiles.length && !dirKeys.length) {
-    return <MarkdownRenderer content={content} softBreaks compactImages linkPreviews={linkPreviews} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} messageTs={messageTs} />
+    return <MarkdownRenderer content={content} softBreaks compactImages linkPreviews={linkPreviews} textPreviews onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} messageTs={messageTs} />
   }
 
   // Pass the ORIGINAL ordered list (images included) so [attached_file N] token
@@ -501,55 +537,76 @@ function renderFileSegment(opts: FileSegmentOpts) {
   // (same original-list indexing), deduped against tokens already carded here.
   // Folder references never card: a folder is a path reference, not an upload,
   // and its token is by construction present in the text.
-  const carded = new Set(cardPaths)
+  //
+  // Inline-mention split: the caption keeps files inline as one flow of
+  // whitespace-preserving spans (NOT block MarkdownRenderer, which wraps each
+  // run in a <p> and would break the line around the chip) with each @token
+  // as an inline chip. Block markdown (bold, lists) inside a caption that also
+  // carries an inline mention renders as literal text — a rare combination,
+  // same trade-off as renderInlineSegment. Tokens are capped to prevent ReDoS
+  // from many alternations. Folder tokens join the same split; a dir key
+  // always ends in `/` and a file key never does, so classification is
+  // unambiguous. The producer's leading image block would show as raw
+  // `![image](…)` text in the plain-span flow, so it is drawn as markdown
+  // first (#22401).
+  const hasMentions = mentionMap.size > 0 || dirKeys.length > 0
+  const keys = [...[...mentionMap.keys()].slice(0, MAX_INLINE_FILE_CHIPS), ...dirKeys].sort((a, b) => b.length - a.length)
+  const tokPattern = keys.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+  const { images, body: caption } = splitLeadingImageBlock(display)
+  const parts = hasMentions ? caption.split(mentionSplitRe(tokPattern)) : []
+  const resolvePart = (part: string) => {
+    const hit = mentionPart(part, key => mentionMap.has(key) || !!dirMap?.has(key))
+    const tok = hit?.key
+    const dirPath = tok ? dirMap?.get(tok) : undefined
+    const filePath = !dirPath && tok ? mentionMap.get(tok) : undefined
+    return { hit, tok, dirPath, filePath }
+  }
+  // A file this segment draws as an inline chip is referenced too, whatever
+  // label the chip carries; only chips the split above actually produces count.
+  const chipped = new Set<string>()
+  for (const part of parts) {
+    const { hit, filePath } = resolvePart(part)
+    if (hit && filePath) chipped.add(filePath)
+  }
+  const carded = new Set([...cardPaths, ...chipped])
   const allCardPaths = [
     ...cardPaths,
     ...findUnreferencedAttachments(display, parsedFiles).filter(p => !carded.has(p)),
   ]
 
   const cards = allCardPaths.length ? (
-    <div key={`${keyBase}-cards`} className="flex flex-col gap-1.5 mt-1 first:mt-0">
+    <div key={`${keyBase}-cards`} className={CARD_ROW}>
       {allCardPaths.map((p, i) => (
         <FileAttachmentCard key={`${keyBase}-c${i}`} fullPath={p} label={labels.get(p) || p} onFileOpen={onFileOpen} />
       ))}
     </div>
   ) : null
 
-  // No inline @-mentions of either kind: caption (if any) is plain markdown,
-  // then the cards.
+  // Attachments come first, in the composer tray's place: the leading images,
+  // then the file cards, then the typed text.
+  const imageBlock = images ? <MarkdownRenderer key={`${keyBase}-images`} content={images} softBreaks compactImages /> : null
+
+  // No inline @-mentions of either kind: the text (if any) is plain markdown.
   if (!mentionMap.size && !dirKeys.length) {
-    const caption = display.trim()
-    return <>{caption ? <MarkdownRenderer key={`${keyBase}-cap`} content={caption} softBreaks compactImages linkPreviews={linkPreviews} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} messageTs={messageTs} /> : null}{cards}</>
+    const text = (cards ? caption : display).trim()
+    const head = cards ? imageBlock : null
+    return <>{head}{cards}{text ? <MarkdownRenderer key={`${keyBase}-cap`} content={text} softBreaks compactImages linkPreviews={linkPreviews} textPreviews onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} messageTs={messageTs} /> : null}</>
   }
 
-  // Inline-mention path: the caption keeps files inline, so render it as a
-  // single inline flow — text runs as whitespace-preserving spans (NOT block
-  // MarkdownRenderer, which wraps each run in a <p> and would break the line
-  // around the chip) and each @token as an inline chip. Block markdown (bold,
-  // lists) inside a caption that also carries an inline mention renders as
-  // literal text — a rare combination, same trade-off as renderInlineSegment.
-  // Cap tokens to prevent ReDoS from many alternations. Folder tokens join
-  // the same split; a dir key always ends in `/` and a file key never does,
-  // so classification below is unambiguous.
-  const keys = [...[...mentionMap.keys()].slice(0, 20), ...dirKeys].sort((a, b) => b.length - a.length)
-  const tokPattern = keys.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
-  const parts = display.split(mentionSplitRe(tokPattern))
+  // Inline-mention path: render the split computed above.
   const body = (
-    <span key={`${keyBase}-body`} style={{ whiteSpace: 'pre-wrap' }}>
+    <span key={`${keyBase}-body`} data-message-body="" dir="auto" style={{ unicodeBidi: 'plaintext', whiteSpace: 'pre-wrap' }}>
       {parts.map((part, i) => {
-        const hit = mentionPart(part, key => mentionMap.has(key) || !!dirMap?.has(key))
-        const tok = hit?.key
-        const dirPath = tok && dirMap?.get(tok)
-        if (dirPath) {
+        const { hit, tok, dirPath, filePath } = resolvePart(part)
+        if (tok && dirPath) {
           return <DirChip key={`${keyBase}-d${i}`} label={tok} fullPath={dirPath} onOpen={onFolderOpen} />
         }
-        const fullPath = tok && mentionMap.get(tok)
-        if (hit && fullPath) {
-          return <FileMentionChip key={`${keyBase}-f${i}`} label={hit.label} fullPath={fullPath} onOpen={onFileOpen} />
+        if (hit && filePath) {
+          return <FileMentionChip key={`${keyBase}-f${i}`} label={hit.label} fullPath={filePath} onOpen={onFileOpen} />
         }
         return part ? <span key={`${keyBase}-p${i}`}>{part}</span> : null
       })}
     </span>
   )
-  return <>{body}{cards}</>
+  return <>{imageBlock}{cards}{body}</>
 }

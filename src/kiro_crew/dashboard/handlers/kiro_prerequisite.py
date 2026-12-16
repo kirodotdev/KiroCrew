@@ -10,6 +10,8 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+from kiro_crew.dashboard.kiro_readiness import workload_turns_ready
+from kiro_crew.dashboard.lts_gate_middleware import login_screen_required
 from kiro_crew.kiro_prerequisite import (
     KIRO_CLI_LOGIN_COMMAND,
     KIRO_CLI_SSO_LOGIN_COMMAND,
@@ -25,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 def _not_ready_snapshot(
-    initial_setup_complete: bool = False, probe_error: str = ""
+    initial_setup_complete: bool = False, probe_error: str = "", cli_too_old: bool = False
 ) -> dict[str, Any]:
     """A retryable not-ready snapshot for when a status probe cannot run.
 
@@ -40,6 +42,9 @@ def _not_ready_snapshot(
 
     ``probe_error`` names why the probe could not run, so the gate has a
     diagnostic to show instead of a bare not-ready with nothing behind it.
+
+    ``cli_too_old`` carries the service's spawn-proven too-old verdict, so a
+    probe that raised does not drop the Update Kiro CLI card.
     """
 
     result: dict[str, Any] = asdict(
@@ -48,11 +53,56 @@ def _not_ready_snapshot(
             installed=True,
             initial_setup_complete=initial_setup_complete,
             probe_error=probe_error,
+            acp_supported=not cli_too_old,
         )
     )
     # See _LEGACY_IDLE_OPERATION: a pre-upgrade tab crashes without this key.
     result["operation"] = legacy_idle_operation()
     return result
+
+
+def _setup_left_only_kiro_cli(snapshot: dict[str, Any]) -> bool:
+    """Whether *snapshot* is not ready and nothing but kiro-cli's own sign-in is missing.
+
+    A missing or rejected agent spec, a CLI too old for ``acp`` or a sandbox that
+    refuses the spawn also stops a KAS turn, so those keep the setup screen. The
+    sandbox half is the setup finish's own check
+    (``KiroPrerequisiteService.record_independent_backend_setup``): a backend, or
+    the operator's unsandboxed opt-in, and KAS not among the blocked backends.
+    """
+    return not (
+        snapshot.get("ready")
+        or snapshot.get("repair_required")
+        or snapshot.get("missing_agent_specs")
+        or snapshot.get("rejected_agent_specs")
+        or snapshot.get("acp_supported") is False
+        or snapshot.get("sandbox_unavailable")
+        or not (
+            snapshot.get("sandbox_backend_available") or snapshot.get("unsandboxed_exec_permitted")
+        )
+        or "kas" in (snapshot.get("sandbox_blocked_backends") or ())
+    )
+
+
+def _container_boundary_hint() -> bool:
+    """Whether the setup page may name ``agent.sandbox_allow_unsandboxed_exec``.
+
+    Only on a workload pod (``KIROCREW_WORKLOAD_IDENTITY``), and only when setting
+    it would grant unsandboxed exec: the edition's floor
+    (``edition_locks.unsandboxed_exec_floor``, which an LTS build uses to read a
+    declared ``true`` as the platform default) and a governance
+    ``sandbox.min_level`` floor both win over it, as in ``sandbox_facts``. Blocking
+    (the config and governance reads); call off the loop.
+    """
+    from kiro_crew import sandbox, workload_identity
+    from kiro_crew.config.loader import unsandboxed_exec_platform_default
+    from kiro_crew.edition_locks import unsandboxed_exec_floor
+
+    if not workload_identity.active():
+        return False
+    if not unsandboxed_exec_floor(True, unsandboxed_exec_platform_default()):
+        return False
+    return not sandbox._floor_mandates_sandbox(sandbox._governance_sandbox_floor())
 
 
 def _service(request: web.Request) -> KiroPrerequisiteService:
@@ -63,6 +113,35 @@ def _service(request: web.Request) -> KiroPrerequisiteService:
             content_type="text/plain",
         )
     return service
+
+
+async def _with_gate_state(request: web.Request, snapshot: dict[str, Any]) -> dict[str, Any]:
+    """*snapshot* marked locked while an LTS login gate is closed.
+
+    Every handler here that answers a status snapshot goes through this, since
+    the dashboard replaces its cached status with each one. Locked, it reports
+    ``lts_login_required`` and setup as not complete, so the setup gate
+    shows its sign-in path instead of handing over an app whose every API is
+    refused; the on-disk marker is untouched. Unchanged in an oss build, which
+    installs no gate.
+    """
+    if not login_screen_required(request.app):
+        return snapshot
+    # The LTS gate reads Crew's vault sign-in, not kiro-cli's, so the
+    # remedy the sign-in screen and relock notice name is the vault command.
+    from kiro_crew.lts_sign_in import sign_in_command
+
+    # The vault's recorded start URL fills the command in, so it runs as copied;
+    # without one the screen says where the start URL comes from. The vault read
+    # decrypts a file, so it runs off the event loop.
+    command, complete = await asyncio.to_thread(sign_in_command)
+    return {
+        **snapshot,
+        "initial_setup_complete": False,
+        "lts_login_required": True,
+        "lts_sign_in_command": command,
+        "lts_sign_in_needs_start_url": not complete,
+    }
 
 
 def _caller(request: web.Request) -> str:
@@ -154,14 +233,23 @@ async def api_kiro_prerequisite_status(request: web.Request) -> web.Response:
         snapshot = _not_ready_snapshot(
             bool(service.initial_setup_complete),
             probe_error=f"{type(exc).__name__}: {exc}"[:400],
+            cli_too_old=service.cli_too_old,
         )
+    if _setup_left_only_kiro_cli(snapshot) and await workload_turns_ready():
+        # A workload host's chat runs on KAS with its JWT-SVID, which kiro-cli's
+        # probe cannot see; ``authenticated`` stays kiro-cli's own answer.
+        snapshot = {**snapshot, "ready": True}
+    snapshot = await _with_gate_state(request, snapshot)
     if _is_dashboard_owner(request):
-        return web.json_response({**snapshot, "setup_allowed": True})
+        hint = {"container_boundary_hint": await asyncio.to_thread(_container_boundary_hint)}
+        return web.json_response({**snapshot, **hint, "setup_allowed": True})
 
     # Authorized non-owner dashboard users need the readiness bit so the
     # application gate does not lock them out after the owner completes setup.
     # Do not expose the host platform, candidate state, operation output, URLs,
     # or mutations to those users.
+    from kiro_crew.lts_sign_in import BARE_SIGN_IN_COMMAND
+
     return web.json_response(
         {
             "platform": "gateway",
@@ -169,6 +257,17 @@ async def api_kiro_prerequisite_status(request: web.Request) -> web.Response:
             "authenticated": False,
             "ready": bool(snapshot.get("ready")),
             "initial_setup_complete": bool(snapshot.get("initial_setup_complete")),
+            **(
+                {
+                    "lts_login_required": True,
+                    # The bare command, never the owner's start URL: it picks the
+                    # sign-in screen, which tells a non-owner to ask the owner and
+                    # shows no command.
+                    "lts_sign_in_command": BARE_SIGN_IN_COMMAND,
+                }
+                if snapshot.get("lts_login_required")
+                else {}
+            ),
             "repair_required": False,
             "docs_url": OFFICIAL_INSTALL_DOCS_URL,
             "login_command": KIRO_CLI_LOGIN_COMMAND,
@@ -191,6 +290,11 @@ async def api_kiro_prerequisite_status(request: web.Request) -> web.Response:
             # it. Present rather than omitted because a consumer that reads
             # ``undefined`` branches on it as though the absence meant something.
             "probe_timed_out": False,
+            # Same redaction, same shape-stability reason: whether the gateway host
+            # has ``unzip`` is host state, and only the owner installs it.
+            "unzip_missing": False,
+            # Same redaction and shape reason: how the host is deployed is host state.
+            "container_boundary_hint": False,
             # Redacted for the same reason as the block above, and kept present
             # for the same shape-stability reason: only the owner can act on a
             # missing spec (the repair is an owner-gated POST). A non-owner on an
@@ -232,7 +336,7 @@ async def api_kiro_prerequisite_repair_specs(request: web.Request) -> web.Respon
     if denied is not None:
         return denied
     snapshot = await _service(request).repair_agent_specs(_caller(request))
-    return web.json_response({**snapshot, "setup_allowed": True})
+    return web.json_response({**(await _with_gate_state(request, snapshot)), "setup_allowed": True})
 
 
 async def api_kiro_prerequisite_update_cli(request: web.Request) -> web.Response:
@@ -253,4 +357,4 @@ async def api_kiro_prerequisite_update_cli(request: web.Request) -> web.Response
     if denied is not None:
         return denied
     snapshot = await _service(request).update_cli(_caller(request))
-    return web.json_response({**snapshot, "setup_allowed": True})
+    return web.json_response({**(await _with_gate_state(request, snapshot)), "setup_allowed": True})

@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -141,6 +141,7 @@ def _work_ledger(
     """A conductor ledger whose single item is closed (or left open)."""
     item_id = _work_item(conductor)
     if closed:
+        wl.apply_conductor_action(conductor, "verdict", item_id=item_id, verdict="pass")
         wl.apply_conductor_action(conductor, "close", item_id=item_id, state="accepted")
         path = wl.item_path(conductor, item_id)
         record = json.loads(path.read_text(encoding="utf-8"))
@@ -265,6 +266,57 @@ def test_age_falls_back_to_the_state_file_when_the_stamp_is_empty():
     candidates = [c for c in sweep.scan(older_than_days=30).candidates if c.store == directory.name]
 
     assert candidates and candidates[0].age_days >= 89
+
+
+@pytest.mark.parametrize("stamp", ["0001-01-01T00:00:00", "9999-12-31T23:59:59"])
+def test_a_stamp_at_the_edge_of_the_calendar_reads_as_no_stamp(stamp):
+    """A naive stamp whose local-time conversion leaves the calendar is not a stamp.
+
+    ``astimezone()`` raised ``ValueError`` for it, which escaped the whole scan
+    and the doctor's workload check; the module's refuse-safe rule is that a
+    stamp that cannot be read falls back to the file's mtime.
+    """
+    assert sweep._parse_iso(stamp) is None
+
+
+def test_an_edge_of_the_calendar_stamp_ages_from_the_file_mtime(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text("{}", encoding="utf-8")
+    _backdate(path, 90)
+    now = datetime.now(timezone.utc)
+
+    age = sweep._age_days("9999-12-31T23:59:59", path, now)
+
+    assert age == pytest.approx(sweep._age_days(None, path, now))
+    assert age >= 89
+
+
+def test_a_finished_ledger_with_an_edge_of_the_calendar_stamp_is_still_scanned():
+    directory = _session_ledger("chat-6-edge", phase="done", age_days=90)
+    state_path = directory / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["finished_at"] = "9999-12-31T23:59:59"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    _backdate(state_path, 90)
+
+    candidates = [c for c in sweep.scan(older_than_days=30).candidates if c.store == directory.name]
+
+    assert candidates and candidates[0].age_days >= 89
+
+
+def test_an_in_range_stamp_still_reads_as_it_did():
+    naive = sweep._parse_iso("2026-11-20T12:00:00")
+    aware = sweep._parse_iso("2026-11-20T12:00:00+00:00")
+
+    assert naive == datetime(2026, 11, 20, 12).astimezone()
+    assert naive is not None and naive.tzinfo is not None
+    assert aware is not None
+    assert aware.utcoffset() == timedelta(0)
+    assert aware == datetime.fromisoformat("2026-11-20T12:00:00+00:00")
+
+
+def test_a_stamp_that_is_not_text_or_not_a_date_still_reads_as_no_stamp():
+    assert [sweep._parse_iso(v) for v in (None, "", 7, "not a date")] == [None] * 4
 
 
 # ── unreadable ────────────────────────────────────────────────────────────
@@ -446,25 +498,68 @@ def test_the_sweep_is_its_own_command_and_doctor_stays_read_only(monkeypatch, tm
     so the sweep is a top-level command: its flags belong to it alone, and a
     modifier handed to ``doctor`` is an argparse error rather than a health pass
     that exits 0 and reads like a purge that found nothing."""
+    import logging
     import sys
 
     from kiro_crew.cli import main
+    from kiro_crew.cli_log_files import _AppendOnlyLogFileHandler, _OwnerOnlyRotatingFileHandler
+
+    # Snapshot both loggers' handlers BEFORE calling main().  main() calls
+    # _setup_cli_logging, which installs a _AppendOnlyLogFileHandler on the
+    # ``kiro_crew`` logger pointing at a path under ``tmp_path``.  When
+    # pytest later deletes tmp_path the handler is still installed on the
+    # process-global logger, so any subsequent kiro_crew log record causes a
+    # FileNotFoundError whose traceback formatting (via handleError) races
+    # half-finalised PosixPath objects and fires an unraisable exception that
+    # is blamed on the next innocent test.  The finally below removes every
+    # handler the main() calls add, and the assertion below acts as a
+    # regression guard.
+    kiro_logger = logging.getLogger("kiro_crew")
+    pre_kiro_handlers = frozenset(kiro_logger.handlers)
 
     monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
     ran: list[dict[str, object]] = []
     monkeypatch.setattr(sweep, "run_command", lambda **kwargs: ran.append(kwargs))
 
-    monkeypatch.setattr(sys, "argv", ["kirocrew", "ledger-sweep", "--older-than-days", "7"])
-    main()
-    assert ran == [{"purge": False, "older_than_days": 7.0, "purge_unreadable": False}]
-
-    monkeypatch.setattr(sys, "argv", ["kirocrew", "doctor", "--purge"])
-    with pytest.raises(SystemExit) as exit_info:
+    try:
+        monkeypatch.setattr(sys, "argv", ["kirocrew", "ledger-sweep", "--older-than-days", "7"])
         main()
-    assert exit_info.value.code == 2
-    err = capsys.readouterr().err
-    assert "unrecognized arguments: --purge" in err
-    assert len(ran) == 1, "doctor never reaches the sweep"
+        assert ran == [{"purge": False, "older_than_days": 7.0, "purge_unreadable": False}]
+
+        monkeypatch.setattr(sys, "argv", ["kirocrew", "doctor", "--purge"])
+        with pytest.raises(SystemExit) as exit_info:
+            main()
+        assert exit_info.value.code == 2
+        err = capsys.readouterr().err
+        assert "unrecognized arguments: --purge" in err
+        assert len(ran) == 1, "doctor never reaches the sweep"
+    finally:
+        # Close and remove every file handler main() added to the named
+        # loggers.  We deliberately skip the root logger: pytest's
+        # catching_logs fixture adds and removes its own handlers per test
+        # phase, and snapshotting it would re-attach a phase handler that
+        # the framework already removed.
+        for lgr in (kiro_logger,):
+            for h in list(lgr.handlers):
+                if h in pre_kiro_handlers:
+                    continue
+                if isinstance(h, (_AppendOnlyLogFileHandler, _OwnerOnlyRotatingFileHandler)):
+                    lgr.removeHandler(h)
+                    h.close()
+        # Regression guard: no stray file handler should survive after the
+        # test. A failure here means _setup_cli_logging changed its attach
+        # target; update the cleanup loop above accordingly.
+        stray = [
+            h
+            for h in kiro_logger.handlers
+            if h not in pre_kiro_handlers
+            and isinstance(h, (_AppendOnlyLogFileHandler, _OwnerOnlyRotatingFileHandler))
+        ]
+        assert not stray, (
+            f"_setup_cli_logging left {len(stray)} stray file handler(s) on the kiro_crew "
+            f"logger after the test: {stray}. The test cleanup in this function must be "
+            f"updated to remove them so they do not outlive tmp_path."
+        )
 
 
 # ── doctor's count line ──────────────────────────────────────────────────
@@ -836,6 +931,31 @@ def test_the_unreadable_session_guard_reads_the_file_mtime_not_only_the_director
     assert {c.store for c in result.stale} == {directory.name}
 
 
+def test_an_old_session_store_with_no_state_file_is_listed_and_removable_with_the_flag():
+    """A store whose ``state.json`` is gone (a purge whose ``slot_key`` unlink
+    failed, or a writer that died before the first write) is aged by its
+    directory alone. A missing file has no mtime to read, so it cannot make the
+    store look brand new."""
+    directory = _session_ledger("chat-35-no-state", phase="done", age_days=90)
+    (directory / "state.json").unlink()
+    _backdate(directory / ".lock", 90)
+    _backdate(directory, 90)
+
+    report = sweep.scan(older_than_days=30)
+    listed = [c for c in report.candidates if c.store == directory.name]
+    assert listed, (
+        f"old store with no state file was not listed; kept={report.kept}, "
+        f"candidates={[(c.store, c.reason, c.age_days) for c in report.candidates]}"
+    )
+    assert listed[0].unreadable and listed[0].purgeable
+    assert "no state file" in listed[0].reason
+    assert listed[0].age_days >= 89
+
+    result = sweep.purge(report, include_unreadable=True)
+    assert {c.store for c in result.removed} == {directory.name}
+    assert not directory.exists()
+
+
 def test_a_lock_only_residue_is_listed_as_damage_and_removable_with_the_flag():
     """What a purge leaves when a lock file could not be unlinked -- on Windows a
     writer queued on the conductor lock holds its handle through the post-release
@@ -1020,6 +1140,25 @@ def test_a_copied_work_store_never_sends_the_purge_at_the_canonical_ledger():
     assert {c.store for c in result.removed} == {canonical.name}
 
 
+def test_purge_summary_does_not_call_a_keyed_copy_keyless():
+    """A copy skipped because its key names another store HAS a key, so the
+    purge summary must not count it as "without a key"."""
+    import shutil
+
+    canonical = _work_ledger()
+    copy = canonical.parent / f"{canonical.name}-copy"
+    shutil.copytree(canonical, copy)
+
+    report = sweep.scan(older_than_days=30)
+    assert {c.store: c for c in report.candidates}[copy.name].key == CONDUCTOR
+
+    result = sweep.purge(report)
+    assert {c.store for c in result.skipped_unaddressable} == {copy.name}
+
+    summary = sweep.render(report, purged=result)[-1]
+    assert summary == "  purged 1, skipped 1 report-only", summary
+
+
 def test_a_copied_session_store_is_reported_and_never_purged():
     import shutil
 
@@ -1195,6 +1334,7 @@ def test_the_newest_closed_at_is_chosen_as_an_instant_not_a_string():
         CONDUCTOR, "create", title="second", acceptance={"kind": "human_approval"}
     )["item"].item_id
     for item_id in (first, second):
+        wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict="pass")
         wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="accepted")
     # Lexically "2026-01-10T09:00:00+02:00" > "2026-01-10T08:30:00-05:00", but
     # 07:00Z is EARLIER than 13:30Z.
@@ -1373,3 +1513,88 @@ def test_the_cli_reports_an_unreadable_root_as_a_failure(monkeypatch, capsys):
         sweep.run_command(purge=False, older_than_days=None, purge_unreadable=False)
     assert exit_info.value.code == 1
     assert "could not read the ledger stores" in capsys.readouterr().out
+
+
+# ── the exit code says whether the purge did what it listed ─────────────────
+
+
+def test_a_purge_whose_delete_fails_finishes_the_rest_and_exits_non_zero(monkeypatch, capsys):
+    """A failed delete must not read as a clean run to a script that checks the
+    exit code. The sweep still finishes every other delete, names the store that
+    did not go on stderr, and exits 1."""
+    stuck = _work_ledger("chat-30-stuck")
+    gone = _session_ledger("chat-31-gone", phase="done", age_days=90)
+    real_purge_conductor = wl.purge_conductor
+
+    def _refuse_one(slot_key, **kwargs):
+        if slot_key == "chat-30-stuck":
+            raise PermissionError(13, "Permission denied")
+        return real_purge_conductor(slot_key, **kwargs)
+
+    monkeypatch.setattr(wl, "purge_conductor", _refuse_one)
+
+    with pytest.raises(SystemExit) as exit_info:
+        sweep.run_command(purge=True, older_than_days=None, purge_unreadable=False)
+
+    assert exit_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "purged 1, failed 1" in captured.out
+    assert f"could not delete work {stuck.name}" in captured.err
+    assert "key=chat-30-stuck" in captured.err
+    assert not gone.exists(), "the other delete still runs"
+    assert stuck.is_dir()
+
+
+def test_a_purge_with_no_failure_returns_normally(capsys):
+    """The success path keeps exit 0: only a delete that did not go changes it."""
+    work = _work_ledger("chat-32-clean")
+
+    sweep.run_command(purge=True, older_than_days=None, purge_unreadable=False)
+
+    captured = capsys.readouterr()
+    assert "purged 1" in captured.out and "failed" not in captured.out
+    assert captured.err == ""
+    assert not work.exists()
+
+
+def test_purge_unreadable_without_purge_is_refused_not_ignored(monkeypatch, capsys):
+    """``--purge-unreadable`` modifies ``--purge``. Alone it must not run a dry
+    run that exits 0 and reads like a purge that found nothing: it is refused
+    with exit 2 before any store is read."""
+    scanned: list[float] = []
+
+    def _fake_scan(*, older_than_days):
+        scanned.append(older_than_days)
+        return sweep.SweepReport((), 0, older_than_days)
+
+    monkeypatch.setattr(sweep, "scan", _fake_scan)
+
+    with pytest.raises(SystemExit) as exit_info:
+        sweep.run_command(purge=False, older_than_days=None, purge_unreadable=True)
+
+    assert exit_info.value.code == 2
+    assert "--purge-unreadable only works with --purge" in capsys.readouterr().err
+    assert scanned == []
+
+
+def test_a_work_ledger_an_overlapping_sweep_removed_is_not_a_failure(monkeypatch, capsys):
+    """Two purges over one report: the second finds the store gone and
+    ``purge_conductor`` answers False. The store is gone, so it counts as
+    removed and the command exits 0."""
+    work = _work_ledger("chat-33-raced")
+    report = sweep.scan(older_than_days=30)
+    real_purge_conductor = wl.purge_conductor
+
+    def _already_gone(slot_key, **kwargs):
+        real_purge_conductor(slot_key, **kwargs)
+        return False
+
+    monkeypatch.setattr(wl, "purge_conductor", _already_gone)
+    monkeypatch.setattr(sweep, "scan", lambda *, older_than_days: report)
+
+    sweep.run_command(purge=True, older_than_days=None, purge_unreadable=False)
+
+    captured = capsys.readouterr()
+    assert "purged 1" in captured.out and "failed" not in captured.out
+    assert captured.err == ""
+    assert not work.exists()

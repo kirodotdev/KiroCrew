@@ -49,9 +49,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-# ---------------------------------------------------------------------------
 # The shared topology model
-# ---------------------------------------------------------------------------
 
 SESSION_KEY = "dashboard:chat-42-topofix"
 
@@ -80,8 +78,7 @@ VIEWS = [
             strict=True,
             reason=(
                 "session_pid_<pid>.txt files are keyed by HOST pids; a "
-                "namespace-local pid view cannot resolve them (2026-07-18 "
-                "incident, commit 24c320f6 reverted). A "
+                "namespace-local pid view cannot resolve them. A "
                 "pid-namespace re-raise CR must make identity resolution "
                 "namespace-aware and flip this to pass."
             ),
@@ -210,9 +207,7 @@ def _wire_common(monkeypatch: pytest.MonkeyPatch, topo: ProcessTopology, view: s
     monkeypatch.setattr("kiro_crew.mcp_caller._reported_co_tenancy", set())
 
 
-# ---------------------------------------------------------------------------
 # Walk copy 1: mcp_caller.CallerContext.from_env
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("view", VIEWS)
@@ -229,9 +224,7 @@ def test_from_env_resolves_session_key(topo, monkeypatch, view) -> None:
     assert ctx.session_type == "pidfile"
 
 
-# ---------------------------------------------------------------------------
 # Walk copy 2: mcp_core._resolve_session_key
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("view", VIEWS)
@@ -245,9 +238,7 @@ def test_mcp_core_resolves_session_key(topo, monkeypatch, view) -> None:
     assert mcp_core._resolve_session_key() == SESSION_KEY
 
 
-# ---------------------------------------------------------------------------
 # Walk copy 3: the inline walk in mcp_shared._resolve_tool_policy
-# ---------------------------------------------------------------------------
 # The policy session-key walk is inlined in ``_resolve_tool_policy`` and
 # its deep-walk step is a nested function reading the real /proc, so it
 # cannot be patched. Model the resolvable case with the file on the DIRECT
@@ -308,9 +299,7 @@ def test_mcp_shared_policy_walk_resolves_but_fails_closed_without_dialling(
     assert mcp_shared._policy_session_key() == SESSION_KEY
 
 
-# ---------------------------------------------------------------------------
 # Walk copy 4: mcp_gateway.stub — register-time caller block + ancestor chain
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("view", VIEWS)
@@ -341,9 +330,7 @@ def test_stub_ancestor_chain_reaches_session_host(topo, monkeypatch, view) -> No
     assert SESSION_HOST in chain
 
 
-# ---------------------------------------------------------------------------
 # The SHARED-RUNTIME view: one pid, two sessions, one token each
-# ---------------------------------------------------------------------------
 # A different axis from the pid VIEW above, which asks "does this walk survive
 # a different pid NUMBERING". This asks "does it name the right SESSION when
 # the pid it walks to hosts two of them" — one kiro-cli process serving a
@@ -888,6 +875,13 @@ def test_a_proven_recycle_is_not_unverifiable(shared_topo, monkeypatch) -> None:
 
     # Publish a SIGNED 1:1 mapping, then make the live start token disagree with
     # the recorded one: REFUSAL_RECYCLED, reached only past a verifying MAC.
+    # The test brings its own trust-root key. Only a SecurityEventLog creates the
+    # real one, so without this the mapping is signed only when an earlier test
+    # on the same worker happened to start the SEL, and reads as "absent" otherwise.
+    key_file = shared_topo.cfg_dir / "sel_hmac.key"
+    key_file.write_bytes(b"\x01" * 32)
+    monkeypatch.setattr(session_pid_sig, "sel_hmac_key_path", lambda: key_file)
+    monkeypatch.setattr(session_pid_sig, "_sel_hmac_key_bytes", lambda: None)
     monkeypatch.setattr(session_pid_sig, "config_dir", lambda: shared_topo.cfg_dir)
     monkeypatch.setattr(platform_compat, "get_process_start_id", lambda pid: "recorded-token")
     session_pid_sig.publish_session_pid(KIRO_CLI, SESSION_KEY)
@@ -915,9 +909,7 @@ def test_single_tenant_peer_identity_still_resolves(topo, monkeypatch) -> None:
     assert gw._resolve_peer_identity(MCP_SERVER)[0] == SESSION_KEY
 
 
-# ---------------------------------------------------------------------------
 # Token above pid: the rungs disagree after a warm-pool rekey
-# ---------------------------------------------------------------------------
 # The token's position in the ladder is load-bearing on a 1:1 pid too, and this
 # is the case that shows it. A warm-pool process is re-keyed to a new session
 # while the mapping a reader finds may still name the PREVIOUS one, so where the
@@ -956,9 +948,7 @@ def test_the_token_outranks_a_stale_pid_mapping(topo, monkeypatch, resolver) -> 
         assert mcp_shared._policy_session_key() == CO_TENANT_KEY
 
 
-# ---------------------------------------------------------------------------
 # Rung 1: the protected member binding, above every other source
-# ---------------------------------------------------------------------------
 # The binding gates a PRIVATE memory store, and every rung below it is writable
 # by the same uid it exists to fence, so its three answers must not be
 # collapsed: a key binds, an EMPTY string is a record that exists and is
@@ -1050,12 +1040,10 @@ def test_the_co_tenancy_warning_is_reported_once_per_pid(shared_topo, monkeypatc
     assert len(repeats) == 2
 
 
-# ---------------------------------------------------------------------------
 # Resolution path 5: KIROCREW_HOST_PID env shortcut.
 # The sandbox launcher exports its own HOST pid before any fork/namespace
 # work, so every resolver can look the session_pid file up DIRECTLY —
 # this is the namespace-aware path the pidns xfails above point at.
-# ---------------------------------------------------------------------------
 
 #: Unlike VIEWS, no xfail: the env shortcut must resolve under BOTH views.
 VIEWS_ALL_PASS = ["host", "pidns"]
@@ -1090,13 +1078,11 @@ def test_mcp_core_host_pid_env_resolves_in_any_view(topo, monkeypatch, view) -> 
     assert mcp_core._resolve_session_key() == SESSION_KEY
 
 
-# ---------------------------------------------------------------------------
 # Resolution path 6: gatewayd server-side peer-identity walk.
 # Runs in gatewayd's OWN pid namespace (host pids via SO_PEERCRED), so it is
 # immune to the client's view by construction — the "view" axis does not
 # apply; what matters is that a host-pid walk from the peer resolves the key
 # and returns the full host chain for claim indexing.
-# ---------------------------------------------------------------------------
 
 
 def test_gatewayd_peer_identity_resolves_via_host_walk(topo, monkeypatch) -> None:
@@ -1110,13 +1096,11 @@ def test_gatewayd_peer_identity_resolves_via_host_walk(topo, monkeypatch) -> Non
     assert chain == [MCP_SERVER, KIRO_CLI, SESSION_HOST, GATEWAY]
 
 
-# ---------------------------------------------------------------------------
 # Hardened-reader wiring: every registered .txt reader must refuse a planted
 # symlink at the predictable session_pid_<pid>.txt path (same-uid agent
 # symlink-planting — the surface session_pid_sig.read_session_pid_txt
 # closes). mcp_core's refusal is locked in test_resolve_session_key.py;
 # these lock the remaining three readers.
-# ---------------------------------------------------------------------------
 
 
 def _plant_symlink(topo, host_pid: int) -> None:
@@ -1187,9 +1171,7 @@ def test_gatewayd_peer_identity_refuses_symlinked_pid_file(topo, monkeypatch) ->
     assert chain == [MCP_SERVER, KIRO_CLI, SESSION_HOST, GATEWAY]
 
 
-# ---------------------------------------------------------------------------
 # Call-site registry guard
-# ---------------------------------------------------------------------------
 # Every file referencing the session_pid_<pid>.txt contract must be listed
 # here with its declared role and namespace assumption. If this test fails
 # on your change: prefer REUSING one of the registered resolvers over adding
@@ -1328,7 +1310,7 @@ def _src_root() -> Path:
 def test_session_pid_call_sites_are_registered() -> None:
     src = _src_root()
     found = {
-        str(p.relative_to(src))
+        p.relative_to(src).as_posix()
         for p in src.rglob("*.py")
         if _SESSION_PID_TOKEN.search(p.read_text(encoding="utf-8", errors="replace"))
     }
@@ -1352,9 +1334,7 @@ def test_session_pid_call_sites_are_registered() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # Reflexive-tool strict-gate ratchet
-# ---------------------------------------------------------------------------
 # A REFLEXIVE MCP tool is one whose semantics embed "my session": ledger
 # writes, monitor loops, session-scoped control, attributed channel sends. The
 # invariant is that every one of them resolves the caller through the single
@@ -1458,7 +1438,11 @@ def test_session_reads_require_and_reuse_strict_identity(
     )
     audit = MagicMock()
     monkeypatch.setattr(mcp_core, "sel", lambda: audit)
-    gateway = MagicMock(return_value={"summaries": {}})
+    gateway = MagicMock(
+        side_effect=lambda path, *_a, **_k: (
+            {"ok": True} if path == "/api/sessions/history-access" else {"summaries": {}}
+        )
+    )
     monkeypatch.setattr(mcp_core, "_post", gateway)
 
     history = ConversationLog(base_dir=tmp_path / "sessions")
@@ -1471,6 +1455,7 @@ def test_session_reads_require_and_reuse_strict_identity(
         history.update_metadata(key, {"workspace": workspace, "title": body})
     history_reader = MagicMock(return_value=history)
     monkeypatch.setattr(sessions, "ConversationLog", history_reader)
+    monkeypatch.setattr(sessions, "_ScanListedLog", history_reader)
     log_reader = MagicMock(return_value="READABLE PROTOCOL")
     monkeypatch.setattr(logs.diagnostics, "read_kiro_cli_logs", log_reader)
 
@@ -1487,8 +1472,13 @@ def test_session_reads_require_and_reuse_strict_identity(
     assert ("READABLE PROTOCOL" if tool_name == "kiro_cli_logs" else "CHILD-HISTORY") in result
     assert "PARENT-HISTORY" not in result
     assert audit.log_tool_invocation.call_args.kwargs["session_key"] == caller_key
+    if tool_name != "kiro_cli_logs":
+        # The history tools ask the gateway first, as the caller the gate returned.
+        first = gateway.call_args_list[0]
+        assert first.args[0] == "/api/sessions/history-access"
+        assert first.kwargs == {"session_key": caller_key}
     if tool_name == "list_sessions":
-        gateway.assert_called_once()
+        assert gateway.call_count == 2
         assert gateway.call_args.args[0] == "/api/sessions/summarize"
         assert set(gateway.call_args.args[1]["keys"]) == {"dashboard_target", "dashboard_child"}
         assert gateway.call_args.kwargs == {"timeout": 120, "session_key": caller_key}
@@ -1515,3 +1505,49 @@ def test_memory_recall_uses_the_shared_gate_identity_once(monkeypatch, identifie
     else:
         gateway.assert_not_called()
         assert result == refusal
+
+
+# A channel agent named strictly is named leniently too.
+# The `X-Session-Key` a `kirocrew-core` call forwards comes from the lenient
+# resolver, and an app route that holds an operation from channel agents
+# (Ops Mission Control's `POST /rotation/arm`) reads that header. The hold
+# matches the core deny it replaced only while every key the strict gate
+# returns is also the lenient one's answer.
+
+CHANNEL_KEY = "channel:ops-room"
+
+
+@pytest.mark.parametrize("source", ["token", "env_sole_tenant", "env_unpublished", "signed_pid"])
+def test_the_lenient_resolver_names_every_key_the_strict_one_names(
+    tmp_path, monkeypatch, source
+) -> None:
+    from kiro_crew import mcp_core, session_pid_sig, session_token_sig
+    from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
+    topo = ProcessTopology(tmp_path)
+    topo.add(GATEWAY, 1)
+    topo.add(SESSION_HOST, GATEWAY)
+    topo.add(KIRO_CLI, SESSION_HOST)
+    topo.add(MCP_SERVER, KIRO_CLI)
+    _wire_shared(monkeypatch, topo)
+    monkeypatch.setattr("kiro_crew.mcp_caller._parent_pid", topo.parent_lookup("host"))
+    monkeypatch.setattr(session_pid_sig, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.config.paths.config_dir", lambda: tmp_path)
+    monkeypatch.setattr(session_pid_sig.platform_compat, "get_process_start_id", lambda pid: None)
+    monkeypatch.setattr(session_pid_sig, "_load_hmac_key", lambda: b"k" * 32)
+    if source == "token":
+        monkeypatch.setattr(session_token_sig, "verify_session_token", lambda tok: CHANNEL_KEY)
+        monkeypatch.setenv(STUB_SESSION_TOKEN_ENV, "channel-token")
+    elif source == "env_sole_tenant":
+        session_pid_sig.publish_session_pid(KIRO_CLI, CHANNEL_KEY, co_tenants=[CHANNEL_KEY])
+        monkeypatch.setenv("KIROCREW_SESSION_KEY", CHANNEL_KEY)
+        monkeypatch.setenv("KIROCREW_HOST_PID", str(KIRO_CLI))
+    elif source == "env_unpublished":
+        monkeypatch.setenv("KIROCREW_SESSION_KEY", CHANNEL_KEY)
+        monkeypatch.setenv("KIROCREW_HOST_PID", str(KIRO_CLI))
+    else:
+        session_pid_sig.publish_session_pid(KIRO_CLI, CHANNEL_KEY)
+        monkeypatch.setenv("KIROCREW_HOST_PID", str(KIRO_CLI))
+
+    assert mcp_core._resolve_session_key_strict() == CHANNEL_KEY
+    assert mcp_core._resolve_session_key() == CHANNEL_KEY

@@ -16,13 +16,11 @@ import pytest
 from knowledge_helpers import store_fixture  # noqa: F401
 
 from kiro_crew.knowledge.chunker import HeadingAwareChunker
-from kiro_crew.knowledge.extractor import EntityExtractor
+from kiro_crew.knowledge.extractor import EntityExtractor, extraction_failed
 from kiro_crew.knowledge.readers import FileReader
 from kiro_crew.knowledge.retrieval import ANY_EMBEDDING_SPACE, HybridRetriever, _bytes_to_floats
 
-# ---------------------------------------------------------------------------
 # 8. HybridRetriever -- additional coverage
-# ---------------------------------------------------------------------------
 
 
 class TestHybridRetrieverExtended:
@@ -38,6 +36,13 @@ class TestHybridRetrieverExtended:
     def test_graph_search_no_match(self, store):
         retriever = HybridRetriever(store)
         assert retriever._graph_search("nonexistent") == []
+
+    def test_search_with_a_lone_surrogate_still_finds_the_rest_of_the_query(self, store):
+        # A JSON "\ud83d" escape, or a query cut mid-emoji, carries a lone
+        # surrogate that SQLite cannot bind; the search must still run.
+        item_id = store.add_item("Auth", "JWT token design", "doc")
+        results = HybridRetriever(store).search("JWT " + chr(0xD83D))
+        assert [r["id"] for r in results] == [item_id]
 
     def test_graph_search_with_neighbors(self, store):
         e1 = store.add_entity("Auth", "service")
@@ -82,7 +87,6 @@ class TestHybridRetrieverExtended:
         )
         results = retriever.search("JWT")
         assert len(results) >= 1
-        # Should have multiple match types
         mt = results[0]["match_type"]
         assert "keyword" in mt
 
@@ -106,9 +110,7 @@ class TestHybridRetrieverExtended:
         assert _bytes_to_floats(b"not json") == []
 
 
-# ---------------------------------------------------------------------------
 # 9. EntityExtractor -- additional coverage
-# ---------------------------------------------------------------------------
 
 
 class TestEntityExtractorExtended:
@@ -165,6 +167,7 @@ class TestEntityExtractorExtended:
             "relations": [],
             "category": "document",
             "summary": "",
+            "extraction_failed": True,
         }
 
     def test_parse_response_prose_wrapped(self):
@@ -182,6 +185,7 @@ class TestEntityExtractorExtended:
             "relations": [],
             "category": "document",
             "summary": "",
+            "extraction_failed": True,
         }
 
     def test_parse_response_stray_brace_in_prose(self):
@@ -197,8 +201,8 @@ class TestEntityExtractorExtended:
         assert result["category"] == "runbook"
         assert result["summary"] == "ok"
 
-    def test_parse_response_non_dict_reply_is_empty(self):
-        # A top-level array reply must yield the empty result, not leak an
+    def test_parse_response_non_dict_reply_is_failed(self):
+        # A top-level array reply must yield the failed result, not leak an
         # AttributeError out of _validate (which nuked a whole extract_batch
         # under the old direct json.loads path).
         ext = EntityExtractor()
@@ -210,6 +214,7 @@ class TestEntityExtractorExtended:
             "relations": [],
             "category": "document",
             "summary": "",
+            "extraction_failed": True,
         }
 
     def test_parse_response_two_different_payloads_refuse_the_guess(self):
@@ -224,7 +229,43 @@ class TestEntityExtractorExtended:
             "relations": [],
             "category": "document",
             "summary": "",
+            "extraction_failed": True,
         }
+
+    def test_a_failed_call_is_marked_and_a_chunk_never_sent_is_not(self):
+        import asyncio
+
+        class Pool:
+            def __init__(self, replies=None, raises=False):
+                self.replies, self.raises = replies, raises
+
+            async def send(self, prompt, timeout=60.0, **_kw):
+                return self.replies[0]
+
+            async def send_batch(self, prompts, timeout=60.0, **_kw):
+                if self.raises:
+                    raise RuntimeError("fail")
+                return list(self.replies)
+
+        good = '{"title": "t", "entities": [], "summary": "s"}'
+        run = asyncio.get_event_loop().run_until_complete
+        # A batch: a good reply, an empty one (the pool's failed send), prose.
+        out = run(
+            EntityExtractor(pool=Pool([good, "", "no json here"])).extract_batch(
+                ["a", "b", "   ", "c"]
+            )
+        )
+        assert [extraction_failed(r) for r in out] == [False, True, False, True]
+        # The whole batch raises: every chunk it sent is failed, the blank one is not.
+        out = run(EntityExtractor(pool=Pool(raises=True)).extract_batch(["a", " ", "b"]))
+        assert [extraction_failed(r) for r in out] == [True, False, True]
+        # The single-chunk path: an empty reply is failed, a good one is not.
+        assert extraction_failed(run(EntityExtractor(pool=Pool([""])).extract("a")))
+        assert not extraction_failed(run(EntityExtractor(pool=Pool([good])).extract("a")))
+        # Never sent: no pool, or a blank chunk.
+        assert not extraction_failed(run(EntityExtractor().extract("a")))
+        assert not any(map(extraction_failed, run(EntityExtractor().extract_batch(["a"]))))
+        assert not extraction_failed(run(EntityExtractor(pool=Pool([""])).extract("  ")))
 
     def test_validate_partial_data(self):
         ext = EntityExtractor()
@@ -235,9 +276,7 @@ class TestEntityExtractorExtended:
         assert result["category"] == "runbook"
 
 
-# ---------------------------------------------------------------------------
 # 10. Chunker -- additional coverage
-# ---------------------------------------------------------------------------
 
 
 class TestChunkerExtended:
@@ -259,7 +298,6 @@ class TestChunkerExtended:
         assert "Hello world" in slides[0]["content"]
 
     def test_chunk_code_oversized(self):
-        # Generate a single huge function
         lines = ["def big():"] + [f"    x = {i}" for i in range(1000)]
         code = "\n".join(lines)
         chunker = HeadingAwareChunker(target_size=50)
@@ -317,9 +355,7 @@ class TestChunkerExtended:
         assert len(overlap_prefix.split()) >= 2
 
 
-# ---------------------------------------------------------------------------
 # 11. FileReader -- additional coverage
-# ---------------------------------------------------------------------------
 
 
 class TestFileReaderExtended:
@@ -414,9 +450,7 @@ class TestPysqlite3Fallback:
         self._reload_without_pysqlite3("kiro_crew.snapshot")
 
 
-# ---------------------------------------------------------------------------
 # 12. chunk_markdown() -- heading-aware markdown chunking
-# ---------------------------------------------------------------------------
 
 
 class TestChunkMarkdown:
@@ -430,7 +464,6 @@ class TestChunkMarkdown:
         chunker = HeadingAwareChunker(target_size=500)
         chunks = chunker.chunk_markdown(text)
         assert len(chunks) >= 2
-        # All chunks have required fields
         for c in chunks:
             assert "content" in c
             assert "section_title" in c
@@ -493,16 +526,14 @@ class TestChunkMarkdown:
         assert len(chunks) == 1
         chunk = chunks[0]
         assert chunk["line_start"] == 1
-        # The body's last real content line is line 6; before the fix this was
-        # reported as 8 (6 + 2 injected newlines), citing two lines past EOF.
+        # The last content line is 6; counting the 2 injected newlines would cite
+        # lines past EOF.
         assert chunk["line_end"] == 6
         assert chunk["line_end"] <= total_lines
 
     def test_merged_section_ending_in_whitespace_only_line(self):
-        # The last section's body trails a whitespace-only line, which strip()
-        # drops from the emitted content. A blank tail is not a content line, so
-        # line_end must stay on the last line carrying real text (4) instead of
-        # counting the blank tail line (5) that the content does not hold.
+        # strip() drops the whitespace-only tail, so line_end stays on the last
+        # line with real text (4), not the blank line 5.
         text = (
             "## Alpha\n"  # line 1
             "body a\n"  # line 2
@@ -519,9 +550,7 @@ class TestChunkMarkdown:
         assert chunk["line_end"] == 4
 
 
-# ---------------------------------------------------------------------------
 # 13. FileReader -- .docx content_type metadata
-# ---------------------------------------------------------------------------
 
 
 class TestDocxContentType:
@@ -531,7 +560,6 @@ class TestDocxContentType:
             from docx import Document
         except ImportError:
             pytest.skip("python-docx not installed")
-        # Create a minimal .docx
         doc = Document()
         doc.add_heading("Test Heading", level=1)
         doc.add_paragraph("Some content here.")
@@ -599,9 +627,7 @@ class TestCosineSimilarityDimensionMismatch:
         assert HybridRetriever._cosine_similarity([], []) == 0.0
 
 
-# ---------------------------------------------------------------------------
 # EntityExtractor -- untrusted-chunk nonce-suffixed delimiters (CWE-94)
-# ---------------------------------------------------------------------------
 
 
 class TestEntityExtractorNonceDelimiters:

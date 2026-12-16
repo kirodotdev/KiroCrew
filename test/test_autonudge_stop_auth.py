@@ -4,7 +4,7 @@
 session identity or make HTTP calls. Each VALIDATES its arguments and returns a
 DIRECTIVE string — a human-readable confirmation plus an opaque marker carrying
 the validated payload (and NO session key). The session-aware consumer
-(``dashboard.chat_runner._run_chat``'s ``EVENT_TOOL_RESULT`` handler) decodes the
+(``_on_tool_result`` in ``dashboard/chat_turn/tool_results.py``) decodes the
 marker and applies the effect against ITS OWN slot via
 ``dashboard.session_directive_apply.apply_session_directive``.
 
@@ -33,6 +33,7 @@ import asyncio
 import logging
 
 import pytest
+from stopped_loop_tombstone_helpers import RESEARCH_LAB, plant_tombstone_provider
 
 import kiro_crew.mcp_core as mcp_core
 from kiro_crew import autonudge_authz, session_directive
@@ -75,7 +76,8 @@ def test_monitor_start_returns_directive_with_validated_payload(default_install,
         "message": "check PR #1 until green",
         "idle_secs": 300,
         "max_cycles": 5,
-        "max_runtime_secs": 14_400,
+        # No budget passed: the operator's runtime ceiling (7 days as shipped).
+        "max_runtime_secs": 604_800,
         # Whether the loop may be observation-gated. Always present and True
         # unless the caller opted out, so whichever surface applies this
         # directive reads the same decision the ack reported.
@@ -260,12 +262,9 @@ def test_autonudge_stop_short_circuits_for_non_nudgeable_session(monkeypatch, ga
 class _FakeLoop:
     """Prompt-loop double.
 
-    ``gate`` mirrors ``NudgeLoop.gate``: a prompt loop carries probe state in
-    ``monitor`` only when it is gated, and ``is_structured_monitor_loop`` reads
-    ``monitor is not None and not gate`` to tell a controller-owned structured
-    monitor apart from a prompt loop. A double that sets ``monitor`` without
-    ``gate=True`` is therefore routed to the structured ``monitor_update`` path,
-    which refuses ``message``/``max_cycles``/``active`` as legacy fields.
+    ``is_structured_monitor_loop`` reads ``monitor is not None and not gate``, so a
+    double with ``monitor`` but no ``gate=True`` routes to the structured path, which
+    refuses ``message``/``max_cycles``/``active``.
     """
 
     def __init__(
@@ -298,12 +297,14 @@ class _FakeMonitor:
     """The two monitor fields the paused-loop branch reads about a subject.
 
     ``terminal_pending`` is the owed final turn (``"success"``/``"blocked"``) a
-    channel loop records on observing a terminal subject; ``outcome`` is the
-    settled classification written once that turn lands.
+    channel loop records on observing a terminal subject, ``terminal_delivered``
+    the same outcome once that turn landed and only its settlement remains, and
+    ``outcome`` is the settled classification written once the settlement runs.
     """
 
-    def __init__(self, *, terminal_pending="", outcome=None):
+    def __init__(self, *, terminal_pending="", terminal_delivered="", outcome=None):
         self.terminal_pending = terminal_pending
+        self.terminal_delivered = terminal_delivered
         self.outcome = outcome
 
 
@@ -382,14 +383,8 @@ _RESEARCH_SESSION = "dashboard:research-a1b2c3d4"
 def test_applier_ack_discloses_the_gated_cadence(monkeypatch):
     """A gated loop must not be acknowledged with an every-interval promise.
 
-    This applier defaults ``gate`` to True, so the unconditional "re-injects every
-    {idle_secs}s" was wrong for its own default: a quiet tick on a gated loop spends no
-    turn at all. The MCP tool's ack already disclosed this; the dashboard directive
-    applier did not, and the pull request's own description claims the arming surface
-    says so.
-
-    The cadence is read off the ARMED loop rather than the request, because this surface
-    knows what the tool has to infer -- whether a monitor was actually attached.
+    A quiet tick on a gated loop (this applier's default) spends no turn. The cadence is
+    read off the ARMED loop, which knows whether a monitor was actually attached.
     """
     from kiro_crew.monitoring.models import MonitorState
 
@@ -417,6 +412,7 @@ def test_applier_ack_discloses_the_gated_cadence(monkeypatch):
     assert "wake criteria" in result, "and say what decides a wake"
     assert "acme/widgets#42" in result, "and name the subject it is watching"
     assert "message re-injects every 300s" not in result, "not the plain promise"
+    assert "raises Skip()" not in result, "no cost line on a gated loop"
 
 
 def test_applier_ack_keeps_the_plain_promise_for_an_ungated_loop(monkeypatch):
@@ -438,6 +434,7 @@ def test_applier_ack_keeps_the_plain_promise_for_an_ungated_loop(monkeypatch):
     )
     assert "re-injects every 300s" in result
     assert "only when the tick needs you" not in result
+    assert "raises Skip() until its output changes runs no model" in result
 
 
 def test_applier_monitor_start_arms_via_the_session_binding_key(monkeypatch):
@@ -717,13 +714,8 @@ def test_applier_monitor_update_budget_stopped_denial_names_the_budget(monkeypat
 def test_a_probe_state_double_is_a_legacy_loop_only_while_it_carries_the_gate():
     """Pin ``_FakeLoop``'s premise against the production predicate itself.
 
-    ``monitor_update`` splits on record KIND before it reads a single bound, and a
-    ``monitor`` object alone does not decide that kind. So every paused-loop test
-    below depends on ``gate=True`` putting its double on the LEGACY side — a
-    dependency the class docstring states but nothing executes, so an edit to
-    ``is_structured_monitor_loop`` reports itself only as five assertion failures
-    against a refusal string that names neither the flag nor the routing. This one
-    fails alongside them naming the predicate, so the batch has a cause in it.
+    The paused-loop tests below rely on ``gate=True`` putting the double on the LEGACY
+    side; if the predicate changes, this failure names the cause.
     """
     from kiro_crew.autonudge import is_structured_monitor_loop
 
@@ -736,17 +728,12 @@ def test_a_probe_state_double_is_a_legacy_loop_only_while_it_carries_the_gate():
     assert not is_structured_monitor_loop(plain_prompt_loop)
 
 
-def test_applier_owed_terminal_turn_is_not_reported_as_a_spent_cap(monkeypatch):
+@pytest.mark.parametrize(("pending", "delivered"), [("success", ""), ("", "success")])
+def test_applier_owed_terminal_turn_is_not_reported_as_a_spent_cap(monkeypatch, pending, delivered):
     """A channel loop whose subject MERGED must not be told it ran out of cycles.
 
-    A channel-bound loop does not settle on observation: the probe records the owed
-    final turn in ``monitor.terminal_pending`` and leaves the loop active with no
-    ``outcome``. If that turn is refused (a busy thread) and the retry finds the cap
-    spent, the loop deactivates with ``stopped_reason="cycle_cap"`` before the
-    settlement that would promote the debt ever runs. Reading the reason alone then
-    contradicts a fact already durably on disk — and because the cap is also being
-    raised here, the loop would be REVIVED to watch a subject that already merged,
-    which is the wasted fresh loop this costs.
+    The owed final turn sits in ``terminal_pending``; if the cap is spent first the loop
+    stops as ``cycle_cap``. Raising the cap would then revive a watch on a merged subject.
     """
     loop = _FakeLoop(
         "loop-owed-merged",
@@ -755,7 +742,7 @@ def test_applier_owed_terminal_turn_is_not_reported_as_a_spent_cap(monkeypatch):
         active=False,
         stopped_reason="cycle_cap",
         slot_key="slack:C123:170.5",
-        monitor=_FakeMonitor(terminal_pending="success"),
+        monitor=_FakeMonitor(terminal_pending=pending, terminal_delivered=delivered),
         gate=True,
     )
     svc = _FakeSvc(loop)
@@ -776,7 +763,8 @@ def test_applier_owed_terminal_turn_is_not_reported_as_a_spent_cap(monkeypatch):
     assert "monitor_start" in result
 
 
-def test_applier_owed_blocked_turn_is_not_reported_as_a_merge(monkeypatch):
+@pytest.mark.parametrize(("pending", "delivered"), [("blocked", ""), ("", "blocked")])
+def test_applier_owed_blocked_turn_is_not_reported_as_a_merge(monkeypatch, pending, delivered):
     """A subject closed WITHOUT merging is terminal but is not good news.
 
     It stopped on a question the operator has to answer — reopen, or abandon — so it
@@ -790,7 +778,7 @@ def test_applier_owed_blocked_turn_is_not_reported_as_a_merge(monkeypatch):
         active=False,
         stopped_reason="cycle_cap",
         slot_key="slack:C123:170.5",
-        monitor=_FakeMonitor(terminal_pending="blocked"),
+        monitor=_FakeMonitor(terminal_pending=pending, terminal_delivered=delivered),
         gate=True,
     )
     svc = _FakeSvc(loop)
@@ -924,19 +912,21 @@ def test_applier_monitor_update_without_a_loop_is_a_clean_noop(monkeypatch):
 
 
 def test_applier_autonudge_stop_records_tombstone_for_loop_resolved_by_binding(monkeypatch):
-    """Research Lab retains source-owned stop evidence for its watchdog."""
+    """A slot whose app reads the stopped row back keeps it as stop evidence."""
     svc = _FakeSvc(_FakeLoop("loop-1"))
     _install_svc(monkeypatch, svc)
+    keeps = plant_tombstone_provider(monkeypatch)
     result = asyncio.run(
         apply_session_directive(
             _fake_state(),
-            _fake_slot(key="research-a1b2c3d4", app="auto-research"),
+            _fake_slot(key="research-a1b2c3d4", app=RESEARCH_LAB),
             _RESEARCH_SESSION,
             "autonudge_stop",
             {"reason": "done"},
         )
     )
     assert svc.get_by_slot_keys == [binding_key_for(_RESEARCH_SESSION)]
+    assert keeps.asked == [(binding_key_for(_RESEARCH_SESSION), RESEARCH_LAB)]
     assert svc.updated == [("loop-1", {"active": False, "stopped_reason": AUTONUDGE_STOP_REASON})]
     assert svc.removed == []
     assert "stopped" in result.lower()
@@ -960,40 +950,14 @@ def test_applier_autonudge_stop_removes_ordinary_monitor_loop(monkeypatch):
     assert "stopped" in result.lower()
 
 
-@pytest.mark.parametrize(
-    "session_key",
-    (
-        "dashboard:research-notes",
-        "dashboard:research-a1b2c3d",
-        "dashboard:research-a1b2c3d4-extra",
-        "dashboard:research-A1B2C3D4",
-    ),
-)
-def test_applier_autonudge_stop_removes_research_prefix_lookalikes(monkeypatch, session_key):
-    """App provenance cannot turn a non-canonical lookalike into a worker."""
-    svc = _FakeSvc(_FakeLoop("loop-lookalike"))
-    _install_svc(monkeypatch, svc)
-
-    result = asyncio.run(
-        apply_session_directive(
-            _fake_state(),
-            _fake_slot(key=binding_key_for(session_key), app="auto-research"),
-            session_key,
-            "autonudge_stop",
-            {"reason": "done"},
-        )
-    )
-
-    assert svc.get_by_slot_keys == [binding_key_for(session_key)]
-    assert svc.removed == ["loop-lookalike"]
-    assert svc.updated == []
-    assert "stopped" in result.lower()
-
-
 def test_applier_autonudge_stop_removes_canonical_user_named_slot(monkeypatch):
-    """A canonical-looking name is not proof of Research Lab ownership."""
+    """The provider reads the slot's persisted provenance, never its name.
+
+    A person's slot named like an app's worker carries no app, so the stop removes it.
+    """
     svc = _FakeSvc(_FakeLoop("loop-user-named"))
     _install_svc(monkeypatch, svc)
+    keeps = plant_tombstone_provider(monkeypatch)
 
     result = asyncio.run(
         apply_session_directive(
@@ -1006,6 +970,7 @@ def test_applier_autonudge_stop_removes_canonical_user_named_slot(monkeypatch):
     )
 
     assert svc.get_by_slot_keys == [binding_key_for(_RESEARCH_SESSION)]
+    assert keeps.asked == [(binding_key_for(_RESEARCH_SESSION), "")]
     assert svc.removed == ["loop-user-named"]
     assert svc.updated == []
     assert "stopped" in result.lower()
@@ -1029,10 +994,11 @@ async def test_applier_autonudge_stop_tombstone_survives_api_retry_and_restart(
     # revive work the worker already finished.
     await svc1.update(loop.id, active=False)
     _install_svc(monkeypatch, svc1)
+    plant_tombstone_provider(monkeypatch)
 
     await apply_session_directive(
         _fake_state(),
-        _fake_slot(key="research-a1b2c3d4", app="auto-research"),
+        _fake_slot(key="research-a1b2c3d4", app=RESEARCH_LAB),
         _RESEARCH_SESSION,
         "autonudge_stop",
         {"reason": "goal met"},
@@ -1169,14 +1135,8 @@ _MISS_MESSAGE = (
 def test_applier_autonudge_stop_miss_logs_caller_binding_and_active_slot_keys(monkeypatch, caplog):
     """The miss branch records the pair that identifies WHICH miss this is.
 
-    A miss has two possible causes — a slot-key spelling the lookup does not
-    model, or an arming path that registered a key the session later resolves
-    differently — and they are told apart only by the caller's resolved binding
-    next to the slot keys the store actually holds. Nothing else captures that
-    pair, so the diagnostic has to be emitted where the miss is detected.
-
-    Server-side ONLY: the log carries the slot keys, the returned message must
-    stay byte-identical and keep reporting a count.
+    The caller's binding next to the stored slot keys tells an unmodelled spelling from
+    a re-resolved key. Server-side ONLY: the returned message keeps the keys out.
     """
     loops = [
         _FakeLoop("loop-a", slot_key="chat-91-1700009991"),
@@ -1233,11 +1193,8 @@ def test_applier_autonudge_stop_logs_nothing_when_no_loop_exists(monkeypatch, ca
 def test_autonudge_stop_directive_does_not_read_as_confirmation(default_install):
     """The tool's OWN return is the only text the model receives in-turn.
 
-    The consumer applies the effect after the model already has this string, and
-    the applier's outcome lands on the transcript rather than rewriting the
-    model's tool result — so this wording must not let a caller conclude a loop
-    was found or stopped. The measured failure it guards is a loop that called
-    stop repeatedly, read a success-shaped reply each time, and never checked.
+    The effect is applied after the model has this string, so the wording must not
+    claim a loop was found or stopped.
     """
     result = _call_tool_inner("autonudge_stop", {"reason": "done"})
     assert session_directive.decode(result, "autonudge_stop") == {"reason": "done"}
@@ -1248,13 +1205,9 @@ def test_autonudge_stop_directive_does_not_read_as_confirmation(default_install)
 
 # ── The wake judge at the tool surface ────────────────────────────────────────
 #
-# These exist because the feature was unreachable while every Python-level test
-# passed. The handler read ``args.get("judge")`` and the applier stored it, so a
-# test that called the tool with a judge argument went green -- but the field was
-# absent from the model-facing ``inputSchema``, so no agent could ever send one.
-# QA found a real agent arming a loop with ``judge == {}`` and the criteria pasted
-# into ``message`` as prose. The schema assertion below is the one that fails
-# without the fix; the payload assertion guards the hop after it.
+# A handler test with a judge argument passes even when ``judge`` is missing from the
+# model-facing ``inputSchema``, which no agent could then send. So the schema is
+# asserted directly, and the payload assertion guards the hop after it.
 
 
 def _schema_for(tool_name: str) -> dict:

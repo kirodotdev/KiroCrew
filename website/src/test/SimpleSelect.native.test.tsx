@@ -136,3 +136,19 @@ describe('SimpleSelect on a touch device', () => {
     expect(screen.getByRole('combobox', { name: 'Language' }).tagName).toBe('BUTTON')
   })
 })
+
+describe('SimpleSelect touch path over a custom face', () => {
+  it('stretches the native select over the whole face box so every wrapped line opens it', () => {
+    render(<SimpleSelect options={LANGS} value="en-US" onChange={() => {}} className="h-auto min-h-12" triggerContent={<span>face</span>} />)
+    const overlay = screen.getByTestId('simple-select-overlay')
+    const select = overlay.querySelector('select')!
+    expect(select).toHaveClass('h-full')
+    expect(select).toHaveClass('min-h-12')
+    expect((select.parentElement as HTMLElement).style.height).toBe('100%')
+  })
+
+  it('leaves a select with no custom face at its own height', () => {
+    render(<SimpleSelect options={LANGS} value="en-US" onChange={() => {}} className="h-auto min-h-12" />)
+    expect(screen.getByRole('combobox')).not.toHaveClass('h-full')
+  })
+})

@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Literal
 
+from kiro_crew.skill_runtime import authoring as _authoring
+
 if TYPE_CHECKING:
     from kiro_crew.skills import AutoSkillProvenance, ClaimRefusal, SkillsLoader
 
@@ -75,7 +77,11 @@ def find_similar(
     for name, skill_file, _within in loader._iter():
         if exclude and name == exclude:
             continue
-        meta = loader._cached_frontmatter(skill_file, within=_within)
+        # A reader: one SKILL.md that is not UTF-8 is left out of the compare,
+        # never the whole dedupe (rationale on the helper).
+        meta = loader._readable_frontmatter(skill_file, within=_within)
+        if meta is None:
+            continue
         existing = meta.get("description", "")
         if not existing:
             continue
@@ -177,7 +183,7 @@ def create_auto_skill(
             # the safe side: overwriting destroys their content.
             logger.info("Auto skill %s claimed concurrently, skipping", name)
             return None
-    (skill_dir / "SKILL.md").write_text(content, encoding="utf-8")
+    _authoring._write_new_skill_md(skill_dir, content)
     loader._invalidate_iter_cache()  # new skill visible to trigger matching now
     logger.info("Created auto skill: %s", name)
     return name
@@ -259,13 +265,18 @@ def update_auto_skill(
         _vn = 0
     if _vn > 1:
         _carry.append(f"version: {_vn}")
-    if str(existing_meta.get("pinned", "")).strip().lower() in ("true", "1", "yes"):
+    if sk.frontmatter_pinned(existing_meta):
         _carry.append("pinned: true")
     if str(existing_meta.get("inject_on_trigger", "")).strip().lower() == "false":
         _carry.append("inject_on_trigger: false")
     if _carry:
         content = content.replace("\n---\n", "\n" + "\n".join(_carry) + "\n---\n", 1)
-    skill_file.write_text(content, encoding="utf-8")
+    # Atomic replace through update_skill's pinned-directory write, which keeps
+    # the file's mode and ACL: a write that fails part way must leave the live
+    # skill as it was, not truncated.
+    if not loader.update_skill(name, content):
+        logger.warning("Refusing to refine %s: its skill file could not be replaced", name)
+        return False
     loader._invalidate_iter_cache()  # so the refined triggers/description apply now
     logger.info("Refined auto skill: %s", name)
     return True
@@ -313,19 +324,24 @@ def _auto_created_ts(loader: SkillsLoader, meta: dict) -> float:
 def _auto_activity(loader: SkillsLoader, key: str, path_str: str, meta: dict) -> tuple[int, float]:
     """Return ``(hits, anchor_ts)`` for an auto-skill.
 
-    ``anchor_ts`` is the most recent evidence of relevance: last recorded
-    use, else the created_at frontmatter, else the file mtime — so a
-    never-used-but-freshly-created skill is not treated as ancient.
+    ``anchor_ts`` is the most recent evidence of relevance: the newer of the
+    last recorded use and the created_at frontmatter, else the file mtime — so a
+    never-used-but-freshly-created skill is not treated as ancient. The last
+    use comes from ``last_use``, which outlives the ledger's 30-day ranking
+    TTL, so a restart cannot shorten ``archive_after_days``.
     """
     hits = 0
     last_seen = 0.0
     if loader._usage is not None:
         try:
-            hits_f, last_seen = loader._usage.score(key)
+            hits_f, _ = loader._usage.score(key)
             hits = int(hits_f)
+            last_seen = loader._usage.last_use(key)
         except Exception:
             hits, last_seen = 0, 0.0
-    anchor = last_seen or loader._auto_created_ts(meta)
+    # The newer of the two: a use recorded before a same-slug skill was recreated
+    # must not age the new one.
+    anchor = max(last_seen, loader._auto_created_ts(meta))
     if not anchor:
         try:
             anchor = Path(path_str).stat().st_mtime
@@ -362,6 +378,8 @@ def archive_auto_skill(loader: SkillsLoader, name: str) -> bool:
 
     Refuses non-auto skills. Returns True on success.
     """
+    from kiro_crew.atomic_write import rename_with_retry
+
     if not loader.is_auto_generated(name):
         return False
     slug = name.split("/", 1)[1]
@@ -378,7 +396,11 @@ def archive_auto_skill(loader: SkillsLoader, name: str) -> bool:
         while (loader._archive_root() / f"{slug}-{i}").exists():
             i += 1
         dest = loader._archive_root() / f"{slug}-{i}"
-    shutil.move(str(src), str(dest))
+    try:
+        rename_with_retry(src, dest)
+    except OSError as exc:
+        logger.warning("Could not archive %s; it stays live: %s", name, exc)
+        return False
     loader._invalidate_iter_cache()
     logger.info("Archived auto skill: %s", name)
     return True
@@ -396,6 +418,7 @@ def restore_auto_skill(loader: SkillsLoader, slug: str) -> str | None:
     unacquired lock is a refusal rather than a licence to claim uncoordinated.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.atomic_write import rename_with_retry
 
     if not loader._is_pending_slug_safe(slug):
         return None
@@ -417,7 +440,11 @@ def restore_auto_skill(loader: SkillsLoader, slug: str) -> str | None:
             )
             return None
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dest))
+        try:
+            rename_with_retry(src, dest)
+        except OSError as exc:
+            logger.warning("Could not restore %s; it stays archived: %s", name, exc)
+            return None
     loader._invalidate_iter_cache()
     logger.info("Restored auto skill: %s", name)
     return name
@@ -458,6 +485,8 @@ def run_skill_lifecycle(
 
     Returns a counts dict: ``{checked, marked_stale, archived, capped}``.
     """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
     if now is None:
         now = time.time()
     if cron_referenced is None:
@@ -466,6 +495,9 @@ def run_skill_lifecycle(
     stale_cutoff = now - stale_after_days * 86400
     archive_cutoff = now - archive_after_days * 86400
     counts = {"checked": 0, "marked_stale": 0, "archived": 0, "capped": 0}
+    if loader._usage is not None:
+        # A use another process (`kirocrew run`) wrote to the shared ledger counts too.
+        loader._usage.refresh()
 
     # Snapshot live auto-skills with their activity + exemption status.
     rows: list[dict] = []
@@ -475,7 +507,7 @@ def run_skill_lifecycle(
         # recorded rather than reading it unconfined for a ranking signal.
         meta = loader._cached_frontmatter(Path(s["path"]), within=s.get("confine_root"))
         hits, anchor = loader._auto_activity(key, s["path"], meta)
-        pinned = str(meta.get("pinned", "")).strip().lower() == "true"
+        pinned = sk.frontmatter_pinned(meta)
         slug = key.split("/")[-1]
         exempt_row = (
             pinned
@@ -557,12 +589,13 @@ def _auto_slug_claim_lock(loader: SkillsLoader) -> Iterator[bool]:
     entries.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.platform_compat import open_create_or_existing
 
     lock_path = loader._dir / sk.AUTO_SLUG_CLAIM_LOCK_NAME
     fd: int | None = None
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        fd = open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)
     except OSError:
         fd = None
     if fd is None:
@@ -628,9 +661,10 @@ def _auto_slug_available(
 
     A pending UPDATE candidate reserves NOTHING in the live tree, which is
     why the ``"live"`` test reads the queued candidate's ``kind``. An update
-    is queued under a name derived from its target (``<target-slug>-update``)
-    and promotes to ``auto/<target-slug>``, so treating it as a reservation
-    would hold ``auto/<target-slug>-update`` against an unrelated skill that
+    is queued under a name derived from its target
+    (``<target-slug>-update-<8 hex>``) and promotes to ``auto/<target-slug>``,
+    so treating it as a reservation would hold that name against an unrelated
+    skill that
     slugifies to that name and drop it for good, since consolidation advances
     its message offset whatever one candidate's outcome. The kind test FAILS
     CLOSED: a pending directory whose metadata is missing, unreadable, or
@@ -659,6 +693,84 @@ def _auto_slug_available(
     return not pending_dir.exists() or loader._read_pending_meta(slug).get("kind") == "update"
 
 
+def _staged_digest(loader: SkillsLoader, pdir: Path) -> str | None:
+    """The digest of a pending candidate's ``SKILL.md`` and scripts, never its metadata.
+
+    One pinned read (``_read_candidate_pinned``) hashed with ``_candidate_digest``,
+    the reader and digest that dismiss and approve use. The metadata is left out
+    because ``staged_sha256`` itself lives in ``.meta.json``. ``None`` when the
+    pinned read refuses the tree: a link, a hardlink, a non-regular entry such as a
+    FIFO, a file over its byte cap, or a tree over its entry or depth budget. A
+    ``None`` never matches a recorded digest.
+    """
+    # Local: test_runtime_modules_import_no_other_kiro_crew_name bars a module-scope one.
+    from kiro_crew.skills_pending_busy import PendingCandidateBusy
+    from kiro_crew.skills_review import _candidate_digest  # circular import via the facade
+
+    try:
+        read = loader._read_candidate_pinned(pdir)
+    except PendingCandidateBusy:
+        return None
+    if read is None:
+        return None
+    body, _meta, scripts = read
+    return _candidate_digest(body, {}, scripts)
+
+
+def _replace_queued_updates(
+    loader: SkillsLoader, root: Path, target: str, keep: str
+) -> list[tuple[str, str]]:
+    """Remove every other queued UPDATE candidate for ``target`` still as it was staged.
+
+    The caller holds :func:`_auto_slug_claim_lock` and has fully written ``keep``.
+    A candidate is removed only when its ``SKILL.md`` and scripts still hash to the
+    ``staged_sha256`` its metadata recorded at staging (:func:`_staged_digest`). A
+    missing or non-string field, a tree the pinned read refuses, or a different
+    digest (the candidate was edited after staging) keeps it, and both stay queued. Returns ``(slug,
+    consumed_at)`` per removal so the caller can retire each notification.
+    """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    # Local: test_runtime_modules_import_no_other_kiro_crew_name bars a module-scope one.
+    from kiro_crew.skills_pending_busy import PendingCandidateBusy
+    from kiro_crew.skills_review import _candidate_digest  # circular import via the facade
+
+    removed: list[tuple[str, str]] = []
+    try:
+        children = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return removed
+    for child in children:
+        slug = child.name
+        if slug == keep or not sk._AUTO_NAME_PATTERN.match(slug):
+            continue
+        if child.is_symlink() or not child.is_dir():
+            continue
+        try:
+            read = loader._read_candidate_pinned(child)
+        except PendingCandidateBusy:
+            continue
+        if read is None:
+            continue
+        body, meta, scripts = read
+        if meta.get("kind") != "update" or meta.get("target") != target:
+            continue
+        recorded = meta.get("staged_sha256")
+        if not isinstance(recorded, str) or not recorded:
+            continue
+        if _candidate_digest(body, {}, scripts) != recorded:
+            continue
+        consumed_at = datetime.now(tz=timezone.utc).isoformat()
+        try:
+            shutil.rmtree(child)
+        except OSError:
+            logger.warning("Could not remove replaced pending update %s", slug)
+            continue
+        logger.info("Replaced pending skill update %s with %s (target %s)", slug, keep, target)
+        removed.append((slug, consumed_at))
+    return removed
+
+
 def stage_skill_candidate(
     loader: SkillsLoader,
     slug: str,
@@ -673,6 +785,8 @@ def stage_skill_candidate(
     target: str | None = None,
     base_version: int | None = None,
     refusal: ClaimRefusal | None = None,
+    missing_scripts: list[str] | None = None,
+    rejected_scripts: dict[str, list[str]] | None = None,
 ) -> str | None:
     """Write a skill candidate to the pending queue (not live).
 
@@ -693,8 +807,22 @@ def stage_skill_candidate(
     version the merge was based on. These are written into ``.meta.json``
     (``kind`` always; ``target`` / ``base_version`` only when provided) so
     existing new-candidate callers are unaffected.
+
+    ``missing_scripts`` names scripts the procedure cites that the candidate does
+    not ship, and ``rejected_scripts`` maps each script the static validator
+    refused to its findings. Each is written into ``.meta.json`` only when
+    non-empty, so the reviewer sees why a cited script is absent.
+
+    An update records ``staged_sha256`` (:func:`_staged_digest` of the tree it
+    wrote) in ``.meta.json``. Once it is fully written and its digest is computed,
+    every other queued update for the same ``target`` whose files still hash to
+    its own ``staged_sha256`` is removed and reported consumed with outcome
+    ``superseded``; one changed since
+    staging, or without the field, stays queued beside it. A supplied base version
+    must match the readable live version before any queued update is removed.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.skills_script_refs import bound_rejected_scripts, shippable_script_name
 
     if not sk._AUTO_NAME_PATTERN.match(slug):
         logger.warning("Rejected pending skill: slug %r failed validation", slug)
@@ -776,7 +904,7 @@ def stage_skill_candidate(
                 for s in clean_scripts:
                     fn = str(s.get("filename", "")).strip()
                     # Guard the script filename against traversal / nesting.
-                    if not fn or "/" in fn or "\\" in fn or ".." in fn:
+                    if not shippable_script_name(fn):
                         continue
                     (sdir / fn).write_text(str(s.get("content", "")), encoding="utf-8")
                     script_names.append(fn)
@@ -795,6 +923,17 @@ def stage_skill_candidate(
                 meta["target"] = target
             if base_version is not None:
                 meta["base_version"] = base_version
+            if missing_scripts:
+                meta["missing_scripts"] = list(missing_scripts)
+            if rejected_scripts:
+                meta["rejected_scripts"] = bound_rejected_scripts(rejected_scripts)
+            staged_sha: str | None = None
+            if _claim == "pending-update":
+                # Read back from disk, so the digest names the bytes a later
+                # replacement compares against.
+                staged_sha = _staged_digest(loader, pdir)
+                if staged_sha is not None:
+                    meta["staged_sha256"] = staged_sha
             (pdir / ".meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         except Exception:
             # A partial write (e.g. disk full) must not leave a CLAIMED but empty
@@ -803,6 +942,23 @@ def stage_skill_candidate(
             # Roll back the atomic claim so the slug can be re-staged cleanly.
             shutil.rmtree(pdir, ignore_errors=True)
             raise
+        # A stale merge cannot supersede an approvable queued update. An unreadable
+        # live version keeps both candidates for review rather than guessing a base,
+        # and a new candidate the pinned reader refuses never displaces a readable one.
+        replaced = []
+        if _claim == "pending-update" and target:
+            replace_queued = base_version is None
+            if base_version is not None:
+                try:
+                    replace_queued = base_version == loader.get_auto_skill_version(target)
+                except Exception:
+                    replace_queued = False
+            if replace_queued and staged_sha is not None:
+                replaced = _replace_queued_updates(loader, root, target, pdir.name)
+    for replaced_slug, consumed_at in replaced:
+        sk._emit_pending_consumed(
+            {"slug": replaced_slug, "outcome": "superseded", "consumed_at": consumed_at}
+        )
     logger.info("Staged pending skill candidate: %s (scripts=%d)", name, len(script_names))
     # Notify any registered observer (the gateway wires a bell-feed
     # notification + a ``skills.pending_changed`` WS event) so a candidate
@@ -840,33 +996,75 @@ def pending_candidate_is_staged(loader: SkillsLoader, slug: str) -> bool:
     caller that renders both as "approved or dismissed elsewhere" tells the user
     their candidate is gone while it sits in the list. This separates them.
 
-    Deliberately a by-name probe, and deliberately not a security check: the pinned
-    read is the authority on whether anything may be READ, and this runs only after
-    that read already refused. Losing the race changes which refusal message a user
-    sees and can never turn a refusal into a read, which is why a second traversal
-    would be cost without a property.
+    It uses the same link-free shape check as pending enumeration. That preserves
+    the message distinction without following a candidate directory or ``SKILL.md``
+    link by name before the descriptor-pinned reader makes the security decision.
     """
+    from kiro_crew.skills_candidate_tree import _pending_candidate_shape
+
     if not loader._is_pending_slug_safe(slug):
         return False
-    return (loader._pending_root() / slug / "SKILL.md").exists()
+    return _pending_candidate_shape(loader._pending_root() / slug) is not None
 
 
-def dismiss_pending_skill(loader: SkillsLoader, slug: str) -> bool:
-    """Delete a pending candidate. Returns True if it existed."""
+def dismiss_pending_skill(
+    loader: SkillsLoader, slug: str, content_sha256: str | None = None
+) -> bool:
+    """Delete a pending candidate. Returns True if it existed.
+
+    With ``content_sha256`` (the detail read's digest, the value approve sends),
+    the candidate is deleted only if it is still those bytes: under the slug claim
+    lock a fresh pinned read is hashed and compared. A different or unreadable
+    candidate raises :class:`PendingDismissRefused` ``content_changed`` and stays
+    queued; an unacquired lock raises ``lock_unavailable``. Without it, the
+    candidate is deleted as found.
+    """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
 
     if not loader._is_pending_slug_safe(slug):
         return False
+    from kiro_crew.skills_candidate_tree import _pending_candidate_shape
+
     pdir = loader._pending_root() / slug
-    if not pdir.is_dir():
+    # ``is_dir`` follows a link, so a dangling one would read as "no such candidate"
+    # and stay listed. The shape check asks the entry itself.
+    if _pending_candidate_shape(pdir) != "link" and not pdir.is_dir():
         return False
+    if content_sha256 is None:
+        _remove_dismissed(pdir, slug)
+        return True
+    # Local: test_runtime_modules_import_no_other_kiro_crew_name bars a module-scope one.
+    from kiro_crew.skills_pending_busy import PendingCandidateBusy
+    from kiro_crew.skills_review import _candidate_digest
+
+    with loader._auto_slug_claim_lock() as locked:
+        if not locked:
+            raise sk.PendingDismissRefused("lock_unavailable")
+        if _pending_candidate_shape(pdir) != "link" and not pdir.is_dir():
+            return False
+        try:
+            read = loader._read_candidate_pinned(pdir)
+        except PendingCandidateBusy:
+            read = None
+        if read is None or _candidate_digest(*read) != content_sha256:
+            raise sk.PendingDismissRefused("content_changed")
+        _remove_dismissed(pdir, slug)
+    return True
+
+
+def _remove_dismissed(pdir: Path, slug: str) -> None:
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.skills_candidate_tree import _remove_pending_link
+
     # Captured BEFORE the removal so a same-slug replacement staged after
     # this instant keeps its notification (see approve_pending_skill_checked).
     consumed_at = datetime.now(tz=timezone.utc).isoformat()
-    shutil.rmtree(pdir)
+    # A candidate that is itself a link loses the link only: ``rmtree`` refuses a
+    # link, and nothing here may follow it to its target.
+    if not _remove_pending_link(pdir):
+        shutil.rmtree(pdir)
     logger.info("Dismissed pending skill: %s", slug)
     sk._emit_pending_consumed({"slug": slug, "outcome": "dismissed", "consumed_at": consumed_at})
-    return True
 
 
 def dismiss_all_pending(loader: SkillsLoader) -> int:
@@ -899,6 +1097,10 @@ def prune_pending(loader: SkillsLoader, ttl_days: int, *, now: float | None = No
     the queue writes it), NOT the LLM-supplied ``created_at`` metadata: a
     ``crystallize`` direct-write could stamp an arbitrarily old ``created_at``
     and trick pruning into ``rmtree``-ing fresh, unreviewed work.
+
+    A candidate whose removal raises :class:`OSError` (for example a tree the
+    process may not delete) stays queued with a warning naming its slug, and the
+    pass goes on, so it cannot keep the expired candidates after it past the TTL.
     """
     if now is None:
         now = time.time()
@@ -908,9 +1110,16 @@ def prune_pending(loader: SkillsLoader, ttl_days: int, *, now: float | None = No
     for entry in loader.list_pending_skills():
         pdir = root / entry["slug"]
         try:
-            ts = pdir.stat().st_mtime
+            # ``lstat``, not ``stat``: ``stat`` follows a link, so a dangling one would
+            # raise here and never be pruned, and a live one would age by its target.
+            ts = pdir.lstat().st_mtime
         except OSError:
             continue
-        if ts <= cutoff and loader.dismiss_pending_skill(entry["slug"]):
-            pruned += 1
+        try:
+            if ts <= cutoff and loader.dismiss_pending_skill(entry["slug"]):
+                pruned += 1
+        except OSError as exc:
+            logger.warning(
+                "Could not prune expired pending skill %s: %s", entry["slug"], type(exc).__name__
+            )
     return pruned

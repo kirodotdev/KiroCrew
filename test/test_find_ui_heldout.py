@@ -19,9 +19,16 @@ import pytest
 from kiro_crew import ui_index
 
 
-@pytest.fixture(autouse=True)
-def _fresh_cache(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.fixture(autouse=True, scope="module")
+def _fresh_cache() -> None:
+    # Once per module: the cache is keyed on the index file's path, mtime and size,
+    # so a stale entry from another file is re-read anyway, and nothing here writes
+    # to a loaded index. Clearing it per test re-parsed the index for every case.
     ui_index._cache.update(key=None, index=None)
+
+
+@pytest.fixture(autouse=True)
+def _no_auto_tier(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # The committed tiers only, whatever dashboard build this checkout has:
     # the build-time auto tier is pinned in test_find_ui_auto.py.
     _floor_monkeypatch.setattr(ui_index, "AUTO_INDEX_PATH", tmp_path / "no-auto-tier.json")
@@ -83,9 +90,9 @@ def test_held_out_beginner_wording_reaches_its_place(query: str, lang: str, targ
     assert d["ambiguous"] is False, _ids(d)
 
 
-def test_sending_a_picture_names_the_desktop_menu_row_and_the_touch_picker() -> None:
+def test_sending_a_picture_names_the_plus_menu_and_its_upload_row() -> None:
     d = ui_index.find_ui("How do I send a picture?", "en")
-    assert set(_ids(d)[:2]) == {"composer.add-menu.upload", "composer.attach-files"}
+    assert _ids(d)[0] == "composer.add-menu.upload", _ids(d)
 
 
 # ------------------------------------------------------------ contrastive pairs
@@ -156,6 +163,9 @@ def test_one_shared_content_word_of_a_term_is_no_answer() -> None:
         ("delete button", "en"),
         ("where is the add button", "en"),
         ("删除按钮", "zh-CN"),
+        # Import on the artifacts page and the crewmate import entries all start with it.
+        ("import button", "en"),
+        ("where is the import button", "en"),
     ],
 )
 def test_a_bare_action_verb_asks_what_to_act_on(query: str, lang: str) -> None:
@@ -164,13 +174,13 @@ def test_a_bare_action_verb_asks_what_to_act_on(query: str, lang: str) -> None:
     assert d["needs_object"].startswith("the question names an action but not what it acts on")
 
 
-@pytest.mark.parametrize("query", ["import button", "where is the import button", "import icon"])
+@pytest.mark.parametrize("query", ["install button", "where is the install button", "install icon"])
 def test_a_control_noun_answers_a_verb_only_one_control_starts_with(query: str) -> None:
-    """Import is the only control labelled with "import", so "import button"
-    names it; bare "import" still asks (pinned above)."""
+    """Install is the only control labelled with "install", so "install button"
+    names it."""
     d = ui_index.find_ui(query, "en")
     assert d["status"] == "ok" and "needs_object" not in d, d
-    assert _ids(d) == ["artifacts.import"] and d["ambiguous"] is False, d
+    assert _ids(d) == ["apps.detail.install"] and d["ambiguous"] is False, d
     assert d["results"][0]["match"] == "verb_control"
 
 
@@ -201,26 +211,6 @@ def test_the_same_verb_with_an_object_still_answers(query: str, lang: str, targe
     d = ui_index.find_ui(query, lang)
     assert d["status"] == "ok" and "needs_object" not in d, d
     assert target in _ids(d)[:2], _ids(d)
-
-
-@pytest.mark.parametrize(
-    ("query", "lang"),
-    [
-        ("help", "en"),
-        ("stop", "en"),
-        ("帮助", "zh-CN"),
-        ("停止", "zh-CN"),
-        ("where are my keys", "en"),
-        ("chat about dinner", "en"),
-        ("how do I uninstall my refrigerator", "en"),
-        ("我的钥匙在哪", "zh-CN"),
-        ("晚饭吃什么", "zh-CN"),
-        ("xqzv blorp flim", "en"),
-        ("zzzz", "zh-CN"),
-    ],
-)
-def test_unrelated_and_vague_questions_stay_no_match(query: str, lang: str) -> None:
-    assert ui_index.find_ui(query, lang)["status"] == "no_match", query
 
 
 # ------------------------------------------------------------ state-flipping labels

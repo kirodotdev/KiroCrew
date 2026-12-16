@@ -25,6 +25,8 @@ import {
   type VisibilityState,
 } from '@tanstack/react-table'
 import { ChevronDown, ChevronRight, ChevronUp, MemoryStick, Columns3, TriangleAlert } from 'lucide-react'
+import ErrorNotice from '../../components/ErrorNotice'
+import { queryReadFailed } from '../../utils/queryReadFailed'
 import { api } from '../../api/client'
 import { Btn, Card, ContentSkeleton, EmptyState, IconButton, SearchInput } from '../../components/ui'
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover'
@@ -32,7 +34,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import InfoTip from '../../components/InfoTip'
 import { SettingRef } from '../../components/settingRef/SettingRef'
 import SegmentedControl, { type Segment } from '../../components/SegmentedControl'
-import { fmtNumber, fmtPercent } from '../../i18n/format'
+import { fmtList, fmtNumber, fmtPercent } from '../../i18n/format'
+import { MemoryBreakdownButton } from './MemoryBreakdown'
 import {
   buildTree,
   columnMaxima,
@@ -46,10 +49,12 @@ import {
   rowName,
   aggregateOncePerRuntime,
   sumOncePerRuntime,
+  sumGroupCredits,
   type SessionRow,
 } from './sessionRows'
 
 import { i18nT } from '../../i18n/t'
+import { channelLabel } from '../../utils/channelLabel'
 import type { PlaneState, SessionsPlaneState } from '../SystemPage'
 
 type Payload = Awaited<ReturnType<typeof api.sessionsMemory>>
@@ -125,7 +130,7 @@ export default function SessionsTab({ planeStateRef }: Props) {
     planeStateRef.current = { ...planeStateRef.current, sessions: state }
   }, [sorting, groupBy, filter, visibility, planeStateRef])
 
-  const { data, isPending, isError, isFetching, refetch } = useQuery<Payload>({
+  const { data, isPending, isError, isFetching, errorUpdateCount, refetch } = useQuery<Payload>({
     queryKey: ['sessionsMemory'],
     queryFn: () => api.sessionsMemory(),
     refetchInterval: 5000,
@@ -136,6 +141,10 @@ export default function SessionsTab({ planeStateRef }: Props) {
     // and spend passes; this makes their cost invisible instead of disruptive.
     placeholderData: keepPreviousData,
   })
+  // Every refetch of a no-data query, the 5s poll as well as Retry, goes back to
+  // pending; `queryReadFailed` keeps the could-not-read panel (and a focused
+  // Retry) up through it until data lands.
+  const readFailed = !data && queryReadFailed({ isError, isPending, errorUpdateCount })
 
   const sessions = data?.sessions ?? EMPTY_SESSIONS
   const tasks = data?.tasks ?? EMPTY_TASKS
@@ -143,6 +152,11 @@ export default function SessionsTab({ planeStateRef }: Props) {
   const hostMb = totals?.host_mb ?? null
   const rows = useMemo(() => buildTree(sessions, tasks), [sessions, tasks])
   const maxima = useMemo(() => columnMaxima(rows), [rows])
+  // Every row's OWN credits once: the whole a Credits bar is a share of.
+  const creditsAll = useMemo(
+    () => [...sessions, ...tasks].reduce((sum, r) => sum + (r.credits ?? 0), 0),
+    [sessions, tasks],
+  )
   // The creator's display name for a created session's citation, keyed by the
   // full session key `parent.key` carries and by the bare slot key a crew log
   // cites. A creator with no live row here is named by the slot the log cited.
@@ -163,8 +177,21 @@ export default function SessionsTab({ planeStateRef }: Props) {
     const named = r.parent.key != null && r.parent.ancestor !== true
       ? nameOf.get(r.parent.key)
       : undefined
-    return named ?? nameOf.get(r.parent.slot) ?? r.parent.slot
+    // Only a readable NAME, never the raw slot id. `nameOf` is built from the live
+    // rows in this payload, so a creator that has CLOSED resolves to nothing here --
+    // the id it leaves is one no reader recognises, which explains the nesting no
+    // better than silence. The caller renders a graceful "a closed session" label
+    // for that case instead (see the `created_by*_unnamed` strings below).
+    return named ?? nameOf.get(r.parent.slot) ?? null
   }
+
+  // Whether this row hangs from a creator at all -- the gate for the explanatory
+  // line, kept separate from `creatorOf` because the line is needed EXACTLY when
+  // the creator has closed and no name resolves: that is the re-parented row whose
+  // nesting the line exists to explain. Gating the line on a resolved name instead
+  // would hide it on the one row that needs it most.
+  const citesCreator = (r: SessionRow): boolean =>
+    r.kind === 'session' && r.parent != null && typeof r.parent.slot === 'string' && r.parent.slot !== ''
 
   const columns = useMemo(
     () => [
@@ -227,12 +254,34 @@ export default function SessionsTab({ planeStateRef }: Props) {
             return v == null ? '—' : fmtNumber(v)
           },
         }),
-        helper.accessor('credits', {
+        // A row's total holds its nested tasks but not a created session under it,
+        // so a group adds the figure of every session row it still shows, at any depth.
+        helper.accessor('creditsTotal', {
+          id: 'credits',
           header: i18nT('pages.sessionsTab.credits'),
           enableGrouping: false,
-          aggregationFn: 'sum',
+          aggregationFn: (_id, leafRows) => sumGroupCredits(leafRows),
           size: 82,
-          cell: c => fmtCredits(c.getValue<number | null>()),
+          cell: c => {
+            const v = c.getValue<number | null>()
+            // Each credit draws once: a task under another row is already in that
+            // row's bar, and an open group's rows draw their own.
+            const parent = c.row.getParentRow()
+            const drawnElsewhere = c.row.getIsGrouped()
+              ? c.row.getIsExpanded()
+              : c.row.original.kind === 'task' && parent != null && !parent.getIsGrouped()
+            // The bar sits in the cell's bottom padding, so a row is as tall with one as without.
+            return (
+              <div className="relative">
+                {fmtCredits(v)}
+                {v != null && creditsAll > 0 && !drawnElsewhere && (
+                  <div data-testid="credit-bar" aria-hidden="true" className="absolute right-0 top-full mt-px h-[2px] w-12 overflow-hidden rounded-full bg-border">
+                    <div className="h-full rounded-full bg-accent" style={{ width: `${(v * 100) / creditsAll}%` }} />
+                  </div>
+                )}
+              </div>
+            )
+          },
         }),
         helper.accessor('turns', {
           header: i18nT('pages.sessionsTab.turns'),
@@ -249,7 +298,14 @@ export default function SessionsTab({ planeStateRef }: Props) {
           cell: c => fmtUptime(c.getValue<number | null>()),
         }),
         helper.accessor('agent', { header: i18nT('pages.sessionsTab.agent'), size: 112 }),
-        helper.accessor('channel', { header: i18nT('pages.sessionsTab.channel'), size: 100 }),
+        helper.accessor('channel', { header: i18nT('pages.sessionsTab.channel'), size: 100, cell: c => {
+          // A group row of another column carries no channel; render it empty, as before.
+          const v = c.getValue<string | null | undefined>()
+          if (!v) return v
+          // A translated label can outgrow the 100px column; clip it, keep the whole word in the title.
+          const label = channelLabel(v)
+          return <span className="block truncate" title={label}>{label}</span>
+        } }),
         helper.accessor('rssMb', {
           id: 'share',
           header: i18nT('pages.sessionsTab.host_share'),
@@ -273,7 +329,7 @@ export default function SessionsTab({ planeStateRef }: Props) {
           },
         }),
     ],
-    [hostMb],
+    [hostMb, creditsAll],
   )
   const table = useReactTable({
     data: rows,
@@ -309,6 +365,8 @@ export default function SessionsTab({ planeStateRef }: Props) {
   })
 
   const usedMb = totals?.rss_mb ?? 0
+  const breakdown = totals?.breakdown ?? null
+  const sharePct = breakdown ? breakdown.host_pct : (totals?.host_pct ?? null)
   const topLevelSessions = rows.filter(r => r.kind === 'session').length
   const largestMb = sessions.reduce<number | null>(
     (m, s) => (s.rss_mb != null && (m == null || s.rss_mb > m) ? s.rss_mb : m),
@@ -349,15 +407,24 @@ export default function SessionsTab({ planeStateRef }: Props) {
       {isError && data && (
         <div
           data-testid="sessions-stale"
-          className="flex items-center gap-2 px-3.5 py-2 border-b border-border bg-warn-subtle text-[11.5px] text-warn-text"
+          className="flex items-center gap-2 px-3.5 py-2 border-b border-border"
         >
-          <TriangleAlert size={13} aria-hidden="true" className="lucide-inline shrink-0" />
-          <span>{i18nT('pages.sessionsTab.could_not_refresh')}</span>
+          {/* A failed read with nothing to lose: the rows are server data and
+              the filter is a view setting, so the hand-off is on. */}
+          <ErrorNotice
+            variant="inline"
+            askAgent
+            className="flex-1 min-w-0"
+            message={i18nT('pages.sessionsTab.could_not_refresh')}
+          />
+          {/* The banner stays up while its retry runs (the old rows keep
+              `isError`), so `aria-disabled` plus the guard, NOT `disabled`,
+              which leaves the tab order and drops a keyboard user's focus. */}
           <Btn
             type="button"
-            onClick={() => refetch()}
-            disabled={isFetching}
-            className="ml-auto text-[11px]"
+            onClick={() => { if (!isFetching) void refetch() }}
+            aria-disabled={isFetching || undefined}
+            className="ml-auto text-[11px] aria-disabled:opacity-30 aria-disabled:cursor-default"
           >
             {isFetching ? i18nT('pages.sessionsTab.retrying') : i18nT('pages.sessionsTab.retry')}
           </Btn>
@@ -414,13 +481,13 @@ export default function SessionsTab({ planeStateRef }: Props) {
       </div>
 
       <div className="overflow-hidden rounded-b-lg">
-      {isPending ? (
+      {isPending && !readFailed ? (
         // "No active sessions" is a claim about the machine, and during the first
         // fetch it is one we cannot make — a slow or failing endpoint made the page
         // assert there were none while it was still asking. A skeleton says
         // "not known yet", which is the truth.
         <ContentSkeleton rows={6} />
-      ) : isError && !data ? (
+      ) : readFailed ? (
         // The same false claim, by a different route: a failed request resolves the
         // query with no data, so the empty state would render — indistinguishable
         // from a healthy idle host, and re-asserted every 5s. That lands hardest on
@@ -436,20 +503,30 @@ export default function SessionsTab({ planeStateRef }: Props) {
           testId="sessions-error"
           icon={<TriangleAlert className="lucide-inline" />}
           title={i18nT('pages.sessionsTab.could_not_read_sessions')}
-          subtitle={i18nT('pages.sessionsTab.could_not_read_sessions_hint')}
           action={
-            // Relabelled off `isFetching`, not decorative: the default retry +
-            // backoff leaves the screen pixel-identical for several seconds after
-            // the click, so an unacknowledged button reads as a dead one and gets
-            // clicked again — exactly when the user is already anxious.
-            <Btn
-              type="button"
-              onClick={() => refetch()}
-              disabled={isFetching}
-              className="text-[11.5px]"
-            >
-              {isFetching ? i18nT('pages.sessionsTab.retrying') : i18nT('pages.sessionsTab.retry')}
-            </Btn>
+            <div className="flex flex-col items-center gap-2 max-w-[320px]">
+              {/* A failed read with nothing to lose (no rows, no draft), so the
+                  hand-off is on, as on the stale-rows banner above. */}
+              <ErrorNotice
+                variant="inline"
+                askAgent
+                message={i18nT('pages.sessionsTab.could_not_read_sessions_hint')}
+              />
+              {/* Relabelled off `isFetching`, not decorative: the default retry +
+                  backoff leaves the screen pixel-identical for several seconds
+                  after the click, so an unacknowledged button reads as a dead one
+                  and gets clicked again. The panel stays up while any refetch
+                  runs, so `aria-disabled` plus the guard, NOT `disabled`, which
+                  would drop a keyboard user's focus. */}
+              <Btn
+                type="button"
+                onClick={() => { if (!isFetching) void refetch() }}
+                aria-disabled={isFetching || undefined}
+                className="text-[11.5px] aria-disabled:opacity-30 aria-disabled:cursor-default"
+              >
+                {isFetching ? i18nT('pages.sessionsTab.retrying') : i18nT('pages.sessionsTab.retry')}
+              </Btn>
+            </div>
           }
         />
       ) : table.getRowModel().rows.length === 0 ? (
@@ -510,9 +587,12 @@ export default function SessionsTab({ planeStateRef }: Props) {
               // their own cell is never rendered. Without this the name cell fell
               // through to the first member's title and the row claimed to be a
               // session it merely contained.
-              const groupLabel = grouped && row.groupingColumnId != null
-                ? String(row.getGroupingValue(row.groupingColumnId) ?? '—')
-                : null
+              const groupValue = grouped && row.groupingColumnId != null ? row.getGroupingValue(row.groupingColumnId) : null
+              const groupLabel = !grouped || row.groupingColumnId == null
+                ? null
+                : groupValue == null ? '—'
+                : row.groupingColumnId === 'channel' ? channelLabel(String(groupValue))
+                : String(groupValue)
               const href = grouped ? null : r.href
               return (
                 <TableRow
@@ -648,9 +728,10 @@ export default function SessionsTab({ planeStateRef }: Props) {
                                 </span>
                               )}
                               {/* A count beside a folded row too, not only a group:
-                                  the rows under it are hidden, not rolled up, and a
-                                  reader judging the parent's own figure should see
-                                  that N rows with figures of their own sit below. */}
+                                  the rows under it are hidden, not rolled up (only
+                                  Credits adds its tasks), and a reader judging the
+                                  parent's own figure should see that N rows with
+                                  figures of their own sit below. */}
                               {grouped && (
                                 <span className="shrink-0 ml-2 text-[10.5px] text-muted font-mono">
                                   {fmtNumber(row.subRows.length)}
@@ -712,11 +793,54 @@ export default function SessionsTab({ planeStateRef }: Props) {
                                 open ancestor, so the expander above it names a
                                 session that did not open it, and without this
                                 line nothing on screen says the creator closed. */}
-                            {!grouped && creatorOf(r) != null && (!r.nested || r.parent?.ancestor === true) && (
+                            {!grouped && citesCreator(r) && (!r.nested || r.parent?.ancestor === true) && (
                               <span className="block whitespace-normal break-words leading-tight text-[10.5px] text-muted cursor-default">
-                                {r.parent?.ancestor === true
-                                  ? i18nT('pages.sessionsTab.created_by_closed', { name: creatorOf(r) })
-                                  : i18nT('pages.sessionsTab.created_by', { name: creatorOf(r) })}
+                                {(() => {
+                                  // Never the raw slot id: a resolved name reads
+                                  // `created_by`, and a closed creator with no
+                                  // name in this payload reads the graceful
+                                  // `created_by_closed_unnamed` label instead of an
+                                  // id nobody knows. The orphan and ancestor rows
+                                  // share that label: the user-facing fact is the
+                                  // same ("the creator has closed"), and where the
+                                  // row sits is already visible in the tree. A name
+                                  // resolves only when the creator is live, which an
+                                  // ancestor edge never is, so a resolved name is
+                                  // always a top-level created row.
+                                  const name = creatorOf(r)
+                                  if (name == null) {
+                                    // A closed creator is still named when the
+                                    // backend remembers its last-known title
+                                    // (`parent.title`, sent only for a creator
+                                    // with no live row); the generic label is the
+                                    // fallback for one it never saw live.
+                                    const closedTitle = r.parent?.title
+                                    if (typeof closedTitle === 'string' && closedTitle !== '') {
+                                      return i18nT('pages.sessionsTab.created_by_closed_named', { name: closedTitle })
+                                    }
+                                    return i18nT('pages.sessionsTab.created_by_closed_unnamed')
+                                  }
+                                  return i18nT('pages.sessionsTab.created_by', { name })
+                                })()}
+                              </span>
+                            )}
+                            {/* The servers this runtime's harness starts from its own
+                                config (Codex's config.toml) beside Crew's, as visible
+                                text for the same reason as the line above. The row's
+                                memory and process figures already count them. */}
+                            {!grouped && (r.configMcp?.length ?? 0) > 0 && (
+                              <span className="block whitespace-normal break-words leading-tight text-[10.5px] text-muted cursor-default">
+                                {i18nT('pages.sessionsTab.config_mcp', {
+                                  names: fmtList(
+                                    [
+                                      ...(r.configMcp ?? []),
+                                      ...((r.configMcpMore ?? 0) > 0
+                                        ? [i18nT('pages.sessionsTab.config_mcp_more', { count: r.configMcpMore })]
+                                        : []),
+                                    ],
+                                    { type: 'unit' },
+                                  ),
+                                })}
                               </span>
                             )}
                           </span>
@@ -739,8 +863,16 @@ export default function SessionsTab({ planeStateRef }: Props) {
           "0" beside either of those makes the card tell two different stories. */}
       {!isPending && data && (
       <div className="flex items-center flex-wrap px-3.5 py-2 border-t border-border bg-bg-elevated">
-        <FooterStat label={i18nT('pages.sessionsTab.footer_kirocrew_gb')} value={fmtGb(usedMb)} />
-        <FooterStat label={i18nT('pages.sessionsTab.footer_share_of_machine')} value={totals?.host_pct != null ? fmtPercent(totals.host_pct / 100, { maximumFractionDigits: 2 }) : '—'} />
+        {/* The total is everything the product runs on this host, so it can be
+            held against the OS's own figure for the app, and it opens the
+            breakdown that says where it went. An older gateway sends no
+            breakdown: the stat then shows the sessions' own total, as before. */}
+        <FooterStat
+          label={i18nT('pages.sessionsTab.footer_kirocrew_gb')}
+          value={breakdown ? <MemoryBreakdownButton breakdown={breakdown} /> : fmtGb(usedMb)}
+          {...(breakdown ? { hint: i18nT('pages.sessionsTab.footer_kirocrew_gb_hint') } : {})}
+        />
+        <FooterStat label={i18nT('pages.sessionsTab.footer_share_of_machine')} value={sharePct != null ? fmtPercent(sharePct / 100, { maximumFractionDigits: 2 }) : '—'} />
         <FooterStat label={i18nT('pages.sessionsTab.footer_largest_session_gb')} value={fmtGb(largestMb)} />
         {/* Nesting broke the old 1:1 between this count and the top-level rows a
             reader can see, so when any session sits under another the value
@@ -809,7 +941,8 @@ function FooterStat({
   action,
 }: {
   label: string
-  value: string
+  /** A plain figure, or a control that IS the figure (the memory total opens its breakdown). */
+  value: ReactNode
   warn?: boolean
   /** The page's "?" hint (the column-header pattern), for a stat a reader cannot act on from its label alone. */
   hint?: string

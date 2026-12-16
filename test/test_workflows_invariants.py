@@ -42,9 +42,7 @@ def test_good_script_validates() -> None:
     assert res.meta == {"name": "ok", "description": "d"}
 
 
-# --------------------------------------------------------------------------- #
 # B1 — no imports / no dangerous builtins
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -84,9 +82,7 @@ def test_b1_forbidden_builtins_rejected(name: str) -> None:
     assert any(name in e for e in res.errors)
 
 
-# --------------------------------------------------------------------------- #
 # B2 — no dunder access + adversarial escape corpus
-# --------------------------------------------------------------------------- #
 
 ADVERSARIAL_CORPUS = [
     "x = ().__class__",
@@ -131,9 +127,7 @@ def test_b2_deeply_nested_expression_rejected_not_raised() -> None:
     assert any("too deep" in e for e in res.errors)
 
 
-# --------------------------------------------------------------------------- #
 # B3 (static half) — determinism modules cannot be imported
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("mod", ["time", "random", "uuid", "datetime", "secrets"])
@@ -149,12 +143,12 @@ def test_b3_safe_builtins_exclude_nondeterminism_and_io() -> None:
         assert forbidden not in SAFE_BUILTINS
 
 
-# --------------------------------------------------------------------------- #
 # Exception types are usable (try/except / raise) + undefined-name lint
-# --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("exc", ["Exception", "ValueError", "KeyError", "RuntimeError", "TypeError"])
+@pytest.mark.parametrize(
+    "exc", ["Exception", "ValueError", "KeyError", "RuntimeError", "TypeError"]
+)
 def test_common_exceptions_are_available(exc: str) -> None:
     """A workflow may catch/raise common exceptions — they must be in the sandbox
     (regression: agent scripts using ``except Exception`` died with NameError)."""
@@ -211,9 +205,7 @@ def test_module_level_helper_is_allowed() -> None:
     assert validate(script).ok, validate(script).errors
 
 
-# --------------------------------------------------------------------------- #
 # Authoring shape
-# --------------------------------------------------------------------------- #
 
 
 def test_meta_must_be_pure_literal() -> None:
@@ -238,6 +230,38 @@ def test_entrypoint_must_take_ctx() -> None:
     assert validate(script).ok is False
 
 
+@pytest.mark.parametrize(
+    ("signature", "names"),
+    [
+        ("ctx, x", ["'x'"]),
+        ("ctx, x, y=1", ["'x'"]),
+        ("ctx, /, x", ["'x'"]),
+        ("ctx, *, limit", ["'limit'"]),
+        ("ctx, a, *, b", ["'a'", "'b'"]),
+    ],
+)
+def test_entrypoint_parameter_the_runner_cannot_fill_rejected(
+    signature: str, names: list[str]
+) -> None:
+    """The runner calls ``workflow(ctx)``: a further required parameter is a
+    TypeError at launch, so it is refused when the script is checked."""
+    script = f'META = {{"name": "x"}}\nasync def workflow({signature}):\n    return {{}}\n'
+    res = validate(script)
+    assert res.ok is False
+    [error] = [e for e in res.errors if "called with 'ctx' only" in e]
+    assert all(name in error for name in names)
+
+
+@pytest.mark.parametrize(
+    "signature",
+    ["ctx", "ctx, /", "ctx, x=1", "ctx, *args", "ctx, **kwargs", "ctx, *, limit=3"],
+)
+def test_entrypoint_parameters_the_runner_can_fill_accepted(signature: str) -> None:
+    script = f'META = {{"name": "x"}}\nasync def workflow({signature}):\n    return {{}}\n'
+    res = validate(script)
+    assert res.ok is True, res.errors
+
+
 def test_entrypoint_required() -> None:
     assert validate('META = {"name": "x"}\n').ok is False
 
@@ -253,14 +277,12 @@ def test_syntax_error_is_reported_not_raised() -> None:
     assert any("syntax" in e.lower() for e in res.errors)
 
 
-# --------------------------------------------------------------------------- #
 # GATE group B (DSL-contract half) — two authoring-bug classes that shipped
 # runtime crashes in generated scripts (see the core-group bug thread):
 #   * awaiting a SYNCHRONOUS ctx method (ctx.phase/log/nudge) → "can't await NoneType"
 #   * dereferencing an awaited nullable ctx result inline → "'NoneType' has no
 #     attribute 'get'" / "not subscriptable" when the agent returns None
 # validate() must reject both statically so authoring regenerates before launch.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("method", ["phase", "log", "nudge"])
@@ -279,10 +301,10 @@ def test_sync_ctx_method_without_await_ok() -> None:
 @pytest.mark.parametrize(
     "expr",
     [
-        '(await ctx.agent("cr")).get("cr_url", "X")',      # attribute .get on await agent
-        '(await ctx.parallel([ctx.agent("a")]))[0]',        # subscript on await parallel
-        '(await ctx.pipeline([1], f)).get("k")',            # attribute on await pipeline
-        '(await ctx.agent("x")).result',                    # plain attribute on await agent
+        '(await ctx.agent("cr")).get("cr_url", "X")',  # attribute .get on await agent
+        '(await ctx.parallel([ctx.agent("a")]))[0]',  # subscript on await parallel
+        '(await ctx.pipeline([1], f)).get("k")',  # attribute on await pipeline
+        '(await ctx.agent("x")).result',  # plain attribute on await agent
     ],
 )
 def test_unguarded_none_deref_of_awaited_result_rejected(expr: str) -> None:
@@ -313,7 +335,7 @@ def test_bound_then_subscript_not_flagged() -> None:
         'META = {"name": "x", "description": "d"}\n'
         "async def workflow(ctx):\n"
         "    reads = await ctx.parallel([ctx.agent('a')])\n"
-        '    x = reads[0]\n'
+        "    x = reads[0]\n"
         '    return {"x": x}\n'
     )
     assert validate(script).ok, validate(script).errors

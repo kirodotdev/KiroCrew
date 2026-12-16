@@ -10,16 +10,19 @@ import asyncio
 import importlib
 import logging
 from functools import partial
-from typing import Any
+from typing import Any, Callable
 
+from kiro_crew.apps import hook_load_backoff
 from kiro_crew.apps.context import AppContext, build_app_context, manifest_declares_routes
 from kiro_crew.apps.execution import shipped_builtin_app_root
+from kiro_crew.apps.job_sdk import get_sdk
 from kiro_crew.apps.manager import app_dir, approved_manifest_permissions
 from kiro_crew.apps.module_loader import (
     cache_http_app_grant,
     cache_shutdown_callable,
     cached_http_app_grant,
     load_app_module,
+    loaded_callable,
     resolve_loaded_callable,
 )
 from kiro_crew.sel import sel
@@ -173,7 +176,7 @@ class LifecycleDispatcher:
             hook_path = self._get_hook(app_info, "on_startup")
             if not hook_path:
                 continue
-            ctx = self._build_context(app_info, phase="startup")
+            ctx = await self._prepare_context(app_info, phase="startup")
             success = await self._invoke(name, hook_path, ctx, phase="startup")
             if success:
                 invoked.append(name)
@@ -214,7 +217,7 @@ class LifecycleDispatcher:
                 continue
             if not hook_path:
                 continue
-            ctx = self._build_context(app_info, phase="shutdown")
+            ctx = await self._prepare_context(app_info, phase="shutdown")
             success = await self._invoke(name, hook_path, ctx, phase="shutdown")
             if success:
                 invoked.append(name)
@@ -229,7 +232,7 @@ class LifecycleDispatcher:
         hook_path = self._get_hook(app_info, "on_startup")
         if not hook_path:
             return True
-        ctx = self._build_context(app_info, phase="startup")
+        ctx = await self._prepare_context(app_info, phase="startup")
         return await self._invoke(name, hook_path, ctx, phase="startup")
 
     async def cache_shutdown_for(self, app_info: dict[str, Any]) -> None:
@@ -297,8 +300,21 @@ class LifecycleDispatcher:
         hook_path = self._get_hook(app_info, "on_shutdown")
         if not hook_path:
             return True
-        ctx = self._build_context(app_info, phase="shutdown")
+        ctx = await self._prepare_context(app_info, phase="shutdown")
         return await self._invoke(name, hook_path, ctx, phase="shutdown")
+
+    @staticmethod
+    def startup_hooks_running(app_name: str) -> bool:
+        """Whether a retained startup hook of *app_name* may still be executing.
+
+        A read, never a wait: the automatic app updater asks it to put an update
+        off, where :meth:`stop_detached_startup_hooks` would hold the update
+        until the hook settles. A residual marker counts as running, the same
+        fail-closed reading that method gives it.
+        """
+        if app_name in _DETACHED_HOOK_RESIDUALS:
+            return True
+        return any(not task.done() for task in _DETACHED_HOOK_TASKS.get(app_name, ()))
 
     async def stop_detached_startup_hooks(
         self,
@@ -361,6 +377,85 @@ class LifecycleDispatcher:
             return False
         return True
 
+    async def start_event(
+        self, app_info: dict[str, Any], hook_name: str, event: dict[str, Any]
+    ) -> asyncio.Task[Any] | None:
+        """Start the app's ``backend.hooks.<hook_name>`` with ``(ctx, event)``; its task.
+
+        The caller holds the app's lifecycle lock, so a disable, uninstall or trust
+        withdrawal either ran before this (the caller's checks refuse) or starts after
+        it and finds the task: it is owned exactly like a retained startup hook
+        (``_DETACHED_HOOK_TASKS``), so teardown waits for it before it succeeds. The
+        callable comes from the module the app already loaded, so it sees the state
+        its routes and startup built; a module nothing imported yet is loaded off the
+        loop. ``None`` when no hook is declared or it could not be started.
+        """
+        name = app_info.get("name", "")
+        hook_path = self._get_hook(app_info, hook_name)
+        if not name or not hook_path:
+            return None
+        try:
+            ctx = await self._prepare_context(app_info, phase="event")
+            # The job runners the app registered at startup live on the SDK its
+            # load published; a fresh one would know none of its kinds.
+            registered_jobs = get_sdk(name) if ctx.job is not None else None
+            if registered_jobs is not None:
+                ctx.job = registered_jobs
+            loaded = loaded_callable(name, hook_path)
+            func: Callable[..., Any] = (
+                loaded
+                if loaded is not None
+                else await asyncio.to_thread(self._resolve_hook, name, hook_path)
+            )
+        except Exception:
+            logger.exception("App event hook %s did not load for app %s", hook_path, name)
+            self._audit_event(name, hook_name, hook_path, "failed")
+            return None
+
+        async def _run() -> None:
+            result = func(ctx, dict(event))
+            if asyncio.iscoroutine(result):
+                await result
+
+        task = asyncio.ensure_future(_run())
+        _DETACHED_HOOK_TASKS.setdefault(name, set()).add(task)
+        task.add_done_callback(partial(_observe_detached_hook_task, name, {"timed_out": False}))
+        return task
+
+    async def finish_event(
+        self, app_name: str, hook_name: str, hook_path: str, task: asyncio.Task[Any]
+    ) -> bool:
+        """Wait up to ``_HOOK_TIMEOUT_SEC`` for an event *task*; ``True`` when it succeeded.
+
+        A task still running then is left to finish, still owned, so teardown keeps
+        waiting for it.
+        """
+        done, _pending = await asyncio.wait({task}, timeout=_HOOK_TIMEOUT_SEC)
+        if task not in done:
+            outcome = "timeout"
+        elif task.cancelled() or task.exception() is not None:
+            if not task.cancelled():
+                logger.error(
+                    "App event hook %s failed for app %s",
+                    hook_path,
+                    app_name,
+                    exc_info=task.exception(),
+                )
+            outcome = "failed"
+        else:
+            outcome = "ok"
+        self._audit_event(app_name, hook_name, hook_path, outcome)
+        return outcome == "ok"
+
+    @staticmethod
+    def _audit_event(app_name: str, hook_name: str, hook_path: str, outcome: str) -> None:
+        sel().log_api_access(
+            caller=f"app:{app_name}",
+            operation="app_event_hook_invoke",
+            outcome=outcome,
+            resources=f"{hook_name}:{hook_path}",
+        )
+
     def _get_hook(self, app_info: dict[str, Any], hook_name: str) -> str:
         """Extract a hook path from app info."""
         manifest = app_info.get("manifest", {})
@@ -402,10 +497,21 @@ class LifecycleDispatcher:
             return func
         return load_app_module(app_name, app_dir(app_name), hook_path)
 
+    async def _prepare_context(self, app_info: dict[str, Any], *, phase: str) -> AppContext:
+        """Create the app's data dir off the loop, then build its context on it.
+
+        The ``mkdir`` is blocking disk I/O and runs once per app per lifecycle
+        event, so it takes a ``to_thread`` hop. The context is built back on
+        the loop, which owns the ``AppContext`` it hands to the hook.
+        """
+        data_path = app_dir(app_info.get("name", "")) / "data"
+        await asyncio.to_thread(data_path.mkdir, parents=True, exist_ok=True)
+        return self._build_context(app_info, phase=phase)
+
     def _build_context(self, app_info: dict[str, Any], *, phase: str) -> AppContext:
         """Build an AppContext for the given app.
 
-        ``phase`` is ``"startup"`` or ``"shutdown"`` and is REQUIRED, because it
+        ``phase`` is ``"startup"``, ``"shutdown"`` or ``"event"`` and is REQUIRED, because it
         decides where the ``http_app`` answer comes from. A startup context reads
         the manifest in front of it and records that answer; a shutdown context
         reuses the recorded one. Recomputing at teardown would read a manifest the
@@ -420,16 +526,17 @@ class LifecycleDispatcher:
         name = app_info.get("name", "")
         manifest = app_info.get("manifest", {})
         permissions = approved_manifest_permissions(app_info)
+        # Created by ``_prepare_context`` off the loop before this runs.
         data_path = app_dir(name) / "data"
-        data_path.mkdir(parents=True, exist_ok=True)
 
-        if phase == "shutdown":
-            granted = cached_http_app_grant(name)
-            if granted is None:
-                granted = manifest_declares_routes(manifest)
-        else:
+        if phase == "startup":
             granted = manifest_declares_routes(manifest)
             cache_http_app_grant(name, granted)
+        else:
+            # Shutdown and an event hook (:meth:`start_event`) reuse the answer the
+            # running load recorded, so they see the handle its startup saw.
+            cached = cached_http_app_grant(name)
+            granted = manifest_declares_routes(manifest) if cached is None else cached
 
         return build_app_context(
             app_name=name,
@@ -443,6 +550,7 @@ class LifecycleDispatcher:
             # shutdown context carries the handle exactly when the startup one did.
             http_app=self._http_app if granted else None,
             crewmate_host=self._http_app,
+            turn_host=self._http_app,
         )
 
     async def _invoke(self, app_name: str, hook_path: str, ctx: AppContext, *, phase: str) -> bool:
@@ -586,10 +694,21 @@ class LifecycleDispatcher:
                 resources=hook_path,
             )
             return True
-        except Exception:
-            logger.exception(
-                "Lifecycle hook %s failed for app %s during %s", hook_path, app_name, phase
-            )
+        except Exception as exc:
+            # A startup that fails the same way as this app's last failed load was
+            # logged with its traceback then; the hook reconciler retries it on a
+            # backoff and logs one line per attempt, so the repeat stays quiet.
+            if phase == "startup" and hook_load_backoff.repeats_last_error(app_name, exc):
+                logger.debug(
+                    "Lifecycle hook %s failed again for app %s during startup: %r",
+                    hook_path,
+                    app_name,
+                    exc,
+                )
+            else:
+                logger.exception(
+                    "Lifecycle hook %s failed for app %s during %s", hook_path, app_name, phase
+                )
             ctx.health.mark_degraded(f"Lifecycle hook failed: {hook_path}")
             sel().log_api_access(
                 caller=f"app:{app_name}",

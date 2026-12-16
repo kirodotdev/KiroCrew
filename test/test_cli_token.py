@@ -29,11 +29,9 @@ from kiro_crew.cli_server import (
 def _route_tcp_send_through_verdict(monkeypatch, verdict):
     """Drive the REAL ``_owner_verified_secret_urlopen`` down its TCP branch.
 
-    No unix socket resolves, so the send rides ``tcp_verified_urlopen``. The fake
-    opener mirrors its contract -- run ``verify_peer`` on the connected socket
-    BEFORE any byte -- and records a send only if the verifier did not raise.
-    ``_connected_peer_verdict`` is pinned to *verdict*, and SEL is captured so
-    no audit record escapes the test. Returns ``(sends, sel_calls)``.
+    The fake opener runs ``verify_peer`` BEFORE any byte and records a send only if
+    it did not raise. ``_connected_peer_verdict`` is pinned to *verdict* and SEL is
+    captured. Returns ``(sends, sel_calls)``.
     """
     from kiro_crew import cli_server
 
@@ -75,6 +73,12 @@ def _route_tcp_send_through_verdict(monkeypatch, verdict):
 
 class TestPrintTokenUrl:
     """Tests for _print_token_url (auto-token after restart)."""
+
+    @pytest.fixture(autouse=True)
+    def _stdout_is_a_terminal(self, _floor_monkeypatch):
+        # The link prints to a terminal only, and capsys's stdout is not one.
+        # Off a terminal: TestPrintTokenUrlOffATerminal.
+        _floor_monkeypatch.setattr("kiro_crew.dashboard.urls.login_link_may_print", lambda: True)
 
     @pytest.fixture(autouse=True)
     def _route_secret_transport(self, _floor_monkeypatch):
@@ -269,19 +273,12 @@ class TestPrintTokenUrl:
     ):
         """A secret is available but the connected peer is NOT proven ours.
 
-        /api/token/local mints owner tokens, so handing the X-Local-Secret to
-        whatever answers 127.0.0.1 would let a foreign local process act as the
-        operator. With no unix socket to prefer, the send rides
-        ``tcp_verified_urlopen`` whose connect-time verifier refuses on anything
-        that is not a positively proven MATCH -- a resolved foreign peer and an
-        unresolvable one are one MISMATCH. The refusal is a ``_GatewayPeerRefused``
-        the restart loop absorbs, so the arm ends with the non-fatal
-        ``kirocrew token`` remedy and nothing is sent.
+        /api/token/local mints owner tokens, so the X-Local-Secret goes only to a
+        proven MATCH; the restart loop absorbs ``_GatewayPeerRefused`` and prints the
+        ``kirocrew token`` remedy.
 
-        A fake clock gives the loop exactly one real iteration (a positive wait,
-        not ``_RESTART_TOKEN_WAIT=0`` which would skip the body entirely and make
-        the no-send assertion vacuous), so the gate is genuinely exercised: the
-        secret IS read, and the connection-bound verifier alone stops the send.
+        The fake clock gives one real loop iteration: ``_RESTART_TOKEN_WAIT=0`` would
+        skip the body and make the no-send assertion vacuous.
         """
         from kiro_crew import cli_server
 
@@ -308,6 +305,47 @@ class TestPrintTokenUrl:
         assert sends == [], "the minting secret must not be sent to an unproven listener"
         out = capsys.readouterr().out
         assert "kirocrew token" in out, "the refusal falls into the non-fatal remedy"
+
+
+class TestPrintTokenUrlOffATerminal:
+    """Off a terminal the restart prints no login link and mints none.
+
+    Dev Fleet's detached restart (``default_detached_spawn``) sends this command's
+    stdout to ``gateway.log``, a log a reader could redeem a link from.
+    """
+
+    def test_a_log_file_stdout_gets_the_hint_and_nothing_is_minted(self, tmp_path, monkeypatch):
+        from kiro_crew import cli_server
+
+        mints: list[str] = []
+
+        def _mint(req, port, timeout, *, operation=""):
+            mints.append(req.full_url)
+            resp = MagicMock()
+            resp.read.return_value = b'{"token": "live-link"}'
+            resp.__enter__ = lambda s: s
+            resp.__exit__ = MagicMock(return_value=False)
+            return resp
+
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.read_local_secret", lambda _port, **_kw: "test-secret"
+        )
+        monkeypatch.setattr("kiro_crew.cli_server._owner_verified_secret_urlopen", _mint)
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.resolve_dashboard_host", lambda local_only=True: "localhost"
+        )
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.KiroCrewConfig.load",
+            lambda: MagicMock(dashboard=MagicMock(url="")),
+        )
+        log_path = tmp_path / "gateway.log"
+        with open(log_path, "w", encoding="utf-8") as log, contextlib.redirect_stdout(log):
+            cli_server._print_token_url(7777)
+
+        logged = log_path.read_text(encoding="utf-8")
+        assert "token=" not in logged
+        assert "🔑 Sign in: run kirocrew token for a sign-in link\n" in logged
+        assert mints == []
 
 
 class TestTokenCommand:
@@ -476,11 +514,8 @@ class TestTokenCommand:
     def test_success_stdout_carries_only_urls(self, tmp_path, capsys, monkeypatch):
         """Every stdout line on the success path must be a parseable URL.
 
-        The docstring's "stdout carries only the URL(s)" is a contract the remote
-        mint depends on, and prose is not enforcement: any future preflight that
-        writes to stdout — a warning, or an `input()` prompt, whose prompt goes to
-        stdout — would silently corrupt the stream that mint_remote_token regexes
-        over SSH. This pins the contract to an assertion instead.
+        mint_remote_token regexes this stdout over SSH, so a warning or an `input()`
+        prompt on stdout would corrupt it.
         """
         from kiro_crew.cli_server import _token
 
@@ -497,6 +532,90 @@ class TestTokenCommand:
             assert line.lstrip().startswith("http"), f"non-URL text on stdout: {line!r}"
         assert "token=eyJa.b" in captured.out
 
+    # ── the stderr line naming the Kiro Crew the URL is for ──────────────────
+
+    _GATEWAY_ID = "1a2b3c4d" + "e" * 24
+
+    def _answer_health(self, monkeypatch, health) -> list[tuple[str, float]]:
+        """Answer the CLI's cookieless loopback reads; ``/api/health`` gets *health*.
+
+        *health* is the reply body (bytes) or an exception the read raises. Returns
+        the ``(url, timeout)`` of every read so a case can check the budget.
+        """
+        reads: list[tuple[str, float]] = []
+
+        def _open(req, timeout):
+            reads.append((req.full_url, timeout))
+            if not req.full_url.endswith("/api/health"):
+                body = b"<html></html>"
+            elif isinstance(health, BaseException):
+                raise health
+            else:
+                body = health
+            resp = MagicMock()
+            resp.read.return_value = body
+            resp.__enter__ = lambda s: s
+            resp.__exit__ = MagicMock(return_value=False)
+            return resp
+
+        monkeypatch.setattr("kiro_crew.cli_server.loopback_urlopen", _open)
+        return reads
+
+    def _run_token(self, tmp_path, monkeypatch, capsys, ttl="1h", **extra):
+        from kiro_crew.cli_server import _token
+
+        self._stub_token_env(tmp_path, monkeypatch)
+        # No tailnet origin, so stdout is the loopback URL line alone.
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.KiroCrewConfig.load",
+            lambda: MagicMock(dashboard=MagicMock(url="", tailscale=MagicMock(enabled=False))),
+        )
+        with patch(
+            "kiro_crew.cli_server._owner_verified_secret_urlopen",
+            return_value=self._mock_token_response("eyJa.b"),
+        ):
+            _token(argparse.Namespace(ttl=ttl, port=7777, **extra))
+        return capsys.readouterr()
+
+    def test_stderr_names_the_gateway_id_prefix_and_stdout_is_unchanged(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        body = json.dumps({"ok": True, "gateway_id": self._GATEWAY_ID}).encode()
+        reads = self._answer_health(monkeypatch, body)
+        captured = self._run_token(tmp_path, monkeypatch, capsys)
+        assert captured.out == "http://canonical-host.invalid:7777?token=eyJa.b\n"
+        assert captured.err == "This sign-in URL is for the Kiro Crew with id 1a2b3c4d.\n"
+        assert ("http://127.0.0.1:7777/api/health", 2) in reads
+
+    @pytest.mark.parametrize(
+        "health",
+        [
+            json.dumps({"ok": True}).encode(),
+            json.dumps({"ok": True, "gateway_id": "1A2B3C4D" + "E" * 24}).encode(),
+            json.dumps({"ok": True, "gateway_id": "1a2b3c4d"}).encode(),
+            json.dumps({"ok": True, "gateway_id": 7}).encode(),
+            b"<html>not json</html>",
+            urllib.error.URLError("refused"),
+            TimeoutError("timed out"),
+        ],
+        ids=["no-id", "upper-hex", "short", "not-a-string", "not-json", "error", "timeout"],
+    )
+    def test_no_gateway_id_line_without_a_well_formed_id(
+        self, tmp_path, capsys, monkeypatch, health
+    ):
+        self._answer_health(monkeypatch, health)
+        captured = self._run_token(tmp_path, monkeypatch, capsys)
+        assert captured.out == "http://canonical-host.invalid:7777?token=eyJa.b\n"
+        assert captured.err == ""
+
+    def test_bearer_output_carries_no_gateway_id_line(self, tmp_path, capsys, monkeypatch):
+        body = json.dumps({"ok": True, "gateway_id": self._GATEWAY_ID}).encode()
+        reads = self._answer_health(monkeypatch, body)
+        captured = self._run_token(tmp_path, monkeypatch, capsys, bearer=True)
+        assert captured.out == "eyJa.b\n"
+        assert captured.err == ""
+        assert reads == []
+
     @pytest.mark.parametrize(
         ("verdict_name", "reason"),
         [
@@ -509,15 +628,9 @@ class TestTokenCommand:
     ):
         """A secret is available but the connected peer is not proven ours.
 
-        ``/api/token/local`` mints owner tokens, so the request must not be sent
-        to a peer whose gateway-ownership is unproven. With no unix socket to
-        prefer, the send rides ``tcp_verified_urlopen``; its connect-time verifier
-        raises ``_GatewayPeerRefused`` on anything that is not a positively proven
-        MATCH -- a resolved foreign peer (the TOCTOU/squatter case) and an
-        unresolvable one are one MISMATCH. ``_token`` reports the refusal -- not
-        "could not reach gateway" -- exits 1 with the reason on stderr (the single
-        message names both the ownership proof and the install-lsof remedy), and
-        never sends.
+        A foreign peer (TOCTOU squatter) and an unresolvable one are one MISMATCH.
+        ``_token`` reports the refusal (not "could not reach gateway") on stderr with
+        the install-lsof remedy, exits 1, and never sends.
         """
         from kiro_crew import cli_server
         from kiro_crew.cli_server import _token
@@ -542,21 +655,13 @@ class TestTokenCommand:
 
 
 class TestOwnerVerifiedSecretTransport:
-    """The owner-minting / approve sends bind their ownership proof to the
-    connected socket on every path (``_token``, ``_print_token_url`` and
-    ``_update_approve`` all route through ``_owner_verified_secret_urlopen``).
+    """The secret-bearing sends bind their ownership proof to the connected socket.
 
-    With the gateway's own unix socket present the send goes over that socket
-    with a ``verify_peer`` hook that refuses unless the kernel confirms the peer
-    is this account (``check_peer_is_self``) AND the gateway recorded for the
-    port (``_connected_unix_peer_is_recorded_gateway``). With no AF_UNIX socket
-    -- a TCP-only gateway or native Windows -- the send rides
-    ``tcp_verified_urlopen`` whose ``verify_peer`` resolves the far end of THIS
-    4-tuple (``_connected_peer_verdict``): only MATCH sends; anything else is a
-    MISMATCH -- a squatter that won a check-to-connect gap and an unresolvable
-    peer are one fail-closed decision -- raising ``_GatewayPeerRefused``, which
-    is NOT an OSError so it survives urllib's URLError wrap. Covers the three
-    secret-bearing sends (``_token``, ``_print_token_url``, ``_update_approve``).
+    ``_token``, ``_print_token_url`` and ``_update_approve`` all use
+    ``_owner_verified_secret_urlopen``. Over the unix socket the peer must be this
+    account AND the recorded gateway; over TCP only a MATCH from
+    ``_connected_peer_verdict`` sends. ``_GatewayPeerRefused`` is not an OSError, so it
+    survives urllib's URLError wrap.
     """
 
     @pytest.fixture(autouse=True)
@@ -635,6 +740,114 @@ class TestOwnerVerifiedSecretTransport:
         assert holder["socket_path"] == str(tmp_path / "gw.sock")
         assert callable(holder["verify_peer"]), "the unix send must carry a peer verifier"
         assert tcp_calls == [], "TCP must stay untouched when the owner-only socket exists"
+
+    @staticmethod
+    def _plant_stale_socket_file(monkeypatch, short_sock_dir):
+        """A socket file with no listener, as a crashed gateway leaves it.
+
+        Bound then closed without unlinking, so connect() on it is refused.
+        """
+        import socket as _socket
+
+        sock_file = short_sock_dir / "gw.sock"
+        s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        s.bind(str(sock_file))
+        s.close()
+        assert sock_file.exists()
+        monkeypatch.setattr("kiro_crew.cli_server.dashboard_socket_path", lambda _p: sock_file)
+
+    @pytest.mark.skipif(
+        not hasattr(__import__("socket"), "AF_UNIX"),
+        reason="needs a real AF_UNIX socket file; AF_UNIX-only",
+    )
+    def test_a_stale_socket_file_falls_through_to_the_peer_verified_tcp_arm(
+        self, monkeypatch, short_sock_dir
+    ):
+        import urllib.request
+
+        from kiro_crew import cli_server
+
+        self._plant_stale_socket_file(monkeypatch, short_sock_dir)
+        holder: dict = {}
+
+        def fake_tcp(req, timeout, *, verify_peer):
+            holder["verify_peer"] = verify_peer
+            return self._resp()
+
+        monkeypatch.setattr(cli_server, "tcp_verified_urlopen", fake_tcp)
+        cli_server._owner_verified_secret_urlopen(
+            urllib.request.Request("http://127.0.0.1:7777/x"),
+            7777,
+            5,
+            operation="gateway_token",
+            tcp_after_stale_socket=True,
+        )
+        assert callable(holder["verify_peer"]), "TCP must carry its own peer verifier"
+
+        # With nothing on TCP either, the failure names the stale socket.
+        def refused(req, timeout, *, verify_peer):
+            raise urllib.error.URLError(ConnectionRefusedError(61, "refused"))
+
+        monkeypatch.setattr(cli_server, "tcp_verified_urlopen", refused)
+        with pytest.raises(urllib.error.URLError, match="stale gateway socket") as caught:
+            cli_server._owner_verified_secret_urlopen(
+                urllib.request.Request("http://127.0.0.1:7777/x"),
+                7777,
+                5,
+                operation="gateway_token",
+                tcp_after_stale_socket=True,
+            )
+        # The reason stays a refusal, so a caller still reads it as "nothing is
+        # running" rather than as a failed check.
+        assert isinstance(caught.value.reason, ConnectionRefusedError)
+
+    @pytest.mark.skipif(
+        not hasattr(__import__("socket"), "AF_UNIX"),
+        reason="needs a real AF_UNIX socket file; AF_UNIX-only",
+    )
+    def test_update_approval_never_falls_back_to_tcp_after_a_stale_socket(
+        self, monkeypatch, short_sock_dir
+    ):
+        """Only an opted-in caller retries over TCP; the approval nonce stays on the socket."""
+        import urllib.request
+
+        from kiro_crew import cli_server
+
+        self._plant_stale_socket_file(monkeypatch, short_sock_dir)
+        tcp_calls: list[object] = []
+        monkeypatch.setattr(
+            cli_server, "tcp_verified_urlopen", lambda *a, **k: tcp_calls.append((a, k))
+        )
+        with pytest.raises(urllib.error.URLError) as caught:
+            cli_server._owner_verified_secret_urlopen(
+                urllib.request.Request("http://127.0.0.1:7777/x"),
+                7777,
+                5,
+                operation="gateway_update_approve",
+            )
+        assert isinstance(caught.value.reason, ConnectionRefusedError)
+        assert "stale gateway socket" not in str(caught.value)
+        assert tcp_calls == [], "the approval must never be retried over TCP"
+
+    def test_the_token_command_alone_opts_in_to_the_stale_socket_fallback(
+        self, monkeypatch, capsys
+    ):
+        import argparse
+
+        from kiro_crew import cli_server
+
+        monkeypatch.setattr(cli_server, "read_local_secret", lambda _port, **_kw: "test-secret")
+        monkeypatch.setattr(cli_server, "resolve_client_port", lambda _p: 7777)
+        seen: list[dict] = []
+
+        def fake_send(req, port, timeout, **kwargs):
+            seen.append(kwargs)
+            return self._resp(b'{"token": "abc"}')
+
+        monkeypatch.setattr(cli_server, "_owner_verified_secret_urlopen", fake_send)
+        args = argparse.Namespace(ttl="1h", port=7777)  # flake-ok: token TTL, not a wait
+        cli_server._token(args)
+        assert seen == [{"operation": "gateway_token", "tcp_after_stale_socket": True}]
 
     @pytest.mark.skipif(
         not hasattr(__import__("socket"), "AF_UNIX"),
@@ -752,7 +965,7 @@ class TestOwnerVerifiedSecretTransport:
         monkeypatch.setattr(run_marker, "read_pid_record_path", lambda _p: (4242, "tok"))
         monkeypatch.setattr(run_marker, "pid_start_token", lambda _pid: "tok")
 
-        # --- POSIX: ownership by uid.
+        # POSIX: ownership by uid.
         monkeypatch.setattr(platform_compat, "IS_POSIX", True)
         monkeypatch.setattr(cli_server.os, "getuid", lambda: 1000, raising=False)
         monkeypatch.setattr(platform_compat, "process_owner_uid", lambda _pid: 1000)
@@ -987,9 +1200,15 @@ class TestOwnerVerifiedSecretTransport:
 
         assert exc.value.code == 1
         assert sends == [], "the nonce + secret must not reach an unproven peer"
-        out = capsys.readouterr().out
-        assert "ownership could not be verified" in out
-        assert "not running" not in out
+        err = capsys.readouterr().err
+        assert "ownership could not be verified" in err
+        assert "not running" not in err
+
+
+#: Lost-run ceiling for the loopback exchanges below. Each one takes milliseconds; the bound only
+#: turns a hung socket or a server thread that never exits into a failure that names itself, and
+#: it sits well under the suite's ``--timeout=120``.
+_LOST_RUN_SECS = 30.0
 
 
 class _NoFqdnHTTPServer(http.server.HTTPServer):
@@ -1004,13 +1223,10 @@ class _NoFqdnHTTPServer(http.server.HTTPServer):
 
 
 class TestTcpVerifiedUrlopen:
-    """``tcp_verified_urlopen`` drives a real loopback TCP connection and runs
-    its ``verify_peer`` hook on the connected socket BEFORE the first byte.
+    """``tcp_verified_urlopen`` runs ``verify_peer`` on a real socket BEFORE the first byte.
 
-    Exercises the transport end to end against a tiny loopback HTTP server: a
-    hook that passes lets the request reach the server; a hook that raises closes
-    the connection so the server never receives the request line, and the raised
-    (non-OSError) exception propagates unwrapped.
+    A raising hook closes the connection before the request line, and its non-OSError
+    exception propagates unwrapped.
     """
 
     @staticmethod
@@ -1037,11 +1253,15 @@ class TestTcpVerifiedUrlopen:
         try:
             yield srv.server_address[1], received
         finally:
-            # flake-ok: pre-existing shutdown of the in-test loopback server, moved verbatim; it returns once serve_forever's poll loop sees the shutdown request
-            srv.shutdown()
+            # ``shutdown()`` has no timeout of its own: it waits for ``serve_forever`` to leave its
+            # loop. Run it on a helper thread so a server that never stops fails by name.
+            stopper = threading.Thread(target=srv.shutdown, daemon=True)
+            stopper.start()
+            stopper.join(timeout=_LOST_RUN_SECS)
+            assert not stopper.is_alive(), "the loopback server never left serve_forever"
             srv.server_close()
-            # flake-ok: pre-existing 5 s join ceiling on the loopback server thread, moved verbatim; tracked for a de-flake pass
-            t.join(timeout=5)
+            t.join(timeout=_LOST_RUN_SECS)
+            assert not t.is_alive(), "the loopback server thread did not exit"
 
     def test_verify_peer_passes_sends_request(self):
         from kiro_crew.loopback_http import tcp_verified_urlopen
@@ -1052,9 +1272,10 @@ class TestTcpVerifiedUrlopen:
             def verify(sock):
                 seen_sock.append(sock)  # ran on the connected socket, no raise
 
-            # flake-ok: pre-existing 5 s socket ceiling on a loopback request to the in-test server, moved verbatim; tracked for a de-flake pass
             with tcp_verified_urlopen(
-                f"http://127.0.0.1:{port}/api/token/local", timeout=5, verify_peer=verify
+                f"http://127.0.0.1:{port}/api/token/local",
+                timeout=_LOST_RUN_SECS,
+                verify_peer=verify,
             ) as resp:
                 assert json.loads(resp.read()) == {"ok": True}
             assert received == ["/api/token/local"], "the request must reach the server"
@@ -1072,9 +1293,10 @@ class TestTcpVerifiedUrlopen:
                 raise _Refused("peer not proven")
 
             with pytest.raises(_Refused):
-                # flake-ok: pre-existing 5 s socket ceiling on a loopback request to the in-test server, moved verbatim; tracked for a de-flake pass
                 tcp_verified_urlopen(
-                    f"http://127.0.0.1:{port}/api/token/local", timeout=5, verify_peer=verify
+                    f"http://127.0.0.1:{port}/api/token/local",
+                    timeout=_LOST_RUN_SECS,
+                    verify_peer=verify,
                 )
             assert received == [], "a refused peer must never receive the request"
 
@@ -1082,7 +1304,8 @@ class TestTcpVerifiedUrlopen:
         from kiro_crew.loopback_http import tcp_verified_urlopen
 
         with self._server() as (port, received):
-            # flake-ok: pre-existing 5 s socket ceiling on a loopback request to the in-test server, moved verbatim; tracked for a de-flake pass
-            with tcp_verified_urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as resp:
+            with tcp_verified_urlopen(
+                f"http://127.0.0.1:{port}/health", timeout=_LOST_RUN_SECS
+            ) as resp:
                 assert resp.status == 200
             assert received == ["/health"]

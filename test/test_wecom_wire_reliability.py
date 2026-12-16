@@ -22,12 +22,14 @@ import asyncio
 import contextlib
 import json
 import logging
+import socket
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew.testing.channel_fixtures import load_fixture
 from kiro_crew.wecom.client import (
@@ -135,9 +137,7 @@ def _ack(req_id: str, errcode: int) -> str:
     return json.dumps({"headers": {"req_id": req_id}, "errcode": errcode, "errmsg": "e"})
 
 
-# ---------------------------------------------------------------------------
 # Inbound dedupe
-# ---------------------------------------------------------------------------
 
 
 class TestRedeliveryIsSuppressed:
@@ -204,9 +204,7 @@ class TestRedeliveryIsSuppressed:
         assert seen == ["mine"], "the allowed user's message was suppressed by a denied one"
 
 
-# ---------------------------------------------------------------------------
 # Group chats fail closed
-# ---------------------------------------------------------------------------
 
 
 class TestGroupChatFailsClosed:
@@ -362,9 +360,7 @@ class TestGroupChatFailsClosed:
         assert seen == []
 
 
-# ---------------------------------------------------------------------------
 # Quiescent shutdown
-# ---------------------------------------------------------------------------
 
 
 class TestShutdownIsQuiescent:
@@ -401,12 +397,12 @@ class TestShutdownIsQuiescent:
 
     @pytest.mark.asyncio
     async def test_close_is_safe_with_no_tasks(self) -> None:
-        await _client().close()  # must not raise
+        c = _client()
+        await c.close()
+        assert c._closed is True
 
 
-# ---------------------------------------------------------------------------
 # Subscribe ACK
-# ---------------------------------------------------------------------------
 
 
 class TestSubscribeAck:
@@ -479,9 +475,7 @@ class TestSubscribeAck:
         assert c._kicked is False
 
 
-# ---------------------------------------------------------------------------
 # Stream liveness
-# ---------------------------------------------------------------------------
 
 
 class TestSealedStreamIsDetected:
@@ -568,9 +562,7 @@ class TestSealedStreamIsDetected:
         assert len(c._stream_of_req) <= 256
 
 
-# ---------------------------------------------------------------------------
 # The renderer rolls off a sealed bubble
-# ---------------------------------------------------------------------------
 
 
 def _renderer(client: WeComClient) -> WeComRenderer:
@@ -578,6 +570,47 @@ def _renderer(client: WeComClient) -> WeComRenderer:
 
 
 class TestRendererRollsOffASealedBubble:
+    @pytest.fixture(autouse=True)
+    def response_url_replies(self, _floor_monkeypatch) -> list[tuple[str, str]]:
+        """Record the renderer's response_url fallback and answer it as refused.
+
+        A refused push falls back to ``send_reply``, whose real POST would look up the
+        placeholder host ``fallback``. A placeholder URL has no platform behind it, so
+        the refusal is the answer the real POST gets on a runner whose DNS has no such
+        name, and it now arrives without asking the resolver.
+        """
+        replies: list[tuple[str, str]] = []
+
+        async def _refused(_client: WeComClient, response_url: str, content: str) -> bool:
+            replies.append((response_url, content))
+            return False
+
+        _floor_monkeypatch.setattr(WeComClient, "send_reply", _refused)
+        return replies
+
+    @pytest.mark.asyncio
+    async def test_the_response_url_fallback_makes_no_name_lookup(
+        self, monkeypatch, response_url_replies
+    ) -> None:
+        looked_up: list[object] = []
+        real_getaddrinfo = socket.getaddrinfo
+
+        def _spy(host, *args, **kwargs):
+            looked_up.append(host)
+            return real_getaddrinfo(host, *args, **kwargs)
+
+        monkeypatch.setattr(socket, "getaddrinfo", _spy)
+        c = _client()
+        c._ws = RecordingWS(c, ack_errcode=846608)  # type: ignore[assignment]
+        r = WeComRenderer(c, "r1", "https://fallback", WECOM_CAPABILITIES, chat_id="Wei")
+        await r.on_turn_start()
+        await r.on_text_chunk("the whole answer")
+
+        await r.on_done()
+
+        assert looked_up == []
+        assert [url for url, _ in response_url_replies] == ["https://fallback"]
+
     @pytest.mark.asyncio
     async def test_a_sealed_bubble_is_replaced_by_a_fresh_one(self) -> None:
         c = _client()
@@ -1194,15 +1227,14 @@ class TestRendererRollsOffASealedBubble:
         c._ws = ws  # type: ignore[assignment]
         r = _renderer(c)
         await r.on_turn_start()
-        # A live AKIA key, split so neither half matches on its own.
-        await r.on_thinking("checking AKIAIOSFO")
-        await r.on_thinking("DNN7EXAMPLE now")
+        # A GitHub token, split so neither half matches on its own.
+        cred = github_classic(seed=44)
+        await r.on_thinking(f"checking {cred[:12]}")
+        await r.on_thinking(f"{cred[12:]} now")
         await r._push(force=True)
 
         sent = json.dumps(ws.sent, ensure_ascii=False)
-        assert (
-            "AKIAIOSFODNN7EXAMPLE" not in sent
-        ), "the split credential was rejoined and posted in clear text"
+        assert cred not in sent, "the split credential was rejoined and posted in clear text"
         assert "<think>" in sent, "the reasoning block itself must still be sent"
 
     @pytest.mark.asyncio
@@ -1304,9 +1336,7 @@ class TestRendererRollsOffASealedBubble:
         assert set(ws.stream_ids()) == {first}
 
 
-# ---------------------------------------------------------------------------
 # The anti-kick event
-# ---------------------------------------------------------------------------
 
 
 class TestAntiKick:
@@ -1355,9 +1385,7 @@ class TestAntiKick:
         assert c._kicked is False
 
 
-# ---------------------------------------------------------------------------
 # An unexpected fault reconnects instead of killing the channel
-# ---------------------------------------------------------------------------
 
 
 class TestUnexpectedFaultReconnects:
@@ -1392,12 +1420,20 @@ class TestUnexpectedFaultReconnects:
     @pytest.mark.asyncio
     async def test_cancellation_is_not_treated_as_a_fault(self, monkeypatch) -> None:
         c = _client()
+        calls = {"n": 0}
 
         async def cancelled() -> None:
+            calls["n"] += 1
+            if calls["n"] > 1:
+                # A loop that retried after the cancel ends here instead of spinning.
+                c._closed = True
+                return
             raise asyncio.CancelledError
 
         monkeypatch.setattr(c, "_connect_and_serve", cancelled)
-        await c._run_loop()  # returns rather than retrying
+        await asyncio.wait_for(c._run_loop(), timeout=30)
+
+        assert c._last_status is None, "a shutdown must not put a fault on the badge"
 
 
 async def _immediate_sleep(_delay: float) -> None:
@@ -1513,9 +1549,7 @@ def test_new_stream_id_is_unique() -> None:
     assert new_stream_id() != new_stream_id()
 
 
-# ---------------------------------------------------------------------------
 # Out-of-band acks (client.say)
-# ---------------------------------------------------------------------------
 
 
 class TestSayPrefersConfirmedDelivery:

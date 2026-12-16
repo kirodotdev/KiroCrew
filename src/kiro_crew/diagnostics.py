@@ -36,14 +36,28 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from kiro_crew import __version__, agent_scratch, platform_compat, release_channel
+from kiro_crew import (
+    __version__,
+    agent_scratch,
+    diagnostics_host_name,
+    diagnostics_issue_note,
+    diagnostics_kiro_home_logs,
+    diagnostics_login,
+    platform_compat,
+    release_channel,
+)
+from kiro_crew.cli_log_files import boot_log_paths
 from kiro_crew.config.loader import config_dir
+from kiro_crew.dashboard import crash_dump_store
 from kiro_crew.kiro_cli import PATH_ONLY_INSTALL_NOTE, pin_kiro_cli
+from kiro_crew.platform import PlatformCompositionError, current_context, safe_context_call
 from kiro_crew.security import (
+    CREDENTIAL_REDACTION_TAGS,
     is_sensitive_path,
     redact_credentials,
     redact_exfiltration_urls,
 )
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.validation import strip_hidden_unicode
 
 logger = logging.getLogger(__name__)
@@ -55,6 +69,8 @@ _ISSUE_NEW_URL = f"https://github.com/{_ISSUE_REPO}/issues/new"
 # Cap how many rolling files we pull so a huge crash-dump backlog can't bloat
 # the bundle (or, worse, the redaction pass).
 _MAX_CRASH_DUMPS = 5
+# Critical-memory snapshots kept in the bundle, newest first.
+_MAX_MEMORY_SNAPSHOTS = 3
 _MAX_IPS_REPORTS = 5
 # Same bound for the per-process kiro-cli chat logs read from agent scratch:
 # one per spawned process, so a host running many agents has many.
@@ -122,11 +138,16 @@ class BundleResult:
     skipped: list[str] = field(default_factory=list)
     #: member name -> number of secret redactions applied (0 = clean)
     redaction_summary: dict[str, int] = field(default_factory=dict)
-    #: Count of home/data-home path prefixes collapsed to ``~`` across all text
-    #: members. Tracked apart from :attr:`redaction_summary` because a path
-    #: collapse hides an OS login, not a secret -- folding it into the secret
-    #: tally would overstate "N secret(s) auto-redacted" in the issue body.
+    #: Count of home/data-home path prefixes collapsed to ``~``, plus host-name
+    #: and login replacements, across all text members. Tracked apart from
+    #: :attr:`redaction_summary` because each hides a login or a machine name,
+    #: not a secret -- folding it into the secret tally would overstate
+    #: "N secret(s) auto-redacted" in the issue body.
     path_collapses: int = 0
+    #: member name -> occurrences of the OS login the scrub left in it, for the
+    #: warning the issue body and ``kirocrew doctor --bundle`` print (only members
+    #: that hold one).
+    login_residuals: dict[str, int] = field(default_factory=dict)
     github_issue_url: str = ""
     #: The ONE release-provenance resolution this bundle was written from.
     #: :func:`collect_bundle` takes it before the first member and hands it to
@@ -179,8 +200,17 @@ def _scrub(text: str) -> tuple[str, int]:
     text, warnings = redact_credentials(text)
     count += len(warnings)
     for pattern, repl in _EXTRA_REDACTIONS:
-        text, n = pattern.subn(repl, text)
-        count += n
+        # A match spanning a credential tag re-redacts a secret the passes above
+        # already counted (the header rule over `Authorization: Bearer <tag>`), so
+        # it is replaced but not counted again.
+        # shortcut: such a line is counted once even if it held a second secret
+        # only this rule caught; split the value per secret if exact counts matter.
+        count += sum(
+            1
+            for m in pattern.finditer(text)
+            if not any(tag in m.group(0) for tag in CREDENTIAL_REDACTION_TAGS)
+        )
+        text = pattern.sub(repl, text)
     return text, count
 
 
@@ -223,7 +253,9 @@ def _home_prefixes() -> list[str]:
     Only the paths that embed the OS login: the user's home directory and the
     data-home directory. Each is emitted in every spelling it can appear in (see
     :func:`_prefix_spellings`): the native form, the forward-slash form, and the
-    JSON-escaped backslash form on Windows.
+    JSON-escaped backslash form on Windows. A symlinked home is also collapsed
+    in its resolved spelling, which ``os.getcwd()`` and ``Path.resolve()``
+    write into logs, and a Windows home in its 8.3 short one (:func:`_login_homes`).
 
     The data-home prefix is emitted on its own ONLY when it is not nested under
     home. When it IS under home (the usual case -- ``<home>/.kiro/crew``),
@@ -238,7 +270,10 @@ def _home_prefixes() -> list[str]:
     data_home = str(config_dir())
     bases: list[str] = []
     if home and not _is_root_or_single_segment(home):
-        bases.append(home)
+        bases.extend(_login_homes(home))
+        resolved = os.path.realpath(home)
+        if not _is_root_or_single_segment(resolved):
+            bases.append(resolved)
     if data_home and not _is_root_or_single_segment(data_home):
         # Nested under home? Then the home collapse already covers it while
         # preserving the ``.kiro/crew/...`` tail, so do not register it apart.
@@ -259,15 +294,29 @@ def _home_prefixes() -> list[str]:
     return prefixes
 
 
+def _login_homes(home: str) -> list[str]:
+    """*home* in the spellings whose last segment is the OS login.
+
+    As given, and its Windows 8.3 short spelling (``JONATH~1``), which a
+    ``%TEMP%`` path can carry; none for a root or single-segment home.
+    """
+    if _is_root_or_single_segment(home):
+        return []
+    short = platform_compat.short_path_name(home)
+    return [home] if _is_root_or_single_segment(short) else [home, short]
+
+
 # A home prefix only collapses when the login segment ENDS at the boundary --
 # i.e. the next character does not continue the segment. The guard is a
-# negative lookahead on segment-continuing characters (letters, digits,
-# underscore, hyphen), so only a LONGER login is protected from a shorter one
-# it is a strict prefix of. Every other following character ends the segment
-# and allows the collapse: a separator, a quote, whitespace, OR a delimiter
-# such as a PATH-list colon, a trailing comma, a closing paren or a
+# negative lookahead on segment-continuing characters (a letter or digit of
+# any script, underscore, hyphen, or a dot followed by a letter, digit or
+# underscore), so only a LONGER login -- ``john.doe`` beside ``john``, or an
+# accented login beside its unaccented prefix -- is protected from a shorter
+# one it is a strict prefix of. Every other following character ends the
+# segment and allows the collapse: a separator, a quote, whitespace, OR a
+# delimiter such as a PATH-list colon, a trailing comma, a closing paren or a
 # sentence-final dot.
-_PREFIX_BOUNDARY = r"(?![A-Za-z0-9_-])"
+_PREFIX_BOUNDARY = r"(?![\w-]|\.\w)"
 
 
 def _collapse_home_prefixes(text: str) -> tuple[str, int]:
@@ -280,7 +329,8 @@ def _collapse_home_prefixes(text: str) -> tuple[str, int]:
 
     The match is segment-aware and case-insensitive: a prefix collapses when
     the login segment ends -- i.e. the next character is not one that continues
-    the segment (a letter, digit, underscore or hyphen) -- so a login that is a
+    the segment (a letter or digit of any script, an underscore, a hyphen, or a
+    dot followed by a letter, digit or underscore) -- so a login that is a
     strict prefix of a longer one is not rewritten, while a delimiter such as a
     separator, quote, whitespace, ``:``, ``,``, ``)`` or a trailing ``.`` all
     allow the collapse. Case-insensitivity covers the Windows drive/user
@@ -288,14 +338,20 @@ def _collapse_home_prefixes(text: str) -> tuple[str, int]:
     """
     count = 0
     for prefix in _home_prefixes():
-        pattern = re.compile(re.escape(prefix) + _PREFIX_BOUNDARY, re.IGNORECASE)
+        # Between segments any run of separators matches, so every escaping depth
+        # collapses. A leading root stays one separator: a run there would swallow
+        # ``file://`` and rescan every position of a long run.
+        first, *rest = re.split(r"[\\/]+", prefix.rstrip("\\/"))
+        body = r"[\\/]+".join(re.escape(s) for s in rest)
+        lead = (re.escape(first) + r"[\\/]+" if rest else re.escape(first)) if first else r"[\\/]"
+        pattern = re.compile(lead + body + _PREFIX_BOUNDARY, re.IGNORECASE)
         text, n = pattern.subn("~", text)
         count += n
     return text, count
 
 
 def _scrub_bundle(text: str) -> tuple[str, int, int]:
-    """``_scrub`` plus a home-prefix collapse, for bundle text members only.
+    """``_scrub`` plus a home-prefix collapse, the host-name and login replacements.
 
     The bundle's stated destination is a public issue, so a text member must not
     carry the OS login: on Windows the login is embedded in nearly every
@@ -304,7 +360,7 @@ def _scrub_bundle(text: str) -> tuple[str, int, int]:
     protocol-log reader, whose output goes to a model context, not a public
     issue, so the extra pass is scoped to the bundle here.
 
-    The home collapse runs LAST, after ``_EXTRA_REDACTIONS``, so a credential
+    The home collapse runs after ``_EXTRA_REDACTIONS``, so a credential
     header sitting directly after a ``file:line:`` prefix is redacted by the
     credential rules first and never swallowed. The collapse replaces only the
     home and data-home PREFIX with ``~`` and keeps the rest of each path, so a
@@ -312,12 +368,28 @@ def _scrub_bundle(text: str) -> tuple[str, int, int]:
     and repo-relative frames are left intact.
 
     Returns ``(clean, secrets, path_collapses)``: the secret count and the
-    path-collapse count are kept apart so the issue body does not report a path
-    collapse as a "secret".
+    path-collapse count (host-name and login replacements included) are kept
+    apart so the issue body does not report either as a "secret".
     """
+    # The host pass runs only AFTER the credential scrub and the home collapse:
+    # replaced first, a host name that is also a word a credential rule keys on
+    # would hide that credential from the rule. The scrub strips hidden
+    # characters, which can join a short name onto the word in front of it, so
+    # those joins are read from the text before the scrub.
+    names = diagnostics_host_name.host_names()
+    joined = diagnostics_host_name.find_joined_host_words(text, names)
     text, secrets = _scrub(text)
     text, collapses = _collapse_home_prefixes(text)
-    return text, secrets, collapses
+    text, replaced = diagnostics_host_name.replace_host_names(text, names, joined)
+    text, logins = diagnostics_login.replace_logins(text, _login_homes(str(Path.home())))
+    return text, secrets, collapses + replaced + logins
+
+
+def _tally_login_residuals(result: BundleResult, member: str, clean: str) -> None:
+    """Record how many OS logins :func:`_scrub_bundle` left in *member*'s text."""
+    left = diagnostics_login.count_logins(clean, _login_homes(str(Path.home())))
+    if left:
+        result.login_residuals[member] = left
 
 
 def _kiro_log_dirs() -> list[Path]:
@@ -330,14 +402,19 @@ def _kiro_log_dirs() -> list[Path]:
     `process exited (rc=None)` class this collector exists for. Rather than
     guessing which one is authoritative per platform, try every candidate and
     take the first that actually exists; ``KIRO_CHAT_LOG_FILE`` overrides all of
-    them for anyone running a non-default layout.
+    them for anyone running a non-default layout. Windows sets ``TEMP``/``TMP``
+    and usually leaves ``TMPDIR`` unset, so those follow ``TMPDIR``. The fixed
+    ``/tmp`` candidate is POSIX-only: on Windows it names ``\\tmp`` at the root
+    of the current drive, which kiro-cli does not use and any local account can
+    create.
     """
     out: list[Path] = []
-    for env in ("XDG_RUNTIME_DIR", "TMPDIR"):
+    for env in ("XDG_RUNTIME_DIR", "TMPDIR", "TEMP", "TMP"):
         value = os.environ.get(env)
         if value:
             out.append(Path(value) / "kiro-log")
-    out.append(Path("/tmp") / "kiro-log")
+    if not platform_compat.IS_WINDOWS:
+        out.append(Path("/tmp") / "kiro-log")
     # Preserve order while dropping duplicates (TMPDIR is often /tmp), and drop
     # symlinked candidates: a symlinked `kiro-log` would resolve to off-tree
     # files that are not themselves symlinks, so the per-file guard would pass
@@ -379,39 +456,71 @@ def _usable_dir(p: Path) -> bool:
     return not platform_compat.is_link_or_junction(p) and p.is_dir()
 
 
+#: kiro-cli on Windows writes its logs one level deeper, under
+#: ``kiro-log\logs\``, while Linux and macOS write them in ``kiro-log/`` itself.
+_KIRO_LOG_NESTED_SUBDIR = "logs"
+
+
+def _kiro_log_levels(base: Path) -> list[Path]:
+    """The directories inside one ``kiro-log`` dir that may hold its logs.
+
+    The flat level comes first; the nested ``logs`` level is listed only when it
+    passes :func:`_usable_dir`, so a linked ``logs`` is never walked.
+    """
+    nested = base / _KIRO_LOG_NESTED_SUBDIR
+    return [base, nested] if _usable_dir(nested) else [base]
+
+
+def refused_chat_log_override() -> Path | None:
+    """``KIRO_CHAT_LOG_FILE`` when a bundle refuses it as a sensitive path, else ``None``.
+
+    The override names an arbitrary path, so it is the one input here that could
+    aim the collector at a credential store — `KIRO_CHAT_LOG_FILE=~/.netrc` would
+    copy plaintext logins into a bundle destined for a public issue. Redaction is
+    not a backstop for that: .netrc/.pem bodies do not match the credential
+    patterns. So the path is refused outright, and ``kirocrew doctor --bundle``
+    names it as left out.
+    """
+    override = os.environ.get("KIRO_CHAT_LOG_FILE")
+    if not override:
+        return None
+    p = Path(override)
+    return p if is_sensitive_path(str(p)) else None
+
+
 def _kiro_cli_chat_log() -> Path | None:
     """Locate the kiro-cli chat log (``<runtime-or-tmp>/kiro-log/kiro-chat.log``)."""
     override = os.environ.get("KIRO_CHAT_LOG_FILE")
     if override:
-        p = Path(override)
-        # The override names an arbitrary path, so it is the one input here that
-        # could aim the collector at a credential store — `KIRO_CHAT_LOG_FILE=
-        # ~/.netrc` would copy plaintext logins into a bundle destined for a
-        # public issue. Redaction is not a backstop for that: .netrc/.pem bodies
-        # do not match the credential patterns. Refuse the path outright.
-        if is_sensitive_path(str(p)):
-            logger.warning("ignoring KIRO_CHAT_LOG_FILE: %s resolves to a sensitive path", p)
+        refused = refused_chat_log_override()
+        if refused is not None:
+            logger.warning("ignoring KIRO_CHAT_LOG_FILE: %s resolves to a sensitive path", refused)
             return None
+        p = Path(override)
         return p if _usable_log(p) else None
     for base in _kiro_log_dirs():
-        p = base / "kiro-chat.log"
-        if _usable_log(p):
-            return p
+        for level in _kiro_log_levels(base):
+            p = level / "kiro-chat.log"
+            if _usable_log(p):
+                return p
     return None
 
 
 def _kiro_cli_extra_logs() -> list[Path]:
+    # kiro-cli 3.x's per-process logs go after the kiro-log ones; readers name them by folder.
+    home_logs = diagnostics_kiro_home_logs.protocol_logs()
     out: list[Path] = []
     for base in _kiro_log_dirs():
-        for name in ("mcp.log", "lsp.log"):
-            p = base / name
-            if _usable_log(p) and p.stat().st_size > 0:
-                out.append(p)
-        if out:
-            # One kiro-log dir wins; do not mix members from two of them, or the
-            # zip would carry two different `mcp.log` entries under one name.
-            break
-    return out
+        for level in _kiro_log_levels(base):
+            for name in ("mcp.log", "lsp.log"):
+                p = level / name
+                if _usable_log(p) and p.stat().st_size > 0:
+                    out.append(p)
+            if out:
+                # One log dir wins; do not mix members from two of them, or the
+                # zip would carry two different `mcp.log` entries under one name.
+                return out + home_logs
+    return out + home_logs
 
 
 def _scratch_kiro_chat_logs() -> list[Path]:
@@ -419,8 +528,10 @@ def _scratch_kiro_chat_logs() -> list[Path]:
 
     On Linux and macOS ``agent_scratch.scratch_env`` pins the log of every
     kiro-cli Kiro Crew spawns to ``<scratch root>/<dir>/kiro-log/kiro-chat.log``,
-    which none of :func:`_kiro_log_dirs`' shared candidates reach. Each directory
-    level must pass :func:`_usable_dir` and the log :func:`_usable_log`, so a
+    which none of :func:`_kiro_log_dirs`' shared candidates reach. On Windows the
+    log is not pinned, and kiro-cli writes it to ``<dir>/kiro-log/logs/`` instead
+    (see :func:`_kiro_log_levels`); the flat path wins when both exist. Each
+    directory level must pass :func:`_usable_dir` and the log :func:`_usable_log`, so a
     linked scratch dir or ``kiro-log`` is skipped rather than walked out of the
     tree. Sorted by the log's mtime and capped at :data:`_MAX_SCRATCH_CHAT_LOGS`.
     A dead process's directory is swept once it has been idle about an hour
@@ -436,14 +547,33 @@ def _scratch_kiro_chat_logs() -> list[Path]:
     found: list[tuple[float, Path]] = []
     for child in children:
         log_dir = child / agent_scratch.KIRO_CLI_LOG_SUBDIR
-        log = log_dir / agent_scratch.KIRO_CLI_CHAT_LOG_NAME
         try:
-            if _usable_dir(child) and _usable_dir(log_dir) and _usable_log(log):
-                found.append((log.lstat().st_mtime, log))
+            if not (_usable_dir(child) and _usable_dir(log_dir)):
+                continue
+            for level in _kiro_log_levels(log_dir):
+                log = level / agent_scratch.KIRO_CLI_CHAT_LOG_NAME
+                if _usable_log(log):
+                    found.append((log.lstat().st_mtime, log))
+                    break
         except OSError:
             continue
     found.sort(key=lambda entry: entry[0], reverse=True)
     return [log for _, log in found[:_MAX_SCRATCH_CHAT_LOGS]]
+
+
+def _scratch_log_dir_name(log: Path) -> str:
+    """The scratch dir name for a log :func:`_scratch_kiro_chat_logs` returned.
+
+    The log sits at ``<dir>/kiro-log/kiro-chat.log`` or, on Windows,
+    ``<dir>/kiro-log/logs/kiro-chat.log``; both name the member for ``<dir>``.
+    """
+    log_dir = log.parent
+    if (
+        log_dir.name == _KIRO_LOG_NESTED_SUBDIR
+        and log_dir.parent.name == agent_scratch.KIRO_CLI_LOG_SUBDIR
+    ):
+        log_dir = log_dir.parent
+    return log_dir.parent.name
 
 
 # ── Live log reader (kiro_cli_logs MCP tool) ─────────────────────────────────
@@ -451,24 +581,28 @@ def _scratch_kiro_chat_logs() -> list[Path]:
 # driving kiro-cli has first-hand diagnostics when the backend rejects a turn.
 # The sources sit OUTSIDE the eight fenced identity stores
 # (``identity_stores.IDENTITY_STORE_ROOTS`` -> ``kiro-log/{mcp,lsp}.log`` under
-# XDG_RUNTIME_DIR|TMPDIR).
+# XDG_RUNTIME_DIR|TMPDIR, and ``mcp.log`` under ``<kiro home>/logs/<stamp>-<pid>/``).
 #
 # SCOPE IS THE SECURITY PROPERTY, not just the redaction. Two sources kiro-cli
 # writes are deliberately NOT read, for the same reason:
 #
 # * ``sessions/cli/<sid>.jsonl`` transcripts, and
-# * ``kiro-chat.log`` — one FIXED host path (see :func:`_kiro_cli_chat_log`),
-#   not a per-session file, so on a host running one gateway with many
-#   concurrent sessions (web, CLI, messaging, subagents, cron) it interleaves
-#   every session's request/response traffic.
+# * ``kiro-chat.log`` — never a per-session file. The shared one is one FIXED
+#   host path (see :func:`_kiro_cli_chat_log`), so on a host running one gateway
+#   with many concurrent sessions (web, CLI, messaging, subagents, cron) it
+#   interleaves every session's request/response traffic. The per-process one
+#   in each spawned kiro-cli's scratch dir (see :func:`_scratch_kiro_chat_logs`)
+#   is per RUNTIME, and one runtime can
+#   serve several sessions, so even the calling runtime's own log can carry
+#   sessions other than the caller.
 #
 # Both carry CONVERSATION PROSE across the session boundary, and ``_scrub`` is a
 # CREDENTIAL pass: it strips tokens/headers/cookies, not prose. There is no
 # per-session kiro-cli chat log to scope to and no reliable per-session
-# delimiter in the flat one, so an agent-callable read of it would hand session
+# delimiter in either one, so an agent-callable read of either would hand session
 # A's private conversation to session B with nothing to narrow it — and a
 # disclosure into a model context cannot be recalled. The bundle collector still
-# includes the chat log because that path is USER->USER (the user triggers the
+# includes the chat logs because that path is USER->USER (the user triggers the
 # collection and downloads it for their own machine); this tool is CROSS-SESSION
 # and therefore stays on the mcp/lsp protocol logs, which explain a rejected
 # turn without carrying the conversation.
@@ -484,7 +618,7 @@ def _scratch_kiro_chat_logs() -> list[Path]:
 #
 # THE PROPERTY THIS SCOPE DEPENDS ON, and how it is held. mcp.log / lsp.log are
 # safe to read here only while they record protocol TRAFFIC (method names, ids,
-# timings, errors) and not full frame BODIES. They share ``kiro-chat.log``'s
+# timings, errors) and not full frame BODIES. They have the shared ``kiro-chat.log``'s
 # single-fixed-path, all-sessions-interleaved shape, so payload content is the
 # ONLY thing separating them, and an MCP ``tools/call`` frame carries
 # conversation-derived arguments (search queries, message bodies, file contents).
@@ -494,6 +628,8 @@ def _scratch_kiro_chat_logs() -> list[Path]:
 # ``<timestamp> ERROR <module>: <message>`` with no JSON-RPC envelope and a
 # longest line of 313 bytes. Sentinel strings passed as tool-call ARGUMENTS in
 # that same session appear in neither file, so this binary logs no frame payloads.
+# On kiro-cli 3.5.0 the per-process ``<kiro home>/logs`` mcp.log holds one JSON event per
+# line, and a tool call is an ``mcp.callTool.ok`` record of ids only: no arguments, no result.
 #
 # That is a measurement of one version, not a guarantee about a component this
 # repo neither builds nor pins, so a later kiro-cli could start logging bodies.
@@ -686,11 +822,10 @@ def _tail_lines(text: str, tail: int) -> str:
 def _filter_since(text: str, since: str) -> str:
     """Keep only events at/after ``since``, each with its own continuation lines.
 
-    kiro-cli log lines lead with an ISO-ish timestamp, so a lexical compare of
-    the line's leading token against ``since`` is a monotone filter without
-    parsing every timestamp shape. ``since`` is matched against the start of each
-    line, so any leading slice of that timestamp works: a bare calendar day, or a
-    day plus hour to narrow within it.
+    A record's timestamp (a text line's leading token, a 3.x JSON event's
+    ``timestamp`` field) is ISO-ish, so a lexical compare against ``since`` is a
+    monotone filter without parsing every timestamp shape. Any leading slice of the
+    timestamp works: a bare calendar day, or a day plus hour to narrow within it.
 
     A line with no recognizable leading timestamp is a CONTINUATION of the event
     above it (a JSON body, a stack trace), so it inherits that event's verdict:
@@ -712,12 +847,11 @@ def _filter_since(text: str, since: str) -> str:
     # No event seen yet -> keep, so the truncation marker survives.
     event_kept = True
     for line in text.splitlines(keepends=True):
-        head = line.lstrip()
         # A record START carries the timestamp and sets the verdict the following
         # continuation lines inherit. Same predicate the boundary trim uses, so a
         # line the two classify differently cannot exist.
-        if _starts_a_record(line):
-            event_kept = head[: len(since)] >= since
+        if (stamp := _record_timestamp(line)) is not None:
+            event_kept = stamp[: len(since)] >= since
         if not event_kept:
             continue
         out.append(line)
@@ -742,9 +876,9 @@ _FRAME_BODY_MARKER = re.compile(r'"jsonrpc"\s*:|"params"\s*:\s*[{\[]|"result"\s*
 #: rather than being spelled twice.
 _TRUNCATION_NOTE_PREFIX = "...[truncated"
 
-#: The shape that STARTS a log record: an ISO calendar date, then ``T`` or a space
-#: before the time. Anything else on a line's left edge is a continuation of the
-#: record above it.
+#: The shape that STARTS a log record, at column 0 of a text line or as a 3.x JSON
+#: event's ``timestamp`` value: an ISO calendar date, then ``T`` or a space before
+#: the time. Any other line is a continuation of the record above it.
 #:
 #: A bare "leading digit" test is not enough, and the difference is a disclosure
 #: rather than a tidiness point: a serialized frame can hold a JSON array of bare
@@ -756,14 +890,17 @@ _TRUNCATION_NOTE_PREFIX = "...[truncated"
 _RECORD_START = re.compile(r"\d{4}-\d{2}-\d{2}[T ]")
 
 
-def _starts_a_record(line: str) -> bool:
-    """True when ``line`` begins a log record rather than continuing one.
+def _record_timestamp(line: str) -> str | None:
+    """Text led by the timestamp of the record ``line`` STARTS; None if it continues one.
 
     One predicate for both :func:`_begin_at_event_boundary` and
     :func:`_filter_since`, which each need the same event/continuation split. Two
-    copies would drift, and here they would drift on a security boundary.
+    copies would drift, and here they would drift on a security boundary. The line is
+    judged as written: a record starts at column 0, and an indented line continues one.
     """
-    return _RECORD_START.match(line.lstrip()) is not None
+    if _RECORD_START.match(line):
+        return line
+    return diagnostics_kiro_home_logs.json_event_timestamp(line)
 
 
 def _begin_at_event_boundary(text: str) -> str:
@@ -798,10 +935,9 @@ def _begin_at_event_boundary(text: str) -> str:
         return text
     note, rest = lines[0], lines[1:]
     for i, line in enumerate(rest):
-        # Must be a record START, not merely a line beginning with a digit: a
-        # frame's JSON array of bare numbers would satisfy the looser test and let
-        # the trim stop inside the frame.
-        if _starts_a_record(line):
+        # A record START, not merely a leading digit: a frame's JSON array of bare
+        # numbers would pass that looser test and let the trim stop inside the frame.
+        if _record_timestamp(line) is not None:
             return note + "".join(rest[i:])
     return note
 
@@ -833,22 +969,24 @@ def read_kiro_cli_logs(
 ) -> str:
     """Redacted tail of kiro-cli's own PROTOCOL logs, for diagnosing a rejected turn.
 
-    Reads ONLY the ``kiro-log`` mcp/lsp log files — never the fenced identity
-    stores, and deliberately NOT the two conversation-bearing sources kiro-cli
-    also writes:
+    Reads ONLY kiro-cli's mcp/lsp logs in ``kiro-log`` and the per-process ``mcp.log``
+    of :mod:`diagnostics_kiro_home_logs` — never the fenced identity stores, and
+    deliberately NOT the two conversation-bearing sources kiro-cli also writes:
 
     * ``sessions/cli/<sid>.jsonl`` transcripts, and
-    * ``kiro-chat.log``, which is ONE fixed host path rather than a per-session
-      file, so a host running one gateway with many concurrent sessions
-      interleaves every session's traffic into it.
+    * ``kiro-chat.log``, which is never a per-session file: the shared one is ONE
+      fixed host path, so a host running one gateway with many concurrent
+      sessions interleaves every session's traffic into it, and the per-process
+      one in agent scratch (:func:`_scratch_kiro_chat_logs`) holds every session
+      its runtime serves, the calling session's own runtime included.
 
-    Both are conversation content shared across every gateway session (including
+    Both are conversation content shared across gateway sessions (including
     incognito/temporary ones), and ``_scrub`` is a CREDENTIAL pass that does not
     narrow prose — so returning either would disclose another session's private
     conversation to the calling session, with no per-session delimiter available
     to filter on. This tool therefore stays on the mcp/lsp protocol logs, which
     are what explain a rejected turn. :func:`collect_bundle` still includes the
-    chat log because that path is user-to-user (the user triggers the collection
+    chat logs because that path is user-to-user (the user triggers the collection
     and downloads it themselves); this one is cross-session.
 
     Every source is byte-capped, line-tailed to ``tail`` (default
@@ -882,10 +1020,11 @@ def read_kiro_cli_logs(
     sections: list[str] = []
     total_redactions = 0
 
-    # mcp/lsp only. `kiro-chat.log` is deliberately absent — see the docstring:
-    # it is one shared host file carrying every session's conversation prose,
-    # which `_scrub` (a credential pass) does not narrow.
-    sources: list[tuple[str, Path]] = [(p.name, p) for p in _kiro_cli_extra_logs()]
+    # mcp/lsp only; no `kiro-chat.log`, shared or per-process — see the docstring.
+    sources: list[tuple[str, Path]] = []
+    for p in _kiro_cli_extra_logs():
+        folder = diagnostics_kiro_home_logs.folder_of(p)
+        sources.append((f"{folder}/{p.name}" if folder else p.name, p))
 
     # Read the caps from the module at CALL time so a test can monkeypatch them.
     # Divide the response budget among the sources instead of giving each the
@@ -940,10 +1079,11 @@ def read_kiro_cli_logs(
     if not sections:
         return (
             "No kiro-cli protocol logs found. kiro-cli writes mcp.log / lsp.log "
-            "under $XDG_RUNTIME_DIR|$TMPDIR/kiro-log/; none exist or are readable "
-            "here. (kiro-chat.log is a single shared host file carrying every "
-            "session's conversation, so it is deliberately not a source for this "
-            "tool.)"
+            "under $XDG_RUNTIME_DIR|$TMPDIR|%TEMP%/kiro-log/ (kiro-log/logs/ on "
+            "Windows), and kiro-cli 3.x mcp.log under ~/.kiro/logs/<stamp>-<pid>/ "
+            "($KIRO_HOME/logs/ when set); none exist or are readable "
+            "here. (kiro-chat.log can carry other sessions' conversations, so it "
+            "is deliberately not a source for this tool.)"
         )
     header = (
         f"kiro-cli logs (tail={tail}"
@@ -1008,22 +1148,56 @@ def _kiro_cli_version() -> str:
     Everything is contained: diagnostics must work precisely when the rest of
     the system is broken, so a raising lookup degrades like a failed spawn.
     """
+    # Deferred: the bundle module brings the agent-SDK pin with it, which this
+    # module -- imported on the dashboard's boot path -- does not need until a
+    # bundle is collected.
+    from kiro_crew.agent_sdk import kas_bundle
+
     try:
         binary, unpinned_exists = pin_kiro_cli()
         if binary is None:
             if unpinned_exists:
                 return f"not pinned ({PATH_ONLY_INSTALL_NOTE})"
+            if kas_bundle.kas_bundle_route():
+                # Absent AND not part of this installation: the selected harness
+                # runs Crew's own engine (``kas_engine:`` beside this line). A bare
+                # ``unavailable`` would read as the gap it is on the relay route.
+                return "unavailable (not used: KAS runs Kiro Crew's own engine bundle)"
             return "unavailable"
         out = subprocess.run(
             [binary, "--version"],
             capture_output=True,
-            text=True,
+            **UTF8_TEXT,
             timeout=5,
             check=False,
         )
         return (out.stdout or out.stderr).strip() or "unknown"
     except (OSError, subprocess.SubprocessError):
         return "unavailable"
+
+
+def _kas_engine_version() -> str:
+    """The engine line for ``versions.txt``: what the KAS bundle route runs, if selected.
+
+    ``not selected`` when the installation is on the relay route (or another
+    harness), so the kiro-cli line above it is the one that matters; on the bundle
+    route the installed engine with the release pin beside it, or ``not installed``
+    with the command, because a maintainer reading a bundle from such a host wants
+    the engine version where they would otherwise look for kiro-cli's. Contained
+    like the kiro-cli probe: a raising config read degrades to ``unknown``.
+    """
+    from kiro_crew.agent_sdk import kas_bundle
+
+    try:
+        if not kas_bundle.kas_bundle_route():
+            return "not selected"
+        engine = kas_bundle.installed_engine_label()
+        pin = kas_bundle.host_pin_version()
+        if engine is None:
+            return f"not installed (release pins KAS {pin}; kirocrew kas install)"
+        return f"{engine} (release pins KAS {pin})"
+    except Exception:  # noqa: BLE001 - diagnostics must survive a broken setup
+        return "unknown"
 
 
 #: PEP 440 prerelease segment — see
@@ -1079,7 +1253,18 @@ _INSTALL_OPTIONS = {
 _CHANNEL_OPTIONS = release_channel.CHANNEL_FORM_OPTIONS
 
 
-def _versions_text(note: str, identity: release_channel.Provenance) -> str:
+#: ``versions.txt``'s ``version_alignment:`` in a bundle the gateway collects, but for an
+#: update it staged itself: its files are not the selected package of a side-by-side
+#: install (an update promoted from the CLI, a desktop update), so they would read aligned.
+_ALIGNMENT_NOT_CHECKED = (
+    "not checked (collected inside the gateway, which cannot read a side-by-side"
+    " install's selected package; `kirocrew doctor --bundle` compares them)"
+)
+
+
+def _versions_text(
+    note: str, identity: release_channel.Provenance, version_alignment: str | None = None
+) -> str:
     # Private, so it keeps everything the public report may not: the raw stamp
     # (a repackager's build id), the distribution metadata it was weighed
     # against, and the channel record -- the evidence behind `channel:`.
@@ -1091,7 +1276,9 @@ def _versions_text(note: str, identity: release_channel.Provenance) -> str:
         f"distribution_version: {identity.distribution or 'unavailable'}",
         f"channel: {identity.channel or 'unknown'}",
         f"channel_record: {identity.recorded or 'absent'}",
+        f"version_alignment: {version_alignment or _ALIGNMENT_NOT_CHECKED}",
         f"kiro_cli_version: {_kiro_cli_version()}",
+        f"kas_engine: {_kas_engine_version()}",
         f"python: {platform.python_version()}",
         f"platform: {platform.platform()}",
         f"machine: {platform.machine()}",
@@ -1173,10 +1360,16 @@ def _issue_url(result: BundleResult, note: str, *, prefill: bool = True) -> str:
                 f"{result.total_redactions} secret(s) auto-redacted"
                 + (
                     f" and {result.path_collapses} path(s) collapsed to `~`"
+                    " or host name(s) or login(s) replaced"
                     if result.path_collapses
                     else ""
                 )
                 + " before packaging.",
+                *(
+                    [diagnostics_login.residual_warning(result.login_residuals)]
+                    if result.login_residuals
+                    else []
+                ),
                 "",
                 f"kiro-cli: `{_kiro_cli_version()}`",
                 f"Host: `{platform.platform()}`",
@@ -1191,8 +1384,8 @@ def _issue_url(result: BundleResult, note: str, *, prefill: bool = True) -> str:
     if not prefill:
         # Terminal emission: drop the two free-form fields. `context` alone is
         # ~430 chars and `what-happened` carries the user's note, so with them
-        # the query is both over the exfil query-length threshold (200) and
-        # UNBOUNDED — a long note pushes any fixed budget back over. What
+        # the query is over the exfil query-length threshold (200) even with
+        # the note fitted to the dashboard link's 4,000-byte budget. What
         # remains comes from fixed option maps and the version stamp, so the
         # query is bounded by construction (~140 chars) and the printed link
         # survives `redact_exfiltration_urls` on any surface that scans it.
@@ -1201,23 +1394,70 @@ def _issue_url(result: BundleResult, note: str, *, prefill: bool = True) -> str:
         # output, which is everything `context` restates.
         params.pop("context", None)
         params.pop("what-happened", None)
+    else:
+        params["what-happened"] = diagnostics_issue_note.fit_note(
+            params["what-happened"], len(_encode_issue_url({**params, "what-happened": ""}))
+        )
+    return _encode_issue_url(params)
+
+
+def _encode_issue_url(params: dict[str, str]) -> str:
+    """The new-issue link for the form fields *params*."""
     # quote (not quote_plus): a literal `+` in a version stamp or path would
     # decode back as a space under form-encoding, and `%20` is unambiguous
     # everywhere GitHub parses this.
     return f"{_ISSUE_NEW_URL}?" + urlencode(params, quote_via=quote)
 
 
+def _tracker_issue_url(result: BundleResult, note: str, *, prefill: bool) -> str:
+    """The new-issue link for *result*: the edition's tracker, else the public one.
+
+    Reads the ``feedback`` CPP seam (``FeedbackTrackerProvider.report_issue_url``).
+    ``None`` -- the public Default -- keeps :func:`_issue_url`'s pre-filled GitHub
+    link byte-for-byte. A supplied URL REPLACES it rather than decorating it: the
+    public query string is GitHub's bug-report form and means nothing appended to
+    another tracker.
+
+    Fail-closed per the CPP contract: a ``PlatformCompositionError`` (a
+    non-standalone host whose companion does not compose) logs a warning and
+    returns an empty link, keeping the diagnostic bundle usable without a
+    standalone fallback. Any other adapter error, a non-string or an empty
+    string degrades to the public link through the normal fallback path.
+    """
+    try:
+        url = safe_context_call(
+            lambda: current_context().feedback.report_issue_url(result, note, prefill=prefill),
+            fallback=None,
+            log_message="edition feedback tracker unavailable; using the public tracker",
+        )
+    except PlatformCompositionError:
+        logger.warning("platform companion does not compose; skipping issue link")
+        return ""
+    if url is None:
+        return _issue_url(result, note, prefill=prefill)
+    if not isinstance(url, str) or not url.strip():
+        logger.warning(
+            "FeedbackTrackerProvider.report_issue_url() returned %s, expected a URL; "
+            "using the public tracker",
+            type(url).__name__,
+        )
+        return _issue_url(result, note, prefill=prefill)
+    return url
+
+
 def terminal_issue_url(result: BundleResult, note: str = "") -> str:
     """Issue link shaped for printing to a terminal rather than for a browser.
 
     The dashboard renders `BundleResult.github_issue_url` out of a JSON response
-    that no redactor scans, so it keeps the full pre-filled body. A link PRINTED
+    that no redactor scans, so it keeps the pre-filled body, with a long note
+    shortened to GitHub's link budget (``diagnostics_issue_note``). A link PRINTED
     to stdout has no such guarantee — it gets selected into chat, captured from a
-    shell tool, or relayed by an agent, and on those paths the pre-filled variant
-    is replaced wholesale by ``[REDACTED: suspicious URL to github.com]``. This
-    variant trades the pre-filled body for a link that arrives intact.
+    shell tool, or relayed by an agent, and on those paths a long pre-filled query
+    reads as data carried out (``security.exfil.scan_exfiltration_urls``). This
+    variant trades the pre-filled body for a link that arrives intact. An edition
+    tracker gets the same ``prefill=False`` signal and owns keeping its query short.
     """
-    return _issue_url(result, note, prefill=False)
+    return _tracker_issue_url(result, note, prefill=False)
 
 
 def _prune_old_bundles(out_dir: Path, keep: int) -> None:
@@ -1242,15 +1482,24 @@ def collect_bundle(
     note: str = "",
     include_logs: bool = True,
     output_dir: Path | None = None,
+    version_alignment: str | None = None,
+    outside_gateway: bool = False,
 ) -> BundleResult:
     """Collect, redact, and zip a diagnostics bundle.
 
     Args:
-        note: optional free-text description from the user (kept in the bundle
-            and pre-filled into the GitHub issue body).
+        note: optional free-text description from the user (kept whole in the
+            bundle and pre-filled into the GitHub issue body, shortened there
+            when it would make the link too long).
         include_logs: when False, only versions + crash reports are bundled
             (no full gateway / chat logs) for a lighter, lower-sensitivity zip.
         output_dir: where to write the zip. Defaults to ``<data_home>/diagnostics``.
+        version_alignment: the running gateway's version against the selected
+            package's, as ``kirocrew doctor --bundle`` (or the dashboard, for an
+            update the gateway staged) reads it. None records it as not checked.
+        outside_gateway: True when the caller is not the gateway (``kirocrew
+            doctor --bundle``), so ``memory.txt`` finds the running gateway from
+            its lock instead of treating this process as the gateway.
 
     Returns:
         :class:`BundleResult` with the zip path and a pre-filled issue URL.
@@ -1269,11 +1518,13 @@ def collect_bundle(
     except OSError:
         pass
 
-    # Scrub the user-supplied note ONCE up front. It flows into versions.txt,
-    # manifest.json, AND the pre-filled GitHub issue URL — a user may paste a
-    # secret (bearer token, key) into "what happened?", so it needs the same
-    # redaction the log members get below.
-    note, _, _ = _scrub_bundle(note or "")
+    # Scrub the user-supplied note up front for manifest.json AND the pre-filled
+    # GitHub issue URL — a user may paste a secret (bearer token, key) into
+    # "what happened?", so it needs the same redaction the log members get
+    # below. versions.txt is built from the raw note and scrubbed as a whole, so
+    # the note's redactions land in that member's tally like every other member's.
+    raw_note = note or ""
+    note, _, _ = _scrub_bundle(raw_note)
 
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     filename = f"kirocrew-diagnostics-{stamp}-{uuid.uuid4().hex[:8]}.zip"
@@ -1294,29 +1545,60 @@ def collect_bundle(
     text_sources: list[tuple[str, Path, bool]] = []
     if include_logs:
         text_sources.append(("gateway.log", home / "gateway.log", True))
-        text_sources.append(("gateway.log.prev", home / "gateway.log.prev", True))
+        # gateway.log.prev, then the older boots kept in logs/gateway-boots. Only
+        # boots that exist are listed; the loop below still refuses a symlink or
+        # non-file.
+        prev_log, *older_boot_logs = boot_log_paths(home / "gateway.log")
+        text_sources.append((prev_log.name, prev_log, True))
+        for boot_log in older_boot_logs:
+            text_sources.append((f"gateway-boots/{boot_log.name}", boot_log, True))
         chat = _kiro_cli_chat_log()
         if chat is not None:
             text_sources.append(("kiro-chat.log", chat, True))
         for log in _scratch_kiro_chat_logs():
             # Named for its scratch dir: every per-process log is `kiro-chat.log`.
-            text_sources.append((f"kiro-chat/{log.parent.parent.name}.log", log, True))
+            text_sources.append((f"kiro-chat/{_scratch_log_dir_name(log)}.log", log, True))
         for extra in _kiro_cli_extra_logs():
-            text_sources.append((f"kiro-cli-{extra.name}", extra, True))
+            # Named for its folder, like the scratch chat logs above, when it has one.
+            folder = diagnostics_kiro_home_logs.folder_of(extra)
+            member = f"kiro-cli-{extra.stem}/{folder}.log" if folder else f"kiro-cli-{extra.name}"
+            text_sources.append((member, extra, True))
 
     # Crash artifacts are always useful and low-volume — include regardless.
     text_sources.append(("crash.log", home / "logs" / "crash.log", False))
     dumps_dir = home / "logs" / "crash-dumps"
     if _usable_dir(dumps_dir):
+        # The sweep keeps an unexplained exit's header on purpose, and a clean-exit
+        # marker is empty: neither may push a stall's stacks out of the bundle, so
+        # markers stay out and those headers only fill the slots left over.
+        try:
+            unexplained = set(crash_dump_store.unexplained_exits(dumps_dir))
+        except OSError:
+            unexplained = set()  # an ordering hint only; the bundle goes on without it
         dumps = sorted(
-            (p for p in dumps_dir.glob("*") if p.is_file() and not p.is_symlink()),
-            key=lambda p: p.stat().st_mtime,
+            (
+                p
+                for p in dumps_dir.glob("*")
+                if p.is_file()
+                and not p.is_symlink()
+                and not p.name.endswith(crash_dump_store.CLEAN_EXIT_SUFFIX)
+            ),
+            key=lambda p: (p not in unexplained, p.stat().st_mtime),
             reverse=True,
         )[:_MAX_CRASH_DUMPS]
         for d in dumps:
             text_sources.append((f"crash-dumps/{d.name}", d, False))
     for ips in _macos_crash_reports():
         text_sources.append((f"crash-reports/{ips.name}", ips, False))
+    # What the host's memory looked like when it last turned critical. Imported
+    # here: this module is on the dashboard's boot path, and ``kiro_crew.diag``
+    # stays off it (test_mcp_debug pins that).
+    from kiro_crew.diag import memory_snapshot
+
+    for snap in memory_snapshot.latest_critical(
+        home / memory_snapshot.DIAG_DIR_NAME, _MAX_MEMORY_SNAPSHOTS
+    ):
+        text_sources.append((f"memory-critical/{snap.name}", snap, False))
 
     # Create the archive 0o600 from the start (not chmod-after, which leaves a
     # world-readable window) — the bundle holds local diagnostic logs.
@@ -1334,7 +1616,7 @@ def collect_bundle(
     )
     with os.fdopen(_fd, "wb") as _raw, zipfile.ZipFile(_raw, "w", zipfile.ZIP_DEFLATED) as zf:
         # Generated members first.
-        versions = _versions_text(note, identity)
+        versions = _versions_text(raw_note, identity, version_alignment)
         # ``versions.txt`` carries the absolute ``data_home`` path
         # unconditionally, which embeds the OS login. Run it through the bundle
         # scrub stack so the archive does not ship a local path in a file whose
@@ -1344,6 +1626,20 @@ def collect_bundle(
         result.included.append("versions.txt")
         result.redaction_summary["versions.txt"] = versions_secrets
         result.path_collapses += versions_collapses
+        _tally_login_residuals(result, "versions.txt", versions)
+
+        # Who holds the memory right now: host total and the biggest processes,
+        # names and RSS only (memory_snapshot never writes a command line).
+        memory, memory_secrets, memory_collapses = _scrub_bundle(
+            memory_snapshot.render(
+                find_gateway=memory_snapshot.running_gateway_pid if outside_gateway else None
+            )
+        )
+        zf.writestr("memory.txt", memory)
+        result.included.append("memory.txt")
+        result.redaction_summary["memory.txt"] = memory_secrets
+        result.path_collapses += memory_collapses
+        _tally_login_residuals(result, "memory.txt", memory)
 
         for member, src, _gated in text_sources:
             try:
@@ -1369,6 +1665,7 @@ def collect_bundle(
             result.included.append(member)
             result.redaction_summary[member] = secrets
             result.path_collapses += collapses
+            _tally_login_residuals(result, member, clean)
 
         # Manifest last so it reflects the final included/skipped/redaction state.
         # Its provenance keys are the machine-readable twin of ``versions.txt``,
@@ -1395,6 +1692,6 @@ def collect_bundle(
         zf.writestr("manifest.json", json.dumps(manifest, indent=2))
         result.included.append("manifest.json")
 
-    result.github_issue_url = _issue_url(result, note)
+    result.github_issue_url = _tracker_issue_url(result, note, prefill=True)
     _prune_old_bundles(out_dir, _MAX_KEPT_BUNDLES)
     return result

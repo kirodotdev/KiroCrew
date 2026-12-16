@@ -17,7 +17,9 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -87,6 +89,18 @@ def test_non_always_inclusion_is_skipped(tmp_path, inclusion):
     _write(root / "open.md", "always", body="Always body.")
     docs = collect_folder_steering([str(root)], project=None, home=_fake_home(tmp_path))
     assert [Path(path).name for path, _ in docs] == ["open.md"]
+
+
+def test_a_byte_order_mark_does_not_hide_the_inclusion(tmp_path):
+    """A document saved as "UTF-8 with BOM" keeps its declared ``inclusion``."""
+    root = tmp_path / "standards"
+    root.mkdir()
+    bom = b"\xef\xbb\xbf"
+    (root / "gated.md").write_bytes(bom + b"---\ninclusion: manual\n---\nGATED\n")
+    (root / "open.md").write_bytes(bom + b"---\ninclusion: always\n---\nOPEN\n")
+    docs = collect_folder_steering([str(root)], project=None, home=_fake_home(tmp_path))
+    assert [Path(path).name for path, _ in docs] == ["open.md"]
+    assert not docs[0][1].startswith("\ufeff")
 
 
 def test_truncated_read_with_an_unclosed_frontmatter_block_is_skipped(tmp_path):
@@ -229,6 +243,30 @@ def test_realpath_dedup_across_two_roots(tmp_path):
     make_dir_link(linked, root)
     docs = collect_folder_steering(
         [str(root), str(linked), str(root) + os.sep + "."],
+        project=None,
+        home=_fake_home(tmp_path),
+    )
+    assert [path for path, _ in docs] == [str(doc.resolve())]
+
+
+def _case_insensitive(directory: Path) -> bool:
+    probe = directory / "CaseProbe"
+    probe.mkdir()
+    try:
+        return (directory / "caseprobe").exists()
+    finally:
+        probe.rmdir()
+
+
+def test_one_root_spelled_in_two_letter_cases_emits_each_document_once(tmp_path):
+    if not _case_insensitive(tmp_path):
+        pytest.skip("needs a case-insensitive filesystem")
+    root = tmp_path / "Standards"
+    doc = _write(root / "style.md", "always")
+    other_spelling = tmp_path / "standards"
+    assert os.path.samefile(root, other_spelling)
+    docs = collect_folder_steering(
+        [str(root), str(other_spelling)],
         project=None,
         home=_fake_home(tmp_path),
     )
@@ -722,9 +760,11 @@ def test_walk_never_reads_a_wide_directory_past_the_entry_ceiling(tmp_path, monk
             pulled += 1
             return entry
 
-    monkeypatch.setattr(
-        folder_steering.os, "scandir", lambda p, *a, **kw: _Counting(real_scandir(p, *a, **kw))
-    )
+    def _scandir(p, *a, **kw):
+        return _Counting(real_scandir(p, *a, **kw))
+
+    # folder_steering's own os binding: folder_steering.os is the worker's stdlib os.
+    monkeypatch.setattr(folder_steering, "os", SimpleNamespace(**{**vars(os), "scandir": _scandir}))
     docs = collect_folder_steering([str(root)], project=None, home=_fake_home(tmp_path))
     assert docs == []  # the directory could not be listed within budget: fail closed
     assert pulled == folder_steering._MAX_FOLDER_STEERING_ENTRIES + 1
@@ -785,11 +825,16 @@ def test_walk_opens_the_root_pinned_and_children_relative_to_descriptors(tmp_pat
     monkeypatch.setattr(folder_steering.pinned_fs, "open_dir_pinned", _spy_root)
     scandir_args: list[object] = []
     real_scandir = os.scandir
+    walker = threading.get_ident()
 
-    def _spy_scandir(arg, *a, **kw):
-        scandir_args.append(arg)
+    def _spy_scandir(arg=".", *a, **kw):
+        if threading.get_ident() == walker:
+            scandir_args.append(arg)
         return real_scandir(arg, *a, **kw)
 
+    # folder_steering.os is the worker's stdlib os, so a listing through any route that
+    # reaches os.scandir is seen. Only this thread's are kept: the walk runs on it, and
+    # another thread's descriptor scan would count as the walk's.
     monkeypatch.setattr(folder_steering.os, "scandir", _spy_scandir)
     # Not a spy on ``os.open``: the platform probe checks ``os.open in
     # os.supports_dir_fd`` by identity, so wrapping it would silently select the
@@ -808,8 +853,14 @@ def test_walk_opens_the_root_pinned_and_children_relative_to_descriptors(tmp_pat
     assert [Path(p).name for p, _ in docs] == ["top.md", "inner.md"]
     assert pinned_roots == [str(root.resolve())]
     # Every listing took a descriptor, never a path: the root and its one
-    # subdirectory, both opened relative to a pinned handle.
-    assert len(scandir_args) == 2 and all(isinstance(a, int) for a in scandir_args)
+    # subdirectory, both opened relative to a pinned handle. The sensitive-path gate
+    # lists the data home's apps/ through the same patched scandir; that is not the walk.
+    walked = [
+        a
+        for a in scandir_args
+        if isinstance(a, int) or Path(os.path.realpath(a)).is_relative_to(root.resolve())
+    ]
+    assert len(walked) == 2 and all(isinstance(a, int) for a in walked)
     # Every pinned open (the root's ancestor chain and the child) used the
     # no-follow directory flags; the count depends on the tmp path's depth.
     assert flag_calls and all(f & os.O_NOFOLLOW and f & os.O_DIRECTORY for f in flag_calls)

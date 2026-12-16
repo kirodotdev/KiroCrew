@@ -27,7 +27,7 @@ const PAIR: AgentItem[] = [
 ]
 
 function rowOf(kind: 'member' | 'template', name: string): HTMLElement {
-  const group = screen.getByRole('group', { name: kind === 'member' ? 'Crewmates' : 'Custom agents' })
+  const group = screen.getByRole('group', { name: kind === 'member' ? 'Bots' : 'Custom agents' })
   const row = within(group).getAllByRole('option').find(o => o.textContent?.includes(name))
   if (!row) throw new Error(`no ${kind} row for ${name}`)
   return row
@@ -36,17 +36,17 @@ function rowOf(kind: 'member' | 'template', name: string): HTMLElement {
 const tagOf = (row: HTMLElement) => row.querySelector('[data-testid="agent-row-memory-tag"]')?.textContent ?? null
 
 describe('AgentDropdownList memory tag (#19472)', () => {
-  it('says "Own memory" on the crewmate and "Shared memory" on the custom agent', () => {
+  it('says "Global memory" on the custom agent and nothing on the mate with its own memory', () => {
     render(<AgentDropdownList agents={PAIR} activeAgent="" defaultAgent="" onSelect={() => {}} />)
-    expect(tagOf(rowOf('member', 'reviewer'))).toBe('Own memory')
-    expect(tagOf(rowOf('template', 'reviewer'))).toBe('Shared memory')
+    expect(tagOf(rowOf('member', 'reviewer'))).toBeNull()
+    expect(tagOf(rowOf('template', 'reviewer'))).toBe('Global memory')
   })
 
   it('puts the tag on the second line, ahead of the description', () => {
     render(<AgentDropdownList agents={PAIR} activeAgent="" defaultAgent="" onSelect={() => {}} />)
-    const row = rowOf('member', 'reviewer')
+    const row = rowOf('template', 'reviewer')
     const lines = [...row.children].map(el => el.textContent)
-    expect(lines[1]).toBe('Own memory')
+    expect(lines[1]).toBe('Global memory')
     expect(lines[2]).toBe('Reviews code')
   })
 
@@ -94,11 +94,11 @@ describe('Default badge and default footer agree on a same-name pair (#19472)', 
   it('says which reviewer the footer names when the name is shared', () => {
     render(<DefaultAgentRow agentName="reviewer" isDefault memoryTag="shared" onSetDefault={() => {}} />)
     expect(screen.getByTestId('agent-dropdown-default-state'))
-      .toHaveTextContent('reviewer · shared memory is the default for new sessions')
+      .toHaveTextContent('reviewer · Global memory is the default for new sessions')
   })
 
   it('marks the set-default offer the same way', () => {
     render(<DefaultAgentRow agentName="reviewer" isDefault={false} memoryTag="shared" onSetDefault={() => {}} />)
-    expect(screen.getByRole('button')).toHaveTextContent('Set reviewer · shared memory as the default for new sessions')
+    expect(screen.getByRole('button')).toHaveTextContent('Set reviewer · Global memory as the default for new sessions')
   })
 })

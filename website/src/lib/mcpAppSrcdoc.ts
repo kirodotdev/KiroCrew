@@ -1,4 +1,4 @@
-// MCP App (SEP-1865) srcdoc builder + CSP hardening for the sandboxed iframe.
+// MCP App (SEP-1865) document builder + CSP hardening for the sandboxed iframe.
 //
 // SECURITY MODEL
 // ==============
@@ -10,20 +10,23 @@
 // re-parse/re-serialize it (that would risk mangling a 400KB+ author-tuned
 // document); the only things we synthesize and inject are (1) the per-app CSP
 // <meta> tag, whose value is fully sanitized here, and (2) a tiny trusted
-// bridge-guard <script> (contains no secret; only signals navigation-start so
-// the host retires the callback bridge — see buildMcpAppSrcdoc).
+// bridge-guard <script> (contains no secret; signals navigation-start so the
+// host retires the callback bridge, and answers the host's alive ping — see
+// buildMcpAppSrcdoc).
 //
 // CSP CAVEAT (honest note): a <meta http-equiv="Content-Security-Policy">
 // tag is WEAKER than a header-delivered CSP — it cannot use some directives
 // (frame-ancestors, sandbox, report-uri) and only binds from the point it is
 // parsed. We therefore emit the meta BEFORE every untrusted byte of the app
 // document (see buildMcpAppSrcdoc), so no author markup can parse ahead of
-// the policy. Header enforcement for srcdoc is not available to us (there is
-// no HTTP response for a srcdoc document), so meta injection is the accepted
-// M1 approach and matches the existing widgetSrcdoc.ts model, which also
-// relies on a <meta> CSP inside srcdoc. The hard isolation boundary is the
+// the policy. The document is served from a /sandbox-doc/ URL whose header
+// adds the frame's sandbox and the app's connect and base-uri grants
+// (handlers/sandbox_doc.py), but the per-app resource policy lives here, in
+// the meta, as in the widgetSrcdoc.ts model. The hard isolation boundary is the
 // sandboxed null-origin iframe, not the CSP; the CSP is defense-in-depth on
 // top of that boundary.
+
+import { FRAME_ALIVE_REPLY_BODY } from './widgetSrcdoc'
 
 /** Per-app CSP allowance sets sourced from the MCP App's resource metadata.
  * Every entry is an origin token that MUST be sanitized before use. */
@@ -70,6 +73,9 @@ export interface McpAppRenderPayload {
   tool_input?: unknown
   /** Originating tools/call result `content` array, forwarded via tool-result. */
   result_content?: unknown
+  /** The sub-agent whose call produced the app, when a sub-agent's app renders in
+   * its parent chat; the frame's header names it. Absent for the chat's own call. */
+  sub_agent?: string
 }
 
 /** Longest chip title we emit. The chip itself truncates via CSS; this cap
@@ -136,6 +142,19 @@ function sanitizeDomains(list: string[] | undefined): string[] {
   return out
 }
 
+const MAX_STASH_SOURCES = 32
+
+/** The sanitized origins an app may connect to and base its URLs on: what
+ *  its stashed document's CSP header keeps (`connect-src`, `base-uri`). */
+export function mcpAppStashPolicy(csp: McpAppCsp | null | undefined): { connect: string[]; base_uri: string[] } {
+  // shortcut: the stash takes at most 32 sources per list (MAX_STASH_SOURCES,
+  // `_MAX_APP_SOURCES` server-side); an app declaring more keeps the first 32.
+  return {
+    connect: sanitizeDomains(csp?.connectDomains).slice(0, MAX_STASH_SOURCES),
+    base_uri: sanitizeDomains(csp?.baseUriDomains).slice(0, MAX_STASH_SOURCES),
+  }
+}
+
 /**
  * Build the per-app Content-Security-Policy string from (sanitized) csp
  * metadata, following the MCP Apps SEP-1865 defaults. `resourceDomains` widen
@@ -197,7 +216,7 @@ export function buildAllowAttribute(permissions: McpAppPermissions | null | unde
 }
 
 /**
- * Produce the srcdoc for an MCP App iframe: the synthesized per-app CSP
+ * Produce the document for an MCP App iframe: the synthesized per-app CSP
  * <meta> followed by the app's full HTML5 document.
  *
  * INJECTION-ORDER GUARANTEE: the CSP meta is emitted BEFORE every untrusted
@@ -227,15 +246,20 @@ export function buildMcpAppSrcdoc(payload: McpAppRenderPayload): string {
   // navigated-to page's <head> scripts run — it signals the host to retire the
   // callback bridge, closing the pre-`load` window in which a replacement
   // document could otherwise post a tools/call with the host's capability.
-  // It contains no secret and only ever fires an invalidation; forging it is a
-  // no-op-to-self-DoS, so no nonce is needed. `script-src` includes
-  // 'unsafe-inline', so this inline script is permitted by the emitted CSP.
+  // It also answers the host's alive ping (FRAME_ALIVE_REPLY_BODY), so the
+  // host can tell this document from the 404 a reload onto the spent,
+  // single-use URL gets (useFrameAliveRecovery). It contains no secret and only
+  // ever fires an invalidation or an alive reply; forging either is at most a
+  // self-DoS, so no nonce is needed. `script-src` includes 'unsafe-inline', so
+  // this inline script is permitted by the emitted CSP.
   const bridgeGuard =
     '<script>(function(){' +
     "function n(){try{parent.postMessage({__kirocrew_nav__:1},'*')}catch(e){}}" +
     "addEventListener('pagehide',n,{capture:true});" +
     "addEventListener('beforeunload',n,{capture:true});" +
-    '})();</script>'
+    '})();' +
+    FRAME_ALIVE_REPLY_BODY +
+    '</script>'
   const html = payload.html ?? ''
 
   const doctype = html.match(/^\s*<!doctype[^>]*>/i)

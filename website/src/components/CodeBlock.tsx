@@ -1,71 +1,319 @@
-import { memo, useMemo, useState , useRef } from 'react'
-import { Copy, Check } from 'lucide-react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, useRef, type CSSProperties } from 'react'
+import { Copy, Check, MessageSquare, MessageSquarePlus, WrapText } from 'lucide-react'
+import type { LineAnnotation, SelectedLineRange } from '@pierre/diffs'
 import { copyCode } from '../utils/clipboard'
 import { PierreCode } from '../pierre'
-import { HOVER_NONE_ACTIONS_ROW_CLS } from '../utils/touchActions'
+import { HOVER_NONE_ACTIONS_ROW_CLS, HOVER_NONE_ACTION_BTN_CLS } from '../utils/touchActions'
 import { useStagedMount, VIEWPORT_PRELOAD_MARGIN_PX } from './pierreStaging'
 import { useNearViewport } from '../hooks/useNearViewport'
-import { useMeasuredHeight } from '../hooks/useMeasuredHeight'
+import { useScrollEdges } from '../hooks/useScrollEdges'
+import { offscreenKeyOf, useOffscreenSkip } from './offscreenSkip'
+import { CodeCommentContext, holdCodeBlock, holdCodeChip, type CodeLineAnnotationMeta } from './codeComments'
+import { useCodeBlockWrap } from './codeBlockProse'
+import ErrorNotice from './ErrorNotice'
 
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { APPROVAL_COMMAND_TAG } from '../lib/approvalNotificationBody'
-
-/** A block taller than this repeats its action row at the bottom, so copying
- *  or editing never costs a scroll back to the top. Fixed rather than
- *  viewport-relative: it matches the editor's own `max-h-[480px]` cap
- *  (EditableCodeBlock), keeps the check deterministic across window sizes,
- *  and avoids a resize listener for a threshold the content itself already
- *  measures via ResizeObserver. */
-const TALL_CODE_BLOCK_PX = 480
-
-/** Fence tags whose content is prose, not source code. A markdown paragraph is
- *  one long source line, so rendering it under `white-space: pre` turns every
- *  paragraph into a horizontal scrub — these tags soft-wrap instead. The set
- *  stays small and explicit: an unknown or missing tag is code and KEEPS the
- *  horizontal scroll (that is the reported requirement, not an oversight).
- *  `error-report` is the dashboard's own tag (utils/errorReport.prompt.ts):
- *  a `- Message: …` line is one long sentence, and clipping it at the bubble
- *  edge hid the very text the user asked the agent to diagnose. The approval
- *  command tag (lib/approvalNotificationBody.ts) is here for the same reason:
- *  the feed row that authorizes a command must show all of it, and a shell
- *  line wider than the feed column would otherwise scroll off the edge. */
-const PROSE_LANGS = new Set(['markdown', 'md', 'text', 'txt', 'plaintext', 'plain', 'error-report', APPROVAL_COMMAND_TAG])
-const isProseLang = (lang?: string) => !!lang && PROSE_LANGS.has(lang.toLowerCase())
+import { holdVisibleCodeText } from '../utils/visibleText'
+import { codeShadowRoots, watchText } from '../utils/pierreShadow'
 
 /** Module constant so the options reference is stable across renders — Pierre
  *  diffs options/files by reference first (same pattern as CMD_CODE_OPTIONS in
  *  ToolDetails.tsx; the `file` object below is memoized for the same reason). */
 const PROSE_CODE_OPTIONS = { overflow: 'wrap' } as const
 
-/** The copy button, plus any caller-supplied actions (e.g. the pencil edit
- *  button), as one reusable row -- shared between the header and the footer
- *  duplicate so the two stay visually identical without a copy-pasted JSX
- *  block. */
+/** A wrapped block never scrolls sideways, but Pierre still reserves its
+ *  scrollbar height (6 px) under the last line, an empty strip. Pierre's sheet
+ *  is in a shadow root, and this custom property is the one input that crosses
+ *  the boundary: it sets that reserved height. */
+const WRAPPED_SURFACE_STYLE = { '--diffs-scrollbar-gutter-override': '0px' } as CSSProperties
+
+/** Where the sticky header stops: under the chat transcript's title row and
+ *  pinned prompt (`--mc-transcript-top-inset`, set by usePinnedPrompt), else
+ *  the top of its scroller. */
+const STICKY_HEADER_STYLE: CSSProperties = { top: 'var(--mc-transcript-top-inset, 0px)' }
+
+/** The nearest ancestor that scrolls vertically, or null for the page itself. */
+function verticalScroller(el: HTMLElement): HTMLElement | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const y = getComputedStyle(p).overflowY
+    // `hidden` too: sticky uses that box as its scrollport, as the inset reset
+    // in chat-transcript.css does.
+    if (y === 'auto' || y === 'scroll' || y === 'overlay' || y === 'hidden') return p
+  }
+  return null
+}
+
+/** Whether the block is taller than the part of its scroller the header can
+ *  stick in: the scroller's height less `--mc-transcript-top-inset` at the top
+ *  and less its bottom padding (the strip the floating composer covers). Only
+ *  then does the header need to stick: a block that fits shows its header and
+ *  its last line together, and a sticky header on it only slides down over
+ *  its code while it scrolls past the stop line. */
+function useTallerThanView(rootRef: React.RefObject<HTMLElement | null>): boolean {
+  const [tall, setTall] = useState(false)
+  useLayoutEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    const scroller = verticalScroller(el)
+    const measure = () => {
+      // Read on the scroller: usePinnedPrompt writes the inset there, and
+      // chat-transcript.css resets it to 0px on any scroller inside a transcript.
+      const style = getComputedStyle(scroller ?? el)
+      const inset = parseFloat(style.getPropertyValue('--mc-transcript-top-inset')) || 0
+      const floor = scroller ? parseFloat(style.paddingBottom) || 0 : 0
+      const view = (scroller ? scroller.clientHeight : window.innerHeight) - inset - floor
+      setTall(el.getBoundingClientRect().height > view)
+    }
+    // The first measurement comes from the observer's first delivery, after
+    // the browser's own layout: a read here forced style and layout of the
+    // whole new row inside the commit that mounted it.
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    if (!ro) measure()
+    ro?.observe(el)
+    // A scroller's resize reaches the observer; only the page itself needs the
+    // window's resize event.
+    const onWindow = !scroller || !ro
+    if (scroller) ro?.observe(scroller)
+    if (onWindow) window.addEventListener('resize', measure)
+    // The inset (pinned prompt expanding) and the bottom padding (composer
+    // height) are written on the scroller's inline style without resizing it.
+    const mo = scroller && typeof MutationObserver !== 'undefined' ? new MutationObserver(measure) : null
+    if (scroller) mo?.observe(scroller, { attributes: true, attributeFilter: ['style'] })
+    return () => { if (onWindow) window.removeEventListener('resize', measure); ro?.disconnect(); mo?.disconnect() }
+  }, [rootRef])
+  return tall
+}
+
+/** The element that scrolls the code sideways: Pierre's `[data-code]` box once
+ *  the highlighter has drawn, else the plain `<pre>` standing in for it (this
+ *  block's own, or Pierre's fallback). */
+function codeScroller(root: HTMLElement): HTMLElement | null {
+  const drawn = codeShadowRoots(root)[0]?.querySelector<HTMLElement>('[data-code]')
+  return drawn ?? root.querySelector<HTMLElement>('pre.pierre-plain')
+}
+
+/** Whether code continues past the block's right edge, for the `edge-fade-x`
+ *  cue: the dashboard paints no scrollbar at rest, so a clipped line would
+ *  read as ending there. The scroller is not an element this component
+ *  renders: it is the stand-in `<pre>` until the highlight lands, then a box
+ *  in Pierre's shadow root, which Pierre fills after its host mounts. So it is
+ *  looked up again each time `watchText` reports a change, and re-attached
+ *  when it is a new element. `wrapped` and `code` remeasure on changes that
+ *  move the scroll width without resizing the box or adding nodes. */
+function useCodeFadeRight(rootRef: React.RefObject<HTMLElement | null>, wrapped: boolean, code: string): boolean {
+  const [attach, edges, remeasure] = useScrollEdges<HTMLElement>()
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    let scroller: HTMLElement | null = null
+    const sync = () => {
+      const next = codeScroller(root)
+      if (next === scroller) remeasure()
+      else { scroller = next; attach(next) }
+    }
+    sync()
+    const stop = watchText(root, sync)
+    return () => { stop(); attach(null) }
+  }, [rootRef, attach, remeasure])
+  // Only on a CHANGE of `wrapped` or `code`: at mount the observer `attach`
+  // creates delivers the first measurement after layout, and a read here would
+  // force layout of the new block inside the commit that mounts it.
+  const measuredFor = useRef({ wrapped, code })
+  useEffect(() => {
+    if (measuredFor.current.wrapped === wrapped && measuredFor.current.code === code) return
+    measuredFor.current = { wrapped, code }
+    remeasure()
+  }, [wrapped, code, remeasure])
+  return edges.right
+}
+
+/** The header's right-hand row: the copy button plus any caller-supplied
+ *  actions (e.g. Run in terminal). The Wrap toggle sits in the header's
+ *  left group beside the language label. */
 function CodeBlockActions(
-  { headerActions, copied, onCopy }: { headerActions?: React.ReactNode; copied: boolean; onCopy: () => void },
+  {
+    headerActions,
+    copied,
+    onCopy,
+  }: {
+    headerActions?: React.ReactNode
+    copied: boolean
+    onCopy: () => void
+  },
 ) {
   return (
     <div className={`flex items-center gap-1 opacity-0 group-hover/code:opacity-100 group-focus-within/code:opacity-100 transition-opacity ${HOVER_NONE_ACTIONS_ROW_CLS}`}>
       {headerActions}
-      <button className="p-1 rounded text-muted hover:text-text hover:bg-bg-hover cursor-pointer" onClick={onCopy} title={copied ? i18nT('components.codeBlock.copied') : i18nT('components.codeBlock.copy')} aria-label={copied ? i18nT('components.codeBlock.copied') : i18nT('components.codeBlock.copy')}>
+      <button
+        type="button"
+        className="p-1 rounded text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
+        onClick={onCopy}
+        title={copied ? i18nT('components.codeBlock.copied') : i18nT('components.codeBlock.copy')}
+        aria-label={copied ? i18nT('components.codeBlock.copied') : i18nT('components.codeBlock.copy')}
+      >
         {copied ? <Check size={13} /> : <Copy size={13} />}
       </button>
     </div>
   )
 }
 
+/* Styling note for the gutter button and annotation chips: they render inside
+ * Pierre's shadow DOM (the library portals render-prop content into its rows),
+ * where the dashboard's stylesheets — Tailwind included — do not apply. They
+ * must therefore style themselves INLINE. Theme CUSTOM PROPERTIES do inherit
+ * through the shadow boundary, so colors ride `var(--accent)` etc. with
+ * literal fallbacks. */
+const chipBaseStyle: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  borderRadius: 9999,
+  padding: '1px 8px',
+  margin: '2px 0',
+  fontSize: 12,
+  lineHeight: '16px',
+  fontFamily: 'inherit',
+  cursor: 'pointer',
+}
+
+/** A code thread's count chip. It registers itself as the thread's live
+ *  anchor, so the popover tracks it on scroll and can find it from the
+ *  sidebar (it sits in Pierre's shadow DOM, out of `querySelector`'s reach). */
+function ThreadChip(
+  { meta, active, onActivate }: { meta: CodeLineAnnotationMeta; active: boolean; onActivate: (id: string) => void },
+) {
+  // Filled while unread or selected (the page's active thread, which stays
+  // set after its popover closes), outline once read — mirrors the prose
+  // overlay's bubble language. The label names which of the two filled it,
+  // so the fill never has to be guessed.
+  const filled = meta.unread || active
+  const label = meta.unread
+    ? i18nT('components.codeBlock.comment_thread_unread', { count: meta.count })
+    : active
+      ? i18nT('components.codeBlock.comment_thread_selected', { count: meta.count })
+      : i18nT('components.codeBlock.comment_thread', { count: meta.count })
+  const ref = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    return el ? holdCodeChip(meta.id, el) : undefined
+  }, [meta.id])
+  return (
+    <button
+      ref={ref}
+      type="button"
+      // CommentThreadPopover's click-away skips this marker (read through
+      // the composed path), so re-clicking the open thread's chip keeps
+      // the popover and its unsent reply.
+      data-mc-code-chip=""
+      aria-label={label}
+      title={label}
+      style={{
+        ...chipBaseStyle,
+        border: '1px solid var(--accent, #5a8cff)',
+        background: filled ? 'var(--accent, #5a8cff)' : 'transparent',
+        color: filled ? 'var(--accent-fg, #fff)' : 'var(--accent, #5a8cff)',
+      }}
+      onClick={() => onActivate(meta.id)}
+    >
+      <MessageSquare size={12} aria-hidden="true" />
+      {meta.count}
+    </button>
+  )
+}
+
+/** The lines a gutter press comments on: the selected range when the hovered
+ *  line is inside it, else the hovered line alone. */
+function commentRange(hovered: number, selected: SelectedLineRange | null): { start: number; end: number } {
+  if (!selected) return { start: hovered, end: hovered }
+  const lo = Math.min(selected.start, selected.end)
+  const hi = Math.max(selected.start, selected.end)
+  return hovered >= lo && hovered <= hi ? { start: lo, end: hi } : { start: hovered, end: hovered }
+}
+
+const gutterLabel = (r: { start: number; end: number } | null) => (r && r.start !== r.end
+  ? i18nT('components.codeBlock.comment_on_lines', { start: r.start, end: r.end })
+  : i18nT('components.codeBlock.add_comment'))
+
+/** GitHub-model gutter button: hovering a line shows it; clicking comments on
+ *  {@link commentRange}. Pierre moves ONE button between rows, so its label is
+ *  re-read on every pointer entry and focus, and names the range it acts on. */
+function GutterButton(
+  { getHoveredLine, selectedRef, onComment }: {
+    getHoveredLine: () => { lineNumber: number } | undefined
+    selectedRef: React.MutableRefObject<SelectedLineRange | null>
+    onComment: (range: { start: number; end: number }, x: number, y: number) => void
+  },
+) {
+  const rangeNow = () => {
+    const hovered = getHoveredLine()?.lineNumber
+    return hovered == null ? null : commentRange(hovered, selectedRef.current)
+  }
+  const [label, setLabel] = useState(() => gutterLabel(rangeNow()))
+  const refresh = () => setLabel(gutterLabel(rangeNow()))
+  // Pierre's line selection listens for `pointerdown` on its `<pre>`, inside
+  // the shadow root the button is slotted into, so it sees a press on the
+  // button before React does. With a range selected, that press would start a
+  // NEW one-line selection and drop the range it means to comment on, so a
+  // native listener stops it first. With nothing selected the press passes
+  // through: a drag that starts on the button is how a range is picked.
+  const keepSelectionOnPress = useCallback((el: HTMLButtonElement | null) => {
+    el?.addEventListener('pointerdown', e => { if (selectedRef.current) e.stopPropagation() })
+  }, [selectedRef])
+  return (
+    <button
+      type="button"
+      ref={keepSelectionOnPress}
+      aria-label={label}
+      title={label}
+      onPointerEnter={refresh}
+      onPointerMove={refresh}
+      onFocus={refresh}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 18,
+        height: 18,
+        border: 'none',
+        borderRadius: 4,
+        background: 'var(--accent, #5a8cff)',
+        color: 'var(--accent-fg, #fff)',
+        cursor: 'pointer',
+        padding: 0,
+        // Pierre's own utility button sits at z-index 4 over the line-number
+        // column; without it the number span takes the click.
+        position: 'relative',
+        zIndex: 4,
+        // Pierre's own button offset: it hangs past the number column's
+        // right edge instead of covering the digits, so a drag that picks a
+        // range can still start on the hovered line's number (Pierre ignores
+        // a press on the utility itself).
+        marginRight: 'calc(-1lh + 1ch)',
+      }}
+      onClick={e => {
+        const r = rangeNow()
+        if (r) onComment(r, e.clientX, e.clientY)
+      }}
+    >
+      <MessageSquarePlus size={13} aria-hidden="true" />
+    </button>
+  )
+}
+
 export const CodeBlock = memo(function CodeBlock(
-  { code, lang, complete, headerActions, footerActions }: {
+  { code, lang, complete, headerActions, sourceStartLine, sourceEndLine, 'data-sourcepos': sourcepos }: {
     code: string; lang?: string; complete: boolean; headerActions?: React.ReactNode
-    /** Actions for the footer duplicate, when it differs from the header's.
-     *  Defaults to `headerActions`. Exists because the header and footer are
-     *  separate rows under `max-two-buttons-per-row` (AUTOSDE) -- a header
-     *  that already carries Run + Edit + Copy (legacy status, pre-existing)
-     *  would push the NEW footer row over the 2-action cap if it just
-     *  mirrored the header, so a caller with 2+ header actions passes a
-     *  trimmed set here instead of letting the footer inherit all of them. */
-    footerActions?: React.ReactNode
+    /** 1-based line (in the enclosing markdown source) of this block's FIRST
+     *  CONTENT line — the block assembler's `startLine`. Only set where the
+     *  renderer runs with source positions (artifact pages); combined with a
+     *  mounted `CodeCommentContext` it enables line-anchored commenting. */
+    sourceStartLine?: number
+    /** The block assembler's `endLine`, set beside `sourceStartLine`. */
+    sourceEndLine?: number
+    /** A fence the block assembler leaves to react-markdown has no `sourceStartLine`;
+     *  its block-relative `data-sourcepos` (rehypeSourcepos) places it instead. */
+    'data-sourcepos'?: string
   },
 ) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
@@ -80,9 +328,8 @@ export const CodeBlock = memo(function CodeBlock(
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }
-  const [contentRef, contentHeight] = useMeasuredHeight<HTMLDivElement>()
-  const isTall = contentHeight > TALL_CODE_BLOCK_PX
-  const prose = isProseLang(lang)
+  // The chat's one wrap choice, shared with the code editor in Edit & resend.
+  const { isWrapped, toggle: toggleWrap, saveFailed: wrapSaveFailed, dismissSaveFailed: dismissWrapSaveFailed } = useCodeBlockWrap(lang)
   // Stable file identity per (code, lang): Pierre diffs options/files by
   // reference first, so a fresh object every render would force re-renders.
   const file = useMemo(() => ({ name: `snippet.${lang || 'txt'}`, contents: code }), [code, lang])
@@ -99,16 +346,156 @@ export const CodeBlock = memo(function CodeBlock(
   // burst the queue spreads out is the mount-everything commit, and most of
   // those blocks are off-screen. It joins the queue ~600px before the reader
   // reaches it, so the highlight usually lands before the block is seen.
-  const nearRef = useRef<HTMLDivElement>(null)
+  const nearRef = useRef<HTMLDivElement | null>(null)
   const near = useNearViewport(nearRef, `${VIEWPORT_PRELOAD_MARGIN_PX}px 0px`)
+  // Off screen, a finished block whose laid-out size is known is skipped by
+  // the browser's style and layout until it nears the viewport (offscreenSkip).
+  const offscreenKey = useMemo(
+    () => (complete ? offscreenKeyOf(`cb:${lang ?? ''}:${isWrapped ? 'wrap' : ''}`, code) : undefined),
+    [complete, lang, isWrapped, code],
+  )
+  const { ref: offscreenRef, style: offscreenStyle } = useOffscreenSkip(offscreenKey)
+  const setRoot = useCallback((el: HTMLDivElement | null) => {
+    nearRef.current = el
+    offscreenRef(el)
+  }, [offscreenRef])
   const highlighted = useStagedMount(!complete, `cb\u0000${lang ?? ''}\u0000${code.length}\u0000${code.slice(0, 40)}`, !near)
+  // Right edge only: a left fade would fade the line-number gutter.
+  const fadeRight = useCodeFadeRight(nearRef, isWrapped, code)
+  const stickHeader = useTallerThanView(nearRef)
+
+  // ── Line-anchored commenting (artifact pages only) ───────────────────────
+  // Selection capture and highlight painting for prose live in light DOM and
+  // cannot reach Pierre's shadow-DOM rows, so code commenting rides Pierre's
+  // own primitives instead: line selection + the gutter utility to CREATE,
+  // `lineAnnotations` to SHOW. Inert (context null / no sourcepos) everywhere
+  // but the artifact detail surface.
+  const ctx = useContext(CodeCommentContext)
+  // Bundle the narrowed values once: closures below capture `commenting.ctx`
+  // (already non-null) instead of re-narrowing `ctx` through TS closure rules.
+  const commenting = ctx != null && sourceStartLine != null && complete
+    ? { ctx, blockStartLine: sourceStartLine }
+    : null
+  // The selection is CONTROLLED (Pierre's `selectedLines`) so a posted comment
+  // can clear it. The ref mirrors the state: the gutter button's native
+  // pointerdown listener and its click handler both read it, and neither may
+  // see a stale render's value.
+  const [selected, setSelected] = useState<SelectedLineRange | null>(null)
+  const selectedRef = useRef<SelectedLineRange | null>(null)
+  const select = useCallback((r: SelectedLineRange | null) => { selectedRef.current = r; setSelected(r) }, [])
+  // A comment just posted on this block: drop the range it was made on, or
+  // its shading would read as that comment's highlight. A range picked since
+  // (a different one) is the reader's next pick and stays.
+  const posted = ctx && sourceStartLine != null && ctx.postedFor?.blockStartLine === sourceStartLine
+    ? ctx.postedFor
+    : null
+  const postedSeq = posted?.seq ?? null
+  useEffect(() => {
+    const cur = selectedRef.current
+    if (!posted || !cur) return
+    if (Math.min(cur.start, cur.end) === posted.start && Math.max(cur.start, cur.end) === posted.end) select(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fires once per post (seq)
+  }, [postedSeq, select])
+  const annotations = useMemo<LineAnnotation<unknown>[] | undefined>(() => {
+    if (!commenting) return undefined
+    const metas = commenting.ctx.annotationsFor(commenting.blockStartLine)
+    if (metas.length === 0) return undefined
+    return metas.map(m => ({ lineNumber: m.line, metadata: m }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- commenting is derived per-render from ctx/sourceStartLine/complete
+  }, [ctx, sourceStartLine, complete])
+  // Prose tags keep their soft-wrap; commenting adds the interaction options
+  // on top. Without commenting the stable module constant is passed as-is.
+  const codeOptions = useMemo(
+    () => commenting
+      ? { ...(isWrapped ? PROSE_CODE_OPTIONS : {}), enableLineSelection: true, onLineSelectionChange: select, onLineSelected: select, enableGutterUtility: true }
+      : isWrapped ? PROSE_CODE_OPTIONS : undefined,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the boolean presence matters
+    [commenting != null, isWrapped],
+  )
+  const renderGutter = commenting
+    ? (getHoveredLine: () => { lineNumber: number } | undefined) => (
+      <GutterButton
+        getHoveredLine={getHoveredLine}
+        selectedRef={selectedRef}
+        onComment={({ start, end }, x, y) => commenting.ctx.onCommentRange({ blockStartLine: commenting.blockStartLine, start, end, x, y })}
+      />
+    )
+    : undefined
+  const renderAnnotation = commenting
+    ? (a: LineAnnotation<unknown>) => {
+      const m = a.metadata as CodeLineAnnotationMeta
+      return <ThreadChip meta={m} active={commenting.ctx.activeId === m.id} onActivate={commenting.ctx.onActivate} />
+    }
+    : undefined
+  // A reader of the block's visible text (utils/visibleText) gets exactly this
+  // code: the highlighter draws it in a shadow root, with line numbers and buttons
+  // around it, none of which is the code.
+  useEffect(() => {
+    const el = nearRef.current
+    return el ? holdVisibleCodeText(el, code) : undefined
+  }, [code])
+  // Each routed thread's fallback anchor is this block, so a sidebar click on
+  // a thread whose chip is not mounted yet still scrolls here.
+  useEffect(() => {
+    const el = nearRef.current
+    if (!el || !annotations) return
+    const releases = annotations.map(a => holdCodeBlock((a.metadata as CodeLineAnnotationMeta).id, el))
+    return () => releases.forEach(r => r())
+  }, [annotations])
 
   return (
-    <div ref={nearRef} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1">
-        <span className="text-muted text-[13px] font-mono">{lang || 'code'}</span>
-        <CodeBlockActions headerActions={headerActions} copied={copied} onCopy={copy} />
+    // 'code-block' is a stable theming hook — see website/docs/theming-contract.md
+    // `overflow-clip`, not `overflow-hidden`: clip rounds the corners without
+    // making the block a scroll container, so the sticky header below sticks to
+    // the page's scroller instead of to this box.
+    // `data-source-lines`: the fence's own source lines, opening to closing, which
+    // a copy of a preview selection as Markdown reads (markdownPanelSourcePos.ts),
+    // as it reads `data-sourcepos` on a fence without them.
+    // `pb-7` with the code body's `-mb-7`: the block keeps its height, but its
+    // content box, which bounds how far the sticky header can slide, ends one
+    // code line plus its bottom padding (28px) short of the bottom edge. So the
+    // sticky header of a tall block leaves with it before it reaches the last
+    // line.
+    // In chat the line follows the message font size, and so does this reserve
+    // (styles/message-font-size.css).
+    <div ref={setRoot} style={offscreenStyle} dir="ltr" data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip pb-7 has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
+      {/* Sticky on a block taller than its view (useTallerThanView), so the
+          header stays in view while any part of a long block is on screen. A
+          shorter block's header scrolls with it and never covers its code.
+          In a chat transcript it stops under the title row and the
+          pinned prompt (`--mc-transcript-top-inset`, set by usePinnedPrompt);
+          elsewhere at the top of its scroller. z-[1] over the code body's own
+          stacking context, and under the transcript's top overlay. */}
+      <div className={`${stickHeader ? 'sticky' : 'relative'} z-[1] bg-bg-elevated flex items-center justify-between px-3 py-1`} style={stickHeader ? STICKY_HEADER_STYLE : undefined}>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-muted text-[13px] font-mono">{lang || i18nT('components.codeBlock.code_label')}</span>
+          <button
+            type="button"
+            data-testid="code-block-wrap-toggle"
+            className={`p-1 rounded cursor-pointer transition-colors opacity-0 group-hover/code:opacity-100 group-focus-within/code:opacity-100 ${HOVER_NONE_ACTION_BTN_CLS} ${
+              isWrapped ? 'text-text bg-bg-hover' : 'text-muted hover:text-text hover:bg-bg-hover'
+            }`}
+            onClick={toggleWrap}
+            title={isWrapped ? i18nT('components.codeBlock.unwrap') : i18nT('components.codeBlock.wrap')}
+            aria-label={i18nT('components.codeBlock.wrap')}
+            aria-pressed={isWrapped}
+          >
+            <WrapText size={13} />
+          </button>
+        </div>
+        <CodeBlockActions
+          headerActions={headerActions}
+          copied={copied}
+          onCopy={copy}
+        />
       </div>
+      {/* No hand-off: code blocks render inside hosts holding unsaved drafts they
+          cannot identify (the editable preview, the job dialog, the chat
+          composer), so navigating to the chat could discard what was typed.
+          Dismissable, as the table notice is. */}
+      {wrapSaveFailed && (
+        <ErrorNotice variant="inline" className="px-3 pb-1" message={i18nT('components.codeBlock.wrap_not_saved')} onDismiss={dismissWrapSaveFailed} />
+      )}
       {/* tabIndex=0 + role/label: a horizontally-scrollable region must be keyboard
           focusable so keyboard-only users can scroll it (axe scrollable-region-focusable).
           The region role is a labelled landmark, so the tabIndex here is intentional.
@@ -116,9 +503,20 @@ export const CodeBlock = memo(function CodeBlock(
           conditioning tabIndex on the tag would move keyboard behavior with content
           type, and a focusable non-scrolling region is harmless. */}
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
-      <div ref={contentRef} className="pierre-surface scroll-fade" tabIndex={0} role="region" aria-label={lang ? `${lang} code` : 'code'}>
+      <div /* focus-cue-ok: the ring is drawn on the .code-block card above, via has-[>.pierre-surface:focus-visible]. */ className="pierre-surface relative z-0 -mb-7 outline-hidden" style={isWrapped ? WRAPPED_SURFACE_STYLE : undefined} tabIndex={0} role="region" aria-label={lang ? i18nT('components.codeBlock.code_region', { lang }) : i18nT('components.codeBlock.code_label')}>
+        {/* The fade sits on this inner box, not on the focusable region: a
+            mask hides everything outside its box, the focus ring included. */}
+        <div data-fade-right={fadeRight ? 'true' : undefined} className="edge-fade-x">
         {complete && highlighted ? (
-          <PierreCode file={file} langHint={lang} options={prose ? PROSE_CODE_OPTIONS : undefined} />
+          <PierreCode
+            file={file}
+            langHint={lang}
+            options={codeOptions}
+            lineAnnotations={annotations}
+            selectedLines={commenting ? selected : undefined}
+            renderAnnotation={renderAnnotation}
+            renderGutterUtility={renderGutter}
+          />
         ) : (
           /* `pierre-plain` is what makes the swap a restyle instead of a reflow.
              The utilities here LOSE to `.msg-content pre` (two selectors beat one
@@ -133,21 +531,11 @@ export const CodeBlock = memo(function CodeBlock(
              Prose tags wrap here too (mirrors PlainFilePairFallback's wraps
              branch), so the stand-in and the highlighted surface agree on line
              count and the swap stays a restyle in the prose case as well. */
-          <pre className={`pierre-plain ${prose ? 'whitespace-pre-wrap break-words' : 'overflow-x-auto'} px-3 py-2 m-0`}><code className="text-[13px] font-mono leading-5">{code}</code></pre>
+          <pre className={`pierre-plain ${isWrapped ? 'whitespace-pre-wrap break-words' : 'overflow-x-auto'} px-3 py-2 m-0`}><code className="text-[13px] font-mono leading-5">{code}</code></pre>
         )}
+        </div>
         {!complete && <div className="px-3 pb-2 text-muted text-[12px] italic animate-pulse">{i18nT('components.codeBlock.generating')}</div>}
       </div>
-      {isTall && (
-        // border-transparent at rest, group-hover reveals it with the actions:
-        // an always-visible border painted an empty ~28px strip under every
-        // tall block at rest (actions are opacity-0 until hover), which read
-        // as missing content rather than a footer. The height is still
-        // reserved unconditionally, so revealing the border on hover does not
-        // shift layout.
-        <div data-testid="code-block-footer" className={`flex items-center justify-end px-3 py-1 border-t border-transparent group-hover/code:border-border [@media(hover:none)]:border-border transition-colors ${HOVER_NONE_ACTIONS_ROW_CLS}`}>
-          <CodeBlockActions headerActions={footerActions ?? headerActions} copied={copied} onCopy={copy} />
-        </div>
-      )}
     </div>
   )
 })

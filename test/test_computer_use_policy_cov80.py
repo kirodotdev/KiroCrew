@@ -18,8 +18,24 @@ is a deny gate whose silent failure would be invisible:
 
 from __future__ import annotations
 
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+from denied_builtins_on import keystone_with_builtins_on
+
 from kiro_crew.computer_use import policy
+from kiro_crew.computer_use.app_identity import (
+    ANCHOR_HOST_TITLE,
+    ANCHOR_IMAGE_PATH,
+    REASON_DOWNLOADED_DRIVER,
+    REASON_DRIVER_CANNOT_CHECK,
+    REASON_UNCHECKED,
+)
+from kiro_crew.computer_use.backend import ComputerUseBackend, UnsupportedBackend
 from kiro_crew.computer_use.types import (
+    ANCHOR_LAUNCH_TARGET,
+    ANCHOR_UNSET,
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_AUTO,
@@ -28,10 +44,18 @@ from kiro_crew.computer_use.types import (
     DEFAULT_CLICK_METHOD,
     MOUSE_BUTTON_LEFT,
     MOUSE_BUTTON_RIGHT,
+    PLATFORM_FAKE,
+    PLATFORM_LINUX,
+    PLATFORM_MACOS,
+    PLATFORM_UNSUPPORTED,
+    PLATFORM_WINDOWS,
+    REFUSAL_UNSUPPORTED,
     AppRef,
     ElementRec,
     PolicyConfig,
 )
+from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
+from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 
 _INNOCUOUS = AppRef(name="Zibblefax", pid=4242, bundle_id="com.example.zibblefax")
 
@@ -169,7 +193,9 @@ class TestCheckInputTarget:
     def test_ordinary_text_is_allowed(self) -> None:
         assert policy.check_input_target(_INNOCUOUS, None, "zibble wobble", PolicyConfig()) is None
 
-    def test_a_destructive_command_is_refused(self) -> None:
+    def test_a_destructive_command_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Every built-in rule ships off; the owner turned them on.
+        keystone_with_builtins_on(monkeypatch)
         refusal = policy.check_input_target(_INNOCUOUS, None, "rm -rf /", PolicyConfig())
         assert refusal is not None
         assert "refusing to type this text" in refusal
@@ -182,9 +208,12 @@ class TestCheckInputTarget:
         )
         assert refusal is not None
 
-    def test_an_exfiltration_shape_is_refused_by_the_second_scan(self) -> None:
+    def test_an_exfiltration_shape_is_refused_by_the_second_scan(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """The three scans run in order and each must be able to refuse alone —
         this text is an egress shape rather than a destructive command."""
+        keystone_with_builtins_on(monkeypatch)
         refusal = policy.check_input_target(
             _INNOCUOUS,
             None,
@@ -253,8 +282,8 @@ class TestRedactResult:
         assert policy.redact_result("zibble wobble") == "zibble wobble"
 
     def test_a_credential_shaped_string_does_not_survive_verbatim(self) -> None:
-        secret = "AKIAIOSFODNN7EXAMPLE"
-        assert secret not in policy.redact_result(f"key={secret}")
+        secret = SAMPLE_AWS_SECRET
+        assert secret not in policy.redact_result(f"aws_secret_access_key={secret}")
 
 
 class TestArgumentShapeRefusals:
@@ -280,9 +309,6 @@ class TestArgumentShapeRefusals:
         assert refusal is not None
         assert MOUSE_BUTTON_RIGHT in refusal
 
-    def test_sky_click_accepts_the_left_button(self) -> None:
-        assert policy.check_method_button(CLICK_METHOD_SKY_CLICK, MOUSE_BUTTON_LEFT) is None
-
     def test_unknown_mouse_button_is_refused(self) -> None:
         refusal = policy.check_mouse_button("middle-ish")
         assert refusal is not None
@@ -290,3 +316,172 @@ class TestArgumentShapeRefusals:
 
     def test_known_mouse_button_is_allowed(self) -> None:
         assert policy.check_mouse_button(MOUSE_BUTTON_LEFT) is None
+
+
+_EDGE_IN_DOWNLOADS = AppRef(
+    name="msedge",
+    pid=7,
+    bundle_id="msedge.exe",
+    window_title="New tab",
+    anchor=ANCHOR_IMAGE_PATH,
+    image_path="C:\\Users\\u\\Downloads\\msedge.exe",
+)
+_ALLOW_EDGE = PolicyConfig(allowed_apps=("msedge",))
+
+
+class TestAllowedAppsAnchors:
+    """An allowed-apps entry that matches by name also needs the driver's identity check.
+
+    ``check_app`` asks the dispatch's verifier only after an entry matched, and only its
+    ``None`` allows. A ref the driver anchored is never allowed by its name alone.
+    """
+
+    def test_an_allowed_name_on_an_unverified_program_file_is_refused(self) -> None:
+        refusal = policy.check_app(
+            _EDGE_IN_DOWNLOADS, _ALLOW_EDGE, verify_anchor=lambda app: "its file is elsewhere"
+        )
+        assert refusal is not None
+        assert "its file is elsewhere" in refusal
+        # The control: the same ref is allowed once the check vouches for it.
+        assert (
+            policy.check_app(_EDGE_IN_DOWNLOADS, _ALLOW_EDGE, verify_anchor=lambda a: None) is None
+        )
+
+    @pytest.mark.parametrize("answer", ["", 0, False, b"x", ("x",)])
+    def test_an_anchor_check_that_raises_refuses(self, answer: object) -> None:
+        def raising(app: AppRef) -> "str | None":
+            raise OSError("the check could not run")
+
+        refusal = policy.check_app(_EDGE_IN_DOWNLOADS, _ALLOW_EDGE, verify_anchor=raising)
+        assert refusal is not None
+        assert REASON_UNCHECKED in refusal
+        # An answer that is neither None nor a reason vouches for nothing either.
+        odd = policy.check_app(
+            _EDGE_IN_DOWNLOADS, _ALLOW_EDGE, verify_anchor=lambda app: answer  # type: ignore[arg-type,return-value]
+        )
+        assert odd is not None
+        assert REASON_UNCHECKED in odd
+
+    @pytest.mark.parametrize(
+        "anchor", [ANCHOR_IMAGE_PATH, ANCHOR_HOST_TITLE, ANCHOR_LAUNCH_TARGET, "unknown"]
+    )
+    def test_a_missing_verifier_refuses_an_anchored_ref(self, anchor: str) -> None:
+        refusal = policy.check_app(replace(_EDGE_IN_DOWNLOADS, anchor=anchor), _ALLOW_EDGE)
+        assert refusal is not None
+        assert REASON_UNCHECKED in refusal
+
+    def test_name_only_refs_are_unchanged(self) -> None:
+        """A ref no driver anchored keeps the plain name match, with or without a check."""
+        allow = PolicyConfig(allowed_apps=("zibblefax",))
+        fake = FakeComputerUseBackend()
+        assert _INNOCUOUS.anchor == ANCHOR_UNSET
+        assert policy.check_app(_INNOCUOUS, allow) is None
+        assert policy.check_app(_INNOCUOUS, allow, verify_anchor=fake.verify_anchor) is None
+        outside = policy.check_app(
+            _INNOCUOUS, PolicyConfig(allowed_apps=("other",)), verify_anchor=fake.verify_anchor
+        )
+        assert outside is not None
+        assert "not in the operator's allowed-apps list" in outside
+
+    def test_the_verifier_is_not_called_without_a_matching_allowed_entry(self) -> None:
+        asked: list[AppRef] = []
+
+        def verify(app: AppRef) -> "str | None":
+            asked.append(app)
+            return None
+
+        assert policy.check_app(_EDGE_IN_DOWNLOADS, PolicyConfig(), verify_anchor=verify) is None
+        assert (
+            policy.check_app(
+                _EDGE_IN_DOWNLOADS, PolicyConfig(allowed_apps=("other",)), verify_anchor=verify
+            )
+            is not None
+        )
+        denied = PolicyConfig(allowed_apps=("msedge",), extra_denied_apps=("msedge",))
+        assert policy.check_app(_EDGE_IN_DOWNLOADS, denied, verify_anchor=verify) is not None
+        assert asked == []
+        assert policy.check_app(_EDGE_IN_DOWNLOADS, _ALLOW_EDGE, verify_anchor=verify) is None
+        assert asked == [_EDGE_IN_DOWNLOADS]
+
+    def test_a_display_name_never_stands_in_for_the_program_file(self) -> None:
+        """An image-path ref matches an entry by its program file's name as well."""
+        renamed = replace(_EDGE_IN_DOWNLOADS, image_path="C:\\Program Files\\Tool\\tool.exe")
+        refusal = policy.check_app(renamed, _ALLOW_EDGE, verify_anchor=lambda app: None)
+        assert refusal is not None
+        assert "not in the operator's allowed-apps list" in refusal
+        # The stem matches, and so does the full file name.
+        tool = PolicyConfig(allowed_apps=("msedge", "tool.exe"))
+        assert (
+            policy.check_app(replace(renamed, name="tool.exe"), tool, verify_anchor=lambda a: None)
+            is None
+        )
+
+    def test_the_anchor_default_keeps_name_matching_only_on_named_platforms(self) -> None:
+        """The ABC default names the platforms that keep names, and refuses every other.
+
+        ``platform_id`` is read as the property a backend defines.
+        """
+
+        def default(platform: str, anchor: str) -> "str | None":
+            stub = SimpleNamespace(platform_id=platform)
+            return ComputerUseBackend.verify_anchor(stub, replace(_INNOCUOUS, anchor=anchor))  # type: ignore[arg-type]
+
+        for anchor in (ANCHOR_UNSET, ANCHOR_LAUNCH_TARGET):
+            assert default(PLATFORM_MACOS, anchor) is None
+            assert default(PLATFORM_LINUX, anchor) is None
+            assert default(PLATFORM_WINDOWS, anchor) == REASON_DOWNLOADED_DRIVER
+            assert default(PLATFORM_FAKE, anchor) == REASON_DRIVER_CANNOT_CHECK
+            assert default(PLATFORM_UNSUPPORTED, anchor) == REASON_DRIVER_CANNOT_CHECK
+            assert default("", anchor) == REASON_DRIVER_CANNOT_CHECK
+        for platform in (PLATFORM_MACOS, PLATFORM_LINUX, PLATFORM_WINDOWS):
+            assert default(platform, ANCHOR_IMAGE_PATH) == REASON_DRIVER_CANNOT_CHECK
+            assert default(platform, ANCHOR_HOST_TITLE) == REASON_DRIVER_CANNOT_CHECK
+
+    def test_a_backend_with_no_driver_refuses_with_its_own_reason(self) -> None:
+        """An ``UnsupportedBackend`` refuses as every one of its verbs does.
+
+        It is what a Windows host gets when the built-in driver fails to load, so the
+        default's downloaded-driver reason would name the driver that failed as the
+        remedy. Where the default keeps the name match (macOS and Linux), so does it.
+        """
+        for platform in (PLATFORM_WINDOWS, PLATFORM_UNSUPPORTED, PLATFORM_FAKE):
+            backend = UnsupportedBackend(platform, "the driver could not be loaded")
+            expected = REFUSAL_UNSUPPORTED.format(
+                platform=platform, reason="the driver could not be loaded"
+            )
+            for anchor in (ANCHOR_UNSET, ANCHOR_LAUNCH_TARGET, ANCHOR_IMAGE_PATH, "other"):
+                assert backend.verify_anchor(replace(_INNOCUOUS, anchor=anchor)) == expected
+        for platform in (PLATFORM_MACOS, PLATFORM_LINUX):
+            backend = UnsupportedBackend(platform, "no driver")
+            for anchor in (ANCHOR_UNSET, ANCHOR_LAUNCH_TARGET):
+                assert backend.verify_anchor(replace(_INNOCUOUS, anchor=anchor)) is None
+            expected = REFUSAL_UNSUPPORTED.format(platform=platform, reason="no driver")
+            assert backend.verify_anchor(replace(_INNOCUOUS, anchor=ANCHOR_IMAGE_PATH)) == expected
+
+
+class TestExtraDeniedAppsReadsTheProgramFile:
+    def test_extra_denied_apps_still_matches_a_same_named_program_anywhere(self) -> None:
+        """A deny entry keeps matching by name wherever the program sits, plus its file."""
+        installed = replace(
+            _EDGE_IN_DOWNLOADS,
+            image_path="C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        )
+        cfg = PolicyConfig(extra_denied_apps=("msedge",))
+        texts = {
+            policy.check_app(ref, cfg, verify_anchor=lambda app: None)
+            for ref in (
+                _EDGE_IN_DOWNLOADS,
+                installed,
+                replace(_EDGE_IN_DOWNLOADS, anchor=ANCHOR_UNSET),
+            )
+        }
+        assert len(texts) == 1
+        (text,) = texts
+        assert text is not None
+        assert "added to the blocked list by the operator" in text
+        # The reported program file is a subject of its own: a process whose module list
+        # names it differently is still refused by the name of the file it runs.
+        renamed = replace(_EDGE_IN_DOWNLOADS, name="helper", bundle_id="helper.exe")
+        refusal = policy.check_app(renamed, cfg, verify_anchor=lambda app: None)
+        assert refusal is not None
+        assert "added to the blocked list by the operator" in refusal

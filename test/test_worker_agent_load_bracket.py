@@ -348,7 +348,6 @@ def test_every_handshake_driving_spawner_closes_the_bracket():
     assert sorted(spawners) == [
         "client.py",
         "client_start.py",
-        "runtime.py",
         "runtime_spawn_launch.py",
     ], f"the set of handshake-driving spawn paths changed: {spawners}"
     assert sorted(closed) == sorted(spawners), (
@@ -370,6 +369,8 @@ def _client_at_the_handshake(snapshot):
 
     c = client_mod.AcpClient.__new__(client_mod.AcpClient)
     c._derived_spec_snapshot = snapshot
+    # A spawn with no scope: the handshake's admission stage returns at once.
+    c._scope_unit = ""
     sent: list[str] = []
 
     async def _send_request(method, params):
@@ -451,11 +452,15 @@ def test_every_set_mode_send_goes_through_the_one_bracketed_helper():
     """A ``set_mode`` naming an agent is a load of that agent's spec, so it needs the
     same bracket the spawn has -- and there is exactly ONE body that provides it. Both
     session-start paths (create and resume) reach it; no body on either path sends the
-    mode method itself. A protocol written twice is two protocols the moment one copy is
-    edited, so the pin is on the single helper plus the rule that nothing else sends the
-    method. Activation may sit in a body the entry point hands off to -- ``create_session``
-    finishes in ``_finish_create_session``, which the late-adoption collector calls too --
-    so the walk FOLLOWS the ``self`` calls instead of naming one method."""
+    mode method itself, but one: a re-open's parking step, which switches only to the
+    host's start agent, an entry Kiro Crew builds in code with no spec to load, and keeps
+    the re-open's fallback when that switch fails. A protocol written twice is two
+    protocols the moment one copy is edited, so the pin is on the single helper plus the
+    rule that nothing else sends the method, with that one exception named and held to
+    the one id. Activation may sit in a body the entry point hands off to --
+    ``create_session`` finishes in ``_finish_create_session``, which the late-adoption
+    collector calls too -- so the walk FOLLOWS the ``self`` calls instead of naming one
+    method."""
     import ast
     import inspect
     import textwrap
@@ -483,7 +488,17 @@ def test_every_set_mode_send_goes_through_the_one_bracketed_helper():
         )
 
     helper = runtime_mod.AcpRuntime._activate_mode_bracketed
-    for entry in (runtime_mod.AcpRuntime.create_session, runtime_mod.AcpRuntime.load_session):
+    # The one other sender. A re-open's parking step switches the stored session
+    # to the host's start agent (``acp.kas_start_agent``), Kiro Crew's own entry
+    # built in code: no spec file, no tool, no server, so there is no spec load
+    # to bracket. It stays outside the helper because a failed switch there must
+    # keep the re-open's fallback (the load in its old order), where the helper
+    # ends the session. Pinned below to send only that one id.
+    parking = runtime_mod.AcpRuntime._park_in_start_agent
+    for entry, allowed in (
+        (runtime_mod.AcpRuntime.create_session, [helper.__name__]),
+        (runtime_mod.AcpRuntime.load_session, sorted([helper.__name__, parking.__name__])),
+    ):
         on_path: set[str] = set()
         pending = [entry.__name__]
         while pending:
@@ -497,11 +512,44 @@ def test_every_set_mode_send_goes_through_the_one_bracketed_helper():
         senders_on_path = sorted(
             n for n in on_path if _sends_the_mode(getattr(runtime_mod.AcpRuntime, n))
         )
-        assert senders_on_path == [
-            helper.__name__
-        ], f"{entry.__qualname__} sends set_mode outside the helper: {senders_on_path}"
+        assert (
+            senders_on_path == allowed
+        ), f"{entry.__qualname__} sends set_mode outside the helper: {senders_on_path}"
 
-    # The whole module SENDS the method from exactly one place: the helper. The
+    # The parking step's every send names the start agent and nothing else, read
+    # from its source: a ``modeId`` that is not that constant is a spec load the
+    # helper has to bracket.
+    from kiro_crew.acp import runtime_session_load
+
+    parking_tree = ast.parse(inspect.getsource(runtime_session_load._park_in_start_agent))
+    parking_sends = [
+        n
+        for n in ast.walk(parking_tree)
+        if isinstance(n, ast.Call)
+        and any(isinstance(a, ast.Name) and a.id == "METHOD_SET_MODE" for a in n.args)
+    ]
+    parking_payloads = [a for n in parking_sends for a in n.args if isinstance(a, ast.Dict)]
+    # One literal payload per send, every key a written string: no ``**`` spread and
+    # no computed key that could carry another id.
+    assert len(parking_payloads) == len(parking_sends), "a parking set_mode payload is not literal"
+    assert all(
+        isinstance(key, ast.Constant) and isinstance(key.value, str)
+        for d in parking_payloads
+        for key in d.keys
+    ), "a parking set_mode payload has a key that is not a written string"
+    parking_modes = [
+        value
+        for d in parking_payloads
+        for key, value in zip(d.keys, d.values)
+        if isinstance(key, ast.Constant) and key.value == "modeId"
+    ]
+    assert parking_modes, "the parking step's set_mode names no modeId the pin can read"
+    assert all(
+        isinstance(v, ast.Name) and v.id == "START_AGENT_ID" for v in parking_modes
+    ), "the parking step may switch only to the start agent"
+
+    # The whole module SENDS the method from exactly two places: the helper and the
+    # parking step above. The
     # transport's own method-name table (a dict literal mapping the constant to a
     # log label) names it too, so the walk counts CALLS that carry the constant as an
     # argument, not every mention.
@@ -522,7 +570,7 @@ def test_every_set_mode_send_goes_through_the_one_bracketed_helper():
                     isinstance(arg, ast.Name) and arg.id == "METHOD_SET_MODE" for arg in n.args
                 ):
                     senders.append(node.name)
-    assert senders == [helper.__name__], senders
+    assert sorted(senders) == sorted([helper.__name__, parking.__name__]), senders
 
 
 def test_the_bracketed_helper_orders_gate_send_and_check_by_consumption_point():
@@ -595,7 +643,9 @@ def test_a_revocation_between_the_payload_build_and_activation_is_caught(tmp_pat
     revoked = json.loads(json.dumps(_DEFAULT_SPEC_ON_DISK))
     revoked["mcpServers"].pop("builder-mcp")
 
-    async def _payload(agent_name, *, member_dispatch=False, crew_panel=False, session_key=""):
+    async def _payload(
+        agent_name, *, member_dispatch=False, crew_panel=False, session_key="", **_kw
+    ):
         # The projection's gate, then the payload built from what it verified -- spec A.
         snapshot = agent.require_fresh_derived_spec(agent_name, str(tmp_path / "wd"))
         # The revocation lands AFTER the definition is registered and BEFORE activation.
@@ -639,6 +689,7 @@ def _runtime_for_spawn(monkeypatch, attempts_outcomes):
     rt._process_tree_confirmed_dead = False
     rt._initialized = False
     rt._session_queues = {}
+    rt._session_cwds = {}
     rt._answer_tasks = set()
     rt._scratch_dir = None
     rt._stderr_lines = []
@@ -736,6 +787,8 @@ class _FakeHandle:
         self.kwargs = kwargs
         self.drained = False
         self.native_context_documents = {}
+        # Set by ``AcpSessionHandle.__init__``; ``_finish_create_session`` extends it.
+        self.kas_launch_snapshots: list[str] = []
 
     def store_session_config(self, resp):
         return None
@@ -750,6 +803,12 @@ class _FakeHandle:
         return self
 
     def begin_session(self, servers):
+        return None
+
+    def fold_mark(self):
+        return 0
+
+    def forget_reported(self, before):
         return None
 
     def record_mcp_launches(self, spec, wire_servers):
@@ -780,12 +839,16 @@ def _runtime_for_create_session(monkeypatch, tmp_path, sent, terminated):
     rt._crew_agent = "kirocrew"
     rt._work_dir = tmp_path / "wd"
     rt._member_context = False
+    rt._remote_workspace = None
     rt._native_launch_sources = {}
     rt._mcp_gateway_overlay = None
     rt._agent_capabilities = {}
     rt._session_queues = {}
+    rt._session_cwds = {}
     rt._session_inits_in_flight = 0
     rt._expect_mcp_reports = False
+    rt._kas_telemetry_sent = None  # no KAS handshake: no telemetry notice
+    rt._workflow_sink = None  # no KAS workflow engine on this backend
     rt._pid = 4242  # only the post-activation log line reads it
 
     resp = {
@@ -800,7 +863,9 @@ def _runtime_for_create_session(monkeypatch, tmp_path, sent, terminated):
         sent.append(method)
         return resp
 
-    async def _kas_custom_agents(agent, *, member_dispatch=False, crew_panel=False, session_key=""):
+    async def _kas_custom_agents(
+        agent, *, member_dispatch=False, crew_panel=False, session_key="", **_kw
+    ):
         # The kiro backend builds no wire surface, so it carries no payload and no payload
         # snapshot -- which is what makes the set_mode line itself the consumed load.
         from kiro_crew.acp.harness import SessionExtras
@@ -818,6 +883,8 @@ def _runtime_for_create_session(monkeypatch, tmp_path, sent, terminated):
 
     async def _terminate(session_id):
         terminated.append(session_id)
+        # As the real one does in its ``finally``: drop the id from the unclaimed set.
+        rt._unclaimed_new_sessions.discard(session_id)
 
     rt._send_and_await = _send_and_await  # type: ignore[method-assign]
     rt._kas_custom_agents = _kas_custom_agents  # type: ignore[method-assign]

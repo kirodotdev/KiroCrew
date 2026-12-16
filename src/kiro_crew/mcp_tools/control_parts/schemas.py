@@ -16,15 +16,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from kiro_crew.autonudge_judge import ending_phrase, screen_phrase
+from kiro_crew.autonudge_judge_phrases import ending_phrase, screen_phrase
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.mcp_tools._limits import (
-    _MONITOR_DEFAULT_MAX_CYCLES,
-    _MONITOR_DEFAULT_MAX_RUNTIME_SECS,
-)
+from kiro_crew.mcp_tools._limits import _MONITOR_DEFAULT_MAX_CYCLES
 from kiro_crew.monitoring.limits import DEFAULT_RUNTIME_CEILING_SECS, runtime_ceiling_secs
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_AGENT_TURNS,
+    MAX_MONITOR_ALSO_WAKE_ON,
     MAX_MONITOR_CADENCE_SECS,
     MAX_MONITOR_PROVIDER_ERRORS,
     MAX_MONITOR_TOKENS,
@@ -35,6 +33,8 @@ from kiro_crew.monitoring.registry import (
     publicly_armable_kinds,
     publicly_armable_objectives,
 )
+from kiro_crew.session_directive import MAX_DIRECTIVE_CHARS
+from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING
 
 #: The facade's logger: records from this owner keep the module name they always carried,
 #: so log filters and captures keyed on it still match.
@@ -48,6 +48,19 @@ logger = logging.getLogger("kiro_crew.mcp_tools.control")
 #: ``probes.WORK_LEDGER`` (the kind the service resolves), which
 #: ``test_the_watch_field_is_spelled_the_same_at_every_layer`` pins.
 _WATCH_WORK_LEDGER = "work-ledger"
+
+#: The message size ``monitor_start`` and ``monitor_update`` advertise. Their request
+#: travels back inside their own tool result, which ``session_directive.encode`` caps at
+#: ``MAX_DIRECTIVE_CHARS`` encoded characters together with the confirmation text and the
+#: other arguments, so the field's own entry bound is far more than fits. Sized below the
+#: smallest measured fit for instruction text: a gated monitor_start carrying a banner of
+#: the longest allowed length (``MAX_BANNER_CHARS``).
+#: ``test_directive_tool_size_limits.py`` fails if a message this long stops fitting.
+_MONITOR_MESSAGE_BUDGET_CHARS = 1500
+
+#: The card size ``suggest_followup`` advertises, counted as ``session_directive.encode``
+#: escapes it; ``test_suggest_followup_card_budget.py`` pins it within ``MAX_DIRECTIVE_CHARS``.
+_FOLLOWUP_CARD_BUDGET_CHARS = 2000
 
 #: The sentences in the two monitoring descriptors that decide WHICH SIDE has to
 #: justify itself before a supported pull request is armed.
@@ -94,8 +107,7 @@ def _prefers_structured_arming() -> bool:
     from needing a gateway restart: ``mcp_tools.build_tool_list`` rebuilds the
     descriptors per call and deliberately does not cache them. It does NOT
     reach a session that is already open, because kiro-cli caches a session's
-    tool list for that session's life -- the same limitation
-    ``mcp_tools/browser.py`` records for ``dashboard.use_builtin_browser``.
+    tool list for that session's life.
 
     Fails to the OFF position on any error: off is the shipped behaviour, and a
     config a gateway cannot parse must not silently re-point every arming
@@ -115,6 +127,22 @@ def _prefers_structured_arming() -> bool:
 def _ending_clause() -> str:
     """The one thing that ENDS a watch, capitalised to open a sentence."""
     return ending_phrase()
+
+
+def _also_wake_on_property(lead: str) -> dict[str, Any]:
+    """The ``also_wake_on`` property both structured-watch tools advertise."""
+    return {
+        "type": "array",
+        "items": {"type": "string"},
+        "maxItems": MAX_MONITOR_ALSO_WAKE_ON,
+        "description": (
+            lead + "Each wakes this session once when it merges, is closed, or is "
+            "retired after max_provider_errors failed reads; it never ends the watch. "
+            "Extras share this watch's budgets: for a slow one raise max_runtime_secs "
+            "(counted from arming) and, for a long wait, max_provider_errors in the same "
+            "call (a higher limit also slows retiring a mistyped one)."
+        ),
+    }
 
 
 def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
@@ -161,6 +189,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "Human-readable task name (auto-derived from spec if omitted)",
                     },
+                    "include_memory": {
+                        "type": "boolean",
+                        "description": "Unset follows agent.subagent_memory (on by default).",
+                    },
                 },
                 "required": ["spec"],
             },
@@ -168,9 +200,16 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         {
             "name": "wait",
             "description": (
-                "Pause execution for a specified duration while preserving full session "
-                "context. Use when waiting for external systems (code review, CI "
-                "pipeline, deployment). Max 1800s (30 min)."
+                "Pause for a set duration, keeping full session context. Use when "
+                "waiting for external systems (code review, CI pipeline, "
+                "deployment). Range 60-1800s. After it returns, check the results "
+                "yourself. A wait can end early (the user's End-wait button, a "
+                "mid-turn steer or a message queued for this session stops it), so "
+                "read the returned end reason instead of assuming the full "
+                "duration elapsed, and do not re-issue a wait that was ended "
+                "deliberately. until_pid ends it within 5s of that process exiting "
+                "(`cmd > log 2>&1 & echo $!`); its exit code is not reported, so "
+                "read its log."
             ),
             "inputSchema": {
                 "type": "object",
@@ -183,8 +222,28 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "Why we are waiting (shown to user)",
                     },
+                    "until_pid": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "description": "A pid from your own shell, not a connected computer",
+                    },
                 },
                 "required": ["seconds", "reason"],
+            },
+        },
+        {
+            "name": "mcp_server_wait",
+            # Short on purpose: it rides in every request of the agents that list
+            # it as a job tool (``agent_sdk.tool_search.JOB_TOOLS``). The turn's
+            # own ``[MCP SERVERS]`` block says when and how to use it.
+            "description": (
+                "Wait for one of this session's MCP servers that is still starting. "
+                "Returns when it is connected, or says why it will not be. Call once."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {"server": {"type": "string"}},
+                "required": ["server"],
             },
         },
         {
@@ -205,7 +264,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "properties": {
                     "task": {
                         "type": "string",
-                        "description": "The task to route. Usually the user's own words.",
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": (
+                            "The task to route. Usually the user's own words. "
+                            f"HARD LIMIT: {MAX_MEDIUM_STRING} characters."
+                        ),
                     },
                 },
                 "required": ["task"],
@@ -248,7 +311,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "into a dedicated agent session later. Returns the webhook URL and session "
                 "key. Use this when you need to hand off to an external process (e.g. "
                 "submit a code review, then wait for the review bot to call back with results). "
-                "The external system POSTs to the returned URL with the results."
+                "The external system POSTs to the returned URL with the results. "
+                "Call it before ending a session whose ongoing workflow another "
+                "system will call back on."
             ),
             "inputSchema": {
                 "type": "object",
@@ -259,7 +324,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "context_summary": {
                         "type": "string",
-                        "description": "Summary of current work context for session resume",
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": (
+                            "Summary of current work context for session resume. "
+                            f"HARD LIMIT: {MAX_MEDIUM_STRING} characters."
+                        ),
                     },
                 },
                 "required": ["hook_id", "context_summary"],
@@ -298,8 +367,12 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "answer in time, or replied in chat (then read their next message), "
                 "or why no card could be shown (then ask in plain text). "
                 "Use it when a decision is genuinely "
-                "needed before the work can continue (which of these approaches, "
-                "which account, confirm before I refactor). When you are ending "
+                "needed before the work can continue (which account, a sign-in, "
+                "approval to delete someone else's work). Default to silence: "
+                "decide everything you can read, run or infer yourself and say in "
+                "one line what you picked; never ask just because a choice exists "
+                "or to confirm a step you already recommend. "
+                "When you are ending "
                 "your turn anyway a final [OPTIONS: a | b | c] tag is cheaper and "
                 "renders on every channel — the card's advantage is several "
                 "questions at once, multi-select and the free-text field. "
@@ -370,12 +443,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "never by simply stopping after a tool. Call it when the turn ran tools "
                 "and found nothing the user needs to read: a quiet patrol cycle, a check "
                 "that found no change, a cron wake with nothing to report. It is "
-                "TERMINAL: write nothing and call nothing after it. Never use it to skip "
-                "answering a direct question, to end a turn the user is waiting on, or "
+                "TERMINAL: after it, write only the end token its result gives you, and "
+                "call nothing. Never use it to skip answering a direct question, to end "
+                "a turn the user is waiting on, or "
                 "when work is still unfinished — the host REFUSES it on a turn a person "
-                "opened (and on every messaging-channel turn), and the normal empty-reply "
-                "handling then runs. The optional note is recorded as a quiet transcript "
-                "step the user can inspect; it is not a message to them."
+                "opened, unless its own note allows it, and the normal empty-reply "
+                "handling then runs. The user can see the optional note in the chat's "
+                "steps pane, not as a chat reply; a linked thread may post it. Write it "
+                "in your reply language."
             ),
             "inputSchema": {
                 "type": "object",
@@ -384,8 +459,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": (
                             "Optional one-line reason there is nothing to report, "
-                            "e.g. 'patrol: no new activity on the watched PRs'. Recorded "
-                            "on the transcript step only."
+                            "e.g. 'patrol: no new activity on the watched PRs'."
                         ),
                     },
                 },
@@ -395,8 +469,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "name": "monitor_watch",
             "description": (
                 "Watch a supported pull request with cheap provider probes. The owning session "
-                "is woken only when a new revision needs action; unchanged, pending, retry, "
-                "and terminal probes use no agent turn. Available from dashboard, Slack, and "
+                "is woken when a new revision needs action and, while the pull request is "
+                "pending (not ready and not blocked on its author), once when its checks finish "
+                "green outside draft and, on GitHub, once each time a person other than its "
+                "author comments or leaves a review with text; unchanged, retry, terminal and "
+                "other pending probes use no agent turn. Available from dashboard, Slack, and "
                 "Discord sessions. One structured monitor per session."
                 + (_WATCH_STEER_STRUCTURED_DEFAULT if prefer_structured else "")
             ),
@@ -443,6 +520,21 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "maxLength": MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
                         "description": "Compact instructions used only on an actionable wake",
                     },
+                    "wake_on_terminal": {
+                        "type": "boolean",
+                        "description": (
+                            "Opt-in, default false. When true, this watch wakes its "
+                            "own session once when the pull request merges or is "
+                            "closed unmerged, carrying the reason and the merge "
+                            "revision, then stops. Leave it unset to keep today's "
+                            "behaviour: a terminal transition stops the watch with "
+                            "no agent turn."
+                        ),
+                    },
+                    "also_wake_on": _also_wake_on_property(
+                        "Other pull requests (github_pull_request only) this watch also "
+                        "waits on. "
+                    ),
                 },
                 "required": ["kind", "target", "objective"],
             },
@@ -463,7 +555,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "Durably stop the monitor on your current session. A structured "
                 "monitor is retained with its terminal outcome for inspection; a "
                 "legacy timer loop is stopped and leaves no record behind, so a "
-                "later monitor_inspect reports it as not armed."
+                "later monitor_inspect reports it as not armed. When a loop's work "
+                "is done, send the user ONE final report (what landed, what is "
+                "left, links) first, and stop the loop in a later step. From a "
+                "turn this loop woke, re-arm or revise it with monitor_update "
+                "(dashboard, Slack, Discord), not monitor_stop then monitor_start "
+                "or monitor_watch: on dashboard and Slack, once that turn stops "
+                "the loop that woke it, the turn may not start a replacement, so "
+                "nothing is watching until a new user message."
             ),
             "inputSchema": {
                 "type": "object",
@@ -473,7 +572,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         {
             "name": "monitor_start",
             "description": (
-                "Start a finite prompt loop for repeated work on YOUR CURRENT session, "
+                "Start a prompt loop for repeated work on YOUR CURRENT session, "
                 "including first-class self-session patrol by conductor agents. For "
                 "monitoring targets, this is also the legacy fallback for targets, "
                 "objectives, or required evidence unsupported by monitor_watch. "
@@ -491,9 +590,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "actively-used session. Works from dashboard chat, Slack "
                 "threads, Discord DMs, and Webex conversations. Put the check instructions and "
                 "the exit "
-                "condition in the message, then END YOUR TURN — the loop wakes you on the "
-                "interval. When the exit condition is met (or the user says "
-                "stop), call autonudge_stop — reaching max_cycles is a runaway "
+                "condition in the message, then reply with one line and END YOUR TURN — the "
+                "loop wakes you on the "
+                "interval. You decide when it is done: check live state yourself "
+                "on each wake (e.g. gh pr view for a PR watch). When the exit "
+                "condition is met (or the user says stop), first send the user ONE "
+                "final report, then in a later step call monitor_stop (or "
+                "autonudge_stop). A gated loop has no cycle cap unless you pass "
+                "one; its runtime defaults to the configured ceiling, a runaway "
                 "backstop, NOT a successful finish. From dashboard, Slack, or "
                 "Discord, use monitor_update to revise or re-arm the instruction "
                 "if what you are watching changes. On Webex, stop the loop and "
@@ -516,8 +620,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "lane of many finishing, a pending count shrinking, a bot "
                 "posting its own status -- and a raised wake is held briefly, "
                 "so it lands up to about one interval after the tick that "
-                f"observed it. {_ending_clause()} ends the watch rather than "
-                "waking you. "
+                f"observed it. {_ending_clause()} wakes you ONE last time, the "
+                "turn opening with the result (e.g. 'PR owner/repo#N merged at "
+                "<ts>, head <sha>'), then ends the watch; report from that turn. "
                 "max_cycles then counts the turns actually "
                 "DELIVERED to you -- wakes, plus the periodic delivery that "
                 "breaks a long quiet streak and any tick that could not observe "
@@ -534,7 +639,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": (
                             "The recurring instruction to re-inject each cycle, "
-                            "including what to check and when to stop (max 8000 chars)"
+                            "including what to check and when to stop. Keep it under "
+                            f"about {_MONITOR_MESSAGE_BUDGET_CHARS:,} characters of plain "
+                            "text: the request returns inside this tool's result, capped "
+                            f"at {MAX_DIRECTIVE_CHARS:,} encoded characters shared with the "
+                            "confirmation, the banner and the judge brief, and a non-ASCII "
+                            "character takes six or more. A longer request is refused and "
+                            "nothing is armed, so put a long plan in a file and point the "
+                            "message at it"
                         ),
                     },
                     "interval_secs": {
@@ -563,7 +675,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "silence is invisible to it. Pass it too for a loop "
                             "that must see lanes land one at a time, since "
                             "per-lane progress raises no wake unless your own "
-                            "wake criteria ask for it. A gated loop is "
+                            "wake criteria ask for it -- though a check that goes "
+                            "red, or a branch that starts conflicting, since the "
+                            "loop last delivered a turn always wakes it whatever "
+                            "the judge says. A gated loop is "
                             "never starved (it is delivered anyway after enough "
                             "quiet intervals) so reach for this only when every "
                             "interval genuinely has work"
@@ -574,9 +689,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "minimum": 1,
                         "maximum": 1000,
                         "description": (
-                            "Safety cap on delivered cycles (default "
-                            f"{_MONITOR_DEFAULT_MAX_CYCLES}). Use a larger finite "
-                            "value for a longer watch"
+                            "Optional safety cap on delivered cycles. Default: none "
+                            "on a gated loop; "
+                            f"{_MONITOR_DEFAULT_MAX_CYCLES} when the loop re-injects "
+                            "every interval (gate=false, or nothing to observe)"
                         ),
                     },
                     "max_runtime_secs": {
@@ -587,9 +703,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "Runtime budget in seconds (awake time while the "
                             "gateway runs; a restart counts the time since "
                             "created_ts on the wall clock), measured from when "
-                            "the loop is armed (default "
-                            f"{min(_MONITOR_DEFAULT_MAX_RUNTIME_SECS, runtime_ceiling)}; "
-                            f"configured max {runtime_ceiling}). "
+                            "the loop is armed (default and configured max "
+                            f"{runtime_ceiling}). "
                             "Unlike max_cycles this "
                             "bounds running TIME, so a loop with slow turns or "
                             "a long interval still stops on schedule. The "
@@ -605,10 +720,12 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": (
                             "Optional SHORT line shown in the transcript row "
-                            "instead of the full message (max 500 chars). The "
+                            "instead of the full message (max 500 chars). It shares "
+                            f"the {MAX_DIRECTIVE_CHARS:,}-character result cap with `message`, "
+                            "and a non-ASCII character takes six or more. The "
                             "model still receives `message` whole every cycle — "
                             "this changes only what is stored and displayed. Set "
-                            "it whenever `message` is long: a multi-KB "
+                            "it whenever `message` is long: a long "
                             "instruction is otherwise re-stored and re-broadcast "
                             "as a transcript row on every single cycle. "
                             'Something like "watching PR #123 for CI" is '
@@ -634,7 +751,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "request's state. It never ends "
                             "the loop and it never silences one indefinitely — after "
                             "a run of quiet cycles one fires anyway — so a wrong "
-                            "answer costs a late turn, not a missed one. You do not "
+                            "answer costs a late turn, not a missed one. It also "
+                            "cannot keep you from a typed blocker you have not been "
+                            "shown: on a pull-request watch, a check that was not "
+                            "failing when the loop last delivered a turn, or a branch "
+                            "that has just started conflicting with its base, wakes "
+                            "the loop whatever these sentences say -- a brief can hold "
+                            "a red check you already saw quiet, but not a new one. You "
+                            "do not "
                             "have to pass it: once the evidence scope is granted, a "
                             "gated loop is screened on every cycle under a default "
                             "brief that asks whether the subject needs its owner, and "
@@ -688,10 +812,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "'progress', a worker ending its turn and a worker's session "
                             "closing all leave the interval as it is, so a worker that "
                             "crashed or went silent is found by the item's stale flag on "
-                            "an ordinary cycle. For a conductor patrolling "
-                            "dispatched workers this is the field to use, and it lets "
-                            "you set interval_secs in hours -- the timer becomes the "
-                            "liveness fallback, not the delivery path. Omit it and the "
+                            "an ordinary cycle. Once every item is closed and your "
+                            "turn has ended with no new item, the gateway ends the "
+                            "watch itself: send your final report in the turn that "
+                            "closes the last item, and open the next item in that "
+                            "same turn to keep it. For a conductor patrolling "
+                            "dispatched workers this is the field to use, and it fixes "
+                            "interval_secs at the 300 s patrol interval -- the timer is "
+                            "the liveness fallback, not the delivery path. Omit it and the "
                             "subject is inferred from `message`, which is how a pull "
                             "request is named. Gating does not need `gate` as well: "
                             "naming a watch gates the loop on its own"
@@ -720,8 +848,13 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "message": {
                         "type": "string",
                         "description": (
-                            "Replacement instruction for future cycles "
-                            "(max 8000 chars). Omit to leave it unchanged"
+                            "Replacement instruction for future cycles. Keep it under "
+                            f"about {_MONITOR_MESSAGE_BUDGET_CHARS:,} characters of plain "
+                            "text: the update returns inside this tool's result, capped at "
+                            f"{MAX_DIRECTIVE_CHARS:,} encoded characters, and a non-ASCII "
+                            "character takes six or more. A longer update is refused and "
+                            "nothing changes, so put a long plan in a file and point the "
+                            "message at it. Omit to leave it unchanged"
                         ),
                     },
                     "interval_secs": {
@@ -786,11 +919,19 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "maxLength": MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
                         "description": "Replacement actionable-wake instructions",
                     },
+                    "also_wake_on": _also_wake_on_property(
+                        "REPLACES the other pull requests a structured github_pull_request "
+                        "watch also waits on; [] clears them. Allowed while a wake is in "
+                        "flight. "
+                    ),
                     "banner": {
                         "type": "string",
                         "description": (
                             "Replacement SHORT transcript row for future cycles "
-                            "(max 500 chars); the model still receives `message` "
+                            "(max 500 chars; it shares the "
+                            f"{MAX_DIRECTIVE_CHARS:,}-character result cap with `message`, and "
+                            "a non-ASCII character takes six or more); the model "
+                            "still receives `message` "
                             'whole. Pass "" to CLEAR it and go back to showing '
                             "the full message. Omit to leave it unchanged. A "
                             "non-blank banner on a channel-bound loop "
@@ -807,8 +948,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "criteria, after which a gated loop runs under the "
                             "default brief (an empty object means the same, but "
                             "some clients drop it before it reaches the server); "
-                            "pass `false` to bypass the judge entirely, after which "
-                            "every cycle fires as a plain timer again. Omit it "
+                            "pass `false` to bypass the judge entirely: a gated "
+                            "pull-request loop then costs no turn while its reading "
+                            "is unchanged and fires once on a change, and a loop "
+                            "with nothing to read fires every cycle. Omit it "
                             "to leave the current brief untouched. Revising resets "
                             "the quiet-cycle count and the read positions, because "
                             "both describe the brief you are replacing"
@@ -848,7 +991,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "losing its cycle count. After it, a cycle where no worker "
                             "said anything actionable costs no turn, and a worker's "
                             "report of 'blocked', 'question' or 'done' pulls the next "
-                            "cycle forward. Omit it to leave the "
+                            "cycle forward. Closing every item wakes you once and "
+                            "leaves the watch armed. Omit it to leave the "
                             "loop's current subject alone"
                         ),
                     },
@@ -922,7 +1066,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "\n\n"
                 "Restrictions: headless callers (cron jobs, subagents, task runners) "
                 "are rejected — a cron turn can run on a user's dashboard slot and a "
-                "subagent shares its parent's slot, so neither may wipe it. A "
+                "subagent shares its parent's slot, so neither may wipe it. A turn "
+                "the gateway starts itself, such as a bot's heartbeat, a goal "
+                "check-in or a worker report, is rejected because no person sent "
+                "it. A "
                 "monitor wake is rejected too, unless this session runs a goal or "
                 "ledger conductor and the wake comes from its own live loop, which it "
                 "armed itself, with no question card or tool approval pending."
@@ -972,10 +1119,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "tag_grants_unavailable means the grants store itself is "
                 "unreadable or was quarantined at boot (for example after a "
                 "token-key rotation), not that a human reserved the tag: tell the "
-                "user, who re-grants it from the tag manager. The result reports the "
-                "session's RESULTING tag list, so this is also how you READ your own "
-                "current tags — call it with just the change you want (or a no-op "
-                "add of a tag already present) to see them."
+                "user, who re-grants it from the tag manager. Your result only confirms "
+                "the request: the board outcome (the resulting tags, or one of these "
+                "refusals) is applied after this tool returns and never comes back to "
+                "you; a dashboard chat shows it to the person on this call's row. To "
+                "read your current tags, use the [BOARD] line of a slot-backed session's "
+                "turn context: it lists the tags with a permission record and which are "
+                "agent-writable; no line means none, or that the tags could not be read. "
+                "A standalone channel session with no slot gets no [BOARD] line."
                 "\n\n"
                 "Restrictions: slot-backed sessions only (a dashboard chat, or a "
                 "messaging thread bound to a dashboard slot) — a standalone channel "
@@ -1009,24 +1160,123 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "chat_rename",
+            "description": (
+                "Rename THIS chat session's sidebar title. Use it when the person "
+                "asks you to, or when their own instructions say how sessions should "
+                "be named. It renames only the session you are running in, and it is "
+                "not available in a conductor mode chat or a Bot's own chat; to rename "
+                "another session, use session_rename."
+                "\n\n"
+                "The new title is final, like a manual rename: the automatic titler "
+                "stops refreshing it. The person can still rename it or choose "
+                "Regenerate title. You may replace an automatic title, a Bot "
+                "thread's name, or one you set earlier, but never a title someone set "
+                "by hand (a sidebar rename, a "
+                "channel /title, session_rename, or a name given when the session was "
+                "created): that call is refused, and the person can rename it "
+                "themselves or choose Regenerate title, after which you may."
+                "\n\n"
+                "Title rules: surrounding whitespace is stripped; it must be 1 to 200 "
+                "characters on one line, with no control, text-direction or hidden "
+                "characters; credential-shaped text is redacted while credential "
+                "redaction is on."
+                "\n\n"
+                "Restrictions: refused for a turn a person did not send (cron jobs, "
+                "subagents, task runs, monitor wakes, messages an app sent), a turn a "
+                "channel opened, a turn another session, an app or a channel steered a "
+                "message into, a channel session with no dashboard slot, a channel's "
+                "own tab, a conductor mode chat, a Bot's own chat, "
+                "and a scheduled-run, app-scoped, channel-linked or "
+                "channel-mirrored session. Incognito and temporary sessions can rename "
+                "themselves. The change applies when this turn's result is processed."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "The new sidebar title, at most 200 characters.",
+                    },
+                },
+                "required": ["title"],
+            },
+        },
+        {
+            "name": "section_marker",
+            "description": (
+                "Record a labelled section end in the calling chat session's "
+                "transcript: a row carrying your label. The dashboard draws it "
+                "only when the user turns on Show section markers."
+                "\n\n"
+                "Use when a session walks a list of independent items one at a "
+                "time (reviewing a queue, triaging tickets) and you have just "
+                "finished one. The boundary is an assertion only you hold — "
+                "nothing in the transcript records where item N ended, and no "
+                "reader can infer it afterwards."
+                "\n\n"
+                "A marker SEPARATES TURNS, not regions within a turn. It is "
+                "appended at a turn boundary, normally the end of this turn, so "
+                "it lands after your closing message for the item just finished "
+                "and before anything for the next one. If one turn walks several "
+                "items, every marker it emits clumps at that turn's end, so "
+                "call this once per turn."
+                "\n\n"
+                "This changes only the transcript. It does not touch the "
+                "model's memory: use reset_conversation for that, and the two "
+                "compose — mark the section for the view, reset the conversation "
+                "for the context."
+                "\n\n"
+                "Restrictions: dashboard chat sessions only, because the effect "
+                "is a transcript row — a messaging-channel turn has no dashboard "
+                "transcript to hold it. Headless producers (cron "
+                "jobs, sub-agents, task runners) are refused too, and refused "
+                "EVEN when the session has an open dashboard tab: such a turn can "
+                "run on a user's slot and inherit a surface it did not open, and "
+                "writing a structural row into a human's transcript requires that "
+                "a human asked for it."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "label": {
+                        "type": "string",
+                        "description": (
+                            "Short heading for the section that is ENDING, e.g. "
+                            "the item id or name you just finished. The row "
+                            'stores it as "End of section: <label>", so write '
+                            "the bare id and let the row supply the direction — "
+                            'do not write "End of" yourself. Max 120 chars. Omit '
+                            'to write a generic "End of section" row instead.'
+                        ),
+                    },
+                },
+            },
+        },
+        {
             "name": "suggest_followup",
             "description": (
                 "Offer the user up to 3 follow-up items as a card below the chat "
-                "composer in the CURRENT dashboard session. Each item shows a title "
-                "and description with three buttons: 'Start in new worktree' (creates "
-                "a git worktree off origin/HEAD, or the project's current HEAD when "
-                "that does not resolve, opens a new chat "
-                "session scoped to it, and pre-fills the composer with your prompt), "
+                "composer in the CURRENT dashboard session. Each item shows a title, "
+                "a description and the first three lines of your prompt, with a "
+                "'Show prompt' toggle for the rest, and three buttons: 'Start in a "
+                "separate copy' (creates a git worktree off origin/HEAD, or the "
+                "project's current HEAD when that does not resolve, opens a new chat "
+                "session scoped to it, and pre-fills its composer with your prompt), "
                 "'Add to this session' (pre-fills this session's composer with your "
-                "prompt), and 'Skip'. Both non-skip buttons PRE-FILL the composer — "
-                "the user still presses send — so nothing runs without their consent. "
+                "prompt), and 'Skip'. Both non-skip buttons PRE-FILL a composer and "
+                "the user still presses send, so nothing runs without their consent. "
+                "Only when the user has turned on 'Send follow-ups with one click' in "
+                "Settings does Start SEND your prompt as the new session's first "
+                "message instead, so one click starts a turn that runs it in the "
+                "background while the user stays in this session; the "
+                "button then reads 'Run in a separate copy' ('Run in new chat'). "
                 "When the session has no project directory, or its project directory "
                 "is not a git repository (or is only a folder inside a repository "
                 "rooted higher up), the first button is 'Start in new chat' "
                 "instead: it opens a new chat session in the same project directory "
-                "and sidebar folder, with no worktree and no git call, and pre-fills "
-                "its composer (the tool result tells you when the session has no "
-                "project directory); 'Add to this session' always works."
+                "and sidebar folder, with no worktree and no git call, and hands it "
+                "your prompt the same way; 'Add to this session' always works."
                 "\n\n"
                 "Call this at the END of a turn when you have finished the requested "
                 "work and see concrete next steps worth doing. Do NOT call it to ask a "
@@ -1037,7 +1287,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "The 'prompt' field is the real payload: write a COMPLETE, standalone "
                 "handoff instruction for the next agent, which may have none of this "
                 "session's context. Name the files, paths, constraints, and acceptance "
-                "criteria explicitly. 'title'/'description' are only the human-facing "
+                "criteria explicitly. Start may send it verbatim, so write it to be "
+                "safe to run as written. 'title'/'description' are only the human-facing "
                 "label. Prefer 'branch' + the worktree route for work that should not "
                 "share this session's working tree."
                 "\n\n"
@@ -1054,7 +1305,17 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "items": {
                         "type": "array",
                         "maxItems": 3,
-                        "description": "Follow-up suggestions, most valuable first.",
+                        "description": (
+                            "Follow-up suggestions, most valuable first. Keep all items' "
+                            f"text together under about {_FOLLOWUP_CARD_BUDGET_CHARS:,} "
+                            "characters, counting each non-ASCII code point as six (twelve "
+                            "past U+FFFF, as most emoji are; a combined emoji is several) and a "
+                            "quote, backslash, tab or line break as two: the card "
+                            "returns inside this tool's result, capped at "
+                            f"{MAX_DIRECTIVE_CHARS:,} encoded characters. A longer card is "
+                            "refused and nothing is shown, so put a long handoff in a file "
+                            "and point the prompt at it."
+                        ),
                         "items": {
                             "type": "object",
                             "properties": {

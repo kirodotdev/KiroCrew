@@ -37,9 +37,7 @@ _clear_module_caches = ws_event_scoping_helpers._clear_module_caches
 _clear_ws_scope_module_caches = ws_event_scoping_helpers._clear_ws_scope_module_caches
 
 
-# ---------------------------------------------------------------------------
 # build_allowed_event_set
-# ---------------------------------------------------------------------------
 
 class TestBuildAllowedEventSet:
     def test_empty_declarations(self):
@@ -56,9 +54,7 @@ class TestBuildAllowedEventSet:
         assert result == frozenset({"notification"})
 
 
-# ---------------------------------------------------------------------------
 # Tier 0: always-allowed events
-# ---------------------------------------------------------------------------
 
 class TestTier0AlwaysAllowed:
     def test_dashboard_always_allowed_for_any_app(self):
@@ -76,9 +72,7 @@ class TestTier0AlwaysAllowed:
         ) is True
 
 
-# ---------------------------------------------------------------------------
 # Tier 1: slot-scoped events — own-slot visibility
-# ---------------------------------------------------------------------------
 
 class TestSlotScopedOwnSlot:
     def test_own_slot_chat_chunk_allowed(self):
@@ -121,9 +115,7 @@ class TestSlotScopedOwnSlot:
         ) is False
 
 
-# ---------------------------------------------------------------------------
 # Tier 1: slot-scoped events — slots:user
-# ---------------------------------------------------------------------------
 
 class TestSlotScopedUserSlots:
     def test_user_slot_allowed_with_slots_user(self):
@@ -152,9 +144,7 @@ class TestSlotScopedUserSlots:
         ) is False
 
 
-# ---------------------------------------------------------------------------
 # Tier 1: slot-scoped events — slots:all
-# ---------------------------------------------------------------------------
 
 class TestSlotScopedSlotsAll:
     def test_slots_all_covers_any_slot(self):
@@ -174,9 +164,7 @@ class TestSlotScopedSlotsAll:
         ) is True
 
 
-# ---------------------------------------------------------------------------
 # Tier 1: slot-scoped events — slots:app:<name> with exposeToApps opt-in
-# ---------------------------------------------------------------------------
 
 class TestSlotScopedCrossApp:
     def _state_with_expose(self, target_app: str, expose_to: list[str]) -> MagicMock:
@@ -242,9 +230,7 @@ class TestSlotScopedCrossApp:
             ) is False
 
 
-# ---------------------------------------------------------------------------
 # Subagent events — independent dimension
-# ---------------------------------------------------------------------------
 
 class TestSubagentEvents:
     def test_subagent_own_slot_always_allowed(self):
@@ -287,9 +273,7 @@ class TestSubagentEvents:
         ) is True
 
 
-# ---------------------------------------------------------------------------
 # Tier 2: global events
-# ---------------------------------------------------------------------------
 
 class TestGlobalEvents:
     def test_notification_own_app_requires_declaration(self):
@@ -509,9 +493,7 @@ class TestGlobalEvents:
         ) is True
 
 
-# ---------------------------------------------------------------------------
 # filter_slots_for_app
-# ---------------------------------------------------------------------------
 
 class TestFilterSlotsForApp:
     def _slot_dict(self, key: str) -> dict:
@@ -579,9 +561,7 @@ class TestFilterSlotsForApp:
         assert result == []
 
 
-# ---------------------------------------------------------------------------
 # token_auth: implicit allow for /api/ws and /api/status
-# ---------------------------------------------------------------------------
 
 class TestImplicitAllow:
     def test_api_ws_implicitly_allowed_for_any_app(self):
@@ -616,9 +596,7 @@ class TestImplicitAllow:
             assert result is True
 
 
-# ---------------------------------------------------------------------------
 # Regression: test_app_token_path_allowed_implicit_ws (from original CR)
-# ---------------------------------------------------------------------------
 
 def test_app_token_path_allowed_implicit_ws() -> None:
     """``/api/ws`` is implicitly allowed for all app tokens without an explicit
@@ -637,9 +615,7 @@ def test_app_token_path_allowed_implicit_ws() -> None:
     assert app_token_path_allowed("mochi-pet", "/api/sessions") is False
 
 
-# ---------------------------------------------------------------------------
 # Empty-app fail-closed (deny-by-default, CWE-269)
-# ---------------------------------------------------------------------------
 
 class TestEmptyAppDeniedClosed:
     """``ws_event_allowed`` must fail-closed if called with an empty app.
@@ -681,9 +657,7 @@ class TestEmptyAppDeniedClosed:
             assert any("empty_app_denied" in o for o in outcomes)
 
 
-# ---------------------------------------------------------------------------
 # ``slot_title`` uses ``key`` (not ``slot``) for the slot identifier
-# ---------------------------------------------------------------------------
 
 class TestSlotTitleKeyField:
     """Regression: ``slot_title`` events must be filtered by the ``key`` field.
@@ -710,9 +684,7 @@ class TestSlotTitleKeyField:
         ) is False
 
 
-# ---------------------------------------------------------------------------
 # ``slots`` full re-push: needs any ``slots:*`` scope
-# ---------------------------------------------------------------------------
 
 class TestSlotsListEvent:
     """``slots`` events are always delivered — payload-level per-app filter
@@ -746,9 +718,7 @@ class TestSlotsListEvent:
         ) is True
 
 
-# ---------------------------------------------------------------------------
 # SEL audit deduplication (first-per-window, not per-call)
-# ---------------------------------------------------------------------------
 
 class TestAuditDedup:
     def _clear_cache(self):
@@ -768,6 +738,11 @@ class TestAuditDedup:
                 )
             # Only one audit emitted for the (app, event_type, reason) tuple.
             assert m.return_value.log_api_access.call_count == 1
+        from kiro_crew.dashboard import ws_event_scope
+
+        # The window keeps the four suppressed denies for the next record to report.
+        key = ("mochi-pet", "notification", "notification_scope_denied")
+        assert ws_event_scope._sel_last_audit[key][1] == 4
 
     def test_different_reasons_audited_independently(self):
         self._clear_cache()
@@ -786,11 +761,15 @@ class TestAuditDedup:
                 app="mochi-pet", allowed_events=_allowed(), state=state,
             )
             assert m.return_value.log_api_access.call_count == 2
+        from kiro_crew.dashboard import ws_event_scope
+
+        assert set(ws_event_scope._sel_last_audit) == {
+            ("mochi-pet", "notification", "notification_scope_denied"),
+            ("mochi-pet", "totally_made_up_event", "unknown_event"),
+        }
 
 
-# ---------------------------------------------------------------------------
 # Positive ``_is_dashboard_user`` flag on _send_ws_all / subagent subscribers
-# ---------------------------------------------------------------------------
 
 class TestPositiveDashboardUserFlag:
     """The scope gate must be triggered by the ABSENCE of a positive

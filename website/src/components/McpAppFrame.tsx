@@ -1,17 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Maximize2, Minimize2, Shrink, Expand } from 'lucide-react'
 import { IconButton, IconButtonGroup } from './ui'
+import { RemountOnHostMove } from './AdoptPaneHost'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { useTheme } from '../hooks/useTheme'
+import { coversPaneProps } from '../hooks/paneVisibility'
 import { i18nT } from '../i18n/t'
 import {
   buildMcpAppSrcdoc,
   buildAllowAttribute,
+  mcpAppStashPolicy,
   type McpAppRenderPayload,
 } from '../lib/mcpAppSrcdoc'
 import { readMcpAppStyleVariables, themeContextKey } from '../lib/mcpAppTheme'
 import { planReveal, prefersReducedMotion, hasRevealed, markRevealed } from './mcpAppReveal'
 import { noteStaleOwnerResponse } from '../api/staleOwnerSignal'
+import { apiTransport } from '../api/apiTransport'
+import { useSandboxDoc } from '../hooks/useSandboxDoc'
+import { useFrameSrc } from '../hooks/useFrameSrc'
+import { FRAME_ALIVE_MAX_RECOVERIES, useFrameAliveRecovery } from '../hooks/useFrameAliveRecovery'
+// Only a refused or stalled stash renders it, so it stays out of the first-load chunk.
+const McpAppLoadNotice = lazy(() => import('./McpAppLoadNotice'))
 
 /** Inline height for a rendered MCP App before it reports its own size. */
 const DEFAULT_HEIGHT = 480
@@ -340,6 +349,9 @@ function OverlayChrome({
       // out-stack.
       className="fixed inset-0 z-[89] bg-bg/70 backdrop-blur-xs"
       onClick={onClose}
+      // Mounted only while an app is promoted to the overlay, which then sits
+      // over the transcript (paneVisibility, #23564).
+      {...coversPaneProps}
     />
   )
 }
@@ -347,14 +359,23 @@ function OverlayChrome({
 /**
  * Renders an MCP App (SEP-1865) inline, below its originating tool-call row.
  *
- * SANDBOX: the iframe is `sandbox="allow-scripts allow-forms"` with a srcdoc
- * document — deliberately WITHOUT `allow-same-origin`. A srcdoc iframe inherits
- * the embedder's URL, so granting allow-same-origin would give the app document
- * the PARENT's origin — full access to the dashboard's cookies, storage, and
- * same-origin API endpoints. Withholding it forces a null (opaque) origin, so
+ * SANDBOX: the iframe is `sandbox="allow-scripts allow-forms"` — deliberately
+ * WITHOUT `allow-same-origin`. Its document is a `/sandbox-doc/` URL on the
+ * dashboard's own origin, so granting allow-same-origin would give the app the
+ * dashboard's cookies, storage, and same-origin API endpoints. Withholding it
+ * (and the URL's own `sandbox` CSP header) forces a null (opaque) origin, so
  * the app is fully isolated. The trade-off (also intentional): with a null
  * origin the app cannot use its own cookies/localStorage — acceptable for M1
  * inline apps, which communicate solely over the postMessage AppBridge below.
+ *
+ * NOT SRCDOC: an inline (srcdoc) document would inherit the embedder's CSP and
+ * URL. The first ties the app's inline scripts to the dashboard's own script
+ * policy; the second, in a relayed remote pane, carries the pane's bearer
+ * capability, which the app's own script could read. So the document is stashed
+ * and loaded by URL, whose policy is set where it is served
+ * (`handlers/sandbox_doc.py`). That URL is single-use, so a reload the browser
+ * makes by itself gets a 404: the host pings the frame on each `load`, and a
+ * frame that does not answer is remounted with a fresh URL and a fresh bridge.
  *
  * APPBRIDGE: a minimal host-side implementation of the MCP Apps UI JSON-RPC
  * channel. It answers `ui/initialize`, drives the tool-input / tool-result
@@ -367,8 +388,38 @@ function OverlayChrome({
  * are callable). Every other not-yet-supported request is rejected with a
  * JSON-RPC method-not-found error. Every inbound message is authenticated by
  * `event.source === iframe.contentWindow` before it is acted on.
+ *
+ * MOVES: in a kept host that moves (the chat's side panel across a fold), the
+ * browser reloads the iframe in its new place, and the navigation guard below
+ * would read that second `load` as the app navigating away and retire the
+ * bridge. So the frame remounts on each move (`RemountOnHostMove`): the app
+ * starts over with a fresh bridge, as it does when its surface mounts it anew.
+ * A frame found holding a spent URL remounts the same way, never re-minting
+ * into the same iframe: after the app navigated its frame away, resetting the
+ * guard there would let the replacement document drive the bridge.
  */
 export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload }) {
+  const [remounts, setRemounts] = useState(0)
+  // shortcut: at most FRAME_ALIVE_MAX_RECOVERIES remounts per mount, counted
+  // in total (an answer does not reset it), so a document that never answers
+  // cannot loop; upgrade to a reset on a live answer if apps that reload often
+  // (repeated gateway restarts) show up white after the cap.
+  const recoverable = remounts < FRAME_ALIVE_MAX_RECOVERIES
+  const remount = useCallback(() => setRemounts(n => n + 1), [])
+  return (
+    <RemountOnHostMove>
+      <McpAppBridgeFrame key={remounts} payload={payload} recoverable={recoverable} onSpent={remount} />
+    </RemountOnHostMove>
+  )
+}
+
+function McpAppBridgeFrame({ payload, recoverable, onSpent }: {
+  payload: McpAppRenderPayload
+  /** Whether a frame left holding a spent URL may still be remounted. */
+  recoverable: boolean
+  /** Remount this frame: its document stopped answering the alive ping. */
+  onSpent: () => void
+}) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(DEFAULT_HEIGHT)
@@ -489,7 +540,26 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
     return () => ro.disconnect()
   }, [presentation])
 
-  const srcDoc = useMemo(() => buildMcpAppSrcdoc(payload), [payload])
+  const appDoc = useMemo(() => buildMcpAppSrcdoc(payload), [payload])
+  // The app document is stashed and loaded by URL (see NOT SRCDOC above). Until
+  // that URL lands no frame is mounted, so the first `load` the bridge counts is
+  // still the app's own. The stashed document's CSP header keeps what this
+  // frame grants (the app's connect and base-uri origins, form submission); the
+  // generic header would send `connect-src 'none'` and `base-uri 'none'`, which
+  // the app's own meta policy cannot widen.
+  const stashPolicy = useMemo(() => mcpAppStashPolicy(payload.csp), [payload.csp])
+  const stashed = useSandboxDoc(appDoc, stashPolicy)
+  // A stashed document URL is single-use, so the frame takes it through
+  // useFrameSrc: the first lands on the `src` attribute and a re-mint navigates
+  // in place, leaving no spent URL in history (see the hook).
+  const frameSrc = useFrameSrc(iframeRef, stashed.url)
+  // The browser can reload this frame by itself onto its spent URL: the app
+  // document's bridge guard answers the ping, so no answer remounts the frame.
+  useFrameAliveRecovery(iframeRef, stashed.url, recoverable, onSpent)
+  // The stash refused, or a first stash never settled: say so and offer a fresh
+  // mint, since a spent document URL recovers nothing. A frame already showing
+  // stays in place beside the notice.
+  const loadFailed = stashed.failed || (stashed.stalled && !stashed.url)
   const allow = useMemo(() => buildAllowAttribute(payload.permissions), [payload.permissions])
 
   // Keep the latest structured content available to the (stable) message
@@ -518,16 +588,21 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
   // not be able to accumulate unbounded in-flight HTTP/socket/backend work.
   // Stable label for log lines emitted by the app (the message handler has []
   // deps, so it must read through a ref rather than close over `payload`).
+  // The name a reader and assistive tech get: the sub-agent, when its call made the app.
+  const appTitle = `${payload.sub_agent ? `${payload.sub_agent} › ` : ''}${payload.server} / ${payload.tool}`
   const labelRef = useRef<string>(`${payload.server}/${payload.tool}`)
   labelRef.current = `${payload.server}/${payload.tool}`
   const inFlightRef = useRef<number>(0)
-  // Navigation guard: a sandboxed srcdoc iframe can self-navigate its own
-  // document (CSP default-src/form-action 'none' do not block navigation), and
-  // the contentWindow (WindowProxy) survives the swap — so the `event.source
+  // Navigation guard: a sandboxed iframe can self-navigate its own document
+  // (CSP default-src/form-action 'none' do not block navigation), and the
+  // contentWindow (WindowProxy) survives the swap — so the `event.source
   // === contentWindow` check alone would still pass for a REPLACEMENT document.
-  // We count `load` events: the first is our srcdoc; any further load means the
-  // app navigated away, so we invalidate the bridge and stop relaying (the
+  // We count `load` events: the first is our stashed document; any further load
+  // means the app navigated away (or the frame reloaded onto its spent,
+  // single-use URL), so we invalidate the bridge and stop relaying (the
   // replacement document must never wield the host-held callback_secret).
+  // A reload onto the spent URL is detected by the alive ping, and the frame is
+  // remounted with a fresh URL and bridge; this frame's bridge stays retired.
   const loadCountRef = useRef<number>(0)
   const navigatedRef = useRef<boolean>(false)
   // Pending progressive-reveal step. Held in a ref so unmount (and app
@@ -547,11 +622,11 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
       const iframe = iframeRef.current
       const cw = iframe?.contentWindow
       // Authenticate the sender: only the app document we host may drive the
-      // bridge. (A null-origin srcdoc iframe can't be identified by origin, so
+      // bridge. (A null-origin iframe can't be identified by origin, so
       // we identify it by window reference.)
       if (!cw || e.source !== cw) return
       // Navigation-start signal from our injected bridge-guard bootstrap: it
-      // fires on the ORIGINAL srcdoc's pagehide/beforeunload — i.e. BEFORE a
+      // fires on the ORIGINAL document's pagehide/beforeunload — i.e. BEFORE a
       // navigated-to document's <head> scripts parse and run. Kill the bridge
       // eagerly here so a replacement page cannot post a tools/call in the
       // window between navigation start and the (later) `load` event and have
@@ -566,8 +641,8 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
         navigatedRef.current = true
         return
       }
-      // Bridge is dead once the app navigates its document away from our
-      // srcdoc — a replacement page keeps the same contentWindow but must not
+      // Bridge is dead once the app navigates its document away from ours
+      // — a replacement page keeps the same contentWindow but must not
       // drive tool calls with the host's callback capability. (The iframe
       // `load` handler is the backstop; the nav signal above is the primary,
       // pre-load trigger.)
@@ -578,7 +653,7 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
       const post = (out: object) => {
         // Null-origin target → we must post with '*'. The receiver is the
         // isolated app; no sensitive host data is ever placed in these frames.
-        // '*' is REQUIRED here: the sandboxed srcdoc iframe has a null (opaque)
+        // '*' is REQUIRED here: the sandboxed iframe has a null (opaque)
         // origin, which no non-wildcard targetOrigin can match. Confidentiality
         // holds because we post ONLY to this iframe's own contentWindow and the
         // frames carry no host secrets (see component doc block).
@@ -702,7 +777,7 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
           inFlightRef.current += 1
           void (async () => {
             try {
-              const resp = await fetch('/api/mcp-apps/call', {
+              const resp = await apiTransport.request('/api/mcp-apps/call', {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
@@ -762,7 +837,7 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
           void (async () => {
             try {
               const params = (msg.params ?? {}) as { role?: unknown; content?: unknown }
-              const resp = await fetch('/api/mcp-apps/message', {
+              const resp = await apiTransport.request('/api/mcp-apps/message', {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
@@ -1066,7 +1141,7 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
           ? {
               role: 'dialog',
               'aria-modal': true,
-              'aria-label': `${payload.server} / ${payload.tool}`,
+              'aria-label': appTitle,
               tabIndex: -1,
               // Contain keystrokes while the sheet is open, matching the dialog
               // convention already used elsewhere (see ConnectRepoModal). This is
@@ -1085,6 +1160,12 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
       >
         <div className="flex items-center justify-between px-3 py-1.5 border-b border-border bg-bg-elevated">
           <span className="text-[12px] font-mono text-muted truncate">
+            {payload.sub_agent && (
+              <>
+                <span>{payload.sub_agent}</span>
+                <span className="mx-1 opacity-60">›</span>
+              </>
+            )}
             <span className="text-text">{payload.server}</span>
             <span className="mx-1 opacity-60">/</span>
             {payload.tool}
@@ -1119,18 +1200,28 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
             </IconButton>
           </IconButtonGroup>
         </div>
-        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- onLoad is a document-load lifecycle hook (it is how the bridge learns the app navigated away from our trusted srcdoc), not a user interaction; the keyboard reaches the app THROUGH the frame, not by activating it */}
+        {loadFailed && (
+          <Suspense fallback={null}>
+            <McpAppLoadNotice onRetry={stashed.retry} pending={stashed.pending} />
+          </Suspense>
+        )}
+        {/* While the first URL is in flight, hold the frame's box so the row
+            does not jump when the app arrives. */}
+        {!stashed.url && !loadFailed && <div aria-hidden="true" style={{ height: displayHeight }} />}
+        {stashed.url && (
+        /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- onLoad is a document-load lifecycle hook (it is how the bridge learns the app navigated away from our trusted document), not a user interaction; the keyboard reaches the app THROUGH the frame, not by activating it */
         <iframe
           ref={iframeRef}
           onLoad={() => {
-            // First load = our srcdoc; any subsequent load = the app navigated
-            // its document, so the bridge is no longer talking to trusted HTML.
+            // First load = our stashed document; any subsequent load = the app
+            // navigated its document, so the bridge is no longer talking to
+            // trusted HTML.
             loadCountRef.current += 1
             if (loadCountRef.current > 1) navigatedRef.current = true
           }}
           // NO allow-same-origin — see component doc comment (origin isolation).
           sandbox="allow-scripts allow-forms"
-          srcDoc={srcDoc}
+          src={frameSrc}
           // Explicit tab stop so the app itself is keyboard-reachable. Without
           // it the overlay's focus trap has nothing but the header button in its
           // focusable set — `useDialogFocusTrap`'s FOCUSABLE selector matches
@@ -1142,15 +1233,16 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
           allow={allow || undefined}
           className="w-full border-none bg-card block"
           // `translateZ(0)` promotes the frame onto its own compositing layer.
-          // Without it an engine can lay the srcDoc document out, run its
+          // Without it an engine can lay the app document out, run its
           // scripts and report a correct height while rasterizing nothing —
           // and this frame is a full-screen overlay, so a skipped first paint
           // is a blank viewport with no error state. The 3D form adds no
           // visual offset with no perspective set. Same remedy as
           // ArtifactBody / WidgetFrame / ArtifactThumbs; keep them in step.
           style={{ height: displayHeight, transform: 'translateZ(0)' }}
-          title={`${payload.server} / ${payload.tool}`}
+          title={appTitle}
         />
+        )}
       </div>
     </>
   )

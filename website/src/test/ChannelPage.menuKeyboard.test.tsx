@@ -1,9 +1,12 @@
+import type { ReactNode } from 'react'
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest'
-import { screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import ChannelPage from '../pages/ChannelPage'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
+import { pressMouse } from './mousePress'
 
 vi.mock('../api/client')
 
@@ -48,8 +51,8 @@ describe('ChannelPage — listen-mode menu keyboard contract', () => {
    * row. Returns the menu trigger, grabbed BEFORE opening the menu so it is
    * unambiguous.
    */
-  async function openListenMenu() {
-    renderWithProviders(<ChannelPage />)
+  async function openListenMenu(below?: ReactNode) {
+    renderWithProviders(<>{below}<ChannelPage /></>)
     await waitFor(() => screen.getByRole('button', { name: '1 agent' }))
     await userEvent.click(screen.getByRole('button', { name: '1 agent' }))
     // The trigger renders the current listen-mode badge ("mention" for this
@@ -125,6 +128,28 @@ describe('ChannelPage — listen-mode menu keyboard contract', () => {
     expect(trigger).toHaveFocus()
   })
 
+  it.each([
+    { name: 'flyout', priority: ESCAPE_PRIORITY.flyout },
+    { name: 'list menu', priority: ESCAPE_PRIORITY.menu },
+  ])('closes first on one Escape, then the $name below hears the next (#25202)', async ({ priority }) => {
+    // The menu answers Escape on the Escape stack. Before, it closed from a
+    // document bubble listener that ran after the stack, so a lower layer
+    // (the sidebar flyout, a list menu) took the press and the menu stayed.
+    const log: string[] = []
+    function Below() {
+      useEscapeLayer(true, () => { log.push('below'); return 'take' }, priority)
+      return null
+    }
+    const trigger = await openListenMenu(<Below />)
+    await act(async () => { fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' }) })
+    expect(menuEl()).toBeNull()
+    expect(trigger).toHaveFocus()
+    expect(log).toEqual([])
+
+    await act(async () => { fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' }) })
+    expect(log).toEqual(['below'])
+  })
+
   it('hands focus back to the trigger after picking a row', async () => {
     const trigger = await openListenMenu()
     const rows = rowsOf()
@@ -165,7 +190,7 @@ describe('ChannelPage — listen-mode menu keyboard contract', () => {
     const trigger = await openListenMenu()
     const composer = document.querySelector('textarea') as HTMLTextAreaElement
     expect(composer).toBeTruthy()
-    fireEvent.mouseDown(composer)
+    pressMouse(composer)
     expect(menuEl()).toBeNull()
     expect(trigger).not.toHaveFocus()
   })

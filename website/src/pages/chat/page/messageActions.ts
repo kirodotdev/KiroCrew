@@ -1,11 +1,14 @@
 import type { NavigateFunction } from 'react-router-dom'
-import { useCallback, useState, useRef, useEffect, useMemo, type RefObject, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useState, useRef, useEffect, type RefObject, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import type { UseMessageQuote } from '../../../chat-core/composer/useMessageQuote'
-import { useAppSelector, store, type AppDispatch } from '../../../store'
+import { useAppSelector, useAppStore, type AppDispatch } from '../../../store'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { useWindowWidth } from '../../../hooks/useWindowWidth'
 import { useRailWidth } from '../../../hooks/useRailWidth'
-import { openActivityToTab, truncateAfterIndex, appendMessage, replaceMessages, toggleActivity, setVoiceAudio } from '../../../store/chatSlice'
+import { openActivityToTab, openActivityPanel, truncateAfterIndex, appendMessage, replaceMessages, toggleActivity } from '../../../store/chatSlice'
+import { TOGGLE_SIDE_TERMINAL_EVENT } from '../../../lib/panelToggleShortcuts'
+import { usePanelTerminalsPending } from '../../../hooks/usePanelTabs'
+import type { SideTerminalAsk } from '../SidePanel'
 import { useSelectionQuoteAsk } from '../../../chat-core/composer/selectionActions'
 import { api, type PlanStepInput } from '../../../api/client'
 import { safeSetItem } from '../../../utils/safeStorage'
@@ -17,7 +20,10 @@ import { useStreamIdle } from '../ChatFooter'
 import { clampSidebarWidth } from '../sidebarWidth'
 import { revealComposer } from '../composerFocus'
 import { rewindWithRollback } from '../../../lib/rewindCall'
+import type { RefusedPressAction } from './turnActions'
 import { i18nT } from '../../../i18n/t'
+import { speakReply } from '../speakReply'
+import { restoreToComposer } from '../../../utils/composerRestore'
 
 interface PageSelectionActionsOptions {
   dispatch: AppDispatch
@@ -67,14 +73,17 @@ interface MessageActionsOptions {
   connected: boolean
   activeSlot: string | null
   messages: ChatMessage[]
+  /** The page's latest-value ref of `messages`, read by edit-and-resend so it keeps one identity across frames. */
+  messagesRef: MutableRefObject<ChatMessage[]>
   slotRunning: boolean
   activityOpen: boolean
   activeSlotRef: MutableRefObject<string | null>
   activeSlotRemoteBound: boolean
   showActionError: (message: string, title?: string) => void
+  showRefusedPress: (action: RefusedPressAction, e: unknown) => void
   handleFileOpen: ReturnType<typeof useChatPageResourcesController>['handleFileOpen']
   handleFolderOpen: (dirPath: string) => void
-  search: ReturnType<typeof useChatPageResourcesController>['search']
+  handleArtifactOpen: (slug: string) => void
   tabsCtl: ReturnType<typeof useChatPageResourcesController>['tabsCtl']
   sessionTitles: Map<string, string>
   selectSessionTab: (key: string) => void
@@ -83,36 +92,59 @@ interface MessageActionsOptions {
   setSidebarPinned: Dispatch<SetStateAction<boolean>>
   sidebarAutoHidden: MutableRefObject<boolean | null>
   sidebarWidth: number
+  /** The `/embed/chat` frame or the pop-out session window: its own document with no session sidebar (not a companion chat). */
+  embedChatFrame: boolean
   setRegenerating: Dispatch<SetStateAction<boolean>>
+  /** Speaks the resent message, as the page's other send paths do (`useTranscriptAnnouncement`). */
+  announceSent?: (markdown: string) => void
 }
 
 /**
  * Per-message actions and the transcript facts the rows read: edit-and-resend and
- * the Cmd/Ctrl+Up edit request, the search highlight context, user-row content
+ * the Cmd/Ctrl+Up edit request, user-row content
  * rendering, the stream tick and transcript heat, the side panel toggle and the
  * activity-tab bridge, read aloud, and apply plan.
  *
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
 export function useMessageActions({
-  dispatch, navigate, filteredSlotsRef, connected, activeSlot, messages, slotRunning, activityOpen, activeSlotRef, activeSlotRemoteBound, showActionError, handleFileOpen, handleFolderOpen, search,
-  tabsCtl, sessionTitles, selectSessionTab, linkPreviewsOn, planTaskId, setSidebarPinned, sidebarAutoHidden, sidebarWidth, setRegenerating,
+  dispatch, navigate, filteredSlotsRef, connected, activeSlot, messages, messagesRef, slotRunning, activityOpen, activeSlotRef, activeSlotRemoteBound, showActionError, showRefusedPress, handleFileOpen, handleFolderOpen, handleArtifactOpen,
+  tabsCtl, sessionTitles, selectSessionTab, linkPreviewsOn, planTaskId, setSidebarPinned, sidebarAutoHidden, sidebarWidth, embedChatFrame, setRegenerating, announceSent,
 }: MessageActionsOptions) {
-  const handleEditResend = useCallback((index: number, ts: string, newContent: string) => {
-    if (!activeSlot || slotRunning || activeSlotRemoteBound) return
-    const snapshot = [...messages]
+  const store = useAppStore()
+  // Reads `messagesRef`, not `messages`: the array is new on every streamed
+  // frame, and this callback feeds the transcript renderers memo, so a
+  // `messages` dep re-rendered every mounted row on every frame.
+  // `false` when nothing is sent: an editor opened before a turn started stays
+  // open with Send enabled, and UserMessage keeps it (and its draft) only on false.
+  const handleEditResend = useCallback((index: number, ts: string, newContent: string): boolean | void => {
+    if (!activeSlot || slotRunning || activeSlotRemoteBound) return false
+    const snapshot = [...messagesRef.current]
     dispatch(truncateAfterIndex(index))
     dispatch(appendMessage({ role: 'user', content: newContent, cls: '', ts: new Date().toISOString() }))
+    announceSent?.(newContent)
     setRegenerating(true)
     // Use /rewind (fork-and-swap) — discards the orphan kiro-cli session so
     // truncated forward turns can't resurface on resume. Mirrors kiro-cli's
     // native /rewind slash command, but swaps the session under the same
     // slot identity so the UI stays in place (no new tab, no title change).
-    rewindWithRollback(activeSlot, ts, newContent, () => {
-      dispatch(replaceMessages(snapshot))
+    const slot = activeSlot
+    rewindWithRollback(slot, ts, newContent, (e) => {
+      // The store, not the page's render-time ref: the chat can change while the page is unmounted.
+      const showing = store.getState().chat.activeSlot === slot
+      // The editor is already closed, so the edit goes back to this chat's composer,
+      // its stored draft, or (when the browser will not store it) is held until a
+      // composer shows this chat.
+      restoreToComposer(slot, newContent)
+      // A refusal landing after a slot switch finds another session on screen:
+      // its rows, its notice and its pending press are not this edit's to touch.
+      if (!showing) return
       setRegenerating(false)
+      dispatch(replaceMessages(snapshot))
+      // Name the server's reason, or the restored edit reads as a lost click.
+      showRefusedPress('edit_resend', e)
     })
-  }, [activeSlot, slotRunning, activeSlotRemoteBound, messages, dispatch, setRegenerating])
+  }, [activeSlot, slotRunning, activeSlotRemoteBound, messagesRef, store, dispatch, setRegenerating, showRefusedPress, announceSent])
 
   // ⌘↑ / Ctrl+Up: open the LAST user message in the existing
   // Edit & resend editor. The chord itself is claimed by the composer
@@ -146,13 +178,6 @@ export function useMessageActions({
   // unrelated remount treat it as fresh.
   useEffect(() => { setEditLast(null) }, [activeSlot])
 
-  const searchCtxValue = useMemo(() => ({
-    term: search.term,
-    caseSensitive: search.caseSensitive,
-    currentMessageIdx: search.currentMessageIdx,
-    currentOccurrenceIdx: search.currentOccurrenceIdx,
-  }), [search.term, search.caseSensitive, search.currentMessageIdx, search.currentOccurrenceIdx])
-
   const renderUserContentCb = useCallback(
     // The session triple matches what the assistant / note rows hand
     // MarkdownRenderer (see the AssistantMessage and inject branches below),
@@ -162,6 +187,7 @@ export function useMessageActions({
       meta: mt,
       onFileOpen: handleFileOpen,
       onFolderOpen: handleFolderOpen,
+      onArtifactOpen: handleArtifactOpen,
       linkPreviews: linkPreviewsOn,
       onSessionOpen: selectSessionTab,
       sessions: connected ? sessionTitles : undefined,
@@ -170,7 +196,7 @@ export function useMessageActions({
       // resolves here, because slot numbers are reused.
       messageTs: ts,
     }),
-    [handleFileOpen, handleFolderOpen, linkPreviewsOn, selectSessionTab, connected, sessionTitles, activeSlot]
+    [handleFileOpen, handleFolderOpen, handleArtifactOpen, linkPreviewsOn, selectSessionTab, connected, sessionTitles, activeSlot]
   )
 
   useEffect(() => {
@@ -234,7 +260,10 @@ export function useMessageActions({
   // sidebarWidth is the width ChatSidebar reports its root paints at, already
   // held to this view and this window (see sidebarPaintWidth); the stored
   // preference stays with the sidebar for a wider window or for board view.
-  const effectiveSidebarWidth = clampSidebarWidth({ stored: sidebarWidth, winW, railW: railWidth })
+  // The embed chat frame and the pop-out session window mount no sidebar, so the
+  // shared stored width takes no room from their row. A companion chat keeps it:
+  // in the main window that chrome is really beside it.
+  const effectiveSidebarWidth = embedChatFrame ? 0 : clampSidebarWidth({ stored: sidebarWidth, winW, railW: railWidth })
   const toggleAct = useCallback(() => {
     // Opening with no tabs shows the empty-state launcher grid (no seeded
     // default view) -- the user picks what to open.
@@ -248,6 +277,29 @@ export function useMessageActions({
     window.addEventListener('toggle-activity-panel', h)
     return () => window.removeEventListener('toggle-activity-panel', h)
   }, [toggleAct])
+  // A closed panel reveals an existing, restored terminal. With none, it cannot
+  // start one (the chat's placement is unread here), so it asks the chat page's
+  // SidePanel to answer this press for this chat at its first ready moment;
+  // each press is a new ask, answered once.
+  // Closing the panel drops the ask. A ready, visible SidePanel handles focusing
+  // or creating a terminal itself.
+  const terminalsPending = usePanelTerminalsPending()
+  const [sideTerminalAsk, setSideTerminalAsk] = useState<SideTerminalAsk | null>(null)
+  const dropSideTerminalAsk = useCallback(() => setSideTerminalAsk(null), [])
+  useEffect(() => { if (!activityOpen) setSideTerminalAsk(null) }, [activityOpen])
+  useEffect(() => {
+    if (activityOpen) return
+    const h = () => {
+      if (!terminalsPending) {
+        const last = tabsCtl.tabs.filter(t => t.kind === 'terminal').at(-1)
+        if (last) tabsCtl.setActive(last.id)
+        else if (activeSlot) setSideTerminalAsk({ slot: activeSlot })
+      }
+      dispatch(openActivityPanel())
+    }
+    window.addEventListener(TOGGLE_SIDE_TERMINAL_EVENT, h)
+    return () => window.removeEventListener(TOGGLE_SIDE_TERMINAL_EVENT, h)
+  }, [activityOpen, terminalsPending, tabsCtl, activeSlot, dispatch])
   // Bridge explicit view requests (e.g. the /side slash command dispatches
   // openActivityToTab('side')) into the tab model.
   const activityTab = useAppSelector(s => s.chat.activityTab)
@@ -273,16 +325,7 @@ export function useMessageActions({
   // renderer. Both read live state from a ref / the store rather than closing over
   // it, so neither needs a dependency that churns while a turn streams.
   const handleSpeak = useCallback((content: string) => {
-    if (store.getState().chat.voicePlaying) {
-      window.dispatchEvent(new Event('voice-stop'))
-      dispatch(setVoiceAudio(null))
-      return
-    }
-    dispatch(setVoiceAudio(null))
-    // A synthesis still loading its model has no playing audio yet, but owns
-    // the same output channel. Replace it before starting a manual request.
-    window.dispatchEvent(new Event('voice-stop'))
-    api.voiceSynthesize(activeSlotRef.current || '', content).catch(() => {})
+    speakReply(dispatch, activeSlotRef.current || '', content)
   }, [dispatch, activeSlotRef])
 
   const handleApplyPlan = useCallback(async (steps: PlanStepInput[]) => {
@@ -294,7 +337,7 @@ export function useMessageActions({
     return false
   }, [planTaskId, navigate, showActionError])
   return {
-    handleEditResend, editLast, setEditLast, editSeqRef, farmPassRef, handleEditConsumed, searchCtxValue, renderUserContentCb, lastRole, streamTick, transcriptHot, railWidth, winW,
-    effectiveSidebarWidth, toggleAct, handleSpeak, handleApplyPlan,
+    handleEditResend, editLast, setEditLast, editSeqRef, farmPassRef, handleEditConsumed, renderUserContentCb, lastRole, streamTick, transcriptHot, railWidth, winW,
+    effectiveSidebarWidth, toggleAct, handleSpeak, handleApplyPlan, sideTerminalAsk, dropSideTerminalAsk,
   }
 }

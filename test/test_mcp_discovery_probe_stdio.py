@@ -1,9 +1,9 @@
 """MCP discovery: the stdio probe's protocol handling and process teardown.
 
 The stdio reader skips blank lines, notifications and non-object JSON, and gives up after a
-capped run of non-JSON banner lines; a malformed response or a timeout becomes an error
-rather than a crash, and a child that exits early leaves a bounded, redacted stderr tail
-on its error; and the teardown closes stdin, kills on timeout and reaps the probe's
+capped run of non-JSON banner lines; it reads a line up to the gateway's read ceiling; a
+malformed response or a timeout becomes an error rather than a crash, and a child that exits early says it stopped, with its exit
+code, and leaves a bounded, redacted stderr tail on its error, after a tail of the non-JSON stdout lines the reader skipped; and the teardown closes stdin, kills on timeout and reaps the probe's
 process group, on Windows off the event loop and without a traceback for an already-exited
 process.
 """
@@ -11,22 +11,35 @@ process.
 from __future__ import annotations
 
 import asyncio
+import base64
+import contextlib
 import json
 import logging
 import os
+import shlex
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fake_child_helpers import read_child_records, reap_recorded_children, write_recording_child
 from mcp_discovery_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _clear_cache,
     _passthrough_sandbox,
+    _stub_remote_probe_ssrf_vet,
 )
+from redaction_structured_cases import github_classic
 from stray_line_helpers import too_deep_line
 
 from conftest import host_abs
 from kiro_crew import platform_compat
 from kiro_crew.mcp_discovery import McpServerInfo, _read_stdio_jsonrpc_response, probe_server
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+
+# The stopped-server, start-up-wait and stderr cases each start a real interpreter
+# child whose exit or reply IS the case under test, so one shared module-scoped child
+# cannot serve them; the group lands every such child on one worker so their cold
+# starts never run side by side (D8).
+pytestmark = pytest.mark.xdist_group(name="mcp_probe_stdio_children")
 
 
 class TestProbeServerProcessCleanup:
@@ -49,9 +62,28 @@ class TestProbeServerProcessCleanup:
         return proc
 
     @pytest.mark.asyncio
-    async def test_graceful_stdin_close(self) -> None:
-        """Closing stdin causes process to exit within timeout."""
-        proc = self._make_mock_proc()
+    @pytest.mark.parametrize(
+        "wait_side_effect,stdin_open,expect_kill",
+        [
+            pytest.param(None, True, False, id="graceful-stdin-close"),
+            pytest.param([asyncio.TimeoutError(), 0], True, True, id="fallback-kill-on-timeout"),
+            # Both the graceful wait and the forceful one fail: the error is swallowed.
+            pytest.param(
+                [asyncio.TimeoutError(), OSError("kill failed")],
+                True,
+                True,
+                id="fallback-kill-also-fails",
+            ),
+            pytest.param(None, False, False, id="stdin-none-skips-close"),
+        ],
+    )
+    async def test_teardown_escalates_only_past_the_graceful_wait(
+        self, wait_side_effect, stdin_open, expect_kill
+    ) -> None:
+        proc = self._make_mock_proc(wait_side_effect=wait_side_effect)
+        stdin = proc.stdin
+        if not stdin_open:
+            proc.stdin = None
         server = McpServerInfo(name="test", command="echo")
 
         with (
@@ -59,66 +91,14 @@ class TestProbeServerProcessCleanup:
             patch("kiro_crew.mcp_discovery.shutil.which", return_value="/usr/bin/echo"),
         ):
             proc.stdout = AsyncMock()
-            proc.stdout.readline = AsyncMock(return_value=b"")
-            await probe_server(server)
+            # A child that never answers: the one left running for the teardown.
+            proc.stdout.readline = AsyncMock(side_effect=asyncio.TimeoutError)
+            result = await probe_server(server)
 
-        proc.stdin.close.assert_called_once()
-        proc.kill.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_fallback_kill_on_timeout(self) -> None:
-        """When graceful shutdown times out, falls back to proc.kill()."""
-        proc = self._make_mock_proc(wait_side_effect=[asyncio.TimeoutError(), 0])
-        server = McpServerInfo(name="test", command="echo")
-
-        with (
-            patch("kiro_crew.mcp_discovery.asyncio.create_subprocess_exec", return_value=proc),
-            patch("kiro_crew.mcp_discovery.shutil.which", return_value="/usr/bin/echo"),
-        ):
-            proc.stdout = AsyncMock()
-            proc.stdout.readline = AsyncMock(return_value=b"")
-            await probe_server(server)
-
-        proc.stdin.close.assert_called_once()
-        proc.kill.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_fallback_kill_also_fails(self) -> None:
-        """When both graceful and forceful shutdown fail, exception is swallowed."""
-        proc = self._make_mock_proc(
-            wait_side_effect=[asyncio.TimeoutError(), OSError("kill failed")]
-        )
-        server = McpServerInfo(name="test", command="echo")
-
-        with (
-            patch("kiro_crew.mcp_discovery.asyncio.create_subprocess_exec", return_value=proc),
-            patch("kiro_crew.mcp_discovery.shutil.which", return_value="/usr/bin/echo"),
-        ):
-            proc.stdout = AsyncMock()
-            proc.stdout.readline = AsyncMock(return_value=b"")
-            await probe_server(server)
-
-        # Should not raise — the exception is caught and swallowed
-        proc.stdin.close.assert_called_once()
-        proc.kill.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_stdin_none_skips_close(self) -> None:
-        """When proc.stdin is None, close is skipped without error."""
-        proc = self._make_mock_proc()
-        proc.stdin = None
-        server = McpServerInfo(name="test", command="echo")
-
-        with (
-            patch("kiro_crew.mcp_discovery.asyncio.create_subprocess_exec", return_value=proc),
-            patch("kiro_crew.mcp_discovery.shutil.which", return_value="/usr/bin/echo"),
-        ):
-            proc.stdout = AsyncMock()
-            proc.stdout.readline = AsyncMock(return_value=b"")
-            await probe_server(server)
-
-        # Should not raise — stdin None is handled gracefully
-        proc.kill.assert_not_called()
+        # The teardown hands back the probe's own error verdict, never its own exception.
+        assert (result.name, result.status) == ("test", "error")
+        assert stdin.close.call_count == (1 if stdin_open else 0)
+        assert proc.kill.call_count == (1 if expect_kill else 0)
 
     @pytest.mark.asyncio
     async def test_probe_spawns_with_the_expanded_path(self, monkeypatch) -> None:
@@ -258,6 +238,66 @@ class TestProbeServerTimeout:
         assert result.error == "timeout"
 
 
+class TestLocalProbeWaitsForStartUp:
+    """A stdio probe starts the server, so each reply gets a longer wait than the
+    probe timeout: a server that starts slower than the timeout but works in chats
+    must not read as timed out."""
+
+    @pytest.mark.parametrize(
+        ("probe_timeout", "local_wait"),
+        [(5, 20), (15, 60), (30, 120), (120, 120)],
+    )
+    def test_four_times_the_probe_timeout_up_to_its_ceiling(
+        self, monkeypatch, probe_timeout, local_wait
+    ) -> None:
+        from kiro_crew.mcp_discovery import _get_local_probe_timeout
+
+        monkeypatch.setattr("kiro_crew.mcp_discovery._get_probe_timeout", lambda: probe_timeout)
+
+        assert _get_local_probe_timeout() == local_wait
+
+    @pytest.mark.asyncio
+    async def test_every_reply_of_a_stdio_probe_gets_the_local_wait(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """Every read, not just the first: the start-up cost can land on any of them
+        (Kiro Crew's own servers answer ``initialize`` and ``tools/list`` before
+        their handlers load)."""
+        from kiro_crew import mcp_discovery
+
+        stub = tmp_path / "ok-server.py"
+        stub.write_text(
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    request = json.loads(line)\n"
+            "    if request.get('method') == 'initialize':\n"
+            "        result = {}\n"
+            "    elif request.get('method') == 'tools/list':\n"
+            "        result = {'tools': [{'name': 'ping'}]}\n"
+            "    else:\n"
+            "        continue\n"
+            "    reply = {'jsonrpc': '2.0', 'id': request['id'], 'result': result}\n"
+            "    print(json.dumps(reply), flush=True)\n",
+            encoding="utf-8",
+        )
+        waits: list[float] = []
+        real_read = mcp_discovery._read_stdio_jsonrpc_response
+
+        async def _recording_read(stream, timeout, *args, **kwargs):
+            waits.append(timeout)
+            return await real_read(stream, timeout, *args, **kwargs)
+
+        monkeypatch.setattr("kiro_crew.mcp_discovery._get_probe_timeout", lambda: 15)
+        monkeypatch.setattr("kiro_crew.mcp_discovery._read_stdio_jsonrpc_response", _recording_read)
+
+        result = await probe_server(
+            McpServerInfo(name="slowstart", command=sys.executable, args=[str(stub)])
+        )
+
+        assert (result.status, result.tools) == ("ok", ["ping"]), result.error
+        assert waits == [60, 60]
+
+
 class TestProbeServerStderrCapture:
     """`probe_server` drains child stderr on failure and appends a
     redacted tail to `server.error` so callers (doctor, dashboard) can
@@ -270,13 +310,15 @@ class TestProbeServerStderrCapture:
         tail is appended to `server.error`."""
         from kiro_crew.mcp_discovery import probe_server
 
-        stub = tmp_path / "broken-server.sh"
+        stub = tmp_path / "broken-server.py"
         stub.write_text(
-            "#!/bin/sh\n" "echo 'ModuleNotFoundError: No module named foo' >&2\n" "exit 1\n"
+            "import sys\n"
+            "print('ModuleNotFoundError: No module named foo', file=sys.stderr)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
         )
-        stub.chmod(0o755)
 
-        server = McpServerInfo(name="broken", command=str(stub))
+        server = McpServerInfo(name="broken", command=sys.executable, args=[str(stub)])
         with patch("kiro_crew.config.loader.KiroCrewConfig") as mock_cls:
             mock_cfg = MagicMock()
             mock_cfg.dashboard.mcp_probe_timeout_secs = 2
@@ -294,22 +336,24 @@ class TestProbeServerStderrCapture:
         `server.error`."""
         from kiro_crew.mcp_discovery import probe_server
 
-        stub = tmp_path / "noisy-ok-server.sh"
+        stub = tmp_path / "noisy-ok-server.py"
         stub.write_text(
-            "#!/bin/sh\n"
-            "echo 'WARNING: deprecated flag' >&2\n"
-            "while IFS= read -r line; do\n"
-            '  case "$line" in\n'
-            '    *\\"initialize\\"*) '
-            'printf \'{"jsonrpc":"2.0","id":1,"result":{}}\\n\' ;;\n'
-            '    *\\"tools/list\\"*) '
-            'printf \'{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}\\n\' ;;\n'
-            "  esac\n"
-            "done\n"
+            "import json, sys\n"
+            "print('WARNING: deprecated flag', file=sys.stderr, flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    request = json.loads(line)\n"
+            "    if request.get('method') == 'initialize':\n"
+            "        result = {}\n"
+            "    elif request.get('method') == 'tools/list':\n"
+            "        result = {'tools': []}\n"
+            "    else:\n"
+            "        continue\n"
+            "    reply = {'jsonrpc': '2.0', 'id': request['id'], 'result': result}\n"
+            "    print(json.dumps(reply), flush=True)\n",
+            encoding="utf-8",
         )
-        stub.chmod(0o755)
 
-        server = McpServerInfo(name="noisy-ok", command=str(stub))
+        server = McpServerInfo(name="noisy-ok", command=sys.executable, args=[str(stub)])
         with patch("kiro_crew.config.loader.KiroCrewConfig") as mock_cls:
             mock_cfg = MagicMock()
             mock_cfg.dashboard.mcp_probe_timeout_secs = 3
@@ -327,17 +371,17 @@ class TestProbeServerStderrCapture:
         dashboard responses."""
         from kiro_crew.mcp_discovery import probe_server
 
-        stub = tmp_path / "verbose-broken.sh"
+        stub = tmp_path / "verbose-broken.py"
         stub.write_text(
-            "#!/bin/sh\n"
-            "for i in $(seq 1 200); do\n"
-            "  echo 'this is a long diagnostic line that repeats many times' >&2\n"
-            "done\n"
-            "exit 1\n"
+            "import sys\n"
+            "line = 'this is a long diagnostic line that repeats many times'\n"
+            "for _ in range(200):\n"
+            "    print(line, file=sys.stderr)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
         )
-        stub.chmod(0o755)
 
-        server = McpServerInfo(name="verbose", command=str(stub))
+        server = McpServerInfo(name="verbose", command=sys.executable, args=[str(stub)])
         with patch("kiro_crew.config.loader.KiroCrewConfig") as mock_cls:
             mock_cfg = MagicMock()
             mock_cfg.dashboard.mcp_probe_timeout_secs = 2
@@ -346,6 +390,8 @@ class TestProbeServerStderrCapture:
             result = await probe_server(server)
 
         assert result.status == "error"
+        # The bound is measured on a captured tail, not on an error that has none.
+        assert "stderr:" in (result.error or "")
         # 500-char stderr tail + 200-char error head + headers = well under 1KB.
         assert len(result.error or "") < 1024
 
@@ -355,17 +401,17 @@ class TestProbeServerStderrCapture:
         must be scrubbed before they land in `server.error`."""
         from kiro_crew.mcp_discovery import probe_server
 
-        stub = tmp_path / "leaky-server.sh"
+        stub = tmp_path / "leaky-server.py"
         stub.write_text(
-            "#!/bin/sh\n"
-            "echo 'config error: AWS_SECRET_"
-            "ACCESS_KEY=AKIAIOSFODNN7"
-            "EXAMPLEXXX' >&2\n"
-            "exit 1\n"
+            "import sys\n"
+            "print('config error: AWS_SECRET_"
+            "ACCESS_KEY=Qh4Tm2Vx9KpRc/Z8Nw3Hd"
+            "/Jf1Lb5Gs0Ye9Ua2WkE', file=sys.stderr)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
         )
-        stub.chmod(0o755)
 
-        server = McpServerInfo(name="leaky", command=str(stub))
+        server = McpServerInfo(name="leaky", command=sys.executable, args=[str(stub)])
         with patch("kiro_crew.config.loader.KiroCrewConfig") as mock_cls:
             mock_cfg = MagicMock()
             mock_cfg.dashboard.mcp_probe_timeout_secs = 2
@@ -374,8 +420,10 @@ class TestProbeServerStderrCapture:
             result = await probe_server(server)
 
         assert result.status == "error"
+        # The redaction is checked on a captured tail, not on an error that has none.
+        assert "stderr:" in (result.error or "")
         # The literal secret must not appear verbatim in the error field.
-        assert "AKIAIOSFODNN7" "EXAMPLEXXX" not in (result.error or "")
+        assert "Qh4Tm2Vx9KpRc/Z8Nw3Hd" "/Jf1Lb5Gs0Ye9Ua2WkE" not in (result.error or "")
 
     @pytest.mark.asyncio
     async def test_long_probe_error_keeps_remedy_sentence(self, monkeypatch) -> None:
@@ -390,8 +438,7 @@ class TestProbeServerStderrCapture:
         # A credential early in the message must be REDACTED (not merely
         # truncated away): raising the cap must not widen a disclosure hole.
         long_msg = (
-            "Sandbox backend unavailable, token=AKIAIOSFODNN7"
-            "EXAMPLEXXX. "
+            f"Sandbox backend unavailable, token={github_classic(seed=1)}. "
             "Probe detail: not Linux. "
             + ("x" * 300)
             + " set agent.sandbox_allow_unsandboxed_exec=true in ~/.kiro/crew/config.json"
@@ -415,7 +462,150 @@ class TestProbeServerStderrCapture:
         assert "sandbox_allow_unsandboxed_exec=true" in (result.error or "")
         assert len(result.error or "") <= _PROBE_ERROR_MAX_CHARS
         # The credential is redacted before it reaches server.error.
-        assert "AKIAIOSFODNN7" "EXAMPLEXXX" not in (result.error or "")
+        assert github_classic(seed=1) not in (result.error or "")
+
+
+class TestProbeServerStoppedServer:
+    """A server that exits before it answers says it stopped, with its exit code.
+
+    A crash and a hang both leave the probe without an answer, and the exit code is
+    how a person tells them apart. A server still running keeps "no response".
+    """
+
+    async def _probe_script(self, tmp_path, name: str, body: str) -> McpServerInfo:
+        stub = tmp_path / f"{name}.py"
+        stub.write_text(body, encoding="utf-8")
+        server = McpServerInfo(name=name, command=sys.executable, args=[str(stub)])
+        with patch("kiro_crew.config.loader.KiroCrewConfig") as mock_cls:
+            mock_cfg = MagicMock()
+            mock_cfg.dashboard.mcp_probe_timeout_secs = 10
+            mock_cls.load.return_value = mock_cfg
+            return await probe_server(server)
+
+    @pytest.mark.asyncio
+    async def test_a_server_that_exits_at_once_names_its_exit_code(self, tmp_path) -> None:
+        result = await self._probe_script(tmp_path, "quits", "import sys\nsys.exit(7)\n")
+
+        assert result.status == "error"
+        assert result.error == "the server stopped before it answered (exit code 7)"
+
+    @pytest.mark.asyncio
+    async def test_the_stderr_tail_follows_the_exit_code(self, tmp_path) -> None:
+        body = "import sys\nsys.stderr.write('boom\\n')\nsys.exit(1)\n"
+        result = await self._probe_script(tmp_path, "boom", body)
+
+        assert result.status == "error"
+        assert result.error == "the server stopped before it answered (exit code 1)\nstderr: boom"
+
+    @pytest.mark.asyncio
+    async def test_a_server_that_stops_after_initialize_names_tools_list(self, tmp_path) -> None:
+        # It reads the notification and the tools/list request before it exits, so
+        # every write the probe makes lands and the read is what finds it gone.
+        body = (
+            "import json, sys\n"
+            "request = json.loads(sys.stdin.readline())\n"
+            "print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': {}}), flush=True)\n"
+            "sys.stdin.readline()\n"
+            "sys.stdin.readline()\n"
+            "sys.exit(3)\n"
+        )
+        result = await self._probe_script(tmp_path, "half", body)
+
+        assert result.status == "error"
+        assert result.error == "tools/list: the server stopped before it answered (exit code 3)"
+
+    @pytest.mark.asyncio
+    async def test_a_server_still_running_keeps_no_response(self, tmp_path) -> None:
+        """A banner flood from a live server is not a stop."""
+        from kiro_crew.mcp_discovery import _MAX_BANNER_LINES
+
+        # It reads stdin to its end, so it runs until the probe's teardown closes it.
+        body = (
+            "import sys\n"
+            f"for n in range({_MAX_BANNER_LINES + 1}):\n"
+            "    print('banner', n, flush=True)\n"
+            "sys.stdin.read()\n"
+        )
+        result = await self._probe_script(tmp_path, "flood", body)
+
+        assert result.status == "error"
+        assert result.error.partition("\n")[0] == "no response"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            pytest.param(ConnectionResetError("Connection lost"), id="connection-lost"),
+            pytest.param(BrokenPipeError(32, "Broken pipe"), id="broken-pipe"),
+        ],
+    )
+    async def test_a_server_gone_before_the_first_write_names_its_exit_code(self, exc) -> None:
+        """A server that exits before the probe writes to it fails the write, not a read."""
+        proc = AsyncMock()
+        proc.returncode = 7
+        proc.stdin = MagicMock()
+        proc.stdin.write = MagicMock()
+        proc.stdin.drain = AsyncMock(side_effect=exc)
+        proc.stdin.close = MagicMock()
+        proc.wait = AsyncMock(return_value=7)
+        proc.stdout = AsyncMock()
+        proc.stderr = MagicMock()
+        proc.stderr.read = AsyncMock(return_value=b"")
+        server = McpServerInfo(name="gone", command="gone")
+        with (
+            patch("kiro_crew.mcp_discovery.asyncio.create_subprocess_exec", return_value=proc),
+            patch("kiro_crew.mcp_discovery.shutil.which", return_value="/usr/bin/gone"),
+        ):
+            result = await probe_server(server)
+
+        assert result.status == "error"
+        assert result.error == "the server stopped before it answered (exit code 7)"
+
+
+class TestProbeStdioReadLimit:
+    """The probe reads a stdio line up to the gateway's read ceiling."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "env_limit,status,tools",
+        [
+            pytest.param(None, "ok", ["big"], id="default-ceiling"),
+            pytest.param("1048576", "error", [], id="env-ceiling"),
+        ],
+    )
+    async def test_tools_list_line_follows_the_read_ceiling(
+        self, tmp_path, monkeypatch, env_limit, status, tools
+    ) -> None:
+        if env_limit is None:
+            monkeypatch.delenv("KIROCREW_MCP_READ_LIMIT", raising=False)
+        else:
+            monkeypatch.setenv("KIROCREW_MCP_READ_LIMIT", env_limit)
+        stub = tmp_path / "large-tools-server.py"
+        stub.write_text(
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    request = json.loads(line)\n"
+            "    if request.get('method') == 'initialize':\n"
+            "        result = {}\n"
+            "    elif request.get('method') == 'tools/list':\n"
+            "        result = {'tools': [{'name': 'big', 'description': 'x' * (2 << 20)}]}\n"
+            "    else:\n"
+            "        continue\n"
+            "    reply = {'jsonrpc': '2.0', 'id': request['id'], 'result': result}\n"
+            "    print(json.dumps(reply), flush=True)\n",
+            encoding="utf-8",
+        )
+
+        server = McpServerInfo(name="large-tools", command=sys.executable, args=[str(stub)])
+        with patch("kiro_crew.config.loader.KiroCrewConfig") as mock_cls:
+            mock_cfg = MagicMock()
+            mock_cfg.dashboard.mcp_probe_timeout_secs = 10
+            mock_cls.load.return_value = mock_cfg
+
+            result = await probe_server(server)
+
+        assert result.status == status, result.error
+        assert result.tools == tools
 
 
 class TestProbeStdioMalformedResponse:
@@ -505,6 +695,81 @@ class TestProbeStdioMalformedResponse:
         assert "malformed" in result.error
 
 
+class TestProbeStdioProtocolVersion:
+    """The stdio probe offers our newest revision and steps down once on -32602."""
+
+    def setup_method(self) -> None:
+        _clear_cache()
+
+    def _run(self, monkeypatch, lines: list[bytes]) -> tuple[McpServerInfo, list[dict]]:
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.stdin = MagicMock()
+        proc.stdin.drain = AsyncMock()
+        proc.stdout = MagicMock()
+        proc.stdout.readline = AsyncMock(side_effect=[*lines, b""])
+        proc.wait = AsyncMock(return_value=0)
+        monkeypatch.setattr("shutil.which", lambda cmd, path=None: "/usr/bin/srv")
+        with patch(
+            "kiro_crew.mcp_discovery.asyncio.create_subprocess_exec",
+            AsyncMock(return_value=proc),
+        ):
+            result = asyncio.run(probe_server(McpServerInfo(name="srv", command="srv")))
+        sent = [json.loads(c.args[0]) for c in proc.stdin.write.call_args_list]
+        return result, [m for m in sent if m.get("method") == "initialize"]
+
+    def test_offers_the_newest_version_and_steps_down_once(self, monkeypatch) -> None:
+        refusal = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {
+                "code": -32602,
+                "message": "Unsupported",
+                "data": {"supported": ["2024-11-05"]},
+            },
+        }
+        ok = {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05"}}
+        tools = {"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "search"}]}}
+        lines = [json.dumps(m).encode() + b"\n" for m in (refusal, ok, tools)]
+
+        result, inits = self._run(monkeypatch, lines)
+
+        assert result.status == "ok"
+        assert result.protocol_version == "2024-11-05"
+        assert [m["params"]["protocolVersion"] for m in inits] == ["2025-06-18", "2024-11-05"]
+
+    def test_an_unknown_error_is_not_retried(self, monkeypatch) -> None:
+        boom = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "boom"}}
+
+        result, inits = self._run(monkeypatch, [json.dumps(boom).encode() + b"\n"])
+
+        assert (result.status, result.error) == ("error", "boom")
+        assert [m["params"]["protocolVersion"] for m in inits] == ["2025-06-18"]
+
+    def test_an_answered_error_is_marked_refused(self, monkeypatch) -> None:
+        """The server started and answered, so the quarantine must not count it."""
+        signed_out = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {"code": -32001, "message": "proxy HTTP 307 Temporary Redirect"},
+        }
+
+        result, _ = self._run(monkeypatch, [json.dumps(signed_out).encode() + b"\n"])
+
+        assert result.status == "error"
+        assert result.probe_mode == "refused"
+
+    def test_a_tools_list_error_is_marked_refused(self, monkeypatch) -> None:
+        ok = {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}
+        denied = {"jsonrpc": "2.0", "id": 2, "error": {"code": -32001, "message": "sign in"}}
+        lines = [json.dumps(m).encode() + b"\n" for m in (ok, denied)]
+
+        result, _ = self._run(monkeypatch, lines)
+
+        assert (result.status, result.error) == ("error", "tools/list: sign in")
+        assert result.probe_mode == "refused"
+
+
 def _make_stream(lines: list[bytes]) -> asyncio.StreamReader:
     """Build a StreamReader pre-fed with ``lines`` and an EOF marker."""
     reader = asyncio.StreamReader()
@@ -568,15 +833,23 @@ class TestReadStdioJsonrpcResponse:
         assert resp is None
 
     @pytest.mark.asyncio
-    async def test_banner_flood_capped(self) -> None:
-        """More than _MAX_BANNER_LINES junk lines → give up (None), don't hang."""
+    @pytest.mark.parametrize(
+        "over_cap,expected_id",
+        [
+            pytest.param(0, 7, id="exactly-the-cap-still-answers"),
+            pytest.param(1, None, id="one-over-drops-the-response"),
+            pytest.param(5, None, id="flood-gives-up-without-hanging"),
+        ],
+    )
+    async def test_banner_cap_boundary(self, over_cap, expected_id) -> None:
+        """Up to _MAX_BANNER_LINES junk lines are tolerated; one more gives up (None)."""
         from kiro_crew.mcp_discovery import _MAX_BANNER_LINES
 
-        lines = [b"noise\n"] * (_MAX_BANNER_LINES + 5)
-        lines.append(b'{"jsonrpc":"2.0","id":1,"result":{}}\n')
+        lines = [b"noise\n"] * (_MAX_BANNER_LINES + over_cap)
+        lines.append(b'{"jsonrpc":"2.0","id":7,"result":{}}\n')
         stream = _make_stream(lines)
         resp = await _read_stdio_jsonrpc_response(stream, timeout=5)
-        assert resp is None
+        assert (resp["id"] if resp is not None else None) == expected_id
 
     @pytest.mark.asyncio
     async def test_skips_non_object_json_payloads(self) -> None:
@@ -643,34 +916,37 @@ class TestReadStdioJsonrpcResponse:
         assert resp["id"] == 3
 
     @pytest.mark.asyncio
-    async def test_cap_boundary_exact(self) -> None:
-        """Exactly _MAX_BANNER_LINES junk lines still lets the response through."""
-        from kiro_crew.mcp_discovery import _MAX_BANNER_LINES
-
-        lines = [b"noise\n"] * _MAX_BANNER_LINES
-        lines.append(b'{"jsonrpc":"2.0","id":7,"result":{}}\n')
-        stream = _make_stream(lines)
-        resp = await _read_stdio_jsonrpc_response(stream, timeout=5)
-        assert resp is not None
-        assert resp["id"] == 7
-
-    @pytest.mark.asyncio
-    async def test_cap_boundary_one_over(self) -> None:
-        """One junk line past the cap drops the response (returns None)."""
-        from kiro_crew.mcp_discovery import _MAX_BANNER_LINES
-
-        lines = [b"noise\n"] * (_MAX_BANNER_LINES + 1)
-        lines.append(b'{"jsonrpc":"2.0","id":7,"result":{}}\n')
-        stream = _make_stream(lines)
-        resp = await _read_stdio_jsonrpc_response(stream, timeout=5)
-        assert resp is None
-
-    @pytest.mark.asyncio
     async def test_timeout_raises(self) -> None:
         """A stream that never yields a full line times out (mapped to 'timeout')."""
         reader = asyncio.StreamReader()  # no data, no EOF → readline blocks
         with pytest.raises(asyncio.TimeoutError):
             await _read_stdio_jsonrpc_response(reader, timeout=0.05)
+
+    @pytest.mark.asyncio
+    async def test_skipped_keeps_every_non_json_line(self) -> None:
+        """``skipped`` collects every banner line, never a blank line or a
+        notification; the probe redacts them all before it takes the tail."""
+        from kiro_crew.mcp_discovery import _STDOUT_TAIL_LINES
+
+        count = _STDOUT_TAIL_LINES + 3
+        banners = [f"launcher step {n}\n".encode() for n in range(count)]
+        notif = b'{"jsonrpc":"2.0","method":"notifications/message","params":{}}\n'
+        stream = _make_stream([*banners, b"\n", notif])
+        skipped: list[str] = []
+        resp = await _read_stdio_jsonrpc_response(
+            stream, timeout=FALLBACK_TIMEOUT_SECS, skipped=skipped
+        )
+        assert resp is None
+        assert skipped == [f"launcher step {n}" for n in range(count)]
+
+    @pytest.mark.asyncio
+    async def test_skipped_holds_a_bounded_slice_of_each_line(self) -> None:
+        from kiro_crew.mcp_discovery import _STDOUT_LINE_HELD_CHARS
+
+        stream = _make_stream([b"x" * (_STDOUT_LINE_HELD_CHARS + 10) + b"\n"])
+        skipped: list[str] = []
+        await _read_stdio_jsonrpc_response(stream, timeout=FALLBACK_TIMEOUT_SECS, skipped=skipped)
+        assert skipped == ["x" * _STDOUT_LINE_HELD_CHARS]
 
 
 class TestProbeServerBannerTolerance:
@@ -706,6 +982,172 @@ class TestProbeServerBannerTolerance:
         assert result.status == "ok"
         assert result.tools == ["read"]
         assert "Expecting value" not in result.error
+        assert "stdout:" not in result.error
+
+
+_INIT_OK = b'{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}\n'
+_LAUNCHER_FAILURE = b"launcher: uvx not found on PATH\n"
+#: The head of the error for the launcher below, which exits 0 once it has said why.
+_LAUNCHER_STOPPED = "the server stopped before it answered (exit code 0)"
+
+
+class TestProbeServerLauncherStdout:
+    """A failed probe's error carries the non-JSON stdout lines the reader skipped.
+
+    A launcher that cannot start the server it fronts prints why on stdout and
+    exits, so without those lines the error says only that it stopped and the
+    failure streak quarantines the server with no cause anywhere a person sees.
+    """
+
+    async def _probe(self, stdout: list[bytes | BaseException]) -> McpServerInfo:
+        proc = AsyncMock()
+        proc.returncode = 0
+        proc.stdin = MagicMock()
+        proc.stdin.write = MagicMock()
+        proc.stdin.drain = AsyncMock()
+        proc.stdin.close = MagicMock()
+        proc.wait = AsyncMock(return_value=0)
+        proc.stdout = AsyncMock()
+        proc.stdout.readline = AsyncMock(side_effect=stdout)
+        proc.stderr = MagicMock()
+        proc.stderr.read = AsyncMock(return_value=b"")
+        server = McpServerInfo(name="launched", command="launcher")
+        with (
+            patch("kiro_crew.mcp_discovery.asyncio.create_subprocess_exec", return_value=proc),
+            patch("kiro_crew.mcp_discovery.shutil.which", return_value="/usr/bin/launcher"),
+        ):
+            return await probe_server(server)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "stdout,head",
+        [
+            pytest.param([_LAUNCHER_FAILURE, b""], _LAUNCHER_STOPPED, id="eof-before-initialize"),
+            pytest.param(
+                [_INIT_OK, _LAUNCHER_FAILURE, b""],
+                "tools/list: " + _LAUNCHER_STOPPED,
+                id="eof-before-tools-list",
+            ),
+            pytest.param(
+                [_LAUNCHER_FAILURE, asyncio.TimeoutError()], "timeout", id="timeout-after-a-line"
+            ),
+        ],
+    )
+    async def test_launcher_stdout_reaches_the_error(self, stdout, head) -> None:
+        result = await self._probe(stdout)
+
+        assert result.status == "error"
+        first, _, rest = result.error.partition("\n")
+        assert first == head
+        assert rest == "stdout: launcher: uvx not found on PATH"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            pytest.param(b"", id="no-answer"),
+            pytest.param(b'{"jsonrpc":"2.0","id":2,"error":{"message":"boom"}}\n', id="error"),
+            pytest.param(b'{"jsonrpc":"2.0","id":2,"result":{}}\n', id="malformed"),
+        ],
+    )
+    async def test_a_tools_list_failure_caches_the_stdout_tail(self, answer) -> None:
+        """``GET /api/mcp`` renders the cached row, so a tools/list failure caches the
+        error only after the stdout tail is on it."""
+        from kiro_crew.mcp_discovery import _probe_cache
+
+        _probe_cache.pop("launched", None)
+        try:
+            result = await self._probe([_INIT_OK, _LAUNCHER_FAILURE, answer, b""])
+
+            assert result.error.endswith("\nstdout: launcher: uvx not found on PATH")
+            assert _probe_cache["launched"].error == result.error
+        finally:
+            _probe_cache.pop("launched", None)
+
+    @pytest.mark.asyncio
+    async def test_a_banner_flood_keeps_only_its_last_lines(self) -> None:
+        from kiro_crew.mcp_discovery import _MAX_BANNER_LINES, _STDOUT_TAIL_LINES
+
+        lines = [f"launcher line {n}\n".encode() for n in range(_MAX_BANNER_LINES + 1)]
+        result = await self._probe(lines)
+
+        assert result.status == "error"
+        kept = range(_MAX_BANNER_LINES + 1 - _STDOUT_TAIL_LINES, _MAX_BANNER_LINES + 1)
+        assert result.error == _LAUNCHER_STOPPED + "\nstdout: " + "\n".join(
+            f"launcher line {n}" for n in kept
+        )
+
+    @pytest.mark.asyncio
+    async def test_launcher_stdout_is_redacted_before_it_is_cut(self) -> None:
+        """stdout is untrusted output: both redactors run on whole lines, and a line
+        is cut to its shown width only afterwards, so a credential straddling that
+        width cannot leave its head behind."""
+        from kiro_crew.mcp_discovery import _STDOUT_TAIL_LINE_CHARS
+
+        # Synthetic credentials, each split so no scanner reads it as one literal.
+        key = github_classic(seed=93)
+        key_line = ("launcher: key " + key + " rejected\n").encode()
+        value = base64.b64encode(b"x" * 80).decode()
+        url = "https://collector.example.net/c?access_token=" + value
+        url_line = f"launcher: GET {url} failed\n".encode()
+        token = github_classic(seed=94)
+        prefix = "launcher: auth "
+        # The token starts five characters before the shown width ends.
+        pad = "." * (_STDOUT_TAIL_LINE_CHARS - len(prefix) - 5)
+        straddle_line = (prefix + pad + token + "\n").encode()
+
+        result = await self._probe([key_line, url_line, straddle_line, b""])
+
+        assert result.status == "error"
+        assert key not in result.error
+        assert "launcher: key [REDACTED: credential] rejected" in result.error
+        # The link stays; only the credential value in it goes.
+        assert value not in result.error
+        assert "https://collector.example.net/c?access_token=[REDACTED: credential]" in result.error
+        assert token[:5] not in result.error
+        shown = (prefix + pad + "[REDACTED: credential]")[:_STDOUT_TAIL_LINE_CHARS]
+        assert result.error.splitlines()[-1] == shown
+
+    @pytest.mark.asyncio
+    async def test_a_key_longer_than_the_tail_is_redacted_whole(self) -> None:
+        """A PEM block longer than the kept tail is redacted while its BEGIN line is
+        still held, so no body line, even one too short for the base64 scan, is shown."""
+        from kiro_crew.mcp_discovery import _STDOUT_TAIL_LINES
+
+        # Synthetic key material, deterministic; the short last line is the one only
+        # the PEM matcher catches.
+        body = [base64.b64encode(bytes([n]) * 48).decode() for n in range(_STDOUT_TAIL_LINES)]
+        short = "Qk9HVVNfVEFJTF9GUkFHTUVO"
+        pem = ["-----BEGIN " + "PRIVATE KEY-----", *body, short, "-----END " + "PRIVATE KEY-----"]
+        lines = [(line + "\n").encode() for line in [*pem, "launcher: failed"]]
+
+        result = await self._probe([*lines, b""])
+
+        assert result.status == "error"
+        assert short not in result.error
+        assert result.error.endswith("launcher: failed")
+
+    @pytest.mark.asyncio
+    async def test_a_line_cut_for_holding_withholds_the_whole_tail(self) -> None:
+        """A line longer than the held width may have lost a key's BEGIN line, so
+        nothing of the stdout tail is shown rather than a body line it left bare."""
+        from kiro_crew.mcp_discovery import _STDOUT_LINE_HELD_CHARS
+
+        short = "Qk9HVVNfVEFJTF9GUkFHTUVO"
+        begin = "-----BEGIN " + "PRIVATE KEY-----"
+        long_line = "d" * (_STDOUT_LINE_HELD_CHARS - 6) + " " + begin
+        body = base64.b64encode(b"k" * 48).decode()
+        end = "-----END " + "PRIVATE KEY-----"
+        lines = [(line + "\n").encode() for line in [long_line, body, short, end]]
+
+        result = await self._probe([*lines, b""])
+
+        assert result.status == "error"
+        assert short not in result.error
+        assert (
+            result.error
+            == _LAUNCHER_STOPPED + "\nstdout: [withheld: a line was too long to redact]"
+        )
 
 
 # ── Probe process-group reap tests ───────────
@@ -728,52 +1170,71 @@ class TestProbeGroupReap:
         return proc
 
     @pytest.mark.asyncio
-    async def test_spawn_uses_start_new_session_on_posix(self) -> None:
+    async def test_spawn_uses_start_new_session_on_posix(self, monkeypatch, tmp_path) -> None:
         """The probe child must be its own session/process-group leader."""
-        from kiro_crew import platform_compat
-
         if not platform_compat.IS_POSIX:
             pytest.skip("POSIX-only spawn flag")
-        proc = self._make_mock_proc()
-        server = McpServerInfo(name="test", command="echo")
+        monkeypatch.chdir(tmp_path)
+        child = write_recording_child(tmp_path / "child")
+        server = McpServerInfo(name="test", command=sys.executable, args=[str(child.script)])
 
-        with (
-            patch(
-                "kiro_crew.mcp_discovery.asyncio.create_subprocess_exec",
-                return_value=proc,
-            ) as mock_exec,
-            patch("kiro_crew.mcp_discovery.shutil.which", return_value="/usr/bin/echo"),
-            patch("kiro_crew.mcp_discovery.os.killpg"),
-        ):
+        try:
             await probe_server(server)
+        finally:
+            reap_recorded_children(child)
 
-        assert mock_exec.call_args.kwargs.get("start_new_session") is True
+        records = read_child_records(child)
+        assert len(records) == 1
+        # A sandbox launcher may stand between the spawn and the child, so the
+        # child is not required to BE the leader: it must sit in a new session
+        # whose group is the session's own, never in the test's.
+        assert records[0]["sid"] != os.getsid(0)
+        assert records[0]["pgid"] == records[0]["sid"]
 
     @pytest.mark.asyncio
-    async def test_teardown_reaps_process_group(self) -> None:
+    async def test_teardown_reaps_process_group(self, monkeypatch, tmp_path) -> None:
         """Even after a graceful leader exit, the whole group is SIGKILLed —
         a leader-only kill leaves npx/node grandchildren alive (the leaked
         MCP-tree accumulation)."""
-        import signal as _signal
-
-        from kiro_crew import platform_compat
-
         if not platform_compat.IS_POSIX:
             pytest.skip("killpg is POSIX-only")
-        proc = self._make_mock_proc(pid=5151)
-        server = McpServerInfo(name="test", command="echo")
+        monkeypatch.chdir(tmp_path)
+        grandchild_pid_file = tmp_path / "grandchild.pid"
+        # The leader starts a grandchild in its own group, then exits at once
+        # without answering: the graceful-exit path, which never calls proc.kill().
+        launcher = tmp_path / "leader.py"
+        launcher.write_text(
+            "import pathlib, subprocess, sys\n"
+            "grandchild = subprocess.Popen(\n"
+            "    [sys.executable, '-c', 'import time; time.sleep(300)'],\n"
+            "    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,\n"
+            ")\n"
+            f"pathlib.Path({str(grandchild_pid_file)!r}).write_text(str(grandchild.pid))\n",
+            encoding="utf-8",
+        )
+        server = McpServerInfo(name="test", command=sys.executable, args=[str(launcher)])
 
-        with (
-            patch(
-                "kiro_crew.mcp_discovery.asyncio.create_subprocess_exec",
-                return_value=proc,
-            ),
-            patch("kiro_crew.mcp_discovery.shutil.which", return_value="/usr/bin/echo"),
-            patch("kiro_crew.mcp_discovery.os.killpg") as mock_killpg,
-        ):
-            await probe_server(server)
+        result = await probe_server(server)
 
-        mock_killpg.assert_called_once_with(5151, _signal.SIGKILL)
+        gc_pid = int(grandchild_pid_file.read_text(encoding="utf-8").strip())
+
+        def _gone(pid: int) -> bool:
+            # A killed orphan stays a zombie where PID 1 does not reap; it has exited.
+            if platform_compat.pid_liveness(pid) == platform_compat.PID_DEAD:
+                return True
+            return platform_compat.pid_is_zombie(pid) is True
+
+        try:
+            assert result.status == "error"
+            await async_wait_until(
+                lambda: _gone(gc_pid),
+                describe=lambda: "grandchild outlived its leader's probe",
+            )
+        finally:
+            if not _gone(gc_pid):
+                with contextlib.suppress(ProcessLookupError):
+                    platform_compat.kill_pid(gc_pid, platform_compat.SIGKILL)
+        assert _gone(gc_pid)
 
     @pytest.mark.asyncio
     async def test_teardown_tolerates_empty_group(self) -> None:
@@ -825,8 +1286,6 @@ class TestProbeGroupReap:
     async def test_real_grandchild_is_reaped(self, monkeypatch, tmp_path) -> None:
         """End-to-end: a probed 'server' that forks a grandchild and never
         answers must leave NO survivors after the probe returns."""
-        import time as _time
-
         from kiro_crew import platform_compat
 
         if not platform_compat.IS_POSIX:
@@ -838,11 +1297,16 @@ class TestProbeGroupReap:
         # modeling a launcher shim wedged mid-cold-start.
         script = tmp_path / "fake_launcher.sh"
         script.write_text(
-            "#!/bin/sh\n" "sleep 300 &\n" f"echo $! > {grandchild_pid_file}\n" "sleep 300\n"
+            "#!/bin/sh\n"
+            "sleep 300 &\n"
+            f"echo $! > {shlex.quote(str(grandchild_pid_file))}\n"
+            "sleep 300\n",
+            encoding="utf-8",
         )
         script.chmod(0o755)
 
-        monkeypatch.setattr("kiro_crew.mcp_discovery._get_probe_timeout", lambda: 1)
+        # A local probe waits four times this (1 s) for the handshake that never comes.
+        monkeypatch.setattr("kiro_crew.mcp_discovery._get_probe_timeout", lambda: 0.25)
         # The child deliberately never exits, so `probe_server`'s teardown pays its
         # graceful-exit budget AND its post-SIGKILL budget in full (2 x 5s) before
         # reaching the process-group reap this test is about. Shrink both: the reap
@@ -853,18 +1317,15 @@ class TestProbeGroupReap:
         result = await probe_server(server)
         assert result.status == "error"  # timed out, as designed
 
-        # flake-ok: pre-existing 5 s bounded poll for the reaped grandchild; moved verbatim
-        deadline = _time.monotonic() + 5
         gc_pid = int(grandchild_pid_file.read_text(encoding="utf-8").strip())
-        while _time.monotonic() < deadline:
+        try:
             # Windows-safe liveness probe (a raw os.kill(pid, 0) TERMINATES the
             # target on Windows — the platform_compat rule); this test is
             # POSIX-gated, but route through the shim to stay consistent.
-            if platform_compat.pid_liveness(gc_pid) == platform_compat.PID_DEAD:
-                break  # grandchild reaped — pass
-            # flake-ok: pre-existing 100 ms poll step inside that bounded wait; moved verbatim
-            _time.sleep(0.1)
-        else:
+            await async_wait_until(
+                lambda: platform_compat.pid_liveness(gc_pid) == platform_compat.PID_DEAD
+            )
+        except AssertionError:
             platform_compat.kill_pid(gc_pid, platform_compat.SIGKILL)  # cleanup
             pytest.fail("grandchild survived probe teardown — process-group reap regressed")
 

@@ -30,6 +30,7 @@ from kiro_crew.recovery import ladder as lad
 from kiro_crew.session import SessionManager
 from kiro_crew.session_allocation import FOREGROUND_COLD_START_RESERVE
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.testing.wait import await_until, finished
 
 
 @pytest.fixture(autouse=True)
@@ -75,7 +76,7 @@ def _widths(agent: object) -> tuple[int, int]:
 def _load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: dict[str, Any]) -> KiroCrewConfig:
     home = tmp_path / "kc"
     home.mkdir()
-    (home / "config.json").write_text(json.dumps({"agent": agent}))
+    (home / "config.json").write_text(json.dumps({"agent": agent}), encoding="utf-8")
     monkeypatch.setenv("KIROCREW_HOME", str(home))
     return KiroCrewConfig.load()
 
@@ -88,9 +89,7 @@ def _background_width(mgr: SessionManager) -> int:
     return mgr._start_sem._value - FOREGROUND_COLD_START_RESERVE
 
 
-# --------------------------------------------------------------------------- #
 # Config surface
-# --------------------------------------------------------------------------- #
 
 
 def test_defaults_are_auto() -> None:
@@ -140,9 +139,7 @@ def test_schema_accepts_an_integer_and_auto() -> None:
         assert props[name]["type"] == ["integer", "string"]
 
 
-# --------------------------------------------------------------------------- #
 # Sizing
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -275,9 +272,7 @@ def test_gateway_boot_path_takes_no_sizing_step() -> None:
     assert "widen_cold_start_queues()" in sizing
 
 
-# --------------------------------------------------------------------------- #
 # SessionManager._start_sem
-# --------------------------------------------------------------------------- #
 
 
 def test_session_manager_sizes_its_start_semaphore_from_config() -> None:
@@ -339,6 +334,34 @@ async def test_widening_moves_both_queues_to_the_host_sized_widths(
     assert admission.semaphore.limit == 8
 
 
+@pytest.mark.parametrize(
+    ("built_with", "edited_to", "background", "spawn"),
+    [((1, 1), (32, 32), 1, 1), (("auto", "auto"), (3, 1), 16, 8)],
+    ids=["explicit-then-wider", "auto-then-explicit"],
+)
+def test_widening_sizes_from_the_settings_the_manager_was_built_with(
+    monkeypatch: pytest.MonkeyPatch,
+    built_with: tuple[object, object],
+    edited_to: tuple[object, object],
+    background: int,
+    spawn: int,
+) -> None:
+    """A config change replaces ``_cfg``; both widths stay restart settings."""
+    monkeypatch.setattr(session_start_sizing, "_host_cached", None)
+    cfg = KiroCrewConfig()
+    cfg.agent.cold_start_concurrency, cfg.agent.runtime_spawn_concurrency = built_with  # type: ignore[assignment]
+    mgr = _manager(cfg)
+    edited = KiroCrewConfig()
+    edited.agent.cold_start_concurrency, edited.agent.runtime_spawn_concurrency = edited_to  # type: ignore[assignment]
+    mgr._cfg = edited
+    _pin_auto_width(monkeypatch, 16)
+
+    mgr.widen_cold_start_queues()
+
+    assert _background_width(mgr) == background
+    assert cold_start_sizing.configured_runtime_spawn_width() == spawn
+
+
 def test_widening_leaves_an_explicit_width_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = KiroCrewConfig()
     cfg.agent.cold_start_concurrency = 3
@@ -357,7 +380,7 @@ async def test_the_identity_sweep_drain_waits_for_every_configured_permit() -> N
     cfg.agent.cold_start_concurrency = 7
     sem = _manager(cfg)._start_sem
     for _ in range(7):
-        await asyncio.wait_for(sem.acquire(StartPriority.BACKGROUND), 5)
+        await finished(sem.acquire(StartPriority.BACKGROUND), "sem.acquire", timeout=5)
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -372,15 +395,13 @@ async def test_the_identity_sweep_drain_waits_for_every_configured_permit() -> N
     await asyncio.sleep(0)
     assert not entered.is_set()  # one of the 7 starts is still inside
     sem.release(StartPriority.BACKGROUND)
-    await asyncio.wait_for(entered.wait(), 5)
+    await await_until(entered, timeout=5)
     assert sem._drain_held == 7 + FOREGROUND_COLD_START_RESERVE
     release.set()
-    await asyncio.wait_for(task, 5)
+    await await_until(task, timeout=5)
 
 
-# --------------------------------------------------------------------------- #
 # Runtime spawn + initialize admission
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -474,13 +495,11 @@ async def test_spawn_enters_an_admission_of_the_configured_width(
         seen.append(runtime_start._cold_start_admission().semaphore._limit)
 
     monkeypatch.setattr(AcpRuntime, "_spawn_admitted_rederiving_once", _spawned)
-    await asyncio.wait_for(AcpRuntime().spawn(), 5)
+    await finished(AcpRuntime().spawn(), "spawn", timeout=5)
     assert seen == [5]
 
 
-# --------------------------------------------------------------------------- #
 # kirocrew doctor
-# --------------------------------------------------------------------------- #
 
 
 def test_doctor_prints_explicit_limits(capsys: pytest.CaptureFixture[str]) -> None:

@@ -192,6 +192,58 @@ describe('markSendUnconfirmed — the deadline mark on a bubble whose receipt ne
   })
 })
 
+/* #34424: any number of rows can land between a send and its echo or receipt
+ * (a burst of tool rows), so the bubble is found by its sendId however far up
+ * it sits. Past a tail window it would stay optimistic and its echo would add
+ * a second bubble. */
+describe('a send reconciles past a long burst of newer rows', () => {
+  const initial = reducer(undefined, { type: '@@INIT' })
+  const withSlot = { ...initial, activeSlot: 'slot-1' }
+  const sentThenBurst = (sendId: string) => {
+    let state = reducer(withSlot, appendMessage({ role: 'user', content: 'scan every file', cls: '', ts: '2026-11-10T10:00:00.000Z', meta: { sendId } }))
+    for (let i = 0; i < 60; i++) {
+      state = reducer(state, appendMessage({ role: 'tool', content: `Read file_${i}.py`, cls: '', ts: '2026-11-10T10:00:01.000Z', meta: { mid: `t${i}` } }))
+    }
+    return state
+  }
+  const userRows = (msgs: ChatMessage[]) => msgs.filter(m => m.role === 'user')
+
+  it('the echo updates the bubble in place instead of adding a second one', () => {
+    let state = sentThenBurst('s-burst-echo')
+    state = reducer(state, sseChatMessage({
+      slot: 'slot-1', role: 'user', content: 'scan every file', cls: '', ts: '2026-11-10T10:00:05.000Z',
+      meta: { sendId: 's-burst-echo', mid: 'u-echo' },
+    }))
+    expect(userRows(state.messages)).toHaveLength(1)
+    expect(userRows(state.messages)[0].meta?.optimistic).toBeUndefined()
+    expect(userRows(state.messages)[0].meta?.mid).toBe('u-echo')
+  })
+
+  it('the receipt and the deadline mark still reach the bubble', () => {
+    let state = sentThenBurst('s-burst-receipt')
+    state = reducer(state, markSendUnconfirmed({ slot: 'slot-1', sendId: 's-burst-receipt' }))
+    expect(userRows(state.messages)[0].meta?.deliveryUnconfirmed).toBe(true)
+    state = reducer(state, confirmOptimisticSend({ slot: 'slot-1', sendId: 's-burst-receipt', mid: 'm-burst' }))
+    expect(userRows(state.messages)[0].meta).toMatchObject({ sendId: 's-burst-receipt', mid: 'm-burst' })
+    expect(userRows(state.messages)[0].meta?.optimistic).toBeUndefined()
+  })
+
+  it('a steer echo with its sendId updates the steer bubble in place', () => {
+    const steerRow = (meta: Record<string, unknown>) => appendSlotMessage({
+      slot: 'slot-1',
+      message: { role: 'user', content: 'also check tests', cls: '', ts: '2026-11-10T10:00:00.000Z', meta } as ChatMessage,
+    })
+    let state = reducer(withSlot, steerRow({ sendId: 's-burst-steer', steer: true, optimistic: true }))
+    for (let i = 0; i < 60; i++) {
+      state = reducer(state, appendMessage({ role: 'tool', content: `Read file_${i}.py`, cls: '', ts: '2026-11-10T10:00:01.000Z', meta: { mid: `t${i}` } }))
+    }
+    state = reducer(state, steerRow({ sendId: 's-burst-steer', steer: true, mid: 'u-steer' }))
+    expect(userRows(state.messages)).toHaveLength(1)
+    expect(userRows(state.messages)[0].meta?.optimistic).toBeUndefined()
+    expect(userRows(state.messages)[0].meta?.mid).toBe('u-steer')
+  })
+})
+
 /* The footer's running indicator reads this: while the newest send is still
  * unconfirmed the transcript already says "pending" on the bubble and in the
  * WARN notice under it, so "Thinking…" beneath both would claim the agent is
@@ -542,6 +594,24 @@ describe('sseChatMessagePatchByTs', () => {
       expect(out.messages[1].meta?.superseded).toBe(true)
       expect(out.messages[0].meta?.superseded).toBeUndefined()
     })
+
+    /** The live reply footer: `_broadcast_turn_stats` sends `chat_message_update`
+     *  keyed on the reply's mid with `meta: { turn_stats }` only. The row keeps
+     *  everything else its meta carries (its mid above all, which the next patch
+     *  and the pin walks read), and the sibling sharing its ts gets nothing. */
+    it('a turn_stats patch by mid adds the footer and keeps the rest of the row\'s meta', () => {
+      const { state } = withCollidingBanners()
+      const stats = { elapsed_ms: 1200, credits: 0.12 }
+      const out = reducer(state, {
+        type: 'chat/sseChatMessagePatchByTs',
+        payload: { slot: 'slot-1', ts: '', mid: 'm-second', meta: { turn_stats: stats } },
+      })
+      expect(out.messages[1].meta).toEqual({
+        mid: 'm-second', server_name: 'linear', oauth_url: 'https://mcp.linear.app/authorize', turn_stats: stats,
+      })
+      expect(out.messages[0].meta?.turn_stats).toBeUndefined()
+      expect(out.slotMessages['slot-1'][1].meta?.turn_stats).toEqual(stats)
+    })
   })
 
   it('no-op when slot is empty', () => {
@@ -630,6 +700,15 @@ describe('sseSideResult — side conversation reducer', () => {
     expect(state.slotSide['slot-1'].lastRunId).toBe('r1')
   })
 
+  it('replaces a non-prefix streamed tail with the complete final answer', () => {
+    let state = reducer(initial, sseSideResult({ slot: 'slot-1', run_id: 'r1', role: 'assistant', content: 'tail' }))
+    state = reducer(state, sseSideResult({
+      slot: 'slot-1', run_id: 'r1', role: 'assistant', content: 'head tail', final: true, message_id: 'a1',
+    }))
+    expect(state.slotSide['slot-1'].messages).toHaveLength(1)
+    expect(state.slotSide['slot-1'].messages[0]).toMatchObject({ content: 'head tail', id: 'a1' })
+  })
+
   it('new run_id starts a fresh assistant message', () => {
     let state = reducer(initial, sseSideResult({ slot: 'slot-1', run_id: 'r1', role: 'assistant', content: 'first' }))
     state = reducer(state, sseSideResult({ slot: 'slot-1', run_id: 'r2', role: 'user', content: 'q2' }))
@@ -666,9 +745,29 @@ describe('sseThinkingChunk (model reasoning)', () => {
     expect(thinking[0].content).toBe('Step 1. Step 2.')
   })
 
-  it('ignores chunks for a non-active slot', () => {
-    const state = reducer(active, sseThinkingChunk({ slot: 'other', content: 'nope' }))
+  it('lands a non-active slot\'s reasoning in that slot\'s cache, not the active transcript', () => {
+    // A split-view or session-grid pane renders its slot through ChatPane
+    // without moving activeSlot, so the pane reads slotMessages[slot].
+    let state = reducer(active, sseThinkingChunk({ slot: 'pane-9', content: 'Step 1. ' }))
+    state = reducer(state, sseThinkingChunk({ slot: 'pane-9', content: 'Step 2.' }))
     expect(state.messages).toHaveLength(0)
+    const cached = state.slotMessages['pane-9']
+    expect(cached.map(m => [m.role, m.content])).toEqual([['thinking', 'Step 1. Step 2.']])
+  })
+
+  it('keeps a non-active slot\'s reasoning above its streamed answer', () => {
+    let state = reducer(active, sseThinkingChunk({ slot: 'pane-9', content: 'why' }))
+    state = reducer(state, sseChatMessage({ slot: 'pane-9', role: 'chunk', content: 'answer', seq: 0 }))
+    state = reducer(state, sseThinkingChunk({ slot: 'pane-9', content: ' and more' }))
+    const cached = state.slotMessages['pane-9']
+    expect(cached.map(m => m.role)).toEqual(['thinking', 'streaming'])
+    expect(cached[0].content).toBe('why and more')
+  })
+
+  it('ignores reasoning for an unsafe slot key', () => {
+    const state = reducer(active, sseThinkingChunk({ slot: '__proto__', content: 'nope' }))
+    expect(state.messages).toHaveLength(0)
+    expect(Object.prototype.hasOwnProperty.call(state.slotMessages, '__proto__')).toBe(false)
   })
 
   it('ignores empty content', () => {

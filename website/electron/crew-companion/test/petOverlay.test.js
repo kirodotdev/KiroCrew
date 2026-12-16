@@ -44,6 +44,8 @@ function stubElectron() {
         },
         emit: (ev, ...args) => this._webContentsEvents[ev]?.(...args),
         send: (ch, ...args) => this.sent.push({ ch, args }),
+        zoomFactor: 1,
+        getZoomFactor() { return this.zoomFactor; },
       };
       created.push(this);
     }
@@ -237,6 +239,35 @@ test("the overlay is excluded from screen capture", () => {
     for (const win of stub.created) {
       assert.strictEqual(win.contentProtection, true);
     }
+  } finally {
+    stub.restore();
+  }
+});
+
+test("turning content protection off reaches the open overlays and later ones, not the brain window", () => {
+  const stub = stubElectron();
+  try {
+    const { overlay, index } = loadModules();
+    // main.js reaches the setter through index.js, the only module it may require.
+    assert.strictEqual(index.setCrewCompanionContentProtection, overlay.setOverlayContentProtection);
+    overlay.setOverlayTarget("http://localhost:5476", "");
+    overlay.openPetWindow();
+    const displayOverlays = () => stub.created.filter((w) => !w.destroyed && w.opts.transparent === true);
+    const brains = () => stub.created.filter((w) => !w.destroyed && w.opts.transparent !== true);
+    assert.strictEqual(displayOverlays().length, 2);
+    assert.strictEqual(brains().length, 1);
+
+    index.setCrewCompanionContentProtection(false);
+    assert.deepStrictEqual(displayOverlays().map((w) => w.contentProtection), [false, false]);
+    assert.strictEqual(brains()[0].contentProtection, true);
+
+    overlay.closePetWindow();
+    overlay.openPetWindow();
+    assert.deepStrictEqual(displayOverlays().map((w) => w.contentProtection), [false, false]);
+    assert.strictEqual(brains()[0].contentProtection, true);
+
+    overlay.setOverlayContentProtection(true);
+    assert.deepStrictEqual(displayOverlays().map((w) => w.contentProtection), [true, true]);
   } finally {
     stub.restore();
   }
@@ -939,6 +970,23 @@ test("an approval with no owning session raises the dashboard but routes nowhere
   }
 });
 
+test("hostsDashboard takes an explicit backend URL, so it answers before init", () => {
+  // The kirocrew:// deep-link handler shares this predicate and can be asked
+  // before initCrewCompanion has recorded a backend URL.
+  const stub = stubElectron();
+  try {
+    const { index } = loadModules();
+    const wc = (url) => fakeDashboard({ url })._mcView.webContents;
+    assert.strictEqual(index.hostsDashboard(wc("http://127.0.0.1:9/?token=t")), false, "no base yet");
+    assert.strictEqual(index.hostsDashboard(wc("http://127.0.0.1:9/chat?sid=k"), "http://127.0.0.1:9"), true);
+    assert.strictEqual(index.hostsDashboard(wc("file:///C:/app/electron/loading.html"), "http://127.0.0.1:9"), false);
+    assert.strictEqual(index.hostsDashboard(wc("https://example.invalid/"), "http://127.0.0.1:9"), false);
+    assert.strictEqual(index.hostsDashboard(wc("about:blank"), "http://127.0.0.1:9"), false);
+  } finally {
+    stub.restore();
+  }
+});
+
 test("open-session refuses when there is no dashboard window to surface", () => {
   const stub = stubElectron();
   try {
@@ -1626,6 +1674,41 @@ test("a readiness reply DURING a drag carries the drag state, not a bare activat
     assert.strictEqual(typeof reply.args[2], "number", "and the live drag y");
 
     overlay.stopDragPolling();
+    overlay.stopHitboxPoll();
+  } finally {
+    stub.restore();
+  }
+});
+
+// pet.html is served from the dashboard's origin, so it renders at the
+// dashboard's persisted zoom and drag positions are page pixels: at zoom 0.5 a
+// cursor at (1940, 400) on screen is (1000, 800) in display 2's page, which
+// starts at x = 1440.
+test("a drag under page zoom keeps the avatar under the cursor in page pixels", () => {
+  const stub = stubElectron();
+  try {
+    const { overlay } = loadModules();
+    overlay.setOverlayTarget("http://localhost:5476", "");
+    overlay.openPetWindow(); // active = display 1
+    const [winA, winB] = stub.created;
+    winA.webContents.zoomFactor = 0.5;
+    winB.webContents.zoomFactor = 0.5;
+    overlay.registerOverlayIpc();
+    const sentOn = (ch) => winB.sent.filter((m) => m.ch === ch).map((m) => m.args);
+
+    overlay.startDragPolling(10, 20);
+    stub.setCursor(1940, 400);
+    overlay.dragPollOnce(); // hands the avatar to display 2
+    winB.sent.length = 0;
+    overlay.dragPollOnce();
+    assert.deepStrictEqual(sentOn("crew-companion:drag-update"), [[990, 780]]);
+    stub.ipcHandlers["crew-companion:pet-ready"]({ sender: winB.webContents });
+    assert.deepStrictEqual(sentOn("crew-companion:set-active"), [[true, 990, 780, true]]);
+
+    // Near the far corner, so the drop is clamped to the page's size, not the display's.
+    stub.setCursor(3350, 1070);
+    overlay.stopDragPolling();
+    assert.deepStrictEqual(sentOn("crew-companion:drag-ended"), [[3776, 2032]]);
     overlay.stopHitboxPoll();
   } finally {
     stub.restore();

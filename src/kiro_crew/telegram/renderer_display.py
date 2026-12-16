@@ -12,9 +12,21 @@ surface.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
-from kiro_crew.messaging.display_safety import TELEGRAM_FALLBACK_FENCE, redact_for_display
+from kiro_crew.messaging.display_safety import (
+    TELEGRAM_FALLBACK_FENCE,
+    outside_redaction_tags,
+    redact_for_display,
+)
 from kiro_crew.messaging.renderer import _default_redactor, split_options_trailer
+from kiro_crew.messaging.split import (
+    FENCE_CLOSE,
+    FENCE_OPEN,
+    iter_fence_lines,
+    rewrite_outside_fences,
+)
+from kiro_crew.messaging.steer_ack import strip_steering_acks
 
 
 def _display_safe(text: str) -> str:
@@ -118,25 +130,11 @@ def _extract_options(text: str) -> tuple[str, list[str]]:
 # instruction (and gets a steer-ack reaction), so the raw inline marker is just
 # redundant noise in the bubble.
 #
-# The frame is recognised by its GRAMMAR, and opening with the sentinel is not
-# being a marker: ``messaging.driver._STEER_MARKER_RE`` requires ``steer-<id>``,
-# and so does the dashboard's own parser
-# (``website/src/app-sdk/protocol/steering.ts``). A bare ``[STEERING`` class
-# matched ordinary prose that merely mentions the sentinel and deleted it from
-# the delivered message — and because ``[^\]]*`` does not stop at a line end, it
-# ran on to whatever ``]`` came next, taking the text in between with it.
-#
-# The id class matches driver's ``[0-9a-f-]+`` and is the SAME in both patterns,
-# because the summary is matched at the offset the marker pattern chose — a
-# narrower class there silently drops the summary. That is what the dash did:
-# the marker matched a dashed id through its old catch-all, the summary pattern
-# did not, and the chip lost the one piece of new information it carries.
-_STEER_MARKER_RE = re.compile(r"\[STEERING\s+steer-[0-9a-f-]+(?:\s*:[^\]]*)?\]", re.IGNORECASE)
-# Same marker, capturing the ack SUMMARY kiro-cli embeds after "steer-<id>:".
-# The dashboard renders this summary as its "Steered — …" chip; we prefer it
-# for the Telegram chip too (the user's own words are already on screen as
-# their message — the summary is the only NEW information).
-_STEER_SUMMARY_RE = re.compile(r"\[STEERING\s+steer-[0-9a-f-]+\s*:\s*([^\]]*)\]", re.IGNORECASE)
+# The frame's grammar (``steer-<id>`` required, so prose that only mentions the
+# word stays) and where it ends (the ``]`` that balances its ``[``, so a markdown
+# link in the summary stays inside it) come from ``messaging.steer_ack``. The
+# chip prefers the frame's summary: the user's own words are already on screen
+# as their message, and the summary is the only new information.
 
 
 def _strip_steering(text: str) -> str:
@@ -148,34 +146,81 @@ def _strip_steering(text: str) -> str:
     jarring show-then-vanish. Stripping the partial marker keeps the draft in
     sync with the final message.
     """
-    cleaned = _STEER_MARKER_RE.sub("", text)  # complete markers anywhere
-    cleaned = re.sub(r"\[STEERING\b[^\]]*$", "", cleaned)  # unclosed, still streaming
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)  # collapse gaps left behind
+    cleaned = strip_steering_acks(text)  # complete markers anywhere
+    # A match cannot start before the last ``]``, so the literal runs on the text
+    # after it only; every opener before it would scan to that bracket and fail.
+    bound = cleaned.rfind("]") + 1
+    tail = re.sub(r"\[STEERING\b[^\]]*$", "", cleaned[bound:])  # unclosed, still streaming
+    cleaned = cleaned[:bound] + tail
+    # Collapse the gaps left behind, outside code: a blank line inside a code block
+    # separates code, so only the prose is capped.
+    cleaned = rewrite_outside_fences(cleaned, lambda prose: re.sub(r"\n{3,}", "\n\n", prose))
     return cleaned.strip()
 
 
 def _neutralize_md(raw: str) -> str:
     """Collapse whitespace, cap length, and strip Markdown control chars from a
     steer's text so the chip renders literally (inside a blockquote) and can't
-    perturb surrounding formatting."""
+    perturb surrounding formatting. Redacted before the strip: dropping ``_`` takes a
+    token's own separator (``ghp_``) with it, and the send-time pass would not read
+    the stripped text as that token."""
     t = " ".join((raw or "").split())[:120]
-    return re.sub(r"[*_`\[\]()]", "", t)
+    t, _ = redact_for_display(t, _default_redactor)
+    return outside_redaction_tags(t, lambda text: re.sub(r"[*_`\[\]()]", "", text))
+
+
+def _stash_fences(
+    text: str,
+    keep_block: Callable[[str, str], str],
+    keep_span: Callable[[re.Match[str]], str],
+) -> str:
+    """*text* with each code block and one-line span replaced by its callback's stash.
+
+    A ``~~~`` block, or one opened by four or more backticks, is read as the splitter
+    reads it (:func:`~kiro_crew.messaging.split.iter_fence_lines`), one left open
+    running to the end; ``keep_block`` gets its source and the body between its
+    delimiter lines. The text between such blocks goes through the screen's
+    ``TELEGRAM_FALLBACK_FENCE`` with ``keep_span``, so ``` blocks and one-line spans
+    read as the screen reads them.
+    """
+    lines = text.split("\n")
+    roles = [role for _line, role in iter_fence_lines(text)]
+    pieces: list[str] = []
+    start = index = 0
+    while index < len(roles):
+        if roles[index] != FENCE_OPEN or not lines[index].lstrip(" ").startswith(("~", "````")):
+            index += 1
+            continue
+        close = next((at for at in range(index + 1, len(roles)) if roles[at] == FENCE_CLOSE), None)
+        end = len(lines) if close is None else close + 1
+        if start < index:
+            pieces.append(TELEGRAM_FALLBACK_FENCE.sub(keep_span, "\n".join(lines[start:index])))
+        body = "\n".join(lines[index + 1 : end if close is None else close])
+        pieces.append(keep_block("\n".join(lines[index:end]), body))
+        start = index = end
+    if start < len(lines):
+        pieces.append(TELEGRAM_FALLBACK_FENCE.sub(keep_span, "\n".join(lines[start:])))
+    return "\n".join(pieces)
 
 
 def _strip_hr(text: str) -> str:
     """Drop Markdown horizontal rules (``---`` / ``***`` / ``___`` on their own
     line) — they render as literal dashes on Telegram and just add noise.
-    Fenced code blocks are stashed first so a standalone ``---`` INSIDE a code
-    block (e.g. a YAML document separator) is never touched. An unclosed fence
-    mid-stream isn't stashed, but live frames are throttled previews — the
-    final seal sees the closed fence and preserves its content."""
+    Fenced code blocks are stashed first (:func:`_stash_fences`) so a standalone
+    ``---`` INSIDE a code block (e.g. a YAML document separator) is never touched.
+    An unclosed ``` fence mid-stream isn't stashed, but live frames are throttled
+    previews — the final seal sees the closed fence and preserves its content."""
+    # A NUL in the reply would read as one of the placeholders below and pull a
+    # stashed fence into the wrong place, or one that does not exist, which
+    # raises. Telegram shows no NUL, so dropping it changes nothing on screen.
+    text = text.replace("\x00", "")
     stash: list[str] = []
 
     def _keep(fragment: str) -> str:
         stash.append(fragment)
         return f"\x00H{len(stash) - 1}\x00"
 
-    text = TELEGRAM_FALLBACK_FENCE.sub(lambda m: _keep(m.group(0)), text)
+    text = _stash_fences(text, lambda source, _body: _keep(source), lambda m: _keep(m.group(0)))
     # Max 3 leading spaces (markdown HR rule) — a 4-space-indented "---" is
     # indented CODE (e.g. a YAML separator) and must survive.
     out = re.sub(r"(?m)^[ ]{0,3}([-*_])\1{2,}[ \t]*$", "", text)
@@ -231,9 +276,10 @@ def _delivered_form(source: str) -> str:
 
 #: Markup that makes ``_md_to_telegram_html`` EMIT TAGS, and therefore grow the
 #: text by an amount no per-character arithmetic can bound: a line-leading ``>``
-#: (blockquote) or ``#`` (heading), or any ``*``/``_``/backtick/``[`` (bold,
-#: italic, code span, link). Cheap single-pass scan; used only as a gate.
-_MARKUP_HINT_RE = re.compile(r"(?m)^[ \t]{0,3}[>#]|[*_`\[]")
+#: (blockquote), ``#`` (heading) or ``~~~`` (code block), or any
+#: ``*``/``_``/backtick/``[`` (bold, italic, code, link). Cheap single-pass scan;
+#: used only as a gate.
+_MARKUP_HINT_RE = re.compile(r"(?m)^[ \t]{0,3}(?:[>#]|~~~)|[*_`\[]")
 
 
 def _may_exceed_rendered(source: str, cap: int) -> bool:
@@ -251,11 +297,13 @@ def _may_exceed_rendered(source: str, cap: int) -> bool:
     unsoundness. Instead trust the cheap arithmetic ONLY for prose containing no
     tag-producing markup at all, and measure everything else for real.
     """
-    if len(source) >= cap:
+    # In UTF-16 units, the cap's own unit: an astral character costs two.
+    size = _utf16_len(source)
+    if size >= cap:
         return True
     if _MARKUP_HINT_RE.search(source):
         return True  # tags will be emitted -- refuse to guess, measure instead
     # Tag-free prose: the only growth left is ``html.escape``, which adds at most
     # 5 chars per escape-worthy character (``'`` -> ``&#x27;``).
     escapes = sum(source.count(c) for c in ("&", "<", ">", '"', "'"))
-    return len(source) + 5 * escapes >= cap
+    return size + 5 * escapes >= cap

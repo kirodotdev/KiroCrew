@@ -78,7 +78,10 @@ from kiro_crew.apps.builtins.aws_control.backend.storage_versions import (
 )
 from kiro_crew.deploy import engine
 from kiro_crew.deploy.engine import AWSError, _checked
-from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.security import (  # noqa: F401 - pinned by test_campaign_facades_base_public_names.py
+    redact_credentials,
+    redact_exfiltration_urls,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -91,8 +94,10 @@ PRESIGN_MAX_SECS = 7 * 24 * 3600
 #: Object keys are user-derived (file and folder names). One conservative
 #: shape: printable segments joined by ``/``, no empty / dot / dot-dot
 #: segment, no leading slash, bounded length. S3 allows far more; the drive
-#: does not need to.
-_KEY_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()+@=-]{0,254}$")
+#: does not need to. The segment ends at ``\Z``, not ``$``: ``$`` also matches
+#: before a trailing newline, which would let "a.txt\n" through as a second,
+#: look-alike object key.
+_KEY_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()+@=-]{0,254}\Z")
 
 
 def validate_key(key: str) -> Optional[str]:
@@ -153,8 +158,9 @@ def list_section(
         # other tools): a key embedding a credential or beacon URL must not
         # reach the dashboard verbatim. Same double-pass discipline as every
         # other egress surface.
-        name, _ = redact_credentials(name)
-        name, _ = redact_exfiltration_urls(name)
+        from kiro_crew.security import redact
+
+        name = redact(name)
         return name
 
     files = [
@@ -1109,8 +1115,9 @@ def search_keys(
     """
 
     def _safe_name(name: str) -> str:
-        name, _ = redact_credentials(name)
-        name, _ = redact_exfiltration_urls(name)
+        from kiro_crew.security import redact
+
+        name = redact(name)
         return name
 
     prefix = SECTION_PREFIXES[section]
@@ -1188,9 +1195,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         DRIVE_ID,
         TAG_DRIVE,
         _assert_owned_by,
+        _partition,
         create_drive,
+        ensure_tls_only_policy,
         find_drive,
         new_bucket_name,
+        no_drive_message,
+        searched_region,
     )
     from kiro_crew.apps.builtins.aws_control.backend.storage_staging import (  # noqa: F401
         _S3_INVALID_RANGE_CODE,

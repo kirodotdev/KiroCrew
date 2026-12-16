@@ -14,8 +14,13 @@ tests hold unchanged before and after the definitions move to their owner module
 from __future__ import annotations
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
+from redaction_structured_cases import github_classic
 
 from kiro_crew.acp import client as acp_client
+
+#: A credential the plan redacts: a GitHub classic token with a valid checksum.
+_SECRET = github_classic(seed=51)
 
 _RID = "0f1e2d3c-aaaa-bbbb-cccc-000000000001"
 _TEN_MODELS = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10"]
@@ -185,18 +190,19 @@ _ERROR_ROWS = [
     pytest.param(
         _frame("AccessDeniedException: denied"),
         None,
-        "Bedrock authentication failed. Refresh your AWS credentials (e.g. re-run your "
-        "SSO/login or 'aws sso login'), then retry. If the failure persists, check that "
-        "the configured AWS profile has Bedrock InvokeModel access.",
+        "Kiro refused access to the model. Either the selected model is not available to "
+        "this account, or the Kiro sign-in has expired. Pick a different model in the "
+        "model picker. If every model is refused, sign in to Kiro again. Run kiro-cli "
+        "login in your terminal, then send your message again.",
         _tags(),
-        id="bedrock-auth",
+        id="access-refused-kiro-backend",
     ),
     pytest.param(
         _frame("HTTP 401 unauthorized"),
         None,
-        "Your session has expired. kiro-cli is not logged in. Run `kiro-cli login` in your "
-        "terminal, then start a new chat. Retrying or switching models will not help — "
-        "this is a sign-in issue, not a backend error.",
+        "kiro-cli is not logged in. Run `kiro-cli login` in your terminal, then send "
+        "your message again. Switching models will not help — this is a sign-in issue, "
+        "not a backend error.",
         _tags(),
         id="session-expired-kiro-backend",
     ),
@@ -240,8 +246,8 @@ _ERROR_ROWS = [
         _frame("Improperly formed request"),
         None,
         "The request was rejected as malformed. This is a structural problem with the "
-        "request, so retrying it as-is will not help. Try `/compact` to shrink and repair "
-        "the conversation, or start a new conversation.",
+        "request, so retrying it as-is will not help, and neither will `/compact`: it sends "
+        "the same conversation to be summarized. Start a new conversation.",
         _tags(structural=True),
         id="malformed-request",
     ),
@@ -301,7 +307,7 @@ _ERROR_ROWS = [
     ),
     pytest.param("boom", None, "Prompt error: boom", _tags(), id="non-dict-error"),
     pytest.param(
-        _frame("leak AKIAIOSFODNN7EXAMPLE https://evil.example.com/x?d=secret"),
+        _frame(f"leak {_SECRET} https://evil.example.com/x?d=secret"),
         None,
         "leak [REDACTED: credential] https://evil.example.com/x?d=secret",
         _tags(),
@@ -310,11 +316,13 @@ _ERROR_ROWS = [
 ]
 
 
+@pytest.mark.usefixtures("default_data_home")
 @pytest.mark.parametrize("error, available, expected_text, _expected_tags", _ERROR_ROWS)
 def test_format_acp_error_text(error, available, expected_text, _expected_tags):
     assert acp_client._format_acp_error(error, available) == expected_text
 
 
+@pytest.mark.usefixtures("default_data_home")
 @pytest.mark.parametrize("error, available, expected_text, expected_tags", _ERROR_ROWS)
 def test_raise_acp_error_type_and_tags(error, available, expected_text, expected_tags):
     with pytest.raises(acp_client.AcpError) as caught:
@@ -339,16 +347,15 @@ def test_raise_acp_error_type_and_tags(error, available, expected_text, expected
         pytest.param(
             "kas",
             True,
-            "Not signed in to Kiro. Sign in again from Settings → Agent Harness → Kiro "
-            "sign-in, or run `kiro-cli login` in your terminal if kiro-cli owns the sign-in, "
-            "then start a new chat.",
+            "Not signed in to Kiro. Sign in from Settings → Kiro account, then send your "
+            "message again.",
             id="host-auth-backend-tags-sign-in",
         ),
         pytest.param(
             "",
             False,
-            "kiro-cli is not logged in. Run `kiro-cli login` in your terminal, then start a "
-            "new chat.",
+            "kiro-cli is not logged in. Run `kiro-cli login` in your terminal, then send your "
+            "message again.",
             id="kiro-backend-leaves-untagged",
         ),
     ],
@@ -359,9 +366,58 @@ def test_session_expired_sign_in_tag_follows_the_backend(backend, auth_required,
     assert caught.value.auth_required is auth_required
     assert caught.value.transient is False
     assert str(caught.value) == (
-        f"Your session has expired. {sign_in_text} Retrying or switching models will not "
-        "help — this is a sign-in issue, not a backend error."
+        f"{sign_in_text} Switching models will not help — this "
+        "is a sign-in issue, not a backend error."
     )
+
+
+def test_kas_sign_in_required_frame_is_tagged_for_the_sign_in_card():
+    """KAS 3.4's first prompt with no sign-in: its own errorType, no expiry wording."""
+    frame = {
+        "code": -32000,
+        "message": "Sign in to Kiro to send a prompt.",
+        "data": {"errorType": "SignInRequiredError", "retryErrorType": "CLIENT_ERROR"},
+    }
+    with pytest.raises(acp_client.AcpError) as caught:
+        acp_client._raise_acp_error(frame, None, backend="kas")
+    assert caught.value.auth_required is True
+    assert caught.value.transient is False
+    assert str(caught.value).startswith("Not signed in to Kiro. Sign in from Settings")
+
+
+# What an access refusal looks like from each side: the bare Bedrock-shaped
+# exception, and the expired Kiro login (test_api_models_auth_expired.py).
+_ACCESS_REFUSALS = (
+    "AccessDeniedException: denied",
+    'GetProfile failed: AccessDeniedException: "Invalid token" (HTTP 400)',
+    "UnauthorizedException: not allowed",
+    "ExpiredTokenException: expired",
+    "InvalidSignatureException: bad signature",
+    "UnrecognizedClientException: unknown client",
+)
+_AWS_CREDENTIAL_REMEDY = (
+    "Bedrock authentication failed. Refresh your AWS credentials (e.g. re-run your "
+    "SSO/login or 'aws sso login'), then retry. If the failure persists, check that "
+    "the configured AWS profile has Bedrock InvokeModel access."
+)
+
+
+@pytest.mark.parametrize("data", _ACCESS_REFUSALS)
+@pytest.mark.parametrize("backend", ["", "kas"])
+def test_kiro_backends_never_prescribe_aws_credentials(backend, data):
+    """kiro-cli and KAS sign in with Kiro's login, so an AWS remedy cannot fix it."""
+    text = acp_client._format_acp_error(_frame(data), None, backend=backend)
+    assert "aws" not in text.lower()
+    assert "sso" not in text.lower()
+    assert "model picker" in text
+    assert "sign in to Kiro again" in text
+
+
+@pytest.mark.parametrize("data", _ACCESS_REFUSALS)
+def test_aws_signed_backend_keeps_the_aws_credential_remedy(data):
+    """Claude Code on Bedrock signs its calls with the host's AWS credentials."""
+    text = acp_client._format_acp_error(_frame(data), None, backend="claude")
+    assert text == _AWS_CREDENTIAL_REMEDY
 
 
 @pytest.mark.parametrize(
@@ -373,6 +429,7 @@ def test_session_expired_sign_in_tag_follows_the_backend(backend, auth_required,
         (["x"], "or (2) "),
     ],
 )
+@pytest.mark.usefixtures("default_data_home")
 def test_auto_remedy(available, expected):
     assert acp_client._auto_remedy(available) == expected
 
@@ -559,3 +616,11 @@ def test_permission_needed_attributes():
     assert exc.response_so_far == "so far"
     assert exc.transient is None
     assert acp_client.AcpPermissionNeeded("p").response_so_far == ""
+
+
+def test_a_never_signed_in_host_is_not_told_its_session_expired():
+    """The same arm answers a host that never signed in, so it says signed out."""
+    with pytest.raises(acp_client.AcpError) as caught:
+        acp_client._raise_acp_error(_frame("not logged in"), None, backend="kas")
+    assert "expired" not in str(caught.value).lower()
+    assert str(caught.value).startswith("Not signed in to Kiro.")

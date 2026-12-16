@@ -18,6 +18,7 @@ import json
 import stat
 import sys
 import textwrap
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -157,10 +158,46 @@ FAKE_BROWSER_SOURCE = textwrap.dedent("""\
                         {"type": "string", "value": "x" * spec["bytes"]}]})
             if SCENARIO.get("load", True) and not SCENARIO.get("load_first"):
                 event("Page.loadEventFired", {"timestamp": 2})
+        elif method == "Page.captureScreenshot":
+            # The scenario's pictures in order, the last one repeated; an error when the
+            # scenario says so, and nothing at all when it holds the browser silent.
+            record("command", method=method, params=message.get("params"))
+            if SCENARIO.get("screenshot_error"):
+                send({"id": message["id"], "error": {"code": -32000, "message": "no surface"}})
+            elif SCENARIO.get("screenshot_silent"):
+                pass
+            else:
+                shots = SCENARIO.get("screenshots") or [""]
+                taken = SCENARIO.setdefault("_taken", 0)
+                SCENARIO["_taken"] = taken + 1
+                send({"id": message["id"], "result": {"data": shots[min(taken, len(shots) - 1)]}})
+        elif method == "Runtime.evaluate" and "evaluate" in SCENARIO:
+            # The scenario's whole reply: a "result" the runner reads, or an "error".
+            record("command", method=method, params=message.get("params"))
+            send({"id": message["id"], **SCENARIO["evaluate"]})
         else:
             record("command", method=method, params=message.get("params"))
             send({"id": message["id"], "result": {}})
     """)
+
+
+#: The log also holds the browser's own pid and temp folder names. A Linux pid has at most
+#: 7 digits and a temp folder's random part 8 characters, so a value at least this long
+#: cannot turn up inside one of them by chance.
+DISTINCT_VALUE_LENGTH = 9
+
+
+def _scalars(value: Any) -> Iterator[str]:
+    """Every key and every scalar in a decoded JSON value, as text."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _scalars(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _scalars(item)
+    elif value is not None:
+        yield str(value)
 
 
 class FakeBrowser:
@@ -196,3 +233,19 @@ class FakeBrowser:
         complete = text[: text.rfind("\n") + 1]
         rows = [json.loads(line) for line in complete.splitlines()]
         return [row for row in rows if row["kind"] == kind]
+
+    def assert_never_received(self, *values: str | int) -> None:
+        """Fail if any of ``values`` is in anything the browser received.
+
+        Each row is decoded, so a value is found however JSON escaped it, and a value is
+        looked for inside every key, string and number, so a document that embeds it is
+        caught. Call it once the browser is done: every line is read, and a torn one fails.
+        """
+        short = [value for value in values if len(str(value)) < DISTINCT_VALUE_LENGTH]
+        if short:
+            raise ValueError(f"short enough to occur in a pid or a temp folder name: {short}")
+        text = (self.directory / "received.jsonl").read_text()
+        received = [scalar for line in text.splitlines() for scalar in _scalars(json.loads(line))]
+        for value in values:
+            needle = str(value)
+            assert not any(needle in scalar for scalar in received), value

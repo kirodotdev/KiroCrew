@@ -1,6 +1,8 @@
 import type { MotionValue } from 'motion-dom'
 import type { Dispatch, SetStateAction, MutableRefObject, RefObject } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
+import { startTransition, useEffect, useLayoutEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { KiroCrewAgent } from '../../../components/AgentSelector'
 import type { MobileNavRailRenderer } from '../../../components/MobileNavRailContext'
 import type { HoverIntent } from '../../../hooks/useHoverIntent'
@@ -16,21 +18,33 @@ import MobileTopBar from './MobileTopBar'
 import ChatSidebar from '../../ChatSidebar'
 import { SIDEBAR_MAX } from '../sidebarWidth'
 import OverlayDrawer from '../../../components/OverlayDrawer'
+import { AdoptPaneHost, useKeptPaneHost } from '../../../components/AdoptPaneHost'
 import SessionFlyout, { TOGGLE_RECT } from '../SessionFlyout'
 import { PanelLeftLight, PanelLeftSolid } from '../../../components/icons/panels'
 import SlotTagPopover from '../../../components/SlotTagPopover'
 import { i18nT } from '../../../i18n/t'
 import { uiLocation } from '../../../uiLocations/uiLocation'
 import { GuideRevealScope } from '../../../guide/GuideRevealScope'
+import { OffScreenOverlayScope } from '../../../components/overlayRoot'
+import { whenIdle } from '../../../lib/whenIdle'
+
+/** Longest the phone waits for an idle moment to build the drawer's session list. */
+const PANE_PREWARM_IDLE_TIMEOUT_MS = 4000
 
 interface SessionsSidebarChromeProps {
   embedMode?: 'chat' | 'sessions'
   mode?: string
   activeSlot: string | null
+  /** The open session's loaded transcript has been rendered: the phone holds
+   *  the drawer's idle-time list build until then. */
+  transcriptShown: boolean
   connected: boolean
   creatingSlot: boolean
   dispatch: AppDispatch
   filteredSlots: ChatSlot[]
+  /** `filteredSlots` without a Crew Mode root's crew members: what the collapsed-sidebar
+   *  flyout lists (the sidebar filters its own prop; the main pane keeps every row). */
+  personSlots: ChatSlot[]
   isMobile: boolean
   keyboardInset: number
   mobileNavRail: MobileNavRailRenderer | null
@@ -40,7 +54,9 @@ interface SessionsSidebarChromeProps {
   topbarTrailSlot: HTMLElement | null
   vv: VisualViewport
   activityOpen: boolean
-  clearSplitOnSelect: () => void
+  /** ChatSidebar's `onSelectSlot`: leaves split view and, with "Open Sidebar
+   *  Sessions in a Session Tab" on, gives the session its own tab. */
+  selectFromSidebar: (key: string) => void
   history: SessionInfo[]
   historyHasMore: boolean
   navigateToEmbeddedSlot: (key: string) => void | Promise<void>
@@ -56,7 +72,7 @@ interface SessionsSidebarChromeProps {
   canStageSessionRef: boolean
   chatPaneEl: HTMLDivElement | null
   stageSessionRef: (ref: SessionRef) => void
-  openSlotInNewTab: (key: string, opts?: { background?: boolean; }) => void
+  openSlotInNewTab: (key: string, opts?: { background?: boolean; requestSeq?: number }) => void
   ownsSessionTabs: boolean
   activePoppedOut: boolean
   focusActivePopout: (id: string) => void
@@ -79,7 +95,9 @@ interface SessionsSidebarChromeProps {
   winW: number
   closeSidebar: () => void
   containerH: number
-  drawerDragging: boolean
+  /** Whether a drag owns the drawer, read at click time (a ref, so a drag
+   *  does not re-render the page). */
+  drawerDragging: { readonly current: boolean }
   drawerMounted: boolean
   drawerPanelRef: MutableRefObject<HTMLDivElement | null>
   drawerScrim: MotionValue<number>
@@ -99,19 +117,86 @@ interface SessionsSidebarChromeProps {
   flyoutNew: () => void
   mobileNewSessionItem: { label: string; disabled: boolean; onSelect: () => void; }
   topbarSessionsToggle: JSX.Element
+  onPromote: () => void
+  promoting: boolean
+  /** Opens the chat's history search, from the phone bar's ⋯ menu. */
+  onOpenSearch: () => void
+  /** Split View's "show this session in that pane"; unset outside it. */
+  showSessionInPane?: (leafId: string, slot: string) => void
 }
 
 /**
  * The sessions chrome around the chat pane: the phone drawer and its scrim, the desktop sidebar toggle and its recents flyout, the sidebar or drawer itself (or the embedded sessions list), the phone top bar, and the tag popover.
  */
 export default function SessionsSidebarChrome({
-  embedMode, mode, activeSlot, connected, creatingSlot, dispatch, filteredSlots, isMobile, keyboardInset, mobileNavRail, surfaceUnreadSlots, titleInTopbar, topbarSlot, topbarTrailSlot, vv,
-  activityOpen, clearSplitOnSelect, history, historyHasMore, navigateToEmbeddedSlot, openEmbeddedCrewWindow, splitMode, defaultAgent, installedAgents, sidebarAgents, sidebarChoices, setActionError, showActionError,
+  embedMode, mode, activeSlot, transcriptShown, connected, creatingSlot, dispatch, filteredSlots, personSlots, isMobile, keyboardInset, mobileNavRail, surfaceUnreadSlots, titleInTopbar, topbarSlot, topbarTrailSlot, vv,
+  activityOpen, selectFromSidebar, history, historyHasMore, navigateToEmbeddedSlot, openEmbeddedCrewWindow, splitMode, defaultAgent, installedAgents, sidebarAgents, sidebarChoices, setActionError, showActionError,
   canStageSessionRef, chatPaneEl, stageSessionRef, openSlotInNewTab, ownsSessionTabs, activePoppedOut, focusActivePopout, openActivePopout, splitFeatureEnabled, currentSlot, effectiveMode, title,
   activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarDragging, setSidebarWidth, sidebarAutoHidden, sidebarDragging, splitAnchorForActive, effectiveSidebarWidth, toggleAct,
   winW, closeSidebar, containerH, drawerDragging, drawerMounted, drawerPanelRef, drawerScrim, drawerScrimRef, drawerX, expandFrom, expandSidebar, flyout, flyoutEligible, flyoutSurfaceRef,
-  flyoutTriggerRef, openSidebar, revealSourceLink, sidebarOnScreen, sidebarOpen, flyoutSwitch, flyoutNew, mobileNewSessionItem, topbarSessionsToggle,
+  flyoutTriggerRef, openSidebar, revealSourceLink, sidebarOnScreen, sidebarOpen, flyoutSwitch, flyoutNew, mobileNewSessionItem, topbarSessionsToggle, onPromote, promoting, onOpenSearch,
+  showSessionInPane,
 }: SessionsSidebarChromeProps) {
+  const sessionsPane = (
+    <ChatSidebar
+      slots={filteredSlots}
+      activeSlot={activeSlot}
+      unreadSlots={surfaceUnreadSlots}
+      history={history}
+      historyHasMore={historyHasMore}
+      defaultAgent={defaultAgent}
+      installedAgents={installedAgents}
+      rowAgents={sidebarAgents}
+      rowChoices={sidebarChoices}
+      mode={mode}
+      onWidthChange={setSidebarWidth}
+      onDragChange={setSidebarDragging}
+      fillsHost={isMobile}
+      collapsible={!isMobile}
+      staticRows={isMobile}
+      onSelectSlot={selectFromSidebar}
+      splitMode={splitMode}
+      onOpenSlotInNewTab={ownsSessionTabs ? openSlotInNewTab : undefined}
+      onOpenSource={revealSourceLink}
+      // Only offer the pane as a drop target when a composer exists to show
+      // the chip — see canStageSessionRef for why this is a named predicate.
+      // Split View drops on its panes instead.
+      chatDropTarget={canStageSessionRef || showSessionInPane ? chatPaneEl : null}
+      onDropSessionRef={stageSessionRef}
+      canStageSessionRef={canStageSessionRef}
+      onShowSessionInPane={showSessionInPane}
+    />
+  )
+  // Once opened, the session list stays mounted while the sidebar (desktop)
+  // or the drawer (phone) is closed. It renders into `paneHost`, which the
+  // drawer adopts while open and lets go of when closed, so reopening puts
+  // the same list back on screen instead of mounting it again. Closed, it
+  // takes the same updates it takes open.
+  const keepPaneMounted = !embedMode
+  const paneHost = useKeptPaneHost()
+  // The phone drawer resets its direct child's card border, radius and
+  // margin; the list sits one level down, inside `paneHost`, so the host
+  // carries the same resets.
+  useLayoutEffect(() => {
+    if (paneHost) paneHost.className = isMobile ? '[&>*]:!rounded-none [&>*]:!border-0 [&>*]:!m-0' : ''
+  }, [paneHost, isMobile])
+  const drawerOpen = isMobile ? drawerMounted : sidebarOpen
+  const [paneOpened, setPaneOpened] = useState(drawerOpen)
+  if (drawerOpen && !paneOpened) setPaneOpened(true)
+  const keptPane = keepPaneMounted && paneHost != null
+  // Phone: build the kept list at the first idle moment rather than inside the
+  // first swipe that reveals the drawer. Built there, its mount was one long
+  // task under the finger, followed by a run
+  // of follow-up renders while the panel was still being dragged. Held until
+  // the session's transcript is on screen: the transcript renders at deferred
+  // priority, and a build started while it was still arriving was rendered
+  // together with it, so the session took longer to appear. A transition, so
+  // the build yields to anything the user does meanwhile.
+  useEffect(() => {
+    if (!isMobile || !keptPane || paneOpened || !transcriptShown) return
+    return whenIdle(() => startTransition(() => setPaneOpened(true)), PANE_PREWARM_IDLE_TIMEOUT_MS)
+  }, [isMobile, keptPane, paneOpened, transcriptShown])
+  const paneSlot = keptPane ? <AdoptPaneHost host={paneHost} /> : sessionsPane
   return (
     <>
       <AnimatePresence>
@@ -141,7 +226,7 @@ export default function SessionsSidebarChrome({
             // Ignored while a drag owns the panel: the release that ends a
             // close gesture lands here as a click, and treating it as a
             // tap-to-dismiss would run a second close over the settle.
-            onClick={() => { if (!drawerDragging) closeSidebar() }}
+            onClick={() => { if (!drawerDragging.current) closeSidebar() }}
           />
         )}
       </AnimatePresence>
@@ -177,7 +262,7 @@ export default function SessionsSidebarChrome({
           <SessionFlyout
             key="session-flyout"
             ref={flyoutSurfaceRef}
-            slots={filteredSlots}
+            slots={personSlots}
             activeSlot={activeSlot}
             unreadSlots={surfaceUnreadSlots}
             // The flyout is a session list, which gains nothing past
@@ -223,9 +308,12 @@ export default function SessionsSidebarChrome({
       // The sessions sidebar's collapse owner (desktop) and the phone's
       // sessions drawer owner: a guide's reveal step completes the moment
       // this says open. Outside the drawer, so "closed" is said while the
-      // drawer's contents are unmounted.
+      // drawer is closed.
       <GuideRevealScope id={isMobile ? 'chat.sessions-drawer' : 'chat.sessions-sidebar'} open={sidebarOpen}>
       <OverlayDrawer open={isMobile ? drawerMounted : sidebarOpen} width={isMobile ? Math.max(0, winW - DRAWER_UNCOVERED_PX) : effectiveSidebarWidth} dragging={sidebarDragging} slideX={isMobile ? drawerX : undefined} slideRef={drawerPanelRef}
+        // Covers the chat pane only while open: on a phone `sidebarOpen` is
+        // the drawer's open phase, false while it slides out (#23564).
+        coversPane={isMobile && sidebarOpen}
         // Mobile only: the same visible-band inset the scrim above carries, so the
         // two surfaces move together. Margins rather than restated edges is what
         // matters here: top-safe-offset-[42px] and bottom-safe compose env() insets
@@ -248,7 +336,7 @@ export default function SessionsSidebarChrome({
         // covers the whole safe-area height like the App nav drawer it
         // replaces on this route -- the rail's brand mark then sits where
         // that drawer's did. Close: scrim tap, swipe, Back -- all unchanged.
-        morph={!isMobile} morphTarget={TOGGLE_RECT} expandFrom={expandFrom} contentH={Math.max(0, containerH - 8)} className={isMobile ? `mobile-sessions-overlay fixed ${titleInTopbar ? 'top-safe' : 'top-safe-offset-[42px]'} bottom-safe left-safe z-50 bg-bg-elevated !py-0 rounded-r-xl shadow-lg [&>*]:!rounded-none [&>*]:!border-0 [&>*]:!m-0` : ''}>
+        morph={!isMobile} morphTarget={TOGGLE_RECT} expandFrom={expandFrom} contentH={Math.max(0, containerH - 8)} className={isMobile ? `mobile-sessions-overlay fixed ${titleInTopbar ? 'top-safe' : 'top-safe-offset-[42px]'} bottom-safe left-safe z-50 bg-bg-elevated !py-0 rounded-r-xl shadow-lg [&>*]:!rounded-none [&>*]:!border-0 [&>*]:!m-0` : 'kc-vt-sessions'}>
         {/* Phone chat page: ONE drawer holds the shell's navigation rail (72px,
             from MobileNavRailContext) beside the sessions pane, Discord-style, so
             the bar above needs no second drawer trigger. The pane keeps its
@@ -258,40 +346,6 @@ export default function SessionsSidebarChrome({
             rows that leave it `replace` the duplicate history entry
             `pushDrawerEntry` minted, so Back lands on the chat. */}
         {(() => {
-        const sessionsPane = (
-        <ChatSidebar
-          slots={filteredSlots}
-          activeSlot={activeSlot}
-          unreadSlots={surfaceUnreadSlots}
-          history={history}
-          historyHasMore={historyHasMore}
-          defaultAgent={defaultAgent}
-          installedAgents={installedAgents}
-          rowAgents={sidebarAgents}
-          rowChoices={sidebarChoices}
-          mode={mode}
-          onWidthChange={setSidebarWidth}
-          onDragChange={setSidebarDragging}
-          fillsHost={isMobile}
-          collapsible={!isMobile}
-          staticRows={isMobile}
-          onSelectSlot={clearSplitOnSelect}
-          onOpenSlotInNewTab={ownsSessionTabs ? openSlotInNewTab : undefined}
-          onOpenSource={revealSourceLink}
-          // Only offer the pane as a drop target when a composer exists to show
-          // the chip — see canStageSessionRef for why this is a named predicate.
-          chatDropTarget={canStageSessionRef ? chatPaneEl : null}
-          onDropSessionRef={stageSessionRef}
-          // Desktop-only by design (the narrow-viewport-required exemption):
-          // the scroll peek draws a clipped title in full past the sidebar's
-          // edge, over the chat beside it. On a phone the sessions pane is a
-          // near-full-width drawer with no chat beside it, so titles are not
-          // clipped by a narrow sidebar and there is nothing to draw over; the
-          // full title stays reachable there through the row's title tooltip
-          // and the rename box.
-          scrollPeek={!isMobile}
-        />
-        )
         return isMobile && mobileNavRail ? (
           <div className="flex h-full min-h-0 w-full" data-testid="mobile-split-drawer">
             {mobileNavRail({ onActivate: closeSidebar })}
@@ -301,11 +355,19 @@ export default function SessionsSidebarChrome({
             {/* The drawer's `[&>*]` resets (no card border/radius/margin on the
                 sidebar root) reach only its direct child, which is now this
                 wrapper -- so the wrapper carries the same resets one level down. */}
-            <div className="flex-1 min-w-0 h-full min-h-0 flex flex-col overflow-hidden bg-bg-elevated [&_.sidebar-inner]:!bg-bg-elevated [&_.sidebar-inner]:!w-full [&_.sidebar-inner]:!min-w-0 [&_.sidebar-inner]:!shrink [&>*]:!rounded-none [&>*]:!border-0 [&>*]:!m-0">{sessionsPane}</div>
+            <div className="flex-1 min-w-0 h-full min-h-0 flex flex-col overflow-hidden bg-bg-elevated [&_.sidebar-inner]:!bg-bg-elevated [&_.sidebar-inner]:!w-full [&_.sidebar-inner]:!min-w-0 [&_.sidebar-inner]:!shrink [&>*]:!rounded-none [&>*]:!border-0 [&>*]:!m-0">{paneSlot}</div>
           </div>
-        ) : sessionsPane
+        ) : paneSlot
         })()}
       </OverlayDrawer>
+      {/* Keyed on the form so a phone/desktop switch mounts the list afresh,
+          as it did before the list was kept: its row windowing is chosen once
+          per mount from `staticRows`. Closed, its menus and selects close as
+          they would on a click outside (`OffScreenOverlayScope`). */}
+      {keptPane && paneOpened && paneHost && createPortal(
+        <OffScreenOverlayScope offScreen={!sidebarOpen}>{sessionsPane}</OffScreenOverlayScope>,
+        paneHost, isMobile ? 'phone' : 'desktop',
+      )}
       </GuideRevealScope>
       )}
       <MobileTopBar
@@ -335,6 +397,10 @@ export default function SessionsSidebarChrome({
         activeIsSplitAnchor={activeIsSplitAnchor}
         enterSplit={enterSplit}
         mobileNewSessionItem={mobileNewSessionItem}
+        onPromote={onPromote}
+        promoting={promoting}
+        onOpenSearch={onOpenSearch}
+        personSlots={personSlots}
         dispatch={dispatch}
       />
 

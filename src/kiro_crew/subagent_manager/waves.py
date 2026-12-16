@@ -156,16 +156,46 @@ class WaveDigestCoordinator(ManagerComponent):
         children of this wave's members, so a sibling wave under the same
         parent cannot make this True. It is read-only and never withholds the
         digest — it only informs the wording.
+
+        Reads manager state only. A nested child queued outside the dispatch
+        window exists only as a task-store row, which
+        :meth:`wave_has_live_nested_spawns_async_impl` also counts.
         """
-        if not batch_id:
+        member_keys = self._wave_member_keys(batch_id)
+        return bool(member_keys) and self._nested_live_in_memory(batch_id, member_keys)
+
+    async def wave_has_live_nested_spawns_async_impl(self, batch_id: str) -> bool:
+        """:meth:`wave_has_live_nested_spawns_impl` plus the task store: a
+        member's child accepted while the dispatch window was full has a
+        queued row and nothing in memory. The in-memory halves are read on the
+        loop, each member's store count off it. A store nobody could read
+        answers True (``UNKNOWN_PENDING``), so the digest does not claim a
+        completion it could not check."""
+        member_keys = self._wave_member_keys(batch_id)
+        if not member_keys:
             return False
-        member_keys = {
+        if self._nested_live_in_memory(batch_id, member_keys):
+            return True
+        admission = self._manager._admission
+        for key in sorted(member_keys):
+            if await admission.taskq_overflow_async(key) > 0:
+                return True
+        return False
+
+    def _wave_member_keys(self, batch_id: str) -> set[str]:
+        """The session keys of *batch_id*'s members: the parent key their own
+        spawns carry (``conversation_key`` else ``subagent:<id>``)."""
+        if not batch_id:
+            return set()
+        return {
             (a.conversation_key or f"subagent:{a.id}")
             for a in self._manager._agents.values()
             if a.batch_id == batch_id
         }
-        if not member_keys:
-            return False
+
+    def _nested_live_in_memory(self, batch_id: str, member_keys: set[str]) -> bool:
+        """Whether a running or in-memory queued spawn outside *batch_id* has
+        one of *member_keys* as its parent."""
         if any(
             not a.done and a.batch_id != batch_id and a.parent_session_key in member_keys
             for a in self._manager._agents.values()
@@ -186,8 +216,12 @@ class WaveDigestCoordinator(ManagerComponent):
             return
         self._manager._seen_batches.discard(batch_id)
         self._manager._batch_submitted.pop(batch_id, None)
+        self._manager._batch_owner.pop(batch_id, None)
         self._manager._batch_progress_ts.pop(batch_id, None)
         self._manager._reports_in_flight.pop(batch_id, None)
+        held = self._manager._dismissed_held_infos
+        for _id in [i for i, info in held.items() if info.batch_id == batch_id]:
+            held.pop(_id, None)
 
     def record_lost_submission_impl(
         self,
@@ -214,6 +248,15 @@ class WaveDigestCoordinator(ManagerComponent):
         """
         if not batch_id:
             return
+        # A Dashboard card's turn starts no sub-agent (the spawn gate refuses every one of
+        # its spawns before any batch accounting), so no sibling of this member was counted
+        # and there is no wave to strand. Announcing a synthetic member would start a
+        # continuation turn on the parent that nobody marked as a card's.
+        from kiro_crew.dashboard import card_send
+
+        if parent_session_key and card_send.card_turn_running(parent_session_key):
+            logger.debug("lost submission %s ignored: its parent runs a card turn", batch_id)
+            return
         _bs = self._manager._batch_submitted.setdefault(batch_id, [0, max(0, int(batch_total))])
         _bs[0] += 1
         self._manager._batch_progress_ts[batch_id] = time.monotonic()
@@ -239,13 +282,10 @@ class WaveDigestCoordinator(ManagerComponent):
         )
         if self._manager._on_done:
             try:
-                # Synthetic record created ``done=True`` with a batch_id and
-                # routed to a DEFERRED announce: arm the hold synchronously
-                # here, before the ensure_future yield, so a sibling completion
-                # cannot read this member as done-but-unarmed and close the
-                # wave early. The ``_safe_announce`` arm is an
-                # idempotent backstop; the done-callback is the strand-guard
-                # for a task cancelled before its first run.
+                # Arm before the ensure_future yield, so a sibling cannot see
+                # this member done-but-unarmed and close the wave early. The
+                # done-callback releases the hold if the task is cancelled
+                # before its first run.
                 self._manager.arm_report_in_flight(info)
                 _lost_task = asyncio.ensure_future(self._manager._safe_announce(info))
                 self._hold_announce_task(f"lost-{info.id}", _lost_task)
@@ -310,7 +350,14 @@ class WaveDigestCoordinator(ManagerComponent):
                 continue  # live members will re-evaluate the wave on completion
             if any(p.get("batch_id") == batch_id for p in self._unstarted_entries()):
                 continue  # queued members still pending — not stuck
-            out.append((batch_id, members[0].parent_session_key if members else ""))
+            if members:
+                parent = members[0].parent_session_key
+            else:
+                # Every counted member was refused at spawn, or its finished card
+                # was dismissed or evicted: the gate recorded the wave's parent.
+                owner = self._manager._batch_owner.get(batch_id)
+                parent = owner[1] if owner else ""
+            out.append((batch_id, parent))
         return out
 
     def _reconcile_stuck_wave(self, batch_id: str, parent: str, now: float) -> None:
@@ -366,22 +413,13 @@ class WaveDigestCoordinator(ManagerComponent):
         for hold in self._expired_digest_holds(now):
             if not self._manager.batch_members_pending(hold[0]):
                 if self._manager.batch_reports_in_flight(hold[0]):
-                    # The wave is closing on its own -- the final member's
-                    # report is in flight and the real wave-close flush lands
-                    # when it is consumed. Forcing a partial digest here would
-                    # race it and could emit a duplicate chunk for the same
-                    # members. (The consumer clears every hold in the same
-                    # synchronous block that fires the chunk, so this skip
-                    # cannot observe a just-flushed wave's stale state.)
+                    # The final member's report is in flight and its
+                    # wave-close flush will land; forcing one here could emit
+                    # a duplicate chunk.
                     continue
-                # No pending members AND no report in flight, yet a hold has
-                # aged past the deadline: the wave-close flush is never coming.
-                # A terminal report ended without reaching the consumer (the
-                # injection-timeout / announce-failure arms release the hold
-                # but land no accounting), so no further completion event will
-                # re-enter the consumer for this wave -- the held sibling
-                # results would strand until gateway restart. Fall through and
-                # force the flush: this sweep is the only remaining exit.
+                # Nothing pending or in flight: a report ended without
+                # reaching the consumer, so no wave-close flush is coming.
+                # Force it, or the held results strand until restart.
             self._force_digest_flush_for(hold)
 
     async def _sweep_digest_holds_async_impl(self, now: float) -> None:
@@ -395,17 +433,83 @@ class WaveDigestCoordinator(ManagerComponent):
                 # hold aged with no report in flight: force the flush below
             self._force_digest_flush_for(hold)
 
+    def arm_digest_hold_deadline_impl(self, info: SubagentInfo) -> None:
+        """Run the hold-deadline sweep once the hold on *info* reaches its deadline.
+
+        The completion consumer calls this when it holds a finished member and has
+        stamped its ``_digest_held_at``. The reaper sweeps once every
+        ``_REAPER_INTERVAL``, so on its own a held result waited for the deadline
+        plus up to one interval, and more when a tick ran long. This one-shot timer
+        runs the same sweep at the deadline; the reaper's stays the backstop, as it
+        is for the task queue's wait deadlines. A member whose chunk already fired
+        has its stamp cleared, so its timer sweeps nothing. Each pending timer sits
+        in ``_digest_hold_timers`` until it fires, so ``cancel_all`` can cancel it.
+
+        The sweep ages the stamp with ``time.monotonic``, but a loop timer may run
+        up to one clock tick EARLY (15.6 ms on Windows), and a sweep that finds the
+        hold still young forces nothing. So the timer is armed one tick past the
+        deadline, and one that still finds the deadline ahead re-arms for the rest,
+        as the memory wait's ``arm_memory_wait`` does.
+        """
+        from kiro_crew import subagent as _facade
+
+        hold = _facade.DIGEST_HOLD_SECS
+        manager = self._manager
+        if hold <= 0 or manager._on_done is None or manager._shutting_down:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # no running loop (sync/test context): the reaper sweeps it
+        timers = manager._digest_hold_timers
+        tick = time.get_clock_info("monotonic").resolution
+
+        def _remaining() -> float:
+            return info._digest_held_at + hold - time.monotonic()
+
+        def _arm(delay: float) -> None:
+            handle: asyncio.TimerHandle
+
+            def _at_deadline() -> None:
+                timers.discard(handle)
+                if info._digest_held_at <= 0.0:
+                    return  # released by its chunk before the deadline
+                remaining = _remaining()
+                if remaining > 0:
+                    _arm(remaining + tick)
+                    return
+                sweep = asyncio.ensure_future(manager._sweep_digest_holds_async(time.monotonic()))
+                self._hold_announce_task(f"hold-deadline-{id(sweep)}", sweep)
+
+            handle = loop.call_later(delay, _at_deadline)
+            timers.add(handle)
+
+        _arm(max(0.0, _remaining()) + tick)
+
+    def _cancel_digest_hold_timers_impl(self) -> None:
+        """Cancel every hold-deadline timer still pending (shutdown)."""
+        timers = self._manager._digest_hold_timers
+        for handle in timers:
+            self._manager._cancel_task_intentionally(handle, reason="shutdown digest hold deadline")
+        timers.clear()
+
     def _expired_digest_holds(self, now: float) -> list[tuple[str, float, str, int]]:
         """``(batch id, hold age, parent session key, batch total)`` for every
         wave whose OLDEST hold is past the deadline."""
         from .. import subagent as _facade
 
+        held = self._manager._dismissed_held_infos
+        for _id, _info in list(held.items()):
+            if _info._digest_held_at <= 0.0 or _id in self._manager._teardown_cancelled_ids:
+                held.pop(_id, None)  # released by its chunk, or skipped below for good
         if _facade.DIGEST_HOLD_SECS <= 0 or self._manager._on_done is None:
             return []  # deadline disabled — count-trigger-only
         oldest: dict[str, float] = {}
         parents: dict[str, str] = {}
         totals: dict[str, int] = {}
-        for info in list(self._manager._agents.values()):
+        # A dismissed card's record left ``_agents`` (operator-mutable), but its
+        # result still waits for a chunk, so its hold still ages here.
+        for info in [*held.values(), *self._manager._agents.values()]:
             _bid = info.batch_id
             if not _bid or info._digest_held_at <= 0.0:
                 continue
@@ -518,6 +622,9 @@ class WaveDigestCoordinator(ManagerComponent):
         mark, so the next start replays it. Either way it has no run folder, so it is left out of
         the tombstones; the rest are returned for them.
         """
+        # A held stopped or failed member rides only for the give-up notice and
+        # keeps its own tombstone.
+        deliveries = [delivery for delivery in deliveries if not delivery.notice_only]
         owed = [delivery.agent_id for delivery in deliveries if delivery.report_owed]
         if not owed:
             return deliveries
@@ -567,11 +674,15 @@ class WaveDigestCoordinator(ManagerComponent):
                     # A restart orphan's notice: its own record, outcome included.
                     await asyncio.to_thread(write_tombstone, agent_id, **delivery.tombstone)
                 else:
-                    await asyncio.to_thread(
-                        mark_delivered,
-                        agent_id,
-                        elapsed=delivery.elapsed,
-                        credits=delivery.credits,
+                    # Through the batch settle, so a leaked completed run's
+                    # tombstone keeps ``leaked_process`` the way a digest's does,
+                    # and behind the run's own record write when it is still live.
+                    run = self._manager._agents.get(agent_id)
+                    await self._manager._write_record_in_order(
+                        () if run is None else (run,),
+                        settle_delivered_batch,
+                        (delivery,),
+                        writer=mark_delivered,
                     )
             except Exception:
                 logger.debug(
@@ -611,24 +722,25 @@ class WaveDigestCoordinator(ManagerComponent):
         # are cleared only on the carrier's positive acknowledgement
         # (``_report_delivered``) and otherwise stay owed for the replay.
         deliveries = self._settle_owed_reports(deliveries, delivered=info._report_delivered)
-        if not deliveries:
+        if not deliveries or info._report_undelivered:
+            # A give-up reached the parent at most as the failure notice, which
+            # names these members; its drain settles them, and until then their
+            # folders stay visible to restart reconciliation.
             return
         try:
-            # Off the loop: the tombstone write reads the existing file to
-            # preserve a recorded terminal outcome, and both callers of this
-            # settlement are coroutines. The swap above precedes the single
-            # await, so the re-entry guard still holds across the suspension.
-            #
-            # Handed over as ONE batch rather than awaited per delivery: the swap
-            # detaches them from ``info`` irrevocably, a per-delivery await makes
-            # every one after the first a cancellation point, and
-            # ``CancelledError`` is not an ``Exception`` -- so a shutdown landing
-            # mid-batch would discard the rest with nothing holding them, and each
-            # unwritten tombstone is a folder restart reconciliation admits, i.e. a
-            # duplicate completion. The batch carries each delivery's own elapsed
-            # and credits, so the tombstone still records the run's terminal usage.
-            await asyncio.to_thread(
-                settle_delivered_batch, tuple(deliveries), writer=mark_delivered
+            # Off the loop: the write reads the existing file to keep a recorded
+            # terminal outcome. ONE batch, not an await per delivery: the swap
+            # above detached them irrevocably, and a CancelledError (not an
+            # ``Exception``) between per-delivery awaits would drop the rest,
+            # each replaying on restart as a duplicate completion.
+            # Behind the record write of each member that is still live, so a
+            # member's ending tombstone cannot land over its delivered one.
+            agents = self._manager._agents
+            await self._manager._write_record_in_order(
+                [agents[d.agent_id] for d in deliveries if d.agent_id in agents],
+                settle_delivered_batch,
+                tuple(deliveries),
+                writer=mark_delivered,
             )
         except Exception:
             logger.debug("Failed to settle held subagents %s", deliveries, exc_info=True)

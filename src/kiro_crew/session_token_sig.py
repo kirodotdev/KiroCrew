@@ -33,16 +33,17 @@ it holds to another slot's key. So:
   lenient resolver. Fails closed to ``""`` on anything odd.
 
 Retraction belongs to ``session_pid._prune_stale_session_token_files`` rather than to a
-call at session teardown, and its lifecycle is worth stating exactly, because "sweep"
-suggests something it is not: it runs from ``cleanup_orphaned_sessions``, which is
-STARTUP AND GRACEFUL SHUTDOWN ONLY (``session_parts/sweeps.py`` says so in as many words). So a
-gateway that runs for a month prunes nothing in between, and the bound on the directory
-is one file per session started since the last boot or clean stop.
+call at session teardown, and its lifecycle is worth stating exactly: it runs from
+``cleanup_orphaned_sessions`` at startup and graceful shutdown, and from the session
+cleanup loop's periodic tick (``SessionCleanup._sweep_session_token_mappings``, at most
+once per ``SESSION_TOKEN_PRUNE_INTERVAL_SECS``). A mapping goes once it is unrefreshed for the TTL, so
+the bound on the directory is one file per session active within that window, whether
+or not the gateway has restarted.
 
-That is a deliberate cost rather than an oversight. A mapping outliving its session is
+Removal is deliberately age-based rather than prompt. A mapping outliving its session is
 not a forgery risk — it names a session that does not exist, and any holder of its token
 is inside the boundary below — so what is owed is bounding accumulation, not prompt
-removal; and a boot-time pass covers the case a teardown hook structurally cannot, a
+removal; and an age-based pass covers the case a teardown hook structurally cannot, a
 gateway killed without running one. Pruning also cannot cost a LIVE session its
 identity at any cadence: the mapping is republished at the start of every turn, before
 anything in that turn can call a tool.
@@ -113,11 +114,18 @@ import hashlib
 import hmac
 import logging
 import os
+import stat
+import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
 from kiro_crew.sel import sel_hmac_key_path
+
+if TYPE_CHECKING:
+    import asyncio
 
 # The hardened primitives are IMPORTED, not re-implemented. Both are security
 # behaviour rather than convenience: ``_read_regular_nofollow`` is the symlink /
@@ -139,6 +147,11 @@ logger = logging.getLogger(__name__)
 #: effective key without touching the SEL root or the key file on disk.
 _SUBKEY_DOMAIN = b"kirocrew.session_token.sig.v1"
 
+#: The data-home directory that holds every mapping. Only the gateway writes here: the
+#: sandbox seals it read-only (``sandbox_leaves._CREW_READONLY_LEAVES``), so a sandboxed
+#: process can read a mapping but cannot create or replace one.
+SESSION_TOKEN_DIR = "session-tokens"
+
 
 def _sig_path(token: str, cfg: Path) -> Path:
     """The mapping file for *token*, named by ``sha256(token)``.
@@ -156,7 +169,7 @@ def _sig_path(token: str, cfg: Path) -> Path:
     # so a presented token can hold a lone surrogate, which a strict encode
     # refuses by raising. It encodes every other string exactly as plain UTF-8.
     digest = hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()
-    return cfg / f"session_token_{digest}.sig"
+    return cfg / SESSION_TOKEN_DIR / f"session_token_{digest}.sig"
 
 
 def _derive_subkey(root: bytes) -> bytes:
@@ -286,10 +299,48 @@ def publish_session_token(token: str, session_key: str) -> None:
     cfg = config_dir()
     path = _sig_path(token, cfg)
     key = _load_hmac_key()
+    with MAPPING_WRITE_LOCK:
+        _write_mapping(path, key, token, session_key)
+
+
+#: Held around every write of a mapping in this process, and by the age-based
+#: prune (``session_pid._prune_stale_session_token_files``) around each file's
+#: age check and unlink, so the prune never removes a mapping written after it
+#: read the file's age. A ``threading`` lock: neither side runs on the event loop.
+MAPPING_WRITE_LOCK = threading.Lock()
+
+
+def _is_the_gateways_directory(directory: Path) -> bool:
+    """Whether *directory* is a real directory (never a link) owned by this user.
+
+    The data-home root is writable from a sandbox, so a sandboxed process can put a link or
+    a file at the directory's name before the gateway first creates it. ``lstat`` does not
+    follow; a link, a file or another owner's directory is refused rather than written through.
+    """
+    try:
+        info = os.lstat(directory)
+    except OSError:
+        return False
+    if platform_compat.is_link_or_junction(directory) or not stat.S_ISDIR(info.st_mode):
+        return False
+    getuid = getattr(os, "getuid", None)
+    return getuid is None or info.st_uid == getuid()
+
+
+def _write_mapping(path: Path, key: bytes | None, token: str, session_key: str) -> None:
+    """Write (or, without a key, invalidate) one mapping. Caller holds the lock."""
     if key is None:
         _invalidate(path)
         return
     try:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        if not _is_the_gateways_directory(path.parent):
+            logger.warning(
+                "not publishing an identity mapping: %s is not a real directory owned by the "
+                "gateway user; remove it and the next publication creates it",
+                path.parent.name,
+            )
+            return
         atomic_write(
             path,
             f"{_compute_sig(key, token, session_key)}\n{session_key}",
@@ -306,23 +357,27 @@ def publish_session_token(token: str, session_key: str) -> None:
         _invalidate(path)
         # Identity publication must never break a turn — the caller falls back to
         # whatever other source it has (the env var, the pid sidecar).
-        logger.debug("could not publish identity mapping", exc_info=True)
+        # Warning, not debug: the record directory is read-only inside a sandbox, so a
+        # publisher running there never succeeds; only the gateway can publish.
+        logger.warning("could not publish identity mapping", exc_info=True)
 
 
-def schedule_session_token_publish(token: str, session_key: str) -> None:
+def schedule_session_token_publish(token: str, session_key: str) -> asyncio.Future[None] | None:
     """Publish the mapping without blocking the event loop. Safe from sync code.
 
     ``rekey()`` is synchronous and is called from the event loop, while
     :func:`publish_session_token` is a key read plus an ``atomic_write`` — blocking
-    filesystem work that must not run there. This offloads it to the maintenance
+    filesystem work that must not run there. This offloads it to the identity
     executor when a loop is running (the same pool
     ``messaging.identity.publish_turn_identity`` uses for the pid mapping) and
     publishes inline when there is none, so a CLI or test context still gets the
     file written rather than silently skipped.
 
-    Fire-and-forget, like ``mcp_gateway.claim.schedule_claim``: the identity a turn
-    resolves is republished by the next turn anyway, so a lost publication costs at
-    most the window before it and must never fail a claim.
+    Returns the executor's future, or None when nothing was offloaded. Like
+    ``mcp_gateway.claim.schedule_claim``, the caller need not await it: the identity
+    a turn resolves is republished by the next turn anyway, so a lost publication
+    costs at most the window before it and must never fail a claim. A rekey's async
+    caller awaits it through ``mcp_gateway.claim.await_rekey_handoff``.
 
     Both arguments are TYPE-checked, not merely truth-checked, and for the same
     reason ``schedule_claim`` type-checks its socket path and pid: every caller
@@ -333,22 +388,22 @@ def schedule_session_token_publish(token: str, session_key: str) -> None:
     without one.
     """
     if not isinstance(token, str) or not isinstance(session_key, str):
-        return
+        return None
     if not token or not session_key:
-        return
+        return None
     import asyncio
 
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         publish_session_token(token, session_key)
-        return
+        return None
     # Imported here rather than at module scope: this module is imported by the
     # kirocrew-core stdio MCP server for VERIFICATION only, and that side must not
     # pay for the executor module's import graph.
-    from kiro_crew.executors import maintenance_executor
+    from kiro_crew.executors import identity_executor
 
-    loop.run_in_executor(maintenance_executor(), publish_session_token, token, session_key)
+    return loop.run_in_executor(identity_executor(), publish_session_token, token, session_key)
 
 
 def verify_session_token(token: str) -> str:
@@ -470,6 +525,14 @@ def session_key_from_env_token() -> str:
         token = os.environ.get(STUB_SESSION_TOKEN_ENV, "")
         if not token:
             return ""
-        return verify_session_token(token)
+        key = verify_session_token(token)
+        if key:
+            return key
+        # Under an enforced harness's credential mask the trust root is hidden, so the
+        # mapping cannot be verified here. A server holding an agent-socket capability
+        # asks the gateway instead, which resolves the same token's mapping itself.
+        from kiro_crew.agent_ipc_client import capability_session_key
+
+        return capability_session_key()
     except Exception:
         return ""

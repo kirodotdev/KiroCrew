@@ -78,6 +78,50 @@ def test_mcp_server_module_skips_gateway_stack(module: str, tmp_path: Path) -> N
     assert not loaded & set(HEAVY), sorted(loaded & set(HEAVY))
 
 
+#: Application subsystems a started-but-uncalled ``mcp-dashboard`` must not load.
+#: A Codex thread launches the server from the operator's own config and may
+#: never call it, so whatever the start imports is paid by every such helper.
+DASHBOARD_START_UNUSED = (
+    "kiro_crew.mcp_core",
+    "kiro_crew.history",
+    "kiro_crew.knowledge",
+    "kiro_crew.skills",
+    "kiro_crew.messaging",
+    "kiro_crew.session",
+    "kiro_crew.cron",
+    "kiro_crew.apps.bridges",
+)
+
+
+def test_dashboard_start_skips_unused_application_subsystems(tmp_path: Path) -> None:
+    """The real start-up path, ``slim_server(["mcp-dashboard"])``, in a fresh interpreter.
+
+    It runs every import the server makes before it reads stdin, including the
+    installed-app config-key scan. The first tool call imports ``mcp_core``.
+    """
+    (tmp_path / "home").mkdir()
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json, sys\n"
+            "from kiro_crew.mcp_entry import slim_server\n"
+            "assert slim_server(['mcp-dashboard']) is not None\n"
+            "print(json.dumps(sorted(sys.modules)))",
+        ],
+        env=_child_env(tmp_path, KIROCREW_PROJECT_DIR=str(tmp_path)),
+        cwd=str(tmp_path),
+        capture_output=True,
+        **UTF8_TEXT,
+        timeout=120,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    loaded = set(json.loads(out.stdout.strip().splitlines()[-1]))
+    assert "kiro_crew.mcp_dashboard" in loaded
+    assert not loaded & set(DASHBOARD_START_UNUSED), sorted(loaded & set(DASHBOARD_START_UNUSED))
+
+
 def test_slim_entry_module_scope_imports_nothing_from_the_package(tmp_path: Path) -> None:
     # Only the package root (whose __init__ is stdlib-only) may be present.
     probe = _loaded_after(
@@ -124,10 +168,44 @@ def test_valid_port_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
 # ── start-up steps, in process ──
 
 
+class _GcRecorder:
+    """Stands in for ``mcp_entry.gc``: records each call, so no test freezes this process."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.on = True
+
+    def isenabled(self) -> bool:
+        return self.on
+
+    def disable(self) -> None:
+        self.calls.append("disable")
+        self.on = False
+
+    def enable(self) -> None:
+        self.calls.append("enable")
+        self.on = True
+
+    def freeze(self) -> None:
+        self.calls.append("freeze")
+
+    def collect(self) -> int:
+        self.calls.append("collect")
+        return 0
+
+    def get_threshold(self) -> tuple[int, int, int]:
+        return (700, 10, 10)
+
+    def set_threshold(self, *values: int) -> None:
+        self.calls.append(f"set_threshold{values}")
+
+
 @pytest.fixture
 def startup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, list]:
     """Isolate every side effect of ``slim_server`` and record the steps it ran."""
-    seen: dict[str, list] = {"boot": [], "log": [], "lock": []}
+    seen: dict[str, list] = {"boot": [], "log": [], "lock": [], "relay": [], "answer": []}
+    # Boot freezes the heap and retunes the collector: never this test process's.
+    monkeypatch.setattr(mcp_entry, "gc", _GcRecorder())
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("KIROCREW_HOME", str(home))
@@ -144,6 +222,12 @@ def startup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, list]:
     monkeypatch.setattr(mcp_entry, "_setup_logging", lambda d: seen["log"].append(Path(d)))
     monkeypatch.setattr(kc_platform, "boot_platform", lambda cfg: seen["boot"].append(cfg))
     monkeypatch.setattr(mcp_entry, "_stderr_is", lambda _p: False)
+    # The two steps that talk to a client: one dials the gateway this process's
+    # environment names and both read this process's stdin and keep its stdout.
+    monkeypatch.setattr(mcp_entry, "_relay_before_boot", lambda c: seen["relay"].append(c))
+    monkeypatch.setattr(
+        mcp_entry, "_answer_before_handlers", lambda c, relayed=None: seen["answer"].append(c)
+    )
     return seen
 
 
@@ -154,6 +238,7 @@ def test_slim_server_runs_the_cli_steps_and_returns_the_entry(startup: dict) -> 
     assert server is mcp_guide.run_mcp_server
     assert startup["lock"] == [True] and len(startup["boot"]) == 1
     assert startup["log"] and startup["log"][0].is_dir()
+    assert startup["relay"] == ["mcp-guide"] and startup["answer"] == ["mcp-guide"]
     assert "KIROCREW_SANDBOX_ACTIVE" not in os.environ
     assert "KIROCREW_SANDBOX_LEVEL" not in os.environ
     assert os.environ["OPENBLAS_NUM_THREADS"] == "1" and os.environ["OMP_NUM_THREADS"] == "1"
@@ -195,6 +280,75 @@ def test_detached_stderr_falls_back_before_logging(
     monkeypatch.setattr(mcp_entry, "_stderr_is", lambda _p: True)
     assert mcp_entry.slim_server(["mcp-core"]) is None
     assert startup["log"] == [] and startup["boot"] == []
+
+
+def test_a_refused_root_run_falls_back_before_the_data_home_is_touched(
+    startup: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import config as kc_config
+    from kiro_crew import data_home_owner
+
+    seen: list[tuple] = []
+
+    def refuse(home, command, argv):
+        seen.append((command, argv))
+        return "refused"
+
+    def touched():
+        raise AssertionError("the data home was touched before the refusal")
+
+    monkeypatch.setattr(data_home_owner, "root_run_refusal", refuse)
+    monkeypatch.delenv("KIROCREW_PROJECT_DIR")
+    monkeypatch.setattr(project_dir, "detect_project_dir", lambda saved: touched())
+    monkeypatch.setattr(kc_config, "ensure_data_home", touched)
+    assert mcp_entry.slim_server(["mcp-core"]) is None
+    assert seen == [("mcp-core", ["mcp-core"])]
+    assert startup["lock"] == [] and startup["log"] == [] and startup["relay"] == []
+
+
+def test_boot_runs_with_gc_off_then_freezes_its_heap_and_turns_gc_back_on(
+    startup: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = mcp_entry.gc
+    assert isinstance(recorder, _GcRecorder)
+    on_during_boot: list[bool] = []
+    monkeypatch.setattr(
+        kc_platform, "boot_platform", lambda cfg: on_during_boot.append(recorder.on)
+    )
+    assert mcp_entry.slim_server(["mcp-guide"]) is not None
+    assert on_during_boot == [False]
+    assert recorder.calls == [
+        "disable",
+        "freeze",
+        "collect",
+        "set_threshold(700, 10, 1)",
+        "enable",
+    ]
+    assert recorder.on
+
+
+def test_a_failed_boot_turns_gc_back_on_without_freezing(
+    startup: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = mcp_entry.gc
+    assert isinstance(recorder, _GcRecorder)
+
+    def _refuse(cfg):
+        raise PlatformCompositionError("overlay missing")
+
+    monkeypatch.setattr(kc_platform, "boot_platform", _refuse)
+    with pytest.raises(PlatformCompositionError):
+        mcp_entry.slim_server(["mcp-guide"])
+    assert recorder.calls == ["disable", "enable"] and recorder.on
+
+
+def test_boot_leaves_gc_off_when_it_found_it_off(startup: dict) -> None:
+    recorder = mcp_entry.gc
+    assert isinstance(recorder, _GcRecorder)
+    recorder.on = False
+    assert mcp_entry.slim_server(["mcp-guide"]) is not None
+    assert recorder.calls == ["disable", "freeze", "collect", "set_threshold(700, 10, 1)"]
+    assert not recorder.on
 
 
 def test_run_if_slim_calls_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -292,7 +446,21 @@ def _spy_steps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     def rec(name: str, result=None):
         return lambda *a, **k: steps.append(name) or result
 
+    # The slim path runs kiro_crew.cli's module-scope CA-bundle step in-window,
+    # while cli.main's ran when cli was imported. An operator's own bundle makes
+    # that step a no-op on every platform, so neither path writes the CA-bundle
+    # variables and monkeypatch restores whatever the process held before.
+    bundle = tmp_path / "operator-ca.pem"
+    bundle.write_text("")
+    monkeypatch.setenv("SSL_CERT_FILE", str(bundle))
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    for name in _ssl_compat._CA_BUNDLE_ENV:
+        monkeypatch.delenv(_ssl_compat._provenance_env(name), raising=False)
+
     monkeypatch.setattr(platform_compat, "ensure_utf8_console", rec("utf8"))
+    from kiro_crew import data_home_owner
+
+    monkeypatch.setattr(data_home_owner, "root_run_refusal", rec("root_refusal", ""))
     monkeypatch.setattr(cli, "_detect_project_dir", rec("project_dir", str(tmp_path / "p")))
     monkeypatch.setattr(project_dir, "detect_project_dir", rec("project_dir", str(tmp_path / "p")))
     monkeypatch.setattr(tree_liveness, "hold_running_tree_lock", rec("tree_lock"))
@@ -310,6 +478,11 @@ def _spy_steps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     monkeypatch.setattr(kc_platform, "boot_platform", rec("boot"))
     monkeypatch.setattr(mcp_guide, "run_mcp_server", rec("server"))
     monkeypatch.setattr(mcp_entry, "_stderr_is", lambda _p: False)
+    # The two steps that talk to a client are the slim path's alone and are not
+    # start-up steps: one dials the gateway this process's environment names and
+    # both read this process's stdin and keep its stdout.
+    monkeypatch.setattr(mcp_entry, "_relay_before_boot", lambda _command: None)
+    monkeypatch.setattr(mcp_entry, "_answer_before_handlers", lambda _command, relayed=None: None)
     return steps
 
 
@@ -334,8 +507,8 @@ def test_cli_and_slim_start_run_the_same_steps_for_an_mcp_server(
             m.setenv("KIROCREW_SANDBOX_LEVEL", "strict")
             for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
                 m.delenv(var, raising=False)
-            before = dict(os.environ)
             steps = _spy_steps(m, tmp_path)
+            before = dict(os.environ)
             path()
             after = dict(os.environ)
         keys = set(before) | set(after)
@@ -409,12 +582,15 @@ def test_full_cli_keeps_registry_scan_off_the_gateway_readiness_path() -> None:
     guard = cli_src.index('\n    if args.command != "gateway":\n')
     prime = cli_src.index("\n        prime_extension_config_keys()\n")
     first_load = cli_src.index("\n    _setup_cli_logging(args.command, args.verbose)\n")
-    gateway_loop = cli_src.index("\n            asyncio.run(_gateway(**gw_kwargs))\n")
+    gateway_loop = cli_src.index(
+        "\n            asyncio.run(_gateway(**gw_kwargs), loop_factory=gateway_loop_factory())\n"
+    )
     assert guard < prime < first_load < gateway_loop
 
 
 def test_slim_servers_match_the_cli_dispatch() -> None:
     import importlib
+    import re
 
     for command, (module, func) in mcp_entry.SLIM_SERVERS.items():
         assert callable(getattr(importlib.import_module(module), func)), command
@@ -422,6 +598,13 @@ def test_slim_servers_match_the_cli_dispatch() -> None:
     for command, (module, func) in mcp_entry.SLIM_SERVERS.items():
         assert f'"{command}"' in cli_src
         assert module in cli_src, module
+    # And the other way: every server cli.main dispatches by name starts slim too,
+    # so a new `elif args.command == "mcp-<name>":` branch cannot quietly fall back
+    # to importing the whole CLI on every agent session.
+    dispatched = set(re.findall(r'elif args\.command == "(mcp-[a-z-]+)":', cli_src))
+    assert dispatched, "cli.main's mcp-* dispatch was not found"
+    slim = set(mcp_entry.SLIM_SERVERS)
+    assert dispatched == slim, sorted(dispatched ^ slim)
 
 
 def test_mcp_guide_answers_initialize_without_the_gateway_stack(tmp_path: Path) -> None:
@@ -484,3 +667,49 @@ def test_mcp_guide_answers_initialize_without_the_gateway_stack(tmp_path: Path) 
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=30)
+
+
+def _deny_stat_under(monkeypatch: pytest.MonkeyPatch, denied: Path) -> None:
+    """Make ``stat`` under *denied* fail with EPERM, as a sandbox-masked mount does."""
+    import errno
+
+    real_stat = os.stat
+
+    def _stat(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if str(path).startswith(str(denied)):
+            raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", _stat)
+
+
+def test_project_dir_walk_skips_an_ancestor_that_answers_eperm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A CWD that resolves under a masked mount must not crash MCP start-up:
+    the denied ancestor counts as "no checkout here" and detection moves on to
+    the saved file."""
+    masked = tmp_path / "masked"
+    cwd = masked / "home" / "lg"
+    cwd.mkdir(parents=True)
+    checkout = tmp_path / "checkout"
+    for marker in project_dir.PROJECT_MARKERS:
+        (checkout / marker).mkdir(parents=True)
+    saved = tmp_path / "project_dir"
+    saved.write_text(str(checkout), encoding="utf-8")
+    monkeypatch.chdir(cwd)
+    _deny_stat_under(monkeypatch, masked.resolve())
+    assert project_dir.detect_project_dir(lambda: saved) == str(checkout)
+    assert project_dir.detect_project_dir(lambda: tmp_path / "missing") is None
+
+
+def test_project_dir_saved_file_that_answers_eperm_counts_as_absent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    denied = tmp_path / "denied"
+    denied.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    _deny_stat_under(monkeypatch, denied.resolve())
+    assert project_dir.detect_project_dir(lambda: denied.resolve() / "project_dir") is None

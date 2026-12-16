@@ -164,8 +164,24 @@ from reading shared state:
   handled as bytes: cleaned like `git commit -F`, passed through the
   prepare-commit-msg and commit-msg hooks (`git hook run`, with an index of the
   squash's tree and `GIT_EDITOR=:`), cleaned again as `commit.cleanup` says, and
-  refused if that leaves it empty. A git older than 2.36 cannot run hooks by
-  name, so it refuses when such a hook exists instead of skipping it.
+  refused if that leaves it empty. A git older than 2.36 has no `git hook run`,
+  so the guard starts each hook as that command does: the executable file
+  `git rev-parse --git-path hooks/<name>` names, from the top of the worktree,
+  stdin from the null device, its output on stderr, and the variables git adds
+  for a hook (`GIT_EXEC_PATH`, `GIT_PREFIX`, the exec path first on `PATH`, and
+  `GIT_DIR` where the worktree's `.git` is a file, as in a linked worktree). A
+  hook name with no slash (`core.hooksPath=.`) is looked up on `PATH`, as git
+  looks it up, so neither runs the file at the top of the worktree unless an
+  empty `PATH` entry names that directory, and a file found with no `#!` line
+  goes to the shell by the name found. Each hook
+  is found right before it runs, as each `git hook run` finds it, so a
+  prepare-commit-msg that installs commit-msg or moves `core.hooksPath` is
+  seen. Each stays in the guard's process group and is stopped like every other
+  child, so a child it started in the background can outlive a squash refused at
+  the bound, as with a stopped `git hook run`. On
+  Windows a hook is a `#!` script that only git's own launcher starts, so there
+  it refuses when such a hook, or the `<name>.exe` Git for Windows runs when the
+  hook file is absent, exists instead of skipping it.
   Pre-commit hooks do not run, because they ran when the squashed commits were
   made. The branch ref (named once, never HEAD) then moves exactly once, by
   compare-and-swap from the vetted tip, and the outcome is read back from the
@@ -200,13 +216,21 @@ from reading shared state:
   another; entries older than 180 days are pruned. Every mode that can say
   SAFE refuses while HEAD changes, against the base, a path nothing accounts
   for. That is what a squash or commit made by hand from a stale index looks
-  like. A path is accounted for in four ways:
+  like. A path is accounted for in five ways:
   - it is recorded for one of the branch's own commits;
   - it is recorded for a past tip in the branch's reflog, which is what a
     re-sync rebase, a conflict resolution or a squash rewrote, followed
     through any rename the base made since. `--amend` reads the base as last
     fetched for this, so it accounts for a path exactly as the push check
     does;
+  - one of the branch's own commits changes exactly what a recorded commit
+    changes: the same paths, modes and status, and the same patch read byte
+    for byte (`git patch-id --verbatim`, binary content included). That is a
+    rebased copy of the guard's commit that the branch name was moved onto
+    (`git checkout -B`, `switch -C`, `branch -f`, `git reset`), a
+    cherry-pick of it onto a reset branch, or a new branch started from such
+    a copy. A copy with one byte, space or mode bit more matches nothing, and
+    neither does a record whose commit git can no longer read;
   - it is published: a commit on the pushed branch (`origin/<branch>`) whose
     author is not this checkout's identity changes it, and HEAD holds
     exactly that copy, as with a maintainer's commit already on the pull
@@ -224,7 +248,8 @@ from reading shared state:
   re-created branch, a name reset with `git switch -C`, `checkout -B`,
   `branch -f` or a `git reset` of the checked-out branch (the reflog is read
   back only to that reset), or a detached HEAD
-  in another worktree, inherits nothing: none has those tips. A worktree
+  in another worktree, inherits no recorded path: none has those tips. Only
+  a commit carrying a recorded change unaltered counts there. A worktree
   carried from HEAD (`git worktree add -b`)
   carries them. The record proves who committed a path, not what a later hand
   edit put in it. A stale hunk inside a path the branch committed through the
@@ -293,8 +318,7 @@ Residuals, on the record:
   still not refused there, unlike `preflight.py`'s worktree fence; moving that
   fence into push_guard is a follow-up.
 - The replay scan runs one `diff-tree` and one `patch-id` per commit, each with
-  its own bound. Batching them, and one overall deadline, are follow-ups, as
-  are `diff_signals.py` and `green_age.py` still resolving short base names.
+  its own bound. Batching them, and one overall deadline, are follow-ups.
 
 ## Why a green expires, and why the check is client-side
 
@@ -311,12 +335,48 @@ consecutive main runs read `cancelled` — so there is no per-commit verdict on
 Two obvious server-side fixes were rejected by the constraint that matters here:
 merge velocity. The median merge gap is about 1.4 minutes and CI takes about 19,
 so a merge queue or strict up-to-date protection would serialise the repository
-behind its own CI. That held until the repository adopted a merge queue (#15200):
-CI, Fast Gate and Build now run on `merge_group`, described in
-`docs/ci/ci-and-reviews.md`. `green_age.py` is the soft version of the same idea. It runs
-client-side during the review wait, and it costs a rebase only on a PR whose
+behind its own CI. The repository later made every test workflow run on
+`merge_group` (#15200), but the queue itself is off on `main`
+(`docs/ci/ci-and-reviews.md`), so nothing re-tests a green PR against the base it
+merges into. `green_age.py` is the soft version of the same idea. It runs
+client-side during the review wait, and it costs a local rebase only on a PR whose
 files actually collide with what the base gained — not on every PR, and not at
 merge time.
+
+### Why a clean re-check stays local
+
+Exit 30 asks whether the green still holds on today's base. A local rebase plus
+Phase 2's gates and the related tests answers that. Pushing the clean result
+adds nothing a merge needs, and it costs three things:
+
+| What a push does here | Why it buys nothing or costs something |
+|---|---|
+| Makes the head current with `main` | `strict_required_status_checks_policy` is `false`, so being behind never blocks a merge |
+| Re-runs CI | about two dozen workflow runs per push, on a patch that did not change |
+| Resets review | `dismiss_stale_reviews_on_push` and `require_last_push_approval` are on, so the next approval has to come from a person again |
+
+So a push goes out only when the re-check finds something: a rebase conflict, a
+red gate or a red related test that this PR causes. A red that is also red on
+`origin/<base>` is main's, and follows *When main is red* with no push here.
+After a green re-check, move the loop's branch to the rebased commit and report
+it; after a red or conflicting one, leave the branch where it is. That push carries the fix and its
+`Rebased: main moved in` comment. The re-check
+runs in a throwaway worktree. Only a green one moves the loop's branch, so the
+next `green_age.py` reading, which measures from the local `HEAD`, stays fresh
+until the base moves in these files again. A red or conflicting one leaves the
+branch on the published head, so every cycle reads 30 until the fix is pushed:
+a red waiting on in-flight runs cannot read as fresh and slip into Phase 4.
+`pr_status.py` still measures the PR's published head, so a merger keeps
+seeing that the CI green predates the base. A clean re-check costs local test
+time only, at most one per loop turn, and pushes nothing.
+
+What this gives up: CI's full suite on the rebased tree. A tree-wide test
+the related set does not select (a ratchet over every test file, a count pin) is
+seen only by CI. Such a break still turns `main` red after the merge, where
+`main-red-watch.yml` reports it. That safety net is the same one a PR merged
+inside the quiet floor already relies on, because a loop notices a moved base only
+when a turn runs, which on a quiet PR is the quiet-floor turn about every 100
+minutes.
 
 That is also why the exit code is consumed by the skill and by nothing else.
 `pr_status.py` prints the line and carries the summary in `advisory.green_age`,
@@ -348,8 +408,8 @@ The same observed incident has a writer-side half, and it is the half that actua
 broke. The PR that waited ten hours TIGHTENED a contract: it made a ledger entry's
 `data` validate against a registry, so a payload that main accepted before now
 raises. That is a `Breaking:` change, and the writers it broke are exactly the ones
-the two PRs merging in between added -- `test/test_ledger_kinds.py`,
-`test/test_ledger_retention.py` and `test/test_remove_slot_for_history_key.py` all
+the two PRs merging in between added -- `test/test_crew_log_kinds.py`,
+`test/test_crew_log_retention.py` (then `test_ledger_*`) and `test/test_remove_slot_for_history_key.py` all
 hand-write payloads without the new required fields. A writer sweep taken when that
 PR opened would have found none of them, because none of them existed yet. So the
 rule is not symmetry with the tests-side check: it is the same expiry, on the same
@@ -388,6 +448,23 @@ that could edit its own profile could drop the lane that reviews it. Reading
 closes that. A ref resolving to nothing is a hard error rather than a silent fall
 back to the checkout, because the fall-back case is exactly the attack.
 
+The markers then select `profiles/kirocrew.json` beside the running script, which
+is usually the installed skill, not the repository's file. An installed copy from an
+earlier release gates a change with an earlier gate list and still reads all-pass. So
+`resolve_profile.py` compares the profile that copy resolves to with the one the base
+ref's `src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/profiles/kirocrew.json`
+resolves to, field by field, and exits 2 on any difference, naming the fields. Line
+endings and formatting do not count. The checkout's own copy is compared like any
+other: a branch that is behind the base, or that edits the file, would otherwise gate
+itself with its own list. A copy no commit of the base ref held is refused too, because
+a local edit of an earlier install carries an earlier gate list that only its content
+shows, and history cannot tell it from a newer copy: a shallow clone has none. A base
+ref with no file at that path has nothing to compare with, and a listing or read of the
+base ref's copy that fails is exit 2, never a pass. The refusal names a detached
+worktree of the base commit rather than reading the base ref's profile into the running
+copy, because the running copy's scripts and `SKILL.md` ship with its profile: an
+installed copy's are just as far behind, and the checkout's are the branch's.
+
 ## Why the gate list is data, not prose
 
 A gate an LLM has to notice in a paragraph is followed exactly as unreliably as the
@@ -407,6 +484,13 @@ set; the full suite is CI's".
 the CI workflows they mirror. A silent fallback to those charters reintroduces
 exactly the drift the script prevents, so exit 40 requires a visible WARNING and a
 fix to the extractor rather than a quiet degradation.
+
+The workflows come from the base commit, but the extractor is whichever copy ran,
+usually the installed skill. When the base changes a workflow and the extractor in
+one commit, an install from before it fails parity although the base's own copy
+parses fine. So on a parity failure the script compares itself with the base
+commit's copy: when they differ it still exits 40, but names the base copy and the
+command that runs it. Neither the charters nor an extractor fix is the remedy then.
 
 The charter budgets are hand-copied from CI and that copy is what drifted before —
 the skill claimed ≤2 BLOCKING long after CI moved to 5.
@@ -438,16 +522,13 @@ unread. `needs-a-decision` puts the question where it will be answered and files
 nothing. `test/test_deferred_disposition_ratchet.py` enforces that every surface
 offering the first also offers the second.
 
-## Why every concern must be answered, including advisory ones
+## Why a BLOCK is never left unanswered
 
-`Design Review 🟡 CONCERNS` and `UX Review 🟡 CONCERNS` post their concern *and* pass
-the check. The readiness rollup will therefore never force an answer, and nothing
-else in the loop nags. To a human maintainer a silently ignored concern reads as
-"the author never looked at it", regardless of how green the checks are.
-
-Design Review owns the long-term-reversibility lens. It is advisory and reds only on
-a genuine `BLOCK`, but an irreversible choice it flags needs a written justification
-a reviewer can read — which is why it is fix-or-justify rather than a raw Medium.
+A lane BLOCK reds the check and holds readiness, so the loop sees it. The risk is
+the answer: a BLOCK that is neither fixed nor answered with a disposition reads to a
+maintainer as "the author never looked at it". Design Review owns the
+long-term-reversibility lens; an irreversible choice it blocks needs a fix or a
+written justification a reviewer can read.
 
 ## Why the disposition comment is scoped twice
 
@@ -456,7 +537,7 @@ the `- **...**` title bullets, and scopes a ruling's coverage by its recorded
 rationale. So `target=` naming a single lane keeps a Design concern from riding along
 on the GPT comment, and one-rationale-per-finding keeps a reused reason from silently
 claiming findings it was never checked against. A rationale reused across several
-findings is the blanket line from "Common mistakes" with a marker on top of it.
+findings is a blanket disposition line with a marker on top of it.
 
 ## Why review repairs are delegated by reviewer family
 
@@ -504,6 +585,42 @@ The maintainer's auto-approval bot greps for the template's exact heading string
 because the repo's file is the single source of truth and the skill always runs
 inside a checkout.
 
+## Why the body is published before the push
+
+The reason is correctness, not throughput, and it is about the lanes that read the
+description without subscribing to `edited`.
+
+`Design Review`, `UX Review` and `First Principles Review` are those lanes today. Each
+reads the title and description through a live `gh api` call inside its own run, so a
+description published after that read is one that run never sees: its verdict answers
+the earlier text until the next push or a re-run. Publishing first is what hands them
+the description they are going to be judged against.
+
+Do not reach for a throughput argument here, because there is not one. Several lanes do
+subscribe to `edited`, so a separate body edit starts them again — but each of those
+that can be superseded keys a per-pull-request `concurrency` group with
+`cancel-in-progress`, so whichever of the two actions lands second cancels what the
+first left running. `PR Readiness` is the deliberate exception, isolated per run so it
+is never cancelled, and it runs once per event in either order. So editing before the
+push and editing after it cost about the same in completed runs.
+
+The other condition stands on its own, and does not depend on the order. When the
+regenerated body is byte-identical there is nothing to publish, so the call is skipped.
+Publishing it anyway wastes a request for certain, and a whole fan-out if GitHub raises
+`edited` for a PATCH that changes nothing. Which of those it is has not been measured
+here, so skip the call but do not quote a saving for it. Compare against
+`gh pr view <n> --json body --template '{{.body}}'`: `--jq .body` appends a newline
+of its own, so a raw comparison with it reports a difference every round and the
+condition skips nothing.
+
+Which lanes sit in which group is a property of the workflows and changes with them,
+so read it from the `on:` blocks in `.github/workflows/` and the reviewer table in
+`docs/ci/ci-and-reviews.md` rather than from a list here. Two traps when you do:
+subscribing to `edited` and reading the description are independent, and a lane can do
+either without the other; and a fork pull request is reviewed instead by the `Fork *`
+lanes started after Fast Gate, of which the ones that read the description carry no
+`edited`.
+
 ## Why screenshots are attachments, not commits
 
 `docs/` and `src/kiro_crew/**` ship in the wheel, the sdist, and the desktop DMG, so
@@ -527,11 +644,14 @@ gate accepts them as visual evidence. Dragging a file into the description in th
 UI produces an identical URL, so a human reviewer and the lanes see one convention.
 
 **The one scoped exception: a contributor with no write access on the repository.**
-`gh --attach` uploads through an endpoint that answers read permission with a 404
-(cli/cli#14302), so a fork contributor has no CLI path to an attachment at all; the
-web-UI drag is their only one. For them, and only them, committing the media under
+`gh --attach` on the *upstream* PR uploads through an endpoint that answers read
+permission with a 404 (cli/cli#14302), so a fork contributor cannot attach there. They
+still have off-PR upload paths that keep binaries out of the diff: `--attach` on an
+issue in their OWN fork (where they are admin) mints cross-repo `user-attachments`
+URLs, and the web-UI drag mints the same. Committing the media under
 `temp-screenshots/<topic>/` (`git add -f`, past the ignore rule) and referencing the
-repository-relative path from the body is admissible evidence:
+repository-relative path from the body is admissible evidence too, but only as the last
+resort when neither upload path is available:
 `.github/scripts/pr-committed-evidence.sh` reads the blobs out of the object store for
 the fork lanes, and the screenshot-evidence gate accepts a still-linked committed
 path. The exception does not weaken the rule for anyone who CAN attach: every reason
@@ -596,10 +716,10 @@ every path derived from it, so splitting the assignment across lines does not he
 
 ## Why the driver is `monitor_start` and not a cron
 
-A turn is capped at 2 hours and a CI round here costs 20–40 minutes, so an in-turn
-poll loop reliably hits the cap around iteration 3–4 — losing the loop, though not
-the work. `monitor_start` gives each round a fresh turn and survives a tab close or
-gateway restart.
+A turn is capped at 4 hours by default (`agent.chat_turn_timeout_secs`) and a CI
+round here costs 20–40 minutes, so an in-turn poll loop hits the cap after 6–12
+rounds — losing the loop, though not the work. `monitor_start` gives each round a
+fresh turn and survives a tab close or gateway restart.
 
 Cron and heartbeat cannot drive the fix loop, and both report success while doing
 nothing. A cron has no owning slot, so its tool calls hit a deny-by-default approval
@@ -626,17 +746,6 @@ both silent abandonment and duplicate poll drivers. Monitor cycles are not serve
 rounds, so a wall-clock bound must accompany the cycle budget. The execution
 procedure owns those budgets rather than a second copy here.
 
-## Why a whole-design CONCERNS still stops a pinned reviewer fleet
-
-The loop pins `--reviewers gpt,opus` so a lane that never posted cannot pass silently.
-The marker verdicts are collected only for the lanes a run names (`only is None or name
-in only`), so under that pin they hold no Design, First Principles or UX verdict. The
-unanswered-CONCERNS check therefore also reads those three lanes from their own
-comments with `design_lane_verdicts()`, which ignores the pin, and exits `20` on an
-unanswered CONCERNS from any of them. Until #21808 it read only the pinned verdicts, so
-a whole-design CONCERNS changed no exit code and the loop could arm auto-merge past it.
-The `Whole-design punchlines` block still changes no exit code; the exit code is the stop.
-
 ## Why a hold heard after arming goes into the live loop
 
 The loop's message is re-injected verbatim every cycle, so it, not the chat, is what a
@@ -646,11 +755,86 @@ merge does not come back. Rewriting the live loop's message in place with
 `monitor_update(message=...)` on the turn the hold is heard puts the hold where every
 later cycle reads it.
 
+## Why the poll loop is gated, with `judge=False`
+
+A gated tick reads the whole pull request (`probes/gh_pr.py`): its state, head,
+mergeability, review decision, every check, and the newest comments and reviews by a
+digest of each whole body. A tick whose reading matches the last one starts no turn.
+Any change starts one turn, and only one: a pull-request reading never raises the
+kernel wake that buys a follow-up tick. `judge=False` keeps that rule exact, since no
+judge call can hold a change back or time out into a turn.
+
+What the reading cannot see waits for the quiet floor, a turn after 10 quiet ticks
+(about 100 minutes at 600 s): main moving in this PR's files without a conflict
+(`green_age.py` exit 30), a lane that never posts, and a finding the turn that
+carried it left unanswered. A lane edits its verdict comment in place, so an old one
+falls out of the reading, but the lane's check run finishes with the edit and wakes
+the loop. Comments from the loop's own account are left out, so a posted disposition
+does not wake it again.
+
+A merge or close ends a gated loop after one last turn on every surface, opening
+with the result (when it merged, which head). The Report still goes out on the
+converged turn; the last turn runs the `Merged` step. The decision is
+recorded in the `rfc-gated-pr-poll-loops` RFC
+([#22440](https://github.com/kirodotdev/KiroCrew/pull/22440)).
+
+## Why the interval is 600 s
+
+Gating gave the interval a second job. It still bounds how long a change waits to
+be noticed, and it now also paces the quiet floor, which delivers a turn every
+`_MAX_QUIET_STREAK = 10` quiet ticks (`autonudge_service/gate.py`). So on a pull
+request where nothing is happening, the interval alone decides what the loop
+spends: at 300 s the floor paid a turn every 50 minutes, about 29 of them across
+the 24-hour budget, each one running `green_age.py` and `pr_status.py` to report
+no change.
+
+600 s halves that, and halves the gateway-side readings with it. What it costs is
+detection. A change waits up to 600 s to be noticed instead of 300, so the mean
+grows by 150 s a round against the 20-to-40-minute CI round this loop is written
+for. Raising it further trades more latency than the saved turns are worth: at
+900 s the floor fires about 10 times a day instead of 14, and a five-round loop
+carries a quarter-hour of worst-case detection delay a round.
+
+`max_cycles` follows the interval rather than standing on its own, because
+interval x `max_cycles` has to stay at or above `max_runtime_secs` for the
+runtime to be the bound that ends the loop. 600 x 144 is exactly 86400.
+
 ## How the profile resolves, and what its JSON carries
 
 Most-specific-wins: repo-root `.prepare-pr.toml` → Kiro Crew markers (auto-loads
-`profiles/kirocrew.json`) → stack auto-detect → generic fallback. The JSON always
+the `profiles/kirocrew.json` beside the running script, refused when it does not
+resolve to the base ref's copy, see *Why the profile is read from the base ref*) → stack
+auto-detect → generic fallback. The JSON always
 has `setup[]`, `gates[]`, `reviewers[]` (each
 `{name, model, model_tier, contract, rubric}`), `rule_files[]`, `single_commit`,
 `base_branch`, and `readiness{status_context, defer_label}`.
 
+
+## Why a red on-demand macOS run counts as a concern
+
+`macOS Tests (on demand)` is not a required check, so a red one does not block
+readiness by itself. #12925 merged over its own red shard 2 and reddened that shard
+on every open PR, so SKILL.md's *Review-ready* treats a red run on the current head
+as a concern to fix or to show red on main.
+
+## Why `pr_status.py` and `push_guard.py` load their owners by path
+
+Both entry points are split by responsibility, so neither grows past the repository's
+2,000-line cap, and each stays the one path its callers run and its tests patch. A
+skill's scripts are synced out of the package, so each owner module is loaded from
+the script's own directory by path, never imported: nothing lands on `sys.path` or in
+`sys.modules`, and no bytecode is written.
+
+- `pr_status.py` re-exports every name its owners define: `pr_status_issue_links.py`
+  reads a body's issue references, and `pr_status_verdict.py` classifies the check rows
+  and decides readiness. Every name a test replaces, and every reader of one, stays in
+  `pr_status.py`.
+- `push_guard.py` rebinds every function its owners define onto its own globals through
+  a local twin of `kiro_crew._facade_compose.rebind`, which differs from it in one
+  statement, reading `__type_params__` with a default. Its owners hold functions only:
+  `push_guard_index.py` (the shared index), `push_guard_record.py` (the build record),
+  `push_guard_history.py` (the history checks), `push_guard_squash.py` (`--squash`) and
+  `push_guard_commit.py` (`--commit`, `--amend`).
+
+New work goes to the owner whose docstring names it, and a new responsibility gets an
+owner of its own. Copy the whole `scripts/` directory, never one file.

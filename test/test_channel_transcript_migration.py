@@ -12,6 +12,7 @@ from kiro_crew.channel_transcript_migration import (
     _orphan_target_stem,
     migrate_channel_transcripts,
 )
+from kiro_crew.chat_attachments import attachments_dir
 from kiro_crew.history import ConversationLog
 
 CHANNEL_STEM = "slack_1785370133.085469"
@@ -169,7 +170,7 @@ class TestMigrateChannelTranscripts:
             raise OSError("disk full")
 
         calls: list[int] = []
-        monkeypatch.setattr("kiro_crew.channel_transcript_migration.atomic_write", _boom)
+        monkeypatch.setattr("kiro_crew.channel_transcript_migration.rewrite_transcript", _boom)
 
         assert migrate_channel_transcripts(log) == 0
 
@@ -187,15 +188,15 @@ class TestMigrateChannelTranscripts:
         )
         _write(orphan, {}, [_msg("user", "tab", "2026-08-01T11:00:00")])
 
-        monkeypatch.setattr(ConversationLog, "delete_session", lambda self, key: False)
+        with monkeypatch.context() as mp:
+            mp.setattr(ConversationLog, "delete_session", lambda self, key: False)
 
-        assert migrate_channel_transcripts(log) == 0
-        assert orphan.exists()
-        assert [m["content"] for m in log.read_messages(CHANNEL_STEM)] == ["channel", "tab"]
+            assert migrate_channel_transcripts(log) == 0
+            assert orphan.exists()
+            assert [m["content"] for m in log.read_messages(CHANNEL_STEM)] == ["channel", "tab"]
 
         # The retry re-merges to the same content (every message already present)
         # and completes the delete, so a failed pass converges on the next start.
-        monkeypatch.undo()
         log = ConversationLog(base_dir=tmp_path)
         assert migrate_channel_transcripts(log) == 1
         assert not orphan.exists()
@@ -466,15 +467,10 @@ class TestRedactionStableIdentity:
 class TestProvenanceNotFilenameShape:
     """A filename shape is not proof that one file came from another.
 
-    A genuinely dashboard-born session can be named ``slack_<ts>`` — slot names
-    fold arbitrary display text through the same charset — so its own transcript
-    is ``dashboard_slack_<ts>.jsonl``, indistinguishable by NAME from an orphan.
-    Merging on the name alone would splice two unrelated conversations together
-    and delete one of them.
-
-    The discriminator is the session map, NOT message overlap: a tab surfaced
-    from an empty thread and then only typed in shares nothing with the channel
-    file, so an overlap requirement would strand exactly those user messages.
+    A dashboard-born session can be named ``slack_<ts>``, so its
+    ``dashboard_slack_<ts>.jsonl`` looks like an orphan; merging by name would splice
+    two conversations. The session map decides, NOT message overlap: a tab surfaced
+    from an empty thread shares no messages with the channel file.
     """
 
     def test_a_session_the_map_claims_as_dashboard_is_left_alone(self, tmp_path):
@@ -721,18 +717,10 @@ class TestConsolidationOffset:
         ]
 
     def test_a_moved_head_bumps_the_generation_with_no_sub_offset_yet(self, tmp_path):
-        # The race the generation bump must close: a consolidator in another
-        # process has written its final snapshot (``last_consolidated`` set) but
-        # NOT yet its first ``consolidation_sub_offset`` — so no sub-offset is
-        # persisted when the merge runs. The merge replaces the rendered head at
-        # the marker with an OLDER orphan but does NOT change the prefix (the
-        # orphan lands exactly at the marker). If the generation were bumped only
-        # when a sub-offset is already live, nothing would invalidate the
-        # generation the racing consolidator captured, and its first
-        # ``advance_consolidation_sub_offset`` — generation guard still matching —
-        # would write a character offset into the replacement head it never read,
-        # silently dropping that head's unread prefix. Bumping on the head move
-        # alone makes that later write's generation guard reject the stale offset.
+        # A consolidator in another process set ``last_consolidated`` but no
+        # ``consolidation_sub_offset`` yet, and the merge swaps the head at the marker
+        # for an OLDER orphan without changing the prefix. Only a bump on the head move
+        # makes its later ``advance_consolidation_sub_offset`` reject the stale offset.
         log = ConversationLog(base_dir=tmp_path)
         _write(
             tmp_path / f"{CHANNEL_STEM}.jsonl",
@@ -797,3 +785,103 @@ class TestConsolidationOffset:
             "head being sliced",
             "orphan newer",
         ]
+
+
+CRON_STEM = "cron_0a1b2c3d"
+CRON_COPY_STEM = f"dashboard_{CRON_STEM}"
+CRON_RUN = [
+    _msg("user", "[cron] run 1", "2026-11-06T09:00:00+00:00"),
+    _msg("assistant", "report 1", "2026-11-06T09:00:05+00:00"),
+]
+LATER_RUN = [
+    _msg("user", "[cron] run 2", "2026-11-07T09:00:00+00:00"),
+    _msg("assistant", "report 2", "2026-11-07T09:00:05+00:00"),
+]
+TYPED_IN_COPY = [
+    _msg("user", "typed after the drift", "2026-11-06T10:00:00+00:00"),
+    _msg("assistant", "answer", "2026-11-06T10:00:05+00:00"),
+]
+
+
+class TestCronDriftCopy:
+    """A cron chat's drifted ``dashboard_cron_<id>`` copy folds back into ``cron_<id>``."""
+
+    @staticmethod
+    def _pair(
+        tmp_path: Path, copy_meta: dict | None = None, copy_rows=None, cron_meta=None
+    ) -> tuple[Path, Path]:
+        cron = tmp_path / f"{CRON_STEM}.jsonl"
+        copy = tmp_path / f"{CRON_COPY_STEM}.jsonl"
+        own_link = {"linked_session_key": "cron:0a1b2c3d"}
+        _write(cron, own_link if cron_meta is None else cron_meta, CRON_RUN + LATER_RUN)
+        rows = CRON_RUN + TYPED_IN_COPY if copy_rows is None else copy_rows
+        _write(copy, {"closed": True, "title": "My cron chat", **(copy_meta or {})}, rows)
+        return cron, copy
+
+    def test_a_closed_copy_merges_its_own_turns_once_and_is_removed(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path)
+        _, copy = self._pair(tmp_path)
+
+        # The copy's tab ran under ``dashboard:cron_0a1b2c3d``, so the session map
+        # claims that slot name; the rows, not the map, decide.
+        assert migrate_channel_transcripts(log, dashboard_slots=frozenset({CRON_STEM})) == 1
+
+        assert not copy.exists()
+        assert [m["content"] for m in log.read_messages(CRON_STEM)] == [
+            "[cron] run 1",
+            "report 1",
+            "typed after the drift",
+            "answer",
+            "[cron] run 2",
+            "report 2",
+        ]
+        meta = log.get_metadata(CRON_STEM)
+        assert meta["linked_session_key"] == "cron:0a1b2c3d"
+        assert meta["title"] == "My cron chat"
+        assert not meta.get("closed")
+        assert [row["key"] for row in log.list_sessions()] == [CRON_STEM]
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "unrelated chat sharing the stem",
+            "cron run file, not the job's own chat",
+            "tab still open",
+            "private tab",
+            "owns images",
+            "owns reply threads",
+        ],
+    )
+    def test_a_copy_that_is_not_provably_safe_is_left_alone(self, tmp_path, case):
+        log = ConversationLog(base_dir=tmp_path)
+        own_rows = [_msg("user", "my own chat", "2026-11-06T09:00:00+00:00")]
+        copy_meta = {
+            "tab still open": {"closed": False},
+            "private tab": {"memory_mode": "incognito"},
+        }.get(case)
+        cron, copy = self._pair(
+            tmp_path,
+            copy_meta=copy_meta,
+            copy_rows=own_rows if case == "unrelated chat sharing the stem" else None,
+            cron_meta={"cron_run": "ephemeral"} if case.startswith("cron run file") else None,
+        )
+        if case == "owns images":
+            attachments_dir(tmp_path, CRON_COPY_STEM).mkdir()
+        if case == "owns reply threads":
+            threads = log.threads_sidecar_path(CRON_COPY_STEM)
+            threads.parent.mkdir(parents=True, exist_ok=True)
+            threads.write_text("{}", encoding="utf-8")
+        before = (cron.read_bytes(), copy.read_bytes())
+
+        assert migrate_channel_transcripts(log) == 0
+        assert (cron.read_bytes(), copy.read_bytes()) == before
+
+    def test_a_deleted_cron_transcript_is_not_brought_back(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path)
+        cron, copy = self._pair(tmp_path)
+        cron.unlink()
+        before = copy.read_bytes()
+
+        assert migrate_channel_transcripts(log) == 0
+        assert not cron.exists()
+        assert copy.read_bytes() == before

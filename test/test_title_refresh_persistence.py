@@ -7,6 +7,7 @@ and the post-persist push guard, and successor slots.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -479,7 +480,8 @@ class TestResumeRehydratesProvenance:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:s1", "user", "hello")
-        log.update_metadata(
+        await asyncio.to_thread(
+            log.update_metadata,
             "dashboard:s1",
             {"title": "Auto name", "title_origin": "auto", "title_refresh_mark": 8},
         )
@@ -503,7 +505,7 @@ class TestResumeRehydratesProvenance:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:s1", "user", "hello")
-        log.update_metadata("dashboard:s1", {"title": "Pre-existing name"})
+        await asyncio.to_thread(log.update_metadata, "dashboard:s1", {"title": "Pre-existing name"})
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post("/api/chat/slots/s1/resume", json={"key": "dashboard_s1"})
@@ -627,7 +629,8 @@ class TestResumeTitleEchoIsNotAPin:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:s1", "user", "hello")
-        log.update_metadata(
+        await asyncio.to_thread(
+            log.update_metadata,
             "dashboard:s1",
             {"title": "Auto name", "title_origin": "auto", "title_refresh_mark": 8},
         )
@@ -654,7 +657,9 @@ class TestResumeTitleEchoIsNotAPin:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:s1", "user", "hello")
-        log.update_metadata("dashboard:s1", {"title": "Auto name", "title_origin": "auto"})
+        await asyncio.to_thread(
+            log.update_metadata, "dashboard:s1", {"title": "Auto name", "title_origin": "auto"}
+        )
 
         async with TestClient(TestServer(_make_app(state))) as client:
             # resumeChatSlot sends `title: title || key` — the key placeholder.
@@ -680,7 +685,8 @@ class TestResumeTitleEchoIsNotAPin:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:s1", "user", "hello")
-        log.update_metadata(
+        await asyncio.to_thread(
+            log.update_metadata,
             "dashboard:s1",
             {"title": "Refreshed name", "title_origin": "auto", "title_refresh_mark": 8},
         )
@@ -697,7 +703,7 @@ class TestResumeTitleEchoIsNotAPin:
             assert slot._title_refresh_mark == 8
 
 
-# ── round-5 regressions: durable-mark gate, post-persist push guard ──────────
+# ── durable-mark gate, post-persist push guard ───────────────────────────────
 class TestRefreshDurableMarkGate:
     @pytest.mark.asyncio
     async def test_failed_mark_persist_aborts_before_generation(self, monkeypatch):
@@ -940,7 +946,8 @@ class TestResumeCorruptedTitleMetadata:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:s1", "user", "hello")
-        log.update_metadata("dashboard:s1", {"title": 12345})  # corrupted: non-string
+        # corrupted: non-string
+        await asyncio.to_thread(log.update_metadata, "dashboard:s1", {"title": 12345})
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post(

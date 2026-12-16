@@ -19,6 +19,7 @@
  * That one change costs less than re-recording the key after every destructive
  * upgrade, which is why this key is durable while `getPreferredMicId` is not.
  */
+import { fmtNumber } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { savePrefExplicitly } from './uiPrefs'
 
@@ -26,8 +27,9 @@ export type PttMode = 'toggle' | 'ptt' | 'hybrid'
 
 /**
  * A binding, keyed by `KeyboardEvent.code` so it is POSITIONAL — the physical key
- * matters, not the glyph the current layout paints on it (the same convention
- * `useKeyboardShortcuts` uses).
+ * matters, not the glyph the current layout paints on it. Unlike the dashboard's
+ * letter chords, a held key's keyup must name the key that went down, and the
+ * glyph can change between the two (a modifier released first).
  *
  * Two shapes share this one type:
  * - **bare modifier** — `code` is itself a modifier (`AltRight`) and every flag is
@@ -56,6 +58,20 @@ export interface PttConfig {
   binding: PttBinding
   /** Hold duration that separates a tap from a hold, in ms. Hybrid mode only. */
   holdMs: number
+  /**
+   * Whether pressing and holding a mouse or trackpad button on the message box
+   * starts dictation (`usePointerHoldToTalk`). Off by default: a press on a text
+   * box places the caret, and a stored config that predates this field must keep
+   * doing only that. Independent of `enabled`, which governs the KEY alone.
+   */
+  pointerHold: boolean
+  /**
+   * How long the button stays down before that press becomes a hold, in ms.
+   * Its own value rather than `holdMs`: a trackpad press and a key press are
+   * different gestures, and the one cutoff a user tunes for a bare modifier key
+   * need not suit a click that also has to place the caret. Same bounds.
+   */
+  pointerHoldMs: number
 }
 
 export const PTT_STORAGE_KEY = 'mc-ptt-config'
@@ -107,7 +123,7 @@ export function defaultBinding(mac: boolean = IS_MAC): PttBinding {
 }
 
 export function defaultConfig(mac: boolean = IS_MAC): PttConfig {
-  return { enabled: true, mode: 'hybrid', binding: defaultBinding(mac), holdMs: HOLD_MS_DEFAULT }
+  return { enabled: true, mode: 'hybrid', binding: defaultBinding(mac), holdMs: HOLD_MS_DEFAULT, pointerHold: false, pointerHoldMs: HOLD_MS_DEFAULT }
 }
 
 /**
@@ -123,6 +139,11 @@ export const SELECTABLE_BARE_CODES = [
 /** True when this binding is a lone modifier held by itself. */
 export function isBareModifier(b: PttBinding): boolean {
   return !!MODIFIER_FAMILY[b.code] && !b.alt && !b.ctrl && !b.meta && !b.shift
+}
+
+/** Which modifier a bare-modifier binding is, or null for a chord binding. */
+export function bareModifierFamily(b: PttBinding): 'alt' | 'ctrl' | 'meta' | 'shift' | null {
+  return isBareModifier(b) ? MODIFIER_FAMILY[b.code] : null
 }
 
 type KeyLike = Pick<KeyboardEvent, 'code' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>
@@ -334,10 +355,41 @@ export function bindingLabel(b: PttBinding, mac: boolean = IS_MAC): string {
   return bindingCaps(b, mac).join(mac ? '' : ' + ')
 }
 
-/** A hold duration in whole-tenths of a second — "0.5", "1.2". Milliseconds are
- *  a developer unit; every user-facing duration string takes seconds. */
+/** ARIA modifier names, by the modifier FAMILY a code belongs to. */
+const ARIA_MODIFIER: Record<'alt' | 'ctrl' | 'meta' | 'shift', string> = {
+  alt: 'Alt', ctrl: 'Control', meta: 'Meta', shift: 'Shift',
+}
+
+/**
+ * A binding as an `aria-keyshortcuts` value, e.g. `Alt+Shift+Space`.
+ *
+ * The attribute names keys by their `KeyboardEvent.key` value with modifiers
+ * first, so a bare modifier is just its family (`Alt` for right Option: the
+ * attribute has no way to say which side), and a chord lists its modifiers and
+ * then its key, with `KeyA` written `A` and `Digit1` written `1`.
+ */
+export function bindingAriaKeyshortcuts(b: PttBinding): string {
+  if (isBareModifier(b)) {
+    const family = MODIFIER_FAMILY[b.code]
+    return family ? ARIA_MODIFIER[family] : b.code
+  }
+  const parts: string[] = []
+  if (b.ctrl) parts.push(ARIA_MODIFIER.ctrl)
+  if (b.meta) parts.push(ARIA_MODIFIER.meta)
+  if (b.alt) parts.push(ARIA_MODIFIER.alt)
+  if (b.shift) parts.push(ARIA_MODIFIER.shift)
+  const key = b.code.startsWith('Key') ? b.code.slice(3)
+    : b.code.startsWith('Digit') ? b.code.slice(5)
+      : b.code
+  parts.push(key)
+  return parts.join('+')
+}
+
+/** A hold duration in whole-tenths of a second, in the active locale's digits —
+ *  "0.5" in en, "0,5" in de. Milliseconds are a developer unit; every
+ *  user-facing duration string takes seconds. */
 export function toSeconds(ms: number): string {
-  return (Math.round(ms / 100) / 10).toFixed(1)
+  return fmtNumber(Math.round(ms / 100) / 10, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
 }
 
 /** Clamp a hold threshold into range, rejecting non-finite input. */
@@ -362,7 +414,13 @@ export function normalizeConfig(raw: unknown, mac: boolean = IS_MAC): PttConfig 
   // written before this one existed) or any non-boolean reads as ENABLED, so the
   // historical default — the key has always been on — survives the upgrade.
   const enabled = o.enabled !== false
-  return { enabled, mode, binding: normalizeBinding(o.binding, mac), holdMs: clampHoldMs(o.holdMs) }
+  // Only an explicit `true` turns the pointer hold on: it is opt-in, so a
+  // missing field or any non-boolean reads as OFF.
+  const pointerHold = o.pointerHold === true
+  return {
+    enabled, mode, binding: normalizeBinding(o.binding, mac), holdMs: clampHoldMs(o.holdMs),
+    pointerHold, pointerHoldMs: clampHoldMs(o.pointerHoldMs),
+  }
 }
 
 /**

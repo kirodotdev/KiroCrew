@@ -102,17 +102,21 @@ name: PR Readiness Self-Heal Sweep
 #      observable and waits for a push or a manual dispatch.
 on:
   schedule:
-    # Every 5 minutes, which is the shortest cadence GitHub schedules. This is
-    # the verdict's delivery latency: a lane that completes waits at most one
-    # tick plus the publish lag below before its recompute is dispatched. The
-    # cost is bounded by the heads that CHANGED, not by the open set -- the
-    # GraphQL scan is a handful of requests on its own pool, and a recompute is
-    # dispatched only where a monitored check completed after the verdict.
+    # Every 5 minutes, which is the shortest cadence GitHub schedules, but
+    # GitHub starts it only about every 11 minutes. So a run that succeeds
+    # starts the next one itself ("Start the next sweep" below), the cadence
+    # follows the run time, and this schedule is the backstop. The cadence is
+    # the verdict's delivery latency: a lane that completes is read by the
+    # run in progress or the next one, so its recompute is dispatched within
+    # about two run times plus the publish lag below.
+    # Dispatches are bounded by the heads whose verdict the stale test below
+    # finds out of date; the GraphQL scan, on its own pool, reads the whole
+    # open set on every run.
     - cron: "*/5 * * * *"
   workflow_dispatch: {}
 
 permissions:
-  actions: write        # dispatch pr-readiness.yml (workflow_dispatch)
+  actions: write        # dispatch pr-readiness.yml and the next sweep (workflow_dispatch)
   checks: read          # GraphQL statusCheckRollup CheckRun fields
   contents: read
   pull-requests: read   # list open PRs
@@ -140,15 +144,79 @@ concurrency:
 jobs:
   sweep:
     name: Nudge stuck PR Readiness statuses
-    runs-on: ubuntu-latest
-    # Headroom for the larger dispatch volume: a real backlog can now be drained
-    # in a single sweep (see MAX_DISPATCH), so the job may fire many recomputes.
-    timeout-minutes: 15
+    # The `kirocrew-runners` group in THIS repository, rather than the standard
+    # pool whose concurrency is shared enterprise-wide -- the saturation the
+    # concurrency note above is about is exactly what delays this sweep. Named
+    # by its runner LABEL, not by `group:`: the group belongs to the kirodotdev
+    # organization, so a fork running its own copy cannot reach it and would
+    # wait forever for a runner. The `||` leg keeps a fork on the hosted image.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    # Sized from measured runs. At about 750 open pull requests the GraphQL scan
+    # takes 6-12 minutes and the per-PR pass 3-5 more, both growing with the
+    # open set, and a full MAX_DISPATCH drain of 200 adds about 6-7 at ~2 s a
+    # dispatch. Recomputes are dispatched only after the scan and the pass, so a
+    # run cut off before then dispatches none; the cap sits well above the
+    # slowest run.
+    timeout-minutes: 30
     steps:
-      # The scan script, the withheld-verdict republisher, and the
-      # disposition gate the republisher shells out to -- plus the two sibling
-      # modules pr_status.py loads (_review_contract.py, green_age.py). sparse-
-      # checkout with cone mode off is what makes a single-file path list legal,
+      # Measurement only: counts this job's GitHub API calls by kind so the
+      # shared GITHUB_TOKEN quota can be attributed per workflow. Every later
+      # `gh` resolves to a shim that appends one line to a counter file and
+      # then `exec`s the real gh with the same arguments, so arguments,
+      # stdin, stdout, stderr and exit code are the real gh's own. A counter
+      # that cannot be installed or written is skipped; it never fails the job.
+      # Pinned identical in every job by test_gh_call_counter.py. Installed
+      # first, so the scan's `gh api graphql` calls and this job's REST reads
+      # are both in the count.
+      - name: Count GitHub API calls (measurement only)
+        continue-on-error: true
+        run: |
+          real="$(command -v gh || true)"
+          dir="$RUNNER_TEMP/gh-call-count"
+          if [ -z "$real" ] || [ "$real" = "$dir/gh" ]; then exit 0; fi
+          mkdir -p "$dir" && : > "$dir/calls" || exit 0
+          {
+            echo '#!/usr/bin/env bash'
+            printf 'REAL_GH=%q\n' "$real"
+            printf 'COUNT_FILE=%q\n' "$dir/calls"
+            cat <<'SHIM'
+          # Kinds follow gh 2.103 at github.com/cli/cli: `api` is one REST
+          # request (`--paginate` one per page, so it is also tallied apart),
+          # `api graphql` one GraphQL request, `pr comment` a GraphQL lookup
+          # plus a GraphQL addComment, `pr view` and `label list` GraphQL,
+          # `label create` REST. `api rate_limit` costs no quota. Anything
+          # else is `other`, counted but unclassified.
+          {
+            kind=other n=1
+            case "${1-} ${2-}" in
+              "api rate_limit" | "api /rate_limit") kind=free ;;
+              api\ *)
+                kind=rest
+                for arg in "${@:2}"; do
+                  case "$arg" in
+                    graphql) kind=graphql ;;
+                    --paginate) printf 'paginate 1\n' >> "$COUNT_FILE" ;;
+                  esac
+                done
+                ;;
+              "pr comment") kind=graphql n=2 ;;
+              "pr view" | "label list") kind=graphql ;;
+              "label create") kind=rest ;;
+            esac
+            printf '%s %s\n' "$kind" "$n" >> "$COUNT_FILE"
+          } 2> /dev/null
+          exec "$REAL_GH" "$@"
+          SHIM
+          } > "$dir/gh" && chmod 755 "$dir/gh" && echo "$dir" >> "$GITHUB_PATH" || true
+
+      # The scan script, the withheld-verdict republisher, the stranded fork
+      # lane re-runner, and the disposition gate the republisher shells out
+      # to -- plus the modules
+      # pr_status.py loads (green_age.py, _tool_argv.py, _bounded_run.py, and
+      # pr_status.py's owners pr_status_issue_links.py and pr_status_verdict.py,
+      # which loads _review_contract.py and its owners _review_pushes.py,
+      # _review_rounds.py and _review_fences.py). sparse-checkout with cone mode
+      # off is what makes a single-file path list legal,
       # and persist-credentials: false leaves no token in the worktree -- nothing
       # here runs git against the remote.
       - name: Check out the readiness scan + republish scripts
@@ -157,15 +225,56 @@ jobs:
           sparse-checkout: |
             .github/scripts/readiness_sweep_scan.py
             .github/scripts/republish_withheld_verdict.py
+            .github/scripts/rerun_stranded_fork_lanes.py
             src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/pr_status.py
             src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/_review_contract.py
+            src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/_review_fences.py
+            src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/_review_pushes.py
+            src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/_review_rounds.py
             src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/green_age.py
+            src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/_tool_argv.py
+            src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/_bounded_run.py
+            src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/pr_status_issue_links.py
+            src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/pr_status_verdict.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
+      # The sweep's own reads can draw on the readiness pool. Its dispatches,
+      # the republish and the reserve below stay on GITHUB_TOKEN. The step is
+      # identical in pr-readiness.yml; test_readiness_read_token.py pins that.
+      - name: Select the token pool for reads
+        env:
+          READINESS_READ_TOKEN: ${{ secrets.PR_READINESS_READ_TOKEN }}
+          READ_POOL_FLOOR: "50"
+        run: |
+          # Which pool this job reads from. PR_READINESS_READ_TOKEN is a
+          # separate, read-only token. It is used only when it answers
+          # `/rate_limit` (not counted against the quota) with at least
+          # READ_POOL_FLOOR requests left. Unset, refused or nearly spent,
+          # reads stay on GITHUB_TOKEN. Only counts are printed, never a token.
+          pool=shared
+          if [ -z "${READINESS_READ_TOKEN:-}" ]; then
+            echo "readiness reads: token pool -- shared (GITHUB_TOKEN); PR_READINESS_READ_TOKEN is not set"
+          else
+            bound=""
+            if command -v timeout >/dev/null 2>&1; then bound="timeout 60"; fi
+            left="$(GH_TOKEN="$READINESS_READ_TOKEN" $bound gh api rate_limit \
+              --jq '.resources.core | "\(.remaining)/\(.limit)"' 2>/dev/null || true)"
+            if [[ "$left" =~ ^([0-9]+)/[0-9]+$ ]] && [ "${BASH_REMATCH[1]}" -ge "$READ_POOL_FLOOR" ]; then
+              pool=readiness
+              echo "readiness reads: token pool -- readiness (PR_READINESS_READ_TOKEN), $left remaining"
+            else
+              [[ "$left" =~ ^[0-9]+/[0-9]+$ ]] || left="no reading"
+              echo "::warning::PR_READINESS_READ_TOKEN is set but its pool is unreadable or under $READ_POOL_FLOOR requests ($left); reads use the shared GITHUB_TOKEN pool."
+            fi
+          fi
+          echo "$pool" > "$RUNNER_TEMP/readiness-read-pool"
+
       - name: Re-fire readiness for stale pull requests
+        id: refire
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          READINESS_READ_TOKEN: ${{ secrets.PR_READINESS_READ_TOKEN }}
           REPO: ${{ github.repository }}
           STATUS_CONTEXT: "PR Readiness"
           # The grace window for a head that carries NO readiness status yet
@@ -181,11 +290,39 @@ jobs:
           # set in a single sweep, so a genuine backlog drains in one pass; it
           # exists only to bound a single sweep against a pathological run.
           MAX_DISPATCH: "200"
+          # Rate-limit reserve. The sweep's token shares the installation's
+          # hourly REST pool with every lane, and a full recompute costs about
+          # 24 calls (measured 2026-11-09, #34120). Before dispatching, the
+          # sweep reads `/rate_limit` (free) and dispatches only what fits
+          # above the reserve at DISPATCH_COST each; the rest wait for the
+          # next tick, oldest first. Dispatching into a spent pool only makes
+          # recomputes that fail and leave the status stale again. The reserve
+          # is a share of the pool's own limit (3,000 of this repository's
+          # 15,000), so a repository on the standard 1,000 still dispatches.
+          # A stale-green rescue is never deferred by it: a green that a later
+          # failure contradicts permits a merge.
+          RATE_RESERVE_PERCENT: "20"
+          DISPATCH_COST: "25"
         run: |
           set -euo pipefail
 
+          # with_read_token <command...>: runs a READ on the pool the step
+          # above chose. The dispatch and the republish never go through it: a
+          # write made with any token but GITHUB_TOKEN starts workflow runs of
+          # its own.
+          with_read_token() {
+            if [ -n "${READINESS_READ_TOKEN:-}" ] \
+              && [ "$(cat "$RUNNER_TEMP/readiness-read-pool" 2>/dev/null)" = readiness ]; then
+              GH_TOKEN="$READINESS_READ_TOKEN" "$@"
+            else
+              "$@"
+            fi
+          }
+
           now_epoch="$(date -u +%s)"
           stale_seconds=$(( STALE_MINUTES * 60 ))
+          # A fork lane run (at most 160 minutes) and its two re-runs.
+          stranded_window_seconds=$(( 8 * 3600 ))
 
           # How far BEFORE a readiness verdict's publication a check-run may have
           # completed and still be evidence the verdict did not see.
@@ -214,6 +351,24 @@ jobs:
           publish_lag_seconds=180
           pending_min_age_seconds="$publish_lag_seconds"
 
+          # Debounce for the "a check completed later" re-fires. A head's lanes
+          # finish one after another, and without this each completion earns
+          # its own full recompute (50 of 107 heads re-fired 2 to 4 times in
+          # one hour, measured in #34120). While another check-run of a
+          # monitored lane is still queued or in progress on the head, the next
+          # completion re-opens the same condition, so the re-fire waits for
+          # it: the LAST completion still re-fires, which keeps the verdict
+          # correct on the final state. A check-run of a workflow readiness does
+          # not monitor (`macOS Tests (on demand)`) is not counted; see the
+          # scan's MONITORED_WORKFLOWS. A check-run that stays running for
+          # STALE_MINUTES past the newest completion (a hung lane) no longer
+          # holds it. Not applied to the green arm: a stale green permits a
+          # merge, so that rescue stays immediate.
+          # lanes_still_running <newest completion epoch>
+          lanes_still_running() {
+            [ "$running" -gt 0 ] && [ "$1" -gt $(( now_epoch - stale_seconds )) ]
+          }
+
           # Newest disposition-record timestamp on a PR, as an epoch; 0 when
           # there is none or the read fails. Shared by BOTH staleness arms
           # below, because the freeze it detects runs in both directions: a
@@ -225,18 +380,21 @@ jobs:
           # every push are not evidence -- without that narrowing this would
           # re-fire most PRs on every sweep and prove nothing.
           #
-          # This is the ONE REST read the sweep still makes, and it is made only
-          # for a candidate PR whose own `updatedAt` is newer than the verdict --
-          # see the gate at each call site. Comment bodies are not in the GraphQL
-          # scan because the rule they feed is evaluated elsewhere; only the
-          # newest marked record's timestamp matters here.
+          # A REST read, made only for a candidate PR whose own `updatedAt` is
+          # newer than the verdict AND whose newest issue comment is -- see the
+          # gate at each call site and comment_evidence_possible below. The scan
+          # answers the same question for those PRs over GraphQL, so this read
+          # runs only for a row without that answer (disposition_record_epoch).
+          # Both select records by the marker prefix and report the newest
+          # one's timestamp; the rule the records feed is evaluated in
+          # pr-readiness.yml.
           #
           # `--slurp` collapses `--paginate`'s one-document-per-page output into a
           # single array, so the filter sees one document and `max` emits one
           # timestamp instead of one per page -- which `date -d` would reject.
           newest_disposition_epoch() {
             local pr_number="$1" newest
-            newest="$(gh api "repos/$REPO/issues/$pr_number/comments" \
+            newest="$(with_read_token gh api "repos/$REPO/issues/$pr_number/comments" \
               --paginate --slurp 2>/dev/null \
               | jq -r '[.[][]? | select((.body // "")
                          | startswith("<!-- ai-review-disposition ")) | .updated_at]
@@ -244,6 +402,57 @@ jobs:
               || echo "")"
             [ -n "$newest" ] || { echo 0; return 0; }
             date -u -d "$newest" +%s 2>/dev/null || echo 0
+          }
+
+          # comment_evidence_possible <verdict epoch>: whether the comment read
+          # above could find a disposition record newer than the verdict.
+          #
+          # A disposition record is an issue comment, and creating or editing
+          # one sets that comment's `updatedAt`. The scan reports the newest
+          # `updatedAt` across the pull request's issue comments, so a record
+          # created or edited after the verdict makes that timestamp newer than
+          # the verdict. Read the other way: a newest comment no newer than the
+          # verdict PROVES no record changed after it, and the read has nothing
+          # to find. The comparison is the same strict one the read's own result
+          # gets below, so the two cannot disagree about one second.
+          #
+          # One-sided, like the `updatedAt` gate it follows: a bot rewriting its
+          # comment opens it for a PR with no new record, at one read, and it
+          # never closes on a PR that has one. Only an ANSWER closes it. A row
+          # whose comments the scan did not read (`comments_read` not true), or
+          # whose timestamp does not parse, makes the read.
+          comment_evidence_possible() {
+            local newest_epoch
+            [ "$comments_read" = "true" ] || return 0
+            [ -n "$newest_comment" ] || return 1
+            newest_epoch="$(date -u -d "$newest_comment" +%s 2>/dev/null || echo "")"
+            case "$newest_epoch" in '' | *[!0-9]*) return 0 ;; esac
+            [ "$newest_epoch" -gt "$1" ]
+          }
+
+          # disposition_record_epoch <pr number>: newest_disposition_epoch for
+          # this row, from the scan when the row carries its answer.
+          #
+          # The scan reads the most recently updated issue comments of every PR
+          # whose newest comment is newer than its verdict, which is every PR
+          # the gate above sends here, and answers with the newest disposition
+          # record changed after the verdict, or null for none. Null reads as 0,
+          # as no record does over REST, and a record no newer than the verdict
+          # ends the read the same way the comparison below would. Only an
+          # answer skips the REST read: a row whose `dispositions_read` is not
+          # true, or whose record time does not parse, makes it.
+          disposition_record_epoch() {
+            local at epoch
+            if [ "$(jq -r '.dispositions_read == true' <<<"$row")" = "true" ]; then
+              at="$(jq -r '.newest_disposition_at // empty' <<<"$row")"
+              [ -n "$at" ] || { echo 0; return 0; }
+              epoch="$(date -u -d "$at" +%s 2>/dev/null || echo "")"
+              case "$epoch" in
+                '' | *[!0-9]*) ;;
+                *) echo "$epoch"; return 0 ;;
+              esac
+            fi
+            newest_disposition_epoch "$1"
           }
 
           # Whether a `pending` verdict is a READ-FAILURE pending.
@@ -257,11 +466,13 @@ jobs:
           # evidence for. Age is their only signal, and a recompute genuinely
           # resolves them, because the next run's reads succeed.
           #
-          # The discriminator is the status DESCRIPTION, which the GraphQL scan
-          # does not carry. Read here rather than added to the scan so the cost
-          # falls only on a pending the evidence test is about to skip: a head
-          # whose pending carries later check evidence never reaches this call,
-          # and neither does any non-pending verdict.
+          # The discriminator is the status DESCRIPTION. The scan carries it on
+          # the row (`readiness.description`), and that is what is classified.
+          # A row without the key -- the scan answered without that field -- is
+          # read over REST instead, by readiness_description below, and only
+          # for a pending the evidence test is about to skip: a head whose
+          # pending carries later check evidence never reaches that call, and
+          # neither does any non-pending verdict.
           #
           # Matched on ONE TOKEN the publisher stamps on every such pending, and
           # at the FRONT, because the API caps a description at 140 characters
@@ -290,12 +501,11 @@ jobs:
           # is a substring, not a prefix. test_pr_readiness_sweep.py pins the
           # literal against pr-readiness.yml's.
           VERDICT_UNPUBLISHED_TOKEN="[verdict-unpublished]"
-          # The "PR Readiness" commit-status description for this head, or "" on
-          # an unreadable read. ONE read serves both token tests below, so a
-          # pending that is neither read-failure nor verdict-unpublished still
-          # costs a single status read, exactly as before.
+          # The "PR Readiness" commit-status description for this head over
+          # REST, or "" on an unreadable read: the path for a row the scan gave
+          # no description. ONE read serves every token test below.
           readiness_description() {
-            gh api "repos/$REPO/commits/$1/status" \
+            with_read_token gh api "repos/$REPO/commits/$1/status" \
               --jq "[.statuses[]? | select(.context == \"$STATUS_CONTEXT\")][0].description // empty" \
               2>/dev/null || echo ""
           }
@@ -317,6 +527,29 @@ jobs:
               *) return 1 ;;
             esac
           }
+          # pr-readiness.yml's token for a fork lane with no bound check-run;
+          # substring, for the reason above.
+          FORK_LANE_UNBOUND_TOKEN="[fork-lane-unbound]"
+          readiness_has_unbound_fork_lane() {
+            case "$1" in
+              *"$FORK_LANE_UNBOUND_TOKEN"*) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+          # The pending that pr-readiness.yml writes when a monitored lane is
+          # (or has just gone back to) running: its hold step and every
+          # publish re-check lead with this prefix and then name the lane.
+          # Matched at the FRONT for the 140-character cap, like the tokens
+          # above; test_pr_readiness_sweep_recheck_hold.py pins it against
+          # every site in pr-readiness.yml that writes one. Fails CLOSED on an
+          # empty description, like the two tests above.
+          RECHECK_HOLD_PREFIX="readiness check(s) changed since evaluation;"
+          readiness_is_recheck_hold() {
+            case "$1" in
+              "$RECHECK_HOLD_PREFIX"*) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
 
           # Every open PR with its head SHA, last-activity time, readiness
           # status and check-run evidence -- one JSON line each, read over
@@ -333,29 +566,31 @@ jobs:
           # had nothing else left to correct it.
           #
           # GraphQL bills against a SEPARATE pool and carries all three facts in
-          # one query, so the whole scan is now a handful of requests and the
+          # one query, so the whole scan stays off the REST pool and the
           # sweep no longer competes with the lanes it exists to unfreeze. The
-          # scanner pages 25 pull requests at a time, which is measured rather
-          # than tidy: with each PR's rollup contexts attached, `first: 100` and
-          # `first: 50` both answered HTTP 504, `first: 30` took 10s, and
-          # `first: 25` took 4s and was stable.
+          # scanner pages 12 pull requests at a time, which is measured rather
+          # than tidy: with each PR's rollup contexts attached, a page of 25 took
+          # up to 22s and answered HTTP 504 against GraphQL's 10-second limit,
+          # and pages of 12 took under 7s. A rollup past 100 contexts has its
+          # next page read by commit, ten commits a request.
           #
           # There is no silent ceiling left to guard. The scanner follows
           # `hasNextPage` to the end of the open set, so the OLDEST PRs -- the
           # ones most likely to be frozen, and the ones this sweep exists to
           # rescue -- can no longer be dropped by a `--limit` that fell behind
           # the backlog. A page that fails three GraphQL attempts is retried at
-          # the same cursor with a smaller page size (25 -> 12 -> 6 -> 3 -> 1);
+          # the same cursor with a smaller page size (12 -> 6 -> 3 -> 1);
           # only when a page of ONE pull request still fails does the walk end
           # with a `::warning::` (a cursor comes only from the page that failed),
           # so the sweep runs less completely rather than not at all -- the same
           # trade the concurrency block above already takes.
-          scan="$(python3 .github/scripts/readiness_sweep_scan.py \
+          scan="$(with_read_token python3 .github/scripts/readiness_sweep_scan.py \
             --repo "$REPO" --status-context "$STATUS_CONTEXT")"
 
           total=0
           [ -z "$scan" ] || total="$(printf '%s\n' "$scan" | wc -l | tr -d ' ')"
           echo "Scanning $total open pull request(s) for stale PR Readiness."
+          echo "scanned=$total" >> "$GITHUB_OUTPUT"
 
           # First pass: COLLECT every stale PR; do NOT dispatch inline. Inline
           # dispatch in SCAN order plus a cap starves whichever stale PRs land
@@ -393,11 +628,23 @@ jobs:
             # lists so they cannot drift.
             newest_check="$(jq -r '.newest_completed_check_at // empty' <<<"$row")"
             newest_fail="$(jq -r '.newest_failed_check_at // empty' <<<"$row")"
+            running="$(jq -r '.running_checks // 0' <<<"$row")"
+            case "$running" in '' | *[!0-9]*) running=0 ;; esac
+
+            # What the scan read beyond the verdict, and whether it read it. A
+            # description is taken from the row only when the key is a string
+            # (an empty one is a status with no description); the newest issue
+            # comment only when `comments_read` is literally true. Anything
+            # else is "not read", and the REST read is made.
+            scan_has_description="$(jq -r '(.readiness.description? | type) == "string"' <<<"$row")"
+            scan_description="$(jq -r '.readiness.description? // empty' <<<"$row")"
+            comments_read="$(jq -r '.comments_read == true' <<<"$row")"
+            newest_comment="$(jq -r '.newest_comment_at // empty' <<<"$row")"
 
             # Newest human review submission or dismissal on the pull request.
             # Readiness blocks on a changes-requested review of the head. A
             # review reaches pr-readiness.yml through the Sensitive Change
-            # Review run it starts. This is the path for a review whose run
+            # Review (approval) run it starts. This is the path for a review whose run
             # never starts (a newer event on the same PR cancelled it while
             # queued) and for a readiness run that is cancelled or cannot
             # read. The success and
@@ -419,7 +666,8 @@ jobs:
             # Evaluate anyway: missing evidence can only fail to prove a verdict
             # stale, never invent staleness, so the worst case is a rescue delayed
             # to the next sweep -- the same degradation as a skipped PR page.
-            if [ "$(jq -r '.checks_complete' <<<"$row")" != "true" ]; then
+            checks_complete="$(jq -r '.checks_complete' <<<"$row")"
+            if [ "$checks_complete" != "true" ]; then
               echo "PR #$number: check-run evidence is partial (a rollup page" \
                 "failed); evaluating on what was read."
             fi
@@ -450,6 +698,8 @@ jobs:
             updated_epoch="$(date -u -d "$updated_at" +%s 2>/dev/null || echo 0)"
             age=$(( now_epoch - updated_epoch ))
 
+            # 1 for a stale-green rescue, which the rate-limit reserve never defers.
+            urgent=0
             case "$state" in
               __unpublished__)
                 # Age is measured from the PR's own last activity, because a push
@@ -512,11 +762,12 @@ jobs:
                 # evidence test therefore applies to a verdict derived from lane
                 # state, which is the shape a recompute cannot change.
                 #
-                # The lanes cannot be re-run by this sweep -- it dispatches the
-                # aggregator only, never a gate -- and the aggregator's own
-                # status now NAMES them, so the author reads which lane is
-                # missing from the status line and clears it with a push or a
-                # re-run of that lane. Residual, documented rather than solved:
+                # This sweep re-runs no gate, and the aggregator's own status
+                # NAMES a missing lane, so the author clears it with a push or a
+                # re-run of that lane. Two lane recoveries are the exceptions,
+                # both below: a withheld advisory verdict, and a fork lane run
+                # that ended without its check-run, which a fork's author cannot
+                # re-run. Residual, documented rather than solved:
                 # REMOVING a lane from the monitored list on the default branch
                 # changes a frozen verdict with no new check evidence behind it,
                 # and that case waits for a push or a manual dispatch of this
@@ -545,10 +796,23 @@ jobs:
                       "a recompute would re-derive the same verdict, so not re-firing."
                     continue
                   fi
-                  # ONE status-description read classifies this pending for
-                  # both recoveries that depend on it.
-                  rs_desc="$(readiness_description "$sha")"
-                  # A pending that an advisory lane owes this head a
+                  # ONE description classifies this pending for every recovery
+                  # that depends on it: the scan's, or a REST read when the
+                  # scan gave none.
+                  if [ "$scan_has_description" = "true" ]; then
+                    rs_desc="$scan_description"
+                  else
+                    rs_desc="$(readiness_description "$sha")"
+                  fi
+                  # Re-run a fork lane run that ended without its check-run
+                  # (docs/ci/ci-and-reviews.md); not a `continue`, so the
+                  # withheld-verdict and read-failure recoveries below still run.
+                  if readiness_has_unbound_fork_lane "$rs_desc" \
+                    && [ "$age" -lt "$stranded_window_seconds" ]; then
+                    python3 .github/scripts/rerun_stranded_fork_lanes.py \
+                      --repo "$REPO" --pr "$number" --head "$sha" || true
+                  fi
+                  # A pending that an whole-design lane owes this head a
                   # verdict it withheld. A recompute of THIS aggregator cannot
                   # fix it -- the lane's check-run is already `success`, so the
                   # recompute re-derives the same named pending -- so instead of
@@ -586,17 +850,40 @@ jobs:
                       --repo "$REPO" --pr "$number" --head "$sha" || true
                     continue
                   fi
-                  # The one PENDING that still deserves an aggregator nudge here
-                  # is the read-failure class, and it is aged against
+                  # A re-check hold with every check-run the scan counts completed.
+                  # The hold step writes this pending because a lane's run is
+                  # still in progress, and counts on that lane's completion
+                  # arriving as check evidence above. It does not always
+                  # arrive: the hold can run minutes after its `in_progress`
+                  # event, when the lane's check-runs have already finished but
+                  # its workflow run has not, so every completion on the head
+                  # predates the hold's floor and nothing later ever lands. The
+                  # pending then stays until a push. With no check-run the scan
+                  # counts left running, a recompute reads a settled head. A partial rollup
+                  # read cannot prove that, so it does not qualify. Self-terminating
+                  # like the read-failure retry below: the recompute replaces
+                  # the hold's description, and one that writes a hold again is
+                  # retried at most once per STALE_MINUTES.
+                  if [ "$running" -eq 0 ] && [ "$checks_complete" = "true" ] \
+                    && readiness_is_recheck_hold "$rs_desc"; then
+                    reason="pending for ${age}s (> ${stale_seconds}s) re-checking a lane, with every monitored check-run on the head completed"
+                  # The other PENDING that still deserves an aggregator nudge
+                  # here is the read-failure class, and it is aged against
                   # STALE_MINUTES, not the lag -- see the note above.
-                  if ! readiness_is_read_failure "$rs_desc"; then
+                  elif readiness_is_read_failure "$rs_desc"; then
+                    reason="pending for ${age}s (> ${stale_seconds}s) after a read failure, which a recompute resolves"
+                  else
                     echo "PR #$number: PR Readiness pending for ${age}s at $sha but no" \
                       "check completed within ${publish_lag_seconds}s of it being published;" \
                       "a recompute would re-derive the same verdict, so not re-firing."
                     continue
                   fi
-                  reason="pending for ${age}s (> ${stale_seconds}s) after a read failure, which a recompute resolves"
                 else
+                  if lanes_still_running "$newest_epoch"; then
+                    echo "PR #$number: PR Readiness pending at $sha has later check evidence," \
+                      "but $running check(s) are still running; the last completion re-fires it."
+                    continue
+                  fi
                   reason="pending for ${age}s with a check completed later at $newest_check"
                 fi
                 ;;
@@ -638,6 +925,11 @@ jobs:
                 # Strictly newer, with a small margin so a check completing in
                 # the same second as the publish does not look like new evidence.
                 if [ "$newest_epoch" -gt $(( updated_epoch + 5 )) ]; then
+                  if lanes_still_running "$newest_epoch"; then
+                    echo "PR #$number: PR Readiness failure at $sha has later check evidence," \
+                      "but $running check(s) are still running; the last completion re-fires it."
+                    continue
+                  fi
                   reason="failure published at $updated_at but a check completed later at $newest_check"
                 elif [ "$age" -ge "$publish_lag_seconds" ] \
                   && [ "$review_epoch" -gt $(( updated_epoch - publish_lag_seconds )) ]; then
@@ -698,7 +990,11 @@ jobs:
                   # label writes readiness itself makes AFTER publishing, which
                   # bump `updatedAt` past the verdict and cost one read each.
                   [ "$pr_updated_epoch" -gt "$updated_epoch" ] || continue
-                  disposition_epoch="$(newest_disposition_epoch "$number")"
+                  # A label, a review or a push opens the gate above with no
+                  # comment behind it. The scan's newest issue comment says
+                  # whether any comment changed after the verdict.
+                  comment_evidence_possible "$updated_epoch" || continue
+                  disposition_epoch="$(disposition_record_epoch "$number")"
                   [ "$disposition_epoch" -ne 0 ] || continue
                   # STRICT, with no margin. The check-evidence modes carry a
                   # 5s margin so a check completing in the same second as the
@@ -715,6 +1011,7 @@ jobs:
                 fi
                 ;;
               success|error)
+                urgent=1
                 # Mode 2's mechanism does not care which way the re-run went. A
                 # job re-run that turns a lane RED after a green verdict emits no
                 # `workflow_run: completed` either, so the required aggregate
@@ -789,7 +1086,11 @@ jobs:
                   # label writes readiness itself makes AFTER publishing, which
                   # bump `updatedAt` past the verdict and cost one read each.
                   [ "$pr_updated_epoch" -gt "$updated_epoch" ] || continue
-                  disposition_epoch="$(newest_disposition_epoch "$number")"
+                  # A label, a review or a push opens the gate above with no
+                  # comment behind it. The scan's newest issue comment says
+                  # whether any comment changed after the verdict.
+                  comment_evidence_possible "$updated_epoch" || continue
+                  disposition_epoch="$(disposition_record_epoch "$number")"
                   [ "$disposition_epoch" -ne 0 ] || continue
                   # STRICT, with no margin. The check-evidence modes carry a
                   # 5s margin so a check completing in the same second as the
@@ -811,26 +1112,80 @@ jobs:
                 ;;
             esac
 
-            # Record as "staleness_epoch<TAB>number<TAB>sha<TAB>reason". The
+            # Record as "staleness_epoch<TAB>number<TAB>sha<TAB>urgent<TAB>reason". The
             # staleness epoch is the status's own updated_at, so a numeric sort
             # ascending on column 1 orders by HOW LONG each PR has been frozen.
-            printf '%s\t%s\t%s\t%s\n' "$updated_epoch" "$number" "$sha" "$reason" >>"$stale_file"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$updated_epoch" "$number" "$sha" "$urgent" "$reason" >>"$stale_file"
           done < <(printf '%s\n' "$scan")
 
           stale_total=0
           [ -s "$stale_file" ] && stale_total="$(wc -l <"$stale_file" | tr -d ' ')"
           echo "Found $stale_total stale PR Readiness status(es); dispatching oldest-first."
 
+          # Skip set for the saturation-cancel loop. When a dispatched run is
+          # still QUEUED -- waiting for a runner -- the next sweep tick dispatches
+          # again into the same concurrency group, which GitHub cancels the queued
+          # run to satisfy: only one pending run is kept per group, regardless of
+          # cancel-in-progress. Build a set of (pr, sha) pairs that already have a
+          # queued or in-progress workflow_dispatch run and skip them.
+          #
+          # pr-readiness.yml stamps its run-name as "PR-wd-{pr}-{sha}" for
+          # workflow_dispatch events; display_title reflects that in the list
+          # endpoint response directly, with no per-run follow-up call. Active
+          # Paginated with --slurp across all pages so no active run is missed.
+          # Runs dispatched before run-name was on the default branch carry
+          # display_title: 'PR Readiness' and do not match; the first sweep tick
+          # after this merges behaves the old way for those. From the second tick
+          # on, newly dispatched runs carry PR-wd-{pr}-{sha} and the set is live.
+          active_wd_json="$(with_read_token gh api \
+            "repos/$REPO/actions/workflows/pr-readiness.yml/runs?event=workflow_dispatch&per_page=100" \
+            --paginate --slurp 2>/dev/null)" \
+            || { echo "::warning::Failed to list active dispatch runs; active-run skip check disabled for this tick."; active_wd_json="[]"; }
+          active_wd_pairs="$(mktemp)"
+          jq -r '[.[].workflow_runs[]?
+                   | select(.status == "queued" or .status == "in_progress")
+                   | .display_title
+                   | select(test("^PR-wd-[0-9]+-[0-9a-f]{40}$"))
+                   | capture("^PR-wd-(?<pr>[0-9]+)-(?<sha>[0-9a-f]+)$")
+                   | "\(.pr)::\(.sha)"]
+                 | .[]' <<<"$active_wd_json" >>"$active_wd_pairs" || true
+
           dispatched=0
           skipped_cap=0
+          skipped_reserve=0
+          # How many recomputes fit above the reserve. An unreadable or
+          # non-numeric answer keeps the MAX_DISPATCH cap alone, as before.
+          dispatch_budget="$MAX_DISPATCH"
+          pool="$(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.limit)"' 2>/dev/null || true)"
+          read -r remaining limit <<<"$pool" || true
+          if [[ "${remaining:-}" =~ ^[0-9]+$ ]] && [[ "${limit:-}" =~ ^[0-9]+$ ]]; then
+            reserve=$(( limit * RATE_RESERVE_PERCENT / 100 ))
+            fit=$(( (remaining - reserve) / DISPATCH_COST ))
+            [ "$fit" -ge 0 ] || fit=0
+            [ "$fit" -ge "$dispatch_budget" ] || dispatch_budget="$fit"
+            echo "REST pool: $remaining of $limit remaining; room for $dispatch_budget recompute(s) above the reserve of $reserve."
+          fi
+          skipped_active=0
 
           # Second pass: dispatch OLDEST-stale-first (numeric sort ascending on
           # the staleness epoch in column 1). The longest-frozen PR is always
           # served first, so nothing can be perpetually deferred by the cap.
-          while IFS=$'\t' read -r s_epoch number sha reason; do
+          while IFS=$'\t' read -r s_epoch number sha urgent reason; do
             [ -n "$number" ] || continue
             if [ "$dispatched" -ge "$MAX_DISPATCH" ]; then
+              echo "PR #$number: PR Readiness $reason at $sha -> deferred by MAX_DISPATCH=$MAX_DISPATCH."
               skipped_cap=$(( skipped_cap + 1 ))
+              continue
+            fi
+            # Skip this pair if an active dispatch already covers it.
+            if grep -Fxq "${number}::${sha}" "$active_wd_pairs" 2>/dev/null; then
+              echo "PR #$number: a dispatch for $sha is already queued or in progress; skipping."
+              skipped_active=$(( skipped_active + 1 ))
+              continue
+            fi
+            if [ "$urgent" != 1 ] && [ "$dispatched" -ge "$dispatch_budget" ]; then
+              echo "PR #$number: PR Readiness $reason at $sha -> deferred by the rate-limit reserve."
+              skipped_reserve=$(( skipped_reserve + 1 ))
               continue
             fi
             echo "PR #$number: PR Readiness $reason at $sha -> re-firing recompute."
@@ -842,6 +1197,42 @@ jobs:
             fi
           done < <(sort -n -k1,1 "$stale_file")
 
-          rm -f "$stale_file"
+          rm -f "$stale_file" "$active_wd_pairs"
 
-          echo "Re-fired $dispatched recompute(s); $skipped_cap stale PR(s) deferred to next sweep by MAX_DISPATCH=$MAX_DISPATCH."
+          echo "Re-fired $dispatched recompute(s); $skipped_active stale PR(s) skipped (dispatch already active); $skipped_cap stale PR(s) deferred to next sweep by MAX_DISPATCH=$MAX_DISPATCH; $skipped_reserve deferred by the rate-limit reserve."
+
+      # GitHub starts the schedule above only about every 11 minutes and a
+      # sweep runs about 6, so a sweep that succeeds queues the next one here,
+      # through the same GITHUB_TOKEN dispatch as pr-readiness.yml's. It waits
+      # in the concurrency group, which keeps one pending run, so the chain
+      # never stacks. A run that failed, was cancelled or read no pull request
+      # (the scan above ends empty when GraphQL is down), a fork and another
+      # branch skip this step and leave the next start to the schedule.
+      - name: Start the next sweep
+        if: >-
+          github.repository == 'kirodotdev/KiroCrew' && github.ref == 'refs/heads/main' &&
+          steps.refire.outputs.scanned > 0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh workflow run pr-readiness-sweep.yml --repo "$REPO" --ref main \
+            || echo "::warning::Could not start the next sweep; the schedule starts it."
+
+      # Counts only, never arguments or responses. `basis=gh-invocations`:
+      # a `--paginate` call is one `rest` however many pages it read, and
+      # calls made by actions (claude-code-action's octokit) are not seen.
+      - name: Report GitHub API call counts
+        if: always()
+        continue-on-error: true
+        run: |
+          f="$RUNNER_TEMP/gh-call-count/calls"
+          wf="${GITHUB_WORKFLOW_REF%@*}"
+          wf="${wf##*/}"
+          if [ ! -f "$f" ]; then
+            echo "rest-calls: workflow=$wf job=$GITHUB_JOB counter=absent"
+            exit 0
+          fi
+          awk -v wf="$wf" -v job="$GITHUB_JOB" '{ c[$1] += $2 } END {
+            printf "rest-calls: workflow=%s job=%s rest=%d graphql=%d paginated=%d other=%d basis=gh-invocations\n",
+              wf, job, c["rest"], c["graphql"], c["paginate"], c["other"] }' "$f" || true

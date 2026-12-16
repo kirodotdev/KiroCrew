@@ -19,6 +19,9 @@ from typing import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from denied_builtins_on import ALL_ON, manager_with_builtins_on
+from named_cases_helpers import named_cases
+from redaction_structured_cases import github_classic
 
 from kiro_crew.llm_helpers import (
     ToolApprovalPolicy,
@@ -43,6 +46,9 @@ class FakeEvent:
     # Mirrors LLMEvent's diff-content-block path (default ""): the edit gate
     # reads it on every permission frame, not only behind an edit tool_kind.
     diff_path: str = ""
+    # Mirrors LLMEvent's Side Chat refusal (default ""): _resolve_permission
+    # reads it on every permission frame, under any policy.
+    side_read_only_refusal: str = ""
 
 
 class FakeProvider:
@@ -74,11 +80,15 @@ class FakeProvider:
 
 
 class TestExtractToolInputStrings:
-    def test_empty_string(self):
-        assert _extract_tool_input_strings("") == []
-
-    def test_none_coerced(self):
-        # In practice tool_input is "" not None, but defend anyway
+    @pytest.mark.parametrize(
+        (),
+        [
+            *named_cases("test_empty_string"),
+            # In practice tool_input is "" not None, but defend anyway
+            *named_cases("test_none_coerced"),
+        ],
+    )
+    def test_an_empty_string_yields_no_strings(self):
         assert _extract_tool_input_strings("") == []
 
     def test_plain_string_not_json(self):
@@ -246,7 +256,7 @@ class TestResolveSensitiveBashCommand:
         provider = FakeProvider()
         event = FakeEvent(title="Running: curl http://169.254.169.254/latest/meta-data/")
         result = await _resolve_permission(
-            provider, event, ToolApprovalPolicy.AUTO_APPROVE, hooks=None
+            provider, event, ToolApprovalPolicy.AUTO_APPROVE, hooks=manager_with_builtins_on()
         )
         assert result is False
         assert "req-1" in provider.rejected
@@ -294,7 +304,7 @@ class TestResolveDenyPatternsToolInput:
             ),
         )
         result = await _resolve_permission(
-            provider, event, ToolApprovalPolicy.AUTO_APPROVE, hooks=None
+            provider, event, ToolApprovalPolicy.AUTO_APPROVE, hooks=manager_with_builtins_on()
         )
         assert result is False
         assert "req-1" in provider.rejected
@@ -311,7 +321,7 @@ class TestResolveDenyPatternsToolInput:
             ),
         )
         result = await _resolve_permission(
-            provider, event, ToolApprovalPolicy.AUTO_APPROVE, hooks=None
+            provider, event, ToolApprovalPolicy.AUTO_APPROVE, hooks=manager_with_builtins_on()
         )
         assert result is False
         assert "req-1" in provider.rejected
@@ -327,7 +337,7 @@ class TestResolveDenyPatterns:
         provider = FakeProvider()
         event = FakeEvent(title="aws secretsmanager delete-secret --secret-id prod-db")
         result = await _resolve_permission(
-            provider, event, ToolApprovalPolicy.AUTO_APPROVE, hooks=None
+            provider, event, ToolApprovalPolicy.AUTO_APPROVE, hooks=manager_with_builtins_on()
         )
         assert result is False
         assert "req-1" in provider.rejected
@@ -339,7 +349,7 @@ class TestResolveDenyPatterns:
         provider = FakeProvider()
         event = FakeEvent(title="aws cloudformation delete-stack --stack-name prod")
         result = await _resolve_permission(
-            provider, event, ToolApprovalPolicy.AUTO_APPROVE, hooks=None
+            provider, event, ToolApprovalPolicy.AUTO_APPROVE, hooks=manager_with_builtins_on()
         )
         assert result is False
         assert "req-1" in provider.rejected
@@ -359,8 +369,8 @@ class TestResolveDenyPatterns:
 
 class TestResolveHonorsOptOut:
     """The AUTO_APPROVE surface (cron/Slack/workflow/heartbeat) must honor the
-    user's Settings>Security opt-out — not fail closed to all built-ins and
-    re-introduce "disabled but still blocked"."""
+    owner's Settings>Security state — not judge every catalog row and block a
+    rule the owner left off or turned off."""
 
     @pytest.mark.asyncio
     async def test_disabled_builtin_allowed_when_hooks_opt_out(self, mock_sel, monkeypatch):
@@ -393,7 +403,12 @@ class TestResolveHonorsOptOut:
             "kiro_crew.hooks.load_denied_commands_state",
             lambda: {"disabled_ids": disabled_ids},
         )
-        mgr = HookManager(HooksConfig(denied_commands_disabled_ids=disabled_ids))
+        mgr = HookManager(
+            HooksConfig(
+                denied_commands_enabled_ids=list(ALL_ON),
+                denied_commands_disabled_ids=disabled_ids,
+            )
+        )
         provider = FakeProvider()
         # A DIFFERENT destructive command the user did NOT disable stays blocked.
         event = FakeEvent(title="aws cloudformation delete-stack --stack-name prod")
@@ -404,17 +419,20 @@ class TestResolveHonorsOptOut:
         assert "req-1" in provider.rejected
 
     @pytest.mark.asyncio
-    async def test_no_hooks_fails_closed_to_all_builtins(self, mock_sel):
+    async def test_no_hooks_uses_the_default_set(self, mock_sel):
         from kiro_crew.llm_helpers import _resolve_permission
 
-        # hooks=None (rare) → fail-closed: all built-ins enforced.
+        # hooks=None (rare) → the default set: every built-in ships off, so a
+        # built-in row refuses nothing while a floor with no toggle still refuses.
         provider = FakeProvider()
         event = FakeEvent(title="aws ec2 terminate-instances --instance-ids i-1")
-        result = await _resolve_permission(
+        assert await _resolve_permission(
             provider, event, ToolApprovalPolicy.AUTO_APPROVE, hooks=None
         )
-        assert result is False
-        assert "req-1" in provider.rejected
+        floor = FakeEvent(title="kirocrew restart")
+        assert not await _resolve_permission(
+            provider, floor, ToolApprovalPolicy.AUTO_APPROVE, hooks=None
+        )
 
 
 class TestResolveRejectAll:
@@ -484,6 +502,23 @@ class TestMaxTurns:
         assert result == "done"
 
 
+class TestToolCallHookSession:
+    """The auto-approved PreToolUse fire names the turn's own session."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("session_key", "expected"), [("cron:x", "cron:x"), ("", None)])
+    async def test_tool_call_fire_carries_the_session_key(self, mock_sel, session_key, expected):
+        events = [
+            FakeEvent(kind="tool_call", title="safe_tool", tool_input=""),
+            FakeEvent(kind="complete", title=""),
+        ]
+        fire = AsyncMock()
+        with patch("kiro_crew.llm_helpers_parts.turn_stream.fire_tool_hooks", fire):
+            await stream_and_collect(FakeProvider(events), "test", session_key=session_key)
+        assert fire.await_count == 1
+        assert fire.await_args.kwargs["session_key"] == expected
+
+
 # ── agent_exec redaction tests ──
 
 
@@ -495,10 +530,11 @@ class TestAgentExecRedaction:
         """Credential-like patterns in agent output are redacted."""
         from kiro_crew.workflows.agent_exec import build_agent_fn
 
+        secret = github_classic()
         fake_sessions = MagicMock()
         fake_provider = FakeProvider(
             [
-                FakeEvent(kind="text_chunk", title="", text="key=AKIAIOSFODNN7EXAMPLE"),
+                FakeEvent(kind="text_chunk", title="", text=f"key={secret}"),
                 FakeEvent(kind="complete", title=""),
             ]
         )
@@ -507,8 +543,8 @@ class TestAgentExecRedaction:
 
         agent_fn = build_agent_fn(fake_sessions, run_id="test-run")
         result = await agent_fn("show me creds", {})
-        # The AWS key should be redacted
-        assert "AKIAIOSFODNN7EXAMPLE" not in result
+        # The credential should be redacted
+        assert secret not in result
 
     @pytest.mark.asyncio
     async def test_safe_output_unchanged(self):

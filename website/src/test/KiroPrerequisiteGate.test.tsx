@@ -6,8 +6,8 @@
  * eligibility in KiroPrerequisiteGate.agentPicker.test.tsx; the status and probe
  * fixtures they share live in KiroPrerequisiteGateTestUtils.tsx.
  */
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { KiroPrerequisiteStatus } from '../api/client'
 import KiroPrerequisiteGate, {
   acpBackendsRefetchInterval,
@@ -40,10 +40,11 @@ vi.mock('../api/client', async () => ({
   },
 }))
 
-vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn() }))
+vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
 import { probe, status } from './KiroPrerequisiteGateTestUtils'
+import { noteSignInCommand } from '../api/signInCommand'
 
 // The Pod remedy block is real nested YAML. Matched on the code element's exact
 // text: RTL's default matcher collapses whitespace, which would hide a lost
@@ -83,6 +84,19 @@ describe('KiroPrerequisiteGate', () => {
     expect(kiroPrerequisiteIsBlocking(status({ initial_setup_complete: true }))).toBe(false)
     expect(kiroPrerequisiteIsBlocking(status({ setup_allowed: false }))).toBe(false)
     expect(kiroPrerequisiteIsBlocking(undefined)).toBe(false)
+  })
+
+  it('keeps probing while the out-of-date card blocks an established install', () => {
+    // A terminal `kiro-cli update` touches no gateway, so a latch-reading poll
+    // would hold the card until Check again.
+    const tooOld = status({ installed: true, initial_setup_complete: true, acp_supported: false })
+    expect(kiroPrerequisiteIsBlocking(tooOld, true)).toBe(true)
+    expect(kiroPrerequisiteRefetchInterval(tooOld, true)).toBe(5_000)
+    // A non-owner sees the owner screen and must not drive host probes.
+    expect(kiroPrerequisiteIsBlocking({ ...tooOld, setup_allowed: false }, true)).toBe(false)
+    // Another harness's user sees the dashboard, not the card: no forced probes.
+    expect(kiroPrerequisiteIsBlocking(tooOld, false)).toBe(false)
+    expect(kiroPrerequisiteRefetchInterval(tooOld, false)).toBe(30_000)
   })
 
   it('polls the harness probe at the server\'s cache rate, and only behind a setup screen', () => {
@@ -244,6 +258,37 @@ describe('KiroPrerequisiteGate', () => {
     expect(footer.className).toContain('env(safe-area-inset-bottom)')
   })
 
+  it.each([
+    { label: 'a workload pod', workload: true, kind: 'no_backend', backend: 'kiro', shown: true },
+    { label: 'a host that is not a workload pod', workload: false, kind: 'no_backend', backend: 'kiro', shown: false },
+    { label: 'a workload pod with a transient failure', workload: true, kind: 'transient', backend: 'kiro', shown: false },
+    // An enforced harness stays blocked with no backend whatever the opt-in.
+    { label: 'a workload pod whose configured agent the opt-in cannot unblock', workload: true, kind: 'no_backend', backend: 'codex', shown: false },
+  ])('the sandbox screen names the unsandboxed setting only for $label with no backend', async ({ workload, kind, backend, shown }) => {
+    // A container image with kiro-cli reaches this screen before any agent picker.
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: backend } })
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      installed: true,
+      sandbox_unavailable: true,
+      sandbox_failure_kind: kind,
+      sandbox_backend_available: false,
+      unsandboxed_exec_permitted: false,
+      container_boundary_hint: workload,
+      sandbox_blocked_backends: ['codex'],
+    }))
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+    )
+    await screen.findByRole('heading', { name: 'The agent sandbox could not be started' })
+    await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
+    if (!shown) {
+      await waitFor(() => expect(screen.queryByTestId('workload-pod-no-sandbox')).toBeNull())
+      return
+    }
+    expect(await screen.findByTestId('workload-pod-no-sandbox')).toHaveTextContent('Kubernetes Restricted pod')
+    expect(screen.getByText('kirocrew config set agent.sandbox_allow_unsandboxed_exec true', { selector: 'code' })).toBeInTheDocument()
+  })
+
   it('tells an installed-but-signed-out CLI to sign in via Kiro CLI', async () => {
     // Any Kiro CLI that runs is usable regardless of install source, so this
     // state must show the sign-in instruction and the exact command — and no
@@ -315,6 +360,38 @@ describe('KiroPrerequisiteGate', () => {
     expect(
       hints[0].compareDocumentPosition(codes[0]) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
+    // The commands put a third name on a page that otherwise says "Kiro CLI";
+    // the hint names that binary so the reader can match it to the path.
+    expect(hints[0].textContent).toContain('Kiro CLI (kiro-cli-chat)')
+    expect(screen.queryByText(/starts PowerShell/)).not.toBeInTheDocument()
+  })
+
+  it('on Windows the bundled hint names the PowerShell wrapper and kiro-cli.exe', async () => {
+    // On Windows the shared muted run is a powershell.exe call that switches off
+    // the CLI's self-update before running the bundled exe, not a bare path, so
+    // the hint says what that run does and names the executable it ends in.
+    const prefix =
+      'powershell.exe -NoProfile -Command "Set-Item Env:KIRO_NO_AUTO_UPDATE 1; '
+      + "& 'C:\\Program Files\\Kiro Crew\\resources\\kiro-cli\\kiro-cli.exe'"
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      installed: true,
+      authenticated: false,
+      bundled_cli: true,
+      platform: 'Windows',
+      login_command: `${prefix} login"`,
+      sso_login_command: `${prefix} login --use-device-flow --license pro"`,
+    }))
+
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+    )
+
+    await screen.findByText(/Kiro CLI is installed.*Finish signing in/)
+    const hints = screen.getAllByText(/starts PowerShell/)
+    expect(hints).toHaveLength(1)
+    expect(hints[0].textContent).toContain('Kiro CLI (kiro-cli.exe)')
+    expect(hints[0].textContent).toMatch(/PowerShell or Command Prompt/)
+    expect(screen.queryByText(/The long path is/)).not.toBeInTheDocument()
   })
 
   it('a copy that fails says so under the box instead of painting Copied', async () => {
@@ -398,11 +475,33 @@ describe('KiroPrerequisiteGate', () => {
       // retry affordance — the banner is the single action.
       expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
       // Clearing the banner flips the whole surface back to the setup copy.
-      window.dispatchEvent(new CustomEvent('mc-auth-cleared'))
+      act(() => { window.dispatchEvent(new CustomEvent('mc-auth-cleared')) })
       expect(await screen.findByText(/Ask the .* owner to install/)).toBeInTheDocument()
       expect(screen.getByText(/gateway owner needs to finish setup/)).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled()
     } finally {
+      banner.remove()
+    }
+  })
+
+  it("names a container gateway's own sign-in command in the re-auth body", async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      platform: 'gateway',
+      setup_allowed: false,
+    }))
+    const banner = document.createElement('div')
+    banner.id = 'mc-session-expired'
+    document.body.prepend(banner)
+    // What the banner names too, so the two surfaces still give one instruction.
+    noteSignInCommand('docker exec kirocrew kirocrew token')
+    try {
+      renderWithProviders(
+        <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+      )
+      expect(await screen.findByText(/predates the configured owner/))
+        .toHaveTextContent('Run docker exec kirocrew kirocrew token in a terminal')
+    } finally {
+      noteSignInCommand(undefined)
       banner.remove()
     }
   })
@@ -872,6 +971,54 @@ describe('KiroPrerequisiteGate', () => {
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
   })
 
+  it('asks a signed-out browser to sign in again instead of reporting a Kiro CLI check failure', async () => {
+    // A 403 X-Auth-Required refusal: the gateway never ran the check, so the
+    // banner's sign-in is the one remedy and no retry can succeed before it.
+    vi.mocked(api.kiroPrerequisite).mockRejectedValue(new ApiError(403, 'session expired', '', true))
+
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+    )
+
+    expect(await screen.findByRole('heading', { name: 'Sign in again to continue.' })).toBeInTheDocument()
+    // The refusal is announced as an error, not dropped into a plain paragraph.
+    expect(screen.getByRole('alert')).toHaveTextContent(/Your sign-in is no longer valid/)
+    expect(screen.queryByText('We could not check Kiro CLI.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
+  })
+
+  it('does not mount the app on a first run while the refused status read waits for its retry', async () => {
+    // The dashboard's own retry ladder: a session-expiry 403 gets one more try.
+    // While it waits the query is still pending, and the app's own reads (the
+    // import scan, the sidebar's settings) would be refused the same way.
+    vi.mocked(api.kiroPrerequisite).mockRejectedValue(new ApiError(403, 'session expired', '', true))
+    const { queryClient } = renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+      { queryDefaults: { retry: 1, retryDelay: 60_000 } },
+    )
+    onTestFinished(() => queryClient.cancelQueries())
+
+    expect(await screen.findByRole('heading', { name: 'Sign in again to continue.' })).toBeInTheDocument()
+    expect(queryClient.getQueryState(['kiro-prerequisite'])?.status).toBe('pending')
+    expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
+  })
+
+  it('keeps a returning browser on its app while the refused status read waits for its retry', async () => {
+    localStorage.setItem('kirocrew:kiro-setup-complete', '1')
+    vi.mocked(api.kiroPrerequisite).mockRejectedValue(new ApiError(403, 'session expired', '', true))
+    const { queryClient } = renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+      { queryDefaults: { retry: 1, retryDelay: 60_000 } },
+    )
+    onTestFinished(() => queryClient.cancelQueries())
+
+    await waitFor(() => expect(queryClient.getQueryState(['kiro-prerequisite'])?.fetchFailureCount).toBe(1))
+    expect(queryClient.getQueryState(['kiro-prerequisite'])?.status).toBe('pending')
+    expect(screen.getByText('Dashboard loaded')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Sign in again to continue.' })).not.toBeInTheDocument()
+  })
+
   it('shows the probe diagnostic when the backend backstop degrades a probe exception to 200', async () => {
     // The backend's last-resort backstop reports an exception as a retryable
     // not-ready 200 body (never a 500), so `prerequisite` resolves and the
@@ -1028,6 +1175,32 @@ describe('KiroPrerequisiteGate', () => {
     )
   })
 
+  it('forgets remembered completion when the gateway says setup is not done', async () => {
+    // A reset data home: a later failed read must show the setup error, not the app.
+    localStorage.setItem('kirocrew:kiro-setup-complete', '1')
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+    )
+
+    await waitFor(() =>
+      expect(localStorage.getItem('kirocrew:kiro-setup-complete')).toBeNull(),
+    )
+  })
+
+  it('keeps remembered completion through an LTS lock', async () => {
+    localStorage.setItem('kirocrew:kiro-setup-complete', '1')
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ lts_login_required: true }))
+
+    const view = renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+    )
+
+    await waitFor(() => expect(view.queryClient.getQueryState(['kiro-prerequisite'])?.status).toBe('success'))
+    expect(localStorage.getItem('kirocrew:kiro-setup-complete')).toBe('1')
+  })
+
   it('still gates a genuine first run when no prior completion is remembered', async () => {
     // The remembered bit must not become a blanket bypass: a true first-run
     // user (nothing in storage) still gets the full setup gate.
@@ -1058,7 +1231,7 @@ describe('KiroPrerequisiteGate', () => {
     )
 
     expect(
-      await screen.findByText('Kiro CLI is installed but could not be verified'),
+      await screen.findByRole('heading', { name: 'The agent sandbox could not be started' }),
     ).toBeInTheDocument()
     expect(screen.getByText(/provides no OS-level sandbox/)).toBeInTheDocument()
     // The technical reason names the failing step, so it is shown verbatim.
@@ -1126,6 +1299,46 @@ describe('KiroPrerequisiteGate', () => {
     expect(screen.getByText(/do not disable the sandbox/)).toBeInTheDocument()
   })
 
+  it.each([
+    ['transient', 'unshare(CLONE_NEWUSER) failed with errno 28 (ENOSPC)'],
+    ['no_backend', 'unshare(CLONE_NEWUSER) failed with errno 87 (EUSERS)'],
+  ])('names a cap read as 0 as disabled user namespaces on a %s verdict', async (kind, detail) => {
+    // The probe read user.max_user_namespaces as 0, so the cause is certain for
+    // either kind: not a temporary limit and not a host with no sandbox at all,
+    // and the fix is shown as a fix rather than as "if this keeps happening".
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      installed: true,
+      sandbox_unavailable: true,
+      sandbox_failure_kind: kind,
+      sandbox_detail: detail,
+      sandbox_remedy: 'userns_cap_zero',
+    }))
+
+    const { container } = renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+    )
+
+    expect(await screen.findByText('How to fix')).toBeInTheDocument()
+    expect(screen.queryByText('If this keeps happening')).not.toBeInTheDocument()
+    expect(screen.queryByText(/temporary resource limit/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/provides no OS-level sandbox/)).not.toBeInTheDocument()
+    expect(screen.getByText(/User namespaces are disabled on this host/)).toBeInTheDocument()
+    // The failure is an alert, so assistive tech hears it on either kind.
+    const notice = screen.getByTestId('kiro-gate-sandbox-body')
+    expect(notice).toHaveAttribute('role', 'alert')
+    expect(notice).toHaveTextContent(/User namespaces are disabled on this host/)
+    // Both commands are copyable literals: raise the cap, then persist it.
+    expect(screen.getByText('sudo sysctl -w user.max_user_namespaces=15000')).toBeInTheDocument()
+    expect(
+      screen.getByText("echo 'user.max_user_namespaces=15000' | sudo tee /etc/sysctl.d/99-userns.conf"),
+    ).toBeInTheDocument()
+    // A host-level verdict, so the alarm tone, not the calm one a busy host gets.
+    const icon = container.querySelector('.h-11.w-11')
+    expect(icon).toHaveClass('bg-danger/10')
+    expect(icon).not.toHaveClass('bg-accent-subtle')
+    expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
+  })
+
   it('names the AppArmor mechanism and the command that fixes it', async () => {
     // Issue #1660: the screen used to show `errno 1 (EPERM)` and a retry button.
     // The probe already knew this was Ubuntu's restricted-profile restriction —
@@ -1145,6 +1358,9 @@ describe('KiroPrerequisiteGate', () => {
 
     expect(await screen.findByText('How to fix')).toBeInTheDocument()
     expect(screen.getByText('kirocrew service install')).toBeInTheDocument()
+    // The fix needs sudo from the gateway's own account, so a user without it
+    // asks for sudo rather than for someone else to run it as themselves.
+    expect(screen.getByText(/it must run from the gateway's own account/)).toBeInTheDocument()
     // `aa-exec -p` must NOT be offered: entering a named profile is not
     // permitted for an unconfined user and aa-exec execs unconfined instead of
     // failing, so the command looks applied and changes nothing.
@@ -1403,7 +1619,7 @@ describe('KiroPrerequisiteGate', () => {
 
     expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
     expect(
-      screen.queryByText('Kiro CLI is installed but could not be verified'),
+      screen.queryByText('The agent sandbox could not be started'),
     ).not.toBeInTheDocument()
   })
 

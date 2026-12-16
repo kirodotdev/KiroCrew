@@ -1,11 +1,8 @@
 """``GET /api/instances/{id}/chat-slots`` — a peer's live sessions.
 
-The merged-sessions sidebar renders a connected peer's OPEN sessions as ordinary
-rows in this machine's Sessions list. A local relay archive (an old
-``executor == "remote"`` chat) hides no peer row behind it: the
-archive is read-only, and the peer's own row is where that chat goes on. These
-tests pin that, and the untrusted-input discipline every peer read in this
-module shares: bound before decoding, refuse rather than reshape.
+A peer's open sessions render as ordinary sidebar rows; a read-only local relay
+archive hides none of them. Peer replies are untrusted: bound before decoding,
+refuse rather than reshape.
 """
 
 from __future__ import annotations
@@ -22,6 +19,7 @@ from kiro_crew.dashboard.slot_projection import resolved_row_identity
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, _ChatSlot
 from kiro_crew.instances.constants import PEER_SLOTS_REPLY_MAX_BYTES
 from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 
 class _Req:
@@ -64,17 +62,9 @@ def _enable_instances(monkeypatch):
 class _Content:
     """The ``resp.content`` half of an aiohttp response, with its REAL semantics.
 
-    The distinction this models is the one an earlier revision of this file got
-    wrong. ``StreamReader.read(n)`` does NOT return ``n`` bytes: it returns as
-    soon as ANY buffered data exists, so on a body that arrives in several wire
-    chunks it hands back a PREFIX — a JSON document cut mid-structure. A stub
-    whose ``read(n)`` returned ``body[:n]`` was therefore stubbing away the exact
-    failure the handler had to survive, and every case here passed over it.
-
-    So ``read(n)`` here never returns more than one wire chunk however large
-    ``n`` is, and ``iter_chunked`` is the accumulate-to-EOF path the handler
-    actually uses. A body above ``_WIRE_CHUNK`` now DISTINGUISHES the two reads
-    instead of behaving identically under both.
+    ``StreamReader.read(n)`` returns as soon as any data is buffered, so on a
+    multi-chunk body it yields a prefix. ``read(n)`` here returns at most one wire
+    chunk, and ``iter_chunked`` is the read-to-EOF path the handler uses.
     """
 
     #: One buffered chunk. Matches the handler's own ``iter_chunked`` block size,
@@ -119,35 +109,38 @@ def _manager(
     raises: Exception | None = None,
     interrupt: Exception | None = None,
     interrupt_after: int = -1,
+    restarting: bool = False,
 ):
     """A manager whose ``proxy_request`` is an async CM, as the real one is.
 
-    Records each call so a test can assert the handler asked for the peer's own
-    slots list and nothing else — the path is a literal in the handler, and a
-    handler that forwarded a caller-supplied one would be a different (and much
-    wider) route.
-
-    ``raises`` is the CARRIER failing BEFORE it yields a response, which is the
-    only failure ``proxy_request`` converts into a ``ProxyRequestError``.
-    ``interrupt`` is the BODY failing after it has, which the carrier does not
-    wrap at all — two different exception paths reaching the same handler.
+    Records calls so a test can assert only the peer's own slots path is asked for.
+    ``raises`` fails before a response (wrapped as ``ProxyRequestError``);
+    ``interrupt`` fails while reading the body, which the carrier does not wrap.
     """
     calls: list[tuple[str, str, str]] = []
+    params: list[object] = []
 
     @contextlib.asynccontextmanager
-    async def _proxy_request(instance_id, method, path, **_kw):
+    async def _proxy_request(instance_id, method, path, **kw):
         calls.append((instance_id, method, path))
+        params.append(kw.get("params"))
         if raises is not None:
             raise raises
         yield _Upstream(
             status, _Content(body, interrupt=interrupt, interrupt_after=interrupt_after)
         )
 
-    return SimpleNamespace(proxy_request=_proxy_request, calls=calls)
+    return SimpleNamespace(
+        proxy_request=_proxy_request,
+        calls=calls,
+        params=params,
+        restart_in_progress=lambda _instance_id: restarting,
+    )
 
 
-def _state(mgr, slots: dict[str, _ChatSlot] | None = None):
-    return SimpleNamespace(instances_manager=mgr, _slots=slots or {})
+def _state(mgr, slots: dict[str, _ChatSlot] | None = None, registered=("nobita",)):
+    registry = SimpleNamespace(get=lambda i: object() if i in registered else None)
+    return SimpleNamespace(instances_manager=mgr, instances_registry=registry, _slots=slots or {})
 
 
 def _remote_slot(key: str = "chat-1", *, instance_id: str = "nobita", remote: str = "peer-chat-9"):
@@ -184,12 +177,8 @@ class TestRelayArchivesHideNoPeerRow:
     async def test_a_row_with_no_usable_key_is_kept_not_dropped(self, monkeypatch):
         """Shaping is not validation.
 
-        The sidebar hook already rejects a row whose ``key`` is not a string, so it
-        is shaped here with no ``key``, because ``8`` is not a peer string and the
-        allowlist emits only what it can vouch for.
-
-        ``"nonsense"`` is not a dict, so it was never a row at all and is the one
-        thing the shaping pass does drop.
+        A row with ``key`` ``8`` is kept without a ``key`` (the sidebar rejects it);
+        only ``"nonsense"``, not a dict, is dropped.
         """
         _enable_instances(monkeypatch)
         mgr = _manager(body=json.dumps([{"key": 8}, "nonsense", {"key": "peer-chat-9"}]).encode())
@@ -198,7 +187,11 @@ class TestRelayArchivesHideNoPeerRow:
         data = await _body(await hi.api_instances_chat_slots(_request(state)))
 
         assert data == [
-            {"running": False, "pending_approval": False, "needs_input": False},
+            {
+                "running": False,
+                "pending_approval": False,
+                "needs_input": False,
+            },
             {
                 "key": "peer-chat-9",
                 "running": False,
@@ -217,32 +210,36 @@ class TestRelayArchivesHideNoPeerRow:
 
         assert mgr.calls == [("nobita", "GET", "api/chat/slots")]
 
+    async def test_the_peer_read_asks_for_every_row_crew_workers_included(self, monkeypatch):
+        """The hub reads with the peer token, which the peer serves as a person's
+        read; its default view leaves Crew Mode workers out, so the hub asks for
+        ``crew=all`` and the merged list keeps them."""
+        _enable_instances(monkeypatch)
+        mgr = _manager(body=b"[]")
 
-@pytest.mark.asyncio
+        await hi.api_instances_chat_slots(_request(_state(mgr)))
+
+        assert mgr.params == [{"crew": "all"}]
+
+
 class TestPeerTextIsRedactedAndAllowlisted:
     """A peer slot title is model-authored text that lands in this machine's list.
 
-    ``slot_projection.py`` redacts a LOCAL slot's ``display_title`` before the
-    browser sees it. These rows are merged into that same list, so forwarding them
-    as the peer sent them would have left exactly one kind of row in it whose text
-    never met a redactor — and the peer is untrusted by this module's own design
-    (see the handler's docstring on its reply being "a claim rather than a
-    guarantee").
-
-    Assertions are on the PROPERTY (the secret is gone, the row still renders)
-    rather than on the redactor's placeholder text, which belongs to
-    ``peer_redaction`` and is free to change without this route regressing.
+    Local titles are redacted in ``slot_projection.py``; peer rows join the same list,
+    so they are redacted too. Assertions check the secret is gone, not the
+    placeholder text, which ``peer_redaction`` owns.
     """
 
+    @pytest.mark.asyncio
     async def test_a_credential_shaped_title_never_reaches_the_browser(self, monkeypatch):
         """The finding this pass exists for.
 
-        A peer answering with an access-key id in a session title would have had
+        A peer answering with an AWS secret key in a session title would have had
         it rendered verbatim in the sidebar, and the local slot beside it would
         have been redacted — the same string treated two ways in one list.
         """
         _enable_instances(monkeypatch)
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = github_classic(seed=319)
         mgr = _manager(body=json.dumps([{"key": "p1", "title": f"deploy {secret}"}]).encode())
 
         data = await _body(await hi.api_instances_chat_slots(_request(_state(mgr))))
@@ -250,20 +247,16 @@ class TestPeerTextIsRedactedAndAllowlisted:
         assert len(data) == 1
         assert secret not in data[0]["title"]
 
+    @pytest.mark.asyncio
     async def test_redaction_runs_before_the_clamp(self, monkeypatch):
         """``_cap_str`` scrubs and THEN truncates, and the order is load-bearing.
 
-        The credential is positioned to STRADDLE the 512-char clamp, which is the
-        only place the two orders give different answers. Burying it entirely past
-        the limit would prove nothing: truncation alone deletes it, so the test
-        would pass with redaction removed (it did, on the first draft of this
-        file). Straddling means clamp-first leaves a PREFIX of the key behind —
-        too short for the credential regex to match on a later pass, and still a
-        disclosure — while redact-first removes the whole thing before any
-        truncation happens.
+        The credential straddles the 512-char clamp: clamp-first would leave a
+        prefix too short for the regex to match. Placed past the limit, truncation
+        alone would remove it and the test would pin nothing.
         """
         _enable_instances(monkeypatch)
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = github_classic(seed=319)
         title = "x" * (512 - len(secret) // 2) + secret
         mgr = _manager(body=json.dumps([{"key": "p1", "title": title}]).encode())
 
@@ -272,14 +265,12 @@ class TestPeerTextIsRedactedAndAllowlisted:
         assert secret[: len(secret) // 2] not in data[0]["title"]
         assert len(data[0]["title"]) <= 512
 
+    @pytest.mark.asyncio
     async def test_only_the_fields_the_sidebar_reads_are_forwarded(self, monkeypatch):
         """An allowlist, not a passthrough.
 
-        The peer's own projection carries a message PREVIEW, the pending tool's
-        input, option labels, source links, todo and MCP payloads. None of it is
-        rendered by a peer row, so forwarding it hands the browser peer-authored
-        text that no local code path reads — and lets a peer on another build put
-        content into a row through a key this gateway has never heard of.
+        Previews, tool input, links, todo and MCP payloads are never rendered for a
+        peer row, so forwarding them only hands the browser peer-authored text.
         """
         _enable_instances(monkeypatch)
         row = {
@@ -300,6 +291,7 @@ class TestPeerTextIsRedactedAndAllowlisted:
             "workspace": "/Users/someone/secret-project",
             "source_links": [{"url": "https://internal.example"}],
             "messages": 42,
+            "needs_full_chat": True,
             "unknown_future_field": "surprise",
             # A citation is forwarded, but only its two keys: a peer cannot ride
             # extra content in on the parent object either.
@@ -330,6 +322,7 @@ class TestPeerTextIsRedactedAndAllowlisted:
         }
         assert data[0]["parent"] == {"slot": "p0", "key": "p0"}
 
+    @pytest.mark.asyncio
     async def test_every_field_the_sidebar_reads_survives(self, monkeypatch):
         """The allowlist must not cost the feature its rows.
 
@@ -361,15 +354,12 @@ class TestPeerTextIsRedactedAndAllowlisted:
         # named explicitly instead of loosening the comparison to a subset check.
         assert data == [{**row, "row_identity": "nobita:p1"}]
 
+    @pytest.mark.asyncio
     async def test_a_peer_rows_creator_citation_reaches_the_lane(self, monkeypatch):
-        """The conductor lane nests a peer row on ``parent.key`` -- the same field a
-        local row carries. With the citation stripped at this hop, every session a
-        peer's conductor opened rendered at the top level of this dashboard as a
-        stray, while the peer's own sidebar nested them.
+        """The conductor lane nests a peer row on ``parent.key``, as for a local row.
 
-        The key is forwarded as the peer spelled it: the lane resolves a citation
-        within the row's own origin, so rewriting it to ``<instance>:<key>`` here
-        would make it resolve nothing.
+        The key is forwarded as the peer spelled it: the lane resolves it within the
+        row's own origin, so ``<instance>:<key>`` would resolve nothing.
         """
         _enable_instances(monkeypatch)
         rows = [
@@ -387,6 +377,7 @@ class TestPeerTextIsRedactedAndAllowlisted:
         assert "parent" not in by_key["lead"]
         assert "lineage_pending" not in by_key["lead"]
 
+    @pytest.mark.asyncio
     async def test_a_citation_with_neither_half_a_string_is_no_citation(self, monkeypatch):
         """Both halves are dereferenced by the lane on every frame, so a peer
         answering ``"parent": "lead"`` or ``{"key": {}}`` must not reach it. Such a
@@ -408,6 +399,7 @@ class TestPeerTextIsRedactedAndAllowlisted:
         assert [r["key"] for r in data] == ["a", "b", "c", "d", "e", "f"]
         assert all("parent" not in r for r in data)
 
+    @pytest.mark.asyncio
     async def test_the_orphan_citation_keeps_slot_when_key_is_gone(self, monkeypatch):
         """``lineage_parents`` sends ``{"slot": <creator>, "key": null}`` for a
         row whose creator has closed. That half feeds the lane's "opened by"
@@ -428,6 +420,7 @@ class TestPeerTextIsRedactedAndAllowlisted:
             "key": "a",
         }
 
+    @pytest.mark.asyncio
     async def test_lineage_pending_is_forwarded_only_when_literally_true(self, monkeypatch):
         """The lane tests PRESENCE to skip a provisional frame when it records what
         the user has opened. ``"yes"`` or ``1`` must not read as a settled flag, and
@@ -448,11 +441,12 @@ class TestPeerTextIsRedactedAndAllowlisted:
         for k in ("b", "c", "d"):
             assert "lineage_pending" not in by_key[k]
 
+    @pytest.mark.asyncio
     async def test_a_citation_key_is_redacted_and_clamped_like_a_key(self, monkeypatch):
         """``parent.key`` goes through the same sink as ``key``: a credential-shaped
         citation never reaches the browser, and an oversized one is clamped."""
         _enable_instances(monkeypatch)
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = github_classic(seed=319)
         rows = [
             {"key": "a", "parent": {"key": f"lead {secret}"}},
             {"key": "b", "parent": {"key": "x" * (hi._PEER_FIELD_MAX_CHARS * 3)}},
@@ -466,6 +460,7 @@ class TestPeerTextIsRedactedAndAllowlisted:
         assert by_key["a"]["parent"]["key"].startswith("lead ")
         assert len(by_key["b"]["parent"]["key"]) == hi._PEER_FIELD_MAX_CHARS
 
+    @pytest.mark.asyncio
     async def test_an_absent_title_stays_absent_rather_than_becoming_blank(self, monkeypatch):
         """``""`` and "no title" are different rows.
 
@@ -480,6 +475,7 @@ class TestPeerTextIsRedactedAndAllowlisted:
 
         assert "title" not in data[0]
 
+    @pytest.mark.asyncio
     async def test_a_non_string_title_is_dropped_not_forwarded(self, monkeypatch):
         """A peer's declared JSON types are a claim, not a guarantee.
 
@@ -495,19 +491,23 @@ class TestPeerTextIsRedactedAndAllowlisted:
         assert "title" not in data[0]
         assert data[0]["key"] == "p1"
 
+    @pytest.mark.asyncio
     async def test_a_truthy_non_boolean_raises_no_badge_it_never_claimed(self, monkeypatch):
-        """``running``, ``pending_approval`` and ``needs_input`` are coerced, not
-        truth-tested.
+        """``running``, ``pending_approval`` and ``needs_input`` are coerced.
 
-        A peer answering ``"running": "no"`` would otherwise spin a row's
-        activity indicator, a string in ``pending_approval`` would raise an
-        approval badge for a decision nobody is waiting on, and ``"yes"`` in
-        ``needs_input`` would say a question is waiting when none is.
+        Truth-testing would let ``"running": "no"`` spin the activity indicator.
         """
         _enable_instances(monkeypatch)
         mgr = _manager(
             body=json.dumps(
-                [{"key": "p1", "running": "no", "pending_approval": 1, "needs_input": "yes"}]
+                [
+                    {
+                        "key": "p1",
+                        "running": "no",
+                        "pending_approval": 1,
+                        "needs_input": "yes",
+                    }
+                ]
             ).encode()
         )
 
@@ -562,16 +562,9 @@ class TestUntrustedPeerReply:
     async def test_a_multi_chunk_reply_is_read_whole_not_to_the_first_chunk(self, monkeypatch):
         """The failing case here is the HEALTHY peer, not the hostile one.
 
-        ``StreamReader.read(n)`` returns as soon as any buffered data exists, so a
-        single call yields a prefix of a body that arrived in several wire chunks.
-        A peer with enough open sessions to cross one chunk would therefore have
-        had its perfectly valid JSON cut mid-document and been reported
-        ``peer_slots_malformed`` — a busy crew's sessions silently missing from
-        the sidebar, with a diagnosis pointing at the peer.
-
-        Deliberately far UNDER the cap: this is about reading to EOF, not about
-        the bound. Both properties are asserted, because a handler that fixed the
-        truncation by dropping the cap would pass on row count alone.
+        One ``read(n)`` yields a prefix of a multi-chunk body, reported as
+        ``peer_slots_malformed``. Far under the cap; the cap is asserted too, so
+        dropping it cannot pass on row count alone.
         """
         _enable_instances(monkeypatch)
         rows = [{"key": f"peer-{i}", "title": "t" * 200} for i in range(500)]
@@ -616,11 +609,8 @@ class TestUntrustedPeerReply:
     async def test_deeply_nested_json_is_a_502_not_a_crash(self, monkeypatch):
         """A peer is untrusted input, and `RecursionError` is not a `ValueError`.
 
-        `json.loads` recurses once per nesting level, so a document that is only a
-        few KB -- far under the byte cap -- can exhaust the interpreter's stack. Left
-        uncaught it escapes as an HTTP 500 from a route whose every other unreadable
-        reply is a 502, which turns a peer's malformed answer into this gateway
-        looking broken.
+        `json.loads` recurses per nesting level, so a few KB can exhaust the stack;
+        uncaught, that is a 500 where every other bad reply is a 502.
         """
         _enable_instances(monkeypatch)
         # A few KB of pure nesting: cheap to send, deep enough to exhaust the stack.
@@ -660,12 +650,8 @@ class TestUntrustedPeerReply:
 class TestAnInterruptedReplyIsRefusedNotDecoded:
     """A body that stops partway is a peer-side fault, and must not read as a bug.
 
-    ``proxy_request`` wraps only the phase BEFORE it yields a response — the
-    connect, the credential, the 401 retry. Once it has yielded, anything raised
-    while the body is being read travels straight out of the handler, so an
-    interrupted stream answered 500: an unhandled exception, no ``code`` for the
-    sidebar's banner to name, and a fault on the other machine presented as a
-    fault in this one.
+    ``proxy_request`` wraps only the phase before it yields a response, so errors
+    raised while reading the body reach the handler directly.
     """
 
     async def test_a_body_that_ends_short_is_a_502_not_a_500(self, monkeypatch):
@@ -706,11 +692,8 @@ class TestAnInterruptedReplyIsRefusedNotDecoded:
     async def test_the_read_idle_timeout_expiring_is_a_502_not_a_500(self, monkeypatch):
         """``TimeoutError`` is not in aiohttp's exception tree.
 
-        The carrier sets ``sock_read`` on its timeout, so a peer that stops
-        sending mid-body surfaces as a bare ``TimeoutError``. Pinned separately
-        because a handler that caught only ``aiohttp.ClientError`` would pass both
-        cases above and still answer 500 for the commonest interruption of all —
-        a tunnel that goes quiet rather than closing.
+        ``sock_read`` expiring mid-body raises a bare ``TimeoutError``, which a
+        handler catching only ``aiohttp.ClientError`` would answer with a 500.
         """
         _enable_instances(monkeypatch)
         mgr = _manager(body=_rows("peer-1"), interrupt=TimeoutError())
@@ -729,7 +712,7 @@ class TestAnInterruptedReplyIsRefusedNotDecoded:
         allowlisting or redaction the success path applies.
         """
         _enable_instances(monkeypatch)
-        secret = "AKIAIOSFODNN7EXAMPLE"
+        secret = github_classic(seed=319)
         body = json.dumps([{"key": "p1", "title": f"deploy {secret}"}]).encode()
         mgr = _manager(body=body, interrupt=aiohttp.ClientPayloadError())
 
@@ -743,11 +726,8 @@ class TestAnInterruptedReplyIsRefusedNotDecoded:
     ):
         """The bound wins over the interruption, because it is already decided.
 
-        A hostile peer streaming an unbounded reply and then dropping the
-        connection must not be able to relabel its own refusal: the read BREAKS
-        at the cap, so the interruption never happens and the answer stays
-        ``peer_slots_too_large``. Without the break the peer would choose which
-        of the two codes the operator sees.
+        The read breaks at the cap, so a peer that then drops the connection cannot
+        relabel ``peer_slots_too_large``.
         """
         _enable_instances(monkeypatch)
         monkeypatch.setattr(hi, "PEER_SLOTS_REPLY_MAX_BYTES", 4)
@@ -765,11 +745,8 @@ class TestAnInterruptedReplyIsRefusedNotDecoded:
 class TestTheRowCountIsBoundedNotOnlyTheByteCount:
     """A byte cap is not a row cap, and the expensive half is per-ROW.
 
-    ``{"key":"x"},`` is twelve bytes, so a peer fits hundreds of thousands of
-    minimal rows under the 4 MiB reply cap — and every one of them would then run
-    the relay's redaction chain once per string field in ``_clean_peer_slot``. The
-    byte cap bounds the hub's memory; this bounds its CPU and the size of the
-    reply the browser has to render.
+    Hundreds of thousands of 12-byte rows fit under the 4 MiB cap, each redacted
+    in ``_clean_peer_slot``; the row cap bounds that CPU and the rendered reply.
     """
 
     async def test_a_reply_past_the_row_cap_is_truncated_not_refused(self, monkeypatch):
@@ -825,12 +802,8 @@ class TestTheRowCountIsBoundedNotOnlyTheByteCount:
     async def test_the_production_cap_is_the_peers_own_slot_ceiling(self, monkeypatch):
         """Derived, not chosen — which is why it is not ``_CAP_MAX_ROWS``.
 
-        ``MAX_LIVE_SLOTS`` is the ceiling every allocating path on a Kiro Crew
-        gateway enforces, so a peer running this software cannot honestly answer
-        with more rows than that and the bound needs no judgement of its own. The
-        capability reader's ``_CAP_MAX_ROWS`` is a judgement about how long a
-        picker may usefully be; it happens to hold the same number today and has
-        no reason to move when the slot ceiling does.
+        An honest peer cannot hold more than ``MAX_LIVE_SLOTS``. ``_CAP_MAX_ROWS``
+        is a picker-length choice that equals it today only by chance.
         """
         _enable_instances(monkeypatch)
         mgr = _manager(body=_rows(*[f"peer-{i}" for i in range(MAX_LIVE_SLOTS)]))
@@ -871,6 +844,33 @@ class TestCarrierFailures:
         assert resp.status == 502
         assert (await _body(resp))["code"] == "proxy_request_failed"
 
+    async def test_a_crew_this_hub_is_restarting_that_does_not_answer_is_503_restarting(
+        self, monkeypatch
+    ):
+        """The hub's own Update or Restart is not a fault the sidebar should journal.
+
+        Both ways the crew fails to answer get the one code; a refusal during the
+        same window keeps its own.
+        """
+        _enable_instances(monkeypatch)
+        unreachable = ProxyRequestError(
+            "proxy_peer_unreachable", "peer did not answer (ClientOSError)", http_status=502
+        )
+        no_token = ProxyRequestError("proxy_no_credential", "no token", http_status=503)
+        cut = aiohttp.ClientPayloadError()
+        for mgr, expected in (
+            (_manager(raises=unreachable, restarting=True), (503, "proxy_peer_restarting")),
+            (
+                _manager(body=_rows("peer-1"), interrupt=cut, restarting=True),
+                (503, "proxy_peer_restarting"),
+            ),
+            (_manager(raises=unreachable), (502, "proxy_peer_unreachable")),
+            (_manager(raises=no_token, restarting=True), (503, "proxy_no_credential")),
+        ):
+            resp = await hi.api_instances_chat_slots(_request(_state(mgr)))
+
+            assert (resp.status, (await _body(resp))["code"]) == expected
+
     async def test_no_instances_manager_is_a_503(self, monkeypatch):
         """A gateway built without the feature answers "unavailable", not 500."""
         _enable_instances(monkeypatch)
@@ -880,6 +880,17 @@ class TestCarrierFailures:
 
         assert resp.status == 503
         assert (await _body(resp))["code"] == "instances_manager_unavailable"
+
+    async def test_an_unregistered_crew_is_a_404_and_never_reaches_a_peer(self, monkeypatch):
+        """An id naming no crew is not a crew that is down: 404, no tunnel call."""
+        _enable_instances(monkeypatch)
+        mgr = _manager()
+
+        resp = await hi.api_instances_chat_slots(_request(_state(mgr), instance_id="ghost"))
+
+        assert resp.status == 404
+        assert (await _body(resp))["code"] == "instance_not_found"
+        assert mgr.calls == []
 
 
 @pytest.mark.asyncio
@@ -974,14 +985,9 @@ class TestRouteRegistration:
         assert paths[chat_slots[0]][1] is connections.handlers_instances.api_instances_chat_slots
 
     def test_the_route_admits_no_mutating_verb(self):
-        """Narrower than the ``("api", "chat")`` proxy row it replaces for this
-        read: that row admits the peer's mutating verbs too, and a session on
-        another machine has no local mutation to offer.
+        """The route is read-only, unlike the ``("api", "chat")`` proxy row.
 
-        A subset assertion rather than ``== {"GET"}`` because ``add_get`` binds
-        HEAD alongside GET by default (``allow_head=True``) — which is still a
-        read, and pinning the exact pair would fail on an aiohttp that stops
-        doing it while the property under test held."""
+        A subset check, since ``add_get`` also binds HEAD (``allow_head=True``)."""
         from aiohttp import web
 
         from kiro_crew.dashboard.routes import connections

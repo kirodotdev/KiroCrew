@@ -261,7 +261,7 @@ class TestAWakeOwedAfterTheTurnEnds:
                 patch.object(
                     service,
                     "_arm_from_deadline",
-                    lambda _loop: armed.append("deadline"),
+                    lambda _loop, after_turn=False: armed.append("deadline"),
                 ),
             ):
                 service._pending_monitor_wake[loop.id] = "[work-ledger wake] item=it_1 status=done"
@@ -285,7 +285,7 @@ class TestAWakeOwedAfterTheTurnEnds:
                 patch.object(
                     service,
                     "_arm_from_deadline",
-                    lambda _loop: armed.append("deadline"),
+                    lambda _loop, after_turn=False: armed.append("deadline"),
                 ),
             ):
                 service.notify_turn_complete(loop.slot_key)
@@ -311,7 +311,7 @@ class TestAWakeOwedAfterTheTurnEnds:
                 patch.object(
                     service,
                     "_arm_from_deadline",
-                    lambda _loop: armed.append("deadline"),
+                    lambda _loop, after_turn=False: armed.append("deadline"),
                 ),
             ):
                 service.notify_turn_complete(loop.slot_key)
@@ -352,6 +352,7 @@ def _slot(*, running: bool = False, mode: str = "") -> MagicMock:
     slot = MagicMock()
     slot.key = CONDUCTOR
     slot.running = running
+    slot._queue = []
     slot.is_closing = False
     slot.mode = mode
     slot.memory_mode = "persistent"
@@ -417,6 +418,14 @@ class TestSteeringAWakeIntoARunningTurn:
         assert steer.await_args.kwargs["user_origin"] is False, (
             "nobody typed this into the session's own surface, so it must not inherit "
             "the composer's exemption from the drain's linked drop"
+        )
+        assert steer.await_args.kwargs["nudge_meta"] == {
+            "cycle": loop.cycle_count + 1,
+            "loop_id": loop.id,
+            "generation": loop.config_generation,
+        }, (
+            "the wake is automation, so its row is the loop's nudge chip, and "
+            "the turn that carries it charges this loop's generation"
         )
 
     @pytest.mark.asyncio

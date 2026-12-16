@@ -17,6 +17,7 @@ anything.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -46,6 +47,55 @@ class TestStrictIdentityDiagnosis:
         assert "mcp_gateway.stub_servers" in out
         assert "session-unbound" in out
         assert "doctor" in out
+
+    @pytest.mark.parametrize(
+        "inherited",
+        [
+            pytest.param({}, id="daemon-environment"),
+            pytest.param({"KIROCREW_HOST_PID": "4242"}, id="with-a-host-pid"),
+            pytest.param({"KIROCREW_STUB_SESSION_TOKEN": "a" * 64}, id="with-a-session-token"),
+        ],
+    )
+    def test_a_pooled_backend_names_the_missing_claim_not_routing(
+        self, monkeypatch, inherited
+    ) -> None:
+        """A backend the MCP gateway daemon spawned is routed already, so it must
+        not be told to add itself to ``mcp_gateway.stub_servers``.
+
+        Its environment is the daemon's, with no session token and no launcher
+        pid, which is the shape the unrouted branch reads. The pool marker is what
+        tells the two apart, and it is read before the token and host-pid branches,
+        so a value a pooled backend happens to carry does not turn the text back
+        into theirs. The text has to name what a pooled backend lacks, a caller the
+        daemon verified, without naming one cause: the daemon withholds a caller
+        for more than one connection state, and the backend cannot tell which.
+        """
+        from kiro_crew import mcp_shared
+        from kiro_crew.install_liveness import POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE
+
+        monkeypatch.setenv(POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE)
+        for name in ("KIROCREW_STUB_SESSION_TOKEN", "KIROCREW_HOST_PID", "KIROCREW_SESSION_KEY"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in inherited.items():
+            monkeypatch.setenv(name, value)
+        with (
+            patch.object(mcp_core, "current_caller", return_value=None),
+            patch.object(mcp_core, "_resolve_session_key_strict", return_value=""),
+        ):
+            out = mcp_core.strict_identity_diagnosis("kirocrew-cron")
+            ledger_refusal = mcp_core.require_strict_session_key("Error: refused.")[1]
+        assert "kirocrew-cron runs as a backend of the MCP gateway daemon" in out
+        assert "identity claim" in out and "when each turn starts" in out
+        assert "unclaimed session token" not in out and "identity deferred" not in out
+        assert "already routed through the gateway" in out
+        assert "is not in mcp_gateway.stub_servers" not in out
+        assert "session-unbound" not in out
+        assert "did not verify" not in out
+        assert mcp_shared.external_client_identity_note("kirocrew-cron") not in out
+        # The strict gate appends the same text, naming kirocrew-core by default.
+        assert ledger_refusal.startswith("Error: refused. No calling session on this call")
+        assert "kirocrew-core runs as a backend of the MCP gateway daemon" in ledger_refusal
+        assert "is not in mcp_gateway.stub_servers" not in ledger_refusal
 
     def test_a_declared_host_pid_points_at_signing_not_routing(self, monkeypatch) -> None:
         """When the launcher DID declare a host pid the channel exists and the
@@ -400,12 +450,14 @@ class TestRefusalsCarryTheDiagnosis:
         _sk, err = ledger._strict_session_key()
         assert err.startswith("Error:") and self._MARKER in err
 
-    def test_crew_ledger_refusal_carries_it(self, monkeypatch) -> None:
-        from kiro_crew.mcp_tools import apps
+    def test_strict_app_tool_refusal_carries_it(self, monkeypatch) -> None:
+        from kiro_crew.mcp_tools import app_tools
 
+        strict = SimpleNamespace(decl=SimpleNamespace(strict_session=True))
+        monkeypatch.setattr(app_tools, "declared", lambda name: strict)
         monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "")
         monkeypatch.setattr(mcp_core, "strict_identity_diagnosis", lambda *a: self._MARKER)
-        _sk, err = apps._crew_session_key()
+        err = app_tools.app_agent_tool("any_strict_tool", {})
         assert err.startswith("Error:") and self._MARKER in err
 
     def test_every_strict_refusal_string_carries_it(self) -> None:
@@ -422,7 +474,7 @@ class TestRefusalsCarryTheDiagnosis:
         # refusal (and diagnosis) separately and keeps the direct token.
         roots = {
             "mcp_tools/ledger.py": "require_strict_session_key(",
-            "mcp_tools/apps.py": "require_strict_session_key(",
+            "mcp_tools/app_tools.py": "require_strict_session_key(",
             "mcp_tools/messaging.py": "require_strict_session_key(",
             "mcp_dashboard.py": "require_strict_session_key(",
             "mcp_cron.py": "strict_identity_diagnosis(",

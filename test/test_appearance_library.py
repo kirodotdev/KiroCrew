@@ -197,34 +197,11 @@ class TestTheCrewLibraryIsItsOwn:
         assert "crew_companion.backend" not in source
         assert "app_dir(" not in source and "app_data_dir(" not in source
 
-    def test_the_companion_app_does_not_import_the_dashboard_store(self):
-        """And the other direction: the app stays independent of the dashboard.
-
-        One import statement is allowed, once, and only in the routes module:
-        the shared owner gate, which every owner-gated app route uses. Any other
-        dashboard reference, this store included, fails.
-        """
-        from kiro_crew.apps.builtins.crew_companion import hooks
-        from kiro_crew.apps.builtins.crew_companion.backend import routes
-
-        owner_gate = (
-            "from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request\n"
-        )
-        for mod in (hooks, routes):
-            source = Path(mod.__file__).read_text(encoding="utf-8")
-            if mod is routes:
-                source = source.replace(owner_gate, "", 1)
-            assert "kiro_crew.dashboard" not in source, mod.__name__
-
 
 class TestRoutesDoNotDependOnTheApp:
     @pytest.mark.asyncio
-    async def test_the_library_lists_while_the_companion_is_disabled(self, monkeypatch):
-        """A crew's face must render while the Companion app is off."""
-        monkeypatch.setattr(
-            "kiro_crew.apps.builtins.crew_companion.backend.routes.is_app_enabled",
-            lambda _name: False,
-        )
+    async def test_the_library_lists_with_no_companion_app_installed(self):
+        """A crew's face must render on a host where the Companion app is not installed."""
         _seed_pack(shared.library_dir(), "aurora")
         async with TestClient(TestServer(_app())) as client:
             resp = await client.get("/api/appearances")
@@ -326,6 +303,53 @@ class TestSlotRoute:
             resp = await client.get(f"/api/appearances/aurora/slot/{asked}")
             assert resp.status == 200
             assert resp.headers["X-Resolved-Slot"] == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("filename", ["working.svg", "working.png"])
+    async def test_an_empty_slot_file_falls_back_down_the_chain(self, filename):
+        """An empty file is as good as absent, so ``idle`` is drawn.
+
+        The metadata answer leaves the same slot out, so the client picks the
+        renderer for ``idle`` too.
+        """
+        pack = _seed_pack(
+            shared.library_dir(), "aurora", states={"idle": "idle.svg", "working": filename}
+        )
+        (pack / filename).write_text("", "utf-8")
+        async with TestClient(TestServer(_app())) as client:
+            meta = await client.get("/api/appearances/aurora?meta=1")
+            assert "working" not in (await meta.json())["animations"]
+            resp = await client.get("/api/appearances/aurora/slot/working")
+            assert resp.status == 200
+            assert resp.headers["X-Resolved-Slot"] == "idle"
+            assert await resp.text() == "<svg id='idle.svg'/>"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("filename", "content"), [("working.svg", "   \n"), ("working.png", "not base64 !!")]
+    )
+    async def test_a_non_empty_slot_that_will_not_decode_stays_slot_not_found(
+        self, filename, content
+    ):
+        """The metadata answer still lists this slot, so the client picks its
+        renderer; serving another slot's bytes would draw the wrong art."""
+        pack = _seed_pack(
+            shared.library_dir(), "aurora", states={"idle": "idle.svg", "working": filename}
+        )
+        (pack / filename).write_text(content, "utf-8")
+        async with TestClient(TestServer(_app())) as client:
+            resp = await client.get("/api/appearances/aurora/slot/working")
+            assert resp.status == 404
+            assert (await resp.json())["code"] == "slot_not_found"
+
+    @pytest.mark.asyncio
+    async def test_a_pack_whose_only_file_will_not_decode_is_slot_not_found(self):
+        pack = _seed_pack(shared.library_dir(), "aurora", states={"idle": "idle.svg"})
+        (pack / "idle.svg").write_text("", "utf-8")
+        async with TestClient(TestServer(_app())) as client:
+            resp = await client.get("/api/appearances/aurora/slot/working")
+            assert resp.status == 404
+            assert (await resp.json())["code"] == "slot_not_found"
 
     @pytest.mark.asyncio
     async def test_an_open_ended_random_clip_resolves_to_itself(self):
@@ -839,10 +863,9 @@ class TestImport:
         assert len(calls) == 1
 
     def test_filenames_that_are_one_file_once_normalized_are_refused(self):
-        """``save_pack`` dedupes carried names on casefold only; macOS also folds
-        NFC/NFD, so two spellings of one accented name are one file there and
-        the second write silently replaced the first. Refused up front, on the
-        same key the wearer guard uses for pack ids."""
+        """macOS folds NFC/NFD as well as case, so two spellings of one accented
+        name are one file there and the second write would replace the first.
+        Refused up front, on the same key the wearer guard uses for pack ids."""
         import unicodedata
 
         nfc = unicodedata.normalize("NFC", "caf\u00e9.svg")
@@ -1611,9 +1634,8 @@ class TestAnAuditNeverDecidesTheOperation:
     async def test_every_audit_on_this_surface_goes_through_the_one_chokepoint(self):
         """Pinned structurally, because the defect was one call site out of four.
 
-        Three review rounds each found a different obligation missing from these
-        routes, every time because the surface re-derived it by hand. A direct
-        ``_sel().log_api_access`` here is that mistake reappearing.
+        A route that re-derives the audit by hand drops one of its obligations.
+        A direct ``_sel().log_api_access`` here is that mistake reappearing.
         """
         from kiro_crew.dashboard.handlers import appearances as handlers_mod
 
@@ -1624,12 +1646,11 @@ class TestAnAuditNeverDecidesTheOperation:
 
 
 class TestLibraryMutationsAreSerialized:
-    """Two same-id imports cannot interleave inside one staging directory.
+    """Two same-id imports cannot both succeed.
 
-    `import_bundle` checks `pack_exists` and then writes through `.tmp-<id>-<pid>`
-    -- the same name for two requests in one process. Unserialized, both passed
-    the collision check and interleaved in that one directory, so a "successful"
-    response could install one request's manifest over the other's art.
+    `import_bundle` checks `pack_exists` and only then writes. Unserialized, both
+    could pass the collision check, and the later write would overwrite the pack
+    the earlier one installed while both requests answered success.
     """
 
     @staticmethod

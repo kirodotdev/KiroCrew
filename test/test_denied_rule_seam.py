@@ -18,6 +18,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
+from denied_builtins_on import ALL_ON
 
 from kiro_crew import security
 from kiro_crew.config.loader import KiroCrewConfig
@@ -61,6 +62,13 @@ def _with_context(monkeypatch, **overrides):
 
 
 def _config(**denied_commands) -> HooksConfig:
+    """Keystone state of an owner who turned on every built-in and edition rule.
+
+    Every such rule ships off; ``enabled_ids=[]`` asks for the shipped default.
+    """
+    denied_commands.setdefault(
+        "enabled_ids", [*ALL_ON, *(r.id for r in security.edition_denied_rules())]
+    )
     return HooksConfig.from_dict({"denied_commands": denied_commands})
 
 
@@ -109,7 +117,7 @@ def test_duplicate_edition_id_keeps_the_first(monkeypatch) -> None:
 
 
 def test_a_pattern_the_matcher_would_disable_is_not_published(monkeypatch) -> None:
-    """A pattern ``_DeniedMatcher`` refuses to run must not be published as a rule.
+    """A pattern ``_DenyMatcher`` refuses to run must not be published as a rule.
 
     The matcher DISABLES a malformed or ReDoS-prone regex and only logs, so a
     published row would read enabled in Settings → Security and toggle cleanly
@@ -197,12 +205,19 @@ def test_a_composition_error_still_fails_closed(monkeypatch) -> None:
         security.edition_denied_rules()
 
 
-# ── enforcement: ON by default, and genuinely disableable ─────────────────────
+# ── enforcement: OFF by default, turned on by id, and genuinely disableable ───
 
 
-def test_contributed_rule_is_enforced_by_default(monkeypatch) -> None:
+def test_contributed_rule_ships_off(monkeypatch) -> None:
     _with_context(monkeypatch, denied_rules=_Source([_rule()]))
-    assert _EDITION_PATTERN in resolve_effective_denied_regexes(_config())
+    assert _EDITION_PATTERN not in resolve_effective_denied_regexes(_config(enabled_ids=[]))
+
+
+def test_contributed_rule_is_enforced_once_turned_on(monkeypatch) -> None:
+    _with_context(monkeypatch, denied_rules=_Source([_rule()]))
+    effective = resolve_effective_denied_regexes(_config(enabled_ids=[_EDITION_ID]))
+    assert _EDITION_PATTERN in effective
+    assert security.BUILTIN_DENIED_RULES[0].pattern not in effective
 
 
 def test_contributed_rule_honours_disabled_ids(monkeypatch) -> None:
@@ -231,9 +246,11 @@ def test_contributed_rule_actually_denies_a_matching_command(monkeypatch) -> Non
     _with_context(monkeypatch, denied_rules=_Source([_rule()]))
     effective = resolve_effective_denied_regexes(_config())
     assert security.is_denied("ada credentials update --account 1234", denied_regexes=effective)
-    # Scoped to the mutating verbs: the read-only form stays runnable, which is
+    # Scoped to the mutating verbs: a read-only form stays runnable, which is
     # what a glob-tier ``*ada credentials*`` overlay pattern cannot express.
-    assert security.is_denied("ada credentials print", denied_regexes=effective) is None
+    # ``print`` is not the example: a built-in row refuses it, since its output
+    # is a credential.
+    assert security.is_denied("ada credentials list", denied_regexes=effective) is None
 
 
 # ── Settings snapshot + toggle ────────────────────────────────────────────────
@@ -254,7 +271,8 @@ def test_snapshot_lists_the_edition_rule_as_toggleable(monkeypatch, home) -> Non
     assert len(rows) == 1
     row = rows[0]
     assert row["source"] == "edition"
-    assert row["enabled"] is True
+    # It ships off, like a built-in, until the owner turns it on.
+    assert row["enabled"] is False
     # Never locked: a governance pin resolves a pattern to a rule id against the
     # static catalog only, so it cannot name a rule from this seam.
     assert row["pinned"] is False
@@ -329,17 +347,26 @@ def test_a_contributed_pattern_that_would_be_capped_is_not_published(monkeypatch
 
     Same principle as the ``is_safe_user_regex`` screen: publishing it would put a
     row in Settings that reads enabled and toggles cleanly while being bypassable
-    by padding. A top-level ``.*`` is what forces the bounded engine, so the
-    edition rewrites the gap as a bounded class (``[^;&|\\n]*``) — which keeps the
-    pattern one fragment — or uses the un-weakenable overlay for the loose form.
+    by padding. A variable-width part before a top-level ``.*`` is what forces the
+    bounded engine, so the edition writes fixed text there, rewrites the gap as a
+    bounded class (``[^;&|\\n]*``), or uses the un-weakenable overlay.
     """
-    capped = _rule(rid="acme-capped", pattern=r"ada.*credentials")
+    capped = _rule(rid="acme-capped", pattern=r"ada\s+.*credentials")
     assert security._matches_full_input(capped.pattern) is False
 
     _with_context(monkeypatch, denied_rules=_Source([capped, _rule()]))
     published = {r.id for r in security.edition_denied_rules()}
     assert "acme-capped" not in published
     assert _EDITION_ID in published
+
+
+def test_a_contributed_pattern_with_fixed_text_before_its_gap_is_published(monkeypatch) -> None:
+    """Fixed text before a top-level ``.*`` keeps the walk exact, so nothing caps it."""
+    walked = _rule(rid="acme-walked", pattern=r"ada.*credentials")
+    assert security._matches_full_input(walked.pattern) is True
+
+    _with_context(monkeypatch, denied_rules=_Source([walked]))
+    assert "acme-walked" in {r.id for r in security.edition_denied_rules()}
 
 
 def test_deny_matcher_full_input_agreement() -> None:
@@ -355,6 +382,12 @@ def test_deny_matcher_full_input_agreement() -> None:
         r"isengardcli\b",
         r"[^;&#>|\n]*\bcredentials\b",
         r"ada.*credentials",
+        r"ada\s+.*credentials",
+        r"wipe-tool .*--everything",
+        r"curl.*evil",
+        r"curl.*ba+a+$",
+        r"xa?.*ab",
+        r"x.*a+a+$",
         r"needle \S+ .* tail",
         r"(ab|a).*b",
         r"a|b",

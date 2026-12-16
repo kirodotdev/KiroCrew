@@ -40,7 +40,10 @@ adaptive cap, SEL rows in the window — arrives through
 :meth:`Recorder.register_source`, registered by the boot wiring. That keeps this
 module free of dashboard imports (it starts on the boot path, where an import
 cycle is fatal) and lets a test drive a full sample with no gateway at all. The
-process-family roster plugs into the same hook.
+process-family roster is not a source, because a family scan costs far more
+than the sample budget (:mod:`kiro_crew.diag.procs` explains the trade). The
+recorder reaches it only through :mod:`kiro_crew.diag.memory_snapshot`, when
+the memory posture turns critical.
 """
 
 from __future__ import annotations
@@ -59,9 +62,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.diag import memory_snapshot
+
 logger = logging.getLogger(__name__)
 
 # ── Configuration ────────────────────────────────────────────────────────────
+
+#: ``resource_status.POSTURE_CRITICAL``, spelled here because this module keeps
+#: ``resource_status`` off its import path (it starts on the boot path).
+POSTURE_CRITICAL = "critical"
 
 ENV_ENABLED = "KIROCREW_DIAG_RECORDER"
 ENV_SAMPLE_SECS = "KIROCREW_DIAG_SAMPLE_SECS"
@@ -86,6 +95,11 @@ BACKOFF_SAMPLE_SECS = 60.0
 #: below the gateway's existing 5 s watchdog heartbeat in cost.
 HEARTBEAT_SECS = 0.25
 
+#: Longest :meth:`Recorder.stop_before_exec` waits for the closing ``gateway_stop``
+#: row: one small append and the GIL probe's join, itself bounded to 1 s. The
+#: skill-usage ledger's flush on the same pre-exec seam has the same 2 s.
+STOP_BEFORE_EXEC_SECS = 2.0
+
 #: Output cap for one :meth:`Recorder.query` answer, per spec. Cut on a row
 #: boundary with a cursor, never mid-row: half a JSON object is not a smaller
 #: answer, it is an unparseable one.
@@ -106,7 +120,7 @@ DEFAULT_QUERY_RADIUS_SECS = 300.0
 
 FILE_PREFIX = "snapshots-"
 FILE_SUFFIX = ".jsonl"
-DIR_NAME = "diag"
+DIR_NAME = memory_snapshot.DIAG_DIR_NAME
 
 #: Filesystems whose fullness has broken this host before. ``/tmp`` is tmpfs
 #: here (RAM-backed), so filling it is a memory event, not a disk event.
@@ -183,11 +197,12 @@ def _parse_duration(value: Any, field: str) -> float:
         raise ValueError(f"{field}: expected a duration, got an empty value")
     scale = _DURATION_UNITS.get(text[-1])
     try:
-        return float(text[:-1]) * scale if scale is not None else float(text)
+        seconds = float(text[:-1]) * scale if scale is not None else float(text)
     except ValueError:
         raise ValueError(
             f"{field}: expected seconds or a duration like 30s, 5m, 2h, 1d; got {value!r}"
         ) from None
+    return _finite(seconds, field)
 
 
 def _parse_instant(value: Any, field: str) -> float:
@@ -205,9 +220,11 @@ def _parse_instant(value: Any, field: str) -> float:
     if not text:
         raise ValueError(f"{field}: expected a time, got an empty value")
     try:
-        return float(text)
+        number = float(text)
     except ValueError:
         pass
+    else:
+        return _finite(number, field)
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
@@ -311,6 +328,28 @@ def _read_meminfo(procfs: Path) -> dict[str, Any]:
 
 def _round(value: float | None, digits: int = 1) -> float | None:
     return None if value is None else round(value, digits)
+
+
+def _read_commit() -> dict[str, Any]:
+    """Commit charge and commit limit in MB on Windows; no fields elsewhere.
+
+    A Windows host can reach its commit limit with physical memory still free, and
+    that is when new threads and processes fail to start. ``meminfo`` is null
+    there, so these are the fields that show such a stall afterwards. Other
+    platforms get no key, so their rows keep their shape.
+    """
+    from kiro_crew import platform_compat
+
+    if not platform_compat.IS_WINDOWS:
+        return {}
+    commit = platform_compat.system_commit()
+    if commit is None:
+        return {"commit_used_mb": None, "commit_limit_mb": None}
+    limit, available = commit
+    return {
+        "commit_used_mb": _round(max(0, limit - available) / 1048576.0),
+        "commit_limit_mb": _round(limit / 1048576.0),
+    }
 
 
 def _read_mount_usage(path: str, statvfs: "Callable[[str], Any] | None") -> dict[str, Any]:
@@ -462,7 +501,6 @@ class Recorder:
         self._running = False
         self._backoff = False
         self._slow_streak = 0
-        self._backoff_warned = False
         self._last_sample_ts: float | None = None
         self._last_cost_ms: float | None = None
         self._samples_written = 0
@@ -475,6 +513,7 @@ class Recorder:
 
         # Previous-sample state, for the change-detecting events.
         self._prev_posture: str | None = None
+        self._last_memory_snapshot_ts: float | None = None
         self._prev_config_stat: dict[str, tuple[float, int, int] | None] = {}
         self._prev_adaptive_cap: int | None = None
         self._prev_day: str | None = None
@@ -482,6 +521,8 @@ class Recorder:
 
         self._tasks: list[asyncio.Task[Any]] = []
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._started = False  # set as _activate ends; the gateway_start row is written next
+        self._finish: asyncio.Task[None] | None = None  # the off-loop finish stop() made
 
     # -- paths -------------------------------------------------------------
 
@@ -522,8 +563,8 @@ class Recorder:
 
         *fn* is called on a worker thread, once per sample, inside its own
         ``try``: a source that raises contributes ``{"error": ...}`` and does not
-        cost the row. This is how gateway state and the process roster reach a
-        module that must not import either.
+        cost the row. This is how gateway state reaches a module that must not
+        import the dashboard.
         """
         if not callable(fn):
             raise TypeError(f"source {name!r} is not callable")
@@ -615,25 +656,30 @@ class Recorder:
             self.retain_days,
             self._file_for(self._clock()).name,
         )
+        self._started = True
 
     def stop(self) -> "asyncio.Task[None] | None":
         """Stop recording and the probe (idempotent).
 
         Returns the task carrying the off-loop finish when a running loop made one,
-        and ``None`` when the finish already ran inline. A caller that cannot await
-        may ignore it; one that can should, so the closing event is written before
-        the loop goes away.
+        to this call and every repeat until that task is done, and ``None`` otherwise.
+        A caller that cannot await may ignore it; one that can should, so the closing
+        event is written before the loop goes away, and shields it when the caller
+        can be cancelled, so that the next caller still finds the finish to wait on.
         """
         if not self._running:
-            return None
+            return self._finish if self._finish and not self._finish.done() else None
         self._running = False
         for task in self._tasks:
             task.cancel()
         self._tasks = []
+        # A stop before _activate finished (directory setup, or it raised) has no row to close.
+        closing, self._started = self._started, False
         target = self._loop
         if target is not None and target.is_running():
-            cleanup = target.create_task(asyncio.to_thread(self._finish_stop))
+            cleanup = target.create_task(asyncio.to_thread(self._finish_stop, closing))
             cleanup.add_done_callback(self._task_finished)
+            self._finish = cleanup
             # Handed back, not awaited here: this method stays callable from
             # ordinary code, while a shutdown hook that CAN await gets something
             # to wait on. Without that wait the loop closes while the thread is
@@ -641,11 +687,33 @@ class Recorder:
             # down cleanly, is the row that never lands. Awaiting a thread from
             # the hook yields rather than blocking, so the loop is not held.
             return cleanup
-        self._finish_stop()
+        self._finish_stop(closing)
         return None
 
-    def _finish_stop(self) -> None:
-        self.emit_event(EVENT_GATEWAY_STOP, {"pid": os.getpid()})
+    async def stop_before_exec(self) -> None:
+        """:meth:`stop`, awaited for at most :data:`STOP_BEFORE_EXEC_SECS`.
+
+        Registered with :mod:`kiro_crew.pre_exec_stops`: an in-place restart's exec
+        skips the cleanup hook that awaits :meth:`stop`, and the exit after a graceful
+        shutdown that ran out of time skips it or cancels it mid-wait. After that hook's
+        stop, :meth:`stop` hands this one the same finish while it is pending, so the
+        closing row is waited on here and written once. A finish still running at the
+        bound is left to its shielded thread.
+        """
+        pending = self.stop()
+        if pending is None:
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(pending), timeout=STOP_BEFORE_EXEC_SECS)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "diag recorder: closing row not written in %.0fs; not waiting for it",
+                STOP_BEFORE_EXEC_SECS,
+            )
+
+    def _finish_stop(self, closing: bool) -> None:
+        if closing:
+            self.emit_event(EVENT_GATEWAY_STOP, {"pid": os.getpid()})
         try:
             from kiro_crew.diag import threads as diag_threads
 
@@ -743,6 +811,7 @@ class Recorder:
         row: dict[str, Any] = {"ts": ts, "pid": os.getpid()}
         row.update(_read_loadavg(self._procfs))
         row.update(_read_meminfo(self._procfs))
+        row.update(_read_commit())
         row["posture"] = _read_posture()
         row["process"] = _read_self_process(self._procfs)
         row["loop_lag_ms_max"] = round(max(0.0, lag_ms), 2)
@@ -790,16 +859,14 @@ class Recorder:
             return
         self._backoff = True
         self._interval = max(self._base_interval, BACKOFF_SAMPLE_SECS)
-        if not self._backoff_warned:
-            self._backoff_warned = True
-            logger.warning(
-                "diag recorder: %d consecutive samples over %.0fms (last %.0fms); "
-                "cadence reduced to %.0fs",
-                SAMPLE_SLOW_STREAK,
-                SAMPLE_SLOW_MS,
-                cost_ms,
-                self._interval,
-            )
+        logger.warning(
+            "diag recorder: %d consecutive samples over %.0fms (last %.0fms); "
+            "cadence reduced to %.0fs",
+            SAMPLE_SLOW_STREAK,
+            SAMPLE_SLOW_MS,
+            cost_ms,
+            self._interval,
+        )
 
     # -- events ------------------------------------------------------------
 
@@ -836,6 +903,8 @@ class Recorder:
                     "available_gb": row["posture"].get("available_gb"),
                 },
             )
+        if posture == POSTURE_CRITICAL and self._prev_posture != POSTURE_CRITICAL:
+            self._write_memory_snapshot(row)
         if posture is not None:
             self._prev_posture = posture
 
@@ -890,6 +959,39 @@ class Recorder:
         if self._prev_day is not None and day != self._prev_day:
             self._prune()
         self._prev_day = day
+
+    def _write_memory_snapshot(self, row: dict[str, Any]) -> None:
+        """Write who holds the memory, once per entry into the critical posture.
+
+        Runs on the sampler thread, never the loop. The moment memory turns
+        critical is the one a later report asks about, and a host that then
+        freezes and reboots leaves nothing else that names the processes.
+        """
+        ts = row["ts"]
+        last = self._last_memory_snapshot_ts
+        if last is None:
+            last = memory_snapshot.newest_critical_ts(self._dir())
+        # A clock that stepped back past the last snapshot does not hold the next one.
+        if last is not None and 0 <= ts - last < memory_snapshot.CRITICAL_MIN_GAP_SECS:
+            return
+        self._last_memory_snapshot_ts = ts
+        try:
+            text = memory_snapshot.render(
+                self._procfs,
+                reason="memory posture turned critical",
+                now=ts,
+                posture_fn=lambda: row.get("posture") or {},
+            )
+            path = memory_snapshot.write_critical(self._dir(), text, ts)
+        except Exception:  # noqa: BLE001 - a snapshot must never break the sample
+            logger.debug("diag recorder: memory snapshot failed", exc_info=True)
+            return
+        if path is not None:
+            logger.warning(
+                "host memory is critical: wrote the biggest processes to diag/%s/%s",
+                memory_snapshot.CRITICAL_DIR_NAME,
+                path.name,
+            )
 
     def _threshold_entered(self, name: str, active: bool) -> bool:
         """Return true once when a measured threshold enters its active state."""
@@ -1085,7 +1187,10 @@ class Recorder:
         path = self._file_for(now)
         rows_today = 0
         try:
-            with open(path, encoding="utf-8") as handle:
+            # Bytes, as the query reader opens it: a write cut short mid
+            # character leaves a torn UTF-8 tail, and a text read would raise
+            # on it and lose the rest of this block until the day rolls over.
+            with open(path, "rb") as handle:
                 rows_today = sum(1 for _ in handle)
         except OSError:
             rows_today = 0
@@ -1255,8 +1360,10 @@ class Recorder:
                             continue
                         try:
                             row = json.loads(line)
-                        except ValueError:
-                            continue  # a partial trailing write, not a reason to stop
+                        except (ValueError, RecursionError):
+                            # A partial trailing write, or a line nested past the
+                            # recursion limit: not a reason to stop.
+                            continue
                         if not isinstance(row, dict):
                             continue  # valid JSON, but not a record: skip, do not abort
                         ts = row.get("ts")

@@ -2,12 +2,16 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef, useState } from 'react'
 import type { MutableRefObject, RefObject } from 'react'
-import { $getRoot, $getSelection, $isRangeSelection, CAN_REDO_COMMAND, CAN_UNDO_COMMAND, COMMAND_PRIORITY_LOW, CONTROLLED_TEXT_INSERTION_COMMAND, COPY_COMMAND, KEY_ARROW_DOWN_COMMAND, KEY_ARROW_UP_COMMAND, KEY_BACKSPACE_COMMAND, KEY_DELETE_COMMAND, KEY_ENTER_COMMAND, KEY_MODIFIER_COMMAND, PASTE_COMMAND, REDO_COMMAND, UNDO_COMMAND, type LexicalCommand, type LexicalEditor } from 'lexical'
+import { $createRangeSelection, $getRoot, $getSelection, $isRangeSelection, $setSelection, type ElementNode, CAN_REDO_COMMAND, CAN_UNDO_COMMAND, COMMAND_PRIORITY_LOW, CONTROLLED_TEXT_INSERTION_COMMAND, COPY_COMMAND, KEY_ARROW_DOWN_COMMAND, KEY_ARROW_UP_COMMAND, KEY_BACKSPACE_COMMAND, KEY_DELETE_COMMAND, KEY_ENTER_COMMAND, KEY_MODIFIER_COMMAND, INSERT_LINE_BREAK_COMMAND, PASTE_COMMAND, REDO_COMMAND, UNDO_COMMAND, type LexicalCommand, type LexicalEditor } from 'lexical'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LexicalComposerInput from '../components/LexicalComposerInput'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import type { ComposerControl } from '../components/composerControl'
-import { formatToken, type PasteBlock } from '../utils/pasteTokens'
+import type { PromptHistoryItem } from '../components/composerPromptHistory'
+import { expandAll, formatToken, type PasteBlock } from '../utils/pasteTokens'
+import { quoteIntoDraft } from '../chat-core/composer/quoteDraft'
+import { FENCED_PYTHON, PYTHON_PASTE } from './codePasteSamples'
+import { loadChatConfig, saveChatConfig } from '../pages/chat/ChatSettings'
 
 const block: PasteBlock = {
   id: 'paste-1',
@@ -15,6 +19,19 @@ const block: PasteBlock = {
   lines: 4,
   content: 'alpha\nbeta\ngamma\ndelta',
 }
+
+it('uses plaintext bidi for newline-separated mixed-script paragraphs without rewriting text', async () => {
+  const value = 'שלום @agent (123)\nEnglish שלום\n123 — עברית'
+  render(<ControlledHost initial={value} />)
+  const input = screen.getByRole('textbox', { name: 'Message input' })
+  await waitFor(() => {
+    const paragraphs = input.querySelectorAll('p')
+    expect(Array.from(paragraphs, p => p.getAttribute('dir'))).toEqual(['auto'])
+    expect(paragraphs[0]).toHaveClass('[unicode-bidi:plaintext]', 'text-start')
+    expect(input.querySelectorAll('br')).toHaveLength(2)
+    expect(screen.getByTestId('value').textContent).toBe(value)
+  })
+})
 
 async function dispatchAtEnd<T>(editor: LexicalEditor, command: LexicalCommand<T>, payload: T) {
   act(() => { editor.update(() => $getRoot().selectEnd(), { discrete: true }) })
@@ -33,6 +50,7 @@ function ControlledHost({
   sentMessages,
   historyScope,
   showFullPastes,
+  readOnly,
   onEditLastRequest,
   onMentionKey,
   onEndUndoBurst,
@@ -44,10 +62,11 @@ function ControlledHost({
   controlRef?: MutableRefObject<ComposerControl | null>
   onUploadFiles?: (files: File[]) => void
   onSelectionChange?: (selection: { start: number; end: number }) => void
-  /** Prompt texts; the host wraps each one as an id-less history entry. */
-  sentMessages?: string[]
+  /** Prompt texts (the host wraps each one as an id-less history entry) or entries. */
+  sentMessages?: Array<string | PromptHistoryItem>
   historyScope?: string
   showFullPastes?: boolean
+  readOnly?: boolean
   onEditLastRequest?: () => void
   onMentionKey?: (text: string, selStart: number, selEnd: number, key: string, mods: { meta: boolean; ctrl: boolean; alt: boolean; shift: boolean }) => { value: string; caret: number } | null
   onEndUndoBurst?: () => void
@@ -62,6 +81,7 @@ function ControlledHost({
         onChange={setValue}
         onBlocksChange={setBlocks}
         showFullPastes={showFullPastes}
+        readOnly={readOnly}
         onSend={onSend}
         ariaLabel="Message input"
         placeholder="Write a message"
@@ -69,7 +89,7 @@ function ControlledHost({
         controlRef={controlRef}
         onUploadFiles={onUploadFiles}
         onSelectionChange={onSelectionChange}
-        sentMessages={sentMessages?.map(text => ({ text }))}
+        sentMessages={sentMessages?.map(m => (typeof m === 'string' ? { text: m } : m))}
         historyScope={historyScope}
         onEditLastRequest={onEditLastRequest}
         onMentionKey={onMentionKey}
@@ -182,6 +202,42 @@ describe('LexicalComposerInput', () => {
     expect(await screen.findByTestId('paste-token-1')).toBeInTheDocument()
   })
 
+  it('keeps the caret in the text when the host replaces the value, so the next typed text adds no blank lines', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    function QuoteHost() {
+      const [value, setValue] = useState('')
+      return (
+        <>
+          <LexicalComposerInput value={value} blocks={[]} onChange={setValue} onBlocksChange={vi.fn()} onSend={vi.fn()} ariaLabel="Message input" placeholder="Write a message" editorRef={editorRef} />
+          <button onClick={() => setValue(prev => quoteIntoDraft(prev, 'a quoted line'))}>Quote</button>
+          <output data-testid="value">{JSON.stringify(value)}</output>
+        </>
+      )
+    }
+    render(<QuoteHost />)
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    const editor = editorRef.current!
+    // The user has typed, so the editor holds a caret when the quote arrives.
+    await dispatchAtEnd(editor, CONTROLLED_TEXT_INSERTION_COMMAND, 'first comment')
+    fireEvent.click(screen.getByRole('button', { name: 'Quote' }))
+    const quoted = 'first comment\n\n> a quoted line\n\n'
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(JSON.stringify(quoted)))
+    // Typed without moving the caret first: a caret left on the root would put
+    // this text in a second paragraph, which reads back as two more newlines.
+    act(() => { editor.dispatchCommand(CONTROLLED_TEXT_INSERTION_COMMAND, 'second comment') })
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(JSON.stringify(quoted + 'second comment')))
+    expect(editor.getEditorState().read(() => $getRoot().getChildrenSize())).toBe(1)
+  })
+
+  it('does not give a caret to an editor that had none when the host replaces the value', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    const props = { blocks: [], onChange: vi.fn(), onBlocksChange: vi.fn(), onSend: vi.fn(), ariaLabel: 'Message input', placeholder: 'Write a message', editorRef }
+    const { rerender } = render(<LexicalComposerInput value="plain" {...props} />)
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    rerender(<LexicalComposerInput value="pushed by the host" {...props} />)
+    expect(editorRef.current!.getEditorState().read(() => $getSelection())).toBeNull()
+  })
+
   it('copies and cuts selected paste chips as expanded text', async () => {
     const user = userEvent.setup()
     render(<ControlledHost initial={formatToken(block)} initialBlocks={[block]} />)
@@ -202,6 +258,60 @@ describe('LexicalComposerInput', () => {
     await user.keyboard('{Backspace}')
     await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('xy'))
     expect(screen.queryByTestId('paste-token-1')).not.toBeInTheDocument()
+  })
+
+  // #23148: the Lexical composer (reached via Style Markdown While Typing) must
+  // expand a collapsed paste on double-click, matching the textarea composer.
+  it('expands a paste chip to its full text on double-click and drops the block', async () => {
+    render(<ControlledHost initial={`x${formatToken(block)}y`} initialBlocks={[block]} />)
+    fireEvent.doubleClick(screen.getByTestId('paste-token-1'))
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`x${block.content}y`))
+    expect(screen.queryByTestId('paste-token-1')).not.toBeInTheDocument()
+    expect(screen.getByTestId('blocks')).toHaveTextContent('[]')
+  })
+
+  // A real double-click is click, click, dblclick: userEvent.dblClick sends the
+  // whole sequence, so each click handler runs before the dblclick one does.
+  // While read-only, none of them may touch the editor state.
+  it('does not change the editor on a real double-click while read-only', async () => {
+    const user = userEvent.setup()
+    const editorRef = createRef<LexicalEditor>()
+    const { rerender } = render(
+      <ControlledHost initial={`x${formatToken(block)}y`} initialBlocks={[block]} editorRef={editorRef} />,
+    )
+    rerender(
+      <ControlledHost initial={`x${formatToken(block)}y`} initialBlocks={[block]} editorRef={editorRef} readOnly />,
+    )
+    await waitFor(() => expect(editorRef.current?.isEditable()).toBe(false))
+    const chip = screen.getByTestId('paste-token-1')
+    const blocksBefore = screen.getByTestId('blocks').textContent
+    const updateSpy = vi.spyOn(editorRef.current!, 'update')
+    await user.dblClick(chip)
+    expect(updateSpy).not.toHaveBeenCalled()
+    expect(screen.getByTestId('value').textContent).toBe(`x${formatToken(block)}y`)
+    expect(screen.getByTestId('blocks').textContent).toBe(blocksBefore)
+    expect(blocksBefore).toContain(block.id)
+    expect(screen.getByTestId('paste-token-1')).toBeInTheDocument()
+  })
+
+  it('keeps the read-only editor focusable so keys can still stop or send a capture', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    const { rerender } = render(<ControlledHost initial="hello" editorRef={editorRef} />)
+    const root = screen.getByLabelText('Message input')
+    expect(root).not.toHaveAttribute('tabindex')
+    rerender(<ControlledHost initial="hello" editorRef={editorRef} readOnly />)
+    await waitFor(() => expect(editorRef.current?.isEditable()).toBe(false))
+    expect(root).toHaveAttribute('tabindex', '0')
+    act(() => root.focus())
+    expect(document.activeElement).toBe(root)
+  })
+
+  it('a single click on a paste chip still only selects it, never expands', async () => {
+    const user = userEvent.setup()
+    render(<ControlledHost initial={`x${formatToken(block)}y`} initialBlocks={[block]} />)
+    await user.click(screen.getByTestId('paste-token-1'))
+    expect(screen.getByTestId('paste-token-1')).toBeInTheDocument()
+    expect(screen.getByTestId('value').textContent).toBe(`x${formatToken(block)}y`)
   })
 
   // #18186: the Lexical composer must delete a staged @mention as one atomic
@@ -407,6 +517,22 @@ describe('LexicalComposerInput', () => {
       await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('hi there'))
     })
 
+    // #35447: the read-only twin of the keydown above. A read-only editor is
+    // not editable, and Lexical dispatches no key command then, so neither the
+    // mention handler nor any other key edit reaches the draft.
+    it('a plain Backspace keydown inside a mention leaves it alone while read-only (#35447)', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
+      const onMentionKey = vi.fn(mentionKeyEditForSrcMain)
+      const initial = `hi ${MENTION} there`
+      render(<ControlledHost initial={initial} editorRef={editorRef} controlRef={controlRef} onMentionKey={onMentionKey} readOnly />)
+      await waitFor(() => expect(editorRef.current?.isEditable()).toBe(false))
+      await setCaret(controlRef, 3 + MENTION.length)
+      fireEvent.keyDown(editable(), { key: 'Backspace' })
+      expect(onMentionKey).not.toHaveBeenCalled()
+      expect(screen.getByTestId('value').textContent).toBe(initial)
+    })
+
     it('a plain Delete keydown just before a mention removes it whole via DELETE_CHARACTER_COMMAND', async () => {
       const editorRef = createRef<LexicalEditor>()
       const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
@@ -516,6 +642,40 @@ describe('LexicalComposerInput', () => {
     expect(screen.getByTestId('value')).toHaveTextContent(initial)
     expect(canUndo).toBe(false)
     unregisterUndo()
+  })
+
+  describe('copying a chip writes the text the draft sends', () => {
+    const fenced: PasteBlock = { id: 'paste-f', seq: 2, lines: 14, content: FENCED_PYTHON }
+
+    async function copyAll(initial: string, blocks: PasteBlock[]): Promise<string> {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost initial={initial} initialBlocks={blocks} editorRef={editorRef} />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      act(() => {
+        editorRef.current!.update(() => {
+          const paragraph = $getRoot().getFirstChildOrThrow<ElementNode>()
+          paragraph.select(0, paragraph.getChildrenSize())
+        }, { discrete: true })
+      })
+      const clipboard = { setData: vi.fn() }
+      const event = new Event('copy', { cancelable: true }) as ClipboardEvent
+      Object.defineProperty(event, 'clipboardData', { value: clipboard })
+      act(() => { editorRef.current!.dispatchCommand(COPY_COMMAND, event) })
+      return clipboard.setData.mock.calls.at(-1)?.[1] as string
+    }
+
+    it.each([
+      ['after text', `Why?${formatToken(fenced)}`],
+      ['between text', `see ${formatToken(fenced)} please`],
+    ])('copies a fenced chip %s as the wire text', async (_case, initial) => {
+      const copied = await copyAll(initial, [fenced])
+      expect(copied).toBe(expandAll(initial, [fenced]))
+      expect(copied).toContain(`\n${FENCED_PYTHON}`)
+    })
+
+    it('copies a prose chip between text unchanged', async () => {
+      expect(await copyAll(`see ${formatToken(block)} please`, [block])).toBe(`see ${block.content} please`)
+    })
   })
 
   it('does not send when Enter commits an IME composition', async () => {
@@ -689,6 +849,177 @@ describe('LexicalComposerInput', () => {
     expect(screen.queryByTestId('paste-token-1')).not.toBeInTheDocument()
   })
 
+  describe('code paste', () => {
+    const codePaste = (text: string) => {
+      const event = new Event('paste', { cancelable: true }) as ClipboardEvent
+      Object.defineProperty(event, 'clipboardData', {
+        value: { types: ['text/plain'], items: [], getData: (type: string) => (type === 'text/plain' ? text : '') },
+      })
+      return event
+    }
+    const blocks = () => JSON.parse(screen.getByTestId('blocks').textContent ?? '[]') as PasteBlock[]
+
+    it('stores a code paste as a fenced block behind the chip', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(screen.getByTestId('paste-token-1')).toBeInTheDocument())
+      expect(blocks()).toEqual([expect.objectContaining({ lines: 14, content: FENCED_PYTHON })])
+    })
+
+    describe('with Paste Code as a Code Block off', () => {
+      beforeEach(() => {
+        localStorage.setItem('mc-chat-config', JSON.stringify({ fencePastedCode: false }))
+      })
+
+      it('stores a code paste as plain text behind the chip', async () => {
+        const editorRef = createRef<LexicalEditor>()
+        render(<ControlledHost editorRef={editorRef} />)
+        await waitFor(() => expect(editorRef.current).not.toBeNull())
+        await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+        await waitFor(() => expect(screen.getByTestId('paste-token-1')).toBeInTheDocument())
+        expect(blocks()).toEqual([expect.objectContaining({ lines: 14, content: PYTHON_PASTE })])
+      })
+
+      it('inserts a code paste as plain text when showFullPastes is on', async () => {
+        const editorRef = createRef<LexicalEditor>()
+        render(<ControlledHost editorRef={editorRef} initial="Why?" showFullPastes />)
+        await waitFor(() => expect(editorRef.current).not.toBeNull())
+        await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+        await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`Why?${PYTHON_PASTE}`))
+        expect(blocks()).toEqual([])
+      })
+    })
+
+    it('follows Paste Code as a Code Block when it changes after mount', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(blocks()).toEqual([expect.objectContaining({ content: FENCED_PYTHON })]))
+      saveChatConfig({ ...loadChatConfig(), fencePastedCode: false })
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(blocks()).toHaveLength(2))
+      expect(blocks()[1]).toEqual(expect.objectContaining({ content: PYTHON_PASTE }))
+    })
+
+    it.each([
+      ['a clean paste', PYTHON_PASTE],
+      ['a paste with trailing blank lines', `${PYTHON_PASTE}\n\n`],
+    ])('inserts the fenced text for %s when showFullPastes is on', async (_case, text) => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} initial="Why?" showFullPastes />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(text))
+      await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`Why?\n${FENCED_PYTHON}`))
+      expect(blocks()).toEqual([])
+    })
+
+    it('starts the fenced text on the line the caret is on when that line is empty', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} initial={'Why?\n'} showFullPastes />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`Why?\n${FENCED_PYTHON}`))
+    })
+
+    it.each([
+      ['text on both sides', 'Why does this fail? It returns False.', 20, `Why does this fail? \n${FENCED_PYTHON}\nIt returns False.`],
+      ['the end of a line with text below', 'Why does this fail?\nThanks', 19, `Why does this fail?\n${FENCED_PYTHON}\nThanks`],
+    ])('puts the fenced text on lines of its own at %s when showFullPastes is on', async (_case, initial, caret, expected) => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} initial={initial} showFullPastes />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      const editor = editorRef.current!
+      act(() => {
+        editor.update(() => {
+          const node = $getRoot().getAllTextNodes()[0]
+          const selection = $createRangeSelection()
+          selection.anchor.set(node.getKey(), caret, 'text')
+          selection.focus.set(node.getKey(), caret, 'text')
+          $setSelection(selection)
+          editor.dispatchCommand(PASTE_COMMAND, codePaste(PYTHON_PASTE))
+        }, { discrete: true })
+      })
+      await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(expected))
+    })
+
+    it('keeps a paste after a bare quote prefix plain', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} initial="> " showFullPastes />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`> ${PYTHON_PASTE}`))
+    })
+
+    it('pastes code as it is after Ctrl+Shift+V', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(blocks()).toEqual([expect.objectContaining({ content: FENCED_PYTHON })]))
+      act(() => {
+        editorRef.current!.dispatchCommand(KEY_MODIFIER_COMMAND, new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true }))
+      })
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(screen.getByTestId('value').textContent?.endsWith(PYTHON_PASTE) ?? false).toBe(true))
+      expect(screen.getByTestId('value').textContent).not.toContain('```')
+      expect(blocks()).toHaveLength(1)
+    })
+
+    it('one undo takes the fenced paste back out', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} initial="Why?" />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(blocks()).toEqual([expect.objectContaining({ content: FENCED_PYTHON })]))
+      act(() => { editorRef.current!.dispatchCommand(UNDO_COMMAND, undefined) })
+      await waitFor(() => expect(screen.getByTestId('value').textContent).toBe('Why?'))
+    })
+
+    // A closed fence, then text. Points are [text node, offset]: the start of
+    // `x = 1` is inside the fence, the end of `after` is past it. The
+    // selection is built in the same update as the paste, because jsdom's DOM
+    // selection keeps no direction for the editor to read back.
+    const draft = '```python\nx = 1\n```\nafter'
+    it.each([
+      ['a selection that starts inside the fence', ['x = 1', 0], ['after', 5], PYTHON_PASTE],
+      ['a backwards selection that starts inside the fence', ['after', 5], ['x = 1', 0], PYTHON_PASTE],
+      ['a caret after the closed fence', ['after', 5], ['after', 5], FENCED_PYTHON],
+    ] as const)('reads the draft before %s', async (_case, anchor, focus, stored) => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} initial={draft} />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      const editor = editorRef.current!
+      act(() => {
+        editor.update(() => {
+          const textNode = (text: string) => $getRoot().getAllTextNodes().find(node => node.getTextContent() === text)!
+          const selection = $createRangeSelection()
+          selection.anchor.set(textNode(anchor[0]).getKey(), anchor[1], 'text')
+          selection.focus.set(textNode(focus[0]).getKey(), focus[1], 'text')
+          $setSelection(selection)
+          editor.dispatchCommand(PASTE_COMMAND, codePaste(PYTHON_PASTE))
+        }, { discrete: true })
+      })
+      await waitFor(() => expect(blocks()).toEqual([expect.objectContaining({ content: stored })]))
+    })
+
+    const fencedBlock: PasteBlock = { id: 'paste-code', seq: 1, lines: 14, content: FENCED_PYTHON }
+    const fencedToken = formatToken(fencedBlock)
+    it.each([
+      ['right after text', `Why?${fencedToken}`, `Why?\n${FENCED_PYTHON}`],
+      ['mid-line', `See ${fencedToken} please`, `See \n${FENCED_PYTHON}\n please`],
+      ['between matching typed fences', `\`\`\`\n${fencedToken}\n\`\`\``, `\`\`\`\n${FENCED_PYTHON}\n\`\`\``],
+      ['inside a longer typed fence', `\`\`\`\`markdown\n${fencedToken}\n\`\`\`\``, `\`\`\`\`markdown\n${FENCED_PYTHON}\n\`\`\`\``],
+    ])('opens a fenced chip %s the way the textarea does', async (_case, initial, expected) => {
+      render(<ControlledHost initial={initial} initialBlocks={[fencedBlock]} />)
+      fireEvent.doubleClick(await screen.findByTestId('paste-token-1'))
+      await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(expected))
+      expect(blocks()).toEqual([])
+    })
+  })
+
   it.each(['Enter', ' '])('opens a selected token preview on %s activation', async key => {
     const editorRef = createRef<LexicalEditor>()
     const onSend = vi.fn()
@@ -710,12 +1041,12 @@ describe('LexicalComposerInput', () => {
     await waitFor(() => expect(screen.queryByTestId('paste-token-1')).not.toBeInTheDocument())
   })
 
-  it('navigates prompt history and restores the draft with canonical caret placement', async () => {
+  it('navigates prompt history and returns to the empty composer with canonical caret placement', async () => {
     const editorRef = createRef<LexicalEditor>()
     const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
     render(
       <ControlledHost
-        initial="draft"
+        initial=""
         editorRef={editorRef}
         controlRef={controlRef}
         sentMessages={['first', 'second']}
@@ -730,16 +1061,15 @@ describe('LexicalComposerInput', () => {
       )
     })
     await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('second'))
-    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 0, end: 0 }))
-    act(() => controlRef.current!.setSelection('second'.length))
+    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 6, end: 6 }))
     act(() => {
       editorRef.current!.dispatchCommand(
         KEY_ARROW_DOWN_COMMAND,
         new KeyboardEvent('keydown', { key: 'ArrowDown' }),
       )
     })
-    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('draft'))
-    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 5, end: 5 }))
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(''))
+    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 0, end: 0 }))
   })
 
   function pressArrow(editor: LexicalEditor, key: 'ArrowUp' | 'ArrowDown', init: KeyboardEventInit = {}): boolean {
@@ -752,6 +1082,80 @@ describe('LexicalComposerInput', () => {
     })
     return handled
   }
+
+  it('recalls a sent prompt with its paste blocks, so its token comes back as a chip', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
+    render(
+      <ControlledHost editorRef={editorRef} controlRef={controlRef} sentMessages={['plain', { text: `see ${formatToken(block)}`, pastes: [block] }]} />,
+    )
+    await waitFor(() => expect(controlRef.current).not.toBeNull())
+    act(() => controlRef.current!.setSelection(0))
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('paste-token-1')).toBeInTheDocument())
+    expect(screen.getByTestId('blocks').textContent).toBe(JSON.stringify([block]))
+    // An older entry with no pastes leaves none of this entry's blocks behind.
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(/^plain$/))
+    expect(screen.getByTestId('blocks').textContent).toBe('[]')
+  })
+
+  it('leaves the caret at the end of a recall and walks a multi-line prompt by line', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
+    const recalled = 'line1\nline2\nline3'
+    render(
+      <ControlledHost editorRef={editorRef} controlRef={controlRef} sentMessages={['first', recalled, 'third']} />,
+    )
+    await waitFor(() => expect(controlRef.current).not.toBeNull())
+    act(() => controlRef.current!.setSelection(0))
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(/^third$/))
+    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 5, end: 5 }))
+    // ↑ from the end of a one-line recall steps older with no Home press.
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(recalled))
+    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: recalled.length, end: recalled.length }))
+    // Last and middle lines: ↑ moves the caret; first and middle lines: ↓ does.
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(false)
+    act(() => controlRef.current!.setSelection(8))
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(false)
+    expect(pressArrow(editorRef.current!, 'ArrowDown')).toBe(false)
+    act(() => controlRef.current!.setSelection(3))
+    expect(pressArrow(editorRef.current!, 'ArrowDown')).toBe(false)
+    expect(screen.getByTestId('value').textContent).toBe(recalled)
+    // Anywhere on the first line, ↑ steps older.
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(/^first$/))
+    await waitFor(() => expect(controlRef.current!.getSelection()).toEqual({ start: 5, end: 5 }))
+    // ↓ from the end steps newer at once, and lands on the recall's last line.
+    expect(pressArrow(editorRef.current!, 'ArrowDown')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(recalled))
+    act(() => controlRef.current!.setSelection(14))
+    expect(pressArrow(editorRef.current!, 'ArrowDown')).toBe(true)
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(/^third$/))
+  })
+
+  it('keeps the caret in place when ↑ on the oldest multi-line prompt has nowhere older to go', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
+    const oldest = 'line1\nline2'
+    render(
+      <ControlledHost editorRef={editorRef} controlRef={controlRef} sentMessages={[oldest, 'newest']} />,
+    )
+    await waitFor(() => expect(controlRef.current).not.toBeNull())
+    act(() => controlRef.current!.setSelection(0))
+    pressArrow(editorRef.current!, 'ArrowUp')
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent(/^newest$/))
+    pressArrow(editorRef.current!, 'ArrowUp')
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(oldest))
+    act(() => controlRef.current!.setSelection(3))
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(true)
+    // Let any deferred caret move run before asserting it did not happen.
+    await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+    expect(screen.getByTestId('value').textContent).toBe(oldest)
+    expect(controlRef.current!.getSelection()).toEqual({ start: 3, end: 3 })
+  })
 
   it('keeps the recalled prompt when older history loads in front mid-browse', async () => {
     const editorRef = createRef<LexicalEditor>()
@@ -778,14 +1182,14 @@ describe('LexicalComposerInput', () => {
     const editorRef = createRef<LexicalEditor>()
     const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
     const { rerender } = render(
-      <ControlledHost initial="draft A" editorRef={editorRef} controlRef={controlRef} historyScope="a" sentMessages={['same']} />,
+      <ControlledHost initial="" editorRef={editorRef} controlRef={controlRef} historyScope="a" sentMessages={['same']} />,
     )
     await waitFor(() => expect(controlRef.current).not.toBeNull())
     act(() => controlRef.current!.setSelection(0))
     pressArrow(editorRef.current!, 'ArrowUp')
     await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('same'))
     rerender(
-      <ControlledHost initial="draft A" editorRef={editorRef} controlRef={controlRef} historyScope="b" sentMessages={['other', 'same']} />,
+      <ControlledHost initial="" editorRef={editorRef} controlRef={controlRef} historyScope="b" sentMessages={['other', 'same']} />,
     )
     act(() => controlRef.current!.setSelection('same'.length))
     expect(pressArrow(editorRef.current!, 'ArrowDown')).toBe(false)
@@ -796,7 +1200,7 @@ describe('LexicalComposerInput', () => {
     const editorRef = createRef<LexicalEditor>()
     const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
     render(
-      <ControlledHost initial="draft" editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
+      <ControlledHost initial="" editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
     )
     await waitFor(() => expect(controlRef.current).not.toBeNull())
     act(() => controlRef.current!.setSelection(0))
@@ -809,26 +1213,40 @@ describe('LexicalComposerInput', () => {
     expect(screen.getByTestId('value')).toHaveTextContent('second!')
   })
 
-  it('ignores an auto-repeat ↑ that reaches the start of a typed draft', async () => {
+  it('never recalls over a typed draft, held or fresh, even with the caret at its start', async () => {
     const editorRef = createRef<LexicalEditor>()
     const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
     render(
-      <ControlledHost initial="draft" editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
+      <ControlledHost initial={'draft line 1\nline 2'} editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
+    )
+    await waitFor(() => expect(controlRef.current).not.toBeNull())
+    act(() => controlRef.current!.setSelection(3))
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(false)
+    act(() => controlRef.current!.setSelection(0))
+    expect(pressArrow(editorRef.current!, 'ArrowUp', { repeat: true })).toBe(false)
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(false)
+    expect(screen.getByTestId('value').textContent).toBe('draft line 1\nline 2')
+  })
+
+  it('keeps a paste chip draft and its content when ↑ is pressed', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
+    render(
+      <ControlledHost initial={formatToken(block)} initialBlocks={[block]} editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
     )
     await waitFor(() => expect(controlRef.current).not.toBeNull())
     act(() => controlRef.current!.setSelection(0))
-    expect(pressArrow(editorRef.current!, 'ArrowUp', { repeat: true })).toBe(false)
-    expect(screen.getByTestId('value')).toHaveTextContent(/^draft$/)
-    // Letting go and pressing again is a deliberate recall.
-    pressArrow(editorRef.current!, 'ArrowUp')
-    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('second'))
+    expect(pressArrow(editorRef.current!, 'ArrowUp')).toBe(false)
+    expect(screen.getByTestId('paste-token-1')).toBeInTheDocument()
+    expect(screen.getByTestId('value').textContent).toBe(formatToken(block))
+    expect(JSON.parse(screen.getByTestId('blocks').textContent!)).toEqual([block])
   })
 
   it('keeps walking history on auto-repeat once a prompt is recalled', async () => {
     const editorRef = createRef<LexicalEditor>()
     const controlRef: MutableRefObject<ComposerControl | null> = { current: null }
     render(
-      <ControlledHost initial="draft" editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
+      <ControlledHost initial="" editorRef={editorRef} controlRef={controlRef} sentMessages={['first', 'second']} />,
     )
     await waitFor(() => expect(controlRef.current).not.toBeNull())
     act(() => controlRef.current!.setSelection(0))
@@ -926,4 +1344,75 @@ describe('LexicalComposerInput', () => {
     expect(onEditLastRequest).not.toHaveBeenCalled()
   })
 
+})
+
+describe('LexicalComposerInput chip context', () => {
+  const openBlock: PasteBlock = {
+    id: 'open-fence',
+    seq: 1,
+    lines: 3,
+    content: '```python\na = 1\nb = 2',
+  }
+
+  const codePaste = (text: string) => {
+    const event = new Event('paste', { cancelable: true }) as ClipboardEvent
+    Object.defineProperty(event, 'clipboardData', {
+      value: {
+        types: ['text/plain'],
+        items: [],
+        getData: (type: string) => type === 'text/plain' ? text : '',
+      },
+    })
+    return event
+  }
+
+  it('keeps code plain after an open-fence chip and a line break', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    render(
+      <ControlledHost
+        initial={formatToken(openBlock)}
+        initialBlocks={[openBlock]}
+        editorRef={editorRef}
+      />,
+    )
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    await dispatchAtEnd(editorRef.current!, INSERT_LINE_BREAK_COMMAND, false)
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`${formatToken(openBlock)}\n`))
+    await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+    await waitFor(() => {
+      const blocks = JSON.parse(screen.getByTestId('blocks').textContent ?? '[]') as PasteBlock[]
+      expect(blocks).toHaveLength(2)
+    })
+    const blocks = JSON.parse(screen.getByTestId('blocks').textContent ?? '[]') as PasteBlock[]
+    expect(blocks[0]).toEqual(openBlock)
+    expect(blocks[1]).toEqual(expect.objectContaining({ content: PYTHON_PASTE }))
+  })
+})
+
+describe('LexicalComposerInput code paste: terminal draft', () => {
+  const codePaste = (text: string) => {
+    const event = new Event('paste', { cancelable: true }) as ClipboardEvent
+    Object.defineProperty(event, 'clipboardData', {
+      value: { types: ['text/plain'], items: [], getData: (type: string) => (type === 'text/plain' ? text : '') },
+    })
+    return event
+  }
+
+  it('stores a code paste into a `! ` draft as it was pasted', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    render(<ControlledHost editorRef={editorRef} initial="! " />)
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+    await waitFor(() => expect(screen.getByTestId('paste-token-1')).toBeInTheDocument())
+    const blocks = JSON.parse(screen.getByTestId('blocks').textContent ?? '[]') as PasteBlock[]
+    expect(blocks).toEqual([expect.objectContaining({ content: PYTHON_PASTE })])
+  })
+
+  it('inserts a code paste into a `! ` draft as it was pasted when showFullPastes is on', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    render(<ControlledHost editorRef={editorRef} initial="! " showFullPastes />)
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`! ${PYTHON_PASTE}`))
+  })
 })

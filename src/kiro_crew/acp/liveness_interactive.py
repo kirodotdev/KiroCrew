@@ -12,8 +12,11 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from typing import NamedTuple
 
+from kiro_crew import platform_compat
 from kiro_crew.acp.liveness_command import _command_text, bounded_command_text
+from kiro_crew.program_name import windows_program_name
 
 #: The facade's logger: a record from this module keeps the name ``kiro_crew.acp.liveness``.
 logger = logging.getLogger("kiro_crew.acp.liveness")
@@ -78,38 +81,60 @@ _REPL_PROGRAMS = frozenset(
 )
 # Option prefixes that give a REPL program something to run other than stdin.
 _REPL_NONINTERACTIVE_OPTS = ("-c", "-e", "-f", "--command", "--eval", "--file", "-m", "-p")
+# Database clients: a positional word names the database (or is an option's
+# value), not a script, so only these options give them something to run.
+# ``-p`` is psql's port and mysql's password, ``-e`` psql's echo and ``-f``
+# mysql's force. sqlite3 also runs SQL given as a second positional word.
+_DB_CLIENT_RUN_OPTS: dict[str, tuple[str, ...]] = {
+    "psql": ("-c", "--command", "-f", "--file", "-l", "--list", "-V", "--version", "-?", "--help"),
+    "mysql": ("-e", "--execute", "-V", "--version", "-?", "-I", "--help"),
+    "sqlite3": ("-version", "--version", "-help", "--help"),
+}
 # Git subcommands that page when stdout is a terminal.
 _GIT_PAGED_SUBCOMMANDS = frozenset(
     {"log", "diff", "show", "blame", "reflog", "branch", "tag", "grep", "stash", "shortlog"}
 )
-# Package-manager confirmations: program -> (subcommands that confirm, flags that skip it).
-_CONFIRM_TABLE: dict[str, tuple[frozenset[str], tuple[str, ...], str]] = {
-    "apt": (
+
+
+class _Confirm(NamedTuple):
+    """A package manager's confirmation prompt."""
+
+    subcommands: frozenset[str]
+    skip_flags: tuple[str, ...]
+    hint: str
+
+
+_CONFIRM_TABLE: dict[str, _Confirm] = {
+    "apt": _Confirm(
         frozenset({"install", "remove", "purge", "upgrade", "dist-upgrade", "autoremove"}),
         ("-y", "--yes", "--assume-yes"),
         "apt-get -y … (or DEBIAN_FRONTEND=noninteractive)",
     ),
-    "apt-get": (
+    "apt-get": _Confirm(
         frozenset({"install", "remove", "purge", "upgrade", "dist-upgrade", "autoremove"}),
         ("-y", "--yes", "--assume-yes"),
         "apt-get -y … (or DEBIAN_FRONTEND=noninteractive)",
     ),
-    "yum": (
+    "yum": _Confirm(
         frozenset({"install", "remove", "erase", "update", "upgrade"}),
         ("-y", "--assumeyes"),
         "yum -y …",
     ),
-    "dnf": (
+    "dnf": _Confirm(
         frozenset({"install", "remove", "erase", "update", "upgrade"}),
         ("-y", "--assumeyes"),
         "dnf -y …",
     ),
-    "pacman": (frozenset({"-S", "-R", "-Syu", "-Su"}), ("--noconfirm",), "pacman --noconfirm …"),
-    "pip": (frozenset({"uninstall"}), ("-y", "--yes"), "pip uninstall -y …"),
-    "pip3": (frozenset({"uninstall"}), ("-y", "--yes"), "pip3 uninstall -y …"),
-    "conda": (frozenset({"install", "remove", "update", "create"}), ("-y", "--yes"), "conda -y …"),
-    "npm": (frozenset({"init", "create"}), ("-y", "--yes"), "npm init -y …"),
-    "yarn": (frozenset({"init", "create"}), ("-y", "--yes"), "yarn init -y …"),
+    "pacman": _Confirm(
+        frozenset({"-S", "-R", "-Syu", "-Su"}), ("--noconfirm",), "pacman --noconfirm …"
+    ),
+    "pip": _Confirm(frozenset({"uninstall"}), ("-y", "--yes"), "pip uninstall -y …"),
+    "pip3": _Confirm(frozenset({"uninstall"}), ("-y", "--yes"), "pip3 uninstall -y …"),
+    "conda": _Confirm(
+        frozenset({"install", "remove", "update", "create"}), ("-y", "--yes"), "conda -y …"
+    ),
+    "npm": _Confirm(frozenset({"init", "create"}), ("-y", "--yes"), "npm init -y …"),
+    "yarn": _Confirm(frozenset({"init", "create"}), ("-y", "--yes"), "yarn init -y …"),
 }
 # Credential / terminal prompts: program -> (flags that make it non-interactive, hint).
 #
@@ -146,7 +171,9 @@ _PROMPT_SUBCOMMAND: dict[str, str] = {"docker": "login", "gh": "auth", "aws": "c
 _WRAPPER_PROGRAMS = frozenset(
     {"env", "nohup", "nice", "ionice", "time", "command", "exec", "stdbuf"}
 )
-_SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[|;]|\n")
+# The capture group keeps each separator in the split, so a segment knows
+# whether a single ``|`` feeds its stdin.
+_SEGMENT_SPLIT_RE = re.compile(r"(\|\||&&|[|;]|\n)")
 
 
 @dataclass(frozen=True)
@@ -188,6 +215,8 @@ NOT_INTERACTIVE = InteractiveClassification()
 def _segment_program(tokens: list[str]) -> tuple[str, list[str]]:
     """``(program, args)`` of one pipeline segment, skipping env and wrappers.
 
+    On Windows a program word is read the way Windows runs it
+    (:func:`windows_program_name`); POSIX keeps its exact, case-sensitive basename.
     ``sudo`` is NOT skipped: it is itself a prompt-shaped program (returned as
     the program so the prompt table sees it), unless it carries a flag that
     makes it non-interactive, in which case the wrapped program is classified.
@@ -195,10 +224,12 @@ def _segment_program(tokens: list[str]) -> tuple[str, list[str]]:
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        base = tok.rsplit("/", 1)[-1]
+        base = tok if platform_compat.IS_WINDOWS else tok.rsplit("/", 1)[-1]
         if "=" in base and not base.startswith("-"):
             i += 1
             continue
+        if platform_compat.IS_WINDOWS:
+            base = windows_program_name(base)
         if base in _WRAPPER_PROGRAMS or base == "timeout":
             # Skip the wrapper's own flags and any numeric argument
             # (``nice -n 10``, ``timeout 30``, ``stdbuf -oL``).
@@ -286,11 +317,14 @@ def _git_editor_settings(env_prefix: list[str], args: list[str]) -> tuple[dict[s
     return settings, sub_i
 
 
-def _classify_segment(segment: str, *, last: bool) -> InteractiveClassification:
+def _classify_segment(segment: str, *, last: bool, piped: bool) -> InteractiveClassification:
+    """Classify one segment; ``piped`` when a single ``|`` feeds its stdin."""
     stripped = segment.strip()
     if not stripped:
         return NOT_INTERACTIVE
-    stdin_redirected = "<" in stripped
+    # After a ``|`` the segment reads the previous segment's output, not the
+    # tool's open stdin, so a REPL-shaped reader there ends with its input.
+    stdin_redirected = "<" in stripped or piped
     stdout_redirected = ">" in stripped or not last
     tokens = [t for t in re.split(r"\s+", stripped) if t]
     program, args = _segment_program(tokens)
@@ -404,14 +438,14 @@ def _classify_segment(segment: str, *, last: bool) -> InteractiveClassification:
             )
         return NOT_INTERACTIVE
     if program in _CONFIRM_TABLE:
-        subs, skip_flags, hint = _CONFIRM_TABLE[program]
+        confirm = _CONFIRM_TABLE[program]
         sub = next((a for a in args if not a.startswith("-") or program == "pacman"), "")
-        if sub in subs and not any(_has_flag(args, f) for f in skip_flags):
+        if sub in confirm.subcommands and not any(_has_flag(args, f) for f in confirm.skip_flags):
             return InteractiveClassification(
                 INTERACTIVE_CONFIRM,
                 program,
                 f"{program} {sub} asks for confirmation",
-                hint,
+                confirm.hint,
                 side_effecting=True,
             )
         return NOT_INTERACTIVE
@@ -434,12 +468,56 @@ def _classify_segment(segment: str, *, last: bool) -> InteractiveClassification:
             side_effecting=True,
         )
     if program in _REPL_PROGRAMS:
-        if stdin_redirected or positional:
+        if stdin_redirected:
             return NOT_INTERACTIVE
-        if any(a.startswith(_REPL_NONINTERACTIVE_OPTS) for a in args):
+        run_opts = _DB_CLIENT_RUN_OPTS.get(program)
+        if run_opts is not None:
+            run_letters = {o[1] for o in run_opts if len(o) == 2}
+            # A short option that takes a value takes the rest of its bundle
+            # (``-Ualice``), so a bundle is read up to that letter: ``-tAc``
+            # reaches ``c``, ``-hlocalhost`` stops at ``h``.
+            value_letters = {"psql": "cdfFhLoPpRTUv", "mysql": "DehPpSu"}.get(program, "")
+            for a in args:
+                if a.split("=", 1)[0] in run_opts:
+                    return NOT_INTERACTIVE
+                if a.startswith("-") and not a.startswith("--"):
+                    for letter in a[1:]:
+                        if letter in run_letters:
+                            return NOT_INTERACTIVE
+                        if letter in value_letters:
+                            break
+            if program == "sqlite3":
+                # The word after an option that takes a value is that value,
+                # not the database or SQL. shortcut: ``-lookaside`` and
+                # ``-pagecache`` take two values and are not listed; add them if
+                # an agent ever passes them.
+                value_opts = {
+                    "-cmd",
+                    "-cmdline-edit",
+                    "-escape",
+                    "-init",
+                    "-maxsize",
+                    "-mmap",
+                    "-newline",
+                    "-nonce",
+                    "-nullvalue",
+                    "-screenwidth",
+                    "-separator",
+                    "-vfs",
+                }
+                operands = [
+                    a
+                    for prev, a in zip([""] + args, args)
+                    if not a.startswith("-") and "-" + prev.lstrip("-") not in value_opts
+                ]
+                if len(operands) >= 2:
+                    return NOT_INTERACTIVE
+        elif positional or any(a.startswith(_REPL_NONINTERACTIVE_OPTS) for a in args):
             return NOT_INTERACTIVE
         if program in ("cat", "read"):
             hint = f"{program} <file>  (or </dev/null)"
+        elif run_opts is not None:
+            hint = f"{program} … < script.sql  (or </dev/null)"
         else:
             hint = f"{program} -c '<code>' or {program} <file>  (or </dev/null)"
         return InteractiveClassification(
@@ -462,11 +540,24 @@ def classify_interactive_command(command: str) -> InteractiveClassification:
     parse failure is ``NOT_INTERACTIVE`` (fail toward the standard window).
     """
     try:
-        text = _command_text(command)
-        segments = [s for s in _SEGMENT_SPLIT_RE.split(text) if s.strip()]
+        # A backslash-newline continues one command line, so it joins before
+        # the split instead of ending a segment.
+        text = re.sub(r"\\\r?\n", " ", _command_text(command))
+        parts = _SEGMENT_SPLIT_RE.split(text)
+        # Segments sit at even indexes, each one's separator just before it. A
+        # newline straight after ``|`` continues the pipeline, so the pipe
+        # carries across the blank segment it leaves.
+        segments: list[tuple[str, bool]] = []
+        piped = False
+        for i in range(0, len(parts), 2):
+            if i > 0:
+                sep = parts[i - 1]
+                piped = sep == "|" or (sep == "\n" and piped and not parts[i - 2].strip())
+            if parts[i].strip():
+                segments.append((parts[i], piped))
         best = NOT_INTERACTIVE
-        for idx, seg in enumerate(segments):
-            found = _classify_segment(seg, last=idx == len(segments) - 1)
+        for idx, (seg, piped) in enumerate(segments):
+            found = _classify_segment(seg, last=idx == len(segments) - 1, piped=piped)
             if found.risk == INTERACTIVE_NONE:
                 continue
             if best.risk == INTERACTIVE_NONE or (

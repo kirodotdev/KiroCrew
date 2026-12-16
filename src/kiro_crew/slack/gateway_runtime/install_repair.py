@@ -62,8 +62,8 @@ async def _pinned_kiro_cli(purpose: str) -> str | None:
     ``KIROCREW_KIRO_BIN``, with the inherited ``PATH`` excluded.
 
     That set does not cover every install: a system-wide one outside
-    ``known_kiro_cli_dirs`` — a root-owned ``/usr/local/bin`` on Linux — is
-    refused here while sessions keep launching it off ``PATH``. Refusing is the
+    ``known_kiro_cli_dirs`` — say ``/opt/kiro/bin`` — is refused here while
+    sessions keep launching it off ``PATH``. Refusing is the
     right default for a spawn with no operator present, but being SILENT about
     it is not: the resulting host never auto-updates and never warns it is
     outdated, with nothing in the log to say why. Hence the warning naming the
@@ -166,22 +166,30 @@ async def _check_missing_deps(self: GatewayOrchestrator) -> None:
     if not proj or self._is_brazil_install(proj):
         return
 
+    # Local import: this body runs on the gateway facade's globals.
+    from kiro_crew.platform.update_provider import _start_installer
+
     logger.warning("Missing deps %s — installing directly", missing)
     print(f"👻 Installing missing dependencies: {', '.join(missing)}")
-    proc = await asyncio.create_subprocess_exec(
-        *platform_compat.isolated_python_argv(
-            "-m",
-            "pip",
-            "install",
-            "--quiet",
-            *missing,
+    # Through `_start_installer`: a cancel inside a bare spawn await kills pip's
+    # pid alone, before the cancel arm below has a process to group-kill.
+    proc = await _start_installer(
+        asyncio.create_subprocess_exec(
+            *platform_compat.isolated_python_argv(
+                "-m",
+                "pip",
+                "install",
+                "--quiet",
+                *missing,
+            ),
+            cwd=proj,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            # Own process group (POSIX; no-op on Windows) so a timeout kill
+            # reaches pip's build-backend grandchildren, not just pip itself.
+            start_new_session=platform_compat.IS_POSIX,
         ),
-        cwd=proj,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        # Own process group (POSIX; no-op on Windows) so a timeout kill
-        # reaches pip's build-backend grandchildren, not just pip itself.
-        start_new_session=platform_compat.IS_POSIX,
+        stop=self._kill_startup_child,
     )
     try:
         _, stderr = await asyncio.wait_for(
@@ -233,25 +241,45 @@ async def _check_console_script(self: GatewayOrchestrator) -> None:
     checkout to reinstall from.
     """
     proj = os.environ.get("KIROCREW_PROJECT_DIR", "")
-    if not proj or self._is_brazil_install(proj):
+    if not proj:
         return
-    method_file = Path(proj) / ".install-method"
-    if not (method_file.is_file() and method_file.read_text().strip() == "pip"):
+    dep_sync_file = dep_sync.__file__
+
+    def _probe() -> tuple[Path, Path, str | None] | None:
+        # Every stat and read here is against the checkout, which can sit on a
+        # network mount, and this runs at gateway startup -- so the whole probe
+        # runs in a thread rather than on the loop that serves every session.
+        if self._is_brazil_install(proj):
+            return None
+        method_file = Path(proj) / ".install-method"
+        if not (
+            method_file.is_file()
+            and method_file.read_text(encoding="utf-8", errors="replace").strip() == "pip"
+        ):
+            return None
+        # The venv interpreter under the project, platform-aware (Scripts on
+        # Windows, bin on POSIX), shared with dep_sync's ownership exception.
+        venv_py = dep_sync.project_venv_python(Path(proj))
+        script = dep_sync.console_script_path(venv_py)
+        if script.exists() and os.access(script, os.X_OK):
+            return None
+        resolved = str(Path(dep_sync_file).resolve()) if dep_sync_file is not None else None
+        return venv_py, script, resolved
+
+    probed = await asyncio.to_thread(_probe)
+    if probed is None:
         return
-    # The venv interpreter under the project, platform-aware (Scripts on
-    # Windows, bin on POSIX), shared with dep_sync's ownership exception.
-    venv_py = dep_sync.project_venv_python(Path(proj))
-    script = dep_sync.console_script_path(venv_py)
-    if script.exists() and os.access(script, os.X_OK):
-        return
+    venv_py, script, dep_sync_path = probed
+
+    # Local import: this body runs on the gateway facade's globals.
+    from kiro_crew.platform.update_provider import _start_installer
 
     logger.warning("kirocrew console script missing/not executable at %s — reinstalling", script)
     print("👻 Repairing kirocrew install (console script missing)…")
     # Run the stdlib-only module by absolute file path: the target venv may
     # not currently contain an importable kiro_crew package. A dedicated
     # child session lets cancellation own pip and its build descendants.
-    dep_sync_file = dep_sync.__file__
-    if dep_sync_file is None:
+    if dep_sync_path is None:
         raise RuntimeError("dep_sync module has no source path")
     # Route through the sandbox chokepoint: this child EXECUTES
     # ``venv_py`` (dep_sync probes the target interpreter via
@@ -272,7 +300,7 @@ async def _check_console_script(self: GatewayOrchestrator) -> None:
     try:
         argv, env, cleanup = await sandboxed_spawn_argv_async(
             platform_compat.isolated_python_argv(
-                str(Path(dep_sync_file).resolve()),
+                dep_sync_path,
                 "--repair-missing-package",
                 str(proj),
                 str(venv_py),
@@ -299,13 +327,18 @@ async def _check_console_script(self: GatewayOrchestrator) -> None:
         )
         return
     try:
-        proc = await create_subprocess_limited(
-            *argv,
-            cwd=proj,
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=platform_compat.IS_POSIX,
+        # Started like the pip repair above, so a cancel during the start still
+        # reaches dep_sync's whole group.
+        proc = await _start_installer(
+            create_subprocess_limited(
+                *argv,
+                cwd=proj,
+                env=env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=platform_compat.IS_POSIX,
+            ),
+            stop=self._kill_startup_child,
         )
         try:
             stdout, stderr = await asyncio.wait_for(
@@ -385,7 +418,17 @@ async def _warn_if_kiro_cli_outdated(self: GatewayOrchestrator) -> None:
     this probe runs unattended at boot, so a shim planted on `PATH` would
     execute here regardless of the `--version` argument. A binary the pin
     refuses has no version worth warning about — and the pin logs why.
+
+    Skipped on the KAS bundle route: the selected harness runs Crew's own
+    engine, so a kiro-cli that happens to be installed decides nothing about
+    this gateway's sessions, and the warning's remedy (update it, or switch
+    backend) would send the operator to fix a program nothing here spawns.
     """
+    # Local import: this body runs on the gateway facade's globals.
+    from kiro_crew.agent_sdk import kas_bundle
+
+    if await asyncio.to_thread(kas_bundle.kas_bundle_route):
+        return
     kiro_cli_bin = await _pinned_kiro_cli("the kiro-cli version check")
     if kiro_cli_bin is None:
         return

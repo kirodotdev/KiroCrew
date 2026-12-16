@@ -17,21 +17,37 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.apps.registry_pipeline import _FACADE, _facade
 from kiro_crew.apps.registry_pipeline.caches import (
+    _clear_external_registry_failure,
     _credential_free_external_registry_entries,
     _external_registry_cache_identity,
     _read_external_registry_cache,
+    _read_external_registry_failure,
     _remove_legacy_credential_registry_cache,
     _remove_legacy_name_keyed_registry_cache,
     _write_external_registry_cache,
+    _write_external_registry_failure,
 )
 from kiro_crew.apps.registry_pipeline.checkout import (
     _CLONE_TIMEOUT,
     _HOOKS_NEUTRALIZER_ARGV,
-    _communicate_with_timeout,
     _git_fetch_branch,
+    _local_checkout,
+    _mkdtemp_settled,
     _rmtree_force_settled,
+    _transfer_env,
+    _trusted_git,
+)
+from kiro_crew.apps.registry_pipeline.gh_credential import (
+    _gh_access,
+    _github_https_repo,
+    _private_github_shaped,
 )
 from kiro_crew.apps.registry_pipeline.git_targets import (
+    _FETCH_CAUSE_AUTH,
+    _FETCH_CAUSE_OTHER,
+    _FETCH_CAUSE_TIMEOUT,
+    _GIT_FAILURE_CLASS_LABELS,
+    _classify_registry_fetch_failure,
     _entry_git_url,
     _git_target_is_unsupported,
     _loggable_git_transport_output,
@@ -41,6 +57,7 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _same_git_target,
     _strip_git_target_userinfo,
 )
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.sources import (
     _TRUST_OWNER,
     _context_clone_sandbox_mode,
@@ -54,7 +71,11 @@ from kiro_crew.apps.registry_pipeline.store_art import (
     _SAFE_BRANCH_RE,
     _prewarm_owner_tier_store_assets,
 )
-from kiro_crew.apps.registry_pipeline.subprocess_env import minimal_env
+from kiro_crew.apps.registry_pipeline.subprocess_env import (
+    _proxy_env_has_credentials,
+    minimal_env,
+    transfer_home,
+)
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
     create_subprocess_limited,
@@ -199,11 +220,78 @@ async def _owner_tier_confirmed(entry: dict[str, Any]) -> bool:
     return False
 
 
+# Why the latest index fetch of each registry failed, one of
+# ``_REGISTRY_FETCH_CAUSES``, keyed by (public repo, branch); a fetch that
+# succeeded leaves no entry. The fetch keeps returning ``None`` on failure
+# (callers and tests depend on that shape), so the cause travels beside it for
+# the caller to write into the failed-fetch marker and for the refresh to report.
+_FETCH_FAILURE_CAUSES: dict[tuple[str, str], str] = {}
+
+
+def _registry_fetch_failure(repo: str, branch: str) -> str:
+    """Why the latest fetch of *repo*@*branch* failed, or ``""`` when none is recorded."""
+    return _FETCH_FAILURE_CAUSES.get((_strip_git_target_userinfo(repo), branch), "")
+
+
+def _load_index_entries_sync(
+    clone_path: Path, repo: str, branch: str
+) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]]]:
+    """Read the clone's index and scan its ``apps/`` tree — both blocking.
+
+    Return ``(index_entries, fallback_entries)``: the object entries of a
+    well-formed ``app-registry.json`` (``None`` when the file is absent,
+    unreadable or not a JSON list), and the ``apps/*/app.json`` fallback rows
+    (empty when the clone has none). The index probe governs which of the two
+    answers the caller reads — an EMPTY index list is a valid index result,
+    never a trigger to scan the fallback.
+
+    Blocking: every probe and read here is a filesystem call, so the caller
+    runs this in one ``asyncio.to_thread`` hop rather than probing on the event
+    loop. Read and decode errors propagate to the fetch's own handler.
+    """
+    index_path = clone_path / "app-registry.json"
+    if index_path.is_file():
+        try:
+            data = json.loads(index_path.read_text("utf-8"))
+            if isinstance(data, list):
+                # Keep only well-formed object entries — a malformed index
+                # item (e.g. a bare string) must never reach normalization.
+                return [item for item in data if isinstance(item, dict)], []
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            pass
+
+    entries: list[dict[str, Any]] = []
+    apps_dir = clone_path / "apps"
+    if apps_dir.is_dir():
+        for app_dir in sorted(apps_dir.iterdir()):
+            if not app_dir.is_dir():
+                continue
+            if not (app_dir / "app.json").is_file():
+                continue
+            app_name = app_dir.name
+            if not app_name or app_name in (".", ".."):
+                continue
+            entries.append(
+                {
+                    "name": app_name,
+                    "repo": repo,
+                    "branch": branch,
+                    "subdirectory": f"apps/{app_name}",
+                }
+            )
+    return None, entries
+
+
 async def _fetch_external_registry_index(
     repo: str,
     branch: str,
+    *,
+    gh_path: str = "",
 ) -> list[dict[str, Any]] | None:
     """Fetch app-registry.json from an external repo via a shallow git clone.
+
+    Every failure records its cause for :func:`_registry_fetch_failure`; any
+    later fetch of the same registry clears the record first.
 
     *repo* is a git-cloneable URL (https/ssh/git/scp-style).  The repo is
     shallow-cloned into a throwaway temp directory.  If it contains an
@@ -226,21 +314,56 @@ async def _fetch_external_registry_index(
     - Timeout + kill: _communicate_with_timeout() kills on timeout.
     - Read-only: only ``git clone`` (no write operations to the remote).
     - SEL audit (best-effort): start/outcome events logged when SEL is present.
+
+    A private ``https://github.com/<owner>/<repo>`` index: when the clone fails the
+    way a private repository fails (:func:`_private_github_shaped`), the host's
+    ``gh`` is checked (:func:`_gh_access`) and the fetch runs once more with
+    *gh_path*, through the split fetch whose network step alone signs in. When
+    ``gh`` cannot read it, the recorded cause is the ``gh_*`` one. A URL with
+    embedded credentials never reaches ``gh``; a credential-bearing proxy keeps
+    the retry on the split path.
     """
+    failure_key = (_strip_git_target_userinfo(repo), branch)
+    _FETCH_FAILURE_CAUSES.pop(failure_key, None)
+
+    def _failed(cause: str) -> list[dict[str, Any]] | None:
+        """Record *cause* and give the fetch's failure answer, ``None``."""
+        _FETCH_FAILURE_CAUSES[failure_key] = cause
+        return None
+
     # Input validation — reject values that could be used for command injection.
     if not _looks_like_git_url(repo):
         logger.warning("Rejecting non-cloneable external registry repo")
-        return None
+        return _failed(_FETCH_CAUSE_OTHER)
     if not _SAFE_BRANCH_RE.match(branch) or ".." in branch:
         logger.warning("Rejecting invalid branch name: %r", branch)
-        return None
+        return _failed(_FETCH_CAUSE_OTHER)
 
     if _git_target_is_unsupported(repo):
         logger.warning("external registry fetch refused an unsupported clone target")
-        return None
+        return _failed(_FETCH_CAUSE_OTHER)
     credential_target = repo
     git_url = _strip_git_target_userinfo(credential_target)
     credentialed_transport = credential_target != git_url
+    if gh_path and credentialed_transport:
+        raise ValueError("a gh sign-in is only for a credential-free registry URL")
+    # A proxy URL holding a password is a credential too: it takes the split path,
+    # so no checkout-time filter inherits it (see `_proxy_env_has_credentials`).
+    # A gh sign-in takes it as well: only the network step may run the helper.
+    isolate_transport = (
+        credentialed_transport or bool(gh_path) or _proxy_env_has_credentials(git_url)
+    )
+
+    async def _retry_with_gh(output: str, cause: str) -> list[dict[str, Any]] | None:
+        """Retry an eligible private source once, otherwise record the failure."""
+        if not credentialed_transport and not gh_path:
+            github_repo = _github_https_repo(git_url)
+            if github_repo and _private_github_shaped(output):
+                found_gh, gh_cause = await _gh_access(github_repo)
+                if gh_cause:
+                    return _failed(gh_cause)
+                return await _fetch_external_registry_index(repo, branch, gh_path=found_gh)
+        return _failed(cause)
 
     # SEL audit: log external subprocess invocation for traceability (best-effort).
     def _sel_outcome(outcome: str) -> None:
@@ -258,33 +381,55 @@ async def _fetch_external_registry_index(
 
     _sel_outcome("started")
 
-    import tempfile
-
     tmp_root: str | None = None
     try:
-        tmp_root = await asyncio.to_thread(tempfile.mkdtemp, prefix="kirocrew-registry-")
+        tmp_root = await _mkdtemp_settled("kirocrew-registry-")
         clone_path = Path(tmp_root)
-        if credentialed_transport:
+        if isolate_transport:
             # See `_git_fetch_branch`: a combined credentialed clone would let
             # checkout-time filters inherit the one-shot credential mapping.
             clone_path /= "branch"
+            fetch_log: list[str] = []
             err = await _git_fetch_branch(
                 git_url,
                 branch,
                 clone_path,
-                [],
+                fetch_log,
                 credential_target=credential_target,
                 clone_env=minimal_env(),
-                sandbox_mode=_context_clone_sandbox_mode(git_url),
+                sandbox_mode=await asyncio.to_thread(_context_clone_sandbox_mode, git_url),
+                gh_path=gh_path,
+                index_originated=False,
             )
             if err is not None:
                 _sel_outcome("failed")
-                return None
+                fetch_text = "\n".join(fetch_log)
+                # The credentialed fetch already replaced git's output with a fixed
+                # label, which the classifier and this lookup both match.
+                cause = _classify_registry_fetch_failure(fetch_text)
+                failure_class = next(
+                    (label for _, label in _GIT_FAILURE_CLASS_LABELS if label in fetch_text), ""
+                )
+                # A credentialed remote's output is never logged, only a fixed label.
+                logger.warning(
+                    "external registry clone failed: %s",
+                    (
+                        "git refused the sign-in"
+                        if cause == _FETCH_CAUSE_AUTH
+                        else failure_class or "unclassified git failure"
+                    ),
+                )
+                return await _retry_with_gh(fetch_text, cause)
         else:
+            git_bin = await asyncio.to_thread(_trusted_git)
+            if not git_bin:
+                _sel_outcome("failed")
+                return _failed(_FETCH_CAUSE_OTHER)
             clone_cmd = [
-                "git",
+                git_bin,
                 *_HOOKS_NEUTRALIZER_ARGV,
                 "clone",
+                "--no-checkout",
                 "--depth",
                 "1",
                 "--branch",
@@ -294,71 +439,87 @@ async def _fetch_external_registry_index(
                 tmp_root,
             ]
             # An owner-configured registry row, never an index entry: ask for the
-            # ssh-agent socket and let wrap_argv re-judge it against the tier.
-            mode = _context_clone_sandbox_mode(git_url)
+            # ssh-agent socket and let wrap_argv re-judge it against the tier. The
+            # environment below takes the forward the wrap reports, not this request.
+            mode = await asyncio.to_thread(_context_clone_sandbox_mode, git_url)
+            forward_applied: list[bool] = []
             sandboxed_cmd, _ = await wrap_argv_async(
-                clone_cmd, mode=mode, forward_ssh_auth_sock=True, _prepare=wrap_argv
+                clone_cmd,
+                mode=mode,
+                forward_ssh_auth_sock=True,
+                forward_ssh_auth_sock_out=forward_applied,
+                _prepare=wrap_argv,
             )
             sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
-            proc = await create_subprocess_limited(
-                *sandboxed_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=minimal_env(),
-                start_new_session=platform_compat.IS_POSIX,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+            # TRANSFER only (``--no-checkout``) under the isolated transfer env plus
+            # the owner subset (the owner configured this registry URL). The ssh
+            # agent socket is kept and repaired only when the wrap applied the
+            # forward (``forward_applied``). The LOCAL checkout below runs under the
+            # normal env.
+            process_env = await _transfer_env(
+                minimal_env(),
+                git_url,
+                git_url,
+                owner_designated=True,
+                forward_applied=forward_applied,
             )
-            _, stderr = await _communicate_with_timeout(proc, timeout=_CLONE_TIMEOUT)
+            # The owner configured this registry URL, so the transfer is
+            # owner-designated: keep the real HOME (its credential store / .netrc
+            # still work), with global and system config off via _git_network_env.
+            with transfer_home(owner_designated=True) as _home_env:
+                process_env = {**process_env, **_home_env}
+                proc = await create_subprocess_limited(
+                    *sandboxed_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=process_env,
+                    start_new_session=platform_compat.IS_POSIX,
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+                )
+                _, stderr = await _communicate_with_timeout(proc, timeout=_CLONE_TIMEOUT)
             if proc.returncode != 0:
                 text = stderr.decode(errors="replace")
                 tail = _loggable_git_transport_output(text, credentialed=False)[-400:]
-                logger.warning("external registry clone failed: %r", tail)
-                _sel_outcome("failed")
-                return None
-
-        # Prefer an explicit app-registry.json index.
-        index_path = clone_path / "app-registry.json"
-        if index_path.is_file():
-            try:
-                data = json.loads(await asyncio.to_thread(index_path.read_text, "utf-8"))
-                if isinstance(data, list):
-                    # Keep only well-formed object entries — a malformed index
-                    # item (e.g. a bare string) must never reach normalization.
-                    _sel_outcome("success")
-                    return _credential_free_external_registry_entries(
-                        [item for item in data if isinstance(item, dict)]
-                    )
-            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-                pass
-
-        # Fallback: scan for apps/*/app.json
-        entries: list[dict[str, Any]] = []
-        apps_dir = clone_path / "apps"
-        if apps_dir.is_dir():
-            for app_dir in sorted(apps_dir.iterdir()):
-                if not app_dir.is_dir():
-                    continue
-                if not (app_dir / "app.json").is_file():
-                    continue
-                app_name = app_dir.name
-                if not app_name or app_name in (".", ".."):
-                    continue
-                entries.append(
-                    {
-                        "name": app_name,
-                        "repo": repo,
-                        "branch": branch,
-                        "subdirectory": f"apps/{app_name}",
-                    }
+                # When ssh fails silently the tail is only git's generic fatal
+                # line, so the exit code is logged beside it.
+                logger.warning(
+                    "external registry clone failed (git exit %s): %r", proc.returncode, tail
                 )
-        result = entries if entries else None
-        _sel_outcome("success" if result else "failed")
-        return _credential_free_external_registry_entries(result) if result else None
+                _sel_outcome("failed")
+                return await _retry_with_gh(text, _classify_registry_fetch_failure(text))
+            # LOCAL checkout under the normal env so the index tree materialises.
+            co_code, _co_out = await _local_checkout(
+                git_bin, git_url, branch, Path(tmp_root), mode, minimal_env(), True
+            )
+            if co_code != 0:
+                _sel_outcome("failed")
+                return _failed(_FETCH_CAUSE_OTHER)
 
-    except (asyncio.TimeoutError, OSError):
+        # Prefer an explicit app-registry.json index, then the apps/*/app.json
+        # fallback. Both walk the clone's disk, so they run in ONE
+        # asyncio.to_thread hop: a slow or network clone root stalls this
+        # fetch's worker thread, not every session's turn on the loop.
+        index_entries, fallback_entries = await asyncio.to_thread(
+            _load_index_entries_sync, clone_path, repo, branch
+        )
+        if index_entries is not None:
+            _sel_outcome("success")
+            return _credential_free_external_registry_entries(index_entries)
+        if not fallback_entries:
+            _sel_outcome("failed")
+            return _failed(_FETCH_CAUSE_OTHER)
+        _sel_outcome("success")
+        return _credential_free_external_registry_entries(fallback_entries)
+
+    # First: on Python 3.11 and later ``asyncio.TimeoutError`` is an ``OSError``.
+    except asyncio.TimeoutError:
+        logger.debug("Fetching an external registry timed out")
+        _sel_outcome("failed")
+        return _failed(_FETCH_CAUSE_TIMEOUT)
+    except OSError:
         logger.debug("Failed to fetch external registry")
         _sel_outcome("failed")
-        return None
+        return _failed(_FETCH_CAUSE_OTHER)
     finally:
         if tmp_root:
             await _rmtree_force_settled(tmp_root)
@@ -417,6 +578,12 @@ async def _fetch_and_cache_external_registry(reg) -> list[dict[str, Any]] | None
     stale cache. Because the cache is only overwritten on success, a transient
     forge/network failure leaves the prior (stale) cache intact ("stale >
     missing"): this is the fetch-then-swap contract the refresh path relies on.
+
+    Every call fetches, and its outcome sets or clears the registry's
+    failed-fetch marker (``_EXTERNAL_REGISTRY_FAILURE_TTL``), which a failure
+    writes with its cause. Only the listing's ``_load_external_registries`` is
+    held back by that marker, so a refresh never is; the dashboard reads the
+    cause off it (``_external_registry_fetch_status``).
     """
     # An unnamed legacy registry used its raw URL as the old cache identity,
     # which exposed HTTP userinfo in the filename. Remove that exact artifact
@@ -428,8 +595,11 @@ async def _fetch_and_cache_external_registry(reg) -> list[dict[str, Any]] | None
     _remove_legacy_name_keyed_registry_cache(reg)
     public_registry_repo = _strip_git_target_userinfo(reg.repo)
     name = _public_registry_name(reg)
+    cache_identity = _external_registry_cache_identity(reg)
     entries = await _fetch_external_registry_index(reg.repo, reg.branch)
     if entries is None:
+        cause = _registry_fetch_failure(reg.repo, reg.branch) or _FETCH_CAUSE_OTHER
+        await asyncio.to_thread(_write_external_registry_failure, cache_identity, cause)
         return None
     # Defensively drop malformed (non-dict) index items before normalization:
     # a configured repo can return a valid JSON array containing a non-object
@@ -453,9 +623,8 @@ async def _fetch_and_cache_external_registry(reg) -> list[dict[str, Any]] | None
         entry.setdefault("repo", public_registry_repo)
         entry["_registry"] = name
     _apply_configured_branch(entries, reg, warn=True)
-    await asyncio.to_thread(
-        _write_external_registry_cache, _external_registry_cache_identity(reg), entries
-    )
+    await asyncio.to_thread(_write_external_registry_cache, cache_identity, entries)
+    await asyncio.to_thread(_clear_external_registry_failure, cache_identity)
     return entries
 
 
@@ -464,7 +633,10 @@ async def _load_external_registries() -> list[dict[str, Any]]:
 
     Reads the ``registries`` config field and fetches each repo's index.
     Results are cached for 1 hour. Each entry is tagged with its registry
-    source for UI grouping.
+    source for UI grouping. Before this returns, a freshly fetched index is
+    handed to the owner-tier store-art prewarm and to ``installed_app_tips``,
+    which reads the branch tips of the apps installed from an index-tier
+    registry's versionless rows.
     """
     registries = await asyncio.to_thread(_effective_registries)
     if not registries:
@@ -496,11 +668,15 @@ async def _load_external_registries() -> list[dict[str, Any]]:
             _apply_configured_branch(cached, reg)
             return cached
 
-        # Fetch from repo (writes the cache on success).
-        entries = await _fetch_and_cache_external_registry(reg)
-        if entries is not None:
-            fresh.append((reg, entries))
-            return entries
+        # Fetch from repo (writes the cache on success), unless the last fetch
+        # failed within the failure window: then go straight to the stale copy
+        # instead of paying for a clone that is likely to fail the same way.
+        failed_recently = await asyncio.to_thread(_read_external_registry_failure, cache_name)
+        if not failed_recently:
+            entries = await _fetch_and_cache_external_registry(reg)
+            if entries is not None:
+                fresh.append((reg, entries))
+                return entries
 
         # Fall back to stale cache (stale > missing)
         stale = await asyncio.to_thread(
@@ -537,18 +713,26 @@ async def _load_external_registries() -> list[dict[str, Any]]:
             )
 
     if fresh:
-        # One bounded batch per fresh owner-tier registry, run together so the
-        # listing waits at most one batch budget (plus its cancellation cleanup)
-        # for art, however many registries were fresh. A failing prewarm is
-        # logged and never fails the listing: the rows are already in hand.
-        outcomes = await asyncio.gather(
-            *[_prewarm_owner_tier_store_assets(reg, entries) for reg, entries in fresh],
-            return_exceptions=True,
-        )
-        for (reg, _entries), outcome in zip(fresh, outcomes, strict=True):
+        from kiro_crew.apps.installed_app_tips import refresh_installed_tips
+
+        # Two bounded batches per fresh registry, all run together so the
+        # listing waits at most the longer batch budget (plus its cancellation
+        # cleanup), however many registries were fresh: the owner-tier
+        # prewarm, and for an index-tier registry, which has no prewarm, the
+        # branch tips of the apps installed from its versionless rows. Each
+        # returns at once for the other tier. Both finish before the caller
+        # resolves the rows, so a tip read here is what the row's ``version``
+        # and ``update_status`` report. A failing batch is logged and never
+        # fails the listing: the rows are already in hand.
+        prewarms = [_prewarm_owner_tier_store_assets(reg, entries) for reg, entries in fresh]
+        tips = [refresh_installed_tips(reg, entries) for reg, entries in fresh]
+        outcomes = await asyncio.gather(*prewarms, *tips, return_exceptions=True)
+        labels = ["store art prewarm"] * len(fresh) + ["installed app tips"] * len(fresh)
+        for label, (reg, _entries), outcome in zip(labels, fresh + fresh, outcomes, strict=True):
             if isinstance(outcome, Exception):
                 logger.warning(
-                    "store art prewarm for registry %s failed: %s",
+                    "%s for registry %s failed: %s",
+                    label,
                     _public_registry_name(reg),
                     _loggable_git_transport_output(
                         str(outcome),

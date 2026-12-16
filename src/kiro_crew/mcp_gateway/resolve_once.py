@@ -77,8 +77,11 @@ import time
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
-from kiro_crew.platform_compat import kill_and_reap
+from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.constants import KIROCREW_SPAWN_INSTANCE_ENV
+from kiro_crew.platform_compat import SIGKILL, kill_and_reap
 from kiro_crew.sandbox import (
+    app_backend_secret_mask_targets,
     create_subprocess_limited,
     sandboxed_spawn_argv,
     sandboxed_spawn_argv_async,
@@ -309,7 +312,7 @@ def write_record(directory: str, record: ResolvedRecord) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(record.to_json(), fh)
-        os.replace(tmp, target)
+        replace_with_retry(tmp, target)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
@@ -595,6 +598,63 @@ async def _reap_install_tree(proc: "asyncio.subprocess.Process") -> None:
     await kill_and_reap(proc)
 
 
+async def _reap_exited_install_group(
+    proc: "asyncio.subprocess.Process", instance: str, package: str
+) -> None:
+    """Kill what is left of an install's group after npm itself has exited.
+
+    :func:`_reap_install_tree` cannot do this: npm is reaped by now, and
+    ``kill_and_reap`` will not aim a group signal at a reaped pid, which the OS
+    may already have given to an unrelated process. The members are found by the
+    spawn's own ``KIROCREW_SPAWN_INSTANCE`` instead, and each is signalled pinned
+    to its start (``signal_orphaned_spawn_group``). The vouch is Linux-only, so on
+    other hosts a detached lifecycle descendant is left running, as before.
+    """
+    try:
+        vouched, killed = await asyncio.to_thread(_kill_group_until_empty, proc.pid, instance)
+    except Exception:
+        logger.debug("resolve-once: could not reap the install group of %s", package, exc_info=True)
+        return
+    if killed:
+        logger.info(
+            "resolve-once: killed %d lifecycle process(es) the install of %s left running",
+            len(killed),
+            package,
+        )
+    if vouched:
+        logger.warning(
+            "resolve-once: %d lifecycle process(es) of the install of %s are still running "
+            "after %.1fs of SIGKILL passes",
+            len(vouched),
+            package,
+            _GROUP_REAP_SECS,
+        )
+
+
+#: How long the group reap keeps re-reading and signalling the install's members.
+_GROUP_REAP_SECS = 2.0
+_GROUP_REAP_PAUSE_SECS = 0.02
+
+
+def _kill_group_until_empty(pgid: int, instance: str) -> tuple[dict, dict]:
+    """SIGKILL the spawn's vouched members until none is left, or the time runs out.
+
+    Each pass re-reads the group, so a child forked after the previous read, or a
+    member not yet gone after its SIGKILL, is found and signalled again. Returns the
+    members still vouched after the last pass and every member a signal reached.
+    """
+    from kiro_crew.session_pid_provider_kill import signal_orphaned_spawn_group
+
+    killed: dict = {}
+    deadline = time.monotonic() + _GROUP_REAP_SECS
+    while True:
+        vouched, signalled = signal_orphaned_spawn_group(pgid, SIGKILL, instance)
+        killed.update(signalled)
+        if not vouched or time.monotonic() >= deadline:
+            return vouched, killed
+        time.sleep(_GROUP_REAP_PAUSE_SECS)
+
+
 async def _rmtree_off_loop(path: str) -> None:
     """Delete ``path`` recursively without blocking the event loop.
 
@@ -713,7 +773,7 @@ async def install(
     # relative to the prefix it was given, so a prefix reached through a symlink
     # makes it compute a traversing path instead of a plain ``node_modules/x``.
     # One install could absorb that, but a clean tree costs nothing.
-    real_target = os.path.realpath(staging_target)
+    real_target = await asyncio.to_thread(os.path.realpath, staging_target)
 
     argv = [
         npm_cmd,
@@ -747,8 +807,15 @@ async def install(
         mode="standard",
         strip_python_env=True,
         extra_writable_dirs=(real_target,),
+        # The install runs third-party lifecycle scripts, which have no use for
+        # the gateway's internal-API secret.
+        extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
         _prepare=sandboxed_spawn_argv,
     )
+    # Names this spawn's tree, so a member npm leaves behind after a clean exit
+    # can be vouched for after npm's own pid has been reaped.
+    spawn_instance = secrets.token_hex(8)
+    spawn_env[KIROCREW_SPAWN_INSTANCE_ENV] = spawn_instance
     try:
         # Limits are applied AFTER exec by the spawn shim rather than by a
         # ``preexec_fn``: an install runs third-party lifecycle scripts, so it
@@ -814,7 +881,7 @@ async def install(
 
     # npm may have exited while a detached lifecycle descendant remains in
     # its process group. Reap the group before copying any bytes it could mutate.
-    await _reap_install_tree(proc)
+    await _reap_exited_install_group(proc, spawn_instance, spec.package)
 
     copied_target = os.path.join(spec_root, f".publish-{secrets.token_hex(8)}")
     try:

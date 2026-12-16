@@ -172,6 +172,17 @@ def test_health_reports_the_documented_keys(tmp_path: Path) -> None:
         assert key in health, key
 
 
+def test_health_counts_rows_past_a_torn_utf8_tail(tmp_path: Path) -> None:
+    recorder = _make(tmp_path)
+    path = Path(recorder.health()["file"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # A row written with ensure_ascii=False and cut short inside "é".
+    path.write_bytes(b'{"ts": 1700000000.0}\n{"ts": 1700000000.0, "x": "caf\xc3')
+    health = recorder.health()
+    assert health["rows_today"] == 2
+    assert "running" in health
+
+
 # ── sampling reads what was injected, and nulls what is missing ──────────────
 
 
@@ -196,6 +207,43 @@ def test_missing_procfs_yields_null_fields_not_guesses(tmp_path: Path) -> None:
     assert row["mem_available_mb"] is None
     assert row["swap_used_mb"] is None
     assert row["mem_total_mb"] is None
+
+
+def test_a_windows_row_carries_the_commit_charge_and_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Windows host can reach its commit limit with physical memory still free.
+
+    ``meminfo`` is null there, so these two fields are what a bundle taken after
+    such a stall shows it by; an unreadable reading is null, never a guess.
+    """
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(rec, "_read_posture", lambda: {})
+    mib = 1024 * 1024
+    commit = (73_098 * mib, 14_467 * mib)
+    monkeypatch.setattr(platform_compat, "system_commit", lambda: commit)
+
+    row = _make(tmp_path).sample_now()
+    assert (row["commit_used_mb"], row["commit_limit_mb"]) == (58_631.0, 73_098.0)
+
+    monkeypatch.setattr(platform_compat, "system_commit", lambda: None)
+    row = _make(tmp_path).sample_now()
+    assert (row["commit_used_mb"], row["commit_limit_mb"]) == (None, None)
+
+
+def test_a_row_off_windows_has_no_commit_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux and macOS rows keep their shape: the commit fields are Windows-only."""
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(rec, "_read_posture", lambda: {})
+
+    row = _make(tmp_path).sample_now()
+    assert not [key for key in row if key.startswith("commit_")]
 
 
 def test_mount_usage_is_reported_per_watched_mount(tmp_path: Path) -> None:
@@ -1013,6 +1061,29 @@ def test_a_non_finite_window_value_is_refused_by_name(tmp_path: Path, field: str
     with pytest.raises(ValueError) as caught:
         recorder.query(**kwargs)
     assert field in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "kwargs, field",
+    [
+        ({"since": "nan"}, "since"),
+        ({"until": "inf"}, "until"),
+        ({"around": "nan"}, "around"),
+        ({"around": "1700000000", "radius": "nan"}, "radius"),
+        ({"around": "1700000000", "radius": "infm"}, "radius"),
+    ],
+)
+def test_a_non_finite_window_string_is_refused_by_name(
+    tmp_path: Path, kwargs: dict[str, str], field: str
+) -> None:
+    """A route passes query-string text, so "nan" and "inf" are refused as text too."""
+    recorder = _make(tmp_path)
+    try:
+        out = recorder.query(**kwargs)
+    except ValueError as exc:
+        assert field in str(exc)
+        return
+    raise AssertionError(f"query({kwargs}) was accepted, window={out['window']!r}")
 
 
 def test_a_json_line_that_is_not_a_record_is_skipped(tmp_path: Path) -> None:

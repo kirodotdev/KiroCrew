@@ -31,10 +31,14 @@ import tempfile
 from datetime import datetime
 
 from kiro_crew.loop_lock import LoopBoundLock
-from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
-from .ingestion import DUPLICATE_JOB_STATUS, ImportChunkBudgetError, IngestionPipeline
+from .ingestion import (
+    DUPLICATE_JOB_STATUS,
+    FileTooLargeError,
+    ImportChunkBudgetError,
+    IngestionPipeline,
+)
 from .store import AUTO_ADDED_PROP, KnowledgeStore
 
 logger = logging.getLogger(__name__)
@@ -50,8 +54,11 @@ def _normalize_newlines(text: str) -> str:
     submitted text is normalized here BEFORE both the hash is taken and the temp
     file is written. Without it a document containing a CR hashes one way on the
     marker and another on its chunks, and the sweep can never match them.
+    Leading U+FEFFs are dropped for the same reason: written as UTF-8 the
+    first becomes a BOM, which the reader's ``utf-8-sig`` decode strips, so
+    the temp file must not start with one at all.
     """
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    return text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
 
 
 #: Source type for the aggregate agent-added source. Lets retrieval and the UI
@@ -92,8 +99,8 @@ def _redact_for_ingest(text: str) -> str:
     persist secrets: run the same redaction the artifact-ingest path applies
     before the text crosses into the store.
     """
-    cleaned, _ = redact_credentials(text)
-    cleaned, _ = redact_exfiltration_urls(cleaned)
+    from kiro_crew.security import redact
+    cleaned = redact(text)
     return cleaned
 
 
@@ -434,12 +441,28 @@ async def add_agent_document(
     other source gets -- and the same pre-ingest duplicate gate.
 
     Returns a result dict with ``status`` in ``added`` / ``duplicate`` /
-    ``error``.
+    ``deferred`` / ``error``.
     """
     async with _ADD_LOCK:
         return await _add_agent_document(
             pipeline, title=title, content=content, reason=reason,
             source_uri=source_uri)
+
+
+def _not_encodable(field: str, value: str) -> dict | None:
+    """The error result for a value UTF-8 cannot encode, else None.
+
+    JSON allows an escaped lone surrogate (``\\ud800``); UTF-8 does not, and the
+    slug, the content hash and the stored title all encode. Each caller checks
+    the value at the point main first encoded it, after whatever caps and
+    redaction main applied before that encode, so nothing main stored is
+    refused.
+    """
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return {"status": "error", "error": f"{field} contains characters that cannot be encoded"}
+    return None
 
 
 async def _add_agent_document(
@@ -479,6 +502,9 @@ async def _add_agent_document(
                          "so without it two documents sharing a title would "
                          "overwrite each other"}
     source_uri = _redact_for_ingest(raw_uri)
+    not_encodable = _not_encodable("source_uri", raw_uri)
+    if not_encodable:
+        return not_encodable
     slug = document_slug(raw_uri)
     # Off the loop: the state read takes the guarded connection.
     prev_hash, old_item_ids = await asyncio.to_thread(get_state, store, source_id, slug)
@@ -488,6 +514,9 @@ async def _add_agent_document(
     # written from this same normalized text, so a CR in the submitted document
     # cannot make the marker hash and the chunk hash diverge.
     text = _normalize_newlines(text)
+    not_encodable = _not_encodable("content", text)
+    if not_encodable:
+        return not_encodable
     content_hash = hashlib.sha256(text.encode()).hexdigest()
     # The shortcut needs a LIVE item group, not just a matching hash. A row left
     # by a refused write records the hash with an empty group, so hash alone would
@@ -523,6 +552,12 @@ async def _add_agent_document(
                 "reason": f"identical content is already stored as {twin[1]!r}",
                 "slug": slug, "source_id": source_id}
 
+    # Checked only here, on the paths that store the title: both duplicate
+    # returns above never encode it, and main answered them 200.
+    not_encodable = _not_encodable("title", title)
+    if not_encodable:
+        return not_encodable
+
     # Same rule as the folder and artifact paths: a row that owned nothing holds a
     # claim for its previous content, and this document's text has changed.
     # Off the loop: it takes the write lock through the guarded connection.
@@ -537,8 +572,10 @@ async def _add_agent_document(
     # items, so the next add of this document neither replaces them nor is
     # refused by `find_document_by_hash`, and the content is stored twice.
     recorded_ids: list[str] = []
+    kept = False  # an item of the stored version was edited while this text was read
 
     def _record_ownership(new_ids: list[str]) -> None:
+        nonlocal kept
         # Runs INSIDE the finalize hop's delete transaction
         # (``on_committed_in_txn=True`` below), so this takes no transaction
         # and never commits: the old group's delete and this row commit as one
@@ -546,8 +583,12 @@ async def _add_agent_document(
         # "previous version deleted, new version named by no row" with this
         # attempt's intent marker still present -- which the residue sweep then
         # read as crash residue and deleted, losing the document's only copy.
-        _write_state_row(store, source_id, slug, content_hash, new_ids, title,
-                         source_uri=source_uri)
+        # The pipeline hands back the old group when it kept it; the row then stays
+        # as it was, so this document's next add reads again.
+        kept = bool(new_ids) and set(new_ids) <= set(old_item_ids)
+        if not kept:
+            _write_state_row(store, source_id, slug, content_hash, new_ids, title,
+                             source_uri=source_uri)
         # The ownership row and the intent marker live in separate tables, so
         # writing the row does not touch the marker; drop THIS attempt's marker
         # explicitly so a finished ingest leaves no crash evidence behind. But a
@@ -593,6 +634,10 @@ async def _add_agent_document(
     # leaves unmarked residue no later sweep can reclaim. The hold is re-entrant
     # per task, so ``ingest_file``'s own entry inside it neither double-counts
     # nor waits behind a window waiting for this very holder.
+    # Local: llm_pool pulls in the ACP client and the sandbox plane, which this
+    # module does not otherwise need at import time.
+    from .llm_pool import KnowledgeHarnessUnavailable
+
     async with pipeline.ingestion_in_flight():
         # Positive crash-residue evidence: record that an ingest of this content
         # has STARTED before any item commit. A hard kill before the finalize
@@ -613,6 +658,7 @@ async def _add_agent_document(
                 on_committed=_record_ownership,
                 on_duplicate=_finalize_deduped,
                 on_committed_in_txn=True,
+                keep_edited_group=True,
             )
         except ImportChunkBudgetError as exc:
             # The cross-file import budget refused this add. Surface WHY to the
@@ -630,6 +676,19 @@ async def _add_agent_document(
                                     content_hash, preserve_if_orphans=True)
             return {"status": "deferred", "reason": str(exc),
                     "slug": slug, "source_id": source_id}
+        except FileTooLargeError as exc:
+            # Over ``knowledge.max_ingest_file_mb``: a refused document, not a
+            # gateway fault. The pipeline already warned and wrote nothing.
+            await asyncio.to_thread(clear_ingesting, store, source_id, slug,
+                                    content_hash, preserve_if_orphans=True)
+            return {"status": "error", "error": str(exc)}
+        except KnowledgeHarnessUnavailable as exc:
+            # Extraction cannot run here (Kiro CLI signed out, or an LTS build
+            # with no harness for it). The ingest already failed the job and
+            # wrote no item; hand the caller the remedy instead of a bare 500.
+            await asyncio.to_thread(clear_ingesting, store, source_id, slug,
+                                    content_hash, preserve_if_orphans=True)
+            return {"status": "error", "error": str(exc), "code": exc.code}
         except BaseException:
             # Any other failure (including cancellation) before the finalize hop
             # ran leaves no ``active`` row for THIS attempt; drop its intent
@@ -674,6 +733,11 @@ async def _add_agent_document(
             return {"status": "error",
                     "error": f"ingestion did not complete (status={status})"}
 
+    if kept:
+        return {"status": "duplicate",
+                "reason": "the stored version was kept: one of its chunks was edited "
+                          "while this version was read",
+                "slug": slug, "source_id": source_id}
     new_ids = list(recorded_ids)
     sel().log_tool_invocation(
         session_key="gateway", agent="knowledge-agent-source",

@@ -16,7 +16,7 @@
  * file, and the flake ratchet allows freezeClock's fake timers only in a
  * file whose afterEach restores real timers.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -32,7 +32,8 @@ import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '.
 import { applyGuideUpdate, GUIDE_PENDING_QUERY_KEY, type Guide } from '../api/guide'
 import { _resetViewedThreadForTests, setViewedThreadSlot } from '../lib/viewedThread'
 import { i18nT } from '../i18n/t'
-import { GuideProvider, useGuide } from './GuideContext'
+import { GUIDE_CLOSE_ATTEMPTS, GUIDE_CLOSE_DEADLINE_MS, GuideProvider, useGuide } from './GuideContext'
+import { loadGuideEngine } from './guideEngineLoader'
 import GuideLayer, { arrowPlacement, GUIDE_RELAYOUT_MS, isFinalGuideStep, nearbyControlBoxes, pageChromeBoxes, popoverPlacement, clampToViewport, keepClearBoxes, KEEP_CLEAR_REPLY_PX, NEXT_FIELD_PX, openModalDialog } from './GuideLayer'
 import GuideOfferCard from './GuideOfferCard'
 import { GUIDE_ANCHORS, isSensitiveSetting, resolveGuideAction, resolveGuideActions } from './guideActions'
@@ -80,6 +81,11 @@ function renderGuide(path: string, extra?: ReactNode, chatSlot: string | null = 
     </Provider>,
   )
 }
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -152,7 +158,7 @@ describe('offer and consent', () => {
     renderGuide('/chat/slot-A')
     expect(await screen.findByTestId('guide-start')).toBeTruthy()
     // The gateway's internal reason token is never painted as copy.
-    expect(screen.queryByText('You asked for a crewmate.')).toBeNull()
+    expect(screen.queryByText('You asked for a mate.')).toBeNull()
     // Offered is not accepted: no claim, no navigation, no pre-fill.
     await tickTracker(1)
     expect(calls).toHaveLength(0)
@@ -174,7 +180,7 @@ describe('offer and consent', () => {
     expect(screen.queryByTestId('guide-pending-error')).toBeNull()
   })
 
-  it('Start claims first, then navigates to the Crewmates hand-off with the draft', async () => {
+  it('Start claims first, then navigates to the Mates hand-off with the draft', async () => {
     pending = [guide()]
     onWrite = (name, b) => (name === 'claim' ? claimed({ ...guide(), revision: b.revision as number }) : null)
     renderGuide('/chat/slot-A')
@@ -185,7 +191,7 @@ describe('offer and consent', () => {
     expect(claim.body).not.toHaveProperty('take_over')
   })
 
-  it('reads the Crewmates page thread, not a stale chat activeSlot', async () => {
+  it('reads the Mates page thread, not a stale chat activeSlot', async () => {
     pending = [guide({ status: 'active', owner_tab: 'other-tab' })]
     // activeSlot is still slot-A from an earlier chat visit, but on /members
     // the thread on screen is whatever the page registered.
@@ -198,10 +204,21 @@ describe('offer and consent', () => {
     expect(await screen.findByText(L('other_tab'))).toBeTruthy()
   })
 
-  it('keeps the members address when entering from the Crewmates page', () => {
+  it('keeps the members address when entering from the Mates page', () => {
     const r = resolveGuideAction({ id: 'crewmate.create', params: { goal: 'g' } })
     if (!r.ok || r.action.enter.kind !== 'navigate') throw new Error('expected navigate')
     expect(r.action.enter.to({ pathname: '/members', search: '?member=default' })).toBe('/members?member=default&create=1&goal=g')
+  })
+
+  it('says the assistant filled the New bot fields only when it did', () => {
+    const textOf = (params: Record<string, unknown>) => {
+      const r = resolveGuideAction({ id: 'crewmate.create', params })
+      if (!r.ok) throw new Error('expected a resolution')
+      return r.action.steps[0].textKey
+    }
+    expect(textOf({ name: 'radar' })).toBe('components.guideLayer.step_crewmate_create_prefilled')
+    expect(textOf({ goal: 'watch the build' })).toBe('components.guideLayer.step_crewmate_create_prefilled')
+    expect(textOf({})).toBe('components.guideLayer.step_crewmate_create')
   })
 })
 
@@ -338,7 +355,7 @@ describe('arrow and targets', () => {
   })
 
   it('reports observed once the form reaches a later registered control', async () => {
-    await startCrewmate(<><Target anchor={GUIDE_ANCHORS.mcpServersTab} /><Target anchor={GUIDE_ANCHORS.mcpAddCustom} /></>, { actions: [MCP_OPEN] }, '/capabilities')
+    await startCrewmate(<><Target anchor={GUIDE_ANCHORS.mcpServersTab} /><Target anchor={GUIDE_ANCHORS.mcpAddCustom} /></>, { actions: [MCP_OPEN] }, '/capabilities?tab=mcp-servers')
     await waitFor(() => expect(writes('/api/guide/progress').length).toBeGreaterThan(0))
     const [first] = writes('/api/guide/progress')
     expect(first.body).toMatchObject({ guide_id: 'g1', tab_id: TAB_ID, action_index: 0, step_index: 0, outcome: 'observed' })
@@ -797,7 +814,7 @@ describe('arrow and targets', () => {
 
   it('never guides to credential or security-ceiling settings', () => {
     const sensitive = SETTINGS_REGISTRY.filter(isSensitiveSetting).map(e => e.id)
-    for (const id of ['security.denied-commands', 'secrets.jira-api-token', 'browser.attach-token', 'channels.slack-bot-token-slack']) {
+    for (const id of ['security.denied-commands', 'secrets.jira-api-token', 'channels.slack-bot-token-slack']) {
       expect(sensitive).toContain(id)
       expect(resolveGuideAction({ id: 'settings.show', params: { setting_id: id } })).toEqual({ ok: false, reason: 'sensitive_setting' })
     }
@@ -876,11 +893,13 @@ describe('leaving a step and coming back', () => {
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => T0 + GUIDE_TARGET_WAIT_MS + 1000)
     await waitFor(() => expect(outcomes()).toEqual(['target_missing']))
     expect(await screen.findByText(L('target_missing'))).toBeTruthy()
-    expect(screen.getByTestId('guide-go-back')).toBeTruthy()
-    // Off the page, Go back still leads back (the target was never found
+    // On the step's own page, going there again finds nothing new: no way back.
+    expect(screen.queryByTestId('guide-go-back')).toBeNull()
+    // Off the page, the way back leads back (the target was never found
     // there, so this is still "missing", not "left").
     fireEvent.click(screen.getByTestId('nav-away'))
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/settings/chat'))
+    await screen.findByTestId('guide-go-back')
     fireEvent.click(screen.getByTestId('guide-go-back'))
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toContain('/members?create=1'))
     clock.mockReturnValue(T0)
@@ -890,7 +909,7 @@ describe('leaving a step and coming back', () => {
     expect(found).toMatchObject({ step_index: 0, revision: now().revision - 1 })
     expect(now()).toMatchObject({ status: 'active', step_index: 0 })
     expect(await screen.findByTestId('guide-arrow')).toBeTruthy()
-    expect(screen.getByTestId('guide-step-text').textContent).toBe(i18nT('components.guideLayer.step_crewmate_create'))
+    expect(screen.getByTestId('guide-step-text').textContent).toBe(i18nT('components.guideLayer.step_crewmate_create_prefilled'))
     await tickTracker(2)
     expect(outcomes()).toEqual(['target_missing', 'target_found'])
     // Gone again: reported again, at its new revision, not swallowed as sent.
@@ -912,7 +931,7 @@ describe('leaving a step and coming back', () => {
     await waitFor(() => expect(outcomes()).toEqual(['target_missing']))
     fireEvent.click(await screen.findByRole('button', { name: L('cancel_guide') }))
     await waitFor(() => expect(writes('/api/guide/cancel')).toHaveLength(1))
-    await waitFor(() => expect(screen.queryByTestId('guide-go-back')).toBeNull())
+    await waitFor(() => expect(screen.queryByText(L('target_missing'))).toBeNull())
     fireEvent.click(screen.getByTestId('toggle-target'))
     await tickTracker(2)
     expect(outcomes()).toEqual(['target_missing'])
@@ -1006,10 +1025,12 @@ describe('leaving a step and coming back', () => {
     expect(await screen.findByText(L('target_missing'))).toBeTruthy()
     expect(screen.getByTestId('guide-go-back')).toBeTruthy()
     expect(screen.queryByText(L('looking_for_control'))).toBeNull()
-    expect(screen.getByText('flaky')).toBeTruthy()
+    // Said from the catalog, never as the gateway's own error text.
+    expect(screen.getByText(L('error_generic'))).toBeTruthy()
+    expect(screen.queryByText('flaky')).toBeNull()
     // Going back restarts the attempt: the stopped reports' error goes with it.
     fireEvent.click(screen.getByTestId('guide-go-back'))
-    await waitFor(() => expect(screen.queryByText('flaky')).toBeNull())
+    await waitFor(() => expect(screen.queryByText(L('error_generic'))).toBeNull())
   }, 15_000)
 
   it('a failed target_missing report is offered again, and Go back re-arms a tracker that gave up', async () => {
@@ -1065,15 +1086,15 @@ describe('leaving a step and coming back', () => {
     }
     function RoutedWizard() {
       const loc = useLocation()
-      return loc.pathname === '/capabilities' ? <Wizard /> : null
+      return loc.pathname + loc.search === '/capabilities?tab=mcp-servers' ? <Wizard /> : null
     }
-    const now = await startTracked(<><RoutedWizard /><NavTo to="/settings/chat" /></>, { actions: [MCP_OPEN] }, '/capabilities')
+    const now = await startTracked(<><RoutedWizard /><NavTo to="/settings/chat" /></>, { actions: [MCP_OPEN] }, '/capabilities?tab=mcp-servers')
     fireEvent.click(await screen.findByTestId(`target-${GUIDE_ANCHORS.mcpServersTab}`))
     await waitFor(() => expect(now()).toMatchObject({ status: 'active', step_index: 1 }))
     fireEvent.click(screen.getByTestId('nav-away'))
     expect(await screen.findByText(L('left_step'))).toBeTruthy()
     fireEvent.click(screen.getByTestId('guide-go-back'))
-    await waitFor(() => expect(screen.getByTestId('loc').textContent).toContain('/capabilities'))
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toContain('/capabilities?tab=mcp-servers'))
     expect(await screen.findByTestId(`target-${GUIDE_ANCHORS.mcpServersTab}`)).toBeTruthy()
     vi.spyOn(Date, 'now').mockImplementation(() => T0 + GUIDE_EARLIER_STEP_WAIT_MS + 500)
     await waitFor(() => expect(outcomes()).toEqual(['observed', 'target_missing', 'target_found']))
@@ -1141,7 +1162,7 @@ describe('leaving a step and coming back', () => {
   it('an observed report that fails is offered again, so the guide does not stay a step behind', async () => {
     freezeClock()
     let failNext = true
-    const now = await startTracked(<><Target anchor={GUIDE_ANCHORS.mcpServersTab} /></>, { actions: [MCP_OPEN] }, '/capabilities')
+    const now = await startTracked(<><Target anchor={GUIDE_ANCHORS.mcpServersTab} /></>, { actions: [MCP_OPEN] }, '/capabilities?tab=mcp-servers')
     server.use(
       http.post('/api/guide/progress', async ({ request }) => {
         const body = (await request.json()) as Record<string, unknown>
@@ -1254,6 +1275,27 @@ describe('leaving a step and coming back', () => {
     expect((await screen.findAllByText(L('finished_cancelled'))).length).toBeGreaterThan(0)
     expect(screen.queryByTestId('guide-arrow')).toBeNull()
   })
+
+  it('a 409 whose re-read keeps the same revision still retries at the deadline, then gives the buttons back', async () => {
+    const now = await startTracked(<Target anchor={GUIDE_ANCHORS.crewmateCreate} />)
+    await screen.findByTestId('guide-arrow')
+    pending = [now()]
+    server.use(
+      http.post('/api/guide/cancel', async ({ request }) => {
+        calls.push({ path: '/api/guide/cancel', body: (await request.json()) as Record<string, unknown>, headers: request.headers })
+        return HttpResponse.json({ error: 'stale', code: 'stale_revision' }, { status: 409 })
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: L('cancel_guide') }))
+    await waitFor(() => expect(writes('/api/guide/cancel')).toHaveLength(1))
+    // The re-read answers the same revision, so nothing re-renders: only the deadline moves it.
+    for (const n of [2, 3]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(GUIDE_CLOSE_DEADLINE_MS + 10) })
+      await waitFor(() => expect(writes('/api/guide/cancel')).toHaveLength(n))
+    }
+    await waitFor(() => expect(screen.getByRole('button', { name: L('cancel_guide') })).not.toBeDisabled())
+    expect(writes('/api/guide/cancel')).toHaveLength(GUIDE_CLOSE_ATTEMPTS)
+  }, 10_000)
 
   it('Cancel waits for a report already in flight, then cancels at the revision it left', async () => {
     let api: ReturnType<typeof useGuide> = null
@@ -1450,6 +1492,18 @@ describe('owner tab and revision', () => {
     fireEvent.click(screen.getByTestId('guide-take-over'))
     await waitFor(() => expect(writes('/api/guide/claim')).toHaveLength(1))
     expect(writes('/api/guide/claim')[0].body).toEqual({ guide_id: 'g1', tab_id: TAB_ID, revision: 5, take_over: true })
+  })
+
+  it('a refused takeover says so from the catalog, never with the gateway\'s own error text', async () => {
+    pending = [guide({ status: 'active', owner_tab: 'other-tab', revision: 5 })]
+    server.use(http.post('/api/guide/claim', () => HttpResponse.json(
+      { error: 'the guide changed; reload it', code: 'stale_revision' }, { status: 409 },
+    )))
+    renderGuide('/chat/slot-A', <Target anchor={GUIDE_ANCHORS.crewmateCreate} />)
+    fireEvent.click(await screen.findByTestId('guide-take-over'))
+    const line = await screen.findByTestId('guide-error')
+    expect(line.textContent).toContain(L('error_moved'))
+    expect(line.textContent).not.toContain('the guide changed')
   })
 
   it('the old tab stops once another tab takes the guide over', async () => {

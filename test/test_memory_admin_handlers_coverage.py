@@ -21,6 +21,7 @@ from urllib.parse import urlencode
 import pytest
 from aiohttp import streams, web
 from aiohttp.test_utils import make_mocked_request
+from redaction_structured_cases import github_classic
 
 from kiro_crew import memory_backup, memory_stores
 from kiro_crew.config import loader as loader_mod
@@ -32,6 +33,8 @@ from kiro_crew.vector_memory import VectorMemoryStore
 
 pytestmark = pytest.mark.xdist_group("memory_admin_handlers_coverage")
 
+# A GitHub token with a valid checksum: redacted wherever it appears in an error.
+_LEAKED = github_classic(seed=31)
 _FINANCE = "finance"
 _SESSION_KEY = "dashboard:chat-1"
 _OWNER_SUBJECT = "local-app"
@@ -187,7 +190,7 @@ class TestProbeStoreBlocking:
         tier = env.tier(_FINANCE)
         tier.set_semantic("pref.editor", "vim", 1.0, "user_explicit")
 
-        def _boom(_db_path: Path) -> list[Path]:
+        def _boom(_db_path: Path, **_kwargs: Any) -> list[Path]:
             raise OSError("backups dir unreadable")
 
         monkeypatch.setattr(memory_backup, "list_backups", _boom)
@@ -198,13 +201,29 @@ class TestProbeStoreBlocking:
         assert row["exists"] is True
         assert row["semantic_count"] == 1
 
+    def test_a_stray_file_in_the_backups_directory_is_not_the_newest_backup(self, env) -> None:
+        """A name with no stamp is neither counted nor reported as the newest backup."""
+        env.declare(_FINANCE)
+        path = owned_store_path(_FINANCE)
+        assert path is not None
+        env.tier(_FINANCE).set_semantic("pref.editor", "vim", 1.0, "user_explicit")
+        backup = memory_backup.backup_store(path)
+        assert backup is not None
+        (backup.parent / f"{path.stem}.pre-upgrade.db").write_bytes(b"")
+
+        row = memory_admin._probe_store_blocking(_FINANCE)
+
+        assert row["backup_count"] == 1
+        assert row["newest_backup"] == memory_admin._taken_at(backup)
+        assert row["newest_backup"] is not None
+
     def test_unavailable_store_records_the_redacted_reason_and_stops(
         self, env, monkeypatch
     ) -> None:
         env.declare(_FINANCE)
 
         def _refuse(_name: str) -> None:
-            raise MemoryStartupUnavailable("boom AKIAIOSFODNN7EXAMPLE")
+            raise MemoryStartupUnavailable(f"boom {_LEAKED}")
 
         # ``require_memory_ready`` is imported inside ``_probe_store_blocking`` from
         # ``kiro_crew.memory_startup``, so patching a name on ``memory_admin`` itself
@@ -214,7 +233,7 @@ class TestProbeStoreBlocking:
         monkeypatch.setattr(memory_startup, "require_memory_ready", _refuse)
         row = memory_admin._probe_store_blocking(_FINANCE)
         assert "unavailable_reason" in row
-        assert "AKIAIOSFODNN7EXAMPLE" not in row["unavailable_reason"]
+        assert _LEAKED not in row["unavailable_reason"]
         assert row["exists"] is False
 
     def test_nonexistent_file_stops_before_opening_sqlite(self, env) -> None:
@@ -255,28 +274,21 @@ class TestListStoresBlocking:
 
 class TestApiMemoryRetired:
     @pytest.mark.asyncio
-    async def test_malformed_limit_is_a_400_before_the_store_is_touched(self, env) -> None:
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            pytest.param("limit", "not-a-number", id="limit_before_the_store_is_touched"),
+            pytest.param("offset", "nope", id="offset_is_also_a_400"),
+        ],
+    )
+    async def test_malformed_paging_is_a_400(self, env, field, value) -> None:
         env.declare(_FINANCE)
         resp = await memory_admin.api_memory_retired(
             _request(
                 "GET",
                 "/api/memory/retired",
                 env.state(),
-                query={"store": _FINANCE, "limit": "not-a-number"},
-            )
-        )
-        assert resp.status == 400
-        assert _body(resp)["code"] == "invalid_pagination"
-
-    @pytest.mark.asyncio
-    async def test_malformed_offset_is_also_a_400(self, env) -> None:
-        env.declare(_FINANCE)
-        resp = await memory_admin.api_memory_retired(
-            _request(
-                "GET",
-                "/api/memory/retired",
-                env.state(),
-                query={"store": _FINANCE, "offset": "nope"},
+                query={"store": _FINANCE, field: value},
             )
         )
         assert resp.status == 400
@@ -368,7 +380,7 @@ class TestApiMemoryBackups:
         env.tier(_FINANCE).close()
 
         def _boom(_db_path: Path) -> dict:
-            raise ValueError("boom AKIAIOSFODNN7EXAMPLE")
+            raise ValueError(f"boom {_LEAKED}")
 
         monkeypatch.setattr(memory_backup, "pending_restore_status", _boom)
         resp = await memory_admin.api_memory_backups(
@@ -376,7 +388,7 @@ class TestApiMemoryBackups:
         )
         assert resp.status == 503
         assert _body(resp)["code"] == "restore_status_unavailable"
-        assert "AKIAIOSFODNN7EXAMPLE" not in resp.text
+        assert _LEAKED not in resp.text
 
     @pytest.mark.asyncio
     async def test_undeclared_store_is_a_404_before_any_listing(self, env) -> None:
@@ -421,7 +433,7 @@ class TestApiMemoryRestoreCancel:
         env.tier(_FINANCE).close()
 
         def _boom(_db_path: Path) -> bool:
-            raise ValueError("refused AKIAIOSFODNN7EXAMPLE")
+            raise ValueError(f"refused {_LEAKED}")
 
         monkeypatch.setattr(memory_backup, "cancel_pending_restore", _boom)
         resp = await memory_admin.api_memory_restore_cancel(
@@ -429,7 +441,7 @@ class TestApiMemoryRestoreCancel:
         )
         assert resp.status == 409
         assert _body(resp)["code"] == "restore_refused"
-        assert "AKIAIOSFODNN7EXAMPLE" not in resp.text
+        assert _LEAKED not in resp.text
 
     @pytest.mark.asyncio
     async def test_unchanged_cancel_still_reports_ok_with_no_pending(self, env) -> None:
@@ -563,7 +575,7 @@ class TestApiMemoryRestore:
         assert backup is not None
 
         def _boom(_db_path: Path, _backup: Path, _store: str) -> None:
-            raise MemoryStartupUnavailable("boom AKIAIOSFODNN7EXAMPLE")
+            raise MemoryStartupUnavailable(f"boom {_LEAKED}")
 
         monkeypatch.setattr(memory_admin, "_restore_blocking", _boom)
         resp = await memory_admin.api_memory_restore(
@@ -576,7 +588,29 @@ class TestApiMemoryRestore:
         )
         assert resp.status == 503
         assert _body(resp)["code"] == "store_unavailable"
-        assert "AKIAIOSFODNN7EXAMPLE" not in resp.text
+        assert _LEAKED not in resp.text
+
+    @pytest.mark.asyncio
+    async def test_a_backup_that_is_not_a_database_answers_409(self, env) -> None:
+        env.declare(_FINANCE)
+        path = owned_store_path(_FINANCE)
+        assert path is not None
+        env.tier(_FINANCE).close()
+        backup = memory_backup.backup_store(path)
+        assert backup is not None
+        backup.write_bytes(b"not a database")
+
+        resp = await memory_admin.api_memory_restore(
+            _request(
+                "POST",
+                "/api/memory/restore",
+                env.state(),
+                body={"store": _FINANCE, "name": backup.name},
+            )
+        )
+
+        assert resp.status == 409, resp.text
+        assert _body(resp)["code"] == "restore_refused"
 
     @pytest.mark.asyncio
     async def test_integrity_refusal_answers_409_with_redaction(self, env, monkeypatch) -> None:
@@ -588,7 +622,7 @@ class TestApiMemoryRestore:
         assert backup is not None
 
         def _boom(_db_path: Path, _backup: Path, _store: str) -> None:
-            raise ValueError("corrupt AKIAIOSFODNN7EXAMPLE")
+            raise ValueError(f"corrupt {_LEAKED}")
 
         monkeypatch.setattr(memory_admin, "_restore_blocking", _boom)
         resp = await memory_admin.api_memory_restore(
@@ -601,7 +635,7 @@ class TestApiMemoryRestore:
         )
         assert resp.status == 409
         assert _body(resp)["code"] == "restore_refused"
-        assert "AKIAIOSFODNN7EXAMPLE" not in resp.text
+        assert _LEAKED not in resp.text
 
     @pytest.mark.asyncio
     async def test_unexpected_exception_during_restore_answers_500_and_audits(

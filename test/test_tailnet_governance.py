@@ -29,6 +29,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import governance_capability_checks
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -70,17 +71,8 @@ def _install_policy(monkeypatch, doc: dict | None) -> None:
 # ── The catalog row ───────────────────────────────────────────────────────
 
 
-class TestScopeCatalog:
+class TestScopeCatalog(governance_capability_checks.RowIsRegisteredAsADefaultOnCapability):
     """Adding the scope must be a DATA change: one row, nothing else."""
-
-    def test_row_is_registered_as_a_default_on_capability(self) -> None:
-        from kiro_crew.platform.governance import CAPABILITY, SCOPE_CATALOG
-
-        spec = SCOPE_CATALOG[_SCOPE]
-        assert spec.kind == CAPABILITY
-        # Default True or a policy that governs some OTHER capabilities.* row
-        # would silently forbid a feature it never mentioned.
-        assert spec.capability_default is True
 
     def test_a_policy_can_actually_express_the_pin(self) -> None:
         """The loader parses the row without a matcher/scale registry entry."""
@@ -242,6 +234,28 @@ class TestResolveChokepoint:
             lambda **_k: (_ for _ in ()).throw(AssertionError("must not be consulted")),
         )
         assert await tailnet.resolve_tailnet_host(False) == ""
+
+
+class TestPreventSleepRead:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("doc", "reads"), [(_PIN_DOC, 0), (None, 1)])
+    async def test_only_an_unpinned_host_runs_the_keep_awake_serve_read(
+        self, isolated_home, monkeypatch, doc, reads
+    ) -> None:
+        """The poll's ``tailscale serve status`` read is a CLI run the pin closes."""
+        from kiro_crew.dashboard import server as srv
+
+        calls: list[int] = []
+
+        def _serve_state(port: int, **_k: object) -> SimpleNamespace:
+            calls.append(port)
+            return SimpleNamespace(published=True)
+
+        monkeypatch.setattr(srv, "_tailnet_awake_cache", (0.0, False))
+        monkeypatch.setattr(srv.tailnet_serve, "serve_state", _serve_state)
+        _install_policy(monkeypatch, doc)
+        assert await srv._tailnet_publish_keeps_awake(5476) is bool(reads)
+        assert len(calls) == reads
 
 
 # ── The endpoint's state machine ──────────────────────────────────────────
@@ -508,9 +522,12 @@ class TestBothStartupSitesStash:
 
     @staticmethod
     def _func(name: str) -> ast.AsyncFunctionDef:
+        import inspect
+
         from kiro_crew.dashboard import server as server_mod
 
-        tree = ast.parse(Path(server_mod.__file__).read_text(encoding="utf-8"))
+        source_file = inspect.getsourcefile(getattr(server_mod, name)) or ""
+        tree = ast.parse(Path(source_file).read_text(encoding="utf-8"))
         for node in tree.body:
             if isinstance(node, ast.AsyncFunctionDef) and node.name == name:
                 return node
@@ -586,10 +603,12 @@ class TestRevokingAPublishedOriginWhenTheCeilingTightens:
         monkeypatch.setattr(
             tailnet_serve,
             "serve_state",
-            lambda port: tailnet_serve.ServeState(published=published, configured=True, detail=""),
+            lambda port, **_k: tailnet_serve.ServeState(
+                published=published, configured=True, detail=""
+            ),
         )
 
-        def fake_unpublish(port, *, audit_tool=""):
+        def fake_unpublish(port, *, https_port=443, audit_tool=""):
             calls.append(port)
             return tailnet_serve.ServeResult(unpublish_ok, "ok" if unpublish_ok else "cli", "")
 
@@ -630,12 +649,14 @@ class TestRevokingAPublishedOriginWhenTheCeilingTightens:
         monkeypatch.setattr(
             tailnet_serve,
             "serve_state",
-            lambda port: tailnet_serve.ServeState(published=True, configured=True, detail=""),
+            lambda port, **_k: tailnet_serve.ServeState(published=True, configured=True, detail=""),
         )
         monkeypatch.setattr(
             tailnet_serve,
             "unpublish",
-            lambda port, *, audit_tool="": tailnet_serve.ServeResult(True, "ok", ""),
+            lambda port, *, https_port=443, audit_tool="": tailnet_serve.ServeResult(
+                True, "ok", ""
+            ),
         )
         tailnet_serve.revoke_if_governance_now_pins_off(8765)
 
@@ -657,7 +678,9 @@ class TestRevokingAPublishedOriginWhenTheCeilingTightens:
         monkeypatch.setattr(
             tailnet_serve,
             "serve_state",
-            lambda port: tailnet_serve.ServeState(published=False, configured=True, detail=""),
+            lambda port, **_k: tailnet_serve.ServeState(
+                published=False, configured=True, detail=""
+            ),
         )
         tailnet_serve.revoke_if_governance_now_pins_off(8765)
 
@@ -686,3 +709,40 @@ class TestRevokingAPublishedOriginWhenTheCeilingTightens:
                 8765
             ]
         assert any("still served" in r.getMessage() for r in caplog.records)
+
+    @staticmethod
+    def _two_ports(monkeypatch, *, configured: int, ours: set[int], startup: int):
+        """Configured *configured*, startup *startup*; serve reports *ours* as this dashboard."""
+        from kiro_crew.dashboard import tailnet_serve
+
+        reads: list[int] = []
+        withdrawn: list[int] = []
+
+        def fake_state(port, *, https_port=443):
+            reads.append(https_port)
+            return tailnet_serve.ServeState(
+                published=https_port in ours, configured=True, detail=""
+            )
+
+        def fake_unpublish(port, *, https_port=443, audit_tool=""):
+            withdrawn.append(https_port)
+            return tailnet_serve.ServeResult(True, "ok", "")
+
+        monkeypatch.setattr(tailnet_serve, "is_governance_pinned_off", lambda **kw: True)
+        monkeypatch.setattr(
+            tailnet_serve, "configured_https_port", lambda: configured, raising=False
+        )
+        monkeypatch.setattr(tailnet_serve, "serve_state", fake_state)
+        monkeypatch.setattr(tailnet_serve, "unpublish", fake_unpublish)
+        tailnet_serve.revoke_if_governance_now_pins_off(8765, startup_https_port=startup)
+        return reads, withdrawn
+
+    def test_the_configured_port_is_withdrawn_and_a_foreign_startup_port_is_not(self, monkeypatch):
+        """Port changed to 5479 after a start on 443, whose handler is someone else's."""
+        reads, withdrawn = self._two_ports(monkeypatch, configured=5479, ours={5479}, startup=443)
+        assert sorted(reads) == [443, 5479]
+        assert withdrawn == [5479]
+
+    def test_equal_ports_are_read_once(self, monkeypatch):
+        reads, withdrawn = self._two_ports(monkeypatch, configured=5479, ours={5479}, startup=5479)
+        assert (reads, withdrawn) == ([5479], [5479])

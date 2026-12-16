@@ -42,6 +42,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -53,13 +54,26 @@ from kiro_crew.subprocess_utf8 import UTF8_TEXT
 # Walks the test trees and src/kiro_crew; keep it on one worker.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_mcp_handler_facade")
 
+#: Checks ``test_facade_shared_checks.py`` runs against this module's helpers; each is
+#: the same for every facade, so it is written once there and parametrized per module.
+SHARED_FACADE_CHECKS = ("known_seams", "corpus_gate")
+
 FACADE = "kiro_crew.dashboard.handlers.mcp"
 HANDLERS_DIR = Path(mcp.__file__).resolve().parent
 _SRC = Path(kiro_crew.__file__).resolve().parent
 _THIS_FILE = Path(__file__).resolve()
 
 #: The ``mcp_*.py`` handler modules that are route modules of their own, not owners.
-_NOT_OWNERS = frozenset({"mcp_apps", "mcp_custom", "mcp_discover"})
+_NOT_OWNERS = frozenset(
+    {
+        "mcp_apps",
+        "mcp_body_fields",
+        "mcp_client_secret",
+        "mcp_custom",
+        "mcp_discover",
+        "mcp_project_file",
+    }
+)
 
 #: Every module-level name ``handlers/mcp.py`` bound before the split, except the names
 #: bound by ``import <module>`` of a standard-library module.
@@ -169,9 +183,7 @@ def _family() -> list[ModuleType]:
     return [mcp, *(sys.modules[name] for name in _index().owners)]
 
 
-# --------------------------------------------------------------------------- #
 # Patch reach
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
@@ -195,11 +207,6 @@ def _corpus_patched_names() -> frozenset[str]:
         names = facade_mirror_scan.patched_names(text, {FACADE: FACADE})
         found |= names.get(FACADE, set())
     return frozenset(found)
-
-
-def test_the_patch_scan_finds_every_known_seam() -> None:
-    """Non-vacuity: a scan that finds nothing would pass the reach test over nothing."""
-    assert sorted(_KNOWN_SEAMS - _corpus_patched_names()) == []
 
 
 def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() -> None:
@@ -226,9 +233,7 @@ def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() 
     assert _index().divergent() == ()
 
 
-# --------------------------------------------------------------------------- #
 # Owners and names
-# --------------------------------------------------------------------------- #
 
 
 def test_the_owners_are_the_split_siblings_in_layer_order() -> None:
@@ -373,9 +378,7 @@ def test_the_type_checker_census_finds_a_dropped_name() -> None:
     assert "api_mcp_servers" not in _typing_names(pruned)
 
 
-# --------------------------------------------------------------------------- #
 # Logger, exception classes, ``python -m``
-# --------------------------------------------------------------------------- #
 
 
 def test_the_family_logs_under_the_facade_name() -> None:
@@ -414,20 +417,7 @@ def test_the_facade_runs_as_a_module(tmp_path: Path) -> None:
     assert out.returncode == 0, out.stdout + out.stderr
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
-
-
-def _imported_modules(node: ast.Import | ast.ImportFrom, module: str) -> list[str]:
-    """Dotted names an import statement in *module* reaches, relative spellings resolved."""
-    if isinstance(node, ast.Import):
-        return [alias.name for alias in node.names]
-    base = node.module or ""
-    if node.level:
-        package = module.split(".")[: -node.level]
-        base = ".".join([*package, *([node.module] if node.module else [])])
-    return [base, *(f"{base}.{alias.name}" for alias in node.names)]
 
 
 def _owner_importers(
@@ -435,16 +425,7 @@ def _owner_importers(
 ) -> set[str]:
     """The files among *sources* (relative to *root*) whose code imports one of *owners*."""
     wanted = frozenset(owners)
-    found = set()
-    for path, text in sources:
-        rel = path.relative_to(root)
-        module = ".".join([root.name, *rel.with_suffix("").parts])
-        for node in ast.walk(ast.parse(text)):
-            if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
-                name in wanted for name in _imported_modules(node, module)
-            ):
-                found.add(rel.as_posix())
-    return found
+    return owner_import_scan.owner_importers(sources, root, lambda name: name in wanted)
 
 
 def test_only_the_family_imports_an_owner() -> None:
@@ -478,22 +459,10 @@ def test_the_owner_import_scan_finds_an_outside_importer(tmp_path: Path) -> None
     }
 
 
-# --------------------------------------------------------------------------- #
 # The tree walk
-# --------------------------------------------------------------------------- #
 
 
 def test_the_test_tree_walk_reaches_this_file() -> None:
     walked = {path.resolve() for path in _test_tree_files()}
     assert _THIS_FILE in walked
     assert source_corpus.repo_root() / "test" / "test_mcp_apply.py" in walked
-
-
-def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """It reads the whole test tree, so a leaf-only diff must still run it."""
-    root = source_corpus.repo_root()
-    monkeypatch.syspath_prepend(str(root / "scripts"))
-    leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert _THIS_FILE.relative_to(root).as_posix() in leaf_test_scope.corpus_gates(root)

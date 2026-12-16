@@ -25,7 +25,9 @@ Three things the classifier deliberately keeps apart:
   separate process: the dashboard gateway's lag is not evidence about it, and
   cutting on it pins the gate at its floor on an idle host whose backends
   never fail. Memory at the critical line, gate init
-  failures and slow inits are each sufficient alone.
+  failures and slow inits are each sufficient alone, the last two only when
+  they come from at least two servers. A backend that answered ``initialize``
+  with an error settles ``refused`` in the daemon and is not a gate failure.
 * **Provider throttling** (per-provider 429s) is scoped to that provider's
   dependency channel. It is reported, never counted as a host signal: one
   provider's rate limit must not halve the concurrency every other provider
@@ -33,13 +35,14 @@ Three things the classifier deliberately keeps apart:
 
 Errors that are not congestion -- permission denied, invalid params, context
 length, deny-rule refusals -- are the caller's job to exclude before they
-reach ``attributable_timeout_rate``; this module only reads the rate.
+reach ``attributable_timeout_rate`` and ``attributable_timeouts``; this module
+only reads them.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Mapping
+from typing import Any, Mapping
 
 # Signal names. Closed set: they appear in Decision.reason, the resource_status
 # summary and the audit line, never as free-form text.
@@ -54,14 +57,35 @@ SIGNAL_SLOW_KEYS = "slow_keys"
 SIGNAL_GATE_FAILURES = "gate_failures"
 SIGNAL_GATE_SLOW_INITS = "gate_slow_inits"
 
+HEALTH_ACTIVE_SESSIONS = "health_active_sessions"
+HEALTH_CRON_QUEUE = "health_cron_queue"
+HEALTH_CPU = "health_cpu"
+HEALTH_LOOP_LAG = "health_loop_lag"
+HEALTH_SAMPLE_STALE = "health_sample_stale"
+
+HEALTH_SIGNALS = frozenset(
+    {
+        HEALTH_ACTIVE_SESSIONS,
+        HEALTH_CRON_QUEUE,
+        HEALTH_CPU,
+        HEALTH_LOOP_LAG,
+        HEALTH_SAMPLE_STALE,
+    }
+)
+
+HEALTH_STALE_FLOOR_SECS = 15.0
+HEALTH_STALE_CADENCE_MULTIPLE = 3.0
+
 #: Signals the EXECUTION cap never reads: the gateway's own event loop and the
 #: host's free memory. They shape the spawn gate only; the per-start memory
 #: floor owns memory for subagent starts.
 HOST_ONLY_SIGNALS = frozenset({SIGNAL_LOOP_LAG, SIGNAL_MEMORY})
 
-#: Signals individually sufficient for a SPAWN-GATE decrease. Everything else
-#: needs corroboration (>= 2 distinct signals in one sample). Nothing is
-#: sufficient alone for the execution cap: it needs two distinct work signals
+#: Signals individually sufficient for :attr:`PressureReport.corroborated`, the
+#: evidence that retires slow start. Everything else needs corroboration (>= 2
+#: distinct signals in one sample). Neither cap's decrease reads it: the spawn
+#: gate uses :data:`GATE_SUFFICIENT_ALONE`, and nothing is sufficient alone for
+#: the execution cap, which needs two distinct work signals
 #: (:attr:`PressureReport.exec_corroborated`).
 SUFFICIENT_ALONE = HOST_ONLY_SIGNALS
 
@@ -93,6 +117,8 @@ class Thresholds:
     proc_ratio: float = 0.9
     #: Attributable start-timeout / stall rate over the window (0..1).
     timeout_rate: float = 0.2
+    #: Attributable timeouts the window needs: one is a slow server or start, not the host.
+    timeout_min_events: int = 2
     #: p95 session-start latency that counts as a slow start.
     start_p95_ms: float = 30_000.0
     #: Completion rate (done / admitted over the window) below which the host
@@ -101,7 +127,8 @@ class Thresholds:
     completion_rate: float = 0.5
     completion_min_admitted: int = 5
     #: Distinct PoolKeys with slow or failing starts in the window that count
-    #: as correlated (one key failing is that server, not the host).
+    #: as correlated (one key failing is that server, not the host). Also the
+    #: distinct servers the spawn gate's failures and slow inits must span.
     slow_keys: int = 2
     #: Spawn-gate init failures in the window that corroborate other signals
     #: (read from ``Sample.gate_failures_in_window``, a per-window delta).
@@ -110,9 +137,9 @@ class Thresholds:
     #: policy counts the failures that landed in the last this-many seconds.
     gate_failure_window_secs: float = 60.0
     #: Slow successful backend inits in the daemon's window (each took >= 80%
-    #: of its own ``initialize_timeout_secs``) that count as the gate's starts
-    #: being slow. Two, so one slow but healthy server is not enough. 0
-    #: disables.
+    #: of its own effective ``initialize_timeout_secs``, cold-start floor
+    #: included) that count as the gate's starts being slow. Two, so one slow
+    #: but healthy server is not enough. 0 disables.
     gate_slow_inits: int = 2
     #: Consecutive severe samples before dispatch pauses.
     severe_samples: int = 2
@@ -136,6 +163,25 @@ class SpawnGateStats:
     #: Slow successful inits over the daemon's recent window (see
     #: ``admission.SLOW_INIT_FRACTION``). 0 from a daemon that does not report it.
     slow_inits: int = 0
+    #: Distinct pools (PoolKeys) behind the failures and the slow inits in that
+    #: same window. -1 from a daemon that does not report them: the counts alone decide.
+    failing_pools: int = -1
+    slow_init_pools: int = -1
+    #: Distinct SERVERS behind them: one server started from several chats is
+    #: several pools but one server. Read in place of the pool counts when
+    #: reported; -1 from a daemon that does not report them.
+    failing_servers: int = -1
+    slow_init_servers: int = -1
+
+    @property
+    def failing_spread(self) -> int:
+        """Servers behind the failures, or pools from a daemon that reports no servers."""
+        return self.failing_servers if self.failing_servers >= 0 else self.failing_pools
+
+    @property
+    def slow_init_spread(self) -> int:
+        """Servers behind the slow inits, or pools from a daemon that reports no servers."""
+        return self.slow_init_servers if self.slow_init_servers >= 0 else self.slow_init_pools
 
     @classmethod
     def from_snapshot(cls, snap: Mapping[str, object] | None) -> "SpawnGateStats":
@@ -153,6 +199,10 @@ class SpawnGateStats:
             failures=_as_int(out.get("failure")),
             neutral=_as_int(out.get("neutral")),
             slow_inits=_as_int(snap.get("slow_inits")),
+            failing_pools=_as_int(snap.get("failing_pools"), -1),
+            slow_init_pools=_as_int(snap.get("slow_init_pools"), -1),
+            failing_servers=_as_int(snap.get("failing_servers"), -1),
+            slow_init_servers=_as_int(snap.get("slow_init_servers"), -1),
         )
 
 
@@ -172,6 +222,9 @@ class Sample:
     start_latency_p95_ms: float = 0.0
     #: Attributable start timeouts / stalls over the window, as a rate 0..1.
     attributable_timeout_rate: float = 0.0
+    #: Distinct attributable timeouts / stalls in the window, as a count: a run that
+    #: failed at its own timed-out start counts once, with that start.
+    attributable_timeouts: int = 0
     #: done / admitted over the window (1.0 when nothing was admitted).
     completion_rate: float = 1.0
     admitted_in_window: int = 0
@@ -203,8 +256,8 @@ class Sample:
     #: same effective cap on its own, so "a slot is in use at the cap" is a
     #: per-point question: the progress probe reads this, not ``running``, so a
     #: long in-flight run buys an exploratory slot only once one point's own
-    #: running fills the cap. Defaults to ``running`` for samples built before
-    #: the lane was folded in.
+    #: running fills the cap. A negative value (not measured per point) falls
+    #: back to ``running``.
     saturating: int = -1
     #: The largest demand (running + queued) at a SINGLE admission point, not
     #: the sum across points. The earn gate reads this for its pressure test,
@@ -212,9 +265,19 @@ class Sample:
     #: carries cap-deep demand -- two manager plus two lane runs at cap 4 is
     #: neither point saturated. A deep queue at one point is still demand, so a
     #: slow-start increase earned by a completion with running below the cap
-    #: holds. Defaults to ``demand`` for samples built before the lane folded
-    #: in.
+    #: holds. A negative value (not measured per point) falls back to
+    #: ``demand``.
     saturating_demand: int = -1
+    active_sessions: int = -1
+    cron_queue_depth: int = -1
+    cpu_pressure: float = -1.0
+    observed_at: float = -1.0
+
+    @property
+    def age_secs(self) -> float:
+        if self.observed_at < 0:
+            return 0.0
+        return max(0.0, self.t - self.observed_at)
 
     @property
     def at_cap_running(self) -> int:
@@ -238,15 +301,15 @@ class PressureReport:
     """What one sample says about the host."""
 
     signals: frozenset[str]
-    #: Enough evidence to decrease the SPAWN GATE: a signal from
-    #: SUFFICIENT_ALONE, or >= 2 distinct signals in the same sample.
+    #: A signal from SUFFICIENT_ALONE, or >= 2 distinct signals in the same
+    #: sample. It retires slow start; neither cap's decrease reads it.
     corroborated: bool
-    #: Memory below critical or loop lag beyond the severe line. Pauses the
-    #: spawn gate only.
+    #: Memory below critical or loop lag beyond the severe line. The spawn gate
+    #: pauses on :attr:`gate_severe`, which loop lag never sets.
     severe: bool
     #: Nothing fired AND the hysteresis "increase" side holds (lag well below
     #: the decrease line, memory above the pressure line). The spawn gate's
-    #: increase test.
+    #: increase test is :attr:`gate_clear_for_increase`, which ignores loop lag.
     clear_for_increase: bool
     #: Provider scopes throttled in this sample. Reported, not a host signal.
     throttled_providers: frozenset[str]
@@ -285,6 +348,17 @@ class PressureReport:
         return SIGNAL_MEMORY in self.signals
 
 
+def _spans_pools(pools: int, th: Thresholds) -> bool:
+    """Whether the gate's failures or slow inits came from enough distinct servers.
+
+    One server failing or slow again and again, from however many chats, is
+    that server, not the host, so it must not cut the gate every other server
+    starts through. ``pools`` is the server count, or the pool count from a
+    daemon that reports no servers; ``-1`` is a daemon that reports neither.
+    """
+    return pools < 0 or pools >= th.slow_keys
+
+
 def classify(sample: Sample, th: Thresholds) -> PressureReport:
     """Pure: one sample + thresholds -> :class:`PressureReport`."""
     signals: set[str] = set()
@@ -309,7 +383,10 @@ def classify(sample: Sample, th: Thresholds) -> PressureReport:
 
     if sample.start_latency_p95_ms >= th.start_p95_ms > 0:
         signals.add(SIGNAL_START_LATENCY)
-    if sample.attributable_timeout_rate >= th.timeout_rate > 0:
+    if (
+        sample.attributable_timeouts >= th.timeout_min_events
+        and sample.attributable_timeout_rate >= th.timeout_rate > 0
+    ):
         signals.add(SIGNAL_TIMEOUTS)
     if (
         sample.admitted_in_window >= th.completion_min_admitted
@@ -318,9 +395,12 @@ def classify(sample: Sample, th: Thresholds) -> PressureReport:
         signals.add(SIGNAL_COMPLETION)
     if sample.slow_or_failing_keys >= th.slow_keys > 0:
         signals.add(SIGNAL_SLOW_KEYS)
-    if sample.gate_failures_in_window >= th.gate_failures > 0:
+    gate = sample.spawn_gate
+    if sample.gate_failures_in_window >= th.gate_failures > 0 and _spans_pools(
+        gate.failing_spread, th
+    ):
         signals.add(SIGNAL_GATE_FAILURES)
-    if sample.spawn_gate.slow_inits >= th.gate_slow_inits > 0:
+    if gate.slow_inits >= th.gate_slow_inits > 0 and _spans_pools(gate.slow_init_spread, th):
         signals.add(SIGNAL_GATE_SLOW_INITS)
 
     corroborated = bool(signals & SUFFICIENT_ALONE) or len(signals) >= 2
@@ -351,3 +431,70 @@ def _as_int(value: object, default: int = 0) -> int:
         return int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError):
         return default
+
+
+@dataclass(frozen=True)
+class HealthThresholds:
+
+    active_sessions: int = 16
+    cron_queue_depth: int = 8
+    cpu_pressure: float = 0.9
+    loop_lag_ms: float = 250.0
+    sample_max_age_secs: float = HEALTH_STALE_FLOOR_SECS
+
+    @classmethod
+    def for_cadence(cls, sample_secs: float, **over: Any) -> "HealthThresholds":
+        cutoff = max(HEALTH_STALE_FLOOR_SECS, HEALTH_STALE_CADENCE_MULTIPLE * float(sample_secs))
+        return cls(sample_max_age_secs=cutoff, **over)
+
+
+@dataclass(frozen=True)
+class HealthTelemetry:
+
+    signals: frozenset[str]
+    stale: bool
+    age_secs: float
+    cron_collision_suspected: bool
+    renderer_suspected: bool
+
+
+def health_telemetry(
+    sample: Sample, th: HealthThresholds, *, now: float | None = None
+) -> HealthTelemetry:
+    signals: set[str] = set()
+
+    if (
+        sample.active_sessions >= 0
+        and th.active_sessions > 0
+        and sample.active_sessions >= th.active_sessions
+    ):
+        signals.add(HEALTH_ACTIVE_SESSIONS)
+    if (
+        sample.cron_queue_depth >= 0
+        and th.cron_queue_depth > 0
+        and sample.cron_queue_depth >= th.cron_queue_depth
+    ):
+        signals.add(HEALTH_CRON_QUEUE)
+    if sample.cpu_pressure >= 0 and th.cpu_pressure > 0 and sample.cpu_pressure >= th.cpu_pressure:
+        signals.add(HEALTH_CPU)
+    if th.loop_lag_ms > 0 and sample.loop_lag_ms >= th.loop_lag_ms:
+        signals.add(HEALTH_LOOP_LAG)
+
+    age = sample.age_secs
+    if now is not None and sample.observed_at >= 0:
+        age = max(0.0, now - sample.observed_at)
+    stale = th.sample_max_age_secs > 0 and age > th.sample_max_age_secs
+    if stale:
+        signals.add(HEALTH_SAMPLE_STALE)
+
+    contention = HEALTH_CPU in signals or HEALTH_LOOP_LAG in signals
+    cron_collision = (not stale) and HEALTH_CRON_QUEUE in signals and contention
+    renderer = (not stale) and HEALTH_ACTIVE_SESSIONS in signals and HEALTH_LOOP_LAG in signals
+
+    return HealthTelemetry(
+        signals=frozenset(signals),
+        stale=stale,
+        age_secs=age,
+        cron_collision_suspected=cron_collision,
+        renderer_suspected=renderer,
+    )

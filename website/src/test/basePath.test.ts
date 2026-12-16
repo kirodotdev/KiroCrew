@@ -4,10 +4,14 @@ import path from 'node:path'
 import { resolveBuildBase, vendorImportMap, withoutServiceWorker, SW_REGISTER_CALL } from '../../scripts/lib/basePath.mjs'
 import {
   BASE_PATH,
+  frameDocumentBase,
+  withoutPaneBase,
   appPathname,
   installBasePathDomShims,
   installBasePathShims,
   rebaseUrl,
+  isRelayedPane,
+  resolveRuntimeBasePath,
   routerBasename,
   toBasePath,
   withBase,
@@ -89,6 +93,49 @@ describe('stock build', () => {
   })
 })
 
+describe('resolveRuntimeBasePath (pane relay runtime base, RFC Phase 2b)', () => {
+  it('returns the capability prefix when the pane is served through the relay', () => {
+    // The SAME bundle is served at /instance-pane/<cap>/ on the hub origin; its
+    // root-relative calls must resolve under that prefix, not escape to the hub.
+    expect(resolveRuntimeBasePath('/instance-pane/CAP123/', '')).toBe('/instance-pane/CAP123')
+    expect(resolveRuntimeBasePath('/instance-pane/CAP123/chat/x', '')).toBe('/instance-pane/CAP123')
+    expect(resolveRuntimeBasePath('/instance-pane/CAP123', '')).toBe('/instance-pane/CAP123')
+  })
+
+  it('falls back to the build base off the relay prefix (loopback byte-identical)', () => {
+    expect(resolveRuntimeBasePath('/', '')).toBe('')
+    expect(resolveRuntimeBasePath('/chat/abc', '')).toBe('')
+    // A sub-path build keeps its build base when not relayed.
+    expect(resolveRuntimeBasePath('/proxy/kc/chat', '/proxy/kc')).toBe('/proxy/kc')
+  })
+
+  it('keeps the hub proxy mount in a relayed pane base', () => {
+    // Behind a prefix-stripping proxy the pane document sits at
+    // <mount>/instance-pane/<cap>/; its calls must stay under the mount too.
+    expect(resolveRuntimeBasePath('/proxy/kirocrew/instance-pane/CAP/chat/x', '')).toBe('/proxy/kirocrew/instance-pane/CAP')
+    expect(isRelayedPane('/proxy/kirocrew/instance-pane/CAP')).toBe(true)
+    expect(isRelayedPane('/proxy/kirocrew')).toBe(false)
+    // A mount segment outside the unreserved set is no mount.
+    expect(resolveRuntimeBasePath('/a b/instance-pane/CAP/', '')).toBe('')
+  })
+
+  it('ignores a relay prefix with no capability segment', () => {
+    expect(resolveRuntimeBasePath('/instance-pane/', '')).toBe('')
+    expect(resolveRuntimeBasePath('/instance-pane', '')).toBe('')
+  })
+
+  it('a pane-relay runtime base makes every transport rebase under the prefix', () => {
+    const base = resolveRuntimeBasePath('/instance-pane/CAP/', '')
+    // The API, asset and WebSocket URLs the SPA builds root-relative now resolve
+    // under the capability prefix instead of the hub root.
+    expect(withBase('/api/sessions', base)).toBe('/instance-pane/CAP/api/sessions')
+    expect(withBase('/assets/app.js', base)).toBe('/instance-pane/CAP/assets/app.js')
+    expect(rebaseUrl('wss://host/api/ws', 'host', base)).toBe('wss://host/instance-pane/CAP/api/ws')
+    // A third-party origin is never rewritten.
+    expect(rebaseUrl('https://other/api', 'host', base)).toBe('https://other/api')
+  })
+})
+
 describe('base path helpers', () => {
   it('reads Vite BASE_URL', () => {
     expect(toBasePath('/')).toBe('')
@@ -136,8 +183,13 @@ describe('installBasePathShims', () => {
     class FakeSource {
       constructor(readonly url: string, readonly init?: EventSourceInit) {}
     }
+    class FakeXhr {
+      opened: unknown[] = []
+      open(...args: unknown[]) { this.opened = args }
+    }
     return {
       fetch,
+      XMLHttpRequest: FakeXhr as unknown as typeof XMLHttpRequest,
       WebSocket: FakeSocket as unknown as typeof WebSocket,
       EventSource: FakeSource as unknown as typeof EventSource,
       Request,
@@ -145,7 +197,7 @@ describe('installBasePathShims', () => {
     }
   }
 
-  it('prefixes fetch, WebSocket and EventSource URLs', async () => {
+  it('prefixes fetch, XMLHttpRequest, WebSocket and EventSource URLs', async () => {
     const win = fakeWindow()
     const nativeFetch = win.fetch
     const NativeSocket = win.WebSocket
@@ -171,6 +223,11 @@ describe('installBasePathShims', () => {
 
     const es = new win.EventSource('/api/file-watch?path=x') as unknown as { url: string }
     expect(es.url).toBe('/proxy/kc/api/file-watch?path=x')
+
+    // The composer upload goes over XHR, for its progress events.
+    const xhr = new win.XMLHttpRequest() as unknown as { opened: unknown[] }
+    ;(xhr as unknown as XMLHttpRequest).open('POST', '/api/upload/file')
+    expect(xhr.opened).toEqual(['POST', '/proxy/kc/api/upload/file'])
   })
 })
 
@@ -264,5 +321,29 @@ describe('call sites the shims cannot reach', () => {
     }
     walk(root)
     expect(offenders).toEqual([])
+  })
+})
+
+describe('frame documents never carry the relayed pane base', () => {
+  const PANE = '/instance-pane/LIVE-cap_123'
+
+  it("names the hub's mount in a relayed pane, the runtime base elsewhere", () => {
+    expect(frameDocumentBase(PANE)).toBe('')
+    // A hub published under a proxy sub-path: frame URLs keep that mount.
+    expect(frameDocumentBase(`/proxy/kirocrew${PANE}`)).toBe('/proxy/kirocrew')
+    expect(frameDocumentBase('/sub')).toBe('/sub')
+    expect(frameDocumentBase('')).toBe('')
+  })
+
+  it('scrubs the pane base from a document leaving a relayed pane', () => {
+    const html = `<script src="${PANE}/vendor/tailwind.js"></script><a href="${PANE}/chat">x</a>`
+    const out = withoutPaneBase(html, PANE)
+    expect(out).not.toContain('LIVE-cap_123')
+    expect(out).toBe('<script src="/vendor/tailwind.js"></script><a href="/chat">x</a>')
+    expect(withoutPaneBase(html, '')).toBe(html)
+    const mounted = html.split(PANE).join(`/proxy/kirocrew${PANE}`)
+    expect(withoutPaneBase(mounted, `/proxy/kirocrew${PANE}`)).toBe(
+      '<script src="/proxy/kirocrew/vendor/tailwind.js"></script><a href="/proxy/kirocrew/chat">x</a>',
+    )
   })
 })

@@ -19,12 +19,13 @@
  * `safeSetItem` / `safeSetSessionItem` so a quota hit
  * reclaims disposable cache and retries instead of silently losing the write.
  *
- * Cross-tab: `persistNow` overwrites the whole key, so two open tabs are
- * last-write-wins on the shared draft. No merge: merging breaks LRU order and
- * resurrects intentionally-deleted drafts. Accepted because the dashboard is
- * effectively single-tab.
+ * Cross-tab: `persistNow` overwrites the whole drafts key, so two open tabs
+ * are last-write-wins on the shared draft. Timestamps merge newest-wins before
+ * TTL pruning and writing; `peek` uses the same merge without changing state.
  */
 import { safeSetItem, safeSetSessionItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { registerDraftKey } from '../lib/paneDraftMirror'
 
 export interface SlotDraftStoreOpts<T> {
   /** Storage key holding the `Record<slot, T>` blob. */
@@ -42,7 +43,9 @@ export interface SlotDraftStoreOpts<T> {
    *  a cleaned deep copy to store, or `null` to drop the slot (corrupt, or
    *  semantically empty like `''` / `[]`). Run on both load and set, so a value
    *  it accepts is always isolated from the caller's reference. */
-  sanitize: (v: unknown) => T | null
+  sanitize: (v: unknown, slot: string) => T | null
+  /** Per-slot wire shape, written by the same write as the value; `sanitize` must accept it back. */
+  encode?: (slot: string, value: T) => unknown
   /** Eviction ordering on `save`. Default (false) caps the caller's object in
    *  place BEFORE the write, so the in-memory copy always matches storage. True
    *  caps a COPY and only syncs evictions back to the caller AFTER a successful
@@ -56,7 +59,14 @@ export interface SlotDraftStoreOpts<T> {
 
 export interface SlotDraftStore<T> {
   load(): Record<string, T>
-  save(drafts: Record<string, T>): void
+  /** Read sanitized, TTL-fresh entries without changing memory or storage. */
+  peek(): Record<string, T>
+  save(drafts: Record<string, T>): boolean
+  /** When `slot` was last set, here or in another tab, without changing memory or storage. */
+  stamp(slot: string): number | undefined
+  /** True when this store's most recent `save` did not reach storage, so what
+   *  storage holds can be older than the caller's in-memory drafts. */
+  lastSaveFailed(): boolean
   set(drafts: Record<string, T>, slot: string, value: T): void
   /** @internal test-only: reset module state between tests. `undefined` in the
    *  prod bundle (gated on `!import.meta.env.PROD`). */
@@ -64,8 +74,10 @@ export interface SlotDraftStore<T> {
 }
 
 export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftStore<T> {
-  const { key, storage, ttlMs, maxEntries, maxStoreBytes, sanitize, evictAfterWrite } = opts
+  const { key, storage, ttlMs, maxEntries, maxStoreBytes, sanitize, evictAfterWrite, encode } = opts
   const tsKey = `${key}-ts`
+  // A relayed pane mirrors every draft store to its host (paneDraftMirror).
+  registerDraftKey(storage, key)
   const hasTtl = ttlMs !== undefined
 
   // evictAfterWrite keeps the caller's evicted slots on a failed write, but
@@ -77,24 +89,44 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
   }
 
   const timestamps: Record<string, number> = {}
-  let timestampsLoaded = false
+  // Slots `set` emptied of a value: an unstamped entry for one is a save of a map
+  // read before then, which a load would stamp as new.
+  const emptied = new Set<string>()
+  let saveFailed = false
+
+  const wireOf = (k: string, v: T): unknown => (encode ? encode(k, v) : v)
+  const serialize = (drafts: Record<string, T>): string => {
+    if (!encode) return JSON.stringify(drafts)
+    const wire: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(drafts)) wire[k] = wireOf(k, v)
+    return JSON.stringify(wire)
+  }
 
   const store = (): Storage => (storage === 'local' ? localStorage : sessionStorage)
   const safeWrite = (k: string, v: string): boolean =>
     storage === 'local' ? safeSetItem(k, v) : safeSetSessionItem(k, v)
 
-  function ensureTimestampsLoaded(): void {
-    if (!hasTtl || timestampsLoaded) return
-    timestampsLoaded = true
+  function readStoredTimestamps(): Record<string, number> {
+    const storedTimestamps: Record<string, number> = {}
+    if (!hasTtl) return storedTimestamps
     try {
       const raw = store().getItem(tsKey)
       const parsed = raw ? JSON.parse(raw) : {}
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-          if (typeof v === 'number') timestamps[k] = v
+          if (typeof v === 'number') storedTimestamps[k] = v
         }
       }
     } catch { /* ignore */ }
+    return storedTimestamps
+  }
+
+  function mergeStoredTimestamps(): void {
+    if (!hasTtl) return
+    // Another tab may have stamped a slot since this page read the stamps, so pruning or writing from the stale copy would expire or rewind it.
+    for (const [k, storedTimestamp] of Object.entries(readStoredTimestamps())) {
+      if (!(k in timestamps) || storedTimestamp > timestamps[k]) timestamps[k] = storedTimestamp
+    }
   }
 
   /**
@@ -133,7 +165,7 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
    */
   function capBytes(drafts: Record<string, T>): void {
     if (maxStoreBytes === undefined) return
-    let total = JSON.stringify(drafts).length
+    let total = serialize(drafts).length
     if (total <= maxStoreBytes) return
     const keys = Object.keys(drafts)
     // Stop before the last (newest) key so it is never the eviction target.
@@ -142,7 +174,7 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
       // Code units this slot adds to the blob: `"key"` + `:` + value + `,` (the
       // final entry's comma is replaced by `}`, also 1 unit). Subtracting the
       // exact contribution keeps `total` accurate without re-serializing.
-      total -= JSON.stringify(k).length + JSON.stringify(drafts[k]).length + 2
+      total -= JSON.stringify(k).length + JSON.stringify(wireOf(k, drafts[k])).length + 2
       delete drafts[k]
       delete timestamps[k]
     }
@@ -151,6 +183,11 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
   /** Cap `drafts` in place, persist, and report whether the drafts write stuck.
    *  The boolean drives the evict-after-write sync-back in `save`. */
   function persistNow(drafts: Record<string, T>): boolean {
+    if (hasTtl) {
+      for (const k of Object.keys(drafts)) {
+        if (!(k in timestamps) && emptied.has(k)) delete drafts[k]
+      }
+    }
     capEntries(drafts)
     capBytes(drafts)
     if (hasTtl) {
@@ -164,7 +201,7 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
       // that a later load would mistake for legacy and re-stamp, resetting TTL.
       // safeWrite reclaims disposable cache + retries on quota (never throws).
       if (hasTtl) safeWrite(tsKey, JSON.stringify(timestamps))
-      return safeWrite(key, JSON.stringify(drafts))
+      return safeWrite(key, serialize(drafts))
     } catch (e) {
       // eslint-disable-next-line no-console -- intentional dev-only diagnostic
       if (import.meta.env.DEV) console.warn(`slotDraftStore[${key}]: save failed`, e)
@@ -173,7 +210,7 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
   }
 
   function load(): Record<string, T> {
-    ensureTimestampsLoaded()
+    mergeStoredTimestamps()
     try {
       const raw = store().getItem(key)
       const parsed = raw ? JSON.parse(raw) : {}
@@ -183,7 +220,7 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
       let pruned = false
       let stamped = false
       for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-        const clean = sanitize(v)
+        const clean = sanitize(v, k)
         if (clean === null) { if (k in timestamps) { delete timestamps[k]; pruned = true } continue }
         if (!hasTtl) { fresh[k] = clean; continue }
         // No timestamp = legacy / pre-TTL entry; stamp now and treat as fresh.
@@ -203,30 +240,69 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
     }
   }
 
-  function save(drafts: Record<string, T>): void {
-    ensureTimestampsLoaded()
-    if (!evictAfterWrite) { persistNow(drafts); return }
+  function peek(): Record<string, T> {
+    const knownTimestamps = { ...timestamps }
+    if (hasTtl) {
+      for (const [k, storedTimestamp] of Object.entries(readStoredTimestamps())) {
+        if (!(k in knownTimestamps) || storedTimestamp > knownTimestamps[k]) {
+          knownTimestamps[k] = storedTimestamp
+        }
+      }
+    }
+    try {
+      const raw = store().getItem(key)
+      const parsed = raw ? JSON.parse(raw) : {}
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      const cutoff = Date.now() - (ttlMs ?? 0)
+      const fresh: Record<string, T> = {}
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        const clean = sanitize(v, k)
+        if (clean === null) continue
+        if (!hasTtl || !(k in knownTimestamps) || knownTimestamps[k] >= cutoff) fresh[k] = clean
+      }
+      return fresh
+    } catch {
+      return {}
+    }
+  }
+
+  function stamp(slot: string): number | undefined {
+    const stored = readStoredTimestamps()[slot]
+    const known = timestamps[slot]
+    return stored === undefined || (known !== undefined && known > stored) ? known : stored
+  }
+
+  function save(drafts: Record<string, T>): boolean {
+    const stored = writeDrafts(drafts)
+    saveFailed = !stored
+    return stored
+  }
+
+  function writeDrafts(drafts: Record<string, T>): boolean {
+    mergeStoredTimestamps()
+    if (!evictAfterWrite) return persistNow(drafts)
     // Evict-after-write: cap a copy, persist it, and only mirror the evictions
     // back to the caller once the write actually stuck. A failed persist leaves
     // the caller's in-memory drafts whole so nothing that never reached storage
     // is silently dropped.
     const toSave = { ...drafts }
-    if (persistNow(toSave)) {
-      for (const k of Object.keys(drafts)) if (!(k in toSave)) delete drafts[k]
-    }
+    if (!persistNow(toSave)) return false
+    for (const k of Object.keys(drafts)) if (!(k in toSave)) delete drafts[k]
+    return true
   }
 
   /** Mutate `drafts` for `slot`: delete-then-reinsert a sanitized deep copy if
    *  accepted (refreshes LRU position), delete if `sanitize` rejects it (empty /
    *  corrupt). Stamps touch time for TTL eviction when the store has a TTL. */
   function set(drafts: Record<string, T>, slot: string, value: T): void {
-    ensureTimestampsLoaded()
+    const previous = drafts[slot]
     delete drafts[slot]
-    const clean = sanitize(value)
+    const clean = sanitize(value, slot)
     if (clean !== null) {
       drafts[slot] = clean
-      if (hasTtl) timestamps[slot] = Date.now()
+      if (hasTtl) { timestamps[slot] = Date.now(); emptied.delete(slot) }
     } else if (hasTtl) {
+      if (previous !== undefined) emptied.add(slot)
       delete timestamps[slot]
     }
   }
@@ -235,8 +311,10 @@ export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftS
     ? (undefined as unknown as () => void)
     : () => {
         for (const k of Object.keys(timestamps)) delete timestamps[k]
-        timestampsLoaded = false
+        emptied.clear()
+        saveFailed = false
       }
+  registerModuleStateReset(__resetForTests)
 
-  return { load, save, set, __resetForTests }
+  return { load, peek, save, stamp, lastSaveFailed: () => saveFailed, set, __resetForTests }
 }

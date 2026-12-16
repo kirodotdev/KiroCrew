@@ -9,6 +9,7 @@ hop's refusals live in ``test_session_transfer.py``; the receiving side's body l
 ``test_session_transfer_import_body.py``.
 """
 
+# guard-tier: not a member -- its only module-path read was a copy's source; iterdir walks a temp dir
 from __future__ import annotations
 
 import asyncio
@@ -32,6 +33,8 @@ from session_transfer_helpers import (  # noqa: F401 -- the autouse fixture regi
     _slot,
     _state,
 )
+
+from conftest import requires_symlinks
 
 # --------------------------------------------------------------------------- #
 # the file's own privacy contract gates the bundle, not only the live slot
@@ -201,6 +204,67 @@ async def test_send_handler_maps_a_busy_transcript_to_the_retryable_503(monkeypa
     assert resp.status == 503, resp.body
     assert json.loads(resp.body)["code"] == "transfer_snapshot_unstable"
     assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_send_handler_maps_an_unreadable_archive_to_an_audited_503(monkeypatch):
+    """A rotated archive that will not read sends nothing and answers a coded,
+    audited retry instead of an uncoded 500."""
+    from kiro_crew.dashboard import handlers_instances as hi
+    from kiro_crew.dashboard import session_transfer as st
+
+    monkeypatch.setattr(
+        hi.KiroCrewConfig,
+        "load",
+        staticmethod(lambda: SimpleNamespace(instances=SimpleNamespace(enabled=True))),
+    )
+    audits: list = []
+    monkeypatch.setattr(hi, "_audit", lambda *a, **kw: audits.append((a, kw)))
+
+    class _Log(_PersistentLine):
+        def read_messages_chained(self, _key):
+            return list(MSGS)
+
+        def derive_messages_chained_full_with_keys(self, _key):
+            raise OSError("rotated segment s1.jsonl could not be stat'd")
+
+    slot = _slot(MSGS)
+    slot.key = "slot-1"
+
+    async def _save(_state, s, best_effort=True):
+        return True
+
+    monkeypatch.setattr(st, "save_slot_off_loop", _save)
+    sent: list = []
+
+    class _Mgr:
+        async def send_session_bundle(self, _id, bundle, **_kw):
+            sent.append(bundle)
+            return True, {"key": "remote-1"}
+
+    state = SimpleNamespace(
+        _slots={"slot-1": slot},
+        conversation_log=_Log(),
+        instances_manager=_Mgr(),
+        instances_registry=SimpleNamespace(get=lambda _i: SimpleNamespace(id="peer")),
+        owner_id="owner",
+    )
+    request = _OwnerReq(
+        app={"state": state},
+        match_info={"id": "peer"},
+        headers={},
+        json=_async_value({"slot": "slot-1"}),
+    )
+
+    resp = await hi.api_instances_send_session(request)
+
+    assert resp.status == 503, resp.body
+    assert json.loads(resp.body)["code"] == "transfer_snapshot_unstable"
+    assert sent == []
+    assert (
+        ("send_session", "failure"),
+        {"request_id": "peer", "error": "transcript unreadable"},
+    ) in audits
 
 
 @pytest.mark.asyncio
@@ -416,8 +480,9 @@ async def test_an_upload_the_peer_stops_reading_times_out(tmp_path, monkeypatch)
         async with stall:
             with body.open("rb") as fh:
                 async for _chunk in mod._upload_chunks(fh, stall):
-                    # flake-ok: pre-existing 1 s stall that outlasts the patched 50 ms transfer timeout under test, moved verbatim; tracked for a de-flake pass
-                    await asyncio.sleep(1)  # the peer never reads the next chunk
+                    # The peer never reads the next chunk: only the lapsed
+                    # no-progress deadline can end this wait.
+                    await asyncio.Event().wait()
 
     with pytest.raises(TimeoutError):
         await _stalled_peer()
@@ -680,7 +745,7 @@ def test_staging_sweep_removes_only_files_older_than_this_process(monkeypatch, t
     assert late.exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX directory symlink")
+@requires_symlinks
 def test_a_symlinked_staging_dir_is_never_swept(monkeypatch, tmp_path):
     """A link planted where the staging directory should be must not turn the
     sweep onto the files it points at."""
@@ -706,16 +771,12 @@ def test_a_symlinked_staging_dir_is_never_swept(monkeypatch, tmp_path):
     "helper,leaf", [("_import_tmp_dir", "session-import"), ("_egress_tmp_dir", "session-export")]
 )
 def test_staging_helpers_sweep_orphans_on_first_use(monkeypatch, tmp_path, helper, leaf):
-    import importlib.util
-
     from kiro_crew.dashboard import session_transfer_staging as patched
+    from kiro_crew.testing.module_table import load_private_copy
 
     # The autouse isolation fixture replaces both helpers on the imported module,
     # so load a private copy whose helpers are the real ones.
-    spec = importlib.util.spec_from_file_location("_st_unpatched", patched.__file__)
-    assert spec is not None and spec.loader is not None
-    st = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(st)
+    st = load_private_copy(patched.__name__, "_st_unpatched", monkeypatch)
 
     started = 1_000_000.0
     monkeypatch.setattr(st, "_PROCESS_STARTED_AT", started)

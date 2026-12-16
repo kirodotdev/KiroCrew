@@ -101,6 +101,8 @@ def _webhook_endpoint_url(request: web.Request) -> str:
 
 def _list_hook_contexts(now: float | None = None) -> list[dict]:
     """Registered webhook contexts from hooks.json, newest registration first."""
+    from kiro_crew.execution_context import execution_from_record
+
     stamp = now if now is not None else time.time()
     out: list[dict] = []
     for hook_id, entry in _read_hook_registrations().items():
@@ -124,6 +126,12 @@ def _list_hook_contexts(now: float | None = None) -> list[dict]:
             registered = float(entry.get("registered_at", 0) or 0)
         except (TypeError, ValueError):
             registered = 0.0
+        # The store this hook runs on, read with the record decoder delivery
+        # uses; "" when the row carries no record or a malformed one.
+        try:
+            execution = execution_from_record(entry, required=False)
+        except ValueError:
+            execution = None
         out.append(
             {
                 "hook_id": safe_id,
@@ -135,6 +143,7 @@ def _list_hook_contexts(now: float | None = None) -> list[dict]:
                 # Length of the stored text, so the UI can show that the pane is
                 # a preview of a longer summary rather than the whole thing.
                 "context_chars": len(summary),
+                "store_id": execution.store.store_id if execution else "",
             }
         )
     out.sort(key=lambda c: c["registered_at"] or 0.0, reverse=True)
@@ -240,6 +249,25 @@ async def api_webhooks_switch(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "enabled must be a boolean", "code": "enabled_not_a_boolean"}, status=400
         )
+    from kiro_crew.edition_locks import LOCKED_BY_POLICY
+    from kiro_crew.webhook_sources import SOURCE_AGENT, source_refusal
+
+    # A source the ``webhooks`` governance scope refuses stays off (in an LTS
+    # build until a policy names it -- RFC LTS edition, Red "Webhooks by
+    # source"), so an enable is refused rather than stored behind the refusal.
+    refusal = await asyncio.to_thread(source_refusal, SOURCE_AGENT) if enabled else ""
+    if refusal:
+        _sel().log_api_access(
+            caller=request.get("user", "dashboard"),
+            operation="webhooks.switch",
+            outcome="denied",
+            source="dashboard",
+            error="locked_by_policy",
+        )
+        return web.json_response(
+            {"error": LOCKED_BY_POLICY, "code": "locked_by_policy", "switch_on": False},
+            status=409,
+        )
 
     try:
         stored = await asyncio.to_thread(webhooks.token_store().set_switch, enabled)
@@ -292,6 +320,11 @@ def _webhooks_snapshot() -> tuple[list[dict], bool, list[dict], list[dict]]:
 @_store_failure_guard
 async def api_webhooks(request: web.Request) -> web.Response:
     """GET /api/webhooks — endpoint config, tokens, contexts and run history."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "webhooks.list")
+    if denied is not None:
+        return denied
     # One offloaded hop for the whole read: four separate to_thread round trips
     # would each be a context switch, and a snapshot taken under one call is also
     # internally consistent rather than interleaved with a concurrent token edit.
@@ -710,7 +743,7 @@ async def api_webhook_test(request: web.Request) -> web.Response:
         )
 
     try:
-        port = int(request.app.get("port") or 0)
+        port = int(request.app.get("served_port") or request.app.get("port") or 0)
     except (TypeError, ValueError):
         port = 0
     port = port or request.url.port or 6776

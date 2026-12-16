@@ -21,10 +21,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import errno
 import functools
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -32,10 +32,12 @@ from pathlib import Path
 from typing import Any, Mapping, NoReturn
 
 from kiro_crew import platform_compat
+from kiro_crew.kas_env_shim import windows_bind_children_to_self, windows_child_resolution
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.stub_bridge import logger
 from kiro_crew.mcp_gateway.stub_register import _crew_home, _parse_env_file, _resolve_target_args
+from kiro_crew.program_resolution import resolution_record
 
 
 def _keep_socket_across_exec(writer: asyncio.StreamWriter) -> None:
@@ -172,8 +174,10 @@ def fallback_counts() -> dict[str, Any]:
                 for line in bounded_records(f, path, label="stub_fallback"):
                     try:
                         rec = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue  # torn tail line from a racing writer
+                    except (ValueError, RecursionError):
+                        # A torn tail line from a racing writer, or a line nested
+                        # past the recursion limit.
+                        continue
                     if not isinstance(rec, dict):
                         continue
                     ts = rec.get("ts")
@@ -286,19 +290,25 @@ def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn
     Resolve the command against the CHILD's ``PATH``, because that is what
     ``execvpe`` searches; Windows ``CreateProcess`` would search this process's
     instead, so a relative command could otherwise resolve differently on the
-    two platforms. An unresolvable name is passed through unchanged so the
-    resulting ``FileNotFoundError`` still surfaces, matching ``execvpe``.
+    two platforms. A bare name is looked up only in that ``PATH``'s absolute
+    entries (:func:`kiro_crew.kas_env_shim.windows_child_command`), because a
+    Windows lookup otherwise tries the current directory first. An unresolvable
+    name raises ``FileNotFoundError``, matching ``execvpe``, and starts nothing.
 
     Exit through ``os._exit``: this stands in for a process replacement, which
     runs no cleanup handlers and flushes nothing, and a ``SystemExit`` raised
     here would have to survive the teardown of the stub's own event loop.
     """
-    resolved = shutil.which(argv[0], path=exec_env.get("PATH")) or argv[0]
+    resolved, via = windows_child_resolution(argv[0], exec_env)
+    logger.info("fallback: %s", resolution_record(argv[0], resolved, via))
+    if resolved is None:
+        raise FileNotFoundError(errno.ENOENT, "not found on its PATH", argv[0])
     # Our own buffers, not the child's: it inherits the same fds, so anything
     # still queued here would interleave into the middle of its JSON-RPC stream.
     for stream in (sys.stdout, sys.stderr):
         with contextlib.suppress(AttributeError, OSError, ValueError):
             stream.flush()
+    windows_bind_children_to_self()
     proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
         [resolved, *argv[1:]],
         env=exec_env,
@@ -310,10 +320,8 @@ def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn
         rc = proc.wait()
     except BaseException:
         # Do not leave the backend holding kiro-cli's pipe with nobody waiting on
-        # it. A hard ``TerminateProcess`` on us cannot be intercepted at all, and
-        # the child survives that; what saves the session there is the pipe
-        # itself -- kiro-cli's exit closes fd 0 and an MCP server exits on stdin
-        # EOF, exactly as a directly-launched one would.
+        # it. A hard ``TerminateProcess`` on us cannot be intercepted at all;
+        # the job this process joined above ends the child's tree then.
         with contextlib.suppress(OSError):
             proc.terminate()
         raise
@@ -459,6 +467,34 @@ def _refuse_unresolved_secret_references(
     raise SystemExit(_EXIT_UNRESOLVED_SECRET)
 
 
+def _secret_refusal_reason(args: argparse.Namespace) -> str:
+    """Why a confined chat cannot start this server itself, or ``""`` when it can.
+
+    Its declared env holds a ``secret://`` value, which only the gateway resolves,
+    so :func:`fallback_exec` would refuse the start
+    (:func:`_refuse_unresolved_secret_references`). The stub answers with this
+    reason instead (``stub_link._serve_refusal``). An env file that cannot be read
+    answers ``""``: the start itself then decides.
+    """
+    # Deferred: the module imports the vault, which only this rare path needs.
+    from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
+
+    try:
+        declared = _parse_env_file(getattr(args, "env_file", "") or "")
+    except Exception:  # noqa: BLE001 -- unreadable: the start decides
+        return ""
+    if not secret_reference_keys(declared):
+        return ""
+    server = getattr(args, "server", "") or "?"
+    logger.warning("refused per chat: MCP server %r needs the shared gateway", server)
+    return (
+        f"MCP server {server!r} is not available in this chat: its settings hold a "
+        "secret:// value, which only the shared MCP gateway can resolve, and this "
+        "chat's sandbox is stricter than the gateway's, so the gateway does not serve "
+        "it. Use this server from a chat with the standard sandbox."
+    )
+
+
 def fallback_exec(args: argparse.Namespace) -> None:
     """Replace the current process with the real MCP backend. ``execvpe``
     never returns on success; a return raises so the caller surfaces a
@@ -489,7 +525,12 @@ def fallback_exec(args: argparse.Namespace) -> None:
     # passes the same vetting gatewayd applies before it hands a pooled backend
     # the token, and drop it for anything else.
     exec_env.pop(STUB_SESSION_TOKEN_ENV, None)
-    if session_token and _fallback_target_is_own_control_plane(args, target_args, exec_env):
+    # A service manager often exports PYTHONUNBUFFERED to the whole runtime. A
+    # control plane that keeps the token runs without the inherited one, as the
+    # pooled resolver starts it; a declared one stays and still costs the token.
+    vetted_env = {k: v for k, v in exec_env.items() if k != "PYTHONUNBUFFERED" or k in declared_env}
+    if session_token and _fallback_target_is_own_control_plane(args, target_args, vetted_env):
+        exec_env = vetted_env
         exec_env[STUB_SESSION_TOKEN_ENV] = session_token
         # Same defense in depth gatewayd applies to an accepted control plane.
         exec_env["PYTHONSAFEPATH"] = "1"

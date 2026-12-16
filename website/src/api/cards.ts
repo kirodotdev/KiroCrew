@@ -10,6 +10,7 @@
  */
 import type { QueryClient } from '@tanstack/react-query'
 import { apiTransport } from './apiTransport'
+import { MEMORY_QUERY_PREFIXES } from './memoryQueryKeys'
 
 export type CardStatus = 'pending' | 'applying' | 'applied' | 'partial' | 'failed' | 'cancelled' | 'expired' | 'undone'
 export type CardRisk = 'normal' | 'tighten' | 'widen' | 'code_exec'
@@ -26,15 +27,24 @@ export const CARD_KINDS = [
   'crewmate.goal',
   'crewmate.key_results',
   'crewmate.check_ins',
+  'crewmate.dashboard_page',
+  'crewmate.memory',
+  'memory.send',
   'template.update',
+  'template.mcp_server',
   'mcp.install',
   'mcp.add_custom',
   'mcp.toggle',
+  'mcp.server',
+  'mcp.project_server',
   'connection.connect',
   'secret.save',
   'trust.app',
   'denied_command',
   'folder.steering',
+  'workflow.save',
+  'workflow.update',
+  'hook.create',
 ] as const
 export type CardKind = typeof CARD_KINDS[number]
 
@@ -51,7 +61,35 @@ export interface CardChange {
   remove?: unknown[]
   /** A `goal` row: which goal, by the number the Goals tab shows. */
   number?: number
+  /** A capabilities card's plain line for one addition, worded by the dashboard. */
+  addition?: CardAddition
+  /** A raw row a card with plain lines keeps behind its Details. */
+  detail?: boolean
+  /** A goal card's Heartbeat checkbox row (`heartbeat_offer`): the minutes it runs every. */
+  interval?: number
+  /** The same row: the most runs a day at that interval. */
+  per_day?: number
+  /** A memory card's row: its place in the bot's list, what it does, and whether it is ticked. */
+  index?: number
+  memory_kind?: 'fact' | 'episode' | 'directive'
+  action?: 'delete' | 'edit' | 'send'
+  included?: boolean
 }
+
+/** One thing a capabilities card gives a crewmate's worker. */
+export type CardAddition =
+  | {
+    kind: 'server'
+    name: string
+    /** `gateway`: already running here; `registry`: installed from the MCP registry; `card`: set up by the card. */
+    origin: 'gateway' | 'registry' | 'card'
+    registry_id?: string
+    /** Tools that run without asking, after the governance ceiling. */
+    auto_approve: string[]
+    /** The draft grants the whole server: every tool runs without asking. */
+    auto_approve_all?: boolean
+  }
+  | { kind: 'skill'; name: string }
 
 /** A value the gateway cannot know at proposal time. `user` is typed by the
  *  person (a secret's value); `step` is a field an earlier step's real response
@@ -87,19 +125,29 @@ export interface Card {
   widen?: boolean
   title: string
   changes: CardChange[]
-  scope?: { members: string[]; count: number }
+  /** `only_this_member`: the gateway's mark that the one member IS the card's own subject. */
+  scope?: { members: string[]; count: number; only_this_member?: boolean }
   reason?: string
   editable: string[]
   params: Record<string, unknown>
   plan: { apply: CardPlanStep[]; undo: CardPlanStep[] | null }
   undo_unavailable_reason?: string | null
+  /** Set on an applied card whose write the gateway serves only after a restart (a Bot's new gateway-routed MCP server). */
+  gateway_restart_required?: boolean
   undo_label?: CardUndoLabel
   progress?: { op: CardOp; done: number; total: number; waiting?: boolean } | null
   /** Present while `applying`: where an interrupted apply continues, and what earlier steps returned. */
   resume?: { step: number; responses: unknown[] }
+  /** Present (true) while the gateway runs one of the card's steps: no view offers a press until it reports back. */
+  step_running?: boolean
   /** Present when an Undo stopped between two of its steps: where it continues. */
   undo_resume?: { step: number; responses: unknown[] }
-  result?: { summary: string; details?: string } | null
+  result?: {
+    summary?: string
+    details?: string
+    /** How a `memory.send` card's copy or undo ended short (`CardStore.settle_send_end`). */
+    copy_outcome?: { failed?: number; undo_left?: number; reason?: string | null }
+  } | null
   error?: { code: string; message: string; step?: number; op?: CardOp } | null
   created_at: string | number
   expires_at: string | number
@@ -142,6 +190,33 @@ export const cardsApi = {
     const { post, j } = apiTransport
     return post(cardPath(card.id, 'dismiss')).then(j).then(unwrap)
   },
+  /** Hand the gateway one `.crewmate` file; it answers with the ONE pending
+   *  `crewmate.import` card it raised, or refuses the file and raises none.
+   *  The bytes go unchanged as `application/zip`, which is not a CORS-simple
+   *  type, so no other page can post here unasked. */
+  importCrewmate: async (file: Blob): Promise<Card | null> => {
+    const r = await fetch('/api/members/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip', 'X-Session-Key': 'dashboard:ui' },
+      body: file,
+    })
+    return apiTransport.j(r).then(unwrap)
+  },
+  /** Every file a live import card's `.crewmate` file brings, as text (the picture as a data URL). */
+  importFiles: async (sha256: string): Promise<CrewmateImportFiles> => {
+    const { get, j } = apiTransport
+    return await get(`/api/members/import/${encodeURIComponent(sha256)}/files`).then(j) as CrewmateImportFiles
+  },
+}
+
+/** The reserved card slot of the crewmate dropdown's Import from file. */
+export const CREWMATE_IMPORT_SLOT = 'owner:crewmate-import'
+
+/** `GET /api/members/import/{sha256}/files`: skill files by skill then path, scripts by file. */
+export interface CrewmateImportFiles {
+  skills: Record<string, Record<string, string>>
+  scripts: Record<string, string>
+  avatar?: string
 }
 
 /** The headers that tie ONE real request to the plan step it executes.
@@ -218,7 +293,37 @@ export function mergeCard(list: readonly Card[] | undefined, c: Card): Card[] {
 }
 
 /** Fold one owner `card_update` frame into that slot's cards cache. */
+/** The Workflows tab's library query, which a workflow card's save changes. */
+export const WORKFLOW_DEFINITIONS_QUERY_KEY = ['workflow-definitions'] as const
+
+/** Whether *card* is a workflow-library card that has written to the library. */
+export function wroteWorkflowLibrary(card: Pick<Card, 'kind' | 'status'>): boolean {
+  return card.kind.startsWith('workflow.') && (card.status === 'applied' || card.status === 'partial')
+}
+
+/** The Hooks tab's list query (`pages/HooksPage`), which a hook card's create changes. */
+export const HOOKS_QUERY_KEY = ['hooks'] as const
+
+/** Whether *card* is a hook card whose create has changed the hook list. */
+export function changedHooks(card: Pick<Card, 'kind' | 'status'>): boolean {
+  return card.kind === 'hook.create' && (card.status === 'applied' || card.status === 'partial')
+}
+
 export function applyCardUpdate(queryClient: QueryClient, card: unknown): void {
   if (!isCard(card)) return
   queryClient.setQueryData<Card[]>(cardsQueryKey(card.slot_key), prev => mergeCard(prev, card))
+  // The library list is cached without expiry; a save another tab pressed must
+  // show there without a reload.
+  if (wroteWorkflowLibrary(card)) void queryClient.invalidateQueries({ queryKey: WORKFLOW_DEFINITIONS_QUERY_KEY })
+  // The Hooks list is cached without expiry too: a hook another tab created or undid must show there.
+  if (changedHooks(card)) void queryClient.invalidateQueries({ queryKey: HOOKS_QUERY_KEY })
+  if (card.kind === 'crewmate.memory' && (card.status === 'applied' || card.status === 'partial') && typeof card.params?.store === 'string') {
+    void queryClient.invalidateQueries({ queryKey: ['memory-records', card.params.store] })
+    void queryClient.invalidateQueries({ queryKey: ['member-memory', card.params.store] })
+    for (const prefix of MEMORY_QUERY_PREFIXES) void queryClient.invalidateQueries({ queryKey: prefix })
+  }
+  // A Send started a copy into another bot's memory: that bot's lists and copy rows.
+  if (card.kind === 'memory.send' && card.status !== 'pending') {
+    for (const prefix of MEMORY_QUERY_PREFIXES) void queryClient.invalidateQueries({ queryKey: prefix })
+  }
 }

@@ -1,8 +1,9 @@
 # Kiro Crew Documentation
 
 Kiro Crew is a personal, autonomous AI agent that runs locally on your own
-machine. It is powered by kiro-cli (KiroACP) and reaches tools over the Model
-Context Protocol (MCP). Everything below is the reference for the features you
+machine. It drives a Kiro agent engine over the Agent Client Protocol (by
+default KAS, kiro-cli's v3 engine, reached through kiro-cli) and reaches tools
+over the Model Context Protocol (MCP). Everything below is the reference for the features you
 can reach from the dashboard, the CLI, or a connected messaging channel.
 
 ## Quick Start
@@ -19,9 +20,15 @@ Then start the gateway and open the dashboard:
 kirocrew gateway     # → http://localhost:5476
 ```
 
-`kiro-cli` must be installed, on your `PATH`, and logged in. See
+`kiro-cli` must be installed, on your `PATH`, and logged in, unless you run
+Kiro Crew's own engine bundle (`kirocrew kas install`, see `agent.kas_bundle` in
+[Configuration](configuration.md#agent)). See
 [Getting Started](getting-started.md) for the source install, the pip channel
-index, first-time setup, and connecting messaging channels.
+index, first-time setup, and connecting messaging channels. Already using
+kiro-cli? [Coming from kiro-cli](coming-from-kiro-cli.md) explains what carries
+over and what changes. Using Claude Code?
+[Coming from Claude Code](coming-from-claude-code.md) says what Kiro Crew adds
+around it.
 
 ## Core Capabilities
 
@@ -33,15 +40,13 @@ index, first-time setup, and connecting messaging channels.
 | [Dynamic Sub-Agent Sizing](dynamic-subagent-sizing.md) | A free-memory floor, priced by a learned per-agent cost, bounds concurrent sub-agents under a fixed count ceiling |
 | [Memory](memory-and-learning.md) | Persistent preferences, project context, and learned corrections across sessions, plus per-session persistent / incognito / temporary memory modes |
 | [Task Runner](task-runner.md) | Autonomous multi-step execution from spec files: hand it a task, walk away |
-| [Research Lab](research-lab.md) | Autonomous multi-cycle research campaigns with scoping, adaptive agent execution, and exportable reports |
-| [Issue Radar Pipeline](issue-radar-pipeline.md) | Which step of automated triage every issue is sitting in, how long it has been there, and what each agent session cost |
-| [Apps](apps.md) | Twenty-four apps ship in the package — enable one from the App Store and it can bring its own pages, agents, skills, and MCP tools |
-| [Connections](connections.md) | MCP servers and OAuth'd services on one page: the 29-provider catalogue, adding your own stdio or remote server, what a health badge means, and why a tool's name may differ |
+| [Apps](apps.md) | Three apps ship in the package: enable one from the App Store and it can bring its own pages, agents, skills, and MCP tools |
+| [Connections](connections.md) | MCP servers and OAuth'd services on one page: the curated provider catalogue, adding your own stdio or remote server, what a health badge means, and why a tool's name may differ |
 | [Dashboard](dashboard.md) | React web UI with multi-session chat, memory management, and live system metrics |
 | [Agent Questions](agent-questions.md) | Let an agent pause mid-turn and ask you a clickable multiple-choice question |
 | [Chat Channels](#chat-channels) | DM-based chat with tool approval on ten messaging platforms; the list and per-channel guides are under [Chat Channels](#chat-channels) below |
 | [Agents](agents.md) | Switch between specialized agents per conversation, thread, or cron job |
-| [Crew Members](crew-members.md) | Keep named crewmates — each with its own workspace, memory, template and model — talk to each in a standing thread, and route work to one |
+| [Bots](crew-members.md) | Keep named Bots — each with its own workspace, memory, template and model — talk to each in a standing thread, and route work to one |
 | [Remote Crew](remote-crew.md) | Reach other machines running their own Kiro Crew gateway from one hub — switch panes, run a session on one, and search every connected machine's history |
 | [Skills](skills.md) | Drop-in markdown knowledge packs for domain-specific workflows |
 | [Steering, Prompts & Hooks](steering-and-hooks.md) | Standing markdown conventions the agent reads every session, saved prompts you call up by name, and shell commands that fire on chat lifecycle events |
@@ -49,11 +54,12 @@ index, first-time setup, and connecting messaging channels.
 | [Artifacts](artifacts.md) | Save, version, and revert generated UI and documents so they outlive the chat scrollback |
 | [Monitor Loops](monitor-loops.md) | Keep one session checking something on an interval — a pull request, a CI run, a deployment — until an exit condition fires |
 | [Session Ledger](session-ledger.md) | A durable per-session record of goal, phase, and next step that survives context compaction |
-| [Session Control](session-control.md) | Let one chat session open, fork, seed, watch, broadcast to, stop, retry, continue, switch models on, reload, rename, retitle, close, list and revive another one — the 37 `kirocrew-dashboard` MCP tools, plus the sidebar folders, tags, board columns and pins that keep them findable |
+| [Session Control](session-control.md) | Let one chat session open, fork, seed, watch, broadcast to, stop, retry, continue, switch models on, reload, rename, retitle, color, leave a note in, close, list and revive another one — every `kirocrew-dashboard` MCP tool, plus the sidebar folders, tags, board columns and pins that keep them findable |
 | [Work Ledger](work-ledger.md) | Split a goal across one session per item: a conductor dispatches workers, reads their status as data, and settles every completion claim against an acceptance condition |
+| [Conductor Rules & Worker Guidance](conductor-rules-and-worker-guidance.md) | Feature preview: a `conductor.md` the conductor reads, and named `workers/` files it can hand a worker, from your data folder and the workspace |
 | [Browser Control](browser-control.md) | Drive a real web page from the dashboard's Browser panel: navigate, snapshot, click, type, screenshot |
 | [Computer Use](computer-use.md) | Read and drive native desktop applications through the accessibility layer; opt-in and off by default |
-| [Jev Decisions](decisions.md) | Let a small fast model choose the automatic skill for a sampled conversation, choose whether a message sent mid-turn steers or queues, flag a risky tool call on its own card without changing any permission, fall back to what shipped whenever it cannot, and keep a basic log of the calls |
+| [Jev Decisions](decisions.md) | Let a small fast model choose the automatic skill, the model for a chat turn, whether a message sent mid-turn steers or queues, which recalled memories reach the prompt and whether a watching loop wakes its session; flag a risky tool call on its own card without changing any permission; fall back to what shipped whenever it cannot, and keep a basic log of the calls |
 
 ## Additional Features
 
@@ -71,6 +77,7 @@ index, first-time setup, and connecting messaging channels.
 | [Streaming Speech-to-Text](configuration.md) | Live transcription partials in the dashboard input, with local Whisper, the macOS on-device recognizer, or optional AWS Transcribe |
 | [Warm Pool](configuration.md) | Keep kiro-cli processes pre-spawned so a new session starts instantly |
 | [Secrets Vault](secrets-vault.md) | Credentials encrypted on disk and refused to the agent, with a `secret://` reference left in `.env` |
+| [Scripted Test Model](scripted-test-model.md) | Test agent specs, hooks, cron scripts and apps against a stand-in model whose replies come from a file: no tokens, the same result every run |
 
 ## Settings reference
 
@@ -79,27 +86,32 @@ documented by their own in-panel help.
 
 | Tab | Covers | Guide |
 |---|---|---|
-| Overview | Gateway status and the settings you change most | — |
-| Import / Export | Bringing data in from another AI agent, and backing up or restoring Kiro Crew configuration | [Snapshot and restore](snapshot-and-restore.md) |
+| Kiro account | Signing in to Kiro and your plan's credit reading; shown when the build offers Kiro sign-in or has a credit reading | [Coming from kiro-cli](coming-from-kiro-cli.md) |
+| General | Language; Controls (touch layout, top bar search, reopen where you left off, trackpad swipe, Command Bar); in the desktop app, whether closing the window keeps the app running or quits it, whether the tray icon shows, and whether minimizing hides the window to the tray; bringing data in from another AI agent, and backing up or restoring Kiro Crew configuration | [Snapshot and restore](snapshot-and-restore.md) |
+| Usage | Sessions, messages and token usage, and WakaTime | — |
 | Agent Harness | Which agent new sessions start | — |
-| Chat | Composer behaviour, queued messages, feature tips | [Feature Tips](feature-tips.md) |
-| Display | Theme, language, and layout | — |
+| Chat | Composer behaviour, queued messages, feature tips, chat or CLI view, session colors | [Feature Tips](feature-tips.md) |
+| Display | Appearance (theme, light or dark, zoom and font), which pages the sidebar lists, terminal, remote editor | — |
 | Voice | Speech-to-text and spoken replies | [Configuration](configuration.md) |
 | Notifications | Where a proactive message is delivered | — |
 | Shortcuts | Keyboard bindings | — |
 | Skills | Whether sessions auto-generate skills, and whether a generated one needs your approval; installed skills live under Customize | [Skills](skills.md) |
 | Messaging Channels | Per-channel setup and access control | [Channel capabilities](channel-capabilities.md) |
-| Browser | Installing the browser engine and the attach token | [Browser control](browser-control.md) |
+| Browser | Which browser Kiro drives, how it connects, and the live view in chat | [Browser control](browser-control.md) |
 | Computer Use | Driving native desktop apps; off by default | [Computer use](computer-use.md) |
 | Webhooks | Inbound tokens and request signing — hidden unless you enable it under Feature Previews | [Inbound webhooks](inbound-webhooks.md) |
-| Remote Crew | Additional gateways this dashboard can reach | [Remote crew](remote-crew.md) |
+| Remote Crew | Additional gateways this dashboard can reach, and phone access | [Remote crew](remote-crew.md) |
 | Privacy | What leaves the host | [Snapshot and restore](snapshot-and-restore.md) |
 | Security | The sandbox, denied commands, and the audit log | [Blocked commands](blocked-commands.md) |
-| OAuth Apps | OAuth apps for providers that need a registered client; MCP servers live on Customize → Connections | [Connections](connections.md) |
+| Connections | Provider cards, each with its OAuth app when the provider needs a registered client; MCP servers have their own MCP Servers page | [Connections](connections.md) |
 | Secrets | The encrypted credential vault | [Secrets vault](secrets-vault.md) |
-| Developer | The Developer Mode consent switch, Feature Previews, plus an optional local-gateway toggle; turning Developer Mode on adds a separate Developer page that holds logs, metrics, storage and the rest | [Dashboard](dashboard.md) |
-| Releases | Release notes for each version | — |
-| About | Version, update channel, check for updates, and license | [Getting Started](getting-started.md) |
+| Developer | A list of pages: Feature Previews (with an optional local-gateway toggle), then logs, metrics, storage and the other developer views | [Dashboard](dashboard.md) |
+| About | Gateway status, version, update channel, check for updates, release notes, and license | [Getting Started](getting-started.md) |
+
+Two more tabs appear only behind a preview: **Session Environments** (remote
+workspaces a session can start in) once its Feature Previews switch is on, and
+**People** (who else may use this Crew) while the gateway runs with
+`KIROCREW_SHARED_CREW_PREVIEW=1`.
 
 ## Chat Channels
 
@@ -116,12 +128,21 @@ gracefully rather than failing the turn.
 ## Guides
 
 - [Getting Started](getting-started.md): installation, first-time setup, running in the background
+- [Coming from kiro-cli](coming-from-kiro-cli.md): how Kiro Crew relates to kiro-cli, what
+  carries over, why a chat behaves differently, and how to get CLI-style behaviour
+- [Coming from Claude Code](coming-from-claude-code.md): what Kiro Crew adds around
+  Claude Code, each piece in plain terms, and how to run Claude Code as the harness
 - [Configuration](configuration.md): config file reference, environment variables, sandbox
 - [Use Cases](use-cases.md): real-world workflows from the community
 - [Troubleshooting](troubleshooting.md): common issues and fixes
 - [Blocked commands and credential access](blocked-commands.md): why a command was
   refused, what the agent is told to do instead, and how to check your AWS or SSO
   credential setup
+- [Tool approvals](tool-approvals.md): stop one MCP tool asking with Always allow,
+  and the settings that look like they would but do not
+- [Security model](security-model.md): the defense-in-depth layers, what each one
+  protects against, where they deliberately stop, and whether the defaults fit a
+  corporate host or only an isolated one
 - [Apps and the App Store](apps.md): what an app is, what ships, enabling and
   updating one, the agents and skills it brings, and why enabling one is a trust
   decision
@@ -130,7 +151,7 @@ gracefully rather than failing the turn.
   output stays plain text otherwise
 - [Context management](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/context-management.md):
   what goes into the model's context — first-turn block order, per-turn additions,
-  sub-agents, custom agents, and Crew mode. A contributor document in the
+  sub-agents, custom agents, and conductor mode. A contributor document in the
   repository, not part of this installed package
 - [Settings deep links](settings-deeplink.md): answer "where is that setting?" with
   a link that opens the tab and flashes the control, from the generated
@@ -139,7 +160,9 @@ gracefully rather than failing the turn.
 ## Security
 
 - OS-level sandbox for the agent process, layered on top of kiro-cli's own
-- Credential redaction across every LLM output path
+- Credential redaction on every LLM output path, one owner toggle in Settings →
+  Security → Redaction (off unless you turn it on or an administrator's policy
+  keeps it on); the request-blocking credential checks run either way
 - HMAC-SHA256 signed, IP-pinned dashboard tokens
 - Denied-command rules enforced at Kiro Crew's own PreToolUse gate, with audit
   logging, and a refusal that names the sanctioned path instead of only the rule
@@ -149,6 +172,9 @@ gracefully rather than failing the turn.
 - An enabled app runs in-process with the gateway's own privileges, so enabling one
   is a trust decision. Third-party app execution is deny-by-default, and every app
   load is audited
+
+See [Security model](security-model.md) for how these layers fit together, what
+each protects against, where they stop, and which posture fits your host.
 
 ## Links
 

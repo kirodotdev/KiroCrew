@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 from dashboard_chat_pins_helpers import _client, _make_state, _raise_os_error
 
-# ── Finding 2 (GPT 5.6): Transient I/O error must NOT replace valid in-memory state ──
+# ── Transient I/O error must NOT replace valid in-memory state ──
 
 
 @pytest.mark.asyncio
@@ -93,20 +93,18 @@ async def test_load_transient_io_error_no_destructive_followon(tmp_path, monkeyp
         call_count[0] += 1
         raise PermissionError("transient disk permission error")
 
-    monkeypatch.setattr(type(tmp_path / "chat_pins.json"), "read_text", _failing_read)
+    # The failing read_text lives only inside this context, so it is lifted
+    # before the saved file is read back.
+    with monkeypatch.context() as mp:
+        mp.setattr(type(tmp_path / "chat_pins.json"), "read_text", _failing_read)
+        with pytest.raises(OSError):
+            state.load_chat_pins()
 
-    with pytest.raises(OSError):
-        state.load_chat_pins()
-
-    # Restore read ability for save verification
-    # nosemgrep: kirocrew.test-bare-monkeypatch-undo -- pre-existing undo that lifts the read_text failure before the saved file is read back, moved verbatim; tracked for a de-flake pass
-    monkeypatch.undo()
     monkeypatch.setattr(state_module, "config_dir", lambda: tmp_path)
 
     # In-memory state preserved — now save it (simulating a subsequent mutation)
     state.save_chat_pins()
 
-    # Verify file still has the valid pin
     saved = _json.loads((tmp_path / "chat_pins.json").read_text(encoding="utf-8"))
     assert len(saved) == 1
     assert saved[0]["id"] == "protected-pin1"

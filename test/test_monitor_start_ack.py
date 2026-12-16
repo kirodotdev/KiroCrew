@@ -13,6 +13,7 @@ import pytest
 
 from kiro_crew import mcp_core
 from kiro_crew.autonudge_judge import DEFAULT_WAKE_WHEN
+from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase
 from kiro_crew.mcp_tools import control
 from kiro_crew.validation import ValidationError
 
@@ -37,6 +38,7 @@ def test_a_gated_loop_says_so_in_its_ack(bound_session):
     assert "only when the tick needs you" in out, "and say the cadence is screened"
     # The plain promise must be ABSENT: it is what made the change invisible.
     assert "the message will re-inject every 300s" not in out
+    assert "raises Skip()" not in out, "a gated loop's quiet tick is already free"
 
 
 def test_the_gated_ack_names_what_actually_raises_a_wake(bound_session):
@@ -101,6 +103,7 @@ def test_the_opt_out_is_reported_as_ungated(bound_session):
     """
     out = _ack("Watch https://github.com/acme/widgets/pull/42", gate=False)
     assert "the message will re-inject every 300s" in out
+    assert ungated_cost_phrase() in out, "an ungated ack must name the per-cycle cost"
     assert "only when the tick needs you" not in out
     assert "acme/widgets#42" not in out
 
@@ -172,7 +175,9 @@ def test_the_tool_description_states_the_wake_set_and_the_hold():
     ), "the description names the SCREEN, not the default brief's own sentence"
     assert "wake criteria" in description, "it must say what decides a wake"
     assert "shipped default" in description, "and name the brief used when none is given"
-    assert "A merge or a close ends the watch" in description, "not a wake"
+    assert (
+        "A merge or a close wakes you ONE last time" in description
+    ), "one final wake carrying the result, then the watch ends"
     assert "one lane of many finishing" in description, "name the progress that is quiet"
     assert "one interval after the tick that observed it" in description
 

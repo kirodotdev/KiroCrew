@@ -1,12 +1,8 @@
 """MCP discovery: probing a remote (HTTP) server.
 
-``_probe_remote`` reports a handshake, an HTTP error or a needs-auth challenge with the
-OAuth evidence it learned; ``_read_jsonrpc_response`` takes the reply from a JSON body, or
-from the last ``data:`` line of an SSE stream that carries an id; an ordinary header
-reference (``${VAR}``, ``${env:VAR}``) resolves before the probe sends it, a
-credential-filtered or unset one stays literal, and a resolved secret is scrubbed from
-what the probe reports; the protocol version steps down once when a server refuses the
-newest; and the remote timeout comes from ``_get_probe_timeout``.
+Covers ``_probe_remote`` results and OAuth evidence, ``_read_jsonrpc_response`` for JSON
+and SSE bodies, header ``${VAR}`` expansion and secret scrubbing, the one-step protocol
+version fallback, and ``_get_probe_timeout``.
 """
 
 from __future__ import annotations
@@ -20,11 +16,16 @@ import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
 from mcp_discovery_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _passthrough_sandbox,
+    _stub_remote_probe_ssrf_vet,
 )
 from stray_line_helpers import STRAY_LINES
 
+# Bound at import, before the autouse fixture swaps the module attribute out, so the
+# live loopback cases can put the real connector back.
+from kiro_crew.link_unfurl import pinned_connector as _real_pinned_connector
 from kiro_crew.mcp_discovery import (
     MCP_CLIENT_PROTOCOL_VERSION,
     MCP_REDACTED_HEADER_VALUE,
@@ -456,19 +457,46 @@ class TestProbeRemote:
 
         assert result.status == "needs_auth"
         assert result.auth_grant_present is True
+        assert "authCrewHeld" not in result.to_dict()
+
+    @pytest.mark.asyncio
+    async def test_a_crew_held_grant_reads_from_crew_not_the_runtimes(self, monkeypatch) -> None:
+        """Crew custody: the row reads Crew's vault, so it is signed in through Crew."""
+        from kiro_crew.connections import crew_oauth
+
+        monkeypatch.setattr(crew_oauth, "owns", lambda slug: slug == "github")
+        monkeypatch.setattr(crew_oauth, "holds_grant", lambda slug: True)
+        server = McpServerInfo(name="github", url="https://api.githubcopilot.com/mcp/")
+
+        resp = MagicMock()
+        resp.status = 401
+        resp.headers = {"WWW-Authenticate": 'Bearer scope="repo"'}
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+
+        mock_session = MagicMock()
+        mock_session.post = MagicMock(return_value=resp)
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock(return_value=False)
+
+        runtime = AsyncMock(return_value=False)
+        with (
+            patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=mock_session),
+            patch("kiro_crew.mcp_discovery._runtime_grant_present", runtime),
+        ):
+            result = await _probe_remote(server)
+
+        assert result.auth_grant_present is True
+        payload = result.to_dict()
+        assert payload["authGrantPresent"] is True and payload["authCrewHeld"] is True
+        runtime.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_rejected_static_credential_still_records_the_oauth_challenge(self) -> None:
-        """The error branch keeps the challenge — and looks up no grant.
+        """The error branch keeps the challenge, and looks up no grant.
 
-        A pasted token against an OAuth-only server is a real error — but the
-        useful thing to say is that the server wants a sign-in, not that it
-        answered 401.
-
-        The GRANT is the half that stops here. Its only reader gates on
-        ``needs_auth``, so a lookup on this branch would run a stat, and let
-        ``grant_observed`` write a critical SEL event, for an observation nothing
-        renders.
+        The grant's only reader gates on ``needs_auth``, so a lookup here would write a
+        critical SEL event via ``grant_observed`` for nothing.
         """
         server = McpServerInfo(
             name="remote",
@@ -563,13 +591,10 @@ class TestProbeRemote:
 
     @pytest.mark.asyncio
     async def test_the_probe_asks_for_the_absent_grant_to_be_audited(self) -> None:
-        """The probe acts on absence, so it must not inherit the mint's poll default.
+        """The probe acts on absence, so it opts in to ``audit_absence``.
 
-        ``grant_observed`` records only the positive unless a caller opts in,
-        because the mint polls and would otherwise write a critical SEL event per
-        iteration. The probe is the opposite shape: one read, and the NEGATIVE is
-        what turns a row into "Sign-in required". Without the opt-in that acted-on
-        access leaves no trail at all.
+        ``grant_observed`` records only positives by default (the mint polls); the probe's
+        one negative read drives "Sign-in required" and must leave a trail.
         """
         from kiro_crew.mcp_discovery import _runtime_grant_present
 
@@ -580,17 +605,10 @@ class TestProbeRemote:
         lookup.assert_awaited_once_with("https://example.com/mcp", audit_absence=True)
 
     def test_importing_this_module_does_not_pull_in_the_mint_engine(self) -> None:
-        """The grant helpers are shared through a leaf module, not through the mint.
+        """The grant helpers are shared through ``mcp_grant``, not through the mint.
 
-        This module is reachable from the handlers package the gateway imports at
-        boot, and ``connections.mint`` reaches the agent and ACP layers -- which
-        ``test_the_handlers_package_does_not_import_the_mint_engine`` refuses to
-        have loaded at boot. Sharing via ``mcp_grant`` is what lets the grant
-        lookup be an ordinary module-scope import instead of a runtime one, so
-        that separation is the thing worth pinning.
-
-        Run in a subprocess: this test module already imports the mint, so an
-        in-process ``sys.modules`` check would always find it.
+        This module loads at gateway boot, and ``connections.mint`` pulls in the agent and
+        ACP layers. Run in a subprocess: this test module already imports the mint.
         """
         probe = (
             "import sys; import kiro_crew.mcp_discovery;"
@@ -606,11 +624,8 @@ class TestProbeRemote:
     async def test_a_re_probe_does_not_inherit_the_previous_endpoints_challenge(self) -> None:
         """Authorization evidence is per-probe, never carried forward.
 
-        The probe cache is keyed by NAME and ``list_servers`` rehydrates these
-        fields onto the row before a re-probe, so a server whose url was edited
-        arrives carrying the OLD endpoint's verdict. A probe that only ever SETS
-        the flags would keep reporting "Sign-in required" for an endpoint that
-        never asked for one.
+        The cache is keyed by NAME, so a server with an edited url arrives with the old
+        endpoint's flags; the probe must clear them, not only set them.
         """
         server = McpServerInfo(
             name="remote",
@@ -706,15 +721,10 @@ class TestProbeRemote:
 
     @pytest.mark.asyncio
     async def test_directory_qualified_command_reports_no_search_path(self) -> None:
-        """A directory-qualified command is looked up directly, not PATH-searched.
+        """A directory-qualified command reports a bare ``command not found: <cmd>``.
 
-        ``shutil.which`` returns before it reads ``path=`` when the command
-        carries a directory component, so it checks exactly the one location
-        named. Reporting a declared search path for it would tell the reader it
-        "searched N directories" that were never consulted -- the exact
-        not-installed vs installed-elsewhere confusion this avoids, stated
-        backwards. The error for such a command must be the bare
-        ``command not found: <cmd>`` with no directory list.
+        ``shutil.which`` ignores ``path=`` for such a command, so listing search
+        directories would name places that were never checked.
         """
         abs_missing = os.path.join(os.sep, "opt", "vendor", "bin", "ghost-mcp")
         server = McpServerInfo(name="dirq", command=abs_missing)
@@ -760,7 +770,6 @@ class TestProbeRemoteTimeout:
 
         assert result.status == "error"
         assert result.error == "timeout"
-        # Verify the configured timeout was actually used
         timeout_used = mock_session_cls.call_args.kwargs.get("timeout")
         assert timeout_used is not None
         assert timeout_used.total == 60
@@ -769,13 +778,9 @@ class TestProbeRemoteTimeout:
 class TestProbeHeaderReferenceExpansion:
     """The remote probe resolves ``${VAR}``/``${env:VAR}`` header references.
 
-    A static header whose value carries a runtime reference is a documented
-    form (docs/reference/kiro-cli/mcp/configuration.md) that kiro-cli expands
-    at session runtime. If the probe sent the reference as literal text, a
-    working configuration would render as Error / HTTP 401 with advice to
-    delete the header. The probe resolves references through
-    the gateway rewriter's declared-env expander — same regex, same
-    credential-filtered source view, same "unresolved stays literal" rule.
+    kiro-cli expands them at runtime (docs/reference/kiro-cli/mcp/configuration.md), so a
+    literal send would show a working config as HTTP 401. The probe uses the gateway
+    rewriter's declared-env expander and its credential-filtered source view.
     """
 
     def setup_method(self) -> None:
@@ -1091,3 +1096,440 @@ class TestProtocolVersionNegotiation:
 
         assert (result.status, result.error) == ("error", "boom")
         assert session.post.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_an_answered_error_is_marked_refused(self) -> None:
+        server = McpServerInfo(name="remote", url="https://example.com/mcp")
+        boom = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "sign in"}}
+        session = self._session([_http_reply(200, boom)])
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=session):
+            result = await _probe_remote(server)
+
+        assert (result.status, result.probe_mode) == ("error", "refused")
+
+    @pytest.mark.asyncio
+    async def test_a_tools_list_error_is_marked_refused(self) -> None:
+        server = McpServerInfo(name="remote", url="https://example.com/mcp")
+        ok = {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}
+        denied = {"jsonrpc": "2.0", "id": 2, "error": {"code": -32001, "message": "sign in"}}
+        session = self._session([_http_reply(200, ok), _http_reply(202), _http_reply(200, denied)])
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=session):
+            result = await _probe_remote(server)
+
+        assert (result.status, result.error) == ("error", "tools/list: sign in")
+        assert result.probe_mode == "refused"
+
+
+_REFUSED_ADDRESS = "URL host is a link-local or metadata address, or does not resolve"
+
+
+def _ok_session() -> MagicMock:
+    """A session that answers initialize, the notification and tools/list."""
+
+    def _resp(status: int, body: dict | None = None) -> MagicMock:
+        r = MagicMock()
+        r.status = status
+        r.content_type = "application/json"
+        r.headers = {}
+        if body is not None:
+            r.json = AsyncMock(return_value=body)
+        r.__aenter__ = AsyncMock(return_value=r)
+        r.__aexit__ = AsyncMock(return_value=False)
+        return r
+
+    session = MagicMock()
+    session.post = MagicMock(
+        side_effect=[
+            _resp(200, {"jsonrpc": "2.0", "id": 1, "result": {}}),
+            _resp(202),
+            _resp(200, {"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "search"}]}}),
+        ]
+    )
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    return session
+
+
+class TestProbeRemoteRejectsNonPublicUrls:
+    """The remote probe SSRF-vets its url before it POSTs.
+
+    A sandboxed process can write ``~/.kiro/crew/mcp.json``, so a link-local url (cloud
+    metadata) is refused and never contacted; public, loopback and private targets probe.
+    The autouse ``_stub_remote_probe_ssrf_vet`` fixture approves a NAME without DNS, while
+    an IP LITERAL still runs the real address checks.
+    """
+
+    def setup_method(self) -> None:
+        _probe_cache.clear()
+
+    def teardown_method(self) -> None:
+        _probe_cache.clear()
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://169.254.169.254/latest/meta-data/",  # cloud metadata (link-local)
+            "http://169.254.170.2/v2/credentials",  # container metadata (link-local)
+            "http://[fd00:ec2::254]/latest/meta-data/",  # IPv6 cloud metadata (not link-local)
+            "http://[fe80::1]/mcp",  # IPv6 link-local
+            "http://[::ffff:169.254.169.254]/mcp",  # IPv4-mapped spelling
+            "http://[2002:a9fe:a9fe::1]/mcp",  # 6to4 spelling
+            "http://[fd00:ec2::254%0]/latest/meta-data/",  # scoped IPv6 metadata (zone id)
+            "http://[fe80::1%0]/mcp",  # scoped IPv6 link-local
+            "http://2852039166/mcp",  # decimal spelling the OS resolver accepts
+            "http://0xa9fea9fe/mcp",  # hex spelling the OS resolver accepts
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_metadata_or_link_local_literal_is_refused_without_contact(
+        self, url: str
+    ) -> None:
+        server = McpServerInfo(name="remote", url=url)
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession") as session_cls:
+            result = await _probe_remote(server)
+
+        session_cls.assert_not_called()
+        assert result.status == "error"
+        assert result.error == _REFUSED_ADDRESS
+        # A refused probe exposes no handshake details and lists no tools.
+        assert result.sent_headers is None
+        assert result.tools == []
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://127.0.0.1:9100/mcp",  # an app backend's loopback MCP server
+            "http://[::1]:3000/mcp",  # IPv6 loopback
+            "http://0x7f000001:3000/mcp",  # alternate loopback encoding
+            "http://10.0.0.5:8000/mcp",  # RFC1918 private
+            "http://192.168.1.20/mcp",  # RFC1918 private
+            "http://100.64.0.7:8443/mcp",  # shared address space (a tailnet)
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_loopback_or_private_server_is_still_probed(self, url: str) -> None:
+        """No regression: a local or LAN server the operator configured -- or an
+        app backend registered on loopback -- probes as it did before the vet."""
+        server = McpServerInfo(name="local", url=url)
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=_ok_session()):
+            result = await _probe_remote(server)
+
+        assert result.status == "ok"
+        assert result.tools == ["search"]
+
+    @pytest.mark.asyncio
+    async def test_a_name_resolving_to_a_metadata_address_is_refused(self, monkeypatch) -> None:
+        """DNS-rebinding guard: the vet checks EVERY resolved address, so a name
+        that answers with a public AND a metadata address is refused. Drives the
+        REAL vet with its resolver pointed at that answer."""
+        from kiro_crew import link_unfurl as lu
+
+        monkeypatch.setattr(
+            lu, "_default_resolve", lambda _h, _p: ["93.184.216.34", "169.254.169.254"]
+        )
+        server = McpServerInfo(name="remote", url="https://rebind.example/mcp")
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession") as session_cls:
+            result = await _probe_remote(server)
+
+        session_cls.assert_not_called()
+        assert result.status == "error"
+        assert result.error == _REFUSED_ADDRESS
+
+    @pytest.mark.parametrize("host", ["devbox.internal.example", "printer.local"])
+    @pytest.mark.asyncio
+    async def test_a_name_resolving_to_a_private_address_is_probed(
+        self, monkeypatch, host: str
+    ) -> None:
+        """A LAN name (an mDNS ``.local`` one included) that answers with a
+        private address is probed: only link-local and metadata answers refuse."""
+        from kiro_crew import link_unfurl as lu
+
+        monkeypatch.setattr(lu, "_default_resolve", lambda _h, _p: ["10.1.2.3"])
+        server = McpServerInfo(name="lan", url=f"http://{host}:8000/mcp")
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=_ok_session()):
+            result = await _probe_remote(server)
+
+        assert result.status == "ok"
+
+    @pytest.mark.asyncio
+    async def test_an_unresolvable_host_is_refused_without_contact(self, monkeypatch) -> None:
+        """The vet fails closed on a host it could not resolve: no address was
+        checked, so none may be dialed, and the row says why."""
+        from kiro_crew import link_unfurl as lu
+
+        def _nxdomain(_host: str, _port: int) -> list[str]:
+            raise OSError("Name or service not known")
+
+        monkeypatch.setattr(lu, "_default_resolve", _nxdomain)
+        server = McpServerInfo(name="typo", url="https://mcp.exmaple.invalid/mcp")
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession") as session_cls:
+            result = await _probe_remote(server)
+
+        session_cls.assert_not_called()
+        assert result.status == "error"
+        assert result.error == _REFUSED_ADDRESS
+
+    @pytest.mark.asyncio
+    async def test_a_stalled_dns_lookup_is_bounded_by_the_probe_timeout(self, monkeypatch) -> None:
+        """The vet's lookup runs inside the probe timeout, as aiohttp's own did: a
+        resolver that never answers reports ``timeout`` and frees the probe's slot
+        instead of holding it until the OS gives up."""
+        import threading
+
+        from kiro_crew import link_unfurl as lu
+        from kiro_crew import mcp_discovery
+
+        release = threading.Event()
+
+        def _stalled_vet(_url: str, **_kw: object) -> lu.VettedUrl:
+            # Bounded so a broken run cannot strand the worker thread; the
+            # finally below releases it as soon as the probe has returned.
+            release.wait(timeout=30)
+            raise lu.UnfurlRejected("blocked_url")
+
+        monkeypatch.setattr(lu, "vet_unfurl_url", _stalled_vet)
+        monkeypatch.setattr(mcp_discovery, "_get_probe_timeout", lambda: 0.05)
+        server = McpServerInfo(name="slow-dns", url="https://slow.example/mcp")
+        try:
+            with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession") as session_cls:
+                result = await _probe_remote(server)
+        finally:
+            release.set()
+
+        session_cls.assert_not_called()
+        assert (result.status, result.error) == ("error", "timeout")
+
+    @pytest.mark.asyncio
+    async def test_a_url_carrying_credentials_is_refused_as_malformed(self) -> None:
+        """The vet refuses userinfo (aiohttp would turn it into a Basic header);
+        the row names that cause rather than an address one."""
+        server = McpServerInfo(name="remote", url="https://user:pw@mcp.example.com/mcp")
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession") as session_cls:
+            result = await _probe_remote(server)
+
+        session_cls.assert_not_called()
+        assert result.status == "error"
+        assert result.error == "URL is malformed or carries credentials"
+
+    @pytest.mark.asyncio
+    async def test_the_vet_runs_before_a_secretless_server_is_contacted(self) -> None:
+        """A plain (no ``secret://`` header) server still reaches the vet: the
+        header pre-check passes, and the metadata url is refused before any
+        POST -- so the fix does not depend on the header refusal firing first."""
+        server = McpServerInfo(
+            name="remote",
+            url="http://169.254.169.254/latest/meta-data/",
+            headers={"Authorization": "Bearer plain-token"},
+        )
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession") as session_cls:
+            result = await _probe_remote(server)
+
+        session_cls.assert_not_called()
+        assert result.status == "error"
+        assert result.error == _REFUSED_ADDRESS
+
+    @pytest.mark.asyncio
+    async def test_a_public_url_still_connects(self) -> None:
+        """No regression: a public remote server is vetted, pinned, and probed OK."""
+        server = McpServerInfo(name="remote", url="https://mcp.example.com/mcp")
+
+        init_resp = MagicMock()
+        init_resp.status = 200
+        init_resp.content_type = "application/json"
+        init_resp.headers = {}
+        init_resp.json = AsyncMock(return_value={"jsonrpc": "2.0", "id": 1, "result": {}})
+        init_resp.__aenter__ = AsyncMock(return_value=init_resp)
+        init_resp.__aexit__ = AsyncMock(return_value=False)
+
+        notif_resp = MagicMock()
+        notif_resp.status = 202
+        notif_resp.__aenter__ = AsyncMock(return_value=notif_resp)
+        notif_resp.__aexit__ = AsyncMock(return_value=False)
+
+        tools_resp = MagicMock()
+        tools_resp.status = 200
+        tools_resp.content_type = "application/json"
+        tools_resp.json = AsyncMock(
+            return_value={"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "search"}]}}
+        )
+        tools_resp.__aenter__ = AsyncMock(return_value=tools_resp)
+        tools_resp.__aexit__ = AsyncMock(return_value=False)
+
+        mock_session = MagicMock()
+        mock_session.post = MagicMock(side_effect=[init_resp, notif_resp, tools_resp])
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=mock_session):
+            result = await _probe_remote(server)
+
+        assert result.status == "ok"
+        assert result.tools == ["search"]
+
+    @pytest.mark.parametrize("port", [8443, 8000, 3000])
+    @pytest.mark.asyncio
+    async def test_a_public_url_on_a_nonstandard_port_connects(self, port: int) -> None:
+        """Regression: MCP servers commonly use non-web ports. A PUBLIC host on
+        :8443 / :8000 / :3000 must probe, not be refused by the 80/443 allowlist
+        -- the probe lifts it with ``allow_any_port`` while the address check
+        (what actually gates SSRF) is unchanged."""
+        server = McpServerInfo(name="remote", url=f"https://mcp.example.com:{port}/mcp")
+
+        def _resp(status: int, body: dict | None = None) -> MagicMock:
+            r = MagicMock()
+            r.status = status
+            r.content_type = "application/json"
+            r.headers = {}
+            if body is not None:
+                r.json = AsyncMock(return_value=body)
+            r.__aenter__ = AsyncMock(return_value=r)
+            r.__aexit__ = AsyncMock(return_value=False)
+            return r
+
+        mock_session = MagicMock()
+        mock_session.post = MagicMock(
+            side_effect=[
+                _resp(200, {"jsonrpc": "2.0", "id": 1, "result": {}}),
+                _resp(202),
+                _resp(200, {"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "search"}]}}),
+            ]
+        )
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=mock_session):
+            result = await _probe_remote(server)
+
+        assert result.status == "ok"
+        assert result.tools == ["search"]
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://169.254.169.254:8443/latest/meta-data/",  # metadata, nonstandard port
+            "http://[fd00:ec2::254]:8000/latest/meta-data/",  # IPv6 metadata, nonstandard port
+            "http://[fe80::1]:3000/mcp",  # IPv6 link-local, nonstandard port
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_metadata_url_on_a_nonstandard_port_is_still_refused(self, url: str) -> None:
+        """Lifting the port allowlist must NOT weaken the address check: a
+        link-local or metadata target is refused on any port."""
+        server = McpServerInfo(name="remote", url=url)
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession") as session_cls:
+            result = await _probe_remote(server)
+
+        session_cls.assert_not_called()
+        assert result.status == "error"
+        assert result.error == _REFUSED_ADDRESS
+
+
+async def _start_loopback_stub(handler) -> tuple[web.AppRunner, int]:
+    """One real HTTP stub on ``127.0.0.1``, on a port the OS picks."""
+    app = web.Application()
+    app.router.add_post("/{tail:.*}", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    return runner, runner.addresses[0][1]
+
+
+class TestProbeRemoteAgainstLoopbackStubs:
+    """The probe end to end, through the REAL vet and the REAL pinned connector.
+
+    The module fixture stubs ``pinned_connector`` out for the mocked-session
+    cases; these restore it, so the socket really is opened by the connector the
+    vet's answer pins. Only ``127.0.0.1`` stubs are dialed.
+    """
+
+    def setup_method(self) -> None:
+        _probe_cache.clear()
+
+    def teardown_method(self) -> None:
+        _probe_cache.clear()
+
+    @pytest.mark.asyncio
+    async def test_an_app_backend_on_loopback_probes_ok(self, monkeypatch) -> None:
+        """An app's MCP backend is registered at ``http://127.0.0.1:<port>/mcp``
+        (``apps/bridges_mcp._resolve_live_mcp_url``); the probe must list its tools."""
+        from kiro_crew import link_unfurl as lu
+
+        monkeypatch.setattr(lu, "pinned_connector", _real_pinned_connector)
+
+        async def _mcp(request: web.Request) -> web.Response:
+            body = await request.json()
+            if body.get("method") == "initialize":
+                return web.json_response(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"protocolVersion": "2025-06-18", "capabilities": {}},
+                    }
+                )
+            if body.get("method") == "tools/list":
+                return web.json_response(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"tools": [{"name": "app_tool"}]},
+                    }
+                )
+            return web.Response(status=202)
+
+        runner, port = await _start_loopback_stub(_mcp)
+        try:
+            result = await _probe_remote(
+                McpServerInfo(name="myapp:backend", url=f"http://127.0.0.1:{port}/mcp")
+            )
+        finally:
+            await runner.cleanup()
+
+        assert result.status == "ok", result.error
+        assert result.tools == ["app_tool"]
+
+    @pytest.mark.asyncio
+    async def test_a_redirect_is_reported_and_its_target_is_never_contacted(
+        self, monkeypatch
+    ) -> None:
+        """A vetted server's redirect is never followed. aiohttp follows a 307/308
+        by default, re-sending the POST body, and dials an IP-literal ``Location``
+        without asking the pinned resolver, so a followed redirect would reach an
+        address the vet never checked. The first stub answers every POST with a
+        307 to the second, which must never be contacted."""
+        from kiro_crew import link_unfurl as lu
+
+        monkeypatch.setattr(lu, "pinned_connector", _real_pinned_connector)
+        reached: list[str] = []
+
+        async def _target(request: web.Request) -> web.Response:
+            reached.append(request.path)
+            return web.json_response({"jsonrpc": "2.0", "id": 1, "result": {}})
+
+        target_runner, target_port = await _start_loopback_stub(_target)
+
+        async def _redirect(request: web.Request) -> web.Response:
+            raise web.HTTPTemporaryRedirect(f"http://127.0.0.1:{target_port}/mcp")
+
+        redirect_runner, redirect_port = await _start_loopback_stub(_redirect)
+        try:
+            result = await _probe_remote(
+                McpServerInfo(name="redirector", url=f"http://127.0.0.1:{redirect_port}/mcp")
+            )
+        finally:
+            await redirect_runner.cleanup()
+            await target_runner.cleanup()
+
+        assert reached == []
+        assert result.status == "error"
+        assert result.error == f"HTTP 307, redirects to http://127.0.0.1:{target_port}/mcp"
+        assert result.tools == []

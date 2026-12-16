@@ -16,6 +16,7 @@ import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-libra
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { store } from '../store'
+import { setUpdateProgress, sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { initI18n } from '../i18n'
 import SttSettings from '../pages/settings/SttSettings'
 import { api } from '../api/client'
@@ -39,6 +40,8 @@ vi.mock('../api/client', () => ({
     awsConsent: vi.fn(),
     grantAwsConsent: vi.fn(),
   },
+  // The restart's onError checks `instanceof ApiError` before it reads the socket.
+  ApiError: class ApiError extends Error {},
 }))
 
 const mockApi = api as unknown as {
@@ -176,7 +179,7 @@ describe('SttSettings provider-aware install surface', () => {
     // The prerequisite command from the backend is rendered verbatim…
     expect(screen.getByText(/amazon-transcribe>=0\.6,<1/)).toBeTruthy()
     // …with the next step that makes it take effect.
-    expect(screen.getByText(/restart the gateway/i)).toBeTruthy()
+    expect(screen.getByTitle(/restart the gateway/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /restart gateway/i })).toBeTruthy()
   })
 
@@ -197,7 +200,62 @@ describe('SttSettings provider-aware install surface', () => {
     fireEvent.click(screen.getByTestId('stt-restart-gateway'))
     await waitFor(() => expect(mockApi.restartGateway).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByTestId('stt-restart-gateway')).toBeDisabled())
-    finish()
+    await act(async () => { finish() })
+  })
+
+  it('gives the restart button a resting fill and a strong edge on the install box tint', async () => {
+    mount({
+      provider: 'transcribe',
+      prereqs: ["/opt/kirocrew/bin/python -m pip install 'boto3>=1.34,<2' 'amazon-transcribe>=0.6,<1'"],
+    })
+    await loaded()
+    const restart = screen.getByTestId('stt-restart-gateway')
+    expect(restart).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(restart).not.toHaveClass('bg-transparent')
+    expect(restart).not.toHaveClass('border-border')
+    // The armed step keeps its own warn fill.
+    fireEvent.click(restart)
+    expect(screen.getByTestId('stt-restart-gateway')).toHaveClass('!bg-[var(--warn)]')
+    expect(screen.getByTestId('stt-restart-gateway')).not.toHaveClass('bg-bg-elevated')
+  })
+
+  it('a restart refused after its 200 re-enables the button and shows why (#35351)', async () => {
+    mockApi.restartGateway.mockResolvedValue({ ok: true, status: 'restarting' })
+    mount({
+      provider: 'transcribe',
+      prereqs: ["/opt/kirocrew/bin/python -m pip install 'boto3>=1.34,<2' 'amazon-transcribe>=0.6,<1'"],
+    })
+    await loaded()
+
+    fireEvent.click(screen.getByTestId('stt-restart-gateway'))
+    fireEvent.click(screen.getByTestId('stt-restart-gateway'))
+    await waitFor(() => expect(screen.getByTestId('stt-restart-gateway')).toBeDisabled())
+    act(() => { store.dispatch(setUpdateProgress({ step: 'restarting', detail: 'Restarting server…' })) })
+    act(() => { store.dispatch(setUpdateProgress({ step: 'error', detail: 'Sessions did not drain in time.' })) })
+    expect(await screen.findByText('Sessions did not drain in time.')).toBeTruthy()
+    expect(screen.getByTestId('stt-restart-gateway')).not.toBeDisabled()
+    act(() => { store.dispatch(setUpdateProgress(null)) })
+  })
+
+  it('a restart request lost while the socket is still connected shows the failure and frees the button', async () => {
+    // The gateway answers a restart before it restarts, so a failed request
+    // with this tab still connected means no restart is coming.
+    mockApi.restartGateway.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    store.dispatch(sseConnected())
+    try {
+      mount({
+        provider: 'transcribe',
+        prereqs: ["/opt/kirocrew/bin/python -m pip install 'boto3>=1.34,<2' 'amazon-transcribe>=0.6,<1'"],
+      })
+      await loaded()
+
+      fireEvent.click(screen.getByTestId('stt-restart-gateway'))
+      fireEvent.click(screen.getByTestId('stt-restart-gateway'))
+      expect(await screen.findByText('Restart failed')).toBeTruthy()
+      await waitFor(() => expect(screen.getByTestId('stt-restart-gateway')).not.toBeDisabled())
+    } finally {
+      store.dispatch(sseDisconnected(null))
+    }
   })
 
   it('offers the restart for the local provider too, which also needs the extra', async () => {
@@ -250,6 +308,7 @@ describe('SttSettings provider-aware install surface', () => {
     await loaded()
     expect(screen.getByText('sudo apt-get install -y ffmpeg')).toBeTruthy()
     expect(screen.queryByText(/restart the gateway/i)).toBeNull()
+    expect(screen.queryByTitle(/restart the gateway/i)).toBeNull()
   })
 
   it('surfaces the ffmpeg gap for the local provider too', async () => {

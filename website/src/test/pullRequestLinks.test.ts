@@ -2,20 +2,30 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMessage, ChatSlot } from '../types'
 import {
   adoptSourceSelections,
+  commitDismissedSource,
   commitSourceSelection,
   extractPullRequestLinks,
   isSourceSelectionKey,
   commitRevealedSource,
+  loadDismissedSources,
   loadRevealedSources,
   loadSeenPullRequestLinks,
   loadSourceSelections,
+  findSourceForUrl,
   MAX_PULL_REQUEST_SOURCES,
   parseSourceLinkUrl,
   persistSeenPullRequestLinks,
   PullRequestLinkIndex,
   recordNewPullRequestLinks,
   slotChangeUrls,
+  sourceInstanceHost,
+  sourceLinkKey,
+  sourceProjectHost,
+  sourceProjectPath,
+  forgeChipLabel,
+  gitlabHostSet,
   sourceSelection,
+  withGitlabUrlRoot,
   withSourceSelection,
 } from '../utils/pullRequestLinks'
 
@@ -348,6 +358,37 @@ describe('extractPullRequestLinks', () => {
  * the SELECTION pointing at it is already durable. Holding the link in memory
  * only meant a reload remembered the url but could no longer produce it, and the
  * Changes reconciliation then normalised onto a different pull request. */
+describe('GitHub owner and repository case', () => {
+  const LISTED = 'https://github.com/acme/widgets/pull/10'
+  const SHOUTED = 'https://github.com/Acme/Widgets/pull/10'
+
+  it('lists one pull request mentioned in two letter cases, at the latest spelling', () => {
+    expect(extractPullRequestLinks(messages(`Opened ${LISTED}`, `Updated ${SHOUTED}`)).map(link => link.url))
+      .toEqual([SHOUTED])
+  })
+
+  it('keeps pull requests that differ by more than case apart', () => {
+    expect(extractPullRequestLinks(messages(LISTED, 'https://github.com/acme/widgets/pull/11'))).toHaveLength(2)
+  })
+
+  it('maps a url in another case onto the listed source', () => {
+    const listed = [parseSourceLinkUrl(LISTED)!]
+    expect(findSourceForUrl(listed, SHOUTED)?.url).toBe(LISTED)
+    expect(findSourceForUrl(listed, 'https://github.com/Acme/Widgets/pull/11')).toBeUndefined()
+  })
+
+  it('maps a GitHub Enterprise url in another case without its host list', () => {
+    const listed = [parseSourceLinkUrl('https://ghe.acme.example/acme/widgets/pull/3', [], [], ['ghe.acme.example'])!]
+    expect(findSourceForUrl(listed, 'https://ghe.acme.example/ACME/widgets/pull/3')?.url)
+      .toBe('https://ghe.acme.example/acme/widgets/pull/3')
+  })
+
+  it('does not fold GitLab paths, which it does not key by case', () => {
+    const listed = [parseSourceLinkUrl('https://gitlab.com/acme/svc/-/merge_requests/4')!]
+    expect(findSourceForUrl(listed, 'https://gitlab.com/Acme/svc/-/merge_requests/4')).toBeUndefined()
+  })
+})
+
 describe('revealed source persistence', () => {
   const PR = 'https://github.com/acme/widgets/pull/12'
   const ISSUE = 'https://github.com/acme/widgets/issues/9'
@@ -538,6 +579,15 @@ describe('parseSourceLinkUrl', () => {
       .toMatchObject({ provider: 'gitlab', number: 4, repo: 'service', kind: 'change' })
     expect(parseSourceLinkUrl('https://gitlab.com/acme/service/-/issues/8'))
       .toMatchObject({ provider: 'gitlab', number: 8, repo: 'service', kind: 'issue' })
+    expect(parseSourceLinkUrl('https://gitlab.com/acme/service/-/work_items/9'))
+      .toMatchObject({ provider: 'gitlab', number: 9, repo: 'service', kind: 'issue' })
+  })
+
+  it('rejects a GitLab group work item (an epic), which no issue fetch can load', () => {
+    expect(parseSourceLinkUrl('https://gitlab.com/groups/acme/-/work_items/5')).toBeNull()
+    expect(parseSourceLinkUrl('https://gitlab.com/Groups/acme/sub/-/work_items/5')).toBeNull()
+    expect(parseSourceLinkUrl('https://gitlab.com/acme/groups/-/work_items/7'))
+      .toMatchObject({ provider: 'gitlab', number: 7, repo: 'groups', kind: 'issue' })
   })
 
   it('canonicalises the url, dropping query, fragment and www', () => {
@@ -559,6 +609,59 @@ describe('parseSourceLinkUrl', () => {
     expect(parseSourceLinkUrl(mr)).toBeNull()
     expect(parseSourceLinkUrl(mr, ['gitlab.acme.internal']))
       .toMatchObject({ provider: 'gitlab', number: 7, repo: 'api', kind: 'change' })
+  })
+
+  it('accepts a self-managed GitLab whose allowlist entry carries a URL root', () => {
+    const mr = 'https://gitlab.acme.internal/gitlab/team/api/-/merge_requests/7'
+    expect(parseSourceLinkUrl(mr, ['gitlab.acme.internal/gitlab']))
+      .toMatchObject({ url: mr, provider: 'gitlab', number: 7, repo: 'api', kind: 'change' })
+  })
+
+  it('keeps the URL root out of the project path of a rooted GitLab link', () => {
+    const mr = 'https://gitlab.acme.internal/gitlab/team/api/-/merge_requests/7'
+    const link = parseSourceLinkUrl(mr, ['gitlab.acme.internal/gitlab'])!
+    expect(link.urlRoot).toBe('gitlab')
+    expect(sourceProjectPath(link)).toBe('team/api')
+    expect(forgeChipLabel(link)).toBe('team/api!7')
+  })
+
+  it('refuses a link outside the URL root and a group work item under it', () => {
+    const hosts = ['gitlab.acme.internal/gitlab']
+    expect(parseSourceLinkUrl('https://gitlab.acme.internal/other/team/api/-/merge_requests/7', hosts)).toBeNull()
+    expect(parseSourceLinkUrl('https://gitlab.acme.internal/gitlab/groups/team/-/work_items/12', hosts)).toBeNull()
+  })
+
+  it('keeps the URL root on a link the transcript scan emits', () => {
+    const rooted = 'https://gitlab.acme.internal/gitlab/team/api/-/merge_requests/7'
+    const cloud = 'https://gitlab.com/team/api/-/merge_requests/7'
+    const messages = [{ role: 'assistant', content: `${rooted} and ${cloud}` }] as ChatMessage[]
+    const links = extractPullRequestLinks(messages, ['gitlab.acme.internal/gitlab'])
+    expect(links.map(link => sourceProjectPath(link))).toEqual(['team/api', 'team/api'])
+    const index = new PullRequestLinkIndex()
+    const indexed = index.update('s1', messages, ['gitlab.acme.internal/gitlab'])
+    expect(indexed.find(link => link.url === rooted)?.urlRoot).toBe('gitlab')
+  })
+
+  it('resolves the URL root of a reveal restored without the allowlist', () => {
+    const mr = 'https://gitlab.acme.internal/gitlab/team/api/-/merge_requests/7'
+    commitRevealedSource('s1', 'change', mr)
+    const restored = loadRevealedSources().s1!.change!
+    expect(restored.urlRoot).toBeUndefined()
+    const resolved = withGitlabUrlRoot(restored, ['gitlab.acme.internal/gitlab'])
+    expect(resolved.urlRoot).toBe('gitlab')
+    expect(sourceProjectPath(resolved)).toBe('team/api')
+    localStorage.clear()
+  })
+
+  it('leaves a bare-host entry without a URL root', () => {
+    const mr = 'https://gitlab.acme.internal/team/api/-/merge_requests/7'
+    expect(parseSourceLinkUrl(mr, ['gitlab.acme.internal'])).not.toHaveProperty('urlRoot')
+  })
+
+  it('leaves a URL-root entry out of the served-at-root host set Issue Radar offers', () => {
+    expect([...gitlabHostSet(['gitlab.acme.internal/gitlab', 'Plain.Example.com:443'])]).toEqual([
+      'plain.example.com',
+    ])
   })
 })
 
@@ -1142,5 +1245,171 @@ describe('Bitbucket Server hosts', () => {
     expect(commitRevealedSource('slot-b', 'change', PR)).toBe(true)
     expect(loadRevealedSources()['slot-b'].change).toEqual(LINK)
     expect(commitRevealedSource('slot-c', 'change', `${PR}/overview`)).toBe(false)
+  })
+})
+
+describe('Gerrit hosts', () => {
+  const GERRIT = 'gerrit.acme.example:8443'
+  const CHANGE = `https://${GERRIT}/r/c/platform/hal/+/466698`
+  const LINK = { url: CHANGE, provider: 'gerrit', number: 466698, repo: 'platform/hal', kind: 'change' }
+
+  afterEach(() => { localStorage.clear() })
+
+  it('refuses a Gerrit link while no host is listed', () => {
+    expect(parseSourceLinkUrl(CHANGE)).toBeNull()
+    expect(extractPullRequestLinks(messages(`Pushed ${CHANGE}`))).toEqual([])
+  })
+
+  it('recognizes a listed host, keeps a patchset pin and drops the file or comment suffix', () => {
+    expect(parseSourceLinkUrl(`${CHANGE}/`, [], [], [], [], [GERRIT])).toEqual(LINK)
+    expect(parseSourceLinkUrl(`${CHANGE}/2/src/cache.py`, [], [], [], [], [GERRIT]))
+      .toEqual({ ...LINK, url: `${CHANGE}/2` })
+    expect(parseSourceLinkUrl(`${CHANGE}/comment/abc123/`, [], [], [], [], [GERRIT])).toEqual(LINK)
+    expect(parseSourceLinkUrl(`${CHANGE}/1..2`, [], [], [], [], [GERRIT])).toEqual(LINK)
+    expect(extractPullRequestLinks(messages(`Pushed ${CHANGE}.`), [], [], [], [], [GERRIT])).toEqual([LINK])
+    expect(parseSourceLinkUrl(`https://${GERRIT}/c/HAL/+/7`, [], [], [], [], [GERRIT]))
+      .toEqual({ url: `https://${GERRIT}/c/HAL/+/7`, provider: 'gerrit', number: 7, repo: 'HAL', kind: 'change' })
+  })
+
+  it('keeps a change closed from the Changes strip closed at a later patchset', () => {
+    commitDismissedSource('slot-g', `${CHANGE}/1`, true)
+    const later = parseSourceLinkUrl(`${CHANGE}/2`, [], [], [], [], [GERRIT])!
+    expect(loadDismissedSources('slot-g').has(sourceLinkKey(later))).toBe(true)
+    expect(loadDismissedSources('slot-other').size).toBe(0)
+  })
+
+  it('keeps a close whose write storage refused when the next one is made', () => {
+    const other = `https://${GERRIT}/c/platform/other/+/1`
+    const denied = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage denied') })
+    try {
+      commitDismissedSource('slot-q', `${CHANGE}/1`, true)
+      const second = commitDismissedSource('slot-q', other, true)
+      expect([...second.values()].sort()).toEqual([`${CHANGE}/1`, other].sort())
+      // A fresh read, as a remounted chat page makes, still has both closed.
+      expect([...loadDismissedSources('slot-q').values()].sort()).toEqual([`${CHANGE}/1`, other].sort())
+    } finally {
+      denied.mockRestore()
+    }
+    // Once a write lands, storage holds both and nothing is replayed.
+    commitDismissedSource('slot-q', other, false)
+    expect([...loadDismissedSources('slot-q').values()]).toEqual([`${CHANGE}/1`])
+  })
+
+  it('keeps every close a session can make, past the per-role tab cap', () => {
+    // Agent links and user links are capped separately, so more than one cap's
+    // worth of tabs can be closed in one session.
+    const urls = Array.from({ length: MAX_PULL_REQUEST_SOURCES + 1 }, (_, n) => `https://github.com/acme/widgets/pull/${n + 1}`)
+    for (const url of urls) commitDismissedSource('slot-cap', url, true)
+    expect(loadDismissedSources('slot-cap').size).toBe(urls.length)
+  })
+
+  it('keeps a reopen another window stored when this window closes something else', () => {
+    const other = `https://${GERRIT}/c/platform/other/+/1`
+    commitDismissedSource('slot-r', `${CHANGE}/1`, true)
+    localStorage.setItem('mc-pr-source-dismissed:slot-r', '[]')
+    commitDismissedSource('slot-r', other, true)
+    expect([...loadDismissedSources('slot-r').values()]).toEqual([other])
+  })
+
+  it('does not recognize lookalike, unlisted or malformed links', () => {
+    for (const url of [
+      `https://gerrit.acme.example/r/c/platform/hal/+/466698`,
+      `https://${GERRIT}.evil.example/c/platform/hal/+/466698`,
+      `https://${GERRIT}/466698`,
+      `https://${GERRIT}/c/466698`,
+      `https://${GERRIT}/q/466698`,
+      `https://${GERRIT}/c/+/1`,
+      `https://${GERRIT}/c/p/+/0`,
+      `https://${GERRIT}/c/p%2Fq/+/1`,
+    ]) {
+      expect(parseSourceLinkUrl(url, [], [], [], [], [GERRIT])).toBeNull()
+    }
+  })
+
+  it('leaves every existing provider as it was', () => {
+    for (const url of [
+      'https://github.com/acme/widgets/pull/12',
+      'https://gitlab.com/acme/widgets/-/merge_requests/3',
+      'https://acme.atlassian.net/browse/PROJ-9',
+    ]) {
+      expect(parseSourceLinkUrl(url, [], [], [], [], [GERRIT])).toEqual(parseSourceLinkUrl(url))
+    }
+  })
+
+  it('retro-detects transcript links when the allowlist arrives', () => {
+    const index = new PullRequestLinkIndex()
+    const history = messages(`Pushed ${CHANGE}`, 'done')
+    expect(index.update('slot-1', history)).toEqual([])
+    expect(index.update('slot-1', history, [], [], [], [], [GERRIT]).map(link => link.url)).toEqual([CHANGE])
+  })
+
+  it('lists a change once when a patchset-pinned and a plain link both appear', () => {
+    // The canonical url keeps a patchset pin, so the key cannot be the url: the
+    // backend's identity leaves the url out and the sidebar chips show one
+    // change, and the panel must agree with them rather than open two tabs.
+    const pinned = { ...LINK, url: `${CHANGE}/2` }
+    expect(sourceLinkKey(pinned)).toBe(sourceLinkKey(LINK))
+    expect(sourceLinkKey(LINK)).not.toBe(sourceLinkKey({ ...LINK, url: `https://${GERRIT}/c/platform/hal/+/1`, number: 1 }))
+    expect(sourceLinkKey(LINK)).not.toBe(sourceLinkKey({ ...LINK, url: `https://other.acme.example/c/platform/hal/+/466698` }))
+    // Two instances behind one host under different context paths are two
+    // changes even with the same project and number: the context path is in
+    // the url and nowhere else, so the key must come from the url.
+    const one = `https://${GERRIT}/one/c/platform/hal/+/466698`
+    const two = `https://${GERRIT}/two/c/platform/hal/+/466698`
+    expect(sourceLinkKey({ ...LINK, url: one })).not.toBe(sourceLinkKey({ ...LINK, url: two }))
+    expect(sourceLinkKey({ ...LINK, url: `${one}/2` })).toBe(sourceLinkKey({ ...LINK, url: one }))
+    expect(extractPullRequestLinks(messages(`See ${one}`, `and ${two}`), [], [], [], [], [GERRIT]).map(link => link.url))
+      .toEqual([one, two])
+    expect(extractPullRequestLinks(messages(`See ${CHANGE}`, `now ${CHANGE}/2`), [], [], [], [], [GERRIT]))
+      .toHaveLength(1)
+    // The selection remembered at patchset 1 still names the change once the
+    // list holds patchset 2, with no allowlist to hand: a listed source already
+    // passed it, so the remembered url is parsed the way persisted urls are.
+    const other = { ...LINK, url: `https://${GERRIT}/c/platform/other/+/1`, repo: 'platform/other', number: 1 }
+    expect(findSourceForUrl([other, pinned], CHANGE)).toEqual(pinned)
+    expect(findSourceForUrl([other, pinned], `${CHANGE}/3`)).toEqual(pinned)
+    expect(findSourceForUrl([other], CHANGE)).toBeUndefined()
+  })
+
+  it('persists a revealed Gerrit link across a reload', () => {
+    expect(commitRevealedSource('slot-g', 'change', CHANGE)).toBe(true)
+    expect(loadRevealedSources()['slot-g'].change).toEqual(LINK)
+    expect(commitRevealedSource('slot-h', 'change', `${CHANGE}/comment/x/`)).toBe(false)
+  })
+
+  it('recovers the project and host, so two servers qualify the tabs and chips', () => {
+    // The same change number can exist on every Gerrit server, so a project is
+    // unique only on its host: both are part of the identity the tab-strip and
+    // chip qualifier keys on, as for self-managed GitLab.
+    expect(sourceProjectPath(LINK)).toBe('platform/hal')
+    expect(sourceProjectHost(LINK)).toBe(GERRIT)
+    expect(sourceProjectPath({ url: `https://${GERRIT}/c/HAL/+/7`, provider: 'gerrit' })).toBe('HAL')
+    expect(sourceProjectPath({ url: `https://${GERRIT}/c/HAL/+/7/2`, provider: 'gerrit' })).toBe('HAL')
+    expect(sourceProjectPath({ url: 'not a url', provider: 'gerrit' })).toBeNull()
+  })
+
+  it('names the instance host beside a provider whose name does not imply it', () => {
+    // Two Gerrit servers render the same word "Gerrit"; the host is what tells
+    // them apart. github.com and gitlab.com are implied by their provider name,
+    // an Enterprise or self-managed host is not. Jira and a registered provider
+    // name nothing.
+    expect(sourceInstanceHost(LINK)).toBe(GERRIT)
+    expect(sourceInstanceHost({ url: 'https://bitbucket.acme.example/projects/P/repos/r/pull-requests/1', provider: 'bitbucket_server' })).toBe('bitbucket.acme.example')
+    expect(sourceInstanceHost({ url: 'https://github.com/acme/widgets/pull/12', provider: 'github' })).toBeNull()
+    expect(sourceInstanceHost({ url: 'https://ghe.acme.example/acme/widgets/pull/12', provider: 'github' })).toBe('ghe.acme.example')
+    expect(sourceInstanceHost({ url: 'https://gitlab.com/acme/svc/-/merge_requests/3', provider: 'gitlab' })).toBeNull()
+    expect(sourceInstanceHost({ url: 'https://gitlab.internal:8443/acme/svc/-/merge_requests/3', provider: 'gitlab' })).toBe('gitlab.internal:8443')
+    expect(sourceInstanceHost({ url: 'https://acme.atlassian.net/browse/PROJ-9', provider: 'jira' })).toBeNull()
+    expect(sourceInstanceHost({ url: 'https://code.example/cr/1', provider: 'crux' })).toBeNull()
+    expect(sourceInstanceHost({ url: 'not a url', provider: 'gerrit' })).toBeNull()
+  })
+})
+
+describe('mergeActions capability', () => {
+  it('a registered descriptor that predates mergeActions inherits mergeState', async () => {
+    const { sourceProviderMeta } = await import('../utils/sourceProviderMeta')
+    expect(sourceProviderMeta('gerrit').capabilities).toMatchObject({ mergeState: true, mergeActions: false })
+    expect(sourceProviderMeta('github').capabilities).toMatchObject({ mergeState: true, mergeActions: true })
+    expect(sourceProviderMeta('bitbucket_server').capabilities).toMatchObject({ mergeState: false, mergeActions: false })
   })
 })

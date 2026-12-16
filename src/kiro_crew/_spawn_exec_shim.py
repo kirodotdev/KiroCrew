@@ -2,12 +2,14 @@
 
 Spawned as::
 
-    <sys.executable> -I -S -c <this file's source> [--rlimits=SPEC] [--oom-bias]
-        [--chdir-fd=N] [--ctty-fd=N] -- argv...
+    <interpreter> -I -S -c <this file's source> [--rlimits=SPEC] [--oom-bias]
+        [--nice=N] [--chdir-fd=N] [--ctty-fd=N] -- argv...
 
 and replaces itself with ``argv`` via ``execv``, so the PID, process group,
 session, inherited fds, and exit status the caller observes are all the child's
-own -- this is a shim, not a supervisor: it never forks and never waits.
+own -- this is a shim, not a supervisor: it never forks and never waits. The
+interpreter is ``supervised_tree.supervisor_interpreter()``: on Linux the program
+the gateway runs, never a virtual environment's ``bin/python``.
 
 Why this exists
 ---------------
@@ -52,8 +54,15 @@ except ImportError:  # pragma: no cover - Windows has no POSIX rlimits
 
 _RLIMIT_FLAG = "--rlimits="
 _OOM_BIAS_FLAG = "--oom-bias"
+_NICE_FLAG = "--nice="
 _CHDIR_FD_FLAG = "--chdir-fd="
 _CTTY_FD_FLAG = "--ctty-fd="
+# The three jobs ``Popen`` does in a forked child, done here instead when the
+# parent started this shim with ``posix_spawn`` (no fork, so no copy of the
+# gateway's memory): ``start_new_session``, ``cwd`` and ``close_fds``.
+_SETSID_FLAG = "--setsid"
+_CHDIR_FLAG = "--chdir="
+_CLOSE_FDS_FLAG = "--close-fds"
 _ARGV_SEPARATOR = "--"
 # Shell convention for "command found but could not be executed", so a caller
 # that only sees the exit status can still tell an exec failure from the
@@ -154,6 +163,23 @@ def _bias_oom_score() -> None:
         pass
 
 
+def _lower_cpu_priority(increment: int) -> None:
+    """Raise this process's nice value by *increment* (``os.nice``).
+
+    So a busy agent tree yields CPU to the gateway under contention when no
+    cgroup ``CPUWeight`` covers it. Inherited across ``exec`` and by
+    descendants. Unprivileged (only lowering priority), best-effort -- never
+    raises.
+    """
+    lower = getattr(os, "nice", None)
+    if lower is None or increment <= 0:
+        return
+    try:
+        lower(increment)
+    except OSError:
+        pass
+
+
 def _enter_bound_directory(fd: int) -> bool:
     """``fchdir`` into an inherited directory descriptor, then close it.
 
@@ -223,6 +249,39 @@ def _acquire_controlling_tty(fd: int) -> bool:
     return True
 
 
+def _close_inherited_fds() -> None:
+    """Close every descriptor above stderr, as ``Popen(close_fds=True)`` would.
+
+    A ``posix_spawn`` start cannot close them on macOS, so the child arrives
+    holding every INHERITABLE descriptor of the parent (Python opens its own as
+    non-inheritable, so these are few). Listing ``/dev/fd`` (``/proc/self/fd`` on
+    Linux) visits only the open ones; ``closerange`` up to the soft limit is the
+    fallback.
+    """
+    for fd_dir in ("/proc/self/fd", "/dev/fd"):
+        try:
+            names = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for name in names:
+            try:
+                fd = int(name)
+            except ValueError:
+                continue
+            if fd > 2:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        return
+    limit = 65536
+    if _resource is not None:
+        soft = _resource.getrlimit(_resource.RLIMIT_NOFILE)[0]
+        if soft != _resource.RLIM_INFINITY:
+            limit = soft
+    os.closerange(3, limit)
+
+
 def _default_ignored_signals() -> list[int]:
     """Give the terminal session the default dispositions a login would.
 
@@ -276,14 +335,35 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     spec = ""
     want_oom_bias = False
+    nice_increment = 0
     chdir_fd: int | None = None
     ctty_fd: int | None = None
+    want_setsid = False
+    chdir_path: str | None = None
+    want_close_fds = False
     while args and args[0] != _ARGV_SEPARATOR:
         item = args.pop(0)
         if item.startswith(_RLIMIT_FLAG):
             spec = item[len(_RLIMIT_FLAG) :]
         elif item == _OOM_BIAS_FLAG:
             want_oom_bias = True
+        elif item.startswith(_NICE_FLAG):
+            raw_nice = item[len(_NICE_FLAG) :]
+            try:
+                nice_increment = int(raw_nice)
+            except ValueError:
+                nice_increment = -1
+            if nice_increment < 0:
+                # Fail closed like the other valued flags: a malformed value
+                # means the caller and this shim disagree about the contract.
+                sys.stderr.write(f"spawn shim: bad {_NICE_FLAG}{raw_nice!r}\n")
+                return _EXEC_FAILED
+        elif item == _SETSID_FLAG:
+            want_setsid = True
+        elif item == _CLOSE_FDS_FLAG:
+            want_close_fds = True
+        elif item.startswith(_CHDIR_FLAG):
+            chdir_path = item[len(_CHDIR_FLAG) :]
         elif item.startswith(_CTTY_FD_FLAG):
             raw_fd = item[len(_CTTY_FD_FLAG) :]
             try:
@@ -332,6 +412,25 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("spawn shim: command argv is not encodable\n")
         return _EXEC_FAILED
 
+    # The posix_spawn start's stand-ins for Popen's child-side setup, in Popen's
+    # order: new session, then the working directory, then the descriptors.
+    # Looked up like ``os.login_tty`` above: the shim only ever runs on POSIX.
+    new_session = getattr(os, "setsid", None)
+    if want_setsid and new_session is not None:
+        try:
+            new_session()
+        except OSError:
+            pass  # already a session leader: what was asked for already holds
+    if chdir_path is not None:
+        try:
+            os.chdir(chdir_path)
+        except OSError as exc:
+            # Fail closed: Popen's own cwd failure fails the spawn too.
+            sys.stderr.write(f"spawn shim: cannot enter {chdir_path!r}: {exc.strerror}\n")
+            return _EXEC_FAILED
+    if want_close_fds:
+        _close_inherited_fds()
+
     # Ahead of the limits, like every other allocating step: the failure path
     # here writes to stderr, and a tight RLIMIT_AS must not be what breaks it.
     if chdir_fd is not None and not _enter_bound_directory(chdir_fd):
@@ -342,6 +441,8 @@ def main(argv: list[str] | None = None) -> int:
     _apply_rlimits(pairs)
     if want_oom_bias:
         _bias_oom_score()
+    if nice_increment:
+        _lower_cpu_priority(nice_increment)
     # execv, not execve: the environment this process was given IS the
     # environment the caller built for the command, and passing it through
     # untouched avoids rebuilding the whole mapping under the new limits.

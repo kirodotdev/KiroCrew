@@ -43,13 +43,16 @@ def _take_prior_dropped_grant() -> Any:
         return None
 
 
-def _apply_startup_yolo(state: DashboardState, cfg: Any) -> None:
+def _apply_startup_yolo(state: DashboardState, cfg: Any, approval_mode: str | None = None) -> None:
     """Enable the safety override at startup if the operator declared it.
 
     ``agent.dangerouslySkipPermissions`` is a STANDING operator instruction, so the grant it creates
     does not expire — a lapse after 24h would silently drop the user back to
     prompt-for-everything, which breaks flows driven from Slack/Discord and from
     cron where nobody is watching the dashboard to re-enable it.
+    ``gateway --approval yolo`` declares the same grant for one launch (source ``cli``),
+    so dashboard chats auto-approve like the gateway's background turns do. Slack and
+    channel-linked dashboard turns ignore it (``SafetyOverride.is_cli_launch``).
 
     State is in-memory, so the grant is re-established and re-audited on every
     startup rather than persisted. An enterprise policy can forbid a
@@ -67,18 +70,20 @@ def _apply_startup_yolo(state: DashboardState, cfg: Any) -> None:
     except Exception:
         logger.warning("Could not apply the configured YOLO duration", exc_info=True)
 
-    if not cfg.agent.dangerously_skip_permissions:
+    declared = cfg.agent.dangerously_skip_permissions
+    if not declared and approval_mode != "yolo":
         return
     try:
-        result = grant_declared_yolo()
+        result = grant_declared_yolo() if declared else grant_declared_yolo("cli")
     except Exception:
-        logger.error("Failed to activate safety override from config", exc_info=True)
+        logger.error("Failed to activate safety override at startup", exc_info=True)
         return
     if not result.active:
-        logger.error("Safety override activation refused (SEL audit failure?)")
+        logger.error("Safety override activation refused (policy or SEL audit failure)")
         return
     logger.info(
-        "Safety override enabled at startup (dangerouslySkipPermissions=true, %s)",
+        "Safety override enabled at startup (%s, %s)",
+        "dangerouslySkipPermissions=true" if declared else "--approval yolo",
         "no expiry" if result.ttl == 0 else f"expires in {result.ttl}s per policy",
     )
 
@@ -123,21 +128,18 @@ def _unattended_expiry_text(loop_count: int, source: str) -> str:
     Claiming the run has stopped would send an operator to rescue a healthy one.
     """
     stall = (
-        f"{loop_count} monitor loop(s) are still running, but auto-approval has "
-        f"ended, so any cycle that relied on it now waits on a per-tool approval "
-        f"that nobody is there to give. (A session granted its own trust is "
-        f"unaffected.)"
+        f"{loop_count} monitor loop(s) are still running, and any cycle that "
+        f"relied on it now waits for a tool approval. Sessions with their own "
+        f"trust are unaffected."
     )
     if source == POLICY_REVOKED_SOURCE:
         return (
-            f"{stall} Auto-approve was disabled by organization policy, so it "
-            f"cannot be re-enabled while the policy is in effect — contact your "
-            f"administrator if you believe this is unexpected."
+            f"Contact your administrator if this is unexpected: organization "
+            f"policy keeps auto-approve off. {stall}"
         )
     return (
-        f"{stall} Re-enable auto-approve to resume. For runs meant to go "
-        f"unattended overnight, Settings → agent.yolo_duration has an "
-        f"'until_shutdown' option that has no timed expiry."
+        f"Re-enable auto-approve to resume: {stall} For overnight runs, set "
+        f"agent.yolo_duration to until_shutdown in Settings."
     )
 
 
@@ -165,12 +167,17 @@ def _notify_unattended_expiry(state: "DashboardState", source: str) -> None:
         len(armed),
     )
     body = _unattended_expiry_text(len(armed), source)
+    # The dashboard copy of that body: one id per wording, the same split.
+    copy_id = "auto_approve_expired_unattended"
+    if source == POLICY_REVOKED_SOURCE:
+        copy_id = "auto_approve_expired_unattended_policy"
     try:
         state.notify(
             "safety_override",
             _UNATTENDED_EXPIRY_TITLE,
             body,
             meta={"loops": len(armed), "source": source},
+            i18n={"id": copy_id, "params": {"loops": len(armed)}},
         )
     except Exception:
         # ERROR, not debug: this notice is the only operator-visible trace that an
@@ -254,29 +261,49 @@ def _dispatch_override_expiry_notification(
 
 
 async def _notify_restart_dropped_grant(state: DashboardState) -> None:
-    """Tell the operator about a safety-override grant the previous process lost.
+    """Put back a grant this boot keeps, and tell the operator about one it lost.
 
-    A grant that was live when the process went down is GONE -- grants are
-    in-memory by design and this does not change that. What it changes is that
-    the operator now hears about it. Without this, someone who granted six
-    hours of auto-approval and restarted an hour later got no signal at all:
-    the next unattended run just stopped on a prompt nobody was waiting for.
+    An ad-hoc grant that was live when the process went down comes back when the
+    exit was not a stop the user chose (``kept_yolo.restore_at_boot``), and the
+    operator gets a note saying so. A grant that does not come back -- the user
+    stopped Kiro Crew, the policy now denies it, or the record could not be
+    verified -- is gone, and the operator hears about that instead when it still
+    had time left, except after a stop the user chose, which ended it on purpose.
 
-    Read OFF the loop and off the boot path: it is a file open on a filesystem
-    that may be slow, and nothing about boot should wait on it (found in
-    review). Safe to run after the startup grant because the record carries the
-    writing pid, so this process's own record is never read as a dropped one.
+    Read OFF the loop and off the boot path: both are file opens on a filesystem
+    that may be slow. Safe to run after the startup grant because the breadcrumb
+    carries the writing image's token, so this process's own record is never read
+    as a dropped one.
 
-    Notice only, never a restored grant, and withheld when auto-approve is live
-    RIGHT NOW: a declared grant that the enterprise ceiling clamps to a timed
-    one is re-established by ``_apply_startup_yolo`` first, and telling the operator
-    it is "OFF" while it is on would be worse than saying nothing. A lapsed
-    grant, a config-declared one and an ``until_shutdown`` one are all silent
-    too -- see ``take_dropped_grant``.
+    The dropped notice is withheld when auto-approve is live RIGHT NOW: a declared
+    grant the enterprise ceiling clamps to a timed one is re-established by
+    ``_apply_startup_yolo`` first, and a kept grant by the restore above. A lapsed
+    grant, a config-declared one and an ``until_shutdown`` one are silent too --
+    see ``take_dropped_grant``.
     """
+    # A grant kept across an exit the user did not choose comes back first, so the
+    # dropped-grant notice below is withheld for it (``kept_yolo``). Both read the
+    # previous process's records off the loop.
+    from kiro_crew import kept_grants, kept_yolo
+    from kiro_crew.safety_override import dropped_grant_note_copy
+
+    try:
+        _kept = await asyncio.to_thread(kept_yolo.restore_at_boot)
+        if _kept is not None:
+            state.notify(
+                "safety",
+                "Auto-approve was kept after a restart",
+                kept_yolo.describe(_kept),
+                meta={"source": _kept.source, "remaining_secs": _kept.remaining_secs},
+                i18n=kept_yolo.note_copy(_kept),
+            )
+    except Exception:
+        logger.warning("Could not restore a kept safety override", exc_info=True)
     try:
         _dropped_grant = await asyncio.to_thread(_take_prior_dropped_grant)
-        if _dropped_grant is not None and not safety_override().is_active():
+        # A stop the user chose ended the grant on purpose, so it is owed no notice.
+        _user_stopped = kept_grants.boot_verdict() == kept_grants.VERDICT_USER_STOP
+        if _dropped_grant is not None and not _user_stopped and not safety_override().is_active():
             state.notify(
                 "safety",
                 "Auto-approve was dropped by a restart",
@@ -285,6 +312,7 @@ async def _notify_restart_dropped_grant(state: DashboardState) -> None:
                     "source": _dropped_grant.source,
                     "remaining_secs": _dropped_grant.remaining_secs,
                 },
+                i18n=dropped_grant_note_copy(_dropped_grant),
             )
     except Exception:
         # Startup must not fail over a notification. The grant is off either

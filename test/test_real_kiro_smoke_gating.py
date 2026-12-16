@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import json
 import sys
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -271,7 +272,7 @@ class TestTypedReadApproval:
             ],
         }
         client = _ClientStub([first, first, final])
-        with patch.object(rk.time, "sleep", return_value=None):
+        with patch.object(rk, "_SLOT_POLL_SECS", 0.001):
             assistant, tool = rk._await_completed_turn(client, "slot", path, nonce, 1.0)
         assert assistant["content"] == nonce
         assert tool["meta"]["done"] is True
@@ -287,7 +288,7 @@ class TestTypedReadApproval:
         permission["content"] = "Read file"
         permission["meta"]["tool_input"] = write_tool["meta"]["input"]
         client = _ClientStub([{"running": True, "queue": [], "messages": [write_tool, permission]}])
-        with patch.object(rk.time, "sleep", return_value=None):
+        with patch.object(rk, "_SLOT_POLL_SECS", 0.001):
             with pytest.raises(AssertionError, match="operation other than"):
                 rk._await_completed_turn(client, "slot", path, "nonce", 1.0)
         assert client.posts == [("/api/approvals/approval-1/reject", {})]
@@ -315,7 +316,7 @@ class TestTypedReadApproval:
             ],
         }
         client = _ClientStub([first, second])
-        with patch.object(rk.time, "sleep", return_value=None):
+        with patch.object(rk, "_SLOT_POLL_SECS", 0.001):
             with pytest.raises(AssertionError, match="more than one permission"):
                 rk._await_completed_turn(client, "slot", path, "nonce", 1.0)
         assert client.posts == [
@@ -340,8 +341,7 @@ class TestConfinedRealSmoke:
         other = tmp_path / "other.txt"
         nonce.write_text("allowed", encoding="utf-8")
         other.write_text("forbidden", encoding="utf-8")
-        agent, policy_path = rk._confined_project(tmp_path, nonce)
-        spec = json.loads((tmp_path / ".kiro" / "agents" / f"{agent}.json").read_text())
+        spec, policy_path = rk._confined_project(tmp_path, nonce)
         assert spec["tools"] == ["@real-smoke/read"]
         assert spec["allowedTools"] == []
         assert set(spec["mcpServers"]) == {"real-smoke"}
@@ -405,6 +405,52 @@ class TestConfinedRealSmoke:
         )
         assert assistant["content"] == "nonce"
         assert client.posts == []
+
+    def test_confined_positive_does_not_count_the_tool_loader_as_a_read(self, rk, tmp_path):
+        path = tmp_path / "nonce.txt"
+        loader = {
+            "role": "tool",
+            "content": "Load Resource",
+            "meta": {
+                "tool_call_id": "tc-load",
+                "kind": "other",
+                "input": json.dumps({"id": "tool::read"}),
+                "done": True,
+                "output": "loaded",
+            },
+        }
+        client = _ClientStub(
+            [
+                {
+                    "running": False,
+                    "messages": [
+                        loader,
+                        _tool(path, done=True, output="nonce"),
+                        {"role": "assistant", "content": "nonce"},
+                    ],
+                }
+            ]
+        )
+        _, tool = rk._await_completed_turn(client, "slot", path, "nonce", 1, require_manual=False)
+        assert tool["meta"]["tool_call_id"] == "tc-read"
+
+    def test_confined_positive_counts_one_read_once_across_its_tool_messages(self, rk, tmp_path):
+        # An auto-approved call gets a second tool row with the same call id.
+        path = tmp_path / "nonce.txt"
+        client = _ClientStub(
+            [
+                {
+                    "running": False,
+                    "messages": [
+                        _tool(path),
+                        _tool(path, done=True, output="nonce"),
+                        {"role": "assistant", "content": "nonce"},
+                    ],
+                }
+            ]
+        )
+        _, tool = rk._await_completed_turn(client, "slot", path, "nonce", 1, require_manual=False)
+        assert tool["meta"]["done"] is True
 
     def test_confined_positive_rejects_autoapproved_other_read(self, rk, tmp_path):
         client = _ClientStub(
@@ -561,10 +607,21 @@ class TestPrivateWriterIsolation:
         with pytest.raises(AssertionError, match="native transcripts"):
             rk._native_transcript_count(tmp_path / "private")
 
-    def test_native_proof_rejects_nonregular_entry(self, rk, tmp_path):
-        root = tmp_path / "sessions" / "cli"
-        root.mkdir(parents=True)
-        (root / "d09f6a4a-e8c8-4a19-9598-1cb92b1d26d8.jsonl").mkdir()
+    def test_native_proof_counts_a_kas_session_record(self, rk, tmp_path):
+        record = tmp_path / "sessions" / "kas-id" / f"sess_{uuid.uuid4()}" / "messages.jsonl"
+        record.parent.mkdir(parents=True)
+        record.write_bytes(b"synthetic KAS transcript")
+        assert rk._native_transcript_count(tmp_path) == 1
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "cli/d09f6a4a-e8c8-4a19-9598-1cb92b1d26d8.jsonl",
+            "kas-id/sess_d09f6a4a-e8c8-4a19-9598-1cb92b1d26d8/messages.jsonl",
+        ],
+    )
+    def test_native_proof_rejects_nonregular_entry(self, rk, tmp_path, entry):
+        (tmp_path / "sessions" / entry).mkdir(parents=True)
         with pytest.raises(AssertionError, match="regular"):
             rk._native_transcript_count(tmp_path)
 
@@ -633,3 +690,55 @@ class TestPrivateWriterIsolation:
             with rk._booted_with_real_kiro("native-cli"):
                 pass
         assert home.exists(), "smoke must not perform a second independent cleanup"
+
+    def test_smoke_home_is_configured_before_the_gateway_boots(self, rk, tmp_path):
+        # Where the host seals config.json, this process's write after boot is never endorsed;
+        # a folder agent's mcpServers are dropped, so the agent goes to the user level.
+        import shutil
+        from types import SimpleNamespace
+
+        home = tmp_path / "rig"
+        home.mkdir()
+        env = {
+            "KIROCREW_HOME": str(home),
+            "KIRO_HOME": str(home / "kiro"),
+            "KIROCREW_KIRO_BIN": "native-cli",
+        }
+        payload = {
+            "actual_home": str(home / "kiro"),
+            "target": str(home / "kiro" / "agents"),
+            "blockers": [],
+        }
+        project = tmp_path / "project"
+        agent = {"name": "real-smoke--readonly", "mcpServers": {"real-smoke": {}}}
+        at_boot: dict = {}
+
+        @contextlib.contextmanager
+        def spawn(**kwargs):
+            kwargs["before_spawn"](env, tmp_path)
+            at_boot.update(json.loads((home / "config.json").read_text(encoding="utf-8")))
+            at_boot["agent"] = json.loads(
+                (home / "kiro" / "agents" / "real-smoke--readonly.json").read_text(encoding="utf-8")
+            )
+            yield SimpleNamespace(
+                home=home,
+                port=1,
+                token="synthetic",
+                diagnostics=lambda: "",
+                teardown_confirmed=True,
+            )
+            shutil.rmtree(home)
+
+        with (
+            patch("kiro_crew.testing.harness.spawn_feature_gateway", side_effect=spawn),
+            patch.object(rk, "_run_private_probe", return_value=payload),
+            patch.object(rk, "_probe_signed_in"),
+            patch.object(rk, "_Client", lambda *_args: _ClientStub([{}])),
+        ):
+            with rk._booted_with_real_kiro("native-cli", project, agent):
+                pass
+        assert at_boot["dashboard"]["default_project"] == str(project)
+        assert at_boot["session"]["eager_spawn"] is False
+        assert at_boot["agent"]["name"] == "real-smoke--readonly"
+        server_env = at_boot["agent"]["mcpServers"]["real-smoke"]["env"]
+        assert server_env["KIROCREW_HOME"] == str(home.resolve())

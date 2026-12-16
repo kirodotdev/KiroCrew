@@ -12,8 +12,8 @@ on the one class.
 
 Instance fields written: ``_chained_hop_identity``, ``_chained_hop_port``,
 ``_chained_ttl``, ``_last_error``, ``_lent_hops``, ``_pending_lends``,
-``_refresh_tasks``, ``_retirements``, ``_token_minted_at``, ``_token_ttl_secs``,
-``_tokens``.
+``_refresh_errors``, ``_refresh_tasks``, ``_retirements``, ``_token_minted_at``,
+``_token_ttl_secs``, ``_tokens``.
 
 Instance fields read: ``_lock``, ``_mint_token``, ``_reconfiguring``, ``_registry``,
 ``_tunnel_epoch``, ``_tunnels``.
@@ -41,6 +41,21 @@ if TYPE_CHECKING:
 
 #: The manager's own logger: this code logs under the facade module's name.
 logger = logging.getLogger("kiro_crew.instances.ssh_tunnel_manager")
+
+#: How much of a failed re-mint's error text is kept for the route to show.
+_REFRESH_ERROR_MAX_CHARS = 600
+
+
+def _bounded(text: str) -> str:
+    """*text* cut to ``_REFRESH_ERROR_MAX_CHARS``, keeping both ends.
+
+    The start says which mint failed and the end is ssh's own last line, which a
+    verbose log ahead of it would otherwise push out.
+    """
+    if len(text) <= _REFRESH_ERROR_MAX_CHARS:
+        return text
+    half = _REFRESH_ERROR_MAX_CHARS // 2
+    return f"{text[:half]} ... {text[-half:]}"
 
 
 class _Moved(NamedTuple):
@@ -122,7 +137,7 @@ def _lent_hop_ttl(inst: Instance) -> str:
 
 
 async def mint_embed_token(
-    self: SshTunnelManager, instance_id: str, embed_parent_port: int
+    self: SshTunnelManager, instance_id: str, embed_parent_port: int, *, own_page: bool = False
 ) -> tuple[bool, dict]:
     """Mint *instance_id*'s token for ANOTHER gateway's pane.
 
@@ -137,7 +152,7 @@ async def mint_embed_token(
 
     One thing IS recorded: the hop we lent and when the token we issued against
     it expires, in the registry document's own port-keyed lease table (see
-    :meth:`InstanceRegistry.lend_hop`). Until that moment the port is withheld
+    :meth:`InstancesRegistry.lend_hop`). Until that moment the port is withheld
     from allocation -- see :meth:`_reserved_ports` -- because the hub rides the
     port NUMBER, and handing that number to another crew while the hub's token
     is still valid is what delivers one crew's credential to a different crew's
@@ -158,11 +173,23 @@ async def mint_embed_token(
     answered. On failure the payload carries ``error`` / ``code`` plus the HTTP
     ``status`` the route should answer with, so the handler translates without
     string-matching.
+
+    *own_page* is the one asker that is not another gateway: a browser on OUR
+    dashboard, reaching it through a port forward that listens on another number
+    (the desktop app's managed tunnel), so the port it names is where our own page
+    is served to it. That credential rides our forward to the crew and no hop past
+    it, the depth our own pane already has, so a crew we reach through a parent is
+    answered too: the parent mints it, asked with that port the way it is asked for
+    our own pane, and its reply must pair with our forward as a stored one must.
+    Without the flag the depth refusal stands, because a gateway asking would ride
+    one hop further than its own registry counts. The flag hands this owner-only
+    caller nothing it lacks: ``connect`` gives it the same crew's token, minted for
+    our own port.
     """
     inst = await asyncio.to_thread(self._registry.get, instance_id)
     if inst is None:
         return False, {"error": "not found", "code": "instance_not_found", "status": 404}
-    if inst.via_instance_id:
+    if inst.via_instance_id and not own_page:
         # The depth cap, seen from this end. The asking hub counted hops in
         # its own registry and cannot see that we reach this crew through a
         # further one; only we can, so only we can refuse it.
@@ -174,6 +201,9 @@ async def mint_embed_token(
             "code": "chain_too_deep",
             "status": 400,
         }
+    # Read ahead of the hop below, so nothing awaits between the two readings that
+    # describe one moment. ``None`` for a crew we reach directly.
+    parent = await self._with_parent(inst)
     st = self.status(instance_id)
     if st is None or st.state is not TunnelState.CONNECTED or st.local_port <= 0:
         return False, {
@@ -193,7 +223,7 @@ async def mint_embed_token(
     hop = int(st.local_port)
     epoch = self._tunnel_epoch.get(instance_id, 0)
     try:
-        params = self._resolve_transport(inst)
+        params = self._resolve_transport(self._with_dialled_target(inst), parent)
     except (SshValidationError, SsmValidationError) as e:
         return False, {
             "error": f"invalid {inst.connection_method} settings: {e}",
@@ -206,10 +236,34 @@ async def mint_embed_token(
     # for them to disagree.
     lent_ttl = self._lent_hop_ttl(inst)
     try:
-        token = await self._mint_token_with_parent_port(
-            inst, params, int(embed_parent_port), ttl=lent_ttl
-        )
+        if params.is_chained:
+            # The parent issued this one, so ITS stated lifetime is the one
+            # number: how long the token lives is what the lease must cover and
+            # what the answer reports. Its reply also names the hop it minted
+            # against, which the locked answer pairs with our forward.
+            mint = await self._mint_through_parent(
+                inst, params, embed_parent_port=int(embed_parent_port)
+            )
+            lent_ttl = mint.ttl
+        else:
+            mint = _Mint(
+                await self._mint_token_with_parent_port(
+                    inst,
+                    params,
+                    int(embed_parent_port),
+                    ttl=lent_ttl,
+                    # Our own page's pane loads this crew on our forward's port;
+                    # another gateway's pane loads it on a port only that gateway
+                    # knows, so its token carries no forward claim.
+                    **({"embed_forward_port": hop} if own_page else {}),
+                )
+            )
     except TokenMintError as e:
+        if isinstance(e, HopRetiredError):
+            # Terminal for our forward, as it is on the refresh: the parent says the
+            # hop is not ours, and the forward still dials a port it may hand to
+            # another crew along with the token stored for this one.
+            self._schedule_chained_retirement(inst.id, str(e))
         return False, {
             "error": f"token mint failed: {e}",
             "code": "instance_mint_failed",
@@ -234,10 +288,24 @@ async def mint_embed_token(
             "code": "instance_identity_unconfirmed",
             "status": 502,
         }
+    if mint.crew_gateway_id is not None and crew_gateway_id != mint.crew_gateway_id:
+        # A parent's mint names the crew the token is for, and our forward is where
+        # the token goes next. Anything else answering there, a listener that took
+        # the hop after the parent let it go included, gets nothing: the rule our
+        # own connect applies before it stores such a token.
+        return False, {
+            "error": (
+                f"the crew answering at our forward to {inst.name} is not the one its "
+                "parent minted the token for, so no token was handed over; try again"
+            ),
+            "code": "instance_hop_changed",
+            "status": 409,
+        }
     # The same decision, from the one exit that RETURNS a credential instead of
-    # storing it. It passes an identity-less mint because it is not riding a hop:
-    # it IS the hop, so the identity branch has nothing to compare and the two
-    # readings below are its own.
+    # storing it. A direct crew's mint carries no identity because we are not
+    # riding a hop: we ARE the hop, so the identity branch has nothing to compare
+    # and the two readings below are its own. A parent's mint carries the hop it
+    # minted against, compared with the one our forward was built for.
     # Held from the validation through the reservation write, because those two are
     # one decision: the hop is only worth naming if it is still ours when the
     # record that protects it lands. Validating outside the lock and writing inside
@@ -250,7 +318,7 @@ async def mint_embed_token(
         return await self._answer_embed_mint(
             inst,
             instance_id,
-            token,
+            mint,
             hop,
             epoch,
             lent_ttl=lent_ttl,
@@ -262,7 +330,7 @@ async def _answer_embed_mint(
     self: SshTunnelManager,
     inst: Instance,
     instance_id: str,
-    token: str,
+    mint: _Mint,
     hop: int,
     epoch: int,
     *,
@@ -284,8 +352,17 @@ async def _answer_embed_mint(
     *crew_gateway_id* is required, with no default: an empty statement tells the
     hub "a crew too old to say" and leaves its forward ungated, so a caller that
     forgot to read the identity must fail to call this rather than fail open.
+
+    *mint* is what the token came with: nothing beside it for a crew we reach
+    directly, and the parent's hop and identity for one we reach through a parent.
     """
-    moved = self._credential_forward_moved(inst, _Mint(""), epoch, binds_forward=False).reason
+    verdict = self._credential_forward_moved(inst, mint, epoch, binds_forward=False)
+    if verdict.retire:
+        # The parent's answer shows our forward riding a hop that changed hands,
+        # so refusing this token alone would leave that forward and the token
+        # already stored for it in place: the reason a store retires them.
+        self._schedule_chained_retirement(inst.id, verdict.reason)
+    moved = verdict.reason
     if not moved:
         # Two readings this exit adds, because they are its own: it hands back
         # the LOCAL port our forward listens on, where a store cares about the
@@ -417,7 +494,7 @@ async def _answer_embed_mint(
         else:
             self._pending_lends[hop] = prior_pending
     return True, {
-        "token": token,
+        "token": mint.token,
         "port": hop,
         # The lifetime the token was actually issued for, which the hub cannot know
         # and must not assume: its own row for this crew defaults to 20h, and
@@ -446,6 +523,7 @@ async def _mint_token_with_parent_port(
     embed_parent_port: int,
     *,
     ttl: str,
+    embed_forward_port: int = 0,
 ) -> str:
     """Mint *inst*'s token carrying *embed_parent_port* as the frame-ancestor claim.
 
@@ -461,6 +539,9 @@ async def _mint_token_with_parent_port(
     one its caller computed (:meth:`_lent_hop_ttl`), and the same number has to
     reach the lease and the answer. A default would let a future caller mint an
     uncapped credential without saying so.
+
+    *embed_forward_port*, when set, is the port the asker's pane loads this crew
+    on; only an SSH mint carries it (``build_remote_token_command``).
     """
     if params.method == "fargate" or params.headless:
         raise TokenMintError(
@@ -486,6 +567,7 @@ async def _mint_token_with_parent_port(
         remote_port=inst.remote_port,
         embed_parent_port=embed_parent_port,
         timeout_secs=self._mint_timeout_for(params.method),
+        **({"embed_forward_port": embed_forward_port} if embed_forward_port > 0 else {}),
     )
 
 
@@ -496,10 +578,14 @@ async def _cancel_token_refresh_and_wait(self: SshTunnelManager, instance_id: st
     would otherwise finish afterwards and store a token minted from the
     pre-edit coordinates against the tunnel the edit rebuilt — the embedded
     dashboard would then be handed a credential the new remote never issued.
+
+    A task that is already done has nothing left to unwind, and is skipped:
+    from CPython 3.14 ``gather`` binds the running loop and refuses a finished
+    task created on an earlier, closed loop.
     """
     task = self._refresh_tasks.get(instance_id)
     self._cancel_token_refresh(instance_id)
-    if task is not None:
+    if task is not None and not task.done():
         await asyncio.gather(task, return_exceptions=True)
 
 
@@ -719,6 +805,7 @@ def _cancel_token_refresh(self: SshTunnelManager, instance_id: str) -> None:
         task.cancel()
     self._token_minted_at.pop(instance_id, None)
     self._token_ttl_secs.pop(instance_id, None)
+    self._refresh_errors.pop(instance_id, None)
 
 
 def _schedule_chained_retirement(self: SshTunnelManager, instance_id: str, reason: str) -> None:
@@ -851,6 +938,8 @@ async def _refresh_token_once(self: SshTunnelManager, instance_id: str) -> bool:
     if the instance is still connected (guards a disconnect mid-mint). Uses
     whichever transport the instance is configured for.
     """
+    # A failure from an earlier attempt is not this attempt's reason.
+    self._refresh_errors.pop(instance_id, None)
     # A reconfiguration is about to move the coordinates this mint would read,
     # so starting one now can only produce a token for a machine the user is
     # leaving. The caller reports "no token" and the client retries.
@@ -863,7 +952,9 @@ async def _refresh_token_once(self: SshTunnelManager, instance_id: str) -> bool:
     # the await, compared after.
     epoch = self._tunnel_epoch.get(instance_id, 0)
     try:
-        params = self._resolve_transport(inst, await self._with_parent(inst))
+        params = self._resolve_transport(
+            self._with_dialled_target(inst), await self._with_parent(inst)
+        )
     except (SshValidationError, SsmValidationError) as e:
         # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- the format names a token, its arguments never carry one
         logger.warning("Token refresh aborted for %s: %s", instance_id, e)
@@ -878,8 +969,13 @@ async def _refresh_token_once(self: SshTunnelManager, instance_id: str) -> bool:
         self._schedule_chained_retirement(instance_id, str(e))
         return False
     except TokenMintError as e:
+        # This runs for the request-driven refresh and the connect re-mint too,
+        # not only the proactive loop, so the line does not call itself proactive.
         # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- the format names a token, its arguments never carry one
-        logger.warning("Proactive token refresh failed for %s: %s", instance_id, e)
+        logger.warning("Token refresh failed for %s: %s", instance_id, e)
+        # The text, bounded, not the exception: that would keep its traceback's
+        # frames alive, and its stderr is proxy-controlled and unbounded.
+        self._refresh_errors[instance_id] = (getattr(e, "code", ""), _bounded(str(e)))
         return False
     async with self._lock:
         if instance_id not in self._tunnels:
@@ -888,7 +984,7 @@ async def _refresh_token_once(self: SshTunnelManager, instance_id: str) -> bool:
             return False
     await self._prime_peer_session(instance_id)
     # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- the format names a token, its arguments never carry one
-    logger.info("Proactively refreshed token for %s", instance_id)  # no token in logs
+    logger.info("Refreshed token for %s", instance_id)  # no token in logs
     return True
 
 
@@ -909,3 +1005,16 @@ async def refresh_token(self: SshTunnelManager, instance_id: str) -> str | None:
     if not await self._chained_far_end_holds(instance_id):
         return None
     return self.get_token(instance_id) or None
+
+
+def last_refresh_error(self: SshTunnelManager, instance_id: str) -> tuple[str, str] | None:
+    """Why the latest re-mint for *instance_id* failed, as ``(code, text)``, or None.
+
+    ``code`` is the mint error's own (``ssh_auth_refused``), or ``""`` when it has
+    none; ``text`` is its message, cut to ``_REFRESH_ERROR_MAX_CHARS``. Kept from a
+    failed mint until the next re-mint starts or the crew disconnects, so the
+    route answering for a :meth:`refresh_token` that returned ``None`` can name
+    the cause instead of guessing one. The text carries ssh's redacted stderr,
+    never a token: a token only ever arrives on stdout.
+    """
+    return self._refresh_errors.get(instance_id)

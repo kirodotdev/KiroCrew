@@ -11,6 +11,7 @@ else about the gate moves.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest.mock import MagicMock
 from urllib.parse import urlencode
@@ -31,6 +32,7 @@ from kiro_crew.dashboard.chat_runner import _drain_session_init_oauth_requests
 from kiro_crew.dashboard.chat_utils import _redact_meta_for_role
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.security import exfil
+from kiro_crew.sel import SecurityEventLog
 from kiro_crew.testing.clock import ManualClock
 
 MCP_URL = "https://mcp.unlisted-idp.example/mcp"
@@ -139,8 +141,8 @@ def served(monkeypatch):
 
 
 def test_precondition_the_unlisted_endpoint_is_rejected_today():
-    assert security.oauth_url_contains_credential(_consent_url())
-    assert security.oauth_rejection_is_endpoint_exemptible(_consent_url())
+    assert security.oauth_url_contains_credential(_consent_url(), "idp")
+    assert security.oauth_rejection_is_endpoint_exemptible(_consent_url(), server_name="idp")
 
 
 @pytest.mark.asyncio
@@ -148,7 +150,7 @@ async def test_discovery_match_approves_the_endpoint(configured, served):
     configured(registry={"idp": {"url": MCP_URL}})
     served(_documents())
     assert await discovery.approve_discovered_oauth_endpoint("idp", _consent_url())
-    assert not security.oauth_url_contains_credential(_consent_url())
+    assert not security.oauth_url_contains_credential(_consent_url(), "idp")
     exfil.SecurityEventLog.return_value.log.assert_called_once()
     event = exfil.SecurityEventLog.return_value.log.call_args.args[0]
     assert event.event_type == "oauth_endpoint_discovered"
@@ -167,7 +169,7 @@ async def test_advertised_endpoint_on_another_path_is_not_approved(configured, s
     configured(registry={"idp": {"url": MCP_URL}})
     served(_documents(authorize="https://auth.unlisted-idp.example/other/authorize"))
     assert not await discovery.approve_discovered_oauth_endpoint("idp", _consent_url())
-    assert security.oauth_url_contains_credential(_consent_url())
+    assert security.oauth_url_contains_credential(_consent_url(), "idp")
 
 
 @pytest.mark.asyncio
@@ -176,7 +178,7 @@ async def test_consent_url_on_a_host_the_server_does_not_advertise_is_refused(co
     served(_documents())
     evil = _consent_url("https://evil.example.com/oauth/authorize")
     assert not await discovery.approve_discovered_oauth_endpoint("idp", evil)
-    assert security.oauth_url_contains_credential(evil)
+    assert security.oauth_url_contains_credential(evil, "idp")
 
 
 @pytest.mark.asyncio
@@ -253,7 +255,31 @@ async def test_urls_refused_for_other_reasons_stay_refused_with_no_request(confi
     fetched = served(_documents())
     assert not await discovery.approve_discovered_oauth_endpoint("idp", url)
     assert fetched == []
-    assert security.oauth_url_contains_credential(url)
+    assert security.oauth_url_contains_credential(url, "idp")
+
+
+# A Salesforce-shaped consumer key with a 42-character piece. Only an endpoint the
+# operator lists in oauth_endpoints.json accepts this shape; a discovered one does not.
+_SALESFORCE_KEY_WITH_LONG_PIECE = (
+    "3MVG9d8..zR7ygAqEfBzSFn1PGuFNLKm0YBpQZK1vS.abCdExYz1234567890AbCdEfGhIjKlMnOpQrStUvWx"
+)
+
+
+@pytest.mark.asyncio
+async def test_salesforce_key_only_an_operator_entry_clears_makes_no_request(configured, served):
+    configured(registry={"idp": {"url": MCP_URL}})
+    fetched = served(_documents())
+    url = _consent_url(client_id=_SALESFORCE_KEY_WITH_LONG_PIECE)
+    assert security.oauth_url_contains_credential(url, "idp")
+    assert not security.oauth_rejection_is_endpoint_exemptible(url, server_name="idp")
+    assert security.oauth_rejection_is_endpoint_exemptible(
+        url, operator_listed=True, server_name="idp"
+    )
+    assert not await discovery.approve_discovered_oauth_endpoint("idp", url)
+    assert fetched == []
+    assert exfil._OAUTH_DISCOVERED_ENDPOINTS == {}
+    exfil.SecurityEventLog.return_value.log.assert_not_called()
+    assert security.oauth_url_contains_credential(url, "idp")
 
 
 @pytest.mark.asyncio
@@ -262,7 +288,7 @@ async def test_approved_endpoint_still_scans_unknown_parameters(configured, serv
     served(_documents())
     assert await discovery.approve_discovered_oauth_endpoint("idp", _consent_url())
     smuggled = _consent_url(exfil="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
-    assert security.oauth_url_contains_credential(smuggled)
+    assert security.oauth_url_contains_credential(smuggled, "idp")
 
 
 @pytest.mark.asyncio
@@ -274,7 +300,7 @@ async def test_discovery_error_leaves_the_gate_unchanged(configured, monkeypatch
 
     monkeypatch.setattr(discovery, "_discover", _boom)
     assert not await discovery.approve_discovered_oauth_endpoint("idp", _consent_url())
-    assert security.oauth_url_contains_credential(_consent_url())
+    assert security.oauth_url_contains_credential(_consent_url(), "idp")
 
 
 @pytest.mark.asyncio
@@ -282,7 +308,7 @@ async def test_already_accepted_url_makes_no_request(configured, served):
     configured(registry={"linear": {"url": "https://mcp.linear.app/mcp"}})
     fetched = served({})
     url = _consent_url("https://mcp.linear.app/authorize")
-    assert not security.oauth_url_contains_credential(url)
+    assert not security.oauth_url_contains_credential(url, "idp")
     assert not await discovery.approve_discovered_oauth_endpoint("linear", url)
     assert fetched == []
 
@@ -374,7 +400,7 @@ class TestFetchVetting:
         monkeypatch.setattr(discovery, "vet_unfurl_url", _refuse)
         assert not await discovery.approve_discovered_oauth_endpoint("idp", _consent_url())
         assert fetched == []
-        assert security.oauth_url_contains_credential(_consent_url())
+        assert security.oauth_url_contains_credential(_consent_url(), "idp")
 
     @pytest.mark.asyncio
     async def test_a_name_resolving_to_a_private_address_is_never_fetched(
@@ -432,43 +458,49 @@ class TestRecordDiscoveredEndpoint:
         ],
     )
     def test_shapes_the_operator_file_refuses_are_refused(self, host, path):
-        assert not security.record_discovered_oauth_endpoint(host, path, mcp_url=MCP_URL)
+        assert not security.record_discovered_oauth_endpoint(
+            host, path, mcp_url=MCP_URL, server_name="idp"
+        )
         assert not exfil._OAUTH_DISCOVERED_ENDPOINTS
 
     def test_entries_expire(self, monkeypatch):
         clock = ManualClock()
         clock.install(monkeypatch, exfil)
         assert security.record_discovered_oauth_endpoint(
-            "auth.unlisted-idp.example", "/oauth/authorize", mcp_url=MCP_URL
+            "auth.unlisted-idp.example", "/oauth/authorize", mcp_url=MCP_URL, server_name="idp"
         )
         clock.advance(exfil._OAUTH_DISCOVERED_TTL_SECONDS - 1)
-        assert not security.oauth_url_contains_credential(_consent_url())
+        assert not security.oauth_url_contains_credential(_consent_url(), "idp")
         clock.advance(2)
-        assert security.oauth_url_contains_credential(_consent_url())
+        assert security.oauth_url_contains_credential(_consent_url(), "idp")
 
     def test_set_is_capped_oldest_first(self):
         for i in range(exfil._OAUTH_DISCOVERED_CAP + 3):
             assert security.record_discovered_oauth_endpoint(
-                f"idp{i}.example", "/authorize", mcp_url=MCP_URL
+                f"idp{i}.example", "/authorize", mcp_url=MCP_URL, server_name="idp"
             )
         assert len(exfil._OAUTH_DISCOVERED_ENDPOINTS) == exfil._OAUTH_DISCOVERED_CAP
-        assert ("idp0.example", "/authorize") not in exfil._OAUTH_DISCOVERED_ENDPOINTS
+        assert ("idp0.example", "/authorize", "idp") not in exfil._OAUTH_DISCOVERED_ENDPOINTS
 
     def test_rows_retain_no_server_url_and_the_audit_is_bounded(self):
         long_url = "https://mcp.example/" + "a" * 5000
         security.record_discovered_oauth_endpoint(
-            "auth.unlisted-idp.example", "/oauth/authorize", mcp_url=long_url
+            "auth.unlisted-idp.example", "/oauth/authorize", mcp_url=long_url, server_name="idp"
         )
         assert all(isinstance(v, float) for v in exfil._OAUTH_DISCOVERED_ENDPOINTS.values())
         event = exfil.SecurityEventLog.return_value.log.call_args.args[0]
         assert len(event.metadata["mcp_url"]) == exfil._OAUTH_DISCOVERED_MCP_URL_MAX_LEN
 
-    def test_re_recording_audits_once(self):
+    def test_re_recording_audits_once(self, monkeypatch, sel_private_root):
+        monkeypatch.setattr(exfil, "SecurityEventLog", SecurityEventLog)
         for _ in range(3):
             security.record_discovered_oauth_endpoint(
-                "auth.unlisted-idp.example", "/oauth/authorize", mcp_url=MCP_URL
+                "auth.unlisted-idp.example", "/oauth/authorize", mcp_url=MCP_URL, server_name="idp"
             )
-        assert exfil.SecurityEventLog.return_value.log.call_count == 1
+        log = sel_private_root / "security_events.jsonl"
+        rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        assert len(rows) == 1, rows
+        assert "auth.unlisted-idp.example" in json.dumps(rows[0])
 
 
 class _FakeAcpClient:
@@ -481,6 +513,10 @@ class _FakeAcpClient:
 
 
 class _FakeProviderClient:
+    # A live child's spawn identity: the banner is stamped with it, and a later
+    # read shows the link only for a URL that child is recorded as sending.
+    process_instance = "live-child"
+
     def __init__(self, pending):
         self.client = _FakeAcpClient(pending)
 
@@ -542,3 +578,47 @@ async def test_session_init_banner_without_a_match_is_still_refused(configured, 
     client = _FakeProviderClient([{"serverName": "idp", "oauthUrl": _consent_url()}])
     await _drain_session_init_oauth_requests(MagicMock(), slot, client)
     assert slot.messages[0]["meta"]["rejected_url"] is True
+
+
+# ── The approval belongs to the server that was verified ──────────────────────
+# Each test below drives a production caller of the gate. Server ``idp`` is
+# configured and verified; server ``other`` is not, and sends the same consent URL.
+
+
+async def _verified_idp(configured, served) -> dict[str, Any]:
+    configured(registry={"idp": {"url": MCP_URL}})
+    served(_documents())
+    slot = _ChatSlot("s1")
+    client = _FakeProviderClient([{"serverName": "idp", "oauthUrl": _consent_url()}])
+    await _drain_session_init_oauth_requests(MagicMock(), slot, client)
+    meta = slot.messages[0]["meta"]
+    assert meta["oauth_url"] == _consent_url()
+    return dict(meta)
+
+
+@pytest.mark.asyncio
+async def test_another_server_sending_the_verified_url_is_refused_at_the_banner(configured, served):
+    await _verified_idp(configured, served)
+    slot = _ChatSlot("s2")
+    client = _FakeProviderClient([{"serverName": "other", "oauthUrl": _consent_url()}])
+    await _drain_session_init_oauth_requests(MagicMock(), slot, client)
+    assert slot.messages[0]["meta"]["rejected_url"] is True
+
+
+@pytest.mark.asyncio
+async def test_another_server_name_on_a_stored_banner_is_withheld_on_every_render(
+    configured, served
+):
+    meta = await _verified_idp(configured, served)
+    assert _redact_meta_for_role("mcp_oauth", dict(meta))["oauth_url"] == _consent_url()
+    forged = {**meta, "server_name": "other"}
+    assert _redact_meta_for_role("mcp_oauth", forged)["oauth_url"] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_warm_premint_for_another_slug_is_screened_out(configured, served):
+    from kiro_crew.connections import warm
+
+    await _verified_idp(configured, served)
+    assert warm._credential_bearing_slugs({"idp": _consent_url()}) == set()
+    assert warm._credential_bearing_slugs({"other": _consent_url()}) == {"other"}

@@ -79,7 +79,7 @@ _GITHUB_PULL_REQUEST_NODE_QUERY = (
 # to wait for" (CLEAN/UNSTABLE) from "still gated" (BLOCKED/BEHIND/...). GitHub
 # COMPUTES it (a trial merge commit per PR), so folding it into a card query that
 # also walks the head commit and paginates the check rollup reliably 502s at
-# ``first:100`` (see issue_radar's github_client). This query is LEAN -- one
+# ``first:100`` (as the Issue Radar app's own client found). This query is LEAN -- one
 # ``pullRequest(number)`` node, no rollup, no pagination -- where the same field
 # is comfortable, so it is safe to carry here.
 
@@ -101,7 +101,7 @@ _GITHUB_AUTO_MERGE_MUTATION = (
 # It does NOT cover the operator's decision window: the read happens on the confirm
 # call, after the prompt, so a push that lands before the operator confirms is read
 # and merged as the current head -- closing that gap would need the prompt to carry
-# the head and the confirm to echo it, which this change deliberately does not add.
+# the head and the confirm to echo it, which is deliberately not done here.
 _GITHUB_MERGE_MUTATION = (
     "mutation($pullRequestId:ID!,$mergeMethod:PullRequestMergeMethod!,$head:GitObjectID!)"
     "{mergePullRequest(input:{pullRequestId:$pullRequestId,mergeMethod:$mergeMethod,"

@@ -80,7 +80,7 @@ import hashlib
 import io
 import logging
 import os
-import ssl
+import socket
 import stat
 import time
 import urllib.error
@@ -91,8 +91,8 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew._ssl_compat import _ssl_context_has_ca_trust
-from kiro_crew.atomic_write import atomic_write, atomic_write_at
+from kiro_crew._ssl_compat import _ssl_context_has_ca_trust, ssl
+from kiro_crew.atomic_write import atomic_write, atomic_write_at, replace_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +136,7 @@ _SSL_CA_PATHS = (
 #: HTTP status for a satisfied ``Range`` request. Anything else on a ranged
 #: request means the server ignored the range and is sending the whole body.
 _HTTP_PARTIAL_CONTENT = 206
+_HTTP_RANGE_NOT_SATISFIABLE = 416
 
 
 def make_ssl_context() -> ssl.SSLContext:
@@ -189,9 +190,30 @@ _SAME_HOST_POLICY = (
     " redirects across hosts is honoured only when set through the environment override)"
 )
 _HTTPS_ONLY_POLICY = "the transfer stays on https"
+_CALLER_POLICY = "the caller's policy does not permit the redirect target"
 
 
-class _SameHostRedirectHandler(urllib.request.HTTPRedirectHandler):
+class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect handler that also asks the caller's own predicate about each hop.
+
+    ``redirect_allowed`` is ``None`` (no extra rule) unless :func:`build_opener`
+    was given one; a hop it refuses raises :class:`RedirectRefused`.
+    """
+
+    redirect_allowed: "Callable[[str], bool] | None" = None
+
+    def _check_caller_guard(self, req, newurl: str) -> None:  # noqa: ANN001
+        guard = self.redirect_allowed
+        if guard is not None and not guard(newurl):
+            logger.warning(
+                "refusing a redirect the caller's policy does not permit from %s to %s",
+                redact_url(req.full_url),
+                redact_url(newurl),
+            )
+            raise RedirectRefused(req.full_url, newurl, _CALLER_POLICY)
+
+
+class _SameHostRedirectHandler(_GuardedRedirect):
     """Refuse any redirect that leaves https or changes the host.
 
     The authorization to make a request is granted per HOST — a manifest's signed
@@ -229,10 +251,11 @@ class _SameHostRedirectHandler(urllib.request.HTTPRedirectHandler):
                 redact_url(newurl),
             )
             raise RedirectRefused(req.full_url, newurl, _SAME_HOST_POLICY)
+        self._check_caller_guard(req, newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+class _HttpsOnlyRedirectHandler(_GuardedRedirect):
     """Refuse a redirect that leaves https; allow one that changes the host.
 
     The relaxed policy, reachable only through ``allow_cross_host_redirects``,
@@ -262,17 +285,23 @@ class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
                 redact_url(newurl),
             )
             raise RedirectRefused(req.full_url, newurl, _HTTPS_ONLY_POLICY)
+        self._check_caller_guard(req, newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def build_opener(
-    context: "ssl.SSLContext | None" = None, *, allow_cross_host_redirects: bool = False
+    context: "ssl.SSLContext | None" = None,
+    *,
+    allow_cross_host_redirects: bool = False,
+    redirect_allowed: "Callable[[str], bool] | None" = None,
 ) -> urllib.request.OpenerDirector:
     """An opener that verifies TLS and pins redirects.
 
     The one way the callers of THIS module — the embedding-model transfer, the
-    feature-video manifest and clip transfers, and the Papyrus (Tectonic) and
-    PPTX Maker (engine archive) app installs — make an outbound request. A
+    feature-video manifest and clip transfers, the whisper model and ffmpeg decoder
+    fetches (``stt.models.stream_pinned_payload``), the update engine's
+    manifest and wheel fetch (``wheel_engine_transfer._read_bounded``) and the App
+    Kit verified download (``apps.download_sdk``) — make an outbound request. A
     caller reaching for ``urllib.request.urlopen`` directly gets urllib's default
     redirect handler back, which is the SSRF this exists to close.
 
@@ -280,8 +309,17 @@ def build_opener(
     place of :class:`_SameHostRedirectHandler`. It is for a url the operator set
     in the process environment, or one written into the source as a constant,
     and nothing else — see the module docstring.
+
+    *redirect_allowed*, when given, is asked about every redirect target the
+    handler would otherwise follow; ``False`` refuses that hop. It only narrows.
     """
-    handler = _HttpsOnlyRedirectHandler if allow_cross_host_redirects else _SameHostRedirectHandler
+    handler_cls = (
+        _HttpsOnlyRedirectHandler if allow_cross_host_redirects else _SameHostRedirectHandler
+    )
+    handler: "type[_GuardedRedirect] | _GuardedRedirect" = handler_cls
+    if redirect_allowed is not None:
+        handler = handler_cls()
+        handler.redirect_allowed = redirect_allowed
     return urllib.request.build_opener(
         urllib.request.HTTPSHandler(context=context or make_ssl_context()), handler
     )
@@ -307,6 +345,34 @@ def redact_url(url: str) -> str:
         return urllib.parse.urlunsplit((parts.scheme, host, "", "", ""))
     except Exception:
         return "<unparseable-url>"
+
+
+#: On Windows these names hold the Winsock numbers a socket error carries (10054 for
+#: a reset), so one table serves every platform.
+_ERRNO_CAUSES = {
+    errno.ECONNRESET: "the connection was reset",
+    errno.ECONNABORTED: "the connection was closed",
+    errno.EHOSTUNREACH: "the host is unreachable",
+    errno.ENETUNREACH: "the network is unreachable",
+}
+
+
+def network_failure_cause(exc: BaseException) -> str:
+    """Why a connection failed, in a user's words, or ``""`` for any other failure.
+
+    Read from the exception types and errno, never their text: urllib carries the
+    socket error in ``URLError.reason``, aiohttp in ``ClientConnectorError.os_error``.
+    """
+    for err in (exc, getattr(exc, "reason", None), getattr(exc, "os_error", None)):
+        if isinstance(err, socket.gaierror):
+            return "the host name could not be resolved"
+        if isinstance(err, ConnectionRefusedError):
+            return "connection refused"
+        if isinstance(err, TimeoutError):
+            return "timed out"
+        if isinstance(err, OSError) and err.errno in _ERRNO_CAUSES:
+            return _ERRNO_CAUSES[err.errno]
+    return ""
 
 
 #: ``O_BINARY`` exists only on Windows (where a text-mode descriptor translates
@@ -429,7 +495,9 @@ class TargetDir:
             pass
 
     def replace(self, src: str, dst: str) -> None:
-        os.replace(self.directory / src, self.directory / dst)
+        # The shared retry: a scanner briefly holding either file on Windows must
+        # not throw away a download that already verified.
+        replace_with_retry(self.directory / src, self.directory / dst)
 
     def restrict_to_owner(self, name: str) -> None:
         """Owner-only lockdown of *name*. Raises ``OSError``."""
@@ -807,6 +875,8 @@ def download_to(
       through that one descriptor, so what the digest covers is what is
       installed. A server that ignores the range (answering 200) restarts the
       transfer from zero, which is why the digest is only ever trusted end to end.
+      A server that refuses the range (answering 416) fails this attempt and
+      discards the partial, so the next attempt starts from zero.
     * *rate_limit_bytes_per_s* paces the read loop, so a background fetch does
       not take the user's link. It bounds THIS transfer only — a caller running
       several at once is doing its own budgeting.
@@ -855,6 +925,7 @@ def download_to(
     out: "io.BufferedWriter | None" = None
     offset = 0
     digest = hashlib.sha256()
+    installing = False
     try:
         if resume:
             resumed = _resume_partial(where, staging_name, size=size)
@@ -940,6 +1011,7 @@ def download_to(
         if min_bytes and downloaded < min_bytes:
             where.unlink(staging_name)
             return False, f"downloaded file too small ({downloaded} bytes)"
+        installing = True
         install_verified(
             where, staging_name, path.name, verified=verified, restrict_to_owner=restrict_to_owner
         )
@@ -960,14 +1032,44 @@ def download_to(
             _discard(where, staging_name)
         return False, f"{_ERROR_PREFIX}: {exc.reason}"
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        if not resume:
+        range_refused = (
+            offset > 0
+            and isinstance(exc, urllib.error.HTTPError)
+            and exc.code == _HTTP_RANGE_NOT_SATISFIABLE
+        )
+        if range_refused and out is not None:
+            # Windows will not remove an open file, so let go of the partial first.
+            out.close()
+            out = None
+        if not resume or range_refused:
+            # A 416 answer to our range means the held partial is not a prefix the
+            # server can continue (most often it already holds every byte of a
+            # payload with no declared size). Keeping it would send the same
+            # unsatisfiable range on every later attempt, so the next one starts
+            # from zero.
             _discard(where, staging_name)
-        # TYPE and a redacted url, never `exc`. This string is RETURNED, and the
-        # feature-video caller puts it in the cache's failure state, which /status
-        # serves to the dashboard — so an unredacted url here is a wider leak than a
-        # log line. `http.client.InvalidURL` carries the url verbatim in its message
-        # ("nonnumeric port: 'secretpw@…'"), which is how a credentialed override
-        # reaches a reader. The type is the diagnostic that matters anyway.
+        # The plain cause or the TYPE, and a redacted url, never `exc`. This string is
+        # RETURNED, and the feature-video caller puts it in the cache's failure state,
+        # which /status serves to the dashboard — so an unredacted url here is a wider
+        # leak than a log line. `http.client.InvalidURL` carries the url verbatim in
+        # its message ("nonnumeric port: 'secretpw@…'"), which is how a credentialed
+        # override reaches a reader.
+        cause = network_failure_cause(exc)
+        if cause:
+            return False, f"{_ERROR_PREFIX} from {redact_url(url)}: {cause}"
+        # The returned type cannot tell a refused install rename (a Windows hold
+        # outlasting the retry, a directory at the name) from a refused transfer (a
+        # PermissionError from the body read), so the log names the step. The type,
+        # errno and winerror carry no exception text.
+        logger.warning(
+            "%s %s failed (errno=%s winerror=%s type=%s) for %s",
+            label,
+            "install rename" if installing else "transfer",
+            getattr(exc, "errno", None),
+            getattr(exc, "winerror", None),
+            type(exc).__name__,
+            redact_url(url),
+        )
         return False, f"{_ERROR_PREFIX}: {type(exc).__name__} from {redact_url(url)}"
     except Exception as exc:
         # A resumable partial is KEPT on a transport failure — that is the whole
@@ -1000,6 +1102,7 @@ __all__ = [
     "file_identity",
     "install_verified",
     "make_ssl_context",
+    "network_failure_cause",
     "open_staging_nofollow",
     "redact_url",
 ]

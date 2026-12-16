@@ -21,32 +21,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
 import { RotateCw } from 'lucide-react'
-import { usePreviewFlag } from '../../hooks/usePreviewFlag'
-import { PREVIEW_CREW } from '../../utils/previewFlags'
+import { useReducedMotion } from 'framer-motion'
 import { Btn } from '../../components/ui'
 import { type CreatedCrewmate, type CrewmateDraft } from './NewCrewmateDialog'
 import { useTranslation } from 'react-i18next'
 import { api, type MemberRosterRow } from '../../api/client'
-import { ApiError } from '../../api/apiError'
+import { ApiError, isPermissionRefusal } from '../../api/apiError'
 import { crewDisplayName } from '../../components/AgentSelector'
-import { isAssistantMember } from '../../lib/assistantMember'
+import { hasOtherMates, isAssistantMember } from '../../lib/assistantMember'
 import { useFirstGreeting } from './useFirstGreeting'
 import { MEMBERS_ROSTER_QUERY_KEY, memberThreadQueryKey, type MemberThreadOutcome } from '../../api/membersQuery'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { timeAgo } from '../../utils/timeAgo'
-import { findReport, reportForError, type ErrorReport } from '../../utils/errorReport'
+import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { useAppDispatch, useAppSelector } from '../../store'
-import { selectSlotMessages, selectSlotStreamState, selectSlotTurnFromWake } from '../../store/chatSlice'
-import { useLanguage } from '../../i18n/LanguageProvider'
-import { markSlotRead } from '../../store/dashboardSlice'
+import { selectSlotStreamState } from '../../store/chatSlice'
+import { markSlotRead, confirmOrphanUnread } from '../../store/dashboardSlice'
+import { selectSlotLastTs } from '../../store/slotLastTs'
 import { emitSlotRead, flushSlotRead } from '../../lib/slotReadRelay'
 import { setViewedThreadSlot, clearViewedThreadSlot } from '../../lib/viewedThread'
 import { setMountedMemberThreadSlot, clearMountedMemberThreadSlot } from '../../lib/mountedMemberThread'
 import { PILL_ACTIVITY_KEY, type PillActivityKind } from './pillActivity'
 import { useSlotActivity } from './useSlotActivity'
+import { AWAITING_REPLY_ACTIVITY } from '../../components/chat/useCrewmateAwaitingReply'
 import ChatPane from '../../components/ChatPane'
-import MateWelcomeCard from './MateWelcomeCard'
-import { useMateGreeting } from './mateGreeting'
+import MateEntrance from './MateEntrance'
+import CrewmateImportDialog from './CrewmateImportDialog'
 import CrewComposer from './CrewComposer'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -68,6 +68,8 @@ import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterRead, type MembersPageRosterSignals } from './useMembersPageRoster'
 import { type MembersPageTeamsRead, type MembersPageTeamView } from './useMembersPageTeams'
+import { slotRowByKey } from '../../store/slotIndex'
+import { showsSubagentWork } from '../chat/sessionLane'
 
 /** The notice for a refused Fresh start, by the route's refusal code: queued
  *  work says to wait, a turn that would not stop says to stop it first. */
@@ -93,7 +95,31 @@ function freshStartFailureKey(err: unknown): string {
  *  Coarser than the popover's per-second tick on purpose: the drawer line is
  *  an at-a-glance status, and a per-second re-render of the whole drawer for
  *  a readout that already drops seconds above a minute buys nothing. */
-const PATROL_TICK_MS = 15_000
+export const PATROL_TICK_MS = 15_000
+/** The phone identity stack's offset from the top of the viewport: the
+ *  header's `top-1` on the stack button (MembersPageThreadHeader.tsx). */
+const PHONE_STACK_TOP_PX = 4
+
+/** The resting pill line, "Idle · 6m ago". The age is on screen for as long as
+ *  the thread rests, so it moves on its own, re-reading the clock on the
+ *  drawer's coarse tick. The clock lives in this leaf so that a tick re-renders
+ *  this text and not the page around it. The busy line carries no age, so a
+ *  busy pill unmounts the leaf and its timer stops with it. */
+function PillIdleLine({ since }: { since: number }) {
+  const { t, i18n } = useTranslation()
+  const [age, setAge] = useState('')
+  useEffect(() => {
+    const read = () => setAge(timeAgo(since))
+    read()
+    const timer = setInterval(read, PATROL_TICK_MS)
+    return () => clearInterval(timer)
+    // `i18n.language` is a deliberate extra dep: the age is formatted in the
+    // active language, so a language switch must re-read it at once rather
+    // than on the next tick. It changes only after the catalog swap, so the
+    // re-read formats in the new language.
+  }, [since, i18n.language])
+  return <>{age ? t('pages.membersPage.pill_idle_since', { when: age }) : t(PILL_ACTIVITY_KEY.idle)}</>
+}
 
 interface MembersPageThreadStateOptions {
   profileCard: MembersPageProfileState
@@ -165,10 +191,6 @@ export function useMembersPageThread({
       freshStartMutate({ slug, slot })
     })
   }, [active, activeSlot, confirmFreshStart, t, requestCloseProfile, freshStartMutate])
-  // The Crewmates preview. Mate is created in the background whatever it says,
-  // but nothing about Mate is put in front of the user -- no landing, no
-  // welcome -- until the preview is on and the page is opened.
-  const crewPreview = usePreviewFlag(PREVIEW_CREW)
   // Mate's first-visit landing happens at most once per page mount, so a phone
   // Back to the roster is never bounced into Mate's chat again.
   const mateLandedRef = useRef(false)
@@ -176,13 +198,41 @@ export function useMembersPageThread({
   // thread is open, ask the gateway for the first greeting. The server greets
   // only an empty, never-greeted thread that still owes one (Mate's welcome,
   // or the goal question of a crewmate created with `first_greeting`), so this
-  // is a no-op on every later open. Asked only for Mate (with the preview on)
-  // and dashboard-created crewmates: no other row can be owed one.
+  // is a no-op on every later open. Asked only for Mate and dashboard-created
+  // crewmates: no other row can be owed one.
+  // The first Mate's entrance (#23207): in the one tab whose greeting request
+  // the server answers `started`, Mate's face enters centre stage with a line,
+  // flies into the header pill's face slot, and only then does the greeting
+  // turn stream in. Keyed on that answer alone, so a reload, a second tab or a
+  // failed turn (`already_greeted`, `not_empty`, an error) never replays it:
+  // the server's own once-only claim is the entrance's once-only too. Mate
+  // only: a mate created on the New mate card already showed the person the
+  // face and name they picked, so there is no one new to meet there.
+  const reduceMotion = useReducedMotion()
+  const [entranceState, setEntrance] = useState<MateEntranceState | null>(null)
+  const startEntrance = useCallback((slot: string) => setEntrance({ slot, phase: 'stage' }), [])
+  const landEntrance = useCallback(
+    () => setEntrance((e) => (e && e.phase === 'stage' ? { ...e, phase: 'landed' } : e)),
+    [],
+  )
+  const endEntrance = useCallback(() => setEntrance(null), [])
   useFirstGreeting(
     active?.slug,
     activeSlot,
-    !!active && ((crewPreview && isAssistantMember(active)) || active.dashboard_created === true),
+    !!active && (isAssistantMember(active) || active.dashboard_created === true),
+    isAssistantMember(active) ? startEntrance : undefined,
   )
+  // An entrance belongs to the thread it was answered for. Leaving that thread
+  // mid-entrance ends it (the stage unmounts with the column) and nothing
+  // brings it back: `started` is answered once per thread.
+  const entrance = entranceState && entranceState.slot === activeSlot ? entranceState : null
+  useEffect(() => {
+    if (entranceState && entranceState.slot !== activeSlot) setEntrance(null)
+  }, [entranceState, activeSlot])
+  // While the face is on stage the header pill's slot and the roster row hold
+  // their face unpainted, so there is one face on screen. Reduced motion has
+  // no face on stage, so both keep theirs from the start.
+  const entranceFaceHidden = !!entrance && entrance.phase === 'stage' && !reduceMotion
   // Two distinct verdicts with two different sentences: a collision is a
   // fact about the roster (the slug's thread belongs to another crew), a
   // failed POST is a transport error. Both render through ErrorNotice so
@@ -261,6 +311,7 @@ export function useMembersPageThread({
       setThreadOutcome(m.name, (prev) => ({
         slot_key: prev?.slot_key ?? '',
         failed: true,
+        ...(isPermissionRefusal(error) ? { ownerOnly: true } : {}),
         errorReport: findReport(error instanceof Error ? error.message : undefined),
       }))
     },
@@ -312,9 +363,16 @@ export function useMembersPageThread({
 
   return {
     activeSlot, freshStarts, freshStartError, setFreshStartError, freshStart, freshStartConfirmDialog,
-    askFreshStart, crewPreview, mateLandedRef, activeCollision, activeThreadFailed, postThread, connected,
-    confirmedSlot,
+    askFreshStart, mateLandedRef, activeCollision, activeThreadFailed, postThread, connected,
+    confirmedSlot, entrance, entranceFaceHidden, landEntrance, endEntrance,
   }
+}
+
+/** The first Mate's entrance in progress (#23207): `stage` while the face is
+ *  centre stage or in flight, `landed` while the slot's own face pops. */
+export interface MateEntranceState {
+  slot: string
+  phase: 'stage' | 'landed'
 }
 
 export type MembersPageThreadState = ReturnType<typeof useMembersPageThread>
@@ -326,15 +384,21 @@ interface MembersPageThreadViewOptions {
   t: TFn
   createOpen: boolean
   active: MemberRosterRow | undefined
+  /** The Profile card is up as a FLOATING card over the thread column (its
+   *  docked placement sits beside the chat and covers nothing). */
+  profileFloating: boolean
+  /** The phone roster drawer is mounted over the thread column (opening, open
+   *  or closing); it covers the chat for all three. */
+  rosterDrawerMounted: boolean
 }
 
 /** The header's live readings, the greeting card, and read marking while the thread is on screen. */
 export function useMembersPageThreadView({
-  layout, rosterView, thread, t, createOpen, active,
+  layout, rosterView, thread, t, createOpen, active, profileFloating, rosterDrawerMounted,
 }: MembersPageThreadViewOptions) {
   const { isMobile, rosterBar } = layout
   const { isRunning, activeView } = rosterView
-  const { activeSlot, confirmedSlot } = thread
+  const { activeSlot } = thread
   // Mounting a member thread IS reading it, but nothing on this page moves
   // `chat.activeSlot` (that transition belongs to the Sessions page's
   // switchSlot, the only other markSlotRead caller). Two things follow:
@@ -355,7 +419,7 @@ export function useMembersPageThreadView({
     (s) => !!activeSlot && s.dashboard.unreadSlots.includes(activeSlot),
   )
   const activeSlotLastTs = useAppSelector(
-    (s) => (activeSlot ? s.dashboard.slots.find(sl => sl.key === activeSlot)?.last_ts : undefined),
+    (s) => (activeSlot ? selectSlotLastTs(s, activeSlot) : undefined),
   )
   // The identity pill's second line — what the crewmate is doing now, read
   // through the ONE seam the chat's live status line reads too
@@ -388,61 +452,37 @@ export function useMembersPageThreadView({
   // sight. Asking again once `open` is reported finds the shell's current one.
   const topbarSlot = useShellSlot('mobile-topbar-slot', isMobile && rosterBar === 'open')
   const headerInBar = !!topbarSlot
-  /** The transcript's top inset: the floating header's height, or nothing
-   *  once the header sits in the shell bar above the pane. */
-  const headerInset = headerInBar ? 0 : threadHeaderH
+  /** The transcript's top inset: the floating header's height, or, once the
+   *  header sits in the shell bar, how far the identity stack (measured by
+   *  the same ref) hangs below that bar. */
+  const headerInset = headerInBar
+    ? Math.max(0, threadHeaderH + PHONE_STACK_TOP_PX - (topbarSlot?.offsetHeight ?? 0))
+    : threadHeaderH
   const [betweenHeaderRef, betweenHeaderH] = useMeasuredHeight<HTMLDivElement>()
   const pillStreamState = useAppSelector((s) => (pillSlotKey ? selectSlotStreamState(s, pillSlotKey) : 'idle'))
-  const pillLiveSlot = useAppSelector((s) => (pillSlotKey ? s.dashboard.slots.find((sl) => sl.key === pillSlotKey) : undefined))
-  const uiLang = useLanguage().resolved
-  const pillAct = useSlotActivity(pillSlotKey, {
+  const pillLiveSlot = useAppSelector((s) => (pillSlotKey ? slotRowByKey(s.dashboard.slots, pillSlotKey) : undefined))
+  const pillQueued = useAppSelector((s) => (pillSlotKey ? (s.chat.subagentQueued?.[pillSlotKey] ?? 0) > 0 : false))
+  const pillTurnAct = useSlotActivity(pillSlotKey, {
     running: !!active && !!isRunning(active),
-    delegatedOnly: !!pillLiveSlot?.subagents_running && !pillLiveSlot?.running,
+    delegatedOnly: (showsSubagentWork(pillLiveSlot) || pillQueued) && !pillLiveSlot?.running,
     stopping: !!pillLiveSlot?.stopping,
   })
-  // The resting line's age ("Idle · 6m ago") is on screen for as long as the
-  // thread rests, so it must move on its own: re-read the clock on the
-  // drawer's coarse tick while the pill is resting, and not at all while it is
-  // busy (the busy line carries no age). A separate clock from the Schedules card, because it runs under a different
-  // condition.
+  // Preparation outside a turn reads as working, never as the last turn's status.
+  const pillAct = pillTurnAct.kind === 'idle' && pillLiveSlot?.preparing ? AWAITING_REPLY_ACTIVITY : pillTurnAct
+  // A resting pill's line carries its age ("Idle · 6m ago"), and the age's
+  // clock lives in `PillIdleLine`: a tick re-renders that text, never this
+  // page. A separate clock from the Schedules card, because it runs under a
+  // different condition.
   const pillResting = !!active && !isRunning(active) && pillStreamState === 'idle'
-  // The greeting the open chat starts on (cold welcome or warm resume), read
-  // once per open of a confirmed thread. Mid-turn means the crewmate's OWN
-  // turn: workers it runs do not count, since a goal in flight is the very case
-  // the resume speaks to. Nor does a background wake (a monitor loop's cycle,
-  // a worker's completion): a conductor is woken every few minutes, so
-  // counting those turns took the card down within a minute and skipped every
-  // open that met one.
-  // Who opened a running turn is read off the transcript, so a busy slot's
-  // open waits for it: the thread confirms before the transcript lands.
-  const pillLoopTurn = useAppSelector((s) => (pillSlotKey ? selectSlotTurnFromWake(s, pillSlotKey) : false))
-  const pillTranscriptKnown = useAppSelector((s) => (pillSlotKey ? selectSlotMessages(s, pillSlotKey).length > 0 : false))
-  const greetingIdle = pillLoopTurn || (pillStreamState === 'idle' && !pillLiveSlot?.running)
-  const { greeting: mateGreeting, failure: mateGreetingFailure, dismiss: dismissMateGreeting } = useMateGreeting(
-    greetingIdle || pillTranscriptKnown ? confirmedSlot : '',
-    greetingIdle,
-    activeView ? { slug: activeView.slug, member: activeView.name, lastActiveTs: activeView.last_active_ts ?? 0 } : null,
-  )
   const pillLastActive = (activeView ?? active)?.last_active_ts
-  const [pillIdleAge, setPillIdleAge] = useState('')
-  useEffect(() => {
-    if (!pillResting || !pillLastActive) { setPillIdleAge(''); return }
-    const read = () => setPillIdleAge(timeAgo(pillLastActive))
-    read()
-    const timer = setInterval(read, PATROL_TICK_MS)
-    return () => clearInterval(timer)
-    // `uiLang` is a deliberate extra dep: the age is a formatted string in the
-    // UI language, so a language switch must re-read it at once rather than on
-    // the next tick.
-  }, [pillResting, pillLastActive, uiLang])
   const pillActivity = useMemo(() => {
     const label = pillAct.text !== undefined
       ? pillAct.text
-      : pillAct.kind === 'idle' && pillIdleAge
-        ? t('pages.membersPage.pill_idle_since', { when: pillIdleAge })
+      : pillAct.kind === 'idle' && pillResting && pillLastActive
+        ? <PillIdleLine since={pillLastActive} />
         : t(PILL_ACTIVITY_KEY[pillAct.kind as Exclude<PillActivityKind, 'tool' | 'thinking'>])
     return { kind: pillAct.kind, label }
-  }, [pillAct, t, pillIdleAge])
+  }, [pillAct, t, pillResting, pillLastActive])
   // Reactive document visibility AND focus, so the read effect below re-runs
   // when the user returns to a hidden tab or focuses the window — a plain
   // document.hidden read would leave the effect settled and the reveal
@@ -460,9 +500,19 @@ export function useMembersPageThreadView({
       window.removeEventListener('blur', onVis)
     }
   }, [])
-  // The New crewmate card hides the chat while it
-  // stays mounted: hidden is not viewed, so it neither reads nor suppresses.
-  const threadShown = pageVisible && !createOpen
+  // The New crewmate card hides the chat while it stays mounted, and a relay
+  // Crew tab covers the whole page: hidden is not viewed, so it neither reads
+  // nor suppresses.
+  const relayCovered = useAppSelector(s => s.instances?.relayActive != null)
+  const threadShown = pageVisible && !createOpen && !relayCovered
+  // What the PANE may count as seen: the thread is shown AND nothing floats
+  // over the chat. An overlay side panel (full width on a phone, a desktop overlay
+  // under its scrim), a floating Profile card and the phone roster drawer all
+  // cover the transcript, while the docked placements sit beside it, so a reply
+  // landing behind any of them stays unseen. Narrower than `threadShown` on
+  // purpose: the roster's read marking above keeps its own meaning of a viewed
+  // thread.
+  const chatUncovered = threadShown && !(layout.panelVisible && !layout.beside) && !profileFloating && !rosterDrawerMounted
   useEffect(() => {
     // Viewing the thread is the read — but only a VISIBLE view is a view. A
     // hidden member tab neither clears its own badge nor relays one; on
@@ -472,7 +522,10 @@ export function useMembersPageThreadView({
     // lit, and a visible view here retires that too. Throttled per slot by
     // the relay module; watermarked at the slot's newest known message ts.
     if (activeSlot && threadShown) {
-      if (activeSlotUnread) dispatch(markSlotRead(activeSlot))
+      if (activeSlotUnread) {
+        dispatch(markSlotRead(activeSlot))
+        void dispatch(confirmOrphanUnread(activeSlot))
+      }
       emitSlotRead(activeSlot, activeSlotLastTs)
     }
   }, [activeSlot, activeSlotUnread, threadShown, activeSlotLastTs, dispatch])
@@ -503,7 +556,11 @@ export function useMembersPageThreadView({
 
   return {
     threadHeaderRef, setSwitcherOpenRequest, switcherOpenRequest, topbarSlot, headerInBar, headerInset,
-    betweenHeaderH, betweenHeaderRef, dismissMateGreeting, mateGreeting, mateGreetingFailure, pillActivity,
+    betweenHeaderH, betweenHeaderRef, pillActivity,
+    // The same "a person can see the thread" the read marking above uses; the
+    // pane's unread landing marks a message read under the same condition.
+    threadShown,
+    chatUncovered,
   }
 }
 
@@ -539,6 +596,10 @@ interface MembersPageThreadColumnProps {
   setPostCreateError: Dispatch<SetStateAction<PostCreateFailure | null>>
   postCreateDismissable: boolean
   createHeld: string | null
+  /** Import from file is the owner's (a relay teammate's view). */
+  importHeld: boolean
+  /** The owner check behind `importHeld` failed: said here while the roster is not. */
+  ownerCheckFailed: boolean
   threadOutcome: MemberThreadOutcome | undefined
   slotsLoaded: boolean
   active: MemberRosterRow | undefined
@@ -552,31 +613,50 @@ export function MembersPageThreadColumn({
   rosterRead, crewEditing, teamsRead, layout, profileCard, drawers, rosterView, thread, sidePanel, threadView,
   rosterSignals, profileFlight, navigation, teamView, navigate, location, activeName, setSearchParams,
   editingCrew, profile, gone, openCreate, openAdvanced, openQuick, threadColumnRef, postCreateError,
-  setPostCreateError, postCreateDismissable, createHeld, threadOutcome, slotsLoaded, active, leftCreateFailure,
+  setPostCreateError, postCreateDismissable, createHeld, importHeld, ownerCheckFailed, threadOutcome, slotsLoaded, active, leftCreateFailure,
   setLeftCreateFailure, retryPostCreate,
 }: MembersPageThreadColumnProps) {
   const { t } = useTranslation()
   const { rosterQuery, loaded, loadError, members } = rosterRead
-  const { crewAgentsQuery, closeCrewEditor } = crewEditing
+  const { crewAgentsQuery, closeCrewEditor, openCrewDangerZone, profileRegistryQuery } = crewEditing
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, setTeamDialog } = teamsRead
   const { rosterPinned, landingPending } = layout
   const { openRosterDrawer, rosterDrawerAvailable } = drawers
   const { activeRoster, crewmateIdentity, setStarError, starError } = rosterView
   const {
     activeSlot, freshStarts, freshStartError, setFreshStartError, activeCollision, activeThreadFailed,
-    connected,
+    connected, entrance, landEntrance, endEntrance,
   } = thread
+  const { pillFaceRef } = profileCard
+  const { reduceMotion } = profileFlight
+  // An agent-missing bot gets Delete bot… only when a successful registry read
+  // lists it as a non-default record the editor can open.
+  const canDeleteAgentMissing = !!active && profileRegistryQuery.isSuccess
+    && active.name !== (profileRegistryQuery.data.default_agent ?? '')
+    && profileRegistryQuery.data.agents.some(agent => agent.name === active.name)
+  // What Mate says on stage: "your first Mate" only while it IS the only mate
+  // on the roster, the same split the server's welcome kickoff makes
+  // (`FIRST_WELCOME` vs `FIRST_WELCOME_WITH_CREW`); the reserved `default`
+  // agent on every roster does not count.
+  const entranceText = active && entrance
+    ? hasOtherMates(members)
+      ? t('pages.membersPage.entrance_hello', { name: crewDisplayName(active) })
+      : t('pages.membersPage.entrance_first_mate')
+    : ''
+  // The pane is veiled while the face is on stage, so the greeting's first row
+  // cannot stream in under the entrance; it fades back as the face lands.
+  const entranceOnStage = !!entrance && entrance.phase === 'stage'
   const {
-    openMemberSideChat, openCrewWorkLog, openSubagentsView, sessionRoster, retryThreadsFlag, threadsFlagFailed,
+    openMemberSideChat, openCrewWorkLog, sessionRoster, retryThreadsFlag, threadsFlagFailed,
     threadsFlagRetrying, threadsOn, threadsQuery, threadHooks, actionError, setActionError, actionInfo,
-    openFileGuarded, openSessionGuarded,
+    openFileGuarded, openFolderGuarded, openSessionGuarded,
   } = sidePanel
-  const {
-    headerInset, betweenHeaderH, betweenHeaderRef, dismissMateGreeting, mateGreeting, mateGreetingFailure,
-  } = threadView
+  const { headerInset, betweenHeaderH, betweenHeaderRef } = threadView
   const { patrol } = rosterSignals
   const { openMember, openArtifactInThread } = navigation
   const { closeTeamView, teamMembers } = teamView
+  // Import from file on the empty roster's hero (the switcher is not shown yet).
+  const [importing, setImporting] = useState(false)
   // The post-create notice (a failed roster re-read) with its retry, rendered
   // ONCE, in the chat column: below md a roster notice brings that column on
   // screen (see the two `className`s: this column's `<section>` below, and
@@ -597,8 +677,9 @@ export function MembersPageThreadColumn({
     >
       {/* The retry sits right after the text, not at the far edge of a
           stretched notice: the two read as one sentence, and its label
-          names the one step it repeats ("Refresh your crewmates") so it
-          cannot read as "create Radar again". The dismiss follows
+          names the one step it repeats ("Refresh the list": a re-read of
+          the roster list, not a restart of any crewmate) so it cannot read
+          as "create Radar again". The dismiss follows
           `postCreateDismissable`: over an empty cached roster there is
           none — closing it would put "No crewmates yet" under a crewmate
           that exists, and the retry is the only honest way off it; over a
@@ -660,8 +741,9 @@ export function MembersPageThreadColumn({
                 team view too: a team can exist before its first crewmate does,
                 and the pane is the team's then. */}
             {!active && !activeTeam && !postCreateError && loaded && !loadError && hasNoCrewmates(members) && (
-              <CrewmateEmptyHero onCreate={openQuick} onAdvanced={openAdvanced} held={createHeld} />
+              <CrewmateEmptyHero onCreate={openQuick} onAdvanced={openAdvanced} held={createHeld} onImport={importHeld ? undefined : () => setImporting(true)} />
             )}
+            {importing && <CrewmateImportDialog open onOpenChange={setImporting} />}
             {/* A failed roster read at md and up: the roster column shows its own
                 notice, but this column would otherwise be blank — no chat can
                 open (the URL sync waits on the roster) and the hero is gated on a
@@ -682,7 +764,12 @@ export function MembersPageThreadColumn({
                 {/* Same shape as the post-create roster notice: the plain retry
                     under the sentence, the hand-off link beside it as the second
                     option, never the only one. */}
-                <Btn onClick={() => void rosterQuery.refetch()} data-testid="member-column-load-retry">
+                <Btn
+                  onClick={() => { if (!rosterQuery.isFetching) void rosterQuery.refetch() }}
+                  aria-disabled={rosterQuery.isFetching || undefined}
+                  className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
+                  data-testid="member-column-load-retry"
+                >
                   {t('pages.membersPage.roster_load_retry')}
                 </Btn>
               </div>
@@ -764,7 +851,8 @@ export function MembersPageThreadColumn({
                   thread={thread} threadView={threadView} rosterSignals={rosterSignals}
                   profileFlight={profileFlight} navigation={navigation} navigate={navigate} location={location}
                   setSearchParams={setSearchParams} profile={profile} openQuick={openQuick}
-                  createHeld={createHeld} active={active}
+                  createHeld={createHeld} importHeld={importHeld} active={active}
+                  onOpenSearch={sidePanel.openHistorySearch}
                 />
                 {/* Everything that can sit between the header and the pane —
                     notices, the greeting cards — stays in flow and is padded
@@ -786,11 +874,22 @@ export function MembersPageThreadColumn({
                     is visible and this wrapper steps aside; below md the roster is
                     hidden regardless of the pin. No hand-off: the Profile card may
                     hold an unsaved schedule draft, and Ask the agent navigates away. */}
-                {(patrol.failed || teamsNoticeShown || starError) && (
+                {(patrol.failed || teamsNoticeShown || starError || ownerCheckFailed) && (
                   <div
                     className={`${rosterPinned ? 'md:hidden' : ''} flex flex-col gap-2 px-4 pb-2`}
                     data-testid="member-main-roster-errors"
                   >
+                    {/* The owner check behind Import from file failed: the roster
+                        says so, and this is its copy while the roster is folded,
+                        so the switcher's missing Import is explained. */}
+                    {ownerCheckFailed && (
+                      <ErrorNotice
+                        message={t('pages.membersPage.owner_check_failed')}
+                        variant="inline"
+                        askAgent={false}
+                        testId="member-thread-owner-check-error"
+                      />
+                    )}
                     {patrol.failed && (
                       <ErrorNotice
                         message={t('pages.membersPage.patrol_error_roster')}
@@ -876,6 +975,33 @@ export function MembersPageThreadColumn({
                     testId="member-crew-roster-load-error"
                   />
                 )}
+                {active.agent_missing && (
+                  /* Why this bot stopped answering. The bot is never dropped
+                     for the person: it holds its memory, chats and schedules.
+                     The button opens the editor's Danger zone, whose own
+                     confirm does the delete. The default bot cannot be deleted
+                     and its editor has no Danger zone, so it gets no button.
+                     Offer it only after a successful registry read lists this
+                     bot as a non-default record the editor can open; the line
+                     that explains the button shows under the same condition.
+                     The agent name is the roster's `kiro_agent`, a value (it
+                     may be the server's mask, or empty); never a file path,
+                     since the file can live in more than one folder. */
+                  <div className="flex items-center gap-3 px-4 py-2 text-[13px] text-warn" role="status" data-testid="member-agent-missing-notice">
+                    <div className="min-w-0 flex-1">
+                      <p>{active.kiro_agent ? t('pages.membersPage.agent_missing_notice', { agent: active.kiro_agent }) : t('pages.membersPage.agent_missing_notice_unnamed')}</p>
+                      <p className="text-muted">
+                        {t('pages.membersPage.agent_missing_fix')}
+                        {canDeleteAgentMissing && <> {t('pages.membersPage.agent_missing_delete_hint')}</>}
+                      </p>
+                    </div>
+                    {canDeleteAgentMissing && (
+                      <Btn danger className="shrink-0" onClick={() => openCrewDangerZone(active.name)} data-testid="member-agent-missing-remove">
+                        {t('pages.membersPage.agent_missing_delete')}
+                      </Btn>
+                    )}
+                  </div>
+                )}
                 {gone && gone.shown === active.name && (
                   /* Decision-critical (the user is about to type into a thread they
                      did not ask for), so it wears the warn tone at body size, not
@@ -951,7 +1077,20 @@ export function MembersPageThreadColumn({
                     </Btn>
                   </div>
                 )}
-                {activeThreadFailed && (
+                {activeThreadFailed && threadOutcome?.ownerOnly && (
+                  /* An owner-only refusal (a relay teammate on a team Crew): the
+                     chat is not theirs to open, so the line says who may, with no
+                     retry or hand-off, like the Dashboard tab's owner notice. */
+                  <div className="px-4 py-2">
+                    <ErrorNotice
+                      message={t('pages.membersPage.thread_owner_only')}
+                      variant="inline"
+                      askAgent={false}
+                      testId="member-thread-owner-only"
+                    />
+                  </div>
+                )}
+                {activeThreadFailed && !threadOutcome?.ownerOnly && (
                   /* No hand-off while a cached thread is mounted under this line:
                      its DM composer still holds whatever the user typed (ChatPane
                      keeps that draft in local state), and the hand-off navigates
@@ -992,25 +1131,30 @@ export function MembersPageThreadColumn({
                     )}
                   </div>
                 )}
-                {mateGreetingFailure && crewmateIdentity && (
-                  /* The status read failed (not "no ledger", which is no greeting).
-                     No hand-off, for the reason the notices above give: the DM
-                     composer below may hold an unsaved draft. */
-                  <div className="px-4 pt-3">
-                    <ErrorNotice
-                      message={t('pages.membersPage.welcome_failed', { name: crewmateIdentity.label || crewmateIdentity.name })}
-                      report={reportForError(mateGreetingFailure.error)}
-                      variant="inline"
-                      askAgent={false}
-                      onDismiss={dismissMateGreeting}
-                      testId="member-resume-error"
-                    />
-                  </div>
+                </div>
+                </div>
+                {entrance && crewmateIdentity && (
+                  <MateEntrance
+                    key={entrance.slot}
+                    crewmate={crewmateIdentity}
+                    slotKey={activeSlot}
+                    text={entranceText}
+                    stageRef={threadColumnRef}
+                    targetRef={pillFaceRef}
+                    reduceMotion={!!reduceMotion}
+                    onLanded={landEntrance}
+                    onDone={endEntrance}
+                  />
                 )}
-                </div>
-                </div>
                 {activeSlot ? (
-                  <div className="flex-1 min-h-0">
+                  <div
+                    // Veiled at once (a cut, so no "Working" row shows under the
+                    // face for a frame); unveiled with a fade as the face lands.
+                    className={entranceOnStage ? 'flex-1 min-h-0' : 'flex-1 min-h-0 transition-opacity duration-300 motion-reduce:transition-none'}
+                    style={entranceOnStage ? { opacity: 0 } : undefined}
+                    data-testid="member-thread-pane"
+                    data-entrance-veiled={entranceOnStage ? '' : undefined}
+                  >
                     <ErrorBoundary>
                       {/* Same reading measure as the main chat transcript — the
                           pane resolves the user's Content width setting itself
@@ -1026,24 +1170,43 @@ export function MembersPageThreadColumn({
                         composerInput={CrewComposer}
                         frameless
                         followContentWidth
+                        // The DM is this page's main composer, so it owns the
+                        // "Start Dictation with a Key" binding (#24967) — but
+                        // only while nothing covers it: the key listens on the
+                        // whole document, so under the New crewmate form or an
+                        // overlay it would dictate into (and maybe send to)
+                        // the hidden chat.
+                        // ...and gives it up while the side panel's open session holds focus.
+                        pushToTalk={threadView.chatUncovered && !sidePanel.panelSessionFocused}
+                        // ⌘F / Ctrl+F: Find in chat, on the same terms as the
+                        // dictation key above (#39585).
+                        // An open search lives in the side panel, so the panel's
+                        // overlay covering the chat keeps it open.
+                        findInChat={(threadView.chatUncovered || sidePanel.historySearchOpen) && !sidePanel.panelSessionFocused}
+                        // The search opens as the side panel's Search tab.
+                        historySearchHost={sidePanel.historySearchHost}
+                        onHistorySearchOpenChange={sidePanel.onHistorySearchOpenChange}
+                        onHistorySearchOpener={sidePanel.setHistorySearchOpener}
                         // The failure notice above owns the verdict on this thread
                         // while a repair has failed; the pane's own "Session
                         // ready" would contradict it one line down.
-                        // The crewmate's greeting already speaks for the empty chat.
-                        hideEmptyHint={activeThreadFailed || !!mateGreeting}
+                        // The entrance already speaks for the empty chat.
+                        hideEmptyHint={activeThreadFailed || !!entrance}
                         foldBefore={freshStarts[activeSlot] ?? activeRoster?.reset_at}
                         // Under the floating header only when nothing sits between
                         // them (see the block above); a card between already paid.
                         topInset={betweenHeaderH > 0 ? 0 : headerInset}
                         crewmate={crewmateIdentity}
-                        crewmateGreeting={mateGreeting && crewmateIdentity
-                          ? <MateWelcomeCard recap={mateGreeting.recap} crewmate={crewmateIdentity} onDismiss={dismissMateGreeting} />
-                          : null}
+                        crewmateShown={threadView.chatUncovered}
                         onOpenCrewWorkLog={openCrewWorkLog}
-                        onOpenSubagents={openSubagentsView}
+                        // The roster row, already in memory, says whether this
+                        // thread holds a message; absent (an older gateway)
+                        // reads as no, so a first open stays as it is.
+                        historyKnown={active?.has_dm_message === true}
                         openSideChat={openMemberSideChat}
                         threads={threadHooks}
                         onFileOpen={openFileGuarded}
+                        onFolderOpen={openFolderGuarded}
                         onArtifactOpen={openArtifactInThread}
                         onSessionOpen={openSessionGuarded}
                         sessions={connected && slotsLoaded ? sessionRoster : undefined}

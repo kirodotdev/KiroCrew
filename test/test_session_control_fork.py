@@ -23,6 +23,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from session_once_helpers import without_once_fields
 
 from kiro_crew.dashboard import chat_fork, create_rate_limit
 from kiro_crew.dashboard import session_control as sc
@@ -36,9 +37,9 @@ from kiro_crew.validation import SESSION_FORK_SCHEMA, ValidationError, validate_
 
 
 @pytest.fixture(autouse=True)
-def _enabled(monkeypatch):
+def _enabled(_floor_monkeypatch):
     """Default every test to the shipped (enabled) state without reading config."""
-    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    _floor_monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
 
 
 @pytest.fixture(autouse=True)
@@ -51,10 +52,10 @@ def _fresh_create_budget():
 
 
 @pytest.fixture(autouse=True)
-def _quiet_sel(monkeypatch):
+def _quiet_sel(_floor_monkeypatch):
     """The fork core writes SEL rows synchronously; keep them out of the test home."""
-    monkeypatch.setattr(chat_fork, "sel", lambda: MagicMock())
-    monkeypatch.setattr(sc, "sel", lambda: MagicMock())
+    _floor_monkeypatch.setattr(chat_fork, "sel", lambda: MagicMock())
+    _floor_monkeypatch.setattr(sc, "sel", lambda: MagicMock())
 
 
 def _key(slot) -> str:
@@ -300,6 +301,18 @@ def test_an_agent_fork_of_a_pinned_session_is_not_pinned(tmp_path):
     assert state.get_slot(result["target"]).pinned is False
 
 
+def test_an_agent_fork_keeps_the_sources_color(tmp_path):
+    """Unlike the pin, color groups sessions the way the folder does, so the
+    agent's child keeps it too (``test_chat_fork_inherits_color.py``)."""
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1")
+    caller.color_index = 4
+
+    result = _fork(state, caller)
+
+    assert state.get_slot(result["target"]).color_index == 4
+
+
 def test_an_unknown_folder_refuses_the_whole_fork(tmp_path):
     state = _make_state(tmp_path)
     caller = _seed(state, "chat-1")
@@ -324,6 +337,20 @@ def test_the_child_takes_the_callers_posture_and_nothing_narrower(tmp_path):
     assert child._trust is True and child._trust_reads is True
     assert not getattr(child, "_trusted_patterns", set())
     assert not getattr(child, "_trust_scope", "")
+
+
+def test_a_card_scoped_trust_is_not_carried_into_a_fork(tmp_path):
+    """A conductor card's "Trust this crew member" covers that member's own tools
+    only (``trust_carries``), so a fork it opens starts without it."""
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1")
+    caller._trust = True
+    caller._trust_card_scoped = True
+
+    child = state.get_slot(_fork(state, caller)["target"])
+
+    assert child._trust is False
+    assert getattr(child, "_trust_card_scoped", False) is False
 
 
 # ── the core: naming another session ────────────────────────────────────────────
@@ -519,7 +546,19 @@ def test_the_slot_cap_refuses_a_fork_before_the_copy(tmp_path, monkeypatch):
     with pytest.raises(sc.SessionControlError) as exc:
         _fork(state, caller)
     assert exc.value.code == "slot_cap_reached"
-    assert exc.value.status == 429
+    assert exc.value.status == 409
+    assert set(state._slots) == before
+
+
+def test_the_creator_cap_refuses_a_fork_before_the_copy(tmp_path, monkeypatch):
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1")
+    monkeypatch.setattr("kiro_crew.dashboard.state.max_slots_per_creator", lambda: 0)
+    before = set(state._slots)
+    with pytest.raises(sc.SessionControlError) as exc:
+        _fork(state, caller)
+    assert exc.value.code == "creator_slot_cap_reached"
+    assert exc.value.status == 409
     assert set(state._slots) == before
 
 
@@ -542,7 +581,28 @@ def test_the_ceilings_are_re_read_at_the_mint(tmp_path, monkeypatch):
     with pytest.raises(sc.SessionControlError) as exc:
         _fork(state, caller)
     assert exc.value.code == "slot_cap_reached"
+    assert exc.value.status == 409
     assert set(state._slots) == before, "no child is minted over the ceiling"
+
+
+def test_the_creator_cap_is_re_read_at_the_mint(tmp_path, monkeypatch):
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1")
+    real_resolve = chat_fork.resolve_fork_source
+
+    async def _fill_then_resolve(*a, **kw):
+        source = await real_resolve(*a, **kw)
+        held = state.creator_slot_count(caller.key)
+        monkeypatch.setattr("kiro_crew.dashboard.state.max_slots_per_creator", lambda: held)
+        return source
+
+    monkeypatch.setattr(sc, "resolve_fork_source", _fill_then_resolve)
+    before = set(state._slots)
+    with pytest.raises(sc.SessionControlError) as exc:
+        _fork(state, caller)
+    assert exc.value.code == "creator_slot_cap_reached"
+    assert exc.value.status == 409
+    assert set(state._slots) == before
 
 
 def test_trust_revoked_during_preparation_is_not_inherited(tmp_path, monkeypatch):
@@ -631,6 +691,7 @@ def test_the_human_fork_route_still_reports_its_full_body(tmp_path, monkeypatch)
         "key",
         "title",
         "messages",
+        "openers_omitted",
         "prompt",
         "folder_id",
         "pinned",
@@ -722,9 +783,12 @@ class TestTheRoute:
         assert owners, "expected the server_runtime owners beside server.py"
         routes = source + "".join(path.read_text(encoding="utf-8") for path in owners)
         assert '_deferred("session_control", "api_session_control_fork")' in routes
-        # The strict set is the only one left in server.py, so its segment ends at the
-        # mixed set that follows it.
-        strict = source.split("_STRICT_INTERNAL_API_PATHS")[1].split("_MIXED_INTERNAL_API_PATHS")[0]
+        # The strict set is defined in the internal-paths data module, so its segment
+        # ends at the mixed set that follows it there.
+        paths = (Path(server_mod.__file__).parent / "server_internal_paths.py").read_text(
+            encoding="utf-8"
+        )
+        strict = paths.split("_STRICT_INTERNAL_API_PATHS")[1].split("_MIXED_INTERNAL_API_PATHS")[0]
         assert '"/api/session-control/fork",' in strict
 
 
@@ -764,12 +828,12 @@ class TestTheTool:
         _, dash = _tool({}, _OK)
         (post,) = dash.requests
         assert post.path == "/api/session-control/fork"
-        assert post.body == {"source": "", "title": ""}
+        assert without_once_fields(post.body) == {"source": "", "title": ""}
         assert post.session_key == "dashboard:chat-1-100"
 
     def test_source_title_and_fork_point_are_forwarded(self):
         _, dash = _tool({"source": "chat-2", "title": "cluster 3", "at_message_index": 7}, _OK)
-        assert dash.requests[-1].body == {
+        assert without_once_fields(dash.requests[-1].body) == {
             "source": "chat-2",
             "title": "cluster 3",
             "at_message_index": 7,

@@ -12,8 +12,14 @@ from collections.abc import Mapping, MutableMapping
 from datetime import datetime, timezone
 
 from kiro_crew import platform_compat
+from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES, STORED_BACKEND_KIRO
+from kiro_crew.agent_spec_pins import coerce_spec_pins
 from kiro_crew.config import sections as _sections
-from kiro_crew.config.loader_document import _raw_agent_section, unsandboxed_exec_platform_default
+from kiro_crew.config.loader_document import (
+    _raw_agent_section,
+    _raw_stt_provider,
+    unsandboxed_exec_platform_default,
+)
 from kiro_crew.config.loader_locations import config_path
 from kiro_crew.config.sections import (
     _DEFAULT_CHAT_TURN_TIMEOUT_SECS,
@@ -64,7 +70,6 @@ from kiro_crew.config.sections import (
     _normalize_acp_backend,
     _normalize_jail,
     _normalize_yolo_duration,
-    _port_or_unset,
     _read_skip_permissions,
     _safe_bool,
     _safe_float,
@@ -78,13 +83,14 @@ from kiro_crew.config.sections import (
     coerce_role_models,
 )
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MAX, SUBAGENT_TIMEOUT_MIN
+from kiro_crew.crewmate_worktree import coerce_branch_prefix
 from kiro_crew.session_start_sizing import AUTO as _SESSION_START_AUTO
 from kiro_crew.session_start_sizing import is_auto as _session_start_is_auto
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
 
-# JSON Schema type → Python type names for log messages
+# JSON Schema type → the label log messages use for it
 _JSON_TYPE_LABELS: dict[str, str] = {
     "string": "string",
     "integer": "integer",
@@ -93,6 +99,9 @@ _JSON_TYPE_LABELS: dict[str, str] = {
     "array": "array",
     "object": "object",
 }
+
+
+_POD_ENV = "KIROCREW_POD"
 
 
 def resolve_loop_stall_exit_after(
@@ -114,11 +123,12 @@ def resolve_loop_stall_exit_after(
             LOOP_STALL_EXIT_AFTER_MAX,
         )
     source = os.environ if environ is None else environ
-    # The generated service definition is the sole launch-class authority.
-    # Inferring from systemd metadata is ambiguous because descendants inherit
-    # INVOCATION_ID; old definitions are reported by ``kirocrew doctor`` with
-    # the one-time regeneration command instead.
-    managed = source.get(_MANAGED_SERVICE_ENV) == "1"
+    # The generated service definition is the live service's launch-class
+    # authority; systemd metadata is ambiguous because descendants inherit
+    # INVOCATION_ID. A pod gateway is booted by its own service manager with no
+    # desktop app watching it, so the pod marker its boot sets counts too; that
+    # boot never sets the live marker, which the restart checks also read.
+    managed = source.get(_MANAGED_SERVICE_ENV) == "1" or source.get(_POD_ENV) == "1"
     return LOOP_STALL_EXIT_AFTER_MANAGED_DEFAULT if managed else LOOP_STALL_EXIT_AFTER_DEFAULT
 
 
@@ -130,16 +140,19 @@ def consume_managed_service_launch_environment(
     The generated service definition sets this marker for the gateway itself.
     Consuming it before the dashboard starts app backends or child terminals
     prevents those descendants from being misclassified as managed services.
+    A pod marker is copied into the result but left in place, since every
+    descendant of a pod gateway is still in that pod.
     """
     source = os.environ if environ is None else environ
+    launch = {_POD_ENV: "1"} if source.get(_POD_ENV) == "1" else {}
     value = source.pop(_MANAGED_SERVICE_ENV, None)
     if value is None:
-        return {}
+        return launch
     if environ is None:
         # Consumed for descendants only: the gateway's own exec successor (an
         # in-app restart) is the same service launch and gets it back.
         platform_compat.keep_for_reexec(_MANAGED_SERVICE_ENV, value)
-    return {_MANAGED_SERVICE_ENV: value}
+    return {**launch, _MANAGED_SERVICE_ENV: value}
 
 
 def launched_as_managed_service() -> bool:
@@ -185,12 +198,33 @@ def _clamp_compact_wait_secs(raw: object, default: float) -> float:
     return value if value == 0 else max(_sections.COMPACT_WAIT_SECS_MIN, value)
 
 
+def _lane_weights_from(
+    raw: object, default: dict[str, int], lo: int | None = None, hi: int | None = None
+) -> dict[str, int]:
+    """``agent.lane_weights``: each named lane's weight as an int in [*lo*, *hi*].
+
+    A weight it cannot read takes 1; a non-dict takes *default*, the field's.
+    """
+    if not isinstance(raw, dict):
+        return default
+    return {
+        lane: _safe_int(weight, 1, lo, hi)
+        for lane, weight in raw.items()
+        if isinstance(lane, str) and lane
+    }
+
+
 _DEFAULT_MEMORY_MODES = frozenset({"persistent", "incognito", "temporary"})
 
 
 def _default_memory_mode_from(raw: object) -> str:
     """Normalize a stored dashboard default without failing open on corruption."""
     return raw if isinstance(raw, str) and raw in _DEFAULT_MEMORY_MODES else "temporary"
+
+
+def _default_approval_mode_from(raw: object) -> str:
+    """The stored start mode for the owner's new chats; anything else reads as ``normal``."""
+    return raw if isinstance(raw, str) and raw in _sections.DEFAULT_APPROVAL_MODES else "normal"
 
 
 def _folder_sort_from(raw: object, default: str) -> str:
@@ -203,6 +237,18 @@ def _folder_sort_from(raw: object, default: str) -> str:
     if isinstance(raw, str) and raw in _sections.FOLDER_SORT_MODES:
         return raw
     return default
+
+
+def _translucent_panels_from(raw: object) -> str:
+    """Normalize the Translucent panels choice; anything unknown reads as ``""``.
+
+    ``""`` is "never chosen on this workspace": the frontend then keeps the
+    browser's own stored choice, which is what every install did before the key
+    existed, so a missing or hand-edited value changes nothing the person sees.
+    """
+    if isinstance(raw, str) and raw in _sections.TRANSLUCENT_PANELS_VALUES:
+        return raw
+    return ""
 
 
 def _session_sort_from(raw: object, default: str) -> str:
@@ -226,6 +272,9 @@ def _session_sort_from(raw: object, default: str) -> str:
 # the same reason: 0 is its documented "use the default" sentinel, which the
 # manager normalizes, so a MIN floor in the generic loop would turn it into a
 # 60-second deadline. Only out-of-range values are altered.
+# The dashboard's generic write rule for a listed key with no `_EDITABLE_CONFIG`
+# rule reads this table (`config_all_settings._security_bounds`), so a save from
+# Settings -> Advanced stays inside the same range and never trips the clamp.
 _SECURITY_BOUNDED_FIELDS: tuple[tuple[str, str, int, int], ...] = (
     ("agent", "subagent_auto_max", 3, SUBAGENT_AUTO_MAX_CEILING),
     ("agent", "max_subagents", 0, SUBAGENT_AUTO_MAX_CEILING),
@@ -268,6 +317,15 @@ _SECURITY_BOUNDED_FIELDS: tuple[tuple[str, str, int, int], ...] = (
     # dashboard's write gate. The floor is 0 because 0 is this field's OFF value, so
     # a negative clamps toward observe-only rather than toward killing.
     ("session", "reconcile_max_kills", 0, _sections.RECONCILE_MAX_KILLS_MAX),
+    # How many live sessions one creator may hold. The value bounds what one
+    # automated creator can take from the shared live-session ceiling, and a
+    # hand-edited config.json never passes the dashboard's write gate.
+    (
+        "session",
+        "max_per_creator",
+        _sections.MAX_PER_CREATOR_MIN,
+        _sections.MAX_PER_CREATOR_MAX,
+    ),
 )
 
 
@@ -431,27 +489,36 @@ def _clamp_security_bounds(data: dict) -> None:
             )
 
 
-def _session_start_concurrency(raw: object, ceiling: int = 64) -> int | str:
-    """A start width: ``"auto"`` or an int clamped to ``1..ceiling``.
+def _session_start_concurrency(
+    raw: object, default: int | str, lo: int | None = None, hi: int | None = None
+) -> int | str:
+    """A start width: ``"auto"`` or an int clamped to ``lo..hi``.
 
-    ``agent.session_start_concurrency`` uses the default ceiling of 64;
-    ``agent.cold_start_concurrency`` and ``agent.runtime_spawn_concurrency`` pass
-    32. Anything that is neither (missing, a bool, a non-integral float, a
-    non-numeric string) falls back to the ``"auto"`` default, as a junk value of
-    any other int knob falls back to its default.
+    A ``SectionReader.read`` coercer, so its bounds are the read's and a stored value
+    they change is logged: ``agent.session_start_concurrency`` reads with ``1, 64``,
+    ``agent.cold_start_concurrency`` and ``agent.runtime_spawn_concurrency`` with
+    ``1, 32``. Anything that is neither (a bool, a non-integral float, a non-numeric
+    string) falls back to *default*, the field's ``"auto"``, as a junk value of any
+    other int knob falls back to its default.
     """
-    if _session_start_is_auto(raw) or isinstance(raw, bool):
+    if _session_start_is_auto(raw):
         return _SESSION_START_AUTO
-    if isinstance(raw, float) and not raw.is_integer():
-        return _SESSION_START_AUTO
+    if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+        return default
     try:
         value = int(raw)  # type: ignore[call-overload]
     except (TypeError, ValueError, OverflowError):
-        return _SESSION_START_AUTO
-    return max(1, min(ceiling, value))
+        return default
+    if lo is not None:
+        value = max(lo, value)
+    if hi is not None:
+        value = min(hi, value)
+    return value
 
 
-def _read_backend_choice(section: _sections.SectionReader, agent_data: dict, key: str) -> str:
+def _read_backend_choice(
+    section: _sections.SectionReader, agent_data: dict, key: str, *, inherit: str | None = None
+) -> str:
     """Resolve a stored harness field to a runtime backend id at the one gate.
 
     The config-file vocabulary is translated first
@@ -463,19 +530,117 @@ def _read_backend_choice(section: _sections.SectionReader, agent_data: dict, key
     to the gate as is, so an unusable explicit pick still degrades with its
     warning (harness-parity H3). ``validate_config_data`` replaces a present
     non-string with the stored floor before this runs.
-    """
-    from kiro_crew.acp_backends import backend_from_stored, selectable_backends
 
+    For ``agent.member_acp_backend`` a stored ``"kiro"`` reads as KAS: crewmates
+    run on KAS, the Kiro backend that carries the per-session dispatch tools a
+    member thread needs. Mapping here, before the gate, gives every reader of the
+    field the backend the member thread actually gets, and the mapped value still
+    crosses the gate like any other pick.
+
+    *inherit* is the already resolved ``agent.acp_backend``. With it, an
+    ``agent.member_acp_backend`` that holds no choice (absent or ``""``) does not
+    read the field default: Crew bots follow the Settings harness through
+    :func:`~kiro_crew.agent_sdk.backends.crewmate_inherited_backend` (Kiro CLI
+    reads as KAS; a harness Crew bots cannot run on runs them on KAS, logged).
+    So the loaded field is the one answer every reader of the Crew bot backend
+    gets, and a stored value, the legacy setting, still wins over inheritance.
+    """
+    from kiro_crew.acp_backends import (
+        ACP_BACKEND_KAS,
+        ACP_BACKEND_KIRO,
+        backend_from_stored,
+        kiro_cli_pick_backend,
+        selectable_backends,
+    )
+    from kiro_crew.config.validation import MALFORMED_BACKEND_FLOOR
+
+    if agent_data.get(key) == MALFORMED_BACKEND_FLOOR:
+        # The floor for an unusable value (``validate_config_data``), already
+        # warned about there: never a Kiro CLI pick, so never moved onto KAS.
+        from kiro_crew.acp_backends import governance_floor_backend
+
+        return governance_floor_backend()
     value = backend_from_stored(agent_data.get(key))
-    if value is None:
+    if value is None and key == _MEMBER_HARNESS_KEY and inherit is not None:
+        from kiro_crew.agent_sdk.backends import crewmate_inherited_backend
+
+        inherited, fell_back = crewmate_inherited_backend(inherit)
+        if fell_back:
+            _note_member_fallback(inherit, inherited)
+        value = inherited if inherited in selectable_backends() else None
+    elif value is None:
         default = section.default(key)
         value = default if default in selectable_backends() else None
+    elif key == _MEMBER_HARNESS_KEY and value == ACP_BACKEND_KIRO:
+        value = ACP_BACKEND_KAS
+        _note_member_remap(agent_data.get(key), value)
+    elif value == ACP_BACKEND_KIRO and not _resolved_kas_bundle(agent_data):
+        # The one place a stored Kiro CLI pick in ``agent.acp_backend`` moves onto
+        # KAS: once the gateway's probe confirmed v3 and while KAS is selectable.
+        # Here, not in the gate, so a Kiro CLI id the gate already answered (a
+        # degraded value's floor) is never moved by a later resolution. Not on the
+        # bundle route: the confirmation is about kiro-cli's own engine, and KAS
+        # there spawns Kiro Crew's bundled engine instead.
+        value = kiro_cli_pick_backend()
     return _normalize_acp_backend(value)
+
+
+def _resolved_kas_bundle(agent_data: Mapping[str, object]) -> bool:
+    """``agent.kas_bundle`` as loaded: the SAVED value, else ``False``.
+
+    An unset key is not resolved into the field: the build only prefers the
+    engine for it, per spawn (``acp.kas_build_default``, ``kas_route`` rule 1b), so
+    every reader of the loaded field still reads "the user chose the engine".
+    ``save()`` keeps the undeclared key off disk, so that preference stays live.
+    """
+    return _safe_bool(agent_data.get("kas_bundle", False), False)
+
+
+#: Whether the member-backend remap was logged in this process (see below).
+_member_remap_logged = False
+
+
+def _note_member_remap(stored: object, used: str) -> None:
+    """Say once per process that a stored ``member_acp_backend`` runs as another backend."""
+    global _member_remap_logged
+    if _member_remap_logged:
+        return
+    _member_remap_logged = True
+    logger.info(
+        "agent.member_acp_backend is stored as %r; Bot DMs run on %r, the Kiro "
+        "backend that carries their dispatch tools (config.json is left as it is)",
+        stored,
+        used,
+    )
+
+
+#: The inherited harnesses whose Crew bot fallback was logged in this process.
+_member_fallback_logged: set[str] = set()
+
+
+def _note_member_fallback(inherited: str, used: str) -> None:
+    """Say once per process per harness that Crew bots cannot follow ``agent.acp_backend``."""
+    if inherited in _member_fallback_logged:
+        return
+    _member_fallback_logged.add(inherited)
+    logger.warning(
+        "agent.acp_backend is %r, which Crew bots cannot run on (no saved spec, dispatch "
+        "tools or worker kit there); Crew bot chats and their workers run on %r instead. "
+        "Pin a harness in a Crew bot's settings to choose another.",
+        inherited,
+        used,
+    )
+
+
+#: The harness field crewmate DM sessions run on (see :func:`_read_backend_choice`).
+_MEMBER_HARNESS_KEY = "member_acp_backend"
 
 
 #: The ``agent`` fields that hold a harness id, spelled in the config-file
 #: vocabulary on disk and in ``to_dict()`` and as runtime ids on the dataclass.
-_HARNESS_CHOICE_KEYS: tuple[str, ...] = ("acp_backend", "member_acp_backend")
+# ``acp_failover`` is here for the same reason: its loaded value drops chain
+# members this deployment cannot select, and a save must not erase them.
+_HARNESS_CHOICE_KEYS: tuple[str, ...] = ("acp_backend", "member_acp_backend", "acp_failover")
 
 
 def _stored_agent_dict(agent: AgentConfig) -> dict:
@@ -517,10 +682,126 @@ def _restore_stored_harness_fields(doc: dict) -> None:
             agent_section.pop(key, None)
 
 
+def _restore_stored_stt_provider(doc: dict) -> None:
+    """In place: keep a stored edition STT provider the snapshot could not see.
+
+    A config loaded before boot, or by a command that never boots, resolves
+    ``stt.provider`` against the built-ins alone, so a stored edition name such as
+    ``acme`` reads as ``off``. Publishing that snapshot would turn a valid choice
+    into ``off`` for good. So when the stored value is such a name (a string that
+    is neither built-in nor retired), the snapshot holds the loader's degraded
+    ``off``, and the edition registry is still pending or registers the name,
+    the stored value is written back instead.
+
+    A standalone host has no pending registry and no registered names, so this
+    never changes what it writes: an unknown name there still saves as ``off``.
+    """
+    stt_section = doc.get("stt")
+    if not isinstance(stt_section, dict) or stt_section.get("provider") != "off":
+        return
+    stored = _raw_stt_provider(config_path())
+    if not isinstance(stored, str) or not stored:
+        return
+    if stored in _sections._VALID_STT_PROVIDERS or stored in _sections._RETIRED_STT_PROVIDERS:
+        return
+    # Imported here: this module sits below the platform context it reads.
+    from kiro_crew import speech_providers
+
+    if speech_providers.registry_pending() or stored in speech_providers.registered_stt_names():
+        stt_section["provider"] = stored
+
+
 # Build each section in its own frame: the large inline constructor amplifies
 # line-tracing cost on every load. These helpers create fresh values, never
 # cache configuration, and leave resolution and admission checks unchanged.
+def _crew_mode_agent_or_default(value: object) -> str:
+    """``agent.crew_mode_agent`` as a trimmed name; the shipped conductor for anything else.
+
+    An empty or non-string value must not turn Crew Mode into "no agent", which the
+    slot switch reads as the default template: Crew Mode would then be a plain chat.
+    """
+    from kiro_crew.crew_mode import DEFAULT_CREW_MODE_AGENT
+
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return DEFAULT_CREW_MODE_AGENT
+
+
+def _strands_str_or_empty(value: object) -> str:
+    """A Strands string setting trimmed, or ``""``: ``agent.strands_project`` (empty is
+    the bundled project), ``agent.strands_project_sha256`` (empty is no confirmed
+    version), ``agent.strands_provider`` and ``agent.strands_model``.
+
+    Only the shape is read here; whether a value is usable (a loadable project, a
+    provider the CLI knows) is decided at spawn, where a bad one refuses the session
+    by name.
+    """
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _builtin_adoption_markers(raw: object) -> dict[str, dict[str, object]]:
+    """``agent.apps_builtin_adoption``: the gateway-written adoption markers, validated.
+
+    The validator is the adoption module's own, so the loader and the base-file
+    reader (``apps.builtin_adoption_state``) cannot disagree on what a marker is.
+    """
+    from kiro_crew.apps.builtin_adoption_markers import coerce_adoption_markers
+
+    return {name: dict(marker) for name, marker in coerce_adoption_markers(raw).items()}
+
+
+def _builtin_adoption_nav(raw: object) -> dict[str, dict[str, str]]:
+    """``agent.apps_builtin_adoption_nav``: the legacy nav recorded at adoption, validated."""
+    from kiro_crew.apps.builtin_adoption_markers import coerce_adoption_nav
+
+    return {
+        name: {"route": nav["route"], "icon": nav["icon"]}
+        for name, nav in coerce_adoption_nav(raw).items()
+    }
+
+
 def _build_agent_config(agent_data: dict) -> AgentConfig:
+    agent = _agent_section_fields(agent_data)
+    mark_member_backend_inherited(agent, member_backend_inherited(agent_data))
+    setattr(agent, KIRO_CLI_PICK_STORED_ATTR, agent_data.get("acp_backend") == STORED_BACKEND_KIRO)
+    return agent
+
+
+def member_backend_inherited(agent_data: dict) -> bool:
+    """Whether *agent_data* holds no ``agent.member_acp_backend`` choice of its own.
+
+    Then the loaded field follows ``agent.acp_backend`` (:func:`_read_backend_choice`)
+    and a Crew bot with no pin may still fall back to KAS on its own
+    (``crewmate_harness.inherited_falls_back``). A stored value, the legacy setting,
+    or the floor for a malformed one is a choice and never falls back that way.
+    """
+    from kiro_crew.acp_backends import backend_from_stored
+    from kiro_crew.config.validation import MALFORMED_BACKEND_FLOOR
+
+    raw = agent_data.get(_MEMBER_HARNESS_KEY)
+    return raw != MALFORMED_BACKEND_FLOOR and backend_from_stored(raw) is None
+
+
+#: The attribute :func:`mark_member_backend_inherited` sets on a loaded agent section.
+#: A plain attribute, not a dataclass field, so ``asdict`` (``to_dict``, every
+#: config writer) and the schema never see it: it describes this load, not a setting.
+MEMBER_BACKEND_INHERITED_ATTR = "_member_backend_inherited"
+
+
+def mark_member_backend_inherited(agent: AgentConfig, inherited: bool) -> None:
+    """Record on *agent* whether its ``member_acp_backend`` was inherited."""
+    setattr(agent, MEMBER_BACKEND_INHERITED_ATTR, inherited)
+
+
+#: Whether a loaded agent section's ``agent.acp_backend`` is stored as the Kiro CLI
+#: pick: plain for the same reason as :data:`MEMBER_BACKEND_INHERITED_ATTR`.
+KIRO_CLI_PICK_STORED_ATTR = "_kiro_cli_pick_stored"
+
+
+def _agent_section_fields(agent_data: dict) -> AgentConfig:
+    # Local: a module-level name here would join the loader's frozen mirror list.
+    from kiro_crew.config.strands_providers import coerce_strands_providers
+
     section = _sections.SectionReader(AgentConfig, agent_data)
     return AgentConfig(
         approval_mode=section.get("approval_mode"),
@@ -528,7 +809,9 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
         model=section.get("model"),
         role_models=coerce_role_models(section.get("role_models")),
         role_efforts=coerce_role_efforts(section.get("role_efforts")),
+        optimizer_instructions=section.get("optimizer_instructions"),
         model_context_tokens=section.get("model_context_tokens"),
+        spec_pins=coerce_spec_pins(section.get("spec_pins")),
         fallback_model=coerce_fallback_model(section.get("fallback_model")),
         refusal_fallback_model=_sections.coerce_refusal_fallback_model(
             section.get("refusal_fallback_model")
@@ -537,19 +820,53 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
         provider=section.get("provider"),
         mcp_registry_mode=section.read("mcp_registry_mode", _safe_bool),
         mcp_quarantine_after_failures=section.read("mcp_quarantine_after_failures", _safe_int),
-        acp_backend=_read_backend_choice(section, agent_data, "acp_backend"),
-        member_acp_backend=_read_backend_choice(section, agent_data, "member_acp_backend"),
-        kas_bundle=section.read("kas_bundle", _safe_bool),
+        acp_backend=(main_backend := _read_backend_choice(section, agent_data, "acp_backend")),
+        member_acp_backend=_read_backend_choice(
+            section, agent_data, "member_acp_backend", inherit=main_backend
+        ),
+        acp_failover=_sections.normalize_acp_failover(section.get("acp_failover")),
+        kas_bundle=_resolved_kas_bundle(agent_data),
+        kas_api_key_sign_in=section.read("kas_api_key_sign_in", _safe_bool),
+        kas_persist_mcp_sign_in=section.read("kas_persist_mcp_sign_in", _safe_bool),
+        kas_repair_kiro_cli_extract=section.read("kas_repair_kiro_cli_extract", _safe_bool),
+        kas_refuse_plain_http_mcp_headers=section.read(
+            "kas_refuse_plain_http_mcp_headers", _safe_bool
+        ),
+        kas_fail_closed_web_fetch_blocked=section.read(
+            "kas_fail_closed_web_fetch_blocked", _safe_bool
+        ),
         kas_bundle_url=_sections.coerce_kas_bundle_url(section.get("kas_bundle_url")),
+        kas_sso_start_url=str(section.get("kas_sso_start_url") or "").strip(),
+        kas_sso_region=str(section.get("kas_sso_region") or "").strip(),
+        kas_auth=section.get("kas_auth"),
+        kas_token_path=section.get("kas_token_path"),
+        kas_endpoint=section.get("kas_endpoint"),
+        kas_control_plane_endpoint=section.get("kas_control_plane_endpoint"),
+        kas_region=section.get("kas_region"),
+        kas_machine_env_drop=section.get("kas_machine_env_drop"),
+        native_skill_projection=section.read("native_skill_projection", _safe_bool),
         default_agent=section.get("default_agent"),
+        crew_mode_agent=_crew_mode_agent_or_default(section.get("crew_mode_agent")),
         # Through the module alias rather than a new top-level import: the loader's
         # ``from ... import`` list is a FROZEN pre-split compatibility snapshot
         # (``test_config_module_boundaries.test_loader_reexports_historical_snapshot_by_identity``),
         # so a new name joins it only by being an old one. Same shape as
         # ``coerce_refusal_fallback_model`` above.
         deepseek_env=_sections.coerce_deepseek_env(section.get("deepseek_env")),
+        # The same type coercion: the Strands map has deepseek_env's shape.
+        strands_env=_sections.coerce_deepseek_env(section.get("strands_env")),
+        strands_project=_strands_str_or_empty(section.get("strands_project")),
+        strands_project_sha256=_strands_str_or_empty(section.get("strands_project_sha256")),
+        strands_provider=_strands_str_or_empty(section.get("strands_provider")),
+        strands_model=_strands_str_or_empty(section.get("strands_model")),
+        # Type only: what an entry may BE is judged at save and spawn.
+        strands_providers=coerce_strands_providers(section.get("strands_providers")),
         sweep_agents_backups=section.read("sweep_agents_backups", _safe_bool),
         sandbox=section.get("sandbox"),
+        # deepseek_env's type coercion (a str -> str map); the values are judged where
+        # they are read (``tool_gate.harness_sandbox_mode``).
+        harness_sandbox=_sections.coerce_deepseek_env(section.get("harness_sandbox")),
+        codex_external_sandbox=section.read("codex_external_sandbox", _safe_bool),
         sandbox_allow_no_isolation=bool(section.get("sandbox_allow_no_isolation")),
         sandbox_allow_unsandboxed_exec=bool(
             agent_data.get(
@@ -558,6 +875,19 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
             )
         ),
         apps_allow_third_party=section.read("apps_allow_third_party", _safe_bool),
+        apps_never_adopt_backend_listener=section.read(
+            "apps_never_adopt_backend_listener", _safe_bool
+        ),
+        sandbox_readonly_paths=(
+            [p for p in _ro_paths if isinstance(p, str) and p]
+            if isinstance(_ro_paths := section.get("sandbox_readonly_paths"), list)
+            else section.default("sandbox_readonly_paths")
+        ),
+        sandbox_readonly_exceptions=(
+            [p for p in _ro_exceptions if isinstance(p, str) and p]
+            if isinstance(_ro_exceptions := section.get("sandbox_readonly_exceptions"), list)
+            else section.default("sandbox_readonly_exceptions")
+        ),
         apps_trusted=(
             [a for a in _trusted if isinstance(a, str) and a]
             if isinstance(_trusted := section.get("apps_trusted"), list)
@@ -580,7 +910,15 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
             )
             else section.default("apps_trusted_repositories")
         ),
+        apps_default_installs_applied=(
+            [a for a in _applied if isinstance(a, str) and a]
+            if isinstance(_applied := section.get("apps_default_installs_applied"), list)
+            else section.default("apps_default_installs_applied")
+        ),
+        apps_builtin_adoption=_builtin_adoption_markers(section.get("apps_builtin_adoption")),
+        apps_builtin_adoption_nav=_builtin_adoption_nav(section.get("apps_builtin_adoption_nav")),
         apps_ui_stream_timeout_secs=section.read("apps_ui_stream_timeout_secs", _safe_int, 5, 600),
+        apps_ui_protected_copy=section.read("apps_ui_protected_copy", _safe_bool),
         jail=_normalize_jail(section.get("jail")),
         dangerously_skip_permissions=_read_skip_permissions(agent_data),
         yolo_duration=section.read("yolo_duration", _normalize_yolo_duration),
@@ -589,6 +927,13 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
         tool_search_min_pct=section.read("tool_search_min_pct", _safe_int),
         tool_search_min_tokens=section.read("tool_search_min_tokens", _safe_int),
         session_sharing=bool(section.get("session_sharing")),
+        chat_runtime_sharing_max_sessions=section.read(
+            "chat_runtime_sharing_max_sessions", _safe_int, 1, 64
+        ),
+        chat_runtime_sharing_harnesses=_chat_runtime_sharing_harnesses(
+            section.get("chat_runtime_sharing_harnesses")
+        ),
+        agent_started_turns=bool(section.get("agent_started_turns")),
         max_subagents=section.read("max_subagents", _safe_int, 0, SUBAGENT_AUTO_MAX_CEILING),
         max_stop_hook_nudges=section.read("max_stop_hook_nudges", _safe_int, 0),
         subagent_mem_buffer_pct=section.read("subagent_mem_buffer_pct", _safe_int),
@@ -607,6 +952,7 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
             TOOL_APPROVAL_TIMEOUT_MIN,
             TOOL_APPROVAL_TIMEOUT_MAX,
         ),
+        deny_override=section.read("deny_override", _safe_bool),
         # Absent means ON. The grant that decides who may reach a peer
         # session is the AGENT CONFIG, not this switch: the tools come
         # from the `kirocrew-dashboard` MCP server, so an agent that does
@@ -620,6 +966,10 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
         # true; see the normalization above the `_validate_config_data`
         # call. `_safe_bool` here is the final guard for a real bool.
         session_control=section.read("session_control", _safe_bool),
+        orchestrator_memory=section.read("orchestrator_memory", _safe_bool),
+        # Default false: a missing key and a malformed one both leave it off.
+        session_manager_chain=section.read("session_manager_chain", _safe_bool),
+        peer_steer_loss_recovery=section.read("peer_steer_loss_recovery", _safe_bool),
         # Default true preserves the zero-configuration member-dispatch
         # grant (today's behaviour) for a MISSING key. A present-but-
         # malformed value was already coerced to False upstream, BEFORE
@@ -628,6 +978,10 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
         # the `_validate_config_data` call. `_safe_bool` here is the
         # final guard for a real bool.
         member_dispatch=section.read("member_dispatch", _safe_bool),
+        member_branch_prefix=coerce_branch_prefix(section.get("member_branch_prefix")),
+        # Default true; a present-but-malformed value is coerced to False upstream,
+        # with the other fail-closed agent switches.
+        conductor_own_child_verbs=section.read("conductor_own_child_verbs", _safe_bool),
         # Default true is the zero-configuration panel grant, and the guard is the
         # one above: a present-but-malformed value was already coerced to False
         # upstream, BEFORE schema validation, so it cannot ride the missing-field
@@ -635,11 +989,14 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
         # bool.
         crew_panel=section.read("crew_panel", _safe_bool),
         subagent_cost_gb=section.read("subagent_cost_gb", _safe_float),
-        subagent_cpu_cost_cores=section.read("subagent_cpu_cost_cores", _safe_float),
         subagent_auto_max=section.read(
             "subagent_auto_max", _safe_int, 3, SUBAGENT_AUTO_MAX_CEILING
         ),
         subagent_spawn_stagger_secs=section.read("subagent_spawn_stagger_secs", _safe_float),
+        windows_background_qos=section.read("windows_background_qos", _safe_bool),
+        subagent_light_tier=section.read("subagent_light_tier", _safe_bool),
+        subagent_light_lean_context=section.read("subagent_light_lean_context", _safe_bool),
+        subagent_memory=section.get("subagent_memory"),
         spawn_min_memory_gb=section.read("spawn_min_memory_gb", _safe_float),
         resource_pressure_gb=section.read("resource_pressure_gb", _safe_float),
         resource_critical_gb=section.read("resource_critical_gb", _safe_float),
@@ -666,15 +1023,7 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
         start_collect_timeout_secs=section.read("start_collect_timeout_secs", _safe_int, 10, 3600),
         # Fairness lanes (taskq/lanes.py): weights shape the share of
         # picks; the reserve keeps children startable under full parents.
-        lane_weights=(
-            {
-                lane: _safe_int(weight, 1, 1, 64)
-                for lane, weight in _lane_weights.items()
-                if isinstance(lane, str) and lane
-            }
-            if isinstance(_lane_weights := section.get("lane_weights"), dict)
-            else section.default("lane_weights")
-        ),
+        lane_weights=section.read("lane_weights", _lane_weights_from, 1, 64),
         child_reserve=section.read("child_reserve", _safe_int, 0, 8),
         # Shared recovery ladder schedule (recovery/policy.py bounds).
         recovery_backoff_base_secs=section.read(
@@ -686,8 +1035,8 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
         # Session-start gate (acp/runtime_start.py SessionStartGate).
         # "auto" (default) is sized from the host once per process by
         # session_start_sizing; an explicit integer keeps the 1..64 clamp.
-        session_start_concurrency=_session_start_concurrency(
-            agent_data.get("session_start_concurrency", "auto")
+        session_start_concurrency=section.read(
+            "session_start_concurrency", _session_start_concurrency, 1, 64
         ),
         # Env defaults for spawned kiro-cli children (acp/child_env_defaults.py).
         # Through the module alias: the loader's import list is a frozen snapshot.
@@ -696,11 +1045,11 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
         env=_sections.coerce_agent_env(section.get("env")),
         # Cold-start queues (session_allocation _start_sem, acp/runtime_start
         # spawn admission); resolved by cold_start_sizing.
-        cold_start_concurrency=_session_start_concurrency(
-            agent_data.get("cold_start_concurrency"), ceiling=32
+        cold_start_concurrency=section.read(
+            "cold_start_concurrency", _session_start_concurrency, 1, 32
         ),
-        runtime_spawn_concurrency=_session_start_concurrency(
-            agent_data.get("runtime_spawn_concurrency"), ceiling=32
+        runtime_spawn_concurrency=section.read(
+            "runtime_spawn_concurrency", _session_start_concurrency, 1, 32
         ),
         # Adaptive controller (adaptive/policy.py params_from_config).
         adaptive_concurrency=section.read("adaptive_concurrency", _safe_bool),
@@ -741,6 +1090,7 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
         # Same band workflows/service.py clamp_run_timeout enforces, so a
         # hand-edited file and the live-bound setter agree.
         workflow_run_timeout_secs=section.read("workflow_run_timeout_secs", _safe_int, 60, 21600),
+        kas_workflows=section.read("kas_workflows", _safe_bool),
         subagent_cwd_allowed_roots=(
             [r for r in _roots if isinstance(r, str)]
             if isinstance(_roots := agent_data.get("subagent_cwd_allowed_roots"), list)
@@ -752,14 +1102,10 @@ def _build_agent_config(agent_data: dict) -> AgentConfig:
             else section.default("log_level")
         ),
         bot_name=_sanitize_bot_name(section.get("bot_name")),
-        max_channels=section.get("max_channels"),
-        max_channel_agents=section.get("max_channel_agents"),
-        soft_stop_budget_secs=max(
-            SOFT_STOP_BUDGET_MIN,
-            min(
-                SOFT_STOP_BUDGET_MAX,
-                section.read("soft_stop_budget_secs", _safe_float),
-            ),
+        max_channels=section.read("max_channels", _safe_int, 1, 5),
+        max_channel_agents=section.read("max_channel_agents", _safe_int, 1, 10),
+        soft_stop_budget_secs=section.read(
+            "soft_stop_budget_secs", _safe_float, SOFT_STOP_BUDGET_MIN, SOFT_STOP_BUDGET_MAX
         ),
     )
 
@@ -791,7 +1137,8 @@ def _load_idle_exempt_keys(raw: object) -> list[str]:
         idle_exempt_keys.append(key)
 
     if overlong_count or overflow_count:
-        logger.warning(
+        # Once per disk read of the config files: ``load()`` runs this on every call.
+        _sections._warn_agent_field_once(
             "session.idle_exempt_keys: dropped %d key(s) longer than %d characters "
             "and %d past the %d-key limit; kept %d",
             overlong_count,
@@ -801,6 +1148,28 @@ def _load_idle_exempt_keys(raw: object) -> list[str]:
             len(idle_exempt_keys),
         )
     return idle_exempt_keys
+
+
+def _load_background_hold_secs(section: _sections.SectionReader) -> int:
+    """``session.harness_background_hold_secs``, clamped to its range with a warning.
+
+    A value outside the range is not taken as written: a 0 would turn the hold off and
+    a huge one would keep a launching session past its idle timeout for days. It is
+    clamped to the nearest bound, like the other session ints, and the log says so once
+    per disk read of the config files, since ``load()`` runs this on every call.
+    """
+    lo, hi = _sections.HARNESS_BACKGROUND_HOLD_SECS_MIN, _sections.HARNESS_BACKGROUND_HOLD_SECS_MAX
+    loaded = section.read("harness_background_hold_secs", _safe_int)
+    clamped = min(max(loaded, lo), hi)
+    if clamped != loaded:
+        _sections._warn_agent_field_once(
+            "session.harness_background_hold_secs=%d is outside %d-%d; using %d",
+            loaded,
+            lo,
+            hi,
+            clamped,
+        )
+    return clamped
 
 
 def _build_session_config(session_data: dict) -> SessionConfig:
@@ -815,6 +1184,9 @@ def _build_session_config(session_data: dict) -> SessionConfig:
         # for the other ten, is the RANGE: an int of 999999999 loaded verbatim.
         timeout_secs=section.read(
             "timeout_secs", _safe_int, SESSION_TIMEOUT_MIN, SESSION_TIMEOUT_MAX
+        ),
+        automated_idle_timeout_secs=section.read(
+            "automated_idle_timeout_secs", _safe_int, SESSION_TIMEOUT_MIN, SESSION_TIMEOUT_MAX
         ),
         idle_exempt_keys=_load_idle_exempt_keys(section.get("idle_exempt_keys")),
         empty_response_auto_continue=bool(section.get("empty_response_auto_continue")),
@@ -835,12 +1207,35 @@ def _build_session_config(session_data: dict) -> SessionConfig:
         autocompact_pct=section.read(
             "autocompact_pct", _safe_float, lo=AUTOCOMPACT_PCT_MIN, hi=AUTOCOMPACT_PCT_MAX
         ),
+        context_cap=bool(section.get("context_cap")),
+        # Opt-in and costs model calls, so only a real ``true`` turns it on:
+        # a hand-edited "false" or 0 reads as the declared ``False``.
+        idle_compaction=section.read("idle_compaction", _safe_bool),
+        # Clamped to its own [40, 90]: a hand-edited value below the
+        # first-request break-even loads as 40. Bounds come through the module
+        # handle because this module's top-level names are a frozen facade.
+        idle_compaction_min_context_pct=section.read(
+            "idle_compaction_min_context_pct",
+            _safe_float,
+            lo=_sections.IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN,
+            hi=_sections.IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX,
+        ),
+        # An unknown tier loads as the declared default.
+        claude_prompt_cache_ttl=(
+            ttl
+            if (ttl := str(section.get("claude_prompt_cache_ttl")).strip().lower())
+            in _sections.CLAUDE_PROMPT_CACHE_TTL_CHOICES
+            else section.default("claude_prompt_cache_ttl")
+        ),
+        worker_context_cap=bool(section.get("worker_context_cap")),
         # Clamped on the read, like the sibling floats: 0 is the sentinel for
         # "use the built-in budget" and any positive value is the wait, so a
         # hand-edited negative collapses to 0 (fallback) and an oversized value
         # is capped. Bounds are referenced via the module handle, not imported:
         # this module's top-level names are a frozen compatibility facade.
-        compact_wait_secs=section.read("compact_wait_secs", _clamp_compact_wait_secs),
+        compact_wait_secs=section.read(
+            "compact_wait_secs", _clamp_compact_wait_secs, unclamped=_safe_float
+        ),
         pool_size=_safe_int(
             session_data.get("pool_size", DEFAULT_POOL_SIZE),
             DEFAULT_POOL_SIZE,
@@ -859,27 +1254,116 @@ def _build_session_config(session_data: dict) -> SessionConfig:
             _safe_int,
             _sections.FILE_CHANGES_KEEP_TURNS_MIN,
         ),
+        kas_delete_delay_secs=section.read(
+            "kas_delete_delay_secs",
+            _safe_int,
+            _sections.KAS_DELETE_DELAY_SECS_MIN,
+            _sections.KAS_DELETE_DELAY_SECS_MAX,
+        ),
+        # Bounds via the module handle, like the rest of this section.
+        search_scan_window=section.read(
+            "search_scan_window",
+            _safe_int,
+            _sections.SEARCH_SCAN_WINDOW_MIN,
+            _sections.SEARCH_SCAN_WINDOW_MAX,
+        ),
+        semantic_search=section.read("semantic_search", _safe_bool),
         watchdog_rss_max_mb=section.read("watchdog_rss_max_mb", _safe_int),
+        watchdog_end_leftovers_mid_turn=section.read("watchdog_end_leftovers_mid_turn", _safe_bool),
+        harness_background_hold_secs=_load_background_hold_secs(section),
         # Clamped HERE as well as in the `_SECURITY_BOUNDED_FIELDS` sweep, for the
         # reason `_safe_int` states: that sweep runs over the raw dict and skips
         # non-int values, so a numeric STRING passes it and coerces here.
         reconcile_max_kills=section.read(
             "reconcile_max_kills", _safe_int, 0, _sections.RECONCILE_MAX_KILLS_MAX
         ),
+        # Clamped here as well as in the sweep, as ``reconcile_max_kills`` is: a
+        # numeric string passes the sweep and coerces here, and a value that is
+        # not a number loads as the default.
+        max_per_creator=section.read(
+            "max_per_creator",
+            _safe_int,
+            _sections.MAX_PER_CREATOR_MIN,
+            _sections.MAX_PER_CREATOR_MAX,
+        ),
     )
+
+
+def _otlp_endpoint_rows(value: object, default: list) -> list:
+    """``telemetry.otlp_endpoints`` as a list, dict rows copied, else *default*.
+
+    Every row is kept, malformed ones too: ``metrics.otlp_endpoints`` warns about
+    each one under its real index, and dropping one here would hide it and
+    renumber the rows after it. A ``config.json`` value that is not a list never
+    reaches this: the schema check on load warns about it by path and drops it,
+    as for any mistyped field, so *default* here only covers a caller that builds
+    the section from a raw dict.
+    """
+    if not isinstance(value, list):
+        return default
+    return [dict(row) if isinstance(row, dict) else row for row in value]
+
+
+def _percent_list(value: object, default: list) -> list:
+    """``telemetry.plan_alert_pcts`` as sorted distinct numbers in (0, 1000], else *default*.
+
+    A non-list reads as *default* (off). Inside a list, a bool, a non-number, a
+    non-finite number and anything outside the range is dropped, so one typo does
+    not discard the percentages beside it.
+    """
+    if not isinstance(value, list):
+        return default
+    kept = {
+        float(v)
+        for v in value
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 1000
+    }
+    return sorted(kept)
+
+
+def _dict_or_default(value: object, default: dict) -> dict:
+    """A copy of *value* when it is a dict, else *default*."""
+    return dict(value) if isinstance(value, dict) else default
 
 
 def _build_telemetry_config(telemetry_data: dict) -> TelemetryConfig:
     section = _sections.SectionReader(TelemetryConfig, telemetry_data)
+    enabled = bool(section.get("enabled"))
+    # An install that turned the heartbeat off and never set ``enabled`` has
+    # already said no to telemetry, so recording follows it instead of the
+    # field default. A rule at load time: no config file is rewritten.
+    if "enabled" not in telemetry_data and telemetry_data.get("beacon_enabled") is False:
+        enabled = False
+    # A stored ``0`` disk cap is read as written, even where an older build's
+    # whole-document save put it there: 0 is the documented "no limit", so a
+    # stored 0 and an untouched old default are the same bytes and only the user
+    # can say which one it is. ``superseded_defaults`` reports both caps instead.
     return TelemetryConfig(
-        enabled=bool(section.get("enabled")),
+        enabled=enabled,
         local_dir=str(section.get("local_dir")),
         export_interval_seconds=section.read("export_interval_seconds", _safe_int),
         retention_days=section.read("retention_days", _safe_int),
         max_total_mb=section.read("max_total_mb", _safe_int),
+        personal_app_ids=bool(section.get("personal_app_ids")),
         otlp_endpoint=str(section.get("otlp_endpoint")),
+        # Shape only: a list of objects, else the field default. Each entry is
+        # checked where destinations are resolved (metrics/otlp_endpoints.py),
+        # which skips a bad one with a warning rather than failing the load.
+        otlp_endpoints=section.read("otlp_endpoints", _otlp_endpoint_rows),
+        traces_enabled=bool(section.get("traces_enabled")),
+        traces_otlp_endpoint=str(section.get("traces_otlp_endpoint")),
+        # Shape only: a non-object never reaches here (the load-time schema check
+        # drops it with a masked warning, so no header is sent); tracing/otlp.py
+        # checks each pair and turns export off, with a warning, for one it
+        # cannot use.
+        traces_otlp_headers_secret=section.read("traces_otlp_headers_secret", _dict_or_default),
+        traces_otlp_headers_env=section.read("traces_otlp_headers_env", _dict_or_default),
+        traces_conductor_mode=str(section.get("traces_conductor_mode")),
+        accept_traceparent=bool(section.get("accept_traceparent")),
         beacon_enabled=bool(section.get("beacon_enabled")),
         beacon_endpoint=str(section.get("beacon_endpoint")),
+        plan_alert_pcts=section.read("plan_alert_pcts", _percent_list),
+        day_spike_factor=section.read("day_spike_factor", _safe_float, 0.0),
     )
 
 
@@ -897,6 +1381,17 @@ def _title_refresh_every_turns(value: object, default: int) -> int:
     return every if every == 0 else max(every, _sections.TITLE_REFRESH_EVERY_TURNS_MIN)
 
 
+def _title_instructions(value: object, default: str) -> str:
+    """Parse ``dashboard.title_instructions``: trimmed text, at most MAX characters.
+
+    A non-string takes *default*, the field's ``""``, which is the built-in
+    instructions. Surrounding whitespace carries nothing, so all-whitespace reads as
+    ``""`` too, and a value over MAX is cut there.
+    """
+    text = value.strip() if isinstance(value, str) else default
+    return text[: _sections.TITLE_INSTRUCTIONS_MAX_CHARS].rstrip()
+
+
 def _session_folder_root_or_empty(value: object) -> str:
     """``dashboard.session_folder_root`` as a trimmed string; "" (off) for any non-string.
 
@@ -906,24 +1401,79 @@ def _session_folder_root_or_empty(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _default_session_folder_or_empty(value: object) -> str:
+    """``dashboard.default_session_folder`` as a trimmed string; "" (unfiled) for a non-string.
+
+    Whether the value names a folder is decided at each create, against the
+    folder store, so a value that names none reads as unfiled there.
+    """
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _chat_runtime_sharing_harnesses(value: object) -> dict:
+    """``agent.chat_runtime_sharing_harnesses`` as ``{harness: bool}`` over the table.
+
+    Every harness in ``CHAT_RUNTIME_SHARING_HARNESSES`` is present, at its stored
+    value when that is a literal ``true``/``false`` and at its default otherwise. A
+    name the table does not hold is dropped, so a hand edit cannot switch on a
+    harness that is not safe to share.
+    """
+    stored = value if isinstance(value, dict) else {}
+    return {
+        name: stored[name] if isinstance(stored.get(name), bool) else default
+        for name, default in CHAT_RUNTIME_SHARING_HARNESSES.items()
+    }
+
+
+def _feature_previews(value: object, default: dict) -> dict:
+    """``dashboard.feature_previews`` as ``{name: bool}`` over the known preview names.
+
+    A non-object reads as *default* (nothing on). Inside it, a name this build does
+    not know and a value that is not a literal ``true``/``false`` are dropped, so a
+    hand-edited ``"yes"`` or ``1`` reads as absent (off) rather than as on.
+    """
+    if not isinstance(value, dict):
+        return default
+    return {
+        name: flag
+        for name, flag in value.items()
+        if name in _sections.FEATURE_PREVIEW_FLAGS and isinstance(flag, bool)
+    }
+
+
 def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> DashboardConfig:
     section = _sections.SectionReader(DashboardConfig, dashboard_data)
-    gitlab_hosts = _coerce_gitlab_hosts(section.get("gitlab_hosts"))
+    gitlab_hosts = _coerce_gitlab_hosts(section.get("gitlab_hosts"), allow_url_root=True)
+    # A GitLab entry may carry its URL root; another provider claims a host, not a path.
+    gitlab_authorities = _sections.gitlab_host_authorities(gitlab_hosts)
     jira_hosts = _coerce_jira_hosts(section.get("jira_hosts"))
     github_hosts = _sections._coerce_github_hosts(
-        section.get("github_hosts"), claimed=(*gitlab_hosts, *jira_hosts)
+        section.get("github_hosts"), claimed=(*gitlab_authorities, *jira_hosts)
+    )
+    bitbucket_server_hosts = _sections._coerce_bitbucket_server_hosts(
+        section.get("bitbucket_server_hosts"),
+        claimed=(*gitlab_authorities, *jira_hosts, *github_hosts),
     )
     return DashboardConfig(
         url=section.get("url"),
+        # Unclamped integers reach the startup check. Shared validation warns and
+        # removes wrong types (default 0, off), but coerces "8443" and 8443.0 to 8443.
+        entry_port=section.read("entry_port", _safe_int),
         tailscale=_tailscale_config_from(
             dashboard_data.get("tailscale"),
             _degraded,
             key_present="tailscale" in dashboard_data,
         ),
+        shared_crew=_sections.shared_crew_config_from(dashboard_data.get("shared_crew")),
         restore_sessions=section.get("restore_sessions"),
         crewmate_threads=section.read("crewmate_threads", _safe_bool),
         crewmates_in_agent_picker=section.read("crewmates_in_agent_picker", _safe_bool),
+        feature_previews=section.read("feature_previews", _feature_previews),
         dynamic_dashboard_cards=section.read("dynamic_dashboard_cards", _safe_bool),
+        audit_secret_reads=section.read("audit_secret_reads", _safe_bool),
+        sessionless_internal_calls=section.get("sessionless_internal_calls"),
+        unattested_session_keys=section.get("unattested_session_keys"),
+        turn_cache_estimate=section.read("turn_cache_estimate", _safe_bool),
         qr_session_until_restart=section.read("qr_session_until_restart", _safe_bool),
         qr_session_persist_across_restart=section.read(
             "qr_session_persist_across_restart", _safe_bool
@@ -934,16 +1484,20 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         bot_name=section.get("bot_name"),
         avatar=section.get("avatar"),
         merge_queued_messages=section.get("merge_queued_messages"),
+        title_refresh_enabled=section.read("title_refresh_enabled", _safe_bool),
         title_refresh_every_turns=section.read(
-            "title_refresh_every_turns", _title_refresh_every_turns
+            "title_refresh_every_turns", _title_refresh_every_turns, unclamped=_safe_int
         ),
         title_ticket_prefix=section.read("title_ticket_prefix", _safe_bool),
+        title_instructions=section.read("title_instructions", _title_instructions),
         upload_max_mb=section.read(
             "upload_max_mb",
             _safe_int,
             _sections.UPLOAD_MAX_MB_MIN,
             _sections.UPLOAD_MAX_MB_MAX,
         ),
+        attachment_sheet_digest=section.read("attachment_sheet_digest", _safe_bool),
+        import_agent_files=section.read("import_agent_files", _safe_bool),
         mcp_probe_timeout_secs=section.read(
             "mcp_probe_timeout_secs", _safe_int, MCP_PROBE_TIMEOUT_MIN, MCP_PROBE_TIMEOUT_MAX
         ),
@@ -972,6 +1526,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         cautious_boot=section.read("cautious_boot", _safe_bool),
         auto_open_browser=section.get("auto_open_browser"),
         prevent_sleep=section.read("prevent_sleep", _safe_bool),
+        warm_task_brief=section.read("warm_task_brief", _safe_bool),
         quick_send=section.get("quick_send"),
         model_picker_configured=(
             section.read("model_picker_configured", _safe_bool)
@@ -991,46 +1546,82 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         session_grid=section.get("session_grid"),
         mcp_app_panel=section.get("mcp_app_panel"),
         auto_open_git_panel=section.read("auto_open_git_panel", _safe_bool),
+        side_panel_always_open=section.read("side_panel_always_open", _safe_bool),
+        side_panel_pin_summary=section.read("side_panel_pin_summary", _safe_bool),
+        show_bot_sessions_in_list=section.read("show_bot_sessions_in_list", _safe_bool),
+        auto_open_conductor_board=section.read("auto_open_conductor_board", _safe_bool),
         session_card_source_links=section.read("session_card_source_links", _safe_bool),
         default_memory_mode=_default_memory_mode_from(section.get("default_memory_mode")),
+        default_approval_mode=_default_approval_mode_from(section.get("default_approval_mode")),
+        new_chat_crew_mode=section.read("new_chat_crew_mode", _safe_bool),
         widget_density=section.get("widget_density"),
-        use_builtin_browser=section.read("use_builtin_browser", _safe_bool),
         browser_local_origins=_sections.coerce_browser_local_origins(
             section.get("browser_local_origins")
         ),
-        browser_view_port=_port_or_unset(section.get("browser_view_port")),
         verbosity=_sections.normalize_verbosity(section.get("verbosity")),
+        preferred_language=section.get("preferred_language"),
         link_previews=section.read("link_previews", _safe_bool),
         tail_fork_enabled=section.get("tail_fork_enabled"),
+        fork_inherits_pin=section.get("fork_inherits_pin"),
         terminal=section.get("terminal"),
         default_project=section.get("default_project"),
         session_folder_root=_session_folder_root_or_empty(section.get("session_folder_root")),
+        default_session_folder=_default_session_folder_or_empty(
+            section.get("default_session_folder")
+        ),
+        new_chat_previous_project=section.read("new_chat_previous_project", _safe_bool),
         theme_mode=section.get("theme_mode"),
+        theme_schedule_light=section.get("theme_schedule_light"),
+        theme_schedule_dark=section.get("theme_schedule_dark"),
         sso_login_flags=str(section.get("sso_login_flags")),
         theme_color=section.get("theme_color"),
+        instance_label=_sanitize_bot_name(section.get("instance_label")),
         language=str(section.get("language")),
         recent_tint_count=section.read(
             "recent_tint_count", _safe_int, RECENT_TINT_COUNT_MIN, RECENT_TINT_COUNT_MAX
         ),
+        warm_task_brief_away_minutes=_sections.read_warm_task_brief_away_minutes(section),
+        show_unread_dot=section.read("show_unread_dot", _safe_bool),
+        expand_linked_items=section.read("expand_linked_items", _safe_bool),
+        command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
+        channels_enabled=section.read("channels_enabled", _safe_bool),
         folder_sort=section.read("folder_sort", _folder_sort_from),
         session_sort=section.read("session_sort", _session_sort_from),
+        unfiled_sessions_above_folders=section.read("unfiled_sessions_above_folders", _safe_bool),
         update_nudge=(
             nudge
             if isinstance(nudge := section.get("update_nudge"), dict)
             else section.default("update_nudge")
         ),
+        update_reminders=section.read("update_reminders", _safe_bool),
+        # Read raw: the branding endpoint drops any editor or host outside the
+        # schema before the browser sees it.
+        remote_editor=(
+            editor
+            if isinstance(editor := section.get("remote_editor"), dict)
+            else section.default("remote_editor")
+        ),
+        translucent_panels=_translucent_panels_from(section.get("translucent_panels")),
         onboarded=bool(section.get("onboarded")),
         import_onboarded=_safe_bool(
             dashboard_data.get("import_onboarded"),
             section.read("onboarded", _safe_bool),
         ),
-        # Falls back to `onboarded`: a user who finished first run before
-        # this chapter existed has already reached the product, and
-        # re-gating their heartbeat on a screen they will never be shown
-        # would suppress it forever.
+        # Falls back to `onboarded`: a user who finished first run before this chapter existed has
+        # already reached the product, and re-gating their heartbeat on a screen they will never be
+        # shown would suppress it forever.
         privacy_acked=_safe_bool(
             dashboard_data.get("privacy_acked"),
             section.read("onboarded", _safe_bool),
+        ),
+        # No fallback to `onboarded`, unlike `privacy_acked`: the version exists
+        # so an existing user sees a changed notice once, and seeding it from
+        # an older flag would skip exactly those users.
+        privacy_ack_version=section.read(
+            "privacy_ack_version", _safe_int, 0, _sections.PRIVACY_ACK_VERSION_MAX
+        ),
+        kiro_telemetry_ack_version=section.read(
+            "kiro_telemetry_ack_version", _safe_int, 0, _sections.PRIVACY_ACK_VERSION_MAX
         ),
         crewmates_onboarded=section.read("crewmates_onboarded", _safe_bool),
         user_role=str(section.get("user_role")),
@@ -1041,19 +1632,24 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         feature_videos_cache_max_mb=section.read(
             "feature_videos_cache_max_mb", _safe_float, lo=0.0
         ),
+        milestones_enabled=section.read("milestones_enabled", _safe_bool),
         folder_suggestions_enabled=bool(section.get("folder_suggestions_enabled")),
+        folder_suggestions_auto_apply=section.read("folder_suggestions_auto_apply", _safe_bool),
+        project_tags_enabled=section.read("project_tags_enabled", _safe_bool),
         topic_tags_enabled=section.read("topic_tags_enabled", _safe_bool),
         tips_cadence_hours=section.read("tips_cadence_hours", _safe_float, lo=0.0),
         tips_snooze_hours=section.read("tips_snooze_hours", _safe_float, lo=0.0),
         tips_recency_decay=section.read("tips_recency_decay", _safe_float, lo=0.0, hi=1.0),
         tips_model=str(section.get("tips_model")),
         tips_explore_ratio=section.read("tips_explore_ratio", _safe_float, lo=0.0, hi=1.0),
+        tips_contextual=section.read("tips_contextual", _safe_bool),
         github_hosts=github_hosts,
         gitlab_hosts=gitlab_hosts,
         jira_hosts=jira_hosts,
-        bitbucket_server_hosts=_sections._coerce_bitbucket_server_hosts(
-            section.get("bitbucket_server_hosts"),
-            claimed=(*gitlab_hosts, *jira_hosts, *github_hosts),
+        bitbucket_server_hosts=bitbucket_server_hosts,
+        gerrit_hosts=_sections._coerce_gerrit_hosts(
+            section.get("gerrit_hosts"),
+            claimed=(*gitlab_authorities, *jira_hosts, *github_hosts, *bitbucket_server_hosts),
         ),
         # These two parse raw JSON entries into DTOs, so they are handed only a
         # stored value; an omitted key is the field default as built.
@@ -1077,11 +1673,41 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
 def _jira_auth_entry(raw: dict) -> JiraAuthEntry:
     """One ``dashboard.jira_auth`` row, read against :class:`JiraAuthEntry`'s defaults."""
     entry = _sections.SectionReader(JiraAuthEntry, raw)
+    custom_fields = raw.get("custom_fields")
     return JiraAuthEntry(
         host=str(entry.get("host")),
         # ``user`` is accepted as an alias; ``email`` wins when both are set.
         email=str(raw.get("email") or raw.get("user") or entry.default("email")),
+        # A list is kept even when empty: ``[]`` asks for no custom field,
+        # while an absent or non-list value loads the default set.
+        custom_fields=(
+            _jira_custom_field_list(custom_fields)
+            if isinstance(custom_fields, list)
+            else entry.default("custom_fields")
+        ),
     )
+
+
+def _jira_custom_field_list(raw: list) -> list[str]:
+    """The custom field ids of one ``jira_auth`` row's ``custom_fields``, de-duplicated.
+
+    Only ``customfield_`` and ASCII digits is kept: the ids go into the issue
+    request's field list as they are, so nothing else can change what it asks
+    for. Any other entry (a display name, say) is dropped, warned once per disk read.
+    """
+    ids: list[str] = []
+    for item in raw:
+        text = item.strip() if isinstance(item, str) else ""
+        digits = text[len("customfield_") :]
+        if not (text.startswith("customfield_") and digits.isascii() and digits.isdigit()):
+            _sections._warn_agent_field_once(
+                "dashboard.jira_auth custom_fields entry %r is not a Jira custom field id "
+                "(customfield_ and digits); it is ignored",
+                item,
+            )
+        elif text not in ids:
+            ids.append(text)
+    return ids
 
 
 def _registry_entry(raw: dict) -> ExternalRegistryConfig:
@@ -1105,3 +1731,10 @@ def _registry_entry(raw: dict) -> ExternalRegistryConfig:
         # field existed keeps the credential-free posture it had.
         trust=str(entry.get("trust")),
     )
+
+
+def _market_registry_ids(raw: object) -> list[str]:
+    """``market_registries``: the string ids, de-duplicated in file order; else ``[]``."""
+    if not isinstance(raw, list):
+        return []
+    return list(dict.fromkeys(i.strip() for i in raw if isinstance(i, str) and i.strip()))

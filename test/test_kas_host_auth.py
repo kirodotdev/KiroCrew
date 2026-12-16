@@ -66,14 +66,40 @@ class TestVaultProbe:
         TokenStore(data_home).save(_token(expires_in=-60))
         assert vault_holds_identity() is True
 
-    def test_expired_identity_with_nothing_to_renew_it_does_not_count(self, data_home, caplog):
-        """An entry that cannot answer a single callback must not capture the
-        spawn: it would only shadow a working kiro-cli login. Degrades to
-        cli-owned with a WARNING naming the identity, never the token."""
+    def test_a_lapsed_identity_is_not_signed_in_and_never_falls_back(self, data_home, caplog):
+        """A stored entry is the sign-in even when it cannot answer a callback:
+        the spawn stays Crew-owned, so it reports "not signed in" instead of
+        running as kiro-cli's account. The WARNING says how to sign in again and
+        that removing the entry hands over to kiro-cli; it never shows the token."""
         TokenStore(data_home).save(_token(expires_in=-60, refresh_token=None))
-        assert vault_holds_identity() is False
-        assert "expired social identity" in caplog.text
+        assert vault_holds_identity() is True
+        assert "kas login --provider idc" in caplog.text
+        assert "kas logout" in caplog.text and "kiro-cli's sign-in" in caplog.text
         assert "at-value" not in caplog.text
+
+    def test_warn_false_keeps_the_verdict_and_logs_at_debug(self, data_home, caplog):
+        """A timer-driven caller asks the same question without repeating the
+        spawn-time WARNING: same verdicts, diagnostics at DEBUG."""
+        TokenStore(data_home).save(_token(expires_in=-60, refresh_token=None))
+        with caplog.at_level("DEBUG", logger="kiro_crew.auth.bridge"):
+            assert vault_holds_identity(warn=False) is True
+            with patch(
+                "kiro_crew.auth.store.TokenStore.resolve",
+                side_effect=TokenStoreError("refusing linked token-store directory"),
+            ):
+                assert vault_holds_identity(warn=False) is True
+        bridge_records = [r for r in caplog.records if r.name == "kiro_crew.auth.bridge"]
+        assert [r.levelname for r in bridge_records] == ["DEBUG", "DEBUG"]
+        assert "at-value" not in caplog.text
+        caplog.clear()
+        # The default still warns, for the spawn and doctor.
+        with caplog.at_level("DEBUG", logger="kiro_crew.auth.bridge"):
+            assert vault_holds_identity() is True
+        assert [r.levelname for r in caplog.records if r.name == "kiro_crew.auth.bridge"] == [
+            "WARNING"
+        ]
+        TokenStore(data_home).save(_token())
+        assert vault_holds_identity(warn=False) is True
 
     def test_describe_is_token_free_and_names_the_usability_fields(self, data_home):
         assert describe_vault_identity() is None
@@ -93,6 +119,32 @@ class TestVaultProbe:
         assert "access token expired" in line and "NOT usable" in line
         assert not line.endswith("-> usable")
 
+    def test_describe_dates_a_lapsed_client_registration(self, data_home):
+        """SSO-OIDC refuses a refresh past the client registration's expiry with a
+        bare invalid_client, so doctor names the date and does not call it usable,
+        before the refusal and after it; a registration still in date changes nothing."""
+        store = TokenStore(data_home)
+        tok = _token(identity="builder_id", provider="BuilderId", client_id="c", client_secret="s")
+        tok.client_secret_expires_at = int(
+            datetime(2026, 1, 31, 12, tzinfo=timezone.utc).timestamp()
+        )
+        store.save(tok)
+        line = describe_vault_identity()
+        assert line is not None
+        assert "client registration expired on 2026-01-31" in line
+        assert line.endswith("-> cannot renew -- sign in again from the dashboard or sign out")
+        store.mark_refresh_rejected("builder_id")
+        line = describe_vault_identity()
+        assert line is not None and "client registration expired on 2026-01-31" in line
+        assert line.endswith("-> sign-in expired -- sign in again from the dashboard or sign out")
+        tok.client_secret_expires_at = int(
+            (datetime.now(timezone.utc) + timedelta(days=30)).timestamp()
+        )
+        store.save(tok)
+        line = describe_vault_identity()
+        assert line is not None and line.endswith("-> usable")
+        assert "client registration" not in line
+
     def test_describe_reports_issuer_rejection_without_changing_the_spawn_verdict(self, data_home):
         """A refresh the issuer refused is a diagnosis for the user, not a demotion:
         doctor says so and names the remedy, while the spawn-time predicate still
@@ -111,14 +163,43 @@ class TestVaultProbe:
         assert "at-value" not in line and "rt-value" not in line
         assert vault_holds_identity() is True
 
-    def test_unreadable_vault_degrades_to_no_identity(self, data_home, caplog):
-        """A vault error must not fail the spawn; it falls back to cli-owned."""
+    def test_an_unreadable_vault_entry_keeps_the_spawn_crew_owned(self, data_home, caplog):
+        """A stored entry that cannot be read is not signed in, never a silent
+        switch to kiro-cli's account: the spawn stays Crew-owned and fails there."""
+        TokenStore(data_home).save(_token())
         with patch(
             "kiro_crew.auth.store.TokenStore.resolve",
             side_effect=TokenStoreError("refusing linked token-store directory"),
         ):
-            assert vault_holds_identity() is False
-        assert "cli-owned" in caplog.text
+            assert vault_holds_identity() is True
+        assert "Crew-owned" in caplog.text
+        assert "kas logout" in caplog.text
+
+    def test_describe_names_a_vault_it_cannot_read(self, data_home):
+        """The spawn stays Crew-owned on a vault it cannot read, so the doctor line
+        says the vault could not be read instead of printing nothing."""
+        TokenStore(data_home).save(_token())
+        with patch(
+            "kiro_crew.auth.store.TokenStore.resolve",
+            side_effect=TokenStoreError("refusing linked token-store directory"),
+        ):
+            assert vault_holds_identity() is True
+            line = describe_vault_identity()
+        assert line == "sign-in vault could not be read -> NOT usable -- sign in again or sign out"
+
+    def test_describe_keeps_the_store_records_for_a_vault_it_cannot_read(self, data_home, caplog):
+        """The line is added to the store's own records for an unreadable vault, not put
+        in their place: the read that logs them still runs first."""
+        store = TokenStore(data_home)
+        store.save(_token())
+        store._vault._store_path.write_bytes(b"not a vault")
+        with caplog.at_level("WARNING", logger="kiro_crew.auth.store"):
+            line = describe_vault_identity()
+        assert line == "sign-in vault could not be read -> NOT usable -- sign in again or sign out"
+        assert any(
+            r.name == "kiro_crew.auth.store" and "failed to read KAS token" in r.getMessage()
+            for r in caplog.records
+        )
 
     def test_unexpected_error_degrades_to_no_identity(self, data_home):
         with patch("kiro_crew.auth.store.TokenStore.resolve", side_effect=RuntimeError("boom")):

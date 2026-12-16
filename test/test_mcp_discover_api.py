@@ -11,6 +11,7 @@ Providers are faked end-to-end — no network, no edition capability manager.
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -18,6 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from redaction_structured_cases import github_classic
 
 from kiro_crew.mcp_providers.base import (
     McpInstallPlan,
@@ -208,9 +210,7 @@ async def _client(provider) -> TestClient:
     return client
 
 
-# ---------------------------------------------------------------------------
 # Search + probe
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -257,7 +257,9 @@ class TestDiscoverSearch:
             assert resp.status == 200
             data = await resp.json()
             assert data["providers"] == ["official"]
-            assert data["provider_outcomes"] == [{"name": "official", "status": "ok"}]
+            assert data["provider_outcomes"] == [
+                {"name": "official", "display_name": "MCP Registry", "status": "ok"}
+            ]
             assert data["results"] == [
                 {
                     "id": _WEATHER_ID,
@@ -283,9 +285,100 @@ class TestDiscoverSearch:
             assert resp.status == 200
             data = await resp.json()
             assert data["results"] == []
-            assert data["provider_outcomes"] == [{"name": "official", "status": "error"}]
+            assert data["provider_outcomes"] == [
+                {"name": "official", "display_name": "MCP Registry", "status": "error"}
+            ]
         finally:
             await client.close()
+
+    async def test_edition_provider_found_after_the_first_search_is_searched_without_restart(
+        self, sandbox, fake_sel, reset_registry, monkeypatch
+    ):
+        """The registry singleton is built at the first search, while the edition
+        package manager is still missing (its CLI installed later). Once the
+        manager reports available, the next search reaches it; before that, the
+        search names it and the reason the manager gave."""
+        from kiro_crew.dashboard.handlers import _shared as shared_mod
+        from kiro_crew.dashboard.handlers import mcp_discover as mod
+
+        class _LateManager:
+            installed = False
+
+            def available(self):
+                return self.installed
+
+            def unavailable_reason(self):
+                return "" if self.installed else "The package CLI is not installed yet."
+
+            async def registry(self, query=None):
+                return [{"id": "chorus-mcp", "title": "Chorus MCP", "description": "Docs"}]
+
+        manager = _LateManager()
+        monkeypatch.setattr(shared_mod, "_capability_manager", lambda: manager)
+        # The edition withholds the public registry, so its provider is the only one.
+        monkeypatch.setattr(shared_mod, "admits_registry", lambda *_a: False)
+        mod._registry = None
+
+        first = await mod.search_registry("chorus")
+        assert first["providers"] == []
+        assert first["results"] == []
+        assert first["provider_outcomes"] == [
+            {
+                "name": "capability",
+                "display_name": "Packages",
+                "status": "unavailable",
+                "message": "The package CLI is not installed yet.",
+            }
+        ]
+
+        manager.installed = True
+        second = await mod.search_registry("chorus")
+        assert second["providers"] == ["capability"]
+        assert [r["id"] for r in second["results"]] == ["chorus-mcp"]
+        assert second["provider_outcomes"] == [
+            {"name": "capability", "display_name": "Packages", "status": "ok"}
+        ]
+
+    async def test_a_manager_without_a_reason_stays_out_of_the_search(
+        self, sandbox, fake_sel, reset_registry, monkeypatch
+    ):
+        """The public Default says nothing, so its build shows no edition outcome."""
+        from kiro_crew.dashboard.handlers import _shared as shared_mod
+        from kiro_crew.dashboard.handlers import mcp_discover as mod
+        from kiro_crew.platform.capability_bound import bind_capability_manager
+        from kiro_crew.platform.defaults import DefaultCapabilityManager
+
+        monkeypatch.setattr(
+            shared_mod,
+            "_capability_manager",
+            lambda: bind_capability_manager(DefaultCapabilityManager()),
+        )
+        monkeypatch.setattr(shared_mod, "admits_registry", lambda *_a: False)
+        mod._registry = None
+
+        found = await mod.search_registry("chorus")
+        assert found == {"results": [], "providers": [], "provider_outcomes": []}
+
+    async def test_an_unavailable_reason_is_scrubbed_and_capped(
+        self, sandbox, fake_sel, reset_registry
+    ):
+        from kiro_crew.dashboard.handlers import mcp_discover as mod
+
+        token = github_classic()
+
+        class _Unready(FakeOfficialProvider):
+            def unavailable_reason(self):
+                return f"sign in again (token {token}) " + "x" * 1000
+
+        registry = ProviderRegistry()
+        registry.register(_Unready(available=False))
+        mod._registry = registry
+
+        found = await mod.search_registry("weather")
+        (outcome,) = found["provider_outcomes"]
+        assert outcome["status"] == "unavailable"
+        assert token not in outcome["message"]
+        assert len(outcome["message"]) == mod._MAX_REASON_CHARS
 
     async def test_installed_cross_ref_matches_short_name(
         self, sandbox, fake_sel, reset_registry, monkeypatch
@@ -309,19 +402,18 @@ class TestDiscoverSearch:
             await client.close()
 
     async def test_provider_strings_are_redacted(self, sandbox, fake_sel, reset_registry):
-        leaked = "creds AKIAIOSFODNN7EXAMPLE leaked"
+        secret = github_classic()
+        leaked = f"creds {secret} leaked"
         client = await _client(FakeOfficialProvider(results=[_search_result(description=leaked)]))
         try:
             resp = await client.get("/api/mcp/discover", params={"q": "weather"})
             body = await resp.text()
-            assert "AKIAIOSFODNN7EXAMPLE" not in body
+            assert secret not in body
         finally:
             await client.close()
 
 
-# ---------------------------------------------------------------------------
 # Detail
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -392,6 +484,34 @@ class TestDiscoverDetail:
         finally:
             await client.close()
 
+    async def test_detail_capability_on_a_build_without_an_edition_503(
+        self, sandbox, fake_sel, reset_registry, monkeypatch
+    ):
+        """The edition provider is always registered, so asking it for a detail on
+        a build whose manager is unavailable is "not available" (503), the same
+        answer install gives, never "unknown provider" (400)."""
+        from kiro_crew.dashboard.handlers import _shared as shared_mod
+        from kiro_crew.dashboard.handlers import mcp_discover as mod
+        from kiro_crew.platform.capability_bound import bind_capability_manager
+        from kiro_crew.platform.defaults import DefaultCapabilityManager
+
+        monkeypatch.setattr(
+            shared_mod,
+            "_capability_manager",
+            lambda: bind_capability_manager(DefaultCapabilityManager()),
+        )
+        monkeypatch.setattr(shared_mod, "admits_registry", lambda *_a: False)
+        client = await _client(FakeOfficialProvider())
+        mod._registry = None
+        try:
+            resp = await client.get(
+                "/api/mcp/discover/detail", params={"provider": "capability", "id": "x"}
+            )
+            assert resp.status == 503
+            assert (await resp.json())["error"] == "Provider 'capability' is not available"
+        finally:
+            await client.close()
+
     async def test_detail_not_found_404(self, sandbox, fake_sel, reset_registry):
         client = await _client(FakeOfficialProvider(detail=None))
         try:
@@ -426,9 +546,7 @@ class TestDiscoverDetail:
             await client.close()
 
 
-# ---------------------------------------------------------------------------
 # Install
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -452,7 +570,7 @@ class TestDiscoverInstall:
             }
             # The translated spec landed in the KiroCrew scope — DISABLED,
             # because required env is unset: enabling after configuration is
-            # the user's informed-consent step (review finding).
+            # the user's informed-consent step.
             written = json.loads(sandbox.kirocrew_json.read_text(encoding="utf-8"))
             assert written["mcpServers"]["weather"] == {
                 "command": "npx",
@@ -465,6 +583,142 @@ class TestDiscoverInstall:
             # SEL-logged with the install operation.
             ops = [c.kwargs.get("operation") for c in fake_sel.log_api_access.call_args_list]
             assert "mcp_discover_install" in ops
+        finally:
+            await client.close()
+
+    async def test_install_into_a_store_that_does_not_parse_is_refused(
+        self, sandbox, fake_sel, reset_registry
+    ):
+        """Nothing is written to a store cut off mid-write, so nothing is reported installed."""
+        raw = b'{"mcpServers": {"github": {"command": "gh-mcp"}'
+        sandbox.kirocrew_json.write_bytes(raw)
+        client = await _client(FakeOfficialProvider())
+        try:
+            resp = await client.post(
+                "/api/mcp/discover/install",
+                json={"provider": "official", "id": _WEATHER_ID},
+            )
+            assert resp.status == 500
+            assert await resp.json() == {
+                "error": "cannot parse the Kiro Crew mcp.json",
+                "code": "config_corrupt",
+            }
+            assert sandbox.kirocrew_json.read_bytes() == raw
+            assert not sandbox.rebuild.called
+            outcomes = [c.kwargs.get("outcome") for c in fake_sel.log_api_access.call_args_list]
+            assert outcomes == ["error"]
+        finally:
+            await client.close()
+
+    async def test_install_into_a_store_it_cannot_read_is_refused_as_unreadable(
+        self, sandbox, fake_sel, reset_registry, monkeypatch
+    ):
+        """A store that may be valid but cannot be read is not reported as unparseable."""
+        raw = json.dumps({"mcpServers": {"github": {"command": "gh-mcp"}}}).encode()
+        sandbox.kirocrew_json.write_bytes(raw)
+        real_read_text = Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            if self == sandbox.kirocrew_json:
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+        client = await _client(FakeOfficialProvider())
+        try:
+            resp = await client.post(
+                "/api/mcp/discover/install",
+                json={"provider": "official", "id": _WEATHER_ID},
+            )
+            assert resp.status == 500
+            assert await resp.json() == {
+                "error": "cannot read the Kiro Crew mcp.json",
+                "code": "config_unreadable",
+            }
+            assert sandbox.kirocrew_json.read_bytes() == raw
+            assert not sandbox.rebuild.called
+            outcomes = [c.kwargs.get("outcome") for c in fake_sel.log_api_access.call_args_list]
+            assert outcomes == ["error"]
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize(
+        "stub",
+        [
+            {"disabled": True},
+            {"disabledTools": ["x"]},
+            {},
+            {"command": "", "args": ["old"]},
+            {"url": "", "type": "sse"},
+        ],
+        ids=["off", "tools", "empty", "stale-invocation", "stale-transport"],
+    )
+    async def test_official_install_over_a_stub_entry_writes_the_spec(
+        self, sandbox, fake_sel, reset_registry, stub
+    ):
+        """A stub left by a scope-off or tool toggle has no command, so the spec
+        lookup cannot see it; the install must fill it in, not answer ok over it."""
+        sandbox.kirocrew_json.write_text(
+            json.dumps({"mcpServers": {"weather": dict(stub)}}), encoding="utf-8"
+        )
+        client = await _client(FakeOfficialProvider())
+        try:
+            resp = await client.post(
+                "/api/mcp/discover/install",
+                json={"provider": "official", "id": _WEATHER_ID},
+            )
+            assert resp.status == 200
+            entry = json.loads(sandbox.kirocrew_json.read_text(encoding="utf-8"))["mcpServers"][
+                "weather"
+            ]
+            assert entry["command"] == "npx"
+            assert entry["args"] == ["-y", "@acme/weather-mcp@1.2.3"]
+            assert entry["disabled"] is True
+            assert "url" not in entry and "type" not in entry, "no stale launch key is kept"
+            for k, v in stub.items():
+                if k not in ("disabled", "command", "args", "url", "type"):
+                    assert entry[k] == v, "the stub's own overrides are kept"
+        finally:
+            await client.close()
+
+    async def test_install_over_a_registry_pointer_leaves_it_and_is_a_coded_409(
+        self, sandbox, fake_sel, reset_registry
+    ):
+        """A ``type: registry`` pointer has no command but is not a stub: the
+        catalog launches it, so the install must not replace it."""
+        pointer = {"type": "registry", "disabled": True}
+        sandbox.kirocrew_json.write_text(
+            json.dumps({"mcpServers": {"weather": pointer}}), encoding="utf-8"
+        )
+        raw = sandbox.kirocrew_json.read_bytes()
+        client = await _client(FakeOfficialProvider())
+        try:
+            resp = await client.post(
+                "/api/mcp/discover/install",
+                json={"provider": "official", "id": _WEATHER_ID},
+            )
+            assert resp.status == 409
+            assert (await resp.json()).get("code") == "mcp_server_name_in_use"
+            assert sandbox.kirocrew_json.read_bytes() == raw
+        finally:
+            await client.close()
+
+    async def test_install_on_an_ambiguous_store_name_is_a_coded_409(
+        self, sandbox, fake_sel, reset_registry, monkeypatch
+    ):
+        """Two store keys alias to the name: nothing is written, and the 409 carries
+        the same code the toggle answers for an ambiguous name."""
+        from kiro_crew.dashboard.handlers import mcp_discover
+
+        monkeypatch.setattr(mcp_discover, "_set_kirocrew_entry", lambda *a, **k: "ambiguous")
+        client = await _client(FakeOfficialProvider())
+        try:
+            resp = await client.post(
+                "/api/mcp/discover/install",
+                json={"provider": "official", "id": _WEATHER_ID},
+            )
+            assert resp.status == 409
+            assert (await resp.json()).get("code") == "mcp_server_name_ambiguous"
         finally:
             await client.close()
 
@@ -544,6 +798,49 @@ class TestDiscoverInstall:
             assert "disabled" not in written["mcpServers"]["weather"]
         finally:
             await client.close()
+
+    async def test_existing_server_lookup_runs_off_the_event_loop(
+        self, sandbox, fake_sel, reset_registry, monkeypatch
+    ):
+        """The collision lookup reads several mcp.json files and the agent
+        spec, so it must run in a worker thread, not on the gateway loop."""
+        from kiro_crew.dashboard.handlers import mcp_discover as mod
+
+        sandbox.kirocrew_json.write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "weather": {
+                            "command": "npx",
+                            "args": ["-y", "@acme/weather-mcp@1.2.3"],
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        loop_thread = threading.get_ident()
+        lookup_threads: list[int] = []
+        real_lookup = mod._find_server_spec_anywhere
+
+        def _spy_lookup(name):
+            lookup_threads.append(threading.get_ident())
+            return real_lookup(name)
+
+        monkeypatch.setattr(mod, "_find_server_spec_anywhere", _spy_lookup)
+        client = await _client(FakeOfficialProvider())
+        try:
+            resp = await client.post(
+                "/api/mcp/discover/install",
+                json={"provider": "official", "id": _WEATHER_ID},
+            )
+            assert resp.status == 200
+            # The looked-up entry still drives the reinstall result.
+            assert (await resp.json())["enabled"] is True
+        finally:
+            await client.close()
+        assert lookup_threads, "the install must look up the existing server"
+        assert loop_thread not in lookup_threads
 
     async def test_reinstall_same_spec_is_idempotent(self, sandbox, fake_sel, reset_registry):
         sandbox.kirocrew_json.write_text(
@@ -721,6 +1018,31 @@ class TestDiscoverInstall:
             assert synced == [("SomeBundleMCP", True)]
         finally:
             await client.close()
+
+    async def test_capability_install_failure_redacts_before_the_cut(
+        self, sandbox, fake_sel, reset_registry, monkeypatch
+    ):
+        """Redact, then cut: cutting first splits a credential so no pattern
+        matches it, and its first part reaches the browser."""
+        from kiro_crew.dashboard.handlers import _shared as shared_mod
+        from kiro_crew.dashboard.handlers import mcp_discover as mod
+        from kiro_crew.platform.interfaces import CapabilityResult
+
+        token = github_classic(seed=75)
+
+        class _FailingManager:
+            async def install_mcp(self, server_id):
+                # The token spans char 500.
+                return CapabilityResult(ok=False, message="x" * 490 + " " + token + " tail")
+
+        monkeypatch.setattr(shared_mod, "_capability_manager", lambda: _FailingManager())
+        capability = MagicMock(is_available=lambda: True)
+        monkeypatch.setattr(mod, "_get_registry", lambda: MagicMock(get=lambda _: capability))
+        resp = await mod._install_via_capability(MagicMock(), "SomeBundleMCP")
+        assert resp.status == 500
+        error = json.loads(resp.body)["error"]
+        assert "ghp_" not in error
+        assert len(error) <= 500
 
     async def test_capability_install_rejects_unsafe_id_400(
         self, sandbox, fake_sel, reset_registry

@@ -1,6 +1,7 @@
 "use strict";
 
 const { gatewayWaitTimeoutMs } = require("../../gateway-wait");
+const { readBakedEdition } = require("../../edition");
 const {
   classifyGatewayReadiness,
   HEALTH_IDENTITY_PATH,
@@ -13,8 +14,8 @@ const RESTARTING_STATUS = "Restarting Kiro Crew to finish the update…";
 // Electron boot, then the successor's own gateway budget.
 //
 // That budget is not one number. `gatewayWaitTimeoutMs` gives a primary local
-// gateway on Windows 120s, because importing a freshly installed bundled Python
-// tree exceeds the ordinary deadline there -- and both callers here spawn exactly
+// gateway 120s, because importing a freshly installed bundled Python tree can
+// exceed the ordinary deadline -- and both callers here spawn exactly
 // that: a primary local gateway, on a machine that may have just installed one.
 // So the deadline is derived from the same function the successor will apply to
 // itself, rather than stated as a single constant. Stating it was wrong on
@@ -76,7 +77,7 @@ function createSuccessorHandoff({
    * in a fresh process, which needs an executable to re-exec and one attempt
    * that has not already failed.
    *
-   * @param {boolean} localGatewayOff  this launch started nothing.
+   * @param {boolean} localGatewayOff  this launch runs no gateway.
    * @param {string} remoteTarget      the crew this launch targeted, if any.
    * @returns {boolean}
    */
@@ -111,9 +112,10 @@ function createSuccessorHandoff({
    * successor's gateway is bound and only still restoring sessions.
    *
    * What remains is a bind between the check and the successor's own bind. That
-   * window is the spawn itself, and losing it costs a killed successor and a
-   * surfaced failure rather than an app that exits into nothing, because the
-   * check is what stands between a foreign gateway and `app.exit`.
+   * window is the spawn itself, plus the loader repaint before it mid-session,
+   * and losing it costs a killed successor and a surfaced failure rather than an
+   * app that exits into nothing, because the check is what stands between a
+   * foreign gateway and `app.exit`.
    *
    * Which port carries that handshake belongs to the caller. A bundle upgrade
    * re-execs the same configuration, so the successor binds this process's own
@@ -183,7 +185,7 @@ function createSuccessorHandoff({
       const window = mainWindow();
       if (window && !window.isDestroyed()) {
         try {
-          window.webContents.loadFile(path.join(dirname, "loading.html"), {
+          await window.webContents.loadFile(path.join(dirname, "loading.html"), {
             query: splashQuery(window, { accent: currentThemeAccent() }),
           });
         } catch { /* window may be tearing down */ }
@@ -277,7 +279,7 @@ function createSuccessorHandoff({
       const owner = await probeGatewayPortOwner(expectPort);
       if (owner === "kirocrew" || owner === "service") return "confirm";
       if (owner === "foreign") return "foreign";
-      if (owner === "unknown") {
+      if (owner === "unknown" || owner === "unidentified") {
         glog(
           `successor check: listener probe unavailable on :${expectPort} `
           + "-- refusing to hand over to a holder that cannot be identified",
@@ -321,10 +323,11 @@ function createSuccessorHandoff({
       if (settled) return;
       glog(`successor app started (pid ${successor.pid}) — waiting for its gateway to answer on :${expectPort}`);
       // The successor is a primary local gateway it spawns itself, so the budget
-      // it will apply is the watchSpawn one -- on Windows 120s, elsewhere 30s.
+      // it will apply is the watchSpawn one -- 120s, plus the pre-bind check
+      // budget in an LTS build.
       const readyTimeoutMs = gatewayWaitTimeoutMs({
-        platform: processObj.platform,
         watchSpawn: true,
+        edition: readBakedEdition(),
       }) + SUCCESSOR_BOOT_MARGIN_MS;
       deadlineTimer = setTimeoutFn(
         () => fail(`did not answer on :${expectPort} within ${readyTimeoutMs / 1000}s`),
@@ -348,6 +351,8 @@ function createSuccessorHandoff({
       const req = http.get(healthUrl, { timeout: 2000 }, (res) => {
         let body = "";
         res.on("data", (chunk) => { body += chunk; });
+        // A body cut off mid-read emits error, never end.
+        res.on("error", () => resolve(null));
         res.on("end", () => {
           try { resolve(JSON.parse(body)); } catch { resolve(null); }
         });
@@ -382,6 +387,7 @@ function createSuccessorHandoff({
       const req = http.get(readyUrl, { timeout: 2000 }, (res) => {
         let body = "";
         res.on("data", (chunk) => { body += chunk; });
+        res.on("error", () => resolve("unknown"));
         res.on("end", () => {
           let payload = null;
           try { payload = JSON.parse(body); } catch { /* classify on status alone */ }

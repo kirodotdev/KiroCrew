@@ -14,6 +14,8 @@ import os
 import re
 
 import pytest
+from denied_builtins_on import ALL_ON
+from named_cases_helpers import named_cases
 
 from kiro_crew.hooks import (
     _BUNDLED_AUTO_APPROVE_TOOLS,
@@ -267,9 +269,7 @@ class TestHooksConfigDeniedCommands:
         dc = out["denied_commands"]
         assert dc["disable_all"] is False
         assert dc["disabled_ids"] == ["some-id"]
-        assert dc["user_added"] == [
-            {"id": "u1", "pattern": "danger", "enabled": False, "note": ""}
-        ]
+        assert dc["user_added"] == [{"id": "u1", "pattern": "danger", "enabled": False, "note": ""}]
         # A full round-trip preserves the opt-out state.
         cfg2 = HooksConfig.from_dict(out)
         assert cfg2.denied_commands_disabled_ids == ["some-id"]
@@ -277,22 +277,30 @@ class TestHooksConfigDeniedCommands:
 
 
 class TestEffectiveDenied:
-    def test_builtin_denied_by_default(self):
+    def test_builtin_allowed_by_default(self):
+        # Every built-in rule ships off: with nothing turned on the row refuses nothing.
         mgr = HookManager(HooksConfig())
-        result = mgr.on_tool_call("rm -rf /tmp/foo", command="rm -rf /tmp/foo", is_shell=True)
+        result = mgr.on_tool_call("rm -rf /srv/foo", command="rm -rf /srv/foo", is_shell=True)
+        assert result.action != TOOL_DENY
+
+    def test_builtin_denied_once_turned_on(self):
+        cfg = HooksConfig(denied_commands_enabled_ids=["local-destructive-rm-rf-root"])
+        result = HookManager(cfg).on_tool_call(
+            "rm -rf /srv/foo", command="rm -rf /srv/foo", is_shell=True
+        )
         assert result.action == TOOL_DENY
 
     def test_disabled_builtin_falls_through(self):
         cfg = HooksConfig(denied_commands_disabled_ids=["local-destructive-rm-rf-root"])
         mgr = HookManager(cfg)
-        result = mgr.on_tool_call("rm -rf /tmp/foo", command="rm -rf /tmp/foo", is_shell=True)
+        result = mgr.on_tool_call("rm -rf /srv/foo", command="rm -rf /srv/foo", is_shell=True)
         # Not denied — the built-in rule was individually opted out.
         assert result.action != TOOL_DENY
 
     def test_disable_all_falls_through(self):
         cfg = HooksConfig(denied_commands_disable_all=True)
         mgr = HookManager(cfg)
-        result = mgr.on_tool_call("rm -rf /tmp/foo", command="rm -rf /tmp/foo", is_shell=True)
+        result = mgr.on_tool_call("rm -rf /srv/foo", command="rm -rf /srv/foo", is_shell=True)
         assert result.action != TOOL_DENY
 
     def test_user_added_pattern_denies(self):
@@ -401,9 +409,7 @@ class TestResolveDeniedNotes:
         pattern = "frobnicate.*"
         cfg = HooksConfig(
             denied_commands_user_added=[
-                UserDeniedPattern(
-                    id="u1", pattern=pattern, note=f"{DENY_REASON_PREFIX}rm -rf /"
-                )
+                UserDeniedPattern(id="u1", pattern=pattern, note=f"{DENY_REASON_PREFIX}rm -rf /")
             ]
         )
         reason = is_denied(
@@ -525,7 +531,7 @@ class TestGovernancePins:
         mgr = HookManager(cfg)
         # Governance pinned the rule — user opt-out (and disable-all) cannot
         # weaken it (tightest-wins).
-        result = mgr.on_tool_call("rm -rf /tmp/foo", command="rm -rf /tmp/foo", is_shell=True)
+        result = mgr.on_tool_call("rm -rf /srv/foo", command="rm -rf /srv/foo", is_shell=True)
         assert result.action == TOOL_DENY
 
     def test_governance_pinned_ids_helper_failsoft(self):
@@ -664,23 +670,22 @@ class TestSearchArgDenyTarget:
         # in the security spec.
         from kiro_crew.hooks import _search_deny_target
 
-        target = _search_deny_target(
-            {"path": "/local/home/alice max_depth=1", "pattern": "*.md"}
-        )
+        target = _search_deny_target({"path": "/local/home/alice max_depth=1", "pattern": "*.md"})
         assert "max_depth=" not in target
 
     def test_a_tilde_root_is_denied_by_a_home_rule(self, monkeypatch, tmp_path):
         # `path="~"` walks the home tree exactly as its literal root does. Without
         # normalization it reaches a rule under a spelling no home rule matches, so the
         # protection reads as present while being absent. The rule is built through the
-        # PRODUCTION normalizer so it models the emitted spelling on every OS, and
-        # `re.escape` because a real home path carries regex metacharacters (a Windows
-        # `C:\Users\…` makes `\U` a bad escape and raises rather than failing).
-        from kiro_crew.hooks import _normalize_search_path
+        # PRODUCTION normalizer and field encoder so it models the emitted spelling on
+        # every OS and for every home (a space is emitted as `%20`), and `re.escape`
+        # because a real home path carries regex metacharacters (a Windows `C:\Users\…`
+        # makes `\U` a bad escape and raises rather than failing).
+        from kiro_crew.hooks import _encode_search_field, _normalize_search_path
 
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("USERPROFILE", str(tmp_path))
-        home = re.escape(_normalize_search_path(str(tmp_path)))
+        home = re.escape(_encode_search_field(_normalize_search_path(str(tmp_path))))
         cfg = HooksConfig(
             denied_commands_user_added=[
                 UserDeniedPattern(id="u1", pattern=r"file-search (?!.*max_depth=).*path=" + home)
@@ -692,6 +697,17 @@ class TestSearchArgDenyTarget:
             raw_params={"path": "~", "pattern": "**/*"},
         )
         assert result.action == TOOL_DENY
+
+    def test_a_home_with_a_dash_and_an_underscore_is_emitted_as_written(self, monkeypatch):
+        # The test above builds its rule with the same encoder as the target, so an encoder
+        # that rewrote `-` or `_` would change both alike and still pass there. The
+        # expected target here is a literal, so such an encoder fails it.
+        from kiro_crew.hooks import _search_deny_target
+
+        monkeypatch.setenv("HOME", "/srv/kc-home_dir")
+        monkeypatch.setenv("USERPROFILE", "/srv/kc-home_dir")
+        target = _search_deny_target({"path": "~", "pattern": "**/*"})
+        assert target == "file-search path=/srv/kc-home_dir"
 
     def test_scoped_search_outside_home_is_allowed(self):
         result = self._mgr().on_tool_call(
@@ -858,6 +874,79 @@ class TestSearchDenyTargetSynthesis:
         assert "\\" not in target
         assert target.endswith("path=/srv/app/sub")
 
+    @staticmethod
+    def _read_paths_as_windows(monkeypatch) -> None:
+        """Make the hooks gate read paths the way a Windows gateway does, on any host."""
+        import ntpath
+
+        from kiro_crew import hooks
+        from kiro_crew.security import paths_resolver
+
+        class _NtOs:
+            name, sep, altsep, path = "nt", "\\", "/", ntpath
+
+            def __getattr__(self, attr):
+                return getattr(os, attr)
+
+        monkeypatch.setattr(hooks, "os", _NtOs())
+        monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", True)
+
+    @classmethod
+    def _windows_target(cls, monkeypatch, spelling: str) -> str:
+        """The target a Windows gateway builds for *spelling*, read on any host."""
+        from kiro_crew import hooks
+
+        cls._read_paths_as_windows(monkeypatch)
+        return hooks._search_deny_target({"path": spelling, "pattern": "*"})
+
+    @pytest.mark.parametrize(
+        ("spelling", "field"),
+        [
+            ("\\\\?\\C:\\data\\tree", "C:/data/tree"),
+            ("\\\\.\\C:\\data\\tree", "C:/data/tree"),
+            ("//?/C:/data/tree", "C:/data/tree"),
+            ("\\??\\C:\\data\\tree", "C:/data/tree"),
+            ("C:\\data\\tree::$INDEX_ALLOCATION", "C:/data/tree"),
+            ("\\\\?\\UNC\\host\\share", "//?/UNC/host/share"),  # a share stays a share
+            # Win32 drops a final name's trailing dots and spaces on open, so `tree.` is `tree`.
+            *named_cases(
+                "test_a_windows_name_with_trailing_dots_or_spaces_reaches_a_rule_as_its_plain_root",
+                ("spelling", "field"),
+                [
+                    ("C:\\data\\deny.txt.", "C:/data/deny.txt"),
+                    ("C:\\data\\deny.txt ", "C:/data/deny.txt"),
+                    ("C:\\data\\tree.", "C:/data/tree"),
+                    ("C:\\data\\tree.\\sub", "C:/data/tree/sub"),
+                    ("C:\\data\\...\\..", "C:/data"),  # `..` resolves before the trim, as on Win32
+                ],
+            ),
+        ],
+    )
+    def test_a_windows_namespace_alias_reaches_a_rule_as_its_plain_root(
+        self, monkeypatch, spelling, field
+    ):
+        # Windows opens `\\?\C:\x` as `C:\x`, so a rule naming the plain root must see it.
+        assert self._windows_target(monkeypatch, spelling) == f"file-search path={field}"
+
+    @pytest.mark.parametrize(
+        ("spelling", "rule"),
+        [
+            ("\\\\?\\C:\\data\\blocked.", r"^file-search path=C:/data/blocked\.(?:/|$)"),
+            ("C:\\data\\blocked.", r"^file-search path=C:/data/blocked\.(?:/|$)"),
+            ("C:\\data\\blocked.", r"^file-search path=C:/data/blocked(?:/|$)"),
+        ],
+    )
+    def test_a_rule_naming_either_spelling_of_a_dotted_windows_root_denies_the_search(
+        self, monkeypatch, spelling, rule
+    ):
+        # `\\?\C:\x.` opens the literal `x.`, so a rule naming either spelling must refuse.
+        self._read_paths_as_windows(monkeypatch)
+        cfg = HooksConfig(denied_commands_user_added=[UserDeniedPattern(id="u1", pattern=rule)])
+        result = HookManager(cfg).on_tool_call(
+            "Search the data", tool_kind="read", raw_params={"path": spelling, "pattern": "*"}
+        )
+        assert result.action == TOOL_DENY
+
     def test_tilde_and_home_var_expand_to_the_real_root(self, monkeypatch, tmp_path):
         from kiro_crew.hooks import _search_deny_target
 
@@ -907,9 +996,7 @@ class TestSearchDenyTargetSynthesis:
         assert _search_deny_target({"path": "~/x", "pattern": "*"}) == "file-search path=~/x"
         assert _search_deny_target({"path": "~", "pattern": "*"}) == "file-search path=~"
 
-    def test_a_repeated_separator_cannot_displace_the_home_prefix(
-        self, monkeypatch, tmp_path
-    ):
+    def test_a_repeated_separator_cannot_displace_the_home_prefix(self, monkeypatch, tmp_path):
         # `os.path.join(home, rest)` DISCARDS home when rest is absolute, so
         # `~//etc` (rest `/etc`) would encode `/etc` while the search itself
         # resolves under the real home — a home-scoped deny rule would miss.
@@ -920,9 +1007,7 @@ class TestSearchDenyTargetSynthesis:
 
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("USERPROFILE", str(tmp_path))
-        expected = _search_deny_target(
-            {"path": str(tmp_path / "etc"), "pattern": "*"}
-        )
+        expected = _search_deny_target({"path": str(tmp_path / "etc"), "pattern": "*"})
         assert _search_deny_target({"path": "~//etc", "pattern": "*"}) == expected
         assert _search_deny_target({"path": "~///etc", "pattern": "*"}) == expected
 
@@ -935,9 +1020,7 @@ class TestSearchDenyTargetSynthesis:
         from kiro_crew.hooks import _search_deny_target
 
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "s3cr3t-sentinel-value")
-        target = _search_deny_target(
-            {"path": "/home/user/$AWS_SECRET_ACCESS_KEY", "pattern": "*"}
-        )
+        target = _search_deny_target({"path": "/home/user/$AWS_SECRET_ACCESS_KEY", "pattern": "*"})
 
         assert "s3cr3t-sentinel-value" not in target
         assert target == "file-search path=/home/user/$AWS_SECRET_ACCESS_KEY"
@@ -1110,10 +1193,10 @@ class TestSearchTargetSynthesizedTier:
     )
     def test_an_operator_authored_regex_denies(self, pattern):
         # Every participating pattern denies on a match, with no second judgement applied.
-        # The last case is the one an earlier revision got wrong: it classified the merged
-        # effective set by pattern TEXT, so an operator rule whose text coincided with a
-        # shipped one was read as shipped and dropped -- a silent fail-open on an explicit
-        # deny. Pattern text is not provenance.
+        # The last case is the trap: classifying the merged effective set by pattern TEXT
+        # reads an operator rule whose text coincides with a shipped one as shipped and
+        # drops it -- a silent fail-open on an explicit deny. Pattern text is not
+        # provenance.
         from kiro_crew.security import is_denied_synthesized_target
 
         assert (
@@ -1161,9 +1244,10 @@ class TestSearchTargetSynthesizedTier:
         # merely collides does not -- while the same manager still denies the real command.
         mgr = HookManager(
             HooksConfig(
+                denied_commands_enabled_ids=list(ALL_ON),
                 denied_commands_user_added=[
                     UserDeniedPattern(id="u1", pattern=r"path=/mnt/forbidden")
-                ]
+                ],
             )
         )
         denied = mgr.on_tool_call(

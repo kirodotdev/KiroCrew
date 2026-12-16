@@ -1,5 +1,6 @@
 """Canonical execution routing is independent of labels and parent lifetime."""
 
+import asyncio
 import logging
 from dataclasses import FrozenInstanceError, replace
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ import pytest
 
 from kiro_crew import execution_context as execution
 from kiro_crew.config.sections import KiroCrewAgentConfig, MemoryStoreConfig
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.vector_memory import create_member_database
 
@@ -251,6 +253,112 @@ def test_missing_canonical_member_record_is_an_error(members):
         execution.read_session_execution("dashboard_damaged")
 
 
+def test_a_chat_on_an_undeclared_store_names_the_store_and_the_remedy(members):
+    """A reopened chat whose store left config names it and says how to recover."""
+    from kiro_crew.history import ConversationLog
+
+    ConversationLog().update_metadata("slack:C1:123.456", {"memory_store": "work-crew"})
+    with pytest.raises(UnknownMemoryStore) as refused:
+        execution.read_session_execution("slack:C1:123.456")
+    message = refused.value.args[0]
+    assert "Memory store declaration is unavailable" in message
+    assert "'work-crew'" in message
+    assert "restore its entry under memory_stores in config.json or config.local.json" in message
+    assert "open a new chat" in message
+    assert "Global was not used" in message
+
+
+@pytest.mark.parametrize(
+    ("flags", "named", "fix"),
+    [
+        ({"_base_unreadable": True}, "config.json could not be read", "fix that file"),
+        ({"_overlay_unreadable": True}, "config.local.json could not be read", "fix that file"),
+        (
+            {"_base_unreadable": True, "_overlay_unreadable": True},
+            "config.json and config.local.json could not be read",
+            "fix those files",
+        ),
+    ],
+)
+def test_an_unreadable_config_is_named_instead_of_the_store_entry(members, flags, named, fix):
+    """With a config file unreadable the stores it declares are gone; the file is the fix."""
+    from kiro_crew.history import ConversationLog
+
+    for flag, value in flags.items():
+        setattr(members, flag, value)
+    ConversationLog().update_metadata("slack:C1:123.456", {"memory_store": "work-crew"})
+    with pytest.raises(UnknownMemoryStore) as refused:
+        execution.read_session_execution("slack:C1:123.456")
+    message = refused.value.args[0]
+    assert "Memory store declaration is unavailable for 'work-crew'" in message
+    assert named in message
+    assert fix in message
+    assert "restore its entry" not in message
+
+
+def test_a_declared_v1_store_still_reads_as_no_member_execution(members):
+    from kiro_crew.history import ConversationLog
+
+    members.memory_stores["work-crew"] = MemoryStoreConfig(memory_version=1)
+    ConversationLog().update_metadata("slack:C1:123.456", {"memory_store": "work-crew"})
+    assert execution.read_session_execution("slack:C1:123.456") is None
+
+
+def test_an_entry_without_a_valid_version_names_that_entry(members):
+    from kiro_crew.history import ConversationLog
+
+    members.memory_stores["work-crew"] = SimpleNamespace(memory_version="2")
+    members._overlay_unreadable = True
+    ConversationLog().update_metadata("slack:C1:123.456", {"memory_store": "work-crew"})
+    with pytest.raises(UnknownMemoryStore) as refused:
+        execution.read_session_execution("slack:C1:123.456")
+    message = refused.value.args[0]
+    assert "Memory store declaration is unavailable for 'work-crew'" in message
+    assert "has no valid memory_version (1 or 2)" in message
+    assert "no longer declared" not in message
+    assert "config.local.json could not be read and may hold the rest of that entry" in message
+
+
+@pytest.mark.parametrize("store", ["", "default"])
+def test_the_global_store_never_reaches_the_declaration_check(members, store):
+    from kiro_crew.history import ConversationLog
+
+    ConversationLog().update_metadata("slack:C1:123.456", {"memory_store": store})
+    assert execution.read_session_execution("slack:C1:123.456") is None
+
+
+def test_a_bad_store_name_keeps_its_own_refusal(members):
+    from kiro_crew.history import ConversationLog
+
+    ConversationLog().update_metadata("slack:C1:123.456", {"memory_store": "Bad Name"})
+    with pytest.raises(UnknownMemoryStore) as refused:
+        execution.read_session_execution("slack:C1:123.456")
+    assert refused.value.args[0].startswith("invalid memory store name")
+
+
+def test_the_real_loader_names_an_unreadable_config_json(tmp_path, monkeypatch):
+    """The unreadable flag the refusal reads is the one the loader actually sets."""
+    from kiro_crew.config import loader
+    from kiro_crew.config.resolution import reset_degraded_observations
+    from kiro_crew.history import ConversationLog
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr(loader, "config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(loader, "config_local_path", lambda: tmp_path / "config.local.json")
+    monkeypatch.setattr(loader, "config_dir", lambda: tmp_path)
+    (tmp_path / "config.json").write_text("{broken", encoding="utf-8")
+    loader._invalidate_config_cache()
+    try:
+        ConversationLog().update_metadata("slack:C1:123.456", {"memory_store": "work-crew"})
+        with pytest.raises(UnknownMemoryStore) as refused:
+            execution.read_session_execution("slack:C1:123.456")
+    finally:
+        loader._invalidate_config_cache()
+        reset_degraded_observations()
+    assert "config.json could not be read" in refused.value.args[0]
+    assert "fix that file" in refused.value.args[0]
+
+
 def test_subagent_owns_context_after_parent_disappears(members):
     from kiro_crew.subagent_persistence import create_agent_folder, read_run_execution
 
@@ -303,7 +411,7 @@ async def test_workflow_carrier_survives_closed_parent_and_uses_single_record(me
     from kiro_crew.workflow_memory import WorkflowScope
 
     parent = execution.resolve_member_execution(members, "alice")
-    execution.bind_session_execution("dashboard_workflow", parent)
+    await asyncio.to_thread(execution.bind_session_execution, "dashboard_workflow", parent)
     context = SimpleNamespace(_session_memory_modes={})
     scope = await WorkflowScope.admit("wf_test", context, "dashboard_workflow")
     members.agents.clear()
@@ -357,8 +465,8 @@ def test_cancelled_persistent_selection_withdraws_the_vouched_identity(members):
     #
     # `restore_agent_selection` routes every rollback through this one seam before
     # it touches the record, so the seam is where the withdrawal belongs. The cost
-    # is that own-store dispatch waits for the owner to re-select the agent, which
-    # binds afresh through the durable path -- the recovery the spec documents.
+    # is that own-store dispatch waits for a gate-verified admission to re-vouch the
+    # session -- the recovery the spec documents.
     admitted = execution.resolve_member_execution(members, "alice")
     published = execution.resolve_member_execution(members, "bob")
     key = "dashboard:cancelled-persistent"
@@ -391,10 +499,17 @@ def test_every_binder_declares_whether_it_vouches():
     import ast
     from pathlib import Path
 
-    root = Path(execution.__file__).parent
+    from source_corpus import parsed_candidates
+
+    root = Path(execution.__file__).resolve().parent
     actual: dict[tuple[str, str], str] = {}
-    for path in sorted(root.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    # A matched call spells ``bind_session_execution`` as its Name or Attribute, so a
+    # file without that text cannot hold one, and the corpus parses only the ~20 that
+    # do. Parsing every module and mapping the parent of every node cost ~34 s of CPU
+    # on a fast host and passed the 120 s per-test timeout on a hosted runner.
+    for path, _source, tree in parsed_candidates(
+        require_any=("bind_session_execution",), skip_syntax_errors=False
+    ):
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -417,8 +532,12 @@ def test_every_binder_declares_whether_it_vouches():
             actual[(path.relative_to(root).as_posix(), enclosing)] = keywords.get("vouch", "ABSENT")
 
     # ABSENT means the default: publish the record, claim NO own-store authority.
-    # The fork carries its store from the SOURCE session's record, and the subagent
-    # binder runs on keys that never reach the vouch, so neither may vouch.
+    # The subagent binders run on keys that never reach the vouch, so they may not.
+    #
+    # The fork carries its store from the SOURCE session's record, so it never
+    # vouches on that record's word: `source_vouch_agrees` answers True only when
+    # this gateway already vouches the source for the same member and store, and a
+    # source that rewrote its record to a peer's store carries nothing.
     #
     # The vouched population is CALLERS whose session key can reach `create_session`
     # -- a real dashboard slot key that `caller_slot_key` can resolve -- because a
@@ -438,21 +557,44 @@ def test_every_binder_declares_whether_it_vouches():
     # a record the session can write. `record_agent_selection` threads the decision
     # because it serves both shapes.
     #
-    # `rebind_cron_session_template` rebinds a `cron:` key, which is never the
-    # caller slot of an own-store admission, so it publishes with `vouch=False`.
+    # `rebind_cron_session_template` and `_move_member_named_session` rebind a
+    # `cron:` key, which is never the caller slot of an own-store admission, so
+    # they publish with `vouch=False`.
+    #
+    # `_repoint_member_threads` (the startup crewmate migration) rewrites only the
+    # `template_id` of a member DM thread's record. Its store comes from that same
+    # record, which the session can write, so it must not vouch: the thread's next
+    # gate-verified admission re-vouches from its DM key and config instead.
+    #
+    # `_bind_turn_session` publishes an app's turn for one of its own Bots on a key
+    # derived under the Bot's thread (`members.member_app_turn_session_key`), which is
+    # never a dashboard slot, in a session the turn ends when it ends, and the store
+    # comes from the roster, so it publishes with `vouch=False`.
     expected = {
+        ("apps/app_members_sdk.py", "_bind_turn_session"): "False",
         ("cron_service/identity.py", "rebind_cron_session_template"): "False",
-        ("dashboard/chat_fork.py", "_bind_fork_execution"): "ABSENT",
+        ("cron_service/identity.py", "_move_member_named_session"): "False",
+        ("mate_config_migration.py", "_repoint_member_threads"): "False",
+        ("dashboard/chat_fork.py", "_bind_fork_execution"): (
+            "source_vouch_agrees(source[0], execution)"
+        ),
         (
             "dashboard/chat_persistence_parts/member_store.py",
             "_pin_private_agent_assignment",
         ): "True",
         ("dashboard/handlers/hooks.py", "bind_captured"): "False",
+        ("cli_chat_run_session.py", "bind_run_session"): "ABSENT",
         ("dashboard/session_control_parts/session_create.py", "_persist_birth"): "True",
         ("member_memory_auth.py", "bind_private_session_store"): "True",
         ("session_agent_selection.py", "record_agent_selection"): "vouch",
         ("subagent_manager/run_turn.py", "publish_execution"): "ABSENT",
-        ("subagent_persistence.py", "bind_session_memory_mode"): "ABSENT",
+        ("subagent_persistence_state.py", "bind_session_memory_mode"): "ABSENT",
+        # A test of the auto-improvement app publishing each role's execution on a
+        # test-owned key, which never reaches the vouch.
+        (
+            "apps/builtins/auto_improvement/tests/test_auto_improvement_members.py",
+            "test_owner_recovery_preserves_healthy_role",
+        ): "ABSENT",
     }
     assert actual == expected
 
@@ -517,6 +659,18 @@ def test_a_publication_does_not_vouch_unless_it_asks(members):
     # that asks does get vouched.
     execution.bind_session_execution(asked, alice, vouch=True)
     assert execution.read_vouched_session_execution(asked).member_id == alice.member_id
+
+
+def test_a_fork_source_vouch_agrees_only_for_the_same_memory_mode(members):
+    # The fork's vouch check compares the memory mode, as the restart self-heal
+    # does. Only a persistent session is ever vouched, so a child asking under
+    # another mode gets no vouch from it.
+    source = "dashboard:persistent-source"
+    alice = execution.resolve_member_execution(members, "alice")
+    execution.bind_session_execution(source, alice, vouch=True)
+
+    assert execution.source_vouch_agrees(source, alice) is True
+    assert execution.source_vouch_agrees(source, alice.with_mode("incognito")) is False
 
 
 def test_old_close_cannot_clear_reused_session_identity(members):
@@ -1007,6 +1161,7 @@ def test_each_attribution_step_refuses_with_its_own_type(members, damage, refusa
 def _write_crons(path, records):
     import json
 
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"version": 2, "jobs": records}, indent=2), encoding="utf-8")
 
 
@@ -1045,11 +1200,11 @@ def test_pre_identity_member_schedules_are_captured_once(members, tmp_path, capl
         _insider_record("ordinary", "", store=""),
     ]
     records = [_insider_record("legacy", "alice", agent_id=agent_id), *untouched]
-    _write_crons(store_dir / "crons.json", json.loads(json.dumps(records)))
+    _write_crons(store_dir / _CRONS_FILE, json.loads(json.dumps(records)))
 
     assert migrate_legacy_member_schedules(store_dir) == ["legacy"]
 
-    saved = json.loads((store_dir / "crons.json").read_text(encoding="utf-8"))["jobs"]
+    saved = json.loads((store_dir / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"]
     alice = execution.resolve_member_execution(members, "alice")
     expected = replace(alice, template_id=agent_id) if agent_id else alice
     assert saved[0]["execution_context"] == expected.to_record()
@@ -1064,18 +1219,19 @@ def test_pre_identity_member_schedules_are_captured_once(members, tmp_path, capl
     state = SimpleNamespace(crons=SimpleNamespace(_jobs=[job]))
     assert _cron_execution_from_registry(state, "cron:legacy") == (True, expected)
 
-    before = (store_dir / "crons.json").read_bytes()
+    before = (store_dir / _CRONS_FILE).read_bytes()
     assert migrate_legacy_member_schedules(store_dir) == []
-    assert (store_dir / "crons.json").read_bytes() == before
+    assert (store_dir / _CRONS_FILE).read_bytes() == before
 
 
 def test_the_schedule_capture_never_raises(members, tmp_path):
     from kiro_crew.cron_service.identity import migrate_legacy_member_schedules
 
     assert migrate_legacy_member_schedules(tmp_path / "absent") == []
-    (tmp_path / "crons.json").write_text("{", encoding="utf-8")
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_text("{", encoding="utf-8")
     assert migrate_legacy_member_schedules(tmp_path) == []
-    assert (tmp_path / "crons.json").read_text(encoding="utf-8") == "{"
+    assert (tmp_path / _CRONS_FILE).read_text(encoding="utf-8") == "{"
 
 
 def _insider_cron_session(job_id, agent, store="member-alice", **extra):
@@ -1103,7 +1259,7 @@ def _dispatch_bind(store_dir, job_id="legacy"):
     from kiro_crew.cron_service.identity import build_cron_session_context
     from kiro_crew.cron_service.store import _job_from_record
 
-    records = json.loads((store_dir / "crons.json").read_text(encoding="utf-8"))["jobs"]
+    records = json.loads((store_dir / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"]
     job = _job_from_record(next(record for record in records if record["id"] == job_id))
     key, _ = build_cron_session_context(job)
     cron_execution = execution.execution_from_record({"execution_context": job.execution_context})
@@ -1126,7 +1282,7 @@ def test_without_the_reconciliation_the_first_fire_is_refused(members, tmp_path,
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
     _write_crons(
-        store_dir / "crons.json", [_insider_record("legacy", "alice", agent_id="named-template")]
+        store_dir / _CRONS_FILE, [_insider_record("legacy", "alice", agent_id="named-template")]
     )
     _insider_cron_session("legacy", legacy_agent)
     with pytest.MonkeyPatch.context() as untreated:
@@ -1146,7 +1302,7 @@ def test_a_captured_schedule_naming_an_agent_still_binds_its_old_session(
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
     _write_crons(
-        store_dir / "crons.json", [_insider_record("legacy", "alice", agent_id="named-template")]
+        store_dir / _CRONS_FILE, [_insider_record("legacy", "alice", agent_id="named-template")]
     )
     key = _insider_cron_session("legacy", legacy_agent)
     assert migrate_legacy_member_schedules(store_dir) == ["legacy"]
@@ -1174,7 +1330,8 @@ def test_session_write_failure_leaves_the_schedule_uncaptured_for_retry(
     from kiro_crew.cron_service.identity import migrate_legacy_member_schedules
     from kiro_crew.history import ConversationLog
 
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     legacy = _insider_record("legacy", "alice", agent_id="named-template")
     _write_crons(path, [legacy, _insider_record("never-fired", "alice")])
     key = _insider_cron_session("legacy", "alice")
@@ -1209,7 +1366,8 @@ def test_session_read_failure_leaves_the_schedule_uncaptured_for_retry(members, 
     from kiro_crew.cron_service.identity import migrate_legacy_member_schedules
     from kiro_crew.history import ConversationLog
 
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     legacy = _insider_record("legacy", "alice", agent_id="named-template")
     _write_crons(path, [legacy])
     key = _insider_cron_session("legacy", "alice")
@@ -1233,7 +1391,8 @@ def test_schedule_write_failure_retries_an_already_reconciled_session(members, t
     from kiro_crew.cron_service.identity import migrate_legacy_member_schedules
     from kiro_crew.history import ConversationLog
 
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     _write_crons(path, [_insider_record("legacy", "alice", agent_id="named-template")])
     before = path.read_bytes()
     key = _insider_cron_session("legacy", "alice")
@@ -1259,7 +1418,7 @@ def test_a_session_already_backfilled_is_rebound_to_the_named_agent(members, tmp
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
     _write_crons(
-        store_dir / "crons.json", [_insider_record("legacy", "alice", agent_id="named-template")]
+        store_dir / _CRONS_FILE, [_insider_record("legacy", "alice", agent_id="named-template")]
     )
     key = _insider_cron_session("legacy", "alice")
     alice = execution.resolve_member_execution(members, "alice")
@@ -1279,7 +1438,7 @@ def test_a_schedule_naming_no_agent_leaves_its_session_to_the_backfill(members, 
 
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
-    _write_crons(store_dir / "crons.json", [_insider_record("legacy", "alice")])
+    _write_crons(store_dir / _CRONS_FILE, [_insider_record("legacy", "alice")])
     key = _insider_cron_session("legacy", "alice")
     assert migrate_legacy_member_schedules(store_dir) == ["legacy"]
     alice = execution.resolve_member_execution(members, "alice")
@@ -1306,7 +1465,7 @@ def test_a_session_the_capture_cannot_vouch_for_is_left_as_it_is(members, tmp_pa
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
     _write_crons(
-        store_dir / "crons.json", [_insider_record("legacy", "alice", agent_id="named-template")]
+        store_dir / _CRONS_FILE, [_insider_record("legacy", "alice", agent_id="named-template")]
     )
     key = _insider_cron_session("legacy", **record)
     before = ConversationLog().get_metadata_status(key)[0]
@@ -1327,7 +1486,7 @@ def test_a_session_bound_to_another_execution_is_not_rebound(members, tmp_path, 
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
     _write_crons(
-        store_dir / "crons.json", [_insider_record("legacy", "alice", agent_id="named-template")]
+        store_dir / _CRONS_FILE, [_insider_record("legacy", "alice", agent_id="named-template")]
     )
     bob = execution.resolve_member_execution(members, "bob")
     execution.bind_session_execution("cron:legacy", bob)
@@ -1345,7 +1504,7 @@ def test_only_the_stable_single_agent_key_is_reconciled(members, tmp_path):
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
     _write_crons(
-        store_dir / "crons.json",
+        store_dir / _CRONS_FILE,
         [
             _insider_record("ephemeral", "alice", agent_id="named", persistent_session=False),
             _insider_record("sequence", "alice", agent_sequence=["one", "two"]),

@@ -15,10 +15,10 @@ import json
 import os
 import random
 import re
-import time
 from pathlib import Path
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew import hooks, imaging
 from kiro_crew.acp import prompt_blocks
@@ -56,7 +56,7 @@ def _distinct_png(tmp_path, name, width):
 
 
 def _image_bytes(fmt="PNG", size=(2, 2)):
-    pil = pytest.importorskip("PIL.Image")
+    import PIL.Image as pil
     buf = io.BytesIO()
     pil.new("RGB", size, (127, 127, 127)).save(buf, format=fmt)
     return buf.getvalue()
@@ -73,7 +73,8 @@ class TestBuildPromptBlocks:
 
         assert [b["type"] for b in blocks] == ["text", "image"]
         # Text block leads, so the caller can pass this straight to session/prompt.
-        assert blocks[0]["text"] == f"look at [image: {p.name}] please"
+        # The marker keeps the written path, so the agent's file tools can open it.
+        assert blocks[0]["text"] == f"look at [image: {p.name}] {p} please"
         assert blocks[1]["mimeType"] == "image/png"
         # The wire carries the BYTES, not the path.
         assert base64.b64decode(blocks[1]["data"]) == _PNG
@@ -116,21 +117,21 @@ class TestBuildPromptBlocks:
         blocks = build_prompt_blocks(f"{a} and {b}")
 
         assert [x["type"] for x in blocks] == ["text", "image", "image"]
-        assert blocks[0]["text"] == "[image: a.png] and [image: b.png]"
+        assert blocks[0]["text"] == f"[image: a.png] {a} and [image: b.png] {b}"
 
     def test_same_path_twice_is_encoded_once(self, tmp_path):
         p = _png(tmp_path)
         blocks = build_prompt_blocks(f"{p} then {p} again")
         # One image block, and both textual occurrences are rewritten.
         assert [x["type"] for x in blocks] == ["text", "image"]
-        assert str(p) not in blocks[0]["text"]
+        assert blocks[0]["text"] == f"[image: shot.png] {p} then [image: shot.png] {p} again"
 
     @pytest.mark.parametrize("suffix,mime", sorted(IMAGE_MEDIA_TYPES.items()))
     def test_every_supported_suffix_maps_to_its_mime(self, tmp_path, suffix, mime):
         # Fixtures are format-faithful (real bytes per format, not one PNG
         # renamed): the emitted mimeType tracks the header-DETECTED format,
         # because the backend validates the bytes, not the file extension.
-        pil = pytest.importorskip("PIL.Image")
+        import PIL.Image as pil
         fmt = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG",
                ".gif": "GIF", ".webp": "WEBP", ".bmp": "BMP"}[suffix]
         p = tmp_path / f"img{suffix}"
@@ -204,7 +205,7 @@ class TestOnePromptImageRules:
         # a whole-text replace would rewrite them too.
         blocks = build_prompt_blocks(f"see {p} and the mirror at https://example.com{p}")
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == f"see [image: shot.png] and the mirror at https://example.com{p}"
+        assert blocks[0]["text"] == f"see [image: shot.png] {p} and the mirror at https://example.com{p}"
 
     @pytest.mark.parametrize("tail", [".backup", "x", "/other", "-v2", "_old", "~", "~1"])
     def test_a_longer_name_that_starts_with_a_picture_path_is_not_that_picture(self, tmp_path, tail):
@@ -222,7 +223,7 @@ class TestOnePromptImageRules:
         blocks = build_prompt_blocks(f"see {p}.Then we moved on")
 
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == "see [image: shot.png].Then we moved on"
+        assert blocks[0]["text"] == f"see [image: shot.png] {p}.Then we moved on"
 
     @pytest.mark.parametrize("suffix", ["版本", "-old"], ids=["cjk", "ascii"])
     def test_a_non_image_file_inside_a_directory_named_like_a_picture_attaches_nothing(
@@ -255,7 +256,7 @@ class TestOnePromptImageRules:
         blocks = build_prompt_blocks(f"看 {a}，{b}")
 
         assert [block["type"] for block in blocks] == ["text", "image", "image"]
-        assert blocks[0]["text"] == "看 [image: a.png]，[image: b.png]"
+        assert blocks[0]["text"] == f"看 [image: a.png] {a}，[image: b.png] {b}"
 
     def test_two_paths_glued_by_cjk_text_inline_nothing(self, tmp_path):
         # The glued spelling is one token that names no file: nothing is
@@ -283,20 +284,25 @@ class TestOnePromptImageRules:
         blocks = build_prompt_blocks(f"see {a} and the banner is at https://example.com/logo.png")
 
         assert [block["type"] for block in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == "see [image: a.png] and the banner is at https://example.com/logo.png"
+        assert blocks[0]["text"] == f"see [image: a.png] {a} and the banner is at https://example.com/logo.png"
 
     def test_a_long_message_of_path_fragments_scans_in_linear_time(self):
         # Space is both a delimiter and a legal path character, so every "/" here
         # opens a path body that would walk to the suffix: the bounded body is
-        # what keeps this linear.
-        text = (" /a" * 20000) + ".png~"
+        # what keeps this linear. The scan is a regex search, which no work
+        # counter sees, so the shared ramped thread-CPU guard measures it.
+        from conftest import assert_rejected_without_backtracking
 
-        started = time.perf_counter()
-        blocks = build_prompt_blocks(text)
-        elapsed = time.perf_counter() - started
+        def reject(text: str) -> None:
+            assert build_prompt_blocks(text) == [{"type": "text", "text": text}]
 
-        assert blocks == [{"type": "text", "text": text}]
-        assert elapsed < 5.0, f"image-path scan took {elapsed:.3f}s"
+        # The long pumps carry a quarter of the fragments (the one-unit ramp keeps
+        # every unit): a linear scan of 20 000 fragments costs about a third of the
+        # budget on an idle host, too close to it on a slow one, and the 10x step
+        # between long pumps that the growth check reads is unchanged.
+        assert_rejected_without_backtracking(
+            reject, lambda n: (" /a" * (n if n < 200 else n // 4)) + ".png~"
+        )
 
     def test_a_path_component_after_an_image_suffix_belongs_to_the_longer_path(self, tmp_path):
         _png(tmp_path, "a.png")
@@ -306,10 +312,11 @@ class TestOnePromptImageRules:
         image = _image_bytes("JPEG")
         p.write_bytes(image)
 
-        blocks = build_prompt_blocks(f"see {tmp_path}/a.png版本/final.jpg")
+        written = f"{tmp_path}/a.png版本/final.jpg"
+        blocks = build_prompt_blocks(f"see {written}")
 
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == "see [image: final.jpg]"
+        assert blocks[0]["text"] == f"see [image: final.jpg] {written}"
         assert blocks[1]["mimeType"] == "image/jpeg"
         assert base64.b64decode(blocks[1]["data"]) == image
 
@@ -321,7 +328,7 @@ class TestOnePromptImageRules:
         blocks = build_prompt_blocks(str(p))
 
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == "[image: a.png.jpg]"
+        assert blocks[0]["text"] == f"[image: a.png.jpg] {p}"
         assert blocks[1]["mimeType"] == "image/jpeg"
         assert base64.b64decode(blocks[1]["data"]) == image
 
@@ -346,7 +353,7 @@ class TestOnePromptImageRules:
         blocks = build_prompt_blocks(template.format(a=a, b=b))
 
         assert [block["type"] for block in blocks] == ["text", "image", "image"]
-        assert blocks[0]["text"] == template.format(a="[image: a.png]", b="[image: b.png]")
+        assert blocks[0]["text"] == template.format(a=f"[image: a.png] {a}", b=f"[image: b.png] {b}")
 
     def test_a_backup_of_a_nested_picture_is_not_a_picture(self, tmp_path):
         directory = tmp_path / "a.png"
@@ -361,7 +368,7 @@ class TestOnePromptImageRules:
         text = f"diff {p}.orig against {p}"
         blocks = build_prompt_blocks(text)
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == f"diff {p}.orig against [image: shot.png]"
+        assert blocks[0]["text"] == f"diff {p}.orig against [image: shot.png] {p}"
         assert [m.group(1) for m in prompt_blocks._PATH_RE.finditer(text)] == [str(p)]
 
     @pytest.mark.parametrize("wrap", ["{p}.", "({p})", "{p},", "'{p}'", "{p}\n", "看 {p}这个图"])
@@ -370,7 +377,7 @@ class TestOnePromptImageRules:
         text = wrap.format(p=p)
         blocks = build_prompt_blocks(text)
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == wrap.format(p="[image: shot.png]")
+        assert blocks[0]["text"] == wrap.format(p=f"[image: shot.png] {p}")
 
     def test_distinct_files_sharing_a_basename_get_distinct_markers(self, tmp_path):
         (tmp_path / "a").mkdir()
@@ -381,15 +388,15 @@ class TestOnePromptImageRules:
         second.write_bytes(_image_bytes(size=(2, 1)))
         blocks = build_prompt_blocks(f"{first} vs {second}")
         assert [b["type"] for b in blocks] == ["text", "image", "image"]
-        assert blocks[0]["text"] == "[image: shot.png] vs [image: shot.png (2)]"
+        assert blocks[0]["text"] == f"[image: shot.png] {first} vs [image: shot.png (2)] {second}"
 
     def test_identical_bytes_under_two_paths_are_one_block(self, tmp_path):
         a = _png(tmp_path, "a.png")
         b = _png(tmp_path, "b.png")  # same bytes, another name
         blocks = build_prompt_blocks(f"{a} then {b}")
         assert [x["type"] for x in blocks] == ["text", "image"]
-        # Both places point at the one picture that was sent.
-        assert blocks[0]["text"] == "[image: a.png] then [image: a.png]"
+        # Both places point at the one picture that was sent, each by its own path.
+        assert blocks[0]["text"] == f"[image: a.png] {a} then [image: a.png] {b}"
 
     def test_prompt_block_cap_leaves_the_rest_as_paths(self, tmp_path, caplog):
         paths = []
@@ -409,7 +416,8 @@ class TestOnePromptImageRules:
         # The third stays a usable path and says so, like a picture over the
         # per-image cap, so neither the user nor the model takes it as seen.
         assert blocks[0]["text"] == (
-            f"[image: p0.png] [image: p1.png] {paths[2]} {PROMPT_LIMIT_NOTE} {shaped}"
+            f"[image: p0.png] {paths[0]} [image: p1.png] {paths[1]} {paths[2]} "
+            f"{PROMPT_LIMIT_NOTE} {shaped}"
         )
         over_cap = [r for r in caplog.records if "limit of 2 blocks" in r.getMessage()]
         assert len(over_cap) == 1
@@ -437,7 +445,7 @@ class TestOnePromptImageRules:
         blocks = build_prompt_blocks(f"{a} {copy}", max_prompt_image_blocks=1)
 
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == "[image: a.png] [image: a.png]"
+        assert blocks[0]["text"] == f"[image: a.png] {a} [image: a.png] {copy}"
 
     def test_prompt_byte_cap_leaves_the_rest_as_paths(self, tmp_path):
         a = tmp_path / "a.png"
@@ -447,7 +455,7 @@ class TestOnePromptImageRules:
         one = len(build_prompt_blocks(str(a))[1]["data"])
         blocks = build_prompt_blocks(f"{a} {b}", max_prompt_image_b64_bytes=one)
         assert [x["type"] for x in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == f"[image: a.png] {b} {PROMPT_LIMIT_NOTE}"
+        assert blocks[0]["text"] == f"[image: a.png] {a} {b} {PROMPT_LIMIT_NOTE}"
         # The cap is inclusive: exactly at the cap still fits.
         both = len(build_prompt_blocks(f"{a} {b}")[1]["data"]) + len(
             build_prompt_blocks(f"{a} {b}")[2]["data"]
@@ -470,14 +478,19 @@ class TestOnePromptImageRules:
         # reference instead, so the markdown still renders and still says so.
         p = _png(tmp_path)
 
-        blocks = build_prompt_blocks(f"see ![shot]({p}) now", max_image_bytes=10)
+        blocks = build_prompt_blocks(f"see ![shot]({md_image_dest(p)}) now", max_image_bytes=10)
 
-        assert blocks == [{"type": "text", "text": f"see ![shot]({p}) {IMAGE_SIZE_NOTE} now"}]
+        assert blocks == [
+            {"type": "text", "text": f"see ![shot]({md_image_dest(p)}) {IMAGE_SIZE_NOTE} now"}
+        ]
 
-    @pytest.mark.parametrize("template", ["![shot](<{p}>)", '![shot]({p} "the shot")'])
-    def test_the_note_follows_the_other_markdown_destination_forms_too(self, tmp_path, template):
+    @pytest.mark.parametrize("form", ["angle-wrapped", "titled"])
+    def test_the_note_follows_the_other_markdown_destination_forms_too(self, tmp_path, form):
         p = _png(tmp_path)
-        reference = template.format(p=p)
+        reference = {
+            "angle-wrapped": f"![shot](<{md_image_dest(p, angle_wrapped=True)}>)",
+            "titled": f'![shot]({md_image_dest(p)} "the shot")',
+        }[form]
 
         blocks = build_prompt_blocks(f"see {reference} now", max_image_bytes=10)
 
@@ -505,7 +518,7 @@ class TestOnePromptImageRules:
 
         with caplog.at_level("WARNING", logger="kiro_crew.acp.prompt_blocks"):
             past_cap = build_prompt_blocks(f"{a} {fake}", max_prompt_image_blocks=1)
-        assert past_cap[0]["text"] == f"[image: a.png] {fake}"
+        assert past_cap[0]["text"] == f"[image: a.png] {a} {fake}"
         assert not [r for r in caplog.records if "limit of 1 blocks" in r.getMessage()]
 
     def test_a_user_typed_marker_cannot_pass_for_a_real_one(self, tmp_path):
@@ -517,7 +530,7 @@ class TestOnePromptImageRules:
 
         assert [b["type"] for b in blocks] == ["text", "image"]
         assert blocks[0]["text"] == (
-            "see \\[image: shot.png] and [image: shot.png] but [image gallery]"
+            f"see \\[image: shot.png] and [image: shot.png] {p} but [image gallery]"
         )
         assert build_prompt_blocks(f"[image not attached: x] {PROMPT_LIMIT_NOTE}") == [
             {"type": "text", "text": f"\\[image not attached: x] \\{PROMPT_LIMIT_NOTE}"}
@@ -634,7 +647,7 @@ class TestSensitivePathGate:
 
     def test_encoded_bytes_come_from_the_gate(self, tmp_path, monkeypatch):
         """The wire payload is the gate's output, not a second unguarded read."""
-        pil = pytest.importorskip("PIL.Image")
+        import PIL.Image as pil
         p = _png(tmp_path)  # on-disk content is the 1x1 _PNG
         # The gate returns DIFFERENT (valid, within-cap) bytes; prove the wire
         # carries THOSE, not a re-read of the file. A non-image sentinel would be
@@ -685,11 +698,8 @@ class TestPlatformPathGrammar:
     def test_windows_pattern_matches_native_absolute_paths(self, text):
         """The shapes the gateway actually produces on Windows.
 
-        The forward-slash UNC form is what the dashboard composer serializes
-        into message text (a markdown destination cannot carry raw
-        backslashes), and Windows file APIs accept it verbatim. The ``~`` cases
-        are the 8.3 short-name temp directory a CI runner (and a long-named
-        local user) actually gets.
+        The composer writes forward-slash UNC (markdown cannot carry backslashes); the
+        ``~`` cases are 8.3 short-name temp dirs a CI runner gets.
         """
         assert prompt_blocks._WINDOWS_PATH_RE.search(text) is not None
 
@@ -859,6 +869,12 @@ class TestUncProbeGate:
             (r"C:\Users\me\x.png", False),
             ("C:/Users/me/x.png", False),
             ("/tmp/x.png", False),
+            # NT-namespace spelling of a share, and its local-drive twin.
+            (r"\??\UNC\host\share\x.png", True),
+            (r"\??\unc\host\share\x.png", True),
+            (r"\??\C:\Users\me\x.png", False),
+            (r"\\?\UNC\host\share\x.png", True),
+            (r"\\?\C:\Users\me\x.png", False),
         ],
     )
     def test_unc_shape_detection(self, raw, want):
@@ -898,7 +914,7 @@ class TestUncProbeGate:
         if os.name == "nt":
             assert hooks.unc_probe_allowed(r"\\fileserver\other\x.png") is False
 
-    # --- kiro agents dir as a trusted UNC root ----------------------
+    # kiro agents dir as a trusted UNC root
     #
     # Forward-slash UNC spellings are used for every assertion that must hold
     # on the Linux CI box: ``normcase``/``normpath`` leave a ``//host/share``
@@ -987,15 +1003,8 @@ class TestUncProbeGate:
     def test_data_home_is_resolved_once_per_configuration(self, monkeypatch, tmp_path):
         """The data home is the OTHER resolving root, and it needs the same memo.
 
-        ``data_home()`` is cheap only on its default-home branch. With
-        ``KIROCREW_HOME`` set it calls ``_valid_override_home()`` first, on
-        every call, which does ``Path(override).expanduser().resolve()`` --
-        and a roaming profile is precisely when that override names a share, so
-        the per-check cost is an SMB round-trip. ``config_dir()``'s own memo
-        does not cover it: that memo sits behind the predicate.
-
-        Same contract as the agents root above, asserted the same way: the
-        accessor is consulted once per configuration, not once per check.
+        With ``KIROCREW_HOME`` set, each call resolves the override, an SMB round-trip on a
+        roaming profile; ``config_dir()``'s memo sits behind the predicate and misses it.
         """
         calls: list[int] = []
 
@@ -1029,23 +1038,16 @@ class TestUncProbeGate:
     class _NtOs:
         """Proxy for the ``os`` module that reports ``name == "nt"``.
 
-        Installed onto ``hooks`` only (``monkeypatch.setattr(hooks, "os", ...)``)
-        so ``validate_file_path``'s Windows-only UNC branch runs, while every
-        other module keeps the real ``os``: a GLOBAL ``os.name`` patch makes
-        ``pathlib.Path.home()`` raise ``RuntimeError`` on this POSIX box, which
-        crashes ``security.is_sensitive_path``'s cache-key derivation.
-
-        ``path.realpath`` is additionally stubbed to a LEXICAL no-op (review
-        finding): the simulated-Windows tests must never hand the synthetic
-        UNC host to a real resolver -- on a Windows host that resolution is
-        itself the outbound SMB probe the gate exists to prevent.
+        Installed on ``hooks`` only: a global ``os.name`` patch makes ``Path.home()`` raise
+        on POSIX. ``path.realpath`` is a lexical no-op so the synthetic UNC host never
+        reaches a real resolver, which on Windows is the SMB probe the gate prevents.
         """
 
         name = "nt"
 
         class _LexicalPath:
             @staticmethod
-            def realpath(p):
+            def realpath(p, *, strict=False):
                 return p
 
             def __getattr__(self, attr):
@@ -1082,15 +1084,9 @@ class TestUncProbeGate:
         """A spec under a UNC-shaped kiro agents dir
         parses instead of silently reading as absent (``None``).
 
-        Windows-resolver simulation, stated per the task spec: hooks' view of
-        ``os`` is shimmed to report ``"nt"`` (see ``_NtOs``) so
-        ``validate_file_path`` consults the UNC gate, and the spec path reaches
-        the reader through a stub whose ``resolve`` keeps the UNC spelling --
-        on a real roaming-profile host ``Path.resolve`` keeps a UNC path UNC,
-        while on this POSIX box it would collapse the leading ``//`` and dodge
-        the gate entirely. The double-slash spelling of a real local file IS
-        openable on Linux, so everything downstream of the gate (realpath,
-        ``O_NOFOLLOW`` open, JSON parse) runs for real.
+        ``_NtOs`` makes ``validate_file_path`` consult the UNC gate, and a stub ``resolve``
+        keeps the leading ``//`` that POSIX would collapse. The ``//`` path is openable on
+        Linux, so everything after the gate runs for real.
         """
         from kiro_crew.agent_discovery import _read_agent_spec
 
@@ -1154,23 +1150,21 @@ class TestUncProbeGate:
 class TestPathsAdjacentToUrls:
     r"""A URL in the message must not swallow the appended image path.
 
-    ``slack/events.py`` emits ``"<user text>\n<image path>"``. With ``\s`` in the
-    character class (which matches ``\n``) the leading URL chained across the
-    newline into the path, so ``see https://x.com/d\n/tmp/a.png`` matched as the
-    single nonexistent path ``//x.com/d\n/tmp/a.png`` -- meaning ANY Slack
-    message containing a link silently lost its image, and the temp file was
-    then deleted at end of turn.
+    ``slack/events.py`` emits ``"<user text>\n<image path>"``; a ``\s`` in the class would
+    chain the URL across the newline into one nonexistent path and drop the image.
     """
 
-    def test_url_then_newline_then_path(self, tmp_path):
+    @pytest.mark.parametrize(
+        "gap",
+        [
+            pytest.param("\n", id="url_then_newline_then_path"),
+            # Same defect on one line -- a newline-only fix does not cover this.
+            pytest.param(" ", id="url_then_space_then_path"),
+        ],
+    )
+    def test_url_then_path(self, tmp_path, gap):
         p = _png(tmp_path)
-        blocks = build_prompt_blocks(f"see https://example.com/docs\n{p}")
-        assert [b["type"] for b in blocks] == ["text", "image"]
-
-    def test_url_then_space_then_path(self, tmp_path):
-        """Same defect on one line -- the newline-only fix does not cover this."""
-        p = _png(tmp_path)
-        blocks = build_prompt_blocks(f"see https://example.com/docs {p}")
+        blocks = build_prompt_blocks(f"see https://example.com/docs{gap}{p}")
         assert [b["type"] for b in blocks] == ["text", "image"]
 
     def test_url_ending_in_an_image_suffix_is_not_a_path(self):
@@ -1203,7 +1197,7 @@ class TestPathsAdjacentToUrls:
     def test_path_inside_markdown_image_syntax(self, tmp_path):
         """The dashboard emits `![image](<path>)`."""
         p = _png(tmp_path)
-        blocks = build_prompt_blocks(f"![image]({p})")
+        blocks = build_prompt_blocks(f"![image]({md_image_dest(p)})")
         assert [b["type"] for b in blocks] == ["text", "image"]
 
 
@@ -1213,7 +1207,7 @@ def _sized_image(tmp_path, w, h, fmt="PNG", name=None):
     Solid colour keeps PNG/JPEG/WEBP encodings tiny so they clear the byte gate
     and the downscale (not the byte cap) is what the test exercises.
     """
-    pil = pytest.importorskip("PIL.Image")
+    import PIL.Image as pil
     ext = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "BMP": "bmp", "GIF": "gif"}[fmt]
     p = tmp_path / (name or f"big.{ext}")
     pil.new("RGB", (w, h), (123, 200, 60)).save(p, format=fmt)
@@ -1221,7 +1215,7 @@ def _sized_image(tmp_path, w, h, fmt="PNG", name=None):
 
 
 def _decoded_size(block):
-    pil = pytest.importorskip("PIL.Image")
+    import PIL.Image as pil
     with pil.open(io.BytesIO(base64.b64decode(block["data"]))) as im:
         return im.size
 
@@ -1267,10 +1261,20 @@ class TestImageDownscale:
         blocks = build_prompt_blocks(f"see {p}", max_image_edge=0)
         assert base64.b64decode(blocks[1]["data"]) == original
 
-    def test_oversized_jpeg_keeps_jpeg_mime(self, tmp_path):
-        p = _sized_image(tmp_path, 3000, 1000, fmt="JPEG")
+    @pytest.mark.parametrize(
+        ("fmt", "height", "mime"),
+        [
+            pytest.param("JPEG", 1000, "image/jpeg", id="oversized_jpeg_keeps_jpeg_mime"),
+            # GIF re-encodes to a PNG first frame: the vision model reads frame 0
+            # only, and palette rescaling is lossy, so a lossless still is faithful.
+            pytest.param("GIF", 100, "image/png", id="oversized_gif_becomes_png_still"),
+            pytest.param("WEBP", 1000, "image/webp", id="oversized_webp_keeps_webp_mime"),
+        ],
+    )
+    def test_oversized_image_mime(self, tmp_path, fmt, height, mime):
+        p = _sized_image(tmp_path, 3000, height, fmt=fmt)
         blocks = build_prompt_blocks(f"see {p}")
-        assert blocks[1]["mimeType"] == "image/jpeg"
+        assert blocks[1]["mimeType"] == mime
         assert max(_decoded_size(blocks[1])) <= MAX_IMAGE_EDGE_PX
 
     def test_phone_photo_mpo_keeps_jpeg_both_ways(self, tmp_path):
@@ -1278,7 +1282,7 @@ class TestImageDownscale:
         ``MPO``. Within the cap it rides through byte-identical as
         ``image/jpeg``; over the cap it is re-encoded as JPEG, not as the far
         larger PNG a format outside the table converts to."""
-        pil = pytest.importorskip("PIL.Image")
+        import PIL.Image as pil
 
         def _mpo(path, w, h):
             primary = pil.new("RGB", (w, h), (10, 20, 30))
@@ -1302,14 +1306,6 @@ class TestImageDownscale:
             assert im.format == "JPEG"
             assert im.size == (2000, 667)
 
-    def test_oversized_gif_becomes_png_still(self, tmp_path):
-        """GIF re-encodes to a PNG first frame: the vision model reads frame 0
-        only, and palette rescaling is lossy, so a lossless still is faithful."""
-        p = _sized_image(tmp_path, 3000, 100, fmt="GIF")
-        blocks = build_prompt_blocks(f"see {p}")
-        assert blocks[1]["mimeType"] == "image/png"
-        assert max(_decoded_size(blocks[1])) <= MAX_IMAGE_EDGE_PX
-
     def test_oversized_bmp_is_capped(self, tmp_path):
         # A thin BMP stays under the 10 MB byte gate yet over the edge cap, so
         # the downscale (not the byte gate) is what fires.
@@ -1317,18 +1313,12 @@ class TestImageDownscale:
         blocks = build_prompt_blocks(f"see {p}")
         assert max(_decoded_size(blocks[1])) <= MAX_IMAGE_EDGE_PX
 
-    def test_oversized_webp_keeps_webp_mime(self, tmp_path):
-        p = _sized_image(tmp_path, 3000, 1000, fmt="WEBP")
-        blocks = build_prompt_blocks(f"see {p}")
-        assert blocks[1]["mimeType"] == "image/webp"
-        assert max(_decoded_size(blocks[1])) <= MAX_IMAGE_EDGE_PX
-
     def test_undecodable_oversized_image_is_not_inlined(self, tmp_path, monkeypatch):
         """Fail CLOSED: an oversized raster we cannot shrink (here a Pillow
         decompression-bomb rejection) must NOT reach the model as the original
         >2000px payload -- that is exactly what poisons the session. The path is
         left as text instead."""
-        pil = pytest.importorskip("PIL.Image")
+        import PIL.Image as pil
         p = _sized_image(tmp_path, 2001, 2001)  # over the edge cap
         # Force a decompression-bomb ERROR on decode/resize (pixels > 2 x limit).
         monkeypatch.setattr(pil, "MAX_IMAGE_PIXELS", 1_000_000)
@@ -1339,7 +1329,7 @@ class TestImageDownscale:
     def test_exif_orientation_is_baked_on_downscale(self, tmp_path):
         """A re-encode drops the EXIF orientation tag, so orientation must be
         baked into the pixels first or the model sees a rotated photo."""
-        pil = pytest.importorskip("PIL.Image")
+        import PIL.Image as pil
         p = tmp_path / "rot.jpg"
         img = pil.new("RGB", (3000, 1000), (10, 20, 30))
         exif = img.getexif()
@@ -1356,13 +1346,10 @@ class TestImageDownscale:
 def _noise_image(tmp_path, w, h, name="noise.png", fmt="PNG"):
     """An image that resists compression, so its encoded size tracks pixel count.
 
-    Built from one bytes buffer rather than a list of per-pixel tuples: at
-    2400x2400 that list is 5.76M three-tuples, ~390 MiB of transient peak for a
-    17 MB image, and it was the largest single-test excursion in the suite. A
-    worker's high-water mark is what the memory budget has to reserve for, so a
-    spike nobody sees still costs every other worker headroom.
+    Built from one bytes buffer: per-pixel tuples at 2400x2400 peak near 390 MiB, which
+    the worker memory budget would have to reserve.
     """
-    pil = pytest.importorskip("PIL.Image")
+    import PIL.Image as pil
     rnd = random.Random(1234)
     img = pil.frombytes("RGB", (w, h), rnd.randbytes(w * h * 3))
     p = tmp_path / name
@@ -1593,15 +1580,10 @@ class TestSummarizePromptStructure:
 
 
 class TestLinkedAncestorGate:
-    """On Windows, a candidate beneath a linked ANCESTOR must be refused
-    BEFORE the first filesystem probe -- ``is_file()`` resolves every
-    ancestor, so the probe itself would traverse the link and open the SMB
-    connection the lexical UNC screen exists to prevent.
+    """On Windows, a path under a linked ancestor is refused before any probe.
 
-    NOTE: under the module-local os patch, ``_PATH_RE`` keeps the grammar
-    chosen at import time, so candidates here stay host-native; the Windows
-    CI shard exercises real backslash shapes via ``tmp_path`` (see
-    ``test_natively_produced_path_is_inlined_on_this_host``)."""
+    ``is_file()`` would traverse the link and open SMB. ``_PATH_RE`` keeps its import-time
+    grammar, so candidates stay host-native; the Windows CI shard covers backslashes."""
 
     def _windows(self, monkeypatch):
         import types
@@ -1736,3 +1718,131 @@ class TestRealLocalJunctionAncestor:
         _winapi.CreateJunction(str(target), str(junction))
         blocks = build_prompt_blocks(f"see {junction}")
         assert [b["type"] for b in blocks] == ["text"]
+
+
+class TestLiteralTextIsNotAReference:
+    """A path written as literal text is ABOUT a file, not an attachment.
+
+    Code, indented code and escaped ``\\![x](...)`` markup keep their text
+    byte-for-byte and attach nothing, even when the file is readable; a path in
+    prose next to them is still inlined. ``strip_image_refs`` reads the same
+    view (``mask_literal_spans``), so both sides agree per shape.
+    """
+
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            "run `open {p}` to view it",
+            "how to:\n```\nopen {p}\n```\nthat is all",
+            "how to:\n\n    open {p}\n\nthat is all",
+            "how to:\n\topen {p}",
+            "write \\![shot]({d}) to embed it",
+        ],
+        ids=["inline-code", "fenced", "indented", "tab-indented", "escaped-markup"],
+    )
+    def test_the_text_is_kept_and_nothing_is_attached(self, tmp_path, shape):
+        p = _png(tmp_path)
+        text = shape.format(p=p, d=md_image_dest(p))
+
+        blocks = build_prompt_blocks(text)
+
+        assert blocks == [{"type": "text", "text": text}]
+
+    def test_a_prose_path_beside_literal_text_is_still_inlined(self, tmp_path):
+        p = _png(tmp_path)
+        q = _distinct_png(tmp_path, "other.png", 3)
+        text = f"docs say `open {p}`, and here it is:\n{q}"
+
+        blocks = build_prompt_blocks(text)
+
+        assert [b["type"] for b in blocks] == ["text", "image"]
+        assert blocks[0]["text"] == f"docs say `open {p}`, and here it is:\n[image: other.png] {q}"
+
+    def test_a_dangling_fence_does_not_swallow_a_channel_attachment(self, tmp_path):
+        # A channel appends its attachment paths as bare lines after the user's
+        # text, so an opener the user never closed must not turn them into code.
+        p = _png(tmp_path)
+        text = f"see this:\n```python\nprint(1)\n{p}"
+
+        blocks = build_prompt_blocks(text)
+
+        assert [b["type"] for b in blocks] == ["text", "image"]
+        assert blocks[0]["text"].endswith(f"[image: {p.name}] {p}")
+
+    def test_a_delimiter_in_an_attached_file_does_not_swallow_the_image(self, tmp_path):
+        # The user's open fence would otherwise close on the attached file's
+        # delimiter line, after the image path, and make the path code.
+        from kiro_crew.messaging.attachments import IngestResult, append_attachment_context
+
+        p = _png(tmp_path)
+        result = IngestResult(
+            image_paths=[str(p)],
+            text_blocks=["[File: notes.md]\n```\nx = 1\n```\n[End of file]"],
+        )
+        text = append_attachment_context("see this:\n```python\nprint(1)", result)
+
+        blocks = build_prompt_blocks(text)
+
+        assert [b["type"] for b in blocks] == ["text", "image"]
+        assert f"print(1)\n```\n[image: {p.name}] {p}\n" in blocks[0]["text"]
+
+
+class TestLiteralTextIsJudgedPerUserSegment:
+    """Each user segment of a prompt is judged apart from the text around it.
+
+    ``build_message`` marks injected text ``SOURCE_INJECTED``; an unclosed fence there must
+    not pair with the person's next fence and turn a picture into code.
+    """
+
+    _PREFIX = "Partial assistant response before cancel:\n```python\ndef f():"
+
+    @staticmethod
+    def _build(prefix, user):
+        from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt
+
+        prompt = SegmentedPrompt([(SOURCE_INJECTED, prefix), (SOURCE_USER, user)])
+        return str(prompt), build_prompt_blocks(prompt)
+
+    def test_a_prefix_left_inside_an_open_fence_does_not_swallow_the_image(self, tmp_path):
+        p = _png(tmp_path)
+        user = f"this screenshot shows the error\n{p}\nand my code:\n```\nx = 1\n```"
+
+        alone = build_prompt_blocks(user)
+        _, composed = self._build(self._PREFIX + "\n\n", user)
+
+        assert [b["type"] for b in alone] == ["text", "image"]
+        assert [b["type"] for b in composed] == ["text", "image"]
+        assert f"\n[image: {p.name}] {p}\nand my code:" in composed[0]["text"]
+
+    def test_literal_text_in_the_persons_segment_still_attaches_nothing(self, tmp_path):
+        p = _png(tmp_path)
+
+        text, blocks = self._build(self._PREFIX + "\n\n", f"run `open {p}` to view it")
+
+        assert blocks == [{"type": "text", "text": text}]
+
+    def test_an_indented_first_line_after_a_blank_line_is_still_code(self, tmp_path):
+        p = _png(tmp_path)
+
+        text, blocks = self._build("note from a sub-agent\n\n", f"    open {p}")
+
+        assert blocks == [{"type": "text", "text": text}]
+
+    def test_a_fence_closed_inside_the_prefix_is_still_literal(self, tmp_path):
+        # Injected text is sent as written and upgrades nothing, so a replayed
+        # row's code stays code, as strip_image_refs keeps it.
+        p = _png(tmp_path)
+
+        text, blocks = self._build(f"earlier turn:\n```\n{p}\n```\n\n", "what does this show?")
+
+        assert blocks == [{"type": "text", "text": text}]
+
+    def test_a_plain_string_is_one_user_segment_judged_whole(self, tmp_path):
+        # No provenance: the whole prompt is the user's and its fences are
+        # judged over all of it, as before segments existed.
+        p = _png(tmp_path)
+        text = f"intro\n```\nnote\n\n{p}\n```\nafter"
+
+        blocks = build_prompt_blocks(text)
+
+        assert blocks == [{"type": "text", "text": text}]

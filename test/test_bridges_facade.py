@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import ast
 import importlib
-import logging
 from collections.abc import Iterable
 from pathlib import Path
 
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -32,6 +32,10 @@ from kiro_crew.apps import bridges as facade
 
 # Walks src/kiro_crew for owner imports; keep it on one worker.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_bridges_facade")
+
+#: Checks ``test_facade_shared_checks.py`` runs against this module's helpers; each is
+#: the same for every facade, so it is written once there and parametrized per module.
+SHARED_FACADE_CHECKS = ("base_names_resolve", "owners_log_as_facade")
 
 _SRC = Path(kiro_crew.__file__).resolve().parent
 _FACADE = "kiro_crew.apps.bridges"
@@ -80,7 +84,7 @@ _BASE_MODULE_NAMES = frozenset("""
     registered_app_mcp_servers reregister_app_mcp_servers resolve_app_python
     resolve_script_path resolve_stdio_command schedule_materialized_agents_refresh
     screen_app_path scrub_backend_mcp_url sel shipped_builtin_app_root shutil stat
-    strip_ungoverned_auto_approve sys urlparse urlunparse venv_provided_command
+    strip_ungoverned_auto_approve strip_utf8_bom sys urlparse urlunparse venv_provided_command
     vet_zip_inventory without_mcp_refs zipfile
     """.split())
 
@@ -104,28 +108,6 @@ def test_the_facade_serves_a_mirror_over_every_sibling_owner() -> None:
     assert sorted(index.owners) == on_disk
     assert index.excluded == ()
     assert index.divergent() == ()
-
-
-def test_every_base_module_name_resolves_through_the_facade() -> None:
-    index = _index()
-    missing = sorted(name for name in _BASE_MODULE_NAMES if not hasattr(facade, name))
-    assert missing == []
-    for name in sorted(_BASE_MODULE_NAMES):
-        holders = index.holders.get(name, ())
-        assert holders, f"{name} is no owner's name"
-        assert all(
-            getattr(importlib.import_module(holder), name) is getattr(facade, name)
-            for holder in holders
-        ), name
-
-
-def test_every_owner_logs_as_the_facade() -> None:
-    shared = logging.getLogger(_FACADE)
-    assert facade.logger is shared
-    loggers = {
-        owner: vars(importlib.import_module(owner)).get("logger") for owner in _index().owners
-    }
-    assert {owner: log for owner, log in loggers.items() if log not in (None, shared)} == {}
 
 
 def _served_imports(index: _facade_mirror.MirrorIndex) -> set[str]:
@@ -178,34 +160,14 @@ def test_the_type_checker_census_finds_a_dropped_name() -> None:
     assert "get_app_manifest" not in _typing_names(pruned, index.owners)
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
-
-
-def _imported_modules(node: ast.Import | ast.ImportFrom, module: str) -> list[str]:
-    """Dotted names an import statement in *module* reaches, relative spellings resolved."""
-    if isinstance(node, ast.Import):
-        return [alias.name for alias in node.names]
-    base = node.module or ""
-    if node.level:
-        package = module.split(".")[: -node.level]
-        base = ".".join([*package, *([node.module] if node.module else [])])
-    return [base, *(f"{base}.{alias.name}" for alias in node.names)]
 
 
 def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str]:
     """The files among *sources* (relative to *root*) whose code imports a family owner."""
-    found = set()
-    for path, text in sources:
-        rel = path.relative_to(root)
-        module = ".".join([root.name, *rel.with_suffix("").parts])
-        for node in ast.walk(ast.parse(text)):
-            if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
-                name.startswith(_OWNER_PREFIX) for name in _imported_modules(node, module)
-            ):
-                found.add(rel.as_posix())
-    return found
+    return owner_import_scan.owner_importers(
+        sources, root, lambda name: name.startswith(_OWNER_PREFIX)
+    )
 
 
 def test_only_the_family_imports_an_owner() -> None:

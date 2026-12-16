@@ -11,7 +11,6 @@ import shutil
 import subprocess
 import threading
 import time
-import zipfile
 from pathlib import PurePath
 from typing import TYPE_CHECKING
 
@@ -44,29 +43,31 @@ if TYPE_CHECKING:
         PdfExtraction,
         ZipInventoryRejected,
         _DocSegments,
+        _is_live_memory_store_file,
         _PathProbeBusy,
         _probe_busy_response,
+        _refuse_if_unverified,
         _run_path_probe,
         _sel,
         _validate_dashboard_path,
         cgroup_scope_argv,
         extract_pdf_segments,
         extract_text,
+        gate_expands_spelling,
+        is_sensitive_canonical_path,
         is_sensitive_path,
         logger,
         platform_compat,
         popen_limited,
         read_bounded_json,
+        read_workbook_rows,
         redact,
-        redact_credentials,
-        redact_exfiltration_urls,
         redact_log_via_context,
         redact_path_segments,
         require_owner_dashboard_request,
         safe_read_prefix,
         sandbox_credential_targets,
         validate_provider_executable,
-        vet_zip_inventory_bytes,
         wrap_argv,
     )
 
@@ -75,29 +76,51 @@ def _grep_resolve_root(raw: str) -> tuple[str, bool]:
     """Validate and canonicalize the search root; say whether it is a directory.
 
     Blocking (``realpath``, ``isdir``, the sensitive-path fence) -- reached only
-    through :func:`_run_path_probe`. ``is_sensitive_path`` belongs off the loop
-    too: one call resolves the path and walks its ancestors, tens of syscalls on
-    whatever mount the caller named.
+    through :func:`_run_path_probe`. The fence (:func:`_grep_fenced`) belongs off
+    the loop too: one call resolves the path and walks its ancestors, tens of
+    syscalls on whatever mount the caller named.
 
     An empty path means REFUSED, for either reason -- the validator rejected the
     name, or it is a credential store. The endpoint answers both with the same
     403, so nothing downstream needs to tell them apart. A 403 rather than a 404
-    because "not found" would invite probing for the allowed spelling.
+    because "not found" would invite probing for the allowed spelling. A fence the
+    resolver could not verify in budget raises :class:`_PathProbeBusy` instead
+    (:func:`_refuse_if_unverified`). The validator's canonical gate answers inline
+    on this worker, so it has no stall to report.
     """
-    validated = _validate_dashboard_path(raw)
+    validated = _validate_dashboard_path(raw, canonical_gate=True)
     if validated is None:
         return "", False
     root = os.path.realpath(os.path.expanduser(validated))
-    if is_sensitive_path(root):
+    if _grep_fenced(root):
+        _refuse_if_unverified(root)
         return "", False
     return root, os.path.isdir(root)
+
+
+def _grep_fenced(path: str) -> bool:
+    """The sensitive-path verdict on *path*, asked from a search worker.
+
+    A path that is its own strict ``realpath`` and that the gate reads through no
+    ``~`` or variable expansion gives both gates the same candidates, so the
+    canonical gate answers, inline: a resolver stall cooldown over the path's
+    prefix, or over the home directory's own key, does not read as a match. Any
+    other path keeps the bounded :func:`is_sensitive_path`.
+    """
+    try:
+        canonical = os.path.realpath(path, strict=True) == path
+    except OSError:
+        canonical = False
+    if canonical and not gate_expands_spelling(path):
+        return is_sensitive_canonical_path(path)
+    return is_sensitive_path(path)
 
 
 def _grep_sensitive_globs(root: str) -> list[str]:
     """ripgrep exclusions for the credential stores ``is_sensitive_path`` fences.
 
     An optimisation (do not read those bytes at all); the authority stays the
-    per-hit ``is_sensitive_path`` filter both engines apply. DERIVED from
+    per-hit :func:`_grep_fenced` filter both engines apply. DERIVED from
     :func:`kiro_crew.security.sandbox_credential_targets`, never a second list:
     that function already includes the env-override re-anchors
     (``KIROCREW_HOME``, ``CLAUDE_CONFIG_DIR``, ...), which a ``$HOME`` projection
@@ -136,7 +159,7 @@ def _grep_sensitive_globs(root: str) -> list[str]:
     return args
 
 
-def _grep_hit(path: str, line: int, preview: str, label: str = "") -> dict:
+def _grep_hit(path: str, line: int, preview: str, label: str = "", query: str = "") -> dict:
     """One result row.
 
     ``label`` names the location INSIDE a document; a text hit has none.
@@ -150,19 +173,37 @@ def _grep_hit(path: str, line: int, preview: str, label: str = "") -> dict:
     credential-shaped, which is why the file API's listings redact paths too. The
     sensitive-path fence covers credential STORES, not a secret pasted into an
     ordinary file. Redaction runs BEFORE the cut: half a token matches no pattern.
+
+    ``query`` is the text the search matched. A match that does not fit inside the
+    first ``_GREP_PREVIEW_CHARS`` characters of a long line (a minified script, a
+    log line, a long paragraph) would otherwise leave a preview that does not
+    contain it, so the window then starts a fifth of the cap before the match and a
+    leading ``…`` says the head was dropped. It is found in the REDACTED text with
+    the searches' own rule (a literal, case-folded); a match the redactor removed,
+    or a fold that changes the text's length, keeps the head cut.
     """
-    safe, _ = redact_credentials(preview.rstrip("\n"))
-    safe, _ = redact_exfiltration_urls(safe)
+    from kiro_crew.security import redact as redact_composed
+
+    safe = redact_composed(preview.rstrip("\r\n"))
+    shown = safe[:_GREP_PREVIEW_CHARS]
+    if query:
+        folded = safe.lower()
+        needle = query.lower()
+        found = folded.find(needle) if len(folded) == len(safe) else -1
+        start = found - _GREP_PREVIEW_CHARS // 5
+        if found >= 0 and found + len(needle) > _GREP_PREVIEW_CHARS and start > 0:
+            shown = "…" + safe[start : start + _GREP_PREVIEW_CHARS - 1]
     hit: dict = {
         # Segment-wise so two paths that both redact to a tag stay two rows; a
         # clean path is returned byte-for-byte.
         "file": redact_path_segments(path, redact),
         "line": line,
-        "preview": safe[:_GREP_PREVIEW_CHARS],
+        "preview": shown,
     }
     if label:
-        safe_label, _ = redact_credentials(label)
-        safe_label, _ = redact_exfiltration_urls(safe_label)
+        from kiro_crew.security import redact as redact_composed
+
+        safe_label = redact_composed(label)
         hit["label"] = safe_label[:_GREP_LABEL_CHARS]
     return hit
 
@@ -287,7 +328,7 @@ def _grep_rg_teardown(
         pass  # already reaped; raising here would cost the caller its answer
 
 
-def _grep_rg_hit_of(record_line: str) -> dict | None:
+def _grep_rg_hit_of(record_line: str, query: str = "") -> dict | None:
     """One ``rg --json`` line as a hit, or None when it is not a reportable match."""
     try:
         record = json.loads(record_line)
@@ -298,10 +339,10 @@ def _grep_rg_hit_of(record_line: str) -> dict | None:
     data = record.get("data") or {}
     path = (data.get("path") or {}).get("text") or ""
     # The authoritative gate; the argv's globs only save ripgrep the read.
-    if not path or is_sensitive_path(path):
+    if not path or _grep_fenced(path):
         return None
     text = (data.get("lines") or {}).get("text") or ""
-    return _grep_hit(path, int(data.get("line_number", 0)), text)
+    return _grep_hit(path, int(data.get("line_number", 0)), text, query=query)
 
 
 def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] | None:
@@ -406,7 +447,7 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
             if record_line == _GREP_RG_OVERSIZE:
                 oversize += 1
                 continue
-            hit = _grep_rg_hit_of(record_line)
+            hit = _grep_rg_hit_of(record_line, query)
             if hit is not None:
                 out.append(hit)
         if capped:
@@ -446,7 +487,7 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
 def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bool]:
     """Text pass without ripgrep. Same answer shape, same one-hit-per-file rule.
 
-    The explicit ``is_sensitive_path`` call is what makes the two engines
+    The explicit :func:`_grep_fenced` call is what makes the two engines
     visibly symmetric; :func:`kiro_crew.hooks.safe_read_prefix` is the authority
     behind it (it re-resolves through ``realpath``) and bounds the bytes read.
     """
@@ -462,7 +503,7 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _WALK_SKIP_DIRS and not is_sensitive_path(os.path.join(dirpath, d))
+            if d not in _WALK_SKIP_DIRS and not _grep_fenced(os.path.join(dirpath, d))
         ]
         for name in sorted(filenames):
             if len(out) >= _GREP_MAX_RESULTS:
@@ -476,10 +517,15 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
             # this walk -- and a link can point outside the root the caller named.
             if os.path.islink(full):
                 continue
-            if is_sensitive_path(full):
+            if _grep_fenced(full):
+                continue
+            # Never opened here: closing this process's descriptor would drop the
+            # memory store's locks on it. It is binary, so ripgrep (a child process,
+            # whose close cannot touch them) reports nothing from it either.
+            if _is_live_memory_store_file(full):
                 continue
             try:
-                raw = safe_read_prefix(full, _GREP_MAX_FILE_BYTES + 1)
+                raw = safe_read_prefix(full, _GREP_MAX_FILE_BYTES + 1, canonical_gate=True)
             except (OSError, FileTooLargeError):
                 continue
             # A NUL anywhere, not only in a header sniff: ripgrep considers the
@@ -488,82 +534,48 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
                 continue  # refused, empty, or binary
             if len(raw) > _GREP_MAX_FILE_BYTES:
                 continue  # over the ceiling: ripgrep's --max-filesize skips it too
-            for number, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+            # By "\n" alone, as ripgrep counts: `splitlines` also breaks on \f, \v, a bare \r.
+            for number, line in enumerate(raw.decode("utf-8", errors="replace").split("\n"), 1):
                 if pattern.search(line):
-                    out.append(_grep_hit(full, number, line))
+                    out.append(_grep_hit(full, number, line, query=query))
                     break
     return out, False
 
 
 def _grep_xlsx_segments(data: bytes, path: str, deadline: float) -> _DocSegments:
-    """One workbook as ``("Sheet1 · row 12", row text)`` segments.
+    """One workbook as ``("Sheet1 · row 12", row text)`` segments, cells joined by tabs.
 
-    Two gates run BEFORE openpyxl sees the bytes, because it opens the container
-    itself: the shared inventory vet bounds the declared member count, and the
-    ``infolist()`` sum bounds expansion, which the first does not. Both are the
-    sheet endpoint's own ceilings, not a second spelling of them. Neither bounds
-    TIME, and the character cap cannot see an EMPTY row, so the row loop also
-    watches the deadline: a workbook of millions of empty rows is one small
-    member that yields no text.
+    The walk is :func:`kiro_crew.workbook_rows.read_workbook_rows`, the one the
+    Knowledge Library reads workbooks with: it vets the archive against the sheet
+    endpoint's own ceilings before openpyxl sees the bytes, builds each row inside
+    ``_GREP_DOC_MAX_CHARS`` and watches the deadline, which the character cap
+    cannot see on a workbook of millions of empty rows. A refused or unreadable
+    workbook is a settled answer, not a short read. Rows read before a mid-read
+    failure are real and kept, and the answer says it is short. Each sheet title
+    is redacted whole before the walk bounds it for the row labels, because a
+    token cut short matches no pattern and ``_grep_hit`` would pass the cut piece.
     """
+    from kiro_crew.security import redact as redact_composed
+
     try:
-        vet_zip_inventory_bytes(data, max_members=_SHEET_MAX_MEMBERS)
-    except ZipInventoryRejected:
-        return (), True  # refused by policy: a settled answer, not a short read
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as probe:
-            if sum(i.file_size for i in probe.infolist()) > _SHEET_MAX_EXPANDED_BYTES:
-                logger.warning("file_grep: workbook %s expands too large; skipped", path)
-                return (), True
-    except (OSError, zipfile.BadZipFile):
-        return (), True
-    # Imported only past both ceilings: ~100ms of parser setup that a refusal
-    # should not pay for.
-    try:
-        import openpyxl
-    except ImportError:
-        return (), True
-    try:
-        book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        walk = read_workbook_rows(
+            io.BytesIO(data),
+            deadline=deadline,
+            max_chars=_GREP_DOC_MAX_CHARS,
+            separator="\t",
+            stride=_GREP_ROW_DEADLINE_STRIDE,
+            scrub_title=redact_composed,
+            max_members=_SHEET_MAX_MEMBERS,
+            max_expanded_bytes=_SHEET_MAX_EXPANDED_BYTES,
+        )
+    except (ZipInventoryRejected, ImportError):
+        return (), True  # refused by policy, or no reader installed
     except Exception:
         logger.warning("file_grep: cannot read workbook %s", path, exc_info=True)
         return (), True
-    segments: list[tuple[str, str]] = []
-    budget = _GREP_DOC_MAX_CHARS
-    whole = True
-    try:
-        for sheet in book.worksheets:
-            for index, row in enumerate(sheet.iter_rows(values_only=True), 1):
-                if index % _GREP_ROW_DEADLINE_STRIDE == 0 and time.monotonic() >= deadline:
-                    return tuple(segments), False
-                # The row is assembled INSIDE the remaining budget, never joined
-                # first and capped after: openpyxl hands back the same shared
-                # string for every cell that references it, so a wide row is N
-                # references until a join makes it N copies -- and the expansion
-                # gate counts the string once, as one zip member.
-                cells: list[str] = []
-                for cell in row:
-                    if cell is None:
-                        continue
-                    piece = str(cell)
-                    if len(piece) >= budget:
-                        cells.append(piece[:budget])
-                        budget = 0
-                        break
-                    cells.append(piece)
-                    budget -= len(piece) + 1  # the tab that joins it
-                if not cells:
-                    continue
-                segments.append((f"{sheet.title} · row {index}", "\t".join(cells)))
-                if budget <= 0:
-                    return tuple(segments), False  # a match past the cap is hidden
-    except Exception:
-        # The rows already collected are real, but the reader did not see the rest.
-        logger.warning("file_grep: workbook %s failed mid-read", path, exc_info=True)
-        whole = False
-    finally:
-        book.close()
-    return tuple(segments), whole
+    if walk.failure is not None:
+        logger.warning("file_grep: workbook %s failed mid-read", path, exc_info=walk.failure)
+    return tuple(walk.rows), not walk.cut and walk.failure is None
 
 
 def _grep_pdf_segments(data: bytes, path: str, deadline: float) -> PdfExtraction:
@@ -605,6 +617,7 @@ def _grep_doc_segments(data: bytes, path: str, ext: str, deadline: float) -> _Do
         filename=os.path.basename(path),
         max_chars=_GREP_DOC_MAX_CHARS + 1,
         fileobj=io.BytesIO(data),
+        canonical_gate=True,
     )
     whole = len(text) <= _GREP_DOC_MAX_CHARS
     if not text:
@@ -650,7 +663,7 @@ def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _WALK_SKIP_DIRS and not is_sensitive_path(os.path.join(dirpath, d))
+            if d not in _WALK_SKIP_DIRS and not _grep_fenced(os.path.join(dirpath, d))
         ]
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
@@ -662,14 +675,14 @@ def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list
             # not an ordinary out-of-root document.
             if os.path.islink(full):
                 continue
-            if is_sensitive_path(full):
+            if _grep_fenced(full):
                 continue
             if taken + len(out) >= _GREP_MAX_RESULTS:
                 return out, skipped, True
             if time.monotonic() >= deadline:
                 return out, skipped + 1, True
             try:
-                data = safe_read_prefix(full, _GREP_DOC_MAX_BYTES + 1)
+                data = safe_read_prefix(full, _GREP_DOC_MAX_BYTES + 1, canonical_gate=True)
             except (OSError, FileTooLargeError):
                 continue
             if data is None:
@@ -702,7 +715,7 @@ def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list
                 line_start = text.rfind("\n", 0, position) + 1
                 line_end = text.find("\n", position)
                 preview = text[line_start:] if line_end < 0 else text[line_start:line_end]
-                out.append(_grep_hit(full, 0, preview.strip(), label=label))
+                out.append(_grep_hit(full, 0, preview.strip(), label=label, query=query))
                 break
     return out, skipped, doc_truncated
 

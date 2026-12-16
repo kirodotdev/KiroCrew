@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { DiscoveredSkill, DiscoverInstallResult, DiscoverSkillPreview } from '../types'
+import { ApiError as RealApiError } from '../api/apiError'
 
 /* ── Mocks: must be registered before the component is imported ── */
 const { mockApi, MockApiError } = vi.hoisted(() => {
@@ -29,6 +30,13 @@ const { mockApi, MockApiError } = vi.hoisted(() => {
   }
 })
 vi.mock('../api/client', () => ({ api: mockApi, ApiError: MockApiError }))
+
+// jsdom draws the wide form; a test that needs the narrow one sets this.
+const viewport = vi.hoisted(() => ({ narrow: false }))
+vi.mock('../hooks/useIsMobile', async importOriginal => ({
+  ...(await importOriginal<typeof import('../hooks/useIsMobile')>()),
+  useIsMobile: () => viewport.narrow,
+}))
 
 vi.mock('../components/MarkdownRenderer', () => ({
   default: ({ content }: { content: string }) => <div data-testid="md">{content}</div>,
@@ -137,6 +145,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllTimers()
   vi.useRealTimers()
+  viewport.narrow = false
 })
 
 describe('SkillBrowserModal', () => {
@@ -154,11 +163,70 @@ describe('SkillBrowserModal', () => {
 
   it('gates the provider query until two characters are typed', async () => {
     renderModal()
-    expect(screen.getByText('Type at least 2 characters to search')).toBeInTheDocument()
-
     await search('w')
-    expect(mockApi.discoverSkills).not.toHaveBeenCalled()
-    expect(screen.getByText('Type at least 2 characters to search')).toBeInTheDocument()
+    // Only the featured list was asked for: a 1-char query never searches.
+    expect(mockApi.discoverSkills).toHaveBeenCalledTimes(1)
+    expect(mockApi.discoverSkills).toHaveBeenCalledWith('', { featured: true })
+  })
+
+  describe('featured list before a search', () => {
+    const featuredSkill = aSkill({ id: 'anthropics/skills/pdf', name: 'pdf', installs: 0, description: '' })
+    const searchHit = aSkill()
+
+    beforeEach(() => {
+      mockApi.discoverSkills.mockImplementation((query: string, opts?: { featured?: boolean }) =>
+        Promise.resolve(opts?.featured
+          ? { results: [featuredSkill], providers: ['skillsh'], provider_outcomes: [] }
+          : { results: query === 'zz' ? [] : [searchHit], providers: ['skillsh'], provider_outcomes: [] }))
+    })
+
+    it('opens on the popular skills instead of an empty type-to-search screen', async () => {
+      renderModal()
+      expect(await screen.findByRole('option', { name: 'pdf' })).toBeInTheDocument()
+      expect(screen.getByText('Popular skills')).toBeInTheDocument()
+      expect(screen.getByText('Type to search for more')).toBeInTheDocument()
+      // No provider is searched for the bundled list, so the meta line names none.
+      expect(screen.queryByText(/^Searching:/)).not.toBeInTheDocument()
+      expect(screen.queryByText('Type at least 2 characters to search')).not.toBeInTheDocument()
+    })
+
+    it('keeps the featured list at one character, searches at two, and returns on clear', async () => {
+      renderModal()
+      await screen.findByRole('option', { name: 'pdf' })
+
+      await search('w')
+      expect(screen.getByRole('option', { name: 'pdf' })).toBeInTheDocument()
+
+      await search('wi')
+      expect(await screen.findByRole('option', { name: 'widget-wrangler' })).toBeInTheDocument()
+      expect(mockApi.discoverSkills).toHaveBeenCalledWith('wi')
+      expect(screen.queryByRole('option', { name: 'pdf' })).not.toBeInTheDocument()
+      expect(screen.queryByText('Popular skills')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+      expect(await screen.findByRole('option', { name: 'pdf' })).toBeInTheDocument()
+      expect(screen.getByText('Popular skills')).toBeInTheDocument()
+    })
+
+    it('a search with no hits still says so', async () => {
+      renderModal()
+      await screen.findByRole('option', { name: 'pdf' })
+      await search('zz')
+      expect(await screen.findByText(/No skills found for/)).toBeInTheDocument()
+    })
+
+    it('falls back to the type-to-search hint when there is no featured list', async () => {
+      mockApi.discoverSkills.mockResolvedValue({ results: [], providers: [] })
+      renderModal()
+      expect(await screen.findByText('Type at least 2 characters to search')).toBeInTheDocument()
+    })
+
+    it('a failed featured request shows an error, not the type-to-search hint', async () => {
+      mockApi.discoverSkills.mockRejectedValue(new Error('gateway down'))
+      renderModal()
+      expect(await screen.findByTestId('skill-browser-search-error')).toHaveTextContent('gateway down')
+      expect(screen.queryByText('Type at least 2 characters to search')).not.toBeInTheDocument()
+    })
   })
 
   it('renders debounced results with provider badge, install count and description', async () => {
@@ -268,7 +336,9 @@ describe('SkillBrowserModal', () => {
   })
 
   it('clearing the search drops the results and the selection', async () => {
-    mockApi.discoverSkills.mockResolvedValue({ results: [aSkill()], providers: ['skillsh'] })
+    // No featured rows here, so clearing lands on the type-to-search hint.
+    mockApi.discoverSkills.mockImplementation((_q: string, opts?: { featured?: boolean }) =>
+      Promise.resolve({ results: opts?.featured ? [] : [aSkill()], providers: ['skillsh'] }))
     renderModal()
     await search('widget')
     fireEvent.click(await screen.findByRole('option', { name: 'widget-wrangler' }))
@@ -308,7 +378,7 @@ describe('SkillBrowserModal', () => {
     expect(body).toHaveTextContent('# Wrangling widgets')
     expect(body).not.toHaveTextContent('Frontmatter description wins')
 
-    expect(screen.getByText('by preview-author')).toBeInTheDocument()
+    expect(screen.getByText('By preview-author')).toBeInTheDocument()
     expect(screen.getByText('License: MIT')).toBeInTheDocument()
     expect(screen.getByText('3 files')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Source/ }))
@@ -330,7 +400,7 @@ describe('SkillBrowserModal', () => {
     expect(strip).toHaveAttribute('data-description', 'Wrangles widgets from end to end')
     expect(strip).toHaveAttribute('data-tags', 'widgets, ops')
     expect(strip).toHaveAttribute('data-triggers', '')
-    expect(screen.getByText('by acme')).toBeInTheDocument()
+    expect(screen.getByText('By acme')).toBeInTheDocument()
   })
 
   it('refuses a non-http(s) repo_url as a Source link', async () => {
@@ -421,6 +491,8 @@ describe('SkillBrowserModal', () => {
     })
     expect(await within(row).findByText('Installed')).toBeInTheDocument()
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['skills'] })
+    // A new live skill can change pending rows' related-skill hints.
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['skills-audit'] })
     // Clicking the row after a local install must not re-offer Install.
     expect(within(row).queryByRole('button', { name: 'Install' })).not.toBeInTheDocument()
   })
@@ -470,6 +542,153 @@ describe('SkillBrowserModal', () => {
     expect(within(row).queryByRole('button', { name: /ask the agent/i })).not.toBeInTheDocument()
   })
 
+  it('installs the previewed bundle, and re-reads the preview when the skill changed since', async () => {
+    const digest = 'a'.repeat(64)
+    mockApi.discoverSkills.mockResolvedValue({ results: [aSkill()], providers: ['skillsh'] })
+    mockApi.previewDiscoveredSkill.mockResolvedValue({
+      name: 'widget-wrangler', description: 'Preview description', content: SKILL_MD, bundle_sha256: digest,
+    } satisfies DiscoverSkillPreview)
+    const message = 'This skill changed after its preview, and nothing was installed. '
+      + 'The preview has been reloaded; install the skill if it looks right.'
+    mockApi.installDiscoveredSkill.mockRejectedValueOnce(
+      new RealApiError(409, message, JSON.stringify({ error: message, code: 'bundle_changed' })))
+    renderModal()
+    await search('widget')
+    const row = await screen.findByRole('option', { name: 'widget-wrangler' })
+    fireEvent.click(row)
+    await screen.findByTestId('meta-strip')
+    fireEvent.click(screen.getByRole('button', { name: 'Install Skill' }))
+
+    await waitFor(() => expect(mockApi.installDiscoveredSkill)
+      .toHaveBeenCalledWith('skillsh', 'acme/widget-wrangler', { overwrite: undefined, bundleSha256: digest }))
+    const notice = await within(row).findByRole('alert', undefined, { timeout: 5_000 })
+    expect(notice).toHaveTextContent(message)
+    // The preview was read again before Install came back, and no overwrite prompt: nothing is in the way.
+    expect(mockApi.previewDiscoveredSkill).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('button', { name: 'Overwrite' })).not.toBeInTheDocument()
+  })
+
+  it('still checks the previewed files when the preview re-read after a change fails', async () => {
+    const digest = 'a'.repeat(64)
+    mockApi.discoverSkills.mockResolvedValue({ results: [aSkill()], providers: ['skillsh'] })
+    mockApi.previewDiscoveredSkill.mockResolvedValue({
+      name: 'widget-wrangler', description: 'Preview description', content: SKILL_MD, bundle_sha256: digest,
+    } satisfies DiscoverSkillPreview)
+    const message = 'This skill changed after its preview, and nothing was installed. '
+      + 'The preview has been reloaded; install the skill if it looks right.'
+    mockApi.installDiscoveredSkill.mockRejectedValueOnce(
+      new RealApiError(409, message, JSON.stringify({ error: message, code: 'bundle_changed' })))
+    mockApi.installDiscoveredSkill.mockResolvedValue(anInstall())
+    renderModal()
+    await search('widget')
+    const row = await screen.findByRole('option', { name: 'widget-wrangler' })
+    fireEvent.click(row)
+    await screen.findByTestId('meta-strip')
+    // The re-read fails: the server's empty shape, which carries no digest.
+    const reason = 'Could not reach skills.sh.'
+    mockApi.previewDiscoveredSkill.mockResolvedValue({
+      description: '', name: '', content: '', files: [], file_count: 0, error: reason,
+    } satisfies DiscoverSkillPreview)
+    fireEvent.click(screen.getByRole('button', { name: 'Install Skill' }))
+    await within(row).findByRole('alert', undefined, { timeout: 5_000 })
+    expect(await screen.findByTestId('skill-preview-error')).toHaveTextContent(reason)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Install Skill' }))
+    await waitFor(() => expect(mockApi.installDiscoveredSkill)
+      .toHaveBeenNthCalledWith(2, 'skillsh', 'acme/widget-wrangler', { overwrite: undefined, bundleSha256: digest }))
+    expect(await within(row).findByText('Installed')).toBeInTheDocument()
+  })
+
+  it('opens a skill whose row Install was refused because it changed, and installs the preview shown there', async () => {
+    const seen = 'a'.repeat(64)
+    const changed = 'b'.repeat(64)
+    mockApi.discoverSkills.mockResolvedValue({
+      results: [aSkill(), aSkill({ id: 'acme/gadget-gardener', name: 'gadget-gardener' })], providers: ['skillsh'],
+    })
+    const previewWith = (digest: string, content: string) => (_provider: string, id: string) => Promise.resolve({
+      name: id, description: 'Preview description', content: id === 'acme/widget-wrangler' ? content : SKILL_MD,
+      bundle_sha256: id === 'acme/widget-wrangler' ? digest : 'c'.repeat(64),
+    } satisfies DiscoverSkillPreview)
+    mockApi.previewDiscoveredSkill.mockImplementation(previewWith(seen, SKILL_MD))
+    const message = 'This skill changed after its preview, and nothing was installed. '
+      + 'The preview has been reloaded; install the skill if it looks right.'
+    mockApi.installDiscoveredSkill.mockRejectedValueOnce(
+      new RealApiError(409, message, JSON.stringify({ error: message, code: 'bundle_changed' })))
+    mockApi.installDiscoveredSkill.mockResolvedValue(anInstall())
+    renderModal()
+    await search('widget')
+    const row = await screen.findByRole('option', { name: 'widget-wrangler' })
+    fireEvent.click(row)
+    await screen.findByTestId('meta-strip')
+    // Another skill is opened, then the list is shown again: widget-wrangler's preview is off screen.
+    fireEvent.click(screen.getByRole('option', { name: 'gadget-gardener' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Back to results/ }))
+    const list = screen.getByRole('listbox', { name: 'Skill search results' })
+    await waitFor(() => expect(list).not.toHaveClass('hidden'))
+    mockApi.previewDiscoveredSkill.mockImplementation(previewWith(changed, `${SKILL_MD}, changed`))
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Install' }))
+    await within(row).findByRole('alert', undefined, { timeout: 5_000 })
+    // The refused skill is the one on screen, and its preview is read there.
+    expect(row).toHaveAttribute('aria-selected', 'true')
+    expect(list).toHaveClass('hidden')
+    await waitFor(() => expect(screen.getByTestId('md')).toHaveTextContent('# Wrangling widgets, changed'))
+    fireEvent.click(screen.getByRole('button', { name: 'Install Skill' }))
+    await waitFor(() => expect(mockApi.installDiscoveredSkill)
+      .toHaveBeenNthCalledWith(2, 'skillsh', 'acme/widget-wrangler', { overwrite: undefined, bundleSha256: changed }))
+  })
+
+  // Two skills; widget-wrangler's preview reads with the digest `widget` gives.
+  const twoSkillsWithWidgetDigest = (widget: { digest: string }) => {
+    mockApi.discoverSkills.mockResolvedValue({
+      results: [aSkill(), aSkill({ id: 'acme/gadget-gardener', name: 'gadget-gardener' })], providers: ['skillsh'],
+    })
+    mockApi.previewDiscoveredSkill.mockImplementation((_provider: string, id: string) => Promise.resolve({
+      name: id, description: 'Preview description', content: SKILL_MD,
+      bundle_sha256: id === 'acme/widget-wrangler' ? widget.digest : 'c'.repeat(64),
+    } satisfies DiscoverSkillPreview))
+    mockApi.installDiscoveredSkill.mockResolvedValue(anInstall())
+  }
+
+  it('installs the preview it showed when a re-read lands while another skill is open', async () => {
+    const widget = { digest: 'a'.repeat(64) }
+    twoSkillsWithWidgetDigest(widget)
+    const { qc } = renderModal()
+    await search('widget')
+    const row = await screen.findByRole('option', { name: 'widget-wrangler' })
+    fireEvent.click(row)
+    await screen.findByTestId('meta-strip')
+    fireEvent.click(screen.getByRole('option', { name: 'gadget-gardener' }))
+    await waitFor(() => expect(mockApi.previewDiscoveredSkill).toHaveBeenCalledWith('skillsh', 'acme/gadget-gardener'))
+    // widget-wrangler changes and is read again behind gadget-gardener's pane.
+    widget.digest = 'b'.repeat(64)
+    await act(async () => { await qc.refetchQueries({ queryKey: ['skill-preview', 'skillsh', 'acme/widget-wrangler'] }) })
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Install' }))
+    await waitFor(() => expect(mockApi.installDiscoveredSkill)
+      .toHaveBeenCalledWith('skillsh', 'acme/widget-wrangler', { overwrite: undefined, bundleSha256: 'a'.repeat(64) }))
+  })
+
+  it('on a narrow window, installs the preview it showed when a re-read lands behind the list', async () => {
+    viewport.narrow = true
+    const widget = { digest: 'a'.repeat(64) }
+    twoSkillsWithWidgetDigest(widget)
+    const { qc } = renderModal()
+    await search('widget')
+    const row = await screen.findByRole('option', { name: 'widget-wrangler' })
+    fireEvent.click(row)
+    await screen.findByTestId('meta-strip')
+    fireEvent.click(await screen.findByRole('button', { name: /Back to results/ }))
+    await waitFor(() => expect(screen.queryByTestId('meta-strip')).not.toBeInTheDocument())
+    // The pane is closed, so a re-read of the selected skill lands where nobody sees it.
+    widget.digest = 'b'.repeat(64)
+    await act(async () => { await qc.refetchQueries({ queryKey: ['skill-preview', 'skillsh', 'acme/widget-wrangler'] }) })
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Install' }))
+    await waitFor(() => expect(mockApi.installDiscoveredSkill)
+      .toHaveBeenCalledWith('skillsh', 'acme/widget-wrangler', { overwrite: undefined, bundleSha256: 'a'.repeat(64) }))
+  })
+
   it('an already-installed result renders as Installed with no Install action', async () => {
     mockApi.discoverSkills.mockResolvedValue({
       results: [aSkill({ installed: true })],
@@ -487,6 +706,34 @@ describe('SkillBrowserModal', () => {
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(mockApi.installDiscoveredSkill).not.toHaveBeenCalled()
+  })
+
+  it('the preview of an already-installed skill offers Reinstall, which overwrites it', async () => {
+    mockApi.discoverSkills.mockResolvedValue({
+      results: [aSkill({ installed: true })],
+      providers: ['skillsh'],
+    })
+    mockApi.installDiscoveredSkill.mockResolvedValue(anInstall({ kind: 'updated' }))
+    renderModal()
+    await search('widget')
+
+    const row = await screen.findByRole('option', { name: 'widget-wrangler' })
+    // The row keeps the compact badge; the action lives in the preview.
+    expect(within(row).queryByRole('button', { name: 'Reinstall' })).not.toBeInTheDocument()
+    fireEvent.click(row)
+
+    const reinstall = await screen.findByRole('button', { name: 'Reinstall' })
+    // The button says, before the click, that it replaces the local copy.
+    expect(reinstall).toHaveAccessibleDescription(
+      'Reinstall replaces your local copy with the latest from skills.sh, including any edits you made.')
+    fireEvent.click(reinstall)
+    await waitFor(() => expect(mockApi.installDiscoveredSkill)
+      .toHaveBeenCalledWith('skillsh', 'acme/widget-wrangler', { overwrite: true }))
+    // The done state differs from the badge shown before the click.
+    expect(await screen.findAllByText('Reinstalled')).not.toHaveLength(0)
+    expect(screen.queryByText(/Reinstall replaces your local copy/)).not.toBeInTheDocument()
+    // Reinstalling does not navigate away: the row stays selected.
+    expect(row).toHaveAttribute('aria-selected', 'true')
   })
 
   it('keyboard: ArrowDown selects the first row and Enter installs it', async () => {
@@ -589,6 +836,7 @@ describe('SkillBrowserModal', () => {
     })
     unmount()
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
-    expect(mockApi.discoverSkills).not.toHaveBeenCalled()
+    // The featured list may have been asked for on open; the typed query never is.
+    expect(mockApi.discoverSkills).not.toHaveBeenCalledWith('widget')
   })
 })

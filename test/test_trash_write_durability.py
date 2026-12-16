@@ -27,7 +27,7 @@ import pytest
 
 from kiro_crew import atomic_write as atomic_write_mod
 from kiro_crew import session_storage
-from kiro_crew.atomic_write import fsync_dir
+from kiro_crew.atomic_write import fsync_dir, fsync_open_dir
 from kiro_crew.session_storage import INCOMING_PREFIX, MANIFEST_NAME, SessionIndex
 
 _NOW = 1_700_000_000.0
@@ -206,6 +206,33 @@ class TestCrossFilesystemStaging:
         assert transcript.exists()
         assert transcript.read_bytes() == original
         assert not (dst_dir / "dashboard_chat-1.jsonl").exists()
+        assert _incoming_files(dst_dir) == []
+
+    def test_a_rename_refused_for_any_other_reason_is_raised_and_copies_nothing(
+        self, stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only EXDEV selects the copy fallback.
+
+        Any other rename failure reaches the caller unchanged, and the source stays
+        where it was with nothing written beside the destination.
+        """
+        crew_home, _ = stores
+        transcript = _transcript(crew_home, "dashboard_chat-1", size=64, age_days=400)
+        original = transcript.read_bytes()
+        dst_dir = crew_home / "elsewhere"
+        dst_dir.mkdir()
+        dst = dst_dir / "dashboard_chat-1.jsonl"
+
+        def _refuse(*args: Any, **kwargs: Any) -> None:
+            raise OSError(errno.EACCES, "Permission denied")
+
+        monkeypatch.setattr(session_storage.os, "rename", _refuse)
+
+        with pytest.raises(PermissionError):
+            session_storage._move_file(transcript, dst)
+
+        assert transcript.read_bytes() == original
+        assert not dst.exists()
         assert _incoming_files(dst_dir) == []
 
     def test_an_interrupted_copy_never_appears_under_the_final_name(
@@ -1017,6 +1044,30 @@ class TestFsyncDirDiscriminates:
         )
 
         fsync_dir(tmp_path)
+
+    @_POSIX_DIR_FDS
+    def test_descriptor_sync_ignores_a_substituted_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parent = tmp_path / "authority"
+        parent.mkdir()
+        held_fd = os.open(parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        held_identity = os.fstat(held_fd).st_ino
+        detached = tmp_path / "authority-detached"
+        replacement = tmp_path / "authority-replacement"
+        replacement.mkdir()
+        replacement_identity = replacement.stat().st_ino
+        parent.rename(detached)
+        replacement.rename(parent)
+        synced: list[int] = []
+        monkeypatch.setattr(os, "fsync", lambda fd: synced.append(os.fstat(fd).st_ino))
+        try:
+            fsync_open_dir(held_fd, parent)
+        finally:
+            os.close(held_fd)
+
+        assert synced == [held_identity]
+        assert synced != [replacement_identity]
 
     def test_a_directory_that_cannot_be_opened_on_posix_is_raised(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -29,7 +29,7 @@
  *    have that binding overwritten with the peer that merely answered.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
@@ -43,6 +43,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { crewBadge, crewGroupsFor, useInstanceSessions } from '../hooks/useInstanceSessions'
+import { attachReport, type ErrorReport } from '../utils/errorReport'
 import { lastActivityEpoch } from '../pages/chat/sessionOrder'
 import type { InstanceView } from '../api/client'
 
@@ -71,6 +72,15 @@ function wrapper({ children }: { children: ReactNode }) {
 }
 
 beforeEach(() => vi.clearAllMocks())
+
+/** A poll's rejection with its report pinned, as `apiFailure` throws it. */
+function refusal(message: string, id: string, code = 'proxy_peer_not_connected'): Error {
+  const report: ErrorReport = {
+    id, at: 0, route: '/', source: 'api', message, status: 503, code,
+    endpoint: '/api/instances/astro/chat-slots',
+  }
+  return attachReport(new Error(message), report)
+}
 
 describe('useInstanceSessions', () => {
   it('issues NO request while the preview flag is off', async () => {
@@ -156,6 +166,26 @@ describe('useInstanceSessions', () => {
     expect(byKey.get('lead')).not.toHaveProperty('parent')
   })
 
+  it('keeps a peer Crew Mode root as one, and only the literal true', async () => {
+    instanceChatSlotsMock.mockResolvedValue([
+      { key: 'crew', title: 'Crew chat', crew_mode_root: true },
+      { key: 'member', title: 'A crew member', crew_root: 'crew' },
+      { key: 'plain', title: 'Plain' },
+      { key: 'loose', title: 'Loose', crew_mode_root: 'yes', crew_root: 7 },
+    ])
+    const { result } = renderInstanceSessions(true, [CONNECTED])
+    await waitFor(() => expect(result.current.rows).toHaveLength(4))
+    const byKey = new Map(result.current.rows.map(r => [r.key, r]))
+    expect(byKey.get('crew')?.crew_mode_root).toBe(true)
+    // A crew member's root key crosses as a string only, so the person's lists can
+    // leave a peer's crew members out the way they leave local ones out.
+    expect(byKey.get('member')?.crew_root).toBe('crew')
+    expect(byKey.get('plain')).not.toHaveProperty('crew_mode_root')
+    expect(byKey.get('plain')).not.toHaveProperty('crew_root')
+    expect(byKey.get('loose')).not.toHaveProperty('crew_mode_root')
+    expect(byKey.get('loose')).not.toHaveProperty('crew_root')
+  })
+
   it('drops a citation with no string half instead of letting the lane dereference it', async () => {
     instanceChatSlotsMock.mockResolvedValue([
       { key: 'a', parent: 'lead' },
@@ -206,7 +236,7 @@ describe('useInstanceSessions', () => {
     ])
     // One frozen array identity, exactly as the sidebar's memoized `instancesList`
     // supplies it — a fresh array each render would legitimately rebuild `rows`.
-    const instances = [CONNECTED] as unknown as InstanceView[]
+    const instances = [CONNECTED] as InstanceView[]
     const { result, rerender } = renderHook(
       ({ tick }: { tick: number }) => {
         void tick
@@ -243,10 +273,10 @@ describe('useInstanceSessions', () => {
     // The healthy instance's row survives the other's failure.
     expect(result.current.rows.map(r => r.title)).toEqual(['still here'])
     // The failing read's OWN text rides along with the name. `failed` says WHICH
-    // crew went quiet; `failure` says why, and it is the string `ErrorNotice`
-    // matches against the error journal to recover the endpoint, HTTP status and
-    // backend `code`. Dropping it flattens a fixable `proxy_peer_not_connected`
-    // into an unactionable "unavailable".
+    // crew went quiet; `failure` says why, and the banner shows it. The endpoint,
+    // HTTP status and backend `code` ride beside it as `failureReport`. Dropping
+    // the text flattens a fixable `proxy_peer_not_connected` into an unactionable
+    // "unavailable".
     expect(result.current.failure).toBe('proxy_peer_not_connected')
   })
 
@@ -256,11 +286,13 @@ describe('useInstanceSessions', () => {
     // per crew buries the one line that matters. `failure` therefore pairs with
     // `failed[0]` rather than concatenating, and the pairing has to hold under
     // out-of-order settlement: the SLOWER crew here is the one listed first.
+    // Each error carries its own report, and the report goes with the message:
+    // the other crew's report would hand the agent the wrong request.
     instanceChatSlotsMock.mockImplementation((id: string) =>
       id === 'astro'
         ? new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('astro said no')), 20))
-        : Promise.reject(new Error('baymax said no')),
+            setTimeout(() => reject(refusal('astro said no', 'astro-report')), 20))
+        : Promise.reject(refusal('baymax said no', 'baymax-report')),
     )
     const { result } = renderInstanceSessions(true, [
       CONNECTED, { id: 'baymax', name: 'baymax', status: { state: 'connected' } },
@@ -268,6 +300,40 @@ describe('useInstanceSessions', () => {
 
     await waitFor(() => expect(result.current.failed).toEqual(['astro', 'baymax']))
     expect(result.current.failure).toBe('astro said no')
+    expect(result.current.failureReport?.id).toBe('astro-report')
+  })
+
+  it('keeps one report object while the same failure repeats', async () => {
+    // Every failed poll pins a new report (new `id` and `at`). Passed through as
+    // is, it would make `combine`'s result unequal on every poll, and the sidebar
+    // would re-render each time while the crew stays down.
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const own = ({ children }: { children: ReactNode }) =>
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    let code = 'proxy_peer_not_connected'
+    let n = 0
+    instanceChatSlotsMock.mockImplementation(() => {
+      n += 1
+      return Promise.reject(refusal('instance is not connected', `poll-${n}`, code))
+    })
+    const instances = [CONNECTED] as InstanceView[]
+    const { result, rerender } = renderHook(
+      () => useInstanceSessions(true, instances, false), { wrapper: own },
+    )
+    await waitFor(() => expect(result.current.failureReport?.id).toBe('poll-1'))
+    const first = result.current.failureReport
+
+    // The refetch has settled, so a render now reads the second poll's result.
+    await act(async () => { await qc.refetchQueries({ queryKey: ['instance-slots', 'astro'] }) })
+    expect(instanceChatSlotsMock).toHaveBeenCalledTimes(2)
+    rerender()
+    expect(result.current.failureReport).toBe(first)
+
+    // A different failure is a different report.
+    code = 'proxy_peer_restarting'
+    await act(async () => { await qc.refetchQueries({ queryKey: ['instance-slots', 'astro'] }) })
+    await waitFor(() => expect(result.current.failureReport?.id).toBe('poll-3'))
+    expect(result.current.failureReport?.code).toBe('proxy_peer_restarting')
   })
 
   it('names the crew but no message when a rejection carries no Error', async () => {

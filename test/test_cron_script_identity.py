@@ -1,20 +1,13 @@
 """Script crons must carry a gateway-vouched identity into their MCP spawns.
 
-Every state-mutating MCP tool resolves its caller through
-``mcp_core._resolve_session_key_strict``, which accepts exactly three sources:
-the gateway-injected caller block, ``KIROCREW_SESSION_KEY``, or
-``KIROCREW_HOST_PID`` plus its signed sidecar. A script cron had none of them:
-``run_script_sandboxed`` never set the env var, nothing routes the child's direct
-MCP spawns through gatewayd, and nobody publishes a sidecar for the launcher pid.
-So ``ctx.call_tool("kirocrew-cron", "cron_trigger", ...)`` reached the handler
-and came back with ``_unidentified_caller_refusal`` -- a plain string most
-scripts swallow, so the job reported ``ok`` while writing nothing. Reads were
-unaffected, which is why the compose fix looked complete.
+``mcp_core._resolve_session_key_strict`` accepts only the gateway caller block,
+``KIROCREW_SESSION_KEY``, or ``KIROCREW_HOST_PID`` plus its signed sidecar.
+Without one, a mutating ``ctx.call_tool`` returns ``_unidentified_caller_refusal``,
+a plain string most scripts swallow, so the job reports ``ok`` while writing nothing.
 
-The fix is the same channel ``acp/client.py`` gives every agent subprocess,
-including agent crons: the launcher injects ``KIROCREW_SESSION_KEY=cron:<job>``
-into the child env, and the MCP bridge hard-pins that key on the server spawn so
-script code cannot swap it for another session's.
+As ``acp/client.py`` does for agent subprocesses, the launcher injects
+``KIROCREW_SESSION_KEY=cron:<job>`` and the MCP bridge hard-pins it on the server
+spawn so script code cannot swap in another session's key.
 
 Must be runnable with ``--noconftest`` (no hypothesis dependency).
 """
@@ -58,10 +51,11 @@ def _capture_launcher_env(
             during_spawn(captured["env"])
         proc = MagicMock()
         proc.returncode = 0
-        proc.communicate.return_value = ('{"status": "ok"}', "")
+        proc.communicate.return_value = ('__t__:{"status": "ok"}', "")
         return proc
 
     with (
+        patch("kiro_crew.cron_script._new_envelope_tag", return_value="__t__:"),
         patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
         patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
         patch("kiro_crew.cron_script._resolve_internal_secret", return_value="s"),
@@ -123,21 +117,14 @@ class _GatewayRequest(dict):
 def _no_ambient_identity(request, tmp_path):
     """The test process must not already look like an identified session.
 
-    Otherwise a launcher that merely INHERITED the parent's key would pass the
-    presence assertions below without ever setting one of its own.
+    Otherwise a launcher that merely INHERITED the parent's key would pass.
 
-    The signed mapping directory is redirected into the test's own tmp dir for a
-    separate reason: the launcher PUBLISHES one, and a unit test must not write
-    into the real crew home. Tests that need the mapping to verify layer their
-    own trust root over this (see ``signing_root``).
+    The data home and signed mapping directory go to tmp because the launcher
+    publishes a mapping (``signing_root`` layers a trust root on top). SEL is stubbed
+    so its daemon cannot re-create this test's dir without the root conftest.
 
-    The whole data home is pinned to the same tmp dir so every non-SEL write stays
-    out of the real home. Without the root conftest's session-scoped SEL dir, stub
-    SEL so its process-wide daemon cannot outlive and re-create this test's dir.
-
-    It patches through its OWN ``MonkeyPatch``, not the shared ``monkeypatch``, so
-    a test that calls ``monkeypatch.undo()`` cannot lift these pins. The rootdir
-    ``_floor_monkeypatch`` does the same job but is absent under ``--noconftest``.
+    It uses its OWN ``MonkeyPatch`` so ``monkeypatch.undo()`` cannot lift these pins;
+    ``_floor_monkeypatch`` does that job but is absent under ``--noconftest``.
     """
     from kiro_crew import cron_script, session_token_sig
 
@@ -238,10 +225,10 @@ class TestLauncherPublishesAVerifiableToken:
             token = env[STUB_SESSION_TOKEN_ENV]
             assert token
             assert verify_session_token(token) == f"cron:{job_id}"
-            assert len(list(signing_root.glob("session_token_*.sig"))) == 1
+            assert len(list((signing_root / "session-tokens").glob("session_token_*.sig"))) == 1
 
         env = _capture_launcher_env(job_id, during_spawn=verify_during_run)
-        assert not list(signing_root.glob("session_token_*.sig"))
+        assert not list((signing_root / "session-tokens").glob("session_token_*.sig"))
         assert verify_session_token(env[STUB_SESSION_TOKEN_ENV]) == ""
         return env
 
@@ -274,12 +261,12 @@ class TestLauncherPublishesAVerifiableToken:
 
         with pytest.raises(RuntimeError, match="spawn failed"):
             _capture_launcher_env(JOB_ID, during_spawn=fail_spawn)
-        assert not list(signing_root.glob("session_token_*.sig"))
+        assert not list((signing_root / "session-tokens").glob("session_token_*.sig"))
 
     def test_early_overlap_return_retracts_the_mapping(self, signing_root):
         def refuse_spawn(job_id):
             assert job_id == JOB_ID
-            assert len(list(signing_root.glob("session_token_*.sig"))) == 1
+            assert len(list((signing_root / "session-tokens").glob("session_token_*.sig"))) == 1
             return False
 
         with patch("kiro_crew.cron_script._begin_spawn", side_effect=refuse_spawn):
@@ -290,7 +277,7 @@ class TestLauncherPublishesAVerifiableToken:
                     "error": "Another run of this job is already starting or running",
                 },
             )
-        assert not list(signing_root.glob("session_token_*.sig"))
+        assert not list((signing_root / "session-tokens").glob("session_token_*.sig"))
 
     def test_an_inherited_token_is_overwritten_not_kept(self, signing_root, monkeypatch):
         from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
@@ -416,7 +403,7 @@ class TestBridgePinsIdentityOnTheServerSpawn:
         fake_client.call_tool.return_value = "ok"
         with patch("kiro_crew.cron_script.McpToolClient", return_value=fake_client) as ctor:
             ctx.call_tool("kirocrew-cron", "cron_list", {})
-        ctor.assert_called_once_with("kirocrew-cron", session_key=EXPECTED_KEY)
+        ctor.assert_called_once_with("kirocrew-cron", session_key=EXPECTED_KEY, answer_by=None)
         if "_isolate_sel_default_dir" not in request.fixturenames:
             assert SecurityEventLog._instance is singleton_before
 

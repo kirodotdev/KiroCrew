@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
 import type { ReactElement } from 'react'
+import { createTestStore } from './helpers'
+import { setUpdateProgress } from '../store/dashboardSlice'
 
 // The copy control's outcome is decided by the clipboard helper; stub it so
 // the tests pin what the card paints for each answer.
@@ -9,10 +12,11 @@ const clipboard = vi.hoisted(() => ({ copyCode: vi.fn<(text: string) => Promise<
 vi.mock('../utils/clipboard', async (importOriginal) => ({ ...(await importOriginal<object>()), ...clipboard }))
 
 import { ApiError } from '../api/apiError'
-import { ErrorCard, capabilityRefusal, isAuthRequired, isContextOverflow, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, retryProse, sessionStartFailureStreak } from '../pages/chat/ErrorCard'
+import { ErrorCard, capabilityRefusal, isAuthRequired, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, retryProse, sessionStartFailureStreak } from '../pages/chat/ErrorCard'
 import type { ChatMessage } from '../types'
 import { FEATURE_REQUEST_FORM_URL } from '../prompts/featureRequest'
 import { i18nT } from '../i18n/t'
+import { fmtMessageTime } from '../pages/chat/messageTime'
 
 const setupMeta = (member = 'reviewer') => ({
   code: 'memory_unavailable',
@@ -104,6 +108,11 @@ describe('ErrorCard', () => {
       expect(retryProse('⟳ Backend hiccup — please retry.')).toBe('The agent hit a brief problem — resume to pick up where it stopped.')
     })
 
+    it('reads the plain-word form current gateways write the same as the glyph form', () => {
+      expect(retryProse('Connection lost — please retry.')).toBe('Connection lost — resume to pick up where it stopped.')
+      expect(retryProse('Error: Connection lost — please retry.')).toBe('Connection lost — resume to pick up where it stopped.')
+    })
+
     it('keeps the exit-code detail a connection-lost row carries', () => {
       expect(retryProse('⟳ Connection lost (exit 1) — please retry.')).toBe('Connection lost (exit 1) — resume to pick up where it stopped.')
       expect(retryProse('⟳ Connection lost (exit -9) — please retry.')).toBe('Connection lost (exit -9) — resume to pick up where it stopped.')
@@ -111,7 +120,6 @@ describe('ErrorCard', () => {
 
     it('leaves anything else verbatim — an unknown or newer gateway string must still reach the screen', () => {
       expect(retryProse('⟳ Connection lost — please retry')).toBeNull()      // no full stop: not the wire shape
-      expect(retryProse('Connection lost — please retry.')).toBeNull()        // no glyph
       expect(retryProse('⟳ Something new — please retry.')).toBeNull()
       expect(retryProse('boom')).toBeNull()
       render(<ErrorCard content="⟳ Something new — please retry." />)
@@ -235,9 +243,9 @@ describe('ErrorCard — member agent file changed', () => {
 })
 
 describe('ErrorCard — sibling capability refusals', () => {
-  const vars = { file: 'reviewer-private.json', project: '/work/reviewer-project', name: 'reviewer', button: i18nT('crewCapabilities.detach'), field: i18nT('pages.kiroCrewAgentsPage.built_from') }
+  const vars = { file: 'reviewer-private.json', project: '/work/reviewer-project', name: 'reviewer', field: i18nT('pages.kiroCrewAgentsPage.built_from') }
   const cases = [
-    { code: 'parent_identity_changed', copy: 'capabilities_parent_changed', button: 'open_capabilities' },
+    { code: 'parent_identity_changed', copy: 'capabilities_parent_changed', button: 'open_crewmate' },
     { code: 'foreign_private_copy', copy: 'capabilities_foreign_copy', button: 'open_crewmate' },
     { code: 'project_identity_changed', copy: 'capabilities_project_changed', button: null },
     { code: 'private_template_shadowed', copy: 'capabilities_template_shadowed', button: null },
@@ -264,7 +272,7 @@ describe('ErrorCard — sibling capability refusals', () => {
     })
   }
 
-  it('names the crewmate on its editor button and the project to go to', () => {
+  it('names the mate on its editor button and the project to go to', () => {
     render(<ErrorCard content="foreign_private_copy: x" meta={{ code: 'foreign_private_copy', member: 'reviewer' }} onOpenCapabilities={() => {}} />)
     expect(screen.getByTestId('error-card-open-capabilities')).toHaveTextContent('reviewer')
     cleanup()
@@ -286,7 +294,7 @@ describe('ErrorCard — sibling capability refusals', () => {
     expect(card).not.toHaveTextContent(i18nT('pages.chat.errorCard.capabilities_project_changed', { project: '' }))
   })
 
-  it('names no empty crewmate when the foreign-copy row carries no member', () => {
+  it('names no empty mate when the foreign-copy row carries no member', () => {
     render(<ErrorCard content="foreign_private_copy: x" meta={{ code: 'foreign_private_copy', member: '' }} />)
     const card = screen.getByTestId('error-card')
     const field = i18nT('pages.kiroCrewAgentsPage.built_from')
@@ -296,23 +304,52 @@ describe('ErrorCard — sibling capability refusals', () => {
 })
 
 describe('ErrorCard — agent not signed in', () => {
-  it('offers Sign in to Kiro and NO Continue, even when resumable', () => {
+  it('shows one line and a Sign in button, NO Continue and no raw error text', () => {
     const onContinue = vi.fn()
-    const onOpenSignIn = vi.fn()
     render(
       <ErrorCard
-        content="Your session has expired. Sign in again, then start a new chat."
+        content="Your session has expired. Sign in again, then start a new chat. (request_id: 69c7830a-1b2c-4d5e)"
         onContinue={onContinue}
-        onOpenSignIn={onOpenSignIn}
+        onOpenSignIn={vi.fn()}
       />,
     )
     const card = screen.getByTestId('error-card')
     expect(card).toHaveAttribute('data-auth-required', 'true')
-    expect(card).toHaveTextContent('Your session has expired.')
+    expect(card).toHaveTextContent('Sign in to Kiro to keep chatting')
+    // The wire text and its request id stay out of the row; the id is behind a copy control.
+    expect(card).not.toHaveTextContent('Your session has expired.')
+    expect(card).not.toHaveTextContent('69c7830a')
+    expect(screen.getByTestId('kiro-sign-in-copy-request-id')).toBeInTheDocument()
+    expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
     expect(screen.queryByTestId('error-card-continue')).toBeNull()
-    fireEvent.click(screen.getByTestId('error-card-sign-in'))
-    expect(onOpenSignIn).toHaveBeenCalledTimes(1)
     expect(onContinue).not.toHaveBeenCalled()
+    cleanup()
+  })
+
+  it('keeps the request id copy when the shown text is a translated notice', () => {
+    render(
+      <ErrorCard
+        content="Not signed in to Kiro."
+        rawContent="Not signed in to Kiro. (request_id: 69c7830a-1b2c-4d5e)"
+        onOpenSignIn={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('kiro-sign-in-copy-request-id')).toBeInTheDocument()
+    cleanup()
+  })
+
+  it('keeps Sign in and adds Resume on its own row once the host reads the sign-in as working', () => {
+    const onContinue = vi.fn()
+    render(
+      <ErrorCard content="Not signed in to Kiro." resumeContent="Signed in again." onContinue={onContinue} onOpenSignIn={vi.fn()} signInWorks />,
+    )
+    const card = screen.getByTestId('error-card')
+    expect(card).toHaveAttribute('data-auth-required', 'true')
+    expect(card).toHaveTextContent('Signed in again.')
+    // Resume gets its own row, so the strip's button row keeps two controls.
+    expect(screen.getByTestId('error-card-continue').parentElement).not.toContainElement(screen.getByTestId('kiro-sign-in-open'))
+    fireEvent.click(screen.getByTestId('error-card-continue'))
+    expect(onContinue).toHaveBeenCalledTimes(1)
     cleanup()
   })
 
@@ -325,7 +362,7 @@ describe('ErrorCard — agent not signed in', () => {
 
   it('falls back to plain prose on a surface with no settings route', () => {
     render(<ErrorCard content="not signed in" />)
-    expect(screen.queryByTestId('error-card-sign-in')).toBeNull()
+    expect(screen.queryByTestId('kiro-sign-in-open')).toBeNull()
     expect(screen.getByTestId('error-card')).not.toHaveAttribute('data-auth-required')
   })
 })
@@ -374,6 +411,118 @@ describe('ErrorCard — conversation too big for the model', () => {
     expect(isContextOverflow({ meta: { kind: 'context_overflow' } })).toBe(true)
     expect(isContextOverflow({ kind: 'usage_limit' })).toBe(false)
     expect(isContextOverflow({})).toBe(false)
+  })
+})
+
+describe('ErrorCard — an image is over the many-image pixel cap', () => {
+  const WEDGE = 'An image already in this conversation is larger than the model\u2019s 2000-pixel limit for conversations with many images.'
+
+  it('offers Repair images and resume and NO Resume, with the hint saying no turns are lost', () => {
+    const onContinue = vi.fn()
+    const onRepairImages = vi.fn()
+    render(<ErrorCard content={WEDGE} onContinue={onContinue} onRepairImages={onRepairImages} />)
+    const card = screen.getByTestId('error-card')
+    expect(card).toHaveAttribute('data-image-repair', 'true')
+    expect(card).toHaveTextContent('2000-pixel')
+    expect(screen.getByTestId('error-card-repair-images-hint')).toHaveTextContent(i18nT('pages.chat.errorCard.repair_images_hint'))
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+    fireEvent.click(screen.getByTestId('error-card-repair-images'))
+    expect(onRepairImages).toHaveBeenCalledTimes(1)
+    expect(onContinue).not.toHaveBeenCalled()
+    cleanup()
+  })
+
+  it('disables the press while it runs, so it cannot double-fire', () => {
+    const onRepairImages = vi.fn()
+    render(<ErrorCard content={WEDGE} onRepairImages={onRepairImages} repairImages="pending" />)
+    const btn = screen.getByTestId('error-card-repair-images')
+    expect(btn).toBeDisabled()
+    fireEvent.click(btn)
+    expect(onRepairImages).not.toHaveBeenCalled()
+    // While the repair runs, the alarming error prose ("Retrying will not help")
+    // is suppressed — it reads oddly over a fix that is in progress (UX). The
+    // pending button label carries the state instead.
+    expect(screen.getByTestId('error-card')).not.toHaveTextContent('2000-pixel limit')
+    expect(btn).toHaveTextContent(i18nT('pages.chat.errorCard.repair_images_pending'))
+    // The card also drops its danger colours while repairing: a repair in
+    // progress is "working on it", not "still broken".
+    expect(screen.getByTestId('error-card').className).not.toMatch(/bg-danger-subtle/)
+    cleanup()
+  })
+
+  it('says the turn is running again once done, drops the button and the danger colours', () => {
+    render(<ErrorCard content={WEDGE} onRepairImages={() => {}} repairImages="done" />)
+    expect(screen.queryByTestId('error-card-repair-images')).toBeNull()
+    expect(screen.getByTestId('error-card').className).not.toMatch(/bg-danger-subtle/)
+    expect(screen.getByTestId('error-card')).not.toHaveTextContent('2000-pixel')
+    expect(screen.getByTestId('error-card-repair-images-hint')).toHaveTextContent(i18nT('pages.chat.errorCard.repair_images_done'))
+    cleanup()
+  })
+
+  it('when repaired but the turn did not restart, keeps a Resume and says so', () => {
+    const onContinue = vi.fn()
+    render(<ErrorCard content={WEDGE} onRepairImages={() => {}} onContinue={onContinue} repairImages="done_not_resumed" />)
+    // No Repair button (the repair is done), danger colours dropped.
+    expect(screen.queryByTestId('error-card-repair-images')).toBeNull()
+    expect(screen.getByTestId('error-card').className).not.toMatch(/bg-danger-subtle/)
+    // The hint says the reply did not restart, and a Resume is offered.
+    expect(screen.getByTestId('error-card-repair-images-hint')).toHaveTextContent(i18nT('pages.chat.errorCard.repair_images_done_not_resumed'))
+    fireEvent.click(screen.getByTestId('error-card-repair-images-resume'))
+    expect(onContinue).toHaveBeenCalledTimes(1)
+    cleanup()
+  })
+
+  it('when the repair itself failed, drops the Repair button and offers a fresh session', () => {
+    const onFreshSession = vi.fn()
+    render(<ErrorCard content={WEDGE} onRepairImages={() => {}} onFreshSession={onFreshSession} repairImages="failed" />)
+    // The Repair button is gone — pressing it again would only fail the same way.
+    expect(screen.queryByTestId('error-card-repair-images')).toBeNull()
+    // Still an error (danger colours kept), and the hint gives the reason in the card.
+    expect(screen.getByTestId('error-card').className).toMatch(/bg-danger-subtle/)
+    expect(screen.getByTestId('error-card-repair-images-hint')).toHaveTextContent(i18nT('pages.chat.errorCard.repair_images_failed'))
+    // The contradictory "recover by repairing" backend prose is suppressed — the
+    // card does not tell the user to repair while saying it cannot be repaired.
+    expect(screen.getByTestId('error-card')).not.toHaveTextContent('2000-pixel limit')
+    // A fresh-session way out is offered so the card is not a dead end.
+    fireEvent.click(screen.getByTestId('error-card-repair-images-fresh-session'))
+    expect(onFreshSession).toHaveBeenCalledTimes(1)
+    cleanup()
+  })
+
+  it('in an Incognito / Temporary chat, names that reason and offers a fresh session', () => {
+    const onFreshSession = vi.fn()
+    render(<ErrorCard content={WEDGE} onRepairImages={() => {}} onFreshSession={onFreshSession} repairImages="failed_not_persistent" />)
+    expect(screen.queryByTestId('error-card-repair-images')).toBeNull()
+    expect(screen.getByTestId('error-card').className).toMatch(/bg-danger-subtle/)
+    const hint = screen.getByTestId('error-card-repair-images-hint')
+    expect(hint).toHaveTextContent(i18nT('pages.chat.errorCard.repair_images_not_persistent'))
+    expect(hint).not.toHaveTextContent(i18nT('pages.chat.errorCard.repair_images_failed'))
+    fireEvent.click(screen.getByTestId('error-card-repair-images-fresh-session'))
+    expect(onFreshSession).toHaveBeenCalledTimes(1)
+    cleanup()
+  })
+
+  it('the failed-card fresh-session button reports pending then done', () => {
+    const { rerender } = render(<ErrorCard content={WEDGE} onRepairImages={() => {}} onFreshSession={() => {}} freshSession="pending" repairImages="failed" />)
+    // Pending: the button is disabled (so a second press cannot fire).
+    expect(screen.getByTestId('error-card-repair-images-fresh-session')).toBeDisabled()
+    // Done: the button is replaced by a ready line, not left looking idle.
+    rerender(<ErrorCard content={WEDGE} onRepairImages={() => {}} onFreshSession={() => {}} freshSession="done" repairImages="failed" />)
+    expect(screen.queryByTestId('error-card-repair-images-fresh-session')).toBeNull()
+    expect(screen.getByTestId('error-card-repair-images-fresh-session-done')).toHaveTextContent(i18nT('pages.chat.errorCard.fresh_session_done'))
+    // The failure is over once the fresh session started: the card drops its
+    // danger colours and the failed reason line, so the ready confirmation does
+    // not sit in a red error box (UX: "Ready" must not read as still broken).
+    expect(screen.getByTestId('error-card').className).not.toMatch(/bg-danger-subtle/)
+    expect(screen.queryByTestId('error-card-repair-images-hint')).toBeNull()
+    cleanup()
+  })
+
+  it('recognises the image_repair kind on both carriers', () => {
+    expect(isImageRepair({ kind: 'image_repair' })).toBe(true)
+    expect(isImageRepair({ meta: { kind: 'image_repair' } })).toBe(true)
+    expect(isImageRepair({ kind: 'context_overflow' })).toBe(false)
+    expect(isImageRepair({})).toBe(false)
   })
 })
 
@@ -558,6 +707,25 @@ describe('ErrorCard — a session start that failed twice in a row', () => {
       // The failure being fixed stops reading as an alarm above the restarting line.
       expect(screen.getByTestId('error-card-session-start-prose')).toHaveClass('text-muted')
       expect(screen.getByTestId('error-card-session-start-prose')).not.toHaveClass('text-danger')
+    })
+
+    it('a restart refused after its 200 drops the restarting line and shows the reason, keeping the retry (#35351)', async () => {
+      const store = createTestStore()
+      render(
+        <Provider store={store}>
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
+            <ErrorCard content={prose} meta={{ kind: 'session_start_failed' }} sessionStartRepeat onRestartGateway={() => Promise.resolve({ ok: true, status: 'restarting' })} />
+          </QueryClientProvider>
+        </Provider>,
+      )
+      armAndConfirm()
+      await screen.findByTestId('error-card-restarting')
+      act(() => { store.dispatch(setUpdateProgress({ step: 'restarting', detail: 'Restarting server…' })) })
+      act(() => { store.dispatch(setUpdateProgress({ step: 'error', detail: 'Sessions did not drain in time.' })) })
+      const notice = await screen.findByTestId('error-card-restart-failed')
+      expect(notice).toHaveTextContent('Sessions did not drain in time.')
+      expect(screen.queryByTestId('error-card-restarting')).toBeNull()
+      expect(button()).toBeInTheDocument()
     })
 
     it('a request the gateway never answered is a failure, not a restart: the notice, the terminal hint and the button stay', async () => {
@@ -749,5 +917,54 @@ describe('ErrorCard — turn hit its time limit', () => {
     expect(screen.queryByTestId('error-card-turn-limit')).toBeNull()
     expect(screen.getByTestId('error-card')).not.toHaveAttribute('data-turn-timeout')
     cleanup()
+  })
+})
+
+describe('session-start notice rows', () => {
+  it.each(['cloud_session_replayed', 'cloud_session_replaced'])(
+    'shows a %s row an old Kiro Cloud Sessions chat kept with its stored text',
+    (kind) => {
+      // Kiro Cloud Sessions was removed; its rows still render, as the generic card.
+      const stored = 'This chat now runs on a new Kiro Cloud Sessions sandbox.'
+      render(<ErrorCard content={stored} meta={{ kind }} />)
+      expect(screen.getByTestId('error-card')).toHaveTextContent(stored)
+      cleanup()
+    },
+  )
+
+  it('says a chat left an earlier run scratch folder, in the catalog sentence', () => {
+    render(<ErrorCard content="channel fallback text" meta={{ kind: 'hidden_scratch_cwd_skipped' }} />)
+    const card = screen.getByTestId('error-card')
+    expect(card).toHaveTextContent(i18nT('pages.chat.errorCard.hidden_scratch_folder'))
+    expect(card).toHaveTextContent('The chat now works in the default folder.')
+    expect(screen.queryByText('channel fallback text')).toBeNull()
+  })
+
+  it('keeps the wire text for a kind it does not know', () => {
+    render(<ErrorCard content="channel fallback text" meta={{ kind: 'toString' }} />)
+    expect(screen.getByTestId('error-card')).toHaveTextContent('channel fallback text')
+  })
+})
+
+describe('a card that stands for a run of identical failures (#38910)', () => {
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  it('says how many times it happened and when the newest did, and lists every attempt when expanded', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-18T21:00:00Z'))
+    const attempts = ['2026-11-18T20:50:00Z', '2026-11-18T20:55:00Z', '2026-11-18T20:59:00Z'].map(ts => ({ ts }))
+    render(<ErrorCard content="The agent could not start." attempts={attempts} onContinue={() => {}} />)
+    const toggle = screen.getByTestId('error-card-run-toggle')
+    expect(toggle).toHaveTextContent(i18nT('pages.chat.errorCard.repeated_in_a_row', { count: 3, time: fmtMessageTime('2026-11-18T20:59:00Z') }))
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('error-card-run-attempts')).toBeNull()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const items = within(screen.getByTestId('error-card-run-attempts')).getAllByRole('listitem')
+    expect(items.map(li => li.textContent)).toEqual(attempts.map(a => fmtMessageTime(a.ts)))
+    expect(screen.getByTestId('error-card-continue')).toBeVisible()
   })
 })

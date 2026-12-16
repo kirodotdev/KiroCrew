@@ -16,6 +16,11 @@ from typing import List as _List
 from kiro_crew.artifact_store.model import ArtifactComment
 
 
+def thread_root(comment: ArtifactComment, by_id: dict[str, ArtifactComment]) -> ArtifactComment:
+    """The comment *comment*'s ``thread_id`` names in *by_id*, else *comment* itself."""
+    return by_id.get(comment.thread_id or comment.id, comment)
+
+
 def filter_comments_for_forward(
     comments: _List[ArtifactComment],
 ) -> _List[ArtifactComment]:
@@ -48,15 +53,24 @@ def filter_comments_for_forward(
         # Fall back to the parent walk when thread_id resolves to nothing (the
         # field defaults to ""). The `seen` set terminates a parent cycle; a
         # parent missing from the list ends the walk, leaving the comment its
-        # own root.
+        # own root. comments.json is decoded verbatim, so a hand edit can leave a
+        # parent_id that is a list or an object; it names no comment, and must not
+        # stop the other threads, so it ends the walk too.
         seen: set[str] = set()
         cur = c
-        while cur.parent_id and cur.parent_id in by_id and cur.parent_id not in seen:
+        while (
+            isinstance(cur.parent_id, str) and cur.parent_id in by_id and cur.parent_id not in seen
+        ):
             seen.add(cur.id)
             cur = by_id[cur.parent_id]
         return cur
 
     return [c for c in comments if root_of(c).status != "resolved"]
+
+
+def _thread_key(c: ArtifactComment) -> str:
+    """The id of the root of *c*'s thread: its ``thread_id``, or its own id when empty."""
+    return c.thread_id or c.id
 
 
 def prune_oldest_threads(
@@ -68,32 +82,45 @@ def prune_oldest_threads(
     Threads are ranked by their root's list position (append order == age),
     oldest first; the thread containing ``keep_id`` is never dropped.
     """
-
-    # Map each comment to its thread key (root id). A root's thread_id is its
-    # own id (or empty -> itself); a reply carries the root's id.
-    def thread_key(c: ArtifactComment) -> str:
-        return c.thread_id or c.id
-
-    keep_thread = next((thread_key(c) for c in comments if c.id == keep_id), keep_id)
-    # Oldest-first order of thread keys by first appearance.
-    order: _List[str] = []
-    for c in comments:
-        k = thread_key(c)
-        if k not in order:
-            order.append(k)
+    keep_thread = next((_thread_key(c) for c in comments if c.id == keep_id), keep_id)
+    oldest_first = list(dict.fromkeys(_thread_key(c) for c in comments))
     drop: set[str] = set()
     remaining = len(comments)
-    for k in order:
+    for k in oldest_first:
         if remaining <= cap:
             break
         if k == keep_thread:
             continue
-        members = sum(1 for c in comments if thread_key(c) == k)
+        members = sum(1 for c in comments if _thread_key(c) == k)
         drop.add(k)
         remaining -= members
     if not drop:
         return comments
-    return [c for c in comments if thread_key(c) not in drop]
+    return [c for c in comments if _thread_key(c) not in drop]
+
+
+def oldest_own_unit(
+    comments: _List[ArtifactComment], *, grant: str, keep_id: str
+) -> set[str] | None:
+    """The ids of the oldest comment *grant* wrote that can go alone, or ``None``.
+
+    A comment an app wrote (``created_by_grant``) may push out only that app's own
+    comments, never one a person, an agent or a provider wrote. So the unit is a
+    reply carrying *grant*, or a root carrying *grant* together with its replies when
+    every one of them carries *grant* too: removing a root removes its thread, and a
+    thread holding anyone else's reply is not the app's to remove. Ranked by list
+    position (append order is age); the comment *keep_id* is never chosen.
+    """
+    for c in comments:
+        if c.id == keep_id or c.created_by_grant != grant:
+            continue
+        is_root = not c.parent_id or _thread_key(c) == c.id
+        if not is_root:
+            return {c.id}
+        members = [m for m in comments if m.id != c.id and _thread_key(m) == c.id]
+        if all(m.created_by_grant == grant and m.id != keep_id for m in members):
+            return {c.id, *(m.id for m in members)}
+    return None
 
 
 def merge_remote(
@@ -116,20 +143,15 @@ def merge_remote(
     """
     incoming = {rc.origin: rc for rc in remote_comments if rc.origin and rc.origin != "local"}
     deleted_origins = {origin for origin, rc in incoming.items() if getattr(rc, "deleted", False)}
-    # Threads whose ROOT was deleted upstream — cascade-drop the whole
-    # subtree, not just the tombstoned root. Two confirmed realities:
-    #   * some remotes do NOT cascade-delete replies when a parent is
-    #     deleted — the replies keep coming back deleted=False — so we drop
-    #     them by thread rather than waiting for per-reply tombstones.
-    #   * the remote retains the deleted ROOT as a tombstone in *every*
-    #     fetch, so seed the drop-set from the INCOMING tombstones (the
-    #     authoritative, always-present signal), not only the local mirror
-    #     — that mirror is gone after the first cascade, so relying on it
-    #     would let the orphans come back on the next fetch.
-    # Replies share the root's thread_id (provider: thread_id =
-    # parentCommentId or commentId), so this drops the subtree on every
-    # fetch — self-healing, no persistent local tombstone needed. Local
-    # threads can't collide: a deleted root is always a provider comment.
+    # Threads whose ROOT was deleted upstream: drop the whole subtree. Some
+    # remotes do NOT cascade-delete replies (they keep coming back with
+    # deleted=False), and the remote returns the deleted root as a tombstone on
+    # EVERY fetch. So the drop-set is seeded from the incoming tombstones, not
+    # the local mirror, which is gone after the first cascade and would let the
+    # orphans return. Replies share the root's thread_id (provider: thread_id =
+    # parentCommentId or commentId), so this drops the subtree on every fetch
+    # with no stored tombstone. Local threads cannot collide: a root deleted
+    # upstream is always a provider comment.
     dropped_threads: set[str] = set()
     for irc in incoming.values():
         irc_root = not irc.parent_id or irc.thread_id == irc.id
@@ -190,7 +212,11 @@ def rescan_anchors(
     """
     changed = False
     for c in comments:
-        if not c.anchor_quote or c.status == "resolved":
+        # comments.json is decoded verbatim, so a hand edit can leave a quote that
+        # is not a string; it matches nothing, and must not stop the other threads.
+        if not isinstance(c.anchor_quote, str) or not c.anchor_quote:
+            continue
+        if c.status == "resolved":
             continue
         orphaned = c.anchor_quote not in content
         if orphaned != c.anchor_orphaned:

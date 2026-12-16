@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { animate, type MotionValue } from 'framer-motion'
 import { holdStreamingFlushes, releaseStreamingFlushes } from '../lib/streamHold'
 import { deepActiveElement } from '../utils/editableTarget'
 import { haptic } from '../lib/haptic'
+import { isModalLayer } from './modalLayer'
+import { pinchZoomed } from './useVisualViewport'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Finger-tracking open/close gesture for a mobile edge panel — the sessions
@@ -90,9 +93,9 @@ const PLATFORM_EDGE = 24
  * than that takes, and it makes a slow deliberate pull feel like it snapped back
  * for no reason.
  */
-const COMMIT_DRAG_SHARE = 0.2
+export const COMMIT_DRAG_SHARE = 0.2
 /** Release faster than this (px/ms) commits regardless of how far it got. */
-const COMMIT_VELOCITY = 0.4
+export const COMMIT_VELOCITY = 0.4
 /**
  * Trailing window the release speed is measured over.
  *
@@ -106,7 +109,7 @@ const VELOCITY_WINDOW_MS = 100
 /** Shortest base the speed may be measured over. A finger that was still for
  *  most of the window and twitched once just before lifting would otherwise
  *  read as a hard throw off two adjacent samples. */
-const VELOCITY_MIN_SPAN_MS = 16
+export const VELOCITY_MIN_SPAN_MS = 16
 /** Samples retained for the window — 100ms at 60Hz is ~6, with headroom for a
  *  higher-rate digitizer and one baseline sample outside the window. */
 const VELOCITY_SAMPLES = 16
@@ -175,9 +178,10 @@ const CLICK_SWALLOW_MS = 350
  * protects the exit from snapping is the travel matching the width, not a softer
  * curve.
  */
-const SETTLE_EASE = [0.32, 0.72, 0, 1] as const
-/** Reveal: the panel is disclosing something, so it takes its time. */
-const SETTLE_IN_SECS = 0.42
+export const SETTLE_EASE = [0.32, 0.72, 0, 1] as const
+/** Reveal: the panel is disclosing something, so it takes its time. The memory
+ *  graph grows a clicked memory's lines on this reveal too (memoryGraph/linkGrow.ts). */
+export const SETTLE_IN_SECS = 0.42
 
 /**
  * The band a finger-released settle may land in.
@@ -288,6 +292,7 @@ function settleFor(to: number, distance?: number): { ease: Bezier; secs: number 
 
 let safeLeftPx: number | null = null
 let safeLeftBound = false
+registerModuleStateReset(() => { safeLeftPx = null })
 
 /**
  * `env(safe-area-inset-left)` in px.
@@ -408,6 +413,8 @@ interface DrawerRuntime {
   /** Compositor animations currently carrying the panel, so a new gesture can
    *  take them over instead of writing the same channel underneath them. */
   running: Animation[]
+  /** Elements promoted to their own compositor layer for a finger drag. */
+  layered: HTMLElement[]
 }
 
 /**
@@ -434,8 +441,47 @@ const runtimes = new WeakMap<MotionValue<number>, DrawerRuntime>()
  * is what makes this registration safe — see ChatSidebar.staticRows.test.tsx.
  */
 export function registerDrawerTargets(x: MotionValue<number>, targets: DrawerTargets): () => void {
-  runtimes.set(x, { targets, running: [] })
+  runtimes.set(x, { targets, running: [], layered: [] })
   return () => runtimes.delete(x)
+}
+
+/**
+ * Give the panel and its scrim their own compositor layers while a finger
+ * drives them.
+ *
+ * A drag writes `transform` and `opacity` from the main thread on every
+ * touchmove. Without a layer of its own the panel is painted into the page's
+ * layer, so each write repaints the panel, the long chat under it and the
+ * scrim's blurred backdrop — measured in Chromium at about three paints and
+ * 1.5M CSS px per frame, which a phone rasterizes at 3x on the main thread.
+ * With the layer the same frame has no paint at all; only the compositor
+ * moves the layer. The settle needs none of this, because a WAAPI transform
+ * animation is layered by the browser on its own.
+ *
+ * Promoted for the drag only and dropped on arrival (`unlayerDrawer`), so a
+ * panel at rest — the app shell's nav drawer stays mounted — holds no extra
+ * layer memory. Idempotent and cheap, so the move handler calls it per sample:
+ * an opening drag's panel mounts a render or two after the gesture locks.
+ */
+function layerDrawer(x: MotionValue<number>): void {
+  const rt = runtimes.get(x)
+  if (!rt) return
+  const panel = rt.targets.panel()
+  const scrim = rt.targets.scrim()
+  if (!panel || (rt.layered[0] === panel && (rt.layered[1] ?? null) === scrim)) return
+  unlayerDrawer(rt)
+  panel.style.willChange = 'transform'
+  rt.layered.push(panel)
+  if (scrim) {
+    scrim.style.willChange = 'opacity'
+    rt.layered.push(scrim)
+  }
+}
+
+function unlayerDrawer(rt: DrawerRuntime | undefined): void {
+  if (!rt) return
+  for (const el of rt.layered) el.style.willChange = ''
+  rt.layered = []
 }
 
 /** Scrim opacity for a panel offset: 0 fully closed, 1 at rest. Direction-
@@ -559,9 +605,14 @@ export function animateDrawer(x: MotionValue<number>, to: number, onDone?: () =>
       : null
     const unbind = paint ? x.on('change', paint) : null
     paint?.(x.get())
+    // A stop COMPLETES a settle whose time is already up, and framer delivers
+    // that `onComplete` a microtask later, after the takeover has committed:
+    // drop it.
+    let stopped = false
     const controls = animate(x, to, {
       ...curve,
-      onComplete: () => { paint?.(to); unbind?.(); releaseStreamingFlushes(); onDone?.() },
+      onStop: () => { stopped = true; unbind?.() },
+      onComplete: () => { if (stopped) return; paint?.(to); unbind?.(); unlayerDrawer(rt); releaseStreamingFlushes(); onDone?.() },
     })
     return () => { unbind?.(); controls.stop() }
   }
@@ -639,6 +690,7 @@ export function animateDrawer(x: MotionValue<number>, to: number, onDone?: () =>
       panel.style.transform = `translate3d(${to}px, 0, 0)`
       if (scrim instanceof HTMLElement) scrim.style.opacity = String(scrimOpacity(to, travel))
       jumpTo(x, to)
+      unlayerDrawer(rt)
     }
     const settled = () => {
       if (rt.running !== anims) return // taken over by a newer gesture
@@ -759,10 +811,10 @@ function dragOwnedBelow(chain: HTMLElement[], root: HTMLElement, side: Side): bo
     // is not necessarily portaled out of the shell: the changelog and
     // update-error overlays are plain `fixed inset-0` JSX inside it, so a drag
     // across one used to pull the nav drawer out BEHIND the dialog. Read as a
-    // rule rather than a list of overlays, since `src/` declares dozens of
-    // dialogs and the next one would have to remember an attribute.
-    const role = node.getAttribute('role')
-    if (role === 'dialog' || role === 'alertdialog') return true
+    // rule rather than a list of overlays (`isModalLayer`, shared with the
+    // desktop trackpad swipe), since `src/` declares dozens of dialogs and the
+    // next one would have to remember an attribute.
+    if (isModalLayer(node)) return true
     // Computed, not inline: a drag widget declares this through a class
     // (Tailwind's `touch-none`), and the computed value covers both that and an
     // inline style in every engine including jsdom.
@@ -870,12 +922,17 @@ interface DrawerSwipeOptions {
   onCommit?: (open: boolean) => void
 }
 
-/** @returns whether a drag currently owns the panel (suppress transitions). */
+/**
+ * @returns a ref whose `current` says whether a drag owns the panel right now.
+ * A ref rather than state: the drag starting and ending must not re-render the
+ * consumer (for the chat drawer that is the whole chat page, under the finger).
+ * Read it in a handler, at the moment it matters.
+ */
 export function useDrawerSwipe(
   ref: React.RefObject<HTMLElement | null>,
   { enabled, side = 'left', travel, open, x, onGestureOpen, onSettle, onCommit }: DrawerSwipeOptions,
-): boolean {
-  const [dragging, setDragging] = useState(false)
+): { readonly current: boolean } {
+  const dragging = useRef(false)
 
   // Everything the move handler reads lives in a ref. A touchmove fires at
   // frame rate and this hook is bound inside the chat pane, so a re-render per
@@ -979,9 +1036,9 @@ export function useDrawerSwipe(
      * animation ran out. Stopping the VALUE covers every writer, including ones
      * added later, which no amount of handle-tracking here can.
      *
-     * Stopping also suppresses the stopped animation's `onComplete`, so a
-     * close that a new gesture interrupts cannot later report `closed` over the
-     * gesture's own outcome.
+     * A stopped settle never reports (`animateDrawer` drops its arrival even
+     * when framer's `stop()` completes it), so a close that a new gesture
+     * interrupts cannot later report `closed` over the gesture's own outcome.
      */
     const settle = (to: number, open: boolean, releaseVelocity?: number) => {
       // Commit the target NOW rather than when the animation reports it. A
@@ -1073,7 +1130,7 @@ export function useDrawerSwipe(
     const reset = () => {
       phase.current = 'idle'
       endSuppression()
-      setDragging(false)
+      dragging.current = false
     }
 
     /**
@@ -1155,6 +1212,8 @@ export function useDrawerSwipe(
       // it owned and stranded indefinitely.
       if (e.touches.length > 1) { abandon(); return }
       if (phase.current !== 'idle') return
+      // On a pinch-zoomed page a one-finger drag pans the zoomed view.
+      if (pinchZoomed()) return
       const touch = e.touches[0]
       if (!openRef.current) {
         const x0 = touch.clientX
@@ -1243,7 +1302,7 @@ export function useDrawerSwipe(
         // compositor settle is not an animation ON the value at all, which is
         // why this goes through takeOverDrawer rather than `x.stop()`.
         takeOverDrawer(x)
-        setDragging(true)
+        dragging.current = true
         if (!openRef.current) {
           // Seat the panel offscreen BEFORE it mounts, so the first painted
           // frame is the closed offset rather than a flash at rest position.
@@ -1262,6 +1321,7 @@ export function useDrawerSwipe(
       // Clamped to the panel's own range: dragging past open must not lift the
       // panel off its edge, and dragging past closed must not gap it further.
       x.set(clampOffset(gestureBase.current + dx))
+      layerDrawer(x)
     }
 
     const onTouchEnd = (e: TouchEvent) => {
@@ -1330,7 +1390,7 @@ export function useDrawerSwipe(
       // armed on a timer: these listeners live on `window`, so a deferred
       // release would outlive the hook and eat a tap on whatever replaced it.
       suppressing.current?.release()
-      setDragging(false)
+      dragging.current = false
     }
     // `open` is intentionally absent — see the header note. The callbacks are
     // held in refs for the same reason.

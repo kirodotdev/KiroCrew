@@ -25,6 +25,7 @@ Four properties close it, each pinned below:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import subprocess
 import sys
@@ -34,12 +35,13 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from git_maintenance_helpers import git_maintenance_off_entries
 
 from kiro_crew import code_fingerprint as cf
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import manager as mgr
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
-from kiro_crew.testing.wait import async_wait_until, await_until, finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until, finished
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="/proc and unix sockets")
 
@@ -47,9 +49,8 @@ _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="/proc and unix
 @pytest.fixture
 def real_git_fingerprint() -> Iterator[None]:
     """Opt out of :func:`_no_git_fingerprint` for a test whose subject IS the git
-    branch: a scratch repository it built itself, or a child daemon whose real
-    fingerprint the test process must match. The cache is still cleared on both
-    sides so the real value is computed fresh and does not leak to a sibling."""
+    branch: a scratch repository it built itself. The cache is still cleared on
+    both sides so the real value is computed fresh and does not leak to a sibling."""
     cf.code_fingerprint.cache_clear()
     yield
     cf.code_fingerprint.cache_clear()
@@ -68,10 +69,11 @@ def _no_git_fingerprint(
     ``cache_clear``). The tests in this module only need SOME stable fingerprint
     (they compare it with itself, or check which thread computed it), so the
     trusted-git resolver is pinned to "absent", which is the product's own
-    no-spawn arm: the mtime rule answers instead. The cache is cleared on both
-    sides so a pinned value neither reuses a real one nor leaks to a test that
-    must match a child daemon's real fingerprint -- those request
-    :func:`real_git_fingerprint`, which this fixture honours.
+    no-spawn arm: the mtime rule answers instead. A test that spawns a real
+    daemon pins the same resolver inside the child, so both sides compute by
+    the same rule. The cache is cleared on both sides so a pinned value neither
+    reuses a real one nor leaks to a test that builds its own git repository --
+    those request :func:`real_git_fingerprint`, which this fixture honours.
     """
     if "real_git_fingerprint" in request.fixturenames:
         yield
@@ -90,10 +92,11 @@ class TestCodeFingerprint:
         assert cf.code_fingerprint() == cf.code_fingerprint()
         assert cf.code_fingerprint()
 
-    def test_a_git_tree_reports_head_and_a_digest_of_the_dirty_diff(
+    def test_a_git_tree_reports_the_package_tree_and_a_digest_of_the_dirty_diff(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_git_fingerprint: None
     ) -> None:
         env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "HOME": str(tmp_path)}
+        env.update(git_maintenance_off_entries(env))
         pkg = tmp_path / "pkg"
         pkg.mkdir()
         (pkg / "a.py").write_text("x = 1\n", encoding="utf-8")
@@ -112,18 +115,20 @@ class TestCodeFingerprint:
                 cwd=tmp_path,
                 env=env,
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         git("init", "-q")
         git("-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
         git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
         head = subprocess.run(
-            ["git", "-C", str(tmp_path), "rev-parse", "HEAD"],
+            ["git", "-C", str(tmp_path), "rev-parse", "HEAD:pkg"],
             capture_output=True,
             check=True,
             cwd=tmp_path,
             env=env,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
         assert cf.fingerprint_of(pkg) == head
@@ -137,6 +142,73 @@ class TestCodeFingerprint:
         second_edit = cf.fingerprint_of(pkg)
         assert second_edit != first_edit
         assert second_edit.startswith(f"{head}+")
+
+    def test_only_commits_that_change_the_package_change_the_fingerprint(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_git_fingerprint: None
+    ) -> None:
+        """A commit outside the package (the website, docs) is the same backend
+        code, so a running daemon must not read as stale; a commit inside it is
+        different code and must. Reverting a package change is the same code
+        again, so it reads equal again."""
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "HOME": str(tmp_path)}
+        env.update(git_maintenance_off_entries(env))
+        monkeypatch.chdir(tmp_path)
+        pkg = tmp_path / "src" / "pkg"
+        pkg.mkdir(parents=True)
+        (pkg / "a.py").write_text("x = 1\n", encoding="utf-8")
+        (tmp_path / "website").mkdir()
+        (tmp_path / "website" / "app.tsx").write_text("export {}\n", encoding="utf-8")
+
+        def commit(msg: str) -> None:
+            for args in (("add", "-A"), ("commit", "-q", "-m", msg)):
+                subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(tmp_path),
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@t",
+                        *args,
+                    ],
+                    check=True,
+                    capture_output=True,
+                    cwd=tmp_path,
+                    env=env,
+                    timeout=FALLBACK_TIMEOUT_SECS,
+                )
+
+        subprocess.run(
+            ["git", "-C", str(tmp_path), "init", "-q"],
+            check=True,
+            capture_output=True,
+            env=env,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        commit("init")
+        base = cf.fingerprint_of(pkg)
+        assert base and "+" not in base and not base.startswith("mtime:")
+
+        (tmp_path / "website" / "app.tsx").write_text("export const a = 1\n", encoding="utf-8")
+        commit("frontend only")
+        assert cf.fingerprint_of(pkg) == base
+
+        (pkg / "a.py").write_text("x = 2\n", encoding="utf-8")
+        commit("backend")
+        changed = cf.fingerprint_of(pkg)
+        assert changed != base and "+" not in changed
+
+        # A file added to the package is new code the process can import.
+        (pkg / "b.py").write_text("y = 1\n", encoding="utf-8")
+        commit("new backend module")
+        added = cf.fingerprint_of(pkg)
+        assert added not in (base, changed)
+
+        (pkg / "b.py").unlink()
+        (pkg / "a.py").write_text("x = 1\n", encoding="utf-8")
+        commit("revert backend")
+        assert cf.fingerprint_of(pkg) == base
 
     def test_git_is_resolved_from_system_dirs_and_runs_with_no_planted_config(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -164,20 +236,56 @@ class TestCodeFingerprint:
         monkeypatch.setattr(cf.subprocess, "run", fake_run)
         monkeypatch.setenv("GIT_EXTERNAL_DIFF", "/tmp/evil")
         monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'diff.external=/tmp/evil'")
+        # The repo-driver preflight has its own real-repo tests; here it is clean.
+        monkeypatch.setattr(
+            "kiro_crew.platform.update_governance.repo_exec_driver_reason", lambda *_a, **_k: ""
+        )
         assert cf._git_fingerprint(tmp_path) == "abc"
         assert len(seen) == 2
         for argv, env in seen:
             assert argv[0] == "/usr/bin/git"
             assert env["GIT_CONFIG_GLOBAL"] == os.devnull
             assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+            # Beside those, only the shared exec-key pins (GIT_CONFIG_COUNT/KEY_n/VALUE_n)
+            # and the lazy-fetch switch.
+            assert env["GIT_NO_LAZY_FETCH"] == "1"
             assert not any(
                 k.startswith("GIT_")
-                and k not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT")
+                and k
+                not in (
+                    "GIT_CONFIG_GLOBAL",
+                    "GIT_CONFIG_NOSYSTEM",
+                    "GIT_TERMINAL_PROMPT",
+                    "GIT_NO_LAZY_FETCH",
+                )
+                and k != "GIT_CONFIG_COUNT"
+                and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
                 for k in env
             )
+            pins = {
+                env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"]
+                for i in range(int(env["GIT_CONFIG_COUNT"]))
+            }
+            assert pins["diff.external"] == "" and pins["core.fsmonitor"] == "false"
             assert "core.pager=cat" in argv
         diff_argv = seen[1][0]
         assert "--no-ext-diff" in diff_argv and "--no-textconv" in diff_argv
+
+    def test_a_repo_named_driver_is_refused_before_git_reads_any_object(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Resolving ``HEAD:./`` walks tree objects, and in a partial clone a missing
+        one is fetched through the repository's remote, whose ``uploadpack`` the
+        repository names. The preflight must refuse such a tree before that lookup."""
+        ran: list[list[str]] = []
+        monkeypatch.setattr(cf, "trusted_git_bin", lambda: "/usr/bin/git")
+        monkeypatch.setattr(cf.subprocess, "run", lambda argv, **_kw: ran.append(argv))
+        monkeypatch.setattr(
+            "kiro_crew.platform.update_governance.repo_exec_driver_reason",
+            lambda *_a, **_k: "remote.origin.uploadpack names a program",
+        )
+        assert cf._git_fingerprint(tmp_path) is None
+        assert ran == []
 
     def test_no_trusted_git_means_the_mtime_rule(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -257,7 +365,7 @@ class TestOwnerLivenessSweeper:
         monkeypatch.setattr(gw, "_process_start_time", lambda pid: "1000")
         alive = {"v": True}
         monkeypatch.setattr(gw, "_pid_exists", lambda pid: alive["v"])
-        task = asyncio.create_task(gw._owner_liveness_sweeper(4242, 0.01, stop))
+        task = asyncio.create_task(gw._owner_liveness_sweeper(4242, "1000", False, 0.01, stop))
         await asyncio.sleep(0.05)
         assert not stop.is_set(), "a live owner must not stop the daemon"
         alive["v"] = False
@@ -271,7 +379,7 @@ class TestOwnerLivenessSweeper:
         start = {"v": "1000"}
         monkeypatch.setattr(gw, "_process_start_time", lambda pid: start["v"])
         monkeypatch.setattr(gw, "_pid_exists", lambda pid: True)
-        task = asyncio.create_task(gw._owner_liveness_sweeper(4242, 0.01, stop))
+        task = asyncio.create_task(gw._owner_liveness_sweeper(4242, "1000", False, 0.01, stop))
         await asyncio.sleep(0.05)
         assert not stop.is_set()
         start["v"] = "7777"  # same PID number, different process
@@ -284,10 +392,10 @@ class TestOwnerLivenessSweeper:
     ) -> None:
         """One EACCES between two good reads must not end a serving daemon."""
         stop = asyncio.Event()
-        seq = iter(["1000", None, None, None, "1000", "1000"])
+        seq = iter([None, None, None, "1000", "1000"])
         monkeypatch.setattr(gw, "_process_start_time", lambda pid: next(seq, "1000"))
         monkeypatch.setattr(gw, "_pid_exists", lambda pid: True)
-        task = asyncio.create_task(gw._owner_liveness_sweeper(4242, 0.01, stop))
+        task = asyncio.create_task(gw._owner_liveness_sweeper(4242, "1000", False, 0.01, stop))
         await asyncio.sleep(0.15)
         assert not stop.is_set()
         stop.set()
@@ -295,50 +403,48 @@ class TestOwnerLivenessSweeper:
 
     @pytest.mark.asyncio
     async def test_no_baseline_disables_the_check(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """An owner that EXISTS but will not report a start time is unknown, not gone.
+        """An owner that EXISTED but would not report a start time is unknown, not gone.
 
         Nothing to compare against, so the check stands down and the daemon
-        keeps serving. ``_pid_exists`` is True here on purpose: that is what
-        makes the unreadable start time inconclusive rather than a conclusion.
+        keeps serving. ``_pid_exists`` reports the owner gone NOW on purpose:
+        the classification was made before the bind, and a read here could
+        land after a served caller saw the owner die, stopping the daemon
+        under that caller.
         """
         stop = asyncio.Event()
-        monkeypatch.setattr(gw, "_process_start_time", lambda pid: None)
-        monkeypatch.setattr(gw, "_pid_exists", lambda pid: True)
-        await finished(gw._owner_liveness_sweeper(4242, 0.01, stop), "owner liveness sweeper")
+        monkeypatch.setattr(gw, "_pid_exists", lambda pid: False)
+        await finished(
+            gw._owner_liveness_sweeper(4242, None, False, 0.01, stop), "owner liveness sweeper"
+        )
         assert not stop.is_set()
 
     @pytest.mark.asyncio
-    async def test_an_owner_already_gone_at_arm_time_stops_the_daemon(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_an_owner_already_gone_before_the_bind_stops_the_daemon(self) -> None:
         """The regression: no baseline AND no owner is gone, not unknown.
 
-        The listening socket is bound and advertised before this sweeper first
-        runs, so a contended host can lose the owner inside that gap. Standing
-        the check down there retires the only mechanism that would ever end
-        this daemon, so it outlives its owner indefinitely. A conclusive
-        ``pid_exists`` miss must take the same graceful drain path a later
-        conclusive miss takes.
+        The owner can be gone before the daemon binds, and the daemon then
+        serves anyway. Standing the check down there retires the only
+        mechanism that would ever end this daemon, so it outlives its owner
+        indefinitely. A conclusive ``pid_exists`` miss must take the same
+        graceful drain path a later conclusive miss takes.
         """
         stop = asyncio.Event()
-        monkeypatch.setattr(gw, "_process_start_time", lambda pid: None)
-        monkeypatch.setattr(gw, "_pid_exists", lambda pid: False)
-        await finished(gw._owner_liveness_sweeper(4242, 0.01, stop), "owner liveness sweeper")
+        await finished(
+            gw._owner_liveness_sweeper(4242, None, True, 0.01, stop), "owner liveness sweeper"
+        )
         assert stop.is_set(), "a daemon whose owner is already gone must not serve on"
 
     @pytest.mark.asyncio
-    async def test_arm_time_stop_does_not_wait_out_a_probe_interval(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The arm-time conclusion is reached before the first probe sleep.
+    async def test_a_gone_owner_does_not_wait_out_a_probe_interval(self) -> None:
+        """The conclusion is acted on before the first probe sleep.
 
         A long interval must not delay it: the sweeper already knows the owner
         is gone, so there is nothing to wait for.
         """
         stop = asyncio.Event()
-        monkeypatch.setattr(gw, "_process_start_time", lambda pid: None)
-        monkeypatch.setattr(gw, "_pid_exists", lambda pid: False)
-        await finished(gw._owner_liveness_sweeper(4242, 3600.0, stop), "owner liveness sweeper")
+        await finished(
+            gw._owner_liveness_sweeper(4242, None, True, 3600.0, stop), "owner liveness sweeper"
+        )
         assert stop.is_set()
 
     def test_the_manager_names_itself_as_owner(self, tmp_path: Path) -> None:
@@ -355,7 +461,6 @@ async def test_a_real_daemon_exits_when_its_owner_dies(
     short_sock_dir: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    real_git_fingerprint: None,
 ) -> None:
     """End to end: a throwaway owner process dies, the daemon follows it out.
 
@@ -382,8 +487,15 @@ async def test_a_real_daemon_exits_when_its_owner_dies(
         sys.executable,
         "-c",
         # Same entry the manager uses, with the probe interval shortened so
-        # the test does not wait the production 15 s.
+        # the test does not wait the production 15 s. The git resolver is
+        # pinned to "absent" exactly as _no_git_fingerprint pins it in this
+        # process: the git rule runs several git subprocesses under 5-10 s
+        # timeouts and silently answers with the mtime rule when any of them
+        # times out, so on a loaded runner the child alone could take the
+        # other rule and the two values could never compare equal.
         "import sys, asyncio\n"
+        "from kiro_crew import code_fingerprint as cf\n"
+        "cf.trusted_git_bin = lambda: None\n"
         "from kiro_crew.mcp_gateway import gatewayd as g\n"
         "g._OWNER_LIVENESS_INTERVAL_SECS = 0.2\n"
         "sys.exit(asyncio.run(g._amain(sys.argv[1:])))",
@@ -428,6 +540,90 @@ async def test_a_real_daemon_exits_when_its_owner_dies(
             if proc.returncode is None:
                 proc.kill()
                 await proc.wait()
+
+
+@_POSIX_ONLY
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("start_time", "alive", "reads", "handed"),
+    [
+        ("owner-baseline", True, ["start time"], ("owner-baseline", False)),
+        (None, True, ["start time", "liveness"], (None, False)),
+        (None, False, ["start time", "liveness"], (None, True)),
+    ],
+    ids=["readable", "unreadable-alive", "unreadable-gone"],
+)
+async def test_the_owner_is_classified_before_the_daemon_serves(
+    short_sock_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    start_time: Any,
+    alive: bool,
+    reads: list[str],
+    handed: tuple[Any, bool],
+) -> None:
+    """The owner watch is handed a baseline and a verdict read before the bind.
+
+    A caller served right after the bind can kill the owner and send an orphan
+    claim. A read after that finds no owner, and the watch then stops the
+    daemon under the caller instead of letting it answer.
+    """
+    owner = os.getppid()
+    events: list[str] = []
+    real_start_time = gw._process_start_time
+    real_pid_exists = gw._pid_exists
+    real_serve = gw.transport.serve
+
+    def _start_time(pid: int) -> Any:
+        if pid == owner:
+            events.append("start time")
+            return start_time
+        return real_start_time(pid)
+
+    def _pid_exists(pid: int) -> bool:
+        if pid == owner:
+            events.append("liveness")
+            return alive
+        return real_pid_exists(pid)
+
+    async def _serve(*args: Any, **kwargs: Any) -> Any:
+        events.append("serve")
+        return await real_serve(*args, **kwargs)
+
+    armed: asyncio.Future[tuple[Any, ...]] = asyncio.get_running_loop().create_future()
+
+    async def _watch(*args: Any) -> None:
+        armed.set_result(args)
+        await args[-1].wait()
+
+    # ``run_gatewayd`` publishes these for the life of the process; put them back.
+    monkeypatch.setattr(gw, "_OWNER_PID", gw._OWNER_PID)
+    monkeypatch.setattr(gw, "_OWN_START_TIME", gw._OWN_START_TIME)
+    monkeypatch.setattr(gw, "_process_start_time", _start_time)
+    monkeypatch.setattr(gw, "_pid_exists", _pid_exists)
+    monkeypatch.setattr(gw.transport, "serve", _serve)
+    monkeypatch.setattr(gw, "_owner_liveness_sweeper", _watch)
+    stop = asyncio.Event()
+    run = asyncio.create_task(
+        gw.run_gatewayd(
+            short_sock_dir / "owner.sock",
+            max_backends=1,
+            idle_timeout_secs=60,  # flake-ok: backend eviction age, not a wait
+            stop_event=stop,
+            owner_pid=owner,
+        )
+    )
+    try:
+        args = await await_until(armed, what="the owner watch to arm")
+        stop.set()
+        await finished(run, "run_gatewayd to drain")
+    finally:
+        stop.set()
+        if not run.done():
+            run.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await run
+    assert events == [*reads, "serve"]
+    assert args[:3] == (owner, *handed)
 
 
 # ── 3. adoption gate ─────────────────────────────────────────────────────

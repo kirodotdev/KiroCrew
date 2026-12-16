@@ -42,6 +42,13 @@ What a modify-only leaf diff can still break, and how each is closed
   deliberately over-broad (a mention in a comment escalates too) because it is
   spelling-independent: it covers `importlib`, `__import__`,
   `pytest.importorskip`, a `sys.modules` patch, and whatever comes next.
+* Another test READS it by file name: `test_history_locking_remediation` parses
+  `"test_member_memory_runtime.py"`, and `test_windows_gap_list` parses every
+  module `windows-expected-failures.txt` lists. The quoted-word index holds
+  neither spelling. Closed by looking the changed file's name up, in the tests and
+  in the lists under `test/`, and running each reader once beside the edit. A
+  reader is added, not escalated: what it read decides its own outcome only, and
+  it runs only for a diff that touches a file it names.
 * A CORPUS GATE reads the `test/` tree as DATA and asserts on its CONTENTS, so
   editing a test file can flip a gate that names none of them
   (`test_jsondecodeerror_redundancy_ratchet` carries `test/` in `SCAN_ROOTS`).
@@ -49,6 +56,10 @@ What a modify-only leaf diff can still break, and how each is closed
   test tree in ANY form -- the `/ "test"` join or a `__file__`-relative parent.
   Derived, not hardcoded, and an empty derivation forfeits the reduction, because
   a dead scan and a working one look identical.
+* A gate can take the tree from a HELPER instead of scanning it itself
+  (`pipeline_conductor_fleet_probe_helpers.SUITE_FILES` globs its suite's files,
+  and two of them assert over every file in it). Closed by the same two regexes
+  applied to the shared modules under `test/`: a test naming such a helper is a gate.
 
 Repeats, and what they are for
 ------------------------------
@@ -85,7 +96,8 @@ The caller that acts on exit 3 is CI (`ci.yml` decides the matrix from
 `--targets`), and CI running the full suite is exactly right: that is where the
 full suite belongs. The LOCAL gate does not consume this script's verdict at all --
 `scripts/local-gate.py` and `run_scoped_tests.py` run the change-related set and
-leave the full suite to CI regardless of whether a diff is leaf-only.
+leave the full suite to CI regardless of whether a diff is leaf-only. Their
+pre-push tier does run this script's gate list (`gates_for`) for any `test/` change.
 """
 
 from __future__ import annotations
@@ -105,6 +117,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # helper `run_scoped_tests.py` uses rather than a second copy of the rule -- two
 # spellings of one admission check drift, and this one would drift silently.
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from git_names import shown  # noqa: E402  (path set immediately above)
 from run_scoped_tests import (  # noqa: E402  (path set immediately above)
     SelectionUntrustworthy,
     has_broad_impact,
@@ -120,7 +133,8 @@ DEFAULT_REPEAT = 3
 # Only files matching this, directly under `test/`, can be leaves. Anything else
 # in the tree -- conftest.py, a helper module, fixtures/, a .txt corpus, the
 # workflows/ and metrics/ subtrees -- is shared input to other files' outcomes.
-_LEAF_NAME = re.compile(r"^test_[A-Za-z0-9_]+\.py$")
+# `\Z`, not `$`: `$` also matches before a final newline.
+_LEAF_NAME = re.compile(r"^test_[A-Za-z0-9_]+\.py\Z")
 
 # `from <stem> import ...` / `import <stem>`, at any indentation: several of this
 # repo's cross-test imports sit inside a function body (`test_chat_fork_error_codes`
@@ -149,6 +163,20 @@ _REACHES_TEST_TREE = re.compile(r"""/[ \t]*['"]test['"]|__file__""")
 # still present). Two independent sufficient conditions, unioned, because either
 # one alone was demonstrably incomplete.
 _JOINS_TEST_DIR = re.compile(r"""/[ \t]*['"]test['"]""")
+
+# A test can also read ONE test file by name, with no scan and no join:
+# `test_history_locking_remediation` parses
+# `Path(__file__).resolve().parent / "test_member_memory_runtime.py"`. The
+# quoted-word index misses that spelling, because `.py` sits between the stem and
+# the closing quote. This takes a quoted file name, bare or `test/`-relative, that
+# ends at the quote or at a node id's `::` (`"test/test_x.py::test_y"`).
+_NAMES_A_FILE = re.compile(r"""['"](?:test/)?([A-Za-z0-9_-]+\.[A-Za-z0-9]+)(?=['"]|::)""")
+
+# How one of the `.txt` lists under `test/` names a test module:
+# `test/test_x.py::test_y` in `windows-expected-failures.txt`, `test/test_x.py` in
+# `windows-collect-ignore.txt`. Prose is not a list: `test/README.md` names a module
+# in passing, and its bare name is quoted by every test that reads another README.
+_LISTED_MODULE = re.compile(r"(?<![A-Za-z0-9_])(test_[A-Za-z0-9_]+)\.py(?![A-Za-z0-9_])")
 
 _PY_SCAN_ROOTS = ("test", "scripts", "src")
 _PY_SCAN_EXCLUDE = ("_vendor", "build", "node_modules", "__pycache__", ".venv")
@@ -186,7 +214,9 @@ def _read(path: Path) -> str:
     except OSError:
         # Unreadable input cannot be cleared, and a reduction that silently
         # skipped a file it could not read would be exactly the wrong failure.
-        raise SelectionUntrustworthy(f"cannot read {path} while classifying the diff") from None
+        raise SelectionUntrustworthy(
+            f"cannot read {shown(str(path))} while classifying the diff"
+        ) from None
 
 
 # A word-shaped token enclosed in one kind of quote. It CONSUMES the opening quote
@@ -203,17 +233,20 @@ _WORD = re.compile(r"[A-Za-z0-9_]+\Z")
 
 
 class _TreeIndex(NamedTuple):
-    """What `importers_of` / `mentions_of` need from the tree, and nothing else.
+    """What `importers_of` / `mentions_of` / `readers_of` need from the tree, and nothing else.
 
     `importers`: top-level module name -> the first file (in scan order) that
     imports it by statement. `mentioners`: quoted word token -> the first file whose
     text holds it in quotes. "First" skips the file whose own stem IS the name --
     a module importing itself or quoting its own name is not a dependency -- so
     each entry is the answer the original per-file loop gave, and only that.
+    `readers`: quoted file name -> EVERY top-level test module that names it, since
+    each of them is a test to run rather than a reason to escalate.
     """
 
     importers: dict[str, str]
     mentioners: dict[str, str]
+    readers: dict[str, list[str]]
 
 
 def _index_tree(root: Path) -> _TreeIndex:
@@ -223,8 +256,9 @@ def _index_tree(root: Path) -> _TreeIndex:
     tree many times in one process -- once per changed-file batch in `classify()`,
     and dozens of times in `_self_test` (once per stem in its dependency-check
     loop, and again once per `test/test_*.py` candidate while it hunts for a clean
-    leaf). Nothing changes which files exist or what they contain within a single
-    process, so answering from one index is exact, not an approximation.
+    leaf). Nothing changes which files the checkout holds or what they contain
+    within a single process, so answering from one index of it is exact, not an
+    approximation (:func:`_tree_index` keeps no other root's).
 
     What is cached is the INDEX, not the text. Holding every scanned file's source
     (~140 MB across `src/`, `test/` and `scripts/`, and most of it stored two
@@ -236,6 +270,8 @@ def _index_tree(root: Path) -> _TreeIndex:
     """
     importers: dict[str, str] = {}
     mentioners: dict[str, str] = {}
+    readers: dict[str, list[str]] = {}
+    test_dir = root / "test"
     for path in _iter_python(root):
         text = _read(path)
         rel = _rel_posix(path, root)
@@ -248,26 +284,40 @@ def _index_tree(root: Path) -> _TreeIndex:
             token = match.group(2)
             if token != own:
                 mentioners.setdefault(token, rel)
+        # Only a module a leaf run can execute is worth recording as a reader.
+        if path.parent == test_dir and _LEAF_NAME.match(path.name):
+            for file_name in set(_NAMES_A_FILE.findall(text)):
+                readers.setdefault(file_name, []).append(rel)
         del text
-    return _TreeIndex(importers, mentioners)
+    return _TreeIndex(importers, mentioners, readers)
 
 
-_index_tree_cached = functools.lru_cache(maxsize=None)(_index_tree)
+def _tree_index(root: Path) -> _TreeIndex:
+    """``root``'s index: the checkout's is kept for the process, any other is built.
+
+    A root other than the checkout is a fixture tree under a test's ``tmp_path``,
+    and that path does not name one tree: pytest removes a passing test's
+    ``tmp_path`` (``tmp_path_retention_policy = failed``) and hands the same path
+    to a later test whose name shares its first 30 characters, so an index kept by
+    path would answer that test from the files of the one before it.
+    """
+    if root == REPO_ROOT:
+        return _checkout_index()
+    return _index_tree(root)
+
+
+@functools.lru_cache(maxsize=None)
+def _checkout_index() -> _TreeIndex:
+    return _index_tree(REPO_ROOT)
 
 
 def _run_git(argv: list[str]) -> str:
-    proc = subprocess.run(
-        argv,
-        cwd=str(REPO_ROOT),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    # Bytes, decoded here: text mode turns a CR inside a name into a newline.
+    proc = subprocess.run(argv, cwd=str(REPO_ROOT), capture_output=True, check=False)
     if proc.returncode != 0:
-        raise SelectionUntrustworthy(f"{' '.join(argv[:3])} failed: {proc.stderr.strip()}")
-    return proc.stdout
+        detail = proc.stderr.decode("utf-8", "replace").strip()
+        raise SelectionUntrustworthy(f"{' '.join(argv[:3])} failed: {detail}")
+    return proc.stdout.decode("utf-8", "replace")
 
 
 def changed_with_status(base_sha: str) -> dict[str, str]:
@@ -312,7 +362,7 @@ def importers_of(stems: set[str], root: Path) -> dict[str, str]:
     """
     if not stems:
         return {}
-    index = _index_tree_cached(root)
+    index = _tree_index(root)
     found: dict[str, str] = {}
     for stem in stems:
         if stem in index.importers:
@@ -342,12 +392,42 @@ def mentions_of(stems: set[str], root: Path) -> dict[str, str]:
     odd = sorted(stem for stem in stems if not _WORD.match(stem))
     if odd:
         raise SelectionUntrustworthy(f"{odd[0]!r} is not a module stem; cannot check mentions")
-    index = _index_tree_cached(root)
+    index = _tree_index(root)
     found: dict[str, str] = {}
     for stem in stems:
         if stem in index.mentioners:
             found[stem] = index.mentioners[stem]
     return found
+
+
+def readers_of(stems: set[str], root: Path) -> list[str]:
+    """Tests that read one of these test modules by its FILE name, sorted.
+
+    The name is in the test's own source (`"test_x.py"`, `"test/test_x.py"`, a node
+    id `"test/test_x.py::test_y"`), or in a `.txt` list under `test/` that the test
+    names: `test_windows_gap_list` reads `windows-expected-failures.txt` and fails
+    when a test the list names was renamed, and nothing in its source names that
+    module.
+
+    Only a name spelled out in a source or a list is found. A test that builds the
+    name at run time (`f"{stem}.py"`, `path.with_name(var)`) is not, so the readers
+    returned are not every test that can read the module.
+
+    A reader is looked up per diff rather than gated on every leaf run: each one
+    depends only on the modules it names, and much of what this spelling finds is a
+    fixture string that reads nothing (a path in a routing table, a sample argv).
+    Beside an edit to the module it names, such a false reader costs one file; as a
+    gate, it would cost every leaf run.
+    """
+    if not stems:
+        return []
+    names = {f"{stem}.py" for stem in stems}
+    test_dir = root / "test"
+    for path in sorted(test_dir.glob("*.txt")):
+        if stems.intersection(_LISTED_MODULE.findall(_read(path))):
+            names.add(path.name)
+    index = _tree_index(root)
+    return sorted({reader for name in names for reader in index.readers.get(name, ())})
 
 
 def corpus_gates(root: Path) -> list[str]:
@@ -363,13 +443,67 @@ def corpus_gates(root: Path) -> list[str]:
     test_dir = root / "test"
     if not test_dir.is_dir():
         return gates
+    helpers = _tree_reading_helpers(test_dir)
+    names_a_helper = (
+        re.compile(r"\b(?:%s)\b" % "|".join(sorted(map(re.escape, helpers)))) if helpers else None
+    )
     for path in sorted(test_dir.glob("test_*.py")):
-        # Read, match, drop: three regexes need the text once and nothing keeps it.
+        # Read, match, drop: the regexes need the text once and nothing keeps it.
         text = _read(path)
         scans_tree = _SCANS_A_DIR.search(text) and _REACHES_TEST_TREE.search(text)
-        if scans_tree or _JOINS_TEST_DIR.search(text):
+        via_helper = names_a_helper is not None and names_a_helper.search(text)
+        if scans_tree or via_helper or _JOINS_TEST_DIR.search(text):
             gates.append(_rel_posix(path, root))
     return gates
+
+
+def _tree_reading_helpers(test_dir: Path) -> set[str]:
+    """Stems of the shared modules directly under `test/` that can hand a test the tree.
+
+    `pipeline_conductor_fleet_probe_helpers.SUITE_FILES` globs the suite's own
+    `test_*.py` files, and `_cycle` and `_host_lines` assert a rule over every file
+    in it. Neither of them enumerates a directory, so the per-file rule above cannot
+    see them, and a leaf diff to a third file of the suite ran neither.
+
+    A helper qualifies on the same two regexes a gate does. A test then counts as a
+    gate when it names the helper: a whole-word match on the stem rather than an
+    import pattern, because `import a, b` and `importlib` spell it in ways an import
+    regex misses, and over-inclusion only adds a gate.
+
+    One level, not a closure over helpers that name helpers: nearly every helper
+    names `conftest` or `source_corpus`, and the closure made 1,493 files gates,
+    which is no reduction at all. A helper that RE-EXPORTS a tree-reading object
+    from another helper is therefore not seen. None does today: the three helpers
+    that import from one take `LOAD_NAME`, `_clear_caches` and `iter_source_texts`,
+    and none of those reads a test file.
+    """
+    return {
+        path.stem
+        for path in sorted(test_dir.glob("*.py"))
+        if not _LEAF_NAME.match(path.name)
+        and _SCANS_A_DIR.search(text := _read(path))
+        and _REACHES_TEST_TREE.search(text)
+    }
+
+
+def gates_for(paths: list[str], root: Path = REPO_ROOT) -> list[str] | None:
+    """The tests an edit to the test files *paths* can flip while naming none of them.
+
+    Every corpus gate, and every test that reads one of the changed leaf modules by its
+    file name (:func:`readers_of`), less *paths* themselves, sorted. The leaf lane runs
+    them once beside the edit, and ``run_scoped_tests.tree_scan_tier`` runs the same
+    list before a push for any change under ``test/``, so the local gate cannot skip a
+    gate this lane would run. None when the corpus-gate derivation found nothing, which
+    cannot be true in this repo: the scan is broken, and an empty list would read as
+    "nothing to run".
+    """
+    gates = corpus_gates(root)
+    if not gates:
+        return None
+    stems = {
+        Path(p).stem for p in paths if p.startswith("test/") and _LEAF_NAME.match(p[len("test/") :])
+    }
+    return sorted(set(gates).union(readers_of(stems, root)).difference(paths))
 
 
 def classify(
@@ -388,13 +522,13 @@ def classify(
     if outside:
         return None, (
             f"full suite: the diff is not test-only ({len(outside)} path(s) outside "
-            f"test/, e.g. {outside[0]})"
+            f"test/, e.g. {shown(outside[0])})"
         )
 
     non_leaf_shape = [p for p in paths if not _LEAF_NAME.match(p[len("test/") :])]
     if non_leaf_shape:
         return None, (
-            f"full suite: {non_leaf_shape[0]} is shared test input (a helper, fixture, "
+            f"full suite: {shown(non_leaf_shape[0])} is shared test input (a helper, fixture, "
             "conftest or data file), not a leaf test module, so other files' outcomes "
             "depend on it"
         )
@@ -406,7 +540,7 @@ def classify(
     if set_changing:
         code = status[set_changing[0]]
         return None, (
-            f"full suite: {set_changing[0]} is {code!r}, not a modification -- adding, "
+            f"full suite: {shown(set_changing[0])} is {code!r}, not a modification -- adding, "
             "deleting or renaming a test file changes the SET of test files, which the "
             "tree-scanning gates assert on"
         )
@@ -416,7 +550,7 @@ def classify(
     if imported:
         stem, importer = sorted(imported.items())[0]
         return None, (
-            f"full suite: test/{stem}.py is imported by {importer}, so it is shared "
+            f"full suite: {shown(f'test/{stem}.py')} is imported by {shown(importer)}, so it is shared "
             "input rather than a leaf (this repo has 21 such files, several exporting "
             "autouse fixtures)"
         )
@@ -425,24 +559,22 @@ def classify(
     if mentioned:
         stem, mentioner = sorted(mentioned.items())[0]
         return None, (
-            f"full suite: the name {stem!r} appears as a string in {mentioner}, so "
+            f"full suite: the name {stem!r} appears as a string in {shown(mentioner)}, so "
             "something may reach it dynamically (five files in this repo use "
             "importlib.import_module on a test module)"
         )
 
     missing = [p for p in paths if not (root / p).is_file()]
     if missing:
-        return None, f"full suite: {missing[0]} is not on disk, so it cannot be run"
+        return None, f"full suite: {shown(missing[0])} is not on disk, so it cannot be run"
 
-    gates = corpus_gates(root)
-    if not gates:
+    gates = gates_for(paths, root)
+    if gates is None:
         return None, (
             "full suite: the corpus-gate derivation found no test that scans the "
             "test/ tree, which cannot be true in this repo -- treating the scan as "
             "broken rather than trusting an empty result"
         )
-
-    gates = [g for g in gates if g not in set(paths)]
     return (paths, gates), (
         f"leaf tests: {len(paths)} modified leaf test file(s) repeated, plus "
         f"{len(gates)} corpus gate(s) that read the test/ tree, run once"
@@ -544,15 +676,15 @@ def main(argv: list[str]) -> int:
 
     changed, gates = resolved
     if args.targets:
-        print("\n".join(changed + gates))
+        print("\n".join(shown(p) for p in changed + gates))
         return 0
     if args.gates:
-        print("\n".join(gates))
+        print("\n".join(shown(p) for p in gates))
         return 0
 
     print(f"leaf_test_scope: {reason}")
     for target in changed:
-        print(f"  - {target}  (repeated)")
+        print(f"  - {shown(target)}  (repeated)")
     if args.run:
         try:
             return run(changed, gates, args.repeat)

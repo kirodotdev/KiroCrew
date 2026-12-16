@@ -6,24 +6,33 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.constants import STEER_NOTICE_BOUND_SECS
-from kiro_crew.dashboard.state import DENY_CAUSE_POLICY
+from kiro_crew.dashboard.state import (
+    DENY_CAUSE_HOOK_ERROR,
+    DENY_CAUSE_INVALID_NAME,
+    DENY_CAUSE_POLICY,
+    REFUSAL_INBAND_RECOVERY_PREFIX,
+    build_refusal_steer_notice,
+)
+from kiro_crew.deny_guidance import (
+    DENY_CLASS_AWS_CREDENTIAL,
+    DENY_CLASS_SSO_CREDENTIAL,
+    classify_deny,
+    resolve_credential_tool_hint,
+)
+from kiro_crew.deny_notice import DENY_CAUSE_HOOK_BLOCK, host_reject_kwargs
+from kiro_crew.tool_row_prefix import tool_row
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
-        DENY_CAUSE_HOOK_ERROR,
-        DENY_CAUSE_INVALID_NAME,
-        REFUSAL_INBAND_RECOVERY_PREFIX,
-        build_refusal_steer_notice,
         logger,
         redact_credentials,
         redact_exfiltration_urls,
         sel,
     )
-    from kiro_crew.dashboard.chat_turn.tool_approval import (
-        _credential_tool_hint_for,
-        _pre_tool_block_reason,
-    )
+    from kiro_crew.dashboard.chat_turn.tool_approval import _pre_tool_block_reason
+    from kiro_crew.dashboard.chat_turn.tool_rows import _tool_meta
 
 
 def _redact_display_text(text: str) -> str:
@@ -49,6 +58,38 @@ def _redacted_hook_block(event: Any, pre_hook_results: Any) -> tuple[str, str]:
     )
 
 
+def _pre_tool_block_hook_name(pre_hook_results: Any) -> str:
+    """The name of the hook whose reason :func:`_pre_tool_block_reason` returns, or ``""``.
+
+    The ``BLOCKED:<hook name>:<reason>`` marker's middle field. ``system`` is the
+    gateway's own marker (a hook set that could not be read), not a hook anyone
+    named, so it answers ``""``. A hook that a deny rule or governance refused to
+    RUN is marked ``system`` too (``turn_spec_hooks``): there the policy is the
+    cause, and its notice keeps the rule id and remediation. Owner text: the
+    caller redacts and caps it.
+    """
+    if isinstance(pre_hook_results, list):
+        for result in pre_hook_results:
+            if isinstance(result, str) and result.startswith("BLOCKED:"):
+                parts = result.split(":", 2)
+                if len(parts) == 3 and parts[2].strip():
+                    name = parts[1].strip()
+                    return "" if name == "system" else name
+    return ""
+
+
+#: Longest hook name a notice quotes. The name is owner text on its way into a
+#: sentence written in Kiro Crew's voice, so it is kept to one short line.
+_HOOK_NAME_MAX = 80
+
+
+def _redacted_hook_name(pre_hook_results: Any) -> str:
+    """The blocking hook's name for the notice: redacted, one line, at most 80 characters."""
+    name = _redact_display_text(_pre_tool_block_hook_name(pre_hook_results))
+    name = " ".join("".join(ch if ch.isprintable() else " " for ch in name).split())
+    return name if len(name) <= _HOOK_NAME_MAX else name[: _HOOK_NAME_MAX - 1] + "…"
+
+
 #: Upper bound on any in-band steer-notice write. The notice is best-effort,
 #: but the AWAIT must not be: every deny path runs reject_tool + a SEL audit
 #: write after :func:`_steer_policy_notice`, and unbounded, a backpressured ACP
@@ -59,20 +100,45 @@ _STEER_NOTICE_BOUND_SECS = STEER_NOTICE_BOUND_SECS
 
 
 async def _steer_repeat_loop_notice(client: Any, notice: str) -> bool:
-    """Steer a repeat-loop notice into the running turn, best-effort and bounded.
+    """Steer a host notice (a repeat-loop notice, pinned memory) into the running turn.
 
-    Same capability gate and bound as :func:`_steer_policy_notice`, but the
-    notice is advice, not a deny correction: it never joins the turn's refusal
-    ledger, so an unconfirmed one cannot schedule a recovery continuation.
+    Best-effort and bounded. Same capability gate and bound as
+    :func:`_steer_policy_notice`, but the notice is advice, not a deny correction:
+    it never joins the turn's refusal ledger, so an unconfirmed one cannot schedule
+    a recovery continuation. Crew writes the text, so it goes as automation.
     """
     if not notice or not getattr(client, "supports_refusal_steer", False):
         return False
     try:
-        sent = await asyncio.wait_for(client.steer(notice), timeout=_STEER_NOTICE_BOUND_SECS)
+        sent = await asyncio.wait_for(
+            client.steer(notice, origin=STEER_ORIGIN_AUTOMATION), timeout=_STEER_NOTICE_BOUND_SECS
+        )
     except Exception:
         logger.debug("repeat-loop steer failed", exc_info=True)
         return False
     return sent is not False
+
+
+#: Deny classes a credential-vending MCP server can actually resolve. Only these
+#: justify the capability-manager lookup: the hint is appended for them alone, so
+#: probing on any other refusal would spend a subprocess to produce a string
+#: nothing reads.
+_CREDENTIAL_HINT_CLASSES = frozenset({DENY_CLASS_AWS_CREDENTIAL, DENY_CLASS_SSO_CREDENTIAL})
+
+
+async def _credential_tool_hint_for(reason: str, cause: str, subject: str = "") -> str:
+    """The host's credential-vendor hint, when *reason* is a refusal it can answer.
+
+    Gated on the class rather than resolved unconditionally because the lookup
+    shells out to the edition's package manager. A refusal is already a bad moment
+    to add latency to, and for every non-credential class the result would be
+    discarded by :func:`build_refusal_steer_notice` anyway.
+    """
+    if cause != DENY_CAUSE_POLICY:
+        return ""
+    if classify_deny(reason, subject) not in _CREDENTIAL_HINT_CLASSES:
+        return ""
+    return await resolve_credential_tool_hint()
 
 
 async def _steer_policy_notice(
@@ -84,6 +150,8 @@ async def _steer_policy_notice(
     state: Any = None,
     *,
     cause: str = DENY_CAUSE_POLICY,
+    hook_name: str = "",
+    reason_sent: bool = False,
 ) -> bool:
     """Hand a deny reason to the model IN-BAND, before the rejection is answered.
 
@@ -111,6 +179,12 @@ async def _steer_policy_notice(
     *cause* picks the notice's cause-specific wording; see
     :func:`build_refusal_steer_notice`. Every deny path that reaches a model runs
     through here, so a new one states its cause rather than inheriting "policy".
+    *hook_name* names the PreToolUse hook that blocked the call (already redacted):
+    the notice then names that hook instead of a Kiro Crew safety policy, and no
+    remediation or credential hint is guessed from the hook's own words.
+    *reason_sent* is True when the reject that follows carries
+    :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason (KAS), so the
+    notice does not call that tool result generic.
     """
     if not getattr(client, "supports_refusal_steer", False):
         return False
@@ -118,7 +192,11 @@ async def _steer_policy_notice(
         title,
         reason,
         cause=cause,
-        credential_tool_hint=await _credential_tool_hint_for(reason, cause, title),
+        credential_tool_hint=(
+            "" if hook_name else await _credential_tool_hint_for(reason, cause, title)
+        ),
+        hook_name=hook_name,
+        reason_sent=reason_sent,
     )
     if not notice:
         return False
@@ -131,7 +209,9 @@ async def _steer_policy_notice(
         # the guard instead of each deny site re-discovering it.
         # asyncio.TimeoutError is an Exception, so the handler below already
         # treats expiry as the ordinary best-effort failure it is.
-        sent = await asyncio.wait_for(client.steer(notice), timeout=_STEER_NOTICE_BOUND_SECS)
+        sent = await asyncio.wait_for(
+            client.steer(notice, origin=STEER_ORIGIN_AUTOMATION), timeout=_STEER_NOTICE_BOUND_SECS
+        )
     except Exception:
         logger.debug("policy-notice steer failed; falling back to recovery turn", exc_info=True)
         return False
@@ -152,8 +232,7 @@ async def _steer_policy_notice(
             # always-visible summary has to name the right cause. Rendering one
             # "safety policy blocked the call" line for every cause would tell the
             # person to go audit a security rule that does not exist — the same
-            # cause-blind wording this change removes for the model, left in place
-            # for the human.
+            # cause-blind wording the model is spared, left in place for the human.
             slot.append(
                 "inject",
                 f"{REFUSAL_INBAND_RECOVERY_PREFIX} {cause}\n{notice}",
@@ -166,7 +245,9 @@ async def _steer_policy_notice(
     return True
 
 
-async def _reject_attributed(client: Any, request_id: Any, *, attribution: str) -> None:
+async def _reject_attributed(
+    client: Any, request_id: Any, *, attribution: str, reason: str = ""
+) -> None:
     """Answer a permission request with a rejection whose attribution is stated.
 
     kiro-cli tells the model "User denied tool execution" for EVERY rejection,
@@ -177,8 +258,13 @@ async def _reject_attributed(client: Any, request_id: Any, *, attribution: str) 
     message is TRUE on the path left unsteered (a provenance-gated steer names
     the branch it leaves alone). Keyword-only and required, so a new site that
     omits it is a mypy error; test_refusal_inband_notice.py checks the value.
+
+    *reason* is what the person typed with an interactive rejection, or Crew's
+    own :func:`~kiro_crew.deny_notice.host_reject_reason` for a host
+    auto-decline, passed on only when given, and only by a caller whose event
+    takes one (``AcpEvent.takes_rejection_reason``): no other provider accepts it.
     """
-    await client.reject_tool(request_id)
+    await client.reject_tool(request_id, **({"reason": reason} if reason else {}))
 
 
 async def _reject_hook_blocked(
@@ -191,6 +277,7 @@ async def _reject_hook_blocked(
     refusal_reasons: list[tuple[str, str]],
     refusal_notices: list[str] | None,
     metadata: dict | None = None,
+    refusal_causes: dict[tuple[str, str], str] | None = None,
 ) -> None:
     """Deny a tool a PreToolUse hook blocked, and record WHY for the model.
 
@@ -213,6 +300,7 @@ async def _reject_hook_blocked(
     # ConversationLog, and the sibling reject path (_safe_reject_title) redacts for
     # both that row and the audit.
     title, reason = _redacted_hook_block(event, pre_hook_results)
+    hook_name = _redacted_hook_name(pre_hook_results)
     # Audit FIRST, before any wire I/O for this decision: the steer and the
     # rejection both await the ACP pipe, and a backend that stops reading stdin
     # blocks those awaits until the turn deadline cancels this coroutine — an
@@ -230,11 +318,29 @@ async def _reject_hook_blocked(
     )
     # BEFORE reject_tool: the unanswered permission request is what proves the
     # turn is still in flight, so the steer is queued rather than dropped.
+    reject_kwargs = host_reject_kwargs(event, reason, hook_name=hook_name)
     if refusal_notices is not None:
-        await _steer_policy_notice(client, title, reason, refusal_notices, slot)
-    await client.reject_tool(event.request_id)
-    slot.append("tool", f"🚫 {title} (hook blocked)", "msg msg-tool")
+        await _steer_policy_notice(
+            client,
+            title,
+            reason,
+            refusal_notices,
+            slot,
+            hook_name=hook_name,
+            reason_sent=bool(reject_kwargs),
+        )
+    await client.reject_tool(event.request_id, **reject_kwargs)
+    slot.append(
+        "tool",
+        tool_row("refused", f"{title} (hook blocked)"),
+        "msg msg-tool",
+        meta=_tool_meta(event),
+    )
     refusal_reasons.append((title, reason))
+    # The recovery continuation, the only channel on a harness without a refusal
+    # steer, names the hook too (``build_refusal_recovery_prompt``).
+    if hook_name and refusal_causes is not None:
+        refusal_causes[(title, reason)] = DENY_CAUSE_HOOK_BLOCK
 
 
 async def _reject_invalid_tool(
@@ -289,6 +395,7 @@ async def _reject_invalid_tool(
     )
     # BEFORE reject_tool: the unanswered permission request is what proves the
     # turn is still in flight, so the steer is queued rather than dropped.
+    reject_kwargs = host_reject_kwargs(event, _reason, cause=DENY_CAUSE_INVALID_NAME)
     if refusal_notices is not None:
         await _steer_policy_notice(
             client,
@@ -298,9 +405,15 @@ async def _reject_invalid_tool(
             slot,
             state,
             cause=DENY_CAUSE_INVALID_NAME,
+            reason_sent=bool(reject_kwargs),
         )
-    await client.reject_tool(event.request_id)
-    slot.append("tool", f"🚫 {title} (invalid: {error})", "msg msg-tool")
+    await client.reject_tool(event.request_id, **reject_kwargs)
+    slot.append(
+        "tool",
+        tool_row("refused", f"{title} (invalid: {error})"),
+        "msg msg-tool",
+        meta=_tool_meta(event),
+    )
     # The fallback's input. Without this entry a harness with no steer — or a
     # steer that was never folded in — leaves this deny with NO channel to the
     # model at all, while the policy path still gets its continuation. The
@@ -352,6 +465,7 @@ async def _reject_hook_error(
         metadata=metadata,
     )
     # BEFORE reject_tool, for the same in-flight-turn reason as the sibling paths.
+    reject_kwargs = host_reject_kwargs(event, _safe_error, cause=DENY_CAUSE_HOOK_ERROR)
     if refusal_notices is not None:
         await _steer_policy_notice(
             client,
@@ -361,9 +475,12 @@ async def _reject_hook_error(
             slot,
             state,
             cause=DENY_CAUSE_HOOK_ERROR,
+            reason_sent=bool(reject_kwargs),
         )
-    await client.reject_tool(event.request_id)
-    slot.append("tool", f"🚫 {title} (hook error)", "msg msg-tool")
+    await client.reject_tool(event.request_id, **reject_kwargs)
+    slot.append(
+        "tool", tool_row("refused", f"{title} (hook error)"), "msg msg-tool", meta=_tool_meta(event)
+    )
     # See _reject_invalid_tool: the fallback needs an entry or this deny reaches
     # the model through no channel at all when the steer could not be delivered.
     refusal_reasons.append((title, _safe_error))

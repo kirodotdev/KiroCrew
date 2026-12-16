@@ -9,6 +9,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { createConnectedTestStore } from './helpers'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 
 // --- Mocks -----------------------------------------------------------------
@@ -81,7 +83,7 @@ vi.mock('../components/SegmentedControl', () => ({
 
 import LibraryPage from '../pages/apps/LibraryPage'
 import AppDetailPage from '../pages/AppDetailPage'
-import {
+import TrustAppModal, {
   isTrustDeniedError,
   isSessionApprovalConsentRequiredError,
   retryFailureDetail,
@@ -90,6 +92,8 @@ import {
   APP_EXECUTION_DENIED,
   SESSION_APPROVAL_CONSENT_REQUIRED,
   credentialFreeRepository,
+  localOnlyTrustRepository,
+  APP_TRUST_LOCAL_ONLY,
   safeHref,
 } from '../components/appstore/TrustAppModal'
 import {
@@ -149,14 +153,16 @@ const THIRD_PARTY = {
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
-    <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={['/apps/library']}>
-        <Routes>
-          <Route path="/apps/library" element={<LibraryPage />} />
-          <Route path="/apps/detail/:name" element={<div data-testid="detail-route" />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <Provider store={createConnectedTestStore()}>
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/apps/library']}>
+          <Routes>
+            <Route path="/apps/library" element={<LibraryPage />} />
+            <Route path="/apps/detail/:name" element={<div data-testid="detail-route" />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
   )
 }
 
@@ -198,7 +204,7 @@ async function clickEnable() {
   })
   fireEvent.click(trigger)
   const btn = await screen.findByRole('menuitem', { name: /installedAppCard\.enable$/ })
-  fireEvent.click(btn)
+  await act(async () => { fireEvent.click(btn) })
   return btn
 }
 
@@ -254,6 +260,27 @@ describe('isTrustDeniedError', () => {
   })
 })
 
+describe('localOnlyTrustRepository', () => {
+  const REPO = 'https://github.com/acme/notes'
+
+  it('reads the repository off a resolved stream refusal and a rejected /update body', () => {
+    expect(localOnlyTrustRepository({ ok: false, code: APP_TRUST_LOCAL_ONLY, trustRepository: REPO })).toBe(REPO)
+    expect(localOnlyTrustRepository(apiError(400, { code: APP_TRUST_LOCAL_ONLY, trustRepository: REPO }))).toBe(REPO)
+  })
+
+  it('answers empty for another code, a missing repository, or one carrying credentials', () => {
+    // The code decides, never the presence of a repository field.
+    expect(localOnlyTrustRepository({ ok: false, code: APP_EXECUTION_DENIED, trustRepository: REPO })).toBe('')
+    expect(localOnlyTrustRepository({ ok: false, code: APP_TRUST_LOCAL_ONLY })).toBe('')
+    expect(localOnlyTrustRepository({ ok: false, code: APP_TRUST_LOCAL_ONLY, trustRepository: 7 })).toBe('')
+    // A proof that is not already credential-free is never shown or sent back.
+    expect(localOnlyTrustRepository({
+      ok: false, code: APP_TRUST_LOCAL_ONLY, trustRepository: 'https://user:token@github.com/acme/notes',
+    })).toBe('')
+    expect(localOnlyTrustRepository(undefined)).toBe('')
+  })
+})
+
 describe('isSessionApprovalConsentRequiredError', () => {
   it('matches only the consent-required code', () => {
     expect(isSessionApprovalConsentRequiredError(SESSION_APPROVAL_REQUIRED())).toBe(true)
@@ -264,17 +291,7 @@ describe('isSessionApprovalConsentRequiredError', () => {
 
 describe('LibraryPage trust gate', () => {
   // The consent flow is reached by clicking Enable on a DISABLED third-party
-  // tile, which the Library's default "enabled only" view filters out. This
-  // block is about the trust gate, not the default view, so it opts into the
-  // show-all view (persisted `mc-apps-library-show-all` toggle, '1' = show all)
-  // to render the tile it acts on.
-  beforeEach(() => {
-    localStorage.setItem('mc-apps-library-show-all', '1')
-  })
-  afterEach(() => {
-    localStorage.removeItem('mc-apps-library-show-all')
-  })
-
+  // tile, which the Library lists in its Disabled section.
   it('routes consent-required enable to the detail disclosure', async () => {
     enableApp.mockRejectedValue(SESSION_APPROVAL_REQUIRED())
     renderPage()
@@ -290,19 +307,23 @@ describe('LibraryPage trust gate', () => {
     await clickEnable()
 
     await waitFor(() => expect(modalTitle()).toBeTruthy())
-    // Scope disclosure, the three capabilities, and the provenance line.
-    // Both copy lines interpolate the app identity. Missing these vars renders
-    // the raw `{{app}}` token in the real catalog-backed UI.
-    expect(screen.getByText(`${K}.scope LaunchDarkly`)).toBeTruthy()
-    expect(screen.getByText(`${K}.intro LaunchDarkly`)).toBeTruthy()
+    // The list header, the three capabilities, and the provenance line.
+    expect(screen.getByText(`${K}.can_heading`)).toBeTruthy()
     expect(screen.getByText(`${K}.capability_python`)).toBeTruthy()
     expect(screen.getByText(`${K}.capability_backend`)).toBeTruthy()
     expect(screen.getByText(`${K}.capability_shell`)).toBeTruthy()
+    // The ceiling line follows the list: trust is all three or nothing.
+    const ceiling = screen.getByTestId('trust-app-ceiling')
+    expect(ceiling.textContent).toBe(`${K}.capability_note`)
+    expect(ceiling.previousElementSibling?.tagName).toBe('UL')
     // The session-approval grant sits OUTSIDE the three-row ceiling, in plain
     // words, with the modes listed under their own label.
     expect(screen.getByText(`${K}.session_approval_heading`)).toBeTruthy()
     expect(screen.getByText(`${K}.session_approval_desc`)).toBeTruthy()
     expect(screen.getByText(`${K}.session_approval_modes`)).toBeTruthy()
+    // Without `memberThreads` the grant stops at the person's own chats, and
+    // the box says nothing about Bots.
+    expect(screen.queryByText(`${K}.session_approval_member_threads`)).toBeNull()
     expect(screen.queryByText('sessionApproval')).toBeNull()
     expect(screen.getByText('components.approvalModePicker.normal_label')).toBeTruthy()
     expect(screen.getByText('components.approvalModePicker.normal_desc')).toBeTruthy()
@@ -311,7 +332,10 @@ describe('LibraryPage trust gate', () => {
     // YOLO is process-global and dashboard-only: never offered to an app.
     expect(screen.queryByText('components.approvalModePicker.yolo_label')).toBeNull()
     expect(screen.getByText(`${K}.source`)).toBeTruthy()
-    expect(screen.getByText(THIRD_PARTY.trustRepository)).toBeTruthy()
+    const repoLink = screen.getByText(THIRD_PARTY.trustRepository)
+    // Truncated with the full URL on hover, never split mid-word.
+    expect(repoLink.getAttribute('title')).toBe(THIRD_PARTY.trustRepository)
+    expect(repoLink.className).not.toContain('break-all')
     expect(screen.queryByText(THIRD_PARTY.repo)).toBeNull()
     // The raw backend string never reaches the user.
     expect(screen.queryByText(/is not trusted to run its own code/)).toBeNull()
@@ -319,11 +343,34 @@ describe('LibraryPage trust gate', () => {
     const dialog = within(screen.getByRole('dialog'))
     expect(dialog.getByRole('button', { name: `${K}.confirm` })).toBeTruthy()
     expect(dialog.queryByRole('button', { name: `${K}.confirm_install` })).toBeNull()
-    // ... and keeps the enable path's Cancel line, with no install outcome line.
+    // ... and ends on the take-back line, with no Cancel line.
     const text = screen.getByRole('dialog').textContent ?? ''
-    expect(text).toContain(`${K}.on_cancel LaunchDarkly`)
+    expect(text).toContain(`${K}.revocable`)
+    expect(text).not.toContain('on_cancel')
+    // The app is already installed here, so the install outcome line is not shown.
     expect(text).not.toContain(`${K}.install_outcome`)
-    expect(text).not.toContain(`${K}.install_on_cancel`)
+  })
+
+  it('names the member threads in the session-approval box when the manifest widens the grant to them', async () => {
+    const [installed] = await listApps()
+    listApps.mockResolvedValue([{
+      ...installed,
+      manifest: {
+        ...installed.manifest,
+        permissions: { sessionApproval: true, memberThreads: true },
+      },
+    }])
+    enableApp.mockRejectedValue(TRUST_DENIED())
+    renderPage()
+    await clickEnable()
+
+    await waitFor(() => expect(modalTitle()).toBeTruthy())
+    // The scope is a line INSIDE the session-approval box, not a fourth
+    // capability row: it widens that grant and grants nothing on its own.
+    expect(screen.getByText(`${K}.session_approval_heading`)).toBeTruthy()
+    expect(screen.getByText(`${K}.session_approval_desc`)).toBeTruthy()
+    expect(screen.getByText(`${K}.session_approval_member_threads`)).toBeTruthy()
+    expect(screen.queryByText('memberThreads')).toBeNull()
   })
 
   it('says on the enable gate that a community registry listing was not vetted (#11159)', async () => {
@@ -468,7 +515,6 @@ describe('LibraryPage trust gate', () => {
     // must not render next to it.
     const dialog = screen.getByRole('dialog').textContent ?? ''
     expect(dialog).toContain(`${K}.on_cancel_granted LaunchDarkly`)
-    expect(dialog).not.toContain(`${K}.on_cancel LaunchDarkly`)
     expect(dialog).not.toContain(`${K}.on_close_desktop_unsupported`)
     // Cancel still stands in the footer: the sentence describes a control that exists.
     expect(within(screen.getByRole('dialog')).getByRole('button', { name: `${K}.cancel` })).toBeTruthy()
@@ -493,6 +539,53 @@ describe('LibraryPage trust gate', () => {
     expect(retry.querySelector('svg.lucide-rotate-ccw')).not.toBeNull()
     expect(retry.querySelector('svg[class*="shield"]')).toBeNull()
     expect(dialog.queryByRole('button', { name: `${K}.confirm_after_failure` })).toBeNull()
+  })
+
+  it('retries without writing trust again from the trust-saved state (#21459)', async () => {
+    // The first enable is refused for trust; the retry after the grant fails for
+    // an unrelated reason, so the dialog lands in the trust-saved state.
+    enableApp
+      .mockRejectedValueOnce(TRUST_DENIED())
+      .mockRejectedValueOnce(apiError(500, { error: 'gateway exploded' }, 'gateway exploded'))
+      .mockResolvedValue({ ok: true })
+    // The app is installed, so the failed retry leaves the grant standing.
+    getApp.mockResolvedValue({ name: THIRD_PARTY.name })
+    renderPage()
+    await clickEnable()
+    await waitFor(() => expect(modalTitle()).toBeTruthy())
+    fireEvent.click(confirmBtn())
+    const dialog = within(screen.getByRole('dialog'))
+    const retry = await waitFor(() => dialog.getByRole('button', { name: `${K}.confirm_retry_granted` }))
+    expect(trustApp).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(retry)
+
+    // "Try again" re-runs the action only.
+    await waitFor(() => expect(modalTitle()).toBeNull())
+    expect(enableApp).toHaveBeenCalledTimes(3)
+    expect(trustApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns to the not-saved state when the trust-saved retry finds the trust gone (#21459)', async () => {
+    // The trust-saved retry is refused for missing trust: the grant no longer
+    // stands, so the dialog offers the labelled trust-and-retry instead of
+    // writing the trust itself.
+    enableApp
+      .mockRejectedValueOnce(TRUST_DENIED())
+      .mockRejectedValueOnce(apiError(500, { error: 'gateway exploded' }, 'gateway exploded'))
+      .mockRejectedValueOnce(TRUST_DENIED())
+    getApp.mockResolvedValue({ name: THIRD_PARTY.name })
+    renderPage()
+    await clickEnable()
+    await waitFor(() => expect(modalTitle()).toBeTruthy())
+    fireEvent.click(confirmBtn())
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(await waitFor(() => dialog.getByRole('button', { name: `${K}.confirm_retry_granted` })))
+
+    await waitFor(() => expect(dialog.getByRole('button', { name: `${K}.confirm_after_failure` })).toBeTruthy())
+    expect(dialog.queryByRole('button', { name: `${K}.confirm_retry_granted` })).toBeNull()
+    expect(trustApp).toHaveBeenCalledTimes(1)
+    expect(untrustApp).not.toHaveBeenCalled()
   })
 
   it('does NOT open the modal for a non-trust enable failure', async () => {
@@ -544,11 +637,10 @@ describe('registry install trust gate', () => {
     expect(screen.getByText(`${K}.capability_python`)).toBeTruthy()
     // The raw backend sentence never reaches the user.
     expect(screen.queryByText(/blocked by execution policy/)).toBeNull()
-    // The consent state's exit sentence is the generic one -- Cancel changes
-    // nothing here, nothing has been saved -- and neither failure state's renders.
+    // The consent state has no exit sentence -- Cancel changes nothing here --
+    // and neither failure state's renders.
     const text = screen.getByRole('dialog').textContent ?? ''
-    expect(text).toContain(`${K}.install_on_cancel LaunchDarkly`)
-    expect(text).not.toContain(`${K}.install_on_cancel_granted`)
+    expect(text).not.toContain('on_cancel')
     expect(text).not.toContain(`${K}.on_close_desktop_unsupported`)
   })
 
@@ -663,18 +755,16 @@ describe('registry install trust gate', () => {
     expect(dialog.queryByRole('button', { name: `${K}.confirm` })).toBeNull()
   })
 
-  it('describes the install, not the enable, in its outcome and Cancel lines (#19645)', async () => {
-    // The enable path's Cancel line says the app "stays in place, switched off",
-    // which is false before the app is installed, and nothing said what confirming
-    // leaves behind. The install path names both in its own words.
+  it('ends the install path on the same take-back line as every path (#19645)', async () => {
     installFromRegistryStream.mockResolvedValue(INSTALL_DENIED())
     renderDetailFromGet()
     await waitFor(() => expect(modalTitle()).toBeTruthy())
 
     const text = screen.getByRole('dialog').textContent ?? ''
-    expect(text).toContain(`${K}.install_outcome LaunchDarkly`)
-    expect(text).toContain(`${K}.install_on_cancel LaunchDarkly`)
-    expect(text).not.toContain(`${K}.on_cancel LaunchDarkly`)
+    expect(text).toContain(`${K}.revocable`)
+    expect(text).not.toContain('on_cancel')
+    // The confirm label names the trust alone, so this line says the app lands switched off.
+    expect(screen.getByTestId('trust-app-install-outcome').textContent).toBe(`${K}.install_outcome`)
   })
 
   /**
@@ -704,22 +794,18 @@ describe('registry install trust gate', () => {
     await waitFor(() => expect(modalTitle()).toBeTruthy())
   }
 
-  it('gives an UPDATE of an installed app its own Cancel line, not the install or enable one (#19645, #19991)', async () => {
-    // The enable path's Cancel line says the app "stays in place, switched off",
-    // but an app being updated may be on; the install path's says nothing is
-    // installed, but it is. The update names what is true: the app and the
-    // version the user has stay as they are.
+  it('ends an UPDATE of an installed app on the same take-back line (#19645, #19991)', async () => {
     await openUpdateConsent()
 
     const text = screen.getByRole('dialog').textContent ?? ''
-    expect(text).toContain(`${K}.update_on_cancel LaunchDarkly`)
+    expect(text).toContain(`${K}.revocable`)
+    expect(text).not.toContain('on_cancel')
+    // The app is already there, so the first-install outcome line is not shown.
     expect(text).not.toContain(`${K}.install_outcome`)
-    expect(text).not.toContain(`${K}.install_on_cancel`)
-    expect(text).not.toContain(`${K}.on_cancel LaunchDarkly`)
   })
 
   it('says the UPDATE consent state is an update, in its outcome line and its confirm label', async () => {
-    // The title and the scope line read the same on every path, so the outcome
+    // The title reads the same on every path, so the outcome
     // line and the confirm button are what tell the reader this is an update.
     await openUpdateConsent()
 
@@ -728,6 +814,58 @@ describe('registry install trust gate', () => {
     expect(dialog.getByRole('button', { name: `${K}.confirm_update` })).toBeTruthy()
     expect(dialog.queryByRole('button', { name: `${K}.confirm_install` })).toBeNull()
     expect(dialog.queryByRole('button', { name: `${K}.confirm` })).toBeNull()
+  })
+
+  it('labels the local-source switch confirm with the banner button words, above the capability list', () => {
+    // The banner button says "Trust the repository and update"; the dialog's
+    // confirm on that path says the same, and an ordinary update keeps its own.
+    const target = {
+      name: 'secretary', displayName: 'Secretary', origin: 'local', _registry: 'official',
+      trustRepository: 'https://github.com/acme/secretary',
+      retryInstalls: true, replacesInstalled: true,
+    }
+    const { rerender } = render(
+      <TrustAppModal app={{ ...target, switchesLocalSource: true }} pending={false} failed={false} granted={false} onCancel={() => {}} onConfirm={() => {}} />,
+    )
+    let dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByRole('button', { name: `${K}.confirm_switch_local_source` })).toBeTruthy()
+    expect(dialog.queryByRole('button', { name: `${K}.confirm_update` })).toBeNull()
+    // The switch line precedes the capability list so a phone shows it first.
+    const switchLine = dialog.getByText(`${K}.local_source_switch Secretary`, { exact: false })
+    const list = screen.getByRole('dialog').querySelector('ul')
+    expect(list).not.toBeNull()
+    expect(switchLine.compareDocumentPosition(list as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // The take-back line renders once, as the last line after the capability list.
+    const takeBack = dialog.getAllByText(`${K}.revocable`)
+    expect(takeBack).toHaveLength(1)
+    expect(takeBack[0].compareDocumentPosition(list as Node) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
+
+    rerender(
+      <TrustAppModal app={target} pending={false} failed={false} granted={false} onCancel={() => {}} onConfirm={() => {}} />,
+    )
+    dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByRole('button', { name: `${K}.confirm_update` })).toBeTruthy()
+    expect(dialog.queryByRole('button', { name: `${K}.confirm_switch_local_source` })).toBeNull()
+    expect(dialog.queryByText(`${K}.local_source_switch`, { exact: false })).toBeNull()
+    const ordinaryTakeBack = dialog.getAllByText(`${K}.revocable`)
+    expect(ordinaryTakeBack).toHaveLength(1)
+    const ordinaryList = screen.getByRole('dialog').querySelector('ul')
+    expect(ordinaryTakeBack[0].compareDocumentPosition(ordinaryList as Node) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
+  })
+
+  it('refuses Escape while the grant is pending, like the disabled Cancel', () => {
+    const target = { name: 'secretary', displayName: 'Secretary', _registry: 'official', trustRepository: 'https://github.com/acme/secretary' }
+    const onCancel = vi.fn()
+    const { rerender } = render(
+      <TrustAppModal app={target} pending failed={false} granted={false} onCancel={onCancel} onConfirm={() => {}} />,
+    )
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onCancel).not.toHaveBeenCalled()
+    rerender(
+      <TrustAppModal app={target} pending={false} failed={false} granted={false} onCancel={onCancel} onConfirm={() => {}} />,
+    )
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onCancel).toHaveBeenCalledTimes(1)
   })
 
   it('names the update while the UPDATE path is working, and keeps its outcome line after a failure', async () => {
@@ -761,10 +899,10 @@ describe('registry install trust gate', () => {
     await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('alert').textContent)
       .toContain(`${K}.update_failed_generic LaunchDarkly`))
     const text = screen.getByRole('dialog').textContent ?? ''
-    expect(text).toContain(`${K}.update_on_cancel LaunchDarkly`)
+    // The headline already says trust was not saved, so no Cancel line repeats it.
+    expect(text).not.toContain('on_cancel')
     expect(text).not.toContain(`${K}.failed_generic LaunchDarkly`)
     expect(text).not.toContain(`${K}.install_failed_generic`)
-    expect(text).not.toContain(`${K}.on_cancel LaunchDarkly`)
   })
 
   it('drops the update outcome line on a permanent refusal, where only Close is left', async () => {
@@ -876,6 +1014,24 @@ describe('registry install trust gate', () => {
     expect(dialog.queryByRole('button', { name: `${K}.confirm_after_failure` })).toBeNull()
   })
 
+  it('returns the update dialog to the not-saved state when the trust-saved retry finds the trust gone (#21459)', async () => {
+    // The detail page's install/update retry reports a trust refusal through its
+    // own thrown error; the dialog must read it as one and stop offering the
+    // trust-saved retry.
+    await openUpdateConsent()
+    installFromRegistryStream
+      .mockResolvedValueOnce({ ok: false, error: 'clone failed' })
+      .mockResolvedValueOnce(INSTALL_DENIED())
+    fireEvent.click(confirmBtn())
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(await waitFor(() => dialog.getByRole('button', { name: `${K}.confirm_retry_granted` })))
+
+    await waitFor(() => expect(dialog.getByRole('button', { name: `${K}.confirm_after_failure` })).toBeTruthy())
+    expect(dialog.queryByRole('button', { name: `${K}.confirm_retry_granted` })).toBeNull()
+    expect(trustApp).toHaveBeenCalledTimes(1)
+    expect(untrustApp).not.toHaveBeenCalled()
+  })
+
   it('keeps the trust-and-retry label on the not-saved failure', async () => {
     await openUpdateConsent()
     trustApp.mockRejectedValue(apiError(500, { error: 'trust store unavailable' }, 'trust store unavailable'))
@@ -919,9 +1075,7 @@ describe('registry install trust gate', () => {
     expect(text).not.toContain(`${K}.install_on_cancel_granted`)
   })
 
-  it('drops the outcome line once a failure headline shows (#19645)', async () => {
-    // The outcome line is a promise about confirming; after a failed attempt the
-    // headline says what happened, and both together read as a contradiction.
+  it('drops the take-back line when trust was not saved: there is nothing to remove', async () => {
     installFromRegistryStream.mockResolvedValue(INSTALL_DENIED())
     getApp.mockRejectedValue(apiError(404, { error: 'app not installed' }))
     renderDetailFromGet()
@@ -931,6 +1085,8 @@ describe('registry install trust gate', () => {
 
     await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('alert').textContent)
       .toContain(`${K}.install_failed_generic LaunchDarkly`))
+    expect(screen.getByRole('dialog').textContent).not.toContain(`${K}.revocable`)
+    // The outcome line is a promise about confirming; the failure headline now says what happened.
     expect(screen.getByRole('dialog').textContent).not.toContain(`${K}.install_outcome`)
   })
 
@@ -951,6 +1107,8 @@ describe('registry install trust gate', () => {
     expect(text).toContain(`${K}.install_on_cancel_granted LaunchDarkly`)
     expect(text).not.toContain(`${K}.failed LaunchDarkly`)
     expect(text).not.toContain(`${K}.on_cancel_granted`)
+    // The grant stands, so the take-back line stays.
+    expect(text).toContain(`${K}.revocable`)
   })
 
   it('grants trust then retries the INSTALL — never the enable', async () => {
@@ -1075,10 +1233,9 @@ describe('registry install trust gate', () => {
     // Settings after a grant that is already gone.
     await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('alert').textContent)
       .toContain(`${K}.install_failed_generic LaunchDarkly`))
-    // ... and the exit sentence is the generic one: Cancel really does change nothing here.
+    // ... and no exit sentence: the headline already says trust was not saved.
     const dialog = screen.getByRole('dialog').textContent ?? ''
-    expect(dialog).toContain(`${K}.install_on_cancel LaunchDarkly`)
-    expect(dialog).not.toContain(`${K}.install_on_cancel_granted`)
+    expect(dialog).not.toContain('on_cancel')
     expect(dialog).not.toContain(`${K}.on_close_desktop_unsupported`)
   })
 
@@ -1133,7 +1290,7 @@ describe('registry install trust gate', () => {
     // the same shape the permanent refusal uses) rather than running on inline
     // after "check the logs"; the agent hand-off still keeps it, looked up by the
     // raw string.
-    const refusal = 'Python apps that require a build step are not supported in the desktop app'
+    const refusal = 'Python apps that require a build step are not supported in Kiro Crew\'s desktop build'
     installFromRegistryStream
       .mockResolvedValueOnce(INSTALL_DENIED())
       .mockResolvedValue({ ok: false, name: THIRD_PARTY.name, error: refusal })
@@ -1208,8 +1365,9 @@ describe('retryFailureCode', () => {
 
 describe('registry install trust gate — permanent desktop refusal', () => {
   const REFUSAL =
-    'Python apps that require a build step are not supported in the desktop app: ' +
-    'its bundled interpreter is inside the signed application bundle and cannot install packages'
+    'Python apps that require a build step are not supported in Kiro Crew\'s desktop ' +
+    'build: the build step installs packages into Kiro Crew\'s own interpreter, which is ' +
+    'inside the signed application bundle and cannot be installed into.'
 
   beforeEach(() => {
     listRegistry.mockResolvedValue({
@@ -1269,10 +1427,11 @@ describe('registry install trust gate — permanent desktop refusal', () => {
       expect(alert).toContain(`${K}.install_failed_generic`)
       expect(alert).not.toContain(`${K}.failed_desktop_unsupported`)
     })
-    // Cancel is still offered here, so the sentence describing it stays.
+    // Cancel is still offered here; the headline says trust was not saved, so no
+    // Cancel line repeats it.
     const dialog = within(screen.getByRole('dialog'))
     expect(dialog.getByRole('button', { name: `${K}.cancel` })).toBeTruthy()
-    expect(screen.getByRole('dialog').textContent).toContain(`${K}.install_on_cancel`)
+    expect(screen.getByRole('dialog').textContent).not.toContain('on_cancel')
   })
 
   it('keeps the landed-grant copy over the desktop headline when the rollback did not happen', async () => {
@@ -1321,8 +1480,7 @@ describe('registry install trust gate — permanent desktop refusal', () => {
     // neither Cancel sentence (generic or granted) may render here.
     const text = screen.getByRole('dialog').textContent ?? ''
     expect(text).toContain(`${K}.on_close_desktop_unsupported LaunchDarkly`)
-    expect(text).not.toContain(`${K}.install_on_cancel LaunchDarkly`)
-    expect(text).not.toContain(`${K}.install_on_cancel_granted`)
+    expect(text).not.toContain('on_cancel')
     // The confirm button the user pressed was unmounted with the swap; focus
     // moves to the one control left, so a keyboard user is not dropped to the
     // document with no position in the dialog.
@@ -1402,16 +1560,13 @@ describe('registry install trust gate — permanent desktop refusal', () => {
     const dismiss = dismissButtons[0]
     expect(dismiss.textContent).toContain('pages.appDetailPage.dismiss_to_install_again')
     expect(dismiss.getAttribute('aria-label')).toBe('pages.appDetailPage.dismiss_to_install_again')
-    // At 320px the control's own line is the notice's content width and the
-    // German label is wider than it, so below `md` the button must be free to
-    // shrink and its label to wrap; the one-line shape holds from `md` up. A
-    // bare `shrink-0` or `whitespace-nowrap` here pins the label at its full
-    // width at every viewport and it runs past the banner -- the only control
-    // that re-enables Install, cut off at the edge.
+    // At 320px the German label is wider than the notice's action row, so the
+    // button must be free to shrink and its label to wrap. A bare `shrink-0`
+    // or `whitespace-nowrap` here pins the label at its full width and it runs
+    // past the banner -- the only control that re-enables Install, cut off at
+    // the edge.
     expect(dismiss.classList).not.toContain('shrink-0')
     expect(dismiss.classList).not.toContain('whitespace-nowrap')
-    expect(dismiss.classList).toContain('md:shrink-0')
-    expect(dismiss.classList).toContain('md:whitespace-nowrap')
     expect(dismiss.classList).toContain('min-w-0')
     fireEvent.click(dismiss)
     await waitFor(() => expect(box()).toBeUndefined())

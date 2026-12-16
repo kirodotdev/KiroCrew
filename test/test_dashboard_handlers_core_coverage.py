@@ -8,12 +8,8 @@ security read endpoints, the loopback-gated local endpoints, the app-secret exch
 and ``..._agent_settings.py`` (the agent-settings PUT and PATCH validators, the session
 sub-agent routes). Shared stubs live in ``dashboard_handlers_core_coverage_helpers.py``.
 
-Style follows ``test_api_health.py`` (direct handler calls against a
-``MagicMock(spec=web.Request)``) and ``test_config_patch.py`` (real aiohttp
-``TestClient`` when the handler needs a genuine request body or streaming
-response). Every write lands under the autouse-isolated ``KIROCREW_HOME``
-from ``conftest.py``; nothing here touches the network, downloads a model, or
-spawns a process.
+Every write lands under the autouse-isolated ``KIROCREW_HOME``; nothing here touches the
+network, downloads a model, or spawns a process.
 """
 
 from __future__ import annotations
@@ -33,9 +29,11 @@ from dashboard_handlers_core_coverage_helpers import seeded_config_fixture  # no
 from dashboard_handlers_core_coverage_helpers import _json_req, _req, _seed_stt
 
 from kiro_crew import extras
+from kiro_crew.dashboard.dist_file_response import DistFileResponse
 from kiro_crew.dashboard.handlers import core as core_mod
 from kiro_crew.stt import models as stt_models
-from kiro_crew.stt.limits import MIN_PARTIAL_INTERVAL_MS, MIN_SILENCE_MS
+from kiro_crew.stt.limits import MAX_THREADS, MIN_PARTIAL_INTERVAL_MS, MIN_SILENCE_MS
+from kiro_crew.stt.limits import THREADS_ENV as STT_THREADS_ENV
 
 # ── Page + static assets ─────────────────────────────────────────────────
 
@@ -62,13 +60,19 @@ class TestPageAndAssets:
         assert resp.content_type == "text/html"
 
     @pytest.mark.asyncio
-    async def test_branding_defaults_to_product_name(self) -> None:
+    async def test_branding_defaults_to_product_name(self, monkeypatch) -> None:
+        # The launcher answer is a fact about the host running the test, so it is
+        # pinned here; its own test is in test_dashboard_branding.py.
+        monkeypatch.setattr(core_mod.platform_compat, "desktop_launcher_available", lambda: True)
         resp = await core_mod.api_branding(_req())
         body = json.loads(resp.body)
         assert body == {
             "bot_name": "Kiro Crew",
+            "instance_label": "",
             "avatar": "/logo.png",
             "direct_local": True,
+            "desktop_launcher": True,
+            "remote_editor": {"editor": "", "host": ""},
         }
 
     @pytest.mark.asyncio
@@ -97,7 +101,7 @@ class TestPageAndAssets:
             "kiro_crew.hooks.validate_file_path", lambda p: str(avatar) if p else None
         )
         resp = await core_mod.logo(_req())
-        assert isinstance(resp, web.FileResponse)
+        assert isinstance(resp, DistFileResponse)
 
     @pytest.mark.asyncio
     async def test_logo_prefers_nightly_variant_on_nightly_build(
@@ -116,7 +120,7 @@ class TestPageAndAssets:
         monkeypatch.setattr("kiro_crew.dashboard.handlers._STATIC_DIR", tmp_path)
         monkeypatch.setattr("kiro_crew.__version__", "9.9.9-nightly.20260812")
         resp = await core_mod.logo(_req())
-        assert isinstance(resp, web.FileResponse)
+        assert isinstance(resp, DistFileResponse)
         assert os.path.realpath(resp._path) == os.path.realpath(nightly)
 
     @pytest.mark.asyncio
@@ -153,7 +157,7 @@ class TestPageAndAssets:
         (dist / "manifest.webmanifest").write_text("{}", encoding="utf-8", newline="\n")
         monkeypatch.setattr(core_mod, "_DIST_DIR", dist)
         resp = await core_mod.pwa_file(_req(match_info={"name": "manifest.webmanifest"}))
-        assert isinstance(resp, web.FileResponse)
+        assert isinstance(resp, DistFileResponse)
 
     @pytest.mark.asyncio
     async def test_pwa_file_404_for_missing_name(self, monkeypatch, tmp_path) -> None:
@@ -226,10 +230,12 @@ class TestFfmpegInstallCommands:
         monkeypatch.setattr(core_mod, "_find_ffmpeg", lambda: None)
         assert core_mod._ffmpeg_install_commands() == ["brew install ffmpeg"]
 
-    def test_windows_uses_winget(self, monkeypatch) -> None:
+    def test_windows_offers_no_command(self, monkeypatch) -> None:
+        # winget's Gyan.FFmpeg lands under WinGet\Packages, which the resolver never
+        # searches, so a command here would install a decoder nothing finds.
         monkeypatch.setattr(platform, "system", lambda: "Windows")
         monkeypatch.setattr(core_mod, "_find_ffmpeg", lambda: None)
-        assert core_mod._ffmpeg_install_commands() == ["winget install --id Gyan.FFmpeg"]
+        assert core_mod._ffmpeg_install_commands() == []
 
     def test_debian_uses_apt_get(self, monkeypatch) -> None:
         monkeypatch.setattr(platform, "system", lambda: "Linux")
@@ -279,16 +285,10 @@ class TestFfmpegInstallCommands:
 class TestSttPrereqCommands:
     """What the user still has to run themselves, per provider.
 
-    There is no install button behind this list any more: the only thing a
-    provider can need beyond an installed Kiro Crew is the optional ``voice``
-    extra in this interpreter, which includes the decoder. An empty list is the
-    steady state.
-
-    The pip command's shell quoting is `_shared.pip_extra_install_command`'s, not
-    this module's; these assertions cover the prereq LIST's contract end to end,
-    which is what a Settings reader actually receives. `sys` is patched directly
-    rather than through `core_mod` because the command is built where that helper
-    lives, and both modules share the one `sys` object anyway.
+    The only thing a provider can need is the optional ``voice`` extra in this
+    interpreter, so an empty list is the steady state. Quoting belongs to
+    `_shared.pip_extra_install_command`; `sys` is patched directly because the
+    command is built there.
     """
 
     @pytest.fixture(autouse=True)
@@ -370,14 +370,10 @@ class TestSttPrereqCommands:
         assert core_mod.shlex.quote(sys.executable) in cmds[0]
 
     def test_transcribe_prereq_windows_is_powershell_literal_quoted(self, monkeypatch) -> None:
-        """The user's shell is unknowable on Windows (the command may be pasted
-        into PowerShell OR cmd), so the emitted form must be free of SILENT
-        corruption in both. PowerShell is the harder shell: a double-quoted
-        string AND a bare unquoted token both expand ``$names`` and honour
-        backtick escapes — legal path characters — silently rewriting the
-        interpreter path. Single quotes are PowerShell's literal form (spaces
-        included, so the all-users ``C:\\Program Files`` layout works), and cmd
-        rejects the leading ``&`` loudly rather than corrupting anything."""
+        """The command may be pasted into PowerShell OR cmd, so it must not be
+        silently corrupted in either. PowerShell expands ``$names`` and backticks
+        in double-quoted and bare tokens, so the path is single-quoted; cmd
+        rejects the leading ``&`` loudly."""
         monkeypatch.setattr(core_mod, "_pip_install_channel_available", lambda: True)
         monkeypatch.setattr(core_mod, "_transcribe_extra_importable", lambda: False)
         monkeypatch.setattr(core_mod.os, "name", "nt")
@@ -388,12 +384,9 @@ class TestSttPrereqCommands:
         # not treat `'` as a quote and would redirect on a pin's `<`.
         specs = " ".join(extras.quote_spec(r) for r in extras.requirements_for_extra("voice-aws"))
         assert cmds == [f"& 'C:\\Program Files\\Python312\\python.exe' -m pip install {specs}"]
-        # Named properties the exact match locks in. The double-quote check is
-        # scoped to the INTERPRETER segment: a PS double-quoted path would
-        # expand `$name` and honour backticks, silently rewriting it. The
-        # SPECIFIER after `-m pip install` is deliberately double-quoted (the
-        # one form cmd and PowerShell both strip) and holds no `$` or backtick
-        # to expand -- test_extras.py pins that precondition.
+        # The double-quote check covers only the INTERPRETER segment; the specifier
+        # is deliberately double-quoted and holds no `$` or backtick
+        # (test_extras.py pins that).
         interpreter = cmds[0].split(" -m pip install ", 1)[0]
         assert '"' not in interpreter
         assert "`" not in cmds[0]  # never emit a PS escape character
@@ -474,6 +467,58 @@ class TestSttPrereqCommands:
         monkeypatch.setattr(core_mod.platform_compat, "is_bundled_interpreter", lambda: False)
         monkeypatch.setattr(core_mod, "_ffmpeg_install_commands", lambda: ["brew install ffmpeg"])
         assert core_mod._stt_prereq_commands("transcribe") == ["brew install ffmpeg"]
+
+    @staticmethod
+    def _codex_host(monkeypatch, *, aiortc: bool, sandbox_refuses: bool = False) -> None:
+        """No trusted ``codex`` binary, and ``aiortc`` importable or not.
+
+        ``find_spec`` is wrapped rather than replaced so every other lookup in
+        the process still answers truthfully. The sandbox verdict is pinned so
+        the host's own backend cannot decide the outcome.
+        """
+        import importlib.util
+
+        from kiro_crew import sandbox
+        from kiro_crew.stt import codex
+
+        real_find_spec = importlib.util.find_spec
+
+        def _find_spec(name, *args, **kwargs):
+            if name == "aiortc":
+                return object() if aiortc else None
+            return real_find_spec(name, *args, **kwargs)
+
+        from kiro_crew.acp import client_spawn_env
+
+        monkeypatch.setattr(
+            codex,
+            "codex_cli",
+            lambda: client_spawn_env.CodexCliResolution(
+                None, "", client_spawn_env.CODEX_CLI_ADAPTER_MISSING
+            ),
+        )
+        monkeypatch.setattr(codex.importlib.util, "find_spec", _find_spec)
+        monkeypatch.setattr(sandbox, "credential_mask_applies", lambda mode: not sandbox_refuses)
+        monkeypatch.setattr(core_mod, "_pip_install_channel_available", lambda: True)
+        monkeypatch.setattr(
+            core_mod, "pip_extra_install_command", lambda extra: f"pip-extra {extra}"
+        )
+
+    def test_codex_offers_no_pip_command_where_the_sandbox_refuses(self, monkeypatch) -> None:
+        """No package makes Codex runnable on a host with no confining backend,
+        so the extra is not advertised there even though it is missing."""
+        self._codex_host(monkeypatch, aiortc=False, sandbox_refuses=True)
+        assert core_mod._stt_prereq_commands("codex") == []
+
+    def test_codex_names_the_extra_even_while_the_binary_is_missing(self, monkeypatch) -> None:
+        """Both prerequisites at once: a missing ``codex`` binary must not hide
+        the missing extra until after the user has installed Codex."""
+        self._codex_host(monkeypatch, aiortc=False)
+        assert core_mod._stt_prereq_commands("codex") == ["pip-extra voice-codex"]
+
+    def test_codex_with_the_extra_present_offers_no_pip_command(self, monkeypatch) -> None:
+        self._codex_host(monkeypatch, aiortc=True)
+        assert core_mod._stt_prereq_commands("codex") == []
 
 
 class TestPipInstallChannel:
@@ -583,10 +628,8 @@ class TestSttConfigEndpoint:
     async def test_put_persists_recognised_fields_only(self, seeded_config) -> None:
         """The allowlist is the contract, and the retired keys are part of it.
 
-        ``whisper_path``, ``mlx_model``, ``parakeet_model`` and ``device`` belonged
-        to the out-of-band runtimes that are gone. Persisting one would leave a key
-        in ``config.json`` that nothing reads, which reads to the next person as a
-        setting that stopped working rather than one that was withdrawn.
+        ``whisper_path``, ``mlx_model``, ``parakeet_model`` and ``device`` are read by
+        nothing, so persisting one would look like a broken setting.
         """
         async with TestClient(TestServer(_stt_app())) as client:
             resp = await client.put(
@@ -642,9 +685,8 @@ class TestSttConfigEndpoint:
         `local` with a warning on every load, so the picker would show a selection
         that is silently not the one in force.
 
-        The starting value is a DIFFERENT selectable provider on purpose: had the
-        endpoint accepted `mlx`, the loader would degrade it to `local`, which is
-        indistinguishable from a refusal if the test starts from the default.
+        It starts from `transcribe`, not the default: an accepted `mlx` degrades to
+        `local`, which would look like a refusal from the default.
         """
         async with TestClient(TestServer(_stt_app())) as client:
             seeded = await client.put("/api/config/stt", json={"provider": "transcribe"})
@@ -664,15 +706,12 @@ class TestSttConfigEndpoint:
         assert "turbo" not in core_mod._STT_MODEL_SIZES
         async with TestClient(TestServer(_stt_app())) as client:
             assert (await client.put("/api/config/stt", json={"model": "small"})).status == 200
-            # An ALIAS is accepted and canonicalised. It has to be: a catalog cull
-            # turns a retired name into an alias, and refusing those meant someone
-            # whose stored model was retired could not save this panel at all --
-            # a field they never edited was rejected on every write.
+            # An ALIAS is accepted and canonicalised: a retired catalog name becomes an
+            # alias, and refusing it would block every save of this panel.
             aliased = await client.put("/api/config/stt", json={"model": "turbo"})
             assert (await aliased.json())["model"] == "large-v3-turbo"
-            # A name that resolves to NOTHING leaves the stored value alone. The
-            # distinction matters: answering the default here would let one junk
-            # request replace a model the user deliberately chose.
+            # A name that resolves to NOTHING leaves the stored value alone, so one
+            # junk request cannot replace the user's chosen model.
             refused = await client.put("/api/config/stt", json={"model": "no-such-model"})
             assert refused.status == 200
             assert (await refused.json())["model"] == "large-v3-turbo"
@@ -683,15 +722,11 @@ class TestSttConfigEndpoint:
 
     @pytest.mark.asyncio
     async def test_put_round_trips_the_cleanup_consent(self, seeded_config) -> None:
-        """The whole feature hangs off this round trip, and it was broken.
+        """`polish` round-trips through PUT, GET and the file on disk.
 
-        `polish` sends the finished transcript to a model, so it is the one CONSENT
-        setting on this surface. The PUT branch never read it and the GET response
-        never returned it, so the toggle wrote nothing and a reload read the default
-        back -- and because `api_stt_polish` refuses while the flag is False, the
-        endpoint, the hook and the panel were each correct while the feature was
-        dead. Nothing in the UI said so, which is why this asserts the value on
-        DISK rather than only the response.
+        It sends the transcript to a model, so it is the one CONSENT setting here, and
+        `api_stt_polish` refuses while it is False. Asserted on DISK, since a
+        dropped write would leave every other piece correct and the feature dead.
         """
         async with TestClient(TestServer(_stt_app())) as client:
             assert (await (await client.get("/api/config/stt")).json())["polish"] is False
@@ -775,10 +810,8 @@ class TestSttConfigEndpoint:
         """``bool`` subclasses ``int`` in Python, so a checkbox value sent to one of
         these fields would otherwise persist as ``1``.
 
-        Asserted on ``idle_evict_secs`` because that is where it is observable: its
-        floor is zero, so ``True`` passes the range check on its own and only the
-        explicit type guard stands between a JSON ``true`` and a one-second idle
-        window. On ``silence_ms`` the 200 ms floor would hide the bug.
+        Asserted on ``idle_evict_secs`` because its floor is zero, so only the type guard
+        stops ``True``; ``silence_ms``'s 200 ms floor would hide the bug.
         """
         async with TestClient(TestServer(_stt_app())) as client:
             assert (await client.put("/api/config/stt", json={"idle_evict_secs": 30})).status == 200
@@ -802,7 +835,8 @@ class TestSttConfigEndpoint:
         # Streaming capability is served from the backend's own set so the
         # Settings UI gates on a CAPABILITY rather than a provider name. `local`
         # streams too, so every advertised provider is in it.
-        assert body["streaming_providers"] == ["local", "apple", "transcribe"]
+        assert body["streaming_providers"] == ["local", "apple", "transcribe", "codex"]
+        assert body["language_identification_providers"] == ["transcribe"]
         # Tracks _STT_MODEL_SIZES (the PUT allowlist) rather than pinning one
         # literal, so a catalog entry added or resized cannot make the picker
         # offer a value this endpoint would reject.
@@ -889,27 +923,103 @@ class TestSttConfigEndpoint:
         assert isinstance(body["partial_interval_ms"], int)
         assert isinstance(body["idle_evict_secs"], int)
 
+    @pytest.mark.asyncio
+    async def test_threads_round_trip_and_auto_spelling(self, seeded_config, monkeypatch) -> None:
+        """A count is stored as an int, ``"auto"`` is stored as 0, and the response
+        reads back exactly what is on disk."""
+        monkeypatch.setattr(core_mod, "affinity_cpu_count", lambda: 128)
+        async with TestClient(TestServer(_stt_app())) as client:
+            assert (await (await client.get("/api/config/stt")).json())["threads"] == 0
+            resp = await client.put("/api/config/stt", json={"threads": 64})
+            assert resp.status == 200
+            assert (await resp.json())["threads"] == 64
+            assert json.loads(seeded_config.read_text(encoding="utf-8"))["stt"]["threads"] == 64
+            resp = await client.put("/api/config/stt", json={"threads": "auto"})
+            assert (await resp.json())["threads"] == 0
+            assert json.loads(seeded_config.read_text(encoding="utf-8"))["stt"]["threads"] == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("junk", [-1, MAX_THREADS + 1, 1.5, True, "lots", [8]])
+    async def test_threads_put_skips_junk(self, seeded_config, junk) -> None:
+        async with TestClient(TestServer(_stt_app())) as client:
+            assert (await client.put("/api/config/stt", json={"threads": 24})).status == 200
+            resp = await client.put("/api/config/stt", json={"threads": junk})
+            assert resp.status == 200
+            assert (await resp.json())["threads"] == 24
+
+    @pytest.mark.asyncio
+    async def test_thread_options_fit_the_host_and_keep_the_stored_value(
+        self, seeded_config, monkeypatch
+    ) -> None:
+        """Auto first, then counts this host can run ending at its core count. A
+        stored count above that (a config from a bigger machine) stays listed, so
+        the picker shows it instead of reading as a different value."""
+        monkeypatch.setattr(core_mod, "affinity_cpu_count", lambda: 20)
+        _seed_stt(seeded_config, threads=64)
+        async with TestClient(TestServer(_stt_app())) as client:
+            body = await (await client.get("/api/config/stt")).json()
+        assert body["thread_options"] == [0, 1, 2, 4, 8, 12, 16, 20, 64]
+
+    @pytest.mark.asyncio
+    async def test_threads_auto_is_the_count_auto_resolves_to(
+        self, seeded_config, monkeypatch
+    ) -> None:
+        """Half the host's cores, capped at the ceiling, so the picker can label
+        Auto with the count it stands for."""
+        _seed_stt(seeded_config, threads=0)
+        async with TestClient(TestServer(_stt_app())) as client:
+            for cpus, shown in ((20, 10), (128, 16), (1, 1)):
+                monkeypatch.setattr(core_mod, "affinity_cpu_count", lambda c=cpus: c)
+                body = await (await client.get("/api/config/stt")).json()
+                assert body["threads_auto"] == shown, cpus
+
+    @pytest.mark.asyncio
+    async def test_threads_env_is_reported(self, seeded_config, monkeypatch) -> None:
+        monkeypatch.setattr(core_mod, "affinity_cpu_count", lambda: 20)
+        async with TestClient(TestServer(_stt_app())) as client:
+            monkeypatch.delenv(STT_THREADS_ENV, raising=False)
+            assert (await (await client.get("/api/config/stt")).json())["threads_env"] is None
+            # Reported as the count the engine runs, not as typed: padding and
+            # leading zeros drop, auto resolves to half the cores, and a count
+            # above the host's cores is clamped.
+            for raw, shown in ((" 0012 ", "12"), ("auto", "10"), ("96", "20")):
+                monkeypatch.setenv(STT_THREADS_ENV, raw)
+                body = await (await client.get("/api/config/stt")).json()
+                assert body["threads_env"] == shown, raw
+            # An unusable value is ignored by the engine, so it is not reported as
+            # an override either.
+            monkeypatch.setenv(STT_THREADS_ENV, "lots")
+            assert (await (await client.get("/api/config/stt")).json())["threads_env"] is None
+
+    def test_threads_env_does_not_import_the_engine(self, monkeypatch) -> None:
+        """The override count resolves without pulling in ``stt.engine``.
+
+        ``_stt_threads_env`` runs on the event loop during the GET, and ``stt.engine``
+        imports numpy at module scope (a cold import of hundreds of milliseconds).
+        """
+        monkeypatch.setattr(core_mod, "affinity_cpu_count", lambda: 20)
+        monkeypatch.setenv(STT_THREADS_ENV, "64")
+        import kiro_crew.stt as stt_pkg
+
+        # Evict the module AND the package attribute; teardown restores both, so
+        # later tests patch the same engine object the code reads.
+        monkeypatch.delattr(stt_pkg, "engine", raising=False)
+        for name in list(sys.modules):
+            if name == "kiro_crew.stt.engine" or name.startswith("kiro_crew.stt.engine."):
+                monkeypatch.delitem(sys.modules, name)
+        assert core_mod._stt_threads_env() == "20"
+        assert "kiro_crew.stt.engine" not in sys.modules
+
 
 class TestSttConfigCustomModelBoundary:
     """``PUT /api/config/stt``: only the OWNER may configure a custom model.
 
-    ``stt.status`` / ``stt.prepare`` / ``stt.prewarm`` are denied to an app token
-    outright because they fetch weights and load them into the gateway. The
-    custom-model pair arrives at the same outcome by a longer road: it names a file
-    the gateway will verify against a digest THE SAME CALLER supplied, and load —
-    and the transcription surfaces that trigger the load are deliberately
-    app-reachable. So a caller able to write these three fields chooses the
-    weights every later utterance runs through.
+    The pair names a file the gateway verifies against a digest THE SAME CALLER
+    supplied, then loads for every later utterance. "Not an app token" is the wrong
+    bar: a ``!dashboard`` messaging user also has app claim ``""``. The gate is
+    ``is_owner_dashboard_request``.
 
-    "Not an app token" is the wrong bar, and pinning that is the point of the
-    non-owner cases below: an allow-listed messaging user who runs ``!dashboard``
-    is minted a dashboard session whose app claim is ``""`` exactly like the
-    operator's. The gate is ``is_owner_dashboard_request``.
-
-    The refusal is per-FIELD, not the whole endpoint: any caller may legitimately
-    hold ``config.stt`` for the language and the toggles. Both halves of that are
-    pinned here, because a gate that also blocked the ordinary fields would
-    silently break shipped apps and a second dashboard session alike.
+    The refusal is per-FIELD: any caller may still write the language and toggles.
     """
 
     _PATH = "ggml-my-model.bin"
@@ -1019,9 +1129,10 @@ class TestSttConfigCustomModelBoundary:
         """
         resp = await core_mod.api_stt_config(self._put(body, user=self._OTHER_DASHBOARD))
 
+        # The route's own owner gate refuses this session before the custom-model
+        # check runs (and audits through the shared SEL path).
         assert resp.status == 403
         assert json.loads(resp.body)["code"] == "owner_only"
-        assert fake_sel.log_api_access.call_args.kwargs["outcome"] == "denied"
         assert self._stored(seeded_config) == {}
 
     @pytest.mark.asyncio
@@ -1052,19 +1163,19 @@ class TestSttConfigCustomModelBoundary:
         assert stored["endpointing"] is False
 
     @pytest.mark.asyncio
-    async def test_a_non_owner_dashboard_token_still_writes_the_ordinary_stt_fields(
+    async def test_a_non_owner_dashboard_token_is_refused_the_ordinary_stt_fields(
         self, seeded_config, fake_sel
     ) -> None:
-        """Narrowing the custom-model pair to the owner must not narrow the rest:
-        a second dashboard session keeps its language and toggles."""
+        """The speech settings are the owner's (and a teammate's): a dashboard
+        session that is neither, such as an allow-listed messaging user's, is
+        refused the whole write, not only the custom-model pair."""
         resp = await core_mod.api_stt_config(
             self._put({"language_code": "de-DE", "streaming": False}, user=self._OTHER_DASHBOARD)
         )
 
-        assert resp.status == 200
-        stored = self._stored(seeded_config)
-        assert stored["language_code"] == "de-DE"
-        assert stored["streaming"] is False
+        assert resp.status == 403
+        assert json.loads(resp.body)["code"] == "owner_only"
+        assert self._stored(seeded_config) == {}
 
     @pytest.mark.asyncio
     async def test_an_app_token_cannot_write_back_a_custom_selection_already_in_force(
@@ -1072,11 +1183,9 @@ class TestSttConfigCustomModelBoundary:
     ) -> None:
         """Refused on PRESENCE, not on whether it changes anything.
 
-        An earlier version allowed this as a harmless no-op. It is not one: the
-        handler reads its config BEFORE taking the write lock, so "custom is
-        already active" can be stale by the time the write lands — the owner
-        switches to a catalog model in between and the app's write puts custom
-        back. Refusing every `model: custom` from a non-owner closes that race.
+        The handler reads config BEFORE the write lock, so "custom is already active"
+        can be stale: the owner may switch models in between, and the app's write
+        would put custom back.
         """
         _seed_stt(
             seeded_config,
@@ -1107,11 +1216,8 @@ class TestSttConfigCustomModelBoundary:
     ) -> None:
         """400, not 500, on every JSON body that is not an object.
 
-        The array is the one that bites: it satisfies every `"field" in body`
-        membership test and then raises TypeError on the subscript, so the
-        endpoint answered a malformed request with a 500 — from inside the
-        security gate that runs first. The scalars reach the same subscript by a
-        shorter road. Refused once, before any field is read.
+        An array passes every `"field" in body` test and then raises TypeError on the
+        subscript inside the security gate.
         """
         resp = await core_mod.api_stt_config(self._put(body))
 
@@ -1153,8 +1259,12 @@ class TestSttConfigCustomModelBoundary:
         assert owner["custom_model_path"] == self._PATH
         assert owner["custom_model_sha256"] == self._DIGEST
 
+        # A dashboard session that is neither the owner nor a teammate is refused
+        # the whole read.
+        refused = await core_mod.api_stt_config(self._get(user=self._OTHER_DASHBOARD))
+        assert refused.status == 403
+        assert json.loads(refused.body)["code"] == "owner_only"
         for withheld in (
-            self._get(user=self._OTHER_DASHBOARD),
             self._get(app_token="meetings"),
             self._get(app_token=None),
         ):
@@ -1170,11 +1280,8 @@ class TestSttConfigCustomModelBoundary:
     ) -> None:
         """A served pair and a withheld one both leave a SEL row.
 
-        The write path audited only its refusal, so the READ half of the same
-        authorization decision was invisible: whether the pair was ever served, and to
-        whom, could not be reconstructed from the log. Both outcomes are recorded
-        because the useful question is the negative one -- "nobody but the owner was
-        served this" is only answerable if the allowed branch logs too.
+        "Nobody but the owner was served this" is only answerable if the allowed
+        branch logs too.
         """
         _seed_stt(
             seeded_config,
@@ -1184,7 +1291,8 @@ class TestSttConfigCustomModelBoundary:
         )
 
         await core_mod.api_stt_config(self._get())
-        await core_mod.api_stt_config(self._get(user=self._OTHER_DASHBOARD))
+        # An app token reads the settings but is withheld the pair.
+        await core_mod.api_stt_config(self._get(app_token="meetings"))
 
         reads = [
             call.kwargs
@@ -1200,8 +1308,9 @@ class TestSttConfigCustomModelBoundary:
         """No pair, no decision. This endpoint is fetched by the chat composer's voice
         hook on mount, not only by the settings page, so auditing a branch that
         discloses two empty strings would bury the rows that carry a value."""
-        await core_mod.api_stt_config(self._get())
+        body = json.loads((await core_mod.api_stt_config(self._get())).body)
 
+        assert (body["custom_model_path"], body["custom_model_sha256"]) == ("", "")
         assert [
             call.kwargs
             for call in fake_sel.log_api_access.call_args_list
@@ -1214,14 +1323,8 @@ class TestSttConfigCustomModelBoundary:
     ) -> None:
         """An ADMITTED custom-model write leaves a SEL row of its own.
 
-        The gate logged only its refusals, so the log answered "who was turned away"
-        and never "who chose the weights" -- and only the second names the file and
-        digest the gateway then verifies and loads. A denial-only record also
-        cannot tell an endpoint nobody exercised from one exercised successfully.
-
-        Same operation as the refusal, so both outcomes of one authorization decision
-        read as one operation: an ordinary write that names no custom field stays
-        silent, which the third assertion pins.
+        The log must answer "who chose the weights", not only who was turned away. It
+        uses the refusal's operation; a write naming no custom field stays silent.
         """
         resp = await core_mod.api_stt_config(
             self._put(
@@ -1264,7 +1367,9 @@ class TestCustomModelPairIsMaskedOnTheGeneralConfigRead:
         )
 
     @pytest.mark.asyncio
-    async def test_a_non_owner_general_read_masks_both_fields(self, seeded_config) -> None:
+    async def test_the_general_read_masks_both_fields_for_the_owner_too(
+        self, seeded_config
+    ) -> None:
         _seed_stt(
             seeded_config,
             model=stt_models.CUSTOM_MODEL,
@@ -1273,7 +1378,7 @@ class TestCustomModelPairIsMaskedOnTheGeneralConfigRead:
         )
         req = _req(
             app={"state": SimpleNamespace(owner_id="owner-1")},
-            user="messaging-user",
+            user="owner-1",
             app_token="",
         )
         req.method = "GET"

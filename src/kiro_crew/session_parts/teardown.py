@@ -46,6 +46,8 @@ async def reset(
     refuse_only_on_active_turn: bool = False,
     clear_conversation: bool = False,
     ends_conversation: bool = False,
+    stop_shared_children: bool = False,
+    forget_unused_start: bool = False,
     scope: Any | None = None,
 ) -> bool:
     """Reset a live session while preserving its persistence entry.
@@ -69,6 +71,8 @@ async def reset(
             refuse_only_on_active_turn=refuse_only_on_active_turn,
             clear_conversation=clear_conversation,
             ends_conversation=ends_conversation,
+            stop_shared_children=stop_shared_children,
+            forget_unused_start=forget_unused_start,
             scope=opened,
         )
 
@@ -112,6 +116,20 @@ def set_child_teardown_handler(self: SessionManager, handler: Any) -> None:
     self._lifecycle_boundary().set_child_teardown_handler(handler)
 
 
+def shared_session_keys_on_pid(self: SessionManager, pid: int) -> tuple[str, ...]:
+    """The live sub-agent sessions that share the process *pid* with a session here.
+
+    Such a session holds a handle on another session's runtime and is never
+    entered in this registry, so :meth:`runtime_pids` cannot list it. The
+    registered child-teardown handler, the ``SubagentManager``, owns those
+    handles and answers. Empty when no handler is registered.
+    """
+    handler: Any = self._lifecycle_boundary()._child_teardown
+    if handler is None:
+        return ()
+    return tuple(handler.shared_session_keys_on_pid(pid))
+
+
 def set_recycle_callback(self: SessionManager, cb: _RecycleCallback | None) -> None:
     """Register the lifecycle recycle callback."""
     self._lifecycle_boundary().set_recycle_callback(cb)
@@ -122,9 +140,9 @@ async def _fire_recycle_callback(self: SessionManager, key: str, *, reason: str)
     await self._lifecycle_boundary()._fire_recycle_callback(key, reason=reason)
 
 
-async def remove(self: SessionManager, key: str) -> None:
+async def remove(self: SessionManager, key: str, *, forget_unused_start: bool = False) -> None:
     """Retire a session while preserving its resumable mapping."""
-    await self._lifecycle_boundary().remove(key)
+    await self._lifecycle_boundary().remove(key, forget_unused_start=forget_unused_start)
 
 
 async def retire_kiro_identity_sessions(
@@ -139,6 +157,11 @@ async def retire_kiro_identity_sessions(
 async def flag_identity_stamp_mismatches(self: SessionManager, live: str) -> list[str]:
     """Mark sessions whose child provably spawned under a different account."""
     return await self._lifecycle_boundary().flag_identity_stamp_mismatches(live)
+
+
+def holds_kiro_process_of_unknown_account(self: SessionManager, live: str) -> bool:
+    """Whether a claimable Kiro-backed process's stamp proves neither *live* nor another account."""
+    return self._lifecycle_boundary().holds_kiro_process_of_unknown_account(live)
 
 
 async def _retire_kiro_subagent_runtimes(self: SessionManager, *, live: str = "") -> bool:
@@ -201,20 +224,41 @@ async def discard_conversation(
     replay: bool = True,
     skip_if_busy: bool = False,
     refuse_only_on_active_turn: bool = False,
+    refuse_if: Callable[[], bool] | None = None,
+    teardown_reason: str = "",
+    confirm_teardown: bool = False,
+    unconfirmed_handle_out: list | None = None,
 ) -> bool:
     """Drop native conversation state while retaining channel linkage.
 
     Returns whether a session was actually torn down; False means
-    ``skip_if_busy`` refused because a turn was in flight. See
-    :meth:`SessionLifecycleService.discard_conversation` for the guard's
-    atomicity contract.
+    ``skip_if_busy`` refused because a turn was in flight, or ``refuse_if``
+    answered true.  When ``confirm_teardown=True``, False is also returned
+    when the shared-KAS ``session/close`` was not confirmed by the host.
+    When ``unconfirmed_handle_out`` is a list and an unconfirmed KAS close
+    is detected, ``(runtime, session_id)`` is appended to it for retry.
+    See :meth:`SessionLifecycleService.discard_conversation` for the full
+    contract.
     """
     return await self._lifecycle_boundary().discard_conversation(
         key,
         replay=replay,
         skip_if_busy=skip_if_busy,
         refuse_only_on_active_turn=refuse_only_on_active_turn,
+        refuse_if=refuse_if,
+        teardown_reason=teardown_reason,
+        confirm_teardown=confirm_teardown,
+        unconfirmed_handle_out=unconfirmed_handle_out,
     )
+
+
+async def swap_conversation(self: SessionManager, key: str) -> str:
+    """Start a fresh native conversation for *key* on its live process.
+
+    Keeps the key's sub-agent runs; answers ``"swapped"``, ``"busy"`` or
+    ``"unavailable"``. See :meth:`SessionLifecycleService.swap_conversation`.
+    """
+    return await self._lifecycle_boundary().swap_conversation(key)
 
 
 async def drain_active_turns(self: SessionManager, timeout: float | None = None) -> int:
@@ -235,6 +279,11 @@ def absorb_orphaned_release(self: SessionManager, key: str) -> bool:
 def adopt_turn(self: SessionManager, key: str) -> None:
     """The calling task now holds *key*'s live permit; forget any orphan record."""
     self._lifecycle_boundary().adopt_turn(key)
+
+
+def retire_turn_permit(self: SessionManager, key: str, session: _Session) -> None:
+    """Record a just-popped session's permit holder and wake its parked claimants."""
+    self._lifecycle_boundary().retire_turn_permit(key, session)
 
 
 # ── Cancel ──
@@ -314,6 +363,11 @@ def open_replay_gap(self: SessionManager, key: str) -> None:
     self._lifecycle_boundary().open_replay_gap(key)
 
 
+def has_open_replay_gap(self: SessionManager, key: str) -> bool:
+    """Whether *key* is in a reset-to-reacquire window (session popped)."""
+    return self._lifecycle_boundary().has_open_replay_gap(key)
+
+
 def close_replay_gap(self: SessionManager, key: str) -> None:
     """End the window :meth:`open_replay_gap` opened."""
     self._lifecycle_boundary().close_replay_gap(key)
@@ -334,6 +388,6 @@ async def _eager_respawn(self: SessionManager, key: str) -> None:
     await self._lifecycle_boundary()._eager_respawn(key)
 
 
-async def drain_all_providers(self: SessionManager) -> list:
-    """Pop all registered sessions and return their providers."""
-    return await self._lifecycle_boundary().drain_all_providers()
+async def drain_all_providers(self: SessionManager, *, keep_busy: bool = False) -> list:
+    """Pop registered sessions and return their providers (``keep_busy`` skips a held one)."""
+    return await self._lifecycle_boundary().drain_all_providers(keep_busy=keep_busy)

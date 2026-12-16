@@ -42,9 +42,7 @@ def family(
     return build_family(tmp_path, monkeypatch, request)
 
 
-# --------------------------------------------------------------------------- #
 # The index
-# --------------------------------------------------------------------------- #
 
 
 def test_the_index_records_every_holder_in_owner_order(family: Family) -> None:
@@ -139,9 +137,7 @@ def test_divergent_names_a_forwarded_name_the_facade_also_binds(family: Family) 
     assert family.index.divergent() == ()
 
 
-# --------------------------------------------------------------------------- #
 # Writes and their undo
-# --------------------------------------------------------------------------- #
 
 
 def test_monkeypatch_reaches_every_reader_and_its_undo_restores_every_holder(
@@ -448,9 +444,7 @@ def test_deleting_a_name_nobody_holds_raises_the_plain_module_error(family: Fami
         delattr(family.facade, "never_bound")
 
 
-# --------------------------------------------------------------------------- #
 # Resolution of owners
-# --------------------------------------------------------------------------- #
 
 
 def _warm(family: Family) -> None:
@@ -550,9 +544,7 @@ def test_an_owner_still_running_its_body_is_waited_for_through_the_import_system
     assert family.facade.LIMIT == 3 and asked == []
 
 
-# --------------------------------------------------------------------------- #
 # install()
-# --------------------------------------------------------------------------- #
 
 
 def test_install_refuses_an_owner_that_is_not_imported_yet(family: Family) -> None:
@@ -623,9 +615,7 @@ def test_a_mirrored_module_without_an_index_is_a_plain_module() -> None:
         getattr(module, "value")
 
 
-# --------------------------------------------------------------------------- #
 # Adopting the mirror in a facade that already has a shape
-# --------------------------------------------------------------------------- #
 
 
 def test_a_forwarded_name_keeps_single_owner_forwarding(family: Family) -> None:

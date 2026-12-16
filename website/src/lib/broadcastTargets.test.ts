@@ -59,7 +59,13 @@ describe('matchesBroadcast presets', () => {
   })
   it('all reaches every local row', () => {
     expect(broadcastTargets(rows, base({ preset: 'all' }), ctx())).toHaveLength(rows.length)
-    expect(PRESET_STATES.all).toHaveLength(5)
+    // Every state a row can be in, and every other preset's states, are in `all`.
+    for (const s of rows) {
+      for (const st of slotBroadcastStates(s, { goalLoopActive: true })) expect(PRESET_STATES.all).toContain(st)
+    }
+    for (const states of Object.values(PRESET_STATES)) {
+      for (const st of states) expect(PRESET_STATES.all).toContain(st)
+    }
   })
   it('never reaches a peer-owned row', () => {
     expect(matchesBroadcast(peer, base(), ctx())).toBe(false)
@@ -71,18 +77,18 @@ describe('matchesBroadcast presets', () => {
   })
 })
 
-describe('crewmate mode', () => {
+describe('mate mode', () => {
   const rows = [busy, crew]
-  it('exclude drops crewmate chats', () => {
+  it('exclude drops mate chats', () => {
     expect(broadcastTargets(rows, base({ crewmates: 'exclude' }), ctx()).map(s => s.key)).toEqual(['busy'])
   })
-  it('only keeps crewmate chats', () => {
+  it('only keeps mate chats', () => {
     expect(broadcastTargets(rows, base({ crewmates: 'only' }), ctx()).map(s => s.key)).toEqual(['crew'])
   })
   it('include keeps both', () => {
     expect(broadcastTargets(rows, base({ crewmates: 'include' }), ctx())).toHaveLength(2)
   })
-  it('lets the caller recognise a kind-less crewmate chat', () => {
+  it('lets the caller recognise a kind-less mate chat', () => {
     const kindless: BroadcastSlot = { key: 'k', running: true, agent: 'astra' }
     const c = { ...ctx(), isCrewmate: (s: BroadcastSlot) => s.agent === 'astra' }
     expect(matchesBroadcast(kindless, base({ crewmates: 'exclude' }), c)).toBe(false)
@@ -114,7 +120,7 @@ describe('custom criteria', () => {
     const c = custom({ tagId: 't', pinnedOnly: true, activeWithinMs: 24 * 3600_000 })
     expect(broadcastTargets(rows, c, ctx()).map(s => s.key)).toEqual(['ok'])
   })
-  it('still applies the crewmate mode', () => {
+  it('still applies the mate mode', () => {
     expect(matchesBroadcast(crew, custom({ crewmates: 'exclude' }), ctx())).toBe(false)
   })
 })
@@ -129,6 +135,13 @@ describe('deliveryFor', () => {
     expect(deliveryFor({ key: 's', running: false, subagents_running: true })).toBe('after-work')
     expect(deliveryFor({ key: 'q', running: false, queue_depth: 2 })).toBe('after-work')
   })
+  it('starts a new turn on a cron tab whose run\'s sub-agents only the panel shows', () => {
+    // The server holds a send only behind children of the tab's own key
+    // (`subagents_hold_user_messages`), so the routed field promises no hold.
+    const cronTab = { key: 'cron-job7', running: false, subagents_running: false, subagents_running_routed: true }
+    expect(deliveryFor(cronTab)).toBe('new')
+    expect(sendSteers(cronTab)).toBe(false)
+  })
   it('steers only into a session\'s own running turn', () => {
     expect(sendSteers(busy)).toBe(true)
     expect(sendSteers({ key: 's', running: false, subagents_running: true })).toBe(false)
@@ -137,5 +150,9 @@ describe('deliveryFor', () => {
   it('says a turn parked on the user takes the message only after the answer', () => {
     expect(deliveryFor(gated)).toBe('after-answer')
     expect(deliveryFor({ key: 'q', running: true, needs_input: true })).toBe('after-answer')
+  })
+  it('steers a running turn whose last reply offered options', () => {
+    // An options line parks no turn, so the send joins the running one.
+    expect(deliveryFor({ key: 'o', running: true, has_options: true })).toBe('steer')
   })
 })

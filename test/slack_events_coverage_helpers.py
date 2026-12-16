@@ -39,13 +39,12 @@ def _fresh_trusted_bot_turn_ledger(_floor_monkeypatch):
 
 
 @pytest.fixture(name="_isolated_home", autouse=True)
-# nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- no test in the test_slack_events_coverage*.py modules calls monkeypatch.undo()
-def _isolated_home_fixture(tmp_path, monkeypatch):
+def _isolated_home_fixture(tmp_path, _floor_monkeypatch):
     """Point every home-derived path at ``tmp_path`` so nothing touches real HOME."""
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / ".kiro" / "crew"))
-    monkeypatch.setenv("KIRO_HOME", str(tmp_path / ".kiro"))
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / ".kiro" / "crew"))
+    _floor_monkeypatch.setenv("KIRO_HOME", str(tmp_path / ".kiro"))
+    _floor_monkeypatch.setenv("HOME", str(tmp_path))
+    _floor_monkeypatch.setenv("USERPROFILE", str(tmp_path))
     return tmp_path
 
 
@@ -107,7 +106,8 @@ async def _drain(orch: MagicMock) -> None:
     for _ in range(3):
         # flake-ok: three bounded zero-delay yields let fire-and-forget tasks start before the gather, moved verbatim
         await asyncio.sleep(0)
-    tasks = list(orch._handler_tasks) + list(ev._bg_tasks)
+    # A finished task can belong to an earlier test's closed loop, which gather refuses.
+    tasks = [t for t in (*orch._handler_tasks, *ev._bg_tasks) if not t.done()]
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -130,7 +130,9 @@ class _capture_respond:
             async def __aexit__(self_inner, *exc):
                 return False
 
-            async def post(self_inner, url, json=None):  # noqa: A002 - aiohttp kwarg name
+            async def post(
+                self_inner, url, json=None, proxy=None  # noqa: A002 - aiohttp kwarg name
+            ):
                 sink.append(json or {})
                 return MagicMock()
 
@@ -140,7 +142,7 @@ class _capture_respond:
         # _handle_slash reads response_url straight off the payload, so inject it
         # by patching the module's dict lookup target instead: simplest is to let
         # callers pass the URL through the payload. Tests using this helper set a
-        # response_url on the payload via _patch_payload below.
+        # response_url on the payload.
         self._orig = ev._handle_slash
         url = self._response_url
 

@@ -115,6 +115,10 @@ describe('provenance helpers', () => {
     expect(sourceLabel({})).toBe('Kiro Crew registry')
   })
 
+  it('labels a local install as local, never as the registry', () => {
+    expect(sourceLabel({ origin: 'local' })).toBe('Local install')
+  })
+
   it('verifies built-ins and kirocrew-authored core apps only', () => {
     expect(isVerified({ origin: 'builtin', author: 'x' })).toBe(true)
     expect(isVerified({ author: 'KiroCrew' })).toBe(true)
@@ -262,8 +266,8 @@ describe('server-computed trust fields (issue #580)', () => {
 
 describe('gradientFor', () => {
   it('is deterministic per name and returns a css gradient', () => {
-    expect(gradientFor('code-review-sage')).toBe(gradientFor('code-review-sage'))
-    expect(gradientFor('code-review-sage')).toMatch(/^linear-gradient\(135deg, #[0-9a-f]{6}, #[0-9a-f]{6}\)$/)
+    expect(gradientFor('issue-radar')).toBe(gradientFor('issue-radar'))
+    expect(gradientFor('issue-radar')).toMatch(/^linear-gradient\(135deg, #[0-9a-f]{6}, #[0-9a-f]{6}\)$/)
   })
 })
 
@@ -315,6 +319,19 @@ describe('normalizeRegistryApp', () => {
 })
 
 describe('normalizeInstalledApp', () => {
+  it('keeps a well-formed unavailable reason and drops a malformed one', () => {
+    const ok = normalizeInstalledApp({
+      name: 'skipped', unavailable: { reason: 'PermissionError: denied' },
+    } as unknown as InstalledApp)
+    expect(ok.unavailable).toEqual({ reason: 'PermissionError: denied' })
+    const bad = normalizeInstalledApp({
+      name: 'skipped', unavailable: { reason: 42 },
+    } as unknown as InstalledApp)
+    expect(bad.unavailable).toBeUndefined()
+    const loaded = normalizeInstalledApp({ name: 'loaded' } as unknown as InstalledApp)
+    expect('unavailable' in loaded).toBe(false)
+  })
+
   it('supplies a manifest and its lists for a record that has none', () => {
     // /api/apps mirrors on-disk records, so a hand-written or older app can
     // arrive with no manifest at all. Every render site indexes these lists.

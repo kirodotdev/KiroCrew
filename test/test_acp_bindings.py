@@ -7,8 +7,13 @@ state stays on the instance, so tests, ``AcpProvider.__new__`` builds and
 ``MagicMock(spec=AcpProvider)`` see the same members they always did. This file pins the
 binding contract:
 
-* the frozen member inventory -- every member, its kind, whether it is a coroutine or an
-  async generator, its signature (the ``self`` annotation aside) and the module that owns it;
+* the split-time member snapshot -- every member the class had when it was split is still
+  there with its kind, whether it is a coroutine or an async generator, its signature (the
+  ``self`` annotation aside) and the module that owns it; a member added later needs no
+  entry, and the snapshot may only lose entries;
+* every member the class has now, read off the class, lives in the facade or in a listed
+  owner, under its own name there; the class body binds each name once; every
+  annotation-only field is written by an owner member;
 * each bound member IS its owner's function, and no owner keeps an unbound ``self`` function;
 * no bound function uses zero-argument ``super()``, ``__class__`` or a name-mangled
   attribute, which only work inside a class body;
@@ -40,36 +45,53 @@ from kiro_crew.providers.acp import AcpProvider
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_acp_bindings")
 
-#: Member -> (kind, coroutine, signature digest, owning module). Frozen at the split: the
-#: kind, coroutine flag and signature are BASE's; the owner is where the member lives now.
+SHARED_BINDINGS_CHECKS = (
+    "the_field_scan_counts_every_read_and_write_shape",
+    "the_class_only_scan_can_fail",
+)
+
+#: Member -> (kind, coroutine, signature digest, owning module) for the members the class
+#: had when it was split: the kind, coroutine flag and signature are BASE's; the owner is
+#: where the member lives now. A ratchet: a member removed from the class drops its entry,
+#: a member added to the class gets none.
 _MEMBERS: dict[str, tuple[str, object, str, str]] = {
-    "__init__": ("function", False, "22e43ccb505a", "acp"),
+    "__init__": ("function", False, "2012aef81e70", "acp"),
     "_abc_impl": ("data", False, "", ""),
     "_advertised_effort_levels": ("function", False, "93b23ca4342b", "acp_model_effort"),
     "_apply_effort_overlay": ("function", False, "66550c0d40fa", "acp_cli_overlay"),
-    "_apply_initial_effort": ("function", True, "b60c5fea256e", "acp_model_effort"),
+    "_apply_initial_effort": ("function", True, "f98202aa3d70", "acp_model_effort"),
     "_apply_tool_search_overlay": ("function", False, "b60c5fea256e", "acp_cli_overlay"),
     "_bind_unbound_effort": ("function", True, "b60c5fea256e", "acp_model_effort"),
     "_effort_model": ("property", False, "bb418bb7ece8", "acp"),
     "_emit_kiro_startup_metric": ("function", False, "4c7cfd604f41", "acp_runtime_start"),
     "_inline_turn_finished_cleanly": ("function", False, "a6632a57e602", "acp_turns"),
-    "_load_session_with_retry": ("function", True, "cf2f42090789", "acp_runtime_start"),
+    "_kas_shutdown_unconfirmed": ("data", False, "", ""),
+    "_kas_unconfirmed_runtime": ("data", False, "", ""),
+    "_kas_unconfirmed_session_id": ("data", False, "", ""),
+    "_load_session_with_retry": ("function", True, "4e45b8d1ee8b", "acp_runtime_start"),
     "_member_session_key": ("function", False, "bb418bb7ece8", "acp_runtime_start"),
     "_note_zero_tool_servers": ("function", True, "b60c5fea256e", "acp_runtime_start"),
     "_owning_channel_id": ("function", False, "f21e39ec5ffb", "acp_runtime_start"),
     "_owning_session_key": ("function", False, "bb418bb7ece8", "acp_runtime_start"),
+    "_prejoined_chat_share": ("data", False, "", ""),
     "_ready_confirmed_session": ("function", True, "b60c5fea256e", "acp_turns"),
     "_reclaim_work_dir": ("function", True, "b60c5fea256e", "acp_lifecycle"),
-    "_resolve_effort": ("function", False, "f21e39ec5ffb", "acp_model_effort"),
-    "_set_effort_config_option": ("function", True, "b9de7871fd78", "acp_model_effort"),
+    "_recover_effort_overlay": ("function", True, "b60c5fea256e", "acp_cli_overlay"),
+    "_resolve_effort": ("function", False, "c94d82a879f8", "acp_model_effort"),
+    "_set_effort_config_option": ("function", True, "781523828432", "acp_model_effort"),
     "_start_kiro_runtime": ("function", True, "b60c5fea256e", "acp_runtime_start"),
     "_start_kiro_runtime_impl": ("function", True, "bb38224e64f4", "acp_runtime_start"),
     "_to_llm_event": ("staticmethod", False, "9400e81ecdfb", "acp_turns"),
     "_tool_search_settings": ("function", False, "da838953900b", "acp"),
     "accepts_effort_level": ("function", False, "581451d2b011", "acp_model_effort"),
+    "accepts_elicitation": ("property", False, "a6632a57e602", "acp"),
+    "advertised_commands": ("function", False, "92d6193dbe19", "acp"),
+    "agent_prompt_upgrade_notice": ("property", False, "bb418bb7ece8", "acp"),
+    "agent_turn_pending": ("function", False, "a6632a57e602", "acp_turns"),
     "agent_version": ("property", False, "bb418bb7ece8", "acp"),
+    "answer_elicitation": ("function", True, "8ba26aba28fc", "acp"),
     "approval_withdrawable": ("data", False, "", ""),
-    "approve_tool": ("function", True, "d240c0f882a7", "acp"),
+    "approve_tool": ("function", True, "86811c6ce780", "acp"),
     "available_models": ("function", False, "92d6193dbe19", "acp"),
     "background_launch": ("function", False, "d85112f1c4e4", "acp"),
     "billing_stats": ("function", False, "8a5937500587", "acp"),
@@ -79,7 +101,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "change_effort": ("function", True, "581451d2b011", "acp_model_effort"),
     "child_fidelity_aware": ("property", False, "a6632a57e602", "acp"),
     "cleanup_session": ("function", True, "c284282f8a1d", "acp_lifecycle"),
-    "clear_effort": ("function", True, "16180c63d5e6", "acp_model_effort"),
+    "clear_effort": ("function", True, "7830fb6429af", "acp_model_effort"),
     "client": ("property", False, "4d5584e1d14b", "acp"),
     "compact": ("function", True, "416a3df991e6", "acp_turns"),
     "compaction_self_managed": ("property", False, "a6632a57e602", "acp"),
@@ -94,71 +116,119 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "defer_replay_sid_promotion": ("property", False, "a6632a57e602", "acp"),
     "discard_unanswered_prompt": ("function", True, "a6632a57e602", "acp"),
     "disown_work_dir": ("function", False, "b60c5fea256e", "acp_lifecycle"),
+    "engine_fallback_notice": ("property", False, "bb418bb7ece8", "acp"),
     "exit_code": ("property", False, "8dc15be1dfda", "acp"),
+    "fast_mode_enabled": ("function", False, "16180c63d5e6", "acp_model_effort"),
+    "fast_mode_unavailable": ("function", False, "f21e39ec5ffb", "acp_model_effort"),
     "get_valid_effort_levels": ("function", False, "6806e867af4e", "acp"),
+    "harness_compact_verb_advertised": ("property", False, "a6632a57e602", "acp"),
     "harness_managed_compaction_backend": ("property", False, "f21e39ec5ffb", "acp"),
+    "harness_pin": ("property", False, "bb418bb7ece8", "acp"),
     "has_active_turn": ("function", False, "a6632a57e602", "acp"),
     "has_unfinished_turn": ("function", False, "a6632a57e602", "acp"),
     "is_acp_runtime_backend": ("property", False, "a6632a57e602", "acp"),
     "is_alive": ("function", False, "a6632a57e602", "acp"),
     "is_claude_backend": ("property", False, "a6632a57e602", "acp"),
     "is_codex_backend": ("property", False, "a6632a57e602", "acp"),
+    "is_copilot_backend": ("property", False, "a6632a57e602", "acp"),
     "is_deepseek_backend": ("property", False, "a6632a57e602", "acp"),
     "is_goose_backend": ("property", False, "a6632a57e602", "acp"),
     "is_kas_backend": ("property", False, "a6632a57e602", "acp"),
     "is_kiro_backend": ("property", False, "a6632a57e602", "acp"),
+    "is_mimocode_backend": ("property", False, "a6632a57e602", "acp"),
     "is_opencode_backend": ("property", False, "a6632a57e602", "acp"),
     "is_pi_backend": ("property", False, "a6632a57e602", "acp"),
+    "is_strands_backend": ("property", False, "a6632a57e602", "acp"),
     "is_process_alive": ("function", False, "a6632a57e602", "acp"),
     "is_session_sharing_eligible": ("property", False, "a6632a57e602", "acp"),
+    "kas_active_mode_id": ("property", False, "bb418bb7ece8", "acp"),
     "kas_auto_approved_capabilities": ("property", False, "45debfdb1d02", "acp"),
+    "kas_command_call": ("function", True, "0c8766b65545", "acp"),
+    "kas_folder_hooks_projected": ("property", False, "a6632a57e602", "acp"),
     "kas_projected_agent": ("property", False, "bb418bb7ece8", "acp"),
+    "kas_registered_agents": ("property", False, "908b88c4efab", "acp"),
+    "kiro_cli_model_notice": ("property", False, "bb418bb7ece8", "acp"),
+    "known_limitation_notice": ("property", False, "bb418bb7ece8", "acp"),
     "last_compaction_transient": ("property", False, "a6632a57e602", "acp"),
     "last_infra_error": ("property", False, "134c3f4bdad2", "acp"),
     "last_steer_monotonic": ("property", False, "59162e39f6f1", "acp"),
     "loaded_capability_template": ("property", False, "bb418bb7ece8", "acp"),
     "manual_compact_unsupported_backend": ("property", False, "f21e39ec5ffb", "acp"),
+    "mate_worker_kit_supported": ("property", False, "a6632a57e602", "acp"),
+    "mate_worker_mcp_tool_limits_supported": ("property", False, "a6632a57e602", "acp"),
+    "mate_worker_native_tool_limits_supported": ("property", False, "a6632a57e602", "acp"),
+    "mate_worker_prompt_in_context": ("property", False, "a6632a57e602", "acp"),
+    "mate_worker_tool_limits_supported": ("property", False, "a6632a57e602", "acp"),
     "maybe_refresh_available_models": ("function", True, "9de63ef05543", "acp_model_effort"),
+    "mark_keepalive_routed": ("function", False, "b60c5fea256e", "acp"),
+    "mark_mcp_config_changed": ("function", False, "b60c5fea256e", "acp"),
     "mcp_config_hot_reload": ("property", False, "a6632a57e602", "acp"),
+    "mcp_config_relaunch_reload": ("property", False, "a6632a57e602", "acp"),
+    "mcp_config_wire_reinject": ("property", False, "a6632a57e602", "acp"),
     "mcp_session_report": ("function", False, "89ea891969f7", "acp"),
+    "mcp_sign_in_ended": ("function", False, "bf3b35f7e368", "acp"),
     "member_capabilities_supported": ("property", False, "a6632a57e602", "acp"),
     "member_dispatch_mounted": ("property", False, "16180c63d5e6", "acp"),
     "member_tool_limits_supported": ("property", False, "a6632a57e602", "acp"),
+    "mode_pinned_notice": ("property", False, "bb418bb7ece8", "acp"),
     "model_pin_partial": ("property", False, "bb418bb7ece8", "acp"),
     "model_pin_refused": ("property", False, "bb418bb7ece8", "acp"),
     "native_context_documents": ("property", False, "8cab7a4db01b", "acp"),
     "native_steering": ("property", False, "a6632a57e602", "acp"),
     "new_conversation": ("function", True, "b60c5fea256e", "acp"),
+    "note_tool_heartbeat": ("function", False, "7879d661dde4", "acp"),
+    "note_user_message": ("function", False, "ce7410240196", "acp"),
     "process_instance": ("property", False, "bb418bb7ece8", "acp"),
     "prompt_timeout_for_deadline": ("function", False, "b97d05f9c710", "acp"),
+    "prompts_written": ("property", False, "8dc15be1dfda", "acp"),
     "reapply_live_effort": ("function", True, "581451d2b011", "acp_model_effort"),
-    "reject_tool": ("function", True, "84bed4474307", "acp"),
+    "reject_tool": ("function", True, "8f224062db90", "acp"),
+    "reports_compaction": ("property", False, "a6632a57e602", "acp"),
     "reports_effort_support": ("data", False, "", ""),
+    "reports_turn_usage": ("property", False, "a6632a57e602", "acp"),
+    "sandbox_mode": ("property", False, "f21e39ec5ffb", "acp"),
     "served_model": ("property", False, "bb418bb7ece8", "acp"),
+    "stream_unsolicited": ("function", "agen", "0bdd19141cbc", "acp_turns"),
+    "swaps_conversation_in_place": ("property", False, "a6632a57e602", "acp"),
+    "switches_by_relaunch": ("property", False, "a6632a57e602", "acp"),
+    "session_activity_at": ("property", False, "c2eec8a41739", "acp"),
     "session_id": ("property", False, "bb418bb7ece8", "acp"),
+    "session_head_held": ("property", False, "a6632a57e602", "acp"),
+    "set_delete_delay": ("function", False, "ef2ab8d662c5", "acp"),
+    "set_fast_mode": ("function", True, "f3245181ea43", "acp_model_effort"),
+    "set_mcp_consent_hook": ("function", False, "22ee97a0c04c", "acp"),
+    "set_mcp_sign_in_ended_hook": ("function", False, "1ad470964708", "acp"),
     "set_model": ("function", True, "9c3df1e3fc63", "acp_model_effort"),
+    "set_ultracode": ("function", True, "f3245181ea43", "acp_model_effort"),
     "set_work_dir_claim_probe": ("function", False, "5fa0fa7a5959", "acp_lifecycle"),
+    "settings_withheld_cause": ("function", False, "bb418bb7ece8", "acp"),
     "shutdown": ("function", True, "b60c5fea256e", "acp_lifecycle"),
     "start": ("function", True, "b60c5fea256e", "acp_lifecycle"),
-    "steer": ("function", True, "b0a837a37097", "acp_turns"),
+    "steer": ("function", True, "19314a5fce4a", "acp_turns"),
     "steer_needs_loss_recovery": ("property", False, "a6632a57e602", "acp"),
-    "stream": ("function", "agen", "e4e5c768b805", "acp_turns"),
+    "steer_upgrade_notice": ("property", False, "bb418bb7ece8", "acp"),
+    "stream": ("function", "agen", "fa113e1bf480", "acp_turns"),
     "stream_command": ("function", "agen", "c5944af5c808", "acp_turns"),
+    "stream_observe": ("function", "agen", "2ae10f4cbd2c", "acp_turns"),
     "supports_effort": ("function", False, "a6632a57e602", "acp_model_effort"),
     "supports_refusal_steer": ("property", False, "a6632a57e602", "acp"),
     "supports_steer": ("property", False, "a6632a57e602", "acp"),
+    "take_batch_refusal": ("function", False, "85a6851f62f8", "acp"),
+    "take_floor_refusal": ("function", False, "85a6851f62f8", "acp"),
+    "tested_version_notice": ("property", False, "bb418bb7ece8", "acp"),
     "tool_search_settings": ("property", False, "da838953900b", "acp"),
+    "telemetry_unconfirmed_notice": ("property", False, "bb418bb7ece8", "acp"),
     "touch_activity": ("function", False, "b60c5fea256e", "acp"),
+    "ultracode_enabled": ("function", False, "16180c63d5e6", "acp_model_effort"),
     "uses_kiro_identity_store": ("property", False, "a6632a57e602", "acp"),
     "wait_for_compaction": ("function", True, "1d8ef804d52e", "acp_turns"),
-    "wait_for_declared_mcp": ("function", True, "921c3727b83c", "acp"),
+    "wait_for_declared_mcp": ("function", True, "e0719edb9cf3", "acp"),
     "wait_turn_done": ("function", True, "48da118c69ff", "acp"),
+    "watch_agent_turns": ("function", False, "42d751137554", "acp_turns"),
+    "withheld_credentials_notice": ("property", False, "bb418bb7ece8", "acp"),
     "work_scratch_dir": ("property", False, "d921fd8d443d", "acp"),
+    "zero_tool_ban_notice": ("property", False, "bb418bb7ece8", "acp"),
 }
-
-#: Class-level annotations the split adds: fields first set by a member an owner defines,
-#: declared in the class so type checkers know them. An annotation creates no attribute.
-_DECLARED = frozenset({"_picker_probe_at"})
 
 _PACKAGE = "kiro_crew.providers"
 _FACADE = acp_provider.__name__
@@ -166,6 +236,39 @@ _FACADE = acp_provider.__name__
 
 def _owners() -> list[ModuleType]:
     return [sys.modules[name] for name in acp_provider._ACP_PROVIDER_OWNERS]
+
+
+def _present_members() -> set[str]:
+    """Every member the class defines itself: its non-dunder attributes and ``__init__``."""
+    return {
+        name
+        for name in vars(AcpProvider)
+        if not (name.startswith("__") and name.endswith("__")) or name == "__init__"
+    }
+
+
+def _annotation_only_fields() -> set[str]:
+    """Class-level annotations with no value: fields an owner member first sets, declared
+    in the class so type checkers know them."""
+    return set(AcpProvider.__dict__.get("__annotations__", {})) - set(vars(AcpProvider))
+
+
+def _bound_function(value: Any) -> Any:
+    """The function behind a class attribute, or None for a data member."""
+    if isinstance(value, staticmethod):
+        return value.__func__
+    if isinstance(value, property):
+        return value.fget
+    return value if inspect.isfunction(value) else None
+
+
+def _statics_of(owner: str) -> set[str]:
+    """The class's static methods whose function *owner* defines."""
+    return {
+        name
+        for name, value in vars(AcpProvider).items()
+        if isinstance(value, staticmethod) and value.__func__.__module__ == owner
+    }
 
 
 def _signature_digest(fn: Any) -> str:
@@ -193,12 +296,8 @@ def _self_functions(
     tree: ast.Module, owner: str = ""
 ) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
     """The owner's functions the class binds: every ``self``-first function, plus the
-    ones the inventory records as static methods of *owner*."""
-    statics = {
-        name
-        for name, (kind, _, _, home) in _MEMBERS.items()
-        if kind == "staticmethod" and home and f"{_PACKAGE}.{home}" == owner
-    }
+    ones the class holds as static methods of *owner*."""
+    statics = _statics_of(owner)
     return [
         node
         for node in tree.body
@@ -207,15 +306,115 @@ def _self_functions(
     ]
 
 
-def test_the_member_set_is_the_frozen_inventory() -> None:
-    present = {
-        name
-        for name in vars(AcpProvider)
-        if not (name.startswith("__") and name.endswith("__")) or name == "__init__"
+def test_every_split_member_is_still_on_the_class() -> None:
+    assert sorted(set(_MEMBERS) - _present_members()) == []
+
+
+def _placement_gaps(cls: type, owners: tuple[str, ...]) -> list[str]:
+    """Members of *cls* whose function lives outside the facade and *owners*, or that an
+    owner does not hold under the member's own name."""
+    gaps: list[str] = []
+    for name, value in sorted(vars(cls).items()):
+        fn = _bound_function(value)
+        if fn is None or (name.startswith("__") and name != "__init__"):
+            continue
+        home = fn.__module__
+        if home == _FACADE:
+            continue
+        if home not in owners:
+            gaps.append(f"{name}: defined in {home}")
+        elif vars(sys.modules[home]).get(name) is not fn:
+            gaps.append(f"{name}: {home} holds no {name} that is this function")
+    return gaps
+
+
+def test_every_member_lives_in_the_facade_or_a_listed_owner_under_its_own_name() -> None:
+    owners = acp_provider._ACP_PROVIDER_OWNERS
+    homes = {
+        fn.__module__
+        for name in _present_members()
+        if (fn := _bound_function(vars(AcpProvider)[name])) is not None
     }
-    present |= set(AcpProvider.__dict__.get("__annotations__", {}))
-    assert sorted(present ^ (set(_MEMBERS) | _DECLARED)) == []
-    assert not _DECLARED & set(vars(AcpProvider))
+    # The class read finds members in the facade and in every owner.
+    assert homes >= {_FACADE, *owners}
+    assert _placement_gaps(AcpProvider, owners) == []
+
+
+def test_the_placement_scan_can_fail() -> None:
+    owner = "kiro_crew.providers.acp_turns"
+    turns = sys.modules[owner]
+
+    class Misbound:
+        stream = turns.stream
+        renamed = turns.cancel
+        foreign = staticmethod(inspect.signature)
+
+    assert _placement_gaps(Misbound, (owner,)) == [
+        "foreign: defined in inspect",
+        f"renamed: {owner} holds no renamed that is this function",
+    ]
+
+
+def _rebound_names(cls: ast.ClassDef) -> list[str]:
+    """Names the class body binds more than once. A ``@<name>.setter`` or ``.deleter``
+    function extends its property and is not a second binding."""
+    seen: dict[str, int] = {}
+    for node in cls.body:
+        names: list[str] = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            accessor = any(
+                isinstance(d, ast.Attribute)
+                and d.attr in ("setter", "deleter")
+                and isinstance(d.value, ast.Name)
+                and d.value.id == node.name
+                for d in node.decorator_list
+            )
+            if not accessor:
+                names.append(node.name)
+        elif isinstance(node, ast.Assign):
+            names.extend(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.append(node.target.id)
+        for name in names:
+            seen[name] = seen.get(name, 0) + 1
+    return sorted(name for name, count in seen.items() if count > 1)
+
+
+def _facade_class() -> ast.ClassDef:
+    return next(
+        node
+        for node in _tree(acp_provider).body
+        if isinstance(node, ast.ClassDef) and node.name == "AcpProvider"
+    )
+
+
+def test_the_class_body_binds_each_name_once() -> None:
+    cls = _facade_class()
+    assert len(cls.body) > len(_owners())
+    assert _rebound_names(cls) == []
+
+
+def test_the_rebinding_scan_can_fail() -> None:
+    cls = ast.parse(
+        "class C:\n"
+        "    @property\n    def p(self): ...\n"
+        "    @p.setter\n    def p(self, v): ...\n"
+        "    def stream(self): ...\n"
+        "    stream = _acp_turns.stream\n"
+        "    x: int = 0\n"
+        "    x = 1\n"
+    ).body[0]
+    assert isinstance(cls, ast.ClassDef)
+    assert _rebound_names(cls) == ["stream", "x"]
+
+
+def test_each_annotation_only_field_is_written_by_an_owner_member() -> None:
+    declared = _annotation_only_fields()
+    assert declared
+    written: set[str] = set()
+    for module in _owners():
+        written |= _fields(_self_functions(_tree(module), module.__name__))[0]
+    assert sorted(declared - written) == []
 
 
 @pytest.mark.parametrize("name", sorted(_MEMBERS))
@@ -240,16 +439,20 @@ def test_each_member_keeps_its_kind_shape_and_owner(name: str) -> None:
 
 
 def test_every_owner_lists_in_the_facade_and_holds_its_members() -> None:
-    homes = {owner for _kind, _c, _d, owner in _MEMBERS.values() if owner and owner != "acp"}
-    listed = {name.rsplit(".", 1)[-1] for name in acp_provider._ACP_PROVIDER_OWNERS}
-    assert homes == listed
+    homes = {
+        fn.__module__
+        for name in _present_members()
+        if (fn := _bound_function(vars(AcpProvider)[name])) is not None
+    } - {_FACADE}
+    assert homes
+    assert homes == set(acp_provider._ACP_PROVIDER_OWNERS)
 
 
 @pytest.mark.parametrize("owner", acp_provider._ACP_PROVIDER_OWNERS)
 def test_no_owner_keeps_an_unbound_self_function(owner: str) -> None:
     module = sys.modules[owner]
     for node in _self_functions(_tree(module), owner):
-        assert node.name in _MEMBERS, f"{owner}.{node.name} is bound on no class"
+        assert node.name in vars(AcpProvider), f"{owner}.{node.name} is bound on no class"
         assert _member_function(node.name) is vars(module)[node.name]
 
 
@@ -267,11 +470,6 @@ def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[s
         if isinstance(spelled, str) and spelled.startswith("__") and not spelled.endswith("__"):
             found.append(spelled)
     return found
-
-
-def test_the_class_only_scan_can_fail() -> None:
-    tree = ast.parse("def f(self):\n    super().g()\n    return __class__, self.__hidden\n")
-    assert sorted(_class_only_constructs(tree.body[0])) == ["__class__", "__hidden", "super()"]
 
 
 @pytest.mark.parametrize("owner", acp_provider._ACP_PROVIDER_OWNERS)
@@ -364,17 +562,8 @@ def _fields(fns: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> tuple[set[str]
                 and isinstance(node.args[1].value, str)
             ):
                 (written if func.id == "setattr" else read).add(node.args[1].value)
-    return written - set(_MEMBERS), read - written - set(_MEMBERS)
-
-
-def test_the_field_scan_counts_every_read_and_write_shape() -> None:
-    tree = ast.parse(
-        "def f(self):\n"
-        "    self.a = 1\n    del self.b\n    self.c[k] = v\n    del self.d[k]\n"
-        "    self.e.add(1)\n    self.f.setdefault(k, v)\n    setattr(self, 'g', 1)\n"
-        "    return self.h, getattr(self, 'i', None), hasattr(self, 'j'), self.e\n"
-    )
-    assert _fields([tree.body[0]]) == ({"a", "b", "c", "d", "e", "f", "g"}, {"h", "i", "j"})
+    members = _present_members()
+    return written - members, read - written - members
 
 
 def _listed(doc: str, label: str) -> set[str]:
@@ -399,9 +588,10 @@ def test_owners_log_under_the_provider_logger(owner: str) -> None:
 
 def test_the_bound_function_scans_include_every_static_method() -> None:
     statics = {
-        name: f"{_PACKAGE}.{home}"
-        for name, (kind, _, _, home) in _MEMBERS.items()
-        if kind == "staticmethod" and home.startswith("acp_")
+        name: value.__func__.__module__
+        for name, value in vars(AcpProvider).items()
+        if isinstance(value, staticmethod)
+        and value.__func__.__module__ in acp_provider._ACP_PROVIDER_OWNERS
     }
     assert statics
     scanned = {

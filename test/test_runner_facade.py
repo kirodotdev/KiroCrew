@@ -91,9 +91,7 @@ def test_the_owners_are_every_runner_sibling_in_layer_order() -> None:
     )
 
 
-# --------------------------------------------------------------------------- #
 # Owners never import the facade, and import each other in one direction.
-# --------------------------------------------------------------------------- #
 
 
 def _runtime_imports(tree: ast.Module, package: str = _PACKAGE) -> set[str]:
@@ -197,6 +195,7 @@ def _src_files(src: Path) -> list[Path]:
     return sorted(src.rglob("*.py"))
 
 
+@source_corpus.untraced()
 def _owner_importers(src: Path, owners: frozenset[str]) -> list[str]:
     """Files under *src* that import one of *owners* at all, the owners and facade aside."""
     found = []
@@ -244,9 +243,7 @@ def test_nothing_else_in_src_imports_an_owner() -> None:
     assert _owner_importers(src, frozenset(runner_module._RUNNER_OWNERS)) == []
 
 
-# --------------------------------------------------------------------------- #
 # Owners log under the facade's logger; the refusals keep the facade's name.
-# --------------------------------------------------------------------------- #
 
 
 def _foreign_loggers(tree: ast.Module) -> list[str]:
@@ -315,9 +312,7 @@ def test_a_refusal_renders_under_the_facade_path(name: str) -> None:
     assert text == f"{_FACADE}.{name}: no slot\n"
 
 
-# --------------------------------------------------------------------------- #
 # The facade keeps every name the one-module file bound.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_base_module_name_still_resolves_on_the_facade() -> None:
@@ -338,9 +333,7 @@ def test_the_star_export_is_the_one_module_files() -> None:
     assert [name for name in runner_module.__all__ if not hasattr(runner_module, name)] == []
 
 
-# --------------------------------------------------------------------------- #
 # No name a test patches through the facade is read by an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
@@ -355,7 +348,7 @@ def _test_tree_files() -> list[Path]:
         name = path.name
         if rel == "conftest.py" or path.is_relative_to(test_root):
             files.append(path)
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel
             or name.startswith("test_")
             or name.endswith("_test.py")
@@ -426,6 +419,7 @@ def _patched_through_the_facade(files: list[Path], spellings: dict[str, str]) ->
 
 
 @functools.lru_cache(maxsize=1)
+@source_corpus.untraced()
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through any spelling of the facade, read once."""
     spellings = _facade_spellings(_REPO_ROOT / "src")
@@ -454,7 +448,7 @@ def test_the_test_tree_walk_reaches_every_collected_tree() -> None:
 
 
 def test_the_patch_scan_sees_the_facade_patches_it_must() -> None:
-    # test_taskq_runner_adapter.py pages the adoption sweep through _ADOPT_SCAN_PAGE, and
+    # test_taskq_runner_adapter_durability.py pages the adoption sweep through _ADOPT_SCAN_PAGE, and
     # test_taskrunner_taskq.py counts adopt_orphaned_rows calls; both are read by kept code.
     assert {"_ADOPT_SCAN_PAGE", "adopt_orphaned_rows"} <= _corpus_patched_names()
 

@@ -15,7 +15,7 @@ from here rather than restated:
   ceilings (cgroup scope, RLIMIT, file descriptors).
 
 Counts are deliberately absent from this document. Every posture count is
-derived at runtime by `security_posture.py` and rendered in Settings → Security
+derived at runtime by `security_posture_controls.py` and rendered in Settings → Security
 from `GET /api/security/posture`; a number written into prose goes stale silently
 while the code it describes keeps changing.
 
@@ -51,11 +51,13 @@ DNS rebinding, unauthenticated remote access, and the rest) is in
 | Boundary | Trusted side | Untrusted side | Enforced by |
 |---|---|---|---|
 | Gateway process ↔ agent subprocess | Kiro Crew gateway | `kiro-cli` + every tool/MCP descendant | OS sandbox (`sandbox.py`), env scrub, cgroup scope |
-| Agent tool request ↔ execution | the PreToolUse gate's decision | the tool call as the model phrased it | `hooks.py:HookManager.on_tool_call` |
+| Agent tool request ↔ execution | the PreToolUse gate's decision | the tool call as the model phrased it | `hook_runtime/hook_manager.py:HookManager.on_tool_call` |
 | Operator ceiling ↔ agent | keystone files under the data home | every agent read/write path | `security.is_sensitive_path` / `is_sensitive_write_path` |
 | Agent output ↔ any human or external service | nothing | all agent-derived text | `redact_credentials` / `redact_exfiltration_urls` / `StreamRedactor` |
 | Browser ↔ dashboard | authenticated session | any other origin or host | token auth, CSRF Origin check, Host allowlist |
-| Slack workspace ↔ gateway | owner + allowlisted users | every other Slack sender | owner lock, `is_allowed_user`, Enterprise Grid check |
+| Slack workspace ↔ gateway | owner, plus `slack.shared_access` users when the owner turns it on (off by default; they act as the owner) | every other Slack sender | owner lock, `is_allowed_user` / `is_shared_user`, Enterprise Grid check |
+| Telegram, Teams, Webex and Discord ↔ gateway | every identity on the channel's allow-list, for their own turns, which run the operator's tools under `agent.approval_mode`; `/yolo`, tool approvals, Trust and the owner's own sessions stay with the channel's owner | every other sender | the channel's allow-list (`allowed_user_ids` / `allowed_emails`), owner check `messaging/commands.py:is_channel_owner` |
+| Remote gateway ↔ a connected computer (preview `connected_computers`) | the local user's native consent and the one folder it picked | every request the remote gateway sends | local grant store + OS fence per command (`bwrap` + seccomp on Linux; none, so unavailable, on macOS and Windows), scoped credential proof-of-possession (bearer never sent) plus nonce-bound, directional sequenced MACs on every frame after `hello` on its own connect route (exempt from the dashboard gate only while the preview is on; off, that path meets the gate and then 404s like any unserved path), and authenticated heartbeats so a relay dropping the tail cannot hold a connection open (a missed deadline interrupts, never refuses); only an authenticated `admitted` resets back-off and only an authenticated `refusal` naming an explicit end (revoked, removed, replaced, another computer) ends a grant (close codes and upgrade statuses are relay-forgeable and never read); sharing renews automatically over SSH, before or after expiry, presenting the old credential, accepted iff the device record is still active at that credential's `cgen`; Disconnect, Remove and a local Off's queued forget write the revocation on the record at once, and a dashboard logout neither accepts, revokes nor ends a connector credential (every dashboard sink refuses its audience); terminal states persist on the grant, a failed write retried while it stays stopped ([providers](../system-specs/modules/providers.md#connected-computers-handshake-and-confinement)) |
 
 The single most important structural property: **the PreToolUse gate is
 Kiro Crew's own gate, not the agent's.** Denied commands and the governance
@@ -106,7 +108,7 @@ trades that for hiding the stores from every subprocess.
 spelling are reached by internal callers and by the governance `sandbox.min_level`
 ordinal floor
 (`_ORDINAL_SCALES["sandbox"] = ("off", "standard", "cc", "strict")`), which clamps
-a requested mode **up** before resolution, so an enterprise floor confines even a
+a requested mode **up** before resolution, so an LTS floor confines even a
 `mode="off"` call. Those two are not values an operator writes into `agent.sandbox`.
 Per-tier hidden paths, the empirical backend probes, the nested-passthrough rule
 and the fail-closed/fail-open flags are specified in
@@ -188,9 +190,9 @@ described honestly for the tier it runs at:
   `is_sensitive_bash_command` deliberately matches no paths: a text matcher
   cannot hold against `python -c open(...)`, `awk`, a variable or a `cd`, and
   every spelling it did close denied ordinary commands whenever the fenced
-  spelling appeared as data. The path regexes were removed for that reason
-  (#9183), and the recovered command of a sandboxed shell is exempt from the
-  path tier (#11223). The enforcement point for a shell's `open()` is the OS
+  spelling appeared as data. The path regexes were removed for that reason,
+  and the recovered command of a sandboxed shell is exempt from the
+  path tier. The enforcement point for a shell's `open()` is the OS
   sandbox.
 - The OS sandbox's **default `standard` tier leaves `~/.aws`, `~/.ssh` and
   `~/.kube` visible** (`sandbox._STANDARD_DIRS` omits them on purpose) so the
@@ -215,7 +217,46 @@ this document names what the default leaves open so that choice is informed.
 (`off`, `standard`, `cc`) and whose harness mask does not hide it, so the
 agent can use the operator's ssh-agent there, including a forwarded one. Under
 `strict`, or a harness mask over `~/.ssh`, it is scrubbed unless the operator
-records consent in the keystone leaf `ssh_auth_sock_consent.json`.
+records consent in the keystone leaf `ssh_auth_sock_consent.json`. A shared MCP
+gateway backend never gets it unless the operator names that backend in the
+same leaf (`mcp_gateway_backends`), and then only the socket the gateway was
+started with.
+
+To grant that consent, the dashboard owner presses **Allow** in Settings →
+Security → SSH agent; the owner-gated `POST /api/ssh-agent/consent` writes the
+leaf, the same one-step shape as the paid-AWS consent, and **Stop allowing SSH agent**
+is its `DELETE`. Writing `{"enabled": true}` to `<config_dir>/ssh_auth_sock_consent.json`
+from a terminal outside Kiro Crew works the same way. Either way the next agent
+that starts picks it up; sessions already running keep the environment they
+started with. It applies to every agent whose
+sandbox hides `~/.ssh`. When a spawn starts without the socket for lack of this
+consent, the gateway log carries one warning per harness that names the file and
+this remedy, and `kirocrew doctor` lists those harnesses under Sandbox.
+
+The forward hands over a path, so the socket must also be reachable inside the
+child's sandbox. A harness whose mask hides `~/.ssh` (Pi, for example) also sees
+the data home's `run/` as empty (`_CREW_CHILD_WITHHELD_LEAVES` keeps it masked
+for the gateway secret), and `strict` masks `~/.ssh` for every agent it wraps.
+`run/` is hidden only from the harnesses with that credential mask, while
+`strict` on its own hides `~/.ssh`. On Linux a socket or symlink placed under a
+directory the agent's sandbox hides is absent there, so ssh finds no agent and
+fails with `Permission denied (publickey)`. The answer is a socket outside the
+hidden directories, never exposing `run/`. The socket `ssh-agent` creates by
+default depends on the OpenSSH version: before 10.1 it is `/tmp/ssh-*/agent.*`,
+which works; from 10.1 it is under `~/.ssh/agent/`, which these masks hide, so
+start the agent on an explicit path outside them (`ssh-agent -a <path>`, for
+example under `/run/user/<uid>/`) or with `ssh-agent -T`.
+
+A Kerberos `KEYRING:persistent:` or `KEYRING:user:` ticket cache does not
+cross into the sandbox: the Linux launcher enters a new user namespace, and the
+kernel keeps those keyrings per user namespace, so the child resolves an empty
+keyring of the same name. `env.resolve_krb5_ccname` points children at a
+uid-owned `/tmp/krb5cc_<uid>` (or `/tmp/krb5cc_<user>`) FILE cache when one
+exists; when none does and the cache a child would use is one of those keyring
+kinds, it logs one warning per process and `kirocrew doctor` prints an advisory
+Credentials row naming the remedy. The check opens only regular files (and
+lists the directories `includedir` names), and no ticket is copied or moved
+across the boundary.
 
 ## Layer 1: Filesystem gate (`security/` package + `hooks.py`)
 
@@ -264,6 +305,24 @@ read these could forge tokens or impersonate internal callers; one that could
 write them could set `disable_all: true` and neuter the deny gate after a
 restart. Every legitimate reader and writer opens these paths directly rather
 than through the shared gate, so real functionality is unaffected.
+
+That block is the file-tool path, and at the OS layer the SEL HMAC key
+(`trust/sel_hmac.key`) and the event log it signs are `VISIBLE`, not hidden:
+in-sandbox code reads the key to verify signed session mappings and the
+in-sandbox MCP servers append to the log, so a sandboxed shell reaches both
+through an `open()` the tool gate never sees. The key has no OS fence
+(`AGENTS.md` carries this residual); only an enforced harness's credential
+mask withholds it from that harness's child. Closing it means moving the
+in-sandbox readers behind the gateway so the leaf can become `HIDDEN`
+([#11988](https://github.com/kirodotdev/KiroCrew/issues/11988)), never another
+command matcher.
+
+**On Windows, an unconfined harness meets this block at the tool gate alone.**
+Windows has no Kiro Crew OS sandbox, and a shell command is not path-matched
+(Layer 2), so the shell of a harness that runs unconfined there (KAS, the
+default, among them) can open these files as the owner can. The Windows harness
+mask covers Codex, OpenCode and Copilot CLI. The opt-ins that narrow this are in
+[windows-install](../guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in).
 
 Each leaf is registered under every known data-home prefix, so a not-yet-migrated
 legacy home is fenced identically to the current `~/.kiro/crew`.
@@ -332,10 +391,10 @@ model's title **and** the raw command:
 
 - **Denied-command rules** (`BUILTIN_DENIED_RULES`): first-class
   `DeniedCommandRule` records (stable `id`, regex `pattern`, `category`,
-  human `description`) covering credential exfiltration, destructive
-  infrastructure and data operations, publishing to a protected branch, and
-  self-protection (the agent disabling Kiro Crew or minting its own dashboard
-  token). Default-ON, user-configurable from Settings → Security; the governance
+  human `description`, optional agent-facing refusal `note`) covering
+  credential exfiltration, destructive infrastructure and data operations,
+  publishing to a protected branch, and self-protection (the agent disabling
+  Kiro Crew or minting its own dashboard token). Default-ON, user-configurable from Settings → Security; the governance
   `commands` scope is the enterprise force-pin that cannot be opted out of
   (tightest-wins).
 - **Sensitive-bash detection** (`is_sensitive_bash_command`): refuses commands
@@ -348,6 +407,21 @@ model's title **and** the raw command:
 - **Exfiltration shapes** (`audit_bash_exfiltration`): data-egress and
   reverse-shell forms, narrowly scoped so it can be a hard deny at the gate
   without blocking benign local commands.
+
+**The exfiltration-shape check is defence in depth, not a boundary.** It
+matches flags and command forms, so it cannot close every way a client that
+talks to a remote service, such as `gh`, can send local bytes; each flag it
+added would also refuse ordinary use of that client. What keeps a credential
+store out of a shell's reach is the OS sandbox (Layer 0) at a tier that masks
+it, on a spawn Kiro Crew wraps: Kiro Crew's own secret stores are hidden in
+every tier, while `~/.aws`, `~/.kube` and the `gh` config are masked under
+`strict` but not by the default `standard` tier (the per-tier lists
+in `sandbox_tiers.py`; `security/paths.py::sandbox_credential_targets` is the
+matching set for the adapter-harness and Claude deny lists). Output redaction
+(Layer 4) covers credential text that reaches a human or an external service
+through tool output; it does not see bytes a subprocess sends itself. A command
+that sends local bytes past this check is a gap in an extra layer, and closing
+it for credentials is the sandbox tier's job, not a longer flag list.
 
 `SUSPICIOUS_BASH_PATTERNS` / `audit_bash_command()` are a **separate, advisory**
 surface: they back the `kirocrew security audit` history scan and the posture
@@ -383,39 +457,68 @@ response truncation at `MAX_RESPONSE_LEN` (100 000 chars) so unbounded tool outp
 cannot be a DoS vector.
 
 The schema count is a runtime-derived posture value (`tool_schemas` in
-`security_posture.py`), surfaced in Settings; it is not stated here.
+`security_posture_controls.py`), surfaced in Settings; it is not stated here.
 
 ## Layer 4: Output redaction
 
 Redaction runs at **every** boundary where agent-derived output reaches a human or
 an external service. The authoritative list is the `redaction_paths` control in
-`security_posture.py`, whose registry is kept honest by an omission-detecting
+`security_posture_controls.py`, whose registry is kept honest by an omission-detecting
 test: every redactor call site in the package must be either a registered sink or
 on an explicit non-egress allowlist, so a new egress path cannot be added without
 someone deciding which bucket it belongs in.
 
 The memory recovery, record editor, and member recall/copy APIs each register
 their own output boundary. Their response fields pass through the shared
-credential and exfiltration-URL chain before reaching the dashboard or MCP caller.
+credential redaction, inside URLs too, before reaching the dashboard or MCP caller.
 
-- `redact_credentials()` recognizes credential families in plaintext and
-  base64-encoded form (it decodes base64-looking chunks and re-checks the decoded
-  bytes), including cloud access keys and secrets, private-key headers, chat and
-  forge tokens, package-registry tokens, and database connection URIs carrying
-  embedded credentials. Key-value matching is JSON-aware and value classes are
-  bounded at JSON structural delimiters, so a match in compact JSON cannot
-  over-capture and mask the next credential.
-- `redact_exfiltration_urls()` / `scan_exfiltration_urls()` are
-  **domain-agnostic**: they flag the payload, not the destination. A credential in
-  a URL is an unconditional floor; long query strings, base64 blobs and heavy
-  URL-encoding are heuristics. A flagged URL is replaced with a redaction marker.
+- `redact_credentials()` masks what the rule table decides is a credential; a value
+  no table row reads stays as written. The table
+  (`security/redaction_structured/`) reads vendor tokens by published format
+  (checksums where published; Telegram and Discord bot tokens, npm and PyPI tokens
+  and OpenAI `sk-proj-` keys among them), `Authorization: Bearer` values, the
+  value of a `token` URL parameter, private-key blocks, signed JWTs, a cloud secret key
+  beside its key ID or after its label, session tokens after their label,
+  passwords in URL userinfo, Basic-auth and API-key header values, session cookies,
+  labelled values such as `password=`, credential-type URL parameters, webhook URL
+  secrets, and base64 or hex runs that decode to one of these. It never masks an
+  identifier (a cloud access key ID, an account ID, an ARN, a request id, a UUID, a
+  git object name), a documentation example key, a public certificate or SSH key,
+  an image data URI, an OAuth `code` or `state`, an unsigned JWT or a token that
+  fails its format check, and it does not guess a secret from a run's entropy.
+
+  Only the value is replaced: the label, header name, URL scheme, host, path and
+  other parameters stay, so `{"Authorization": "Bearer <tok>"}` becomes
+  `{"Authorization": "Bearer [REDACTED: credential]"}`.
+- `redact_exfiltration_urls()` masks the credential values inside a URL the same
+  way and leaves the rest of the URL as written; a URL is never replaced whole.
+  `scan_exfiltration_urls()` is a request-blocking decision: it judges the payload
+  of a URL in a command. A credential in a URL is an unconditional floor; long
+  query strings, base64 blobs and heavy URL-encoding are heuristics, and a flagged
+  URL refuses the request. Some destinations get narrower treatment: a valid S3
+  presigned URL is exempt; the ACP OAuth banner path spares standard OAuth
+  parameters at approved authorization endpoints; Kiro Crew's own Slack app-create
+  link keeps only its alias under the heuristics; and a companion's exact hosts
+  skip only the length and base64 heuristics. The credential checks still run on
+  those last two. The dashboard never loads a remote markdown image on its own: it
+  draws a click-to-load placeholder.
+- The owner's one setting (Settings → Security → Redaction) turns credential
+  redaction on or off on the output paths that open a seam (chat, the saved
+  transcript, channel egress, the conversation replayed into the agent's prompt,
+  the log-record filter) and in the owner's Files view. It is off by default; a
+  host whose policy governs any scope keeps it on unless the top policy tier names
+  `capabilities.credential_redaction_off`. Every blocking gate, and every
+  redaction call outside a seam, redacts whichever way it is set.
 - `redact()` composes both in order for a single call site.
 - `StreamRedactor` handles the case per-chunk redaction structurally cannot: a
   credential split across a streaming boundary, where neither fragment matches on
   its own. It withholds the trailing run of credential-class characters until a
   non-credential terminator arrives or the stream ends, emitting only the
   confirmed-safe prefix, with a bounded hold-back so latency and memory stay
-  bounded on a pathologically long unbroken run.
+  bounded on a pathologically long unbroken run. The dashboard lets one kind of
+  held run go at once: a plain word ending a sentence, which no later text can
+  make part of a credential (security.md, "When the dashboard lets a held tail
+  go").
 
 Two ordering rules generalize beyond this layer and are worth stating once:
 **screen after decode, not before** (screening an encoded form and then writing
@@ -566,7 +669,11 @@ allowlist would have decided -- rather than reverting to default-open.
 Dashboard tool approvals offer four decisions, in widening scope: `trust_command`
 (this exact command, session-scoped), `trust_base` (the base command glob, e.g.
 `ls *`, plus the bare binary, session-scoped), `trust_reads` (read-only bash for
-the slot), and `trust` (all tools for the slot). `yolo` is the global escalation.
+the slot, plus Kiro Crew's own read-only MCP tools -- `@kirocrew-core/memory_recall`
+and the rest of the closed `hooks._FIRST_PARTY_READ_ONLY_MCP_TOOLS` set, matched on
+the trusted `(server, tool)` identity the transport stamped, never on the title; every
+other MCP call still prompts), and `trust` (all tools for the slot). `yolo` is the
+global escalation.
 
 `trust_command` and `trust_base` can also be timed. The chat approval prompt
 offers each one for an hour or for the rest of the user's day, beside the grant
@@ -596,10 +703,28 @@ trust and auto-approve paths.
 
 Auto-approve is time-bounded by a **single** duration shared by every ad-hoc
 surface (`agent.yolo_duration`, default `6h`, hard ceiling 24 h, or
-`until_shutdown` for an in-memory grant with no timed expiry that a restart
-clears). There are deliberately no per-surface TTLs: giving the same grant a
+`until_shutdown` for a grant with no timed expiry that lasts until the user
+stops Kiro Crew). Any other exit keeps an ad-hoc grant with its original expiry,
+from a signed record in a sandbox-masked directory, bounded by the ceiling in
+force at the restore ([security](../system-specs/modules/security.md), "Grants
+kept across an exit the user did not choose"). There are deliberately no per-surface TTLs: giving the same grant a
 different lifetime depending on which surface enabled it is unpredictable for the
 operator without buying any security.
+
+The duration is the one limit on a live grant's reach. On an owner-sent dashboard
+turn, YOLO and an owner-set "Trust all tools" answer deny-rule override cards and
+confirm-only MCP asks with no card and no count limit, except that Trust leaves
+the maintainer's held set to a person (a live YOLO answers it too,
+[2026-12-12](../decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md)).
+A live YOLO also answers the override card for the chat's sub-agents and its
+background turns, while Trust leaves those cards to a person
+([2026-12-13](../decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md));
+a new limit beyond what the decisions name (a held rule id, held under Trust
+only, in a category they already hold, or a scope check that closes a leak to a
+caller they do not name, is within them) needs a decision entry that supersedes
+[2026-12-08](../decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)
+([security](../system-specs/modules/security.md), "What YOLO and Trust may not
+gain"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
 
 The duration is resolved from live config at activation time, so a value saved in
 Settings applies to the next activation without a restart. A 5-minute grace
@@ -607,7 +732,10 @@ window after expiry allows renewal instead of a fresh activation.
 
 The one non-expiring grant is `agent.dangerously_skip_permissions` in
 operator-owned config: a standing instruction, deliberately config-file-only with
-no dashboard toggle, re-established and re-audited on every startup. An
+no dashboard toggle to turn it on, re-established and re-audited on every startup.
+Settings > Security's YOLO card can end it (Turn off, `POST /api/chat/yolo-off`)
+until the next start, as a Normal pick in a chat does; its Turn on starts only the
+ad-hoc grant, for the duration saved on the same card. An
 enterprise policy can deny it via the `yolo_duration` scope's `permanent` member,
 which downgrades it to the ordinary ad-hoc duration.
 
@@ -635,7 +763,7 @@ text is framed as explicitly untrusted data with a SEL event on every drop.
 | HTML/SVG sanitization | Model-authored Markdown, highlighted code, Mermaid, SVG and icon markup pass through DOMPurify before a controlled HTML sink |
 | Executable document isolation | Widgets and other executable `srcdoc` content use sandboxed iframes plus restrictive CSP rather than DOMPurify, which would strip their scripts |
 | Safe DOM APIs | Ordinary text and error fallbacks use React text children or `createElement` + `textContent` |
-| Mermaid | `securityLevel: 'strict'`, followed by sanitization, so an injected diagram cannot execute JS |
+| Mermaid | `securityLevel: 'strict'`, followed by sanitization, so an injected diagram cannot execute JS; the sanitizer config (`mermaidSanitize.ts`) also strips images and other self-loading URLs from HTML labels, so a label cannot make a zero-click request either; mermaid's `img:` node shape loads its URL during render and is not covered by that config |
 | No regex linkification | React elements via `.split()` |
 
 ## Credential file handling
@@ -672,6 +800,55 @@ assembled at runtime (string concatenation, a base64 blob, an indirect `eval
 the signing credential is the keystone path floor, which these rules do not
 replace.
 
+**A connected computer runs whatever turn its chat runs.** A chat bound to the
+owner's own computer (feature preview `connected_computers`) is bound by the
+owner alone, but each later turn in it is not re-checked against who sent it, so
+a shared-crew collaborator, an app agent or a channel message admitted into that
+chat reaches the computer's shared folder through the same approval gate. The
+obvious fix, refusing every turn whose initiator is not the owner, needs the
+initiator on every turn path, which unattributed single-user turns do not carry
+yet; it is an open decision, not an oversight.
+
+**A sandboxed shell can name another local session of the same operator.** The
+key that signs session mappings, `sel_hmac.key`, is `VISIBLE` inside the sandbox
+(see the keystone above), and an internal call over loopback TCP whose
+`X-Session-Key` no transport attests is logged, not refused, by default
+(`dashboard.unattested_session_keys` is `log`; `enforce` is the opt-in that
+refuses it). So, where a session identity is the only check, a same-uid shell
+in one session's sandbox can name another of the operator's local sessions. The
+default stays `log` until the would-refuse log shows which callers `enforce`
+would break. The closure is structural: move the in-sandbox readers of
+`sel_hmac.key` behind the gateway
+([#11988](https://github.com/kirodotdev/KiroCrew/issues/11988)), make the leaf
+`HIDDEN`, then have the MCP gateway daemon's peer walk use the signed mapping
+read instead of the bare one.
+
+**Session-bus masks hold the endpoints present at start (Linux).** Sandboxed
+commands cannot reach the user service manager or the session and accessibility
+buses, because their sockets are masked when the sandbox starts. A host process
+that removes the session bus socket and binds a new one at the same name makes
+the new one reachable to a sandbox started earlier (the manager's own socket sits
+in a directory masked whole, which that does not undo), and a session bus on an
+abstract socket has no name to mask. Scoping the sandbox's abstract sockets and
+signals with Landlock (kernel 6.12+) would close both; the macOS backend is not
+covered by this control.
+
+**Windows interop stays on inside the sandbox under WSL 2.** WSL 2 lets a Linux
+program start a Windows program (`explorer.exe`, `clip.exe`, `code`, any `.exe`
+under `/mnt/c`), and a Linux install of Kiro Crew inside WSL 2 does not turn
+that off in any `agent.sandbox` tier: the launcher's env scrub keeps
+`WSL_INTEROP` and `WSL_DISTRO_NAME`, and it neither masks `/run/WSL` nor touches
+the binfmt handler WSL registers for Windows binaries. A Windows program started
+from an agent shell runs as the Windows user, outside the Linux sandbox, so the
+sandbox's hidden and read-only paths do not bind it. This is untested on a WSL 2
+host: what has been checked is that the launcher leaves those variables and
+`/run/WSL` in place. Removing interop in the sandbox would also take Windows
+programs, a Windows Git credential manager included, away from every agent in a
+WSL install, so it is an open decision, not an oversight. Until then an operator
+turns interop off for the whole distro, as
+[Windows interop in the WSL install](../guides/windows-install.md#windows-interop-in-the-wsl-install)
+describes.
+
 **No audit dashboard.** SEL events are queryable over the API
 (`/api/sel/events`, `/api/sel/verify`) but there is no UI to browse, filter or
 alert on them, so tamper detection and anomaly spotting are manual.
@@ -682,18 +859,91 @@ process that confinement actually took effect (for example by attempting to read
 a canary that should be hidden). A confinement that loads but does not enforce
 would not be noticed.
 
-**Base64 credential detection has a floor.** Only base64 chunks at or above the
-minimum length are decoded and re-checked, so a shorter encoded fragment, or one
-split across messages, can pass. Cross-message correlation and entropy-based
-detection would extend it.
+**Encoded credential detection has a floor.** Only an encoded run at or above the
+`encoded_credential` row's minimum length is decoded and re-read, so a shorter
+encoded fragment, or one split across messages, can pass.
+
+**A credential no table row reads stays as written.** The rule table masks
+values that are credentials by their published format or their label, never a run
+judged by its entropy, so an unlabelled secret in a format the table does not
+know reaches the output; see
+[the redaction tier decision](../decisions/2026-10-20-redaction-classifies-by-what-a-value-can-do.md).
+
+**An installed app's code is not sealed from a sandboxed shell.** Under
+`apps/<name>/` the OS sandbox seals only the app's `app.json` and the
+directories its manifest declares in `agentReadOnlyDirs`, and hides the files
+it declares in `credentialMasks` and the few app data paths Kiro Crew's own
+tables hide; the agent's file-edit tools refuse those and a few more app data
+files the core tables list (with the app's record while it holds such a fence). The registry checkouts
+under `app-sources/` are sealed whole, but the gateway starts an app's backend
+and loads its hooks and seams from the copy installs and updates make under
+`apps/<name>/`, not from its checkout, and the rest of that tree (the backend,
+`ui/`, `dist/`, skills and agents) is writable from a sandboxed shell. The
+gateway runs code from it later. In-process hooks and
+route handlers run inside the gateway with its privileges, and the hook
+reconciler reloads them when their files change on disk, with no restart. A
+file backend runs the changed code on its next start, under the `standard`
+sandbox where a sandbox backend applies and unconfined where none does
+(Windows, or a host whose operator turned isolation off). A former built-in's
+seams load from the tree once per gateway process. This part applies to a
+default install: an adopted former built-in runs from `apps/<name>/`, and 17 of
+the 20 apps pinned in `src/kiro_crew/apps/adoption-pins.json` no longer ship a
+copy in the package, so once adopted that tree is their only code. What holds
+it today is the tool approval prompt, which a new dashboard chat shows by
+default (`dashboard.default_approval_mode` `normal`) and an auto-approving mode
+does not; the built-in denied-command rules ship off, and none of them covers a
+write into this tree. An operator can make the tree read-only to a
+sandboxed shell with `agent.sandbox_readonly_paths` set to `~/.kiro/crew/apps`
+and one `agent.sandbox_readonly_exceptions` entry per app's
+`~/.kiro/crew/apps/<name>/data`
+([Read-only paths](../../src/kiro_crew/docs/configuration.md#read-only-paths)).
+The layer binds every sandboxed spawn the gateway makes for an app as well, so
+it does not suit every app:
+
+- An app's backend can then write only in its `data/`. A Node backend whose
+  packages are not installed yet, as after every install or update, cannot
+  install them into its own folder and starts without them.
+- An app installed after the layer is set has no writable `data/`, for its
+  backend either, until its entry is added, and nothing logs that.
+- An exception that would re-open a path Kiro Crew seals or hides is skipped
+  with a `SECURITY: ignoring agent.sandbox_readonly_exceptions` line, so an app
+  whose manifest declares `agentReadOnlyDirs` or `credentialMasks` cannot have
+  one. Its `data/` then stays read-only to the agent's shell and to the install
+  of its Python requirements, so its backend starts without them; the backend
+  of an app that declares `credentialMasks` cannot write its `data/` either.
+- The layer is not enforced on Windows, with `agent.sandbox` `off`, or for a
+  macOS spawn delegated to kiro-cli's own sandbox.
+
+Sealing `apps/` in the sandbox is not in place because each app's
+`data/` must stay writable, a seal on single files can be renamed around so
+`apps/` would have to be sealed whole, an app installed during a session would
+get no writable `data/` until the next spawn, a third-party backend may write
+in its own tree, and running apps from a gateway-owned copy instead needs a
+design. **Status: open, tracked in #51361; not sealed today.**
 
 **Write protection covers Kiro Crew's own trust root, not the user's shell
-startup files.** Credential directories and the keystone are read+write blocked,
-and `config.json` plus the migration marker are write-blocked, but ordinary
+startup files.** The agent's file tools refuse both reads and writes of the
+credential directories and the keystone. For a command the agent spawns, the OS
+sandbox hides the credential directories its tier masks from reads (the default
+`standard` tier leaves `~/.aws`, `~/.ssh` and `~/.kube` readable; `strict` hides
+those too), and the keystone's governance trust root (`security_policy.json`,
+`profiles/`, `admission_policy.json`) is `READONLY`; each tier's masks and how
+each backend enforces them are in
+[`security.md` § OS-Level Sandbox](../system-specs/modules/security.md).
+`config.json` plus the migration marker are write-blocked, but ordinary
 persistence targets such as `~/.bashrc` or `~/.zshrc` are not: they are not
 credential stores, and blocking the whole home directory would make the agent
 useless for its normal work. An agent write there is therefore a real persistence
 vector, mitigated only by the approval gate and the destructive-command rules.
+On Linux the namespace sandbox narrows this: the folders whose files a program
+outside the sandbox runs later (user units, session-bus services, autostart, user
+tmpfiles rules) and the existing files their links reach are read-only at every tier, and existing shell start files and global git files are
+read-only at `cc` and `strict`. A start file that does not exist yet can still be
+created there, and at `standard` they stay writable
+(`docs/system-specs/modules/security.md`, `sandbox_run_later`). The one
+exception is a spawn that keeps the session services (`keep_session_services`,
+the pod tools): it writes its own user units, so none of these files or folders
+are read-only for it (`sandbox_argv._live_plan_host`).
 
 **Resource ceilings depend on the platform.** Linux uses cgroup v2 for
 subtree process and memory ceilings when delegation is available. Windows ACP
@@ -702,10 +952,8 @@ not thread, semantics). macOS and Linux hosts without delegation have no hard
 per-subtree process/memory ceiling; they retain the file-descriptor cap and
 post-failure reapers. See [`resource-protection.md`](resource-protection.md).
 
-**Launcher self-poisoning by the same user is accepted, not defended (CWE-345;
-tracked as CWE-778 by
-[#371](https://github.com/kirodotdev/KiroCrew/pull/371) /
-[#417](https://github.com/kirodotdev/KiroCrew/issues/417)).** The resolved
+**Launcher self-poisoning by the same user is accepted, not defended (CWE-345,
+also classed as CWE-778).** The resolved
 `kiro-cli` launcher is executed in place with no signature, hash, ownership or
 install-source check — the only gate is `platform_compat.is_executable_file`
 (`kiro_cli.py`) — so an agent running as the invoking user can overwrite its own
@@ -734,6 +982,23 @@ install-layout decision, and any such gate must default **off** — the
 (`github_runner.py:validate_provider_executable`) records that requiring a
 root-owned copy made every stock package-manager install fail.
 
+**A monitor's provider CLI is chosen by the same-user rule by default (CWE-345).**
+The pull request and workflow-run monitors run `gh`, `glab` or `az` unattended
+with the owner's provider sign-in, and for GitLab and Azure DevOps with a token
+the agent's sandbox cannot read. By default they accept a binary the gateway user owns
+(`monitoring.provider_cli.monitors_require_system_cli` off), so a same-user write to
+that binary, the agent's included because the sandbox leaves the home writable
+outside the credential homes, has the next probe run it with those credentials.
+**Status: ACCEPTED** by the owner
+([decision](../decisions/2026-12-03-pull-request-monitors-run-a-user-owned-gh-glab-or-az-by-default.md)), for the reason the launcher above is: a
+root-owned-only rule refuses every user-owned install, including a no-sudo package
+manager's link, with no recovery for the user. What stays refused in both modes:
+a binary another unprivileged account owns, anything world-writable, anything
+inside the agent's project or workspace tree, and a root gateway. The owner's
+config key `monitoring.require_system_cli` and `KIROCREW_PROVIDER_BIN_STRICT=1`
+restore the protected root-owned rule.
+
+<!-- docs-lint: wrong-on-purpose installSsrfGuard -->
 **Cross-origin subresource DNS rebinding in the Design Critique capture browser
 is bounded, not fully closed (design track:
 [#17748](https://github.com/kirodotdev/KiroCrew/issues/17748)).** The URL-render
@@ -742,7 +1007,9 @@ defends SSRF / DNS rebinding with two shipped layers: the backend vets the typed
 base host and launches with a `--host-resolver-rules=MAP <host> <vetted-ip>` pin
 (`capture-site.mjs`, from `_resolve_vetted` in the backend), and
 `installSsrfGuard` (`ssrf-guard.mjs`) re-resolves every request host and aborts
-internal / private / loopback / CGNAT / metadata addresses. These close the base
+internal / private / loopback / CGNAT / metadata addresses. Both scripts ship in the
+[Design Critique app's repository](https://github.com/KiroCrewCaptain/kirocrew-app-design-critique).
+These close the base
 host and all same-host subresources. The residual is a **cross-origin
 subresource** loaded from a host other than the pinned base: the guard resolves
 the host as public and hands the request on with `route.continue()`, after which
@@ -751,7 +1018,11 @@ Chromium performs its own resolution to connect. `route.continue()` in
 validated, so a name that answers public then private across those two
 resolutions is the window. It cannot be closed at the route layer without
 aborting **all** cross-origin subresources, which would drop legitimate CDN
-fonts and images from the rendered screenshot. **Status: ACCEPTED, bounded.**
+fonts and images from the rendered screenshot. A WebSocket to a host other than
+the pinned base has the same window: the guard's `routeWebSocket` handler checks
+the host once and then calls `ws.connectToServer()`, which also takes no
+address, so the browser resolves the name again to connect
+(accepted as the same class). **Status: ACCEPTED, bounded.**
 Reaching it requires an attacker to control both a critiqued page and a rebinding
 DNS name; the base-host and same-host vectors are already closed. The complete
 fix is below-the-browser egress filtering independent of Chromium's resolver — a
@@ -760,4 +1031,42 @@ network egress control by default*, above, scoped to the capture browser), or a
 userland forward proxy that validates the socket after connect. Choosing the
 mechanism is a per-platform infrastructure decision (macOS vs Linux vs CI, the
 privilege model, and fail-open vs fail-closed when the layer is unavailable), so
-it is tracked as a design item on #17748 rather than shipped here.
+it is tracked as a design item on #17748 rather than shipped here. The design's
+scope covers the socket that `ws.connectToServer()` opens as well as HTTP
+subresources, so a filter that hooks only the HTTP route layer does not meet it.
+Windows capture hosts run the same handler (`app.json` declares Windows;
+`render.mjs` looks for Chrome or Edge there), and the network namespace has no
+Windows equivalent. The proposed Windows default is the userland forward proxy,
+which needs no administrator rights; a Windows Filtering Platform rule scoped to
+the capture browser is the alternative. Where no filter is available a Windows
+capture must refuse with an error naming the missing filter, never capture
+unfiltered ([#38548](https://github.com/kirodotdev/KiroCrew/issues/38548)).
+
+**A sandboxed command's detached descendants are not bound to its lifetime.** The Linux
+launcher unshares only the user and mount namespaces. It deliberately adds no
+PID namespace: an earlier PID-namespace version broke session identity, which is
+keyed on host pids, and seccomp denies the host-wide `kill(-1)` broadcast
+instead. A process that detaches from a sandboxed command, such as a build
+daemon (the Gradle or Kotlin daemon, `mvnd`, the Bazel server) or a terminal
+multiplexer server (`tmux`, GNU `screen`), keeps running
+after the command and can outlive its agent runtime's teardown, under the
+confinement it was spawned with (on Linux, inside the sandbox's mount
+namespace). A later `agent.sandbox` change does not re-confine it. On Linux
+with systemd, the agent-scope reaper keeps an intentional detached server left
+after its agent runtime exits
+([session.md § Reaping abandoned agent scopes](../system-specs/modules/session.md#reaping-abandoned-agent-scopes)).
+A later build that connects to it, or a window or command that a later `tmux`
+or `screen` call opens in it, runs under that confinement, not its own.
+Only Gradle has a guard, on Linux: the launcher adds
+`-Dorg.gradle.daemon=false` to `GRADLE_OPTS`. No other tool has one and the
+macOS path has none, because each guard covers one tool and the class is
+open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
+`mvnd --stop`, `bazel shutdown`, `tmux -L <socket-name> kill-server`,
+`screen -S <session> -X quit`) ends it, with no reboot. To find a multiplexer
+server, `tmux -L <socket-name> display -p '#{pid}'` prints a tmux server's pid
+(the socket names are the files in tmux's socket directory, `/tmp/tmux-<uid>/`
+by default) and `screen -ls` lists screen's sessions. On Linux with systemd,
+the `kept scopes:` row of `kirocrew doctor` names each runtime scope the reaper
+keeps, with the `systemctl --user stop <unit>` command that ends everything
+left in it ([cli.md](../system-specs/modules/cli.md) doctor item 24).
+**Status: ACCEPTED.**

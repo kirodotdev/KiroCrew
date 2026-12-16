@@ -10,24 +10,29 @@ as ``kiro_crew.apps.bridges.<name>``, and a patch there reaches this module too
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import shutil
+import stat
+import threading
 from pathlib import Path
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, skill_live_loaders
 from kiro_crew.apps.bridges_sources import (
     _namespace,
     _registration_denied,
     _registration_source,
     _skills_dir,
 )
-from kiro_crew.apps.manager import get_app
+from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir, get_app
 from kiro_crew.apps.manifest import (
     AppManifest,
     Containment,
     contained_in_screened_root,
     screen_app_path,
 )
+from kiro_crew.atomic_write import atomic_write
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.apps.bridges")
@@ -39,34 +44,53 @@ logger = logging.getLogger("kiro_crew.apps.bridges")
 
 _RESERVED_SKILL_DIRS = {"auto"}
 
+#: Names the owning app of every app-skill link (see ``_write_app_skill_links``).
+_APP_SKILL_LINKS = ".app-skill-links.json"
+_APP_SKILL_LINKS_LOCK = threading.Lock()
+
 
 def _register_skills(
     app_name: str,
     manifest: AppManifest,
     app_root: Path,
     io_failures: list[str] | None = None,
+    left_out: list[str] | None = None,
 ) -> list[str]:
     """Symlink app skill directories into ~/.kiro/crew/skills/.
 
-    Creates both a namespaced link (``skills/{app_name}/{skill_name}``) and a
-    flat link (``skills/{skill_name}``) so the skill scanner finds the skill
-    regardless of whether it walks subdirectories or only checks the top level.
+    Always creates a namespaced link (``skills/{app_name}/{skill_name}``), and
+    usually a flat link (``skills/{skill_name}``) too, so the skill scanner finds
+    the skill whether it walks subdirectories or only checks the top level. The
+    flat link is skipped when the skill has the app's own name (the flat path IS
+    the namespaced directory), when the name is in ``_RESERVED_SKILL_DIRS``, and
+    when a real directory of that name already exists; an existing flat link is
+    repointed, so it belongs to whichever app registered last. Only the
+    namespaced path is safe to name in a ``skill://`` mapping.
 
     ``io_failures``, when supplied, collects the skills skipped because the path
     screen could not check them, which a later registration can still link.
 
+    ``left_out``, when supplied, receives one line per declared skill this pass
+    did not link for a reason a retry does not fix (the entry as the manifest
+    spells it and the reason), so enable and update can show the person what to fix.
+
     Returns list of registered skill names (namespaced).
     """
     registered: list[str] = []
+
+    def skipped(entry: str, reason: str) -> None:
+        if left_out is not None:
+            left_out.append(f"skill {entry!r} was not registered: {reason}")
+
     if not manifest.skills:
         # Nothing to link. Creating the namespaced dir anyway leaves an EMPTY
         # ``skills/<app_name>/`` behind, and when a PACKAGED builtin skill shares
         # the app's name that empty dir masks it: ``_ensure_builtin_skills`` copies
         # at gateway start, app registration runs after, and the mkdir then leaves a
         # directory whose ``SKILL.md`` is gone — so every SOP the app's cron prompts
-        # point at silently does not exist on disk. Observed with ops-mission-control,
-        # whose skill ships under ``builtin_skills/`` precisely because a builtin's
-        # app dir is never copied into the data home.
+        # point at silently does not exist on disk. A former built-in whose skill
+        # shipped under ``builtin_skills/`` (Ops Mission Control's did, because a
+        # builtin's app dir is never copied into the data home) shares its name so.
         return registered
 
     skills_root = _skills_dir()
@@ -87,12 +111,15 @@ def _register_skills(
             logger.warning(
                 "App %s: skill path is refused by the path screen: %s", app_name, skill_path
             )
+            skipped(skill_path_str, "the path is refused by the path screen")
             continue
         if contained is Containment.OUTSIDE:
             logger.warning("App %s: skill path escapes app root: %s", app_name, skill_path)
+            skipped(skill_path_str, "the path is outside the app")
             continue
         if not skill_path.is_dir():
             logger.warning("App %s: skill directory not found: %s", app_name, skill_path)
+            skipped(skill_path_str, "directory not found")
             continue
 
         skill_name = skill_path.name
@@ -135,7 +162,9 @@ def _register_skills(
             logger.info("Registered skill: %s -> %s", namespaced, skill_path)
         except OSError as exc:
             logger.warning("Failed to link skill %s: %s", skill_name, exc)
+            skipped(skill_path_str, f"the link failed ({exc.strerror or type(exc).__name__})")
 
+    _write_app_skill_links()
     if registered:
         sel().log_tool_invocation(
             session_key="",
@@ -168,8 +197,9 @@ def _deregister_skills(app_name: str) -> int:
     skill's real directory, not an app-owned link farm. Blowing it away deletes a
     shipped skill and every SOP under it, leaving the app's cron prompts pointing at
     missing files — silently, since a missing skill file is not an error anywhere.
-    Real case: ops-mission-control, whose skill ships under ``builtin_skills/``
-    because a builtin app's own directory is never copied into the data home.
+    Real case: a former built-in whose skill shipped under ``builtin_skills/`` (Ops
+    Mission Control's did), because a builtin app's own directory is never copied
+    into the data home.
     """
     skills_root = _skills_dir()
     app_skills_dir = skills_root / app_name
@@ -228,6 +258,8 @@ def _deregister_skills(app_name: str) -> int:
             resources=f"app={app_name}",
         )
         return 0
+    finally:
+        _write_app_skill_links()
 
 
 # ---------------------------------------------------------------------------
@@ -302,5 +334,78 @@ def reconcile_app_skills(app_name: str) -> list[str]:
                     entry.name,
                     app_name,
                 )
+        _write_app_skill_links()
 
     return registered
+
+
+def _write_app_skill_links() -> None:
+    """Rewrite the skills root's ``.app-skill-links.json`` from the app-skill links on disk.
+
+    Rebuilt whole after every link change, so a bad file heals on the next one; a
+    failed write is logged. When the set of links differs from the file's (or cannot
+    be read), every live skills loader of this root drops its cached catalog, so an
+    app's skills appear and disappear with its install, enable, disable and
+    uninstall instead of a catalog TTL later. An unchanged set (the boot reconcile
+    re-linking what is already there) keeps the stored snapshot. Rules:
+    app-kit-platform.md section 5.2.
+    """
+    skills_root = _skills_dir()
+    path = skills_root / _APP_SKILL_LINKS
+    changed = True
+    with _APP_SKILL_LINKS_LOCK:
+        try:
+            owners: dict[str, str] = {}
+            owner_of_target: dict[str, str] = {}
+            flat_targets: dict[str, str] = {}
+            for top in skills_root.iterdir():
+                if platform_compat.is_link_or_junction(top):
+                    flat_targets[top.name] = os.path.realpath(top)
+                elif top.is_dir() and (app_dir(top.name) / INSTALLED_META_FILENAME).is_file():
+                    # An installed app's namespace; a user's own folder of links is not one.
+                    for link in top.iterdir():
+                        if platform_compat.is_link_or_junction(link):
+                            owners[f"{top.name}/{link.name}"] = top.name
+                            owner_of_target[os.path.realpath(link)] = top.name
+            for name, target in flat_targets.items():
+                if target in owner_of_target:
+                    owners[name] = owner_of_target[target]
+            body = {"format": 1, "links": {k: {"app": v} for k, v in sorted(owners.items())}}
+            # Bytes, so the file and the comparison agree on every OS's newlines.
+            data = (json.dumps(body, indent=2) + "\n").encode("utf-8")
+            changed = not _holds_exactly(path, data)
+            if changed:
+                atomic_write(path, data)
+        except OSError as exc:
+            logger.warning("Could not write %s: %s", path, exc)
+    if changed:
+        skill_live_loaders.invalidate_loaders_of(skills_root)
+
+
+def _holds_exactly(path: Path, data: bytes) -> bool:
+    """Whether *path* is a regular file whose bytes are exactly *data*.
+
+    The skills root is writable from inside the sandbox, so the name may hold
+    anything. It is opened without following a link and without blocking, and read
+    only once ``fstat`` says it is a regular file, so a FIFO, device or link there is
+    simply "not the same" and gets atomically replaced, never waited on. At most one
+    byte more than *data* is read. Absent or unreadable is also "not the same".
+    """
+    # Local import: a module-level name would be served by this module's facade.
+    from kiro_crew.bounded_read import bounded_read
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return bounded_read(handle, len(data) + 1) == data
+    except OSError:
+        return False
+    finally:
+        os.close(fd)

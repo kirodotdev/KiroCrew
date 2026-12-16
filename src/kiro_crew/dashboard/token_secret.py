@@ -21,7 +21,6 @@ commands like ``kirocrew --help``.
 
 from __future__ import annotations
 
-import errno
 import logging
 import os
 import platform
@@ -34,6 +33,7 @@ from pathlib import Path
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir
+from kiro_crew.owner_only_files import _is_link_unsupported
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +93,10 @@ def signing_key_remedy(key_path: "Path", restart: str) -> "list[str]":
 
 
 def signing_key_health(
-    key_path: "Path | None" = None, *, confined: bool = False
+    key_path: "Path | None" = None,
+    *,
+    confined: bool = False,
+    require_denied_open: bool = False,
 ) -> "tuple[str, Path]":
     """Read-only look at the persisted signing key: ``(state, path)``.
 
@@ -115,22 +118,34 @@ def signing_key_health(
       real load and refuses only when that load answers ``"short"``; an
       ephemeral fallback boots on the loader's WARNING and doctor reports it;
     * ``"masked"``: this process runs inside a Kiro Crew agent sandbox, where the
-      launcher bind-mounts an EMPTY file over the key (on macOS, denies the
-      ``lstat``), so the size seen here says nothing about the real file. Reading
-      the mask as ``"short"`` would hand an operator a remedy that deletes a
-      healthy key by hand, so the answer is keyed on evidence that the PROCESS
-      is confined, never on the file's shape alone: on Linux the process's cgroup is under
-      ``kirocrew-agents.slice``, and the caller may pass *confined* for evidence
-      this module does not probe itself (``kirocrew doctor`` passes the macOS
-      kernel's Seatbelt verdict from ``sandbox.agent_confinement_evidence``). The
-      launcher's ``KIROCREW_SANDBOX_ACTIVE`` marker counts too, but only as an
-      extra: ``cli.main()`` pops it before any subcommand runs. A file on another
+      launcher masks the key so the size seen here says nothing about the real
+      file. Reading the mask as ``"short"`` would hand an operator a remedy that
+      deletes a healthy key by hand, so the answer is keyed on confinement, with
+      the readability of the leaf consulted only where it has to be. The caller
+      passes two bits (this module keeps ``kiro_crew.sandbox`` off its import
+      chain): *confined* — any confinement evidence from the single probe — and
+      *require_denied_open*. Inside Kiro Crew's OWN sandbox (the
+      ``KIROCREW_SANDBOX_ACTIVE`` marker on any OS, or the
+      ``kirocrew-agents.slice`` cgroup on Linux) the key IS masked, so *confined*
+      alone answers ``"masked"`` regardless of readability — the Linux mask falls
+      back to a READABLE empty stand-in when its private-tmpfs mount fails, and a
+      gate on the open being refused would then misread a healthy masked key as
+      ``"short"``. The caller sets *require_denied_open* only when the sole
+      confinement signal is the macOS kernel's Seatbelt verdict
+      (``agent_confinement_is_kirocrew_own()`` is false): that verdict is true for
+      a sandbox Kiro Crew did not create (kiro-cli's own Seatbelt, an
+      operator-wrapped process) which can leave the real key readable, so
+      ``"masked"`` there additionally requires the open to be refused (the
+      Kiro Crew macOS mask denies it; a foreign one may not), and a readable short
+      key under a foreign sandbox falls through to its real size and is refused.
+      A file on another
       device from its directory is NOT evidence on its own: an operator can mount
       a filesystem at the key leaf on a host, and reading that as a mask would
       withhold the refusal from a truncated key there.
 
-    Never creates, moves or reads the key bytes: ``lstat`` only, so asking the
-    question from ``doctor`` or a boot preflight has no side effect.
+    Never creates, moves or reads the key bytes: ``lstat`` plus (for the
+    Seatbelt-only case) a byte-free, symlink-safe ``open`` probe only, so asking
+    the question from ``doctor`` or a boot preflight has no side effect.
     """
     if key_path is None:
         # Local import for the same reason _load_or_create_secret has one:
@@ -139,7 +154,20 @@ def signing_key_health(
         from kiro_crew.config.loader import config_dir
 
         key_path = config_dir() / _SECRET_KEY_FILE
-    if confined or _inside_agent_sandbox():
+    if confined and (not require_denied_open or open_is_denied(key_path)):
+        # "masked" when the process is confined. Inside Kiro Crew's OWN sandbox
+        # (the marker or the kirocrew-agents.slice cgroup) the launcher has masked
+        # this leaf, so the size seen here says nothing about the real key — honour
+        # that regardless of readability, because the Linux mask falls back to a
+        # READABLE empty stand-in when its private-tmpfs mount fails
+        # (sandbox_launcher_parts/mask_stages.py: "the caller falls back to the readable empty
+        # mask"). When the ONLY confinement signal is the macOS Seatbelt verdict,
+        # the caller sets require_denied_open=True: that verdict is true for ANY
+        # Seatbelt profile, including a sandbox Kiro Crew did not create that can
+        # leave the real key readable, so "masked" there additionally requires the
+        # open to be refused — the Kiro Crew macOS mask denies it, a foreign one
+        # may not, and a readable short key under a foreign sandbox then falls
+        # through to the lstat classification and is refused as "short".
         return "masked", key_path
     try:
         info = os.lstat(key_path)
@@ -174,26 +202,6 @@ def open_is_denied(key_path: Path) -> bool:
     return False
 
 
-def _inside_agent_sandbox(cgroup_path: str = "/proc/self/cgroup") -> bool:
-    """Confinement evidence that survives an environment scrub.
-
-    The launcher-only ``KIROCREW_SANDBOX_ACTIVE`` marker is checked first because
-    it is cheap and, in the direction of refusal, harmless when forged (an
-    over-answer of ``"masked"`` withholds a remedy, never hands one out). It is
-    not sufficient: ``cli.main()`` removes it before dispatch. On Linux every
-    agent process is placed under ``kirocrew-agents.slice`` by the sandbox
-    launcher, and ``/proc/self/cgroup`` cannot be edited from inside, so that
-    membership is the durable signal.
-    """
-    if os.environ.get("KIROCREW_SANDBOX_ACTIVE"):
-        return True
-    try:
-        with open(cgroup_path, encoding="utf-8") as fh:
-            return "kirocrew-agents.slice" in fh.read()
-    except OSError:
-        return False
-
-
 # The staging directory and its validator live in ``kiro_crew.hidden_leaf_staging`` so
 # writers that only need them do not import this signing-key module; re-exported here for
 # this module's own publish and for ``refresh_tokens``.
@@ -212,47 +220,6 @@ from kiro_crew.hidden_leaf_staging import (  # noqa: E402,F401
 _CREATE_MAX_ATTEMPTS = 50
 _CREATE_BACKOFF_SECONDS = 0.02
 
-#: Errors that mean the FILESYSTEM has no hard links, as opposed to a link that
-#: failed for a reason retrying could fix. Only these may send the publish onto
-#: the in-place fallback, because that fallback creates the destination empty and
-#: so carries the truncation window this module exists to close: a transient
-#: refusal must never be mistaken for a missing filesystem feature. POSIX
-#: specifies EPERM for "the filesystem does not support links"; the *NOTSUP pair
-#: and ENOSYS are the explicit spellings.
-#:
-#: Deliberately EXCLUDED: EACCES (a Windows sharing violation while another
-#: handle holds the path -- transient, and the one this most needs to keep out),
-#: ENOSPC, EDQUOT, EIO and EROFS. Each of those exhausts the retry budget and
-#: degrades to an ephemeral secret with the destination untouched. EXDEV is
-#: excluded too, for the opposite reason: the staged file lives in a SUBDIRECTORY of the
-#: key's own parent (see :data:`_AUTH_STORE_STAGING_LEAF`), so it and the destination are
-#: always on one filesystem and a cross-device link cannot arise. Listing it would only
-#: suggest the staging path is allowed to leave that filesystem.
-_LINK_UNSUPPORTED_ERRNOS = frozenset(
-    {
-        getattr(errno, name)
-        for name in ("EPERM", "EOPNOTSUPP", "ENOTSUP", "ENOSYS")
-        if hasattr(errno, name)
-    }
-)
-
-#: Windows reports a hard link on FAT/exFAT through a Win32 code whose errno
-#: translation is not one of the POSIX names above, so match it directly:
-#: ERROR_INVALID_FUNCTION (1) and ERROR_NOT_SUPPORTED (50).
-_LINK_UNSUPPORTED_WINERRORS = frozenset({1, 50})
-
-
-def _is_link_unsupported(exc: OSError) -> bool:
-    """Whether *exc* says this filesystem cannot hard-link at all.
-
-    False for anything a retry might clear, which keeps a transient failure from
-    routing the key through the in-place create -- see
-    :data:`_LINK_UNSUPPORTED_ERRNOS` for why that distinction is the whole point.
-    """
-    if exc.errno in _LINK_UNSUPPORTED_ERRNOS:
-        return True
-    return getattr(exc, "winerror", None) in _LINK_UNSUPPORTED_WINERRORS
-
 
 def _enforce_owner_only(key_path: Path) -> None:
     """Best-effort restrict *key_path* to owner-only (0600 / owner DACL).
@@ -269,7 +236,7 @@ def _enforce_owner_only(key_path: Path) -> None:
     except OSError:
         # Logs the key file PATH (key_path), never the key bytes.
         logger.warning(  # nosemgrep: python-logger-credential-disclosure
-            "failed to enforce owner-only permissions on token signing key %s; "
+            "SECURITY: failed to enforce owner-only permissions on token signing key %s; "
             "file may be readable by other users",
             key_path,
             exc_info=True,
@@ -431,13 +398,17 @@ def _create_key_in_place(key_path: Path) -> bytes | None:
     return key
 
 
-def _load_or_create_secret(outcome: "list[str] | None" = None) -> bytes:
+def _load_or_create_secret(
+    outcome: "list[str] | None" = None, key_path: Path | None = None
+) -> bytes:
     """Return the HMAC signing secret, persisted across restarts.
 
     *outcome*, when given, receives ``"ephemeral"`` whenever the secret is an
     ephemeral fallback rather than a persisted key, and also ``"short"`` if the key
     file was still truncated at the moment of falling back;
     :func:`load_boot_secret` reads it. Every other caller passes nothing.
+    *key_path* is the key file to load or create, the live data home's when not
+    given; a pod's pre-spawn pass gives its host data home's.
 
     See module docstring for the persistence rationale. Falls back to an
     ephemeral secret if the key file is unwritable — tokens still work within
@@ -480,7 +451,8 @@ def _load_or_create_secret(outcome: "list[str] | None" = None) -> bytes:
     from kiro_crew.config.loader import config_dir
 
     try:
-        key_path = config_dir() / _SECRET_KEY_FILE
+        if key_path is None:
+            key_path = config_dir() / _SECRET_KEY_FILE
         key_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Set only by a link failure that says this filesystem HAS no hard
@@ -709,13 +681,12 @@ def _load_or_create_secret(outcome: "list[str] | None" = None) -> bytes:
         # Retries exhausted, or a policy refusal broke out of them. The in-place fallback
         # below creates the
         # destination EMPTY and writes afterwards, so it carries the very
-        # truncation window this fix removes -- it is worth that only where the
+        # truncation window the hard-link path avoids -- it is worth that only where the
         # alternative is no persisted key on any boot, i.e. a filesystem that
         # genuinely cannot hard-link (FAT/exFAT, some network mounts). Anything
         # else that exhausted the budget -- a transient sharing violation, a
         # policy refusal, a short/empty file already at key_path -- skips it and
-        # degrades to the ephemeral secret with key_path untouched, exactly as
-        # the pre-PR code did.
+        # degrades to the ephemeral secret with key_path untouched.
         #
         # Fall back under its OWN bounded loop.
         #
@@ -821,6 +792,18 @@ def _final_key_read(key_path: Path) -> tuple[bytes | None, bool]:
 
 _SECRET: bytes | None = None
 _SECRET_LOCK = threading.Lock()
+#: The memoized secret when it is an ephemeral fallback, else ``None``. Compared by
+#: identity with :data:`_SECRET` (set together under the lock by ``_memoize_locked``),
+#: so it always describes the exact bytes the memo holds.
+_EPHEMERAL_SECRET: bytes | None = None
+
+
+def _memoize_locked(outcome: "list[str]") -> None:
+    """Load the secret into the memo and record whether it is ephemeral."""
+    global _SECRET, _EPHEMERAL_SECRET
+    secret = _load_or_create_secret(outcome)
+    _EPHEMERAL_SECRET = secret if "ephemeral" in outcome else None
+    _SECRET = secret
 
 
 def load_boot_secret() -> str:
@@ -842,12 +825,11 @@ def load_boot_secret() -> str:
     for every other caller: only the boot, which can still refuse to bind, acts
     on the answer.
     """
-    global _SECRET
+    outcome: list[str] = []
     with _SECRET_LOCK:
         if _SECRET is not None:
             return "already-loaded"
-        outcome: list[str] = []
-        _SECRET = _load_or_create_secret(outcome)
+        _memoize_locked(outcome)
     if "short" in outcome:
         return "short"
     return "ephemeral" if "ephemeral" in outcome else "loaded"
@@ -861,9 +843,28 @@ def _get_secret() -> bytes:
     module docstring. Memoized under a lock so the key is loaded exactly
     once even under concurrent first use.
     """
-    global _SECRET
     if _SECRET is None:
         with _SECRET_LOCK:
             if _SECRET is None:
-                _SECRET = _load_or_create_secret()
-    return _SECRET
+                _memoize_locked([])
+    return _SECRET  # type: ignore[return-value]
+
+
+def get_persisted_secret() -> bytes:
+    """Return the signing secret only when it is the persisted ``token_signing.key``.
+
+    For anything signed to outlive this process (a durable policy file): an
+    ephemeral fallback key exists only in this process's memory, so a signature
+    made with it would never verify anywhere else and could not be repaired by
+    fixing the file later. Raises ``RuntimeError`` instead of returning it.
+    """
+    with _SECRET_LOCK:
+        if _SECRET is None:
+            _memoize_locked([])
+        secret, ephemeral = _SECRET, _EPHEMERAL_SECRET
+    if secret is None or secret is ephemeral:
+        raise RuntimeError(
+            "the dashboard token-signing key (token_signing.key) could not be read or "
+            "persisted, so this process only has a temporary key"
+        )
+    return secret

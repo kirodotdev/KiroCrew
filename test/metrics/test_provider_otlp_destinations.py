@@ -16,7 +16,6 @@ a signal this core does not emit) leaves the local reader working.
 from __future__ import annotations
 
 import dataclasses
-import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -30,6 +29,7 @@ from kiro_crew.platform.context import (
     set_context,
 )
 from kiro_crew.platform.interfaces import OtlpDestination
+from kiro_crew.testing.wait import wait_until
 
 ENDPOINT = "https://collector.example.internal:4318/v1/metrics"
 
@@ -37,16 +37,11 @@ ENDPOINT = "https://collector.example.internal:4318/v1/metrics"
 def _patch_config(monkeypatch, **tel_kwargs):
     fake = KiroCrewConfig(telemetry=TelemetryConfig(**tel_kwargs))
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: fake))
+    # Treat these configs as an explicit opt-in to recording, which is what lets a
+    # configured export destination attach (``provider.outbound_consented``); the
+    # default alone never does, and these tests are about the readers.
+    monkeypatch.setattr("kiro_crew.metrics.provider.outbound_consented", lambda cfg: True)
     monkeypatch.delenv("KIROCREW_TELEMETRY", raising=False)
-
-
-def _wait_for(predicate, timeout=5.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.01)
-    return predicate()
 
 
 class _StubProvider:
@@ -135,7 +130,7 @@ def _stub_otlp_readers(monkeypatch):
 
     seen: list = []
 
-    def _build(dest, cfg):
+    def _build(dest, cfg, **_):
         seen.append(dest)
         return provider_mod.PeriodicExportingMetricReader()
 
@@ -179,8 +174,12 @@ class TestAttachment:
             def __init__(self, **kwargs):
                 captured.update(kwargs)
 
+            def export(self, *args, **kwargs):  # the core wraps it with the policy check
+                return None
+
         mod = types.ModuleType("opentelemetry.exporter.otlp.proto.http.metric_exporter")
         mod.OTLPMetricExporter = _StubExporter  # type: ignore[attr-defined]
+        mod._load_session_from_envvar = lambda _variable: None  # type: ignore[attr-defined]
         monkeypatch.setitem(
             sys.modules,
             "opentelemetry.exporter.otlp.proto.http.metric_exporter",
@@ -226,8 +225,12 @@ class TestTemporalityIsACoreDecision:
             def __init__(self, **kwargs):
                 captured.update(kwargs)
 
+            def export(self, *args, **kwargs):  # the core wraps it with the policy check
+                return None
+
         mod = types.ModuleType("opentelemetry.exporter.otlp.proto.http.metric_exporter")
         mod.OTLPMetricExporter = _StubExporter  # type: ignore[attr-defined]
+        mod._load_session_from_envvar = lambda _variable: None  # type: ignore[attr-defined]
         monkeypatch.setitem(
             sys.modules,
             "opentelemetry.exporter.otlp.proto.http.metric_exporter",
@@ -511,7 +514,8 @@ class TestReaping:
         )
 
         assert get_recorder().enabled is False, "degraded to a no-op recorder"
-        assert _wait_for(
-            lambda: sorted(shut) == [1, 2]
-        ), f"expected readers 1 and 2 reaped, got {sorted(shut)}"
+        wait_until(
+            lambda: sorted(shut) == [1, 2],
+            describe=lambda: f"expected readers 1 and 2 reaped, got {sorted(shut)}",
+        )
         assert len(built) == 3, "the third reader raised inside its constructor"

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -11,8 +11,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
  * callbacks the hook handed in, then re-rendering, which is how the real engine
  * reports the same transitions. */
 
-type Delivery = (text: string, sessionId: string | null, origin: 'stream' | 'batch') => void
-type Opts = { onPartial?: (t: string, s: string | null) => void; onEndpoint?: () => void }
+type TranscriptParts = { parts: readonly string[]; finals: number }
+type Delivery = (text: string, sessionId: string | null, origin: 'stream' | 'batch', parts?: TranscriptParts) => void
+type Opts = {
+  onPartial?: (t: string, s: string | null, parts: TranscriptParts) => void
+  onEndpoint?: () => void
+}
 
 const fx = vi.hoisted(() => {
   const engine = {
@@ -23,6 +27,7 @@ const fx = vi.hoisted(() => {
     level: 0, deviceLabel: '', deviceId: '', clearError: () => {}, partial: '',
     download: null, sampleRef: { current: {} }, switchDevice: () => {}, deviceSwitchIsLive: false,
     keptRecording: null, drainCancellable: false,
+    muted: false, setMuted: (_m: boolean): boolean => true,
   }
   const captured = { onText: null as unknown, opts: null as unknown }
   const polish = { fn: null as unknown }
@@ -37,8 +42,8 @@ vi.mock('../../hooks/useVoiceInput', () => ({
   },
   voiceInputSupported: true,
 }))
-vi.mock('../../hooks/usePushToTalk', () => ({ usePushToTalk: () => undefined }))
-vi.mock('../../hooks/voiceTranscriptInbox', () => ({ redeliverPending: () => {} }))
+vi.mock('../../hooks/usePushToTalk', () => ({ usePushToTalk: () => ({ config: { enabled: false, mode: 'hybrid', binding: { code: 'AltRight' }, holdMs: 500 }, phase: 'idle', holding: false }) }))
+vi.mock('../../hooks/voiceTranscriptInbox', () => ({ redeliverPending: () => {}, deliveringHeld: () => false }))
 vi.mock('../../lib/haptic', () => ({ haptic: () => {} }))
 vi.mock('../../api/client', () => ({
   api: {
@@ -47,11 +52,13 @@ vi.mock('../../api/client', () => ({
   },
 }))
 
-import { useComposerVoice, _resetMicOwner } from './useComposerVoice'
+import { useComposerVoice, composerVoiceInputProps, _resetMicOwner } from './useComposerVoice'
+import { requestDictationMuteToggle } from '../../lib/dictationMute'
 
 function mount({ submit = true, streaming = false, polish = false } = {}) {
   const e = fx.engine
-  Object.assign(e, { recording: false, transcribing: false, transport: null, error: null, streamEnabled: streaming, sessionOwner: null })
+  Object.assign(e, { recording: false, transcribing: false, transport: null, error: null, streamEnabled: streaming, sessionOwner: null, muted: false })
+  e.setMuted = vi.fn((m: boolean) => { e.muted = m; return true })
   e.start = vi.fn(async () => { e.recording = true; e.transport = streaming ? 'stream' : 'batch'; e.sessionOwner = slot.current })
   // Streaming keeps draining after the stop; batch goes quiet until the
   // recorder's async onstop hands the blob to the transcriber.
@@ -72,8 +79,13 @@ function mount({ submit = true, streaming = false, polish = false } = {}) {
   )
   const render = () => act(() => { view.rerender() })
   const deliver = (text: string, origin: 'stream' | 'batch' = 'batch') =>
-    act(() => { (fx.captured.onText as Delivery)(text, 'slot-a', origin) })
-  const partial = (text: string) => act(() => { (fx.captured.opts as Opts).onPartial?.(text, 'slot-a') })
+    act(() => {
+      const parts = origin === 'stream' ? { parts: [text], finals: 1 } : undefined
+      ;(fx.captured.onText as Delivery)(text, 'slot-a', origin, parts)
+    })
+  const partial = (text: string) => act(() => {
+    (fx.captured.opts as Opts).onPartial?.(text, 'slot-a', { parts: [text], finals: 0 })
+  })
   const startRecording = async () => {
     await act(async () => { await view.result.current.startVoice() })
     render()
@@ -108,12 +120,95 @@ describe('submit on release: batch', () => {
     expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
   })
 
+  it('sends after a host send clears the box mid-recording', async () => {
+    const t = mount()
+    t.inputRef.current = 'draft to send'
+    await t.startRecording()
+    act(() => { t.view.result.current.disarmForSend() })
+    t.inputRef.current = ''
+    t.render()
+    expect(t.view.result.current.editedDuringCapture).toBe(false)
+
+    act(() => { t.view.result.current.stopVoice('finish') })
+    t.batchAnswers('dictated after send')
+    expect(t.sent).toEqual(['dictated after send'])
+    expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends after a held host send leaves the draft in place', async () => {
+    const t = mount()
+    t.inputRef.current = 'held draft'
+    await t.startRecording()
+    act(() => { t.view.result.current.disarmForSend() })
+    t.render()
+    expect(t.inputRef.current).toBe('held draft')
+    expect(t.view.result.current.editedDuringCapture).toBe(false)
+
+    act(() => { t.view.result.current.stopVoice('finish') })
+    t.batchAnswers('dictated words')
+    expect(t.sent).toEqual(['held draft dictated words'])
+    expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends text typed during a batch recording and stays unedited', async () => {
+    const t = mount()
+    await t.startRecording()
+    t.inputRef.current = 'typed during recording'
+    t.render()
+    expect(t.view.result.current.editedDuringCapture).toBe(false)
+
+    act(() => { t.view.result.current.stopVoice('finish') })
+    t.batchAnswers('dictated words')
+    expect(t.sent).toEqual(['typed during recording dictated words'])
+    expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps batch composition on main submit-on-release behavior', async () => {
+    const t = mount()
+    await t.startRecording()
+    act(() => { t.view.result.current.setVoiceComposing(true) })
+    t.inputRef.current = '日本語'
+    t.render()
+    act(() => { t.view.result.current.setVoiceComposing(false) })
+
+    expect(t.view.result.current.editedDuringCapture).toBe(false)
+    expect(composerVoiceInputProps(t.view.result.current)).toMatchObject({
+      voiceSubmitOnRelease: true,
+      voiceEditedDuringCapture: false,
+    })
+    act(() => { t.view.result.current.stopVoice('finish') })
+    t.batchAnswers('dictated words')
+    expect(t.sent).toEqual(['日本語dictated words'])
+    expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps a draft when the setting is off', async () => {
     const t = mount({ submit: false })
     await t.startRecording()
     act(() => { t.view.result.current.stopVoice('finish') })
     t.batchAnswers('hello there')
     expect(t.inputRef.current).toBe('hello there')
+    expect(t.onAutoSubmit).not.toHaveBeenCalled()
+  })
+
+  it('a send stop sends with the setting off, once the transcript lands', async () => {
+    const t = mount({ submit: false })
+    await t.startRecording()
+    act(() => { t.view.result.current.stopVoice('send') })
+    t.render()
+    expect(t.onAutoSubmit).not.toHaveBeenCalled()
+    t.batchAnswers('hello there')
+    expect(t.sent).toEqual(['hello there'])
+    t.render(); t.render()
+    expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('a send stop keeps a draft when the person typed before it settled', async () => {
+    const t = mount({ submit: false })
+    await t.startRecording()
+    act(() => { t.view.result.current.stopVoice('send') })
+    t.inputRef.current = 'typed by hand'
+    t.batchAnswers('hello there')
     expect(t.onAutoSubmit).not.toHaveBeenCalled()
   })
 
@@ -259,6 +354,21 @@ describe('submit on release: streaming', () => {
     expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps a draft when composition starts during the drain', async () => {
+    const t = mount({ streaming: true })
+    await t.startRecording()
+    t.partial('hello')
+    act(() => { t.view.result.current.stopVoice('finish') })
+    t.render()
+    act(() => { t.view.result.current.setVoiceComposing(true) })
+    t.deliver('hello', 'stream')
+    act(() => { t.view.result.current.setVoiceComposing(false) })
+    t.drainEnds()
+
+    expect(t.inputRef.current).toBe('hello')
+    expect(t.onAutoSubmit).not.toHaveBeenCalled()
+  })
+
   it('a send before the release leaves nothing to send twice', async () => {
     const t = mount({ streaming: true })
     await t.startRecording()
@@ -337,5 +447,182 @@ describe('submit on release: streaming', () => {
     t.drainEnds()
     expect(t.onAutoSubmit).not.toHaveBeenCalled()
     expect(t.inputRef.current).toBe('typed earlier')
+  })
+})
+
+describe('screen lock stops the recording as a draft', () => {
+  // The desktop shell's bridge, faked: the hook subscribes, the test fires.
+  let listeners: Array<() => void> = []
+  const lock = () => act(() => { for (const fn of [...listeners]) fn() })
+  beforeEach(() => {
+    listeners = []
+    ;(window as unknown as { electronAPI?: unknown }).electronAPI = {
+      onSessionLocked: (cb: () => void) => {
+        listeners.push(cb)
+        return () => { listeners = listeners.filter(fn => fn !== cb) }
+      },
+    }
+  })
+  afterEach(() => {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI
+  })
+
+  it('stops a live recording and never sends, even with send-on-stop on', async () => {
+    const t = mount({ submit: true })
+    await t.startRecording()
+    lock()
+    t.render()
+    expect(t.e.stop).toHaveBeenCalledTimes(1)
+    t.batchAnswers('half a thought')
+    t.render(); t.render()
+    expect(t.inputRef.current).toBe('half a thought')
+    expect(t.onAutoSubmit).not.toHaveBeenCalled()
+  })
+
+  it('keeps the streamed text as a draft', async () => {
+    const t = mount({ submit: true, streaming: true })
+    await t.startRecording()
+    t.partial('still talking')
+    lock()
+    t.render()
+    expect(t.e.stop).toHaveBeenCalledTimes(1)
+    t.drainEnds()
+    t.render(); t.render()
+    expect(t.onAutoSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does nothing when nothing is recording', () => {
+    const t = mount()
+    lock()
+    expect(t.e.stop).not.toHaveBeenCalled()
+  })
+
+  it('leaves a recording another composer owns to that composer', async () => {
+    const t = mount()
+    await t.startRecording()
+    t.e.sessionOwner = 'slot-b'
+    t.render()
+    lock()
+    expect(t.e.stop).not.toHaveBeenCalled()
+  })
+
+  it('stops listening when the composer unmounts', () => {
+    const t = mount()
+    expect(listeners).toHaveLength(1)
+    t.view.unmount()
+    expect(listeners).toHaveLength(0)
+  })
+
+  it('stops a muted recording as a draft too', async () => {
+    const t = mount({ submit: true })
+    await t.startRecording()
+    t.e.muted = true
+    t.render()
+    lock()
+    expect(t.e.stop).toHaveBeenCalledTimes(1)
+    t.batchAnswers('before the mute')
+    t.render(); t.render()
+    expect(t.onAutoSubmit).not.toHaveBeenCalled()
+  })
+})
+
+describe('the desktop agent panel takes the microphone', () => {
+  // The panel's bridge, faked: the shell tells every dashboard window to stop
+  // its dictation when the panel starts listening.
+  let listeners: Array<() => void> = []
+  const panelListens = () => act(() => { for (const fn of [...listeners]) fn() })
+  beforeEach(() => {
+    listeners = []
+    ;(window as unknown as { desktopAgentAPI?: unknown }).desktopAgentAPI = {
+      onStopOtherVoice: (cb: () => void) => {
+        listeners.push(cb)
+        return () => { listeners = listeners.filter(fn => fn !== cb) }
+      },
+    }
+  })
+  afterEach(() => {
+    delete (window as unknown as { desktopAgentAPI?: unknown }).desktopAgentAPI
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI
+  })
+
+  it('stops the dictation this composer owns as a draft', async () => {
+    const t = mount({ submit: true })
+    await t.startRecording()
+    panelListens()
+    t.render()
+    expect(t.e.stop).toHaveBeenCalledTimes(1)
+    t.batchAnswers('half a thought')
+    t.render(); t.render()
+    expect(t.inputRef.current).toBe('half a thought')
+    expect(t.onAutoSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does nothing when nothing is recording', () => {
+    const t = mount()
+    panelListens()
+    expect(t.e.stop).not.toHaveBeenCalled()
+  })
+
+  it('leaves a recording another composer owns to that composer', async () => {
+    const t = mount()
+    await t.startRecording()
+    t.e.sessionOwner = 'slot-b'
+    t.render()
+    panelListens()
+    expect(t.e.stop).not.toHaveBeenCalled()
+  })
+
+  it('keeps the screen-lock subscription beside it, and drops both on unmount', () => {
+    let locks: Array<() => void> = []
+    ;(window as unknown as { electronAPI?: unknown }).electronAPI = {
+      onSessionLocked: (cb: () => void) => {
+        locks.push(cb)
+        return () => { locks = locks.filter(fn => fn !== cb) }
+      },
+    }
+    const t = mount()
+    expect(listeners).toHaveLength(1)
+    expect(locks).toHaveLength(1)
+    t.view.unmount()
+    expect(listeners).toHaveLength(0)
+    expect(locks).toHaveLength(0)
+  })
+})
+
+describe('mute shortcut', () => {
+  const press = () => act(() => { requestDictationMuteToggle() })
+
+  it('mutes, then unmutes, the recording this composer owns', async () => {
+    const t = mount()
+    await t.startRecording()
+    press()
+    t.render()
+    expect(t.e.setMuted).toHaveBeenLastCalledWith(true)
+    press()
+    t.render()
+    expect(t.e.setMuted).toHaveBeenLastCalledWith(false)
+  })
+
+  it('does nothing when nothing is recording', () => {
+    const t = mount()
+    press()
+    expect(t.e.setMuted).not.toHaveBeenCalled()
+  })
+
+  it('leaves a recording another composer owns to that composer', async () => {
+    const t = mount()
+    await t.startRecording()
+    t.e.sessionOwner = 'slot-b'
+    t.render()
+    press()
+    expect(t.e.setMuted).not.toHaveBeenCalled()
+  })
+
+  it('stops listening when the composer unmounts', async () => {
+    const t = mount()
+    await t.startRecording()
+    t.view.unmount()
+    press()
+    expect(t.e.setMuted).not.toHaveBeenCalled()
   })
 })

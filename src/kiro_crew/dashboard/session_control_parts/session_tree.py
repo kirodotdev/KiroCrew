@@ -11,7 +11,6 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.crew_log import emit as crew_log_emit
-from kiro_crew.dashboard.chat_folders import _unhide_folder
 from kiro_crew.dashboard.chat_fork import (
     _FORK_DIRECTION_HEAD,
     ForkResult,
@@ -19,17 +18,23 @@ from kiro_crew.dashboard.chat_fork import (
     fork_slot,
     resolve_fork_source,
 )
+from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create
+from kiro_crew.dashboard.session_control_parts import session_create
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
     SessionControlError,
     _audit,
     _audit_denials,
     _cron_caller,
-    _member_bypass,
+    _dispatch_bypass,
     caller_slot_key,
     prewarm_enabled_check,
     session_control_enabled,
+)
+from kiro_crew.dashboard.session_control_parts.crew_filing import (
+    _crew_filing_answer,
+    _in_turned_on_crew_tree,
 )
 from kiro_crew.dashboard.session_control_parts.session_create import _record_spawn
 from kiro_crew.dashboard.session_control_parts.session_titles import _clean_new_session_title
@@ -40,15 +45,25 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
 )
 from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
-    MAX_SLOTS_PER_CREATOR,
     SlotOrigin,
     _safe_folder_tree,
+    append_and_surface,
+    bot_member,
+    count_restored_workers,
+    creator_slot_cap_refusal,
     load_window_off_loop,
+    note_new_worker,
+    read_worker_execution,
+)
+from kiro_crew.mate_worker_conducts import (
+    effective_worker_cap_refusal,
+    holds_conducting_kit,
+    thread_fork_conducts,
 )
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from kiro_crew.dashboard.state import DashboardState
+    from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 # The module's original logger name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.session_control")
@@ -97,9 +112,11 @@ async def fork_session(
     (``chat_fork.fork_slot``), so what the child inherits -- agent, model,
     memory store and mode, project, folder, tags, the ``forked_from`` link --
     is exactly what a person's fork inherits, and for the same memory-boundary
-    reasons no override of agent, model or mode is taken here. The one exception
-    is the sidebar pin: a person's fork of a pinned session is pinned, this
-    child never is, because pinned marks a session as human-owned.
+    reasons no override of agent, model or mode is taken here. The exceptions
+    are the folder (a Crew Mode caller's child is unfiled, and so is a child
+    whose parent sits in a mate's home the caller does not own) and the sidebar pin:
+    a person's fork of a pinned session is pinned, this child never is,
+    because pinned marks a session as human-owned.
 
     *source* defaults to the CALLER'S OWN session, which is the case this verb
     exists for: an agent splitting its own long investigation into several
@@ -111,12 +128,14 @@ async def fork_session(
     because a fork manufactures a session the caller then owns.
 
     What the child gets on top of the human fork: ``title`` (final; else the
-    fork's own ``Fork of <parent>``, which the fork's background title pass may
-    rename), ``folder_id`` (else the parent's folder, as the human
+    fork's own ``Fork of <parent>``, which the first message a person sends the
+    child may rename), ``folder_id`` (else the parent's folder, as the human
     fork inherits it), creator attribution (``created_by`` = the caller, so the
     other verbs reach it afterwards and the per-creator ceiling counts it) and the
     caller's session posture (``_trust`` / ``_trust_reads`` -- the same two
-    fields ``create_session`` carries, with the same exclusions). It starts IDLE:
+    fields ``create_session`` carries, with the same exclusions; a fork that
+    conducts carries neither and is seeded from its Bot's Profile instead,
+    ``mate_worker_conducts.thread_fork_conducts``). It starts IDLE:
     the copied transcript is history, and nothing runs until the caller
     ``session_send``\\ s into it or the person types.
 
@@ -128,6 +147,11 @@ async def fork_session(
     clean_title = _clean_new_session_title(
         title, cap=_MAX_FORK_TITLE_CHARS, not_done="session not forked"
     )
+    # The creator gate reads the code-channel store's loaded snapshot; load it
+    # off the loop first (see `create_session`).
+    # Loads the code-channel lineage, then warms the config cache as the LAST await
+    # before the synchronous gates (see `prewarm_enabled_check`).
+    await prewarm_enabled_check()
     caller_key = caller_slot_key(state, caller_session_key)
     if not caller_key:
         raise SessionControlError(
@@ -136,7 +160,7 @@ async def fork_session(
     # Same gate order as `create_session`, for the same reasons: the member
     # bypass is resolved on the caller, then the config switch, then the
     # unattended prefix.
-    if not session_control_enabled() and not _member_bypass(state, caller_key):
+    if not session_control_enabled() and not _dispatch_bypass(state, caller_key):
         raise SessionControlError(
             "session control is disabled in config (agent.session_control)",
             code="session_control_disabled",
@@ -152,7 +176,14 @@ async def fork_session(
     # A fork manufactures a session the caller owns, so the caller must be an
     # eligible creator before anything else is read -- see the note on
     # `_refuse_ineligible_creator` for why this set mirrors `authorize_target`'s.
-    _refuse_ineligible_creator(state, caller_slot)
+    _refuse_ineligible_creator(state, caller_slot, operation="fork")
+    # A fork opens a session too, so a paused crew may not fork one either. The
+    # stored pause is read (off the loop) first, so a fork right after a restart
+    # still sees it.
+    from kiro_crew import crew_pause
+
+    await crew_pause.ensure_loaded()
+    session_create._refuse_if_crew_paused(caller_key, caller_slot)
 
     if at_message_index is not None and (
         isinstance(at_message_index, bool) or at_message_index < 0
@@ -204,6 +235,18 @@ async def fork_session(
 
         if not await state.read_folders(_exists):
             raise SessionControlError("folder not found", code="folder_not_found")
+        # A mate's home takes sessions only from that mate, as in `create_session`.
+        from kiro_crew.dashboard.mate_folders import (
+            MateHomeLockedError,
+            refuse_foreign_home_filing,
+        )
+
+        try:
+            await refuse_foreign_home_filing(state, slot_history_key(caller_slot), folder_id)
+        except MateHomeLockedError:
+            raise SessionControlError(
+                "this folder belongs to a Bot", status=403, code="mate_home_locked"
+            ) from None
 
     # Re-gate adjacent to the allocation, as `create_session` does: every input
     # above was read before this coroutine suspended (the folder confirmation),
@@ -211,7 +254,7 @@ async def fork_session(
     live_caller = state.get_slot(caller_key)
     if live_caller is None or live_caller is not caller_slot:
         raise SessionControlError("caller session is not open", code="caller_not_open", status=404)
-    _refuse_ineligible_creator(state, live_caller)
+    _refuse_ineligible_creator(state, live_caller, operation="fork")
     if state.get_slot(source_slot.key) is not source_slot:
         raise SessionControlError(
             "the source session closed while the fork was being prepared",
@@ -235,14 +278,10 @@ async def fork_session(
         raise SessionControlError(
             f"slot cap reached ({MAX_LIVE_SLOTS})",
             code="slot_cap_reached",
-            status=429,
+            status=409,
         )
-    if state.creator_slot_count(caller_key) >= MAX_SLOTS_PER_CREATOR:
-        raise SessionControlError(
-            f"per-caller slot cap reached ({MAX_SLOTS_PER_CREATOR})",
-            code="creator_slot_cap_reached",
-            status=429,
-        )
+    if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
+        raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
 
     audit_caller = f"session:{caller_key}"
     # The copy below reads the source's rows: a source restored as a sidebar
@@ -272,6 +311,11 @@ async def fork_session(
     # see the child born with the grant they just withdrew. The values are
     # recorded for the audit line after the stamp has taken them.
     posture: dict[str, bool] = {}
+    # The child runs under the source's record, so a fork of a session that runs as
+    # a Bot takes a seat under its `max_workers`.
+    source_execution = await asyncio.to_thread(read_worker_execution, slot_history_key(source_slot))
+    if bot_member(source_execution):
+        await count_restored_workers(state)
 
     def _folder_exists_now() -> bool:
         # The COMMITTED folder list, read synchronously: folder mutations run on
@@ -280,7 +324,7 @@ async def fork_session(
         # its reader; the lock there exists for readers that hop off the loop.
         return any(str(f.get("id") or "") == folder_id for f in _safe_folder_tree(state._folders))
 
-    def _recheck() -> None:
+    def _recheck(child: Any = None) -> None:
         # Every containment answer above was read before `fork_slot` suspended
         # (transcript read, memory bind). Re-asserted synchronously at the two
         # points that matter -- the mint and the copy -- so a caller that lost
@@ -293,7 +337,10 @@ async def fork_session(
             raise SessionControlError(
                 "caller session is not open", code="caller_not_open", status=404
             )
-        _refuse_ineligible_creator(state, live)
+        _refuse_ineligible_creator(state, live, operation="fork")
+        # A Pause all that landed during the transcript read: the child would open
+        # outside the paused crew's snapshot and run while the crew is paused.
+        session_create._refuse_if_crew_paused(caller_key, live)
         if state.get_slot(source_slot.key) is not source_slot:
             raise SessionControlError(
                 "the source session closed while the fork was being prepared",
@@ -324,30 +371,82 @@ async def fork_session(
         # same synchronous gate-then-act window `create_session` holds.
         if state.live_slot_count() >= MAX_LIVE_SLOTS:
             raise SessionControlError(
-                f"slot cap reached ({MAX_LIVE_SLOTS})", code="slot_cap_reached", status=429
+                f"slot cap reached ({MAX_LIVE_SLOTS})", code="slot_cap_reached", status=409
             )
-        if state.creator_slot_count(caller_key) >= MAX_SLOTS_PER_CREATOR:
-            raise SessionControlError(
-                f"per-caller slot cap reached ({MAX_SLOTS_PER_CREATOR})",
-                code="creator_slot_cap_reached",
-                status=429,
-            )
+        if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
+            raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
+        # A conducting worker that forks keeps the bound its own start gave it. The
+        # check after the bind leaves out the child itself, which a parallel restore
+        # pass may have counted meanwhile.
+        caller_conducts = holds_conducting_kit(state, caller_slot)
+        worker_reason = effective_worker_cap_refusal(
+            state, source_execution, caller_conducts, exclude=getattr(child, "key", "")
+        )
+        if worker_reason is not None:
+            raise SessionControlError(worker_reason, code="bot_worker_cap_reached", status=409)
+
+    in_crew_tree = False
+    # The caller's folder principal: an inherited folder in a mate's home stays
+    # on the child only when the caller is that mate (its conductor or worker).
+    # Read only for a source in a mate's home; anywhere else it decides nothing,
+    # and a source moved into a home meanwhile leaves the child unfiled.
+    from kiro_crew.dashboard.mate_folders import home_owner_of, session_folder_principal
+
+    fork_folder_principal = (
+        await session_folder_principal(slot_history_key(caller_slot))
+        if home_owner_of(_safe_folder_tree(state._folders), str(source_slot.folder_id or ""))
+        else ""
+    )
 
     def _stamp(child: Any) -> None:
+        nonlocal in_crew_tree
+
         child._created_by = caller_key
+        note_new_worker(child.key, source_execution)
+        # Marked by the rule a create follows: a fork the Bot's own thread makes is
+        # thread-born, any other caller's is plain. The mark follows the verified
+        # creator, the one ``_record_spawn`` writes below and a restart or a revive
+        # reads back, so a fork is the same before and after either.
+        from kiro_crew.members import note_worker_lineage
+
+        note_worker_lineage(child.key, caller_key)
         child._created_by_sid = _creator_sid if len(_creator_sid) <= MAX_ACP_SESSION_ID_LEN else ""
         child._lineage_minted = True
-        posture["trust"] = bool(getattr(live_caller, "_trust", False))
-        posture["trust_reads"] = bool(getattr(live_caller, "_trust_reads", False))
+        from kiro_crew.dashboard.approval_posture import trust_carries
+
+        # A fork that conducts takes the Bot's Profile posture once its record is
+        # bound, as a created worker does (``profile_worker`` in ``session_create``),
+        # never a copy of the thread's trust (``thread_fork_conducts``). One made
+        # while the switch is off copies it, and is held to its Profile's posture at
+        # its first turn on the conducting kit (``crewmate_approval``).
+        seeded_from_profile = thread_fork_conducts(caller_key, source_execution)
+        posture["profile_seeded"] = seeded_from_profile
+        # A card-scoped trust ("Trust this crew member") covers the caller and the
+        # subagents it spawns, not a fork, so a fork does not inherit it
+        # (``trust_carries``).
+        posture["trust"] = not seeded_from_profile and trust_carries(live_caller)
+        posture["trust_reads"] = not seeded_from_profile and bool(
+            getattr(live_caller, "_trust_reads", False)
+        )
         child._trust = posture["trust"]
+        child._trust_owner_set = False
         child._trust_reads = posture["trust_reads"]
+        # Marked inherited, so a later mode change on the caller reaches the fork
+        # (``approval_inheritance``; that walk passes over a Bot's workers). A fork
+        # its Profile seeds holds the Profile's mode, not the caller's.
+        child._posture_inherited = not seeded_from_profile
         if clean_title:
             child.title = clean_title
             child._titled = True
             # The caller chose this name, so it is final: the fork's own
             # background title pass and the refresh both leave it alone.
             child._title_origin = "user"
-        if folder_id:
+        # The caller's tree decides filing, not the transcript source's. Clear
+        # even an inherited folder before the fork's first save and broadcast.
+        in_crew_tree = _in_turned_on_crew_tree(state, caller_key)
+        if in_crew_tree:
+            child.folder_id = ""
+        elif folder_id:
             child.folder_id = folder_id
 
     result = await fork_slot(
@@ -365,25 +464,31 @@ async def fork_session(
         origin=child_origin,
         count_user_session=False,
         jev_route_allowed=False,
+        folder_principal=fork_folder_principal,
         audit_caller=audit_caller,
         audit_operation="session_control.fork",
         stamp=_stamp,
         recheck=_recheck,
+        # Like agent ``session_create``: un-hide only a folder the agent named.
+        # An inherited folder the user hid stays hidden; the sidebar still
+        # draws it while it holds the active session.
+        reveal_folder=bool(folder_id),
     )
     if not isinstance(result, ForkResult):
         raise _fork_refusal(result)
     child = result.slot
+    if posture.get("profile_seeded"):
+        # Seeded now that its record is bound, as a created worker is, so the audit
+        # names what it was born with; its first turn on the kit still holds it to
+        # its Profile (``crewmate_approval.tighten_for_conducting``).
+        from kiro_crew.dashboard.crewmate_approval import seed_new_worker
 
-    if folder_id:
-        try:
-            await _unhide_folder(state, folder_id)
-        except Exception:
-            logger.warning(
-                "fork_session: filing committed for %s but un-hiding folder %s failed",
-                child.key,
-                folder_id,
-                exc_info=True,
-            )
+        await seed_new_worker(state, child, source_execution)
+        posture["trust"] = bool(child._trust)
+        posture["trust_reads"] = bool(child._trust_reads)
+
+    # ``fork_slot`` has already un-hidden a ``folder_id`` named here, before
+    # its own push.
     state.push_slots_update()
     lineage_recorded = await _record_spawn(caller_key, child)
     _audit(
@@ -409,6 +514,7 @@ async def fork_session(
         "source": source_slot.key,
         "messages": result.messages,
         "folder_id": child.folder_id or None,
+        **_crew_filing_answer(folder_named=bool(folder_id), in_crew_tree=in_crew_tree),
     }
 
 
@@ -509,7 +615,7 @@ def _replay_pending(state: "DashboardState", slot_key: str) -> bool | None:
 
     A slot with NO live session is one of those unknown answers, and asking for it
     explicitly is what makes the tri-state real.
-    ``SessionRegistry.provider_switch_replay_pending`` is ``bool(session is not None
+    ``SessionManager.provider_switch_replay_pending`` is ``bool(session is not None
     and session.provider_switch_replay)``, so a missing session and a live one that
     owes nothing both come back ``False`` -- and only ``False`` licenses the mapping.
     That collapse points at the very case the licence is least safe in: the mapping
@@ -671,6 +777,48 @@ async def _recorded_sid_of(state: "DashboardState", slot_key: str) -> str:
     return ""
 
 
+async def _note_in_transcript(state: "DashboardState", slot: "_ChatSlot", text: str) -> None:
+    """One display-only row in *slot*'s transcript saying how it moved. Best-effort.
+
+    A ``notice`` row is never part of a prompt, so *text* states what happened for a
+    person reading the transcript rather than telling the agent anything. Skipped when
+    the slot closed, or another session took its key, before the row could land.
+
+    While *slot* runs a turn the row waits for that turn to end: a row under the turn's
+    open tool or chunk rows would stop the turn's backward scans (the "mark tools done"
+    walk and ``_flush_segment``'s cleanup) before they reach those rows.
+    """
+    try:
+        await load_window_off_loop(slot)
+        if state.get_slot(slot.key) is not slot:
+            return
+        turn = slot.task
+        if turn is not None and not turn.done():
+            turn.add_done_callback(lambda _turn: _note_later(state, slot, text))
+            return
+        append_and_surface(state, slot, "notice", text, "msg msg-info")
+    except Exception as exc:  # the row must never undo a committed move
+        logger.warning("session_control: transcript note for %s not written: %s", slot.key, exc)
+
+
+def _note_later(state: "DashboardState", slot: "_ChatSlot", text: str) -> None:
+    task = asyncio.ensure_future(_note_in_transcript(state, slot, text))
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+
+
+def _note_once_landed(
+    state: "DashboardState", slot: "_ChatSlot", landed: "asyncio.Future[bool]", text: str
+) -> None:
+    """Write the row after all when an append the verb stopped waiting for lands later."""
+
+    def _start(future: "asyncio.Future[bool]") -> None:
+        if not future.cancelled() and future.result():
+            _note_later(state, slot, text)
+
+    landed.add_done_callback(_start)
+
+
 async def adopt_target(
     state: "DashboardState",
     *,
@@ -680,14 +828,16 @@ async def adopt_target(
 ) -> "dict[str, Any]":
     """Take *target* over, so it hangs under the CALLING session in the tree.
 
-    The takeover verb. The adopter is the caller, resolved from the connection rather
-    than named in the arguments: a tool that let a caller nominate the parent would let
-    one session rearrange another's tree, and nothing in the record would show which of
-    them asked.
+    The adopter is the caller, resolved from the connection rather than named in the
+    arguments: a tool that let a caller nominate the parent would let one session
+    rearrange another's tree, and nothing in the record would show which of them asked.
 
-    Adopting a session that ALREADY has a live parent is allowed, because that is the
-    case the verb exists for -- one conductor taking over the workers another one
-    opened -- and the parent it replaces is recorded on the entry.
+    Adopting a session that ALREADY has a live parent is allowed, and the parent it
+    replaces is recorded on the entry. A fenced caller still reaches only the sessions
+    it manages (``_outside_reach``), so it cannot take over the workers another
+    conductor opened until that conductor, or its manager, hands them over with
+    ``session_handoff``; an unfenced agent in a person's own tab is not held to that
+    (the owner's Conductor with ``agent.session_control`` off is fenced).
 
     Refused when the target is an ANCESTOR of the caller. The tree would then hold a
     cycle, and a cycle is not a shape the fold can present: it marks every slot on it
@@ -864,9 +1014,18 @@ async def adopt_target(
                 previous_parent_sid=previous_parent_sid,
                 on_settled=settled,
             )
+            note = f"This session was adopted: it hangs under {caller_key} now"
+            if previous_parent not in ("", caller_key):
+                note += f", in place of {previous_parent}"
+            note += "."
             # Inside the lock, so the next verb through it reads a tree that already carries
             # this decision -- the append's completion is also what advances the projection.
-            await _tree_append_landed(landed, operation="adoption", target=slot.key)
+            try:
+                await _tree_append_landed(landed, operation="adoption", target=slot.key)
+            except SessionControlError as exc:
+                if exc.code == "tree_write_pending":
+                    _note_once_landed(state, slot, landed, note)
+                raise
     _audit(
         caller_session_key=caller_session_key,
         operation="adopt",
@@ -874,6 +1033,7 @@ async def adopt_target(
         outcome="allowed",
         detail={"previous_parent": previous_parent or "none"},
     )
+    await _note_in_transcript(state, slot, note)
     # Slot keys only, and deliberately no title. A title is conversation content -- it
     # is generated from the session's own messages -- so returning one to an LLM caller
     # is an output boundary that would owe a redaction pass, and nothing here needs it:
@@ -1026,8 +1186,18 @@ async def release_target(
                 previous_parent_sid=previous_parent_sid,
                 on_settled=settled,
             )
+            note = f"This session was released: it no longer hangs under {previous_parent}."
+            if releasing_self:
+                # Mid-turn on this very call, and its own tool row already says so; a row
+                # under that open tool row would stop the turn's backward scans.
+                note = ""
             # Inside the lock, for the reason the adoption awaits inside it.
-            await _tree_append_landed(landed, operation="release", target=slot.key)
+            try:
+                await _tree_append_landed(landed, operation="release", target=slot.key)
+            except SessionControlError as exc:
+                if note and exc.code == "tree_write_pending":
+                    _note_once_landed(state, slot, landed, note)
+                raise
     _audit(
         caller_session_key=caller_session_key,
         operation="release",
@@ -1035,6 +1205,8 @@ async def release_target(
         outcome="allowed",
         detail={"previous_parent": previous_parent, "self": releasing_self},
     )
+    if note:
+        await _note_in_transcript(state, slot, note)
     # No title, for the reason the adoption returns none.
     return {
         "target": slot.key,
@@ -1127,6 +1299,15 @@ def _note_pending_edge(child: str, parent: str, future: "asyncio.Future[bool]") 
             del _tree_pending_edges[child]
 
     future.add_done_callback(_drop)
+
+
+# Hand ``_note_pending_edge`` to ``session_create._record_spawn`` so a spawn can make its
+# queued reparent edge visible to this module's loop guard. The registrar lives here (the
+# edge store and the guard are this module's), and this module already imports from
+# ``session_create`` (a lower owner layer), so the injection runs the allowed direction --
+# ``session_create`` never imports upward into this one. Set once at import, before any
+# spawn can run.
+session_create._register_spawn_pending_edge = _note_pending_edge
 
 
 def _reaches_through_pending(target: str, start: str, nodes: "dict[str, Any]") -> bool:

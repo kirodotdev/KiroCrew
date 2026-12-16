@@ -42,6 +42,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.config import integration_sections
 from kiro_crew.config import sections as S
 
 DOC = Path(__file__).parent.parent / "src" / "kiro_crew" / "docs" / "configuration.md"
@@ -54,6 +55,7 @@ SECTION_CLASS: dict[str, str] = {
     "session": "SessionConfig",
     "task_runner": "TaskRunnerConfig",
     "messaging": "MessagingConfig",
+    "cron": "CronConfig",
     "cron_history": "CronHistoryConfig",
     "memory": "MemoryConfig",
     "knowledge": "KnowledgeConfig",
@@ -71,6 +73,13 @@ SECTION_CLASS: dict[str, str] = {
     "mcp": "McpConfig",
     "instances": "InstancesConfig",
     "decisions": "DecisionsConfig",
+    "browser": "BrowserConfig",
+    "work_ledger": "WorkLedgerConfig",
+    "power": "PowerConfig",
+    "tunnel": "TunnelConfig",
+    "heartbeat": "HeartbeatConfig",
+    "monitoring": "MonitoringConfig",
+    "app_updates": "AppUpdatesConfig",
 }
 
 #: ``| `sec.key` | … | `default` |`` — the shape every per-section table row uses.
@@ -88,7 +97,7 @@ def doc_text() -> str:
 
 def _field_defaults(cls_name: str) -> dict[str, object]:
     """``{field name: default}`` for one config dataclass, factories resolved."""
-    cls = getattr(S, cls_name)
+    cls = getattr(S, cls_name, None) or getattr(integration_sections, cls_name)
     out: dict[str, object] = {}
     for field in dataclasses.fields(cls):
         if field.default is not dataclasses.MISSING:
@@ -110,15 +119,8 @@ def _rendered(value: object) -> str:
 def _agrees(shown: str, actual: object) -> bool:
     """Whether a doc cell's literal states *actual*.
 
-    Three spellings are all correct and must all pass:
-
-    * exact -- a string default is quoted verbatim in the cell;
-    * numeric -- ``10.0`` and ``10`` agree, since the page picks whichever reads
-      better and neither is wrong;
-    * JSON -- a list or dict default is written the way a reader would put it in
-      ``config.json`` (``["markdown", "text"]``), not the way Python repr()s it
-      (``['markdown', 'text']``). Comparing those as text would fail on quote style
-      alone, so containers are compared structurally.
+    Accepts an exact quoted string, an equal number (``10.0`` vs ``10``), or a
+    container written as JSON (``["markdown", "text"]``), compared structurally.
     """
     want = _rendered(actual)
     if shown == want:

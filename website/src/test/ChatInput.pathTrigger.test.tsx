@@ -17,6 +17,7 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api: mockApi }))
 
 import ChatInput from '../components/ChatInput'
+import { pressMouse } from './mousePress'
 
 const ROOT = '/work/proj'
 const ROWS = [
@@ -104,7 +105,7 @@ describe('ChatInput — ./ path completion', () => {
     const onChange = vi.fn()
     renderWithProviders(<Host onChange={onChange} />)
     typeInto('read ./rea')
-    fireEvent.mouseDown(await screen.findByText('readme.md'))
+    pressMouse(await screen.findByText('readme.md'))
     expect(onChange).toHaveBeenLastCalledWith('read ./readme.md ')
   })
 
@@ -145,7 +146,7 @@ describe('ChatInput — ./ path completion', () => {
   it('accepting a directory keeps the menu open on the new level', async () => {
     renderWithProviders(<Host />)
     typeInto('read ./')
-    fireEvent.mouseDown(await screen.findByText('src/'))
+    pressMouse(await screen.findByText('src/'))
     await waitFor(() => expect(mockApi.pathComplete).toHaveBeenCalledWith(ROOT, './src/', '', expect.anything()))
     expect(screen.getByRole('listbox')).toBeInTheDocument()
   })
@@ -217,6 +218,25 @@ describe('ChatInput — ./ path completion', () => {
     await screen.findByRole('listbox')
     fireEvent.keyDown(ta, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument())
+  })
+
+  it('Escape closes the picker and arrives spent at a window-level listener such as the notification banner', async () => {
+    // The banner dismisses its card on an unclaimed Escape (window bubble);
+    // the picker's own Escape must not also cost the user a card (#25202).
+    const seenByBanner: boolean[] = []
+    const banner = (e: KeyboardEvent) => { seenByBanner.push(e.defaultPrevented) }
+    window.addEventListener('keydown', banner)
+    try {
+      renderWithProviders(<Host />)
+      const ta = typeInto('read ./')
+      await screen.findByRole('listbox')
+      fireEvent.keyDown(ta, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument())
+    } finally {
+      window.removeEventListener('keydown', banner)
+    }
+    // The picker stops the press, or marks it spent: either way no card goes.
+    expect(seenByBanner).not.toContain(false)
   })
 
   it('leaves ~/ to the shell — home is not a completion root', async () => {

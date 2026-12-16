@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.cron import (
     _TIMER_POLL_SECS,
     CronJob,
@@ -23,10 +24,13 @@ from kiro_crew.cron import (
     CronStoreUnreadable,
     _job_tz,
     _RunClaim,
+    apply_job_update,
+    build_job,
     compute_next_run_ts,
     cron_expr_matches,
     validate_cron_expr,
 )
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 class TestCronExprMatching:
@@ -34,10 +38,17 @@ class TestCronExprMatching:
         dt = datetime(2026, 2, 15, 9, 30, tzinfo=timezone.utc)
         assert cron_expr_matches("* * * * *", dt)
 
-    def test_specific_minute_hour(self) -> None:
-        dt = datetime(2026, 2, 15, 9, 30, tzinfo=timezone.utc)
-        assert cron_expr_matches("30 9 * * *", dt)
-        assert not cron_expr_matches("0 9 * * *", dt)
+    @pytest.mark.parametrize(
+        ("minute", "hit", "miss"),
+        [
+            pytest.param(30, "30 9 * * *", "0 9 * * *", id="specific_minute_hour"),
+            pytest.param(0, "0 9,10,11 * * *", "0 10,11 * * *", id="comma_list"),
+        ],
+    )
+    def test_matches_at_nine(self, minute: int, hit: str, miss: str) -> None:
+        dt = datetime(2026, 2, 15, 9, minute, tzinfo=timezone.utc)
+        assert cron_expr_matches(hit, dt)
+        assert not cron_expr_matches(miss, dt)
 
     def test_step(self) -> None:
         dt = datetime(2026, 2, 15, 9, 0, tzinfo=timezone.utc)
@@ -56,11 +67,6 @@ class TestCronExprMatching:
         dt_mon = datetime(2026, 2, 16, 9, 0, tzinfo=timezone.utc)  # Monday
         assert cron_expr_matches("0 9 * * MON-FRI", dt_mon)
 
-    def test_comma_list(self) -> None:
-        dt = datetime(2026, 2, 15, 9, 0, tzinfo=timezone.utc)
-        assert cron_expr_matches("0 9,10,11 * * *", dt)
-        assert not cron_expr_matches("0 10,11 * * *", dt)
-
     def test_invalid_expr(self) -> None:
         dt = datetime(2026, 2, 15, 9, 0, tzinfo=timezone.utc)
         assert not cron_expr_matches("bad", dt)
@@ -76,6 +82,27 @@ class TestValidateCronExpr:
         assert not validate_cron_expr("bad")
         assert not validate_cron_expr("* * *")
         assert not validate_cron_expr("")
+
+    def test_alias_valid(self) -> None:
+        assert validate_cron_expr("@daily")
+        assert validate_cron_expr("@yearly")
+        assert validate_cron_expr("@midnight")
+
+    def test_seconds_field_rejected(self) -> None:
+        # Six fields: croniter reads one, but is_due never fires a job twice
+        # in the same UTC minute, so the second run the expression advertises
+        # would never happen.
+        assert not validate_cron_expr("* * * * * *")
+        assert not validate_cron_expr("0 0 * * * *")
+
+    def test_seconds_expr_refused_at_create_and_update(self) -> None:
+        # The writers funnel through validate_cron_expr (fields.py); both
+        # creation and update must refuse the shape the scheduler cannot run.
+        with pytest.raises(ValueError, match="Invalid cron expression"):
+            build_job(name="t", message="m", cron_expr="* * * * * *")
+        job = build_job(name="t", message="m", cron_expr="*/5 * * * *")
+        with pytest.raises(ValueError, match="Invalid cron expression"):
+            apply_job_update(job, {"cron_expr": "* * * * * *"}, None)
 
 
 class TestCronService:
@@ -208,7 +235,8 @@ class TestCronService:
         assert status["enabled"] == 1
 
     def test_load_corrupted(self, tmp_path: Path) -> None:
-        (tmp_path / "crons.json").write_text("not json")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text("not json")
         svc = CronService(base_dir=tmp_path)
         svc._load()
         assert svc.list_jobs() == []
@@ -223,7 +251,8 @@ class TestCronService:
         ``json.JSONDecodeError`` — so a decode-error-only handler lets it
         escape into ``_sync`` and gateway startup.
         """
-        (tmp_path / "crons.json").write_bytes(b'{"jobs": [], "note": "\xff\xfe\xfd"}')
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_bytes(b'{"jobs": [], "note": "\xff\xfe\xfd"}')
         with caplog.at_level(logging.WARNING):
             svc = CronService(base_dir=tmp_path)
         assert svc.list_jobs() == []
@@ -238,7 +267,8 @@ class TestCronService:
         it escapes a decode-error tuple entirely.
         """
         depth = 100_000
-        (tmp_path / "crons.json").write_bytes(b"[" * depth + b"]" * depth)
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_bytes(b"[" * depth + b"]" * depth)
         with caplog.at_level(logging.WARNING):
             svc = CronService(base_dir=tmp_path)
         assert svc.list_jobs() == []
@@ -254,7 +284,8 @@ class TestCronService:
         guards its own read, but the constructor's ``_load()`` — and so gateway
         startup — does not.
         """
-        (tmp_path / "crons.json").mkdir()
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).mkdir()
         with caplog.at_level(logging.WARNING):
             svc = CronService(base_dir=tmp_path)
         assert svc.list_jobs() == []
@@ -273,7 +304,8 @@ class TestCronService:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """An empty-but-valid store is not a fault either."""
-        (tmp_path / "crons.json").write_text('{"jobs": []}')
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text('{"jobs": []}')
         with caplog.at_level(logging.WARNING):
             svc = CronService(base_dir=tmp_path)
         assert svc.list_jobs() == []
@@ -302,7 +334,8 @@ class TestCronService:
         ``_save()`` serialises ``self._jobs`` wholesale, so one mutation after a
         failed load persists the empty list over a store that still held jobs.
         """
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         body = {"version": 2, "jobs": [self._keeper_record()], "note": "XX"}
         path.write_bytes(json.dumps(body).encode("utf-8").replace(b"XX", b"\xff\xfe"))
         before = path.read_bytes()
@@ -320,7 +353,8 @@ class TestCronService:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Same guarantee for the ``RecursionError`` corruption class."""
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         depth = 50_000
         head = json.dumps({"version": 2, "jobs": [self._keeper_record()]})[:-1]
         path.write_bytes((head + ',"deep":' + "[" * depth + "]" * depth + "}").encode("utf-8"))
@@ -345,7 +379,8 @@ class TestCronService:
         `_merge_job_result` runs after a job has already executed, so it catches
         and degrades: the run result is lost, which beats clobbering the store.
         """
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         body = {"version": 2, "jobs": [self._keeper_record()], "note": "XX"}
         path.write_bytes(json.dumps(body).encode("utf-8").replace(b"XX", b"\xff\xfe"))
         before = path.read_bytes()
@@ -364,17 +399,18 @@ class TestCronService:
         Blocking this would be worse than the defect -- every fresh install
         would be unable to create its first cron job.
         """
-        assert not (tmp_path / "crons.json").exists()
+        assert not (tmp_path / _CRONS_FILE).exists()
         svc = CronService(base_dir=tmp_path)
         svc.add_job(name="first", message="m", every_secs=300)
 
-        assert (tmp_path / "crons.json").exists()
-        assert b'"first"' in (tmp_path / "crons.json").read_bytes()
+        assert (tmp_path / _CRONS_FILE).exists()
+        assert b'"first"' in (tmp_path / _CRONS_FILE).read_bytes()
         assert [j.name for j in CronService(base_dir=tmp_path).list_jobs()] == ["first"]
 
     def test_mutation_on_an_honestly_empty_store_still_saves(self, tmp_path: Path) -> None:
         """NC2, other half. ``{"jobs": []}`` loads fine, so it stays writable."""
-        (tmp_path / "crons.json").write_text('{"jobs": []}', encoding="utf-8")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text('{"jobs": []}', encoding="utf-8")
         svc = CronService(base_dir=tmp_path)
         svc.add_job(name="first", message="m", every_secs=300)
 
@@ -392,11 +428,15 @@ class TestCronService:
         calls: list[str] = []
 
         def recording_atomic_write(path: Path, content: str, **kwargs: object) -> None:
-            calls.append("atomic_write")
-            observed.update(kwargs)
+            if Path(path).name == "crons.json":  # not the grant vouch (auto_vouch)
+                calls.append("atomic_write")
+                observed.update(kwargs)
             real_atomic_write(path, content, **kwargs)
 
         def recording_fsync_dir(path: Path | str, *, best_effort: bool = False) -> None:
+            if Path(path).name != "cron-store":  # the grant vouch syncs its own directories
+                real_fsync_dir(path, best_effort=best_effort)
+                return
             calls.append("fsync_dir")
             observed["fsync_dir"] = Path(path)
             observed["best_effort"] = best_effort
@@ -409,7 +449,7 @@ class TestCronService:
         svc.add_job(name="durable", message="m", every_secs=300)
 
         assert observed["fsync"] is True
-        assert observed["fsync_dir"] == tmp_path
+        assert observed["fsync_dir"] == tmp_path / "cron-store"
         assert observed["best_effort"] is True
         assert calls == ["atomic_write", "fsync_dir"]
 
@@ -419,7 +459,8 @@ class TestCronService:
         A guard that survives the repair would leave the store permanently
         unwritable -- the same class of harm as blocking a fresh install.
         """
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'{"jobs": [], "note": "\xff\xfe"}')
         svc = CronService(base_dir=tmp_path)
         with pytest.raises(CronStoreUnreadable):
@@ -507,7 +548,8 @@ class TestCronService:
                 }
             ],
         }
-        (tmp_path / "crons.json").write_text(json.dumps(data))
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(data))
         svc = CronService(base_dir=tmp_path)
         svc._load()
         assert svc.list_jobs()[0].approval_mode == ""
@@ -543,7 +585,8 @@ class TestCronService:
                 }
             ],
         }
-        (tmp_path / "crons.json").write_text(json.dumps(data))
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(data))
         svc = CronService(base_dir=tmp_path)
         svc._load()
         assert svc.list_jobs()[0].model == ""
@@ -605,13 +648,8 @@ class TestLastResultTimestamp:
     def test_merge_job_result_persists_the_stamp(self, tmp_path: Path) -> None:
         """The run-result merge is the writer a real run goes through.
 
-        ``_merge_job_result`` ``_sync()``s first, so it copies field by field
-        onto a RELOADED job object rather than saving the in-memory one. A stamp
-        left out of that copy list was never persisted for the run that produced
-        it: the disk record paired the new result with a PREVIOUS run's stamp, so
-        after a reload ``/to-chat`` rendered a header the executor never wrote
-        and ``append_if_absent`` appended a duplicate instead of collapsing onto
-        the existing row.
+        ``_merge_job_result`` ``_sync()``s first and copies fields onto a reloaded job, so
+        a stamp missing from that copy list would pair the new result with an older stamp.
         """
         svc1 = CronService(base_dir=tmp_path)
         svc1._load()
@@ -692,7 +730,8 @@ class TestLastResultTimestamp:
                 }
             ],
         }
-        (tmp_path / "crons.json").write_text(json.dumps(data))
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(data))
         svc = CronService(base_dir=tmp_path)
         svc._load()
         loaded = svc.list_jobs()[0]
@@ -716,7 +755,8 @@ class TestTimerRestoreOnLoad:
     """Verify that _load() restores timers for active jobs when running."""
 
     def _write_jobs(self, tmp_path: Path, jobs: list[dict]) -> None:
-        (tmp_path / "crons.json").write_text(json.dumps({"version": 1, "jobs": jobs}))
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps({"version": 1, "jobs": jobs}))
 
     def _make_job(self, *, enabled: bool = True, job_id: str = "abc123") -> dict:
         return {
@@ -735,7 +775,8 @@ class TestTimerRestoreOnLoad:
         svc._running = True
         with patch.object(svc, "_arm_timer") as mock_arm:
             svc._load()
-            mock_arm.assert_called_once()
+            mock_arm.assert_called_once_with()
+        assert [(j.id, j.enabled) for j in svc._jobs] == [("abc123", True)]
 
     def test_load_paused_jobs_no_timer(self, tmp_path: Path) -> None:
         """Paused (disabled) jobs must NOT trigger _arm_timer."""
@@ -745,6 +786,8 @@ class TestTimerRestoreOnLoad:
         with patch.object(svc, "_arm_timer") as mock_arm:
             svc._load()
             mock_arm.assert_not_called()
+        # The job is loaded, so the missing arm comes from the enabled check.
+        assert [(j.id, j.enabled) for j in svc._jobs] == [("abc123", False)]
 
     def test_load_not_running_no_timer(self, tmp_path: Path) -> None:
         """Jobs loaded before start() must NOT trigger _arm_timer."""
@@ -753,6 +796,8 @@ class TestTimerRestoreOnLoad:
         with patch.object(svc, "_arm_timer") as mock_arm:
             svc._load()
             mock_arm.assert_not_called()
+        # The enabled job is loaded, so the missing arm comes from the running check.
+        assert [(j.id, j.enabled) for j in svc._jobs] == [("abc123", True)]
 
     def test_load_logs_restored_count(self, tmp_path: Path, caplog) -> None:
         """Log message must include the count of restored timers."""
@@ -795,7 +840,6 @@ class TestUserPausedState:
         job.last_run_ts = time.time()
         job.last_status = "ok"
         svc._merge_job_result(job)
-        # Reload and verify enabled was NOT persisted as False
         svc._load()
         reloaded = [j for j in svc._jobs if j.id == job.id][0]
         assert reloaded.enabled is True
@@ -809,7 +853,6 @@ class TestUserPausedState:
         job.last_run_ts = time.time()
         job.last_status = "ok"
         svc._merge_job_result(job)
-        # Reload and verify both enabled=False AND user_paused=True persisted
         svc._load()
         reloaded = [j for j in svc._jobs if j.id == job.id][0]
         assert reloaded.enabled is False
@@ -874,9 +917,11 @@ class TestJobCompletionRearmsTimer:
             patch.object(svc, "_execute_with_timeout", return_value=None),
             patch.object(svc, "_arm_timer") as mock_arm,
         ):
-            await svc._run_job_isolated(job, svc._claim_run(job.id, "scheduled"))
+            claim = svc._claim_run(job.id, "scheduled")
+            await svc._run_job_isolated(job, claim)
 
-        mock_arm.assert_called_once()
+        mock_arm.assert_called_once_with()
+        assert not svc._runs.holds(job.id, claim)
 
     @pytest.mark.asyncio
     async def test_run_job_isolated_does_not_rearm_a_stopped_service(
@@ -897,9 +942,12 @@ class TestJobCompletionRearmsTimer:
             patch.object(svc, "_execute_with_timeout", return_value=None),
             patch.object(svc, "_arm_timer") as mock_arm,
         ):
-            await svc._run_job_isolated(job, svc._claim_run(job.id, "scheduled"))
+            claim = svc._claim_run(job.id, "scheduled")
+            await svc._run_job_isolated(job, claim)
 
         mock_arm.assert_not_called()
+        # The run itself still finishes and releases its claim.
+        assert not svc._runs.holds(job.id, claim)
 
     @pytest.mark.asyncio
     async def test_completed_job_replaces_a_longer_sleeping_timer_task(
@@ -944,14 +992,9 @@ class TestJobCompletionRearmsTimer:
 class TestRunJobIsolatedPreambleFailure:
     """A run that dies BEFORE its try/finally must still release its claim.
 
-    The timer path stores the job's claim -- the job's occupancy, the tracked
-    task -- with no awaiter, so the only release that claim ever gets is
-    ``_run_job_isolated``'s own ``finally``. Bookkeeping ahead of the ``try``
-    -- the generation, the fire counter -- is outside that protection: an
-    exception there leaves the claim stored, the due-scan skips the job and the
-    manual-run endpoint refuses it with 409 "job is already running", until the
-    reaper sweep, the run route or ``cancel()`` meets the finished task and
-    drops the leftovers. The run itself must not leave them.
+    The timer path's claim has no awaiter, so ``_run_job_isolated``'s ``finally`` is its
+    only release. A raise in the bookkeeping before the ``try`` would leave the job
+    refused with 409 "job is already running".
     """
 
     @pytest.mark.asyncio
@@ -1016,15 +1059,9 @@ class TestRunJobIsolatedPreambleFailure:
 class TestCancelAgainstFinishedTask:
     """``cancel()`` must not act on a run whose task has already finished.
 
-    ``cancel()`` gates on the job's claim, which a finished task can leave
-    standing. Trusting it against a ``done()`` task kills nothing, answers
-    True, writes a "Cancelled by user after Ns" history row for a run that
-    ended long ago, and -- because only the runner's ``finally`` discards
-    ``RunClaims.cancelled``, and that ``finally`` never runs for the finished task
-    -- leaves that marker set, so the job's NEXT real run is treated as
-    cancelled: its result is neither merged to the store nor recorded. The
-    guard must ask ``discard_finished_run`` first, release the leftovers, and
-    answer "not running" honestly.
+    A finished task can leave its claim standing. Cancelling it would write a false
+    history row and leave ``RunClaims.cancelled`` set, dropping the next real run's
+    result. ``cancel()`` asks ``discard_finished_run`` first and answers "not running".
     """
 
     @pytest.mark.asyncio
@@ -1050,7 +1087,7 @@ class TestCancelAgainstFinishedTask:
         stale_claim = svc._claims[job.id] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - 3600,
-            started_monotonic=time.monotonic() - 3600,
+            started_monotonic=platform_compat.awake_now() - 3600,
             jitter=0.0,
             task=stale,
         )
@@ -1179,16 +1216,30 @@ class TestFormatSchedule:
         assert "PDT" in result or "PST" in result
         assert "Monday through Friday" in result
 
-    def test_cron_expr_single_day(self, monkeypatch) -> None:
+    @pytest.mark.parametrize(
+        ("expr", "tz_name", "expected"),
+        [
+            pytest.param("0 21 * * 5", "", "Friday", id="cron_expr_single_day"),
+            pytest.param("*/5 * * * *", "", "5 minutes", id="every_5_minutes"),
+            # An unknown zone still gets a description, without tz conversion.
+            pytest.param(
+                "0 22 * * 1-5",
+                "Invalid/Timezone",
+                "Monday through Friday",
+                id="invalid_timezone_falls_back",
+            ),
+        ],
+    )
+    def test_cron_expr_description(self, monkeypatch, expr, tz_name, expected) -> None:
         from kiro_crew.cron import CronSchedule, format_schedule
 
         monkeypatch.setattr(
             "kiro_crew.cron.KiroCrewConfig.load",
             staticmethod(lambda: type("C", (), {"timezone": ""})()),
         )
-        s = CronSchedule(kind="cron", cron_expr="0 21 * * 5")
-        result = format_schedule(s, tz_name="")
-        assert "Friday" in result
+        s = CronSchedule(kind="cron", cron_expr=expr)
+        result = format_schedule(s, tz_name=tz_name)
+        assert expected in result
 
     def test_single_digit_hour_with_timezone(self) -> None:
         from kiro_crew.cron import CronSchedule, format_schedule
@@ -1224,7 +1275,6 @@ class TestFormatSchedule:
     def test_at_timestamp_today(self, monkeypatch, _utc_tz) -> None:
         from kiro_crew.cron import CronSchedule, format_schedule
 
-        # Mock "now" to Apr 10, job at 3PM same day
         fake_now = datetime(2026, 4, 10, 12, 0, tzinfo=timezone.utc)
         # Mock only covers now() and fromtimestamp() — extend if format_schedule evolves.
         monkeypatch.setattr("kiro_crew.cron.datetime", type("D", (datetime,), {
@@ -1239,7 +1289,6 @@ class TestFormatSchedule:
     def test_at_timestamp_future_date(self, monkeypatch, _utc_tz) -> None:
         from kiro_crew.cron import CronSchedule, format_schedule
 
-        # Mock "now" to Apr 10, job on Apr 17
         fake_now = datetime(2026, 4, 10, 12, 0, tzinfo=timezone.utc)
         # Mock only covers now() and fromtimestamp() — extend if format_schedule evolves.
         monkeypatch.setattr("kiro_crew.cron.datetime", type("D", (datetime,), {
@@ -1255,29 +1304,6 @@ class TestFormatSchedule:
 
         s = CronSchedule(kind="unknown")
         assert format_schedule(s) == "unknown"
-
-    def test_every_5_minutes(self, monkeypatch) -> None:
-        from kiro_crew.cron import CronSchedule, format_schedule
-
-        monkeypatch.setattr(
-            "kiro_crew.cron.KiroCrewConfig.load",
-            staticmethod(lambda: type("C", (), {"timezone": ""})()),
-        )
-        s = CronSchedule(kind="cron", cron_expr="*/5 * * * *")
-        result = format_schedule(s, tz_name="")
-        assert "5 minutes" in result
-
-    def test_invalid_timezone_falls_back(self, monkeypatch) -> None:
-        from kiro_crew.cron import CronSchedule, format_schedule
-
-        monkeypatch.setattr(
-            "kiro_crew.cron.KiroCrewConfig.load",
-            staticmethod(lambda: type("C", (), {"timezone": ""})()),
-        )
-        s = CronSchedule(kind="cron", cron_expr="0 22 * * 1-5")
-        result = format_schedule(s, tz_name="Invalid/Timezone")
-        # Should still return a description, just without tz conversion
-        assert "Monday through Friday" in result
 
     def test_config_timezone_fallback(self, monkeypatch) -> None:
         """An omitted tz_name falls back to the PUBLISHED config default.
@@ -1465,16 +1491,9 @@ class TestTimezoneScheduling:
     def test_job_tz_never_loads_the_config_file(self, monkeypatch) -> None:
         """Resolution reads the published snapshot, never ``config.json``.
 
-        ``_job_tz`` runs on the event loop from two directions:
-        ``CronService._on_timer``'s due-scan reaches it for EVERY
-        cron-expression job on every tick, and ``CronJob.set_run_result``
-        reaches it again when a completed run renders its stamp. A
-        ``KiroCrewConfig.load()`` here stats and validates ``config.json`` on
-        the loop, which ``no-blocking-call-on-event-loop`` forbids.
-
-        Asserted on a recorded call rather than by raising from the fake:
-        ``_job_tz`` catches ``Exception`` to degrade to UTC, so a raise would be
-        swallowed and show up only as a wrong return value.
+        ``_job_tz`` runs on the event loop every tick, where ``no-blocking-call-on-event-loop``
+        forbids ``KiroCrewConfig.load()``. Recorded, not raised: ``_job_tz`` swallows
+        exceptions to degrade to UTC.
         """
         loads: list[int] = []
 
@@ -1523,7 +1542,7 @@ class TestTimezoneScheduling:
 
     def test_job_tz_invalid_falls_back_to_utc(self) -> None:
         job = CronJob(id="j1", name="t", message="m", timezone="Fake/Zone")
-        assert _job_tz(job) == ZoneInfo("UTC")
+        assert _job_tz(job) is timezone.utc
 
     def test_compute_next_run_ts_with_timezone(self) -> None:
         """Job at 1pm Toronto should compute next fire at 17:00 UTC (EDT = UTC-4)."""
@@ -1616,14 +1635,9 @@ class TestTimezoneScheduling:
     def test_is_due_spring_forward_skipped_hour(self) -> None:
         """During spring forward, a job targeting the skipped hour fires exactly once.
 
-        On the spring-forward day, Toronto clocks jump 2:00 AM EST -> 3:00 AM EDT at 07:00 UTC,
-        so the wall-clock 2:30 AM never occurs. The invariant we care about is
-        that the daily job is NOT silently lost for the day and NOT doubled: it
-        fires once, in the resumed hour, and never before the jump. We assert
-        that invariant rather than the exact resolved instant, because the precise
-        UTC minute(s) croniter maps the skipped wall-time to are
-        croniter-version-specific (e.g. 2.0.7 matches a two-minute window at
-        07:29-07:30 UTC, both instants of the same occurrence).
+        Toronto jumps 2:00 EST -> 3:00 EDT at 07:00 UTC, so 2:30 never occurs. Asserts
+        once, after the jump, not the exact instant: croniter versions differ (2.0.7
+        matches 07:29-07:30 UTC).
         """
         job = CronJob(
             id="j1",

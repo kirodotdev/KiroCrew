@@ -3,9 +3,10 @@
 This is the only module the rest of computer use talks to about the fake cursor.
 It owns exactly three things:
 
-1. deciding whether an overlay should exist at all (macOS + the ``cursor_motion``
-   opt-in, default OFF);
-2. the lifecycle of the ``kiro_crew.computer_use.overlay_proc`` child — lazy
+1. deciding whether an overlay should exist at all (macOS or Windows, and the
+   ``cursor_motion`` opt-in, default OFF);
+2. the lifecycle of the platform's child (``kiro_crew.computer_use.overlay_proc``
+   on macOS, ``kiro_crew.computer_use.overlay_win_proc`` on Windows): lazy
    spawn, bounded retry, reap;
 3. turning a "the agent is about to click here" event into a
    :class:`~kiro_crew.computer_use.cursor_motion.MotionPlan` and shipping it down
@@ -15,8 +16,8 @@ It owns exactly three things:
 that.** It has two absolute properties, and both are asserted by tests:
 
 * **It never raises into a caller.** Every public method swallows every
-  exception. A tool call that would have succeeded must not fail because AppKit
-  was unavailable, the child died, or the pipe was full — a failed overlay
+  exception. A tool call that would have succeeded must not fail because the window
+  system was unavailable, the child died, or the pipe was full: a failed overlay
   degrades to "no visual cursor", never to a failed tool call.
 * **It never blocks the event loop.** The spawn is
   ``asyncio.create_subprocess_exec``; the only wait is a bounded
@@ -25,12 +26,13 @@ that.** It has two absolute properties, and both are asserted by tests:
   child draws on its own run loop and making a caller await ~1.4s of decoration
   would put a cosmetic subsystem on the latency path of a real action.
 
-It is also a **no-op by construction** off macOS and when disabled: the enable
-check runs before anything else in every method, so a Linux CI shard exercises
-these bodies and observes that nothing is spawned.
+It is also a **no-op by construction** off macOS and Windows and when disabled:
+the enable check runs before anything else in every method, so a Linux CI shard
+exercises these bodies and observes that nothing is spawned.
 
-Why a separate process at all: AppKit requires a main-thread run loop and the
-gateway's main thread IS the asyncio loop. See ``overlay_proc``'s docstring.
+Why a separate process at all: a window needs an event loop on the thread that
+made it, and the gateway's main thread IS the asyncio loop. See ``overlay_proc``'s
+docstring.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ import threading
 from typing import Any
 
 from kiro_crew import platform_compat
+from kiro_crew.computer_use.backend import platform_id_for_current_os
 from kiro_crew.computer_use.cursor_motion import MotionPlan, plan_motion
 from kiro_crew.computer_use.types import (
     DEFAULT_CURVE_SCALE,
@@ -54,6 +57,7 @@ from kiro_crew.computer_use.types import (
     OVERLAY_KEY_COUNT,
     OVERLAY_KEY_MS,
     OVERLAY_KEY_POINTS,
+    OVERLAY_KEY_WINDOW,
     OVERLAY_KEY_X,
     OVERLAY_KEY_Y,
     OVERLAY_MAX_FAILURES,
@@ -61,15 +65,22 @@ from kiro_crew.computer_use.types import (
     OVERLAY_READY_LINE,
     OVERLAY_SPAWN_TIMEOUT_SECS,
     OVERLAY_STOP_TIMEOUT_SECS,
+    PLATFORM_MACOS,
+    PLATFORM_WINDOWS,
 )
 
 logger = logging.getLogger(__name__)
 
+#: The Windows child. The macOS one is ``types.OVERLAY_MODULE``.
+OVERLAY_WIN_MODULE = "kiro_crew.computer_use.overlay_win_proc"
+
 __all__ = [
+    "OVERLAY_WIN_MODULE",
     "CursorOverlay",
     "bind_gateway_loop",
     "cursor_motion_enabled",
     "get_shared_overlay",
+    "overlay_window",
     "reset_shared_overlay",
     "show_pointer_motion",
 ]
@@ -80,9 +91,9 @@ def cursor_motion_enabled() -> bool:
 
     Two independent conditions, both required:
 
-    * the platform is macOS — the overlay is an AppKit window and there is no
-      cross-platform equivalent, so every other OS degrades to "no visual cursor"
-      exactly the way ``UnsupportedBackend`` degrades the driver;
+    * the platform is macOS or Windows, the two with a child that draws the
+      cursor; every other OS degrades to "no visual cursor" exactly the way
+      ``UnsupportedBackend`` degrades the driver;
     * ``config.json``'s ``computer_use.cursor_motion`` is true — the typed
       ``ComputerUseConfig.cursor_motion`` field, default OFF, matching the
       reference implementation's opt-in.
@@ -93,7 +104,7 @@ def cursor_motion_enabled() -> bool:
     Defaulting to OFF is also the safe direction — an unreadable setting can only
     ever mean "no decoration", never "start drawing on the user's screen".
     """
-    if not platform_compat.IS_MACOS:
+    if platform_id_for_current_os() not in (PLATFORM_MACOS, PLATFORM_WINDOWS):
         return False
     try:
         from kiro_crew.config.loader import KiroCrewConfig
@@ -124,6 +135,10 @@ class CursorOverlay:
         # Last tip position, so a move starts where the cursor actually is rather
         # than teleporting from a fixed corner. ``None`` means "never drawn".
         self._last_point: "tuple[float, float] | None" = None
+        # The child that reported a window and that window's number, as one
+        # tuple so a reader on another thread never pairs one child's process
+        # with another child's number.
+        self._own_window: "tuple[asyncio.subprocess.Process, int] | None" = None
 
     # ── public surface ──
 
@@ -132,9 +147,13 @@ class CursorOverlay:
         x: float,
         y: float,
         *,
+        window_id: int,
         curve_scale: float = DEFAULT_CURVE_SCALE,
     ) -> bool:
         """Animate the fake cursor to the TOP-LEFT screen point ``(x, y)``.
+
+        *window_id* is the window the action addresses: the child draws the
+        cursor directly above it, and only while it is on screen.
 
         Returns whether a command was actually shipped — useful to a test and to
         the SEL audit trail, and ignored by every real caller, because the answer
@@ -145,7 +164,7 @@ class CursorOverlay:
         try:
             start = self._last_point or (float(x), float(y))
             plan = plan_motion(start, (float(x), float(y)), curve_scale=curve_scale)
-            sent = await self._send(_move_command(plan))
+            sent = await self._send(_move_command(plan, window_id))
             if sent:
                 self._last_point = (float(x), float(y))
             return sent
@@ -155,8 +174,11 @@ class CursorOverlay:
             logger.debug("cursor-motion move failed", exc_info=True)
             return False
 
-    async def pulse_click(self, x: float, y: float, count: int = 1) -> bool:
-        """Draw *count* click pulses at ``(x, y)`` (top-left screen coordinates)."""
+    async def pulse_click(self, x: float, y: float, count: int = 1, *, window_id: int) -> bool:
+        """Draw *count* click pulses at ``(x, y)`` (top-left screen coordinates).
+
+        Above window *window_id*, as in :meth:`move_to`.
+        """
         if not cursor_motion_enabled():
             return False
         try:
@@ -166,6 +188,7 @@ class CursorOverlay:
                 OVERLAY_KEY_X: float(x),
                 OVERLAY_KEY_Y: float(y),
                 OVERLAY_KEY_COUNT: pulses,
+                OVERLAY_KEY_WINDOW: int(window_id),
             }
             sent = await self._send(command)
             if sent:
@@ -232,8 +255,7 @@ class CursorOverlay:
             logger.debug("cursor-motion child wait failed", exc_info=True)
             return
         # Route the kill through platform_compat: a raw ``os.killpg`` is a POSIX-only
-        # call and ``os.kill(pid, 0)`` TERMINATES on Windows. This code path cannot
-        # run off macOS today, but the shim is the repo-wide contract.
+        # call and ``os.kill(pid, 0)`` TERMINATES on Windows, where this path runs.
         try:
             platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
         except Exception:
@@ -250,6 +272,21 @@ class CursorOverlay:
         proc = self._proc
         return proc is not None and proc.returncode is None
 
+    def own_window(self) -> "tuple[int, int] | None":
+        """``(pid, window number)`` of the supervised child's window, or ``None``.
+
+        Only while that child is still the supervised one and still running: a
+        number the window server may hand to some other window once the child is
+        gone must not keep being treated as ours.
+        """
+        own = self._own_window
+        if own is None:
+            return None
+        proc, number = own
+        if proc is not self._proc or proc.returncode is not None:
+            return None
+        return (proc.pid, number)
+
     # ── internals ──
 
     def _get_lock(self) -> asyncio.Lock:
@@ -262,7 +299,7 @@ class CursorOverlay:
         """Ship one command, spawning the child first if needed.
 
         Returns False on every failure and logs at debug. The failure counter is
-        what stops a broken AppKit from becoming a respawn loop: after
+        what stops a broken window system from becoming a respawn loop: after
         :data:`OVERLAY_MAX_FAILURES` consecutive failures the supervisor gives up
         for the life of the process, because a cursor that cannot be drawn is
         cosmetic but a spawn loop is a real resource leak.
@@ -299,16 +336,23 @@ class CursorOverlay:
     async def _spawn(self) -> "asyncio.subprocess.Process | None":
         """Start the overlay child and wait (bounded) for its readiness line.
 
-        The argv is fixed: ``<this interpreter> -m
-        kiro_crew.computer_use.overlay_proc``. Nothing agent-supplied enters it —
-        the only agent-influenced values in this whole subsystem are the numeric
+        The argv is fixed: ``<this interpreter> -m <the platform's child>``, one
+        literal per platform. Nothing agent-supplied enters it: the only
+        agent-influenced values in this whole subsystem are the numeric
         coordinates, and those travel as JSON on stdin, never as argv.
 
         ``start_new_session`` / ``creationflags`` are passed explicitly per the
         repo's spawn-isolation contract, so the child sits in its own process group
-        and :func:`platform_compat.kill_process_tree` can reap it.
+        and :func:`platform_compat.kill_process_tree` can reap it. On Windows the
+        child also gets no console: a console-less gateway would otherwise open a
+        new console window on the user's desktop for it.
         """
-        argv = platform_compat.isolated_python_argv("-P", "-m", OVERLAY_MODULE)
+        module = (
+            OVERLAY_WIN_MODULE
+            if platform_id_for_current_os() == PLATFORM_WINDOWS
+            else OVERLAY_MODULE
+        )
+        argv = platform_compat.isolated_python_argv("-P", "-m", module)
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
@@ -316,21 +360,28 @@ class CursorOverlay:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
                 start_new_session=platform_compat.IS_POSIX,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+                creationflags=(
+                    platform_compat.CREATE_NEW_PROCESS_GROUP | platform_compat._SUBPROCESS_NO_WINDOW
+                ),
             )
         except Exception:
             logger.debug("cursor-motion spawn failed", exc_info=True)
             self._failures += 1
             return None
-        if not await self._await_ready(proc):
+        number = await self._await_ready(proc)
+        if number is None:
             self._failures += 1
             await self._reap(proc)
             return None
         self._proc = proc
+        self._own_window = (proc, number)
         return proc
 
-    async def _await_ready(self, proc: "asyncio.subprocess.Process") -> bool:
+    async def _await_ready(self, proc: "asyncio.subprocess.Process") -> "int | None":
         """Wait (bounded) for the child's ``KIROCREW_OVERLAY_READY`` line.
+
+        Returns the overlay window's number, or ``None`` when the child is not
+        usable.
 
         Bounded because the alternative is a coroutine that hangs forever on a
         child that wedged before it printed anything — and this coroutine is
@@ -340,24 +391,32 @@ class CursorOverlay:
         A ``ready 0`` line (the child started but could not build a window) is
         treated as a failure so the supervisor's give-up counter advances rather
         than the gateway shipping commands into a process that will never draw.
+        So is a ``ready 1`` line without a positive window number: without it
+        the window-list readers could not leave the overlay out, and an overlay
+        they count as the topmost window at a point makes a click there refuse.
         """
         if proc.stdout is None:
-            return False
+            return None
         try:
             line = await asyncio.wait_for(
                 proc.stdout.readline(), timeout=OVERLAY_SPAWN_TIMEOUT_SECS
             )
         except (asyncio.TimeoutError, TimeoutError):
             logger.debug("cursor-motion child never reported ready")
-            return False
+            return None
         except Exception:
             logger.debug("cursor-motion readiness read failed", exc_info=True)
-            return False
+            return None
         text = line.decode("utf-8", errors="replace").strip() if line else ""
-        if not text.startswith(OVERLAY_READY_LINE):
+        parts = text.split()
+        if len(parts) != 3 or parts[0] != OVERLAY_READY_LINE or parts[1] != "1":
             logger.debug("cursor-motion child said %r instead of ready", text[:80])
-            return False
-        return text.split()[-1] != "0"
+            return None
+        digits = parts[2]
+        if not (digits.isascii() and digits.isdigit()) or int(digits) <= 0:
+            logger.debug("cursor-motion child reported no window number")
+            return None
+        return int(digits)
 
     async def _write_line(
         self, proc: "asyncio.subprocess.Process", command: "dict[str, Any]"
@@ -410,7 +469,7 @@ class CursorOverlay:
             logger.debug("cursor-motion reap did not complete", exc_info=True)
 
 
-def _move_command(plan: MotionPlan) -> "dict[str, Any]":
+def _move_command(plan: MotionPlan, window_id: int) -> "dict[str, Any]":
     """Serialize a :class:`MotionPlan` into the ``move`` wire command.
 
     Points go as ``[[x, y], ...]`` pairs rather than ``{"x":..,"y":..}`` objects:
@@ -421,6 +480,7 @@ def _move_command(plan: MotionPlan) -> "dict[str, Any]":
         OVERLAY_CMD_KEY: OVERLAY_CMD_MOVE,
         OVERLAY_KEY_POINTS: [[point[0], point[1]] for point in plan.points],
         OVERLAY_KEY_MS: plan.duration_ms,
+        OVERLAY_KEY_WINDOW: int(window_id),
     }
 
 
@@ -440,11 +500,11 @@ def get_shared_overlay() -> CursorOverlay:
     (``backend``, ``index``, ``macos_ffi``, ``apps_macos``). The lock is required
     because the callers do NOT all live on the one event loop: the only caller is
     :func:`show_pointer_motion`, which is SYNC and is invoked from ``tools._perform``
-    inside ``dispatch_tool``, offloaded onto ``subprocess_executor()`` — an 8-worker
-    pool. Nothing upstream serializes the pointer path, so without this lock two
-    concurrent ``click_method: "global"`` clicks both see ``None`` here, each
-    construct a ``CursorOverlay``, and one is handed out while the other is
-    orphaned. The orphan is unreachable afterwards (``stop`` and
+    inside ``dispatch_tool``, offloaded onto computer use's dispatch pool, which
+    runs several calls at once. Nothing upstream serializes the pointer path, so
+    without this lock two concurrent ``click_method: "global"`` clicks both see
+    ``None`` here, each construct a ``CursorOverlay``, and one is handed out while
+    the other is orphaned. The orphan is unreachable afterwards (``stop`` and
     ``reset_shared_overlay`` both go through this global) so its ``overlay_proc``
     child leaks for the gateway's lifetime — and each instance's own
     ``asyncio.Lock`` cannot serialize across instances, so the two fake cursors
@@ -462,6 +522,24 @@ def get_shared_overlay() -> CursorOverlay:
         return _shared_overlay
 
 
+def overlay_window() -> "tuple[int, int] | None":
+    """``(pid, window number)`` of the live overlay window, or ``None``.
+
+    The number is the macOS window number or the Windows window handle. For the
+    point checks and window-list readers (``point_guard_macos``,
+    ``apps_windows.hwnd_owns_point``), which run on dispatch worker threads. It reads the shared supervisor and never creates one, so asking
+    spawns nothing, and it never raises.
+    """
+    overlay = _shared_overlay
+    if overlay is None:
+        return None
+    try:
+        return overlay.own_window()
+    except Exception:
+        logger.debug("cursor-motion window lookup failed", exc_info=True)
+        return None
+
+
 def reset_shared_overlay() -> None:
     """Drop the shared supervisor WITHOUT reaping its child (tests only).
 
@@ -474,8 +552,10 @@ def reset_shared_overlay() -> None:
     _shared_overlay = None
 
 
-def show_pointer_motion(x: float, y: float, count: int = 1) -> None:
+def show_pointer_motion(x: float, y: float, count: int = 1, *, window_id: int) -> None:
     """Animate the visible cursor to ``(x, y)`` and pulse it. **Sync, fire-and-forget.**
+
+    *window_id* is the target's window; the cursor is drawn directly above it.
 
     This is the seam the BLOCKING dispatcher calls (``tools._perform``, on a
     worker thread) immediately before a real-pointer click or drag. Three
@@ -484,8 +564,8 @@ def show_pointer_motion(x: float, y: float, count: int = 1) -> None:
     * **it never blocks the caller.** The animation is scheduled onto the gateway's
       event loop with ``run_coroutine_threadsafe`` and the future is NOT awaited.
       Waiting for the glide would add its duration to every pointer click's latency
-      for a purely cosmetic effect, and a wedged AppKit child would then stall the
-      tool call itself;
+      for a purely cosmetic effect, and a wedged child would then stall the tool
+      call itself;
     * **it never raises.** A decoration must not be able to turn a successful click
       into a failed tool call, so every failure — no running loop, a dead child, a
       full pipe — is swallowed at debug;
@@ -506,8 +586,8 @@ def show_pointer_motion(x: float, y: float, count: int = 1) -> None:
         overlay = get_shared_overlay()
 
         async def _animate() -> None:
-            await overlay.move_to(x, y)
-            await overlay.pulse_click(x, y, count)
+            await overlay.move_to(x, y, window_id=window_id)
+            await overlay.pulse_click(x, y, count, window_id=window_id)
 
         asyncio.run_coroutine_threadsafe(_animate(), loop)
     except Exception:

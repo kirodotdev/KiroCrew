@@ -47,10 +47,9 @@ from kiro_crew.crew_log import bus
 from kiro_crew.metrics import crew_log_health as clh
 from kiro_crew.metrics.recorder import MetricsRecorder
 from kiro_crew.metrics.schema import validate_name
+from kiro_crew.testing.module_table import patched_sys_modules
 
-# --------------------------------------------------------------------------- #
 # helpers
-# --------------------------------------------------------------------------- #
 
 
 class _CapturingRecorder:
@@ -115,13 +114,14 @@ def _points(reader, name):
 
 
 class _FakeWriter:
-    """The one shape the backlog reader touches: ``.stats().buffered``."""
+    """The one shape the backlog reader touches: ``.stats().buffered`` and ``.claimed``."""
 
-    def __init__(self, *, buffered=0) -> None:
+    def __init__(self, *, buffered=0, claimed=0) -> None:
         from kiro_crew.crew_log.writer import WriterStats
 
         self._stats = WriterStats(
             buffered=buffered,
+            claimed=claimed,
             peak_buffered=buffered,
             dropped=0,
             overflowed=0,
@@ -137,9 +137,7 @@ def _install_writer(writer):
     return patch("kiro_crew.crew_log.emit_runtime._writer_instance", writer)
 
 
-# --------------------------------------------------------------------------- #
 # Closed enums and bucket edges
-# --------------------------------------------------------------------------- #
 
 
 class TestVocabulary:
@@ -179,9 +177,7 @@ class TestVocabulary:
         assert _named(rec, clh.COUNTER_SAVEPOINT_WRITE)[-1]["attrs"]["kind"] == "other"
 
 
-# --------------------------------------------------------------------------- #
 # savepoint.write, through its production call sites
-# --------------------------------------------------------------------------- #
 
 
 class TestSavepointWriteAtTheCallSite:
@@ -281,7 +277,7 @@ class TestSavepointWriteAtTheCallSite:
         # and not that attribute, so both bindings are restored here: the entry by
         # ``patch.dict``, the parent attribute by ``patch``. Restoring only one
         # leaves a duplicate module behind for every later test.
-        with patch.dict(sys.modules), patch("kiro_crew.metrics.crew_log_health", clh):
+        with patched_sys_modules(), patch("kiro_crew.metrics.crew_log_health", clh):
             sys.modules.pop("kiro_crew.metrics.crew_log_health", None)
             checkpoint._count_savepoint_write(kind="session", written=True, elapsed_ms=1.0)
         assert sys.modules["kiro_crew.metrics.crew_log_health"] is clh
@@ -407,9 +403,7 @@ class TestTheCallSitesAreWired:
             assert in_finally, f"{holder.name}: the counter is not in a finally"
 
 
-# --------------------------------------------------------------------------- #
 # bus.subscriber_error, through its production call sites
-# --------------------------------------------------------------------------- #
 
 
 class TestBusSubscriberError:
@@ -453,27 +447,36 @@ class TestBusSubscriberError:
         bus.publish("some_future_kind", object())
         assert _named(rec, clh.COUNTER_BUS_SUBSCRIBER_ERROR)[-1]["attrs"]["kind"] == "other"
 
-    def test_the_publisher_still_learns_nothing_from_a_failure(self, rec):
+    def test_the_publisher_still_learns_nothing_from_a_failure(self, rec, caplog):
         """The counter must not turn a swallowed exception into a raise."""
 
         def boom(event):
             raise RuntimeError("swallowed")
 
         bus.subscribe(bus.FOLD_ADVANCED, boom)
-        bus.publish(bus.FOLD_ADVANCED, object())  # no raise
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.crew_log.bus"):
+            bus.publish(bus.FOLD_ADVANCED, object())  # no raise
+        # The failure the publisher is not told about is still written down.
+        logged = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.crew_log.bus"]
+        assert len(logged) == 1
+        assert logged[0].startswith("crew log bus subscriber for fold_advanced failed")
+        assert "RuntimeError: swallowed" in logged[0]
 
-    def test_telemetry_failing_never_reaches_the_bus(self):
+    def test_telemetry_failing_never_reaches_the_bus(self, caplog):
         def boom(event):
             raise RuntimeError("subscriber")
 
         bus.subscribe(bus.FOLD_ADVANCED, boom)
         with patch.object(clh, "bus_subscriber_error", side_effect=RuntimeError("telemetry")):
-            bus.publish(bus.FOLD_ADVANCED, object())  # still no raise
+            with caplog.at_level(logging.WARNING, logger="kiro_crew.crew_log.bus"):
+                bus.publish(bus.FOLD_ADVANCED, object())  # still no raise
+        # Broken telemetry costs the point, not the log line for the subscriber.
+        logged = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.crew_log.bus"]
+        assert len(logged) == 1
+        assert "RuntimeError: subscriber" in logged[0]
 
 
-# --------------------------------------------------------------------------- #
 # The gauges: live state, absent rather than zero
-# --------------------------------------------------------------------------- #
 
 
 class TestGauges:
@@ -513,6 +516,10 @@ class TestGauges:
             points = _collect()[clh.GAUGE_WRITER_BUFFERED]
         assert [p.value for p in points] == [7]
 
+    def test_the_buffered_gauge_counts_a_claimed_batch(self):
+        with _install_writer(_FakeWriter(buffered=3, claimed=4)):
+            assert clh.read_writer_buffered() == 7
+
     def test_no_writer_is_absent_rather_than_zero(self):
         with _install_writer(None):
             assert clh.read_writer_buffered() is None
@@ -537,9 +544,7 @@ class TestGauges:
         assert clh.GAUGE_WRITER_BUFFERED not in collected
 
 
-# --------------------------------------------------------------------------- #
 # Nothing a collection does reaches the crew log's write path or imports it
-# --------------------------------------------------------------------------- #
 
 
 class TestNoReaderEverImportsTheCrewLog:
@@ -557,7 +562,7 @@ class TestNoReaderEverImportsTheCrewLog:
         ],
     )
     def test_an_unloaded_source_is_absent_rather_than_imported(self, reader, module):
-        with patch.dict(sys.modules, {module: None}):
+        with patched_sys_modules({module: None}):
             assert getattr(clh, reader)() is None
 
     def test_no_reader_calls_import_module_or_a_bare_import(self):
@@ -614,7 +619,7 @@ class TestTheWritePathIsUntouched:
         half of the no-clock-read proof: it covers a branch the driven pass does
         not take, and it catches a DIRECT ``time.monotonic()`` that would bypass
         the writer's injected clock and so be invisible to
-        :meth:`test_the_batch_pass_reads_no_clock`.
+        :meth:`test_the_batch_pass_takes_no_clock_read_beyond_its_own`.
         """
         import ast
         from pathlib import Path
@@ -712,8 +717,8 @@ class TestTheWritePathIsUntouched:
                     writer._write_batch("unit", [job])
         return seen
 
-    #: Clock reads one job's batch pass already took before this change: the
-    #: stall-detection stamp ``_run_job`` takes per job (``_inflight_since``).
+    #: Clock reads one job's batch pass takes: the stall-detection stamp
+    #: ``_run_job`` records per job in ``_inflight``.
     #: Asserting this number rather than zero is what makes the test mean "no
     #: read was ADDED" -- any new one pushes the count above it.
     CLOCK_READS_PER_JOB = 1
@@ -754,7 +759,7 @@ class TestTheWritePathIsUntouched:
         calls: list = []
         try:
             bus.subscribe(bus.TREE_ADVANCED, lambda e: (_ for _ in ()).throw(RuntimeError("x")))
-            with patch.dict(sys.modules, {"kiro_crew.metrics.crew_log_health": None}):
+            with patched_sys_modules({"kiro_crew.metrics.crew_log_health": None}):
                 with patch.object(clh, "bus_subscriber_error", calls.append):
                     bus.publish(bus.TREE_ADVANCED, object())
         finally:
@@ -849,9 +854,7 @@ class TestOmissionsAreDeliberate:
         assert "`kirocrew.crew_log.fold.lag`" not in table
 
 
-# --------------------------------------------------------------------------- #
 # Consent
-# --------------------------------------------------------------------------- #
 
 
 class TestTelemetryOff:
@@ -883,9 +886,7 @@ class TestTelemetryOff:
         assert "register_crew_log_health_instruments" in source
 
 
-# --------------------------------------------------------------------------- #
 # Provider wiring
-# --------------------------------------------------------------------------- #
 
 
 class _ExplodingMeter:

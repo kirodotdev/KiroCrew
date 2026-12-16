@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /**
  * Where theme-pack decoration paints relative to the dashboard chrome (#7377).
@@ -23,6 +24,13 @@ import { useSyncExternalStore } from 'react'
 /** DOM id of the in-shell slot theme overlays portal into. */
 export const THEME_DECOR_SLOT_ID = 'theme-decor-slot'
 
+/**
+ * DOM id of the in-shell slot for `layer: "behind"` overlays. It sits at
+ * z-index -1 inside the shell's stacking context, so it paints over the shell's
+ * own background but under the nav, content and panels.
+ */
+export const THEME_DECOR_BEHIND_SLOT_ID = 'theme-decor-slot-behind'
+
 /** The top bar's z-index while it is a grid row of the shell (App.tsx header). */
 export const TOPBAR_Z = 45
 
@@ -46,6 +54,7 @@ export const OVERLAY_Z_MAX = Math.min(TOPBAR_Z, TOPBAR_FOCUS_Z) - 1
 // module-level store, same shape as `useFocusMode`, so there is exactly one
 // slot per document and no DOM polling.
 let slot: HTMLElement | null = null
+let behindSlot: HTMLElement | null = null
 const listeners = new Set<() => void>()
 
 /** Ref callback for the shell's slot element. */
@@ -55,20 +64,65 @@ export function registerThemeDecorSlot(el: HTMLElement | null): void {
   listeners.forEach(l => l())
 }
 
+/** Ref callback for the shell's behind-content slot (overlays with `layer: "behind"`). */
+export function registerThemeDecorBehindSlot(el: HTMLElement | null): void {
+  if (behindSlot === el) return
+  behindSlot = el
+  listeners.forEach(l => l())
+}
+
 function subscribe(cb: () => void) {
   listeners.add(cb)
   return () => { listeners.delete(cb) }
 }
 
 const getSnapshot = () => slot
+const getBehindSnapshot = () => behindSlot
 
 /** The in-shell slot, or null while no shell is mounted (render inline then). */
 export function useThemeDecorSlot(): HTMLElement | null {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
+/** The in-shell behind-content slot, or null while no shell is mounted. */
+export function useThemeDecorBehindSlot(): HTMLElement | null {
+  return useSyncExternalStore(subscribe, getBehindSnapshot, getBehindSnapshot)
+}
+
+// The chat composer dock's slot for the theme-sounds mute toggle on a phone
+// (#43431). There the dock fills the bottom edge, so a corner-pinned toggle
+// lands on its send/stop button; anchored to the dock's top edge instead, the
+// toggle rises with the dock however tall the draft or its cards grow.
+let muteSlot: HTMLElement | null = null
+
+/**
+ * The dock slot's z-index: the fixed corner toggle's z-[50], so the toggle
+ * stays tappable above a pointer-interactive overlay (OVERLAY_Z_MAX). The slot
+ * and the decor slot share the shell's stacking context, so this only holds
+ * while no ancestor of the slot between it and the shell creates a stacking
+ * context of its own (z-index, transform, filter, isolation).
+ */
+export const THEME_MUTE_SLOT_Z = 50
+
+/** Ref callback for the composer dock's mute-toggle slot. */
+export function registerThemeMuteSlot(el: HTMLElement | null): void {
+  if (muteSlot === el) return
+  muteSlot = el
+  listeners.forEach(l => l())
+}
+
+const getMuteSnapshot = () => muteSlot
+
+/** The composer dock's mute-toggle slot, or null while no dock is mounted. */
+export function useThemeMuteSlot(): HTMLElement | null {
+  return useSyncExternalStore(subscribe, getMuteSnapshot, getMuteSnapshot)
+}
+
 /** Test seam: restore the module default between cases. */
 export function __resetThemeDecorSlot(): void {
   slot = null
+  behindSlot = null
+  muteSlot = null
   listeners.clear()
 }
+registerModuleStateReset(__resetThemeDecorSlot)

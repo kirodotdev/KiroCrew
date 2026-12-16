@@ -30,6 +30,7 @@ from kiro_crew.shell_audit_log import (
     rotate_shell_audit_log,
     shell_audit_log_path,
 )
+from kiro_crew.testing.wait import finished
 
 # One record in the shape the bundled hook writes: a single line -- a UTC stamp,
 # then " BASH: ", then the hook-event payload kiro-cli hands the hook on stdin
@@ -125,10 +126,9 @@ class TestRotateShellAuditLog:
     ) -> None:
         """A directory planted at ``audit.log.1`` makes the rename fail; the record survives.
 
-        The failure is not silent either: the primitive swallows it by contract,
-        so this is the one place a rotation that stopped working can surface,
-        and an over-cap file that cannot be moved aside must not read like a
-        file under the cap.
+        The failure is not silent either: an over-cap file that cannot be moved
+        aside must not read like a file under the cap, and this is the line that
+        carries the sizes (the primitive's own WARNING names the path and the error).
         """
         live = tmp_path / SHELL_AUDIT_LOG_NAME
         body = _fill(live, SHELL_AUDIT_LOG_MAX_BYTES)
@@ -139,7 +139,11 @@ class TestRotateShellAuditLog:
 
         assert live.read_bytes() == body
         assert (tmp_path / (SHELL_AUDIT_LOG_NAME + ".1")).is_dir()
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.levelno == logging.WARNING and r.name == "kiro_crew.shell_audit_log"
+        ]
         assert len(warnings) == 1, "a rotation that could not complete must warn once"
         assert "could not be rotated" in warnings[0].getMessage()
         assert f"{SHELL_AUDIT_LOG_MAX_BYTES} bytes" in warnings[0].getMessage()
@@ -165,7 +169,11 @@ class TestRotateShellAuditLog:
         (other / (SHELL_AUDIT_LOG_NAME + ".1")).mkdir()
 
         def _warnings() -> list[logging.LogRecord]:
-            return [r for r in caplog.records if r.levelno == logging.WARNING]
+            return [
+                r
+                for r in caplog.records
+                if r.levelno == logging.WARNING and r.name == "kiro_crew.shell_audit_log"
+            ]
 
         with caplog.at_level(logging.WARNING, logger="kiro_crew.shell_audit_log"):
             assert rotate_shell_audit_log(tmp_path) is False
@@ -187,7 +195,9 @@ class TestRotateShellAuditLog:
         _fill(tmp_path / SHELL_AUDIT_LOG_NAME, 256)
         with caplog.at_level(logging.DEBUG, logger="kiro_crew.shell_audit_log"):
             assert rotate_shell_audit_log(tmp_path) is False
-        assert not caplog.records, "a file under the cap is the quiet, ordinary case"
+        assert not [
+            r for r in caplog.records if r.name == "kiro_crew.shell_audit_log"
+        ], "a file under the cap is the quiet, ordinary case"
 
     def test_the_cap_is_bounded_by_its_stated_measurement(self) -> None:
         """8 MiB: about 9.5 weeks of the measured 4.4 MB / 5 weeks before the first rotation."""
@@ -238,6 +248,7 @@ _OTHER_TICK_STEPS = (
     "_sweep_session_roots",
     "_sweep_sandbox_artifacts",
     "_sweep_session_pid_mappings",
+    "_sweep_session_token_mappings",
     "_sweep_member_pid_bindings",
     "_maybe_prune_pycache",
     "_sweep_periodic_pids",
@@ -259,7 +270,9 @@ def _service(shutdown: _Shutdown, rotate: Any, pool: ThreadPoolExecutor) -> Any:
         cleanup_orphaned_session_roots=lambda: 0,
         cleanup_stale_sandbox_profiles=lambda: 0,
         prune_session_pid_mappings=lambda: 0,
+        prune_session_token_mappings=lambda: 0,
         prune_member_pid_bindings=lambda: 0,
+        sweep_session_staging_temps=lambda: 0,
         rotate_shell_audit_log=rotate,
         prune_pycache=lambda: (0, 0),
         collect_active_pids=lambda sessions: (set(), True),
@@ -322,7 +335,7 @@ async def test_every_cleanup_tick_rotates_the_audit_log_off_the_loop() -> None:
             patch.object(SessionCleanup, "_adopt_idle_policy", adopt),
             patch.multiple(SessionCleanup, **{name: AsyncMock() for name in _OTHER_TICK_STEPS}),
         ):
-            await asyncio.wait_for(service._run_cleanup_ticks(0.01), timeout=10)
+            await finished(service._run_cleanup_ticks(0.01), "the tick loop stopping on shutdown")
     finally:
         pool.shutdown(wait=True)
 
@@ -355,7 +368,7 @@ async def test_a_rotation_that_raises_does_not_end_the_tick() -> None:
             patch.object(SessionCleanup, "_adopt_idle_policy", adopt),
             patch.multiple(SessionCleanup, **{name: AsyncMock() for name in _OTHER_TICK_STEPS}),
         ):
-            await asyncio.wait_for(service._run_cleanup_ticks(0.01), timeout=10)
+            await finished(service._run_cleanup_ticks(0.01), "the tick loop stopping on shutdown")
     finally:
         pool.shutdown(wait=True)
 

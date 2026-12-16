@@ -6,16 +6,45 @@
  * check needs), a reload mid-turn shows the peer's turn running, and continue /
  * regenerate / rewind go to the peer's routes and render the peer's answer.
  * Redaction of peer text happens in the hub proxy and is pinned there
- * (test/test_instances.py, TestProxyRedactsPeerReplies).
+ * (test/test_instances_proxy_handler.py, TestProxyRedactsPeerReplies).
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
+import { installInitialResizeObserver } from './initialResizeObserver'
 import type { RootState } from '../store'
 
+// jsdom has no MediaRecorder, so the real flag reads false and hides the mic:
+// pin it. The engine stays real; its endpoint callback is kept so a test can
+// fire the verdict that auto-submits a dictation.
+const voiceHooks = vi.hoisted(() => ({ onEndpoint: null as (() => void) | null }))
+vi.mock('../hooks/useVoiceInput', async () => {
+  const actual = await vi.importActual<typeof import('../hooks/useVoiceInput')>('../hooks/useVoiceInput')
+  return {
+    ...actual,
+    voiceInputSupported: true,
+    useVoiceInput: (...args: Parameters<typeof actual.useVoiceInput>) => {
+      voiceHooks.onEndpoint = args[1]?.onEndpoint ?? null
+      return actual.useVoiceInput(...args)
+    },
+  }
+})
+// Seam on the composer's Voice atom: counts the window's `disarmForSend` over
+// the real hook, so a send that stops ending live dictation fails a test.
+const voiceSeam = vi.hoisted(() => ({ disarmForSend: vi.fn() }))
+vi.mock('../chat-core/composer/useComposerVoice', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../chat-core/composer/useComposerVoice')>()
+  return {
+    ...actual,
+    useComposerVoice: (host: Parameters<typeof actual.useComposerVoice>[0]) => {
+      const cv = actual.useComposerVoice(host)
+      return { ...cv, disarmForSend: () => { voiceSeam.disarmForSend(); cv.disarmForSend() } }
+    },
+  }
+})
 const mocks = vi.hoisted(() => ({
   crewPeerGet: vi.fn(), crewPeerPost: vi.fn(), listInstances: vi.fn(), instancesCapabilities: vi.fn(),
   // The LOCAL slot routes. A crew window must never reach them: on a remote
@@ -37,11 +66,16 @@ vi.mock('../api/client', async () => ({
 
 import CrewChatWindow from '../pages/chat/crew-window/CrewChatWindow'
 import { createCrewWindowRenderers, PEER_SAFE_ROWS } from '../pages/chat/crew-window/crewWindowRenderers'
+import { mergeRenderers, resolveRenderer } from '../app-sdk/messageRenderers'
+import type { ChatMessage } from '../types'
 import { createTranscriptRenderers } from '../pages/chat/transcriptRenderers'
 import {
   openCrewWindow, closeCrewWindow, useCrewWindow, reloadCrewWindowForTest, writeCrewDraft,
   capsRetryInterval,
 } from '../pages/chat/crew-window/crewWindowStore'
+import { crewWindowSlot } from '../pages/chat/crew-window/crewWindowRenderers'
+import { DICTATION_NOTE, _resetDictationProvenance, isDictated, markDictated } from '../chat-core/composer/dictationProvenance'
+import { queryClient as globalQueryClient } from '../api/queryClient'
 
 class FakeEventSource {
   static all: FakeEventSource[] = []
@@ -78,21 +112,16 @@ function renderWindow() {
 
 const posted = () => mocks.crewPeerPost.mock.calls.map(c => [c[1], c[2]])
 
-/** The user bubble's More menu (Quote holds the row seat, as locally). */
-async function openMore(row = 0) {
-  await waitFor(() => expect(screen.getAllByTestId('user-more-actions').length).toBeGreaterThan(row), PEER_ROW_WAIT)
-  fireEvent.pointerDown(screen.getAllByTestId('user-more-actions')[row], { button: 0, ctrlKey: false, pointerType: 'mouse' })
-}
+/** Edit & Resend follows Copy on the user row while the row can be edited. */
+const editButtons = () => screen.queryAllByRole('button', { name: 'Edit & Resend' })
 async function openEdit(row = 0) {
-  await openMore(row)
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit & Resend' }))
+  await waitFor(() => expect(editButtons().length).toBeGreaterThan(row), PEER_ROW_WAIT)
+  fireEvent.click(editButtons()[row])
 }
 /** Whether the first user row offers Edit & Resend. */
 async function editOffered() {
-  await openMore()
-  const offered = !!screen.queryByRole('menuitem', { name: 'Edit & Resend' })
-  fireEvent.keyDown(document.activeElement || document.body, { key: 'Escape' })
-  return offered
+  await waitFor(() => expect(screen.getAllByLabelText('Copy').length).toBeGreaterThan(0), PEER_ROW_WAIT)
+  return editButtons().length > 0
 }
 
 /** Edit & Resend on the user bubble, the way the local chat rewinds: the
@@ -125,8 +154,10 @@ beforeEach(() => {
   slotRow = { key: 'k1', title: 'Build fix', running: false, interrupted: false }
   detail = { running: false, messages: [{ role: 'user', content: 'hi', ts: 't1' }, { role: 'assistant', content: 'hello', ts: 't2' }] }
   mocks.listInstances.mockResolvedValue({ instances: [{ id: 'cd-1', name: 'devbox' }] })
+  // The slot read asks the peer for `?crew=all`, so a Crew Mode root's crew
+  // members are in the list the window picks its row from.
   mocks.crewPeerGet.mockImplementation((_id: string, path: string) =>
-    Promise.resolve(path === 'api/chat/slots' ? [{ key: 'other' }, slotRow] : detail))
+    Promise.resolve(path === 'api/chat/slots?crew=all' ? [{ key: 'other' }, slotRow] : detail))
   mocks.crewPeerPost.mockResolvedValue({ ok: true })
   mocks.instancesCapabilities.mockResolvedValue({ version_match: true, version: '0.9.0', local_version: '0.9.0' })
   mocks.instancesApprovalState.mockResolvedValue({ yolo: false })
@@ -134,7 +165,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  closeCrewWindow()
+  // Host subscribes to the store while the tree is still mounted here (RTL unmounts after this hook).
+  act(() => { closeCrewWindow() })
   vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
@@ -152,14 +184,439 @@ describe('CrewChatWindow', () => {
     expect(mocks.approveChatSlot).not.toHaveBeenCalled()
   })
 
+  // The peer refuses Approve on a security-rule override card, so the window
+  // offers Reject alone and says where the command can be allowed.
+  it('offers only Reject on a peer\'s security-rule override card', async () => {
+    slotRow = { ...slotRow, running: true, pending_approval_info: { origin: 'native', request_id: '7', request_mid: 'm-7', tool: 'shell', tool_input: 'ls' } }
+    const row = permissionRow('7')
+    detail = { running: true, messages: [{ role: 'user', content: 'hi', ts: 't1' }, { ...row, meta: { ...row.meta, deny_override_rule: 'wipe' } }] }
+    renderWindow()
+    await waitFor(() => expect(screen.getByTestId('crew-window-approval-hint')).toHaveTextContent("A security rule blocked this command. Reject it here, or allow it on devbox's own dashboard."), PEER_ROW_WAIT)
+    const reject = await screen.findByRole('button', { name: 'Reject' }, PEER_ROW_WAIT)
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+    fireEvent.click(reject)
+    await waitFor(() => expect(posted()).toContainEqual([
+      'api/chat/slots/k1/approve', { action: 'rejected', request_id: '7', request_mid: 'm-7', origin: 'native' },
+    ]))
+  })
+
+  // The window mounts the shared Composer root, so the mic shows as it does in
+  // a local chat. Without the root ChatInput has no voice slice and no mic.
+  it('offers voice input in the composer', async () => {
+    detail = { running: false, messages: [{ role: 'user', content: 'hi', ts: 't1' }] }
+    renderWindow()
+    expect(await screen.findByRole('button', { name: /^Voice input/ })).toBeInTheDocument()
+  })
+
+  // The window does not own the push-to-talk key (the main composer does), so
+  // its mic must not name the key: pressing it would dictate elsewhere.
+  it('does not name the push-to-talk key on its mic', async () => {
+    detail = { running: false, messages: [{ role: 'user', content: 'hi', ts: 't1' }] }
+    renderWindow()
+    const mic = await screen.findByRole('button', { name: 'Voice input' })
+    expect(mic).toHaveAttribute('title', 'Voice input')
+    expect(mic).not.toHaveAttribute('aria-keyshortcuts')
+  })
+
+  // The dock is the local page's bare box, not a band of its own: no box from
+  // the composer's own root up to the dock root draws glass, a top border or
+  // vertical padding, and the notices column takes no room while it is empty.
+  it('floats the composer in the local dock shape, with an empty notices column that takes no room', async () => {
+    renderWindow()
+    // Connected: until the version read lands, the column carries the offline line.
+    const box = await screen.findByRole('textbox', PEER_ROW_WAIT)
+    await waitFor(() => expect(box).not.toBeDisabled())
+    const dock = screen.getByTestId('crew-window-dock')
+    expect(dock).toHaveClass('pointer-events-none')
+    expect([...dock.children].map(c => c.classList.contains('dock-inert'))).toEqual([true, true])
+    const chrome: Element[] = []
+    for (let el: Element | null = box.closest('.input-area')?.parentElement ?? null; el && el !== dock.parentElement; el = el.parentElement) chrome.push(el)
+    expect(chrome).toContain(dock.children[1])
+    expect(chrome).toContain(dock)
+    for (const el of chrome) expect(el.className).not.toMatch(/(^|\s)(liquid-glass|border-t|p[ytb]?-\S+)(?=\s|$)/)
+    const notices = screen.getByTestId('crew-window-notices')
+    expect(notices).toHaveClass('empty:hidden')
+    expect(notices).toHaveAttribute('data-guide-keep-clear')
+    await waitFor(() => expect(notices.childElementCount).toBe(0))
+  })
+
+  // The dock stops short of the transcript's scrollbar column, as the local
+  // dock does: the composer's shelf fade spans the dock's own box, so a dock
+  // over the gutter would paint over the thumb.
+  it("stops the dock short of the transcript's scrollbar gutter", async () => {
+    // happy-dom lays nothing out: give the scroller (the box the dock follows)
+    // a 6px scrollbar column, and every other box the zero width it reports anyway.
+    const isScroller = (el: Element) => el.nextElementSibling?.getAttribute('data-testid') === 'crew-window-dock'
+    const offsetWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) { return isScroller(this) ? 806 : 0 })
+    const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return isScroller(this) ? 800 : 0 })
+    onTestFinished(() => { offsetWidth.mockRestore(); clientWidth.mockRestore() })
+    // The dock's first measurement comes from its observer's first delivery.
+    installInitialResizeObserver()
+    renderWindow()
+    await screen.findByRole('textbox', PEER_ROW_WAIT)
+    expect(screen.getByTestId('crew-window-dock').style.right).toBe('6px')
+  })
+
+  // The local chat opens at the newest message and follows new rows unless the
+  // reader scrolled up; the crew window reads the same way.
+  describe('transcript scroll position', () => {
+    // happy-dom lays nothing out: give the scroller a 400px viewport over
+    // `contentHeight` of rows, and keep the scrollTop it is given.
+    let contentHeight = 2000
+    const scroller = () => screen.getByTestId('crew-window-dock').previousElementSibling as HTMLElement
+    beforeEach(() => {
+      contentHeight = 2000
+      const isScroller = (el: Element) => el.nextElementSibling?.getAttribute('data-testid') === 'crew-window-dock'
+      const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return isScroller(this) ? contentHeight : 0 })
+      const clientHeight = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return isScroller(this) ? 400 : 0 })
+      onTestFinished(() => { scrollHeight.mockRestore(); clientHeight.mockRestore() })
+    })
+    const landReply = async (text: string) => {
+      detail = { ...detail, messages: [...(detail.messages as object[]), { role: 'assistant', content: text, ts: text }] }
+      FakeEventSource.all[FakeEventSource.all.length - 1].emit('chat_message', { slot: 'k1' })
+      await screen.findByText(text, {}, PEER_ROW_WAIT)
+    }
+
+    it('opens at the newest message, not the first', async () => {
+      renderWindow()
+      await screen.findByText('hello', {}, PEER_ROW_WAIT)
+      expect(scroller().scrollTop).toBe(2000)
+    })
+
+    it('follows asynchronous content growth without new messages unless the reader scrolled up', async () => {
+      const observers = new Set<FakeResizeObserver>()
+      class FakeResizeObserver implements ResizeObserver {
+        targets = new Set<Element>()
+        constructor(public cb: ResizeObserverCallback) { observers.add(this) }
+        observe(el: Element) { this.targets.add(el) }
+        unobserve(el: Element) { this.targets.delete(el) }
+        disconnect() { observers.delete(this) }
+      }
+      vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+      const { unmount } = renderWindow()
+      await screen.findByText('hello', {}, PEER_ROW_WAIT)
+      expect(scroller().scrollTop).toBe(2000)
+      const content = scroller().firstElementChild as HTMLElement
+      const growContent = (height: number) => {
+        contentHeight = height
+        // Only notify observers of the transcript content, not the viewport
+        // or composer. No peer frame or React render drives this growth.
+        act(() => {
+          for (const ro of observers) {
+            if (ro.targets.has(content)) ro.cb([{ target: content } as ResizeObserverEntry], ro)
+          }
+        })
+      }
+
+      growContent(2600)
+      expect(scroller().scrollTop).toBe(2600)
+      expect([...observers].filter(ro => ro.targets.has(content))).toHaveLength(1)
+      // A browser clamps the programmatic pin to the bottom, then emits scroll.
+      scroller().scrollTop = contentHeight - scroller().clientHeight
+      fireEvent.scroll(scroller())
+      growContent(3200)
+      expect(scroller().scrollTop).toBe(3200)
+
+      scroller().scrollTop = 300
+      fireEvent.scroll(scroller())
+      growContent(3800)
+      expect(scroller().scrollTop).toBe(300)
+
+      // Returning to the bottom re-enables following later image/diagram growth.
+      scroller().scrollTop = contentHeight - scroller().clientHeight
+      fireEvent.scroll(scroller())
+      growContent(4400)
+      expect(scroller().scrollTop).toBe(4400)
+      unmount()
+      expect([...observers].filter(ro => ro.targets.has(content))).toHaveLength(0)
+    })
+
+    it('follows a new reply at the bottom, and keeps the place of a reader who scrolled up', async () => {
+      renderWindow()
+      await screen.findByText('hello', {}, PEER_ROW_WAIT)
+      contentHeight = 2600
+      await landReply('second reply')
+      expect(scroller().scrollTop).toBe(2600)
+      scroller().scrollTop = 300
+      fireEvent.scroll(scroller())
+      contentHeight = 3200
+      await landReply('third reply')
+      expect(scroller().scrollTop).toBe(300)
+    })
+  })
+
+  // The scroller is not a live region: under one, every re-render of a row
+  // re-reads it, offscreen speaker headings included. The window's one region
+  // speaks a reply once it settles, an approval once, and the user's own
+  // message when sent.
+  describe('screen reader announcements', () => {
+    const scroller = () => screen.getByTestId('crew-window-dock').previousElementSibling as HTMLElement
+    /** The live regions outside the composer dock (the composer keeps its own)
+     *  and outside each row's copy-image status, which speaks only that action. */
+    const transcriptRegions = () => [...screen.getByTestId('crew-chat-window').querySelectorAll('[aria-live]')]
+      .filter(el => !screen.getByTestId('crew-window-dock').contains(el))
+      .filter(el => el.getAttribute('data-testid') !== 'message-context-image-copied-status')
+    const feed = () => FakeEventSource.all[FakeEventSource.all.length - 1]
+    const detailReads = () => mocks.crewPeerGet.mock.calls.filter(c => c[1] !== 'api/chat/slots?crew=all').length
+    /** The answer the latest detail read was given. */
+    const lastDetailAnswer = () => {
+      const calls = mocks.crewPeerGet.mock.calls
+      let at = calls.length - 1
+      while (at >= 0 && calls[at][1] === 'api/chat/slots?crew=all') at--
+      return mocks.crewPeerGet.mock.results[at]?.value
+    }
+    /** Each text the region takes, in order. */
+    const spokenBy = (region: Element) => {
+      const said: string[] = []
+      const mo = new MutationObserver(() => { if (region.textContent) said.push(region.textContent) })
+      mo.observe(region, { childList: true, characterData: true, subtree: true })
+      onTestFinished(() => mo.disconnect())
+      return said
+    }
+    const user = { role: 'user', content: 'hi', ts: 't1' }
+
+    it('keeps aria-live off the scroller and speaks a finished reply once', async () => {
+      slotRow = { ...slotRow, running: true }
+      detail = { running: true, messages: [user] }
+      renderWindow()
+      await screen.findByText('hi', {}, PEER_ROW_WAIT)
+      expect(scroller()).not.toHaveAttribute('aria-live')
+      const regions = transcriptRegions()
+      expect(regions).toHaveLength(1)
+      expect(scroller().contains(regions[0])).toBe(false)
+      const said = spokenBy(regions[0])
+
+      // A row that lands mid-turn is not the reply yet.
+      detail = { running: true, messages: [user, { role: 'assistant', content: 'Reading the file', ts: 't2' }] }
+      feed().emit('chat_message', { slot: 'k1' })
+      await screen.findByText('Reading the file', {}, PEER_ROW_WAIT)
+      expect(said).toEqual([])
+
+      // The slot frame that ends the turn lands before the re-read with the reply.
+      detail = { running: false, messages: [...(detail.messages as object[]), { role: 'assistant', content: 'All done', ts: 't3' }] }
+      act(() => feed().emit('slots', [{ ...slotRow, running: false }]))
+      await screen.findByText('All done', {}, PEER_ROW_WAIT)
+      await waitFor(() => expect(said).toEqual(['Kiro Crew: All done']))
+
+      // Reading the same transcript again says nothing new. The read and its
+      // answer run inside `act`, with the query's notifications on microtasks,
+      // so the render, the hook's effect and any text it sets are all flushed
+      // when it ends: the absence below is a real one.
+      notifyManager.setScheduler(queueMicrotask)
+      onTestFinished(() => notifyManager.setScheduler(defaultScheduler))
+      const reads = detailReads()
+      await act(async () => {
+        feed().emit('chat_message', { slot: 'k1' })
+        await vi.waitFor(() => expect(detailReads()).toBe(reads + 1), PEER_ROW_WAIT)
+        await lastDetailAnswer()
+      })
+      expect(said).toEqual(['Kiro Crew: All done'])
+    })
+
+    // A coordinator approval (a sub-agent's) writes no row, and the line the
+    // window shows for it sits in the scroller, which is no longer live.
+    it('speaks an approval only the crew\'s own dashboard can answer', async () => {
+      slotRow = { ...slotRow, running: true }
+      detail = { running: true, messages: [user] }
+      renderWindow()
+      await screen.findByText('hi', {}, PEER_ROW_WAIT)
+      const said = spokenBy(transcriptRegions()[0])
+      const pending = { origin: 'coordinator', request_id: 'spawn:1', request_instance: 'r1', tool: 'spawn', tool_purpose: 'Start a helper' }
+      act(() => feed().emit('slots', [{ ...slotRow, pending_approval_info: pending }]))
+      await screen.findByTestId('crew-window-approval-elsewhere')
+      await waitFor(() => expect(said).toEqual(['Kiro Crew is waiting for your approval: Start a helper']))
+    })
+
+    // A session that opened empty gives its first turn's request no earlier row
+    // to arm on, and one re-read can bring the user row and the request together.
+    it('speaks an approval that lands with the first row of a session that opened empty', async () => {
+      detail = { running: false, messages: [] }
+      renderWindow()
+      // Both first reads have answered: the rows (none) and the slot record (its title).
+      await screen.findByText('No messages yet.', {}, PEER_ROW_WAIT)
+      await screen.findByText('Build fix', {}, PEER_ROW_WAIT)
+      const said = spokenBy(transcriptRegions()[0])
+      detail = { running: true, messages: [{ role: 'user', content: 'ship it', ts: 't1' }, permissionRow('7')] }
+      feed().emit('chat_message', { slot: 'k1' })
+      await screen.findByText('ship it', {}, PEER_ROW_WAIT)
+      await waitFor(() => expect(said).toEqual(['Kiro Crew is waiting for your approval: shell']))
+    })
+
+    // The two first reads are independent: the slot record (with the approval)
+    // can land after the rows, and the window still opens without speaking.
+    it('opens silently on an approval that was already pending', async () => {
+      let releaseSlot = () => {}
+      const pendingSlot = { ...slotRow, running: true, pending_approval_info: { origin: 'coordinator', request_id: 'spawn:1', request_instance: 'r1', tool: 'spawn' } }
+      detail = { running: true, messages: [user] }
+      const slotAnswer = new Promise(resolve => { releaseSlot = () => resolve([pendingSlot]) })
+      mocks.crewPeerGet.mockImplementation((_id: string, path: string) => path === 'api/chat/slots?crew=all'
+        ? slotAnswer
+        : Promise.resolve(detail))
+      renderWindow()
+      await screen.findByText('hi', {}, PEER_ROW_WAIT)
+      const [region] = transcriptRegions()
+      const said = spokenBy(region)
+      // The slot record lands inside `act`, notifications on microtasks, so
+      // everything it causes is flushed before the absence is asserted.
+      notifyManager.setScheduler(queueMicrotask)
+      onTestFinished(() => notifyManager.setScheduler(defaultScheduler))
+      await act(async () => {
+        releaseSlot()
+        await slotAnswer
+      })
+      await screen.findByTestId('crew-window-approval-elsewhere')
+      expect(said).toEqual([])
+      expect(region.textContent).toBe('')
+    })
+
+    // The rows can also land after the slot record, and the reply the window
+    // opens on is still history.
+    it('opens without speaking the reply it loads when the rows land last', async () => {
+      let releaseRows = () => {}
+      const rowsAnswer = new Promise(resolve => { releaseRows = () => resolve(detail) })
+      mocks.crewPeerGet.mockImplementation((_id: string, path: string) => path === 'api/chat/slots?crew=all'
+        ? Promise.resolve([slotRow])
+        : path.endsWith('?limit=200') ? rowsAnswer : Promise.resolve(detail))
+      renderWindow()
+      // The header names the crew once the slot record has landed.
+      await screen.findByText('On devbox', {}, PEER_ROW_WAIT)
+      const [region] = transcriptRegions()
+      const said = spokenBy(region)
+      notifyManager.setScheduler(queueMicrotask)
+      onTestFinished(() => notifyManager.setScheduler(defaultScheduler))
+      await act(async () => {
+        releaseRows()
+        await rowsAnswer
+      })
+      await screen.findByText('hello', {}, PEER_ROW_WAIT)
+      expect(said).toEqual([])
+      expect(region.textContent).toBe('')
+    })
+
+    it('speaks the user\'s own message when the window sends it', async () => {
+      renderWindow()
+      const box = await screen.findByRole('textbox', { name: 'Message the agent on devbox…' })
+      await waitFor(() => expect(box).not.toBeDisabled())
+      const [region] = transcriptRegions()
+      fireEvent.change(box, { target: { value: 'check the logs' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(region.textContent).toBe('You: check the logs'))
+    })
+
+    // A send before the slot record lands keeps the reply on screen as history.
+    it('speaks a send made before the slot record lands, never the reply already shown', async () => {
+      let releaseSlot = () => {}
+      const slotAnswer = new Promise(resolve => { releaseSlot = () => resolve([slotRow]) })
+      mocks.crewPeerGet.mockImplementation((_id: string, path: string) => path === 'api/chat/slots?crew=all'
+        ? slotAnswer
+        : Promise.resolve(detail))
+      renderWindow()
+      await screen.findByText('hello', {}, PEER_ROW_WAIT)
+      const box = await screen.findByRole('textbox', { name: 'Message the agent on devbox…' })
+      await waitFor(() => expect(box).not.toBeDisabled())
+      const said = spokenBy(transcriptRegions()[0])
+      fireEvent.change(box, { target: { value: 'check the logs' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(posted()).toContainEqual(['api/chat?ws=1', { message: 'check the logs', slot: 'k1' }]))
+      notifyManager.setScheduler(queueMicrotask)
+      onTestFinished(() => notifyManager.setScheduler(defaultScheduler))
+      await act(async () => {
+        releaseSlot()
+        await slotAnswer
+      })
+      await waitFor(() => expect(said).toEqual(['You: check the logs']))
+    })
+  })
+
+  // A frameless line stands on the notices' glass chip, never bare over the
+  // transcript. Until the version read lands, the window is not connected.
+  it('shows the offline line on the notices chip while the crew is not connected', async () => {
+    mocks.instancesCapabilities.mockReturnValue(new Promise(() => {}))
+    renderWindow()
+    const line = await screen.findByText('devbox is not connected. Reconnect it to send.')
+    const chip = line.closest('.liquid-glass')
+    expect(chip).not.toBeNull()
+    expect(screen.getByTestId('crew-window-notices')).toContainElement(chip as HTMLElement)
+    expect(screen.getByRole('textbox')).toBeDisabled()
+  })
+
+  it('shows a failed effort-options read on the notices chip', async () => {
+    mocks.crewPeerGet.mockImplementation((_id: string, path: string) => (
+      path === 'api/chat/slots?crew=all' ? Promise.resolve([slotRow])
+        : path.endsWith('/selection-capabilities') ? Promise.reject(new Error('peer unreachable'))
+          : Promise.resolve(detail)))
+    renderWindow()
+    // Behind the version read, then one retry of the failed capability read.
+    const line = await screen.findByText(/Could not verify this session's reasoning effort options/, {}, PEER_ROW_WAIT)
+    const chip = line.closest('.liquid-glass')
+    expect(chip).not.toBeNull()
+    expect(screen.getByTestId('crew-window-notices')).toContainElement(chip as HTMLElement)
+  })
+
+  // A card notice draws its own frame, so it stands in the column on no glass of
+  // its own; the frameless lines beside it keep the chip.
+  it('keeps a card notice off the glass chip that holds the frameless lines', async () => {
+    mocks.crewPeerPost.mockRejectedValue(new Error('peer refused'))
+    renderWindow()
+    await editAndResend('hi again')
+    const line = await screen.findByText('Rewinding: sending replaces the conversation from this message on.')
+    const card = (await screen.findByText(/refused that action/)).closest('[role="alert"]')
+    const notices = screen.getByTestId('crew-window-notices')
+    expect(card).not.toBeNull()
+    expect(notices).toContainElement(card as HTMLElement)
+    expect(card?.closest('.liquid-glass')).toBeNull()
+    expect(notices).toContainElement(line.closest('.liquid-glass') as HTMLElement)
+  })
+
   it('keeps Stop reachable while an approval is pending', async () => {
     slotRow = { ...slotRow, running: true, pending_approval_info: { origin: 'native', request_id: '7', request_mid: 'm-7', tool: 'shell' } }
     detail = { running: true, messages: [{ role: 'user', content: 'hi', ts: 't1' }, permissionRow('7')] }
     renderWindow()
     await screen.findByRole('button', { name: 'Approve' })
     fireEvent.click(screen.getByRole('button', { name: 'Stop generation' }))
-    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/stop', undefined]))
+    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/stop', {}]))
   })
+
+  // The header must never leak the internal slot key. An untitled session shows
+  // a localized label; once a title arrives it replaces the label. Reverting the
+  // `|| key` fallback fails the first assertion (the raw key would show instead).
+  it('shows a localized label, not the slot key, for an untitled session, and swaps in a title once it arrives', async () => {
+    slotRow = { key: 'k1', title: '', running: false, interrupted: false }
+    detail = { running: false, messages: [{ role: 'user', content: 'hi', ts: 't1' }] }
+    renderWindow()
+    // The header reads the untitled label, and the routing key never appears there.
+    expect(await screen.findByText('Untitled session', {}, PEER_ROW_WAIT)).toBeTruthy()
+    expect(screen.queryByText('k1')).toBeNull()
+    // Once resolved, the "On devbox" subtitle names the crew under the label.
+    expect(screen.getByText('On devbox')).toBeTruthy()
+    // A title arriving on the live slot feed replaces the label; routing is unchanged.
+    await waitFor(() => expect(FakeEventSource.all.length).toBeGreaterThan(0))
+    const es = FakeEventSource.all[0]
+    act(() => es.emit('slots', [{ ...slotRow, title: 'Named now' }]))
+    expect(await screen.findByText('Named now')).toBeTruthy()
+    expect(screen.queryByText('Untitled session')).toBeNull()
+  })
+
+  // When the slot/detail reads are gated off (version mismatch) they never
+  // resolve, so there is no title to trust. The header falls back to the crew's
+  // own name — never the raw key, and never a false "Untitled session" for what
+  // may be a titled session we simply could not read, and never a blank header.
+  it('falls back to the crew name, not the slot key, while a session title could not be read', async () => {
+    slotRow = { key: 'k1', title: '', running: false, interrupted: false }
+    detail = { running: false, messages: [] }
+    mocks.instancesCapabilities.mockResolvedValue({ version_match: false, version: '0.8.0', local_version: '0.9.0' })
+    renderWindow()
+    // The version-mismatch notice confirms the gated (unresolved) state is active.
+    await screen.findByText(/runs .* but this machine runs/, {}, PEER_ROW_WAIT)
+    // The header title span shows the crew name, not the label and not the key.
+    const titleEl = document.querySelector('span.font-semibold.min-w-0')
+    expect(titleEl?.textContent).toBe('devbox')
+    // The "On devbox" subtitle is dropped here: it would only repeat the title.
+    expect(screen.queryByText('On devbox')).toBeNull()
+    expect(screen.queryByText('Untitled session')).toBeNull()
+    expect(screen.queryByText('k1')).toBeNull()
+  })
+
 
   it('makes the covered local pane inert, so an unseen local approval is unreachable', async () => {
     const store = createTestStore({
@@ -188,9 +645,11 @@ describe('CrewChatWindow', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       mocks.instancesCapabilities
-        .mockResolvedValueOnce({ version_match: false, version: '', local_version: '0.9.0' })
+        .mockResolvedValueOnce({ version_match: false, version: '', local_version: '0.9.0', unavailable: { version: 'capability_peer_not_connected' } })
         .mockResolvedValue({ version_match: true, version: '0.9.0', local_version: '0.9.0' })
       renderWindow()
+      // The tunnel-down answer reads as an unknown version; its notice is the first frame that answer renders.
+      await screen.findByText(/Could not read which version this crew runs \(capability_peer_not_connected\)/, {}, PEER_ROW_WAIT)
       await waitFor(() => expect(mocks.instancesCapabilities).toHaveBeenCalledTimes(1))
       expect(mocks.crewPeerGet).not.toHaveBeenCalled()
       await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
@@ -206,6 +665,21 @@ describe('CrewChatWindow', () => {
     const box = await screen.findByRole('textbox')
     fireEvent.change(box, { target: { value: 'half a thought' } })
     await waitFor(() => expect(sessionStorage.getItem('kirocrew.crewDrafts') ?? '').toContain('half a thought'))
+  })
+
+  // The peer's send reports no delivery receipt, so the prompt stash (which
+  // keeps a restored draft until delivery is confirmed) is off here: Ctrl+S
+  // leaves the draft in the composer and writes no stash entry.
+  it('does not offer the prompt stash, whose restored drafts it could not consume', async () => {
+    renderWindow()
+    const box = await screen.findByRole('textbox')
+    fireEvent.change(box, { target: { value: 'not for the stash' } })
+    fireEvent.keyDown(box, { key: 's', ctrlKey: true })
+    expect(box).toHaveValue('not for the stash')
+    const stashKeys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+      .filter(key => key.startsWith('mc-prompt-stash'))
+    expect(stashKeys).toEqual([])
+    expect(screen.queryByTestId('prompt-stash-status-line')).toBeNull()
   })
 
   it('offers no card for an approval it cannot tie to one peer row', async () => {
@@ -278,6 +752,32 @@ describe('CrewChatWindow', () => {
     expect(box).toHaveValue('')
   })
 
+  // A dictation that auto-submits mid-turn must pick steer the way Enter does;
+  // a bare send() would only queue it behind the running turn.
+  it('steers the PEER\'s running turn when dictation auto-submits', async () => {
+    slotRow = { ...slotRow, running: true }
+    renderWindow()
+    const box = await screen.findByRole('textbox', { name: 'Message the agent on devbox…' })
+    await screen.findByRole('button', { name: 'Stop generation' }, PEER_ROW_WAIT)
+    fireEvent.change(box, { target: { value: 'say it out loud' } })
+    expect(voiceHooks.onEndpoint).toBeTypeOf('function')
+    await act(async () => { voiceHooks.onEndpoint?.() })
+    await waitFor(() => expect(posted()).toContainEqual(['api/chat?ws=1', { message: 'say it out loud', slot: 'k1', steer: true }]))
+  })
+
+  // A send ends live streaming dictation before the box is cleared; without
+  // it the next partial rebuilds the sent text in the empty composer.
+  it('ends live dictation when the window sends', async () => {
+    renderWindow()
+    const box = await screen.findByRole('textbox', { name: 'Message the agent on devbox…' })
+    await waitFor(() => expect(box).not.toBeDisabled())
+    voiceSeam.disarmForSend.mockClear()
+    fireEvent.change(box, { target: { value: 'spoken words' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(posted()).toContainEqual(['api/chat?ws=1', { message: 'spoken words', slot: 'k1' }]))
+    expect(voiceSeam.disarmForSend).toHaveBeenCalledTimes(1)
+  })
+
   it('queues a mid-turn message on the PEER with the other-action chord', async () => {
     slotRow = { ...slotRow, running: true }
     renderWindow()
@@ -289,6 +789,94 @@ describe('CrewChatWindow', () => {
     await waitFor(() => expect(posted()).toContainEqual(['api/chat?ws=1', { message: 'after this', slot: 'k1' }]))
   })
 
+  it('shows a message the PEER queued behind its running turn as a queued card', async () => {
+    slotRow = { ...slotRow, running: true }
+    renderWindow()
+    const box = await screen.findByRole('textbox', { name: 'Message the agent on devbox…' })
+    await screen.findByRole('button', { name: 'Stop generation' }, PEER_ROW_WAIT)
+    expect(screen.queryByTestId('queue-card')).toBeNull()
+    // The peer accepts the send and holds it in the slot's queue; the
+    // re-read after the send returns that entry.
+    mocks.crewPeerPost.mockImplementation(async () => {
+      detail = { ...detail, queue: [{ id: 'q-1', content: 'after this' }] }
+      return { ok: true, queued: true, queue_id: 'q-1' }
+    })
+    fireEvent.change(box, { target: { value: 'after this' } })
+    fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true })
+    const card = await screen.findByTestId('queue-card', {}, PEER_ROW_WAIT)
+    expect(card).toHaveTextContent('after this')
+    // Read-only: a cancel or edit here would act on no peer route.
+    expect(screen.queryByRole('button', { name: /cancel/i })).toBeNull()
+    // The drain lands the row in the transcript and the card retires.
+    detail = { ...detail, queue: [], messages: [...(detail.messages as object[]), { role: 'user', content: 'after this', ts: 't3' }] }
+    FakeEventSource.all[FakeEventSource.all.length - 1].emit('chat_message', { slot: 'k1' })
+    await waitFor(() => expect(screen.queryByTestId('queue-card')).toBeNull(), PEER_ROW_WAIT)
+  })
+
+  it('shows a final reply that lands while an earlier re-read is still in flight (#25803)', async () => {
+    renderWindow()
+    await screen.findByText('hello', {}, PEER_ROW_WAIT)
+    // A slow tunnel: the next detail read answers with the transcript AS OF
+    // ITS START, and only when released.
+    let release: (() => void) | null = null
+    mocks.crewPeerGet.mockImplementation((_id: string, path: string) => {
+      if (path === 'api/chat/slots?crew=all') return Promise.resolve([{ key: 'other' }, slotRow])
+      const snapshot = detail
+      if (release) return Promise.resolve(snapshot)
+      return new Promise(resolve => { release = () => resolve(snapshot) })
+    })
+    const es = FakeEventSource.all[FakeEventSource.all.length - 1]
+    // The window throttles its re-read; the clock is stepped past that
+    // throttle, so no step waits on wall time.
+    vi.useFakeTimers()
+    try {
+      // A tool row finishes: its re-read starts and is held on the tunnel.
+      es.emit('chat_message', { slot: 'k1' })
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(release).not.toBeNull()
+      // The final reply lands on the peer while that read is still in flight,
+      // and its own re-read fires before the first one answers.
+      detail = { ...detail, messages: [...(detail.messages as object[]), { role: 'assistant', content: 'final reply', ts: 't3' }] }
+      es.emit('chat_message', { slot: 'k1' })
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+    } finally {
+      vi.useRealTimers()
+    }
+    release!()
+    expect(await screen.findByText('final reply', {}, PEER_ROW_WAIT)).toBeTruthy()
+  })
+
+  it('follows many frames during one held re-read with a single extra read', async () => {
+    renderWindow()
+    await screen.findByText('hello', {}, PEER_ROW_WAIT)
+    const detailPath = 'api/chat/slots/k1?limit=200'
+    let release: (() => void) | null = null
+    mocks.crewPeerGet.mockImplementation((_id: string, path: string) => {
+      if (path === 'api/chat/slots?crew=all') return Promise.resolve([{ key: 'other' }, slotRow])
+      if (release) return Promise.resolve(detail)
+      return new Promise(resolve => { release = () => resolve(detail) })
+    })
+    mocks.crewPeerGet.mockClear()
+    const detailReads = () => mocks.crewPeerGet.mock.calls.filter(c => c[1] === detailPath).length
+    const es = FakeEventSource.all[FakeEventSource.all.length - 1]
+    vi.useFakeTimers()
+    try {
+      es.emit('chat_message', { slot: 'k1' })
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(detailReads()).toBe(1)
+      // Several frames land while that read is held, each past the throttle.
+      for (let i = 0; i < 4; i++) {
+        es.emit('chat_message', { slot: 'k1' })
+        await act(() => vi.advanceTimersByTimeAsync(1000))
+      }
+      expect(detailReads()).toBe(1)
+      await act(async () => { release!(); await vi.advanceTimersByTimeAsync(1000) })
+      expect(detailReads()).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('puts a refused steer back into the composer', async () => {
     slotRow = { ...slotRow, running: true }
     mocks.crewPeerPost.mockRejectedValue(new Error('peer refused'))
@@ -298,6 +886,56 @@ describe('CrewChatWindow', () => {
     fireEvent.change(box, { target: { value: 'steer me' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     await waitFor(() => expect(box).toHaveValue('steer me'))
+  })
+
+  // `stt.dictation_note` is this machine's setting, as the dictation is; the
+  // note rides the text the peer receives. The Voice atom's own marking is
+  // pinned in useComposerVoiceDictationNote.test; `markDictated` stands in.
+  it('ends a dictated message with the dictation note, and hands a refused one back without it', async () => {
+    _resetDictationProvenance()
+    globalQueryClient.setQueryData(['sttConfig'], { enabled: true, dictation_note: true })
+    try {
+      mocks.crewPeerPost.mockRejectedValueOnce(new Error('peer refused'))
+      renderWindow()
+      const box = await screen.findByRole('textbox', { name: 'Message the agent on devbox…' })
+      await waitFor(() => expect(box).not.toBeDisabled())
+      fireEvent.change(box, { target: { value: 'book the room' } })
+      markDictated(crewWindowSlot('cd-1', 'k1'))
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(posted()).toContainEqual(['api/chat?ws=1', { message: `book the room\n\n${DICTATION_NOTE}`, slot: 'k1' }]))
+      await waitFor(() => expect(box).toHaveValue('book the room'))
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(posted().filter(p => p[0] === 'api/chat?ws=1')).toHaveLength(2))
+      expect(posted().filter(p => p[0] === 'api/chat?ws=1')[1]).toEqual(['api/chat?ws=1', { message: `book the room\n\n${DICTATION_NOTE}`, slot: 'k1' }])
+      // The next message, typed by hand, carries nothing.
+      fireEvent.change(box, { target: { value: 'typed after' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(posted()).toContainEqual(['api/chat?ws=1', { message: 'typed after', slot: 'k1' }]))
+    } finally {
+      globalQueryClient.removeQueries({ queryKey: ['sttConfig'] })
+      _resetDictationProvenance()
+    }
+  })
+
+  it('emptying the composer forgets the dictation, so a fresh typed message gets no note', async () => {
+    _resetDictationProvenance()
+    globalQueryClient.setQueryData(['sttConfig'], { enabled: true, dictation_note: true })
+    try {
+      renderWindow()
+      const box = await screen.findByRole('textbox', { name: 'Message the agent on devbox…' })
+      await waitFor(() => expect(box).not.toBeDisabled())
+      markDictated(crewWindowSlot('cd-1', 'k1'))
+      fireEvent.change(box, { target: { value: 'spoken then deleted' } })
+      fireEvent.change(box, { target: { value: '' } })
+      expect(isDictated(crewWindowSlot('cd-1', 'k1'))).toBe(false)
+
+      fireEvent.change(box, { target: { value: 'typed instead' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      await waitFor(() => expect(posted()).toContainEqual(['api/chat?ws=1', { message: 'typed instead', slot: 'k1' }]))
+    } finally {
+      globalQueryClient.removeQueries({ queryKey: ['sttConfig'] })
+      _resetDictationProvenance()
+    }
   })
 
   it('shows the peer\'s stop in flight and its compaction, not a live Stop', async () => {
@@ -326,7 +964,7 @@ describe('CrewChatWindow', () => {
     detail = { ...detail, running: true }
     renderWindow()
     const footer = await screen.findByTestId('chat-footer', {}, PEER_ROW_WAIT)
-    expect(within(footer).getByText('Killing…').className).toContain('text-danger')
+    expect(within(footer).getByText('Force stopping…').className).toContain('text-danger')
     expect(screen.queryByText('Stopping…')).toBeNull()
   })
 
@@ -350,6 +988,8 @@ describe('CrewChatWindow', () => {
     expect(screen.queryByRole('slider')).toBeNull()
     // The threshold read would ask THIS machine about a session it does not have.
     expect((mocks as Record<string, { mock?: { calls: unknown[] } }>).chatSlotAutocompact?.mock?.calls ?? []).toHaveLength(0)
+    // Nor would the cache hit rate's crew-log read, which only the peer holds.
+    expect((mocks as Record<string, { mock?: { calls: unknown[] } }>).sessionCrewLogProjections?.mock?.calls ?? []).toHaveLength(0)
   })
 
   it('names the PEER\'s folder as a label, with no picker and nothing rooted here', async () => {
@@ -424,7 +1064,7 @@ describe('CrewChatWindow', () => {
     const es = FakeEventSource.all[0]
     act(() => es.emit('slots', [{ ...slotRow, running: true }]))
     fireEvent.click(await screen.findByRole('button', { name: 'Stop generation' }))
-    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/stop', undefined]))
+    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/stop', {}]))
   })
 
   it('keeps text typed while a send is still in flight', async () => {
@@ -563,6 +1203,15 @@ describe('CrewChatWindow', () => {
     expect(FakeEventSource.all).toHaveLength(0)
     expect(screen.getByRole('textbox', { name: 'Message the agent on devbox…' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  })
+
+  it.each([
+    [{ version: '0.8.0', behind: true }, "This crew runs Kiro Crew 0.8.0, older than this machine's 0.9.0. Update the crew to match."],
+    [{ version: '0.10.0', ahead: true }, "This crew runs Kiro Crew 0.10.0, newer than this machine's 0.9.0. Update this machine to match."],
+  ])('names the older side of a version mismatch (%o)', async (caps, text) => {
+    mocks.instancesCapabilities.mockResolvedValue({ version_match: false, local_version: '0.9.0', ...caps })
+    renderWindow()
+    expect(await screen.findByText(text, {}, PEER_ROW_WAIT)).toBeTruthy()
   })
 
   it('shows the Behind badge in the header for a compatible crew on an older build', async () => {
@@ -743,17 +1392,50 @@ describe('CrewChatWindow', () => {
     expect(await screen.findByTestId('crew-window-approval-hint', undefined, PEER_ROW_WAIT)).toHaveTextContent('Approve runs this one command.')
   })
 
+  it("draws a peer's run of identical failures as one card, its Resume note folded in (#38910)", () => {
+    const failed = (ts: string) => ({ role: 'error', content: 'tools not ready', cls: '', ts, meta: { notice: 'tools_not_ready' } }) as ChatMessage
+    const pressed = { role: 'inject', content: '[Continue — requested by the user]\ncarry on', cls: '', meta: { injectKind: 'recovery' } } as ChatMessage
+    const rows = [failed('2026-11-18T20:50:00Z'), pressed, failed('2026-11-18T20:51:00Z')]
+    const crew = mergeRenderers(createCrewWindowRenderers({ instanceId: 'cd-1', key: 'k1', name: 'devbox', canRewind: () => false, onRewind: () => {}, rewindDisabled: false }))
+    const drawn = rows.map((m, i) => resolveRenderer(m, crew)!.render(m, {
+      index: i, messages: rows, running: false, key: `k${i}`, hideCardOwnedOAuth: false, autoDeniedIds: new Set<string>(),
+      wrapper: (children) => children, row: (children) => children,
+    }))
+    expect(drawn.map(o => o !== null)).toEqual([true, false, false])
+  })
+
+  it("draws a peer's project-hooks notice read-only, with no link that writes this hub's choice", () => {
+    const row = {
+      role: 'notice',
+      content: 'ℹ Project hooks are off for this folder.',
+      meta: { kind: 'spec_hooks', project_hooks: 'off', project_hooks_folder: '/work/repo' },
+    } as unknown as ChatMessage
+    const crew = createCrewWindowRenderers({ instanceId: 'cd-1', key: 'k1', name: 'devbox', canRewind: () => false, onRewind: () => {}, rewindDisabled: false })
+    const picked = resolveRenderer(row, mergeRenderers(crew))
+    expect(picked?.id).toBe('project_hooks')
+    expect(crew).toContain(picked)
+  })
+
   it('lets in only shared rows decided safe for a peer (a new row falls back)', () => {
     // A new shared row must be added to PEER_SAFE_ROWS on purpose, or it draws
     // through the store-free default instead of reading this hub's own state.
     const ids = createTranscriptRenderers({}).map(r => r.id)
     // A guide offer row reads the local guide store, which a peer's window has none of.
-    const decided = new Set([...PEER_SAFE_ROWS, 'workflow_run_tool', 'subagent_run_tool', 'file', 'conversation_card'])
+    // An elicitation card answers through THIS hub's slot route; the peer's ask lives
+    // on the peer, so the window leaves it to the SDK default, which draws it read-only.
+    // The outgoing session-message card names the recipient (and opens it) from
+    // THIS hub's session roster, where a peer's session keys mean nothing: a
+    // peer's window draws that row through the store-free default too.
+    // A restart's Trust reset row picks a mode through THIS hub's route, never the peer's.
+    // The sign-in notice links to THIS hub's MCP Servers page, where a peer's servers are not listed.
+    const decided = new Set([...PEER_SAFE_ROWS, 'workflow_run_tool', 'subagent_run_tool', 'file', 'conversation_card', 'elicitation', 'session_send_tool', 'trust_reset_notice', 'mcp_sign_in_needed'])
     expect(ids.filter(id => !decided.has(id))).toEqual([])
     const crew = createCrewWindowRenderers({ instanceId: 'cd-1', key: 'k1', name: 'devbox', canRewind: () => false, onRewind: () => {}, rewindDisabled: false }).map(r => r.id)
     expect(crew).not.toContain('workflow_run_tool')
     expect(crew).not.toContain('subagent_run_tool')
     expect(crew).not.toContain('conversation_card')
+    expect(crew).not.toContain('elicitation')
+    expect(crew).not.toContain('trust_reset_notice')
   })
 
   it('draws a peer code fence copy-only, with no Run into this machine', async () => {
@@ -763,7 +1445,6 @@ describe('CrewChatWindow', () => {
     ] }
     renderWindow()
     await waitFor(() => expect(screen.getByTestId('crew-window-assistant')).toHaveTextContent('rm -f report.txt'), PEER_ROW_WAIT)
-    expect(screen.queryByRole('button', { name: 'Edit code block' })).toBeNull()
     expect(screen.queryByLabelText(/Run in terminal/)).toBeNull()
   })
 
@@ -811,6 +1492,8 @@ describe('CrewChatWindow', () => {
     const reply = await screen.findByTestId('crew-window-assistant', {}, PEER_ROW_WAIT)
     fireEvent.pointerDown(within(reply).getByRole('button', { name: /more actions/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     fireEvent.click(await screen.findByRole('menuitem', { name: /quote/i }))
+    // Quote is staged once the menu has closed (useMenuOpensDialog).
+    await screen.findByTestId('quote-card-composer')
     const box = screen.getByRole('textbox', { name: 'Message the agent on devbox…' })
     fireEvent.change(box, { target: { value: 'why?' } })
     fireEvent.keyDown(box, { key: 'Enter' })
@@ -820,11 +1503,28 @@ describe('CrewChatWindow', () => {
     expect(body.meta?.quote?.text).toBe('hello')
   })
 
+  it('puts the caret in the window\'s own composer after Quote, not the page composer behind it', async () => {
+    const pageComposer = document.createElement('textarea')
+    pageComposer.setAttribute('data-composer-input', '')
+    document.body.prepend(pageComposer)
+    onTestFinished(() => pageComposer.remove())
+    renderWindow()
+    const reply = await screen.findByTestId('crew-window-assistant', {}, PEER_ROW_WAIT)
+    fireEvent.pointerDown(within(reply).getByRole('button', { name: /more actions/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /quote/i }))
+    // Quote is staged once the menu has closed (useMenuOpensDialog).
+    await screen.findByTestId('quote-card-composer')
+    const box = screen.getByRole('textbox', { name: 'Message the agent on devbox…' })
+    await waitFor(() => expect(document.activeElement).toBe(box))
+  })
+
   it('keeps a refused quoted send quote in the draft when the window closed meanwhile', async () => {
     const view = renderWindow()
     const reply = await screen.findByTestId('crew-window-assistant', {}, PEER_ROW_WAIT)
     fireEvent.pointerDown(within(reply).getByRole('button', { name: /more actions/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     fireEvent.click(await screen.findByRole('menuitem', { name: /quote/i }))
+    // Quote is staged once the menu has closed (useMenuOpensDialog).
+    await screen.findByTestId('quote-card-composer')
     let refuse: (e: Error) => void = () => {}
     mocks.crewPeerPost.mockReturnValueOnce(new Promise((_r, rej) => { refuse = rej }))
     const box = screen.getByRole('textbox', { name: 'Message the agent on devbox…' })
@@ -843,6 +1543,8 @@ describe('CrewChatWindow', () => {
     const reply = await screen.findByTestId('crew-window-assistant', {}, PEER_ROW_WAIT)
     fireEvent.pointerDown(within(reply).getByRole('button', { name: /more actions/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     fireEvent.click(await screen.findByRole('menuitem', { name: /quote/i }))
+    // Quote is staged once the menu has closed (useMenuOpensDialog).
+    await screen.findByTestId('quote-card-composer')
     const box = screen.getByRole('textbox', { name: 'Message the agent on devbox…' })
     mocks.crewPeerPost.mockRejectedValueOnce(new Error('peer refused'))
     fireEvent.change(box, { target: { value: 'why?' } })
@@ -858,7 +1560,7 @@ describe('CrewChatWindow', () => {
     slotRow = { ...slotRow, model: 'claude-opus', reasoning_effort: 'high' }
     let fail = true
     mocks.crewPeerGet.mockImplementation((_id: string, path: string) => (
-      path === 'api/chat/slots' ? Promise.resolve([slotRow])
+      path === 'api/chat/slots?crew=all' ? Promise.resolve([slotRow])
         : path.endsWith('/selection-capabilities') ? (fail ? Promise.reject(new Error('peer unreachable')) : Promise.resolve({ known: true, effort_supported: true, effort_levels: ['low', 'high'] }))
           : Promise.resolve(detail)))
     renderWindow()
@@ -890,7 +1592,7 @@ describe('CrewChatWindow', () => {
     slotRow = { ...slotRow, model: 'claude-opus', reasoning_effort: 'high' }
     let known = false
     mocks.crewPeerGet.mockImplementation((_id: string, path: string) => Promise.resolve(
-      path === 'api/chat/slots' ? [slotRow]
+      path === 'api/chat/slots?crew=all' ? [slotRow]
         : path.endsWith('/selection-capabilities') ? (known ? { known: true, effort_supported: true, effort_levels: ['low', 'high'] } : { known: false })
           : detail))
     renderWindow()
@@ -899,6 +1601,17 @@ describe('CrewChatWindow', () => {
     known = true
     await waitFor(() => expect(screen.getByTestId('composer-model-chip')).toHaveTextContent('High'), { timeout: 8000 })
   }, 15000)
+
+  it('offers Regenerate on the newest reply when a taken-back steer follows it', async () => {
+    detail = { running: false, messages: [
+      { role: 'user', content: 'hi', ts: 't1' },
+      { role: 'assistant', content: 'hello', ts: 't2' },
+      { role: 'user', content: '', ts: 't3', meta: { steer: true, steerState: 'retracted' } },
+    ] }
+    renderWindow()
+    const reply = await screen.findByTestId('crew-window-assistant', {}, PEER_ROW_WAIT)
+    expect(within(reply).getByRole('button', { name: 'Regenerate response' })).toBeTruthy()
+  })
 
   it('offers Regenerate on the newest reply even when a compaction notice follows it', async () => {
     detail = { running: false, messages: [
@@ -910,10 +1623,24 @@ describe('CrewChatWindow', () => {
     expect(within(reply).getByRole('button', { name: 'Regenerate response' })).toBeTruthy()
   })
 
+  it('offers no Regenerate on an older reply when an inject opened the newest turn and its reply is hidden', async () => {
+    // The press re-runs the newest turn, so a button on "hello" would answer the workflow follow-up instead.
+    detail = { running: false, messages: [
+      { role: 'user', content: 'hi', ts: 't1' }, { role: 'assistant', content: 'hello', ts: 't2' },
+      { role: 'inject', content: 'workflow done', ts: 't3', meta: { injectKind: 'workflow' } },
+      { role: 'assistant', content: '\u200b', ts: 't4' },
+    ] }
+    renderWindow()
+    const reply = await screen.findByTestId('crew-window-assistant', {}, PEER_ROW_WAIT)
+    // The row's actions are drawn, so the missing button is the anchor, not a missing footer.
+    expect(within(reply).getAllByRole('button', { name: 'Copy' }).length).toBeGreaterThan(0)
+    expect(within(reply).queryByRole('button', { name: 'Regenerate response' })).toBeNull()
+  })
+
   it('shows a refused effort pick on the window itself', async () => {
     slotRow = { ...slotRow, model: 'claude-opus', reasoning_effort: 'high' }
     mocks.crewPeerGet.mockImplementation((_id: string, path: string) => Promise.resolve(
-      path === 'api/chat/slots' ? [slotRow]
+      path === 'api/chat/slots?crew=all' ? [slotRow]
         : path.endsWith('/selection-capabilities') ? { known: true, effort_supported: true, effort_levels: ['low', 'high'] }
           : detail))
     mocks.instancesCapabilities.mockResolvedValue({
@@ -1113,7 +1840,6 @@ describe('CrewChatWindow', () => {
     renderWindow()
     await screen.findByText('ok')
     await waitFor(() => expect(document.body.textContent).toContain('rm -f report.txt'), PEER_ROW_WAIT)
-    expect(screen.queryByRole('button', { name: 'Edit code block' })).toBeNull()
     expect(screen.queryByLabelText(/Run in terminal/)).toBeNull()
   })
 

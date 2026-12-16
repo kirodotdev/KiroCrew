@@ -20,11 +20,14 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from skill_script_helpers import load_skill_script
+from git_maintenance_helpers import git_maintenance_off_entries
+from skill_script_helpers import load_skill_script, skill_text
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -50,7 +53,7 @@ ds = load_skill_script("prepare_pr_diff_signals_under_test", SCRIPT)
     ],
 )
 def test_area_of_mirrors_the_pr_scope_unit(path: str, area: str) -> None:
-    """Same split as the awk in ``.github/workflows/pr-scope.yml``: three levels
+    """Same split as the awk in the PR Scope step of ``.github/workflows/pr-policy.yml``: three levels
     under the two source roots, the top-level component everywhere else."""
     assert ds.area_of(path) == area
 
@@ -60,9 +63,9 @@ def test_area_of_agrees_with_the_pr_scope_awk_program() -> None:
     """The workflow and the script each spell the area unit; run the workflow's own
     awk on a corpus and require the same answers, so a change to one spelling
     fails here instead of diverging silently."""
-    workflow = (ROOT / ".github" / "workflows" / "pr-scope.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "pr-policy.yml").read_text(encoding="utf-8")
     m = re.search(r"awk -F/ '(.*?)'\s*\|", workflow, re.DOTALL)
-    assert m, "pr-scope.yml no longer carries the area awk program"
+    assert m, "pr-policy.yml no longer carries the PR Scope area awk program"
     program = m.group(1)
     corpus = [
         "src/kiro_crew/dashboard/handlers/x.py",
@@ -308,11 +311,20 @@ def _git_env() -> dict[str, str]:
             "GIT_CONFIG_VALUE_0": "",
         }
     )
+    # Last, so the entries land after the GIT_CONFIG_COUNT this helper set.
+    env.update(git_maintenance_off_entries(env))
     return env
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_git_env())
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        env=_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 @pytest.fixture
@@ -352,6 +364,94 @@ def test_end_to_end_inventory_alone_is_unchanged(repo: Path) -> None:
     assert rc == 0
     assert "=== Files (name-status) ===" in out
     assert "Body check" not in out
+
+
+def test_the_default_base_is_the_remote_branch_even_beside_a_local_namesake(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no base argument, the base comes from ``refs/remotes/origin/HEAD`` and is
+    read as ``refs/remotes/origin/<base>``. Beside a local branch named
+    ``origin/trunk``, git's ``--short`` record turns into ``remotes/origin/trunk``,
+    and a short ``origin/trunk`` names that branch, here left at HEAD, so the change
+    would read as empty. ``main`` runs in this process."""
+    _git(repo, "update-ref", "refs/remotes/origin/trunk", "refs/remotes/origin/main")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    _git(repo, "branch", "origin/trunk", "HEAD")
+    monkeypatch.chdir(repo)
+
+    assert ds.main(["diff_signals.py"]) == 0
+
+    assert "src/kiro_crew/chat/send.py" in capsys.readouterr().out
+
+
+def test_a_missing_remote_base_is_reported_even_beside_a_local_namesake(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A local branch named ``origin/main`` does not stand in for an unfetched base:
+    the check that the base exists asks for ``refs/remotes/origin/main``."""
+    _git(repo, "branch", "origin/main", "HEAD")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    monkeypatch.chdir(repo)
+
+    assert ds.main(["diff_signals.py", "main"]) == 2
+
+    assert "origin/main not found" in capsys.readouterr().err
+
+
+def test_every_read_of_the_base_names_the_remote_ref_in_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The three CI check scripts, the branch title and the sibling check's merge base
+    are read from ``refs/remotes/origin/<base>``, never the short ``origin/<base>`` a
+    local branch of that name would answer. git and the check scripts' own runs are
+    stubbed: what this pins is the ref each read names."""
+    reads: list[list[str]] = []
+
+    def recording_run(args):
+        reads.append(list(args))
+        return 0, "x", ""
+
+    def no_child(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(ds, "run", recording_run)
+    monkeypatch.setattr(ds, "subprocess", SimpleNamespace(run=no_child))
+
+    ds.branch_title("main")
+    ds.template_check("", "main")
+    ds.sibling_check("", "main")
+    ds.proof_check("", "main", "unused-git-dir")
+
+    named = [arg for argv in reads for arg in argv[1:] if "origin/" in arg]
+    assert {arg.split(":")[0].split("..")[0] for arg in named} == {"refs/remotes/origin/main"}
+    assert sum(argv[1:2] == ["show"] for argv in reads) == 3
+    assert any(argv[1:2] == ["merge-base"] for argv in reads)
+
+
+def test_branch_title_is_the_subject_of_a_signed_commit_under_show_signature(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ``log.showSignature`` git prints a signed commit's verification lines
+    before its ``--pretty=oneline`` line, where the subject is read."""
+    ssh_keygen = shutil.which("ssh-keygen")
+    if ssh_keygen is None:
+        pytest.skip("ssh-keygen is not installed, so no commit can be signed")
+    key = tmp_path / "signing-key"
+    subprocess.run(
+        [ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,  # flake-ok: backstop for a hung binary
+    )
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "config", "gpg.format", "ssh")
+    _git(repo, "config", "user.signingkey", str(key))
+    _git(repo, "commit", "-q", "-S", "--allow-empty", "-m", "fix: the subject")
+    _git(repo, "config", "log.showSignature", "true")
+    monkeypatch.chdir(repo)
+
+    assert ds.branch_title("main") == "fix: the subject"
 
 
 def _body(repo: Path) -> Path:
@@ -403,15 +503,41 @@ def test_end_to_end_a_file_argument_is_refused(repo: Path) -> None:
     assert "Body check" not in out
 
 
+def test_a_remote_ref_as_the_base_names_the_branch_to_pass(repo: Path) -> None:
+    """A fork contributor tries ``upstream/main``. The base is read from origin, so
+    ``git fetch origin upstream/main`` cannot help; the error names ``main`` instead.
+    A slashed branch that is not a remote ref keeps the fetch hint."""
+    _git(repo, "update-ref", "refs/remotes/upstream/main", "HEAD")
+
+    def stderr(base: str) -> str:
+        proc = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), base],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=_git_env(),
+        )
+        assert proc.returncode == 2
+        return proc.stderr
+
+    out = stderr("upstream/main")
+    assert "pass the branch name instead: main" in out
+    assert "sync your fork's main with upstream" in out
+    assert "git fetch origin upstream/main" not in out
+    assert "run: git fetch origin release/1" in stderr("release/1")
+
+
 # ------------------------------------------------------------- the wiring
 
 
 def _flat(path: Path) -> str:
-    return " ".join(path.read_text(encoding="utf-8").split())
+    return " ".join(skill_text(path).split())
 
 
 def test_skill_wires_the_check_at_every_body_write_and_gates_both_checks() -> None:
-    flat = _flat(SKILL)
+    # The contract's section 3 and 4 text lives in a reference SKILL.md points to.
+    flat = _flat(SKILL) + " " + _flat(PREPARE_PR / "references" / "pr-description-contract.md")
     # Phase 1.5, Phase 2 amend, Phase 3 publish -- each names the flag.
     assert flat.count("diff_signals.py --check-body") >= 3
     assert "<body-file>" not in flat
@@ -446,8 +572,9 @@ def test_skill_wires_the_check_at_every_body_write_and_gates_both_checks() -> No
 def test_skill_reads_the_register_before_the_first_body_write() -> None:
     """Phase 1 step 5 points at the Age 5 register BEFORE the first --check-body,
     and adds the two rules a recital-shaped body breaks."""
-    text = SKILL.read_text(encoding="utf-8")
-    step = text.index("5. **Reconcile code and description.**")
+    text = skill_text(SKILL)
+    # The core keeps a pointer under this step; the step itself is in references/.
+    step = text.rindex("5. **Reconcile code and description.**")
     first_check = text.index("diff_signals.py --check-body", step)
     register_pointer = text.index("read *Writing register: Age 5* below", step)
     assert register_pointer < first_check
@@ -460,8 +587,9 @@ def test_skill_reads_the_register_before_the_first_body_write() -> None:
 def test_skill_has_a_cold_reader_step_after_the_check_and_outside_local_review() -> None:
     """The only readability measure: one tool-less subagent reads What changed alone.
     It lives in the skill, not in local_review.py, which mirrors CI prompts byte-for-byte."""
-    text = SKILL.read_text(encoding="utf-8")
-    step = text.index("5. **Reconcile code and description.**")
+    text = skill_text(SKILL)
+    # The core keeps a pointer under this step; the step itself is in references/.
+    step = text.rindex("5. **Reconcile code and description.**")
     first_check = text.index("diff_signals.py --check-body", step)
     cold = text.index("**Cold reader.**", step)
     assert first_check < cold
@@ -479,7 +607,8 @@ TEMPLATE_CHECK = ROOT / ".github" / "scripts" / "pr-description-check.sh"
 TEMPLATE_BODY = (
     "## Problem / Motivation\n\n**Goal:** send once.\n\n## Why it matters\n\nx\n\n"
     "## Not a goal\n\nx\n\n## What changed\n\nchat/send.py sends once. security.py "
-    "allows it. .github is weakened.\n\n## Tests\n\nx\n"
+    "allows it. .github is weakened.\n\n## Tests\n\nx\n\n"
+    "## Real-machine verification\n\nN/A -- the diff runs nothing.\n"
 )
 
 
@@ -544,3 +673,47 @@ def test_end_to_end_base_without_the_template_check_skips_it(repo: Path) -> None
     assert rc == 0
     assert "TEMPLATE" not in out
     assert "PR template" not in out
+
+
+@pytest.mark.parametrize("git_bash", [r"C:\Program Files\Git\bin\bash.exe", None])
+def test_windows_template_check_never_runs_the_wsl_launcher(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], git_bash: str | None
+) -> None:
+    """On Windows, ``bash`` in System32 is the WSL launcher: it never writes the
+    output file, so running it skipped the check. Git bash is used instead, and
+    with only the launcher the skip line names WSL."""
+    launcher = r"C:\Windows\System32\bash.exe"
+    monkeypatch.setattr(ds, "IS_WINDOWS", True, raising=False)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\u\AppData\Local")
+    monkeypatch.setenv(
+        "PATH",
+        r"C:\WINDOWS\system32;C:\Users\u\AppData\Local\Microsoft\WindowsApps;C:\Program Files\Git\bin",
+    )
+
+    def which(name: str, path: str | None = None) -> str | None:
+        if path is None or "system32" in path.lower() or "windowsapps" in path.lower():
+            return launcher
+        return git_bash
+
+    ran: list[str] = []
+
+    def fake_run(argv: list[str], env: dict[str, str], **_: object) -> None:
+        ran.append(argv[0])
+        if argv[0] != launcher:
+            Path(env["GITHUB_OUTPUT"]).write_text(
+                "conclusion=failure\ntitle=missing\n", encoding="utf-8"
+            )
+
+    monkeypatch.setattr(ds.shutil, "which", which)
+    monkeypatch.setattr(ds.subprocess, "run", fake_run)
+    monkeypatch.setattr(ds, "run", lambda argv: (0, "#!/bin/bash\n", ""))
+    rc = ds.template_check("body", "main")
+    out = capsys.readouterr().out
+    assert launcher not in ran
+    if git_bash:
+        assert (rc, ran) == (22, [git_bash])
+        assert "TEMPLATE: missing" in out
+    else:
+        assert (rc, ran) == (0, [])
+        assert "only the WSL bash launcher is on PATH - template check skipped" in out

@@ -29,19 +29,43 @@ from kiro_crew.apps import manifest
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_manifest_facade")
 
+#: Checks ``test_facade_shared_checks.py`` runs against this module's helpers; each is
+#: the same for every facade, so it is written once there and parametrized per module.
+SHARED_FACADE_CHECKS = ("corpus_gate",)
+
 FACADE = "kiro_crew.apps.manifest"
 #: Every owner and the owners it may import; none may import the facade.
 LAYERS: dict[str, frozenset[str]] = {
     "kiro_crew.apps.manifest_names": frozenset(),
     "kiro_crew.apps.manifest_containment": frozenset(),
-    "kiro_crew.apps.manifest_sections": frozenset({"kiro_crew.apps.manifest_names"}),
-    "kiro_crew.apps.manifest_contributes": frozenset(),
+    "kiro_crew.apps.manifest_l10n": frozenset(),
+    "kiro_crew.apps.manifest_sections": frozenset(
+        {"kiro_crew.apps.manifest_names", "kiro_crew.apps.manifest_l10n"}
+    ),
+    "kiro_crew.apps.manifest_contributes": frozenset(
+        {
+            "kiro_crew.apps.manifest_memory_providers",
+            "kiro_crew.apps.manifest_session_create",
+            "kiro_crew.apps.manifest_guide_targets",
+        }
+    ),
+    "kiro_crew.apps.manifest_agent_tools": frozenset(),
+    "kiro_crew.apps.manifest_memory_providers": frozenset(),
+    "kiro_crew.apps.manifest_session_create": frozenset(),
+    "kiro_crew.apps.manifest_guide_targets": frozenset(),
+    "kiro_crew.apps.manifest_lifecycle_timeouts": frozenset({"kiro_crew.apps.manifest_sections"}),
 }
 OWNERS = (
     "kiro_crew.apps.manifest_names",
     "kiro_crew.apps.manifest_containment",
+    "kiro_crew.apps.manifest_l10n",
     "kiro_crew.apps.manifest_sections",
     "kiro_crew.apps.manifest_contributes",
+    "kiro_crew.apps.manifest_agent_tools",
+    "kiro_crew.apps.manifest_memory_providers",
+    "kiro_crew.apps.manifest_session_create",
+    "kiro_crew.apps.manifest_guide_targets",
+    "kiro_crew.apps.manifest_lifecycle_timeouts",
 )
 APPS_DIR = Path(manifest.__file__).resolve().parent
 _THIS_FILE = Path(__file__).resolve()
@@ -169,9 +193,9 @@ def test_manifest_sys_is_the_sys_platform_config_reads() -> None:
 
 
 def test_the_owners_are_every_manifest_sibling_and_import_only_their_layer() -> None:
-    """``OWNERS`` is every ``manifest_*.py`` beside the facade; ``manifest_sections`` imports
-    ``manifest_names`` and no other owner imports a family member, the facade included,
-    not even for type checking."""
+    """``OWNERS`` is every ``manifest_*.py`` beside the facade; each imports only the family
+    members its ``LAYERS`` row names (``manifest_sections`` reads ``manifest_names`` and
+    serves ``manifest_l10n``'s names), the facade never, not even for type checking."""
     siblings = {f"kiro_crew.apps.{path.stem}" for path in APPS_DIR.glob("manifest_*.py")}
     assert sorted(siblings) == sorted(OWNERS) == sorted(LAYERS)
     family = {FACADE, *OWNERS}
@@ -231,13 +255,3 @@ def test_the_test_tree_walk_reaches_this_file() -> None:
     walked = {path.resolve() for path in _test_tree_files()}
     assert _THIS_FILE in walked
     assert source_corpus.repo_root() / "test" / "test_file_menu_items.py" in walked
-
-
-def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """It reads the whole test tree, so a leaf-only diff must still run it."""
-    root = source_corpus.repo_root()
-    monkeypatch.syspath_prepend(str(root / "scripts"))
-    leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert _THIS_FILE.relative_to(root).as_posix() in leaf_test_scope.corpus_gates(root)

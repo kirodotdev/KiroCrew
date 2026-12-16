@@ -9,6 +9,7 @@ carve-out with its SEL audit records.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -357,6 +358,10 @@ def _pinned_registries() -> list[Any]:
     return pinned
 
 
+def _configured_rows(config: Any) -> tuple[Any, ...]:
+    return tuple(config.registries or ())
+
+
 def _effective_registries() -> list[Any]:
     """The external registries in force: edition defaults + operator config.
 
@@ -390,12 +395,16 @@ def _effective_registries() -> list[Any]:
     # Resolved at call time from the loader module (not the module-level import)
     # so this stays the single seam callers and tests already patch for the
     # config boundary — see test_catalog_inventory's registry-candidate tests.
+    from kiro_crew.config import load_memo
     from kiro_crew.config.loader import (
         KiroCrewConfig,  # circular import: loader.py imports from apps/ at module level; deferring avoids ImportError
     )
 
     try:
-        configured = list(KiroCrewConfig.load().registries or [])
+        # Asked once per clone-host check, so the config's rows are reused while its
+        # files are unchanged (``config.load_memo``); each caller gets its own copies.
+        rows = load_memo.memoized("registries", KiroCrewConfig.load, _configured_rows)
+        configured = [copy.copy(reg) for reg in rows]
     except Exception as exc:  # config load is best-effort for the security gates
         logger.debug("Could not load config for the registry list: %s", exc)
         configured = []
@@ -429,6 +438,34 @@ def _effective_registries() -> list[Any]:
     return [
         reg for reg in pinned if _registry_identity_key(reg.name or reg.repo) not in contested
     ] + kept_configured
+
+
+def _is_pinned_registry_move(recorded: str, listed: str) -> bool:
+    """Whether an install recorded from *recorded* may follow its app to *listed*.
+
+    An edition that pins several registries moves an app between them by removing
+    its entry from one index and adding it to another, with the same clone target.
+    Install provenance pins an app to the registry it came from, so without this
+    every existing install of a moved app stops updating.
+
+    True only when both are build-pinned registries that are being served. Pinned
+    rows come from the edition's code. A name that a pinned row and an operator row
+    both claim is served by neither (``_effective_registries``), so it is not
+    eligible either: an install recorded from the operator's registry of that name
+    must not be re-attributed to a pinned one. Callers still require the same
+    repository; this decides only which pinned index may list it.
+    """
+    if not recorded or not listed:
+        return False
+    served = {_registry_identity_key(reg.name or reg.repo) for reg in _effective_registries()}
+    eligible = {
+        key
+        for key in (_registry_identity_key(reg.name or reg.repo) for reg in _pinned_registries())
+        if key in served
+    }
+    return (
+        _registry_identity_key(recorded) in eligible and _registry_identity_key(listed) in eligible
+    )
 
 
 def _registry_trust_tier(registry_name: str) -> str:
@@ -556,6 +593,49 @@ def _registry_trust_tier_of(reg: Any) -> str:
     if _operator_granted_owner(reg):
         return _TRUST_OWNER
     return _TRUST_INDEX
+
+
+def _registry_grantable(registry_name: str) -> bool:
+    """Whether a Settings grant would still lift *registry_name* to ``owner``.
+
+    True only for a served config row that is not granted yet and whose name and
+    repository are not a build-pinned registry's: those are the rows
+    :func:`_registry_trust_tier_of` lifts on an operator grant, and the ones the
+    Settings > Security > Registry trust panel can grant. Any lookup failure is
+    False, so a refusal that cannot tell names no grant.
+    """
+    if not registry_name:
+        return False
+    try:
+        wanted = _registry_identity_key(registry_name)
+        reg = next(
+            (
+                c
+                for c in _effective_registries()
+                if _registry_identity_key(c.name or c.repo) == wanted
+            ),
+            None,
+        )
+        if reg is None:
+            return False
+        pinned = _pinned_registries()
+        if wanted in {_registry_identity_key(p.name or p.repo) for p in pinned}:
+            return False
+        row_repo = _strip_git_target_userinfo(getattr(reg, "repo", "") or "")
+        if row_repo and any(
+            _same_git_target(row_repo, _strip_git_target_userinfo(p.repo)) for p in pinned
+        ):
+            return False
+        return not _operator_granted_owner(reg)
+    except PlatformCompositionError:
+        raise
+    except Exception:
+        logger.debug(
+            "grantable lookup failed for %r",
+            _strip_git_target_userinfo(registry_name),
+            exc_info=True,
+        )
+    return False
 
 
 def _sel_credential_decision(
@@ -698,6 +778,9 @@ def _context_clone_sandbox_mode(git_url: str) -> str:
     else strict).  A companion can add
     further internal git hosts to the trusted set.  Any failure falls back to the
     bare module decision so the security gate never disappears.
+
+    Edition hooks may block, so never call this on the event loop: an async
+    caller awaits ``asyncio.to_thread(_context_clone_sandbox_mode, git_url)``.
     """
     if _git_target_is_unsupported(git_url):
         return "strict"
@@ -786,7 +869,7 @@ def _load_registry_file() -> list[dict[str, Any]]:
                 rows = data
             else:
                 logger.warning("Registry file is not a JSON array")
-        except (json.JSONDecodeError, OSError) as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
             logger.warning("Failed to load registry: %s", exc)
 
     seen = {r.get("name") for r in rows if isinstance(r, dict)}

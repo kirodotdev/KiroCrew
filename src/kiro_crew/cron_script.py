@@ -21,2231 +21,184 @@ Usage:
 from __future__ import annotations
 
 import base64
-import hashlib
-import hmac
+import importlib as _importlib
 import json
-import logging
+import locale
 import os
-import re
+import secrets
 import shutil
-import signal
 import subprocess
 import sys
+import sys as _sys
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
-from contextlib import contextmanager
-from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from kiro_crew import platform_compat
-from kiro_crew.agent_discovery import _read_agent_spec
-from kiro_crew.atomic_write import replace_with_retry
-from kiro_crew.config.loader import config_dir, read_local_secret
-from kiro_crew.config.paths import data_home, kiro_agents_dir
-from kiro_crew.env import sanitize_spec_env
+from kiro_crew import _facade_mirror, platform_compat
+from kiro_crew.config.loader import config_dir
+from kiro_crew.cron_script_child_env import (
+    _SCRATCH_OWNER_ERROR,
+    _allocate_cron_scratch,
+    _child_internal_secret,
+    _clean_cron_env,
+    _default_temp_dir,
+    _discard_unused_cron_scratch,
+    _publish_script_session_token,
+    _record_cron_scratch_owner,
+    _resolve_dial_port,
+)
+from kiro_crew.cron_script_grants import (
+    GRANT_REAPPROVAL_ERRORS,
+    _filter_grant_env,
+    _overlay_job_env,
+    _read_script_body,
+    _scrub_grant_values,
+    _secret_env_precheck,
+)
+from kiro_crew.cron_script_paths import resolve_script_path
+from kiro_crew.cron_script_procs import (
+    _CONFIG_SAVE_REFUSED,
+    _abandon_spawn,
+    _begin_spawn,
+    _drain_after_kill,
+    _finish_spawn,
+    _kill_proc_group,
+    _log_run_timings,
+    _once_more_after_a_config_save,
+    _run_sandboxed_once_more_after_a_config_save,
+    _spawn_cancelled,
+    _unregister_proc,
+)
+from kiro_crew.cron_script_redaction import (
+    _MAX_BAD_OUTPUT_HEAD,
+    _MAX_SCRIPT_STDERR_TAIL,
+    _REDACT_STRADDLE_MARGIN,
+    _output_tail,
+    _safe_tail_redaction_window,
+)
 from kiro_crew.github_runner import prevalidated_gh_env
-from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
-from kiro_crew.json_line import parse_json_object_line
-from kiro_crew.loopback_http import loopback_urlopen
-from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
-from kiro_crew.port_resolution import resolve_serving_port
+from kiro_crew.mcp_gateway.backend_tmp import tmp_env
 from kiro_crew.sandbox import (
-    _AGENT_DENIED_ENV_KEYS,
-    CANONICAL_TEMP_KEYS,
     CRON_SCRIPT_CHILD_ENV,
     SandboxUnavailableError,
     cgroup_scope_argv,
+    launch_refused_pipe,
     popen_limited,
-    refuse_unaudited_on_dead_fs,
-    run_limited,
+    published_config_files,
+    refused_by_config_save,
     wrap_argv,
 )
-from kiro_crew.secrets import SecretVault
-from kiro_crew.security import (
-    _REDACTED_CREDENTIAL_TAG,
-    _STREAM_HOLDBACK_JWT_MAX,
-    is_unverifiable_path_refusal,
-    redact,
-    sensitive_path_refusal,
-)
-from kiro_crew.sel import sel
-from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.security import redact
 
-# Env vars stripped from EVERY cron subprocess (command and script), regardless
-# of OS sandbox mode. The OS sandbox can fall back to backend "none" (e.g.
-# macOS >= 26, see sandbox._probe_sandbox_exec), so env scrubbing is the only
-# guaranteed control on those hosts. _AGENT_DENIED_ENV_KEYS = Slack tokens +
-# KIROCREW_OWNER_ID; KIROCREW_INTERNAL_SECRET is handed to scripts via a 0600
-# temp file instead of the env (defense-in-depth item 4).
-_CRON_ENV_DENY: frozenset[str] = frozenset({"KIROCREW_INTERNAL_SECRET", *_AGENT_DENIED_ENV_KEYS})
+#: The most of a script's timeout a local MCP call leaves unused, and the share of
+#: the timeout that most may not pass. After a call is given up on, its server is
+#: stopped with no grace and the script's own ``except`` runs; both, and the child's
+#: start-up before its clock is read, must fit before the parent kills the run.
+_LOCAL_CALL_RESERVE_SECS = 10.0
+_LOCAL_CALL_RESERVE_SHARE = 0.25
 
 
-#: Env-var names carrying operator-granted vault secrets IN THIS PROCESS.
-#: Empty in the gateway; the granted-run launcher seeds it right after
-#: applying the grant to ``os.environ``, so every descendant this process
-#: spawns through :func:`_clean_cron_env` (notably ``ctx.call_tool``'s MCP
-#: server subprocess) gets the secrets STRIPPED — the grant authorizes the
-#: approved script body, never the arbitrary server binaries it calls.
-_GRANTED_ENV_KEYS: set[str] = set()
+def _local_call_window(timeout: float) -> float:
+    """Seconds from the child's start in which a local MCP server must answer a call."""
+    return timeout - min(_LOCAL_CALL_RESERVE_SECS, timeout * _LOCAL_CALL_RESERVE_SHARE)
 
 
-def _clean_cron_env() -> dict[str, str]:
-    """Return os.environ minus the cron env-deny set (secrets never inherited).
+def _new_envelope_tag() -> str:
+    """A fresh per-run marker for the launcher's status line (see ``_envelope_line``)."""
+    return f"__kirocrew_cron_status_{secrets.token_hex(16)}__:"
 
-    The temp triple (``TMPDIR``/``TMP``/``TEMP``) is not copied verbatim: every
-    key of it that is present is re-pointed at :func:`_default_temp_dir`, so a
-    child never inherits a temp directory that has vanished under this
-    process (see that function). Absent keys stay absent.
+
+def _script_text(raw: bytes | str | None) -> str:
+    """One pipe of a script run as text, each line read whole in one encoding.
+
+    A granted run is read in text mode and arrives as ``str``. An ungranted
+    launcher inherits the ``PYTHONUTF8=1`` that ``ensure_utf8_console`` publishes
+    and writes UTF-8, but a program the script starts, such as the az CLI, can
+    write to the same pipe in the locale's encoding, the ANSI code page on
+    Windows. So each line reads as UTF-8, else in that encoding
+    (``locale.getencoding``, which a text pipe reads with outside UTF-8 mode),
+    else as UTF-8 with U+FFFD in place of what UTF-8 cannot read. A line holding
+    both writers' bytes is not split but takes the first of those reads that
+    succeeds: reading its UTF-8 runs as UTF-8 would also misread a plain ANSI
+    line that holds one byte UTF-8 rejects, since GBK writes many Chinese
+    characters (系统) and cp1252 writes "ß“" as byte pairs that are valid
+    UTF-8. An ANSI line that happens to be valid UTF-8 still reads as UTF-8. The
+    launcher writes its status line on a line of its own in ASCII JSON, so that
+    line always reads as UTF-8. Newlines are translated as a text-mode pipe
+    translates them.
     """
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in _CRON_ENV_DENY and k not in _GRANTED_ENV_KEYS
-    }
-    present = [k for k in CANONICAL_TEMP_KEYS if k in env]
-    if present:
-        temp_dir = _default_temp_dir()
-        for k in present:
-            env[k] = temp_dir
-    return env
-
-
-def _default_temp_dir() -> str:
-    """``tempfile``'s default directory, re-resolved if the cached one has vanished.
-
-    ``tempfile`` resolves ``dir=None`` from a process-wide cache seeded ONCE
-    from ``TMPDIR``/``TMP``/``TEMP`` -- an ``execve`` snapshot. The gateway's
-    own value can name a per-process scratch directory (``agent_scratch``)
-    inherited from whichever agent session started it: a directory owned by a
-    pid this process is not, which the hourly sweep reclaims once that owner is
-    dead and the tree has been idle for an hour -- exactly what a daily or
-    weekly job's few-second touch guarantees. ``mkstemp`` then raises ``ENOENT``
-    for a file it is trying to CREATE, and the job silently does not run until
-    the gateway restarts. So the directory is checked at every run, not once:
-    the value that was valid at spawn is the one that goes stale.
-
-    A vanished directory is dropped by re-resolving through ``tempfile``'s own
-    candidate chain (a ``None`` cache re-probes each candidate by creating a
-    file in it, so the dead ``TMPDIR`` is skipped and the platform default
-    wins). It is never recreated: a bare ``makedirs`` under the managed scratch
-    root would put back a directory with no owner record, which the sweep
-    never deletes on purpose -- a permanent leak in place of a skipped run.
-    Nothing in this process can be using a directory that does not exist, so
-    the re-resolution takes nothing from any other ``tempfile`` caller.
-    """
-    current = tempfile.gettempdir()
-    if os.path.isdir(current):
-        return current
-    logger.warning("cron: temp dir %r has vanished; re-resolving the default temp dir", current)
-    tempfile.tempdir = None
-    return tempfile.gettempdir()
-
-
-# A script child inherits its parent's seccomp filter, and seccomp survives fork /
-# exec / setsid: when the sandbox that installed it is torn down underneath the
-# child, every file syscall returns ENOSYS while the process looks healthy, the user
-# function still returns, and the parent records a successful run for a job that
-# banked nothing. So the child probes its data home with the gateway's own probe.
-
-#: Exit code for a child that cannot persist (sysexits.h EX_CONFIG: the
-#: environment is wrong, not the script). Only "non-zero" is load-bearing.
-CHILD_PERSISTENCE_EXIT_CODE = 78
-
-CHILD_PERSISTENCE_PREFIX = "❌ Cron child cannot persist state: "
-
-
-def child_persistence_preflight() -> None:
-    """Refuse the run when this child's own filesystem cannot persist state.
-
-    Called from the launcher preamble, after ``boot_platform`` (so a composition
-    failure still surfaces as itself) and before the script body runs. The probe
-    names an inherited seccomp filter when ``errno`` says ``ENOSYS``.
-    ``SystemExit``, so no handler can reshape it into a status envelope.
-    """
-    reason = platform_compat.probe_file_persistence(data_home())
-    if reason is None:
-        return
-    print(f"{CHILD_PERSISTENCE_PREFIX}{reason}", file=sys.stderr, flush=True)
-    raise SystemExit(CHILD_PERSISTENCE_EXIT_CODE)
-
-
-# ---------------------------------------------------------------------------
-# Operator-granted vault secrets for SCRIPT crons (script jobs only).
-#
-# A grant maps an env-var NAME -> a vault secret NAME (kiro_crew.secrets
-# SecretVault). It becomes ACTIVE only through the operator-approved request
-# flow (agent requests, owner approves on the Schedule page); no surface
-# lets an agent grant itself vault access. At fire time the secrets are
-# resolved in-memory in the runner and delivered over the child's stdin
-# (never the execve env), and never persisted in plaintext.
-#
-# The grant is pinned to the job's code: keyed HMAC over the script body (plus
-# the script spec), computed when the operator grants — SCRIPT jobs only. Scripts
-# under <config_dir>/crons/ are agent-writeable by design, so without the pin
-# a granted job's body could be rewritten into an exfiltrator after approval.
-# A pin mismatch fails the run closed — no injection, no fallback run — until
-# the operator re-approves.
-# ---------------------------------------------------------------------------
-
-#: Grant env-var names: conventional uppercase env grammar only.
-_SECRET_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
-#: Grammar for the VALUE half of a grant map (the vault secret name). The
-#: agent supplies it and the owner view + approval errors echo it, so it must
-#: never be able to carry credential-shaped or URL-shaped content.
-_SECRET_ENV_VAULT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-
-#: Names a grant may never use, beyond the always-scrubbed _CRON_ENV_DENY:
-#: process-behavior variables that would let an injected value alter HOW the
-#: child runs (loader hijack, import shadowing, shell startup) rather than
-#: merely being data the script reads.
-_SECRET_ENV_DENIED_EXACT: frozenset[str] = (
-    frozenset({"PATH", "HOME", "SHELL", "TMPDIR", "IFS", "ENV", "BASH_ENV"}) | _CRON_ENV_DENY
-)
-_SECRET_ENV_DENIED_PREFIXES: tuple[str, ...] = (
-    "KIROCREW",  # product-internal, incl. _KIROCREW_* dial/secret plumbing
-    "_KIROCREW",
-    "LD_",  # ELF loader (LD_PRELOAD / LD_LIBRARY_PATH)
-    "DYLD_",  # macOS loader
-    "PYTHON",  # PYTHONPATH / PYTHONSTARTUP would shadow the launcher's imports
-)
-
-#: Cap mirrors the intent of the per-field caps in cron_service/fields.py: a grant is a small
-#: hand-written map, not a bulk store.
-_SECRET_ENV_MAX_ENTRIES = 16
-
-
-def validate_secret_env_grant(secret_env: dict[str, str]) -> None:
-    """Validate a secret grant map (env-var name -> vault secret name).
-
-    Raises ValueError naming the offending KEY only — a vault secret name is
-    operator data and may be echoed, but keep messages key-first for
-    consistency with the resolver's no-echo discipline.
-    """
-    if len(secret_env) > _SECRET_ENV_MAX_ENTRIES:
-        raise ValueError(
-            f"secret_env holds {len(secret_env)} entries; max {_SECRET_ENV_MAX_ENTRIES}"
-        )
-    for key, name in secret_env.items():
-        if not isinstance(key, str) or not _SECRET_ENV_NAME_RE.match(key):
-            raise ValueError(
-                f"secret_env key {key!r} is not a valid env-var name " "(expected [A-Z][A-Z0-9_]*)"
-            )
-        if key in _SECRET_ENV_DENIED_EXACT or any(
-            key.startswith(p) for p in _SECRET_ENV_DENIED_PREFIXES
-        ):
-            raise ValueError(f"secret_env key {key!r} is a protected env-var name")
-        if (
-            not isinstance(name, str)
-            or not name
-            or name != name.strip()
-            or not _SECRET_ENV_VAULT_NAME_RE.match(name)
-        ):
-            # Mirrors the vault storage boundary (names are stripped on store)
-            # AND constrains the value to slug grammar: the grant map is
-            # agent-supplied and its vault-name half is echoed to the owner
-            # view and into approval error messages, so an unconstrained
-            # string would be an unredacted channel for credential-shaped or
-            # URL-shaped content. A name that cannot match can never resolve
-            # to a sanely-named vault entry anyway.
-            raise ValueError(
-                f"secret_env entry {key!r} must reference a vault secret name "
-                "matching [A-Za-z0-9][A-Za-z0-9._-]* (max 128 chars)"
-            )
-
-
-def _grant_pin_key() -> bytes:
-    """HMAC key for grant code pins, derived from the agent-fenced vault key.
-
-    A plain hash pin can be recomputed by anything that can write the cron
-    store — on a host whose OS sandbox backend degrades to "none", a cron
-    child is an ordinary subprocess and the store file is reachable — so the
-    pin must be unforgeable, not merely collision-resistant. The key is a
-    purpose-scoped derivation of the EXISTING vault key (a keystone leaf under
-    ``<config_dir>/.vault/`` the agent's tools cannot read and sandboxed cron
-    children never see), so there is no second key file, no separate birth
-    race, and no separate corruption mode: the vault key's exclusive-create
-    birth, fsync durability, and owner-only ACL are inherited. Raises
-    ``ValueError`` when the vault store exists but its key is missing —
-    grants fail closed rather than mint under a fresh key.
-    """
-    return SecretVault(config_dir()).derive_subkey("cron-grant-pin")
-
-
-def _pin_digest(payload: bytes, *, domain: str, job_id: str, epoch: int | None = None) -> str:
-    """Digest a pin payload according to its domain's trust model.
-
-    ``pending`` pins are UNKEYED sha256: they authorize nothing (only the
-    owner's approval mints the pin the runners honour) and they must be
-    computable by the MCP server, whose sandbox hides the ``.vault`` dir —
-    a keyed pending pin would make every agent request fail at mint time.
-    Their job is integrity: approval recomputes the digest against the
-    CURRENT code and refuses on drift, so what the operator blesses is what
-    the agent showed them.
-
-    ``active`` pins are HMAC-SHA256 under the vault-derived grant key AND
-    include the job's grant EPOCH, so neither a forged store entry (no key)
-    nor a replayed formerly-valid pin (dead epoch after any grant write)
-    verifies at fire time.
-    """
-    if domain == "pending":
-        return hashlib.sha256(payload).hexdigest()
-
-    effective_epoch = _grant_epoch(job_id) if epoch is None else epoch
-    epoch_payload = b"epoch\x00" + str(effective_epoch).encode() + b"\x00" + payload
-    return hmac.new(_grant_pin_key(), epoch_payload, hashlib.sha256).hexdigest()
-
-
-#: Size cap for a GRANTED script's body read (pin mint, approval re-verify,
-#: fire-time verify all read the whole file). Two reasons, both load-bearing:
-#: the file is agent-writeable, so an unbounded read_bytes() of a
-#: multi-gigabyte sparse replacement would OOM the gateway — and the cap
-#: MUST NOT exceed the dashboard's script-preview ceiling
-#: (handlers/cron._SCRIPT_SOURCE_MAX_BYTES), because the approval signs the
-#: whole body while the owner reviews only the preview: a grantable script
-#: larger than the preview would let an agent hide executable tail bytes
-#: behind the truncation and have the operator approve code they never saw.
-_MAX_GRANTED_SCRIPT_BYTES = 256 * 1024
-
-
-def _read_script_body(file_path: str) -> bytes:
-    """Read a granted script's bytes through the guarded chokepoint.
-
-    Routes through :func:`kiro_crew.hooks.safe_read_file_bytes_nolink`: the
-    open is O_NOFOLLOW and inode-pinned (no hardlink/symlink swap between
-    check and read), the opened descriptor must resolve inside the crons
-    dir, and the read is bounded by ``_MAX_GRANTED_SCRIPT_BYTES``. Raises
-    ``ValueError`` on any rejection — every grant path fails closed rather
-    than minting or verifying a pin for bytes it could not safely read.
-    """
-    try:
-        body = safe_read_file_bytes_nolink(
-            file_path,
-            str(config_dir() / "crons"),
-            max_bytes=_MAX_GRANTED_SCRIPT_BYTES,
-        )
-    except FileTooLargeError as exc:
-        raise ValueError(str(exc)) from exc
-    if body is None:
-        raise ValueError("script unreadable, hardlinked, or outside the crons dir — grant refused")
-    return body
-
-
-def _grant_epochs_path() -> Path:
-    return config_dir() / ".vault" / ".grant_epochs.json"
-
-
-def _read_grant_epochs(path: Path) -> dict[str, Any]:
-    """The epochs map; a MISSING file is ``{}``, a corrupt file RAISES.
-
-    The distinction is load-bearing: epochs only ever go up, so a counter
-    that silently restarts at 0 would let a pin an agent saved under a low
-    epoch verify again once new grants cycle the counter back through it —
-    replaying a revoked grant. A file that exists but cannot be parsed
-    therefore fails closed (``ValueError``) instead of reading as empty;
-    only the genuinely-never-granted state (no file at all) reads 0.
-    """
-    try:
-        raw = path.read_text()
-    except FileNotFoundError:
-        return {}
-    except OSError as exc:
-        raise ValueError(f"grant-epoch state unreadable: {exc}") from exc
-    try:
-        data = json.loads(raw)
-    except ValueError as exc:
-        raise ValueError(
-            "grant-epoch state corrupt (invalid JSON); granted runs are "
-            "refused until the owner restores or removes it"
-        ) from exc
-    if not isinstance(data, dict):
-        raise ValueError("grant-epoch state corrupt (not an object)")
-    return data
-
-
-def _grant_epoch(job_id: str) -> int:
-    """Current grant epoch for a job (0 when never granted/revoked).
-
-    Epochs live under the agent-fenced ``.vault`` dir, OUTSIDE the
-    agent-writable cron store: an agent that saved a formerly-valid
-    mapping+pin and writes them back into the store after a revoke gets a
-    pin minted under a dead epoch, and the runner refuses it. Only the
-    gateway's own grant paths can bump an epoch. Raises ``ValueError`` on
-    corrupt epoch state (see :func:`_read_grant_epochs`) — every caller
-    (pin verification, mint, bump) then fails closed.
-    """
-    data = _read_grant_epochs(_grant_epochs_path())
-    try:
-        return int(data.get(job_id, 0))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("grant-epoch state corrupt (non-integer epoch)") from exc
-
-
-def peek_grant_epoch(job_id: str) -> int:
-    """The epoch the NEXT grant write will commit (current + 1), no write.
-
-    Grant flows mint the new pin under this value BEFORE touching the store,
-    and commit it (:func:`commit_grant_epoch`) only after the store swap
-    succeeds — so a refusal or failure anywhere in between leaves the
-    existing grant state untouched, and a crash between swap and commit
-    leaves the NEW grant failing closed (re-approve fixes it) rather than
-    ever leaving a dead pin on a grant the operation did not replace.
-    """
-    return _grant_epoch(job_id) + 1
-
-
-def grant_epoch_ids() -> set[str]:
-    """Job ids carrying a committed grant epoch entry.
-
-    Job-removal paths use this to decide which deleted ids must bump: an id
-    with an epoch entry once had an ACTIVE pin minted under it (only the
-    approval path commits entries), so a saved copy of that record stays
-    replayable until the entry is bumped — even when the agent-writable
-    store no longer shows grant fields. Raises on corrupt epoch state
-    (fail closed, same as :func:`bump_grant_epoch`).
-    """
-    path = _grant_epochs_path()
-    with _grant_epochs_guard():
-        return set(_read_grant_epochs(path))
-
-
-#: Serializes grant-epoch read-modify-writes ACROSS THREADS in this process;
-#: the cross-process half of the guarantee is the flock in
-#: :func:`_grant_epochs_guard`. Both are needed: job-removal paths bump
-#: epochs and removals also run from the CLI (``kirocrew cron remove``), so
-#: the writer set is not one gateway process — a thread lock alone
-#: would let a gateway revoke and a CLI removal read one epoch map and
-#: overwrite each other's bump, reviving a revoked pin.
-_GRANT_EPOCHS_LOCK = threading.Lock()
-
-
-@contextmanager
-def _grant_epochs_guard() -> Any:
-    """Cross-process critical section for grant-epoch read-modify-writes.
-
-    Takes the in-process thread lock, then an exclusive flock on a dedicated
-    lockfile beside the epochs file (never the epochs file itself — it is
-    atomically replaced, which would orphan a lock held on the old inode).
-    A fresh descriptor per entry keeps the flock non-reentrant and simple;
-    the thread lock in front prevents two threads of one process from
-    blocking each other inside the flock wait.
-    """
-    lock_path = _grant_epochs_path().with_name(".grant_epochs.lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with _GRANT_EPOCHS_LOCK:
-        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+    if not isinstance(raw, bytes):
+        return raw or ""
+    fallback = locale.getencoding()
+    lines = []
+    for line in raw.splitlines(keepends=True):
         try:
-            platform_compat.acquire_lock(fd, exclusive=True)
+            lines.append(line.decode("utf-8"))
+        except UnicodeDecodeError:
             try:
-                yield
-            finally:
-                platform_compat.release_lock(fd)
-        finally:
-            os.close(fd)
+                lines.append(line.decode(fallback))
+            except UnicodeDecodeError:
+                lines.append(line.decode("utf-8", "replace"))
+    return "".join(lines).replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _write_grant_epochs(path: Path, data: dict[str, Any]) -> None:
-    """Durably replace the epochs file (fsync file, atomic rename, fsync dir).
+def _envelope_line(stdout: str, tag: str) -> str:
+    """The JSON of the launcher's status line in ``stdout``; LookupError when there is none.
 
-    The fsyncs are part of the revoke fence, not politeness: a bump that a
-    crash rolls back would revive every pin minted under the old epoch, so
-    the write must be on disk — and the rename reachable — before the caller
-    reports the revoke/grant as done. Directory fsync is best-effort where
-    the platform has no ``O_DIRECTORY`` (Windows).
+    The script body writes to the same stdout as the launcher, so a status is
+    read only from a line carrying this run's ``tag``. A body that prints a
+    status-shaped line of its own and then ends the process (``sys.exit``,
+    ``os._exit``) leaves no tagged line, and the run is a failure rather than
+    whatever its last printed line said.
     """
-    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w") as fh:
-            fh.write(json.dumps(data))
-            fh.flush()
-            os.fsync(fh.fileno())
-        replace_with_retry(tmp_name, path)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-    dir_flag = getattr(os, "O_DIRECTORY", None)
-    if dir_flag is None:
-        return
-    try:
-        dfd = os.open(str(path.parent), os.O_RDONLY | dir_flag)
-    except OSError:
-        return
-    try:
-        os.fsync(dfd)
-    except OSError:
-        pass
-    finally:
-        os.close(dfd)
+    for line in reversed(stdout.splitlines()):
+        if line.startswith(tag):
+            return line[len(tag) :]
+    raise LookupError("no launcher status line")
 
 
-def commit_grant_epoch(job_id: str, value: int, *, expected_current: int | None = None) -> bool:
-    """Persist a job's grant epoch; returns ``False`` on a lost race.
+def _script_output(stdout: str, stderr: str, tag: str, grants: dict[str, str]) -> str:
+    """The end of what the script printed, without the launcher's status line.
 
-    ``expected_current`` makes the commit compare-and-swap: pass the epoch
-    :func:`peek_grant_epoch` was based on, and a stored value that has moved
-    since (a concurrent revoke or job removal bumped it) REFUSES the commit
-    instead of silently re-committing the very value that bump minted — the
-    caller must then kill its own just-minted pin (bump once more) and
-    surface the conflict. Without the check, an approval racing a removal
-    could commit the removal's bumped epoch and leave the deleted grant
-    record replayable. ``None`` skips the check (unconditional write).
-
-    Corrupt epoch state raises (:func:`_read_grant_epochs`) rather than
-    being replaced with a fresh map — overwriting it would reset every
-    OTHER job's counter and revive their revoked pins.
+    Granted values are scrubbed over the whole capture before it is split into
+    lines (a value may hold a line separator), then each stream keeps its
+    redacted tail (``_output_tail``); stderr follows under its own label.
     """
-    path = _grant_epochs_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _grant_epochs_guard():
-        data = _read_grant_epochs(path)
-        if expected_current is not None:
-            try:
-                current = int(data.get(job_id, 0))
-            except (TypeError, ValueError) as exc:
-                raise ValueError("grant-epoch state corrupt (non-integer epoch)") from exc
-            if current != expected_current:
-                return False
-        data[job_id] = int(value)
-        _write_grant_epochs(path, data)
-    return True
+    lines = _scrub_grant_values(stdout, grants).splitlines()
+    out = _output_tail("\n".join(line for line in lines if not line.startswith(tag)))
+    err = _output_tail(_scrub_grant_values(stderr, grants))
+    return "\n\n".join(s for s in (out, f"stderr:\n{err}" if err else "") if s)
 
 
-def bump_grant_epoch(job_id: str) -> int:
-    """Advance a job's grant epoch; every previously minted active pin dies.
+_SCRIPT_EXIT_NEXT_STEP = "Next: fix what it reports, or run `kirocrew cron preview <script>:<function>` to see all of it."
 
-    REVOKE calls this BEFORE clearing the store: if the clear then fails,
-    the store still names a grant but its pin is dead under the new epoch —
-    the failure direction is fail-closed, never a still-live revoked secret.
-    Grant/replace/promote flows use peek+commit instead (see
-    :func:`peek_grant_epoch`) so a refused operation never touches the
-    epoch of a grant it did not replace. The whole read-increment-write runs
-    under the cross-process epochs guard so overlapping bumps — including
-    one from a CLI removal in another process — cannot collapse into one.
-    Corrupt epoch state raises instead of restarting the counter at 0 —
-    under that state every granted run already refuses, so the failure
-    direction stays closed (see :func:`_read_grant_epochs`).
+
+def _script_exit_error(returncode: int, tail: str) -> str:
+    """The failure reason of a script child that exited ``returncode`` (non-zero).
+
+    ``tail`` is the redacted stderr window. The whole reason fits in
+    ``_MAX_SCRIPT_STDERR_TAIL`` chars, the length the failure alert keeps, so
+    the output kept is the end of ``tail``; when that cut lands inside a line
+    the severed part is dropped, so the output shown starts at a line. A last
+    line longer than the whole budget is shown from its start, cut at its end.
+    ``tail`` starts at a line (``_safe_tail_redaction_window`` masks a severed
+    first line), so its last line's start is a real one.
     """
-    path = _grant_epochs_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _grant_epochs_guard():
-        data = _read_grant_epochs(path)
-        try:
-            value = int(data.get(job_id, 0)) + 1
-        except (TypeError, ValueError) as exc:
-            raise ValueError("grant-epoch state corrupt (non-integer epoch)") from exc
-        data[job_id] = value
-        _write_grant_epochs(path, data)
-    return value
-
-
-def delivery_fingerprint(
-    session_key: str = "",
-    silent: bool = False,
-    channel: str = "",
-    thread_ts: str = "",
-) -> str:
-    """Canonical fingerprint of a job's DELIVERY controls, for pin binding.
-
-    Covers every agent-mutable field that decides where (session_key,
-    channel, thread_ts) or whether (silent) a run's output is delivered:
-    binding them one by one invites the next omission, so the pin binds
-    this single canonical blob instead. Rewiring ANY of them under a
-    still-valid pin fails the run closed and asks for re-approval.
-    """
-    return json.dumps(
-        {
-            "channel": channel or "",
-            "session_key": session_key or "",
-            "silent": bool(silent),
-            "thread_ts": thread_ts or "",
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-
-
-def _pin_payload(
-    script: str,
-    command: str,
-    message: str,
-    body: bytes | None,
-    job_id: str,
-    grant: dict[str, str] | None,
-    domain: str,
-    delivery: str = "",
-) -> bytes:
-    """Canonical byte payload for a grant pin (see compute_secret_env_pin).
-
-    ``delivery`` is the job's delivery-control fingerprint
-    (:func:`delivery_fingerprint`) — which session and channel receive the
-    run's output, and whether delivery happens at all. It is bound into the
-    pin because the store is agent-writable: without it an agent could
-    rewrite the delivery controls under a still-valid pin and steer or
-    surface an approved script's granted output somewhere the operator
-    never blessed.
-    """
-    canonical_grant = json.dumps(grant or {}, sort_keys=True, separators=(",", ":")).encode()
-    head = (
-        b"v4\x00"
-        + domain.encode()
-        + b"\x00"
-        + job_id.encode()
-        + b"\x00"
-        + delivery.encode()
-        + b"\x00"
-        + canonical_grant
-    )
-    if script:
-        assert body is not None
-        return (
-            head + b"\x00script\x00" + script.encode() + b"\x00" + message.encode() + b"\x00" + body
-        )
-    # Command jobs are refused BY DESIGN: a pin over the command TEXT cannot
-    # cover the bytes of a helper file the command invokes (`bash helper.sh`
-    # runs whatever the agent last wrote there under a still-valid pin), so a
-    # command grant offers script-grade assurance in name only.
-    raise ValueError("secret grants apply only to script jobs")
-
-
-def compute_secret_env_pin(
-    script: str,
-    command: str,
-    message: str = "",
-    *,
-    job_id: str = "",
-    grant: dict[str, str] | None = None,
-    domain: str = "active",
-    epoch: int | None = None,
-    body: bytes | None = None,
-    delivery: str = "",
-) -> str:
-    """Pin a grant to the job's current code; returns a hex digest.
-
-    ``pending``-domain pins are unkeyed SHA-256 (computable by the sandboxed
-    MCP server, integrity-only); ``active``-domain pins are HMAC-SHA256
-    under the vault-derived grant key with the grant epoch bound in — see
-    :func:`_pin_digest` for the trust model of each domain.
-
-    The pin binds, in one digest: the DOMAIN (``pending`` for an
-    agent-requested grant awaiting approval, ``active`` for an operator-minted
-    grant the runners honour — so a pending pin copied verbatim into the
-    active fields never verifies), the JOB ID (a pin cannot be replayed onto
-    another job), the DELIVERY FINGERPRINT (session_key/silent/channel/thread_ts — rewiring where or whether the
-    run's output lands under a still-valid pin fails the run instead), the
-    canonical GRANT MAPPING (swapping which secrets flow
-    under an existing pin breaks it), and the job's code. Script jobs pin the
-    script SPEC, the job ``message``, and the file's current bytes — the
-    message is included because a script reads it as its ARGUMENTS
-    (``ctx.message``: a channel, a URL, a query) and it is agent-updatable via
-    ``cron_update``, so leaving it unpinned would let an approved script be
-    re-aimed at an unapproved destination. Command jobs are refused (see
-    :func:`_pin_payload`). The digest is
-    HMAC-SHA256 under the vault-fenced grant key (see :func:`_grant_pin_key`),
-    so a pin cannot be forged by editing the cron store — only the product's
-    own grant paths can mint one. Raises
-    (FileNotFoundError/PermissionError/ValueError) when the script spec does
-    not resolve — a grant must never be minted for code that cannot be read.
-
-    ``body`` lets a caller pin SPECIFIC script bytes it already read: two pins
-    derived for one decision (verify the pending, mint the active) MUST come
-    from one snapshot, or an agent swapping the file between two reads would
-    get code the approver never saw blessed with the active pin.
-    """
-    if script:
-        if body is None:
-            file_path, _func = resolve_script_path(script)
-            body = _read_script_body(file_path)
-    return _pin_digest(
-        _pin_payload(script, command, message, body, job_id, grant, domain, delivery),
-        domain=domain,
-        job_id=job_id,
-        epoch=epoch,
-    )
-
-
-def _resolve_secret_env(secret_env: dict[str, str]) -> dict[str, str]:
-    """Resolve a validated grant map to plaintext values from the vault.
-
-    Fail-closed: a missing vault entry raises ValueError naming the env-var
-    KEY (never echoing the secret name — same CWE-117 discipline as
-    mcp_gateway.secret_uri). Runs in the cron pool worker thread, so the
-    blocking vault file read is off the event loop.
-    """
-    vault = SecretVault(config_dir())
-    fetched = vault.get_many(list(secret_env.values()))
-    resolved: dict[str, str] = {}
-    for key, name in secret_env.items():
-        value = fetched.get(name)
-        if value is None:
-            raise ValueError(
-                f"cron secret grant for env var {key!r} references a vault "
-                "secret that does not exist. Store it under Settings > Secrets "
-                "in the dashboard, or update the grant."
-            )
-        resolved[key] = value.reveal()
-    return resolved
-
-
-def _filter_grant_env(resolved: dict[str, str]) -> dict[str, str]:
-    """Drop protected keys from a resolved grant (defense in depth).
-
-    Grants are validated at persistence; this re-check only guards a store
-    edited outside the product. It runs on the delivery path — the script
-    runner's stdin payload — so a
-    grant can never name a product-internal key (``_KIROCREW*``) or a loader
-    variable regardless of how it reaches the child. The skip log carries a
-    COUNT only: the env-var names here flow from the same mapping as the
-    secret values, so logging one keeps tripping taint scanners, and the
-    operator can read the offending names from their own grant table in the
-    dashboard.
-    """
-    kept: dict[str, str] = {}
-    skipped = 0
-    for key, value in resolved.items():
-        if (
-            not _SECRET_ENV_NAME_RE.match(key)
-            or key in _SECRET_ENV_DENIED_EXACT
-            or any(key.startswith(p) for p in _SECRET_ENV_DENIED_PREFIXES)
-        ):
-            skipped += 1
-            continue
-        kept[key] = value
-    if skipped:
-        logger.warning("cron secret grant: skipped %d protected env key(s)", skipped)
-    return kept
-
-
-def _scrub_grant_values(text: str, resolved: dict[str, str]) -> str:
-    """Replace every granted secret VALUE occurring in ``text`` with a marker.
-
-    Pattern-based ``redact`` only recognises known credential shapes; a vault
-    value has no required shape, so a script exception that embeds one (an
-    HTTP client echoing its auth header, or ``raise Exception(token)``) would
-    pass through untouched. The parent resolved the exact values to build the
-    child's stdin payload, so it can scrub them precisely from any diagnostic
-    it is about to return — the launcher's own status JSON included. Longest
-    values first, so a value that contains another as a substring cannot leave
-    a recognisable fragment behind.
-    """
-    if not text or not resolved:
-        return text
-    for value in sorted(resolved.values(), key=len, reverse=True):
-        # Every nonempty value is scrubbed: a short secret is still a secret,
-        # and a mangled diagnostic beats a leaked credential. The vault
-        # refuses empty values, so the guard below is belt-and-braces.
-        if value and value in text:
-            text = text.replace(value, "[redacted-grant-value]")
-    return text
-
-
-def _secret_env_precheck(
-    secret_env: dict[str, str] | None,
-    secret_env_pin: str,
-    script: str = "",
-    command: str = "",
-    script_body: bytes | None = None,
-    message: str = "",
-    job_id: str = "",
-    delivery: str = "",
-) -> tuple[dict[str, str], str | None]:
-    """Verify the grant pin and resolve secrets; ``(resolved, error)``.
-
-    ``script_body`` carries the bytes the caller already read (and will
-    execute) so the pin covers exactly what runs — never a second read of a
-    file an agent could swap between check and use. The pin is verified in the
-    ``active`` domain with this job's id, delivery fingerprint, and mapping bound in
-    (see :func:`compute_secret_env_pin`), so a pending pin, another job's pin,
-    a rewired delivery session, or
-    the same pin over a different mapping all fail closed.
-    """
-    if not secret_env:
-        return {}, None
-    if not secret_env_pin:
-        return {}, "secret grant has no code pin; re-approve it in the dashboard"
-
-    try:
-        current = _pin_digest(
-            _pin_payload(
-                script, command, message, script_body, job_id, secret_env, "active", delivery
-            ),
-            domain="active",
-            job_id=job_id,
-        )
-    except ValueError as exc:  # vault store without key — never inject
-        return {}, str(exc)
-    if not hmac.compare_digest(current, secret_env_pin):
-        return {}, (
-            "cron code changed (or its delivery session was rewired) since "
-            "its secret grant was approved; secrets were NOT injected. "
-            "Re-approve the grant in the dashboard (Schedule > job > "
-            "Secrets) to run it again."
-        )
-    try:
-        return _resolve_secret_env(secret_env), None
-    except ValueError as exc:
-        return {}, str(exc)
-
-
-# ── Running-subprocess registry (user-initiated cancellation) ──
-#
-# Script/command crons run as blocking ``subprocess`` calls inside the cron
-# thread executor — cancelling the owning asyncio task cannot interrupt them.
-# Each sandboxed child is registered here (keyed by job id) so that
-# ``CronService.cancel()`` can SIGTERM the whole process group mid-run.
-_PROCS_LOCK = threading.Lock()
-_RUNNING_PROCS: dict[str, subprocess.Popen] = {}
-_CANCELLED_PROC_JOBS: set[str] = set()
-#: Jobs whose sandboxed child is being SPAWNED right now but is not yet in
-#: ``_RUNNING_PROCS``. Without this, ``kill_running_process`` sees no registered
-#: child, returns False and records NOTHING -- so a cancel arriving inside
-#: ``popen_limited``'s interpreter-ENOENT backoff is discarded rather than
-#: delayed, and the retry then runs work the user cancelled while the run still
-#: reports ``ok``. Membership makes that window cancellable.
-_SPAWNING_JOBS: set[str] = set()
-
-_KILL_ESCALATION_GRACE_SECS = 5.0
-
-
-def _begin_spawn(job_id: str | None) -> bool:
-    """Claim the spawn slot for *job_id*. False means REFUSED, do not proceed.
-
-    Refused when this job is already spawning or already registered, because
-    every cancellation surface here is keyed on the job id ALONE:
-    ``kill_running_process`` takes only a job id, and ``_RUNNING_PROCS`` holds one
-    child per job. Two concurrent runs of one job therefore make "cancel this
-    job" ambiguous by construction, and the flag is consumed by whichever run
-    finishes its spawn first -- so a cancel aimed at a run still in its ENOENT
-    backoff could be eaten by a rerun that was never cancelled. That rerun then
-    kills its own child and reports cancelled, while the run the user actually
-    cancelled sees no flag and executes.
-
-    Refusing the overlap makes the per-job cancellation contract well defined.
-    It also closes a standing hazard: a second concurrent run would overwrite
-    the ``_RUNNING_PROCS`` entry, orphaning the first child from cancellation
-    entirely.
-
-    An unidentified run (``job_id is None``) is never registered or cancellable,
-    so it is always allowed and claims nothing.
-    """
-    if job_id is None:
-        return True
-    with _PROCS_LOCK:
-        if job_id in _SPAWNING_JOBS or job_id in _RUNNING_PROCS:
-            return False
-        _SPAWNING_JOBS.add(job_id)
-        return True
-
-
-def _finish_spawn(job_id: str | None, proc: subprocess.Popen) -> bool:
-    """Atomically move *job_id* from spawning to registered.
-
-    Both mutations happen under a single hold of ``_PROCS_LOCK``, so
-    ``kill_running_process`` -- which takes the same lock -- can never observe a
-    moment where the job is NEITHER spawning nor registered. Doing this as two
-    separate calls left exactly that gap, and a cancel landing in it was dropped.
-
-    Returns True when a cancel was recorded while the spawn was in flight. The
-    child launched regardless (the cancel raced the successful ``Popen``), so
-    nothing else will ever signal it and the caller MUST kill it. The flag is
-    CONSUMED here: leaving it set would make ``_unregister_proc`` attribute this
-    cancellation to a later run of the same job.
-    """
-    if job_id is None:
-        return False
-    with _PROCS_LOCK:
-        _SPAWNING_JOBS.discard(job_id)
-        if job_id in _CANCELLED_PROC_JOBS:
-            _CANCELLED_PROC_JOBS.discard(job_id)
-            return True
-        _RUNNING_PROCS[job_id] = proc
-        return False
-
-
-def _abandon_spawn(job_id: str | None) -> bool:
-    """Clear spawn state after a spawn that produced NO child.
-
-    Returns True when a cancel had been recorded, so the caller reports the run
-    cancelled instead of raising. Either way the cancellation flag is cleared:
-    there is no child for it to signal, and leaving it set would make the NEXT
-    run of the same job report itself cancelled.
-    """
-    if job_id is None:
-        return False
-    with _PROCS_LOCK:
-        _SPAWNING_JOBS.discard(job_id)
-        cancelled = job_id in _CANCELLED_PROC_JOBS
-        _CANCELLED_PROC_JOBS.discard(job_id)
-        return cancelled
-
-
-def _spawn_cancelled(job_id: str | None) -> bool:
-    """True when a cancel landed while this job's spawn was in flight.
-
-    A PEEK, not a take, because this is the ``abort_retry`` hook: it may be
-    consulted several times across the backoff. The flag is consumed by
-    :func:`_finish_spawn` or :func:`_abandon_spawn`, whichever ends the spawn.
-    """
-    if job_id is None:
-        return False
-    with _PROCS_LOCK:
-        return job_id in _CANCELLED_PROC_JOBS
-
-
-def _unregister_proc(job_id: str, proc: subprocess.Popen) -> bool:
-    """Remove the registry entry; return True if this run was cancelled."""
-    with _PROCS_LOCK:
-        if _RUNNING_PROCS.get(job_id) is proc:
-            _RUNNING_PROCS.pop(job_id, None)
-        cancelled = job_id in _CANCELLED_PROC_JOBS
-        _CANCELLED_PROC_JOBS.discard(job_id)
-        return cancelled
-
-
-def _resolve_safe_pgid(proc: subprocess.Popen) -> int | None:
-    """Resolve *proc*'s process group id with broadcast protection.
-
-    Returns None (caller must fall back to the direct Popen handle) unless
-    every check passes:
-
-    - ``proc.pid`` must be a real ``int`` > 1. A ``MagicMock`` pid coerces to
-      1 via ``__index__``, and ``os.killpg(1, sig)`` is ``kill(-1, sig)`` in
-      libc — a signal broadcast to EVERY process this uid can reach, which
-      SIGKILLed the whole login session (systemd --user manager included).
-    - The resolved pgid must be > 1 (same ``kill(-1)`` footgun) and must not
-      be our own process group (suicide / killing the gateway tree).
-    """
-    if not platform_compat.IS_POSIX:
-        # Windows has no process groups (os.getpgid/os.killpg don't exist);
-        # callers fall back to platform_compat.kill_process_tree (taskkill /T).
-        return None
-    pid = getattr(proc, "pid", None)
-    if type(pid) is not int or pid <= 1:
-        logger.error("kill guard: refusing non-int/reserved pid %r", pid)
-        return None
-    try:
-        pgid = os.getpgid(pid)
-    except (ProcessLookupError, PermissionError, OSError):
-        return None
-    if pgid <= 1 or pgid == os.getpgid(0):
-        logger.error("kill guard: refusing broadcast/self pgid %d for pid %d", pgid, pid)
-        return None
-    return pgid
-
-
-def kill_running_process(job_id: str) -> bool:
-    """SIGTERM the sandboxed subprocess group for a running script/command cron.
-
-    Escalates to SIGKILL after a grace period from a daemon thread so the
-    caller (the async cancel path) never blocks. Returns True when a live
-    subprocess was found and signalled.
-    """
-    with _PROCS_LOCK:
-        maybe_proc = _RUNNING_PROCS.get(job_id)
-        if maybe_proc is None or maybe_proc.poll() is not None:
-            # No live child to signal. If a spawn is in flight the cancellation
-            # must still be RECORDED, or it is lost: the spawn's retry backoff
-            # would finish, launch the command, and the run would report ok
-            # having done the work the caller cancelled. The spawner consults
-            # this flag before spawning and the run is reported cancelled.
-            if job_id in _SPAWNING_JOBS:
-                _CANCELLED_PROC_JOBS.add(job_id)
-                return True
-            return False
-        proc: subprocess.Popen = maybe_proc
-        _CANCELLED_PROC_JOBS.add(job_id)
-    pgid = _resolve_safe_pgid(proc)
-    if pgid is not None:
-        try:
-            os.killpg(pgid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError):
-            pgid = None
-    if pgid is None:
-        # Already gone (or unsignallable) on POSIX; on Windows there are no
-        # process groups, so reap the whole tree via taskkill /T
-        # (platform_compat) before falling back to a single-process terminate.
-        killed_tree = False
-        if not platform_compat.IS_POSIX:
-            try:
-                platform_compat.kill_process_tree(proc.pid, platform_compat.SIGTERM)
-                killed_tree = True
-            except (OSError, ProcessLookupError):
-                killed_tree = False
-        if not killed_tree:
-            try:
-                proc.terminate()
-            except Exception:
-                # Signal never delivered: clear the cancelled flag so a natural
-                # completion is not misreported as a cancellation.
-                with _PROCS_LOCK:
-                    _CANCELLED_PROC_JOBS.discard(job_id)
-                return False
-
-    def _escalate() -> None:
-        time.sleep(_KILL_ESCALATION_GRACE_SECS)
-        if proc.poll() is None:
-            _kill_proc_group(proc)
-
-    threading.Thread(target=_escalate, name=f"cron-cancel-{job_id}", daemon=True).start()
-    logger.info("Cancel: sent SIGTERM to subprocess group of cron %s (pid %d)", job_id, proc.pid)
-    return True
-
-
-def _kill_proc_group(proc: subprocess.Popen) -> None:
-    """Best-effort SIGKILL of a subprocess and its whole process group."""
-    pgid = _resolve_safe_pgid(proc)
-    if pgid is not None:
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-            return
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-    # Windows (pgid is always None there): reap the tree via taskkill /T before
-    # the single-process fallback so children don't orphan.
-    if not platform_compat.IS_POSIX:
-        try:
-            platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
-            return
-        except (OSError, ProcessLookupError):
-            pass
-    try:
-        proc.kill()
-    except Exception:
-        pass
-
-
-def _drain_after_kill(proc: subprocess.Popen, job_id: str | None) -> None:
-    """Reap a SIGKILLed child's pipes without leaking fds or hijacking the result.
-
-    ``communicate(timeout=5)`` can ITSELF raise ``TimeoutExpired``: the child
-    outlived the group kill (uninterruptible I/O, or no pgid resolved so only
-    ``proc.kill()`` was tried), or another process inherited the write end of
-    the pipe and holds it open, so EOF never arrives. Waiting longer cannot help
-    once SIGKILL has been sent, and the caller has already decided the outcome —
-    so swallow that one exception rather than letting it displace the caller's
-    ``raise`` / ``return``. Closing the pipes has to happen either way:
-    ``Popen._communicate`` closes them as a side effect of reaching EOF, which
-    is exactly the path not taken here, and nothing else ever closes them.
-    """
-    try:
-        proc.communicate(timeout=5)
-    except subprocess.TimeoutExpired:
-        logger.warning(
-            "Post-kill drain timed out (5s) for cron %s (pid %s); the child "
-            "outlived SIGKILL or another process holds the pipe — closing pipes",
-            job_id,
-            proc.pid,
-        )
-    finally:
-        for pipe in (proc.stdout, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
-
-
-if TYPE_CHECKING:
-    from kiro_crew.cron import CronJob
-
-logger = logging.getLogger(__name__)
-
-
-class SkipError(Exception):
-    """Abort this tick silently. Cron fires again next interval."""
-
-
-class DoneError(Exception):
-    """Complete the cron job. Job is removed from the schedule.
-
-    Use ctx.notify() before raising Done() to deliver a message.
-    """
-
-    def __init__(self, message: str = ""):
-        self.message = message
-        super().__init__(message)
-
-
-class ReportError(Exception):
-    """Deliver a message but keep the job running.
-
-    Use for long-lived monitors that need to report multiple times.
-    """
-
-    def __init__(self, message: str = ""):
-        self.message = message
-        super().__init__(message)
-
-
-# Backward-compat aliases: Skip/Done/Report are the public API used by
-# user-authored cron scripts. Renamed to *Error for flake8 N818; aliases
-# preserve the existing import/raise surface with zero behavior change.
-Skip = SkipError
-Done = DoneError
-Report = ReportError
-
-
-@dataclass
-class ScriptContext:
-    """Passed to script functions. Provides delivery, tool access and session control.
-
-    Every gateway call presents the cron's OWN credential: the internal secret,
-    the ``cron:<job id>`` session key and the run's signed session token. No
-    method here mints or holds a dashboard token. ``POST /api/token/local``
-    refuses a sandboxed cron child on purpose, because a cron body is
-    agent-writable and an owner token reaches the keystone writes under
-    ``/api/security``; the methods below reach only routes the internal secret
-    already serves, and that secret is not admitted to those writes.
-    """
-
-    job: CronJob
-    _port: int = 5476
-    _secret: str = ""
-    _session_token: str = ""
-    _kept_servers: KeptMcpServers = field(init=False, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        self._kept_servers = KeptMcpServers(session_key=f"cron:{self.job.id}")
-        # The parent injects the port it minted the credential for. Preferring it
-        # keeps credential and dial target from one resolution; KIROCREW_PORT is the
-        # fallback for a directly-constructed context and is 5476 on a --port auto
-        # gateway, which is a SIBLING rather than this instance.
-        self._port = int(
-            os.environ.pop("_KIROCREW_DIAL_PORT", "") or os.environ.get("KIROCREW_PORT", "5476")
-        )
-        # Secret injected via temp file (not inherited env) to prevent privilege escalation.
-        # Pop env var and unlink file immediately so fn(ctx) cannot access the secret directly.
-        secret_file = os.environ.pop("_KIROCREW_SECRET_FILE", "")
-        if secret_file and Path(secret_file).exists():
-            self._secret = Path(secret_file).read_text()
-            try:
-                Path(secret_file).unlink()
-            except OSError:
-                pass
-        else:
-            self._secret = os.environ.pop("KIROCREW_INTERNAL_SECRET", "")
-        # The key states an identity; the token PROVES it (see
-        # _publish_script_session_token). Read, not popped: the MCP servers
-        # ``call_tool`` spawns inherit the same env and need the same token.
-        self._session_token = os.environ.get(STUB_SESSION_TOKEN_ENV, "")
-
-    @property
-    def message(self) -> str:
-        """The cron job's message field (used to pass args to scripts)."""
-        return getattr(self.job, "message", "")
-
-    def notify(self, text: str, **kwargs: Any) -> dict:
-        """Send a message via the gateway (same as send_message MCP tool).
-
-        Raises RuntimeError if delivery fails.
-        """
-        safe_text = redact(text)
-        # Redact kwargs values
-        kwargs_str = json.dumps(kwargs) if kwargs else "{}"
-        kwargs_str = redact(kwargs_str)
-        safe_kwargs = json.loads(kwargs_str) if kwargs else {}
-        payload: dict[str, Any] = {"text": safe_text, **safe_kwargs}
-        # caller_session lets session="origin" resolve to the chat that created this
-        # cron; hard-assigned (not setdefault) so a script cannot spoof another session
-        payload["caller_session"] = f"cron:{self.job.id}"
-        result = self._post("/api/send-message", payload)
-        if "error" in result:
-            raise RuntimeError(f"notify() failed: {result['error']}")
-        return result
-
-    # ── Dashboard sessions ──
-    #
-    # A dispatcher cron lists the folder it files sessions in, opens a session
-    # there, seeds it with its first message and sets the session's approval
-    # mode so unattended work does not wait on a prompt. Each call goes to a
-    # ``/api/chat`` route the internal secret already serves, with the same
-    # credential ``notify()`` presents; see the class docstring for why no
-    # dashboard token is involved. A cron bound to a crew member is admitted to
-    # the folder calls and refused on ``open_session``, ``send_to_session`` and
-    # ``set_session_mode`` by the member chat-control gate, the same answer that
-    # gate gives any member caller.
-
-    def list_session_folders(self) -> list[dict]:
-        """Return the dashboard's session folders (``GET /api/chat/folders``).
-
-        Raises RuntimeError if the gateway refuses or cannot be reached.
-        """
-        result = self._exchange(
-            urllib.request.Request(
-                f"http://127.0.0.1:{self._port}/api/chat/folders",
-                headers=self._headers(),
-                method="GET",
-            )
-        )
-        if not isinstance(result, list):
-            raise RuntimeError(f"list_session_folders() failed: {self._reason(result)}")
-        return result
-
-    def create_session_folder(self, name: str) -> dict:
-        """Create a session folder and return it (``POST /api/chat/folders``).
-
-        The name is redacted the way ``notify()`` redacts its text, because it
-        is rendered in the dashboard sidebar. Raises RuntimeError if the gateway
-        refuses or cannot be reached.
-        """
-        result = self._post("/api/chat/folders", {"name": redact(name)})
-        if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"create_session_folder() failed: {self._reason(result)}")
-        return result
-
-    def open_session(
-        self, name: str = "", *, folder_id: str = "", agent: str = "", model: str = ""
-    ) -> str:
-        """Open a dashboard session and return its slot key (``POST /api/chat/slots``).
-
-        An omitted argument is left out of the request, so the gateway applies
-        its own default for it. The name is redacted the way ``notify()``
-        redacts its text, because it is rendered in the dashboard sidebar.
-        When ``agent.session_control`` is false the gateway refuses with
-        ``session_control_disabled``, and this method raises RuntimeError
-        carrying that code. Raises RuntimeError if the gateway refuses or
-        cannot be reached.
-        """
-        body = {
-            key: value
-            for key, value in (
-                ("name", redact(name)),
-                ("title", redact(name)),
-                ("folder_id", folder_id),
-                ("agent", agent),
-                ("model", model),
-            )
-            if value
-        }
-        result = self._post("/api/chat/slots", body)
-        key = result.get("key") if isinstance(result, dict) else None
-        if not isinstance(key, str) or not key or "error" in result:
-            raise RuntimeError(f"open_session() failed: {self._reason(result)}")
-        return key
-
-    def send_to_session(self, slot: str, message: str) -> dict:
-        """Queue *message* as the next user turn on *slot* (``POST /api/chat?ws=1``).
-
-        The turn runs on the gateway; this returns the receipt as soon as the
-        message is accepted instead of streaming the reply. An idle slot answers
-        ``{"ok": True, "slot": <key>}`` and starts the turn. A slot that is busy
-        answers ``{"ok": True, "queued": True, "queue_id": <id>}`` and runs the
-        turn when its current one ends, so read ``slot`` with ``.get()``. The
-        message is redacted the way ``notify()`` redacts its text. When
-        ``agent.session_control`` is false the gateway refuses with
-        ``session_control_disabled``, and this method raises RuntimeError
-        carrying that code. Raises RuntimeError if the gateway refuses or
-        cannot be reached.
-        """
-        result = self._post("/api/chat?ws=1", {"slot": slot, "message": redact(message)})
-        if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"send_to_session() failed: {self._reason(result)}")
-        return result
-
-    def set_session_mode(self, slot: str, mode: str) -> dict:
-        """Set the tool approval mode of *slot* (``POST /api/chat/mode``).
-
-        *mode* is ``"trust"`` (auto-approve every tool on that session) or
-        ``"trust_reads"`` (auto-approve read-only tools). Both are scoped to the
-        one session named and leave the process-global override alone. The
-        gateway refuses any other mode, ``yolo`` and ``normal`` included, with
-        ``mode_not_allowed``, a slot this cron did not open with ``not_creator``,
-        and the call itself with ``session_control_disabled`` while
-        ``agent.session_control`` is false; it audits each call and each refusal.
-        The mode is sent as given, so the gateway, not this method, is the one
-        place that rule lives. Returns the gateway's receipt, ``{"ok": True,
-        "mode": <mode>}``. Raises RuntimeError carrying the gateway's code if it
-        refuses or cannot be reached.
-        """
-        result = self._post("/api/chat/mode", {"slot": slot, "mode": mode})
-        if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"set_session_mode() failed: {self._reason(result)}")
-        return result
-
-    @staticmethod
-    def _reason(result: object) -> str:
-        if isinstance(result, dict) and result.get("error"):
-            return str(result["error"])
-        return f"unexpected response {json.dumps(result)[:200]}"
-
-    def call_tool(self, server: str, tool: str, args: dict) -> str:
-        """Call an MCP tool, starting the server subprocess on the first call to it.
-
-        The server lives for the run, not for one call: :class:`KeptMcpServers`
-        keeps a server that answered the call (with a result or a tool error)
-        for this run's next call to it, so a server that signs in to a service
-        when it starts signs in once per run rather than once per call.
-        :meth:`close` stops the kept servers.
-
-        Args are scanned for credential/URL leakage before passing to the
-        sandboxed MCP server subprocess.
-        """
-        # Scan serialized args for credential patterns
-        args_str = json.dumps(args)
-        args_str = redact(args_str)
-        safe_args = json.loads(args_str)
-        try:
-            result = self._kept_servers.call_tool(server, tool, safe_args)
-        except Exception as exc:
-            self._audit_tool_call(server, tool, "error", str(exc))
-            raise
-        self._audit_tool_call(server, tool, "ok")
-        return result
-
-    def close(self) -> None:
-        """Stop every MCP server kept for reuse; later calls keep none.
-
-        The launcher calls this once the script function returns. It never
-        raises, because by then the run's result is already decided.
-        """
-        self._kept_servers.close()
-
-    def _audit_tool_call(self, server: str, tool: str, outcome: str, error: str = "") -> None:
-        """Log tool invocation for audit trail."""
-        logger.info(
-            "cron_script tool_call: job=%s server=%s tool=%s outcome=%s%s",
-            self.job.id,
-            server,
-            tool,
-            outcome,
-            f" error={error}" if error else "",
-        )
-        try:
-            sel().log_tool_invocation(
-                session_key=f"cron:{self.job.id}",
-                tool_name=f"{server}/{tool}",
-                tool_kind="cron_script_tool",
-                outcome=outcome,
-                error=error,
-                # Synchronous, so a write failure reaches this handler instead of
-                # being swallowed by the background writer.
-                critical=True,
-            )
-        except Exception as exc:
-            # A cron child whose audit write hits ENOSYS refuses to go on.
-            refuse_unaudited_on_dead_fs(exc, "cron script tool-call audit")
-            logger.debug("SEL audit logging failed in cron_script tool call", exc_info=True)
-
-    def _post(self, path: str, body: dict) -> dict:
-        """POST *body* to *path* as this cron, decoded; ``{"error": ...}`` on failure."""
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{self._port}{path}",
-            data=json.dumps(body).encode(),
-            headers=self._headers(),
-            method="POST",
-        )
-        return self._exchange(req)
-
-    def _headers(self) -> dict[str, str]:
-        """The cron's whole credential, on every call.
-
-        The internal secret proves the loopback process, the ``cron:<job id>``
-        key names the job, and the signed token attests the key.
-        """
-        headers = {
-            "Content-Type": "application/json",
-            "X-Internal-Secret": self._secret,
-            "X-Session-Key": f"cron:{self.job.id}",
-        }
-        if self._session_token:
-            headers["X-Session-Token"] = self._session_token
-        return headers
-
-    @staticmethod
-    def _exchange(req: urllib.request.Request) -> Any:
-        """Send one built loopback request; decoded JSON, or ``{"error": ...}``.
-
-        An HTTP refusal keeps the gateway's own reason, redacted, because
-        ``HTTP Error 403: Forbidden`` alone hides the remedy the gateway names
-        in its body. It also carries ``status_code`` and, when the body names
-        one, the gateway's ``code``, so a script that calls ``_post`` itself can
-        tell a refused identity (409 ``member_identity_unavailable``) from a job
-        that is already running (409 with no ``code``) without parsing the
-        ``error`` text. A transport failure has neither and stays
-        ``{"error": str(exc)}``.
-        """
-        where = f"{req.get_method()} {req.selector}"
-        try:
-            with loopback_urlopen(req, timeout=60) as resp:
-                return json.loads(resp.read())
-        except urllib.error.HTTPError as exc:
-            body = ""
-            detail = ""
-            try:
-                body = exc.read().decode("utf-8", "replace")
-                detail = redact(body)[:500]
-            except Exception:
-                pass
-            logger.warning("ScriptContext %s refused: HTTP %s", where, exc.code)
-            refusal: dict[str, Any] = {
-                "error": f"HTTP {exc.code}: {detail or exc.reason}",
-                "status_code": exc.code,
-            }
-            code = _refusal_code(body)
-            if code:
-                refusal["code"] = code
-            return refusal
-        except Exception as exc:
-            logger.warning("ScriptContext %s failed: %s", where, exc)
-            return {"error": str(exc)}
-
-
-_REFUSAL_CODE = re.compile(r"[a-z0-9_.-]{1,64}")
-
-
-def _refusal_code(body: str) -> str:
-    """The gateway's machine-readable ``code`` from a refusal body, or ``""``.
-
-    The body is text this process did not write, so a code survives only as a
-    short identifier; anything else, and any body that does not parse as a
-    JSON object (:func:`parse_json_object_line` answers ``None`` for text that
-    is not JSON, for a scalar or a list, and for a body nested past the
-    parser's limit), yields no code.
-    """
-    parsed = parse_json_object_line(body)
-    code = parsed.get("code") if parsed is not None else None
-    if isinstance(code, str) and _REFUSAL_CODE.fullmatch(code):
-        return code
-    return ""
-
-
-# ── MCP Tool Bridge ──
-
-
-class McpToolError(RuntimeError):
-    """A tool call the MCP server answered with an error; the server is still usable."""
-
-
-class McpToolClient:
-    """Minimal MCP JSON-RPC client. Spawns server subprocess, calls tool, closes."""
-
-    def __init__(self, server_name: str, session_key: str = ""):
-        self._server_name = server_name
-        self._session_key = session_key
-        resolved = _resolve_mcp_server(server_name)
-        if not resolved:
-            raise RuntimeError(f"MCP server '{server_name}' not found in agent config")
-        argv, spec_env = resolved
-        sandboxed_argv, self._sandbox_cleanup = wrap_argv(list(argv), mode="standard")
-        sandboxed_argv = cgroup_scope_argv(sandboxed_argv)  # cgroup DoS ceiling
-        # SECURITY: the confinement wrappers prepended above (`systemd-run` on
-        # Linux, `env` -> `sandbox-exec` on macOS) are absolute paths, pinned by
-        # the functions that prepend them. That matters here because Popen is
-        # handed an env whose PATH is overlaid from the per-server agent config
-        # below, and CPython resolves a slash-less argv[0] through THAT env's PATH
-        # (os.get_exec_path) -- a bare-name wrapper would be redirectable to an
-        # attacker binary running BEFORE confinement exists. Pinning belongs in
-        # those producers, not here: re-pinning at the spawn site would also
-        # rewrite argv[0] on the fail-open no-sandbox path, where argv[0] is the
-        # OPERATOR-declared command and silently resolving it against the
-        # gateway's own directories would override the very PATH selection the
-        # spec `env` block exists to provide.
-        #
-        # Build the subprocess env: start from the secret-scrubbed cron env, then
-        # overlay the per-server `env` block from the agent config (e.g. the PATH
-        # that lets a launcher resolve a helper binary it shells out to). A
-        # launcher that execs a binary reachable only via that env dies before the
-        # initialize handshake if the env is dropped. Three filters apply, and all
-        # three are load-bearing:
-        #   * _clean_cron_env() strips secrets from the INHERITED env;
-        #   * _CRON_ENV_DENY is re-applied to the spec overlay so a denied key
-        #     cannot be reintroduced through the config;
-        #   * sanitize_spec_env() drops loader/interpreter-injection keys
-        #     (LD_*, DYLD_*, and the specific PYTHONPATH/HOME/STARTUP/USERBASE
-        #     startup channels -- see env._SPEC_ENV_DENIED_PREFIXES; it is a prefix
-        #     set, NOT all of PYTHON*). Those are NOT in _CRON_ENV_DENY, and the spec
-        #     env is externally authorable, so without this an `LD_PRELOAD` in a
-        #     server's `env` block would be honoured by the dynamic loader inside
-        #     the confinement wrapper process -- executing attacker code before
-        #     the wrapper establishes containment. Pinning argv[0] does not help:
-        #     the loader acts on the pinned binary. This is the same reason
-        #     mcp_discovery routes its probe's spec env through the sanitizer;
-        #     PATH is deliberately NOT denied, since forwarding it is the point.
-        #   * sanitize_spec_env() ALSO drops the reserved KIROCREW_ namespace
-        #     (env._SPEC_ENV_RESERVED_PREFIXES), which is an authorization control
-        #     rather than a containment one and is the reason the two other filters
-        #     are not sufficient here. The server this bridge most often spawns is
-        #     `kirocrew-cron` itself, whose ownership checks resolve the calling
-        #     session from KIROCREW_SESSION_KEY / KIROCREW_HOST_PID when no
-        #     gateway caller block is present -- so one of those in that server's
-        #     `env` block would let a SCRIPT CRON name itself another session and
-        #     reach that session's jobs. Sandboxing does not bound that:
-        #     confinement limits what the child may touch, not whose jobs Kiro
-        #     Crew thinks it owns. The deny lives in the shared sanitizer rather
-        #     than in _CRON_ENV_DENY so the discovery probe -- which applies no
-        #     cron deny-set at all -- is covered by the same control instead of a
-        #     second copy of it.
-        proc_env = _clean_cron_env()
-        proc_env.update(
-            sanitize_spec_env((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY)
-        )
-        if self._session_key:
-            # Hard-assigned (not setdefault) AFTER both overlays, for the same
-            # reason ScriptContext.notify() hard-assigns ``caller_session``: the
-            # inherited env is the script child's own ``os.environ``, which user
-            # code can rewrite before calling ``ctx.call_tool``. The identity the
-            # spawned server sees must be the one the launcher gave THIS job, not
-            # whatever the script put there. Best-effort friction against
-            # in-process forgery, on the same footing as the rest of the env-
-            # based identity contract (see session_pid_sig's threat model).
-            proc_env["KIROCREW_SESSION_KEY"] = self._session_key
-        # Capture stderr to a tempfile instead of DEVNULL so spawn/handshake
-        # failures are legible. DEVNULL hid the real cause -- wrong
-        # Node version, expired auth cookies, OOM kill, sandbox failure -- behind
-        # a generic "disconnected during 'initialize'" RuntimeError.
-        self._stderr_file = tempfile.NamedTemporaryFile(
-            mode="w+", prefix="mcp-stderr-", suffix=".log", delete=False
-        )
-        try:
-            self._proc = popen_limited(
-                sandboxed_argv,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=self._stderr_file,
-                # errors="replace": a byte that is not UTF-8 costs its line
-                # (it does not parse) rather than raising out of readline.
-                **UTF8_TEXT,
-                env=proc_env,
-            )
-        except Exception:
-            self._stderr_file.close()
-            Path(self._stderr_file.name).unlink(missing_ok=True)
-            if self._sandbox_cleanup:
-                Path(self._sandbox_cleanup).unlink(missing_ok=True)
-            raise
-        assert self._proc.stdin is not None
-        assert self._proc.stdout is not None
-        self._req_id = 0
-        try:
-            self._rpc(
-                "initialize",
-                {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "kirocrew-cron-script", "version": "0.1"},
-                },
-            )
-            self._send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
-        except Exception:
-            self.close()
-            raise
-
-    def _send(self, msg: dict) -> None:
-        assert self._proc.stdin is not None
-        self._proc.stdin.write(json.dumps(msg) + "\n")
-        self._proc.stdin.flush()
-
-    def _recv(self) -> dict | None:
-        """The next line the server wrote as a JSON object, or ``None`` at EOF.
-
-        A line that is not one (a blank, banner or log line on stdout, a
-        scalar, a value nested past the decoder's ceiling) comes back as an
-        empty object, so it costs that line rather than the call, and every
-        line read counts toward ``_rpc``'s cap: a server that writes only
-        noise fails the call instead of holding it.
-        """
-        assert self._proc.stdout is not None
-        line = self._proc.stdout.readline()
-        if not line:  # EOF
-            return None
-        msg = parse_json_object_line(line)
-        return {} if msg is None else msg
-
-    def _stderr_tail(self, limit: int = 1024) -> str:
-        """Return the last `limit` bytes of the subprocess's captured stderr.
-
-        Credentials and exfiltration URLs are redacted before the tail is
-        surfaced in an error so a failing spawn (e.g. an auth dump or an
-        attacker-controlled MCP server) can't leak secrets or beacon URLs
-        into logs, Slack, or the dashboard.
-        """
-        path = getattr(self, "_stderr_file", None)
-        if path is None:
-            return ""
-        try:
-            with open(path.name, errors="replace") as fh:
-                fh.seek(0, os.SEEK_END)
-                size = fh.tell()
-                fh.seek(max(0, size - limit))
-                return redact(fh.read().strip())
-        except Exception as exc:
-            # Defensive — _stderr_tail runs inside error reporting itself, so we
-            # never raise here. We DO log the exception type at debug so that a
-            # silently broken tail (disk/encoding error, missing tempfile) is
-            # diagnosable when investigating MCP spawn failures.
-            logger.debug("_stderr_tail failed: %s", type(exc).__name__)
-            return ""
-
-    def _rpc(self, method: str, params: dict | None = None) -> dict:
-        self._req_id += 1
-        req_id = self._req_id
-        name = getattr(self, "_server_name", "?")
-        self._send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}})
-        for _ in range(1000):
-            msg = self._recv()
-            if msg is None:
-                rc = self._proc.poll()
-                tail = self._stderr_tail()
-                raise RuntimeError(
-                    f"MCP server '{name}' disconnected during '{method}' "
-                    f"(rc={rc}); stderr tail: {tail or '(empty)'}"
-                )
-            if msg.get("id") == req_id:
-                return msg
-        raise RuntimeError(f"MCP server '{name}' did not respond to '{method}' within 1000 lines")
-
-    def call_tool(self, name: str, arguments: dict) -> str:
-        r = self._rpc("tools/call", {"name": name, "arguments": arguments})
-        if "error" in r:
-            raise McpToolError(f"MCP tool error: {r['error']}")
-        result = r.get("result", {})
-        if result.get("isError"):
-            content = result.get("content", [])
-            err_text = content[0].get("text", "unknown error") if content else "unknown error"
-            raise McpToolError(f"MCP tool error: {err_text}")
-        content = result.get("content", [])
-        return content[0].get("text", "") if content else ""
-
-    def is_running(self) -> bool:
-        """Whether the server process is still up and so can take another call."""
-        return self._proc.poll() is None
-
-    def close(self) -> None:
-        try:
-            self._proc.terminate()
-            self._proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self._proc.kill()
-            self._proc.wait()
-        except Exception:
-            pass
-        finally:
-            stderr_file = getattr(self, "_stderr_file", None)
-            if stderr_file is not None:
-                try:
-                    stderr_file.close()
-                except Exception:
-                    pass
-                Path(stderr_file.name).unlink(missing_ok=True)
-            if self._sandbox_cleanup:
-                Path(self._sandbox_cleanup).unlink(missing_ok=True)
-
-
-class KeptMcpServers:
-    """One MCP server per name, kept across the calls of a run.
-
-    A server is kept after a call it answered, with a result or with a tool
-    error, for the run's next call to the same server name. So a server that
-    signs in to a service when it starts signs in once per run rather than once
-    per call. A call that fails any other way (the server exited, stopped
-    answering, or wrote no answer) stops its server, and the next call starts a
-    fresh one. A kept server whose process has exited is replaced. A call made
-    while another call to the same server still holds the kept server starts a
-    server of its own, and once both finish only one is kept. :meth:`close`
-    stops every kept server and keeps none afterwards.
-    """
-
-    def __init__(self, session_key: str = ""):
-        self._session_key = session_key
-        self._kept_clients: dict[str, McpToolClient] = {}
-        self._kept_clients_lock = threading.Lock()
-        self._closed = False
-
-    def call_tool(self, server: str, tool: str, args: dict) -> str:
-        client = self._take_kept_client(server)
-        kept = False
-        try:
-            if client is None:
-                client = McpToolClient(server, session_key=self._session_key)
-            try:
-                result = client.call_tool(tool, args)
-            except McpToolError:
-                kept = self._keep_client(server, client)
-                raise
-            kept = self._keep_client(server, client)
-            return result
-        finally:
-            if client is not None and not kept:
-                client.close()
-
-    def close(self) -> None:
-        """Stop every kept server; never raises, and later calls keep none."""
-        with self._kept_clients_lock:
-            self._closed = True
-            clients = list(self._kept_clients.values())
-            self._kept_clients.clear()
-        for client in clients:
-            try:
-                client.close()
-            except Exception:
-                logger.debug("stopping a kept MCP server failed", exc_info=True)
-
-    def _take_kept_client(self, server: str) -> McpToolClient | None:
-        """The server kept from an earlier call, if its process is still running."""
-        with self._kept_clients_lock:
-            client = self._kept_clients.pop(server, None)
-        if client is not None and not client.is_running():
-            client.close()
-            return None
-        return client
-
-    def _keep_client(self, server: str, client: McpToolClient) -> bool:
-        """Keep ``client`` for the next call to ``server``; False when one is already kept."""
-        with self._kept_clients_lock:
-            if self._closed or server in self._kept_clients:
-                return False
-            self._kept_clients[server] = client
-            return True
-
-
-@lru_cache(maxsize=16)
-def _resolve_mcp_server(name: str) -> tuple[tuple[str, ...], dict[str, str]] | None:
-    """Read MCP server command + env from agent config (cached per process).
-
-    Returns ``(argv, env)``. The per-server ``env`` block is required for
-    launchers that shell out to a helper binary only reachable via the ``PATH``
-    the config supplies: dropping it makes the spawned MCP die at the JSON-RPC
-    ``initialize`` handshake. When the config has no ``env`` block -- or declares
-    one that is not a JSON object -- the env dict is empty.
-    """
-    cfg_path = kiro_agents_dir() / "kirocrew.json"
-    if not cfg_path.exists():
-        # Fall back to any kirocrew-named agent spec in the same agents dir.
-        for p in kiro_agents_dir().glob("*kirocrew*.json"):
-            cfg_path = p
-            break
-    if not cfg_path.exists():
-        return None
-    # The agents dir is user-writable and shared with other tools, so this goes
-    # through the hardened agent-spec reader (size cap, sensitive-symlink
-    # screen, explicit UTF-8, non-object rejection, SEL denial event) instead of
-    # a bare ``read_text`` + ``json.loads``. ``None`` covers every unusable file
-    # -- including the malformed-JSON and non-UTF-8 cases the old form let
-    # escape as an unhandled JSONDecodeError / UnicodeDecodeError into the cron
-    # runner -- and degrades to "no such server", the same answer an absent
-    # entry already produced.
-    cfg = _read_agent_spec(
-        cfg_path,
-        operation="cron_resolve_mcp_server",
-        source="cron",
-    )
-    if cfg is None:
-        return None
-    spec = cfg.get("mcpServers", {}).get(name)
-    if not spec:
-        return None
-    argv = tuple([spec["command"]] + spec.get("args", []))
-    # A hand-edited config can spell `env` as anything JSON allows. Only a
-    # mapping has .items(), so a string/list/number would raise AttributeError
-    # here and fail EVERY ctx.call_tool for that server with a traceback that
-    # names this function rather than the malformed config. Treat a non-mapping
-    # as absent and say so once: the declaration cannot be honoured either way,
-    # and a silent drop reads as the env-drop bug this function exists to fix.
-    raw_env = spec.get("env")
-    if raw_env is not None and not isinstance(raw_env, dict):
-        logger.warning(
-            "MCP server %r declares a non-object 'env' (%s); ignoring it",
-            name,
-            type(raw_env).__name__,
-        )
-        raw_env = None
-    env: dict[str, str] = {}
-    for raw_key, raw_value in (raw_env or {}).items():
-        key, value = str(raw_key), str(raw_value)
-        # Stringifying is not enough: `Popen` validates the env at the execve
-        # boundary and rejects the WHOLE spawn over one bad pair -- ValueError
-        # "illegal environment variable name" for `=` in a name, "embedded null
-        # byte" for a NUL in either half. Since that fires before the fork, a
-        # single malformed entry in this block aborts EVERY ctx.call_tool for the
-        # server, and the traceback names Popen rather than the config that is
-        # actually wrong -- the same failure shape, for the same reason, as the
-        # non-object `env` handled above. An empty name is not a crash but is
-        # unreachable (`getenv("")` is always NULL), so it is dropped on the same
-        # "cannot be honoured either way" ground.
-        #
-        # Dropped per ENTRY rather than rejected per SERVER: the sibling entries
-        # are still honourable, and the whole point of this function is that a
-        # server whose launcher needs a config-supplied PATH must keep working.
-        # Logged for the reason the non-object branch logs -- a silent drop reads
-        # as the env-drop bug this function exists to fix. The name is named so
-        # the operator knows which entry to edit; the value never is, since it
-        # can hold a credential.
-        if not key:
-            reason = "empty name"
-        elif "=" in key:
-            reason = "'=' in name"
-        elif "\0" in key:
-            reason = "NUL byte in name"
-        elif "\0" in value:
-            reason = "NUL byte in value"
-        else:
-            env[key] = value
-            continue
-        logger.warning(
-            "MCP server %r declares an invalid 'env' entry %r (%s); ignoring it",
-            name,
-            key,
-            reason,
-        )
-    return argv, env
-
-
-def _split_script_spec(script_path: str) -> tuple[str, str]:
-    """Split a ``"<path>:<func>"`` spec into ``(path, func)``, drive-aware.
-
-    Splits on the LAST colon. A Windows drive letter adds a second colon at
-    index 1 (``C:\\...``); taking the rightmost colon keeps the whole drive path
-    and the trailing func (``C:\\crons\\job.py:run`` -> ``C:\\crons\\job.py`` +
-    ``run``). The only ambiguous input is a bare drive path with no ``:func``
-    suffix, which would otherwise split at the drive colon into the nonsense
-    ``("C", "\\crons\\job.py")`` — so a colon that IS the drive colon does not
-    count as the separator.
-    """
-
-    drive_colon = len(script_path) >= 2 and script_path[1] == ":" and script_path[0].isalpha()
-    func_colon = script_path.rfind(":")
-    if func_colon == -1 or (drive_colon and func_colon == 1):
-        raise ValueError(f"Invalid script path '{script_path}': expected 'path.py:func'")
-    return script_path[:func_colon], script_path[func_colon + 1 :]
-
-
-def _trusted_script_bundle_roots() -> tuple[Path, ...]:
-    """Roots, besides ``crons/``, that legitimately hold a cron script.
-
-    An app ships its cron script inside its OWN tree, so a bundle script's
-    resolved path lands outside ``crons/`` by construction. Two kinds of root
-    provide bundles, matching the two sources
-    ``apps.bridges._registration_source`` reads a manifest from:
-
-    * the BUILTIN manifest sources, which is where a shipped builtin's bundle
-      lives, and which the bridge deliberately reads builtins from so a mutable
-      installed directory cannot borrow a builtin's name.
-    * ``<config_dir>/apps``, a third-party app's installed snapshot.
-
-    The builtin leg delegates to ``apps.execution._builtin_manifest_sources``,
-    the SAME function ``shipped_builtin_app_root`` walks to CHOOSE a builtin's
-    root, rather than assuming that root is under this package. It is not: that
-    function also returns the active edition's
-    ``apps_loader.manifest_sources()``, which can sit anywhere. One authority for
-    both ends is what keeps registration and fire time in agreement -- the
-    registrar is handed a builtin's chosen root as ``app_root``, and the
-    context-free consumers must recognise that same root, or a cron registers and
-    is then refused when it fires. The package directory is admitted ONLY when that
-    walk fails, since a successful walk already reports this package's
-    ``apps/builtins`` and no builtin bundle lives under the package outside it.
-
-    Deliberately NOT delegated to ``skills._trusted_skill_roots``, which today
-    computes a similar set for app-shipped SKILLS. The sets overlap by
-    coincidence, not by rule: a skill is prose the scanner reads, a cron script
-    is code the launcher executes, and the two admit different things (a skill
-    root holds a directory tree with ``SKILL.md``, a script root holds a ``.py``
-    file). Sharing one helper would let a future change to which trees may
-    supply ``SKILL.md`` silently change which files are EXECUTABLE as crons, in
-    a module whose tests would not run.
-
-    Imports are function-local because ``cron_script`` is imported by
-    ``mcp_cron``, which ``apps.bridges`` imports back, so a module-level edge
-    into the apps package would close that cycle.
-    """
-    roots: list[Path] = []
-    try:
-        from kiro_crew.apps.execution import _builtin_manifest_sources
-
-        roots.extend(_builtin_manifest_sources())
-    except Exception:  # noqa: BLE001 — an unavailable seam must not stop resolution
-        # Fallback, on THIS leg only: a composition where the platform seam is not
-        # available, which is how ``_builtin_manifest_sources`` itself degrades. It
-        # is deliberately not appended when the walk succeeded -- the walk's own
-        # first entry is this package's ``apps/builtins``, so the only paths this
-        # would add are ones OUTSIDE the builtins tree, and no builtin bundle lives
-        # there. Admitting the package directory wholesale would make every ``.py``
-        # under it resolvable as a bundle script for no bundle that needs it.
-        roots.append(Path(__file__).parent.resolve())
-    try:
-        from kiro_crew.apps.manager import apps_dir
-
-        roots.append(apps_dir().resolve())
-    except (OSError, ValueError, ImportError):  # an unresolvable home must not stop resolution
-        pass
-    # Order-preserving dedupe: _builtin_manifest_sources may already report this
-    # package's builtins dir, and a repeated root would be checked twice.
-    return tuple(dict.fromkeys(roots))
-
-
-def _bundle_relative_spec(module_part: str, app_root: Path) -> str:
-    """Rebase a bundle-RELATIVE script path onto ``app_root``; pass others through.
-
-    Pure path arithmetic. It touches no filesystem: no ``resolve()``, no
-    ``exists()``, no read. Resolution and canonical containment stay in
-    :func:`resolve_script_path`, which is deliberate -- keeping the join here
-    lets that function's ``resolve()`` line stay exactly as it has always been,
-    and keeps this step's only job legible.
-
-    An absolute spec is returned unchanged, so an app naming a full path is
-    judged by containment rather than silently re-rooted.
-
-    A ``..`` segment is refused LEXICALLY, before any join, in the same order and
-    for the same reason as ``apps.manifest._app_path_refusal``: the verdict
-    is then identical on every host, where deferring to ``resolve()`` would make
-    it host-dependent (on POSIX ``..\\evil.py`` is one odd filename that stays
-    inside the root; on Windows it escapes). Canonical containment in the caller
-    adds what no lexical check can see -- a link inside the root whose target
-    leaves it.
-    """
-    expanded = Path(os.path.expanduser(module_part))
-    if expanded.is_absolute():
-        return module_part
-    if ".." in expanded.parts:
-        raise PermissionError(f"Script path may not traverse upward: {module_part}")
-    return str(app_root / expanded)
-
-
-def resolve_script_path(
-    script_path: str,
-    *,
-    app_root: Path | None = None,
-    allow_bundle_roots: bool = False,
-) -> tuple[str, str]:
-    """Validate and resolve a script path. Returns (file_path, func_name).
-
-    Format: ``"<path>.py:function"``. Default behaviour is the OPERATOR
-    contract, byte for byte: a relative path resolves against the process CWD,
-    and the resolved file must sit under ``<config_dir>/crons/``. ``cron_add``,
-    the CLI and the vault-grant paths pass neither keyword, so nothing below
-    reaches them.
-
-    An app cron's script legitimately lives in the app's own bundle rather than
-    in ``crons/``, and the two keywords are how a caller says so. They are
-    separate because they answer different questions, and each opens one root.
-
-    ``app_root`` says "this spec belongs to THIS app", and is passed where a
-    manifest's own spec is vetted (``apps.bridges``, ``apps.cron_sdk``). It
-    becomes the base a RELATIVE spec resolves against, because ``"job.py:run"``
-    means "next to my manifest" and is the only spelling an app can write
-    without knowing its install location. With no base that resolved against
-    whatever directory the gateway process happened to start in, naming a file
-    that was never there. Containment is that ONE bundle, so app A cannot name a
-    script inside app B's tree.
-
-    ``allow_bundle_roots`` says "this spec was ALREADY vetted and persisted",
-    and is passed only by the consumers that re-resolve a stored ``job.script``
-    holding no app context: the fire-time governance gate, the launcher, and the
-    dashboard's script-source endpoint. Containment is the shared bundle roots,
-    because a stored absolute bundle path is all those callers have to go on. It
-    widens no authoring path: a freshly authored spec must still be under
-    ``crons/``, so ``cron_add`` cannot register a script inside a bundle.
-
-    A bundle root accepts ``.py`` files only, under either keyword. That is a
-    containment control rather than a style rule, and the surface it guards is
-    EXECUTION: the launcher puts the resolved file's directory on ``sys.path``,
-    imports the file as a module and calls ``func_name``, so whatever this
-    function returns is a path the gateway will run. A bundle holds more than
-    code -- ``.app_secret`` is the app's gateway credential (see
-    ``dashboard.token_auth``) and ``data/`` holds app state -- and nothing later
-    in the chain re-checks the suffix, so without it a manifest could name any
-    bundle file as an entry point and have the launcher try to execute it.
-    ``crons/`` keeps no such rule, because it exists only to hold scripts.
-
-    The dashboard's script-source endpoint is NOT part of that reasoning: its
-    read stays pinned to ``crons/``, so a bundle path is refused there with
-    ``script_read_refused`` whatever its suffix.
-
-    Unchanged on every path: a ``..``-bearing relative spec is refused
-    lexically before any join, so the verdict never depends on the host's path
-    grammar; ``.resolve()`` runs BEFORE containment, so a link pointing out of a
-    trusted root is rejected on its target rather than followed;
-    ``is_sensitive_path`` still vets the resolved path; and the body scan
-    (``mcp_cron._vet_script_file``) is a separate gate this function does not
-    speak for. Vault secret GRANTS stay narrower than all of it: their reader
-    (:func:`_read_script_body`) is pinned to ``crons/`` alone and the grant paths
-    pass neither keyword, so a bundle script can register and run but can never
-    be handed a secret.
-    """
-    module_part, func_name = _split_script_spec(script_path)
-
-    if app_root is not None:
-        module_part = _bundle_relative_spec(module_part, app_root)
-    file_path = Path(os.path.expanduser(module_part)).resolve()
-    if not file_path.exists():
-        raise FileNotFoundError(f"Script file not found: {file_path}")
-    if reason := sensitive_path_refusal(str(file_path)):
-        if is_unverifiable_path_refusal(reason):
-            raise PermissionError(reason)
-        raise PermissionError(f"Script path blocked by security policy: {file_path}")
-    crons_dir = (config_dir() / "crons").resolve()
-    if app_root is None and file_path.is_relative_to(crons_dir):
-        return str(file_path), func_name
-    if app_root is not None:
-        bundle_roots: tuple[Path, ...] = (app_root.resolve(),)
-    elif allow_bundle_roots:
-        bundle_roots = _trusted_script_bundle_roots()
-    else:
-        bundle_roots = ()
-    for root in bundle_roots:
-        if not file_path.is_relative_to(root):
-            continue
-        if file_path.suffix.lower() != ".py":
-            raise PermissionError(f"App bundle script must be a .py file, got: {file_path}")
-        return str(file_path), func_name
-    admitted = bundle_roots if app_root is not None else (crons_dir, *bundle_roots)
-    roots_shown = ", ".join(str(r) for r in admitted)
-    raise PermissionError(f"Script must be under one of {roots_shown}, got: {file_path}")
-
-
-def _resolve_internal_secret(port: int) -> str:
-    """Internal secret for ScriptContext HTTP calls (e.g. notify -> /api/send-message).
-
-    The gateway generates its secret at startup and publishes it per listener as
-    ``run/gateway-<port>.secret`` (with ``config_dir()/.local_secret`` as the
-    home-wide fallback); the ``KIROCREW_INTERNAL_SECRET`` env var is normally unset,
-    so fall back to the file via the shared ``config.loader.read_local_secret``
-    helper (single home for that read). Without this the sandbox sends an empty
-    ``X-Internal-Secret`` and every code-cron notify gets HTTP 403.
-
-    Takes the ALREADY-RESOLVED dial port rather than resolving its own. The caller
-    resolves the port ONCE and passes the same value here and into
-    ``_KIROCREW_DIAL_PORT``. Resolving twice -- once for the credential, once for the
-    child -- is a TOCTOU: a ``--port auto`` gateway that binds between the two calls
-    would mint the credential for one port and tell the child to dial another, and
-    the mismatched credential 403s the callback. One resolution makes that
-    unrepresentable, which is what the ``_KIROCREW_DIAL_PORT`` mechanism promised.
-    """
-    env_secret = os.environ.get("KIROCREW_INTERNAL_SECRET", "")
-    if env_secret:
-        return env_secret
-    # v4 loopback LITERAL, matching the http://127.0.0.1 dial: a single-family
-    # gateway (v4-only or wildcard/container) still authenticates, where the
-    # ambiguous ``localhost`` would demand both families and refuse it.
-    return read_local_secret(port, dial_host="127.0.0.1")
-
-
-def _child_internal_secret(
-    provider: Callable[[], str] | None,
-    port: int,
-) -> str:
-    """The secret the script child sends as ``X-Internal-Secret``.
-
-    A ``provider`` returns the gateway's LIVE in-memory secret and takes
-    precedence: the in-process scheduler runs inside the gateway that minted
-    that value, so handing back its own secret is authoritative. Only when it
-    yields nothing (or no provider was given — a runner constructed outside a
-    gateway process, or a gateway with no dashboard) does resolution fall back
-    to the env/file derivation. The provided value is used only to write the
-    0600 temp file the child reads; it is never logged, put in the env, or
-    placed in an error string.
-    """
-    if provider is not None:
-        live = provider()
-        if live:
-            return live
-    return _resolve_internal_secret(port)
-
-
-def _resolve_dial_port() -> int:
-    """The ONE port this cron dials, used for both the credential and the child.
-
-    The parent mints the credential and the child sends it, so a second independent
-    resolution in the child is exactly how the two diverge: ``ScriptContext`` reads
-    ``KIROCREW_PORT``, which is 5476 on a ``--port auto`` gateway, while the parent
-    would have minted for the real ephemeral port -- credential for one gateway,
-    request to another. One resolution, injected as ``_KIROCREW_DIAL_PORT``, makes
-    that mismatch unrepresentable.
-
-    Delegates to :func:`resolve_serving_port`, the shared gateway-side resolver that
-    prefers ``KIROCREW_BOUND_PORT`` over an inherited ``KIROCREW_PORT`` -- the cron
-    scheduler runs inside the gateway, so the bound port is ground truth and a
-    sibling-naming ``KIROCREW_PORT`` must not win.
-    """
-    return resolve_serving_port()
-
-
-# How far BEYOND its kept slice each diagnostic-site pattern redaction reads. A
-# credential straddling the slice boundary is only detectable while the bytes
-# on the far side are still present -- but redacting the WHOLE capture to get
-# them costs a multiple of an unbounded string (``proc.communicate`` caps
-# neither stream, and ``redact_credentials`` materialises its base64 runs), so
-# a script streaming gigabytes would OOM the gateway in redaction that survived
-# capture. Redacting a fixed window that overshoots the slice by the streaming
-# redactor's credential-holdback ceiling keeps the footprint constant. Two
-# credential classes are exempted from the margin because a fixed window
-# cannot cover them: granted vault values (shapeless, unbounded -- so
-# ``_scrub_grant_values`` runs over the whole capture BEFORE the window is
-# cut; exact-substring replacement carries none of the amplification this
-# window exists to bound) and severed credentials on the tail-keeping
-# window, where the cut removes the ANCHOR a pattern needs --
-# ``_safe_tail_redaction_window`` masks both severed shapes as classes
-# (label-paired open private-key blocks, and the severed line's leading
-# non-whitespace run) rather than per pattern.
-_REDACT_STRADDLE_MARGIN = _STREAM_HOLDBACK_JWT_MAX
-
-# How much of a failed script's stderr is reported, taken from the END.
-_MAX_SCRIPT_STDERR_TAIL = 500
-
-# How much of an unparsable script stdout is reported, taken from the START.
-_MAX_BAD_OUTPUT_HEAD = 200
-
-#: Private-key PEM block markers, with the SAME label class the batch
-#: redactor's PEM alternative anchors on (``[A-Z ]*PRIVATE KEY``). Only
-#: private-key blocks are tracked: they are the one secret PEM class the
-#: redactor masks, and they have no length ceiling, so they are the one class
-#: the straddle margin cannot cover on a tail-keeping window. The label is
-#: captured so an END can only close a block whose label it MATCHES -- a
-#: certificate footer (or any foreign END line) interleaved inside an open
-#: private-key block is body text, not a close.
-_PEM_KEY_MARKER_RE = re.compile(r"-----(BEGIN|END) ([A-Z ]*PRIVATE KEY)-----")
-
-#: Everything a complete private-key BEGIN marker could start with. Recognises
-#: the cut landing INSIDE a marker, where neither the prefix scan (marker
-#: incomplete before the cut) nor the window's own pattern pass (anchor
-#: destroyed) can see the block that just opened.
-_PEM_BEGIN_LITERAL = "-----BEGIN "
-_PEM_SEVERED_LABEL_RE = re.compile(r"[A-Z ]*-{0,4}\Z")
-
-
-def _may_end_inside_begin_marker(pre_cut_line: str) -> bool:
-    """True when ``pre_cut_line`` could end with a BEGIN marker cut mid-marker.
-
-    ``pre_cut_line`` is the severed line's content BEFORE the cut (bounded by
-    the caller). A marker severed by the cut leaves a nonempty PREFIX of
-    ``-----BEGIN <label>-----`` at the line's end -- possibly after arbitrary
-    inline prose (``Error: dumping -----BEG``), so the check is on the line's
-    SUFFIX, not its start. Two forms: the suffix is a proper prefix of the
-    ``-----BEGIN `` literal itself, or the literal is complete and everything
-    after it to the cut is label characters plus at most four closing dashes.
-    Either way the label (and whether it names a private key) is unknowable
-    from this side of the cut alone, so the caller fails closed. A trailing
-    dash of ordinary prose also matches the first form; that costs a
-    tag-only report for one rare line shape, the safe direction.
-    """
-    for k in range(1, len(_PEM_BEGIN_LITERAL)):
-        if pre_cut_line.endswith(_PEM_BEGIN_LITERAL[:k]):
-            return True
-    idx = pre_cut_line.rfind(_PEM_BEGIN_LITERAL)
-    if idx == -1:
-        return False
-    return (
-        _PEM_SEVERED_LABEL_RE.fullmatch(pre_cut_line[idx + len(_PEM_BEGIN_LITERAL) :]) is not None
-    )
-
-
-def _pem_open_label(text: str, pos: int, endpos: int, open_label: str | None = None) -> str | None:
-    """Walk PEM key markers in ``text[pos:endpos]``; return the open label.
-
-    Label-paired: an END closes only the block whose label it matches, so a
-    foreign END line (a certificate footer) inside an open key block is body
-    text. A BEGIN inside an open block cannot nest (PEM has no nesting): the
-    outer block stays open -- fail closed.
-    """
-    for m in _PEM_KEY_MARKER_RE.finditer(text, pos, endpos):
-        kind, label = m.group(1), m.group(2)
-        if open_label is None:
-            if kind == "BEGIN":
-                open_label = label
-        elif kind == "END" and label == open_label:
-            open_label = None
-    return open_label
-
-
-def _mask_from_open_block(window: str, label: str) -> str:
-    """Mask ``window`` through the labelled END line of an open PEM block."""
-    close = window.find(f"-----END {label}-----")
-    if close == -1:
-        return _REDACTED_CREDENTIAL_TAG
-    close_nl = window.find("\n", close)
-    kept_after = window[close_nl + 1 :] if close_nl != -1 else ""
-    return _REDACTED_CREDENTIAL_TAG + "\n" + kept_after
-
-
-def _safe_tail_redaction_window(text: str, keep: int) -> str:
-    """Return the pattern-redaction input for a TAIL-keeping ``keep`` slice.
-
-    The window is the last ``keep + _REDACT_STRADDLE_MARGIN`` chars of
-    ``text``. Cutting there can sever a credential's ANCHOR from the body the
-    pattern would mask, so fail-closed rules cover the shapes a severed
-    credential can take, without enumerating credential patterns:
-
-    - MULTI-LINE (private-key PEM, unbounded): walk the discarded prefix's
-      PEM markers (bounded ``finditer`` state machine, no copies) pairing
-      each END with its matching BEGIN label; when the window starts inside a
-      block that never closed, mask the retained bytes through that block's
-      OWN labelled END line -- or the whole window when it never closes. The
-      SEVERED LINE gets the same walk: a BEGIN marker sitting after the cut
-      on that line opens a block whose body follows it, so masking the line
-      alone would delete the anchor and hand the body to the pattern pass
-      unanchored -- the walk continues through the severed segment and an
-      open block at its end is masked through its END like any other.
-
-    - SINGLE-LINE (JWT, Bearer, token URL, base64 run): when the window
-      starts mid-line, a broken single-line credential can sit anywhere on
-      the severed line -- directly at the cut, after whitespace, or stranded
-      from an anchor word (``Bearer``) the cut left in the prefix -- so the
-      severed line's whole in-window remainder is masked as a unit. The cost
-      is one partial line of diagnostics that was already cut anyway. When
-      the cut lands inside a BEGIN marker itself -- with or without inline
-      prose before the marker on that line -- the block's label is split
-      across the cut and unknowable, so the whole window fails closed to the
-      tag.
-    """
-    start = len(text) - (keep + _REDACT_STRADDLE_MARGIN)
-    if start <= 0:
-        return text
-    window = text[start:]
-    open_label = _pem_open_label(text, 0, start)
-    if open_label is not None:
-        return _mask_from_open_block(window, open_label)
-    if text[start - 1] not in "\r\n":
-        line_start = text.rfind("\n", 0, start) + 1
-        pre_cut_line = text[max(line_start, start - 256) : start]
-        if _may_end_inside_begin_marker(pre_cut_line):
-            return _REDACTED_CREDENTIAL_TAG
-        line_end = window.find("\n")
-        if line_end == -1:
-            return _REDACTED_CREDENTIAL_TAG
-        severed_open = _pem_open_label(window, 0, line_end)
-        if severed_open is not None:
-            # A BEGIN marker after the cut on the severed line: its block's
-            # body follows in the remainder, and the line mask below would
-            # delete the anchor -- mask through the labelled END instead.
-            return _mask_from_open_block(window[line_end:], severed_open)
-        return _REDACTED_CREDENTIAL_TAG + window[line_end:]
-    return window
-
-
-def _publish_script_session_token(clean_env: dict[str, str], job_id: str) -> str:
-    """Attach the signed token naming ``cron:<job id>`` to a script child's env.
-
-    A script cron's MCP children reach the gateway's internal API under the job's
-    session key, and that API accepts a declared key only behind a transport
-    attestation. The unix-socket peer walk cannot supply one here: nothing
-    publishes a signed pid mapping for the sandbox launcher's pid, so the
-    ancestry walk resolves no session and the middleware attaches no kernel
-    attestation. The signed token is the channel that remains, minted with the
-    same primitive every ACP session uses.
-
-    One token per run: its mapping exists for the life of the run and is removed
-    when the run ends, so completed runs accumulate no mappings or orphans.
-    There is no cache and nothing to evict. The caller retracts the returned
-    token in its finally block; a refused unlink is reported at WARNING.
-
-    Blocking file I/O, on the cron worker thread rather than the event loop.
-    A publication failure leaves a token the verifier refuses, which costs the
-    child calls that need an attested identity, never the run itself.
-    """
-    from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV, mint_stub_session_token
-    from kiro_crew.session_token_sig import publish_session_token
-
-    token = mint_stub_session_token()
-    publish_session_token(token, f"cron:{job_id}")
-    clean_env[STUB_SESSION_TOKEN_ENV] = token
-    return token
-
-
+    head = f"Script exited with code {returncode}."
+    if not tail:
+        return f"{head} It wrote no error output.\n{_SCRIPT_EXIT_NEXT_STEP}"
+    budget = _MAX_SCRIPT_STDERR_TAIL - len(head) - 30 - len(_SCRIPT_EXIT_NEXT_STEP) - 2
+    kept = tail[-budget:]
+    if len(tail) > len(kept) and tail[-len(kept) - 1] != "\n":
+        kept = kept[kept.find("\n") + 1 :] if "\n" in kept else ""
+    if not kept:
+        kept = tail[tail.rfind("\n") + 1 :][: budget - 3] + "..."
+    return f"{head} The end of its error output:\n{kept}\n\n{_SCRIPT_EXIT_NEXT_STEP}"
+
+
+@_once_more_after_a_config_save
 def run_script_sandboxed(
     script_path: str,
     job_id: str,
@@ -2255,6 +208,7 @@ def run_script_sandboxed(
     secret_env_pin: str = "",
     delivery: str = "",
     internal_secret_provider: Callable[[], str] | None = None,
+    job_env: dict[str, str] | None = None,
 ) -> dict:
     """Run a cron script in a sandboxed subprocess via wrap_argv().
 
@@ -2313,7 +267,12 @@ def run_script_sandboxed(
             delivery=delivery,
         )
         if secret_err:
-            return {"status": "error", "error": f"❌ {secret_err}"}
+            failure: dict[str, Any] = {"status": "error", "error": f"Error: {secret_err}"}
+            if secret_err in GRANT_REAPPROVAL_ERRORS:
+                # Healed only by re-approving the grant over the current code;
+                # the scheduler resurfaces a pending request for exactly that.
+                failure["grant_stale"] = True
+            return failure
         # Granted scripts get an EMPTY private dir as sys.path[0] (sibling
         # imports from the agent-writeable live crons/ dir fail instead of
         # running with the secrets). The verified body itself travels over
@@ -2346,6 +305,17 @@ def run_script_sandboxed(
     # prepended. Both spellings are stripped because CPython
     # realpaths the script dir when computing sys.path[0].
     _kiro_pkg_parent = str(Path(__file__).resolve().parent.parent)
+    # Marks the ONE stdout line the launcher writes with the run's status. The
+    # script body shares that stdout, so an unmarked line it prints -- its own
+    # JSON summary, say ``{"status": "done"}`` -- is never read as the status,
+    # even when the body ends the process before the launcher reports.
+    envelope_tag = _new_envelope_tag()
+    # The cc/strict sandbox scrubs policy markers after the parent builds the
+    # environment. Restore only the gateway-derived cache settings in the
+    # launcher, before platform boot; never pass the policy source or headers.
+    from kiro_crew.agent import policy_cache_only_env
+
+    policy_env = policy_cache_only_env()
     if stdin_payload is not None:
         assert pinned_dir is not None
         _launcher_dirs = (pinned_dir, os.path.realpath(pinned_dir))
@@ -2367,6 +337,10 @@ def run_script_sandboxed(
             "import base64, json, os, types\n"
         )
     launcher = prelude + (
+        # The child's own clock, read before anything slow: a local MCP call must be
+        # answered within ``_local_call_window`` of here, inside the parent's kill.
+        "import time\n"
+        "_kc_started = time.monotonic()\n"
         # A granted run receives {body_b64, secrets} over STDIN, before any
         # other work: the verified bytes are executed directly (no pathname to
         # swap between verification and exec), and the secrets enter
@@ -2377,14 +351,21 @@ def run_script_sandboxed(
         f"_payload = json.loads(sys.stdin.readline()) if {bool(stdin_payload)!r} else None\n"
         "if _payload:\n"
         "    os.environ.update(_payload['secrets'])\n"
+        f"os.environ.update({policy_env!r})\n"
         "from kiro_crew.config.loader import KiroCrewConfig\n"
         "from kiro_crew.platform.bootstrap import boot_platform\n"
+        # Seconds after ``_kc_started`` at each step, sent with the status (see
+        # ``_log_run_timings``).
+        "_kc_marks = {'imports': time.monotonic() - _kc_started}\n"
         "boot_platform(KiroCrewConfig.load())\n"
+        "_kc_marks['boot'] = time.monotonic() - _kc_started\n"
         # Before the script body, so a dead filesystem can never be reported as
         # a successful no-op run.
         "from kiro_crew.cron_script import child_persistence_preflight\n"
         "child_persistence_preflight()\n"
         "from kiro_crew.cron_script import ScriptContext, Skip, Done, Report\n"
+        # Before the script's own directory joins sys.path, which could shadow it.
+        "import inspect\n"
         # Record the granted key NAMES so _clean_cron_env strips them from
         # every descendant env (ctx.call_tool's MCP server subprocess): the
         # grant authorizes THIS approved body, not the binaries it calls.
@@ -2405,13 +386,29 @@ def run_script_sandboxed(
         "else:\n"
         f"    with open({file_path_str!r}, 'rb') as f:\n"
         "        _src = f.read()\n"
+        # The stream and writer the status envelope goes out on, bound before
+        # the script body runs so a body that rebinds ``sys.stdout`` cannot
+        # swallow it. The envelope line opens with a newline (a body that left
+        # a partial line cannot fuse with it) and carries ``envelope_tag``.
+        "_kc_out = sys.stdout\n"
+        "def _kc_emit(_env):\n"
+        f"    _kc_out.write('\\n' + {envelope_tag!r} + json.dumps(_env) + '\\n')\n"
+        "    _kc_out.flush()\n"
         f"exec(compile(_src, {file_path_str!r}, 'exec'), mod.__dict__)\n"
         f"fn = getattr(mod, {func_name!r}, None)\n"
         "if fn is None:\n"
-        f"    print(json.dumps({{'status': 'error', 'error': 'Function not found'}}))\n"
+        "    _kc_emit({'status': 'error', 'error': 'Function not found'})\n"
+        "    sys.exit(0)\n"
+        # Called unawaited, an async def only builds a coroutine: nothing in it
+        # would run, and the run would still read as ok.
+        "if inspect.iscoroutinefunction(fn):\n"
+        "    _kc_emit({'status': 'error', 'error': 'Function is async def; use a plain def'})\n"
         "    sys.exit(0)\n"
         f"job = types.SimpleNamespace(id={job_id!r}, message={job_message!r})\n"
-        "ctx = ScriptContext(job=job)\n"
+        "ctx = ScriptContext(\n"
+        f"    job=job, _mcp_answer_by=_kc_started + {_local_call_window(timeout)!r}\n"
+        ")\n"
+        "_kc_marks['ready'] = time.monotonic() - _kc_started\n"
         "try:\n"
         "    fn(ctx)\n"
         "    _envelope = {'status': 'ok'}\n"
@@ -2422,14 +419,21 @@ def run_script_sandboxed(
         "except Report as r:\n"
         "    _envelope = {'status': 'report', 'message': r.message}\n"
         "except Exception as e:\n"
-        "    _envelope = {'status': 'error', 'error': str(e)}\n"
+        # The type names the failure when the text is empty (a bare ``assert``)
+        # or reads as a value (``KeyError`` prints only the missing key).
+        "    _msg = str(e)\n"
+        "    _envelope = {'status': 'error', 'error': (\n"
+        "        type(e).__name__ + ': ' + _msg if _msg else type(e).__name__\n"
+        "    )}\n"
         "finally:\n"
         "    ctx.close()\n"
+        "_kc_marks['body'] = time.monotonic() - _kc_started\n"
         # Probe again before any non-error envelope: a sandbox torn down WHILE
         # the body ran passed the preamble probe, and its run persisted nothing.
         "if _envelope['status'] != 'error':\n"
         "    child_persistence_preflight()\n"
-        "print(json.dumps(_envelope))\n"
+        "_envelope['timings'] = _kc_marks\n"
+        "_kc_emit(_envelope)\n"
     )
 
     # A granted launcher is born inside the private pinned dir, as defense in
@@ -2457,6 +461,14 @@ def run_script_sandboxed(
     from kiro_crew.session_token_sig import retract_session_token
 
     script_session_token = ""
+    # Per-run temp dir; ``cron_scratch_used`` turns True once a child
+    # exists, after which the sweep -- not this function -- reclaims it.
+    cron_scratch: Path | None = None
+    cron_scratch_used = False
+    # What a timed-out child printed before it was killed.
+    timed_out_output: dict[str, str] = {}
+    # The read end of the launcher's stopped-before-exec pipe (``launch_refused_pipe``).
+    refused_mark: int | None = None
     try:
         try:
             # Tighten the DACL BEFORE writing the secret bytes so the file is
@@ -2520,15 +532,13 @@ def run_script_sandboxed(
         # ~/.pypirc open to the child, while a fixed command has always run
         # ``cc``. The static body vet cannot be the fence (its own docstring
         # says so and names the sandbox as the runtime control), so the two
-        # cron spawn paths are aligned on ``cc`` here. ``cc`` is the Claude
-        # Code provider's tier, and on macOS it deliberately leaves ``~/.aws``
-        # readable for that provider's Bedrock ``credential_process`` auth
-        # (see ``sandbox._seatbelt_profile``); a cron borrowing the tier
-        # inherits that residual, which is the same exposure the command path
-        # has always had there. A script that needs a host credential takes
-        # the existing route an operator already approves per job: a vault
-        # secret_env grant, which runs ``strict`` and injects the one approved
-        # secret instead of exposing a store.
+        # cron spawn paths are aligned on ``cc`` here. ``cc`` hides ``~/.aws``
+        # on both Linux and macOS and keeps only ``~/.aws/config`` readable,
+        # so ``credential_process`` auth still resolves. A vault secret_env
+        # grant runs ``strict`` and injects each approved secret as an env
+        # string, so it restores no credential FILE these tiers hide (an SSO
+        # cookie jar, say). Nor does ``ctx.call_tool``: the MCP server it
+        # starts runs inside this same sandbox.
         sandbox_mode = "strict" if stdin_payload is not None else "cc"
         # ``seal_hidden_dirs=hidden``: a granted script has no business WRITING into
         # the crons dir or its own parent -- they are hidden so it cannot read a mutable
@@ -2538,8 +548,16 @@ def run_script_sandboxed(
         # is cc-only), so sealing their stand-in read-only is safe: a stray write now
         # fails loudly with EROFS instead of being lost. The seal is opt-in per mask, so
         # nothing else this spawn hides is affected.
+        # The scratch ROOT is masked for every sandboxed process, so this run's
+        # own directory is carved back out as a private read-write window.
+        cron_scratch = _allocate_cron_scratch(job_id)
+        seen = published_config_files()
         sandboxed_argv, sandbox_cleanup = wrap_argv(
-            argv, mode=sandbox_mode, extra_hidden_dirs=hidden, seal_hidden_dirs=True
+            argv,
+            mode=sandbox_mode,
+            extra_hidden_dirs=hidden,
+            seal_hidden_dirs=True,
+            extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
         )
         if stdin_payload is not None and sandboxed_argv == argv:
             # On a host with no OS sandbox backend, the unsandboxed-exec
@@ -2550,7 +568,7 @@ def run_script_sandboxed(
             # what the operator approved, so refuse rather than degrade.
             return {
                 "status": "error",
-                "error": "❌ secret-bearing cron runs require an OS sandbox "
+                "error": "Error: secret-bearing cron runs require an OS sandbox "
                 "backend; this host runs scripts unsandboxed "
                 "(sandbox_allow_unsandboxed_exec), where a grant's isolation "
                 "cannot be enforced. Revoke the grant to run this script "
@@ -2560,6 +578,11 @@ def run_script_sandboxed(
         # Build clean env: secrets (Slack tokens, owner id, internal secret)
         # are never inherited; the internal secret is passed via the 0600 file.
         clean_env = _clean_cron_env()
+        _overlay_job_env(clean_env, job_env, granted=stdin_payload is not None, job_id=job_id)
+        if cron_scratch is not None:
+            # The whole temp triple, not only the keys the gateway carried, so
+            # a child under a unit with no TMPDIR stops defaulting to /tmp.
+            clean_env.update(tmp_env(cron_scratch))
         # Operator-granted vault secrets are NOT placed in the child's execve
         # environment: /proc/<pid>/environ is the startup-env snapshot and is
         # readable by any same-UID process, so they travel in the stdin
@@ -2611,41 +634,40 @@ def run_script_sandboxed(
         # other run, and clearing it here is exactly how a rerun eats the
         # cancel aimed at a run still in its backoff.
         #
-        # Status is "skipped", NOT "error". This is a second overlap guard behind
-        # the scheduler's own (which logs "previous execution still running,
-        # skipping" and returns silently), covering the tail where a claimed
-        # worker outlives its deadline: the first guard clears while the child
-        # runs on. Beyond that tail it earns its place for a different reason --
-        # it is what keeps the job-keyed cancel flag unambiguous. Every
-        # cancellation surface here takes a job id ALONE, so two concurrent runs
-        # of one job make "cancel this job" undecidable however the scheduler
-        # arrived at them; refusing the overlap is what gives _CANCELLED_PROC_JOBS
-        # a single owner. An overlapping wake is not a job defect, so it must not
-        # count a failure strike toward auto-pause -- inflating strikes for a
-        # transient condition is the harm this change exists to reduce.
+        # Status is "skipped", NOT "error": an overlapping wake is not a job
+        # defect and must not count a strike toward auto-pause. This second
+        # overlap guard covers a worker that outlives its deadline after the
+        # scheduler's guard clears, and gives _CANCELLED_PROC_JOBS one owner:
+        # every cancel takes a job id alone, so two concurrent runs of one job
+        # would make "cancel this job" ambiguous.
         if not _begin_spawn(job_id):
             return {
                 "status": "skipped",
                 "error": "Another run of this job is already starting or running",
             }
+        spawned_at = time.monotonic()
+        refused_fds: tuple[int, ...] = ()
         try:
+            # Inside the try, so a pipe that cannot be made (EMFILE) releases the claim.
+            refused_mark, refused_fds = launch_refused_pipe(clean_env, sandbox_cleanup)
             proc = popen_limited(
                 sandboxed_argv,
                 stdin=subprocess.PIPE if stdin_payload is not None else None,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=clean_env,
+                pass_fds=refused_fds,
                 start_new_session=True,
+                # Windows ignores start_new_session, so the child would share the
+                # gateway's console group and die on a Ctrl+C typed there. Its own
+                # group leaves the run's end to the cron stop path. 0 on POSIX.
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
                 abort_retry=lambda: _spawn_cancelled(job_id),
-                # Locale decoding, declared deliberate. A cron runs an ARBITRARY
-                # command, so its output is in the host's encoding, not
-                # necessarily UTF-8. Forcing encoding="utf-8" with
-                # errors="replace" turned every non-UTF-8 byte into U+FFFD
-                # BEFORE the output was persisted and delivered -- irreversible
-                # corruption of the very thing the user asked to see. Locale
-                # decoding is what their shell does, and it is what this call
-                # did before the encoding gate was satisfied by pinning it.
-                text=True,  # subprocess-encoding: locale
+                # A granted child runs under -I, which ignores PYTHONUTF8. Text
+                # mode reads it in the locale's encoding outside UTF-8 mode and
+                # as UTF-8 in it. Windows has no OS sandbox backend to hold a
+                # grant. An ungranted run is read as bytes, for _script_text.
+                text=stdin_payload is not None,  # subprocess-encoding: locale
             )
         except Exception:
             # No child exists, so a cancel recorded against this spawn can never
@@ -2655,6 +677,10 @@ def run_script_sandboxed(
             if _abandon_spawn(job_id):
                 return {"status": "cancelled", "error": "Cancelled by user"}
             raise
+        finally:
+            for fd in refused_fds:
+                os.close(fd)
+        cron_scratch_used = True
         if _finish_spawn(job_id, proc):
             # The cancel raced the successful spawn, so the child is live and was
             # never registered: this is the only place that can still stop it.
@@ -2662,36 +688,53 @@ def run_script_sandboxed(
             # stopped while it ran on and mutated state.
             _kill_proc_group(proc)
             _drain_after_kill(proc, job_id)
+            # Reaped before its owner was recorded: the marker still names this
+            # gateway, so the sweep would keep the dir. Nothing uses it now.
+            cron_scratch_used = False
             return {"status": "cancelled", "error": "Cancelled by user"}
         try:
+            if not _record_cron_scratch_owner(cron_scratch, proc):
+                _kill_proc_group(proc)
+                _drain_after_kill(proc, job_id)
+                # The sweep skips a gateway-named or linked marker; the child is
+                # reaped, so remove the dir here (rmtree never follows a link).
+                cron_scratch_used = False
+                return {"status": "error", "error": _SCRATCH_OWNER_ERROR}
             try:
-                stdout, stderr = proc.communicate(
+                raw_stdout, raw_stderr = proc.communicate(
                     input=(stdin_payload + "\n") if stdin_payload is not None else None,
                     timeout=timeout,
                 )
+                exited_at = time.monotonic()
+                stdout, stderr = _script_text(raw_stdout), _script_text(raw_stderr)
             except subprocess.TimeoutExpired:
                 # Popen.communicate does not kill the child on timeout
                 # (unlike subprocess.run) — clean up before re-raising.
                 _kill_proc_group(proc)
-                _drain_after_kill(proc, job_id)
+                streams = _drain_after_kill(proc, job_id)
+                if isinstance(streams, tuple):
+                    printed = _script_output(
+                        _script_text(streams[0]),
+                        _script_text(streams[1]),
+                        envelope_tag,
+                        resolved_secret_env,
+                    )
+                    timed_out_output = {"output": printed} if printed else {}
                 raise
         finally:
             cancelled = _unregister_proc(job_id, proc)
         if cancelled:
             return {"status": "cancelled", "error": "Cancelled by user"}
+        # Kept on every outcome below, so the run's history shows what it printed.
+        printed = _script_output(stdout or "", stderr or "", envelope_tag, resolved_secret_env)
+        output = {"output": printed} if printed else {}
 
         # Any non-zero exit is a failure, even with stdout: the launcher's own
         # code exits 0 after its envelope, so a non-zero exit means the run
         # failed, and a status-shaped stdout line cannot outvote it.
         if proc.returncode != 0:
-            # Report the TERMINAL stderr context, not the head. A process that
-            # dies hard leaves its diagnosis LAST -- the traceback is the final
-            # thing written -- while whatever a startup path logged first (a
-            # data-home migration warning, a deprecation notice, an import
-            # banner) sits in front of it. Bounding from the head therefore
-            # reports the noise and truncates the cause, and the operator reads
-            # a cron failure whose message describes something that did not kill
-            # the job.
+            # Report the stderr TAIL, not the head: a process that dies hard
+            # writes its traceback last, after any startup warnings.
             #
             # ``rstrip`` first so a trailing newline does not spend part of the
             # budget, and so an all-whitespace stderr still falls through to the
@@ -2712,11 +755,18 @@ def run_script_sandboxed(
             # past the kept region (see ``_REDACT_STRADDLE_MARGIN``).
             scrubbed = _scrub_grant_values(stderr.rstrip(), resolved_secret_env)
             tail = redact(_safe_tail_redaction_window(scrubbed, _MAX_SCRIPT_STDERR_TAIL))
-            error_text = tail[-_MAX_SCRIPT_STDERR_TAIL:] if tail else f"exit {proc.returncode}"
-            return {"status": "error", "error": error_text}
+            failure = {
+                "status": "error",
+                "error": _script_exit_error(proc.returncode, tail),
+                "exit_code": proc.returncode,
+                **output,
+            }
+            if refused_by_config_save(stderr, seen, refused_mark):
+                failure[_CONFIG_SAVE_REFUSED] = True
+            return failure
 
         try:
-            parsed = json.loads(stdout.strip().split("\n")[-1])
+            parsed = json.loads(_envelope_line(stdout, envelope_tag))
             # The launcher's status JSON carries str(e) from the script's own
             # exception — the one child-diagnostic path that does NOT flow
             # through the stderr redaction above. Scrub granted values from
@@ -2731,8 +781,13 @@ def run_script_sandboxed(
                 for k, v in parsed.items():
                     if k != "status" and isinstance(v, str):
                         parsed[k] = _scrub_grant_values(v, resolved_secret_env)
+            if isinstance(parsed, dict):
+                # A started script cannot ask for the rerun.
+                parsed.pop(_CONFIG_SAVE_REFUSED, None)
+                _log_run_timings(job_id, exited_at - spawned_at, parsed.pop("timings", None))
+                parsed.update(output)
             return parsed
-        except (json.JSONDecodeError, IndexError):
+        except (json.JSONDecodeError, LookupError):
             # Redact BEFORE truncating: slicing first could cut a credential at
             # the boundary, leaving its unredacted head in the diagnostic. Same
             # split as the stderr tail above: the grant scrub reads the WHOLE
@@ -2746,31 +801,56 @@ def run_script_sandboxed(
                     "Bad output: "
                     f"{redact(scrubbed_out[: _MAX_BAD_OUTPUT_HEAD + _REDACT_STRADDLE_MARGIN])[:_MAX_BAD_OUTPUT_HEAD]}"
                 ),
+                **output,
             }
     except subprocess.TimeoutExpired:
-        return {"status": "error", "error": f"Script timed out after {timeout}s"}
+        return {
+            "status": "error",
+            "error": f"Script timed out after {timeout}s",
+            **timed_out_output,
+        }
     except SandboxUnavailableError as exc:
         # Same reasoning as run_command_sandboxed: a host with no sandbox backend
         # must surface a failed job carrying the remedy, not an escaping
         # exception the scheduler cannot attribute to this job.
         return {"status": "error", "error": f"{_SANDBOX_UNAVAILABLE_PREFIX}{exc}"}
     finally:
+        if refused_mark is not None:
+            os.close(refused_mark)
         retract_session_token(script_session_token)
         Path(launcher_path).unlink(missing_ok=True)
         Path(secret_path).unlink(missing_ok=True)
         if pinned_dir:
             shutil.rmtree(pinned_dir, ignore_errors=True)
+        if not cron_scratch_used:
+            _discard_unused_cron_scratch(cron_scratch)
         if sandbox_cleanup:
             Path(sandbox_cleanup).unlink(missing_ok=True)
 
 
 _MAX_COMMAND_OUTPUT = 65536  # 64KB cap
 
+# How much of a failed command's stderr its run keeps, in characters, taken from
+# the END. Room for a long traceback in full, inside the history trace's 50KB cap
+# while the text takes one byte a character.
+_MAX_COMMAND_STDERR = 32 * 1024
+
+# How much of a failed command's stdout its run keeps, in characters, taken from
+# the START. The trace keeps its head and stdout comes first, so with the stderr
+# above this fits the 50KB cap, and the stderr end is not cut away behind stdout,
+# while the text takes one byte a character.
+_MAX_FAILED_COMMAND_STDOUT = 16 * 1024
+
+# A failed run's stdout cut moves back to a line break only when that loses at
+# most this many chars; past it the cut lands mid-line, so one over-long line
+# does not empty the kept text.
+_LINE_CUT_SLACK = 1024
+
 # Leads a cron failure caused by the fail-closed sandbox rather than by the job
 # itself. The distinction matters to the reader: the job is fine, the host cannot
 # isolate it, and the remedy is a config opt-in — which the wrapped message
 # carries verbatim.
-_SANDBOX_UNAVAILABLE_PREFIX = "❌ Cron could not run in an OS sandbox: "
+_SANDBOX_UNAVAILABLE_PREFIX = "Error: Cron could not run in an OS sandbox: "
 
 
 def _resolve_command_shell() -> str | None:
@@ -2820,13 +900,24 @@ def _resolve_command_shell() -> str | None:
     return None
 
 
-# Per-shell-path memoization for the POSIX-strict probe. The probe itself
-# spawns a child, so caching it means each candidate is fingerprinted at most
-# once per gateway process; a subsequent command cron with the same resolved
-# shell does no extra work.
-_POSIX_STRICT_CACHE: dict[str, bool] = {}
+# Per-shell-path memoization for the POSIX-strict probe: ``True`` for a shell
+# that passed, kept for the life of the gateway process, or the ``_now()`` at
+# which its last probe failed. The probe itself spawns a child, so a passing
+# candidate is fingerprinted at most once per process and a subsequent command
+# cron with the same resolved shell does no extra work. A failure is believed
+# only for ``_POSIX_STRICT_RETRY_SECS``: the probe fails for reasons that pass
+# on their own (its timeout on a busy host, a fork refused with EAGAIN, a sandbox
+# launch that fails once, an interpreter ENOENT outliving run_limited's retry
+# budget), and a failure kept for the process life refused every later command
+# cron until a restart, each refusal counting toward the job's auto-pause limit.
+_POSIX_STRICT_CACHE: dict[str, bool | float] = {}
+# How long a failed probe is believed before the shell is probed again. Each
+# round costs up to two sandboxed children per shell, so a host whose probe
+# always fails pays one round per shell per interval, not one per cron run.
+_POSIX_STRICT_RETRY_SECS = 300.0
+_now = time.monotonic
 # Shells that need `+B` to stop brace-expanding, recorded BY THE PROBE so the
-# executor runs the form the probe proved. Separate from the boolean cache above
+# executor runs the form the probe proved. Separate from the verdict cache above
 # because "is this shell usable" and "how must it be invoked" are two answers,
 # and collapsing them is what let the probe and the executor drift apart.
 _BRACE_OFF_SHELLS: dict[str, bool] = {}
@@ -2841,8 +932,43 @@ _BRACE_OFF_FLAG = "+B"
 # cache and then failed transiently would pop the brace-off record a first probe
 # had just proved, and the first caller's executor would read the plain form and
 # run with brace expansion ON. A cache hit is the steady state, so the lock is
-# contended only on each shell's first probe.
+# contended only on each shell's first probe and, while a shell keeps failing,
+# on one re-probe round per ``_POSIX_STRICT_RETRY_SECS``; a round can hold it
+# for two children's timeouts and ENOENT backoffs, which concurrent command
+# crons wait out.
 _SHELL_PROBE_LOCK = threading.Lock()
+# The failure stamps (``_POSIX_STRICT_CACHE`` values) the calling thread's last
+# shell resolution was refused on, one per refused candidate. Thread-local because
+# each command cron resolves its shell on its own pool thread;
+# ``run_command_sandboxed`` resets it before resolving and reads it after.
+_SHELL_PROBE_STATE = threading.local()
+# Per job id, the failure stamps that job was last charged a failure for. A probe
+# failure is shared by every command cron, so each job counts it once, on its
+# first refusal from it, whichever job's run happened to probe: a job firing
+# faster than the retry interval reaches the re-probe unpaused, and one that only
+# ever meets another job's fresh failure still counts each one. A refusal that
+# shares any stamp with the charged ones is the same round: with both candidate
+# shells failing, a run can re-probe one while the other's stamp is still
+# believed, and that is not a second failure for the job. Under
+# ``_SHELL_PROBE_LOCK``.
+_SHELL_REFUSAL_CHARGED: dict[str, tuple[float, ...]] = {}
+
+
+def _reset_shell_probe_state() -> None:
+    _SHELL_PROBE_STATE.refused_at = ()
+
+
+def _shell_refusal_already_charged(job_id: str | None) -> bool:
+    """Whether *job_id* was already charged for the failure the last refusal came from."""
+
+    stamps = getattr(_SHELL_PROBE_STATE, "refused_at", ())
+    if not stamps or job_id is None:
+        return False
+    with _SHELL_PROBE_LOCK:
+        if set(stamps) & set(_SHELL_REFUSAL_CHARGED.get(job_id, ())):
+            return True
+        _SHELL_REFUSAL_CHARGED[job_id] = stamps
+        return False
 
 
 def _argv_for_form(shell: str, command: str, brace_off: bool) -> list[str]:
@@ -2895,12 +1021,23 @@ def _shell_is_posix_strict(shell: str) -> bool:
     trusted-path lookup in ``_resolve_command_shell``. If a future change ever
     widens that resolver to consult PATH again, the sandbox wrap here still
     denies an agent-planted shim the un-isolated execution it would need.
+
+    A pass is cached for the life of the process. A failure is cached for
+    ``_POSIX_STRICT_RETRY_SECS`` and then probed again, under the same lock, so
+    a failure that passes on its own does not refuse command crons until a
+    gateway restart. A sandbox backend ``detect_backend`` cached as ``none`` is
+    not such a failure: unless ``agent.sandbox_allow_unsandboxed_exec`` lets the
+    probe run unconfined, ``wrap_argv`` refuses every re-probe on it until a
+    restart, which is why ``_no_command_shell_message`` says so.
     """
 
     with _SHELL_PROBE_LOCK:
         cached = _POSIX_STRICT_CACHE.get(shell)
-        if cached is not None:
-            return cached
+        if cached is True:
+            return True
+        if cached is not None and _now() - cached < _POSIX_STRICT_RETRY_SECS:
+            _note_refusal(cached)
+            return False
         for brace_off in (False, True):
             if _probe_one_form(shell, brace_off):
                 # Record the form only once it has PASSED, and record nothing on the
@@ -2912,41 +1049,73 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # No form worked: leave no brace-off record behind for a shell this resolver
         # refuses, so a later caller cannot inherit the last form tried.
         _BRACE_OFF_SHELLS.pop(shell, None)
-        _POSIX_STRICT_CACHE[shell] = False
+        failed_at = _now()
+        _POSIX_STRICT_CACHE[shell] = failed_at
+        _note_refusal(failed_at)
         return False
 
 
-def _probe_one_form(shell: str, brace_off: bool) -> bool:
-    """Run the brace-expansion probe once, in the requested invocation form."""
+def _note_refusal(failed_at: float) -> None:
+    _SHELL_PROBE_STATE.refused_at = getattr(_SHELL_PROBE_STATE, "refused_at", ()) + (failed_at,)
 
-    sandbox_cleanup: str | None = None
+
+def _probe_one_form(shell: str, brace_off: bool) -> bool:
+    """Run the brace-expansion probe once, in the requested invocation form.
+
+    The child runs as a cron run does, so one whose launch a config save refused under
+    its pin runs once more: a failed probe is believed for ``_POSIX_STRICT_RETRY_SECS``
+    and refuses every command cron meanwhile.
+    """
+
     try:
-        argv, sandbox_cleanup = wrap_argv(
-            _argv_for_form(shell, "echo x.{a,a}", brace_off), mode="strict"
+        proc = _run_sandboxed_once_more_after_a_config_save(
+            _argv_for_form(shell, "echo x.{a,a}", brace_off), "strict", _clean_cron_env(), 5
         )
-        # Same discipline as every other sandbox-routed spawn in this module
-        # (test_every_routed_spawn_applies_resource_limits / _cgroup_scope): the
-        # probe is a child process, so it observes the same fork-bomb / RSS
-        # ceilings as a real command cron. run_limited applies them after exec,
-        # and is a no-op on Windows where there are no POSIX rlimits.
-        argv = cgroup_scope_argv(argv)
-        proc = run_limited(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=5,
-            env=_clean_cron_env(),
-        )
-        result = proc.returncode == 0 and proc.stdout.strip() == "x.{a,a}"
     except (OSError, subprocess.SubprocessError, SandboxUnavailableError):
-        result = False
-    finally:
-        if sandbox_cleanup:
-            try:
-                os.unlink(sandbox_cleanup)
-            except OSError:
-                pass
-    return result
+        return False
+    return proc.returncode == 0 and proc.stdout.strip() == "x.{a,a}"
+
+
+def _trim_blank_edges(text: str) -> str:
+    """*text* without its leading and trailing blank lines; inner lines are kept."""
+    lines = text.rstrip().splitlines()
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    return "\n".join(lines[start:])
+
+
+def _command_stderr_tail(text: str) -> str:
+    """The end of a failed command's redacted stderr, at most ``_MAX_COMMAND_STDERR`` chars.
+
+    A cut lands on a line break and a note leads the kept end, naming how many
+    lines it left out. A last line longer than the whole limit keeps its end,
+    under a note that says the start was cut.
+    """
+    text = _trim_blank_edges(text)
+    if len(text) <= _MAX_COMMAND_STDERR:
+        return text
+    tail = text[-_MAX_COMMAND_STDERR:]
+    if text[-len(tail) - 1] != "\n" and "\n" in tail:
+        tail = tail[tail.find("\n") + 1 :]
+    dropped = text[: len(text) - len(tail)]
+    if not dropped.endswith("\n"):
+        return f"[start cut: the error output exceeded {_MAX_COMMAND_STDERR // 1024}KB]\n{tail}"
+    count = dropped.count("\n")
+    return f"[first {count} line{'' if count == 1 else 's'} omitted]\n{tail}"
+
+
+# A one-line failure reason leads with "Error: ". A result an older build
+# stored leads with "❌ " instead, so a reader strips either.
+_ERROR_LEADS = ("Error: ", "❌ ")  # emoji-ok: matches stored older results
+
+
+def _strip_error_lead(text: str) -> str:
+    """``text`` without its leading failure marker, in either form."""
+    for lead in _ERROR_LEADS:
+        if text.startswith(lead):
+            return text[len(lead) :]
+    return text
 
 
 def _no_command_shell_message() -> str:
@@ -2961,7 +1130,7 @@ def _no_command_shell_message() -> str:
 
     if platform_compat.IS_WINDOWS:
         return (
-            "❌ No POSIX shell available to run this command cron. Command "
+            "Error: No POSIX shell available to run this command cron. Command "
             "crons execute with `sh -c` under POSIX-sh semantics (what the "
             "storage-time vet gate assumes); Windows ships no such shell "
             "(Git for Windows's sh.exe is bash and would widen the language "
@@ -2969,25 +1138,31 @@ def _no_command_shell_message() -> str:
             "this platform, or run the gateway under POSIX."
         )
     return (
-        "❌ No usable POSIX shell to run this command cron. Command crons run "
+        "Error: No usable POSIX shell to run this command cron. Command crons run "
         "only under /bin/sh or /usr/bin/sh (never $PATH), and the one used must "
         "pass a sandboxed probe proving it leaves `echo x.{a,a}` unexpanded when "
         "invoked as `sh -c` or `sh +B -c` (brace expansion would widen the "
         "command past what the storage-time vet gate checked). Neither passed on "
         "this host: the shell is missing, expands braces even with `+B`, or the "
         "OS sandbox refused to start the probe. Use a script cron or an LLM "
-        "`message` cron until that is fixed. The probe result is kept for the "
-        "life of the gateway process, so restart the gateway after fixing the "
-        "shell."
+        "`message` cron until that is fixed. A failed probe is believed for "
+        f"{int(_POSIX_STRICT_RETRY_SECS // 60)} minutes and then run again by the "
+        "next command cron, so a fixed shell or a probe that failed once (a "
+        "timeout on a busy host, a refused fork) needs no gateway restart. A "
+        "sandbox backend that failed its own check is different: that result is "
+        "kept until the gateway restarts, so once the sandbox works, restart Kiro "
+        "Crew (`kirocrew restart`, or quit and reopen the app)."
     )
 
 
+@_once_more_after_a_config_save
 def run_command_sandboxed(
     command: str,
     timeout: int = 300,
     job_id: str | None = None,
     secret_env: dict[str, str] | None = None,
     secret_env_pin: str = "",
+    job_env: dict[str, str] | None = None,
 ) -> dict:
     """Run a shell command in a sandboxed subprocess via wrap_argv().
 
@@ -3003,21 +1178,15 @@ def run_command_sandboxed(
     if secret_env:
         return {
             "status": "error",
-            "output": "❌ secret grants apply only to script jobs; this "
+            "output": "Error: secret grants apply only to script jobs; this "
             "command job carries a grant the product could not have written — "
             "remove it from the cron store.",
             "exit_code": -1,
         }
-    # Claimed BEFORE the shell probe, not merely before the spawn. Resolving the
-    # shell (_resolve_command_shell -> _shell_is_posix_strict -> run_limited)
-    # carries run_limited's own interpreter-ENOENT backoff, so on a cold
-    # _POSIX_STRICT_CACHE it can sleep for seconds while this job is registered
-    # NOWHERE. A cancel landing in that window found the job in neither
-    # _SPAWNING_JOBS nor _RUNNING_PROCS, so kill_running_process returned False
-    # and DISCARDED it -- and this function then launched the very command the
-    # user cancelled, side effects and all. Holding the claim across the probe
-    # makes such a cancel RECORDED; the pre-spawn check below turns it into a
-    # launch that never happens.
+    # Claimed BEFORE the shell probe: on a cold _POSIX_STRICT_CACHE the probe
+    # can sit in run_limited's interpreter-ENOENT backoff for seconds, and a
+    # cancel in that window must be recorded (in _SPAWNING_JOBS) so the
+    # pre-spawn check below skips the launch instead of running the command.
     #
     # The secret-grant refusal above stays AHEAD of the claim: it fails closed
     # without doing any work, so it must not take a slot it would only release.
@@ -3029,15 +1198,13 @@ def run_command_sandboxed(
     if not _begin_spawn(job_id):
         return {
             "status": "skipped",
-            "output": "⏭️ Another run of this job is already starting or running",
+            "output": "Another run of this job is already starting or running",
             "exit_code": -1,
         }
     # True while the claim is still ours to release. _finish_spawn and
     # _abandon_spawn each end the spawn and clear it; the finally below covers
-    # every OTHER exit, all of which now happen with the claim held. Without that
-    # release an early return -- no POSIX shell, wrap_argv fail-closing, any
-    # raised error -- would leak the claim and _begin_spawn would then refuse
-    # every future wake of this job for the life of the process.
+    # every other exit, or a leaked claim would make _begin_spawn refuse every
+    # later wake of this job for the life of the process.
     spawn_claimed = True
     # mode="cc" (not "standard"): the command string is fully model-supplied via
     # cron_add and executes outside the kiro-cli ACP permission/hook flow, so this
@@ -3056,24 +1223,46 @@ def run_command_sandboxed(
     # this function entirely — the scheduler's caller saw a bare exception
     # instead of a job it could mark failed, so the remedy never reached the user.
     sandbox_cleanup: str | None = None
+    # Per-run temp dir, as in run_script_sandboxed.
+    cron_scratch: Path | None = None
+    cron_scratch_used = False
+    # The read end of the launcher's stopped-before-exec pipe, as in run_script_sandboxed.
+    refused_mark: int | None = None
     try:
         # Inside the claim (see above) AND inside the try: the probe can raise on
         # a host with no OS sandbox backend, and that has to reach the handlers
         # below as a job the scheduler can mark failed.
+        _reset_shell_probe_state()
         shell = _resolve_command_shell()
         if shell is None:
-            return {"status": "error", "output": _no_command_shell_message(), "exit_code": -1}
+            refused = {"status": "error", "output": _no_command_shell_message(), "exit_code": -1}
+            if _shell_refusal_already_charged(job_id):
+                # This job already counted the probe failure this refusal came
+                # from: the gateway leaves it out of the auto-pause count, so a
+                # job firing more often than the retry interval reaches the
+                # re-probe instead of pausing before it.
+                refused["shell_refusal_cached"] = True
+            return refused
         argv = _command_argv(shell, command)
-        sandboxed_argv, sandbox_cleanup = wrap_argv(argv, mode="cc")
+        cron_scratch = _allocate_cron_scratch(job_id)
+        seen = published_config_files()
+        sandboxed_argv, sandbox_cleanup = wrap_argv(
+            argv,
+            mode="cc",
+            extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
+        )
         sandboxed_argv = cgroup_scope_argv(sandboxed_argv)  # cgroup DoS ceiling
         clean_env = _clean_cron_env()
+        _overlay_job_env(clean_env, job_env, granted=False, job_id=job_id)
+        if cron_scratch is not None:
+            # The whole temp triple, not only the keys the gateway carried, so
+            # a child under a unit with no TMPDIR stops defaulting to /tmp.
+            clean_env.update(tmp_env(cron_scratch))
         if _spawn_cancelled(job_id):
-            # Cancelled while the probe above sat in its interpreter-ENOENT
-            # backoff. Report it WITHOUT spawning: not launching is the entire
-            # point, and a spawn-then-kill would still have run the command for
-            # however long the signal took to land -- long enough to delete a
-            # file or push a commit. No child exists, so the flag is consumed
-            # here rather than left to leak into this job's next run.
+            # Cancelled during the probe's backoff. Report it WITHOUT spawning:
+            # a spawn-then-kill would still run the command until the signal
+            # lands. No child exists, so consume the flag here so it cannot
+            # leak into this job's next run.
             spawn_claimed = False
             _abandon_spawn(job_id)
             return {
@@ -3081,6 +1270,7 @@ def run_command_sandboxed(
                 "output": "Cancelled by user",
                 "exit_code": -1,
             }
+        refused_mark, refused_fds = launch_refused_pipe(clean_env, sandbox_cleanup)
         try:
             proc = popen_limited(
                 sandboxed_argv,
@@ -3088,16 +1278,12 @@ def run_command_sandboxed(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=clean_env,
+                pass_fds=refused_fds,
                 start_new_session=True,
                 abort_retry=lambda: _spawn_cancelled(job_id),
-                # Locale decoding, declared deliberate. A cron runs an ARBITRARY
-                # command, so its output is in the host's encoding, not
-                # necessarily UTF-8. Forcing encoding="utf-8" with
-                # errors="replace" turned every non-UTF-8 byte into U+FFFD
-                # BEFORE the output was persisted and delivered -- irreversible
-                # corruption of the very thing the user asked to see. Locale
-                # decoding is what their shell does, and it is what this call
-                # did before the encoding gate was satisfied by pinning it.
+                # Locale decoding, on purpose: an arbitrary command writes in
+                # the host's encoding, and forcing UTF-8 with errors="replace"
+                # would turn every other byte into U+FFFD before delivery.
                 text=True,  # subprocess-encoding: locale
             )
         except Exception:
@@ -3111,17 +1297,20 @@ def run_command_sandboxed(
                     "exit_code": -1,
                 }
             raise
+        finally:
+            for fd in refused_fds:
+                os.close(fd)
         spawn_claimed = False
+        cron_scratch_used = True
         if _finish_spawn(job_id, proc):
             # Cancel raced the successful spawn; the child is live and
             # unregistered, so kill it rather than report a stop that never
             # happened.
             _kill_proc_group(proc)
             _drain_after_kill(proc, job_id)
-            # Same shape as the post-communicate cancellation below: a cancelled
-            # command cron reports the CHILD's returncode (the signal that
-            # stopped it), not a synthetic -1. Reporting -1 here diverged from
-            # that contract for the raced-cancel case alone.
+            cron_scratch_used = False  # owner never recorded; see the script path
+            # As in the post-communicate cancellation below, a cancelled command
+            # cron reports the child's returncode (the signal), not -1.
             return {
                 "status": "cancelled",
                 "output": "Cancelled by user",
@@ -3129,6 +1318,11 @@ def run_command_sandboxed(
             }
         cancelled = False
         try:
+            if not _record_cron_scratch_owner(cron_scratch, proc):
+                _kill_proc_group(proc)
+                _drain_after_kill(proc, job_id)
+                cron_scratch_used = False  # see the script path
+                return {"status": "error", "output": _SCRATCH_OWNER_ERROR, "exit_code": -1}
             try:
                 output, stderr_out = proc.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -3136,7 +1330,7 @@ def run_command_sandboxed(
                 _drain_after_kill(proc, job_id)
                 return {
                     "status": "error",
-                    "output": f"❌ Command timed out after {timeout}s",
+                    "output": f"Error: Command timed out after {timeout}s",
                     "exit_code": -1,
                 }
         finally:
@@ -3151,20 +1345,39 @@ def run_command_sandboxed(
         if len(output) > _MAX_COMMAND_OUTPUT:
             output = output[:_MAX_COMMAND_OUTPUT] + "\n\n[truncated — output exceeded 64KB]"
         if proc.returncode != 0:
-            output = f"⚠️ Exit code {proc.returncode}\n\n{output}"
-            if stderr_out:
-                # A command that dies hard leaves its diagnosis last: report the
-                # stderr tail, not the head, so a chatty startup warning can't
-                # displace the terminal error. Redact the complete stderr BEFORE
-                # truncating: slicing first could cut off a credential's
-                # detectable prefix (e.g. the scheme of a token-bearing URL),
-                # letting the raw secret tail through redaction.
-                output += f"\n\nstderr:\n{redact(stderr_out.rstrip())[-1000:]}"
-        return {
-            "status": "ok" if proc.returncode == 0 else "error",
-            "output": output,
-            "exit_code": proc.returncode,
-        }
+            # Redacted before the cut below, for the reason given for stderr.
+            stdout_text = _trim_blank_edges(redact(output))
+            if len(stdout_text) > _MAX_FAILED_COMMAND_STDOUT:
+                head = stdout_text[:_MAX_FAILED_COMMAND_STDOUT]
+                if head.rfind("\n") >= len(head) - _LINE_CUT_SLACK:
+                    head = head[: head.rfind("\n")]
+                stdout_text = (
+                    head + f"\n[truncated — output exceeded {_MAX_FAILED_COMMAND_STDOUT // 1024}KB]"
+                )
+            # A command that dies hard leaves its diagnosis last: report the
+            # stderr tail, not the head, so a chatty startup warning can't
+            # displace the terminal error. Redact the complete stderr BEFORE
+            # truncating: slicing first could cut off a credential's
+            # detectable prefix (e.g. the scheme of a token-bearing URL),
+            # letting the raw secret tail through redaction.
+            stderr_text = _command_stderr_tail(redact(stderr_out.rstrip())) if stderr_out else ""
+            # An empty stream is left out, so a stderr-only failure does not
+            # read as a run of empty lines.
+            sections = [f"Warning: Exit code {proc.returncode}", stdout_text]
+            if stderr_text:
+                sections.append(f"stderr:\n{stderr_text}")
+            # The streams also travel apart, for the failure alert's layout.
+            failed = {
+                "status": "error",
+                "output": "\n\n".join(s for s in sections if s),
+                "exit_code": proc.returncode,
+                "stdout": stdout_text,
+                "stderr": stderr_text,
+            }
+            if refused_by_config_save(stderr_out, seen, refused_mark):
+                failed[_CONFIG_SAVE_REFUSED] = True
+            return failed
+        return {"status": "ok", "output": output, "exit_code": 0}
     except SandboxUnavailableError as exc:
         return {
             "status": "error",
@@ -3172,12 +1385,199 @@ def run_command_sandboxed(
             "exit_code": -1,
         }
     except Exception as exc:
-        return {"status": "error", "output": f"❌ Command failed: {exc}", "exit_code": -1}
+        return {"status": "error", "output": f"Error: Command failed: {exc}", "exit_code": -1}
     finally:
+        if refused_mark is not None:
+            os.close(refused_mark)
         if spawn_claimed:
             # Left this function without ever reaching _finish_spawn or
             # _abandon_spawn -- an early return or a raised error. Release the
             # claim, or _begin_spawn refuses every future wake of this job.
             _abandon_spawn(job_id)
+        if not cron_scratch_used:
+            _discard_unused_cron_scratch(cron_scratch)
         if sandbox_cleanup:
             Path(sandbox_cleanup).unlink(missing_ok=True)
+
+
+# The rest of the module lives in the owners below, lowest layer first. A name an owner
+# binds is read from it, and a patch through this module reaches every module holding
+# the name (:mod:`kiro_crew._facade_mirror`). Owners never import this module. New
+# script-cron code goes to the owner of its job, or to a new ``cron_script_<role>.py``.
+_OWNERS = (
+    "kiro_crew.cron_script_child_env",
+    "kiro_crew.cron_script_redaction",
+    "kiro_crew.cron_script_paths",
+    "kiro_crew.cron_script_grants",
+    "kiro_crew.cron_script_procs",
+    "kiro_crew.cron_script_mcp",
+    "kiro_crew.cron_script_context",
+)
+for _owner in _OWNERS:
+    _importlib.import_module(_owner)
+#: Name the facade serves but does not bind -> the owner that answers a read of it.
+_EXPORTS: dict[str, str] = {}
+_EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=()).served)
+_sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
+__all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
+if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
+    from kiro_crew import agent_scratch  # noqa: F401
+    from kiro_crew import mcp_structured_text as _structured_text  # noqa: F401
+    from kiro_crew.agent_discovery import _read_agent_spec  # noqa: F401
+    from kiro_crew.atomic_write import replace_with_retry  # noqa: F401
+    from kiro_crew.config.loader import CONFIG_DIR_NAME, read_local_secret  # noqa: F401
+    from kiro_crew.config.paths import data_home, kiro_agents_dir  # noqa: F401
+    from kiro_crew.config.sections_agent_env import _agent_env_denied  # noqa: F401
+    from kiro_crew.cron_script_child_env import (  # noqa: F401
+        _CRON_ENV_DENY,
+        _GRANTED_ENV_KEYS,
+        CHILD_PERSISTENCE_EXIT_CODE,
+        CHILD_PERSISTENCE_PREFIX,
+        _resolve_internal_secret,
+        child_persistence_preflight,
+    )
+    from kiro_crew.cron_script_context import (  # noqa: F401
+        _ACCOUNT_RESOURCE_RE,
+        _CFN_PHYSICAL_NAME_RE,
+        _COULD_CARRY_DATA_OUT,
+        _READS_AS_CREDENTIAL,
+        _READS_AS_CREDENTIAL_BESIDE_ITS_NAME,
+        _REFUSAL_CODE,
+        _RESOURCE_NAME_RE,
+        _RETURNED_KEPT_CHARS,
+        Done,
+        DoneError,
+        Report,
+        ReportError,
+        ScriptContext,
+        Skip,
+        SkipError,
+        _account_resource_apart,
+        _changed_by_scan,
+        _delivered_text,
+        _keep_returned,
+        _redact_deep,
+        _redact_pair,
+        _refusal_code,
+        _refusal_reason,
+        _refused_argument,
+        _scan_reason,
+        _scanned_tool_args,
+        logger,
+    )
+    from kiro_crew.cron_script_grants import (  # noqa: F401
+        _GRANT_EPOCHS_LOCK,
+        _MAX_GRANTED_SCRIPT_BYTES,
+        _MOUNTINFO_PATH,
+        _SECRET_ENV_DENIED_EXACT,
+        _SECRET_ENV_DENIED_PREFIXES,
+        _SECRET_ENV_MAX_ENTRIES,
+        _SECRET_ENV_NAME_RE,
+        _SECRET_ENV_VAULT_NAME_RE,
+        GRANT_PIN_MISSING_ERROR,
+        GRANT_PIN_STALE_ERROR,
+        GrantEpochsMasked,
+        _grant_epoch,
+        _grant_epochs_guard,
+        _grant_epochs_path,
+        _grant_pin_key,
+        _pin_digest,
+        _pin_payload,
+        _read_grant_epochs,
+        _resolve_secret_env,
+        _vault_is_masked,
+        _write_grant_epochs,
+        bump_grant_epoch,
+        commit_grant_epoch,
+        compute_secret_env_pin,
+        delivery_fingerprint,
+        grant_epoch_ids,
+        peek_grant_epoch,
+        validate_secret_env_grant,
+    )
+    from kiro_crew.cron_script_mcp import (  # noqa: F401
+        _HEADER_NAME_CHARS,
+        _REMOTE_ANSWER_SECS,
+        _STDERR_TAIL_READ_SPAN,
+        _STOP_GRACE_SECS,
+        KeptMcpServers,
+        McpToolClient,
+        McpToolError,
+        _AnswerLines,
+        _crew_agent_spec,
+        _expanded,
+        _joined_text,
+        _placeholder_source,
+        _refuse_uncallable_remote,
+        _refuse_unlaunchable,
+        _remote_headers,
+        _RemoteMcpServer,
+        _resolve_mcp_server,
+        _ScriptToolCall,
+        _switched_off_tools,
+        _tool_gate_refusal,
+        _tool_is_switched_off,
+    )
+    from kiro_crew.cron_script_paths import (  # noqa: F401
+        _bundle_relative_spec,
+        _data_home_spec,
+        _split_script_spec,
+        _trusted_script_bundle_roots,
+    )
+    from kiro_crew.cron_script_procs import (  # noqa: F401
+        _CANCELLED_PROC_JOBS,
+        _KILL_ESCALATION_GRACE_SECS,
+        _P,
+        _PROCS_LOCK,
+        _RUN_MARKS,
+        _RUNNING_PROCS,
+        _SPAWNING_JOBS,
+        _resolve_safe_pgid,
+        kill_running_process,
+    )
+    from kiro_crew.cron_script_redaction import (  # noqa: F401
+        _MAX_SCRIPT_OUTPUT_TAIL,
+        _PEM_BEGIN_LITERAL,
+        _PEM_KEY_MARKER_RE,
+        _PEM_SCAN_CARRY,
+        _PEM_SCAN_CHUNK,
+        _PEM_SEVERED_LABEL_RE,
+        _mask_from_open_block,
+        _may_end_inside_begin_marker,
+        _pem_open_label,
+        _pem_state_before,
+    )
+    from kiro_crew.cron_session_rows import muted_apps_from_config, session_state_rows  # noqa: F401
+    from kiro_crew.env import sanitize_spec_env  # noqa: F401
+    from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink  # noqa: F401
+    from kiro_crew.json_line import parse_json_object_line  # noqa: F401
+    from kiro_crew.loopback_http import loopback_urlopen  # noqa: F401
+    from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV  # noqa: F401
+    from kiro_crew.platform_compat import strip_extended_length_prefix  # noqa: F401
+    from kiro_crew.port_resolution import resolve_serving_port  # noqa: F401
+    from kiro_crew.sandbox import (  # noqa: F401
+        _AGENT_DENIED_ENV_KEYS,
+        CANONICAL_TEMP_KEYS,
+        refuse_unaudited_on_dead_fs,
+        run_limited,
+    )
+    from kiro_crew.secrets import SecretVault  # noqa: F401
+    from kiro_crew.security import (  # noqa: F401
+        _REDACTED_CREDENTIAL_TAG,
+        _STREAM_HOLDBACK_JWT_MAX,
+        REDACTED_CREDENTIAL_TAG,
+        canonical_path_refusal,
+        is_unverifiable_path_refusal,
+        refuses,
+        scan_exfiltration_urls,
+    )
+    from kiro_crew.security.blocked_links import blocked_links  # noqa: F401
+    from kiro_crew.security.redaction import (  # noqa: F401
+        _ARN_ACCOUNT_ID_12_DIGITS_RE,
+        _BOT_ID_LENGTHS,
+        _CDK_NAME_MAX_LEN,
+        _CDK_WORDS,
+        redact_credentials_with_records,
+    )
+    from kiro_crew.sel import sel  # noqa: F401
+    from kiro_crew.subprocess_utf8 import UTF8_TEXT  # noqa: F401

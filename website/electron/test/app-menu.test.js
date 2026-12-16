@@ -1,6 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert");
 const { buildMenuTemplate } = require("../app-menu");
+const { TEXT_SIZE_TIERS, DEFAULT_TEXT_SIZE_PX } = require("../text-size");
 
 // Every action callback stubbed with a call recorder.
 function makeDeps(overrides = {}) {
@@ -26,6 +27,8 @@ function makeDeps(overrides = {}) {
     promptRemoteHost: record("promptRemoteHost"),
     refreshToken: record("refreshToken"),
     openConfigFile: record("openConfigFile"),
+    currentFontSize: DEFAULT_TEXT_SIZE_PX, // seeds which tier reads as checked
+    setFontSize: record("setFontSize"),
     ...overrides,
   };
   return { deps, calls };
@@ -179,16 +182,44 @@ test("win/linux: Window menu is written out with Close on Ctrl+Shift+W", () => {
   assert.strictEqual(win.label, "Window");
   assert.strictEqual(win.role, undefined);
   assert.deepStrictEqual(
-    win.submenu.map((i) => i.role),
-    ["minimize", "zoom", "close"],
+    win.submenu.map((i) => i.role || i.label),
+    ["minimize", "Zoom", "close"],
   );
   assert.strictEqual(win.submenu[2].accelerator, "Ctrl+Shift+W");
 });
 
-test("mac: Window menu keeps the stock role (no Close entry, so Cmd+W reaches the page)", () => {
+test("win/linux: Window > Zoom maximizes the window, and restores it when maximized", () => {
+  // Electron's `zoom` role does nothing off macOS, so the item toggles maximize.
+  const { deps } = makeDeps({ isMac: false });
+  const zoom = buildMenuTemplate(deps)
+    .find((i) => i.id === "window-menu")
+    .submenu.find((i) => i.label === "Zoom");
+  assert.strictEqual(zoom.role, undefined);
+  const calls = [];
+  const win = (maximized) => ({
+    isDestroyed: () => false,
+    isMaximized: () => maximized,
+    maximize: () => calls.push("maximize"),
+    unmaximize: () => calls.push("unmaximize"),
+  });
+  zoom.click(zoom, win(false));
+  zoom.click(zoom, win(true));
+  zoom.click(zoom, undefined);
+  zoom.click(zoom, { ...win(false), isDestroyed: () => true });
+  assert.deepStrictEqual(calls, ["maximize", "unmaximize"]);
+});
+
+test("mac: Window menu keeps the stock role and adds Close on Cmd+Shift+W (Cmd+W reaches the page)", () => {
+  // The role keeps AppKit's open-window list; Close takes the Shift chord because
+  // Cmd+W is "close session" in the renderer.
   const { deps } = makeDeps({ isMac: true });
   const win = buildMenuTemplate(deps).find((i) => i.id === "window-menu");
   assert.strictEqual(win.role, "windowMenu");
+  const roles = win.submenu.map((i) => i.role).filter(Boolean);
+  assert.deepStrictEqual(roles, ["minimize", "zoom", "front", "close"]);
+  const close = win.submenu.find((i) => i.role === "close");
+  assert.strictEqual(close.accelerator, "Cmd+Shift+W");
+  assert.strictEqual(close.click, undefined);
 });
 
 // ── shared structure (both platforms) ──
@@ -199,8 +230,8 @@ for (const isMac of [true, false]) {
   test(`${os}: Edit, View, Connection, Window menus survive the extraction`, () => {
     const { deps } = makeDeps({ isMac });
     const labels = topLabels(buildMenuTemplate(deps));
-    // macOS keeps the stock role; Windows/Linux write the Window menu out (see
-    // the Ctrl+W test below), so it surfaces by label there.
+    // macOS's Window menu carries the windowMenu role and no label; Windows/Linux
+    // label theirs "Window", so it surfaces by label there.
     for (const expected of ["editMenu", "View", "Connection", isMac ? "windowMenu" : "Window"]) {
       assert.ok(labels.includes(expected), `${expected} present`);
     }
@@ -224,11 +255,32 @@ for (const isMac of [true, false]) {
     assert.strictEqual(item.accelerator, "CmdOrCtrl+Alt+N");
   });
 
-  test(`${os}: devtools item keeps its id and starts hidden`, () => {
+  // Cmd/Ctrl+Shift+T is "reopen closed session" in the renderer (#18969), so
+  // Refresh Token moved to an Alt variant and nothing in the menu claims a
+  // Shift+T chord without Alt. Linux/Windows carry Shift as well: Ctrl+Alt+T
+  // is GNOME/Ubuntu's open-terminal and would never reach the app.
+  test(`${os}: Refresh Token is ${isMac ? "Cmd+Alt+T" : "Ctrl+Alt+Shift+T"}, leaving CmdOrCtrl+Shift+T unclaimed`, () => {
+    const { deps } = makeDeps({ isMac });
+    const template = buildMenuTemplate(deps);
+    const item = findItem(template, (i) => i.label === "Refresh Token");
+    assert.ok(item, "Refresh Token present");
+    assert.strictEqual(item.accelerator, isMac ? "Cmd+Alt+T" : "Ctrl+Alt+Shift+T");
+    for (const acc of ["CmdOrCtrl+Shift+T", "Cmd+Shift+T", "Ctrl+Shift+T"]) {
+      assert.strictEqual(findItem(template, (i) => i.accelerator === acc), null, `${acc} unclaimed`);
+    }
+    assert.strictEqual(
+      findItem(template, (i) => /Shift\+T$/.test(i.accelerator ?? "") && !/Alt/.test(i.accelerator ?? "")),
+      null,
+      "no item claims Shift+T without Alt",
+    );
+    assert.strictEqual(findItem(template, (i) => i.accelerator === "CmdOrCtrl+Alt+T" || i.accelerator === "Ctrl+Alt+T"), null, "Ctrl+Alt+T (GNOME terminal) unclaimed");
+  });
+
+  test(`${os}: devtools item keeps its id and starts visible`, () => {
     const { deps } = makeDeps({ isMac });
     const item = findItem(buildMenuTemplate(deps), (i) => i.id === "devtools-toggle");
     assert.ok(item, "devtools-toggle present");
-    assert.strictEqual(item.visible, false);
+    assert.strictEqual(item.visible, true);
     assert.strictEqual(item.accelerator, "CmdOrCtrl+Shift+I");
   });
 
@@ -242,6 +294,59 @@ for (const isMac of [true, false]) {
       assert.strictEqual(item.id, "keep-on-top");
       assert.strictEqual(item.checked, alwaysOnTop, `checked follows alwaysOnTop=${alwaysOnTop}`);
       assert.strictEqual(item.accelerator, undefined, "deliberately ships no accelerator");
+    }
+  });
+
+  test(`${os}: View holds the four content text size tiers as flat radio items`, () => {
+    const { deps } = makeDeps({ isMac });
+    const view = buildMenuTemplate(deps).find((i) => i.label === "View");
+    for (const tier of TEXT_SIZE_TIERS) {
+      const item = view.submenu.find((i) => i.label === tier.label);
+      assert.ok(item, `${tier.label} present directly in the View submenu`);
+      assert.strictEqual(item.type, "radio");
+      assert.strictEqual(item.id, tier.id);
+      // Flat, not nested: app-menu:execute addresses an item by a top-level
+      // menu id plus a flat index, so a submenu here would be unreachable.
+      assert.strictEqual(item.submenu, undefined, `${tier.label} opens no submenu`);
+      assert.strictEqual(item.accelerator, undefined, "deliberately ships no accelerator");
+    }
+  });
+
+  test(`${os}: exactly the tier matching the injected size reads as checked`, () => {
+    for (const current of TEXT_SIZE_TIERS) {
+      const { deps } = makeDeps({ isMac, currentFontSize: current.px });
+      const view = buildMenuTemplate(deps).find((i) => i.label === "View");
+      const checked = TEXT_SIZE_TIERS.filter(
+        (tier) => view.submenu.find((i) => i.id === tier.id).checked,
+      );
+      assert.deepStrictEqual(
+        checked.map((tier) => tier.id),
+        [current.id],
+        `only ${current.id} is checked at ${current.px}px`,
+      );
+    }
+  });
+
+  // A stored size off the ladder must not check a tier, and must not throw.
+  // The window chrome falls back to the default before it reaches the menu, so
+  // this is the belt to that braces.
+  test(`${os}: an unsupported injected size checks no tier`, () => {
+    for (const current of [13, 0, undefined, null, NaN, "16"]) {
+      const { deps } = makeDeps({ isMac, currentFontSize: current });
+      const view = buildMenuTemplate(deps).find((i) => i.label === "View");
+      const checked = TEXT_SIZE_TIERS.filter(
+        (tier) => view.submenu.find((i) => i.id === tier.id).checked,
+      );
+      assert.deepStrictEqual(checked, [], `nothing checked at ${String(current)}`);
+    }
+  });
+
+  test(`${os}: clicking a tier hands its px to the injected setter`, () => {
+    for (const tier of TEXT_SIZE_TIERS) {
+      const picked = [];
+      const { deps } = makeDeps({ isMac, setFontSize: (px) => picked.push(px) });
+      findItem(buildMenuTemplate(deps), (i) => i.id === tier.id).click();
+      assert.deepStrictEqual(picked, [tier.px], `${tier.id} sets ${tier.px}`);
     }
   });
 
@@ -307,3 +412,44 @@ for (const isMac of [true, false]) {
     ]);
   });
 }
+
+// Issue 29949 (G1): the native sharing entries are added only when the shell
+// wires them, start hidden, and call the injected actions.
+for (const isMac of [true, false]) {
+  const os = isMac ? "mac" : "win/linux";
+  test(`${os}: sharing items are absent unless wired`, () => {
+    const { deps } = makeDeps({ isMac });
+    assert.equal(findItem(buildMenuTemplate(deps), (i) => i.id === "cc-share"), null);
+  });
+
+  test(`${os}: wired sharing items start hidden and call their actions`, () => {
+    const { deps, calls } = makeDeps({
+      isMac,
+      shareThisComputer: () => calls.push("share"),
+      showSharingStatus: () => calls.push("status"),
+      turnOffSharing: () => calls.push("off"),
+    });
+    const template = buildMenuTemplate(deps);
+    for (const id of ["cc-separator", "cc-share", "cc-status", "cc-off"]) {
+      const item = findItem(template, (i) => i.id === id);
+      assert.ok(item, `${id} present`);
+      assert.equal(item.visible, false, `${id} starts hidden`);
+    }
+    for (const id of ["cc-share", "cc-status", "cc-off"]) findItem(template, (i) => i.id === id).click();
+    assert.deepEqual(calls, ["share", "status", "off"]);
+  });
+}
+
+test("29949: applySharingVisibility flips the live items and the separator with them", () => {
+  const { applySharingVisibility } = require("../app-menu");
+  const items = {};
+  for (const id of ["cc-separator", "cc-share", "cc-status", "cc-off"]) items[id] = { visible: false };
+  const menu = { getMenuItemById: (id) => items[id] || null };
+  applySharingVisibility(menu, { share: true, status: true, off: true });
+  assert.deepEqual(Object.values(items).map((i) => i.visible), [true, true, true, true]);
+  applySharingVisibility(menu, { share: false, status: false, off: false });
+  assert.deepEqual(Object.values(items).map((i) => i.visible), [false, false, false, false]);
+  // A menu built without the items, or no menu yet, is left alone.
+  applySharingVisibility({ getMenuItemById: () => null }, { share: true, status: true, off: true });
+  applySharingVisibility(null, { share: true, status: true, off: true });
+});

@@ -45,15 +45,18 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Tuple
 
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_PI,
     ACP_BACKEND_PROCESS_NAMES,
+    ACP_BACKEND_STRANDS,
     ACP_BACKENDS_KNOWN,
     ACP_BACKENDS_SELF_SERVED_ACP,
     POLICY_ID_BY_BACKEND,
+    STRANDS_VERIFIED_VERSION,
     host_unservable_reason,
     launch_for,
 )
@@ -97,8 +100,10 @@ COMPONENT_CLAUDE_ACP_ADAPTER = ACP_BACKEND_PROCESS_NAMES[ACP_BACKEND_CLAUDE]
 #: having one without the other is a real, distinguishable half-install.
 COMPONENT_CLAUDE_CODE_CLI = "claude"
 
-#: The codex-acp adapter. ONE component, not two: the adapter ships its own
-#: compatible Codex binary, so there is no second executable Crew resolves.
+#: The codex-acp adapter. ONE component, not two: the adapter bundles its own
+#: Codex, so a host with no ``codex`` is not a half-install. Crew hands the host's
+#: ``codex`` to the adapter as ``CODEX_PATH`` at spawn only when it is at least the
+#: bundled version (``acp/harness/codex.py``); the install probe does not look for it.
 COMPONENT_CODEX_ACP_ADAPTER = ACP_BACKEND_PROCESS_NAMES[ACP_BACKEND_CODEX]
 
 #: The component of a harness that serves ACP from its own binary is that binary, so
@@ -165,6 +170,15 @@ class BackendInstallState:
     fix: the harness is installed on disk NOW, but the running gateway already
     resolved its absence and cached that, so a session started right now would
     still fail. See :func:`_probe_claude`.
+
+    ``found_version`` is non-empty only on a ``MISSING`` verdict whose binary DOES
+    resolve but runs a release other than the one Crew verified (Copilot CLI's
+    pin, OpenCode's major line): what is missing is that release, so the row names the release it found,
+    and ``install_command`` installs the verified one.
+
+    ``install_instructions`` is prose for an install no one-line command performs
+    (Antigravity's archive download): the panel shows it as text, never in the
+    copy block ``install_command`` fills.
     """
 
     backend: str
@@ -173,6 +187,8 @@ class BackendInstallState:
     missing_components: Tuple[str, ...] = ()
     install_command: str = ""
     restart_required: bool = False
+    found_version: str = ""
+    install_instructions: str = ""
 
 
 def _probe_kiro() -> BackendInstallState:
@@ -193,18 +209,49 @@ def _probe_kiro() -> BackendInstallState:
 
 
 def _kas_bundle_route() -> bool:
-    """Whether ``agent.kas_bundle`` is on: KAS then runs Crew's own engine, not kiro-cli.
+    """Whether KAS runs Crew's own engine, not kiro-cli: ``agent.kas_bundle`` is on,
+    or kiro-cli's relay cannot run on this host (``acp/kas_route.py``).
 
-    Read on every probe, never remembered here: the switch is boot-only for the
-    harness but the panel reads this verdict live, and the probe cache's TTL is
-    the one staleness this module already accepts.
+    The shared route half, with no backend half on purpose: the KAS row describes
+    KAS whatever the default backend is, and the spec ``permissions`` gate guards
+    every backend's specs. Read on every probe, never remembered here: the panel
+    reads this verdict live, and the probe cache's TTL is the one staleness this
+    module already accepts.
     """
+    from kiro_crew.agent_sdk import kas_bundle
     from kiro_crew.config import KiroCrewConfig
 
     try:
-        return bool(KiroCrewConfig.load().agent.kas_bundle)
+        return kas_bundle.kas_spawn_takes_bundle(KiroCrewConfig.load().agent)
     except Exception:
         return False
+
+
+def _engine_installable_here() -> bool:
+    """Whether this host can run the engine the gateway would download for it.
+
+    No network: the platform keys and the glibc floor are local facts. A host
+    that fails them cannot run the engine at all, so the row says what is
+    missing instead of promising a download that will be refused.
+    """
+    from kiro_crew.acp import kas_bundle as acp_kas_bundle
+
+    # Only the release's pin installs unattended (``acp/kas_engine_install.py``).
+    if acp_kas_bundle.pinned_version() != acp_kas_bundle.host_pin_version():
+        return False
+    from kiro_crew.acp import kas_pin
+
+    try:
+        platform_key = acp_kas_bundle.host_platform_key()
+        node_key = acp_kas_bundle.host_node_key()
+        acp_kas_bundle._require_loadable_glibc(None, None)
+    except Exception:
+        return False
+    # A key the pinned manifest publishes no build for (Windows on ARM) is
+    # refused by the download, so it is not installable either.
+    return (
+        platform_key in kas_pin.KAS_PIN_ENGINE_PLATFORMS and node_key in kas_pin.KAS_PIN_NODE_BUILDS
+    )
 
 
 def _probe_kas() -> BackendInstallState:
@@ -216,11 +263,12 @@ def _probe_kas() -> BackendInstallState:
     search for something that is never spawned -- and it could then disagree with
     kiro's verdict about the one binary they share.
 
-    On the BUNDLE route (``agent.kas_bundle`` on) the answer is Crew's own
-    installed engine instead (``agent_sdk.kas_bundle.installed_bundle``): that
-    route never runs kiro-cli, so a host without it is INSTALLED once the engine
-    is, and a host with kiro-cli but no engine is MISSING the bundle -- the one
-    component the row then names, with the command that lays it down.
+    On the BUNDLE route (``agent.kas_bundle`` on, or kiro-cli's relay cannot run
+    here) the answer is Crew's own engine instead: that route never runs kiro-cli,
+    so a host without it is INSTALLED. An engine not installed yet still answers
+    INSTALLED, because the gateway installs the pinned engine at the first spawn;
+    only a host that cannot run the engine (no build for its platform, a glibc
+    below the floor) is MISSING the bundle, with the command that names the cause.
 
     Delegating through :func:`probe_backend` rather than calling ``_probe_kiro``
     directly also means both rows share one cache entry on the relay route, so
@@ -229,7 +277,10 @@ def _probe_kas() -> BackendInstallState:
     if _kas_bundle_route():
         from kiro_crew.agent_sdk import kas_bundle
 
-        if kas_bundle.installed_bundle() is None:
+        # An engine that is not there yet is not a missing install: the gateway
+        # lays the pinned engine down at the first spawn (``acp/kas_engine_install.py``).
+        # Only a host that cannot run it at all is MISSING the bundle.
+        if kas_bundle.installed_bundle() is None and not _engine_installable_here():
             return BackendInstallState(
                 ACP_BACKEND_KAS,
                 _policy_id(ACP_BACKEND_KAS),
@@ -332,6 +383,20 @@ def _probe_self_served(backend: str) -> BackendInstallState:
     launch = launch_for(backend)
     policy_id = _policy_id(backend)
     if acp_driver.self_served_resolves(backend):
+        # A release the session start refuses is not installed in any sense that
+        # helps: every session would end before its first prompt. So the row says MISSING, names
+        # the verified release as the absent component and carries the command that
+        # installs it -- the same remedy a missing binary gets.
+        found = acp_driver.self_served_wrong_version(backend)
+        if found:
+            return BackendInstallState(
+                backend,
+                policy_id,
+                MISSING,
+                (f"{launch.binary} {acp_driver.self_served_verified_release(backend)}",),
+                acp_driver.self_served_install_command(backend),
+                found_version=found,
+            )
         return BackendInstallState(
             backend,
             policy_id,
@@ -415,6 +480,62 @@ def _probe_pi() -> BackendInstallState:
     )
 
 
+def _probe_strands() -> BackendInstallState:
+    """The Strands CLI, its verified release, and the Python environment its project runs in.
+
+    The self-served shape for the binary, plus the one component that shape cannot
+    see: the CLI runs Kiro Crew's gate module with the ``.venv`` inside its project
+    directory, and a session without ``strands-harness`` there fails at its first
+    project load. File reads only.
+    """
+    state = _probe_self_served(ACP_BACKEND_STRANDS)
+    if state.installed != INSTALLED:
+        return state
+    found = acp_driver.strands_wrong_version()
+    launch = launch_for(ACP_BACKEND_STRANDS)
+    if found:
+        return BackendInstallState(
+            ACP_BACKEND_STRANDS,
+            state.policy_id,
+            MISSING,
+            (f"{launch.binary} {STRANDS_VERIFIED_VERSION}",),
+            acp_driver.self_served_install_command(ACP_BACKEND_STRANDS),
+            found_version=found,
+        )
+    component, command = acp_driver.strands_python_env_missing()
+    if component:
+        return BackendInstallState(
+            ACP_BACKEND_STRANDS, state.policy_id, MISSING, (component,), command
+        )
+    return state
+
+
+def _probe_antigravity() -> BackendInstallState:
+    """Google Antigravity needs BOTH archive members, and names either absence."""
+    server_present, helper_present = acp_driver.antigravity_components_resolve()
+    missing: List[str] = []
+    if not server_present:
+        missing.append("agy_acp_server")
+    if not helper_present:
+        missing.append("localharness_external")
+
+    policy_id = _policy_id(ACP_BACKEND_ANTIGRAVITY)
+    if not missing:
+        return BackendInstallState(
+            ACP_BACKEND_ANTIGRAVITY,
+            policy_id,
+            INSTALLED,
+            restart_required=acp_driver.antigravity_cached_negative(),
+        )
+    return BackendInstallState(
+        ACP_BACKEND_ANTIGRAVITY,
+        policy_id,
+        MISSING,
+        tuple(missing),
+        install_instructions=acp_driver.antigravity_install_hint(),
+    )
+
+
 #: Backend id -> its probe. A probe that answers by calling :func:`probe_backend`
 #: for ANOTHER backend must also be named in :func:`forget_probe`, in BOTH
 #: directions: its own entry is a copy, so evicting the copy alone rebuilds it from
@@ -427,6 +548,7 @@ _PROBES: Dict[str, Callable[[], BackendInstallState]] = {
     ACP_BACKEND_CLAUDE: _probe_claude,
     ACP_BACKEND_CODEX: _probe_codex,
     ACP_BACKEND_PI: _probe_pi,
+    ACP_BACKEND_ANTIGRAVITY: _probe_antigravity,
     # Every harness that serves ACP from its own binary is probed by the one function
     # above, bound to its id. Generated from the membership rather than listed, so
     # onboarding a harness of that shape adds no row here at all -- and a harness with
@@ -436,6 +558,8 @@ _PROBES: Dict[str, Callable[[], BackendInstallState]] = {
         backend: functools.partial(_probe_self_served, backend)
         for backend in sorted(ACP_BACKENDS_SELF_SERVED_ACP)
     },
+    # Self-served, plus a Python environment the shared probe cannot see.
+    ACP_BACKEND_STRANDS: _probe_strands,
 }
 
 
@@ -584,6 +708,22 @@ def probe_backend(backend: str) -> BackendInstallState:
     return state
 
 
+def startable_now(state: BackendInstallState, *, unknown_blocks: bool = False) -> bool:
+    """Whether a :func:`probe_backend` reading lets a run start on its backend now.
+
+    The one rule the spawn endpoint, the run-time failover hop, a run that requires a
+    harness guarantee, the Kiro-on-KAS notice and the prerequisite gate read
+    (``acp_failover_chain.can_start``, ``required_harness``,
+    ``kiro_on_kas_notice.kas_backend_offered`` and ``kiro_prerequisite_service``).
+    Never ``missing``, and never installed after the gateway
+    cached its absence (``restart_required``). An ``unknown`` reading starts, unless
+    *unknown_blocks*: a run that must not land anywhere unproven passes it.
+    """
+    if state.installed == MISSING or state.restart_required:
+        return False
+    return not (unknown_blocks and state.installed != INSTALLED)
+
+
 def probe_backends() -> List[BackendInstallState]:
     """Every known backend, sorted by ``policy_id``.
 
@@ -613,5 +753,6 @@ __all__ = [
     "forget_probe",
     "probe_backend",
     "probe_backends",
+    "startable_now",
     "forget_for_recheck",
 ]

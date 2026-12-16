@@ -1,14 +1,20 @@
 import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppStore } from '../store'
-import { switchSlot, deleteSlot, openActivityToTab } from '../store/chatSlice'
-import { closeConfirmPrompt } from '../lib/closeConfirmPrompt'
+import { switchSlot, openActivityToTab } from '../store/chatSlice'
+import { decideClosePrompt } from '../lib/closeConfirmPrompt'
+import { cachedViewerIds } from './sharedCrew/cachedViewer'
+import { askAppConfirm } from '../lib/appConfirm'
+import { closeSessionForUndo, reopenClosedSession } from '../lib/closedSessionUndo'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
-import { focusComposerElement, queryComposerOrExpand, queryPendingApprovalAction, releaseComposerForKeyboardSwitch } from '../pages/chat/composerFocus'
+import { focusComposerElement, queryComposerOrExpand, queryPendingApprovalAction, rejectPendingApproval, releaseComposerForKeyboardSwitch } from '../pages/chat/composerFocus'
 import { reportSeamCollision } from '../apps/seamCollision'
 import {
   loadPanelToggleOverrides,
   matchPanelToggleEvent,
+  requestRecentFilter,
+  requestStopTurn,
+  RECENT_FILTER_SHORTCUT_WINDOWS,
   PANEL_TOGGLE_SHORTCUTS_EVENT,
   PANEL_TOGGLE_SHORTCUTS_KEY,
   PANEL_TOGGLES_SKIPPING_SHELL,
@@ -20,7 +26,10 @@ import {
   SHORTCUT_OVERRIDES_EVENT,
   SHORTCUT_OVERRIDES_KEY,
   SHORTCUT_REGISTRY,
+  chordCode,
   chordMatchesEvent,
+  keyCapGlyph,
+  type LayoutMap,
   loadShortcutOverrides,
   matchShortcutEvent,
   resolveShortcuts,
@@ -33,18 +42,24 @@ import {
   type ShortcutPlatform,
 } from '../lib/shortcutRegistry'
 import { i18nT } from '../i18n/t'
+import { safeGetItem } from '../utils/safeStorage'
 import { canGoBack, canGoForward } from '../lib/routeHistoryPosition'
-import { useGuardedHistoryStep } from '../components/NavigationLeaveGuard'
+import { useGuardedHistoryStep, useGuardedLeave } from '../components/NavigationLeaveGuard'
 import { MOBILE_BREAKPOINT } from './useIsMobile'
+import { touchFirstForm } from '../lib/touchLayoutForm'
 import { isEditableTarget } from '../utils/editableTarget'
 import { closeShownCrewWindow, crewWindowShown } from '../pages/chat/crew-window/crewWindowStore'
 import { stepTurn } from '../pages/chat/turnStep'
+import { noteEscapeStoppedSpeech } from '../utils/speechStopKey'
+import { requestDictationMuteToggle } from '../lib/dictationMute'
+import { openGlobalChatSearch } from '../components/globalChatSearch/globalChatSearchStore'
 
 /** Shortcuts scoped to the session on screen (see the crew-window guard). */
 const CREW_WINDOW_SCOPED: ReadonlySet<string> = new Set([
-  'close-chat', 'focus-input', 'focus-approval',
+  'close-chat', 'focus-input', 'focus-approval', 'reject-approval',
   'cycle-agent', 'cycle-prev-agent', 'cycle-reasoning', 'cycle-prev-reasoning',
   'cycle-approval', 'cycle-prev-approval', 'cycle-model', 'cycle-prev-model',
+  'pop-out-session',
 ])
 
 /**
@@ -58,7 +73,7 @@ export const SHORTCUTS_ENABLED_EVENT = 'mc-keyboard-shortcuts-changed'
 export const MAC_CTRL_DIGITS_KEY = 'mc-mac-ctrl-digits'
 
 /** True on macOS where Option+number produces characters (UK: ⌥3→#, ⌥2→€). */
-function isMacPlatform(): boolean {
+export function isMacPlatform(): boolean {
   return /Mac|iPhone|iPad/.test(navigator?.platform ?? '') || /Macintosh/.test(navigator?.userAgent ?? '')
 }
 // Frozen at module load for the chord-shape decisions (modifier choice, gate
@@ -69,7 +84,7 @@ export const IS_MAC = isMacPlatform()
 
 /** Whether Mac uses Ctrl+digit (true, default) or Alt+digit (false, legacy). */
 export function getCtrlDigitsEnabled(): boolean {
-  return IS_MAC && localStorage.getItem(MAC_CTRL_DIGITS_KEY) !== '0'
+  return IS_MAC && safeGetItem(MAC_CTRL_DIGITS_KEY) !== '0'
 }
 
 /**
@@ -250,28 +265,41 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'chat-8': 'hooks.useKeyboardShortcuts.jump_to_chat',
   'chat-9': 'hooks.useKeyboardShortcuts.jump_to_chat',
   'chat-letters': 'hooks.useKeyboardShortcuts.jump_to_chat_letters',
-  'chat-prev': 'hooks.useKeyboardShortcuts.previous_chat',
-  'chat-next': 'hooks.useKeyboardShortcuts.next_chat',
+  // The Alt+arrow rows name their focus rule: the handler leaves those chords
+  // to a focused text field (word-jump / paragraph movement on macOS), so
+  // without it the list advertises a chord that silently does nothing in the
+  // composer. The bracket chat rows below are the twin that works while
+  // typing, and keep the plain label; turn-prev/turn-next carry the rule in
+  // their own (unshared) catalog values.
+  'chat-prev': 'hooks.useKeyboardShortcuts.previous_chat_outside_text_fields',
+  'chat-next': 'hooks.useKeyboardShortcuts.next_chat_outside_text_fields',
   'chat-prev-bracket': 'hooks.useKeyboardShortcuts.previous_chat',
   'chat-next-bracket': 'hooks.useKeyboardShortcuts.next_chat',
   'chat-mru': 'hooks.useKeyboardShortcuts.last_visited_chat_mru',
   'chat-mru-back': 'hooks.useKeyboardShortcuts.walk_back_mru_history',
   'turn-prev': 'hooks.useKeyboardShortcuts.previous_prompt',
   'turn-next': 'hooks.useKeyboardShortcuts.next_prompt',
+  // The handler returns before the panel map while a text field has focus, so
+  // these four rows carry "(outside text fields)" in their own (unshared)
+  // catalog values, like turn-prev/turn-next.
   'nav-chat': 'hooks.useKeyboardShortcuts.chats_panel',
   'nav-notifications': 'hooks.useKeyboardShortcuts.notifications_panel',
   'nav-projects': 'hooks.useKeyboardShortcuts.projects_panel',
   'nav-schedule': 'hooks.useKeyboardShortcuts.schedule_panel',
-  // Reused: the same commands as the top-bar arrows, so the reference list and
-  // the buttons cannot drift apart.
-  'history-back': 'app.nav_back',
-  'history-forward': 'app.nav_forward',
+  // Same commands as the top-bar arrows, but list-only keys: the handler leaves
+  // ⌘/Ctrl+←/→ to a focused text field (line start/end or word-jump), so the
+  // rows name that rule the way the Alt+arrow rows do. The buttons keep the
+  // plain `app.nav_back` / `app.nav_forward`, because a click works anywhere.
+  'history-back': 'hooks.useKeyboardShortcuts.back_outside_text_fields',
+  'history-forward': 'hooks.useKeyboardShortcuts.forward_outside_text_fields',
   'focus-input': 'hooks.useKeyboardShortcuts.focus_text_input',
   'focus-approval': 'hooks.useKeyboardShortcuts.focus_pending_approval',
+  'reject-approval': 'hooks.useKeyboardShortcuts.reject_pending_approval',
   // Reused: the same command as the chat sidebar's own New chat / Close session
   // controls, so the reference list and the buttons cannot drift apart.
   'new-chat': 'pages.chatSidebar.new_chat',
   'close-chat': 'pages.chatSidebar.close_session',
+  'reopen-chat': 'hooks.useKeyboardShortcuts.reopen_closed_session',
   'shortcuts-modal': 'hooks.useKeyboardShortcuts.open_shortcuts_help',
   'open-settings': 'hooks.useKeyboardShortcuts.open_settings',
   'cycle-agent': 'hooks.useKeyboardShortcuts.cycle_agent',
@@ -283,11 +311,22 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'cycle-model': 'hooks.useKeyboardShortcuts.cycle_model',
   'cycle-prev-model': 'hooks.useKeyboardShortcuts.previous_model',
   'toggle-focus-mode': 'hooks.useKeyboardShortcuts.toggle_focus_mode',
+  'toggle-dictation-mute': 'hooks.useKeyboardShortcuts.toggle_dictation_mute',
+  // Reused: the chat header button this chord fires.
+  'pop-out-session': 'pages.chatPage.pop_out_session_to_its_own_window',
+  // Reused: the dialog's own title.
+  'search-all-chats': 'components.globalChatSearch.title',
   // Reused: the ChatInput control this chord fires.
   'optimize-prompt': 'components.chatInput.optimize_prompt',
   'edit-last-message': 'hooks.useKeyboardShortcuts.edit_last_message',
+  // Reused: the "+" menu tile this chord opens.
+  'upload-file': 'components.chatInput.upload_file',
+  'list-indent': 'hooks.useKeyboardShortcuts.indent_list_line',
+  'list-outdent': 'hooks.useKeyboardShortcuts.outdent_list_line',
+  'stash-prompt': 'components.promptStash.shortcut_label',
   'agent-monitor': 'hooks.useKeyboardShortcuts.open_agent_monitor',
   'stop-speaking': 'hooks.useKeyboardShortcuts.stop_speaking',
+  // Reused: the composer's Stop button, which this key presses.
   'notification-prev': 'hooks.useKeyboardShortcuts.previous_notification',
   'notification-next': 'hooks.useKeyboardShortcuts.next_notification',
   'instance-1': 'hooks.useKeyboardShortcuts.switch_to_local',
@@ -457,11 +496,14 @@ export function jumpIndexForCode(code: string): number {
 }
 
 /** Badge label for the Nth (0-based) jump target: '1'–'9' then the letter
- *  sequence; null past the addressable range. */
-export function jumpLabelFor(index: number): string | null {
+ *  sequence, as `layout` (default: the page's) prints each key; null past the
+ *  addressable range. The legacy macOS Option jumps match by position (Option
+ *  changes the typed letter), so their letters are the glyphs on those keys. */
+export function jumpLabelFor(index: number, layout?: LayoutMap | null, positional = IS_MAC && !getCtrlDigitsEnabled()): string | null {
   if (index < 0) return null
-  if (index < 9) return String(index + 1)
-  return jumpLetters()[index - 9] ?? null
+  if (index < 9) return keyCapGlyph(String(index + 1), positional, layout)
+  const letter = jumpLetters()[index - 9]
+  return letter ? keyCapGlyph(letter, positional, layout).toLowerCase() : null
 }
 
 /** Map a KeyboardEvent.code to the display key the shortcuts modal shows. */
@@ -479,8 +521,9 @@ function _displayKeyForCode(code: string): string {
  * in the shortcuts modal AND makes the handler navigate to it. The core
  * registers none.
  *
- * The chord is identified solely by KeyboardEvent.code; the displayed key is
- * DERIVED from it (`_displayKeyForCode`) so the advertised chord can never
+ * The chord is identified solely by its code, which the handler reads for a
+ * letter key as the letter the layout types (`chordCode`); the displayed key
+ * is DERIVED from it (`_displayKeyForCode`) so the advertised chord can never
  * diverge from the handled one. A registration whose code collides with a core
  * panel chord, an already-registered extension, OR any Alt chord the handler
  * consumes before panel routing (`RESERVED_PANEL_CODES` — otherwise the panel
@@ -553,10 +596,11 @@ export function isSettingsChord(
  * Session-cycle chord: ⌘[ / ⌘] on macOS, Ctrl+[ / Ctrl+] on Windows-Linux —
  * step one session backwards/forwards through the sidebar order.
  *
- * Keyed by KeyboardEvent.code, so the chord is POSITIONAL: on layouts where the
- * bracket glyphs sit elsewhere (or need AltGr to type) the physical keys in the
- * US-QWERTY bracket positions still work, matching how every other chord in
- * this module is matched.
+ * Keyed by code, so the chord is POSITIONAL: on layouts where the bracket
+ * glyphs sit elsewhere (or need AltGr to type) the physical keys in the
+ * US-QWERTY bracket positions still work, as for every punctuation chord. The
+ * handler passes a key that types a Latin letter as that letter's code, so a
+ * bracket position typing `w` (Bépo) is the ⌘W / Ctrl+W it types.
  */
 const SESSION_STEP_BY_CODE: Record<string, number> = { BracketLeft: -1, BracketRight: 1 }
 
@@ -588,8 +632,9 @@ export function sessionCycleStep(
  * has to be the chord that actually fires, on every platform. On macOS
  * find-next is ⌘G, leaving ⌃G free.
  *
- * Keyed by KeyboardEvent.code, so the chord is POSITIONAL like every other in
- * this module. Exactly one primary modifier and no Alt/Shift, so it cannot fire
+ * Keyed by code, which the handler passes for a letter key as the letter the
+ * layout types (`chordCode`), so it is the key that types G. Exactly one
+ * primary modifier and no Alt/Shift, so it cannot fire
  * from ⌃⌘G / ⌃⌥G misses, and cannot shadow the Mac Ctrl+digit chat-jumps.
  *
  * Requiring `ctrlKey && !altKey` is also why 'KeyG' is NOT added to
@@ -630,8 +675,8 @@ function isTerminalTarget(target: EventTarget | null): boolean {
  *  keypress so the handler's document listener never re-registers on resize.
  *  Same breakpoint as `useIsMobile` — one source of truth for "narrow". */
 function isNarrowViewport(): boolean {
-  return typeof window.matchMedia === 'function'
-    && window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`).matches
+  return touchFirstForm() ?? (typeof window.matchMedia === 'function'
+    && window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`).matches)
 }
 
 export function formatShortcut(def: ShortcutDef): string {
@@ -641,7 +686,7 @@ export function formatShortcut(def: ShortcutDef): string {
   if (def.ctrl) parts.push(mac ? '\u2303' : 'Ctrl')
   if (def.alt) parts.push(mac ? '\u2325' : 'Alt')
   if (def.shift) parts.push(mac ? '\u21e7' : 'Shift')
-  const keyLabel = def.key === 'ArrowLeft' ? '\u2190' : def.key === 'ArrowRight' ? '\u2192' : def.key === 'ArrowUp' ? '\u2191' : def.key === 'ArrowDown' ? '\u2193' : def.key === '`' ? '`' : def.key === 'Enter' ? (mac ? '\u23ce' : 'Enter') : def.key === ',' ? ',' : def.key === 'Escape' ? '\u238b' : def.key.toUpperCase()
+  const keyLabel = def.key === 'ArrowLeft' ? '\u2190' : def.key === 'ArrowRight' ? '\u2192' : def.key === 'ArrowUp' ? '\u2191' : def.key === 'ArrowDown' ? '\u2193' : def.key === 'Enter' ? (mac ? '\u23ce' : 'Enter') : def.key === 'Escape' ? 'Esc' : def.key === 'Tab' ? (mac ? '\u21e5' : 'Tab') : keyCapGlyph(def.key, !!def.alt && mac)
   parts.push(keyLabel)
   return parts.join(mac ? '' : ' + ')
 }
@@ -720,16 +765,34 @@ interface UseKeyboardShortcutsOpts {
    *  panel if needed. Same ownership and unbound-when-undefined rule as
    *  `onToggleTerminal`. */
   onNewTerminal?: () => void
+  /** Close the docked panel's active terminal tab, or select the tab before or
+   *  after it. Same ownership and unbound-when-undefined rule as `onNewTerminal`. */
+  onCloseTerminalTab?: () => void
+  onPrevTerminalTab?: () => void
+  onNextTerminalTab?: () => void
+  /** Pop the active session out to its own window, or focus that window when it
+   *  is already out. Left undefined in a window that has no pop-out control (a
+   *  popout or an embedded pane), which leaves the chord to the browser. */
+  onPopOutSession?: () => void
+  /** Show this session's terminal in the side panel, or hide the panel when it is showing. */
+  onToggleSideTerminal?: () => void
   disabled?: boolean
+  /** This window answers no shell chord, the ones that ignore `disabled`
+   *  included: the desktop agent's panel holds one chat, and its own keys are
+   *  the only ones there. Escape still stops a reply being read aloud. */
+  off?: boolean
 }
 
-export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycleAgent, onCyclePrevAgent, onCycleReasoningEffort, onCyclePrevReasoningEffort, onCycleApprovalMode, onCyclePrevApprovalMode, onCycleModel, onCyclePrevModel, onToggleFocusMode, onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, disabled }: UseKeyboardShortcutsOpts) {
+export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycleAgent, onCyclePrevAgent, onCycleReasoningEffort, onCyclePrevReasoningEffort, onCycleApprovalMode, onCyclePrevApprovalMode, onCycleModel, onCyclePrevModel, onToggleFocusMode, onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onPopOutSession, onToggleSideTerminal, disabled, off = false }: UseKeyboardShortcutsOpts) {
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
   const guardedHistoryStep = useGuardedHistoryStep()
+  const guardedLeave = useGuardedLeave()
+  const guardedLeaveRef = useRef(guardedLeave)
+  guardedLeaveRef.current = guardedLeave
   const appStore = useAppStore()
   const mruIndexRef = useRef(-1)
-  const [enabled, setEnabled] = useState(() => localStorage.getItem(SHORTCUTS_ENABLED_KEY) !== '0')
+  const [enabled, setEnabled] = useState(() => safeGetItem(SHORTCUTS_ENABLED_KEY) !== '0')
   const [ctrlDigits, setCtrlDigits] = useState(() => getCtrlDigitsEnabled())
   // In state, not read per keystroke, to keep the hot keydown path off localStorage.
   const [panelBindings, setPanelBindings] = useState<PanelToggleOverrides>(() => loadPanelToggleOverrides())
@@ -789,7 +852,19 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     'side-panel': onToggleSidePanel,
     'terminal': onToggleTerminal,
     'terminal-new': onNewTerminal,
-  }), [onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal])
+    'terminal-close': onCloseTerminalTab,
+    'terminal-prev': onPrevTerminalTab,
+    'terminal-next': onNextTerminalTab,
+    'side-terminal': onToggleSideTerminal,
+    // Asked of the open main chat through `requestStopTurn` in the handler below.
+    'stop-turn': undefined,
+    // Asked of the session list through `requestRecentFilter` in the handler below.
+    'recent-day': undefined,
+    'recent-week': undefined,
+    'recent-off': undefined,
+    // Handled by the focused terminal (TERMINAL_FOCUS_PANEL_TOGGLE_IDS), never here.
+    'terminal-clear': undefined,
+  }), [onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onToggleSideTerminal])
 
   const handler = useCallback((e: KeyboardEvent) => {
     const isInput = isEditableTarget(e)
@@ -817,7 +892,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
       // the leaked flag would blur the composer with no refocus AND silently
       // eat the NEXT pointer-driven switch's autofocus.
       if (isMacPlatform() && key !== activeSlot) releaseComposerForKeyboardSwitch()
-      dispatch(switchSlot({ key, announceOnMissing: true }))
+      dispatch(switchSlot({ key, announceOnMissing: true, gesture: true }))
       navigate('/chat')
     }
 
@@ -828,7 +903,11 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // jump never fires while typing. Digits keep firing in inputs (no
     // text-editing meaning, and that has been the behavior since #4727).
     // Check for that first, before the Alt-based gate.
-    const code = e.code
+    // A key that types a Latin letter is that letter's code for every code family
+    // below (chordCode): on Dvorak the key that types `c` is KeyC. Chrome's
+    // autofill keydown is a plain Event with neither code nor key.
+    const code = e.code ? chordCode(e.key, e.code) : e.code
+    const chordEvent = { code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey }
     // Which registry shortcut this keystroke is, if any — primary or alias, with
     // the user's overrides applied. `code` FAMILIES (digit/letter jumps, MRU walk,
     // Alt+arrows, panel nav, the bracket cycle, the instance switcher) never match
@@ -850,6 +929,9 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // trap is unarmed (post-reload) and unmount a dirty editor. Narrow
     // viewports claim the chord and do nothing.
     if ((hit === 'history-back' || hit === 'history-forward') && isInput) hit = null
+    // With no pop-out control in this window, or no session to pop out, ⌘O /
+    // Ctrl+O stays with the browser.
+    if (hit === 'pop-out-session' && (!onPopOutSession || !activeSlot)) hit = null
 
     if (ctrlDigits && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
       const jumpIdx = jumpIndexForCode(code)
@@ -871,10 +953,13 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // Settings — ⌘, on macOS, Alt+, on Windows/Linux, Option/Alt+, a macOS
     // alias (see the registry entry for why). Must stay BEFORE the Alt gate
     // below: off macOS the primary chord now CARRIES Alt, so moving this branch
-    // under that gate would take Alt+, away from Settings. Fires even when
-    // shortcuts are globally disabled, so the user can always reach the toggle
-    // that re-enables them.
-    if (hit === 'open-settings') {
+    // under that gate would take Alt+, away from Settings. The primary chord
+    // fires even when shortcuts are globally disabled, so the user can always
+    // reach the toggle that re-enables them; the macOS Option+, alias then obeys
+    // the toggle, so the character it types reaches the field.
+    const settingsPrimary = bindings['open-settings']?.primary
+    if (hit === 'open-settings'
+        && (enabled || (settingsPrimary && chordMatchesEvent(e, settingsPrimary, shortcutPlatform())))) {
       e.preventDefault()
       navigate('/settings')
       return
@@ -888,7 +973,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // ⌘/Ctrl+bracket has no text-editing meaning). Handled BEFORE the Alt gate
     // because the chord carries no Alt. Skipped when the keystroke came from a
     // terminal, where Ctrl+[ is ESC and belongs to the PTY.
-    const step = sessionCycleStep(e)
+    const step = sessionCycleStep(chordEvent)
     if (step !== 0 && !isTerminalTarget(e.target)) {
       if (!enabled || disabled) return
       // Claim the keystroke: on macOS ⌘[ / ⌘] are the browser's Back/Forward.
@@ -910,7 +995,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     //
     // Routes to /chat as well as opening the tab, because the activity panel is
     // owned by the chat page — same reasoning as the bracket chords above.
-    if (isAgentMonitorChord(e) && !isTerminalTarget(e.target)) {
+    if (isAgentMonitorChord(chordEvent) && !isTerminalTarget(e.target)) {
       if (!enabled || disabled) return
       e.preventDefault()
       dispatch(openActivityToTab('subagents'))
@@ -934,12 +1019,30 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // there would `preventDefault()` the browser's own Ctrl+J (Downloads) for a
     // feature the user turned off.
     const panelToggle = matchPanelToggleEvent(e, panelBindings)
+    // The stop key is claimed only when the open main chat answers it, i.e. a
+    // reply runs there; otherwise it falls through like any unbound chord. It
+    // yields to a terminal, as every chord outside the skip-shell set does, and
+    // to a crew window, which covers the main chat's Stop.
+    if (panelToggle === 'stop-turn' && enabled && !disabled && !e.defaultPrevented
+        && !isTerminalTarget(e.target) && !crewWindowShown() && requestStopTurn(e.repeat)) {
+      e.preventDefault()
+      return
+    }
+    // The Recent filter keys are claimed only when a session list answers;
+    // with none mounted they fall through. They yield to a terminal.
+    if (panelToggle && panelToggle in RECENT_FILTER_SHORTCUT_WINDOWS && enabled && !disabled
+        && !e.defaultPrevented && !isTerminalTarget(e.target)
+        && requestRecentFilter(RECENT_FILTER_SHORTCUT_WINDOWS[panelToggle] ?? null)) {
+      e.preventDefault()
+      return
+    }
     const panelAction = panelToggle ? panelToggleActions[panelToggle] : undefined
     if (panelToggle && panelAction && !e.defaultPrevented
         && (PANEL_TOGGLES_SKIPPING_SHELL.has(panelToggle) || !isTerminalTarget(e.target))) {
       if (!enabled || disabled) return
       e.preventDefault()
-      panelAction()
+      // A held close chord's auto-repeat is not another press: each tick would stop another shell.
+      if (!e.repeat || panelToggle !== 'terminal-close') panelAction()
       return
     }
 
@@ -988,15 +1091,31 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         'cycle-model': () => onCycleModel?.(),
         'cycle-prev-model': () => onCyclePrevModel?.(),
         'toggle-focus-mode': () => onToggleFocusMode?.(),
+        // The composer that owns the live recording answers; with none, the
+        // chord is claimed and does nothing. A held chord's auto-repeat would
+        // flip the mute back and forth.
+        'toggle-dictation-mute': () => { if (!e.repeat) requestDictationMuteToggle() },
+        // ⌘O / Ctrl+O: the chat header's pop-out button, for the active
+        // session. A held chord's auto-repeat is not another press.
+        'pop-out-session': () => { if (!e.repeat) onPopOutSession?.() },
+        // The shell owns this chord on every page: a page's own window-level
+        // ⌘F listener (File Explorer ships from its own repository and does not
+        // check Shift) must not answer it as well.
+        'search-all-chats': () => { e.stopPropagation(); if (!e.repeat) openGlobalChatSearch() },
         // Focus the pending tool-approval row. Firing while typing is safe HERE
         // ONLY BECAUSE IT MOVES FOCUS AND NOTHING ELSE — the decision still costs
         // a second, deliberate press on a control the user can now see is
-        // focused. A chord that ANSWERED the prompt would be a one-keystroke path
+        // focused. A chord that APPROVED the prompt would be a one-keystroke path
         // to running a tool call nobody read, which is why this one stops at
         // focus; see queryPendingApprovalAction. Claimed even with no approval
         // pending: the chord collides with no browser binding, so swallowing it
         // avoids a stray newline in the draft; nothing is focused in that case.
         'focus-approval': () => queryPendingApprovalAction()?.focus(),
+        // Reject the pending tool call once; see rejectPendingApproval. Claimed
+        // with nothing pending so ⌥⇧R never types ‰ into the draft. Inert under
+        // a remote crew, whose local pane is hidden but still mounted, and on an
+        // auto-repeat, which must not refuse the next prompt as it arrives.
+        'reject-approval': () => { if (!e.repeat && appStore.getState().instances.activeId === null) rejectPendingApproval() },
         // Focus text input — works even from other inputs. Unguarded on purpose:
         // a pressed keyboard shortcut proves a keyboard exists —
         // `focusComposer`'s touch-device skip would wrongly no-op it. Still
@@ -1007,7 +1126,12 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         // collapsed, which outlives a reload.
         'focus-input': () => queryComposerOrExpand(focusComposerElement),
         // ⌘N / Ctrl+N (alias Option/Alt+Shift+N): new session.
-        'new-chat': () => onNewChat(),
+        // A held chord's auto-repeat is not another press: without this
+        // filter, holding the keys creates one session per repeat tick. The
+        // repeat is still claimed (preventDefault below), so the browser's own
+        // binding does not fire either. Two separate presses are two requests
+        // and still make two sessions.
+        'new-chat': () => { if (!e.repeat) onNewChat() },
         // ⌘W / Ctrl+W (alias Option/Alt+Shift+W): close the current session —
         // same semantics as the header-menu / sidebar close (gated by
         // confirmCloseSession, dispatches deleteSlot, and a session with live work
@@ -1015,17 +1139,38 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         // `closeConfirmPrompt` so every path says why it asked). ⌘W/Ctrl+W is the
         // most habitual chord there is (it closed the WINDOW in the previous
         // desktop release on Windows/Linux). The ⌥⇧W alias keeps its shipped
-        // behaviour: only the user's confirm setting gates it.
+        // behaviour: only the user's confirm setting gates it, except where
+        // `closeConfirmPrompt` always asks (a conductor whose close takes open
+        // workers, a chat another person in a shared Crew started).
         'close-chat': () => {
           if (!activeSlot) return
           const modChord = e.metaKey || e.ctrlKey
-          const prompt = closeConfirmPrompt(appStore.getState(), activeSlot, {
-            settingOn: loadChatConfig().confirmCloseSession,
-            checkBusy: modChord,
+          const opts = { settingOn: loadChatConfig().confirmCloseSession, checkBusy: modChord, viewerIds: cachedViewerIds() }
+          // The slot captured here is the one the chord closed, even if the
+          // user switches sessions while the dialog is open.
+          const slot = activeSlot
+          const closeSlot = () => closeSessionForUndo(dispatch, appStore.getState, slot)
+          // A conductor with workers asks the server how many its close takes first.
+          decideClosePrompt(appStore.getState, slot, opts, ask => {
+            if (ask === null) { closeSlot(); return }
+            void askAppConfirm(ask).then(ok => { if (ok) closeSlot() })
           })
-          if (prompt === null || confirm(prompt)) {
-            dispatch(deleteSlot(activeSlot))
-          }
+        },
+        // ⌘⇧T / Ctrl+Shift+T (alias Option/Alt+Shift+T): reopen the session
+        // this tab closed most recently (#18969) — the browser's reopen-closed-
+        // tab, so repeated presses walk further back (`reopenClosedSession`).
+        // Claimed with nothing to reopen: a browser host never delivers the
+        // primary chord, and the alias would otherwise type a character into
+        // the composer. Nothing to reopen says so through the shell notice,
+        // since a chord that does nothing visible reads as broken.
+        'reopen-chat': () => {
+          // A held chord's auto-repeats are claimed but reopen nothing more:
+          // each would pop and resume another, older session.
+          if (e.repeat) return
+          // Through the ref: the reopen awaits pending closes, and the guard
+          // captured at keydown would judge "already on /chat" against the
+          // page the press started on.
+          reopenClosedSession({ dispatch, getState: appStore.getState, guardedLeave: (perform, to) => guardedLeaveRef.current(perform, to), navigate })
         },
       }
       // Every `registry` entry has an action here (shortcutRegistry.test pins the
@@ -1147,7 +1292,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
       navigate(panelMap[code])
       return
     }
-  }, [dispatch, navigate, guardedHistoryStep, appStore, onToggleShortcutsModal, onNewChat, onCycleAgent, onCyclePrevAgent, onCycleReasoningEffort, onCyclePrevReasoningEffort, onCycleApprovalMode, onCyclePrevApprovalMode, onCycleModel, onCyclePrevModel, onToggleFocusMode, panelToggleActions, disabled, enabled, ctrlDigits, panelBindings, bindings])
+  }, [dispatch, navigate, guardedHistoryStep, appStore, onToggleShortcutsModal, onNewChat, onCycleAgent, onCyclePrevAgent, onCycleReasoningEffort, onCyclePrevReasoningEffort, onCycleApprovalMode, onCyclePrevApprovalMode, onCycleModel, onCyclePrevModel, onToggleFocusMode, onPopOutSession, panelToggleActions, disabled, enabled, ctrlDigits, panelBindings, bindings])
 
   // Escape stops in-progress voice read-back. CAPTURE phase so it runs before the command palette's bubble-phase Escape
   // handler, which stopPropagation()s and would otherwise close the palette while
@@ -1166,6 +1311,9 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
       if (e.key !== 'Escape') return
       const { voicePlaying, voicePreparing } = appStore.getState().chat
       if (!voicePlaying && !voicePreparing) return
+      // Spent on speech: the composer's Escape gate and the page-wide Escape
+      // layers read this and leave the press alone (utils/speechStopKey.ts).
+      noteEscapeStoppedSpeech(e)
       window.dispatchEvent(new Event('voice-stop'))
     }
     document.addEventListener('keydown', onEsc, true)
@@ -1187,7 +1335,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
   // Scoped to terminal targets on purpose: everywhere else the bubble path still
   // owns these chords, so `defaultPrevented` deference and ordering are unchanged.
   useEffect(() => {
-    if (!enabled || disabled) return
+    if (!enabled || disabled || off) return
     const onSkipShell = (e: KeyboardEvent) => {
       if (!isTerminalTarget(e.target)) return
       const id = matchPanelToggleEvent(e, panelBindings)
@@ -1199,14 +1347,16 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
       if (!action) return
       e.preventDefault()
       e.stopPropagation()
-      action()
+      // Same auto-repeat rule as the bubble path above.
+      if (!e.repeat || id !== 'terminal-close') action()
     }
     document.addEventListener('keydown', onSkipShell, true)
     return () => document.removeEventListener('keydown', onSkipShell, true)
-  }, [enabled, disabled, panelBindings, panelToggleActions])
+  }, [enabled, disabled, off, panelBindings, panelToggleActions])
 
   useEffect(() => {
+    if (off) return
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [handler])
+  }, [handler, off])
 }

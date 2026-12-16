@@ -13,21 +13,37 @@ import hashlib as _hashlib
 import json
 import logging
 import os
+import secrets
 import stat as _stat
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
 from kiro_crew import __version__, platform_compat, windows_acl
-from kiro_crew.atomic_write import atomic_write, on_event_loop
+from kiro_crew.atomic_write import (
+    atomic_write,
+    on_event_loop,
+    retry_read_sharing_window,
+    text_bytes,
+)
 from kiro_crew.aws_project_profiles import PROJECT_PROFILES_KEY, project_profile_refusals
+from kiro_crew.config import loosening_provenance
 from kiro_crew.config import migration as _migration
+from kiro_crew.config import resolution as _resolution
 from kiro_crew.config import sections as _sections
-from kiro_crew.config.loader_locations import config_local_path, config_path, read_config_text
+from kiro_crew.config import write_provenance
+from kiro_crew.config.loader_locations import (
+    config_local_path,
+    config_path,
+    read_config_text,
+    read_endorsed_config_text,
+)
 from kiro_crew.config.migration import CONNECTIONS_UI_MIGRATION_MARKER
 from kiro_crew.config.paths import config_dir
+from kiro_crew.config.superseded_defaults import adopted_superseded_if_readable, auto_adoptable
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.owner_only_files import GROUP_OTHER_BITS, is_owner_only_target
 
@@ -49,13 +65,17 @@ def unsandboxed_exec_platform_default() -> bool:
     unconfined there would hide a repairable host.
 
     Resolved HERE, into the dataclass value, rather than downstream from whether
-    the key is present. Presence cannot carry the meaning safely:
-    :meth:`KiroCrewConfig.save` publishes the whole in-memory snapshot through
-    ``to_dict()`` -> ``asdict(self.agent)``, so every full-document write (the boot
-    default-config write, CLI one-shots) materializes this key. Were the effective
-    policy keyed on presence, that write would silently turn "never decided" into a
-    declared lockdown and re-brick every Windows spawn. Resolving into the value
-    makes such a round-trip write ``true`` on Windows, which changes nothing.
+    the key is present, so every reader takes the effective policy from one field.
+    :meth:`KiroCrewConfig.save` builds the whole in-memory snapshot through
+    ``to_dict()`` -> ``asdict(self.agent)``, which holds this resolved value, and
+    strips the key before writing unless :func:`unsandboxed_exec_declared` says the
+    operator recorded it. If the key were written, every full-document write (the boot
+    default-config write, CLI one-shots) would turn "never decided" into a
+    declaration that outranks the platform default.
+
+    A load that could not read a present config file does not apply this default:
+    that file may hold the declaration, so an undeclared key keeps the fail-closed
+    ``False`` there (``build_config``).
 
     A function rather than a module constant so tests can pin the verdict without
     patching ``sys.platform`` process-wide.
@@ -73,9 +93,9 @@ def unsandboxed_exec_declared() -> bool:
     resolved dataclass value (see :func:`unsandboxed_exec_platform_default`); this
     exists so a message can tell "you set this to false" apart from "you never set
     it", and so the audit event can name an operator grant rather than a platform
-    one. Because a full-document ``save()`` materializes the key, a host that never
-    answered can read as declared afterwards — acceptable for a label, and the
-    reason this must not decide anything.
+    one. :meth:`KiroCrewConfig.save` reads it too, to leave an undeclared key off
+    disk, so a host that never answered still reads as undeclared after a
+    full-document write.
 
     An unreadable or non-object document contributes nothing: a corrupt config is
     not a declaration.
@@ -93,7 +113,105 @@ def acp_backend_declared() -> bool:
     so every caller answers the same question about one host instead of trusting
     an in-memory value that already holds the RESOLVED harness.
     """
+    return _backend_choice_declared("acp_backend")
+
+
+def member_acp_backend_declared() -> bool:
+    """:func:`acp_backend_declared` for ``agent.member_acp_backend``."""
+    return _backend_choice_declared("member_acp_backend")
+
+
+def acp_backend_stored_as_kiro() -> bool:
+    """Whether the stored ``agent.acp_backend`` is the Kiro CLI choice (``"kiro"``).
+
+    A load resolves that choice to KAS while kiro-cli offers its v3 engine, so the
+    in-memory field cannot say the user picked Kiro CLI; this reads the documents,
+    with the ``config.local.json`` overlay winning, like
+    :func:`acp_backend_declared`. Read by the gateway's KAS floor (a Kiro CLI pick
+    waits for the probe and keeps the v2 launch on a kiro-cli without v3), by the
+    once-only dashboard notice and by the Agent Harness panel's offer to save KAS.
+    """
+    from kiro_crew.acp_backends import STORED_BACKEND_KIRO
+
+    return _stored_agent_value("acp_backend") == STORED_BACKEND_KIRO
+
+
+def acp_backend_stored_runs_kas() -> bool:
+    """Whether the stored ``agent.acp_backend`` asks for KAS: no choice (the default) or ``"kas"``.
+
+    Reads the documents (overlay winning) like :func:`acp_backend_stored_as_kiro`.
+    Absent and ``""`` are no choice and take the product default; a stored JSON
+    ``null`` or any other value is not KAS. Read by ``ensure_kiro_cli_kas_verdict``,
+    so a process outside the gateway reads the data home's record of a kiro-cli
+    that refused its v3 engine before a config load that would run KAS.
+    """
+    from kiro_crew.acp_backends import ACP_BACKEND_KAS, DEFAULT_ACP_BACKEND
+
     value = _stored_agent_value("acp_backend")
+    if value is _ABSENT_AGENT_KEY or value == "":
+        value = DEFAULT_ACP_BACKEND
+    return value == ACP_BACKEND_KAS
+
+
+def acp_backend_bundle_route() -> bool:
+    """Whether a SAVED ``agent.kas_bundle`` is ``true`` (the bundled KAS engine route).
+
+    Reads the documents (overlay winning) like :func:`acp_backend_stored_as_kiro`.
+    On the bundle route a Kiro CLI pick stays on kiro-cli: KAS there spawns Crew's
+    own bundled engine, which kiro-cli's own v3 support says nothing about, so the
+    gateway floor and the per-process probe both decline to promote the pick.
+    An absent key is ``False``, as the loader reads it: the build only
+    PREFERS the engine for an unset key (``acp.kas_build_default``), which leaves
+    a Kiro CLI pick where it was. A stored value that is not a bool reads ``False``
+    too, as the loader's ``_safe_bool`` does, so the two readers agree.
+    """
+    stored = _stored_agent_value("kas_bundle")
+    return stored if isinstance(stored, bool) else False
+
+
+def kas_bundle_declared() -> bool:
+    """Whether ``config.json`` or the overlay names ``agent.kas_bundle`` at all.
+
+    A saved value always wins over the build's preference
+    (``acp.kas_build_default``), so the route asks this before applying it.
+    """
+    return _agent_key_declared("kas_bundle")
+
+
+#: The ``agent`` keys whose absent value is resolved from the host or the build,
+#: not from the field default, so ``save()`` must leave them off disk while the
+#: operator has not declared them (see :func:`strip_undeclared_resolved_defaults`).
+_RESOLVED_DEFAULT_AGENT_KEYS = ("sandbox_allow_unsandboxed_exec", "kas_bundle")
+
+
+def strip_undeclared_resolved_defaults(document: dict) -> None:
+    """Drop each :data:`_RESOLVED_DEFAULT_AGENT_KEYS` key the documents do not declare.
+
+    Called by :meth:`KiroCrewConfig.save` on the whole-document snapshot, which holds
+    the RESOLVED value of every field: writing one of these back would freeze a
+    platform or build default in as a declaration that outranks the next default.
+    """
+    agent_section = document.get("agent")
+    if not isinstance(agent_section, dict):
+        return
+    for key in _RESOLVED_DEFAULT_AGENT_KEYS:
+        if not _agent_key_declared(key):
+            agent_section.pop(key, None)
+
+
+def acp_backend_overlay_owned() -> bool:
+    """Whether the ``config.local.json`` overlay names ``agent.acp_backend``.
+
+    The dashboard writes ``config.json``, and the overlay wins over it, so an
+    overlay-owned choice is one the Agent Harness panel cannot change.
+    """
+    agent = _raw_agent_section(config_local_path())
+    return agent is not None and "acp_backend" in agent
+
+
+def _backend_choice_declared(key: str) -> bool:
+    """Whether the stored ``agent.<key>`` holds a value other than absent or ``""``."""
+    value = _stored_agent_value(key)
     return value is not _ABSENT_AGENT_KEY and value != ""
 
 
@@ -102,26 +220,44 @@ def acp_backend_declared() -> bool:
 _ABSENT_AGENT_KEY = object()
 
 
-def _raw_agent_section(path: Path) -> dict | None:
-    """The raw ``agent`` object of the config document at *path*, or ``None``.
+def _raw_agent_section(path: Path, section: str = "agent") -> dict | None:
+    """The raw *section* object (``agent`` by default) of the config document at *path*.
 
-    An unreadable or non-object document contributes nothing: a corrupt config is
-    not a declaration.
+    ``None`` when absent. An unreadable or non-object document contributes
+    nothing: a corrupt config is not a declaration. Read as the load reads it
+    (:func:`read_endorsed_config_text`, through the load's sharing-window retry).
     """
     try:
-        doc = json.loads(read_config_text(path))
+        doc = json.loads(retry_read_sharing_window(lambda: read_endorsed_config_text(path), path))
     except (OSError, ValueError):
         return None
-    agent = doc.get("agent") if isinstance(doc, dict) else None
-    return agent if isinstance(agent, dict) else None
+    node = doc.get(section) if isinstance(doc, dict) else None
+    return node if isinstance(node, dict) else None
 
 
-def _stored_agent_value(key: str) -> object:
-    """The raw stored ``agent.<key>`` a load would read: overlay first, then base."""
+def _raw_stt_provider(path: Path) -> object:
+    """The raw ``stt.provider`` of the config document at *path*, or ``None``.
+
+    Read as the load reads it (:func:`read_endorsed_config_text`).
+    """
+    try:
+        doc = json.loads(read_endorsed_config_text(path))
+    except (OSError, ValueError):
+        return None
+    stt = doc.get("stt") if isinstance(doc, dict) else None
+    return stt.get("provider") if isinstance(stt, dict) else None
+
+
+def _stored_agent_value(key: str, section: str = "agent") -> object:
+    """The raw stored ``<section>.<key>`` a load would read: overlay first, then base.
+
+    *section* is ``agent`` unless named. No field default is filled in, so this
+    tells a written value from a default one.
+    """
     for path in (config_local_path(), config_path()):
-        agent = _raw_agent_section(path)
-        if agent is not None and key in agent:
-            return agent[key]
+        node = _raw_agent_section(path, section)
+        if node is not None and key in node:
+            return node[key]
     return _ABSENT_AGENT_KEY
 
 
@@ -147,17 +283,16 @@ def _lock_target(path: Path) -> Path:
 def _raw_config() -> dict:
     """Load raw config.json as a dict, re-reading the file on every call.
 
-    Uncached on purpose: callers want the bytes on disk right now, and the
+    Uncached on purpose: callers want the file as it reads right now, and the
     validated-config cache is keyed for :meth:`KiroCrewConfig.load`, not for
-    this raw view. An absent, unreadable or non-object file reads as ``{}``, so
-    the annotated ``dict`` holds for every caller.
+    this raw view. Read as the load reads it (:func:`read_endorsed_config_text`):
+    the sandbox resource limits come from here. An absent, unreadable or non-object
+    file reads as ``{}``, so the annotated ``dict`` holds for every caller.
     """
     p = config_path()
-    if not p.exists():
-        return {}
     try:
-        raw = json.loads(read_config_text(p))
-    except (json.JSONDecodeError, OSError):
+        raw = json.loads(read_endorsed_config_text(p))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -175,7 +310,28 @@ class ConfigWriteRefused(ValueError):
     on a terminal and to log. A ``ValueError`` so the CLI's existing refusal shape
     applies, and so a caller cannot mistake it for the unreadable-file case
     :class:`ConfigReadError` names.
+
+    ``code`` is the stable error code a dashboard handler answers with.
     """
+
+    code = "config_write_refused"
+
+
+class PendingEditBlocksSave(ConfigWriteRefused):
+    """A save to a protected file that has a change made outside Kiro Crew pending.
+
+    The save would publish the endorsed copy plus its own change over the pending
+    on-disk edit, which would then be lost with no Apply or Discard. Raised by
+    ``loosening_provenance.refuse_save_if_pending`` before anything is endorsed or
+    written. The message is the plain refusal the CLI prints; the dashboard keys its
+    own translation on :attr:`code`.
+    """
+
+    code = "file_pending_review"
+
+    def __init__(self, leaf: str) -> None:
+        super().__init__(loosening_provenance.PENDING_SAVE_REFUSED)
+        self.leaf = leaf
 
 
 class ConfigReadError(Exception):
@@ -217,9 +373,20 @@ def read_config_for_update(path: Path | None = None) -> dict:
     """
     p = path if path is not None else config_path()
     try:
-        if not p.exists():
+        # The read half of a read-modify-write must see what the LOADER sees
+        # (read_config_document reads through the same helper): where the namespace
+        # sandbox seals config.json / config.local.json, a tampered, deleted or
+        # unreadable file reads as the gateway-endorsed copy, so this update cannot
+        # re-endorse the tamper. Any other document read through here is returned as
+        # written.
+        leaf = loosening_provenance.leaf_for(p)
+        if leaf is None:
+            content: bytes | None = _config_text_bytes(p) if p.exists() else None
+        else:
+            content = loosening_provenance.reconciled_bytes(leaf, p, _config_text_bytes)
+        if content is None:
             return {}
-        raw = json.loads(read_config_text(p))
+        raw = json.loads(content)
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
         # UnicodeDecodeError is a ValueError, NOT an OSError, so it needs naming
         # explicitly: a config containing invalid UTF-8 (a truncated multi-byte
@@ -246,11 +413,60 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
     through the same function is untouched -- it has neither mapping.
     """
     _refuse_deepseek_env_plaintext(data, path)
+    _refuse_vault_env_plaintext(
+        data,
+        path,
+        "strands_env",
+        "a Strands session",
+        guidance=_sections.STRANDS_ENV_LITERAL_GUIDANCE,
+    )
     _refuse_agent_env_entries(data, path)
+    # A plaintext key under ``agent.strands_providers[].key``: the rule of the env
+    # maps above, on the list. Refused when this write introduces it or changes the
+    # list while it stands; a list left exactly as found is named on the log only.
+    # Inline: a new module-level name here would join the loader's frozen mirror.
+    from kiro_crew.config.strands_providers import strands_providers_plaintext_ids
+
+    agent = data.get("agent") if isinstance(data, dict) else None
+    entries = agent.get("strands_providers") if isinstance(agent, dict) else None
+    ids = strands_providers_plaintext_ids(entries)
+    if not ids:
+        return
+    names = ", ".join(repr(entry_id) for entry_id in ids)
+    if _agent_key_on_disk(path, "strands_providers") == entries:
+        logger.warning(
+            "config.json already holds a plain-text key in agent.strands_providers "
+            "entry %s; this write left the list as it found it, and a Strands session "
+            "on that entry is refused while it stands.",
+            names,
+        )
+        return
+    raise ConfigWriteRefused(
+        f"agent.strands_providers entry {names} holds its key in plain text, so the "
+        "config write was refused. Save the key under Settings > Secrets, then set the "
+        "entry's key to 'secret://<vault name>'."
+    )
 
 
 def _refuse_deepseek_env_plaintext(data: dict, path: Path) -> None:
     """Refuse a plaintext provider key under ``agent.deepseek_env``.
+
+    One of the maps :func:`_refuse_vault_env_plaintext` guards; kept by this name
+    because the loader re-exports it.
+    """
+    _refuse_vault_env_plaintext(data, path, "deepseek_env", "a DeepSeek session")
+
+
+def _refuse_vault_env_plaintext(
+    data: dict, path: Path, key: str, refused_session: str, guidance: str = ""
+) -> None:
+    """Refuse a plaintext provider key under ``agent.<key>``.
+
+    The rule every ``secret://``-only provider-key map shares
+    (``agent.deepseek_env``, ``agent.strands_env``); *refused_session* names the
+    session the spawn-time validator refuses while a plaintext stands. *guidance*,
+    when given, is the map's own how-to-fix text and replaces the default one
+    (save the key under Settings > Secrets), for a map that holds more than keys.
 
     That mapping takes ``secret://`` references only, and a plaintext that reaches
     disk is already the defect the spawn-time validator would later name.
@@ -270,23 +486,47 @@ def _refuse_deepseek_env_plaintext(data: dict, path: Path) -> None:
     absent or unparseable file fails closed.
     """
     agent = data.get("agent") if isinstance(data, dict) else None
-    mapping = agent.get("deepseek_env") if isinstance(agent, dict) else None
-    plaintext = _sections.deepseek_env_plaintext_keys(mapping)
+    mapping = agent.get(key) if isinstance(agent, dict) else None
+    # A base URL under agent.strands_env is an address, not a key: plain text is
+    # allowed there, and the spawn checks it.
+    plaintext = (
+        _sections.strands_env_plaintext_keys(mapping)
+        if key == "strands_env"
+        else _sections.deepseek_env_plaintext_keys(mapping)
+    )
     if not plaintext:
         return
-    names = ", ".join(repr(key) for key in plaintext)
-    if _deepseek_env_on_disk(path) == mapping:
+    names = ", ".join(repr(name) for name in plaintext)
+    if _agent_key_on_disk(path, key) == mapping:
+        if guidance:
+            logger.warning(
+                "config.json already holds a literal value under agent.%s entry %s; "
+                "this write left that mapping as it found it, and %s is refused while "
+                "it stands. %s",
+                key,
+                names,
+                refused_session,
+                guidance,
+            )
+            return
         logger.warning(
-            "config.json already holds a literal value under agent.deepseek_env entry %s; "
+            "config.json already holds a literal value under agent.%s entry %s; "
             "this write left that mapping as it found it. That mapping takes a "
-            "'secret://<vault name>' reference only, and a DeepSeek session is refused "
+            "'secret://<vault name>' reference only, and %s is refused "
             "while it stands: save the key under Settings > Secrets, then map it as "
             "'secret://<vault name>'.",
+            key,
             names,
+            refused_session,
         )
         return
+    if guidance:
+        raise ConfigWriteRefused(
+            f"agent.{key} entry {names} holds a literal value, so the config write "
+            f"was refused. {guidance}"
+        )
     raise ConfigWriteRefused(
-        f"agent.deepseek_env entry {names} holds a literal value, so the config "
+        f"agent.{key} entry {names} holds a literal value, so the config "
         "write was refused: this mapping takes a 'secret://<vault name>' reference "
         "only, and no provider key is ever stored in config.json. Save the key "
         "under Settings > Secrets, then map it as 'secret://<vault name>'."
@@ -310,12 +550,38 @@ def _agent_key_on_disk(path: Path, key: str) -> object:
     ``None`` for an absent, unreadable or unparseable file and for a document
     without that key, which every caller treats as "not shown pre-existing".
     """
-    try:
-        document = json.loads(read_config_text(path))
-    except (OSError, ValueError):
-        return None
+    document = _prior_document(path)
     agent = document.get("agent") if isinstance(document, dict) else None
     return agent.get(key) if isinstance(agent, dict) else None
+
+
+def _prior_document(path: Path) -> object:
+    """The document a write to *path* replaces, as the loader reads it, or ``None``.
+
+    Where the sandbox seals the file, that is the gateway-endorsed copy, not the
+    on-disk bytes: a hand edit waiting for review in Settings is not yet in force, so
+    a value it added is one the write applying it introduces, and the publish floor
+    judges it (the Settings Apply of a pending edit goes through here). Elsewhere the
+    reconcile is a no-op. ``None`` for an absent, unreadable or unparseable file.
+    """
+    try:
+        leaf = loosening_provenance.leaf_for(path)
+        if leaf is None:
+            content: bytes | None = _config_text_bytes(path)
+        else:
+            content = loosening_provenance.reconciled_bytes(leaf, path, _config_text_bytes)
+        return None if content is None else json.loads(content)
+    except (OSError, ValueError):
+        return None
+
+
+def _config_text_bytes(path: Path) -> bytes:
+    """:func:`read_config_text` as bytes: what the loader parses, BOM dropped.
+
+    Retries the Windows sharing-violation window as the loader's read does, so a
+    file another process holds open for a moment is read, not taken as unreadable.
+    """
+    return retry_read_sharing_window(lambda: read_config_text(path), path).encode("utf-8")
 
 
 def _refuse_agent_env_entries(data: dict, path: Path) -> None:
@@ -351,10 +617,20 @@ def _refuse_agent_env_entries(data: dict, path: Path) -> None:
             detail,
         )
         return
+    # What to do first, then why: the reader acts on the first clause.
+    if isinstance(mapping, dict):
+        names = ", ".join(
+            repr(key)
+            for key, value in mapping.items()
+            if _sections.agent_env_write_refusals({key: value})
+        )
+        action = f"Remove or rename {names} in agent.env"
+    else:
+        action = "Make agent.env an object of NAME: value strings"
     raise ConfigWriteRefused(
-        f"agent.env refuses {detail}. Nothing was written, because an agent "
-        "process would never receive that variable: remove or rename the entry, "
-        "and keep credentials under Settings > Secrets."
+        f"{action}, and keep credentials under Settings > Secrets. agent.env refuses "
+        f"{detail}. Nothing was written, because an agent process would never receive "
+        "that variable."
     )
 
 
@@ -395,15 +671,14 @@ def _refuse_aws_project_profiles(data: dict, path: Path) -> None:
 
 def _aws_project_profiles_on_disk(path: Path) -> object:
     """The ``aws.project_profiles`` value the document at *path* holds, or ``None``."""
-    try:
-        document = json.loads(read_config_text(path))
-    except (OSError, ValueError):
-        return None
+    document = _prior_document(path)
     aws = document.get("aws") if isinstance(document, dict) else None
     return aws.get("project_profiles") if isinstance(aws, dict) else None
 
 
-def write_config_atomically(path: Path, data: dict, *, fsync: bool = False) -> None:
+def write_config_atomically(
+    path: Path, data: dict, *, fsync: bool = False, resolving_pending: bool = False
+) -> None:
     """Write a config dict to *path* atomically, PRESERVING its permissions.
 
     The companion to :func:`read_config_for_update`. Two properties matter:
@@ -455,6 +730,9 @@ def write_config_atomically(path: Path, data: dict, *, fsync: bool = False) -> N
     """
     _refuse_unpublishable(data, path)
     _refuse_aws_project_profiles(data, path)
+    # The name the caller asked for, before a symlinked config is resolved below: the
+    # sandbox seals the NAME, so that is what the publication record is keyed by.
+    name_as_given = path
     # Resolve BEFORE stat/write so a symlinked config keeps pointing at its
     # target (and the mode preserved is the target's, not the link's).
     try:
@@ -462,27 +740,13 @@ def write_config_atomically(path: Path, data: dict, *, fsync: bool = False) -> N
             path = path.resolve()
     except OSError:
         pass
-    # Decide the Windows lockdown HERE, before the stat and the mkdir below and
-    # before anything atomic_write does -- every one of those is a round-trip on a
-    # network-homed data home. A DACL write to a UNC or mapped-drive path is an
-    # unbounded SMB round-trip, so when it cannot be afforded it has to be ruled
-    # out before the work starts rather than part way through.
-    #
-    # But whether it can be afforded is a question about the CALLING THREAD, not
-    # about the volume. The volume was only ever a proxy: this function is
-    # synchronous and async dashboard handlers reach it inline, where an unbounded
-    # wait stalls the one loop the whole gateway shares. Off the loop there is
-    # nothing to stall -- a worker started by ``run_config_write`` /
-    # ``asyncio.to_thread``, a CLI invocation, a startup path all block only
-    # themselves -- so the same predicate ``atomic_write`` already gates its own
-    # unbounded-on-Windows step on decides here too, and a network-homed data home
-    # gets the DACL whenever its caller has offloaded the write.
-    #
-    # This sits just AFTER the symlink resolve rather than at the very top of the
-    # function, and deliberately: a config symlinked into a dotfiles repo (which
-    # the docstring above calls a normal setup) can point at a DIFFERENT volume
-    # than the link, so classifying before resolving would classify the wrong one.
-    # The resolve is two stats; the earliest CORRECT point is here.
+    # Decide the Windows lockdown HERE, before the stat, the mkdir and atomic_write:
+    # a DACL write to a UNC or mapped-drive path is an unbounded SMB round-trip, so
+    # it must be ruled out before the work starts. Whether it can be afforded depends
+    # on the CALLING THREAD: inline on the event loop it would stall the whole
+    # gateway, while off the loop (``run_config_write``, ``asyncio.to_thread``, the
+    # CLI, startup) it blocks only itself and always gets the DACL. Placed after the
+    # symlink resolve because a symlinked config can live on a different volume.
     lock_down = platform_compat.IS_POSIX
     if not platform_compat.IS_POSIX:
         if not on_event_loop():
@@ -513,41 +777,58 @@ def write_config_atomically(path: Path, data: dict, *, fsync: bool = False) -> N
     if is_owner_only_target(path):
         # Preserving never means keeping it readable by others: inside the data
         # home every file is owner-only (kiro_crew.owner_only_files), so a 0644
-        # left by an older version narrows to 0600 here. A config symlinked out of
+        # file narrows to 0600 here. A config symlinked out of
         # the home resolved to its target above and keeps the target's mode.
         mode &= ~GROUP_OTHER_BITS
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(data, indent=2) + "\n"
-    if platform_compat.IS_POSIX:
-        atomic_write(path, payload, fsync=fsync, mode=mode)
-    elif lock_down:
-        # Windows: the mode bits above are inert (fchmod_safe is a documented
-        # no-op), so there is nothing to preserve and no conflict with
-        # restrict_to_owner's implied 0600. Taking the lockdown here rather than
-        # leaving it to callers also closes the window a post-write lockdown
-        # would leave: atomic_write applies the DACL to the temp file BEFORE any
-        # content reaches it, so an inline credential never exists in a file
-        # readable by other local accounts.
-        #
-        # restrict_on_error="warn", not the default "raise": config.json must not
-        # become unwritable because a DACL could not be applied. Same trade-off
-        # sel.py and dashboard/refresh_tokens.py already take, and strictly
-        # better than the previous behavior, which applied no DACL at all.
-        atomic_write(
-            path,
-            payload,
-            fsync=fsync,
-            restrict_to_owner=True,
-            restrict_on_error="warn",
-        )
-    else:
-        # Reached only by a write still INLINE ON THE LOOP whose volume is not
-        # local: exactly the write this branch did before the lockdown was added,
-        # so such a data home is no worse off than before. The residual is real and
-        # declared -- the file keeps the ACL it inherits from its parent -- but it
-        # is now per CALLER rather than per platform: offloading a caller moves it
-        # to the branch above and it gets the DACL with no change needed here.
-        atomic_write(path, payload, fsync=fsync, mode=mode)
+    # Encoded once, as text mode would on this platform (CRLF on Windows), and the same
+    # bytes are endorsed and published, so the endorsed copy equals the file everywhere.
+    payload = text_bytes(json.dumps(data, indent=2) + "\n")
+    # Endorse the writer's own bytes BEFORE the rename publishes them, so the loader can
+    # tell this save from a direct in-sandbox rewrite the per-file read-only bind stops
+    # covering after the rename, and nothing landed on the name around the rename is
+    # ever endorsed. Keyed by the protected file the path RESOLVES to, so a symlinked
+    # config is endorsed under its logical name. Where the sandbox seals these files a
+    # copy that cannot be written aborts the write (loosening_provenance.endorsing).
+    with loosening_provenance.endorsing(
+        loosening_provenance.leaf_for(name_as_given),
+        payload,
+        resolving_pending=resolving_pending,
+    ):
+        if platform_compat.IS_POSIX:
+            # Vouch for the staged inode before it is published, so a Linux sandbox whose
+            # pre-spawn pass recorded the previous one does not refuse the gateway's own
+            # save. Only the POSIX branch: no other platform runs the namespace launcher
+            # that reads the record.
+            atomic_write(
+                path,
+                payload,
+                fsync=fsync,
+                mode=mode,
+                on_staged=write_provenance.staging_hook(name_as_given),
+            )
+        elif lock_down:
+            # Windows: the mode bits above are inert (fchmod_safe is a documented
+            # no-op), so there is nothing to preserve and no conflict with
+            # restrict_to_owner's implied 0600. atomic_write applies the DACL to the
+            # temp file BEFORE any content reaches it, so an inline credential never
+            # exists in a file readable by other local accounts.
+            #
+            # restrict_on_error="warn", not "raise": config.json must not become
+            # unwritable because a DACL could not be applied (the same trade-off
+            # sel.py and dashboard/refresh_tokens.py take).
+            atomic_write(
+                path,
+                payload,
+                fsync=fsync,
+                restrict_to_owner=True,
+                restrict_on_error="warn",
+            )
+        else:
+            # Reached only by a write INLINE ON THE LOOP to a non-local volume. The
+            # file keeps the ACL it inherits from its parent; offloading the caller
+            # moves it to the branch above, where it gets the DACL.
+            atomic_write(path, payload, fsync=fsync, mode=mode)
 
 
 def coerce_dict_section(doc: dict, key: str) -> dict:
@@ -657,12 +938,57 @@ def _config_write_lock(p: Path, *, wait: bool = True) -> Iterator[None]:
     """
     lock_path = p.parent / (p.name + ".lock")
     p.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+    fd = platform_compat.open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)
     try:
         with platform_compat.file_lock(fd, exclusive=True, wait=wait):
-            yield
+            held = _held_lock_paths()
+            key = str(lock_path)
+            held[key] = held.get(key, 0) + 1
+            try:
+                yield
+            finally:
+                held[key] -= 1
+                if not held[key]:
+                    del held[key]
     finally:
         os.close(fd)
+
+
+#: Per sidecar lock path, how many :func:`_config_write_lock` holds this thread is
+#: inside, so code that runs both inside a locked write of THAT file and outside one
+#: can tell which it is in.
+_write_lock_held = threading.local()
+
+
+def _held_lock_paths() -> dict[str, int]:
+    held: dict[str, int] | None = getattr(_write_lock_held, "paths", None)
+    if held is None:
+        held = _write_lock_held.paths = {}
+    return held
+
+
+@contextlib.contextmanager
+def try_config_write_lock(p: Path) -> Iterator[bool]:
+    """Yield whether this thread may write *p*'s config now, never waiting.
+
+    ``True`` inside a :func:`_config_write_lock` this thread already holds, or
+    when the sidecar lock is free and taken for the block; ``False`` when another
+    writer holds it (or it cannot be taken), and the caller skips its write.
+    """
+    target = _lock_target(p)
+    if str(target.parent / (target.name + ".lock")) in _held_lock_paths():
+        yield True
+        return
+    try:
+        held = _config_write_lock(target, wait=False)
+        held.__enter__()
+    except Exception:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        held.__exit__(None, None, None)
 
 
 def update_config_locked(
@@ -674,6 +1000,7 @@ def update_config_locked(
     on_corrupt: Literal["fail", "reset"] = "fail",
     wait_for_lock: bool = True,
     after_write: Callable[[], None] | None = None,
+    resolving_pending: bool = False,
 ) -> dict:
     """Perform an atomic read-modify-write of a config file under an advisory lock.
 
@@ -737,7 +1064,9 @@ def update_config_locked(
       overwritten with defaults.
     * **Reset-on-corrupt (opt-in).** With ``on_corrupt="reset"``, a
       :class:`ConfigReadError` inside the critical section is caught WHILE THE
-      LOCK IS STILL HELD and the *mutate* callback is invoked with ``{}``.
+      LOCK IS STILL HELD and the *mutate* callback is invoked with ``{}``. A
+      file the read could not open (an ``OSError``) still raises: it is not
+      corrupt, only unreadable now.
       The caller's write therefore happens in the same lock hold as the read
       attempt, closing any window for a concurrent writer to land between.
       The resulting file is written with mode ``0o600`` (no existing mode to
@@ -750,6 +1079,12 @@ def update_config_locked(
     * **Symlink-safe.** The target path is resolved before locking, so a
       symlinked config is updated in place (matching
       ``write_config_atomically``'s behavior).
+    * **Retired keys go.** A write to the base ``config.json`` (*path* is
+      ``config_path()``, however the data home is spelled) drops the retired
+      keys and map entries (``resolution.drop_retired_section_keys``) from what
+      *mutate* returned, as the load-time warning promises; every other key (bar
+      the ``meta`` stamp *stamp_meta* adds), and every other file, is written as
+      returned.
 
     Parameters
     ----------
@@ -769,7 +1104,8 @@ def update_config_locked(
         :class:`ConfigReadError`.  ``"fail"`` (default) re-raises, aborting the
         update.  ``"reset"`` catches the error inside the lock hold and invokes
         *mutate* with ``{}``; the caller's write proceeds in the same critical
-        section so no concurrent writer can land between.
+        section so no concurrent writer can land between.  A read that failed
+        with an ``OSError`` re-raises under both.
     wait_for_lock : bool
         If True (default), block until the advisory lock is free -- correct for
         a caller whose update must happen.  If False, the acquire is single-shot
@@ -778,6 +1114,10 @@ def update_config_locked(
         the event-loop thread, where a POSIX ``flock`` wait would stall the
         gateway for as long as the holder keeps it.  It never relaxes the
         serialization -- a contended acquire declines instead of proceeding.
+    resolving_pending : bool
+        True ONLY for the owner's Apply or Discard of a pending change
+        (the Settings review routes). Every other caller leaves it
+        False, and its save of a pending file raises :class:`PendingEditBlocksSave`.
 
     Returns
     -------
@@ -788,16 +1128,24 @@ def update_config_locked(
     ------
     ConfigReadError
         If the existing config is unreadable or malformed and
-        ``on_corrupt="fail"``.
+        ``on_corrupt="fail"``, or could not be read (an ``OSError``) under either.
     ConfigWriteRefused
         If the mutated document carries content the publish floor never
         persists (a plaintext value under ``agent.deepseek_env``). Raised
         before any byte is written; the existing file is untouched.
+        :class:`PendingEditBlocksSave`, a subclass, when *path* is a protected file
+        with a change made outside Kiro Crew still pending: raised after *mutate*
+        returns a document, before anything is written. A *mutate* that returns
+        ``None`` writes nothing and is never refused.
     OSError
         If the lockfile cannot be opened/created or the lock cannot be acquired
         (including a contended ``wait_for_lock=False`` acquire).
     """
     p = path if path is not None else config_path()
+    # Judged by location, not spelling (the settings import builds *p* from the raw
+    # KIROCREW_HOME), and before the symlink resolve below follows a symlinked file.
+    base = config_path()
+    is_base = p.name == base.name and p.parent.resolve() == base.parent.resolve()
     # Resolve symlinks before locking (same logic as write_config_atomically)
     # so the sidecar sits beside the ACTUAL file, not the symlink.
     try:
@@ -806,19 +1154,31 @@ def update_config_locked(
     except OSError:
         pass
     with _config_write_lock(p, wait=wait_for_lock):
+        unreadable: ConfigReadError | None = None
         try:
             data = read_config_for_update(p)
-        except ConfigReadError:
-            if on_corrupt == "fail":
+        except ConfigReadError as e:
+            # A file the read could not open is not corrupt: a reset would replace
+            # every key it holds with this write's.
+            if on_corrupt == "fail" or isinstance(e.__cause__, OSError):
                 raise
             # on_corrupt="reset": treat as empty inside the same lock hold.
-            data = {}
+            unreadable, data = e, {}
         result = mutate(data)
         if result is None:
             return data
+        if is_base:
+            # Every locked raw edit lands here, not in save(), so this is where the retired keys
+            # go; config.local.json is the operator's own file and keeps what it holds.
+            _resolution.drop_retired_section_keys(result)
+            # A raw edit of a channel's agent makes it the owner's (slack.shared_access).
+            _sections.drop_stale_shared_agents(result)
         if stamp_meta:
             result = stamp_config_meta(result)
-        write_config_atomically(p, result, fsync=fsync)
+        if unreadable is None:
+            write_config_atomically(p, result, fsync=fsync, resolving_pending=resolving_pending)
+        else:
+            _replace_keeping_unreadable(p, result, unreadable, fsync, resolving_pending)
         # A same-size replacement can retain an indistinguishable fingerprint
         # on a coarse-timestamp filesystem. Clear eagerly before reporting the
         # write complete so the next load cannot serve the pre-write snapshot,
@@ -829,6 +1189,44 @@ def update_config_locked(
         if after_write is not None:
             after_write()
         return result
+
+
+def _replace_keeping_unreadable(
+    p: Path, result: dict, error: ConfigReadError, fsync: bool, resolving_pending: bool
+) -> None:
+    """Write *result* over the unreadable *p*, keeping its bytes in ``<p>.unreadable``.
+
+    ``.bak`` is the migration's copy of a valid file, so this copy takes its own
+    name, and it is owner-only before any byte lands: the file can hold inline
+    credentials. The bytes are staged beside it first and take the name only once
+    the write has landed, so a write the publish floor refuses leaves the earlier
+    copy as it was. A copy that cannot be staged refuses the reset rather than lose
+    the only bytes there are.
+    """
+    kept = p.with_name(p.name + ".unreadable")
+    # A name of its own per attempt: a copy an earlier reset left under its staged
+    # name (the rename failed) is the only bytes it saved, and this one must not
+    # overwrite it or, if the write is refused, delete it.
+    staged = p.with_name(f"{p.name}.unreadable.{secrets.token_hex(4)}.staged")
+    try:
+        # Read as the loader reads, so a FIFO or device is refused, not waited on
+        # while the config write lock is held.
+        unreadable_bytes = loosening_provenance.read_regular_with_retry(p)
+        atomic_write(staged, unreadable_bytes, restrict_to_owner=True)
+    except OSError as copy_error:
+        raise error from copy_error
+    try:
+        write_config_atomically(p, result, fsync=fsync, resolving_pending=resolving_pending)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            staged.unlink()
+        raise
+    try:
+        os.replace(staged, kept)
+    except OSError:
+        # The bytes are safe under the staged name; say where they are.
+        kept = staged
+    logger.warning("%s; replaced it and kept its previous bytes in %s", error, kept)
 
 
 def _notify_live_watch() -> None:
@@ -883,12 +1281,19 @@ def refresh_config_meta_stamp() -> bool:
     path: a version check on one small file, a rewrite only when it differs.
 
     Deliberately a plain field refresh, not a migration hook: the stamp is
-    replaced, every other key is preserved, and nothing else changes. When
-    the stored version already matches, the file is not rewritten at all
-    (no mtime churn, no ``lastTouchedAt`` bump). Nor is it rewritten while
-    the one-shot legacy ``skills.lazy_load`` rewrite is still due
+    replaced and every other key is preserved, except the retired keys every
+    locked write to ``config.json`` drops. When the stored version already
+    matches, the file is not rewritten at all (no mtime churn, no
+    ``lastTouchedAt`` bump). Nor is it rewritten while the one-shot legacy
+    ``skills.lazy_load`` rewrite is still due
     (``migration.legacy_lazy_load_rewrite_due``): the old stamp is that
-    rewrite's proof, and a degraded first load leaves it pending.
+    rewrite's proof, and a degraded first load leaves it pending. Nor while the
+    ``connections_ui`` launch strip is (``migration.connections_ui_strip_due``),
+    whose proof is the same stamp. Nor while an
+    auto-adopting superseded default is still due (``auto_adoptable``), for the
+    same reason: ``memory.index.mode``'s row reads the old stamp. A rewrite
+    logs one INFO line naming the version it replaced and the running one,
+    because the file keeps no record of the build it replaced.
 
     The read-modify-write goes through :func:`update_config_locked` — the
     required path for new ``config.json`` mutations — so the refresh holds
@@ -909,9 +1314,10 @@ def refresh_config_meta_stamp() -> bool:
         return False
 
     wrote = False
+    replaced = None
 
     def _stamp_if_stale(data: dict) -> dict | None:
-        nonlocal wrote
+        nonlocal wrote, replaced
         if not data:
             # Absent or emptied between the exists() check and the lock hold:
             # there is nothing to refresh, and writing would CREATE a config
@@ -931,7 +1337,20 @@ def refresh_config_meta_stamp() -> bool:
             # load that could not write (a degraded section) has not used it yet.
             # It is still the build that wrote these bytes, so keeping it is true.
             return None
-        wrote = True
+        # The same hold for the ``connections_ui`` launch strip, whose proof is the
+        # same stamp: a first load that could not write (a degraded section, a
+        # contended lock) has not used it yet either.
+        if _migration.connections_ui_strip_due(
+            data, connections_marker=config_dir() / CONNECTIONS_UI_MIGRATION_MARKER
+        ):
+            return None
+        # The same hold for an auto-adoption a load has not landed yet (a contended
+        # lock, a degraded section): a row's ``applies`` can read this stamp
+        # (``memory.index.mode``), and the old stamp is its only proof. An
+        # unreadable ledger counts as empty here, so the proof is kept.
+        if auto_adoptable(data, adopted=adopted_superseded_if_readable() or {}):
+            return None
+        wrote, replaced = True, stored
         return data  # update_config_locked stamps the meta block itself
 
     try:
@@ -951,6 +1370,7 @@ def refresh_config_meta_stamp() -> bool:
         )
         return False
     if wrote:
+        logger.info("config.json meta stamp refreshed: %r -> %r", replaced, __version__)
         _invalidate_config_cache()
         _notify_live_watch()
     return wrote
@@ -1105,6 +1525,14 @@ _SIDECAR_BASE_UNREADABLE = "base_unreadable"
 #: Whether the load that filled this cache entry found ``config.local.json`` present
 #: but unparseable, carried forward the same way for ``_overlay_unreadable``.
 _SIDECAR_OVERLAY_UNREADABLE = "overlay_unreadable"
+
+#: The top-level keys ``config.local.json`` set in the load that filled this cache
+#: entry, so a hit can still tell which top-level keys of the merged document it set.
+_SIDECAR_OVERLAY_KEYS = "overlay_keys"
+
+#: Whether the load that filled this cache entry dropped the ``agents`` value or an
+#: ``agents`` entry in validation, carried forward so a hit reports it the same way.
+_SIDECAR_AGENTS_REPAIRED = "agents_repaired"
 
 
 def _shadowed_base_sections(base: dict, overlay: dict) -> dict:

@@ -4,8 +4,10 @@ Source: https://kiro.dev/docs/hooks/, plus its `types` and `actions` subpages
 (fetched 2026-09-06; the former `/docs/cli/hooks/` redirects there — hooks are
 documented as one page across every surface).
 
-> **Carries local additions.** Kiro Crew's fail-closed `PreToolUse` exit contract
-> has no upstream counterpart. A re-fetch must preserve it.
+> **Carries local additions.** Kiro Crew's fail-closed `PreToolUse` exit contract,
+> its command-length limit, its `PostToolUse` `tool_response` keys and its notes
+> on output size and caching have no upstream counterpart. A re-fetch must
+> preserve them.
 
 Execute custom commands, or inject an agent prompt, at specific points during
 agent lifecycle and tool execution.
@@ -61,15 +63,25 @@ An MCP tool arrives under its namespaced name, such as `@postgres/query`.
   as injected context text rather than denying anything.
 - **Any other exit** — including a timeout, a crash, or an unexecutable
   command:
-  - **PreToolUse**: the tool call is **blocked** (fail closed). A gating hook
-    that cannot deliver a verdict resolves to deny, so breaking, slowing, or
-    deleting a deny hook cannot silently disable the policy it enforces. The
-    block detail prefers `result.error`, then STDERR, then `exited with code N`.
-  - **All other events**: warn-only — STDERR is shown as a warning and
-    execution continues.
+  - **PreToolUse**, for a hook on Kiro Crew's own Hooks page: the tool call is
+    **blocked** (fail closed). A gating hook that cannot deliver a verdict
+    resolves to deny, so breaking, slowing, or deleting a deny hook cannot
+    silently disable the policy it enforces. The block detail prefers
+    `result.error`, then STDERR, then `exited with code N`.
+  - **PreToolUse**, for an agent-spec hook that Kiro Crew runs itself (see
+    below): kiro-cli's contract holds, so a crash, kill or timeout is a warning
+    and the tool goes ahead. A spec hook that a policy (governance or the shell
+    deny list) refused to run blocks the call, with the refusal as the reason.
+  - **All other events**: warn-only — execution continues.
 
-There is currently no per-hook advisory/fail-open opt-out for PreToolUse; that
-is tracked in [#7547](https://github.com/kirodotdev/KiroCrew/issues/7547).
+  Whatever the event, a hook run that ends in any exit other than 0 or 2 (a
+  timeout or crash included) is logged once, as a WARNING
+  `Hook <name> (<event>) failed: <detail>`, where the detail is `result.error`,
+  else the tail of STDERR, else `exited with code N`; a Hooks-page Test run
+  shows its result on the page instead. On a dashboard turn, a PreToolUse call
+  the failure blocks also logs that block, at ERROR.
+
+There is no per-hook advisory/fail-open opt-out for PreToolUse.
 
 ## Tool matching
 
@@ -96,12 +108,29 @@ Runs when user submits prompt. Receives `prompt` field. Exit 0 → STDOUT added 
 
 ### PreToolUse
 Runs before tool execution and gates the tool call: exit 0 allows, exit 2
-denies, and **any other exit** (timeout, crash, unexecutable command) also
-blocks the tool — a hook that cannot deliver a verdict fails closed. Receives
-`tool_name`, `tool_input`.
+denies. On a Kiro Crew Hooks-page hook, **any other exit** (timeout, crash,
+unexecutable command) also blocks the tool — a hook that cannot deliver a
+verdict fails closed; an agent-spec hook keeps kiro-cli's warn-and-continue
+contract (see Hook output). Receives `tool_name`, `tool_input`.
 
 ### PostToolUse
 Runs after tool execution. Receives `tool_name`, `tool_input`, `tool_response`.
+
+Where Kiro Crew fires `PostToolUse` itself for a Hooks-page hook,
+`tool_response.output` is the redacted tool output cut to its first 2,000
+characters. Two keys beside it say whether it was cut: `truncated` (`true` when
+the redacted output was longer) and `output_length` (the length of the redacted
+text `output` was cut from). Kiro Crew holds a tool result it reads over ACP to
+no more than about 8,000 characters, so a longer result reports that shortened
+length.
+
+A hook Kiro Crew runs in the harness's place, an agent spec's own or a
+`~/.kiro/hooks` file, gets that redacted output uncut, as kiro-cli gives the
+hooks it runs the whole result. A result the 8,000-character hold cut reaches it
+as the redacted result up to 30,000 characters, the figure kiro-cli is reported
+to hand such a hook of an MCP result; `output_length` is its length and
+`truncated` is `true` only when that 30,000 bound cut it. A hook kiro-cli runs
+itself gets kiro-cli's own payload.
 
 ### Stop
 Runs when assistant finishes responding (end of each turn). No matcher. Useful
@@ -114,6 +143,39 @@ gates a turn on tests or lint.
 
 Default 30s (30,000ms). Configure with `timeout_ms`.
 
+## Command length (Kiro Crew)
+
+Where Crew runs an agent's spec hooks itself (KAS, goose, opencode, strands),
+a hook's `command` has a length limit that depends on how the spec writes it:
+
+| Spec form | Limit |
+|---|---|
+| Object form (`"hooks": {"preToolUse": [...]}`) | 20,480 characters |
+| Hook documents (`"hooks": [{"trigger": ...}]`) | 4,096 characters |
+
+Kiro Crew does not run a spec hook whose command is longer, and logs a warning.
+A new dashboard chat session also gets one notice naming the hook's event and
+matcher, the command's length and its limit.
+On Windows a hook runs through cmd.exe, which does not start a command line
+longer than 8,191 characters. The line also holds cmd.exe's own path and
+` /c ""` (`C:\Windows\system32\cmd.exe /c ""` with the default `ComSpec`), so an
+object-form command longer than 8,158 characters (counted in UTF-16 units)
+never runs there. Kiro Crew logs a warning for such a hook and shows the same
+notice, naming that limit.
+To run longer logic, put it in a script file and call that script from the
+hook, for example `"command": "~/.kiro/hooks/check.sh"`.
+
+## Output size (Kiro Crew)
+
+Where Kiro Crew runs an agent's spec hooks itself (KAS, goose, opencode and
+strands, and claude and codex for every event but `preToolUse`), an object-form hook's
+`max_output_size` cuts its STDOUT at that many UTF-8 bytes, after redaction,
+and appends a truncation marker. Every hook's stream is capped at 64 KiB as
+well, so a larger value, or none, leaves that cap.
+
 ## Caching
 
 `cache_ttl_seconds`: 0 = no caching (default), >0 = cache successful results. AgentSpawn hooks never cached.
+
+Where Kiro Crew runs an agent's spec hooks itself, `cache_ttl_seconds` is not
+honoured: the hook runs on every event, and the log names it once.

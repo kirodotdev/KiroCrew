@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from session_once_helpers import without_once_fields
 
 from kiro_crew.dashboard import chat_handlers as ch
 from kiro_crew.dashboard import session_control as sc
@@ -257,6 +258,32 @@ def test_a_target_linked_while_the_lock_was_awaited_is_refused(
     dispatched.started.assert_not_awaited()
 
 
+def test_a_subagent_refusal_names_the_attached_runs(tmp_path, dispatched, audits, monkeypatch):
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    target = state.get_or_create_slot("chat-2")
+    _finished(target)
+
+    async def _children(*_a, **_kw):
+        return ch.web.json_response(
+            {
+                "error": "sub-agents are running",
+                "code": "slot_subagents_running",
+                "runs": [{"id": "r1", "state": "stalled"}],
+                "queued": [],
+                "queued_partial": False,
+            },
+            status=409,
+        )
+
+    monkeypatch.setattr(ch, "_subagents_attached_response", _children)
+
+    err = _refused(state, caller)
+    assert err.code == "slot_subagents_running"
+    assert err.message == "sub-agents are running. Still running or queued: r1 (stalled)."
+    dispatched.started.assert_not_awaited()
+
+
 # ── HTTP handler ─────────────────────────────────────────────────────────────
 
 
@@ -330,7 +357,10 @@ def _call_tool(reply: dict):
 )
 def test_tool_carries_the_verified_key_and_reports_the_body(body, phrase):
     out, (post,) = _call_tool({"ok": True, "target": "chat-2", "body": body})
-    assert (post.path, post.body) == ("/api/session-control/continue", {"target": "chat-2"})
+    assert (post.path, without_once_fields(post.body)) == (
+        "/api/session-control/continue",
+        {"target": "chat-2"},
+    )
     assert post.session_key == _VERIFIED
     assert f"Continue sent to `chat-2` ({body})" in out
     assert phrase in out

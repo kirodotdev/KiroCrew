@@ -100,7 +100,10 @@ class _ConversationLog:
     def list_sessions(self) -> list[dict]:
         return list(self.rows)
 
-    def search_sessions(self, query: str, limit: int) -> list[dict]:
+    def list_sessions_indexed(self) -> list[dict]:
+        return self.list_sessions()
+
+    def search_sessions(self, query: str, limit: int, **_kwargs) -> list[dict]:
         self.searched.append(query)
         needle = query.casefold()
         return [r for r in self.rows if needle in str(r.get("title", "")).casefold()]
@@ -292,7 +295,7 @@ class TestOwnerOnly:
         await d.handle_message(_inbound("/sessions"))
 
         assert client.cards == [], "no list may be posted"
-        assert "requires exactly one" in client.sent[-1]
+        assert "is owner-only" in client.sent[-1]
 
     @pytest.mark.asyncio
     async def test_a_non_owner_is_refused_and_audited(self, monkeypatch) -> None:
@@ -618,6 +621,7 @@ class TestRoutingComesFirst:
         acquired: list[str] = []
         sessions.try_acquire = lambda key: _record_and_refuse(acquired, key)  # type: ignore
         sessions.has_session = lambda key: False  # type: ignore
+        sessions.is_retiring = lambda key: False  # type: ignore
         d = _dispatcher(sessions, client, _ConversationLog(_rows("Launch plan")))
 
         await d.handle_message(_inbound("/compact"))
@@ -953,6 +957,28 @@ class TestAChipRunsOnlyWhereItWasPosted:
         assert d._active_renderers.get(native) is renderer
         assert d._session_key(_OWNER) == native, "the check must not rotate"
         assert d._conv.last_active(_OWNER) == now - idle_gap_minutes * 60
+
+    @pytest.mark.asyncio
+    async def test_a_chip_on_a_long_turns_answer_is_not_refused(self, monkeypatch) -> None:
+        """The idle window counts from the turn's end, as the turn's own rotation does."""
+        seen = self._record(monkeypatch)
+        client = _Client()
+        d = _dispatcher(_Sessions(), client, _ConversationLog(_rows("Launch plan")))
+        d.cfg.messaging.idle_reset_minutes = 60
+        monkeypatch.setattr(d, "_live_cfg", lambda: d.cfg)
+        now = 1_000_000.0
+        monkeypatch.setattr(
+            "kiro_crew.teams.transport_dispatch.time", SimpleNamespace(time=lambda: now)
+        )
+        d._conv.maybe_rotate(_OWNER, now - 91 * 60, idle_minutes=60)
+        d._conv.record_turn_end(_OWNER, now - 60)
+        native = d._session_key(_OWNER)
+        renderer = self._chip(client, native)
+        d._active_renderers[native] = renderer
+
+        await d._handle_card_action(_inbound("", value=self._press_value()))
+
+        assert seen == [(native, "ship it")]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("bound", [False, True], ids=["native", "resumed"])
@@ -1485,3 +1511,33 @@ class TestSharedTitleLoader:
         force every caller onto the loop thread.
         """
         assert not asyncio.iscoroutinefunction(core.session_title_of)
+
+
+class TestAReplayThatFindsTheLeaseFree:
+    """A drained payload that re-enters through the busy fallback stays turn content."""
+
+    @pytest.mark.asyncio
+    async def test_a_drained_command_word_still_reaches_the_model(self, monkeypatch) -> None:
+        seen: list[tuple[str, str]] = []
+
+        async def _drive(turn, **_kw):
+            seen.append((turn.session_key, turn.user_text))
+
+        monkeypatch.setattr("kiro_crew.teams.transport_dispatch.drive_turn", _drive)
+        client = _Client()
+        sessions = _Sessions()
+        busy = {"held": True}
+        monkeypatch.setattr(sessions, "is_busy", lambda key: busy["held"])
+        d = _dispatcher(sessions, client, _ConversationLog(_rows("Launch plan")))
+        real_handle_busy = d._handle_busy
+
+        async def _lease_frees_first(*args, **kwargs):
+            # The running turn ends between the busy check and the busy path.
+            busy["held"] = False
+            await real_handle_busy(*args, **kwargs)
+
+        monkeypatch.setattr(d, "_handle_busy", _lease_frees_first)
+
+        await d.handle_message(_inbound("/new"), interpret_commands=False, drain=False)
+
+        assert seen == [(d._session_key(_OWNER), "/new")], "a drained /new is text, not a command"

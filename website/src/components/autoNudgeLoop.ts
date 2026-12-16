@@ -8,7 +8,7 @@
  */
 import { i18nT } from '../i18n/t'
 import { fmtDuration, fmtTimeNumeric } from '../i18n/format'
-import monitorContract from '../monitoring/contract.json'
+import { activeMonitorKinds } from '../monitoring/automation'
 
 export interface AutoNudgeLoop {
   id: string
@@ -94,8 +94,11 @@ export interface AutoNudgeListResponse {
 }
 
 /** React Query key for the whole loop registry (`GET /api/autonudge`). The
- *  websocket hook invalidates it on every `autonudge_state` frame and on every
- *  (re)connect, so any reader of this key is live without its own listener. */
+ *  websocket hook invalidates it on every (re)connect and on every
+ *  `autonudge_state` frame except one carrying a running loop, which already
+ *  put that slot's record into the live store; that frame re-reads only when
+ *  the last registry read failed. A reader of this key must therefore prefer
+ *  the live store for a slot, as the Bots roster does. */
 export const AUTONUDGE_LOOPS_QUERY_KEY = ['autonudge-loops'] as const
 
 /** The service's two FINISHED stop codes (`FINISHED_LOOP_REASONS` on the
@@ -110,11 +113,19 @@ export function loopFinished(loop: Pick<AutoNudgeLoop, 'active' | 'stopped_reaso
   return !!loop && !loop.active && FINISHED_STOP_REASONS.has(loop.stopped_reason ?? '')
 }
 
-/** The watch kinds whose subject is a pull or merge request: the gated prompt
- *  loop's own `gh-pr`, plus the structured provider kinds. A finished watch of
- *  any other kind (a conductor's work ledger) is worded as a subject, not as a
- *  pull request, because its finish is neither a merge nor a close. */
-export const PULL_REQUEST_WATCH_KINDS = new Set<string>(['gh-pr', ...monitorContract.pullRequestMonitorKinds])
+/** Whether a watch's kind is a pull or merge request: the gated prompt loop's
+ *  own `gh-pr`, plus the structured provider kinds. A finished watch of any
+ *  other kind (a conductor's work ledger) is worded as a subject, not a pull
+ *  request, because its finish is neither a merge nor a close.
+ *
+ *  Consults the runtime
+ *  monitor contract (`activeMonitorKinds`), so a kind an edition contributed at
+ *  boot is recognized once the gateway's runtime list is installed,
+ *  and falls back to the bundled vocabulary otherwise. */
+export function isPullRequestWatchKind(kind: string | null | undefined): boolean {
+  if (!kind) return false
+  return kind === 'gh-pr' || activeMonitorKinds().has(kind)
+}
 
 /** Cycle readout: "3/24" when a finite cap is armed, and a bare "3" when
  *  max_cycles is 0, which means infinite -- a loop with no backstop has no
@@ -136,9 +147,11 @@ function durationParts(totalSecs: number): Array<[number, 'hour' | 'minute' | 's
   return h > 0 ? [[h, 'hour'], [m, 'minute']] : [[m, 'minute'], [s, 'second']]
 }
 
-/** Human-readable interval between nudges, e.g. "20 min" or "1 hr 30 min". */
+/** Human-readable interval between nudges, e.g. "20 min" or "1 hr 30 min".
+ *  `short`, not fmtUnit's narrow default: it sits inside a sentence, where ja
+ *  reads `15 分ごと`, not `15mごと`. */
 export function intervalText(idleSecs: number): string {
-  return fmtDuration(durationParts(idleSecs), { dropZero: true })
+  return fmtDuration(durationParts(idleSecs), { dropZero: true, unitDisplay: 'short' })
 }
 
 /** The next-fire reading as data, so each surface can word it for its own

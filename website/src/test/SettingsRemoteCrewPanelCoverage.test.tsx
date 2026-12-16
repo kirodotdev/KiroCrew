@@ -11,7 +11,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createTestStore, renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
 import type {
   CloudPreflight,
   InstanceView,
@@ -19,7 +19,7 @@ import type {
   LaunchJob,
 } from '../api/client'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
-import { recentErrors, __resetErrorJournalForTests } from '../utils/errorReport'
+import { consumeChatHandoff, recentErrors, __resetErrorJournalForTests } from '../utils/errorReport'
 import { __resetInstanceFailuresForTests } from '../utils/instanceFailureReport'
 
 vi.mock('../api/client', () => {
@@ -42,6 +42,8 @@ vi.mock('../api/client', () => {
     isAuthExpiredError: (e: unknown) =>
       e instanceof ApiError && (e as { authRequired?: boolean }).authRequired === true,
     api: {
+      // The relay viewer is off here (its route 404s), so its list stays hidden.
+      relayViewerCrews: vi.fn(async () => { throw new ApiError(404, 'off', JSON.stringify({ code: 'RELAY_VIEWER_OFF' })) }),
       listInstances: vi.fn(),
       addInstance: vi.fn(),
       connectInstance: vi.fn(),
@@ -50,6 +52,8 @@ vi.mock('../api/client', () => {
       updateInstance: vi.fn(),
       instanceStatus: vi.fn(),
       patchConfig: vi.fn(),
+      // The Settings card reads the stored warm-set cap; an empty config is automatic.
+      kirocrewConfig: vi.fn(async () => ({})),
       cloudLaunches: vi.fn(),
       cloudPreflight: vi.fn(),
       cloudProvisioners: vi.fn(),
@@ -71,12 +75,13 @@ vi.mock('../api/client', () => {
 vi.mock('../utils/clipboard', () => ({
   // Resolves `true` like the real helper: the panel now branches on the boolean
   // and reports a failed copy instead of painting "Copied" unconditionally.
-  copyToClipboard: vi.fn().mockResolvedValue(true),
-  copyCode: vi.fn().mockResolvedValue(undefined),
+  copyToClipboard: vi.fn(async () => true),
+  copyCode: vi.fn(async () => undefined),
 }))
 
 import { api, ApiError } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
+import { WARM_SET_CAP_AUTO_CEILING } from '../utils/remoteCrew'
 
 const CLOUD_INSTANCE: InstanceView = {
   id: 'kc1',
@@ -166,8 +171,8 @@ const list = (instances: InstanceView[], extra: { active?: boolean; warm_set_cap
 
 /** A store whose instances slice already holds a warm connection for `id`. */
 function storeWithWarm(id: string) {
-  const base = createTestStore().getState()
-  return createTestStore({
+  const base = createConnectedTestStore().getState()
+  return createConnectedTestStore({
     ...base,
     instances: {
       ...base.instances,
@@ -180,13 +185,15 @@ function storeWithWarm(id: string) {
 
 const setup = () => userEvent.setup({ advanceTimers: (ms: number) => { vi.advanceTimersByTime(ms) } })
 
-/** Open the "Set up a new one" tab. */
+/** Open Add Crew, then its "Set up a new Crew" form. */
 async function openSetupTab(u: ReturnType<typeof setup>) {
-  await u.click(await screen.findByRole('button', { name: /Set up a new one/i }))
+  await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  // resetAllMocks, not clearAllMocks: clearing keeps the implementation an earlier
+  // case set, so a case that sets no list would render that case's crews.
+  vi.resetAllMocks()
   // The launch form's size now persists here (like its sibling profile/region), and
   // the hand-off channel is a queue nothing drains, so without this a value left by
   // one case leaks into the next.
@@ -226,8 +233,19 @@ afterEach(() => {
 
 
 /** Open a crew row's overflow menu — Edit / Stop / Start / Delete / Remove live there. */
-async function openRowMenu(u: ReturnType<typeof setup>, name: RegExp = /More actions/i) {
-  await u.click(await screen.findByRole('button', { name }))
+async function openRowMenu(u: ReturnType<typeof setup>, name: RegExp = /details for/i) {
+  // An open menu takes focus in an effect, inside React's own flush, which blurs a field the test typed in. user-event
+  // answers that blur with a `change` event through a nested act(), and that nested act ends the flush's act scope early:
+  // every update after it in the same flush warns. Blur the field first, in an act() of its own, as pressing the trigger does.
+  const typing = document.activeElement
+  if (typing instanceof HTMLInputElement) act(() => typing.blur())
+  const toggle = await screen.findByRole('button', { name })
+  if (toggle.getAttribute('aria-expanded') !== 'true') await u.click(toggle)
+}
+
+/** A crew's row, found by its name. */
+function crewRow(name: string): HTMLElement {
+  return screen.getByRole('button', { name: new RegExp(`details for ${name}$`) }).closest('[data-crew-id]') as HTMLElement
 }
 
 describe('RemoteCrewPanel — instance actions', () => {
@@ -238,7 +256,7 @@ describe('RemoteCrewPanel — instance actions', () => {
       new Promise<InstanceTunnelStatus>(r => { release = r }) as ReturnType<typeof api.connectInstance>,
     )
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Connect' }))
     // The busy key is per-instance, so the clicked row is the one that changes.
@@ -257,7 +275,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     vi.mocked(api.connectInstance).mockRejectedValue(new ApiError(502, 'ssm tunnel refused'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Connect' }))
     expect(await screen.findByText(/Connect to m1 failed: ssm tunnel refused/, undefined, { timeout: 5_000 })).toBeInTheDocument()
@@ -272,6 +290,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     const store = storeWithWarm('m1')
     renderWithProviders(<RemoteCrewPanel />, { store })
 
+    await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: 'Disconnect' }))
     await waitFor(() => expect(api.disconnectInstance).toHaveBeenCalledWith('m1'))
     await waitFor(() => expect(store.getState().instances.warm).not.toHaveProperty('m1'))
@@ -282,8 +301,9 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([CONNECTED_MANUAL]))
     vi.mocked(api.disconnectInstance).mockRejectedValue(new Error('socket already gone'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
+    await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: 'Disconnect' }))
     expect(await screen.findByText(/Disconnect of m1 failed: socket already gone/, undefined, { timeout: 5_000 })).toBeInTheDocument()
   })
@@ -299,7 +319,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     renderWithProviders(<RemoteCrewPanel />, { store })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: 'Remove dev-box-1' }))
+    await u.click(await screen.findByRole('button', { name: 'Remove dev-box-1' }))
     // Every remove is confirm-gated: the menu label ends in an ellipsis because a
     // second step follows, and the record has no undo.
     await u.click(await screen.findByRole('button', { name: 'Remove dev-box-1' }))
@@ -312,10 +332,10 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.disconnectInstance).mockResolvedValue({ disconnected: 'm1', was_connected: false })
     vi.mocked(api.removeInstance).mockRejectedValue(new ApiError(409, 'registry is locked'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: 'Remove dev-box-1' }))
+    await u.click(await screen.findByRole('button', { name: 'Remove dev-box-1' }))
     await u.click(await screen.findByRole('button', { name: 'Remove dev-box-1' }))
     expect(await screen.findByText(/Remove of m1 failed: registry is locked/, undefined, { timeout: 5_000 })).toBeInTheDocument()
   })
@@ -331,7 +351,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     renderWithProviders(<RemoteCrewPanel />)
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: 'Diagnose dev-box-1' }))
+    await u.click(await screen.findByRole('button', { name: 'Diagnose dev-box-1' }))
     expect(await screen.findByText(/m1: host did not answer/, undefined, { timeout: 5_000 })).toBeInTheDocument()
 
     // The note renders through ErrorNotice now, so its dismiss control carries
@@ -350,7 +370,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     renderWithProviders(<RemoteCrewPanel />)
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: 'Diagnose dev-box-1' }))
+    await u.click(await screen.findByRole('button', { name: 'Diagnose dev-box-1' }))
     await waitFor(() => expect(api.instanceStatus).toHaveBeenCalledWith('m1', true))
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
@@ -379,7 +399,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     renderWithProviders(<RemoteCrewPanel />)
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: 'Diagnose dev-box-1' }))
+    await u.click(await screen.findByRole('button', { name: 'Diagnose dev-box-1' }))
     const note = await screen.findByTestId('remote-crew-diagnosis-status', undefined, { timeout: 5_000 })
     expect(note).toHaveAttribute('role', 'status')
     expect(note).toHaveTextContent(/m1: All checks passed/)
@@ -409,7 +429,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     renderWithProviders(<RemoteCrewPanel />)
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: 'Diagnose dev-box-1' }))
+    await u.click(await screen.findByRole('button', { name: 'Diagnose dev-box-1' }))
     const notice = await screen.findByTestId('remote-crew-diagnosis', undefined, { timeout: 5_000 })
     expect(notice).toHaveTextContent(/m1: tunnel process exited/)
     expect(notice).not.toHaveTextContent(/All checks passed/)
@@ -439,7 +459,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     renderWithProviders(<RemoteCrewPanel />)
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: 'Diagnose dev-box-1' }))
+    await u.click(await screen.findByRole('button', { name: 'Diagnose dev-box-1' }))
     const note = await screen.findByTestId('remote-crew-diagnosis-status', undefined, { timeout: 5_000 })
     expect(note).toHaveAttribute('role', 'status')
     expect(note).toHaveTextContent(/m1: SSH and the remote dashboard are up/)
@@ -471,7 +491,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     renderWithProviders(<RemoteCrewPanel />)
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: 'Diagnose dev-box-1' }))
+    await u.click(await screen.findByRole('button', { name: 'Diagnose dev-box-1' }))
     const notice = await screen.findByTestId('remote-crew-diagnosis', undefined, { timeout: 5_000 })
     expect(notice).toHaveTextContent(/m1: ssh: connect to host dev-box-1 port 22: Connection refused/)
     expect(notice).not.toHaveTextContent(/click Connect/)
@@ -490,7 +510,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     renderWithProviders(<RemoteCrewPanel />)
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: 'Diagnose dev-box-1' }))
+    await u.click(await screen.findByRole('button', { name: 'Diagnose dev-box-1' }))
     expect(await screen.findByText(/Diagnose of m1 failed: probe blew up/, undefined, { timeout: 5_000 })).toBeInTheDocument()
   })
 
@@ -502,10 +522,10 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.disconnectInstance).mockResolvedValue({ disconnected: 'kc1', was_connected: true })
     vi.mocked(api.removeInstance).mockResolvedValue({ removed: 'kc1' } as never)
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: /Remove Kiro Crew Cloud/ }))
+    await u.click(await screen.findByRole('button', { name: /Remove Kiro Crew Cloud/ }))
     expect(await screen.findByText(/keeps running and billing/i)).toBeInTheDocument()
     await u.click(screen.getByRole('button', { name: /Remove Kiro Crew Cloud/ }))
     await waitFor(() => expect(api.removeInstance).toHaveBeenCalledWith('kc1'))
@@ -518,10 +538,10 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [DONE_JOB] })
     vi.mocked(api.cloudStop).mockRejectedValue(new ApiError(404, 'stack kc-3f9a not found'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: /^Stop Kiro Crew Cloud/ }))
+    await u.click(await screen.findByRole('button', { name: /^Stop Kiro Crew Cloud/ }))
     await waitFor(() =>
       expect(api.cloudStop).toHaveBeenCalledWith('kc-3f9a', {
         profile: 'Admin',
@@ -539,10 +559,10 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [DONE_JOB] })
     vi.mocked(api.cloudStart).mockRejectedValue('nope')
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: /^Start Kiro Crew Cloud/ }))
+    await u.click(await screen.findByRole('button', { name: /^Start Kiro Crew Cloud/ }))
     expect(await screen.findByText('unknown error', undefined, { timeout: 5_000 })).toBeInTheDocument()
   })
 
@@ -554,13 +574,13 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [DONE_JOB] })
     vi.mocked(api.cloudDestroy).mockResolvedValue({ ok: true })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     // An absent cap falls back to the default rather than advertising "up to 0".
-    expect(await screen.findByText(/Up to 10 stay warm at once/i)).toBeInTheDocument()
+    expect(await screen.findByText(new RegExp(`Up to ${WARM_SET_CAP_AUTO_CEILING} stay warm at once`, 'i'))).toBeInTheDocument()
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: /^Delete Kiro Crew Cloud/ }))
+    await u.click(await screen.findByRole('button', { name: /^Delete Kiro Crew Cloud/ }))
     expect(await screen.findByText(/terminates the EC2 instance/i)).toBeInTheDocument()
     await u.click(screen.getByRole('button', { name: /^Confirm deleting/ }))
     expect(await screen.findByRole('button', { name: /Deleting/, hidden: true })).toBeDisabled()
@@ -569,6 +589,21 @@ describe('RemoteCrewPanel — instance actions', () => {
     await u.click(screen.getByRole('button', { name: 'Refresh' }))
     expect(await screen.findByText(/No crews yet/i, undefined, { timeout: 5_000 })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Deleting/ })).not.toBeInTheDocument()
+  })
+
+  it('warns before Delete that the disk and the crew data go with the instance', async () => {
+    // Delete removes the whole stack, root volume included, so the warning must say
+    // what `kirocrew cloud destroy` says: nothing the crew stored survives it.
+    vi.mocked(api.listInstances).mockResolvedValue(list([CLOUD_INSTANCE]))
+    vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [DONE_JOB] })
+    const u = setup()
+    renderWithProviders(<RemoteCrewPanel />)
+
+    await openRowMenu(u)
+    await u.click(await screen.findByRole('button', { name: /^Delete Kiro Crew Cloud/ }))
+    const warning = await screen.findByText(/terminates the EC2 instance/i)
+    expect(warning).toHaveTextContent(/removes its disk, IAM role and security group/)
+    expect(warning).toHaveTextContent(/chats, memory, files and settings .* cannot be recovered/)
   })
 
   it('reports a cancel that the gateway refuses', async () => {
@@ -581,6 +616,7 @@ describe('RemoteCrewPanel — instance actions', () => {
 
     // Two steps now: this cancel destroys the crew being created, so it arms
     // (with the irreversibility warning) before it fires.
+    await u.click(await screen.findByRole('button', { name: /Setting up/ }))
     await u.click(await screen.findByRole('button', { name: 'Cancel setup of kc-4d10 and remove the crew' }))
     await u.click(await screen.findByRole('button', { name: /Yes, remove/i }))
     expect(await screen.findByText(/too late to cancel/, undefined, { timeout: 5_000 })).toBeInTheDocument()
@@ -598,6 +634,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     renderWithProviders(<RemoteCrewPanel />)
 
     // Arm, then fire: the button that carries the pending state is the confirm.
+    await u.click(await screen.findByRole('button', { name: /Setting up/ }))
     await u.click(await screen.findByRole('button', { name: 'Cancel setup of kc-4d10 and remove the crew' }))
     const confirm = await screen.findByRole('button', { name: /Yes, remove/i })
     await u.click(confirm)
@@ -638,9 +675,69 @@ describe('RemoteCrewPanel — AWS prerequisites', () => {
     renderWithProviders(<RemoteCrewPanel />)
     await openSetupTab(u)
 
+    // The CloudFormation call ran and was denied: an error, with its hand-off, in that row.
+    const missing = await screen.findByText(/needs permission for this service/)
+    expect(missing.closest('[role="alert"]')).not.toBeNull()
+    expect(within(missing.closest('li') as HTMLElement).getByRole('button', { name: /Ask the agent/ })).toBeInTheDocument()
+
     await u.click(await screen.findByRole('button', { name: /Copy policy JSON/ }))
     await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith('{"Version":"2012-10-17"}'))
     expect(await screen.findByRole('button', { name: /Copied/ })).toBeInTheDocument()
+  })
+
+  it('hands the agent the failed service check, profile and Region', async () => {
+    // The three service rows share one sentence, so the hand-off must say which call failed.
+    vi.mocked(api.listInstances).mockResolvedValue(list([]))
+    vi.mocked(api.cloudPreflight).mockResolvedValue({ ...PREFLIGHT_OK, cloudformation_reachable: false })
+    const u = setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetupTab(u)
+
+    const row = (await screen.findByText(/needs permission for this service/)).closest('li') as HTMLElement
+    await u.click(within(row).getByRole('button', { name: /Ask the agent/ }))
+    const prompt = consumeChatHandoff() ?? ''
+    expect(prompt).toContain('"cloudformation_reachable":false')
+    expect(prompt).toContain('"region":"us-east-1"')
+    expect(prompt).toContain('"profile":""')
+    expect(prompt).not.toContain('ec2_reachable')
+    expect(prompt).not.toContain('ssm_reachable')
+  })
+
+  it('names the second policy when the edition attaches host policies', async () => {
+    // The main policy has no room for the host-policy grant, so a user who copies
+    // only it would launch into a denied attach; the gateway's notice says so.
+    vi.mocked(api.listInstances).mockResolvedValue(list([]))
+    vi.mocked(api.cloudPreflight).mockResolvedValue({ ...PREFLIGHT_OK, cloudformation_reachable: false })
+    vi.mocked(api.cloudIamPolicy).mockResolvedValue({
+      policy: '{"Version":"2012-10-17"}',
+      host_policies: '{"Version":"2012-10-17","Statement":[]}',
+      host_policies_notice: 'apply a second policy: kirocrew cloud iam-policy --host-policies',
+    })
+    const u = setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetupTab(u)
+
+    await u.click(await screen.findByRole('button', { name: /Copy policy JSON/ }))
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalledWith('{"Version":"2012-10-17"}'))
+    // Status beside the button, not an error: the copy succeeded.
+    const notice = await screen.findByText(/iam-policy --host-policies/)
+    expect(notice).toHaveAttribute('role', 'status')
+    expect(notice.closest('[role="alert"]')).toBeNull()
+  })
+
+  it('shows a second policy the gateway could not build as an error', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([]))
+    vi.mocked(api.cloudPreflight).mockResolvedValue({ ...PREFLIGHT_OK, cloudformation_reachable: false })
+    vi.mocked(api.cloudIamPolicy).mockResolvedValue({
+      policy: '{"Version":"2012-10-17"}',
+      host_policies_error: "the edition's instance-role policy is invalid",
+    })
+    const u = setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetupTab(u)
+
+    await u.click(await screen.findByRole('button', { name: /Copy policy JSON/ }))
+    expect(await screen.findByText(/instance-role policy is invalid/)).toBeInTheDocument()
   })
 
   it('surfaces a failure to fetch the IAM policy rather than silently copying nothing', async () => {
@@ -685,12 +782,77 @@ describe('RemoteCrewPanel — AWS prerequisites', () => {
       detail: 'Credentials for this profile have expired.',
     })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await openSetupTab(u)
 
     expect(await screen.findByText('Credentials for this profile have expired.')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled())
-    expect(screen.getByText(/Finish the AWS setup above/i)).toBeInTheDocument()
+    // The hint names the first failing row in checklist order: the credentials.
+    expect(screen.getByText('Fix “AWS credentials” above to enable this.')).toBeInTheDocument()
+    // The EC2, CloudFormation and SSM checks run with those credentials, so none
+    // of them ran: no row blames a permission, marks a failure, or offers a policy to copy.
+    const notChecked = screen.getAllByText('Not checked yet — needs working AWS credentials first.')
+    expect(notChecked).toHaveLength(3)
+    for (const el of notChecked) {
+      expect(el.closest('li')?.querySelector('.lucide-x')).toBeNull()
+      expect(el.closest('li')?.querySelector('.lucide-check')).toBeNull()
+    }
+    expect(screen.queryByText(/needs permission for this service/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /Copy policy JSON/ })).toBeNull()
+    // Typing another profile greys every verdict, but a row that was never
+    // checked has none to grey: it keeps its hollow ring.
+    await u.type(screen.getByRole('textbox', { name: 'AWS profile' }), 'Admin')
+    for (const el of notChecked) {
+      const mark = el.closest('li')?.querySelector(':scope > span')
+      expect(mark).toHaveClass('border-border-strong')
+      expect(mark).not.toHaveClass('bg-border-strong')
+    }
+  })
+
+  it.each([
+    {
+      name: 'no AWS CLI',
+      fields: { cause: 'cli_missing', detail: 'sandbox: FATAL — cannot exec aws (No such file or directory)' },
+      sentence: /The AWS CLI is not installed on the computer that runs/,
+      raw: 'sandbox: FATAL — cannot exec aws (No such file or directory)',
+    },
+    {
+      name: 'a profile that does not exist',
+      fields: { cause: 'profile_not_found', profile_missing: 'kirocrew-test', detail: 'aws: [ERROR]: The config profile (kirocrew-test) could not be found' },
+      sentence: /There is no AWS profile named kirocrew-test on the computer that runs .*aws configure sso --profile kirocrew-test/,
+      raw: 'aws: [ERROR]: The config profile (kirocrew-test) could not be found',
+    },
+    {
+      name: 'a Region that rejects credentials that work in us-east-1',
+      fields: { cause: 'region_rejects_credentials', detail: 'aws: [ERROR]: An error occurred (InvalidClientTokenId) when calling the GetCallerIdentity operation' },
+      sentence: /Region .+ rejected these credentials.*Either .+ is not enabled for this AWS account, or the session token is valid only in Regions enabled by default/,
+      raw: 'aws: [ERROR]: An error occurred (InvalidClientTokenId) when calling the GetCallerIdentity operation',
+    },
+  ])('names the cause in plain words when the credentials check fails on $name', async ({ fields, sentence, raw }) => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([]))
+    vi.mocked(api.cloudPreflight).mockResolvedValue({
+      ...PREFLIGHT_OK,
+      reachable: false,
+      account: '',
+      ec2_reachable: false,
+      cloudformation_reachable: false,
+      ssm_reachable: false,
+      ...fields,
+    })
+    const u = setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetupTab(u)
+
+    const row = (await screen.findByText(sentence)).closest('li') as HTMLElement
+    // The CLI's own text folds behind Details under the sentence (#32095), and no row asks for an IAM policy.
+    expect(within(row).queryByText(raw)).toBeNull()
+    await u.click(within(row).getByRole('button', { name: 'Details' }))
+    expect(within(row).getByText(raw)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Copy policy JSON/ })).toBeNull()
+    expect(screen.queryByText(/Profile did not resolve|needs permission for this service/)).toBeNull()
+    // Folded on screen, not dropped: the agent hand-off still carries the CLI's own words.
+    await u.click(within(row).getByRole('button', { name: /Ask the agent/ }))
+    expect(consumeChatHandoff() ?? '').toContain(raw)
   })
 
   it('offers a re-check when the preflight request itself fails', async () => {
@@ -714,7 +876,7 @@ describe('RemoteCrewPanel — launching', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([]))
     vi.mocked(api.cloudLaunch).mockRejectedValue(new ApiError(500, 'no capacity for m7g.2xlarge'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await openSetupTab(u)
 
     const launch = await screen.findByRole('button', { name: 'Launch' })
@@ -737,7 +899,8 @@ describe('RemoteCrewPanel — launching', () => {
     renderWithProviders(<RemoteCrewPanel />)
     await openSetupTab(u)
 
-    await u.click(await screen.findByRole('button', { name: /Show the sign-in code/ }))
+    // The setup card's button: the My Crews row behind the modal offers it too.
+    await u.click(await within(await screen.findByRole('dialog')).findByRole('button', { name: /Show the sign-in code/ }))
     await waitFor(() => expect(api.cloudLaunchSignin).toHaveBeenCalledWith('j-run'))
   })
 
@@ -751,8 +914,9 @@ describe('RemoteCrewPanel — launching', () => {
     renderWithProviders(<RemoteCrewPanel />)
     await openSetupTab(u)
 
-    await u.click(await screen.findByRole('button', { name: /Show the sign-in code/ }))
-    expect(await screen.findByText(/no pending sign-in/, undefined, { timeout: 5_000 })).toBeInTheDocument()
+    // The setup card's button: the My Crews row behind the modal offers it too.
+    await u.click(await within(await screen.findByRole('dialog')).findByRole('button', { name: /Show the sign-in code/ }))
+    expect(await within(screen.getByRole('dialog')).findByText(/no pending sign-in/, undefined, { timeout: 5_000 })).toBeInTheDocument()
   })
 
   it('shows a failed launch with its step detail and no dead Cancel', async () => {
@@ -845,10 +1009,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
     // The host changed, so the save reconnects on the new coordinates.
     vi.mocked(api.connectInstance).mockResolvedValue({ instance_id: 'm1', state: 'connected', local_port: 7999, token: 't' })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
 
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     const host = form.getByRole('textbox', { name: /SSH host/i })
@@ -874,10 +1038,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     vi.mocked(api.updateInstance).mockRejectedValue(new ApiError(400, 'invalid ssh_host'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     await u.click(form.getByRole('button', { name: /Save changes/i }))
 
@@ -895,10 +1059,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([withBin]))
     vi.mocked(api.updateInstance).mockResolvedValue({ ...withBin, remote_bin: '' })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     await u.clear(form.getByRole('textbox', { name: /Remote kirocrew path/i }))
     await u.click(form.getByRole('button', { name: /Save changes/i }))
@@ -914,10 +1078,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([live]))
     vi.mocked(api.updateInstance).mockResolvedValue({ ...live, remote_port: 7999 })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     const port = form.getByRole('textbox', { name: /Remote port/i })
     await u.clear(port)
@@ -938,10 +1102,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [DONE_JOB] })
     vi.mocked(api.updateInstance).mockResolvedValue(CLOUD_INSTANCE)
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
-    await openRowMenu(u, /More actions for Kiro Crew Cloud/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for Kiro Crew Cloud/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit Kiro Crew Cloud/i }))
     // Everything stop/start/delete addresses the machine BY is frozen, not just
     // the instance id: a different profile or region points those calls at
@@ -963,10 +1127,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
     // or a TTL the token minter cannot read — so Save is gated instead.
     vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
 
     const port = form.getByRole('textbox', { name: /Remote port/i })
@@ -1007,10 +1171,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     vi.mocked(api.updateInstance).mockResolvedValue({ ...MANUAL_INSTANCE, remote_port: 7999 })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     const port = form.getByRole('textbox', { name: /Remote port/i })
     await u.clear(port)
@@ -1031,10 +1195,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockImplementation(async () => list(rows))
     vi.mocked(api.updateInstance).mockResolvedValue(MANUAL_INSTANCE)
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
 
     // Someone else changes the host while this form sits open; the poll picks it up.
@@ -1074,10 +1238,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
     vi.mocked(api.updateInstance).mockResolvedValue({ ...ssm, aws_profile: 'Fixed' })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     const profile = form.getByRole('textbox', { name: /AWS profile/i })
     expect(profile).not.toHaveAttribute('readonly')
@@ -1098,8 +1262,8 @@ describe('RemoteCrewPanel — editing a crew', () => {
     const u = setup()
     renderWithProviders(<RemoteCrewPanel />)
 
-    await openRowMenu(u, /More actions for Kiro Crew Cloud/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for Kiro Crew Cloud/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit Kiro Crew Cloud/i }))
     const target = form.getByRole('textbox', { name: /SSM target/i })
     expect(target).toHaveAttribute('aria-readonly', 'true')
@@ -1111,10 +1275,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
     // on "Remove…" leaves the row showing nothing but a button with no undo.
     vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
-    await u.click(await screen.findByRole('menuitem', { name: 'Remove dev-box-1' }))
+    await u.click(await screen.findByRole('button', { name: 'Remove dev-box-1' }))
     expect(await screen.findByRole('button', { name: 'Remove dev-box-1' })).toBeInTheDocument()
 
     // Two controls, not three: the primary action stands down while the row is
@@ -1124,12 +1288,11 @@ describe('RemoteCrewPanel — editing a crew', () => {
 
     await u.click(screen.getByRole('button', { name: /^Cancel$/ }))
 
-    // Disarmed: the confirm is gone, nothing was removed, and the menu is back.
+    // Disarmed: the confirm is gone, nothing was removed, and the row's actions are back.
     await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Remove dev-box-1' })).not.toBeInTheDocument(),
+      expect(screen.getByRole('button', { name: 'Remove dev-box-1' })).toHaveTextContent('Remove…'),
     )
     expect(api.removeInstance).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: /More actions/i })).toBeInTheDocument()
   })
 
   it('refuses to swap an open edit form out from under unsaved work', async () => {
@@ -1140,16 +1303,16 @@ describe('RemoteCrewPanel — editing a crew', () => {
     const u = setup()
     renderWithProviders(<RemoteCrewPanel />)
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     const host = form.getByRole('textbox', { name: /SSH host/i })
     await u.clear(host)
     await u.type(host, 'dev-box-1-corrected')
 
     // Trying to edit the other crew is refused, with the reason stated.
-    await openRowMenu(u, /More actions for dev-box-2/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-2/i)
+    await u.click(within(crewRow('dev-box-2')).getByRole('button', { name: /Edit settings/i }))
 
     expect(await screen.findByText(/Save or cancel the open edit/i)).toBeInTheDocument()
     // The first form is still open, still holding the typed value.
@@ -1172,11 +1335,11 @@ describe('RemoteCrewPanel — editing a crew', () => {
       () => new Promise<InstanceView>(() => {}),
     )
     const u = setup()
-    const view = renderWithProviders(<RemoteCrewPanel />)
+    const view = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     try {
-      await openRowMenu(u, /More actions for dev-box-1/i)
-      await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+      await openRowMenu(u, /details for dev-box-1/i)
+      await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
       const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
       const host = form.getByRole('textbox', { name: /SSH host/i })
       await u.clear(host)
@@ -1206,15 +1369,16 @@ describe('RemoteCrewPanel — editing a crew', () => {
   })
 
   it('freezes the live edit form while its save is pending', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     let resolveSave!: (value: InstanceView) => void
     vi.mocked(api.updateInstance).mockImplementation(
       () => new Promise(resolve => { resolveSave = resolve }),
     )
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     const host = form.getByRole('textbox', { name: /SSH host/i })
     await u.click(form.getByRole('button', { name: /Save changes/i }))
@@ -1232,7 +1396,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
       'disabled:border-dashed',
       'disabled:cursor-not-allowed',
     )
-    expect(screen.getByRole('button', { name: /Set up a new one/i })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Add Crew' })).toBeEnabled()
     // Stop waiting is the in-form exit from a save whose request never returns.
     expect(form.getByRole('button', { name: /^Stop waiting$/i })).toBeEnabled()
 
@@ -1254,10 +1418,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
       }),
     )
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     const name = form.getByRole('textbox', { name: /^Name$/i })
     await u.clear(name)
@@ -1293,11 +1457,12 @@ describe('RemoteCrewPanel — editing a crew', () => {
   })
 
   it('reuses the same-row edit form when Edit settings is chosen again', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     const u = setup()
     renderWithProviders(<RemoteCrewPanel />)
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const settings = within(
       await screen.findByRole('group', { name: /Edit dev-box-1/i }),
     )
@@ -1308,8 +1473,8 @@ describe('RemoteCrewPanel — editing a crew', () => {
     // Re-choosing Edit settings on the row that already holds the draft is not
     // the cross-row swap the panel refuses: the same form stays open with the
     // typed correction intact.
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
 
     expect(screen.queryByText(/Save or cancel the open edit/i)).not.toBeInTheDocument()
     const reopened = within(screen.getByRole('group', { name: /Edit dev-box-1/i }))
@@ -1320,26 +1485,25 @@ describe('RemoteCrewPanel — editing a crew', () => {
     expect(api.updateInstance).not.toHaveBeenCalled()
   })
 
-  it('keeps a typed edit across a switch to the setup tab and back', async () => {
-    // The crew list unmounts when the setup tab opens, so an edit whose only home
-    // was the form's own state was silently reverted to the stored values on the
-    // way back. A guard can only refuse the exits it enumerates; the draft lives
-    // in the panel instead, so it survives the unmount rather than being defended
-    // from it one exit at a time.
+  it('keeps a typed edit while the Add Crew modal opens and closes', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
+    // The setup form used to be a tab that unmounted the crew list. It is a modal
+    // over the list now, and an open edit must still hold what was typed after it.
     const u = setup()
     renderWithProviders(<RemoteCrewPanel />)
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const host = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
       .getByRole('textbox', { name: /SSH host/i })
     await u.clear(host)
     await u.type(host, 'dev-box-1-corrected')
 
-    await u.click(screen.getByRole('button', { name: /Set up a new one/i }))
-    expect(screen.queryByRole('group', { name: /Edit dev-box-1/i })).not.toBeInTheDocument()
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
 
-    await u.click(screen.getByRole('button', { name: /Your crews|Crews/i }))
+    await u.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     const reopened = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     expect((reopened.getByRole('textbox', { name: /SSH host/i }) as HTMLInputElement).value).toBe(
       'dev-box-1-corrected',
@@ -1357,10 +1521,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockImplementation(async () => list(rows))
     vi.mocked(api.updateInstance).mockResolvedValue(MANUAL_INSTANCE)
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const host = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
       .getByRole('textbox', { name: /SSH host/i })
     await u.clear(host)
@@ -1374,8 +1538,8 @@ describe('RemoteCrewPanel — editing a crew', () => {
     await act(async () => {
       await u.click(screen.getByRole('button', { name: 'Refresh' }))
     })
-    await u.click(screen.getByRole('button', { name: /Set up a new one/i }))
-    await u.click(screen.getByRole('button', { name: /Your crews/i }))
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+    await u.click(screen.getByRole('button', { name: 'Close' }))
     await screen.findByRole('group', { name: /Edit dev-box-1/i })
 
     // The port moved externally, which is a machine coordinate, so the save is
@@ -1396,21 +1560,22 @@ describe('RemoteCrewPanel — editing a crew', () => {
   })
 
   it('discards the draft when the user cancels the edit', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     // Preserving work must not mean it can never be dropped: Cancel is the user
     // choosing to discard, so reopening the row must show the stored record.
     const u = setup()
     renderWithProviders(<RemoteCrewPanel />)
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     const host = form.getByRole('textbox', { name: /SSH host/i })
     await u.clear(host)
     await u.type(host, 'typed-then-cancelled')
     await u.click(form.getByRole('button', { name: /^Cancel$/i }))
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const again = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     expect((again.getByRole('textbox', { name: /SSH host/i }) as HTMLInputElement).value).toBe(
       MANUAL_INSTANCE.ssh_host,
@@ -1429,8 +1594,8 @@ describe('RemoteCrewPanel — editing a crew', () => {
     const store = storeWithWarm('m1')
     renderWithProviders(<RemoteCrewPanel />, { store })
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     const host = form.getByRole('textbox', { name: /SSH host/i })
     await u.clear(host)
@@ -1451,8 +1616,8 @@ describe('RemoteCrewPanel — editing a crew', () => {
     const store = storeWithWarm('m1')
     renderWithProviders(<RemoteCrewPanel />, { store })
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     const name = form.getByRole('textbox', { name: /^Name$/i })
     await u.clear(name)
@@ -1473,10 +1638,10 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockImplementation(async () => list(rows))
     vi.mocked(api.updateInstance).mockResolvedValue(MANUAL_INSTANCE)
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     const host = form.getByRole('textbox', { name: /SSH host/i })
     await u.clear(host)
@@ -1515,8 +1680,8 @@ describe('RemoteCrewPanel — editing a crew', () => {
     const u = setup()
     renderWithProviders(<RemoteCrewPanel />)
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const host = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
       .getByRole('textbox', { name: /SSH host/i })
     await u.clear(host)
@@ -1536,8 +1701,8 @@ describe('RemoteCrewPanel — editing a crew', () => {
     await act(async () => {
       await u.click(screen.getByRole('button', { name: 'Refresh' }))
     })
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const reopened = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     expect((reopened.getByRole('textbox', { name: /SSH host/i }) as HTMLInputElement).value).toBe(
       MANUAL_INSTANCE.ssh_host,
@@ -1551,17 +1716,17 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE, second]))
     vi.mocked(api.updateInstance).mockResolvedValue({ ...MANUAL_INSTANCE, ssh_host: 'fixed' } as never)
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
-    await openRowMenu(u, /More actions for dev-box-1/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-1/i)
+    await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
     const form = within(await screen.findByRole('group', { name: /Edit dev-box-1/i }))
     const host = form.getByRole('textbox', { name: /SSH host/i })
     await u.clear(host)
     await u.type(host, 'fixed')
 
-    await openRowMenu(u, /More actions for dev-box-2/i)
-    await u.click(await screen.findByRole('menuitem', { name: /Edit settings/i }))
+    await openRowMenu(u, /details for dev-box-2/i)
+    await u.click(within(crewRow('dev-box-2')).getByRole('button', { name: /Edit settings/i }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/Save or cancel the open edit/i)
 
     await u.click(form.getByRole('button', { name: /Save changes/i }))

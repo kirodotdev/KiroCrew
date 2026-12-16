@@ -72,8 +72,9 @@ describe('push-to-talk panel copy follows the platform', () => {
     await waitFor(() => {
       expect(screen.queryByText(/Right Option/i)).toBeNull()
     })
-    // And the copy names what actually works here, matching the test strip.
-    expect(screen.getByText(/Alt \+ Shift \+ Space works out of the box/i)).toBeTruthy()
+    expect(screen.queryByTitle(/Right Option/i)).toBeNull()
+    // And the heading's tip names what actually works here, matching the test strip.
+    expect(screen.getByTitle(/Alt \+ Shift \+ Space works out of the box/i)).toBeTruthy()
   })
 
   it('keeps the stored setting and shows an error when storage refuses the save', async () => {
@@ -96,5 +97,6 @@ describe('push-to-talk panel copy follows the platform', () => {
     await renderPanel()
     // "a key like Option, Control or Shift" named a key these keyboards lack.
     expect(screen.queryByText(/a key like Option/i)).toBeNull()
+    expect(screen.queryByTitle(/a key like Option/i)).toBeNull()
   })
 })

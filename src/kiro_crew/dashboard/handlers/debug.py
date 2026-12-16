@@ -60,11 +60,14 @@ content stays behind the crew-log tools, and nothing here reads a transcript.
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
 import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -116,8 +119,16 @@ MAX_SEL_SCAN_BYTES: Final[int] = 8 * 1024 * 1024
 #: refusal appears either as a ``tool_denial`` row or as a ``tool_invocation`` /
 #: ``api_access`` row whose outcome is denied or rejected. Reading the real
 #: vocabulary rather than the spec's wording is the approved reading; the spec is
-#: being corrected to match.
+#: being corrected to match. The batch write guard's own row is read too, under its
+#: own outcome (:func:`_read_refusals`).
 REFUSAL_OUTCOMES: Final[frozenset[str]] = frozenset({"denied", "rejected"})
+
+#: The batch write guard's own audit row: its ``source``, ``outcome`` and metadata
+#: ``mechanism``. Literals, as the dashboard binds no ``kiro_crew.acp`` name; they
+#: are pinned against the guard's constants in ``test_mcp_debug.py``.
+GUARD_SOURCE: Final[str] = "batch_guard"
+GUARD_OUTCOME: Final[str] = "rejected_batch_guard"
+GUARD_MECHANISM: Final[str] = "batch_write_guard"
 
 #: Event types whose rows can carry a refusal at all. ``tool_approval`` is excluded
 #: on purpose: an approval row with a refusal outcome would be a contradiction, and
@@ -218,32 +229,12 @@ def _refusal_diagnostic_id(row: dict[str, Any]) -> str:
     the reason, and re-deriving it here would let the two disagree about which rule
     fired.
 
-    Read from the LAST line carrying the prefix, and only from a line that STARTS
-    with it. :func:`~kiro_crew.security.diagnostics.annotate_refusal` appends the
-    diagnostic on its own final line, so the last such line is the gateway's own;
-    an earlier one is inside the refusal text, and a refusal reason can quote the
-    subject that caused it. Taking the first match would let quoted text name the
-    rule. The token is then passed through the writer's own validator, so a value
-    that is not a diagnostic id is dropped rather than echoed to the operator as
-    one.
+    Read by :func:`~kiro_crew.security.diagnostics.refusal_rule_id`, which takes
+    the LAST diagnostic line, so quoted text inside the refusal cannot name the rule.
     """
-    from kiro_crew.security.diagnostics import (
-        _UNNAMED,
-        REFUSAL_DIAGNOSTIC_PREFIX,
-        _diagnostic_id,
-    )
+    from kiro_crew.security.diagnostics import refusal_rule_id
 
-    for line in reversed(str(row.get("error") or "").splitlines()):
-        if not line.startswith(REFUSAL_DIAGNOSTIC_PREFIX):
-            continue
-        tail = line[len(REFUSAL_DIAGNOSTIC_PREFIX) :]
-        for token in tail.split():
-            if not token.startswith("rule="):
-                continue
-            value = _diagnostic_id(token[len("rule=") :])
-            return "" if value == _UNNAMED else value
-        return ""
-    return ""
+    return refusal_rule_id(str(row.get("error") or ""))
 
 
 # --------------------------------------------------------------------------- #
@@ -615,6 +606,37 @@ def _stale_grant_refusal(
     return _forbidden(refusal)
 
 
+async def _offload_then_recheck(
+    request: web.Request,
+    view: str,
+    operation: str,
+    read: Callable[[], Any],
+    respond: Callable[[Any], web.Response],
+    *,
+    reads_past_own: bool = True,
+) -> web.Response:
+    """Run *read* off the loop, re-check the grant it suspended, then *respond*.
+
+    The one way a debug route builds a payload, so no route can answer before the
+    re-check: the route hands over the bound read and its own shaping, and the
+    shaping runs only once the grant still holds. An exception from *read*
+    propagates for the route to map. ``crew_log`` keeps its own copy because its
+    re-check is async and has no ``reads_past_own``.
+    """
+    payload = await asyncio.to_thread(read)
+    stale = _stale_grant_refusal(request, view, operation, reads_past_own=reads_past_own)
+    if stale is not None:
+        return stale
+    return respond(payload)
+
+
+def _redacted_json(payload: Any) -> web.Response:
+    """*payload* as JSON, every string passed through the context's redactor."""
+    from kiro_crew.platform import redact_via_context as redact
+
+    return web.json_response(json.loads(redact(json.dumps(payload, default=str))))
+
+
 def _audit_debug_read(caller: str, source: str, operation: str, outcome: str, error: str) -> None:
     """SEL for one debug read.
 
@@ -683,7 +705,7 @@ def _head_commit_time() -> float | None:
         from kiro_crew.code_fingerprint import _PACKAGE_ROOT
 
         done = subprocess.run(
-            ["git", "log", "-1", "--format=%ct"],
+            ["git", "log", "-1", "--no-show-signature", "--format=%ct"],
             cwd=str(_PACKAGE_ROOT),
             capture_output=True,
             text=True,
@@ -767,13 +789,19 @@ def _daemon_block() -> dict[str, Any]:
 
     mine = code_fingerprint()
     try:
-        from kiro_crew.mcp_gateway.daemon_control import describe_daemon
+        from kiro_crew.mcp_gateway.daemon_control import (
+            PROBE_ABSENT,
+            describe_daemon_detailed,
+        )
 
-        info = describe_daemon()
+        probe = describe_daemon_detailed()
     except Exception:
         return {"running": None, "matches_this_install": None}
+    info = probe.info
     if info is None:
-        return {"running": False, "matches_this_install": None}
+        # Only a measured absence is "not running"; any other failed probe is unmeasured.
+        running = False if probe.outcome == PROBE_ABSENT else None
+        return {"running": running, "matches_this_install": None}
     theirs = getattr(info, "fingerprint", "") or ""
     return {
         "running": True,
@@ -793,22 +821,21 @@ async def api_debug_gateway(request: web.Request) -> web.Response:
     ``_daemon_block`` probes a unix socket, and ``code_fingerprint`` walks the
     package tree on its first call. Assembling that on the loop would stall the
     gateway for the length of a git invocation on every call — a debug tool that
-    causes the symptom it exists to measure. ``describe_daemon`` additionally
+    causes the symptom it exists to measure. ``describe_daemon_detailed`` additionally
     REFUSES to run inside a running loop (it would need the async probe), so on the
-    loop it returns nothing and the answer would silently claim no daemon.
+    loop the daemon could never be described.
     """
     denied = await _authorize_debug_read(request, "gateway", "debug.gateway")
     if denied is not None:
         return denied
-    import asyncio
-
     from kiro_crew.platform import redact_via_context as redact
 
-    payload = await asyncio.to_thread(_gateway_payload)
-    stale = _stale_grant_refusal(request, "gateway", "debug.gateway")
-    if stale is not None:
-        return stale
-    return web.json_response(json.loads(redact(json.dumps(payload))))
+    def _respond(payload: Any) -> web.Response:
+        return web.json_response(json.loads(redact(json.dumps(payload))))
+
+    return await _offload_then_recheck(
+        request, "gateway", "debug.gateway", _gateway_payload, _respond
+    )
 
 
 def _gateway_payload() -> dict[str, Any]:
@@ -889,7 +916,12 @@ def _parse_window(since: str) -> float | None:
         return None
     units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
     if value[-1] in units and value[:-1].replace(".", "", 1).isdigit():
-        return time.time() - float(value[:-1]) * units[value[-1]]
+        try:
+            return time.time() - float(value[:-1]) * units[value[-1]]
+        except ValueError:
+            # ``str.isdigit`` also passes "²" and "①", which ``float`` refuses:
+            # read the value as no window, like any other unreadable one.
+            pass
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
     except ValueError:
@@ -906,6 +938,10 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
 
     ``keys`` of ``None`` means no session narrowing, which only the owner arm
     reaches; otherwise a row is kept when its ``caller_identity`` is in the set.
+
+    A batch-guard refusal is read from the guard's own row (:data:`GUARD_SOURCE`),
+    which names the session and the reason; a consumer's row for the same request is
+    skipped, so it is listed once.
     """
     from datetime import datetime
 
@@ -938,7 +974,13 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                 continue
             if str(row.get("event_type") or "") not in REFUSAL_EVENT_TYPES:
                 continue
-            if str(row.get("outcome") or "") not in REFUSAL_OUTCOMES:
+            outcome = str(row.get("outcome") or "")
+            if outcome == GUARD_OUTCOME:
+                # A batch-guard refusal is listed once, from the guard's own row,
+                # which names its reason; the consumer's row for it names none.
+                if row.get("source") != GUARD_SOURCE:
+                    continue
+            elif outcome not in REFUSAL_OUTCOMES:
                 continue
             identity = str(row.get("caller_identity") or "")
             if keys is not None and identity not in keys:
@@ -950,18 +992,23 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                         continue
                 except ValueError:
                     continue
-            kind = _classify_refusal(row)
+            raw_metadata = row.get("metadata")
+            metadata: dict[str, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
+            guarded = metadata.get("mechanism") == GUARD_MECHANISM
+            kind = "batch_guard" if guarded else _classify_refusal(row)
+            # A guard row keeps its reason in its metadata.
+            reason = str(row.get("error") or metadata.get("reason") or "")
             entry: dict[str, Any] = {
                 "ts": stamp,
                 "session": identity,
                 "tool": str(row.get("operation") or ""),
                 "class": kind,
-                "outcome": str(row.get("outcome") or ""),
+                "outcome": outcome,
                 # Already redacted on write by SEL; redacted AGAIN on read because
                 # the two passes protect against different things -- the write pass
                 # against what was stored, this one against a pattern the current
                 # build recognizes and the build that wrote the row did not.
-                "reason": _redact_text(str(row.get("error") or ""))[:800],
+                "reason": _redact_text(reason)[:800],
             }
             if kind == "denied_rule":
                 diagnostic = _refusal_diagnostic_id(row)
@@ -972,6 +1019,13 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                 entry["action"] = (
                     "NOT a match: the path was never judged. Retry the identical "
                     "call after ~30s; do not re-spell it."
+                )
+            if kind == "batch_guard":
+                entry["retryable"] = True
+                entry["action"] = (
+                    "NOT a policy refusal: the batch write guard declined the call for "
+                    "the parallel batch it was sent in. Send it again on its own once "
+                    "that batch's other calls have returned."
                 )
             rows.append(entry)
     classes: dict[str, int] = {}
@@ -984,10 +1038,7 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
         "truncated": truncated,
         "scanned_bytes": scanned,
         # The live path-gate counters (probes, cache hits, budget timeouts) are
-        # DEFERRED: security/paths.py is being changed concurrently by the TTL and
-        # positive-cache work, so an accessor added now would count the wrong thing.
-        # A follow-up PR adds path_gate_stats() once that lands, the recorder
-        # registers it as a source, and this block becomes real. Stated in the
+        # not reported yet. Stated in the
         # answer rather than omitted, so a caller is not left wondering whether the
         # gateway simply had nothing to report.
         "live": {"available": False, "reason": "path-gate counters land in a follow-up change"},
@@ -996,8 +1047,6 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
 
 async def api_debug_refusals(request: web.Request) -> web.Response:
     """GET /api/debug/refusals — why calls were refused, each one classed."""
-    import asyncio
-
     wants = (request.query.get("session") or SELF).strip()
     denied = await _authorize_debug_read(
         request, "refusals", "debug.refusals", target_session=wants
@@ -1017,20 +1066,22 @@ async def api_debug_refusals(request: web.Request) -> web.Response:
         )
     limit = max(1, min(limit, MAX_REFUSALS))
     since_ts = _parse_window(request.query.get("since") or "")
-    payload = await asyncio.to_thread(_read_refusals, keys=keys, since_ts=since_ts, limit=limit)
+
+    def _respond(payload: Any) -> web.Response:
+        payload["scope"] = wants
+        return web.json_response(payload)
+
     # The re-check applies only when this read reached PAST the caller's own rows.
     # A self-narrowed read did not, so re-testing the class would refuse exactly the
     # view a channel-linked session is entitled to.
-    stale = _stale_grant_refusal(
+    return await _offload_then_recheck(
         request,
         "refusals",
         "debug.refusals",
+        functools.partial(_read_refusals, keys=keys, since_ts=since_ts, limit=limit),
+        _respond,
         reads_past_own=keys is None or keys != {session_key},
     )
-    if stale is not None:
-        return stale
-    payload["scope"] = wants
-    return web.json_response(payload)
 
 
 # --------------------------------------------------------------------------- #
@@ -1059,6 +1110,23 @@ def _diag_module(name: str) -> Any:
         return None
 
 
+def _threads_read(threads: Any, request: web.Request) -> Callable[[], dict[str, Any]]:
+    """The requested ``threads`` mode as one bound read; a bad argument raises here."""
+    mode = (request.query.get("mode") or "now").strip()
+    if mode == "dumps":
+        name = (request.query.get("read") or "").strip()
+        return lambda: {
+            "mode": mode,
+            "dumps": threads.read_dump(name) if name else threads.list_dumps(),
+        }
+    if mode == "sample":
+        seconds = min(float(request.query.get("seconds") or 5), 60.0)
+        hz = max(1, min(int(request.query.get("hz") or 100), 1000))
+        deep = request.query.get("deep") in ("1", "true", "True")
+        return lambda: {"mode": mode, **threads.sample(seconds, hz, deep)}
+    return lambda: {"mode": "now", **threads.ledger_now()}
+
+
 async def api_debug_threads(request: web.Request) -> web.Response:
     """GET /api/debug/threads — GIL and thread state, or 501 without diag."""
     denied = await _authorize_debug_read(request, "threads", "debug.threads")
@@ -1067,30 +1135,10 @@ async def api_debug_threads(request: web.Request) -> web.Response:
     threads = _diag_module("threads")
     if threads is None:
         return _diag_unavailable()
-    import asyncio
-
-    from kiro_crew.platform import redact_via_context as redact
-
-    mode = (request.query.get("mode") or "now").strip()
     try:
-        if mode == "dumps":
-            name = (request.query.get("read") or "").strip()
-            result = (
-                await asyncio.to_thread(threads.read_dump, name)
-                if name
-                else await asyncio.to_thread(threads.list_dumps)
-            )
-            payload: dict[str, Any] = {"mode": mode, "dumps": result}
-        elif mode == "sample":
-            seconds = min(float(request.query.get("seconds") or 5), 60.0)
-            hz = max(1, min(int(request.query.get("hz") or 100), 1000))
-            deep = request.query.get("deep") in ("1", "true", "True")
-            payload = {
-                "mode": mode,
-                **(await asyncio.to_thread(threads.sample, seconds, hz, deep)),
-            }
-        else:
-            payload = {"mode": "now", **(await asyncio.to_thread(threads.ledger_now))}
+        return await _offload_then_recheck(
+            request, "threads", "debug.threads", _threads_read(threads, request), _redacted_json
+        )
     except ValueError as exc:
         return web.json_response({"error": str(exc), "code": "bad_range"}, status=400)
     except FileNotFoundError as exc:
@@ -1100,10 +1148,6 @@ async def api_debug_threads(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc), "code": "dump_missing"}, status=404)
     except OSError as exc:
         return web.json_response({"error": str(exc), "code": "dump_unreadable"}, status=503)
-    stale = _stale_grant_refusal(request, "threads", "debug.threads")
-    if stale is not None:
-        return stale
-    return web.json_response(json.loads(redact(json.dumps(payload, default=str))))
 
 
 #: Guards the one-time construction of the process roster's rate baseline.
@@ -1138,10 +1182,6 @@ async def api_debug_processes(request: web.Request) -> web.Response:
     procs = _diag_module("procs")
     if procs is None:
         return _diag_unavailable()
-    import asyncio
-
-    from kiro_crew.platform import redact_via_context as redact
-
     filters: dict[str, Any] = {}
     for key in ("kind", "owner"):
         if request.query.get(key):
@@ -1156,11 +1196,9 @@ async def api_debug_processes(request: web.Request) -> web.Response:
         # the baseline they need is this route's to hold.
         return procs.tree(procs.scan_with_rates(_process_rate_baseline(procs)), fmt, **filters)
 
-    payload = await asyncio.to_thread(_scan)
-    stale = _stale_grant_refusal(request, "processes", "debug.processes")
-    if stale is not None:
-        return stale
-    return web.json_response(json.loads(redact(json.dumps(payload, default=str))))
+    return await _offload_then_recheck(
+        request, "processes", "debug.processes", _scan, _redacted_json
+    )
 
 
 async def api_debug_snapshots(request: web.Request) -> web.Response:
@@ -1171,35 +1209,30 @@ async def api_debug_snapshots(request: web.Request) -> web.Response:
     recorder_mod = _diag_module("recorder")
     if recorder_mod is None:
         return _diag_unavailable()
-    import asyncio
-
-    from kiro_crew.platform import redact_via_context as redact
-
     recorder = recorder_mod.get_recorder()
     if recorder is None:
         return web.json_response(
             {"error": "the diagnostic recorder is not running", "code": "recorder_off"}, status=422
         )
     fields = request.query.getall("fields", []) or None
+    read = functools.partial(
+        recorder.query,
+        request.query.get("since") or None,
+        request.query.get("until") or None,
+        request.query.get("around") or None,
+        request.query.get("radius") or None,
+        fields,
+        request.query.get("events_only") in ("1", "true", "True"),
+        request.query.get("cursor") or None,
+    )
     try:
-        payload = await asyncio.to_thread(
-            recorder.query,
-            request.query.get("since") or None,
-            request.query.get("until") or None,
-            request.query.get("around") or None,
-            request.query.get("radius") or None,
-            fields,
-            request.query.get("events_only") in ("1", "true", "True"),
-            request.query.get("cursor") or None,
+        return await _offload_then_recheck(
+            request, "snapshots", "debug.snapshots", read, _redacted_json
         )
     except ValueError as exc:
         # A malformed window value (``radius=5x``, an unparsable ``around``) is
         # the caller's error and names its field; it must not read as a crash.
         return web.json_response({"error": str(exc), "code": "bad_range"}, status=400)
-    stale = _stale_grant_refusal(request, "snapshots", "debug.snapshots")
-    if stale is not None:
-        return stale
-    return web.json_response(json.loads(redact(json.dumps(payload, default=str))))
 
 
 # ``api_debug_refusals`` is named as member-scoped; the other four are not, and the

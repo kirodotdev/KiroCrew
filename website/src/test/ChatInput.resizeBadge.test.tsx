@@ -8,13 +8,11 @@ import { PREVIEW_STRIP_H, setStripHeight, stubStripHeights } from './stripHeight
 // The composer's own drag floor.
 const INPUT_DRAG_MIN_H = 93
 
-// Pins the resize-notice contract: downscale details render as an accent pill
-// IN FLOW UNDER the attachment chip, with a styled hover tooltip showing the
-// dimensions — not as a banner above the transcript, and not overlaid on the
-// thumbnail. The chip's width comes from the image's aspect ratio, so an
-// overlaid pill has no width to fit into (a portrait screenshot gives it a 48px
-// chip against a 105px widest catalog value) and ends up either spilling onto
-// the neighbouring chip or covering the thumbnail it annotates.
+// Pins the resize-notice contract: a downscaled image tile carries a word
+// bar overlaid along its bottom edge, with a styled tooltip showing the
+// dimensions — not a banner above the transcript, and not an in-flow pill
+// that would make this tile taller than its neighbours. A long word
+// ellipsizes; the full name lives in aria-label and the tooltip.
 
 const defaultProps = {
   value: '',
@@ -24,6 +22,8 @@ const defaultProps = {
 
 const IMG = '/tmp/uploads/big-test-image.png'
 const OTHER = '/tmp/uploads/untouched.png'
+const badgeOf = () => screen.getByRole('button', { name: /^Resized to fit model limits/ })
+const queryBadges = () => screen.queryAllByRole('button', { name: /^Resized to fit model limits/ })
 const RESIZE = { name: 'big-test-image.png', fromW: 2400, fromH: 3200, toW: 1176, toH: 1568, fromBytes: 900000, toBytes: 300000 }
 
 beforeEach(() => {
@@ -34,30 +34,35 @@ beforeEach(() => {
 })
 
 describe('ChatInput attachment resize badge', () => {
-  it('shows a RESIZED pill on a downscaled image chip', () => {
+  it('shows a resize badge on a downscaled image tile', () => {
     renderWithProviders(
       <ChatInput {...defaultProps} pendingFiles={[IMG]} resizedInfo={{ [IMG]: RESIZE }} />,
     )
-    const badge = screen.getByText('RESIZED')
-    expect(badge).toBeInTheDocument()
-    expect(badge).toHaveAttribute('aria-label', 'Resized to fit model limits: 2400×3200 to 1176×1568')
+    expect(badgeOf()).toHaveAttribute('aria-label', 'Resized to fit model limits: 2400×3200 to 1176×1568')
   })
 
-  it('lays the pill out in flow under the thumbnail, never over it', () => {
+  it('shows a word bar overlaid along the bottom of the 64px tile, truncating instead of growing it', () => {
     renderWithProviders(
       <ChatInput {...defaultProps} pendingFiles={[IMG]} resizedInfo={{ [IMG]: RESIZE }} />,
     )
-    const badge = screen.getByText('RESIZED')
-    // Not overlaid: an absolutely positioned pill is what covered the thumbnail.
-    expect(badge.className).not.toMatch(/\babsolute\b/)
-    // The chip stacks image then pill, so the chip is as wide as the wider of
-    // the two rather than clipping either.
-    const chip = badge.parentElement as HTMLElement
-    expect(chip.className).toMatch(/\bflex-col\b/)
-    expect(chip).toContainElement(screen.getByAltText(IMG))
-    // nowrap is what makes the CHIP grow instead of the pill breaking into the
-    // multi-line block that covered the thumbnail in per-character scripts.
-    expect(badge.className).toMatch(/\bwhitespace-nowrap\b/)
+    const badge = badgeOf()
+    // A word a reader can understand, not a bare icon.
+    expect(badge).toHaveTextContent(/^RESIZED$/)
+    expect(badge).toHaveAttribute('type', 'button')
+    // Overlaid on the tile's bottom edge, not an in-flow pill under it.
+    expect(badge.className).toMatch(/\babsolute\b/)
+    expect(badge.className).toMatch(/\binset-x-0\b/)
+    expect(badge.className).toMatch(/\bbottom-0\b/)
+    // Clear of the number badge (top-left) and the corner ✕ (top-right).
+    expect(badge.className).not.toMatch(/\btop-/)
+    // A long locale ellipsizes inside the 64px; aria-label and tooltip carry the full text.
+    expect(badge.className).toMatch(/\btruncate\b/)
+    expect(badge.className).toMatch(/\bcursor-default\b/)
+    const tile = badge.parentElement as HTMLElement
+    expect(tile.className).toMatch(/\brelative\b/)
+    expect(tile.className).toMatch(/\bw-16\b/)
+    expect(tile.className).toMatch(/\bh-16\b/)
+    expect(tile).toContainElement(screen.getByAltText(IMG))
   })
 
   it('opens a tooltip with the dimensions on hover and closes on leave', () => {
@@ -68,7 +73,7 @@ describe('ChatInput attachment resize badge', () => {
       renderWithProviders(
         <ChatInput {...defaultProps} pendingFiles={[IMG]} resizedInfo={{ [IMG]: RESIZE }} />,
       )
-      const badge = screen.getByText('RESIZED')
+      const badge = badgeOf()
       fireEvent.mouseEnter(badge)
       act(() => { vi.advanceTimersByTime(100) })
       const tip = screen.getByRole('tooltip')
@@ -85,7 +90,7 @@ describe('ChatInput attachment resize badge', () => {
     renderWithProviders(
       <ChatInput {...defaultProps} pendingFiles={[IMG]} resizedInfo={{ [IMG]: RESIZE }} />,
     )
-    fireEvent.focus(screen.getByText('RESIZED'))
+    fireEvent.focus(badgeOf())
     expect(screen.getByRole('tooltip')).toBeInTheDocument()
   })
 
@@ -95,7 +100,7 @@ describe('ChatInput attachment resize badge', () => {
       renderWithProviders(
         <ChatInput {...defaultProps} pendingFiles={[IMG]} resizedInfo={{ [IMG]: RESIZE }} />,
       )
-      const badge = screen.getByText('RESIZED')
+      const badge = badgeOf()
       fireEvent.pointerEnter(badge, { pointerType: 'touch' })
       fireEvent.pointerDown(badge, { pointerType: 'touch' })
       fireEvent.pointerUp(badge, { pointerType: 'touch' })
@@ -111,46 +116,45 @@ describe('ChatInput attachment resize badge', () => {
     renderWithProviders(
       <ChatInput {...defaultProps} pendingFiles={[OTHER]} resizedInfo={{ [IMG]: RESIZE }} />,
     )
-    expect(screen.queryByText('RESIZED')).not.toBeInTheDocument()
+    expect(queryBadges()).toHaveLength(0)
   })
 
   it('badges only the resized chip when mixed with untouched files', () => {
     renderWithProviders(
       <ChatInput {...defaultProps} pendingFiles={[IMG, OTHER]} resizedInfo={{ [IMG]: RESIZE }} />,
     )
-    expect(screen.getAllByText('RESIZED')).toHaveLength(1)
+    expect(queryBadges()).toHaveLength(1)
   })
 
   it('renders no badge when resizedInfo is absent entirely', () => {
     renderWithProviders(<ChatInput {...defaultProps} pendingFiles={[IMG]} />)
-    expect(screen.queryByText('RESIZED')).not.toBeInTheDocument()
+    expect(queryBadges()).toHaveLength(0)
   })
 
-  // Every image chip is a fixed 64×64 square: uniform tiles keep a tall phone
-  // screenshot as recognisable as a landscape shot, and object-cover crops
-  // instead of letterboxing — the full image is one lightbox click away.
-  // bg-bg-hover backs transparent PNGs so the border reads as a tile.
+  // Every image tile is a fixed 64×64 square, the same height as a file
+  // card: object-cover crops instead of letterboxing — the full image is one
+  // lightbox click away. bg-bg-hover backs transparent PNGs.
   it('renders the thumbnail as a fixed square tile with a crop fit', () => {
     renderWithProviders(
       <ChatInput {...defaultProps} pendingFiles={[IMG]} resizedInfo={{ [IMG]: RESIZE }} />,
     )
     const thumb = screen.getByAltText(IMG)
-    expect(thumb.className).toMatch(/\bw-16\b/)
-    expect(thumb.className).toMatch(/\bh-16\b/)
+    expect(thumb.className).toMatch(/\bsize-full\b/)
     expect(thumb.className).toMatch(/\bobject-cover\b/)
     expect(thumb.className).toMatch(/\bbg-bg-hover\b/)
+    const tile = thumb.closest('.h-16') as HTMLElement
+    expect(tile.className).toMatch(/\bw-16\b/)
   })
 
-  // A chip carrying a pill is taller, so the wrapper's height compensation has
-  // to know: without this the extra row eats into the textarea.
+  // A strip that grows (a widened caption under an image) must be followed by
+  // the wrapper's height compensation: without this the extra row eats into the textarea.
   //
   // This used to assert two literal sums (174px, 194px) against two predicted
   // constants, which meant it agreed with the source by construction and could
   // not see the two drifting apart. The composer now MEASURES the strip, so the
   // assertion is that the floor tracks the measurement — including when the
-  // strip changes height under a rerender, which is the behaviour the resize
-  // pill actually needs.
-  it('reserves whatever the strip measures, and follows it when the pill lands', () => {
+  // strip changes height under a rerender.
+  it('reserves whatever the strip measures, and follows it when it grows', () => {
     // A persisted manual height is what activates the minHeight compensation.
     localStorage.setItem('mc-input-height', '300')
     const outerOf = () => screen.getByLabelText('Message input').closest('.input-area') as HTMLElement
@@ -159,9 +163,11 @@ describe('ChatInput attachment resize badge', () => {
     )
     expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H + PREVIEW_STRIP_H}px`)
 
-    // The pill makes the rendered strip taller. Re-stub the measurement to say
+    // The strip renders taller. Re-stub the measurement to say
     // so, and the reserved floor must move with it rather than with a constant.
-    setStripHeight('preview-strip', PREVIEW_STRIP_H + 20)
+    act(() => {
+      setStripHeight('preview-strip', PREVIEW_STRIP_H + 20)
+    })
     rerender(<ChatInput {...defaultProps} pendingFiles={[IMG]} resizedInfo={{ [IMG]: RESIZE }} />)
     expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H + PREVIEW_STRIP_H + 20}px`)
   })

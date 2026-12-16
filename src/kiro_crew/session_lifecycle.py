@@ -146,6 +146,8 @@ class _ChildTeardownHandler(Protocol):
 
     def has_fenced_children(self, parent_session_key: str) -> bool: ...
 
+    def running_shared_providers(self) -> tuple[Any, ...]: ...
+
     def commit_identity_sweep_retire(
         self, parent_session_key: str, expected: "AbstractSet[str]"
     ) -> bool: ...
@@ -172,11 +174,12 @@ class _SessionEntry(Protocol):
     first_turn: object
     provider_switch_replay: bool
     retire_on_identity_change: bool
+    cwd_retracted: bool
     prev_turn_cancelled: bool
 
 
 class _SessionMapPort(Protocol):
-    def clear_sid(self, key: str) -> None: ...
+    def clear_sid(self, key: str) -> bool: ...
 
     def delete(self, key: str, *, reason: str | None = None) -> None: ...
 
@@ -192,9 +195,16 @@ class _SessionMapPort(Protocol):
         *,
         provider: str,
         cwd: str | None = None,
+        kas_memory: str | None = None,
     ) -> None: ...
 
     async def aclose(self) -> None: ...
+
+    #: Written only over the sid the entry holds: a teardown tells the map not to
+    #: resume a session whose engine record it deletes (``kas_record_retirement``).
+    def mark_sid_unlanded(self, key: str, sid: str) -> bool: ...
+
+    async def aflush(self) -> None: ...
 
 
 class _BackgroundRuntime(Protocol):
@@ -210,6 +220,7 @@ class SessionLifecycleOwner(Protocol):
 
     _cfg: Any
     _provider_factory: ProviderFactory | None
+    _factory_cfg: Any
     _sessions: MutableMapping[str, _SessionEntry]
     _lock: asyncio.Lock
     _closing: bool
@@ -227,9 +238,11 @@ class SessionLifecycleOwner(Protocol):
     _pool_health_task: asyncio.Task[Any] | None
 
     _compact_cooldown_until: MutableMapping[str, float]
+    _compact_timeout_backoff: MutableMapping[str, Any]
     _compact_pending_verdict: MutableMapping[str, float]
     _cleanup_task: asyncio.Task[Any] | None
     _background_tasks: set[asyncio.Task[Any]]
+    _deferred_resets: dict[str, tuple[Any, asyncio.Task[Any]]]
 
     _bg_runtime_lock: asyncio.Lock
     _bg_runtime: _BackgroundRuntime | None
@@ -244,6 +257,8 @@ class SessionLifecycleOwner(Protocol):
 
     def _has_pending_injection(self, key: str) -> bool: ...
 
+    def _idle_held_keys(self) -> frozenset[str]: ...
+
     def _has_allocation_reservation(self, key: str) -> bool: ...
 
     def session_generation(self, key: str) -> int: ...
@@ -254,7 +269,13 @@ class SessionLifecycleOwner(Protocol):
 
     def _is_continuable_key(self, key: str) -> bool: ...
 
-    def clear_queue(self, key: str, owned_by: Callable[[dict], bool] | None = None) -> None: ...
+    def clear_queue(
+        self,
+        key: str,
+        owned_by: Callable[[dict], bool] | None = None,
+        *,
+        only: tuple[Any, ...] | None = None,
+    ) -> None: ...
 
     def release(self, key: str) -> None: ...
 
@@ -269,6 +290,8 @@ class SessionLifecycleOwner(Protocol):
     ) -> bool: ...
 
     async def _retire_kiro_warm_pool(self) -> bool: ...
+
+    def warm_providers(self) -> list[Any]: ...
 
     def _mark_identity_epoch(self) -> None: ...
 
@@ -294,6 +317,7 @@ class SessionLifecycleOwner(Protocol):
         refuse_only_on_active_turn: bool = False,
         clear_conversation: bool = False,
         ends_conversation: bool = False,
+        stop_shared_children: bool = False,
     ) -> bool: ...
 
     async def _send_abort_for_session(self, key: str, session: Any) -> None: ...
@@ -457,6 +481,22 @@ class SessionLifecycleState:
     # it, and ``adopt_turn`` clears the record when the same task acquires the
     # successor itself (a replay), whose permit it then legitimately releases.
     orphaned_holders: dict[str, set[asyncio.Task[Any]]] = field(default_factory=dict)
+    # Canonical key -> the successor respawns a reset or a hard Stop started for
+    # it, while they run (``teardown._track_respawn``), a hard Stop's own task
+    # while its abort and reset run (``stop_turn``), and a rescuing reset's
+    # teardown scope from its pop until it creates the respawn
+    # (``_TeardownScope.fence_respawn``). ``remove`` and ``destroy`` mark the key's
+    # entries in ``closed_respawns`` in the lock hold of their pop (True once a
+    # ``destroy`` closed it): a respawn closed before it ran starts nothing, and
+    # one whose start was in flight ends the session it registered with the same
+    # verb instead of keeping a process for a closed chat.
+    respawns: dict[str, set[object]] = field(default_factory=dict)
+    closed_respawns: dict[object, bool] = field(default_factory=dict)
+    # A closed respawn's ending task -> the successor it may end
+    # (``turn_stop._end_closed_successor``): ``remove`` run by that task ends
+    # nothing unless the key still holds that session, checked in its pop's lock
+    # hold, so a close and a reopen that land first keep the reopened session.
+    successor_endings: dict[object, Any] = field(default_factory=dict)
 
 
 class _TeardownScope:
@@ -499,7 +539,7 @@ class _TeardownScope:
     pid.
     """
 
-    __slots__ = ("_table", "_key", "_session", "_on_pop")
+    __slots__ = ("_table", "_key", "_session", "_on_pop", "_fence")
 
     def __init__(
         self,
@@ -510,6 +550,7 @@ class _TeardownScope:
         self._key: str | None = None
         self._session: _SessionEntry | None = None
         self._on_pop = on_pop
+        self._fence: tuple[SessionLifecycleState, str] | None = None
 
     def note_pop(self, key: str, session: _SessionEntry) -> None:
         """Record the session ``reset`` is popping under *key*, in the same lock hold as the pop."""
@@ -525,8 +566,32 @@ class _TeardownScope:
         self._key = key
         self._session = session
 
+    def fence_respawn(self, state: SessionLifecycleState, key: str) -> None:
+        """Stand in for the respawn a rescuing reset creates after its teardown awaits.
+
+        Recorded under the canonical *key* in the pop's lock hold, so a ``remove`` or
+        ``destroy`` during those awaits marks this scope as it would the respawn.
+        """
+        state.respawns.setdefault(key, set()).add(self)
+        self._fence = (state, key)
+
+    def take_fence(self) -> bool:
+        """Drop the stand-in; True when a ``remove`` or ``destroy`` marked it."""
+        if self._fence is None:
+            return False
+        state, key = self._fence
+        self._fence = None
+        closed = state.closed_respawns.pop(self, None) is not None
+        entries = state.respawns.get(key)
+        if entries is not None:
+            entries.discard(self)
+            if not entries:
+                del state.respawns[key]
+        return closed
+
     def release(self) -> None:
         """Drop the entry this scope recorded; the entries other scopes hold are left alone."""
+        self.take_fence()
         if self._key is not None:
             entries = self._table.get(self._key)
             if entries is not None:
@@ -669,7 +734,11 @@ class SessionLifecycleService:
     destroy = _teardown.destroy
     destroy_if = _teardown.destroy_if
     discard_conversation = _teardown.discard_conversation
+    swap_conversation = _teardown.swap_conversation
     # ── Account-identity retirement (identity_retirement) ──
+    holds_kiro_process_of_unknown_account = (
+        _identity_retirement.holds_kiro_process_of_unknown_account
+    )
     flag_identity_stamp_mismatches = _identity_retirement.flag_identity_stamp_mismatches
     retire_kiro_identity_sessions = _identity_retirement.retire_kiro_identity_sessions
     _retire_kiro_subagent_runtimes = _identity_retirement._retire_kiro_subagent_runtimes
@@ -679,6 +748,7 @@ class SessionLifecycleService:
     _stop_bucket = _turn_stop._stop_bucket
     note_stop = _turn_stop.note_stop
     open_replay_gap = _turn_stop.open_replay_gap
+    has_open_replay_gap = _turn_stop.has_open_replay_gap
     close_replay_gap = _turn_stop.close_replay_gap
     _discard_replay_gap = _turn_stop._discard_replay_gap
     _orphan_turn_holder = _turn_stop._orphan_turn_holder
@@ -686,11 +756,14 @@ class SessionLifecycleService:
     absorb_orphaned_release = _turn_stop.absorb_orphaned_release
     adopt_turn = _turn_stop.adopt_turn
     _wake_turn_waiters = staticmethod(_turn_stop._wake_turn_waiters)
+    retire_turn_permit = _turn_stop.retire_turn_permit
     await_replay_gap = _turn_stop.await_replay_gap
     cancel_current = _turn_stop.cancel_current
     cancel_owned_turn = _turn_stop.cancel_owned_turn
     stop_turn = _turn_stop.stop_turn
     _send_abort_for_session = _turn_stop._send_abort_for_session
+    _select_shared_children = _turn_stop._select_shared_children
+    _stop_shared_children = _turn_stop._stop_shared_children
     _eager_respawn = _turn_stop._eager_respawn
     _respawn_as = _turn_stop._respawn_as
     # ── Every session at once (fleet) ──

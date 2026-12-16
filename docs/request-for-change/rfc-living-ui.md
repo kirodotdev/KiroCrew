@@ -1,21 +1,36 @@
 ---
 title: Living UI — style-neutral motion, focus and readout rules plus a small toolkit for widgets and dashboards
-status: draft
+status: implemented
 author: iamwhatever
 created: 2026-10-18
-last-audited: 2026-10-18
-audited-at: 9d088c85ad
+last-audited: 2026-11-19
+audited-at: fc89562d69
 doc-pr: 21797
-implementation-prs: []
+implementation-prs: [21897, 21840, 22107, 22225, 22441, 22093, 22240, 21874, 22117, 22091, 22231]
 tracking-issues: [21796]
 supersedes: []
 superseded-by: []
 ---
 # RFC: Living UI
 
-- Status: draft. Nothing is built. This document proposes the design and the
-  sequence of small pull requests in §11; the status flips to `accepted` when a
-  maintainer records acceptance here.
+- Status: implemented. The maintainer iamwhatever accepted this RFC and asked
+  to mark it implemented on 2026-10-21. Every required §11 row has landed:
+  rows 1 and 2 in [#21897](https://github.com/kirodotdev/KiroCrew/pull/21897),
+  whose squash merge carried row 1, with review fixes to `SKILL.md` in
+  [#21840](https://github.com/kirodotdev/KiroCrew/pull/21840); row 3 in
+  [#22107](https://github.com/kirodotdev/KiroCrew/pull/22107); row 4 in
+  [#22225](https://github.com/kirodotdev/KiroCrew/pull/22225); row 5 in
+  [#22441](https://github.com/kirodotdev/KiroCrew/pull/22441); row 6 in
+  [#22093](https://github.com/kirodotdev/KiroCrew/pull/22093), plus
+  [#22240](https://github.com/kirodotdev/KiroCrew/pull/22240) (the harness's
+  Dashboard page mode, §7 step 1) and
+  [#22231](https://github.com/kirodotdev/KiroCrew/pull/22231) (the example fix
+  for [#22133](https://github.com/kirodotdev/KiroCrew/issues/22133)); row 7 in
+  [#21874](https://github.com/kirodotdev/KiroCrew/pull/21874); row 8 in
+  [#22117](https://github.com/kirodotdev/KiroCrew/pull/22117); row 10 in
+  [#22091](https://github.com/kirodotdev/KiroCrew/pull/22091). Row 9 (measure,
+  then decide on injection) is optional and not done, so §12 Q2 stays open.
+  Verified at `0b89e0c6f7`.
 - Author: iamwhatever
 - Created: 2026-10-18
 - Measured at: `9d088c85ad` (main).
@@ -50,7 +65,7 @@ and `explain-for` skills point to it. Theme packs keep owning the look.
 
 ## 2. Motivation
 
-### 2.1 What exists today
+### 2.1 What existed before this RFC
 
 Verified at `9d088c85ad`:
 
@@ -82,7 +97,7 @@ Verified at `9d088c85ad`:
 
 ### 2.2 The gap
 
-| Concern | `widgets` / `dashboard` / `explain-for` today | anatomy |
+| Concern | `widgets` / `dashboard` / `explain-for` before this RFC | anatomy |
 |---|---|---|
 | When to move | freeze-one-frame test | same idea: motion carries the model |
 | How motion feels | not covered | exponential follow, τ 0.1–0.3 s; springs that overshoot once; event envelopes, 40–120 ms attack, slow decay; `dt` clamped to 1/30 s |
@@ -147,13 +162,13 @@ the visible readout and the accessible value. The readout reads where parts *are
 (the eased value), not where they are going, and takes a phase word and its number
 from the same instant.
 
-**F — Focus is one thing.** Exactly one element is lit, using the theme's
-`--accent`. Every other element steps down one tone (lower opacity, or the muted
-theme variable). Hover, keyboard and the tour all move that one focus.
+**F — Focus follows the story.** The part the figure is about right now is lit,
+using the theme's `--accent`. The rest steps down a tone and stays readable.
+Hover, keyboard and the tour move the focus.
 
-**W — Words stay out of the drawing.** Title, hint and live readout sit in fixed
-corners of the card. Legend and caption sit below it. The drawing holds no
-labels, except at most one small label on a part.
+**W — Words sit still.** Title, hint and live readout sit in fixed spots on the
+card, never on a moving part. A still part may carry its name beside it, never
+on a line. Legend and caption sit below the card.
 
 **L — Life without nagging.**
 - Explainers may run an idle tour: start about 1.4 s after the figure is in view,
@@ -362,8 +377,8 @@ already exist.
    shot, a 390 px shot, a hover or key shot, a reduced-motion shot, and three or
    four shots at `?slow=0.05` as a contact sheet. Every frame stays under the
    2000 px cap that `web-verify` sets.
-3. **Look** at each frame against a short checklist: one lit element; no words in
-   the drawing; the readout matches the parts; nothing clipped at 390 px; light and
+3. **Look** at each frame against a short checklist: the focus reads first; no
+   label on a line or a moving part; the readout matches the parts; nothing clipped at 390 px; light and
    dark both read; the reduced-motion frame is complete.
 
 When no browser backend exists, the agent says it checked the code and not the

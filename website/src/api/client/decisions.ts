@@ -17,6 +17,9 @@ export interface DecisionsConsentData {
   endpoint: string
   configured_endpoint: string
   permits: boolean
+  /** The administrator's policy refuses the configured model, which is why `permits`
+   *  is false: not a moved address. Absent on an older gateway. */
+  withdrawn?: boolean
   /**
    * Whether the owner consented to sending TOOL-CALL ARGUMENTS — the extra egress
    * category `tool.risk` needs. Absent on a gateway older than the scope, which
@@ -47,6 +50,13 @@ export interface DecisionsConsentData {
    * the narrower yeses stands for it.
    */
   nudge_evidence?: boolean
+  /**
+   * The two `browser.step` scopes, page outlines and screenshots. Both are reported
+   * true when the keystone does not mention them -- on by default once consent
+   * stands -- and false only for an explicit no.
+   */
+  browser?: boolean
+  browser_images?: boolean
   /**
    * One row per decision point this GATEWAY ships, projected from the seam's own
    * registry (`decisions/gate.py`). The card lists these rather than an array
@@ -105,6 +115,8 @@ export interface DecisionsLocalModel {
   download_bytes: number
   /** Weights and environment are already on this machine. Absent on an older gateway. */
   installed?: boolean
+  /** Every weight file is verified on this machine, even when its environment never built. Absent on an older gateway. */
+  downloaded?: boolean
 }
 
 /** What the gateway is doing with the local model it runs (`decisions/local_runtime.py`). */
@@ -129,17 +141,92 @@ export interface DecisionsLocalRuntimeData {
 
 export interface DecisionsProviderData {
   presets: DecisionsLocalModel[]
+  /** This host's glibc and the one the presets' torch needs, when it is older; `null` otherwise. Absent on an older gateway. */
+  host_glibc?: { found: string; required: string } | null
   /** `jev`, `none` (no decision model), a preset id, or `custom` for an address set by hand in config.json. */
   active: string
   configured_endpoint: string
-  /** The configured address is a literal loopback one, so no Jev key is sent to it. */
+  /** The configured address is a literal loopback one, so no TypeSafe API key is sent to it. */
   loopback?: boolean
-  /** Fleet policy allows hosted Jev (`capabilities.decisions`). Absent on an older gateway. */
+  /** Policy allows the hosted provider: `capabilities.decisions`, the ceiling's endpoints list for its host and its `providers` entry. Absent on an older gateway. */
   hosted_permitted?: boolean
   /** Fleet policy allows a local preset (`capabilities.decisions_local`). Absent on an older gateway. */
   local_permitted?: boolean
   /** The gateway-run local server. Absent on an older gateway. */
   runtime?: DecisionsRuntimeStatus
+  /** The parts of the configured `sagemaker://` address, when `active` is `sagemaker`. Absent on an older gateway. */
+  sagemaker?: DecisionsSageMakerTarget | null
+  /** `boto3` is installed, so a SageMaker endpoint can be used. Absent on an older gateway. */
+  sagemaker_available?: boolean
+  /** Policy permits a SageMaker runtime host in some region and the `providers` list allows SageMaker. Absent on an older gateway. */
+  sagemaker_permitted?: boolean
+  /** The configured SageMaker address is refused by the ceiling: its own regional host, or the `providers` list. */
+  configured_refused?: boolean
+  /**
+   * Per decision model, by its allow-list id (`jev`, each preset id, `sagemaker`):
+   * whether the administrator's policy allows it, every part of the ceiling that
+   * governs it already combined. An address written by hand has no entry: the list
+   * does not govern it. Absent on an older gateway.
+   */
+  provider_permitted?: Record<string, boolean>
+  /**
+   * When the dashboard surface refuses the configured model and a consent for it is
+   * recorded: the surfaces with their own profile that still send to it, and whether
+   * a surface with no profile of its own does. `null` otherwise. Absent on an older gateway.
+   */
+  still_sending?: { surfaces: string[]; unbound: boolean } | null
+  /**
+   * The decision models an edition added to the list, in its order. Only the ones the
+   * gateway lists: an entry whose check says "hidden" is absent unless it is the saved
+   * one. An entry the administrator's policy refuses is always listed, as not allowed
+   * (`provider_permitted`), and its check is not run, so its row carries no reason and
+   * no action. Absent on a gateway with no such entry, and on an older one.
+   */
+  entries?: DecisionsModelEntry[]
+  /**
+   * The id of the edition entry the config names. `active` is that id while the entry
+   * can answer, and `none` while it is not available or the policy refuses it.
+   */
+  saved_entry?: string
+}
+
+/** One decision model an edition added (`kiro_crew/decision_models.py`). Its text is the edition's own. */
+export interface DecisionsModelEntry {
+  /** What the provider write takes as `preset`, and the entry's id in `provider_permitted`. */
+  id: string
+  label: string
+  description: string
+  /** What is sent and where. */
+  consent_text: string
+  /** `first`: above the built-in models. `last`: after them, before "No model". */
+  position: string
+  /** Its check says it is offered, so it can be picked. The gateway refuses a pick otherwise. */
+  available: boolean
+  /** Why it cannot be picked now; `''` when it can, or when the entry gave no reason. */
+  reason: string
+  /** One step the owner can take about it. Taking it never picks the entry. */
+  action: { kind: string; label: string } | null
+}
+
+/** A SageMaker endpoint as the picker names it; the gateway builds the address. */
+export interface DecisionsSageMakerTarget {
+  endpoint_name: string
+  region: string
+  /** An AWS profile name from the local AWS config, or `""` for the default credentials. */
+  profile: string
+}
+
+/** The answer to one connection test. `error` is a fixed word, `""` when `ok`. */
+export interface DecisionsSageMakerTestResult {
+  ok: boolean
+  latency_ms: number
+  error: string
+  message: string
+}
+
+/** The provider body for a SageMaker endpoint: its parts, never an address. */
+function sageMakerBody({ endpoint_name, region, profile }: DecisionsSageMakerTarget) {
+  return profile ? { preset: 'sagemaker', endpoint_name, region, profile } : { preset: 'sagemaker', endpoint_name, region }
 }
 
 export function createDecisionsEndpoints({ get, post, put, del, j }: ClientTransport) {
@@ -187,6 +274,13 @@ export function createDecisionsEndpoints({ get, post, put, del, j }: ClientTrans
     // state. A local preset is then downloaded, installed and started by the gateway.
     saveDecisionsProvider: (preset: string) =>
       put('/api/decisions/provider', { preset }).then(j) as Promise<DecisionsProviderData>,
+    // A SageMaker endpoint by its parts; the gateway checks each and builds the
+    // `sagemaker://` address itself. An empty profile is left out of the body.
+    saveDecisionsSageMaker: (target: DecisionsSageMakerTarget) =>
+      put('/api/decisions/provider', sageMakerBody(target)).then(j) as Promise<DecisionsProviderData>,
+    // One fixed question to the endpoint those parts name; writes nothing.
+    testDecisionsSageMaker: (target: DecisionsSageMakerTarget) =>
+      post('/api/decisions/provider/sagemaker-test', sageMakerBody(target)).then(j) as Promise<DecisionsSageMakerTestResult>,
     // Delete a downloaded preset that is not in use, to give its disk space back.
     removeDecisionsLocalModel: (id: string) =>
       del(`/api/decisions/local-models/${encodeURIComponent(id)}`).then(j) as Promise<DecisionsProviderData>,

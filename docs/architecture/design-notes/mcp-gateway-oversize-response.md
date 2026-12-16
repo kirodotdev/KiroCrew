@@ -60,10 +60,12 @@ response exceeded size limit (67108864 bytes); request dropped
 For responses that fit within the read limit but exceed the spill threshold:
 
 1. Parse the response as JSON-RPC.
-2. Check if it's a `tools/call` result (has `result.content` list with `text` items).
-3. Write the **full original response** to `<data home>/mcp_spill/<server>-<request_id>-<timestamp>.json` (`KIROCREW_HOME`, default `~/.kiro/crew`).
+2. Check if it's a `tools/call` result whose `result.content` list has a `text` item over 16 KiB (the one
+   thing step 4 cuts). A result whose bulk is an image beside short text is forwarded whole and leaves
+   no sidecar.
+3. Write the **full text** of the result's text items, as plain UTF-8 separated by a blank line, to `<data home>/mcp_spill/<server>-<request_id>-<timestamp>.txt` (`KIROCREW_HOME`, default `~/.kiro/crew`). Plain text keeps the result's own lines, so the agent pages through it with its file read tool. The JSON-RPC line it once held was a single line only a shell could slice, and on Windows every such shell read raised an approval card.
 4. Truncate each text item to the first 16 KiB.
-5. Append a marker: `[KiroCrew: response truncated -- full <N> bytes at <path>. Read with bash: head/grep/jq.]`
+5. Append a marker: `[KiroCrew: response truncated -- full <N> bytes at <path>, as plain text. Read a range of lines with your file read tool; do not load it whole.]`
 6. Forward the rewritten (smaller) response.
 
 Non-tool-result frames, errors, and small responses are **never** spilled.
@@ -143,14 +145,15 @@ no brokered path renders resource blobs to the model today.
 ### Spill file format
 
 - **Directory:** `<data home>/mcp_spill/` (mode 0700; `KIROCREW_HOME`, default `~/.kiro/crew`)
-- **Filename:** `<server_name>-<request_id>-<unix_timestamp>.json`
-- **Content:** Complete original JSON-RPC response line
+- **Filename:** `<server>-<request_id>-<timestamp>.txt`
+- **Content:** The full text of the result's text items, plain UTF-8
 - **Cleanup:** Files older than 24h are deleted on gatewayd startup
+- **Copies from a server's temp folder:** a gateway-spawned server gets `TMPDIR` under `<data home>/run/t/<token>`, which the chat's file tools refuse. When a `tools/call` result names a file inside that backend's own temp folder, the gateway copies it here as `<server>-copy-<token>-<name>` and rewrites the path in the result, before the image budget and the spill step (`mcp_gateway/temp_result_copy.py`, on its own 2-worker `executors.temp_copy_executor` pool). Only a regular file with one link, reached without following a link, is copied; a named folder gets its plain files copied one level. One file copies up to 256 MiB, one folder reads up to 500 entries, and a copy keeps 1 GiB of the disk free; a copy that would cross a limit keeps the original path and adds one `[Kiro Crew: ...]` line saying why. Copied files go with the 24h file cleanup, and copied folders older than 24h are removed on gatewayd startup too.
 
 ### Inline marker format
 
 ```
-[KiroCrew: response truncated -- full 1482937 bytes at /home/user/.kiro/crew/mcp_spill/example-mcp-gw-12345-7-1721200000.json. Read with bash: head/grep/jq.]
+[KiroCrew: response truncated -- full 1482937 bytes at /home/user/.kiro/crew/mcp_spill/example-mcp-gw-12345-7-1721200000.txt, as plain text. Read a range of lines with your file read tool; do not load it whole.]
 ```
 
 ## Troubleshooting

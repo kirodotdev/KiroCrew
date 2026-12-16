@@ -616,9 +616,9 @@ class TestKasSpawnWarnsOnVocabularyDrift:
 
         spawn = inspect.getsource(KasHarness.resolve_spawn)
         assert (
-            "warn_kas_vocabulary_drift(await asyncio.to_thread(installed_kiro_cli_version))"
-            in spawn
-        )
+            "kiro_cli_version = await asyncio.to_thread(installed_kiro_cli_version)\n"
+            "        warn_kas_vocabulary_drift(kiro_cli_version)\n"
+        ) in spawn
         import sys
 
         # runtime.py's owner modules (runtime_*.py) hold code that was its own.
@@ -860,7 +860,9 @@ class TestKasMcpServedIdentity:
 
     @pytest.mark.parametrize(
         "server",
-        ["s" * 513, "s" * (8 * 1024 * 1024), "", None, ["probefs"]],
+        # The 8 MiB name is built in the test: a parametrize literal is held by every
+        # xdist worker for the whole run.
+        ["s" * 513, lambda: "s" * (8 * 1024 * 1024), "", None, ["probefs"]],
         ids=["over-bound", "8MiB", "empty", "none", "list"],
     )
     def test_an_oversized_or_malformed_server_name_on_the_frame_is_read_as_absent(
@@ -872,6 +874,8 @@ class TestKasMcpServedIdentity:
         characters): a repeated 8 MiB ``serverName`` retains nothing. The kiro-cli
         ``mcpServerName`` channel is a first-class path and reads as it always did
         (a string verbatim, anything else absent), gaining no bound (H13)."""
+        if callable(server):
+            server = server()
         frame = dict(self._TOOL_CALL)
         frame["_meta"] = {"kiro": {"serverName": server, "toolOrigin": "client"}}
         identity = classify_tool_call(frame)
@@ -909,18 +913,30 @@ class TestKasMcpServedIdentity:
         parse_session_update(frame, **caches)
         assert caches["mcp_server_name_cache"]["tc-mcp"] == server
 
-    def test_only_the_kas_channel_bounds_its_halves(self) -> None:
-        """The bound is a property of the KAS channel row (``bounds_names``): its
-        two halves are bounded before retention and goose/kiro-cli/codex -- the
-        first-class channels -- retain a string verbatim as they always did, so no
-        first-class path gains a bound or a refusal (H13)."""
+    def test_only_the_kas_and_antigravity_channels_bound_their_halves(self) -> None:
+        """The bound is a property of a channel row (``bounds_names``): the KAS and
+        Antigravity rows bound both halves before retention, and goose/kiro-cli/
+        codex -- the first-class channels -- retain a string verbatim as they always
+        did, so no first-class path gains a bound or a refusal (H13). Only the KAS
+        row needs its own server field present to answer (``requires_server``)."""
         from kiro_crew.acp._dispatch import (
             _CODEX_MCP_TOOL_CALL_MARKER,
             _MCP_IDENTITY_META_CHANNELS,
             _meta_identity,
         )
 
-        assert [c.bounds_names for c in _MCP_IDENTITY_META_CHANNELS] == [True, False, False]
+        assert [c.bounds_names for c in _MCP_IDENTITY_META_CHANNELS] == [
+            True,
+            False,
+            False,
+            True,
+        ]
+        assert [c.requires_server for c in _MCP_IDENTITY_META_CHANNELS] == [
+            True,
+            False,
+            False,
+            False,
+        ]
         # A kiro-cli built-in (toolName, no server of either spelling) falls
         # through the KAS row to its own, unbounded.
         builtin = {"_meta": {"kiro": {"toolName": "t" * 600}}}
@@ -936,6 +952,11 @@ class TestKasMcpServedIdentity:
             "_meta": {"goose": {"toolCall": {"extensionName": "ext", "toolName": "ext__tool"}}}
         }
         assert _meta_identity(goose_ok) == ("ext", "tool")
+        antigravity = {"_meta": {"mcp": {"server": huge, "tool": huge}}}
+        assert _meta_identity(antigravity) == ("", "")
+        assert classify_tool_call(antigravity).identity_unreadable is True
+        antigravity_ok = {"_meta": {"mcp": {"server": "srv", "tool": "t" * 512}}}
+        assert _meta_identity(antigravity_ok) == ("srv", "t" * 512)
         codex = {
             "sessionUpdate": "tool_call",
             "toolCallId": "tc-cx",
@@ -1230,8 +1251,15 @@ class TestKasMcpServedIdentity:
             event = handle._build_permission_event(msg)
             assert event is not None and event.mcp_identity_unreadable is True
             assert await handle._refuse_unreadable_mcp_identity(event) is True, backend
-            assert sent == [(49, {"outcome": {"outcome": "selected", "optionId": "reject"}})]
-            assert audits and audits[0][0][1:3] == ("mcp__unreadable", "mcp_identity_unreadable")
+            [(rid, body)] = sent
+            body = dict(body)
+            # The reject carries Crew's own reason on KAS (deny_notice.host_reject_reason).
+            assert body.pop("_meta")["kiro"]["rejectionReason"].startswith("Not the user:")
+            assert (rid, body) == (49, {"outcome": {"outcome": "selected", "optionId": "reject"}})
+            assert audits and audits[0][0][1:3] == (
+                "mcp__unreadable",
+                "mcp_identity_unreadable:tool_call_identity",
+            )
             # Readable: not refused by this.
             handle._handle_update(
                 JsonRpcMessage(
@@ -1321,3 +1349,118 @@ class TestKasMcpServedIdentity:
         )
         assert (identity.mcp_server_name, identity.tool_name) == ("weather", "forecast")
         assert identity.identity_trusted is True
+
+
+# ── KAS: a built-in served through the engine's remote tool wrapper ───────────
+
+
+def _kas_remote_flow(
+    *,
+    tool_id: str = "remote_web_search",
+    identity_server: str = "remote",
+    identity_tool: str = "web_search",
+    cached_server: str = "",
+    handed: bool = True,
+) -> AcpEvent:
+    """KAS serves ``web_search`` through its remote tool wrapper
+    (``static serverName = "remote"``, ``idPrefix = "remote_"``): the tool_call
+    frame names no server, as for any built-in, while the permission request
+    stamps ``toolId: "remote_web_search"`` and
+    ``mcpTool.identity: {serverName: "remote", toolName: "web_search"}``."""
+    caches: dict[str, Any] = {
+        "tool_input_cache": {},
+        "shell_cache": {},
+        "raw_params_cache": {},
+        "mcp_server_name_cache": {},
+        "tool_name_cache": {},
+    }
+    if handed:
+        caches["identity_unreadable_cache"] = {}
+    kiro_meta: dict[str, Any] = {"toolOrigin": "acp"}
+    if cached_server:
+        kiro_meta["serverName"] = cached_server
+    parse_session_update(
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-remote",
+            "title": "remote_web_search",
+            "kind": "other",
+            "status": "pending",
+            "rawInput": {"query": "write simply"},
+            "_meta": {"kiro": kiro_meta},
+        },
+        **caches,
+    )
+    msg = JsonRpcMessage(
+        id=52,
+        method="session/request_permission",
+        params={
+            "sessionId": "s",
+            "toolCall": {
+                "toolCallId": "tc-remote",
+                "status": "pending",
+                "title": "remote_web_search",
+            },
+            "options": [
+                {"optionId": "accept", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "reject", "name": "Deny", "kind": "reject_once"},
+            ],
+            "_meta": {
+                "kiro": {
+                    "toolId": tool_id,
+                    "mcpTool": {
+                        "identity": {"serverName": identity_server, "toolName": identity_tool}
+                    },
+                }
+            },
+        },
+    )
+    event, _ = build_permission_event(msg, **caches)
+    assert event is not None
+    return event
+
+
+class TestKasRemoteWrapperBuiltin:
+    """Every KAS web search was refused as an unreadable identity before any
+    consumer saw it: the wrapper's ``remote`` server on the permission request
+    disagreed with the serverless tool_call, which the disagreement rule reads as
+    two frames naming different MCP servers. The wrapper is not an MCP server, so
+    the call must reach the consumers as the ``remote_web_search`` built-in, with
+    the wrapper server never adopted."""
+
+    def test_remote_web_search_is_not_refused_and_is_judged_as_the_built_in(self) -> None:
+        event = _kas_remote_flow()
+        assert event.mcp_identity_unreadable is False
+        assert event.tool_name == "remote_web_search"
+        assert event.mcp_server_name == ""
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"tool_id": "remote_get_learnings", "identity_tool": "get_learnings"},
+            {"tool_id": "remote_other"},
+            {"identity_server": "remotes"},
+            {"identity_tool": ""},
+            {"cached_server": "probefs"},
+        ],
+        ids=[
+            "unmapped-remote-id",
+            "id-name-mismatch",
+            "other-server",
+            "no-identity-tool",
+            "after-an-mcp-tool-call",
+        ],
+    )
+    def test_anything_but_the_exact_wrapper_shape_is_still_refused(self, overrides: dict) -> None:
+        event = _kas_remote_flow(**overrides)
+        assert event.mcp_identity_unreadable is True
+        assert event.mcp_server_name != "remote"
+
+    def test_an_oversized_identity_half_is_still_unreadable(self) -> None:
+        event = _kas_remote_flow(identity_tool="w" * 513)
+        assert event.mcp_identity_unreadable is True
+
+    def test_a_first_class_harness_is_unchanged(self) -> None:
+        event = _kas_remote_flow(handed=False)
+        assert event.mcp_identity_unreadable is False
+        assert event.mcp_server_name == ""

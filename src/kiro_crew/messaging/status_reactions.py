@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Coroutine, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -87,7 +87,7 @@ def tool_to_phase(tool_name: str, tool_kind: str = "") -> str:
             return PHASE_BROWSING
     # An MCP tool arrives fully qualified (mcp__example-mcp__Bash), and the base
     # name is what the classification knows.
-    base = tool_name.split("__")[-1] if "__" in tool_name else tool_name
+    base = tool_name.split("__")[-1]
     if base in _CODING_TOOLS:
         return PHASE_CODING
     if base in _WEB_TOOLS:
@@ -181,28 +181,6 @@ class ReactionSink(Protocol):
     async def add(self, emoji: str) -> None: ...
 
     async def remove(self, emoji: str) -> None: ...
-
-
-class CallableReactionSink:
-    """A :class:`ReactionSink` over two coroutine functions of one emoji.
-
-    Lets a channel bind its own client, channel, and message into closures at
-    the call site rather than writing a sink class per channel.
-    """
-
-    def __init__(
-        self,
-        add: Callable[[str], Awaitable[Any]],
-        remove: Callable[[str], Awaitable[Any]],
-    ) -> None:
-        self._add = add
-        self._remove = remove
-
-    async def add(self, emoji: str) -> None:
-        await self._add(emoji)
-
-    async def remove(self, emoji: str) -> None:
-        await self._remove(emoji)
 
 
 # ── Ladder configuration ────────────────────────────────────────────────
@@ -306,6 +284,10 @@ class PhaseReactionLadder:
             self._reset_stall_watchdog()
             return
 
+        if phase == self._pending_phase and self._debounce_handle is not None:
+            # A repeat is not a transition. Restarting the wait on every
+            # streamed chunk would hold the phase back for the whole answer.
+            return
         self._pending_phase = phase
         self._cancel_debounce()
         self._debounce_handle = self._loop.call_later(self._timings.debounce, self._fire_debounce)
@@ -384,6 +366,7 @@ class PhaseReactionLadder:
 
     def _fire_debounce(self) -> None:
         """Timer callback: bridge into the async swap."""
+        self._debounce_handle = None
         self._spawn(self._apply_pending())
 
     async def _apply_pending(self) -> None:

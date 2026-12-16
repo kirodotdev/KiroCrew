@@ -10,6 +10,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+from redaction_structured_cases import github_classic
 
 # ── MCP Core: simulate kiro-cli calling tools via JSON-RPC ──
 
@@ -230,34 +231,28 @@ class TestMcpCoreUserActions:
         assert "invalid" in result.lower()
 
     def test_spawn_status_redacts_credentials(self):
+        secret = github_classic(seed=45)
         with patch("kiro_crew.mcp_core._get") as mock_get:
-            mock_get.return_value = {"result": "Found key AKIAIOSFODNN7EXAMPLE in output"}
+            mock_get.return_value = {"result": f"Found key {secret} in output"}
             result = self._simulate_tool_call("spawn_status", {"agent_id": "abc123"})
-        assert "AKIAIOSFODNN7EXAMPLE" not in result
+        assert secret not in result
         assert "[REDACTED" in result
 
     # -- task_run: user says "run this task spec" --
 
-    def test_task_run_from_file(self):
+    @pytest.mark.parametrize(
+        "task_id, spec",
+        [
+            pytest.param("my-task_123", "/path/to/TASK.md", id="from_file"),
+            pytest.param(
+                "inline_123", "__inline__:# Goal\nRefactor the session module", id="inline"
+            ),
+        ],
+    )
+    def test_task_run(self, task_id, spec):
         with patch("kiro_crew.mcp_core._post") as mock_post:
-            mock_post.return_value = {"task_id": "my-task_123"}
-            result = self._simulate_tool_call(
-                "task_run",
-                {
-                    "spec": "/path/to/TASK.md",
-                },
-            )
-        assert "Task runner started" in result
-
-    def test_task_run_inline(self):
-        with patch("kiro_crew.mcp_core._post") as mock_post:
-            mock_post.return_value = {"task_id": "inline_123"}
-            result = self._simulate_tool_call(
-                "task_run",
-                {
-                    "spec": "__inline__:# Goal\nRefactor the session module",
-                },
-            )
+            mock_post.return_value = {"task_id": task_id}
+            result = self._simulate_tool_call("task_run", {"spec": spec})
         assert "Task runner started" in result
 
     # -- unknown tool: should return clean error --
@@ -409,10 +404,10 @@ class TestMcpCronUserActions:
                     "approval_mode": "auto",
                 },
             )
-        assert "appr001" in result
-        # #391: folded into add_job's single locked save (not post-hoc mutation).
-        assert svc.add_job.call_args.kwargs["agent_id"] == "gaia-cr-review"
-        assert svc.add_job.call_args.kwargs["approval_mode"] == "auto"
+        # 'auto' passes validation but is the owner's switch (Schedule page),
+        # so the tool refuses it before anything is written.
+        assert result.startswith("Error: approval_mode 'auto' can only be turned on by the owner")
+        svc.add_job.assert_not_called()
 
     def test_add_with_approval_mode_empty(self):
         with patch("kiro_crew.mcp_cron.CronService") as mock_svc:

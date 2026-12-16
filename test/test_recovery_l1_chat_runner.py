@@ -5,7 +5,7 @@ chat_runner reads ``client.last_infra_error`` at end of turn and re-queues ONE
 continuation on the shared schedule. The verdict reaches that consumer through
 the provider wrapper chain (AcpProvider -> AcpSessionProvider -> handle), which
 is exercised on real objects here. The runner branch is pinned at source level
-because its host function is the 12k-line turn loop.
+because its host function is the turn phase ``_turn_ending_chain`` (``turn_ending``).
 
 The two transient-5xx recovery waits share the L1 arm's shape — guard, then a
 multi-second sleep, then a re-queue — so their post-backoff re-reads are pinned
@@ -41,7 +41,12 @@ from recovery_l1_chat_runner_helpers import (
 from kiro_crew.acp.client import AcpClient, AcpError
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
-from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, JsonRpcMessage
+from kiro_crew.acp.types import (
+    EVENT_COMPLETE,
+    EVENT_STEER_CONSUMED,
+    EVENT_TEXT_CHUNK,
+    JsonRpcMessage,
+)
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import session_health as sh
 from kiro_crew.dashboard.chat import _run_chat
@@ -141,6 +146,16 @@ class TestHandleClassifies:
         h._handle_update(_tool_result("t1", "Permission denied: /etc/shadow"))
         assert h.last_infra_error is None
 
+    @pytest.mark.parametrize(
+        "text", ["MCP error -32001: Request timed out", "MCP error -32001: Session not found"]
+    )
+    def test_another_senders_32001_failure_is_not_infra(self, text):
+        """A timed-out call may already have run, so a capacity retry would repeat it."""
+        h = _handle()
+        h._handle_update(_tool_call("t1"))
+        h._handle_update(_tool_result("t1", text))
+        assert h.last_infra_error is None
+
     def test_a_new_turn_starts_clean(self):
         h = _handle()
         h._handle_update(_tool_call("t1"))
@@ -153,6 +168,30 @@ class TestHandleClassifies:
         )
         idx = src.index("self.last_infra_error = None")
         assert 'self._last_stop_reason = ""' in src[:idx]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "src/kiro_crew/mcp_gateway/pool.py:41:class BackendGone(RuntimeError):",
+            "docs/x.md:12: if the backend is gone, the stub retries",
+            "test.py:3: ERR = -32001  # MCP gateway at capacity",
+        ],
+    )
+    @pytest.mark.parametrize("status", ["completed", "in_progress"])
+    def test_a_call_that_prints_a_marker_is_not_infra(self, text, status):
+        """A search that succeeds, or streams, and prints a marker is not a refusal."""
+        h = _handle()
+        h._handle_update(_tool_call("t1"))
+        h._handle_update(_tool_result("t1", text, status=status))
+        assert h.last_infra_error is None
+
+    @pytest.mark.parametrize("status", ["failed", ""])
+    def test_a_refusal_that_did_not_complete_is_still_infra(self, status):
+        h = _handle()
+        h._handle_update(_tool_call("t1"))
+        h._handle_update(_tool_result("t1", _CAPACITY, status=status))
+        assert h.last_infra_error is not None
+        assert h.last_infra_error.error_class == lad.CLASS_CAPACITY
 
     def test_gateway_recoverable_infra_marker(self):
         h = _handle()
@@ -257,10 +296,12 @@ class TestRunnerBranch:
         from pathlib import Path
 
         # A turn-state copy (``turn.x = x``, written after a store so a later phase reads
-        # the current value) is plumbing between the runner and its phases, not branch
-        # content: the character windows below measure the code without it.
-        return re.sub(
-            r"(?m)^[ \t]*turn\.(\w+) = \1\n",
+        # the current value) or reload (``x = turn.x``, a phase's entry read) is plumbing
+        # between the runner and its phases, not branch content: the character windows
+        # below measure the code without it. A name a phase reads off the turn
+        # (``turn.x``) is the runner's ``x``, so the windows read it in that spelling.
+        stripped = re.sub(
+            r"(?m)^[ \t]*(?:turn\.(\w+) = \1|(\w+) = turn\.\2)\n",
             "",
             "\n".join(
                 turn_file.read_text(encoding="utf-8")
@@ -271,6 +312,7 @@ class TestRunnerBranch:
                 if turn_file.name != "__init__.py"
             ),
         )
+        return re.sub(r"(?<![\w.])turn\.(?=\w)", "", stripped)
 
     def test_reads_the_handles_verdict_not_a_regex(self, src):
         assert 'isinstance(getattr(client, "last_infra_error", None), InfraError)' in src
@@ -354,15 +396,17 @@ class TestRunnerBranch:
         # normally and were kept, so they MUST settle. A pre-output 5xx (no
         # terminal), a cancelled Stop (discarded) and an empty-response re-queue
         # all keep the debt armed; a STARTED-but-not-completed compaction is not
-        # yet durable and also stays armed.
-        delivered = src.index("_first_turn_history_delivered = (")
-        dwin = src[delivered : delivered + 700]
+        # yet durable and also stays armed. The rule is defined once, as the
+        # turn-scoped helper the settle and the merge-card consumption both read.
+        delivered = src.index("def _kiro_cli_kept_the_prompt(")
+        dwin = src[delivered : delivered + 1400]
+        assert "_first_turn_history_delivered = _kiro_cli_kept_the_prompt(" in src
         # The fix: the predicate must NOT gate on _turn_landed (that excluded the
         # promise-only / leaked-tool / infra-recovery terminals the reviewer named).
         assert "_turn_landed" not in dwin
         assert "_stop_reason == STOP_REASON_END_TURN" in dwin
         assert "not _terminal_synthetic" in dwin
-        assert "not _had_empty_response_verdict" in dwin
+        assert re.search(r"not (?:turn\.)?_had_empty_response_verdict", dwin)
         # B1 (buluoray / iamwhatever): an exit that KEEPS the session also settles.
         # Once output streamed (_turn_emitted) the live session already holds the
         # history, regardless of how the turn then ENDS (a non-transient AcpError /
@@ -375,12 +419,16 @@ class TestRunnerBranch:
         # continuation runs on it, so it settles — the landed test cannot see it
         # because _recovering_compaction is itself a guard on the landed block.
         assert "_recovering_compaction and _compaction_completed" in dwin
-        settle = src.index("if _first_turn_history_assembled and _first_turn_history_delivered:")
+        settle = re.search(
+            r"if (?:turn\.)?_first_turn_history_assembled and _first_turn_history_delivered:", src
+        ).start()
         window = src[settle : settle + 400]
         assert "consume_first_turn_history_owed(session_key)" in window
         # The rejected imprecise boundaries must be gone entirely.
         assert "if _turn_landed:" not in window
-        assert "if _first_turn_history_assembled and _turn_emitted:" not in src
+        assert not re.search(
+            r"if (?:turn\.)?_first_turn_history_assembled and (?:turn\.)?_turn_emitted:", src
+        )
         assert "(_turn_emitted or _saw_terminal_event)" not in src
         # The assembled flag is raised in BOTH the builder and the builder-less
         # fallback context-build arms (a standalone dashboard without a builder
@@ -398,7 +446,7 @@ class TestRunnerBranch:
         # A confirmed native clear retires the debt beside the sibling replay lease
         # — otherwise a fresh /clear leaves it armed and the next prompt rebuilds
         # the history the user dropped.
-        clear = src.index("elif event.kind == EVENT_CLEAR_STATUS:")
+        clear = src.index("async def _on_clear_status(")
         assert "consume_first_turn_history_owed(session_key)" in src[clear : clear + 1200]
         # Post-token same-session recovery settles the debt, but ONLY when the
         # turn assembled history (``_first_turn_history_assembled``): a slash first
@@ -1070,12 +1118,12 @@ class TestTheRunnerCallSitesChargeTheFailedCycle:
     """The call sites, not the helper, are what these pin.
 
     The helper's own gate is unit-tested in test_autonudge_cycle_failures.py, but
-    nothing exercised the two ``_run_chat`` call sites: deleting either
-    ``_note_cycle_failure`` call, or dropping the ``err_meta=_err_meta`` argument
-    the generic arm passes, left the whole suite green. These drive ``_run_chat``
-    end to end into the generic terminal arm so a dispatched death DOES charge
-    while a pre-dispatch ``memory_unavailable`` does NOT -- the latter is what the
-    ``err_meta`` argument is for, so dropping it reddens the no-charge case.
+    nothing exercised its two call sites, ``_on_acp_error_card`` and ``_on_error`` in
+    ``chat_turn/turn_failures.py``: deleting either ``_note_cycle_failure`` call, or dropping
+    the ``err_meta=_err_meta`` argument the generic arm passes, left the whole suite green.
+    These drive ``_run_chat`` end to end into the generic terminal arm so a dispatched death
+    DOES charge while a pre-dispatch ``memory_unavailable`` does NOT -- the latter is what
+    the ``err_meta`` argument is for, so dropping it reddens the no-charge case.
     """
 
     @pytest.mark.asyncio
@@ -1193,7 +1241,7 @@ class TestTheRunnerCallSitesChargeTheFailedCycle:
     async def test_an_l1_infra_requeue_does_not_charge(self, tmp_path) -> None:
         """The L1 ladder's infra re-queue: a turn whose last tool result was a
         CLASS_CAPACITY infra refusal (``client.last_infra_error``) is re-queued
-        as a continuation (``chat_runner.py`` ~15355) and never reaches a
+        as a continuation (``_turn_ending_chain`` in ``turn_ending``) and never reaches a
         terminal arm, so it must not charge -- the cycle has not failed, it is
         being retried. The runner re-queues once and the turn ends clean, so
         neither call site runs.
@@ -1250,11 +1298,11 @@ class TestTheRunnerCallSitesChargeTheFailedCycle:
     @pytest.mark.asyncio
     async def test_an_acp_transient_5xx_same_session_retry_does_not_charge(self, tmp_path) -> None:
         """A transient backend 5xx raised as an ``AcpError`` is retried ONCE on
-        the SAME live session (no reset) at ``chat_runner.py`` ~16563 --
+        the SAME live session (no reset) in ``_run_chat``'s ``except AcpError`` chain --
         ``not _turn_emitted and acp_error_is_transient(exc) and
-        _transient_5xx_retries < TRANSIENT_RETRIES``. That arm re-queues the
-        message and ends the turn without reaching a terminal arm, so the cycle
-        has not failed and must NOT charge.
+        _transient_5xx_retries < TRANSIENT_RETRIES``. That arm, ``_on_acp_transient_retry``
+        in ``chat_turn/acp_recovery.py``, re-queues the message and ends the turn without
+        reaching a terminal arm, so the cycle has not failed and must NOT charge.
 
         This is a DIFFERENT branch from the L1 ``last_infra_error`` re-queue the
         test above covers: a charge added inside this ACP transient arm passed
@@ -1313,3 +1361,221 @@ class TestTheRunnerCallSitesChargeTheFailedCycle:
             "an ACP transient-5xx same-session retry charged the failed-cycle "
             "streak -- a retried cycle has not failed"
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "recovery_error",
+        [_transient_error, lambda: RuntimeError("the model session died mid-turn")],
+        ids=["acp-error-arm", "generic-arm"],
+    )
+    async def test_a_wake_whose_recovery_dies_charges_the_wakes_loop(
+        self, tmp_path, recovery_error
+    ) -> None:
+        """The wake's own turn streams and hits a transient error, so its one-shot
+        CONTINUE is queued; that recovery streams and then dies in either terminal
+        arm. The recovery is a new turn the wake never marked, so unless the wake's
+        loop rides its entry, neither turn charges the loop, and the work-ledger
+        wake's one retry (``gate._spend_ledger_wake_retry``) never comes.
+        """
+        state, client = _l1_state(tmp_path)
+        client.last_infra_error = None
+        prompts: list[str] = []
+
+        def _stream(message, *_a, **_kw):
+            prompts.append(message)
+            error = _transient_error() if len(prompts) == 1 else recovery_error()
+
+            async def _gen():
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="reading the ledger ")
+                raise error
+
+            return _gen()
+
+        client.stream = MagicMock(side_effect=_stream)
+        svc = _RecordingNudgeSvc()
+        slot = _RecordingSlot("chat-1-wake-recovery")
+        with (
+            patch.object(chat_runner, "_recovery_delay", new=AsyncMock()),
+            patch("kiro_crew.dashboard.chat.sel") as mock_sel,
+            patch("kiro_crew.autonudge.get_instance", return_value=svc),
+        ):
+            mock_sel.return_value = MagicMock()
+            await _run_chat(
+                state,
+                slot,
+                "[work-ledger wake] item=it_1 status=question",
+                _directive_self_wake=True,
+                _directive_loop_id="loop-ledger",
+                _directive_loop_gen=3,
+            )
+            if slot.task:
+                await slot.task
+        assert slot.recovery_inserts == [chat_runner._POSTTOKEN_RECOVER_MSG]
+        assert len(prompts) == 2, "the CONTINUE recovery never reached the model"
+        assert svc.charges == [
+            ("chat-1-wake-recovery", "loop-ledger", 3)
+        ], "the wake's recovery died uncharged, so its loop never retries the wake"
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_took_a_steered_wake_charges_its_loop_when_it_dies(
+        self, tmp_path
+    ) -> None:
+        """A person's turn takes a work-ledger wake steered into it, then dies. The
+        turn is not the loop's own, so unless taking the wake makes it the loop's
+        cycle, nothing charges the loop and the wake's one retry never comes.
+        """
+        state, client = _l1_state(tmp_path)
+        client.last_infra_error = None
+        slot = _RecordingSlot("chat-1-steered-wake")
+        wake = "[work-ledger wake] item=it_1 status=question"
+
+        def _stream(_message, *_a, **_kw):
+            async def _gen():
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="fixing the login bug ")
+                slot._pending_steers.append(wake)
+                slot._steer_automation[wake] = {
+                    "cycle": 2,
+                    "loop_id": "loop-ledger",
+                    "generation": 3,
+                }
+                yield LLMEvent(
+                    kind=EVENT_STEER_CONSUMED, text=f"<user_message>\n{wake}\n</user_message>"
+                )
+                raise RuntimeError("the model session died mid-turn")
+
+            return _gen()
+
+        client.stream = MagicMock(side_effect=_stream)
+        svc = _RecordingNudgeSvc()
+        with (
+            patch("kiro_crew.dashboard.chat.sel") as mock_sel,
+            patch("kiro_crew.autonudge.get_instance", return_value=svc),
+        ):
+            mock_sel.return_value = MagicMock()
+            await _run_chat(state, slot, "fix the login bug")
+            if slot.task:
+                await slot.task
+        assert slot._pending_steers == [], "the turn never took the steered wake"
+        assert svc.charges == [
+            ("chat-1-steered-wake", "loop-ledger", 3)
+        ], "the turn that carried the wake died uncharged, so its loop never retries it"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("steer_loop_id", "expected_charge"),
+        [("loop-ledger", ("loop-ledger", 4)), ("loop-other", ("loop-other", 4))],
+        ids=["same-loop-newer-generation", "replacing-loop"],
+    )
+    async def test_a_loop_cycle_that_took_a_steered_wake_charges_the_right_cycle(
+        self, tmp_path, steer_loop_id, expected_charge
+    ) -> None:
+        """A loop's own cycle at generation 3 takes a steered wake, then dies.
+
+        The loop's instruction changed while the cycle ran, so a wake of the same loop
+        carries generation 4; a charge under 3 is discarded as stale and the wake gets
+        no retry. A slot holds one loop, so a wake of another loop means the cycle's
+        loop was replaced, and the charge goes to the live one.
+        """
+        state, client = _l1_state(tmp_path)
+        client.last_infra_error = None
+        slot = _RecordingSlot("chat-1-steered-cycle")
+        wake = "[work-ledger wake] item=it_2 status=question"
+
+        def _stream(_message, *_a, **_kw):
+            async def _gen():
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="reading the ledger ")
+                slot._pending_steers.append(wake)
+                slot._steer_automation[wake] = {
+                    "cycle": 2,
+                    "loop_id": steer_loop_id,
+                    "generation": 4,
+                }
+                yield LLMEvent(
+                    kind=EVENT_STEER_CONSUMED, text=f"<user_message>\n{wake}\n</user_message>"
+                )
+                raise RuntimeError("the model session died mid-turn")
+
+            return _gen()
+
+        client.stream = MagicMock(side_effect=_stream)
+        svc = _RecordingNudgeSvc()
+        with (
+            patch("kiro_crew.dashboard.chat.sel") as mock_sel,
+            patch("kiro_crew.autonudge.get_instance", return_value=svc),
+        ):
+            mock_sel.return_value = MagicMock()
+            await _run_chat(
+                state,
+                slot,
+                "[work-ledger wake] item=it_1 status=question",
+                _directive_self_wake=True,
+                _directive_loop_id="loop-ledger",
+                _directive_loop_gen=3,
+            )
+            if slot.task:
+                await slot.task
+        assert slot._pending_steers == [], "the turn never took the steered wake"
+        assert svc.charges == [("chat-1-steered-cycle", *expected_charge)]
+
+    @pytest.mark.asyncio
+    async def test_one_echo_that_settles_two_wakes_charges_the_newer_generation(
+        self, tmp_path
+    ) -> None:
+        """One echo settles a loop's wake at generation 3 and its wake at 4, sent in
+        that order. A charge under the stale 3 is discarded, so the newer wake loses
+        its retry; the turn must carry the last-sent wake.
+        """
+
+        class _PinnedHash(str):
+            # A set of plain str is walked in hash-seeded order; pinning the hash
+            # makes a set walk visit the generation-3 text first on every run.
+            def __new__(cls, text: str, pinned: int) -> "_PinnedHash":
+                obj = super().__new__(cls, text)
+                obj._pinned = pinned
+                return obj
+
+            def __hash__(self) -> int:
+                return self._pinned
+
+        state, client = _l1_state(tmp_path)
+        client.last_infra_error = None
+        slot = _RecordingSlot("chat-1-two-wakes")
+        older = _PinnedHash("[work-ledger wake] item=it_1 status=question", 0)
+        newer = _PinnedHash("[work-ledger wake] item=it_2 status=question", 1)
+
+        def _stream(_message, *_a, **_kw):
+            async def _gen():
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="fixing the login bug ")
+                for wake, generation in ((older, 3), (newer, 4)):
+                    slot._pending_steers.append(wake)
+                    slot._steer_automation[wake] = {
+                        "cycle": 2,
+                        "loop_id": "loop-ledger",
+                        "generation": generation,
+                    }
+                yield LLMEvent(
+                    kind=EVENT_STEER_CONSUMED,
+                    text=(
+                        f"<user_message>\n{older}\n</user_message>"
+                        f"<user_message>\n{newer}\n</user_message>"
+                    ),
+                )
+                raise RuntimeError("the model session died mid-turn")
+
+            return _gen()
+
+        client.stream = MagicMock(side_effect=_stream)
+        svc = _RecordingNudgeSvc()
+        with (
+            patch("kiro_crew.dashboard.chat.sel") as mock_sel,
+            patch("kiro_crew.autonudge.get_instance", return_value=svc),
+        ):
+            mock_sel.return_value = MagicMock()
+            await _run_chat(state, slot, "fix the login bug")
+            if slot.task:
+                await slot.task
+        assert slot._pending_steers == [], "the turn never took both steered wakes"
+        assert slot._steer_automation == {}, "a settled wake kept its automation meta"
+        assert svc.charges == [
+            ("chat-1-two-wakes", "loop-ledger", 4)
+        ], "the turn carried the older wake, so the charge was stale and the retry lost"

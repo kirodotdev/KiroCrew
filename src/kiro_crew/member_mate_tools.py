@@ -6,24 +6,35 @@ Two questions about that one server, answered in one place:
   crewmate's sessions load the server, so the text Crew writes for it (its
   identity, its first welcome, the goal nudges) names the tools only when they
   are there, and points the user at the Goals tab when they are not.
-* :func:`grant_mate_tools_to_new_member` -- at creation only, a crewmate whose
-  template does not carry the server is enrolled through the capability editor
-  (:class:`kiro_crew.agent_capabilities.CapabilityService`), the same preview and
-  save the owner's Capabilities pane runs. The enrollment sets the server, its
-  ``tools`` reference and :data:`kiro_crew.agent._MATE_AUTO_GRANTS` on the
-  member's private copy and leaves every other row inheriting, so the copy keeps
-  following its template. An existing crewmate is never touched.
+* :func:`grant_mate_tools_to_new_member` -- the creation-time outcome for the
+  server. A crewmate on its own file gets ``kirocrew-mate`` from the gateway
+  (its conductor and its worker base both declare it), so the grant writes
+  nothing to that file and answers ``platform_provided``. A platform server is
+  never written into a crewmate's file by creation; an entry that names one
+  with no transport is dropped wherever the file is written or read
+  (:func:`kiro_crew.mate_worker.drop_partial_platform_servers`).
 
 Blocking IO throughout; callers run it off the event loop.
+
+The same spec read answers one question about the crewmate's other tools:
+:func:`spec_has_file_write` / :func:`binding_has_file_write`, whether its sessions
+mount a built-in that writes files, so the briefing instruction does not tell a
+crewmate on a no-write template (the conductors) to keep a file it cannot write.
 """
 
 from __future__ import annotations
 
-import fnmatch
 import logging
 import re
 from pathlib import Path
 from typing import Any, Callable
+
+from kiro_crew.agent_files import AGENT_FILENAME
+from kiro_crew.platform.tool_names import (
+    KIRO_TOOL_ALIASES,
+    expand_kiro_cli_tool_exclusions,
+    expand_kiro_cli_tool_names,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +43,7 @@ _MATE_REF = f"@{MATE_SERVER}"
 # A spec file stem: no separator, no leading dot, so it cannot leave its directory.
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 
-# Outcomes of :func:`grant_mate_tools_to_new_member`; only GRANTED wrote anything.
+# Outcomes of :func:`grant_mate_tools_to_new_member`; none of them writes anything.
 GRANTED = "granted"
 TEMPLATE_HAS_IT = "template_has_it"
 TEMPLATE_MUTES_IT = "template_mutes_it"
@@ -42,6 +53,8 @@ ALREADY_ENROLLED = "already_enrolled"
 POLICY_WITHHOLDS = "policy_withholds"
 SERVER_UNAVAILABLE = "server_unavailable"
 BACKEND_UNSUPPORTED = "backend_unsupported"
+MATE_FILE_MISSING = "mate_file_missing"
+PLATFORM_PROVIDED = "platform_provided"
 FAILED = "failed"
 
 
@@ -70,7 +83,7 @@ def spec_has_mate_tools(spec: Any) -> bool:
     return _referenced(spec.get("tools"))
 
 
-def _read_template(name: str, workspace: str) -> dict | None:
+def _read_template(name: str, workspace: str, project_dir: str | Path | None = None) -> dict | None:
     """The spec file named *name* a session in *workspace* runs, project scope first.
 
     Only the exact ``<name>.json`` / ``<name>.md`` candidates are read, never a
@@ -85,7 +98,8 @@ def _read_template(name: str, workspace: str) -> dict | None:
 
     if not _SAFE_NAME.fullmatch(name):
         return None
-    project = default_project_dir(workspace)
+    # *project_dir*, when given, is the directory the session itself runs in.
+    project = project_dir if project_dir is not None else default_project_dir(workspace)
     roots = [project_agents_dir(project)] if project else []
     roots.append(agent_mod.kiro_agents_dir_path())
     for root in roots:
@@ -98,12 +112,15 @@ def _read_template(name: str, workspace: str) -> dict | None:
     return None
 
 
-def binding_has_mate_tools(binding: Any) -> bool:
+def binding_has_mate_tools(binding: Any, member: str = "") -> bool:
     """Whether the crewmate *binding* (a ``config.agents`` row) has the mate tools.
 
     Read from the spec its sessions run (its private copy once enrolled). A spec
     that cannot be read answers True, keeping the wording every crewmate had
-    before this check existed: the question only chooses text.
+    before this check existed: the question only chooses text. A spec without the
+    server still answers True for crewmate *member* when its chat runs on a backend
+    that mounts the server into that chat (:mod:`kiro_crew.acp.member_goal_mount`,
+    and on KAS :mod:`kiro_crew.acp.kas_member_goal_tools`).
     """
     name = getattr(binding, "kiro_agent", "")
     if not isinstance(name, str) or not name:
@@ -111,9 +128,68 @@ def binding_has_mate_tools(binding: Any) -> bool:
     try:
         spec = _read_template(name, getattr(binding, "workspace", "") or "")
     except Exception:
-        logger.debug("spec for %r unreadable; keeping the mate wording", name, exc_info=True)
+        logger.debug("spec for %r unreadable; keeping the Bot wording", name, exc_info=True)
         return True
-    return True if spec is None else spec_has_mate_tools(spec)
+    if spec is None or spec_has_mate_tools(spec):
+        return True
+    if not chat_lacks_goal_tools(name, spec):
+        return False
+    return bool(member) and _chat_mounts_mate_tools(spec, member)
+
+
+def _chat_mounts_mate_tools(spec: dict, member: str) -> bool:
+    """Whether crewmate *member*'s chat gains the server its *spec* lacks."""
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKENDS_ACP_CLIENT_SPAWNABLE,
+        ACP_BACKENDS_MEMBER_PANEL,
+    )
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.mate_worker import crewmate_worker_backend
+
+    entry = _server_entry(spec)
+    if isinstance(entry, dict):
+        from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+
+        if mcp_entry_is_muted(entry):
+            return False
+    from kiro_crew.agent_sdk import spec_withholds_server_whole
+
+    # A spec that excludes the server whole keeps it out of the chat on every
+    # backend (the mount withholds it; KAS applies the exclusion itself).
+    if spec_withholds_server_whole(spec, MATE_SERVER):
+        return False
+    try:
+        # The crewmate's chat and its worker run on the one backend it resolves to.
+        backend = crewmate_worker_backend(KiroCrewConfig.load(), member)
+    except Exception:
+        logger.debug("backend for %r unreadable; no tools assumed", member, exc_info=True)
+        return False
+    if backend not in ACP_BACKENDS_MEMBER_PANEL:
+        return False
+    # A spec that declares ``"tools": []`` gets no member mount on a chat the client
+    # composes (``AcpClient._member_mount_withheld``).
+    tools = spec.get("tools")
+    zero_tools = isinstance(tools, list) and not tools
+    return not (zero_tools and backend in ACP_BACKENDS_ACP_CLIENT_SPAWNABLE)
+
+
+def chat_lacks_goal_tools(agent: str, spec: Any) -> bool:
+    """Whether a Bot's DM chat on *agent*, whose spec is *spec*, has no ``kirocrew-mate``.
+
+    False for every agent Kiro Crew writes itself (``agent_files.OWNED_KIRO_AGENT_FILES``:
+    the default agent, the conductors and the service agents, each built with the
+    tool set it means to have), for a Bot's own file (the conductor runs that chat),
+    and for a spec that already mounts the server. A spec that could not be read
+    (``None``) lacks it. A spec that mutes it is answered by the mount's withholds.
+    """
+    from kiro_crew.agent_files import OWNED_KIRO_AGENT_FILES
+    from kiro_crew.mate_worker import is_mate_owned_agent
+
+    if not agent or f"{agent}.json" in OWNED_KIRO_AGENT_FILES:
+        return False
+    if is_mate_owned_agent(agent):
+        return False
+    return not (isinstance(spec, dict) and spec_has_mate_tools(spec))
 
 
 def member_has_mate_tools(member: str) -> bool:
@@ -123,82 +199,198 @@ def member_has_mate_tools(member: str) -> bool:
     try:
         binding = KiroCrewConfig.load().agents.get(member)
     except Exception:
-        logger.debug("config unreadable; keeping the mate wording", exc_info=True)
+        logger.debug("config unreadable; keeping the Bot wording", exc_info=True)
         return True
-    return True if binding is None else binding_has_mate_tools(binding)
+    return True if binding is None else binding_has_mate_tools(binding, member)
 
 
-def _row_ids(view: dict, section: str) -> dict[str, dict]:
-    return {
-        row["id"]: row
-        for row in view.get("rows", [])
-        if row.get("section") == section and row.get("present")
-    }
+#: The built-ins that write a file, in kiro-cli's names: governance's write class
+#: (``platform.governance.BUILTIN_TOOL_SCOPES`` files ``code`` there beside
+#: ``fs_write``, since it edits files as well as shelling out). The shell is not
+#: one: a template that mounts it with no writer (``kirocrew-conductor``) mounts it
+#: for named scripts, and text that sent a crewmate there to keep a file would talk
+#: it past that template's no-write property.
+_FILE_WRITE_TOOLS = frozenset({"fs_write", "code"})
+#: kiro-cli's short names for those tools, onto the name above (``write``), taken
+#: from the shared alias table so a new spelling of a writer counts here too.
+#: ``test_member_briefing_file_tools`` joins ``_FILE_WRITE_TOOLS`` with governance,
+#: so a writer added there fails the test instead of reading as no writer here.
+_FILE_WRITE_ALIASES: dict[str, str] = {
+    alias: name for alias, name in KIRO_TOOL_ALIASES.items() if name in _FILE_WRITE_TOOLS
+}
+#: ``tools`` entries that mount every built-in, the file writers with them.
+_ALL_BUILTINS = frozenset({"*", "@builtin"})
 
 
-def _covered(grant: str, allowed: dict[str, dict]) -> bool:
-    return any(
-        ref == grant or fnmatch.fnmatchcase(grant, ref) or grant.startswith(ref + "/")
-        for ref in allowed
-    )
+def _named_tools(value: Any) -> list[str]:
+    """The string entries of a ``tools``-shaped list, a writer's alias folded onto it."""
+    if not isinstance(value, list):
+        return []
+    return [_FILE_WRITE_ALIASES.get(t, t) for t in value if isinstance(t, str)]
 
 
-def _operations(view: dict) -> list[dict] | str:
-    """The capability operations that give the member the mate set, or an outcome."""
-    from kiro_crew import agent as agent_mod
+def spec_has_file_write(spec: Any) -> bool:
+    """Whether *spec* mounts a built-in that writes files.
 
-    servers = _row_ids(view, "mcpServers")
-    tools = _row_ids(view, "tools")
-    entry = servers.get(MATE_SERVER)
-    referenced = _referenced(list(tools))
-    if entry is not None:
-        value = entry.get("value")
-        if isinstance(value, dict) and value.get("disabled", False) is not False:
-            return TEMPLATE_MUTES_IT
-        if referenced:
-            return TEMPLATE_HAS_IT
-    ops: list[dict] = []
-    if entry is None:
-        ops.append(
-            {
-                "section": "mcpServers",
-                "id": MATE_SERVER,
-                "action": "set",
-                "value": {"disabled": False},
-            }
-        )
-    if not referenced:
-        ops.append({"section": "tools", "id": _MATE_REF, "action": "set", "value": True})
-    allowed = _row_ids(view, "allowedTools")
-    ops.extend(
-        {"section": "allowedTools", "id": grant, "action": "set", "value": True}
-        for grant in agent_mod._MATE_AUTO_GRANTS
-        if not _covered(grant, allowed)
-    )
-    return ops
-
-
-def _policy_permits(member: str) -> bool:
-    """Whether POLICY ∩ PROFILE lets the member's sessions reach the server at all.
-
-    Asked with a sentinel tool, the way the auto-approve writers probe a server,
-    so a whole-server rule and a wildcard both answer. Fails closed: a server the
-    ceiling withholds is never added back by this step.
+    Read the way :func:`kiro_crew.agent_sdk.tool_search.spec_grants_tool_search`
+    reads a spec: ``"*"`` (the whole ``tools`` value or an entry) and ``@builtin``
+    mount every built-in, otherwise a writer must be named, and ``excludedTools`` is
+    subtracted afterwards, where only a listed ``"*"`` removes everything. A name
+    mounts, and an exclusion withholds, what the shared KAS readings say it does
+    (``platform.tool_names``): ``fs_write`` brings ``str_replace`` and ``fs_append``,
+    so a spec written in KAS ids counts too. An absent or malformed ``tools`` mounts
+    nothing, which is what the KAS projection sends.
     """
-    from kiro_crew.platform.governance_profiles import governance_permits
-
-    decision = governance_permits(
-        "mcp", f"{_MATE_REF}/probe", agent=member, log_warning=False, fail_closed=True
+    if not isinstance(spec, dict):
+        return False
+    excluded = _named_tools(spec.get("excludedTools"))
+    if "*" in excluded:
+        return False
+    writers = set(expand_kiro_cli_tool_names(sorted(_FILE_WRITE_TOOLS)))
+    tools = spec.get("tools")
+    entries = ["*"] if tools == "*" else _named_tools(tools)
+    mounted = (
+        writers if _ALL_BUILTINS.intersection(entries) else set(expand_kiro_cli_tool_names(entries))
     )
-    return bool(getattr(decision, "permitted", False))
+    return bool((mounted & writers) - set(expand_kiro_cli_tool_exclusions(excluded)))
 
 
-def _default_catalog(project: str) -> dict[str, str]:
-    # The Capabilities pane's own catalog, so the saved baseline classifies skills
-    # exactly as the pane later reads them and shows no phantom Parent changes.
-    from kiro_crew.dashboard.handlers.agent_capabilities import _catalog
+def binding_has_file_write(binding: Any) -> bool:
+    """Whether the crewmate *binding*'s sessions mount a built-in that writes files.
 
-    return _catalog(project)
+    Read through the resolver :func:`binding_has_mate_tools` uses, from the spec
+    the sessions run: a row that binds no template runs the default one, as
+    :func:`kiro_crew.config.loader.member_template_id` says. A spec that cannot be
+    read answers True, keeping the briefing wording every crewmate had before this
+    check existed.
+    """
+    name = getattr(binding, "kiro_agent", "")
+    if not isinstance(name, str):
+        return True
+    name = name or Path(AGENT_FILENAME).stem
+    try:
+        spec = _read_template(name, getattr(binding, "workspace", "") or "")
+    except Exception:
+        logger.debug("spec for %r unreadable; keeping the file-tools wording", name, exc_info=True)
+        return True
+    return True if spec is None else spec_has_file_write(spec)
+
+
+#: The work-ledger server a conductor tracks dispatched work through.
+WORK_SERVER = "kirocrew-work"
+_WORK_REF = f"@{WORK_SERVER}"
+#: The one ledger verb the tracking and patrol text cannot do without: it opens and
+#: binds the items the patrol watches.
+_LEDGER_RECORD_REF = f"{_WORK_REF}/work_ledger_record"
+
+
+def spec_has_ledger_tools(spec: Any) -> bool:
+    """Whether *spec* mounts ``kirocrew-work`` with ``work_ledger_record`` selected.
+
+    Mounted means the server entry is present and not muted, ``tools`` names the
+    server, ``work_ledger_record`` itself or ``*``, and neither ``excludedTools`` nor
+    the entry's ``disabledTools`` withholds ``work_ledger_record`` (``excludedTools``
+    may not name the server either). ``allowedTools`` is not read: a governance
+    ceiling that withholds the verb leaves it mounted and asking for approval, and
+    the Bot is still taught the ledger (owner decision in docs/decisions, case N1).
+    """
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+
+    if not isinstance(spec, dict):
+        return False
+    servers = spec.get("mcpServers")
+    entry = servers.get(WORK_SERVER) if isinstance(servers, dict) else None
+    if not isinstance(entry, dict) or mcp_entry_is_muted(entry):
+        return False
+    tools = spec.get("tools")
+    entries = ["*"] if tools == "*" else tools
+    # The record verb itself must be selected: a spec naming only another ledger
+    # tool (``work_ledger_read``) cannot open or bind the items the text teaches.
+    if not isinstance(entries, list) or not any(
+        t in ("*", _WORK_REF, _LEDGER_RECORD_REF) for t in entries if isinstance(t, str)
+    ):
+        return False
+    excluded = spec.get("excludedTools")
+    if isinstance(excluded, list) and any(
+        t in ("*", _WORK_REF, _LEDGER_RECORD_REF) for t in excluded if isinstance(t, str)
+    ):
+        return False
+    # A per-tool switch-off on the entry takes the verb out of the session (KAS
+    # projects it into ``excludedTools``), unlike a ceiling, which only gates it.
+    off = entry.get("disabledTools")
+    return not (isinstance(off, list) and "work_ledger_record" in off)
+
+
+def _chat_spec(binding: Any) -> dict | None:
+    """The spec the crewmate *binding*'s own chat runs, or ``None`` when unreadable.
+
+    A crewmate on its own file chats on the mate conductor, read from
+    ``~/.kiro/mates/agents/`` where its installer writes it; any other binding
+    chats on the template it names (:func:`kiro_crew.mate_worker.member_chat_agent`).
+    """
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.agent_files import MATE_CONDUCTOR_AGENT_FILENAME
+    from kiro_crew.config import paths as paths_mod
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, member_chat_agent
+
+    bound = getattr(binding, "kiro_agent", "")
+    if not isinstance(bound, str):
+        return None
+    name = member_chat_agent(bound or Path(AGENT_FILENAME).stem)
+    if name != MATE_CONDUCTOR_AGENT:
+        return _read_template(name, getattr(binding, "workspace", "") or "")
+    root = paths_mod.mate_agents_dir()
+    path = root / MATE_CONDUCTOR_AGENT_FILENAME
+    if not path.is_file() or not agent_mod._spec_path_is_safe(path, root):
+        return None
+    return agent_mod._read_spec_capped(path)
+
+
+#: Why a crewmate's own chat is not taught the ledger (:func:`binding_ledger_off_reason`).
+LEDGER_OFF_UNREADABLE = "unreadable"
+LEDGER_OFF_CONFIG = "config"
+
+
+def binding_ledger_off_reason(binding: Any) -> str:
+    """Why the crewmate *binding*'s own chat cannot track work in a ledger, ``""`` when it can.
+
+    :data:`LEDGER_OFF_UNREADABLE` when the spec that chat runs is missing, unsafe or
+    unreadable; :data:`LEDGER_OFF_CONFIG` when it reads but does not mount the ledger
+    (:func:`spec_has_ledger_tools`). Both fail closed: the chat keeps the no-ledger
+    wording and says why (owner decision in docs/decisions, cases N3 and N4).
+    """
+    if binding is None:
+        return LEDGER_OFF_UNREADABLE
+    try:
+        spec = _chat_spec(binding)
+    except Exception:
+        logger.debug("chat spec unreadable; keeping the no-ledger wording", exc_info=True)
+        return LEDGER_OFF_UNREADABLE
+    if not isinstance(spec, dict):
+        return LEDGER_OFF_UNREADABLE
+    return "" if spec_has_ledger_tools(spec) else LEDGER_OFF_CONFIG
+
+
+def binding_has_ledger_tools(binding: Any) -> bool:
+    """Whether the crewmate *binding*'s own chat can track work in a ledger.
+
+    :func:`spec_has_ledger_tools` over the spec that chat runs; an unreadable spec
+    answers False (:func:`binding_ledger_off_reason`).
+    """
+    return not binding_ledger_off_reason(binding)
+
+
+def member_has_ledger_tools(member: str) -> bool:
+    """:func:`binding_has_ledger_tools` for the configured crewmate *member*; False
+    when the config is unreadable, as an unreadable spec is. Blocking IO."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    try:
+        binding = KiroCrewConfig.load().agents.get(member)
+    except Exception:
+        logger.debug("config unreadable; keeping the no-ledger wording", exc_info=True)
+        return False
+    return binding_has_ledger_tools(binding)
 
 
 def grant_mate_tools_to_new_member(
@@ -206,34 +398,24 @@ def grant_mate_tools_to_new_member(
     *,
     catalog: Callable[[str], dict[str, str]] | None = None,
 ) -> str:
-    """Give the just-created crewmate *member* the mate tools its template lacks.
+    """The mate-tools outcome for the just-created crewmate *member*. Never raises.
 
-    Call it once, right after the create published the member, and only then:
-    an existing crewmate is never enrolled by this. Returns one of the module's
-    outcome codes and never raises, because a create that landed must not be
-    reported as failed over a missing optional tool set. Skipped (nothing
-    written) when:
-
-    * the template already mounts the server, or mutes it (the template's
-      author decided);
-    * the template is the default spec ``kirocrew``, which receives the mate set
-      from Crew itself and keeps a removal the user made there;
-    * POLICY ∩ PROFILE withholds the server, or a fresh build would not emit it;
-    * a backend the member's chats start on cannot load an enrolled member's
-      saved spec (``agent_capabilities.member_backend_warning`` on the previewed
-      copy), since enrolling would then refuse every chat start.
+    ``platform_provided`` for a crewmate on its own file: the gateway supplies
+    the server, so nothing is written. ``mate_file_missing`` when the eager copy
+    did not land, ``default_template`` and ``not_a_member`` as named.
     """
     try:
-        return _grant(member, catalog or _default_catalog)
+        return _grant(member)
     except Exception:
-        logger.warning("mate tools were not added to new crewmate %r", member, exc_info=True)
+        logger.warning("Bot tools were not added to new Bot %r", member, exc_info=True)
         return FAILED
 
 
-def _grant(member: str, catalog: Callable[[str], dict[str, str]]) -> str:
-    from kiro_crew.agent_capabilities import CapabilityError, CapabilityService
+def _grant(member: str) -> str:
+    """The outcome for crewmate *member*; writes nothing to its own file."""
     from kiro_crew.agent_files import AGENT_FILENAME
     from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
+    from kiro_crew.mate_config import has_mate_config
 
     _invalidate_config_cache()
     binding = KiroCrewConfig.load().agents.get(member)
@@ -241,43 +423,14 @@ def _grant(member: str, catalog: Callable[[str], dict[str, str]]) -> str:
         return NOT_A_MEMBER
     if binding.kiro_agent == Path(AGENT_FILENAME).stem:
         return DEFAULT_TEMPLATE
-    service = CapabilityService(catalog)
-    try:
-        view = service.get(member)
-    except CapabilityError as exc:
-        logger.info("mate tools not added to %r: %s", member, exc.code)
-        return f"refused:{exc.code}"
-    if view.get("mode") != "shared":
-        return ALREADY_ENROLLED
-    ops = _operations(view)
-    if isinstance(ops, str):
-        return ops
-    if not _policy_permits(member):
-        return POLICY_WITHHOLDS
-    if any(op["section"] == "mcpServers" for op in ops):
-        from kiro_crew.agent_capabilities import _member_platform_transport
-
-        if _member_platform_transport(MATE_SERVER) is None:
-            return SERVER_UNAVAILABLE
-    body = {"revision": view["revision"], "enroll": True, "operations": ops}
-    try:
-        preview = service.preview(member, body)
-        if preview.get("backend_warning"):
-            return BACKEND_UNSUPPORTED
-        service.put(member, {**body, "preview_token": preview["preview_token"]})
-    except CapabilityError as exc:
-        logger.info("mate tools not added to %r: %s", member, exc.code)
-        return f"refused:{exc.code}"
-    try:
-        from kiro_crew.sel import sel
-
-        sel().log_api_access(
-            caller="system",
-            operation="member_capabilities.mate_tools_granted",
-            outcome="success",
-            source="agent_create",
-            resources=member,
-        )
-    except Exception:
-        logger.debug("SEL audit unavailable for the mate grant", exc_info=True)
-    return GRANTED
+    # The eager copy must have run first and repointed the binding at the mate
+    # id. If it did not (its best-effort copy failed), there is no owned file to
+    # edit; leave the shared pointer as-is rather than minting one here.
+    if binding.kiro_agent != member or not has_mate_config(member):
+        return MATE_FILE_MISSING
+    # A crewmate on its own file chats on the conductor, which the gateway
+    # builds with ``kirocrew-mate`` whatever the template carried, and its file
+    # only extends the worker, whose base declares the server and always wins.
+    # So nothing is written: an entry here could only be an override with no
+    # transport, which a session that ran the file would wait on and never start.
+    return PLATFORM_PROVIDED

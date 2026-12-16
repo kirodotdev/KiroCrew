@@ -1,21 +1,26 @@
 import type { NavigateFunction, NavigationType, Location } from 'react-router-dom'
+import { openingHidesSessionList } from '../../../lib/crewMode'
 import { useState, useRef, useCallback, useEffect, useMemo, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { useMotionValue, useTransform } from 'framer-motion'
-import type { AppDispatch } from '../../../store'
+import { useStore } from 'react-redux'
+import type { AppDispatch, RootState } from '../../../store'
 import type { ChatSlot, ChatFolder } from '../../../types'
 import { type SourceLinkKind, parseSourceLinkUrl, commitRevealedSource, type RevealedSources } from '../../../utils/pullRequestLinks'
 import { useShellSlot } from '../../../hooks/useShellSlot'
 import { isTouchDevice } from '../../../utils/isTouchDevice'
 import { safeAreaLeft, registerDrawerTargets, animateDrawer, takeOverDrawer, useDrawerSwipe } from '../../../hooks/useDrawerSwipe'
-import { resumeFromHistory, requestFolderReveal, openActivityPanel, openActivityToTab } from '../../../store/chatSlice'
+import { requestFolderReveal, openActivityPanel, openActivityToTab } from '../../../store/chatSlice'
+import { openClosedSession, noLaterPick } from '../../../lib/openClosedSession'
 import { api } from '../../../api/client'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import type { ClosedSessionActions, SidebarFolderActions } from '../../../components/markdown/contexts'
+import { useAppSelector } from '../../../store'
+import { slotRowByKey } from '../../../store/slotIndex'
 import { PREVIEW_EXPAND_EVENT } from '../../../components/WebPreviewPanel'
 import { useHoverIntent } from '../../../hooks/useHoverIntent'
 import { shouldMountSidePanel, isSidePanelHidden } from '../sidePanelMount'
-import { i18nT } from '../../../i18n/t'
+import { foldersForListedKey, listedFoldersKey } from '../../../utils/mateFolders'
 
 /**
  * Strip of screen the mobile sessions drawer deliberately leaves uncovered, so a
@@ -38,6 +43,10 @@ interface SessionsDrawerOptions {
   location: Location
   isMobile: boolean
   filteredSlots: ChatSlot[]
+  /** The rows the Sessions list shows (`personChatPageSlots`), which decide the folders it draws. */
+  personSlots: ChatSlot[]
+  /** True once a slot list has landed; before that an empty `filteredSlots` is not "no sessions". */
+  slotsLoaded: boolean
   activeSlot: string | null
   splitMode: boolean
   crewWindow: { instanceId: string; key: string; } | null
@@ -48,9 +57,10 @@ interface SessionsDrawerOptions {
   hasLiveAppTab: boolean
   jiraSourceHostsRef: MutableRefObject<string[]>
   bitbucketServerSourceHostsRef: MutableRefObject<string[]>
-  search: ReturnType<typeof useChatPageResourcesController>['search']
+  gerritSourceHostsRef: MutableRefObject<string[]>
   selectSource: (kind: SourceLinkKind, url: string, forSlot?: string) => void
   setRevealedSources: Dispatch<SetStateAction<RevealedSources>>
+  setSourceDismissed: ReturnType<typeof useChatPageResourcesController>['setSourceDismissed']
   sourceHostsRef: MutableRefObject<string[]>
   tabsCtl: ReturnType<typeof useChatPageResourcesController>['tabsCtl']
   drawerPopRef: MutableRefObject<boolean>
@@ -69,9 +79,25 @@ interface SessionsDrawerOptions {
  *
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
+/** The window width from which a worker view keeps the sessions list open: the
+ *  left nav, the list, a 560px chat and the side panel all fit. */
+export const CREW_WORKER_ROOMY_PX = 1600
+
+/** On leaving a Crew Mode worker: the sidebar pin to give back, or `null` to
+ *  leave the pin alone. `prior` is the pin saved when the worker hid the list
+ *  (`null` when it hid nothing); `pinnedNow` is the pin as it stands. The hide
+ *  set the pin to `false`, so a pin that is no longer `false` means the person
+ *  opened the list themselves (Show sessions, the toggle, a reveal) while the
+ *  worker was on screen -- an explicit choice, which outranks the restore, as it
+ *  already outranks the preview-expand hide. */
+export function workerHideRestore(prior: boolean | null, pinnedNow: boolean): boolean | null {
+  if (prior === null) return null
+  return pinnedNow === false ? prior : null
+}
+
 export function useSessionsDrawer({
-  embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, activeSlot, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
-  hasLiveAppTab, jiraSourceHostsRef, bitbucketServerSourceHostsRef, search, selectSource, setRevealedSources, sourceHostsRef, tabsCtl, drawerPopRef, chatFolders, setSidebarPinned, sidebarPinned, sidebarPinnedRef, sidebarAutoHidden,
+  embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
+  hasLiveAppTab, jiraSourceHostsRef, bitbucketServerSourceHostsRef, gerritSourceHostsRef, selectSource, setRevealedSources, setSourceDismissed, sourceHostsRef, tabsCtl, drawerPopRef, chatFolders, setSidebarPinned, sidebarPinned, sidebarPinnedRef, sidebarAutoHidden,
   toggleAct,
 }: SessionsDrawerOptions) {
   /**
@@ -237,40 +263,43 @@ export function useSessionsDrawer({
   // A link to a CLOSED session: probe that one key (`GET /api/sessions/{key}/meta`),
   // and resume it the way the sidebar's Older-sessions row does (#9915). Only
   // consulted while the open roster is wired, so offline it is off as well.
+  const pickStore = useStore<RootState>()
+  const chipClickRef = useRef(0)
   const closedSessionActions = useMemo<ClosedSessionActions>(() => ({
     // Background: a failure leaves the text plain and says nothing, since the
     // reader did not ask for anything yet.
     lookup: async (key: string) => {
       const row = await api.sessionMeta(key)
-      return row ? { key: row.key, title: row.title || row.key } : null
+      // The raw title ('' when untitled): the chip caches this row for the
+      // page's life, so it localizes the label at render, never here.
+      return row ? { key: row.key, title: row.title || '' } : null
     },
     // The click: ask again, because the session may have been deleted since
     // the chip appeared. A failed check is said by the chip itself, inline at
-    // the spot clicked, with a retry (`ClosedSessionNotice`).
-    open: async ({ key, title }) => {
-      let row: Awaited<ReturnType<typeof api.sessionMeta>>
-      try {
-        row = await api.sessionMeta(key)
-      } catch {
-        return 'failed'
-      }
-      if (!row) {
-        showActionError(i18nT('store.chatSlice.session_gone_open_failed_named', { name: title }))
-        return 'gone'
-      }
-      void dispatch(resumeFromHistory({ key: row.key, title: row.title || title }))
-      return 'opened'
+    // the spot clicked, with a retry (`ClosedSessionNotice`). A create, fork,
+    // resume or switch started while the check runs owns the pane: the click
+    // then ends quietly (`superseded`), and so does an earlier chip click once
+    // another chip is clicked, which no store field records before its check.
+    open: session => {
+      const click = ++chipClickRef.current
+      const noLater = noLaterPick(pickStore.getState)
+      return openClosedSession(session, dispatch, showActionError, () => click === chipClickRef.current && noLater())
     },
-  }), [dispatch, showActionError])
+  }), [dispatch, showActionError, pickStore])
+  // A chip reveals a Sessions-list row, so it names only folders that list draws:
+  // a Bot's home leaves it while none of its sessions is listed there. Keyed on
+  // the folders the listed sessions sit in, not on the list: every row write
+  // gives the list a new identity, and every inline code chip reads this value.
+  const listedFolders = useMemo(() => listedFoldersKey(personSlots), [personSlots])
   const sidebarFolderActions = useMemo<SidebarFolderActions>(() => ({
-    folders: chatFolders,
+    folders: foldersForListedKey(chatFolders, listedFolders),
     onFolderReveal: embedMode === 'chat' ? undefined : (folderId: string) => {
       sidebarAutoHidden.current = null
       if (isMobile) openSidebar()
       else if (!sidebarPinned) setSidebarPinned(true)
       dispatch(requestFolderReveal(folderId))
     },
-  }), [chatFolders, dispatch, embedMode, isMobile, openSidebar, sidebarPinned, setSidebarPinned, sidebarAutoHidden])
+  }), [chatFolders, listedFolders, dispatch, embedMode, isMobile, openSidebar, sidebarPinned, setSidebarPinned, sidebarAutoHidden])
   /** Mount the panel for a drag in progress. Deliberately NOT `openSidebar`:
    *  that one runs the settle to the rest position, which would race the finger
    *  for the same value and pull the panel out from under it. The gesture has
@@ -319,7 +348,44 @@ export function useSessionsDrawer({
   }, [location.key, navigationType])
   // Close the drawer when a session is selected. Routed through closeSidebar so
   // it slides out — flipping straight to 'closed' would unmount it on the spot.
-  useEffect(() => { if (isMobile) closeSidebar() }, [activeSlot]) // eslint-disable-line react-hooks/exhaustive-deps
+  //
+  // A move AWAY from a session that is closing is not a selection. Closing the
+  // active session hands `activeSlot` to a neighbour (or to null for the last
+  // one) so the pane behind has something to show, and the user is still in the
+  // list managing rows; dismissing the drawer there would drop them into a
+  // conversation they never picked. `deleteSlot/pending` arms the close hold
+  // before that hand-off is dispatched, so the hold names the outgoing key on
+  // the very render that sees the new one. Read through the store at effect
+  // time rather than a selector: the hold map churns on every close and list
+  // reply, and nothing here renders off it.
+  //
+  // Nor is a move the page makes on its own. `enterActiveSlot` counts those
+  // in `activeSlotAutoMoves` and a user's in `activeSlotMoves`: the page's
+  // auto-select after it lost the active chat, and the blank session it
+  // creates when a close emptied the list. If only the automatic count moved
+  // since the last change, the list stays up. A move to no session at all is
+  // never a pick either, for example a close's landing switch that failed.
+  //
+  // Nullish is one value here: closing the last session sets `activeSlot` to
+  // null and the slot-state reset that follows leaves it undefined.
+  const reduxStore = useStore<RootState>()
+  const prevActiveSlotRef = useRef(activeSlot ?? null)
+  // A create, fork or resume the user clicked opens in `activeSlotRequestMoves`,
+  // and that is their pick too.
+  const userPicks = (s: RootState) => (s.chat.activeSlotMoves ?? 0) + (s.chat.activeSlotRequestMoves ?? 0)
+  const userMovesRef = useRef(userPicks(reduxStore.getState()))
+  useEffect(() => {
+    const left = prevActiveSlotRef.current
+    const now = activeSlot ?? null
+    const state = reduxStore.getState()
+    const userMoves = userPicks(state)
+    const userMoved = userMoves !== userMovesRef.current
+    prevActiveSlotRef.current = now
+    userMovesRef.current = userMoves
+    if (!isMobile || now === left || now === null || !userMoved) return
+    if (left && state.dashboard.closingSlots?.[left]) return
+    closeSidebar()
+  }, [activeSlot]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (isMobile && crewWindow) closeSidebar() }, [crewWindow]) // eslint-disable-line react-hooks/exhaustive-deps
   // Leaving the mobile viewport: drop the panel with no slide. There is no
   // mobile drawer to animate on the other side of that crossing, and the
@@ -335,7 +401,8 @@ export function useSessionsDrawer({
     const el = chatContainerRef.current
     if (!el) return
     const measure = () => setContainerH(el.clientHeight)
-    measure()
+    // The observer's first delivery measures it; reading here as well forced a
+    // layout of the page inside the task that mounts the chat page.
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
@@ -348,12 +415,16 @@ export function useSessionsDrawer({
   // `useShellSlot` seeds synchronously (no first-render flash into the inline
   // fallback) and watches the DOM across a mobile -> desktop crossing; the
   // phone top-bar slots (pageEnvironment.ts) resolve through the same hook.
-  const activitySlot = useShellSlot('activity-bar-slot', !isMobile && !embedMode)
+  // Bumped by the side panel's health check (sidePanelHealth) when the column
+  // it holds has left the document, so the lookup latches the current one.
+  const [activitySlotRev, setActivitySlotRev] = useState(0)
+  const refreshActivitySlot = useCallback(() => setActivitySlotRev(n => n + 1), [])
+  const activitySlot = useShellSlot('activity-bar-slot', !isMobile && !embedMode, activitySlotRev)
   /** The inline panel's mount predicate, shared by the overlay phase effect
    *  and ChatTitleOverlay's render so the two cannot disagree. */
   const hasTaskDashboard = tabsCtl.tabs.some(tab => tab.kind === 'command-center')
-  const sidePanelWantsMount = shouldMountSidePanel({ activityOpen, hasLiveAppTab, hasBrowserTab, hasTaskDashboard, searchOpen: search.isOpen })
-    && !isSidePanelHidden({ activityOpen, hasLiveAppTab, hasBrowserTab, hasTaskDashboard, searchOpen: search.isOpen })
+  const sidePanelWantsMount = shouldMountSidePanel({ activityOpen, hasLiveAppTab, hasBrowserTab, hasTaskDashboard })
+    && !isSidePanelHidden({ activityOpen, hasLiveAppTab, hasBrowserTab, hasTaskDashboard })
   // Mobile right-panel overlay: slide in when the panel wants the screen,
   // slide out (keeping it mounted for the travel) when it stops wanting it.
   useEffect(() => {
@@ -406,11 +477,10 @@ export function useSessionsDrawer({
    *  FAB) would land on top of the panel's own controls, so it is gated on
    *  this. Reuses the panel's own mount/visibility predicates rather than
    *  re-deriving them from `activityOpen`, which is only one of their inputs (a
-   *  live app or browser tab keeps the panel mounted through a close, and the
-   *  find pane hides it while owning the dock). */
+   *  live app or browser tab keeps the panel mounted through a close). */
   const inlineSidePanelShowing = !activitySlot
-    && shouldMountSidePanel({ activityOpen, hasLiveAppTab, hasBrowserTab, hasTaskDashboard, searchOpen: search.isOpen })
-    && !isSidePanelHidden({ activityOpen, hasLiveAppTab, hasBrowserTab, hasTaskDashboard, searchOpen: search.isOpen })
+    && shouldMountSidePanel({ activityOpen, hasLiveAppTab, hasBrowserTab, hasTaskDashboard })
+    && !isSidePanelHidden({ activityOpen, hasLiveAppTab, hasBrowserTab, hasTaskDashboard })
   // ONE binding per panel, each covering both of ITS directions: a rightward
   // drag opens the sessions drawer, a leftward drag on the open drawer closes
   // it. Which rule applies is read live from `open` inside the hook, so the
@@ -467,11 +537,9 @@ export function useSessionsDrawer({
     },
   })
   // Right-hand side panel, same gesture mirrored. Not bound when the actbar
-  // column owns the panel (desktop) or while the find pane holds the dock —
-  // there the store's mount predicate refuses to keep the panel open, so a
-  // committed drag would be undone by the effect above on the next render.
+  // column owns the panel (desktop).
   useDrawerSwipe(chatContainerRef, {
-    enabled: isMobile && !embedded && !activitySlot && !search.isOpen && drawerPhase !== 'open',
+    enabled: isMobile && !embedded && !activitySlot && drawerPhase !== 'open',
     side: 'right',
     open: sideOverlayPhase === 'open',
     x: sideOverlayX,
@@ -524,6 +592,7 @@ export function useSessionsDrawer({
       jiraSourceHostsRef.current,
       githubSourceHostsRef.current,
       bitbucketServerSourceHostsRef.current,
+      gerritSourceHostsRef.current,
     )
     if (!link) return false
     const view = link.kind === 'issue' ? 'issues' : 'changes'
@@ -536,24 +605,20 @@ export function useSessionsDrawer({
       ...previous,
       [slot]: { ...previous[slot], [link.kind]: link },
     }))
+    // Asking for a pull request the user closed from the Changes strip opens it again.
+    if (link.kind === 'change') setSourceDismissed(slot, link.url, false)
     selectSource(link.kind, link.url, slot)
     // Addressed by slot, not through tabsCtl: that binding is still the chat
     // being left, so the tab would open on the wrong strip.
     openPanelView(slot, view)
-    // The find pane owns the right-hand dock exclusively (shouldMountSidePanel
-    // returns false while it is open), so revealing into a session with search
-    // open would suppress the chip's navigation and then mount nothing at all.
-    // Same reason handleFileOpen / handleOpenDiff close it before opening a dock
-    // panel.
-    search.close()
     dispatch(openActivityToTab(view))
     // The mobile session drawer covers the panel it would reveal into. The
     // activeSlot effect closes it on a real switch, but a chip on the session
     // already open does not change activeSlot.
     if (isMobile) closeSidebar()
     return true
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only `search.close()` is read off `search`, and that member is a useCallback([]) in useMessageSearch; the object around it is rebuilt every render, so depending on it would recreate this reveal handler continuously
-  }, [dispatch, isMobile, selectSource, closeSidebar])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the source-host refs and the state setter are stable; only the listed values change this handler
+  }, [dispatch, isMobile, selectSource, setSourceDismissed, closeSidebar])
   // Web Preview expand mode — broadcast by the Web Preview tab's
   // expand toggle. When on, hide the session list and maximize the side panel
   // (passed to SidePanel), so the preview gets max room and chat shrinks to its
@@ -597,12 +662,44 @@ export function useSessionsDrawer({
     // so its identity never changes. Naming it rather than relying on that keeps the
     // listener from silently capturing a stale copy if closeSidebar ever gains a dep.
   }, [closeSidebar, setSidebarPinned, sidebarAutoHidden, sidebarPinnedRef])
+  // A Crew Mode worker reads like a normal session: when one opens on a screen too
+  // narrow for the sessions list, the side panel's Workers list and a readable
+  // chat (`CREW_WORKER_ROOMY_PX`), the sessions list steps aside, the way
+  // preview-expand hides it, and comes back when the person leaves the worker.
+  // Its OWN restore ref: the preview's `sidebarAutoHidden` is consumed when the
+  // preview collapses, and sharing it let a preview exit while a worker was open
+  // reopen the list the worker had hidden (and lose the pin to restore on leaving).
+  const workerAutoHidden = useRef<boolean | null>(null)
+  // Only a worker the person's list leaves out hides the list (`openingHidesSessionList`,
+  // inert while the list rule is): a worker picked from the list never closes it.
+  const viewingWorker = useAppSelector(state => openingHidesSessionList(activeSlot ? slotRowByKey(state.dashboard.slots, activeSlot) : undefined, state.dashboard.slots))
+  useEffect(() => {
+    if (viewingWorker) {
+      // Entering a worker hides the list only on a desktop page with the preview
+      // down; with the preview expanded the list is already its hide to restore.
+      if (isMobile || embedded || previewExpanded) return
+      if ((window.innerWidth || 0) >= CREW_WORKER_ROOMY_PX) return
+      if (workerAutoHidden.current === null) workerAutoHidden.current = sidebarPinnedRef.current
+      setSidebarPinned(false)
+      return
+    }
+    // Leaving a worker gives the pin back, preview expanded or not, so the saved
+    // pin is never left stale for the next worker visit -- unless the person
+    // chose otherwise while the worker was open (`workerHideRestore`).
+    const prior = workerAutoHidden.current
+    workerAutoHidden.current = null
+    const restore = workerHideRestore(prior, sidebarPinnedRef.current)
+    if (restore !== null) setSidebarPinned(restore)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on entering or leaving a worker; the refs and setter are stable
+  }, [viewingWorker])
   // The no-sessions force-open yields to expand mode: with an empty list no
   // sessions toggle is rendered, so suppressing it makes nothing inert, and the
   // preview would otherwise stay covered by a list that cannot be dismissed.
+  // It also waits for the first slot list: on a page load the list is empty
+  // until then, and opening there flashes the list a user chose to hide.
   const sidebarOpen = isMobile
     ? mobileSessions
-    : (sidebarPinned || (filteredSlots.length === 0 && !previewExpanded))
+    : (sidebarPinned || (slotsLoaded && filteredSlots.length === 0 && !previewExpanded))
   // Whether the sidebar -- and with it the banner that says a failed
   // folder-order read -- is on this screen right now. The same facts that mount
   // it in SessionsSidebarChrome's render: embed-chat never mounts one, embed-sessions always does, and
@@ -618,8 +715,8 @@ export function useSessionsDrawer({
   // ── Collapsed-sidebar hover flyout ──────────────────────────────────────
   // Hovering the toggle while collapsed opens a recents list over the chat, so
   // switching sessions stops being expand → switch → collapse. It is purely an
-  // overlay: it never touches `sidebarPinned`, because `panelReserve` and
-  // `panelFillWidth` (paneLayout.tsx) both read `sidebarOpen`, and flipping it to show a
+  // overlay: it never touches `sidebarPinned`, because
+  // `panelFillWidth` (paneLayout.tsx) reads `sidebarOpen`, and flipping it to show a
   // transient popover would re-run the side panel's width maths and visibly
   // resize the chat every time the pointer rested on a 28px button.
   const flyoutTriggerRef = useRef<HTMLButtonElement>(null)
@@ -657,7 +754,7 @@ export function useSessionsDrawer({
   useEffect(() => { if (!sidebarOpen) setExpandFrom(null) }, [sidebarOpen])
   return {
     mobileSessions, drawerMounted, drawerX, drawerPanelRef, drawerScrimRef, sideOverlayX, sideOverlayPanelRef, sideOverlayPhase, drawerScrim, openSidebar, closedSessionActions, sidebarFolderActions,
-    closeSidebar, chatContainerRef, containerH, activitySlot, hasTaskDashboard, sidePanelWantsMount, inlineSidePanelShowing, drawerDragging, revealSourceLink, previewExpanded, sidebarOpen,
+    closeSidebar, chatContainerRef, containerH, activitySlot, refreshActivitySlot, hasTaskDashboard, sidePanelWantsMount, inlineSidePanelShowing, drawerDragging, revealSourceLink, previewExpanded, sidebarOpen,
     sidebarOnScreen, flyoutTriggerRef, flyoutSurfaceRef, flyoutEligible, flyout, expandFrom, expandSidebar,
   }
 }

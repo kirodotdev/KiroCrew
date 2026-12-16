@@ -22,7 +22,7 @@ import type { RootState } from '../../store'
 // loaded these modules (and `matchMedia` is restored for the next one).
 vi.hoisted(() => { vi.resetModules() })
 vi.mock('../../hooks/useVoiceInput', () => ({ useVoiceInput: () => ({ recording: false, transcribing: false, toggle: vi.fn() }), voiceInputSupported: false }))
-vi.mock('../../hooks/usePushToTalk', () => ({ usePushToTalk: () => undefined }))
+vi.mock('../../hooks/usePushToTalk', () => ({ usePushToTalk: () => ({ config: { enabled: false, mode: 'hybrid', binding: { code: 'AltRight' }, holdMs: 500 }, phase: 'idle', holding: false }) }))
 vi.mock('../../api/client', () => ({
   api: {
     sttConfig: vi.fn().mockResolvedValue({ enabled: false, available: false }),
@@ -176,10 +176,10 @@ describe('useComposerPastes', () => {
 
   it('records a send in the paste side table, and nothing for a turn with no paste', () => {
     const turn = buildOutgoingTurn({ text: `see ${TA}`, pastes: [A] }, 'send')
-    storeSentPastes(turn.storedPaste)
+    storeSentPastes(turn.storedPaste, 's1')
     expect(readStoredPaste(turn.wire)).toEqual(expect.objectContaining({ displayTxt: `see ${TA}`, pastes: [A] }))
     const plain = buildOutgoingTurn({ text: 'hi' }, 'send')
-    storeSentPastes(plain.storedPaste)
+    storeSentPastes(plain.storedPaste, 's2')
     expect(readStoredPaste('hi')).toBeNull()
   })
 })

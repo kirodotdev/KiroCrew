@@ -35,6 +35,7 @@ import pytest
 
 import kiro_crew.cron as cron
 from kiro_crew.cron import CronJob, CronSchedule, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 _REPO = Path(__file__).resolve().parents[1]
 _OWNER_DIR = _REPO / "src" / "kiro_crew" / "cron_service"
@@ -195,6 +196,7 @@ _BASE_SERVICE_MEMBERS = (
     "_persist_add_if_absent_locked",
     "_persist_add_locked",
     "_reaper_loop",
+    "_record_continued_run_locked",
     "_record_fingerprint",
     "_release_children_of_removed",
     "_release_jobs_owned_by_locked",
@@ -250,6 +252,7 @@ _BASE_SERVICE_MEMBERS = (
     "list_jobs_async",
     "owner_keys_async",
     "raise_if_store_unreadable",
+    "record_continued_run_async",
     "register_active_session_key",
     "release_jobs_owned_by",
     "remove_job",
@@ -496,7 +499,8 @@ class TestAPatchOnTheFacadeReachesTheMovedCode:
     def test_config_dir_reaches_the_store_readers_and_the_folders(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        (tmp_path / "crons.json").write_text(
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(
             json.dumps({"jobs": [{"id": "a", "name": "n", "message": "run $deploy-helper"}]}),
             encoding="utf-8",
         )
@@ -554,9 +558,12 @@ class TestAPatchUndoesCleanly:
         assert cron.published_config_timezone is original
 
 
+#: The fixtures are version-2 stores, so their save is version 3 and stamps "UTC" on
+#: each unzoned cron job, which fired in UTC then (``zone_default_migration``). Bytes
+#: otherwise as the pre-split module wrote them.
 _BASE_STORE_SHA256 = {
-    "minimal": "4d60217b5d73a346618967791e75a15cef9d046b75e910a8eaa284fa0cbde2a1",
-    "rich": "efcd7d48f3e1f1124c9f3bbb0c0110aef37344317b631655cf748de9b2cd3553",
+    "minimal": "fc05bc495b98a5eea86d137e89535e05604478ca561e5b3e5aa4952fe388c5d8",
+    "rich": "00df4f2b7590bdb6e84dc85d1217f678f7d019f0fbd32c11c64d268d9a70e354",
 }
 
 
@@ -629,10 +636,11 @@ class TestTheStoreBytesAreUnchanged:
     @staticmethod
     def _save_fixture(fixture: str, tmp_path: Path) -> bytes:
         source = _REPO / "src" / "kiro_crew" / "tests_fixtures" / fixture / "crons.json"
-        shutil.copy(source, tmp_path / "crons.json")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(source, tmp_path / _CRONS_FILE)
         svc = CronService(base_dir=tmp_path)
         svc._save()
-        return (tmp_path / "crons.json").read_bytes()
+        return (tmp_path / _CRONS_FILE).read_bytes()
 
     @pytest.mark.parametrize("fixture", sorted(_BASE_STORE_SHA256))
     def test_a_shipped_fixture_saves_to_the_same_bytes(self, fixture: str, tmp_path: Path) -> None:
@@ -666,17 +674,18 @@ class TestTheStoreBytesAreUnchanged:
         )
 
     def test_every_field_round_trips_byte_for_byte_in_stored_order(self, tmp_path: Path) -> None:
-        document = {"version": 2, "jobs": [_full_record()]}
-        (tmp_path / "crons.json").write_text(json.dumps(document), encoding="utf-8")
+        document = {"version": 3, "jobs": [_full_record()]}
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(document), encoding="utf-8")
         svc = CronService(base_dir=tmp_path)
         assert [j.id for j in svc._jobs] == ["abcd1234"]
         svc._save()
-        assert (tmp_path / "crons.json").read_text(encoding="utf-8") == json.dumps(
+        assert (tmp_path / _CRONS_FILE).read_text(encoding="utf-8") == json.dumps(
             document, indent=2
         )
 
     def test_the_encoder_and_decoder_are_inverse(self) -> None:
-        document = {"version": 2, "jobs": [_full_record()]}
+        document = {"version": 3, "jobs": [_full_record()]}
         jobs = cron.decode_jobs(json.dumps(document).encode("utf-8"))
         assert jobs is not None
         assert cron.encode_store(jobs) == json.dumps(document, indent=2)

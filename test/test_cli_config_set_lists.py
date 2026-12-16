@@ -210,9 +210,7 @@ def test_parse_list_value_returns_the_json_list_or_refuses():
         _parse_list_value(TRUSTED, "[a,b]")
 
 
-# --------------------------------------------------------------------------- #
 # --value-base64: the value as one attached token, so no shell can rewrite it
-# --------------------------------------------------------------------------- #
 
 EXTRA_PATHS = "skills.extra_paths"
 #: Base64 of ``["C:/my skills/a&b's/é"]`` -- padded, and carrying a non-ASCII letter.
@@ -396,3 +394,122 @@ def test_decode_value_base64_is_strict_standard_base64():
             _decode_value_base64(bad)
     with pytest.raises(ValueError, match="UTF-8"):
         _decode_value_base64("/w==")
+
+
+# A typed Windows path: PowerShell passes its backslashes through unchanged, and JSON
+# reads a single backslash as the start of an escape.
+
+#: What ``config set skills.extra_paths '["C:\tools\bin"]'`` receives from PowerShell 7
+#: (and ``'[\"C:\tools\bin\"]'`` from Windows PowerShell 5.1): ``\t`` and ``\b`` decode
+#: to a tab and a backspace.
+TYPED_PATH = r'["C:\tools\bin"]'
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        TYPED_PATH,
+        r'["D:\repos\new-skills"]',  # a carriage return and a line feed
+        r'["C:\\kept", "C:\temp"]',  # the second item only
+        r'["\u0009"]',  # an escape spelled out
+        r'["say \"hi\"\tthere"]',  # an escaped quote beside it
+    ],
+    ids=["tab-and-backspace", "cr-and-lf", "second-item", "u-escape", "escaped-quote-too"],
+)
+def test_an_item_holding_a_control_character_is_refused_and_writes_nothing(home, capsys, typed):
+    _set(home, EXTRA_PATHS, '["/opt/skills"]')
+    before = (home / "config.json").read_text(encoding="utf-8")
+    err = _refused(home, EXTRA_PATHS, typed, capsys=capsys)
+    assert (home / "config.json").read_text(encoding="utf-8") == before
+    assert "holds a control character" in err
+    assert "write each backslash in a path twice" in err
+    assert "--value-base64=<token>" in err
+    assert "a newline is saved in config.json with kirocrew config edit." in err
+
+
+def test_the_backslash_hint_retries_with_doubled_backslashes(home, capsys):
+    err = _refused(home, EXTRA_PATHS, TYPED_PATH, capsys=capsys)
+    retry_lines = [ln for ln in err.splitlines() if "kirocrew config set" in ln]
+    assert retry_lines == [
+        r"""     PowerShell 7.3+, sh:    kirocrew config set skills.extra_paths '["C:\\tools"]'""",
+        r"""     Windows PowerShell 5.1: kirocrew config set skills.extra_paths '[\"C:\\tools\"]'""",
+    ]
+    # The example, as either shell hands it over, stores the path it shows.
+    assert _parse_list_value(EXTRA_PATHS, r'["C:\\tools"]') == ["C:\\tools"]
+
+
+def test_the_backslash_hint_never_pastes_an_unsafe_key(home, capsys):
+    bad_key = "telegram.accounts.main; printf INJECTED; #.allowed_user_ids"
+    err = _refused(home, bad_key, TYPED_PATH, capsys=capsys)
+    retry_lines = [ln for ln in err.splitlines() if "kirocrew config set" in ln]
+    assert len(retry_lines) == 2
+    assert all("<key>" in ln and "INJECTED" not in ln for ln in retry_lines)
+
+
+def test_doubled_backslashes_store_the_typed_path(home):
+    _set(home, EXTRA_PATHS, r'["C:\\tools\\bin"]')
+    assert _read(home / "config.json")["skills"]["extra_paths"] == ["C:\\tools\\bin"]
+
+
+@pytest.mark.parametrize(
+    ("typed", "shown"),
+    [
+        (r'["C:\Tools\bin"]', r"""'["C:\Tools\bin"]'"""),  # \T is no escape
+        (r"""["C:\Users\O'Neill\tools"]""", r"""'["C:\Users\O'Neill\tools"]'"""),
+        ('["C:\\Tools\u202ebin"]', r"""'["C:\Tools\u202ebin"]'"""),
+    ],
+    ids=["capital-t", "apostrophe", "unprintable-escaped"],
+)
+def test_a_backslash_that_is_no_json_escape_gets_the_backslash_hint(home, capsys, typed, shown):
+    err = _refused(home, EXTRA_PATHS, typed, capsys=capsys)
+    # The value is shown as typed: repr would show each backslash twice, and escape an
+    # apostrophe beside a double quote.
+    assert f"expected a JSON array, got {shown}\n" in err
+    assert "write each backslash in a path twice" in err
+    assert "stripped the quotes" not in err
+    assert "config edit" not in err
+
+
+@pytest.mark.parametrize(
+    ("typed", "shown"),
+    [
+        ("[a,b]", "'[a,b]'"),
+        # Windows PowerShell 5.1 strips the quotes of '["C:\\tools"]'
+        (r"[C:\\tools]", r"'[C:\\\\tools]'"),
+        (r"C:\tools,C:\bin", r"'C:\\tools,C:\\bin'"),
+    ],
+    ids=["no-backslash", "doubled-path-without-quotes", "comma-list"],
+)
+def test_a_value_doubled_backslashes_do_not_mend_keeps_the_quote_hint(home, capsys, typed, shown):
+    err = _refused(home, EXTRA_PATHS, typed, capsys=capsys)
+    assert f"expected a JSON array, got {shown}\n" in err  # main's repr echo
+    assert "stripped the quotes" in err
+    assert "backslash" not in err
+
+
+def test_an_encoded_item_holding_a_control_character_is_refused(home, capsys):
+    token = base64.b64encode(TYPED_PATH.encode("utf-8")).decode("ascii")
+    err = _refused_encoded(home, capsys=capsys, key=EXTRA_PATHS, token=token)
+    assert "holds a control character" in err
+    assert "write each backslash in a path twice" in err
+    assert "a newline is saved in config.json with kirocrew config edit." in err
+    assert not (home / "config.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("typed", "number"),
+    [
+        (r'[{"repo": "a/b"}, {"name": "x", "repo": "C:\new"}]', 2),
+        (r'[{"C:\temp": 1}]', 1),
+        (r'["ok", ["C:\temp"]]', 2),
+        (r'[{"a": [{"b": "C:\temp"}]}]', 1),
+    ],
+    ids=["object-value", "object-key", "nested-list", "three-levels-down"],
+)
+def test_parse_list_value_looks_inside_an_item(typed, number):
+    with pytest.raises(ValueError, match=f"item {number} holds a control character"):
+        _parse_list_value(TRUSTED, typed)
+
+
+def test_parse_list_value_keeps_items_with_no_control_character():
+    assert _parse_list_value(TRUSTED, '[{"repo": "a/b"}, 7, null]') == [{"repo": "a/b"}, 7, None]

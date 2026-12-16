@@ -42,6 +42,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Final, Mapping, Sequence, cast
 
@@ -50,6 +52,8 @@ from kiro_crew.crew_log.entry_types import (
     DASHBOARD_REFUSED_ENTRY_TYPE,
     DASHBOARD_VALUE_BYTES,
     MISTAKE_CORRECTED_CODE,
+    MISTAKE_NAME_CODES,
+    MISTAKE_PAGE_CODES,
     MISTAKES_FOLD_NAME,
 )
 from kiro_crew.dashboard_templates.manifest import FIELD_TYPES, FieldSpec, Shape, TemplateManifest
@@ -134,7 +138,8 @@ class Instance:
 #: Keyed by the STATE STRING, which is what lets this table live here rather than in
 #: :mod:`kiro_crew.dashboard_package`: the Model type travels from this module to that
 #: one, so a type import back would close a cycle. The two halves are pinned against
-#: each other by ``test_dashboard_package`` -- a state added there with no row here
+#: each other by ``test_every_state_the_reader_can_answer_with_has_a_refusal_beside_it``
+#: (``test/test_dynamic_dashboard.py``) -- a state added there with no row here
 #: would reach an agent as a bare "no package", which is the wrong instruction for two
 #: of the three.
 #:
@@ -151,11 +156,11 @@ PACKAGE_REFUSALS: Final[dict[str, str]] = {
 #: create one, tell a human, stop reaching for it.
 _PACKAGE_REMEDIES: Final[dict[str, str]] = {
     "empty": (
-        "this crewmate has no dashboard package yet, so it has no field to write: "
+        "this Bot has no dashboard package yet, so it has no field to write: "
         "create one with a Model that declares this field, then write it"
     ),
     "error": (
-        "this crewmate's dashboard package has a Model that does not load, so there is "
+        "this Bot's dashboard package has a Model that does not load, so there is "
         "nothing to check a write against -- ask the human to repair or replace the "
         "package"
     ),
@@ -197,7 +202,7 @@ def type_holds(declared: str, value: Any) -> bool:
     THE SAME RULE as ``projection._dashboard_type_holds``, deliberately duplicated:
     the fold cannot import this module and this module cannot live in
     ``projection`` (the manifest imports the fold names, so the cycle closes the
-    other way). ``test_dashboard_agentic`` pins the two against one table of cases.
+    other way). ``test_dynamic_dashboard`` pins the two against one table of cases.
 
     A bool is NOT a number. Python says ``isinstance(True, int)``, so without the
     exclusion a crewmate writing ``true`` into a ``number`` field would pass and the
@@ -411,7 +416,7 @@ def check_write(
         raise WriteRefused(
             "no_instance",
             field,
-            "this crewmate has no dashboard yet, so it has no field to write: adopt a "
+            "this Bot has no dashboard yet, so it has no field to write: adopt a "
             "template first, then write its agentic fields",
         )
     writable = agentic_fields(instance.manifest)
@@ -597,6 +602,8 @@ def _mistake_group(
     An empty *code* matches on the FIELD only, which is what a refusal about a name
     wants: the agent reached ``credits_total`` and it does not matter whether last
     time that was an unknown field or a non-agentic one -- the lesson is the name.
+    Only a NAME group is that lesson: a value mistake on the same name was answered by
+    a write to that very name, so quoting it would say the refused name "worked".
     """
     if not isinstance(mistakes, Mapping):
         return None
@@ -609,16 +616,16 @@ def _mistake_group(
             continue
         if code and str(group.get("code") or "") != code:
             continue
+        if not code and str(group.get("code") or "") not in _NAME_CODES:
+            continue
         # The fold orders by count, so the FIRST match is the one worth quoting.
         if best is None:
             best = group
     return best
 
 
-#: Refusal codes that are about the field NAME. A group under one of these is
-#: answered by an accepted write to a DIFFERENT field: the lesson is which name to
-#: use, so a write to the same name cannot be its answer.
-_NAME_CODES: Final[frozenset[str]] = frozenset({"unknown_field", "field_not_agentic"})
+#: Refusal codes about the field NAME, answered by a write to a DIFFERENT field.
+_NAME_CODES: Final[frozenset[str]] = MISTAKE_NAME_CODES
 
 #: Refusal codes that are about the VALUE. A group under one of these is answered
 #: by an accepted write to the SAME field, because the name was right and the value
@@ -653,7 +660,9 @@ def correction_entry(
     * a NAME group (``unknown_field``, ``field_not_agentic``) is answered by a write
       to a DIFFERENT field -- the lesson is which name to use;
     * a VALUE group (``wrong_type`` and its siblings) is answered by a write to the
-      SAME field -- the name was right and the value was not.
+      SAME field -- the name was right and the value was not;
+    * a PAGE group (``no_instance`` and its siblings) is answered by ANY accepted
+      write -- the page that was missing or broken is in force now.
 
     ``None`` when the book holds no such group, so an ordinary write appends no
     second entry.
@@ -675,7 +684,7 @@ def correction_entry(
         code = str(group.get("code") or "")
         if not named or (group.get("corrected_to") or []):
             continue
-        if code in _VALUE_CODES and named == field:
+        if code in MISTAKE_PAGE_CODES or (code in _VALUE_CODES and named == field):
             wrong.add(named)
         elif code in _NAME_CODES and named != field:
             wrong.add(named)
@@ -745,6 +754,16 @@ def fields_for_agent(
     current = values if isinstance(values, Mapping) else None
     stamps = written_at if isinstance(written_at, Mapping) else {}
     upkeep = dashboard_upkeep.upkeep_rows(instance.manifest, slug)
+    # Preview on, and only with a read in hand: each agentic row then says how long
+    # its value stays current and whether it is out of date now (``stale_line``'s rule).
+    aging = current is not None and stale_fields_enabled()
+    stale_after: dict[str, str] = {}
+    out_of_date: set[str] = set()
+    if aging:
+        import time
+
+        stale_after = stale_after_map(instance.manifest, stamps)
+        out_of_date = {n for n, _a, _l in stale_fields(instance.manifest, stamps, time.time())}
     for name, spec in sorted(instance.manifest.fields.items()):
         row: dict[str, Any] = {"field": name, "type": spec.type}
         # The WHOLE shape, so the first write can be the right one: a type alone
@@ -762,6 +781,11 @@ def fields_for_agent(
                     row["value"] = current[name]
                     if stamps.get(name):
                         row["written_at"] = str(stamps[name])
+            if aging:
+                row["stale_after_s"] = stale_after_seconds(spec)
+                if name in stale_after:
+                    row["stale_after"] = stale_after[name]
+                row["stale"] = name in out_of_date
         else:
             row["source"] = "fold"
             row["fold"] = spec.fold
@@ -813,24 +837,20 @@ def fold_summary(value: Any) -> str:
         return type(value).__name__
 
 
-def _read_page(slug: str) -> tuple[Any, TemplateManifest | None, str]:
-    """The record a crewmate's tab shows, its parsed manifest, and the lock line.
+def _read_page(slug: str) -> tuple[Any, TemplateManifest | None]:
+    """The record a crewmate's tab shows and its parsed manifest.
 
     The manifest is ``None`` when there is no page in force. The record is ``None``
     then too, except for an UNADOPTED record with no default to show -- a crewmate with
     no page named for it -- which comes back as the stored record: whether its tab
-    draws the suggestions page is :func:`shows_suggestions`'s question to answer. The
-    lock line is the store's own refusal (``LOCKED_REFUSAL``) while the person's lock
-    is set, else ``""``; it is read off the stored record BEFORE any fallback, because
-    the default page carries no lock of its own, so it can be set while there is no
-    page. TOTAL: a record that cannot be read is no page and no lock line.
+    draws the suggestions page is :func:`shows_suggestions`'s question to answer.
+    TOTAL: a record that cannot be read is no page.
     """
     try:
         from kiro_crew.dashboard_templates import instance as instance_store
         from kiro_crew.dashboard_templates.manifest import parse_manifest
 
         record = instance_store.read(slug)
-        locked = instance_store.LOCKED_REFUSAL if getattr(record, "structure_locked", False) else ""
         if getattr(record, "package_slug", ""):
             # The crewmate's own package is in force: its Model is the page's, read
             # the way `dashboard_write` reads it, so the block names the right fields.
@@ -838,18 +858,18 @@ def _read_page(slug: str) -> tuple[Any, TemplateManifest | None, str]:
 
             package = dashboard_package.read_package_model(slug)
             if package.from_package and package.model is not None:
-                return record, package.model.manifest, locked
+                return record, package.model.manifest
         if record.state == instance_store.STATE_EMPTY:
             fallback = instance_store.default_instance(slug)
             if fallback is None:
-                return record, None, locked
+                return record, None
             record = fallback
         elif record.state not in (instance_store.STATE_LIVE, instance_store.STATE_STALE):
-            return None, None, locked
-        return record, parse_manifest(dict(record.manifest)), locked
+            return None, None
+        return record, parse_manifest(dict(record.manifest))
     except Exception:
         logger.debug("no dashboard page in force for %r", slug, exc_info=True)
-        return None, None, ""
+        return None, None
 
 
 def _package_manifest(slug: str) -> TemplateManifest | None:
@@ -880,7 +900,7 @@ def page_in_force(slug: str) -> tuple[Any, TemplateManifest] | None:
     The one lookup :func:`turn_block` and ``dashboard_upkeep`` share, so the block and
     the upkeep scripts always describe one page.
     """
-    record, manifest, _locked = _read_page(slug)
+    record, manifest = _read_page(slug)
     if record is None or manifest is None:
         return None
     return record, manifest
@@ -940,9 +960,8 @@ def package_on_screen(slug: str) -> str:
     """The package crewmate *slug*'s Dashboard tab draws, or ``""`` for its template page.
 
     The read route's rule (``member_dashboard._serve``), for a reader that holds no
-    request: a pinned package is in force; a record that released packages, or one
-    under the person's lock, draws its template; only an older unlocked record looks
-    the package up by binding, and then only one a person cut a version of. TOTAL:
+    request: a pinned package is in force; a record that released packages draws its
+    template; only an older record looks the package up by binding, and then only one a person cut a version of. TOTAL:
     an unreadable record is no package.
     """
     try:
@@ -981,16 +1000,563 @@ def shows_suggestions(slug: str, record: Any, *, package_slug: str) -> bool:
     return str(getattr(record, "template_id", "") or "") != slug
 
 
+def tab_shows_suggestions(slug: str) -> bool:
+    """Whether crewmate *slug*'s Dashboard tab shows the suggestions page right now.
+
+    The answer :func:`turn_block` gives, for a caller that only needs the yes or no:
+    the stored instance record, no template page in force, no package on screen,
+    and :func:`shows_suggestions` on that. A template page in
+    force, a page named for the crewmate, or a package the tab draws is ``False``.
+    TOTAL: a dashboard that cannot be read answers ``False``, so nothing is asked of
+    a crewmate whose page might be there. Blocking IO.
+    """
+    try:
+        record, manifest = _read_page(slug)
+    except Exception:
+        logger.debug("dashboard: %r's page could not be read", slug, exc_info=True)
+        return False
+    if record is None or manifest is not None:
+        return False
+    package_slug = package_on_screen(slug)
+    return shows_suggestions(slug, record, package_slug=package_slug)
+
+
+def page_offer_target(slug: str) -> dict[str, str] | None:
+    """What a page crewmate *slug* writes for itself would replace, or ``None``.
+
+    ``{"replaces": <title>, "template_id": <id>}`` while a template page is in force,
+    whether the person adopted it or it is the page named for the crewmate. ``None``
+    for the suggestions page (that crewmate writes its page with no card), once the
+    crewmate has a page of its own (a package on screen, or one bound to it), or when
+    the tab cannot be read. The read route's own answers, so the card
+    names the page the person actually sees. TOTAL. Blocking IO.
+    """
+    try:
+        if bound_package(slug):
+            return None
+        record, manifest = _read_page(slug)
+        if record is None:
+            return None
+        if manifest is None:
+            return None
+        if manifest.id == _package_manifest_id() or str(getattr(record, "package_slug", "")):
+            return None
+        return {"replaces": str(manifest.title or manifest.id), "template_id": str(manifest.id)}
+    except Exception:
+        logger.debug("dashboard: %r's page offer target is unreadable", slug, exc_info=True)
+        return None
+
+
 #: The block for a crewmate whose tab shows the suggestions page. No fields and no
 #: upkeep pointer: with no page in force there is nothing to write.
+#: What a crewmate's turn says while its tab shows the suggestions page. It rides EVERY
+#: turn, so it states where the page stands and never asks for one: building a page is
+#: the job of the gated build line (``goal_reminder.DASHBOARD_BUILD_LINE``) or of a user
+#: who asks.
+SUGGESTIONS_STATE: str = (
+    "Your Dashboard tab shows the suggestions page: you have no page of your own yet, "
+    "so there are no fields to keep up, and a dashboard_write lands on a page nobody "
+    "sees."
+)
 SUGGESTIONS_LINE: str = (
-    "Your Dashboard tab shows the suggestions page: no page is adopted yet, so there "
-    "are no fields to keep up. To give it a page, dashboard_apply a template_id from "
-    "dashboard_templates, or dashboard_save your own page and then dashboard_apply it."
+    SUGGESTIONS_STATE + " Your progress belongs on a page of your own, not in chat: "
+    "when you have work to report, build your page with the dashboard skill "
+    "(dashboard_save, then dashboard_apply) instead of posting it here. Other "
+    "pictures (a comparison, a flow, a before/after, a cause chain) still get drawn "
+    "as widgets, per Inline Widgets."
 )
 
 
-def turn_block(slug: str) -> str:
+def _crew_panel_on() -> bool:
+    """Whether member sessions mount ``kirocrew-panel``; ``False`` on any read failure,
+    so a block that cannot tell asks for no page. TOTAL."""
+    try:
+        from kiro_crew.members import crew_panel_enabled
+
+        return bool(crew_panel_enabled())
+    except Exception:
+        logger.debug("dashboard: the crew panel switch is unreadable", exc_info=True)
+        return False
+
+
+#: How many unresolved field names the turn block spells out before it counts the rest.
+UNRESOLVED_NAMES_SHOWN: Final[int] = 3
+
+#: A fold field whose fold has had no value for long enough that the page is past
+#: fresh: ``fold_unseen`` promoted, so :func:`unresolved_line` names it.
+NEVER_RESOLVED: Final[str] = "never_resolved"
+#: A ``custom`` field still unseen after a script cron bound to the crewmate has run:
+#: the feed exists and has landed nothing, so the wait is already over.
+NEVER_RESOLVED_CRON: Final[str] = "never_resolved_cron"
+#: How long a ``custom`` field may stay ``fold_unseen`` before it is reported even with
+#: no bound script cron that has run. ``custom`` only: it fills from nothing but a
+#: script cron, so a day empty means no bound job is feeding it (the job is bound to no
+#: crewmate, or none exists). Other folds have an empty state that is normal -- a panel
+#: never published, no goal yet, nothing waiting -- and are never promoted. A day
+#: covers a daily job's first run. Measured
+#: on this process's clock from the first turn that saw it unseen; a restart starts it
+#: again, which can only delay a report, never invent one.
+NEVER_RESOLVED_AFTER_S: Final[float] = 24 * 3600.0
+#: How long a ``custom`` field must stay unseen, once a bound script cron has run,
+#: before it is reported. Not zero: the turn block reads with no prime wait, so the
+#: first read after a restart sees a cold fold as unseen even when it holds records.
+#: Five minutes outlasts any prime, so only a fold that is really empty is named.
+NEVER_RESOLVED_CRON_AFTER_S: Final[float] = 300.0
+
+#: When each fold field was first seen unseen, by slot: process memory, bounded.
+_UNSEEN_SINCE: "OrderedDict[str, dict[str, float]]" = OrderedDict()
+_UNSEEN_SLOTS_MAX: Final[int] = 256
+_UNSEEN_LOCK = threading.Lock()
+
+
+def _unseen_for(slot: str, names: list[str], now: float) -> dict[str, float]:
+    """How long each of *names* has been unseen on *slot*, recording the new ones.
+
+    Names that are not unseen on this read are forgotten, so a field that resolves and goes cold
+    again (a unit rollover) starts its wait afresh.
+    """
+    with _UNSEEN_LOCK:
+        known = _UNSEEN_SINCE.pop(slot, {})
+        kept = {name: known.get(name, now) for name in names}
+        if kept:
+            _UNSEEN_SINCE[slot] = kept
+            while len(_UNSEEN_SINCE) > _UNSEEN_SLOTS_MAX:
+                _UNSEEN_SINCE.popitem(last=False)
+    return {name: now - since for name, since in kept.items()}
+
+
+def _bound_cron_has_run(member: str) -> bool:
+    """Whether a script cron bound to crewmate *member* has finished a run. TOTAL."""
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.cron import bound_script_runs_from_disk
+
+        record = KiroCrewConfig.load().agents.get(member)
+        member_id = str(getattr(record, "member_id", "") or "")
+        return bool(member_id) and bool(bound_script_runs_from_disk(member_id))
+    except Exception:
+        logger.debug("dashboard: %r's bound crons could not be read", member, exc_info=True)
+        return False
+
+
+def _promote_unseen(
+    slot: str, member: str, manifest: TemplateManifest, unresolved: dict[str, str]
+) -> None:
+    """Promote ``fold_unseen`` fields that have stayed unseen past their bound, in place.
+
+    A fresh crewmate's page is all ``fold_unseen`` and stays quiet. A ``custom`` field
+    is promoted to :data:`NEVER_RESOLVED_CRON` once a script cron bound to the crewmate
+    has run (the cron failed before it could land, or writes another type) and the
+    field has been unseen for :data:`NEVER_RESOLVED_CRON_AFTER_S`, else to
+    :data:`NEVER_RESOLVED` after :data:`NEVER_RESOLVED_AFTER_S` unseen. No other fold is
+    promoted: an empty panel, goal or waiting fold is a normal state, not a bad binding.
+    """
+    import time
+
+    from kiro_crew.crew_log.entry_types import CUSTOM_FOLD_NAME
+    from kiro_crew.dashboard_feed import FOLD_UNSEEN
+
+    unseen = sorted(name for name, reason in unresolved.items() if reason == FOLD_UNSEEN)
+    waited = _unseen_for(slot, unseen, time.monotonic())
+    custom = [name for name in unseen if manifest.fields[name].fold == CUSTOM_FOLD_NAME]
+    due = [name for name in custom if waited.get(name, 0.0) >= NEVER_RESOLVED_CRON_AFTER_S]
+    if due and _bound_cron_has_run(member):
+        for name in due:
+            unresolved[name] = NEVER_RESOLVED_CRON
+    for name in custom:
+        if unresolved[name] == FOLD_UNSEEN and waited.get(name, 0.0) >= NEVER_RESOLVED_AFTER_S:
+            unresolved[name] = NEVER_RESOLVED
+
+
+def _unresolved_reason(reason: str, fold: str, path: str) -> str:
+    """One reason, in the crewmate prompt file's words."""
+    from kiro_crew import crewmate_prompts
+    from kiro_crew.dashboard_feed import OLDER_VALUE
+
+    if reason == OLDER_VALUE:
+        return crewmate_prompts.text("dashboard.reason_older_value")
+    if reason == NEVER_RESOLVED:
+        return crewmate_prompts.text("dashboard.reason_never_resolved")
+    if reason == NEVER_RESOLVED_CRON:
+        return crewmate_prompts.text("dashboard.reason_never_resolved_cron")
+    return crewmate_prompts.fill("dashboard.reason_path_missing", fold=fold, path=path)
+
+
+def _unresolved_fold_fields(
+    slug: str, member: str, manifest: TemplateManifest, state: Any = None
+) -> dict[str, str]:
+    """The fold fields of *manifest* that do not resolve for this crewmate, with why.
+
+    The page's own read (``member_dashboard.read_fields`` with *state*), so the crewmate is told
+    about the fields its reader's cells are dimmed for. A TREE-keyed fold has no bus
+    scope, so the feed always reports its fields unresolved; they are read cold here
+    the way the live page reads them, and dropped when they resolve. TOTAL: a read
+    that fails reports nothing, because a turn must not claim a field is broken on
+    the strength of a read that never happened. Blocking IO.
+    """
+    if all(spec.agentic for spec in manifest.fields.values()):
+        return {}
+    try:
+        from kiro_crew.crew_log.projection import TREE_PROJECTION_NAMES, read_tree_projection
+        from kiro_crew.dashboard.handlers.member_dashboard import _dashboard_slot, read_fields
+        from kiro_crew.dashboard_feed import (
+            FOLD_UNSEEN,
+            MISSING,
+            OLDER_VALUE,
+            PATH_MISSING,
+            remember_resolved,
+            resolve_path,
+            resolved_before,
+        )
+
+        # NO WAIT for a cold fold's prime: this runs on every prompt build, and a
+        # fold still priming reads as unseen, which `unresolved_line` leaves out.
+        read = read_fields(slug, member, manifest, prime_wait=0, state=state)
+        unresolved = dict(read.unresolved)
+        tree_names = [
+            name
+            for name in unresolved
+            if (manifest.fields[name].fold or "") in TREE_PROJECTION_NAMES
+        ]
+        if tree_names:
+            slot = _dashboard_slot(member, slug)
+            trees: dict[str, Any] = {}
+            for name in tree_names:
+                fold = manifest.fields[name].fold or ""
+                if fold not in trees:
+                    try:
+                        trees[fold] = read_tree_projection(slot, fold).value
+                    except Exception:
+                        trees[fold] = MISSING
+                if trees[fold] is MISSING:
+                    continue
+                if resolve_path(trees[fold], manifest.fields[name].path or "") is MISSING:
+                    # The tree HAS a value, so a miss is the path, not an unseen fold.
+                    if unresolved[name] == FOLD_UNSEEN:
+                        unresolved[name] = (
+                            OLDER_VALUE if name in resolved_before(slot) else PATH_MISSING
+                        )
+                    continue
+                unresolved.pop(name)
+                remember_resolved(slot, [name])
+        _promote_unseen(_dashboard_slot(member, slug), member, manifest, unresolved)
+        return unresolved
+    except Exception:
+        logger.debug("dashboard: %r's fields could not be read for its turn", slug, exc_info=True)
+        return {}
+
+
+def unresolved_line(manifest: TemplateManifest, unresolved: Mapping[str, str]) -> str:
+    """The turn block's line naming each fold field that did not resolve, or ``""``.
+
+    Only the causes the crewmate can fix are named: a path not found in a fold that
+    HAS a value, a field that resolved before and stopped, and a field that has NEVER
+    resolved past its bound (:func:`_promote_unseen`). A fold that has produced no value
+    yet (``fold_unseen``, which includes a panel never published) is no broken binding
+    while the page is fresh -- a new crewmate on its shipped page is in exactly that
+    state -- so it is left out until the bound promotes it, and once the fold has a
+    value a wrong path shows as ``path_missing``.
+
+    Capped at :data:`UNRESOLVED_NAMES_SHOWN` names with the rest counted, so a page
+    whose every binding broke still costs the turn one line.
+    """
+    from kiro_crew import crewmate_prompts
+    from kiro_crew.dashboard_feed import FOLD_UNSEEN
+
+    names = sorted(
+        name
+        for name, reason in unresolved.items()
+        if name in manifest.fields and reason != FOLD_UNSEEN
+    )
+    if not names:
+        return ""
+    shown = []
+    for name in names[:UNRESOLVED_NAMES_SHOWN]:
+        spec = manifest.fields[name]
+        why = _unresolved_reason(unresolved[name], spec.fold or "", spec.path or "")
+        shown.append(f"{name} ({why})")
+    listed = ", ".join(shown)
+    rest = len(names) - UNRESOLVED_NAMES_SHOWN
+    if rest > 0:
+        listed += " " + crewmate_prompts.fill("dashboard.unresolved_more", n=str(rest))
+    return crewmate_prompts.fill("dashboard.unresolved", fields=listed)
+
+
+#: The feature preview (``dashboard.feature_previews``) that marks out-of-date agentic
+#: fields on the page and names them in the turn block. Off: nothing here runs.
+STALE_FIELDS_PREVIEW: Final[str] = "dashboard_stale_fields"
+#: How long an agentic value stays current when its field declares no
+#: ``stale_after_s``: a day, the daily review's cadence, so a field the crewmate
+#: keeps on that cadence is never marked.
+AGENTIC_STALE_AFTER_DEFAULT_S: Final[int] = 24 * 3600
+
+
+def stale_fields_enabled() -> bool:
+    """Whether the :data:`STALE_FIELDS_PREVIEW` preview is on. ``False`` on any read
+    failure, so a config that cannot be read changes nothing. TOTAL."""
+    try:
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.edition_locks import feature_previews
+
+        previews = feature_previews(KiroCrewConfig.load().dashboard.feature_previews)
+    except Exception:  # noqa: BLE001 -- an unreadable config reads as off
+        return False
+    return isinstance(previews, dict) and previews.get(STALE_FIELDS_PREVIEW) is True
+
+
+def stale_after_seconds(spec: FieldSpec) -> int:
+    """How long *spec*'s written value stays current; ``0`` means never stale."""
+    declared = spec.stale_after_s
+    return AGENTIC_STALE_AFTER_DEFAULT_S if declared is None else int(declared)
+
+
+def _stamp_epoch(stamp: Any) -> float | None:
+    """An ISO stamp with an offset (the fold's ``at``) as epoch seconds, or ``None``."""
+    from datetime import datetime
+
+    if not isinstance(stamp, str) or not stamp:
+        return None
+    try:
+        when = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        # The fold always writes an offset; a stamp without one is not the fold's.
+        return None
+    return when.timestamp()
+
+
+def stale_after_map(manifest: TemplateManifest, written_at: Mapping[str, str]) -> dict[str, str]:
+    """When each WRITTEN agentic field of *manifest* goes stale, as an ISO stamp.
+
+    The same spelling as a ``custom.latest`` row's ``stale_after``: the log's own write
+    time plus the field's limit, so no writer can claim its value is fresh. A field set
+    to never go stale, or never written (the page already marks it ``missing``), is
+    left out.
+    """
+    from datetime import datetime, timezone
+
+    out: dict[str, str] = {}
+    for name, spec in manifest.fields.items():
+        if not spec.agentic:
+            continue
+        limit = stale_after_seconds(spec)
+        at = _stamp_epoch(written_at.get(name))
+        if limit <= 0 or at is None:
+            continue
+        try:
+            out[name] = datetime.fromtimestamp(at + limit, tz=timezone.utc).isoformat(
+                timespec="seconds"
+            )
+        except (OverflowError, OSError, ValueError):
+            continue
+    return out
+
+
+def page_stale_after(manifest: Any, written_at: Mapping[str, str]) -> dict[str, str] | None:
+    """``read_payload``'s ``stale_after`` for a page: :func:`stale_after_map` with the
+    preview on, ``None`` (the key left out) with it off. TOTAL: a failure is ``None``."""
+    if not stale_fields_enabled():
+        return None
+    try:
+        return stale_after_map(manifest, written_at)
+    except Exception:
+        logger.debug("dashboard: stale_after could not be derived", exc_info=True)
+        return None
+
+
+def stale_fields(
+    manifest: TemplateManifest, written_at: Mapping[str, str], now: float
+) -> list[tuple[str, float | None, int]]:
+    """The agentic fields of *manifest* that are out of date at *now* (epoch seconds).
+
+    Each is ``(name, age in seconds or None when never written, limit)``: a written
+    field past its limit, and a field never written at all. A field set to never go
+    stale (``stale_after_s: 0``) is never listed, written or not. Sorted by name.
+    """
+    out: list[tuple[str, float | None, int]] = []
+    for name, spec in sorted(manifest.fields.items()):
+        if not spec.agentic:
+            continue
+        limit = stale_after_seconds(spec)
+        if limit <= 0:
+            continue
+        at = _stamp_epoch(written_at.get(name))
+        if at is None:
+            out.append((name, None, limit))
+        elif now - at >= limit:
+            out.append((name, now - at, limit))
+    return out
+
+
+def _span(seconds: float) -> str:
+    """A whole span, rounded down, in the largest unit that fits: ``5m``, ``3h``, ``2d``."""
+    whole = max(0, int(seconds))
+    if whole >= 86400:
+        return f"{whole // 86400}d"
+    if whole >= 3600:
+        return f"{whole // 3600}h"
+    return f"{max(1, whole // 60)}m"
+
+
+def stale_line(
+    manifest: TemplateManifest,
+    written_at: Mapping[str, str],
+    now: float,
+    *,
+    shown: int = UNRESOLVED_NAMES_SHOWN,
+) -> str:
+    """The turn block's line naming the out-of-date agentic fields, or ``""``.
+
+    One line, and only when a field IS out of date, because the block rides every
+    turn: a per-field age would change the block every hour, where this list changes
+    only when a field crosses its limit. Capped at *shown* names (default
+    :data:`UNRESOLVED_NAMES_SHOWN`) with the rest counted, as :func:`unresolved_line`
+    is.
+    """
+    from kiro_crew import crewmate_prompts
+
+    stale = stale_fields(manifest, written_at, now)
+    if not stale:
+        return ""
+    named = []
+    for name, age, limit in stale[:shown]:
+        if age is None:
+            named.append(f"{name} ({crewmate_prompts.text('dashboard.stale_never')})")
+        else:
+            why = crewmate_prompts.fill("dashboard.stale_age", age=_span(age), limit=_span(limit))
+            named.append(f"{name} ({why})")
+    listed = ", ".join(named)
+    rest = len(stale) - shown
+    if rest > 0:
+        listed += " " + crewmate_prompts.fill("dashboard.unresolved_more", n=str(rest))
+    return crewmate_prompts.fill("dashboard.stale", fields=listed)
+
+
+def _agentic_written_at(slot: str) -> dict[str, str] | None:
+    """When each agentic field on *slot* was last written, or ``None`` when unknown.
+
+    Read warm only (``cold=False``): a prompt build never folds a slot from scratch,
+    and a slot with no warm cell yet answers ``None`` rather than "never written", so
+    a restart cannot make the turn claim every field is missing. TOTAL.
+    """
+    try:
+        from kiro_crew.crew_log import projection
+
+        value = projection.read_slot_projection(slot, "agentic", cold=False).value
+    except Exception:
+        logger.debug("dashboard: %r's agentic fold is not readable warm", slot, exc_info=True)
+        return None
+    fields = value.get("fields") if isinstance(value, Mapping) else None
+    if not isinstance(fields, Mapping):
+        return {}
+    return {
+        str(name): str(row["at"])
+        for name, row in fields.items()
+        if isinstance(row, Mapping) and isinstance(row.get("at"), str) and row["at"]
+    }
+
+
+def stale_notice(manifest: TemplateManifest, slot: str) -> str:
+    """:func:`stale_line` for the page on *slot*, or ``""``. The caller checks the
+    preview (:func:`stale_fields_enabled`) first. TOTAL."""
+    import time
+
+    if not agentic_fields(manifest):
+        return ""
+    written_at = _agentic_written_at(slot)
+    if written_at is None:
+        return ""
+    try:
+        return stale_line(manifest, written_at, time.time())
+    except Exception:
+        logger.debug("dashboard: the stale line for %r failed", slot, exc_info=True)
+        return ""
+
+
+def _member_page_manifest(slug: str) -> TemplateManifest | None:
+    """The manifest of crewmate *slug*'s page in force, or ``None`` when it has none.
+
+    `turn_block`'s rule for which page is on screen.
+    Blocking IO; raises what the page read raises.
+    """
+    record, manifest = _read_page(slug)
+    if record is None:
+        return None
+    if manifest is None and package_on_screen(slug):
+        manifest = _package_manifest(slug)
+    return manifest
+
+
+def member_stale_line(slug: str, member: str) -> str:
+    """:func:`stale_line` for crewmate *member*'s page in force, for a check-in wake, or
+    ``""``: preview off, crew panel off (no dashboard_write), no page, or nothing out of
+    date. Blocking IO. TOTAL."""
+    if not slug or not member or not stale_fields_enabled() or not _crew_panel_on():
+        return ""
+    try:
+        manifest = _member_page_manifest(slug)
+        if manifest is None:
+            return ""
+        return stale_notice(manifest, _member_slot(member, slug))
+    except Exception:
+        logger.debug("dashboard: no stale line for %r's wake", slug, exc_info=True)
+        return ""
+
+
+def member_stale_state(slug: str, member: str) -> tuple[list[tuple[str, str]], str]:
+    """Crewmate *member*'s out-of-date agentic fields and the line naming them.
+
+    ``([(name, written_at), ...], line)``: each field :func:`stale_fields` lists, with
+    the write stamp it went stale from (``""`` for a field never written), so a caller
+    can tell a new stale period (a later stamp) from the one it already acted on. Under
+    :func:`member_stale_line`'s gates; anything they refuse, or a slot with no warm
+    fold yet, is ``([], "")``. Blocking IO. TOTAL.
+    """
+    import time
+
+    if not slug or not member or not stale_fields_enabled() or not _crew_panel_on():
+        return [], ""
+    try:
+        manifest = _member_page_manifest(slug)
+        if manifest is None or not agentic_fields(manifest):
+            return [], ""
+        slot = _member_slot(member, slug)
+        written_at = _agentic_written_at(slot) if slot else None
+        if written_at is None:
+            if slot:
+                # No warm fold (a Bot nobody opened since a restart): fold it in the
+                # background so a later stale-wake tick can read it.
+                from kiro_crew.crew_log import slot_prime
+
+                slot_prime.schedule(slot, "agentic")
+            return [], ""
+        now = time.time()
+        stale = [
+            (name, written_at.get(name, ""))
+            for name, _age, _limit in stale_fields(manifest, written_at, now)
+        ]
+        if not stale:
+            return stale, ""
+        # The wake books every stale field, so its line names every one of them.
+        return stale, stale_line(manifest, written_at, now, shown=len(stale))
+    except Exception:
+        logger.debug("dashboard: no stale state for %r", slug, exc_info=True)
+        return [], ""
+
+
+def _member_slot(member: str, slug: str) -> str:
+    """The DM slot crewmate *member*'s page reads from, or ``""`` when unknown. TOTAL."""
+    try:
+        from kiro_crew.dashboard.handlers.member_dashboard import _dashboard_slot
+
+        return _dashboard_slot(member, slug)
+    except Exception:
+        logger.debug("dashboard: no slot for %r", slug, exc_info=True)
+        return ""
+
+
+def turn_block(slug: str, member: str = "", *, page_tools: bool = True, state: Any = None) -> str:
     """The ``[DASHBOARD]`` lines for a crewmate's turn, or ``""`` when it has none.
 
     A few lines on purpose: which page is in force, which fields are the crewmate's
@@ -1000,43 +1566,309 @@ def turn_block(slug: str) -> str:
     because a block on every turn is paid for on every turn. Building the block also
     syncs the page's helper scripts, so a crewmate on the page named for it, which
     never commits, still has them.
+
+    With *member* (the crewmate's crew name) the block also reads the page and adds
+    one line naming each FOLD field the crewmate can fix and why
+    (:func:`unresolved_line`). The person's page draws no warning about such a field,
+    so this line is the only place it is reported, and it leaves the block once the
+    field resolves. No read is made without *member* (the apply reply) or with the
+    crew panel off, because the fix is a tool call neither can make. *state*, the
+    dashboard's, makes it the tab's read: the live session's folds, not a later chain's.
+
+    With the ``dashboard_stale_fields`` preview on, the block also names each agentic
+    field that is out of date (:func:`stale_line`), read from the crewmate's DM slot.
+
+    The fields/write line, the out-of-date line and the upkeep pointer are given only
+    to a session that can call the page tools (*page_tools* and the crew panel switch
+    on), because they are instructions to call ``dashboard_fields`` and
+    ``dashboard_write``. Any other session is told only which page is in force.
     TOTAL: a dashboard that cannot be read costs the turn this block, nothing else.
     """
-    record, manifest, locked_line = _read_page(slug)
+    record, manifest = _read_page(slug)
     if record is not None and manifest is None:
         # No template page in force. The read route's rule for which package is on
-        # screen: a lock keeps the template instance there, so a locked crewmate serves
-        # no package. The lock is read off the STORED record, which is what
-        # `locked_line` already is.
-        package_slug = "" if locked_line else package_on_screen(slug)
+        # screen.
+        package_slug = package_on_screen(slug)
         if shows_suggestions(slug, record, package_slug=package_slug):
-            lock = f"\n{locked_line}" if locked_line else ""
-            return "[DASHBOARD]\n" + SUGGESTIONS_LINE + lock
+            if not _crew_panel_on():
+                # ``agent.crew_panel`` off: no kirocrew-panel, so no dashboard_save to
+                # build a page with. Where the tab stands, and nothing to act on.
+                return "[DASHBOARD]\n" + SUGGESTIONS_STATE
+            return "[DASHBOARD]\n" + SUGGESTIONS_LINE
         if package_slug:
             # An older record's bound page, which the tab draws: named from the Model
             # a write is checked against, so the block, the tab and the write agree.
             manifest = _package_manifest(slug)
     if record is None or manifest is None:
-        # The line is the store's own refusal, so the turn and the tool never disagree.
-        return f"[DASHBOARD]\n{locked_line}" if locked_line else ""
+        return ""
     from kiro_crew import dashboard_upkeep  # the upkeep module reads this one
 
     names = sorted(agentic_fields(manifest))
-    writes = ", ".join(names) if names else "none (every field is folded)"
+    fields = ", ".join(names) if names else "none (every field is folded)"
     shows = (
         f"the page you saved with dashboard_save (package version {manifest.version})"
         if manifest.id == _package_manifest_id()
         else f"template {manifest.id} v{manifest.version}"
     )
-    block = (
-        "[DASHBOARD]\n"
-        f"Your Dashboard tab shows {shows}.\n"
-        + (f"{locked_line}\n" if locked_line else "")
-        + f"Fields you write: {writes}. Call dashboard_fields for their shapes and "
-        "current values before dashboard_write."
-    )
+    writes = page_tools and _crew_panel_on()
+    block = "[DASHBOARD]\n" + f"Your Dashboard tab shows {shows}."
+    if writes:
+        block += (
+            f"\nFields you write: {fields}. Call dashboard_fields for their shapes and "
+            "current values before dashboard_write."
+        )
+    if member and writes:
+        # Only when the crewmate can act: with the crew panel off there is no
+        # dashboard_save to call.
+        line = unresolved_line(manifest, _unresolved_fold_fields(slug, member, manifest, state))
+        if line:
+            block += "\n" + line
+    # The out-of-date line, preview on only, read from the crewmate's DM slot.
+    if writes and member and names and stale_fields_enabled():
+        page_slot = _member_slot(member, slug)
+        stale = stale_notice(manifest, page_slot) if page_slot else ""
+        if stale:
+            block += "\n" + stale
     dashboard_upkeep.sync(slug, page=(record, manifest))
-    return block + ("\n" + dashboard_upkeep.pointer() if names else "")
+    return block + ("\n" + dashboard_upkeep.pointer() if writes and names else "")
+
+
+def unresolved_notice(slug: str, member: str, state: Any = None) -> str:
+    """The ``[DASHBOARD]`` unresolved-field line alone, for a WARM turn, or ``""``.
+
+    A V2 crewmate's essentials rebuild its member section, and so :func:`turn_block`,
+    on every turn. A V1 crewmate (no ``member_id``) gets that section only when a
+    session starts, resumes or is re-injected, so a binding that breaks between warm
+    turns would go unreported. This is the same line under the same gates -- the page
+    in force, the crew panel on -- without the rest of the block, which
+    the section already carried. No upkeep sync: that is the section's job. With the
+    ``dashboard_stale_fields`` preview on it also carries :func:`stale_line`, which a
+    field crosses between warm turns just as a binding breaks. *state* as there. TOTAL.
+    """
+    if not member:
+        return ""
+    try:
+        record, manifest = _read_page(slug)
+        if record is None or not _crew_panel_on():
+            return ""
+        if manifest is None:
+            if not package_on_screen(slug):
+                return ""
+            manifest = _package_manifest(slug)
+            if manifest is None:
+                return ""
+        lines = [unresolved_line(manifest, _unresolved_fold_fields(slug, member, manifest, state))]
+        # The out-of-date line rides here too (preview on), under the same gates as
+        # in `turn_block`.
+        if agentic_fields(manifest) and stale_fields_enabled():
+            lines.append(stale_notice(manifest, _member_slot(member, slug)))
+        text = "\n".join(line for line in lines if line)
+    except Exception:
+        logger.debug("dashboard: %r's warm-turn notice is unreadable", slug, exc_info=True)
+        return ""
+    return f"[DASHBOARD]\n{text}" if text else ""
+
+
+def session_turn_block(slot_key: str) -> str:
+    """The ``[DASHBOARD]`` lines for a ROOT session's turn, or ``""`` when it has none.
+
+    :func:`turn_block`, keyed by the session's own store key
+    (``instance.session_instance_key``), so a session that has ADOPTED a page is told
+    which page its side panel Overview shows. A root session has no page tools (no
+    ``kirocrew-panel``), so it gets no field-write line, out-of-date line or upkeep
+    pointer.
+
+    Only an adopted page counts. A session that never adopted one reads the default
+    page in force (``project-report``) and gets no block: that page is drawn without
+    the session doing anything, and a block on every turn of every root chat would be
+    paid for by sessions that never write a dashboard. The caller owns the root test
+    (``card_lifecycle.is_root_session``); a non-root session has no page, and the
+    gateway refuses to serve one.
+    TOTAL: a page that cannot be read costs the turn this block, nothing else.
+    """
+    try:
+        from kiro_crew.dashboard_templates import instance as instance_store
+
+        key = instance_store.session_instance_key(slot_key)
+        if instance_store.read(key).state == instance_store.STATE_EMPTY:
+            return ""
+    except Exception:
+        logger.debug("no session dashboard block for %r", slot_key, exc_info=True)
+        return ""
+    block = turn_block(key, page_tools=False)
+    if block and _shows_board(key):
+        # Said beside the page name, every turn: the prompt's rule alone was not
+        # kept (a conductor still wrote its "Task board" into the reply). The goal
+        # line rides with it from the turn conductor mode turns on (a new chat or a
+        # mid-chat switch), so the Overview it feeds is never empty or stale.
+        block += "\n" + BOARD_IN_PANEL_LINE + "\n" + BOARD_GOAL_LINE
+    return block
+
+
+#: The rule that keeps the board's Overview (the work-ledger goal) current. The same
+#: words are in the conductor and team-lead prompts and the team-lead / goal-conductor skills.
+GOAL_FIRST_RULE: Final[str] = (
+    "When the person gives a new goal or changes the scope, call `work_ledger_record` "
+    "`action=goal` FIRST, before you dispatch or reply: `new_goal=true` for a new goal, "
+    "a plain rewrite for a scope change. Write one plain sentence for the outcome, then "
+    'one "Done when ..." sentence.'
+)
+
+#: The [DASHBOARD] line that puts the first goal write in front of the lead.
+BOARD_GOAL_LINE: Final[str] = (
+    "The page's Overview is your work-ledger goal. If your ledger has no goal yet, "
+    "record it now. " + GOAL_FIRST_RULE
+)
+
+#: The pages that draw every task from the work ledger and keep themselves current.
+BOARD_TEMPLATES: Final[frozenset[str]] = frozenset({"goal-board", "work-kanban"})
+
+#: The [DASHBOARD] line a root session on one of :data:`BOARD_TEMPLATES` gets.
+BOARD_IN_PANEL_LINE: Final[str] = (
+    "That page IS the task board, in the side panel. The person's tab for it may be "
+    "named Board, not Dashboard: call it the board in the side panel. Do not redraw "
+    "the board or a per-task status list in your reply. Other pictures (a comparison, "
+    "a flow, a before/after, a cause chain) still get drawn as widgets, per Inline "
+    "Widgets. Give what needs the person, then one line on what changed and what is next."
+)
+
+
+def _shows_board(key: str) -> bool:
+    """Whether the page in force for store key *key* is one of :data:`BOARD_TEMPLATES`."""
+    try:
+        _record, manifest = _read_page(key)
+    except Exception:
+        return False
+    return manifest is not None and manifest.id in BOARD_TEMPLATES
+
+
+async def root_session_dashboard_block(slot: Any) -> str:
+    """:func:`session_turn_block` for a Crew Mode chat *slot*, or ``""`` for any other.
+
+    Crew Mode is a ROOT session running a conductor TEMPLATE (``crew_mode``), so only such a slot
+    gets the block: one on another agent (Crew Mode turned off lands on the default
+    template) or on a crewmate (``agent_kind == "member"``, even one carrying the
+    conductor's name) gets none, and its page is left as it is. The root test is the
+    gateway's own (``card_lifecycle.is_root_session``), the one the page's read and
+    write routes apply, asked on the loop as that function requires; the page read
+    runs off it. A crewmate's DM slot is skipped: its block rides in its member
+    section, keyed by the crewmate. TOTAL.
+    """
+    import asyncio
+
+    from kiro_crew import crew_mode
+    from kiro_crew.dashboard.card_lifecycle import is_root_session
+
+    try:
+        if not crew_mode.runs_crew_mode(
+            getattr(slot, "agent", ""),
+            getattr(slot, "agent_kind", ""),
+            stamp=getattr(slot, crew_mode.STAMP_FIELD, ""),
+        ):
+            return ""
+        if getattr(slot, "agent_kind", "") == "member" or getattr(slot, "mode", "") == "member":
+            return ""
+        if not is_root_session(slot):
+            return ""
+        return await asyncio.to_thread(session_turn_block, str(slot.key))
+    except Exception:
+        logger.debug("no session dashboard block for this slot", exc_info=True)
+        return ""
+
+
+#: The page a root session's side panel Overview shows once Crew Mode is on: the
+#: shipped work-ledger board, which the Conductor prompt names as one that keeps
+#: itself current.
+CREW_MODE_BOARD_TEMPLATE: Final[str] = "goal-board"
+
+
+async def adopt_crew_mode_board_on_switch(slot: Any, agent_name: str, state: Any = None) -> None:
+    """After a committed agent switch, adopt the Crew Mode board if this is Crew Mode on.
+
+    Crew Mode is a chat on a conductor TEMPLATE (``crew_mode``), so a switch to one in the
+    template namespace on a ROOT session is Crew Mode turning on. A crewmate that
+    happens to carry the conductor's name is that crewmate, not Crew Mode. The root
+    test is the gateway's own (``is_root_session``), asked on the loop; the page write
+    runs off it. An adoption is told to the open side panel with the frame an agent's
+    ``dashboard_apply`` sends for a session page (``dashboard_instance_changed``,
+    ``{slot}``, owner sockets only), so an Overview opened before the page changed
+    re-reads it. Only a Persistent chat (an unset mode counts as one) adopts: an
+    Incognito or Temporary session may not open sessions, so it cannot conduct. TOTAL.
+    """
+    import asyncio
+
+    from kiro_crew import crew_mode
+    from kiro_crew.dashboard.card_lifecycle import is_root_session
+
+    try:
+        if not crew_mode.runs_crew_mode(
+            agent_name,
+            getattr(slot, "agent_kind", ""),
+            stamp=getattr(slot, crew_mode.STAMP_FIELD, ""),
+        ):
+            return
+        if (getattr(slot, "memory_mode", "") or "persistent") != "persistent":
+            return
+        if getattr(slot, "agent_kind", "") == "member":
+            return
+        # The root test answers "not root yet" while the session tree is still seeding
+        # (boot, before the first slots frame) and asks for the seed. This adoption is
+        # taken once, so it waits for that seed, bounded, instead of reading the
+        # provisional answer as a refusal; a seed that does not land keeps the
+        # fail-closed answer.
+        if not is_root_session(slot):
+            deadline = asyncio.get_running_loop().time() + _BOARD_ADOPTION_SEED_WAIT_SECS
+            while not _lineage_seeded() and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.1)
+            if not is_root_session(slot):
+                return
+        if await asyncio.to_thread(adopt_crew_mode_board, str(slot.key)) and state is not None:
+            state.broadcast_ws_owners("dashboard_instance_changed", {"slot": str(slot.key)})
+    except Exception:
+        logger.warning("Crew Mode board not adopted after the switch", exc_info=True)
+
+
+#: How long :func:`adopt_crew_mode_board_on_switch` waits for the session tree's seed
+#: when the root test could not answer yet. The seed is one fold of the crew log on the
+#: maintenance pool, normally well under a second.
+_BOARD_ADOPTION_SEED_WAIT_SECS: Final[float] = 5.0
+
+
+def _lineage_seeded() -> bool:
+    """Whether there is no seed left to wait for: the session tree's projection is seeded
+    for the current store, or the crew log is off and no seed will ever land. Never raises."""
+    try:
+        from kiro_crew.crew_log import emit as crew_log_emit
+
+        if not crew_log_emit.enabled():
+            return True
+        from kiro_crew.crew_log.session_tree_projection import projection
+
+        return bool(projection().seeded_for_current_store)
+    except Exception:
+        return True
+
+
+def adopt_crew_mode_board(slot_key: str) -> bool:
+    """Put :data:`CREW_MODE_BOARD_TEMPLATE` on a root session's page; whether it did.
+
+    The ordinary adopt (``instance_adopt.adopt_if_empty``), the call an agent's
+    ``dashboard_apply`` of a template makes. Only on a page nothing has been adopted on
+    yet, checked under the instance's own write lock: a page the session or the person
+    chose, even one committed while the switch was still running, is kept, so turning
+    Crew Mode on never replaces it. The caller owns the root test.
+    TOTAL: a page that cannot be read or written leaves the session on its default
+    page, which the side panel still draws.
+    """
+    try:
+        from kiro_crew.dashboard_templates import instance as instance_store
+        from kiro_crew.dashboard_templates.instance_adopt import adopt_if_empty
+
+        key = instance_store.session_instance_key(slot_key)
+        return adopt_if_empty(key, CREW_MODE_BOARD_TEMPLATE) is not None
+    except Exception:
+        logger.warning("Crew Mode board not adopted for %r", slot_key, exc_info=True)
+        return False
 
 
 def _recent_history(history: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
@@ -1091,7 +1923,10 @@ def _recent_mistakes(mistakes: Mapping[str, Any] | None) -> list[dict[str, Any]]
             "reason": str(group.get("reason") or ""),
         }
         fixed = [str(name) for name in (group.get("corrected_to") or []) if name]
-        if fixed:
+        if fixed and row["code"] in MISTAKE_PAGE_CODES:
+            # No other field to use: the page is in force, so its old reason is untrue.
+            row["reason"] = f"answered: a write to {fixed[-1]!r} has landed since"
+        elif fixed:
             row["use_instead"] = fixed[-1]
         out.append(row)
     return out

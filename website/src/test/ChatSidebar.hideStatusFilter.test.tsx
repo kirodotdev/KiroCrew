@@ -1,15 +1,17 @@
 /**
  * Chat sidebar — a status chip's HIDE state.
  *
- * Unread, In progress and Pinned each carry a second control beside their menu
- * row that drops matching sessions instead of keeping only them. The include
- * chips OR together, so a hide is its own filter dimension that ANDs over the
- * result: "Unread + hide In progress" is unread sessions that are NOT running.
- * A chip is either showing-only or hiding, never both — the hide control is
- * offered only while show-only is off — and the active hides always show as one
- * aggregate chip under the header so no row vanishes silently.
+ * Unread, Pinned, Scheduled jobs and Conductor mode carry a hover EyeOff control beside their menu row that
+ * drops matching sessions instead of keeping only them. In progress instead has
+ * a named "Not in progress" row (data-testid="filter-not-running") immediately
+ * below it. The include chips OR together, so a hide is its own filter
+ * dimension that ANDs over the result: "Unread + Not in progress" shows unread
+ * sessions that are NOT running. A chip is either showing-only or hiding, never
+ * both — the hide control is offered only while show-only is off — and the
+ * active hides always show as one aggregate chip under the header so no row
+ * vanishes silently.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest'
 import { render, fireEvent, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -17,6 +19,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import { requestSlotReveal } from '../store/chatSlice'
+import { LOCKED_FEATURE_PREVIEWS, __resetLockedControlsForTests, __setFeaturePreviewLockKnownForTests, applyLockedControls } from '../utils/editionLocks'
 
 // Render framer-motion elements as plain DOM (jsdom can't run projection).
 vi.mock('framer-motion', async () => {
@@ -37,7 +40,14 @@ vi.mock('framer-motion', async () => {
       }
       return React.createElement(tag, { ...clean, ref }, props.children as React.ReactNode)
     })
-  const motion = new Proxy({}, { get: (_t, tag: string) => make(tag) })
+  // One component per tag: a fresh type on every read would remount the subtree.
+  const byTag = new Map<string, ReturnType<typeof make>>()
+  const motion = new Proxy({}, {
+    get: (_t, tag: string) => {
+      if (!byTag.has(tag)) byTag.set(tag, make(tag))
+      return byTag.get(tag)
+    },
+  })
   return {
     motion,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
@@ -153,11 +163,12 @@ describe('status chip hide state', () => {
     const chip = screen.getByTestId('hidden-filter-chip')
     expect(chip.textContent).toContain('Hiding In progress (2), Pinned (1)')
     expect(chip).toHaveAttribute('aria-label', 'Stop hiding In progress and Pinned sessions')
-    // The include chips' row keeps its base-branch button count
+    // The include chips' row keeps its base-branch chip count
     // (AUTOSDE max-two-buttons-per-row): the hide chip is not one of its children.
-    const includeChip = screen.getByRole('button', { name: 'Clear Unread filter' })
+    const includeChip = screen.getByTestId('filter-chip-unread')
     expect(includeChip.parentElement).not.toBe(chip.parentElement)
-    expect(includeChip.parentElement!.querySelectorAll('button')).toHaveLength(1)
+    expect(includeChip.parentElement!.children).toHaveLength(1)
+    expect(includeChip.querySelectorAll('button')).toHaveLength(2)
     // One click drops every hide and leaves the include chip alone.
     fireEvent.click(chip)
     await waitFor(() => expect(shown('running unread')).toBe(true))
@@ -211,24 +222,22 @@ describe('status chip hide state', () => {
     renderSidebar()
     await waitFor(() => expect(shown('running unread')).toBe(true))
     openFilterMenu()
-    const hideButton = await screen.findByTestId('filter-hide-running')
-    expect(hideButton).toHaveAttribute('aria-label', 'Hide sessions matching In progress')
+    const hideButton = await screen.findByTestId('filter-not-running')
     fireEvent.click(hideButton)
     await waitFor(() => expect(shown('running unread')).toBe(false))
     expect(localStorage.getItem(RUNNING_HIDDEN)).toBe('1')
-    expect(screen.getByTestId('filter-hide-running')).toHaveAttribute('aria-label', 'Stop hiding In progress sessions')
-    fireEvent.click(screen.getByTestId('filter-hide-running'))
+    fireEvent.click(screen.getByTestId('filter-not-running'))
     await waitFor(() => expect(shown('running unread')).toBe(true))
     expect(localStorage.getItem(RUNNING_HIDDEN)).toBe('0')
   })
 
-  it('show-only and hide are exclusive: turning show-only on drops the hide, and the hide is only offered while show-only is off', async () => {
+  it('show-only and hide are exclusive: turning either on drops the other, and the Not in progress row stays in the menu', async () => {
     localStorage.setItem(RUNNING_HIDDEN, '1')
     renderSidebar()
     await waitFor(() => expect(shown('idle read')).toBe(true))
     expect(shown('running unread')).toBe(false)
     openFilterMenu()
-    await screen.findByTestId('filter-hide-running')
+    await screen.findByTestId('filter-not-running')
     // Clicking the row goes to show-only and drops the hide.
     const row = screen.getAllByRole('menuitem').find(el => el.textContent?.startsWith('In progress'))!
     fireEvent.click(row)
@@ -236,16 +245,12 @@ describe('status chip hide state', () => {
     expect(shown('idle read')).toBe(false)
     expect(localStorage.getItem(RUNNING_ONLY)).toBe('1')
     expect(localStorage.getItem(RUNNING_HIDDEN)).toBe('0')
-    // From show-only there is no one-click path to a hide: the row holds its
-    // check and the control is gone, so the next click only turns show-only off.
-    expect(screen.queryByTestId('filter-hide-running')).toBeNull()
-    fireEvent.click(screen.getAllByRole('menuitem').find(el => el.textContent?.startsWith('In progress'))!)
-    await waitFor(() => expect(shown('idle read')).toBe(true))
-    expect(shown('running unread')).toBe(true)
-    expect(localStorage.getItem(RUNNING_ONLY)).toBe('0')
-    expect(localStorage.getItem(RUNNING_HIDDEN)).toBe('0')
-    // Now the control is back, and hiding keeps show-only off.
-    fireEvent.click(await screen.findByTestId('filter-hide-running'))
+    // The Not in progress row stays while show-only is on, unchecked, so the
+    // menu keeps its shape, and one click on it goes straight to the hide.
+    const notRow = screen.getByTestId('filter-not-running')
+    expect(notRow).toHaveAttribute('role', 'menuitemcheckbox')
+    expect(notRow).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(notRow)
     await waitFor(() => expect(shown('running unread')).toBe(false))
     expect(shown('idle read')).toBe(true)
     expect(localStorage.getItem(RUNNING_ONLY)).toBe('0')
@@ -277,7 +282,7 @@ describe('status chip hide state', () => {
     openFilterMenu()
     // Other hideable rows do offer the control, so the menu is open and the
     // omission below is this row's, not a missing menu.
-    await screen.findByTestId('filter-hide-running')
+    await screen.findByTestId('filter-not-running')
     expect(screen.queryByTestId('filter-hide-unread')).toBeNull()
     const row = screen.getAllByRole('menuitem').find(el => el.textContent?.startsWith('Unread'))!
     const check = row.querySelector('.lucide-check')
@@ -330,7 +335,7 @@ describe('status chip hide state', () => {
     renderSidebar()
     await waitFor(() => expect(shown('idle read')).toBe(true))
     openFilterMenu()
-    await screen.findByTestId('filter-hide-running')
+    await screen.findByTestId('filter-not-running')
     expect(screen.queryByTestId('filter-hide-recent')).toBeNull()
   })
 
@@ -393,5 +398,75 @@ describe('status chip hide state', () => {
       await waitFor(() => expect(shown('idle child')).toBe(true))
       expect(shown('running conductor')).toBe(true)
     })
+  })
+})
+
+describe('the Scheduled jobs chip', () => {
+  const CRON_ONLY = 'mc-session-cron-only'
+  const CRON_HIDDEN = 'mc-session-cron-hidden'
+  const WITH_CRON = [
+    ...SLOTS,
+    { key: 'cron-30b9206c', title: 'Cron: nightly digest', running: false, messages: 3, origin: 'cron' },
+    { key: 'cron-f2714755', title: 'Cron: reviewer tick', running: false, messages: 3, origin: 'cron' },
+  ]
+
+  it('is not offered while no job chat is listed', async () => {
+    renderSidebar()
+    await waitFor(() => expect(shown('idle read')).toBe(true))
+    openFilterMenu()
+    await screen.findByTestId('filter-not-running')
+    expect(screen.queryByTestId('filter-hide-cron')).toBeNull()
+    expect(screen.queryAllByRole('menuitem').some(el => el.textContent?.startsWith('Scheduled jobs'))).toBe(false)
+  })
+
+  it('its hide button drops every job chat, persisted, and names it in the hides chip', async () => {
+    renderSidebar(WITH_CRON)
+    await waitFor(() => expect(shown('Cron: nightly digest')).toBe(true))
+    openFilterMenu()
+    const row = (await screen.findAllByRole('menuitem')).find(el => el.textContent?.startsWith('Scheduled jobs'))!
+    expect(row.textContent).toContain('Scheduled jobs (2)')
+    const hide = screen.getByTestId('filter-hide-cron')
+    expect(hide).toHaveAttribute('aria-label', 'Hide sessions matching Scheduled jobs')
+    fireEvent.click(hide)
+    await waitFor(() => expect(shown('Cron: nightly digest')).toBe(false))
+    expect(shown('Cron: reviewer tick')).toBe(false)
+    expect(shown('idle read')).toBe(true)
+    expect(localStorage.getItem(CRON_HIDDEN)).toBe('1')
+    expect(screen.getByTestId('hidden-filter-chip').textContent).toContain('Hiding Scheduled jobs (2)')
+    // The row stays in the menu while hiding, so the hide can be undone there too.
+    fireEvent.click(screen.getByTestId('filter-hide-cron'))
+    await waitFor(() => expect(shown('Cron: nightly digest')).toBe(true))
+    expect(localStorage.getItem(CRON_HIDDEN)).toBe('0')
+  })
+
+  it('a stored hide survives a reload', async () => {
+    localStorage.setItem(CRON_HIDDEN, '1')
+    renderSidebar(WITH_CRON)
+    await waitFor(() => expect(shown('idle read')).toBe(true))
+    expect(shown('Cron: nightly digest')).toBe(false)
+    expect(screen.getByTestId('hidden-filter-chip').textContent).toContain('Hiding Scheduled jobs (2)')
+  })
+
+  it('show-only keeps the job chats, in a chip row of its own', async () => {
+    localStorage.setItem(CRON_ONLY, '1')
+    localStorage.setItem(UNREAD_ONLY, '1')
+    renderSidebar(WITH_CRON)
+    const chip = await screen.findByTestId('filter-chip-cron')
+    expect(chip.textContent).toContain('Scheduled jobs (2)')
+    expect(chip.parentElement).not.toBe(screen.getByTestId('filter-chip-unread').parentElement)
+    expect(chip.parentElement!.children).toHaveLength(1)
+  })
+})
+
+describe('the Conductor mode hide', () => {
+  it('a stored hide does not apply while conductor mode is off, so no chip names a row the menu lacks', async () => {
+    __setFeaturePreviewLockKnownForTests(true)
+    applyLockedControls([LOCKED_FEATURE_PREVIEWS])
+    onTestFinished(() => __resetLockedControlsForTests())
+    localStorage.setItem('mc-session-crew-hidden', '1')
+    renderSidebar([...SLOTS, { key: 'k-root', title: 'conductor root', running: false, messages: 3, crew_mode_root: true }])
+    await waitFor(() => expect(shown('conductor root')).toBe(true))
+    expect(screen.queryByTestId('hidden-filter-chip')).toBeNull()
+    expect(localStorage.getItem('mc-session-crew-hidden')).toBe('1')
   })
 })

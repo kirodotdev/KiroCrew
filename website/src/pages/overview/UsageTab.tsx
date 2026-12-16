@@ -4,30 +4,31 @@ import { useQuery } from '@tanstack/react-query'
 import { Btn, Card, CardTitle, Badge } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useProvider } from '../../providers'
-import type { NormalizedUsage, TokenEstimate } from '../../providers'
 import { providerUsageQuery } from '../../api/providerUsageQuery'
+import { WrappedUsageCard } from '../wrapped/WrappedHost'
 import { api } from '../../api/client'
-import { reportsCredits } from '../../api/acpBackend'
+import { configuredAcpBackend, reportsCredits, reportsDollars } from '../../api/acpBackend'
 import { failedWithNoData } from '../../api/queryState'
 import { reportForError } from '../../utils/errorReport'
 import type { AcpBackendConfig } from '../../api/acpBackend'
+import { PlanLimitsCard } from './PlanLimitsCard'
 import { TokenDailyChart } from './TokenDailyChart'
 import { TokenStackedAreaChart } from './TokenStackedAreaChart'
 import { formatCost } from '../../utils/formatCost'
+import { parseLocalDay } from '../telemetryRange'
 
-import { fmtCompact, fmtNumber, fmtPercent } from '../../i18n/format'
+import { fmtCompact, fmtDate, fmtElapsed, fmtNumber, fmtPercent, fmtPercentFloor } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
-function fmtNum(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(n)
-}
-
 const EM_DASH = '\u2014'
 
 /** A day's credits, localized, in the Billing card's two decimals; a dash when the day has no figure. */
 function fmtCredits(credits: number | undefined): string {
   return credits == null ? EM_DASH : fmtNumber(credits, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+/** A Billing card amount in its own unit, localized like the rest of the page. */
+function fmtBillingAmount(unit: 'credits' | 'usd' | 'tokens', value: number): string {
+  return unit === 'usd' ? formatCost(value) : unit === 'tokens' ? fmtNumber(value) : fmtCredits(value)
 }
 
 /**
@@ -43,64 +44,12 @@ function fmtCreditsPct(credits: number | undefined, limit: number | undefined): 
   return fmtPercent(credits / limit, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
 }
 
-/** A day's estimated tokens in the locale's short form (`31M`); a dash when the day has no figure. */
-function fmtTokens(tokens: number | undefined): string {
-  return tokens == null ? EM_DASH : fmtCompact(tokens)
-}
-
-type EstimatedTokens = NonNullable<NormalizedUsage['sessions']['estimatedTokens']>
-
-/**
- * Estimated token use for this calendar month and the whole previous one. Kiro
- * CLI records no token counts, so the backend builds these from each
- * turn's context size and request count; the note under the table says so,
- * because a figure shaped like a measurement would otherwise read as one.
- */
-function EstimatedTokensCard({ e, refreshing }: { e: EstimatedTokens; refreshing: boolean }) {
-  const rows: { label: string; value: (p: TokenEstimate) => string }[] = [
-    { label: i18nT('pages.overview.usageTab.estimated_input_tokens'), value: p => fmtCompact(p.input) },
-    { label: i18nT('pages.overview.usageTab.output_tokens'), value: p => fmtCompact(p.output) },
-    { label: i18nT('pages.overview.usageTab.total_tokens'), value: p => fmtCompact(p.input + p.output) },
-    { label: i18nT('pages.overview.usageTab.model_requests'), value: p => fmtNumber(p.requests) },
-  ]
-  return (
-    <Card>
-      <CardTitle><BarChart3 className="lucide-inline" /> {i18nT('pages.overview.usageTab.estimated_tokens')}</CardTitle>
-      {refreshing ? (
-        <div data-testid="usage-estimate-refreshing" className="skeleton h-32 rounded" />
-      ) : (
-        <>
-          {e.incomplete && (
-            <ErrorNotice
-              variant="inline"
-              askAgent
-              className="mb-3"
-              message={i18nT('pages.overview.usageTab.estimated_tokens_incomplete')}
-            />
-          )}
-          <table className="w-full text-sm tabular-nums">
-            <thead>
-              <tr className="text-muted text-left">
-                <th scope="col" className="pb-2"><span className="sr-only">{i18nT('pages.overview.usageTab.estimate_measure')}</span></th>
-                <th scope="col" className="pb-2 font-medium text-right">{i18nT('pages.overview.usageTab.this_month')}</th>
-                <th scope="col" className="pb-2 pl-4 font-medium text-right">{i18nT('pages.overview.usageTab.last_month')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map(r => (
-                <tr key={r.label} className="border-t border-border">
-                  <th scope="row" className="py-1.5 font-normal text-left text-muted">{r.label}</th>
-                  <td className="py-1.5 text-right">{r.value(e.thisMonth)}</td>
-                  <td className="py-1.5 pl-4 text-right">{r.value(e.lastMonth)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <p className="mt-3 text-[12px] text-muted">{i18nT('pages.overview.usageTab.estimated_tokens_note')}</p>
-        </>
-      )}
-    </Card>
-  )
+/** A `YYYY-MM-DD` history day in the app's date format. Parsed as a local
+ *  calendar date: `new Date('2026-11-13')` is UTC midnight, which shows the
+ *  previous day west of UTC. Anything else is shown as-is. */
+function historyDate(value: string): string {
+  const day = parseLocalDay(value)
+  return day ? fmtDate(day) : value
 }
 
 export default function UsageTab() {
@@ -118,6 +67,10 @@ export default function UsageTab() {
     queryFn: () => api.kirocrewConfig(),
   })
   const creditsHarness = reportsCredits(cfgQuery.data)
+  // A loaded config whose harness bills in dollars (Claude Code) records each
+  // turn's tokens and cost instead of credits, so the token card, the daily
+  // token chart and a spend chart in dollars stand in for the credit figures.
+  const dollarHarness = reportsDollars(cfgQuery.data)
   // A config read that failed with nothing cached is said where the card would
   // stand: on a kiro-cli install a silent absence would read as "this harness
   // has no credits". `failedWithNoData`, not `isError`, so the notice holds
@@ -143,58 +96,55 @@ export default function UsageTab() {
   const s = data.sessions
   const b = data.billing
   const pct = b?.percentUsed ?? null
-  // The backend sends an all-zero estimate block to a dashboard with no kiro-cli
-  // sessions, so the estimate shows only when it has something to say: a figure
-  // in either month or on a day, or the unreadable-sessions warning.
-  const e = s.estimatedTokens
-  const hasEstimate = e != null && (
-    e.incomplete
-    || [e.thisMonth, e.lastMonth].some(p => p.input > 0 || p.output > 0 || p.requests > 0)
-    || s.dailyHistory.some(d => d.estTokens != null && d.estTokens > 0)
-  )
-  // The column appears only with the card whose note explains the figures, and
-  // only when the provider reports a per-day estimate, so an older gateway does
-  // not show a column of dashes.
-  const showTokens = hasEstimate && s.dailyHistory.some(d => d.estTokens != null)
+  // The Cost column appears only when a day in the window carries dollars, so a
+  // credit-billed install keeps its table exactly as it was.
+  const showCost = s.dailyHistory.some(d => d.costUsd != null)
 
   return (
     <div className="space-y-4">
+      <WrappedUsageCard />
       {err && <ErrorNotice title={i18nT('pages.sessionsTab.could_not_refresh')} message={err} askAgent />}
+      {/* The account plan windows Codex reports, apart from the token and
+          cost totals below, which count only this install's turns. */}
+      <PlanLimitsCard
+        limits={data.planLimits}
+        defaultBackend={cfgQuery.data ? configuredAcpBackend(cfgQuery.data) : undefined}
+      />
       {b && b.plan && (
         <Card>
           <CardTitle><BarChart3 className="lucide-inline" /> {i18nT('pages.overview.usageTab.billing')}</CardTitle>
           <div className="grid grid-cols-2 gap-x-6 gap-y-2 max-[600px]:grid-cols-1">
             <Row label={i18nT('pages.overview.usageTab.plan')} value={b.plan} />
             <Row label={b.unit === 'tokens' ? i18nT('pages.overview.usageTab.tokens') : b.unit === 'usd' ? i18nT('pages.overview.usageTab.spend') : i18nT('pages.overview.usageTab.credits')}
-              value={b.limit ? `${b.used ?? 0} / ${b.limit}` : String(b.used ?? 0)}
+              value={b.limit
+                ? `${fmtBillingAmount(b.unit, b.used ?? 0)} / ${fmtBillingAmount(b.unit, b.limit)}`
+                : fmtBillingAmount(b.unit, b.used ?? 0)}
               badge={pct != null ? (pct >= 90 ? 'err' : pct >= 70 ? 'warn' : 'ok') : undefined}
-              badgeText={pct != null ? `${pct}%` : undefined} />
+              // Floored, not rounded: the colour compares the exact share, so
+              // the text never shows a line (90%, 100%) the share has not reached.
+              badgeText={pct != null ? fmtPercentFloor(pct / 100) : undefined} />
             {b.resets && <Row label={i18nT('pages.overview.usageTab.resets')} value={b.resets} />}
           </div>
         </Card>
       )}
 
-      {hasEstimate && (
-        <EstimatedTokensCard e={e} refreshing={data.refreshing === true} />
-      )}
-
-      {data.tokens && (
+      {dollarHarness && data.tokens && (
         <Card>
           <CardTitle><BarChart3 className="lucide-inline" /> {i18nT('pages.overview.usageTab.token_usage')}</CardTitle>
           <div className="grid grid-cols-2 gap-x-6 gap-y-2 max-[600px]:grid-cols-1">
-            <Row label={i18nT('pages.overview.usageTab.input_tokens')} value={fmtNum(data.tokens.input)} />
-            <Row label={i18nT('pages.overview.usageTab.output_tokens')} value={fmtNum(data.tokens.output)} />
-            {data.tokens.cacheCreation > 0 && <Row label={i18nT('pages.overview.usageTab.cache_creation')} value={fmtNum(data.tokens.cacheCreation)} />}
-            {data.tokens.cacheRead > 0 && <Row label={i18nT('pages.overview.usageTab.cache_read')} value={fmtNum(data.tokens.cacheRead)} />}
-            <Row label={i18nT('pages.overview.usageTab.total_tokens')} value={fmtNum(data.tokens.total)} />
+            <Row label={i18nT('pages.overview.usageTab.input_tokens')} value={fmtCompact(data.tokens.input)} />
+            <Row label={i18nT('pages.overview.usageTab.output_tokens')} value={fmtCompact(data.tokens.output)} />
+            {data.tokens.cacheCreation > 0 && <Row label={i18nT('pages.overview.usageTab.cache_creation')} value={fmtCompact(data.tokens.cacheCreation)} />}
+            {data.tokens.cacheRead > 0 && <Row label={i18nT('pages.overview.usageTab.cache_read')} value={fmtCompact(data.tokens.cacheRead)} />}
+            <Row label={i18nT('pages.overview.usageTab.total_tokens')} value={fmtCompact(data.tokens.total)} />
             {data.costUsd != null && <Row label={i18nT('pages.overview.usageTab.total_cost')} value={formatCost(data.costUsd)} />}
-            {data.totalTurns != null && data.totalTurns > 0 && <Row label={i18nT('pages.overview.usageTab.total_turns')} value={data.totalTurns} />}
-            {data.totalDurationMs != null && data.totalDurationMs > 0 && <Row label={i18nT('pages.overview.usageTab.total_api_time')} value={`${(data.totalDurationMs / 1000).toFixed(1)}s`} />}
+            {data.totalTurns != null && data.totalTurns > 0 && <Row label={i18nT('pages.overview.usageTab.total_turns')} value={fmtNumber(data.totalTurns)} />}
+            {data.totalDurationMs != null && data.totalDurationMs > 0 && <Row label={i18nT('pages.overview.usageTab.total_api_time')} value={fmtElapsed(data.totalDurationMs)} />}
           </div>
         </Card>
       )}
 
-      {provider.id !== 'acp' && data.tokenDailyHistory && data.tokenDailyHistory.length > 0 && (
+      {dollarHarness && data.tokenDailyHistory && data.tokenDailyHistory.length > 0 && (
         <Card>
           <CardTitle><BarChart3 className="lucide-inline" /> {i18nT('pages.overview.usageTab.daily_token_usage')}</CardTitle>
           <TokenDailyChart
@@ -202,6 +152,7 @@ export default function UsageTab() {
             providers={data.tokenProviders}
             models={data.tokenModels}
             providerModels={data.tokenProviderModels}
+            endDate={data.localDay}
           />
         </Card>
       )}
@@ -213,13 +164,22 @@ export default function UsageTab() {
       {creditsHarness ? (
         <Card>
           <CardTitle><ChartArea className="lucide-inline" /> {i18nT('pages.overview.usageTab.spend_over_time')}</CardTitle>
-          <TokenStackedAreaChart />
+          <TokenStackedAreaChart key="credits" />
+        </Card>
+      ) : dollarHarness ? (
+        <Card>
+          <CardTitle><ChartArea className="lucide-inline" /> {i18nT('pages.overview.usageTab.spend_over_time_usd')}</CardTitle>
+          {/* Keyed by unit: a harness switch remounts the chart, so the
+              credits series it held is never drawn under dollar ticks. */}
+          <TokenStackedAreaChart key="cost" metric="cost" />
         </Card>
       ) : harnessUnread ? (
         <Card>
           <ErrorNotice message={i18nT('pages.overview.usageTab.harness_unread')} report={reportForError(cfgQuery.error)} askAgent testId="usage-series-harness-unread" />
-          <Btn className="mt-3 min-h-11" disabled={cfgQuery.isFetching} onClick={() => void cfgQuery.refetch()}>
-            {i18nT('pages.overview.usageSeriesChart.retry')}
+          {/* aria-disabled, not disabled: a disabled button leaves the tab
+              order and drops the keyboard focus of the user who pressed it. */}
+          <Btn className="mt-3 min-h-11 aria-disabled:opacity-60 aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-disabled:hover:border-border aria-disabled:active:scale-100" aria-disabled={cfgQuery.isFetching || undefined} onClick={() => { if (!cfgQuery.isFetching) void cfgQuery.refetch() }}>
+            {cfgQuery.isFetching ? i18nT('pages.sessionsTab.retrying') : i18nT('pages.overview.usageSeriesChart.retry')}
           </Btn>
         </Card>
       ) : null}
@@ -230,7 +190,17 @@ export default function UsageTab() {
           <div data-testid="usage-session-refreshing" className="skeleton h-32 rounded" />
         ) : (
           <>
-            {s.refusedTranscripts > 0 && (
+            {/* A session directory that did not load hides an unknown number of
+                chats, so that warning states no count and takes precedence. */}
+            {s.unreadableSessionDirs > 0 ? (
+              <ErrorNotice
+                variant="inline"
+                askAgent
+                className="mb-4"
+                testId="usage-unreadable-session-dirs"
+                message={i18nT('pages.overview.usageTab.unreadable_session_dirs_warning')}
+              />
+            ) : s.refusedTranscripts > 0 && (
               <ErrorNotice
                 variant="inline"
                 askAgent
@@ -244,8 +214,8 @@ export default function UsageTab() {
               <PeriodCard label={i18nT('pages.overview.usageTab.this_month')} p={s.thisMonth} />
             </div>
             <div className="grid grid-cols-2 gap-x-6 gap-y-2 max-[600px]:grid-cols-1">
-              <Row label={i18nT('pages.overview.usageTab.total_sessions_30d')} value={s.total} />
-              <Row label={i18nT('pages.overview.usageTab.avg_messages_session')} value={s.avgMsgsPerSession} />
+              <Row label={i18nT('pages.overview.usageTab.total_sessions_30d')} value={fmtNumber(s.total)} />
+              <Row label={i18nT('pages.overview.usageTab.avg_messages_session')} value={fmtNumber(s.avgMsgsPerSession)} />
             </div>
           </>
         )}
@@ -266,36 +236,32 @@ export default function UsageTab() {
                   <th className="pb-2 font-medium text-right max-[600px]:hidden" title={i18nT('pages.overview.usageTab.credits_used_pct_title')}>
                     {i18nT('pages.overview.usageTab.credits_used_pct')}
                   </th>
-                  {showTokens && (
-                    <th className="pb-2 font-medium text-right max-[600px]:hidden" title={i18nT('pages.overview.usageTab.est_tokens_title')}>
-                      {i18nT('pages.overview.usageTab.est_tokens')}
-                    </th>
-                  )}
+                  {showCost && <th className="pb-2 pl-4 font-medium text-right whitespace-nowrap max-[600px]:hidden">{i18nT('pages.overview.usageTab.cost_usd')}</th>}
                 </tr>
               </thead>
               <tbody>
                 {[...s.dailyHistory].reverse().map(d => {
                   const credits = fmtCredits(d.credits)
                   const pct = fmtCreditsPct(d.credits, b?.limit)
+                  const cost = d.costUsd == null ? EM_DASH : formatCost(d.costUsd)
                   return (
                     <Fragment key={d.date}>
                       <tr className="border-t border-border">
-                        <td className="py-1.5 font-mono text-[13px]">{d.date}</td>
-                        <td className="py-1.5 text-right">{d.sessions}</td>
-                        <td className="py-1.5 text-right">{d.messages}</td>
-                        <td className="py-1.5 text-right">{d.toolCalls}</td>
+                        <td className="py-1.5 font-mono text-[13px]">{historyDate(d.date)}</td>
+                        <td className="py-1.5 text-right">{fmtNumber(d.sessions)}</td>
+                        <td className="py-1.5 text-right">{fmtNumber(d.messages)}</td>
+                        <td className="py-1.5 text-right">{fmtNumber(d.toolCalls)}</td>
                         <td className="py-1.5 text-right max-[600px]:hidden">{credits}</td>
                         <td className="py-1.5 text-right max-[600px]:hidden">{pct}</td>
-                        {showTokens && <td className="py-1.5 text-right max-[600px]:hidden">{fmtTokens(d.estTokens)}</td>}
+                        {showCost && <td className="py-1.5 pl-4 text-right whitespace-nowrap max-[600px]:hidden">{cost}</td>}
                       </tr>
-                      {/* Phone: the extra columns would wrap every cell, and the repo forbids a
-                          sideways-scrolling table, so the day's credit and token figures fold
-                          onto a second line under the day instead of squeezing beside it. */}
+                      {/* Phone: six columns would wrap every cell, and the repo forbids a
+                          sideways-scrolling table, so the two credit figures fold onto a
+                          second line under the day instead of squeezing beside it. */}
                       <tr className="hidden max-[600px]:table-row text-muted text-[12px]" data-phone-line="">
                         <td colSpan={4} className="pb-1.5 text-right">
-                          {showTokens
-                            ? i18nT('pages.overview.usageTab.credits_used_tokens_compact', { credits, pct, tokens: fmtTokens(d.estTokens) })
-                            : i18nT('pages.overview.usageTab.credits_used_compact', { credits, pct })}
+                          {i18nT('pages.overview.usageTab.credits_used_compact', { credits, pct })}
+                          {showCost && <div>{i18nT('pages.overview.usageTab.cost_usd_compact', { cost })}</div>}
                         </td>
                       </tr>
                     </Fragment>
@@ -329,9 +295,12 @@ function PeriodCard({ label, p }: { label: string; p: { sessions: number; messag
   return (
     <div className="bg-bg-elevated rounded-lg p-3 text-center">
       <div className="text-muted text-[13px] mb-1">{label}</div>
-      <div className="text-2xl font-bold text-text">{p.sessions}</div>
+      <div className="text-2xl font-bold text-text">{fmtNumber(p.sessions)}</div>
       <div className="text-muted text-[12px] mt-1">
-        {p.messages} {i18nT('pages.overview.usageTab.msgs')} {p.toolCalls} {i18nT('pages.overview.usageTab.tools')}
+        {i18nT('pages.overview.usageTab.period_activity', {
+          messages: i18nT('pages.overview.usageTab.period_messages', { count: p.messages, n: fmtNumber(p.messages) }),
+          tools: i18nT('pages.overview.usageTab.period_tool_calls', { count: p.toolCalls, n: fmtNumber(p.toolCalls) }),
+        })}
       </div>
     </div>
   )

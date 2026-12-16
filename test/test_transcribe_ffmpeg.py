@@ -1,66 +1,74 @@
 """Tests for where ``kiro_crew.transcribe`` finds its ffmpeg decoder.
 
-Covers the pinned imageio-ffmpeg wheel and how its image is authenticated
-before it runs, the fixed system directories on Windows and elsewhere, and
-never the ambient PATH. The release pin-completeness test here imports
-``imageio_ffmpeg`` at module scope on purpose: a dev install without it is a
-collection error, never a silent skip.
+Covers the pinned decoder a desktop release carries in
+``site-packages/kirocrew_ffmpeg/bin`` and how its image is authenticated before
+it runs, the fixed system directories on Windows and elsewhere, and never the
+ambient PATH.
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import errno
+import logging
 import os
 import re
 import subprocess
 import sys
 import threading
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import imageio_ffmpeg
 import pytest
-
-# The authoritative upstream map of platform key -> shipped ffmpeg filename, plus
-# the resolver for which key THIS host is. The pin-completeness test derives the
-# expected filename set from the map rather than hand-copying names, so a
-# one-character drift fails at test time. imageio-ffmpeg is a dev dependency
-# precisely so this import (and the tests) run for real; a `pytest.importorskip`
-# here would silently pass and reproduce the very "green while checking nothing"
-# shape these tests replace.
-from imageio_ffmpeg._definitions import FNAME_PER_PLATFORM, get_platform
+from named_cases_helpers import named_cases
 
 from kiro_crew import platform_compat as _pc
 from kiro_crew import transcribe
+from kiro_crew.stt import decoder
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import async_wait_until
 
-# ---------------------------------------------------------------------------
+# Lost-run bound for a cancelled task that never finishes. The cancel path
+# takes milliseconds, so this only names a hang.
+_LOST_RUN_SECS = 30.0
+
 # ffmpeg discovery: bundled with desktop releases, with system fallback for source
-# ---------------------------------------------------------------------------
 
-# Floor for a plausible pinned ffmpeg payload. The real upstream executables are
-# 49-88 MB, so this is an order of magnitude below the smallest of them: it is here
+# Floor for a plausible pinned ffmpeg payload. The minimal audio-only release
+# executables are 2-4 MB, so this sits well below the smallest of them: it is here
 # to catch a size transcribed with digits dropped, not to track a version, and it
-# must stay far enough below the true sizes that an upstream bump never trips it.
-_MIN_PLAUSIBLE_FFMPEG_BYTES = 8 * 1024 * 1024
+# must stay far enough below the true sizes that a rebuild never trips it.
+_MIN_PLAUSIBLE_FFMPEG_BYTES = 512 * 1024
 
-# GitHub Actions sets CI=true on every runner. Used only to decide whether a test
-# that cannot obtain its inputs is allowed to skip: a developer machine may lack
-# them, a runner may not.
-_RUNNING_UNDER_CI = os.environ.get("CI", "").strip().lower() in {"1", "true", "yes"}
+# The ``SHA256SUMS`` asset of ``decoder.DECODER_RELEASE``, verbatim. The release's
+# own manifest is the independent record each pin is checked against; copied here
+# because a unit test may not fetch it (loopback only). A new release tag means a
+# new manifest pasted here alongside the new pins.
+_RELEASE_SHA256SUMS = """\
+f10acc9ea1c51becc8ffc03433d39b4863f925ed2881f46d6923f9d02796821f  ffmpeg-linux-aarch64
+688cc450b016f38d31e63bff6b2d0ec62ca0973fda6a0b5cf6242869f764f712  ffmpeg-linux-x86_64
+7cb3900ae27620526eebcdd49fcdc366afc8b1a3f08cdec0c205cadee1944300  ffmpeg-macos-aarch64
+919851587d7d303680fdf575c8aaaf2f701759f6f360235a030989eb476eefb6  ffmpeg-macos-x86_64
+733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1  ffmpeg-source.tar.xz
+ebf1982bec7cb0693c4c1547210244747a5e3d12535b8873fa4ae52215ad3f68  ffmpeg-windows-x86_64.exe
+60be959d5e9874f477926d53e955ccf371756b8c46dbcfbf5be4c7a9999d0c54  build-ffmpeg.sh
+"""
+_RELEASE_SHA256SUMS_TAG = "ffmpeg-decoder-7.1.1-r1"
+
+
+def _packaged_binaries_dir(site_packages):
+    """``<site_packages>/kirocrew_ffmpeg/bin``, the directory a release carries."""
+    return site_packages.joinpath(*decoder.PACKAGED_DIR)
 
 
 class TestBundledFfmpeg:
-    """Resolve only the executable inside the pinned imageio-ffmpeg wheel."""
+    """Resolve only the pinned executable a desktop release carries."""
 
     @staticmethod
     def _fake_package(
         monkeypatch, tmp_path, *, create_binary: bool = True, signer_rewritten: bool = False
     ):
-        package_dir = tmp_path / "imageio_ffmpeg"
-        binaries = package_dir / "binaries"
+        binaries = _packaged_binaries_dir(tmp_path)
         binaries.mkdir(parents=True)
         filename = "ffmpeg-test.exe" if _pc.IS_WINDOWS else "ffmpeg-test"
         binary = binaries / filename
@@ -90,7 +98,14 @@ class TestBundledFfmpeg:
         )
         return binary
 
-    def test_resolves_the_exact_wheel_resource(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize(
+        (),
+        [
+            *named_cases("test_resolves_the_exact_packaged_resource"),
+            *named_cases("test_packaged_cli_without_electron_parent_uses_release_decoder"),
+        ],
+    )
+    def test_the_packaged_resource_is_resolved(self, monkeypatch, tmp_path):
         binary = self._fake_package(monkeypatch, tmp_path)
         assert transcribe._bundled_ffmpeg() == str(binary)
 
@@ -112,9 +127,14 @@ class TestBundledFfmpeg:
         assert transcribe._find_ffmpeg() == str(binary)
         assert transcribe.ffmpeg_source() == transcribe.FFMPEG_SOURCE_BUNDLED
 
-    def test_missing_wheel_resource_is_not_replaced_by_path(self, monkeypatch, tmp_path):
+    def test_missing_packaged_resource_is_not_replaced_by_path(self, monkeypatch, tmp_path):
         self._fake_package(monkeypatch, tmp_path, create_binary=False)
-        monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(tmp_path / "attacker-controlled"))
+        on_path = tmp_path / "on-path"
+        on_path.mkdir()
+        stranger = on_path / ("ffmpeg.exe" if _pc.IS_WINDOWS else "ffmpeg")
+        stranger.write_bytes(b"attacker-controlled")
+        stranger.chmod(0o755)
+        monkeypatch.setenv("PATH", str(on_path))
         assert transcribe._bundled_ffmpeg() is None
 
     def test_missing_bundle_never_falls_back_to_system_for_status(self, monkeypatch, tmp_path):
@@ -163,7 +183,7 @@ class TestBundledFfmpeg:
     def test_a_release_with_no_decoder_executes_the_system_one(self, monkeypatch):
         """Nothing was shipped to be damaged, so failing closed would only break voice.
 
-        The Intel half of the universal app carries no imageio-ffmpeg. It resolves
+        The Intel half of the universal app carries no decoder. It resolves
         exactly like a source install: a system FFmpeg from the fixed directories
         first.
         """
@@ -183,16 +203,14 @@ class TestBundledFfmpeg:
         assert transcribe._find_ffmpeg() is None
         assert transcribe.ffmpeg_source() is None
 
-    def test_packaged_cli_without_electron_parent_uses_release_decoder(self, monkeypatch, tmp_path):
-        binary = self._fake_package(monkeypatch, tmp_path)
-
-        assert transcribe._bundled_ffmpeg() == str(binary)
-
-    def test_same_size_replacement_is_rejected_by_digest(self, monkeypatch, tmp_path):
+    def test_same_size_replacement_is_rejected_by_digest(self, monkeypatch, tmp_path, caplog):
         binary = self._fake_package(monkeypatch, tmp_path)
         binary.write_bytes(b"changed decoder")
 
-        assert transcribe._bundled_ffmpeg() is None
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.transcribe"):
+            assert transcribe._bundled_ffmpeg() is None
+
+        assert "do not match the digest" in caplog.text
 
     def test_truncated_payload_is_rejected_by_size(self, monkeypatch, tmp_path):
         binary = self._fake_package(monkeypatch, tmp_path)
@@ -200,14 +218,37 @@ class TestBundledFfmpeg:
 
         assert transcribe._bundled_ffmpeg() is None
 
+    @pytest.mark.skipif(_pc.IS_WINDOWS, reason="Windows runs the decoder without a staged copy")
+    def test_a_snapshot_that_cannot_be_staged_is_not_reported_as_a_digest_mismatch(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        """An agent's sandbox denies the root a macOS snapshot is staged under.
+
+        The bytes are authentic, so the warning must name the staging failure,
+        and never the data-home path the error carries.
+        """
+        self._fake_package(monkeypatch, tmp_path)
+        denied = str(tmp_path / "denied-data-home" / "run")
+
+        def _denied_snapshot():
+            raise PermissionError(errno.EPERM, "Operation not permitted", denied)
+
+        monkeypatch.setattr(transcribe, "_new_executable_snapshot", _denied_snapshot)
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.transcribe"):
+            assert transcribe._bundled_ffmpeg() is None
+
+        assert "could not be read or staged for execution (Operation not permitted)" in caplog.text
+        assert "do not match the digest" not in caplog.text
+        assert "denied-data-home" not in caplog.text
+
     def _probe_with_exit(self, monkeypatch, tmp_path, script: bytes):
         """Install *script* as the packaged decoder and probe it for real.
 
         The decoder is EXECUTED rather than stubbed, because the split this covers
         is about what a real spawn reports back.
         """
-        package_dir = tmp_path / "imageio_ffmpeg"
-        binaries = package_dir / "binaries"
+        binaries = _packaged_binaries_dir(tmp_path)
         binaries.mkdir(parents=True)
         filename = "ffmpeg-test.exe" if _pc.IS_WINDOWS else "ffmpeg-test"
         binary = binaries / filename
@@ -638,93 +679,51 @@ class TestBundledFfmpeg:
     def test_release_artifact_pins_cover_every_supported_desktop(self):
         """The pin list must cover EXACTLY the shipped desktop platforms.
 
-        No more, no less. The expected filenames are DERIVED from upstream
-        imageio_ffmpeg._definitions.FNAME_PER_PLATFORM through the maintainer-owned
-        source of truth transcribe._SHIPPED_FFMPEG_PLATFORMS, rather than
-        hand-copied into this test. So an omitted platform, a one-character name
-        typo, or a stale version suffix fails loudly HERE instead of silently at
-        runtime, where _open_packaged_ffmpeg_resource() would treat the missed
-        filename as an absent binary and report a generic "missing or damaged"
-        decoder.
+        No more, no less. ``transcribe._SHIPPED_FFMPEG_PLATFORMS`` is the
+        maintainer-owned set of platforms the desktop matrix ships, and the
+        pinned artifacts in ``stt.decoder`` are keyed by the same build-script
+        target names. An omitted platform fails HERE instead of at runtime, where
+        _open_packaged_ffmpeg_resource() would treat the missed filename as an
+        absent binary and report a generic "missing or damaged" decoder.
         """
-        # A stale or renamed platform key would silently drop that platform's
-        # binary from expected_filenames below, so check membership first.
-        missing_keys = transcribe._SHIPPED_FFMPEG_PLATFORMS - set(FNAME_PER_PLATFORM)
-        assert not missing_keys, (
-            f"_SHIPPED_FFMPEG_PLATFORMS keys absent from upstream "
-            f"FNAME_PER_PLATFORM (renamed or removed upstream?): {sorted(missing_keys)}"
-        )
+        assert {a.platform_key for a in decoder.ARTIFACTS} == (transcribe._SHIPPED_FFMPEG_PLATFORMS)
+        assert set(transcribe._PACKAGED_FFMPEG_ARTIFACTS) == {a.filename for a in decoder.ARTIFACTS}
 
-        expected_filenames = {
-            FNAME_PER_PLATFORM[key] for key in transcribe._SHIPPED_FFMPEG_PLATFORMS
-        }
-        assert set(transcribe._PACKAGED_FFMPEG_ARTIFACTS) == expected_filenames
+    def test_every_pin_matches_the_release_sha256sums(self):
+        """Each pinned digest is the one the release's own manifest records.
 
-    def test_host_platform_pin_matches_the_real_installed_bytes(self):
-        """The pin for THIS host's platform is checked against the actual bytes.
-
-        Deriving the KEY set from upstream says nothing about the (size, sha256)
-        VALUES, and the digest is what the module calls its trust anchor: a
-        fat-fingered or truncated one ships a decoder that no platform can
-        authenticate. imageio-ffmpeg is a real dev dependency, so its wheel puts
-        this platform's executable in site-packages -- the same upstream bytes the
-        desktop build stages -- which turns one transcribed literal per host into a
-        checked claim. The Linux, Windows and macOS-arm64 legs cover every pin but
-        linux-aarch64, which no runner can supply and is shape-guarded below.
-
-        CI may not skip this. Every CI leg runs on a platform the desktop matrix
-        ships, and pip resolves that platform's imageio-ffmpeg wheel, which carries
-        the executable -- so under CI both of those are requirements rather than
-        luck, and a resolver that produced the pure-Python wheel instead has
-        silently removed the only byte-level check on the pinned values. A skip
-        scores as a pass, which is the exact "green while checking nothing" shape
-        this whole class of test exists to end, so it becomes a red instead. A
-        contributor on an unshipped platform, or one whose environment genuinely
-        cannot supply the bytes, still skips -- fetching them over the network is
-        not something a unit test may do.
+        The digest is the trust anchor, so a fat-fingered one ships a decoder no
+        host can authenticate. ``SHA256SUMS`` is written by the publish job from
+        the bytes it uploads, which makes it an independent record of the same
+        values; a pin that disagrees with it is a transcription slip.
         """
-        host_key = get_platform()
-        filename = FNAME_PER_PLATFORM.get(host_key)
-        binary = (
-            Path(imageio_ffmpeg.__file__).parent / "binaries" / filename
-            if filename is not None
-            else None
+        assert decoder.DECODER_RELEASE == _RELEASE_SHA256SUMS_TAG, (
+            "the pinned release changed: paste that release's SHA256SUMS into "
+            "_RELEASE_SHA256SUMS"
         )
+        published: dict[str, str] = {}
+        for line in _RELEASE_SHA256SUMS.splitlines():
+            digest, name = line.split(maxsplit=1)
+            published[name.lstrip("*")] = digest
 
-        unavailable = ""
-        if host_key not in transcribe._SHIPPED_FFMPEG_PLATFORMS:
-            unavailable = f"host platform {host_key!r} is not a shipped desktop target"
-        elif binary is None or not binary.is_file():
-            unavailable = f"imageio-ffmpeg installed no upstream executable at {binary}"
-
-        if unavailable:
-            assert not _RUNNING_UNDER_CI, (
-                "CI must check this host's pin against the real installed bytes, "
-                f"and cannot: {unavailable}"
+        for artifact in decoder.ARTIFACTS:
+            assert (
+                artifact.filename in published
+            ), f"{artifact.filename} is not an asset of {decoder.DECODER_RELEASE}"
+            assert artifact.sha256 == published[artifact.filename], (
+                f"the pin for {artifact.filename} disagrees with "
+                f"{decoder.DECODER_RELEASE}'s SHA256SUMS"
             )
-            pytest.skip(unavailable)
-
-        assert binary is not None  # narrowed by the guard above
-
-        payload = binary.read_bytes()
-        assert (
-            len(payload),
-            hashlib.sha256(payload).hexdigest(),
-        ) == transcribe._PACKAGED_FFMPEG_ARTIFACTS[filename], (
-            f"the pin for {filename} disagrees with the bytes imageio-ffmpeg "
-            "actually installs -- one of the two is wrong"
-        )
+            assert artifact.url.endswith(f"/{decoder.DECODER_RELEASE}/{artifact.filename}")
 
     def test_every_pin_is_a_well_formed_size_and_sha256(self):
-        """Shape guard for the pinned values no CI leg can hash.
+        """Shape guard for the pinned sizes, which ``SHA256SUMS`` does not record.
 
-        linux-aarch64 has no runner that installs its upstream executable, so for
-        that entry a truncated digest or a zero-length size would otherwise reach a
-        desktop user as a generic "missing or damaged decoder" remedy with CI fully
-        green. The bounds are
-        deliberately loose -- an ffmpeg build is tens of megabytes and a signed one
-        stays under _MAX_SIGNED_FFMPEG_BYTES -- so a legitimate version bump passes
-        while a transcription slip does not.
+        A truncated size or digest would otherwise reach a desktop user as a
+        generic "missing or damaged decoder" remedy with CI fully green. The
+        bounds are deliberately loose -- the audio-only build is a few megabytes
+        and a signed one stays under _MAX_SIGNED_FFMPEG_BYTES -- so a legitimate
+        rebuild passes while a transcription slip does not.
         """
         assert transcribe._PACKAGED_FFMPEG_ARTIFACTS, "the pin table must not be empty"
 
@@ -749,18 +748,14 @@ class TestBundledFfmpeg:
 
         The macOS app signer rewrites every nested Mach-O on its way into a
         release, so exactly the macOS slices -- and only those -- are the ones
-        whose pinned upstream digest cannot match the released bytes and which
+        whose pinned release digest cannot match the released bytes and which
         therefore need the signature anchor instead. Deriving the set means adding
         a macOS slice cannot forget it: an omitted name makes every SIGNED release
         on that platform refuse its own decoder, because the digest cannot match
         post-signing and the signature anchor is never consulted for a name that is
         not listed.
         """
-        expected = {
-            FNAME_PER_PLATFORM[key]
-            for key in transcribe._SHIPPED_FFMPEG_PLATFORMS
-            if key.startswith("macos-")
-        }
+        expected = {a.filename for a in decoder.ARTIFACTS if a.platform_key.startswith("macos-")}
         assert transcribe._SIGNER_REWRITTEN_FFMPEG_ARTIFACTS == expected
         # Authenticating-by-signature a name the module never pins would be a claim
         # about nothing.
@@ -832,21 +827,58 @@ class TestBundledFfmpeg:
         assert captured[0][:2] == (flag, "file,pipe")
         assert captured[0].index(flag) < captured[0].index("-i")
 
-    def test_every_import_suffix_has_a_forced_demuxer(self):
-        """GPT review r20: the protocol pin stops NETWORK fetches, but an
-        auto-probed playlist demuxer could still open other LOCAL files its
-        text names — reads that never went through ``validate_file_path``.
-        Forcing the validated suffix's own demuxer turns playlist text into a
-        decode error. Every import-admissible suffix must therefore map to a
-        demuxer, so no attacker-influenced input ever falls back to content
-        sniffing."""
-        from kiro_crew.apps.builtins.meetings.backend import constants as k
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["memo.m3u8", "memo.pls", "memo.bin", "memo"])
+    async def test_an_unmapped_suffix_is_refused_before_any_decoder(
+        self, tmp_path, monkeypatch, name
+    ):
+        """An unmapped suffix is refused before a decoder is resolved; the
+        duration probe and the decode return their normal failure."""
+        clip = tmp_path / name
+        clip.write_bytes(b"#EXTM3U\n#EXTINF:1,\nprivate.wav\n")
+        resolved: list[bool] = []
 
-        for suffix in k.IMPORT_AUDIO_EXTENSIONS:
-            forced = transcribe._forced_demuxer_args(f"/tmp/talk{suffix}")
-            assert forced and forced[0] == "-f", f"no forced demuxer for {suffix}"
-        # Internal temp files with unrecognized names keep the old behaviour.
-        assert transcribe._forced_demuxer_args("/tmp/unknown.xyz") == ()
+        async def record_resolve():
+            resolved.append(True)
+            return None
+
+        monkeypatch.setattr(transcribe, "_resolve_ffmpeg_for_execution", record_resolve)
+        with pytest.raises(OSError, match="no demuxer is pinned"):
+            transcribe._forced_demuxer_args(str(clip))
+        assert await transcribe.audio_exceeds_secs(str(clip), 60) is None
+        assert await transcribe._pcm_via_ffmpeg(str(clip), 1) is None
+        assert resolved == []
+
+    def test_every_suffix_the_audio_paths_take_is_pinned(self, tmp_path):
+        """Every suffix the WAV and Apple native paths take and every audio suffix a
+        channel's table assigns has a demuxer, and each added container name pins
+        its own, so the refusal reaches none of them."""
+        from kiro_crew import apple_speech, transcribe_local
+        from kiro_crew.messaging import attachments as shared
+        from kiro_crew.telegram import attachments as telegram
+        from kiro_crew.weixin import attachments as weixin
+        from kiro_crew.whatsapp import attachments as whatsapp
+
+        mp4, mkv = "mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm"
+        added = {".amr": "amr", ".spx": "ogg", ".wave": "wav", ".3gp": mp4, ".3g2": mp4}
+        added |= {".m4b": mp4, ".mka": mkv, ".weba": mkv, ".caf": "caf"}
+        added |= dict.fromkeys((".aif", ".aiff", ".aifc"), "aiff")
+        tables = (
+            whatsapp._SUFFIX_OVERRIDES,
+            telegram._MIME_EXT_OVERRIDES,
+            shared._PINNED_MIME_SUFFIX,
+        )
+        taken = {*transcribe_local._WAV_SUFFIXES, *apple_speech._NATIVE_AUDIO_SUFFIXES}
+        taken |= {s for table in tables for mime, s in table.items() if mime.startswith("audio/")}
+        # Weixin's headerless PCM and ADPCM clips and its SILK clips have no demuxer.
+        voice = {f".{s}" for _mime, s in weixin._VOICE_ENCODINGS.values()}
+        taken |= voice - {".pcm", ".adpcm", ".silk"}
+        for suffix in sorted(taken):
+            pinned = transcribe._forced_demuxer_args(str(tmp_path / f"voice{suffix}"))
+            assert pinned[:1] == ("-f",), suffix
+        for suffix, demuxer in added.items():
+            pinned = transcribe._forced_demuxer_args(str(tmp_path / f"voice{suffix}"))
+            assert pinned == ("-f", demuxer), suffix
 
     @pytest.mark.skipif(os.name == "nt", reason="descriptor paths are the POSIX branch")
     def test_a_descriptor_path_resolves_the_pinned_files_real_suffix(self, tmp_path):
@@ -983,30 +1015,41 @@ class TestBundledFfmpeg:
 
         def slow_resolver():
             resolver_started.set()
-            # flake-ok: pre-existing 5 s timed Event wait that parks the fake resolver thread until the test releases it after the cancel, moved verbatim; tracked for a de-flake pass
-            release_resolver.wait(timeout=5)
+            # Parks until the test releases it (in the finally below), so a
+            # failed assertion cannot leave this pool thread waiting forever.
+            release_resolver.wait()
             return opened
 
         monkeypatch.setattr(transcribe._AuthenticatedFfmpeg, "close", recording_close)
         monkeypatch.setattr(transcribe, "_open_ffmpeg_for_execution", slow_resolver)
         task = asyncio.create_task(transcribe._resolve_ffmpeg_for_execution())
-        # flake-ok: pre-existing 1 s timed Event wait parked on a pool thread that asserts the resolver thread started before the task is cancelled, moved verbatim; tracked for a de-flake pass
-        assert await asyncio.to_thread(resolver_started.wait, 1)
+        try:
+            # Wait on the resolver thread's own signal, not a fixed interval.
+            assert await async_wait_until(
+                resolver_started.is_set,
+                describe=lambda: "resolver thread never started",
+            )
 
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            # flake-ok: pre-existing await of the cancelled resolver task with no timeout bound that expects CancelledError to surface, moved verbatim; tracked for a de-flake pass
-            await task
-        release_resolver.set()
-        # flake-ok: pre-existing 2 s timed Event wait parked on a pool thread that asserts the abandoned handle is closed off the event loop after the release, moved verbatim; tracked for a de-flake pass
-        assert await asyncio.to_thread(handle_closed.wait, 2)
+            task.cancel()
+            # A cancelled task that ignores cancellation is a lost run: the
+            # bound only names that, and the cancel path itself takes milliseconds.
+            _, pending = await asyncio.wait({task}, timeout=_LOST_RUN_SECS)
+            assert not pending, "cancelled resolver task did not finish"
+            with pytest.raises(asyncio.CancelledError):
+                task.result()
+        finally:
+            release_resolver.set()
+        assert await async_wait_until(
+            handle_closed.is_set,
+            describe=lambda: "abandoned handle was never closed",
+        )
 
         assert close_threads
         assert close_threads[0] != event_loop_thread
 
     def test_cwd_package_shadow_cannot_supply_the_decoder(self, monkeypatch, tmp_path):
         repo = tmp_path / "repo"
-        shadow = repo / "imageio_ffmpeg"
+        shadow = repo / decoder.PACKAGED_DIR[0]
         shadow.mkdir(parents=True)
         (shadow / "__init__.py").write_text(
             "raise AssertionError('cwd package imported')\n",
@@ -1068,7 +1111,8 @@ class TestFfmpegCandidateDirsWindows:
         dirs = tr._ffmpeg_candidate_dirs()
         assert os.path.join(pf, "ffmpeg", "bin") in dirs
         assert os.path.join(la, "Programs", "ffmpeg", "bin") in dirs
-        assert "/usr/local/bin" in dirs
+        assert "/usr/local/bin" not in dirs
+        assert "/opt/homebrew/bin" not in dirs
 
     def test_non_windows_omits_windows_dirs(self, monkeypatch):
         from kiro_crew import platform_compat as pc
@@ -1103,9 +1147,48 @@ class TestFfmpegCandidateDirsWindows:
         monkeypatch.setattr(tr.shutil, "which", fake_which)
         tr.ensure_ffmpeg_in_path()
 
-        assert calls and calls[0][0] == "ffmpeg"
+        assert calls and calls[0][0] == os.path.join(str(target_dir), "ffmpeg")
         assert calls[0][1] == str(target_dir)
         assert os.environ["PATH"].startswith(str(target_dir))
+
+    def test_ensure_ffmpeg_ignores_working_directory_hit(self, tmp_path, monkeypatch):
+        """Windows ``shutil.which`` searches the working directory before
+        ``path=`` for a bare name. A cwd ``ffmpeg.exe`` must not make every
+        candidate look populated; only the folder that holds ffmpeg is prepended.
+        """
+        from kiro_crew import transcribe as tr
+
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        (cwd / "ffmpeg.exe").write_text("")
+        real = tmp_path / "real"
+        real.mkdir()
+        (real / "ffmpeg.exe").write_text("")
+        missing = tmp_path / "missing"
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        monkeypatch.chdir(cwd)
+        monkeypatch.setattr(tr, "_FFMPEG_CANDIDATE_DIRS", [str(missing), str(empty), str(real)])
+        monkeypatch.setenv("PATH", "/nowhere")
+
+        def windows_which(name, path=None):
+            # Windows semantics: a bare name tries the cwd first, then ``path``;
+            # a name with a directory part is looked up only there. PATHEXT=.EXE.
+            head, base = os.path.split(name)
+            dirs = [head] if head else [os.curdir, *(path or "").split(os.pathsep)]
+            for d in dirs:
+                candidate = os.path.join(d, base + ".exe")
+                if d and os.path.isfile(candidate):
+                    return candidate
+            return None
+
+        monkeypatch.setattr(tr.shutil, "which", windows_which)
+        tr.ensure_ffmpeg_in_path()
+
+        parts = os.environ["PATH"].split(os.pathsep)
+        assert str(real) in parts
+        assert str(missing) not in parts
+        assert str(empty) not in parts
 
     def test_ensure_ffmpeg_skips_dirs_already_on_path(self, tmp_path, monkeypatch):
         from kiro_crew import transcribe as tr

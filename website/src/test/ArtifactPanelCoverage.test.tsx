@@ -27,10 +27,11 @@
  *     toggle, and to record the arguments the panel passes it.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, within, act } from '@testing-library/react'
+import { screen, fireEvent, waitFor, within, act, render } from '@testing-library/react'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { Routes, Route } from 'react-router-dom'
-import type { CSSProperties } from 'react'
-import ArtifactPanel from '../components/ArtifactPanel'
+import { createRef, type CSSProperties, type Ref } from 'react'
+import ArtifactPanel, { type ArtifactPanelHandle } from '../components/ArtifactPanel'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
@@ -70,6 +71,8 @@ let stubHasDraft = false
 /** Whether the stub layers report the comment box open at all. */
 let stubComposerOpen = false
 const draftSlotClears: string[] = []
+/** How many times the panel ran a layer's draft guard (each run is one close/exit request). */
+let guardCalls = 0
 
 // A stateful stand-in: real `sidebarOpen` state (so the toggle is exercised for
 // real) over a comment list the test controls. The two instances are told apart
@@ -92,6 +95,7 @@ vi.mock('../components/FileArtifactComments', async () => {
       // host's prompt only while a draft is open; a confirmed discard clears
       // that layer's slot.
       guardCommentDraft: async (proceed: () => void) => {
+        guardCalls += 1
         if (stubHasDraft) {
           if (!(await args.confirmDiscardDraft?.())) return
           draftSlotClears.push(which)
@@ -132,10 +136,10 @@ interface StubComposer {
 // it is handed as `externalSelection`.
 const toolbarContainers: React.RefObject<HTMLElement>[] = []
 vi.mock('../components/SelectionToolbar', () => ({
-  default: ({ actions, composer, externalSelection, containerRef }: { actions: StubAction[]; composer?: StubComposer; externalSelection?: { text: string } | null; containerRef: React.RefObject<HTMLElement> }) => {
+  default: ({ actions, composer, externalSelection, containerRef, escapePriority }: { actions: StubAction[]; composer?: StubComposer; externalSelection?: { text: string } | null; containerRef: React.RefObject<HTMLElement>; escapePriority?: number }) => {
     toolbarContainers.push(containerRef)
     return (
-    <div data-testid="selection-toolbar" data-external-selection={externalSelection?.text ?? ''} data-has-composer={String(!!composer)}>
+    <div data-testid="selection-toolbar" data-external-selection={externalSelection?.text ?? ''} data-has-composer={String(!!composer)} data-escape-priority={escapePriority ?? ''}>
       {composer && (
         <button type="button" aria-label="composer submit" onClick={() => composer.onSubmit('a note', SELECTED_TEXT)}>submit</button>
       )}
@@ -209,9 +213,11 @@ interface PanelOverrides {
   onSubmitComments?: (message: string) => void | boolean | Promise<void | boolean>
   embedded?: boolean
   connected?: boolean
+  connecting?: boolean
+  ref?: Ref<ArtifactPanelHandle>
 }
 
-function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitComments, embedded, connected }: PanelOverrides = {}) {
+function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitComments, embedded, connected, connecting, ref }: PanelOverrides = {}) {
   const onClose = vi.fn()
   const utils = renderWithProviders(
     <Routes>
@@ -219,6 +225,7 @@ function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitCommen
         path="/"
         element={
           <ArtifactPanel
+            ref={ref}
             slug={SLUG}
             kind={kind}
             content={content}
@@ -226,6 +233,7 @@ function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitCommen
             onSubmitComments={onSubmitComments}
             embedded={embedded}
             connected={connected}
+            connecting={connecting}
           />
         }
       />
@@ -258,6 +266,7 @@ describe('ArtifactPanel', () => {
     stubHasDraft = false
     stubComposerOpen = false
     draftSlotClears.length = 0
+    guardCalls = 0
     vi.mocked(api.artifact).mockResolvedValue(mkArtifact())
     // The provider tree's own boot query rides along on the automocked client;
     // resolving it keeps React Query's "data cannot be undefined" out of stderr.
@@ -457,6 +466,29 @@ describe('ArtifactPanel', () => {
       expect(draftSlotClears).toEqual(['stacked'])
     })
 
+    it('a host close through the handle asks before a typed draft, running beforePrompt only then', async () => {
+      // The side panel's tab-strip × closes through this handle; its
+      // beforePrompt brings a background tab forward before the prompt shows.
+      stubHasDraft = true
+      const ref = createRef<ArtifactPanelHandle>()
+      const { onClose } = renderPanel({ ref })
+      await screen.findByText(NAME)
+      const beforePrompt = vi.fn()
+      act(() => { ref.current!.requestClose({ beforePrompt }) })
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText('Discard your unsaved comment?')).toBeInTheDocument()
+      expect(beforePrompt).toHaveBeenCalledTimes(1)
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(onClose).not.toHaveBeenCalled()
+
+      stubHasDraft = false
+      const unasked = vi.fn()
+      act(() => { ref.current!.requestClose({ beforePrompt: unasked }) })
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(unasked).not.toHaveBeenCalled()
+    })
+
     it('passes the toolbar no row actions — the composer alone (Add comment, Close) is the row', async () => {
       // A third control beside the box would break the two-per-row cap; copying
       // the selection is the composer's own Cmd/Ctrl+C.
@@ -511,11 +543,129 @@ describe('ArtifactPanel', () => {
       expect(onClose).toHaveBeenCalledTimes(1)
     })
 
+    it('a held Escape that closed the comment box does not close the panel on its auto-repeats', async () => {
+      stubComposerOpen = true
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      // The toolbar closed the box on that first keydown; the key is still held.
+      stubComposerOpen = false
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      expect(onClose).not.toHaveBeenCalled()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves Escape to an open discard prompt: only the prompt closes', async () => {
+      // The panel's document listener runs before Modal's window listener, so
+      // without the guard one Escape re-runs requestClose under the prompt.
+      stubHasDraft = true
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      await screen.findByText('Discard your unsaved comment?')
+      expect(guardCalls).toBe(1)
+
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(guardCalls).toBe(1)
+      expect(onClose).not.toHaveBeenCalled()
+      expect(draftSlotClears).toEqual([])
+    })
+
     it('ignores keys other than Escape', async () => {
       const { onClose } = renderPanel()
       await screen.findByText(NAME)
       fireEvent.keyDown(document.body, { key: 'a' })
       expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('consumes the Escape it closes on, so no other page-wide listener also acts (#25202)', async () => {
+      // Off the stack, the panel closed from document bubble without consuming
+      // the press, so a card or popover answering on document bubble closed on
+      // the same press.
+      const other = vi.fn()
+      document.addEventListener('keydown', other)
+      try {
+        const { onClose } = renderPanel()
+        await screen.findByText(NAME)
+        fireEvent.keyDown(document.body, { key: 'Escape' })
+        expect(onClose).toHaveBeenCalledTimes(1)
+        expect(other).not.toHaveBeenCalled()
+      } finally {
+        document.removeEventListener('keydown', other)
+      }
+    })
+
+    it('lets a layer opened over it close first, then closes on the next Escape', async () => {
+      const log: string[] = []
+      function Flyout() {
+        useEscapeLayer(true, () => { log.push('flyout') }, ESCAPE_PRIORITY.flyout)
+        return null
+      }
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      const flyout = render(<Flyout />)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(log).toEqual(['flyout'])
+      expect(onClose).not.toHaveBeenCalled()
+      flyout.unmount()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves a press from inside an open menu to the menu, unconsumed', async () => {
+      // A Radix menu answers Escape on document capture and skips a
+      // defaultPrevented press: the panel taking it would close the panel and
+      // leave the menu open.
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      const menu = document.createElement('div')
+      menu.setAttribute('role', 'menu')
+      const item = document.createElement('button')
+      menu.appendChild(item)
+      document.body.appendChild(menu)
+      try {
+        expect(fireEvent.keyDown(item, { key: 'Escape' })).toBe(true)
+        expect(onClose).not.toHaveBeenCalled()
+      } finally {
+        menu.remove()
+      }
+    })
+
+    it('exits full screen ahead of a card or popover left open under it', async () => {
+      // A lower-ranked layer that yields a press from inside the full-screen
+      // dialog would otherwise stop the stack before the panel is asked.
+      const log: string[] = []
+      function Card() {
+        useEscapeLayer(true, () => { log.push('card'); return 'yield' }, ESCAPE_PRIORITY.flyout)
+        return null
+      }
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      render(<Card />)
+      const overlay = await enterFullscreen()
+      fireEvent.keyDown(overlay.querySelector('button') ?? overlay, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(log).toEqual([])
+      expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('leaves a press from inside a dialog in front of it to that dialog', async () => {
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      const dialog = document.createElement('div')
+      dialog.setAttribute('role', 'dialog')
+      const button = document.createElement('button')
+      dialog.appendChild(button)
+      document.body.appendChild(dialog)
+      try {
+        fireEvent.keyDown(button, { key: 'Escape' })
+        expect(onClose).not.toHaveBeenCalled()
+      } finally {
+        dialog.remove()
+      }
     })
 
     it('leaves Escape to the field while the user is typing', async () => {
@@ -554,6 +704,27 @@ describe('ArtifactPanel', () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Exit full screen' }))
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
       expect(document.body.style.overflow).toBe('')
+    })
+
+    // #24784: the native caption buttons of a frameless desktop window cover
+    // the overlay's top-right corner, so the header drops below that band.
+    it('drops the header below the caption band under a Windows host (#24784)', async () => {
+      document.documentElement.classList.add('embedded-win-inset')
+      try {
+        renderPanel()
+        await screen.findByText(NAME)
+        await enterFullscreen()
+        expect(screen.getByTestId('artifact-panel-fullscreen-header').style.marginTop).toBe('42px')
+      } finally {
+        document.documentElement.classList.remove('embedded-win-inset')
+      }
+    })
+
+    it('leaves the header at the top in a plain browser tab', async () => {
+      renderPanel()
+      await screen.findByText(NAME)
+      await enterFullscreen()
+      expect(screen.getByTestId('artifact-panel-fullscreen-header').style.marginTop).toBe('')
     })
 
     it('keeps the body card chrome in fullscreen while the panel body stays flush', async () => {
@@ -601,6 +772,36 @@ describe('ArtifactPanel', () => {
       expect(draftSlotClears).toEqual(['full'])
     })
 
+    it('Escape on the discard prompt in full screen closes only the prompt', async () => {
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      await enterFullscreen()
+      // Entering ran the guard once (no draft yet); count only the Escapes.
+      guardCalls = 0
+      stubHasDraft = true
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      await screen.findByText('Discard your unsaved comment?')
+      expect(guardCalls).toBe(1)
+
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByText('Discard your unsaved comment?')).toBeNull())
+      expect(guardCalls).toBe(1)
+      expect(screen.getByRole('dialog', { name: /full screen artifact preview/i })).toBeInTheDocument()
+      expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('a held Escape that closed the comment box does not exit full screen on its auto-repeats', async () => {
+      renderPanel()
+      await screen.findByText(NAME)
+      await enterFullscreen()
+      stubComposerOpen = true
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      stubComposerOpen = false
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      await act(async () => {})
+      expect(screen.getByRole('dialog', { name: /full screen artifact preview/i })).toBeInTheDocument()
+    })
+
     it('exits fullscreen on Escape before closing the panel', async () => {
       const { onClose } = renderPanel()
       await screen.findByText(NAME)
@@ -611,6 +812,30 @@ describe('ArtifactPanel', () => {
 
       fireEvent.keyDown(document.body, { key: 'Escape' })
       expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('hands an Escape from outside an open annotation box to the full-screen toolbar, ahead of a card left under the overlay', async () => {
+      // The toolbar's layer rides the Escape stack (#25202) under the panel's
+      // full-screen dialog rank: the panel must pass it the press, not end
+      // dispatch with a yield, or the box can no longer be closed by Escape.
+      const log: string[] = []
+      function Probe({ name, priority }: { name: string; priority: number }) {
+        useEscapeLayer(true, () => { log.push(name) }, priority)
+        return null
+      }
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      const dialog = await enterFullscreen()
+      const fsToolbar = within(dialog).queryByTestId('selection-toolbar') ?? screen.getAllByTestId('selection-toolbar').at(-1)!
+      const toolbarPriority = Number(fsToolbar.getAttribute('data-escape-priority'))
+      expect(toolbarPriority).toBe(ESCAPE_PRIORITY.dialog - 1)
+      render(<Probe name="card" priority={ESCAPE_PRIORITY.flyout} />)
+      render(<Probe name="toolbar" priority={toolbarPriority} />)
+      stubComposerOpen = true
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(log).toEqual(['toolbar'])
+      expect(screen.getByRole('dialog', { name: /full screen artifact preview/i })).toBeInTheDocument()
+      expect(onClose).not.toHaveBeenCalled()
     })
 
     it('seeds focus on the first control when the overlay mounts', async () => {
@@ -723,6 +948,24 @@ describe('ArtifactPanel', () => {
       expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull()
     })
 
+    it('never submits a comment an app wrote, and hides the bar when only those are open', async () => {
+      const onSubmitComments = vi.fn()
+      stubComments = [mkComment({ id: 'p1', thread_id: 'p1', author: 'app', body: 'from the app', from_app: true })]
+      const { unmount } = renderPanel({ onSubmitComments })
+      await screen.findByText(NAME)
+      expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull()
+      unmount()
+      stubComments = [mkComment(), mkComment({ id: 'p1', thread_id: 'p1', author: 'app', body: 'from the app', from_app: true })]
+      renderPanel({ onSubmitComments })
+      await screen.findByText(NAME)
+      expect(screen.getByText('1 comment to send to this chat')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+      const message = onSubmitComments.mock.calls[0][0] as string
+      expect(message).toContain('tighten this heading')
+      expect(message).not.toContain('from the app')
+      expect(onSubmitComments.mock.calls[0][1]).toBe(1)
+    })
+
     it('submits only the human comments and clears the pending bar after submit', async () => {
       const onSubmitComments = vi.fn()
       stubComments = [
@@ -775,6 +1018,7 @@ describe('ArtifactPanel', () => {
       expect(second).toContain('new feedback')
       expect(second).not.toContain('tighten this heading')
       expect(second).toContain('1 comment')
+      await act(async () => { vi.advanceTimersByTime(SUBMIT_GUARD_MS) })
     })
 
     it('keeps sent comments cleared across a remount (persisted per artifact)', async () => {
@@ -847,6 +1091,7 @@ describe('ArtifactPanel', () => {
       await act(async () => { vi.advanceTimersByTime(SUBMIT_GUARD_MS) })
       fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
       expect(onSubmitComments.mock.calls[1][0]).toContain('keep it short')
+      await act(async () => { vi.advanceTimersByTime(SUBMIT_GUARD_MS) })
     })
 
     it('threads an extra instruction through the message and clears it after submit', async () => {
@@ -878,6 +1123,7 @@ describe('ArtifactPanel', () => {
       await screen.findByText(NAME)
       fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
       expect(onSubmitComments.mock.calls[0][0]).not.toContain('OVERALL INSTRUCTION')
+      await act(async () => { vi.advanceTimersByTime(SUBMIT_GUARD_MS) })
     })
 
     it('renders a submit bar in the fullscreen overlay too', async () => {
@@ -916,6 +1162,18 @@ describe('ArtifactPanel', () => {
       expect(onSubmitComments).not.toHaveBeenCalled()
     })
 
+    it('while the first socket opens, Submit says what the top bar says and stays refused (#53269)', async () => {
+      stubComments = [mkComment()]
+      const onSubmitComments = vi.fn()
+      renderPanel({ onSubmitComments, connected: false, connecting: true })
+      await screen.findByText(NAME)
+      const btn = screen.getByRole('button', { name: 'Submit' })
+      expect(btn).toBeDisabled()
+      expect(btn).toHaveAttribute('title', 'Connecting to the gateway…')
+      fireEvent.click(btn)
+      expect(onSubmitComments).not.toHaveBeenCalled()
+    })
+
     it('keeps Submit enabled when connected is omitted (default true)', async () => {
       stubComments = [mkComment()]
       const onSubmitComments = vi.fn()
@@ -923,6 +1181,7 @@ describe('ArtifactPanel', () => {
       await screen.findByText(NAME)
       fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
       expect(onSubmitComments).toHaveBeenCalledTimes(1)
+      await act(async () => { vi.advanceTimersByTime(SUBMIT_GUARD_MS) })
     })
   })
 })

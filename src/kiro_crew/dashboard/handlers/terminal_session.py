@@ -9,12 +9,16 @@ family that holds the name.
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
-from kiro_crew.config.loader import config_path, read_config_text
+from kiro_crew.config.loader import (  # noqa: F401 - read_config_text: served by the terminal facade
+    config_local_path,
+    config_path,
+    read_config_text,
+    read_merged_config_files,
+)
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -22,10 +26,12 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
 
 
-# Global ceiling across ALL chats' terminal tabs. Each chat's activity bar caps
-# its own terminals (frontend MAX_TERMINALS_PER_CHAT); this is the server-side
-# backstop. Override via config.json dashboard.terminal.max_sessions.
+# Global ceiling across ALL chats' terminal tabs. The dashboard sets no count
+# cap of its own, so this is the only one. Override via config.json
+# dashboard.terminal.max_sessions.
 _MAX_SESSIONS = 12
+# Error code for an open or create refused at that ceiling.
+_TERMINAL_MAX_SESSIONS = "terminal_max_sessions"
 
 
 # Bound on a ``{session_id}`` URL path param, applied by BOTH routes that read
@@ -122,6 +128,14 @@ class _TerminalSession:
     # forwarded byte-for-byte.
     ready_marker: bytes | None = None
     ready_probe: bytearray = field(default_factory=bytearray)
+    # True for a shell in a remote Session Environment workspace (the provider
+    # CLI's login shell). This gateway cannot see that shell's directory or
+    # files, so path and command completion answer nothing for it.
+    remote: bool = False
+    # The chat a LOCAL shell was opened for (its ``slot`` query), else "". Binding
+    # that chat to a session environment retires the shell, so input typed into
+    # it cannot keep reaching the gateway after the chat moved.
+    chat_slot: str = ""
     # Serializes concurrent WS writes (reader loop + title poller + pong);
     # aiohttp's WebSocket writer is not safe for concurrent sends.
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -152,6 +166,11 @@ def _get_registry(request: web.Request) -> dict[str, _TerminalSession | None]:
 
 
 def _get_config(request: web.Request) -> dict:
+    """The ``dashboard.terminal`` object for a route handler; see ``_read_terminal_config``."""
+    return _read_terminal_config()
+
+
+def _read_terminal_config() -> dict:
     """The ``dashboard.terminal`` object, or ``{}`` for anything malformed.
 
     Every level is type-checked rather than chained, and the read fails CLOSED to
@@ -165,12 +184,8 @@ def _get_config(request: web.Request) -> dict:
     nested reads already follow: a malformed value means "nothing configured",
     which is also what an absent key means.
     """
-    try:
-        data = json.loads(read_config_text(config_path()))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
+    # config.local.json is an overlay whose keys win, as the loader merges it.
+    data = read_merged_config_files(config_path(), config_local_path())
     dashboard = data.get("dashboard")
     if not isinstance(dashboard, dict):
         return {}
@@ -181,15 +196,57 @@ def _get_config(request: web.Request) -> dict:
 def _is_enabled(request: web.Request) -> bool:
     """Terminal panel is enabled by default. Disable via config.json:
     {"dashboard": {"terminal": {"enabled": false}}}
-    Cached for 30s to avoid disk I/O per request.
+    Cached for 30s to avoid disk I/O per request; a config file that is there but
+    cannot be read keeps the last answer, uncached, unless the readable one says off.
     """
+    # The policy is read every call: a refusal installed inside the cache window binds now.
+    if _policy_refuses_terminal():
+        return False
     now = time.monotonic()
     if now - _enabled_cache[1] < 30:
         return _enabled_cache[0]
-    result = bool(_get_config(request).get("enabled", True))
+    result = _terminal_enabled(_get_config(request))
+    for path in (config_path(), config_local_path()):
+        try:
+            read_merged_config_files(path, strict=True)
+        except OSError:
+            # There but unreadable now (another program holding it open, on Windows),
+            # the file says nothing: keep the last answer unless what was read says off.
+            return result and _enabled_cache[0]
+        except (ValueError, RecursionError):
+            pass  # malformed reads as unset, as the read above took it
     _enabled_cache[0] = result
     _enabled_cache[1] = now
     return result
+
+
+def _terminal_enabled(cfg: dict) -> bool:
+    """Whether a ``dashboard.terminal`` object leaves the panel on (the default).
+
+    A security policy whose ``boot.allow_terminal`` is stated and not a JSON
+    ``true`` turns it off whatever the config says.
+    """
+    if _policy_refuses_terminal():
+        return False
+    return bool(cfg.get("enabled", True))
+
+
+def _policy_refuses_terminal() -> bool:
+    """Whether the active security policy refuses the dashboard terminal.
+
+    A policy that leaves ``allow_terminal`` out has no opinion (``None``). A
+    lookup that fails reads as a refusal: this gate fails closed.
+    """
+    # Deferred import: this package never imports the platform package at module load.
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def _read() -> bool:
+        boot = getattr(current_context().governance, "boot", None)
+        return boot is not None and boot.allow_terminal is False
+
+    return safe_context_call(
+        _read, fallback=True, log_message="security policy read failed; terminal refused"
+    )
 
 
 _enabled_cache: list = [True, 0.0]  # [value, timestamp]

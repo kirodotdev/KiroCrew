@@ -25,8 +25,9 @@ reaches every owner that binds the name (:mod:`kiro_crew._facade_mirror`).
 
 from __future__ import annotations
 
+import ast
+import bisect
 import contextlib
-import contextvars
 import importlib as _importlib
 import ipaddress
 import logging
@@ -34,37 +35,47 @@ import re
 import socket
 import sys as _sys
 import time  # noqa: F401  (a test clock installs here and the mirror carries it to exfil_oauth)
-from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, unquote_plus, urlparse
 
+from .exfil_git_object import _GIT_OBJECT_NAME_RE, _exfil_blob_hit  # noqa: F401
 from .exfil_oauth import (  # noqa: F401
     _OAUTH_EXTENSION_HOST_RE,
     _OAUTH_QUERY_PARAMS,
     OAuthUrlCredentialDiagnostic,
     _approved_oauth_authorization_endpoint,
+    _log_operator_list_use,
     _oauth_diagnostic,
     _oauth_query_diagnostic,
     _oauth_url_payload_diagnostic,
+    _operator_client_id_shaped,
+    _operator_listed_client_id_query,
     _valid_oauth_extension_path,
 )
-from .exfil_url_rules import (
+from .exfil_scan_span import _walk_flagged_span
+from .exfil_url_rules import (  # noqa: F401  # _URL_RE: kiro_crew.security serves it from here
     _EXFIL_PATTERNS,
     _EXFIL_PERCENT_RE,
     _EXFIL_QUERY_MIN_LEN,
     _HARD_CREDENTIAL_RE,
     _MAX_URL_DECODE_PASSES,
     _URL_RE,
+    _URL_SCAN_RE,
+    _heavy_percent_encoding,
     _is_safe_presigned,
+    _url_scan_candidates,
 )
 from .redaction import (
     _contains_fixed_credential,
+    _credential_redaction_plan,
+    _RedactionSpan,
+    _splice,
     _text_contains_bare_secret,
     redact_credentials,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from .redaction_entropy import _outlook_web_link_tail
+from .redaction_switch import always_scan
 
 logger = logging.getLogger(__name__)
 
@@ -183,39 +194,40 @@ _SLACK_APP_CREATE_PARAMS = frozenset({"new_app", "manifest_yaml"})
 # Single-slot cache for the derived pattern. A plain module constant would read
 # packaged data at import time, which ``security`` avoids: it is imported by the
 # stdio MCP servers, where import-time file I/O is on the critical path.
-_slack_manifest_re_slot: list[re.Pattern[str] | None] = []
+_slack_manifest_re_slot: list[tuple[re.Pattern[str], ...] | None] = []
 
 
-def _slack_manifest_payload_re() -> re.Pattern[str] | None:
-    """Pattern matching the bundled Slack manifest rendered with any one alias.
+def _slack_manifest_variant_re(slack_manifest: Any, combo: frozenset[str]) -> re.Pattern[str]:
+    """Pattern for one switch combination's stripped manifest with any one alias."""
+    rendered = slack_manifest.stripped_template(combo)
+    placeholder, alias_body = slack_manifest.ALIAS_PLACEHOLDER, slack_manifest.ALIAS_PATTERN
+    command_slot = (re.escape(slack_manifest.COMMAND_PLACEHOLDER), "(?P<command>[a-z0-9_-]+)")
+    if placeholder not in rendered or slack_manifest.COMMAND_PLACEHOLDER not in rendered:
+        raise ValueError("manifest template lacks its alias or command placeholder")
+    parts = rendered.split(placeholder)
+    pattern = re.escape(parts[0]).replace(*command_slot)
+    for index, part in enumerate(parts[1:]):
+        slot = f"(?P<alias>{alias_body})" if index == 0 else "(?P=alias)"
+        pattern += slot + re.escape(part).replace(*command_slot)
+    return re.compile(pattern)
 
-    Derived from ``slack_manifest.stripped_template()`` — the SAME procedure both
-    emitters use to build the payload — so the accepted payload cannot drift from
-    the emitted one. Every ``{{ALIAS}}`` after the first is a backreference, and
-    ``{{COMMAND}}`` a group the caller pins to ``slash_command(alias)``, so neither
-    can vary. Returns None when the template cannot be read (fails closed).
-    """
-    if _slack_manifest_re_slot:
-        return _slack_manifest_re_slot[0]
-    compiled: re.Pattern[str] | None = None
-    try:
-        from kiro_crew import slack_manifest
 
-        rendered = slack_manifest.stripped_template()
-        placeholder_token = slack_manifest.ALIAS_PLACEHOLDER
-        alias_body = slack_manifest.ALIAS_PATTERN
-        command_slot = (re.escape(slack_manifest.COMMAND_PLACEHOLDER), "(?P<command>[a-z0-9_-]+)")
-    except Exception:
-        rendered = placeholder_token = alias_body = ""
-    if rendered and placeholder_token in rendered:
-        parts = rendered.split(placeholder_token)
-        pattern = re.escape(parts[0]).replace(*command_slot)
-        for index, part in enumerate(parts[1:]):
-            slot = f"(?P<alias>{alias_body})" if index == 0 else "(?P=alias)"
-            pattern += slot + re.escape(part).replace(*command_slot)
-        compiled = re.compile(pattern) if command_slot[1] in pattern else None
-    _slack_manifest_re_slot.append(compiled)
-    return compiled
+def _slack_manifest_payload_re() -> tuple[re.Pattern[str], ...] | None:
+    """One exact pattern per switch combination, built by the emitters' own
+    ``stripped_template()``; ``{{ALIAS}}`` repeats are backreferences, ``{{COMMAND}}``
+    is pinned by the caller. A variant that does not build is left out (refused)."""
+    if not _slack_manifest_re_slot:
+        built: list[re.Pattern[str]] = []
+        try:
+            from kiro_crew import slack_manifest
+
+            for combo in slack_manifest.feature_sets():
+                with contextlib.suppress(Exception):
+                    built.append(_slack_manifest_variant_re(slack_manifest, combo))
+        except Exception:
+            pass
+        _slack_manifest_re_slot.append(tuple(built) or None)
+    return _slack_manifest_re_slot[0]
 
 
 def _kirocrew_slack_app_link_alias(
@@ -253,13 +265,11 @@ def _kirocrew_slack_app_link_alias(
     payloads = params["manifest_yaml"]
     if len(payloads) != 1:
         return None
-    pattern = _slack_manifest_payload_re()
-    if pattern is None:
-        return None
-    match = pattern.fullmatch(payloads[0])
-    if match is None or match["command"] != slack_manifest.slash_command(match["alias"]):
-        return None
-    return match.group("alias")
+    for pattern in _slack_manifest_payload_re() or ():
+        match = pattern.fullmatch(payloads[0])
+        if match is not None and match["command"] == slack_manifest.slash_command(match["alias"]):
+            return match.group("alias")
+    return None
 
 
 def _exfil_url_warning(
@@ -272,6 +282,7 @@ def _exfil_url_warning(
     allow_safe_presigned: bool = True,
     allow_oauth_entropy: bool = False,
     assume_oauth_endpoint: bool = False,
+    server_name: str | None = None,
     _rule_out: list[str] | None = None,
 ) -> str | None:
     """Classify one matched URL — the single per-URL exfil verdict.
@@ -347,8 +358,9 @@ def _exfil_url_warning(
 
     # Heavy percent-encoding is always suspicious, including inside a standard
     # OAuth parameter at an approved endpoint. It runs before either
-    # host-sensitive heuristic exemption below.
-    if _EXFIL_PERCENT_RE.search(path_and_query):
+    # host-sensitive heuristic exemption below. Words encoded in the PATH are
+    # not counted, except on the OAuth admission gate, which stays strict.
+    if _heavy_percent_encoding(path_and_query, allow_path_text=not allow_oauth_entropy):
         trace("exfil_percent_encoding")
         return f"Suspicious URL with credential-like query data: {domain}"
 
@@ -366,7 +378,9 @@ def _exfil_url_warning(
         and not port
         and (
             assume_oauth_endpoint
-            or _approved_oauth_authorization_endpoint(_dom, path_and_query.split("?", 1)[0])
+            or _approved_oauth_authorization_endpoint(
+                _dom, path_and_query.split("?", 1)[0], server_name
+            )
         )
     )
     if _oauth_endpoint:
@@ -392,6 +406,8 @@ def _exfil_url_warning(
         # under the heuristics rather than riding free — zeroing this was a
         # bypass wide enough for a 40-char alphanumeric secret.
         heuristic_query = _slack_alias
+    elif (_owa := _outlook_web_link_tail(_dom, path_and_query, port, is_https)) is not None:
+        heuristic_query = _owa  # Outlook's own `webLink`: see _outlook_web_link_tail
     elif _dom in exempt_hosts:
         heuristic_query = ""
     else:
@@ -430,9 +446,7 @@ def _exfil_url_warning(
                 f"Suspicious URL with long query params ({len(heuristic_query)} chars): "
                 f"{domain}{path_and_query[:60]}..."
             )
-        if _EXFIL_PATTERNS.search(heuristic_query) or _EXFIL_PATTERNS.search(
-            unquote_plus(heuristic_query)
-        ):
+        if _exfil_blob_hit(heuristic_query) or _exfil_blob_hit(unquote_plus(heuristic_query)):
             trace("exfil_query_pattern")
             return f"Suspicious URL with credential-like query data: {domain}"
     return None
@@ -449,536 +463,105 @@ def scan_exfiltration_urls(text: str) -> list[str]:
     """
     exempt_hosts = _exfil_exempt_hosts()
     warnings: list[str] = []
-    for match in _URL_RE.finditer(text):
-        warning = _exfil_url_warning(
-            match.group(1),
-            match.group(3) or "",
-            exempt_hosts,
-            port=match.group(2) or "",
-            is_https=match.group(0).lower().startswith("https://"),
-        )
-        if warning:
-            warnings.append(warning)
+    for match in _URL_SCAN_RE.finditer(text):
+        flagged = _flagged_url_span(match, exempt_hosts)
+        if flagged:
+            warnings.append(flagged[3])
     return warnings
 
 
-#: Stable PREFIX of the substitution :func:`redact_exfiltration_urls` writes in
-#: place of a suspicious URL. The full tag interpolates the redacted URL's
-#: domain (``f"{EXFILTRATION_REDACTION_TAG_PREFIX}{domain}]"``), so unlike the
-#: constant credential tags it cannot be equality-compared -- which is why it is
-#: a PREFIX constant and deliberately NOT a member of
-#: :data:`kiro_crew.security.redaction.CREDENTIAL_REDACTION_TAGS` (see that
-#: tuple's docstring). A consumer that must detect this rewriter's
-#: substitutions (the dashboard chat notice) prefix-counts THIS
-#: constant; the substitution below is built from it so the two can never
-#: drift.
-EXFILTRATION_REDACTION_TAG_PREFIX = "[REDACTED: suspicious URL to "
+def refuses(text: str, redactor: Callable[[str], str]) -> bool:
+    """Whether a refusal gate refuses *text*: a credential *redactor* masks, or a flagged URL."""
+    with always_scan():
+        masked = redactor(text) != text
+    return masked or bool(scan_exfiltration_urls(text))
 
 
-#: What one message may retain about blocked links. The bound belongs at the
-#: RETENTION points rather than at a render site, because the store IS the
-#: transcript line: a record is cheap to write there, and every render of that
-#: message re-validates and re-serializes whatever the line holds. A path longer
-#: than this is dropped rather than truncated, which keeps the rule "only what
-#: the removers pass is kept" from acquiring a second, weaker branch. Records
-#: past the count are not recorded and the overflow is counted in one log line.
-MAX_BLOCKED_LINKS_PER_MESSAGE = 32
-MAX_BLOCKED_LINK_PATH_CHARS = 256
-#: A query longer than this did not come from a message a client can render, so
-#: a count above it marks the record as malformed rather than merely large.
-MAX_BLOCKED_LINK_QUERY_CHARS = 100_000
-#: The longest full address a record keeps for Open once / Copy. A longer one is
-#: withheld with the reason ``length`` rather than truncated, because a truncated
-#: address opens a different page than the one the agent wrote.
-MAX_BLOCKED_LINK_URL_CHARS = 8192
-#: Why a record carries no full address. ``credential``: some decoded form of it
-#: is changed by the credential remover, so opening it would send that secret,
-#: which is the one request the gate exists to stop. ``length``: it is longer
-#: than ``MAX_BLOCKED_LINK_URL_CHARS``.
-_BLOCKED_LINK_URL_WITHHELD = frozenset({"credential", "length"})
+def _flagged_url_span(
+    match: re.Match[str], exempt_hosts: frozenset[str], rules: list[str] | None = None
+) -> tuple[re.Match[str], str, str, str] | None:
+    """The span to replace for one scan match: :func:`exfil_scan_span._walk_flagged_span`."""
 
-
-def _credential_clean(value: str) -> bool:
-    """Whether the credential remover leaves *value* unchanged in every form.
-
-    Checked as written AND in every bounded percent-decoded form. A partially
-    encoded credential (``ghp%5F...``) is unchanged by the remover as literal text
-    while a browser decodes it back into the secret the moment it is requested.
-    Saturation fails closed: a value still decodable when the budget runs out was
-    never seen in plaintext by anything.
-    """
-    if redact_credentials(value)[0] != value:
-        return False
-    decoded = value
-    for _ in range(_MAX_URL_DECODE_PASSES):
-        nxt = unquote_plus(decoded)
-        if nxt == decoded:
-            return True
-        decoded = nxt
-        if redact_credentials(decoded)[0] != decoded:
-            return False
-    return unquote_plus(decoded) == decoded
-
-
-def _blocked_link_url_verdict(url: object, domain: str) -> tuple[str | None, str | None]:
-    """Return ``(url, None)`` to keep a full address, or ``(None, reason)``.
-
-    The address is kept so a wrongly blocked link can be opened by the person
-    reading it. It is kept only when opening it cannot send a credential, it is an
-    http(s) address on exactly the host the record names with no userinfo, and it
-    fits the bound. A value that is not an address at all yields ``(None, None)``,
-    which the caller treats as a malformed record.
-    """
-    if not isinstance(url, str):
-        return None, None
-    if len(url) > MAX_BLOCKED_LINK_URL_CHARS:
-        return None, "length"
-    lower = url.lower()
-    for scheme in ("https://", "http://"):
-        if lower.startswith(scheme):
-            rest = url[len(scheme) :]
-            break
-    else:
-        return None, None
-    # The host must be the record's own, followed by a port, path, query or
-    # fragment delimiter, so the chip's domain and the address that opens agree.
-    if not rest.startswith(domain) or rest[len(domain) : len(domain) + 1] not in (
-        "",
-        ":",
-        "/",
-        "?",
-        "#",
-    ):
-        return None, None
-    authority = rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
-    if "@" in authority:
-        return None, "credential"
-    if not _credential_clean(url):
-        return None, "credential"
-    return url, None
-
-
-def _exfil_retained_path(
-    domain: str,
-    path: str,
-    exempt_hosts: frozenset[str],
-    *,
-    port: str = "",
-    is_https: bool = True,
-) -> str | None:
-    """Return *path* only when both removers leave it as written, else None.
-
-    A path can smuggle data as readily as a query, so the rule is "keep only
-    what the redactors themselves pass": the path alone must not trip the URL
-    warning, and it must survive credential redaction unchanged in every bounded
-    decoded form (``_credential_clean``).
-    """
-    if not path:
-        return None
-    if len(path) > MAX_BLOCKED_LINK_PATH_CHARS:
-        return None
-    if _exfil_url_warning(domain, path, exempt_hosts, port=port, is_https=is_https) is not None:
-        return None
-    return path if _credential_clean(path) else None
-
-
-#: The keys a blocked-link record carries, and nothing besides.
-_BLOCKED_LINK_RECORD_KEYS = frozenset(
-    {"domain", "rule", "path", "query_chars", "url", "url_withheld"}
-)
-#: Every STRING a record may retain, with the bound that applies to it. The
-#: validator reads this table rather than each field by name, so a field added to
-#: the record without an entry here is not retained at all: being bounded is a
-#: property of the record's shape instead of a check someone has to remember to
-#: write for each new field. 253 is the DNS maximum, so a longer host cannot
-#: resolve and is not a host this collector saw.
-_BLOCKED_LINK_STRING_BOUNDS = {
-    "domain": 253,
-    "rule": 64,
-    "path": MAX_BLOCKED_LINK_PATH_CHARS,
-    "url": MAX_BLOCKED_LINK_URL_CHARS,
-    "url_withheld": 16,
-}
-#: A host in the forms ``_URL_RE`` group 1 emits: a DNS name, an IPv4 literal,
-#: or a bracketed IPv6 literal. Quantifiers are bounded so the pattern and the
-#: table above cannot disagree about what length is acceptable.
-_BLOCKED_LINK_DOMAIN_RE = re.compile(
-    r"(?:[a-zA-Z0-9._-]{1,253}\.[a-zA-Z]{2,63}"
-    r"|\d{1,3}(?:\.\d{1,3}){3}"
-    r"|\[[0-9A-Fa-f:.]{1,45}\])"
-)
-#: A stable rule id, as ``_exfil_url_warning`` reports through ``_rule_out``.
-_BLOCKED_LINK_RULE_RE = re.compile(r"[a-z0-9_]{1,64}")
-
-
-def _blocked_link_safe_domain(domain: object) -> bool:
-    """Whether a host is safe to RETAIN in a record, by the rule the path obeys.
-
-    The retained path is kept only when both removers pass it unchanged; the host
-    is a retained string too, so it answers to the same rule. A DNS label can be
-    shaped like a credential, and a record carrying one would walk that secret
-    past the text redaction into meta and onto the chip.
-    """
-    if not isinstance(domain, str) or len(domain) > _BLOCKED_LINK_STRING_BOUNDS["domain"]:
-        return False
-    if _BLOCKED_LINK_DOMAIN_RE.fullmatch(domain) is None:
-        return False
-    return redact_credentials(domain)[0] == domain
-
-
-def _blocked_link_fields_ok(domain: object, rule: object, query_chars: object) -> bool:
-    """Whether the posture-INDEPENDENT fields of a record may be retained.
-
-    One function for the collection point and the read-back re-check, because a
-    record's fields answer to the same bounds wherever it comes from. Splitting
-    them produced a bound present on one side and absent on the other every time:
-    a host the collector kept and the reload dropped, which makes an explanation
-    vanish under the reader, and a field bound the reader's path enforced while
-    the writer's did not. Only the retained PATH differs between the two callers,
-    because its check is the one that depends on the posture the URL arrived
-    under, so it stays with each caller.
-    """
-    if not _blocked_link_safe_domain(domain):
-        return False
-    if not isinstance(rule, str) or _BLOCKED_LINK_RULE_RE.fullmatch(rule) is None:
-        return False
-    if len(rule) > _BLOCKED_LINK_STRING_BOUNDS["rule"]:
-        return False
-    # bool is an int subclass; a True/False char count is malformed input.
-    if isinstance(query_chars, bool) or not isinstance(query_chars, int) or query_chars < 0:
-        return False
-    return query_chars <= MAX_BLOCKED_LINK_QUERY_CHARS
-
-
-def revalidate_blocked_link(record: object) -> dict | None:
-    """Return a blocked-link record safe to keep, or None to drop it.
-
-    A persisted transcript line is attacker-writable, so a record read back from
-    meta is re-checked against the shape the collector emits before it reaches a
-    client: exactly the known keys, every retained string within the bound
-    ``_BLOCKED_LINK_STRING_BOUNDS`` gives it, a host both removers pass, a rule id
-    of ``[a-z0-9_]``, a bounded non-negative int char count, a retained path
-    that still passes BOTH removers, and EXACTLY one of a full address that still
-    passes ``_blocked_link_url_verdict`` or a known reason it was withheld. The
-    address is re-checked here, on every serve, so a remover rule that changed
-    since the message was written applies before anyone can open it. A record
-    that fails is dropped on its own; its siblings stand.
-    """
-    if not isinstance(record, dict) or set(record.keys()) != _BLOCKED_LINK_RECORD_KEYS:
-        return None
-    domain = record["domain"]
-    rule = record["rule"]
-    path = record["path"]
-    query_chars = record["query_chars"]
-    url = record["url"]
-    url_withheld = record["url_withheld"]
-    # Length first and from the table, so the cheap bound runs before any regex
-    # and no field can be retained without one.
-    for field, limit in _BLOCKED_LINK_STRING_BOUNDS.items():
-        value = record[field]
-        if value is None:
-            continue
-        if not isinstance(value, str) or len(value) > limit:
-            return None
-    if not _blocked_link_fields_ok(domain, rule, query_chars):
-        return None
-    if path is not None:
-        # The strictest posture available, not the one the URL was collected
-        # under: `is_https` and `port` only ever UNLOCK exemptions inside the
-        # warning (the Slack app-create alias needs https and no port), so
-        # re-checking as plain http with no port can only reject more. A
-        # legitimate record dropped here degrades the chip to host and reason,
-        # which is the fail-closed direction for attacker-writable input.
-        if _exfil_retained_path(domain, path, _exfil_exempt_hosts(), is_https=False) != path:
-            return None
-    if url is not None:
-        if url_withheld is not None or _blocked_link_url_verdict(url, domain) != (url, None):
-            return None
-    elif url_withheld not in _BLOCKED_LINK_URL_WITHHELD:
-        return None
-    return {
-        "domain": domain,
-        "rule": rule,
-        "path": path,
-        "query_chars": query_chars,
-        "url": url,
-        "url_withheld": url_withheld,
-    }
-
-
-def bounded_blocked_links(raw: object) -> list[dict]:
-    """Turn attacker-writable meta into a bounded, validated record list.
-
-    This is the ONE way to build a list of blocked-link records from something
-    read back off a transcript line, which is what makes the count bound a
-    property of the operation rather than a rule each retention point has to
-    remember. Every field bound already lives in the record shape
-    (``_BLOCKED_LINK_STRING_BOUNDS``); the COUNT bound lives here, so a new site
-    that reads records cannot retain an unbounded number of them by forgetting to
-    slice. A forged line can carry any number of well-formed records, and the
-    cap bounds what is DESCRIBED, never what is removed -- the text's
-    placeholders are unaffected by anything dropped here.
-    """
-    if not isinstance(raw, list):
-        return []
-    kept: list[dict] = []
-    for record in raw[:MAX_BLOCKED_LINKS_PER_MESSAGE]:
-        checked = revalidate_blocked_link(record)
-        if checked is not None:
-            kept.append(checked)
-    omitted = len(raw) - MAX_BLOCKED_LINKS_PER_MESSAGE
-    if omitted > 0:
-        # Counted and said, as the birth site does: a silently dropped tail reads
-        # exactly like a message that never had those links. The birth site never
-        # writes more than the cap, so a longer list came from an edited line.
-        logger.warning(
-            "blocked-link records on a transcript line exceed the cap of %d; %d further "
-            "record(s) are not described (their placeholders stay redacted in the text)",
-            MAX_BLOCKED_LINKS_PER_MESSAGE,
-            omitted,
+    def judge(domain: str, path_and_query: str, port: str, is_https: bool) -> str | None:
+        return _exfil_url_warning(
+            domain, path_and_query, exempt_hosts, port=port, is_https=is_https, _rule_out=rules
         )
-    return kept
 
+    def slack_alias(domain: str, path: str, query: str, port: str, is_https: bool) -> str | None:
+        return _kirocrew_slack_app_link_alias(domain, path, query, is_https=is_https, port=port)
 
-def redact_exfiltration_urls_with_records(
-    text: str,
-    *,
-    extra_exempt_hosts: frozenset[str] = frozenset(),
-    removed_out: list[tuple[str, str]] | None = None,
-) -> tuple[str, list[str], list[dict]]:
-    """Redact suspicious URLs and, in the SAME pass, describe each one.
-
-    ``removed_out``, when given, receives ``(address, placeholder)`` for every
-    address the pass replaced (memory only: never store, log or send it).
-
-    ``extra_exempt_hosts`` joins the platform's exact-host exemption for this
-    call: the hosts a reader allowed for one workspace from the dashboard
-    (``security.redaction_allow``). Like the platform's set, it relaxes only
-    the query-length and base64 heuristics; every credential check still runs.
-
-    Returns ``(cleaned_text, warnings, records)``. The redaction and the records
-    come out of one loop on purpose: two independent scans can disagree, and a
-    single collector feeding every consumer makes that class of drift
-    unrepresentable. :func:`redact_exfiltration_urls` is a thin wrapper that
-    drops the third element, so callers needing only the text are untouched.
-
-    A record retains the link's structure and, when opening it cannot send a
-    credential, the full address, so a wrongly blocked link can be opened by the
-    person reading it::
-
-        {"domain": str, "rule": str, "path": str | None, "query_chars": int,
-         "url": str | None, "url_withheld": "credential" | "length" | None}
-
-    Exactly one of ``url`` and ``url_withheld`` is set. The text is redacted the
-    same way either way: the address lives only in meta, which is never replayed
-    to the model.
-
-    A URL string appearing more than once yields ONE record, in first-appearance
-    order. There is deliberately no positional index: the placeholder carries
-    only the domain, so two URLs on one domain redact to byte-identical text and
-    a position could pair one link's path with another's.
-    """
-    # The warnings come from the same loop, under the same exempt hosts, so a
-    # link on a host the reader allowed is neither redacted nor reported.
-    exempt_hosts = (
-        _exfil_exempt_hosts()
-        | frozenset(h.lower() for h in extra_exempt_hosts)
-        | _SCOPED_EXEMPT_HOSTS.get()
-    )
-    warnings: list[str] = []
-    result = text
-    records: list[dict] = []
-    seen: set[str] = set()
-    blocked: dict[str, str] = {}
-    overflow = 0
-    for match in _URL_RE.finditer(text):
-        domain = match.group(1)
-        path_and_query = match.group(3) or ""
-        port = match.group(2) or ""
-        is_https = match.group(0).lower().startswith("https://")
-        rules: list[str] = []
-        warning = _exfil_url_warning(
-            domain,
-            path_and_query,
-            exempt_hosts,
-            port=port,
-            is_https=is_https,
-            _rule_out=rules,
-        )
-        if not warning:
-            continue
-        warnings.append(warning)
-        matched = match.group(0)
-        placeholder = f"{EXFILTRATION_REDACTION_TAG_PREFIX}{domain}]"
-        if removed_out is not None:
-            removed_out.append((matched, placeholder))
-        # Every occurrence of this exact URL is rewritten after the loop, and the
-        # loop can revisit it, so the record set is keyed by the matched string.
-        blocked[matched] = placeholder
-        if matched in seen:
-            continue
-        qmark = path_and_query.find("?")
-        query = path_and_query[qmark + 1 :] if qmark != -1 else ""
-        path_only = path_and_query[:qmark] if qmark != -1 else path_and_query
-        # Every rejection happens BEFORE `seen` grows, because `seen` holds whole
-        # URLs and is bounded only by the record cap beside it: a dedupe row for a
-        # match that produces no record is state nothing bounds. The fields answer
-        # to the one shared check, so a host or a rule the reload would drop is
-        # never retained here either -- an explanation that vanishes on reload is
-        # worse than one that never appeared. The URL is redacted from the text
-        # regardless: a dropped record costs the reader an explanation, never the
-        # removal.
-        if not _blocked_link_fields_ok(domain, rules[0] if rules else None, len(query)):
-            continue
-        if len(records) >= MAX_BLOCKED_LINKS_PER_MESSAGE:
-            # Before `seen` grows, not after: a dedupe row for a match the cap
-            # already refused is state the cap was supposed to bound.
-            overflow += 1
-            continue
-        seen.add(matched)
-        kept_url, url_withheld = _blocked_link_url_verdict(matched, domain)
-        if kept_url is None and url_withheld is None:
-            # Not reachable for a _URL_RE match, which is always an http(s)
-            # address on its own host; fail closed so the record keeps its
-            # "exactly one of url / url_withheld" shape regardless.
-            url_withheld = "credential"
-        records.append(
-            {
-                "domain": domain,
-                "rule": rules[0],
-                "path": _exfil_retained_path(
-                    domain, path_only, exempt_hosts, port=port, is_https=is_https
-                ),
-                "query_chars": len(query),
-                "url": kept_url,
-                "url_withheld": url_withheld,
-            }
-        )
-    # Longest first: a blocked URL that is a prefix of a longer blocked one (a base
-    # link, then the same link with a session token appended) would otherwise
-    # rewrite the longer one's head, so the longer one's own replace finds nothing
-    # and its token-bearing tail stays in the text.
-    for matched in sorted(blocked, key=len, reverse=True):
-        result = result.replace(matched, blocked[matched])
-    if overflow:
-        logger.info(
-            "blocked-link records capped at %d for this message; %d further blocked "
-            "link match(es) are redacted in the text but carry no record",
-            MAX_BLOCKED_LINKS_PER_MESSAGE,
-            overflow,
-        )
-    return result, warnings, records
+    return _walk_flagged_span(match, exempt_hosts, judge, slack_alias)
 
 
 def redact_exfiltration_urls(text: str) -> tuple[str, list[str]]:
-    """Scan and redact suspicious exfiltration URLs from text.
+    """Mask the credential VALUES inside the URLs of *text*; every other character stays.
 
-    Returns (cleaned_text, list_of_warnings).
+    A URL is never replaced whole. Its scheme, host, path and every parameter that is
+    not a credential stay readable; only a value the rule table reads as a credential
+    (a token, a signature, the password in the userinfo, a value that decodes to one)
+    is replaced, exactly as :func:`kiro_crew.security.redaction.redact_credentials`
+    replaces it. Outside every URL the text is returned as written. Returns
+    ``(text, warnings)``; a warning counts a value and never carries one.
+
+    The BLOCKING decisions over URLs (:func:`scan_exfiltration_urls` over a command,
+    :func:`oauth_url_contains_credential`) are separate and unchanged.
     """
-    cleaned, warnings, _ = redact_exfiltration_urls_with_records(text)
-    return cleaned, warnings
+    out, warnings, _plan = _redact_urls_keeping_plan(text)
+    return out, warnings
 
 
-#: Hosts a reader allowed for the workspace whose message is being redacted,
-#: set only by :func:`scoped_exempt_hosts` around one render. The display pass
-#: re-redacts what the segment flush kept, so it must relax the same hosts or an
-#: allowed link would be removed again on the way to the page.
-_SCOPED_EXEMPT_HOSTS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
-    "kiro_crew_scoped_exempt_hosts", default=frozenset()
-)
+def _redact_urls_keeping_plan(
+    text: str,
+) -> tuple[str, list[str], list[_RedactionSpan] | None]:
+    """:func:`redact_exfiltration_urls`, plus the whole-text credential plan when the
+    text comes back unchanged and a plan was made; ``None`` otherwise."""
+    urls = [m.span() for m in _URL_SCAN_RE.finditer(text)]
+    if not urls:
+        return text, [], None
+    spans, _warnings, _rules = _credential_redaction_plan(text)
+    if not spans:
+        return text, [], spans
+    starts = [start for start, _end in urls]
+    kept = []
+    for start, end, tag in spans:
+        i = bisect.bisect_right(starts, start) - 1
+        if i >= 0 and end <= urls[i][1]:
+            kept.append((start, end, tag))
+    if not kept:
+        return text, [], spans
+    warnings = [f"Redacted credential in a URL ({end - start} chars)" for start, end, _t in kept]
+    return _splice(text, kept), warnings, None
 
 
-@contextlib.contextmanager
-def scoped_exempt_hosts(hosts: frozenset[str]) -> Iterator[None]:
-    """Relax the length and base64 checks for ``hosts`` inside the block only."""
-    token = _SCOPED_EXEMPT_HOSTS.set(frozenset(h.lower() for h in hosts))
-    try:
-        yield
-    finally:
-        _SCOPED_EXEMPT_HOSTS.reset(token)
+def redact_exfiltration_urls_then_credentials(text: str) -> str:
+    """``redact_credentials(redact_exfiltration_urls(text)[0])[0]``, byte for byte.
 
-
-#: The rules an allowed host relaxes (see :func:`scoped_exempt_hosts`): a long
-#: query and a base64-looking one. A link blocked for anything else stays
-#: blocked whatever the reader allowed.
-ALLOWABLE_BLOCKED_LINK_RULES = frozenset({"exfil_query_length", "exfil_query_pattern"})
-
-_PLACEHOLDER_RE = re.compile(re.escape(EXFILTRATION_REDACTION_TAG_PREFIX) + r"([^\]\s]+)\]")
-
-
-def restore_allowed_links(
-    text: str, records: list[dict], hosts: frozenset[str]
-) -> tuple[str, list[dict]]:
-    """Put back the address of each blocked link whose host the reader allowed.
-
-    Every saved message carries each blocked link as a placeholder, allowed host
-    or not, and its records keep the full address. For each placeholder
-    whose record is kept (``url`` set), was blocked only by a rule an allowed
-    host relaxes, and names a host in ``hosts``, the placeholder becomes the
-    address again and the record is dropped, so the reply shows the link it
-    was written with. A placeholder carries only its host, so it cannot say
-    which of several addresses on that host it stood for: a host is restored
-    only when every record for it keeps the same address, and otherwise its
-    placeholders stay. It is also restored only when the text holds exactly one
-    placeholder per record for it, so a placeholder with no record behind it
-    (one the model echoed in prose, or one whose record was dropped) never
-    becomes a link to an address that did not stand there. Returns the text and
-    the records left.
+    The URL pass plans every credential in the whole text to find the ones inside a
+    URL. When it changes nothing, the credential pass would plan the same text again
+    under the same scope, so that plan is spliced instead. When the URL pass
+    did rewrite the text, the credential pass plans the rewritten text as before.
     """
-    if not hosts or not records or EXFILTRATION_REDACTION_TAG_PREFIX not in text:
-        return text, records
-    by_domain: dict[str, list[int]] = {}
-    for i, rec in enumerate(records):
-        by_domain.setdefault(str(rec.get("domain", "")).lower(), []).append(i)
-    placeholders: dict[str, int] = {}
-    for m in _PLACEHOLDER_RE.finditer(text):
-        placeholders[m.group(1).lower()] = placeholders.get(m.group(1).lower(), 0) + 1
-    address: dict[str, str] = {}
-    restored: set[int] = set()
-    for domain, indexes in by_domain.items():
-        if domain not in hosts:
-            continue
-        urls = {records[i].get("url") for i in indexes}
-        rules_ok = all(records[i].get("rule") in ALLOWABLE_BLOCKED_LINK_RULES for i in indexes)
-        url = next(iter(urls)) if len(urls) == 1 else None
-        if (
-            rules_ok
-            and isinstance(url, str)
-            and url
-            and placeholders.get(domain, 0) == len(indexes)
-        ):
-            address[domain] = url
-            restored.update(indexes)
-    if not address:
-        return text, records
-
-    def swap(m: re.Match[str]) -> str:
-        return address.get(m.group(1).lower(), m.group(0))
-
-    out = _PLACEHOLDER_RE.sub(swap, text)
-    return out, [r for i, r in enumerate(records) if i not in restored]
-
-
-def current_scoped_exempt_hosts() -> frozenset[str]:
-    """The hosts :func:`scoped_exempt_hosts` has in effect here, for cache keys."""
-    return _SCOPED_EXEMPT_HOSTS.get()
+    out, _warnings, plan = _redact_urls_keeping_plan(text)
+    if plan is None:
+        return redact_credentials(out)[0]
+    return _splice(out, plan) if plan else out
 
 
 # Markerless 40-character values collide with OAuth entropy only for these
-# authorization-request fields. ``code_verifier`` is intentionally absent: it
-# is sent to the token endpoint, not on this front channel.
-_OAUTH_ENTROPY_QUERY_PARAMS = frozenset({"code_challenge", "nonce", "state"})
+# authorization-request fields (``code_verifier`` goes to the token endpoint;
+# a dynamically registered public ``client_id`` may be 43-char base64url).
+_OAUTH_ENTROPY_QUERY_PARAMS = frozenset({"client_id", "code_challenge", "nonce", "state"})
 
 # The exemption is bounded to shapes the protocol itself can emit, so an
 # AWS-secret-shaped run cannot ride a front-channel parameter into the blanked
-# set. base64url (RFC 4648 s5) emits `-`/`_` and never `+`/`/`, and an S256
-# challenge is base64url of a 32-byte digest -- exactly 43 characters.
+# set. base64url (RFC 4648 s5) emits `-`/`_` and never `+`/`/`; an S256
+# challenge and a dynamic client id must be exactly 43 base64url characters.
 _OAUTH_S256_CHALLENGE_RE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 
 
 def _oauth_entropy_form_is_protocol_shaped(key: str, form: str) -> bool:
     """Return True when ONE decoded form of a value keeps a protocol shape."""
-    if key == "code_challenge":
+    if key in {"client_id", "code_challenge"}:
         return bool(_OAUTH_S256_CHALLENGE_RE.fullmatch(form))
     return "+" not in form and "/" not in form
 
@@ -1013,17 +596,18 @@ def _oauth_credential_scan_target(
     query: str,
     *,
     approved_endpoint: bool,
+    operator_listed: bool = False,
 ) -> str:
     """Blank entropy-bearing OAuth values before the markerless URL scan.
 
     Fixed credential signatures are checked against the raw and decoded URL
     before this target is built. At an exact approved endpoint, only the
-    code-owned state, nonce, and PKCE challenge fields are omitted from the
+    code-owned state, nonce, PKCE challenge and client_id fields are omitted from the
     markerless bare-secret heuristic, and only when the value carries a shape
-    the protocol can emit (see
-    :func:`_oauth_entropy_value_is_protocol_shaped`). Other recognized values,
-    parameter names, unknown parameters, and every non-query URL component
-    remain in the scan target.
+    the protocol can emit (see :func:`_oauth_entropy_value_is_protocol_shaped`).
+    An operator-listed endpoint also omits a token-safe client_id.
+    Other recognized values, parameter names, unknown
+    parameters, and every non-query URL component remain in the scan target.
     """
     if not approved_endpoint or not query:
         return url
@@ -1034,7 +618,7 @@ def _oauth_credential_scan_target(
             bool(separator)
             and key in _OAUTH_ENTROPY_QUERY_PARAMS
             and _oauth_entropy_value_is_protocol_shaped(key, value)
-        )
+        ) or (operator_listed and key == "client_id" and _operator_client_id_shaped(value))
         sanitized_segments.append(
             f"{key}{separator}" if approved_value else f"{key}{separator}{value}"
         )
@@ -1049,18 +633,22 @@ def _oauth_credential_scan_target(
 
 
 def diagnose_oauth_url_credential(
-    url: str, *, assume_approved_endpoint: bool = False
+    url: str,
+    *,
+    assume_approved_endpoint: bool = False,
+    assume_operator_listed: bool = False,
+    server_name: str | None = None,
 ) -> OAuthUrlCredentialDiagnostic | None:
     """Return a safe rejection signature, never URL/value bytes or derivatives.
 
-    ``assume_approved_endpoint`` runs the SAME gate as if the URL's endpoint
-    were on the OAuth allowlist (builtin or operator file), without reading
-    either. It exists so a rejection surface can tell whether the
-    ``oauth_endpoints.json`` remedy would actually clear THIS rejection before
-    advertising it; every unconditional rule (fixed credentials, userinfo,
-    fragments, path params, heavy percent-encoding, http, explicit port) still
-    rejects under the assumption, exactly as it does for an approved endpoint.
+    ``assume_approved_endpoint`` runs the SAME gate as if the endpoint were approved
+    but NOT operator-listed (builtin or MCP-discovered); ``assume_operator_listed``
+    as if listed in ``oauth_endpoints.json``. Neither reads a source. A rejection
+    surface uses them to tell whether discovery or the operator file would clear
+    THIS rejection; the unconditional rules (fixed credentials, userinfo, fragments,
+    path params, heavy percent-encoding, http, explicit port) still reject.
     """
+    assumed = assume_approved_endpoint or assume_operator_listed
     if not url:
         return None
 
@@ -1121,18 +709,19 @@ def diagnose_oauth_url_credential(
             decoded_netloc.rpartition("@")[0],
         )
 
+    host_l = parsed.hostname.lower()
     approved_endpoint = (
         parsed.scheme.lower() == "https"
         and not port
-        and (
-            assume_approved_endpoint
-            or _approved_oauth_authorization_endpoint(parsed.hostname.lower(), parsed.path)
-        )
+        and (assumed or _approved_oauth_authorization_endpoint(host_l, parsed.path, server_name))
+    )
+    operator_listed = approved_endpoint and (
+        assume_operator_listed
+        if assumed
+        else _operator_listed_client_id_query(host_l, parsed.path, parsed.query)
     )
     scan_target = _oauth_credential_scan_target(
-        url,
-        parsed.query,
-        approved_endpoint=approved_endpoint,
+        url, parsed.query, approved_endpoint=approved_endpoint, operator_listed=operator_listed
     )
     for candidate, suffix, decoder in (
         (scan_target, "raw", None),
@@ -1176,7 +765,8 @@ def diagnose_oauth_url_credential(
         is_https=parsed.scheme.lower() == "https",
         allow_safe_presigned=False,
         allow_oauth_entropy=True,
-        assume_oauth_endpoint=assume_approved_endpoint,
+        assume_oauth_endpoint=assumed,
+        server_name=server_name,
         _rule_out=rules,
     )
     if warning is None:
@@ -1204,13 +794,11 @@ def diagnose_oauth_url_credential(
     if rule == "exfil_query_length":
         return _oauth_query_diagnostic(rule, heuristic_query)
     if rule == "exfil_query_pattern":
-        query_decoder: Callable[[str], str] | None = (
-            None if _EXFIL_PATTERNS.search(heuristic_query) else unquote_plus
-        )
+        query_decoder = None if _exfil_blob_hit(heuristic_query) else unquote_plus
         return _oauth_query_diagnostic(
             rule,
             heuristic_query,
-            predicate=lambda value: bool(_EXFIL_PATTERNS.search(value)),
+            predicate=_exfil_blob_hit,
             decoder=query_decoder,
         )
     if rule == "exfil_hard_credential":
@@ -1245,9 +833,13 @@ def diagnose_oauth_url_credential(
     return _oauth_diagnostic(rule, "url", target)
 
 
-def oauth_url_contains_credential(url: str) -> bool:
-    """Return True when an ACP-provided OAuth banner URL is unsafe."""
-    diagnostic = diagnose_oauth_url_credential(url)
+def oauth_url_contains_credential(url: str, server_name: str | None = None) -> bool:
+    """Return True when an ACP-provided OAuth banner URL is unsafe.
+
+    *server_name* is the MCP server the URL came from: a discovery approval clears
+    the URL only for the server it was verified for.
+    """
+    diagnostic = diagnose_oauth_url_credential(url, server_name=server_name)
     if diagnostic is None:
         return False
     shape = diagnostic.shape
@@ -1268,21 +860,28 @@ def oauth_url_contains_credential(url: str) -> bool:
     return True
 
 
-def oauth_rejection_is_endpoint_exemptible(url: str) -> bool:
+def oauth_rejection_is_endpoint_exemptible(
+    url: str, *, operator_listed: bool = False, server_name: str | None = None
+) -> bool:
     """True when *url* is rejected today AND would pass with its endpoint allowlisted.
 
-    This is the question a rejection surface must answer before it names the
-    endpoint and points at ``oauth_endpoints.json``: the allowlist relaxes only
-    the query-entropy heuristics on standard front-channel parameters, so a URL
-    refused for a fixed credential, userinfo, a fragment, path parameters, heavy
-    percent-encoding, ``http`` or an explicit port is refused again after the
-    entry is added, and naming it would advertise a remedy that cannot work.
-    Reads the operator file only through the ordinary gate (memoized stat), so
-    callers treat it like the gate itself: run it off the event loop.
+    By default the endpoint is assumed approved but not operator-listed (what MCP
+    discovery asks); ``operator_listed=True`` asks whether an ``oauth_endpoints.json``
+    entry would clear it, which a rejection surface must know before naming that remedy.
+    Rules the allowlist never relaxes (fixed credential, userinfo, fragment, path params,
+    heavy percent-encoding, ``http``, explicit port) still refuse under the assumption.
+    Only the first call reads the operator file, through the ordinary gate (memoized
+    stat), so callers treat this like the gate itself: run it off the event loop.
     """
-    if diagnose_oauth_url_credential(url) is None:
+    if diagnose_oauth_url_credential(url, server_name=server_name) is None:
         return False
-    return diagnose_oauth_url_credential(url, assume_approved_endpoint=True) is None
+    cleared = diagnose_oauth_url_credential(
+        url,
+        assume_approved_endpoint=True,
+        assume_operator_listed=operator_listed,
+        server_name=server_name,
+    )
+    return cleared is None
 
 
 # ── IP Canonicalization (IMDS bypass prevention) ──
@@ -1293,6 +892,33 @@ def oauth_rejection_is_endpoint_exemptible(url: str) -> bool:
 #   - IPv6-mapped: ::ffff:169.254.169.254 or ::ffff:a9fe:a9fe
 #   - Mixed:     169.254.0xa9.0376
 # canonicalize_ip converts ALL these to dotted-quad for uniform matching.
+
+
+def _octet_literal_value(part: str) -> "int | None":
+    """Value of ONE literal dotted-quad octet in the OS resolver's bases, or None.
+
+    ``inet_aton`` and ``curl`` read a leading-zero octet as C-style OCTAL (``0251``
+    is 169, not 251) and ``0x`` as hex; ``int(part, 0)`` does not accept the bare
+    ``0NNN`` octal spelling, so it is handled first. Returns None for an empty or
+    non-numeric octet. This is the ONE octet parser -- ``canonicalize_ip`` and the
+    IMDS shell-expansion gate both call it, so a leading-zero or hex octet reads the
+    same way on every path.
+
+    EVERY conversion runs inside the try: a very long digit string trips CPython's
+    integer-string length limit with ValueError, and that must read as "not a
+    numeric octet" (None), never crash the gate -- the same fail-soft the inline
+    parser in ``canonicalize_ip`` had before this was extracted.
+    """
+    try:
+        if len(part) > 1 and part[0] == "0" and part[1:].isdigit():
+            # Octal only when every trailing digit is octal; a stray 8/9 is
+            # decimal, exactly as inet_aton reads it.
+            if all(c in "01234567" for c in part[1:]):
+                return int(part, 8)
+            return int(part)
+        return int(part, 0)  # decimal, or 0x-prefixed hex
+    except (ValueError, OverflowError):
+        return None
 
 
 def canonicalize_ip(s: str) -> str:
@@ -1331,23 +957,13 @@ def canonicalize_ip(s: str) -> str:
         octets: list[int] = []
         valid = True
         for part in parts:
-            try:
-                # Handle C-style octal (0NNN without 'o' prefix) which Python 3
-                # int(x, 0) doesn't recognize. Must check before int(x, 0).
-                if len(part) > 1 and part[0] == "0" and part[1:].isdigit():
-                    # Could be octal (0251) or just "00" etc.
-                    if all(c in "01234567" for c in part[1:]):
-                        val = int(part, 8)
-                    else:
-                        # Has 8 or 9 -- not valid octal, treat as decimal
-                        val = int(part)
-                else:
-                    # int() with base=0 handles: decimal, 0x hex
-                    val = int(part, 0)
-                octets.append(val)
-            except (ValueError, OverflowError):
+            # The ONE octet parser (reads octal/hex in the resolver's bases); None
+            # is an unparseable octet, so this candidate is not a dotted IP.
+            val = _octet_literal_value(part)
+            if val is None:
                 valid = False
                 break
+            octets.append(val)
 
         if valid:
             if len(octets) == 1:
@@ -1446,6 +1062,290 @@ _IMDS_IP = "169.254.169.254"
 # SSRF gate which also blocks it (CWE-918 dual-stack parity).
 _IMDS_IPV6 = "fd00:ec2::254"
 
+# ── IMDS via shell EXPANSION (CWE-185 / CWE-693) ──
+# The deny view deliberately stops BEFORE shell expansion, so a dotted token that
+# splices an expansion into an octet -- ``169.254.169.25$((2+2))``,
+# ``169.254.169.$((100+154))`` -- reaches this gate with that octet UNEXPANDED, and
+# the literal ``169.254.169.254`` the canonicalizer looks for never appears, while
+# bash still produces the real bytes at run time.
+#
+# This gate refuses ONLY what it can resolve STATICALLY, without running anything: an
+# octet made of literal digits and pure-ARITHMETIC expansions (``$((..))`` / ``$[..]``,
+# and a PowerShell ``$(..)`` subexpression whose body is arithmetic, such as ``$(254)``
+# or ``$(250+4)``, held to Int32 values and exact division; evaluated by ``_safe_arith``
+# -- ``+ - * / %`` over PLAIN-DECIMAL and
+# ``0x``-HEX int constants only, via a Python ``ast``, size-bounded). If the four octets
+# resolve to exactly ``169.254.169.254`` the token is refused. Any octet whose value is
+# UNKNOWN without running the shell -- a ``$VAR``, ``${..}``, a non-arithmetic ``$(..)``
+# command substitution, a backtick -- does not resolve and is LEFT ALONE. PowerShell
+# string building (``'169.254.'+'169.254'``, ``-f``, ``-join``) is a residual of the same
+# kind as ``$VAR``: resolving it needs a PowerShell parser. Unknown value means allow: a benign
+# ``for o in 123 253; do ping 169.254.169.$o; done`` reachability check, a subnet
+# gateway (``${A}.${B}.${C}.254``), a version string (``${MAJOR}.${MINOR}.${PATCH}``)
+# and a regex end-anchor (``grep '^nameserver 169.254.169.253$'``) all pass.
+#
+# ``_safe_arith`` reads a Python ``ast``, NOT a bash arithmetic emulator, so three
+# arithmetic forms that bash DOES resolve statically to ``.254`` are deliberately NOT
+# emulated and are documented RESIDUALS alongside the ``$VAR`` / ``$(..)`` / backtick
+# spellings: a leading-zero OCTAL literal (``$((0376))``), a base-N literal
+# (``$((16#fe))``, ``$((2#11111110))``), and a value that only reaches 254 by 64-bit
+# wraparound (``$((18446744073709551870))``). Emulating bash arithmetic faithfully
+# (octal, base-N, two's-complement overflow, C division) would grow this evaluator
+# without bound and trade a new divergence either way; the agreed scope is the plain
+# decimal / ``0x``-hex arithmetic a Python ``ast`` computes identically to bash. The
+# literal deny tier still catches a fully-resolved literal octet (``169.254.169.0376``
+# is read as octal by ``_octet_literal_value`` and blocked); only the ARITHMETIC
+# spelling of these bases is the residual. An octet holding any unresolvable expansion
+# (``169.254.169.$x``) is allowed, not blocked, so the gate refuses no benign command.
+# The dotted-quad octets of _IMDS_IP, as ints, for positional comparison.
+_IMDS_OCTETS = tuple(int(o) for o in _IMDS_IP.split("."))
+#: Characters of a dotted IP token (decimal, hex digits, ``x``, the dot); never ``$``.
+_IP_TOKEN_CHARS = frozenset("0123456789abcdefABCDEFxX.")
+#: Cap on an arithmetic expression fed to the safe evaluator, so a crafted
+#: ``$((...))`` cannot drive parse/eval cost up; a real IMDS octet needs a few chars.
+_ARITH_MAX_LEN = 256
+
+
+def _arith_span(command: str, i: int, *, pwsh: bool) -> "tuple[int, str] | None":
+    """If an arithmetic expansion starts at *i*, return ``(end, expr)``, else None.
+
+    Handles ``$((expr))`` (balanced parens, so a nested ``$((100+(154)))`` is spanned
+    whole), the older ``$[expr]`` form, and a PowerShell ``$(expr)`` subexpression
+    whose body is pure integer arithmetic, read only with *pwsh*: bash runs a
+    single-paren ``$(..)`` as a command, so without *pwsh* it returns None as on
+    main. *end* is the index just past the span; *expr* is the inner text handed to
+    the safe evaluator. Any other single-paren ``$(..)`` is a command substitution
+    with an unknown value and returns None.
+    """
+    n = len(command)
+    if i + 1 >= n or command[i] != "$":
+        return None
+    # Bound every lookahead to the arithmetic cap: an unbalanced ``$((`` must not
+    # scan to end-of-string, or a command of many ``$((`` would be quadratic.
+    limit = min(n, i + _ARITH_MAX_LEN + 4)
+    if command[i + 1] == "[":
+        close = command.find("]", i + 2, limit)
+        if close == -1:
+            return None
+        return (close + 1, command[i + 2 : close])
+    if command[i + 1] != "(" or (not pwsh and command[i + 2 : i + 3] != "("):
+        return None
+    paren = _balanced_close(command, i + 1, limit)
+    if paren is None:
+        return None  # unbalanced within the cap -> not a resolvable span
+    if command[i + 2] == "(":
+        return (paren + 1, command[i + 3 : paren - 1])  # strip ``$((`` and ``))``
+    # PowerShell ``$(254)`` / ``$(250+4)``: a subexpression evaluates to its value, so
+    # a single-paren span counts ONLY when its body is integer arithmetic PowerShell
+    # computes exactly as the shell evaluator does (see ``_eval_arith``). Anything
+    # else (``$(printf 4)``, ``$(Get-Octet)``, ``$(509/2)``) stays an unknown value.
+    expr = command[i + 2 : paren]
+    return (paren + 1, expr) if _safe_arith(expr, pwsh=True) is not None else None
+
+
+def _balanced_close(command: str, start: int, limit: int) -> "int | None":
+    """Index of the ``)`` that closes the ``(`` at *start*, scanning below *limit*."""
+    depth = 0
+    for j in range(start, limit):
+        if command[j] == "(":
+            depth += 1
+        elif command[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return j
+    return None
+
+
+#: PowerShell holds an integer literal and result as Int32 below this magnitude; past
+#: it a value widens to Int64 or Double, whose arithmetic this evaluator does not model.
+_POWERSHELL_INT_LIMIT = 2**31
+
+
+def _eval_arith(node: ast.AST, pwsh: bool = False) -> "int | None":
+    """Evaluate a parsed arithmetic node to an int, or None if it is not pure integer
+    arithmetic over ``+ - * / %`` (shell ``$((..))`` is integer, truncating).
+
+    With *pwsh*, only what PowerShell computes to the same int resolves: every
+    value stays inside Int32 and a ``/`` divides exactly, because PowerShell turns
+    ``509/2`` into the Double ``254.5`` where the shell truncates to ``254``. Inside
+    those bounds both dialects give the same value, so a span that resolves here
+    resolves identically under the shell rules ``_resolve_octet`` applies."""
+    value = _eval_arith_node(node, pwsh)
+    if pwsh and value is not None and abs(value) >= _POWERSHELL_INT_LIMIT:
+        return None
+    return value
+
+
+def _eval_arith_node(node: ast.AST, pwsh: bool) -> "int | None":
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, int)
+        and not isinstance(node.value, bool)
+    ):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        v = _eval_arith(node.operand, pwsh)
+        if v is None:
+            return None
+        return v if isinstance(node.op, ast.UAdd) else -v
+    if isinstance(node, ast.BinOp) and isinstance(
+        node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod)
+    ):
+        if pwsh and isinstance(node.op, ast.FloorDiv):
+            return None  # ``//`` is not a PowerShell operator
+        left = _eval_arith(node.left, pwsh)
+        right = _eval_arith(node.right, pwsh)
+        if left is None or right is None:
+            return None
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        if right == 0:
+            return None  # shell errors on /0; treat as unresolvable
+        if pwsh and isinstance(node.op, ast.Div) and left % right:
+            return None  # shortcut: fractional intermediates need a Double evaluator
+        # Truncate toward zero in INTEGERS only. ``int(left / right)`` goes through a
+        # float and loses precision above 2**53, so a large plain-decimal expression
+        # bash resolves to .254 would not (over- or under-resolving the octet); this
+        # matches bash's C-style integer division and remainder exactly.
+        q = abs(left) // abs(right)
+        if (left < 0) != (right < 0):
+            q = -q
+        if isinstance(node.op, ast.Mod):
+            return left - right * q  # C-style remainder, matches shell
+        return q  # truncating integer division toward zero, like the shell
+    return None
+
+
+def _safe_arith(expr: str, *, pwsh: bool = False) -> "int | None":
+    """Value of a plain-decimal / ``0x``-hex integer expression over ``+ - * / %``, or
+    None otherwise. This is a Python ``ast``, NOT a bash arithmetic emulator: a leading-
+    zero octal literal, a base-N (``N#..``) literal and 64-bit wraparound are NOT read
+    (they are documented residuals -- see the module note). No names, calls, attributes
+    or other operators run."""
+    expr = expr.strip()
+    if not expr or len(expr) > _ARITH_MAX_LEN:
+        return None
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except (SyntaxError, ValueError):
+        return None
+    return _eval_arith(tree.body, pwsh)
+
+
+def _resolve_octet(octet: str, *, pwsh: bool) -> "int | None":
+    """Resolve one dotted octet to its int value, substituting arithmetic spans; None
+    if any non-arithmetic expansion (``$VAR``/``${..}``/``$(..)``/backtick) leaves it
+    with an UNKNOWN run-time value, or the result is not a valid octet literal."""
+    out: list[str] = []
+    i, n = 0, len(octet)
+    while i < n:
+        span = _arith_span(octet, i, pwsh=pwsh)
+        if span is not None:
+            end, expr = span
+            value = _safe_arith(expr)
+            if value is None:
+                return None
+            out.append(str(value))
+            i = end
+        elif octet[i] == "$" or octet[i] == "`":
+            return None  # unknown run-time value -> do not block
+        else:
+            out.append(octet[i])
+            i += 1
+    return _octet_literal_value("".join(out))
+
+
+def _arith_ip_tokens(command: str, *, pwsh: bool) -> "list[str]":
+    """Maximal dotted tokens made of IP characters and whole arithmetic spans. A token
+    stops at the first character that is neither (so a ``$VAR``/``$(..)``/backtick ends
+    it); the scan is one linear pass, each arithmetic span one balanced lookahead."""
+    tokens: list[str] = []
+    n = len(command)
+    i = 0
+    while i < n:
+        if command[i] in _IP_TOKEN_CHARS or _arith_span(command, i, pwsh=pwsh):
+            start = i
+            while i < n:
+                span = _arith_span(command, i, pwsh=pwsh)
+                if span is not None:
+                    i = span[0]
+                elif command[i] in _IP_TOKEN_CHARS:
+                    i += 1
+                else:
+                    break
+            tokens.append(command[start:i])
+        else:
+            i += 1
+    return tokens
+
+
+def _imds_access_via_expansion(command: str) -> str | None:
+    """Refuse a dotted token that STATICALLY resolves to ``169.254.169.254``.
+
+    See the module note above. Only literals and pure-arithmetic ``$((..))`` / ``$[..]``
+    / ``$(..)`` expansions resolve; a ``$VAR`` / ``${..}`` / non-arithmetic ``$(..)`` /
+    backtick octet has an
+    unknown value and is LEFT ALONE (unknown -> allow). The denial names the
+    UNEXPANDED token, never any expanded bytes. Returns the reason or None.
+
+    Scope: the four-part dotted form, per GHSA-x2m8-5ff9-f479. The 2-/3-part inet_aton
+    short forms are outside this check.
+
+    The scan runs once per dialect and refuses if EITHER reading reaches IMDS: bash
+    ends a token at a single-paren ``$(`` (it runs a command), PowerShell splices an
+    arithmetic ``$(..)`` in, so ``...$((254))$(0)`` is ``.254`` to bash only.
+    """
+    if "$(" not in command and "$[" not in command:
+        return None  # nothing statically resolvable here -> the canonicalizer owns it
+    for pwsh in (False, True):
+        if not pwsh and "$((" not in command and "$[" not in command:
+            continue  # no bash arithmetic span -> bash reading resolves nothing new
+        reason = _imds_token_reason(command, pwsh=pwsh)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _imds_token_reason(command: str, *, pwsh: bool) -> str | None:
+    """The IMDS denial for the first token resolving to it under one dialect."""
+    for token in _arith_ip_tokens(command, pwsh=pwsh):
+        octets = token.split(".")  # arithmetic spans carry no dot, so this is safe
+        if len(octets) == 5 and octets[-1] == "":
+            octets = octets[:-1]  # a single trailing dot (FQDN root) the resolver drops
+        if len(octets) != 4:
+            continue
+        values: list[int] = []
+        for octet in octets:
+            value = _resolve_octet(octet, pwsh=pwsh)
+            if value is None:
+                break
+            values.append(value)
+        if values == list(_IMDS_OCTETS):
+            return (
+                f"Blocked: command accesses IMDS endpoint "
+                f"(169.254.169.254 via shell expansion '{token}')"
+            )
+    return None
+
+
+def _ip_candidates(command: str) -> "list[str]":
+    """Every ``_IP_CANDIDATE_RE`` match, plus each IPv6 match a dot ends read on through
+    its dotted decimal tail (the RFC 4291 mixed notation the resolver reads as one
+    address). The shorter matches are kept, so the longer reading only adds a denial."""
+    candidates: list[str] = []
+    for match in _IP_CANDIDATE_RE.finditer(command):
+        candidates.append(match.group())
+        end = match.end()
+        if ":" in match.group() and command[end : end + 1] == ".":
+            while end < len(command) and command[end] in "0123456789.":
+                end += 1
+            candidates.append(command[match.start() : end].rstrip("."))
+    return candidates
+
 
 def _check_imds_access(command: str, *, enabled_ids: "frozenset[str] | None" = None) -> str | None:
     """Detect attempts to access the IMDS endpoint via any encoding.
@@ -1460,10 +1360,12 @@ def _check_imds_access(command: str, *, enabled_ids: "frozenset[str] | None" = N
     """
     if enabled_ids is not None and "credential-exfil-imds-any" not in enabled_ids:
         return None
-    # Quick reject: no IP-like candidate in command
-    candidates = _IP_CANDIDATE_RE.findall(command)
+    # Quick reject: no literal IP candidate. A token whose octets are ALL shell
+    # expansions (``$A.$B.$C.254``) still has no literal candidate, so the
+    # expansion check runs even on this path rather than short-circuiting None.
+    candidates = _ip_candidates(command)
     if not candidates:
-        return None
+        return _imds_access_via_expansion(command)
 
     try:
         imds_v6: ipaddress.IPv6Address | None = ipaddress.ip_address(_IMDS_IPV6)  # type: ignore[assignment]
@@ -1490,7 +1392,8 @@ def _check_imds_access(command: str, *, enabled_ids: "frozenset[str] | None" = N
                     )
             except ValueError:
                 pass
-    return None
+    # No literal encoding matched; a per-octet shell-expansion spelling still can.
+    return _imds_access_via_expansion(command)
 
 
 # This module is the import path of every name the egress layer offers. The URL classifier,
@@ -1501,6 +1404,8 @@ def _check_imds_access(command: str, *, enabled_ids: "frozenset[str] | None" = N
 # owner names ``display_safety`` reads here.
 # Owners never import this module. New work goes to the owner of its responsibility:
 #   ``exfil_url_rules`` -- the URL and query patterns and the presigned-URL validator
+#   ``exfil_git_object`` -- the git object name carve-out from the base64-blob test
+#   ``exfil_scan_span`` -- which span of a URL match is judged and replaced
 #   ``exfil_oauth`` -- the OAuth endpoint set, its audit events and the shape diagnostics
 #   ``exfil_bash`` -- the data-egress and reverse-shell command gate
 from kiro_crew import _facade_mirror  # noqa: E402
@@ -1508,6 +1413,8 @@ from kiro_crew import _facade_mirror  # noqa: E402
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.security.exfil_url_rules",
+    "kiro_crew.security.exfil_git_object",
+    "kiro_crew.security.exfil_scan_span",
     "kiro_crew.security.exfil_oauth",
     "kiro_crew.security.exfil_bash",
 )  # the loop below imports them in this order
@@ -1521,7 +1428,6 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.security.exfil_bash import (  # noqa: F401
-        _BASH_BLANKS_RE,
         _BASH_EXFIL_PATTERNS,
         _BASH_EXFIL_RES,
         _BASH_EXFIL_ROW_DISCRIMINATORS,
@@ -1529,9 +1435,27 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BASH_EXFIL_RULE_BY_PATTERN,
         _CARVEOUT_VERBS,
         _DATA_EXFIL_FILE_BODY_RULE,
+        _FILE_BODY_PATTERN,
+        _NC_FILE_REDIRECT_PATTERN,
+        _NC_FILE_REDIRECT_RULE,
+        _POWERSHELL_SEARCH_VERB,
+        _READ_ONLY_GH,
+        _backslashes_are_quoted_literals,
         _data_at_carveout_allows,
         _exfil_rule_id_for_match,
+        _file_body_line_is_inert,
+        _inert_line_allows,
+        _is_read_only_gh,
+        _nc_redirect_line_allows,
         audit_bash_exfiltration,
+    )
+    from kiro_crew.security.exfil_git_object import (  # noqa: F401
+        _HEX_PAIR_RE,
+        _PASCAL_WORDS_RE,
+        _QUERY_WORD_RE,
+        _is_plus_joined_words,
+        _is_slash_joined_words,
+        _word_list_run,
     )
     from kiro_crew.security.exfil_oauth import (  # noqa: F401
         _ENDPOINT_EXTENSION_CAP,
@@ -1546,6 +1470,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _OAUTH_EXTENSION_MEMO,
         _OAUTH_EXTENSION_PATH_BAD,
         _OAUTH_EXTENSION_PATH_MAX_LEN,
+        _OAUTH_OPERATOR_CLIENT_ID_CHARS,
         _OAUTH_URL_SYMBOLS,
         OAuthUrlShapeProfile,
         _discovered_oauth_endpoint_approved,
@@ -1554,27 +1479,47 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_operator_oauth_endpoints,
         _oauth_char_class,
         _oauth_shape_profile,
+        _operator_listed_oauth_endpoint,
         _safe_oauth_parameter_name,
         _validate_operator_oauth_entries,
         record_discovered_oauth_endpoint,
     )
+    from kiro_crew.security.exfil_scan_span import (  # noqa: F401
+        _SlackAlias,
+        _tail_after_exempt_span,
+        _UrlJudge,
+    )
     from kiro_crew.security.exfil_url_rules import (  # noqa: F401
         _CREDENTIAL_RE,
+        _NON_ASCII_RUN_RE,
         _S3_PRESIGNED_PARAMS,
         _S3_PRESIGNED_RE,
         _SIGNATURE_RE,
         _STRUCTURAL_VALIDATORS,
         _STS_TOKEN_RE,
+        _URL_DISPLAY_STOP_RE,
+        _URL_HOST,
+        _URL_PUNCTUATION_TAIL_RE,
+        _URL_SCHEME,
+        _URL_START_RE,
+        _embedded_url_matches,
+        _is_encoded_path_text,
         exfil_query_min_len,
     )
 if TYPE_CHECKING:  # project names it serves from outside its owners, from their homes
+    from kiro_crew import platform_compat  # noqa: F401
     from kiro_crew.credential_patterns import (  # noqa: F401
         AWS_KEY_ID,
     )
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _INERT_SEARCH_VERBS,
+        _SHELL_TITLE_PREFIX,
+        BUILTIN_DENIED_RULES,
         _exception_eligible,
     )
+    from kiro_crew.security.redaction_patterns import _CDK_WORDS  # noqa: F401
+    from kiro_crew.security.shell_commands import pipelines as _pipelines  # noqa: F401
+    from kiro_crew.security.shell_commands import read_commands as _read_commands  # noqa: F401
     from kiro_crew.sel import (  # noqa: F401
         SecurityEvent,
         SecurityEventLog,

@@ -15,7 +15,7 @@ import logging
 import re
 from dataclasses import dataclass
 
-from kiro_crew.security.redaction import _credential_matches
+from kiro_crew.security import iter_credential_matches
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +117,7 @@ def scan_content(text: str) -> list[Finding]:
         return len(findings) >= _MAX_FINDINGS
 
     # Canonical credential patterns (from kiro_crew.security), scanned in linear time.
-    for m in _credential_matches(text):
+    for m in iter_credential_matches(text):
         if _capped():
             break
         findings.append(Finding("credential", _mask_credential(m.group(0)),
@@ -197,7 +197,7 @@ def summarize(findings: list[Finding]) -> str:
     though _mask_credential is applied at Finding creation time for credential-kind
     findings, this catches any edge case where raw matched content leaks.
     """
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+    from kiro_crew.security import redact
 
     if not findings:
         return "No secrets or internal-data patterns detected."
@@ -205,11 +205,10 @@ def summarize(findings: list[Finding]) -> str:
     for f in findings:
         by_kind[f.kind] = by_kind.get(f.kind, 0) + 1
     counts = ", ".join(f"{n} {k}" for k, n in sorted(by_kind.items()))
-    lines = [f"⚠️ {len(findings)} potential issue(s) before publishing publicly: {counts}.",
+    lines = [f"Warning: {len(findings)} potential issue(s) before publishing publicly: {counts}.",
              "Review each — publishing makes this content world-readable:"]
     for f in findings[:20]:
-        snippet, _ = redact_credentials(f.snippet)
-        snippet, _ = redact_exfiltration_urls(snippet)
+        snippet = redact(f.snippet)
         lines.append(f"  • line {f.line} [{f.kind}]: {snippet}")
     if len(findings) > 20:
         lines.append(f"  • … and {len(findings) - 20} more")

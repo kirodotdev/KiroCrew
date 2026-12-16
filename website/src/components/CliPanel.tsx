@@ -2,37 +2,89 @@ import { useEffect, useLayoutEffect, useCallback, useRef, useState } from 'react
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
+import { SearchAddon } from '@xterm/addon-search'
 import '@xterm/xterm/css/xterm.css'
-import { useMutation } from '@tanstack/react-query'
 import { MessageSquarePlus, Copy, Check, PlugZap, AppWindow } from 'lucide-react'
-import { ensureTerminalConnection, disposeTerminalConnection, getTerminalCwd, useTerminalConnStatus, useTerminalManualRetry, useTerminalDisplaced, useTerminalInvalidCwd, retryTerminalConnection } from '../utils/terminalRegistry'
+import { takeSkipFocusOnShow } from '../utils/terminalQuietShow'
+import { ensureTerminalConnection, pasteIntoTerminal, takesEarlyInput, useTerminalInputCapped, dismissTerminalInputCapped, EARLY_INPUT_CAP, getTerminalCwd, useTerminalConnStatus, useTerminalManualRetry, useTerminalDisplaced, useTerminalInvalidCwd, useTerminalWrongMachine, useTerminalAtLimit, retryTerminalConnection } from '../utils/terminalRegistry'
 import { getTerminalFont, resolveTerminalFontFamily, subscribeTerminalFont } from '../hooks/useTerminalFont'
-import { ansiPaletteFromVars } from '../utils/terminalPalette'
+import { ansiPaletteFromVars, toHexColor } from '../utils/terminalPalette'
 import { useIsTouchDevice } from '../hooks/useIsTouchDevice'
-import { useTerminalTouchSelection, type TouchSelectStatus } from '../hooks/useTerminalTouchSelection'
+import { useTerminalTouchSelection } from '../hooks/useTerminalTouchSelection'
 import TerminalCompletion from './TerminalCompletion'
 import TerminalKeyBar from './TerminalKeyBar'
+import TerminalTouchHandles from './TerminalTouchHandles'
+import TerminalFindBar from './TerminalFindBar'
 import ErrorNotice from './ErrorNotice'
 import { Btn } from './ui'
-import { setTerminalCloseFailed } from '../hooks/useBottomTerminal'
+import { useTerminalSearch } from '../hooks/useTerminalSearch'
 import { copyToClipboard } from '../utils/clipboard'
+import { attachOsc52Copy, type Osc52CopyHandle } from '../lib/terminalOsc52'
 
 import { i18nT } from '../i18n/t'
+import { isRelayedPane } from '../lib/basePath'
+import { searchOpeners, outputCopiers, registerDestroyTerm } from './terminalSessions'
+import { useStandInKeys } from '../utils/terminalStandInKeys'
+import { apiTransport } from '../api/apiTransport'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /* ── Per-session xterm instance cache ──
  * Keyed by PTY session id. Instances persist across tab switches / chat
  * switches (so scrollback + cursor survive), and are only torn down when the
  * owning terminal TAB is closed (disposeTerminalSession). */
-const termCache = new Map<string, { term: Terminal; fit: FitAddon }>()
+const termCache = new Map<string, { term: Terminal; fit: FitAddon; search: SearchAddon; osc52: Osc52CopyHandle }>()
+/** Each mounted pane's clipboard result receiver, keyed by terminal session. */
+const osc52ResultListeners = new Map<string, (ok: boolean) => void>()
+/** How long the "Copied from terminal" notice stays up. */
+const OSC52_COPIED_NOTICE_MS = 3000
+
+/** The terminal's whole active buffer as text, for Copy all output: a wrapped
+ *  row rejoins its line, and the blank rows under the last output are dropped. */
+function bufferText(term: Terminal): string {
+  const buf = term.buffer.active
+  const lines: string[] = []
+  for (let i = 0; i < buf.length; i++) {
+    const row = buf.getLine(i)
+    if (!row) continue
+    // Trimming drops only cells nothing was printed in, so a wrap that falls
+    // on a printed space keeps it.
+    const text = row.translateToString(true)
+    if (row.isWrapped && lines.length > 0) lines[lines.length - 1] += text
+    else lines.push(text)
+  }
+  return lines.join('\n').trimEnd()
+}
 
 /* ── Terminal theme from CSS custom properties ── */
 function getTermTheme() {
   const style = getComputedStyle(document.documentElement)
-  const read = (name: string) => style.getPropertyValue(name)
+  const bg = style.getPropertyValue('--term-bg').trim() || style.getPropertyValue('--bg').trim()
+  const fg = style.getPropertyValue('--term-fg').trim() || style.getPropertyValue('--text').trim()
+  // The ANSI palette orders its black/white extremes and the bright ramp by the
+  // luminance of --bg / --text, so it must read the TERMINAL's own background
+  // and foreground: a pack that gives the terminal the opposite light/dark
+  // polarity from the app (the case these variables exist for) would otherwise
+  // pick the ends from the app theme and render ANSI white invisible on a light
+  // terminal. The palette parses hex only, so the two extremes are normalised to
+  // hex first — a pack may legitimately give --term-bg / --term-fg as rgb() (the
+  // value sanitizer allows it), and an unparsed rgb() would make luminance() null
+  // and collapse ANSI black onto the background. Every other entry the palette
+  // reads (the semantic ANSI hues, --term-magenta / --term-cyan) is an app-theme
+  // colour and passes through unchanged.
+  const bgHex = toHexColor(bg)
+  const fgHex = toHexColor(fg)
+  const read = (name: string) =>
+    name === '--bg' ? bgHex
+      : name === '--text' ? fgHex
+        : style.getPropertyValue(name)
+  // Each terminal surface reads its own --term-* variable first and falls back
+  // to the general app variable it used before the dedicated one existed, so a
+  // theme pack can colour the terminal independently of the agent chat without
+  // breaking a pack that sets neither.
   return {
-    background:          style.getPropertyValue('--bg').trim()            || '#1e1e2e',
-    foreground:          style.getPropertyValue('--text').trim()          || '#cdd6f4',
-    cursor:              style.getPropertyValue('--accent').trim()        || '#89b4fa',
-    selectionBackground: style.getPropertyValue('--accent-subtle').trim() || '#313244',
+    background:          bg || '#1e1e2e',
+    foreground:          fg || '#cdd6f4',
+    cursor:              style.getPropertyValue('--term-cursor').trim()    || style.getPropertyValue('--accent').trim()        || '#89b4fa',
+    selectionBackground: style.getPropertyValue('--term-selection').trim() || style.getPropertyValue('--accent-subtle').trim() || '#313244',
     // The 16 ANSI entries: without them xterm renders ANSI-coloured output with
     // its own palette, which ignores the theme entirely.
     ...ansiPaletteFromVars(read),
@@ -114,6 +166,7 @@ export function __resetTerminalThemeSyncForTests(): void {
   _themeObserver?.disconnect()
   _themeObserver = null
 }
+registerModuleStateReset(__resetTerminalThemeSyncForTests)
 
 /* ── Terminal font sync ──
  * Push the app-wide terminal font preference (useTerminalFont) onto every
@@ -165,7 +218,7 @@ function openTerminalLink(_event: MouseEvent, uri: string): void {
   window.open(uri, '_blank', 'noopener,noreferrer')
 }
 
-function getOrCreateTerm(id: string): { term: Terminal; fit: FitAddon } {
+function getOrCreateTerm(id: string): { term: Terminal; fit: FitAddon; search: SearchAddon; osc52: Osc52CopyHandle } {
   let entry = termCache.get(id)
   if (!entry) {
     const font = getTerminalFont()
@@ -175,11 +228,20 @@ function getOrCreateTerm(id: string): { term: Terminal; fit: FitAddon } {
       fontSize: font.fontSize,
       fontFamily: resolveTerminalFontFamily(font.fontFamily),
       theme: getTermTheme(),
+      // Required for the search addon's match-highlight decorations (#10176):
+      // xterm 5.5's registerDecoration throws without it.
+      allowProposedApi: true,
     })
     const fit = new FitAddon()
+    const search = new SearchAddon()
     term.loadAddon(fit)
     term.loadAddon(new WebLinksAddon(openTerminalLink))
-    entry = { term, fit }
+    term.loadAddon(search)
+    // Copies requested by programs in the terminal (OSC 52), e.g. tmux or herdr.
+    const osc52 = attachOsc52Copy(term, {
+      onResult: ok => osc52ResultListeners.get(id)?.(ok),
+    })
+    entry = { term, fit, search, osc52 }
     termCache.set(id, entry)
   }
   return entry
@@ -188,52 +250,46 @@ function getOrCreateTerm(id: string): { term: Terminal; fit: FitAddon } {
 function destroyTerm(id: string) {
   const entry = termCache.get(id)
   if (entry) {
+    entry.osc52.dispose()
     entry.term.dispose()
     termCache.delete(id)
   }
+  prewarmHosts.get(id)?.remove()
+  prewarmHosts.delete(id)
 }
 
-/**
- * Tear down a terminal tab's LOCAL state: close its persistent WS and dispose
- * the cached xterm instance. Killing the backend PTY is a separate server call
- * routed through useDeleteTerminalSession() (per the use-react-query guideline);
- * SidePanel.handleCloseTab fires both.
- */
-export function disposeTerminalSession(sessionId: string): void {
-  disposeTerminalConnection(sessionId)
-  destroyTerm(sessionId)
-}
+/** Off-screen hosts of terminals opened ahead of their first showing. */
+const prewarmHosts = new Map<string, HTMLDivElement>()
 
 /**
- * React Query mutation that kills a terminal's backend PTY
- * (DELETE /api/terminal/sessions/:id). Best-effort — a failed delete is
- * backstopped by the server-side orphan reaper — but routing it through a
- * mutation gives it the standard write lifecycle instead of a bare fetch.
- * Local teardown stays synchronous in disposeTerminalSession().
- *
- * `keepalive` lets the request outlive the document that issued it: the
- * terminal popout returns itself to the main window the moment its last tab
- * closes, and without it that final DELETE would be aborted with the window.
- * A rejection is recorded in the shared close-failed flag (every consumer
- * reports it the same way), which the always-mounted panel root renders.
+ * Build a cached tab's xterm off screen, ahead of its first showing, so the
+ * tap that opens the dock only re-attaches it: xterm's first open (DOM,
+ * cell measuring, glyph cache) is the single largest block of work in a
+ * first open. No-op for a terminal that is already open. The host is sized
+ * like the panel so the later fit changes little.
  */
-export function useDeleteTerminalSession() {
-  return useMutation({
-    mutationFn: async (sessionId: string) => {
-      const res = await fetch(`/api/terminal/sessions/${sessionId}`, { method: 'DELETE', keepalive: true })
-      // 404 means the server has no such session any more: the PTY was already
-      // reaped (idle sweep, gateway restart, a second close racing this one).
-      // The shell is stopped, which is the outcome the user asked for, so this
-      // is success, not a failure to report.
-      if (res.status === 404) return
-      if (!res.ok) throw new Error(`Failed to delete terminal session (${res.status})`)
-    },
-    // Mutation-level (not per-`mutate`) so it still fires after the caller has
-    // unmounted — closing the LAST tab hides the strip that would otherwise
-    // render the failure.
-    onError: () => setTerminalCloseFailed(true),
+export function prewarmTerminal(id: string, width: number, height: number): void {
+  // The terminal can sit here before any pane mounts, so follow theme and
+  // font changes from now on, as a mounted pane would.
+  ensureThemeObserver()
+  ensureTerminalFontSync()
+  const { term, fit } = getOrCreateTerm(id)
+  if (term.element || typeof document === 'undefined') return
+  const host = document.createElement('div')
+  host.setAttribute('aria-hidden', 'true')
+  Object.assign(host.style, {
+    position: 'absolute', left: '-10000px', top: '0', width: `${width}px`, height: `${height}px`,
+    visibility: 'hidden', pointerEvents: 'none', overflow: 'hidden',
   })
+  document.body.appendChild(host)
+  prewarmHosts.set(id, host)
+  term.open(host)
+  measuredWith.set(term, cellKey(term))
+  fit.fit()
 }
+
+registerDestroyTerm(destroyTerm)
+export { disposeTerminalSession, openTerminalSearch, useDeleteTerminalSession } from './terminalSessions'
 
 /**
  * Force xterm to re-measure the character cell, then refit. xterm measures the
@@ -256,35 +312,81 @@ export function useDeleteTerminalSession() {
 export function remeasureAndFit(term: Terminal, fit: FitAddon): void {
   const el = term.element
   if (!el || !el.offsetParent) return // offsetParent === null when display:none / detached
-  const ff = term.options.fontFamily
-  term.options.fontFamily = 'monospace' // transient — forces CharSizeService.measure()
-  term.options.fontFamily = ff          // restore — re-measures with the now-loaded font
+  // The toggle also empties xterm's glyph-width cache, and the DOM renderer
+  // then forces a layout per glyph it draws (~50 on a phone, in the frame the
+  // panel slides in). Only pay it when the cell size can have changed since
+  // this terminal last measured: another font or size, or the font having
+  // finished loading in the meantime.
+  const key = cellKey(term)
+  if (measuredWith.get(term) !== key) {
+    const ff = term.options.fontFamily
+    term.options.fontFamily = 'monospace' // transient — forces CharSizeService.measure()
+    term.options.fontFamily = ff          // restore — re-measures with the now-loaded font
+    measuredWith.set(term, key)
+  }
   fit.fit()
 }
 
-/* ── Terminal view for one session ── */
-/** Literal-key lookup for the touch range-selection hint (#6834) — one compact
- *  string per gesture stage, serving both the visible hint chip and the sr-only
- *  live region. Literal keys (no runtime-assembled catalog keys) keep the
- *  dead-key scan meaningful, same discipline as the key bar's label lookups. */
-function touchSelectHint(status: TouchSelectStatus): string {
-  switch (status) {
-    case 'range_anchor': return i18nT('components.cliPanel.touch_select_anchor')
-    case 'range_selected': return i18nT('components.cliPanel.touch_select_done')
-    default: return ''
-  }
+/**
+ * A browser resets the scrollTop of a detached or display:none element to 0,
+ * but xterm keeps its own line position (ydisp). After a hide and show the view
+ * still shows line N while the scroll bar sits at 0, so the first native scroll
+ * makes xterm jump about N lines up, to the top. Scroll to the top and back so
+ * xterm writes its line position into the viewport again. Does nothing when
+ * the DOM and xterm already agree (scrollTop above 0, or viewport at line 0).
+ */
+export function resyncViewportScroll(term: Terminal): void {
+  const viewport = term.element?.querySelector('.xterm-viewport')
+  const line = term.buffer?.active.viewportY
+  if (!viewport || !line || viewport.scrollTop !== 0) return
+  term.scrollToTop()
+  term.scrollToLine(line)
 }
 
-function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: string; cwd?: string; visible: boolean; onSendToChat?: (text: string) => void }) {
+/** What each terminal's cell metrics were last measured against. */
+const measuredWith = new WeakMap<Terminal, string>()
+
+/** Everything a measured cell depends on: the family, the size, and whether
+ *  that font has loaded (`check` is false while it still renders a fallback). */
+function cellKey(term: Terminal): string {
+  const family = term.options.fontFamily ?? 'monospace'
+  const size = term.options.fontSize ?? 13
+  let loaded = true
+  try { loaded = document.fonts?.check?.(`${size}px ${family}`) ?? true } catch { /* invalid spec */ }
+  return `${family}|${size}|${loaded}`
+}
+
+/* ── Terminal view for one session ── */
+function TerminalView({ sessionId, cwd, remoteSlot, chatSlot, visible, onSendToChat, deferOpen, onToggleFullscreen, focusBeforeLoad }: { sessionId: string; cwd?: string; remoteSlot?: string; chatSlot?: string; visible: boolean; onSendToChat?: (text: string) => void; deferOpen?: boolean; onToggleFullscreen?: () => void; focusBeforeLoad?: Element | null }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
-  const entryRef = useRef<{ term: Terminal; fit: FitAddon } | null>(null)
+  // The terminal plus its overlays: the touch listeners and the selection
+  // handles' positioning context.
+  const gridRef = useRef<HTMLDivElement>(null)
+  const entryRef = useRef<{ term: Terminal; fit: FitAddon; search: SearchAddon; osc52: Osc52CopyHandle } | null>(null)
   // Floating selection toolbar: anchored to where the drag ended (wrapper-
   // relative px), carrying the captured text so the actions stay valid even
   // after xterm clears its own selection.
   const [sel, setSel] = useState<{ x: number; y: number; text: string } | null>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const [copied, setCopied] = useState<'idle' | 'done' | 'failed'>('idle')
+  // The newest OSC 52 copy result: a failure stays until dismissed or replaced,
+  // a success shows briefly and then clears itself.
+  const [osc52Result, setOsc52Result] = useState<'idle' | 'copied' | 'failed'>('idle')
+  useEffect(() => {
+    let copiedTimer: ReturnType<typeof setTimeout> | undefined
+    const onResult = (ok: boolean) => {
+      clearTimeout(copiedTimer)
+      copiedTimer = undefined
+      setOsc52Result(ok ? 'copied' : 'failed')
+      if (ok) copiedTimer = setTimeout(() => setOsc52Result('idle'), OSC52_COPIED_NOTICE_MS)
+    }
+    osc52ResultListeners.set(sessionId, onResult)
+    return () => {
+      clearTimeout(copiedTimer)
+      if (osc52ResultListeners.get(sessionId) === onResult) osc52ResultListeners.delete(sessionId)
+    }
+  }, [sessionId])
   const [sending, setSending] = useState<'idle' | 'busy' | 'failed'>('idle')
   const toolbarRef = useRef<HTMLDivElement>(null)
   // The soft keys exist for one reason — no physical keyboard.
@@ -298,6 +400,8 @@ function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: st
   // to avoid flicker; only a manual retry sets manualRetry.
   const connStatus = useTerminalConnStatus(sessionId)
   const invalidCwd = useTerminalInvalidCwd(sessionId)
+  const wrongMachine = useTerminalWrongMachine(sessionId)
+  const atLimit = useTerminalAtLimit(sessionId)
   const manualRetry = useTerminalManualRetry(sessionId)
   // The manual "Reconnecting…" state: the user clicked Reconnect and the dial
   // has not yet resolved. On failure the status flips back to 'disconnected'
@@ -314,15 +418,35 @@ function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: st
   if (!entryRef.current) {
     entryRef.current = getOrCreateTerm(sessionId)
   }
-  const { term, fit } = entryRef.current
+  const { term, fit, search, osc52 } = entryRef.current
 
-  // Touch range-selection (#6834): long-press a line to set the first endpoint,
-  // then tap/long-press another to select the inclusive span. xterm's own
-  // drag-selection is mouse-only and never fires on touch, so on a phone this
-  // is the only way to grab an ARBITRARY range out of the middle of scrollback
-  // (the staged Select key only reaches the last line or the whole buffer).
+  // Scrollback find (#10176): Cmd+F (macOS) / Ctrl+Shift+F (elsewhere) or the dock menu opens the bar, the SearchAddon walks
+  // the full buffer (not just the rendered viewport the browser's find sees).
+  // The addon is cached with the term, so the bar's state is the only per-pane
+  // piece here.
+  const termSearch = useTerminalSearch(term, search, visible)
+  // The dock's overflow menu opens this pane's find bar by session id
+  // (openTerminalSearch): on Linux/Windows the shell keeps Ctrl+F, so the menu
+  // is the discoverable way in beside Ctrl+Shift+F.
+  const openSearchFn = termSearch.openSearch
+  useEffect(() => {
+    searchOpeners.set(sessionId, openSearchFn)
+    return () => { if (searchOpeners.get(sessionId) === openSearchFn) searchOpeners.delete(sessionId) }
+  }, [sessionId, openSearchFn])
+  // The menus' Copy all output (copyTerminalOutput), confirmed by the same
+  // notices as an OSC 52 copy.
+  useEffect(() => {
+    const copyAll = () => {
+      void copyToClipboard(bufferText(term)).then(ok => osc52ResultListeners.get(sessionId)?.(ok))
+    }
+    outputCopiers.set(sessionId, copyAll)
+    return () => { if (outputCopiers.get(sessionId) === copyAll) outputCopiers.delete(sessionId) }
+  }, [sessionId, term])
+
+  // Touch scrolling with momentum, and long-press selection with drag handles.
+  // xterm's own selection is mouse-only and its touch scroll stops on lift.
   // Inert on mouse devices, where xterm's drag-selection already works.
-  const touchSelect = useTerminalTouchSelection(term, touchDevice)
+  const touchSelect = useTerminalTouchSelection(term, touchDevice, gridRef)
 
   // Re-measure + refit, gated on pane visibility (see remeasureAndFit). Stable
   // per cached term/fit, so the effects below don't re-subscribe.
@@ -332,30 +456,110 @@ function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: st
   // panel/route unmounts; torn down only on explicit tab close. Unmounting this
   // component does not disconnect — the module-level manager owns the socket.
   useEffect(() => {
-    ensureTerminalConnection(sessionId, term, fit, cwd)
-  }, [sessionId, term, fit, cwd])
+    ensureTerminalConnection(sessionId, term, fit, cwd, remoteSlot, chatSlot, osc52)
+  }, [sessionId, term, fit, cwd, remoteSlot, chatSlot, osc52])
+
+  // A terminal that has never been opened, while its host asks to wait (the
+  // dock is still sliding in): xterm's first open, render and glyph measuring
+  // would freeze the slide. A light stand-in field takes the focus instead, so
+  // iOS still raises the keyboard inside the opening tap, and xterm opens and
+  // takes the focus over once the host lets go. A terminal opened before is
+  // cheap to re-attach and never waits.
+  const holding = !!deferOpen && !term.element
+  // A show a Run-in-terminal action asked for on a touch device leaves the
+  // focus alone, through any hold and its hand-off, until the next show.
+  const quietShow = useRef(false)
+  useLayoutEffect(() => {
+    if (!visible) { quietShow.current = false; return }
+    if (takeSkipFocusOnShow(sessionId)) quietShow.current = true
+  }, [visible, sessionId])
+  // A pane that waited for this chunk (LazyCliPanel) must not take the focus
+  // from a field the user moved to while it loaded. Read on the first show only.
+  const lateFocus = useRef(focusBeforeLoad)
+  const focusMovedDuringLoad = (): boolean => {
+    const before = lateFocus.current
+    lateFocus.current = undefined
+    if (before === undefined) return false
+    const active = document.activeElement
+    return !!active && active !== document.body && active !== before && !wrapperRef.current?.contains(active)
+  }
+  const proxyRef = useRef<HTMLTextAreaElement>(null)
+  const standIn = useStandInKeys(sessionId)
+  const inputCapped = useTerminalInputCapped(sessionId)
+  useLayoutEffect(() => {
+    if (holding && visible && !quietShow.current && !focusMovedDuringLoad()) proxyRef.current?.focus({ preventScroll: true })
+  }, [holding, visible])
+  // Hand-off: the stand-in sends each key to the shell as typed (standInKeys),
+  // so nothing is left to hand over; the focus moves to xterm's own field (the
+  // focus effect below), field to field, so the keyboard stays up.
+  const handingOff = useRef(false)
+  // Only a hold the user could see hands off: a hidden held tab opens later
+  // and takes focus like any tab switched to.
+  useLayoutEffect(() => {
+    if (holding) handingOff.current = visible
+  }, [holding, visible])
 
   // Attach terminal to DOM
   useEffect(() => {
-    if (!containerRef.current) return
+    if (holding || !containerRef.current) return
     const el = term.element
     if (el) {
       containerRef.current.appendChild(el)
+      prewarmHosts.get(sessionId)?.remove()
+      prewarmHosts.delete(sessionId)
     } else {
       term.open(containerRef.current)
+      // open() has just measured the cell with the font as it is now, so the
+      // re-measure toggle the visible effect runs next would only empty the
+      // glyph cache and render every row twice more.
+      measuredWith.set(term, cellKey(term))
     }
     fit.fit()
-  }, [term, fit])
+    // A paste into xterm before its first socket settles joins the early-input
+    // queue as a paste, so it waits for bracketed paste like a stand-in's;
+    // xterm's own handler would turn it into key bytes and its newlines would run.
+    const field = term.textarea
+    const onPaste = (ev: ClipboardEvent) => {
+      if (!takesEarlyInput(sessionId)) return
+      ev.preventDefault()
+      ev.stopImmediatePropagation()
+      const text = ev.clipboardData?.getData('text/plain')
+      if (text) pasteIntoTerminal(sessionId, text)
+    }
+    field?.addEventListener('paste', onPaste, true)
+    return () => field?.removeEventListener('paste', onPaste, true)
+  }, [term, fit, holding, sessionId])
 
   // Focus + refit when becoming visible. Re-measure here too so a pane that
   // gained the web font while it was hidden (display:none) picks up the correct
   // cell metrics the moment it is shown.
+  //
+  // Until xterm's first render places its helper textarea at the cursor, the
+  // stylesheet parks it at left:-9999em. iPhone Safari lifts the page to reveal
+  // the field it focuses as the keyboard opens, and an off-screen field gives
+  // it nothing to reveal, so a newly opened terminal stayed under the keyboard.
+  // Seat it at the first cell instead; xterm overwrites both on its next sync.
   useEffect(() => {
-    if (!visible) return
-    const raf = requestAnimationFrame(doRefit)
-    term.focus()
+    if (!visible || holding) return
+    // Ending a hold must not take the focus back from a field the user moved
+    // to meanwhile (the chat composer, say).
+    const fromHold = handingOff.current
+    handingOff.current = false
+    const active = document.activeElement
+    const movedDuringLoad = focusMovedDuringLoad()
+    const movedAway = movedDuringLoad || (fromHold && !!active && active !== document.body && !wrapperRef.current?.contains(active))
+    const raf = requestAnimationFrame(() => {
+      doRefit()
+      resyncViewportScroll(term)
+    })
+    const input = term.textarea
+    if (input && !input.style.left) {
+      input.style.left = '0px'
+      input.style.top = '0px'
+    }
+    if (!movedAway && !quietShow.current) term.focus()
     return () => cancelAnimationFrame(raf)
-  }, [visible, term, doRefit])
+  }, [visible, term, doRefit, holding])
 
   // Refit on container resize — always observe, not just when visible
   useEffect(() => {
@@ -408,7 +612,24 @@ function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: st
   useEffect(() => {
     const wrap = wrapperRef.current
     if (!wrap) return
+    // Copy on select acts on a left press that began on the terminal screen,
+    // never on a right-click or a find-bar click over an older selection. The
+    // press is read document-wide so a press anywhere else clears it.
+    const doc = wrap.ownerDocument
+    let leftPressOnScreen = false
+    let pressOnToolbar = false
+    const onMouseDown = (e: MouseEvent) => {
+      leftPressOnScreen = e.button === 0 && !!term.element?.contains(e.target as Node)
+      pressOnToolbar = !!toolbarRef.current?.contains(e.target as Node)
+    }
     const onMouseUp = (e: MouseEvent) => {
+      const fromScreen = leftPressOnScreen
+      const fromToolbar = pressOnToolbar
+      leftPressOnScreen = false
+      pressOnToolbar = false
+      // A click on the toolbar's own buttons leaves it in place, and a right or
+      // middle release never places it.
+      if (fromToolbar || e.button !== 0) return
       // Defer one frame: xterm finalises the selection on its own mouseup
       // handler, which may run after ours depending on listener order.
       requestAnimationFrame(() => {
@@ -418,13 +639,24 @@ function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: st
         setCopied('idle')
         setSending('idle')
         setSel({ x: e.clientX - rect.left, y: e.clientY - rect.top, text })
+        // The toolbar Copy's own write and status; the toolbar stays up.
+        if (fromScreen && getTerminalFont().copyOnSelect) {
+          void copyToClipboard(text).then(ok => setCopied(ok ? 'done' : 'failed'))
+        }
       })
     }
+    // The browser's own menu takes over, and a word it selects on the way is
+    // not the text the toolbar captured.
+    const onContextMenu = () => setSel(null)
+    doc.addEventListener('mousedown', onMouseDown, true)
     wrap.addEventListener('mouseup', onMouseUp)
+    wrap.addEventListener('contextmenu', onContextMenu)
     const selDisp = term.onSelectionChange(() => { if (!term.hasSelection()) setSel(null) })
     const scrollDisp = term.onScroll(() => setSel(null))
     return () => {
+      doc.removeEventListener('mousedown', onMouseDown, true)
       wrap.removeEventListener('mouseup', onMouseUp)
+      wrap.removeEventListener('contextmenu', onContextMenu)
       selDisp.dispose()
       scrollDisp.dispose()
     }
@@ -467,7 +699,7 @@ function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: st
     // that gap. Fail closed: nothing is inserted unless redaction succeeds.
     let redacted: string
     try {
-      const res = await fetch('/api/terminal/redact', {
+      const res = await apiTransport.request('/api/terminal/redact', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: sel.text }),
@@ -521,51 +753,74 @@ function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: st
           and drop over the soft keys — covering Tab on exactly the devices the
           bar exists for.
 
-          The touch handlers (#6834) live on THIS div, not the outer wrapper, so
-          a touch maps to a terminal row using the terminal's own geometry. They
-          no-op on mouse devices (the hook's `enabled` gate), where xterm's own
-          drag-selection handles selection. Passive: they never preventDefault,
-          so ordinary scroll/tap still reach xterm — a long-press is recognised
-          by a still-finger timer, not by swallowing the gesture. */}
-      <div
-        className="relative w-full flex-1 min-h-0 overflow-hidden"
-        onTouchStart={touchSelect.onTouchStart}
-        onTouchMove={touchSelect.onTouchMove}
-        onTouchEnd={touchSelect.onTouchEnd}
-        onTouchCancel={touchSelect.onTouchEnd}
-      >
+          The touch hook binds its listeners on THIS div (gridRef), so the
+          selection handles share the terminal's coordinate space. */}
+      <div ref={gridRef} className="relative w-full flex-1 min-h-0 overflow-hidden">
         <div ref={containerRef} className="w-full h-full overflow-hidden" />
+        {touchDevice && <TerminalTouchHandles handles={touchSelect.handles} />}
+        {osc52Result === 'failed' && (
+          <ErrorNotice
+            variant="inline"
+            askAgent
+            testId="cli-panel-osc52-copy-error"
+            className="absolute top-2 right-2 z-20 max-w-[calc(100%-1rem)] rounded-md border border-border bg-bg-elevated px-2 py-1 shadow-sm"
+            message={i18nT('components.cliPanel.copy_failed')}
+            onDismiss={() => setOsc52Result('idle')}
+          />
+        )}
+        {inputCapped && (
+          // No hand-off: a terminal pane sits beside the chat composer's unsent draft,
+          // and the dropped input is gone; the notice only says so.
+          <ErrorNotice
+            variant="inline"
+            testId="cli-panel-early-input-capped"
+            className="absolute top-2 left-2 z-20 max-w-[calc(100%-1rem)] rounded-md border border-border bg-bg-elevated px-2 py-1 shadow-sm"
+            message={i18nT('components.cliPanel.early_input_capped', { size: EARLY_INPUT_CAP / 1024 })}
+            onDismiss={() => dismissTerminalInputCapped(sessionId)}
+          />
+        )}
+        {osc52Result === 'copied' && (
+          <div
+            role="status"
+            data-testid="cli-panel-osc52-copied"
+            className="absolute top-2 right-2 z-20 max-w-[calc(100%-1rem)] rounded-md border border-border bg-bg-elevated px-2 py-1 shadow-sm text-[13px] text-text"
+          >
+            {i18nT('components.cliPanel.osc52_copied')}
+          </div>
+        )}
+        {holding && (
+          // 16px so iOS does not zoom on focus; on screen and non-zero so
+          // Safari has a field to reveal above the keyboard.
+          <textarea
+            ref={proxyRef}
+            data-testid="terminal-focus-proxy"
+            aria-label={i18nT('app.terminal')}
+            className="absolute left-0 top-0 w-px h-4 p-0 m-0 border-0 opacity-0 resize-none text-[16px]"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            {...standIn}
+          />
+        )}
         {/* Owns xterm's SINGLE `attachCustomKeyEventHandler` slot for this term
             (it reserves Tab/arrows/Escape while its menu is open, and Enter only once
             a row has been arrowed onto). A later
             feature that attaches its own handler here would silently replace it —
-            extend the handler inside TerminalCompletion instead. */}
-        <TerminalCompletion term={term} sessionId={sessionId} active={visible} />
-        {/* Touch range-selection discoverability (#6834). The gesture is
-            invisible on a canvas — nothing tells the user an endpoint is set —
-            so surface it two ways: a small transient hint chip anchored top-left
-            (visual), and an sr-only live region (screen reader), the same
-            announce-through-a-status-region pattern the key bar's Copy/Select
-            use. Only rendered on touch, and only while a gesture is mid-flight
-            or just completed. */}
-        {touchDevice && touchSelect.status && (
-          <div
-            // Sits top-left over the grid. When the disconnect banner is up it
-            // occupies the top strip (z-30) and would fully cover a top-2 chip —
-            // and copying the last output of a dead session is exactly when this
-            // gesture is used — so drop the chip below the banner then (UX
-            // review #8070).
-            className={`pointer-events-none absolute left-2 z-20 rounded-md border border-border bg-bg-elevated/95 px-2 py-0.5 text-[11px] text-text shadow-sm backdrop-blur ${showBanner ? 'top-10' : 'top-2'}`}
-            aria-hidden="true"
-          >
-            {touchSelectHint(touchSelect.status)}
-          </div>
-        )}
-        {touchDevice && (
-          <span role="status" aria-live="polite" className="sr-only">
-            {touchSelect.status ? touchSelectHint(touchSelect.status) : ''}
-          </span>
-        )}
+            extend the handler inside TerminalCompletion instead. The find and
+            fullscreen chords (#10176) are intercepted through that same handler,
+            which is why they are passed down rather than bound on a new one.
+            It is inactive while displaced: an open menu with a highlighted row
+            would claim the Enter that takes the terminal back (registry onData). */}
+        <TerminalCompletion
+          term={term}
+          sessionId={sessionId}
+          active={visible && !displaced}
+          onOpenSearch={termSearch.openSearch}
+          onToggleFullscreen={onToggleFullscreen}
+        />
+        {/* Scrollback find bar (#10176): over the grid, top-right, only while
+            open. Focus-scoped — the chord opens it only from a focused shell. */}
+        <TerminalFindBar search={termSearch} bannerShowing={showBanner} onToggleFullscreen={onToggleFullscreen} />
         {showBanner && (
           <div
             className={`absolute inset-x-0 top-0 z-30 flex max-h-full gap-2 border-b border-border bg-bg-elevated/95 px-3 py-1.5 text-[12px] text-text shadow-sm backdrop-blur ${invalidCwd ? 'flex-col items-start overflow-hidden' : 'flex-wrap items-center overflow-y-auto'}`}
@@ -584,6 +839,14 @@ function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: st
                     ? i18nT('components.cliPanel.reconnecting')
                     : i18nT('components.cliPanel.displaced_message')}
                 </span>
+                {/* Enter in the focused pane takes the terminal back (the
+                    registry's onData). The hint names a hardware key, so it
+                    is shown on keyboard devices only. */}
+                {displaced && !touchDevice && (
+                  <span className="shrink-0 text-muted" data-testid="cli-panel-displaced-enter-hint">
+                    {i18nT('components.cliPanel.displaced_enter_hint')}
+                  </span>
+                )}
               </>
             ) : (
               /* Rejected opens and exhausted retries use the shared error
@@ -598,20 +861,27 @@ function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: st
                 className={invalidCwd ? 'w-full min-w-0 min-h-0' : 'min-w-0 flex-auto'}
                 message={invalidCwd
                   ? i18nT('components.cliPanel.invalid_cwd_message', { cwd })
-                  : i18nT('components.cliPanel.disconnected_message')}
+                  : wrongMachine
+                    ? i18nT('components.cliPanel.wrong_machine_message')
+                    : atLimit
+                      ? i18nT('components.cliPanel.at_limit_message')
+                      : i18nT('components.cliPanel.disconnected_message')}
               />
             )}
             <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {!wrongMachine && (
               <Btn
                 type="button"
                 onClick={() => retryTerminalConnection(sessionId)}
                 disabled={reconnecting}
+                aria-keyshortcuts={displaced && !touchDevice ? 'Enter' : undefined}
                 className="px-2 py-0.5 text-[12px]"
               >
                 {displaced
                   ? i18nT('components.cliPanel.use_here')
                   : i18nT('components.cliPanel.reconnect')}
               </Btn>
+              )}
               {invalidCwd && (
                 <Btn
                   type="button"
@@ -632,8 +902,8 @@ function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: st
       {touchDevice && <TerminalKeyBar term={term} />}
       {sel && (
         // Positioning-only container; the interactive affordances are the
-        // native <button>s inside. The mouse handlers merely guard event
-        // bubbling to the wrapper, so this element carries no interactive role.
+        // native <button>s inside. The mouse handlers merely guard the press
+        // and its release, so this element carries no interactive role.
         // eslint-disable-next-line jsx-a11y/no-static-element-interactions
         <div
           ref={toolbarRef}
@@ -646,8 +916,9 @@ function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: st
             opacity: pos ? 1 : 0,
             pointerEvents: pos ? 'auto' : 'none',
           }}
-          // Keep the pointer interaction from bubbling back to the wrapper
-          // mouseup handler (which would re-evaluate and flicker the toolbar).
+          // A press here cannot start a drag or clear the selection. React runs
+          // onMouseUp after the wrapper's native listener (which skips a press
+          // that began here), so it only keeps it from document listeners.
           onMouseDown={e => e.preventDefault()}
           onMouseUp={e => e.stopPropagation()}
         >
@@ -707,16 +978,44 @@ function TerminalView({ sessionId, cwd, visible, onSendToChat }: { sessionId: st
  * Sessions are chat-specific by virtue of living in usePanelTabs' per-slot
  * bucket; the module-level termCache keeps them warm across tab/chat switches.
  */
-export default function CliPanel({ sessionId, cwd, visible = true, onSendToChat }: {
+export default function CliPanel({ sessionId, cwd, remoteSlot, chatSlot, visible = true, onSendToChat, deferOpen, onToggleFullscreen, focusBeforeLoad }: {
   sessionId: string
   cwd?: string
+  /** Open the shell in this chat's REMOTE session workspace instead of locally. */
+  remoteSlot?: string
+  /** The chat a local shell belongs to: the gateway refuses it if that chat is remote. */
+  chatSlot?: string
   visible?: boolean
   onSendToChat?: (text: string) => void
+  /** Hold a never-opened terminal behind a focus stand-in until this turns false. */
+  deferOpen?: boolean
+  /** Toggle the app-wide dock panel fullscreen (Cmd+Shift+F on macOS; the menu item elsewhere). Passed ONLY
+   *  by the dock's TerminalTabsView — a chat side-panel terminal leaves it
+   *  undefined so its chord does not maximize the unrelated dock panel. */
+  onToggleFullscreen?: () => void
+  /** Set by LazyCliPanel when this pane waited for its chunk: where the focus
+   *  was when it asked. A focus moved elsewhere meanwhile is left alone. */
+  focusBeforeLoad?: Element | null
 }) {
   useEffect(() => { ensureThemeObserver(); ensureTerminalFontSync() }, [])
   return (
-    <div className="flex flex-col w-full h-full overflow-hidden bg-bg px-3 pt-2">
-      <TerminalView sessionId={sessionId} cwd={cwd} visible={visible} onSendToChat={onSendToChat} />
+    // The wrapper's padding is painted with --term-bg (falling back to --bg) so
+    // it matches the xterm canvas: a pack that gives the terminal its own
+    // background no longer gets a frame of the app --bg around the terminal.
+    <div
+      className="flex flex-col w-full h-full overflow-hidden px-3 pt-2"
+      style={{ background: 'var(--term-bg, var(--bg))' }}
+    >
+      {/* A crew pane opened through the relay has no terminal (the relay refuses
+          its socket, since a shell could mint an owner credential), so it says
+          so instead of dialling a connection that can never open. */}
+      {isRelayedPane() ? (
+        <div role="status" data-testid="cli-panel-relayed-pane" className="text-[12px] text-muted" style={{ display: visible ? undefined : 'none' }}>
+          {i18nT('components.cliPanel.unavailable_in_relayed_pane')}
+        </div>
+      ) : (
+        <TerminalView sessionId={sessionId} cwd={cwd} remoteSlot={remoteSlot} chatSlot={chatSlot} visible={visible} onSendToChat={onSendToChat} deferOpen={deferOpen} onToggleFullscreen={onToggleFullscreen} focusBeforeLoad={focusBeforeLoad} />
+      )}
     </div>
   )
 }

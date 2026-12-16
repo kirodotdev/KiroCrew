@@ -11,12 +11,16 @@ looked idle rather than broken.
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 
+from kiro_crew import work_holders
 from kiro_crew.cron import CronJob, CronSchedule
+from kiro_crew.executors import CronQueueTimeout
 from kiro_crew.slack.gateway import _FAILURE_REMINDER_SECS
 
 # The reason from the issue: a startup guard raising before the script body runs.
@@ -41,6 +45,7 @@ def _make_gw():
     gw._owner_id = "U000"
     gw.subagent_mgr = None
     gw._cron_injecting = {}
+    gw._cron_runs_holding = set()
     gw._running_script_ids = set()
     gw._no_crons = False
     gw.cron_svc = MagicMock()
@@ -95,7 +100,9 @@ def _message_job(**overrides):
     return CronJob(**defaults)
 
 
-async def _run_script(gw, job, script_result=None, *, vet_reason=None, side_effect=None):
+async def _run_script(
+    gw, job, script_result=None, *, vet_reason=None, side_effect=None, configure_svc=None
+):
     captured = None
     mock_kw = (
         {"side_effect": side_effect} if side_effect is not None else {"return_value": script_result}
@@ -104,6 +111,7 @@ async def _run_script(gw, job, script_result=None, *, vet_reason=None, side_effe
         patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
         patch("kiro_crew.slack.gateway.run_script_sandboxed", **mock_kw),
         patch("kiro_crew.slack.gateway.vet_job_at_fire_time", return_value=vet_reason),
+        inline_cron_gate_pool(),
         patch("kiro_crew.slack.gateway.sel"),
     ):
 
@@ -113,6 +121,8 @@ async def _run_script(gw, job, script_result=None, *, vet_reason=None, side_effe
             svc = MagicMock()
             svc.start = AsyncMock()
             svc.remove_job_async = AsyncMock(return_value=True)
+            if configure_svc is not None:
+                configure_svc(svc)
             return svc
 
         mock_cron_cls.create = AsyncMock(side_effect=capture_cron)
@@ -121,7 +131,9 @@ async def _run_script(gw, job, script_result=None, *, vet_reason=None, side_effe
         return await captured(job)
 
 
-async def _run_command(gw, job, cmd_result=None, *, vet_reason=None, side_effect=None):
+async def _run_command(
+    gw, job, cmd_result=None, *, vet_reason=None, side_effect=None, configure_svc=None
+):
     captured = None
     mock_kw = (
         {"side_effect": side_effect} if side_effect is not None else {"return_value": cmd_result}
@@ -135,6 +147,7 @@ async def _run_command(gw, job, cmd_result=None, *, vet_reason=None, side_effect
         patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
         patch("kiro_crew.slack.gateway.run_command_sandboxed", **mock_kw),
         gate,
+        inline_cron_gate_pool(),
         patch("kiro_crew.slack.gateway.sel"),
     ):
 
@@ -144,6 +157,8 @@ async def _run_command(gw, job, cmd_result=None, *, vet_reason=None, side_effect
             svc = MagicMock()
             svc.start = AsyncMock()
             svc.remove_job_async = AsyncMock(return_value=True)
+            if configure_svc is not None:
+                configure_svc(svc)
             return svc
 
         mock_cron_cls.create = AsyncMock(side_effect=capture_cron)
@@ -168,6 +183,7 @@ async def _run_message_callback_raising(gw, job, exc):
         patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
         patch("kiro_crew.slack.gateway.sel"),
         patch("kiro_crew.slack.gateway.vet_job_at_fire_time", return_value=None),
+        inline_cron_gate_pool(),
     ):
 
         def capture_cron(on_job=None, **kw):
@@ -185,8 +201,11 @@ async def _run_message_callback_raising(gw, job, exc):
 
 
 def _bodies(gw) -> list[str]:
-    """Every notification body pushed during the run."""
-    return [str(c) for c in gw.dashboard_state.notify.call_args_list]
+    """Every notification body pushed during the run, sounding or not."""
+    ds = gw.dashboard_state
+    return [str(c) for c in ds.notify.call_args_list] + [
+        c.args[0].body for c in ds.notification_bus.push.call_args_list
+    ]
 
 
 class TestScriptFailureReachesTheUser:
@@ -227,6 +246,20 @@ class TestScriptFailureReachesTheUser:
         bodies = _bodies(gw)
         assert any("RuntimeError" in b and "data-home conflict" in b for b in bodies)
 
+    @pytest.mark.asyncio
+    async def test_reported_failure_is_told_without_an_exception_type(self) -> None:
+        """A failure the run reported is not a RuntimeError the script raised."""
+        gw = _make_gw()
+        job = _script_job()
+        reason = "Script exited with code 2. The end of its error output:\nwarning line 60"
+        await _run_script(gw, job, {"status": "error", "error": reason, "exit_code": 2})
+        assert job.last_error == reason
+        bodies = _bodies(gw)
+        assert any("Script exited with code 2" in b for b in bodies)
+        assert not any("RuntimeError" in b for b in bodies)
+        _, text = gw.slack.post_message.await_args.args
+        assert "RuntimeError" not in text
+
 
 class TestCommandFailureReachesTheUser:
     @pytest.mark.asyncio
@@ -239,8 +272,100 @@ class TestCommandFailureReachesTheUser:
         )
         assert job.last_status == "error"
         bodies = _bodies(gw)
-        assert any("exit_code=2" in b for b in bodies)
+        assert any("exit code 2" in b for b in bodies)
         assert any("connection refused" in b for b in bodies)
+
+    @pytest.mark.asyncio
+    async def test_failed_command_dm_reads_header_then_stderr(self) -> None:
+        """The exit code is said once, in the header; the fence holds only output.
+
+        Shape from a real post: a command that wrote only stderr rendered as two
+        exit-code lines, an emoji inside the fence and four empty lines.
+        """
+        gw = _make_gw()
+        err = "/bin/bash: /tmp/run.sh: No such file or directory"
+        result = {
+            "status": "error",
+            "output": f"⚠️ Exit code 127\n\nstderr:\n{err}",
+            "exit_code": 127,
+            "stdout": "",
+            "stderr": err,
+        }
+        await _run_command(gw, _command_job(name="prepush"), result)
+        _, text = gw.slack.post_message.await_args.args
+        header, body = text.split("\n", 1)
+        assert "Run failed with exit code 127 on" in header
+        assert body == f"```{err}```"
+
+    @pytest.mark.asyncio
+    async def test_failed_command_dm_puts_stderr_before_stdout(self) -> None:
+        gw = _make_gw()
+        result = {
+            "status": "error",
+            "output": "⚠️ Exit code 1\n\nstarting\n\nstderr:\nboom",
+            "exit_code": 1,
+            "stdout": "starting",
+            "stderr": "boom",
+        }
+        await _run_command(gw, _command_job(), result)
+        _, text = gw.slack.post_message.await_args.args
+        assert text.split("\n", 1)[1] == "```boom\n\nstdout:\nstarting```"
+        assert "Exit code" not in text and "exit_code=" not in text
+
+    @pytest.mark.asyncio
+    async def test_failed_command_long_stderr_keeps_its_tail(self) -> None:
+        """The alert's body cap keeps a head, so a long stderr must hand it the tail."""
+        gw = _make_gw()
+        err = "warn " * 300 + "fatal: actual cause"
+        result = {"status": "error", "output": "x", "exit_code": 1, "stdout": "", "stderr": err}
+        await _run_command(gw, _command_job(), result)
+        _, text = gw.slack.post_message.await_args.args
+        assert "fatal: actual cause```" in text
+
+    @pytest.mark.asyncio
+    async def test_failed_command_with_no_output_says_so(self) -> None:
+        gw = _make_gw()
+        result = {
+            "status": "error",
+            "output": "⚠️ Exit code 3",
+            "exit_code": 3,
+            "stdout": "",
+            "stderr": "",
+        }
+        await _run_command(gw, _command_job(), result)
+        _, text = gw.slack.post_message.await_args.args
+        assert "exit code 3" in text
+        assert text.endswith("```no output```")
+
+    @pytest.mark.asyncio
+    async def test_process_killed_by_sighup_keeps_its_exit_code(self) -> None:
+        """-1 is also a real returncode (SIGHUP); a process that ran keeps it."""
+        gw = _make_gw()
+        result = {
+            "status": "error",
+            "output": "⚠️ Exit code -1",
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": "",
+        }
+        await _run_command(gw, _command_job(), result)
+        _, text = gw.slack.post_message.await_args.args
+        assert "Run failed with exit code -1 on" in text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lead", ["Error: ", "❌ "])
+    async def test_command_that_never_ran_names_no_exit_code(self, lead: str) -> None:
+        """A timeout's -1 is a sentinel, not an exit code, and its lead is the header's.
+
+        The stored reason leads with ``Error: `` now and with ``❌ `` in a
+        result an older build saved; the alert strips either.
+        """
+        gw = _make_gw()
+        result = {"status": "error", "output": f"{lead}Command timed out after 5s", "exit_code": -1}
+        await _run_command(gw, _command_job(), result)
+        _, text = gw.slack.post_message.await_args.args
+        assert "exit code" not in text and "exit_code" not in text
+        assert text.endswith("```Command timed out after 5s```")
 
     @pytest.mark.asyncio
     async def test_non_ok_with_no_output_still_alerts(self) -> None:
@@ -261,7 +386,9 @@ class TestCommandFailureReachesTheUser:
         job = _command_job()
         await _run_command(gw, job, {"status": "ok", "output": "42 widgets", "exit_code": 0})
         assert job.last_status == "ok"
-        gw.slack.post_message.assert_not_awaited()
+        # The one post is the output itself, delivered to the job's channel.
+        [post] = gw.slack.post_message.await_args_list
+        assert "42 widgets" in post.args[1]
         assert not any("Run failed" in b for b in _bodies(gw))
 
 
@@ -300,6 +427,92 @@ class TestFireTimeDenialIsNotSilent:
         assert job.consecutive_failures == 0
 
 
+_STARVED = {"script": _script_job, "command": _command_job}
+
+
+async def _starve(gw, job, **kw):
+    """Run *job* as a run that waited the whole queue budget for a cron worker."""
+    run = _run_script if job.script else _run_command
+    return await run(gw, job, side_effect=CronQueueTimeout(900.0), **kw)
+
+
+@pytest.mark.parametrize("kind", sorted(_STARVED))
+class TestStarvedRunIsNotSilent:
+    """A run that never got a cron worker lost its tick: the job's failure notice says so.
+
+    It still counts no failure, so starvation cannot auto-pause a healthy job.
+    """
+
+    @pytest.mark.asyncio
+    async def test_it_alerts_and_counts_nothing(self, kind: str) -> None:
+        gw = _make_gw()
+        job = _STARVED[kind]()
+        await _starve(gw, job)
+        assert job.last_error == "queued 900s, never ran"
+        assert any("never ran: every cron worker stayed busy" in b for b in _bodies(gw))
+        channel, text = gw.slack.post_message.await_args.args
+        assert channel == "C123" and "queued 900s, never ran" in text
+        assert job.consecutive_failures == 0 and not job.auto_paused
+
+    @pytest.mark.asyncio
+    async def test_a_silent_job_is_told_nothing(self, kind: str) -> None:
+        gw = _make_gw()
+        await _starve(gw, _STARVED[kind](silent=True))
+        gw.slack.post_message.assert_not_awaited()
+        gw.dashboard_state.notify.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_raised_threshold_holds_it_on_the_bell(self, kind: str) -> None:
+        gw = _make_gw()
+        job = _STARVED[kind](alert_after_failures=3)
+        await _starve(gw, job)
+        gw.slack.post_message.assert_not_awaited()
+        gw.dashboard_state.notify.assert_not_called()
+        (held,) = [c.args[0] for c in gw.dashboard_state.notification_bus.push.call_args_list]
+        assert "alert held until failure 3" in held.body and held.no_sound is True
+        # Counted as one failure, as the threshold read it, never "failure 0 of 3".
+        assert held.title == f"Cron: {job.name} (failure 1 of 3)"
+
+    @pytest.mark.asyncio
+    async def test_a_repeat_inside_the_window_is_suppressed(self, kind: str) -> None:
+        gw = _make_gw()
+        job = _STARVED[kind]()
+        await _starve(gw, job)
+        await _starve(gw, job)
+        gw.slack.post_message.assert_awaited_once()
+        (repeat,) = [c.args[0] for c in gw.dashboard_state.notification_bus.push.call_args_list]
+        assert "suppressed" in repeat.body
+
+    @pytest.mark.asyncio
+    async def test_the_warning_names_the_runs_in_flight(
+        self, kind: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other runs are listed longest running first, with how long each has run."""
+        gw = _make_gw()
+        job = _STARVED[kind](name=f"census-{kind}")
+        started = {"b1": ("nightly-backup", 1000.0 - 1260), "r2": ("report-sync", 1000.0 - 45)}
+        gw._running_script_ids.update(started)
+        monkeypatch.setattr(work_holders, "_now", lambda: 1000.0)
+
+        def configure(svc: MagicMock) -> None:
+            svc.get_job.side_effect = lambda jid: (
+                _script_job(id=jid, name=started[jid][0]) if jid in started else None
+            )
+            svc.running_since.side_effect = lambda jid: started.get(jid, ("", None))[1]
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.slack.gateway"):
+            await _starve(gw, job, configure_svc=configure)
+        head = f"{kind.capitalize()} cron '{job.name}' never got a worker slot"
+        (line,) = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.slack.gateway" and r.getMessage().startswith(head)
+        ]
+        assert line.endswith(
+            "runs in flight: nightly-backup script (21 min), report-sync script (45 s)"
+        )
+
+
 class TestAlertNoiseControl:
     @pytest.mark.asyncio
     async def test_identical_failure_alerts_once_per_window(self) -> None:
@@ -309,9 +522,11 @@ class TestAlertNoiseControl:
         await _run_script(gw, job, {"status": "error", "error": CONFLICT})
         # The DM is the noisy surface, so it is the one withheld on a repeat.
         gw.slack.post_message.assert_awaited_once()
-        # The local bell still rings, marked as a repeat, so a user watching the
-        # feed can see the job is still down.
-        assert any("suppressed" in b for b in _bodies(gw))
+        # The local bell still records it, marked as a repeat and without a sound,
+        # so a user watching the feed can see the job is still down.
+        (repeat,) = [c.args[0] for c in gw.dashboard_state.notification_bus.push.call_args_list]
+        assert "suppressed" in repeat.body
+        assert (repeat.no_sound, repeat.priority) == (True, None)
         # Suppression is time-boxed, not permanent.
         job.last_failure_at -= _FAILURE_REMINDER_SECS + 1
         await _run_script(gw, job, {"status": "error", "error": CONFLICT})

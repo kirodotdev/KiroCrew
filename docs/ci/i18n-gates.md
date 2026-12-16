@@ -1,6 +1,6 @@
 # The i18n gate chain
 
-The dashboard ships in twelve languages. This doc covers the **gates**: what runs,
+The dashboard ships in thirteen languages. This doc covers the **gates**: what runs,
 what can fail a PR, what only reports, and the rule that governs relaxing a
 ratchet. The authoring rules (how to add a catalog key, the `src/i18n/format.ts`
 seam, the glossary) live in the frontend docs under `website/`.
@@ -16,12 +16,13 @@ cd website && npm run i18n:check
 
 | CI job | Step | What it runs |
 |---|---|---|
-| `frontend-lint` | Check i18n extraction, key references and plurals | `npm run i18n:check` (the runner below) |
+| `frontend-ratchets` | Check i18n extraction, key references and plurals | `npm run i18n:check` (the runner below). This job is off `lint-gate`'s path, so an i18n failure reds the pull request without skipping the heavy matrix |
 | `frontend-test` | Unit tests | `npx vitest run --coverage`, sharded across a matrix with each shard's coverage merged by `frontend-coverage-merge`; it includes the diff-scoped `localeFormatting.test.ts` gates and the catalog duplicate-key guard `duplicateKeys.test.ts` (see below) |
 | `i18n-render` | Render every surface under en-XA, head vs base | `npm run i18n:render` (`scripts/check-i18n-render.mjs --build`) |
 
 The render gate is its own job (`i18n Render Gate (en-XA, head vs base)`), on the
-default-size Linux runner, path-filtered like `frontend-lint` (skipped on a
+default-size Linux runner, path-filtered like `frontend-lint` and
+`frontend-ratchets` (skipped on a
 backend-only diff). It needs no gateway, no token and no backend: it serves the
 build over loopback and answers every `/api/**` call from fixtures, and the
 Chromium it installs is the same exact-version cached download the `e2e` job
@@ -38,7 +39,7 @@ ceiling on 27% of fork-PR runs, against 2.5% on the fleet's large instance.
 every check they contain in one table.
 
 An `&&` chain short-circuits. With this many checks that means a PR only ever learns
-about its **first** failure, fixes it, pushes, waits for another full frontend-lint
+about its **first** failure, fixes it, pushes, waits for another full frontend-ratchets
 round, and discovers the next — one round per check, over independent
 measurements of the same tree. The runner reports all of them once, and folds each
 script's raw output into its own collapsed CI group so nothing is lost.
@@ -55,7 +56,11 @@ Two structural properties of the runner:
   it owned had been classified as an unknown.
 - **A script that cannot run is exit 2, not a finding.** A spawn error, a signal
   kill, or a stdout-buffer overflow means the table would be built from truncated
-  text a regex might read as a pass, so the runner bails out instead.
+  text a regex might read as a pass, so the runner bails out instead. The same goes
+  for a script still running after five minutes (`SCRIPT_TIMEOUT_MS` in
+  `scripts/lib/i18n-run-script.mjs`; the slowest takes about a minute): it is killed
+  and its `FATAL` line names it, so a hung script ends the step within minutes
+  instead of holding it silent until the job's 20-minute cap.
   Symmetrically, a script that exits 0 while printing nothing a row recognises is
   `MISSING` and **fails** the step: a check that quietly stopped measuring is the
   defect the runner exists to remove.
@@ -176,11 +181,21 @@ The diff-scoped checks read the branch against a base ref, supplied as
 
 `actions/checkout` fetches depth 1, so the base is not present and a `git show`
 against it would fail. `.github/scripts/resolve-i18n-base.sh` fetches exactly that
-one ref, and the three call sites `|| exit 1` on it.
+one ref, and the three call sites `|| exit 1` on it. It fetches at depth 1 only when
+the checkout is already shallow, so a full clone (a local run, or a `fetch-depth: 0`
+job such as `frontend-ratchets`) and the worktrees sharing it keep their full history.
+On a `pull_request` run whose checkout is GitHub's test merge commit (its second
+parent is the PR head), the script measures from that commit's first parent instead
+of the `pull_request.base.sha` it was handed. A re-run keeps the event's base while
+the merge commit is built on the current base branch, and with no merge-base at
+depth 1 the gates would otherwise charge every base-branch change in between to the
+PR.
+The local form measures from the merge-base, as the local gate does:
+`I18N_BASE_REF="$(.github/scripts/resolve-i18n-base.sh "$(git merge-base HEAD origin/main)")"`.
 
 **A gate that cannot run must fail, not pass.** `check-source-strings.mjs` skips
-itself and exits 0 when the base ref is unreadable, and a failed fetch used to sail
-past the step with a printed "OK: skipped" while the new-key gate was silently
+itself and exits 0 when the base ref is unreadable, so a failed fetch would otherwise sail
+past the step with a printed "OK: skipped" while the new-key gate is silently
 disabled for the whole PR. An unavailable base ref is a CI problem to fix, not a
 reason to stop checking. The render scanner and the diff-scoped vitest gates exit
 non-zero on an unresolvable configured ref for the same reason.
@@ -269,9 +284,9 @@ two values carrying Bengali digits landed in separate PRs, the second crossed th
 ceiling of 8, and the next CI round took **every open pull request's Frontend Tests
 shard red at once**, naming a key none of their authors had touched. The register
 check (§5) in the same file already had the right shape, so the fix was to give the
-numerals rule the same one: the count keeps guarding the inherited catalog, while the
-values the branch itself wrote are held at zero and the failure names the key and its
-owner.
+numerals rule the same one: the values the branch itself wrote are held at zero and the
+failure names the key and its owner. Once the inherited values were converted, the
+ceiling itself went to zero, so the catalog-wide check now fails on any Bengali digit.
 
 So when you add or relax an inline ceiling, add the `[changed-values]` half in the
 same change. A ceiling with no diff-scoped companion is not a lenient gate, it is a
@@ -301,18 +316,33 @@ attributes and multiple catalog units inside one control. Ungrouped inline-flex
 content does not receive this boundary. Use these roles for actual control groups;
 they do not exempt text from translation checks.
 
+A `hidden` element is not page text. As a child it ends the run; nested inside an
+inline child, such as a `HoverTip` description copy, it is left out of that child's
+text, so two controls' hints never read as one spliced sentence. Such a copy, listed
+by its control's `aria-describedby`, is how an in-page hint stands in for a `title`
+inside the desktop window's drag band ([desktop-app](../build/desktop-app.md)), so
+it is treated as one: the attribute pass grades its words, and the layout check
+counts a clipped label inside that control as reachable in full.
+
 Locale-formatted machine timestamps may use a semantic `<time dateTime="...">`
 with `data-i18n-opaque` around only the formatted value. Keep surrounding labels
 in the catalog and keep active-locale formatting. Memory record fixture keys,
 like other visible fixture values, use digit-shaped identifiers.
 
-Seven things to know before touching it:
+Eight things to know before touching it:
 
 1. **It builds its own bundle with `NODE_ENV=development`.** `en-XA` is DEV-only in
    three independent places, all keyed on `import.meta.env.DEV`. `vite build --mode
    development` is not enough, because Vite derives DEV from `NODE_ENV`, not from
    `--mode`. Get this wrong and the gate does not fail: it renders English and
-   passes. `assertPseudoActive()` exists so that can never be silent.
+   passes. `assertPseudoActive()` exists so that can never be silent. It checks
+   every surface, because each is a fresh page load and the app renders English
+   when the catalog chunk outlasts `CATALOG_LOAD_TIMEOUT_MS`: such a surface loads
+   once more, and a second English render is exit 2. Before it builds a tree it
+   runs that tree's own `gen-ui-index.mjs` into the `.cache` the build reads, so
+   each bundle carries the auto stamps of the text it compiles. A manifest left by
+   an earlier `npm run build` describes the text as it was then, and the stamp
+   plugin fails a build on any stamped file edited since.
 2. **A crashed surface is exit 2, not findings.** A wrong-shaped fixture makes the
    error boundary replace the panel with its own English message, and a naive scan
    would report that as untranslated copy. Any uncaught page error aborts the run.
@@ -353,16 +383,31 @@ Seven things to know before touching it:
    Newly registered panels whose implementation already existed remain measured
    on the base. This prevents waiting for member-memory content on an older
    overview page that keeps the query URL but cannot render that panel.
+8. **A merged page is measured against the pages it replaced.** A surface may
+   declare `baseUrls` in `website/scripts/lib/i18n-surfaces.mjs`. The base sweep
+   then renders each listed URL instead of the surface's own, and sums the
+   findings under the surface's id, so both the per-surface count and the list of
+   added findings compare the new page with its old pages. HEAD still renders
+   only `url`. Without it the base is measured at the new address, which on the
+   base draws some other page, and debt that only moved reads as added.
+   `expandBaseUrls()` refuses a URL counted for two surfaces, and the run exits 2
+   when a listed URL redirects on the base. Assign each old page to the one
+   surface that took most of its content, and leave a surface unmapped when no
+   old page belongs to it. Unmapped is the stricter choice.
 
 Known limits of the render gate, named rather than papered over:
 
-- **A PR whose base is not `main` never runs `ci.yml` at all**, because
-  `pull_request: branches: [main]` filters on the base branch. A stacked PR gets no
-  render gate until it is rebased.
-- **`main` verdicts are sampled, not per-commit, when `MERGE_QUEUE_ENABLED` is
-  not `'true'`.** The concurrency group permits one pending run and GitHub evicts
-  it when a newer one queues, so a commit whose run was evicted has its delta fall
-  between two `github.event.before` boundaries and is never diffed. With the merge
+- **A PR whose base is neither `main` nor a release branch never runs `ci.yml`
+  at all** unless it is in a GitHub-native stack, because `pull_request:
+  branches: [main, "release/**"]` filters on the base branch (on a native stack,
+  the stack's trunk). A hand-made stacked PR (base set to another branch, no
+  native stack) gets no render gate until it is retargeted.
+- **`main` verdicts are sampled, not per-commit, on a push the merge queue did
+  not land** (`MERGE_QUEUE_ENABLED` not `'true'`, or a push by anyone but
+  `github-merge-queue[bot]`). The concurrency group permits one pending run and
+  GitHub evicts it when a newer one queues, so a commit whose run was evicted has
+  its delta fall between two `github.event.before` boundaries and is never
+  diffed. With the merge
   queue on, each merge group is diffed against its own `base_sha` before it lands.
 - **Truncation measurement is not fully deterministic.** It compares a measured
   truncation ratio against a budget, so a label within roughly 10% of its budget can
@@ -401,11 +446,13 @@ Runs in `frontend-test`, outside the `i18n:check` runner above, because it is a
 plain vitest assertion over the catalog files rather than a diff-scoped gate.
 
 The same job also runs `src/i18n/destructiveConfirm.test.ts`, which is the
-convention detector for quoted operands on destructive confirms (#4821): every
-`confirm` key that interpolates a placeholder must be on the quoted-operand pin,
-an explicit key exemption, or interpolate only names in
+convention detector for quoted operands on destructive confirms: every
+`confirm` key that interpolates a placeholder is swept in and must quote its
+operand, unless it has an explicit key exemption or interpolates only names in
 `EXEMPT_CONFIRM_PLACEHOLDER_NAMES`. A brand-new confirm with a bare `{{name}}`
-fails that test even if nobody remembers to extend the pin.
+fails that test with no edit to the test; the hand list
+`QUOTED_OPERAND_CONFIRM_KEYS` holds only prompts whose key names the sweep
+cannot match.
 
 It fails on any key defined **twice inside one object** in any
 `src/i18n/locales/*.json`. Every catalog on disk is covered, so adding a language

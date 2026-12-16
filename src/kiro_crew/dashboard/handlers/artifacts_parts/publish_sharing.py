@@ -8,6 +8,7 @@ and pull-latest answer a provider failure with ``_sync_error_response``.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -15,7 +16,10 @@ from aiohttp import web
 
 from kiro_crew import publish_sync
 from kiro_crew.artifacts import ArtifactNotFoundError, ArtifactValidationError, get_default_store
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
     _SERIALIZE_REDACTED_KEYS,
     _redact_remote_response,
@@ -25,6 +29,7 @@ from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
 from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _audit,
     _err,
+    _is_agent_call,
     _json_response,
     _non_owner_refusal,
     _notify_artifact_update,
@@ -35,9 +40,12 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
 )
 from kiro_crew.publish_provider import (
     DEFAULT_PROVIDER,
+    PROVIDER_DEFAULT_EXPIRY,
+    ExpiryRequest,
     KindSupport,
     NotPublishedError,
     PublishConflictError,
+    PublishDeniedError,
     PublishError,
     PublishUnavailableError,
     list_providers,
@@ -48,8 +56,9 @@ from kiro_crew.publish_provider import (
 # module doesn't carry those tools, so the constraint lives here at the sole
 # HTTP boundary that accepts a provider name. ``\Z``-anchored like
 # ``_SESSION_KEY_RE`` in route_plumbing: matched raw with ``.match``, so a ``$`` anchor would
-# admit a trailing newline.
-_ARTIFACT_PROVIDER_RE = re.compile(r"^[a-z0-9-]{1,32}\Z")
+# admit a trailing newline. ``_`` is allowed because an edition may register a
+# provider whose name contains one; the name is only a registry lookup key.
+_ARTIFACT_PROVIDER_RE = re.compile(r"^[a-z0-9_-]{1,32}\Z")
 
 
 # ── Publishing / sharing ─────────────────────────────────────────────────────
@@ -74,6 +83,22 @@ def _validate_sharing_body(body: dict[str, Any]) -> tuple[str, list[str]]:
     return visibility, shared_with
 
 
+def _validate_expiry_body(body: Any) -> ExpiryRequest:
+    """``expires_in_days`` from a publish body: whole days, ``null`` for no expiry, or
+    the destination's default when the key is absent. Raises ``ArtifactValidationError``
+    (→ 400) for any other shape; whether the destination offers the value is checked
+    by :func:`publish_sync.publish`.
+    """
+    if not isinstance(body, dict) or "expires_in_days" not in body:
+        return PROVIDER_DEFAULT_EXPIRY
+    value = body["expires_in_days"]
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ArtifactValidationError("expires_in_days must be a positive whole number or null")
+    return value
+
+
 def _sync_error_response(
     tool: str, request: web.Request, slug: str, exc: Exception
 ) -> web.Response:
@@ -88,6 +113,8 @@ def _sync_error_response(
         status, outcome = 409, "error"
     elif isinstance(exc, NotPublishedError):
         status, outcome = 409, "denied"
+    elif isinstance(exc, PublishDeniedError):
+        status, outcome = 403, "denied"
     elif isinstance(exc, PublishError):
         status, outcome = 502, "error"
     else:
@@ -104,8 +131,8 @@ async def api_artifact_publish(request: web.Request) -> web.Response:
     """POST /api/artifacts/{slug}/publish — publish (or re-publish) to a
     registered publish destination.
 
-    Body: ``{visibility, shared_with[]}``. Returns the full serialized artifact
-    (now carrying the ``publication`` block). A side-panel file that isn't yet
+    Body: ``{visibility, shared_with[], provider?, expires_in_days?}``. Returns the full
+    serialized artifact (now carrying the ``publication`` block). A side-panel file that isn't yet
     an artifact is auto-saved first by the frontend (POST /api/artifacts), so
     this endpoint is always slug-based.
     """
@@ -126,6 +153,7 @@ async def api_artifact_publish(request: web.Request) -> web.Response:
     try:
         body = await _read_json_body(request)
         visibility, shared_with = _validate_sharing_body(body)
+        expires_in_days = _validate_expiry_body(body)
     except ArtifactValidationError as exc:
         return _err(str(exc))
     # Provider is validated generically (any registered provider); the share
@@ -133,19 +161,22 @@ async def api_artifact_publish(request: web.Request) -> web.Response:
     requested_provider = body.get("provider") if isinstance(body, dict) else None
     provider_name = requested_provider or DEFAULT_PROVIDER
     if not isinstance(provider_name, str) or not _ARTIFACT_PROVIDER_RE.match(provider_name):
-        return _err("provider must match ^[a-z0-9-]{1,32}$")
+        return _err("provider must match ^[a-z0-9_-]{1,32}$")
     # Resolve the EFFECTIVE destination BEFORE the governance gate. For an
     # already-published artifact, publish_sync.publish() ignores provider_name
     # and re-pushes to publication.provider — so the gate must evaluate THAT
     # provider, not the (default) requested one, or a re-publish with no explicit
     # provider would gate on the default provider and permit bytes to a DENIED existing
     # destination. Mirrors api_artifact_update_sharing (which gates on the
-    # existing publication's provider).
+    # existing publication's provider). publish() is handed the gated destination,
+    # so a record cleared before it takes its lock cannot redirect the upload.
     try:
         # ≤25 MiB store read — offload off the event loop.
         existing_pub = (await _run_off_loop(lambda: get_default_store().get(slug))).publication
     except ArtifactNotFoundError:
         existing_pub = None
+    except ArtifactValidationError as exc:  # a malformed slug
+        return _err(str(exc))
     # Reject an explicit provider switch on an already-published artifact rather
     # than silently ignoring it. publish() reuses the existing
     # publication's provider, so honoring a switch here would leave the original
@@ -169,7 +200,9 @@ async def api_artifact_publish(request: web.Request) -> web.Response:
     # Governance chokepoint (Plane-C): the capabilities.publish ceiling + the
     # operator destination allowlist gate publishing here — the host PreToolUse
     # gate never sees this HTTP action. Runs BEFORE any provider dispatch.
-    gov_denial = _publish_governance_denied(request, effective_provider)
+    gov_denial = await _run_off_loop(
+        lambda: _publish_governance_denied(request, effective_provider)
+    )
     if gov_denial is not None:
         _audit(
             tool="artifact_publish",
@@ -179,15 +212,15 @@ async def api_artifact_publish(request: web.Request) -> web.Response:
             extra={"slug": slug, "provider": effective_provider},
         )
         return _err(gov_denial, status=403)
-    is_mcp = request.headers.get("X-Internal-Secret") is not None
-    actor = "agent" if is_mcp else "user"
+    actor = "agent" if _is_agent_call(request) else "user"
     try:
         await publish_sync.publish(
             slug,
             visibility=visibility,
             shared_with=shared_with,
             actor=actor,
-            provider_name=provider_name,
+            provider_name=effective_provider,
+            expires_in_days=expires_in_days,
         )
         art = await _run_off_loop(lambda: get_default_store().get(slug))
     except Exception as exc:
@@ -198,7 +231,7 @@ async def api_artifact_publish(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "visibility": visibility, "provider": effective_provider},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_update_sharing(request: web.Request) -> web.Response:
@@ -235,10 +268,12 @@ async def api_artifact_update_sharing(request: web.Request) -> web.Response:
         existing_pub = (await _run_off_loop(lambda: get_default_store().get(slug))).publication
     except ArtifactNotFoundError:
         existing_pub = None
+    except ArtifactValidationError as exc:  # a malformed slug
+        return _err(str(exc))
     share_provider = (
         existing_pub.provider if existing_pub and existing_pub.provider else DEFAULT_PROVIDER
     )
-    gov_denial = _publish_governance_denied(request, share_provider)
+    gov_denial = await _run_off_loop(lambda: _publish_governance_denied(request, share_provider))
     if gov_denial is not None:
         _audit(
             tool="artifact_update_sharing",
@@ -259,7 +294,7 @@ async def api_artifact_update_sharing(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "visibility": visibility},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_unpublish(request: web.Request) -> web.Response:
@@ -294,7 +329,7 @@ async def api_artifact_unpublish(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_refresh_sharing(request: web.Request) -> web.Response:
@@ -349,7 +384,7 @@ async def api_artifact_refresh_sharing(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_reprobe_notice(request: web.Request) -> web.Response:
@@ -406,7 +441,7 @@ async def api_artifact_reprobe_notice(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 async def api_artifact_pull_latest(request: web.Request) -> web.Response:
@@ -432,6 +467,8 @@ async def api_artifact_pull_latest(request: web.Request) -> web.Response:
         art = await _run_off_loop(lambda: store.get(slug))
     except ArtifactNotFoundError as exc:
         return _err(str(exc), status=404)
+    except ArtifactValidationError as exc:  # a malformed slug
+        return _err(str(exc))
 
     if art.publication is None and art.fork_metadata is None:
         return _err("artifact does not track an upstream", status=400)
@@ -480,7 +517,8 @@ async def api_artifact_pull_latest(request: web.Request) -> web.Response:
     # and the other LLM-originated fields, so don't rescan ``content`` — that
     # double pass is a redundant multi-second regex scan on the event loop.
     payload = _redact_remote_response(
-        _serialize(art, include_content=True), already_redacted=_SERIALIZE_REDACTED_KEYS
+        await asyncio.to_thread(_serialize, art, include_content=True),
+        already_redacted=_SERIALIZE_REDACTED_KEYS,
     )
     payload["pull_result"] = _redact_remote_response(result)
     return _json_response(payload)
@@ -492,6 +530,9 @@ async def api_artifact_upstream_status(request: web.Request) -> web.Response:
     detail page's non-blocking pull-available / conflict banner. Best-effort —
     a provider failure reports ``tracked`` with ahead/conflict defaulted False
     so opening an artifact never blocks on the network."""
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_upstream_status")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     state = request.app.get("state")
     if state is None or _is_restricted_session(state, request):
@@ -571,6 +612,8 @@ async def api_artifact_overwrite_remote(request: web.Request) -> web.Response:
             extra={"slug": slug},
         )
         return _err(str(exc), status=404)
+    except ArtifactValidationError as exc:  # a malformed slug
+        return _err(str(exc))
     # Resolve the destination the bytes actually go to: the existing
     # publication's provider. An unpublished artifact can't be overwritten —
     # publish_sync reports that cleanly, but it must not bypass the gate, so
@@ -580,7 +623,9 @@ async def api_artifact_overwrite_remote(request: web.Request) -> web.Response:
         if existing.publication is not None and existing.publication.provider
         else DEFAULT_PROVIDER
     )
-    gov_denial = _publish_governance_denied(request, overwrite_provider)
+    gov_denial = await _run_off_loop(
+        lambda: _publish_governance_denied(request, overwrite_provider)
+    )
     if gov_denial is not None:
         _audit(
             tool="artifact_overwrite_remote",
@@ -602,6 +647,8 @@ async def api_artifact_overwrite_remote(request: web.Request) -> web.Response:
             extra={"slug": slug},
         )
         return _err(str(exc), status=404)
+    except PublishDeniedError as exc:
+        return _sync_error_response("artifact_overwrite_remote", request, slug, exc)
     except Exception as exc:  # pragma: no cover — overwrite is best-effort
         _audit(
             tool="artifact_overwrite_remote",
@@ -618,7 +665,8 @@ async def api_artifact_overwrite_remote(request: web.Request) -> web.Response:
         extra={"slug": slug, "overwritten": bool(result.get("overwritten"))},
     )
     payload = _redact_remote_response(
-        _serialize(art, include_content=True), already_redacted=_SERIALIZE_REDACTED_KEYS
+        await asyncio.to_thread(_serialize, art, include_content=True),
+        already_redacted=_SERIALIZE_REDACTED_KEYS,
     )
     payload["overwrite_result"] = _redact_remote_response(result)
     return _json_response(payload)
@@ -635,6 +683,9 @@ def _sharing_model_dict(sm: Any) -> dict[str, Any]:
         "supports_expiration": sm.supports_expiration,
         "programmable": sm.programmable,
         "out_of_band_url": sm.out_of_band_url,
+        "expiration_choices_days": list(sm.expiration_choices_days),
+        "allows_no_expiration": sm.allows_no_expiration,
+        "default_expiration_days": sm.default_expiration_days,
     }
 
 

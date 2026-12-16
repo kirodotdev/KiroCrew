@@ -1,17 +1,14 @@
 """Reading another session's transcript through ``session_control.read_messages``.
 
-Covers the cursor contract: ``total`` excludes ``done`` markers and streaming
-``chunk`` rows, and on a trimmed session ``total``, row ``index`` and
-``next_since`` count the durable frozen prefix, so consecutive ``since`` pages
-do not overlap. A ``since`` past the end or below that prefix is refused with a
-409 ``cursor_unavailable``, and the fallback tail read returns the newest rows.
-
-Also covers the ``limit`` tail read, the ``streaming`` and ``queue_depth``
-fields, truncation at ``MAX_READ_CONTENT_CHARS`` after credential redaction, and
-the refusal of a ``limit`` above ``MAX_READ_MESSAGES``.
+Covers the cursor contract (positions count the durable prefix; an unservable
+``since`` gets a 409 ``cursor_unavailable``), the ``limit`` tail read, redaction
+before truncation at ``MAX_READ_CONTENT_CHARS``, and a reply that fits the tool cut.
 """
 
 from __future__ import annotations
+
+import re
+from types import SimpleNamespace
 
 import pytest
 from chat_test_helpers import _make_state
@@ -25,6 +22,9 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
 )
 
 from kiro_crew.dashboard import session_control as sc
+from kiro_crew.mcp_dashboard_session_runs import _run_session_read_message
+from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_response, sanitize_string
 
 # ── Reading: cursor semantics ────────────────────────────────────────────────
 
@@ -32,8 +32,8 @@ from kiro_crew.dashboard import session_control as sc
 def test_completion_markers_never_advance_the_cursor(tmp_path):
     """``done`` rows are appended but never persisted, so counting them drifts.
 
-    Mutation guard: a cursor that counts them names a position rehydration
-    cannot reproduce, so ``since=total`` skips real messages after a restart.
+    Rehydration cannot reproduce such a position, so ``since=total`` would skip real
+    messages after a restart.
     """
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
@@ -50,13 +50,8 @@ def test_completion_markers_never_advance_the_cursor(tmp_path):
 def test_a_cursor_past_the_end_is_refused_rather_than_clamped(tmp_path):
     """A shrunk transcript must not silently drop the rows that replaced the old tail.
 
-    Rewind and regenerate move ``total`` backwards under a caller still holding the
-    old position. Clamping that cursor to ``total`` starts the read at the end, so
-    every replacement row below it is skipped permanently and nothing in the
-    response says so -- the same silent-mis-window failure the trimmed-session
-    guard already refuses loudly.
-
-    Mutation guard: restoring `min(since, total)` returns rows instead of raising.
+    Rewind and regenerate move ``total`` backwards; clamping the old cursor to it
+    would silently skip every replacement row.
     """
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
@@ -74,17 +69,18 @@ def test_a_cursor_past_the_end_is_refused_rather_than_clamped(tmp_path):
 def test_a_credential_at_the_truncation_boundary_is_still_redacted(tmp_path):
     """Redaction runs over the whole message, then the slice happens.
 
-    Mutation guard: truncating first cuts the secret into a prefix the scanner
-    does not match, and that fragment ships to the caller.
+    Truncating first would cut the secret into a prefix the scanner does not match.
     """
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
     target = _peer_target(state, "chat-2", caller)
-    secret = "ghp_" + "B" * 36
+    secret = github_classic(seed=140)  # a ghp_ without a valid checksum is no token
     # Straddle the boundary: only the first 10 chars of the secret survive a
     # naive slice, and a 10-char fragment does not match the credential
     # scanner — so it is exactly what leaks when the order is wrong.
-    filler = "x" * (sc.MAX_READ_CONTENT_CHARS - 10)
+    filler = (
+        "x" * (sc.MAX_READ_CONTENT_CHARS - 11) + " "
+    )  # a blank: a token glued to a letter is no token by its format
     surviving_fragment = secret[:10]
     target.append("assistant", filler + secret, "msg msg-a")
 
@@ -99,9 +95,8 @@ def test_a_credential_at_the_truncation_boundary_is_still_redacted(tmp_path):
 def test_the_cursor_stops_before_the_streaming_tail(tmp_path):
     """Chunk rows are deleted when the segment flushes, so the cursor skips them.
 
-    Mutation guard: counting them inflates ``total``; the flush shrinks the list
-    back under it, and the next ``since=total`` read misses the finished reply
-    permanently.
+    Counting them inflates ``total``, and after the flush the next ``since=total`` read
+    misses the finished reply.
     """
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
@@ -147,6 +142,21 @@ def test_read_returns_the_tail_with_a_total_to_poll_from(tmp_path):
     assert out["running"] is False
 
 
+def test_read_reports_a_workflow_owned_by_an_idle_target(tmp_path):
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _peer_target(state, "chat-2", caller)
+    target_key = _key(target)
+    state.workflow_service = SimpleNamespace(
+        registry=SimpleNamespace(has_pending_work_for=lambda key: key == target_key)
+    )
+
+    out = sc.read_messages(state, caller_session_key=_key(caller), target="chat-2")
+
+    assert out["running"] is True
+    assert out["activity"] == ["workflow"]
+
+
 def test_read_since_returns_only_what_arrived_after(tmp_path):
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
@@ -166,12 +176,8 @@ def test_read_since_returns_only_what_arrived_after(tmp_path):
 def test_a_stale_cursor_after_a_shrink_is_recoverable(tmp_path):
     """A compacted transcript shrinks; the poller must be able to SEE what replaced it.
 
-    Clamping the stale cursor to ``total`` looks friendlier -- it answers
-    ``messages: []`` and hands back a plausible cursor -- but the rows below the
-    clamp are the replacement content, and a cursor never moves backwards, so they
-    are skipped permanently while the response reads as "nothing new". Refusing
-    sends the caller to a tail read, which actually returns that content, so the
-    loud answer is the recoverable one.
+    Clamping would answer "nothing new" and skip the replacement rows for good.
+    Refusing sends the caller to a tail read, which returns them.
     """
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
@@ -218,13 +224,113 @@ def test_read_rejects_an_out_of_range_limit(tmp_path):
         )
 
 
+# ── Reading: the reply fits the tool cut ─────────────────────────────────────
+
+
+_ROW_LINE = re.compile(r"\[(\d+)\] ")
+_CURSOR_LINE = re.compile(r"Pass since=(\d+) ")
+
+
+def _long_rows_target(tmp_path, rows: int, fill: str = "x"):
+    """A caller and a target holding *rows* replies, each past the per-row cap."""
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _peer_target(state, "chat-2", caller)
+    for n in range(rows):
+        target.append("assistant", f"r{n} " + fill * sc.MAX_READ_CONTENT_CHARS, "msg msg-a")
+    return state, caller
+
+
+def _tool_reply(resp: dict, **args) -> str:
+    """The text ``session_read_message`` renders for *resp*."""
+    ctx = SimpleNamespace(client=SimpleNamespace(get=lambda *_a, **_k: resp), caller_key="chat-1")
+    return _run_session_read_message({"target": "chat-2", **args}, ctx)
+
+
+def _as_sent(text: str) -> tuple[list[int], int]:
+    """The row positions and the cursor a caller gets once the reply is sanitized and cut."""
+    assert len(sanitize_string(text)) <= MAX_RESPONSE_LEN, "the tool-reply cut tore the read"
+    lines = sanitize_response(text).splitlines()
+    cursor = _CURSOR_LINE.match(lines[-1])
+    assert cursor, "the cursor line arrives"
+    rows = [int(m.group(1)) for line in lines[1:-1] if (m := _ROW_LINE.match(line))]
+    return rows, int(cursor.group(1))
+
+
+# U+0344 is one character in the transcript and two once the reply is NFC-normalized.
+@pytest.mark.parametrize("fill", ["x", "\u0344"], ids=["ascii", "nfc-lengthened"])
+def test_an_oversized_tail_read_keeps_the_newest_rows_and_the_cursor(tmp_path, fill):
+    """The tool cut keeps the head, so an oversized reply lost its newest rows and cursor."""
+    limit = sc.MAX_READ_MESSAGES
+    assert limit * sc.MAX_READ_CONTENT_CHARS > MAX_RESPONSE_LEN, "the read must overflow"
+    state, caller = _long_rows_target(tmp_path, limit, fill)
+
+    resp = sc.read_messages(state, caller_session_key=_key(caller), target="chat-2", limit=limit)
+    rows, cursor = _as_sent(_tool_reply(resp, limit=limit))
+
+    assert 0 < len(rows) < limit
+    assert rows == list(range(resp["total"] - len(rows), resp["total"])), "the newest rows stay"
+    assert cursor == resp["next_since"] == resp["total"]
+
+
+def test_an_oversized_since_read_pages_on_through_every_row_once(tmp_path):
+    """A ``since`` read keeps its oldest rows, and its cursor resumes at the first left out."""
+    limit = sc.MAX_READ_MESSAGES
+    state, caller = _long_rows_target(tmp_path, limit)
+
+    seen: list[int] = []
+    since = 0
+    pages = 0
+    while pages <= limit:
+        resp = sc.read_messages(
+            state, caller_session_key=_key(caller), target="chat-2", limit=limit, since=since
+        )
+        rows, since = _as_sent(_tool_reply(resp, limit=limit, since=since))
+        if not rows:
+            break
+        seen += rows
+        pages += 1
+
+    assert seen == list(range(resp["total"])), "every row read once, in order"
+    assert pages > 1, "the oversized read was split across pages"
+
+
+def test_a_default_read_of_full_rows_still_returns_every_row(tmp_path):
+    """Only a reply the tool cut would tear loses rows."""
+    limit = sc.DEFAULT_READ_MESSAGES
+    state, caller = _long_rows_target(tmp_path, limit)
+
+    resp = sc.read_messages(state, caller_session_key=_key(caller), target="chat-2", limit=limit)
+
+    assert _as_sent(_tool_reply(resp, limit=limit)) == (list(range(limit)), limit)
+
+
+def _edge_read(pad: int) -> dict:
+    """A read whose rows NFC shortens (``e`` + U+0301) and whose private-use pad does not."""
+    rows = [
+        {"index": n, "role": "assistant", "content": "e\u0301" * 1000 + "\ue000" * 1000}
+        for n in range(45)
+    ]
+    rows[-1]["content"] += "\ue000" * pad
+    return {"target": "chat-2", "title": "edge", "total": 45, "next_since": 45, "messages": rows}
+
+
+def test_the_fit_is_measured_on_the_sanitized_reply_at_the_cut_edge():
+    """Raw length overstates these rows, so only the sanitized size says what the cut keeps."""
+    pad = MAX_RESPONSE_LEN - len(sanitize_string(_tool_reply(_edge_read(0))))
+    at_edge = _tool_reply(_edge_read(pad))
+    assert len(at_edge) > MAX_RESPONSE_LEN, "the raw reply must pass the cap"
+
+    assert _as_sent(at_edge) == (list(range(45)), 45), "a reply the cut keeps whole is unchanged"
+    past, cursor = _as_sent(_tool_reply(_edge_read(pad + 1)))
+    assert 0 < len(past) < 45 and past[-1] == 44 and cursor == 45
+
+
 def test_the_read_cursor_is_absolute_across_a_trimmed_window(tmp_path):
     """Window length freezes at the retention cap; `total` and the indexes must not.
 
-    Mutation guard: deriving `total` from `len(slot.messages)` makes it freeze at
-    the cap, so a caller cannot tell how much history exists. Basing it on
-    `_disk_older_count` instead of the durable counter shifts every position by
-    the transient rows that were trimmed (here: 20), which this pins.
+    `len(slot.messages)` would freeze at the cap, and `_disk_older_count` would shift
+    every position by the trimmed transient rows (here: 20).
     """
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
@@ -249,15 +355,8 @@ def test_the_read_cursor_is_absolute_across_a_trimmed_window(tmp_path):
 def test_cursor_pagination_stays_exact_once_rows_have_been_trimmed(tmp_path):
     """Two consecutive `since` pages on a trimmed session never overlap.
 
-    This is the regression the durable counter exists for: `_disk_older_count`
-    counts every trimmed row including transient ones, so basing positions on it
-    advances the base with no durable row behind it — every position shifts and
-    a `since` read serves a durable message the caller already had. Basing on
-    the durable-only counter keeps the two spaces aligned.
-
-    Mutation guard: swapping the base back to `_disk_older_count` makes the
-    second page re-serve the first page's rows (an overlap this asserts away);
-    on the pre-fix code the first `since` read raised `cursor_unavailable`.
+    `_disk_older_count` also counts trimmed transient rows, so basing positions on it
+    shifts them and a `since` page re-serves rows; the durable-only counter is used.
     """
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
@@ -315,13 +414,8 @@ def test_a_since_read_on_a_trimmed_session_returns_a_cursor_not_a_409(tmp_path):
 def test_a_cursor_under_the_trimmed_prefix_is_refused_not_skipped_over(tmp_path):
     """A `since` below the durable base cannot be served from memory.
 
-    The rows in ``[since, base)`` exist only on disk; starting the read at the
-    window instead would silently skip them, which is the same silent-gap
-    failure the past-the-end refusal exists for. Refusing loudly sends the
-    caller to a tail read.
-
-    Mutation guard: clamping the offset to 0 returns the window as if it were
-    the rows asked for.
+    The rows in ``[since, base)`` exist only on disk; starting at the window would
+    silently skip them, so the caller is sent to a tail read.
     """
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
@@ -343,11 +437,8 @@ def test_a_cursor_under_the_trimmed_prefix_is_refused_not_skipped_over(tmp_path)
 def test_an_untrimmed_session_still_reports_a_gap_free_cursor(tmp_path):
     """With nothing trimmed the cursor is exact, which is the common case.
 
-    An even older version of this test asserted a `trimmed` gap report on a
-    session whose rows HAD aged out — that gap count was derived from the mixed
-    all-rows counter that made the positions wrong. Positions are now based on
-    the durable-only prefix counter, so trimmed sessions get exact cursors too
-    (see the trimmed-window tests above) and no gap report exists on any path.
+    Positions use the durable-only prefix counter, so trimmed sessions get exact
+    cursors too and no path reports a gap.
     """
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")

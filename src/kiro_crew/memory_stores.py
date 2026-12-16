@@ -30,8 +30,10 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
+from typing import Any
 
 from kiro_crew import crew_teams
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +69,9 @@ EXECUTION_LOGS_DIR_NAME = ".execution-logs"
 #: A NAMED V1 store's rolling backups sit inside its own directory (``memory_backup``
 #: aliases this); a V2 member's sit under :data:`MEMBER_BACKUPS_DIR_NAME` instead.
 STORE_BACKUP_DIR_NAME = "backups"
+#: The memory index beside a named store's ``memory.db`` (``memory_index/``):
+#: derived, rebuilt from the store, so it never rides in a bundle.
+STORE_INDEX_DIR_NAME = "memory.db.index"
 _HOST_LOCAL_ROOT_ENTRIES: frozenset[str] = frozenset(
     {
         MEMBER_API_KEY_FILE,
@@ -430,6 +435,14 @@ def named_store_of_db(path: Path) -> str:
         return ""
     try:
         root = memory_stores_root().resolve()
+        if os.name == "nt" and parent != root / name:
+            # Resolving a UNC path opens SMB to its host, so an untrusted share is
+            # answered lexically, as the memory read gate does. Imported here as a
+            # circular import: hooks imports security, which imports this module.
+            from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
+
+            if is_unc_shape(str(parent)) and not unc_probe_allowed(str(parent)):
+                return ""
         if parent.resolve() != root / name:
             return ""
     except OSError:
@@ -444,7 +457,8 @@ def is_host_local_store_state(rel_parts: Sequence[str]) -> bool:
     by the snapshot's staging walk, its extraction filter and the dashboard export, so
     the three cannot disagree about what "the memory" is. True for the direct children
     listed at :data:`MEMBER_API_KEY_FILE` and its siblings, and for a named store's own
-    :data:`STORE_BACKUP_DIR_NAME`. Everything else under the tree -- the markdown, the
+    :data:`STORE_BACKUP_DIR_NAME` and :data:`STORE_INDEX_DIR_NAME` (derived, rebuilt
+    from the store). Everything else under the tree -- the markdown, the
     vector file, the index, ``lessons.jsonl``, the ownership manifest -- IS the memory
     and rides.
 
@@ -456,7 +470,8 @@ def is_host_local_store_state(rel_parts: Sequence[str]) -> bool:
         return False
     if rel_parts[1] in _HOST_LOCAL_ROOT_ENTRIES:
         return True
-    return len(rel_parts) >= 3 and rel_parts[2] == STORE_BACKUP_DIR_NAME
+    # The memory index directory is derived from the store and rebuilt from it.
+    return len(rel_parts) >= 3 and rel_parts[2] in (STORE_BACKUP_DIR_NAME, STORE_INDEX_DIR_NAME)
 
 
 def named_store_product_file(rel_parts: Sequence[str]) -> str:
@@ -519,15 +534,19 @@ def declared_store_names() -> list[str]:
     return [DEFAULT_MEMORY_STORE, *sorted(declared - {DEFAULT_MEMORY_STORE})]
 
 
-def active_store_names() -> list[str]:
-    """Routine maintenance targets include every existing member store."""
+def active_store_names(config: Any = None) -> list[str]:
+    """Routine maintenance targets include every existing member store.
+
+    *config* is one already loaded, so a caller that also reads it loads it once.
+    """
     from kiro_crew.config.loader import KiroCrewConfig
 
-    try:
-        config = KiroCrewConfig.load()
-    except Exception:
-        logger.warning("could not enumerate active memory stores", exc_info=True)
-        return [DEFAULT_MEMORY_STORE]
+    if config is None:
+        try:
+            config = KiroCrewConfig.load()
+        except Exception:
+            logger.warning("could not enumerate active memory stores", exc_info=True)
+            return [DEFAULT_MEMORY_STORE]
     bindings: dict[str, list[str]] = {}
     for member, agent in config.agents.items():
         if isinstance(agent.memory_store, str):
@@ -643,30 +662,29 @@ def create_declared_store(store: str) -> tuple[Path, bool]:
     return target, not existed
 
 
-def member_memory_identity(store: str) -> tuple[str, int]:
-    """Read the canonical database identity without any filesystem manifest."""
-    from kiro_crew.vector_memory import read_member_database_identity
-
-    member_id, store_id = read_member_database_identity(_named_store_dir(store) / MEMORY_DB_FILE)
-    if store_id != store:
-        raise UnknownMemoryStore("Member database store identity does not match its location")
-    return member_id, 2
-
-
 def memory_store_version(store: str) -> int:
     """Use the explicit declaration; an invalid member store never becomes V1."""
     if store in ("", DEFAULT_MEMORY_STORE):
         return 1
+    from kiro_crew.config import load_memo
     from kiro_crew.config.loader import KiroCrewConfig
 
-    record = KiroCrewConfig.load().memory_stores.get(validate_memory_store_name(store))
-    if (
-        record is None
-        or type(record.memory_version) is not int
-        or record.memory_version not in (1, 2)
-    ):
+    # Served from the config memo while the config files are unchanged: a full
+    # ``KiroCrewConfig.load()`` rebuilds every section to answer for one field.
+    versions = load_memo.memoized("memory_stores.versions", KiroCrewConfig.load, _declared_versions)
+    version = versions.get(validate_memory_store_name(store))
+    if version is None:
         raise UnknownMemoryStore("Memory store declaration is unavailable")
-    return record.memory_version
+    return version
+
+
+def _declared_versions(config: Any) -> dict[str, int]:
+    """``{store name: version}`` for every declaration whose version is exactly 1 or 2."""
+    return {
+        name: record.memory_version
+        for name, record in config.memory_stores.items()
+        if type(record.memory_version) is int and record.memory_version in (1, 2)
+    }
 
 
 def _require_legacy_store_files(store: str, target: Path) -> None:
@@ -681,8 +699,11 @@ def _require_legacy_store_files(store: str, target: Path) -> None:
         return
     if not database.is_file():
         raise UnknownMemoryStore(f"memory store {store!r} is unreadable")
+    # Imported here: this module loads on every MCP server's listing path.
+    from kiro_crew.sqlite_uri import read_only_uri
+
     try:
-        connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+        connection = sqlite3.connect(read_only_uri(database), uri=True)
         try:
             if connection.execute(
                 "SELECT 1 FROM sqlite_schema WHERE name='member_database'"
@@ -700,9 +721,12 @@ def require_memory_store(store: str, *, config=None, require_directory: bool = T
     """Validate a declared store and its exact persisted database identity."""
     validate_memory_store_name(store)
     if config is None:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        config = KiroCrewConfig.load()
+        # The whole-tree entry the context builders share: only ``memory_stores`` and
+        # ``agents`` are read below, and nothing here writes to the config.
+        config = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
     if store == DEFAULT_MEMORY_STORE:
         return store
     record = config.memory_stores.get(store)
@@ -748,7 +772,7 @@ def require_member_memory_store(config, member: str, *, require_directory: bool 
         return DEFAULT_MEMORY_STORE
     agent = config.agents.get(member)
     if agent is None:
-        raise UnknownMemoryStore(f"Unknown Crew Member {member!r}; Global was not used")
+        raise UnknownMemoryStore(f"Unknown Bot {member!r}; Global was not used")
     store = require_memory_store(
         agent.memory_store, config=config, require_directory=require_directory
     )
@@ -778,8 +802,9 @@ def unusable_legacy_binding(config, member: str) -> str | None:
     binding and stays refused by the callers: ownership cannot be verified for a
     store that has no path, and a refusal is the only answer that adopts nothing.
 
-    Pure -- no filesystem call and no config load -- so the dashboard handler and
-    the CLI can both ask with the config they already hold.
+    Pure -- no filesystem call and no config load. Neither update surface moves
+    such a binding: the dashboard PUT and ``kirocrew agent update`` refuse every
+    changed ``memory_store``.
     """
     agent = config.agents.get(member)
     if agent is None:
@@ -881,7 +906,9 @@ def _open_namespace_lock(directory: Path, path: Path, *, read_only_ok: bool) -> 
         platform_compat.make_owner_only_dir(directory)
         if path.resolve() != path:
             raise UnknownMemoryStore("memory store namespace lock is redirected")
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        fd = platform_compat.open_create_or_existing(
+            path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600
+        )
     except OSError as exc:
         if not (read_only_ok and is_lock_write_refusal(exc)):
             raise
@@ -972,7 +999,9 @@ def _allocate_member_id(config, member: str, *, refuse_damaged: bool = True) -> 
     members retain their stores and DM bindings, so those identities reserve the
     slug too. A live legacy agent with no ``member_id`` reserves its name-derived
     slug until it is provisioned. Captured work and an existing legacy member must
-    never resolve to a newly created member that happens to share the name.
+    never resolve to a newly created member that happens to share the name. A create
+    also never takes a ``constants.WINDOWS_DEVICE_STEMS`` stem, which is no directory
+    on Windows; the upgrade keeps one, since its live member's records are already keyed by it.
 
     ``refuse_damaged`` decides what a non-string identity elsewhere in the config
     means. Creating a member refuses outright, because a config that cannot be
@@ -1026,6 +1055,8 @@ def _allocate_member_id(config, member: str, *, refuse_damaged: bool = True) -> 
     if refuse_damaged and any(not isinstance(identity, str) for identity in identities):
         raise UnknownMemoryStore("Configured member identity must be a string; allocation refused")
     existing = {identity for identity in identities if isinstance(identity, str)}
+    if refuse_damaged:
+        existing |= WINDOWS_DEVICE_STEMS
     member_id = base
     while member_id in existing or dm_slug_is_reserved(member_id):
         member_id = f"{base[:48]}-{uuid.uuid4().hex[:12]}"
@@ -1046,7 +1077,7 @@ LEGACY_OWNER_MEMBER_META_KEY = "owner_member"
 #: What an operator does about a V2 store the upgrade refuses to touch. One
 #: string so the boot log and ``kirocrew doctor`` say the same thing.
 LEGACY_MEMBER_STORE_REMEDY = (
-    "edit config.json so exactly one Crew Member has memory_store set to this store "
+    "edit config.json so exactly one Bot has memory_store set to this store "
     "and an empty member_id, and make the store's owner_member name that member"
 )
 
@@ -1064,9 +1095,14 @@ def _legacy_member_manifest_owner(directory: Path) -> tuple[bool, str]:
         return False, ""
     except OSError as exc:
         raise UnknownMemoryStore(f"{LEGACY_MEMBER_MANIFEST} is unreadable: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        # A ValueError, not an OSError: without this arm it escapes the
+        # per-store refusal and ends the upgrade scan for every other store.
+        raise UnknownMemoryStore(f"{LEGACY_MEMBER_MANIFEST} is not UTF-8") from exc
     try:
         value = json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
+        # RecursionError: nesting past the interpreter's limit, a hand-edited file.
         raise UnknownMemoryStore(f"{LEGACY_MEMBER_MANIFEST} is not valid JSON") from exc
     owner = value.get("owner_member") if isinstance(value, dict) else None
     if not isinstance(owner, str) or not owner:
@@ -1110,8 +1146,10 @@ def _legacy_member_database_identity(path: Path, store: str, alias: str) -> str:
     from kiro_crew.memory_schema import MEMBER_DATABASE_FORMAT, STORE_NAME_META_KEY
 
     _require_private_member_database(path)
+    from kiro_crew.sqlite_uri import read_only_uri
+
     try:
-        connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        connection = sqlite3.connect(read_only_uri(path.resolve()), uri=True)
     except sqlite3.Error as exc:
         raise UnknownMemoryStore(f"{MEMORY_DB_FILE} is unreadable: {exc}") from exc
     try:
@@ -1158,8 +1196,53 @@ def _legacy_member_database_identity(path: Path, store: str, alias: str) -> str:
     return row[1]
 
 
+def _is_stripped_member_declaration(config, name: str, record: object) -> bool:
+    """Whether *record* is a member store's declaration that lost its identity fields.
+
+    A write that rebuilds ``config.json`` from a schema without the member
+    fields (an older CLI still on ``PATH`` that predates them) leaves a member
+    store's record as a plain V1 declaration: ``memory_version`` falls back to
+    1 and ``owner_member_id`` / ``owner_member`` are gone, while its bound Crew
+    Member loses ``member_id``. The store's ``memory.db`` still carries its
+    ``member_database`` row, so every resolver refuses the store -- V1 cannot
+    open a member database and the record does not declare V2.
+
+    True only when the record is a non-default V1 declaration with no
+    ``owner_member_id``, exactly one Crew Member with an empty ``member_id`` is
+    bound to it, and its ``memory.db`` is a regular single-name file whose
+    ``member_database`` row names THIS store. An ordinary V1 named store has no
+    such row, so it is never a candidate and never warned about. Read-only;
+    every failure reads as "not stripped".
+    """
+    from kiro_crew.vector_memory import read_member_database_identity
+
+    if name == DEFAULT_MEMORY_STORE or getattr(record, "memory_version", 1) == 2:
+        return False
+    if getattr(record, "owner_member_id", ""):
+        return False
+    bound = [
+        agent for agent in config.agents.values() if getattr(agent, "memory_store", None) == name
+    ]
+    if len(bound) != 1 or getattr(bound[0], "member_id", "") != "":
+        return False
+    try:
+        validate_memory_store_name(name)
+        database = _named_store_dir(name) / MEMORY_DB_FILE
+        _require_private_member_database(database)
+        _member_id, store = read_member_database_identity(database)
+    except Exception:
+        return False
+    return store == name
+
+
 def _legacy_member_store_candidates(config) -> dict[str, tuple[str, str, str]]:
-    """Every V2 record with no ``owner_member_id``: ``name -> (alias, member_id, reason)``.
+    """Every member record with no ``owner_member_id``: ``name -> (alias, member_id, reason)``.
+
+    Two shapes are candidates: a V2 record written before identities existed,
+    and a member declaration stripped back to V1 by an older build's save
+    (:func:`_is_stripped_member_declaration`). The second has its identity in
+    the database already, so it resumes with that id exactly as an interrupted
+    upgrade does.
 
     A candidate is UPGRADABLE when *reason* is ``""``; *alias* is then the one
     Crew Member bound to it and *member_id* is the identity an interrupted
@@ -1177,7 +1260,11 @@ def _legacy_member_store_candidates(config) -> dict[str, tuple[str, str, str]]:
             bindings.setdefault(store, []).append(alias)
     for name, record in config.memory_stores.items():
         owner_id = getattr(record, "owner_member_id", "")
-        if getattr(record, "memory_version", 1) != 2 or owner_id:
+        if owner_id:
+            continue
+        if getattr(record, "memory_version", 1) != 2 and not _is_stripped_member_declaration(
+            config, name, record
+        ):
             continue
         bound = bindings.get(name, [])
         try:
@@ -1192,14 +1279,14 @@ def _legacy_member_store_candidates(config) -> dict[str, tuple[str, str, str]]:
                 raise UnknownMemoryStore("the default store cannot be a member store")
             if len(bound) != 1:
                 raise UnknownMemoryStore(
-                    "no Crew Member is bound to it"
+                    "no Bot is bound to it"
                     if not bound
-                    else f"{len(bound)} Crew Members are bound to it: {', '.join(sorted(bound))}"
+                    else f"{len(bound)} Bots are bound to it: {', '.join(sorted(bound))}"
                 )
             alias = bound[0]
             agent = config.agents[alias]
             if not isinstance(agent.member_id, str):
-                raise UnknownMemoryStore("its Crew Member's member_id is not a string")
+                raise UnknownMemoryStore("its Bot's member_id is not a string")
             directory = _named_store_dir(name)
             # Every owner label the old build left behind must name the member
             # bound today. Accepting a manifest that merely agrees with the
@@ -1227,7 +1314,7 @@ def _legacy_member_store_candidates(config) -> dict[str, tuple[str, str, str]]:
             resuming = bool(member_id) and agent.member_id == member_id
             if agent.member_id and not resuming:
                 raise UnknownMemoryStore(
-                    f"its Crew Member {alias!r} already carries member_id {agent.member_id!r}"
+                    f"its Bot {alias!r} already carries member_id {agent.member_id!r}"
                 )
             if member_id:
                 claimed = any(
@@ -1250,8 +1337,10 @@ def _legacy_member_store_candidates(config) -> dict[str, tuple[str, str, str]]:
 
 
 def legacy_member_store_states(config) -> dict[str, str]:
-    """``store -> reason`` for every V2 record still lacking ``owner_member_id``.
+    """``store -> reason`` for every member record still lacking ``owner_member_id``.
 
+    Covers the pre-identity V2 records and the stripped member declarations
+    :func:`_legacy_member_store_candidates` admits.
     ``""`` means the upgrade will repair it on the next start; anything else is
     why it is left alone, in the words the boot log uses. Read-only, for
     ``kirocrew doctor``.
@@ -1361,12 +1450,18 @@ def complete_legacy_member_directory(directory: Path, *, member_id: str, store: 
         atomic_write(manual / PROJECTS_FILE, "# Member Projects\n", fsync=True)
 
 
-def _publish_legacy_member_identity(alias: str, store: str, member_id: str) -> None:
+def _publish_legacy_member_identity(
+    alias: str, store: str, member_id: str, *, restore_version: bool = False
+) -> None:
     """Write the allocated identity onto the member and its store under the config lock.
 
     Re-checked against the document on disk, so a concurrent writer that already
     published the same identity is a no-op and one that changed the binding or
-    published a different identity refuses rather than overwrites.
+    published a different identity refuses rather than overwrites. With
+    *restore_version* the store's declaration was stripped back to V1 (see
+    :func:`_is_stripped_member_declaration`) and ``memory_version: 2`` is
+    written back with the identity; a declaration that already reads V2 on disk
+    is accepted too, since that is this same write completed concurrently.
     """
     from kiro_crew.config.loader import _invalidate_config_cache, update_config_locked
 
@@ -1381,11 +1476,16 @@ def _publish_legacy_member_identity(alias: str, store: str, member_id: str) -> N
             raise UnknownMemoryStore("the member or its store was removed concurrently")
         if current.get("memory_store", DEFAULT_MEMORY_STORE) != store:
             raise UnknownMemoryStore("the member's memory binding changed concurrently")
-        if entry.get("memory_version") != 2:
+        version = entry.get("memory_version", 1)
+        if version != 2 and not (restore_version and version == 1):
             raise UnknownMemoryStore("the store declaration changed concurrently")
         published_member = current.get("member_id")
         published_store = entry.get("owner_member_id")
-        if published_member == member_id and published_store == member_id:
+        if (
+            published_member == member_id
+            and published_store == member_id
+            and entry.get("memory_version") == 2
+        ):
             return None
         # Refuse a value that DISAGREES, not one that is merely present: the
         # member's identity is written before the store's, so a half-published
@@ -1413,6 +1513,7 @@ def _publish_legacy_member_identity(alias: str, store: str, member_id: str) -> N
                 raise UnknownMemoryStore(f"member identity {member_id!r} was taken concurrently")
         current["member_id"] = member_id
         entry["owner_member_id"] = member_id
+        entry["memory_version"] = 2
         if not entry.get("owner_member"):
             entry["owner_member"] = alias
         return data
@@ -1434,6 +1535,12 @@ def migrate_legacy_member_stores(config) -> list[str]:
     learned rows intact, adds the manual documents, publishes the identity to
     ``config.json`` under the config lock and mirrors it onto *config*.
 
+    A member declaration an older build's save stripped back to V1 (see
+    :func:`_is_stripped_member_declaration`) goes through the same path: its
+    database already records the identity, so only the config half --
+    ``memory_version: 2``, ``owner_member_id``, ``owner_member`` and the
+    member's ``member_id`` -- is written back, and the database is not touched.
+
     One store's failure never touches another: each is its own try, refused ones
     are logged once with the reason and :data:`LEGACY_MEMBER_STORE_REMEDY`, and
     the second run over a repaired install finds nothing to do.
@@ -1451,11 +1558,18 @@ def migrate_legacy_member_stores(config) -> list[str]:
                 )
                 continue
             try:
+                restore_version = config.memory_stores[name].memory_version != 2
                 member_id = existing_id or _allocate_member_id(config, alias, refuse_damaged=False)
-                complete_legacy_member_directory(
-                    _named_store_dir(name), member_id=member_id, store=name
+                if not restore_version:
+                    # A stripped declaration's database is already a complete
+                    # member database (that is what made it a candidate), so
+                    # only the config half is missing; its bytes stay untouched.
+                    complete_legacy_member_directory(
+                        _named_store_dir(name), member_id=member_id, store=name
+                    )
+                _publish_legacy_member_identity(
+                    alias, name, member_id, restore_version=restore_version
                 )
-                _publish_legacy_member_identity(alias, name, member_id)
             except Exception:
                 logger.warning(
                     "memory store %r could not be given its member identity; it stays "
@@ -1467,6 +1581,7 @@ def migrate_legacy_member_stores(config) -> list[str]:
                 continue
             config.agents[alias].member_id = member_id
             config.memory_stores[name].owner_member_id = member_id
+            config.memory_stores[name].memory_version = 2
             if not config.memory_stores[name].owner_member:
                 config.memory_stores[name].owner_member = alias
             repaired.append(name)
@@ -1480,9 +1595,11 @@ def repair_legacy_member_stores() -> list[str]:
     """The start-of-process entry to :func:`migrate_legacy_member_stores`; never raises.
 
     Cheap when there is nothing to do: an install with no pre-identity V2 record
-    takes no lock and opens no file. A config whose memory section degraded is
-    left alone -- writing identities into a document the loader could not fully
-    read would be a guess.
+    and no stripped member declaration takes no lock; only a V1 named store bound
+    to exactly one identity-less member has its database opened, read-only, to
+    tell a stripped member store from an ordinary V1 one. A config whose memory
+    section degraded is left alone -- writing identities into a document the
+    loader could not fully read would be a guess.
     """
     try:
         from kiro_crew.config.loader import KiroCrewConfig
@@ -1490,8 +1607,12 @@ def repair_legacy_member_stores() -> list[str]:
 
         config = KiroCrewConfig.load()
         if not any(
-            getattr(record, "memory_version", 1) == 2 and not getattr(record, "owner_member_id", "")
-            for record in config.memory_stores.values()
+            (
+                getattr(record, "memory_version", 1) == 2
+                and not getattr(record, "owner_member_id", "")
+            )
+            or _is_stripped_member_declaration(config, name, record)
+            for name, record in config.memory_stores.items()
         ):
             return []
         if set(getattr(config, "degraded_sections", ())) & {"memory", DEGRADED_WHOLE_CONFIG}:
@@ -1506,17 +1627,24 @@ def repair_legacy_member_stores() -> list[str]:
         return []
 
 
-def provision_member_memory(config, member: str) -> str:
-    """Validate configuration before allocating or acquiring a store write lock."""
+def provision_member_memory(config, member: str, *, upgrade: bool = False) -> str:
+    """Validate configuration before allocating or acquiring a store write lock.
+
+    *upgrade* is for a LIVE row that predates durable ids being given one (the crewmate
+    migration): the id is allocated as the upgrade allocates it
+    (``_allocate_member_id(refuse_damaged=False)``), so the row keeps the
+    name-derived slug its DM binding, member directory and thread already use. A
+    create never passes it: a same-name binding there is a deleted predecessor's.
+    """
     from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 
     if set(getattr(config, "degraded_sections", ())) & {"memory", DEGRADED_WHOLE_CONFIG}:
         raise UnknownMemoryStore("Memory configuration is unreadable")
     with memory_store_namespace_lock():
-        return _provision_member_memory(config, member)
+        return _provision_member_memory(config, member, upgrade=upgrade)
 
 
-def _provision_member_memory(config, member: str) -> str:
+def _provision_member_memory(config, member: str, *, upgrade: bool = False) -> str:
     from kiro_crew import platform_compat
     from kiro_crew.config.sections import MemoryStoreConfig
     from kiro_crew.vector_memory import create_member_database
@@ -1532,7 +1660,7 @@ def _provision_member_memory(config, member: str) -> str:
         raise UnknownMemoryStore("Existing member identity has no valid store; allocation refused")
     if current is not None and (current.owner_member_id or current.owner_member):
         raise UnknownMemoryStore("Existing member store identity is invalid")
-    member_id = _allocate_member_id(config, member)
+    member_id = _allocate_member_id(config, member, refuse_damaged=not upgrade)
     root = memory_stores_root()
     platform_compat.make_owner_only_dir(root)
     while True:
@@ -1630,11 +1758,46 @@ class MemberApprovalConflict(Exception):
         self.current = current
 
 
+def _refuse_moved_approval_mode(current: object, expected_approval_mode: str) -> None:
+    """Raise :class:`MemberApprovalConflict` when the stored record's mode is not the expected one."""
+    from kiro_crew.config.sections import coerce_member_approval_mode
+
+    stored_mode = coerce_member_approval_mode(
+        current.get("approval_mode") if isinstance(current, dict) else None
+    )
+    if stored_mode != expected_approval_mode:
+        raise MemberApprovalConflict(stored_mode)
+
+
+def check_member_approval_mode(member: str, expected_approval_mode: str | None) -> None:
+    """Run :func:`persist_member_config`'s permission compare-and-set without writing.
+
+    Reads the record on disk under the cross-process config lock and raises
+    :class:`MemberApprovalConflict` exactly when that write would, so a caller
+    with side effects before the write (a chat reload) can refuse first. The
+    write itself still checks again and stays authoritative. A missing record
+    is left to the write, which refuses it with its own error. Blocks on the
+    file lock: call it from a worker thread.
+    """
+    if expected_approval_mode is None:
+        return
+    from kiro_crew.config.loader import update_config_locked
+
+    def check(data: dict) -> None:
+        agents = data.get("agents")
+        current = agents.get(member) if isinstance(agents, dict) else None
+        if isinstance(current, dict):
+            _refuse_moved_approval_mode(current, expected_approval_mode)
+        return None
+
+    update_config_locked(mutate=check)
+
+
 class MemberFieldConflict(Exception):
     """A stored field is not the value the writer expected to find (compare-and-set)."""
 
     def __init__(self, field: str) -> None:
-        super().__init__(f"the crewmate's {field} changed since it was read")
+        super().__init__(f"the Bot's {field} changed since it was read")
         self.field = field
 
 
@@ -1719,7 +1882,7 @@ def persist_member_config(
         config.agents[member].workspace != new_workspace or new_workspace not in config.workspaces
     ):
         raise UnknownMemoryStore(
-            f"workspace {new_workspace!r} is not the binding of Crew Member {member!r}"
+            f"workspace {new_workspace!r} is not the binding of Bot {member!r}"
         )
     workspace_entry = config.workspaces[new_workspace] if new_workspace else None
 
@@ -1732,32 +1895,22 @@ def persist_member_config(
             agents[DEFAULT_MEMORY_STORE] = asdict(config.agents[DEFAULT_MEMORY_STORE])
         current = agents.get(member)
         if create and member in agents:
-            raise MemberAlreadyExists(
-                f"Crew Member {member!r} was created concurrently; reload the roster"
-            )
+            raise MemberAlreadyExists(f"Bot {member!r} was created concurrently; reload the roster")
         if not create and current is None:
-            raise UnknownMemoryStore(
-                f"Crew Member {member!r} was removed concurrently; reload the roster"
-            )
+            raise UnknownMemoryStore(f"Bot {member!r} was removed concurrently; reload the roster")
         if not create and current is not None:
             if (
                 not isinstance(current, dict)
                 or current.get("memory_store", DEFAULT_MEMORY_STORE) != expected_store
             ):
                 raise UnknownMemoryStore(
-                    f"Crew Member {member!r} memory changed concurrently; reload the roster"
+                    f"Bot {member!r} memory changed concurrently; reload the roster"
                 )
         if expected_approval_mode is not None and not create:
             # Compare-and-set against the record on disk, inside the
             # cross-process lock: a CLI or other-process write that landed
             # after the caller loaded its snapshot wins, and this one is refused.
-            from kiro_crew.config.sections import coerce_member_approval_mode
-
-            stored_mode = coerce_member_approval_mode(
-                current.get("approval_mode") if isinstance(current, dict) else None
-            )
-            if stored_mode != expected_approval_mode:
-                raise MemberApprovalConflict(stored_mode)
+            _refuse_moved_approval_mode(current, expected_approval_mode)
         if expected_values and not create and isinstance(current, dict):
             # The same compare-and-set for any field the caller read: the
             # value on disk, under this lock, must still be the one it saw.
@@ -1790,6 +1943,25 @@ def persist_member_config(
                         f"memory store {store!r} is already bound to another member"
                     )
             existing = stores.get(store)
+            if create and existing is not None:
+                # An adopt takes the id its kept store records. A crewmate with no
+                # member id derives its slug from its name; one written by another
+                # process since the snapshot would share that id, which the
+                # snapshot's checks could not see.
+                from kiro_crew.members import MemberSlugError, slug_for_name
+
+                for name, entry in agents.items():
+                    if name == member or not isinstance(entry, dict) or entry.get("member_id"):
+                        continue
+                    try:
+                        legacy_slug = slug_for_name(name)
+                    except MemberSlugError:
+                        continue
+                    if legacy_slug == config.agents[member].member_id:
+                        raise UnknownMemoryStore(
+                            f"Bot {name!r} was added concurrently with the same identity; "
+                            "reload the roster"
+                        )
             if existing is not None and (
                 not isinstance(existing, dict)
                 or existing.get("owner_member_id") != config.agents[member].member_id

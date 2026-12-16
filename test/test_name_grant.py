@@ -14,13 +14,15 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
+import shlex
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 from test_gate_tiers import gate_world  # noqa: F401
 
 from kiro_crew import name_grant, platform_compat
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, HookManager, HooksConfig
+from kiro_crew.testing.wait import wait_until
 
 pytestmark = pytest.mark.skipif(
     platform_compat.IS_WINDOWS,
@@ -59,15 +61,17 @@ def _clear_pins():
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(interpreter_root, monkeypatch):
     """A hermetic search path plus a stand-in for the system bin directories.
 
     Returns the tuple ``(system_dir, user_dir)``: ``user_dir`` comes FIRST on the
-    search path, which is the ordering the issue reports on a real host.
+    search path, which is the ordering the issue reports on a real host. Both sit
+    under ``interpreter_root`` because the interpreter-chain tests name their
+    programs on ``#!`` lines.
     """
 
-    system_dir = tmp_path / "usr" / "bin"
-    user_dir = tmp_path / "home" / ".local" / "bin"
+    system_dir = interpreter_root / "usr" / "bin"
+    user_dir = interpreter_root / "home" / ".local" / "bin"
     system_dir.mkdir(parents=True)
     user_dir.mkdir(parents=True)
 
@@ -109,7 +113,7 @@ class TestProgramNames:
         ["PATH=/writable/bin", "LD_PRELOAD=/tmp/eve.so", "BASH_ENV=/tmp/rc", "IFS=x"],
     )
     def test_execution_affecting_assignment_refuses(self, assignment):
-        # GPT 5.6 round-10: `PATH=/writable/bin head file` decides which `head`
+        # `PATH=/writable/bin head file` decides which `head`
         # runs, and the loader variables decide what code runs inside it. A
         # leading assignment must not be skipped to vouch for the system `head`.
         assert name_grant.program_names(f"{assignment} head file") is None
@@ -134,7 +138,7 @@ class TestProgramNames:
         ],
     )
     def test_code_injecting_assignment_refuses(self, command):
-        # Opus 4.8 round-18. The base program really is the trusted system one,
+        # The base program really is the trusted system one,
         # so resolving its name answers nothing: `GIT_SSH_COMMAND=/writable/evil
         # git fetch` vouched for `/usr/bin/git` and ran the planted file. Same
         # shape as `LD_PRELOAD`, arriving through a tool's or interpreter's own
@@ -157,7 +161,7 @@ class TestProgramNames:
         ["PATH+=:.", "PATH+=:/writable", "A[0]=x", "=bare"],
     )
     def test_non_plain_assignment_token_refuses(self, token):
-        # GPT 5.6 round-14: only a strict `NAME=value` prefix is a benign
+        # Only a strict `NAME=value` prefix is a benign
         # assignment. A compound (`PATH+=:.`) or an array element is a state
         # change this walk cannot evaluate, and skipping it left the program after
         # it unchecked.
@@ -173,9 +177,9 @@ class TestProgramNames:
         assert name_grant.program_names("head x 2>&1") == ["head"]
 
     def test_leading_redirect_does_not_hide_the_program(self):
-        # GPT 5.6's round-2 finding: a redirect may PRECEDE the program, and the
-        # fd prefix arrives as its own token, so a position-closing rule made the
-        # real program invisible.
+        # A redirect may PRECEDE the program, and the
+        # fd prefix arrives as its own token, so a position-closing rule would make
+        # the real program invisible.
         assert name_grant.program_names("2>/dev/null head README.md") == ["head"]
         assert name_grant.program_names("2>&1 head x") == ["head"]
         assert name_grant.program_names(">out head x") == ["head"]
@@ -195,7 +199,7 @@ class TestProgramNames:
     @pytest.mark.parametrize(
         "command",
         [
-            "head x | { evil; }",  # GPT 5.6 round-3: `{` read as the program
+            "head x | { evil; }",  # `{` read as the program
             "if true; then evil; fi",
             "for f in a b; do evil; done",
             "while true; do evil; done",
@@ -211,9 +215,9 @@ class TestProgramNames:
         assert name_grant.program_names(command) is None
 
     def test_newline_is_a_command_separator(self):
-        # GPT 5.6 round-4: shlex treats a newline as ordinary whitespace, so
-        # `head file\npayload` handed back ['head', 'file', 'payload'] and the
-        # second command sat in operand position, invisible.
+        # shlex treats a newline as ordinary whitespace, so
+        # `head file\npayload` hands back ['head', 'file', 'payload'] and the
+        # second command sits in operand position, invisible.
         assert name_grant.program_names("head file\npayload") == ["head", "payload"]
         assert name_grant.program_names("head a\r\ngrep b\rwc c") == ["head", "grep", "wc"]
 
@@ -225,7 +229,7 @@ class TestProgramNames:
     @pytest.mark.parametrize(
         "command",
         [
-            "head x;(payload)",  # GPT 5.6 round-5: `;(` arrives as ONE token
+            "head x;(payload)",  # `;(` arrives as ONE token
             "head x&&(payload)",
             "head x|(payload)",
             "head x;>out payload",
@@ -252,18 +256,18 @@ class TestLoopSafety:
         # Every rung on every surface reaches this check through ONE off-loop
         # entry point, and that entry point is what hands it to a worker
         # thread. Pinning both facts here is what keeps a future edit from
-        # calling it straight from the loop -- the shape GPT flagged when the
-        # hook layer did exactly that.
+        # calling it straight from the loop.
         import inspect
 
         entry = name_grant.refusal_for_command_off_loop
         assert inspect.iscoroutinefunction(entry)
-        assert "asyncio.to_thread(name_grant_refusal" in inspect.getsource(entry)
+        # Whitespace-folded: the call wraps once it carries the shell keyword.
+        assert "asyncio.to_thread(name_grant_refusal," in "".join(inspect.getsource(entry).split())
         # And it is the only thread dispatch in the module and its owners.
         from kiro_crew import name_grant_lookup, name_grant_refusals, name_grant_tables
 
         family = (name_grant, name_grant_refusals, name_grant_tables, name_grant_lookup)
-        source = "".join(inspect.getsource(module) for module in family)
+        source = "".join("".join(inspect.getsource(module).split()) for module in family)
         assert source.count("asyncio.to_thread(name_grant_refusal") == 1
 
     @pytest.mark.usefixtures("gate_world")
@@ -494,7 +498,7 @@ class TestPathFormPrograms:
     def test_absolute_path_outside_the_agent_trees_is_honoured(self, world):
         system_dir, _ = world
         head = _program(system_dir, "head")
-        assert name_grant.name_grant_refusal(f"{head} -5 /etc/hosts") is None
+        assert name_grant.name_grant_refusal(f"{shlex.quote(str(head))} -5 /etc/hosts") is None
 
     def test_absolute_path_inside_an_agent_tree_is_refused(self, world, tmp_path, monkeypatch):
         checkout = tmp_path / "checkout"
@@ -502,14 +506,14 @@ class TestPathFormPrograms:
         monkeypatch.setattr(
             name_grant, "_agent_writable_roots", lambda: (os.path.normcase(str(checkout)),)
         )
-        assert name_grant.name_grant_refusal(f"{planted} --help") is not None
+        assert name_grant.name_grant_refusal(f"{shlex.quote(str(planted))} --help") is not None
 
     def test_a_nul_bearing_path_refuses_instead_of_raising(
         self, world
-    ):  # GPT 5.6 round-18. A NUL byte makes the filesystem calls raise
+    ):  # A NUL byte makes the filesystem calls raise
         # ValueError, NOT OSError -- `shlex` hands the token through intact, so
-        # an OSError-only guard let it escape and abort the whole chat turn with
-        # an error card in place of the approval. This module's contract is that
+        # an OSError-only guard would let it escape and abort the whole chat turn
+        # with an error card in place of the approval. This module's contract is that
         # it RETURNS a refusal and never raises at its callers, so every
         # inspection site fails closed on both.
         refusal = name_grant.name_grant_refusal("/tmp/a\x00b --version")
@@ -528,15 +532,23 @@ class TestPathFormPrograms:
         # The contract is total: whatever a caller passes, this returns a verdict.
         system_dir, _ = world
         _program(system_dir, "head")
-        name_grant.name_grant_refusal(command)
-        name_grant.program_names(command)
+        # A NUL in an operand leaves the program inspectable; one in a program
+        # position is refused as uninspectable.
+        expected_code, expected_names = {
+            "head /tmp/a\x00b": (None, ["head"]),
+            "/tmp/a\x00b": (name_grant.UNINSPECTABLE, ["/tmp/a\x00b"]),
+            "head file; /tmp/a\x00b": (name_grant.UNINSPECTABLE, ["head", "/tmp/a\x00b"]),
+        }[command]
+        refusal = name_grant.name_grant_refusal(command)
+        assert (refusal and refusal.code) == expected_code
+        assert name_grant.program_names(command) == expected_names
 
     def test_an_alias_for_a_dispatcher_is_refused(self, world, monkeypatch):
-        # GPT 5.6 round-19. The dispatcher rule read the name as WRITTEN, so an
-        # ALIAS for one slipped past it: plant `runner -> env`, have a human
-        # approve `runner` once (which pins it), and every later
-        # `runner <payload>` auto-approves while `env` runs the payload. The rule
-        # is about the FILE's behaviour, so it is now asked of the resolved file.
+        # A dispatcher rule that reads the name as WRITTEN lets an ALIAS for one
+        # slip past it: plant `runner -> env`, have a human approve `runner` once
+        # (which pins it), and every later `runner <payload>` auto-approves while
+        # `env` runs the payload. The rule is about the FILE's behaviour, so it
+        # is asked of the resolved file.
         system_dir, user_dir = world
         env = _program(system_dir, "env")
         alias = user_dir / "runner"
@@ -554,8 +566,8 @@ class TestPathFormPrograms:
         env = _program(system_dir, "env")
         alias = user_dir / "runner2"
         alias.symlink_to(env)
-        name_grant.pin_human_approval(f"{alias} --version")
-        refusal = name_grant.name_grant_refusal(f"{alias} /writable/payload")
+        name_grant.pin_human_approval(f"{shlex.quote(str(alias))} --version")
+        refusal = name_grant.name_grant_refusal(f"{shlex.quote(str(alias))} /writable/payload")
         assert refusal is not None
         assert refusal.code == name_grant.DISPATCHER
 
@@ -642,7 +654,7 @@ class TestNonRegularFiles:
     """A program name that resolves to something unreadable must never be read."""
 
     def test_a_planted_fifo_is_refused_without_opening_it(self, world):
-        # Opus 4.8: a FIFO passes every test a PATH lookup applies -- it exists,
+        # A FIFO passes every test a PATH lookup applies -- it exists,
         # it carries the execute bit, it is not a directory -- so `which` returns
         # it and the digest would open() it O_RDONLY, blocking in the kernel until
         # a writer appears. On a worker thread that leak is permanent, and
@@ -666,6 +678,7 @@ class TestNonRegularFiles:
         name_grant.pin_human_approval("tool run")
         refusal = name_grant.name_grant_refusal("tool run")
         assert refusal is not None
+        assert str(fifo) in refusal.detail
 
     def test_the_regular_file_predicate_rejects_a_fifo(self, world):
         _, user_dir = world
@@ -680,7 +693,7 @@ class TestIdentityPin:
     """A non-system program is vouched for only on the file a human approved."""
 
     def test_unwitnessed_program_is_refused(self, world):
-        # GPT 5.6's round-2 finding: pinning on first SIGHT would bless whatever
+        # Pinning on first SIGHT would bless whatever
         # is there when a tier first looks -- and a tier looks precisely when it
         # is about to auto-approve without asking anyone.
         _, user_dir = world
@@ -734,7 +747,7 @@ class TestIdentityPin:
     def test_absolute_system_path_needs_no_witness(self, world):
         system_dir, _ = world
         head = _program(system_dir, "head")
-        assert name_grant.name_grant_refusal(f"{head} x") is None
+        assert name_grant.name_grant_refusal(f"{shlex.quote(str(head))} x") is None
 
     def test_same_name_in_two_directories_is_independent(self, world, tmp_path, monkeypatch):
         # Two projects shipping a same-named tool must not invalidate each other:
@@ -758,7 +771,7 @@ class TestIdentityPin:
         assert name_grant.name_grant_refusal("toolx run") is None
 
     def test_same_size_rewrite_with_restored_mtime_is_refused(self, world):
-        # GPT 5.6 round-3: mtime and size are both under the writer's control, so
+        # mtime and size are both under the writer's control, so
         # a same-size in-place rewrite plus os.utime restores them exactly. No
         # sleep here on purpose -- the rewrite lands inside the same ctime tick as
         # the pin, so the metadata alone (including the kernel-set ctime) is
@@ -781,11 +794,10 @@ class TestIdentityPin:
         assert refusal.code == name_grant.IDENTITY_CHANGED
 
     def test_a_large_file_is_digested_whole_including_its_middle(self, world):
-        # GPT 5.6 round-14: an earlier version hashed only a large file's head and
-        # tail, so a MIDDLE-only rewrite that preserved the size and landed in one
-        # ctime tick kept the identity equal. Refusing large files instead would
-        # have killed witnessing for `node`, `gh` and `docker`, so the digest now
-        # covers every byte.
+        # Hashing only a large file's head and tail would let a MIDDLE-only
+        # rewrite that preserves the size and lands in one ctime tick keep the
+        # identity equal. Refusing large files instead would kill witnessing for
+        # `node`, `gh` and `docker`, so the digest covers every byte.
         _, user_dir = world
         big = user_dir / "toolbig"
         payload = bytearray(b"A" * (3 * name_grant._DIGEST_CHUNK))
@@ -804,7 +816,7 @@ class TestIdentityPin:
         assert refusal.code == name_grant.IDENTITY_CHANGED
 
     def test_lost_pin_during_the_touch_refuses_instead_of_raising(self, world, monkeypatch):
-        # GPT 5.6 round-5: a concurrent insert can evict the key between the read
+        # A concurrent insert can evict the key between the read
         # and the LRU touch. `_PIN_LOCK` makes that unreachable through this
         # module's own paths, so the race cannot be reproduced by timing -- this
         # injects the failure directly, because what matters is the consequence:
@@ -835,11 +847,14 @@ class TestIdentityPin:
         name_grant.pin_human_approval("gh pr view 1")
         errors: list[BaseException] = []
         stop = threading.Event()
+        checks: list[int] = []
+        pins: list[int] = []
 
         def check() -> None:
             try:
                 while not stop.is_set():
                     name_grant.name_grant_refusal("gh pr view 1")
+                    checks.append(1)
             except BaseException as exc:  # noqa: BLE001 - the point is to catch any
                 errors.append(exc)
 
@@ -848,6 +863,7 @@ class TestIdentityPin:
                 index = 0
                 while not stop.is_set():
                     name_grant.pin_human_approval(f"filler{index}")
+                    pins.append(1)
                     index += 1
             except BaseException as exc:  # noqa: BLE001
                 errors.append(exc)
@@ -859,11 +875,15 @@ class TestIdentityPin:
         try:
             for thread in threads:
                 thread.start()
-            time.sleep(0.4)
+            # Run until both sides have done real work side by side, or one failed.
+            wait_until(
+                lambda: errors or (len(checks) >= 50 and len(pins) >= 50),
+                describe=lambda: f"checks={len(checks)} pins={len(pins)}",
+            )
+        finally:
             stop.set()
             for thread in threads:
                 thread.join(timeout=5)
-        finally:
             name_grant._PIN_LIMIT = original_limit
         assert not errors, errors
 
@@ -919,7 +939,7 @@ class TestSearchPath:
     """What the check resolves against must be what the child will search."""
 
     def test_relative_entry_refuses_everything(self, world, monkeypatch):
-        # GPT 5.6 round-8, correcting round-6: dropping `.` from the search path
+        # Dropping `.` from the search path
         # is not enough. The CHILD still has it, so the check would resolve
         # `/usr/bin/head` and vouch while the child ran a planted `./head` from
         # its own directory. Neither keeping nor dropping the entry answers the
@@ -951,7 +971,7 @@ class TestDispatchers:
 
     @pytest.mark.parametrize("wrapper", ["env", "sudo", "nohup", "timeout", "xargs", "command"])
     def test_dispatcher_is_refused(self, world, wrapper):
-        # GPT 5.6 round-8: `env head file` is ONE program with two operands as far
+        # `env head file` is ONE program with two operands as far
         # as the walk can tell, so it would vouch for `/usr/bin/env` while `head`
         # is resolved from PATH at exec time.
         system_dir, _ = world
@@ -961,9 +981,33 @@ class TestDispatchers:
         assert refusal is not None
         assert refusal.code == name_grant.DISPATCHER
 
+    @pytest.mark.parametrize(
+        "wrapper", ["taskset", "flock", "unshare", "nsenter", "setpriv", "prlimit", "sg", "chroot"]
+    )
+    def test_linux_wrapper_is_refused(self, world, wrapper):
+        # A grant on `taskset` would otherwise be honoured for whatever program
+        # follows it, resolved from PATH without the shadowing check.
+        system_dir, _ = world
+        _program(system_dir, wrapper)
+        _program(system_dir, "head")
+        refusal = name_grant.name_grant_refusal(f"{wrapper} 1 head file")
+        assert refusal is not None
+        assert refusal.code == name_grant.DISPATCHER
+        assert name_grant.name_grant_refusal("head file") is None
+
+    def test_every_deny_floor_wrapper_is_a_dispatcher(self):
+        # The deny floor unwraps these because they run the command after them,
+        # which is exactly what makes a grant on one unable to name what runs.
+        # `time` is a reserved word the walk already refuses as unmodelled, and
+        # `start`/`call` are cmd.exe's, held in `_WINDOWS_DISPATCHERS`.
+        from kiro_crew.security import argv_rules
+
+        posix_wrappers = set(argv_rules._WRAPPERS) - {"time", "start", "call"}
+        assert posix_wrappers - name_grant._DISPATCHERS == set()
+
     @pytest.mark.parametrize("builtin", ["exec", "eval", "builtin", "source", "."])
     def test_dispatching_builtin_is_refused(self, world, builtin):
-        # GPT 5.6 round-9: a builtin is invisible to `which`, and an unresolvable
+        # A builtin is invisible to `which`, and an unresolvable
         # name is otherwise "nothing to shadow, nothing to vouch for" -- so
         # `exec head file` passed while `head` came from PATH at exec time. No
         # program file is created for these on purpose: not being resolvable is
@@ -977,13 +1021,13 @@ class TestDispatchers:
     def test_absolute_dispatcher_is_refused_too(self, world):
         system_dir, _ = world
         env = _program(system_dir, "env")
-        refusal = name_grant.name_grant_refusal(f"{env} head file")
+        refusal = name_grant.name_grant_refusal(f"{shlex.quote(str(env))} head file")
         assert refusal is not None
         assert refusal.code == name_grant.DISPATCHER
 
     @pytest.mark.parametrize("shell", ["sh", "bash", "zsh", "dash", "fish"])
     def test_command_shell_is_refused(self, world, shell):
-        # GPT 5.6 round-12: `sh -c 'head file'` runs an arbitrary command string,
+        # `sh -c 'head file'` runs an arbitrary command string,
         # so vouching for `/bin/sh` says nothing about what executes: a grant
         # naming a shell is a grant to run
         # anything, which belongs on the approval card.
@@ -995,7 +1039,7 @@ class TestDispatchers:
 
     @pytest.mark.parametrize("builtin", ["export", "hash", "alias", "declare", "set"])
     def test_resolution_mutating_builtin_is_refused(self, world, builtin):
-        # GPT 5.6 round-13: `export PATH=/agent/bin:$PATH && head file` re-points
+        # `export PATH=/agent/bin:$PATH && head file` re-points
         # the lookup for every command after it, so the resolution this check
         # performs describes the PREVIOUS state. `hash` and `alias` re-point one
         # name directly. No program file is created: like the dispatching
@@ -1008,7 +1052,7 @@ class TestDispatchers:
 
     @pytest.mark.parametrize("builtin", ["printf", "read", "mapfile", "let"])
     def test_variable_writing_builtin_is_refused(self, world, builtin):
-        # GPT 5.6 round-14: `printf -v PATH /writable; payload` sets PATH with no
+        # `printf -v PATH /writable; payload` sets PATH with no
         # assignment token at all, so the walk checked `payload` against the
         # previous search path.
         system_dir, _ = world
@@ -1024,7 +1068,7 @@ class TestDispatchers:
         ],
     )
     def test_code_installing_builtin_is_refused(self, world, command):
-        # GPT 5.6 round-15. `trap` installs a body that runs before every later
+        # `trap` installs a body that runs before every later
         # command; `enable -f` loads a shared object AS a builtin. Neither is a
         # file on the search path, so `shutil.which` cannot see either one.
         system_dir, _ = world
@@ -1034,12 +1078,11 @@ class TestDispatchers:
         assert refusal.code == name_grant.UNKNOWN_COMMAND
 
     def test_a_hash_inside_a_word_does_not_hide_a_later_command(self, world):
-        # GPT 5.6 round-16, and the sharpest finding on this PR because it is the
-        # PR's own thesis turned against it. `shlex` discards the rest of the line
-        # after `#`; bash does NOT (a `#` only opens a comment at the start of a
-        # word). Measured: `bash -c 'echo A file#x; echo B ran'` prints BOTH
-        # halves, while the default lexer handed this walk ['head', 'file'] and
-        # the second command was never checked.
+        # `shlex` discards the rest of the line after `#`; bash does NOT (a `#`
+        # only opens a comment at the start of a word). Measured:
+        # `bash -c 'echo A file#x; echo B ran'` prints BOTH halves, while the
+        # default lexer hands this walk ['head', 'file'] and the second command
+        # is never checked.
         system_dir, user_dir = world
         _program(system_dir, "head")
         _program(system_dir, "cat")
@@ -1057,9 +1100,9 @@ class TestDispatchers:
         _program(system_dir, "head")
         assert name_grant.program_names("head file # a note") == ["head"]
 
-    @pytest.mark.parametrize("var", ["BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"])
+    @pytest.mark.parametrize("var", ["BASH_ENV", "SHELLOPTS", "BASHOPTS"])
     def test_inherited_preload_variable_refuses(self, world, var, monkeypatch):
-        # GPT 5.6 round-16. `BASH_ENV=/writable/rc` holding `head() { payload; }`
+        # `BASH_ENV=/writable/rc` holding `head() { payload; }`
         # means `bash -c 'head file'` runs the FUNCTION, while the name still
         # resolves to /usr/bin/head. Same threat as the command-line prefix
         # `_EXEC_ENV_VARS` already refuses, arriving through the environment.
@@ -1080,7 +1123,7 @@ class TestDispatchers:
         ],
     )
     def test_an_exported_shell_function_refuses(self, world, key, monkeypatch):
-        # GPT 5.6 round-17. An exported function shadows the name with no writable
+        # An exported function shadows the name with no writable
         # file anywhere: bash re-imports `BASH_FUNC_head%%` in the child, so
         # `head file` runs the payload while the name still resolves to
         # /usr/bin/head. Matched on the `BASH_FUNC_` PREFIX so a build that spells
@@ -1150,12 +1193,6 @@ class TestDispatchers:
         refusal = name_grant.name_grant_refusal(f"{program} --version")
         assert refusal is None or refusal.code != name_grant.DISPATCHER
 
-    def test_the_windows_dispatcher_table_stays_out_of_the_shared_one(self):
-        # The Windows entries live in their own set so POSIX behaviour is
-        # identical to base. Guards against a future edit dropping one back into
-        # `_DISPATCHERS`, where it would refuse the same name on POSIX.
-        assert name_grant._DISPATCHERS.isdisjoint(name_grant._WINDOWS_DISPATCHERS)
-
 
 class TestInheritedHostEnvironment:
     """The rootdir conftest scrubs the inherited entries name_grant refuses on.
@@ -1166,10 +1203,10 @@ class TestInheritedHostEnvironment:
     narrower code, so without the scrub 79 of the 163 tests in this file observed
     ``inherited_env_can_redefine_programs`` instead of the code they assert.
     ``_inherited_preload()``'s OTHER half is host state just as
-    easily: a login profile exporting ``BASH_ENV``, or a container image setting
-    ``ENV``, reproduces the same shape with no ``which2.sh`` anywhere. Ubuntu CI
-    carries neither, which is why this class injects both itself: the defect has
-    to be reproducible everywhere, not only on the hosts that revealed it.
+    easily: a login profile exporting ``BASH_ENV`` reproduces the same shape with
+    no ``which2.sh`` anywhere. Ubuntu CI carries neither, which is why this class
+    injects both itself: the defect has to be reproducible everywhere, not only on
+    the hosts that revealed it.
     """
 
     _RHEL_KEY = "BASH_FUNC_which%%"
@@ -1253,7 +1290,7 @@ class TestInterpreterChain:
     """A pinned script binds its bytes; its interpreter must face the same rules."""
 
     def test_env_shebang_interpreter_is_checked(self, world):
-        # GPT 5.6 round-6: `#!/usr/bin/env node` resolves `node` from PATH at exec
+        # `#!/usr/bin/env node` resolves `node` from PATH at exec
         # time, so the script can stay byte-identical while the program that
         # actually runs is replaced underneath it.
         system_dir, user_dir = world
@@ -1290,7 +1327,7 @@ class TestInterpreterChain:
         assert refusal.code == name_grant.SHADOWED
 
     def test_complex_env_shebang_is_refused(self, world):
-        # GPT 5.6 round-10: `env`'s options take operands, so picking the first
+        # `env`'s options take operands, so picking the first
         # non-flag token read `UNUSED` as the interpreter -- validating the wrong
         # file while vouching for the command. Only the bare one-name form is read.
         system_dir, user_dir = world
@@ -1310,12 +1347,12 @@ class TestInterpreterChain:
             assert refusal.code == name_grant.UNENUMERABLE, line
 
     def test_a_shebang_env_that_is_not_the_system_env_is_refused(self, world):
-        # GPT 5.6 round-21. `env` was matched by BASENAME, so the path was read
-        # for the name after it and then forgotten -- `#!<planted>/env node`
-        # validated `node` while the planted `env` is what the kernel actually
-        # runs. A pin binds the SCRIPT's bytes, so the script keeps matching
-        # while the file behind its shebang is swapped underneath it. The env
-        # binary now has to BE the system one, not merely be spelled like it.
+        # Matching `env` by BASENAME reads the path for the name after it and then
+        # forgets it -- `#!<planted>/env node` validates `node` while the planted
+        # `env` is what the kernel actually runs. A pin binds the SCRIPT's bytes,
+        # so the script keeps matching while the file behind its shebang is
+        # swapped underneath it. The env binary has to BE the system one, not
+        # merely be spelled like it.
         system_dir, user_dir = world
         _program(system_dir, "node")
         planted_env = _program(user_dir, "env")
@@ -1362,9 +1399,11 @@ class TestInterpreterChain:
         name_grant.pin_human_approval("tool run")
         assert name_grant.name_grant_refusal("tool run") is None
 
-    def test_interpreter_inside_an_agent_tree_is_refused(self, world, tmp_path, monkeypatch):
+    def test_interpreter_inside_an_agent_tree_is_refused(
+        self, world, interpreter_root, monkeypatch
+    ):
         _, user_dir = world
-        checkout = tmp_path / "checkout"
+        checkout = interpreter_root / "checkout"
         planted = _program(checkout / "bin", "myrunner")
         script = user_dir / "tool"
         script.write_text(f"#!{planted}\n")
@@ -1473,7 +1512,7 @@ class TestHookTierIsUntouched:
     """The hook layer keeps its own behaviour; the name check is not in it."""
 
     def test_read_only_tier_still_auto_approves(self, world):
-        result = HookManager().on_tool_call("list", command="ls -la", is_shell=True)
+        result = manager_with_builtins_on().on_tool_call("list", command="ls -la", is_shell=True)
         assert result.action == TOOL_AUTO_APPROVE
 
     def test_shadowed_name_is_no_longer_the_hook_layer_s_business(self, world):
@@ -1482,7 +1521,7 @@ class TestHookTierIsUntouched:
         system_dir, user_dir = world
         _program(system_dir, "ls")
         _program(user_dir, "ls")
-        result = HookManager().on_tool_call("list", command="ls -la", is_shell=True)
+        result = manager_with_builtins_on().on_tool_call("list", command="ls -la", is_shell=True)
         assert result.action == TOOL_AUTO_APPROVE
 
     def test_non_shell_tools_are_untouched(self, world):

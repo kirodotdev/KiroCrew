@@ -30,6 +30,7 @@ from kiro_crew.dashboard.handlers.mcp import (
     _get_kirocrew_entry,
     _get_mcp_lock,
     _is_valid_mcp_name,
+    _mark_live_sessions,
     _replace_kirocrew_spec,
 )
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
@@ -40,6 +41,7 @@ from kiro_crew.mcp_utils import (
     INTERNAL_SCOPES_KEY,
     KIRO_OAUTH_KEY,
     KIRO_SCOPES_KEY,
+    mcp_server_alias,
 )
 from kiro_crew.sel import sel
 from kiro_crew.user_json import loads_user_json
@@ -53,6 +55,10 @@ _MAX_SERVERS_PER_ADD = 20
 # The only keys a v1 custom spec may carry.  Tight allowlist: unknown keys
 # are rejected by name rather than silently dropped or passed through to
 # the process spawner.
+# ``env`` values are often credentials (API keys, tokens), so reads redact them
+# like header values. Unlike headers, env stays fully editable: names may be
+# added or removed, and only a value sent back as the exact placeholder keeps
+# its stored value (``_merge_stored_env``).
 _STDIO_KEYS = {"command", "args", "env"}
 # ``scopes`` and ``clientId`` are OAuth hints carried to the runtime verbatim.
 # Kiro Crew validates only their SHAPE and never interprets them: the runtime
@@ -174,6 +180,71 @@ def _validate_spec(spec: object, carried_keys: frozenset[str] = frozenset()) -> 
         not isinstance(k, str) or not isinstance(v, str) for k, v in env.items()
     ):
         return "'env' must be an object of string values"
+    # Same reason as headers: the marker from a read is not a value. An edit of
+    # an entry with stored env tolerates it (``carried_keys``) and resolves it
+    # per name against what is on disk.
+    if "env" not in carried_keys and MCP_REDACTED_HEADER_VALUE in env.values():
+        return "'env' values are redacted in copied specs — enter the real value"
+    return None
+
+
+def _update_carried(existing: dict) -> dict:
+    """The fields of stored entry *existing* that a PUT keeps as they are.
+
+    ``headers`` is in the editable allowlist for entries WITHOUT stored values,
+    but once values exist on disk they are carried: reads redact them, so an
+    editable headers key would let the redaction markers overwrite the real
+    credentials on save.  An EMPTY stored map carries no credential, so it does
+    not join the carried set — the entry stays header-authorable.
+    """
+    return {
+        k: v
+        for k, v in existing.items()
+        if (k not in _ALLOWED_SPEC_KEYS or (k == "headers" and v))
+        and k != "disabled"
+        and k != MARKER_KEY
+        and k not in (KIRO_SCOPES_KEY, KIRO_OAUTH_KEY)
+    }
+
+
+def _update_refusal(submitted: object, existing: dict) -> tuple[str, str] | None:
+    """Why a PUT of *submitted* over stored entry *existing* is refused, or None.
+
+    Returns ``(message, code)``. Covers the spec's shape, a carried field other
+    than ``headers`` sent with a different value, and a ``url`` change while
+    header credentials are stored; the stored header values themselves are judged
+    by the PUT. The ``mcp.server`` change card
+    (``change_card_mcp_server.build_preview``) asks this too, so a card the person
+    approves does not fail on Apply.
+    """
+    carried = _update_carried(existing)
+    # Stored env values make the read's placeholder a legal value in this PUT.
+    stored_env = {"env"} if _stored_env(existing) else set()
+    err = _validate_spec(
+        submitted,
+        frozenset(carried) | {KIRO_SCOPES_KEY, KIRO_OAUTH_KEY, MARKER_KEY} | stored_env,
+    )
+    if err:
+        return err, "invalid_spec"
+    assert isinstance(submitted, dict)  # narrowed by _validate_spec
+    for key, on_disk in carried.items():
+        if key != "headers" and key in submitted and submitted[key] != on_disk:
+            return (
+                f"'{key}' is managed by other flows and cannot be edited here — revert it to save",
+                "managed_field_not_editable",
+            )
+    # A headers map is scoped to the HOST it was typed for. The PUT puts the
+    # on-disk credential back verbatim, so accepting a url change would silently
+    # re-point that credential at a different origin — the next probe would send
+    # it there. Dropping costs a re-auth; forwarding a secret cannot be undone.
+    if "headers" in carried and submitted.get("url", "") != existing.get("url", ""):
+        return (
+            "cannot change 'url' while stored header credentials"
+            " exist — they were issued for the current URL. Remove"
+            " this server and re-add it with the new URL and fresh"
+            " headers.",
+            "url_change_with_stored_headers",
+        )
     return None
 
 
@@ -231,6 +302,42 @@ def _merge_stored_headers(stored: dict, submitted: object) -> tuple[dict[str, st
                 f"'{name}' mixes \"{marker}\" with other text. Put back"
                 f' "{marker}" exactly to keep its saved value, or type a new value.'
             )
+    return merged, ""
+
+
+def _stored_env(existing: dict) -> dict[str, str]:
+    """The stored entry's env map, or ``{}`` when it holds none a read redacted."""
+    env = existing.get("env")
+    return env if isinstance(env, dict) and env else {}
+
+
+def _merge_stored_env(stored: dict, submitted: dict) -> tuple[dict[str, str] | None, str]:
+    """Submitted env with each placeholder resolved to its stored value, or why not.
+
+    A value that is exactly the placeholder keeps the value stored under that
+    same name; a name with no stored value cannot keep one. A value that only
+    contains the placeholder is refused, because it is neither a kept value nor
+    a typed one. Any other value is the user's, and names not submitted are
+    removed, as on an edit without redaction. The reason names only env names,
+    which a read already shows.
+    """
+    marker = MCP_REDACTED_HEADER_VALUE
+    merged: dict[str, str] = {}
+    for name, value in submitted.items():
+        if value == marker:
+            if name not in stored:
+                return None, (
+                    f"'{name}' has no saved value to keep. Type its value instead of"
+                    f' "{marker}".'
+                )
+            merged[name] = stored[name]
+        elif marker in value:
+            return None, (
+                f"'{name}' mixes \"{marker}\" with other text. Put back"
+                f' "{marker}" exactly to keep its saved value, or type a new value.'
+            )
+        else:
+            merged[name] = value
     return merged, ""
 
 
@@ -315,13 +422,47 @@ def _resolve_oauth_hints(spec: dict, submitted: dict, existing: dict) -> str | N
     return None
 
 
+def _build_update_spec(
+    submitted: object, existing: dict
+) -> tuple[dict | None, tuple[str, str] | None]:
+    """Build the spec a PUT stores, or its refusal, shared with the card preview."""
+    refusal = _update_refusal(submitted, existing)
+    if refusal:
+        return None, refusal
+    assert isinstance(submitted, dict)  # narrowed by _validate_spec
+    carried = _update_carried(existing)
+    replaced_headers: dict[str, str] | None = None
+    on_disk = carried.get("headers")
+    if on_disk is not None and "headers" in submitted:
+        if submitted["headers"] != redact_mcp_headers(on_disk):
+            replaced_headers, header_refusal = _merge_stored_headers(on_disk, submitted["headers"])
+            if replaced_headers is None:
+                return None, (header_refusal, "stored_headers_not_editable")
+    spec = _clean_spec(submitted)
+    stored_env = _stored_env(existing)
+    if stored_env and spec.get("env"):
+        merged_env, env_refusal = _merge_stored_env(stored_env, spec["env"])
+        if merged_env is None:
+            return None, (env_refusal, "env_placeholder_refused")
+        spec["env"] = merged_env
+    spec.update(carried)  # preserved verbatim, never dropped
+    if replaced_headers is not None:
+        spec["headers"] = replaced_headers
+    oauth_err = _resolve_oauth_hints(spec, submitted, existing)
+    if oauth_err:
+        return None, (oauth_err, "oauth_field_not_editable")
+    return spec, None
+
+
 def _load_kirocrew_config_strict() -> dict | None:
     """Load ``<data home>/mcp.json`` distinguishing MISSING from BROKEN.
 
     Returns ``{}`` when the file doesn't exist (a fresh add is fine), the
     parsed object when it's valid, and ``None`` when the file exists but
-    is malformed or unreadable.  The batch-add path must refuse to write
-    in the None case: the lenient ``_load_json_or_empty`` coerces a broken
+    is malformed.  A file that exists but cannot be read (held by another
+    program, no permission) raises its ``OSError``: it may be valid, so the
+    caller must not call it malformed.  The batch-add path must refuse to
+    write in both cases: the lenient ``_load_json_or_empty`` coerces a broken
     file to ``{}``, and the subsequent atomic write would then silently
     replace EVERY configured server with just the new batch while reporting
     success.
@@ -330,7 +471,7 @@ def _load_kirocrew_config_strict() -> dict | None:
         text = _mcp._kirocrew_mcp_json().read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
-    except OSError:
+    except UnicodeDecodeError:
         return None
     try:
         data = loads_user_json(text)
@@ -343,20 +484,39 @@ def _load_kirocrew_config_strict() -> dict | None:
     return data
 
 
+def _conflicting_names(names: dict[str, dict]) -> list[str]:
+    """The submitted names some config scope already holds, sorted.
+
+    Reads every scope's config file, so the caller runs it in a worker thread.
+    """
+    return sorted(n for n in names if _find_server_spec_anywhere(n) is not None)
+
+
 async def _record_owner_servers(entries: dict[str, dict]) -> None:
     """Record the owner's remote servers so the dashboard sign-in can reach them.
 
     Best effort: a failed write leaves the server added and working, just not
     offered an in-place sign-in, and is logged rather than failing the request.
+    A record that moves to another url or drops (a server turned local) takes
+    the grant Crew held under the old one with it.
     """
     from kiro_crew.config.loader import update_config_locked
-    from kiro_crew.connections.owner_servers import record
+    from kiro_crew.connections import crew_oauth
+    from kiro_crew.connections.owner_servers import record, replaced_urls
     from kiro_crew.dashboard.chat_utils import run_config_write
 
+    dropped: dict[str, str] = {}
+
+    def _record(cfg: dict) -> dict | None:
+        dropped.update(replaced_urls(cfg, entries))
+        return record(cfg, entries)
+
     try:
-        await run_config_write(update_config_locked, mutate=lambda cfg: record(cfg, entries))
+        await run_config_write(update_config_locked, mutate=_record)
     except Exception:  # noqa: BLE001 -- the add itself already landed
         logger.warning("could not record owner MCP servers %s", sorted(entries), exc_info=True)
+        return
+    await crew_oauth.forget_owner_grants(dropped)
 
 
 async def _rebuild_agent_config() -> bool:
@@ -366,6 +526,46 @@ async def _rebuild_agent_config() -> bool:
     dashboard instead of claiming the change is live.
     """
     return await asyncio.to_thread(rebuild_agent_spec, "MCP custom write")
+
+
+def _launch_spec(entry: dict) -> dict:
+    """*entry* without the keys a save keeps apart from the spec, to tell a real edit."""
+    return {k: v for k, v in entry.items() if k not in ("disabled", MARKER_KEY)}
+
+
+def _loaded_by_new_sessions(names: list[str]) -> list[str]:
+    """Those of *names* the default agent spec the rebuild just wrote mounts. Blocking.
+
+    A new chat lacks one it left out (``mcp_dropped_servers``); unreadable, all are kept.
+    """
+    from kiro_crew.agent import AGENT_FILENAME, kiro_agents_dir_path
+    from kiro_crew.agent_discovery import _read_agent_spec
+
+    spec = _read_agent_spec(
+        kiro_agents_dir_path() / AGENT_FILENAME, operation="mcp_restart_notice", source="dashboard"
+    )
+    mounted = (spec or {}).get("mcpServers")
+    return [n for n in names if not isinstance(mounted, dict) or mcp_server_alias(n) in mounted]
+
+
+def _tell_running_sessions(request: web.Request, names: list[str]) -> None:
+    """Reach each running session with a change to *names*, without restarting any.
+
+    A session that applies an MCP change at its next turn (KAS re-injects its
+    projection, Strands relaunches) is marked for it, as the MCP Servers routes do
+    (``mcp_agent_sync._mark_live_sessions``); kiro-cli watches its agent file. Every
+    other session lists the servers in its MCP report's ``restart_to_load`` with one
+    notice row in its chat. Best effort: the write already landed.
+    """
+    # Body-scope import: the chat runner is the only import path of its owners,
+    # and importing it at module scope from a handler would close a cycle.
+    from kiro_crew.dashboard.chat_runner import notice_mcp_restart_to_load
+
+    _mark_live_sessions(request)
+    try:
+        notice_mcp_restart_to_load(request.app["state"], names)
+    except Exception:  # noqa: BLE001 -- the write itself already landed
+        logger.warning("could not tell running sessions about %s", names, exc_info=True)
 
 
 async def api_mcp_custom_add(request: web.Request) -> web.Response:
@@ -387,9 +587,11 @@ async def api_mcp_custom_add(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON body"}, status=400)
+        return web.json_response({"error": "invalid JSON body", "code": "invalid_json"}, status=400)
     if not isinstance(body, dict):
-        return web.json_response({"error": "body must be an object"}, status=400)
+        return web.json_response(
+            {"error": "body must be an object", "code": "body_not_object"}, status=400
+        )
 
     servers = body.get("servers")
     if not isinstance(servers, dict) or not servers:
@@ -414,12 +616,38 @@ async def api_mcp_custom_add(request: web.Request) -> web.Response:
         if err:
             return web.json_response({"error": f"server '{name}': {err}"}, status=400)
         cleaned[name] = _clean_spec(spec)
+    # A disabled entry under one of Kiro Crew's own names would mute that
+    # server through the store, which no route may do.
+    if not enable:
+        for name in cleaned:
+            builtin = await _mcp._builtin_server_refusal(name)
+            if builtin is not None:
+                return builtin
 
     async with _get_mcp_lock():
+        # A commented store is the user's valid file: refused with the same
+        # coded 409 the other writers answer, before the strict parse below
+        # would call it malformed. A non-UTF-8 file falls through to that parse.
+        try:
+            await asyncio.to_thread(_mcp._refuse_commented_config, _mcp._kirocrew_mcp_json())
+        except UnicodeDecodeError:
+            pass
         # Load once, strictly: a malformed existing file must fail the
         # request, never be coerced to {} and overwritten (that would
-        # destroy every configured server "successfully").
-        data = _load_kirocrew_config_strict()
+        # destroy every configured server "successfully").  The read and the
+        # collision scan below are blocking file IO, so like the write they
+        # run in a worker thread while the lock is held.
+        try:
+            data = await asyncio.to_thread(_load_kirocrew_config_strict)
+        except OSError:
+            sel().log_api_access(
+                caller="dashboard",
+                operation="mcp_custom_add",
+                outcome="error",
+                source="dashboard",
+                resources="mcp.json unreadable — write refused",
+            )
+            return _mcp._mcp_config_unreadable("the Kiro Crew mcp.json")
         if data is None:
             sel().log_api_access(
                 caller="dashboard",
@@ -435,7 +663,7 @@ async def api_mcp_custom_add(request: web.Request) -> web.Response:
                 },
                 status=500,
             )
-        conflicts = sorted(n for n in cleaned if _find_server_spec_anywhere(n) is not None)
+        conflicts = await asyncio.to_thread(_conflicting_names, cleaned)
         if conflicts:
             sel().log_api_access(
                 caller="dashboard",
@@ -461,6 +689,8 @@ async def api_mcp_custom_add(request: web.Request) -> web.Response:
     spec_rewritten = await _rebuild_agent_config()
 
     added = sorted(cleaned)
+    if spec_rewritten and enable:
+        _tell_running_sessions(request, await asyncio.to_thread(_loaded_by_new_sessions, added))
     sel().log_api_access(
         caller="dashboard",
         operation="mcp_custom_add",
@@ -478,15 +708,21 @@ async def api_mcp_custom_get(request: web.Request) -> web.Response:
 
     The servers list endpoint intentionally omits ``env``; the edit modal
     must prefill from the full spec or a save would silently drop the
-    user's env vars. Header names remain visible, but their values are
-    preserve-only redaction markers. Reads the same scope PUT writes.
+    user's env vars. Env and header names remain visible, but their values
+    are redaction markers that a PUT resolves back to the stored values.
+    Reads the same scope PUT writes.
     """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "mcp_custom_get")
+    if denied is not None:
+        return denied
     name = request.match_info.get("name", "")
     if not _is_valid_mcp_name(name):
         return web.json_response({"error": f"invalid server name '{name[:64]}'"}, status=400)
 
     async with _get_mcp_lock():
-        entry = _get_kirocrew_entry(name)
+        entry = await asyncio.to_thread(_get_kirocrew_entry, name)
     if entry is None:
         return web.json_response({"error": f"server '{name}' not found"}, status=404)
 
@@ -494,8 +730,9 @@ async def api_mcp_custom_get(request: web.Request) -> web.Response:
     # Disabled row agree on a non-boolean ``disabled``.
     enabled = not mcp_entry_is_muted(entry)
     spec = {k: v for k, v in entry.items() if k != "disabled"}
-    if "headers" in spec:
-        spec["headers"] = redact_mcp_headers(spec["headers"])
+    for secret_map in ("headers", "env"):
+        if secret_map in spec:
+            spec[secret_map] = redact_mcp_headers(spec[secret_map])
     return web.json_response({"name": name, "spec": spec, "enabled": enabled})
 
 
@@ -520,6 +757,10 @@ async def api_mcp_custom_update(request: web.Request) -> web.Response:
     name; any other non-empty value replaces it. Adding, removing or
     renaming a stored header, or changing ``url``, still means removing and
     re-adding the server.
+
+    ``env`` is redacted on read the same way but stays editable: an env value
+    that is exactly the placeholder keeps the value stored under that name,
+    any other value replaces it, and names may be added or removed.
 
     The authorship marker is the one exception: it records that Kiro Crew
     wrote an entry into a file it does NOT own, so it has no meaning in the
@@ -546,82 +787,25 @@ async def api_mcp_custom_update(request: web.Request) -> web.Response:
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON body"}, status=400)
+        return web.json_response({"error": "invalid JSON body", "code": "invalid_json"}, status=400)
     if not isinstance(body, dict):
-        return web.json_response({"error": "body must be an object"}, status=400)
+        return web.json_response(
+            {"error": "body must be an object", "code": "body_not_object"}, status=400
+        )
     submitted = body.get("spec")
 
     async with _get_mcp_lock():
-        existing = _get_kirocrew_entry(name)
+        existing = await asyncio.to_thread(_get_kirocrew_entry, name)
         if existing is None:
             # Not in <data home>/mcp.json — either unknown, or managed by an
             # external scope this endpoint deliberately does not mutate.
             return web.json_response({"error": f"server '{name}' not found"}, status=404)
 
-        carried = {
-            k: v
-            for k, v in existing.items()
-            # ``headers`` is in the editable allowlist for entries WITHOUT
-            # stored values, but once values exist on disk they are carried:
-            # reads redact them, so an editable headers key would let the
-            # redaction markers overwrite the real credentials on save.  An
-            # EMPTY stored map carries no credential, so it does not join the
-            # carried set — the entry stays header-authorable.
-            if (k not in _ALLOWED_SPEC_KEYS or (k == "headers" and v))
-            and k != "disabled"
-            and k != MARKER_KEY
-            and k not in (KIRO_SCOPES_KEY, KIRO_OAUTH_KEY)
-        }
-        err = _validate_spec(
-            submitted, frozenset(carried) | {KIRO_SCOPES_KEY, KIRO_OAUTH_KEY, MARKER_KEY}
-        )
-        if err:
-            return web.json_response({"error": err}, status=400)
-        assert isinstance(submitted, dict)  # narrowed by _validate_spec
-        replaced_headers: dict[str, str] | None = None
-        for key, on_disk in carried.items():
-            visible_value = redact_mcp_headers(on_disk) if key == "headers" else on_disk
-            if key in submitted and submitted[key] != visible_value:
-                if key == "headers":
-                    replaced_headers, refusal = _merge_stored_headers(on_disk, submitted[key])
-                    if replaced_headers is not None:
-                        continue
-                    return web.json_response(
-                        {"error": refusal, "code": "stored_headers_not_editable"},
-                        status=400,
-                    )
-                return web.json_response(
-                    {
-                        "error": f"'{key}' is managed by other flows and cannot be"
-                        " edited here — revert it to save"
-                    },
-                    status=400,
-                )
-        # A headers map is scoped to the HOST it was typed for. The carried-key
-        # restore below puts the on-disk credential back verbatim, so accepting
-        # a url change here would silently re-point that credential at a
-        # different origin — the next probe would send it there. Dropping costs
-        # a re-auth; forwarding a secret cannot be undone.
-        if "headers" in carried and submitted.get("url", "") != existing.get("url", ""):
-            return web.json_response(
-                {
-                    "error": "cannot change 'url' while stored header credentials"
-                    " exist — they were issued for the current URL. Remove"
-                    " this server and re-add it with the new URL and fresh"
-                    " headers.",
-                    "code": "url_change_with_stored_headers",
-                },
-                status=400,
-            )
-        spec = _clean_spec(submitted)
-        spec.update(carried)  # preserved verbatim, never dropped
-        if replaced_headers is not None:
-            spec["headers"] = replaced_headers
-        _oauth_err = _resolve_oauth_hints(spec, submitted, existing)
-        if _oauth_err:
-            return web.json_response(
-                {"error": _oauth_err, "code": "oauth_field_not_editable"}, status=400
-            )
+        spec, refusal = _build_update_spec(submitted, existing)
+        if refusal:
+            err, code = refusal
+            return web.json_response({"error": err, "code": code}, status=400)
+        assert spec is not None  # a successful build always returns a spec
         # Same offload rationale as the add path: the store write is blocking
         # file IO (owner-only lockdown included, in-process on Windows).
         replaced = await _mcp._offload_config_write(_replace_kirocrew_spec, name, spec)
@@ -630,6 +814,12 @@ async def api_mcp_custom_update(request: web.Request) -> web.Response:
 
     await _record_owner_servers({name: spec})
     spec_rewritten = await _rebuild_agent_config()
+    if (
+        spec_rewritten
+        and not mcp_entry_is_muted(existing)
+        and _launch_spec(spec) != _launch_spec(existing)
+    ):
+        _tell_running_sessions(request, await asyncio.to_thread(_loaded_by_new_sessions, [name]))
 
     sel().log_api_access(
         caller="dashboard",

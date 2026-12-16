@@ -1,29 +1,15 @@
 """Codex's spec projection: the agent spec -> a codex ``session/new`` array.
 
-``providers/mirrors/codex.py`` reuses claude's translation and adds two rules of
-its own. Both are properties of the ADAPTER rather than of Crew, so both are
-measured against a real ``codex-acp`` here and asserted as unit behaviour in the
-files named below:
+``providers/mirrors/codex.py`` adds two rules to claude's translation, both facts of the
+adapter, measured here against a real ``codex-acp``:
 
-* an ``sse`` element is dropped, because codex-acp ACCEPTS one silently and never
-  wires it -- so forwarding it buys a session whose tool is missing with no error
-  anywhere, and this filter is the only guard against that;
-* Crew's OWN servers carry ``KIROCREW_SESSION_KEY`` on the element, because
-  ``codex-rs`` launches a stdio MCP server with ``env_clear()`` plus a fixed
-  allowlist and inherits nothing else -- and which servers those are is decided by
-  the resolved invocation, never by the name, since that key authenticates a
-  session-directive claim and the agent spec is hand-editable.
+* an ``sse`` element is dropped: codex-acp would accept it silently and never wire it;
+* Crew's own servers carry ``KIROCREW_SESSION_KEY`` on the element, because ``codex-rs``
+  starts a stdio server with ``env_clear()``. Which servers are Crew's is decided by the
+  resolved invocation, never the name, since that key authenticates a session claim.
 
-``test_real_codex_acp_accepts_the_crew_stdio_element`` is the anti-drift guard for
-both: an adapter fact a projection depends on is measured against the adapter, and
-this is where the measurement lives.
-
-This file holds those measurements against an installed ``codex-acp``, and it is the
-file the Real Adapter Contract Tests lane collects. The unit behaviour lives beside it:
-``test_codex_session_mcp_projection.py`` holds the projection and the session array it
-hands the adapter, ``test_codex_session_mcp_tool_refusal.py`` holds where a tool the
-spec switched off is refused, and both build on the fixtures in
-``codex_session_mcp_helpers.py``.
+The Real Adapter Contract Tests lane collects this file. Unit behaviour is in
+``test_codex_session_mcp_projection.py`` and ``test_codex_session_mcp_tool_refusal.py``.
 """
 
 from __future__ import annotations
@@ -34,18 +20,20 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import pytest
 from real_adapter_gate import MEASURED_CODEX_ACP_VERSION, require_real_adapter
 
 from kiro_crew.acp import runtime as acp_runtime
+from kiro_crew.acp import session_mcp
 from kiro_crew.acp.harness.codex import CodexHarness
 from kiro_crew.providers.mirrors.codex import (
+    codex_elements,
     codex_name,
     drop_unadvertised_transports,
 )
+from kiro_crew.testing.wait import wait_until
 
 # ── the real adapter ────────────────────────────────────────────────────────
 
@@ -84,6 +72,26 @@ def pump(stream, q):
     q.put(None)
 
 
+def read_until(q, got, rid, deadline):
+    # Collect answers by id until *rid* is in, the adapter stops, or the deadline.
+    while rid not in got:
+        budget = deadline - time.time()
+        if budget <= 0:
+            break
+        try:
+            line = q.get(timeout=budget)
+        except queue.Empty:
+            break
+        if line is None:
+            break
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(msg.get("id"), int):
+            got[msg["id"]] = msg
+
+
 def drive(element):
     p = subprocess.Popen(
         [node, entry], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -100,27 +108,15 @@ def drive(element):
             p.stdin.write(json.dumps(o) + "\n")
             p.stdin.flush()
 
+        got, deadline = {}, time.time() + 90
         send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
               "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {}}}})
+        # One request at a time, as Crew's client sends them: the adapter refuses
+        # session/new until it has answered initialize.
+        read_until(q, got, 1, deadline)
         send({"jsonrpc": "2.0", "id": 2, "method": "session/new",
               "params": {"cwd": os.path.join(root, "work"), "mcpServers": [element]}})
-        got, deadline = {}, time.time() + 90
-        while 2 not in got:
-            budget = deadline - time.time()
-            if budget <= 0:
-                break
-            try:
-                line = q.get(timeout=budget)
-            except queue.Empty:
-                break
-            if line is None:
-                break
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(msg.get("id"), int):
-                got[msg["id"]] = msg
+        read_until(q, got, 2, deadline)
         if 2 in got and "result" in got[2]:
             # The child MCP server is launched and tools/list is queried after session/new answers.
             for _ in range(120):
@@ -173,11 +169,11 @@ _, bad = drive({"name": "no-command", "args": [], "env": []})
 out["malformed_error"] = bad.get("error")
 out["malformed_ok"] = bool(bad.get("result"))
 
-# FOLD MEASUREMENT. codex registers by name with `insert`, so a collision is
-# observable as a child that never launches. "probe  one" (TWO spaces) folds to
-# "probe__one" under codex's per-character rule and to "probe_one" under a
-# collapsing one -- so pairing it with a literal "probe__one" discriminates them:
-# per-character means one slot and ONE report file, collapsing means two.
+# FOLD MEASUREMENT. The adapter folds each name and refuses a session/new whose
+# folded names clash. "probe  one" (TWO spaces) folds to "probe__one" under codex's
+# per-character rule and to "probe_one" under a collapsing one -- so pairing it
+# with a literal "probe__one" discriminates them: per-character means a clash and
+# a refusal, collapsing means two names, an accepted session and two report files.
 fold_a = os.path.join(root, "fold-a.json")
 fold_b = os.path.join(root, "fold-b.json")
 for path in (fold_a, fold_b):
@@ -201,38 +197,27 @@ try:
         p_fold.stdin.write(json.dumps(o) + "\n")
         p_fold.stdin.flush()
 
-    send_fold({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-               "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {}}}})
-    send_fold({"jsonrpc": "2.0", "id": 2, "method": "session/new",
-               "params": {"cwd": os.path.join(root, "work"), "mcpServers": [
-                   stub_named("probe  one", fold_a), stub_named("probe__one", fold_b)]}})
     got_fold, deadline = {}, time.time() + 90
     q_fold = queue.Queue()
     threading.Thread(target=pump, args=(p_fold.stdout, q_fold), daemon=True).start()
-    while 2 not in got_fold:
-        budget = deadline - time.time()
-        if budget <= 0:
-            break
-        try:
-            line = q_fold.get(timeout=budget)
-        except queue.Empty:
-            break
-        if line is None:
-            break
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(msg.get("id"), int):
-            got_fold[msg["id"]] = msg
-    for _ in range(60):
-        if os.path.exists(fold_a) or os.path.exists(fold_b):
-            break
-        time.sleep(0.25)
-    time.sleep(4)
+    send_fold({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+               "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {}}}})
+    read_until(q_fold, got_fold, 1, deadline)
+    send_fold({"jsonrpc": "2.0", "id": 2, "method": "session/new",
+               "params": {"cwd": os.path.join(root, "work"), "mcpServers": [
+                   stub_named("probe  one", fold_a), stub_named("probe__one", fold_b)]}})
+    read_until(q_fold, got_fold, 2, deadline)
+    if "result" in (got_fold.get(2) or {}):
+        # Accepted: give both children time to launch, so the count is the fold's.
+        for _ in range(60):
+            if os.path.exists(fold_a) or os.path.exists(fold_b):
+                break
+            time.sleep(0.25)
+        time.sleep(4)
 finally:
     reap(p_fold)
 out["fold_session_ok"] = bool((got_fold.get(2) or {}).get("result"))
+out["fold_error"] = (got_fold.get(2) or {}).get("error")
 out["fold_children"] = sorted(
     n for n, pth in (("probe  one", fold_a), ("probe__one", fold_b)) if os.path.exists(pth)
 )
@@ -290,27 +275,10 @@ def _run_driver_reaping_group(
 ) -> "subprocess.CompletedProcess[str]":
     """Run the out-of-process driver in its OWN process group and reap the group.
 
-    ``subprocess.run(timeout=...)`` kills the driver and nothing else. The driver
-    spawns codex-acp, and codex-acp spawns the MCP child the element names, so on
-    the timeout path the driver's own ``finally`` never runs and two generations of
-    descendants outlive the test with nothing on the machine that knows to end them
-    -- a leaked Node adapter holding a port and a Python MCP server holding a temp
-    directory, degrading whatever runs next.
-
-    ``start_new_session`` makes the driver a session/group leader, so ONE tree kill
-    reaches every descendant that has not left the group. The kill runs on every
-    exit rather than only after a timeout: a driver that reaped cleanly leaves an
-    empty group and the kill is a no-op, which is cheaper and more reliable than
-    deciding case by case whether it was needed.
-
-    Routed through ``platform_compat.kill_process_tree`` -- ``killpg`` on POSIX,
-    ``taskkill /T`` on Windows, with the broadcast guard that keeps a reserved pgid
-    from signalling every process this uid owns. A raw ``os.killpg`` here would be
-    POSIX-only and unguarded.
-
-    ``cwd`` is required, not defaulted: a child inherits pytest's CWD (the
-    checkout) unless told otherwise, and every caller already owns a throwaway
-    directory the driver tree can run from.
+    ``subprocess.run(timeout=...)`` kills only the driver, leaking codex-acp and its MCP
+    child. One tree kill on every exit reaches the whole group (a no-op after a clean
+    exit), through ``platform_compat.kill_process_tree`` for Windows and the broadcast
+    guard. ``cwd`` is required so the tree does not run in the checkout.
     """
     from kiro_crew import platform_compat
 
@@ -370,12 +338,9 @@ _ENTRY = _codex_acp_entry()
 def _require_codex_acp(*, with_node: bool = False) -> None:
     """Gate a live measurement on the adapter, without a skip a lane can hide behind.
 
-    Absent locally, the test skips as a ``skipif`` did. Absent where the job
-    declared the adapters must be present (``KIROCREW_E2E_REQUIRE=1``, the lane that
-    installs the pinned one to run these), it FAILS -- a lane whose only guard
-    skipped reports success having measured nothing. ``real_adapter_gate`` carries
-    the pinned version, so the release installed and the release these assertions
-    were measured against are one string.
+    Absent locally, the test skips. Under ``KIROCREW_E2E_REQUIRE=1`` it fails, since a lane
+    that only skipped would report success having measured nothing. The pinned version comes
+    from ``real_adapter_gate``.
     """
     require_real_adapter(
         _ENTRY,
@@ -388,28 +353,43 @@ def _require_codex_acp(*, with_node: bool = False) -> None:
         )
 
 
+def _record_driver_drains(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> list[tuple[object, str]]:
+    """Record the timeout and the outcome of every pipe drain on the process run as *argv*.
+
+    Records only, so every thread may pass through it; other processes' drains are untouched.
+    The entry is appended on the calling thread before the call returns or raises.
+    """
+    drains: list[tuple[object, str]] = []
+    real = subprocess.Popen.communicate
+
+    def communicate(self, *args, **kwargs):
+        if self.args != argv:
+            return real(self, *args, **kwargs)
+        try:
+            result = real(self, *args, **kwargs)
+        except subprocess.TimeoutExpired:
+            drains.append((kwargs.get("timeout"), "timed out"))
+            raise
+        drains.append((kwargs.get("timeout"), "returned"))
+        return result
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
+    return drains
+
+
 @pytest.mark.skipif(not hasattr(os, "getpgid"), reason="POSIX process groups only")
-def test_the_driver_runner_reaps_descendants_on_the_timeout_path():
+def test_the_driver_runner_reaps_descendants_on_the_timeout_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The leak the outer bound exists to prevent, driven end to end.
 
-    ``subprocess.run(timeout=...)`` kills the driver alone. The real driver spawns
-    codex-acp, which spawns the MCP child -- so on the timeout path a plain
-    ``run()`` leaves a Node adapter and a Python MCP server alive with nothing on
-    the machine that knows to end them. Stood in for here by a parent that spawns a
-    sleeping grandchild and then hangs: the shape is the same and it costs seconds
-    instead of a Node install.
+    A parent that spawns a sleeping grandchild and hangs stands in for driver, codex-acp and
+    MCP child. Asserted on the grandchild, since the parent dies either way.
 
-    Asserted on the GRANDCHILD, because a parent-only kill is the bug -- the parent
-    dies either way.
-
-    The grandchild is known here only as a NUMBER the driver printed, and by the
-    time this process reads it the driver's group has been SIGKILLed: on the
-    passing path init has already collected the grandchild and the kernel is free
-    to hand its number to a stranger. So the driver reports the grandchild's
-    start-time identity alongside the pid, read through the repo's own helper at
-    the one moment the pid is provably ours, and "gone" below means "no process
-    with THAT identity" -- a reissued number is a stranger, neither a leak nor a
-    kill target. The failure-path kill is pinned to the same identity.
+    By the time the pid is read the group is dead and the pid may be reissued, so the driver
+    also prints the start-time identity, and both "gone" and the failure-path kill use it.
     """
     from kiro_crew import platform_compat
 
@@ -425,10 +405,16 @@ def test_the_driver_runner_reaps_descendants_on_the_timeout_path():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as w:
         script = Path(w) / "parent.py"
         script.write_text(parent, encoding="utf-8")
-        started = time.monotonic()
-        result = _run_driver_reaping_group([sys.executable, str(script)], timeout=5, cwd=w)
-        # The bound is the control here, and the reap must not add a long second wait.
-        assert time.monotonic() - started < 90
+        argv = [sys.executable, str(script)]
+        drains = _record_driver_drains(monkeypatch, argv)
+        result = _run_driver_reaping_group(argv, timeout=5, cwd=w)
+        # The bound is the control here: the first drain runs out its 5 s, and the reap
+        # must leave no live writer on the pipes, so the second drain returns on EOF
+        # instead of waiting out its own 60 s bound.
+        assert drains == [(5, "timed out"), (60, "returned")], (
+            f"driver pipe drains were {drains}: the reap left a process holding the "
+            "driver's pipes, so draining them waited out the whole second bound"
+        )
         reported = (result.stdout or "").strip().splitlines()[0].split()
         grandchild = int(reported[0])
         assert len(reported) == 2, (
@@ -438,17 +424,14 @@ def test_the_driver_runner_reaps_descendants_on_the_timeout_path():
         )
         grandchild_identity = reported[1]
 
-    # Liveness through the repo's own identity helper (AGENTS.md "Cross-platform"):
-    # a raw ``os.kill(pid, 0)`` is a POSIX idiom that TERMINATES the target on
-    # Windows, the sweep's caller filter recognises only the sanctioned helpers,
-    # and a bare existence probe cannot tell our reaped grandchild's reissued
-    # number from the grandchild itself.
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        if platform_compat.get_process_start_id(grandchild) != grandchild_identity:
-            break
-        time.sleep(0.2)
-    else:  # pragma: no cover - the failure this test exists to catch
+    # Liveness through the identity helper: ``os.kill(pid, 0)`` terminates the target on
+    # Windows and cannot tell a reissued pid from the grandchild.
+    try:
+        wait_until(
+            lambda: platform_compat.get_process_start_id(grandchild) != grandchild_identity,
+            timeout=10,
+        )
+    except AssertionError:  # pragma: no cover - the failure this test exists to catch
         try:
             platform_compat.kill_pid_pinned(
                 grandchild, grandchild_identity, platform_compat.SIGKILL
@@ -464,38 +447,25 @@ def test_the_driver_runner_reaps_descendants_on_the_timeout_path():
 
 @pytest.mark.real_adapter
 def test_real_codex_acp_accepts_the_crew_stdio_element():
-    """ANTI-DRIFT GUARD, and the measurement the old docstring lacked.
+    """Anti-drift guard: five undocumented adapter facts the projection depends on.
 
-    Four facts, all of which the projection depends on and none of which is
-    documented by the adapter:
+    1. Crew's stdio element (the claude shape) is accepted, though ACP v1 makes stdio the
+       untagged fallback of ``serde(tag = "type")``.
+    2. The server is launched: the child answers ``initialize`` and ``tools/list``.
+    3. ``codex-rs`` runs ``env_clear()``, so ``KIROCREW_SESSION_KEY`` arrives only on the
+       element, which is why ``codex_elements`` carries it.
+    4. One bad element fails the whole ``session/new``: a complete ``sse`` element is
+       named and refused (``-32602`` on 2.12.1, ``-32600`` on 2.3.0); on 2.3.0+ a nonsense
+       type, a headerless ``sse`` and a stdio element with no ``command`` get ``-32602``
+       (2.2.2 accepted them unwired). So every element Crew lets through must be one the
+       adapter takes. An answer wiring a transport its own ``mcpCapabilities`` denies is
+       never admitted.
+    5. Names fold per character, and on 2.12.1 two names that fold together fail the
+       whole ``session/new`` with ``-32602`` (2.3.0 accepted them and launched one child).
 
-    1. The element Crew already emits -- ``{"name", "command", "args", "env",
-       "type": "stdio"}``, the claude shape unchanged -- is ACCEPTED. ACP v1 spells
-       ``McpServer`` as ``serde(tag = "type")`` with stdio as the untagged
-       fallback, so nothing guaranteed a ``"stdio"`` tag would fall through to it.
-    2. The server is really LAUNCHED and its tools listed: the child answers
-       ``initialize`` and then ``tools/list``.
-    3. The child inherits ALMOST NOTHING. ``codex-rs`` runs ``env_clear()`` and
-       re-adds an allowlist, so ``KIROCREW_SESSION_KEY`` arrives only because the
-       element carried it -- which is why ``codex_elements`` carries it.
-    4. The elements of the array decide whether ``session/new`` survives, and the
-       adapter is not consistent about which ones. A meaningless
-       ``{"type": "nonsense-type"}`` element is ACCEPTED -- an ordinary
-       ``sessionId``, that server silently unwired -- and so is a MALFORMED stdio
-       element, answered with the element dropped. An ``sse`` element is the one
-       the adapter may instead name and refuse, failing the whole session. Both
-       dispositions are measured rather than assumed, because each makes the
-       client-side narrowing load-bearing on its own: an accepted element is a
-       server no error reports missing, and a refused one is a whole session lost
-       over one spec entry. What is NOT admitted is a third answer, where the
-       adapter reports having wired a transport its own ``mcpCapabilities`` denies.
-
-    A fabricated API key in a throwaway ``CODEX_HOME`` is what gets past the
-    adapter's auth check, which fires BEFORE it looks at ``mcpServers`` (verified:
-    without it every shape above answers ``-32000 Authentication required``
-    identically, so the run would prove nothing). ``session/new`` performs no
-    model call, so nothing is sent anywhere and the key never leaves the temp
-    directory.
+    A fake API key in a temp ``CODEX_HOME`` passes the auth check, which runs before
+    ``mcpServers`` is read (else every shape answers ``-32000``). ``session/new`` makes no
+    model call, so the key never leaves the temp directory.
     """
     _require_codex_acp(with_node=True)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as w:
@@ -518,11 +488,8 @@ def test_real_codex_acp_accepts_the_crew_stdio_element():
                 str(stub),
                 shutil.which("node") or "node",
             ],
-            # A BACKSTOP, not the control. The driver bounds each of its four
-            # adapter runs itself and reaps in a finally, so its own worst case is
-            # well inside this. Reaching it means the driver was killed before it
-            # could reap -- which is why the runner kills the whole process group
-            # rather than the driver alone.
+            # A backstop: the driver bounds each adapter run itself. Reaching it means the
+            # driver died before it could reap, hence the process-group kill.
             timeout=540,
             cwd=root / "work",
         )
@@ -555,14 +522,8 @@ def test_real_codex_acp_accepts_the_crew_stdio_element():
         assert "PATH" in child["env"]
         assert "STUB_MCP_REPORT" in child["env"]
 
-        # 4: what the adapter does with a transport its own advertisement denies,
-        # and it is TWO measured answers keyed on the element's shape -- each pinned
-        # exactly, because a hedge admitting either would let the contract drift.
-        #
-        # A schema-complete sse element (with the required `headers` array, which
-        # is the shape Crew's own translation emits) is named and REFUSED, and the
-        # refusal fails the WHOLE session/new -- every server in the array lost over
-        # one entry. That is the cost the narrowing exists to avoid on Crew's array.
+        # 4: an element the adapter will not take fails the whole session/new.
+        # A complete sse element (with `headers`, as Crew emits) is named and refused.
         assert not measured["sse_ok"] and measured["sse_error"], (
             "codex-acp accepted a schema-complete sse element it advertises it does not "
             f"support: ok={measured['sse_ok']!r} error={measured['sse_error']!r}. "
@@ -573,46 +534,56 @@ def test_real_codex_acp_accepts_the_crew_stdio_element():
             "not name the transport, so this measures something other than the "
             f"transport check: {measured['sse_error']!r}\n" + context
         )
-        # A schema-INCOMPLETE sse element (no `headers`) does not parse as sse at
-        # all; it falls to the untagged variant and is ACCEPTED, the server silently
-        # never wired. Nothing downstream reports it. Both dispositions make the
-        # client-side narrowing load-bearing, from opposite directions.
-        assert measured["sse_bare_ok"] and not measured["sse_bare_error"], (
-            "codex-acp no longer accepts a headerless sse element silently: "
-            f"ok={measured['sse_bare_ok']!r} error={measured['sse_bare_error']!r}. "
-            "Re-measure before changing this assertion.\n" + context
-        )
-        assert measured["unknown_type_ok"] and not measured["unknown_type_error"], (
-            "codex-acp refused a meaningless transport type. The filter keeps only "
-            "POSITIVELY advertised transports because the adapter validates the tag "
-            "not at all, and this is the control for the sse measurement above.\n" + context
-        )
-        assert measured["malformed_ok"], (
-            "a malformed stdio element fails the whole session/new. The translator "
-            "degrades on a bad spec entry rather than raising, so this would turn "
-            "one hand-edited spec line into a dead session.\n" + context
+        # On 2.3.0+ the array is schema-validated, so an element that parses as no
+        # variant (headerless sse, unknown tag, stdio with no `command`) gets -32602.
+        for shape in ("sse_bare", "unknown_type", "malformed"):
+            assert not measured[f"{shape}_ok"] and (
+                (measured[f"{shape}_error"] or {}).get("code") == -32602
+            ), (
+                f"codex-acp no longer refuses the {shape} element with -32602: "
+                f"ok={measured[f'{shape}_ok']!r} error={measured[f'{shape}_error']!r}. "
+                "Re-measure before changing this assertion.\n" + context
+            )
+        # So Crew must never send those shapes. The translator skips an entry with
+        # no command and no url, and the filter drops a tag nobody advertised.
+        assert session_mcp.acp_server_element("no-command", {"args": []}) is None
+        assert (
+            drop_unadvertised_transports(
+                [{"name": "junk", "type": "nonsense-type", "url": "http://x/j"}],
+                measured["mcp_capabilities"],
+            )
+            == []
         )
         # The advertisement the client captures and the filter consumes, so this is
         # also the assertion that the two agree on a real adapter.
         assert measured["mcp_capabilities"]["sse"] is False
         assert measured["mcp_capabilities"]["http"] is True
 
-        # 5: the FOLD, which `codex_name` reproduces and the projection's
-        # control-plane safety rests on. Two elements were sent, `"probe  one"`
-        # (two spaces) and `"probe__one"`. Under codex's per-character rule both
-        # register as `probe__one`, so `insert` leaves ONE slot and only one child
-        # launches; under a collapsing fold they would be two distinct names and
-        # both would. Exactly one child is therefore the measurement that the
-        # per-character rule holds -- and that a collapsing fold (which is what
-        # manufactured the control-plane collision) is NOT what the adapter does.
-        assert measured["fold_session_ok"], "the fold probe's session/new failed\n" + context
-        assert len(measured["fold_children"]) == 1, (
-            "codex-acp no longer folds whitespace per character: two names that this "
-            "rule maps together launched separately, so `codex_name` and the "
-            "control-plane collision argument both need re-deriving.\n"
-            f"children launched: {measured['fold_children']}\n" + context
+        # 5: the per-character fold `codex_name` reproduces. `"probe  one"` and
+        # `"probe__one"` both fold to `probe__one`, and the adapter refuses the whole
+        # session/new over the clash, naming the second element (2.3.0 accepted both
+        # and launched one child). A collapsing fold would see two names and accept.
+        fold_error = measured["fold_error"] or {}
+        assert (
+            not measured["fold_session_ok"]
+            and fold_error.get("code") == -32602
+            and (fold_error.get("data") or {}).get("name") == "probe__one"
+            and not measured["fold_children"]
+        ), (
+            "codex-acp no longer refuses two names that fold together per character, "
+            "so `codex_name` and the control-plane collision argument both need "
+            f"re-deriving: ok={measured['fold_session_ok']!r} error={fold_error!r} "
+            f"children launched: {measured['fold_children']}. "
+            "Re-measure before changing this assertion.\n" + context
         )
         assert codex_name("probe  one") == codex_name("probe__one") == "probe__one"
+        # So Crew must never send such a pair: the projection keeps the first.
+        assert [
+            element["name"]
+            for element in codex_elements(
+                [{"name": "probe  one", "command": "x"}, {"name": "probe__one", "command": "y"}]
+            )
+        ] == ["probe__one"]
         assert (
             drop_unadvertised_transports(
                 [{"name": "remote", "type": "sse", "url": "http://x/sse", "headers": []}],
@@ -732,26 +703,15 @@ def test_real_codex_acp_session_close_evicts():
     """ANTI-DRIFT GUARD for ``CodexHarness.teardown`` and codex's membership in
     ``ACP_BACKENDS_SESSION_EVICTION``.
 
-    Both rest on one measured fact about the installed adapter: ``session/close``,
-    sent as a REQUEST, makes the sessionId stop answering. If a codex-acp release
-    changed that -- close becoming a no-op, or silently turning into a notification
-    -- every path that creates and destroys codex sessions on the shared runtime
-    (background handles, warm pooled reuse, the entitlement probe) would leak one
-    resident session per call, with nothing red to say so. This is where it goes red.
+    Without eviction on ``session/close`` every codex session on the shared runtime would
+    leak silently.
 
-    Three claims, each one the harness docstring makes:
+    1. After close as a request the session is gone. The oracle is
+       ``session/set_config_option``: ``configOptions`` when live, an error when evicted.
+    2. Close as a notification does not evict, so ``notification=False`` is load-bearing.
+    3. Close is idempotent and the process still opens fresh sessions.
 
-    1. Before close the session is live; after close, as a request, it is not.
-       The oracle is ``session/set_config_option`` on the same id, which answers
-       ``configOptions`` on a live session and an error frame on an evicted one.
-    2. Close as a NOTIFICATION does not evict. This is why ``notification=False``
-       is load-bearing rather than a delivery detail: the wrong form fails silent.
-    3. Close is idempotent and leaves the process able to open fresh sessions, so
-       a double-terminate is safe and a teardown never costs the shared process.
-
-    Same credential arrangement as the sibling live test: a fabricated key in a
-    throwaway ``CODEX_HOME`` gets past the auth check that fires before
-    ``session/new``; nothing here performs a model call, so nothing leaves the box.
+    A fake key in a temp ``CODEX_HOME`` passes auth; no model call is made.
     """
     _require_codex_acp(with_node=True)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as w:
@@ -907,39 +867,17 @@ print(json.dumps(out))
 def test_real_codex_acp_app_server_sits_at_core_rss_depth():
     """ANTI-DRIFT GUARD for ``CodexHarness.CORE_RSS_DEPTH``.
 
-    The core-scope recycle guard measures RSS over ``CORE_RSS_DEPTH`` generations
-    below the adapter and holds that against ``CORE_RSS_CEILING_MB``. The scope
-    rests on one structural fact about the installed adapter: ``codex app-server``
-    is a DIRECT child of the Node process, one generation down, before any sandbox
-    wrapper. Every existing pin on the constant is static -- the contract test checks
-    it travels with its ceiling, the harness test checks the wrapper arithmetic, the
-    runtime test checks the depth is consumed -- so an adapter release that inserts a
-    launcher generation would move app-server OUT of the measured scope with nothing
-    red to say so: the probe would sum a flat ~100 MB of adapter forever, the
-    ceiling would never trip, and a genuine app-server leak would be invisible.
-    This is where that goes red.
+    The recycle guard sums RSS over ``CORE_RSS_DEPTH`` generations below the adapter. If a
+    release inserted a launcher generation, app-server would leave the measured scope and a
+    real leak would never trip ``CORE_RSS_CEILING_MB``; every other pin is static.
 
-    Two claims:
+    1. ``codex app-server`` is within ``CORE_RSS_DEPTH``, walked by the guard's own
+       ``_iter_descendant_pids``. That reads ``/proc``, so it is gated on Linux through
+       ``require_real_adapter`` (a ``skipif`` would hide a lane that must run it).
+    2. It sits at exactly ``CORE_RSS_DEPTH`` (a plain spawn has ``wrapper_generations=0``).
 
-    1. ``codex app-server`` is reachable within ``CORE_RSS_DEPTH`` of the spawned
-       pid, walked by ``_iter_descendant_pids`` -- the reader the recycle guard
-       itself uses, so the test measures the guard's own scope and not a proxy.
-       That reader is the kernel's ``/proc`` child lists, so the pin is a Linux
-       fact and is gated on Linux the way the adapter itself is gated: through
-       ``require_real_adapter``, which skips a local run elsewhere and FAILS a
-       lane that declared the pin must run (``KIROCREW_E2E_REQUIRE=1``). A
-       ``skipif`` would restore the silence that gate exists to remove.
-    2. It sits at exactly ``CORE_RSS_DEPTH``. A plain spawn has
-       ``wrapper_generations=0``, so ``rss_depth == CORE_RSS_DEPTH`` and the constant
-       IS the generation; a refused ``session/new`` fails rather than skips, because
-       a silent skip is how a ratchet goes quiet.
-
-    The constant is asserted, not resolved from the live tree: a wrong constant must
-    fail here, not be quietly replaced by a runtime observation of a third-party
-    process tree. ``session/new`` is sent so the walk happens after app-server has
-    answered a request, not merely been forked. Same credential arrangement as the
-    sibling live tests: a fabricated key in a throwaway ``CODEX_HOME`` gets past the
-    auth check that fires before ``session/new``; nothing performs a model call.
+    The constant is asserted, not read from the live tree. ``session/new`` is sent so
+    app-server has answered a request; a refused one fails rather than skips.
     """
     _require_codex_acp(with_node=True)
     require_real_adapter(
@@ -979,9 +917,8 @@ def test_real_codex_acp_app_server_sits_at_core_rss_depth():
         except (ValueError, IndexError):
             pytest.fail("the codex-acp depth driver produced no measurement\n" + context)
 
-        # A refused credential is adapter drift, not "nothing to measure": the
-        # fabricated key exists to get past the auth check, and a ratchet that
-        # skipped here would go quiet on exactly the release this guard is for.
+        # A refused credential is adapter drift: skipping would go quiet on exactly the
+        # release this guard is for.
         assert m.get("new_error") is None, (
             f"session/new was refused ({m.get('new_error')!r}); the fabricated-credential "
             "arrangement no longer reaches app-server -- re-measure before trusting the "
@@ -994,9 +931,7 @@ def test_real_codex_acp_app_server_sits_at_core_rss_depth():
             f"no `codex app-server` within CORE_RSS_DEPTH={CodexHarness.CORE_RSS_DEPTH} of "
             "the adapter; the core-scope recycle guard is measuring the wrong processes\n" + context
         )
-        # 2. exactly the generation the constant names, compared against the
-        # constant itself so an edit to CORE_RSS_DEPTH that the tree does not
-        # justify goes red here.
+        # 2. exactly the generation the constant names.
         assert m["app_server_depth"] == CodexHarness.CORE_RSS_DEPTH, (
             f"`codex app-server` sits at depth {m['app_server_depth']}, not "
             f"CORE_RSS_DEPTH={CodexHarness.CORE_RSS_DEPTH}; re-measure the constant against "
@@ -1009,23 +944,18 @@ def test_the_installed_adapter_still_builds_the_frames_the_refusal_reads():
     """The frame VOCABULARY the deny channel keys on, pinned against the adapter.
 
     Three things identify a codex MCP call to Crew: the ``tool_call`` frame's
-    ``rawInput = {server, tool, arguments}`` (``mcpInput``), its
+    ``rawInput = {server, tool, arguments}`` (``McpToolReporter``), its
     ``_meta.is_mcp_tool_call`` marker, and the approval request's
     ``_meta.is_mcp_tool_approval`` marker with ``cancel`` as its reject option
-    (``buildMcpPermissionRequest`` / ``McpApprovalOptionId``). All three come from
-    one builder in codex-acp, so a release that reshapes them blinds the per-call
-    refusal, the unidentified-approval refusal and the tripwire together -- the
-    coordinated drift the design review names. Observing them on the wire needs a
-    model to call a tool; observing them in the adapter's own shipped source does
-    not, and the entry the spawn resolves IS that source. Gated like its siblings:
-    a skip where the adapter is absent, a failure where a lane requires it, and a
-    red where it is present and has drifted.
+    (``buildMcpPermissionRequest`` / ``McpApprovalOptionId``). One builder makes all three,
+    so a reshape blinds every refusal at once. Read from the shipped source the spawn
+    resolves, since seeing them on the wire needs a model call.
     """
     _require_codex_acp()
     assert _ENTRY is not None
     source = _ENTRY.read_text(encoding="utf-8", errors="replace")
     for needle in (
-        "return { server: item.server, tool: item.tool, arguments: item.arguments };",
+        "input: { server, tool, arguments: item.arguments },",
         "is_mcp_tool_call: true",
         "is_mcp_tool_approval: true",
         'Cancel: "cancel"',
@@ -1039,17 +969,11 @@ def test_the_installed_adapter_still_builds_the_frames_the_refusal_reads():
 def test_the_real_adapter_guard_is_reachable_at_all(monkeypatch):
     """A skip-only guard is a guard nobody notices has stopped running.
 
-    This does not assert the adapter is installed -- most runners have none, and
-    the lane that installs it enforces presence with ``KIROCREW_E2E_REQUIRE``
-    instead. It asserts the RESOLVER the guard
-    reads is the spawn's own, so a rename there cannot turn the guard permanently
-    green without anyone seeing it.
+    It asserts the resolver the guard reads is the spawn's own, so a rename there cannot
+    turn the guard green unseen; presence is enforced by ``KIROCREW_E2E_REQUIRE``.
 
-    The ladder's one spawn is ``mise which <adapter>`` through ``_mise_which``. That
-    seam is pinned to a recording fake: a real ``mise`` is a version manager that
-    may fetch toolchains, and it is a host program this test is not about. What the
-    fake records -- that the ladder asked mise for THIS adapter's binary -- is the
-    "spawn's own resolver" fact the test exists to pin.
+    ``_mise_which`` is a recording fake because a real ``mise`` may fetch toolchains; that
+    the ladder asked mise for this adapter is the fact pinned.
     """
     from kiro_crew.acp import client as client_mod
     from kiro_crew.acp.client import CODEX_ACP_BIN, _resolve_codex_acp_bin
@@ -1313,48 +1237,18 @@ command = "/bin/sh"
 def test_real_codex_acp_load_after_close_restores():
     """ANTI-DRIFT GUARD for codex's membership in ``ACP_BACKENDS_SESSION_SHARING``.
 
-    The sibling above measures that ``session/close`` makes the sessionId stop
-    answering. That alone would argue codex OUT of sharing, and for a while it did.
-    This measures the other half of the same verb: the Codex thread's own record
-    SURVIVES the close, so ``session/load`` restores the conversation and a shared
-    subagent stays continuable after the runtime that served it is gone.
+    ``session/close`` evicts the id, but the thread's record survives, so ``session/load``
+    restores it and a shared subagent stays continuable.
 
-    Three claims, each one the sharing set's comment makes:
+    1. After a close, ``session/load`` on the same id answers what only turn one taught it.
+    2. The load also works from a restarted adapter over the same ``CODEX_HOME``, the shape
+       ``spawn_continue`` takes; a same-process load could come from adapter memory.
+    3. ``session/delete`` archives the thread and a later load refuses.
 
-    1. After a close, ``session/load`` on the SAME id succeeds and the session then
-       answers a question only the first turn could have taught it.
-    2. The same load succeeds from a RESTARTED adapter process over the same
-       ``CODEX_HOME``. This is the shape ``spawn_continue`` actually takes -- the
-       parent's runtime is usually dead by then -- and it is the claim that cannot be
-       inferred from the first, because a same-process load could have been served
-       from adapter memory.
-    3. ``session/delete`` ARCHIVES the thread and a load afterwards refuses. Release
-       therefore has a verb that genuinely disposes, and ``close`` is demonstrably
-       not it.
-
-    Unlike its sibling this test PROMPTS, so it needs a codex build whose credential
-    this host actually holds. The spend opt-in below is the ONE gate that decides
-    whether it runs; every other precondition -- codex-acp, node, ``CODEX_PATH``, a
-    resolvable provider, a prompt that completes -- is a FAILURE past that gate,
-    because the opt-in is a declaration that this host can run it. None of them may
-    be a ``skipif``: ``test_real_adapter_gate.py`` forbids one on ``_ENTRY`` in a
-    guarded file, on the ground that a skipif cannot fail and so restores exactly
-    the silence the lane removes.
-
-    It deliberately does NOT carry ``@pytest.mark.real_adapter``, and adding one would
-    turn the contract lane red rather than widen its coverage. That lane installs
-    adapters from a pinned manifest and then asserts on its own junit report that no
-    SELECTED case was skipped; it has no model credential and does not set the spend
-    opt-in below, so a marked case here would be selected and then skip, which is the
-    exact shape that assertion exists to refuse. The lane's floor counts the contracts
-    it can actually measure, and this one is not among them. What covers this file in
-    CI is ``test_provider_config_only_excludes_process_configuration``, which carries
-    no marker and no skip.
-
-    ``CODEX_PATH`` is configuration, not consent to spend model tokens, so prompting
-    also requires the dedicated opt-in. This is the only test in this file that sends
-    ``session/prompt``; the other two live tests handshake and inspect session state
-    without a model call, so they carry no such gate.
+    This test prompts, so the spend opt-in is the one gate; past it every missing
+    precondition fails, because ``test_real_adapter_gate.py`` forbids a ``skipif`` on
+    ``_ENTRY``. It carries no ``@pytest.mark.real_adapter``: that lane has no credential and
+    refuses a selected case that skips. ``CODEX_PATH`` alone is not consent to spend tokens.
     """
     if _ENTRY is None:
         pytest.fail(
@@ -1636,7 +1530,7 @@ try:
         out["steer_reached_model"] = any("STEER-MID-TURN" in e.get("body", "") for e in log[(held or [0])[0] + 1:])
         out["close"] = a.call("session/close", {"sessionId": sid})
         mark = len(a.frames)
-        out["load_same"] = a.call("session/load", {"sessionId": sid, "cwd": work, "mcpServers": []})
+        out["load_same"] = a.call("session/resume", {"sessionId": sid, "cwd": work, "mcpServers": []})
         a.until(lambda m: False, 3)
         out["load_same_replay"] = "TURN-ONE-PELICAN" in json.dumps(since(a, mark, sid))
         out["recall_same"] = a.call("session/prompt", {"sessionId": sid, "prompt": text("RECALL-SAME: which word?")})
@@ -1650,7 +1544,7 @@ if out.get("sid"):
     try:
         b.call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {}}})
         mark = len(b.frames)
-        out["load_fresh"] = b.call("session/load", {"sessionId": sid, "cwd": work, "mcpServers": []})
+        out["load_fresh"] = b.call("session/resume", {"sessionId": sid, "cwd": work, "mcpServers": []})
         b.until(lambda m: False, 3)
         out["load_fresh_replay"] = "TURN-ONE-PELICAN" in json.dumps(since(b, mark, sid))
         out["recall_fresh"] = b.call("session/prompt", {"sessionId": sid, "prompt": text("RECALL-FRESH: which word?")})
@@ -1715,8 +1609,11 @@ def test_real_codex_acp_advertises_image_prompts(codex_turns):
 @pytest.mark.real_adapter
 def test_real_codex_acp_steer_is_injected_into_the_running_turn(codex_turns):
     """Codex's membership in ``ACP_BACKENDS_STEERING_REQUEST`` (see ``backends_turns``)."""
-    from kiro_crew.acp.client_turn_control import steering_advertised
-    from kiro_crew.acp.types import STEERING_INJECTED, STEERING_STARTED_NEW_TURN
+    from kiro_crew.acp.types import (
+        STEERING_INJECTED,
+        STEERING_STARTED_NEW_TURN,
+        steering_advertised,
+    )
 
     m, ctx = codex_turns, codex_turns["_context"]
     assert steering_advertised(m.get("init")), ctx
@@ -1765,7 +1662,7 @@ def test_real_codex_acp_compact_pair_reads_as_started_then_completed(codex_turns
 
 @pytest.mark.real_adapter
 def test_real_codex_acp_closed_session_loads_again(codex_turns):
-    """Codex's membership in ``ACP_BACKENDS_SESSION_SHARING``: close, then load restores."""
+    """Codex's membership in ``ACP_BACKENDS_SESSION_SHARING``: close, then resume restores."""
     m, ctx = codex_turns, codex_turns["_context"]
     close = m.get("close") or {}
     assert "result" in close and not close.get("error"), ctx

@@ -47,10 +47,7 @@ Deliberately NOT violations (continued):
 * a site carrying ``# lockdown-ok: <reason>`` on the lockdown line. The reason
   is mandatory, and there are three legitimate kinds: a load-time re-assert; a
   file that holds no data; or a call site where a REVIEWED decision says the
-  helper must not be used here at all -- ``workflows/store.py::save`` runs on
-  the event loop, where ``restrict_to_owner``'s Windows DACL write costs an
-  unbounded SMB round-trip on a network-homed data home, so #5228 settled it on
-  POSIX ``chmod`` with a ``_redact``-ed payload.
+  helper must not be used here at all.
 
   The marker and ``KNOWN_UNCONVERTED`` are not interchangeable, and picking the
   wrong one misreports the site. ``KNOWN_UNCONVERTED`` means "this SHOULD be
@@ -103,7 +100,8 @@ GROUP_OTHER_BITS = 0o077
 #: exact defect (see ``workflows/store.py`` before this checker landed).
 WRITE_DESTINATION_ARG = {
     "atomic_write": 0,
-    # This repo's private JSON writer (agent.py): mkstemp + write + rename, so
+    # This repo's private JSON writer (agent_parts/spec_files.py, reached as
+    # ``kiro_crew.agent._atomic_json_write``): mkstemp + write + rename, so
     # the payload lands at the FINAL path when it returns. It is not
     # ``atomic_write`` and takes no ``restrict_to_owner``, so a lockdown after it
     # is the #5307 shape -- and it is the single most widely used writer in the
@@ -188,9 +186,7 @@ SUPPRESS_RE = re.compile(r"#\s*lockdown-ok\s*:\s*(?P<reason>\S.*)$")
 #: added to an allowlisted function would be suppressed along with the tracked
 #: one, so an allowlist entry would quietly widen into a whole-function waiver.
 KNOWN_UNCONVERTED: dict[str, tuple[str, str]] = {
-    # Empty: #5493 converted denied_commands; this PR converts write_pod_config
-    # and snapshot._do_merge, and annotates sel._append_lines_locked lockdown-ok
-    # (same event-loop reason as #5228). Shrink-only: do not re-add a
+    # Empty: every tracked site is converted. Shrink-only: do not re-add a
     # converted site.
 }
 

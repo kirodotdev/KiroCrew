@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from kiro_crew.slack.gateway import (
         HEARTBEAT_KEY,
         HEARTBEAT_TASK_TIMEOUT_SECS,
+        UNATTENDED_MCP_WAIT_SECS,
         AgentTurnUsage,
         Any,
         Callable,
@@ -29,25 +30,31 @@ if TYPE_CHECKING:
         ToolApprovalPolicy,
         _annotate_model_fallback,
         _build_heartbeat_hooks,
+        classify_stop_reason,
         configured_fallback_chain,
         consume_reinjection,
+        declared_mcp_not_ready_change,
         is_keep_response,
         logger,
+        note_turn_landed,
         persist_token_record_async,
         provider_last_turn_usage,
         read_context_tokens,
         read_effective_agent,
         rearm_reinjection,
+        record_interaction_event,
         redact_and_truncate,
         redact_credentials,
         redact_exfiltration_urls,
         redact_log_via_context,
+        reinjection_landed,
         rollback_skill_bodies,
         run_in_embed_pool,
         session_store_for_turn,
         stop_reason_landed,
         stream_and_collect,
         strip_keep_sentinel,
+        wait_for_declared_mcp,
     )
 
 
@@ -59,15 +66,21 @@ async def _persist_turn_row(
     surface: str,
     agent_fallback: Callable[[], str],
     t0: float,
+    trigger: str = "other",
     usage: AgentTurnUsage | None = None,
 ) -> None:
     """Persist one per-turn usage row for a background dispatch surface.
 
-    The heartbeat and monitor surfaces — each with a success and a timeout twin —
-    share this one implementation rather than each carrying its own copy of the
-    block. Best-effort: a persistence failure is logged at debug and never
-    propagates into the background loop, since a dropped analytics row must not
-    abort a live turn.
+    ``trigger`` is who started the turn (``metrics.usage_attrs``):
+    ``heartbeat`` for a heartbeat task, ``monitor`` for a monitor wake. A
+    caller that passes nothing records ``other``, never ``user``.
+
+    The heartbeat and monitor surfaces — each with a success and a timeout twin,
+    the heartbeat also with a third writer for a turn that raises — share this
+    one implementation rather than each carrying its own copy of the block.
+    Best-effort: a persistence failure is logged at debug and never propagates
+    into the background loop, since a dropped analytics row must not abort a
+    live turn.
 
     ``agent_fallback`` is a zero-arg callable, invoked INSIDE the try/except and
     only when ``read_effective_agent`` yields nothing — the short-circuit
@@ -94,6 +107,7 @@ async def _persist_turn_row(
             context_window=_window,
             elapsed_ms=int((time.monotonic() - t0) * 1000),
             model_source=client,
+            trigger=trigger,
         )
     except Exception:
         logger.debug("usage row (%s) persist failed", surface, exc_info=True)
@@ -115,7 +129,13 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
     # once-at-init snapshot would let a heartbeat session keep enforcing a
     # just-disabled rule — or skip a just-added one — until restart.
     assert self.ctx_builder is not None
+    # Imported here: this module's functions run on the gateway's globals (see the
+    # module docstring), so a module-level import would not be in scope.
+    import kiro_crew.hooks as hooks_mod
+    from kiro_crew.channel_spec_hooks import SessionSpecGate
+    from kiro_crew.tracing import surfaces as trace_surfaces
 
+    @trace_surfaces.rooted(trace_surfaces.TRIGGER_HEARTBEAT)
     async def _heartbeat_task(task_text: str, deliver: str) -> str | None:
         assert self.sessions is not None
         assert self.ctx_builder is not None
@@ -125,11 +145,19 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
         # without a gateway restart (cross-surface consistency).
         heartbeat_hooks = _build_heartbeat_hooks(self.ctx_builder.hooks)
         _acquired = False
+        # Whether the turn began, so a raise before it writes no usage row.
+        _turn_started = False
+        # A turn that timed out or wrote nothing has not said the task is
+        # finished: its notice is delivered and the line is kept.
+        kept_unfinished = False
         # Whether this task's prompt landed, read from its completion's stop
         # reason, so the finally can settle the skill-body record its build
         # wrote: a prompt that never landed must not leave the next task of
         # this cycle a pointer to a body the session never received.
         _turn_landed = False
+        # Whether its context is in the conversation, which a capped turn also
+        # counts as (``reinjection_landed``); the re-arm reads it.
+        _reinjection_landed = False
         _turn_stop: dict[str, str | None] = {"reason": None}
         # Whether the backend compacted the session during this task's turn,
         # which drops the skill bodies and session-start context earlier
@@ -160,6 +188,10 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 agent="kirocrew-heartbeat",
             )
             _acquired = True
+            if is_new:
+                # Unattended: hold the first prompt (bounded) for the agent spec's
+                # MCP servers, which nobody can reconnect during a heartbeat.
+                await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
 
             # Prepend an unmissable HEARTBEAT_KEEP reminder to every task
             # text before message build.  This survives context
@@ -180,10 +212,22 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 self.ctx_builder.build_message,
                 injected,
                 is_new,
+                # Unattended: no user reads a heartbeat turn live.
+                interactive=False,
                 memory_store=_memory_store,
                 needs_reinjection=_needs_reinjection,
                 skill_bodies_session=session_key,
+                # Triggers read the task as the operator wrote it, never the
+                # HEARTBEAT_KEEP reminder prepended above.
+                skill_trigger_text=task_text,
             )
+
+            # Ask the session's spec PreToolUse hooks only where ``_hb``'s governance lets a
+            # script hook run; by default it resolves deny-all and the allowlist alone decides.
+            hooks_off = await asyncio.to_thread(
+                hooks_mod._script_hooks_capability_denied, session_key
+            )
+            spec_gate = None if hooks_off else SessionSpecGate(client, session_key)
 
             # A heartbeat turn runs unattended. Bound it with a hard deadline
             # (mirrors cron's _execute_with_timeout) as defense in depth so
@@ -200,6 +244,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
             # Clock started outside wait_for so BOTH the success path and the
             # TimeoutError branch below can report the real elapsed time.
             _turn_t0 = time.monotonic()
+            _turn_started = True
             result_text = await asyncio.wait_for(
                 stream_and_collect(
                     client,
@@ -207,17 +252,62 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                     approval_policy=ToolApprovalPolicy.HOOK_BASED,
                     hooks=heartbeat_hooks,
                     on_tool_approval=self._heartbeat_approval,
+                    # Nobody watches a heartbeat task: a governance check that
+                    # cannot be evaluated refuses the call.
+                    unattended=True,
                     on_complete=_note_complete,
                     on_compaction=_note_compaction,
                     fallback_models=configured_fallback_chain(),
+                    spec_hooks=spec_gate,
                 ),
                 timeout=HEARTBEAT_TASK_TIMEOUT_SECS,
             )
             _turn_landed = stop_reason_landed(_turn_stop["reason"])
+            _reinjection_landed = reinjection_landed(_turn_stop["reason"])
+            if _turn_landed:
+                note_turn_landed(self.sessions, session_key)
+                # Per-interaction telemetry, as every landed-turn engine reports it.
+                record_interaction_event(client, session_key, "heartbeat")
 
-            if not result_text:
-                result_text = "_No response._"
-            result_text = _annotate_model_fallback(result_text, client)
+            if not result_text.strip():
+                # An empty reply says nothing about whether the work is
+                # done, so it is handled like a timeout, not a completion.
+                logger.info(
+                    "Heartbeat task wrote no reply, keeping: %s",
+                    redact_log_via_context(task_text)[:80],
+                )
+                kept_unfinished = True
+                result_text = (
+                    "_Heartbeat task turn wrote no reply. It stays in HEARTBEAT.md "
+                    "and runs again next beat._"
+                )
+            elif _turn_stop["reason"] and not classify_stop_reason(_turn_stop["reason"]).is_success:
+                # The engine cut the turn (request or output cap, refusal, a
+                # cancel, an error): its text is a partial answer, so the task
+                # is not finished. ``end_turn`` and an empty reason stay done.
+                logger.info(
+                    "Heartbeat task turn stopped early (%s), keeping: %s",
+                    _turn_stop["reason"],
+                    redact_log_via_context(task_text)[:80],
+                )
+                kept_unfinished = True
+                result_text = (
+                    f"_Heartbeat task turn stopped early ({_turn_stop['reason'][:60]}). "
+                    "It stays in HEARTBEAT.md and runs again next beat._\n\n" + result_text
+                )
+            result_text = _annotate_model_fallback(
+                result_text, client, stop_reason=_turn_stop["reason"]
+            )
+            # A HEARTBEAT_KEEP result is not delivered, so it does not count as printed.
+            # Keyed on the deliver target too: same-text tasks bound for
+            # different channels each warn their own channel.
+            _missing = declared_mcp_not_ready_change(
+                client,
+                f"{session_key}:{deliver}:{task_text}",
+                record=not is_keep_response(result_text),
+            )
+            if _missing:
+                result_text = f"Warning: {_missing}.\n\n{result_text}"
 
             # ── Per-turn usage row: attribute heartbeat spend. ──
             await _persist_turn_row(
@@ -227,6 +317,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 surface="heartbeat",
                 agent_fallback=lambda: "kirocrew-heartbeat",
                 t0=_turn_t0,
+                trigger="heartbeat",
             )
         except asyncio.TimeoutError:
             # Tear down the in-flight turn so the underlying claude-agent-acp
@@ -258,18 +349,33 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 surface="heartbeat",
                 agent_fallback=lambda: "kirocrew-heartbeat",
                 t0=_turn_t0,
+                trigger="heartbeat",
             )
             try:
                 await self.sessions.reset(session_key)
             except Exception:
                 logger.warning("Heartbeat: session reset after timeout failed", exc_info=True)
             # Produce a graceful incomplete result rather than crashing the loop.
+            # The task stays in HEARTBEAT.md and runs again next beat.
+            kept_unfinished = True
             result_text = (
                 f"_Heartbeat task timed out after {HEARTBEAT_TASK_TIMEOUT_SECS}s "
-                "and was cancelled._"
+                "and was cancelled. It stays in HEARTBEAT.md and runs again next beat._"
             )
         except Exception:
             logger.exception("Heartbeat task failed: %s", task_text[:80])
+            # A turn the backend billed and then failed spent real credits: its
+            # row is written before the exception propagates unchanged.
+            if _turn_started:
+                await _persist_turn_row(
+                    client,
+                    session_key,
+                    provider=(self._cfg.agent.provider if hasattr(self, "_cfg") else "acp"),
+                    surface="heartbeat",
+                    agent_fallback=lambda: "kirocrew-heartbeat",
+                    t0=_turn_t0,
+                    trigger="heartbeat",
+                )
             raise
         finally:
             if _acquired:
@@ -281,14 +387,14 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                     self.sessions,
                     session_key,
                     consumed=_needs_reinjection,
-                    landed=_turn_landed,
+                    landed=_reinjection_landed,
                     compacted=_turn_compaction["completed"],
                 )
                 rollback_skill_bodies(self.ctx_builder, session_key, landed=_turn_landed)
                 # Release the per-session semaphore so the next task in
                 # this cycle (asyncio.gather'd) can acquire the SAME
                 # warm session.  Cycle-end teardown is handled by
-                # ``_recycle_heartbeat`` (called once after gather
+                # ``recycle_heartbeat`` (called once after gather
                 # completes) — see ``HeartbeatService._process_heartbeat_file``.
                 self.sessions.release(session_key)
 
@@ -297,7 +403,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
         display_text = strip_keep_sentinel(result_safe)
         # Only notify when task is complete — suppress delivery for
         # incomplete tasks (HEARTBEAT_KEEP) to avoid spamming every cycle.
-        if is_keep_response(result_safe):
+        if is_keep_response(result_safe) and not kept_unfinished:
             # Gate-side LOG line, so it takes the context spelling: a host with
             # a companion loaded must not have this text scanned with the
             # weaker OSS pass. Truncation comes AFTER redaction — the
@@ -314,11 +420,16 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
         else:
             task_safe = redact_and_truncate(task_text, 100)
             await self._deliver_result(
-                "💓 Heartbeat",
+                "Heartbeat",
                 task_safe,
                 display_text,
                 deliver,
             )
+        if kept_unfinished:
+            # Delivered above; the sentinel keeps the line for the next beat.
+            from kiro_crew.heartbeat import _KEEP_SENTINEL
+
+            return f"{result_safe}\n{_KEEP_SENTINEL}"
         return result_safe
 
     async def _on_cycle_end() -> None:
@@ -340,9 +451,29 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
         except Exception:
             logger.warning("Heartbeat: cycle-end recycle failed", exc_info=True)
 
+    async def _admitted_heartbeat_task(task_text: str, deliver: str) -> str | None:
+        # Shared Crew fair admission: a heartbeat is Crew automation. A refused
+        # task is skipped this beat and kept for the next one:
+        # ``_heartbeat_task`` never returns None, so None means it did not run.
+        from kiro_crew.heartbeat import _KEEP_SENTINEL
+        from kiro_crew.shared_crew.admission import OperationKind
+        from kiro_crew.shared_crew.turn_gate import run_admitted
+
+        result = await run_admitted(
+            _heartbeat_task(task_text, deliver),
+            session_key=HEARTBEAT_KEY,
+            text=task_text,
+            automation=True,
+            operation=OperationKind.BACKGROUND,
+            refused=lambda reason: logger.info(
+                "Heartbeat task skipped by fair admission (%s)", getattr(reason, "value", reason)
+            ),
+        )
+        return _KEEP_SENTINEL if result is None else result
+
     self.heartbeat_svc = HeartbeatService(
         memory=memory,
-        on_task=_heartbeat_task,
+        on_task=_admitted_heartbeat_task,
         consolidator=self.consolidator,
         on_cycle_end=_on_cycle_end,
     )

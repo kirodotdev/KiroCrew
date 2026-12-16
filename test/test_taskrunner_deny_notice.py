@@ -18,26 +18,35 @@ have no dashboard slot, and it must do the same.
 * ``task_planner`` denies inline, so a SOURCE-LEVEL guard enumerates every
   ``reject_tool(`` site there with a per-site verdict, and fails when a host deny
   is not steered or when the SEL row is not written before the steer.
+* A person-only directive (``set_project``, ...) a task runner turn calls is
+  refused and audited on that turn's own key: it leads the step's
+  result, and a JSON turn's text is left for its parse.
 """
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import pathlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import deny_notice_checks
 import pytest
+from redaction_structured_cases import github_classic
 
-from kiro_crew import llm_helpers, task_executor, task_planner
+from kiro_crew import llm_helpers, session_directive, task_executor, task_planner
 from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
 from kiro_crew.context import ContextBuilder
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_DENY, HookManager, ToolHookResult
 from kiro_crew.providers.base import LLMEvent
+from kiro_crew.sel import SecurityEventLog
 from kiro_crew.task_models import Project, Task
+from kiro_crew.taskrunner_parts import run_reporting
 
 _GENERIC = "User denied tool execution"
 _TAG = "[Kiro Crew host notice]"
@@ -77,7 +86,7 @@ class _Provider:
     def context_usage_pct(self) -> float:
         return self._pct.pop(0) if self._pct else 0.0
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return True
@@ -131,9 +140,11 @@ def _planner_ctx(result: ToolHookResult) -> MagicMock:
     return ctx
 
 
-async def _run_step(provider, ctx, *, on_tool_approval=None, tmp_path: Path) -> bool:
+async def _run_step(
+    provider, ctx, *, on_tool_approval=None, tmp_path: Path, task: Task | None = None
+) -> bool:
     run = Project(spec_path="t.md", spec_content="s", status="running", task_id="tid")
-    task = Task(index=1, title="T", description="d")
+    task = task or Task(index=1, title="T", description="d")
     run.tasks = [task]
     with patch.object(task_executor.KiroCrewConfig, "load") as cfg:
         cfg.return_value.agent.provider = "acp"
@@ -265,7 +276,7 @@ async def test_backend_without_steer_only_rejects(tmp_path):
 async def test_a_failing_steer_still_rejects(tmp_path):
     provider = _Provider()
 
-    async def _boom(message: str) -> bool:
+    async def _boom(message: str, *, origin: str = "user") -> bool:
         provider.calls.append("steer")
         raise RuntimeError("pipe closed")
 
@@ -284,7 +295,7 @@ async def test_audit_lands_before_the_steer(tmp_path, monkeypatch):
     monkeypatch.setattr(task_executor, "sel", lambda: fake_sel)
     provider = _Provider()
 
-    async def _steer(message: str) -> bool:
+    async def _steer(message: str, *, origin: str = "user") -> bool:
         order.append("steer")
         return True
 
@@ -300,15 +311,36 @@ async def test_audit_lands_before_the_steer(tmp_path, monkeypatch):
     assert row["outcome"] == "denied" and row["error"] == "hook_deny"
 
 
+class _AcknowledgingProvider(_Provider):
+    """kiro-cli folds the steered notice and has the model acknowledge it inline."""
+
+    async def stream(self, message: str):
+        yield LLMEvent(kind="permission_request", title="Run: git push", request_id="req-1")
+        yield LLMEvent(kind="text_chunk", text="Checking. [STEERING steer-83cc1f2a: The notice")
+        yield LLMEvent(kind="text_chunk", text=" named the rule.]I could not push the branch.")
+        yield LLMEvent(kind="complete")
+
+
+@pytest.mark.asyncio
+async def test_the_notices_steer_acknowledgement_is_not_in_the_steps_result(tmp_path):
+    """The ack is protocol: the step's recorded result is the answer."""
+    provider = _AcknowledgingProvider()
+    task = Task(index=1, title="T", description="d")
+    ctx = _ctx(ToolHookResult(action=TOOL_ALLOW))
+    # The refused push fails the step; its result still records the answer.
+    assert await _run_step(provider, ctx, tmp_path=tmp_path, task=task) is False
+    assert provider.calls == ["steer", "reject"], provider.calls
+    assert task.result == "Checking. I could not push the branch."
+
+
 @pytest.mark.asyncio
 async def test_agent_authored_text_is_redacted_before_it_reaches_the_model(tmp_path):
     provider = _Provider()
-    ctx = _ctx(
-        ToolHookResult(action=TOOL_DENY, reason="denied: token AKIAIOSFODNN7EXAMPLE1234 in args")
-    )
+    token = github_classic(seed=166)
+    ctx = _ctx(ToolHookResult(action=TOOL_DENY, reason=f"denied: token {token} in args"))
     await _run_step(provider, ctx, on_tool_approval=AsyncMock(return_value=True), tmp_path=tmp_path)
     (notice,) = provider.steered
-    assert "AKIAIOSFODNN7EXAMPLE1234" not in notice
+    assert token not in notice
 
 
 # ── Behavioural: task_planner (decomposition) ────────────────────────────────
@@ -351,8 +383,12 @@ class _Site:
 
 #: ``task_planner`` denies inline: audit, steer, reject at each site.
 _PLANNER_SITES = (
+    # The agent spec's own PreToolUse hooks, asked first.
+    _Site('"spec_hook_deny"', "host"),
     _Site('error="hook_deny"', "host"),
     _Site('error="no_hook_store"', "host"),
+    # An organisation's web ``ask`` (``web_ask_rule``): decomposition has nobody to ask.
+    _Site('error="web_ask_rule"', "host"),
 )
 
 _REJECT = re.compile(r"^\s*await \w+\.reject_tool\(")
@@ -379,7 +415,11 @@ def _site_for(sites: tuple[_Site, ...], lines: list[str], lo: int, hi: int) -> _
     return hits[0]
 
 
-class TestEveryHostDenyInTaskPlannerSteersFirst:
+class TestEveryHostDenyInTaskPlannerSteersFirst(
+    deny_notice_checks.EveryHostDenyIsPrecededByTheSharedSteer,
+    deny_notice_checks.EveryRejectAuditsBeforeTheSteer,
+    deny_notice_checks.EverySteerNamesItsCauseExplicitly,
+):
     MODULE = "task_planner.py"
     WINDOW = 8
     AUDIT_WINDOW = 20
@@ -395,44 +435,6 @@ class TestEveryHostDenyInTaskPlannerSteersFirst:
         lines = _lines(self.MODULE)
         seen = sorted(site.fingerprint for _i, site in self._walk(lines))
         assert seen == sorted(s.fingerprint for s in _PLANNER_SITES)
-
-    def test_every_host_deny_is_preceded_by_the_shared_steer(self):
-        lines = _lines(self.MODULE)
-        bare: list[int] = []
-        for i, site in self._walk(lines):
-            assert site.verdict == "host"
-            steers = [j for j in range(max(0, i - self.WINDOW), i) if _STEER.match(lines[j])]
-            if not steers:
-                bare.append(i + 1)
-        assert not bare, (
-            "these host denies hand the model kiro-cli's generic 'user denied' with "
-            f"nothing to correct it -- await _steer_host_deny(...) first: lines {bare}"
-        )
-
-    def test_every_reject_audits_before_the_steer(self):
-        lines = _lines(self.MODULE)
-        late: list[int] = []
-        previous = -1
-        for i, _site in self._walk(lines):
-            floor = max(0, i - self.AUDIT_WINDOW, previous + 1)
-            steers = [j for j in range(max(0, i - self.WINDOW), i) if _STEER.match(lines[j])]
-            audits = [j for j in range(floor, i) if _AUDIT.match(lines[j])]
-            if not audits or not steers or not audits[-1] < steers[-1]:
-                late.append(i + 1)
-            previous = i
-        assert not late, (
-            "the SEL row must be written before the steer and the reject, or a "
-            f"stalled pipe cancels the coroutine with the decision unaudited: lines {late}"
-        )
-
-    def test_every_steer_names_its_cause_explicitly(self):
-        lines = _lines(self.MODULE)
-        unnamed = [
-            i + 1
-            for i in _matches(_STEER, lines)
-            if "cause=DENY_CAUSE_" not in "\n".join(lines[i : i + self.WINDOW])
-        ]
-        assert not unnamed, unnamed
 
     def test_the_module_uses_the_shared_helper(self):
         assert task_planner._steer_host_deny is llm_helpers._steer_host_deny
@@ -512,3 +514,112 @@ def test_the_answer_scan_flags_the_wire_ports_own_answers():
         "async def f(wire, ask):\n    await wire.allow(ask)\n    await wire.refuse(ask, None)\n"
     )
     assert _answer_calls_in(source) == [2, 3]
+
+
+# ── Person-only directives on a task runner turn ─────────────────────────────
+
+_REFUSAL = "Error: set_project only works from a user-facing session"
+
+
+class _DirectiveProvider(_Provider):
+    """A turn that completes a ``set_project`` call, then answers *text*."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self._text = text
+
+    async def stream(self, message: str):
+        yield LLMEvent(
+            kind="tool_call",
+            tool_call_id="tc-1",
+            tool_name="set_project",
+            mcp_server_name=session_directive.CORE_MCP_SERVER,
+        )
+        yield LLMEvent(kind="tool_result", tool_call_id="tc-1", tool_final=True)
+        yield LLMEvent(kind="text_chunk", text=self._text)
+        yield LLMEvent(kind="complete")
+
+
+@pytest.fixture(name="directive_rows")
+def directive_rows_fixture(tmp_path, monkeypatch):
+    """A synchronous SEL under ``tmp_path``; returns a reader of its directive rows."""
+    monkeypatch.setattr(SecurityEventLog, "_instance", None)
+    SecurityEventLog(base_dir=tmp_path / "sel", sync=True)
+    path = tmp_path / "sel" / "security_events.jsonl"
+
+    def _rows():
+        if not path.exists():
+            return []
+        events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        return [
+            (e["caller_identity"], e["operation"], e["outcome"])
+            for e in events
+            if e.get("source") == "mcp-directive"
+        ]
+
+    return _rows
+
+
+@pytest.mark.asyncio
+async def test_a_step_turns_person_only_directive_leads_the_result(tmp_path, directive_rows):
+    task = Task(index=1, title="T", description="d")
+    ok = await _run_step(
+        _DirectiveProvider("Step done."),
+        _ctx(ToolHookResult(action=TOOL_ALLOW)),
+        tmp_path=tmp_path,
+        task=task,
+    )
+    assert ok is True
+    assert task.result.startswith(_REFUSAL), task.result
+    assert "(this turn is 'k')" in task.result
+    assert task.result.endswith(" Nothing was changed.\n\nStep done."), task.result
+    assert directive_rows() == [("k", "set_project", "denied")]
+
+
+async def _review(provider) -> tuple[object, str]:
+    run = Project(spec_path="t.md", spec_content="s", task_id="tid")
+    task = Task(index=1, title="T", description="d")
+    run.tasks = [task]
+    with patch.object(task_executor.KiroCrewConfig, "load") as cfg:
+        cfg.return_value.agent.provider = "acp"
+        ok = await task_executor.self_review(run, task, _sessions(provider), "")
+    return ok, task.error
+
+
+async def _lesson(provider) -> object:
+    runner = SimpleNamespace(_ctx=None, _sessions=_sessions(provider))
+    return await run_reporting._call_llm_for_lesson(
+        runner, "p", runtime_key="taskrunner:tid:runtime"
+    )
+
+
+async def _decompose(provider) -> object:
+    tasks = await task_planner.decompose("spec", _sessions(provider), None, task_id="tid")
+    return [(t.index, t.title) for t in tasks]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("turn", "text", "parsed", "key"),
+    [
+        (
+            _review,
+            '{"ok": false, "issue": "missing test"}',
+            (False, "Self-review: missing test"),
+            "taskrunner:tid:review",
+        ),
+        (_lesson, '{"rule": "pin it"}', {"rule": "pin it"}, "taskrunner:tid:runtime:lesson"),
+        (
+            _decompose,
+            '{"steps": [{"title": "A", "description": "a"}]}',
+            [(1, "A")],
+            "taskrunner:tid:decompose",
+        ),
+    ],
+    ids=["self_review", "lesson", "decompose"],
+)
+async def test_a_json_turns_person_only_directive_is_audited_and_parses(
+    directive_rows, turn, text, parsed, key
+):
+    assert await turn(_DirectiveProvider(text)) == parsed
+    assert directive_rows() == [(key, "set_project", "denied")]

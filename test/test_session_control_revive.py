@@ -1,20 +1,13 @@
 """Session control: reviving an archived session -- the mirror of close.
 
-Organized like ``test_session_control.py``: every refusal is asserted against
-the REAL slot objects and the REAL history metadata, because ``revive_session``
-reads ``workspace`` / ``app`` / ``created_by`` off the persisted metadata line
-and a permissive double would let a dead guard look alive. The happy path goes
-end to end through the real close (``close_target``) and the real resume core
-(``resume_slot_from_history``), so the round trip a person expects -- close a
-tab, revive it, find the transcript -- is what is exercised.
+Refusals use the real slots and real history metadata, because ``revive_session`` reads
+``workspace`` / ``app`` / ``created_by`` off the persisted line and a permissive double
+would let a dead guard look alive. The happy path runs the real ``close_target`` and
+``resume_slot_from_history``.
 
-``test_session_control_revive_containment_hook.py`` holds the tests that drive
-``resume_slot_from_history`` through its ``containment`` hook and ``final_check``, the
-History click's own refusals, and the revive cases filed beside them: the global cap at
-the hook, the ineligible caller's single answer, live targets authorized before they are
-named, and channel links recorded during the deferred clear or the transcript read. Both
-files import the autouse fixtures and the ``_slot``, ``_archive``, ``_revive`` and
-``_folder`` helpers from ``session_control_revive_helpers.py``.
+The ``containment`` hook and ``final_check`` tests live in
+``test_session_control_revive_containment_hook.py``; shared helpers in
+``session_control_revive_helpers.py``.
 """
 
 from __future__ import annotations
@@ -37,6 +30,7 @@ from session_control_revive_helpers import (  # noqa: F401 -- the autouse fixtur
 )
 
 from kiro_crew.dashboard import session_control as sc
+from kiro_crew.testing.wait import async_wait_until
 
 # ── Happy path ───────────────────────────────────────────────────────────────
 
@@ -61,17 +55,28 @@ def test_revive_brings_a_closed_peer_back_with_its_transcript(tmp_path):
     assert not state.conversation_log.get_metadata(f"dashboard:{key}").get("closed")
 
 
+def test_revive_refreshes_the_older_sessions_listing(tmp_path):
+    """The revived session leaves the listing, so every tab must re-read it: the
+    turn that called the revive ends with ``turn_end``, which does not. The one
+    ``history`` frame comes from publishing the revived slot, a listing refresh."""
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    peer = _slot(state, "chat-2")
+    key = _archive(state, caller, peer)
+    state.push_listing_refresh = MagicMock()  # type: ignore[method-assign]
+
+    assert _revive(state, caller, key)["ok"] is True
+
+    state.push_listing_refresh.assert_called_once_with()
+
+
 def test_a_revive_in_the_close_clock_reading_keeps_the_marker(tmp_path, monkeypatch):
     """A revive that starts in the same clock reading as the close is refused,
     and the session stays archived.
 
-    The resume's compare-and-clear keeps any ``closed`` stamped at or after the
-    moment the resume started. Inside one clock reading it cannot tell the close
-    it read from a new close that landed just after, so keeping the marker is
-    the safe answer. The clock is frozen here so the tie happens on every OS; on
-    Windows CPython 3.12 ``time.time()`` moves every ~15.6 ms, so an unfrozen
-    close and revive tie there by themselves, which is why ``_archive`` backdates
-    the close for every other test in this file."""
+    Within one clock reading the compare-and-clear cannot tell the close it read from
+    a newer one, so it keeps the marker. Windows ``time.time()`` ticks every ~15.6 ms,
+    which is why ``_archive`` backdates the close for the other tests."""
     frozen = [time.time()]
     monkeypatch.setattr(time, "time", lambda: frozen[0])
     state = _make_state(tmp_path)
@@ -136,6 +141,51 @@ def test_revive_does_not_transfer_ownership_to_the_reviver(tmp_path, monkeypatch
     assert state._slots[key]._created_by == "chat-9"
 
 
+@pytest.mark.parametrize("creator_is_reviver", [True, False], ids=["creator", "other-reviver"])
+def test_a_revived_worker_takes_its_creators_posture_only_from_its_creator(
+    tmp_path, monkeypatch, creator_is_reviver
+):
+    """A conductor that brings back its own worker hands it its posture, as create
+    does at birth; a session that merely revives someone else's worker hands none."""
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    conductor._trust = True
+    reviver = conductor if creator_is_reviver else _slot(state, "chat-3")
+    reviver._trust = True
+    peer = _slot(state, "chat-2")
+    peer._created_by = conductor.key
+    key = _archive(state, conductor, peer)
+    _lineage(monkeypatch, {key: conductor.key})
+
+    _revive(state, reviver, key)
+
+    revived = state._slots[key]
+    assert revived._trust is creator_is_reviver
+    assert revived._posture_inherited is creator_is_reviver
+
+
+def test_a_revived_crewmate_worker_is_left_to_its_profile(tmp_path, monkeypatch):
+    """A crewmate's own worker takes its Profile Permissions at its first turn, never
+    the conductor's Trust: a grant already on the slot would survive that seed."""
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    conductor._trust = True
+    peer = _slot(state, "chat-2")
+    peer.agent = MATE_WORKER_AGENT
+    peer._created_by = conductor.key
+    key = _archive(state, conductor, peer)
+    _lineage(monkeypatch, {key: conductor.key})
+
+    _revive(state, conductor, key)
+
+    revived = state._slots[key]
+    assert revived.agent == MATE_WORKER_AGENT
+    assert revived._trust is False
+    assert revived._posture_inherited is False
+
+
 @pytest.mark.parametrize("known", [True, False], ids=["lineage-names-another", "lineage-unknown"])
 def test_an_uncorroborated_created_by_claim_is_not_stamped_on_the_revived_slot(
     tmp_path, monkeypatch, known
@@ -143,8 +193,9 @@ def test_an_uncorroborated_created_by_claim_is_not_stamped_on_the_revived_slot(
     """``created_by`` is read from an agent-editable file. A fenced agent that wrote
     its own key into an archived transcript must not be handed the slot when an
     UNFENCED tab revives it (the reviver's own ownership is not gated), so the
-    stamp is taken only from a lineage that names the same parent; otherwise the
-    field stays blank, which matches no caller."""
+    stamp is taken only from creation records that name the same creator. Otherwise
+    the slot gets a creator no caller matches and stays fenced: blank would read as
+    a person's own tab."""
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
     peer = _slot(state, "chat-2")
@@ -154,9 +205,15 @@ def test_an_uncorroborated_created_by_claim_is_not_stamped_on_the_revived_slot(
 
     _revive(state, caller, key)
 
+    from kiro_crew.dashboard.session_control_parts.caller_access import (
+        _caller_is_ownership_fenced,
+    )
+    from kiro_crew.dashboard.session_control_parts.session_revive import UNVERIFIED_CREATOR
+
     revived = state._slots[key]
-    assert getattr(revived, "_created_by", "") == ""
+    assert revived._created_by == UNVERIFIED_CREATOR
     assert sc._created_by_other(revived, "member-agent")
+    assert _caller_is_ownership_fenced(state, key)
 
 
 # ── Filing ───────────────────────────────────────────────────────────────────
@@ -187,6 +244,63 @@ def test_revive_refuses_an_unknown_folder_before_touching_history(tmp_path):
     assert exc.value.code == "folder_not_found"
     assert key not in state._slots
     assert state.conversation_log.get_metadata(f"dashboard:{key}").get("closed")
+
+
+def test_revive_may_not_refile_a_session_out_of_a_mate_home(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import mate_folders
+
+    async def _person(key: str) -> str:
+        return ""
+
+    monkeypatch.setattr(mate_folders, "session_folder_principal", _person)
+    state = _make_state(tmp_path)
+    state._folders.append(
+        {
+            "id": "home",
+            "name": "Radar",
+            "parent_id": None,
+            "owner_app": "member:member-radar-0123",
+            mate_folders.MATE_HOME_KEY: True,
+        }
+    )
+    _folder(state, "f1", "Gamma")
+    caller = _slot(state, "chat-1")
+    peer = _slot(state, "chat-2")
+    peer.folder_id = "home"
+    key = _archive(state, caller, peer)
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _revive(state, caller, key, folder_id="f1")
+
+    assert exc.value.code == "mate_home_locked"
+    assert key not in state._slots
+
+
+def test_a_refused_revive_filing_does_not_restore_a_folder_deleted_in_the_window(
+    tmp_path, monkeypatch
+):
+    """The rollback keeps the revived session's own folder only while it exists."""
+    state = _make_state(tmp_path)
+    _folder(state, "f0", "Home")
+    _folder(state, "f1", "Gamma")
+    caller = _slot(state, "chat-1")
+    peer = _slot(state, "chat-2")
+    peer.folder_id = "f0"
+    key = _archive(state, caller, peer)
+    refused: list[str] = []
+
+    async def _both_deleted(state_, folder_id, **_kw):
+        state_._folders[:] = []
+        refused.append(folder_id)
+        return False
+
+    monkeypatch.setattr(sc, "_unhide_folder", _both_deleted)
+
+    result = _revive(state, caller, key, folder_id="f1")
+
+    assert refused == ["f1"]
+    assert result["filed"] is False
+    assert state._slots[key].folder_id == ""
 
 
 def test_revive_without_a_folder_keeps_the_previous_placement(tmp_path):
@@ -353,11 +467,79 @@ def test_fenced_caller_may_revive_only_what_it_created(tmp_path, monkeypatch):
     assert _revive(state, caller, own_key, caller_fenced=True)["target"] == own_key
 
 
+def test_a_fenced_revive_across_workspaces_also_names_the_creator_fence(tmp_path):
+    """A workspace fix cannot clear the fence, so one refusal names both."""
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    key = _archived_with(state, caller, "chat-2", {"workspace": "other", "created_by": "chat-7"})
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _revive(state, caller, key, caller_fenced=False)
+    assert exc.value.message == "target session belongs to a different workspace"
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _revive(state, caller, key, caller_fenced=True)
+
+    assert exc.value.code == "workspace_mismatch"
+    assert exc.value.message == (
+        "target session belongs to a different workspace; "
+        "also, this session can only control sessions it created itself"
+    )
+    assert key not in state._slots
+
+
+def test_a_fenced_revive_of_a_live_session_across_workspaces_names_both_walls(tmp_path):
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    live = _slot(state, "chat-2", workspace="other")
+    live._created_by = "chat-7"
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _revive(state, caller, live.key, caller_fenced=False)
+    assert exc.value.message == "target session belongs to a different workspace"
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _revive(state, caller, live.key, caller_fenced=True)
+
+    assert exc.value.code == "workspace_mismatch"
+    assert "different workspace" in exc.value.message
+    assert "only control sessions it created itself" in exc.value.message
+
+
+def test_a_send_revive_keeps_the_fence_the_request_was_admitted_under(tmp_path, monkeypatch):
+    """``session_send``'s own-worker revive carries the request's admission fence.
+    Recomputed from config instead, a conductor whose binding moved mid-request
+    reads as an unfenced owner chat and reopens an archive it did not create."""
+    from kiro_crew import mate_worker
+    from kiro_crew.dashboard.session_control_parts import session_revive
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    foreign = _slot(state, "chat-3")
+    foreign._created_by = "chat-7"
+    foreign_key = _archive(state, caller, foreign)
+    _lineage(monkeypatch, {foreign_key: "chat-7"})
+    conductor = MagicMock(selection_kind="member", template_id=mate_worker.MATE_CONDUCTOR_AGENT)
+    monkeypatch.setattr("kiro_crew.execution_context.read_session_execution", lambda key: conductor)
+
+    got = asyncio.run(
+        session_revive.revive_own_archived_worker(
+            state, _key(caller), foreign_key, caller_fenced=True
+        )
+    )
+
+    assert got == foreign_key
+    assert foreign_key not in state._slots
+
+
 def _lineage(monkeypatch, parents: dict, *, known: bool = True):
     """Stand in for the crew-log session-tree projection: *parents* maps an
-    archived slot key to the parent the gateway recorded for it."""
+    archived slot key to the creator the gateway recorded for it."""
     monkeypatch.setattr(
         sc, "_slot_tree_parent", lambda slot_key: (known, parents.get(slot_key, ""), {})
+    )
+    monkeypatch.setattr(
+        sc, "_creation_parent", lambda slot_key: parents.get(slot_key, "") if known else ""
     )
 
 
@@ -412,12 +594,8 @@ def test_unfenced_caller_does_not_consult_the_lineage(tmp_path, monkeypatch):
 def _drift_in_window(monkeypatch, mutate):
     """Run *mutate(built_slot)* inside the resume's pre-publish window.
 
-    The resume core hands the built, still-unpublished slot to the caller's
-    ``containment`` hook; wrapping that hook is how a test models a change that
-    lands after the transcript read and before the publish -- a metadata line
-    rewritten, a link or mirror recorded, a caller losing eligibility, a cap
-    crossed. Also asserts what the core promises for that window: the built slot
-    is not resolvable and never in the live table while the hook awaits."""
+    Wraps the ``containment`` hook, which sees the built, unpublished slot after the
+    transcript read. Also asserts the slot is not resolvable or live while it awaits."""
     from kiro_crew.dashboard import chat_handlers
 
     original = chat_handlers.resume_slot_from_history
@@ -439,11 +617,13 @@ def _drift_in_window(monkeypatch, mutate):
     return seen
 
 
-def _refused_in_window(state, caller, key, monkeypatch, mutate, code):
+def _refused_in_window(state, caller, key, monkeypatch, mutate, code, status=None):
     seen = _drift_in_window(monkeypatch, mutate)
     with pytest.raises(sc.SessionControlError) as exc:
         _revive(state, caller, key)
     assert exc.value.code == code
+    if status is not None:
+        assert exc.value.status == status
     assert key not in state._slots, "a refused revive left a slot published"
     assert state.get_slot(key) is None
     assert state.conversation_log.get_metadata(f"dashboard:{key}").get("closed")
@@ -494,7 +674,43 @@ def test_a_slot_cap_crossed_in_the_window_is_refused_before_publish(tmp_path, mo
     def _fill(_built):
         _slot(state, "chat-8")  # a concurrent allocation landed in the window
 
-    _refused_in_window(state, caller, key, monkeypatch, _fill, "slot_cap_reached")
+    _refused_in_window(state, caller, key, monkeypatch, _fill, "slot_cap_reached", 409)
+
+
+@pytest.mark.parametrize("code", ["slot_cap_reached", "creator_slot_cap_reached"])
+def test_a_cap_crossed_before_the_final_check_is_refused_with_409(tmp_path, monkeypatch, code):
+    """The hook passes; an allocation that lands after it is caught by
+    ``final_check``, the synchronous last word before the publish."""
+    from kiro_crew.dashboard import chat_handlers
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    own = _slot(state, "chat-2")
+    own._created_by = caller.key
+    key = _archive(state, caller, own)
+    monkeypatch.setattr(sc, "MAX_LIVE_SLOTS", 2)
+    monkeypatch.setattr("kiro_crew.dashboard.state.max_slots_per_creator", lambda: 1)
+    original = chat_handlers.resume_slot_from_history
+
+    async def _wrapped_resume(state_, **kw):
+        final = kw["final_check"]
+
+        def _fill_then_check(built):
+            filler = _slot(state, "chat-8")
+            if code == "creator_slot_cap_reached":
+                monkeypatch.setattr(sc, "MAX_LIVE_SLOTS", 10)
+                filler._created_by = caller.key
+            return final(built)
+
+        kw["final_check"] = _fill_then_check
+        return await original(state_, **kw)
+
+    monkeypatch.setattr(chat_handlers, "resume_slot_from_history", _wrapped_resume)
+    with pytest.raises(sc.SessionControlError) as exc:
+        _revive(state, caller, key)
+    assert exc.value.code == code
+    assert exc.value.status == 409
+    assert key not in state._slots
 
 
 def test_revived_sessions_the_caller_did_not_create_still_charge_its_cap(tmp_path, monkeypatch):
@@ -505,7 +721,7 @@ def test_revived_sessions_the_caller_did_not_create_still_charge_its_cap(tmp_pat
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
     keys = [_archive(state, caller, _slot(state, f"chat-{n}")) for n in (2, 3)]
-    monkeypatch.setattr(sc, "MAX_SLOTS_PER_CREATOR", 1)
+    monkeypatch.setattr("kiro_crew.dashboard.state.max_slots_per_creator", lambda: 1)
 
     first = _revive(state, caller, keys[0])
     assert first["target"] == keys[0]
@@ -515,6 +731,7 @@ def test_revived_sessions_the_caller_did_not_create_still_charge_its_cap(tmp_pat
     with pytest.raises(sc.SessionControlError) as exc:
         _revive(state, caller, keys[1])
     assert exc.value.code == "creator_slot_cap_reached"
+    assert exc.value.status == 409
     assert keys[1] not in state._slots
 
 
@@ -532,12 +749,16 @@ def test_a_slot_both_created_and_revived_by_the_caller_is_charged_once(tmp_path)
 
 def test_create_and_revive_share_one_per_caller_accounting():
     """A caller at the cap through revives must not be able to fill the same
-    ceiling again through creates: both verbs gate on the registry's
-    ``creator_slot_count``, which charges created AND revived slots."""
+    ceiling again through creates: both verbs gate on the one reading of the
+    cap, which asks the registry's ``creator_slot_count``, and that charges
+    created AND revived slots."""
     import inspect
 
+    from kiro_crew.dashboard.state import creator_slot_cap_refusal
+
     for fn in (sc.create_session, sc.revive_session):
-        assert "state.creator_slot_count(caller_key)" in inspect.getsource(fn)
+        assert "creator_slot_cap_refusal(state, caller_key)" in inspect.getsource(fn)
+    assert "state.creator_slot_count(creator_key)" in inspect.getsource(creator_slot_cap_refusal)
 
 
 def test_a_creator_cap_crossed_in_the_window_is_refused_before_publish(tmp_path, monkeypatch):
@@ -546,12 +767,12 @@ def test_a_creator_cap_crossed_in_the_window_is_refused_before_publish(tmp_path,
     own = _slot(state, "chat-2")
     own._created_by = caller.key
     key = _archive(state, caller, own)
-    monkeypatch.setattr(sc, "MAX_SLOTS_PER_CREATOR", 1)
+    monkeypatch.setattr("kiro_crew.dashboard.state.max_slots_per_creator", lambda: 1)
 
     def _fill(_built):
         _slot(state, "chat-8")._created_by = caller.key
 
-    _refused_in_window(state, caller, key, monkeypatch, _fill, "creator_slot_cap_reached")
+    _refused_in_window(state, caller, key, monkeypatch, _fill, "creator_slot_cap_reached", 409)
 
 
 # ── Caller-side refusals are the shared ones ─────────────────────────────────
@@ -589,7 +810,7 @@ def test_revive_refuses_at_the_slot_cap(tmp_path, monkeypatch):
         _revive(state, caller, key)
 
     assert exc.value.code == "slot_cap_reached"
-    assert exc.value.status == 429
+    assert exc.value.status == 409
 
 
 # ── The shared helpers are what authorize_target uses ────────────────────────
@@ -665,7 +886,13 @@ def test_revive_raises_every_target_side_code_authorize_target_raises():
         }
 
     assert target_side, "the regex found no refusal codes in authorize_target"
-    revive_codes = codes(sc.revive_session) | returned_codes(sc._archived_target_refusal)
+    # The archived predicate answers its ownership-fence half through
+    # ``_archived_fence_refusal``, so both are read.
+    revive_codes = (
+        codes(sc.revive_session)
+        | returned_codes(sc._archived_target_refusal)
+        | returned_codes(sc._archived_fence_refusal)
+    )
     assert target_side <= revive_codes, target_side - revive_codes
 
 
@@ -910,7 +1137,7 @@ def test_revive_spends_the_create_budget_and_per_creator_cap(tmp_path, monkeypat
     assert exc.value.code == "create_rate_limited"
     monkeypatch.setattr(sc, "allow_create", lambda kind, who: True)
 
-    monkeypatch.setattr(sc, "MAX_SLOTS_PER_CREATOR", 0)
+    monkeypatch.setattr("kiro_crew.dashboard.state.max_slots_per_creator", lambda: 0)
     with pytest.raises(sc.SessionControlError) as exc:
         _revive(state, caller, key)
     assert exc.value.code == "creator_slot_cap_reached"
@@ -1064,11 +1291,11 @@ def test_a_cancellation_while_waiting_for_the_filing_lock_still_audits_once(tmp_
                 )
             )
             # Let the revive commit and reach the lock wait, then cancel it there.
-            for _ in range(500):  # the resume core's probes run off the loop
-                await asyncio.sleep(0.01)
-                if key in state._slots and lock._bound()._waiters:
-                    break
-            assert key in state._slots and lock._bound()._waiters
+            # The resume core's probes run off the loop, so this is a real wait.
+            await async_wait_until(
+                lambda: key in state._slots and lock._bound()._waiters,
+                describe=lambda: f"slot={key in state._slots} waiters={lock._bound()._waiters}",
+            )
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -1240,12 +1467,8 @@ def test_the_session_store_probes_run_off_the_event_loop(tmp_path, monkeypatch):
     a disk write; the revive path must reach them only through
     ``asyncio.to_thread``, on both sides of the resume.
 
-    The sidebar broadcast the publish schedules (``push_slots_update`` ->
-    ``serialize_slots`` -> ``_slot_links``) reads the same getters on the loop
-    for EVERY slot; that is main's own projection, shared with the History click,
-    and whether its coalesced frame fires before ``asyncio.run`` returns is a
-    platform timing detail (it did on the Windows shard). It is silenced here so
-    the assertion is about the revive path alone."""
+    The sidebar broadcast (``push_slots_update`` -> ``_slot_links``) also reads them on
+    the loop, at a platform-dependent time, so it is silenced to test the revive path."""
     import threading
 
     state = _make_state(tmp_path)

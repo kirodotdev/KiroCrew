@@ -11,16 +11,16 @@ have.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
 import os
-from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import agent_state
+from kiro_crew import agent_spec_injections, agent_state, crewmate_prompts
 from kiro_crew.agent_discovery import skill_resource_uris
 from kiro_crew.agent_files import (
     AGENT_FILENAME,
@@ -31,7 +31,9 @@ from kiro_crew.agent_files import (
 from kiro_crew.agent_files import HEARTBEAT_AGENT_FILENAME as _HEARTBEAT_FILENAME
 from kiro_crew.agent_files import WORKER_AGENT_FILENAME as _WORKER_AGENT_FILENAME
 from kiro_crew.agent_materialization import auto_approve, managed_mcp, skill_resources
-from kiro_crew.agent_spec_format import parse_markdown_spec, volatile_env_keys
+from kiro_crew.agent_spec_creds_agent import with_creds_agent_binary
+from kiro_crew.agent_spec_format import parse_markdown_spec, without_volatile_mcp_env
+from kiro_crew.context_assembly.output_contract import ASK_CORE, WORKER_ASK_TAIL
 from kiro_crew.platform import safe_context_call
 
 #: The keys the worker spec MIRRORS from the resolved default agent spec, so its
@@ -144,27 +146,10 @@ def _mirrored_surface(spec: dict[str, Any], agent: str) -> dict[str, Any]:
 
 
 def _canonical_grant_pattern(ref: str) -> str | None:
-    """An MCP grant ref as the PATTERN it matches tools with, or ``None`` if it is not one.
+    """The shared MCP pattern, exposed through the agent facade."""
+    from kiro_crew.agent_sdk.mcp_refs import _canonical_grant_pattern as canonical
 
-    ``allowedTools`` entries are globs, not names: kiro-cli matches a tool against the
-    entry, so ``"@kirocrew-cron"``, ``"@kirocrew-cron/"`` and ``"@kirocrew-cron/*"``
-    all match every tool on that server, and ``"@kirocrew-cron/cron_*"`` matches a
-    subset nobody spelled out. Canonicalising the three whole-server spellings to one
-    pattern is what lets a single predicate reason about all of them.
-
-    ``None`` means "not an MCP server ref" -- a builtin (``"fs_read"``), a bare glob
-    (``"*"``), or a ref naming no server (``"@"``, ``"@/cron_add"``). It does NOT mean
-    "cannot reach an excluded verb", and reading it that way is what let a bare ``"*"``
-    auto-approve ``cron_add``: an entry with no ``@`` is a glob over the WHOLE tool
-    namespace, so it reaches further than any server-scoped ref, not less far. Classify
-    every entry through :func:`_grant_reaches_excluded`, which answers for both shapes.
-    """
-    if not ref.startswith("@"):
-        return None
-    server, _, tool = ref[1:].partition("/")
-    if not server:
-        return None
-    return f"@{server}/{tool or '*'}"
+    return canonical(ref)
 
 
 def _whole_server_ref(ref: str) -> str | None:
@@ -186,12 +171,11 @@ def _whole_server_ref(ref: str) -> str | None:
 def _pattern_reaches_excluded(pattern: str) -> list[str]:
     """The refs in :data:`_WORKER_EXCLUDED_GRANTS` that *pattern* would match.
 
-    THE predicate. Every earlier version of this subtraction matched a SPELLING --
-    the exact ref, then the bare server, then ``/*`` -- and each round a reviewer
-    found the next spelling that slipped past: a partial-verb glob
-    (``"@kirocrew-cron/cron_*"``) matches ``cron_add`` while being none of those
-    three. Asking instead "could this entry match any excluded ref?" is closed under
-    spelling, so a form nobody has thought of is covered by construction.
+    THE predicate. Matching a SPELLING -- the exact ref, the bare server, ``/*`` --
+    misses a partial-verb glob (``"@kirocrew-cron/cron_*"``), which matches
+    ``cron_add`` while being none of those three. Asking instead "could this entry
+    match any excluded ref?" is closed under spelling, so a form nobody has thought of
+    is covered by construction.
 
     ``fnmatchcase`` in the direction that matters: the ENTRY is the pattern and the
     excluded ref is the concrete string, because the question is what the entry would
@@ -205,13 +189,10 @@ def _pattern_reaches_excluded(pattern: str) -> list[str]:
 
 
 def _glob_hits(concrete: str, pattern: str) -> bool:
-    """Would *pattern*, as an ``allowedTools`` entry, match the tool named *concrete*?
+    """The shared glob match, exposed through the agent facade."""
+    from kiro_crew.agent_sdk.mcp_refs import _glob_hits as glob_hits
 
-    One rule in one place, because two classifiers ask it: the raw pair and the
-    case-folded pair, matching MORE being the safe direction here -- a match only ever
-    withholds a grant, never adds one.
-    """
-    return fnmatchcase(concrete, pattern) or fnmatchcase(concrete.casefold(), pattern.casefold())
+    return glob_hits(concrete, pattern)
 
 
 def _excluded_verb(ref: str) -> str:
@@ -221,36 +202,10 @@ def _excluded_verb(ref: str) -> str:
 
 
 def _grant_reaches_excluded(entry: str) -> list[str]:
-    """The excluded refs an ``allowedTools`` ENTRY would auto-approve. Answers for ALL.
+    """The excluded refs an approval entry reaches under the shared grant matcher."""
+    from kiro_crew.agent_sdk.mcp_refs import entry_reaches
 
-    The entry point, and it classifies every entry rather than only the ``@``-prefixed
-    ones. :func:`_canonical_grant_pattern` answers ``None`` for an entry that is not an
-    MCP server ref, and treating that as "reaches nothing" was a fail-OPEN hole: a bare
-    ``"*"`` is kiro-cli's spelling for "every tool", so it auto-approves
-    ``@kirocrew-cron/cron_add`` while skipping the predicate entirely. A non-``@`` entry
-    is a glob over the WHOLE namespace, which reaches further than any server-scoped
-    ref, so it is matched against each excluded ref in BOTH spellings the namespace
-    offers -- the full ``@server/verb`` ref and the bare verb -- and either hit counts.
-
-    Written with a single ``return`` at the end and no early exit, on the same discipline
-    :func:`_require_fresh_worker_spec` carries: every earlier version of this
-    subtraction grew a shortcut for a shape it did not want to think about, and each of
-    those shortcuts was a grant reaching an excluded verb unexamined. Falling off the end
-    is the only exit, so every entry leaves here classified.
-    """
-    pattern = _canonical_grant_pattern(entry)
-    reached: list[str] = []
-    for ref in sorted(agent_mod._WORKER_EXCLUDED_GRANTS):
-        if pattern is None:
-            # Namespace-wide glob: the ENTRY is the pattern, and the excluded tool is
-            # reachable under either spelling the namespace offers.
-            verb = _excluded_verb(ref)
-            hit = _glob_hits(ref, entry) or (verb != "" and _glob_hits(verb, entry))
-        else:
-            hit = _glob_hits(ref, pattern)
-        if hit:
-            reached.append(ref)
-    return reached
+    return [ref for ref in sorted(agent_mod._WORKER_EXCLUDED_GRANTS) if entry_reaches(entry, ref)]
 
 
 def _apply_worker_exclusions(granted: list[str], *, template_grants: list[str]) -> list[str]:
@@ -602,6 +557,16 @@ def _refuse_foreign_worker_spec(path: Path, spec: dict[str, Any] | None) -> None
     )
 
 
+def worker_prompt() -> str:
+    """The kirocrew-worker prompt: its reporting contract, then the coding rules a
+    crewmate's worker carries too (``crewmate_prompts`` ``worker.coding_rules``),
+    then the shared ask core and worker tail (``output_contract``)."""
+    rules = crewmate_prompts.text("worker.coding_rules")
+    return (
+        f"{agent_mod._WORKER_SYSTEM_PROMPT.rstrip()}\n\n{rules}\n\n" f"{ASK_CORE}{WORKER_ASK_TAIL}"
+    )
+
+
 def _install_worker_agent() -> None:
     """Generate and install the kirocrew-worker agent config.
 
@@ -661,7 +626,7 @@ def _install_worker_agent() -> None:
         "default toolset, and reports status against that item as structured "
         "data its conductor reads without interpreting a transcript."
     )
-    config["prompt"] = agent_mod._WORKER_SYSTEM_PROMPT
+    config["prompt"] = worker_prompt()
 
     agents_dir = agent_mod.kiro_agents_dir_path()
     agents_dir.mkdir(parents=True, exist_ok=True)
@@ -670,19 +635,20 @@ def _install_worker_agent() -> None:
     # both files' writer locks, because this function reads one file and writes
     # another and each has its own independent writers.
     #
-    # ``agents_spec_lock`` is the template-spec lock every other read-modify-writer
-    # in this module holds (the reset path, the fork refresh, the dashboard PATCH):
-    # it serializes against anyone editing ``kirocrew-worker.json`` under us.
+    # ``agents_spec_lock`` is the lock the reset path, the fork refresh and the
+    # dashboard PATCH also hold, so none of them can edit ``kirocrew-worker.json``
+    # under us.
     # ``bridges._mcp_lock`` is ``kirocrew.json``'s OWN writer lock -- the one the app
     # MCP registration path takes for its read-modify-write of that file, as the
-    # comment above ``_finalize_and_write`` spells out. Without it, a deregistration
-    # landing after the mirror snapshot leaves a removed server's grant auto-approved
-    # on the worker; ``agents_spec_lock`` alone would not serialize against it,
-    # because that writer does not hold it.
+    # comment above ``default_spec_commit``'s ``_finalize_and_write`` spells out.
+    # Without it, a deregistration landing after the mirror snapshot leaves a removed
+    # server's grant auto-approved on the worker; ``agents_spec_lock`` alone would not
+    # serialize against it, because that writer does not hold it.
     #
-    # LOCK ORDER is established HERE, since nothing else in the tree nests these two:
-    # the file this function WRITES outermost, the file it READS innermost. A future
-    # nester takes them in that order.
+    # LOCK ORDER: the file this function WRITES outermost, the file it READS
+    # innermost. ``_install_heartbeat_agent``, ``_refilter_kept_mirrors`` and
+    # ``rebuild_agent_config`` (through ``write_default_spec``) nest the same two
+    # locks in the same order, and a future nester takes them in that order too.
     from kiro_crew.apps.bridges import _mcp_lock  # noqa: PLC0415 - boot path
 
     with agent_mod.agents_spec_lock(agents_dir), _mcp_lock():
@@ -694,9 +660,9 @@ def _mirror_worker_skill_resources(config: dict, installed_default: dict[str, An
     """Append the default's ``skill://`` mappings to *config*'s ``resources``, by merge.
 
     A skill reaches a generated spec ONLY through a ``skill://`` entry in its
-    ``resources``: the scoping rule gives an agent other than the ``kirocrew``
-    template exactly its own ``skill://`` entries, so a worker whose spec carries
-    none sees an empty ``skill_search`` scope and no startup skills directory. The
+    ``resources``, so this function carries the default's mappings to the worker:
+    with them the worker sees exactly the default's mapped set, and with none it
+    takes the default's whole catalog (``WHOLE_CATALOG_TEMPLATES``). The
     mirror copies ``tools``, ``allowedTools``, ``excludedTools``, ``mcpServers`` and
     ``model``, and ``resources`` is not among them, so this function carries the
     skill mappings separately.
@@ -972,6 +938,10 @@ class DerivedSpecSnapshot(NamedTuple):
     """The derived agent this snapshot verified. It selects the default-spec surface the
     post-load check fingerprints, so the two halves of the bracket hash the same thing."""
 
+    same_binary: str | None = None
+    """:func:`_same_binary_fingerprint` of the same bytes, for the post-load check alone.
+    ``None`` when the default's ``creds-agent`` command named no file at the gate."""
+
 
 class DerivedSpecStale(RuntimeError):
     """A derived agent spec does not match the default spec and cannot be repaired.
@@ -1024,10 +994,10 @@ def default_spec_fingerprint() -> str | None:
     CONTENT, not mtime. Two writes inside one filesystem timestamp tick, a restored
     backup, and a clock that steps backwards all produce a stale mirror with a
     plausible mtime, and each of those is a case where a revoked server would stay
-    auto-approved on a worker. The hash covers exactly the surface *agent*'s derived
-    spec copies (:func:`_mirrored_surface`) -- for the worker the same
-    :data:`_WORKER_MIRRORED_SHAPES` map the derivation reads -- so an edit to a key the
-    derived spec does not inherit does not force a pointless re-derive.
+    auto-approved on a worker. The hash covers exactly the surface the worker's derived
+    spec copies (:func:`_mirrored_surface`: the :data:`_WORKER_MIRRORED_SHAPES` keys plus
+    the default's ``skill://`` resources), so an edit to a key the derived spec does not
+    inherit does not force a pointless re-derive.
 
     ``None`` when the default spec is absent or unreadable: there is nothing to be
     stale against, and the caller treats that as "no check possible" rather than as
@@ -1048,7 +1018,9 @@ def _spec_fingerprint(spec: dict[str, Any] | None) -> str | None:
     Split from :func:`default_spec_fingerprint` because a caller that has the bytes must
     not go back to the file for their hash: the two reads are separate observations, and
     a write landing between them yields a fingerprint describing a generation the caller
-    never saw. Every pairing of a fingerprint with a file identity goes through here.
+    never saw. The worker derivation pairs its fingerprint with a file identity through
+    here; :func:`require_fresh_derived_spec` hashes the bytes it read with
+    :func:`_surface_fingerprint`, the same hash, for any derived agent.
     """
     return _surface_fingerprint(spec, _WORKER_AGENT)
 
@@ -1057,58 +1029,43 @@ def _surface_fingerprint(spec: dict[str, Any] | None, agent: str) -> str | None:
     """:func:`_spec_fingerprint` over the surface *agent*'s derived spec copies."""
     if spec is None:
         return None
-    mirrored = _without_volatile_mcp_env(_mirrored_surface(spec, agent))
-    payload = json.dumps(mirrored, sort_keys=True, separators=(",", ":"), default=str)
+    # Per-launch MCP env nonce VALUES are left out (``without_volatile_mcp_env``).
+    # Hashing them made every concurrent session launch read as a trust change, so
+    # ``require_unchanged_derived_spec`` ended any worker whose load straddled one.
+    # A default that drops the key altogether is a changed spec -- otherwise the
+    # mirror would keep an env entry absent from the default -- and the key stays in
+    # the hash, so it still fingerprints differently.
+    #
+    # Two checks read this fingerprint: the post-load bracket
+    # (``require_unchanged_derived_spec``) and the mirror-freshness check
+    # (``_derived_spec_matches_default``), which compares it against the fingerprint
+    # ``set_mirrored_from`` recorded at derive time. So a change to a volatile value
+    # alone also skips the mirror re-derive. That is safe: the launcher writes every
+    # agent spec it manages, the worker's own included, each with its own per-launch
+    # value, so the mirror never needs the default's copy.
+    return _surface_digest(without_volatile_mcp_env(_mirrored_surface(spec, agent)))
+
+
+def _surface_digest(surface: dict[str, Any]) -> str:
+    payload = json.dumps(surface, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _without_volatile_mcp_env(mirrored: dict[str, Any]) -> dict[str, Any]:
-    """*mirrored* with per-launch MCP env nonce VALUES replaced, so they cannot move the hash.
+def _same_binary_fingerprint(spec: dict[str, Any] | None, agent: str) -> str | None:
+    """:func:`_surface_fingerprint` with the ``creds-agent`` command read as its file.
 
-    A launcher may re-stamp a nonce into an ``mcpServers`` entry's ``env`` on every
-    session launch (``AIM_CREDS_AGENT_INJECTION`` is written into every agent spec the
-    launcher manages). A nonce is not a grant: the ACP skill views already leave those keys out
-    of their identity digests through :func:`kiro_crew.agent_spec_format.volatile_env_keys`,
-    and this hash follows the same list. Hashing them made every concurrent session
-    launch read as a trust change, so ``require_unchanged_derived_spec`` ended any
-    worker whose load straddled one.
-
-    Only the VALUE is normalized; the key stays in the hash. A default that drops the
-    key altogether is a changed spec -- otherwise the mirror would keep an env entry
-    absent from the default -- so it must still fingerprint differently. Every other
-    env value still counts: a rotated credential is a different grant.
-
-    Two checks read this fingerprint: the post-load bracket
-    (``require_unchanged_derived_spec``) and the mirror-freshness check
-    (``_derived_spec_matches_default``), which compares it against the fingerprint
-    ``set_mirrored_from`` recorded at derive time. So a change to a volatile value alone
-    also skips the mirror re-derive. That is safe: the launcher writes every agent spec it
-    manages, the worker's own included, each with its own per-launch value, so the mirror
-    never needs the default's copy.
+    For the post-load bracket alone, and only as a second way to match: two writers
+    spell that launcher as a bare name and as a full path, and a flip between two
+    spellings of one real file during a load is no change. ``None`` when the command
+    names no file (``with_creds_agent_binary``), so an unresolved spelling matches
+    only as written. The mirror-freshness check never reads this: the mirror follows
+    the default's spelling exactly, so a default pinned to a full path never leaves a
+    worker on a bare name that a later ``PATH`` could answer differently.
     """
-    servers = mirrored.get("mcpServers")
-    if not isinstance(servers, dict):
-        return mirrored
-    volatile = volatile_env_keys()
-    stripped: dict[str, Any] = {}
-    for name, entry in servers.items():
-        env = entry.get("env") if isinstance(entry, dict) else None
-        if not isinstance(env, dict) or not any(str(key) in volatile for key in env):
-            stripped[name] = entry
-            continue
-        stripped[name] = {
-            **entry,
-            "env": {
-                key: (_VOLATILE_VALUE_SENTINEL if str(key) in volatile else value)
-                for key, value in env.items()
-            },
-        }
-    return {**mirrored, "mcpServers": stripped}
-
-
-#: What a volatile env value hashes as. A fixed marker rather than omission, so the
-#: key's presence is still part of the fingerprint while its per-launch value is not.
-_VOLATILE_VALUE_SENTINEL = "<volatile>"
+    if spec is None:
+        return None
+    resolved = with_creds_agent_binary(without_volatile_mcp_env(_mirrored_surface(spec, agent)))
+    return None if resolved is None else _surface_digest(resolved)
 
 
 def default_spec_identity() -> str | None:
@@ -1187,9 +1144,9 @@ def require_fresh_derived_spec(
     ``kirocrew.json`` has six write sites across three modules under two different
     file locks (the rebuild, three app-registration paths, the dashboard MCP sync,
     the agent-config PUT), so a re-derive hung off each writer leaks one hole per
-    writer nobody named -- which is how this arrived three rounds running. A check
-    here is ONE place, covers a writer added tomorrow, and cannot lose the race a
-    post-write hook can: it is not near the spawn, it IS the spawn.
+    writer nobody named. A check here is ONE place, covers a writer added tomorrow,
+    and cannot lose the race a post-write hook can: it is not near the spawn, it IS
+    the spawn.
 
     Cheap on the hot path: an identity comparison short-circuits before any hashing,
     and only the derived agents are examined at all, so every other spawn pays one
@@ -1256,7 +1213,13 @@ def require_fresh_derived_spec(
             and _file_identity(worker_path) == worker_identity
             and (default_spec_identity() == identity)
         ):
-            return DerivedSpecSnapshot(identity, fingerprint, worker_spec, agent)
+            return DerivedSpecSnapshot(
+                identity,
+                fingerprint,
+                worker_spec,
+                agent,
+                _same_binary_fingerprint(default_spec, agent),
+            )
     # Fails CLOSED on a file that will not hold still. A snapshot taken anyway would be
     # the torn pair above, and the bracket built on it would either accept a stale spec
     # or kill a valid session -- neither is better than refusing a spawn that is
@@ -1295,7 +1258,9 @@ def require_unchanged_derived_spec(
     current_identity = default_spec_identity()
     if current_identity is not None and current_identity == snapshot.identity:
         return
-    current_fingerprint = _default_surface_fingerprint(snapshot.agent)
+    # One read for both hashes, so the two describe the same bytes.
+    current_spec = _installed_default_spec()
+    current_fingerprint = _surface_fingerprint(current_spec, snapshot.agent)
     loaded = "heartbeat" if snapshot.agent == _HEARTBEAT_AGENT else "worker"
     if current_fingerprint is None:
         raise DerivedSpecStale(
@@ -1303,7 +1268,10 @@ def require_unchanged_derived_spec(
             "being loaded, so the generation the session started on cannot be confirmed; "
             f"ending the session (verified {snapshot.fingerprint[:12]})"
         )
-    if current_fingerprint != snapshot.fingerprint:
+    if current_fingerprint != snapshot.fingerprint and (
+        snapshot.same_binary is None
+        or _same_binary_fingerprint(current_spec, snapshot.agent) != snapshot.same_binary
+    ):
         raise DerivedSpecStale(
             f"the default agent spec changed during {loaded} load, so this session may "
             "have started on a spec nobody verified; ending it "
@@ -1314,19 +1282,19 @@ def require_unchanged_derived_spec(
 def _require_fresh_worker_spec(work_dir: str | Path | None) -> None:
     """Return only on POSITIVELY established freshness; raise on anything else.
 
-    Written with NO ``return`` statement, which is the point: every earlier version of
-    this check grew an early ``return`` for a case it could not evaluate -- a missing
-    default, an unreadable one -- and each of those is a fail-OPEN pass on the one
-    path where the mirror is unverifiable. Falling off the end is reachable only after
-    a verified match or a re-derive that succeeded, so the shape carries the invariant
-    instead of the reader having to audit each exit.
+    Written with NO ``return`` statement, which is the point: an early ``return`` for a
+    case the check cannot evaluate -- a missing default, an unreadable one -- is a
+    fail-OPEN pass on the one path where the mirror is unverifiable. Falling off the
+    end is reachable only after a verified match or a re-derive that succeeded, so the
+    shape carries the invariant instead of the reader having to audit each exit.
 
     A re-derive is itself positive establishment: it reads the installed default and
     writes the mirror inside one locked critical section, so on success the spec on
     disk was built from the default as it stood. That is what makes a missing or
     unwritable SIDECAR recoverable -- the bookkeeping is how freshness is proven
     cheaply next time, not what makes the spec correct -- while an unreadable DEFAULT
-    is not, because there is nothing to derive from.
+    is not, because there is nothing to derive from. A rebuilt missing mirror whose
+    sidecar CAN be written must also show its derive recorded the current default.
     """
     agent = Path(_WORKER_AGENT_FILENAME).stem
     shadow = agent_mod._project_shadow_of(agent, work_dir)
@@ -1367,8 +1335,17 @@ def _require_fresh_worker_spec(work_dir: str | Path | None) -> None:
     # reaching the spawn through it would arrive as "could not be re-derived", which
     # sends an operator looking for the wrong fault.
     mirror_path = agents_dir / _WORKER_AGENT_FILENAME
-    _refuse_foreign_worker_spec(mirror_path, agent_mod._read_spec_capped(mirror_path))
-    if not _derived_spec_matches_default(agent):
+    mirror_spec = agent_mod._read_spec_capped(mirror_path)
+    _refuse_foreign_worker_spec(mirror_path, mirror_spec)
+    fresh = mirror_spec is not None and _derived_spec_matches_default(agent)
+    if mirror_spec is None and _default_surface_fingerprint(agent) is None:
+        raise DerivedSpecStale(
+            f"{mirror_path} is missing or not readable as a spec, and {default_path} cannot "
+            "be read to rebuild it; refusing to start the worker on an unknown generation"
+        )
+    older = f"mirrors an older generation of {default_path}"
+    stale = older if mirror_spec is not None else "is missing or not readable as a spec"
+    if mirror_spec is None or not fresh:
         # Attributed for the same reason as the foreign-spec refusal above, and
         # ahead of the re-derive rather than after it: where this data home does
         # not own the agents directory the write is refused, and because
@@ -1377,20 +1354,38 @@ def _require_fresh_worker_spec(work_dir: str | Path | None) -> None:
         # generation mismatch, with nothing naming the directory or the remedy.
         if agent_mod._declined_foreign_spec_write(mirror_path):
             raise DerivedSpecStale(
-                f"{mirror_path} mirrors an older generation of {default_path}, and this "
-                f"instance's data home does not own {agents_dir}, so the mirror cannot be "
-                "re-derived; refusing to start the worker rather than run grants absent "
-                "from the default agent. To let this instance own its specs, remove the "
-                "stale kirocrew*.json specs from that directory and restart"
+                f"{mirror_path} {stale}, and this instance's data home does not own "
+                f"{agents_dir}, so the mirror cannot be re-derived; refusing to start the "
+                "worker rather than run grants absent from the default agent. To let this "
+                "instance own its specs, remove the stale kirocrew*.json specs from that "
+                "directory and restart"
             )
-        agent_mod.logger.info(
-            "Worker spec predates the default agent spec; re-deriving before spawn"
-        )
-        if not rederive_worker_agent("a stale mirror observed on the spawn path"):
+        agent_mod.logger.info("Worker spec %s %s; re-deriving before spawn", mirror_path, stale)
+        # A rebuilt MISSING mirror is re-checked; cleared first, only a real derive records it.
+        try:
+            if mirror_spec is None:
+                agent_state.set_mirrored_stat(agent, None)
+                agent_state.set_mirrored_from(agent, None)
+        except Exception:  # noqa: BLE001 — no writable sidecar: a re-derive alone suffices
+            mirror_spec = {}
+        for _ in range(_DEFAULT_SPEC_OBSERVATION_ATTEMPTS):
+            if not rederive_worker_agent("a stale mirror observed on the spawn path"):
+                raise DerivedSpecStale(
+                    f"{mirror_path} {stale} and could not be re-derived; refusing to start "
+                    "the worker rather than run grants absent from the default agent"
+                )
+            if mirror_spec is not None or (
+                (expected := _default_surface_fingerprint(agent)) is not None
+                and agent_mod._read_spec_capped(mirror_path) is not None
+                and agent_state.get_mirrored_from(agent) == expected
+            ):
+                break
+        else:
+            with contextlib.suppress(Exception):
+                agent_state.set_mirrored_stat(agent, None)
             raise DerivedSpecStale(
-                f"{agents_dir / _WORKER_AGENT_FILENAME} mirrors an older generation of "
-                f"{default_path} and could not be re-derived; refusing to start the "
-                "worker rather than run grants absent from the default agent"
+                f"{mirror_path} was re-derived but its derive did not record the current "
+                f"{default_path}; refusing to start the worker"
             )
 
 
@@ -1422,12 +1417,13 @@ def rederive_worker_agent(reason: str) -> bool:
     does so after its own MCP transaction has committed and released.
 
     Returns whether the re-derive ran. Best-effort and never raises: a failed
-    re-derive leaves the previous worker spec in place, which is stale rather than
-    broken, and must not fail the app operation that triggered it.
+    re-derive leaves the previous worker spec, if any, in place, which is stale rather
+    than broken, and must not fail the app operation that triggered it.
     """
     try:
         _install_worker_agent()
     except Exception:  # noqa: BLE001 — a stale worker spec must not fail a registration
+        # A PlatformCompositionError degrades the same way: the previous worker spec stays in place.
         agent_mod.logger.warning("Worker agent re-derive failed after %s", reason, exc_info=True)
         return False
     agent_mod.logger.info("Re-derived worker agent config after %s", reason)
@@ -1460,10 +1456,11 @@ def heartbeat_mcp_servers(default_spec: dict[str, Any] | None) -> dict[str, dict
     included, with :data:`_HEARTBEAT_STRIPPED_FLAGS` removed from its ``args``:
     ``--flag=value`` is dropped, and a bare ``--flag`` drops the argument after it too.
     An edition server is copied verbatim, filters included, minus ``autoApprove``:
-    that field makes kiro-cli approve a matching call itself, before the gateway's
-    ``_heartbeat_approval`` and its SEL audit ever see it, and this agent has no
-    approver behind it. Pure given the context, so the installer and the spawn gate
-    derive the same map from the same bytes.
+    a kept verb becomes an auto-approval (an ``allowedTools`` entry of the skill view
+    on kiro-cli, a ``permissions`` allow on KAS) that runs a matching call before the
+    gateway's ``_heartbeat_approval`` and its SEL audit ever see it, and this agent
+    has no approver behind it. Pure given the context, so the installer and the spawn
+    gate derive the same map from the same bytes.
     """
     servers = (default_spec or {}).get("mcpServers")
     if not isinstance(servers, dict):
@@ -1524,9 +1521,9 @@ def _heartbeat_copy_mismatch(
         return f"it carries keys the derivation does not write: {', '.join(extra)}"
     expected = heartbeat_mcp_servers(default_spec)
     servers = copy_spec.get("mcpServers")
-    if not isinstance(servers, dict) or _without_volatile_mcp_env(
+    if not isinstance(servers, dict) or without_volatile_mcp_env(
         {"mcpServers": servers}
-    ) != _without_volatile_mcp_env({"mcpServers": expected}):
+    ) != without_volatile_mcp_env({"mcpServers": expected}):
         return "its mcpServers differ from the default spec's mirrored entries"
     if copy_spec.get("tools") != [f"@{name}" for name in expected]:
         return "its tools differ from the servers it mounts"
@@ -1619,6 +1616,7 @@ def rederive_heartbeat_agent(reason: str) -> bool:
     try:
         agent_mod._install_heartbeat_agent()
     except Exception:  # noqa: BLE001 — the caller turns a failure into a refusal
+        # A PlatformCompositionError lands here too, and the spawn gate refuses the start.
         agent_mod.logger.warning("Heartbeat agent re-derive failed after %s", reason, exc_info=True)
         return False
     agent_mod.logger.info("Re-derived heartbeat agent config after %s", reason)
@@ -1651,10 +1649,10 @@ def _foreign_dashboard_author_spec_reason(spec: dict[str, Any] | None) -> str | 
 
     PROVENANCE by an installer-recorded digest in the ``agent_state`` sidecar, NOT by
     content marks. The dashboard-author stem was a user-creatable template name before it
-    became owned, so a user could hand-place a ``kirocrew-dashboard-author.json`` -- and,
-    as review found, so could a copy of ANOTHER owned agent (``kirocrew``, a conductor)
-    renamed onto the stem, which would forge any mark chosen from the managed spec's own
-    shape (its name, its ``kirocrew-core`` reference, even a narrowed server map). Content
+    became owned, so a user could hand-place a ``kirocrew-dashboard-author.json`` -- and
+    so could a copy of ANOTHER owned agent (``kirocrew``, a conductor) renamed onto
+    the stem, which would forge any mark chosen from the managed spec's own shape
+    (its name, its ``kirocrew-core`` reference, even a narrowed server map). Content
     marks cannot tell such a duplicate apart from the managed spec. The digest can: it is
     recorded by the installer AFTER it lands a write (:func:`_install_dashboard_author_agent`
     calls :func:`kiro_crew.agent_state.set_managed_digest`), so only a file whose exact
@@ -1679,11 +1677,25 @@ def _foreign_dashboard_author_spec_reason(spec: dict[str, Any] | None) -> str | 
     """
     if not isinstance(spec, dict):
         return None
-    if not agent_state.managed_digest_matches(
-        _MANAGED_OWNED_NAME, agent_state.spec_digest(spec), strict=True
-    ):
-        return "its bytes do not reproduce the installer-recorded ownership digest"
-    return None
+    # The raw digest also confirms: it is what a record taken while no filter was
+    # registered holds.
+    for digest in (agent_state.spec_digest(spec), dashboard_author_ownership_digest(spec)):
+        if agent_state.managed_digest_matches(_MANAGED_OWNED_NAME, digest, strict=True):
+            return None
+    return "its bytes do not reproduce the installer-recorded ownership digest"
+
+
+def dashboard_author_ownership_digest(spec: dict[str, Any]) -> str:
+    """The digest every managed writer records for the dashboard-author *spec*.
+
+    Taken over the spec with every edition-registered injection removed
+    (:func:`kiro_crew.agent_spec_injections.without_registered_injections`). A tool that
+    rewrites every spec in the agents directory on each launch adds its own entry here
+    too, with an identifier that can change per launch. Leaving that entry out keeps the
+    file ours across those rewrites. Any other change still alters the digest. With no
+    filter registered this is :func:`kiro_crew.agent_state.spec_digest` of *spec*.
+    """
+    return agent_state.spec_digest(agent_spec_injections.without_registered_injections(spec))
 
 
 def _managed_dashboard_author_install_lands(path: Path) -> bool:
@@ -1798,12 +1810,11 @@ def _install_dashboard_author_agent() -> None:
     agents_dir = agent_mod.kiro_agents_dir_path()
     agents_dir.mkdir(parents=True, exist_ok=True)
     path = agents_dir / _DASHBOARD_AUTHOR_AGENT_FILENAME
-    # The whole read -> attribute -> write runs under ``agents_spec_lock``, the template-spec
-    # writer lock every other read-modify-writer of this directory holds (the worker
-    # installer, the reset path, the fork refresh, the dashboard PATCH). Without it two
-    # overlapping rebuilds could interleave their reads and writes. Holding the lock makes
-    # the ownership attribution and the write one atomic step, as the sibling worker
-    # installer does.
+    # The whole read -> attribute -> write runs under ``agents_spec_lock``, the lock the
+    # worker installer, the reset path, the fork refresh and the dashboard PATCH also
+    # hold. Without it two overlapping rebuilds could interleave their reads and writes.
+    # Holding the lock makes the ownership attribution and the write one atomic step, as
+    # the sibling worker installer does.
     with agent_mod.agents_spec_lock(agents_dir):
         # Preserve the two AUTHORIZED, persisted user settings a rebuild would otherwise
         # discard, taken ONLY from a file this installer confirms is its own prior managed
@@ -1815,7 +1826,19 @@ def _install_dashboard_author_agent() -> None:
         existing = agent_mod._read_spec_capped(path)
         removed_all_skills = False
         if isinstance(existing, dict) and _is_confirmed_managed_dashboard_author(existing):
-            if agent_state.get_model_managed(_MANAGED_OWNED_NAME) is False:
+            # Strict, for the reason ``_worker_model_is_user_pinned`` gives: an unreadable
+            # sidecar is unknown ownership, so the spec's model (a possible pin) is kept.
+            try:
+                managed = agent_state.get_model_managed(_MANAGED_OWNED_NAME, strict=True)
+                carry_model = managed is False
+            except (OSError, ValueError):
+                agent_mod.logger.warning(
+                    "Agent state sidecar unreadable; keeping the dashboard author spec's own "
+                    "model rather than overwriting a pin whose value is recorded nowhere else",
+                    exc_info=True,
+                )
+                carry_model = True
+            if carry_model:
                 pinned = existing.get("model")
                 if isinstance(pinned, str) and pinned.strip():
                     config["model"] = pinned
@@ -1922,12 +1945,14 @@ def _write_dashboard_author_spec(path: Path, config: dict) -> None:
     # a ceiling that moves while this runs can change those bytes, never split them
     # from their record.
     current_digest = (
-        agent_state.spec_digest(current_json) if isinstance(current_json, dict) else None
+        dashboard_author_ownership_digest(current_json) if isinstance(current_json, dict) else None
     )
 
     def _record_pending(governed: dict) -> None:
         agent_state.begin_managed_write(
-            _MANAGED_OWNED_NAME, agent_state.spec_digest(governed), current=current_digest
+            _MANAGED_OWNED_NAME,
+            dashboard_author_ownership_digest(governed),
+            current=current_digest,
         )
 
     auto_approve.write_governed_spec(

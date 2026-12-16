@@ -20,6 +20,9 @@ import subprocess
 import sys
 
 import pytest
+from named_cases_helpers import named_cases
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SCRIPT_PATH = os.path.join(_REPO_ROOT, "scripts", "check_feature_map.py")
@@ -41,9 +44,7 @@ NESTED_PAGE = "website/src/pages/settings/NewPanel.tsx"
 HANDLER = "src/kiro_crew/dashboard/handlers/new_thing.py"
 
 
-# ---------------------------------------------------------------------------
 # The trigger matrix
-# ---------------------------------------------------------------------------
 
 
 class TestTriggers:
@@ -109,31 +110,34 @@ class TestNonFeatures:
     @pytest.mark.parametrize(
         "path",
         [
-            "website/src/pages/NewThing.test.tsx",
-            "website/src/pages/NewThing.spec.tsx",
-            "website/src/pages/chat/helpers.test.ts",
-            "website/src/pages/__snapshots__/NewThing.snap",
-            "src/kiro_crew/dashboard/handlers/__init__.py",
-            "src/kiro_crew/dashboard/handlers/_shared.py",
-            "website/src/pages/overview/index.ts",
+            *named_cases(
+                "test_ignored_inside_watched_trees",
+                "path",
+                [
+                    "website/src/pages/NewThing.test.tsx",
+                    "website/src/pages/NewThing.spec.tsx",
+                    "website/src/pages/chat/helpers.test.ts",
+                    "website/src/pages/__snapshots__/NewThing.snap",
+                    "src/kiro_crew/dashboard/handlers/__init__.py",
+                    "src/kiro_crew/dashboard/handlers/_shared.py",
+                    "website/src/pages/overview/index.ts",
+                ],
+            ),
+            *named_cases(
+                "test_outside_watched_trees",
+                "path",
+                [
+                    "website/src/components/NewThing.tsx",
+                    "website/src/surfaces/builtins.tsx",
+                    "src/kiro_crew/dashboard/chat_handlers.py",
+                    "src/kiro_crew/memory.py",
+                    "docs/guides/new.md",
+                    "test/test_new_thing.py",
+                ],
+            ),
         ],
     )
-    def test_ignored_inside_watched_trees(self, path):
-        assert not gate.is_feature_file(path)
-        assert gate.classify([path], [], 0, 0, False).ok
-
-    @pytest.mark.parametrize(
-        "path",
-        [
-            "website/src/components/NewThing.tsx",
-            "website/src/surfaces/builtins.tsx",
-            "src/kiro_crew/dashboard/chat_handlers.py",
-            "src/kiro_crew/memory.py",
-            "docs/guides/new.md",
-            "test/test_new_thing.py",
-        ],
-    )
-    def test_outside_watched_trees(self, path):
+    def test_a_non_feature_path_is_not_a_feature(self, path):
         assert not gate.is_feature_file(path)
         assert gate.classify([path], [], 0, 0, False).ok
 
@@ -180,9 +184,7 @@ class TestEvidence:
         assert verdict.added == (PAGE,)
 
 
-# ---------------------------------------------------------------------------
 # The git-reading shell
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.xdist_group(name="subprocess_spawn")
@@ -193,7 +195,12 @@ class TestAgainstRealGit:
     def _repo(tmp_path) -> str:
         root = str(tmp_path / "repo")
         os.makedirs(os.path.join(root, "scripts"))
-        run = lambda *a: subprocess.run(a, cwd=root, check=True, capture_output=True)  # noqa: E731
+
+        def run(*a):
+            subprocess.run(
+                a, cwd=root, check=True, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+            )
+
         run("git", "init", "-q", "-b", "main")
         run("git", "config", "user.email", "t@example.com")
         run("git", "config", "user.name", "t")
@@ -216,9 +223,19 @@ class TestAgainstRealGit:
 
     @staticmethod
     def _commit(root: str, msg: str) -> str:
-        subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
         subprocess.run(
-            ["git", "commit", "-q", "-m", msg], cwd=root, check=True, capture_output=True
+            ["git", "add", "-A"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        subprocess.run(
+            ["git", "commit", "-q", "-m", msg],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         return subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -226,6 +243,7 @@ class TestAgainstRealGit:
             capture_output=True,
             encoding="utf-8",
             check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
     @classmethod
@@ -290,6 +308,7 @@ class TestAgainstRealGit:
             cwd=root,
             check=True,
             capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         result = self._run(root, base)
         assert result.returncode == 1
@@ -303,6 +322,7 @@ class TestAgainstRealGit:
             cwd=root,
             check=True,
             capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         self._write(root, gate.MAP_PATH, "# Feature Map\n\n| a | b |\n| NewThing | x |\n")
         assert self._run(root, base).returncode == 0
@@ -406,10 +426,20 @@ class TestNameStatusParsing:
         TestAgainstRealGit._write(root, "fresh.txt", "d\n")
         os.remove(os.path.join(root, "gone.txt"))
         subprocess.run(
-            ["git", "mv", "moved.txt", "elsewhere.txt"], cwd=root, check=True, capture_output=True
+            ["git", "mv", "moved.txt", "elsewhere.txt"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         TestAgainstRealGit._write(root, "keep.txt", "a2\n")
-        subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "add", "-A"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
         # Point the module's git plumbing at the throwaway repo rather than
         # re-importing it: monkeypatch restores REPO_ROOT even if an assertion

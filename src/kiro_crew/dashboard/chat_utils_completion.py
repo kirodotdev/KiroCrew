@@ -1,5 +1,6 @@
 """Describing the end of a turn: the chunk generation stamped on every stream frame, the
-attached sub-agent probes and synthesis verdict a turn's end consults, and ``chat_done_payload``.
+attached sub-agent probes and synthesis verdict a turn's end consults, whether background
+work will wake the session again, and ``chat_done_payload``.
 
 Served through :mod:`kiro_crew.dashboard.chat_utils`, which callers and tests import and
 patch; this module never imports it.
@@ -8,9 +9,15 @@ patch; this module never imports it.
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from typing import Any
 
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    SUBAGENT_DELIVERY_KINDS,
+    signout_hold_active,
+    teardown_hold_active,
+)
 from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key, effective_session_key
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
@@ -19,6 +26,9 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_utils")
 
 #: The generation every chat_chunk of this process carries (see chunk_generation).
 _CHUNK_GENERATION: str = uuid.uuid4().hex[:8]
+
+#: The wall clock a loop's ``next_due_ts`` is read against; tests freeze it here.
+_wall_clock = time.time
 
 
 def chunk_generation() -> str:
@@ -72,6 +82,10 @@ def subagents_attached(
 
     A state with no ``subagents`` registry answers False — there is no runtime
     for a child to be attached to.
+
+    The ``slot_subagents_running`` 409 names what each probe found
+    (``chat_api.slot_guards._subagents_attached_detail``), so a probe added here
+    needs a field there too.
 
     SYNCHRONOUS variant, for a caller with no event loop under it. The queued
     probe counts rows that live only in the task store, so it takes the SQLite
@@ -138,10 +152,13 @@ async def synthesis_fire_verdict(state: DashboardState, slot: _ChatSlot) -> str:
     """Whether the post-fan-out synthesis may fire for *slot* now.
 
     The ONE place the synthesis decision reads the task store (the arm in the
-    gateway's completion path is in-memory only). Four terms, each on the
+    gateway's completion path is in-memory only). The registry terms read the
     slot's real session key (:func:`effective_session_key`, which a channel- or
     cron-born tab does not spell ``dashboard:<slot>``):
 
+    * a result waiting in the slot's own queue: a sign-in hold keeps the queue
+      while still allowing a successor, and synthesis would then claim a
+      result was processed before its turn ran;
     * a RUNNING child, or a result still being delivered to the slot;
     * the in-memory pending work ``has_pending_work_for`` adds: a spawn in the
       dispatch window, a run whose report still waits on its teardown, a live
@@ -157,12 +174,14 @@ async def synthesis_fire_verdict(state: DashboardState, slot: _ChatSlot) -> str:
     subs = getattr(state, "subagents", None)
     if subs is None:
         return SYNTHESIS_HELD
+    if _slot_holds_delivery(slot):
+        return SYNTHESIS_HELD
     key = effective_session_key(slot)
     try:
         running = subs.running_agents_for(key)
         if running is None:
             return SYNTHESIS_UNKNOWN
-        if running or getattr(slot, "_subagent_deliveries_inflight", 0):
+        if running:
             return SYNTHESIS_HELD
         if subs.has_in_memory_pending_work_for(key) is True:
             return SYNTHESIS_HELD
@@ -172,7 +191,21 @@ async def synthesis_fire_verdict(state: DashboardState, slot: _ChatSlot) -> str:
         return SYNTHESIS_UNKNOWN
     if queued is None:
         return SYNTHESIS_UNKNOWN
-    return SYNTHESIS_HELD if int(queued) > 0 else SYNTHESIS_CLEAR
+    # Read the slot again after the store await: a child that finished during
+    # it is now delivering to the slot or queued in it.
+    if int(queued) > 0 or _slot_holds_delivery(slot):
+        return SYNTHESIS_HELD
+    return SYNTHESIS_CLEAR
+
+
+def _slot_holds_delivery(slot: _ChatSlot) -> bool:
+    """A sub-agent result is being delivered to *slot* or waits in its queue."""
+    if getattr(slot, "_subagent_deliveries_inflight", 0):
+        return True
+    return any(
+        entry.get("kind") in SUBAGENT_DELIVERY_KINDS
+        for entry in getattr(slot, "_queue", None) or ()
+    )
 
 
 async def _queued_depth_off_loop(subs: Any, session_key: str) -> int:
@@ -193,6 +226,92 @@ def _attached_verdict(running: Any, queued: int, slot: _ChatSlot | None) -> bool
     """
     inflight = getattr(slot, "_subagent_deliveries_inflight", 0)
     return bool(running is None or running or queued or inflight)
+
+
+async def background_wake_pending(state: DashboardState, slot: _ChatSlot, operation: str) -> bool:
+    """Whether something outside the finished turn will start another one here.
+
+    The four owners of a later turn in this session: a pending post-fan-out
+    synthesis, attached sub-agent children (running, queued or still
+    delivering), unfinished workflow runs, and an active monitor loop. One
+    predicate for every caller that asks "will this session wake on its own?",
+    so the completion sound and the deferred-follow-up notice cannot disagree.
+
+    A probe failure RAISES rather than answering False: each caller decides
+    which way unknown activity must fail.
+    """
+    # circular import: stop_report_hold loads this module through the queue drain.
+    from kiro_crew.dashboard import stop_report_hold
+
+    # After a person's Stop the tab's children and the synthesis they arm wait for the
+    # person's next turn: neither starts one.
+    held = stop_report_hold.holds(slot)
+    if slot._pending_synthesis and not held:
+        return True
+    session_key = effective_session_key(slot)
+    if not held and await subagents_attached_async(state, slot, session_key, operation):
+        return True
+    workflows = getattr(state, "workflow_service", None)
+    if workflows is not None and workflows.registry.has_pending_work_for(session_key):
+        return True
+    # Avoid a circular import: autonudge's slot lookup imports dashboard.state.
+    from kiro_crew.autonudge import get_instance
+
+    service = get_instance()
+    loop = service.get_by_slot(slot.key) if service is not None else None
+    return bool(loop is not None and loop.active)
+
+
+async def background_wake_absent(state: DashboardState, slot: _ChatSlot) -> bool:
+    """True only when nothing PROVABLY owns a later turn in this session.
+
+    For a caller about to tell the person nothing will wake the session. On top
+    of :func:`background_wake_pending` it counts a sub-agent result being
+    delivered and any entry waiting in the slot queue, in-memory sub-agent work still
+    owed to this session (a pending follow-up watcher), an MCP resource subscription
+    this session holds and an enabled scheduled job this
+    session created or whose runs land in this session: a cron job is not "continuing" work for the completion
+    sound, but it is a wake. A probe that fails answers False, so an unknown
+    state never becomes that claim.
+    """
+    try:
+        if await background_wake_pending(state, slot, "deferred_followup"):
+            return False
+        # A sub-agent result being delivered, or ANY entry waiting in the slot
+        # queue (a cron notification, a hook continuation, a queued message),
+        # starts the next turn once this one ends, as ``chat_done_payload``
+        # counts ``queue_depth``.
+        if _slot_holds_delivery(slot) or getattr(slot, "_queue", None):
+            return False
+        # A spawn in its dispatch window, a run still tearing down, or a live
+        # ``spawn_steer(mode="follow_up")`` watcher will still report back here.
+        # Anything but a definite False counts as pending work.
+        subs = getattr(state, "subagents", None)
+        if subs is not None and (
+            subs.has_in_memory_pending_work_for(effective_session_key(slot)) is not False
+        ):
+            return False
+        # An MCP resource subscription wakes this session when its resource
+        # changes; a subscribed set that cannot be read is not a definite "none".
+        from kiro_crew.dashboard.slot_retention import resource_subscribed_slot_keys
+
+        subscribed = await resource_subscribed_slot_keys()
+        if subscribed is None or slot.key in subscribed:
+            return False
+        crons = getattr(state, "crons", None)
+        if crons is None:
+            return True
+        owners = {effective_session_key(slot), slot.key} - {""}
+        jobs = await crons.list_jobs_async(include_disabled=False)
+        # A job wakes this session when this session created it, or when this
+        # session IS the job's own transcript (a ``cron:<id>`` tab).
+        return not any(
+            getattr(job, "session_key", "") in owners or f"cron:{getattr(job, 'id', '')}" in owners
+            for job in jobs
+        )
+    except Exception:
+        logger.debug("Background wake probe failed for slot %s", slot.key, exc_info=True)
+        return False
 
 
 async def chat_done_payload(
@@ -231,25 +350,36 @@ async def chat_done_payload(
     turn = slot._turn_generation
     turn_gen = chunk_generation()
 
-    # Avoid a circular import: autonudge's slot lookup imports dashboard.state.
-    from kiro_crew.autonudge import get_instance
+    # Restored cards the user has not sent wait for them: no drain runs them, so
+    # a queue holding only those is not work that continues. Imported here so the
+    # two keys do not become names this facade owner serves.
+    from kiro_crew.dashboard.slot_queue_repository import (
+        RESTORED_QUEUE_KEY,
+        RESTORED_SEND_CHOSEN_KEY,
+    )
 
+    queue = getattr(slot, "_queue", None)
+    only_restored_cards = (
+        isinstance(queue, list)
+        and bool(queue)
+        and all(
+            isinstance(item, dict)
+            and item.get(RESTORED_QUEUE_KEY)
+            and not item.get(RESTORED_SEND_CHOSEN_KEY)
+            for item in queue
+        )
+    )
     try:
-        service = get_instance()
-        loop = service.get_by_slot(slot.key) if service is not None else None
-        workflows = getattr(state, "workflow_service", None)
         continuing = bool(
             continuing
-            or slot._pending_synthesis
-            or (slot.queue_depth and not queue_held and not slot._last_turn_auth_required)
-            or await subagents_attached_async(
-                state, slot, effective_session_key(slot), "completion_sound"
-            )
             or (
-                workflows is not None
-                and workflows.registry.has_pending_work_for(effective_session_key(slot))
+                slot.queue_depth
+                and not queue_held
+                and not only_restored_cards
+                and not signout_hold_active(slot)
+                and not teardown_hold_active(state, slot)
             )
-            or (loop is not None and loop.active)
+            or await background_wake_pending(state, slot, "completion_sound")
         )
     except Exception:
         # Unknown activity must not announce a finished conversation, but a
@@ -286,3 +416,84 @@ def wire_session_subagent_probe(state: DashboardState) -> None:
         return await subagents_attached_async(state, slot, session_key, "rss_recycle")
 
     state.sessions.set_subagent_probe(_probe)
+    # The idle-compaction probe reads the same slots and is wired at the same
+    # two points, so it is installed with this one.
+    wire_session_idle_compaction_probe(state)
+
+
+def idle_compaction_blocker(
+    state: DashboardState, session_key: str, cache_left_secs: float | None = None
+) -> str | None:
+    """What keeps *session_key*'s chat from being idle, or ``None`` when nothing does.
+
+    The dashboard half of the ``session.idle_compaction`` check: the manager
+    reads its own turn permit, queue, recycle marker and probes, and asks this
+    for the signals only the dashboard holds. Synchronous and in-memory, because
+    the manager reads it in the step it commits the compaction. A session with no
+    open tab is refused too: no one is about to return to it through the
+    dashboard. *cache_left_secs* is how long the prompt cache still lives
+    (``None`` when unknown); an active loop refuses only when it fires within it.
+    """
+    slot_key = dashboard_slot_key(session_key)
+    slot = state.get_slot(slot_key) if slot_key else None
+    if slot is None:
+        return "no_slot"
+    if slot.running:
+        return "slot_turn"
+    wake = slot._wake_starting_task
+    if wake is not None and not wake.done():
+        return "slot_turn"
+    if slot.queue_depth:
+        return "slot_queue"
+    if slot._question_pending:
+        return "question"
+    # circular import: stop_report_hold loads this module through the queue drain.
+    from kiro_crew.dashboard import stop_report_hold
+
+    # A synthesis a person's Stop keeps armed waits for the person, not this check.
+    _synthesis = slot._pending_synthesis and not stop_report_hold.holds(slot)
+    if slot._compacting or _synthesis or slot._subagent_deliveries_inflight:
+        return "slot_activity"
+    approvals = getattr(state, "_pending_approvals", {}) or {}
+    if any(record.get("slot") == slot.key for record in approvals.values()):
+        return "approval"
+    # An unfinished workflow run delivers into this session and starts a turn
+    # there; the same registry signal ``background_wake_pending`` reads.
+    workflows = getattr(state, "workflow_service", None)
+    if workflows is not None and workflows.registry.has_pending_work_for(session_key):
+        return "workflow"
+    # Avoid a circular import: autonudge's slot lookup imports dashboard.state.
+    from kiro_crew.autonudge import get_instance
+
+    service = get_instance()
+    loop = service.get_by_slot(slot.key) if service is not None else None
+    if loop is not None and loop.active and _loop_fires_before(loop, cache_left_secs):
+        return "monitor_loop"
+    return None
+
+
+def _loop_fires_before(loop: Any, cache_left_secs: float | None) -> bool:
+    """Whether *loop*'s next fire can come while the prompt cache still lives.
+
+    A tick inside the cache lifetime reuses the warm cache, so compacting first
+    would only add a model call. A tick after it starts cold either way, so the
+    chat may compact between ticks. A loop with no deadline (``next_due_ts`` 0:
+    a fire in flight, or a countdown not yet started) or an unknown lifetime
+    counts as firing soon. ``next_due_ts`` is wall-clock and the cache time is
+    measured on the monotonic clock, so only the two durations are compared,
+    never the two timestamps.
+    """
+    if cache_left_secs is None or loop.next_due_ts <= 0:
+        return True
+    return bool(loop.next_due_ts - _wall_clock() <= cache_left_secs)
+
+
+def wire_session_idle_compaction_probe(state: DashboardState) -> None:
+    """Hand ``SessionManager`` the probe its idle compaction consults (see above).
+
+    A manager double without the setter is left alone: it runs no idle
+    compaction, and its manager answers every idle check busy.
+    """
+    setter = getattr(state.sessions, "set_idle_compaction_probe", None)
+    if callable(setter):
+        setter(lambda session_key, left: idle_compaction_blocker(state, session_key, left))
